@@ -698,9 +698,10 @@ function runSuite(label, quotaPath, cachePath, appPath, headerPath) {
   Q.init({ api: async () => snap, toast() {}, getContext: resolveRouterCtx });
   Q.onEvent(snap);
 
-  // Scenario 1: Normal native engine (agy 80% ok; native degraded claude falls back to tightest valid engine shared-gw 18% with explicit disclosure).
+  // Scenario 1: Normal native engine (agy 80% ok; native degraded claude falls back to healthiest valid engine agy 80% with calm styling and explicit disclosure).
   assert.strictEqual(getEl("#nav-quota").hidden, false);
   assert.strictEqual(getEl("#nav-quota-ring").classList.contains("is-unknown"), false, label + ": native agy must show solid ring");
+  assert.strictEqual(getEl("#nav-quota-ring").classList.contains("is-fallback"), false, label + ": direct match must NOT carry is-fallback");
   assert.strictEqual(getEl("#nav-quota-ring").style.getPropertyValue("--q-val"), "80", label + ": native agy ring must show 80%");
 
   curRouter = { alive: true, kind: "claude", quota_kind: "claude", model: "sonnet" };
@@ -708,9 +709,12 @@ function runSuite(label, quotaPath, cachePath, appPath, headerPath) {
   assert.strictEqual(getEl("#nav-quota").hidden, false, label + ": fallback engine available must keep ring visible");
   assert.strictEqual(getEl("#nav-quota").classList.contains("is-quota-fallback"), true, label + ": native degraded claude must mark fallback");
   assert.strictEqual(getEl("#nav-quota-ring").classList.contains("is-unknown"), false);
-  assert.strictEqual(getEl("#nav-quota-ring").style.getPropertyValue("--q-val"), "18");
-  assert.strictEqual(getEl("#chp-quota-sub").textContent, "兜底 shared-gw 18%");
-  assert.ok(getEl("#nav-quota").title.includes("Claude Code") && getEl("#nav-quota").title.includes("shared-gw") && getEl("#nav-quota").title.includes("18%"));
+  assert.strictEqual(getEl("#nav-quota-ring").classList.contains("is-fallback"), true, label + ": fallback ring must carry calm is-fallback");
+  assert.strictEqual(getEl("#nav-quota-ring").classList.contains("is-low"), false, label + ": fallback ring must NEVER activate is-low");
+  assert.strictEqual(getEl("#nav-quota-ring").classList.contains("is-exhausted"), false, label + ": fallback ring must NEVER activate is-exhausted");
+  assert.strictEqual(getEl("#nav-quota-ring").style.getPropertyValue("--q-val"), "80");
+  assert.strictEqual(getEl("#chp-quota-sub").textContent, "兜底 agy 80%");
+  assert.ok(getEl("#nav-quota").title.includes("Claude Code") && getEl("#nav-quota").title.includes("agy") && getEl("#nav-quota").title.includes("80%"));
 
   // Scenario 2a: Custom detect_as=claude plugin self-reporting quota (78%).
   curRouter = { alive: true, kind: "claude", quota_kind: "self-claude-proxy", model: "sonnet" };
@@ -736,26 +740,31 @@ function runSuite(label, quotaPath, cachePath, appPath, headerPath) {
   assert.strictEqual(sumAssoc.bottleneck.kind, "shared-gw");
 
   // Scenario 3: Active proxy has no valid numeric quota:
-  // 3a. With other valid engines present, falls back transparently with clear attribution (never hides active engine status).
+  // 3a. With other valid engines present, falls back to the healthiest engine (agy 80%, not shared-gw 18%) with calm neutral styling and clear attribution.
   curRouter = { alive: true, kind: "claude", quota_kind: "untracked-proxy", model: "sonnet" };
   Q.onContextChange();
   assert.strictEqual(getEl("#nav-quota").hidden, false);
   assert.strictEqual(getEl("#nav-quota").classList.contains("is-quota-fallback"), true);
-  assert.strictEqual(getEl("#nav-quota-ring").style.getPropertyValue("--q-val"), "18");
-  assert.strictEqual(getEl("#chp-quota-sub").textContent, "兜底 shared-gw 18%");
-  assert.ok(getEl("#nav-quota").title.includes("untracked-proxy 未接入额度") && getEl("#nav-quota").title.includes("shared-gw"));
+  assert.strictEqual(getEl("#nav-quota-ring").classList.contains("is-fallback"), true);
+  assert.strictEqual(getEl("#nav-quota-ring").classList.contains("is-low"), false);
+  assert.strictEqual(getEl("#nav-quota-ring").classList.contains("is-exhausted"), false);
+  assert.strictEqual(getEl("#nav-quota-ring").style.getPropertyValue("--q-val"), "80");
+  assert.strictEqual(getEl("#chp-quota-sub").textContent, "兜底 agy 80%");
+  assert.ok(getEl("#nav-quota").title.includes("untracked-proxy 未接入额度") && getEl("#nav-quota").title.includes("agy"));
 
   curRouter = { alive: true, kind: "claude", quota_kind: "degraded-gw", model: "sonnet" };
   Q.onContextChange();
   assert.strictEqual(getEl("#nav-quota").hidden, false);
-  assert.strictEqual(getEl("#nav-quota-ring").style.getPropertyValue("--q-val"), "18");
-  assert.ok(getEl("#nav-quota").title.includes("Degraded Gateway") && getEl("#nav-quota").title.includes("shared-gw") && !getEl("#nav-quota").title.includes("无额度"));
+  assert.strictEqual(getEl("#nav-quota-ring").classList.contains("is-fallback"), true);
+  assert.strictEqual(getEl("#nav-quota-ring").style.getPropertyValue("--q-val"), "80");
+  assert.ok(getEl("#nav-quota").title.includes("Degraded Gateway") && getEl("#nav-quota").title.includes("agy") && !getEl("#nav-quota").title.includes("无额度"));
 
   curRouter = { alive: true, kind: "claude", quota_kind: "err-gw", model: "sonnet" };
   Q.onContextChange();
   assert.strictEqual(getEl("#nav-quota").hidden, false);
-  assert.strictEqual(getEl("#nav-quota-ring").style.getPropertyValue("--q-val"), "18");
-  assert.ok(getEl("#nav-quota").title.includes("Error Gateway 暂未获取到额度") && getEl("#nav-quota").title.includes("shared-gw") && !getEl("#nav-quota").title.includes("无额度"));
+  assert.strictEqual(getEl("#nav-quota-ring").classList.contains("is-fallback"), true);
+  assert.strictEqual(getEl("#nav-quota-ring").style.getPropertyValue("--q-val"), "80");
+  assert.ok(getEl("#nav-quota").title.includes("Error Gateway 暂未获取到额度") && getEl("#nav-quota").title.includes("agy") && !getEl("#nav-quota").title.includes("无额度"));
 
   // 3b. When NO engine in the snapshot has valid numeric quota, hide footer/rail ring triggers and keep calm status labels.
   const noValidSnap = {

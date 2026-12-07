@@ -673,10 +673,9 @@
     return { agLabel, reasonKind, reason, shortLabel, muted };
   }
 
-  function selectGlobalBottleneck(groups, snap, nowMs) {
+  function collectGlobalQuotaItems(groups, snap, nowMs) {
     const items = [];
     const kindCounts = new Map();
-    let globalBest = null;
     for (const mg of groups) {
       for (const ag of mg.agents) {
         const sel = selectAgentBottleneck(ag, "", nowMs);
@@ -685,9 +684,10 @@
         kindCounts.set(kind, (kindCounts.get(kind) || 0) + 1);
         const agTs = ag.updated_at || mg.updated_at || snap?.updated_at || "";
         const stale = isAgentStale(ag, nowMs, mg.updated_at || snap?.updated_at || "");
-        const item = {
+        items.push({
           machine: mg.machine,
           machineName: mg.name || (mg.local ? tr("quota.localMachine", "本机") : mg.machine),
+          local: !!mg.local,
           kind,
           name: ag.name || kind,
           min: sel.min,
@@ -696,29 +696,70 @@
           stale,
           staleAgo: stale && agTs ? formatUpdatedAgo(agTs, nowMs) : "",
           best: sel.best,
-        };
-        items.push(item);
-        if (
-          !globalBest ||
-          item.min < globalBest.min ||
-          (item.min === globalBest.min && item.over && !globalBest.over) ||
-          (item.min === globalBest.min && item.enforcing && !globalBest.enforcing)
-        ) {
-          globalBest = item;
-        }
+        });
+      }
+    }
+    return { items, kindCounts };
+  }
+
+  function selectGlobalBottleneck(groups, snap, nowMs) {
+    const { items, kindCounts } = collectGlobalQuotaItems(groups, snap, nowMs);
+    let globalBest = null;
+    for (const item of items) {
+      if (
+        !globalBest ||
+        item.min < globalBest.min ||
+        (item.min === globalBest.min && item.over && !globalBest.over) ||
+        (item.min === globalBest.min && item.enforcing && !globalBest.enforcing)
+      ) {
+        globalBest = item;
       }
     }
     if (!items.length || !globalBest) return null;
     return { items, kindCounts, globalBest };
   }
 
+  // selectFallbackQuota chooses the calmest, healthiest fallback engine when the
+  // active engine has no valid rolling window:
+  //   1) Prefer engines with remaining quota (>0% and not over) over 0%/exhausted ones;
+  //   2) Prefer local machine over remote machines;
+  //   3) Prefer the highest remaining_pct;
+  //   4) Break ties by traversal order.
+  // Only falls back to a 0% engine when every valid engine across all machines is 0%.
+  function selectFallbackQuota(groups, snap, nowMs) {
+    const { items, kindCounts } = collectGlobalQuotaItems(groups, snap, nowMs);
+    let fallbackBest = null;
+    for (const item of items) {
+      if (!fallbackBest) {
+        fallbackBest = item;
+        continue;
+      }
+      const candAvail = !item.over && item.min > 0;
+      const bestAvail = !fallbackBest.over && fallbackBest.min > 0;
+      if (candAvail !== bestAvail) {
+        if (candAvail) fallbackBest = item;
+        continue;
+      }
+      if (item.local !== fallbackBest.local) {
+        if (item.local) fallbackBest = item;
+        continue;
+      }
+      if (item.min > fallbackBest.min) {
+        fallbackBest = item;
+      }
+    }
+    if (!items.length || !fallbackBest) return null;
+    return { items, kindCounts, fallbackBest };
+  }
+
   // summarizeQuota extracts the bottleneck remaining % scoped to the active
   // Agent & Model (and machine when multi-machine). When the active engine has
   // no valid numeric quota but another connected engine does, it falls back to
-  // displaying that other engine's bottleneck while clearly disclosing both the
-  // active engine's unavailable state and the fallback engine's identity. When
-  // no engine has valid numeric quota at all, known=false signals triggers to
-  // hide the uninformative empty dashed ring.
+  // displaying the healthiest available fallback engine (local-first, highest
+  // remaining_pct, degrading to 0% only if all valid engines are 0%) while
+  // clearly disclosing both the active engine's unavailable state and the
+  // fallback engine/machine identity. When no engine has valid numeric quota at
+  // all, known=false signals triggers to hide the uninformative empty dashed ring.
   function summarizeQuota(snap, nowMs = Date.now(), activeCtx = null) {
     const groups = getMachineGroups(snap);
     const ctx = normActiveContext(activeCtx);
@@ -782,17 +823,17 @@
       }
 
       const activeInfo = describeUnavailableActive(matchedAg, ctx, targetGroup, snap, nowMs);
-      const globalSel = selectGlobalBottleneck(groups, snap, nowMs);
-      if (globalSel) {
-        const { kindCounts, globalBest } = globalSel;
-        const overallMin = globalBest.min;
-        const level = (globalBest.over || overallMin === 0) ? "exhausted" : overallMin < LOW_THRESHOLD ? "low" : "normal";
+      const fallbackSel = selectFallbackQuota(groups, snap, nowMs);
+      if (fallbackSel) {
+        const { fallbackBest } = fallbackSel;
+        const overallMin = fallbackBest.min;
+        const level = (fallbackBest.over || overallMin === 0) ? "exhausted" : overallMin < LOW_THRESHOLD ? "low" : "normal";
         const multiMach = groups.length > 1;
-        const showMach = multiMach && (kindCounts.get(globalBest.kind) || 0) > 1 && globalBest.machineName;
+        const showMach = multiMach && !!fallbackBest.machineName;
         const fallbackEngine = showMach
-          ? `${globalBest.machineName}/${globalBest.kind}`
-          : (globalBest.kind || globalBest.name);
-        const bTitle = formatBucketTitle(globalBest.best.pool, globalBest.best.win);
+          ? `${fallbackBest.machineName}/${fallbackBest.kind || fallbackBest.name}`
+          : (fallbackBest.kind || fallbackBest.name);
+        const bTitle = formatBucketTitle(fallbackBest.best.pool, fallbackBest.best.win);
         const fallbackSummary = bTitle
           ? `${fallbackEngine} · ${bTitle} ${overallMin}%`
           : `${fallbackEngine} ${overallMin}%`;
@@ -801,8 +842,8 @@
           : level === "low"
             ? tr("quota.fallbackLow", "兜底额度偏低：{summary}", { summary: fallbackSummary })
             : tr("quota.fallbackShowing", "兜底展示 {summary}", { summary: fallbackSummary });
-        const staleSuffix = globalBest.staleAgo
-          ? ` · ${tr("quota.staleTooltip", "滞后（{ago}）", { ago: globalBest.staleAgo })}`
+        const staleSuffix = fallbackBest.staleAgo
+          ? ` · ${tr("quota.staleTooltip", "滞后（{ago}）", { ago: fallbackBest.staleAgo })}`
           : "";
         const shortLabel = tr("quota.fallbackShort", "兜底 {kind} {pct}", {
           kind: fallbackEngine,
@@ -812,17 +853,18 @@
         return {
           known: true,
           fallback: true,
-          fallbackKind: globalBest.kind,
-          fallbackName: globalBest.name,
-          fallbackMachine: globalBest.machine,
+          fallbackKind: fallbackBest.kind,
+          fallbackName: fallbackBest.name,
+          fallbackMachine: fallbackBest.machine,
+          fallbackMachineName: fallbackBest.machineName,
           min: overallMin,
           level,
           muted: false,
           activeMuted: activeInfo.muted,
           unavailableKind: activeInfo.reasonKind,
           activeReason: activeInfo.reason,
-          stale: !!globalBest.stale,
-          staleAgo: globalBest.staleAgo || "",
+          stale: !!fallbackBest.stale,
+          staleAgo: fallbackBest.staleAgo || "",
           tooltip,
           ariaLabel: tooltip,
           shortPct: `${overallMin}%`,
@@ -834,16 +876,16 @@
           activeMachine: ctx.machine,
           hasGlobalAlert: overAlerts.length > 0,
           bottleneck: {
-            machine: globalBest.machine,
-            kind: globalBest.kind,
-            poolIndex: globalBest.best.poolIndex,
-            winIndex: globalBest.best.winIndex,
-            group: globalBest.best.pool?.group || "",
-            label: globalBest.best.win?.label || globalBest.best.win?.id || "",
-            compact: !!globalBest.best.pool?.compact_full,
+            machine: fallbackBest.machine,
+            kind: fallbackBest.kind,
+            poolIndex: fallbackBest.best.poolIndex,
+            winIndex: fallbackBest.best.winIndex,
+            group: fallbackBest.best.pool?.group || "",
+            label: fallbackBest.best.win?.label || fallbackBest.best.win?.id || "",
+            compact: !!fallbackBest.best.pool?.compact_full,
             pct: overallMin,
-            over: !!globalBest.over,
-            enforcing: !!globalBest.enforcing,
+            over: !!fallbackBest.over,
+            enforcing: !!fallbackBest.enforcing,
           },
         };
       }
@@ -1043,9 +1085,9 @@
     return fetchError ? { ...snapshot, fetch_error: fetchError } : snapshot;
   }
 
-  function applyRing(el, val, level, muted = false) {
+  function applyRing(el, val, level, muted = false, fallback = false) {
     if (!el) return;
-    el.classList.remove("is-low", "is-exhausted", "is-unknown", "is-unavailable");
+    el.classList.remove("is-low", "is-exhausted", "is-unknown", "is-unavailable", "is-fallback");
     if (level === "unknown" || val === null || !Number.isFinite(val)) {
       el.classList.add("is-unknown");
       if (muted) el.classList.add("is-unavailable");
@@ -1056,6 +1098,10 @@
     const clamped = Math.max(0, Math.min(100, Math.round(val)));
     el.setAttribute("value", String(clamped));
     el.style.setProperty("--q-val", String(clamped));
+    if (fallback) {
+      el.classList.add("is-fallback");
+      return;
+    }
     if (level === "low") el.classList.add("is-low");
     if (level === "exhausted") el.classList.add("is-exhausted");
   }
@@ -1070,6 +1116,8 @@
 
     // The sidebar footer and narrow-rail quota triggers carry only the q-ring,
     // whose own color/value already encodes low/exhausted state (#t16489).
+    // Fallback triggers stay calmly neutral (is-fallback, never is-low /
+    // is-exhausted) so an unrelated engine never flashes alarming red/amber.
     // When no engine has valid numeric quota at all, hide the empty dashed ring
     // instead of occupying space; the full panel stays reachable via the Collie
     // header maintenance menu (#chp-quota-sub) and Settings.
@@ -1077,7 +1125,7 @@
     const navRing = $("#nav-quota-ring");
     if (navBtn) {
       navBtn.hidden = !showRing;
-      applyRing(navRing, sum.min, sum.level, muted);
+      applyRing(navRing, sum.min, sum.level, muted, isFallback);
       navBtn.title = sum.tooltip;
       navBtn.setAttribute("aria-label", sum.ariaLabel || sum.tooltip);
       navBtn.classList.toggle("is-quota-muted", muted);
@@ -1089,7 +1137,7 @@
     const railRing = $("#rail-quota-ring");
     if (railBtn) {
       railBtn.hidden = !showRing;
-      applyRing(railRing, sum.min, sum.level, muted);
+      applyRing(railRing, sum.min, sum.level, muted, isFallback);
       railBtn.title = sum.tooltip;
       railBtn.setAttribute("aria-label", sum.ariaLabel || sum.tooltip);
       railBtn.classList.toggle("is-quota-muted", muted);
@@ -1107,8 +1155,8 @@
     if (chpQuotaSub) {
       chpQuotaSub.textContent = sum.shortLabel || (sum.known ? (warn ? tr("quota.minPct", "最低 {pct}", { pct: sum.shortPct }) : sum.shortPct) : tr("common.view", "查看"));
       chpQuotaSub.title = sum.tooltip;
-      chpQuotaSub.classList.toggle("is-low", sum.level === "low");
-      chpQuotaSub.classList.toggle("is-exhausted", danger);
+      chpQuotaSub.classList.toggle("is-low", !isFallback && sum.level === "low");
+      chpQuotaSub.classList.toggle("is-exhausted", !isFallback && danger);
       chpQuotaSub.classList.toggle("is-muted", muted);
       chpQuotaSub.classList.toggle("is-fallback", isFallback);
       const chpQuotaBtn = chpQuotaSub.closest?.("button");
@@ -1435,7 +1483,9 @@
     const isScopedActive = sum.scope === "model" || sum.scope === "agent";
     const bnTagText = isScopedActive
       ? tr("quota.activeMinTag", "当前最低")
-      : tr("quota.minTag", "最低");
+      : sum.fallback
+        ? tr("quota.fallbackTag", "兜底")
+        : tr("quota.minTag", "最低");
     const multiMach = groups.length > 1;
     const parts = [];
 
@@ -1486,8 +1536,11 @@
       const fallbackAttr = sum.scope === "fallback" && sum.fallbackKind
         ? ` data-quota-ctx-fallback="${esc(sum.fallbackKind)}"`
         : "";
+      const fallbackMachAttr = sum.scope === "fallback" && multiMach
+        ? ` data-quota-ctx-fallback-machine="${esc(sum.fallbackMachine || "local")}"`
+        : "";
       parts.push(`
-        <div class="${hintCls}" data-quota-ctx-unavailable="true"${reasonAttr}${fallbackAttr}>
+        <div class="${hintCls}" data-quota-ctx-unavailable="true"${reasonAttr}${fallbackAttr}${fallbackMachAttr}>
           ${esc(sum.summary || sum.activeReason || tr("quota.activeUnavailableBanner", "{agent} 暂未获取到额度", { agent: activeContext.kind }))}
         </div>
       `);

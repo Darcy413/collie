@@ -1130,6 +1130,7 @@ for (const k of [
   "quota.activeNoQuota",
   "quota.fetchFailDetail",
   "quota.fallbackShort",
+  "quota.fallbackTag",
   "quota.fallbackShowing",
   "quota.fallbackLow",
   "quota.fallbackExhausted",
@@ -1467,27 +1468,28 @@ assert.strictEqual(sumCodexMain.level, "normal");
 assert.strictEqual(sumCodexMain.bottleneck.poolIndex, 0);
 assert.strictEqual(sumCodexMain.bottleneck.winIndex, 1);
 
-// 3h. Fallback when active agent has no numeric quota but other connected engines do (clearly disclosing both)
+// 3h. Fallback when active agent has no numeric quota but other connected engines do:
+// picks the healthiest available engine (highest remaining_pct: agy 78% > codex 62%) and clearly discloses both.
 const sumFallbackOptin = Q.summarizeQuota(normalSnap, nowMs, { kind: "claude", model: "sonnet" });
 assert.strictEqual(sumFallbackOptin.known, true, "optin active agent must fall back to valid connected engine when available");
 assert.strictEqual(sumFallbackOptin.fallback, true);
-assert.strictEqual(sumFallbackOptin.fallbackKind, "codex");
-assert.strictEqual(sumFallbackOptin.min, 62);
+assert.strictEqual(sumFallbackOptin.fallbackKind, "agy");
+assert.strictEqual(sumFallbackOptin.min, 78);
 assert.strictEqual(sumFallbackOptin.level, "normal");
 assert.strictEqual(sumFallbackOptin.scope, "fallback");
-assert.strictEqual(sumFallbackOptin.bottleneck.kind, "codex");
-assert.strictEqual(sumFallbackOptin.shortLabel, "兜底 codex 62%");
-assert.ok(sumFallbackOptin.tooltip.includes("Claude Code") && sumFallbackOptin.tooltip.includes("兜底展示") && sumFallbackOptin.tooltip.includes("codex") && sumFallbackOptin.tooltip.includes("62%"));
+assert.strictEqual(sumFallbackOptin.bottleneck.kind, "agy");
+assert.strictEqual(sumFallbackOptin.shortLabel, "兜底 agy 78%");
+assert.ok(sumFallbackOptin.tooltip.includes("Claude Code") && sumFallbackOptin.tooltip.includes("兜底展示") && sumFallbackOptin.tooltip.includes("agy") && sumFallbackOptin.tooltip.includes("78%"));
 
 const sumFallbackUntracked = Q.summarizeQuota(normalSnap, nowMs, { kind: "doubao", model: "Auto" });
 assert.strictEqual(sumFallbackUntracked.known, true, "untracked active agent must fall back to valid connected engine when available");
 assert.strictEqual(sumFallbackUntracked.fallback, true);
-assert.strictEqual(sumFallbackUntracked.fallbackKind, "codex");
-assert.strictEqual(sumFallbackUntracked.min, 62);
+assert.strictEqual(sumFallbackUntracked.fallbackKind, "agy");
+assert.strictEqual(sumFallbackUntracked.min, 78);
 assert.strictEqual(sumFallbackUntracked.level, "normal");
 assert.strictEqual(sumFallbackUntracked.scope, "fallback");
-assert.strictEqual(sumFallbackUntracked.shortLabel, "兜底 codex 62%");
-assert.ok(sumFallbackUntracked.tooltip.includes("doubao") && sumFallbackUntracked.tooltip.includes("未接入额度") && sumFallbackUntracked.tooltip.includes("兜底展示") && sumFallbackUntracked.tooltip.includes("codex") && sumFallbackUntracked.tooltip.includes("62%"));
+assert.strictEqual(sumFallbackUntracked.shortLabel, "兜底 agy 78%");
+assert.ok(sumFallbackUntracked.tooltip.includes("doubao") && sumFallbackUntracked.tooltip.includes("未接入额度") && sumFallbackUntracked.tooltip.includes("兜底展示") && sumFallbackUntracked.tooltip.includes("agy") && sumFallbackUntracked.tooltip.includes("78%"));
 
 // When NO engine has any valid numeric quota, stay unknown/unavailable and hide the empty ring
 const noNumericSnap = {
@@ -1986,8 +1988,12 @@ assert.strictEqual(navBtn.getAttribute("aria-expanded"), "false");
   assert.strictEqual(getEl("#nav-quota").hidden, false, "fallback engine available must keep #nav-quota visible");
   assert.strictEqual(getEl("#rail-quota").hidden, false, "fallback engine available must keep #rail-quota visible");
   assert.strictEqual(getEl("#nav-quota").classList.contains("is-quota-fallback"), true, "fallback trigger must carry is-quota-fallback class");
+  assert.strictEqual(getEl("#nav-quota-ring").classList.contains("is-fallback"), true, "fallback ring must carry calm is-fallback class");
+  assert.strictEqual(getEl("#rail-quota-ring").classList.contains("is-fallback"), true, "rail fallback ring must carry calm is-fallback class");
   assert.strictEqual(getEl("#nav-quota-ring").classList.contains("is-unknown"), false, "fallback ring must render valid percentage instead of dashed empty circle");
   assert.strictEqual(getEl("#nav-quota-ring").classList.contains("is-unavailable"), false);
+  assert.strictEqual(getEl("#nav-quota-ring").classList.contains("is-low"), false);
+  assert.strictEqual(getEl("#nav-quota-ring").classList.contains("is-exhausted"), false);
   assert.strictEqual(getEl("#nav-quota-ring").style.getPropertyValue("--q-val"), "75");
   assert.strictEqual(getEl("#chp-quota-sub").textContent, "兜底 agy 75%");
   assert.ok(!getEl("#chp-quota-sub").textContent.includes("无额度"), "must never display misleading 无额度");
@@ -2002,6 +2008,7 @@ assert.strictEqual(navBtn.getAttribute("aria-expanded"), "false");
   assert.strictEqual(getEl("#nav-quota").getAttribute("aria-label"), getEl("#nav-quota").title);
   const fallbackHtml = getEl("#qp-body").innerHTML;
   assert.ok(fallbackHtml.includes('data-quota-ctx-unavailable="true"') && fallbackHtml.includes('data-quota-ctx-fallback="agy"'), "popover must show honest context hint with fallback disclosure");
+  assert.ok(fallbackHtml.includes(">兜底</span>"), "fallback bucket row must carry calm 兜底 tag instead of 最低/当前最低");
   assert.ok(!fallbackHtml.includes("当前最低"), "fallback engine must not be highlighted as active bottleneck (当前最低)");
 
   // When NO engine has valid numeric quota at all, hide footer/rail ring triggers and keep popover reachable via manual fallback positioning
@@ -2090,6 +2097,12 @@ assert.strictEqual(navBtn.getAttribute("aria-expanded"), "false");
   assert.strictEqual((cssSrc.match(/--q-muted-ring:/g) || []).length >= 3, true, "web/quota.css must define --q-muted-ring for light, prefers-color-scheme dark, and data-theme=dark");
   assert.strictEqual((cssSrc.match(/--q-muted-fg:/g) || []).length >= 3, true, "web/quota.css must define --q-muted-fg across themes");
   assert.strictEqual((cssSrc.match(/--q-muted-sub:/g) || []).length >= 3, true, "web/quota.css must define --q-muted-sub across themes");
+  assert.strictEqual((cssSrc.match(/--q-fallback-ring:/g) || []).length >= 3, true, "web/quota.css must define --q-fallback-ring across themes");
+  assert.strictEqual((cssSrc.match(/--q-fallback-track:/g) || []).length >= 3, true, "web/quota.css must define --q-fallback-track across themes");
+  assert.ok(cssSrc.includes("progress.q-ring.is-fallback"), "calm fallback ring style must exist");
+  assert.ok(cssSrc.includes(".q-ring-box:has(> progress.q-ring.is-exhausted:not(.is-fallback))::after"), "CSS red center dot must explicitly exclude .is-fallback");
+  const fallbackRingBlock = cssSrc.match(/progress\.q-ring\.is-fallback\s*\{[^}]*\}/);
+  assert.ok(fallbackRingBlock && !/danger|attn/i.test(fallbackRingBlock[0]), "fallback ring must use calm neutral tokens, never red/amber");
   assert.ok(cssSrc.includes("progress.q-ring.is-unavailable"), "muted dashed ring style must exist");
   assert.ok(cssSrc.includes(".qp-ctx-hint.is-unavailable"), "frameless muted active hint style must exist");
   assert.ok(cssSrc.includes(".qa-sec.is-unavailable") && cssSrc.includes(".qa-err-detail"), "muted error section and secondary detail styles must exist");
@@ -2188,6 +2201,7 @@ assert.strictEqual(navBtn.getAttribute("aria-expanded"), "false");
     assert.strictEqual(navBtn.hidden, false, lang + ": active valid engine must show #nav-quota");
     assert.strictEqual(railBtn.hidden, false, lang + ": active valid engine must show #rail-quota");
     assert.strictEqual(navBtn.classList.contains("is-quota-fallback"), false, lang + ": active valid engine must NOT mark fallback");
+    assert.strictEqual(ring.classList.contains("is-fallback"), false, lang + ": active valid engine ring must NOT carry is-fallback");
     assert.strictEqual(ring.style.getPropertyValue("--q-val"), "75");
     assert.strictEqual(ring.classList.contains("is-unknown"), false);
     assert.strictEqual(menuSub.textContent, "75%");
@@ -2199,6 +2213,7 @@ assert.strictEqual(navBtn.getAttribute("aria-expanded"), "false");
     TQ.open(navBtn);
     assert.strictEqual(navBtn.hidden, false, lang + ": active 0% exhausted must show #nav-quota");
     assert.strictEqual(navBtn.classList.contains("is-quota-fallback"), false);
+    assert.strictEqual(ring.classList.contains("is-fallback"), false);
     assert.strictEqual(ring.classList.contains("is-exhausted"), true, lang + ": true 0% must activate exhausted danger ring");
     assert.strictEqual(ring.classList.contains("is-unknown"), false);
     assert.strictEqual(ring.classList.contains("is-unavailable"), false);
@@ -2207,7 +2222,7 @@ assert.strictEqual(navBtn.getAttribute("aria-expanded"), "false");
     assert.ok(navBtn.title.includes(lang === "en" ? "Quota exhausted" : "额度已用尽") && navBtn.title.includes("0%"));
     assert.ok(getTEl("#qp-body").innerHTML.includes('data-quota-over-alert="true"'), lang + ": true 0% must render pinned over-limit alert");
 
-    // ─── Scenario B: Current engine unavailable (503 / degraded-503 / non-rolling), other engine valid -> fallback ───
+    // ─── Scenario B: Current engine unavailable (503 / degraded-503 / non-rolling), other engine valid -> calm healthiest fallback ───
     TQ.onEvent(validAndErrSnap);
     TQ.setContext({ kind: "err-gw", model: "model-x", source: "router" });
     const fbBodyHtml = getTEl("#qp-body").innerHTML;
@@ -2215,12 +2230,17 @@ assert.strictEqual(navBtn.getAttribute("aria-expanded"), "false");
     assert.strictEqual(railBtn.hidden, false, lang + ": fallback must keep #rail-quota visible");
     assert.strictEqual(navBtn.classList.contains("is-quota-fallback"), true, lang + ": fallback must mark #nav-quota");
     assert.strictEqual(railBtn.classList.contains("is-quota-fallback"), true, lang + ": fallback must mark #rail-quota");
+    assert.strictEqual(ring.classList.contains("is-fallback"), true, lang + ": fallback ring must carry is-fallback");
+    assert.strictEqual(railRing.classList.contains("is-fallback"), true, lang + ": rail fallback ring must carry is-fallback");
     assert.strictEqual(ring.classList.contains("is-unknown"), false, lang + ": fallback ring must show valid percentage");
+    assert.strictEqual(ring.classList.contains("is-low"), false, lang + ": fallback ring must NOT carry is-low");
     assert.strictEqual(ring.classList.contains("is-exhausted"), false, lang + ": healthy fallback must NOT look exhausted");
     assert.strictEqual(ring.style.getPropertyValue("--q-val"), "75");
     assert.strictEqual(railRing.style.getPropertyValue("--q-val"), "75");
     assert.strictEqual(menuSub.textContent, lang === "en" ? "Fallback agy 75%" : "兜底 agy 75%");
     assert.strictEqual(menuSub.classList.contains("is-fallback"), true);
+    assert.strictEqual(menuSub.classList.contains("is-low"), false);
+    assert.strictEqual(menuSub.classList.contains("is-exhausted"), false);
     assert.strictEqual(navBtn.getAttribute("aria-label"), navBtn.title);
     assert.ok(
       navBtn.title.includes(lang === "en" ? "Quota unavailable for Upstream Gateway" : "Upstream Gateway 暂未获取到额度") &&
@@ -2231,6 +2251,7 @@ assert.strictEqual(navBtn.getAttribute("aria-expanded"), "false");
     );
     assert.ok(!navBtn.title.includes("无额度") && !navBtn.title.includes("No quota"), lang + ": fallback tooltip must never say 无额度/No quota");
     assert.ok(fbBodyHtml.includes('class="qp-ctx-hint is-unavailable"') && fbBodyHtml.includes('data-quota-ctx-reason="error"') && fbBodyHtml.includes('data-quota-ctx-fallback="agy"'), lang + ": panel must show frameless muted unavailable hint with fallback attr");
+    assert.ok(fbBodyHtml.includes(lang === "en" ? ">Fallback</span>" : ">兜底</span>"), lang + ": panel must tag fallback bucket with Fallback/兜底");
     assert.ok(fbBodyHtml.includes('class="qa-sec is-unavailable" data-quota-kind="err-gw" data-quota-status="unavailable"'), lang + ": error section must carry muted class without stale amber");
     assert.ok(fbBodyHtml.includes('href="https://console.example.com/quota"'), lang + ": error section must retain safe external console link");
     assert.ok(fbBodyHtml.includes('class="qa-err-detail" data-quota-err-detail="true"') && fbBodyHtml.includes("HTTP 503 Service Unavailable"), lang + ": specific error reason must be demoted to secondary detail");
@@ -2244,7 +2265,40 @@ assert.strictEqual(navBtn.getAttribute("aria-expanded"), "false");
     assert.strictEqual(sumDeg503Fb.activeMuted, true);
     assert.strictEqual(sumDeg503Fb.shortLabel, lang === "en" ? "Fallback agy 75%" : "兜底 agy 75%");
 
-    // Exhausted fallback (current engine 503, only other valid engine is 0% exhausted) clearly distinguishes fallback exhaustion from active engine
+    // Mixed healthy + low + exhausted fallback candidates: MUST pick highest remaining_pct (75%), never 0% or 12%, and never flash red/amber
+    const lowOtherAgent = {
+      kind: "low-gw", name: "Low Engine", plan: "Pro", status: "ok", source: "plugin",
+      updated_at: "2026-11-28T10:00:00Z",
+      pools: [{ group: "Core", windows: [{ id: "5h", label: "5 小时", remaining_pct: 12, resets_at: "2026-11-28T12:00:00Z" }] }],
+    };
+    const mixedFallbackSnap = {
+      updated_at: "2026-11-28T10:00:00Z",
+      agents: [threeSnap.agents[0], threeSnap.agents[3], lowOtherAgent, healthyOtherAgent],
+    };
+    TQ.onEvent(mixedFallbackSnap);
+    TQ.setContext({ kind: "err-gw", model: "model-x", source: "router" });
+    assert.strictEqual(ring.style.getPropertyValue("--q-val"), "75", lang + ": fallback must pick healthiest 75% over 0% and 12%");
+    assert.strictEqual(ring.classList.contains("is-fallback"), true);
+    assert.strictEqual(ring.classList.contains("is-low"), false);
+    assert.strictEqual(ring.classList.contains("is-exhausted"), false);
+
+    // Low-only (>0% vs 0%) fallback picks 12% over 0% and stays calmly neutral (no is-low amber alert on fallback ring)
+    const lowVsZeroSnap = {
+      updated_at: "2026-11-28T10:00:00Z",
+      agents: [threeSnap.agents[0], threeSnap.agents[3], lowOtherAgent],
+    };
+    TQ.onEvent(lowVsZeroSnap);
+    TQ.setContext({ kind: "err-gw", model: "model-x", source: "router" });
+    assert.strictEqual(ring.style.getPropertyValue("--q-val"), "12", lang + ": fallback must prefer available 12% over exhausted 0%");
+    assert.strictEqual(ring.classList.contains("is-fallback"), true);
+    assert.strictEqual(ring.classList.contains("is-low"), false, lang + ": fallback ring must NEVER activate is-low amber");
+    assert.strictEqual(ring.classList.contains("is-exhausted"), false, lang + ": fallback ring must NEVER activate is-exhausted red");
+    assert.strictEqual(menuSub.classList.contains("is-fallback"), true);
+    assert.strictEqual(menuSub.classList.contains("is-low"), false);
+    assert.strictEqual(menuSub.classList.contains("is-exhausted"), false);
+
+    // Exhausted fallback (current engine 503, only other valid engine is 0% exhausted):
+    // degrades to 0% fallback with clear attribution, yet NEVER activates red is-exhausted ring/dot!
     const sumErrExhaustedFb = TQ.summarizeQuota(threeSnap, nowMs, { kind: "err-gw", model: "model-x", source: "router" });
     assert.strictEqual(sumErrExhaustedFb.fallback, true);
     assert.strictEqual(sumErrExhaustedFb.fallbackKind, "exhausted-gw");
@@ -2255,10 +2309,76 @@ assert.strictEqual(navBtn.getAttribute("aria-expanded"), "false");
         sumErrExhaustedFb.tooltip.includes("exhausted-gw"),
       lang + ": exhausted fallback tooltip must attribute 0% to fallback engine, got: " + sumErrExhaustedFb.tooltip,
     );
+    TQ.onEvent(threeSnap);
+    TQ.setContext({ kind: "err-gw", model: "model-x", source: "router" });
+    assert.strictEqual(navBtn.hidden, false, lang + ": all-0% fallback still degrades to visible calm ring");
+    assert.strictEqual(navBtn.classList.contains("is-quota-fallback"), true);
+    assert.strictEqual(ring.style.getPropertyValue("--q-val"), "0");
+    assert.strictEqual(ring.classList.contains("is-fallback"), true, lang + ": 0% fallback ring must use calm is-fallback");
+    assert.strictEqual(railRing.classList.contains("is-fallback"), true, lang + ": rail 0% fallback ring must use calm is-fallback");
+    assert.strictEqual(ring.classList.contains("is-exhausted"), false, lang + ": 0% fallback ring must NEVER activate red is-exhausted");
+    assert.strictEqual(railRing.classList.contains("is-exhausted"), false, lang + ": rail 0% fallback ring must NEVER activate red is-exhausted");
+    assert.strictEqual(ring.classList.contains("is-low"), false);
+    assert.strictEqual(menuSub.classList.contains("is-fallback"), true);
+    assert.strictEqual(menuSub.classList.contains("is-exhausted"), false, lang + ": 0% fallback maintenance label must not flash exhausted");
+
+    // Multi-machine fallback: local-first among healthy, remote healthy beats local 0%, tie preserves traversal order, machine name always disclosed
+    const mmFallbackSnap = {
+      updated_at: "2026-11-28T10:00:00Z",
+      machines: [
+        {
+          machine: "mac", name: "MacBook", local: false, online: true, updated_at: "2026-11-28T10:00:00Z",
+          agents: [
+            { kind: "agy", name: "Antigravity", status: "ok", pools: [{ group: "Gemini", windows: [{ id: "5h", label: "5 小时", remaining_pct: 96 }] }] },
+          ],
+        },
+        {
+          machine: "", name: "hub-host", local: true, online: true, updated_at: "2026-11-28T10:00:00Z",
+          agents: [
+            threeSnap.agents[0],
+            threeSnap.agents[3], // local 0%
+            { kind: "codex", name: "Codex", status: "ok", pools: [{ group: "", windows: [{ id: "5h", label: "5 小时", remaining_pct: 70 }] }] },
+            { kind: "tie-first", name: "Tie First", status: "ok", pools: [{ group: "", windows: [{ id: "5h", label: "5 小时", remaining_pct: 80 }] }] },
+            { kind: "tie-second", name: "Tie Second", status: "ok", pools: [{ group: "", windows: [{ id: "5h", label: "5 小时", remaining_pct: 80 }] }] },
+          ],
+        },
+      ],
+    };
+    const mmLocalFirst = TQ.summarizeQuota(mmFallbackSnap, nowMs, { kind: "err-gw", source: "router" });
+    assert.strictEqual(mmLocalFirst.fallback, true);
+    assert.strictEqual(mmLocalFirst.fallbackMachine, "");
+    assert.strictEqual(mmLocalFirst.fallbackKind, "tie-first", lang + ": local healthy highest (80%) must beat remote 96% and break ties by traversal order");
+    assert.strictEqual(mmLocalFirst.min, 80);
+    assert.ok(mmLocalFirst.tooltip.includes("hub-host/tie-first") && mmLocalFirst.summary.includes("hub-host/tie-first"), lang + ": multi-machine fallback must disclose machine+engine even for unique kind");
+
+    const mmRemoteHealthySnap = {
+      updated_at: "2026-11-28T10:00:00Z",
+      machines: [
+        {
+          machine: "", name: "hub-host", local: true, online: true, updated_at: "2026-11-28T10:00:00Z",
+          agents: [threeSnap.agents[0], threeSnap.agents[3]], // local only has err + 0%
+        },
+        {
+          machine: "mac", name: "MacBook", local: false, online: true, updated_at: "2026-11-28T10:00:00Z",
+          agents: [
+            { kind: "codex", name: "Codex", status: "ok", pools: [{ group: "", windows: [{ id: "5h", label: "5 小时", remaining_pct: 64 }] }] },
+            { kind: "agy", name: "Antigravity", status: "ok", pools: [{ group: "Gemini", windows: [{ id: "5h", label: "5 小时", remaining_pct: 88 }] }] },
+          ],
+        },
+      ],
+    };
+    TQ.onEvent(mmRemoteHealthySnap);
+    TQ.setContext({ kind: "err-gw", source: "router" });
+    assert.strictEqual(ring.style.getPropertyValue("--q-val"), "88", lang + ": remote healthy 88% must beat local exhausted 0%");
+    assert.strictEqual(ring.classList.contains("is-fallback"), true);
+    assert.strictEqual(ring.classList.contains("is-exhausted"), false);
+    assert.ok(navBtn.title.includes("MacBook/agy") && navBtn.title.includes("88%"), lang + ": tooltip must identify remote machine and engine");
+    const mmRemoteBody = getTEl("#qp-body").innerHTML;
+    assert.ok(mmRemoteBody.includes("MacBook/agy") && mmRemoteBody.includes('data-quota-ctx-fallback-machine="mac"'), lang + ": expanded popover must identify remote fallback machine and engine");
 
     // ─── Scenario C: NO engine has any valid numeric quota -> hide empty dashed ring triggers ───
     // C1. Only error agents
-    const errOnlySnap = { updated_at: "2026-11-28T10:00:00Z", agents: [threeSnap.agents[0], threeSnap.agents[1]] };
+    const errOnlySnap = { updated_at: "2026-11-28T10:00:00Z", agents: [threeSnap.agents[0], threeSnap.agents[1]], machines: [] };
     TQ.onEvent(errOnlySnap);
     TQ.setContext({ kind: "err-gw", model: "model-x", source: "router" });
     assert.strictEqual(navBtn.hidden, true, lang + ": all-error must hide #nav-quota empty dashed ring");
