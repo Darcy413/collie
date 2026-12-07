@@ -3162,7 +3162,7 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
   .pending-list { animation: none; }
 }
 .cbox {
-  display: flex; flex-direction: column; border: 1px solid var(--line-2); border-radius: 18px; background: var(--bg);
+  display: flex; flex-direction: column; border: 1px solid var(--line-2); border-radius: 18px; background: var(--composer-bg, var(--bg));
   box-shadow: var(--shadow); transition: border-color .15s;
 }
 .cbox:focus-within { border-color: var(--fg-3); }

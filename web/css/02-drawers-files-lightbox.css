@@ -1590,7 +1590,7 @@ a.td-worker.is-ended:hover { color: var(--fg-2); }
 }
 .td-cbox {
   display: flex; flex-direction: column; border: 1px solid var(--line-2); border-radius: 15px;
-  background: var(--bg); transition: border-color .15s, box-shadow .15s, background .15s;
+  background: var(--composer-bg, var(--bg)); transition: border-color .15s, box-shadow .15s, background .15s;
 }
 .td-cbox:focus-within { border-color: var(--fg-3); box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--fg) 7%, transparent); }
 .td-foot.drop .td-cbox {
