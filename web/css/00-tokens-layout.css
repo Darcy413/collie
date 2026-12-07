@@ -166,8 +166,11 @@
   --z-popover-fallback-scrim: 998;
   --z-popover-fallback: 999;
   --z-boot-offline: 9999;
-  --sans: -apple-system, BlinkMacSystemFont, "Inter", "PingFang SC", "Hiragino Sans GB", "Segoe UI", sans-serif;
-  --mono: "JetBrains Mono", "SF Mono", ui-monospace, "MesloLGS NF", "Symbols Nerd Font Mono", Menlo, Consolas, monospace;
+  --font-sans: -apple-system, BlinkMacSystemFont, "Inter", "PingFang SC", "Hiragino Sans GB", "Segoe UI", sans-serif;
+  --font-serif: ui-serif, Georgia, "Songti SC", "STSong", "Noto Serif CJK SC", "Source Han Serif SC", "Source Han Serif CN", "Times New Roman", serif;
+  --font-mono: "JetBrains Mono", "SF Mono", ui-monospace, "MesloLGS NF", "Symbols Nerd Font Mono", Menlo, Consolas, monospace;
+  --sans: var(--font-sans);
+  --mono: var(--font-mono);
   --collie-bg: var(--bg);
   --collie-surface: var(--bg-2);
   --collie-surface-2: var(--bg-3);
@@ -1264,6 +1267,13 @@
   --attn-solid: #ededeb;
   --on-attn: #111113;
   --on-attn-solid: #111113;
+}
+/* Reading font presets (orthogonal to light/dark theme & coat palettes; --mono stays untouched) */
+:root[data-font="serif"] {
+  --sans: var(--font-serif);
+}
+:root[data-font="mono"] {
+  --sans: var(--font-mono);
 }
 
 * { box-sizing: border-box; }

@@ -998,6 +998,20 @@ a.foot-status:focus-visible { outline: none; box-shadow: 0 0 0 2.5px color-mix(i
 :root[data-text="small"] { --msg-fs: 14px; --msg-fs-m: 14.5px; }
 :root[data-text="large"] { --msg-fs: 17px; --msg-fs-m: 17px; }
 :root[data-text="large"] .composer textarea { font-size: 16px; }
+:root[data-font="serif"] .msg.assistant { line-height: 1.82; }
+:root[data-font="serif"] .msg.user { line-height: 1.66; }
+:root[data-font="serif"] .msg.assistant :is(h2, h3, h4) { letter-spacing: 0; }
+:root[data-font="mono"] { --msg-fs: 14px; --msg-fs-m: 14.5px; }
+:root[data-font="mono"][data-text="small"] { --msg-fs: 13px; --msg-fs-m: 13.5px; }
+:root[data-font="mono"][data-text="large"] { --msg-fs: 16px; --msg-fs-m: 16px; }
+:root[data-font="mono"] body { font-size: 13.5px; line-height: 1.55; }
+:root[data-font="mono"] .msg.assistant { line-height: 1.72; }
+:root[data-font="mono"] .msg.user { line-height: 1.62; }
+:root[data-font="mono"] .msg code { font-size: .92em; }
+:root[data-font="mono"] .msg.assistant :is(h2, h3, h4) { font-size: 14.5px; letter-spacing: -.015em; }
+:root[data-font="mono"] .coat-name { font-size: 12px; letter-spacing: -.02em; }
+:root[data-font="mono"] .coat-def { font-size: 9.5px; padding: 1px 4px; }
+:root[data-font="mono"] .coat-tone { font-size: 10.5px; letter-spacing: -.01em; }
 
 /* preferences & unified settings */
 .prefs { max-width: 680px; }
@@ -1120,6 +1134,46 @@ a.foot-status:focus-visible { outline: none; box-shadow: 0 0 0 2.5px color-mix(i
 @media (prefers-reduced-motion: reduce) {
   .coat-opt, .coat-chk { transition: none; }
   .coat-opt:active { transform: none; }
+}
+.font-seg {
+  height: auto;
+  min-block-size: 32px;
+  box-shadow: none;
+}
+.font-seg button {
+  height: auto;
+  min-block-size: 26px;
+  padding: 3px 11px;
+  line-height: 1.25;
+  box-shadow: none;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+.font-seg button.on { box-shadow: none; }
+.font-seg button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+  box-shadow: none;
+}
+.font-seg button.font-opt-sans { font-family: var(--font-sans); }
+.font-seg button.font-opt-serif { font-family: var(--font-serif); }
+.font-seg button.font-opt-mono {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  letter-spacing: -.01em;
+}
+@media (max-width: 760px) {
+  .font-seg button { padding: 3px 9px; }
+}
+@media (pointer: coarse) {
+  .font-seg { min-block-size: 36px; }
+  .font-seg button { min-block-size: 32px; }
+}
+@media (forced-colors: active) {
+  .font-seg button:focus-visible { outline: 2px solid CanvasText; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .font-seg button { transition: none; }
 }
 .accent-pick {
   display: inline-flex; align-items: center; gap: 6px; flex: none; flex-wrap: nowrap;
