@@ -987,7 +987,7 @@ a.foot-status:focus-visible { outline: none; box-shadow: 0 0 0 2.5px color-mix(i
   #v-collie .working-row.say > .avatar { margin-top: 0; }
   #v-collie .say.in-active-thread::before { left: -9px; }
   #v-collie .thread > .say:not(.working-row) + .say.cont {
-    --say-cont-pt: 16px;
+    --say-cont-pt: 22px;
     margin-top: calc(24px - var(--thread-gap));
   }
   #v-collie .say > .msg.flash::before {

@@ -48,19 +48,21 @@ assert.ok(appSrc.indexOf("cont ? \"\" :") !== -1, "avatar must still be gated on
 assert.ok(appSrc.indexOf("<img src=\"/icon.svg\" alt=\"\">") !== -1, "avatar img markup must remain");
 
 // 2) Static CSS contracts: same-run cont rows stay frameless (no bubble, no
-//    .msg-meta-row, no .cont-anchor) and separate with breathing whitespace plus
-//    a 1px body-column-aligned fading hairline on ::after (leaving ::before free
-//    for .in-active-thread). Desktop reserves 26-28px above the hairline (strictly
-//    clearing the 21px floating .msg-acts bar) and 16-18px padding-top below;
-//    mobile <=760px compacts cleanly while still clearing 21-22px .msg-acts.
+//    .msg-meta-row, no .cont-anchor) and separate with balanced whitespace plus
+//    a whisper-light 1px body-column-aligned fading hairline on ::after (leaving
+//    ::before free for .in-active-thread). Desktop balances 24-26px above the
+//    hairline (strictly clearing the 21px floating .msg-acts bar) with 22-24px
+//    padding-top below; mobile <=760px keeps 22-26px above and 21-24px below.
+//    The hairline anchors at 0% using diluted var(--line) (no --line-2) and
+//    fades cleanly to transparent by 45-50% width.
 assert.ok(
   cssSrc.indexOf(".msg.assistant > :has(+ :is(.reply-receipt, .reply-receipt-wrap, .inplace-receipts)) { margin-bottom: 6px; }") !== -1,
   "intra-message prose→receipt margin must tighten to 6px so receipt groups closely with its message",
 );
 const contDesktopMatch = cssSrc.match(
-  /#v-collie \.thread > \.say:not\(\.working-row\) \+ \.say\.cont \{\s*--say-cont-pt:\s*(\d+)px;\s*margin-top:\s*calc\((\d+)px - var\(--thread-gap\)\);\s*padding-top:\s*var\(--say-cont-pt\);\s*\}/,
+  /#v-collie \.thread > \.say:not\(\.working-row\) \+ \.say\.cont \{\s*--say-cont-pt:\s*(\d+)px;\s*--say-cont-line-a:\s*(\d+)%;\s*--say-cont-line-m:\s*(\d+)%;\s*margin-top:\s*calc\((\d+)px - var\(--thread-gap\)\);\s*padding-top:\s*var\(--say-cont-pt\);\s*\}/,
 );
-assert.ok(contDesktopMatch, "cont boundary must be scoped to #v-collie .thread > .say:not(.working-row) + .say.cont with --say-cont-pt and margin-top");
+assert.ok(contDesktopMatch, "cont boundary must be scoped to #v-collie .thread > .say:not(.working-row) + .say.cont with --say-cont-pt, hairline alpha tokens, and margin-top");
 assert.ok(!/(?:^|\n)\.thread > (?:\.say(?::not\([^)]*\))? \+ )?\.say\.cont\s*\{/.test(cssSrc), ".say.cont boundary rule must not leak outside #v-collie scope");
 assert.ok(cssSrc.indexOf("#v-collie .thread > .say.cont { margin-top: calc(32px - var(--thread-gap)); }") === -1, "old unscoped 32px dividerless .say.cont rule must be replaced");
 assert.ok(cssSrc.indexOf(".say.cont { margin-top: calc(36px - var(--thread-gap)); }") === -1, "inverted 36px cont rhythm must be gone");
@@ -78,12 +80,15 @@ assert.ok(
   "next message row after a Collie reply must keep a 40px effective band below the floating action bar",
 );
 const contPadTop = Number(contDesktopMatch[1]);
-const contAboveGap = Number(contDesktopMatch[2]);
+const contLightAlpha = Number(contDesktopMatch[2]);
+const contAboveGap = Number(contDesktopMatch[4]);
 const humanTurnMatch = cssSrc.match(/#v-collie \.thread > \.mine \+ \.say:not\(\.working-row\) \{ margin-top: calc\((\d+)px - var\(--thread-gap\)\); \}/);
 const turnGapMatch = cssSrc.match(/#v-collie \.thread > \.say:not\(\.working-row\) \+ \.mine \{ margin-top: calc\((\d+)px - var\(--thread-gap\)\); \}/);
 assert.ok(humanTurnMatch && turnGapMatch, "must parse human→Collie and Collie→human gap values");
-assert.ok(contAboveGap >= 26 && contAboveGap <= 28, "desktop gap above hairline must stay in 26-28px to clear 21px .msg-acts, got " + contAboveGap);
-assert.ok(contPadTop >= 16 && contPadTop <= 18, "desktop padding-top below hairline must stay in 16-18px, got " + contPadTop);
+assert.ok(contAboveGap >= 24 && contAboveGap <= 26, "desktop gap above hairline must stay in 24-26px to clear 21px .msg-acts while centering visually, got " + contAboveGap);
+assert.ok(contPadTop >= 22 && contPadTop <= 24, "desktop padding-top below hairline must stay in 22-24px for balanced breathing room, got " + contPadTop);
+assert.ok(Math.abs(contAboveGap - (contPadTop - 1)) <= 4, "desktop hairline must stay visually centered between above/below air");
+assert.ok(contLightAlpha > 0 && contLightAlpha < 100, "light hairline alpha must be strictly lighter than solid --line, got " + contLightAlpha);
 assert.ok(Number(humanTurnMatch[1]) >= 32 && Number(humanTurnMatch[1]) <= 36, "human→Collie gap must stay in 32-36px, got " + humanTurnMatch[1]);
 assert.ok(Number(turnGapMatch[1]) >= 38 && Number(turnGapMatch[1]) <= 42, "turn gap must stay in 38-42px, got " + turnGapMatch[1]);
 assert.ok(cssSrc.indexOf(".say.cont .avatar { border-color: transparent; background: none; visibility: hidden; }") !== -1, ".say.cont .avatar must keep grid gutter while hiding duplicate avatar");
@@ -98,17 +103,19 @@ assert.ok(
   && hairlineBody.includes("height: 1px;")
   && hairlineBody.includes("pointer-events: none;")
   && hairlineBody.includes("linear-gradient(")
-  && hairlineBody.includes("var(--line-2)")
-  && hairlineBody.includes("var(--line)"),
-  "hairline ::after must align to body column and fade via --line/--line-2 tokens",
+  && hairlineBody.includes("color-mix(in oklab, var(--line)")
+  && !hairlineBody.includes("var(--line-2)"),
+  "hairline ::after must align to body column and fade via diluted var(--line) in oklab without heavy --line-2",
 );
+const fadeStop = hairlineBody.match(/transparent\s+(\d+)%/);
+assert.ok(fadeStop && Number(fadeStop[1]) >= 45 && Number(fadeStop[1]) <= 50, "hairline must fade to transparent within 45-50% width");
 assert.ok(
   !/transition\s*:|animation\s*:|transform\s*:|will-change\s*:/.test(hairlineBody),
   "hairline ::after must stay purely static (zero scroll ghosting or hover transition)",
 );
 assert.ok(
   !/:hover[^{]*\.say\.cont::after|:focus-within[^{]*\.say\.cont::after/.test(cssSrc),
-  "hairline ::after must not flicker/hide on hover (26-28px gap clears .msg-acts natively)",
+  "hairline ::after must not flicker/hide on hover (24-26px gap clears .msg-acts natively)",
 );
 assert.ok(
   cssSrc.indexOf("#v-collie .thread > .say:not(.working-row) + .say.cont.in-active-thread::before") !== -1,
