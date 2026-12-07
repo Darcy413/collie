@@ -674,12 +674,15 @@ func (sp *Super) SpawnWithTopic(kind, cwd, task, thread, name, label, by, machin
 			w.IdleSince = &now
 			sp.transitionWorkerStatusLocked(w, workerStatusIdle, workerTransitionSpawnReady)
 		}
+		// Queue the task brief under sp.mu before signalling started so a fast
+		// stopWorker or respawn cannot race ahead and leave an orphan queued
+		// brief (or inject this generation's brief into a successor). The brief
+		// is delivered like any other trigger, so it waits politely if the
+		// worker is stuck on a startup dialog.
+		sp.ingestLocked("system", thread, routerName, workerBrief(bin, w), "", name, name)
 		sp.changedLocked()
 		sp.mu.Unlock()
 		tell(nil)
-		// The task brief is delivered like any other trigger, so it waits
-		// politely if the worker is stuck on a startup dialog.
-		sp.Ingest("system", thread, routerName, workerBrief(bin, w), "", name, name)
 		if sp.s != nil {
 			// Stale same-topic error workers are cleaned up only after the spawn
 			// has been acknowledged and its brief delivered, and off the spawn

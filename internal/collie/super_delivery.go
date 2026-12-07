@@ -521,9 +521,28 @@ const (
 	workerBriefFooterMarker = "\n\n" + workerBriefFooterHeading
 )
 
+// workerBriefFooterIndex locates the trailing collaboration notes footer
+// appended by workerBrief. Matching from the end and validating the footer's
+// structure prevents an embedded mention inside the task body from shadowing
+// the real footer and bypassing the 6000-rune spill cap.
+func workerBriefFooterIndex(text string) int {
+	idx := strings.LastIndex(text, workerBriefFooterMarker)
+	if idx <= 0 {
+		return -1
+	}
+	foot := text[idx:]
+	if !strings.HasPrefix(foot, workerBriefFooterMarker+" for worker ") {
+		return -1
+	}
+	if strings.Contains(foot[2:], "\n\n") || !strings.Contains(foot, "\n- ") || strings.Count(foot[2:], "\n") > 3 {
+		return -1
+	}
+	return idx
+}
+
 func formatTriggerBody(target string, t *Trigger, bin string) string {
 	bin = orStr(strings.TrimSpace(bin), "collie")
-	text := strings.TrimSpace(t.Text)
+	text := strings.TrimSpace(strings.ToValidUTF8(t.Text, "\ufffd"))
 	limit := defaultDeliverSpillRunes
 	isWorkerSystem := target != routerName && t.Source == "system"
 	if isWorkerSystem {
@@ -537,7 +556,7 @@ func formatTriggerBody(target string, t *Trigger, bin string) string {
 		// preserve the trailing collaboration footer so the worker never loses its
 		// report/BLOCKED instructions.
 		if isWorkerSystem {
-			if idx := strings.Index(text, workerBriefFooterMarker); idx > 0 {
+			if idx := workerBriefFooterIndex(text); idx > 0 {
 				head := []rune(text[:idx])
 				foot := text[idx:]
 				headLimit := limit - len([]rune(foot))
@@ -546,6 +565,8 @@ func formatTriggerBody(target string, t *Trigger, bin string) string {
 				}
 				if len(head) > headLimit {
 					body = string(head[:headLimit]) + spillNote + foot
+				} else if !strings.Contains(foot, "BLOCKED:") {
+					body = string(runes[:limit]) + spillNote
 				}
 			} else {
 				body = string(runes[:limit]) + spillNote

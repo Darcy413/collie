@@ -88,12 +88,15 @@ func hasWorkingSpinnerTitle(title string) bool {
 }
 
 // screenLooksActivelyWorking reports whether the bottom area of a detection
-// screen displays a live working/interrupt cue (as opposed to finished output
-// or a static completed-turn summary such as "✻ Worked for 12s").
+// screen displays a live working/interrupt cue (as opposed to finished output,
+// a static completed-turn summary such as "✻ Worked for 12s", or an active
+// interactive approval/question dialog whose footer says "Esc to cancel").
 func screenLooksActivelyWorking(screen string) bool {
+	matched := false
 	for _, l := range bottomNonEmptyLines(screen, 12) {
 		if activeInterruptRe.MatchString(l) || brailleSpinnerRe.MatchString(l) {
-			return true
+			matched = true
+			break
 		}
 		if activeGlyphSpinnerRe.MatchString(l) {
 			if completedSummaryRe.MatchString(l) &&
@@ -102,28 +105,34 @@ func screenLooksActivelyWorking(screen string) bool {
 				!strings.Contains(l, "↓") {
 				continue
 			}
-			return true
+			matched = true
+			break
 		}
 		if strings.HasPrefix(l, "•") || strings.HasPrefix(l, "·") || strings.HasPrefix(l, "*") {
 			if _, meta := splitCounters(l); meta != "" {
-				return true
+				matched = true
+				break
 			}
 			if activeWorkingVerbRe.MatchString(l) && (strings.Contains(l, "…") || strings.Contains(l, "...")) {
-				return true
+				matched = true
+				break
 			}
 		}
 	}
-	return false
+	if !matched {
+		return false
+	}
+	return !screenAsks(screen)
 }
 
 // screenLooksIdle reports whether a pane's screen positively shows an idle
-// prompt or shortcut footer with no dialog, no active working cue, and no
-// background-task footer.
+// prompt or shortcut footer with no dialog, no active working cue, no
+// background-task footer, and no bare shell prompt.
 func screenLooksIdle(screen string) bool {
 	if strings.TrimSpace(screen) == "" {
 		return false
 	}
-	if screenAsks(screen) || screenLooksActivelyWorking(screen) || hasBackground(screen) {
+	if screenAsks(screen) || screenLooksActivelyWorking(screen) || hasBackground(screen) || screenLooksLikeBareShell(screen) {
 		return false
 	}
 	for _, l := range bottomNonEmptyLines(screen, 8) {

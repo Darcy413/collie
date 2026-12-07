@@ -131,7 +131,10 @@ func (sp *Super) optionCardOpenLocked(e *Entry) bool {
 // receipt in a duplicate cluster jumps straight to the currently live card
 // instead of walking a chain of intermediate receipts.
 func (sp *Super) markSupersededLocked(e *Entry, newerID string, at time.Time) bool {
-	if !sp.optionCardOpenLocked(e) {
+	if !sp.optionCardOpenLocked(e) || newerID == "" || newerID == e.ID {
+		return false
+	}
+	if newer := sp.findEntryLocked(newerID); newer != nil && newer.Pick != nil && newer.Pick.State == PickStateSuperseded {
 		return false
 	}
 	if sp.st.Dismissed == nil {
@@ -146,7 +149,7 @@ func (sp *Super) markSupersededLocked(e *Entry, newerID string, at time.Time) bo
 	sp.revokeApprovalForEntryLocked(e.ID)
 	sp.persistEntryMutationLocked(e)
 	for _, x := range sp.st.Entries {
-		if x != nil && x != e && x.Pick != nil &&
+		if x != nil && x != e && x.ID != newerID && x.Pick != nil &&
 			x.Pick.State == PickStateSuperseded && x.Pick.By == e.ID {
 			x.Pick.By = newerID
 		}
@@ -248,6 +251,11 @@ func (sp *Super) supersedeDuplicatesOnWriteLocked(newE *Entry) []string {
 // IDs closed. Caller holds sp.mu.
 func (sp *Super) supersedeExactPeersOnPickLocked(target *Entry, now time.Time) []string {
 	if target == nil || target.ID == "" || len(target.Options) == 0 {
+		return nil
+	}
+	// Only an answered card ("picked" or "custom") may supersede exact-duplicate
+	// peers; an already-superseded or receded card must never sweep live peers.
+	if target.Pick == nil || (target.Pick.State != "picked" && target.Pick.State != "custom") {
 		return nil
 	}
 	if now.IsZero() {

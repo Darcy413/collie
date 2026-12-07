@@ -246,14 +246,17 @@ func (s *Server) superSay(w http.ResponseWriter, r *http.Request) {
 	}
 	isInPlace := !isSilentPick && body.InPlace && re != nil && re.Entry != ""
 	var entryID, recededID, pickedLabel string
+	resolvedPickTarget := false
 	text := body.Text
 	if isSilentPick {
 		pickedLabel = strings.TrimSpace(body.Text)
+		wasResolvable := pickTarget.Pick == nil || pickTarget.Pick.State == PickStateReceded
 		pickTarget.Pick = &DecisionPick{State: "picked", Text: pickedLabel, At: now}
 		sp.untrackPendingLocked(pickTarget.ID)
 		sp.persistEntryMutationLocked(pickTarget)
 		entryID = pickTarget.ID
 		sp.changedLocked()
+		resolvedPickTarget = wasResolvable
 		text = "[The human picked option \"" + clip(oneLine(pickedLabel), 300) + "\" in reply to your message \"" + clip(pickTarget.Text, 240) + "\"]\n" + pickedLabel
 	} else {
 		beforeIdx := len(sp.st.Entries)
@@ -281,7 +284,7 @@ func (s *Server) superSay(w http.ResponseWriter, r *http.Request) {
 		entryID = e.ID
 		if reTarget != nil {
 			// #t17337 Rule 1: quoted text reply settles the referenced --opt or --check card.
-			sp.resolveQuotedPendingLocked(reTarget, mainThread, body.Text, now, isInPlace)
+			resolvedPickTarget = sp.resolveQuotedPendingLocked(reTarget, mainThread, body.Text, now, isInPlace) && reTarget == pickTarget
 		} else if re == nil && reRef == "" {
 			// #t17337 Rule 2: unquoted reply gently recedes ONLY an immediately
 			// preceding same-topic --opt card sent within 5 minutes (keeping buttons clickable).
@@ -299,11 +302,12 @@ func (s *Server) superSay(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	// #t17087: answering one card of an exact-duplicate cluster closes the
-	// other recent copies too (both the click and the card-note paths set
-	// pickTarget.Pick above). The pending-diff below then syncs their
-	// external cards as resolved.
+	// other recent copies too (only when this request actually resolved an
+	// open/receded card; quoting an already-superseded or already-picked card
+	// must never sweep newer live peers). The pending-diff below then syncs
+	// their external cards as resolved.
 	var sweptPeerIDs []string
-	if pickTarget != nil && len(pickTarget.Options) > 0 {
+	if resolvedPickTarget && pickTarget != nil && len(pickTarget.Options) > 0 {
 		sweptPeerIDs = sp.supersedeExactPeersOnPickLocked(pickTarget, now)
 	}
 	if hint := s.buildComposerSpawnHints(body, sp.st.Settings); len(hint) > 0 {

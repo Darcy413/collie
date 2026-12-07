@@ -129,6 +129,7 @@ func cleanTopic(s string) string {
 	if s == "" {
 		return ""
 	}
+	s = strings.ToValidUTF8(s, "\ufffd")
 	s = strings.Map(func(r rune) rune {
 		if r == '\r' || r == '\n' || r == '\t' {
 			return ' '
@@ -368,6 +369,7 @@ func cleanSourceLabel(s string) string {
 	if s == "" {
 		return ""
 	}
+	s = strings.ToValidUTF8(s, "\ufffd")
 	s = strings.Map(func(r rune) rune {
 		if r == '\r' || r == '\n' || r == '\t' {
 			return ' '
@@ -470,6 +472,7 @@ func cleanSourceContext(s string) string {
 	if s == "" {
 		return ""
 	}
+	s = strings.ToValidUTF8(s, "\ufffd")
 	s = strings.ReplaceAll(s, "\r\n", "\n")
 	s = strings.ReplaceAll(s, "\r", "\n")
 	s = strings.Map(func(r rune) rune {

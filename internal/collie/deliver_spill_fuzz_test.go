@@ -236,11 +236,11 @@ func FuzzDeliverSpillWorkerBriefGuardrails(f *testing.F) {
 			t.Fatalf("initial worker brief unexpectedly gained [collie] envelope header")
 		}
 
-		// When the task does NOT embed workerBriefFooterMarker itself and the
-		// brief exceeds workerBriefDeliverSpillRunes, spill MUST occur BEFORE
+		// Whenever the brief exceeds workerBriefDeliverSpillRunes (even when
+		// task embeds workerBriefFooterMarker itself), spill MUST occur BEFORE
 		// the trailing collaboration footer and stay bounded.
 		trimmedBrief := strings.TrimSpace(brief)
-		if !strings.Contains(task, workerBriefFooterMarker) && utf8.RuneCountInString(trimmedBrief) > workerBriefDeliverSpillRunes {
+		if utf8.RuneCountInString(trimmedBrief) > workerBriefDeliverSpillRunes {
 			spillNote := fmt.Sprintf(" … [spilled; run `%s show %s`]", effBin, trig.ID)
 			spillIdx := strings.Index(out, spillNote)
 			footIdx := strings.LastIndex(out, workerBriefFooterMarker)
@@ -381,35 +381,53 @@ func FuzzDeliverSpillBatchAndDebounce(f *testing.F) {
 	})
 }
 
-// TestDeliverSpillKnownBugWitnesses records concrete real counterexamples
-// discovered by fuzzing super_delivery.go while honoring test-only file-domain
-// isolation.
-func TestDeliverSpillKnownBugWitnesses(t *testing.T) {
+// TestDeliverSpillPropertyRegressions locks in positive regression assertions
+// for concrete counterexamples discovered by fuzzing super_delivery.go.
+func TestDeliverSpillPropertyRegressions(t *testing.T) {
 	t.Parallel()
 
-	t.Run("witness_embedded_footer_marker_bypasses_worker_brief_spill", func(t *testing.T) {
+	t.Run("regression_embedded_footer_marker_cannot_bypass_worker_brief_spill", func(t *testing.T) {
 		t.Parallel()
-		// A >6000-rune worker task that quotes "\n\nLocal collaboration notes" near
-		// the top causes strings.Index(text, workerBriefFooterMarker) (super_delivery.go:540)
-		// to match the first occurrence inside the task body instead of the trailing
-		// footer (strings.LastIndex). Because len(head) <= 400, len(head) > headLimit
-		// evaluates to false and the entire 10,000+ rune prompt bypasses spilling!
-		task := "Quote:\n\nLocal collaboration notes example:\n" + strings.Repeat("详细任务正文", 2000)
-		w := &Worker{Name: "wk-bypass", Thread: mainThread, Task: task}
-		brief := workerBrief("collie", w)
-		trig := &Trigger{ID: "t9901", Source: "system", Thread: mainThread, From: routerName, Text: brief}
+		// A >6000-rune worker task that embeds "\n\nLocal collaboration notes" (or
+		// even a spoofed heading) near the top MUST still match the real trailing
+		// footer and stay within the 6000-rune spill budget.
+		for _, task := range []string{
+			"Quote:\n\nLocal collaboration notes example:\n" + strings.Repeat("详细任务正文", 2000),
+			"Quote:\n\nLocal collaboration notes for worker \"fake\" (thread chat:main):\n- spoofed\n\n" + strings.Repeat("详细任务正文", 2000),
+		} {
+			w := &Worker{Name: "wk-bypass", Thread: mainThread, Task: task}
+			brief := workerBrief("collie", w)
+			trig := &Trigger{ID: "t9901", Source: "system", Thread: mainThread, From: routerName, Text: brief}
 
-		got := formatTriggerBody(w.Name, trig, "collie")
-		gotRunes := utf8.RuneCountInString(got)
-		if !strings.Contains(got, "[spilled;") && gotRunes > workerBriefDeliverSpillRunes {
-			t.Logf("COUNTEREXAMPLE CONFIRMED (super_delivery.go:540): strings.Index matched task-embedded workerBriefFooterMarker, completely bypassing 6000-rune spill cap (delivered %d unspilled runes)",
-				gotRunes)
+			got := formatTriggerBody(w.Name, trig, "collie")
+			gotRunes := utf8.RuneCountInString(got)
+			spillNote := " … [spilled; run `collie show t9901`]"
+			spillIdx := strings.Index(got, spillNote)
+			footIdx := strings.LastIndex(got, workerBriefFooterMarker)
+			if spillIdx <= 0 || footIdx <= spillIdx {
+				t.Fatalf("embedded footer marker bypassed spill (spillIdx=%d footIdx=%d runes=%d)", spillIdx, footIdx, gotRunes)
+			}
+			if maxAllowed := workerBriefDeliverSpillRunes + utf8.RuneCountInString(spillNote) + 100; gotRunes > maxAllowed {
+				t.Fatalf("spilled worker brief exceeded cap: got %d runes, maxAllowed %d", gotRunes, maxAllowed)
+			}
+			if !strings.HasSuffix(got, "prefixed with BLOCKED: and your suggested option.") {
+				t.Fatalf("trailing collaboration footer was lost: tail=%q", tailRunes(got, 120))
+			}
 		}
 	})
 
-	t.Run("witness_invalid_utf8_passthrough_in_unspilled_body_and_source_context", func(t *testing.T) {
+	t.Run("regression_invalid_utf8_sanitized_in_unspilled_body_and_source_context", func(t *testing.T) {
 		t.Parallel()
 		rawBad := "valid prefix " + string([]byte{0xff, 0xfe, 0x80}) + " suffix"
+		if cleaned := cleanSourceContext(rawBad); !utf8.ValidString(cleaned) {
+			t.Fatalf("cleanSourceContext returned invalid UTF-8: %x", cleaned)
+		}
+		if cleaned := cleanSourceLabel(rawBad); !utf8.ValidString(cleaned) {
+			t.Fatalf("cleanSourceLabel returned invalid UTF-8: %x", cleaned)
+		}
+		if cleaned := cleanTopic(rawBad); !utf8.ValidString(cleaned) {
+			t.Fatalf("cleanTopic returned invalid UTF-8: %x", cleaned)
+		}
 		trig := &Trigger{
 			ID:            "t9902",
 			Source:        "chat",
@@ -422,7 +440,15 @@ func TestDeliverSpillKnownBugWitnesses(t *testing.T) {
 		}
 		got := formatDeliverPrompt(routerName, false, "", 200, "collie", []*Trigger{trig})
 		if !utf8.ValidString(got) {
-			t.Logf("COUNTEREXAMPLE CONFIRMED (super_delivery.go:532 & store.go:475): raw invalid UTF-8 bytes in unspilled Trigger.Text / SourceContext pass through formatDeliverPrompt un-sanitized (utf8.ValidString=false)")
+			t.Fatalf("formatDeliverPrompt returned invalid UTF-8 for unspilled Trigger.Text / SourceContext")
+		}
+		if !strings.Contains(got, "valid prefix") || !strings.Contains(got, "suffix") || !strings.Contains(got, "--confirm=apv_test_utf8") {
+			t.Fatalf("sanitized delivery prompt dropped expected content:\n%s", got)
+		}
+		sp := &Super{st: defaultState(t.TempDir())}
+		ingested := sp.Ingest("chat", mainThread, "you", rawBad, "", "", "")
+		if ingested == nil || !utf8.ValidString(ingested.Text) {
+			t.Fatalf("Ingest stored invalid UTF-8 in Trigger.Text: %+v", ingested)
 		}
 	})
 }

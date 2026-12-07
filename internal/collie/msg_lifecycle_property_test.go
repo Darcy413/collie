@@ -400,27 +400,16 @@ func TestMsgLifecycleAndPendingPropertyEventStream(t *testing.T) {
 						payload["client_msg_id"] = cid
 					}
 					if rng.Intn(3) == 0 && len(optCardIDs) > 0 {
-						// Select from still-open or soft-receded option cards; quoting an
-						// already-superseded card triggers a known production bug documented
-						// in TestMsgLifecyclePropertyKnownBugWitnesses (superapi_chat.go:306).
-						sp.mu.Lock()
-						var quotable []string
-						for _, id := range optCardIDs {
-							if e := sp.findEntryLocked(id); e != nil && (e.Pick == nil || e.Pick.State == PickStateReceded) {
-								quotable = append(quotable, id)
-							}
+						// Quote any historical option card (open, receded, already-picked, or
+						// already-superseded) to continuously exercise the supersession guards.
+						ref := optCardIDs[rng.Intn(len(optCardIDs))]
+						if rng.Intn(2) == 0 {
+							payload["re"] = ref
+						} else {
+							payload["reply_to"] = ref
 						}
-						sp.mu.Unlock()
-						if len(quotable) > 0 {
-							ref := quotable[rng.Intn(len(quotable))]
-							if rng.Intn(2) == 0 {
-								payload["re"] = ref
-							} else {
-								payload["reply_to"] = ref
-							}
-							if rng.Intn(2) == 0 {
-								payload["in_place"] = true
-							}
+						if rng.Intn(2) == 0 {
+							payload["in_place"] = true
 						}
 					} else if rng.Intn(4) == 0 && len(checkCardIDs) > 0 {
 						for id := range checkCardIDs {
@@ -894,12 +883,11 @@ func TestMsgLifecyclePropertyConcurrentRace(t *testing.T) {
 	sp.mu.Unlock()
 }
 
-// TestMsgLifecyclePropertyKnownBugWitnesses documents concrete counterexamples
-// uncovered by the random state-machine property tests while keeping strict
-// test-only file-domain isolation.
-func TestMsgLifecyclePropertyKnownBugWitnesses(t *testing.T) {
+// TestMsgLifecyclePropertyRegressions locks in positive regression assertions
+// for concrete counterexamples uncovered by the random state-machine property tests.
+func TestMsgLifecyclePropertyRegressions(t *testing.T) {
 	t.Parallel()
-	t.Run("witness_quoting_superseded_card_destroys_live_peer_and_creates_self_cycle", func(t *testing.T) {
+	t.Run("regression_quoting_superseded_card_preserves_live_peer_and_no_self_cycle", func(t *testing.T) {
 		t.Parallel()
 		_, sp, _, call := newMLPropHarness(t)
 		opts := []string{"Ship now", "Wait"}
@@ -920,12 +908,8 @@ func TestMsgLifecyclePropertyKnownBugWitnesses(t *testing.T) {
 		}
 		sp.mu.Unlock()
 
-		// Minimal counterexample discovered by seed_5005 step 78:
 		// User sends a plain quoted reply referencing the already-superseded card c1.
-		// superapi_chat.go:284 ignores resolveQuotedPendingLocked's false return and
-		// line 306 unconditionally calls supersedeExactPeersOnPickLocked(c1, now),
-		// which marks the live pending card c2 as superseded BY c1, and chain
-		// compression in dup_opts.go:148-153 rewrites c1.Pick.By to c1.ID (self-cycle)!
+		// Must NOT sweep live peer c2 and must NEVER create a self-cycle c1.Pick.By == c1.ID.
 		rec := call(http.MethodPost, "/api/super/say", map[string]any{
 			"text": "referencing older superseded card",
 			"re":   c1.ID,
@@ -938,15 +922,29 @@ func TestMsgLifecyclePropertyKnownBugWitnesses(t *testing.T) {
 		e1After := sp.findEntryLocked(c1.ID)
 		e2After := sp.findEntryLocked(c2.ID)
 		pendAfter := sp.pendingForThreadLocked(mainThread, time.Now())
+		// Direct defense-in-depth check on dup_opts helpers too.
+		if swept := sp.supersedeExactPeersOnPickLocked(e1After, time.Now()); len(swept) != 0 {
+			sp.mu.Unlock()
+			t.Fatalf("supersedeExactPeersOnPickLocked on superseded card swept %v", swept)
+		}
+		if sp.markSupersededLocked(e2After, e1After.ID, time.Now()) {
+			sp.mu.Unlock()
+			t.Fatalf("markSupersededLocked allowed superseded card %s to supersede live card %s", e1After.ID, e2After.ID)
+		}
 		sp.mu.Unlock()
 
-		if e1After.Pick != nil && e1After.Pick.By == c1.ID && e2After.Pick != nil && e2After.Pick.State == PickStateSuperseded {
-			t.Logf("COUNTEREXAMPLE CONFIRMED (superapi_chat.go:306 & dup_opts.go:148-153): quoting already-superseded card %s destroyed live pending card %s (Pick=%+v, pendingLen=%d) and created self-cycle %s.Pick.By=%q",
-				c1.ID, c2.ID, e2After.Pick, len(pendAfter), c1.ID, e1After.Pick.By)
+		if e1After.Pick == nil || e1After.Pick.State != PickStateSuperseded || e1After.Pick.By != c2.ID {
+			t.Fatalf("c1.Pick mutated or self-cycled: got %+v, want superseded by %s", e1After.Pick, c2.ID)
+		}
+		if e2After.Pick != nil {
+			t.Fatalf("live pending card c2 was destroyed by quoting superseded c1: c2.Pick=%+v", e2After.Pick)
+		}
+		if len(pendAfter) != 1 || pendAfter[0].ID != c2.ID {
+			t.Fatalf("pending = %+v, want solely %s", pendAfter, c2.ID)
 		}
 	})
 
-	t.Run("witness_quoting_already_picked_card_destroys_newer_open_duplicate", func(t *testing.T) {
+	t.Run("regression_quoting_already_picked_card_preserves_newer_open_duplicate", func(t *testing.T) {
 		t.Parallel()
 		_, sp, _, call := newMLPropHarness(t)
 		opts := []string{"Deploy", "Hold"}
@@ -975,12 +973,18 @@ func TestMsgLifecyclePropertyKnownBugWitnesses(t *testing.T) {
 		}
 
 		sp.mu.Lock()
+		e1After := sp.findEntryLocked(c1.ID)
 		e2After := sp.findEntryLocked(c2.ID)
 		pendAfter := sp.pendingForThreadLocked(mainThread, time.Now())
 		sp.mu.Unlock()
-		if e2After.Pick != nil && e2After.Pick.State == PickStateSuperseded && len(pendAfter) == 0 {
-			t.Logf("COUNTEREXAMPLE CONFIRMED (superapi_chat.go:306): quoting already-picked card %s silently destroyed newer open pending card %s (Pick=%+v)",
-				c1.ID, c2.ID, e2After.Pick)
+		if e1After.Pick == nil || e1After.Pick.State != "picked" || e1After.Pick.Text != "Deploy" {
+			t.Fatalf("already-picked c1.Pick mutated: %+v", e1After.Pick)
+		}
+		if e2After.Pick != nil {
+			t.Fatalf("quoting already-picked c1 destroyed newer open pending card c2: Pick=%+v", e2After.Pick)
+		}
+		if len(pendAfter) != 1 || pendAfter[0].ID != c2.ID {
+			t.Fatalf("pending = %+v, want solely %s", pendAfter, c2.ID)
 		}
 	})
 }

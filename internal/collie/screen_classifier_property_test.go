@@ -52,8 +52,9 @@ func scPropAssertHardInvariants(t *testing.T, label, screen string, r scPropResu
 		}
 	}
 
-	// 2. Idle mutual exclusion: idle MUST NEVER coincide with actively working,
-	//    background tasks, or an interactive approval/question dialog.
+	// 2. Idle & asks mutual exclusion: idle MUST NEVER coincide with actively
+	//    working, background tasks, an interactive approval/question dialog, or
+	//    a bare shell; approval dialogs MUST NEVER coincide with actively working.
 	if r.idle && r.working {
 		t.Fatalf("%s: contradiction: screenLooksIdle && screenLooksActivelyWorking both true\nscreen:\n%q", label, screen)
 	}
@@ -62,6 +63,12 @@ func scPropAssertHardInvariants(t *testing.T, label, screen string, r scPropResu
 	}
 	if r.idle && r.asks {
 		t.Fatalf("%s: contradiction: screenLooksIdle && screenAsks both true\nscreen:\n%q", label, screen)
+	}
+	if r.idle && r.bareShell {
+		t.Fatalf("%s: contradiction: screenLooksIdle && screenLooksLikeBareShell both true\nscreen:\n%q", label, screen)
+	}
+	if r.asks && r.working {
+		t.Fatalf("%s: contradiction: screenAsks && screenLooksActivelyWorking both true\nscreen:\n%q", label, screen)
 	}
 
 	// 3. Codex-ready mutual exclusion: ready MUST NEVER coincide with asks,
@@ -266,8 +273,8 @@ func TestScreenClassifierPropertyMutualExclusion(t *testing.T) {
 				t.Fatalf("pure-bg/%d misclassified: %+v\nscreen:\n%s", i, rb, bgScreen)
 			}
 
-			// D. Pure interactive dialog WITHOUT "Esc to cancel" (see Witness 1 for Esc to cancel).
-			cleanDialogs := dialogBlocks[:3]
+			// D. Pure interactive dialog (including standard "Esc to cancel" trust/approval dialogs).
+			cleanDialogs := dialogBlocks[:4]
 			dlg := cleanDialogs[rng.Intn(len(cleanDialogs))]
 			dlgScreen := strings.Join([]string{prose, sep, dlg}, "\n")
 			rd := scPropClassify(dlgScreen)
@@ -322,62 +329,73 @@ func TestScreenClassifierPropertyMutualExclusion(t *testing.T) {
 	})
 }
 
-// TestScreenClassifierPropertyKnownBugWitnesses records concrete classifier
-// contradictions uncovered during property testing (kept non-failing here due
-// to strict test-only file-domain isolation; tracked in the report).
-func TestScreenClassifierPropertyKnownBugWitnesses(t *testing.T) {
+// TestScreenClassifierPropertyRegressions locks in positive regression
+// assertions for concrete classifier contradictions uncovered during property
+// testing.
+func TestScreenClassifierPropertyRegressions(t *testing.T) {
 	t.Parallel()
 
-	t.Run("witness_approval_dialog_esc_to_cancel_triggers_actively_working", func(t *testing.T) {
+	t.Run("regression_approval_dialog_esc_to_cancel_is_asks_not_working", func(t *testing.T) {
 		t.Parallel()
-		// Every standard trust/permission dialog ends with "Esc to cancel", which
-		// matches activeInterruptRe in dream.go:52 -> BOTH screenAsks and
-		// screenLooksActivelyWorking return true simultaneously!
+		// Standard trust/permission dialog ending with "Esc to cancel" MUST be
+		// classified as screenAsks=true and screenLooksActivelyWorking=false.
 		screen := "Do you trust this folder?\n❯ 1. Yes, I trust this folder\n  2. No, exit\nEnter to confirm · Esc to cancel\n"
-		asks := screenAsks(screen)
-		working := screenLooksActivelyWorking(screen)
-		if asks && working {
-			t.Logf("COUNTEREXAMPLE CONFIRMED (dream.go:52,93 & super_loop.go:1219): approval dialog with 'Esc to cancel' simultaneously satisfies screenAsks=true AND screenLooksActivelyWorking=true")
+		r := scPropClassify(screen)
+		scPropAssertHardInvariants(t, "esc-to-cancel-dialog", screen, r)
+		if !r.asks || r.working || r.idle {
+			t.Fatalf("approval dialog with 'Esc to cancel' misclassified: %+v (want asks=true working=false idle=false)", r)
 		}
 	})
 
-	t.Run("witness_two_line_shell_prompt_matches_both_idle_and_bare_shell", func(t *testing.T) {
+	t.Run("regression_two_line_shell_prompt_is_bare_shell_not_idle", func(t *testing.T) {
 		t.Parallel()
-		// Two-line prompt (e.g. Starship/Powerline style) has both a bare shell
-		// line and a standalone "❯ " line -> screenLooksIdle and
-		// screenLooksLikeBareShell both return true simultaneously.
+		// Two-line prompt (e.g. Starship/Powerline style) without agent UI
+		// footer MUST be classified as bare shell, never idle agent.
 		screen := "user@devbox:~/project$ \n❯ \n"
-		idle := screenLooksIdle(screen)
-		bare := screenLooksLikeBareShell(screen)
-		if idle && bare {
-			t.Logf("COUNTEREXAMPLE CONFIRMED (dream.go:122 vs worker_liveness.go:165): two-line shell prompt simultaneously satisfies screenLooksIdle=true AND screenLooksLikeBareShell=true")
+		r := scPropClassify(screen)
+		scPropAssertHardInvariants(t, "two-line-shell", screen, r)
+		if !r.bareShell || r.idle {
+			t.Fatalf("two-line bare shell prompt misclassified: %+v (want bareShell=true idle=false)", r)
 		}
 	})
 
-	t.Run("witness_footerless_idle_prompt_scans_prose_above_for_hasBackground", func(t *testing.T) {
+	t.Run("regression_footerless_idle_prompt_ignores_prose_above_for_hasBackground", func(t *testing.T) {
 		t.Parallel()
-		// When no footer appears below "❯ ", sawFooter remains false in
-		// background.go:36-41, so matchBottomFooter crosses the prompt line and
-		// falsely flags plain prose above the prompt as an active background task.
-		screen := "Summary: 1 background task running on another host\n❯ \n"
-		bg := hasBackground(screen)
-		idle := screenLooksIdle(screen)
-		if bg && !idle {
-			t.Logf("COUNTEREXAMPLE CONFIRMED (background.go:32-51): prose above footerless idle prompt falsely triggers hasBackground=true (and suppresses screenLooksIdle)")
+		// Prose above a footerless idle prompt MUST NOT cross the prompt
+		// boundary to trigger hasBackground or suppress screenLooksIdle.
+		for _, screen := range []string{
+			"Summary: 1 background task running on another host\n❯ \n",
+			"Notes: 1 shell still running earlier, now stopped.\n❯ \n",
+			"1 background task running on another host\n❯ \n",
+		} {
+			r := scPropClassify(screen)
+			scPropAssertHardInvariants(t, "footerless-prose", screen, r)
+			if r.bg || !r.idle {
+				t.Fatalf("prose above footerless idle prompt misclassified (%q): %+v (want bg=false idle=true)", screen, r)
+			}
 		}
 	})
 
-	t.Run("witness_idleBelowRe_drift_from_idleFooterLineRe_on_numbered_list", func(t *testing.T) {
+	t.Run("regression_idleBelow_matches_all_idleFooterLineRe_variants", func(t *testing.T) {
 		t.Parallel()
-		// A numbered list mentioning "Enter to confirm" above an idle mode footer
-		// like "bypass permissions on" (present in dream.go:58 idleFooterLineRe
-		// but missing from chat_approval.go:196 idleBelowRe) causes screenAsks=true
-		// despite an idle footer below the list.
-		screen := "Steps to run:\n1. Open terminal\n2. Confirm settings\nEnter to confirm\n  bypass permissions on\n"
-		a := parseApproval(screen)
-		asks := screenAsks(screen)
-		if asks && !a.idleBelow {
-			t.Logf("COUNTEREXAMPLE CONFIRMED (chat_approval.go:196 vs dream.go:58): idle footer 'bypass permissions on' not in idleBelowRe, so numbered list + hint above it gives screenAsks=true (idleBelow=false)")
+		// Every idle mode/context footer recognized by idleFooterLineRe must
+		// also disqualify numbered lists above it in parseApproval/screenAsks.
+		footers := []string{
+			"  bypass permissions on",
+			"  accept edits on",
+			"  plan mode on",
+			"  auto mode on",
+			"  85% context left",
+			"  model · 72% left",
+		}
+		for _, footer := range footers {
+			screen := "Steps to run:\n1. Open terminal\n2. Confirm settings\nEnter to confirm\n" + footer + "\n"
+			a := parseApproval(screen)
+			r := scPropClassify(screen)
+			scPropAssertHardInvariants(t, "idle-below/"+strings.TrimSpace(footer), screen, r)
+			if !a.idleBelow || r.asks {
+				t.Fatalf("footer %q failed idleBelow check: idleBelow=%v asks=%v", footer, a.idleBelow, r.asks)
+			}
 		}
 	})
 }

@@ -1748,6 +1748,7 @@ func (sp *Super) isPeerFYIEntry(entryID string) bool {
 }
 
 func (sp *Super) ingestLocked(source, thread, from, text, key, target, ref string) *Trigger {
+	text = strings.ToValidUTF8(text, "\ufffd")
 	if key != "" {
 		for i := len(sp.st.Triggers) - 1; i >= 0 && i > len(sp.st.Triggers)-400; i-- {
 			if sp.st.Triggers[i].Key == key {

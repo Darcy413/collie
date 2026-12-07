@@ -9,6 +9,7 @@ import (
 	"net"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -663,12 +664,9 @@ func TestWorkerLifecyclePropertyStateMachine(t *testing.T) {
 				case <-time.After(3 * time.Second):
 					t.Fatalf("seed=%d: SpawnWithTopic(%s) timed out", seed, name)
 				}
-				// Wait for this generation's spawn goroutine to pass its post-tell(nil)
-				// sp.Ingest(workerBrief) call (see witness_spawn_tell_before_ingest_races_with_stop
-				// for the real super_workers.go:681-684 scheduling race).
-				ingestDeadline := time.Now().Add(500 * time.Millisecond)
-				for time.Now().Before(ingestDeadline) && countBriefs() <= preBriefs {
-					time.Sleep(1 * time.Millisecond)
+				// Brief must be queued atomically before <-started returns.
+				if countBriefs() <= preBriefs {
+					t.Fatalf("seed=%d: SpawnWithTopic(%s) returned started without queuing initial brief", seed, name)
 				}
 				// Ensure clock stays >= new generation's CreatedAt.
 				clk.advance(time.Second)
@@ -1211,12 +1209,11 @@ func TestWorkerLifecyclePropertyCrossGenConcurrentRace(t *testing.T) {
 	})
 }
 
-// TestWorkerLifecyclePropertyKnownBugWitnesses documents concrete real
-// counterexamples uncovered while fuzzing/property-testing the worker
-// lifecycle state machine (kept non-failing here due to strict test-only
-// file-domain isolation; tracked in the report for follow-up production fixes).
-func TestWorkerLifecyclePropertyKnownBugWitnesses(t *testing.T) {
-	t.Run("witness_watchdogAt_missing_generation_recheck_after_read", func(t *testing.T) {
+// TestWorkerLifecyclePropertyRegressions locks in positive regression assertions
+// for concrete counterexamples uncovered while fuzzing/property-testing the
+// worker lifecycle state machine.
+func TestWorkerLifecyclePropertyRegressions(t *testing.T) {
+	t.Run("regression_watchdogAt_rechecks_generation_and_stopped_after_read", func(t *testing.T) {
 		srv, sp, _, remoteNode, clk, dir := newWLPropEnv(t)
 		ctx := context.Background()
 
@@ -1276,10 +1273,88 @@ func TestWorkerLifecyclePropertyKnownBugWitnesses(t *testing.T) {
 		sp.mu.Lock()
 		orphanScreen, hasOrphanScreen := sp.lastScreen["wk-wd"]
 		orphanWD, hasOrphanWD := sp.workerWatchdog["wk-wd"]
+		var wdTriggers int
+		for _, tr := range sp.st.Triggers {
+			if tr != nil && tr.From == "watchdog" && tr.Ref == "wk-wd" {
+				wdTriggers++
+			}
+		}
 		sp.mu.Unlock()
-		if hasOrphanScreen || hasOrphanWD {
-			t.Logf("COUNTEREXAMPLE CONFIRMED (super_watchdog.go:85-123): watchdogAt lacked generation/Stopped re-check after pane.read, leaving orphan state on stopped worker wk-wd: lastScreen=%+v workerWatchdog=%+v",
-				orphanScreen, orphanWD)
+		if hasOrphanScreen || hasOrphanWD || wdTriggers > 0 {
+			t.Fatalf("watchdogAt wrote stale state after stop: lastScreen=%+v(%v) workerWatchdog=%+v(%v) wdTriggers=%d",
+				orphanScreen, hasOrphanScreen, orphanWD, hasOrphanWD, wdTriggers)
+		}
+
+		// Respawn generation 2 while another watchdogAt read of G2's pane races with
+		// a stop+respawn to G3: G2's stale read must not clobber G3's fresh state.
+		w2, st2, err := sp.SpawnWithTopic("claude", dir, "wd-g2", mainThread, "wk-wd", "", routerName, "box", "", "", false, "", "", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := <-st2; err != nil {
+			t.Fatal(err)
+		}
+		sp.mu.Lock()
+		w2.Status = "working"
+		g2Pane := w2.PaneID
+		sp.lastScreen["wk-wd"] = screenMark{hash: progressHash("g2-stuck"), since: clk.now().Add(-20 * time.Minute)}
+		sp.mu.Unlock()
+		remoteNode.setPaneStatus(g2Pane, "working", "g2-stuck")
+
+		read2Entered := make(chan struct{}, 1)
+		read2Release := make(chan struct{})
+		localG2Pane, _ := split(g2Pane)
+		remoteNode.mu.Lock()
+		remoteNode.onRead = func(paneID string) (string, bool, error) {
+			if paneID == g2Pane || paneID == localG2Pane {
+				select {
+				case read2Entered <- struct{}{}:
+				default:
+				}
+				<-read2Release
+				return "g2-stuck", true, nil
+			}
+			return "g3-fresh", true, nil
+		}
+		remoteNode.mu.Unlock()
+
+		live2 := map[string]liveAgent{
+			"wk-wd": {Name: "wk-wd", Pane: g2Pane, Kind: "claude", Status: "working"},
+		}
+		wd2Done := make(chan struct{})
+		go func() {
+			defer close(wd2Done)
+			sp.watchdogAt(ctx, live2, true, false, clk.now())
+		}()
+		select {
+		case <-read2Entered:
+		case <-time.After(3 * time.Second):
+			t.Fatal("second watchdogAt did not enter pane.read")
+		}
+		if code, _ := srv.stopWorker(ctx, "wk-wd", true); code != 200 {
+			t.Fatalf("stopWorker G2 failed: %d", code)
+		}
+		clk.advance(2 * time.Second)
+		w3, st3, err := sp.SpawnWithTopic("claude", dir, "wd-g3", mainThread, "wk-wd", "", routerName, "box", "", "", false, "", "", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := <-st3; err != nil {
+			t.Fatal(err)
+		}
+		sp.mu.Lock()
+		w3.Status = "working"
+		sp.mu.Unlock()
+
+		close(read2Release)
+		<-wd2Done
+
+		sp.mu.Lock()
+		_, hasG2Screen := sp.lastScreen["wk-wd"]
+		_, hasG2WD := sp.workerWatchdog["wk-wd"]
+		sp.mu.Unlock()
+		if hasG2Screen || hasG2WD {
+			t.Fatalf("stale G2 watchdogAt polluted G3 state: hasScreen=%v hasWD=%v", hasG2Screen, hasG2WD)
 		}
 	})
 
@@ -1330,44 +1405,60 @@ func TestWorkerLifecyclePropertyKnownBugWitnesses(t *testing.T) {
 		}
 	})
 
-	t.Run("witness_spawn_tell_before_ingest_races_with_stop", func(t *testing.T) {
-		// Discovered live by TestWorkerLifecyclePropertyStateMachine/seed_808 step=41:
-		// super_workers.go:681 calls tell(nil) BEFORE line 684 calls sp.Ingest(workerBrief)
-		// without re-checking workerMatchesGenerationLocked / w.Stopped.
-		// Stopping immediately after <-started can race ahead of line 684 and leave an
-		// orphan queued brief trigger targeting the already-stopped worker.
-		reproduced := false
-		for attempt := 0; attempt < 40 && !reproduced; attempt++ {
-			srv, sp, _, _, _, dir := newWLPropEnv(t)
+	t.Run("regression_spawn_queues_brief_before_started_signal_no_stop_race", func(t *testing.T) {
+		// Previously a known-bug witness (super_workers.go:679-682): tell(nil) ran
+		// before sp.Ingest(workerBrief), allowing an immediate stopWorker (or
+		// stop+respawn) to leave an orphan queued brief or inject G1's brief into G2.
+		for attempt := 0; attempt < 50; attempt++ {
+			srv, sp, _, _, clk, dir := newWLPropEnv(t)
 			ctx := context.Background()
 			name := fmt.Sprintf("wk-race-%d", attempt)
-			_, started, err := sp.SpawnWithTopic("claude", dir, "fast stop race", mainThread, name, "", routerName, "box", "", "", false, "", "", "")
+			_, started, err := sp.SpawnWithTopic("claude", dir, fmt.Sprintf("gen1-task-%d", attempt), mainThread, name, "", routerName, "box", "", "", false, "", "", "")
 			if err != nil {
 				t.Fatal(err)
 			}
 			if err := <-started; err != nil {
 				t.Fatal(err)
 			}
-			// Immediately stop without yielding; if stopWorker runs before spawn goroutine
-			// executes super_workers.go:684, line 684 still ingests an orphan brief trigger.
+			// Immediately stop without yielding: brief must already be queued and
+			// synchronously cleared by stopWorker.
 			code, _ := srv.stopWorker(ctx, name, true)
 			if code != 200 {
 				t.Fatalf("stopWorker returned %d", code)
 			}
-			time.Sleep(10 * time.Millisecond)
+			time.Sleep(2 * time.Millisecond)
 			sp.mu.Lock()
 			for _, tr := range sp.st.Triggers {
 				if tr != nil && tr.Status == "queued" && slices.Contains(tr.Targets, name) {
-					reproduced = true
-					t.Logf("COUNTEREXAMPLE CONFIRMED (super_workers.go:681-684): tell(nil) returned before unguarded sp.Ingest(workerBrief), leaving orphan queued trigger %s targeting already-stopped worker %s (attempt=%d)",
-						tr.ID, name, attempt)
-					break
+					sp.mu.Unlock()
+					t.Fatalf("attempt=%d: orphan queued brief trigger %s targeting already-stopped worker %s", attempt, tr.ID, name)
 				}
 			}
 			sp.mu.Unlock()
-		}
-		if !reproduced {
-			t.Logf("NOTE: super_workers.go:681-684 scheduling race did not fire within 40 attempts on this run (window is goroutine-schedule dependent)")
+
+			// Rapidly respawn G2 on the same name and ensure G1's brief never leaks into G2.
+			if attempt < 10 {
+				clk.advance(time.Second)
+				_, st2, err := sp.SpawnWithTopic("claude", dir, fmt.Sprintf("gen2-task-%d", attempt), mainThread, name, "", routerName, "box", "", "", false, "", "", "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := <-st2; err != nil {
+					t.Fatal(err)
+				}
+				time.Sleep(2 * time.Millisecond)
+				sp.mu.Lock()
+				var queued []string
+				for _, tr := range sp.st.Triggers {
+					if tr != nil && tr.Status == "queued" && slices.Contains(tr.Targets, name) {
+						queued = append(queued, tr.Text)
+					}
+				}
+				sp.mu.Unlock()
+				if len(queued) != 1 || !strings.Contains(queued[0], fmt.Sprintf("gen2-task-%d", attempt)) {
+					t.Fatalf("attempt=%d: expected exactly 1 G2 brief queued, got %d: %v", attempt, len(queued), queued)
+				}
+			}
 		}
 	})
 }
