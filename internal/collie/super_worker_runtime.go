@@ -1711,6 +1711,7 @@ func (sp *Super) verifyWorkerPendingAck(ctx context.Context, w *Worker, ack pend
 			if errInfo.Retryable && sendEnterIfUnsent() {
 				return
 			}
+			errInfo = sp.enrichWorkerAPIError(w, errInfo)
 			sp.mu.Lock()
 			if cur := sp.st.Workers[w.Name]; cur == w && !w.Ended && !w.Stopped {
 				sp.handleWorkerAPIErrorLocked(w, errInfo, "")

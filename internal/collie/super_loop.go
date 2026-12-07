@@ -939,8 +939,9 @@ func (sp *Super) reconcileWorkerErrorOrRetryingLocked(w *Worker, a liveAgent, pr
 				plan.fin = append(plan.fin, tickFinishedWorker{w: w, blocked: false, settledStatus: a.Status, turnAt: turnAt})
 			} else if sentAt.IsZero() && !sp.workerRetryInFlight[w.Name] && sp.workerRetryTimers[w.Name] == nil && !plan.paused {
 				// Orphaned "retrying" restored across a hub restart: resume backoff or fail cleanly.
-				waits := sp.workerRetryWaitsFor(classifyWorkerAPIError(w.LastError))
-				if w.RetryCount > 0 && w.RetryCount <= len(waits) {
+				cls := classifyWorkerAPIError(w.LastError)
+				waits := sp.workerRetryWaitsFor(cls)
+				if !cls.ContentBlocked && w.RetryCount > 0 && w.RetryCount <= len(waits) {
 					sp.scheduleWorkerRetryLocked(w.Name, waits[w.RetryCount-1], w.LastError)
 				} else {
 					sp.failWorkerAPIErrorLocked(w, w.LastError, "", w.RetryCount)
@@ -1317,8 +1318,9 @@ func (sp *Super) reconcileStaleWorkingWorker(ctx context.Context, ck tickStaleWo
 			if !sp.workerRetrySentAt[cur.Name].IsZero() || sp.workerRetryInFlight[cur.Name] || sp.workerRetryTimers[cur.Name] != nil {
 				return
 			}
-			waits := sp.workerRetryWaitsFor(classifyWorkerAPIError(cur.LastError))
-			if cur.RetryCount > 0 && cur.RetryCount <= len(waits) {
+			cls := classifyWorkerAPIError(cur.LastError)
+			waits := sp.workerRetryWaitsFor(cls)
+			if !cls.ContentBlocked && cur.RetryCount > 0 && cur.RetryCount <= len(waits) {
 				sp.scheduleWorkerRetryLocked(cur.Name, waits[cur.RetryCount-1], cur.LastError)
 			} else {
 				sp.failWorkerAPIErrorLocked(cur, cur.LastError, "", cur.RetryCount)
@@ -1362,6 +1364,7 @@ func (sp *Super) reconcileStaleWorkingWorker(ctx context.Context, ck tickStaleWo
 		if errInfo.Message == "" {
 			errInfo = workerAPIError{Message: workerResendFallbackErrorText, Retryable: true}
 		}
+		errInfo = sp.enrichWorkerAPIError(ck.w, errInfo)
 		sp.mu.Lock()
 		defer sp.mu.Unlock()
 		cur := sp.st.Workers[ck.w.Name]
