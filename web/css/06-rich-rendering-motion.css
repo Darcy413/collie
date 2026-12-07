@@ -3350,12 +3350,14 @@ a.url.entity-pill .ep-ref { font-weight: 550; color: var(--fg); font-variant-num
 /* ─── Main Chat Micro-Motion ─── */
 @media (prefers-reduced-motion: no-preference) {
   #v-collie .mine[data-enter="user"] > :is(.src-badge, .re, .mine-media, .mine-videos, .att, .msg.user),
+  #v-collie .mine[data-enter="user"] > .pin-eyebrow,
   #v-collie .mine[data-enter="user"] > .mine-bubble-row {
     transform-origin: bottom right;
     animation: cm-user-in 180ms var(--ease-send) both;
   }
 
-  #v-collie .say[data-enter]:not(.cont) .avatar {
+  #v-collie .say[data-enter]:not(.cont) .avatar,
+  #v-collie .say[data-enter] > .pin-eyebrow {
     animation: cm-fade-in 280ms var(--ease-ink) both;
   }
   #v-collie .say[data-enter="collie-short"] .msg.assistant > :where(:not(.msg-acts)),
@@ -3481,7 +3483,9 @@ a.url.entity-pill .ep-ref { font-weight: 550; color: var(--fg); font-variant-num
 }
 @media (prefers-reduced-motion: reduce) {
   #v-collie .mine[data-enter="user"] > :is(.re, .mine-media, .mine-videos, .att, .msg.user),
+  #v-collie .mine[data-enter="user"] > .pin-eyebrow,
   #v-collie .mine[data-enter="user"] > .mine-bubble-row,
+  #v-collie .say[data-enter] > .pin-eyebrow,
   #v-collie .say[data-enter] .msg.assistant,
   #v-collie .say[data-enter] .msg.assistant > * {
     animation: none;

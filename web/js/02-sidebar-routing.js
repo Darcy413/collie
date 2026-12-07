@@ -755,7 +755,7 @@
     return null;
   }
   const COLLIE_ANCHOR_SKIP_CLS = [
-    "msg-acts", "pin-ind", "src-badge", "re", "inplace-receipts",
+    "msg-acts", "pin-eyebrow", "pin-ind", "src-badge", "re", "inplace-receipts",
     "reply-opts", "decision-wrap", "reply-receipt", "thumbs",
     "file-gallery-wrap", "file-gallery", "md-gallery", "att-video-wrap",
     "artifact-chips", "uf-toggle",
