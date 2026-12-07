@@ -479,3 +479,507 @@ func TestDevicesComputersCardUIContracts(t *testing.T) {
 	}
 	t.Log(string(out))
 }
+
+// TestDevicesOtherHubsCardUIContracts locks in the minimalist Other hubs card
+// on #/devices across web/ and docs/demo/:
+//   - Collapsed by default with a restrained borderless "+ 添加" button on the
+//     right of the card header (matching Computers card 1px zero-shadow style).
+//   - Empty state renders only a single concise description line (no multi-line
+//     manual, no stray middle divider, no permanent form/heavy black button, no
+//     persistent v0.2.4 footnote).
+//   - Clicking "+ 添加" expands the compact form in-place with zero-truncation
+//     zh/en placeholders and restrained Add/Cancel buttons; Cancel, Escape, and
+//     successful submit auto-collapse back to the clean state.
+//   - Populated external hubs render in the same clean row structure as the
+//     Computers card (first-line anchored dot, name, right-aligned status +
+//     hairline + borderless Remove, monospace URL in metadata row).
+func TestDevicesOtherHubsCardUIContracts(t *testing.T) {
+	t.Parallel()
+	requireNode(t)
+	script := `
+(async () => {
+  const fs = require("fs");
+  const vm = require("vm");
+  const assert = require("assert");
+
+  const appSrc = require("./scripts/web-bundle.cjs").readWebAppJS();
+  const cssSrc = require("./scripts/web-bundle.cjs").readWebAppCSS();
+  const demoAppSrc = fs.readFileSync("docs/demo/app.js", "utf8");
+  const demoCssSrc = fs.readFileSync("docs/demo/app.css", "utf8");
+  const i18nSrc = fs.readFileSync("web/i18n.js", "utf8");
+  const demoI18nSrc = fs.readFileSync("docs/demo/i18n.js", "utf8");
+
+  assert.equal(i18nSrc, demoI18nSrc, "docs/demo/i18n.js must stay byte-identical to web/i18n.js");
+
+  // ── A. Static CSS & JS contract tokens across web/ and docs/demo/ ────────
+  for (const [label, css] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCssSrc]]) {
+    for (const token of [
+      ".dev-hubs-card {",
+      "container: dev-hubs / inline-size;",
+      ".dev-hub-add-btn {",
+      ".dev-hub-add-ico {",
+      ".dev-hubs-empty {",
+      ".dev-hub-name {",
+      ".dev-hub-list:not(:empty) + .hub-add {",
+      ".hub-add-link {",
+      ".hub-add-name {",
+      ".hub-add-acts {",
+      ".dev-hub-cancel {",
+      ".dev-hub-submit {",
+      "@container dev-hubs (inline-size < 520px) {",
+      "@container dev-hubs (inline-size < 420px) {",
+    ]) {
+      assert.equal(css.includes(token), true, label + " missing CSS token: " + token);
+    }
+    const hubAddIdx = css.indexOf(".hub-add {");
+    assert.equal(hubAddIdx >= 0, true, label + " missing .hub-add rule");
+    const hubAddBlk = css.slice(hubAddIdx, css.indexOf("}", hubAddIdx) + 1);
+    assert.equal(hubAddBlk.includes("border-top: 0;"), true, label + " .hub-add must not draw a permanent top divider when list is empty");
+
+    const addBtnIdx = css.indexOf(".dev-hub-add-btn {");
+    const addBtnBlk = css.slice(addBtnIdx, css.indexOf("}", addBtnIdx) + 1);
+    assert.equal(addBtnBlk.includes("border: 0;"), true, label + " .dev-hub-add-btn must be borderless");
+
+    const subIdx = css.indexOf(".dev-hub-submit {");
+    const subBlk = css.slice(subIdx, css.indexOf("}", subIdx) + 1);
+    assert.equal(subBlk.includes("var(--accent)"), false, label + " .dev-hub-submit must stay restrained instead of solid --accent black fill");
+  }
+
+  for (const [label, src] of [["web/app.js", appSrc], ["docs/demo/app.js", demoAppSrc]]) {
+    for (const token of [
+      'class="card dev-hubs-card"',
+      "data-hub-add-toggle",
+      "data-hub-add-cancel",
+      'class="dev-hubs-empty"',
+      'class="dev-hub-cancel"',
+      'class="dev-hub-submit"',
+      "function setHubAddOpen(",
+    ]) {
+      assert.equal(src.includes(token), true, label + " missing markup/logic token: " + token);
+    }
+    assert.equal(src.includes("dev.addHubVerHint"), false, label + " must not reference removed persistent dev.addHubVerHint");
+  }
+
+  // ── B. Bilingual i18n copy & zero-truncation contracts ───────────────────
+  const storage = new Map();
+  const i18nWin = {
+    navigator: { language: "zh-CN", languages: ["zh-CN"] },
+    localStorage: {
+      getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+      setItem: (k, v) => storage.set(k, String(v)),
+      removeItem: (k) => storage.delete(k),
+    },
+    document: { documentElement: { lang: "zh-CN", dataset: {}, setAttribute() {}, getAttribute() { return null; } }, title: "Collie", querySelectorAll: () => [], querySelector: () => null, getElementById: () => null },
+    addEventListener() {}, dispatchEvent() {},
+    console, Math, Date, JSON, Set, Map, RegExp, Object, Array, String, Number, Boolean, Error,
+    Intl: { DateTimeFormat: function () { return { resolvedOptions: () => ({ locale: "zh-CN" }) }; } },
+  };
+  i18nWin.window = i18nWin; i18nWin.globalThis = i18nWin;
+  vm.runInNewContext(i18nSrc, i18nWin, { filename: "web/i18n.js" });
+
+  const { zh, en } = i18nWin.CollieI18n.D;
+  for (const k of [
+    "dev.otherHubsTitle",
+    "dev.otherHubsDesc",
+    "dev.addHubOpenAria",
+    "dev.addHubLinkLabel",
+    "dev.addHubLinkPh",
+    "dev.addHubNameLabel",
+    "dev.addHubNamePh",
+    "dev.errOldHub",
+    "dev.errCantReach",
+  ]) {
+    assert.equal(Object.prototype.hasOwnProperty.call(zh, k), true, "missing zh i18n key: " + k);
+    assert.equal(Object.prototype.hasOwnProperty.call(en, k), true, "missing en i18n key: " + k);
+  }
+  assert.equal(Object.prototype.hasOwnProperty.call(zh, "dev.addHubVerHint"), false, "removed zh dev.addHubVerHint must stay deleted");
+  assert.equal(Object.prototype.hasOwnProperty.call(en, "dev.addHubVerHint"), false, "removed en dev.addHubVerHint must stay deleted");
+  assert.equal(zh["dev.otherHubsDesc"].length <= 28, true, "zh otherHubsDesc must stay concise single-line copy");
+  assert.equal(en["dev.otherHubsDesc"].length <= 64, true, "en otherHubsDesc must stay concise single-line copy");
+  assert.equal(zh["dev.addHubLinkPh"].length <= 10, true, "zh link placeholder must stay short and zero-truncation");
+  assert.equal(en["dev.addHubLinkPh"].length <= 22, true, "en link placeholder must stay short and zero-truncation");
+  assert.equal(zh["dev.addHubNamePh"].length <= 10, true, "zh name placeholder must stay short and zero-truncation");
+  assert.equal(en["dev.addHubNamePh"].length <= 20, true, "en name placeholder must stay short and zero-truncation");
+  assert.equal(zh["dev.errOldHub"].includes("v0.2.4"), true, "old-hub error message still explains v0.2.4 requirement on failure");
+  assert.equal(en["dev.errOldHub"].includes("v0.2.4"), true, "en old-hub error message still explains v0.2.4 requirement on failure");
+
+  // ── C. Runtime VM tests: collapsed default, expand, cancel, Esc, submit, list ──
+  const els = new Map();
+  let focusedId = "";
+  let toasts = [];
+  function mkEl(tag, id) {
+    const attrs = new Map();
+    const classes = new Set();
+    const listeners = new Map();
+    let _innerHTML = "";
+    let _textContent = "";
+    let _hidden = false;
+    const el = {
+      tagName: String(tag || "DIV").toUpperCase(),
+      id: id || "",
+      title: "",
+      value: "",
+      dataset: {},
+      style: {},
+      clientWidth: 356,
+      clientHeight: 600,
+      scrollHeight: 600,
+      scrollTop: 0,
+      offsetTop: 0,
+      disabled: false,
+      get hidden() { return _hidden; },
+      set hidden(v) { _hidden = Boolean(v); },
+      get className() { return [...classes].join(" "); },
+      set className(v) {
+        classes.clear();
+        for (const c of String(v || "").split(/\s+/).filter(Boolean)) classes.add(c);
+      },
+      classList: {
+        add: (...cs) => cs.forEach((c) => classes.add(c)),
+        remove: (...cs) => cs.forEach((c) => classes.delete(c)),
+        toggle: (c, f) => { if (f === undefined) { if (classes.has(c)) classes.delete(c); else classes.add(c); } else if (f) classes.add(c); else classes.delete(c); },
+        contains: (c) => classes.has(c),
+      },
+      get textContent() { return _textContent; },
+      set textContent(v) { _textContent = String(v ?? ""); },
+      get innerHTML() { return _innerHTML; },
+      set innerHTML(v) { _innerHTML = String(v ?? ""); },
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+      removeAttribute(k) { attrs.delete(k); },
+      hasAttribute(k) { return attrs.has(k); },
+      addEventListener(type, fn) {
+        if (!listeners.has(type)) listeners.set(type, []);
+        listeners.get(type).push(fn);
+      },
+      removeEventListener() {},
+      dispatch(type, ev) {
+        const res = [];
+        for (const fn of listeners.get(type) || []) res.push(fn(ev));
+        return Promise.all(res);
+      },
+      append() {}, remove() {}, after() {}, click() {},
+      focus() { focusedId = el.id || el.dataset._focusTag || el.tagName; doc.activeElement = el; },
+      blur() { if (doc.activeElement === el) doc.activeElement = null; },
+      contains() { return false; },
+      closest(sel) {
+        if (sel === "button" && el.tagName === "BUTTON") return el;
+        return null;
+      },
+      getBoundingClientRect() { return { top: 0, bottom: 40, left: 0, right: 356, width: 356, height: 40 }; },
+      querySelector(sel) {
+        if (el._qs && Object.prototype.hasOwnProperty.call(el._qs, sel)) return el._qs[sel];
+        if (el._strictQS) return null;
+        if (!el._qs) el._qs = {};
+        el._qs[sel] = mkEl("div", "");
+        return el._qs[sel];
+      },
+      querySelectorAll(sel) {
+        if (el._qsa && Object.prototype.hasOwnProperty.call(el._qsa, sel)) return el._qsa[sel];
+        return [];
+      },
+    };
+    Object.defineProperty(el, "parentNode", { value: null, enumerable: false, configurable: true, writable: true });
+    Object.defineProperty(el, "parentElement", { value: null, enumerable: false, configurable: true, writable: true });
+    Object.defineProperty(el, Symbol.for("nodejs.util.inspect.custom"), { value: () => "<DomNode " + el.tagName + ">", enumerable: false, configurable: true });
+    return el;
+  }
+  const getEl = (sel) => {
+    const k = String(sel).replace(/^#/, "");
+    if (!els.has(k)) {
+      const e = mkEl(k === "update-all-btn" ? "button" : "div", k);
+      if (k === "login" || k === "update-all-btn") e.hidden = true;
+      els.set(k, e);
+    }
+    return els.get(k);
+  };
+
+  let serverHubs = [];
+  let pairResponse = { ok: true, status: 200, body: { token: "tok-home-1" } };
+  const nowIso = new Date().toISOString();
+  const payload = {
+    hub: { name: "devbox", alias: "devbox", home: "/home/u", herdr: true, version: "v0.4.3", agents: ["claude", "codex"] },
+    devices: [],
+    addresses: ["http://127.0.0.1:7788"],
+    latest: "v0.4.3",
+  };
+
+  const doc = {
+    documentElement: mkEl("html", ""), body: mkEl("body", ""), title: "Collie", visibilityState: "visible", hidden: false,
+    hasFocus: () => true, activeElement: null,
+    getElementById: (id) => getEl(id),
+    querySelector: (s) => (s === "dialog[open]" ? null : getEl(s)),
+    querySelectorAll: () => [],
+    createElement: (tag) => mkEl(tag, ""),
+    addEventListener() {}, removeEventListener() {},
+  };
+  doc.documentElement.lang = "zh-CN";
+  doc.documentElement.style.setProperty = () => {};
+
+  const ctx = {
+    console, Math, Date, JSON, Set, Map, RegExp, Object, Array, String, Number, Boolean, Error, Promise, Proxy,
+    URL, URLSearchParams, encodeURIComponent, decodeURIComponent, queueMicrotask,
+    setTimeout: () => 1, clearTimeout() {}, setInterval: () => 1, clearInterval() {},
+    requestAnimationFrame: (fn) => { fn(Date.now()); return 1; }, cancelAnimationFrame() {},
+    performance: { now: () => Date.now() },
+    navigator: { platform: "Linux", language: "zh-CN", languages: ["zh-CN"], clipboard: { writeText: async () => {} } },
+    isSecureContext: false, innerWidth: 390, innerHeight: 844,
+    visualViewport: { height: 844, offsetTop: 0, addEventListener() {} },
+    CSS: { escape: (s) => String(s), supports: () => true },
+    HTMLDialogElement: { prototype: {} },
+    Blob, Uint8Array, TextEncoder, atob, AbortController,
+    crypto: { randomUUID: () => "other-hubs-uuid" },
+    Event: class Event { constructor(t) { this.type = t; } },
+    CustomEvent: class CustomEvent { constructor(t, d) { this.type = t; this.detail = d && d.detail; } },
+    location: { origin: "http://127.0.0.1:7788", host: "127.0.0.1:7788", href: "http://127.0.0.1:7788/#/devices", search: "", protocol: "http:", hash: "#/devices", pathname: "/", reload() {} },
+    history: { state: null, replaceState() {}, pushState() {}, back() {} },
+    document: doc,
+    CollieI18n: i18nWin.CollieI18n,
+    ResizeObserver: class { observe() {} disconnect() {} },
+    MutationObserver: class { observe() {} disconnect() {} },
+    IntersectionObserver: class { observe() {} disconnect() {} },
+    EventSource: class { addEventListener() {} close() {} },
+    Notification: class { static permission = "default"; static async requestPermission() { return "default"; } },
+    localStorage: {
+      getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+      setItem: (k, v) => storage.set(k, String(v)),
+      removeItem: (k) => storage.delete(k),
+    },
+    matchMedia: () => ({ matches: false, addEventListener() {} }),
+    getComputedStyle: () => ({ getPropertyValue: () => "", columnGap: "5px" }),
+    addEventListener() {}, removeEventListener() {}, dispatchEvent() {},
+    fetch: async (url, opts) => {
+      const u = String(url);
+      if (u.endsWith("/api/pair")) {
+        return {
+          ok: pairResponse.ok,
+          status: pairResponse.status,
+          statusText: pairResponse.statusText || "OK",
+          headers: { get: () => null },
+          text: async () => JSON.stringify(pairResponse.body),
+          json: async () => pairResponse.body,
+        };
+      }
+      if (u.startsWith("/api/hubs")) {
+        if (opts && opts.body) {
+          const parsed = JSON.parse(opts.body);
+          if (Array.isArray(parsed.hubs)) serverHubs = parsed.hubs;
+        }
+        return { ok: true, status: 200, headers: { get: () => null }, text: async () => JSON.stringify({ hubs: serverHubs }), json: async () => ({ hubs: serverHubs }) };
+      }
+      let body = {};
+      if (u.startsWith("/api/devices")) body = payload;
+      else if (u.startsWith("/api/version")) body = { version: "v0.4.3", latest: "v0.4.3", outdated: null, machines: [], check_status: "ok" };
+      else if (u.startsWith("/api/pair/new")) body = { code: "PAIR0001", expires: new Date(Date.now() + 600000).toISOString(), kind: "browser" };
+      else if (u.startsWith("/api/pair/status")) body = { code: "PAIR0001", kind: "browser", state: "active", expires: new Date(Date.now() + 600000).toISOString() };
+      else if (u.includes("/api/state")) body = { machines: [], agents: [], pending: [] };
+      return { ok: true, status: 200, headers: { get: () => null }, text: async () => JSON.stringify(body), json: async () => body };
+    },
+  };
+  ctx.window = ctx; ctx.globalThis = ctx;
+
+  // Hook toast so we can verify error/success notifications cleanly via scalars.
+  const toastHook = '  const __origToast = toast; toast = (m, k) => { globalThis.__toasts.push({ msg: String(m || ""), kind: String(k || "") }); return __origToast(m, k); };\n';
+  const marker = "  boot();\n})();";
+  const instrumented = appSrc.replace(
+    marker,
+    toastHook +
+    "  globalThis.__test = { setView: (v) => { view = v; }, getHubAddOpen: () => devHubAddOpen, setHubs: (list) => { hubs = list; }, setRemoteOnline: (k, online) => { remote.set(k, { online }); }, loadDevices, openDevices, setHubAddOpen };\n})();"
+  );
+  ctx.__toasts = toasts;
+  vm.runInNewContext(instrumented, ctx, { filename: "web/app.js" });
+
+  function extractOtherHubsCard(html) {
+    const start = html.indexOf('<div class="card dev-hubs-card">');
+    const nextCard = html.indexOf('<div class="card"><div class="card-h">', start + 1);
+    assert.equal(start >= 0 && nextCard > start, true, "Other hubs card wrapper must render before Browsers card");
+    return html.slice(start, nextCard);
+  }
+
+  // Helper to wire lightweight fake nodes inside #devices-body reflecting current DOM state.
+  function bindHubCardDom(body, { hasHubs, open }) {
+    const toggle = mkEl("button", "");
+    toggle.dataset.hubAddToggle = "";
+    toggle.dataset._focusTag = "toggle-btn";
+    toggle.hidden = open;
+    toggle.setAttribute("aria-expanded", open ? "true" : "false");
+
+    const empty = hasHubs ? null : mkEl("p", "");
+    if (empty) empty.hidden = open;
+
+    const form = mkEl("form", "add-hub");
+    form.hidden = !open;
+    const linkEl = mkEl("input", "add-hub-link");
+    const nameEl = mkEl("input", "add-hub-name");
+    const cancelBtn = mkEl("button", "");
+    cancelBtn.dataset.hubAddCancel = "";
+    const submitBtn = mkEl("button", "");
+    submitBtn.setAttribute("type", "submit");
+
+    linkEl.closest = (sel) => (sel === "#add-hub" ? form : null);
+    nameEl.closest = (sel) => (sel === "#add-hub" ? form : null);
+    cancelBtn.closest = (sel) => (sel === "button" ? cancelBtn : (sel === "#add-hub" ? form : null));
+    submitBtn.closest = (sel) => (sel === "button" ? submitBtn : (sel === "#add-hub" ? form : null));
+    form.link = linkEl;
+    form.name = nameEl;
+    form.reset = () => { linkEl.value = ""; nameEl.value = ""; };
+    form._strictQS = true;
+    form._qs = {
+      '[name="link"]': linkEl,
+      '[name="name"]': nameEl,
+      'button[type="submit"]': submitBtn,
+      'button': submitBtn,
+      '[data-hub-add-cancel]': cancelBtn,
+    };
+    body._strictQS = true;
+    body._qs = {
+      "#add-hub": form,
+      "[data-hub-add-toggle]": toggle,
+      ".dev-hubs-empty": empty,
+    };
+    body._qsa = {
+      "#add-hub input": [linkEl, nameEl],
+      ".dev-comp-agents": [],
+      ".dev-comp-meta": [],
+    };
+    return { toggle, empty, form, linkEl, nameEl, cancelBtn, submitBtn };
+  }
+
+  const body = getEl("#devices-body");
+  ctx.__test.setView("devices");
+  await ctx.__test.loadDevices();
+
+  // C1. Default collapsed empty state
+  const emptyCardHtml = extractOtherHubsCard(body.innerHTML);
+  assert.equal(ctx.__test.getHubAddOpen(), false, "Other hubs form starts collapsed by default");
+  assert.equal(emptyCardHtml.includes("<span>其他 hub</span>"), true, "Header displays 其他 hub title");
+  assert.equal(emptyCardHtml.includes('class="dev-hub-add-btn" data-hub-add-toggle aria-expanded="false" aria-controls="add-hub"'), true, "Header shows + 添加 toggle with aria-expanded=false");
+  assert.equal(emptyCardHtml.includes('<p class="dev-hubs-empty">连接别的网络里的 Collie hub，在同一侧栏查看</p>'), true, "Empty state renders single concise description line");
+  assert.equal(emptyCardHtml.includes('<ul class="rows'), false, "Empty state omits empty hub list");
+  assert.equal(emptyCardHtml.includes('<form id="add-hub" class="hub-add" aria-label="添加其他 hub" hidden>'), true, "Add form is hidden by default");
+  assert.equal(emptyCardHtml.includes('placeholder="粘贴配对链接"'), true, "Link input uses short zero-truncation placeholder");
+  assert.equal(emptyCardHtml.includes('placeholder="备注名（可选）"'), true, "Name input uses short zero-truncation placeholder");
+  assert.equal(emptyCardHtml.includes('class="dev-hub-cancel" data-hub-add-cancel>取消</button>'), true, "Form renders restrained Cancel button");
+  assert.equal(emptyCardHtml.includes('type="submit" class="dev-hub-submit">添加</button>'), true, "Form renders restrained Add submit button");
+  assert.equal(emptyCardHtml.includes("btn primary"), false, "Card must not render heavy primary black button");
+  assert.equal(emptyCardHtml.includes("pair-hint"), false, "Card must not render legacy multi-line pair-hint blocks");
+  assert.equal(emptyCardHtml.includes("v0.2.4"), false, "Card must not render persistent v0.2.4 footnote");
+
+  // C2. Click "+ 添加" expands form in-place and focuses link input
+  const dom = bindHubCardDom(body, { hasHubs: false, open: false });
+  focusedId = "";
+  await body.dispatch("click", { target: dom.toggle });
+  assert.equal(ctx.__test.getHubAddOpen(), true, "Clicking + 添加 sets devHubAddOpen=true");
+  assert.equal(dom.form.hidden, false, "Clicking + 添加 reveals #add-hub form");
+  assert.equal(dom.toggle.hidden, true, "Clicking + 添加 hides header trigger while form is open");
+  assert.equal(dom.toggle.getAttribute("aria-expanded"), "true", "Header trigger updates aria-expanded=true");
+  assert.equal(dom.empty.hidden, true, "Expanding form hides empty-state caption to avoid clutter");
+  assert.equal(focusedId, "add-hub-link", "Expanding form moves focus to pairing link input");
+
+  // C3. Validation failure keeps form open, flags aria-invalid, and input clears it
+  toasts.length = 0;
+  dom.linkEl.value = "not-a-url";
+  dom.nameEl.value = "家里 Mac";
+  await body.dispatch("submit", { target: dom.form, preventDefault() {} });
+  assert.equal(ctx.__test.getHubAddOpen(), true, "Invalid URL keeps form open");
+  assert.equal(dom.form.hidden, false, "Invalid URL keeps form visible");
+  assert.equal(dom.linkEl.getAttribute("aria-invalid"), "true", "Invalid URL marks link input aria-invalid=true");
+  assert.equal(toasts.length >= 1 && toasts[toasts.length - 1].kind === "attn", true, "Invalid URL shows warning toast");
+  await body.dispatch("input", { target: dom.linkEl });
+  assert.equal(dom.linkEl.getAttribute("aria-invalid"), null, "Editing link input clears aria-invalid");
+
+  // C4. Click "取消" collapses form, clears inputs & aria-invalid, restores empty line & focus
+  dom.linkEl.setAttribute("aria-invalid", "true");
+  focusedId = "";
+  await body.dispatch("click", { target: dom.cancelBtn });
+  assert.equal(ctx.__test.getHubAddOpen(), false, "Clicking 取消 collapses form");
+  assert.equal(dom.form.hidden, true, "Clicking 取消 hides #add-hub");
+  assert.equal(dom.toggle.hidden, false, "Clicking 取消 restores + 添加 button");
+  assert.equal(dom.toggle.getAttribute("aria-expanded"), "false", "Clicking 取消 resets aria-expanded=false");
+  assert.equal(dom.empty.hidden, false, "Clicking 取消 restores empty-state line");
+  assert.equal(dom.linkEl.value, "", "Clicking 取消 resets link input");
+  assert.equal(dom.nameEl.value, "", "Clicking 取消 resets name input");
+  assert.equal(dom.linkEl.getAttribute("aria-invalid"), null, "Clicking 取消 clears aria-invalid");
+  assert.equal(focusedId, "toggle-btn", "Clicking 取消 restores keyboard focus to + 添加");
+
+  // C5. Escape inside form collapses & restores focus; IME composing Escape does not
+  await body.dispatch("click", { target: dom.toggle });
+  assert.equal(ctx.__test.getHubAddOpen(), true, "Re-expanded before Escape check");
+  let escPrevented = false;
+  await body.dispatch("keydown", { target: dom.linkEl, key: "Escape", isComposing: true, preventDefault() { escPrevented = true; }, stopPropagation() {} });
+  assert.equal(ctx.__test.getHubAddOpen(), true, "Escape during IME composition must not collapse form");
+  assert.equal(escPrevented, false, "IME Escape not intercepted");
+  focusedId = "";
+  await body.dispatch("keydown", { target: dom.linkEl, key: "Escape", isComposing: false, preventDefault() { escPrevented = true; }, stopPropagation() {} });
+  assert.equal(ctx.__test.getHubAddOpen(), false, "Plain Escape collapses form");
+  assert.equal(escPrevented, true, "Plain Escape prevented default");
+  assert.equal(focusedId, "toggle-btn", "Escape restores focus to + 添加");
+
+  // C6. Old hub (< v0.2.4) failure shows v0.2.4 hint ONLY in error toast and keeps form open
+  await body.dispatch("click", { target: dom.toggle });
+  toasts.length = 0;
+  pairResponse = { ok: true, status: 200, body: {} };
+  dom.linkEl.value = "https://old.example.com/?pair=OLD12345";
+  dom.nameEl.value = "旧机器";
+  await body.dispatch("submit", { target: dom.form, preventDefault() {} });
+  assert.equal(ctx.__test.getHubAddOpen(), true, "Old hub failure keeps form open for correction");
+  assert.equal(toasts.some((t) => t.msg.includes("v0.2.4") && t.kind === "attn"), true, "Old hub failure surfaces v0.2.4 upgrade toast");
+
+  // C7. Successful submit adds hub, auto-collapses form, and renders clean Computers-style list
+  toasts.length = 0;
+  pairResponse = { ok: true, status: 200, body: { token: "tok-home-1" } };
+  dom.linkEl.value = "https://home.example.com/?pair=PAIR9999";
+  dom.nameEl.value = "家里 Mac";
+  doc.activeElement = dom.submitBtn; // ensure activeElement inside form does not block reload
+  await body.dispatch("submit", { target: dom.form, preventDefault() {} });
+  assert.equal(ctx.__test.getHubAddOpen(), false, "Successful submit auto-collapses form");
+  assert.equal(dom.form.hidden, true, "Successful submit hides form immediately");
+  assert.equal(dom.linkEl.value, "", "Successful submit resets link input");
+  assert.equal(dom.nameEl.value, "", "Successful submit resets name input");
+  assert.equal(toasts.some((t) => t.msg.includes("已添加 家里 Mac")), true, "Successful submit shows added toast");
+
+  // C8. Populated list with both online and unreachable hubs
+  const populated = [
+    { key: "h1", name: "家里 Mac", url: "https://home.example.com", token: "tok-home-1" },
+    { key: "h2", name: "云端开发机", url: "https://cloud.example.com:7788", token: "tok-cloud-2" },
+  ];
+  ctx.__test.setHubs(populated);
+  ctx.__test.setRemoteOnline("h1", true);
+  ctx.__test.setRemoteOnline("h2", false);
+  body._devSig = ""; // force fresh render with both online & offline states
+  await ctx.__test.loadDevices();
+
+  const popCardHtml = extractOtherHubsCard(body.innerHTML);
+  assert.equal(popCardHtml.includes("dev-hubs-empty"), false, "Populated card hides empty-state intro");
+  assert.equal(popCardHtml.includes('<ul class="rows dev-comp-list dev-hub-list" role="list">'), true, "Populated card uses Computers-style list");
+  assert.equal(popCardHtml.includes('<li class="dev-comp dev-hub-row">'), true, "Online external hub renders dev-comp row");
+  assert.equal(popCardHtml.includes('<span class="dev-hub-name">家里 Mac</span>'), true, "Online external hub renders clean title");
+  assert.equal(popCardHtml.includes('<span class="dev-comp-state is-online">在线</span><span class="dev-comp-sep" aria-hidden="true"></span><button type="button" class="dev-comp-remove" data-del-hub="h1" data-name="家里 Mac" aria-label="移除 家里 Mac">移除</button>'), true, "Online external hub aligns 在线 + hairline + borderless 移除");
+  assert.equal(popCardHtml.includes('<span class="dev-meta-code is-path">https://home.example.com</span>'), true, "External hub URL renders in monospace metadata row");
+  assert.equal(popCardHtml.includes('<li class="dev-comp is-offline dev-hub-row">'), true, "Unreachable external hub carries is-offline class");
+  assert.equal(popCardHtml.includes('<span class="dev-comp-state is-offline">连不上</span><span class="dev-comp-sep" aria-hidden="true"></span><button type="button" class="dev-comp-remove" data-del-hub="h2" data-name="云端开发机" aria-label="移除 云端开发机">移除</button>'), true, "Unreachable external hub aligns 连不上 + hairline + borderless 移除");
+  assert.equal(popCardHtml.includes('id="add-hub" class="hub-add" aria-label="添加其他 hub" hidden>'), true, "Populated card keeps add form collapsed until + 添加 is clicked");
+
+  // C9. English i18n rendering check (empty state)
+  i18nWin.CollieI18n.setLang("en");
+  ctx.__test.setHubs([]);
+  body._devSig = "";
+  await ctx.__test.loadDevices();
+  const enCardHtml = extractOtherHubsCard(body.innerHTML);
+  assert.equal(enCardHtml.includes("<span>Other hubs</span>"), true, "English header displays Other hubs");
+  assert.equal(enCardHtml.includes('<p class="dev-hubs-empty">Connect Collie hubs on other networks in one sidebar.</p>'), true, "English empty state displays concise single-line intro");
+  assert.equal(enCardHtml.includes('placeholder="Paste pairing link"'), true, "English link placeholder stays concise");
+  assert.equal(enCardHtml.includes('placeholder="Label (optional)"'), true, "English name placeholder stays concise");
+  assert.equal(enCardHtml.includes('>Cancel</button>'), true, "English cancel button renders");
+  assert.equal(enCardHtml.includes('>Add</button>'), true, "English add button renders");
+  assert.equal(enCardHtml.includes("v0.2.4"), false, "English card omits persistent v0.2.4 footnote");
+
+  console.log("ALL_OTHER_HUBS_CARD_UI_CONTRACTS_OK");
+})().catch((err) => { console.error(err); process.exit(1); });
+`
+	out, err := runNodeTest(t, filepath.Join("..", ".."), script)
+	if err != nil {
+		t.Fatalf("devices other hubs card UI contract test failed: %v\n%s", err, string(out))
+	}
+	t.Log(string(out))
+}
