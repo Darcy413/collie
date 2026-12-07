@@ -1249,8 +1249,16 @@ func TestRouterDocIncludesRichReplyGuidance(t *testing.T) {
 	normalizedTalking := strings.Join(strings.Fields(talkingSection), " ")
 	for _, want := range []string{
 		"**Save attention**",
+		"quick updates & takeaways",
 		"1–3 sentences",
 		"background",
+		"pair with blocks below for status/risk/review/comparisons",
+		"design/review write-ups",
+		"multi-item progress → fenced `steps`",
+		"parallel numbers → `metrics`",
+		"risks/alerts → `> [!NOTE|TIP|IMPORTANT|WARNING|CAUTION]`",
+		"multi-option comparisons → tables",
+		"long lists/drafts → `<details><summary>…</summary>…</details>`",
 		"`metrics`",
 		"`steps`",
 		"`<details><summary>…</summary>…</details>`",
