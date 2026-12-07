@@ -251,6 +251,7 @@ func (b *stateBroadcaster) refresh(ctx context.Context, s *Server, runGen uint64
 		var quotaJSON []byte
 		if qm := s.quotaMgr(); qm != nil {
 			if snap, ok := qm.CachedSnapshot(); ok {
+				s.attachRecentWorkerUsage(&snap, qm.nowTime())
 				quotaJSON, _ = json.Marshal(snap)
 				hasQuota = true
 				b.quotaBuilds.Add(1)
@@ -325,6 +326,7 @@ func (b *stateBroadcaster) refresh(ctx context.Context, s *Server, runGen uint64
 	if kind == refreshFull {
 		if qm := s.quotaMgr(); qm != nil {
 			if snap, ok := qm.CachedSnapshot(); ok {
+				s.attachRecentWorkerUsage(&snap, qm.nowTime())
 				quotaJSON, _ = json.Marshal(snap)
 				hasQuota = true
 				b.quotaBuilds.Add(1)
