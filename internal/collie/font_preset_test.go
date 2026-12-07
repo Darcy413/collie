@@ -166,7 +166,7 @@ for (const [label, src] of [["web/index.html", htmlSrc], ["docs/demo/index.html"
     assert.equal(r.root.dataset.font, preset, label + " must restore font " + preset);
     assert.equal(r.root.dataset.theme, "dark", label + " font must not clobber theme");
     assert.equal(r.root.dataset.coat, "shiba", label + " font must not clobber coat");
-    assert.equal(r.root.dataset.accent, "pine", label + " font must not clobber accent");
+    assert.equal(r.root.dataset.accent, undefined, label + " retired collie.accent must stay silently ignored");
     assert.equal(r.root.dataset.text, "large", label + " font must not clobber text");
     assert.equal(r.lightM.content, "#1c1713", label + " font must not alter coat theme-color");
   }
@@ -336,14 +336,14 @@ const prefsBody = getEl("#prefs-body");
 assert.equal(T.prefs.font(), "sans");
 assert.equal(htmlEl.dataset.font, undefined, "default sans must omit data-font");
 
-// 3b) Render appearance panel in Chinese: placed directly below coat and above accent
+// 3b) Render appearance panel in Chinese: placed directly below coat and above text
 T.setView("prefs");
 T.renderPrefs();
 const zhHtml = prefsBody.innerHTML;
 assert.equal(zhHtml.includes('<b id="pref-font-label">阅读字体</b>'), true);
 assert.equal(zhHtml.includes('class="seg font-seg" role="radiogroup" aria-labelledby="pref-font-label" aria-describedby="pref-font-sub" data-pref="font"'), true);
 assert.equal(zhHtml.indexOf('data-pref="coat"') < zhHtml.indexOf('data-pref="font"'), true, "font control must follow coat picker");
-assert.equal(zhHtml.indexOf('data-pref="font"') < zhHtml.indexOf('data-pref="accent"'), true, "font control must precede accent picker");
+assert.equal(zhHtml.indexOf('data-pref="font"') < zhHtml.indexOf('data-pref="text"'), true, "font control must precede text size control");
 const fontRadioMatches = zhHtml.match(/class="font-opt font-opt-(?:sans|serif|mono)(?:\s+on)?"/g) || [];
 assert.equal(fontRadioMatches.length, 3, "font segmented control must render exactly 3 radio options");
 for (const fp of FONT_PRESETS) {

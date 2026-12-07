@@ -690,7 +690,7 @@
 .chp-eng-confirm-err {
   font-size: 11px;
   line-height: 1.4;
-  color: var(--attn);
+  color: var(--danger-fg);
 }
 .chp-eng-confirm-acts { display: flex; align-items: center; gap: 8px; }
 .chp-eng-confirm-acts .pop-btn {
@@ -1341,7 +1341,7 @@
 .side.is-plan-a .nav-auto-slim .auto-meta[hidden] { display: none; }
 .side.is-plan-a .nav-auto-slim .auto-meta.is-err {
   gap: 5px;
-  color: var(--attn);
+  color: var(--danger-fg);
   font-weight: 500;
 }
 .side.is-plan-a .nav-auto-slim .auto-meta.is-err::before {

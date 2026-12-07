@@ -1571,13 +1571,6 @@
     ["mono", "等宽"],
   ];
   const VALID_FONTS = new Set(FONTS.map(([v]) => v));
-  const ACCENTS = [
-    ["amber", "暖琥珀"],
-    ["cobalt", "钴蓝"],
-    ["pine", "松绿"],
-    ["ink", "纯黑白"],
-  ];
-  const VALID_ACCENTS = new Set(ACCENTS.map(([v]) => v));
   const prefs = {
     lang: () => (window.CollieI18n ? window.CollieI18n.getPref() : store.get("lang", "auto")),
     theme: () => store.get("theme", "system"),
@@ -1588,10 +1581,6 @@
     font: () => {
       const v = store.get("font", "sans");
       return VALID_FONTS.has(v) ? v : "sans";
-    },
-    accent: () => {
-      const v = store.get("accent", "amber");
-      return VALID_ACCENTS.has(v) ? v : "amber";
     },
     text: () => store.get("text", "normal"),
     sendKey: () => store.get("sendKey", "enter"),
@@ -1635,11 +1624,11 @@
   }
   function applyLook() {
     const root = document.documentElement;
-    const t = prefs.theme(), c = prefs.coat(), f = prefs.font(), a = prefs.accent(), x = prefs.text();
+    const t = prefs.theme(), c = prefs.coat(), f = prefs.font(), x = prefs.text();
     if (t === "system") delete root.dataset.theme; else root.dataset.theme = t;
     if (c === "border-collie") delete root.dataset.coat; else root.dataset.coat = c;
     if (f === "sans") delete root.dataset.font; else root.dataset.font = f;
-    if (a === "amber") delete root.dataset.accent; else root.dataset.accent = a;
+    delete root.dataset.accent;
     if (x === "normal") delete root.dataset.text; else root.dataset.text = x;
     const cs = $('meta[name="color-scheme"]');
     if (cs) cs.content = t === "light" || t === "dark" ? t : "light dark";
@@ -1649,7 +1638,7 @@
   }
   darkMQ.addEventListener("change", applyLook);
   addEventListener("storage", (ev) => {
-    if (!ev.key || ev.key === "collie.theme" || ev.key === "collie.coat" || ev.key === "collie.font" || ev.key === "collie.accent" || ev.key === "collie.text") {
+    if (!ev.key || ev.key === "collie.theme" || ev.key === "collie.coat" || ev.key === "collie.font" || ev.key === "collie.text") {
       applyLook();
       if (view === "prefs") renderPrefs();
     }
@@ -1774,7 +1763,7 @@
     const machines = (state.machines || [{ id: "", name: tx("common.localMachine", "本机"), local: true, online: state.ok }]);
     const machSig = machines.map((m) => `${m.id}:${m.alias || m.name}:${m.online ? 1 : 0}`).join(",");
     const sig = [
-      curLang(), prefsTab, langPref, prefs.theme(), prefs.coat(), prefs.font(), prefs.accent(), prefs.text(), mode, prefs.sendKey(), prefs.fold(), devOn ? 1 : 0,
+      curLang(), prefsTab, langPref, prefs.theme(), prefs.coat(), prefs.font(), prefs.text(), mode, prefs.sendKey(), prefs.fold(), devOn ? 1 : 0,
       env.active ? 1 : 0, env.supported ? 1 : 0, env.warn ? 1 : 0, env.text, mac ? 1 : 0,
       `id:${identityProfile.rev}:${identityProfile.loaded ? 1 : 0}`,
       `set:${setSig}`, `m:${machSig}`,
@@ -1805,8 +1794,6 @@
       const on = v === cur;
       return `<button type="button" role="radio" aria-checked="${on}" tabindex="${on ? "0" : "-1"}" data-v="${v}" class="font-opt font-opt-${v}${on ? " on" : ""}">${esc(tx("prefs.font." + v, label))}</button>`;
     }).join("")}</div>`;
-    const accentPick = (cur) => `<div class="accent-pick" role="radiogroup" aria-label="${esc(tx("prefs.accent", "点睛色"))}" data-pref="accent">${ACCENTS.map(([v, label]) =>
-      `<button type="button" class="accent-opt${v === cur ? " on" : ""}" role="radio" aria-checked="${v === cur}" tabindex="${v === cur ? "0" : "-1"}" data-v="${v}"><span class="accent-dot ${v}" aria-hidden="true"></span><span>${esc(tx("prefs.accent." + v, label))}</span></button>`).join("")}</div>`;
     const sw = (key, on, disabled = false) => `<button type="button" class="switch" role="switch" aria-checked="${on}" data-pref="${key}"${disabled ? " disabled" : ""}></button>`;
     const row = (title, sub, ctl, warn = false) => `<div class="pref"><div class="pl"><b>${title}</b>${sub ? `<small${warn ? ' class="pref-hint-warn"' : ""}>${sub}</small>` : ""}</div>${ctl}</div>`;
     const notifyCtl = env.active
@@ -1878,7 +1865,6 @@
         ${row(esc(tx("prefs.theme", "主题")), esc(tx("prefs.themeSub", "跟随系统时，设备切到深色模式这里也跟着变")), seg("theme", prefs.theme(), [["system", `<span class="theme-swatch system"></span>${esc(tx("prefs.themeSystem", "跟随系统"))}`], ["light", `<span class="theme-swatch light"></span>${esc(tx("prefs.themeLight", "浅色"))}`], ["dark", `<span class="theme-swatch dark"></span>${esc(tx("prefs.themeDark", "深色"))}`]]))}
         <div class="pref pref-coat"><div class="pl"><b>${esc(tx("prefs.coat", "毛色主题"))}</b><small>${esc(tx("prefs.coatSub", "微调纸底、气泡、边框与点缀色，浅色与深色模式自动配套"))}</small></div>${coatPick(prefs.coat())}</div>
         <div class="pref pref-font"><div class="pl"><b id="pref-font-label">${esc(tx("prefs.font", "阅读字体"))}</b><small id="pref-font-sub">${esc(tx("prefs.fontSub", "切换界面与正文阅读字体，代码块与终端始终保持等宽"))}</small></div>${fontSeg(prefs.font())}</div>
-        ${row(esc(tx("prefs.accent", "点睛色")), esc(tx("prefs.accentSub", "仅用于未读、待处理圆点与告警等少数提醒")), accentPick(prefs.accent()))}
         ${row(esc(tx("prefs.text", "对话文字")), "", seg("text", prefs.text(), [["small", esc(tx("prefs.textSmall", "小"))], ["normal", esc(tx("prefs.textNormal", "标准"))], ["large", esc(tx("prefs.textLarge", "大"))]]))}
       </div>
       <div class="card"><div class="card-h">${esc(tx("prefs.chat", "对话"))}</div>
@@ -1958,7 +1944,7 @@
     }
     const link = e.target.closest("a[data-auto-tab]");
     if (link) autoTab = link.dataset.autoTab;
-    const b = e.target.closest(".seg[data-pref] button, .coat-pick[data-pref] button, .accent-pick[data-pref] button, button.switch[data-pref]");
+    const b = e.target.closest(".seg[data-pref] button, .coat-pick[data-pref] button, button.switch[data-pref]");
     if (!b || b.disabled) return;
     if (b.classList.contains("switch")) {
       const key = b.dataset.pref, on = b.getAttribute("aria-checked") !== "true";
@@ -1992,7 +1978,7 @@
       } else {
         store.set(key, v);
       }
-      if (key === "theme" || key === "coat" || key === "font" || key === "accent" || key === "text") applyLook();
+      if (key === "theme" || key === "coat" || key === "font" || key === "text") applyLook();
       if (key === "sendKey") syncThreadComposerHint();
     }
     renderPrefs();
@@ -2084,7 +2070,7 @@
   });
 
   $("#prefs-body").addEventListener("keydown", (e) => {
-    const group = e.target.closest('.coat-pick[role="radiogroup"], .accent-pick[role="radiogroup"], .seg[data-pref="lang"][role="radiogroup"], .seg[data-pref="font"][role="radiogroup"]');
+    const group = e.target.closest('.coat-pick[role="radiogroup"], .seg[data-pref="lang"][role="radiogroup"], .seg[data-pref="font"][role="radiogroup"]');
     if (!group) return;
     const opts = [...group.querySelectorAll('button[role="radio"]')];
     const idx = opts.indexOf(e.target.closest('button[role="radio"]'));
@@ -2113,11 +2099,6 @@
       applyLook();
       renderPrefs();
       $(`.seg[data-pref="font"] button[data-v="${CSS.escape(v)}"]`, $("#prefs-body"))?.focus();
-    } else {
-      store.set("accent", v);
-      applyLook();
-      renderPrefs();
-      $(`.accent-pick[data-pref="accent"] button[data-v="${CSS.escape(v)}"]`, $("#prefs-body"))?.focus();
     }
   });
 

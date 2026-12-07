@@ -130,7 +130,7 @@
 .toolrun > summary:hover { background: var(--bg-2); }
 .toolrun .n { color: var(--fg-2); font-weight: 500; flex: none; }
 .toolrun .targ { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-.toolrun .errs { color: var(--attn); font-weight: 500; }
+.toolrun .errs { color: var(--danger-fg); font-weight: 500; }
 .toolrun-body { padding-left: 14px; border-left: 1px solid var(--line); margin: 2px 0 2px 3px; }
 @media (prefers-reduced-motion: no-preference) {
   .toolrun[open] > .toolrun-body { animation: fold-reveal 140ms cubic-bezier(.22, 1, .36, 1); }
@@ -680,7 +680,7 @@ a.foot-status:focus-visible { outline: none; box-shadow: 0 0 0 2.5px color-mix(i
   min-width: 120px;
 }
 .hub-add input[aria-invalid="true"] {
-  border-color: color-mix(in oklab, var(--attn) 68%, var(--line-2));
+  border-color: color-mix(in oklab, var(--danger-fg) 68%, var(--line-2));
 }
 .hub-add-acts {
   display: inline-flex;
@@ -1175,69 +1175,11 @@ a.foot-status:focus-visible { outline: none; box-shadow: 0 0 0 2.5px color-mix(i
 @media (prefers-reduced-motion: reduce) {
   .font-seg button { transition: none; }
 }
-.accent-pick {
-  display: inline-flex; align-items: center; gap: 6px; flex: none; flex-wrap: nowrap;
-  max-width: 100%;
-}
-.accent-opt {
-  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-  min-block-size: 32px; padding: 0 11px 0 9px;
-  border: 1px solid var(--line-2); border-radius: 999px;
-  background: var(--bg); color: var(--fg-2);
-  font-size: 12.5px; font-weight: 450; line-height: 1; white-space: nowrap;
-  transition: background .14s, border-color .14s, color .14s, box-shadow .14s, transform .1s;
-}
-.accent-opt:hover { background: var(--bg-2); border-color: var(--fg-3); color: var(--fg); }
-.accent-opt:active { transform: scale(.97); }
-.accent-opt:focus-visible { outline: 2px solid var(--fg); outline-offset: 2px; }
-.accent-opt.on {
-  background: color-mix(in oklab, var(--attn) 9%, var(--bg));
-  border-color: var(--attn-line);
-  color: var(--fg); font-weight: 600;
-  box-shadow: none;
-}
-.accent-opt.on:hover {
-  background: color-mix(in oklab, var(--attn) 13%, var(--bg));
-  border-color: var(--attn);
-}
-.accent-dot {
-  width: 9px; height: 9px; border-radius: 50%; flex: none;
-  forced-color-adjust: none;
-  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .14);
-  transition: box-shadow .14s;
-}
-:root[data-theme="dark"] .accent-dot { box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .18); }
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) .accent-dot { box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .18); }
-}
-.accent-dot.amber { background: var(--swatch-amber); }
-.accent-dot.cobalt { background: var(--swatch-cobalt); }
-.accent-dot.pine { background: var(--swatch-pine); }
-.accent-dot.ink { background: var(--swatch-ink); }
-.accent-opt.on .accent-dot {
-  box-shadow: 0 0 0 2px var(--bg), 0 0 0 3.5px color-mix(in oklab, var(--attn) 52%, transparent);
-}
-@media (pointer: coarse) {
-  .accent-opt { min-block-size: 36px; padding: 0 10px 0 8px; gap: 5px; }
-}
 @media (max-width: 760px) {
   .pref { flex-direction: column; align-items: stretch; gap: 10px; }
   .pref .seg { align-self: flex-start; }
-  .pref .accent-pick { align-self: flex-start; gap: 5px; }
-  .accent-opt { min-block-size: 34px; padding: 0 9px 0 8px; gap: 5px; font-size: 12.5px; }
   .pref .switch { align-self: flex-start; }
   .pref .pref-ctls { align-self: flex-start; }
-}
-@media (max-width: 350px) {
-  .pref .accent-pick { flex-wrap: wrap; }
-}
-@media (forced-colors: active) {
-  .accent-opt.on { border-color: Highlight; outline: 1px solid Highlight; }
-  .accent-dot { border: 1px solid CanvasText; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .accent-opt, .accent-dot { transition: none; }
-  .accent-opt:active { transform: none; }
 }
 
 /* agents in other terminals */
@@ -1787,8 +1729,8 @@ mark.mem-hl {
 }
 .eng-ov-badge.is-custom { color: var(--fg); border-color: var(--fg-3); }
 .eng-ov-row input[aria-invalid="true"],
-.eng-ov-row textarea[aria-invalid="true"] { border-color: var(--attn); }
-.eng-ov-err { margin: 0; font-size: 12px; line-height: 1.45; color: var(--attn); }
+.eng-ov-row textarea[aria-invalid="true"] { border-color: var(--danger-fg); }
+.eng-ov-err { margin: 0; font-size: 12px; line-height: 1.45; color: var(--danger-fg); }
 .eng-ov-adv-grid {
   display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 12px; margin-top: 10px;
 }
@@ -1822,7 +1764,7 @@ mark.mem-hl {
 .eng-plugin-empty code { font: 11.5px var(--mono); }
 .eng-plugin-errs {
   margin-top: 8px; padding: 9px 11px; border-radius: 8px;
-  border: 1px solid var(--attn); font-size: 12px; line-height: 1.5; color: var(--attn);
+  border: 1px solid var(--danger-fg); font-size: 12px; line-height: 1.5; color: var(--danger-fg);
   display: grid; gap: 4px; overflow-wrap: anywhere;
 }
 .eng-plugin-errs code { font: 11.5px var(--mono); }
@@ -1966,7 +1908,7 @@ mark.mem-hl {
 }
 .tm-rec-state.saving { color: var(--fg-2); }
 .tm-rec-state.saved { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 34%, var(--line-2)); }
-.tm-rec-state.error { color: var(--attn); border-color: color-mix(in srgb, var(--attn) 42%, var(--line-2)); }
+.tm-rec-state.error { color: var(--danger-fg); border-color: color-mix(in oklab, var(--danger-fg) 42%, var(--line-2)); }
 /* Compact collapsible recommended row when custom timers already exist */
 .tm-rec.is-collapsible {
   padding: 0; gap: 0; margin: 0 0 16px; overflow: clip;
@@ -2155,8 +2097,8 @@ dialog.mem-io-sheet[open][data-closing] { display: flex; flex-direction: column;
 .mem-io-notice code { font: 11.5px var(--mono); color: var(--fg); }
 .mem-io-err {
   margin: 0; padding: 9px 12px; border-radius: 10px;
-  border: 1px solid color-mix(in srgb, var(--attn) 40%, var(--line));
-  background: var(--attn-soft); color: var(--attn);
+  border: 1px solid color-mix(in oklab, var(--danger-fg) 40%, var(--line));
+  background: var(--danger-tint); color: var(--danger-fg);
   font-size: 12.5px; line-height: 1.5; overflow-wrap: anywhere;
 }
 .mem-io-err[hidden] { display: none; }
@@ -2260,7 +2202,7 @@ dialog.mem-io-sheet[open][data-closing] { display: flex; flex-direction: column;
 .tm-run-dot { width: 5px; height: 5px; border-radius: 50%; flex: none; background: var(--fg-3); opacity: .55; }
 .tm-run-dot.is-replied, .tm-run-dot.is-dispatched { background: var(--ok-muted); opacity: .78; }
 .tm-run-dot.is-running { background: var(--fg-2); opacity: .75; }
-.tm-run-dot.is-failed { background: var(--attn); opacity: .78; }
+.tm-run-dot.is-failed { background: var(--danger-fg); opacity: .78; }
 .tm-runs::details-content { interpolate-size: allow-keywords; overflow: clip; contain: layout; }
 .tm-runs:not([open])::details-content { block-size: 0; }
 @media (prefers-reduced-motion: no-preference) {
@@ -2284,7 +2226,7 @@ dialog.mem-io-sheet[open][data-closing] { display: flex; flex-direction: column;
 .tm-run-time { flex: none; color: var(--fg-3); white-space: nowrap; }
 .tm-run-st { flex: none; color: var(--fg-2); white-space: nowrap; }
 .tm-run-st.is-silent, .tm-run-st.is-skipped { color: var(--fg-3); }
-.tm-run-st.is-failed { color: var(--attn); opacity: .88; }
+.tm-run-st.is-failed { color: var(--danger-fg); opacity: .88; }
 .tm-run-sum { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg-3); }
 .tm-run-link {
   flex: none; margin-left: auto; padding: 0; border: 0; background: none;
@@ -2378,7 +2320,7 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
   padding: 12px 20px; border-top: 1px solid var(--line); background: var(--bg); flex: none;
 }
 .tm-sum { flex: 1 1 160px; min-width: 0; font-size: 12.5px; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tm-sum.err { color: var(--attn, #c2410c); }
+.tm-sum.err { color: var(--danger-fg); }
 .tm-sheet-acts { display: inline-flex; align-items: center; gap: 8px; flex: none; margin-left: auto; }
 @media (max-width: 760px) {
   .tm-row { padding: 13px 14px; }
@@ -3009,8 +2951,8 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
   background: color-mix(in srgb, var(--ok) 7%, var(--bg)); cursor: progress;
 }
 .update-pill.failed {
-  color: var(--attn); border-color: color-mix(in srgb, var(--attn) 52%, var(--line-2));
-  background: color-mix(in srgb, var(--attn) 12%, var(--bg));
+  color: var(--danger-fg); border-color: color-mix(in oklab, var(--danger-fg) 52%, var(--line-2));
+  background: color-mix(in oklab, var(--danger-fg) 12%, var(--bg));
 }
 .up-spin {
   width: 10px; height: 10px; border-radius: 50%; flex: none; display: inline-block;
@@ -3032,7 +2974,7 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
   pointer-events: none;
 }
 .collie-more-btn:hover .menu-update-dot { box-shadow: 0 0 0 1.5px var(--bg-3); }
-.menu-update-dot.is-failed { background: var(--attn); }
+.menu-update-dot.is-failed { background: var(--danger-fg); }
 .menu .menu-update-btn {
   display: flex; align-items: center; gap: 7px;
   width: 100%; min-block-size: 36px; padding: 7px 10px;
@@ -3057,9 +2999,9 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
   cursor: progress;
 }
 .menu .menu-update-btn.failed {
-  color: var(--attn);
-  border-color: color-mix(in srgb, var(--attn) 48%, var(--line-2));
-  background: color-mix(in srgb, var(--attn) 10%, var(--bg));
+  color: var(--danger-fg);
+  border-color: color-mix(in oklab, var(--danger-fg) 48%, var(--line-2));
+  background: color-mix(in oklab, var(--danger-fg) 10%, var(--bg));
 }
 @media (max-width: 760px) {
   .side-foot:has(.update-pill:not([hidden])) { gap: 6px; padding-left: 14px; padding-right: 12px; }
@@ -3089,9 +3031,9 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
   color: var(--fg-2);
 }
 .update-note.error {
-  background: color-mix(in srgb, var(--attn) 10%, var(--bg));
-  border: 1px solid color-mix(in srgb, var(--attn) 42%, var(--line-2));
-  color: var(--attn);
+  background: color-mix(in oklab, var(--danger-fg) 10%, var(--bg));
+  border: 1px solid color-mix(in oklab, var(--danger-fg) 42%, var(--line-2));
+  color: var(--danger-fg);
 }
 
 /* ─── header plain-text triggers (话题线 & 小本本) & reply-threads popover (#/collie) ─── */
