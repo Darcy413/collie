@@ -14,11 +14,13 @@ import (
 //     inside .reply-opts so Row 1 never mixes in auxiliary triggers or orphans
 //     the delegate chip on a trailing row.
 //  2. Expanding 「补充一句」 hides 「🐾 就决定交给你了」 (both hidden attribute
-//     and CSS fallback) and expands form.reply-inline in-place to fill 100% of
-//     .reply-opts-aux (zero horizontal shift, generous typing room, 0 overflow
-//     on desktop & mobile), while preserving Row 1 layout, DOM identity, and
-//     textarea focus across SSE patches. Closing via × cancel or Esc immediately
-//     restores Row 2 「补充一句」 + 「就决定交给你了」 in original order & style.
+//     and CSS fallback) and expands form.reply-inline in-place left-aligned
+//     inside .reply-opts-aux with a restrained 400px desktop cap
+//     (width: min(100%, 400px); flex: 0 1 400px; max-width: 100%; min-width: 0)
+//     that fills 100% on narrow mobile screens with 0 overflow, while preserving
+//     Row 1 layout, DOM identity, and textarea focus across SSE patches. Closing
+//     via × cancel or Esc immediately restores Row 2 「补充一句」 + 「就决定交给你了」
+//     in original order & style.
 //  3. Receded, settled/answered, single-option/external-approval (no delegate),
 //     quota-switch/--check, mobile narrow (390px), and thread-drawer states
 //     all behave cleanly with zero regressions.
@@ -72,7 +74,7 @@ for (const [label, css] of [["web/app.css", webCss], ["docs/demo/app.css", demoC
     label + ": open inline input must hide .reply-opt-delegate via class + :has fallback"
   );
   const ri = cssRuleBody(css, ".reply-inline");
-  assert.equal(/flex:\s*1\s+1\s+100%/.test(ri) && /width:\s*100%/.test(ri) && /min-width:\s*0/.test(ri) && /max-width:\s*100%/.test(ri), true, label + ": expanded .reply-inline must fill 100% of .reply-opts-aux with zero overflow");
+  assert.equal(/flex:\s*0\s+1\s+400px/.test(ri) && /width:\s*min\(100%,\s*400px\)/.test(ri) && /min-width:\s*0/.test(ri) && /max-width:\s*100%/.test(ri), true, label + ": expanded .reply-inline must cap desktop width at 400px and fill 100% on narrow screens with zero overflow");
   assert.equal(
     css.includes(".reply-opts.is-settling .reply-opt:not(.is-chosen),")
       && css.includes(".reply-opts.is-settling .reply-more-btn,")
@@ -607,7 +609,7 @@ async function runSuite(label, appSrc, i18nSrc) {
   const chkCard = { id: "echk", role: "collie", text: "手动核对", at: nowIso, check: true };
   assert.equal(T.replyOptsMarkup(chkCard, 0, [chkCard], new Set(["echk"])).includes("reply-opts-aux"), false, label + ": --check omits .reply-opts-aux");
 
-  // D) Desktop inline expand -> hides delegate button, fills Row 2 in-place inside .reply-opts-aux, keeps DOM identity on patchDecisionWrapInPlace, × and Esc restore original Row 2.
+  // D) Desktop inline expand -> hides delegate button, expands capped-width inline input left-aligned inside .reply-opts-aux, keeps DOM identity on patchDecisionWrapInPlace, × and Esc restore original Row 2.
   const liveCard = { id: "elive", role: "collie", text: "选一个方案", at: nowIso, options: ["方案 A", "方案 B"] };
   T.setSup({
     router: { alive: true, status: "idle" },
@@ -685,7 +687,7 @@ async function runSuite(label, appSrc, i18nSrc) {
   await T.handleQuickOptionClick({ target: drawerTog, preventDefault() {} }, { inDrawer: true });
   assert.equal(T.getOpenInline(), "elive", label + ": narrow thread drawer opens inline box");
   const drawerOpenWrap = parseNode(T.replyOptsMarkup(liveCard, 0, [liveCard], new Set(["elive"]), { inDrawer: true }));
-  assert.equal(drawerOpenWrap.classList.contains("is-inline-open") && !drawerOpenWrap.querySelector(".reply-opts-aux [data-inline-box]").hidden && drawerOpenWrap.querySelector(".reply-opts-aux .reply-opt-delegate").hidden, true, label + ": narrow thread drawer opens full-row inline box and hides delegate button inside .reply-opts-aux");
+  assert.equal(drawerOpenWrap.classList.contains("is-inline-open") && !drawerOpenWrap.querySelector(".reply-opts-aux [data-inline-box]").hidden && drawerOpenWrap.querySelector(".reply-opts-aux .reply-opt-delegate").hidden, true, label + ": narrow thread drawer opens inline box and hides delegate button inside .reply-opts-aux");
   T.closeInlineDecision("elive", { inDrawer: true });
   const drawerClosedWrap = parseNode(T.replyOptsMarkup(liveCard, 0, [liveCard], new Set(["elive"]), { inDrawer: true }));
   assert.equal(!drawerClosedWrap.classList.contains("is-inline-open") && !drawerClosedWrap.querySelector(".reply-opts-aux .reply-opt-delegate").hidden, true, label + ": narrow thread drawer restores delegate button when closed");
