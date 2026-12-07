@@ -282,7 +282,7 @@ func (sp *Super) workerIdleLocked(w *Worker, now time.Time) (time.Duration, time
 
 func (sp *Super) gcReadyLocked(now time.Time) (time.Duration, bool) {
 	idleMin := gcInt(sp.st.Settings.WorkerIdleGCMinutes, int(defaultWorkerGCIdle/time.Minute))
-	if idleMin <= 0 || sp.st.Settings.Paused || sp.handover != nil || sp.dream != nil || sp.hubUpdating {
+	if idleMin <= 0 || sp.st.Settings.Paused || sp.handover != nil || sp.dream != nil || sp.isHubUpdatingLocked() {
 		return 0, false
 	}
 	if grace := gcDur(sp.gc.gracePeriod, defaultWorkerGCGracePeriod); grace > 0 && !sp.gc.startedAt.IsZero() && now.Sub(sp.gc.startedAt) < grace {
@@ -292,7 +292,7 @@ func (sp *Super) gcReadyLocked(now time.Time) (time.Duration, bool) {
 }
 
 func (sp *Super) memGuardWindowReadyLocked() bool {
-	return !sp.st.Settings.Paused && sp.handover == nil && sp.dream == nil && !sp.hubUpdating
+	return !sp.st.Settings.Paused && sp.handover == nil && sp.dream == nil && !sp.isHubUpdatingLocked()
 }
 
 func (sp *Super) emergencyGCReadyLocked() bool {

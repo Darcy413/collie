@@ -145,6 +145,7 @@ func (sp *Super) settingsSnapshotLocked() Settings {
 	st.RouterArgs = slices.Clone(st.RouterArgs)
 	st.EngineOverrides = cloneEngineOverrides(st.EngineOverrides)
 	st.MorningBrief, st.WeeklyReview, st.StaleFollow, st.ProactiveCheckin = st.effectiveRoutines()
+	st.AutoUpdate = newBool(st.autoUpdateEnabled())
 	return st
 }
 
@@ -242,6 +243,10 @@ type superView struct {
 	PairedBrowsers int `json:"paired_browsers,omitempty"`
 	// NotifyConfigured: true when a legacy webhook or Lark notification channel is configured.
 	NotifyConfigured bool `json:"notify_configured,omitempty"`
+	// PendingUpdate surfaces an active queued/pre-downloading/restarting Hub update.
+	PendingUpdate *PendingUpdateView `json:"pending_update,omitempty"`
+	// UpdateError surfaces a brief failure notice when a manual queued update fails pre-download/rename.
+	UpdateError *UpdateErrorView `json:"update_error,omitempty"`
 }
 
 type followView struct {
@@ -507,6 +512,8 @@ func (s *Server) superStateWithLive(live map[string]liveAgent) superView {
 	}
 	var processingEntries map[string]bool
 	v.MsgStates, processingEntries = sp.computeMsgStatesLocked(v.Router, retrying, now)
+	v.PendingUpdate = sp.pendingUpdateViewLocked()
+	v.UpdateError = sp.lastUpdateErrorViewLocked(now)
 	if start > 0 {
 		v.Topics = sp.superTopicsLocked(now, start, v.Pending, processingEntries)
 	}

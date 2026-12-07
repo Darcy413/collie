@@ -1233,6 +1233,7 @@ func (sp *Super) routerSettled(ctx context.Context, pane string) {
 		sp.routerTurnPreUserCnt = 0
 		sp.clearBlockedTriggersLocked()
 		sp.clearActiveTurnCheckpointLocked()
+		sp.notifyPendingUpdateWakeLocked()
 		sp.mu.Unlock()
 		return
 	}
@@ -1259,6 +1260,7 @@ func (sp *Super) routerSettled(ctx context.Context, pane string) {
 				sp.routerTurnTriggers = nil
 				sp.routerTurnDeliverAfter = nil
 				sp.clearActiveTurnCheckpointLocked()
+				sp.notifyPendingUpdateWakeLocked()
 			}
 			sp.mu.Unlock()
 		}
@@ -1330,12 +1332,14 @@ func (sp *Super) routerSettled(ctx context.Context, pane string) {
 			if e := sp.st.Entries[i]; e.Role == "event" && e.Ref == routerName && e.Tone == "error" && e.Text == text && time.Since(e.At) < 10*time.Minute {
 				sp.routerErr = classifiedErr
 				sp.changedLocked()
+				sp.notifyPendingUpdateWakeLocked()
 				sp.mu.Unlock()
 				return // same failure again; one notice is enough
 			}
 		}
 		sp.addEntryLocked("event", mainThread, text, routerName, "error")
 		sp.routerErr = classifiedErr
+		sp.notifyPendingUpdateWakeLocked()
 		sp.mu.Unlock()
 		return
 	}
@@ -1395,6 +1399,7 @@ func (sp *Super) routerSettled(ctx context.Context, pane string) {
 			}
 		}
 	}
+	sp.notifyPendingUpdateWakeLocked()
 	sp.mu.Unlock()
 }
 
@@ -1637,11 +1642,12 @@ func (sp *Super) runRouterRetry(gen uint64, wasChat bool) {
 	}
 	sp.routerRetryTimer = nil
 	sp.routerRetryNextAt = time.Time{}
-	busy := !sp.routerAskedAt.IsZero() || sp.routerLaunching || sp.hasQueuedRouterChatLocked()
+	busy := !sp.routerAskedAt.IsZero() || sp.routerLaunching || sp.hubUpdating || sp.hasQueuedRouterChatLocked()
 	if busy {
 		sp.routerRetrying = false
 		sp.routerRetryWasChat = false
 		sp.broadcastSSELocked()
+		sp.notifyPendingUpdateWakeLocked()
 		sp.mu.Unlock()
 		return
 	}
@@ -1664,6 +1670,7 @@ func (sp *Super) runRouterRetry(gen uint64, wasChat bool) {
 				sp.settleRunningTimerTriggersLocked(ids, timerRunStatusFailed, "", now)
 			}
 			sp.broadcastSSELocked()
+			sp.notifyPendingUpdateWakeLocked()
 		}
 		sp.mu.Unlock()
 		return
@@ -1687,6 +1694,7 @@ func (sp *Super) runRouterRetry(gen uint64, wasChat bool) {
 				sp.settleRunningTimerTriggersLocked(ids, timerRunStatusFailed, "", now)
 			}
 			sp.broadcastSSELocked()
+			sp.notifyPendingUpdateWakeLocked()
 		}
 		sp.mu.Unlock()
 		return
@@ -1805,7 +1813,7 @@ func (sp *Super) relaunchRouterWithFlagsResult(ctx context.Context, oldPane, can
 	}
 	now := sp.now()
 	sp.mu.Lock()
-	if sp.routerLaunching || sp.handover != nil || sp.dream != nil || sp.hubUpdating {
+	if sp.routerLaunching || sp.handover != nil || sp.dream != nil || sp.isHubUpdatingLocked() {
 		sp.mu.Unlock()
 		return false, false, ""
 	}
@@ -1889,7 +1897,7 @@ func (sp *Super) relaunchRouterWithFlagsResult(ctx context.Context, oldPane, can
 	}
 
 	sp.mu.Lock()
-	if sp.handover != nil || sp.dream != nil || sp.hubUpdating {
+	if sp.handover != nil || sp.dream != nil || sp.isHubUpdatingLocked() {
 		sp.mu.Unlock()
 		return false, false, ""
 	}
@@ -2508,6 +2516,7 @@ func (sp *Super) verifyRouterPendingAck(ctx context.Context, live map[string]liv
 	}
 	if len(kept) == 0 {
 		sp.routerPendingAck = nil
+		sp.notifyPendingUpdateWakeLocked()
 	} else {
 		sp.routerPendingAck = kept
 		if routerIdle {
@@ -2538,6 +2547,7 @@ func (sp *Super) verifyRouterPendingAck(ctx context.Context, live map[string]liv
 		log.Printf("router delivery ack: auth wall on %s (rule=%s); hand off to router error path (triggers=%v)", checkPane, firstNonEmpty(wall.Rule, classifyCLIAuthRule(wall.Reason)), due.triggerIDs)
 		sp.mu.Lock()
 		sp.routerPendingAck = nil
+		sp.notifyPendingUpdateWakeLocked()
 		sp.mu.Unlock()
 		return true
 	}
@@ -2545,6 +2555,7 @@ func (sp *Super) verifyRouterPendingAck(ctx context.Context, live map[string]liv
 		log.Printf("router delivery ack: screen error on %s; hand off to router error path (triggers=%v)", checkPane, due.triggerIDs)
 		sp.mu.Lock()
 		sp.routerPendingAck = nil
+		sp.notifyPendingUpdateWakeLocked()
 		sp.mu.Unlock()
 		return true
 	}
@@ -2553,6 +2564,9 @@ func (sp *Super) verifyRouterPendingAck(ctx context.Context, live map[string]liv
 			due.triggerIDs, checkPane, due.wasMidTurn, due.attempts, now.Sub(due.deliveredAt).Round(time.Millisecond))
 		sp.mu.Lock()
 		sp.removeRouterPendingAckLocked(due.seq)
+		if len(sp.routerPendingAck) == 0 {
+			sp.notifyPendingUpdateWakeLocked()
+		}
 		sp.mu.Unlock()
 		return false
 	}

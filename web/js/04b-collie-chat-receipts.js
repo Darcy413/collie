@@ -520,6 +520,7 @@
   }
   function userQueuedStateLabel(reason) {
     if (reason === "paused") return tx("collie.msgState.paused", "已暂停");
+    if (reason === "updating") return tx("collie.msgState.updating", "更新重启后处理");
     if (reason === "rotating") return tx("collie.msgState.rotating", "交接后处理");
     if (reason === "auth") return tx("collie.msgState.auth", "待登录");
     return tx("collie.msgState.queued", "排队中");

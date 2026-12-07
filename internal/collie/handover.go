@@ -464,7 +464,7 @@ func (sp *Super) checkHandoverAt(ctx context.Context, live map[string]liveAgent,
 	}
 	at := sp.rotateAtLocked()
 	paused := sp.st.Settings.Paused
-	hubUpdating := sp.hubUpdating || sp.hubRestartWaiters > 0
+	hubUpdating := sp.isHubUpdatingLocked()
 	launched, asked := sp.routerLaunchAt, sp.routerAskedAt
 	eff := sp.effectiveRouterSettingsLocked()
 	pending := sp.routerPendingLocked(a.Kind, eff)
@@ -601,7 +601,7 @@ func (sp *Super) maybeRotateIdleColdRouter(ctx context.Context, live map[string]
 	sp.mu.Lock()
 	routerKind := sp.st.Settings.RouterKind
 	at := sp.rotateAtLocked()
-	if at <= 0 || sp.st.Settings.Paused || sp.hubUpdating || sp.hubRestartWaiters > 0 || sp.handover != nil || sp.dream != nil ||
+	if at <= 0 || sp.st.Settings.Paused || sp.isHubUpdatingLocked() || sp.handover != nil || sp.dream != nil ||
 		sp.routerLaunching || sp.routerRetrying || !sp.routerAskedAt.IsZero() || len(sp.routerPendingAck) > 0 {
 		sp.mu.Unlock()
 		return false
@@ -642,7 +642,7 @@ func (sp *Super) maybeRotateIdleColdRouter(ctx context.Context, live map[string]
 	sp.routerUsage = u
 	if (!launched.IsZero() && now.Sub(launched) < policy.ttl) ||
 		!shouldRotateIdleColdCacheWithBaseline(kind, u, at, idleDur, claudeCfg, declaredTTL, baseline) ||
-		sp.st.Settings.Paused || sp.hubUpdating || sp.hubRestartWaiters > 0 || sp.handover != nil || sp.dream != nil || sp.routerLaunching {
+		sp.st.Settings.Paused || sp.isHubUpdatingLocked() || sp.handover != nil || sp.dream != nil || sp.routerLaunching {
 		sp.mu.Unlock()
 		return false
 	}
@@ -792,7 +792,7 @@ func (sp *Super) RequestHandover(ctx context.Context) (int, error) {
 	case sp.dream != nil:
 		sp.mu.Unlock()
 		return 0, ErrHandoverInProgress
-	case sp.hubUpdating || sp.hubRestartWaiters > 0:
+	case sp.isHubUpdatingLocked():
 		sp.mu.Unlock()
 		return 0, ErrHandoverHubUpdating
 	}
@@ -866,6 +866,7 @@ func (sp *Super) retireSupersededHandover(ctx context.Context, h *handover, cano
 	}
 	sp.mu.Unlock()
 	sp.clearActiveHandover()
+	sp.notifyPendingUpdateWake()
 	log.Printf("handover: retired superseded handover pane=%s session=%s in favor of canonical pane=%s session=%s", h.pane, h.session, canonical.Pane, canonical.Session)
 }
 
@@ -905,4 +906,5 @@ func (sp *Super) finishHandover(ctx context.Context, h *handover) {
 	sp.addSilentEntryLocked("event", mainThread, msg, histRef, "info")
 	sp.mu.Unlock()
 	sp.clearActiveHandover()
+	sp.notifyPendingUpdateWake()
 }

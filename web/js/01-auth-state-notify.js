@@ -841,6 +841,9 @@
       }
     }
     chpHandleLiveRouter(sup.router);
+    if (typeof syncPendingUpdateFromServer === "function") {
+      syncPendingUpdateFromServer(rawSup?.pending_update || null, rawSup?.update_error || null, { fromSSE: true });
+    }
     liveSuperGen++;
     liveSuperSynced = true;
     hydratedFromCache = false;

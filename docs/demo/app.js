@@ -3409,6 +3409,9 @@
       }
     }
     chpHandleLiveRouter(sup.router);
+    if (typeof syncPendingUpdateFromServer === "function") {
+      syncPendingUpdateFromServer(rawSup?.pending_update || null, rawSup?.update_error || null, { fromSSE: true });
+    }
     liveSuperGen++;
     liveSuperSynced = true;
     hydratedFromCache = false;
@@ -8408,7 +8411,28 @@
 
     const pausedNow = !!sup.paused;
     const outdatedList = typeof outdatedOnlineMachines === "function" ? outdatedOnlineMachines() : [];
-    const showMaintUpdate = !!(typeof updateFlow !== "undefined" && (updateFlow.busy || updateFlow.phase === "failed" || outdatedList.length > 0));
+    const updQueued = typeof updateFlow !== "undefined" && updateFlow.phase === "queued";
+    const updPending = updQueued ? (updateFlow.pending || null) : null;
+    const queuedBannerHtml = updQueued ? (() => {
+      const qLabel = typeof updateQueuedLabel === "function"
+        ? updateQueuedLabel(updPending)
+        : tx("upd.waitingTurn", "等待本轮结束…");
+      const qSub = typeof updateQueuedSubLabel === "function" ? updateQueuedSubLabel(updPending) : "";
+      const qVer = (updPending && updPending.version) || updateFlow.targetVersion || (typeof versionInfo !== "undefined" && versionInfo.latest) || "";
+      const qMeta = [qVer, qSub].filter(Boolean).join(" · ");
+      const canceling = !!updateFlow.canceling;
+      return `
+      <div class="pop-sec chp-update-queued-sec" role="status">
+        <div class="chp-maint-update-queued">
+          <div class="chp-maint-update-txt">
+            <span class="chp-maint-update-lbl">${esc(qLabel)}</span>
+            ${qMeta ? `<span class="chp-maint-sub${updPending && (updPending.router_blocked || updPending.reason === "router_blocked") ? " is-low" : ""}">${esc(qMeta)}</span>` : ""}
+          </div>
+          <button type="button" class="chp-maint-cancel" data-chp-maint="update-cancel"${canceling ? " disabled" : ""}>${esc(canceling ? tx("upd.canceling", "取消中…") : tx("common.cancel", "取消"))}</button>
+        </div>
+      </div>`;
+    })() : "";
+    const showMaintUpdate = !updQueued && !!(typeof updateFlow !== "undefined" && (updateFlow.busy || updateFlow.phase === "failed" || outdatedList.length > 0));
     const maintUpdateLabel = typeof updateFlow !== "undefined" && updateFlow.phase === "updating"
       ? tx("upd.updatingStep", "更新中{step}…", { step: updateFlow.total > 1 ? ` ${updateFlow.index}/${updateFlow.total}` : "" })
       : typeof updateFlow !== "undefined" && updateFlow.phase === "restarting"
@@ -8481,6 +8505,7 @@
           </div>
         </div>
       </div>
+      ${queuedBannerHtml}
       ${maintFoldHtml}`;
   }
 
@@ -8516,7 +8541,7 @@
       ((chpPreviewInfo && chpPreviewInfo.models) || []).map((m) => m.id + ":" + (m.label || "")).join(","),
       chpEngineSaving ? 1 : 0, chpEngineErr,
       sup.paused ? 1 : 0, chpMaintOpen ? 1 : 0,
-      typeof updateFlow !== "undefined" ? `${updateFlow.phase}:${updateFlow.index}/${updateFlow.total}` : "",
+      typeof updateFlow !== "undefined" ? `${updateFlow.phase}:${updateFlow.index}/${updateFlow.total}:${updateFlow.canceling ? 1 : 0}:${updateFlow.pending?.version || ""}:${updateFlow.pending?.reason || ""}:${updateFlow.pending?.download_state || ""}:${updateFlow.pending?.router_blocked ? 1 : 0}` : "",
       typeof outdatedOnlineMachines === "function" ? outdatedOnlineMachines().length : 0,
     ].join("|");
     if (sig === chpPopSig && pop.innerHTML) return;
@@ -9184,6 +9209,10 @@
       const maintBtn = e.target.closest("[data-chp-maint]");
       if (maintBtn && pop.contains(maintBtn) && !maintBtn.disabled) {
         const mAct = maintBtn.dataset.chpMaint;
+        if (mAct === "update-cancel") {
+          if (typeof cancelQueuedUpdate === "function") cancelQueuedUpdate();
+          return;
+        }
         closeCollieHeadPop();
         if (mAct === "update") {
           if (typeof runUpdateAll === "function") runUpdateAll();
@@ -10848,6 +10877,7 @@
   }
   function userQueuedStateLabel(reason) {
     if (reason === "paused") return tx("collie.msgState.paused", "已暂停");
+    if (reason === "updating") return tx("collie.msgState.updating", "更新重启后处理");
     if (reason === "rotating") return tx("collie.msgState.rotating", "交接后处理");
     if (reason === "auth") return tx("collie.msgState.auth", "待登录");
     return tx("collie.msgState.queued", "排队中");
@@ -34323,7 +34353,7 @@
   // lands in another panel would then be silently written back by the next autosave of an
   // untouched field, so every successful settings write pushes the notification keys into
   // all live bases.
-  const NOTIFY_BASE_KEYS = ["notify_level", "notify_lark", "notify_webhook", "always_notify"];
+  const NOTIFY_BASE_KEYS = ["notify_level", "notify_lark", "notify_webhook", "always_notify", "auto_update"];
   const notifyBaseSync = new Set();
   function absorbNotifySettings(target, settings) {
     if (!target || !settings || typeof settings !== "object") return;
@@ -37969,22 +37999,225 @@
   });
   const UPDATE_REQ_OPTS = new Proxy({}, { get(_t, p) { return getUpdateReqOpts()[p]; } });
   const cleanUpdateError = (err) => String(err?.message || tx("upd.failed", "更新失败")).replace(/^(?:更新失败[：:]|Update failed:)\s*/i, "").trim() || tx("upd.failed", "更新失败");
-  let versionInfo = { version: "", latest: "", outdated: [], machines: [] };
+  let versionInfo = { version: "", latest: "", outdated: [], machines: [], pending_update: null, update_error: null, auto_update: true };
+  let devAutoUpdate = true;
+  let devAutoUpdateSaving = false;
   let versionRetryT = null, versionRetries = 0;
+  let queuedUpdatePollT = null;
+  let hubRestartWaitInFlight = false;
+  let lastNotifiedUpdateErrAt = "";
   const updateFlow = {
     busy: false, phase: "idle", scope: "", targetVersion: "",
     total: 0, index: 0, currentId: null, currentName: "", failedId: "", failedMachine: "", error: "",
     errors: new Map(),
+    pending: null,
+    canceling: false,
   };
+  function stopQueuedUpdatePoll() {
+    if (queuedUpdatePollT) {
+      clearInterval(queuedUpdatePollT);
+      queuedUpdatePollT = null;
+    }
+  }
+  function startQueuedUpdatePoll() {
+    if (queuedUpdatePollT || window.__collieDemo) return;
+    queuedUpdatePollT = setInterval(() => {
+      if (updateFlow.phase !== "queued") {
+        stopQueuedUpdatePoll();
+        return;
+      }
+      if (!document.hidden && !isLoginVisible()) checkUpdates();
+    }, 2500);
+  }
+  function updateQueuedLabel(pu) {
+    if (pu && (pu.router_blocked || pu.reason === "router_blocked")) {
+      return tx("upd.waitingConfirm", "等待确认…");
+    }
+    if (pu && pu.reason === "dream") return tx("upd.waitingDream", "等待做梦结束…");
+    if (pu && pu.reason === "handover") return tx("upd.waitingHandover", "等待交接结束…");
+    return tx("upd.waitingTurn", "等待本轮结束…");
+  }
+  function updateQueuedSubLabel(pu) {
+    if (!pu) return "";
+    if (pu.router_blocked || pu.reason === "router_blocked") return tx("upd.queuedSubBlocked", "等你确认");
+    if (pu.download_state === "ready") return tx("upd.queuedSubReady", "已就绪");
+    if (pu.download_state === "downloading") return tx("upd.queuedSubDownloading", "预下载中");
+    return "";
+  }
+  function updateQueuedToastText(pu, ver) {
+    const target = ver || pu?.version || versionInfo.latest || tx("upd.newVersion", "新版本");
+    if (pu && (pu.router_blocked || pu.reason === "router_blocked")) {
+      return tx("upd.queuedToastBlocked", "已排队，Collie 正在等你确认，完成后自动更新到 {ver}", { ver: target });
+    }
+    if (pu && pu.reason === "dream") {
+      return tx("upd.queuedToastDream", "已排队，等待做梦结束后自动更新到 {ver}", { ver: target });
+    }
+    if (pu && pu.reason === "handover") {
+      return tx("upd.queuedToastHandover", "已排队，等待交接结束后自动更新到 {ver}", { ver: target });
+    }
+    return tx("upd.queuedToastTurn", "已排队，等待本轮结束后自动更新到 {ver}", { ver: target });
+  }
+  function updateQueuedNoteText(pu, fallbackVer) {
+    const ver = pu?.version || fallbackVer || versionInfo.latest || tx("upd.newVersion", "新版本");
+    const ready = pu?.download_state === "ready";
+    if (pu && (pu.router_blocked || pu.reason === "router_blocked")) {
+      return ready
+        ? tx("upd.queuedNoteBlockedReady", "新版本 {ver} 已就绪，Collie 正在等你确认，完成后自动重启。", { ver })
+        : tx("upd.queuedNoteBlockedDl", "正在后台预下载 {ver}，Collie 正在等你确认，完成后自动重启。", { ver });
+    }
+    if (pu && pu.reason === "dream") {
+      return ready
+        ? tx("upd.queuedNoteDreamReady", "新版本 {ver} 已就绪，等待做梦结束后自动重启。", { ver })
+        : tx("upd.queuedNoteDreamDl", "正在后台预下载 {ver}，等待做梦结束后自动重启。", { ver });
+    }
+    if (pu && pu.reason === "handover") {
+      return ready
+        ? tx("upd.queuedNoteHandoverReady", "新版本 {ver} 已就绪，等待记忆交接结束后自动重启。", { ver })
+        : tx("upd.queuedNoteHandoverDl", "正在后台预下载 {ver}，等待记忆交接结束后自动重启。", { ver });
+    }
+    return ready
+      ? tx("upd.queuedNoteTurnReady", "新版本 {ver} 已就绪，等待本轮结束后自动重启（运行中的任务不受影响）。", { ver })
+      : tx("upd.queuedNoteTurnDl", "正在后台预下载 {ver}，等待本轮结束后自动重启（运行中的任务不受影响）。", { ver });
+  }
   function resetUpdateFlow(keepErrors = false) {
+    stopQueuedUpdatePoll();
     updateFlow.busy = false; updateFlow.phase = "idle"; updateFlow.scope = "";
     updateFlow.targetVersion = ""; updateFlow.total = 0; updateFlow.index = 0;
     updateFlow.currentId = null; updateFlow.currentName = "";
     updateFlow.failedId = ""; updateFlow.failedMachine = ""; updateFlow.error = "";
+    updateFlow.pending = null; updateFlow.canceling = false;
     if (!keepErrors) updateFlow.errors.clear();
+  }
+  function syncPendingUpdateFromServer(pu, updateErr = undefined, opts = {}) {
+    if (typeof updateFlow === "undefined") return;
+    const prev = updateFlow.pending;
+    const prevKey = prev
+      ? `${prev.state || ""}:${prev.version || ""}:${prev.reason || ""}:${prev.download_state || ""}:${prev.router_blocked ? 1 : 0}:${prev.source || ""}`
+      : "";
+    const nextKey = pu && pu.version
+      ? `${pu.state || ""}:${pu.version || ""}:${pu.reason || ""}:${pu.download_state || ""}:${pu.router_blocked ? 1 : 0}:${pu.source || ""}`
+      : "";
+    versionInfo.pending_update = pu && pu.version ? pu : null;
+    if (updateErr !== undefined) versionInfo.update_error = updateErr || null;
+
+    if (pu && pu.version) {
+      updateFlow.pending = { ...pu };
+      if (pu.state === "restarting") {
+        stopQueuedUpdatePoll();
+        updateFlow.busy = true;
+        updateFlow.phase = "restarting";
+        updateFlow.currentId = "";
+        updateFlow.currentName = updateFlow.currentName || "hub";
+        updateFlow.targetVersion = pu.version || updateFlow.targetVersion || versionInfo.latest;
+        updateFlow.canceling = false;
+        updateFlow.errors.delete("");
+        renderUpdateEntry();
+        if (!hubRestartWaitInFlight) {
+          void waitForHubRestartAndReload(updateFlow.targetVersion);
+        }
+        return;
+      }
+      // Do not clobber an active remote-node upgrade while a hub update is queued.
+      const updatingRemote = updateFlow.busy && updateFlow.phase === "updating" && updateFlow.currentId && updateFlow.currentId !== "";
+      if (!updatingRemote && updateFlow.phase !== "restarting") {
+        const hadRow = view === "devices" && !!$("#devices-body")?.querySelector?.('[data-update=""]');
+        updateFlow.busy = true;
+        updateFlow.phase = "queued";
+        updateFlow.currentId = "";
+        updateFlow.currentName = updateFlow.currentName || "hub";
+        updateFlow.targetVersion = pu.version || updateFlow.targetVersion || versionInfo.latest;
+        updateFlow.errors.delete("");
+        startQueuedUpdatePoll();
+        if (prevKey !== nextKey) {
+          renderUpdateEntry();
+          if (view === "devices" && !hadRow) loadDevices();
+        }
+      }
+      return;
+    }
+
+    // Server reports no pending update.
+    const wasQueued = updateFlow.phase === "queued" || !!prev;
+    updateFlow.pending = null;
+    updateFlow.canceling = false;
+    stopQueuedUpdatePoll();
+    if (wasQueued && updateFlow.phase === "queued") {
+      const errObj = updateErr || versionInfo.update_error;
+      if (errObj && errObj.error) {
+        const msg = cleanUpdateError({ message: errObj.error });
+        updateFlow.busy = false;
+        updateFlow.phase = "failed";
+        updateFlow.failedId = "";
+        updateFlow.failedMachine = "hub";
+        updateFlow.error = msg;
+        updateFlow.errors.set("", msg);
+        const errAt = String(errObj.at || errObj.error);
+        if (errAt !== lastNotifiedUpdateErrAt) {
+          lastNotifiedUpdateErrAt = errAt;
+          toast(tx("upd.machineFailed", "更新 {name} 失败：{msg}", { name: "hub", msg }), "attn");
+        }
+      } else {
+        resetUpdateFlow(true);
+      }
+      renderUpdateEntry();
+      if (view === "devices") loadDevices();
+    } else if (!opts.fromSSE && prevKey !== nextKey) {
+      renderUpdateEntry();
+    }
+  }
+  async function cancelQueuedUpdate() {
+    if (updateFlow.canceling || updateFlow.phase !== "queued") return;
+    updateFlow.canceling = true;
+    renderUpdateEntry();
+    try {
+      await api("/api/update/cancel", { method: "POST", body: {} });
+      resetUpdateFlow(true);
+      versionInfo.pending_update = null;
+      toast(tx("upd.canceledToast", "已取消排队更新"));
+      renderUpdateEntry();
+      if (view === "devices") await loadDevices();
+    } catch (err) {
+      updateFlow.canceling = false;
+      const msg = cleanUpdateError(err);
+      toast(tx("upd.cancelFailed", "取消更新失败：{err}", { err: msg }), "attn");
+      renderUpdateEntry();
+      checkUpdates();
+    }
+  }
+  async function toggleAutoUpdate(btn) {
+    if (devAutoUpdateSaving) return;
+    const next = !devAutoUpdate;
+    devAutoUpdateSaving = true;
+    if (btn) btn.disabled = true;
+    try {
+      const res = await api("/api/super/settings", { body: { auto_update: next } });
+      const saved = res?.settings && typeof res.settings.auto_update === "boolean" ? res.settings.auto_update : next;
+      devAutoUpdate = saved;
+      versionInfo.auto_update = saved;
+      if (btn) btn.setAttribute("aria-checked", saved ? "true" : "false");
+      if (res?.settings) {
+        cacheSettingsData(res, true);
+        noteSettingsSaved(res.settings);
+      }
+      if (!saved && updateFlow.phase === "queued" && updateFlow.pending?.source === "auto") {
+        resetUpdateFlow(true);
+        versionInfo.pending_update = null;
+        renderUpdateEntry();
+      }
+      toast(saved ? tx("dev.autoUpdateOnToast", "已开启空闲自动更新") : tx("dev.autoUpdateOffToast", "已关闭空闲自动更新"));
+    } catch (err) {
+      toast(err.message || tx("common.saveFailed", "保存失败"), "attn");
+    } finally {
+      devAutoUpdateSaving = false;
+      if (btn) btn.disabled = false;
+      if (view === "devices") await loadDevices();
+    }
   }
   function updateNoteState(id) {
     if (updateFlow.busy && updateFlow.currentId === id) {
+      if (updateFlow.phase === "queued" && id === "") {
+        return { cls: "queued", text: updateQueuedNoteText(updateFlow.pending, updateFlow.targetVersion), alert: false };
+      }
       if (updateFlow.phase === "restarting") {
         return { cls: "busy", text: tx("upd.restartingNote", "新版本已就绪，正在重启并等待页面自动刷新…"), alert: false };
       }
@@ -38000,7 +38233,13 @@
   }
   function updateBtnHtml(id, latest) {
     if (updateFlow.busy && updateFlow.currentId === id) {
-      const label = updateFlow.phase === "restarting" ? tx("upd.restarting", "重启中…") : updateFlow.phase === "reconnecting" ? tx("upd.reconnecting", "重连中…") : tx("upd.updating", "更新中…");
+      const label = updateFlow.phase === "queued"
+        ? updateQueuedLabel(updateFlow.pending)
+        : updateFlow.phase === "restarting"
+          ? tx("upd.restarting", "重启中…")
+          : updateFlow.phase === "reconnecting"
+            ? tx("upd.reconnecting", "重连中…")
+            : tx("upd.updating", "更新中…");
       return `<span class="up-spin" aria-hidden="true"></span><span>${esc(label)}</span>`;
     }
     if (updateFlow.errors.has(id)) return esc(latest ? tx("upd.retryTo", "重试更新到 {ver}", { ver: latest }) : tx("upd.retry", "重试更新"));
@@ -38067,7 +38306,14 @@
     }
     let html = "", tip = "", aria = "", cls = "";
     const busy = updateFlow.busy;
-    if (updateFlow.phase === "updating") {
+    if (updateFlow.phase === "queued") {
+      const qLabel = updateQueuedLabel(updateFlow.pending);
+      const qSub = updateQueuedSubLabel(updateFlow.pending);
+      html = `<span class="up-spin" aria-hidden="true"></span><span>${esc(qLabel)}</span>`;
+      tip = tx("upd.queuedTip", "已排队更新到 {ver}（{status}）", { ver: latest || tx("upd.newVersion", "新版本"), status: qSub || qLabel });
+      aria = tip;
+      cls = "busy";
+    } else if (updateFlow.phase === "updating") {
       const step = updateFlow.total > 1 ? ` ${updateFlow.index}/${updateFlow.total}` : "";
       const label = tx("upd.updatingStep", "更新中{step}…", { step });
       html = `<span class="up-spin" aria-hidden="true"></span><span>${esc(label)}</span>`;
@@ -38100,7 +38346,8 @@
       b.hidden = false;
       b.classList.toggle("busy", cls === "busy");
       b.classList.toggle("failed", cls === "failed");
-      if (busy) b.setAttribute("aria-disabled", "true"); else b.removeAttribute("aria-disabled");
+      b.classList.toggle("is-queued", updateFlow.phase === "queued");
+      if (busy && updateFlow.phase !== "queued") b.setAttribute("aria-disabled", "true"); else b.removeAttribute("aria-disabled");
       b.title = tip;
       b.setAttribute("aria-label", aria);
       if (b.innerHTML !== html) b.innerHTML = html;
@@ -38119,6 +38366,13 @@
       const nextHtml = updateBtnHtml(id, latest);
       if (b.innerHTML !== nextHtml) b.innerHTML = nextHtml;
     }
+    for (const cb of $$("#devices-body button[data-update-cancel]")) {
+      const showCancel = updateFlow.phase === "queued";
+      cb.hidden = !showCancel;
+      cb.disabled = !showCancel || updateFlow.canceling;
+      const label = updateFlow.canceling ? tx("upd.canceling", "取消中…") : tx("common.cancel", "取消");
+      if (cb.textContent !== label) cb.textContent = label;
+    }
     for (const n of $$("#devices-body [data-update-note]")) {
       const st = updateNoteState(n.dataset.updateNote);
       if (!st) {
@@ -38136,41 +38390,49 @@
   }
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   async function waitForHubRestartAndReload(targetVersion) {
+    if (hubRestartWaitInFlight) return true;
+    hubRestartWaitInFlight = true;
+    stopQueuedUpdatePoll();
     updateFlow.phase = "restarting";
+    updateFlow.canceling = false;
     renderUpdateEntry();
-    await sleep(window.__collieDemo ? 300 : 1200);
-    let sawDown = false;
-    const maxTries = 60;
-    for (let i = 0; i < maxTries; i++) {
-      const t = timeoutSignal(5000);
-      try {
-        const res = await authFetch("/api/version", { cache: "no-store", credentials: "same-origin", signal: t.signal });
-        if (res.ok) {
-          const wb = res.headers.get("X-Collie-Web");
-          const data = await res.json().catch(() => ({}));
-          if (sawDown || (data.version && !isOld(data.version, targetVersion)) || (wb && webBuild && wb !== webBuild)) {
-            location.reload();
-            return true;
+    try {
+      await sleep(window.__collieDemo ? 300 : 1200);
+      let sawDown = false;
+      const maxTries = 60;
+      for (let i = 0; i < maxTries; i++) {
+        const t = timeoutSignal(5000);
+        try {
+          const res = await authFetch("/api/version", { cache: "no-store", credentials: "same-origin", signal: t.signal });
+          if (res.ok) {
+            const wb = res.headers.get("X-Collie-Web");
+            const data = await res.json().catch(() => ({}));
+            if (sawDown || (data.version && !isOld(data.version, targetVersion)) || (wb && webBuild && wb !== webBuild)) {
+              location.reload();
+              return true;
+            }
+          } else if (res.status >= 500) {
+            sawDown = true;
           }
-        } else if (res.status >= 500) {
+        } catch {
           sawDown = true;
+        } finally {
+          t.clear();
         }
-      } catch {
-        sawDown = true;
-      } finally {
-        t.clear();
+        await sleep(1500);
       }
-      await sleep(1500);
+      updateFlow.busy = false;
+      updateFlow.phase = "failed";
+      updateFlow.failedId = "";
+      updateFlow.failedMachine = updateFlow.currentName || "hub";
+      updateFlow.error = tx("upd.waitRestartTimeout", "等待重启恢复超时，请刷新页面或重试");
+      updateFlow.errors.set("", updateFlow.error);
+      toast(tx("upd.waitRestartToast", "等待 hub 重启恢复超时，请手动刷新页面"), "attn");
+      renderUpdateEntry();
+      return false;
+    } finally {
+      hubRestartWaitInFlight = false;
     }
-    updateFlow.busy = false;
-    updateFlow.phase = "failed";
-    updateFlow.failedId = "";
-    updateFlow.failedMachine = updateFlow.currentName || "hub";
-    updateFlow.error = tx("upd.waitRestartTimeout", "等待重启恢复超时，请刷新页面或重试");
-    updateFlow.errors.set("", updateFlow.error);
-    toast(tx("upd.waitRestartToast", "等待 hub 重启恢复超时，请手动刷新页面"), "attn");
-    renderUpdateEntry();
-    return false;
   }
   async function waitForNodesReconnect(targetVersion) {
     updateFlow.phase = "reconnecting";
@@ -38192,6 +38454,11 @@
     toast(tx("upd.triggeredToast", "已触发更新，等待节点重连"));
   }
   async function runUpdateAll() {
+    if (updateFlow.phase === "queued") {
+      if (view === "collie" && typeof openCollieHeadPop === "function") openCollieHeadPop();
+      else location.hash = "#/devices";
+      return;
+    }
     if (updateFlow.busy) return;
     const targets = outdatedOnlineMachines();
     if (!targets.length) { await checkUpdates(); return; }
@@ -38221,6 +38488,20 @@
         const qs = m.id ? "?" + new URLSearchParams({ machine: m.id }) : "";
         const r = await api("/api/update" + qs, UPDATE_REQ_OPTS);
         if (m.local) {
+          if (r.queued) {
+            const pu = {
+              from: r.from || versionInfo.version,
+              version: r.version || targetVersion,
+              source: "manual",
+              state: "queued",
+              reason: r.reason || "router_turn",
+              download_state: r.download_state || "downloading",
+              router_blocked: !!r.router_blocked,
+            };
+            syncPendingUpdateFromServer(pu, null);
+            toast(updateQueuedToastText(pu, pu.version));
+            return;
+          }
           if (!r.latest) {
             restartedHub = true;
             await waitForHubRestartAndReload(r.version || targetVersion);
@@ -38265,11 +38546,15 @@
     if (isLoginVisible()) return;
     try {
       const r = await api("/api/version");
+      if (typeof r.auto_update === "boolean") devAutoUpdate = r.auto_update;
       versionInfo = {
         version: r.version || "",
         latest: r.latest || "",
         outdated: Array.isArray(r.outdated) ? r.outdated : [],
         machines: Array.isArray(r.machines) ? r.machines : [],
+        pending_update: r.pending_update || null,
+        update_error: r.update_error || null,
+        auto_update: typeof r.auto_update === "boolean" ? r.auto_update : devAutoUpdate,
       };
       if (r.latest) {
         versionRetries = 0;
@@ -38277,6 +38562,7 @@
         versionRetries++;
         versionRetryT = setTimeout(checkUpdates, 5000);
       }
+      syncPendingUpdateFromServer(r.pending_update || null, r.update_error || null);
       renderUpdateEntry();
     } catch {}
   }
@@ -38623,11 +38909,15 @@
         const r = await api("/api/version" + qs, { timeout: 10000 });
         if (seq !== devVerCheck.reqSeq) return;
         const nextLatest = r.latest || versionInfo.latest || "";
+        if (typeof r.auto_update === "boolean") devAutoUpdate = r.auto_update;
         versionInfo = {
           version: r.version || versionInfo.version || "",
           latest: nextLatest,
           outdated: Array.isArray(r.outdated) ? r.outdated : [],
           machines: Array.isArray(r.machines) ? r.machines : [],
+          pending_update: r.pending_update || null,
+          update_error: r.update_error || null,
+          auto_update: typeof r.auto_update === "boolean" ? r.auto_update : devAutoUpdate,
         };
         const checkFailed = r.check_status === "error" || r.check_status === "timeout" || !r.latest;
         if (r.latest) versionRetries = 0;
@@ -38639,6 +38929,7 @@
         } else {
           devVerCheck.phase = "latest";
         }
+        syncPendingUpdateFromServer(r.pending_update || null, r.update_error || null);
         renderUpdateEntry();
         const anyOutdatedChanged = !!(devPayload && nextLatest !== prevRenderedLatest) && (
           isOld(devPayload.hub?.version, nextLatest) !== isOld(devPayload.hub?.version, prevRenderedLatest)
@@ -38664,14 +38955,19 @@
     return run;
   }
   const updateRow = (have, latest, cmd, note, id, name) => {
-    if (!isOld(have, latest)) return "";
+    const hubQueued = id === "" && updateFlow.phase === "queued" && !!updateFlow.pending;
+    const effLatest = latest || (hubQueued ? updateFlow.pending.version : "");
+    if (!hubQueued && !isOld(have, effLatest)) return "";
     const busy = updateFlow.busy;
     const isMe = busy && updateFlow.currentId === id;
     const st = updateNoteState(id);
     const noteHtml = st
       ? `<div class="update-note ${st.cls}" data-update-note="${esc(id)}"${st.alert ? ' role="alert"' : ""}>${esc(st.text)}</div>`
       : `<div class="update-note" data-update-note="${esc(id)}" hidden></div>`;
-    return `<div class="update-cmd"><p class="pair-hint">${esc(tx("upd.newVerRow", "有新版本 {ver}。", { ver: latest }))}<button class="btn small primary" data-update="${esc(id)}" data-name="${esc(name)}" aria-busy="${isMe ? "true" : "false"}"${busy ? " disabled" : ""}>${updateBtnHtml(id, latest)}</button></p>${noteHtml}<p class="pair-hint muted">${esc(tx("upd.manualFallback", "如果自动更新失败或需要手动安装，在这台电脑上运行{note}：", { note: note ? ` (${note})` : "" }))}</p><div class="code"><span>${esc(cmd)}</span><button class="icon-btn" data-copy="${esc(cmd)}" title="${esc(tx("common.copy", "复制"))}"><svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg></button></div></div>`;
+    const cancelBtnHtml = id === ""
+      ? `<button type="button" class="btn small ghost" data-update-cancel${hubQueued ? "" : " hidden"}${!hubQueued || updateFlow.canceling ? " disabled" : ""}>${esc(updateFlow.canceling ? tx("upd.canceling", "取消中…") : tx("common.cancel", "取消"))}</button>`
+      : "";
+    return `<div class="update-cmd"><p class="pair-hint">${esc(tx("upd.newVerRow", "有新版本 {ver}。", { ver: effLatest }))}<button class="btn small primary" data-update="${esc(id)}" data-name="${esc(name)}" aria-busy="${isMe ? "true" : "false"}"${busy ? " disabled" : ""}>${updateBtnHtml(id, effLatest)}</button>${cancelBtnHtml}</p>${noteHtml}<p class="pair-hint muted">${esc(tx("upd.manualFallback", "如果自动更新失败或需要手动安装，在这台电脑上运行{note}：", { note: note ? ` (${note})` : "" }))}</p><div class="code"><span>${esc(cmd)}</span><button class="icon-btn" data-copy="${esc(cmd)}" title="${esc(tx("common.copy", "复制"))}"><svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg></button></div></div>`;
   };
 
   async function loadDevices(restore = null) {
@@ -38681,6 +38977,13 @@
     let r;
     try { r = await api("/api/devices"); } catch (err) { body.innerHTML = `<p class="panel-intro">${esc(err.message)}</p>`; return; }
     devPayload = r;
+    if (typeof r.auto_update === "boolean") {
+      devAutoUpdate = r.auto_update;
+      versionInfo.auto_update = r.auto_update;
+    }
+    if (r.pending_update !== undefined || r.update_error !== undefined) {
+      syncPendingUpdateFromServer(r.pending_update || null, r.update_error || null);
+    }
     if (view !== "devices") return;
     const latestVer = effectiveDeviceLatest(r);
     if (r.latest && (!versionInfo.latest || isOld(versionInfo.latest, r.latest))) {
@@ -38718,7 +39021,11 @@
       upBusy: updateFlow.busy,
       upPhase: updateFlow.phase,
       upCur: updateFlow.currentId,
+      upCanceling: updateFlow.canceling,
+      upPend: updateFlow.pending ? [updateFlow.pending.version, updateFlow.pending.state, updateFlow.pending.reason, updateFlow.pending.download_state, !!updateFlow.pending.router_blocked] : null,
       upErrs: [...updateFlow.errors.entries()],
+      autoUpd: devAutoUpdate,
+      autoUpdSaving: devAutoUpdateSaving,
       // Exclude live draft from paint signature to preserve composition.
       renameKey: devRename.key,
     });
@@ -38812,7 +39119,7 @@
         </div>
       </div>
 
-      <div class="card dev-computers-card"><div class="card-h">${esc(tx("dev.computersTitle", "电脑"))}</div><ul class="rows dev-comp-list" role="list">
+      <div class="card dev-computers-card"><div class="card-h dev-comp-card-h"><span>${esc(tx("dev.computersTitle", "电脑"))}</span><div class="dev-auto-upd" title="${esc(tx("dev.autoUpdateTip", "有新正式版时在空闲期静默更新（跳过开发版与跨大版本）"))}"><span class="dev-auto-upd-lbl" id="dev-auto-upd-lbl">${esc(tx("dev.autoUpdate", "空闲自动更新"))}</span><button type="button" class="switch dev-auto-upd-sw" role="switch" aria-checked="${devAutoUpdate ? "true" : "false"}" aria-labelledby="dev-auto-upd-lbl" data-act="toggle-auto-update"${devAutoUpdateSaving ? " disabled" : ""}></button></div></div><ul class="rows dev-comp-list" role="list">
         <li class="dev-comp${r.hub.herdr ? "" : " is-offline"}">
           <span class="dev-comp-indicator" aria-hidden="true"><span class="dot ${r.hub.herdr ? "online" : "offline"}"></span></span>
           <div class="dev-comp-main">
@@ -38931,6 +39238,12 @@
         if (b.getAttribute("aria-disabled") === "true") return;
         triggerDeviceVersionCheck({ force: true });
       }
+      else if (b.dataset.act === "toggle-auto-update") {
+        await toggleAutoUpdate(b);
+      }
+      else if (b.dataset.updateCancel !== undefined) {
+        await cancelQueuedUpdate();
+      }
       else if (b.id === "new-node-code") { await newCode("machine"); loadDevices(); }
       else if (b.dataset.pairRegen) {
         const kind = b.dataset.pairRegen === "machine" ? "machine" : "browser";
@@ -38959,6 +39272,20 @@
         try {
           const qs = id ? "?" + new URLSearchParams({ machine: id }) : "";
           const r = await api("/api/update" + qs, UPDATE_REQ_OPTS);
+          if (!id && r.queued) {
+            const pu = {
+              from: r.from || versionInfo.version,
+              version: r.version || versionInfo.latest,
+              source: "manual",
+              state: "queued",
+              reason: r.reason || "router_turn",
+              download_state: r.download_state || "downloading",
+              router_blocked: !!r.router_blocked,
+            };
+            syncPendingUpdateFromServer(pu, null);
+            toast(updateQueuedToastText(pu, pu.version));
+            return;
+          }
           if (!id && !r.latest) {
             toast(tx("upd.updatedRestarting", "已更新到 {ver}，正在重启", { ver: r.version }));
             await waitForHubRestartAndReload(r.version || versionInfo.latest);

@@ -784,6 +784,9 @@ func (sp *Super) deliverWithLive(ctx context.Context, target string, list []*Tri
 					delete(sp.routerDelivering, t.ID)
 				}
 			}
+			if len(sp.routerDelivering) == 0 {
+				sp.notifyPendingUpdateWakeLocked()
+			}
 			sp.mu.Unlock()
 		}()
 	}

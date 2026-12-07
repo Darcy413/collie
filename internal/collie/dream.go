@@ -611,7 +611,7 @@ func (sp *Super) checkDream(ctx context.Context, live map[string]liveAgent, queu
 	}
 	routerBusy := alive && a.Status != "idle" && a.Status != "done" && !(a.Status == "working" && routerStale)
 	askedBusy := (!sp.routerAskedAt.IsZero() && !routerStale) || sp.routerRetrying
-	busy := sp.handover != nil || sp.hubUpdating || sp.hubRestartWaiters > 0 || sp.st.Settings.Paused || queued || askedBusy || routerBusy
+	busy := sp.handover != nil || sp.isHubUpdatingLocked() || sp.st.Settings.Paused || queued || askedBusy || routerBusy
 	happened := sp.somethingHappenedLocked(sp.lastDream())
 	sp.mu.Unlock()
 	if busy {
@@ -631,7 +631,7 @@ func (sp *Super) checkDream(ctx context.Context, live map[string]liveAgent, queu
 // StartDream puts Collie to sleep and starts the dream session.
 func (sp *Super) StartDream(ctx context.Context, reason string) error {
 	sp.mu.Lock()
-	if sp.hubUpdating || sp.hubRestartWaiters > 0 {
+	if sp.isHubUpdatingLocked() {
 		sp.mu.Unlock()
 		return errors.New("Hub 正在更新重启，请稍后再整理记忆")
 	}
@@ -669,7 +669,7 @@ func (sp *Super) StartDream(ctx context.Context, reason string) error {
 			sp.routerLaunchAt = time.Time{}
 			sp.resetRouterTurnStateLocked()
 			sp.resetRouterBaselineLocked(true)
-			skipEnsureRouter := sp.hubUpdating || sp.hubRestartWaiters > 0
+			skipEnsureRouter := sp.isHubUpdatingLocked() || sp.hasReadyPendingUpdateLocked()
 			if reason == "nightly" && isDreamRetryableStartErr(err) {
 				nowFail := time.Now()
 				today := nowFail.Format("2006-01-02")
@@ -706,6 +706,7 @@ func (sp *Super) StartDream(ctx context.Context, reason string) error {
 			if !skipEnsureRouter {
 				sp.ensureRouter(context.Background())
 			}
+			sp.notifyPendingUpdateWake()
 		}
 		// Collie's current session ends here; its log is part of what gets reviewed.
 		var routerPane string
@@ -1007,7 +1008,7 @@ func (sp *Super) finishDream(ctx context.Context, d *dreamRun, ok bool) {
 	}
 	sp.resetRouterTurnStateLocked()
 	sp.resetRouterBaselineLocked(true)
-	skipEnsureRouter := sp.hubUpdating || sp.hubRestartWaiters > 0
+	skipEnsureRouter := sp.isHubUpdatingLocked() || sp.hasReadyPendingUpdateLocked()
 	// Dreaming is strictly silent: never emit proactive "collie" messages or
 	// push Feishu/Lark/webhook notifications that could wake the human. Any
 	// skill candidates, skill fixes, or flagged anomalies stay recorded in
@@ -1024,6 +1025,7 @@ func (sp *Super) finishDream(ctx context.Context, d *dreamRun, ok bool) {
 	if !skipEnsureRouter {
 		sp.ensureRouter(ctx)
 	}
+	sp.notifyPendingUpdateWake()
 }
 
 // dreamSummary is the journal's first line of prose.

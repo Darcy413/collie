@@ -738,6 +738,15 @@ type Settings struct {
 	// Optional local loopback web plugin ID to redirect authenticated `/`
 	// navigations to (`/plugins/<id>/`). Empty (default) serves native `/`.
 	DefaultWebPlugin string `json:"default_web_plugin,omitempty"`
+	// AutoUpdate enables silent background upgrades to newer stable minor/patch
+	// releases during idle windows. Nil defaults to true.
+	AutoUpdate *bool `json:"auto_update,omitempty"`
+}
+
+func newBool(v bool) *bool { return &v }
+
+func (s Settings) autoUpdateEnabled() bool {
+	return s.AutoUpdate == nil || *s.AutoUpdate
 }
 
 type State struct {
@@ -765,6 +774,7 @@ func defaultSettings(home string) Settings {
 	return Settings{
 		RouterKind: "claude", WorkerKind: "claude", WorkerCwd: home,
 		NotifyLevel: "quiet", StallMinutes: 12, ReplyChars: 200,
+		AutoUpdate: newBool(true),
 	}
 }
 

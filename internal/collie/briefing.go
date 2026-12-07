@@ -424,7 +424,7 @@ func proactiveDueAt(cfg *RoutineConfig, prev routineState, now time.Time) bool {
 
 func (sp *Super) checkRoutinesAt(_ context.Context, now time.Time, _ map[string]liveAgent, _ bool) {
 	sp.mu.Lock()
-	if sp.dream != nil || sp.handover != nil || sp.hubUpdating || sp.st.Settings.Paused {
+	if sp.dream != nil || sp.handover != nil || sp.isHubUpdatingLocked() || sp.st.Settings.Paused {
 		sp.mu.Unlock()
 		return
 	}

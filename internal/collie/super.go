@@ -262,6 +262,14 @@ type dreamHandover struct {
 	proactiveState            *routineState            // cached multi-run daytime state for proactive_checkin
 	hubUpdating               bool                     // set while Hub self-update has reserved an idle restart window
 	hubRestartWaiters         int                      // count of Hub self-update restart paths currently waiting for an active dream to finish
+	pendingUpdate             *pendingUpdate           // active queued/pre-downloading/cutting-over Hub self-update
+	pendingUpdateSeq          uint64                   // monotonic sequence for pendingUpdate instances
+	pendingUpdWG              sync.WaitGroup           // tracks active pendingUpdate background goroutines (clean shutdown / tests)
+	lastUpdateErr             *UpdateErrorView         // ephemeral manual queued-update failure surfaced to UI
+	autoUpdTag                string                   // release tag tracked for auto-update failure backoff / explicit cancel skip
+	autoUpdFailures           int                      // consecutive auto-update failure count for autoUpdTag
+	autoUpdNextTryAt          time.Time                // earliest retry timestamp for autoUpdTag
+	autoUpdWakeCh             chan struct{}            // non-blocking wake signal for auto-update evaluation in Run()
 }
 
 // deliveryQueue tracks router delivery in-flight/ack/debounce/wake state,

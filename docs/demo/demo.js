@@ -1351,9 +1351,11 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     if (p === "/api/super/settings") {
       if (method === "POST") {
         if (body.settings) settings.settings = { ...settings.settings, ...body.settings };
+        if (typeof body.auto_update === "boolean") settings.settings.auto_update = body.auto_update;
         if (body.policies) settings.policies = body.policies;
         pushAll();
       }
+      if (typeof settings.settings.auto_update !== "boolean") settings.settings.auto_update = true;
       return json(settings);
     }
     if (p === "/api/super/router/recover" && method === "POST") {
@@ -2310,9 +2312,11 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     if (p === "/api/hubs") return json({ hubs: [] });
     if (p === "/api/version") return json({
       version: "v0.3.11", latest: "v0.3.11", outdated: null,
+      auto_update: settings.settings.auto_update !== false,
       machines: machines.map((x) => ({ id: x.id, name: x.name, version: x.version, local: !!x.local, online: !!x.online, outdated: false })),
       ...(q.get("refresh") === "1" ? { check_status: "ok" } : {}),
     });
+    if (p === "/api/update/cancel" && method === "POST") return json({ ok: true, canceled: true });
     if (p === "/api/local-app") return json({ url: "" });
     if (p === "/api/models") { const k = q.get("kind") === "antigravity" ? "agy" : q.get("kind"); return json(models[k] || { models: [], efforts: [] }); }
     if (p === "/api/agent-plugins") return json({ dir: "~/.collie/agents", plugins: [], errors: [] });
@@ -2469,6 +2473,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
         { id: "chrome", kind: "browser", name: "Mac · Chrome", alias: deviceAliases.chrome || "", current: true, created_at: ago(60 * 24 * 2), last_seen: ago(0) },
       ],
       hub: { name: "devbox", alias: deviceAliases[""] || "", home: "/home/alex", herdr: true, version: "v0.3.11", agents: ["claude", "codex", "agy"] }, addresses: ["http://192.168.1.20:7788"], latest: "v0.3.11",
+      auto_update: settings.settings.auto_update !== false,
     });
     if (p === "/api/machine/rename" && method === "POST") {
       const id = String(body.id || "");

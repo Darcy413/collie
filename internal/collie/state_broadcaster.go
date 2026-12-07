@@ -49,7 +49,7 @@ func superViewHasEphemeralTTL(v *superView) bool {
 	if v == nil {
 		return false
 	}
-	if v.Router.SilentAck != nil {
+	if v.Router.SilentAck != nil || v.UpdateError != nil {
 		return true
 	}
 	for _, w := range v.Workers {

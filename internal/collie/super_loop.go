@@ -36,6 +36,18 @@ func (sp *Super) Run(ctx context.Context) {
 	defer save.Stop()
 	walTick := time.NewTicker(walPassiveInterval)
 	defer walTick.Stop()
+	latestCh, unsubLatest := subscribeLatestTag()
+	defer unsubLatest()
+	autoUpdWakeCh := sp.ensureAutoUpdateWakeCh()
+	autoInterval := autoUpdateCheckInterval
+	if autoInterval <= 0 {
+		autoInterval = time.Minute
+	}
+	autoUpdTick := time.NewTicker(autoInterval)
+	defer autoUpdTick.Stop()
+	if sp.s != nil && !sp.s.node {
+		ensureLatestLoop()
+	}
 	runTick := func() {
 		defer func() {
 			if r := recover(); r != nil {
@@ -47,6 +59,7 @@ func (sp *Super) Run(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
+			sp.cancelPendingUpdate(false, false)
 			sp.stopRouterDebounceTimer()
 			sp.cancelAllWorkerRetries()
 			sp.cancelRouterRetry()
@@ -75,6 +88,18 @@ func (sp *Super) Run(ctx context.Context) {
 			sp.sendNotifications()
 		case <-walTick.C:
 			sp.maybeCheckpointWAL(sp.now())
+		case tag := <-latestCh:
+			if sp.s != nil && !sp.s.node {
+				sp.s.maybeAutoUpdate(ctx, tag)
+			}
+		case <-autoUpdWakeCh:
+			if sp.s != nil && !sp.s.node {
+				sp.s.maybeAutoUpdate(ctx, latestVersion(false))
+			}
+		case <-autoUpdTick.C:
+			if sp.s != nil && !sp.s.node {
+				sp.s.maybeAutoUpdate(ctx, latestVersion(false))
+			}
 		case <-sp.routerWakeCh:
 			runTick()
 		case <-tick.C:
@@ -438,6 +463,7 @@ func (sp *Super) reconcileRouterHandoverAndDuplicates(ctx context.Context, live 
 			sp.routerLaunchAt = time.Time{}
 			sp.mu.Unlock()
 			sp.clearActiveHandover()
+			sp.notifyPendingUpdateWake()
 			log.Printf("handover: cleared orphaned handover for gone pane=%s session=%s", hCopy.pane, hCopy.session)
 		}
 		return
