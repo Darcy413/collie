@@ -1275,6 +1275,7 @@ html.is-idle .inplace-receipt .rr-ico {
 }
 @media (pointer: coarse) {
   .reply-receipt > summary,
+  .reply-receipt:not(.is-dismissed):not(.is-superseded) > summary,
   .inplace-receipt {
     min-block-size: 32px;
     padding-block: 5px;

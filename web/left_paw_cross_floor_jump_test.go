@@ -143,6 +143,10 @@ const cacheSrc = fs.readFileSync(path.join(process.cwd(), "cache.js"), "utf8");
     rrActBlk.includes("border: 0;") && rrActBlk.includes("border-radius: 999px;") && rrActBlk.includes("background: color-mix(in oklab, var(--fg) var(--rr-wash), transparent);") && !rrActBlk.includes("var(--ok)"),
     "active settled decision receipt must use borderless neutral light gray capsule (no green wash)",
   );
+  assert.ok(
+    cssSrc.includes("@media (pointer: coarse) {\n  .reply-receipt > summary,\n  .reply-receipt:not(.is-dismissed):not(.is-superseded) > summary,\n  .inplace-receipt {\n    min-block-size: 32px;\n    padding-block: 5px;\n  }"),
+    "coarse pointer receipt rule must match active .reply-receipt:not(.is-dismissed):not(.is-superseded) > summary specificity so picked and replied capsules share 32px height on touch",
+  );
   const irActIdx = cssSrc.indexOf(".inplace-receipts > .inplace-receipt {");
   assert.ok(irActIdx >= 0, "CSS must style .inplace-receipts > .inplace-receipt");
   const irActBlk = cssSrc.slice(irActIdx, cssSrc.indexOf("}", irActIdx) + 1);
