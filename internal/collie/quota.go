@@ -1785,7 +1785,7 @@ func parseAgyUsageOutput(stdout []byte, stderr string, exitCode int, updatedAt s
 					Label:        lbl,
 					RemainingPct: pct,
 					ResetsAt:     normalizeResetISO(b.ResetTime),
-					DurationMins: fixedQuotaWindowMinutes(strings.ToLower(strings.TrimSpace(b.Window))),
+					DurationMins: fixedQuotaWindowMinutes(id),
 				})
 			}
 			if len(wins) == 0 {
@@ -1850,6 +1850,7 @@ func parseAgyUsageTSV(resp string) []QuotaPool {
 			Label:        lbl,
 			RemainingPct: clampPct(int(math.Round(pctFloat))),
 			ResetsAt:     reset,
+			DurationMins: fixedQuotaWindowMinutes(id),
 		})
 	}
 	pools := make([]QuotaPool, 0, len(order))

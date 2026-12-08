@@ -993,37 +993,8 @@ progress.q-ring.is-unavailable {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.has-pacing .qm-left {
-  flex-wrap: wrap;
-  gap: 2px 6px;
-}
-.has-pacing .qm-lbl {
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
-.has-pacing .qm-reset {
-  flex: none;
-  max-width: 100%;
-  white-space: normal;
-  overflow: visible;
-}
 .qm-meter {
   position: relative;
-}
-.qm-pace-marks {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-}
-.qm-pace-band {
-  position: absolute;
-  inset-block: 0;
-}
-.qm-pace-band.is-faster {
-  background: var(--attn);
-}
-.qm-pace-band.is-slower {
-  background: var(--q-ring-fill-hover);
 }
 .qm-pace-mark {
   position: absolute;
@@ -1033,15 +1004,7 @@ progress.q-ring.is-unavailable {
   border-radius: 1px;
   background: var(--fg);
   box-shadow: 0 0 0 1px var(--bg);
-}
-.qm-pace-text {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  gap: 2px 8px;
-  color: var(--fg-2);
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
+  pointer-events: none;
 }
 .qm-pct {
   font-size: 12px;
