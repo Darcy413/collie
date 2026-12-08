@@ -132,6 +132,42 @@
     return typeof win.remaining_pct === "number" && Number.isFinite(win.remaining_pct) && win.remaining_pct <= 0;
   }
 
+  function quotaPacing(win, nowMs) {
+    const duration = win.duration_mins * 60_000;
+    const left = Date.parse(win.resets_at) - nowMs;
+    if (!Number.isSafeInteger(win.duration_mins) || duration <= 0 ||
+        !Number.isFinite(left) || left <= 0 || left > duration ||
+        !Number.isFinite(win.remaining_pct)) return null;
+    const remaining = win.over ? 0 : Math.max(0, Math.min(100, win.remaining_pct));
+    const expected = 100 * (left / duration);
+    const difference = remaining - expected;
+    const delta = Math.sign(difference) * Math.round(Math.abs(difference));
+    return {
+      expected,
+      start: Math.min(remaining, expected),
+      span: Math.abs(remaining - expected),
+      delta,
+      daily: left >= 86_400_000 ? remaining / (left / 86_400_000) : null,
+    };
+  }
+
+  function quotaPacingMarkup(pace) {
+    const shift = { points: Math.abs(pace.delta) };
+    const status = pace.delta < 0
+      ? tr("quota.pacingFaster", "消耗偏快 {points} 个百分点", shift)
+      : pace.delta > 0
+        ? tr("quota.pacingSlower", "消耗偏慢 {points} 个百分点", shift)
+        : tr("quota.pacingOnTrack", "符合预期");
+    const detail = pace.daily === null
+      ? tr("quota.pacingExpected", "预期余量 {pct}%", { pct: Math.round(pace.expected) })
+      : tr("quota.pacingDaily", "日均可用 {pct}%", { pct: Number(pace.daily.toFixed(1)) });
+    const band = pace.delta === 0 ? "" : `<span class="qm-pace-band ${pace.delta < 0 ? "is-faster" : "is-slower"}" style="inset-inline-start:${pace.start}%;width:${pace.span}%"></span>`;
+    return {
+      marks: `<span class="qm-pace-marks" aria-hidden="true">${band}<span class="qm-pace-mark" style="inset-inline-start:${pace.expected}%"></span></span>`,
+      text: `<span>${esc(status)}</span><span>${esc(detail)}</span>`,
+    };
+  }
+
   function hasAnyExpiredWindow(ag, nowMs = Date.now()) {
     if (!ag || !Array.isArray(ag.pools)) return false;
     for (const p of ag.pools) {
@@ -1534,6 +1570,7 @@
       : "";
 
     const agUpdatedAt = ag.updated_at || mg.updated_at || snapshot?.updated_at || "";
+    const canShowPacing = mg.online !== false && !mg.stale && !isAgentStale(ag, nowMs, agUpdatedAt);
     const idPrefix = mg.machine ? `${mg.machine}-` : "";
     const linkHtml = isSafeHttpsURL(ag.link_url)
       ? `<a class="qa-link" href="${esc(ag.link_url)}" target="_blank" rel="noopener noreferrer">${esc(ag.link_text ? locQ(ag.link_text) : tr("quota.consoleLink", "控制台 ↗"))}</a>`
@@ -1570,9 +1607,12 @@
           const w = wins[winIdx];
           wIdx++;
           const over = isWindowOver(w);
-          const pct = typeof w.remaining_pct === "number" && Number.isFinite(w.remaining_pct)
+          const reportedPct = typeof w.remaining_pct === "number" && Number.isFinite(w.remaining_pct)
             ? Math.max(0, Math.min(100, Math.round(w.remaining_pct)))
             : 0;
+          const pace = canShowPacing ? quotaPacing(w, nowMs) : null;
+          const pacing = pace ? quotaPacingMarkup(pace) : null;
+          const pct = pacing && w.over ? 0 : reportedPct;
           const expired = isWindowExpired(w, nowMs);
           const wLevel = expired ? "normal" : ((over || pct === 0) ? "exhausted" : pct < LOW_THRESHOLD ? "low" : "normal");
           const cls = wLevel === "low" ? "is-low" : wLevel === "exhausted" ? "is-exhausted" : "";
@@ -1590,6 +1630,7 @@
             : baseValText;
           const rowCls = [
             "qm-row",
+            pacing ? "has-pacing" : "",
             expired ? "is-expired" : "",
             !expired && over ? "is-over" : "",
             isBnWin ? "is-bottleneck" : "",
@@ -1611,7 +1652,11 @@
                 </span>
                 <span class="qm-pct ${cls}">${pct}%</span>
               </div>
-              <progress class="q-bar ${cls}" value="${pct}" max="100" aria-labelledby="${lblId}" aria-valuetext="${esc(valText)}"></progress>
+              <div class="qm-meter">
+                <progress class="q-bar ${cls}" value="${pct}" max="100" aria-labelledby="${lblId}" aria-valuetext="${esc(valText)}"${pacing ? ` aria-describedby="${lblId}-pace"` : ""}></progress>
+                ${pacing?.marks || ""}
+              </div>
+              ${pacing ? `<div class="qm-pace-text" id="${lblId}-pace">${pacing.text}</div>` : ""}
             </div>
           `);
         }
@@ -2971,6 +3016,7 @@
     classifyUnavailableAgent,
     isAgentStale,
     isWindowOver,
+    quotaPacing,
     getMachineGroups,
     selectAgentBottleneck,
     scoreModelMatch,
