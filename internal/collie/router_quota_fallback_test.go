@@ -312,7 +312,7 @@ func TestRouterQuotaAutoFallbackResumeAndAntiLoop(t *testing.T) {
 	sp.st.Settings.RouterModel = "claude-opus-4-6-thinking"
 	sp.st.Settings.RouterFallbackKind = "antigravity"
 	sp.st.Settings.RouterFallbackModel = "gemini-4-neon-medium"
-	sp.st.Settings.NotifyLark = true // verify channel notification is queued too
+	sp.st.Settings.NotifyWebhook = "https://example.invalid/hook" // verify channel notification is queued too
 	trig := sp.ingestLocked("chat", mainThread, "you", "整理今天的线上回归结果", "", "", "e1")
 	trig.Status = "delivered"
 	trig.Targets = nil

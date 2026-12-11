@@ -213,6 +213,48 @@ func TestSearchFTSDreamsBeyondThirtyAndMemorySearch(t *testing.T) {
 	}
 }
 
+func TestMemorySearchWaitsForBackfill(t *testing.T) {
+	t.Parallel()
+	sp, _, call := newPendingTestEnv(t)
+	sp.ensureMemory()
+	notes := filepath.Join(sp.memDir(), "notes")
+	if err := os.MkdirAll(notes, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(notes, "backfill.md"), []byte("# Backfill\n\nneedle-backfill-wait-99\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	sp.mu.Lock()
+	sp.searchBackfillDone = done
+	sp.mu.Unlock()
+
+	waited := false
+	go func() {
+		time.Sleep(40 * time.Millisecond)
+		waited = true
+		close(done)
+	}()
+
+	rec := call("GET", "/api/super/memory/search?q=needle-backfill-wait-99", nil)
+	if !waited {
+		t.Fatal("GET /api/super/memory/search returned before searchBackfillDone closed")
+	}
+	if rec.Code != 200 {
+		t.Fatalf("GET /api/super/memory/search = %d: %s", rec.Code, rec.Body.String())
+	}
+	var out struct {
+		Files      []memFile `json:"files"`
+		TotalFiles int       `json:"total_files"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.TotalFiles != 1 || len(out.Files) != 1 || out.Files[0].Name != "notes/backfill.md" {
+		t.Fatalf("unexpected memory search result after backfill wait: %+v", out)
+	}
+}
+
 func TestSearchFTSHistoricalFileDeliverable(t *testing.T) {
 	t.Parallel()
 	sp, _, call := newPendingTestEnv(t)

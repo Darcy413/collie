@@ -199,7 +199,6 @@
   let settingsCacheGen = 0;
   let pluginsFetchPromise = null;
   let pluginsFetchGen = 0;
-  let larkCache = { at: 0, data: null, promise: null };
 
   function applyAutoBodyMode(body, tab) {
     if (!body) return;
@@ -309,38 +308,6 @@
     };
     if (typeof requestIdleCallback === "function") requestIdleCallback(run, { timeout: 1200 });
     else setTimeout(run, 350);
-  }
-
-  function formatLarkStatusText(l, mode) {
-    if (!l) return "";
-    if (mode === "integrations") {
-      return l.ready ? tx("int.larkReadyInt", "已就绪：发给 {who}（以机器人身份）", { who: l.who || tx("int.larkLocalUser", "本机登录用户") }) : tx("int.larkProblemInt", "{problem}，当前不可用", { problem: l.problem });
-    }
-    return l.ready ? tx("int.larkReadySet", "发给 {who}（以机器人身份）", { who: l.who || tx("int.larkCliUser", "lark-cli 登录的人") }) : tx("int.larkProblemSet", "{problem}，所以不会发", { problem: l.problem });
-  }
-
-  function loadLarkStatus(sel, mode, fresh = false) {
-    const apply = (l) => {
-      const el = $(sel);
-      if (el && l) el.textContent = formatLarkStatusText(l, mode);
-    };
-    if (!fresh && larkCache.data && Date.now() - larkCache.at < 60000) {
-      apply(larkCache.data);
-      return;
-    }
-    if (!fresh && larkCache.promise) {
-      larkCache.promise.then(apply).catch(() => {});
-      return;
-    }
-    const p = api(fresh ? "/api/super/lark?fresh" : "/api/super/lark").then((l) => {
-      larkCache = { at: Date.now(), data: l, promise: null };
-      apply(l);
-      return l;
-    }).catch(() => {
-      larkCache.promise = null;
-      return null;
-    });
-    if (!fresh) larkCache.promise = p;
   }
 
   let autoScrollRAF = 0;
@@ -468,6 +435,7 @@
       restoreAutoScroll(body, restore);
       if (autoTab === "inbox") setupInboxInfiniteScroll(body);
       if (autoTab === "timers") focusPendingTimerRow(body);
+      if (autoTab === "memory") focusPendingMemoryCard(body);
       if (typeof requestAnimationFrame === "function") {
         autoOpenRAF = requestAnimationFrame(() => {
           autoOpenRAF = 0;
@@ -478,6 +446,7 @@
       }
     } else if (renderAutoTabFromCache(body, autoTab, restore)) {
       if (autoTab === "timers") focusPendingTimerRow(body);
+      if (autoTab === "memory") focusPendingMemoryCard(body);
       if (typeof requestAnimationFrame === "function") {
         autoOpenRAF = requestAnimationFrame(() => {
           autoOpenRAF = 0;
@@ -1187,7 +1156,6 @@
               if (advOpen) {
                 const d = body.querySelector("#int-adv-fold");
                 if (d) d.open = true;
-                loadLarkStatus("#int-adv-lark-who", "integrations", false);
               }
             }, sameInt, ".int-foot");
             applyAfter(keepTop);
@@ -2002,7 +1970,6 @@
     const builtinLive = (plg || plgLoading) ? live.filter((x) => x.extra?.provider_type !== "cli") : live;
     const notify = r?.notify || {};
     const hasWebhook = !!String(notify.notify_webhook || "").trim();
-    const feishuManaged = live.some((x) => x.kind === "feishu" && intEffectiveState(x) === "connected");
     const peerInfo = peerCardSummary(pr);
     const peerList = Array.isArray(pr?.peers) ? pr.peers : [];
     const summaryText = integrationsSummaryText(r, pr, plg, plgLoading);
@@ -2010,9 +1977,7 @@
     const hookURL = `${hookOrigin}/hooks/ci?key=${encodeURIComponent(r?.hook_key || "")}`;
     const advPill = hasWebhook
       ? `<span class="sdot connected" aria-hidden="true"></span><span style="color:var(--fg);font-weight:500">${esc(tx("int.advConfigured", "已配置推送"))}</span>`
-      : notify.notify_lark
-        ? `<span class="sdot disabled" aria-hidden="true"></span><span>${esc(tx("int.advFallback", "仅兜底开启"))}</span>`
-        : `<span class="sdot unconfigured" aria-hidden="true"></span><span>${esc(tx("int.advNone", "未配置"))}</span>`;
+      : `<span class="sdot unconfigured" aria-hidden="true"></span><span>${esc(tx("int.advNone", "未配置"))}</span>`;
 
     const peerCard = `<article class="int-card is-peer-featured" id="peer-int-card">
         <div class="int-card-top">
@@ -2096,7 +2061,7 @@
       <details class="adv-fold" id="int-adv-fold">
         <summary>
           <span class="adv-sum-title">${esc(tx("int.advTitle", "自定义通知与本地脚本（高级）"))}</span>
-          <span class="adv-sum-desc">${esc(tx("int.advDesc", "单向群机器人推送 · 本地脚本触发入口 · 旧版 lark-cli 兜底"))}</span>
+          <span class="adv-sum-desc">${esc(tx("int.advDesc", "单向群机器人推送 · 本地脚本触发入口"))}</span>
           <span class="adv-sum-right">${advPill}</span>
         </summary>
         <div class="adv-inner">
@@ -2120,16 +2085,6 @@
                 <button type="button" class="btn ghost small" data-copy="${esc(hookURL)}">${esc(tx("common.copy", "复制"))}</button>
                 <button type="button" class="btn ghost small" data-copy-hook-ai>${esc(tx("int.advScriptCopyAi", "复制 AI 提示词"))}</button>
               </div>
-            </div>
-          </div>
-          <div class="adv-block">
-            <div class="int-toggle-row">
-              <div class="tl">
-                <b>${esc(tx("int.advLarkTitle", "保留本机 lark-cli 单向提醒作为兜底"))}</b>
-                <small>${esc(tx("int.advLarkHint", "仅在未启用上方「飞书机器人」长连接时生效，启用长连接后会自动接管双向卡片推送。"))}<span id="int-adv-lark-who"></span></small>
-                ${feishuManaged ? `<small class="adv-lark-managed"><span class="adv-lark-managed-dot" aria-hidden="true"></span>${esc(tx("int.advLarkManagedNote", "已由飞书机器人推送，此处仅作断连兜底"))}</small>` : ""}
-              </div>
-              <button type="button" class="switch" role="switch" aria-checked="${notify.notify_lark ? "true" : "false"}" aria-label="${esc(tx("int.advLarkAria", "保留本机 lark-cli 兜底"))}" data-int-adv-lark></button>
             </div>
           </div>
           <div class="adv-block">

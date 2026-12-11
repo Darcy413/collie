@@ -656,139 +656,97 @@ func (s *Server) superMemorySearch(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// memorySearchFTS serves the legacy memory/search response shape from the
-// unified FTS5 index: active notes/instructions first, then dreams, then the
-// newest archived tasks. File bodies come from the index, so no disk walk runs
-// on the request path beyond the watermark stat reconciliation. By default only
-// compact snippets are returned (SummaryOnly=true, Text=""); callers can opt in
-// to full file bodies via includeText=true (?include_text=1 or ?full=1).
+// memorySearchFTS adapts SearchScoped(..., searchScopeMemory, ...) to the
+// legacy /api/super/memory/search response shape, inheriting backfill waiting,
+// incremental file sync, relevance + recency + tier boost ranking, and SQL
+// pagination without duplicating FTS5 queries or loading 5000 rows into memory.
 func (sp *Super) memorySearchFTS(q string, limit int, includeText bool) (outFiles, outDreams []*memFile, totalFiles, totalHits int, truncated bool) {
 	outFiles, outDreams = []*memFile{}, []*memFile{}
-	if q == "" {
+	if q == "" || limit <= 0 {
 		return
 	}
 	terms := searchQueryTerms(q)
-	match, groups := buildFTSQuery(q)
-	if match == "" {
-		return
-	}
-	sp.syncMemorySearchDocs()
-
-	countSQL := `SELECT COUNT(*) FROM search_fts JOIN search_docs d NOT INDEXED ON d.id = search_fts.rowid
-		WHERE search_fts MATCH ? AND d.kind IN ('memory','dream')`
-	countArgs := []any{match}
-	totalFiles = sp.searchCount(countSQL, countArgs)
-	if totalFiles == 0 {
-		for _, fb := range ftsFallbackQueries(groups) {
-			if fb.query == "" || fb.query == match {
-				continue
-			}
-			countArgs = []any{fb.query}
-			if n := sp.searchCount(countSQL, countArgs); n > 0 {
-				match, totalFiles = fb.query, n
-				break
-			}
+	var hits []SearchHit
+	cursor := ""
+	for len(hits) < limit {
+		need := limit - len(hits)
+		if need > maxSearchLimit {
+			need = maxSearchLimit
 		}
+		res := sp.SearchScoped(mainThread, q, need, searchScopeMemory, cursor)
+		if totalFiles == 0 {
+			totalFiles = res.Total
+		}
+		if len(res.Results) == 0 {
+			break
+		}
+		hits = append(hits, res.Results...)
+		if !res.HasMore || res.NextCursor == "" {
+			break
+		}
+		cursor = res.NextCursor
 	}
-	if totalFiles == 0 {
-		return
+	if len(hits) > limit {
+		hits = hits[:limit]
 	}
-	const capRows = 5000
-	// Spell the ranking out instead of referencing a select alias: SQLite can
-	// resolve a bare "rank" to FTS5's hidden bm25 column (negative), which
-	// silently inverts the order.
-	pageSQL := `SELECT d.doc_id,d.kind,d.title,d.body,d.meta,d.route_json,d.ts,d.boost,
-		(-bm25(search_fts,0.0,0.0,3.0,2.0,1.0)) AS rank
-		FROM search_fts JOIN search_docs d NOT INDEXED ON d.id = search_fts.rowid
-		WHERE search_fts MATCH ? AND d.kind IN ('memory','dream')
-		ORDER BY ` + searchRankExpr() + ` DESC, d.ts DESC
-		LIMIT ?`
-	rows, err := sp.searchRows(pageSQL, []any{match, time.Now().UnixMilli(), capRows})
-	if err != nil {
-		return
+	countHits := func(s string) int {
+		low := strings.ToLower(s)
+		n := 0
+		for _, term := range terms {
+			n += strings.Count(low, strings.ToLower(string(term)))
+		}
+		if n < 1 {
+			return 1
+		}
+		return n
 	}
-
-	var active []*memFile
-	var done []*memFile
-	var dreams []*memFile
-	doneMod := map[*memFile]time.Time{}
-	for _, r := range rows {
+	routerDir := sp.routerDir()
+	for _, h := range hits {
 		var route struct {
 			Rel  string `json:"rel"`
 			Path string `json:"path"`
 			Kind string `json:"kind"`
 		}
-		_ = json.Unmarshal([]byte(r.routeJSON), &route)
+		if len(h.Route) > 0 {
+			_ = json.Unmarshal(h.Route, &route)
+		}
 		rel := route.Rel
 		if rel == "" {
-			rel = strings.TrimPrefix(strings.TrimPrefix(r.docID, "memory:"), "dream:")
+			rel = strings.TrimPrefix(strings.TrimPrefix(h.ID, "memory:"), "dream:")
+			if h.Kind != searchKindDream && rel != "memory.md" && rel != "memory-archive.md" && !strings.HasPrefix(rel, "memory/") {
+				rel = "memory/" + rel
+			}
 		}
-		low := strings.ToLower(r.body)
-		hits := 0
-		for _, term := range terms {
-			hits += strings.Count(low, strings.ToLower(string(term)))
-		}
-		if hits < 1 {
-			hits = 1
-		}
-		snippet := bodySearchSnippet(r.body, terms)
 		f := &memFile{
-			Title:       r.title,
-			Preview:     snippet,
-			Snippet:     snippet,
-			Hits:        hits,
+			Title:       h.Title,
+			Preview:     h.Snippet,
+			Snippet:     h.Snippet,
+			Hits:        countHits(h.Snippet),
 			SummaryOnly: !includeText,
-			Size:        int64(len(r.body)),
-			Mod:         time.UnixMilli(r.ts),
+			Mod:         h.At,
 		}
-		if includeText {
-			f.Text = r.body
+		if abs := filepath.Join(routerDir, filepath.FromSlash(rel)); routerDir != "" {
+			if includeText {
+				if b, err := os.ReadFile(abs); err == nil {
+					f.Text = string(b)
+					f.Size = int64(len(b))
+					f.Hits = countHits(f.Text)
+				}
+			} else if fi, err := os.Stat(abs); err == nil && !fi.IsDir() {
+				f.Size = fi.Size()
+			}
 		}
-		if r.kind == searchKindDream {
+		if h.Kind == searchKindDream {
 			f.Name = filepath.Base(rel)
-			dreams = append(dreams, f)
+			outDreams = append(outDreams, f)
 		} else {
 			f.Name = strings.TrimPrefix(rel, "memory/")
 			if f.Name == "memory.md" || f.Name == "memory-archive.md" {
 				f.Legacy = true
 			}
-			if strings.HasPrefix(f.Name, "tasks/done/") {
-				done = append(done, f)
-				doneMod[f] = f.Mod
-			} else {
-				active = append(active, f)
-			}
+			outFiles = append(outFiles, f)
 		}
-		totalHits += hits
-	}
-	sort.SliceStable(done, func(i, j int) bool {
-		if !doneMod[done[i]].Equal(doneMod[done[j]]) {
-			return doneMod[done[i]].After(doneMod[done[j]])
-		}
-		return done[i].Name > done[j].Name
-	})
-
-	rem := limit
-	for _, f := range active {
-		if rem <= 0 {
-			break
-		}
-		outFiles = append(outFiles, f)
-		rem--
-	}
-	for _, f := range dreams {
-		if rem <= 0 {
-			break
-		}
-		outDreams = append(outDreams, f)
-		rem--
-	}
-	for _, f := range done {
-		if rem <= 0 {
-			break
-		}
-		outFiles = append(outFiles, f)
-		rem--
+		totalHits += f.Hits
 	}
 	truncated = len(outFiles)+len(outDreams) < totalFiles
 	return

@@ -200,6 +200,7 @@ const workerRequests = [];
 const workerDetailRequests = [];
 const transcriptRequests = [];
 let workerResults = [];
+let memoryResults = [];
 const timers = new Map();
 let nextTimerId = 1;
 
@@ -305,6 +306,9 @@ function buildEnv() {
           workerRequests.push(params.get("q"));
           return Promise.resolve({ ok: true, status: 200, headers: { get() { return ""; } }, json: async () => ({ results: workerResults }) });
         }
+        if (String(url).includes("scope=memory")) {
+          return Promise.resolve({ ok: true, status: 200, headers: { get() { return ""; } }, json: async () => ({ results: memoryResults, total: memoryResults.length, has_more: false }) });
+        }
         return new Promise((resolve) => { pendingFetchResolve = resolve; });
       }
       return Promise.resolve({ ok: true, status: 200, headers: { get() { return ""; } }, json: async () => ({ ok: true }) });
@@ -315,11 +319,11 @@ function buildEnv() {
   vm.runInNewContext(i18nSrc, ctx, { filename: "web/i18n.js" });
   const expose = "  globalThis.__ts = { setState: (s) => { state = s; }, setSup: (s) => { sup = normSup(s); }, setExt: (e) => { ext = e; }, setHist: (h) => { hist = h || []; }, setView: (v) => { view = v; }, getView: () => view, renderSide, searchTasksLocal, collectArchivedWorkerTasks, archiveForWorker, getSearchIdx: () => searchIdx, getSearchFlat: () => searchFlat, getActiveWorker: () => ({ key: activeWorkerKey, name: wdWorkerName, paneId: wdPaneId, histId: wdHistId, archiveOnly: wdArchiveOnly }), closeWorkerDrawer, readKbFlipPlan };\n})();";
   vm.runInNewContext(appSrc.replace(marker, expose), ctx, { filename: "web/app.js" });
-  return { ctx, doc, getEl, T: ctx.__ts, workerRequests, workerDetailRequests, transcriptRequests, setWorkerResults: (results) => { workerResults = results; } };
+  return { ctx, doc, getEl, T: ctx.__ts, workerRequests, workerDetailRequests, transcriptRequests, setWorkerResults: (results) => { workerResults = results; }, setMemoryResults: (results) => { memoryResults = results; } };
 }
 
 (async () => {
-  const { ctx, doc, getEl, T, workerRequests, workerDetailRequests, transcriptRequests, setWorkerResults } = buildEnv();
+  const { ctx, doc, getEl, T, workerRequests, workerDetailRequests, transcriptRequests, setWorkerResults, setMemoryResults } = buildEnv();
   const base = Date.parse("2026-12-01T12:00:00Z");
   const iso = (minAgo) => new Date(base - minAgo * 60000).toISOString();
 
@@ -671,6 +675,25 @@ function buildEnv() {
   assert.equal(T.getSearchFlat().length, 1, "matching indexed worker and archive are deduplicated by session");
   assert.equal(T.getSearchFlat()[0].task.action.histId, "h-ancient-worker");
   assert.equal(T.getSearchFlat()[0].task.action.archiveOnly, true);
+
+  // ── 5. Cmd+K memory scope results render in their own group and navigate to #/auto?tab=memory ──
+  setWorkerResults([]);
+  setMemoryResults([
+    { id: "notes/cache-notes.md", kind: "memory", title: "缓存淘汰笔记", at: iso(15), snippet: "二级缓存回源策略记录", route: { scope: "memory", kind: "memory", rel: "memory/notes/cache-notes.md", path: "notes/cache-notes.md" } },
+  ]);
+  sInp.value = "回源";
+  sInp.dispatch("input", {});
+  for (const [id, timer] of Array.from(timers.entries())) {
+    if (timer.ms === 180) { timers.delete(id); timer.fn(); }
+  }
+  pendingFetchResolve({ ok: true, status: 200, headers: { get() { return ""; } }, json: async () => ({ results: [], total: 0, has_more: false }) });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(T.getSearchFlat().length, 1, "Cmd+K surfaces memory scope hit");
+  assert.equal(T.getSearchFlat()[0].kind, "memory", "flat entry carries kind=memory");
+  assert.ok(ssList.innerHTML.includes(">记忆<") && ssList.innerHTML.includes("notes/cache-notes.md"), "renders Memory group heading and file path badge");
+  sInp.dispatch("keydown", { key: "Enter" });
+  assert.equal(getEl("#super-search").hidden, true, "Enter on memory hit closes super-search");
+  assert.equal(ctx.location.hash, "#/auto?tab=memory", "Enter on memory hit navigates to memory tab");
 })().catch((err) => {
   console.error(err);
   process.exit(1);

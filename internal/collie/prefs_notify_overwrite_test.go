@@ -284,9 +284,6 @@ function lastSettingsPost() {
   autoBody.dispatch("click", { target: fakeBtn("data-int-adv-save") });
   await waitFor(() => serverSettings.notify_webhook === WEBHOOK, "integrations webhook save");
 
-  autoBody.dispatch("click", { target: fakeBtn("data-int-adv-lark") });
-  await waitFor(() => serverSettings.notify_lark === true, "integrations lark save");
-
   autoBody.dispatch("click", { target: fakeBtn("data-int-adv-always") });
   await waitFor(() => serverSettings.always_notify === true, "integrations always_notify save");
 
@@ -297,11 +294,9 @@ function lastSettingsPost() {
   const sent2 = lastSettingsPost();
   assert.equal(sent2.stall_minutes, 7, "the edited Collie-panel field must still be sent");
   assert.equal(sent2.notify_webhook, WEBHOOK, "Collie panel autosave must NOT clear the saved webhook");
-  assert.equal(sent2.notify_lark, true, "Collie panel autosave must NOT revoke the saved lark fallback");
   assert.equal(sent2.always_notify, true, "Collie panel autosave must NOT revoke the saved always_notify");
   assert.equal(sent2.notify_level, "normal", "Collie panel autosave must keep the saved notify_level");
   assert.equal(serverSettings.notify_webhook, WEBHOOK, "server must still hold the webhook");
-  assert.equal(serverSettings.notify_lark, true, "server must still hold notify_lark=true");
   assert.equal(serverSettings.always_notify, true, "server must still hold always_notify=true");
 
   // ── 3) A saver bound AFTER the saves must not regress them either ──
@@ -315,7 +310,6 @@ function lastSettingsPost() {
   assert.equal(sent3.dream_at, "02:00", "the edited field must still be sent");
   assert.equal(sent3.notify_level, "normal", "fresh saver must keep notify_level");
   assert.equal(sent3.notify_webhook, WEBHOOK, "fresh saver must keep the webhook");
-  assert.equal(sent3.notify_lark, true, "fresh saver must keep notify_lark");
   assert.equal(sent3.always_notify, true, "fresh saver must keep always_notify");
 
   // ── 4) A detached form's saver must drop out of the sync set ──

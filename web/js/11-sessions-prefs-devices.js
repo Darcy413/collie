@@ -2521,7 +2521,6 @@
       : `<div class="card set-sec"><p class="panel-intro">${esc(tx("common.loading", "读取中…"))}</p></div>`;
     const notifyLevelVal = s?.notify_level === "normal" ? "normal" : "quiet";
     const notifyChanParts = [];
-    if (s?.notify_lark) notifyChanParts.push("lark-cli");
     if (s?.notify_webhook) notifyChanParts.push("Webhook");
     const notifyChanSummary = notifyChanParts.length
       ? tx("prefs.notifyChanActive", "已启用：{list}", { list: notifyChanParts.join(" · ") })
@@ -2655,7 +2654,6 @@
           const d = $("#int-adv-fold");
           if (d) {
             d.open = true;
-            loadLarkStatus("#int-adv-lark-who", "integrations", false);
           } else if (tries < 25) {
             setTimeout(() => openAdvFold(tries + 1), 100);
           }

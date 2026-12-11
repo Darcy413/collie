@@ -143,7 +143,7 @@
     const list = Array.isArray(intPayload?.integrations) ? intPayload.integrations : [];
     if (list.some((x) => x && x.enabled && x.configured && (x.health?.state === "connected" || x.health?.state === "ok"))) return true;
     const st = autoCache?.settings?.data?.settings;
-    if (st && (st.notify_lark || String(st.notify_webhook || "").trim())) return true;
+    if (st && String(st.notify_webhook || "").trim()) return true;
     return false;
   }
   function hasAnyPairedPhone() {

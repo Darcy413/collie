@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -580,33 +579,6 @@ func TestLarkCardAndSendNoticesTopicDisplay(t *testing.T) {
 		}
 		if chkDoc.Config.Summary.Content != "告警阈值已放宽，请复核。" {
 			t.Fatalf("SendNotices interactive summary = %q, want 告警阈值已放宽，请复核。", chkDoc.Config.Summary.Content)
-		}
-	})
-
-	t.Run("legacy larkSend outbox carries ReplyWithTopic topic to header title without duplicating body in subtitle", func(t *testing.T) {
-		sent := fakeLark(t)
-		sp := &Super{
-			st:   &State{Settings: Settings{NotifyLark: true, NotifyLevel: "normal"}, Threads: map[string]*Thread{}, Workers: map[string]*Worker{}, Dismissed: map[string]bool{}},
-			subs: map[chan struct{}]bool{},
-		}
-		sp.seenAt = time.Now().Add(-5 * time.Minute)
-		sp.seenURL = "http://hub:7788"
-		sp.notifyAt = time.Time{}
-
-		_, _ = sp.ReplyWithTopic(mainThread, "夜间批处理已完成。", "", nil, false, nil, SourceMeta{}, false, "夜间批处理")
-		sp.sendNotifications()
-
-		b, err := os.ReadFile(sent)
-		if err != nil {
-			t.Fatalf("read fake lark sent: %v", err)
-		}
-		got := string(b)
-		if !strings.Contains(got, `"title":{"content":"夜间批处理","tag":"plain_text"}`) ||
-			!strings.Contains(got, `"summary":{"content":"夜间批处理已完成。"}`) {
-			t.Fatalf("legacy larkSend card missing upgraded topic header or summary:\n%s", got)
-		}
-		if strings.Contains(got, `"subtitle"`) {
-			t.Fatalf("legacy larkSend card must not duplicate body text into header.subtitle:\n%s", got)
 		}
 	})
 }

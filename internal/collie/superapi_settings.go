@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-// Hub settings, routing policies, and Lark CLI readiness endpoints.
+// Hub settings endpoints.
 
 func (s *Server) superSettings(w http.ResponseWriter, r *http.Request) {
 	sp := s.sup
@@ -20,12 +20,6 @@ func (s *Server) superSettings(w http.ResponseWriter, r *http.Request) {
 		"settings": st,
 		"hook_key": s.hookKey(), "router_dir": sp.routerDir(), "bin": sp.bin,
 	})
-}
-
-// superLark says whom the hub's lark-cli would write to.
-func (s *Server) superLark(w http.ResponseWriter, r *http.Request) {
-	_, _, who, problem := lark.get(r.URL.Query().Has("fresh"))
-	writeJSON(w, 200, map[string]any{"ready": problem == "", "who": who, "problem": problem})
 }
 
 func (s *Server) superSaveSettings(w http.ResponseWriter, r *http.Request) {

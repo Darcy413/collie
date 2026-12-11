@@ -1358,7 +1358,7 @@
     if (!content) return;
     const soft = !!content.innerHTML && gmLive();
     const prevOpen = opts.preserveOpen ? snapshotOpenMemoryKeys(content) : null;
-    const useStaged = !memQuery.trim() && !soft && !opts.sync && !opts.preserveOpen && !opts.restorePreSearch
+    const useStaged = !memQuery.trim() && !pendingMemoryFocus && !soft && !opts.sync && !opts.preserveOpen && !opts.restorePreSearch
       && !(opts.restore?.scrollTop > 0) && typeof requestAnimationFrame === "function"
       && typeof content.insertAdjacentHTML === "function";
     const res = renderMemoryHTML(r, memQuery, { staged: useStaged });
@@ -1409,6 +1409,7 @@
       }
     }
     applyMemoryHighlights(content, memQueryTerms(memQuery));
+    focusPendingMemoryCard(body);
     if (useStaged && Array.isArray(res.deferred) && res.deferred.length) {
       const queue = [...res.deferred];
       const gen = memRenderGen;
@@ -1516,5 +1517,48 @@
       preserveOpen: !wasSearching && !nowSearching,
       restorePreSearch: wasSearching && !nowSearching,
     });
+  }
+
+  var pendingMemoryFocus = null;
+  function openMemoryFromSearch(hit, query = "") {
+    const hitRoute = hit?.route || {};
+    const rawPath = String(hitRoute.path || hit?.id || "").trim();
+    if (!rawPath) return;
+    const isDream = hit?.kind === "dream" || hitRoute.kind === "dream" || rawPath.startsWith("dreams/");
+    const path = isDream ? rawPath.replace(/^dreams\//, "") : rawPath.replace(/^memory\//, "");
+    pendingMemoryFocus = {
+      key: (isDream ? "dream:" : "file:") + path,
+      path,
+      kind: isDream ? "dream" : "file",
+      query: String(query || "").trim(),
+    };
+    autoTab = "memory";
+    store.set("autoTab", autoTab);
+    if (view === "auto") {
+      openAuto();
+      focusPendingMemoryCard($("#auto-body"));
+    } else {
+      location.hash = "#/auto?tab=memory";
+      route();
+    }
+  }
+  function focusPendingMemoryCard(body) {
+    const target = pendingMemoryFocus;
+    if (!target || !body || view !== "auto" || autoTab !== "memory") return false;
+    const escKey = typeof CSS !== "undefined" && CSS.escape ? CSS.escape(target.key) : target.key.replace(/["\\]/g, "\\$&");
+    const card = body.querySelector?.(`details[data-mem-key="${escKey}"]`);
+    if (card) {
+      pendingMemoryFocus = null;
+      card.open = true;
+      hydrateMemoryFold(card);
+      const reduced = typeof prefersReducedMotion === "function" && prefersReducedMotion();
+      card.scrollIntoView?.({ behavior: reduced ? "auto" : "smooth", block: "center" });
+      return true;
+    }
+    if (memData && !memQuery.trim() && (target.query || target.path)) {
+      setMemoryQuery(target.query || target.path, { syncInput: true });
+      return true;
+    }
+    return false;
   }
 

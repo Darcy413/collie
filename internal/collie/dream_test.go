@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -18,10 +20,18 @@ import (
 )
 
 func TestFinishDreamSilentDiskOnlyAndBriefingReadsSkills(t *testing.T) {
-	sent := fakeLark(t)
+	t.Setenv("NO_PROXY", "127.0.0.1,localhost")
+	t.Setenv("no_proxy", "127.0.0.1,localhost")
+	var sentCount atomic.Int32
+	hook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sentCount.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer hook.Close()
+
 	sp, db, call := newPendingTestEnv(t)
 	sp.bin = "collie"
-	sp.st.Settings.NotifyLark = true
+	sp.st.Settings.NotifyWebhook = hook.URL
 	sp.st.Settings.AlwaysNotify = true
 	sp.st.Settings.NotifyLevel = "normal"
 	sp.seenAt = time.Now().Add(-5 * time.Minute)
@@ -76,12 +86,12 @@ func TestFinishDreamSilentDiskOnlyAndBriefingReadsSkills(t *testing.T) {
 		t.Fatalf("dream must not create pending decision cards at night: %+v", snap.Pending)
 	}
 
-	// Even with NotifyLark + AlwaysNotify + normal level, finishing a dream with
-	// skill candidates/fixes must NOT queue or send any Lark/Feishu notification.
+	// Even with NotifyWebhook + AlwaysNotify + normal level, finishing a dream with
+	// skill candidates/fixes must NOT queue or send any external notification.
 	sp.notifyAt = time.Time{}
 	sp.sendNotifications()
-	if raw, err := os.ReadFile(sent); err == nil {
-		t.Fatalf("dream must stay completely silent and never push Lark notification, got:\n%s", string(raw))
+	if n := sentCount.Load(); n != 0 {
+		t.Fatalf("dream must stay completely silent and never push notification, got %d requests", n)
 	}
 
 	// Failure and blocked states during dream must also stay silent externally.
@@ -98,8 +108,8 @@ func TestFinishDreamSilentDiskOnlyAndBriefingReadsSkills(t *testing.T) {
 	sp.mu.Unlock()
 	sp.notifyAt = time.Time{}
 	sp.sendNotifications()
-	if raw, err := os.ReadFile(sent); err == nil {
-		t.Fatalf("dream failure/blocked must not push Lark notification, got:\n%s", string(raw))
+	if n := sentCount.Load(); n != 0 {
+		t.Fatalf("dream failure/blocked must not push notification, got %d requests", n)
 	}
 
 	// Journal remains intact on disk: latestDreamAttention now focuses strictly on

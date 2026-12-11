@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"os/exec"
 	"strconv"
 	"strings"
 	"time"
@@ -91,7 +93,6 @@ func (s *Server) superIntegrations(w http.ResponseWriter, r *http.Request) {
 		"hook_key":     s.hookKey(),
 		"notify": map[string]any{
 			"notify_webhook": st.NotifyWebhook,
-			"notify_lark":    st.NotifyLark,
 			"always_notify":  st.AlwaysNotify,
 			"notify_level":   st.NotifyLevel,
 		},
@@ -181,11 +182,39 @@ func (s *Server) superSampleIntegration(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, 200, map[string]any{"ok": true, "samples": samples})
 }
 
+// probeLocalLarkOpenID reads the signed-in user's open_id from a local lark-cli
+// installation so the Feishu WebSocket setup dialog can autofill AllowOpenIDs.
+func probeLocalLarkOpenID() (openID, who, problem string) {
+	home, _ := os.UserHomeDir()
+	bin := findBin("lark-cli", home)
+	if bin == "" {
+		return "", "", "hub 上没有 lark-cli"
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, bin, "auth", "status").Output()
+	var st struct {
+		Identities struct {
+			User struct {
+				OpenID   string `json:"openId"`
+				UserName string `json:"userName"`
+			} `json:"user"`
+		} `json:"identities"`
+	}
+	if err != nil || json.Unmarshal(out, &st) != nil {
+		return "", "", "lark-cli 读不到登录状态"
+	}
+	if st.Identities.User.OpenID == "" {
+		return "", "", "lark-cli 没有登录用户（lark-cli auth login）"
+	}
+	return st.Identities.User.OpenID, st.Identities.User.UserName, ""
+}
+
 func (s *Server) superProbeIntegration(w http.ResponseWriter, r *http.Request) {
 	kind := strings.ToLower(strings.TrimSpace(r.PathValue("kind")))
 	switch kind {
 	case feishuKind:
-		_, openID, who, problem := lark.get(true)
+		openID, who, problem := probeLocalLarkOpenID()
 		writeJSON(w, 200, map[string]any{
 			"ready":   problem == "" && openID != "",
 			"open_id": openID,

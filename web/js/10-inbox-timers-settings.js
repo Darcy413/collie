@@ -1597,12 +1597,12 @@
 
   let latestSettingsBase = null;
   // Notification settings are saved from several panels (#/prefs 「通知与渠道」的
-  // notify_level、自动化 → 接入的 notify_lark / notify_webhook / always_notify), but every
+  // notify_level、自动化 → 接入的 notify_webhook / always_notify), but every
   // autosave closure keeps its own `base` snapshot taken at bind/render time. A save that
   // lands in another panel would then be silently written back by the next autosave of an
   // untouched field, so every successful settings write pushes the notification keys into
   // all live bases.
-  const NOTIFY_BASE_KEYS = ["notify_level", "notify_lark", "notify_webhook", "always_notify", "auto_update", "delegate_decision_enabled", "delegate_decision_label"];
+  const NOTIFY_BASE_KEYS = ["notify_level", "notify_webhook", "always_notify", "auto_update", "delegate_decision_enabled", "delegate_decision_label"];
   const notifyBaseSync = new Set();
   function absorbNotifySettings(target, settings) {
     if (!target || !settings || typeof settings !== "object") return;
@@ -1713,7 +1713,6 @@
           if (pcPrompt) pc.prompt = pcPrompt;
           return pc;
         })(),
-        notify_lark: !!base.notify_lark,
         notify_webhook: String(base.notify_webhook || ""),
         always_notify: !!base.always_notify,
         notify_level: form.notify_level ? form.notify_level.value : (base.notify_level || "quiet"),
@@ -2221,9 +2220,6 @@
       loadMoreEndedTimers(d, { reset: true });
       return;
     }
-    if (d.id === "int-adv-fold") {
-      loadLarkStatus("#int-adv-lark-who", "integrations", false);
-    }
   }, true);
 
   $("#auto-body").addEventListener("submit", async (e) => {
@@ -2328,7 +2324,6 @@
           const d = $("#int-adv-fold");
           if (d) {
             d.open = true;
-            loadLarkStatus("#int-adv-lark-who", "integrations", false);
           } else if (tries < 25) {
             setTimeout(() => openAdvFold(tries + 1), 100);
           }
@@ -2462,19 +2457,6 @@
         toast(res.message || tx("int.advWebhookTestSent", "测试提醒已发送"));
       } catch (err) { toast(err.message, "attn"); }
       finally { t.disabled = false; }
-      return;
-    }
-    if (t.hasAttribute("data-int-adv-lark")) {
-      const next = t.getAttribute("aria-checked") !== "true";
-      gmSw(t, next, 1);
-      try {
-        const cur = await fetchSettingsCached();
-        const res = await api("/api/super/settings", { body: { settings: { ...cur.settings, notify_lark: next } } });
-        cacheSettingsData(res, true);
-        noteSettingsSaved(res?.settings);
-        toast(next ? tx("int.advLarkOn", "已开启本机 lark-cli 兜底提醒") : tx("int.advLarkOff", "已关闭本机 lark-cli 兜底提醒"));
-        await loadAuto();
-      } catch (err) { gmSw(t, !next, 0); toast(err.message, "attn"); }
       return;
     }
     if (t.hasAttribute("data-int-adv-always")) {

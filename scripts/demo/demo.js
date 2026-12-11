@@ -1732,6 +1732,28 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
         }
         return json({ query: rawQ, scope: "worker", results: hits.slice(0, lim), total: hits.length, has_more: hits.length > lim });
       }
+      if (q.get("scope") === "memory") {
+        const hits = [];
+        for (const f of memory.files || []) {
+          const title = demoMemTitle(f.text) || f.name;
+          const snippet = snipOf([title, f.name, f.text].filter(Boolean).join(" "));
+          if (snippet === null) continue;
+          hits.push({
+            id: f.name, kind: "memory", title, at: f.mod, snippet,
+            route: { scope: "memory", kind: "memory", rel: f.legacy ? f.name : "memory/" + f.name, path: f.name },
+          });
+        }
+        for (const d of memory.dreams || []) {
+          const title = demoMemTitle(d.text) || d.name;
+          const snippet = snipOf([title, d.name, d.text].filter(Boolean).join(" "));
+          if (snippet === null) continue;
+          hits.push({
+            id: "dreams/" + d.name, kind: "dream", title, at: d.mod, snippet,
+            route: { scope: "memory", kind: "dream", rel: "dreams/" + d.name, path: "dreams/" + d.name },
+          });
+        }
+        return json({ query: rawQ, scope: "memory", results: hits.slice(0, lim), total: hits.length, has_more: hits.length > lim });
+      }
       const hits = [];
       for (const e of all) {
         const topicStr = String(e.topic || "").trim();
@@ -1741,7 +1763,6 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       hits.sort((a, b) => new Date(b.at) - new Date(a.at));
       return json({ query: rawQ, results: hits.slice(0, lim), total: hits.length, has_more: hits.length > lim });
     }
-    if (p === "/api/super/lark") return json({ ready: true, who: "Alex" });
     if (p === "/api/super/integrations") {
       return json({
         integrations: [demoFeishu, demoGitHub, demoGitCLI],
@@ -1749,7 +1770,6 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
         hook_key: settings.hook_key,
         notify: {
           notify_webhook: settings.settings.notify_webhook || "",
-          notify_lark: !!settings.settings.notify_lark,
           notify_level: settings.settings.notify_level || "quiet",
         },
       });

@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -207,35 +209,53 @@ func TestReplyOptionsStoreDBAndAPI(t *testing.T) {
 	}
 }
 
-func TestLarkNotifyOptionsInQuietMode(t *testing.T) {
-	sent := fakeLark(t)
+func TestNotifyOptionsInQuietMode(t *testing.T) {
+	t.Setenv("NO_PROXY", "127.0.0.1,localhost")
+	t.Setenv("no_proxy", "127.0.0.1,localhost")
+	var mu sync.Mutex
+	var sent []string
+	hook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		sent = append(sent, string(b))
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer hook.Close()
+
 	sp := &Super{
 		st:   defaultState("/home/x"),
 		subs: map[chan struct{}]bool{},
 	}
-	sp.st.Settings.NotifyLark = true
+	sp.st.Settings.NotifyWebhook = hook.URL
 	sp.st.Settings.NotifyLevel = "quiet"
 	sp.seenAt = time.Now().Add(-5 * time.Minute)
 
 	// Routine reply without options stays silent in quiet mode.
 	sp.Reply(mainThread, "普通进展汇报", "", nil)
 	sp.sendNotifications()
-	if _, err := os.Stat(sent); err == nil {
-		t.Fatal("plain reply notified in quiet mode")
+	mu.Lock()
+	if len(sent) != 0 {
+		t.Fatalf("plain reply notified in quiet mode: %v", sent)
 	}
+	mu.Unlock()
 
-	// Reply with options notifies as an orange "needs you" card even in quiet mode.
+	// Reply with options notifies even in quiet mode, and larkCard renders orange "需要你".
 	sp.notifyAt = time.Time{}
 	sp.Reply(mainThread, "本地改好了，要现在发版升级吗？", "", []string{"修并升级", "先只改本地"})
+	sp.mu.Lock()
+	card := larkCard(sp.notifyBuf, "")
+	sp.mu.Unlock()
 	sp.sendNotifications()
-	b, err := os.ReadFile(sent)
-	if err != nil {
-		t.Fatal("reply with options did not notify")
+	mu.Lock()
+	gotWebhook := strings.Join(sent, "\n")
+	mu.Unlock()
+	if !strings.Contains(gotWebhook, "本地改好了，要现在发版升级吗？") {
+		t.Fatalf("reply with options did not notify via webhook: %q", gotWebhook)
 	}
-	got := string(b)
 	for _, want := range []string{`"template":"orange"`, `"content":"需要你"`, "可选：「修并升级」 · 「先只改本地」"} {
-		if !strings.Contains(got, want) {
-			t.Errorf("missing %q in\n%s", want, got)
+		if !strings.Contains(card, want) {
+			t.Errorf("missing %q in\n%s", want, card)
 		}
 	}
 }
@@ -324,29 +344,45 @@ func TestCLIReplyOptParsingAndCall(t *testing.T) {
 	}
 }
 
-func TestLarkNotifyCheckInQuietMode(t *testing.T) {
-	sent := fakeLark(t)
+func TestNotifyCheckInQuietMode(t *testing.T) {
+	t.Setenv("NO_PROXY", "127.0.0.1,localhost")
+	t.Setenv("no_proxy", "127.0.0.1,localhost")
+	var mu sync.Mutex
+	var sent []string
+	hook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		sent = append(sent, string(b))
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer hook.Close()
+
 	sp := &Super{
 		st:   defaultState("/home/x"),
 		subs: map[chan struct{}]bool{},
 	}
-	sp.st.Settings.NotifyLark = true
+	sp.st.Settings.NotifyWebhook = hook.URL
 	sp.st.Settings.NotifyLevel = "quiet"
 	sp.seenAt = time.Now().Add(-5 * time.Minute)
 
 	sp.Reply(mainThread, "发现两处异常指标待你过目", "", nil, true)
+	sp.mu.Lock()
+	card := larkCard(sp.notifyBuf, "")
+	sp.mu.Unlock()
 	sp.sendNotifications()
-	b, err := os.ReadFile(sent)
-	if err != nil {
-		t.Fatal("reply with --check did not notify in quiet mode")
+	mu.Lock()
+	gotWebhook := strings.Join(sent, "\n")
+	mu.Unlock()
+	if !strings.Contains(gotWebhook, "发现两处异常指标待你过目") {
+		t.Fatalf("reply with --check did not notify in quiet mode: %q", gotWebhook)
 	}
-	got := string(b)
 	for _, want := range []string{`"template":"orange"`, `"content":"需要你"`, "发现两处异常指标待你过目"} {
-		if !strings.Contains(got, want) {
-			t.Errorf("missing %q in\n%s", want, got)
+		if !strings.Contains(card, want) {
+			t.Errorf("missing %q in\n%s", want, card)
 		}
 	}
-	if strings.Contains(got, "可选：") {
-		t.Errorf("--check without options should not render options line:\n%s", got)
+	if strings.Contains(card, "可选：") {
+		t.Errorf("--check without options should not render options line:\n%s", card)
 	}
 }

@@ -53,7 +53,6 @@ func (s *Server) superRoutes(mux *http.ServeMux) {
 	api("POST /api/super/settings", s.superSaveSettings)
 	api("POST /api/super/seen", s.superSeen)
 	api("POST /api/super/typing", s.superTyping)
-	api("GET /api/super/lark", s.superLark)
 	api("GET /api/super/earlier", s.superEarlier)
 	api("GET /api/super/search", s.superSearch)
 	api("GET /api/super/notebook", s.superNotebook)
@@ -587,7 +586,7 @@ func (s *Server) superStateWithLiveOpts(ctx context.Context, live map[string]liv
 	if pluginsSum != nil {
 		v.PluginsSummary = pluginsSum
 	}
-	if st.NotifyLark || strings.TrimSpace(st.NotifyWebhook) != "" {
+	if strings.TrimSpace(st.NotifyWebhook) != "" {
 		v.NotifyConfigured = true
 	}
 	if s.auths != nil {
