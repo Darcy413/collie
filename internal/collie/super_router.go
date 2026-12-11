@@ -570,11 +570,8 @@ func (sp *Super) liveLocalRouterAgents(ctx context.Context) ([]liveAgent, bool) 
 	if sp == nil || sp.s == nil || sp.s.herdr == nil {
 		return nil, false
 	}
-	_, _, candidates, answered, ok := sp.liveSnapshotWithRouters(ctx)
-	if !ok || !answered[""] {
-		return nil, false
-	}
-	return candidates, true
+	_, candidates, ok := sp.routerTickSnapshot(ctx)
+	return candidates, ok
 }
 
 // checkRouterSessionObsolete verifies before any router self-heal/resurrection
@@ -736,7 +733,7 @@ func (sp *Super) closeRouterWorkspaces(ctx context.Context, paneID string) {
 // closeStaleRouterWorkspaces removes router workspaces whose agent has exited,
 // so a crashed router does not leave an orphan shell behind.
 func (sp *Super) closeStaleRouterWorkspaces(ctx context.Context) {
-	wss, err := sp.s.herdr.Workspaces(ctx)
+	wss, err := sp.s.herdr.workspacesOnMachine(ctx, "")
 	if err != nil {
 		return
 	}
@@ -753,7 +750,7 @@ func (sp *Super) RestartRouter(ctx context.Context) error {
 
 func (sp *Super) restartRouter(ctx context.Context, silent bool) error {
 	var routerPane string
-	if live, ok := sp.liveAgents(ctx); ok {
+	if live, _, ok := sp.routerTickSnapshot(ctx); ok {
 		if a, ok := live[routerName]; ok {
 			routerPane = a.Pane
 		}

@@ -588,7 +588,7 @@ func (sp *Super) handleNoAgentTimeout(ctx context.Context, obs workerObservation
 	}
 	sp.mu.Lock()
 	w = sp.observedWorkerLocked(obs)
-	if w == nil || !sp.noAgent[obs.name].Equal(since) {
+	if w == nil || probeExpired(ctx) || !sp.noAgent[obs.name].Equal(since) {
 		sp.mu.Unlock()
 		return
 	}
@@ -795,8 +795,18 @@ func (sp *Super) workerSettled(ctx context.Context, fin tickFinishedWorker) {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	w = sp.observedWorkerLocked(obs)
-	if w == nil || (w.Status == workerStatusRetrying && sp.workerRetryGen[w.Name] != retryGen) {
+	if w == nil || probeExpired(ctx) || (w.Status == workerStatusRetrying && sp.workerRetryGen[w.Name] != retryGen) {
 		return
+	}
+	if fin.syncStatus {
+		if !sp.transitionWorkerLiveLocked(w, settledStatus, workerTransitionLiveSync, "", now) {
+			return
+		}
+		sp.changedLocked()
+	}
+	if fromWaiting {
+		sp.initWorkerRetryMapsLocked()
+		sp.workerBgCheckAt[w.Name] = now
 	}
 	_, hasPendingReport := sp.workerReportState[w.Name]
 	if !errorOnly && (w.Status == workerStatusError || w.Status == workerStatusBlocked || (w.Status == workerStatusStarting && !hasPendingReport)) {
@@ -1568,7 +1578,7 @@ func (sp *Super) verifyWorkerPendingAck(ctx context.Context, obs workerObservati
 		sp.mu.Lock()
 		defer sp.mu.Unlock()
 		w, _ := currentLocked()
-		return w != nil && !sp.hubUpdating && !sp.st.Settings.Paused
+		return w != nil && !probeExpired(ctx) && !sp.hubUpdating && !sp.st.Settings.Paused
 	}
 	now := sp.now()
 	_, machine := split(pane)
@@ -1708,7 +1718,7 @@ func (sp *Super) verifyWorkerPendingAck(ctx context.Context, obs workerObservati
 	// still belongs to the observed worker and turn.
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
-	if w, _ := currentLocked(); w != nil {
+	if w, _ := currentLocked(); w != nil && !probeExpired(ctx) {
 		delete(sp.workerPendingAck, w.Name)
 		log.Printf("worker %s: prompt still unconsumed after retries on %s", w.Name, pane)
 		sp.ingestLocked("worker", w.Thread, w.Name,

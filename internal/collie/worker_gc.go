@@ -863,6 +863,9 @@ func (sp *Super) reconcileHibernatingWorker(ctx context.Context, r gcReconcile, 
 			}
 		}
 	}
+	if probeExpired(ctx) {
+		return
+	}
 	if !alive {
 		sp.finalizeHibernatedWorker(r.ref, "", fault, now)
 		return

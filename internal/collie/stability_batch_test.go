@@ -216,7 +216,7 @@ func TestSuperTickSpawnCausalityDebounceAndPaneIDRescue(t *testing.T) {
 			sp.mu.Unlock()
 		}
 
-		sp.tick(ctx)
+		sp.tickWorkers(ctx, false)
 
 		sp.mu.Lock()
 		defer sp.mu.Unlock()

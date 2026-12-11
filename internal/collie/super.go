@@ -57,6 +57,8 @@ type Super struct {
 	workerRecoveryBlockReason string
 	quarantinedWorkers        map[string]*Worker // historical workers from a binding-mismatched DB (pointer identity)
 	quarantinedTriggers       map[string]bool    // historical queued triggers from a binding-mismatched DB
+	tickStats                 superTickStats
+	workerTickCursor          string // last Worker serviced by the single background tick
 
 	routerRuntime
 	workerRuntime
@@ -198,6 +200,7 @@ type workerRuntime struct {
 	workerStartupSoftTimeout   time.Duration                     // optional test override for startup watchdog soft threshold
 	workerStartupHardTimeout   time.Duration                     // optional test override for startup watchdog hard threshold
 	startingRecoveryPending    bool                              // DB-loaded starting workers waiting for herdr/node to answer
+	startingRecoveryCursor     string                            // last starting Worker serviced by restart recovery
 	gc                         workerGCState
 }
 

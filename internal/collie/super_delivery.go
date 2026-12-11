@@ -185,15 +185,19 @@ func (sp *Super) agentReadyForDelivery(ctx context.Context, target string, a liv
 	return hasScreen && screenLooksCodexReady(screen)
 }
 
-// fromHuman keeps what the human said in the chat.
+// fromHuman keeps chat messages and immediate actions eligible to interrupt a turn.
 func fromHuman(list []*Trigger) []*Trigger {
 	var out []*Trigger
 	for _, t := range list {
-		if t != nil && t.Source == "chat" {
+		if isPriorityTrigger(t) {
 			out = append(out, t)
 		}
 	}
 	return out
+}
+
+func isPriorityTrigger(t *Trigger) bool {
+	return t != nil && (t.Source == "chat" || t.Immediate)
 }
 
 const (
@@ -229,10 +233,13 @@ const (
 )
 
 func routerTriggerTrack(t *Trigger) routerDeliveryTrack {
+	if t != nil && t.Immediate {
+		return routerTrackOptionPick
+	}
 	if t == nil || t.Source != "chat" {
 		return routerTrackBackground
 	}
-	if t.Immediate || strings.HasPrefix(t.Text, "[The human picked option \"") {
+	if strings.HasPrefix(t.Text, "[The human picked option \"") {
 		return routerTrackOptionPick
 	}
 	if t.Channel != "" || cleanSourceLabel(t.SourceLabel) != "" || (t.From != "" && t.From != "you" && t.From != "human") {
@@ -441,6 +448,9 @@ func routerTriggerPriority(t *Trigger) int {
 		if t.Thread == "" || t.Thread == mainThread {
 			return routerTriggerPrioHumanMain
 		}
+		return routerTriggerPrioHumanOther
+	}
+	if t.Immediate {
 		return routerTriggerPrioHumanOther
 	}
 	if t.Action == "candidate" || t.Source == "timer" || isWorkerTurnFinishedTrigger(t) {
@@ -904,7 +914,7 @@ func (sp *Super) deliverWithLive(ctx context.Context, target string, list []*Tri
 	sp.deliverToSnapshot(ctx, target, list, routerLive, routerStale, ref)
 }
 
-func (sp *Super) deliverToSnapshot(ctx context.Context, target string, list []*Trigger, routerLive *liveAgent, routerStale bool, ref workerRef) {
+func (sp *Super) deliverToSnapshot(ctx context.Context, target string, list []*Trigger, live *liveAgent, routerStale bool, ref workerRef) {
 	if target == routerName {
 		list = routerBatchForDelivery(list, sp.now(), maxDeliverBatchSize)
 	} else {
@@ -1000,16 +1010,16 @@ func (sp *Super) deliverToSnapshot(ctx context.Context, target string, list []*T
 		routerDir = sp.routerDir()
 		routerKind = sp.effectiveRouterSettingsLocked().RouterKind
 		routerPane = sp.routerWorkingPane
-		if routerLive != nil {
-			if routerLive.Pane != "" {
-				routerPane = routerLive.Pane
+		if live != nil {
+			if live.Pane != "" {
+				routerPane = live.Pane
 			}
-			if routerLive.Kind != "" {
-				routerKind = routerLive.Kind
+			if live.Kind != "" {
+				routerKind = live.Kind
 			}
-			routerSession = routerLive.Session
-			wasMidTurn = (routerLive.Status == "working" || sp.routerNudgeGraceActiveLocked()) && !routerStale
-			freshRouterTurnBoundary = !wasMidTurn && (routerLive.Status == "idle" || routerLive.Status == "done" || routerStale)
+			routerSession = live.Session
+			wasMidTurn = (live.Status == "working" || sp.routerNudgeGraceActiveLocked()) && !routerStale
+			freshRouterTurnBoundary = !wasMidTurn && (live.Status == "idle" || live.Status == "done" || routerStale)
 		}
 		routerKind = normalizeRouterLiveKind(routerKind)
 	} else {
@@ -1092,6 +1102,9 @@ func (sp *Super) deliverToSnapshot(ctx context.Context, target string, list []*T
 	defer pcancel()
 
 	promptTarget := target
+	if live != nil {
+		promptTarget = firstNonEmpty(live.Pane, target)
+	}
 	if target != routerName {
 		sp.mu.Lock()
 		current := sp.workerDeliveryCurrentLocked(target, ref, sp.activeWorkerForRefLocked(ref))
@@ -1099,7 +1112,7 @@ func (sp *Super) deliverToSnapshot(ctx context.Context, target string, list []*T
 		if !current {
 			return
 		}
-		promptTarget = firstNonEmpty(ref.paneID, target)
+		promptTarget = firstNonEmpty(ref.paneID, promptTarget)
 	}
 	err := sp.s.herdr.Prompt(pctx, promptTarget, prompt)
 	var he *HerdrError
@@ -1130,7 +1143,11 @@ func (sp *Super) deliverToSnapshot(ctx context.Context, target string, list []*T
 	if target == routerName {
 		// Keep the reservation through the post-send SQLite commit. An
 		// interrupted commit leaves the recorded attempt for recovery.
-		defer sp.flush()
+		defer func() {
+			if sp.flushErr() == nil && err == nil && slices.ContainsFunc(list, isPriorityTrigger) {
+				sp.tickStats.priorityDeliveries.Add(1)
+			}
+		}()
 	}
 	if err != nil {
 		if target == routerName {

@@ -5,6 +5,7 @@ import (
 	"crypto/sha1"
 	"fmt"
 	"log"
+	"sort"
 	"strings"
 	"time"
 	"unicode"
@@ -46,101 +47,104 @@ func (sp *Super) watchdogAt(ctx context.Context, live map[string]liveAgent, rout
 	}
 	sp.mu.Unlock()
 	for _, obs := range watch {
-		a, ok := live[obs.name]
-		if !ok || (obs.paneID != "" && a.Pane != "" && obs.paneID != a.Pane) {
-			continue
-		}
-		res, err := sp.s.herdr.Read(ctx, a.Pane, "detection", "text", 0)
-		if err != nil {
-			continue
-		}
-		sp.mu.Lock()
-		w := sp.observedWorkerLocked(obs)
-		if w == nil {
-			sp.mu.Unlock()
-			continue
-		}
-		snapshot := *cloneWorker(w)
-		sp.mu.Unlock()
-		lines := strings.Split(strings.ReplaceAll(res.Text, "\r\n", "\n"), "\n")
-		boundary := analyzeCollieInputBoundary(lines, sp.workerAuthDetectOptions(&snapshot))
-		start := workerRetryStart(lines, boundary)
-		if wall, ok := detectCLIAuthWallWithBoundary(lines, boundary, start); ok {
-			if sp.confirmWorkerAuthWall(obs, a.Pane, wall, now) {
-				sp.failWorkerCLIAuthWall(obs, wall)
-			}
-			continue
-		}
-		tail := workerActiveDiagnosticTail(workerScreenLines(lines, boundary, start))
-		if msg, ok := workerHardQuotaLine(tail); ok {
-			// Hard quota exhaustion cannot be fixed by the CLI's built-in retries;
-			// abort early so the Router can switch to a backup engine.
-			if sp.confirmWorkerAuthWall(obs, a.Pane, cliAuthWall{Rule: workerHardQuotaRule, Reason: msg}, now) {
-				sp.failWorkerHardQuota(obs, msg)
-			}
-			continue
-		}
-		if errInfo, ok := sp.detectWorkerStaleAPIErrorWithLines(ctx, &snapshot, res.Text, a.TerminalTitle, tail); ok {
-			if sp.confirmWorkerAuthWall(obs, a.Pane, cliAuthWall{Rule: workerStaleAPIErrorRule, Reason: errInfo.Message}, now) {
-				screenHash := progressHash(res.Text)
-				sp.mu.Lock()
-				if w := sp.observedWorkerLocked(obs); w != nil {
-					sp.handleWorkerStaleWorkingErrorLocked(w, a.Pane, errInfo, screenHash, now)
-				}
-				sp.mu.Unlock()
-			}
-			continue
-		}
-		h := progressHash(res.Text)
-		sp.mu.Lock()
-		w = sp.observedWorkerLocked(obs)
-		if w == nil {
-			sp.mu.Unlock()
-			continue
-		}
-		delete(sp.authWallPending, obs.name)
-		sp.observeWorkerPostReportScreenLocked(obs.name, a.Pane, res, now)
-		if sp.lastScreen == nil {
-			sp.lastScreen = map[string]screenMark{}
-		}
-		if sp.workerWatchdog == nil {
-			sp.workerWatchdog = map[string]workerWatchdogState{}
-		}
-		turnAt := sp.workerTurnAt[obs.name]
-		ws := sp.workerWatchdog[obs.name]
-		if (!turnAt.IsZero() && !ws.turnAt.Equal(turnAt)) || (!w.ReportAt.IsZero() && !ws.lastAlertAt.IsZero() && w.ReportAt.After(ws.lastAlertAt)) {
-			ws = workerWatchdogState{turnAt: turnAt}
-		} else if ws.turnAt.IsZero() && !turnAt.IsZero() {
-			ws.turnAt = turnAt
-		}
-		m := sp.lastScreen[obs.name]
-		if m.hash != h {
-			sp.lastScreen[obs.name] = screenMark{hash: h, since: now}
-			sp.workerWatchdog[obs.name] = ws
-			sp.mu.Unlock()
-			continue
-		}
-		var fireMins int
-		threshold := workerWatchdogThreshold(stall, ws.alerts)
-		if threshold > 0 && now.Sub(m.since) >= threshold && (ws.lastAlertAt.IsZero() || now.Sub(ws.lastAlertAt) >= threshold) {
-			ws.alerts++
-			ws.lastAlertAt = now
-			sp.workerWatchdog[obs.name] = ws
-			m.flag = true
-			sp.lastScreen[obs.name] = m
-			fireMins = int(now.Sub(m.since).Minutes())
-			if minTh := int(threshold.Minutes()); fireMins < minTh {
-				fireMins = minTh
-			}
-		}
-		if fireMins > 0 {
-			sp.ingestLocked("system", w.Thread, "watchdog",
-				fmt.Sprintf("watchdog: worker %s no progress for %dm ('working'). Check `%s show %s`.", obs.name, fireMins, sp.cliBin(), obs.name), "", "", obs.name)
-		}
-		sp.mu.Unlock()
+		sp.watchWorker(ctx, obs, live[obs.name], stall, now)
 	}
 	sp.watchStartingWorkersAt(ctx, live, now)
 	sp.watchRouter(ctx, live, stall, routerStale, now)
+}
+
+func (sp *Super) watchWorker(ctx context.Context, obs workerObservation, a liveAgent, stall time.Duration, now time.Time) {
+	if a.Pane == "" || (obs.paneID != "" && a.Pane != "" && obs.paneID != a.Pane) {
+		return
+	}
+	res, err := sp.s.herdr.Read(ctx, a.Pane, "detection", "text", 0)
+	if err != nil {
+		return
+	}
+	sp.mu.Lock()
+	w := sp.observedWorkerLocked(obs)
+	if w == nil {
+		sp.mu.Unlock()
+		return
+	}
+	snapshot := *cloneWorker(w)
+	sp.mu.Unlock()
+	lines := strings.Split(strings.ReplaceAll(res.Text, "\r\n", "\n"), "\n")
+	boundary := analyzeCollieInputBoundary(lines, sp.workerAuthDetectOptions(&snapshot))
+	start := workerRetryStart(lines, boundary)
+	if wall, ok := detectCLIAuthWallWithBoundary(lines, boundary, start); ok {
+		if sp.confirmWorkerAuthWall(obs, a.Pane, wall, now) {
+			sp.failWorkerCLIAuthWall(obs, wall)
+		}
+		return
+	}
+	tail := workerActiveDiagnosticTail(workerScreenLines(lines, boundary, start))
+	if msg, ok := workerHardQuotaLine(tail); ok {
+		// Hard quota exhaustion cannot be fixed by the CLI's built-in retries;
+		// abort early so the Router can switch to a backup engine.
+		if sp.confirmWorkerAuthWall(obs, a.Pane, cliAuthWall{Rule: workerHardQuotaRule, Reason: msg}, now) {
+			sp.failWorkerHardQuota(obs, msg)
+		}
+		return
+	}
+	if errInfo, ok := sp.detectWorkerStaleAPIErrorWithLines(ctx, &snapshot, res.Text, a.TerminalTitle, tail); ok {
+		if sp.confirmWorkerAuthWall(obs, a.Pane, cliAuthWall{Rule: workerStaleAPIErrorRule, Reason: errInfo.Message}, now) {
+			screenHash := progressHash(res.Text)
+			sp.mu.Lock()
+			if w := sp.observedWorkerLocked(obs); w != nil {
+				sp.handleWorkerStaleWorkingErrorLocked(w, a.Pane, errInfo, screenHash, now)
+			}
+			sp.mu.Unlock()
+		}
+		return
+	}
+	h := progressHash(res.Text)
+	sp.mu.Lock()
+	w = sp.observedWorkerLocked(obs)
+	if w == nil {
+		sp.mu.Unlock()
+		return
+	}
+	delete(sp.authWallPending, obs.name)
+	sp.observeWorkerPostReportScreenLocked(obs.name, a.Pane, res, now)
+	if sp.lastScreen == nil {
+		sp.lastScreen = map[string]screenMark{}
+	}
+	if sp.workerWatchdog == nil {
+		sp.workerWatchdog = map[string]workerWatchdogState{}
+	}
+	turnAt := sp.workerTurnAt[obs.name]
+	ws := sp.workerWatchdog[obs.name]
+	if (!turnAt.IsZero() && !ws.turnAt.Equal(turnAt)) || (!w.ReportAt.IsZero() && !ws.lastAlertAt.IsZero() && w.ReportAt.After(ws.lastAlertAt)) {
+		ws = workerWatchdogState{turnAt: turnAt}
+	} else if ws.turnAt.IsZero() && !turnAt.IsZero() {
+		ws.turnAt = turnAt
+	}
+	m := sp.lastScreen[obs.name]
+	if m.hash != h {
+		sp.lastScreen[obs.name] = screenMark{hash: h, since: now}
+		sp.workerWatchdog[obs.name] = ws
+		sp.mu.Unlock()
+		return
+	}
+	var fireMins int
+	threshold := workerWatchdogThreshold(stall, ws.alerts)
+	if threshold > 0 && now.Sub(m.since) >= threshold && (ws.lastAlertAt.IsZero() || now.Sub(ws.lastAlertAt) >= threshold) {
+		ws.alerts++
+		ws.lastAlertAt = now
+		sp.workerWatchdog[obs.name] = ws
+		m.flag = true
+		sp.lastScreen[obs.name] = m
+		fireMins = int(now.Sub(m.since).Minutes())
+		if minTh := int(threshold.Minutes()); fireMins < minTh {
+			fireMins = minTh
+		}
+	}
+	if fireMins > 0 {
+		sp.ingestLocked("system", w.Thread, "watchdog",
+			fmt.Sprintf("watchdog: worker %s no progress for %dm ('working'). Check `%s show %s`.", obs.name, fireMins, sp.cliBin(), obs.name), "", "", obs.name)
+	}
+	sp.mu.Unlock()
 }
 
 func (sp *Super) hasStartingRecoveryPending() bool {
@@ -161,6 +165,10 @@ func (sp *Super) hasStartingRecoveryPending() bool {
 //     (workerSettled blocked=true), or adopts its live status.
 //   - Not found: converges to failed/StartupFailed=true and notifies the Router.
 func (sp *Super) recoverStartingWorkers(ctx context.Context) {
+	sp.recoverStartingWorkersBatch(ctx, 0)
+}
+
+func (sp *Super) recoverStartingWorkersBatch(ctx context.Context, limit int) {
 	if sp == nil || sp.s == nil || sp.s.herdr == nil || sp.st == nil {
 		return
 	}
@@ -191,15 +199,29 @@ func (sp *Super) recoverStartingWorkers(ctx context.Context) {
 
 	qctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	agents, answered, agentsErr := sp.s.herdr.AgentsWithStatus(qctx)
+	// Share the discovery snapshot across the batch but reserve time for the
+	// per-worker checks even if a remote machine does not answer.
+	listCtx, cancelList := context.WithTimeout(qctx, workerTickListBudget)
+	agents, answered, agentsErr := sp.s.herdr.listAgents(listCtx, false, false)
+	cancelList()
 	if agentsErr != nil {
 		sp.mu.Lock()
 		sp.startingRecoveryPending = true
 		sp.mu.Unlock()
 		return
 	}
-	wss, wsErr := sp.s.herdr.Workspaces(qctx)
-	panes, paneErr := sp.s.herdr.Panes(qctx)
+	listCtx, cancelList = context.WithTimeout(qctx, workerTickListBudget)
+	var wss []Workspace
+	workspacesAnswered, wsErr := sp.s.herdr.listTickResources(listCtx, "workspace.list", &struct {
+		Workspaces *[]Workspace `json:"workspaces"`
+	}{&wss})
+	cancelList()
+	listCtx, cancelList = context.WithTimeout(qctx, workerTickListBudget)
+	var panes []Pane
+	panesAnswered, paneErr := sp.s.herdr.listTickResources(listCtx, "pane.list", &struct {
+		Panes *[]Pane `json:"panes"`
+	}{&panes})
+	cancelList()
 	if wsErr != nil && paneErr != nil {
 		sp.mu.Lock()
 		sp.startingRecoveryPending = true
@@ -235,8 +257,24 @@ func (sp *Super) recoverStartingWorkers(ctx context.Context) {
 	now := sp.now()
 	unanswered := false
 	anyChanged := false
-
-	for _, ref := range candidates {
+	deadline, _ := qctx.Deadline()
+	sort.Slice(candidates, func(i, j int) bool { return candidates[i].name < candidates[j].name })
+	start := sort.Search(len(candidates), func(i int) bool { return candidates[i].name > sp.startingRecoveryCursor })
+	for i := range candidates {
+		if limit > 0 && (i >= limit || (i > 0 && time.Until(deadline) < workerProbeBudget)) {
+			unanswered = true
+			sp.recordWorkerProbeYield()
+			break
+		}
+		if probeExpired(qctx) {
+			unanswered = true
+			if limit > 0 && qctx.Err() == context.DeadlineExceeded {
+				sp.recordWorkerProbeYield()
+			}
+			break
+		}
+		ref := candidates[(start+i)%len(candidates)]
+		sp.startingRecoveryCursor = ref.name
 		wName, wPane, wWS := ref.name, ref.paneID, ref.workspaceID
 		wMachine := firstNonEmpty(ref.machine, machineOf(wPane))
 
@@ -358,10 +396,18 @@ func (sp *Super) recoverStartingWorkers(ctx context.Context) {
 		}
 
 		if foundPane == "" {
+			if !panesAnswered[wMachine] || !workspacesAnswered[wMachine] {
+				unanswered = true
+				continue
+			}
 			if emptyMatchedWS != "" && sp.workerRefCurrent(ref) {
 				closeCtx, closeCancel := context.WithTimeout(qctx, 5*time.Second)
 				_ = sp.s.herdr.Call(closeCtx, "workspace.close", map[string]any{"workspace_id": emptyMatchedWS}, nil)
 				closeCancel()
+			}
+			if probeExpired(qctx) {
+				unanswered = true
+				break
 			}
 			sp.failStartingWorker(ref, "worker pane was lost across hub restart during startup", "", false, now)
 			anyChanged = true
@@ -399,6 +445,13 @@ func (sp *Super) recoverStartingWorkers(ctx context.Context) {
 		sp.rememberActiveWorkerPane(obs.workerRef)
 
 		rr, rerr := sp.s.herdr.Read(qctx, foundPane, "detection", "text", 0)
+		if probeExpired(qctx) {
+			unanswered = true
+			if limit > 0 && qctx.Err() == context.DeadlineExceeded {
+				sp.recordWorkerProbeYield()
+			}
+			break
+		}
 		if rerr == nil {
 			if matched, confirmed := sp.handleWorkerScreenAuthWall(obs, foundPane, rr.Text, now); matched {
 				if !confirmed {
@@ -420,6 +473,9 @@ func (sp *Super) recoverStartingWorkers(ctx context.Context) {
 			if liveStatus == "" {
 				liveStatus = foundPaneObj.AgentStatus
 			}
+		}
+		if rerr == nil && isClaudeAgentKind(liveKind) && (liveStatus == "idle" || liveStatus == "done") && hasClaudeBackgroundShell(rr.Text) {
+			liveStatus = "working"
 		}
 
 		if liveStatus == "blocked" || (rerr == nil && screenAsks(rr.Text)) {
@@ -625,7 +681,7 @@ func (sp *Super) checkStartingWorker(ctx context.Context, ref workerRef, live ma
 				}
 			}
 			if !paneExists && !isHubSystemName(name) {
-				if wss, werr := sp.s.herdr.Workspaces(ctx); werr == nil {
+				if wss, werr := sp.s.herdr.workspacesOnMachine(ctx, wMachine); werr == nil {
 					for _, ws := range wss {
 						if ws.ID == "" || ws.Label != name || machineOf(ws.ID) != wMachine || otherActiveWS[ws.ID] {
 							continue
@@ -665,7 +721,7 @@ func (sp *Super) checkStartingWorker(ctx context.Context, ref workerRef, live ma
 			herdrReachable = true
 		}
 	}
-	if !herdrReachable {
+	if !herdrReachable || probeExpired(ctx) {
 		return
 	}
 
