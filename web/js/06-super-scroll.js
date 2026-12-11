@@ -5,109 +5,104 @@
     let collieResizeW = sc?.clientWidth || 0;
     let collieResizeH = sc?.clientHeight || 0;
     let collieResizeTop = typeof sc?.getBoundingClientRect === "function" ? sc.getBoundingClientRect().top : 0;
-    let collieContentH = box?.offsetHeight || 0;
-    let collieResizeAnchor = null;
     let collieResizeGraceUntil = 0;
-    let collieWidthResizeUntil = 0;
     let collieResizeAnchorTimer = 0;
     let collieResizeRestoreRAF = 0;
-    let collieResizeSettleTimer = 0;
-    const measureCollieContentH = () => (box ? (box.offsetHeight || 0) : 0);
-    const captureCollieResizeMidAnchor = () => {
+
+    const rememberUserPosition = () => {
       collieResizeAnchorTimer = 0;
       if (view !== "collie" || !sc || sc.clientHeight <= 0 || sc.scrollTop < 0) return;
-      if (!anchorWin && isCollieNearBottom(sc)) {
-        collieResizeWasBottom = true;
-        collieResizeAnchor = null;
-        return;
-      }
-      collieResizeWasBottom = false;
-      collieResizeAnchor = captureCollieAnchor(sc);
+      if (ScrollController.readingPosition && !collieScrolling) return;
+      ScrollController.rememberReadingPosition(sc);
     };
     onCollieUserScrollSettled = () => {
-      if (!sc || view !== "collie" || sc.clientHeight <= 0 || sc.scrollTop < 0) return;
       const now = performance.now();
-      if (now < programmaticScrollUntil || now < collieResizeGraceUntil || now < collieWidthResizeUntil) return;
-      if (collieResizeAnchorTimer) { clearTimeout(collieResizeAnchorTimer); collieResizeAnchorTimer = 0; }
-      captureCollieResizeMidAnchor();
+      if (now < ScrollController.progUntil || now < collieResizeGraceUntil) return;
+      if (collieResizeAnchorTimer) clearTimeout(collieResizeAnchorTimer);
+      rememberUserPosition();
     };
-    syncCollieContentAnchor = (scrollerEl = sc, snap = null, preRead = null) => {
-      if (!sc || (scrollerEl && scrollerEl !== sc)) return;
-      const cw = preRead ? preRead.clientWidth : sc.clientWidth;
-      const ch = preRead ? preRead.clientHeight : sc.clientHeight;
-      if (collieResizeW === 0 && collieResizeH === 0 && cw > 0 && ch > 0) {
-        collieResizeW = cw;
-        collieResizeH = ch;
-        if (preRead?.scRect) collieResizeTop = preRead.scRect.top;
-        else if (typeof sc.getBoundingClientRect === "function") collieResizeTop = sc.getBoundingClientRect().top;
+
+    const restoreObservedGeometry = (viewportChanged, pinScreen = false) => {
+      if (view !== "collie" || !sc || sc.clientHeight <= 0 || sc.scrollTop < 0) return false;
+      if (isLayoutGliding() || isKbFlipActive() || _inRenderSuper || _collieStreamAnchorDepth > 0) return false;
+      if (collieInitialAnchor || activeJump || collieLayoutLock || ScrollController.smoothScrolling || sc._foldRevealDriving) return false;
+      if (collieScrolling || collieTouchActive || (!viewportChanged && (vvTransitioning || olderBusy || newerBusy))) return false;
+
+      const restore = ScrollController.activeRestore();
+      const focus = viewportChanged && !restore && getActiveInlineFocus();
+      if (focus && !focus.inDrawer && focus.scroller === sc) {
+        ensureInlineCardVisible(sc, focus.entryId, { instant: true });
+        ScrollController.rememberReadingPosition(sc);
+        updateSuperJump();
+        return true;
       }
-      const h = preRead ? preRead.contentH : measureCollieContentH();
-      if (h > 0) collieContentH = h;
-      if (view !== "collie" || ch <= 0) return;
-      const nearBot = preRead && typeof preRead.atBottom === "boolean" ? preRead.atBottom : isCollieNearBottom(sc);
-      if (snap === null && !anchorWin && nearBot && collieStickBottom) {
-        collieResizeWasBottom = true;
-        collieResizeAnchor = null;
-      } else if (snap && !snap.atBottom && snap.anchorId) {
-        collieResizeWasBottom = false;
-        collieResizeAnchor = { ...snap, scrollTop: preRead ? preRead.scrollTop : sc.scrollTop };
-      } else if (!collieStickBottom && !collieScrolling && !collieTouchActive) {
-        collieResizeWasBottom = false;
-        collieResizeAnchor = captureCollieAnchor(sc);
+
+      const atBottom = viewportChanged
+        ? !anchorWin && ScrollController.isStickyBottom()
+        : ScrollController.canFollowContentBottom();
+      const reading = ScrollController.readingPosition;
+      const snap = restore || (atBottom ? { atBottom: true } : reading?.anchorId ? reading : null);
+      const prevTop = sc.scrollTop;
+      if (snap) {
+        ScrollController.restoreGeometry(sc, pinScreen && !restore && !snap.atBottom ? { ...snap, pinScreen: true } : snap);
+      } else {
+        ScrollController.rememberReadingPosition(sc);
       }
+      const moved = Math.abs(sc.scrollTop - prevTop) > 0.5;
+      if (viewportChanged || moved) updateSuperJump();
+      if (!viewportChanged && moved && snap?.atBottom) {
+        captureViewScroll("collie", null, navCur);
+        maybeScheduleReadAtBottom();
+      }
+      return moved;
     };
-    compensateCollieAsyncAnchor = (targetEl = null, opts = null) => {
-      if (!sc || !box || view !== "collie" || sc.clientHeight <= 0) return false;
-      if (targetEl && targetEl !== box && targetEl !== sc
-        && !(box.contains?.(targetEl) || targetEl.closest?.("#super-thread"))) {
-        return false;
+
+    const reconcileCollieGeometry = (forceWidth = false) => {
+      if (!sc || view !== "collie" || isLayoutGliding() || isKbFlipActive()) return false;
+      const w = sc.clientWidth, h = sc.clientHeight;
+      if (w <= 0 || h <= 0) return false;
+      const top = sc.getBoundingClientRect?.().top ?? collieResizeTop;
+      const initializing = !collieResizeW && !collieResizeH;
+      const widthChanged = w !== collieResizeW;
+      const topShifted = Math.abs(top - collieResizeTop) > 0.5;
+      const viewportChanged = forceWidth || widthChanged || h !== collieResizeH || topShifted;
+      collieResizeW = w;
+      collieResizeH = h;
+      collieResizeTop = top;
+
+      if (initializing && !unreadAnchorApplied && chatEntries().length && !activeThreadRoot && !activeJump) {
+        renderSuper({ unreadAnchor: true });
+        return true;
       }
-      if (_inRenderSuper || _collieStreamAnchorDepth > 0) return false;
-      if (isLayoutGliding() || isKbFlipActive() || vvTransitioning) return false;
-      if (collieInitialAnchor || activeJump || collieLayoutLock || olderBusy || newerBusy || collieRevealScrollActive) return false;
-      if (collieScrolling || collieTouchActive || ScrollController.smoothScrolling || sc._foldRevealDriving) return false;
-      if (collieResizeW > 0 && collieResizeH > 0 && (sc.clientWidth !== collieResizeW || sc.clientHeight !== collieResizeH)) return false;
-      const h = opts?.contentH || measureCollieContentH();
-      if (h > 0) collieContentH = h;
-      if (activeCollieRestore && !activeCollieRestore.atBottom && performance.now() < activeCollieRestore.until) {
-        const prevST = sc.scrollTop;
-        const ok = applyCollieAnchor(sc, activeCollieRestore);
-        if (Math.abs(sc.scrollTop - prevST) > 0.5) updateSuperJump();
-        return ok;
+      if (viewportChanged) collieResizeGraceUntil = performance.now() + 120;
+      const restored = restoreObservedGeometry(viewportChanged, topShifted);
+      if (!initializing && (forceWidth || widthChanged) && typeof requestAnimationFrame === "function") {
+        if (collieResizeRestoreRAF) cancelAnimationFrame(collieResizeRestoreRAF);
+        collieResizeRestoreRAF = ScrollController.scheduleFrame(() => {
+          collieResizeRestoreRAF = 0;
+          // Use the latest anchor if a render or another observer ran in the meantime.
+          restoreObservedGeometry(true);
+        });
       }
-      if (collieStickBottom || performance.now() < collieForceBottomUntil) {
-        if (!isMainOverlayBlocked() && sc.scrollHeight - sc.scrollTop - sc.clientHeight > 1) {
-          snapCollieStickBottom(sc);
-          return true;
-        }
-        return false;
-      }
-      if (!collieResizeAnchor) {
-        captureCollieResizeMidAnchor();
-        return false;
-      }
-      const prevST = sc.scrollTop;
-      const ok = applyCollieAnchor(sc, collieResizeAnchor);
-      if (ok) collieResizeAnchor.scrollTop = sc.scrollTop;
-      if (Math.abs(sc.scrollTop - prevST) > 0.5) updateSuperJump();
-      return ok;
+      return restored;
     };
-    const handleCollieContentResize = (entries) => {
-      if (!box || !sc || view !== "collie") return;
-      const cr = Array.isArray(entries) && entries[0]?.contentRect ? entries[0].contentRect : null;
-      const h = cr ? cr.height : measureCollieContentH();
-      if (h <= 0) return;
-      if (collieContentH <= 0) {
-        collieContentH = h;
-        if (!collieResizeAnchor && !collieStickBottom && sc.clientHeight > 0 && !isCollieNearBottom(sc)) {
-          captureCollieResizeMidAnchor();
-        }
-        return;
+    reanchorCollieOnViewportChange = reconcileCollieGeometry;
+    syncCollieResizeBaseline = () => {
+      if (!sc || sc.clientHeight <= 0 || view !== "collie") return;
+      if (collieResizeRestoreRAF) {
+        cancelAnimationFrame(collieResizeRestoreRAF);
+        collieResizeRestoreRAF = 0;
       }
-      if (Math.abs(h - collieContentH) <= 0.5) return;
-      collieContentH = h;
-      compensateCollieAsyncAnchor(box, { contentH: h });
+      collieResizeW = sc.clientWidth;
+      collieResizeH = sc.clientHeight;
+      collieResizeTop = sc.getBoundingClientRect?.().top ?? collieResizeTop;
+      ScrollController.rememberReadingPosition(sc);
     };
+    compensateCollieAsyncAnchor = (targetEl = null) => {
+      if (targetEl && targetEl !== box && targetEl !== sc && !box?.contains?.(targetEl) && !targetEl.closest?.("#super-thread")) return false;
+      return reconcileCollieGeometry();
+    };
+
     box?.addEventListener("load", (e) => {
       if (e.target?.tagName !== "IMG") return;
       const p = e.target.parentElement?.dataset?.img;
@@ -125,169 +120,26 @@
             }
           }
         };
-        if (!collieInitialAnchor && !inFixedGrid && !collieStickBottom && collieResizeAnchor) {
-          stampDims();
-        } else {
-          withCollieStreamScrollAnchor(box, stampDims);
-        }
+        if (inFixedGrid || collieInitialAnchor || activeJump) stampDims();
+        else withCollieStreamScrollAnchor(box, stampDims);
       }
       if (collieInitialAnchor) applyInitialAnchor();
-      else if (!inFixedGrid && sc && sc.clientHeight > 0) {
-        if (!ScrollController.smoothScrolling && (collieStickBottom || performance.now() < collieForceBottomUntil)) {
-          snapCollieStickBottom(sc);
-        } else {
-          compensateCollieAsyncAnchor(e.target);
-        }
-      }
+      else if (!inFixedGrid) reconcileCollieGeometry();
     }, true);
     box?.addEventListener("error", (e) => {
-      if (e.target?.tagName === "IMG") {
-        if (collieInitialAnchor) applyInitialAnchor();
-        else if (sc && sc.clientHeight > 0) {
-          if (!ScrollController.smoothScrolling && (collieStickBottom || performance.now() < collieForceBottomUntil)) {
-            snapCollieStickBottom(sc);
-          } else {
-            compensateCollieAsyncAnchor(e.target);
-          }
-        }
-      }
+      if (e.target?.tagName !== "IMG") return;
+      if (collieInitialAnchor) applyInitialAnchor();
+      else reconcileCollieGeometry();
     }, true);
-    const handleCollieScrollResize = (entries, forceWidth = false) => {
-      if (isLayoutGliding()) return;
-      if (!sc || view !== "collie") return;
-      const cr = Array.isArray(entries) && entries[0]?.contentRect ? entries[0].contentRect : null;
-      const w = cr ? Math.round(cr.width) : sc.clientWidth;
-      const h = cr ? Math.round(cr.height) : sc.clientHeight;
-      if (w <= 0 || h <= 0) return;
-      if (isKbFlipActive()) {
-        collieResizeW = w;
-        collieResizeH = h;
-        return;
-      }
-      if (collieResizeW === 0 && collieResizeH === 0) {
-        collieResizeW = w;
-        collieResizeH = h;
-        collieResizeTop = typeof sc.getBoundingClientRect === "function" ? sc.getBoundingClientRect().top : 0;
-        if (!unreadAnchorApplied && view === "collie" && chatEntries().length > 0 && !activeThreadRoot && !activeJump) {
-          renderSuper({ unreadAnchor: true });
-          return;
-        }
-        collieResizeWasBottom = isCollieNearBottom(sc) && collieStickBottom;
-        if (!collieResizeWasBottom) collieResizeAnchor = captureCollieAnchor(sc);
-        return;
-      }
-      if (!forceWidth && w === collieResizeW && h === collieResizeH) return;
-      const widthChanged = forceWidth || w !== collieResizeW;
-      const now = performance.now();
-      const inWidthSession = widthChanged || now < collieWidthResizeUntil;
-      const heightGrew = !inWidthSession && h > collieResizeH;
-      const curTop = typeof sc.getBoundingClientRect === "function" ? sc.getBoundingClientRect().top : collieResizeTop;
-      const topShifted = Math.abs(curTop - collieResizeTop) > 0.5;
-      collieResizeW = w;
-      collieResizeH = h;
-      collieResizeTop = curTop;
-      if (collieInitialAnchor || collieLayoutLock || activeJump || (activeCollieRestore && !activeCollieRestore.atBottom && now < activeCollieRestore.until)) return;
-      if (widthChanged) {
-        collieWidthResizeUntil = now + 280;
-      }
-      collieResizeGraceUntil = Math.max(collieResizeGraceUntil, now + 120);
-      if (!collieTouchActive && !collieScrolling) markProgrammaticScroll(120);
-      const seq = ScrollController.progSeq;
-      const restoreNow = () => {
-        if (seq !== ScrollController.progSeq || isLayoutGliding() || view !== "collie" || !sc || sc.clientHeight <= 0
-          || collieTouchActive || collieScrolling || collieInitialAnchor || collieLayoutLock || activeJump || ScrollController.smoothScrolling) return;
-        if (activeCollieRestore && !activeCollieRestore.atBottom && performance.now() < activeCollieRestore.until) return;
-        const inlineFocus = getActiveInlineFocus();
-        if (inlineFocus && !inlineFocus.inDrawer && inlineFocus.scroller === sc) {
-          ensureInlineCardVisible(sc, inlineFocus.entryId, { instant: true });
-          updateSuperJump();
-          return;
-        }
-        if (collieResizeWasBottom || collieStickBottom) {
-          setCollieBottomStick(true);
-          collieResizeWasBottom = true;
-          collieResizeAnchor = null;
-          const sh = sc.scrollHeight;
-          const dist = sh - sc.scrollTop - sc.clientHeight;
-          if (dist > 1) {
-            collieResizeGraceUntil = Math.max(collieResizeGraceUntil, performance.now() + 48);
-            ScrollController.snapToBottom(sc, 48, sh, sc.clientHeight);
-          }
-          if (!$("#super-jump")?.hidden || dist > 1) updateSuperJump({ dist: dist > 1 ? 0 : dist });
-        } else if ((inWidthSession || topShifted) && collieResizeAnchor) {
-          applyCollieAnchor(sc, topShifted ? { ...collieResizeAnchor, pinScreen: true } : collieResizeAnchor);
-          updateSuperJump();
-        } else {
-          updateSuperJump();
-        }
-      };
-      if (heightGrew && (collieResizeWasBottom || collieStickBottom)) {
-        const sh = sc.scrollHeight;
-        const dist = sh - sc.scrollTop - sc.clientHeight;
-        if (dist <= 1) {
-          if (!$("#super-jump")?.hidden) updateSuperJump({ dist: 0 });
-          return;
-        }
-      }
-      restoreNow();
-      if (typeof requestAnimationFrame === "function" && (inWidthSession || (!heightGrew && !collieResizeWasBottom && !collieStickBottom))) {
-        if (collieResizeRestoreRAF) cancelAnimationFrame(collieResizeRestoreRAF);
-        collieResizeRestoreRAF = requestAnimationFrame(() => {
-          collieResizeRestoreRAF = 0;
-          restoreNow();
-        });
-      }
-      if (widthChanged) {
-        if (collieResizeSettleTimer) clearTimeout(collieResizeSettleTimer);
-        collieResizeSettleTimer = setTimeout(() => {
-          collieResizeSettleTimer = 0;
-          if (seq !== ScrollController.progSeq) return;
-          restoreNow();
-          syncCollieResizeBaseline();
-        }, 180);
-      }
-    };
-    reanchorCollieOnViewportChange = (forceWidth = false) => {
-      handleCollieScrollResize(null, forceWidth);
-    };
-    syncCollieResizeBaseline = () => {
-      if (!sc) return;
-      if (collieResizeRestoreRAF && typeof cancelAnimationFrame === "function") {
-        cancelAnimationFrame(collieResizeRestoreRAF);
-        collieResizeRestoreRAF = 0;
-      }
-      if (collieResizeSettleTimer) {
-        clearTimeout(collieResizeSettleTimer);
-        collieResizeSettleTimer = 0;
-      }
-      collieWidthResizeUntil = 0;
-      collieResizeGraceUntil = Math.min(collieResizeGraceUntil, performance.now() + 48);
-      const w = sc.clientWidth || 0;
-      const h = sc.clientHeight || 0;
-      if (w > 0 && h > 0) {
-        collieResizeW = w;
-        collieResizeH = h;
-        if (typeof sc.getBoundingClientRect === "function") collieResizeTop = sc.getBoundingClientRect().top;
-      }
-      const chNow = measureCollieContentH();
-      if (chNow > 0) collieContentH = chNow;
-      if (view === "collie" && h > 0) {
-        if (!anchorWin && isCollieNearBottom(sc) && collieStickBottom) {
-          collieResizeWasBottom = true;
-          collieResizeAnchor = null;
-        } else {
-          collieResizeWasBottom = false;
-          collieResizeAnchor = captureCollieAnchor(sc);
-        }
-      }
-    };
+
     if (sc && typeof ResizeObserver === "function") {
-      new ResizeObserver(handleCollieScrollResize).observe(sc);
+      const observer = new ResizeObserver(() => reconcileCollieGeometry());
+      observer.observe(sc);
+      observer.observe(box);
+      const working = $("#super-working");
+      if (working) observer.observe(working);
     } else {
-      addEventListener("resize", () => handleCollieScrollResize(), { passive: true });
-    }
-    if (box && typeof ResizeObserver === "function") {
-      new ResizeObserver(handleCollieContentResize).observe(box);
+      addEventListener("resize", () => reconcileCollieGeometry(), { passive: true });
     }
     const clearCollieAuto = (markHydrate, clearKb) => {
       if (view !== "collie") return;
@@ -295,10 +147,8 @@
       olderCommitChainLatch = false;
       if (markHydrate && hydratedFromCache && !liveSuperSynced) collieUserGestureSinceHydrate = true;
       abortJumpOnUserScroll();
-      collieWidthResizeUntil = 0;
       collieResizeGraceUntil = 0;
       if (collieResizeRestoreRAF) { cancelAnimationFrame(collieResizeRestoreRAF); collieResizeRestoreRAF = 0; }
-      if (collieResizeSettleTimer) { clearTimeout(collieResizeSettleTimer); collieResizeSettleTimer = 0; }
       if (clearKb && isKbFlipActive()) clearKbFlip({ flushVH: true });
     };
     sc?.addEventListener("wheel", (e) => {
@@ -323,11 +173,7 @@
     sc?.addEventListener("touchend", () => {
       collieTouchActive = false;
       if (!collieScrolling && (!sc || sc.scrollTop >= 0)) collieTouchMomentum = false;
-      const now = performance.now();
-      if (now >= programmaticScrollUntil && now >= collieResizeGraceUntil && now >= collieWidthResizeUntil) {
-        if (collieResizeAnchorTimer) { clearTimeout(collieResizeAnchorTimer); collieResizeAnchorTimer = 0; }
-        if (!sc || sc.scrollTop >= 0) captureCollieResizeMidAnchor();
-      }
+      onCollieUserScrollSettled();
       if (pendingOlderCommit && !collieScrolling) {
         flushPendingOlderBatch();
       }
@@ -390,7 +236,7 @@
       const nearBottom = !isProg && !anchorWin && isCollieNearBottom(sc);
       if (!isProg) {
         collieResizeGraceUntil = 0;
-        collieWidthResizeUntil = 0;
+        ScrollController.readingPosition = null;
         abortJumpOnUserScroll();
         ScrollController.setBottomStick(nearBottom);
         if (noteCollieUserScroll(sc, { checkedProg: true })) superJumpScrollSawUser = true;
@@ -404,15 +250,10 @@
         else if (curST > collieLastST + 2) collieScrollDir = 1;
         collieLastST = curST;
       }
-      if (!isProg && now >= programmaticScrollUntil && now >= collieResizeGraceUntil && now >= collieWidthResizeUntil
-        && sc.clientWidth === collieResizeW && sc.clientHeight === collieResizeH) {
-        if (nearBottom) {
-          collieResizeAnchor = null;
-          if (collieResizeAnchorTimer) { clearTimeout(collieResizeAnchorTimer); collieResizeAnchorTimer = 0; }
-        } else {
-          if (collieResizeAnchorTimer) clearTimeout(collieResizeAnchorTimer);
-          collieResizeAnchorTimer = setTimeout(captureCollieResizeMidAnchor, 60);
-        }
+      if (!isProg && sc.clientWidth === collieResizeW && sc.clientHeight === collieResizeH) {
+        if (collieResizeAnchorTimer) clearTimeout(collieResizeAnchorTimer);
+        if (nearBottom) rememberUserPosition();
+        else collieResizeAnchorTimer = setTimeout(rememberUserPosition, 60);
       }
       if (superJumpScrollRAF) return;
       if (now < collieResizeGraceUntil && collieStickBottom && $("#super-jump")?.hidden) return;
@@ -457,7 +298,7 @@
         }
         if (performance.now() >= programmaticScrollUntil && performance.now() >= collieResizeGraceUntil) {
           scheduleScrollReadCheck(120);
-          captureCollieResizeMidAnchor();
+          onCollieUserScrollSettled();
         }
         if (!anchorWin && older.length && !activeJump && !collieLayoutLock && isCollieNearBottom(sc)) {
           scheduleOlderTrimAtBottom(sc, 320);
@@ -572,6 +413,13 @@
       flushAllPendingClaps(true);
       flushAllPendingDownvotes(true);
     });
+    const finishBottomJump = () => {
+      ScrollController.snapToBottom(sc);
+      captureViewScroll("collie", null, navCur);
+      syncCollieResizeBaseline();
+      const afterId = latestPersistedEntryId();
+      if (afterId) commitChatRead(afterId, { immediate: true });
+    };
     $("#super-jump")?.addEventListener("click", async () => {
       if (!sc) return;
       const seq = ScrollController.prepareForJump();
@@ -587,11 +435,7 @@
           exitAnchorWindowToTail();
           renderSuper({ noEnterAnim: true, scrollBottom: true, scrollSeq: seq });
           if (isCanceled()) return;
-          ScrollController.snapToBottom(sc);
-          captureViewScroll("collie", null, navCur);
-          syncCollieResizeBaseline();
-          const afterId = latestPersistedEntryId();
-          if (afterId) commitChatRead(afterId, { immediate: true });
+          finishBottomJump();
         } finally {
           if (!isCanceled()) {
             superJumpHiding = false;
@@ -680,6 +524,7 @@
         }
         if (skippedUnreadReturn === ret) skippedUnreadReturn = null;
         captureViewScroll("collie", null, navCur);
+        syncCollieResizeBaseline();
         updateSuperJump();
         const landed = resolveReturnTarget()?.el || resolved.el;
         if (landed?.classList) {
@@ -709,6 +554,7 @@
         });
         if (isCanceled()) return;
         captureViewScroll("collie", null, navCur);
+        syncCollieResizeBaseline();
         updateSuperJump();
         const landed = computeUnreadJumpTarget(sc, box)?.anchorEl || target.anchorEl;
         if (landed?.classList) {
@@ -738,10 +584,7 @@
           remeasureTarget: () => Math.max(0, sc.scrollHeight - sc.clientHeight),
         });
         if (isCanceled()) return;
-        ScrollController.snapToBottom(sc);
-        captureViewScroll("collie", null, navCur);
-        const afterId = latestPersistedEntryId();
-        if (afterId) commitChatRead(afterId, { immediate: true });
+        finishBottomJump();
         superJumpHiding = false;
         maybeTrimOlderAtBottom(sc);
       } finally {

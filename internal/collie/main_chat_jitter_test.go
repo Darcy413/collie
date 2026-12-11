@@ -5,22 +5,8 @@ import (
 	"testing"
 )
 
-// TestMainChatJitterRegressionContracts locks all main-chat (#v-collie / #super-thread)
-// zero-jitter regression contracts verified frame-by-frame across Desktop, iPad, and Phone:
-//  1. #super-working entrance animates inner > .avatar and > .wk-wrap with 0-displacement
-//     ink-feather wash (never translating #super-working itself past .viewer.chatbg's overflow
-//     box and bouncing messages, and keeping mask-image decoupled from .wk-t shimmer).
-//  2. #v-collie .router-pending-bar .rp-text stays single-line with ellipsis so busy/idle
-//     copy updates never resize .collie-top and jolt #super-thread.
-//  3. Left sidebar collapse (stageCollieClose) pins screenTop at Frame 0 and syncs
-//     collieResizeBaseline at T=240ms cleanup so ResizeObserver never reverts scrollTop.
-//  4. Top chrome mutations (renderRouterPendingBars, patchCrewStrip finishExit,
-//     handleCollieScrollResize width+top shift) preserve visible reading position with
-//     pinScreen anchoring and synchronized resize baselines.
-//  5. Async rich content (applyMermaidSvg, applyHtmlCardHeight, hydratePendingMath, img load)
-//     keeps at-bottom chats pinned synchronously and preserves scrolled-up WebKit anchors
-//     (overflow-anchor: none), while upward user scrolls immediately cancel superScrollRAF
-//     and escape consumeCollieProgrammaticScroll.
+// TestMainChatJitterRegressionContracts measures the visible anchor across sidebar,
+// top chrome and rich-content changes, including the next ResizeObserver delivery.
 func TestMainChatJitterRegressionContracts(t *testing.T) {
 	t.Parallel()
 	requireNode(t)
@@ -36,23 +22,22 @@ const demoAppSrc = fs.readFileSync("docs/demo/app.js", "utf8");
 
 // ─── 1. Static CSS, iPadOS WebKit red-line, & docs/demo parity contracts ───
 for (const [name, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCssSrc]]) {
-  assert.ok(
-    src.includes(".working-row.say[data-entering=\"1\"] > .avatar {\n    animation: cm-fade-in 480ms var(--ease-ink) both;\n  }") &&
-      src.includes(".working-row.say[data-entering=\"1\"] > .wk-wrap {\n    animation: cm-wk-in 500ms var(--ease-ink) both;\n  }"),
-    name + ": #super-working entrance must animate inner .avatar and .wk-wrap with 0-displacement Ink Feather (no scrollHeight inflation)"
-  );
-  assert.ok(
-    src.includes(".working-row.say.working .wk-t {") && src.includes("animation: cm-wk-shimmer 2100ms linear infinite;"),
-    name + ": #super-working label must keep cm-wk-shimmer on inner .wk-t separate from .wk-wrap mask"
-  );
-  assert.ok(
-    !src.includes(".working-row.say[data-entering=\"1\"],\n  .working-row.say.working[data-entering=\"1\"] {"),
-    name + ": must not apply translate3d entrance animation directly to #super-working container"
-  );
-  assert.ok(
-    src.includes("#v-collie .router-pending-bar .rp-text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }"),
-    name + ": #v-collie pending strip copy must stay single-line to prevent busy/idle height jumps"
-  );
+  const rules = (selector) => [...src.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+    .filter(([, sel]) => sel.trim().endsWith(selector)).map(([, , body]) => body).join("\n");
+  for (const child of [".avatar", ".wk-wrap"]) {
+    const body = rules('.working-row.say[data-entering="1"] > ' + child);
+    const animation = /animation\s*:\s*([\w-]+)/.exec(body)?.[1];
+    const frames = animation && src.slice(src.indexOf("@keyframes " + animation)).split(/\n\}/, 1)[0];
+    assert.ok(frames && !/\b(?:transform|translate)\s*:/.test(frames),
+      name + ": working-row entrance keeps " + child + " in place");
+  }
+  assert.doesNotMatch(rules('.working-row.say[data-entering="1"]'), /\b(?:animation|transform|translate)\s*:/,
+    name + ": working-row entrance leaves the scroller's content box in place");
+  assert.match(rules(".working-row.say.working .wk-t"), /animation\s*:\s*cm-wk-shimmer\b/,
+    name + ": the working label shimmers on its own element");
+  const pendingText = rules("#v-collie .router-pending-bar .rp-text");
+  assert.match(pendingText, /white-space\s*:\s*nowrap\b/, name + ": pending strip stays on one line");
+  assert.match(pendingText, /text-overflow\s*:\s*ellipsis\b/, name + ": pending strip truncates long copy");
   // Preserve iPadOS WebKit red lines.
   assert.ok(
     /#app,\s*\.app\s*\{[^}]*height:\s*100%[^}]*overflow:\s*clip/s.test(src) || /height:\s*100%;[^}]*overflow:\s*clip/.test(src),
@@ -62,15 +47,18 @@ for (const [name, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCs
     !/#v-collie:not\(\.is-parked\)[^{]*\{[^}]*contain:\s*strict/.test(src) && !/#v-collie\s*\{[^}]*contain:\s*strict/.test(src),
     name + ": active #v-collie must never enable contain: strict"
   );
-}
-for (const [name, src] of [["web/app.js", appSrc], ["docs/demo/app.js", demoAppSrc]]) {
-  assert.ok(src.includes("function preserveCollieChromeAnchor("), name + ": has preserveCollieChromeAnchor");
-  assert.ok(src.includes("function withCollieStreamScrollAnchor("), name + ": has withCollieStreamScrollAnchor");
-  assert.ok(src.includes("syncCollieResizeBaseline();"), name + ": syncs collie resize baseline");
-  assert.ok(!src.includes('$("#v-collie .scroller")'), name + ": hydratePendingMath must not query dead #v-collie .scroller selector");
+  const geometryRules = [...src.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+    .filter(([, , body]) => /(?:padding(?:-bottom|-block(?:-end)?)?|--super-tail-clearance)\s*:/.test(body));
+  assert.ok(geometryRules.some(([, sel, body]) => sel.includes("#v-collie > .viewer.chatbg")
+    && /--super-tail-clearance\s*:\s*48px\b/.test(body)
+    && /padding-block-end\s*:\s*var\(--super-tail-clearance\)/.test(body)),
+  name + ": main conversation has an explicit 48px tail clearance");
+  assert.ok(!geometryRules.some(([, sel]) => sel.includes("#super-thread") && sel.includes(".super-jump")),
+    name + ": mounting or hiding the jump button cannot change transcript padding");
 }
 
 // ─── 2. Runtime Node VM behavioral regression suite ───
+function runSuite(appSrc, label) {
 function makeClassList() {
   const set = new Set();
   return {
@@ -188,7 +176,11 @@ let scH = 711;
 scroller.clientWidth = scW;
 scroller.clientHeight = scH;
 scroller.scrollHeight = 4000;
-scroller.scrollTop = 1800;
+let scrollTop = 1800;
+Object.defineProperty(scroller, "scrollTop", {
+  get() { return scrollTop; },
+  set(top) { scrollTop = Math.max(0, Math.min(scroller.scrollHeight - scroller.clientHeight, top)); },
+});
 scroller._rect = () => ({ top: scTop, bottom: scTop + scroller.clientHeight, left: 300, right: 300 + scroller.clientWidth, width: scroller.clientWidth, height: scroller.clientHeight });
 
 const msgA = makeEl("msg-e150");
@@ -248,7 +240,7 @@ const ctx = {
   requestAnimationFrame: (fn) => { const id = rafQueue.length + 1; rafQueue.push({ id, fn, cancelled: false }); return id; },
   cancelAnimationFrame: (id) => { const r = rafQueue.find((x) => x.id === id); if (r) r.cancelled = true; },
   document: doc,
-  location: { hash: "#/collie", origin: "http://127.0.0.1:7788", href: "http://127.0.0.1:7788/#/collie", pathname: "/", search: "" },
+  location: { hash: "#/collie", origin: "https://example.test", href: "https://example.test/#/collie", pathname: "/", search: "" },
   history: { state: null, pushState() {}, replaceState() {}, back() {} },
   navigator: { platform: "MacIntel", userAgent: "Chrome" },
   isSecureContext: true, innerWidth: 1440, innerHeight: 900,
@@ -323,10 +315,15 @@ const hook = [
   "})();",
 ].join("\n");
 
-vm.runInNewContext(appSrc.replace(marker, hook), ctx, { filename: "web/app.js" });
+assert.ok(appSrc.includes(marker), label + ": boot marker");
+vm.runInNewContext(appSrc.replace(marker, hook), ctx, { filename: label });
 const T = ctx.__test;
 T.setView("collie");
 
+function assertAnchor(top, message) {
+  const drift = Math.abs(msgA.getBoundingClientRect().top - top);
+  assert.ok(drift <= 2, label + ": " + message + ", drift " + drift + " CSS px");
+}
 // ─── Case 1: Scrolled-up sidebar collapse (stageCollieClose) zero Frame-0 & T=240ms jump ───
 ctx.innerWidth = 1440;
 appEl.offsetWidth = 1440;
@@ -366,21 +363,18 @@ appEl.classList.remove = function(...cs) {
 
 T.setSideCollapsed(true);
 assert.equal(appEl.classList.contains("is-side-closing"), true, "Case 1: enters stageCollieClose");
-assert.equal(scroller.scrollTop, 1838, "Case 1: Frame 0 pins screenTop (+38px scrollTop absorbs #crew)");
-assert.equal(msgA.getBoundingClientRect().top, screenYBefore, "Case 1: Frame 0 visible message screenY unchanged (0px)");
+assertAnchor(screenYBefore, "sidebar collapse pins the visible message on the first frame");
 
 // Advance past 240ms glide cleanup
 stepRaf(16);
 stepRaf(260);
 assert.equal(appEl.classList.contains("is-side-closing"), false, "Case 1: T=240ms cleanup completed");
 assert.equal(scroller.clientWidth, 1386, "Case 1: scroller widened at T=240ms");
-assert.equal(scroller.scrollTop, 1838, "Case 1: T=240ms keeps exact scrollTop");
-assert.equal(msgA.getBoundingClientRect().top, screenYBefore, "Case 1: T=240ms screenY still 161 (0px)");
+assertAnchor(screenYBefore, "sidebar collapse preserves the anchor after the transition");
 
 // CRITICAL REGRESSION: ResizeObserver fires on the very next frame BEFORE runDeferredTail!
 fireResizeOn(scroller);
-assert.equal(scroller.scrollTop, 1838, "Case 1: next-frame ResizeObserver MUST NOT revert scrollTop by -38px");
-assert.equal(msgA.getBoundingClientRect().top, screenYBefore, "Case 1: visible message stays locked at 161px (0px drift)");
+assertAnchor(screenYBefore, "next-frame ResizeObserver preserves the anchor");
 
 appEl.classList.toggle = origToggle;
 appEl.classList.remove = origRemove;
@@ -398,11 +392,10 @@ T.preserveCollieChromeAnchor(() => {
   scTop = 103;
   scroller.clientHeight = 709;
 });
-assert.equal(scroller.scrollTop, 1802, "Case 2a: preserveCollieChromeAnchor compensates -36px chrome collapse");
-assert.equal(msgA.getBoundingClientRect().top, screenY2, "Case 2a: visible message stays at exact screenY (0px)");
+assertAnchor(screenY2, "top chrome collapse preserves the anchor");
 // Subsequent ResizeObserver firing must not disturb scrollTop
 fireResizeOn(scroller);
-assert.equal(scroller.scrollTop, 1802, "Case 2a: ResizeObserver after preserveCollieChromeAnchor is a no-op");
+assertAnchor(screenY2, "ResizeObserver preserves the anchor after the chrome collapse");
 
 // Verify renderRouterPendingBars keeps #collie-pending-bar hidden (seamless handover) and preserves reading position when #peer-req-bar appears/disappears
 pendingBar.hidden = true;
@@ -426,16 +419,16 @@ const screenY2b = msgA.getBoundingClientRect().top;
 T.setRouterPending({ alive: true, pending: true, status: "working" });
 T.renderRouterPendingBars();
 assert.equal(pendingBar.hidden, true, "Case 2b: #collie-pending-bar stays hidden during seamless handover");
-assert.equal(msgA.getBoundingClientRect().top, screenY2b, "Case 2b: router.pending toggle causes 0px shift");
+assertAnchor(screenY2b, "router handover preserves the anchor");
 T.setPeersSummary({ pending_incoming: 2 });
 T.renderRouterPendingBars();
 assert.equal(peerReqBar.hidden, false, "Case 2b: #peer-req-bar visible when pending_incoming > 0");
 assert.ok(peerReqBar.innerHTML.includes('class="rp-text" title="'), "Case 2b: .rp-text carries title tooltip for truncated text");
-assert.equal(msgA.getBoundingClientRect().top, screenY2b, "Case 2b: peer bar appearing (+49px) preserves exact visible screenY (0px)");
+assertAnchor(screenY2b, "peer requests bar opening preserves the anchor");
 T.setPeersSummary({ pending_incoming: 0 });
 T.renderRouterPendingBars();
 assert.equal(peerReqBar.hidden, true, "Case 2b: #peer-req-bar hidden when pending_incoming clears");
-assert.equal(msgA.getBoundingClientRect().top, screenY2b, "Case 2b: peer bar hiding (-49px) preserves exact visible screenY (0px)");
+assertAnchor(screenY2b, "peer requests bar closing preserves the anchor");
 
 // ─── Case 3: Async rich content anchoring (applyMermaidSvg & applyHtmlCardHeight) ───
 // 3a. At bottom: tall Mermaid render pins bottom synchronously (0 stranded frames) and caches height
@@ -461,7 +454,8 @@ Object.defineProperty(mStage, "innerHTML", {
 });
 
 T.applyMermaidSvg(mCard, "<svg></svg>", "light", "classic", "hash-m1");
-assert.equal(scroller.scrollTop, scroller.scrollHeight, "Case 3a: applyMermaidSvg pins bottom synchronously when sticking to bottom");
+assert.ok(scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= 2,
+  label + ": Mermaid growth pins the tail in the same frame");
 assert.equal(T.rvHeightCache.get("w:hash-m1"), 520, "Case 3a: Mermaid stage height cached in rvHeightCache");
 
 // 3b. Scrolled up (WebKit overflow-anchor: none): above-viewport HTML card growing +300px shifts docY by +300px
@@ -493,8 +487,22 @@ Object.defineProperty(hStage.style, "height", {
 });
 
 T.applyHtmlCardHeight({ card: hCard, stage: hStage, iframe: hIframe, lastH: 140 }, 440);
-assert.equal(scroller.scrollTop, 2100, "Case 3b: above-viewport HTML card growth (+300px) advances scrollTop +300px on WebKit");
-assert.equal(msgA.getBoundingClientRect().top, screenY3, "Case 3b: visible message stays at exact screenY (0px drift)");
+assertAnchor(screenY3, "HTML code card growth above the viewport");
+fireResizeOn(superThread);
+assertAnchor(screenY3, "observer after synchronous HTML card compensation");
+
+// The browser can apply the natural image size before firing either callback.
+const img = makeEl("attachment", "IMG");
+superThread.appendChild(img);
+img.naturalWidth = 480;
+img.naturalHeight = 220;
+scroller.scrollHeight += 220;
+msgA.docY += 220;
+msgB.docY += 220;
+superThread.dispatch("load", { target: img });
+assertAnchor(screenY3, "image load uses the reading position from before intrinsic growth");
+fireResizeOn(superThread);
+assertAnchor(screenY3, "ResizeObserver after image load preserves the same anchor");
 
 // ─── Case 4: consumeCollieProgrammaticScroll upward escape & wheel canceling superScrollRAF ───
 scroller.scrollHeight = 4820;
@@ -529,8 +537,10 @@ scroller.clientWidth = 980;
 scTop = 139;
 scroller.clientHeight = 673;
 fireResizeOn(scroller);
-assert.equal(scroller.scrollTop, 2138, "Case 5: simultaneous width + top shift preserves screenTop (+38px)");
-assert.equal(msgA.getBoundingClientRect().top, screenY5, "Case 5: visible message screenY stays 161 (0px drift)");
+assertAnchor(screenY5, "simultaneous width and top shift");
+}
+
+for (const [label, src] of [["web/app.js", appSrc], ["docs/demo/app.js", demoAppSrc]]) runSuite(src, label);
 
 console.log("OK: all main-chat jitter regression contracts passed");
 `

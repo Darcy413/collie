@@ -75,7 +75,6 @@ assert.ok(!htmlSrc.includes('<input type="file" multiple hidden>') && htmlSrc.in
 assert.ok(!cssSrc.includes("@media (min-width: 1680px) { :root { --col: 880px; } }") && cssSrc.includes("--col: clamp(780px, calc(480px + 20.8333vw), 880px);"), "conversation column width scales continuously via clamp() with zero 1680px step jump (#t12924)");
 assert.ok(!cssSrc.includes("box-shadow: 8px 0 28px") && !cssSrc.includes("box-shadow: -8px 0 28px") && !cssSrc.includes("box-shadow: 12px 0 36px") && !cssSrc.includes("box-shadow: -12px 0 36px"), "desktop sidebar & right drawer glides must stay flat on the same plane with zero drop-shadow");
 assert.ok(!cssSrc.includes(".item-wrap:has(> .item.has-th:not(.has-sum)) .item-th-btn") && !cssSrc.includes(".item.has-th:not(.has-sum) .dot"), "sidebar 关联话题 icon must align identically at bottom-right across 2-line and 3-line cards");
-assert.ok(appSrc.includes("handleCollieScrollResize") && appSrc.includes("new ResizeObserver(handleCollieScrollResize)"), "main chat scroller must lock bottom/anchor across viewport width resizing (#t12699)");
 
 // ─── 2. Runtime VM Tests ───
 function makeClassList() {

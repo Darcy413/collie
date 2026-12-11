@@ -490,7 +490,7 @@
         once: true,
         restore: { atBottom: false, useFromBottom: true, fromBottom: fromBottomBefore, scrollTop: sc.scrollTop },
       });
-      if (wasStick) setCollieBottomStick(true);
+      if (wasStick) ScrollController.setBottomStick(true);
     }
     captureViewScroll("collie", null, navCur);
     syncCollieResizeBaseline();
@@ -1762,11 +1762,7 @@
         const targetTop = Math.max(sr.top + 16, Math.min(maxTop, desiredTop));
         dy = msgAfter.top - targetTop;
       }
-      if (Math.abs(dy) > 0.5) {
-        ScrollController.writeTop(sc, sc.scrollTop + dy, { markMs: 120 });
-      }
-      const nearBot = isCollieNearBottom(sc);
-      noteCollieProgScrollPos(sc, nearBot);
+      ScrollController.restoreGeometry(sc, { scrollTop: sc.scrollTop + dy });
       updateSuperJump();
       captureViewScroll("collie", null, navCur);
       syncCollieResizeBaseline();

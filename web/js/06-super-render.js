@@ -1421,14 +1421,10 @@
     ScrollController.clearRestore();
     ScrollController.setBottomStick(true);
     beginInitialAnchor("bottom");
-    const sh = preRead ? preRead.scrollHeight : scroller.scrollHeight;
-    const expectedTop = Math.max(0, sh - ch);
-    ScrollController.snapToBottom(scroller, 90, preRead ? sh : -1, preRead ? ch : -1);
-    syncCollieContentAnchor(scroller, null, preRead ? { ...preRead, scrollTop: expectedTop, atBottom: true } : null);
-    const set = preRead ? expectedTop : scroller.scrollTop;
+    ScrollController.restoreGeometry(scroller, { atBottom: true }, preRead);
     if (!ScrollController.scheduleSuperRAF(() => {
-      if (ScrollController.initialAnchor?.mode === "bottom" || scroller.scrollTop === set) {
-        ScrollController.snapToBottom(scroller);
+      if (ScrollController.stickBottom) {
+        ScrollController.restoreGeometry(scroller, { atBottom: true });
       }
       captureViewScroll("collie", null, navCur);
       updateSuperJump();
@@ -1449,8 +1445,7 @@
     ScrollController.cancelPendingRAFs();
     if (opts?.once) {
       ScrollController.clearRestore();
-      applyCollieAnchor(scroller, holdRestore);
-      syncCollieContentAnchor(scroller, holdRestore);
+      ScrollController.restoreGeometry(scroller, holdRestore);
       updateSuperJump();
       return;
     }
@@ -1459,14 +1454,12 @@
       applyInitialAnchor();
       return;
     }
-    applyCollieAnchor(scroller, holdRestore);
-    syncCollieContentAnchor(scroller, holdRestore);
+    ScrollController.restoreGeometry(scroller, holdRestore);
     updateSuperJump();
     ScrollController.scheduleRestoreRAF(() => {
       const curRestore = ScrollController.restore;
       if (view !== "collie" || !curRestore) return;
-      applyCollieAnchor(scroller, curRestore);
-      syncCollieContentAnchor(scroller, curRestore);
+      ScrollController.restoreGeometry(scroller, curRestore);
       captureViewScroll("collie", null, navCur);
       updateSuperJump();
     });
@@ -1532,16 +1525,15 @@
     olderCommitChainLatch = false;
     ScrollController.setBottomStick(true);
     ScrollController.clearRestore();
+    ScrollController.restoreGeometry(scroller, { atBottom: true });
     updateSuperJump({ dist: 0 });
-    ScrollController.snapToBottom(scroller);
-    syncCollieContentAnchor(scroller, null);
     const set = scroller.scrollTop;
     if (!ScrollController.scheduleSuperRAF(() => {
       const sh = scroller.scrollHeight;
       const dist = sh - scroller.scrollTop - scroller.clientHeight;
       let finalDist = dist;
       if (dist > 1 && ScrollController.stickBottom && (ScrollController.initialAnchor?.mode === "bottom" || ScrollController.isForceBottomActive() || scroller.scrollTop === set)) {
-        ScrollController.snapToBottom(scroller);
+        ScrollController.restoreGeometry(scroller, { atBottom: true });
         finalDist = 0;
       }
       captureViewScroll("collie", null, navCur);
@@ -1589,11 +1581,10 @@
       const anchorSnap = ctx.topBarChanged
         ? { ...ctx.liveAnchor, pinScreen: true, scrollTop: ctx.prevScrollTop }
         : { ...ctx.liveAnchor, scrollTop: ctx.prevScrollTop };
-      applyCollieAnchor(scroller, anchorSnap);
+      ScrollController.restoreGeometry(scroller, anchorSnap);
       if (ctx.topBarChanged) syncCollieResizeBaseline();
-      else syncCollieContentAnchor(scroller, anchorSnap);
     } else if (!ctx.activeJumping) {
-      syncCollieContentAnchor(scroller);
+      ScrollController.rememberReadingPosition(scroller);
     }
     updateSuperJump();
   }
@@ -1627,7 +1618,8 @@
       && !forceBottom && !holdRestore && !activeThreadRoot && !activeJumping && !scrolling && !anchorWin && view === "collie";
     const needDistRead = !forceBottom && !drawerFreezeMain && !anchorWin && !holdRestore && !initialBottomLock && !stickBottomLock && !shouldApplyUnreadAnchor;
     const distBefore = needDistRead ? (scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight) : 0;
-    const atBottom = forceBottom ? true : (drawerFreezeMain || anchorWin) ? false : holdRestore ? !!holdRestore.atBottom : (initialBottomLock || stickBottomLock || shouldApplyUnreadAnchor || distBefore <= AT_BOTTOM_PX);
+    const atBottom = forceBottom ? true : (drawerFreezeMain || anchorWin) ? false : holdRestore ? !!holdRestore.atBottom
+      : (initialBottomLock || stickBottomLock || shouldApplyUnreadAnchor || distBefore <= AT_BOTTOM_PX || ScrollController.isAtTrackedBottom(scroller));
     if (forceBottom) {
       ScrollController.armBottomStick({ forceMs: 4000 });
     } else if (drawerFreezeMain || anchorWin) {
@@ -1646,7 +1638,7 @@
       if (!needLiveAnchor || liveAnchorCaptured) return liveAnchor;
       liveAnchorCaptured = true;
       liveAnchor = (activeInlineMain?.entryId ? captureEntryAnchor(scroller, activeInlineMain.entryId, { pinScreen: true }) : null)
-        || captureCollieAnchor(scroller);
+        || ScrollController.captureReadingAnchor(scroller);
       return liveAnchor;
     };
     const prevScrollTop = needLiveAnchor ? scroller.scrollTop : 0;
@@ -1723,7 +1715,6 @@
       scheduleNotebookRefresh(nbSig);
     }
 
-    const progMarksBefore = programmaticScrollMarks;
     const prevInRenderSuper = _inRenderSuper;
     _inRenderSuper = true;
     let newTailCollieEl = null;
@@ -1780,8 +1771,5 @@
         ensureTopicReadSeeded(knownEntries);
       }
       renderCollieThreadsMenu(knownThreadInfo, knownEntries);
-      if (programmaticScrollMarks !== progMarksBefore) {
-        markProgrammaticScroll();
-      }
     }
   }

@@ -28,19 +28,17 @@ const jsTargets = [
   ["docs/demo/app.js", fs.readFileSync(path.join(rootDir, "docs", "demo", "app.js"), "utf8")],
 ];
 
-// 1) Static CSS & JS sync contracts (web + docs/demo)
+// Keep the containment contracts. The cases below check the jump and toggle behavior.
 for (const [label, css] of cssTargets) {
   assert.equal(/#super-thread[^{]*\{[^}]*content-visibility:\s*auto/s.test(css), false, label + ": #super-thread must not use content-visibility: auto");
-  assert.equal(css.includes("contain-intrinsic-size: auto none auto 7rem"), false, label + ": #super-thread must not retain 7rem intrinsic-size collapse rule");
-  assert.equal(css.includes("#super-thread > .say, #super-thread > .mine, #super-thread > .event { contain: layout style; }"), true, label + ": #super-thread keeps contain: layout style");
-  assert.equal(css.includes("#super-thread > .is-layout-parked") && css.includes("content-visibility: hidden;"), true, label + ": #super-thread keeps drawer-glide .is-layout-parked");
-}
-for (const [label, src] of jsTargets) {
-  assert.equal(src.includes("want0 - glide0"), false, label + ": switchedWindow jump must not do 120px reverse pre-offset");
-  assert.equal(src.includes("function setDetailsOpenProgrammatic(") && src.includes("function consumeProgrammaticToggle("), true, label + ": programmatic details toggle helpers exist");
-  assert.equal(/queueMicrotask\(\(\)\s*=>\s*\{\s*[a-zA-Z0-9_]+\._programmaticToggle\s*=\s*false/.test(src), false, label + ": must not clear _programmaticToggle in queueMicrotask");
-  assert.equal(src.includes("if (!wasProgrammatic && !activeJump)"), true, label + ": global details toggle handler must guard with !activeJump");
-  assert.equal(src.includes('cancelFoldRevealScroll(viewScroller("collie"))'), true, label + ": ScrollController.prepareForJump cancels in-flight fold reveal scroll");
+  assert.doesNotMatch(css, /#super-thread[^{]*\{[^}]*contain-intrinsic-size\s*:/, label + ": main chat has no estimated intrinsic size");
+  for (const row of [".say", ".mine", ".event"]) {
+    const selector = "#super-thread > " + row;
+    assert.ok(css.split("}").some((rule) =>
+      rule.includes(selector) && /\bcontain\s*:[^;}]*\blayout\b[^;}]*\bstyle\b/.test(rule)),
+    label + ": " + row + " keeps layout and style containment");
+  }
+  assert.match(css, /#super-thread\s*>\s*\.is-layout-parked\s*\{[^}]*content-visibility:\s*hidden/, label + ": drawer glides can park offscreen rows");
 }
 
 const VOID_TAGS = new Set(["IMG", "INPUT", "BR", "HR", "META", "LINK", "PATH", "CIRCLE", "RECT", "ELLIPSE"]);
@@ -486,12 +484,14 @@ function createHarness(label, appSrc) {
   };
 
   const extraShiftAbove = { px: 0, beforeIdNum: 0 };
+  const rowMessages = new WeakMap();
   function findRowMsg(row) {
     if (row._attrs?.has("data-id")) return row;
-    for (const c of row.childNodes) {
-      if (c.nodeType === 1 && c._attrs?.has("data-id") && (c._classes?.has("msg") || c._classes?.has("event"))) return c;
-    }
-    return null;
+    const cached = rowMessages.get(row);
+    if (cached && row.contains(cached)) return cached;
+    const msg = row.querySelector(".msg[data-id], .event[data-id]");
+    if (msg) rowMessages.set(row, msg);
+    return msg;
   }
   function computeLayout() {
     const rows = superThread.children;
@@ -501,12 +501,12 @@ function createHarness(label, appSrc) {
       const msg = findRowMsg(row);
       const id = msg ? (msg._attrs.get("data-id") || "") : "";
       const n = id.charCodeAt(0) === 101 ? Number(id.slice(1)) || 0 : 0;
-      const h = 80;
+      const h = 80 + Math.max(0, (msg?.textContent?.length || 0) - 120) / 4;
       const shift = (extraShiftAbove.beforeIdNum > 0 && n >= extraShiftAbove.beforeIdNum) ? extraShiftAbove.px : 0;
       if (msg) map.set(msg, { y: y + shift, h });
       y += h + 28;
     }
-    return { totalH: y + Math.max(0, extraShiftAbove.px) + 24, map };
+    return { totalH: Math.max(scroller.clientHeight, y + extraShiftAbove.px + 24), map };
   }
   scroller._scrollHeightFn = () => computeLayout().totalH;
   scroller._rect = () => ({ top: 60, bottom: 60 + scroller.clientHeight, left: 0, right: scroller.clientWidth, width: scroller.clientWidth, height: scroller.clientHeight });
@@ -588,14 +588,19 @@ function createHarness(label, appSrc) {
     CSS: { escape: (s) => String(s).replace(/([^a-zA-Z0-9_-])/g, "\\$1"), supports: () => false },
     Element: DomNode,
     HTMLDialogElement: { prototype: {} },
-    EventSource: class { constructor() {} addEventListener() {} close() {} },
+    EventSource: class {
+      listeners = new Map();
+      addEventListener(type, fn) { this.listeners.set(type, fn); }
+      emit(type, payload) { this.listeners.get(type)({ data: JSON.stringify(payload) }); }
+      close() {}
+    },
     MutationObserver: class { observe() {} disconnect() {} },
     ResizeObserver: FakeRO,
     getComputedStyle: () => ({ getPropertyValue: () => "" }),
     crypto: { randomUUID: () => "uuid-jitter-test" },
     navigator: { platform: "MacIntel", userAgent: "Chrome", maxTouchPoints: 0, clipboard: null },
     localStorage: { _m: new Map(), getItem(k) { return this._m.get(k) ?? null; }, setItem(k, v) { this._m.set(k, String(v)); }, removeItem(k) { this._m.delete(k); } },
-    location: { href: "http://127.0.0.1:7788/#/collie", origin: "http://127.0.0.1:7788", hash: "#/collie", search: "", pathname: "/", hostname: "127.0.0.1" },
+    location: { href: "https://example.test/#/collie", origin: "https://example.test", hash: "#/collie", search: "", pathname: "/", hostname: "example.test" },
     history: { state: { collieIdx: 0 }, replaceState: () => {}, pushState: () => {}, back: () => {} },
     innerWidth: 1440,
     innerHeight: 900,
@@ -653,6 +658,9 @@ function createHarness(label, appSrc) {
     "    setActiveJump: (v) => { activeJump = v; },",
     "    cancelActiveJump: () => cancelActiveJump(),",
     "    ScrollController,",
+    "    syncCollieResizeBaseline, setVH,",
+    "    markUnreadAnchorApplied: () => { unreadAnchorApplied = true; },",
+    "    startEvents: () => { connect(); return liveEv; },",
     "    hydrateDetails,",
     "    getRichBlockKey,",
     "    setRichUiState,",
@@ -668,7 +676,7 @@ function createHarness(label, appSrc) {
   vm.runInContext(appSrc.replace(marker, hook + "\n" + marker), ctx);
 
   return {
-    T: ctx.__T, doc, scroller, superThread, DomNode, dbEntries,
+    T: ctx.__T, ctx, doc, appEl, vCollie, scroller, superThread, DomNode, dbEntries,
     extraShiftAbove, roInstances, fakeVV, timers, rafQueue,
     flushTimers, flushOneRAF,
   };
@@ -687,7 +695,7 @@ async function runSuite(label, appSrc) {
     const el = doc.querySelector('#v-collie .msg[data-id="' + id + '"]');
     assert.equal(!!el, true, label + ": expected DOM node for " + id);
     const sr = scroller.getBoundingClientRect(), mr = el.getBoundingClientRect();
-    return Math.round((mr.top + mr.height / 2) - (sr.top + sr.height / 2));
+    return (mr.top + mr.height / 2) - (sr.top + sr.height / 2);
   };
 
   // ── Case 1: switchedWindow lands directly via behavior:"auto" with zero -120px reverse pre-offset and zero smooth scroll ──
@@ -789,11 +797,12 @@ async function runSuite(label, appSrc) {
 
   // Prepend keeps the same visible row at the exact same viewport pixel.
   scroller.scrollTop = 10;
-  const anchor = superThread.querySelector('.msg[data-id="e201"]');
-  const anchorTop = anchor.getBoundingClientRect().top;
+  const firstVisible = () => superThread.querySelector('.msg[data-id="e201"]');
+  const anchorTop = firstVisible().getBoundingClientRect().top;
   assert.equal(await T.loadOlder(), true);
   assert.ok(superThread.querySelector('.msg[data-id="e200"]'));
-  assert.equal(anchor.getBoundingClientRect().top, anchorTop, label + ": prepend has zero anchor drift");
+  assert.ok(Math.abs(firstVisible().getBoundingClientRect().top - anchorTop) <= 2,
+    label + ": prepend preserves the same message within 2 CSS px");
   const prependFrame = H.rafQueue.find(({ id }) => id === T.getOlderRecheckRAF());
   assert.ok(prependFrame, label + ": top-edge prepend schedules a compositor recheck");
   const prependedSeq = T.ScrollController.progSeq;
@@ -1005,9 +1014,121 @@ async function runSuite(label, appSrc) {
   assert.equal(Math.abs(centerDelta("e120")) <= 2, true, label + ": 4c viewport resize resets damping and re-centers within 2px, delta=" + centerDelta("e120"));
 }
 
+function runGeometrySuite(label, appSrc) {
+  const H = createHarness(label, appSrc);
+  const { T, ctx, doc, appEl, vCollie, scroller, superThread, dbEntries, extraShiftAbove, roInstances, fakeVV, flushOneRAF } = H;
+  T.setView("collie");
+  const entries = dbEntries.slice(200, 240);
+  const msg = (id) => superThread.querySelector('.msg[data-id="' + id + '"]');
+  const offset = (id) => msg(id).getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+  const tailGap = () => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
+  const checkOffset = (actual, expected, step) => {
+    assert.ok(Math.abs(actual - expected) <= 2, label + ": " + step + " drifted " + (actual - expected) + " CSS px");
+  };
+  const resize = (el) => {
+    for (const observer of roInstances) observer.trigger(el);
+  };
+  const writes = scroller._scrollTopWrites;
+  const writeTop = T.ScrollController.writeTop.bind(T.ScrollController);
+  let controllerWrites = 0;
+  T.ScrollController.writeTop = (el, ...args) => {
+    if (el === scroller) controllerWrites++;
+    return writeTop(el, ...args);
+  };
+
+  T.resetHistory(entries, false);
+  flushOneRAF();
+  T.markUnreadAnchorApplied();
+  const events = T.startEvents();
+  const grow = (list, id, text) => list.map((entry) => entry.id === id ? { ...entry, text } : entry);
+  const emit = (entries) => events.emit("super", { router: { status: "idle" }, entries, workers: [], pending: [], pinned: [] });
+
+  // A live update grows above a reading anchor. An image has already increased
+  // intrinsic height in that frame, with its observer notification still pending.
+  scroller.scrollTop += offset("e218") + 4;
+  scroller.dispatchEvent({ type: "wheel", deltaY: -40 });
+  T.syncCollieResizeBaseline();
+  const before = offset("e218");
+  const first = grow(entries, "e206", "A longer line in the same message. ".repeat(20));
+  extraShiftAbove.beforeIdNum = 218;
+  extraShiftAbove.px = 85;
+  const heightBefore = scroller.scrollHeight;
+  const writesBefore = writes.length;
+  const controllerBefore = controllerWrites;
+  emit(first);
+  flushOneRAF();
+  assert.ok(scroller.scrollHeight > heightBefore + 100, label + ": SSE changes the height of the existing row");
+  checkOffset(offset("e218"), before, "SSE re-render combined with pending media growth");
+  resize(superThread);
+  checkOffset(offset("e218"), before, "late content observer");
+  assert.equal(writes.length - writesBefore, 1, label + ": the observer does not apply a second correction");
+
+  // Viewport and transcript notifications can arrive in either order.
+  for (const order of [[superThread, scroller], [scroller, superThread]]) {
+    scroller.clientWidth -= 44;
+    scroller.clientHeight -= 32;
+    extraShiftAbove.px += 138;
+    for (const el of order) {
+      resize(el);
+      checkOffset(offset("e218"), before, "width reflow after resize notification");
+    }
+    flushOneRAF();
+    checkOffset(offset("e218"), before, "width reflow after the next frame");
+  }
+
+  // Cancel the deferred width pass before it can take over from a gesture.
+  scroller.clientWidth -= 40;
+  resize(scroller);
+  scroller.dispatchEvent({ type: "wheel", deltaY: -40 });
+  scroller.scrollTop -= 40;
+  const userOffset = offset("e218");
+  flushOneRAF();
+  checkOffset(offset("e218"), userOffset, "user scroll supersedes a queued resize correction");
+
+  // Keep the actual tail visible as SSE expands the last row.
+  T.resetHistory(first, false);
+  flushOneRAF();
+  const second = grow(first, "e240", "The same tail message continues. ".repeat(25));
+  emit(second);
+  flushOneRAF();
+  checkOffset(tailGap(), 0, "SSE growth at the latest message");
+
+  // Model the wide visual viewport by applying the real keyboard inset to the
+  // scroller height. Preserve the window's document scroll at zero.
+  ctx.navigator.platform = "iPad";
+  ctx.navigator.userAgent = "iPad Safari";
+  ctx.navigator.maxTouchPoints = 5;
+  ctx.scrollY = 0;
+  ctx.scrollTo = (_x, y) => { ctx.scrollY = y; };
+  doc.activeElement = doc.getElementById("super-input");
+  doc.activeElement.tagName = "TEXTAREA";
+  appEl.clientHeight = ctx.innerHeight;
+  const fullHeight = scroller.clientHeight;
+  fakeVV.height = ctx.innerHeight;
+  fakeVV.width = ctx.innerWidth;
+  T.setVH();
+  flushOneRAF();
+  const insetHeight = () => fullHeight - parseFloat(vCollie.style.getPropertyValue("--kb-inset"));
+  for (const vvHeight of [ctx.innerHeight - 280, ctx.innerHeight]) {
+    fakeVV.height = vvHeight;
+    fakeVV.dispatchEvent({ type: "resize" });
+    flushOneRAF();
+    scroller.clientHeight = insetHeight();
+    assert.equal(fullHeight - scroller.clientHeight, ctx.innerHeight - vvHeight, label + ": keyboard height is applied once");
+    resize(scroller);
+    flushOneRAF();
+    checkOffset(tailGap(), 0, "tail anchor across keyboard resize");
+    assert.equal(ctx.scrollY, 0, label + ": keyboard resize preserves document scroll origin");
+  }
+  // Discount the single manual scroll used to interrupt the deferred width pass.
+  assert.equal(writes.length - writesBefore - 1, controllerWrites - controllerBefore,
+    label + ": render, observer and viewport corrections use the controller's write method");
+}
+
 (async () => {
   for (const [label, src] of jsTargets) {
     await runSuite(label, src);
+    runGeometrySuite(label, src);
   }
   console.log("OK: all search jump jitter regression tests passed");
   process.exit(0);

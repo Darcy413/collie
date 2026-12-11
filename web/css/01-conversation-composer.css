@@ -21,6 +21,14 @@
 }
 .chatbg .thread { overflow: visible; min-height: 100%; }
 .chatbg .thread:has(+ .working-row:not([hidden])) { min-height: 0; }
+#v-collie > .viewer.chatbg {
+  overflow-anchor: none;
+}
+/* Leave room for the floating jump button throughout the conversation. */
+#v-collie > .viewer.chatbg:has(> #super-thread > :is(.say, .mine, .event)) {
+  --super-tail-clearance: 48px;
+  padding-block-end: var(--super-tail-clearance);
+}
 .thread-empty { margin: auto; text-align: center; color: var(--fg-3); font-size: 13px; }
 .msg { max-width: 100%; min-width: 0; font-size: var(--msg-fs, 15px); line-height: 1.75; overflow-wrap: anywhere; }
 .msg.user {
@@ -3188,9 +3196,6 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
 #super-composer:has(.pending-wrap.open) .super-jump { display: none; transition: none; }
 #super-composer:has(.sel-quote-bar.is-open) .super-jump,
 #super-composer:has(.chat-undo-bar.is-open) .super-jump { opacity: 0; pointer-events: none; }
-#v-collie > .viewer:has(~ #super-composer > .super-jump:not([hidden]):not([data-closing])) > #super-thread:has(> :last-child :is(.decision-wrap, .reply-opts:not(.is-done):not(.reply-picked))) {
-  padding-bottom: calc(var(--thread-pb, 24px) + 48px);
-}
 @media (prefers-reduced-motion: no-preference) {
   .super-jump:active { scale: .93; }
   .super-jump.nudge-a .sj-badge { animation: cm-badge-pop-a 190ms var(--ease-out-expo); }
