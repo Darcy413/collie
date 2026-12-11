@@ -454,8 +454,8 @@ func TestRouterThreeGuardrailsAndDreamIsolation(t *testing.T) {
 		t.Fatalf("writeRouterFiles restore bin: %v", err)
 	}
 	for _, want := range []string{
-		"Delegate coding, repo dives, builds, and long research to herdr workers",
-		"handle discussion, reviews, and light checks directly",
+		"Delegate coding, builds, repo dives and long research to herdr workers",
+		"Discuss, review and verify live facts directly",
 		"read-only check",
 		"[spilled; run ...]",
 		"[--resume W]",

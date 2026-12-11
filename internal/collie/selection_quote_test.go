@@ -104,16 +104,16 @@ func TestSuperSaySelectionQuoteExcerpt(t *testing.T) {
 	}
 
 	// Seed a Collie message carrying external source metadata and a topic.
-	collieMsg, _ := sp.replyWithTopicWorkerGrounding(
+	collieMsg, _ := sp.ReplyWithTopic(
 		mainThread,
 		"第一段说明架构方案。\n\n第二段关键结论：缓存淘汰阈值建议设为 256MB，避免高频抖动。\n\n第三段是后续计划。",
-		"", "", nil, false, nil,
+		"", nil, false, nil,
 		SourceMeta{
 			Label:   "External · #arch",
 			URL:     "https://example.com/thread/42",
 			Handoff: true,
 		},
-		false, "缓存优化", false, nil,
+		false, "缓存优化",
 	)
 
 	// 1) Excerpt quote on Collie message: preserves metadata, inherits topic automatically, uses excerpt trigger header.
@@ -237,15 +237,15 @@ func TestSuperSaySelectionQuoteExcerpt(t *testing.T) {
 	}
 
 	// 5) Excerpt quote reply against --opt and --check cards still auto-settles pending state.
-	optCard, _ := sp.replyWithTopicWorkerGrounding(
+	optCard, _ := sp.ReplyWithTopic(
 		mainThread,
 		"夜间基准已经跑完，有两个上线选项：先灰度 10% 或直接全量。",
-		"", "", []string{"先灰度 10%", "直接全量"}, false, nil, SourceMeta{}, false, "发布审批", false, nil,
+		"", []string{"先灰度 10%", "直接全量"}, false, nil, SourceMeta{}, false, "发布审批",
 	)
-	checkCard, _ := sp.replyWithTopicWorkerGrounding(
+	checkCard, _ := sp.ReplyWithTopic(
 		mainThread,
 		"已产出改动清单，请确认文档链接和回滚步骤是否完整。",
-		"", "", nil, true, nil, SourceMeta{}, false, "文档核查", false, nil,
+		"", nil, true, nil, SourceMeta{}, false, "文档核查",
 	)
 
 	code, rOpt := postSay(map[string]any{

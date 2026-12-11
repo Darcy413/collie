@@ -223,29 +223,25 @@ type EntryReaction struct {
 }
 
 const (
-	GroundingModeChecked  = "checked"
-	GroundingModeFromTask = "from_task"
-	GroundingModeMemory   = "memory"
-	GroundingModeNoCheck  = "no_check"
-	GroundingModeUnknown  = "unknown"
+	GroundingModeChecked = "checked"
+	GroundingModeMemory  = "memory"
+	GroundingModeNoCheck = "no_check"
 )
 
-// GroundingEvidence describes one sanitized live-check action or worker report
-// observed by the Hub during the Router turn that produced a Collie reply.
+// GroundingEvidence preserves evidence stored by earlier releases.
 type GroundingEvidence struct {
-	Kind    string `json:"kind"`             // read | search | command | web | edit | worker | screen | subagent | tool
-	Summary string `json:"summary"`          // sanitized single-line summary (<= 60 runes)
-	Worker  string `json:"worker,omitempty"` // optional worker name for direct #/w/<name> navigation
+	Kind    string `json:"kind"`
+	Summary string `json:"summary"`
+	Worker  string `json:"worker,omitempty"`
 }
 
-// EntryGrounding records Hub-observed provenance for a Collie reply. It is
-// always derived objectively by the Hub (never self-reported by the model) and
-// requires zero SQLite schema changes (persisted inside Entry's JSON blob).
+// EntryGrounding records tool use observed in the Router transcript at reply time.
+// Earlier entries can also carry a label, worker, and evidence.
 type EntryGrounding struct {
-	Mode     string              `json:"mode"`               // checked | from_task | memory | no_check | unknown
-	Label    string              `json:"label,omitempty"`    // optional readable label (e.g. primary worker label)
-	Worker   string              `json:"worker,omitempty"`   // optional primary worker name for #/w/<name> navigation
-	Evidence []GroundingEvidence `json:"evidence,omitempty"` // up to 5 sanitized evidence items
+	Mode     string              `json:"mode"`
+	Label    string              `json:"label,omitempty"`
+	Worker   string              `json:"worker,omitempty"`
+	Evidence []GroundingEvidence `json:"evidence,omitempty"`
 }
 
 // Entry is one line of the human-facing super-agent conversation.
@@ -317,9 +313,7 @@ type Entry struct {
 	// Optional short topic title declared via `collie reply/spawn --topic` (or
 	// auto-backbound to the originating message) for UI thread grouping & naming.
 	Topic string `json:"topic,omitempty"`
-	// Hub-observed live-verification provenance for a Collie reply (never
-	// self-reported by the model). Nil on historical entries and exempt replies;
-	// Mode=="unknown" stays unrendered and may be backfilled once on router settle.
+	// Optional tool-use signal from the reply's active Router transcript.
 	Grounding *EntryGrounding `json:"grounding,omitempty"`
 	// suppressFeishuMention silences <at> push on Feishu cards for low-urgency
 	// replies (e.g. peer FYI change notices) while preserving interactive buttons.

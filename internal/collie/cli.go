@@ -2526,7 +2526,7 @@ func orStr(a, b string) string {
 // single instruction mirror loaded by the active router engine.
 const routerDoc = `# Collie router
 
-Delegate coding, repo dives, builds, and long research to herdr workers; handle discussion, reviews, and light checks directly.
+Delegate coding, builds, repo dives and long research to herdr workers. Discuss, review and verify live facts directly.
 
 ## Turn & Reply
 - On human messages, reply (` + "`{{BIN}} reply`" + `) or dispatch first; ` + "`stop`" + `/` + "`memory/`" + ` after; ` + "`[spilled; run ...]`" + `->` + "`show ID`" + `.
