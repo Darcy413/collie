@@ -5,22 +5,23 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 )
 
-// TestAlwaysNotifyWebSeenSuppression locks the phase-1 minimal "始终推送"
-// switch (settings.always_notify, default false) at the lark-cli channel:
+// TestAlwaysNotifyWebSeenSuppression locks the "始终推送" switch
+// (settings.always_notify, default false) on the outbox notification path:
 //
 //   - default false: a fresh Web Seen (page open and visible, <75s) keeps the
 //     existing Web-active silence, so the coalesced notice is held back;
 //   - true: the Web-active suppression is skipped and the notice is pushed
-//     through lark-cli exactly as when the Web UI is away.
-//
-// The fake lark-cli harness is the same one TestLarkNotify uses.
+//     exactly as when the Web UI is away.
 func TestAlwaysNotifyWebSeenSuppression(t *testing.T) {
+	t.Setenv("NO_PROXY", "127.0.0.1,localhost")
+	t.Setenv("no_proxy", "127.0.0.1,localhost")
+
 	cases := []struct {
 		name     string
 		always   bool
@@ -32,24 +33,34 @@ func TestAlwaysNotifyWebSeenSuppression(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			sent := fakeLark(t)
+			var mu sync.Mutex
+			var gotBody string
+			capture := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				b, _ := io.ReadAll(r.Body)
+				mu.Lock()
+				gotBody += string(b)
+				mu.Unlock()
+				w.WriteHeader(http.StatusOK)
+			}))
+			defer capture.Close()
+
 			sp := &Super{st: &State{Settings: Settings{
-				NotifyLark:   true,
-				NotifyLevel:  "normal",
-				AlwaysNotify: tc.always,
+				NotifyWebhook: capture.URL,
+				NotifyLevel:   "normal",
+				AlwaysNotify:  tc.always,
 			}}}
 			// The browser heartbeat marks the Web UI visible right now.
 			sp.Seen("http://hub:7788")
 			sp.queueNotifyLocked("collie", tc.marker, "", nil, false)
 			sp.sendNotifications()
 
-			b, err := os.ReadFile(sent)
+			mu.Lock()
+			sent := gotBody
+			mu.Unlock()
 			switch {
-			case tc.wantSent && err != nil:
-				t.Fatalf("AlwaysNotify=%v: expected lark-cli push while Web active, but nothing was sent", tc.always)
-			case tc.wantSent && !strings.Contains(string(b), tc.marker):
-				t.Fatalf("AlwaysNotify=%v: sent payload missing marker %q:\n%s", tc.always, tc.marker, string(b))
-			case !tc.wantSent && err == nil && strings.Contains(string(b), tc.marker):
+			case tc.wantSent && !strings.Contains(sent, tc.marker):
+				t.Fatalf("AlwaysNotify=%v: expected push containing %q while Web active, got %q", tc.always, tc.marker, sent)
+			case !tc.wantSent && strings.Contains(sent, tc.marker):
 				t.Fatalf("AlwaysNotify=false: notice %q must stay suppressed while Web is active", tc.marker)
 			}
 		})

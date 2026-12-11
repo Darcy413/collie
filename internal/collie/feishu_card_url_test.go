@@ -6,7 +6,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -515,36 +514,6 @@ func TestFeishuCardsFinalOpenButtonURL(t *testing.T) {
 		})
 		if got, ok := extractOpenCollieButtonURL(t, extractCardContent(defCall.Body)); !ok || got != wantURL {
 			t.Fatalf("SendReply defense-in-depth button URL = (%q, %v), want %q", got, ok, wantURL)
-		}
-	})
-
-	t.Run("legacy larkSend outbox uses auto-detected non-loopback IPv4 when seenURL is loopback", func(t *testing.T) {
-		sent := fakeLark(t)
-		s := &Server{
-			port:      7788,
-			listenIP:  net.IPv6unspecified,
-			lanIfaces: func() []lanIface { return vpnIfaces },
-		}
-		sp := &Super{
-			s:  s,
-			st: &State{Settings: Settings{NotifyLark: true, NotifyLevel: "normal"}},
-		}
-		sp.Seen("http://127.0.0.1:17788")
-		sp.seenAt = time.Now().Add(-5 * time.Minute)
-		sp.notifyAt = time.Time{}
-		sp.queueNotifyLocked("collie", "遗留 lark-cli 推送测试", "", nil, false)
-		sp.sendNotifications()
-
-		b, err := os.ReadFile(sent)
-		if err != nil {
-			t.Fatalf("expected lark-cli send output: %v", err)
-		}
-		wantURL := `"default_url":"http://10.20.30.40:7788/?lk_mobile_jump_to_browser=true&lk_jump_to_browser=true#/collie"`
-		if !strings.Contains(string(b), wantURL) {
-			t.Fatalf("larkSend output missing %q:\n%s", wantURL, string(b))
-		}
-		if strings.Contains(string(b), "127.0.0.1") {
-			t.Fatalf("larkSend output leaked 127.0.0.1:\n%s", string(b))
 		}
 	})
 

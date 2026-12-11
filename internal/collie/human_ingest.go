@@ -42,7 +42,7 @@ func (sp *Super) lockHumanWrite() func() {
 // copies. It leaves the live working set untouched until the transaction commits.
 func (sp *Super) stageHumanWriteLocked() *Super {
 	st := &State{
-		Seq: sp.st.Seq, Settings: sp.st.Settings, Policies: sp.st.Policies,
+		Seq: sp.st.Seq, Settings: sp.st.Settings,
 		Triggers: sp.st.Triggers,
 		Entries:  make([]*Entry, len(sp.st.Entries), len(sp.st.Entries)+1),
 		Threads:  maps.Clone(sp.st.Threads), Workers: sp.st.Workers,

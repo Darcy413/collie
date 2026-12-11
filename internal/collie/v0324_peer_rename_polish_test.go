@@ -56,13 +56,12 @@ func TestV0324PeerRenameBackendContracts(t *testing.T) {
 	}
 
 	cards := read("internal/collie/feishu_cards.go")
-	lark := read("internal/collie/lark.go")
 	san := read("internal/collie/feishu_card_sanitize.go")
 	if !strings.Contains(cards, "sanitizeFeishuCardText(e.Text)") {
 		t.Error("feishu_cards.go must sanitize the entry card body text")
 	}
-	if !strings.Contains(lark, "sanitizeFeishuCardText(n.text)") {
-		t.Error("lark.go must sanitize notice card text before clipping")
+	if !strings.Contains(cards, "sanitizeFeishuCardText(n.text)") {
+		t.Error("feishu_cards.go must sanitize notice card text before clipping")
 	}
 	if !strings.Contains(san, "func sanitizeFeishuCardText(s string) string") {
 		t.Error("feishu_card_sanitize.go must define the sanitizer")

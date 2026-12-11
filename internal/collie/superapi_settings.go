@@ -9,30 +9,22 @@ import (
 	"time"
 )
 
-// Hub settings, routing policies, and Lark CLI readiness endpoints.
+// Hub settings endpoints.
 
 func (s *Server) superSettings(w http.ResponseWriter, r *http.Request) {
 	sp := s.sup
 	sp.mu.Lock()
 	st := sp.settingsSnapshotLocked()
-	pol := clonePolicies(sp.st.Policies)
 	sp.mu.Unlock()
 	writeJSONETag(w, r, map[string]any{
-		"settings": st, "policies": pol,
+		"settings": st,
 		"hook_key": s.hookKey(), "router_dir": sp.routerDir(), "bin": sp.bin,
 	})
-}
-
-// superLark says whom the hub's lark-cli would write to.
-func (s *Server) superLark(w http.ResponseWriter, r *http.Request) {
-	_, _, who, problem := lark.get(r.URL.Query().Has("fresh"))
-	writeJSON(w, 200, map[string]any{"ready": problem == "", "who": who, "problem": problem})
 }
 
 func (s *Server) superSaveSettings(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Settings                *Settings `json:"settings"`
-		Policies                []Policy  `json:"policies"`
 		ClearFallback           bool      `json:"clear_fallback,omitempty"`
 		AutoUpdate              *bool     `json:"auto_update,omitempty"`
 		DelegateDecisionEnabled *bool     `json:"delegate_decision_enabled,omitempty"`
@@ -269,18 +261,8 @@ func (s *Server) superSaveSettings(w http.ResponseWriter, r *http.Request) {
 		autoUpdateEnabledNow = true
 		sp.resetAutoUpdateBackoffLocked()
 	}
-	if body.Policies != nil {
-		valid := []Policy{}
-		for _, p := range body.Policies {
-			if p.Source != "" && (p.Action == "respond" || p.Action == "candidate" || p.Action == "ignore") {
-				valid = append(valid, p)
-			}
-		}
-		sp.st.Policies = valid
-	}
 	sp.changedLocked()
 	respSettings := sp.settingsSnapshotLocked()
-	policies := clonePolicies(sp.st.Policies)
 	sp.mu.Unlock()
 	if body.Settings != nil {
 		// ROUTER.md quotes some settings (reply length, where workers go).
@@ -302,5 +284,5 @@ func (s *Server) superSaveSettings(w http.ResponseWriter, r *http.Request) {
 			go syncMgr.SyncResolved(context.Background(), rid, resolvedSwitchSummary, "")
 		}
 	}
-	writeJSON(w, 200, map[string]any{"settings": respSettings, "policies": policies})
+	writeJSON(w, 200, map[string]any{"settings": respSettings})
 }

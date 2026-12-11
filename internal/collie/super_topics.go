@@ -985,7 +985,7 @@ type SuperTopicView struct {
 	TotalCount          int        `json:"total_count"`
 	ReplyCount          int        `json:"reply_count,omitempty"`
 	PendingIDs          []string   `json:"pending_ids,omitempty"`
-	PendingKind         string     `json:"pending_kind,omitempty"` // "opt" | "check" | "later"
+	PendingKind         string     `json:"pending_kind,omitempty"` // "opt" | "check"
 	Workers             []string   `json:"workers,omitempty"`
 	HasInPlace          bool       `json:"has_in_place,omitempty"`
 	RouterBusy          bool       `json:"router_busy,omitempty"`
@@ -1883,8 +1883,6 @@ func (sp *Super) superTopicsForState(st *State, now time.Time, cutStart int, pen
 					if pendingKind != "opt" {
 						pendingKind = "check"
 					}
-				} else if p.Kind == "later" && pendingKind == "" {
-					pendingKind = "later"
 				}
 			}
 			addW(m.Ref)
@@ -2019,7 +2017,7 @@ func (sp *Super) superTopicsForState(st *State, now time.Time, cutStart int, pen
 			tier = 1
 		} else if hasWaitingTimer {
 			tier = 2
-		} else if totalCount >= 3 || pendingKind == "later" {
+		} else if totalCount >= 3 {
 			tier = 3
 		}
 

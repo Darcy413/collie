@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -152,12 +153,29 @@ func TestExternalOriginNotifyWebActiveExemptionLarkAndQuiet(t *testing.T) {
 		return string(b)
 	}
 
+	t.Setenv("NO_PROXY", "127.0.0.1,localhost")
+	t.Setenv("no_proxy", "127.0.0.1,localhost")
 	for _, level := range []string{"normal", "quiet"} {
 		t.Run("level="+level, func(t *testing.T) {
-			sent := fakeLark(t)
+			sent := filepath.Join(t.TempDir(), "sent")
+			var sentMu sync.Mutex
+			hook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				b, _ := io.ReadAll(r.Body)
+				sentMu.Lock()
+				f, err := os.OpenFile(sent, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+				if err == nil {
+					_, _ = f.Write(b)
+					_, _ = f.WriteString("\n")
+					_ = f.Close()
+				}
+				sentMu.Unlock()
+				w.WriteHeader(http.StatusOK)
+			}))
+			defer hook.Close()
+
 			sp, _, call := newPendingTestEnv(t)
 			sp.mu.Lock()
-			sp.st.Settings.NotifyLark = true
+			sp.st.Settings.NotifyWebhook = hook.URL
 			sp.st.Settings.NotifyLevel = level
 			sp.st.Settings.AlwaysNotify = false
 			sp.mu.Unlock()

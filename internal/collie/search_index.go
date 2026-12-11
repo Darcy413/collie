@@ -175,9 +175,6 @@ func entryBoost(e *Entry, pinned map[string]bool) float64 {
 	if e.Downvoted {
 		b -= 0.6
 	}
-	if e.Reversible {
-		b += 0.02
-	}
 	return b
 }
 

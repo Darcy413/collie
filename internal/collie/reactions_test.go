@@ -123,10 +123,8 @@ func TestEntryReactionsPersistenceDedupSwitchAndSilentAckCoexistence(t *testing.
 	}
 
 	// 3) Auth & validation guards (reject unauth, emojis, unknown kinds, events, missing IDs).
-	for _, ep := range []string{"/api/super/react", "/api/chat/react"} {
-		if rec := call("POST", ep, "", map[string]any{"entry_id": "e1", "kind": "watching"}); rec.Code != 401 {
-			t.Fatalf("unauth POST %s = %d, want 401", ep, rec.Code)
-		}
+	if rec := call("POST", "/api/super/react", "", map[string]any{"entry_id": "e1", "kind": "watching"}); rec.Code != 401 {
+		t.Fatalf("unauth POST /api/super/react = %d, want 401", rec.Code)
 	}
 	for _, bad := range []map[string]any{
 		{},
@@ -259,7 +257,7 @@ func TestEntryReactionsPersistenceDedupSwitchAndSilentAckCoexistence(t *testing.
 	_ = drainSSE()
 
 	// Toggle same kind -> removes reaction.
-	rec = call("POST", "/api/chat/react", "test-tok", map[string]any{
+	rec = call("POST", "/api/super/react", "test-tok", map[string]any{
 		"entry_id": "e1",
 		"kind":     "approved",
 		"toggle":   true,
@@ -271,7 +269,7 @@ func TestEntryReactionsPersistenceDedupSwitchAndSilentAckCoexistence(t *testing.
 	_ = drainSSE()
 
 	// Toggle on empty -> adds approved; toggle different kind -> switches to watching.
-	rec = call("POST", "/api/chat/react", "test-tok", map[string]any{
+	rec = call("POST", "/api/super/react", "test-tok", map[string]any{
 		"entry_id": "e1",
 		"kind":     "sparkle", // alias -> approved
 		"note":     "通过",
@@ -283,7 +281,7 @@ func TestEntryReactionsPersistenceDedupSwitchAndSilentAckCoexistence(t *testing.
 	}
 	_ = drainSSE()
 
-	rec = call("POST", "/api/chat/react", "test-tok", map[string]any{
+	rec = call("POST", "/api/super/react", "test-tok", map[string]any{
 		"entry_id": "e1",
 		"kind":     "watching",
 		"note":     "继续盯进展",
@@ -296,7 +294,7 @@ func TestEntryReactionsPersistenceDedupSwitchAndSilentAckCoexistence(t *testing.
 	_ = drainSSE()
 
 	// Multi-actor coexistence: "you" + "collie" sorted deterministically (collie first, you second).
-	rec = call("POST", "/api/chat/react", "test-tok", map[string]any{
+	rec = call("POST", "/api/super/react", "test-tok", map[string]any{
 		"entry_id": "e1",
 		"kind":     "approved",
 		"by":       "you",

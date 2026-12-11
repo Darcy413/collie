@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"math/rand"
 	"net/http"
@@ -486,8 +485,7 @@ func TestMsgLifecycleAndPendingPropertyEventStream(t *testing.T) {
 						opDesc = "collie-reply-plain:" + e.ID
 					case 1: // --opt card
 						opts := optionPools[rng.Intn(len(optionPools))]
-						rev := rng.Intn(2) == 0
-						e, _ := sp.ReplyWithTopic(mainThread, fmt.Sprintf("decide step=%d", step), reID, opts, false, nil, SourceMeta{}, false, tp, rev)
+						e, _ := sp.ReplyWithTopic(mainThread, fmt.Sprintf("decide step=%d", step), reID, opts, false, nil, SourceMeta{}, false, tp)
 						optCardIDs = append(optCardIDs, e.ID)
 						// Write-time dedup idempotency: running supersedeDuplicatesOnWriteLocked again must close 0 cards.
 						sp.mu.Lock()
@@ -496,7 +494,7 @@ func TestMsgLifecycleAndPendingPropertyEventStream(t *testing.T) {
 							t.Fatalf("seed=%d step=%d: supersedeDuplicatesOnWriteLocked(%s) not idempotent, closed %v on 2nd pass", seed, step, e.ID, again)
 						}
 						sp.mu.Unlock()
-						opDesc = fmt.Sprintf("collie-reply-opt:%s(rev=%v,tp=%q)", e.ID, rev, tp)
+						opDesc = fmt.Sprintf("collie-reply-opt:%s(tp=%q)", e.ID, tp)
 					default: // --check card
 						e, _ := sp.ReplyWithTopic(mainThread, fmt.Sprintf("please verify step=%d", step), reID, nil, true, nil, SourceMeta{}, false, tp)
 						checkCardIDs[e.ID] = true
@@ -642,51 +640,6 @@ func TestMsgLifecycleAndPendingPropertyEventStream(t *testing.T) {
 						opDesc = "resend-or-ask-noop"
 					}
 
-				case op < 92: // ApplyRecommended (valid batch OR atomic rejection probe)
-					if rng.Intn(3) == 0 {
-						// Atomic rejection probe: include an invalid/non-reversible ID -> zero mutations.
-						sp.mu.Lock()
-						beforePending := sp.pendingForThreadLocked(mainThread, now)
-						sp.mu.Unlock()
-						badIDs := []string{"ask:pane1"}
-						for cid := range checkCardIDs {
-							badIDs = append(badIDs, cid)
-							break
-						}
-						applied, err := sp.ApplyRecommended(mainThread, badIDs)
-						if !errors.Is(err, errBatchApplyRejected) || len(applied) != 0 {
-							t.Fatalf("seed=%d step=%d: ApplyRecommended(%v) = (%v, %v), want errBatchApplyRejected", seed, step, badIDs, applied, err)
-						}
-						sp.mu.Lock()
-						afterPending := sp.pendingForThreadLocked(mainThread, now)
-						sp.mu.Unlock()
-						if len(beforePending) != len(afterPending) {
-							t.Fatalf("seed=%d step=%d: rejected ApplyRecommended mutated pending (%d -> %d)", seed, step, len(beforePending), len(afterPending))
-						}
-						opDesc = "apply-recommended-reject"
-					} else {
-						// Valid empty-ids batch: must ONLY touch Reversible --opt items.
-						applied, err := sp.ApplyRecommended(mainThread, nil)
-						if err != nil {
-							t.Fatalf("seed=%d step=%d: ApplyRecommended(nil) error: %v", seed, step, err)
-						}
-						sp.mu.Lock()
-						for _, a := range applied {
-							e := sp.findEntryLocked(a.ID)
-							if e == nil || !e.Reversible || len(cleanOptions(e.Options)) == 0 {
-								sp.mu.Unlock()
-								t.Fatalf("seed=%d step=%d: ApplyRecommended touched non-reversible entry %+v", seed, step, a)
-							}
-						}
-						sp.mu.Unlock()
-						// Immediate second call MUST be a strict no-op (idempotent).
-						applied2, err2 := sp.ApplyRecommended(mainThread, nil)
-						if err2 != nil || len(applied2) != 0 {
-							t.Fatalf("seed=%d step=%d: 2nd ApplyRecommended(nil) not idempotent: %+v err=%v", seed, step, applied2, err2)
-						}
-						opDesc = fmt.Sprintf("apply-recommended(%d)", len(applied))
-					}
-
 				case op < 96: // Dismiss or DismissAll (idempotency verified)
 					if rng.Intn(2) == 0 {
 						d1 := sp.DismissAll(mainThread, nil)
@@ -798,7 +751,7 @@ func TestMsgLifecyclePropertyConcurrentRace(t *testing.T) {
 	var cardIDs []string
 	var userIDs []string
 	for i := 0; i < 4; i++ {
-		e, _ := sp.ReplyWithTopic(mainThread, fmt.Sprintf("seed opt %d", i), "", []string{"Go", "Hold"}, false, nil, SourceMeta{}, false, "RaceTopic", true)
+		e, _ := sp.ReplyWithTopic(mainThread, fmt.Sprintf("seed opt %d", i), "", []string{"Go", "Hold"}, false, nil, SourceMeta{}, false, "RaceTopic")
 		cardIDs = append(cardIDs, e.ID)
 	}
 
@@ -835,21 +788,18 @@ func TestMsgLifecyclePropertyConcurrentRace(t *testing.T) {
 		rng := rand.New(rand.NewSource(7002))
 		optsPool := [][]string{{"Go", "Hold"}, {"Ship", "Wait"}, {"Hold", "Go"}}
 		for i := 0; i < 20; i++ {
-			e, _ := sp.ReplyWithTopic(mainThread, fmt.Sprintf("concurrent opt %d", i), "", optsPool[rng.Intn(len(optsPool))], false, nil, SourceMeta{}, false, "RaceTopic", i%2 == 0)
+			e, _ := sp.ReplyWithTopic(mainThread, fmt.Sprintf("concurrent opt %d", i), "", optsPool[rng.Intn(len(optsPool))], false, nil, SourceMeta{}, false, "RaceTopic")
 			seedMu.Lock()
 			cardIDs = append(cardIDs, e.ID)
 			seedMu.Unlock()
 		}
 	}()
 
-	// Goroutine 3: Dismiss / ApplyRecommended / Resend / Snapshot reads.
+	// Goroutine 3: Dismiss / Resend / Snapshot reads.
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
 		for i := 0; i < 20; i++ {
-			if i%5 == 0 {
-				_, _ = sp.ApplyRecommended(mainThread, nil)
-			}
 			if i%7 == 0 {
 				sp.DismissAll(mainThread, nil)
 			}

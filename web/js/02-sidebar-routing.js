@@ -1490,7 +1490,7 @@
       msgStatesFingerprint(sup.msg_states),
       workerStateFingerprint(),
       superThreadWorkerFingerprint(),
-      pend.map((p) => `${p.id}:${pendingKindOf(p)}:${p.reversible ? 1 : 0}`).join(","),
+      pend.map((p) => `${p.id}:${pendingKindOf(p)}`).join(","),
       (state.agents || []).filter(isAgentPendingAskVisible).map((a) => a.pane_id || a.id || "").join(","),
       clapLocalFingerprint(),
       downvoteLocalFingerprint(),

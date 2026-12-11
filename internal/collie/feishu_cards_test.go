@@ -656,24 +656,24 @@ func TestFeishuCardDelegateButtonAndInlineReplyStructure(t *testing.T) {
 				wantInput:    true,
 			},
 			{
-				name: "options already containing zh delegate phrase skip duplicate delegate button",
+				name: "options already containing built-in zh delegate label skip duplicate delegate button",
 				entry: Entry{
 					ID:      "e_dup_zh",
 					Role:    "collie",
 					Text:    "怎么推进？",
-					Options: []string{"方案 A", "都可以，你来定"},
+					Options: []string{"方案 A", "就决定交给你了"},
 				},
 				cardOpts:     feishuEntryCardOptions{delegateEnabled: true},
 				wantDelegate: false,
 				wantInput:    true,
 			},
 			{
-				name: "options already containing en delegate phrase skip duplicate delegate button",
+				name: "options already containing built-in en delegate label skip duplicate delegate button",
 				entry: Entry{
 					ID:      "e_dup_en",
 					Role:    "collie",
 					Text:    "Which plan?",
-					Options: []string{"Plan A", "Sure, your call (recommended)"},
+					Options: []string{"Plan A", "Your call"},
 				},
 				cardOpts:     feishuEntryCardOptions{delegateEnabled: true},
 				wantDelegate: false,
@@ -837,7 +837,7 @@ func TestFeishuCardDelegateCallbackAndSecurityGuardrails(t *testing.T) {
 	if err != nil {
 		t.Fatalf("normalizeApprovalScope: %v", err)
 	}
-	apvEntry, _, err := sp.postReplyWithGrounding(mainThread, "准备外发评论到 PR #99", "", "", apvOpts, false, nil, SourceMeta{}, false, "", false, nil, apvScope)
+	apvEntry, _, err := sp.postReplyWithGrounding(mainThread, "准备外发评论到 PR #99", "", "", apvOpts, false, nil, SourceMeta{}, false, "", nil, apvScope)
 	if err != nil {
 		t.Fatalf("postReplyWithGrounding approval: %v", err)
 	}
@@ -908,7 +908,7 @@ func TestFeishuCardDelegateCallbackAndSecurityGuardrails(t *testing.T) {
 		se.SwitchOptions = []RouterSwitchOption{{Label: "切 A", Kind: "codex"}, {Label: "切 B", Kind: "claude"}}
 	}
 	sp.mu.Unlock()
-	dupOptEntry, _ := sp.Reply(mainThread, "选方案", "", []string{"方案 A", "你来定"}, false)
+	dupOptEntry, _ := sp.Reply(mainThread, "选方案", "", []string{"方案 A", defaultDelegateDecisionLabelZH}, false)
 
 	for _, id := range []string{singleEntry.ID, checkEntry.ID, switchEntry.ID, dupOptEntry.ID} {
 		_ = saveIntegrationMessage(sp.db, IntegrationMessage{
@@ -1107,7 +1107,7 @@ func TestFeishuCardInlineReplyCallbackEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("normalizeApprovalScope inline: %v", err)
 	}
-	apvEntry, _, err := sp.postReplyWithGrounding(mainThread, "拟外发群公告草稿", "", "", apvInlineOpts, false, nil, SourceMeta{}, false, "", false, nil, apvInlineScope)
+	apvEntry, _, err := sp.postReplyWithGrounding(mainThread, "拟外发群公告草稿", "", "", apvInlineOpts, false, nil, SourceMeta{}, false, "", nil, apvInlineScope)
 	if err != nil {
 		t.Fatalf("postReplyWithGrounding inline approval: %v", err)
 	}

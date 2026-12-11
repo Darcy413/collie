@@ -59,7 +59,7 @@
     entry("event", "派出 fix-flaky-test（codex · devbox）", { tone: "spawn", ref: "fix-flaky-test", at: ago(14) }),
     entry("event", "派出 release-notes（claude · macbook）", { tone: "spawn", ref: "release-notes", at: ago(14) }),
     entry("user", "另外首页首屏好像有点慢，有空看看。", { at: ago(7.2) }),
-    entry("collie", "顺便问一下，`shop-api/migrations` 整理完了（41 → 33 个文件），那 3 个从没在生产跑过的旧回滚脚本怎么处理？", { at: ago(6.5), options: ["移到 archive 留档", "直接删掉"], reversible: true }),
+    entry("collie", "顺便问一下，`shop-api/migrations` 整理完了（41 → 33 个文件），那 3 个从没在生产跑过的旧回滚脚本怎么处理？", { at: ago(6.5), options: ["移到 archive 留档", "直接删掉"] }),
     entry("event", "release-notes 回报：CHANGELOG 已更新：6 条改动，2 条需要注意的升级事项。", { tone: "done", ref: "release-notes", at: ago(6) }),
     entry("event", "fix-flaky-test 回报：已定位 TestOrdersPagination 偶发失败根因并补齐第二排序键与压测。", { tone: "done", ref: "fix-flaky-test", at: ago(5.8) }),
     entry("collie", "发布说明写好了：6 条改动，其中 **配置项改名** 和 **Node 22 起步** 需要在升级说明里提醒。要我直接开 PR 吗？升级指南放在团队文档（https://docs.example.com/shop-web/upgrade-guide-v1-4#node-22，第 2 节）。详见 ~/code/shop-web/CHANGELOG.md\n\n顺带附上首页明暗主题验收宽截图与架构图：~/code/shop-web/docs/preview-dark.png 、~/code/shop-web/docs/preview-light.png 、~/code/shop-web/docs/architecture.svg\n\n分页测试那边还在跑，初步看是按 `created_at` 排序时同一秒内的订单顺序不稳定。首屏慢的事等它跑完我再派人看。", { at: ago(5.5), re: { worker: "release-notes", who: "release-notes", text: "CHANGELOG 已更新：6 条改动，2 条需要注意的升级事项。" }, options: ["直接开 PR", "我先看一眼改动", "先不用"] }),
@@ -86,7 +86,7 @@
   const demoPeerAckEv = entry("event", "Sam 的 Collie 回执：收到，今晚发布前我会同步切到新索引监控看板", { tone: "info", ref: "peer:sam:orders-index-window", at: ago(0.18) });
   entries.push(
     entry("event", "派出 review-auth（codex · devbox）", { tone: "spawn", ref: "review-auth", at: ago(0.6) }),
-    entry("collie", "shop-api #58 的游标排序评审需要你拍板：评审建议把分页游标从 created_at 换成 (created_at, id) 复合键并补边界页单测，我倾向直接按建议改。要怎么处理？", { at: ago(0.5), options: ["按建议改", "保持现状"], reversible: true }),
+    entry("collie", "shop-api #58 的游标排序评审需要你拍板：评审建议把分页游标从 created_at 换成 (created_at, id) 复合键并补边界页单测，我倾向直接按建议改。要怎么处理？", { at: ago(0.5), options: ["按建议改", "保持现状"] }),
     entry("event", "派出 ux-polish（claude · macbook）", { tone: "spawn", ref: "ux-polish", at: ago(0.3) }),
     demoPeerOutEv,
     demoPeerAckEv,
@@ -118,7 +118,7 @@
       }
       if (!resolved) {
         seen.add(e.id);
-        out.push({ id: e.id, at: e.at, summary: pendingSummary(e.text), kind: e.options?.length ? "opt" : "check", ...(e.options?.length ? { options: e.options } : {}), ...(e.check ? { check: true } : {}), ...(e.reversible && e.options?.length ? { reversible: true } : {}) });
+        out.push({ id: e.id, at: e.at, summary: pendingSummary(e.text), kind: e.options?.length ? "opt" : "check", ...(e.options?.length ? { options: e.options } : {}), ...(e.check ? { check: true } : {}) });
       }
     }
     const rank = (p) => (p.kind === "opt" ? 0 : 1);
@@ -794,7 +794,6 @@
   };
   const settings = {
     bin: "collie", hook_key: "demo-key", router_dir: "~/.collie/router",
-    policies: [{ source: "chat", action: "respond" }, { source: "github", action: "candidate" }, { source: "timer", action: "respond" }],
     settings: {
       router_kind: "claude", router_model: "sonnet", router_fallback_kind: "", router_fallback_model: "", worker_model: "", worker_effort: "", worker_kind: "codex", worker_cwd: "~/code", worker_machine: "", notify_level: "normal", default_web_plugin: "", stall_minutes: 20, reply_chars: 400, rotate_pct: 70, dream_at: "04:00", ask_permissions: false,
       morning_brief: { enabled: true, at: "09:00" },
@@ -1478,7 +1477,6 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
           demoUIPrefs.delegate_decision_label = cleanLbl;
           demoUIPrefs.updated_at = Math.max(Date.now(), demoUIPrefs.updated_at + 1);
         }
-        if (body.policies) settings.policies = body.policies;
         pushAll();
       }
       if (typeof settings.settings.auto_update !== "boolean") settings.settings.auto_update = true;
@@ -1618,36 +1616,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       pushAll();
       return json({ ok: true, dismissed: done, count: done.length });
     }
-    if (p === "/api/super/apply-recommended") {
-      const reqIds = Array.isArray(body.ids) && body.ids.length ? body.ids : null;
-      const all = [...earlierEntries, ...entries];
-      const targets = [];
-      if (reqIds) {
-        for (const id of reqIds) {
-          const ent = all.find((e) => e.id === id);
-          if (!ent || ent.role !== "collie" || !ent.reversible || !ent.options?.length) {
-            return new Response(JSON.stringify({ error: "batch apply-recommended rejected: " + id }), { status: 400, headers: { "Content-Type": "application/json" } });
-          }
-          if (!dismissed.has(id) && (!ent.pick || ent.pick.state === "receded")) targets.push(ent);
-        }
-      } else {
-        for (const item of computePending()) {
-          if (item.kind !== "opt" || !item.reversible) continue;
-          const ent = all.find((e) => e.id === item.id);
-          if (ent && ent.reversible && ent.options?.length) targets.push(ent);
-        }
-      }
-      const nowIso = new Date().toISOString();
-      const applied = [];
-      for (const ent of targets) {
-        const opt = ent.options[0];
-        ent.pick = { state: "picked", text: opt, at: nowIso };
-        applied.push({ id: ent.id, option: opt });
-      }
-      pushAll();
-      return json({ ok: true, applied, count: applied.length });
-    }
-    if (p === "/api/super/pin" || p === "/api/super/later") {
+    if (p === "/api/super/pin") {
       const on = typeof body.pinned === "boolean" ? body.pinned : !!body.on;
       const idx = pinnedIds.indexOf(body.id);
       if (on && body.id && idx < 0) pinnedIds.push(body.id);
@@ -1763,6 +1732,28 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
         }
         return json({ query: rawQ, scope: "worker", results: hits.slice(0, lim), total: hits.length, has_more: hits.length > lim });
       }
+      if (q.get("scope") === "memory") {
+        const hits = [];
+        for (const f of memory.files || []) {
+          const title = demoMemTitle(f.text) || f.name;
+          const snippet = snipOf([title, f.name, f.text].filter(Boolean).join(" "));
+          if (snippet === null) continue;
+          hits.push({
+            id: f.name, kind: "memory", title, at: f.mod, snippet,
+            route: { scope: "memory", kind: "memory", rel: f.legacy ? f.name : "memory/" + f.name, path: f.name },
+          });
+        }
+        for (const d of memory.dreams || []) {
+          const title = demoMemTitle(d.text) || d.name;
+          const snippet = snipOf([title, d.name, d.text].filter(Boolean).join(" "));
+          if (snippet === null) continue;
+          hits.push({
+            id: "dreams/" + d.name, kind: "dream", title, at: d.mod, snippet,
+            route: { scope: "memory", kind: "dream", rel: "dreams/" + d.name, path: "dreams/" + d.name },
+          });
+        }
+        return json({ query: rawQ, scope: "memory", results: hits.slice(0, lim), total: hits.length, has_more: hits.length > lim });
+      }
       const hits = [];
       for (const e of all) {
         const topicStr = String(e.topic || "").trim();
@@ -1772,7 +1763,6 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       hits.sort((a, b) => new Date(b.at) - new Date(a.at));
       return json({ query: rawQ, results: hits.slice(0, lim), total: hits.length, has_more: hits.length > lim });
     }
-    if (p === "/api/super/lark") return json({ ready: true, who: "Alex" });
     if (p === "/api/super/integrations") {
       return json({
         integrations: [demoFeishu, demoGitHub, demoGitCLI],
@@ -1780,7 +1770,6 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
         hook_key: settings.hook_key,
         notify: {
           notify_webhook: settings.settings.notify_webhook || "",
-          notify_lark: !!settings.settings.notify_lark,
           notify_level: settings.settings.notify_level || "quiet",
         },
       });

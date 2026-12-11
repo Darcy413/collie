@@ -297,9 +297,9 @@ func TestParseReplyRejectsSplitPositionalAcrossFlags(t *testing.T) {
 		},
 		{
 			name:     "positional text split across bool flag",
-			args:     []string{"part1", "--reversible", "part2"},
+			args:     []string{"part1", "--no-copy-open", "part2"},
 			tty:      true,
-			wantSubs: []string{"split across flags", "--reversible"},
+			wantSubs: []string{"split across flags", "--no-copy-open"},
 		},
 	}
 

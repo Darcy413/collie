@@ -262,47 +262,31 @@ async function waitFor(pred, timeoutMs) {
   assert.ok(!html.includes("Send alerts via lark-cli on hub"), "old English Settings lark label must be gone");
   I18n.setLang("zh");
 
-  // ── (b) Advanced area is the sole home; managed note follows Feishu state ──
+  // ── (b) Advanced area is the sole home; legacy lark-cli toggle is retired ──
   const peers = { enabled: true, peers: [] };
   const payload = (integrations, notify) => ({ integrations: integrations, notify: notify, hook_key: "test-hook" });
   const feishuConnected = [{ kind: "feishu", name: "Feishu", enabled: true, configured: true, health: { state: "connected" } }];
 
-  html = T.integrationsHTML(payload(feishuConnected, { notify_lark: true, notify_webhook: "https://example/hook" }), peers);
-  assert.ok(html.includes('class="adv-lark-managed"'), "managed note must render when Feishu is connected");
-  assert.ok(html.includes("已由飞书机器人推送，此处仅作断连兜底"), "zh managed note copy missing");
-  assert.ok(html.includes('data-int-adv-lark'), "advanced lark switch must remain");
-  assert.ok(html.includes('aria-checked="true"'), "advanced switch must reflect persisted notify_lark");
+  html = T.integrationsHTML(payload(feishuConnected, { notify_webhook: "https://example/hook" }), peers);
+  assert.ok(!html.includes('data-int-adv-lark'), "retired legacy lark-cli fallback switch must be gone");
+  assert.ok(!html.includes('adv-lark-managed'), "retired lark-cli managed note must be gone");
   assert.ok(html.includes('id="int-adv-webhook"') && html.includes("https://example/hook"), "advanced webhook input must keep its value");
-
-  html = T.integrationsHTML(payload([{ kind: "feishu", enabled: false, configured: false }], { notify_lark: true }), peers);
-  assert.ok(!html.includes("adv-lark-managed"), "managed note must be hidden when Feishu is unconfigured/disabled");
-
-  html = T.integrationsHTML(payload([{ kind: "feishu", enabled: true, configured: true, health: { state: "connecting" } }], { notify_lark: true }), peers);
-  assert.ok(!html.includes("adv-lark-managed"), "managed note must be hidden while Feishu is still connecting");
-
-  html = T.integrationsHTML(payload([], { notify_lark: false, notify_webhook: "" }), peers);
-  assert.ok(!html.includes("adv-lark-managed"), "managed note must be hidden with no Feishu integration");
-
-  I18n.setLang("en");
-  html = T.integrationsHTML(payload(feishuConnected, { notify_lark: true }), peers);
-  assert.ok(html.includes("The Feishu bot handles pushes now — fallback only"), "en managed note copy missing");
-  I18n.setLang("zh");
 
   // ── (b2) Minimal "Always notify" switch (#t17167): exact restrained copy,
   //         shared switch markup, persisted aria state, bilingual. ──
-  html = T.integrationsHTML(payload(feishuConnected, { notify_lark: true, notify_webhook: "https://example/hook", always_notify: true }), peers);
+  html = T.integrationsHTML(payload(feishuConnected, { notify_webhook: "https://example/hook", always_notify: true }), peers);
   assert.ok(html.includes("data-int-adv-always"), "always-notify switch must render in the advanced area");
   assert.ok(html.includes('class="switch" role="switch" aria-checked="true" aria-label="始终推送" data-int-adv-always'),
     "zh always switch must reuse the shared switch markup and reflect always_notify=true");
   assert.ok(html.includes(">始终推送<"), "zh title must be the minimal 始终推送");
   assert.ok(html.includes("Web 在线时也推送"), "zh subtitle must be the one-line Web-active hint");
 
-  html = T.integrationsHTML(payload([], { notify_lark: false, notify_webhook: "", always_notify: false }), peers);
+  html = T.integrationsHTML(payload([], { notify_webhook: "", always_notify: false }), peers);
   assert.ok(html.includes('aria-checked="false" aria-label="始终推送" data-int-adv-always'),
     "always switch must render off (aria-checked=false) when always_notify is false/absent");
 
   I18n.setLang("en");
-  html = T.integrationsHTML(payload(feishuConnected, { notify_lark: true, always_notify: true }), peers);
+  html = T.integrationsHTML(payload(feishuConnected, { always_notify: true }), peers);
   assert.ok(html.includes('class="switch" role="switch" aria-checked="true" aria-label="Always notify" data-int-adv-always'),
     "en always switch aria-label/state missing");
   assert.ok(html.includes(">Always notify<"), "en title must be the minimal Always notify");
@@ -312,7 +296,7 @@ async function waitFor(pred, timeoutMs) {
   // ── (c) Settings autosave must passthrough persisted channels with no form controls ──
   const WEBHOOK = "https://open.feishu.cn/open-apis/bot/v2/hook/regression";
   const form1 = fakeForm({ notify_level: ctrl("quiet") });
-  const initial1 = Object.assign({}, baseSettings, { notify_lark: true, notify_webhook: WEBHOOK, notify_level: "quiet", always_notify: true });
+  const initial1 = Object.assign({}, baseSettings, { notify_webhook: WEBHOOK, notify_level: "quiet", always_notify: true });
   const saver1 = T.createSettingsAutoSaver(form1, initial1); // construction runs collect(): must not touch missing controls
   form1.notify_level.value = "normal";
   const before1 = postBodies.length;
@@ -320,7 +304,6 @@ async function waitFor(pred, timeoutMs) {
   await waitFor(() => postBodies.length > before1, 2000);
   assert.ok(postBodies.length > before1, "Settings autosave POST must be captured");
   const sent1 = JSON.parse(postBodies[postBodies.length - 1]);
-  assert.equal(sent1.settings.notify_lark, true, "Settings save must passthrough notify_lark=true");
   assert.equal(sent1.settings.notify_webhook, WEBHOOK, "Settings save must passthrough notify_webhook unchanged");
   assert.equal(sent1.settings.always_notify, true, "Settings save must passthrough always_notify=true");
   assert.equal(sent1.settings.notify_level, "normal", "the changed notify_level must still be sent");
@@ -328,14 +311,13 @@ async function waitFor(pred, timeoutMs) {
 
   // Falsy channel values must round-trip as false / "" rather than being dropped.
   const form2 = fakeForm({ reply_chars: ctrl("200") });
-  const initial2 = Object.assign({}, baseSettings, { notify_lark: false, notify_webhook: "", reply_chars: 200, always_notify: false });
+  const initial2 = Object.assign({}, baseSettings, { notify_webhook: "", reply_chars: 200, always_notify: false });
   const saver2 = T.createSettingsAutoSaver(form2, initial2);
   form2.reply_chars.value = "321";
   const before2 = postBodies.length;
   saver2.flush();
   await waitFor(() => postBodies.length > before2, 2000);
   const sent2 = JSON.parse(postBodies[postBodies.length - 1]);
-  assert.equal(sent2.settings.notify_lark, false, "Settings save must passthrough notify_lark=false");
   assert.equal(sent2.settings.notify_webhook, "", "Settings save must passthrough empty notify_webhook");
   assert.equal(sent2.settings.always_notify, false, "Settings save must passthrough always_notify=false");
   assert.equal(sent2.settings.reply_chars, 321, "unrelated changed field must still be sent");
@@ -390,19 +372,16 @@ func TestSettingsSavePreservesNotifyChannels(t *testing.T) {
 
 	const webhook = "https://open.feishu.cn/open-apis/bot/v2/hook/notify-dedup-regression"
 
-	// 1) Advanced section is the sole home: save webhook then the lark fallback
-	//    switch, each as a full-struct spread (mirrors the app.js handlers).
+	// 1) Advanced section is the sole home: save webhook + always_notify
+	//    each as a full-struct spread (mirrors the app.js handlers).
 	cur := getSettings()
 	cur.NotifyWebhook = webhook
-	saveSettings(cur)
-
-	cur = getSettings()
-	cur.NotifyLark = true
+	cur.AlwaysNotify = true
 	saveSettings(cur)
 
 	got := getSettings()
-	if !got.NotifyLark {
-		t.Fatal("advanced lark switch did not persist notify_lark=true")
+	if !got.AlwaysNotify {
+		t.Fatal("advanced always_notify switch did not persist always_notify=true")
 	}
 	if got.NotifyWebhook != webhook {
 		t.Fatalf("notify_webhook = %q, want %q", got.NotifyWebhook, webhook)
@@ -418,8 +397,8 @@ func TestSettingsSavePreservesNotifyChannels(t *testing.T) {
 	if after.NotifyLevel != "normal" {
 		t.Fatalf("notify_level = %q, want normal", after.NotifyLevel)
 	}
-	if !after.NotifyLark {
-		t.Fatal("Settings save cleared notify_lark — frontend must passthrough the persisted value")
+	if !after.AlwaysNotify {
+		t.Fatal("Settings save cleared always_notify — frontend must passthrough the persisted value")
 	}
 	if after.NotifyWebhook != webhook {
 		t.Fatalf("Settings save changed/cleared notify_webhook = %q, want %q", after.NotifyWebhook, webhook)
@@ -428,11 +407,11 @@ func TestSettingsSavePreservesNotifyChannels(t *testing.T) {
 	// 3) Lock the whole-struct replacement semantics that make the passthrough
 	//    mandatory: a client POSTing zero channel values does replace them.
 	zero := getSettings()
-	zero.NotifyLark = false
+	zero.AlwaysNotify = false
 	zero.NotifyWebhook = ""
 	saveSettings(zero)
 	cleared := getSettings()
-	if cleared.NotifyLark || cleared.NotifyWebhook != "" {
-		t.Fatalf("zero-value full struct should replace channels: notify_lark=%v notify_webhook=%q", cleared.NotifyLark, cleared.NotifyWebhook)
+	if cleared.AlwaysNotify || cleared.NotifyWebhook != "" {
+		t.Fatalf("zero-value full struct should replace channels: always_notify=%v notify_webhook=%q", cleared.AlwaysNotify, cleared.NotifyWebhook)
 	}
 }

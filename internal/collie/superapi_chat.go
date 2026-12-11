@@ -424,7 +424,6 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 		Options               []string `json:"options"`
 		Files                 []string `json:"files"`
 		Check                 bool     `json:"check"`
-		Reversible            bool     `json:"reversible"`
 		SourceLabel           string   `json:"source_label"`
 		SourceURL             string   `json:"source_url"`
 		SourceHandoff         bool     `json:"source_handoff"`
@@ -465,7 +464,7 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 		Label:   body.SourceLabel,
 		URL:     body.SourceURL,
 		Handoff: body.SourceHandoff,
-	}, body.NoCopyOpen, topic, body.Reversible, scan, scope)
+	}, body.NoCopyOpen, topic, scan, scope)
 	if err != nil {
 		log.Printf("super reply: %v", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]any{

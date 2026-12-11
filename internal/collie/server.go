@@ -489,7 +489,6 @@ func pairedDeviceAllowed(r *http.Request, d *Device) bool {
 		"POST /api/super/report", "POST /api/super/reply", "POST /api/super/react",
 		"POST /api/super/subscribe", "POST /api/super/stop", "POST /api/super/answer",
 		"POST /api/super/spawn", "POST /api/super/send", "POST /api/super/say",
-		"POST /api/super/apply-recommended", // checked in the handler
 		"GET /api/super/show/{id}", "GET /api/super/list", "GET /api/super/worker/{name}",
 		"GET /api/super/pins", "GET " + topicListPath, "GET /api/super/engines",
 		"GET /api/super/triggers", "GET /api/super/events", "GET /api/super/search",

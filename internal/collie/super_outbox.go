@@ -25,7 +25,7 @@ func (sp *Super) queueNotifyLocked(role, text, tone string, re *Quote, check boo
 
 func (sp *Super) queueNotifyWithOriginLocked(role, text, tone string, re *Quote, check, externalOrigin bool, opts ...string) bool {
 	hasFeishuWS := sp.feishu != nil && sp.feishu.CanSendFallback()
-	if sp.st.Settings.NotifyWebhook == "" && !sp.st.Settings.NotifyLark && !hasFeishuWS {
+	if sp.st.Settings.NotifyWebhook == "" && !hasFeishuWS {
 		return false
 	}
 	if sp.st.Settings.NotifyLevel == "quiet" && role == "collie" && len(opts) == 0 && !check && !externalOrigin {
@@ -363,7 +363,7 @@ func (sp *Super) sendNotifications() {
 		sp.mu.Unlock()
 		return
 	}
-	url, toLark := sp.st.Settings.NotifyWebhook, sp.st.Settings.NotifyLark
+	url := sp.st.Settings.NotifyWebhook
 	alwaysNotify := sp.st.Settings.AlwaysNotify
 	looking := time.Since(sp.seenAt) < 75*time.Second
 	seenURL := sp.seenURL
@@ -397,10 +397,6 @@ func (sp *Super) sendNotifications() {
 				log.Printf("notify feishu ws: %v", err)
 			}
 		}
-	} else if toLark {
-		if err := larkSend(notices, link); err != nil {
-			log.Printf("notify lark: %v", err)
-		}
 	}
 	if url == "" {
 		return
@@ -428,14 +424,13 @@ const pendingMaxAge = 24 * time.Hour
 // PendingItem is one active Collie message in chat:main (--opt or --check)
 // within pendingMaxAge that still awaits the human's answer or acknowledgement.
 type PendingItem struct {
-	ID         string    `json:"id"`
-	At         time.Time `json:"at"`
-	Summary    string    `json:"summary"`
-	Topic      string    `json:"topic,omitempty"`
-	Options    []string  `json:"options,omitempty"`
-	Check      bool      `json:"check,omitempty"`
-	Reversible bool      `json:"reversible,omitempty"`
-	Kind       string    `json:"kind,omitempty"` // "opt" | "check"
+	ID      string    `json:"id"`
+	At      time.Time `json:"at"`
+	Summary string    `json:"summary"`
+	Topic   string    `json:"topic,omitempty"`
+	Options []string  `json:"options,omitempty"`
+	Check   bool      `json:"check,omitempty"`
+	Kind    string    `json:"kind,omitempty"` // "opt" | "check"
 }
 
 // PinnedItem is one message in chat:main manually pinned by the human for
@@ -594,11 +589,6 @@ func (sp *Super) Pin(id string, pinned bool) error {
 		}
 	}
 	return nil
-}
-
-// Later is kept as a one-release compatibility alias for Pin.
-func (sp *Super) Later(id string, on bool) error {
-	return sp.Pin(id, on)
 }
 
 var errTopicRequired = errors.New("topic is required")

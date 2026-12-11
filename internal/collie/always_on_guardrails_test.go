@@ -592,21 +592,22 @@ func TestDeferredApprovalTokensLifecycleChannelsPersistenceAndRace(t *testing.T)
 	hubA.sup.nowFn = nil
 	hubA.sup.mu.Unlock()
 
-	// 8) Reversible batch ApplyRecommended activates token & authorizes real peer send!
+	// 8) Picking an approval option activates the token & authorizes real peer send!
 	_, revDraftRaw := hubA.doOwner("POST", "/api/super/reply", map[string]any{
-		"text":       "同步上线知会给好狗友",
-		"options":    []string{"按推荐发知会", "跳过"},
-		"reversible": true,
+		"text":    "同步上线知会给好狗友",
+		"options": []string{"按推荐发知会", "跳过"},
 	})
 	var revDraft struct{ Entry string }
 	_ = json.Unmarshal(revDraftRaw, &revDraft)
-	rBatch, bBatch := hubA.doOwner("POST", "/api/super/apply-recommended", map[string]any{"ids": []string{revDraft.Entry}})
-	if rBatch.StatusCode != 200 {
-		t.Fatalf("apply-recommended failed: %d %s", rBatch.StatusCode, bBatch)
+	rPick, bPick := hubA.doOwner("POST", "/api/super/say", map[string]any{
+		"re": revDraft.Entry, "pick": true, "text": "按推荐发知会",
+	})
+	if rPick.StatusCode != 200 {
+		t.Fatalf("pick approval option failed: %d %s", rPick.StatusCode, bPick)
 	}
 	revTokRec, _ := hubA.sup.approvalStatusForEntry(revDraft.Entry)
 	if revTokRec.Status != approvalStatusActive {
-		t.Fatalf("apply-recommended must activate approval token, got %+v", revTokRec)
+		t.Fatalf("pick must activate approval token, got %+v", revTokRec)
 	}
 	rPeerOK, bPeerOK := hubA.doOwner("POST", "/api/super/peers/"+peerBOnA+"/send", map[string]any{
 		"topic_id": "deploy-fyi",

@@ -533,7 +533,6 @@ func TestFlushDeepSnapshotAndConcurrentRace(t *testing.T) {
 		NextRun: now, LastRun: &lastRun, Enabled: true, FireCount: 1,
 		Runs: []TimerRun{{TriggerID: "t1", FiredAt: now, EndedAt: &runEnd, Status: timerRunStatusRunning, Summary: "init"}},
 	}}
-	sp.st.Policies = []Policy{{Source: "webhook:github", Action: "candidate", Allow: []string{"alice"}}}
 	sp.st.Settings.RouterArgs = []string{"--fast"}
 	sp.st.Settings.EngineOverrides = map[string]EngineLaunchOverride{
 		"claude": {Command: "custom-claude", Args: []string{"-v"}, Env: map[string]string{"A": "1"}},
@@ -577,7 +576,6 @@ func TestFlushDeepSnapshotAndConcurrentRace(t *testing.T) {
 			sp.st.Timers[0].Runs[0].Status = timerRunStatusReplied
 			sp.st.Timers[0].Runs[0].Summary = fmt.Sprintf("run-%d", i)
 			*sp.st.Timers[0].Runs[0].EndedAt = ts
-			sp.st.Policies[0].Allow[0] = fmt.Sprintf("u-%d", i)
 			sp.st.Settings.RouterArgs[0] = fmt.Sprintf("--arg-%d", i)
 			ov := sp.st.Settings.EngineOverrides["claude"]
 			ov.Args[0] = fmt.Sprintf("-a%d", i)

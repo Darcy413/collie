@@ -178,22 +178,18 @@ func TestNotebookAndMemoryAPIOKRIntegration(t *testing.T) {
 		t.Fatalf("unexpected plans list: %+v", nb.Plans)
 	}
 
-	// GET /api/super/memory?summary=1 serves okr.md and okr-done.md as summary_only (on-demand),
-	// while keeping the structured okr field intact for notebook/UI consumers.
+	// GET /api/super/memory?summary=1 serves okr.md and okr-done.md as summary_only (on-demand)
+	// without redundantly recomputing the notebook's structured okr summary.
 	memRec := call("GET", "/api/super/memory?summary=1", nil)
 	if memRec.Code != 200 {
 		t.Fatalf("GET /api/super/memory?summary=1 = %d", memRec.Code)
 	}
 	var memOut struct {
-		Files   []*memFile   `json:"files"`
-		OKR     *notebookOKR `json:"okr"`
-		UpFront int64        `json:"up_front"`
+		Files   []*memFile `json:"files"`
+		UpFront int64      `json:"up_front"`
 	}
 	if err := json.Unmarshal(memRec.Body.Bytes(), &memOut); err != nil {
 		t.Fatal(err)
-	}
-	if memOut.OKR == nil || !memOut.OKR.Exists || !memOut.OKR.DoneExists || memOut.OKR.Counts.Total != 3 {
-		t.Fatalf("memory API okr field unexpected: %+v", memOut.OKR)
 	}
 	if memOut.UpFront != int64(len("# Rules\n")) {
 		t.Fatalf("memory API up_front = %d, want %d (excluding okr.md)", memOut.UpFront, len("# Rules\n"))

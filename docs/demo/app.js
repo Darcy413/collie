@@ -7961,7 +7961,7 @@
       msgStatesFingerprint(sup.msg_states),
       workerStateFingerprint(),
       superThreadWorkerFingerprint(),
-      pend.map((p) => `${p.id}:${pendingKindOf(p)}:${p.reversible ? 1 : 0}`).join(","),
+      pend.map((p) => `${p.id}:${pendingKindOf(p)}`).join(","),
       (state.agents || []).filter(isAgentPendingAskVisible).map((a) => a.pane_id || a.id || "").join(","),
       clapLocalFingerprint(),
       downvoteLocalFingerprint(),
@@ -16818,7 +16818,7 @@
   let searchQuery = "", searchHits = [], searchTotal = 0, searchHasMore = false, searchIdx = -1;
   let searchTasks = [], searchTasksExpanded = false, searchFlat = [];
   {
-    let searchWorkers = null, searchPending = false;
+    let searchWorkers = null, searchMemories = null, searchPending = false;
     const btn = $("#super-search-btn"), wrap = $("#super-search"), card = $("#super-search-card"), input = $("#super-search-input");
     const clearBtn = $("#super-search-clear"), closeBtn = $("#super-search-close");
     const metaEl = $("#super-search-meta"), panel = $("#super-search-panel");
@@ -16867,14 +16867,19 @@
       if (queryChanged) {
         searchTasksExpanded = false;
         searchWorkers = null;
+        searchMemories = null;
       }
       if (opts.workers !== undefined) searchWorkers = opts.workers;
+      if (opts.memories !== undefined) searchMemories = opts.memories;
       searchPending = !!opts.pendingRemote;
       const isEmptyQuery = !q;
       const workerHasMore = !!searchWorkers?.has_more;
+      const memResults = !isEmptyQuery && Array.isArray(searchMemories?.results) ? searchMemories.results : [];
+      const memTotal = !isEmptyQuery ? (Number(searchMemories?.total) || memResults.length) : 0;
+      const memHasMore = !isEmptyQuery && !!searchMemories?.has_more;
       searchTasks = isEmptyQuery ? collectArchivedWorkerTasks() : searchTasksLocal(q, searchWorkers?.results);
       if (headEl) headEl.hidden = true;
-      if ((isEmptyQuery || searchPending) && !searchTasks.length && !searchHits.length) {
+      if ((isEmptyQuery || searchPending) && !searchTasks.length && !searchHits.length && !memResults.length) {
         searchFlat = [];
         if (metaEl) {
           metaEl.hidden = true;
@@ -16888,9 +16893,9 @@
       }
       const shownTasks = searchTasksExpanded ? searchTasks : searchTasks.slice(0, SEARCH_TASK_COLLAPSED_N);
       const chatTotal = searchTotal || searchHits.length;
-      const totalCombined = searchTasks.length + chatTotal;
-      const shownCombined = shownTasks.length + searchHits.length;
-      if (!isEmptyQuery && !shownTasks.length && !searchHits.length) {
+      const totalCombined = searchTasks.length + chatTotal + memTotal;
+      const shownCombined = shownTasks.length + searchHits.length + memResults.length;
+      if (!isEmptyQuery && !shownTasks.length && !searchHits.length && !memResults.length) {
         searchFlat = [];
         if (metaEl) {
           metaEl.hidden = false;
@@ -16905,7 +16910,7 @@
         input?.removeAttribute("aria-activedescendant");
         return;
       }
-      const partial = !searchPending && (searchHasMore || shownTasks.length < searchTasks.length);
+      const partial = !searchPending && (searchHasMore || memHasMore || shownTasks.length < searchTasks.length);
       const shownCount = searchPending ? shownTasks.length : shownCombined;
       const totalCount = searchPending ? searchTasks.length : totalCombined;
       if (metaEl) {
@@ -16932,7 +16937,7 @@
       const parts = [];
       let optIdx = 0;
       if (searchHits.length) {
-        if (shownTasks.length) {
+        if (shownTasks.length || memResults.length) {
           parts.push(`<div class="ss-group-head" role="presentation"><span>${esc(tx("search.groupChats", "对话"))}</span></div>`);
         }
         searchHits.forEach((h) => {
@@ -16993,6 +16998,23 @@
         </button>`);
         });
       }
+      if (memResults.length) {
+        parts.push(`<div class="ss-group-head${searchHits.length || shownTasks.length ? " has-sep" : ""}" role="presentation"><span>${esc(tx("search.groupMemory", "记忆"))}</span></div>`);
+        memResults.forEach((m, mi) => {
+          const idx = optIdx++;
+          const route = m.route || {};
+          const memPath = String(route.path || m.id || "").trim();
+          searchFlat.push({ kind: "memory", key: "m:" + (memPath || idx), memory: m });
+          const titleStr = String(m.title || memPath || "").trim();
+          const pathBadge = memPath && memPath !== titleStr ? `<span class="ss-src" title="${esc(memPath)}">${esc(memPath)}</span>` : "";
+          const at = +new Date(m.at) || 0;
+          const snipHtml = m.snippet ? `<div class="ss-snip">${highlightSnippet(m.snippet, q)}</div>` : "";
+          parts.push(`<button type="button" class="ss-item" id="ss-opt-${idx}" role="option" aria-selected="false" data-mem-idx="${mi}">
+          <div class="ss-top"><span class="ss-who task">${highlightTermsHTML(titleStr, q)}</span>${pathBadge}<span class="ss-when"${at ? ` title="${esc(fullTime(at))}"` : ""}>${esc(at ? sepTime(at) : "")}</span></div>
+          ${snipHtml}
+        </button>`);
+        });
+      }
       if (prevKey) {
         const preserved = searchFlat.findIndex((x) => x.key === prevKey);
         searchIdx = preserved >= 0 ? preserved : 0;
@@ -17036,14 +17058,16 @@
         return res.json();
       };
       const { textQuery } = parseTaskStatusPrefix(q);
-      const [chat, workers] = await Promise.allSettled([
+      const [chat, workers, memories] = await Promise.allSettled([
         fetchScope(q, 30),
         textQuery ? fetchScope(textQuery, 50, "worker") : null,
+        textQuery ? fetchScope(textQuery, 8, "memory") : null,
       ]);
       if (seq !== searchSeq || input.value.trim() !== q) return;
       const data = chat.status === "fulfilled" ? chat.value : null;
       renderSearchResults(q, data?.results, data?.total, data?.has_more, {
         workers: workers.status === "fulfilled" ? workers.value : null,
+        memories: memories.status === "fulfilled" ? memories.value : null,
       });
     };
     let searchCloseTimer = 0;
@@ -17073,7 +17097,7 @@
       if (q) {
         if (q === searchQuery && !searchPending && (searchFlat.length || !panel.hidden)) showSearchPanel();
         else {
-          renderSearchResults(q, [], 0, false, { pendingRemote: true, workers: null });
+          renderSearchResults(q, [], 0, false, { pendingRemote: true, workers: null, memories: null });
           runSuperSearch(q);
         }
       } else {
@@ -17181,7 +17205,7 @@
         clearTimeout(searchTimer);
         searchAbort?.abort();
         searchSeq++;
-        renderSearchResults(q, preloaded.results, preloaded.total || preloaded.results.length, !!preloaded.has_more, { workers: null });
+        renderSearchResults(q, preloaded.results, preloaded.total || preloaded.results.length, !!preloaded.has_more, { workers: null, memories: null });
         ensureHistoryLoaded();
         return true;
       }
@@ -17232,6 +17256,13 @@
         targetId: hit.targetId || "",
         expectKbDismiss,
       });
+    };
+    const selectSearchMemory = (m) => {
+      if (!m) return;
+      const q = searchQuery;
+      closeSuperSearch(false);
+      if (document.activeElement === input) input?.blur();
+      openMemoryFromSearch(m, q);
     };
     const searchIme = trackIME(input);
     const scheduleSearchInput = () => {
@@ -17300,6 +17331,7 @@
         if (q === searchQuery && searchFlat.length) {
           const active = searchFlat[Math.max(0, searchIdx)];
           if (active?.kind === "task") selectSearchTask(active.task);
+          else if (active?.kind === "memory") selectSearchMemory(active.memory);
           else if (active?.kind === "hit" && active.hit?.id) selectSearchHit({ id: active.hit.id, targetId: active.hit.target_id || "" });
         } else if (q) {
           clearTimeout(searchTimer);
@@ -17332,6 +17364,16 @@
         if (Number.isInteger(ti) && shown[ti]) {
           e.preventDefault();
           selectSearchTask(shown[ti]);
+          return;
+        }
+      }
+      const memItem = e.target.closest(".ss-item[data-mem-idx]");
+      if (memItem) {
+        const mi = Number(memItem.dataset.memIdx);
+        const mems = Array.isArray(searchMemories?.results) ? searchMemories.results : [];
+        if (Number.isInteger(mi) && mems[mi]) {
+          e.preventDefault();
+          selectSearchMemory(mems[mi]);
           return;
         }
       }
@@ -19913,7 +19955,7 @@
     const list = Array.isArray(intPayload?.integrations) ? intPayload.integrations : [];
     if (list.some((x) => x && x.enabled && x.configured && (x.health?.state === "connected" || x.health?.state === "ok"))) return true;
     const st = autoCache?.settings?.data?.settings;
-    if (st && (st.notify_lark || String(st.notify_webhook || "").trim())) return true;
+    if (st && String(st.notify_webhook || "").trim()) return true;
     return false;
   }
   function hasAnyPairedPhone() {
@@ -25647,8 +25689,8 @@
   function pendingKindRank(p) {
     const k = typeof p === "string" ? p : pendingKindOf(p);
     if (k === "ask") return 0;
-    if (k === "opt") return p?.reversible ? 2 : 1;
-    return 3;
+    if (k === "opt") return 1;
+    return 2;
   }
   function optimisticallyResolved(p, list = chatEntries()) {
     const id = typeof p === "string" ? p : p?.id;
@@ -25673,7 +25715,7 @@
     const out = [];
     for (let i = 0; i < list.length; i++) {
       const p = list[i];
-      if (!p?.id || p.kind === "later") continue;
+      if (!p?.id) continue;
       if (delKey && isPendingChatDelete(p.id)) continue;
       if (optimisticallyResolved(p, entries)) continue;
       out.push(p);
@@ -26356,7 +26398,6 @@
   let settingsCacheGen = 0;
   let pluginsFetchPromise = null;
   let pluginsFetchGen = 0;
-  let larkCache = { at: 0, data: null, promise: null };
 
   function applyAutoBodyMode(body, tab) {
     if (!body) return;
@@ -26466,38 +26507,6 @@
     };
     if (typeof requestIdleCallback === "function") requestIdleCallback(run, { timeout: 1200 });
     else setTimeout(run, 350);
-  }
-
-  function formatLarkStatusText(l, mode) {
-    if (!l) return "";
-    if (mode === "integrations") {
-      return l.ready ? tx("int.larkReadyInt", "已就绪：发给 {who}（以机器人身份）", { who: l.who || tx("int.larkLocalUser", "本机登录用户") }) : tx("int.larkProblemInt", "{problem}，当前不可用", { problem: l.problem });
-    }
-    return l.ready ? tx("int.larkReadySet", "发给 {who}（以机器人身份）", { who: l.who || tx("int.larkCliUser", "lark-cli 登录的人") }) : tx("int.larkProblemSet", "{problem}，所以不会发", { problem: l.problem });
-  }
-
-  function loadLarkStatus(sel, mode, fresh = false) {
-    const apply = (l) => {
-      const el = $(sel);
-      if (el && l) el.textContent = formatLarkStatusText(l, mode);
-    };
-    if (!fresh && larkCache.data && Date.now() - larkCache.at < 60000) {
-      apply(larkCache.data);
-      return;
-    }
-    if (!fresh && larkCache.promise) {
-      larkCache.promise.then(apply).catch(() => {});
-      return;
-    }
-    const p = api(fresh ? "/api/super/lark?fresh" : "/api/super/lark").then((l) => {
-      larkCache = { at: Date.now(), data: l, promise: null };
-      apply(l);
-      return l;
-    }).catch(() => {
-      larkCache.promise = null;
-      return null;
-    });
-    if (!fresh) larkCache.promise = p;
   }
 
   let autoScrollRAF = 0;
@@ -26625,6 +26634,7 @@
       restoreAutoScroll(body, restore);
       if (autoTab === "inbox") setupInboxInfiniteScroll(body);
       if (autoTab === "timers") focusPendingTimerRow(body);
+      if (autoTab === "memory") focusPendingMemoryCard(body);
       if (typeof requestAnimationFrame === "function") {
         autoOpenRAF = requestAnimationFrame(() => {
           autoOpenRAF = 0;
@@ -26635,6 +26645,7 @@
       }
     } else if (renderAutoTabFromCache(body, autoTab, restore)) {
       if (autoTab === "timers") focusPendingTimerRow(body);
+      if (autoTab === "memory") focusPendingMemoryCard(body);
       if (typeof requestAnimationFrame === "function") {
         autoOpenRAF = requestAnimationFrame(() => {
           autoOpenRAF = 0;
@@ -27344,7 +27355,6 @@
               if (advOpen) {
                 const d = body.querySelector("#int-adv-fold");
                 if (d) d.open = true;
-                loadLarkStatus("#int-adv-lark-who", "integrations", false);
               }
             }, sameInt, ".int-foot");
             applyAfter(keepTop);
@@ -28159,7 +28169,6 @@
     const builtinLive = (plg || plgLoading) ? live.filter((x) => x.extra?.provider_type !== "cli") : live;
     const notify = r?.notify || {};
     const hasWebhook = !!String(notify.notify_webhook || "").trim();
-    const feishuManaged = live.some((x) => x.kind === "feishu" && intEffectiveState(x) === "connected");
     const peerInfo = peerCardSummary(pr);
     const peerList = Array.isArray(pr?.peers) ? pr.peers : [];
     const summaryText = integrationsSummaryText(r, pr, plg, plgLoading);
@@ -28167,9 +28176,7 @@
     const hookURL = `${hookOrigin}/hooks/ci?key=${encodeURIComponent(r?.hook_key || "")}`;
     const advPill = hasWebhook
       ? `<span class="sdot connected" aria-hidden="true"></span><span style="color:var(--fg);font-weight:500">${esc(tx("int.advConfigured", "已配置推送"))}</span>`
-      : notify.notify_lark
-        ? `<span class="sdot disabled" aria-hidden="true"></span><span>${esc(tx("int.advFallback", "仅兜底开启"))}</span>`
-        : `<span class="sdot unconfigured" aria-hidden="true"></span><span>${esc(tx("int.advNone", "未配置"))}</span>`;
+      : `<span class="sdot unconfigured" aria-hidden="true"></span><span>${esc(tx("int.advNone", "未配置"))}</span>`;
 
     const peerCard = `<article class="int-card is-peer-featured" id="peer-int-card">
         <div class="int-card-top">
@@ -28253,7 +28260,7 @@
       <details class="adv-fold" id="int-adv-fold">
         <summary>
           <span class="adv-sum-title">${esc(tx("int.advTitle", "自定义通知与本地脚本（高级）"))}</span>
-          <span class="adv-sum-desc">${esc(tx("int.advDesc", "单向群机器人推送 · 本地脚本触发入口 · 旧版 lark-cli 兜底"))}</span>
+          <span class="adv-sum-desc">${esc(tx("int.advDesc", "单向群机器人推送 · 本地脚本触发入口"))}</span>
           <span class="adv-sum-right">${advPill}</span>
         </summary>
         <div class="adv-inner">
@@ -28277,16 +28284,6 @@
                 <button type="button" class="btn ghost small" data-copy="${esc(hookURL)}">${esc(tx("common.copy", "复制"))}</button>
                 <button type="button" class="btn ghost small" data-copy-hook-ai>${esc(tx("int.advScriptCopyAi", "复制 AI 提示词"))}</button>
               </div>
-            </div>
-          </div>
-          <div class="adv-block">
-            <div class="int-toggle-row">
-              <div class="tl">
-                <b>${esc(tx("int.advLarkTitle", "保留本机 lark-cli 单向提醒作为兜底"))}</b>
-                <small>${esc(tx("int.advLarkHint", "仅在未启用上方「飞书机器人」长连接时生效，启用长连接后会自动接管双向卡片推送。"))}<span id="int-adv-lark-who"></span></small>
-                ${feishuManaged ? `<small class="adv-lark-managed"><span class="adv-lark-managed-dot" aria-hidden="true"></span>${esc(tx("int.advLarkManagedNote", "已由飞书机器人推送，此处仅作断连兜底"))}</small>` : ""}
-              </div>
-              <button type="button" class="switch" role="switch" aria-checked="${notify.notify_lark ? "true" : "false"}" aria-label="${esc(tx("int.advLarkAria", "保留本机 lark-cli 兜底"))}" data-int-adv-lark></button>
             </div>
           </div>
           <div class="adv-block">
@@ -36353,7 +36350,7 @@
     if (!content) return;
     const soft = !!content.innerHTML && gmLive();
     const prevOpen = opts.preserveOpen ? snapshotOpenMemoryKeys(content) : null;
-    const useStaged = !memQuery.trim() && !soft && !opts.sync && !opts.preserveOpen && !opts.restorePreSearch
+    const useStaged = !memQuery.trim() && !pendingMemoryFocus && !soft && !opts.sync && !opts.preserveOpen && !opts.restorePreSearch
       && !(opts.restore?.scrollTop > 0) && typeof requestAnimationFrame === "function"
       && typeof content.insertAdjacentHTML === "function";
     const res = renderMemoryHTML(r, memQuery, { staged: useStaged });
@@ -36404,6 +36401,7 @@
       }
     }
     applyMemoryHighlights(content, memQueryTerms(memQuery));
+    focusPendingMemoryCard(body);
     if (useStaged && Array.isArray(res.deferred) && res.deferred.length) {
       const queue = [...res.deferred];
       const gen = memRenderGen;
@@ -36511,6 +36509,49 @@
       preserveOpen: !wasSearching && !nowSearching,
       restorePreSearch: wasSearching && !nowSearching,
     });
+  }
+
+  var pendingMemoryFocus = null;
+  function openMemoryFromSearch(hit, query = "") {
+    const hitRoute = hit?.route || {};
+    const rawPath = String(hitRoute.path || hit?.id || "").trim();
+    if (!rawPath) return;
+    const isDream = hit?.kind === "dream" || hitRoute.kind === "dream" || rawPath.startsWith("dreams/");
+    const path = isDream ? rawPath.replace(/^dreams\//, "") : rawPath.replace(/^memory\//, "");
+    pendingMemoryFocus = {
+      key: (isDream ? "dream:" : "file:") + path,
+      path,
+      kind: isDream ? "dream" : "file",
+      query: String(query || "").trim(),
+    };
+    autoTab = "memory";
+    store.set("autoTab", autoTab);
+    if (view === "auto") {
+      openAuto();
+      focusPendingMemoryCard($("#auto-body"));
+    } else {
+      location.hash = "#/auto?tab=memory";
+      route();
+    }
+  }
+  function focusPendingMemoryCard(body) {
+    const target = pendingMemoryFocus;
+    if (!target || !body || view !== "auto" || autoTab !== "memory") return false;
+    const escKey = typeof CSS !== "undefined" && CSS.escape ? CSS.escape(target.key) : target.key.replace(/["\\]/g, "\\$&");
+    const card = body.querySelector?.(`details[data-mem-key="${escKey}"]`);
+    if (card) {
+      pendingMemoryFocus = null;
+      card.open = true;
+      hydrateMemoryFold(card);
+      const reduced = typeof prefersReducedMotion === "function" && prefersReducedMotion();
+      card.scrollIntoView?.({ behavior: reduced ? "auto" : "smooth", block: "center" });
+      return true;
+    }
+    if (memData && !memQuery.trim() && (target.query || target.path)) {
+      setMemoryQuery(target.query || target.path, { syncInput: true });
+      return true;
+    }
+    return false;
   }
 
   const PROVIDER_DISPLAY_NAMES = {
@@ -38112,12 +38153,12 @@
 
   let latestSettingsBase = null;
   // Notification settings are saved from several panels (#/prefs 「通知与渠道」的
-  // notify_level、自动化 → 接入的 notify_lark / notify_webhook / always_notify), but every
+  // notify_level、自动化 → 接入的 notify_webhook / always_notify), but every
   // autosave closure keeps its own `base` snapshot taken at bind/render time. A save that
   // lands in another panel would then be silently written back by the next autosave of an
   // untouched field, so every successful settings write pushes the notification keys into
   // all live bases.
-  const NOTIFY_BASE_KEYS = ["notify_level", "notify_lark", "notify_webhook", "always_notify", "auto_update", "delegate_decision_enabled", "delegate_decision_label"];
+  const NOTIFY_BASE_KEYS = ["notify_level", "notify_webhook", "always_notify", "auto_update", "delegate_decision_enabled", "delegate_decision_label"];
   const notifyBaseSync = new Set();
   function absorbNotifySettings(target, settings) {
     if (!target || !settings || typeof settings !== "object") return;
@@ -38228,7 +38269,6 @@
           if (pcPrompt) pc.prompt = pcPrompt;
           return pc;
         })(),
-        notify_lark: !!base.notify_lark,
         notify_webhook: String(base.notify_webhook || ""),
         always_notify: !!base.always_notify,
         notify_level: form.notify_level ? form.notify_level.value : (base.notify_level || "quiet"),
@@ -38736,9 +38776,6 @@
       loadMoreEndedTimers(d, { reset: true });
       return;
     }
-    if (d.id === "int-adv-fold") {
-      loadLarkStatus("#int-adv-lark-who", "integrations", false);
-    }
   }, true);
 
   $("#auto-body").addEventListener("submit", async (e) => {
@@ -38843,7 +38880,6 @@
           const d = $("#int-adv-fold");
           if (d) {
             d.open = true;
-            loadLarkStatus("#int-adv-lark-who", "integrations", false);
           } else if (tries < 25) {
             setTimeout(() => openAdvFold(tries + 1), 100);
           }
@@ -38977,19 +39013,6 @@
         toast(res.message || tx("int.advWebhookTestSent", "测试提醒已发送"));
       } catch (err) { toast(err.message, "attn"); }
       finally { t.disabled = false; }
-      return;
-    }
-    if (t.hasAttribute("data-int-adv-lark")) {
-      const next = t.getAttribute("aria-checked") !== "true";
-      gmSw(t, next, 1);
-      try {
-        const cur = await fetchSettingsCached();
-        const res = await api("/api/super/settings", { body: { settings: { ...cur.settings, notify_lark: next } } });
-        cacheSettingsData(res, true);
-        noteSettingsSaved(res?.settings);
-        toast(next ? tx("int.advLarkOn", "已开启本机 lark-cli 兜底提醒") : tx("int.advLarkOff", "已关闭本机 lark-cli 兜底提醒"));
-        await loadAuto();
-      } catch (err) { gmSw(t, !next, 0); toast(err.message, "attn"); }
       return;
     }
     if (t.hasAttribute("data-int-adv-always")) {
@@ -41996,7 +42019,6 @@
       : `<div class="card set-sec"><p class="panel-intro">${esc(tx("common.loading", "读取中…"))}</p></div>`;
     const notifyLevelVal = s?.notify_level === "normal" ? "normal" : "quiet";
     const notifyChanParts = [];
-    if (s?.notify_lark) notifyChanParts.push("lark-cli");
     if (s?.notify_webhook) notifyChanParts.push("Webhook");
     const notifyChanSummary = notifyChanParts.length
       ? tx("prefs.notifyChanActive", "已启用：{list}", { list: notifyChanParts.join(" · ") })
@@ -42130,7 +42152,6 @@
           const d = $("#int-adv-fold");
           if (d) {
             d.open = true;
-            loadLarkStatus("#int-adv-lark-who", "integrations", false);
           } else if (tries < 25) {
             setTimeout(() => openAdvFold(tries + 1), 100);
           }

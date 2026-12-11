@@ -15,7 +15,7 @@
   let searchQuery = "", searchHits = [], searchTotal = 0, searchHasMore = false, searchIdx = -1;
   let searchTasks = [], searchTasksExpanded = false, searchFlat = [];
   {
-    let searchWorkers = null, searchPending = false;
+    let searchWorkers = null, searchMemories = null, searchPending = false;
     const btn = $("#super-search-btn"), wrap = $("#super-search"), card = $("#super-search-card"), input = $("#super-search-input");
     const clearBtn = $("#super-search-clear"), closeBtn = $("#super-search-close");
     const metaEl = $("#super-search-meta"), panel = $("#super-search-panel");
@@ -64,14 +64,19 @@
       if (queryChanged) {
         searchTasksExpanded = false;
         searchWorkers = null;
+        searchMemories = null;
       }
       if (opts.workers !== undefined) searchWorkers = opts.workers;
+      if (opts.memories !== undefined) searchMemories = opts.memories;
       searchPending = !!opts.pendingRemote;
       const isEmptyQuery = !q;
       const workerHasMore = !!searchWorkers?.has_more;
+      const memResults = !isEmptyQuery && Array.isArray(searchMemories?.results) ? searchMemories.results : [];
+      const memTotal = !isEmptyQuery ? (Number(searchMemories?.total) || memResults.length) : 0;
+      const memHasMore = !isEmptyQuery && !!searchMemories?.has_more;
       searchTasks = isEmptyQuery ? collectArchivedWorkerTasks() : searchTasksLocal(q, searchWorkers?.results);
       if (headEl) headEl.hidden = true;
-      if ((isEmptyQuery || searchPending) && !searchTasks.length && !searchHits.length) {
+      if ((isEmptyQuery || searchPending) && !searchTasks.length && !searchHits.length && !memResults.length) {
         searchFlat = [];
         if (metaEl) {
           metaEl.hidden = true;
@@ -85,9 +90,9 @@
       }
       const shownTasks = searchTasksExpanded ? searchTasks : searchTasks.slice(0, SEARCH_TASK_COLLAPSED_N);
       const chatTotal = searchTotal || searchHits.length;
-      const totalCombined = searchTasks.length + chatTotal;
-      const shownCombined = shownTasks.length + searchHits.length;
-      if (!isEmptyQuery && !shownTasks.length && !searchHits.length) {
+      const totalCombined = searchTasks.length + chatTotal + memTotal;
+      const shownCombined = shownTasks.length + searchHits.length + memResults.length;
+      if (!isEmptyQuery && !shownTasks.length && !searchHits.length && !memResults.length) {
         searchFlat = [];
         if (metaEl) {
           metaEl.hidden = false;
@@ -102,7 +107,7 @@
         input?.removeAttribute("aria-activedescendant");
         return;
       }
-      const partial = !searchPending && (searchHasMore || shownTasks.length < searchTasks.length);
+      const partial = !searchPending && (searchHasMore || memHasMore || shownTasks.length < searchTasks.length);
       const shownCount = searchPending ? shownTasks.length : shownCombined;
       const totalCount = searchPending ? searchTasks.length : totalCombined;
       if (metaEl) {
@@ -129,7 +134,7 @@
       const parts = [];
       let optIdx = 0;
       if (searchHits.length) {
-        if (shownTasks.length) {
+        if (shownTasks.length || memResults.length) {
           parts.push(`<div class="ss-group-head" role="presentation"><span>${esc(tx("search.groupChats", "对话"))}</span></div>`);
         }
         searchHits.forEach((h) => {
@@ -190,6 +195,23 @@
         </button>`);
         });
       }
+      if (memResults.length) {
+        parts.push(`<div class="ss-group-head${searchHits.length || shownTasks.length ? " has-sep" : ""}" role="presentation"><span>${esc(tx("search.groupMemory", "记忆"))}</span></div>`);
+        memResults.forEach((m, mi) => {
+          const idx = optIdx++;
+          const route = m.route || {};
+          const memPath = String(route.path || m.id || "").trim();
+          searchFlat.push({ kind: "memory", key: "m:" + (memPath || idx), memory: m });
+          const titleStr = String(m.title || memPath || "").trim();
+          const pathBadge = memPath && memPath !== titleStr ? `<span class="ss-src" title="${esc(memPath)}">${esc(memPath)}</span>` : "";
+          const at = +new Date(m.at) || 0;
+          const snipHtml = m.snippet ? `<div class="ss-snip">${highlightSnippet(m.snippet, q)}</div>` : "";
+          parts.push(`<button type="button" class="ss-item" id="ss-opt-${idx}" role="option" aria-selected="false" data-mem-idx="${mi}">
+          <div class="ss-top"><span class="ss-who task">${highlightTermsHTML(titleStr, q)}</span>${pathBadge}<span class="ss-when"${at ? ` title="${esc(fullTime(at))}"` : ""}>${esc(at ? sepTime(at) : "")}</span></div>
+          ${snipHtml}
+        </button>`);
+        });
+      }
       if (prevKey) {
         const preserved = searchFlat.findIndex((x) => x.key === prevKey);
         searchIdx = preserved >= 0 ? preserved : 0;
@@ -233,14 +255,16 @@
         return res.json();
       };
       const { textQuery } = parseTaskStatusPrefix(q);
-      const [chat, workers] = await Promise.allSettled([
+      const [chat, workers, memories] = await Promise.allSettled([
         fetchScope(q, 30),
         textQuery ? fetchScope(textQuery, 50, "worker") : null,
+        textQuery ? fetchScope(textQuery, 8, "memory") : null,
       ]);
       if (seq !== searchSeq || input.value.trim() !== q) return;
       const data = chat.status === "fulfilled" ? chat.value : null;
       renderSearchResults(q, data?.results, data?.total, data?.has_more, {
         workers: workers.status === "fulfilled" ? workers.value : null,
+        memories: memories.status === "fulfilled" ? memories.value : null,
       });
     };
     let searchCloseTimer = 0;
@@ -270,7 +294,7 @@
       if (q) {
         if (q === searchQuery && !searchPending && (searchFlat.length || !panel.hidden)) showSearchPanel();
         else {
-          renderSearchResults(q, [], 0, false, { pendingRemote: true, workers: null });
+          renderSearchResults(q, [], 0, false, { pendingRemote: true, workers: null, memories: null });
           runSuperSearch(q);
         }
       } else {
@@ -378,7 +402,7 @@
         clearTimeout(searchTimer);
         searchAbort?.abort();
         searchSeq++;
-        renderSearchResults(q, preloaded.results, preloaded.total || preloaded.results.length, !!preloaded.has_more, { workers: null });
+        renderSearchResults(q, preloaded.results, preloaded.total || preloaded.results.length, !!preloaded.has_more, { workers: null, memories: null });
         ensureHistoryLoaded();
         return true;
       }
@@ -429,6 +453,13 @@
         targetId: hit.targetId || "",
         expectKbDismiss,
       });
+    };
+    const selectSearchMemory = (m) => {
+      if (!m) return;
+      const q = searchQuery;
+      closeSuperSearch(false);
+      if (document.activeElement === input) input?.blur();
+      openMemoryFromSearch(m, q);
     };
     const searchIme = trackIME(input);
     const scheduleSearchInput = () => {
@@ -497,6 +528,7 @@
         if (q === searchQuery && searchFlat.length) {
           const active = searchFlat[Math.max(0, searchIdx)];
           if (active?.kind === "task") selectSearchTask(active.task);
+          else if (active?.kind === "memory") selectSearchMemory(active.memory);
           else if (active?.kind === "hit" && active.hit?.id) selectSearchHit({ id: active.hit.id, targetId: active.hit.target_id || "" });
         } else if (q) {
           clearTimeout(searchTimer);
@@ -529,6 +561,16 @@
         if (Number.isInteger(ti) && shown[ti]) {
           e.preventDefault();
           selectSearchTask(shown[ti]);
+          return;
+        }
+      }
+      const memItem = e.target.closest(".ss-item[data-mem-idx]");
+      if (memItem) {
+        const mi = Number(memItem.dataset.memIdx);
+        const mems = Array.isArray(searchMemories?.results) ? searchMemories.results : [];
+        if (Number.isInteger(mi) && mems[mi]) {
+          e.preventDefault();
+          selectSearchMemory(mems[mi]);
           return;
         }
       }
