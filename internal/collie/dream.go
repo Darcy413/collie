@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -978,12 +979,8 @@ func (sp *Super) finishDream(ctx context.Context, d *dreamRun, ok bool) {
 		sp.setLastDreamOutcome("ok")
 		journal := filepath.Join(sp.routerDir(), "dreams", journalName(d.at)+".md")
 		summary = dreamSummary(journal)
-		if b, err := os.ReadFile(journal); err == nil {
-			ingestAt := d.at
-			if ingestAt.IsZero() {
-				ingestAt = sp.now()
-			}
-			sp.ingestDreamSkillJournal(filepath.ToSlash(filepath.Join("dreams", filepath.Base(journal))), string(b), ingestAt)
+		if err := sp.ingestDreamSkillUpdates(journalName(d.at)); err != nil {
+			log.Printf("dream skill updates: %v", err)
 		}
 		appendDreamVolumeStats(journal, statsLine)
 	} else {
@@ -1007,8 +1004,7 @@ func (sp *Super) finishDream(ctx context.Context, d *dreamRun, ok bool) {
 	skipEnsureRouter := sp.isHubUpdatingLocked() || sp.hasReadyPendingUpdateLocked()
 	// Dreaming is strictly silent: never emit proactive "collie" messages or
 	// push Feishu/Lark/webhook notifications that could wake the human. Any
-	// skill candidates, skill fixes, or flagged anomalies stay recorded in
-	// dreams/<date>.md for daytime routines and the Memory view to surface.
+	// proposals and anomalies stay in the dream's files for daytime routines.
 	switch {
 	case !ok:
 		sp.addSilentEntryLocked("event", mainThread, "这次整理记忆没有完成，Collie 先醒过来了", "", "error")
@@ -1027,13 +1023,7 @@ func (sp *Super) finishDream(ctx context.Context, d *dreamRun, ok bool) {
 	sp.notifyPendingUpdateWake()
 }
 
-// dreamSummary is the journal's first line of prose.
-// Explicit prefixes for machine-parsed dream journal lines (bilingual CN/EN).
 const (
-	dreamSkillsPrefix      = "可做成 skill："
-	dreamSkillsPrefixEN    = "Skill candidates:"
-	dreamFixPrefix         = "可改进 skill："
-	dreamFixPrefixEN       = "Skills to fix:"
 	dreamAttentionPrefixZH = "待关注："
 	dreamAttentionPrefixEN = "Attention:"
 )
@@ -1070,42 +1060,21 @@ func trimDreamPrefix(line, prefix string) (string, bool) {
 	return "", false
 }
 
-// dreamLine is what the journal's line starting with prefix lists, or "".
-func dreamLine(path, prefix string) string {
-	return dreamLineAny(path, prefix)
+// Legacy skill lines are ignored when displaying a journal or finding alerts.
+func legacyDreamSkillLine(line string) (string, bool) {
+	i := strings.IndexAny(line, ":：")
+	if i < 0 {
+		return "", false
+	}
+	label := strings.ToLower(strings.TrimSpace(strings.Trim(line[:i], "*")))
+	switch label {
+	case "可做成 skill", "可改进 skill", "已落地 skill", "skill candidates", "skills to fix", "skills resolved", "resolved skills":
+		return strings.TrimSpace(strings.TrimLeft(line[i:], ":：*")), true
+	}
+	return "", false
 }
 
-func dreamLineAny(path string, prefixes ...string) string {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return ""
-	}
-	for i, l := range strings.Split(string(b), "\n") {
-		if i > 8 {
-			break // it is up top, not in the reasons below
-		}
-		l = strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(l), ">-* "))
-		for _, prefix := range prefixes {
-			if s, ok := trimDreamPrefix(l, prefix); ok {
-				return s
-			}
-		}
-	}
-	return ""
-}
-
-func isDreamStructuredLine(l string) bool {
-	if isDreamSkillLine(l) {
-		return true
-	}
-	for _, p := range []string{dreamSkillsPrefix, dreamSkillsPrefixEN, dreamFixPrefix, dreamFixPrefixEN} {
-		if _, ok := trimDreamPrefix(l, p); ok {
-			return true
-		}
-	}
-	return false
-}
-
+// dreamSummary is the journal's first line of prose.
 func dreamSummary(path string) string {
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -1117,8 +1086,8 @@ func dreamSummary(path string) string {
 			continue
 		}
 		l = strings.TrimSpace(strings.TrimLeft(l, ">-* "))
-		if l == "" || isDreamStructuredLine(l) || isDreamStatsLine(l) {
-			continue // the title; the skills and hub stats, kept out of summary
+		if _, legacySkill := legacyDreamSkillLine(l); l == "" || legacySkill || isDreamStatsLine(l) {
+			continue
 		}
 		if r := []rune(l); len(r) > 160 {
 			l = string(r[:160]) + "…"
@@ -1126,6 +1095,34 @@ func dreamSummary(path string) string {
 		return l
 	}
 	return ""
+}
+
+func (sp *Super) ingestDreamSkillUpdates(run string) error {
+	const maxBytes = 64 << 10
+	path := filepath.Join(sp.routerDir(), "dreams", run+".skills.json")
+	info, err := os.Lstat(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() || info.Size() > maxBytes {
+		return errors.New("expected a regular skill updates file of at most 64 KiB")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return err
+	}
+	if len(raw) > maxBytes {
+		return errors.New("skill updates exceed 64 KiB")
+	}
+	return sp.applyDreamSkillUpdates(raw, "dreams/"+run+".md", sp.now())
 }
 
 func (sp *Super) closeDreamWorkspaces(ctx context.Context) {
@@ -1164,6 +1161,7 @@ func (sp *Super) writeDreamInput() error {
 
 	b.WriteString("## Chat with the human and Collie's event log\n\n")
 	sp.mu.Lock()
+	skillItems := sp.loadDreamSkillStoreLocked().Items
 	var lines []string
 	var applauded []*Entry
 	var downvoted []*Entry
@@ -1250,6 +1248,12 @@ func (sp *Super) writeDreamInput() error {
 			for _, u := range notes {
 				fmt.Fprintf(&b, "  - human correction (%s): %s\n", u.At.Format("01-02 15:04"), clip(oneLine(u.Text), 240))
 			}
+		}
+	}
+	if len(skillItems) > 0 {
+		b.WriteString("\n\n## Dream skill queue\n\n")
+		for _, it := range skillItems {
+			fmt.Fprintf(&b, "- %q [%s] %s\n", it.Key, it.Status, clip(oneLine(it.Raw), 240))
 		}
 	}
 	if noteAudit := sp.auditNoteReadRates(time.Now()).formatDreamSection(); noteAudit != "" {
@@ -1375,9 +1379,9 @@ func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
 
 func renderDreamPrompt(date, bin string, budgetKB int, migrate string, askPermissions bool) string {
 	bin = orStr(strings.TrimSpace(bin), "collie")
-	hygienePerms := "Permissions: bypass — run only non-interactive safe cleanup; inventory anything needing confirmation."
+	hygienePerms := "Permissions: bypass. Perform non-interactive safe cleanup and inventory anything needing confirmation."
 	if askPermissions {
-		hygienePerms = "Permissions: ask-before-tool (unattended) — skip silent deletion and perform read-only inventory only."
+		hygienePerms = "Permissions: ask-before-tool (unattended). Use read-only inventory for environment hygiene."
 	}
 	return strings.NewReplacer(
 		"{{DATE}}", date,
@@ -1388,32 +1392,26 @@ func renderDreamPrompt(date, bin string, budgetKB int, migrate string, askPermis
 	).Replace(dreamPrompt)
 }
 
-const dreamPrompt = `Scheduled offline memory-maintenance session (strictly silent: do not message the human or spawn workers). Use ROUTER.md only for memory/ layout & deduping instructions.md.
+const dreamPrompt = `Scheduled offline memory-maintenance session. Stay strictly silent and work within this session. Write findings to disk. Use ROUTER.md for memory layout and deduping instructions.md.
 
-Inputs: ` + "`memory/`" + `, ` + "`dream/input.md`" + ` (chat [claps:N]/[downvoted], 30-day cold-note audit, logs), ` + "`dreams/`" + `, ` + "`{{BIN}} list`" + ` (live agents/timers).
+Read ` + "`dream/input.md`" + ` (chat, feedback, note audit, skill queue, and logs), ` + "`memory/`" + `, recent ` + "`dreams/`" + `, and ` + "`{{BIN}} list`" + ` for live agents and timers.
 {{MIGRATE}}
-## Tidy memory/ (up-front ` + "`instructions.md`" + `+` + "`notes/index.md`" + `+` + "`tasks/index.md`" + ` < ~{{BUDGET}} KB; ` + "`tasks/index.md`" + `/` + "`messages.md`" + ` hub-owned)
-Write saved skills/notes/tasks/rules positive, self-contained so fresh sessions can execute standalone.
-1. **Tasks**: move to ` + "`tasks/done/`" + ` (+closing line) ONLY on clear closure evidence. NEVER auto-archive with running/hibernated worker awaiting sign-off, read-only triage/diagnosis/proposal, unresolved ` + "`pending`" + ` card, or enabled timer (when in doubt, keep open; suggest closing long-stalled tasks in the dream journal only). Never delete merely for tracking a single worker; slim open tasks >1.5 KB to ≤1 KB pointers (logs->` + "`notes/archive/<topic>-history.md`" + `, plans->` + "`notes/<topic>.md`" + `/` + "`okr.md`" + `).
-2. **` + "`instructions.md`" + `**: 1 short rule/bullet (no dense comma-packed paragraphs). Keep explicit rules unless overridden, in active timer+` + "`notes/`" + `, or covered by ROUTER.md/skill; details->` + "`notes/`" + `; prune stale "(inferred)".
-3. **Cross-session patterns (2 places)**:
-   - Human preferences/style (` + "`[claps:N]`" + `/` + "`[downvoted]`" + `): short "(inferred)" rule in ` + "`instructions.md`" + `/` + "`notes/`" + `.
-   - Recurring Collie mechanical/tool-call bugs (flags/quoting/routing): log pattern + code/CLI guardrail in ` + "`dreams/{{DATE}}.md`" + ` ` + "`## Code Guardrail TODOs`" + ` (not "(inferred)").
-4. **Notes (L2/L3 + 30d audit)**: put reusable facts/cmds/pitfalls in ` + "`notes/<topic>.md`" + ` (pointers, not copies; quirks->` + "`notes/agents.md`" + `; only top-level active notes in ` + "`notes/index.md`" + `). Archive 30-day cold-note list (0 reads) to ` + "`notes/archive/`" + ` over size-only cuts (keep new, ` + "`agents.md`" + `, ` + "`skills.md`" + `). Split >10 KB notes to ≤8 KB via ` + "`notes/archive/<topic>-history.md`" + ` (preserve unique history verbatim) + end link; prune orphan archives if permitted.
-5. **` + "`okr.md`" + `** (if present): move ` + "`[x]`" + ` >3d/done to ` + "`okr-done.md`" + `; log >7d stalled/triggered in journal; never delete unconfirmed objectives or rewrite them.
-6. **Skills** (check notes/skills.md if present + skill dirs; shrink covered notes to pointers). Under line 1, emit (omit empty; sep ` + "`、`" + `/` + "`,`" + `):
-   - ` + "`可做成 skill：`" + ` / ` + "`Skill candidates: `" + ` — ` + "`name（沉淀哪步/检查）`" + ` (3+ job how-tos / recurring workarounds)
-   - ` + "`可改进 skill：`" + ` / ` + "`Skills to fix: `" + ` — ` + "`name（改哪步/补哪项检查）`" + ` (installed skills agents stumble over)
-   - ` + "`已落地 skill：`" + ` / ` + "`Skills resolved: `" + ` — landed skill names
+## Tidy memory
+Write self-contained skills, notes, tasks, and rules for fresh sessions. Keep up-front memory below ~{{BUDGET}} KB. Leave ` + "`tasks/index.md`" + ` and ` + "`messages.md`" + ` to the Hub.
+1. Move tasks to ` + "`tasks/done/`" + ` with a closing line on clear closure evidence. Keep open tasks with running or hibernated workers awaiting sign-off, read-only triage or proposals, unresolved pending cards, or enabled timers. When in doubt, keep open and suggest closure in the journal. Slim open tasks over 1.5 KB to at most 1 KB of pointers. Use ` + "`notes/archive/<topic>-history.md`" + ` for logs and ` + "`notes/<topic>.md`" + ` or ` + "`okr.md`" + ` for plans.
+2. Keep one short rule per bullet in ` + "`instructions.md`" + `. Preserve explicit rules. Deduplicate against active timers with notes, current skills, and ROUTER.md. Retire stale inferred rules and move detail to notes.
+3. Use repeated human preferences and [claps:N]/[downvoted] feedback for short "(inferred)" rules in instructions or notes. Record recurring mechanical errors in the journal under ` + "`## Code Guardrail TODOs`" + ` with the pattern and a code or CLI guardrail.
+4. Put reusable facts in topic notes and agent quirks in ` + "`notes/agents.md`" + `. Keep only top-level active notes in ` + "`notes/index.md`" + `. Prioritize the 30-day cold-note list for archival. Keep new and active notes, including ` + "`agents.md`" + ` and ` + "`skills.md`" + `. Split notes over 10 KB to at most 8 KB with an end link to archive history. Preserve unique history verbatim and prune orphan archives when permitted.
+5. In ` + "`okr.md`" + `, move completed goals after 3 days to ` + "`okr-done.md`" + `. Preserve unconfirmed objectives as written. Log stalled goals after 7 days.
+6. Check ` + "`notes/skills.md`" + ` if present and inspect installed skills. Replace covered notes with pointers. Propose reusable skills for repeated how-tos or workarounds and precise fixes for installed skills. Write ` + "`dreams/{{DATE}}.skills.json`" + ` as a JSON object up to 64 KiB, e.g. {"create:release-check":"Check artifacts before publishing","fix:calendar-sync":null}. Use a short string for a proposal and null for an exact queue key verified landed. Reuse the key for the same proposal. Give distinct fixes distinct keys and name the skill in the proposal. Use {} when there are no updates. Keep proposals in JSON for the daytime decision card.
 
-Use ` + "`{{BIN}} topic`" + ` to preview/tidy (1 task = 1 readable topic): merge synonym fragments or split catch-alls only; never rename by format/prefix or merge independent sub-tasks.
+Use ` + "`{{BIN}} topic`" + ` to preview and tidy. Keep one readable topic per task, merge synonyms, and split catch-alls by independent task.
 
 ## Environment & resource hygiene
 {{HYGIENE_PERMS}}
-- Safe silent cleanup (non-interactive, zero data-loss risk, no active worker in ` + "`{{BIN}} list`" + `; if evidence is incomplete, inventory only): clean merged temp git worktrees (never primary checkout; verify clean ` + "`git status --porcelain`" + `, merged into default branch, no unpushed commits) + ` + "`git worktree prune`" + `; stale ` + "`/tmp/collie-*`" + ` (>7d, confirmed temp/scratch only, not active cwd/process-referenced); dead orphan sockets (verify no live process holds them).
-- Inventory only (never auto-delete): dirty/unmerged worktrees, >1 GB/high disk, orphan processes/idle compute.
-- Hard redlines: never delete user source code, databases, configs, credentials, or active worker workspaces.
-- Flag ONLY anomalies needing human decision with ` + "`Attention: `" + `/` + "`待关注：`" + ` in ` + "`dreams/{{DATE}}.md`" + ` (never write hygiene items to ` + "`memory/tasks/`" + `, never flag routine cleanup).
+- Safe silent cleanup requires clear evidence and zero data-loss risk. Verify inactivity with ` + "`{{BIN}} list`" + `. Remove clean temporary worktrees merged into the default branch with all commits pushed. Check ` + "`git status --porcelain`" + ` and keep primary checkouts. Run ` + "`git worktree prune`" + `. Remove scratch ` + "`/tmp/collie-*`" + ` paths older than 7 days after checking active cwd and process references. Remove orphan sockets after checking live holders.
+- Inventory dirty/unmerged worktrees, high disk use, files over 1 GB, orphan processes, idle compute, and uncertain cases. Preserve user source code, databases, configs, credentials, and active worker workspaces.
+- Record hygiene in ` + "`dreams/{{DATE}}.md`" + `. Prefix only anomalies needing human decision with ` + "`Attention:`" + `.
 
-## Write ` + "`dreams/{{DATE}}.md`" + ` & stop
-Line 1: 1 short sentence in the human's language. Next: skill lines. Body (<30 lines): changes, archived notes, patterns, hygiene/` + "`Attention: `" + `/` + "`待关注：`" + `. End: ` + "`## Code Guardrail TODOs`" + ` (omit if none). Stop.`
+## Write ` + "`dreams/{{DATE}}.md`" + ` and stop
+Start with a short sentence in the human's language. Keep the journal under 30 lines with changes, archived notes, patterns, hygiene, and any Code Guardrail TODOs.`

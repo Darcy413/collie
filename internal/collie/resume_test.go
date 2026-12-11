@@ -98,19 +98,14 @@ func TestAgentStopLine(t *testing.T) {
 	}
 }
 
-func TestDreamSkills(t *testing.T) {
+func TestDreamSummarySkipsLegacySkillLine(t *testing.T) {
 	t.Parallel()
 	p := filepath.Join(t.TempDir(), "d.md")
-	os.WriteFile(p, []byte("归档了两个任务。\n可做成 skill：Dorado 只读查表、Spark 草稿读 HDFS。\n\n# 记录\n"), 0o600)
-	if got := dreamLine(p, dreamSkillsPrefix); got != "Dorado 只读查表、Spark 草稿读 HDFS" {
-		t.Errorf("skills: %q", got)
+	if err := os.WriteFile(p, []byte("可做成 skill：复核本地备份。\n归档了两个任务。\n"), 0o600); err != nil {
+		t.Fatal(err)
 	}
 	if got := dreamSummary(p); got != "归档了两个任务。" {
 		t.Errorf("summary: %q", got)
-	}
-	os.WriteFile(p, []byte("归档了两个任务。\n"), 0o600)
-	if dreamLine(p, dreamSkillsPrefix) != "" {
-		t.Error("no line, no skills")
 	}
 }
 
@@ -206,16 +201,8 @@ func TestProgressHash(t *testing.T) {
 	}
 }
 
-func TestDreamFixLine(t *testing.T) {
+func TestDreamJournalName(t *testing.T) {
 	t.Parallel()
-	p := filepath.Join(t.TempDir(), "j.md")
-	os.WriteFile(p, []byte("精简了指令。\n可改进 skill：feishu-todo（漏读话题回复）\n\n- 细节\n"), 0o600)
-	if got := dreamLine(p, dreamFixPrefix); got != "feishu-todo（漏读话题回复）" {
-		t.Errorf("fix line: %q", got)
-	}
-	if dreamLine(p, dreamSkillsPrefix) != "" || dreamSummary(p) != "精简了指令。" {
-		t.Error("the fix line is neither a new skill nor the summary")
-	}
 	if journalName(time.Date(2026, 11, 21, 18, 32, 0, 0, time.Local)) != "2026-11-21-1832" {
 		t.Error("journal name")
 	}

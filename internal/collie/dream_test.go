@@ -17,7 +17,7 @@ import (
 	"time"
 )
 
-func TestFinishDreamSilentDiskOnlyAndBriefingReadsSkills(t *testing.T) {
+func TestFinishDreamSilentDiskOnlyAndDaytimeSkillCard(t *testing.T) {
 	sent := fakeLark(t)
 	sp, db, call := newPendingTestEnv(t)
 	sp.bin = "collie"
@@ -35,8 +35,6 @@ func TestFinishDreamSilentDiskOnlyAndBriefingReadsSkills(t *testing.T) {
 	}
 	journal := strings.Join([]string{
 		"精简了 instructions.md 并归档 2 个已完成任务。",
-		"可做成 skill：双端同步发版、数据库只读巡检。",
-		"可改进 skill：calendar-sync（补齐时区容错）。",
 		"",
 		"- 移除了已有活跃定时器覆盖的重复指令",
 	}, "\n")
@@ -44,6 +42,8 @@ func TestFinishDreamSilentDiskOnlyAndBriefingReadsSkills(t *testing.T) {
 	if err := os.WriteFile(journalPath, []byte(journal), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	mustWriteFileWithMod(t, filepath.Join(dreamsDir, journalName(at)+".skills.json"),
+		`{"create:release-check":"核对双端产物","create:db-audit":"巡检只读查询","fix:calendar-sync":"修复时区错误"}`, at)
 
 	sp.mu.Lock()
 	sp.dream = &dreamRun{at: at, started: true, worked: true, reason: "nightly"}
@@ -102,19 +102,19 @@ func TestFinishDreamSilentDiskOnlyAndBriefingReadsSkills(t *testing.T) {
 		t.Fatalf("dream failure/blocked must not push Lark notification, got:\n%s", string(raw))
 	}
 
-	// Journal remains intact on disk: latestDreamAttention now focuses strictly on
-	// environment anomalies/attention lines (excluding skill lines), while skill
-	// suggestions are extracted in full and persisted in kv for the daytime card.
+	// JSON proposals are persisted for the daytime card and bypass the alert scan.
 	sp.flush()
 	if _, err := loadState(db, sp.dir); err != nil {
 		t.Fatal(err)
 	}
 	if name, hits := sp.latestDreamAttention(at.Add(-time.Hour), time.Local); name != "" || len(hits) != 0 {
-		t.Fatalf("latestDreamAttention must exclude skill lines, got (%q, %v)", name, hits)
+		t.Fatalf("latestDreamAttention must exclude skill proposals, got (%q, %v)", name, hits)
 	}
-	pendingSkills := sp.pendingDreamSkillSuggestions()
-	if len(pendingSkills) != 3 {
-		t.Fatalf("pendingDreamSkillSuggestions len = %d, want 3 (2 create + 1 fix): %+v", len(pendingSkills), pendingSkills)
+	sp.mu.Lock()
+	items := sp.loadDreamSkillStoreLocked().Items
+	sp.mu.Unlock()
+	if len(items) != 3 || items[0].Status != dreamSkillStatusPending {
+		t.Fatalf("expected three pending skill updates, got %+v", items)
 	}
 	// Nighttime tick right after dream stays 0-trigger / 0-noise; daytime window emits standalone card trigger.
 	sp.checkRoutinesAt(context.Background(), at.Add(5*time.Minute), nil, false)
@@ -124,6 +124,8 @@ func TestFinishDreamSilentDiskOnlyAndBriefingReadsSkills(t *testing.T) {
 	sp.checkRoutinesAt(context.Background(), time.Date(2026, 11, 24, 9, 5, 0, 0, time.Local), nil, false)
 	if got := routineTriggers(sp, "routine:"+routineDreamSkills); len(got) != 1 {
 		t.Fatalf("daytime dream_skills triggers = %d, want 1", len(got))
+	} else if !strings.Contains(got[0].Text, "修复时区错误") {
+		t.Fatalf("decision card lacks the skill proposal: %q", got[0].Text)
 	}
 }
 
@@ -185,18 +187,16 @@ func TestMemoryUpFrontSplitAnd10KBBudget(t *testing.T) {
 	if !strings.Contains(renderedDream, "~10 KB") || strings.Contains(renderedDream, "6 KB") {
 		t.Fatalf("dreamPrompt budget text unexpected:\n%s", renderedDream)
 	}
-	if !strings.Contains(dreamPrompt, "active timer+`notes/`") {
+	if !strings.Contains(dreamPrompt, "Deduplicate against active timers with notes") {
 		t.Fatalf("dreamPrompt missing active-timer deduplication rule")
 	}
 	for _, want := range []string{
 		"deduping instructions.md",
-		"covered by ROUTER.md/skill",
-		`prune stale "(inferred)"`,
-		"1 short rule/bullet",
-		"no dense comma-packed paragraphs",
-		"1 task = 1 readable topic",
-		"merge synonym fragments or split catch-alls only",
-		"never rename by format/prefix or merge independent sub-tasks",
+		"current skills, and ROUTER.md",
+		"Retire stale inferred rules",
+		"one short rule per bullet",
+		"one readable topic per task",
+		"merge synonyms, and split catch-alls by independent task",
 	} {
 		if !strings.Contains(dreamPrompt, want) {
 			t.Fatalf("dreamPrompt missing instructions dedup / inferred retirement / topic granularity clause %q:\n%s", want, dreamPrompt)
@@ -451,35 +451,31 @@ func TestDreamPromptEnvironmentHygieneContractAndNoInternalTerms(t *testing.T) {
 		"Environment & resource hygiene",
 		"Safe silent cleanup",
 		"zero data-loss risk",
-		"if evidence is incomplete, inventory only",
+		"uncertain cases",
 		"collie list",
-		"merged temp git worktrees",
-		"verify clean `git status --porcelain`, merged into default branch, no unpushed commits",
+		"clean temporary worktrees merged into the default branch with all commits pushed",
+		"git status --porcelain",
 		"git worktree prune",
 		"/tmp/collie-*",
-		">7d",
-		"confirmed temp/scratch only",
-		"not active cwd/process-referenced",
-		"dead orphan sockets",
-		"verify no live process holds them",
-		"preserve unique history verbatim",
-		"never delete unconfirmed objectives or rewrite them",
-		"Inventory only (never auto-delete)",
-		"dirty/unmerged worktrees",
-		">1 GB",
-		"high disk",
+		"paths older than 7 days",
+		"Remove scratch",
+		"checking active cwd and process references",
+		"orphan sockets after checking live holders",
+		"Preserve unique history verbatim",
+		"Preserve unconfirmed objectives as written",
+		"Inventory dirty/unmerged worktrees",
+		"files over 1 GB",
+		"high disk use",
 		"orphan processes",
 		"idle compute",
 		"dreams/2026-11-28-0400.md",
 		"anomalies needing human decision",
-		"Hard redlines: never delete",
-		"user source code",
+		"Preserve user source code",
 		"databases",
 		"configs",
 		"credentials",
 		"active worker workspaces",
-		"do not message the human or spawn workers",
-		"strictly silent",
+		"Stay strictly silent and work within this session",
 	}
 	for _, want := range required {
 		if !strings.Contains(rendered, want) {

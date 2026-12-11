@@ -155,9 +155,9 @@ func (sp *Super) markSupersededLocked(e *Entry, newerID string, at time.Time) bo
 	sp.persistEntryMutationLocked(e)
 	if newer := sp.findEntryLocked(newerID); newer != nil && newer.Pick != nil &&
 		(newer.Pick.State == "picked" || newer.Pick.State == "custom" || newer.Pick.State == "dismissed") {
-		sp.resolveDreamSkillsForEntryLocked(e.ID, classifyDreamSkillDecisionReason(newer.Pick.State, newer.Pick.Text), at)
+		sp.resolveDreamSkillsForEntryLocked(e.ID, newer.Pick.State, at)
 	} else {
-		sp.rebindDreamSkillsEntryLocked(e.ID, newerID, at)
+		sp.rebindDreamSkillsEntryLocked(e.ID, newerID)
 	}
 	for _, x := range sp.st.Entries {
 		if x != nil && x != e && x.ID != newerID && x.Pick != nil &&

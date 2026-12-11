@@ -274,7 +274,7 @@ type dreamHandover struct {
 	routineDates              map[string]string        // official routine kind → last evaluated local YYYY-MM-DD
 	routineStates             map[string]*routineState // official routine kind → cached routineState (incl. recent runs)
 	proactiveState            *routineState            // cached multi-run daytime state for proactive_checkin
-	dreamSkills               dreamSkillStore          // persisted pending/surfaced/resolved skill suggestions extracted from dreams/
+	dreamSkills               dreamSkillStore          // persisted skill proposals and decision receipts
 	dreamSkillsLoaded         bool                     // true once dreamSkills has been lazy-loaded from kv
 	hubUpdating               bool                     // set during the guarded Hub cutover
 	hubDeliveries             int                      // delivery and acknowledgement work admitted before cutover

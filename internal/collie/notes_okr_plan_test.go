@@ -245,7 +245,7 @@ func TestNotebookAndMemoryAPIOKRIntegration(t *testing.T) {
 		t.Fatalf("ROUTER.md must not include okr.md in up-front budget list")
 	}
 	dPrompt := renderDreamPrompt("2026-12-03-0400", "collie", 10, "", false)
-	for _, want := range []string{"okr.md", "okr-done.md", "never delete unconfirmed objectives"} {
+	for _, want := range []string{"okr.md", "okr-done.md", "Preserve unconfirmed objectives as written"} {
 		if !strings.Contains(dPrompt, want) {
 			t.Fatalf("dreamPrompt missing %q", want)
 		}

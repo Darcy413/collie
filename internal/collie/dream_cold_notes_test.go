@@ -468,16 +468,13 @@ func TestDreamPromptSeparatesHumanPreferencesAndCodeGuardrailTODOs(t *testing.T)
 			t.Fatalf("unreplaced placeholder in dreamPrompt (askPerms=%v):\n%s", askPerms, prompt)
 		}
 		for _, want := range []string{
-			"30-day cold-note audit",
-			"Cross-session patterns (2 places)",
-			"Human preferences/style",
-			"Recurring Collie mechanical/tool-call bugs",
+			"note audit",
+			"human preferences",
+			"recurring mechanical errors",
 			"`## Code Guardrail TODOs`",
 			"dreams/2026-12-07-0400.md",
-			"code/CLI guardrail",
-			"30-day cold-note list (0 reads)",
-			"over size-only cuts",
-			"omit if none",
+			"code or CLI guardrail",
+			"30-day cold-note list",
 		} {
 			if !strings.Contains(prompt, want) {
 				t.Errorf("renderDreamPrompt(askPerms=%v) missing %q", askPerms, want)
@@ -485,7 +482,7 @@ func TestDreamPromptSeparatesHumanPreferencesAndCodeGuardrailTODOs(t *testing.T)
 		}
 	}
 
-	// Verify dreamSummary, dreamLineAny, and appendDreamVolumeStats stay compatible with a
+	// Verify dreamSummary and appendDreamVolumeStats stay compatible with a
 	// dream journal that includes a trailing "## Code Guardrail TODOs" section.
 	journalPath := filepath.Join(t.TempDir(), "2026-12-07-0400.md")
 	journalBody := strings.Join([]string{
@@ -504,9 +501,6 @@ func TestDreamPromptSeparatesHumanPreferencesAndCodeGuardrailTODOs(t *testing.T)
 
 	if got := dreamSummary(journalPath); got != "Archived 2 cold notes unread for 30 days and logged 1 code guardrail TODO." {
 		t.Fatalf("dreamSummary = %q", got)
-	}
-	if got := dreamLineAny(journalPath, dreamSkillsPrefix, dreamSkillsPrefixEN); got != "release-audit" {
-		t.Fatalf("dreamLineAny(skills) = %q", got)
 	}
 	b, err := os.ReadFile(journalPath)
 	if err != nil {
