@@ -542,63 +542,6 @@ func (sp *Super) markWorkerBlockedLocked(name string, now time.Time, askPermissi
 	return false
 }
 
-// workerBlockedSilencedSet returns managed workers whose blocked dialog is
-// currently inside the bypass-mode grace window (Collie router is handling
-// routine prompts silently first). Router itself and standalone non-worker
-// agents are never included.
-func (sp *Super) workerBlockedSilencedSet(now time.Time) (map[string]bool, map[string]bool) {
-	if sp == nil {
-		return nil, nil
-	}
-	sp.mu.Lock()
-	defer sp.mu.Unlock()
-	return sp.workerBlockedSilencedSetLocked(now)
-}
-
-func (sp *Super) workerBlockedSilencedSetLocked(now time.Time) (map[string]bool, map[string]bool) {
-	if sp == nil || sp.st == nil || sp.st.Settings.AskPermissions {
-		return nil, nil
-	}
-	grace := sp.bypassBlockedGrace()
-	var byPane, byName map[string]bool
-	for _, w := range sp.st.Workers {
-		if w == nil || w.Stopped || w.Ended || w.Name == "" || w.Name == routerName {
-			continue
-		}
-		if sp.workerBlockedSurfaced[w.Name] {
-			continue
-		}
-		if at := sp.workerBlockedSinceLocked(w.Name); !at.IsZero() && now.Sub(at) >= grace {
-			continue
-		}
-		if byPane == nil {
-			byPane = map[string]bool{}
-			byName = map[string]bool{}
-		}
-		if w.PaneID != "" {
-			byPane[w.PaneID] = true
-		}
-		byName[w.Name] = true
-	}
-	return byPane, byName
-}
-
-// isPaneAskSilenced reports whether paneID/agentName belongs to a managed
-// worker whose blocked dialog is currently inside the bypass grace window.
-func (sp *Super) isPaneAskSilenced(paneID, agentName string, now time.Time) bool {
-	if sp == nil || agentName == routerName {
-		return false
-	}
-	byPane, byName := sp.workerBlockedSilencedSet(now)
-	if paneID != "" && byPane[paneID] {
-		return true
-	}
-	if agentName != "" && byName[agentName] {
-		return true
-	}
-	return false
-}
-
 func (sp *Super) ackDelay() time.Duration {
 	if sp != nil && sp.workerAckDelay > 0 {
 		return sp.workerAckDelay
@@ -652,24 +595,17 @@ func (sp *Super) handleNoAgentTimeout(ctx context.Context, obs workerObservation
 	if alive {
 		sp.noAgent[w.Name] = now
 		if w.PaneID == "" && paneID != "" {
-			w.PaneID = paneID
+			sp.bindWorkerLocked(w, paneID, "", "")
 		}
 		sp.mu.Unlock()
 		log.Printf("worker %s: herdr reports no agent in %s, but liveness cross-check passed (%s); keeping alive", obs.name, paneID, why)
 		return
 	}
 
-	sp.clearWorkerEndedRuntimeLocked(w.Name)
-	w.markEnded(now)
-	w.PaneID = a.Pane
-	if w.Session == "" {
-		w.StartupFailed = true
+	if !sp.endWorkerLocked(w, workerTransitionNoAgentTimeout, a.Pane, w.WorkspaceID, w.WorkspaceHistory, "", now) {
+		sp.mu.Unlock()
+		return
 	}
-	if w.IdleSince == nil {
-		t := now
-		w.IdleSince = &t
-	}
-	sp.transitionWorkerStatusLocked(w, workerStatusFailed, workerTransitionNoAgentTimeout)
 	for _, t := range sp.st.Triggers {
 		if t.Status == "queued" && len(t.Targets) == 1 && t.Targets[0] == w.Name {
 			sp.ignoreWorkerTriggerLocked(t, timerRunStatusFailed, "目标任务无法继续运行："+w.Name, now)
@@ -709,16 +645,11 @@ func (sp *Super) workerDead(ctx context.Context, ref workerRef) {
 	}
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
-	w := sp.workerForRefLocked(ref)
-	if w == nil || w.Stopped || (w.Ended && w.Status == workerStatusGone) {
+	w := sp.recordWorkerDeathLocked(ref, why)
+	if w == nil {
 		return
 	}
 	log.Printf("worker %s: no agent in its pane %s; marked failed", w.Name, w.PaneID)
-	if why != "" {
-		w.LastError = clip(strings.TrimSpace(why), 200)
-	} else if strings.TrimSpace(w.LastError) == "" {
-		w.LastError = clip(fmt.Sprintf("%s agent exited or failed to start in pane", orStr(strings.TrimSpace(w.Kind), "worker")), 200)
-	}
 	sp.ingestLocked("worker", w.Thread, w.Name, fmt.Sprintf(
 		"worker %s failed: %s not running in pane (task undelivered).\nScreen:\n%s",
 		w.Name, w.Kind, tail), "", "", w.Name)
@@ -873,10 +804,6 @@ func (sp *Super) workerSettled(ctx context.Context, fin tickFinishedWorker) {
 	}
 	// Error detection always runs first and is never swallowed by `collie report`.
 	if errInfo.Message != "" {
-		if w.Status == workerStatusStarting {
-			sp.cancelWorkerSpawnLocked(w.Name)
-		}
-		delete(sp.workerReportState, w.Name)
 		// Its agent stopped on a model API error (outage, rate limit, auth,
 		// quota, region drift, invalid model...): the turn ended, the work did not.
 		sp.handleWorkerAPIErrorLocked(w, errInfo, summary)
@@ -889,22 +816,9 @@ func (sp *Super) workerSettled(ctx context.Context, fin tickFinishedWorker) {
 		return
 	}
 	if hasBg {
-		if fromWaiting {
+		if fromWaiting || !sp.transitionWorkerSettledLocked(w, workerStatusWaiting, now) {
 			return
 		}
-		sp.markWorkerPostReportWorkLocked(w.Name)
-		sp.cancelWorkerRetryLocked(w.Name)
-		sp.initWorkerRetryMapsLocked()
-		delete(sp.workerStaleWorking, w.Name)
-		delete(sp.workerWatchdog, w.Name)
-		delete(sp.lastScreen, w.Name)
-		sp.clearWorkerBlockedLocked(w.Name)
-		delete(sp.workerStartupWarned, w.Name)
-		w.RetryCount = 0
-		w.LastError = ""
-		w.IdleSince = nil
-		sp.workerBgCheckAt[w.Name] = now
-		sp.transitionWorkerStatusLocked(w, workerStatusWaiting, workerTransitionSettledBackground)
 		sp.changedLocked()
 		log.Printf("worker %s: turn ended with background work active; suppressing mid-turn wake", w.Name)
 		if sp.s != nil {
@@ -915,17 +829,17 @@ func (sp *Super) workerSettled(ctx context.Context, fin tickFinishedWorker) {
 	prevStatus := w.Status
 	fromWorking := prevStatus == "working"
 	suppressSettled := sp.shouldSuppressSettledByReportLocked(w, turnAt, checkedReportAt, now, hasTranscript, txPostReportWorked, screenToolAfter)
-	sp.cancelWorkerRetryLocked(w.Name)
-	sp.clearWorkerBlockedLocked(w.Name)
-	delete(sp.workerStartupWarned, w.Name)
-	delete(sp.workerStaleWorking, w.Name)
-	delete(sp.workerBgCheckAt, w.Name)
-	delete(sp.workerPendingAck, w.Name)
-	delete(sp.workerWatchdog, w.Name)
-	delete(sp.workerReportState, w.Name)
 	curBase := sp.workerBaseline[w.Name]
 	alertEmpty := !suppressSettled && !foundNew && !txPostReportWorked && !screenToolAfter &&
 		shouldAlertEmptyTurn(turnAct, fromWorking, hasTranscript, w.ReportAt, turnAt, curBase)
+	if suppressSettled {
+		settledStatus = workerStatusDone
+	} else if settledStatus == "" {
+		settledStatus = workerStatusIdle
+	}
+	if !sp.transitionWorkerSettledLocked(w, settledStatus, now) {
+		return
+	}
 	if foundNew || alertEmpty || turnAct.hasBackground {
 		sp.initWorkerRetryMapsLocked()
 		if newTurnID != "" {
@@ -950,16 +864,6 @@ func (sp *Super) workerSettled(ctx context.Context, fin tickFinishedWorker) {
 		curBase.emptyAlerted = alertEmpty || (curBase.emptyAlerted && !foundNew)
 		sp.workerBaseline[w.Name] = curBase
 	}
-	w.RetryCount = 0
-	w.LastError = ""
-	if suppressSettled {
-		settledStatus = workerStatusDone
-	} else if settledStatus == "" {
-		settledStatus = workerStatusIdle
-	}
-	t := now
-	w.IdleSince = &t
-	sp.transitionWorkerStatusLocked(w, settledStatus, workerTransitionTurnSettled)
 	sp.changedLocked()
 	if suppressSettled {
 		log.Printf("worker %s: closing report already delivered for this turn; suppressing duplicate finished-a-turn", w.Name)
@@ -1958,11 +1862,7 @@ func (sp *Super) noteAnsweredLocked(w *Worker) {
 	if w.PaneID != "" {
 		sp.lastAnswer[w.PaneID] = time.Now()
 	}
-	sp.clearWorkerBlockedLocked(w.Name)
-	if w.Status == workerStatusBlocked {
-		delete(sp.workerBgCheckAt, w.Name)
-		delete(sp.workerStartupWarned, w.Name)
-		sp.transitionWorkerStatusLocked(w, workerStatusIdle, workerTransitionDialogAnswered)
+	if sp.transitionWorkerPromptLocked(w, workerTransitionDialogAnswered, sp.now()) {
 		sp.changedLocked()
 	}
 }

@@ -149,7 +149,7 @@ func screenHasActiveWork(screen string) bool {
 	return false
 }
 
-func (sp *Super) touchWorkerActivityLocked(name string, now time.Time, clearIdle bool) {
+func (sp *Super) recordWorkerActivityLocked(name string, now time.Time) {
 	if name == "" {
 		return
 	}
@@ -157,14 +157,6 @@ func (sp *Super) touchWorkerActivityLocked(name string, now time.Time, clearIdle
 		sp.gc.activity = map[string]time.Time{}
 	}
 	sp.gc.activity[name] = now
-	if w := sp.st.Workers[name]; w != nil && !w.Ended && !w.Hibernating {
-		if clearIdle {
-			w.IdleSince = nil
-		} else if w.IdleSince != nil {
-			t := now
-			w.IdleSince = &t
-		}
-	}
 }
 
 func (sp *Super) touchPaneActivity(paneOrName string) {
@@ -175,12 +167,14 @@ func (sp *Super) touchPaneActivity(paneOrName string) {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	if w := sp.st.Workers[paneOrName]; w != nil && !w.Ended {
-		sp.touchWorkerActivityLocked(w.Name, now, true)
+		sp.recordWorkerActivityLocked(w.Name, now)
+		sp.setWorkerIdleSinceLocked(w, nil)
 		return
 	}
 	for _, w := range sp.st.Workers {
 		if w != nil && !w.Ended && w.PaneID == paneOrName {
-			sp.touchWorkerActivityLocked(w.Name, now, true)
+			sp.recordWorkerActivityLocked(w.Name, now)
+			sp.setWorkerIdleSinceLocked(w, nil)
 			return
 		}
 	}
@@ -586,21 +580,10 @@ func (sp *Super) reverifyCandidateLocked(cand workerGCCandidate, now time.Time) 
 
 func (sp *Super) abortWorkerHibernation(ref workerRef, revert bool, now time.Time) {
 	sp.mu.Lock()
-	cur := sp.workerForRefLocked(ref)
-	if cur == nil || cur.Stopped {
-		sp.mu.Unlock()
-		return
-	}
-	changed := false
-	if revert && cur.Hibernating {
-		cur.Hibernating = false
+	changed := sp.abortWorkerHibernationLocked(ref, revert, now)
+	if changed {
 		sp.changedLocked()
-		changed = true
 	}
-	if sp.gc.backoff == nil {
-		sp.gc.backoff = map[string]time.Time{}
-	}
-	sp.gc.backoff[ref.name] = now.Add(defaultWorkerGCFailBackoff)
 	hasDB := sp.db != nil
 	sp.mu.Unlock()
 	if changed && hasDB {
@@ -667,13 +650,9 @@ func (sp *Super) hibernateWorker(ctx context.Context, cand workerGCCandidate, no
 	// Phase 1: re-verify & persist Hibernating=true BEFORE closing workspace.
 	sp.mu.Lock()
 	w, ok = sp.reverifyCandidateLocked(cand, now)
-	if !ok {
+	if !ok || sp.gc.activity[w.Name].After(cand.lastAct) || !sp.beginWorkerHibernationLocked(w, cand.liveSession, cand.fault) {
 		sp.mu.Unlock()
 		return false
-	}
-	w.Hibernating = true
-	if w.Session == "" && !cand.fault {
-		w.Session = cand.liveSession
 	}
 	ref = sp.workerRefLocked(w)
 	sp.changedLocked()
@@ -692,7 +671,7 @@ func (sp *Super) hibernateWorker(ctx context.Context, cand workerGCCandidate, no
 	sp.mu.Lock()
 	cur := sp.workerForRefLocked(ref)
 	stillClosing := cur != nil && cur.Hibernating && !cur.Stopped && (cand.fault || !cur.Ended) &&
-		!sp.workerVetoedWithOptsLocked(cand.name, now, cand.emergency)
+		!sp.gc.activity[cand.name].After(cand.lastAct) && !sp.workerVetoedWithOptsLocked(cand.name, now, cand.emergency)
 	sp.mu.Unlock()
 	if !stillClosing {
 		sp.abortWorkerHibernation(ref, true, now)
@@ -818,14 +797,13 @@ func (sp *Super) workerLastActiveLocked(w *Worker) time.Time {
 func (sp *Super) finalizeHibernatedWorker(ref workerRef, reason string, fault bool, now time.Time) bool {
 	sp.mu.Lock()
 	w := sp.workerForRefLocked(ref)
-	if w == nil || w.Stopped {
+	if !canFinishWorkerHibernation(w, fault) {
 		sp.mu.Unlock()
 		return false
 	}
 	name := ref.name
 	wkCopy, subs := *cloneWorker(w), sp.workerSubscribersLocked(name)
 	lastAct := sp.workerLastActiveLocked(w)
-	sp.recordRecentlyClosedPaneLocked(w.PaneID, now)
 	sp.mu.Unlock()
 
 	if !fault && sp.s != nil && sp.isLocalMachine(wkCopy.Machine) && (wkCopy.Session != "" || wkCopy.PaneID != "") {
@@ -836,43 +814,21 @@ func (sp *Super) finalizeHibernatedWorker(ref workerRef, reason string, fault bo
 
 	sp.mu.Lock()
 	w = sp.workerForRefLocked(ref)
-	if w == nil || w.Stopped {
+	if !canFinishWorkerHibernation(w, fault) {
 		sp.mu.Unlock()
 		return false
 	}
 	if latest := sp.workerLastActiveLocked(w); latest.After(lastAct) {
 		lastAct = latest
 	}
-	if w.Machine == "" && w.PaneID != "" {
-		if m := machineOf(w.PaneID); m != "" {
-			w.Machine = m
-		}
-	}
-	sp.clearWorkerEndedRuntimeLocked(name)
-	w.markEnded(now)
-	w.Hibernating, w.StartupFailed = false, false
-	if !lastAct.IsZero() {
-		t := lastAct
-		w.IdleSince = &t
-	}
-	w.PaneID, w.WorkspaceID = "", ""
-	if fault {
-		sp.transitionWorkerStatusLocked(w, workerStatusFailed, workerTransitionGCReapFault)
-	} else if !w.ReportAt.IsZero() {
-		sp.transitionWorkerStatusLocked(w, workerStatusDone, workerTransitionGCHibernated)
-	} else {
-		sp.transitionWorkerStatusLocked(w, workerStatusIdle, workerTransitionGCHibernated)
-	}
-	for _, th := range sp.st.Threads {
-		if th != nil {
-			th.Subscribers = remove(th.Subscribers, name)
-		}
+	if !sp.completeWorkerHibernationLocked(ref, fault, lastAct, now) {
+		sp.mu.Unlock()
+		return false
 	}
 	// Keep auto-hibernation silent in the main chat timeline (#t27395): mark state dirty
 	// and wake SSE so sidebar/drawer reflect the ended resumable worker without chatter.
 	sp.changedLocked()
 	hasDB := sp.db != nil
-	sp.forgetWorkerTranscripts(name)
 	sp.mu.Unlock()
 
 	archived := !fault && strings.TrimSpace(wkCopy.Session) != ""

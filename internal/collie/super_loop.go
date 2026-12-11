@@ -123,6 +123,7 @@ const (
 type liveAgent struct {
 	Name          string
 	Pane          string
+	Workspace     string
 	Status        string
 	Ready         bool
 	Kind          string
@@ -187,6 +188,7 @@ func (sp *Super) liveAgentsFromList(ctx context.Context, list []Agent) (map[stri
 		la := liveAgent{
 			Name:          name,
 			Pane:          a.PaneID,
+			Workspace:     a.WorkspaceID,
 			Status:        a.AgentStatus,
 			Ready:         a.Ready,
 			Kind:          deref(a.Agent),
@@ -537,6 +539,7 @@ type tickStaleWorkingCheck struct {
 type tickPlan struct {
 	paused                bool
 	askPermissions        bool
+	herdrRecovered        bool
 	routerAlive           bool
 	wakeRouterAfterHerdr  bool
 	blockedRouterPane     string
@@ -569,8 +572,10 @@ func (sp *Super) tick(parent context.Context) {
 	}
 	if sp.hasStartingRecoveryPending() {
 		sp.recoverStartingWorkers(ctx)
+		resnapAt := sp.now()
 		if l2, lbp2, rc2, ans2, ok2 := sp.liveSnapshotWithRouters(ctx); ok2 {
 			live, liveByPane, routerCandidates, answered = l2, lbp2, rc2, ans2
+			snapAt = resnapAt
 		}
 	}
 	now := sp.now()
@@ -622,21 +627,20 @@ func (sp *Super) snapshotTickState(live, liveByPane map[string]liveAgent, answer
 
 	plan.paused = sp.st.Settings.Paused
 	plan.askPermissions = sp.st.Settings.AskPermissions
-	herdrRecovered := false
 	if !localOK {
 		sp.herdrWasDown = true
 	} else if sp.herdrWasDown {
 		sp.herdrWasDown = false
 		sp.routerLaunchAt = time.Time{} // allow immediate router recovery after herdr restarts
 		sp.bypassVerified = nil         // re-verify live bypass/model flags on panes herdr restored
-		herdrRecovered = true
+		plan.herdrRecovered = true
 		log.Printf("super: local herdr reconnected")
 	}
 
 	sp.fireDueTimersLocked(now)
 	sp.reconcileWorkersTickLocked(live, liveByPane, answered, snapAt, now, &plan)
 	sp.routeQueuedTriggersLocked(&plan)
-	sp.captureRouterPresenceLocked(live, localOK, herdrRecovered, now, &plan)
+	sp.captureRouterPresenceLocked(live, localOK, plan.herdrRecovered, now, &plan)
 	return plan
 }
 
@@ -697,8 +701,32 @@ func (sp *Super) reconcileWorkersTickLocked(live, liveByPane map[string]liveAgen
 	}
 }
 
+func workerPaneMatches(w *Worker, a liveAgent, machine string, restoring bool) bool {
+	if a.Pane == w.PaneID {
+		return a.Pane != ""
+	}
+	if a.Pane == "" || machineOf(a.Pane) != machine {
+		return false
+	}
+	if w.WorkspaceID != "" && w.WorkspaceID == a.Workspace {
+		return true
+	}
+	if w.Session != "" && w.Session == a.Session {
+		return true
+	}
+	// A restored local CLI can appear in a new workspace before reporting
+	// a session. Keep this recovery path scoped to the same engine.
+	return restoring && machine == "" && (w.Session == "" || a.Session == "") &&
+		a.Kind != "" && canonicalSessionKind(a.Kind) == canonicalSessionKind(w.Kind)
+}
+
 func (sp *Super) reconcileWorkerTickLocked(w *Worker, live, liveByPane map[string]liveAgent, answered map[string]bool, snapAt, now time.Time, plan *tickPlan) {
 	if w == nil || sp.isQuarantinedWorkerLocked(w) || sp.workerStopLocked(w) != nil {
+		return
+	}
+	readyAt := sp.workerReadyAt[w.Name]
+	if (!snapAt.IsZero() && (snapAt.Before(w.CreatedAt) || snapAt.Before(w.bindingAt))) || snapAt.Before(readyAt) {
+		delete(live, w.Name)
 		return
 	}
 	wMachine := w.Machine
@@ -712,7 +740,11 @@ func (sp *Super) reconcileWorkerTickLocked(w *Worker, live, liveByPane map[strin
 	}
 	if w.Hibernating {
 		if !sp.isWorkerGCClosingLocked(w) {
-			_, alive := live[w.Name]
+			a, alive := liveByPane[w.PaneID]
+			if !alive {
+				a, alive = live[w.Name]
+			}
+			alive = alive && a.Pane == w.PaneID
 			plan.reconcile = append(plan.reconcile, gcReconcile{ref: sp.workerRefLocked(w), alive: alive})
 		}
 		return
@@ -723,36 +755,15 @@ func (sp *Super) reconcileWorkerTickLocked(w *Worker, live, liveByPane map[strin
 	}
 	if w.Ended {
 		// herdr restored its pane (a herdr restart or update): it's back.
-		if a, ok := live[w.Name]; ok && w.Status == workerStatusGone && w.PaneID != "" && !sp.isRecentlyClosedPaneLocked(a.Pane, now) && (a.Pane == w.PaneID || machineOf(a.Pane) == wMachine) {
+		if a, ok := live[w.Name]; ok && w.Status == workerStatusGone && w.PaneID != "" &&
+			!sp.isRecentlyClosedPaneLocked(a.Pane, now) && workerPaneMatches(w, a, wMachine, true) {
 			restoredStatus, okStatus := normalizeLiveWorkerStatus(a.Status)
 			if !okStatus {
 				restoredStatus = workerStatusUnknown
 			}
-			w.Ended = false
-			w.EndedAt = time.Time{}
-			w.PaneID = a.Pane
-			if sp.workerSeenLive == nil {
-				sp.workerSeenLive = map[string]bool{}
+			if !sp.transitionWorkerLiveLocked(w, restoredStatus, workerTransitionHerdrPaneRestored, a.Pane, now) {
+				return
 			}
-			sp.workerSeenLive[w.Name] = true
-			delete(sp.workerMissed, w.Name)
-			if restoredStatus == workerStatusBlocked {
-				w.IdleSince = nil
-				sp.recordWorkerBlockedAtLocked(w.Name, now)
-			} else {
-				sp.clearWorkerBlockedLocked(w.Name)
-				switch restoredStatus {
-				case workerStatusWorking:
-					w.IdleSince = nil
-					sp.noteWorkerEnteredWorkingLocked(w.Name, now)
-				case workerStatusIdle, workerStatusDone:
-					t := now
-					w.IdleSince = &t
-				default:
-					w.IdleSince = nil
-				}
-			}
-			sp.transitionWorkerStatusLocked(w, restoredStatus, workerTransitionHerdrPaneRestored)
 			if restoredStatus == workerStatusBlocked {
 				sp.planBlockedWorkerLocked(w, plan, now)
 			}
@@ -763,11 +774,16 @@ func (sp *Super) reconcileWorkerTickLocked(w *Worker, live, liveByPane map[strin
 	}
 	a, alive := live[w.Name]
 	rememberPane := false
-	if !alive && w.PaneID != "" {
+	if w.PaneID != "" {
 		if pa, ok := liveByPane[w.PaneID]; ok && (pa.Name == "" || pa.Name == w.Name) {
 			a, alive = pa, true
-			live[w.Name] = pa
+			if live != nil {
+				live[w.Name] = pa
+			}
 			rememberPane = pa.Name == ""
+		} else if alive && !workerPaneMatches(w, a, wMachine, plan.herdrRecovered) {
+			delete(live, w.Name)
+			alive = false
 		}
 	}
 	if !alive {
@@ -812,11 +828,13 @@ func (sp *Super) reconcileWorkerTickLocked(w *Worker, live, liveByPane map[strin
 	if a.Status != "working" {
 		delete(sp.workerStaleWorking, w.Name)
 	}
-	if a.Session != "" && a.Session != w.Session {
-		if !sp.sessionOwnedByOtherWorkerLocked(wMachine, w.Kind, a.Session, w.Name) {
-			w.Session = a.Session
-			sp.dirty = true
-		}
+	session := ""
+	if a.Session != "" && a.Session != w.Session && !sp.sessionOwnedByOtherWorkerLocked(wMachine, w.Kind, a.Session, w.Name) {
+		session = a.Session
+	}
+	if session != "" || (a.Pane != "" && a.Pane != w.PaneID) || (a.Workspace != "" && a.Workspace != w.WorkspaceID) {
+		sp.bindWorkerLocked(w, a.Pane, a.Workspace, session)
+		sp.changedLocked()
 	}
 	prev := w.Status
 	if a.Status == "blocked" && now.Sub(sp.lastAnswer[a.Pane]) < 2*time.Second {
@@ -835,7 +853,6 @@ func (sp *Super) reconcileWorkerTickLocked(w *Worker, live, liveByPane map[strin
 			if _, hasAck := sp.workerPendingAck[w.Name]; !hasAck && sp.workerPromptAt[w.Name].IsZero() {
 				// Keep sticky "done" across idle-prompt polls after a closing
 				// `collie report` until a new prompt or turn begins.
-				w.PaneID = a.Pane
 				sp.reconcileWorkerSteadyStateLocked(w, a, now, plan)
 				return
 			}
@@ -887,10 +904,9 @@ func (sp *Super) reconcileMissingWorkerLocked(w *Worker, snapAt, now time.Time, 
 	if sp.workerMissed[w.Name] < workerMissThreshold {
 		return
 	}
-	sp.clearWorkerEndedRuntimeLocked(w.Name)
-	w.markEnded(now)
-	w.IdleSince = nil
-	sp.transitionWorkerStatusLocked(w, workerStatusGone, workerTransitionPaneMissing)
+	if !sp.endWorkerLocked(w, workerTransitionPaneMissing, w.PaneID, w.WorkspaceID, w.WorkspaceHistory, "", now) {
+		return
+	}
 	if strings.TrimSpace(w.Session) != "" {
 		plan.goneArchives = append(plan.goneArchives, tickGoneArchive{ref: sp.workerRefLocked(w), wk: *cloneWorker(w), subs: sp.workerSubscribersLocked(w.Name)})
 	}
@@ -898,7 +914,6 @@ func (sp *Super) reconcileMissingWorkerLocked(w *Worker, snapAt, now time.Time, 
 }
 
 func (sp *Super) reconcileWorkerErrorOrRetryingLocked(w *Worker, a liveAgent, prev string, now time.Time, plan *tickPlan) {
-	w.PaneID = a.Pane
 	staleMark, hasStale := sp.workerStaleWorking[w.Name]
 	validStale := hasStale && (staleMark.paneID == "" || a.Pane == "" || staleMark.paneID == a.Pane)
 	if hasStale && !validStale {
@@ -918,44 +933,9 @@ func (sp *Super) reconcileWorkerErrorOrRetryingLocked(w *Worker, a liveAgent, pr
 			})
 			return
 		}
-		if prev == "error" {
-			sp.cancelWorkerRetryLocked(w.Name)
-			w.LastError = ""
-			w.RetryCount = 0
-		} else if !sp.workerRetryInFlight[w.Name] && sp.workerRetrySentAt[w.Name].IsZero() {
-			// Someone manually woke the worker during backoff wait: cancel our retry timer.
-			sp.cancelWorkerRetryLocked(w.Name)
-			w.LastError = ""
-			w.RetryCount = 0
-		} else {
-			// Our scheduled retry started executing; keep RetryCount until this turn settles cleanly.
-			if t := sp.workerRetryTimers[w.Name]; t != nil {
-				t.Stop()
-				delete(sp.workerRetryTimers, w.Name)
-				sp.workerRetryGen[w.Name]++
-			}
-			delete(sp.workerRetryInFlight, w.Name)
-			delete(sp.workerRetrySentAt, w.Name)
-			w.LastError = ""
-		}
-		sp.clearWorkerBlockedLocked(w.Name)
-		delete(sp.workerBgCheckAt, w.Name)
-		delete(sp.workerStartupWarned, w.Name)
-		w.IdleSince = nil
-		sp.noteWorkerEnteredWorkingLocked(w.Name, now)
-		sp.transitionWorkerStatusLocked(w, workerStatusWorking, workerTransitionLiveWorking)
-		sp.changedLocked()
+		sp.resumeWorkerFromLiveLocked(w, workerStatusWorking, now, plan)
 	case "blocked":
-		sp.cancelWorkerRetryLocked(w.Name)
-		delete(sp.workerBgCheckAt, w.Name)
-		delete(sp.workerPendingAck, w.Name)
-		delete(sp.workerStartupWarned, w.Name)
-		sp.markWorkerPostReportWorkLocked(w.Name)
-		w.IdleSince = nil
-		sp.recordWorkerBlockedAtLocked(w.Name, now)
-		sp.transitionWorkerStatusLocked(w, workerStatusBlocked, workerTransitionLiveBlocked)
-		sp.changedLocked()
-		plan.fin = append(plan.fin, tickFinishedWorker{worker: sp.observeWorkerLocked(w), blocked: true})
+		sp.resumeWorkerFromLiveLocked(w, workerStatusBlocked, now, plan)
 	default:
 		// Keep "error" or "retrying" sticky while herdr reports "idle"/"done"/"unknown"
 		// so an errored worker is never mislabeled as "done".
@@ -980,26 +960,9 @@ func (sp *Super) reconcileWorkerErrorOrRetryingLocked(w *Worker, a liveAgent, pr
 }
 
 func (sp *Super) reconcileWorkerWaitingLocked(w *Worker, a liveAgent, now time.Time, plan *tickPlan) {
-	w.PaneID = a.Pane
 	switch a.Status {
-	case "working":
-		delete(sp.workerBgCheckAt, w.Name)
-		sp.clearWorkerBlockedLocked(w.Name)
-		delete(sp.workerStartupWarned, w.Name)
-		w.IdleSince = nil
-		sp.noteWorkerEnteredWorkingLocked(w.Name, now)
-		sp.transitionWorkerStatusLocked(w, workerStatusWorking, workerTransitionLiveWorking)
-		sp.changedLocked()
-	case "blocked":
-		delete(sp.workerBgCheckAt, w.Name)
-		delete(sp.workerPendingAck, w.Name)
-		delete(sp.workerStartupWarned, w.Name)
-		sp.markWorkerPostReportWorkLocked(w.Name)
-		w.IdleSince = nil
-		sp.recordWorkerBlockedAtLocked(w.Name, now)
-		sp.transitionWorkerStatusLocked(w, workerStatusBlocked, workerTransitionLiveBlocked)
-		sp.changedLocked()
-		plan.fin = append(plan.fin, tickFinishedWorker{worker: sp.observeWorkerLocked(w), blocked: true})
+	case workerStatusWorking, workerStatusBlocked:
+		sp.resumeWorkerFromLiveLocked(w, a.Status, now, plan)
 	case "idle", "done":
 		if lastCheck := sp.workerBgCheckAt[w.Name]; lastCheck.IsZero() || now.Sub(lastCheck) >= sp.bgRecheckInterval() {
 			// Background task/timer may have finished without starting a new turn.
@@ -1011,17 +974,26 @@ func (sp *Super) reconcileWorkerWaitingLocked(w *Worker, a liveAgent, now time.T
 	}
 }
 
+func (sp *Super) resumeWorkerFromLiveLocked(w *Worker, status string, now time.Time, plan *tickPlan) {
+	reason := workerTransitionLiveWorking
+	if status == workerStatusBlocked {
+		reason = workerTransitionLiveBlocked
+	}
+	if sp.transitionWorkerLiveLocked(w, status, reason, "", now) {
+		sp.changedLocked()
+		if status == workerStatusBlocked {
+			plan.fin = append(plan.fin, tickFinishedWorker{worker: sp.observeWorkerLocked(w), blocked: true})
+		}
+	}
+}
+
 func (sp *Super) reconcileWorkerStatusChangeLocked(w *Worker, a liveAgent, prev string, now time.Time, plan *tickPlan) {
-	w.PaneID = a.Pane
 	nextStatus, ok := normalizeLiveWorkerStatus(a.Status)
 	if !ok {
 		return
 	}
 	if nextStatus == prev {
 		return
-	}
-	if prev == workerStatusStarting && nextStatus != workerStatusStarting {
-		delete(sp.workerStartupWarned, w.Name)
 	}
 	rt, hasPendingReport := sp.workerReportState[w.Name]
 	pendingReportReady := hasPendingReport && !rt.reportAt.IsZero()
@@ -1033,11 +1005,9 @@ func (sp *Super) reconcileWorkerStatusChangeLocked(w *Worker, a liveAgent, prev 
 			// Startup/reconnect jitter during `spawn --resume` before the new
 			// brief has even been delivered must never settle and emit a prior
 			// turn's final message.
-			sp.clearWorkerBlockedLocked(w.Name)
-			t := now
-			w.IdleSince = &t
-			sp.transitionWorkerStatusLocked(w, nextStatus, workerTransitionResumedJitter)
-			sp.changedLocked()
+			if sp.transitionWorkerLiveLocked(w, nextStatus, workerTransitionResumedJitter, "", now) {
+				sp.changedLocked()
+			}
 			return
 		}
 		// Always defer settlement to workerSettled so model API error detection
@@ -1046,29 +1016,14 @@ func (sp *Super) reconcileWorkerStatusChangeLocked(w *Worker, a liveAgent, prev 
 		plan.fin = append(plan.fin, tickFinishedWorker{worker: sp.observeWorkerLocked(w), settledStatus: nextStatus})
 		return
 	}
-	if nextStatus != workerStatusBlocked {
-		sp.clearWorkerBlockedLocked(w.Name)
-	}
-	if nextStatus == workerStatusWorking {
-		sp.noteWorkerEnteredWorkingLocked(w.Name, now)
-	}
 	errorOnly := false
-	if nextStatus == workerStatusIdle || nextStatus == workerStatusDone {
-		t := now
-		w.IdleSince = &t
-		if nextStatus == workerStatusDone {
-			base, hasBase := sp.workerBaseline[w.Name]
-			errorOnly = !(hasBase && base.resumed && base.deliveredAt.IsZero())
-		}
-	} else {
-		w.IdleSince = nil
+	if nextStatus == workerStatusDone {
+		base, hasBase := sp.workerBaseline[w.Name]
+		errorOnly = !(hasBase && base.resumed && base.deliveredAt.IsZero())
 	}
-	if nextStatus == workerStatusBlocked {
-		delete(sp.workerPendingAck, w.Name)
-		sp.markWorkerPostReportWorkLocked(w.Name)
-		sp.recordWorkerBlockedAtLocked(w.Name, now)
+	if !sp.transitionWorkerLiveLocked(w, nextStatus, workerTransitionLiveSync, "", now) {
+		return
 	}
-	sp.transitionWorkerStatusLocked(w, nextStatus, workerTransitionLiveSync)
 	if nextStatus == workerStatusBlocked || errorOnly {
 		plan.fin = append(plan.fin, tickFinishedWorker{worker: sp.observeWorkerLocked(w), blocked: nextStatus == workerStatusBlocked, settledStatus: nextStatus, errorOnly: errorOnly})
 	}
@@ -1080,15 +1035,13 @@ func (sp *Super) reconcileWorkerSteadyStateLocked(w *Worker, a liveAgent, now ti
 		sp.clearWorkerBlockedLocked(w.Name)
 	}
 	if (a.Status == "idle" || a.Status == "done") && w.IdleSince == nil {
-		t := now
-		w.IdleSince = &t
+		sp.setWorkerIdleSinceLocked(w, &now)
 		sp.dirty = true
 	} else if (a.Status == "working" || a.Status == "blocked" || a.Status == "starting") && w.IdleSince != nil {
-		w.IdleSince = nil
+		sp.setWorkerIdleSinceLocked(w, nil)
 		sp.dirty = true
 	}
 	if a.Status == "blocked" {
-		w.PaneID = a.Pane
 		sp.planBlockedWorkerLocked(w, plan, now)
 	}
 	if a.Status == "idle" || a.Status == "done" {
@@ -1098,18 +1051,15 @@ func (sp *Super) reconcileWorkerSteadyStateLocked(w *Worker, a liveAgent, now ti
 			if !(hasBase && base.resumed && base.deliveredAt.IsZero()) {
 				delete(sp.workerPromptAt, w.Name)
 				delete(sp.workerPendingAck, w.Name)
-				w.PaneID = a.Pane
 				plan.fin = append(plan.fin, tickFinishedWorker{worker: sp.observeWorkerLocked(w), settledStatus: a.Status})
 			}
 		} else if asked := sp.workerPromptAt[w.Name]; !asked.IsZero() && now.Sub(asked) >= sp.fastSettleDelay() {
-			w.PaneID = a.Pane
 			plan.fin = append(plan.fin, tickFinishedWorker{worker: sp.observeWorkerLocked(w), settledStatus: a.Status, errorOnly: true})
 		}
 		if ack, ok := sp.workerPendingAck[w.Name]; ok && !plan.paused && sp.agentReadyForAckLocked(w.Name, a) {
 			if sp.workerReportedSinceLocked(w, ack.deliveredAt, now) {
 				delete(sp.workerPendingAck, w.Name)
 			} else if now.Sub(ack.deliveredAt) >= sp.ackDelay() {
-				w.PaneID = a.Pane
 				plan.pendingAcks = append(plan.pendingAcks, tickWorkerAckCheck{worker: sp.observeWorkerLocked(w), ack: ack, a: a})
 			}
 		}
@@ -1346,32 +1296,9 @@ func (sp *Super) reconcileStaleWorkingWorker(ctx context.Context, ck tickStaleWo
 		if cur == nil {
 			return
 		}
-		delete(sp.workerStaleWorking, cur.Name)
-		if cur.Status == "error" {
-			sp.cancelWorkerRetryLocked(cur.Name)
-			cur.LastError = ""
-			cur.RetryCount = 0
-		} else if !sp.workerRetryInFlight[cur.Name] && sp.workerRetrySentAt[cur.Name].IsZero() {
-			sp.cancelWorkerRetryLocked(cur.Name)
-			cur.LastError = ""
-			cur.RetryCount = 0
-		} else {
-			if t := sp.workerRetryTimers[cur.Name]; t != nil {
-				t.Stop()
-				delete(sp.workerRetryTimers, cur.Name)
-				sp.workerRetryGen[cur.Name]++
-			}
-			delete(sp.workerRetryInFlight, cur.Name)
-			delete(sp.workerRetrySentAt, cur.Name)
-			cur.LastError = ""
+		if sp.transitionWorkerLiveLocked(cur, workerStatusWorking, workerTransitionStaleWorkingActive, "", now) {
+			sp.changedLocked()
 		}
-		sp.clearWorkerBlockedLocked(cur.Name)
-		delete(sp.workerBgCheckAt, cur.Name)
-		delete(sp.workerStartupWarned, cur.Name)
-		cur.IdleSince = nil
-		sp.noteWorkerEnteredWorkingLocked(cur.Name, now)
-		sp.transitionWorkerStatusLocked(cur, workerStatusWorking, workerTransitionStaleWorkingActive)
-		sp.changedLocked()
 		return
 	}
 	if ck.worker.status != "retrying" {

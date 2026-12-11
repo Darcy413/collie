@@ -186,6 +186,7 @@ func TestFailedStopPreservesWorkerRetryAndQueue(t *testing.T) {
 	queued := &Trigger{ID: "queued", Source: "timer", Thread: mainThread, Status: "queued", At: now, Targets: []string{w.Name}}
 	sp.st.Triggers = append(sp.st.Triggers, queued)
 	sp.scheduleWorkerRetryLocked(w.Name, time.Hour, w.LastError)
+	ref := sp.workerRefLocked(w)
 	timer, retryGen, lastError := sp.workerRetryTimers[w.Name], sp.workerRetryGen[w.Name], w.LastError
 	sp.workerTurnAt[w.Name] = now
 	sp.changedLocked()
@@ -238,7 +239,7 @@ func TestFailedStopPreservesWorkerRetryAndQueue(t *testing.T) {
 	if !timer.Stop() {
 		t.Fatal("expected the original backoff timer to be active")
 	}
-	sp.runWorkerRetry(w.Name, retryGen, lastError)
+	sp.runWorkerRetry(ref, retryGen, lastError)
 	select {
 	case target := <-prompted:
 		if target != "w1:p1" {
@@ -277,10 +278,11 @@ func TestWorkerRetryDiscardsResultAfterRebind(t *testing.T) {
 	sp.mu.Lock()
 	sp.st.Workers[w.Name] = w
 	sp.workerRetryGen[w.Name] = 1
+	ref := sp.workerRefLocked(w)
 	sp.mu.Unlock()
 	go func() {
 		defer close(done)
-		sp.runWorkerRetry(w.Name, 1, "API Error: 502")
+		sp.runWorkerRetry(ref, 1, "API Error: 502")
 	}()
 	waitForWorkerBarrier(t, ctx, entered, "retry prompt")
 	turnAt := time.Now()
@@ -330,10 +332,11 @@ func TestFailedStopKeepsInFlightRetryResult(t *testing.T) {
 	sp.mu.Lock()
 	sp.st.Workers[w.Name] = w
 	sp.workerRetryGen[w.Name] = 1
+	ref := sp.workerRefLocked(w)
 	sp.mu.Unlock()
 	go func() {
 		defer close(retried)
-		sp.runWorkerRetry(w.Name, 1, "API Error: 502")
+		sp.runWorkerRetry(ref, 1, "API Error: 502")
 	}()
 	waitForWorkerBarrier(t, ctx, prompting, "retry prompt")
 	stopResult := make(chan int, 1)

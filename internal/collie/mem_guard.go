@@ -1327,7 +1327,8 @@ func (sp *Super) stopRunawayWorker(ctx context.Context, ws workerRSSStat, now ti
 		sp.gc.closing, sp.gc.closingPane = map[string]*Worker{}, map[string]*Worker{}
 	}
 	sp.gc.closing[ws.Name], sp.gc.closingPane[ws.PaneID] = w, w
-	wkCopy := *w
+	probeRef := sp.workerRefLocked(w)
+	wkCopy := *cloneWorker(w)
 	sp.mu.Unlock()
 	defer func() {
 		sp.mu.Lock()
@@ -1403,87 +1404,58 @@ func (sp *Super) stopRunawayWorker(ctx context.Context, ws workerRSSStat, now ti
 		sp.mu.Unlock()
 		return false, false
 	}
-	w, ok = sp.workerMatchesGenerationLocked(ws.Name, ws.Worker, ws.CreatedAt)
-	if !ok || w.Stopped || w.Ended || w.Hibernating || !isManagedWorker(w) ||
-		workerMachineID(w) != ws.Machine || w.PaneID != ws.PaneID || w.WorkspaceID != ws.WorkspaceID {
+	w = sp.activeWorkerForRefLocked(probeRef)
+	if w == nil || !isManagedWorker(w) {
 		sp.mu.Unlock()
 		return false, false
 	}
-	prevStatus := w.Status
-	prevIdle := w.IdleSince
-	prevStartupFailed := w.StartupFailed
 	subs := sp.workerSubscribersLocked(w.Name)
-	if wkCopy.Session != "" && strings.TrimSpace(w.Session) == "" {
-		w.Session = wkCopy.Session
+	stop := sp.beginWorkerStopLocked(w, now)
+	if stop == nil {
+		sp.mu.Unlock()
+		return false, false
 	}
-	wkCopy = *w
-	w.stopEpoch++
-	w.Stopped = true
-	w.markEnded(now)
-	w.Hibernating = false
-	w.StartupFailed = false
-	w.IdleSince = nil
-	w.PaneID = ""
-	w.WorkspaceID = ""
-	w.WorkspaceHistory = remove(w.WorkspaceHistory, ws.WorkspaceID)
-	sp.clearWorkerEndedRuntimeLocked(w.Name)
-	sp.transitionWorkerStatusLocked(w, workerStatusGone, workerTransitionMemGuardStop)
-	sp.recordRecentlyClosedPaneLocked(ws.PaneID, now)
-	for _, th := range sp.st.Threads {
-		if th != nil {
-			th.Subscribers = remove(th.Subscribers, w.Name)
-		}
-	}
-	for _, t := range sp.st.Triggers {
-		if t != nil && t.Status == "queued" && contains(t.Targets, w.Name) {
-			t.Targets = remove(t.Targets, w.Name)
-			if len(t.Targets) == 0 {
-				sp.ignoreWorkerTriggerLocked(t, timerRunStatusSkipped, "目标任务已停止："+w.Name, now)
-			}
-		}
-	}
-	sp.changedLocked()
+	session := firstNonEmpty(strings.TrimSpace(w.Session), wkCopy.Session)
+	wkCopy = stop.before
+	wkCopy.Session = session
 	hasDB := sp.db != nil
 	sp.mu.Unlock()
-	if hasDB {
-		sp.flush()
-	}
 
 	// Phase 4: interrupt and close ONLY the verified target workspace.
-	_ = sp.s.herdr.Call(ctx, "pane.send_keys", map[string]any{"pane_id": ws.PaneID, "keys": []string{"esc"}}, nil)
-	if kinds[wkCopy.Kind] == "codex" && strings.TrimSpace(wkCopy.Session) != "" {
-		_ = sp.s.stopCodexTurn(ctx, wkCopy.Machine, wkCopy.Session)
+	if sp.workerRefCurrent(stop.ref) {
+		_ = sp.s.herdr.Call(ctx, "pane.send_keys", map[string]any{"pane_id": ws.PaneID, "keys": []string{"esc"}}, nil)
+		if kinds[wkCopy.Kind] == "codex" && session != "" {
+			_ = sp.s.stopCodexTurn(ctx, wkCopy.Machine, session)
+		}
 	}
-	if closeErr := sp.s.herdr.Call(ctx, "workspace.close", map[string]any{"workspace_id": ws.WorkspaceID}, nil); closeErr != nil && !isHerdrNotFoundErr(closeErr) {
-		sp.mu.Lock()
-		if cur, same := sp.workerMatchesGenerationLocked(ws.Name, ws.Worker, ws.CreatedAt); same {
-			cur.Stopped = false
-			cur.Ended = false
-			cur.EndedAt = time.Time{}
-			cur.StartupFailed = prevStartupFailed
-			cur.IdleSince = prevIdle
-			cur.PaneID = ws.PaneID
-			cur.WorkspaceID = ws.WorkspaceID
-			cur.WorkspaceHistory = appendUniqueWorkspace(cur.WorkspaceHistory, ws.WorkspaceID)
-			sp.transitionWorkerStatusLocked(cur, prevStatus, workerTransitionStopRollback)
-			for _, tid := range subs {
-				if th := sp.st.Threads[tid]; th != nil && !slices.Contains(th.Subscribers, cur.Name) {
-					th.Subscribers = append(th.Subscribers, cur.Name)
-				}
-			}
+	var closeErr error
+	if sp.workerRefCurrent(stop.ref) {
+		closeErr = sp.s.herdr.Call(ctx, "workspace.close", map[string]any{"workspace_id": ws.WorkspaceID}, nil)
+	}
+	sp.mu.Lock()
+	if closeErr != nil && !isHerdrNotFoundErr(closeErr) {
+		cur := sp.workerForGenerationLocked(stop.ref)
+		if sp.rollbackWorkerStopLocked(cur, stop, "", "", nil, time.Time{}) {
 			sp.changedLocked()
 		}
+		sp.finishWorkerStopAttemptLocked(stop, http.StatusBadGateway, map[string]any{"error": closeErr.Error()})
 		sp.mu.Unlock()
-		if hasDB {
-			sp.flush()
-		}
 		return false, false
 	}
-
-	sp.s.herdr.ForgetPane(ws.PaneID)
-	sp.mu.Lock()
-	sp.forgetWorkerTranscripts(ws.Name)
+	if !sp.completeWorkerStopLocked(stop, session, remove(wkCopy.WorkspaceHistory, ws.WorkspaceID), now) {
+		cur := sp.workerForGenerationLocked(stop.ref)
+		if sp.rollbackWorkerStopLocked(cur, stop, "", "", nil, time.Time{}) {
+			sp.changedLocked()
+		}
+		sp.finishWorkerStopAttemptLocked(stop, http.StatusOK, map[string]any{"ok": true, "superseded": true})
+		sp.mu.Unlock()
+		return false, false
+	}
+	sp.recordRecentlyClosedPaneLocked(ws.PaneID, now)
+	sp.changedLocked()
+	sp.finishWorkerStopAttemptLocked(stop, http.StatusOK, map[string]any{"ok": true})
 	sp.mu.Unlock()
+	sp.s.herdr.ForgetPane(ws.PaneID)
 
 	if strings.TrimSpace(wkCopy.Session) != "" {
 		sp.archiveWorkerSession(&wkCopy, subs, "stopped", now)

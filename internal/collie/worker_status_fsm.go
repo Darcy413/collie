@@ -23,7 +23,7 @@ const (
 	workerStatusFailed   = "failed"
 )
 
-// Structured transition reasons for transitionWorkerStatusLocked.
+// Structured transition reasons for commitWorkerTransitionLocked.
 const (
 	workerTransitionSpawnFailed          = "spawn_failed"
 	workerTransitionSpawnReady           = "spawn_ready"
@@ -57,16 +57,15 @@ const (
 	workerTransitionStopRequested        = "stop_requested"
 	workerTransitionStopCompleted        = "stop_completed"
 	workerTransitionStopRollback         = "stop_rollback"
-	workerTransitionMemGuardStop         = "mem_guard_stop"
+	workerTransitionGCStarted            = "gc_started"
+	workerTransitionGCAborted            = "gc_aborted"
 	workerTransitionGCHibernated         = "gc_hibernated"
 	workerTransitionGCReapFault          = "gc_reap_fault"
 )
 
 // workerStatusTransitions defines the allowed directed edges for normal
-// Worker.Status transitions. Two explicit recovery/compensation transitions
-// have tighter reason-scoped guards in isAllowedWorkerStatusTransition:
-//   - workerTransitionHerdrPaneRestored: "gone" (!Stopped) -> live herdr status
-//   - workerTransitionStopRollback:      "gone" -> prior status on close rollback
+// Worker.Status transitions. Recovery and cleanup edges have event-specific
+// guards in isAllowedWorkerStatusTransition and the corresponding primitives.
 var workerStatusTransitions = map[string]map[string]bool{
 	workerStatusStarting: {
 		workerStatusStarting: true,
@@ -209,28 +208,26 @@ func isAllowedWorkerStatusTransition(from, to, reason string) bool {
 	if !isValidWorkerStatus(from) {
 		return false
 	}
+	switch reason {
+	case workerTransitionStopRequested, workerTransitionStopCompleted:
+		return to == workerStatusGone && (reason == workerTransitionStopRequested || from == workerStatusGone)
+	case workerTransitionStopRollback:
+		return from == workerStatusGone
+	case workerTransitionHerdrPaneRestored:
+		_, ok := normalizeLiveWorkerStatus(to)
+		return from == workerStatusGone && ok
+	case workerTransitionGCStarted, workerTransitionGCAborted:
+		return from == to
+	case workerTransitionGCHibernated:
+		return (from == workerStatusIdle || from == workerStatusDone) && (to == workerStatusIdle || to == workerStatusDone)
+	case workerTransitionGCReapFault:
+		return to == workerStatusFailed && workerStatusTransitions[from][to]
+	}
 	if from == workerStatusGone {
-		switch reason {
-		case workerTransitionStopRollback:
-			return true
-		case workerTransitionHerdrPaneRestored:
-			_, ok := normalizeLiveWorkerStatus(to)
-			return ok
-		case workerTransitionStopRequested, workerTransitionStopCompleted:
-			return to == workerStatusGone
-		default:
-			return false
-		}
+		return false
 	}
 	if from == workerStatusFailed {
-		switch {
-		case to == workerStatusGone:
-			return reason == workerTransitionStopRequested || reason == workerTransitionMemGuardStop
-		case to == workerStatusFailed:
-			return reason == workerTransitionGCReapFault
-		default:
-			return false
-		}
+		return false
 	}
 	return workerStatusTransitions[from][to]
 }
@@ -292,18 +289,10 @@ func (sp *Super) clearWorkerEndedRuntimeLocked(name string) {
 	delete(sp.authWallPending, name)
 }
 
-// transitionWorkerStatusLocked is the single write entrypoint for Worker.Status.
-// Caller must hold sp.mu (when sp != nil) and update companion Worker fields
-// (Ended/EndedAt, Stopped, Hibernating, IdleSince, PaneID/WorkspaceID) and
-// runtime maps beforehand so post-transition companion invariants hold atomically.
-//
-// Disallowed transitions and invalid target statuses are rejected without
-// mutating w.Status; under `go test`, any disallowed edge or companion
-// invariant violation panics immediately unless intercepted by a test hook.
-func (sp *Super) transitionWorkerStatusLocked(w *Worker, next, reason string) bool {
-	if w == nil {
-		return false
-	}
+// commitWorkerTransitionLocked validates the proposed lifecycle fields before
+// publishing them and reconciling runtime maps under Super.mu. Domain
+// transitions prepare the proposal without touching the live Worker or timers.
+func (sp *Super) commitWorkerTransitionLocked(w *Worker, candidate Worker, next, reason string) bool {
 	prev := w.Status
 	if !isAllowedWorkerStatusTransition(prev, next, reason) {
 		reportWorkerStatusViolation(fmt.Sprintf(
@@ -312,19 +301,63 @@ func (sp *Super) transitionWorkerStatusLocked(w *Worker, next, reason string) bo
 		))
 		return false
 	}
-	w.Status = next
-	if errs := sp.checkWorkerStatusInvariantsLocked(w, reason); len(errs) > 0 {
+	candidate.Status = next
+	if errs := workerFieldViolations(&candidate, reason); len(errs) > 0 {
 		reportWorkerStatusViolation(fmt.Sprintf(
-			"worker=%q invariant failure after %q -> %q (reason=%q): %s",
+			"worker=%q invariant failure for %q -> %q (reason=%q): %s",
 			w.Name, prev, next, reason, strings.Join(errs, "; "),
 		))
+		return false
+	}
+	if sp != nil && (candidate.PaneID != w.PaneID || candidate.WorkspaceID != w.WorkspaceID || candidate.Session != w.Session) {
+		w.bindingAt = sp.now()
+	}
+	w.Status = candidate.Status
+	w.Ended, w.EndedAt, w.Stopped = candidate.Ended, candidate.EndedAt, candidate.Stopped
+	w.Hibernating, w.StartupFailed, w.IdleSince = candidate.Hibernating, candidate.StartupFailed, candidate.IdleSince
+	w.PaneID, w.WorkspaceID, w.WorkspaceHistory = candidate.PaneID, candidate.WorkspaceID, candidate.WorkspaceHistory
+	if w.Machine != candidate.Machine {
+		w.Machine = candidate.Machine
+	}
+	w.Session, w.stopEpoch = candidate.Session, candidate.stopEpoch
+	w.LastError, w.Note, w.RetryCount = candidate.LastError, candidate.Note, candidate.RetryCount
+	w.LastReport, w.ReportAt = candidate.LastReport, candidate.ReportAt
+	if sp == nil || reason == workerTransitionStopRequested || reason == workerTransitionStopRollback {
+		return true
+	}
+	if w.Ended && !w.Hibernating {
+		sp.clearWorkerEndedRuntimeLocked(w.Name)
+		return true
+	}
+	name := w.Name
+	if next != workerStatusRetrying && (prev == workerStatusRetrying ||
+		sp.workerRetryTimers[name] != nil || sp.workerRetryInFlight[name] || !sp.workerRetrySentAt[name].IsZero()) {
+		sp.cancelWorkerRetryLocked(name)
+	}
+	if next != workerStatusBlocked {
+		sp.clearWorkerBlockedLocked(name)
+	}
+	if next != workerStatusWaiting {
+		delete(sp.workerBgCheckAt, name)
+	}
+	if next != workerStatusStarting {
+		delete(sp.workerStartupWarned, name)
+		switch reason {
+		case workerTransitionSpawnReady, workerTransitionSpawnBlocked:
+			sp.clearWorkerSpawnLocked(name, w.generation)
+		default:
+			if sp.isWorkerSpawningLocked(w) {
+				sp.cancelWorkerSpawnLocked(name)
+			}
+		}
+	}
+	if next != workerStatusError && next != workerStatusRetrying {
+		delete(sp.workerStaleWorking, name)
 	}
 	return true
 }
 
-// checkWorkerStatusInvariantsLocked verifies companion Worker fields and Super
-// runtime-map invariants right after a status transition. Caller holds sp.mu.
-func (sp *Super) checkWorkerStatusInvariantsLocked(w *Worker, reason string) []string {
+func workerFieldViolations(w *Worker, reason string) []string {
 	if w == nil {
 		return []string{"nil worker"}
 	}
@@ -342,23 +375,26 @@ func (sp *Super) checkWorkerStatusInvariantsLocked(w *Worker, reason string) []s
 		if w.Status != workerStatusGone {
 			errs = append(errs, fmt.Sprintf("Stopped=true requires Status=%q, got %q", workerStatusGone, w.Status))
 		}
+		if w.Hibernating {
+			errs = append(errs, "Stopped=true requires Hibernating=false")
+		}
+	}
+	if w.Hibernating && !isStartupEmptyShell(w) && !canFinishWorkerHibernation(w, false) {
+		errs = append(errs, "Hibernating=true requires a bound idle worker or a startup fault")
 	}
 
 	if w.Ended {
-		if !isRollback && w.EndedAt.IsZero() {
+		if !isRollback && reason != workerTransitionGCStarted && w.EndedAt.IsZero() {
 			errs = append(errs, fmt.Sprintf("Ended=true requires non-zero EndedAt (status=%q)", w.Status))
 		}
-		if !isRollback && w.Hibernating {
-			errs = append(errs, fmt.Sprintf("Ended=true cannot have Hibernating=true (status=%q)", w.Status))
+		if w.Hibernating && !isStartupEmptyShell(w) {
+			errs = append(errs, fmt.Sprintf("only startup faults can be ended during GC (status=%q)", w.Status))
 		}
 		switch w.Status {
 		case workerStatusGone, workerStatusFailed, workerStatusError:
 			// Valid terminal statuses.
 		case workerStatusIdle, workerStatusDone:
-			if !isRollback && reason != workerTransitionGCHibernated {
-				errs = append(errs, fmt.Sprintf("Ended=true with status=%q requires reason=%q (got %q)", w.Status, workerTransitionGCHibernated, reason))
-			}
-			if !isRollback && (w.PaneID != "" || w.WorkspaceID != "") {
+			if w.PaneID != "" || w.WorkspaceID != "" {
 				errs = append(errs, fmt.Sprintf("hibernated Ended worker (%q) must clear PaneID/WorkspaceID (pane=%q ws=%q)", w.Status, w.PaneID, w.WorkspaceID))
 			}
 		default:
@@ -374,7 +410,7 @@ func (sp *Super) checkWorkerStatusInvariantsLocked(w *Worker, reason string) []s
 	}
 
 	switch reason {
-	case workerTransitionStopCompleted, workerTransitionMemGuardStop, workerTransitionGCHibernated, workerTransitionGCReapFault:
+	case workerTransitionStopCompleted, workerTransitionGCHibernated, workerTransitionGCReapFault:
 		if w.PaneID != "" || w.WorkspaceID != "" {
 			errs = append(errs, fmt.Sprintf("reason=%q requires cleared PaneID/WorkspaceID (pane=%q ws=%q)", reason, w.PaneID, w.WorkspaceID))
 		}
@@ -399,31 +435,43 @@ func (sp *Super) checkWorkerStatusInvariantsLocked(w *Worker, reason string) []s
 		}
 	}
 
-	if sp == nil || w.Name == "" {
+	return errs
+}
+
+// checkWorkerStatusInvariantsLocked checks the worker and its runtime maps in
+// every phase, including while Stop holds the runtime of the prior status.
+func (sp *Super) checkWorkerStatusInvariantsLocked(w *Worker) []string {
+	reason := ""
+	if w != nil && w.Hibernating {
+		reason = workerTransitionGCStarted
+	}
+	errs := workerFieldViolations(w, reason)
+	if w == nil || w.Name == "" {
 		return errs
 	}
-	// Explicit Stop holds the previous runtime state while the close is
-	// reversible. Completion checks the full terminal invariants.
-	if reason == workerTransitionStopRequested && sp.workerStopLocked(w) != nil {
-		return errs
+	status, ended := w.Status, w.Ended && !w.Hibernating
+	if stop := sp.workerStopLocked(w); stop != nil {
+		status, ended = stop.before.Status, stop.before.Ended
+	} else if w.Stopped && (w.PaneID != "" || w.WorkspaceID != "") {
+		errs = append(errs, "committed stop must clear PaneID/WorkspaceID")
 	}
 	name := w.Name
-	if w.Status != workerStatusRetrying {
+	if status != workerStatusRetrying {
 		if sp.workerRetryTimers[name] != nil || sp.workerRetryInFlight[name] || !sp.workerRetrySentAt[name].IsZero() {
 			errs = append(errs, fmt.Sprintf("status=%q must not retain retry timer/in-flight/sentAt state", w.Status))
 		}
 	}
-	if w.Status != workerStatusBlocked {
+	if status != workerStatusBlocked {
 		if !sp.workerBlockedAt[name].IsZero() || sp.workerBlockedSurfaced[name] {
 			errs = append(errs, fmt.Sprintf("status=%q must clear workerBlockedAt/workerBlockedSurfaced", w.Status))
 		}
 	}
-	if w.Status != workerStatusWaiting {
+	if status != workerStatusWaiting {
 		if !sp.workerBgCheckAt[name].IsZero() {
 			errs = append(errs, fmt.Sprintf("status=%q must clear workerBgCheckAt", w.Status))
 		}
 	}
-	if w.Status != workerStatusStarting {
+	if status != workerStatusStarting {
 		if !sp.workerStartupWarned[name].IsZero() {
 			errs = append(errs, fmt.Sprintf("status=%q must clear workerStartupWarned", w.Status))
 		}
@@ -431,12 +479,12 @@ func (sp *Super) checkWorkerStatusInvariantsLocked(w *Worker, reason string) []s
 			errs = append(errs, fmt.Sprintf("status=%q must clear workerSpawnCancels for active generation", w.Status))
 		}
 	}
-	if w.Status != workerStatusError && w.Status != workerStatusRetrying {
+	if status != workerStatusError && status != workerStatusRetrying {
 		if _, ok := sp.workerStaleWorking[name]; ok {
 			errs = append(errs, fmt.Sprintf("status=%q must clear workerStaleWorking", w.Status))
 		}
 	}
-	if w.Ended {
+	if ended {
 		if _, ok := sp.workerPendingAck[name]; ok {
 			errs = append(errs, fmt.Sprintf("Ended=true (%q) must clear workerPendingAck", w.Status))
 		}

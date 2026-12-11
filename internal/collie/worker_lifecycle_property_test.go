@@ -531,6 +531,9 @@ func wlPropAssertInvariants(
 		if cur != rec.ptr {
 			t.Fatalf("seed=%d step=%d (%s): active slot %q pointer mismatch (want gen #%d)", seed, step, opDesc, name, rec.genID)
 		}
+		if errs := sp.checkWorkerStatusInvariantsLocked(cur); len(errs) > 0 {
+			t.Fatalf("seed=%d step=%d (%s): %s#%d violated FSM invariants: %v", seed, step, opDesc, name, rec.genID, errs)
+		}
 		if cur.Stopped {
 			// A completed stop must leave no pane/ws pointers, no thread
 			// subscriptions, no queued single-target triggers, no spawn handle,

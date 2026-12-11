@@ -379,17 +379,14 @@ func (sp *Super) recoverStartingWorkers(ctx context.Context) {
 			sp.mu.Unlock()
 			continue
 		}
-		w.PaneID = foundPane
-		if foundWS != "" {
-			w.WorkspaceID = foundWS
-			w.WorkspaceHistory = appendUniqueWorkspace(w.WorkspaceHistory, foundWS)
-		}
-		if foundAgent != nil && foundAgent.Session != nil {
-			if sid := sessionID(foundAgent.Session.Kind, foundAgent.Session.Value); sid != "" && w.Session == "" &&
+		session := ""
+		if foundAgent != nil && foundAgent.Session != nil && w.Session == "" {
+			if sid := sessionID(foundAgent.Session.Kind, foundAgent.Session.Value); sid != "" &&
 				!sp.sessionOwnedByOtherWorkerLocked(wMachine, w.Kind, sid, wName) {
-				w.Session = sid
+				session = sid
 			}
 		}
+		sp.bindWorkerLocked(w, foundPane, foundWS, session)
 		obs := sp.observeWorkerLocked(w)
 		sp.changedLocked()
 		sp.mu.Unlock()
@@ -427,13 +424,7 @@ func (sp *Super) recoverStartingWorkers(ctx context.Context) {
 
 		if liveStatus == "blocked" || (rerr == nil && screenAsks(rr.Text)) {
 			sp.mu.Lock()
-			if w := sp.observedWorkerLocked(obs); w != nil {
-				w.IdleSince = nil
-				delete(sp.workerPendingAck, wName)
-				sp.recordWorkerBlockedAtLocked(wName, now)
-				delete(sp.workerStartupWarned, wName)
-				sp.clearWorkerSpawnLocked(w.Name, w.generation)
-				sp.transitionWorkerStatusLocked(w, workerStatusBlocked, workerTransitionStartupRecoverBlock)
+			if w := sp.observedWorkerLocked(obs); sp.transitionWorkerLiveLocked(w, workerStatusBlocked, workerTransitionStartupRecoverBlock, "", now) {
 				fin := tickFinishedWorker{worker: sp.observeWorkerLocked(w), blocked: true}
 				sp.changedLocked()
 				sp.mu.Unlock()
@@ -451,25 +442,17 @@ func (sp *Super) recoverStartingWorkers(ctx context.Context) {
 			}
 			sp.workerSeenLive[wName] = true
 			delete(sp.workerMissed, wName)
-			delete(sp.workerStartupWarned, wName)
 			if liveKind != "" {
 				switch liveStatus {
 				case workerStatusWorking:
-					sp.clearWorkerBlockedLocked(wName)
-					sp.clearWorkerSpawnLocked(w.Name, w.generation)
-					w.IdleSince = nil
-					sp.noteWorkerEnteredWorkingLocked(wName, now)
-					sp.transitionWorkerStatusLocked(w, workerStatusWorking, workerTransitionStartupRecoverWork)
+					sp.transitionWorkerLiveLocked(w, workerStatusWorking, workerTransitionStartupRecoverWork, "", now)
 				case workerStatusIdle, workerStatusDone:
-					sp.clearWorkerBlockedLocked(wName)
-					sp.clearWorkerSpawnLocked(w.Name, w.generation)
-					t := now
-					w.IdleSince = &t
-					if sp.workerReadyAt == nil {
-						sp.workerReadyAt = map[string]time.Time{}
+					if sp.transitionWorkerLiveLocked(w, liveStatus, workerTransitionStartupRecoverReady, "", now) {
+						if sp.workerReadyAt == nil {
+							sp.workerReadyAt = map[string]time.Time{}
+						}
+						sp.workerReadyAt[wName] = now
 					}
-					sp.workerReadyAt[wName] = now
-					sp.transitionWorkerStatusLocked(w, liveStatus, workerTransitionStartupRecoverReady)
 				}
 			}
 			sp.changedLocked()
@@ -502,19 +485,14 @@ func (sp *Super) failStartingWorker(ref workerRef, reason, screenTail string, cl
 		return
 	}
 	name, thread, paneID, wsID, kind := w.Name, w.Thread, w.PaneID, w.WorkspaceID, w.Kind
-	sp.clearWorkerEndedRuntimeLocked(name)
-
 	errMsg := strings.TrimSpace(reason)
 	if why := deathReason(screenTail); why != "" {
 		errMsg = why
 	}
-	w.markEnded(now)
-	w.StartupFailed = true
-	w.LastError = clip(errMsg, 200)
-	w.Note = errMsg
-	t := now
-	w.IdleSince = &t
-	sp.transitionWorkerStatusLocked(w, workerStatusFailed, workerTransitionStartupFailed)
+	if !sp.endWorkerLocked(w, workerTransitionStartupFailed, paneID, wsID, w.WorkspaceHistory, errMsg, now) {
+		sp.mu.Unlock()
+		return
+	}
 	for _, tr := range sp.st.Triggers {
 		if tr != nil && tr.Status == "queued" && len(tr.Targets) == 1 && tr.Targets[0] == name {
 			sp.ignoreWorkerTriggerLocked(tr, timerRunStatusFailed, "目标任务启动失败："+name, now)
@@ -541,10 +519,7 @@ func (sp *Super) failStartingWorker(ref workerRef, reason, screenTail string, cl
 		if cerr == nil || isHerdrNotFoundErr(cerr) {
 			sp.forgetWorkerPaneName(ref)
 			sp.mu.Lock()
-			if cur := sp.workerForRefLocked(ref); cur != nil {
-				cur.PaneID = ""
-				cur.WorkspaceID = ""
-				cur.WorkspaceHistory = remove(cur.WorkspaceHistory, wsID)
+			if sp.clearFailedWorkerBindingLocked(ref) {
 				sp.changedLocked()
 			}
 			sp.mu.Unlock()
@@ -705,13 +680,8 @@ func (sp *Super) checkStartingWorker(ctx context.Context, ref workerRef, live ma
 		sp.mu.Unlock()
 		return
 	}
-	if w.PaneID == "" {
-		w.PaneID = paneID
-		sp.changedLocked()
-	}
-	if wsID != "" && w.WorkspaceID == "" {
-		w.WorkspaceID = wsID
-		w.WorkspaceHistory = appendUniqueWorkspace(w.WorkspaceHistory, wsID)
+	if (w.PaneID == "" && paneID != "") || (w.WorkspaceID == "" && wsID != "") {
+		sp.bindWorkerLocked(w, firstNonEmpty(w.PaneID, paneID), firstNonEmpty(w.WorkspaceID, wsID), "")
 		sp.changedLocked()
 	}
 	obs := sp.observeWorkerLocked(w)
@@ -731,19 +701,11 @@ func (sp *Super) checkStartingWorker(ctx context.Context, ref workerRef, live ma
 			sp.mu.Unlock()
 			return
 		}
-		w.IdleSince = nil
-		if paneID != "" {
-			w.PaneID = paneID
+		sp.bindWorkerLocked(w, paneID, wsID, "")
+		if !sp.transitionWorkerLiveLocked(w, workerStatusBlocked, workerTransitionStartupWatchdogBlock, "", now) {
+			sp.mu.Unlock()
+			return
 		}
-		if wsID != "" {
-			w.WorkspaceID = wsID
-			w.WorkspaceHistory = appendUniqueWorkspace(w.WorkspaceHistory, wsID)
-		}
-		delete(sp.workerPendingAck, name)
-		sp.recordWorkerBlockedAtLocked(name, now)
-		delete(sp.workerStartupWarned, name)
-		sp.cancelWorkerSpawnLocked(name)
-		sp.transitionWorkerStatusLocked(w, workerStatusBlocked, workerTransitionStartupWatchdogBlock)
 		fin := tickFinishedWorker{worker: sp.observeWorkerLocked(w), blocked: true}
 		sp.changedLocked()
 		sp.mu.Unlock()
@@ -765,17 +727,10 @@ func (sp *Super) checkStartingWorker(ctx context.Context, ref workerRef, live ma
 		if !spawning {
 			sp.mu.Lock()
 			if w := sp.observedWorkerLocked(obs); w != nil {
-				delete(sp.workerStartupWarned, name)
-				sp.clearWorkerBlockedLocked(name)
-				sp.clearWorkerSpawnLocked(w.Name, w.generation)
 				if activeWorking {
-					w.IdleSince = nil
-					sp.noteWorkerEnteredWorkingLocked(name, now)
-					sp.transitionWorkerStatusLocked(w, workerStatusWorking, workerTransitionStartupWatchdogWork)
+					sp.transitionWorkerLiveLocked(w, workerStatusWorking, workerTransitionStartupWatchdogWork, "", now)
 				} else {
-					t := now
-					w.IdleSince = &t
-					sp.transitionWorkerStatusLocked(w, liveAg.Status, workerTransitionStartupWatchdogReady)
+					sp.transitionWorkerLiveLocked(w, liveAg.Status, workerTransitionStartupWatchdogReady, "", now)
 				}
 				sp.changedLocked()
 			}

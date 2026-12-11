@@ -595,12 +595,8 @@ func TestMidResponseStaleWorkingEndToEndRecovery(t *testing.T) {
 	}
 
 	// Status overlays for both /api/state and /stream/chat must override herdr's stale "working".
-	byPane, byName := sp.workerStatusOverrides()
-	if !byPane["p1"].OverrideWorking || byPane["p1"].Status != "retrying" || !byName["w1"].OverrideWorking {
-		t.Fatalf("workerStatusOverrides = (%+v, %+v), want OverrideWorking=true status=retrying", byPane["p1"], byName["w1"])
-	}
-	if ov, ok := sp.workerStatusOverrideForPane("p1"); !ok || !ov.OverrideWorking || ov.Status != "retrying" {
-		t.Fatalf("workerStatusOverrideForPane = (%+v, %v), want OverrideWorking=true status=retrying", ov, ok)
+	if view, ok := sp.workerPaneDisplay(liveAgent{Pane: "p1", Status: workerStatusWorking}, time.Time{}, sp.now()); !ok || view.status != workerStatusRetrying {
+		t.Fatalf("workerPaneDisplay = (%+v, %v), want status=retrying over live working", view, ok)
 	}
 	stView := s.state(context.Background())
 	if len(stView.Agents) != 1 || stView.Agents[0].Status != "retrying" || stView.Agents[0].RetryCount != 1 {

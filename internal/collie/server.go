@@ -667,20 +667,20 @@ func (s *Server) stateFromSnapshot(ctx context.Context, snap herdrSnapshot) Pane
 }
 
 func (s *Server) stateFromSnapshotWithPrune(ctx context.Context, snap herdrSnapshot, prune bool) PaneState {
+	now := time.Now()
+	if s.sup != nil {
+		now = s.sup.now()
+	}
+	return s.stateFromSnapshotWithWorkers(ctx, snap, prune, s.workerStateSnapshot(snap.workerLiveSnapshot(), now), now)
+}
+
+func (s *Server) stateFromSnapshotWithWorkers(ctx context.Context, snap herdrSnapshot, prune bool, workers workerStateSnap, pollNow time.Time) PaneState {
 	machines := s.herdr.Machines()
 	if snap.wsErr != nil {
-		lastRead := ""
-		if s.sup != nil {
-			lastRead = s.sup.LastReadEntryID()
-		}
-		return PaneState{Error: snap.wsErr.Error(), Agents: []AgentView{}, Shells: []AgentView{}, Machines: machines, LastReadEntryID: lastRead}
+		return PaneState{Error: snap.wsErr.Error(), Agents: []AgentView{}, Shells: []AgentView{}, Machines: machines, LastReadEntryID: workers.lastReadEntryID}
 	}
 	if snap.panesErr != nil {
-		lastRead := ""
-		if s.sup != nil {
-			lastRead = s.sup.LastReadEntryID()
-		}
-		return PaneState{Error: snap.panesErr.Error(), Agents: []AgentView{}, Shells: []AgentView{}, Machines: machines, LastReadEntryID: lastRead}
+		return PaneState{Error: snap.panesErr.Error(), Agents: []AgentView{}, Shells: []AgentView{}, Machines: machines, LastReadEntryID: workers.lastReadEntryID}
 	}
 	ws, panes, agents := snap.ws, snap.panes, snap.agents
 
@@ -695,18 +695,7 @@ func (s *Server) stateFromSnapshotWithPrune(ctx context.Context, snap herdrSnaps
 		names[a.PaneID] = deref(a.Name)
 	}
 
-	var wsnap workerStateSnap
-	pollNow := time.Now()
-	if s.sup != nil {
-		pollNow = s.sup.now()
-		wsnap = s.sup.workerStateSnapshot(pollNow)
-	}
-	st := PaneState{OK: true, Agents: []AgentView{}, Shells: []AgentView{}, Machines: machines, LastReadEntryID: wsnap.lastReadEntryID}
-	workerLabelByPane, workerLabelByName := wsnap.labelByPane, wsnap.labelByName
-	workerCreatedByPane, workerCreatedByName := wsnap.createdByPane, wsnap.createdByName
-	workerErrByPane, workerErrByName := wsnap.errByPane, wsnap.errByName
-	silencedByPane, silencedByName := wsnap.silencedByPane, wsnap.silencedByName
-	activeWorkerByPane, activeWorkerByName := wsnap.activeByPane, wsnap.activeByName
+	st := PaneState{OK: true, Agents: []AgentView{}, Shells: []AgentView{}, Machines: machines, LastReadEntryID: workers.lastReadEntryID}
 	topics := map[string]map[string]paneSession{"": s.titlesFor("", ctx)}
 	for _, m := range machines {
 		if !m.Local && m.Online {
@@ -723,14 +712,13 @@ func (s *Server) stateFromSnapshotWithPrune(ctx context.Context, snap herdrSnaps
 			Kind: deref(p.Agent), Status: p.AgentStatus, Cwd: cwd, Title: deref(p.Title),
 			Name: names[p.ID], IsAgent: p.Agent != nil,
 		}
+		wk, managed := workers.byPane[p.ID]
+		if managed && wk.name == routerName {
+			managed = false
+		}
 		if !v.IsAgent {
-			if aw, ok := activeWorkerByPane[p.ID]; ok {
-				v.IsAgent = true
-				v.Kind = aw.Kind
-				v.Status = aw.Status
-				if v.Name == "" {
-					v.Name = aw.Name
-				}
+			if managed && wk.active && isWorkerAgentKind(wk.kind) {
+				v.IsAgent, v.Kind = true, wk.kind
 			} else if pk, pst, ok := s.knownLaunchedPane(p.ID, pollNow); ok {
 				v.IsAgent = true
 				v.Kind = pk
@@ -742,6 +730,9 @@ func (s *Server) stateFromSnapshotWithPrune(ctx context.Context, snap herdrSnaps
 		if v.IsAgent {
 			ps := topics[v.Machine][local]
 			v.Topic, v.Session = ps.Title, ps.Session
+			if managed && wk.session != "" {
+				v.Session = wk.session
+			}
 			if r, ok := s.herdr.Run(p.ID); ok && r != nil {
 				cp := *r
 				v.Run = &cp // started from here
@@ -750,22 +741,19 @@ func (s *Server) stateFromSnapshotWithPrune(ctx context.Context, snap herdrSnaps
 				v.Run = &cp // started by that machine's own node
 			}
 		}
+		if managed {
+			v.Name = wk.name
+		}
 		if v.Name == "" {
 			v.Name = v.WorkspaceLabel
 		}
-		if v.IsAgent && v.Name != routerName {
-			if aw, ok := activeWorkerByPane[p.ID]; ok || func() bool { aw, ok = activeWorkerByName[v.Name]; return ok }() {
-				if v.Run == nil && aw.Run != nil {
-					cp := *aw.Run
-					v.Run = &cp
-				} else if v.Run != nil {
-					if strings.TrimSpace(v.Run[0]) == "" && aw.Model != "" {
-						v.Run[0] = aw.Model
-					}
-					if cleanEffortForView(v.Run[1]) == "" && aw.Effort != "" {
-						v.Run[1] = aw.Effort
-					}
-				}
+		if v.IsAgent && managed && wk.hasRun {
+			if v.Run == nil {
+				run := wk.run
+				v.Run = &run
+			} else {
+				v.Run[0] = firstNonEmpty(strings.TrimSpace(v.Run[0]), wk.run[0])
+				v.Run[1] = firstNonEmpty(cleanEffortForView(v.Run[1]), wk.run[1])
 			}
 		}
 		if v.Run != nil {
@@ -774,17 +762,11 @@ func (s *Server) stateFromSnapshotWithPrune(ctx context.Context, snap herdrSnaps
 			v.Run[0], v.Run[1] = v.Model, v.Effort
 		}
 		if v.IsAgent && v.Name != routerName {
-			if lbl := workerLabelByPane[p.ID]; lbl != "" {
-				v.Label = lbl
-			} else if lbl := workerLabelByName[v.Name]; lbl != "" {
-				v.Label = lbl
+			if managed {
+				v.Label = wk.label
 			}
-			var created time.Time
-			if t := workerCreatedByPane[p.ID]; !t.IsZero() {
-				created = t
-			} else if t := workerCreatedByName[v.Name]; !t.IsZero() {
-				created = t
-			} else {
+			created := wk.createdAt
+			if !managed || created.IsZero() {
 				created = s.agentCreatedAt(p.ID, pollNow)
 			}
 			if !created.IsZero() {
@@ -793,23 +775,14 @@ func (s *Server) stateFromSnapshotWithPrune(ctx context.Context, snap herdrSnaps
 			}
 		}
 		if v.IsAgent {
-			v.Status = s.seen.status(p.ID, v.Status)
-		}
-		if v.IsAgent && s.waiting(p.ID, v.Status) {
-			v.Status = "waiting"
-		}
-		if v.IsAgent && v.Name != routerName && (v.Status == "idle" || v.Status == "done" || v.Status == "unknown" || v.Status == "working") {
-			ov, ok := workerErrByPane[p.ID]
-			if !ok {
-				ov, ok = workerErrByName[v.Name]
-			}
-			if ok && (v.Status != "working" || ov.OverrideWorking) {
-				v.Status, v.LastError, v.RetryCount = ov.Status, ov.LastError, ov.RetryCount
-			}
-		}
-		if v.IsAgent && v.Name != routerName && v.Status == "blocked" {
-			if silencedByPane[p.ID] || silencedByName[v.Name] {
-				v.AskSilenced = true
+			if managed {
+				v.Status, v.AskSilenced = wk.status, wk.askSilenced
+				v.LastError, v.RetryCount = wk.lastError, wk.retryCount
+			} else {
+				v.Status = s.seen.status(p.ID, v.Status)
+				if s.waiting(p.ID, v.Status) {
+					v.Status = workerStatusWaiting
+				}
 			}
 		}
 		if v.IsAgent && v.Name != routerName && v.Status == "working" {

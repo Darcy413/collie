@@ -19,6 +19,10 @@ type seenPanes struct {
 
 // status is what to show for a pane herdr reports as status.
 func (sp *seenPanes) status(pane, status string) string {
+	return sp.statusSince(pane, status, time.Time{})
+}
+
+func (sp *seenPanes) statusSince(pane, status string, createdAt time.Time) string {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	if sp.doneSince == nil {
@@ -29,7 +33,7 @@ func (sp *seenPanes) status(pane, status string) string {
 		return status
 	}
 	since, ok := sp.doneSince[pane]
-	if !ok {
+	if !ok || since.Before(createdAt) {
 		since = time.Now()
 		sp.doneSince[pane] = since
 	}

@@ -115,14 +115,7 @@ type Worker struct {
 	// invalidates earlier observations even when its workspace remains open.
 	generation uint64
 	stopEpoch  uint64
-}
-
-// markEnded preserves the first non-zero end time across repeated stops and later cleanup.
-func (w *Worker) markEnded(at time.Time) {
-	if !w.Ended || w.EndedAt.IsZero() {
-		w.EndedAt = at
-	}
-	w.Ended = true
+	bindingAt  time.Time // when this generation last changed pane, workspace or session
 }
 
 const (

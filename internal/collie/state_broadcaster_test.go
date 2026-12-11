@@ -9,7 +9,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -473,7 +472,7 @@ func TestWorkerStateSnapshotParityAndConcurrency(t *testing.T) {
 		Label:      "Local Split",
 		Kind:       "codex",
 		Machine:    "",
-		PaneID:     "hub:w2:p1",
+		PaneID:     "w2:p1",
 		Status:     "retrying",
 		LastError:  "429 retry",
 		RetryCount: 2,
@@ -481,7 +480,7 @@ func TestWorkerStateSnapshotParityAndConcurrency(t *testing.T) {
 		Effort:     "default",
 		CreatedAt:  now.Add(-8 * time.Minute),
 	}
-	sup.workerStaleWorking["wk-local-prefixed"] = workerStaleWorkingMark{paneID: "hub:w2:p1"}
+	sup.workerStaleWorking["wk-local-prefixed"] = workerStaleWorkingMark{paneID: "w2:p1"}
 	sup.st.Workers["wk-blocked-grace"] = &Worker{
 		Name:      "wk-blocked-grace",
 		Kind:      "codex",
@@ -527,49 +526,35 @@ func TestWorkerStateSnapshotParityAndConcurrency(t *testing.T) {
 	}
 	sup.mu.Unlock()
 
-	got := sup.workerStateSnapshot(now)
-
-	wantLastRead := sup.LastReadEntryID()
-	wantLabelPane, wantLabelName := sup.workerLabels()
-	wantCreatedPane, wantCreatedName := sup.workerCreatedAt()
-	wantErrPane, wantErrName := sup.workerStatusOverrides()
-	wantSilencedPane, wantSilencedName := sup.workerBlockedSilencedSet(now)
-	wantActivePane, wantActiveName := sup.activeWorkersByPane()
-
-	if got.lastReadEntryID != wantLastRead {
-		t.Fatalf("lastReadEntryID = %q, want %q", got.lastReadEntryID, wantLastRead)
-	}
-	if !reflect.DeepEqual(got.labelByPane, wantLabelPane) || !reflect.DeepEqual(got.labelByName, wantLabelName) {
-		t.Fatalf("labels mismatch:\ngot=(%v, %v)\nwant=(%v, %v)", got.labelByPane, got.labelByName, wantLabelPane, wantLabelName)
-	}
-	if !reflect.DeepEqual(got.createdByPane, wantCreatedPane) || !reflect.DeepEqual(got.createdByName, wantCreatedName) {
-		t.Fatalf("createdAt mismatch:\ngot=(%v, %v)\nwant=(%v, %v)", got.createdByPane, got.createdByName, wantCreatedPane, wantCreatedName)
-	}
-	if !reflect.DeepEqual(got.errByPane, wantErrPane) || !reflect.DeepEqual(got.errByName, wantErrName) {
-		t.Fatalf("statusOverrides mismatch:\ngot=(%v, %v)\nwant=(%v, %v)", got.errByPane, got.errByName, wantErrPane, wantErrName)
-	}
-	if !reflect.DeepEqual(got.silencedByPane, wantSilencedPane) || !reflect.DeepEqual(got.silencedByName, wantSilencedName) {
-		t.Fatalf("silenced mismatch:\ngot=(%v, %v)\nwant=(%v, %v)", got.silencedByPane, got.silencedByName, wantSilencedPane, wantSilencedName)
-	}
-	if !reflect.DeepEqual(got.activeByPane, wantActivePane) || !reflect.DeepEqual(got.activeByName, wantActiveName) {
-		t.Fatalf("activeWorkers mismatch:\ngot=(%v, %v)\nwant=(%v, %v)", got.activeByPane, got.activeByName, wantActivePane, wantActiveName)
-	}
-
-	// Concurrent stress test under -race: readers calling workerStateSnapshot + stateFromSnapshot
-	// alongside writers mutating sp.st.Workers.
 	kindStr := "codex"
 	nameStr := "wk-local-prefixed"
 	hsnap := herdrSnapshot{
 		ws:     []Workspace{{ID: "w2", Number: 2, Label: "wk-local-prefixed"}},
-		panes:  []Pane{{ID: "hub:w2:p1", WorkspaceID: "w2", Agent: &kindStr, AgentStatus: "working"}},
-		agents: []Agent{{PaneID: "hub:w2:p1", Name: &nameStr, Agent: &kindStr, AgentStatus: "working"}},
+		panes:  []Pane{{ID: "w2:p1", WorkspaceID: "w2", Agent: &kindStr, AgentStatus: "working"}},
+		agents: []Agent{{PaneID: "w2:p1", Name: &nameStr, Agent: &kindStr, AgentStatus: "working"}},
 	}
+	sup.mu.Lock()
+	sup.st.LastReadEntryID = "entry"
+	sup.mu.Unlock()
+	live := hsnap.workerLiveSnapshot()
+	got := sup.s.workerStateSnapshot(live, now)
+	if got.lastReadEntryID != "entry" {
+		t.Fatalf("read cursor = %q, want entry", got.lastReadEntryID)
+	}
+	w := got.byPane["w2:p1"]
+	if w.status != workerStatusRetrying || w.lastError != "429 retry" || w.retryCount != 2 ||
+		w.label != "Local Split" || w.run != [2]string{"gpt-5", ""} || !w.active {
+		t.Fatalf("worker display = %+v", w)
+	}
+
+	// Concurrent stress test under -race: readers calling workerStateSnapshot + stateFromSnapshot
+	// alongside writers mutating sp.st.Workers.
 	var wg sync.WaitGroup
 	wg.Add(3)
 	go func() {
 		defer wg.Done()
 		for i := 0; i < 120; i++ {
-			_ = sup.workerStateSnapshot(now)
+			_ = sup.s.workerStateSnapshot(live, now)
 		}
 	}()
 	go func() {

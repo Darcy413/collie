@@ -37,6 +37,9 @@ func (sp *Super) workerForBindingLocked(ref workerRef) *Worker {
 }
 
 func (sp *Super) workerForGenerationLocked(ref workerRef) *Worker {
+	if sp.st == nil {
+		return nil
+	}
 	w := sp.st.Workers[ref.name]
 	if w == nil || ref.generation == 0 || w.generation != ref.generation || !w.CreatedAt.Equal(ref.createdAt) {
 		return nil

@@ -295,7 +295,13 @@ func (s *Server) stopWorkerGuarded(ctx context.Context, workerName string, force
 		sp.mu.Unlock()
 		return existing.wait(ctx, force)
 	}
-	wkCopy := *cloneWorker(wk)
+	stop := sp.beginWorkerStopLocked(wk, now)
+	if stop == nil {
+		sp.mu.Unlock()
+		return http.StatusConflict, map[string]any{"error": "worker close already in progress or state changed"}
+	}
+	wkCopy := stop.before
+	ref := stop.ref
 	prevStopped, prevEnded, prevStatus := wkCopy.Stopped, wkCopy.Ended, wkCopy.Status
 	subs := sp.workerSubscribersLocked(wk.Name)
 	shouldDrain := !force &&
@@ -311,23 +317,9 @@ func (s *Server) stopWorkerGuarded(ctx context.Context, workerName string, force
 	// Fence asynchronous results immediately. Retain runtime state and queued
 	// work until the operation knows whether the active workspace closed.
 	var drainCtx context.Context
-	wk.stopEpoch++
-	ref := sp.workerRefLocked(wk)
-	stop := &workerStop{ref: ref, before: wkCopy, done: make(chan struct{})}
 	if shouldDrain {
 		drainCtx, stop.cancelDrain = context.WithCancel(ctx)
 	}
-	if sp.workerStops == nil {
-		sp.workerStops = map[string]*workerStop{}
-	}
-	sp.workerStops[workerName] = stop
-	wk.Stopped = true
-	wk.markEnded(now)
-	wk.Hibernating = false
-	wk.StartupFailed = false
-	wk.IdleSince = nil
-	sp.transitionWorkerStatusLocked(wk, workerStatusGone, workerTransitionStopRequested)
-	sp.broadcastSSELocked()
 	sp.mu.Unlock()
 	defer func() {
 		if stop.cancelDrain != nil {
@@ -340,13 +332,11 @@ func (s *Server) stopWorkerGuarded(ctx context.Context, workerName string, force
 			if rebound := sp.st.Workers[workerName]; rebound != nil && rebound.generation == ref.generation &&
 				rebound.stopEpoch == ref.stopEpoch && rebound.Status == workerStatusGone &&
 				rebound.Stopped && code == http.StatusOK && result["superseded"] == true {
-				sp.restoreWorkerAfterFailedStopLocked(rebound, stop.before)
+				sp.rollbackWorkerStopLocked(rebound, stop, "", "", nil, time.Time{})
 				sp.changedLocked()
 			}
-			delete(sp.workerStops, workerName)
 		}
-		stop.code, stop.result = code, result
-		close(stop.done)
+		sp.finishWorkerStopAttemptLocked(stop, code, result)
 		sp.mu.Unlock()
 	}()
 
@@ -564,25 +554,22 @@ func (s *Server) stopWorkerGuarded(ctx context.Context, workerName string, force
 			"error":             fmt.Sprintf("close workspace failed (%s)", strings.Join(failedCloseErrs, "; ")),
 			"failed_workspaces": failedCloseWS,
 		}
-		cur.WorkspaceHistory = slices.Clone(failedCloseWS)
 		activeClosed := activeWorkspace != "" && slices.Contains(closedWS, activeWorkspace)
 		if !activeClosed {
-			if cur.WorkspaceID == "" {
+			paneID, workspaceID := cur.PaneID, cur.WorkspaceID
+			if workspaceID == "" {
 				for _, wsID := range failedCloseWS {
-					if cur.PaneID != "" && cur.PaneID == wsToPane[wsID] {
-						cur.WorkspaceID = wsID
+					if paneID != "" && paneID == wsToPane[wsID] {
+						workspaceID = wsID
 						break
 					}
 				}
-				if cur.PaneID == "" {
-					cur.WorkspaceID = failedCloseWS[0]
-					cur.PaneID = wsToPane[cur.WorkspaceID]
+				if paneID == "" {
+					workspaceID = failedCloseWS[0]
+					paneID = wsToPane[workspaceID]
 				}
 			}
-			sp.restoreWorkerAfterFailedStopLocked(cur, stop.before)
-			if !cur.Ended && (cur.Status == workerStatusIdle || cur.Status == workerStatusDone) && cur.IdleSince == nil {
-				cur.IdleSince = &closeAt
-			}
+			sp.rollbackWorkerStopLocked(cur, stop, paneID, workspaceID, failedCloseWS, closeAt)
 			delete(sp.workerStops, workerName)
 			sp.changedLocked()
 			sp.mu.Unlock()
@@ -600,18 +587,15 @@ func (s *Server) stopWorkerGuarded(ctx context.Context, workerName string, force
 			sp.recordRecentlyClosedPaneLocked(wsToPane[wsID], closeAt)
 		}
 	}
-	cur.Session = wkCopy.Session
-	cur.PaneID, cur.WorkspaceID = "", ""
-	cur.WorkspaceHistory = slices.Clone(failedCloseWS)
-	sp.clearWorkerEndedRuntimeLocked(cur.Name)
-	sp.transitionWorkerStatusLocked(cur, workerStatusGone, workerTransitionStopCompleted)
-	sp.clearStoppedWorkerQueueLocked(cur.Name, closeAt)
+	if !sp.completeWorkerStopLocked(stop, wkCopy.Session, failedCloseWS, closeAt) {
+		sp.mu.Unlock()
+		return 200, map[string]any{"ok": true, "superseded": true}
+	}
 	if !(prevStopped && prevEnded && prevStatus == "gone") {
 		sp.addEntryLocked("event", cur.Thread, cur.Name+" 已停止", cur.Name, "info")
 	} else {
 		sp.changedLocked()
 	}
-	sp.forgetWorkerTranscripts(cur.Name)
 	delete(sp.workerStops, workerName)
 	sp.mu.Unlock()
 	if s.herdr != nil {
@@ -624,12 +608,6 @@ func (s *Server) stopWorkerGuarded(ctx context.Context, workerName string, force
 		return code, result
 	}
 	return 200, map[string]any{"ok": true}
-}
-
-func (sp *Super) restoreWorkerAfterFailedStopLocked(w *Worker, before Worker) {
-	w.Stopped, w.Ended, w.EndedAt = before.Stopped, before.Ended, before.EndedAt
-	w.Hibernating, w.StartupFailed, w.IdleSince = before.Hibernating, before.StartupFailed, before.IdleSince
-	sp.transitionWorkerStatusLocked(w, firstNonEmpty(before.Status, workerStatusUnknown), workerTransitionStopRollback)
 }
 
 func (sp *Super) clearStoppedWorkerQueueLocked(name string, now time.Time) {

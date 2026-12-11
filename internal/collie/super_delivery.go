@@ -1204,28 +1204,16 @@ func (sp *Super) deliverToSnapshot(ctx context.Context, target string, list []*T
 			return
 		}
 		now := sp.now()
-		sp.touchWorkerActivityLocked(target, now, true)
-		sp.cancelWorkerRetryLocked(target)
+		if w != nil && !sp.transitionWorkerPromptLocked(w, workerTransitionPromptDelivered, now) {
+			return
+		}
 		sp.initWorkerRetryMapsLocked()
-		delete(sp.workerStaleWorking, target)
-		delete(sp.workerBgCheckAt, target)
-		delete(sp.workerWatchdog, target)
-		delete(sp.lastScreen, target)
-		sp.markWorkerPostReportWorkLocked(target)
-		sp.workerPromptAt[target] = now
-		sp.workerTurnAt[target] = now
+		if w == nil {
+			sp.workerPromptAt[target], sp.workerTurnAt[target] = now, now
+		}
 		preBase.deliveredAt = now
 		preBase.resumed = false
 		sp.workerBaseline[target] = preBase
-		if w != nil {
-			w.LastError = ""
-			w.RetryCount = 0
-			if w.Status == workerStatusError || w.Status == workerStatusRetrying || w.Status == workerStatusWaiting {
-				sp.clearWorkerBlockedLocked(target)
-				delete(sp.workerStartupWarned, target)
-				sp.transitionWorkerStatusLocked(w, workerStatusIdle, workerTransitionPromptDelivered)
-			}
-		}
 		deliveredIDs := make([]string, 0, len(list))
 		for _, t := range list {
 			if t != nil && t.ID != "" {

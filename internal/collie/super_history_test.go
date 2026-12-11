@@ -76,7 +76,7 @@ func TestSuperColdHistoryReleasesSuperLock(t *testing.T) {
 	release, waiting := holdHistoryDB(t, sp.db)
 
 	got := make(chan superView, 1)
-	go func() { got <- srv.superStateWithLiveOpts(t.Context(), live, superStateOpts{}) }()
+	go func() { got <- srv.superStateFromLive(t.Context(), live, workerLiveSnapshot{}, superStateOpts{}, nil) }()
 	waiting()
 	mutated := make(chan struct{})
 	go func() {
