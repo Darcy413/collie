@@ -172,6 +172,7 @@
     hideBootOfflineOverlay();
     clearSnapCache();
     resetCachedHydration();
+    resetSnapshotReceiver();
     superPeersCache = null;
     superPeersFetchedAt = 0;
     apiEtags.delete("peers");
@@ -317,10 +318,36 @@
       machines: [...(localState.machines && localState.machines.length ? localState.machines : [{ id: "", name: tx("common.localMachine", "本机"), local: true, online: localState.ok }]),
         ...parts.flatMap((p) => p.machines)] };
   }
-  function setLocalState(next) {
-    localState = next;
-    syncReadCursorFromServer(next?.last_read_entry_id, sup.entries);
-    state = mergedState();
+  function receiveStateSnapshot(rawState, opts = {}) {
+    if (!rawState || typeof rawState !== "object" || rawState._notModified) return false;
+    const isSSE = opts.source === "sse";
+    const ticket = !isSSE ? (opts.ticket || getSnapshotRestTicket("state", rawState)) : null;
+    if (isSSE) {
+      if (opts.sseConnId && opts.sseConnId !== snapshotActiveSseConnId) return false;
+      if (typeof opts.loginSeq === "number" && opts.loginSeq !== loginSeq) return false;
+    } else if (ticket) {
+      if (!isSnapshotRestTicketFresh("state", ticket)) return false;
+    }
+    const hydrating = !!opts.hydrating || (!isSSE && !ticket && hydratedFromCache && !liveSuperSynced);
+    localState = rawState;
+    syncReadCursorFromServer(localState?.last_read_entry_id, sup.entries);
+    const next = mergedState();
+    state = next;
+    commitSnapshotChannel("state", {
+      source: isSSE ? "sse" : (ticket ? "rest" : "direct"),
+      ticket,
+      etag: isSSE ? opts.etag : (ticket ? ticket.etag : opts.etag),
+      hydrating,
+    });
+    if (opts.notify) notifyTransitions(next);
+    if (opts.cacheWrite) scheduleSnapCacheWrite();
+    if (opts.render) {
+      scheduleLiveUpdates(LIVE_SIDE | LIVE_UPDATE_ENTRY | (view === "pane" ? LIVE_HEAD : 0) | (view === "collie" ? LIVE_SUPER : 0));
+    }
+    return true;
+  }
+  function setLocalState(next, opts = {}) {
+    return receiveStateSnapshot(next, opts);
   }
   function remoteChanged() {
     const m = mergedState();
@@ -795,7 +822,19 @@
     reconnectActiveAuxStreams(true);
     silentRevalidateOnResume(reason);
   }
-  function applyLiveSuper(rawSup, opts = {}) {
+  function receiveSuperSnapshot(rawSup, opts = {}) {
+    if (!rawSup || typeof rawSup !== "object" || rawSup._notModified) return false;
+    const isSSE = opts.source === "sse";
+    const ticket = !isSSE ? (opts.ticket || getSnapshotRestTicket("super", rawSup)) : null;
+    if (isSSE) {
+      if (opts.sseConnId && opts.sseConnId !== snapshotActiveSseConnId) return false;
+      if (typeof opts.loginSeq === "number" && opts.loginSeq !== loginSeq) return false;
+    } else if (ticket) {
+      if (!isSnapshotRestTicketFresh("super", ticket)) return false;
+    }
+    if (liveSuperSynced && (rawSup.chat_revision || 0) < (sup.chat_revision || 0)) {
+      return false;
+    }
     const fromCacheReconcile = !!opts.fromCacheReconcile;
     const fromResume = pendingResumeAnchor && !fromCacheReconcile;
     if (pendingResumeAnchor) pendingResumeAnchor = false;
@@ -841,7 +880,12 @@
         if (!willAutoJumpBottom) skipSpill = false;
       }
     }
-    sup = normSup(rawSup, { skipSpill, preserveAnchor: beforeAnchor, prevHadOlder });
+    sup = normSup(rawSup, { skipSpill, preserveAnchor: beforeAnchor, prevHadOlder, _fromSnapshotReceiver: true });
+    commitSnapshotChannel("super", {
+      source: isSSE ? "sse" : (ticket ? "rest" : "direct"),
+      ticket,
+      etag: isSSE ? opts.etag : (ticket ? ticket.etag : opts.etag),
+    });
     syncMsgStateTracking(sup, hadSyncedBefore);
     if (typeof reconcileSuperLocalSend === "function") reconcileSuperLocalSend(sup);
     if (prevBlockedWorkers.size) {
@@ -865,10 +909,10 @@
       maybePromptMorningBriefAfterNotify();
     }
     syncCollieNotifyWatermark(sup.entries, !!opts.allowNotify);
-    if (opts.liveState) setLocalState(opts.liveState);
+    const appliedLiveState = opts.liveState ? receiveStateSnapshot(opts.liveState) : false;
     syncQuotaContext();
     scheduleSnapCacheWrite();
-    if (opts.skipRender) return;
+    if (opts.skipRender) return true;
     if (fromCacheReconcile) {
       renderSide();
       renderRouterPendingBars();
@@ -906,11 +950,15 @@
         reanchorCollieUnread(false, true);
       } else {
         if (unreadNow.count === 0 && sessionUnreadMarkerId && sessionUnreadMarkerId !== preservedUpdateUnreadMarkerId && entryIdNum(readCursorId) >= entryIdNum(sessionUnreadMarkerId)) clearUnreadMarker();
-        scheduleLiveUpdates(LIVE_SIDE | LIVE_PENDING_BARS | LIVE_SUPER);
+        scheduleLiveUpdates(LIVE_SIDE | LIVE_PENDING_BARS | LIVE_SUPER | (appliedLiveState ? LIVE_UPDATE_ENTRY : 0));
       }
     } else {
-      scheduleLiveUpdates(LIVE_SIDE | LIVE_PENDING_BARS | (view === "collie" ? LIVE_SUPER : 0) | (view === "pane" ? LIVE_HEAD : 0));
+      scheduleLiveUpdates(LIVE_SIDE | LIVE_PENDING_BARS | (appliedLiveState ? LIVE_UPDATE_ENTRY : 0) | (view === "collie" ? LIVE_SUPER : 0) | (view === "pane" ? LIVE_HEAD : 0));
     }
+    return true;
+  }
+  function applyLiveSuper(rawSup, opts = {}) {
+    return receiveSuperSnapshot(rawSup, opts);
   }
   async function silentRevalidateOnResume(reason = "visible") {
     if (document.hidden || isLoginVisible()) return;
@@ -926,7 +974,6 @@
     lastResumeRevalidateAt = now;
     resumeRevalidateInFlight = (async () => {
       try {
-        const reqGen = liveSuperGen;
         if (hydratedFromCache && !liveSuperSynced) {
           apiEtags.delete("super");
           apiEtags.delete("state");
@@ -941,11 +988,8 @@
         const rawSup = supRes.status === "fulfilled" ? supRes.value : null;
         let supUpToDate = !!(rawSup && rawSup._notModified);
         if (rawSup && !rawSup._notModified) {
-          const incoming = rawSup;
-          const skipStale = liveSuperGen > reqGen && latestEntryNum(sup.entries) >= latestEntryNum(incoming.entries);
-          if (!skipStale) {
-            const wasCached = hydratedFromCache && !liveSuperSynced;
-            applyLiveSuper(incoming, { fromCacheReconcile: wasCached, allowNotify: false, liveState: nextState });
+          const wasCached = hydratedFromCache && !liveSuperSynced;
+          if (receiveSuperSnapshot(rawSup, { fromCacheReconcile: wasCached, allowNotify: false, liveState: nextState })) {
             return;
           }
           supUpToDate = true;
@@ -957,9 +1001,7 @@
           }
         }
         if (nextState) {
-          setLocalState(nextState);
-          scheduleLiveUpdates(LIVE_SIDE | LIVE_UPDATE_ENTRY | (view === "pane" ? LIVE_HEAD : 0) | (view === "collie" ? LIVE_SUPER : 0));
-          scheduleSnapCacheWrite();
+          receiveStateSnapshot(nextState, { render: true, cacheWrite: true });
         }
       } catch {
         // Keep existing DOM visible on catch-up error.
@@ -987,6 +1029,7 @@
       try { liveEv.close(); } catch {}
       liveEv = null;
     }
+    const sseConnId = openSnapshotSseConnection();
     const sseParams = new URLSearchParams();
     if (liveSuperSynced) {
       const supEtag = apiEtags.get("super");
@@ -1002,20 +1045,26 @@
     };
     ev.addEventListener("ping", touchSSE);
     ev.addEventListener("super", (e) => {
+      if (liveEv !== ev || sseConnId !== snapshotActiveSseConnId) return;
       touchSSE();
-      if (e.lastEventId) apiEtags.set("super", e.lastEventId);
-      if (e.data === lastSuperRaw) {
+      const etag = e.lastEventId ? String(e.lastEventId) : "";
+      if (e.data === lastSuperRaw && snapshotChannels.super.lastAppliedSource === "sse") {
+        acknowledgeSameSseSnapshot("super", { sseConnId, etag });
         if (pendingResumeAnchor) pendingResumeAnchor = false;
         return;
       }
-      lastSuperRaw = e.data;
+      let parsed;
+      try { parsed = JSON.parse(e.data); } catch { return; }
       const prevSum = JSON.stringify(sup.integrations_summary || null);
       const prevPeerSum = JSON.stringify(sup.peers_summary || null);
       const prevPlugSum = JSON.stringify(sup.plugins_summary || null);
       const prevInboxKey = `${sup.queued}:${(sup.entries || []).length}:${sup.entries?.[sup.entries.length - 1]?.id || ""}`;
       const prevTimersKey = `${sup.timers_count ?? ""}:${sup.follow?.next || ""}`;
       const wasCached = hydratedFromCache && !liveSuperSynced;
-      applyLiveSuper(JSON.parse(e.data), { fromCacheReconcile: wasCached, allowNotify: !wasCached });
+      if (!receiveSuperSnapshot(parsed, { source: "sse", sseConnId, etag, fromCacheReconcile: wasCached, allowNotify: !wasCached })) {
+        return;
+      }
+      lastSuperRaw = e.data;
       const nextPeerSum = JSON.stringify(sup.peers_summary || null);
       const nextPlugSum = JSON.stringify(sup.plugins_summary || null);
       if (intModal?.open && intModalKind === "peers" && intModalDraft && nextPeerSum !== prevPeerSum) {
@@ -1046,19 +1095,22 @@
       }
     });
     ev.addEventListener("state", (e) => {
+      if (liveEv !== ev || sseConnId !== snapshotActiveSseConnId) return;
       touchSSE();
-      if (e.lastEventId) apiEtags.set("state", e.lastEventId);
-      if (e.data === lastStateRaw) return;
+      const etag = e.lastEventId ? String(e.lastEventId) : "";
+      if (e.data === lastStateRaw && snapshotChannels.state.lastAppliedSource === "sse") {
+        acknowledgeSameSseSnapshot("state", { sseConnId, etag });
+        return;
+      }
+      let parsed;
+      try { parsed = JSON.parse(e.data); } catch { return; }
+      if (!receiveStateSnapshot(parsed, { source: "sse", sseConnId, etag, notify: true, render: true, cacheWrite: true })) {
+        return;
+      }
       lastStateRaw = e.data;
-      localState = JSON.parse(e.data);
-      syncReadCursorFromServer(localState?.last_read_entry_id, sup.entries);
-      const next = mergedState();
-      notifyTransitions(next);
-      state = next;
-      scheduleSnapCacheWrite();
-      scheduleLiveUpdates(LIVE_SIDE | LIVE_UPDATE_ENTRY | (view === "pane" ? LIVE_HEAD : 0) | (view === "collie" ? LIVE_SUPER : 0));
     });
     ev.addEventListener("quota", (e) => {
+      if (liveEv !== ev || sseConnId !== snapshotActiveSseConnId) return;
       touchSSE();
       try { window.__collieQuota?.onEvent?.(JSON.parse(e.data)); } catch {}
     });
@@ -3166,6 +3218,14 @@
     return changed;
   }
   function normSup(s, opts = null) {
+    if (!s || typeof s !== "object") return sup;
+    let directRestTicket = null;
+    if (!opts?._fromSnapshotReceiver && !opts?.hydrating && typeof getSnapshotRestTicket === "function") {
+      directRestTicket = getSnapshotRestTicket("super", s);
+      if (directRestTicket && !isSnapshotRestTicketFresh("super", directRestTicket)) {
+        return sup;
+      }
+    }
     // A cache can outlive a restored Hub database. Only discard out-of-order
     // revisions after the first live snapshot has established the baseline.
     const revision = s.chat_revision || 0, previous = sup.chat_revision || 0;
@@ -3333,6 +3393,9 @@
     }
     reconcileClapLocal(s.entries);
     reconcileDownvoteLocal(s.entries);
+    if (directRestTicket && typeof commitSnapshotRestTicket === "function") {
+      commitSnapshotRestTicket("super", directRestTicket);
+    }
     return s;
   }
   let _agentByNameCache = { ref: null, len: -1, map: new Map() };
