@@ -625,7 +625,7 @@ const hook = [
   "    grow: (el) => grow(el),",
   "    isVVTransitioning: () => vvTransitioning,",
   "    isKbFlipActive: () => isKbFlipActive(),",
-  "    setFakeActiveJump: () => { activeJump = { seq: ++jumpSeq, id: 'e45', phase: 'settling', timer: 0, raf: 0, deadline: Date.now() + 2000 }; },",
+  "    setFakeActiveJump: () => { activeJump = { seq: ScrollController.beginProgrammatic(), id: 'e45', phase: 'settling', timer: 0, raf: 0, deadline: Date.now() + 2000 }; },",
   "    hasActiveJump: () => !!activeJump,",
   "  };",
 ].join("\n");
@@ -834,6 +834,7 @@ const mkEntry = (n, role, text) => ({
   assert.equal(appEl.classList.contains("kb-flip-open"), false, "open FLIP removes .kb-flip-open on settle");
   assert.equal(superInput.style.getPropertyValue("--vh"), "508px", "deferred consumer --vh flushes on settle");
   assert.equal(rootEl._styleWrites, rootWritesC1, "settle performs 0 :root inline style writes");
+  scroller.dispatch("touchend");
 
   // Wait past vvSettleTimer so next discrete jump is not treated as rapid multi-frame burst
   await wait(160);
@@ -884,6 +885,7 @@ const mkEntry = (n, role, text) => ({
   flushRAF();
   flushRAF();
   scroller.dispatch("touchstart");
+  scroller.dispatch("touchend");
   await wait(160);
 
   scroller.clientHeight = 256;

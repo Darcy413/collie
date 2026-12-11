@@ -506,7 +506,7 @@ function createEnv(opts = {}) {
     "    setView: (v) => { view = v; },",
     "    getActiveThread: () => activeThreadRoot,",
     "    getActiveJump: () => activeJump ? { seq: activeJump.seq, sourceId: activeJump.sourceId, targetId: activeJump.targetId, phase: activeJump.phase } : null,",
-    "    getJumpSeq: () => jumpSeq,",
+    "    getJumpSeq: () => ScrollController.progSeq,",
     "    applyLiveSuper: (s, o) => applyLiveSuper(s, o),",
     "    renderSuper: (o) => renderSuper(o),",
     "    openThreadDrawer: (r, f, a, o) => openThreadDrawer(r, f, a, o),",

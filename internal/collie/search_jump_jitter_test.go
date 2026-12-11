@@ -627,6 +627,12 @@ function createHarness(label, appSrc) {
           const slice = [...oSlice, ...nSlice];
           return { ok: true, status: 200, headers: { get: () => null }, json: async () => ({ entries: slice, more: hasOlder, has_older: hasOlder, has_newer: hasNewer }) };
         }
+        const before = sp.get("before");
+        if (before) {
+          const end = dbEntries.findIndex((e) => e.id === before);
+          const start = Math.max(0, end - 20);
+          return { ok: true, status: 200, headers: { get: () => null }, json: async () => ({ entries: dbEntries.slice(start, end), has_older: start > 0 }) };
+        }
       }
       return { ok: true, status: 200, headers: { get: () => null }, json: async () => ({ ok: true, router: { status: "idle" }, entries: [], workers: [], pending: [], pinned: [], agents: [], shells: [], machines: [], hubs: [] }) };
     },
@@ -640,7 +646,9 @@ function createHarness(label, appSrc) {
     "    resetHistory: (entries, earlier) => { anchorWin = null; tdEntries = []; older = []; olderMore = null; olderBusy = false; newerBusy = false; invalidateEntryCaches(); cancelActiveJump(); sup = normSup({ router: { status: 'idle' }, entries, earlier, workers: [], pending: [], pinned: [] }, { skipSpill: true }); renderSuper({ force: true, scrollBottom: true }); },",
     "    setView: (v) => { view = v; },",
     "    jumpToEntry: (...a) => jumpToEntry(...a),",
-    "    measureJumpTargetTop: (el) => measureJumpTargetTop(scroller, el),",
+    "    loadOlder: () => loadOlder(),",
+    "    getOlderRecheckRAF: () => olderRecheckRAF,",
+    "    measureJumpTargetTop: (el) => measureJumpTargetTop(viewScroller('collie'), el),",
     "    getActiveJump: () => activeJump,",
     "    setActiveJump: (v) => { activeJump = v; },",
     "    cancelActiveJump: () => cancelActiveJump(),",
@@ -711,24 +719,103 @@ async function runSuite(label, appSrc) {
   assert.equal(el120.classList.contains("flash"), true, label + ": .msg.flash provides arrival cue");
   assert.equal(T.getActiveJump()?.phase, "settling", label + ": hands off to beginJumpSettle");
 
-  // Case 1b: user scroll during switchedWindow frame-1 rAF cancels cleanly without frame-1 override
-  extraShiftAbove.beforeIdNum = 0;
+  // Each gesture cancels the jump before the queued landing correction can write.
+  for (const ev of [
+    { type: "wheel", deltaY: 80 },
+    { type: "touchstart", touches: [{ clientY: 200 }] },
+    { type: "pointerdown" },
+    { type: "scroll" },
+  ]) {
+    extraShiftAbove.px = 0;
+    T.resetHistory(dbEntries.slice(200), true);
+    flushOneRAF();
+    scroller._scrollToCalls.length = 0;
+    const cancelP = T.jumpToEntry("e120");
+    await flushMicrotasks(12);
+    assert.equal(scroller._scrollToCalls.length, 1, label + ": landed at want0");
+    const seq = T.ScrollController.progSeq;
+    scroller.dispatchEvent({ type: "scroll" });
+    assert.equal(T.getActiveJump()?.seq, seq, label + ": the browser's landing event keeps the jump active");
+    const userPos = scroller.scrollTop - 8;
+    if (ev.type === "scroll") scroller.scrollTop = userPos;
+    scroller.dispatchEvent(ev);
+    assert.equal(T.getActiveJump(), null, label + ": " + ev.type + " cancels immediately");
+    assert.ok(T.ScrollController.progSeq > seq, label + ": gesture invalidates the old programmatic sequence");
+    if (ev.type !== "scroll") scroller.scrollTop = userPos;
+    extraShiftAbove.px = 60;
+    flushOneRAF();
+    await cancelP;
+    assert.equal(scroller.scrollTop, userPos, label + ": " + ev.type + " cancels frame-1 position correction");
+    if (ev.type === "touchstart") scroller.dispatchEvent({ type: "touchend" });
+  }
   extraShiftAbove.px = 0;
+
+  // The history response is already in flight when the user takes control.
   T.resetHistory(dbEntries.slice(200), true);
   flushOneRAF();
-  scroller._scrollToCalls.length = 0;
-  const cancelP = T.jumpToEntry("e120");
-  await flushMicrotasks(12);
-  assert.equal(scroller._scrollToCalls.length, 1, label + ": landed at want0");
-  scroller.dispatchEvent({ type: "wheel", deltaY: -80 });
-  const userPos = Math.max(0, scroller.scrollTop - 250);
-  scroller.scrollTop = userPos;
-  extraShiftAbove.beforeIdNum = 120;
-  extraShiftAbove.px = 60;
+  const loadingJump = T.jumpToEntry("e120");
+  assert.equal(T.getActiveJump()?.phase, "loading");
+  scroller.dispatchEvent({ type: "pointerdown" });
+  const topDuringLoad = scroller.scrollTop;
+  await loadingJump;
+  assert.equal(scroller.scrollTop, topDuringLoad, label + ": canceled history response does not move the viewport");
+  assert.equal(superThread.querySelector('.msg[data-id="e120"]'), null, label + ": canceled history response does not replace the visible window");
+
+  // Native smooth scrolling keeps moving independently of the waiting promise.
+  const hit225 = superThread.querySelector('.msg[data-id="e225"]');
+  scroller.scrollTop = T.measureJumpTargetTop(hit225) - 300;
+  const scrollTo = scroller.scrollTo.bind(scroller);
+  let nativeTarget = null;
+  scroller.scrollTo = (opts) => {
+    if (opts.behavior === "smooth") nativeTarget = opts.top;
+    else {
+      nativeTarget = null;
+      scrollTo(opts);
+    }
+  };
+  const glide = T.jumpToEntry("e225");
+  assert.ok(nativeTarget !== null && Math.abs(nativeTarget - scroller.scrollTop) > 30,
+    label + ": started a same-window native smooth scroll");
+  scroller.scrollTop += 30 * Math.sign(nativeTarget - scroller.scrollTop);
+  scroller.dispatchEvent({ type: "scroll" });
+  assert.equal(T.getActiveJump()?.phase, "scrolling", label + ": native intermediate scroll keeps the jump active");
+  const glideTop = scroller.scrollTop;
+  scroller.dispatchEvent({ type: "wheel", deltaY: 80 });
+  assert.equal(nativeTarget, null, label + ": wheel stops the native animation before returning");
+  assert.equal(T.getActiveJump(), null);
+  await glide;
+  assert.equal(scroller.scrollTop, glideTop, label + ": cancellation leaves the current position intact");
+  scroller.scrollTo = scrollTo;
+
+  // Prepend keeps the same visible row at the exact same viewport pixel.
+  scroller.scrollTop = 10;
+  const anchor = superThread.querySelector('.msg[data-id="e201"]');
+  const anchorTop = anchor.getBoundingClientRect().top;
+  assert.equal(await T.loadOlder(), true);
+  assert.ok(superThread.querySelector('.msg[data-id="e200"]'));
+  assert.equal(anchor.getBoundingClientRect().top, anchorTop, label + ": prepend has zero anchor drift");
+  const prependFrame = H.rafQueue.find(({ id }) => id === T.getOlderRecheckRAF());
+  assert.ok(prependFrame, label + ": top-edge prepend schedules a compositor recheck");
+  const prependedSeq = T.ScrollController.progSeq;
+  const newerJump = T.jumpToEntry("e260", { expectKbDismiss: true });
+  assert.ok(T.ScrollController.progSeq > prependedSeq);
   flushOneRAF();
-  await cancelP;
-  assert.equal(scroller.scrollTop, userPos, label + ": user scroll during frame-1 rAF aborts micro-adjust");
-  assert.equal(T.getActiveJump(), null, label + ": activeJump remains null after user abort");
+  await newerJump;
+  flushTimers(2700);
+  assert.equal(T.getActiveJump(), null, label + ": the newer jump has settled");
+  const writesBeforeStale = scroller._scrollTopWrites.length;
+  prependFrame.fn();
+  assert.equal(scroller._scrollTopWrites.length, writesBeforeStale, label + ": a stale prepend frame cannot overwrite the newer position");
+
+  // A manual scroll inside the near-bottom margin also cancels the queued bottom follow.
+  T.resetHistory(dbEntries.slice(200), true);
+  const followSeq = T.ScrollController.progSeq;
+  scroller.scrollTop -= 8;
+  scroller.dispatchEvent({ type: "scroll" });
+  assert.ok(T.ScrollController.progSeq > followSeq, label + ": manual scroll supersedes bottom follow within the grace window");
+  const stoppedTop = scroller.scrollTop;
+  flushOneRAF();
+  assert.equal(scroller.scrollTop, stoppedTop, label + ": the queued follow does not snap the viewport back");
 
   // ── Case 2: _programmaticToggle macrotask race on hydrateDetails + detached fallback + 12c thread folds ──
   extraShiftAbove.beforeIdNum = 0;

@@ -614,7 +614,7 @@ for (const [label, appSrc] of [["web/app.js", webAppSrc], ["docs/demo/app.js", d
   // Static contract guards
   assert.equal(appSrc.includes("now - lastMidAnchorAt >= 48"), false, label + ": 48ms sync captureCollieAnchor inside scroll handler must be removed");
   assert.ok(appSrc.includes("Math.abs(curTop - collieProgScrollExpect.top) > 16"), label + ": non-bottom programmatic scroll escape (>16px) present");
-  assert.ok(appSrc.includes("if (!activeJump && curTop >= 0 && ("), label + ": programmatic scroll escape must require curTop >= 0 to ignore top rubber-band");
+  assert.ok(appSrc.includes("if (curTop >= 0 && ("), label + ": programmatic scroll escape must require curTop >= 0 to ignore top rubber-band");
   assert.equal(appSrc.includes("liveScroller.scrollTop > 40"), false, label + ": loadOlder must not have scrollTop > 40 momentum bypass loophole");
   assert.equal(appSrc.includes("sc.scrollTop <= 40) flushPendingOlderBatch"), false, label + ": maybePrefetchOlder must not force-flush pendingOlderCommit at scrollTop <= 40");
   assert.equal(appSrc.includes("(!collieScrolling || (sc && sc.scrollTop <= 40))"), false, label + ": touchend must not force-flush pendingOlderCommit during momentum at scrollTop <= 40");

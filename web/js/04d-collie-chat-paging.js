@@ -6,7 +6,7 @@
   const ICON_PIN = ICON_BOOKMARK;
   const ICON_TOPIC_PIN = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 4h6l-1 5.5 3 2.5v1.5H7V12l3-2.5L9 4z"/><path d="M12 13.5V20"/></svg>`;
   const ICON_TOPIC_PIN_FILLED = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 4h6l-1 5.5 3 2.5v1.5H7V12l3-2.5L9 4z" fill="currentColor" fill-opacity=".22"/><path d="M12 13.5V20"/></svg>`;
-  let flashEntry = { id: "", until: 0 }, jumpSeq = 0, superJumpHiding = false;
+  let flashEntry = { id: "", until: 0 };
   const SUPER_JUMP_DIST = 120;
   const SUPER_JUMP_DIST_MOBILE = 180;
 
@@ -14,49 +14,13 @@
   const SMART_SCROLL_MAX_SMOOTH_PX = 1400;
   const SMART_SCROLL_VIEWPORT_MULT = 1.5;
 
-  function scrollToAsync(sc, top, behavior = "smooth", opts = {}) {
-    const res = typeof sc.scrollTo === "function" ? sc.scrollTo({ top, behavior }) : (sc.scrollTop = top, undefined);
-    const keepProg = !!opts.keepProgrammatic;
-    if (res instanceof Promise) {
-      if (!keepProg && typeof opts.isCanceled !== "function") return res;
-      let onScroll = null;
-      if (keepProg && typeof sc.addEventListener === "function") {
-        onScroll = () => {
-          if (opts.isCanceled?.()) return;
-          markProgrammaticScroll(180);
-        };
-        sc.addEventListener("scroll", onScroll, { passive: true });
-      }
-      return res.finally(() => {
-        if (onScroll && typeof sc.removeEventListener === "function") {
-          sc.removeEventListener("scroll", onScroll);
-        }
-      });
-    }
-    if (behavior !== "smooth" || Math.abs(sc.scrollTop - top) < 2) return Promise.resolve();
-    return new Promise((resolve) => {
-      let tid = 0, settled = false;
-      const done = () => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(tid);
-        sc.removeEventListener("scrollend", done);
-        sc.removeEventListener("scroll", onScroll);
-        resolve();
-      };
-      const onScroll = () => {
-        if (opts.isCanceled?.()) { done(); return; }
-        if (keepProg) markProgrammaticScroll(180);
-        clearTimeout(tid);
-        tid = setTimeout(done, 110);
-      };
-      sc.addEventListener("scrollend", done, { once: true });
-      sc.addEventListener("scroll", onScroll, { passive: true });
-      tid = setTimeout(done, 120);
-    });
-  }
   async function smartScrollCollie(sc, targetTop, opts = {}) {
     if (!sc) return "noop";
+    if (opts.isCanceled?.()) return "canceled";
+    const main = sc === viewScroller("collie");
+    const seq = main ? (opts.seq ?? ScrollController.prepareForJump()) : null;
+    const isCanceled = () => (main && (seq !== ScrollController.progSeq || view !== "collie")) || opts.isCanceled?.();
+    if (isCanceled()) return "canceled";
     const maxTop = Math.max(0, sc.scrollHeight - sc.clientHeight);
     const want = Math.max(0, Math.min(maxTop, targetTop));
     const diff = want - sc.scrollTop;
@@ -64,28 +28,23 @@
     if (delta < 2) return "noop";
     const reduceMotion = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
     const markMs = opts.markMs ?? 260;
-    const scrollOpts = { isCanceled: opts.isCanceled, keepProgrammatic: opts.keepProgrammatic !== false };
+    const scrollOpts = { seq, markMs, isCanceled, keepProgrammatic: opts.keepProgrammatic !== false };
     if (reduceMotion) {
-      markProgrammaticScroll(markMs);
-      if (typeof sc.scrollTo === "function") sc.scrollTo({ top: want, behavior: "auto" });
-      else sc.scrollTop = want;
+      ScrollController.writeTop(sc, want, { seq, markMs, behavior: "auto" });
       return "instant";
     }
     const nearLimit = Math.min(SMART_SCROLL_MAX_SMOOTH_PX, Math.max(400, (sc.clientHeight || 800) * SMART_SCROLL_VIEWPORT_MULT));
     if (delta <= nearLimit) {
-      markProgrammaticScroll(markMs);
-      await scrollToAsync(sc, want, "smooth", scrollOpts);
-      return opts.isCanceled?.() ? "canceled" : "smooth";
+      await ScrollController.scrollSmooth(sc, want, scrollOpts);
+      return isCanceled() ? "canceled" : "smooth";
     }
     const glidePx = opts.glidePx ?? SMART_SCROLL_GLIDE_PX;
     const preTop = Math.max(0, Math.min(maxTop, want - Math.sign(diff) * glidePx));
-    markProgrammaticScroll(markMs);
-    if (typeof sc.scrollTo === "function") sc.scrollTo({ top: preTop, behavior: "auto" });
-    else sc.scrollTop = preTop;
+    ScrollController.writeTop(sc, preTop, { seq, markMs, behavior: "auto" });
     if (typeof requestAnimationFrame === "function") {
       await new Promise((resolve) => requestAnimationFrame(() => resolve()));
     }
-    if (opts.isCanceled?.()) return "canceled";
+    if (isCanceled()) return "canceled";
     let finalWant = want;
     if (typeof opts.remeasureTarget === "function") {
       const re = opts.remeasureTarget();
@@ -94,9 +53,8 @@
         finalWant = Math.max(0, Math.min(curMax, re));
       }
     }
-    markProgrammaticScroll(markMs);
-    await scrollToAsync(sc, finalWant, "smooth", scrollOpts);
-    return opts.isCanceled?.() ? "canceled" : "teleport-glide";
+    await ScrollController.scrollSmooth(sc, finalWant, scrollOpts);
+    return isCanceled() ? "canceled" : "teleport-glide";
   }
   let _lastJumpUiKey = "", _prevJumpUnread = 0, _prevJumpShow = false, _jumpNudgeAlt = false;
   function setSuperJumpVisible(btn, show, sc, opts = {}) {
@@ -360,7 +318,7 @@
     commitChatRead(latestId, opts);
     updateSuperJump();
   }
-  let olderGuardUntil = 0, collieScrollDir = 0, collieLastST = 0;
+  let olderGuardUntil = 0, collieScrollDir = 0;
   function maybeAdvanceReadByScroll(sc = viewScroller("collie")) {
     if (anchorWin || isMainChatObscuredForRead(true) || updateReloadPassiveReadPaused || collieInitialAnchor) return;
     if (!sc || sc.clientHeight <= 0 || performance.now() < programmaticScrollUntil || performance.now() < olderGuardUntil) return;
@@ -824,12 +782,13 @@
     return true;
   }
   function showOlderRowIfAtTop(keepPos = true) {
-    if (!olderBusy || olderShowRow || olderBgFetch || collieTouchActive || (collieTouchMomentum && collieScrolling)) return;
+    if (!olderBusy || olderShowRow || olderBgFetch || ScrollController.smoothScrolling
+      || collieTouchActive || (collieTouchMomentum && collieScrolling)) return;
     const scroller = $("#super-thread")?.parentElement || null;
     if (scroller && (scroller.scrollTop < 0 || scroller.scrollTop > 80)) return;
     olderShowRow = true;
     const snap = keepPos && scroller
-      ? (collieLayoutLock?.snap || { ...captureColliePos(scroller), useFromBottom: true })
+      ? ScrollController.capturePrependAnchor(scroller)
       : null;
     renderSuper(snap ? { restore: snap, once: true } : undefined);
   }
@@ -841,16 +800,7 @@
     let finalSnap = null;
     if (!(inAnchor && !anchorWin)) {
       let hasMoreOlder = !!initHasMore;
-      if (keepPos && scroller) {
-        const pos = captureColliePos(scroller);
-        const anc = pos?.anchorId ? null : captureCollieAnchor(scroller);
-        finalSnap = collieLayoutLock?.snap || {
-          ...pos,
-          atBottom: false,
-          ...(anc || null),
-          useFromBottom: true,
-        };
-      }
+      if (keepPos && scroller) finalSnap = ScrollController.capturePrependAnchor(scroller);
       const keepIds = collectAnchorKeepIds(finalSnap);
       if (anchorWin) {
         if (batch.length) {
@@ -909,10 +859,10 @@
     if (!added && !hadRow) {
       return false;
     }
-    if (finalSnap && trimmedBottom) finalSnap.useFromBottom = false;
     if (!finalSnap && keepPos && scroller) {
-      finalSnap = collieLayoutLock?.snap || { ...captureColliePos(scroller), useFromBottom: !trimmedBottom };
+      finalSnap = ScrollController.capturePrependAnchor(scroller);
     }
+    if (finalSnap && trimmedBottom) finalSnap.useFromBottom = false;
     const preST = scroller ? scroller.scrollTop : 0;
     if (added) {
       clearScrollReadTimer();
@@ -931,18 +881,8 @@
       collieLastST = scroller.scrollTop;
       if (added) {
         olderCommitTop = scroller.scrollTop;
-        if (finalSnap && (p.fromTouch || preST <= 80) && typeof requestAnimationFrame === "function") {
-          cancelOlderRecheckRAF();
-          const recheckSnap = finalSnap;
-          olderRecheckRAF = requestAnimationFrame(() => {
-            olderRecheckRAF = 0;
-            if (view !== "collie" || collieTouchActive || activeJump || collieStickBottom || !scroller || scroller.clientHeight <= 0) return;
-            applyCollieAnchor(scroller, recheckSnap);
-            syncCollieContentAnchor(scroller, recheckSnap);
-            collieLastST = scroller.scrollTop;
-            olderCommitTop = scroller.scrollTop;
-            updateSuperJump();
-          });
+        if (finalSnap && (p.fromTouch || preST <= 80)) {
+          ScrollController.recheckPrepend(scroller, finalSnap);
         }
       }
     }
@@ -976,7 +916,7 @@
       : null;
     renderSuper(snap ? { restore: snap, once: true, noEnterAnim: true } : { noEnterAnim: true });
   }
-  async function loadOlder(keepPos = true, untilId = "") {
+  async function loadOlder(keepPos = true, untilId = "", isCanceled) {
     cancelOlderTrimTimer();
     if (pendingOlderCommit) {
       if (!untilId && keepPos) return false;
@@ -1010,8 +950,8 @@
       const r = await api(url);
       batch = r.entries || [];
       hasMoreOlder = batch.length ? !!(r.has_older ?? r.more) : false;
-      fetched = revision === sup.chat_revision;
-    } catch (e) { toast(e.message, "attn"); }
+      fetched = revision === sup.chat_revision && !isCanceled?.();
+    } catch (e) { if (!isCanceled?.()) toast(e.message, "attn"); }
     clearTimeout(olderRowTimer);
     olderRowTimer = 0;
     const hadRow = olderShowRow;
@@ -1135,7 +1075,7 @@
         }
         ok = true;
       }
-    } catch (e) { toast(e.message, "attn"); }
+    } catch (e) { if (!isCanceled?.()) toast(e.message, "attn"); }
     finally {
       olderBusy = false;
       olderBgFetch = false;
@@ -1192,7 +1132,7 @@
       }
     }, 1450);
   }
-  function cancelActiveJump() {
+  function cancelActiveJump(invalidate = true) {
     superJumpHiding = false;
     const j = activeJump;
     if (!j) return;
@@ -1216,24 +1156,20 @@
     if (j.onWinResize) {
       try { removeEventListener("resize", j.onWinResize); } catch {}
     }
+    if (invalidate) ScrollController.beginProgrammatic();
   }
   function abortJumpOnUserScroll() {
     const wasReturning = !!skippedUnreadReturn?.returning;
-    if (activeJump || performance.now() < programmaticScrollUntil || superJumpHiding || wasReturning) {
-      const wasHiding = superJumpHiding;
-      cancelActiveJump();
-      jumpSeq++;
-      programmaticScrollUntil = 0;
-      if (wasReturning && skippedUnreadReturn) {
-        const sc = viewScroller("collie");
-        if (view === "collie" && !anchorWin && sc && hasReachedSkippedUnreadAnchor(sc, $("#super-thread"))) {
-          skippedUnreadReturn = null;
-        } else {
-          skippedUnreadReturn.returning = false;
-        }
+    const wasHiding = superJumpHiding;
+    ScrollController.clearAutoOnUserGesture();
+    if (wasReturning) {
+      if (!anchorWin && hasReachedSkippedUnreadAnchor()) {
+        skippedUnreadReturn = null;
+      } else {
+        skippedUnreadReturn.returning = false;
       }
-      if (wasHiding || wasReturning) updateSuperJump();
     }
+    if (wasHiding || wasReturning) updateSuperJump();
   }
   function computeCenteredJumpTop(sc, rect, sr, ch, maxTop) {
     const rawTop = sc.scrollTop + (rect.top - sr.top);
@@ -1346,29 +1282,20 @@
 
     const finish = (skipAdjust = false) => {
       if (activeJump !== j) return;
-      if (seq === jumpSeq && view === "collie" && sc.isConnected) {
+      if (seq === ScrollController.progSeq && view === "collie" && sc.isConnected) {
         if (isKbFlipActive()) clearKbFlip();
         if (!skipAdjust) {
-          const hit = document.querySelector(sel);
-          if (hit) {
-            const want = measureJumpTargetTop(sc, hit, sourceId, targetId);
-            const drift = Math.abs(want - sc.scrollTop);
-            if (drift > 2) {
-              markProgrammaticScroll(180);
-              sc.scrollTop = want;
-              noteCollieProgScrollPos(sc, false);
-              if (drift > 32 && !j.rearmedFlash) {
-                j.rearmedFlash = true;
-                triggerJumpFlash(targetId, sourceId, { focus: false });
-              }
-            }
+          const drift = ScrollController.placeJumpTarget(sc, document.querySelector(sel), sourceId, targetId, seq, { markMs: 180, tolerance: 2 });
+          if (drift > 32 && !j.rearmedFlash) {
+            j.rearmedFlash = true;
+            triggerJumpFlash(targetId, sourceId, { focus: false });
           }
         }
         captureViewScroll("collie", null, navCur);
         updateSuperJump();
       }
-      cancelActiveJump();
-      if (seq === jumpSeq && view === "collie") syncCollieResizeBaseline();
+      cancelActiveJump(false);
+      if (seq === ScrollController.progSeq && view === "collie") syncCollieResizeBaseline();
     };
 
     const armQuiet = (delay = minQuietMs) => {
@@ -1390,8 +1317,9 @@
 
     const runCheck = () => {
       j.raf = 0;
-      if (activeJump !== j || seq !== jumpSeq || view !== "collie" || !sc.isConnected) {
-        cancelActiveJump();
+      if (activeJump !== j || seq !== ScrollController.progSeq) return;
+      if (view !== "collie" || !sc.isConnected) {
+        cancelActiveJump(false);
         return;
       }
       if (isKbFlipActive()) clearKbFlip();
@@ -1428,9 +1356,7 @@
           j.consecCorrSign = sign;
           j.lastCorrSign = sign;
         }
-        markProgrammaticScroll(200);
-        sc.scrollTop = want;
-        noteCollieProgScrollPos(sc, false);
+        ScrollController.writeTop(sc, want, { seq, markMs: 200 });
         captureViewScroll("collie", null, navCur);
         updateSuperJump();
         if (drift > 32 && !j.rearmedFlash) {
@@ -1452,7 +1378,7 @@
     };
 
     const scheduleRecheck = () => {
-      if (activeJump !== j || seq !== jumpSeq) return;
+      if (activeJump !== j || seq !== ScrollController.progSeq) return;
       armQuiet(minQuietMs);
       if (typeof requestAnimationFrame === "function") {
         if (!j.raf) j.raf = requestAnimationFrame(runCheck);
@@ -1525,8 +1451,8 @@
     const sourceId = opts?.sourceId || rawId;
     let targetId = resolveVisibleEntryId(opts?.targetId || rawId, allKnownEntries());
     if (!targetId) return;
-    const seq = ++jumpSeq;
-    ScrollController.prepareForJump({ flushParked: true });
+    const seq = ScrollController.prepareForJump({ flushParked: true });
+    const isCanceled = () => seq !== ScrollController.progSeq || view !== "collie";
     pendingOpen = false;
     renderPendingBar();
     drawerShell().dismissOverlaysForJump();
@@ -1577,15 +1503,15 @@
     }
     let guards = 0;
     while (!m && entryIdNum(targetId) > 0 && (anchorWin ? (anchorWin.hasOlder || anchorWin.hasNewer) : canLoadOlder()) && guards++ < 4) {
-      if (seq !== jumpSeq) return;
+      if (isCanceled()) return;
       found = resolveAndFind();
       m = found.el;
       sel = found.sel;
       if (m) break;
       if (found.entries.some((x) => x?.id === targetId)) break;
       const prevTargetId = targetId;
-      const ok = await loadAnchorWindow(targetId, () => seq !== jumpSeq);
-      if (seq !== jumpSeq) return;
+      const ok = await loadAnchorWindow(targetId, isCanceled);
+      if (isCanceled()) return;
       if (ok) switchedWindow = true;
       found = resolveAndFind();
       m = found.el;
@@ -1593,7 +1519,7 @@
       if (m) break;
       if (!ok && targetId === prevTargetId) break;
     }
-    if (seq !== jumpSeq) return;
+    if (isCanceled()) return;
     if (!m) {
       cancelActiveJump();
       toast(tx("collie.msgTooOld", "这条消息太早了，已经不在这里"));
@@ -1606,59 +1532,38 @@
     if (isKbFlipActive()) clearKbFlip();
     if (activeJump?.seq === seq) activeJump.phase = "scrolling";
     if (switchedWindow || opts?.expectKbDismiss) {
-      const want0 = measureJumpTargetTop(sc, m, sourceId, targetId);
-      markProgrammaticScroll(240);
-      if (typeof sc.scrollTo === "function") sc.scrollTo({ top: want0, behavior: "auto" });
-      else sc.scrollTop = want0;
-      noteCollieProgScrollPos(sc, false);
+      ScrollController.placeJumpTarget(sc, m, sourceId, targetId, seq, { markMs: 240, behavior: "auto" });
       if (!prefersReducedMotion() && typeof requestAnimationFrame === "function") {
         await new Promise((resolve) => requestAnimationFrame(() => resolve()));
-        if (seq !== jumpSeq) return;
+        if (isCanceled()) return;
         if (isKbFlipActive()) clearKbFlip();
-        const landed = document.querySelector(sel) || m;
-        if (landed) {
-          const want1 = measureJumpTargetTop(sc, landed, sourceId, targetId);
-          if (Math.abs(want1 - sc.scrollTop) > 2) {
-            markProgrammaticScroll(200);
-            if (typeof sc.scrollTo === "function") sc.scrollTo({ top: want1, behavior: "auto" });
-            else sc.scrollTop = want1;
-            noteCollieProgScrollPos(sc, false);
-          }
-        }
+        ScrollController.placeJumpTarget(sc, document.querySelector(sel), sourceId, targetId, seq, { behavior: "auto", tolerance: 2 });
       }
     } else {
       const want = measureJumpTargetTop(sc, m, sourceId, targetId);
       await smartScrollCollie(sc, want, {
-        isCanceled: () => seq !== jumpSeq,
+        seq,
         remeasureTarget: () => {
           if (isKbFlipActive()) clearKbFlip();
           const cur = document.querySelector(sel);
           return cur ? measureJumpTargetTop(sc, cur, sourceId, targetId) : null;
         },
       });
-      if (seq !== jumpSeq) return;
+      if (isCanceled()) return;
       if (isKbFlipActive()) clearKbFlip();
-      const settledHit = document.querySelector(sel);
-      if (settledHit) {
-        const want2 = measureJumpTargetTop(sc, settledHit, sourceId, targetId);
-        if (Math.abs(want2 - sc.scrollTop) > 2) {
-          markProgrammaticScroll(200);
-          sc.scrollTop = want2;
-          noteCollieProgScrollPos(sc, false);
-        }
-      }
+      ScrollController.placeJumpTarget(sc, document.querySelector(sel), sourceId, targetId, seq, { tolerance: 2 });
     }
     captureViewScroll("collie", null, navCur);
     updateSuperJump();
     if (_hasAnyTopicCursorUnread) syncTopicReadFromMainViewport({ fromUserScroll: true });
-    if (seq !== jumpSeq) return;
+    if (isCanceled()) return;
     triggerJumpFlash(targetId, sourceId, opts);
     beginJumpSettle(sc, box, targetId, sourceId, seq, opts);
   }
   async function jumpToWorkerEvent(worker, beforeId, opts) {
     if (!worker) return;
-    const seq = ++jumpSeq;
-    ScrollController.prepareForJump();
+    const seq = ScrollController.prepareForJump();
+    const isCanceled = () => seq !== ScrollController.progSeq || view !== "collie";
     pendingOpen = false;
     renderPendingBar();
     activeJump = { seq, sourceId: "", targetId: "", phase: "loading" };
@@ -1677,16 +1582,16 @@
     let id = findTarget();
     let guards = 0;
     while (!id && canLoadOlder() && guards++ < 40) {
-      while (olderBusy) await new Promise((r) => setTimeout(r, 35));
-      if (seq !== jumpSeq) return;
+      while (olderBusy && !isCanceled()) await new Promise((r) => setTimeout(r, 35));
+      if (isCanceled()) return;
       id = findTarget();
       if (id) break;
-      const ok = await loadOlder(false);
-      if (seq !== jumpSeq) return;
+      const ok = await loadOlder(false, "", isCanceled);
+      if (isCanceled()) return;
       id = findTarget();
       if (!ok) break;
     }
-    if (seq !== jumpSeq) return;
+    if (isCanceled()) return;
     if (!id) {
       cancelActiveJump();
       if (typeof openWorkerDrawer === "function") {
@@ -1858,8 +1763,7 @@
         dy = msgAfter.top - targetTop;
       }
       if (Math.abs(dy) > 0.5) {
-        markProgrammaticScroll(120);
-        sc.scrollTop += dy;
+        ScrollController.writeTop(sc, sc.scrollTop + dy, { markMs: 120 });
       }
       const nearBot = isCollieNearBottom(sc);
       noteCollieProgScrollPos(sc, nearBot);
