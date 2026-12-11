@@ -238,11 +238,17 @@ func (sp *Super) SpawnWithTopic(kind, cwd, task, thread, name, label, by, machin
 	var prevPane, prevWS, prevSess string
 	var prevHist []string
 	if prev := sp.st.Workers[name]; prev != nil {
-		if prev.Session != "" && prev.Session != resume {
-			retiredKind, retiredMachine, retiredSession = prev.Kind, prev.Machine, prev.Session
-		}
-		prevPane, prevWS, prevSess = prev.PaneID, prev.WorkspaceID, prev.Session
 		prevHist = appendUniqueWorkspace(prev.WorkspaceHistory, prev.WorkspaceID)
+		if sp.workerStopLocked(prev) != nil {
+			// A workspace owned by a pending stop may already be closing.
+			// Start the new generation with its own workspace.
+			sp.clearStoppedWorkerQueueLocked(name, sp.now())
+		} else {
+			if prev.Session != "" && prev.Session != resume {
+				retiredKind, retiredMachine, retiredSession = prev.Kind, prev.Machine, prev.Session
+			}
+			prevPane, prevWS, prevSess = prev.PaneID, prev.WorkspaceID, prev.Session
+		}
 	}
 	originEntry := sp.resolveSpawnOriginLocked(thread, name, by, resume, explicitOrigin)
 	topic := sp.resolveSpawnTopicLocked(name, resume, originEntry, explicitTopic)
@@ -255,6 +261,7 @@ func (sp *Super) SpawnWithTopic(kind, cwd, task, thread, name, label, by, machin
 	delete(sp.workerTurnAt, name)
 	delete(sp.workerLastPrompts, name)
 	sp.st.Workers[name] = w
+	spawnRef := sp.workerRefLocked(w)
 	if explicitOrigin == "" && (by == "" || isRouterCreatedBy(by)) {
 		if trig := sp.uniqueRunningTimerTurnTriggerLocked(); trig != nil {
 			sp.markTimerRunDispatchedLocked(trig, name, cleanIntentSummary(task), sp.now())
@@ -358,8 +365,8 @@ func (sp *Super) SpawnWithTopic(kind, cwd, task, thread, name, label, by, machin
 	}
 	spawnCtx, spawnCancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	sp.mu.Lock()
-	if cur := sp.st.Workers[name]; cur == w && !w.Stopped && !w.Ended {
-		sp.registerWorkerSpawnLocked(w, spawnCancel)
+	if sp.spawningWorkerLocked(spawnRef) != nil {
+		sp.registerWorkerSpawnLocked(spawnRef, spawnCancel)
 	} else {
 		spawnCancel()
 	}
@@ -368,7 +375,7 @@ func (sp *Super) SpawnWithTopic(kind, cwd, task, thread, name, label, by, machin
 		defer func() {
 			spawnCancel()
 			sp.mu.Lock()
-			sp.clearWorkerSpawnLocked(w)
+			sp.clearWorkerSpawnLocked(name, spawnRef.generation)
 			sp.mu.Unlock()
 		}()
 		if spawnCtx.Err() != nil {
@@ -388,8 +395,8 @@ func (sp *Super) SpawnWithTopic(kind, cwd, task, thread, name, label, by, machin
 			createdMu.Unlock()
 
 			sp.mu.Lock()
-			cur := sp.st.Workers[name]
-			stoppedOrGone := cur != w || w.Stopped || w.Ended
+			w := sp.waitForSpawningWorkerLocked(spawnRef)
+			stoppedOrGone := w == nil
 			if !stoppedOrGone {
 				if pID != "" {
 					w.PaneID = pID
@@ -501,7 +508,7 @@ func (sp *Super) SpawnWithTopic(kind, cwd, task, thread, name, label, by, machin
 				fbNote := fmt.Sprintf("目录 %s 在 %s 上不存在，已自动回退到家目录 %s", origDir, m.Name, dir)
 				log.Printf("spawn: %s: %s", name, fbNote)
 				sp.mu.Lock()
-				if cur := sp.st.Workers[name]; cur == w {
+				if w := sp.spawningWorkerLocked(spawnRef); w != nil {
 					w.Cwd = dir
 					w.cwdFallbackNote = fbNote
 				}
@@ -513,16 +520,20 @@ func (sp *Super) SpawnWithTopic(kind, cwd, task, thread, name, label, by, machin
 		var authErr *CLIAuthRequiredError
 		blocked := err != nil && errors.As(err, &he) && he.Code == "agent_not_ready"
 		if blocked && pane != "" && sp.s != nil && sp.s.herdr != nil {
+			sp.mu.Lock()
+			var obs workerObservation
+			if w := sp.spawningWorkerLocked(spawnRef); w != nil {
+				obs = sp.observeWorkerLocked(w)
+			}
+			sp.mu.Unlock()
 			rctx, rcancel := context.WithTimeout(context.Background(), 3*time.Second)
 			rr, rerr := sp.s.herdr.Read(rctx, pane, "detection", "text", 0)
 			rcancel()
 			if rerr == nil {
-				switch wall, res := sp.evaluateWorkerAuthWall(w, pane, rr.Text, sp.now()); res {
+				switch wall, res := sp.evaluateWorkerAuthWall(obs, pane, rr.Text, sp.now()); res {
 				case workerAuthConfirmed:
 					err = &CLIAuthRequiredError{Kind: canon, Reason: wall.Reason, Rule: wall.Rule, Waiting: wall.Waiting}
 					blocked = false
-				case workerAuthNone:
-					sp.clearAuthWallPending(w.Name)
 				}
 			}
 		}
@@ -532,9 +543,9 @@ func (sp *Super) SpawnWithTopic(kind, cwd, task, thread, name, label, by, machin
 		// startup watchdog already escalated a live dialog to "blocked" and
 		// cancelled spawnCtx, keep the workspace open and proceed to brief queuing.
 		sp.mu.Lock()
-		curPre := sp.st.Workers[name]
-		alreadyBlocked := curPre == w && !w.Stopped && !w.Ended && w.Status == "blocked"
-		alreadyStoppedOrEnded := curPre != w || w.Stopped || w.Ended
+		curPre := sp.spawningWorkerLocked(spawnRef)
+		alreadyBlocked := curPre != nil && curPre.Status == workerStatusBlocked
+		alreadyStoppedOrEnded := curPre == nil
 		if alreadyBlocked && err != nil && !isCLIAuthErr {
 			blocked = true
 		}
@@ -558,8 +569,10 @@ func (sp *Super) SpawnWithTopic(kind, cwd, task, thread, name, label, by, machin
 			}
 		}
 		sp.mu.Lock()
-		if cur := sp.st.Workers[name]; cur != w || w.Stopped || w.Ended {
-			stopped := cur == w && w.Stopped
+		w := sp.waitForSpawningWorkerLocked(spawnRef)
+		if w == nil {
+			cur := sp.st.Workers[name]
+			stopped := cur != nil && cur.generation == spawnRef.generation && cur.Stopped
 			sp.mu.Unlock()
 			if ws != "" && ws != prevWS && !closedFailedWS && (!rebound || stopped) && sp.s != nil && sp.s.herdr != nil {
 				closeCtx, closeCancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -654,12 +667,13 @@ func (sp *Super) SpawnWithTopic(kind, cwd, task, thread, name, label, by, machin
 		if resume != "" {
 			// Mark resumed baseline before unlocking so startup working->idle
 			// jitter cannot settle and replay a prior turn's final reply.
-			cp := *w
+			ref := sp.workerRefLocked(w)
+			cp := *cloneWorker(w)
 			sp.mu.Unlock()
 			resumeBase := sp.captureLocalWorkerBaseline(ctx, &cp)
 			resumeBase.resumed = true
 			sp.mu.Lock()
-			if cur := sp.st.Workers[name]; cur != w || w.Stopped || w.Ended {
+			if sp.activeWorkerForRefLocked(ref) == nil {
 				sp.mu.Unlock()
 				tell(errors.New("worker stopped"))
 				return
@@ -669,7 +683,7 @@ func (sp *Super) SpawnWithTopic(kind, cwd, task, thread, name, label, by, machin
 		} else {
 			delete(sp.workerBaseline, w.Name)
 		}
-		sp.clearWorkerSpawnLocked(w)
+		sp.clearWorkerSpawnLocked(name, spawnRef.generation)
 		if blocked {
 			w.IdleSince = nil
 			sp.transitionWorkerStatusLocked(w, workerStatusBlocked, workerTransitionSpawnBlocked)
@@ -684,6 +698,7 @@ func (sp *Super) SpawnWithTopic(kind, cwd, task, thread, name, label, by, machin
 		// is delivered like any other trigger, so it waits politely if the
 		// worker is stuck on a startup dialog.
 		sp.ingestLocked("system", thread, routerName, workerBrief(bin, w), "", name, name)
+		ref := sp.workerRefLocked(w)
 		sp.changedLocked()
 		sp.mu.Unlock()
 		tell(nil)
@@ -697,11 +712,26 @@ func (sp *Super) SpawnWithTopic(kind, cwd, task, thread, name, label, by, machin
 			go func() {
 				cctx, ccancel := context.WithTimeout(context.Background(), 30*time.Second)
 				defer ccancel()
-				sp.s.cleanupSupersededErrorWorkers(cctx, w)
+				sp.s.cleanupSupersededErrorWorkers(cctx, ref)
 			}()
 		}
 	}()
 	return w, started, nil
+}
+
+// waitForSpawningWorkerLocked lets a launch commit after an unsuccessful Stop.
+// The caller holds Super.mu and receives it back after the bounded stop attempt.
+func (sp *Super) waitForSpawningWorkerLocked(ref workerRef) *Worker {
+	for {
+		w := sp.workerForGenerationLocked(ref)
+		stop := sp.workerStopLocked(w)
+		if stop == nil {
+			return sp.spawningWorkerLocked(ref)
+		}
+		sp.mu.Unlock()
+		<-stop.done
+		sp.mu.Lock()
+	}
 }
 
 func firstLine(s string) string {
@@ -829,12 +859,14 @@ func (sp *Super) Report(name, text string) error {
 		return fmt.Errorf("unknown worker %s", name)
 	}
 	now := sp.now()
-	sp.cancelWorkerRetryLocked(name)
-	delete(sp.workerPromptAt, name)
-	delete(sp.workerBgCheckAt, name)
-	delete(sp.workerPendingAck, name)
-	delete(sp.workerWatchdog, name)
-	delete(sp.lastScreen, name)
+	if sp.workerStopLocked(w) == nil {
+		sp.cancelWorkerRetryLocked(name)
+		delete(sp.workerPromptAt, name)
+		delete(sp.workerBgCheckAt, name)
+		delete(sp.workerPendingAck, name)
+		delete(sp.workerWatchdog, name)
+		delete(sp.lastScreen, name)
+	}
 	w.LastReport, w.ReportAt = text, now
 	if !w.Ended && !w.Stopped {
 		w.LastError = ""
@@ -880,15 +912,16 @@ func (sp *Super) workerByPane(pane string) string {
 // worker whose live process argv lost its bypass flag (for example after herdr
 // restarts and restores a bare `agy --conversation <id>` pane). Requires a
 // known sessionID so conversation history is never lost.
-func (sp *Super) relaunchWorkerWithBypass(ctx context.Context, name, oldPane, canon, sessionID string) bool {
+func (sp *Super) relaunchWorkerWithBypass(ctx context.Context, ref workerRef, canon, sessionID string) bool {
+	name, oldPane := ref.name, ref.paneID
 	sessionID = strings.TrimSpace(sessionID)
 	if sp == nil || sp.s == nil || sp.s.herdr == nil || name == "" || oldPane == "" || sessionID == "" || !isNativeBypassCheckedKind(canon) {
 		return false
 	}
 	now := sp.now()
 	sp.mu.Lock()
-	w := sp.st.Workers[name]
-	if w == nil || w.Ended || w.Hibernating || w.Stopped || w.PaneID != oldPane || sp.isQuarantinedWorkerLocked(w) {
+	w := sp.activeWorkerForRefLocked(ref)
+	if w == nil || (w.Status != workerStatusIdle && w.Status != workerStatusDone) || sp.isQuarantinedWorkerLocked(w) {
 		sp.mu.Unlock()
 		return false
 	}
@@ -909,6 +942,7 @@ func (sp *Super) relaunchWorkerWithBypass(ctx context.Context, name, oldPane, ca
 	sp.bypassRelaunching[name] = true
 	sp.bypassRelaunchAt[name] = now
 	delete(sp.workerNeedsBypassRelaunch, name)
+	obs := sp.observeWorkerLocked(w)
 	wsID, cwd, machine := w.WorkspaceID, w.Cwd, workerMachineID(w)
 	wKind, wModel, wEffort := w.Kind, w.Model, w.Effort
 	if wModel == "" && wEffort == "" && w.Run != nil {
@@ -931,10 +965,16 @@ func (sp *Super) relaunchWorkerWithBypass(ctx context.Context, name, oldPane, ca
 			wsID = p.WorkspaceID
 		}
 	}
+	if !sp.workerObservationCurrent(obs) {
+		return false
+	}
 	if wsID != "" {
 		closeCtx, closeCancel := context.WithTimeout(ctx, 8*time.Second)
 		_ = sp.s.herdr.Call(closeCtx, "workspace.close", map[string]any{"workspace_id": wsID}, nil)
 		closeCancel()
+	}
+	if !sp.workerObservationCurrent(obs) {
+		return false
 	}
 
 	wargs := withBypass(modelArgs(wKind, wModel, wEffort), wKind, false)
@@ -950,21 +990,24 @@ func (sp *Super) relaunchWorkerWithBypass(ctx context.Context, name, oldPane, ca
 	if err != nil && !(errors.As(err, &he) && he.Code == "agent_not_ready") {
 		log.Printf("worker %s bypass relaunch failed (kind=%s session=%s): %v", name, canon, sessionID, err)
 		sp.mu.Lock()
-		if sp.workerNeedsBypassRelaunch == nil {
-			sp.workerNeedsBypassRelaunch = map[string]bool{}
+		if sp.observedWorkerLocked(obs) != nil {
+			if sp.workerNeedsBypassRelaunch == nil {
+				sp.workerNeedsBypassRelaunch = map[string]bool{}
+			}
+			sp.workerNeedsBypassRelaunch[name] = true
 		}
-		sp.workerNeedsBypassRelaunch[name] = true
 		sp.mu.Unlock()
 		return false
 	}
 
 	sp.mu.Lock()
-	if cur := sp.st.Workers[name]; cur != nil && !cur.Ended {
+	if cur := sp.observedWorkerLocked(obs); cur != nil {
 		if newPane != "" {
 			cur.PaneID = newPane
 		}
 		if newWS != "" {
 			cur.WorkspaceID = newWS
+			cur.WorkspaceHistory = appendUniqueWorkspace(cur.WorkspaceHistory, newWS)
 		}
 		cur.Session = sessionID
 		if sp.workerReadyAt == nil {
@@ -974,6 +1017,14 @@ func (sp *Super) relaunchWorkerWithBypass(ctx context.Context, name, oldPane, ca
 		delete(sp.workerMissed, name)
 		sp.clearWorkerBlockedLocked(name)
 		sp.changedLocked()
+	} else {
+		sp.mu.Unlock()
+		if newWS != "" && newWS != wsID {
+			closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_ = sp.s.herdr.Call(closeCtx, "workspace.close", map[string]any{"workspace_id": newWS}, nil)
+			cancel()
+		}
+		return false
 	}
 	if sp.bypassVerified == nil {
 		sp.bypassVerified = map[string]bool{}

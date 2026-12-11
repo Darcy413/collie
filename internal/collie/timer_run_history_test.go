@@ -246,7 +246,7 @@ func TestTimerRunHistoryClosesWhenTargetWorkerStopsOrFails(t *testing.T) {
 			name: "startup failed",
 			want: timerRunStatusFailed,
 			cancel: func(t *testing.T, sp *Super, worker *Worker, now time.Time) {
-				sp.failStartingWorker(t.Context(), worker, "startup timed out", "", false, now)
+				sp.failStartingWorker(sp.testWorkerObservation(worker).workerRef, "startup timed out", "", false, now)
 			},
 		},
 	} {

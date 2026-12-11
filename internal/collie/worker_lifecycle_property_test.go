@@ -858,13 +858,14 @@ func TestWorkerLifecyclePropertyStateMachine(t *testing.T) {
 					// must be a strict no-op and never affect the live generation.
 					for _, old := range gens {
 						if old.everReplaced {
-							if finalized := sp.finalizeHibernatedWorker(old.name, old.ptr, old.createdAt, "stale-gc", false, clk.now()); finalized {
+							ref := sp.testWorkerObservation(old.ptr).workerRef
+							if finalized := sp.finalizeHibernatedWorker(ref, "stale-gc", false, clk.now()); finalized {
 								t.Fatalf("seed=%d step=%d: stale finalizeHibernatedWorker succeeded for replaced gen %s#%d",
 									seed, step, old.name, old.genID)
 							}
-							sp.abortWorkerHibernation(old.name, old.ptr, old.createdAt, true, clk.now())
-							sp.reconcileHibernatingWorker(ctx, gcReconcile{name: old.name, worker: old.ptr, createdAt: old.createdAt, alive: false}, clk.now())
-							sp.failStartingWorker(ctx, old.ptr, "stale startup timeout", "", true, clk.now())
+							sp.abortWorkerHibernation(ref, true, clk.now())
+							sp.reconcileHibernatingWorker(ctx, gcReconcile{ref: ref, alive: false}, clk.now())
+							sp.failStartingWorker(ref, "stale startup timeout", "", true, clk.now())
 							break
 						}
 					}

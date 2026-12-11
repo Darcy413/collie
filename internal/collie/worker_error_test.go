@@ -820,7 +820,7 @@ func TestWorkerErrorMainChatSuppressionAndLegacyFilter(t *testing.T) {
 	sp.st.Workers["wk-dead"] = w
 	_ = mock
 
-	sp.workerDead(ctx, w)
+	sp.workerDead(ctx, sp.testWorkerObservation(w).workerRef)
 
 	sp.mu.Lock()
 	if !strings.Contains(w.LastError, "Error: binary missing") {
@@ -995,7 +995,7 @@ func TestWorkerDeadAndPendingAckCaptureLoginTimeout(t *testing.T) {
 			CreatedBy: routerName, CreatedAt: time.Now().Add(-time.Minute), Status: "failed", Ended: true,
 		}
 		sp.st.Workers["wk-dead-login"] = w
-		sp.workerDead(ctx, w)
+		sp.workerDead(ctx, sp.testWorkerObservation(w).workerRef)
 
 		sp.mu.Lock()
 		defer sp.mu.Unlock()
@@ -1026,7 +1026,7 @@ func TestWorkerDeadAndPendingAckCaptureLoginTimeout(t *testing.T) {
 			},
 		}
 
-		sp.verifyWorkerPendingAck(ctx, w, sp.workerPendingAck["wk-ack-login"], liveAgent{
+		sp.verifyWorkerPendingAck(ctx, sp.testWorkerObservation(w), sp.workerPendingAck["wk-ack-login"], liveAgent{
 			Name: "wk-ack-login", Pane: "w9:p1", Kind: "claude", Status: "idle", Ready: true,
 		})
 

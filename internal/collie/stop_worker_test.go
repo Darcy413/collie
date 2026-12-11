@@ -229,9 +229,9 @@ func TestStopWorkerDoneWaitingAndRaces(t *testing.T) {
 	wDone := sp.st.Workers["wk-done"]
 	wWait := sp.st.Workers["wk-wait"]
 	sp.mu.Unlock()
-	sp.workerDead(context.Background(), wDone)
-	sp.workerSettled(context.Background(), wWait, true, "blocked", old, false, false)
-	sp.workerSettled(context.Background(), wWait, false, "idle", old, false, true)
+	sp.workerDead(context.Background(), sp.testWorkerObservation(wDone).workerRef)
+	sp.testSettleWorker(context.Background(), wWait, true, "blocked", false)
+	sp.testSettleWorker(context.Background(), wWait, false, "idle", false)
 
 	// Run tick: wk-done and wk-wait must stay stopped/gone, while wk-unstopped recovers.
 	sp.tick(context.Background())

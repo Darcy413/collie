@@ -342,7 +342,7 @@ func TestWorkerStatusFSMCompanionInvariants(t *testing.T) {
 			name: "leaving_starting_forbids_spawn_cancel_and_warned",
 			setup: func(sp *Super) *Worker {
 				w := &Worker{Name: "w12", Status: workerStatusStarting}
-				sp.registerWorkerSpawnLocked(w, func() {})
+				sp.registerWorkerSpawnLocked(sp.workerRefLocked(w), func() {})
 				sp.workerStartupWarned = map[string]time.Time{"w12": now}
 				return w
 			},
@@ -422,7 +422,7 @@ func TestWorkerStatusFSMRegressionFailStartingSetsEndedAtAndClearsRuntime(t *tes
 	sp.noAgent[w.Name] = now.Add(-time.Minute)
 	sp.mu.Unlock()
 
-	sp.failStartingWorker(context.Background(), w, "startup timed out", "Error: fatal crash", false, now)
+	sp.failStartingWorker(sp.testWorkerObservation(w).workerRef, "startup timed out", "Error: fatal crash", false, now)
 
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
@@ -456,7 +456,7 @@ func TestWorkerStatusFSMRegressionReportDoesNotClobberEndedErrorWorker(t *testin
 	sp.mu.Lock()
 	sp.st.Workers[endedErr.Name] = endedErr
 	sp.mu.Unlock()
-	sp.failWorkerCLIAuthWall(context.Background(), endedErr, cliAuthWall{Rule: "login_banner", Reason: "please sign in"})
+	sp.failWorkerCLIAuthWall(sp.testWorkerObservation(endedErr), cliAuthWall{Rule: "login_banner", Reason: "please sign in"})
 
 	if !endedErr.Ended || endedErr.Status != workerStatusError || endedErr.LastError == "" {
 		t.Fatalf("expected ended error worker after failWorkerCLIAuthWall, got %+v", endedErr)
@@ -640,7 +640,7 @@ func TestWorkerStatusFSMRegressionWorkerSettledGuards(t *testing.T) {
 	sp.st.Workers[wErr.Name] = wErr
 	sp.mu.Unlock()
 
-	sp.workerSettled(context.Background(), wErr, false, workerStatusIdle, now.Add(-time.Minute), false, false)
+	sp.testSettleWorker(context.Background(), wErr, false, workerStatusIdle, false)
 
 	sp.mu.Lock()
 	if wErr.Status != workerStatusError || wErr.LastError != "API Error: 401 Unauthorized" {
@@ -670,7 +670,7 @@ func TestWorkerStatusFSMRegressionWorkerSettledGuards(t *testing.T) {
 	sp2.workerStaleWorking[wBg.Name] = workerStaleWorkingMark{paneID: "w2:p1", since: now}
 	sp2.mu.Unlock()
 
-	sp2.workerSettled(context.Background(), wBg, false, workerStatusIdle, now.Add(-time.Minute), false, false)
+	sp2.testSettleWorker(context.Background(), wBg, false, workerStatusIdle, false)
 
 	sp2.mu.Lock()
 	defer sp2.mu.Unlock()

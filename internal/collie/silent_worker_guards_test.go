@@ -189,7 +189,7 @@ func TestWorkerSettleDiscardsBackgroundProbeFromReboundPane(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		sp.workerSettled(ctx, w, false, workerStatusDone, now, false, false)
+		sp.testSettleWorker(ctx, w, false, workerStatusDone, false)
 	}()
 	select {
 	case <-probing:

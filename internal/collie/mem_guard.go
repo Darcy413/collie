@@ -1417,6 +1417,7 @@ func (sp *Super) stopRunawayWorker(ctx context.Context, ws workerRSSStat, now ti
 		w.Session = wkCopy.Session
 	}
 	wkCopy = *w
+	w.stopEpoch++
 	w.Stopped = true
 	w.markEnded(now)
 	w.Hibernating = false

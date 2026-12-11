@@ -150,6 +150,8 @@ type routerRuntime struct {
 // retry backoff timers, transcript caches, and hibernation GC state.
 // Guarded by Super.mu except transcripts (guarded by transcriptsMu).
 type workerRuntime struct {
+	workerGeneration           uint64
+	workerStops                map[string]*workerStop
 	lastTrust                  map[string]time.Time // pane → when its trust dialog was last answered
 	lastAnswer                 map[string]time.Time // pane → when a dialog there was just answered
 	bypassVerified             map[string]bool      // pane → live process argv verified to have bypass/model flags
@@ -200,8 +202,8 @@ type workerRuntime struct {
 }
 
 type workerSpawnHandle struct {
-	w      *Worker
-	cancel context.CancelFunc
+	generation uint64
+	cancel     context.CancelFunc
 }
 
 const (
@@ -223,22 +225,22 @@ func (sp *Super) startupHardTimeout() time.Duration {
 	return defaultWorkerStartupHardTimeout
 }
 
-func (sp *Super) registerWorkerSpawnLocked(w *Worker, cancel context.CancelFunc) {
-	if sp == nil || w == nil || w.Name == "" || cancel == nil {
+func (sp *Super) registerWorkerSpawnLocked(ref workerRef, cancel context.CancelFunc) {
+	if ref.name == "" || cancel == nil {
 		return
 	}
 	if sp.workerSpawnCancels == nil {
 		sp.workerSpawnCancels = map[string]workerSpawnHandle{}
 	}
-	sp.workerSpawnCancels[w.Name] = workerSpawnHandle{w: w, cancel: cancel}
+	sp.workerSpawnCancels[ref.name] = workerSpawnHandle{generation: ref.generation, cancel: cancel}
 }
 
-func (sp *Super) clearWorkerSpawnLocked(w *Worker) {
-	if sp == nil || w == nil || w.Name == "" {
+func (sp *Super) clearWorkerSpawnLocked(name string, generation uint64) {
+	if sp == nil || name == "" {
 		return
 	}
-	if cur, ok := sp.workerSpawnCancels[w.Name]; ok && cur.w == w {
-		delete(sp.workerSpawnCancels, w.Name)
+	if cur, ok := sp.workerSpawnCancels[name]; ok && cur.generation == generation {
+		delete(sp.workerSpawnCancels, name)
 	}
 }
 
@@ -259,7 +261,7 @@ func (sp *Super) isWorkerSpawningLocked(w *Worker) bool {
 		return false
 	}
 	cur, ok := sp.workerSpawnCancels[w.Name]
-	return ok && cur.w == w
+	return ok && cur.generation == w.generation
 }
 
 // dreamHandover tracks memory handover, nightly/manual dream consolidation,
@@ -412,6 +414,7 @@ const (
 
 type authWallPendingHit struct {
 	paneID       string
+	worker       workerObservation
 	rule         string
 	firstAt      time.Time
 	lastAt       time.Time
@@ -561,26 +564,30 @@ func (sp *Super) confirmAuthWall(targetKey, paneID string, wall cliAuthWall, now
 	if sp == nil {
 		return true
 	}
-	rule := firstNonEmpty(wall.Rule, classifyCLIAuthRule(wall.Reason))
 	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	return sp.confirmAuthWallLocked(targetKey, paneID, wall, now, workerObservation{})
+}
+
+func (sp *Super) confirmAuthWallLocked(targetKey, paneID string, wall cliAuthWall, now time.Time, obs workerObservation) bool {
+	rule := firstNonEmpty(wall.Rule, classifyCLIAuthRule(wall.Reason))
 	delay := sp.authWallConfirmDelayLocked(targetKey, rule, now)
 	if delay < 0 {
-		sp.mu.Unlock()
 		return true
 	}
 	if sp.authWallPending == nil {
 		sp.authWallPending = map[string]authWallPendingHit{}
 	}
 	prev, ok := sp.authWallPending[targetKey]
-	if !ok || prev.paneID != paneID || prev.rule != rule || now.Sub(prev.lastAt) > authWallPendingStaleWindow {
+	if !ok || prev.paneID != paneID || prev.worker != obs || prev.rule != rule || now.Sub(prev.lastAt) > authWallPendingStaleWindow {
 		sp.authWallPending[targetKey] = authWallPendingHit{
 			paneID:       paneID,
+			worker:       obs,
 			rule:         rule,
 			firstAt:      now,
 			lastAt:       now,
 			confirmDelay: delay,
 		}
-		sp.mu.Unlock()
 		log.Printf("auth-wall candidate on %s (pane=%s rule=%s); awaiting %.1fs re-scan confirmation", targetKey, paneID, rule, delay.Seconds())
 		return false
 	}
@@ -591,12 +598,16 @@ func (sp *Super) confirmAuthWall(targetKey, paneID string, wall cliAuthWall, now
 	if now.Sub(prev.firstAt) < needed {
 		prev.lastAt = now
 		sp.authWallPending[targetKey] = prev
-		sp.mu.Unlock()
 		return false
 	}
 	delete(sp.authWallPending, targetKey)
-	sp.mu.Unlock()
 	return true
+}
+
+func (sp *Super) confirmWorkerAuthWall(obs workerObservation, paneID string, wall cliAuthWall, now time.Time) bool {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	return sp.observedWorkerLocked(obs) != nil && sp.confirmAuthWallLocked(obs.name, paneID, wall, now, obs)
 }
 
 type workerAuthCheckResult uint8
@@ -610,18 +621,25 @@ const (
 // evaluateWorkerAuthWall runs context-aware CLI auth-wall detection on screen
 // and gates termination through confirmAuthWall so startup, blocked, and live
 // watchdog paths share one source of truth.
-func (sp *Super) evaluateWorkerAuthWall(w *Worker, paneID, screen string, now time.Time, extraSpans ...string) (cliAuthWall, workerAuthCheckResult) {
-	if sp == nil || w == nil {
+func (sp *Super) evaluateWorkerAuthWall(obs workerObservation, paneID, screen string, now time.Time) (cliAuthWall, workerAuthCheckResult) {
+	sp.mu.Lock()
+	w := sp.observedWorkerLocked(obs)
+	if w == nil {
+		sp.mu.Unlock()
 		return cliAuthWall{}, workerAuthNone
 	}
-	wall, ok := detectCLIAuthWallEx(screen, sp.workerAuthDetectOptions(w, extraSpans...))
+	snapshot := Worker{Name: w.Name, Task: w.Task}
+	sp.mu.Unlock()
+	wall, ok := detectCLIAuthWallEx(screen, sp.workerAuthDetectOptions(&snapshot))
 	if !ok {
+		sp.mu.Lock()
+		if sp.observedWorkerLocked(obs) != nil {
+			delete(sp.authWallPending, obs.name)
+		}
+		sp.mu.Unlock()
 		return cliAuthWall{}, workerAuthNone
 	}
-	if paneID == "" {
-		paneID = w.PaneID
-	}
-	if sp.confirmAuthWall(w.Name, paneID, wall, now) {
+	if sp.confirmWorkerAuthWall(obs, firstNonEmpty(paneID, obs.paneID), wall, now) {
 		return wall, workerAuthConfirmed
 	}
 	return wall, workerAuthPending
@@ -629,11 +647,11 @@ func (sp *Super) evaluateWorkerAuthWall(w *Worker, paneID, screen string, now ti
 
 // handleWorkerScreenAuthWall evaluates screen for a CLI auth wall on w and
 // terminates the worker only once confirmAuthWall confirms persistence.
-func (sp *Super) handleWorkerScreenAuthWall(ctx context.Context, w *Worker, paneID, screen string, now time.Time, extraSpans ...string) (matched, confirmed bool) {
-	wall, res := sp.evaluateWorkerAuthWall(w, paneID, screen, now, extraSpans...)
+func (sp *Super) handleWorkerScreenAuthWall(obs workerObservation, paneID, screen string, now time.Time) (matched, confirmed bool) {
+	wall, res := sp.evaluateWorkerAuthWall(obs, paneID, screen, now)
 	switch res {
 	case workerAuthConfirmed:
-		sp.failWorkerCLIAuthWall(ctx, w, wall)
+		sp.failWorkerCLIAuthWall(obs, wall)
 		return true, true
 	case workerAuthPending:
 		return true, false
@@ -1081,6 +1099,13 @@ func (sp *Super) flushLocked(force bool, mutateSnap func(*State), applyOnSuccess
 		sp.saved.ensureMaps()
 	}
 	snap := cloneStateForFlush(sp.st)
+	for name, stop := range sp.workerStops {
+		if w := sp.st.Workers[name]; w != nil && w.generation == stop.ref.generation && w.stopEpoch == stop.ref.stopEpoch {
+			// A hub restart during close uses the last committed lifecycle.
+			// Normal pane reconciliation handles a workspace already closed.
+			(*Super)(nil).restoreWorkerAfterFailedStopLocked(snap.Workers[name], stop.before)
+		}
+	}
 	if mutateSnap != nil {
 		mutateSnap(snap)
 	}
@@ -2293,16 +2318,6 @@ func (sp *Super) workerMatchesGenerationLocked(name string, old *Worker, created
 		return nil, false
 	}
 	return cur, true
-}
-
-func (sp *Super) workerMatchesGeneration(name string, old *Worker, createdAt time.Time) bool {
-	if sp == nil || name == "" || old == nil {
-		return false
-	}
-	sp.mu.Lock()
-	_, ok := sp.workerMatchesGenerationLocked(name, old, createdAt)
-	sp.mu.Unlock()
-	return ok
 }
 
 func (sp *Super) feishuOwnerDisplayName() (string, bool) {

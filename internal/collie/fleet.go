@@ -336,10 +336,22 @@ func (h *Herdr) ForgetPane(pane string) {
 // ForgetName clears cached name→pane mappings for name (e.g. when closing a
 // router or dream workspace) so a subsequent lookup never targets a stale pane.
 func (h *Herdr) ForgetName(name string) {
+	h.forgetName(name, "", false)
+}
+
+func (h *Herdr) forgetWorkerName(name, pane string) {
+	h.forgetName(name, pane, true)
+}
+
+func (h *Herdr) forgetName(name, pane string, checkPane bool) {
 	if h == nil || name == "" {
 		return
 	}
 	h.mu.Lock()
+	if checkPane && h.names[name] != "" && h.names[name] != pane {
+		h.mu.Unlock()
+		return
+	}
 	delete(h.names, name)
 	changed := false
 	for pane, n := range h.named {

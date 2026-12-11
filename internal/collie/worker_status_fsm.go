@@ -402,6 +402,11 @@ func (sp *Super) checkWorkerStatusInvariantsLocked(w *Worker, reason string) []s
 	if sp == nil || w.Name == "" {
 		return errs
 	}
+	// Explicit Stop holds the previous runtime state while the close is
+	// reversible. Completion checks the full terminal invariants.
+	if reason == workerTransitionStopRequested && sp.workerStopLocked(w) != nil {
+		return errs
+	}
 	name := w.Name
 	if w.Status != workerStatusRetrying {
 		if sp.workerRetryTimers[name] != nil || sp.workerRetryInFlight[name] || !sp.workerRetrySentAt[name].IsZero() {

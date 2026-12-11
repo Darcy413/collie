@@ -266,7 +266,10 @@ func TestSuperTickSpawnCausalityDebounceAndPaneIDRescue(t *testing.T) {
 		for i := 1; i < workerMissThreshold; i++ {
 			sp.tick(ctx)
 			// Even if deliver attempts to reroute during transient miss, rerouteToRouter must hold off.
-			sp.rerouteToRouter("wk-flaky", []*Trigger{trMsg})
+			sp.mu.Lock()
+			ref := sp.workerRefLocked(sp.st.Workers["wk-flaky"])
+			sp.mu.Unlock()
+			sp.rerouteToRouter("wk-flaky", []*Trigger{trMsg}, ref)
 			sp.mu.Lock()
 			w := sp.st.Workers["wk-flaky"]
 			missed := sp.workerMissed["wk-flaky"]

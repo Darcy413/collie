@@ -278,14 +278,10 @@ func (s *Server) superAnswer(w http.ResponseWriter, r *http.Request) {
 	sp := s.sup
 	sp.mu.Lock()
 	wk := sp.st.Workers[body.Worker]
-	var paneID, workerName, workerThread string
-	var wkCreatedAt time.Time
-	valid := wk != nil && !wk.Ended && !wk.Stopped && wk.PaneID != ""
+	var ref workerRef
+	valid := wk != nil && !wk.Ended && !wk.Stopped && !wk.Hibernating && wk.PaneID != ""
 	if valid {
-		paneID = wk.PaneID
-		workerName = wk.Name
-		workerThread = wk.Thread
-		wkCreatedAt = wk.CreatedAt
+		ref = sp.workerRefLocked(wk)
 	}
 	sp.mu.Unlock()
 	if !valid {
@@ -293,6 +289,7 @@ func (s *Server) superAnswer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	label := "Esc"
+	paneID := ref.paneID
 	var err error
 	if strings.EqualFold(strings.TrimSpace(body.Choice), "esc") {
 		// Always allow escaping non-standard submenus/banners (e.g. Codex hooks
@@ -318,6 +315,10 @@ func (s *Server) superAnswer(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 400, map[string]any{"error": "no single choice matches " + strconv.Quote(body.Choice), "choices": list})
 			return
 		}
+		if !sp.activeWorkerRefCurrent(ref) {
+			writeJSON(w, 409, map[string]any{"error": "worker state changed before answer"})
+			return
+		}
 		label, err = strings.Join(strings.Fields(c.Label), " "), sp.choose(r.Context(), paneID, c)
 	}
 	if err != nil {
@@ -325,9 +326,9 @@ func (s *Server) superAnswer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sp.mu.Lock()
-	if cur, ok := sp.workerMatchesGenerationLocked(workerName, wk, wkCreatedAt); ok && !cur.Ended && !cur.Stopped {
+	if cur := sp.activeWorkerForRefLocked(ref); cur != nil {
 		sp.noteAnsweredLocked(cur)
-		sp.addEntryLocked("event", workerThread, "替 "+workerName+" 选了："+clip(label, 80), workerName, "info")
+		sp.addEntryLocked("event", cur.Thread, "替 "+cur.Name+" 选了："+clip(label, 80), cur.Name, "info")
 	}
 	sp.mu.Unlock()
 	writeJSON(w, 200, map[string]any{"ok": true, "picked": label})

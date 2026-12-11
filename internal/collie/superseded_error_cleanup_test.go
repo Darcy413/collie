@@ -31,7 +31,7 @@ func TestCleanupSupersededErrorWorkersStopsStaleSameTopic(t *testing.T) {
 		CreatedBy: routerName, CreatedAt: now.Add(-10 * time.Minute), Status: "error"}
 	sp.st.Workers = map[string]*Worker{"relay-new": newW, "relay-old": stale}
 
-	stopped := s.cleanupSupersededErrorWorkers(context.Background(), newW)
+	stopped := s.cleanupSupersededErrorWorkers(context.Background(), sp.testWorkerObservation(newW).workerRef)
 	if !slices.Equal(stopped, []string{"relay-old"}) {
 		t.Fatalf("stopped = %v, want [relay-old]", stopped)
 	}
@@ -57,7 +57,7 @@ func TestSupersededErrorStopGuardRejectsRace(t *testing.T) {
 		CreatedBy: routerName, CreatedAt: now.Add(-10 * time.Minute), Status: "error"}
 	sp.st.Workers = map[string]*Worker{"relay-new": newW, "relay-old": target}
 
-	guard := supersededErrorStopGuard(sp, target, target.CreatedAt, normalizeTopicKey(target.Topic), newW.Name, newW)
+	guard := supersededErrorStopGuard(sp, sp.testWorkerObservation(target).workerRef, sp.testWorkerObservation(newW).workerRef, normalizeTopicKey(target.Topic))
 	if !guard(target) {
 		t.Fatal("guard rejected an unchanged error target, want true")
 	}
