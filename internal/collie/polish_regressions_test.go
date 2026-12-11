@@ -278,7 +278,7 @@ func TestCustomCommandTimeoutPersistsLastError(t *testing.T) {
 		sp.st.Workers[w.Name] = w
 		sp.mu.Unlock()
 
-		sp.workerDead(context.Background(), w)
+		sp.workerDead(context.Background(), sp.testWorkerObservation(w).workerRef)
 
 		sp.mu.Lock()
 		gotErr := w.LastError

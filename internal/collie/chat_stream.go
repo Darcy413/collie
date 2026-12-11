@@ -488,26 +488,23 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 			}
 			prevStatus := status
 			ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+			at := time.Now()
+			if s.sup != nil {
+				at = s.sup.now()
+			}
 			var info struct {
 				Agent agentDetail `json:"agent"`
 			}
 			err := s.herdr.Call(ctx, "agent.get", map[string]any{"target": id}, &info)
 			kind, status = "", "shell"
-			agentName := ""
 			if err == nil && info.Agent.Agent != nil {
 				kind, status = *info.Agent.Agent, info.Agent.Status
-				agentName = deref(info.Agent.Name)
 				lastKind = kind
 				// herdr says "idle" while a startup dialog is up (Codex's hooks
 				// review, a folder trust); the header already shows it as needing
 				// you, and the card with its choices belongs here too.
 				if status == "idle" && s.herdr.idleButAsking(ctx, id) {
 					status = "blocked"
-				}
-				if s.sup != nil && (status == "idle" || status == "done" || status == "unknown" || status == "working") {
-					if ov, ok := s.sup.workerStatusOverrideForPane(id); ok && (status != "working" || ov.OverrideWorking) {
-						status = ov.Status
-					}
 				}
 			} else if err == nil {
 				if knownKind, knownStatus, ok := s.knownAgentPane(id); ok {
@@ -531,6 +528,16 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 				} else if knownKind, knownStatus, ok := s.knownAgentPane(id); ok {
 					kind, status = knownKind, knownStatus
 					lastKind = kind
+				}
+			}
+			var silenced bool
+			if s.sup != nil {
+				obs := liveAgent{Pane: id, Name: deref(info.Agent.Name), Status: status}
+				if session := info.Agent.Session; session != nil {
+					obs.Session = sessionID(session.Kind, session.Value)
+				}
+				if display, ok := s.sup.workerPaneDisplay(obs, at, s.sup.now()); ok {
+					status, silenced = display.status, display.askSilenced
 				}
 			}
 			if isStreamChatFastStatus(prevStatus) && !isStreamChatFastStatus(status) && tr != nil {
@@ -653,11 +660,7 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 			// Live card: progress while working, the question while blocked.
 			live := map[string]any{"status": status}
 			if status == "blocked" {
-				pollNow := time.Now()
-				if s.sup != nil {
-					pollNow = s.sup.now()
-				}
-				if s.sup != nil && s.sup.isPaneAskSilenced(id, agentName, pollNow) {
+				if silenced {
 					live["ask_silenced"] = true
 					live["asking"] = false
 				} else if dt, ok := readDetection(); ok {

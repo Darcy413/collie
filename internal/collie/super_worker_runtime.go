@@ -542,63 +542,6 @@ func (sp *Super) markWorkerBlockedLocked(name string, now time.Time, askPermissi
 	return false
 }
 
-// workerBlockedSilencedSet returns managed workers whose blocked dialog is
-// currently inside the bypass-mode grace window (Collie router is handling
-// routine prompts silently first). Router itself and standalone non-worker
-// agents are never included.
-func (sp *Super) workerBlockedSilencedSet(now time.Time) (map[string]bool, map[string]bool) {
-	if sp == nil {
-		return nil, nil
-	}
-	sp.mu.Lock()
-	defer sp.mu.Unlock()
-	return sp.workerBlockedSilencedSetLocked(now)
-}
-
-func (sp *Super) workerBlockedSilencedSetLocked(now time.Time) (map[string]bool, map[string]bool) {
-	if sp == nil || sp.st == nil || sp.st.Settings.AskPermissions {
-		return nil, nil
-	}
-	grace := sp.bypassBlockedGrace()
-	var byPane, byName map[string]bool
-	for _, w := range sp.st.Workers {
-		if w == nil || w.Stopped || w.Ended || w.Name == "" || w.Name == routerName {
-			continue
-		}
-		if sp.workerBlockedSurfaced[w.Name] {
-			continue
-		}
-		if at := sp.workerBlockedSinceLocked(w.Name); !at.IsZero() && now.Sub(at) >= grace {
-			continue
-		}
-		if byPane == nil {
-			byPane = map[string]bool{}
-			byName = map[string]bool{}
-		}
-		if w.PaneID != "" {
-			byPane[w.PaneID] = true
-		}
-		byName[w.Name] = true
-	}
-	return byPane, byName
-}
-
-// isPaneAskSilenced reports whether paneID/agentName belongs to a managed
-// worker whose blocked dialog is currently inside the bypass grace window.
-func (sp *Super) isPaneAskSilenced(paneID, agentName string, now time.Time) bool {
-	if sp == nil || agentName == routerName {
-		return false
-	}
-	byPane, byName := sp.workerBlockedSilencedSet(now)
-	if paneID != "" && byPane[paneID] {
-		return true
-	}
-	if agentName != "" && byName[agentName] {
-		return true
-	}
-	return false
-}
-
 func (sp *Super) ackDelay() time.Duration {
 	if sp != nil && sp.workerAckDelay > 0 {
 		return sp.workerAckDelay
@@ -628,72 +571,63 @@ func (sp *Super) flushGrace() time.Duration {
 
 // handleNoAgentTimeout cross-checks pane/screen/transcript liveness before
 // transitioning a worker to failed when herdr reports agent=null past grace.
-func (sp *Super) handleNoAgentTimeout(ctx context.Context, w *Worker, a liveAgent, since, now time.Time) {
-	if sp == nil || w == nil {
-		return
-	}
+func (sp *Super) handleNoAgentTimeout(ctx context.Context, obs workerObservation, a liveAgent, since, now time.Time) {
 	sp.mu.Lock()
-	if cur := sp.st.Workers[w.Name]; cur != w || w.Stopped || w.Ended {
+	w := sp.observedWorkerLocked(obs)
+	if w == nil || !sp.noAgent[obs.name].Equal(since) {
 		sp.mu.Unlock()
 		return
 	}
 	paneID := firstNonEmpty(a.Pane, w.PaneID)
-	kind := w.Kind
-	sess := firstNonEmpty(w.Session, a.Session)
-	cwd := w.Cwd
+	kind, sess, cwd := w.Kind, firstNonEmpty(w.Session, a.Session), w.Cwd
 	sp.mu.Unlock()
 
+	alive, why := false, ""
 	if sp.s != nil {
-		if alive, why := sp.s.checkPaneLiveness(ctx, paneID, kind, sess, cwd, a.TerminalTitle, since); alive {
-			sp.mu.Lock()
-			if cur := sp.st.Workers[w.Name]; cur == w && !w.Stopped && !w.Ended {
-				if sp.noAgent == nil {
-					sp.noAgent = map[string]time.Time{}
-				}
-				sp.noAgent[w.Name] = time.Now()
-				if w.PaneID == "" && paneID != "" {
-					w.PaneID = paneID
-				}
-				log.Printf("worker %s: herdr reports no agent in %s, but liveness cross-check passed (%s); keeping alive", w.Name, paneID, why)
-			}
-			sp.mu.Unlock()
-			return
-		}
+		alive, why = sp.s.checkPaneLiveness(ctx, paneID, kind, sess, cwd, a.TerminalTitle, since)
 	}
-
 	sp.mu.Lock()
-	if cur := sp.st.Workers[w.Name]; cur != w || w.Stopped || w.Ended {
+	w = sp.observedWorkerLocked(obs)
+	if w == nil || probeExpired(ctx) || !sp.noAgent[obs.name].Equal(since) {
 		sp.mu.Unlock()
 		return
 	}
-	sp.clearWorkerEndedRuntimeLocked(w.Name)
-	w.markEnded(now)
-	w.PaneID = a.Pane
-	if w.Session == "" {
-		w.StartupFailed = true
+	if alive {
+		sp.noAgent[w.Name] = now
+		if w.PaneID == "" && paneID != "" {
+			sp.bindWorkerLocked(w, paneID, "", "")
+		}
+		sp.mu.Unlock()
+		log.Printf("worker %s: herdr reports no agent in %s, but liveness cross-check passed (%s); keeping alive", obs.name, paneID, why)
+		return
 	}
-	if w.IdleSince == nil {
-		t := now
-		w.IdleSince = &t
+
+	if !sp.endWorkerLocked(w, workerTransitionNoAgentTimeout, a.Pane, w.WorkspaceID, w.WorkspaceHistory, "", now) {
+		sp.mu.Unlock()
+		return
 	}
-	sp.transitionWorkerStatusLocked(w, workerStatusFailed, workerTransitionNoAgentTimeout)
 	for _, t := range sp.st.Triggers {
 		if t.Status == "queued" && len(t.Targets) == 1 && t.Targets[0] == w.Name {
 			sp.ignoreWorkerTriggerLocked(t, timerRunStatusFailed, "目标任务无法继续运行："+w.Name, now)
 		}
 	}
+	ref := sp.workerRefLocked(w)
 	sp.changedLocked()
 	sp.mu.Unlock()
-	sp.workerDead(ctx, w)
+	sp.workerDead(ctx, ref)
 }
 
-// workerSettled turns a worker reaching done/blocked into a router trigger,
-// carrying a short summary from the worker's transcript or screen.
-// workerDead tells the router and the human that a worker's agent isn't
-// running, with what its screen says (usually the error it died with).
-func (sp *Super) workerDead(ctx context.Context, w *Worker) {
+// workerDead tells the router that a worker's agent isn't running, with
+// what its screen says (usually the error it died with).
+func (sp *Super) workerDead(ctx context.Context, ref workerRef) {
+	if ref.paneID == "" || sp.s == nil || sp.s.herdr == nil {
+		return
+	}
+	if !sp.workerRefCurrent(ref) {
+		return
+	}
 	tail := ""
-	if res, err := sp.s.herdr.Read(ctx, w.PaneID, "recent_unwrapped", "text", 40); err == nil {
+	if res, err := sp.s.herdr.Read(ctx, ref.paneID, "recent_unwrapped", "text", 40); err == nil {
 		var keep []string
 		for _, l := range strings.Split(res.Text, "\n") {
 			if l = strings.TrimRight(l, " "); strings.TrimSpace(l) != "" {
@@ -711,15 +645,11 @@ func (sp *Super) workerDead(ctx context.Context, w *Worker) {
 	}
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
-	if cur := sp.st.Workers[w.Name]; cur != w || w.Stopped || (w.Ended && w.Status == "gone") {
+	w := sp.recordWorkerDeathLocked(ref, why)
+	if w == nil {
 		return
 	}
 	log.Printf("worker %s: no agent in its pane %s; marked failed", w.Name, w.PaneID)
-	if why != "" {
-		w.LastError = clip(strings.TrimSpace(why), 200)
-	} else if strings.TrimSpace(w.LastError) == "" {
-		w.LastError = clip(fmt.Sprintf("%s agent exited or failed to start in pane", orStr(strings.TrimSpace(w.Kind), "worker")), 200)
-	}
 	sp.ingestLocked("worker", w.Thread, w.Name, fmt.Sprintf(
 		"worker %s failed: %s not running in pane (task undelivered).\nScreen:\n%s",
 		w.Name, w.Kind, tail), "", "", w.Name)
@@ -766,32 +696,28 @@ func (sp *Super) readWorkerDetectionScreen(ctx context.Context, w *Worker) (stri
 	return rr.Text, true
 }
 
-func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool, settledStatus string, turnAt time.Time, errorOnly, fromWaiting bool) {
-	// The human chose to bypass permissions in settings, so a worker's
-	// "trust this folder?" (the folder Collie started it in) isn't theirs to
-	// click. Anything else still goes to them.
+// workerSettled reads a turn's outcome and applies it only to the observed turn.
+func (sp *Super) workerSettled(ctx context.Context, fin tickFinishedWorker) {
+	obs := fin.worker
+	blocked, settledStatus, errorOnly := fin.blocked, fin.settledStatus, fin.errorOnly
+	fromWaiting := obs.status == workerStatusWaiting
+	turnAt := obs.turnAt
 	sp.mu.Lock()
-	if cur := sp.st.Workers[w.Name]; cur != w || w.Stopped || w.Ended || w.Hibernating ||
-		(fromWaiting && w.Status != workerStatusWaiting) {
+	w := sp.observedWorkerLocked(obs)
+	if w == nil {
 		sp.mu.Unlock()
 		return
 	}
-	snapshot := *w
-	ask := sp.st.Settings.AskPermissions
+	snapshot := *cloneWorker(w)
 	base := sp.workerBaseline[w.Name]
-	observedTurnAt := sp.workerTurnAt[w.Name]
+	retryGen := sp.workerRetryGen[w.Name]
+	promptAt := sp.workerPromptAt[w.Name]
 	checkedReportAt := w.ReportAt
 	if rt, ok := sp.workerReportState[w.Name]; ok && !rt.reportAt.IsZero() {
 		checkedReportAt = rt.reportAt
 	}
 	sp.mu.Unlock()
-	if blocked && !ask && sp.answerTrust(ctx, snapshot.PaneID, snapshot.Cwd) {
-		sp.mu.Lock()
-		if sp.workerSettleCurrentLocked(w, &snapshot, observedTurnAt, false) {
-			sp.noteAnsweredLocked(w)
-		}
-		sp.mu.Unlock()
-		log.Printf("worker %s: trusted its folder %s", snapshot.Name, snapshot.Cwd)
+	if blocked && sp.answerWorkerTrust(ctx, obs) {
 		return
 	}
 	detectScreen := ""
@@ -818,10 +744,9 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool, set
 				readRes = res
 				readOK = true
 				screenText = res.Text
-				if matched, _ := sp.handleWorkerScreenAuthWall(ctx, w, snapshot.PaneID, screenText, sp.now()); matched {
+				if matched, _ := sp.handleWorkerScreenAuthWall(obs, snapshot.PaneID, screenText, sp.now()); matched {
 					return
 				}
-				sp.clearAuthWallPending(snapshot.Name)
 			}
 		}
 		if !foundNew && base.active() && screenText != "" {
@@ -831,7 +756,8 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool, set
 		choices := sp.choicesText(ctx, snapshot.PaneID)
 		sp.mu.Lock()
 		defer sp.mu.Unlock()
-		if !sp.workerSettleCurrentLocked(w, &snapshot, observedTurnAt, false) {
+		w := sp.observedWorkerLocked(obs)
+		if w == nil {
 			return
 		}
 		delete(sp.workerBgCheckAt, w.Name)
@@ -868,8 +794,19 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool, set
 	now := sp.now()
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
-	if !sp.workerSettleCurrentLocked(w, &snapshot, observedTurnAt, fromWaiting) {
+	w = sp.observedWorkerLocked(obs)
+	if w == nil || probeExpired(ctx) || (w.Status == workerStatusRetrying && sp.workerRetryGen[w.Name] != retryGen) {
 		return
+	}
+	if fin.syncStatus {
+		if !sp.transitionWorkerLiveLocked(w, settledStatus, workerTransitionLiveSync, "", now) {
+			return
+		}
+		sp.changedLocked()
+	}
+	if fromWaiting {
+		sp.initWorkerRetryMapsLocked()
+		sp.workerBgCheckAt[w.Name] = now
 	}
 	_, hasPendingReport := sp.workerReportState[w.Name]
 	if !errorOnly && (w.Status == workerStatusError || w.Status == workerStatusBlocked || (w.Status == workerStatusStarting && !hasPendingReport)) {
@@ -877,32 +814,21 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool, set
 	}
 	// Error detection always runs first and is never swallowed by `collie report`.
 	if errInfo.Message != "" {
-		delete(sp.workerReportState, w.Name)
 		// Its agent stopped on a model API error (outage, rate limit, auth,
 		// quota, region drift, invalid model...): the turn ended, the work did not.
 		sp.handleWorkerAPIErrorLocked(w, errInfo, summary)
 		return
 	}
 	if errorOnly {
+		if sp.workerPromptAt[w.Name].Equal(promptAt) {
+			delete(sp.workerPromptAt, w.Name)
+		}
 		return
 	}
 	if hasBg {
-		if fromWaiting {
+		if fromWaiting || !sp.transitionWorkerSettledLocked(w, workerStatusWaiting, now) {
 			return
 		}
-		sp.markWorkerPostReportWorkLocked(w.Name)
-		sp.cancelWorkerRetryLocked(w.Name)
-		sp.initWorkerRetryMapsLocked()
-		delete(sp.workerStaleWorking, w.Name)
-		delete(sp.workerWatchdog, w.Name)
-		delete(sp.lastScreen, w.Name)
-		sp.clearWorkerBlockedLocked(w.Name)
-		delete(sp.workerStartupWarned, w.Name)
-		w.RetryCount = 0
-		w.LastError = ""
-		w.IdleSince = nil
-		sp.workerBgCheckAt[w.Name] = now
-		sp.transitionWorkerStatusLocked(w, workerStatusWaiting, workerTransitionSettledBackground)
 		sp.changedLocked()
 		log.Printf("worker %s: turn ended with background work active; suppressing mid-turn wake", w.Name)
 		if sp.s != nil {
@@ -913,17 +839,17 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool, set
 	prevStatus := w.Status
 	fromWorking := prevStatus == "working"
 	suppressSettled := sp.shouldSuppressSettledByReportLocked(w, turnAt, checkedReportAt, now, hasTranscript, txPostReportWorked, screenToolAfter)
-	sp.cancelWorkerRetryLocked(w.Name)
-	sp.clearWorkerBlockedLocked(w.Name)
-	delete(sp.workerStartupWarned, w.Name)
-	delete(sp.workerStaleWorking, w.Name)
-	delete(sp.workerBgCheckAt, w.Name)
-	delete(sp.workerPendingAck, w.Name)
-	delete(sp.workerWatchdog, w.Name)
-	delete(sp.workerReportState, w.Name)
 	curBase := sp.workerBaseline[w.Name]
 	alertEmpty := !suppressSettled && !foundNew && !txPostReportWorked && !screenToolAfter &&
 		shouldAlertEmptyTurn(turnAct, fromWorking, hasTranscript, w.ReportAt, turnAt, curBase)
+	if suppressSettled {
+		settledStatus = workerStatusDone
+	} else if settledStatus == "" {
+		settledStatus = workerStatusIdle
+	}
+	if !sp.transitionWorkerSettledLocked(w, settledStatus, now) {
+		return
+	}
 	if foundNew || alertEmpty || turnAct.hasBackground {
 		sp.initWorkerRetryMapsLocked()
 		if newTurnID != "" {
@@ -948,16 +874,6 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool, set
 		curBase.emptyAlerted = alertEmpty || (curBase.emptyAlerted && !foundNew)
 		sp.workerBaseline[w.Name] = curBase
 	}
-	w.RetryCount = 0
-	w.LastError = ""
-	if suppressSettled {
-		settledStatus = workerStatusDone
-	} else if settledStatus == "" {
-		settledStatus = workerStatusIdle
-	}
-	t := now
-	w.IdleSince = &t
-	sp.transitionWorkerStatusLocked(w, settledStatus, workerTransitionTurnSettled)
 	sp.changedLocked()
 	if suppressSettled {
 		log.Printf("worker %s: closing report already delivered for this turn; suppressing duplicate finished-a-turn", w.Name)
@@ -987,13 +903,6 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool, set
 	}
 }
 
-func (sp *Super) workerSettleCurrentLocked(w, snapshot *Worker, observedTurnAt time.Time, fromWaiting bool) bool {
-	cur, sameGen := sp.workerMatchesGenerationLocked(snapshot.Name, w, snapshot.CreatedAt)
-	return sameGen && !cur.Stopped && !cur.Ended && !cur.Hibernating &&
-		cur.PaneID == snapshot.PaneID && cur.Session == snapshot.Session &&
-		sp.workerTurnAt[cur.Name].Equal(observedTurnAt) && (!fromWaiting || cur.Status == workerStatusWaiting)
-}
-
 func (sp *Super) forgetWorkerTranscripts(name string) {
 	if sp == nil || name == "" {
 		return
@@ -1006,6 +915,34 @@ func (sp *Super) forgetWorkerTranscripts(name string) {
 		}
 	}
 	sp.transcriptsMu.Unlock()
+}
+
+// lockWorkerTranscript resolves paths before taking transcriptsMu. Transcript
+// discovery can acquire Super.mu, which also guards cache invalidation at Stop.
+// Callers unlock transcriptsMu after reading the transcript, including on a miss.
+func (sp *Super) lockWorkerTranscript(w Worker, pane string, a agentDetail) *transcript {
+	ck, kind, sessKind, value := sp.s.transcriptCacheKey(w.Name, pane, a)
+	ck += fmt.Sprintf("|%d|%d", w.generation, w.stopEpoch)
+	sp.transcriptsMu.Lock()
+	if tr := sp.transcripts[ck]; tr != nil {
+		return tr
+	}
+	sp.transcriptsMu.Unlock()
+
+	path, format := sp.s.findTranscript(kind, sessKind, value, pane, deref(a.Cwd))
+	sp.transcriptsMu.Lock()
+	if path == "" {
+		return nil
+	}
+	if tr := sp.transcripts[ck]; tr != nil {
+		return tr
+	}
+	if sp.transcripts == nil {
+		sp.transcripts = map[string]*transcript{}
+	}
+	tr := newTranscript(path, format)
+	sp.transcripts[ck] = tr
+	return tr
 }
 
 // selectAssistantAfterBaseline returns the latest assistant message from msgs
@@ -1242,35 +1179,16 @@ func (sp *Super) readLocalWorkerTranscriptSnap(ctx context.Context, w *Worker) (
 		k := w.Kind
 		info.Agent.Agent = &k
 	}
-	if info.Agent.Session == nil && w.Session != "" {
+	if w.Session != "" && (info.Agent.Session == nil || sessionID(info.Agent.Session.Kind, info.Agent.Session.Value) != w.Session) {
 		info.Agent.Session = &struct {
 			Kind  string `json:"kind"`
 			Value string `json:"value"`
 		}{Kind: "id", Value: w.Session}
 	}
-	ck, kind, sessKind, value := sp.s.transcriptCacheKey(w.Name, w.PaneID, info.Agent)
-	sp.transcriptsMu.Lock()
-	tr := sp.transcripts[ck]
-	sp.transcriptsMu.Unlock()
+	tr := sp.lockWorkerTranscript(*w, w.PaneID, info.Agent)
+	defer sp.transcriptsMu.Unlock()
 	if tr == nil {
-		path, format := sp.s.findTranscript(kind, sessKind, value, w.PaneID, deref(info.Agent.Cwd))
-		if path == "" {
-			return base, snap
-		}
-		sp.transcriptsMu.Lock()
-		if sp.transcripts == nil {
-			sp.transcripts = map[string]*transcript{}
-		}
-		if existing := sp.transcripts[ck]; existing != nil {
-			tr = existing
-		} else {
-			tr = newTranscript(path, format)
-			sp.transcripts[ck] = tr
-		}
-		defer sp.transcriptsMu.Unlock()
-	} else {
-		sp.transcriptsMu.Lock()
-		defer sp.transcriptsMu.Unlock()
+		return base, snap
 	}
 	tr.update()
 	msgs := tr.view()
@@ -1508,19 +1426,15 @@ func (sp *Super) inspectWorkerTurnOutcome(ctx context.Context, w *Worker, base w
 				k := w.Kind
 				info.Agent.Agent = &k
 			}
-			if info.Agent.Session == nil && w.Session != "" {
+			if w.Session != "" && (info.Agent.Session == nil || sessionID(info.Agent.Session.Kind, info.Agent.Session.Value) != w.Session) {
 				info.Agent.Session = &struct {
 					Kind  string `json:"kind"`
 					Value string `json:"value"`
 				}{Kind: "id", Value: w.Session}
 			}
 			readLocal := func() workerTurnOutcome {
-				sp.transcriptsMu.Lock()
+				tr := sp.lockWorkerTranscript(*w, w.PaneID, info.Agent)
 				defer sp.transcriptsMu.Unlock()
-				if sp.transcripts == nil {
-					sp.transcripts = map[string]*transcript{}
-				}
-				tr := sp.s.transcriptFor(w.Name, w.PaneID, info.Agent, sp.transcripts)
 				if tr == nil {
 					return workerTurnOutcome{}
 				}
@@ -1620,20 +1534,6 @@ func screenHasUnsentPrompt(screen, prompt string) bool {
 	return false
 }
 
-// clearWorkerPendingAckLocked removes the pending ack for name only if it still
-// belongs to the delivery identified by deliveredAt, so a slower verification
-// pass can never clear a newer delivery's ack.
-func (sp *Super) clearWorkerPendingAckLocked(name string, deliveredAt time.Time) {
-	cur, ok := sp.workerPendingAck[name]
-	if !ok {
-		return
-	}
-	if !deliveredAt.IsZero() && !cur.deliveredAt.Equal(deliveredAt) {
-		return
-	}
-	delete(sp.workerPendingAck, name)
-}
-
 // verifyWorkerPendingAck checks whether a delivered prompt was actually picked
 // up by the worker. Consumption is confirmed via transcript content matching
 // (trigger IDs) or monotonic user count; if Enter was swallowed it sends a
@@ -1641,44 +1541,56 @@ func (sp *Super) clearWorkerPendingAckLocked(name string, deliveredAt time.Time)
 // (~14s) for delayed transcript flush / mid-turn transitions and re-checks the
 // transcript once more right before re-delivering (up to 2 times); otherwise it
 // alerts the router instead of silently dropping work.
-func (sp *Super) verifyWorkerPendingAck(ctx context.Context, w *Worker, ack pendingWorkerDelivery, a liveAgent) {
-	if sp == nil || w == nil || sp.s == nil || sp.s.herdr == nil {
+func (sp *Super) verifyWorkerPendingAck(ctx context.Context, obs workerObservation, ack pendingWorkerDelivery, a liveAgent) {
+	if sp == nil || sp.s == nil || sp.s.herdr == nil {
 		return
+	}
+	currentLocked := func() (*Worker, pendingWorkerDelivery) {
+		w := sp.observedWorkerLocked(obs)
+		cur, ok := sp.workerPendingAck[obs.name]
+		if w == nil || !ok || !cur.deliveredAt.Equal(ack.deliveredAt) ||
+			cur.paneID != ack.paneID || cur.prompt != ack.prompt {
+			return nil, pendingWorkerDelivery{}
+		}
+		return w, cur
 	}
 	sp.mu.Lock()
-	cur, ok := sp.workerPendingAck[w.Name]
-	if sp.hubUpdating || !ok || !cur.deliveredAt.Equal(ack.deliveredAt) {
+	w, _ := currentLocked()
+	pane := firstNonEmpty(a.Pane, ack.paneID, obs.paneID)
+	if sp.hubUpdating || w == nil || pane == "" || (obs.paneID != "" && obs.paneID != pane) || (ack.paneID != "" && ack.paneID != pane) {
 		sp.mu.Unlock()
 		return
 	}
-	pane := a.Pane
-	if pane == "" {
-		pane = ack.paneID
-	}
-	if pane == "" {
-		pane = w.PaneID
-	}
-	if pane == "" {
-		sp.mu.Unlock()
-		return
-	}
+	snapshot := *cloneWorker(w)
+	base := sp.workerBaseline[w.Name]
 	sp.hubDeliveries++
 	sp.mu.Unlock()
 	defer sp.finishHubDelivery()
+
+	clearAck := func() {
+		sp.mu.Lock()
+		if w, _ := currentLocked(); w != nil {
+			delete(sp.workerPendingAck, obs.name)
+		}
+		sp.mu.Unlock()
+	}
+	canSend := func() bool {
+		sp.mu.Lock()
+		defer sp.mu.Unlock()
+		w, _ := currentLocked()
+		return w != nil && !probeExpired(ctx) && !sp.hubUpdating && !sp.st.Settings.Paused
+	}
 	now := sp.now()
 	_, machine := split(pane)
 	isLocal := machine == ""
 
 	checkConsumed := func() (string, bool) {
 		if isLocal {
-			_, snap := sp.readLocalWorkerTranscriptSnap(ctx, w)
+			_, snap := sp.readLocalWorkerTranscriptSnap(ctx, &snapshot)
 			return workerSnapConfirmsAck(snap, ack)
 		}
 		// Remote worker: if a post-baseline assistant message already arrived, it was consumed.
-		sp.mu.Lock()
-		base := sp.workerBaseline[w.Name]
-		sp.mu.Unlock()
-		if _, found, _, _ := sp.lastAssistantWithBaseline(ctx, w, base, false); found {
+		if _, found, _, _ := sp.lastAssistantWithBaseline(ctx, &snapshot, base, false); found {
 			return "remote-assistant", true
 		}
 		return "", false
@@ -1686,10 +1598,8 @@ func (sp *Super) verifyWorkerPendingAck(ctx context.Context, w *Worker, ack pend
 
 	// 1. Transcript consumption check (trigger ID content match first, then userCount).
 	if reason, ok := checkConsumed(); ok {
-		log.Printf("worker %s: delivery acked (%s): triggers=%v pane=%s attempt=%d", w.Name, reason, ack.triggerIDs, pane, ack.attempts)
-		sp.mu.Lock()
-		sp.clearWorkerPendingAckLocked(w.Name, ack.deliveredAt)
-		sp.mu.Unlock()
+		log.Printf("worker %s: delivery acked (%s): triggers=%v pane=%s attempt=%d", obs.name, reason, ack.triggerIDs, pane, ack.attempts)
+		clearAck()
 		return
 	}
 
@@ -1698,9 +1608,11 @@ func (sp *Super) verifyWorkerPendingAck(ctx context.Context, w *Worker, ack pend
 	if err != nil {
 		return
 	}
-	wall, hasWall, stopLine := inspectWorkerScreen(rr.Text, "", sp.workerAuthDetectOptions(w, ack.prompt))
+	wall, hasWall, stopLine := inspectWorkerScreen(rr.Text, "", sp.workerAuthDetectOptions(&snapshot, ack.prompt))
 	if hasWall {
-		sp.failWorkerCLIAuthWall(ctx, w, wall)
+		if canSend() {
+			sp.failWorkerCLIAuthWall(obs, wall)
+		}
 		return
 	}
 	hasUnsent := screenHasUnsentPrompt(rr.Text, ack.prompt)
@@ -1708,19 +1620,19 @@ func (sp *Super) verifyWorkerPendingAck(ctx context.Context, w *Worker, ack pend
 	// any error line in the scrollback as this delivery's outcome: a retryable
 	// stop line may just be an earlier turn's error that has not scrolled away.
 	sendEnterIfUnsent := func() bool {
-		if !hasUnsent || ack.enterSent {
+		if !hasUnsent || ack.enterSent || !canSend() {
 			return false
 		}
 		if e := sp.s.herdr.Call(ctx, "pane.send_keys", map[string]any{"pane_id": pane, "keys": []string{"enter"}}, nil); e != nil {
 			return false
 		}
-		log.Printf("worker %s: detected unsent prompt in composer on %s; sent enter", w.Name, pane)
+		log.Printf("worker %s: detected unsent prompt in composer on %s; sent enter", obs.name, pane)
 		sp.mu.Lock()
-		if cur, ok := sp.workerPendingAck[w.Name]; ok && cur.deliveredAt.Equal(ack.deliveredAt) {
+		if w, cur := currentLocked(); w != nil {
 			cur.enterSent = true
 			cur.deliveredAt = now
 			cur.emptyGraceUntil = time.Time{}
-			sp.workerPendingAck[w.Name] = cur
+			sp.workerPendingAck[obs.name] = cur
 		}
 		sp.mu.Unlock()
 		return true
@@ -1731,9 +1643,9 @@ func (sp *Super) verifyWorkerPendingAck(ctx context.Context, w *Worker, ack pend
 			if errInfo.Retryable && sendEnterIfUnsent() {
 				return
 			}
-			errInfo = sp.enrichWorkerAPIError(w, errInfo)
+			errInfo = sp.enrichWorkerAPIError(&snapshot, errInfo)
 			sp.mu.Lock()
-			if cur := sp.st.Workers[w.Name]; cur == w && !w.Ended && !w.Stopped {
+			if w, _ := currentLocked(); w != nil {
 				sp.handleWorkerAPIErrorLocked(w, errInfo, "")
 			}
 			sp.mu.Unlock()
@@ -1741,9 +1653,7 @@ func (sp *Super) verifyWorkerPendingAck(ctx context.Context, w *Worker, ack pend
 		}
 	}
 	if screenLooksActivelyWorking(rr.Text) || screenAsks(rr.Text) {
-		sp.mu.Lock()
-		sp.clearWorkerPendingAckLocked(w.Name, ack.deliveredAt)
-		sp.mu.Unlock()
+		clearAck()
 		return
 	}
 	if sendEnterIfUnsent() {
@@ -1758,11 +1668,11 @@ func (sp *Super) verifyWorkerPendingAck(ctx context.Context, w *Worker, ack pend
 			if ack.emptyGraceUntil.IsZero() {
 				until := now.Add(grace)
 				log.Printf("worker %s: composer empty without transcript confirmation yet; deferring re-delivery for %s (triggers=%v)",
-					w.Name, grace, ack.triggerIDs)
+					obs.name, grace, ack.triggerIDs)
 				sp.mu.Lock()
-				if cur, ok := sp.workerPendingAck[w.Name]; ok && cur.deliveredAt.Equal(ack.deliveredAt) {
+				if w, cur := currentLocked(); w != nil {
 					cur.emptyGraceUntil = until
-					sp.workerPendingAck[w.Name] = cur
+					sp.workerPendingAck[obs.name] = cur
 				}
 				sp.mu.Unlock()
 				return
@@ -1775,47 +1685,45 @@ func (sp *Super) verifyWorkerPendingAck(ctx context.Context, w *Worker, ack pend
 
 	// 4. Final transcript refresh right before re-delivering via herdr.Prompt.
 	if reason, ok := checkConsumed(); ok {
-		log.Printf("worker %s: delivery acked before retry (%s): triggers=%v pane=%s attempt=%d", w.Name, reason, ack.triggerIDs, pane, ack.attempts)
-		sp.mu.Lock()
-		sp.clearWorkerPendingAckLocked(w.Name, ack.deliveredAt)
-		sp.mu.Unlock()
+		log.Printf("worker %s: delivery acked before retry (%s): triggers=%v pane=%s attempt=%d", obs.name, reason, ack.triggerIDs, pane, ack.attempts)
+		clearAck()
 		return
 	}
 
+	if !canSend() {
+		return
+	}
 	if ack.attempts < 2 {
-		if e := sp.s.herdr.Prompt(ctx, w.Name, ack.prompt); e == nil {
+		if e := sp.s.herdr.Prompt(ctx, pane, ack.prompt); e == nil {
 			retryAt := sp.now()
-			log.Printf("worker %s: prompt appeared unconsumed after %s; re-delivered (attempt %d/2)", w.Name, retryAt.Sub(ack.deliveredAt).Round(time.Millisecond), ack.attempts+1)
+			log.Printf("worker %s: prompt appeared unconsumed after %s; re-delivered (attempt %d/2)", obs.name, retryAt.Sub(ack.deliveredAt).Round(time.Millisecond), ack.attempts+1)
 			sp.mu.Lock()
-			if cur, ok := sp.workerPendingAck[w.Name]; ok && cur.deliveredAt.Equal(ack.deliveredAt) {
+			if w, cur := currentLocked(); w != nil {
 				cur.attempts++
 				cur.enterSent = false
 				cur.emptyGraceUntil = time.Time{}
 				cur.deliveredAt = retryAt
-				sp.workerPendingAck[w.Name] = cur
+				sp.workerPendingAck[obs.name] = cur
+				if b, ok := sp.workerBaseline[obs.name]; ok {
+					b.deliveredAt = retryAt
+					sp.workerBaseline[obs.name] = b
+				}
+				sp.workerPromptAt[obs.name] = retryAt
 			}
-			if b, ok := sp.workerBaseline[w.Name]; ok {
-				b.deliveredAt = retryAt
-				sp.workerBaseline[w.Name] = b
-			}
-			sp.workerPromptAt[w.Name] = retryAt
 			sp.mu.Unlock()
 			return
 		}
 	}
-	// Retries exhausted without confirmation: surface a clear alert to the
-	// router. Only do this while this delivery is still the pending ack; a newer
-	// delivery must never be cleared or reported by a slower pass.
+	// Retries exhausted without confirmation. Alert only while this delivery
+	// still belongs to the observed worker and turn.
 	sp.mu.Lock()
-	if curAck, ok := sp.workerPendingAck[w.Name]; ok && curAck.deliveredAt.Equal(ack.deliveredAt) {
-		sp.clearWorkerPendingAckLocked(w.Name, ack.deliveredAt)
-		if cur := sp.st.Workers[w.Name]; cur == w && !w.Ended && !w.Stopped {
-			log.Printf("worker %s: prompt still unconsumed after retries on %s", w.Name, pane)
-			sp.ingestLocked("worker", w.Thread, w.Name,
-				formatWorkerPromptRetryExhaustedTrigger(w.Name, ack.attempts), "", "", w.Name)
-		}
+	defer sp.mu.Unlock()
+	if w, _ := currentLocked(); w != nil && !probeExpired(ctx) {
+		delete(sp.workerPendingAck, w.Name)
+		log.Printf("worker %s: prompt still unconsumed after retries on %s", w.Name, pane)
+		sp.ingestLocked("worker", w.Thread, w.Name,
+			formatWorkerPromptRetryExhaustedTrigger(w.Name, ack.attempts), "", "", w.Name)
 	}
-	sp.mu.Unlock()
 }
 
 func formatWorkerPromptRetryExhaustedTrigger(workerName string, attempts int) string {
@@ -1964,11 +1872,7 @@ func (sp *Super) noteAnsweredLocked(w *Worker) {
 	if w.PaneID != "" {
 		sp.lastAnswer[w.PaneID] = time.Now()
 	}
-	sp.clearWorkerBlockedLocked(w.Name)
-	if w.Status == workerStatusBlocked {
-		delete(sp.workerBgCheckAt, w.Name)
-		delete(sp.workerStartupWarned, w.Name)
-		sp.transitionWorkerStatusLocked(w, workerStatusIdle, workerTransitionDialogAnswered)
+	if sp.transitionWorkerPromptLocked(w, workerTransitionDialogAnswered, sp.now()) {
 		sp.changedLocked()
 	}
 }
@@ -2012,6 +1916,36 @@ func (sp *Super) isRouterOwnDir(dir string) bool {
 // When AskPermissions is enabled, non-router directories are strictly refused
 // so Collie never sends keys on behalf of the human.
 func (sp *Super) answerTrust(ctx context.Context, pane, dir string) bool {
+	return sp.answerTrustGuarded(ctx, pane, dir, nil)
+}
+
+func (sp *Super) answerWorkerTrust(ctx context.Context, obs workerObservation) bool {
+	sp.mu.Lock()
+	w := sp.observedWorkerLocked(obs)
+	if w == nil || sp.st.Settings.AskPermissions {
+		sp.mu.Unlock()
+		return false
+	}
+	dir := w.Cwd
+	sp.mu.Unlock()
+
+	if !sp.answerTrustGuarded(ctx, obs.paneID, dir, func() bool {
+		sp.mu.Lock()
+		defer sp.mu.Unlock()
+		return !sp.st.Settings.AskPermissions && sp.observedWorkerLocked(obs) != nil
+	}) {
+		return false
+	}
+	sp.mu.Lock()
+	if w := sp.observedWorkerLocked(obs); w != nil {
+		sp.noteAnsweredLocked(w)
+	}
+	sp.mu.Unlock()
+	log.Printf("worker %s: trusted its folder %s", obs.name, dir)
+	return true
+}
+
+func (sp *Super) answerTrustGuarded(ctx context.Context, pane, dir string, current func() bool) bool {
 	if sp == nil || sp.s == nil || sp.s.herdr == nil || pane == "" {
 		return false
 	}
@@ -2033,7 +1967,7 @@ func (sp *Super) answerTrust(ctx context.Context, pane, dir string) bool {
 	sp.mu.Unlock()
 
 	rr, err := sp.s.herdr.Read(ctx, pane, "detection", "text", 0)
-	if err != nil {
+	if err != nil || (current != nil && !current()) {
 		return false
 	}
 	if (!ask || isRouterDir) && isClaudeSecurityNotesScreen(rr.Text) {

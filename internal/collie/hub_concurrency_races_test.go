@@ -681,7 +681,7 @@ func TestWorkerGCHibernationGenerationGuardProtectsRespawnedWorker(t *testing.T)
 		doneCh := make(chan struct{})
 		go func() {
 			sp.reconcileHibernatingWorker(context.Background(), gcReconcile{
-				name: "wk-rec", worker: w0, createdAt: w0.CreatedAt, alive: false,
+				ref: sp.testWorkerObservation(w0).workerRef, alive: false,
 			}, now)
 			close(doneCh)
 		}()
@@ -931,7 +931,7 @@ func TestStopWorkerAndErrorFailGenerationGuardsAndCapturedTargetsOnly(t *testing
 
 		doneCh := make(chan struct{})
 		go func() {
-			sp.failWorkerCLIAuthWall(context.Background(), w0, cliAuthWall{Rule: "login_prompt", Reason: "please sign in"})
+			sp.failWorkerCLIAuthWall(sp.testWorkerObservation(w0), cliAuthWall{Rule: "login_prompt", Reason: "please sign in"})
 			close(doneCh)
 		}()
 
@@ -996,7 +996,7 @@ func TestStopWorkerAndErrorFailGenerationGuardsAndCapturedTargetsOnly(t *testing
 
 		doneCh := make(chan struct{})
 		go func() {
-			sp.failWorkerHardQuota(context.Background(), w0, "429 insufficient_quota")
+			sp.failWorkerHardQuota(sp.testWorkerObservation(w0), "429 insufficient_quota")
 			close(doneCh)
 		}()
 

@@ -198,7 +198,7 @@ func TestWorkerStatusFSMAllowedAndDisallowedEdges(t *testing.T) {
 			}
 		}()
 		w := &Worker{Name: "wk-panic", Status: workerStatusFailed, Ended: true, EndedAt: now}
-		sp.transitionWorkerStatusLocked(w, workerStatusWorking, workerTransitionLiveSync)
+		sp.commitWorkerTransitionLocked(w, *w, workerStatusWorking, workerTransitionLiveSync)
 	}()
 
 	var captured []string
@@ -208,13 +208,13 @@ func TestWorkerStatusFSMAllowedAndDisallowedEdges(t *testing.T) {
 	defer restore()
 
 	w := &Worker{Name: "wk-reject", Status: workerStatusWorking}
-	if ok := sp.transitionWorkerStatusLocked(w, workerStatusStarting, workerTransitionLiveSync); ok {
+	if ok := sp.commitWorkerTransitionLocked(w, *w, workerStatusStarting, workerTransitionLiveSync); ok {
 		t.Fatal("expected disallowed transition working -> starting to return false")
 	}
 	if w.Status != workerStatusWorking {
 		t.Fatalf("w.Status mutated on rejected transition: got %q, want %q", w.Status, workerStatusWorking)
 	}
-	if ok := sp.transitionWorkerStatusLocked(w, "", workerTransitionLiveSync); ok {
+	if ok := sp.commitWorkerTransitionLocked(w, *w, "", workerTransitionLiveSync); ok {
 		t.Fatal("expected empty target status to return false")
 	}
 	if w.Status != workerStatusWorking {
@@ -235,6 +235,7 @@ func TestWorkerStatusFSMCompanionInvariants(t *testing.T) {
 		next       string
 		reason     string
 		wantSubstr string
+		runtime    bool
 	}{
 		{
 			name: "stopped_requires_ended",
@@ -282,13 +283,13 @@ func TestWorkerStatusFSMCompanionInvariants(t *testing.T) {
 			wantSubstr: `non-terminal status "working" cannot have Ended=true`,
 		},
 		{
-			name: "ended_done_requires_gc_hibernated_reason",
+			name: "ended_done_requires_cleared_binding",
 			setup: func(sp *Super) *Worker {
 				return &Worker{Name: "w6", Status: workerStatusError, Ended: true, EndedAt: now, PaneID: "w1:p1"}
 			},
 			next:       workerStatusDone,
 			reason:     workerTransitionWorkerReport,
-			wantSubstr: `Ended=true with status="done" requires reason="gc_hibernated"`,
+			wantSubstr: "must clear PaneID/WorkspaceID",
 		},
 		{
 			name: "hibernated_requires_cleared_pane_and_ws",
@@ -317,6 +318,7 @@ func TestWorkerStatusFSMCompanionInvariants(t *testing.T) {
 			next:       workerStatusWorking,
 			reason:     workerTransitionLiveWorking,
 			wantSubstr: "must not retain retry timer/in-flight/sentAt state",
+			runtime:    true,
 		},
 		{
 			name: "leaving_blocked_forbids_blocked_at",
@@ -327,6 +329,7 @@ func TestWorkerStatusFSMCompanionInvariants(t *testing.T) {
 			next:       workerStatusIdle,
 			reason:     workerTransitionDialogAnswered,
 			wantSubstr: "must clear workerBlockedAt/workerBlockedSurfaced",
+			runtime:    true,
 		},
 		{
 			name: "leaving_waiting_forbids_bg_check_at",
@@ -337,18 +340,20 @@ func TestWorkerStatusFSMCompanionInvariants(t *testing.T) {
 			next:       workerStatusWorking,
 			reason:     workerTransitionLiveWorking,
 			wantSubstr: "must clear workerBgCheckAt",
+			runtime:    true,
 		},
 		{
 			name: "leaving_starting_forbids_spawn_cancel_and_warned",
 			setup: func(sp *Super) *Worker {
 				w := &Worker{Name: "w12", Status: workerStatusStarting}
-				sp.registerWorkerSpawnLocked(w, func() {})
+				sp.registerWorkerSpawnLocked(sp.workerRefLocked(w), func() {})
 				sp.workerStartupWarned = map[string]time.Time{"w12": now}
 				return w
 			},
 			next:       workerStatusIdle,
 			reason:     workerTransitionSpawnReady,
 			wantSubstr: "must clear workerStartupWarned",
+			runtime:    true,
 		},
 		{
 			name: "leaving_error_forbids_stale_working_mark",
@@ -359,6 +364,7 @@ func TestWorkerStatusFSMCompanionInvariants(t *testing.T) {
 			next:       workerStatusIdle,
 			reason:     workerTransitionManualSend,
 			wantSubstr: "must clear workerStaleWorking",
+			runtime:    true,
 		},
 		{
 			name: "ended_worker_forbids_pending_ack_and_watchdog",
@@ -370,6 +376,7 @@ func TestWorkerStatusFSMCompanionInvariants(t *testing.T) {
 			next:       workerStatusGone,
 			reason:     workerTransitionPaneMissing,
 			wantSubstr: "must clear workerPendingAck",
+			runtime:    true,
 		},
 		{
 			name: "herdr_restore_forbids_stopped_worker",
@@ -392,7 +399,12 @@ func TestWorkerStatusFSMCompanionInvariants(t *testing.T) {
 
 			sp := newWorkerStatusFSMTestSuper(t, now)
 			w := tc.setup(sp)
-			sp.transitionWorkerStatusLocked(w, tc.next, tc.reason)
+			if tc.runtime {
+				w.Status = tc.next
+				got = strings.Join(sp.checkWorkerStatusInvariantsLocked(w), "; ")
+			} else {
+				sp.commitWorkerTransitionLocked(w, *w, tc.next, tc.reason)
+			}
 			if got == "" || !strings.Contains(got, tc.wantSubstr) {
 				t.Fatalf("violation = %q, want substring %q", got, tc.wantSubstr)
 			}
@@ -422,7 +434,7 @@ func TestWorkerStatusFSMRegressionFailStartingSetsEndedAtAndClearsRuntime(t *tes
 	sp.noAgent[w.Name] = now.Add(-time.Minute)
 	sp.mu.Unlock()
 
-	sp.failStartingWorker(context.Background(), w, "startup timed out", "Error: fatal crash", false, now)
+	sp.failStartingWorker(sp.testWorkerObservation(w).workerRef, "startup timed out", "Error: fatal crash", false, now)
 
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
@@ -456,7 +468,7 @@ func TestWorkerStatusFSMRegressionReportDoesNotClobberEndedErrorWorker(t *testin
 	sp.mu.Lock()
 	sp.st.Workers[endedErr.Name] = endedErr
 	sp.mu.Unlock()
-	sp.failWorkerCLIAuthWall(context.Background(), endedErr, cliAuthWall{Rule: "login_banner", Reason: "please sign in"})
+	sp.failWorkerCLIAuthWall(sp.testWorkerObservation(endedErr), cliAuthWall{Rule: "login_banner", Reason: "please sign in"})
 
 	if !endedErr.Ended || endedErr.Status != workerStatusError || endedErr.LastError == "" {
 		t.Fatalf("expected ended error worker after failWorkerCLIAuthWall, got %+v", endedErr)
@@ -640,7 +652,7 @@ func TestWorkerStatusFSMRegressionWorkerSettledGuards(t *testing.T) {
 	sp.st.Workers[wErr.Name] = wErr
 	sp.mu.Unlock()
 
-	sp.workerSettled(context.Background(), wErr, false, workerStatusIdle, now.Add(-time.Minute), false, false)
+	sp.testSettleWorker(context.Background(), wErr, false, workerStatusIdle, false)
 
 	sp.mu.Lock()
 	if wErr.Status != workerStatusError || wErr.LastError != "API Error: 401 Unauthorized" {
@@ -670,7 +682,7 @@ func TestWorkerStatusFSMRegressionWorkerSettledGuards(t *testing.T) {
 	sp2.workerStaleWorking[wBg.Name] = workerStaleWorkingMark{paneID: "w2:p1", since: now}
 	sp2.mu.Unlock()
 
-	sp2.workerSettled(context.Background(), wBg, false, workerStatusIdle, now.Add(-time.Minute), false, false)
+	sp2.testSettleWorker(context.Background(), wBg, false, workerStatusIdle, false)
 
 	sp2.mu.Lock()
 	defer sp2.mu.Unlock()
@@ -708,8 +720,7 @@ func TestWorkerStatusFSMRegressionSuperAnswerRaceAndGenerationGuard(t *testing.T
 		t.Fatalf("noteAnsweredLocked failed: status=%q dirty=%v", w1.Status, sp.dirty)
 	}
 	// Reset to blocked for concurrent HTTP /api/super/answer + stop race test.
-	sp.recordWorkerBlockedAtLocked(w1.Name, now)
-	sp.transitionWorkerStatusLocked(w1, workerStatusBlocked, workerTransitionLiveSync)
+	sp.transitionWorkerLiveLocked(w1, workerStatusBlocked, workerTransitionLiveSync, "", now)
 	sp.mu.Unlock()
 
 	var wg sync.WaitGroup
@@ -724,14 +735,9 @@ func TestWorkerStatusFSMRegressionSuperAnswerRaceAndGenerationGuard(t *testing.T
 	go func() {
 		defer wg.Done()
 		sp.mu.Lock()
-		if cur := sp.st.Workers["wk-ans"]; cur == w1 && !cur.Ended {
-			cur.Stopped = true
-			cur.markEnded(time.Now())
-			cur.IdleSince = nil
-			cur.PaneID = ""
-			cur.WorkspaceID = ""
-			sp.clearWorkerEndedRuntimeLocked(cur.Name)
-			sp.transitionWorkerStatusLocked(cur, workerStatusGone, workerTransitionStopCompleted)
+		if stop := sp.beginWorkerStopLocked(w1, now); stop != nil {
+			sp.completeWorkerStopLocked(stop, "", nil, now)
+			sp.finishWorkerStopAttemptLocked(stop, http.StatusOK, nil)
 		}
 		sp.mu.Unlock()
 	}()
@@ -748,7 +754,7 @@ func TestWorkerStatusFSMRegressionMemGuardStopCleanupAndRollback(t *testing.T) {
 	resetHistoryForTest(t)
 	now := time.Now().UTC().Truncate(time.Second)
 
-	// 1. Rollback restores prevStatus and prevStartupFailed when workspace.close fails.
+	// A failed memory-guard close keeps the retry and its queued work.
 	localFail := &gcMockNode{
 		panes: []gcMockPane{
 			{name: "wk-mg-rb", paneID: "w1:p1", wsID: "w1", kind: "claude", status: "working", sess: "s-rb", screen: "Working"},
@@ -765,13 +771,21 @@ func TestWorkerStatusFSMRegressionMemGuardStopCleanupAndRollback(t *testing.T) {
 		WorkspaceID:   "w1",
 		CreatedBy:     routerName,
 		CreatedAt:     now.Add(-5 * time.Minute),
-		Status:        workerStatusWorking,
+		Status:        workerStatusRetrying,
 		StartupFailed: true, // synthetic flag to verify rollback preserves it
 		Session:       "s-rb",
+		RetryCount:    1,
+		LastError:     "temporary failure",
 	}
 	spFail.mu.Lock()
 	spFail.st.Workers[wRB.Name] = wRB
+	spFail.scheduleWorkerRetryLocked(wRB.Name, time.Hour, wRB.LastError)
+	retryTimer, retryGen := spFail.workerRetryTimers[wRB.Name], spFail.workerRetryGen[wRB.Name]
+	queued := &Trigger{ID: "queued", Status: "queued", Targets: []string{wRB.Name}}
+	spFail.st.Triggers = append(spFail.st.Triggers, queued)
+	spFail.threadLocked(mainThread).Subscribers = []string{wRB.Name}
 	spFail.mu.Unlock()
+	t.Cleanup(spFail.cancelAllWorkerRetries)
 
 	stopped, _ := spFail.stopRunawayWorker(context.Background(), workerRSSStat{
 		Worker: wRB, Name: wRB.Name, PaneID: "w1:p1", WorkspaceID: "w1",
@@ -781,9 +795,15 @@ func TestWorkerStatusFSMRegressionMemGuardStopCleanupAndRollback(t *testing.T) {
 		t.Fatal("expected stopRunawayWorker to roll back on closeErr")
 	}
 	spFail.mu.Lock()
-	if wRB.Stopped || wRB.Ended || !wRB.EndedAt.IsZero() || wRB.Status != workerStatusWorking || !wRB.StartupFailed || wRB.PaneID != "w1:p1" {
+	if wRB.Stopped || wRB.Ended || !wRB.EndedAt.IsZero() || wRB.Status != workerStatusRetrying || !wRB.StartupFailed || wRB.PaneID != "w1:p1" {
 		spFail.mu.Unlock()
 		t.Fatalf("mem_guard rollback bad state: %+v", wRB)
+	}
+	if retryTimer == nil || spFail.workerRetryTimers[wRB.Name] != retryTimer || spFail.workerRetryGen[wRB.Name] != retryGen ||
+		queued.Status != "queued" || !contains(queued.Targets, wRB.Name) ||
+		!contains(spFail.st.Threads[mainThread].Subscribers, wRB.Name) {
+		spFail.mu.Unlock()
+		t.Fatal("failed memory-guard close discarded retry, queued work or subscription")
 	}
 	spFail.mu.Unlock()
 
@@ -888,9 +908,7 @@ func TestWorkerStatusFSMRegressionRecoverStartingTOCTOU(t *testing.T) {
 					if !flipped {
 						flipped = true
 						sp.mu.Lock()
-						w.IdleSince = nil
-						sp.noteWorkerEnteredWorkingLocked(w.Name, now)
-						sp.transitionWorkerStatusLocked(w, workerStatusWorking, workerTransitionLiveSync)
+						sp.transitionWorkerLiveLocked(w, workerStatusWorking, workerTransitionLiveSync, "", now)
 						sp.mu.Unlock()
 					}
 					flipMu.Unlock()
@@ -940,8 +958,8 @@ func (f fastFSMTestImporter) Import(path string) (*types.Package, error) {
 }
 
 // TestWorkerStatusSingleWriteEntrypoint enforces statically that no non-test
-// Go file in internal/collie writes directly to Worker.Status outside
-// (*Super).transitionWorkerStatusLocked.
+// Go file writes durable Worker lifecycle fields outside the FSM. Detached
+// view copies may populate the fields used by their JSON responses.
 func TestWorkerStatusSingleWriteEntrypoint(t *testing.T) {
 	entries, err := os.ReadDir(".")
 	if err != nil {
@@ -995,6 +1013,12 @@ func TestWorkerStatusSingleWriteEntrypoint(t *testing.T) {
 
 	var violations []string
 	var allowedWrites int
+	lifecycleFields := map[string]bool{
+		"Status": true, "Ended": true, "EndedAt": true, "Stopped": true, "Hibernating": true,
+		"StartupFailed": true, "IdleSince": true, "PaneID": true, "WorkspaceID": true,
+		"WorkspaceHistory": true, "Machine": true, "Session": true, "RetryCount": true,
+		"ReportAt": true, "LastReport": true, "LastError": true, "Note": true, "stopEpoch": true, "bindingAt": true,
+	}
 	for _, f := range files {
 		fname := filepath.Base(fset.Position(f.Pos()).Filename)
 		for _, decl := range f.Decls {
@@ -1013,15 +1037,30 @@ func TestWorkerStatusSingleWriteEntrypoint(t *testing.T) {
 				}
 				for _, lhs := range as.Lhs {
 					sel, ok := lhs.(*ast.SelectorExpr)
-					if !ok || sel.Sel.Name != "Status" {
+					if !ok || !lifecycleFields[sel.Sel.Name] {
 						continue
 					}
 					if !isWorkerType(info.Types[sel.X].Type) {
 						continue
 					}
 					pos := fset.Position(sel.Pos())
-					if fname == "worker_status_fsm.go" && fnName == "(*Super).transitionWorkerStatusLocked" {
-						allowedWrites++
+					if fname == "worker_status_fsm.go" && fnName == "(*Super).commitWorkerTransitionLocked" {
+						if sel.Sel.Name == "Status" {
+							allowedWrites++
+						}
+						continue
+					}
+					if fname == "worker_transitions.go" ||
+						(fname == "worker_display.go" && fnName == "cloneWorkerForDisplay") {
+						continue
+					}
+					if fname == "super.go" && fnName == "cloneWorker" && sel.Sel.Name != "Status" {
+						continue
+					}
+					if (fname == "superapi_worker_stop.go" && sel.Sel.Name == "Session") ||
+						(fname == "superapi.go" && fnName == "slimEndedWorkerView") ||
+						(fname == "superapi_workers.go" && fnName == "(*Server).superWorker" && sel.Sel.Name == "Session") ||
+						(fname == "mem_guard.go" && fnName == "(*Super).stopRunawayWorker" && sel.Sel.Name == "Session") {
 						continue
 					}
 					violations = append(violations, pos.String()+" in "+fnName+": "+nodeStr(as))
@@ -1031,10 +1070,10 @@ func TestWorkerStatusSingleWriteEntrypoint(t *testing.T) {
 		}
 	}
 
-	if allowedWrites != 1 {
-		t.Fatalf("expected exactly 1 write inside (*Super).transitionWorkerStatusLocked, found %d", allowedWrites)
+	if allowedWrites != 2 {
+		t.Fatalf("expected a candidate and a committed status write in commitWorkerTransitionLocked, found %d", allowedWrites)
 	}
 	if len(violations) > 0 {
-		t.Fatalf("direct Worker.Status writes outside transitionWorkerStatusLocked:\n%s", strings.Join(violations, "\n"))
+		t.Fatalf("direct Worker lifecycle writes outside the FSM:\n%s", strings.Join(violations, "\n"))
 	}
 }

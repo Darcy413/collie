@@ -166,7 +166,7 @@ func (sp *Super) agentReadyForDelivery(ctx context.Context, target string, a liv
 			authOpts = sp.routerScreenOptions(ctx, a.Pane, screen)
 		} else {
 			sp.mu.Lock()
-			w := sp.st.Workers[target]
+			w := cloneWorker(sp.st.Workers[target])
 			sp.mu.Unlock()
 			authOpts = sp.workerAuthDetectOptions(w)
 		}
@@ -185,15 +185,19 @@ func (sp *Super) agentReadyForDelivery(ctx context.Context, target string, a liv
 	return hasScreen && screenLooksCodexReady(screen)
 }
 
-// fromHuman keeps what the human said in the chat.
+// fromHuman keeps chat messages and immediate actions eligible to interrupt a turn.
 func fromHuman(list []*Trigger) []*Trigger {
 	var out []*Trigger
 	for _, t := range list {
-		if t != nil && t.Source == "chat" {
+		if isPriorityTrigger(t) {
 			out = append(out, t)
 		}
 	}
 	return out
+}
+
+func isPriorityTrigger(t *Trigger) bool {
+	return t != nil && (t.Source == "chat" || t.Immediate)
 }
 
 const (
@@ -229,10 +233,13 @@ const (
 )
 
 func routerTriggerTrack(t *Trigger) routerDeliveryTrack {
+	if t != nil && t.Immediate {
+		return routerTrackOptionPick
+	}
 	if t == nil || t.Source != "chat" {
 		return routerTrackBackground
 	}
-	if t.Immediate || strings.HasPrefix(t.Text, "[The human picked option \"") {
+	if strings.HasPrefix(t.Text, "[The human picked option \"") {
 		return routerTrackOptionPick
 	}
 	if t.Channel != "" || cleanSourceLabel(t.SourceLabel) != "" || (t.From != "" && t.From != "you" && t.From != "human") {
@@ -443,6 +450,9 @@ func routerTriggerPriority(t *Trigger) int {
 		}
 		return routerTriggerPrioHumanOther
 	}
+	if t.Immediate {
+		return routerTriggerPrioHumanOther
+	}
 	if t.Action == "candidate" || t.Source == "timer" || isWorkerTurnFinishedTrigger(t) {
 		return routerTriggerPrioLow
 	}
@@ -488,15 +498,21 @@ func routerBatchForDelivery(list []*Trigger, now time.Time, maxBatch int) []*Tri
 	return out
 }
 
-func (sp *Super) rerouteToRouter(target string, list []*Trigger) {
+func (sp *Super) rerouteToRouter(target string, list []*Trigger, ref workerRef) {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	w := sp.st.Workers[target]
+	if sp.workerStopLocked(w) != nil || (ref.generation != 0 && sp.workerForRefLocked(ref) == nil) ||
+		(ref.generation == 0 && w != nil) {
+		return
+	}
 	if w != nil && !w.Ended && (w.Status == "starting" || time.Since(w.CreatedAt) < 2*time.Minute || sp.workerMissed[target] > 0) {
 		return // still launching or transiently missing
 	}
 	for _, t := range list {
-		t.Targets = replace(t.Targets, target, routerName)
+		if t.Status == "queued" && contains(t.Targets, target) {
+			t.Targets = replace(t.Targets, target, routerName)
+		}
 	}
 	sp.changedLocked()
 }
@@ -889,6 +905,16 @@ func (sp *Super) deliver(ctx context.Context, target string, list []*Trigger) {
 }
 
 func (sp *Super) deliverWithLive(ctx context.Context, target string, list []*Trigger, routerLive *liveAgent, routerStale bool) {
+	var ref workerRef
+	if target != routerName {
+		sp.mu.Lock()
+		ref = sp.workerRefLocked(sp.st.Workers[target])
+		sp.mu.Unlock()
+	}
+	sp.deliverToSnapshot(ctx, target, list, routerLive, routerStale, ref)
+}
+
+func (sp *Super) deliverToSnapshot(ctx context.Context, target string, list []*Trigger, live *liveAgent, routerStale bool, ref workerRef) {
 	if target == routerName {
 		list = routerBatchForDelivery(list, sp.now(), maxDeliverBatchSize)
 	} else {
@@ -905,6 +931,17 @@ func (sp *Super) deliverWithLive(ctx context.Context, target string, list []*Tri
 	if sp.hubUpdating || (target == routerName && sp.routerDeliveryBlockedLocked()) {
 		sp.mu.Unlock()
 		return
+	}
+	var targetWorker *Worker
+	var prevBase workerTurnBaseline
+	if target != routerName {
+		w := sp.activeWorkerForRefLocked(ref)
+		if !sp.workerDeliveryCurrentLocked(target, ref, w) {
+			sp.mu.Unlock()
+			return
+		}
+		targetWorker = cloneWorker(w)
+		prevBase = sp.workerBaseline[target]
 	}
 	filtered := make([]*Trigger, 0, len(list))
 	seenID := make(map[string]bool, len(list))
@@ -973,27 +1010,25 @@ func (sp *Super) deliverWithLive(ctx context.Context, target string, list []*Tri
 		routerDir = sp.routerDir()
 		routerKind = sp.effectiveRouterSettingsLocked().RouterKind
 		routerPane = sp.routerWorkingPane
-		if routerLive != nil {
-			if routerLive.Pane != "" {
-				routerPane = routerLive.Pane
+		if live != nil {
+			if live.Pane != "" {
+				routerPane = live.Pane
 			}
-			if routerLive.Kind != "" {
-				routerKind = routerLive.Kind
+			if live.Kind != "" {
+				routerKind = live.Kind
 			}
-			routerSession = routerLive.Session
-			wasMidTurn = (routerLive.Status == "working" || sp.routerNudgeGraceActiveLocked()) && !routerStale
-			freshRouterTurnBoundary = !wasMidTurn && (routerLive.Status == "idle" || routerLive.Status == "done" || routerStale)
+			routerSession = live.Session
+			wasMidTurn = (live.Status == "working" || sp.routerNudgeGraceActiveLocked()) && !routerStale
+			freshRouterTurnBoundary = !wasMidTurn && (live.Status == "idle" || live.Status == "done" || routerStale)
 		}
 		routerKind = normalizeRouterLiveKind(routerKind)
-	}
-	var targetWorker *Worker
-	var prevBase workerTurnBaseline
-	if target != routerName {
-		if w := sp.st.Workers[target]; w != nil && !w.Ended {
-			cp := *w
-			targetWorker = &cp
+	} else {
+		promptList = make([]*Trigger, 0, len(list))
+		for _, t := range list {
+			cp := *t
+			cp.Targets = slices.Clone(t.Targets)
+			promptList = append(promptList, &cp)
 		}
-		prevBase = sp.workerBaseline[target]
 	}
 	sp.mu.Unlock()
 	if len(reservedRouterIDs) > 0 {
@@ -1066,7 +1101,20 @@ func (sp *Super) deliverWithLive(ctx context.Context, target string, list []*Tri
 	pctx, pcancel := sp.deliveryPromptContext(ctx)
 	defer pcancel()
 
-	err := sp.s.herdr.Prompt(pctx, target, prompt)
+	promptTarget := target
+	if live != nil {
+		promptTarget = firstNonEmpty(live.Pane, target)
+	}
+	if target != routerName {
+		sp.mu.Lock()
+		current := sp.workerDeliveryCurrentLocked(target, ref, sp.activeWorkerForRefLocked(ref))
+		sp.mu.Unlock()
+		if !current {
+			return
+		}
+		promptTarget = firstNonEmpty(ref.paneID, promptTarget)
+	}
+	err := sp.s.herdr.Prompt(pctx, promptTarget, prompt)
 	var he *HerdrError
 	directRouterPrompt := false
 	if err != nil && target == routerName && errors.As(err, &he) && isAgentBlockedWorkingErr(he) {
@@ -1083,7 +1131,7 @@ func (sp *Super) deliverWithLive(ctx context.Context, target string, list []*Tri
 			}
 		}
 	} else if err != nil && target != routerName && errors.As(err, &he) && (isAgentBlockedWorkingErr(he) || he.Code == "agent_not_ready") {
-		if pane, stale := sp.workerStalePane(target); stale && pane != "" {
+		if pane, stale := sp.workerStalePane(target); stale && pane != "" && (pane == ref.paneID || ref.paneID == "") && sp.workerRefCurrent(ref) {
 			if err2 := sp.s.herdr.PromptPaneDirect(pctx, pane, prompt); err2 == nil {
 				log.Printf("deliver to %s: recovered from stale working status on %s via direct dispatch", target, pane)
 				err = nil
@@ -1095,7 +1143,11 @@ func (sp *Super) deliverWithLive(ctx context.Context, target string, list []*Tri
 	if target == routerName {
 		// Keep the reservation through the post-send SQLite commit. An
 		// interrupted commit leaves the recorded attempt for recovery.
-		defer sp.flush()
+		defer func() {
+			if sp.flushErr() == nil && err == nil && slices.ContainsFunc(list, isPriorityTrigger) {
+				sp.tickStats.priorityDeliveries.Add(1)
+			}
+		}()
 	}
 	if err != nil {
 		if target == routerName {
@@ -1141,6 +1193,27 @@ func (sp *Super) deliverWithLive(ctx context.Context, target string, list []*Tri
 		log.Printf("router delivered: triggers=%v pane=%s mid_turn=%v pre_user=%d", deliveredIDs, routerPane, wasMidTurn, preRouterUserCnt)
 	}
 	if target != routerName {
+		w := sp.activeWorkerForRefLocked(ref)
+		if w == nil && ref.generation != 0 {
+			// This prompt was accepted before its completion could be recorded.
+			// Consume its queue targets on the same binding, even if Stop
+			// overlaps the RPC and later rolls back.
+			if sp.workerForBindingLocked(ref) != nil {
+				for _, t := range list {
+					if t.Status == "queued" && contains(t.Targets, target) {
+						if t.Source == "timer" {
+							sp.markTimerRunDispatchedLocked(t, target, firstLine(t.Text), sp.now())
+						}
+						removeTriggerTarget(t, target)
+					}
+				}
+				sp.changedLocked()
+			}
+			return
+		}
+		if !sp.workerDeliveryCurrentLocked(target, ref, w) {
+			return
+		}
 		// A concurrent stop or startup failure may have cancelled queued work
 		// while the prompt RPC was in flight. Keep that terminal state.
 		list = slices.DeleteFunc(list, func(t *Trigger) bool { return t.Status == "ignored" })
@@ -1148,30 +1221,16 @@ func (sp *Super) deliverWithLive(ctx context.Context, target string, list []*Tri
 			return
 		}
 		now := sp.now()
-		sp.touchWorkerActivityLocked(target, now, true)
-		sp.cancelWorkerRetryLocked(target)
+		if w != nil && !sp.transitionWorkerPromptLocked(w, workerTransitionPromptDelivered, now) {
+			return
+		}
 		sp.initWorkerRetryMapsLocked()
-		delete(sp.workerStaleWorking, target)
-		delete(sp.workerBgCheckAt, target)
-		delete(sp.workerWatchdog, target)
-		delete(sp.lastScreen, target)
-		sp.markWorkerPostReportWorkLocked(target)
-		sp.workerPromptAt[target] = now
-		sp.workerTurnAt[target] = now
+		if w == nil {
+			sp.workerPromptAt[target], sp.workerTurnAt[target] = now, now
+		}
 		preBase.deliveredAt = now
 		preBase.resumed = false
 		sp.workerBaseline[target] = preBase
-		paneID := ""
-		if w := sp.st.Workers[target]; w != nil && !w.Ended {
-			paneID = w.PaneID
-			w.LastError = ""
-			w.RetryCount = 0
-			if w.Status == workerStatusError || w.Status == workerStatusRetrying || w.Status == workerStatusWaiting {
-				sp.clearWorkerBlockedLocked(target)
-				delete(sp.workerStartupWarned, target)
-				sp.transitionWorkerStatusLocked(w, workerStatusIdle, workerTransitionPromptDelivered)
-			}
-		}
 		deliveredIDs := make([]string, 0, len(list))
 		for _, t := range list {
 			if t != nil && t.ID != "" {
@@ -1185,7 +1244,7 @@ func (sp *Super) deliverWithLive(ctx context.Context, target string, list []*Tri
 		sp.workerPendingAck[target] = pendingWorkerDelivery{
 			deliveredAt: now,
 			prompt:      prompt,
-			paneID:      paneID,
+			paneID:      ref.paneID,
 			preUserCnt:  preBase.userCount,
 			triggerIDs:  deliveredIDs,
 		}
@@ -1198,6 +1257,14 @@ func (sp *Super) deliverWithLive(ctx context.Context, target string, list []*Tri
 		sp.saveActiveTurnCheckpointLocked()
 	}
 	sp.changedLocked()
+}
+
+func (sp *Super) workerDeliveryCurrentLocked(target string, ref workerRef, w *Worker) bool {
+	if ref.generation == 0 {
+		// Explicit timer targets may address a live agent outside Workers.
+		return sp.st.Workers[target] == nil
+	}
+	return w != nil
 }
 
 func (sp *Super) routerDeliveryBlockedLocked() bool {

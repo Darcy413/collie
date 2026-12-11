@@ -901,7 +901,7 @@ func isRouterDeadStatus(status string) bool {
 // The router must be alive and idle/done; no handover, dream or hub update
 // may already be in flight. It returns the measured context percentage.
 func (sp *Super) RequestHandover(ctx context.Context) (int, error) {
-	live, _ := sp.liveAgents(ctx)
+	live, _, _ := sp.routerTickSnapshot(ctx)
 	a, alive := live[routerName]
 	sp.mu.Lock()
 	switch {

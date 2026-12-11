@@ -430,15 +430,22 @@ func (s *Server) superState(ctx context.Context) superView {
 }
 
 func (s *Server) superStateWithOpts(ctx context.Context, opts superStateOpts) superView {
-	live, _ := s.sup.liveAgents(ctx)
-	return s.superStateWithLiveOpts(ctx, live, opts)
+	at := s.sup.now()
+	live, byPane, _, _ := s.sup.liveSnapshot(ctx)
+	return s.superStateFromLive(ctx, live, workerLiveSnapshot{at: at, byPane: byPane}, opts, nil)
 }
 
 func (s *Server) superStateWithLive(live map[string]liveAgent) superView {
-	return s.superStateWithLiveOpts(context.Background(), live, superStateOpts{})
+	byPane := make(map[string]liveAgent, len(live))
+	for _, a := range live {
+		if a.Pane != "" {
+			byPane[a.Pane] = a
+		}
+	}
+	return s.superStateFromLive(context.Background(), live, workerLiveSnapshot{byPane: byPane}, superStateOpts{}, nil)
 }
 
-func (s *Server) superStateWithLiveOpts(ctx context.Context, live map[string]liveAgent, opts superStateOpts) superView {
+func (s *Server) superStateFromLive(ctx context.Context, live map[string]liveAgent, workerLive workerLiveSnapshot, opts superStateOpts, state *workerStateSnap) superView {
 	sp := s.sup
 	var pluginsSum *LocalPluginsSummary
 	if sp.plugins != nil {
@@ -510,12 +517,18 @@ func (s *Server) superStateWithLiveOpts(ctx context.Context, live map[string]liv
 	} else {
 		sp.lastChatDelete = nil
 	}
-	silencedByPane, silencedByName := sp.workerBlockedSilencedSetLocked(now)
+	if state != nil {
+		*state = workerStateSnap{lastReadEntryID: sp.st.LastReadEntryID, generation: sp.sseGeneration()}
+	}
 	activeWorkers := make([]*Worker, 0, len(sp.st.Workers))
 	endedWorkers := make([]*Worker, 0, len(sp.st.Workers))
 	for _, w := range sp.st.Workers {
 		if w == nil {
 			continue
+		}
+		display, pane := s.workerDisplayLocked(w, workerLive, now)
+		if state != nil && pane != "" {
+			state.add(w, display, pane)
 		}
 		last := w.EndedAt
 		if last.IsZero() {
@@ -524,9 +537,7 @@ func (s *Server) superStateWithLiveOpts(ctx context.Context, live map[string]liv
 		if !opts.allWorkers && w.Ended && now.Sub(last) >= 12*time.Hour {
 			continue
 		}
-		cp := cloneWorker(w)
-		normalizeWorkerViewMeta(cp)
-		cp.AskSilenced = !cp.Ended && cp.Status == "blocked" && (silencedByPane[cp.PaneID] || silencedByName[cp.Name])
+		cp := cloneWorkerForDisplay(w, display)
 		if isEndedWorkerView(cp) {
 			slimEndedWorkerView(cp, now)
 			endedWorkers = append(endedWorkers, cp)

@@ -433,6 +433,13 @@ func (s *Server) observePaneName(pane, name string) {
 // agent_session bindings reported by herdr for local panes and claims their
 // resolved transcript paths so guessing panes cannot steal them.
 func (s *Server) recordLiveHerdrSessions(agents []Agent) {
+	s.recordLiveSessionIDs(agents, true)
+}
+
+// recordLiveSessionIDs can publish the explicit bindings without opening any
+// Worker transcript. The Router needs those exclusions when it pairs its own
+// transcript on the first tick after a Hub restart.
+func (s *Server) recordLiveSessionIDs(agents []Agent, claimPaths bool) {
 	if s == nil {
 		return
 	}
@@ -457,15 +464,15 @@ func (s *Server) recordLiveHerdrSessions(agents []Agent) {
 			continue
 		}
 		var path string
-		if a.Session.Kind == "path" && isFile(a.Session.Value) {
-			path = a.Session.Value
-		} else if sid != "" && kind != "" {
-			if p, _ := s.findTranscriptByExplicitID(kind, sid); p != "" {
-				path = p
+		if claimPaths {
+			if a.Session.Kind == "path" && isFile(a.Session.Value) {
+				path = a.Session.Value
+			} else if sid != "" && kind != "" {
+				path, _ = s.findTranscriptByExplicitID(kind, sid)
 			}
-		}
-		if path != "" {
-			claimTranscript(path, local)
+			if path != "" {
+				claimTranscript(path, local)
+			}
 		}
 		if sid != "" || path != "" {
 			snap[local] = livePaneSession{Kind: kind, Session: sid, Path: path}

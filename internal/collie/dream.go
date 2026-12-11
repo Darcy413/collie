@@ -478,7 +478,7 @@ func (sp *Super) recoverActiveDream(ctx context.Context) {
 
 	closed := 0
 	if sp.s != nil && sp.s.herdr != nil {
-		wss, err := sp.s.herdr.Workspaces(ctx)
+		wss, err := sp.s.herdr.workspacesOnMachine(ctx, "")
 		if err != nil {
 			// Keep the marker until herdr responds so orphan workspaces are not leaked.
 			sp.mu.Lock()
@@ -493,6 +493,12 @@ func (sp *Super) recoverActiveDream(ctx context.Context) {
 				}
 			}
 		}
+	}
+	if ctx.Err() != nil {
+		sp.mu.Lock()
+		sp.activeDreamPending = true
+		sp.mu.Unlock()
+		return
 	}
 
 	sp.clearActiveDream()
@@ -1132,7 +1138,7 @@ func (sp *Super) closeWorkspaces(ctx context.Context, label string) {
 	if sp.s == nil || sp.s.herdr == nil {
 		return
 	}
-	wss, err := sp.s.herdr.Workspaces(ctx)
+	wss, err := sp.s.herdr.workspacesOnMachine(ctx, "")
 	if err != nil {
 		return
 	}

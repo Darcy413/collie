@@ -53,18 +53,38 @@ func stopTimingsFor(sp *Super) stopDrainTimings {
 	return defaultStopDrainTimings
 }
 
-type stopDrainEntry struct {
-	done   chan struct{}
-	cancel context.CancelFunc
+// workerStop owns a single stop attempt, including its optional drain. Callers
+// that join the attempt read the result after done closes.
+type workerStop struct {
+	ref         workerRef
+	before      Worker
+	done        chan struct{}
+	cancelDrain context.CancelFunc
+	code        int
+	result      map[string]any
 }
 
-var stopDrainGuard = struct {
-	sync.Mutex
-	m map[string]*stopDrainEntry
-}{m: map[string]*stopDrainEntry{}}
+func (stop *workerStop) wait(ctx context.Context, force bool) (int, map[string]any) {
+	if force && stop.cancelDrain != nil {
+		stop.cancelDrain()
+	}
+	select {
+	case <-stop.done:
+		return stop.code, stop.result
+	case <-ctx.Done():
+		return http.StatusGatewayTimeout, map[string]any{"error": ctx.Err().Error()}
+	}
+}
 
-func stopDrainKey(sp *Super, paneID string) string {
-	return fmt.Sprintf("%p:%s", sp, paneID)
+func (sp *Super) workerStopLocked(w *Worker) *workerStop {
+	if w == nil {
+		return nil
+	}
+	stop := sp.workerStops[w.Name]
+	if stop != nil && w.generation == stop.ref.generation && w.stopEpoch == stop.ref.stopEpoch {
+		return stop
+	}
+	return nil
 }
 
 func hasTriggerForWorkerAfterLocked(triggers []*Trigger, workerName string, after time.Time) bool {
@@ -140,8 +160,8 @@ func (s *Server) probePaneStopState(ctx context.Context, paneID string) (alive, 
 // turn before superStop interrupts or closes its workspace. It returns true
 // when the pane still needs an Esc interrupt (timeout, blocked dialog, or
 // canceled context) and false once the turn has settled cleanly.
-func (s *Server) waitForPostReportDrain(ctx context.Context, sp *Super, wk *Worker, cfg stopDrainTimings) bool {
-	if s == nil || s.herdr == nil || wk == nil || wk.PaneID == "" || cfg.maxWait <= 0 {
+func (s *Server) waitForPostReportDrain(ctx context.Context, wk *Worker, cfg stopDrainTimings) bool {
+	if s.herdr == nil || wk.PaneID == "" || cfg.maxWait <= 0 {
 		return true
 	}
 	deadline := time.Now().Add(cfg.maxWait)
@@ -218,12 +238,6 @@ func (s *Server) waitForPostReportDrain(ctx context.Context, sp *Super, wk *Work
 				return true
 			}
 		}
-		now := time.Now()
-		if sp != nil {
-			sp.mu.Lock()
-			sp.recordRecentlyClosedPaneLocked(wk.PaneID, now)
-			sp.mu.Unlock()
-		}
 		rem := time.Until(deadline)
 		if rem <= 0 {
 			return true
@@ -256,12 +270,16 @@ func (s *Server) stopWorker(ctx context.Context, workerName string, force bool) 
 	return s.stopWorkerGuarded(ctx, workerName, force, nil)
 }
 
-func (s *Server) stopWorkerGuarded(ctx context.Context, workerName string, force bool, guard stopWorkerGuard) (int, map[string]any) {
+func (s *Server) stopWorkerGuarded(ctx context.Context, workerName string, force bool, guard stopWorkerGuard) (code int, result map[string]any) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	sp := s.sup
 	cfg := stopTimingsFor(sp)
+	// Bound the whole attempt, including graceful drain and historical
+	// workspace cleanup, since concurrent Stop and startup can wait on it.
+	ctx, cancel := context.WithTimeout(ctx, max(cfg.maxWait, 0)+60*time.Second)
+	defer cancel()
 	now := time.Now()
 	sp.mu.Lock()
 	wk := sp.st.Workers[workerName]
@@ -273,19 +291,18 @@ func (s *Server) stopWorkerGuarded(ctx context.Context, workerName string, force
 		sp.mu.Unlock()
 		return 409, map[string]any{"error": "worker state changed before stop", "skipped": true}
 	}
-	prevStopped := wk.Stopped
-	prevEnded := wk.Ended
-	prevStatus := wk.Status
-	prevHibernating := wk.Hibernating
-	prevStartupFailed := wk.StartupFailed
-	var prevIdleSince *time.Time
-	if wk.IdleSince != nil {
-		t := *wk.IdleSince
-		prevIdleSince = &t
+	if existing := sp.workerStopLocked(wk); existing != nil {
+		sp.mu.Unlock()
+		return existing.wait(ctx, force)
 	}
-	createdAt := wk.CreatedAt
-	wkCopy := *wk
-	wkCopy.WorkspaceHistory = append([]string(nil), wk.WorkspaceHistory...)
+	stop := sp.beginWorkerStopLocked(wk, now)
+	if stop == nil {
+		sp.mu.Unlock()
+		return http.StatusConflict, map[string]any{"error": "worker close already in progress or state changed"}
+	}
+	wkCopy := stop.before
+	ref := stop.ref
+	prevStopped, prevEnded, prevStatus := wkCopy.Stopped, wkCopy.Ended, wkCopy.Status
 	subs := sp.workerSubscribersLocked(wk.Name)
 	shouldDrain := !force &&
 		wkCopy.PaneID != "" &&
@@ -297,68 +314,31 @@ func (s *Server) stopWorkerGuarded(ctx context.Context, workerName string, force
 		now.Sub(wkCopy.ReportAt) <= cfg.freshWindow &&
 		now.Sub(wkCopy.ReportAt) >= -5*time.Second &&
 		!hasTriggerForWorkerAfterLocked(sp.st.Triggers, wk.Name, wkCopy.ReportAt)
-	// Mark stopped and record the closing pane immediately BEFORE any sleep or
-	// herdr RPC so a concurrent tick() / workerDead() / workerSettled() cannot
-	// resurrect the worker or emit a duplicate failure alert.
-	wk.Stopped = true
-	wk.markEnded(now)
-	wk.Hibernating = false
-	wk.StartupFailed = false
-	wk.IdleSince = nil
-	sp.clearWorkerEndedRuntimeLocked(wk.Name)
-	sp.transitionWorkerStatusLocked(wk, workerStatusGone, workerTransitionStopRequested)
-	if wkCopy.PaneID != "" {
-		sp.recordRecentlyClosedPaneLocked(wkCopy.PaneID, now)
-	}
-	for _, th := range sp.st.Threads {
-		if th != nil {
-			th.Subscribers = remove(th.Subscribers, wk.Name)
-		}
-	}
-	for _, t := range sp.st.Triggers {
-		if t != nil && t.Status == "queued" && contains(t.Targets, wk.Name) {
-			t.Targets = remove(t.Targets, wk.Name)
-			if len(t.Targets) == 0 {
-				sp.ignoreWorkerTriggerLocked(t, timerRunStatusSkipped, "目标任务已停止："+wk.Name, now)
-			}
-		}
-	}
-	sp.changedLocked()
-	sp.mu.Unlock()
-
+	// Fence asynchronous results immediately. Retain runtime state and queued
+	// work until the operation knows whether the active workspace closed.
 	var drainCtx context.Context
-	var drainCancel context.CancelFunc
-	if wkCopy.PaneID != "" {
-		key := stopDrainKey(sp, wkCopy.PaneID)
-		stopDrainGuard.Lock()
-		existing := stopDrainGuard.m[key]
-		if existing != nil {
-			stopDrainGuard.Unlock()
-			if force {
-				existing.cancel()
-			}
-			select {
-			case <-existing.done:
-			case <-ctx.Done():
-			}
-		} else if shouldDrain {
-			drainCtx, drainCancel = context.WithCancel(ctx)
-			entry := &stopDrainEntry{done: make(chan struct{}), cancel: drainCancel}
-			stopDrainGuard.m[key] = entry
-			stopDrainGuard.Unlock()
-			defer func() {
-				drainCancel()
-				stopDrainGuard.Lock()
-				if stopDrainGuard.m[key] == entry {
-					delete(stopDrainGuard.m, key)
-				}
-				stopDrainGuard.Unlock()
-				close(entry.done)
-			}()
-		} else {
-			stopDrainGuard.Unlock()
-		}
+	if shouldDrain {
+		drainCtx, stop.cancelDrain = context.WithCancel(ctx)
 	}
+	sp.mu.Unlock()
+	defer func() {
+		if stop.cancelDrain != nil {
+			stop.cancelDrain()
+		}
+		sp.mu.Lock()
+		if sp.workerStops[workerName] == stop {
+			// An early exit may have discarded a stale close result after a
+			// rebind. Release the same generation's provisional stop flags.
+			if rebound := sp.st.Workers[workerName]; rebound != nil && rebound.generation == ref.generation &&
+				rebound.stopEpoch == ref.stopEpoch && rebound.Status == workerStatusGone &&
+				rebound.Stopped && code == http.StatusOK && result["superseded"] == true {
+				sp.rollbackWorkerStopLocked(rebound, stop, "", "", nil, time.Time{})
+				sp.changedLocked()
+			}
+		}
+		sp.finishWorkerStopAttemptLocked(stop, code, result)
+		sp.mu.Unlock()
+	}()
 
 	if wkCopy.Session == "" && wkCopy.PaneID != "" && !prevStopped {
 		// herdr does not always know (Antigravity, or Codex without hook): ask the pane's machine.
@@ -382,34 +362,15 @@ func (s *Server) stopWorkerGuarded(ctx context.Context, workerName string, force
 				sess = meta.SessionID
 			}
 		}
-		if sess != "" {
-			wkCopy.Session = sess
-			sp.mu.Lock()
-			if cur, ok := sp.workerMatchesGenerationLocked(workerName, wk, createdAt); ok {
-				cur.Session = sess
-				sp.changedLocked()
-			}
-			sp.mu.Unlock()
-		}
+		wkCopy.Session = sess
 	}
 	needInterrupt := wkCopy.PaneID != "" && !prevEnded && prevStatus != "failed" && prevStatus != "gone" && prevStatus != "error"
-	if shouldDrain && needInterrupt && drainCtx != nil {
-		prevSess := wkCopy.Session
-		if !s.waitForPostReportDrain(drainCtx, sp, &wkCopy, cfg) {
-			needInterrupt = false
-		}
-		if wkCopy.Session != "" && wkCopy.Session != prevSess {
-			sp.mu.Lock()
-			if cur, ok := sp.workerMatchesGenerationLocked(workerName, wk, createdAt); ok && cur.Session == "" {
-				cur.Session = wkCopy.Session
-				sp.changedLocked()
-			}
-			sp.mu.Unlock()
-		}
+	if drainCtx != nil && needInterrupt {
+		needInterrupt = s.waitForPostReportDrain(drainCtx, &wkCopy, cfg)
 	}
 	// Re-check worker generation under sp.mu BEFORE any destructive RPC so a
 	// fast stop -> same-name respawn never has its new generation interrupted or killed.
-	if !sp.workerMatchesGeneration(workerName, wk, createdAt) {
+	if !sp.workerRefCurrent(ref) {
 		return 200, map[string]any{"ok": true, "superseded": true}
 	}
 	stopCtx := ctx
@@ -418,7 +379,7 @@ func (s *Server) stopWorkerGuarded(ctx context.Context, workerName string, force
 		stopCtx, stopCancel = context.WithTimeout(context.Background(), 5*time.Second)
 		defer stopCancel()
 	}
-	if needInterrupt {
+	if needInterrupt && s.herdr != nil {
 		// Esc stops the turn it is on, the way you would before closing it:
 		// Codex's turn lives in a shared daemon and would carry on without
 		// its window.
@@ -426,7 +387,7 @@ func (s *Server) stopWorkerGuarded(ctx context.Context, workerName string, force
 		if cfg.escSettle > 0 {
 			time.Sleep(cfg.escSettle)
 		}
-		if !sp.workerMatchesGeneration(workerName, wk, createdAt) {
+		if !sp.workerRefCurrent(ref) {
 			return 200, map[string]any{"ok": true, "superseded": true}
 		}
 	}
@@ -436,15 +397,16 @@ func (s *Server) stopWorkerGuarded(ctx context.Context, workerName string, force
 			log.Printf("stop %s: interrupt its codex turn: %v", wkCopy.Name, err)
 		}
 	}
-	closeWS := appendUniqueWorkspace(wkCopy.WorkspaceHistory, wkCopy.WorkspaceID)
+	activeWorkspace := wkCopy.WorkspaceID
+	closeWS := appendUniqueWorkspace(wkCopy.WorkspaceHistory, activeWorkspace)
 	knownWS := make(map[string]bool, len(closeWS))
 	for _, wsID := range closeWS {
 		knownWS[wsID] = true
 	}
 	closedPanes := appendUniqueWorkspace(nil, wkCopy.PaneID)
 	wsToPane := map[string]string{}
-	if wkCopy.WorkspaceID != "" && wkCopy.PaneID != "" {
-		wsToPane[wkCopy.WorkspaceID] = wkCopy.PaneID
+	if activeWorkspace != "" && wkCopy.PaneID != "" {
+		wsToPane[activeWorkspace] = wkCopy.PaneID
 	}
 	if s.herdr != nil {
 		wsOwner := map[string]string{}
@@ -458,6 +420,9 @@ func (s *Server) stopWorkerGuarded(ctx context.Context, workerName string, force
 				// workspace solely by Name, which could belong to a newer
 				// same-name generation spawned after this stop started.
 				if (wkCopy.PaneID != "" && a.PaneID == wkCopy.PaneID) || (a.WorkspaceID != "" && knownWS[a.WorkspaceID]) {
+					if a.PaneID == wkCopy.PaneID && a.WorkspaceID != "" {
+						activeWorkspace = a.WorkspaceID
+					}
 					closeWS = appendUniqueWorkspace(closeWS, a.WorkspaceID)
 					if a.WorkspaceID != "" {
 						knownWS[a.WorkspaceID] = true
@@ -483,7 +448,7 @@ func (s *Server) stopWorkerGuarded(ctx context.Context, workerName string, force
 			}
 		}
 		if (len(closeWS) == 0 || prevStatus == "starting" || wkCopy.WorkspaceID == "") && !isHubSystemName(wkCopy.Name) {
-			if !sp.workerMatchesGeneration(workerName, wk, createdAt) {
+			if !sp.workerRefCurrent(ref) {
 				return 200, map[string]any{"ok": true, "superseded": true}
 			}
 			wkMachine := workerMachineID(&wkCopy)
@@ -491,7 +456,7 @@ func (s *Server) stopWorkerGuarded(ctx context.Context, workerName string, force
 				otherActiveWS := map[string]bool{}
 				otherActivePane := map[string]bool{}
 				sp.mu.Lock()
-				if _, ok := sp.workerMatchesGenerationLocked(workerName, wk, createdAt); !ok {
+				if sp.workerForRefLocked(ref) == nil {
 					sp.mu.Unlock()
 					return 200, map[string]any{"ok": true, "superseded": true}
 				}
@@ -539,6 +504,9 @@ func (s *Server) stopWorkerGuarded(ctx context.Context, workerName string, force
 					}
 					closeWS = appendUniqueWorkspace(closeWS, ws.ID)
 					for _, pid := range wsPanes {
+						if pid == wkCopy.PaneID {
+							activeWorkspace = ws.ID
+						}
 						closedPanes = appendUniqueWorkspace(closedPanes, pid)
 						if wsToPane[ws.ID] == "" {
 							wsToPane[ws.ID] = pid
@@ -551,9 +519,10 @@ func (s *Server) stopWorkerGuarded(ctx context.Context, workerName string, force
 	var failedCloseWS []string
 	var failedCloseErrs []string
 	var firstCloseErr error
+	var closedWS []string
 	if s.herdr != nil {
 		for _, wsID := range closeWS {
-			if !sp.workerMatchesGeneration(workerName, wk, createdAt) {
+			if !sp.workerRefCurrent(ref) {
 				return 200, map[string]any{"ok": true, "superseded": true}
 			}
 			if err := s.herdr.Call(stopCtx, "workspace.close", map[string]any{"workspace_id": wsID}, nil); err != nil && !isHerdrNotFoundErr(err) {
@@ -563,119 +532,108 @@ func (s *Server) stopWorkerGuarded(ctx context.Context, workerName string, force
 				if firstCloseErr == nil {
 					firstCloseErr = err
 				}
-			}
-		}
-		if len(failedCloseWS) == 0 && sp.workerMatchesGeneration(workerName, wk, createdAt) {
-			s.herdr.ForgetName(wkCopy.Name)
-		}
-	}
-	if len(failedCloseWS) > 0 {
-		sp.mu.Lock()
-		if cur, ok := sp.workerMatchesGenerationLocked(workerName, wk, createdAt); ok {
-			if sp.gc.recentlyClosed != nil {
-				delete(sp.gc.recentlyClosed, wkCopy.PaneID)
-				for _, wsID := range failedCloseWS {
-					if pid := wsToPane[wsID]; pid != "" {
-						delete(sp.gc.recentlyClosed, pid)
-					}
-				}
-			}
-			cur.Stopped = prevStopped
-			cur.Ended, cur.EndedAt = prevEnded, wkCopy.EndedAt
-			cur.Hibernating = prevHibernating
-			cur.StartupFailed = prevStartupFailed
-			cur.IdleSince = prevIdleSince
-			if !cur.Ended && (prevStatus == workerStatusIdle || prevStatus == workerStatusDone) && cur.IdleSince == nil {
-				t := time.Now()
-				cur.IdleSince = &t
-			}
-			if wkCopy.WorkspaceID != "" && slices.Contains(failedCloseWS, wkCopy.WorkspaceID) {
-				cur.WorkspaceID = wkCopy.WorkspaceID
-				if wkCopy.PaneID != "" {
-					cur.PaneID = wkCopy.PaneID
-				} else if pid := wsToPane[cur.WorkspaceID]; pid != "" {
-					cur.PaneID = pid
-				}
 			} else {
-				cur.WorkspaceID = failedCloseWS[0]
-				if pid := wsToPane[cur.WorkspaceID]; pid != "" {
-					cur.PaneID = pid
-				} else if wkCopy.PaneID != "" {
-					cur.PaneID = wkCopy.PaneID
-				}
+				closedWS = append(closedWS, wsID)
 			}
-			cur.WorkspaceHistory = failedCloseWS
-			sp.transitionWorkerStatusLocked(cur, prevStatus, workerTransitionStopRollback)
-			if !cur.Ended {
-				for _, tid := range subs {
-					if th := sp.st.Threads[tid]; th != nil && !slices.Contains(th.Subscribers, cur.Name) {
-						th.Subscribers = append(th.Subscribers, cur.Name)
-					}
-				}
-			}
-			sp.changedLocked()
-		}
-		sp.mu.Unlock()
-		code := http.StatusBadGateway
-		var he *HerdrError
-		if errors.As(firstCloseErr, &he) {
-			code = http.StatusConflict
-		}
-		return code, map[string]any{
-			"error":             fmt.Sprintf("close workspace failed (%s)", strings.Join(failedCloseErrs, "; ")),
-			"failed_workspaces": failedCloseWS,
 		}
 	}
 	closeAt := time.Now()
 	sp.mu.Lock()
-	cur, sameGen := sp.workerMatchesGenerationLocked(workerName, wk, createdAt)
-	if sameGen {
-		sp.clearWorkerEndedRuntimeLocked(cur.Name)
+	cur := sp.workerForRefLocked(ref)
+	if cur == nil {
+		sp.mu.Unlock()
+		return 200, map[string]any{"ok": true, "superseded": true}
+	}
+	if len(failedCloseWS) > 0 {
+		code = http.StatusBadGateway
+		var he *HerdrError
+		if errors.As(firstCloseErr, &he) {
+			code = http.StatusConflict
+		}
+		result = map[string]any{
+			"error":             fmt.Sprintf("close workspace failed (%s)", strings.Join(failedCloseErrs, "; ")),
+			"failed_workspaces": failedCloseWS,
+		}
+		activeClosed := activeWorkspace != "" && slices.Contains(closedWS, activeWorkspace)
+		if !activeClosed {
+			paneID, workspaceID := cur.PaneID, cur.WorkspaceID
+			if workspaceID == "" {
+				for _, wsID := range failedCloseWS {
+					if paneID != "" && paneID == wsToPane[wsID] {
+						workspaceID = wsID
+						break
+					}
+				}
+				if paneID == "" {
+					workspaceID = failedCloseWS[0]
+					paneID = wsToPane[workspaceID]
+				}
+			}
+			sp.rollbackWorkerStopLocked(cur, stop, paneID, workspaceID, failedCloseWS, closeAt)
+			delete(sp.workerStops, workerName)
+			sp.changedLocked()
+			sp.mu.Unlock()
+			return code, result
+		}
+		// The active pane has already closed. Keep only the outstanding
+		// workspace IDs so a later stop can retry cleanup.
+	}
+	if len(failedCloseWS) == 0 {
 		for _, pid := range closedPanes {
 			sp.recordRecentlyClosedPaneLocked(pid, closeAt)
 		}
-		cur.Stopped = true
-		cur.markEnded(closeAt)
-		cur.Hibernating = false
-		cur.StartupFailed = false
-		cur.IdleSince = nil
-		cur.PaneID = ""
-		cur.WorkspaceID = ""
-		cur.WorkspaceHistory = nil
-		sp.transitionWorkerStatusLocked(cur, workerStatusGone, workerTransitionStopCompleted)
-		for _, th := range sp.st.Threads {
-			if th != nil {
-				th.Subscribers = remove(th.Subscribers, cur.Name)
-			}
+	} else {
+		for _, wsID := range closedWS {
+			sp.recordRecentlyClosedPaneLocked(wsToPane[wsID], closeAt)
 		}
-		if !(prevStopped && prevEnded && prevStatus == "gone") {
-			sp.addEntryLocked("event", cur.Thread, cur.Name+" 已停止", cur.Name, "info")
-		} else {
-			sp.changedLocked()
-		}
-		sp.forgetWorkerTranscripts(wkCopy.Name)
 	}
-	sp.mu.Unlock()
-	if !sameGen {
+	if !sp.completeWorkerStopLocked(stop, wkCopy.Session, failedCloseWS, closeAt) {
+		sp.mu.Unlock()
 		return 200, map[string]any{"ok": true, "superseded": true}
+	}
+	if !(prevStopped && prevEnded && prevStatus == "gone") {
+		sp.addEntryLocked("event", cur.Thread, cur.Name+" 已停止", cur.Name, "info")
+	} else {
+		sp.changedLocked()
+	}
+	delete(sp.workerStops, workerName)
+	sp.mu.Unlock()
+	if s.herdr != nil {
+		s.herdr.forgetWorkerName(wkCopy.Name, wkCopy.PaneID)
 	}
 	if wkCopy.Session != "" && !prevStopped {
 		sp.archiveWorkerSession(&wkCopy, subs, "stopped", closeAt)
-		if wkCopy.Machine == "" && !sp.hasActiveWorkerWithSession(wkCopy.Kind, wkCopy.Session, wkCopy.Machine) {
-			s.excludeSession(wkCopy.Kind, wkCopy.Session)
-		}
+	}
+	if len(failedCloseWS) > 0 {
+		return code, result
 	}
 	return 200, map[string]any{"ok": true}
+}
+
+func (sp *Super) clearStoppedWorkerQueueLocked(name string, now time.Time) {
+	for _, th := range sp.st.Threads {
+		if th != nil {
+			th.Subscribers = remove(th.Subscribers, name)
+		}
+	}
+	for _, t := range sp.st.Triggers {
+		if t != nil && t.Status == "queued" && contains(t.Targets, name) {
+			t.Targets = remove(t.Targets, name)
+			if len(t.Targets) == 0 {
+				sp.ignoreWorkerTriggerLocked(t, timerRunStatusSkipped, "目标任务已停止："+name, now)
+			}
+		}
+	}
 }
 
 // supersededErrorStopGuard builds the atomic precondition used right before
 // stopping an error worker captured in an earlier superseded-cleanup snapshot.
 // It runs under sp.mu and rejects a worker that was revived (Ended/Stopped
-// cleared, status changed), replaced (different pointer or CreatedAt), moved to
+// cleared, status changed), replaced or rebound, moved to
 // another topic, or whose fresh relay worker has itself gone away.
-func supersededErrorStopGuard(sp *Super, target *Worker, createdAt time.Time, topicKey, newName string, newW *Worker) stopWorkerGuard {
+func supersededErrorStopGuard(sp *Super, target, replacement workerRef, topicKey string) stopWorkerGuard {
 	return func(wk *Worker) bool {
-		if wk != target || !wk.CreatedAt.Equal(createdAt) {
+		if sp.workerForRefLocked(target) != wk {
 			return false
 		}
 		if wk.Ended || wk.Stopped || wk.Status != "error" {
@@ -684,11 +642,7 @@ func supersededErrorStopGuard(sp *Super, target *Worker, createdAt time.Time, to
 		if normalizeTopicKey(wk.Topic) != topicKey {
 			return false
 		}
-		curNew := sp.st.Workers[newName]
-		if curNew != newW || curNew.Stopped || curNew.Ended {
-			return false
-		}
-		return true
+		return sp.activeWorkerForRefLocked(replacement) != nil
 	}
 }
 
@@ -696,19 +650,14 @@ func supersededErrorStopGuard(sp *Super, target *Worker, createdAt time.Time, to
 // "error" workers on the same normalized topic when the router spawns a fresh
 // relay worker to carry on that topic, preventing stale error panes from
 // hanging around if the router omitted an explicit `collie stop`.
-func (s *Server) cleanupSupersededErrorWorkers(ctx context.Context, newW *Worker) []string {
-	if s == nil || s.sup == nil || newW == nil {
+func (s *Server) cleanupSupersededErrorWorkers(ctx context.Context, replacement workerRef) []string {
+	if s == nil || s.sup == nil {
 		return nil
 	}
 	sp := s.sup
-	type supersededTarget struct {
-		name      string
-		worker    *Worker
-		createdAt time.Time
-	}
 	sp.mu.Lock()
-	cur := sp.st.Workers[newW.Name]
-	if cur != newW || cur.Stopped || cur.Ended {
+	cur := sp.activeWorkerForRefLocked(replacement)
+	if cur == nil {
 		sp.mu.Unlock()
 		return nil
 	}
@@ -725,7 +674,7 @@ func (s *Server) cleanupSupersededErrorWorkers(ctx context.Context, newW *Worker
 	newCreated := cur.CreatedAt
 	newPane := cur.PaneID
 	newWS := cur.WorkspaceID
-	var targets []supersededTarget
+	var targets []workerRef
 	for _, w := range sp.st.Workers {
 		if w == nil || w == cur || w.Name == newName || w.Name == routerName {
 			continue
@@ -743,19 +692,19 @@ func (s *Server) cleanupSupersededErrorWorkers(ctx context.Context, newW *Worker
 			(newWS != "" && w.WorkspaceID != "" && w.WorkspaceID == newWS) {
 			continue
 		}
-		targets = append(targets, supersededTarget{name: w.Name, worker: w, createdAt: w.CreatedAt})
+		targets = append(targets, sp.workerRefLocked(w))
 	}
 	sp.mu.Unlock()
 	if len(targets) == 0 {
 		return nil
 	}
-	slices.SortFunc(targets, func(a, b supersededTarget) int { return strings.Compare(a.name, b.name) })
+	slices.SortFunc(targets, func(a, b workerRef) int { return strings.Compare(a.name, b.name) })
 	var stopped []string
 	for _, tgt := range targets {
 		// Re-check the snapshot atomically under sp.mu right before stopping: if
 		// the worker was revived, replaced, or the fresh relay worker went away
 		// while we were scanning, leave it alone instead of killing live work.
-		guard := supersededErrorStopGuard(sp, tgt.worker, tgt.createdAt, topicKey, newName, newW)
+		guard := supersededErrorStopGuard(sp, tgt, replacement, topicKey)
 		stopCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		code, res := s.stopWorkerGuarded(stopCtx, tgt.name, true, guard)
 		cancel()

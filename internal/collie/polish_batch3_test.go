@@ -145,20 +145,22 @@ func TestBatch3BypassBlockedSilenceWindowAndEscalation(t *testing.T) {
 		t.Fatalf("bypass mode must not surface blocked dialog immediately on t=0")
 	}
 
-	// Within grace window: workerBlockedSilencedSet includes wk-bypass (and excludes router/standalone).
-	byPane, byName := sp.workerBlockedSilencedSet(now.Add(50 * time.Millisecond))
-	if !byPane["w2:p1"] || !byName["wk-bypass"] {
-		t.Fatalf("expected wk-bypass silenced within grace window, got pane=%v name=%v", byPane, byName)
+	pane := liveAgent{Pane: "w2:p1", Name: "wk-bypass", Status: workerStatusBlocked}
+	withinGrace := now.Add(50 * time.Millisecond)
+	if view, ok := sp.workerPaneDisplay(pane, now, withinGrace); !ok || !view.askSilenced {
+		t.Fatalf("expected wk-bypass silenced within grace window, got %+v", view)
 	}
-	if byName[routerName] || byName["standalone-agent"] {
-		t.Fatalf("router and standalone agents must never be silenced")
+	for _, name := range []string{routerName, "standalone-agent"} {
+		other := liveAgent{Pane: pane.Pane, Name: name, Status: workerStatusBlocked}
+		if view, ok := sp.workerPaneDisplay(other, now, withinGrace); ok || view.askSilenced {
+			t.Fatalf("expected %s excluded, got %+v", name, view)
+		}
 	}
 
-	// After grace window: workerBlockedSilencedSet stops silencing, and markWorkerBlockedLocked surfaces once.
+	// After grace, the display shows the ask and the timeline surfaces it once.
 	afterGrace := now.Add(150 * time.Millisecond)
-	byPane2, byName2 := sp.workerBlockedSilencedSet(afterGrace)
-	if byPane2["w2:p1"] || byName2["wk-bypass"] {
-		t.Fatalf("expected wk-bypass to unsilence after grace window, got pane=%v name=%v", byPane2, byName2)
+	if view, ok := sp.workerPaneDisplay(pane, now, afterGrace); !ok || view.askSilenced {
+		t.Fatalf("expected wk-bypass to unsilence after grace window, got %+v", view)
 	}
 	sp.mu.Lock()
 	surfacedAfter := sp.markWorkerBlockedLocked("wk-bypass", afterGrace, false)
@@ -177,8 +179,8 @@ func TestBatch3BypassBlockedSilenceWindowAndEscalation(t *testing.T) {
 	if !surfacedAsk {
 		t.Fatalf("AskPermissions=true must surface blocked dialog immediately")
 	}
-	if pAsk, nAsk := sp.workerBlockedSilencedSet(now); len(pAsk) != 0 || len(nAsk) != 0 {
-		t.Fatalf("AskPermissions=true must return empty silenced sets, got %v %v", pAsk, nAsk)
+	if view, ok := sp.workerPaneDisplay(pane, now, now); !ok || view.askSilenced {
+		t.Fatalf("AskPermissions=true must show the ask, got %+v", view)
 	}
 
 	// Answering clears blocked tracking cleanly.

@@ -112,14 +112,11 @@ type Worker struct {
 	// cwdFallbackNote holds an in-memory notice when spawn fell back to home (~)
 	// because the requested cwd did not exist and could not be created.
 	cwdFallbackNote string
-}
-
-// markEnded preserves the first non-zero end time across repeated stops and later cleanup.
-func (w *Worker) markEnded(at time.Time) {
-	if !w.Ended || w.EndedAt.IsZero() {
-		w.EndedAt = at
-	}
-	w.Ended = true
+	// In-memory identity for work performed outside Super.mu. A stop attempt
+	// invalidates earlier observations even when its workspace remains open.
+	generation uint64
+	stopEpoch  uint64
+	bindingAt  time.Time // when this generation last changed pane, workspace or session
 }
 
 const (

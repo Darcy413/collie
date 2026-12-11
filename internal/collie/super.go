@@ -57,6 +57,8 @@ type Super struct {
 	workerRecoveryBlockReason string
 	quarantinedWorkers        map[string]*Worker // historical workers from a binding-mismatched DB (pointer identity)
 	quarantinedTriggers       map[string]bool    // historical queued triggers from a binding-mismatched DB
+	tickStats                 superTickStats
+	workerTickCursor          string // last Worker serviced by the single background tick
 
 	routerRuntime
 	workerRuntime
@@ -146,6 +148,8 @@ type routerRuntime struct {
 // retry backoff timers, transcript caches, and hibernation GC state.
 // Guarded by Super.mu except transcripts (guarded by transcriptsMu).
 type workerRuntime struct {
+	workerGeneration           uint64
+	workerStops                map[string]*workerStop
 	lastTrust                  map[string]time.Time // pane → when its trust dialog was last answered
 	lastAnswer                 map[string]time.Time // pane → when a dialog there was just answered
 	bypassVerified             map[string]bool      // pane → live process argv verified to have bypass/model flags
@@ -192,12 +196,13 @@ type workerRuntime struct {
 	workerStartupSoftTimeout   time.Duration                     // optional test override for startup watchdog soft threshold
 	workerStartupHardTimeout   time.Duration                     // optional test override for startup watchdog hard threshold
 	startingRecoveryPending    bool                              // DB-loaded starting workers waiting for herdr/node to answer
+	startingRecoveryCursor     string                            // last starting Worker serviced by restart recovery
 	gc                         workerGCState
 }
 
 type workerSpawnHandle struct {
-	w      *Worker
-	cancel context.CancelFunc
+	generation uint64
+	cancel     context.CancelFunc
 }
 
 const (
@@ -219,22 +224,22 @@ func (sp *Super) startupHardTimeout() time.Duration {
 	return defaultWorkerStartupHardTimeout
 }
 
-func (sp *Super) registerWorkerSpawnLocked(w *Worker, cancel context.CancelFunc) {
-	if sp == nil || w == nil || w.Name == "" || cancel == nil {
+func (sp *Super) registerWorkerSpawnLocked(ref workerRef, cancel context.CancelFunc) {
+	if ref.name == "" || cancel == nil {
 		return
 	}
 	if sp.workerSpawnCancels == nil {
 		sp.workerSpawnCancels = map[string]workerSpawnHandle{}
 	}
-	sp.workerSpawnCancels[w.Name] = workerSpawnHandle{w: w, cancel: cancel}
+	sp.workerSpawnCancels[ref.name] = workerSpawnHandle{generation: ref.generation, cancel: cancel}
 }
 
-func (sp *Super) clearWorkerSpawnLocked(w *Worker) {
-	if sp == nil || w == nil || w.Name == "" {
+func (sp *Super) clearWorkerSpawnLocked(name string, generation uint64) {
+	if sp == nil || name == "" {
 		return
 	}
-	if cur, ok := sp.workerSpawnCancels[w.Name]; ok && cur.w == w {
-		delete(sp.workerSpawnCancels, w.Name)
+	if cur, ok := sp.workerSpawnCancels[name]; ok && cur.generation == generation {
+		delete(sp.workerSpawnCancels, name)
 	}
 }
 
@@ -255,7 +260,7 @@ func (sp *Super) isWorkerSpawningLocked(w *Worker) bool {
 		return false
 	}
 	cur, ok := sp.workerSpawnCancels[w.Name]
-	return ok && cur.w == w
+	return ok && cur.generation == w.generation
 }
 
 // dreamHandover tracks memory handover, nightly/manual dream consolidation,
@@ -408,6 +413,7 @@ const (
 
 type authWallPendingHit struct {
 	paneID       string
+	worker       workerObservation
 	rule         string
 	firstAt      time.Time
 	lastAt       time.Time
@@ -557,26 +563,30 @@ func (sp *Super) confirmAuthWall(targetKey, paneID string, wall cliAuthWall, now
 	if sp == nil {
 		return true
 	}
-	rule := firstNonEmpty(wall.Rule, classifyCLIAuthRule(wall.Reason))
 	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	return sp.confirmAuthWallLocked(targetKey, paneID, wall, now, workerObservation{})
+}
+
+func (sp *Super) confirmAuthWallLocked(targetKey, paneID string, wall cliAuthWall, now time.Time, obs workerObservation) bool {
+	rule := firstNonEmpty(wall.Rule, classifyCLIAuthRule(wall.Reason))
 	delay := sp.authWallConfirmDelayLocked(targetKey, rule, now)
 	if delay < 0 {
-		sp.mu.Unlock()
 		return true
 	}
 	if sp.authWallPending == nil {
 		sp.authWallPending = map[string]authWallPendingHit{}
 	}
 	prev, ok := sp.authWallPending[targetKey]
-	if !ok || prev.paneID != paneID || prev.rule != rule || now.Sub(prev.lastAt) > authWallPendingStaleWindow {
+	if !ok || prev.paneID != paneID || prev.worker != obs || prev.rule != rule || now.Sub(prev.lastAt) > authWallPendingStaleWindow {
 		sp.authWallPending[targetKey] = authWallPendingHit{
 			paneID:       paneID,
+			worker:       obs,
 			rule:         rule,
 			firstAt:      now,
 			lastAt:       now,
 			confirmDelay: delay,
 		}
-		sp.mu.Unlock()
 		log.Printf("auth-wall candidate on %s (pane=%s rule=%s); awaiting %.1fs re-scan confirmation", targetKey, paneID, rule, delay.Seconds())
 		return false
 	}
@@ -587,12 +597,16 @@ func (sp *Super) confirmAuthWall(targetKey, paneID string, wall cliAuthWall, now
 	if now.Sub(prev.firstAt) < needed {
 		prev.lastAt = now
 		sp.authWallPending[targetKey] = prev
-		sp.mu.Unlock()
 		return false
 	}
 	delete(sp.authWallPending, targetKey)
-	sp.mu.Unlock()
 	return true
+}
+
+func (sp *Super) confirmWorkerAuthWall(obs workerObservation, paneID string, wall cliAuthWall, now time.Time) bool {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	return sp.observedWorkerLocked(obs) != nil && sp.confirmAuthWallLocked(obs.name, paneID, wall, now, obs)
 }
 
 type workerAuthCheckResult uint8
@@ -606,18 +620,25 @@ const (
 // evaluateWorkerAuthWall runs context-aware CLI auth-wall detection on screen
 // and gates termination through confirmAuthWall so startup, blocked, and live
 // watchdog paths share one source of truth.
-func (sp *Super) evaluateWorkerAuthWall(w *Worker, paneID, screen string, now time.Time, extraSpans ...string) (cliAuthWall, workerAuthCheckResult) {
-	if sp == nil || w == nil {
+func (sp *Super) evaluateWorkerAuthWall(obs workerObservation, paneID, screen string, now time.Time) (cliAuthWall, workerAuthCheckResult) {
+	sp.mu.Lock()
+	w := sp.observedWorkerLocked(obs)
+	if w == nil {
+		sp.mu.Unlock()
 		return cliAuthWall{}, workerAuthNone
 	}
-	wall, ok := detectCLIAuthWallEx(screen, sp.workerAuthDetectOptions(w, extraSpans...))
+	snapshot := Worker{Name: w.Name, Task: w.Task}
+	sp.mu.Unlock()
+	wall, ok := detectCLIAuthWallEx(screen, sp.workerAuthDetectOptions(&snapshot))
 	if !ok {
+		sp.mu.Lock()
+		if sp.observedWorkerLocked(obs) != nil {
+			delete(sp.authWallPending, obs.name)
+		}
+		sp.mu.Unlock()
 		return cliAuthWall{}, workerAuthNone
 	}
-	if paneID == "" {
-		paneID = w.PaneID
-	}
-	if sp.confirmAuthWall(w.Name, paneID, wall, now) {
+	if sp.confirmWorkerAuthWall(obs, firstNonEmpty(paneID, obs.paneID), wall, now) {
 		return wall, workerAuthConfirmed
 	}
 	return wall, workerAuthPending
@@ -625,11 +646,11 @@ func (sp *Super) evaluateWorkerAuthWall(w *Worker, paneID, screen string, now ti
 
 // handleWorkerScreenAuthWall evaluates screen for a CLI auth wall on w and
 // terminates the worker only once confirmAuthWall confirms persistence.
-func (sp *Super) handleWorkerScreenAuthWall(ctx context.Context, w *Worker, paneID, screen string, now time.Time, extraSpans ...string) (matched, confirmed bool) {
-	wall, res := sp.evaluateWorkerAuthWall(w, paneID, screen, now, extraSpans...)
+func (sp *Super) handleWorkerScreenAuthWall(obs workerObservation, paneID, screen string, now time.Time) (matched, confirmed bool) {
+	wall, res := sp.evaluateWorkerAuthWall(obs, paneID, screen, now)
 	switch res {
 	case workerAuthConfirmed:
-		sp.failWorkerCLIAuthWall(ctx, w, wall)
+		sp.failWorkerCLIAuthWall(obs, wall)
 		return true, true
 	case workerAuthPending:
 		return true, false
@@ -1062,6 +1083,13 @@ func (sp *Super) flushLocked(force bool, mutateSnap func(*State), applyOnSuccess
 		sp.saved.ensureMaps()
 	}
 	snap := cloneStateForFlush(sp.st)
+	for name, stop := range sp.workerStops {
+		if w := sp.st.Workers[name]; w != nil && w.generation == stop.ref.generation && w.stopEpoch == stop.ref.stopEpoch {
+			// A hub restart during close uses the last committed lifecycle.
+			// Normal pane reconciliation handles a workspace already closed.
+			restoreWorkerBeforeStopForFlush(snap.Workers[name], stop)
+		}
+	}
 	if mutateSnap != nil {
 		mutateSnap(snap)
 	}
@@ -2266,16 +2294,6 @@ func (sp *Super) workerMatchesGenerationLocked(name string, old *Worker, created
 	return cur, true
 }
 
-func (sp *Super) workerMatchesGeneration(name string, old *Worker, createdAt time.Time) bool {
-	if sp == nil || name == "" || old == nil {
-		return false
-	}
-	sp.mu.Lock()
-	_, ok := sp.workerMatchesGenerationLocked(name, old, createdAt)
-	sp.mu.Unlock()
-	return ok
-}
-
 func (sp *Super) feishuOwnerDisplayName() (string, bool) {
 	if sp == nil || sp.feishu == nil {
 		return "", false
@@ -2349,129 +2367,6 @@ func (sp *Super) activeThreadSubscribers(thread string) []string {
 		}
 	}
 	return active
-}
-
-type workerStateSnap struct {
-	lastReadEntryID string
-	labelByPane     map[string]string
-	labelByName     map[string]string
-	createdByPane   map[string]time.Time
-	createdByName   map[string]time.Time
-	errByPane       map[string]workerStatusOverlay
-	errByName       map[string]workerStatusOverlay
-	silencedByPane  map[string]bool
-	silencedByName  map[string]bool
-	activeByPane    map[string]activeWorkerPaneInfo
-	activeByName    map[string]activeWorkerPaneInfo
-}
-
-// workerStateSnapshot captures all active worker overlays and the persisted
-// read cursor needed by Server.stateFromSnapshot under a single sp.mu lock.
-func (sp *Super) workerStateSnapshot(pollNow time.Time) workerStateSnap {
-	if sp == nil {
-		return workerStateSnap{}
-	}
-	sp.mu.Lock()
-	defer sp.mu.Unlock()
-	if sp.st == nil {
-		return workerStateSnap{}
-	}
-	snap := workerStateSnap{
-		lastReadEntryID: sp.st.LastReadEntryID,
-	}
-	if len(sp.st.Workers) == 0 {
-		return snap
-	}
-	snap.silencedByPane, snap.silencedByName = sp.workerBlockedSilencedSetLocked(pollNow)
-	for _, w := range sp.st.Workers {
-		if w == nil || w.Ended {
-			continue
-		}
-		if lbl := cleanWorkerLabel(w.Label); lbl != "" {
-			if w.PaneID != "" {
-				if snap.labelByPane == nil {
-					snap.labelByPane = map[string]string{}
-				}
-				snap.labelByPane[w.PaneID] = lbl
-			}
-			if w.Name != "" {
-				if snap.labelByName == nil {
-					snap.labelByName = map[string]string{}
-				}
-				snap.labelByName[w.Name] = lbl
-			}
-		}
-		if !w.CreatedAt.IsZero() {
-			if w.PaneID != "" {
-				if snap.createdByPane == nil {
-					snap.createdByPane = map[string]time.Time{}
-				}
-				snap.createdByPane[w.PaneID] = w.CreatedAt
-			}
-			if w.Name != "" {
-				if snap.createdByName == nil {
-					snap.createdByName = map[string]time.Time{}
-				}
-				snap.createdByName[w.Name] = w.CreatedAt
-			}
-		}
-		if w.Status == "error" || w.Status == "retrying" {
-			staleMark, hasStale := sp.workerStaleWorking[w.Name]
-			overrideWorking := hasStale && (staleMark.paneID == "" || w.PaneID == "" || staleMark.paneID == w.PaneID)
-			ov := workerStatusOverlay{
-				Status:          w.Status,
-				LastError:       w.LastError,
-				RetryCount:      w.RetryCount,
-				OverrideWorking: overrideWorking,
-			}
-			if w.PaneID != "" {
-				if snap.errByPane == nil {
-					snap.errByPane = map[string]workerStatusOverlay{}
-				}
-				snap.errByPane[w.PaneID] = ov
-			}
-			if w.Name != "" {
-				if snap.errByName == nil {
-					snap.errByName = map[string]workerStatusOverlay{}
-				}
-				snap.errByName[w.Name] = ov
-			}
-		}
-		k := strings.TrimSpace(w.Kind)
-		if k != "" && !strings.EqualFold(k, "shell") {
-			st := strings.TrimSpace(w.Status)
-			if st == "" || st == "shell" {
-				st = "starting"
-			}
-			model, effort, run := resolveWorkerEffectiveRun(w)
-			info := activeWorkerPaneInfo{
-				Name:   w.Name,
-				Kind:   k,
-				Status: st,
-				Model:  model,
-				Effort: effort,
-				Run:    run,
-			}
-			if w.Name != "" {
-				if snap.activeByName == nil {
-					snap.activeByName = map[string]activeWorkerPaneInfo{}
-				}
-				snap.activeByName[w.Name] = info
-			}
-			if w.PaneID != "" {
-				if snap.activeByPane == nil {
-					snap.activeByPane = map[string]activeWorkerPaneInfo{}
-				}
-				snap.activeByPane[w.PaneID] = info
-				if w.Machine == "" {
-					if local, _ := split(w.PaneID); local != "" && local != w.PaneID {
-						snap.activeByPane[local] = info
-					}
-				}
-			}
-		}
-	}
-	return snap
 }
 
 func (sp *Super) notebookSnapshot(ctx context.Context, now time.Time, extraEntryIDs, extraTriggerIDs []string) (entries []*Entry, pending []PendingItem, workers []*Worker, timers []*Timer, pinnedTopics []string, memDir string, history messageHistory) {

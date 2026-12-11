@@ -47,13 +47,6 @@ type workerAPIError struct {
 	ContentBlocked bool
 }
 
-type workerStatusOverlay struct {
-	Status          string
-	LastError       string
-	RetryCount      int
-	OverrideWorking bool
-}
-
 // workerStaleWorkingMark tracks a worker whose herdr pane still reports
 // "working" (for example due to a leftover Braille spinner glyph in OSC title
 // after a mid-response API error) while the live terminal screen is idle on
@@ -1063,12 +1056,8 @@ func (sp *Super) localWorkerTailAPIError(w *Worker) (workerAPIError, bool) {
 
 	var errMsg, trPath, trFormat string
 	func() {
-		sp.transcriptsMu.Lock()
+		tr := sp.lockWorkerTranscript(*w, localPane, detail)
 		defer sp.transcriptsMu.Unlock()
-		if sp.transcripts == nil {
-			sp.transcripts = map[string]*transcript{}
-		}
-		tr := sp.s.transcriptFor(name, localPane, detail, sp.transcripts)
 		if tr == nil {
 			return
 		}
@@ -1198,7 +1187,7 @@ func (sp *Super) workerStalePane(paneOrName string) (string, bool) {
 // for w and delegates to handleWorkerAPIErrorLocked for bounded backoff retry
 // or terminal error transition + router notification. Caller holds sp.mu.
 func (sp *Super) handleWorkerStaleWorkingErrorLocked(w *Worker, paneID string, errInfo workerAPIError, screenHash string, now time.Time) {
-	if w == nil || errInfo.Message == "" {
+	if !sp.handleWorkerAPIErrorLocked(w, errInfo, errInfo.Message) {
 		return
 	}
 	sp.initWorkerRetryMapsLocked()
@@ -1214,7 +1203,6 @@ func (sp *Super) handleWorkerStaleWorkingErrorLocked(w *Worker, paneID string, e
 	delete(sp.workerWatchdog, w.Name)
 	delete(sp.lastScreen, w.Name)
 	delete(sp.workerReportState, w.Name)
-	sp.handleWorkerAPIErrorLocked(w, errInfo, errInfo.Message)
 }
 
 func (sp *Super) retryWaits() []time.Duration {
@@ -1248,28 +1236,22 @@ func (sp *Super) workerRetryWaitsFor(errInfo workerAPIError) []time.Duration {
 	return sp.retryWaits()
 }
 
-func (sp *Super) handleWorkerAPIErrorLocked(w *Worker, errInfo workerAPIError, summary string) {
-	if w == nil || w.Ended || w.Stopped || errInfo.Message == "" {
-		return
+func (sp *Super) handleWorkerAPIErrorLocked(w *Worker, errInfo workerAPIError, summary string) bool {
+	if !sp.workerAcceptsLiveEventLocked(w) || sp.isQuarantinedWorkerLocked(w) || errInfo.Message == "" {
+		return false
 	}
-	delete(sp.workerBgCheckAt, w.Name)
-	delete(sp.workerPendingAck, w.Name)
-	delete(sp.workerPromptAt, w.Name)
-	delete(sp.workerStartupWarned, w.Name)
-	sp.clearWorkerBlockedLocked(w.Name)
 	waits := sp.workerRetryWaitsFor(errInfo)
-	if errInfo.Retryable && !sp.st.Settings.Paused && w.RetryCount < len(waits) {
+	if errInfo.Retryable && !sp.st.Settings.Paused && w.RetryCount >= 0 && w.RetryCount < len(waits) &&
+		isAllowedWorkerStatusTransition(w.Status, workerStatusRetrying, workerTransitionAPIErrorRetry) {
 		wait := waits[w.RetryCount]
-		w.RetryCount++
-		w.LastError = errInfo.Message
-		w.IdleSince = nil
-		sp.transitionWorkerStatusLocked(w, workerStatusRetrying, workerTransitionAPIErrorRetry)
-		sp.scheduleWorkerRetryLocked(w.Name, wait, errInfo.Message)
+		if !sp.transitionWorkerAPIErrorLocked(w, errInfo.Message, true, wait) {
+			return false
+		}
 		sp.changedLocked()
 		log.Printf("worker %s: transient API error (%s); scheduling retry %d/%d in %s", w.Name, errInfo.Message, w.RetryCount, len(waits), wait)
-		return
+		return true
 	}
-	sp.failWorkerAPIErrorLocked(w, errInfo.Message, summary, w.RetryCount)
+	return sp.failWorkerAPIErrorLocked(w, errInfo.Message, summary, w.RetryCount)
 }
 
 func (sp *Super) fastSettleDelay() time.Duration {
@@ -1342,21 +1324,24 @@ func (sp *Super) cancelAllWorkerRetries() {
 	}
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
-	for name, t := range sp.workerRetryTimers {
-		sp.workerRetryGen[name]++
-		if t != nil {
-			t.Stop()
-		}
-		delete(sp.workerRetryTimers, name)
+	for name := range sp.workerRetryTimers {
+		sp.cancelWorkerRetryLocked(name)
 	}
-	clear(sp.workerRetryInFlight)
+	for name := range sp.workerRetryInFlight {
+		sp.cancelWorkerRetryLocked(name)
+	}
 	clear(sp.workerRetrySentAt)
 }
 
 func (sp *Super) scheduleWorkerRetryLocked(name string, wait time.Duration, errMsg string) {
-	if sp.st != nil && sp.isQuarantinedWorkerLocked(sp.st.Workers[name]) {
+	if sp.st == nil {
 		return
 	}
+	w := sp.st.Workers[name]
+	if !sp.workerCanRetryLocked(w) {
+		return
+	}
+	ref := sp.workerRefLocked(w)
 	sp.initWorkerRetryMapsLocked()
 	sp.workerRetryGen[name]++
 	gen := sp.workerRetryGen[name]
@@ -1369,45 +1354,65 @@ func (sp *Super) scheduleWorkerRetryLocked(name string, wait time.Duration, errM
 		wait = 0
 	}
 	sp.workerRetryTimers[name] = time.AfterFunc(wait, func() {
-		sp.runWorkerRetry(name, gen, errMsg)
+		sp.runWorkerRetry(ref, gen, errMsg)
 	})
 }
 
-func (sp *Super) runWorkerRetry(name string, gen uint64, errMsg string) {
+func (sp *Super) runWorkerRetry(ref workerRef, gen uint64, errMsg string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	name := ref.name
+
 	sp.mu.Lock()
 	if sp.workerRetryGen[name] != gen {
 		sp.mu.Unlock()
 		return
 	}
+	w := sp.workerForBindingLocked(ref)
+	for stop := sp.workerStopLocked(w); stop != nil; stop = sp.workerStopLocked(w) {
+		sp.mu.Unlock()
+		select {
+		case <-stop.done:
+		case <-ctx.Done():
+		}
+		sp.mu.Lock()
+		if sp.workerRetryGen[name] != gen {
+			sp.mu.Unlock()
+			return
+		}
+		w = sp.workerForBindingLocked(ref)
+		if w == nil || ctx.Err() != nil {
+			delete(sp.workerRetryTimers, name)
+			sp.mu.Unlock()
+			return
+		}
+	}
 	delete(sp.workerRetryTimers, name)
-	w := sp.st.Workers[name]
-	if w == nil || w.Ended || w.Hibernating || w.Status != "retrying" || sp.st.Settings.Paused {
+	if !sp.workerCanRetryLocked(w) || sp.s == nil || sp.s.herdr == nil {
 		sp.mu.Unlock()
 		return
 	}
-	sp.workerRetryInFlight[name] = true
+	ref = sp.workerRefLocked(w)
 	retryAttempt := w.RetryCount
 	staleMark, hasStale := sp.workerStaleWorking[name]
 	stalePane := ""
 	if hasStale && (staleMark.paneID == "" || w.PaneID == "" || staleMark.paneID == w.PaneID) {
 		stalePane = firstNonEmpty(staleMark.paneID, w.PaneID)
 	}
+	sp.workerRetryInFlight[name] = true
 	sp.mu.Unlock()
 
-	if sp.s == nil || sp.s.herdr == nil {
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	err := sp.s.herdr.Prompt(ctx, name, workerRetryPrompt)
+	err := sp.s.herdr.Prompt(ctx, firstNonEmpty(ref.paneID, stalePane, name), workerRetryPrompt)
 	var directHash string
 	if err != nil && stalePane != "" {
 		var he *HerdrError
-		if errors.As(err, &he) && (isAgentBlockedWorkingErr(he) || he.Code == "agent_not_ready") {
+		if errors.As(err, &he) && (isAgentBlockedWorkingErr(he) || he.Code == "agent_not_ready") && sp.workerRetryCurrent(ref, gen) {
 			if res, rerr := sp.s.herdr.Read(ctx, stalePane, "detection", "text", 0); rerr == nil {
 				directHash = progressHash(res.Text)
 			}
-			if derr := sp.s.herdr.PromptPaneDirect(ctx, stalePane, workerRetryPrompt); derr == nil {
+			if !sp.workerRetryCurrent(ref, gen) {
+				err = &HerdrError{Code: "agent_not_ready", Message: "worker binding changed during retry"}
+			} else if derr := sp.s.herdr.PromptPaneDirect(ctx, stalePane, workerRetryPrompt); derr == nil {
 				log.Printf("worker %s: auto-retry #%d recovered from stale working on %s via direct dispatch", name, retryAttempt, stalePane)
 				err = nil
 			} else {
@@ -1421,8 +1426,26 @@ func (sp *Super) runWorkerRetry(name string, gen uint64, errMsg string) {
 	if sp.workerRetryGen[name] != gen {
 		return
 	}
-	w = sp.st.Workers[name]
-	if w == nil || w.Ended || w.Hibernating || w.Status != "retrying" {
+	w = sp.workerForBindingLocked(ref)
+	for stop := sp.workerStopLocked(w); stop != nil; stop = sp.workerStopLocked(w) {
+		sp.mu.Unlock()
+		select {
+		case <-stop.done:
+		case <-ctx.Done():
+		}
+		sp.mu.Lock()
+		if sp.workerRetryGen[name] != gen {
+			return
+		}
+		if ctx.Err() != nil {
+			delete(sp.workerRetryInFlight, name)
+			return
+		}
+		w = sp.workerForBindingLocked(ref)
+	}
+	// An already submitted retry may finish while a failed stop is rolling
+	// back. Its result still belongs to this binding and retry generation.
+	if w == nil || w.Ended || w.Stopped || w.Hibernating || w.Status != "retrying" {
 		delete(sp.workerRetryInFlight, name)
 		return
 	}
@@ -1438,20 +1461,14 @@ func (sp *Super) runWorkerRetry(name string, gen uint64, errMsg string) {
 		sp.failWorkerAPIErrorLocked(w, errMsg, "", retryAttempt)
 		return
 	}
-	now := sp.now()
-	sp.initWorkerRetryMapsLocked()
-	sp.workerRetrySentAt[name] = now
-	sp.workerTurnAt[name] = now
-	if mark, ok := sp.workerStaleWorking[name]; ok {
-		mark.retriedAt = now
-		if directHash != "" {
-			mark.hash = directHash
-		}
-		sp.workerStaleWorking[name] = mark
-	}
-	sp.markWorkerPostReportWorkLocked(name)
-	sp.touchWorkerActivityLocked(name, now, true)
+	sp.recordWorkerRetrySentLocked(w, directHash, sp.now())
 	sp.changedLocked()
+}
+
+func (sp *Super) workerRetryCurrent(ref workerRef, gen uint64) bool {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	return sp.workerCanRetryLocked(sp.activeWorkerForRefLocked(ref)) && sp.workerRetryGen[ref.name] == gen
 }
 
 // failWorkerAPIErrorLocked transitions a worker into the explicit "error"
@@ -1459,23 +1476,14 @@ func (sp *Super) runWorkerRetry(name string, gen uint64, errMsg string) {
 // sidebar, and inline spawn status), and delivers a router trigger archived in
 // the inbox so Collie can take over, switch engines, or summarize for the human
 // in plain language — without injecting raw error cards into chat:main.
-func (sp *Super) failWorkerAPIErrorLocked(w *Worker, errMsg, summary string, retriesAttempted int) {
-	if w == nil || w.Ended || w.Stopped {
-		return
-	}
-	sp.cancelWorkerRetryLocked(w.Name)
-	delete(sp.workerBgCheckAt, w.Name)
-	delete(sp.workerPendingAck, w.Name)
-	delete(sp.workerPromptAt, w.Name)
-	delete(sp.workerStartupWarned, w.Name)
-	sp.clearWorkerBlockedLocked(w.Name)
+func (sp *Super) failWorkerAPIErrorLocked(w *Worker, errMsg, summary string, retriesAttempted int) bool {
 	errMsg = clip(strings.TrimSpace(errMsg), 200)
 	if errMsg == "" {
 		errMsg = "model API error"
 	}
-	w.LastError = errMsg
-	w.IdleSince = nil
-	sp.transitionWorkerStatusLocked(w, workerStatusError, workerTransitionAPIErrorFailed)
+	if !sp.transitionWorkerAPIErrorLocked(w, errMsg, false, 0) {
+		return false
+	}
 
 	retryNote := ""
 	if retriesAttempted > 0 {
@@ -1516,35 +1524,28 @@ func (sp *Super) failWorkerAPIErrorLocked(w *Worker, errMsg, summary string, ret
 	}
 	sp.ingestLocked("worker", w.Thread, w.Name, body, "", "", w.Name)
 	sp.changedLocked()
+	return true
 }
 
 // failWorkerCLIAuthWall cleanly terminates a worker pane stuck on an underlying
 // CLI sign-in wall or OAuth browser redirect so Collie never hangs in blocked/
 // working state, never tries to click OAuth with `collie answer`, and gives
 // both the Router and the UI a plain-language terminal login hint.
-func (sp *Super) failWorkerCLIAuthWall(ctx context.Context, w *Worker, wall cliAuthWall) {
-	if sp == nil || w == nil {
-		return
-	}
+func (sp *Super) failWorkerCLIAuthWall(obs workerObservation, wall cliAuthWall) {
 	sp.mu.Lock()
-	if cur := sp.st.Workers[w.Name]; cur != w || w.Stopped || w.Ended {
+	w := sp.observedWorkerLocked(obs)
+	if w == nil {
 		sp.mu.Unlock()
 		return
 	}
-	createdAt := w.CreatedAt
 	wsID, paneID, kind, name, thread := w.WorkspaceID, w.PaneID, w.Kind, w.Name, w.Thread
-	sp.clearWorkerEndedRuntimeLocked(name)
-	delete(sp.workerLastPrompts, name)
 	errMsg := formatWorkerCLIAuthError(kind)
-	w.LastError = errMsg
-	w.Note = errMsg
-	if w.Session == "" {
-		w.StartupFailed = true
-	}
 	now := sp.now()
-	w.markEnded(now)
-	w.IdleSince = &now
-	sp.transitionWorkerStatusLocked(w, workerStatusError, workerTransitionCLIAuthWall)
+	if !sp.endWorkerLocked(w, workerTransitionCLIAuthWall, paneID, wsID, w.WorkspaceHistory, errMsg, now) {
+		sp.mu.Unlock()
+		return
+	}
+	delete(sp.workerLastPrompts, name)
 	rule := firstNonEmpty(wall.Rule, classifyCLIAuthRule(wall.Reason))
 	sp.ingestLocked("worker", thread, name, formatWorkerCLIAuthTrigger(name, kind, rule), "", "", name)
 	sp.changedLocked()
@@ -1555,7 +1556,7 @@ func (sp *Super) failWorkerCLIAuthWall(ctx context.Context, w *Worker, wall cliA
 	}
 	closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if !sp.workerMatchesGeneration(name, w, createdAt) {
+	if !sp.workerRefCurrent(obs.workerRef) {
 		return
 	}
 	if wsID == "" && paneID != "" {
@@ -1566,15 +1567,13 @@ func (sp *Super) failWorkerCLIAuthWall(ctx context.Context, w *Worker, wall cliA
 			wsID = p.WorkspaceID
 		}
 	}
-	if !sp.workerMatchesGeneration(name, w, createdAt) {
+	if !sp.workerRefCurrent(obs.workerRef) {
 		return
 	}
 	if wsID != "" {
 		_ = sp.s.herdr.Call(closeCtx, "workspace.close", map[string]any{"workspace_id": wsID}, nil)
 	}
-	if sp.workerMatchesGeneration(name, w, createdAt) {
-		sp.s.herdr.ForgetName(name)
-	}
+	sp.forgetWorkerPaneName(obs.workerRef)
 	log.Printf("worker %s: stopped on underlying %s CLI sign-in wall (rule=%s)", name, kind, rule)
 }
 
@@ -1583,29 +1582,21 @@ func (sp *Super) failWorkerCLIAuthWall(ctx context.Context, w *Worker, wall cliA
 // loop that keeps the worker looking "working". It marks the worker as a
 // terminal, non-retryable error, interrupts and closes the pane, and hands the
 // Router a plain-language trigger to switch engines immediately.
-func (sp *Super) failWorkerHardQuota(ctx context.Context, w *Worker, msg string) {
-	if sp == nil || w == nil {
-		return
-	}
+func (sp *Super) failWorkerHardQuota(obs workerObservation, msg string) {
 	sp.mu.Lock()
-	if cur := sp.st.Workers[w.Name]; cur != w || w.Stopped || w.Ended {
+	w := sp.observedWorkerLocked(obs)
+	if w == nil {
 		sp.mu.Unlock()
 		return
 	}
-	createdAt := w.CreatedAt
 	wsID, paneID, kind, name, thread := w.WorkspaceID, w.PaneID, w.Kind, w.Name, w.Thread
-	sp.clearWorkerEndedRuntimeLocked(name)
-	delete(sp.workerLastPrompts, name)
 	errMsg := fmt.Sprintf("额度已耗尽：%s", clip(msg, 200))
 	now := sp.now()
-	w.markEnded(now)
-	w.LastError = errMsg
-	w.Note = errMsg
-	if w.Session == "" {
-		w.StartupFailed = true
+	if !sp.endWorkerLocked(w, workerTransitionHardQuota, paneID, wsID, w.WorkspaceHistory, errMsg, now) {
+		sp.mu.Unlock()
+		return
 	}
-	w.IdleSince = &now
-	sp.transitionWorkerStatusLocked(w, workerStatusError, workerTransitionHardQuota)
+	delete(sp.workerLastPrompts, name)
 	sp.ingestLocked("worker", thread, name, formatWorkerHardQuotaTrigger(name, kind, msg), "", "", name)
 	sp.changedLocked()
 	sp.mu.Unlock()
@@ -1615,14 +1606,14 @@ func (sp *Super) failWorkerHardQuota(ctx context.Context, w *Worker, msg string)
 	}
 	closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if !sp.workerMatchesGeneration(name, w, createdAt) {
+	if !sp.workerRefCurrent(obs.workerRef) {
 		return
 	}
 	if paneID != "" {
 		// Interrupt the CLI's own retry loop before tearing the pane down.
 		_ = sp.s.herdr.Call(closeCtx, "pane.send_keys", map[string]any{"pane_id": paneID, "keys": []string{"esc"}}, nil)
 	}
-	if !sp.workerMatchesGeneration(name, w, createdAt) {
+	if !sp.workerRefCurrent(obs.workerRef) {
 		return
 	}
 	if wsID == "" && paneID != "" {
@@ -1633,15 +1624,13 @@ func (sp *Super) failWorkerHardQuota(ctx context.Context, w *Worker, msg string)
 			wsID = p.WorkspaceID
 		}
 	}
-	if !sp.workerMatchesGeneration(name, w, createdAt) {
+	if !sp.workerRefCurrent(obs.workerRef) {
 		return
 	}
 	if wsID != "" {
 		_ = sp.s.herdr.Call(closeCtx, "workspace.close", map[string]any{"workspace_id": wsID}, nil)
 	}
-	if sp.workerMatchesGeneration(name, w, createdAt) {
-		sp.s.herdr.ForgetName(name)
-	}
+	sp.forgetWorkerPaneName(obs.workerRef)
 	log.Printf("worker %s: stopped on hard quota-exhausted 429 (kind=%s)", name, kind)
 }
 
@@ -1653,64 +1642,6 @@ func (sp *Super) workerReportedSinceLocked(w *Worker, turnAt time.Time, now time
 		return !w.ReportAt.Before(turnAt)
 	}
 	return now.Sub(w.ReportAt) <= 90*time.Second
-}
-
-// workerStatusOverrides returns active "error" / "retrying" status overlays
-// keyed by pane_id and worker name so GET /api/state never lets a raw herdr
-// "done"/"idle" pane status disguise a worker whose last turn ended on an API
-// error.
-func (sp *Super) workerStatusOverrides() (byPane, byName map[string]workerStatusOverlay) {
-	if sp == nil {
-		return nil, nil
-	}
-	sp.mu.Lock()
-	defer sp.mu.Unlock()
-	if sp.st == nil {
-		return nil, nil
-	}
-	for _, w := range sp.st.Workers {
-		if w == nil || w.Ended || (w.Status != "error" && w.Status != "retrying") {
-			continue
-		}
-		staleMark, hasStale := sp.workerStaleWorking[w.Name]
-		overrideWorking := hasStale && (staleMark.paneID == "" || w.PaneID == "" || staleMark.paneID == w.PaneID)
-		ov := workerStatusOverlay{Status: w.Status, LastError: w.LastError, RetryCount: w.RetryCount, OverrideWorking: overrideWorking}
-		if w.PaneID != "" {
-			if byPane == nil {
-				byPane = map[string]workerStatusOverlay{}
-			}
-			byPane[w.PaneID] = ov
-		}
-		if w.Name != "" {
-			if byName == nil {
-				byName = map[string]workerStatusOverlay{}
-			}
-			byName[w.Name] = ov
-		}
-	}
-	return byPane, byName
-}
-
-func (sp *Super) workerStatusOverrideForPane(pane string) (workerStatusOverlay, bool) {
-	if sp == nil || pane == "" {
-		return workerStatusOverlay{}, false
-	}
-	sp.mu.Lock()
-	defer sp.mu.Unlock()
-	if sp.st == nil {
-		return workerStatusOverlay{}, false
-	}
-	for _, w := range sp.st.Workers {
-		if w == nil || w.Ended || (w.Status != "error" && w.Status != "retrying") {
-			continue
-		}
-		if w.PaneID == pane || w.Name == pane {
-			staleMark, hasStale := sp.workerStaleWorking[w.Name]
-			overrideWorking := hasStale && (staleMark.paneID == "" || w.PaneID == "" || staleMark.paneID == w.PaneID || staleMark.paneID == pane)
-			return workerStatusOverlay{Status: w.Status, LastError: w.LastError, RetryCount: w.RetryCount, OverrideWorking: overrideWorking}, true
-		}
-	}
-	return workerStatusOverlay{}, false
 }
 
 // noteWorkerPrompted records an interactive manual prompt to a worker pane
@@ -1740,23 +1671,9 @@ func (sp *Super) noteWorkerPrompted(paneOrName string) {
 	if w == nil {
 		return
 	}
-	sp.cancelWorkerRetryLocked(w.Name)
-	sp.initWorkerRetryMapsLocked()
-	delete(sp.workerStaleWorking, w.Name)
-	delete(sp.workerBgCheckAt, w.Name)
-	sp.markWorkerPostReportWorkLocked(w.Name)
-	sp.workerPromptAt[w.Name] = now
-	sp.workerTurnAt[w.Name] = now
-	if w.Status == workerStatusError || w.Status == workerStatusRetrying || w.Status == workerStatusWaiting {
-		sp.clearWorkerBlockedLocked(w.Name)
-		delete(sp.workerStartupWarned, w.Name)
-		w.LastError = ""
-		w.RetryCount = 0
-		sp.transitionWorkerStatusLocked(w, workerStatusIdle, workerTransitionManualPrompt)
-		sp.changedLocked()
-	} else if w.RetryCount > 0 || w.LastError != "" {
-		w.LastError = ""
-		w.RetryCount = 0
+	before, retries, lastError := w.Status, w.RetryCount, w.LastError
+	if sp.transitionWorkerPromptLocked(w, workerTransitionManualPrompt, now) &&
+		(w.Status != before || w.RetryCount != retries || w.LastError != lastError) {
 		sp.changedLocked()
 	}
 }

@@ -257,15 +257,8 @@ func (s *Server) localSessions(ctx context.Context) map[string]paneSession {
 			}
 		case "codex":
 			if sess == "" {
-				if tt := codexTitlePart(a.TerminalTitle); cleanTitle(tt) != "" {
-					if id := s.codexIDByName(tt); id != "" {
-						if p, ok := s.canBindCodexTitleSession(local, deref(a.Cwd), id); ok {
-							txPath, txFormat = p, "codex"
-							sess = id
-							claimTranscript(p, local)
-						}
-					}
-				}
+				sess, txPath = s.codexSessionFromAgentTitle(a)
+				txFormat = "codex"
 			}
 			if sess == "" {
 				if p, f := s.findTranscript("codex", "", "", local, deref(a.Cwd)); p != "" {
@@ -336,6 +329,19 @@ func (s *Server) localSessions(ctx context.Context) map[string]paneSession {
 	return out
 }
 
+func (s *Server) codexSessionFromAgentTitle(a Agent) (session, transcript string) {
+	title := codexTitlePart(a.TerminalTitle)
+	if cleanTitle(title) == "" {
+		return "", ""
+	}
+	id := s.codexIDByName(title)
+	if p, ok := s.canBindCodexTitleSession(a.PaneID, deref(a.Cwd), id); ok {
+		claimTranscript(p, a.PaneID)
+		return id, p
+	}
+	return "", ""
+}
+
 func (s *Server) getTitles(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"sessions": s.titlesFor("", r.Context())})
 }
@@ -377,7 +383,11 @@ func forgetTitlePane(pane string) {
 	c.m = cp
 }
 
-func (s *Server) titlesFor(machine string, ctx context.Context) map[string]paneSession {
+func (s *Server) titlesFor(machine string, _ context.Context) map[string]paneSession {
+	return s.machineTitles(machine, true)
+}
+
+func (s *Server) machineTitles(machine string, waitForFirst bool) map[string]paneSession {
 	titles.Lock()
 	c := titles.by[machine]
 	if c == nil {
@@ -424,13 +434,14 @@ func (s *Server) titlesFor(machine string, ctx context.Context) map[string]paneS
 		}
 		titles.Unlock()
 	}
-	if m == nil {
+	if m == nil && waitForFirst {
 		load() // first time: worth the wait
 		titles.Lock()
 		m = c.m
 		titles.Unlock()
 		return m
 	}
+	// Refresh the shared cache independently of the requesting tick or HTTP call.
 	go load()
 	return m
 }

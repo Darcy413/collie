@@ -755,7 +755,7 @@ func TestWorkerCLIAuthWallFailsCleanly(t *testing.T) {
 		sp.mu.Unlock()
 
 		// First call arms re-scan confirmation without emitting blocked/collie-answer noise.
-		sp.workerSettled(ctx, w, true, "blocked", now, false, false)
+		sp.testSettleWorker(ctx, w, true, "blocked", false)
 
 		sp.mu.Lock()
 		status1, ended1 := w.Status, w.Ended
@@ -768,7 +768,7 @@ func TestWorkerCLIAuthWallFailsCleanly(t *testing.T) {
 
 		// Second call after confirm window confirms and fails cleanly without collie answer.
 		now = now.Add(3 * time.Second)
-		sp.workerSettled(ctx, w, true, "blocked", now, false, false)
+		sp.testSettleWorker(ctx, w, true, "blocked", false)
 
 		sp.mu.Lock()
 		status := w.Status

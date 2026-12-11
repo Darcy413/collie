@@ -178,19 +178,12 @@ func (s *Server) superSend(w http.ResponseWriter, r *http.Request) {
 	if body.Thread == "" {
 		body.Thread = wk.Thread
 	}
-	t := sp.ingestLocked("router", body.Thread, routerName, body.Text, "", body.To, "")
-	sp.cancelWorkerRetryLocked(body.To)
-	delete(sp.workerStaleWorking, body.To)
-	if wk.Status == workerStatusRetrying || wk.Status == workerStatusError {
-		sp.clearWorkerBlockedLocked(body.To)
-		delete(sp.workerBgCheckAt, body.To)
-		delete(sp.workerStartupWarned, body.To)
-		wk.LastError = ""
-		wk.RetryCount = 0
-		sp.transitionWorkerStatusLocked(wk, workerStatusIdle, workerTransitionManualSend)
-		sp.changedLocked()
+	if wk.Hibernating {
+		sp.recordWorkerActivityLocked(wk.Name, sp.now())
+	} else {
+		sp.transitionWorkerPromptLocked(wk, workerTransitionManualSend, sp.now())
 	}
-	sp.touchWorkerActivityLocked(body.To, time.Now(), true)
+	t := sp.ingestLocked("router", body.Thread, routerName, body.Text, "", body.To, "")
 	sp.mu.Unlock()
 	writeJSON(w, 202, map[string]any{"trigger": t.ID, "status": "queued"})
 }
@@ -210,14 +203,13 @@ func (s *Server) superReport(w http.ResponseWriter, r *http.Request) {
 		if _, d := s.identity(r); d != nil && d.Kind == "machine" {
 			body.Pane = join(body.Pane, d.ID)
 		}
-		name = s.sup.workerByPane(body.Pane)
 	}
-	if name == "" {
-		writeJSON(w, 400, map[string]any{"error": "could not tell which worker you are; pass --worker <name>"})
-		return
-	}
-	if err := s.sup.Report(name, strings.TrimSpace(body.Text)); err != nil {
-		writeJSON(w, 404, map[string]any{"error": err.Error()})
+	if err := s.sup.reportWorker(name, body.Pane, strings.TrimSpace(body.Text)); err != nil {
+		code := http.StatusNotFound
+		if err == errWorkerReportUnknownPane {
+			code = http.StatusBadRequest
+		}
+		writeJSON(w, code, map[string]any{"error": err.Error()})
 		return
 	}
 	writeJSON(w, 200, map[string]any{"ok": true})
@@ -278,14 +270,10 @@ func (s *Server) superAnswer(w http.ResponseWriter, r *http.Request) {
 	sp := s.sup
 	sp.mu.Lock()
 	wk := sp.st.Workers[body.Worker]
-	var paneID, workerName, workerThread string
-	var wkCreatedAt time.Time
-	valid := wk != nil && !wk.Ended && !wk.Stopped && wk.PaneID != ""
+	var ref workerRef
+	valid := wk != nil && !wk.Ended && !wk.Stopped && !wk.Hibernating && wk.PaneID != ""
 	if valid {
-		paneID = wk.PaneID
-		workerName = wk.Name
-		workerThread = wk.Thread
-		wkCreatedAt = wk.CreatedAt
+		ref = sp.workerRefLocked(wk)
 	}
 	sp.mu.Unlock()
 	if !valid {
@@ -293,6 +281,7 @@ func (s *Server) superAnswer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	label := "Esc"
+	paneID := ref.paneID
 	var err error
 	if strings.EqualFold(strings.TrimSpace(body.Choice), "esc") {
 		// Always allow escaping non-standard submenus/banners (e.g. Codex hooks
@@ -318,6 +307,10 @@ func (s *Server) superAnswer(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 400, map[string]any{"error": "no single choice matches " + strconv.Quote(body.Choice), "choices": list})
 			return
 		}
+		if !sp.activeWorkerRefCurrent(ref) {
+			writeJSON(w, 409, map[string]any{"error": "worker state changed before answer"})
+			return
+		}
 		label, err = strings.Join(strings.Fields(c.Label), " "), sp.choose(r.Context(), paneID, c)
 	}
 	if err != nil {
@@ -325,9 +318,9 @@ func (s *Server) superAnswer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sp.mu.Lock()
-	if cur, ok := sp.workerMatchesGenerationLocked(workerName, wk, wkCreatedAt); ok && !cur.Ended && !cur.Stopped {
+	if cur := sp.activeWorkerForRefLocked(ref); cur != nil {
 		sp.noteAnsweredLocked(cur)
-		sp.addEntryLocked("event", workerThread, "替 "+workerName+" 选了："+clip(label, 80), workerName, "info")
+		sp.addEntryLocked("event", cur.Thread, "替 "+cur.Name+" 选了："+clip(label, 80), cur.Name, "info")
 	}
 	sp.mu.Unlock()
 	writeJSON(w, 200, map[string]any{"ok": true, "picked": label})
@@ -465,14 +458,11 @@ func (s *Server) superWorker(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "unknown worker"})
 		return
 	}
-	cp := cloneWorker(wk)
-	normalizeWorkerViewMeta(cp)
+	cp := cloneWorkerForDisplay(wk, sp.workerDisplayStatusLocked(wk, "", sp.now()))
 	cp.TaskClipped = false
 	cp.LastReportClipped = false
 	cp.LastErrorClipped = false
 	cp.NoteClipped = false
-	silencedByPane, silencedByName := sp.workerBlockedSilencedSetLocked(sp.now())
-	cp.AskSilenced = !cp.Ended && cp.Status == "blocked" && (silencedByPane[cp.PaneID] || silencedByName[cp.Name])
 	sp.mu.Unlock()
 
 	ended := s.findEndedForWorker(cp)

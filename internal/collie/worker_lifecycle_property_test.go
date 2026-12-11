@@ -531,6 +531,9 @@ func wlPropAssertInvariants(
 		if cur != rec.ptr {
 			t.Fatalf("seed=%d step=%d (%s): active slot %q pointer mismatch (want gen #%d)", seed, step, opDesc, name, rec.genID)
 		}
+		if errs := sp.checkWorkerStatusInvariantsLocked(cur); len(errs) > 0 {
+			t.Fatalf("seed=%d step=%d (%s): %s#%d violated FSM invariants: %v", seed, step, opDesc, name, rec.genID, errs)
+		}
 		if cur.Stopped {
 			// A completed stop must leave no pane/ws pointers, no thread
 			// subscriptions, no queued single-target triggers, no spawn handle,
@@ -858,13 +861,14 @@ func TestWorkerLifecyclePropertyStateMachine(t *testing.T) {
 					// must be a strict no-op and never affect the live generation.
 					for _, old := range gens {
 						if old.everReplaced {
-							if finalized := sp.finalizeHibernatedWorker(old.name, old.ptr, old.createdAt, "stale-gc", false, clk.now()); finalized {
+							ref := sp.testWorkerObservation(old.ptr).workerRef
+							if finalized := sp.finalizeHibernatedWorker(ref, "stale-gc", false, clk.now()); finalized {
 								t.Fatalf("seed=%d step=%d: stale finalizeHibernatedWorker succeeded for replaced gen %s#%d",
 									seed, step, old.name, old.genID)
 							}
-							sp.abortWorkerHibernation(old.name, old.ptr, old.createdAt, true, clk.now())
-							sp.reconcileHibernatingWorker(ctx, gcReconcile{name: old.name, worker: old.ptr, createdAt: old.createdAt, alive: false}, clk.now())
-							sp.failStartingWorker(ctx, old.ptr, "stale startup timeout", "", true, clk.now())
+							sp.abortWorkerHibernation(ref, true, clk.now())
+							sp.reconcileHibernatingWorker(ctx, gcReconcile{ref: ref, alive: false}, clk.now())
+							sp.failStartingWorker(ref, "stale startup timeout", "", true, clk.now())
 							break
 						}
 					}

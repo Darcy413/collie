@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"maps"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -67,6 +68,7 @@ type broadcasterRunState struct {
 	lastSuperBuilt   bool
 	lastSuperGen     uint64
 	lastSuperLive    superLiveDigest
+	lastWorkerView   map[string]workerPaneDisplay
 	lastTasksSig     string
 	lastSuperHasTTL  bool
 	lastSuperBuildAt time.Time
@@ -78,6 +80,7 @@ func jsonContentETag(b []byte) string {
 }
 
 type herdrSnapshot struct {
+	at       time.Time
 	ws       []Workspace
 	wsErr    error
 	panes    []Pane
@@ -94,7 +97,10 @@ func (s *Server) fetchHerdrSnapshot(ctx context.Context) herdrSnapshot {
 		err := errors.New("herdr unavailable")
 		return herdrSnapshot{wsErr: err, panesErr: err}
 	}
-	var snap herdrSnapshot
+	snap := herdrSnapshot{at: time.Now()}
+	if s.sup != nil {
+		snap.at = s.sup.now()
+	}
 	var wg sync.WaitGroup
 	wg.Add(3)
 	go func() {
@@ -303,21 +309,28 @@ func (b *stateBroadcaster) refresh(ctx context.Context, s *Server, runGen uint64
 		hasState  bool
 		stateJSON []byte
 	)
+	now := time.Now()
+	var workers workerStateSnap
 	if s.sup != nil {
-		curGen := s.sup.sseGeneration()
+		now = s.sup.now()
+		workerLive := hsnap.workerLiveSnapshot()
+		if kind == refreshTick {
+			workers = s.workerStateSnapshot(workerLive, now)
+		}
 		curDigest := computeSuperLiveDigest(rs.lastLive)
 		curTasksSig := memoryTasksDirSig(s.sup.memDir())
-		now := s.sup.now()
 		rebuildSuper := kind != refreshTick || !rs.lastSuperBuilt || rs.lastSuperHasTTL ||
-			curGen != rs.lastSuperGen || curDigest != rs.lastSuperLive || curTasksSig != rs.lastTasksSig ||
+			workers.generation != rs.lastSuperGen || curDigest != rs.lastSuperLive || curTasksSig != rs.lastTasksSig ||
+			!maps.Equal(workers.byPane, rs.lastWorkerView) ||
 			now.Sub(rs.lastSuperBuildAt) >= superResyncInterval || now.Before(rs.lastSuperBuildAt)
 		if rebuildSuper {
-			sv := s.superStateWithLiveOpts(qctx, rs.lastLive, superStateOpts{})
+			sv := s.superStateFromLive(qctx, rs.lastLive, workerLive, superStateOpts{}, &workers)
 			superJSON, _ = json.Marshal(sv)
 			hasSuper = true
 			rs.lastSuperBuilt = true
-			rs.lastSuperGen = curGen
+			rs.lastSuperGen = workers.generation
 			rs.lastSuperLive = curDigest
+			rs.lastWorkerView = workers.byPane
 			rs.lastTasksSig = sv.TasksSig
 			rs.lastSuperHasTTL = superViewHasEphemeralTTL(&sv)
 			rs.lastSuperBuildAt = now
@@ -337,7 +350,7 @@ func (b *stateBroadcaster) refresh(ctx context.Context, s *Server, runGen uint64
 		}
 	}
 	if s.herdr != nil && haveHerdr {
-		stateJSON, _ = json.Marshal(s.stateFromSnapshotWithPrune(qctx, hsnap, prune))
+		stateJSON, _ = json.Marshal(s.stateFromSnapshotWithWorkers(qctx, hsnap, prune, workers, now))
 		hasState = true
 		b.stateBuilds.Add(1)
 	}

@@ -1045,7 +1045,7 @@ func TestWorkerGCCreatedByNormalizationAndEmergencySweep(t *testing.T) {
 	sp3.st.Workers = map[string]*Worker{"wk-starting": startW, "wk-idle-optout": idleW}
 	_, spCancel := context.WithCancel(context.Background())
 	defer spCancel()
-	sp3.registerWorkerSpawnLocked(startW, spCancel)
+	sp3.registerWorkerSpawnLocked(sp3.workerRefLocked(startW), spCancel)
 
 	live3, ans3, _ := sp3.liveAgentsWithStatus(ctx)
 	// First: WorkerIdleGCMinutes=-1 disables emergency hibernation completely.

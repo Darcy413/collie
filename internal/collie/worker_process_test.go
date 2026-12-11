@@ -111,7 +111,7 @@ func TestWorkerGCLocalProcessAndExplicitStop(t *testing.T) {
 	sp.workerBaseline[w.Name] = workerTurnBaseline{deliveredAt: now, resumed: true}
 	sp.workerTurnAt[w.Name] = now
 	sp.mu.Unlock()
-	sp.workerSettled(ctx, w, false, workerStatusIdle, now, false, false)
+	sp.testSettleWorker(ctx, w, false, workerStatusIdle, false)
 	if w.Status != workerStatusWaiting || len(sp.st.Triggers) != 0 {
 		t.Fatalf("settled with a live child: status=%s triggers=%+v", w.Status, sp.st.Triggers)
 	}

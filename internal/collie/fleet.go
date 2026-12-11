@@ -191,7 +191,13 @@ func (h *Herdr) MachineHerdrOK(id string) bool {
 // AgentsWithStatus returns all agents plus the set of machine IDs whose herdr
 // answered this exact call ("" for the hub's local machine).
 func (h *Herdr) AgentsWithStatus(ctx context.Context) ([]Agent, map[string]bool, error) {
-	raw, answered, err := h.fanOutWithStatus(ctx, "agent.list")
+	return h.listAgents(ctx, false, true)
+}
+
+// listAgents lets the ticks take a presence snapshot without reading every
+// pane's screen. They correct the status of each pane when they service it.
+func (h *Herdr) listAgents(ctx context.Context, localOnly, probeScreens bool) ([]Agent, map[string]bool, error) {
+	raw, answered, err := h.listWithStatus(ctx, "agent.list", localOnly, probeScreens)
 	if err != nil {
 		return nil, answered, err
 	}
@@ -202,6 +208,33 @@ func (h *Herdr) AgentsWithStatus(ctx context.Context) ([]Agent, map[string]bool,
 		return nil, answered, err
 	}
 	return r.Agents, answered, nil
+}
+
+func (h *Herdr) workspacesOnMachine(ctx context.Context, machine string) ([]Workspace, error) {
+	mc, err := h.machine(machine)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := mc.conn.call(ctx, "workspace.list", nil)
+	if err != nil {
+		return nil, err
+	}
+	if machine != "" {
+		raw = suffixIDs(raw, machine)
+	}
+	var r struct {
+		Workspaces []Workspace `json:"workspaces"`
+	}
+	err = json.Unmarshal(raw, &r)
+	return r.Workspaces, err
+}
+
+func (h *Herdr) listTickResources(ctx context.Context, method string, out any) (map[string]bool, error) {
+	raw, answered, err := h.listWithStatus(ctx, method, false, false)
+	if err != nil {
+		return answered, err
+	}
+	return answered, json.Unmarshal(raw, out)
 }
 
 type askCheck struct {
@@ -227,6 +260,8 @@ func (h *Herdr) probeScreenStatus(ctx context.Context, pane string) askCheck {
 	if res, err := h.Read(ctx, pane, "detection", "text", 0); err == nil {
 		next.asks = screenAsks(res.Text)
 		next.bgShell = hasClaudeBackgroundShell(res.Text)
+	} else if ctx.Err() != nil {
+		return next
 	}
 	h.mu.Lock()
 	if h.asks == nil {
@@ -251,22 +286,28 @@ func (h *Herdr) fixStatus(ctx context.Context, item map[string]any) bool {
 	pane, _ := item["pane_id"].(string)
 	st, _ := item["agent_status"].(string)
 	kind, _ := item["agent"].(string)
+	if corrected := h.screenStatus(ctx, pane, st, kind); corrected != st {
+		item["agent_status"] = corrected
+		return true
+	}
+	return false
+}
+
+func (h *Herdr) screenStatus(ctx context.Context, pane, st, kind string) string {
 	checkAsks := st == "idle" || st == "unknown" || st == "starting"
 	isClaude := isClaudeAgentKind(kind)
 	checkBg := isClaude && (st == "idle" || st == "done")
 	if pane == "" || kind == "" || (!checkAsks && !checkBg) {
-		return false
+		return st
 	}
 	probe := h.probeScreenStatus(ctx, pane)
 	if checkAsks && probe.asks {
-		item["agent_status"] = "blocked"
-		return true
+		return "blocked"
 	}
 	if checkBg && probe.bgShell {
-		item["agent_status"] = "working"
-		return true
+		return "working"
 	}
-	return false
+	return st
 }
 
 // LoadNames restores remembered agent names and sets how to persist them.
@@ -336,10 +377,22 @@ func (h *Herdr) ForgetPane(pane string) {
 // ForgetName clears cached name→pane mappings for name (e.g. when closing a
 // router or dream workspace) so a subsequent lookup never targets a stale pane.
 func (h *Herdr) ForgetName(name string) {
+	h.forgetName(name, "", false)
+}
+
+func (h *Herdr) forgetWorkerName(name, pane string) {
+	h.forgetName(name, pane, true)
+}
+
+func (h *Herdr) forgetName(name, pane string, checkPane bool) {
 	if h == nil || name == "" {
 		return
 	}
 	h.mu.Lock()
+	if checkPane && h.names[name] != "" && h.names[name] != pane {
+		h.mu.Unlock()
+		return
+	}
 	delete(h.names, name)
 	changed := false
 	for pane, n := range h.named {
@@ -695,8 +748,15 @@ func (h *Herdr) fanOut(ctx context.Context, method string) (json.RawMessage, err
 }
 
 func (h *Herdr) fanOutWithStatus(ctx context.Context, method string) (json.RawMessage, map[string]bool, error) {
+	return h.listWithStatus(ctx, method, false, true)
+}
+
+func (h *Herdr) listWithStatus(ctx context.Context, method string, localOnly, probeScreens bool) (json.RawMessage, map[string]bool, error) {
 	key := map[string]string{"workspace.list": "workspaces", "pane.list": "panes", "agent.list": "agents"}[method]
-	ms := h.Machines()
+	ms := []Machine{{Local: true}}
+	if !localOnly {
+		ms = h.Machines()
+	}
 	type res struct {
 		id    string
 		items []json.RawMessage
@@ -781,7 +841,7 @@ func (h *Herdr) fanOutWithStatus(ctx context.Context, method string) (json.RawMe
 	for _, m := range ms { // stable order: hub machine first
 		merged = append(merged, byMachine[m.ID]...)
 	}
-	if method == "agent.list" || method == "pane.list" {
+	if probeScreens && (method == "agent.list" || method == "pane.list") {
 		for i, it := range merged {
 			var a map[string]any
 			if json.Unmarshal(it, &a) == nil && h.fixStatus(ctx, a) {
@@ -792,6 +852,13 @@ func (h *Herdr) fanOutWithStatus(ctx context.Context, method string) (json.RawMe
 	if method == "agent.list" {
 		names := map[string]string{}
 		h.mu.Lock()
+		if localOnly || !probeScreens {
+			for name, pane := range h.names {
+				if (localOnly && machineOf(pane) != "") || (!localOnly && isHubSystemName(name)) {
+					names[name] = pane
+				}
+			}
+		}
 		for i, it := range merged {
 			var a map[string]any
 			if json.Unmarshal(it, &a) != nil {
@@ -808,6 +875,9 @@ func (h *Herdr) fanOutWithStatus(ctx context.Context, method string) (json.RawMe
 				// Router and Dream are strictly Hub-local system sessions: never let a
 				// leftover same-named pane on a remote node hijack Hub routing.
 				if isHubSystemName(name) && !isHubLocalPane(pane) {
+					continue
+				}
+				if !localOnly && !probeScreens && isHubSystemName(name) {
 					continue
 				}
 				names[name] = pane
@@ -912,16 +982,56 @@ func suffixIDs(raw json.RawMessage, machine string) json.RawMessage {
 
 // streamDialer opens a fresh multiplexed stream for one purpose on a node.
 func streamDialer(open func() (net.Conn, error), kind string) func(ctx context.Context) (net.Conn, error) {
+	// yamux Open has its own timeout and cannot be interrupted by ctx.
+	// Keep at most one such open per dialer when callers give up waiting.
+	opening := make(chan struct{}, 1)
+	type result struct {
+		conn net.Conn
+		err  error
+	}
 	return func(ctx context.Context) (net.Conn, error) {
-		c, err := open()
-		if err != nil {
+		select {
+		case opening <- struct{}{}:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		if err := ctx.Err(); err != nil {
+			<-opening
 			return nil, err
 		}
-		if _, err := c.Write([]byte(kind + "\n")); err != nil {
-			c.Close()
-			return nil, err
+		ready := make(chan result)
+		go func() {
+			defer func() { <-opening }()
+			c, err := open()
+			if err == nil {
+				err = ctx.Err()
+				if err == nil {
+					conn := c
+					stop := context.AfterFunc(ctx, func() { _ = conn.SetWriteDeadline(time.Now()) })
+					_, err = conn.Write([]byte(kind + "\n"))
+					if !stop() && err == nil {
+						err = ctx.Err()
+					}
+				}
+			}
+			if err != nil && c != nil {
+				c.Close()
+				c = nil
+			}
+			select {
+			case ready <- result{conn: c, err: err}:
+			case <-ctx.Done():
+				if c != nil {
+					c.Close()
+				}
+			}
+		}()
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case r := <-ready:
+			return r.conn, r.err
 		}
-		return c, nil
 	}
 }
 
