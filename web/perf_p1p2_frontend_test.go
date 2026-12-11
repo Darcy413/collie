@@ -15,8 +15,8 @@ import (
 // never passes fake DOM trees to node:assert/strict):
 //   - P1a: single-rAF read-before-write batching for syncCollieTopHeight +
 //     applySuperUnreadAnchorScroll + focus; zero .side.offsetWidth read during
-//     syncNotebookVisibility; cold-start notebook reveal skips runNotebookMorph
-//     while keeping pure-opacity .is-np-reveal and preserving interactive morph.
+//     syncNotebookVisibility; cold-start notebook reveal keeps pure-opacity
+//     .is-np-reveal with zero WAAPI morph calls.
 //   - P1b: cold boot hides .side-scroll via .is-side-hydrating until initial
 //     state/ext/history settle, then reveals via pure opacity (.is-side-reveal).
 //   - P1c: /api/super/peers singleflight deduplication across cold-boot callers;
@@ -405,7 +405,7 @@ function buildSandbox(opts = {}) {
     // Flush initial no-notes-anim rAFs
     env.flushRAF(); env.flushRAF();
 
-    // Cold-start skeleton -> first real data skips runNotebookMorph (0 WAAPI calls) while clearing cold-hydrating
+    // Cold-start skeleton -> first real data uses pure CSS (0 WAAPI calls) while clearing cold-hydrating
     env.resetMorphAnimCalls();
     env.T.setNotebookData({
       date: "2026-12-10",
@@ -415,13 +415,14 @@ function buildSandbox(opts = {}) {
       timers: [{ id: "tm1", spec: "daily 09:00", text: "Check", next_run: "2026-12-11T09:00:00Z" }],
     });
     env.T.renderNotebook({ smooth: true });
-    assert.equal(env.getMorphAnimCalls(), 0, "P1a: cold-start first real notebook render skips runNotebookMorph WAAPI measurement");
+    assert.equal(env.getMorphAnimCalls(), 0, "P1a: cold-start first real notebook render makes zero WAAPI morph calls");
     assert.equal(env.notesPane.classList.contains("is-np-cold-hydrating"), false, "P1a/P1b: first real notebook data reveals #notes-pane cleanly");
 
-    // Interactive expand STILL runs runNotebookMorph
+    // Interactive expand updates state via pure CSS (0 WAAPI morph calls)
     env.notesPane._rect = { top: 70, left: 1140, right: 1396, bottom: 390, width: 256, height: 320 };
     env.T.setNotesExpanded(true);
     assert.equal(env.notesPane.classList.contains("is-expanded"), true, "P1a: interactive expand updates state");
+    assert.equal(env.getMorphAnimCalls(), 0, "P1a: interactive expand uses pure CSS with zero WAAPI morph calls");
 
     // Single-rAF read-before-write batching for syncCollieTopHeight + applySuperUnreadAnchorScroll + focus
     env.ops.length = 0;

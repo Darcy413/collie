@@ -244,7 +244,7 @@ ctx.window = ctx; ctx.self = ctx; ctx.globalThis = ctx;
 vm.createContext(ctx);
 vm.runInContext(i18nSrc, ctx, { filename: "web/i18n.js" });
 
-const probe = "\nwindow.__P2 = { renderMemoryHTML, renderMemoryView, cancelMemoryDeferredRender, wdDesktopTailGroups, mountWdThread, setView: (v) => { view = v; }, setAutoTab: (t) => { autoTab = t; }, setMemEditing: (b) => { memEditing = !!b; }, setActiveWorker: (k) => { activeWorkerKey = k; }, setGlideOpen: (d) => { _drawerGlideState = d; } };\n";
+const probe = "\nwindow.__P2 = { renderMemoryHTML, renderMemoryView, cancelMemoryDeferredRender, wdDesktopTailGroups, mountWdThread, setView: (v) => { view = v; }, setAutoTab: (t) => { autoTab = t; }, setMemEditing: (b) => { memEditing = !!b; }, setActiveWorker: (k) => { activeWorkerKey = k; } };\n";
 vm.runInContext(appSrc.replace(/\}\)\(\);\s*$/, probe + "})();\n"), ctx, { filename: "web/app.js" });
 const T = ctx.__P2;
 
@@ -341,7 +341,6 @@ for (let i = 1; i <= 12; i++) {
 }
 T.setView("collie");
 T.setActiveWorker("worker-r1");
-T.setGlideOpen(null); // Post-glide cold open
 wd._sig = "";
 wd._chunking = false;
 wd._backfilling = false;
@@ -350,27 +349,13 @@ wd.scrollHeight = 1600; // 2 rich turns already fill viewport
 timers.clear();
 
 T.mountWdThread(turns12, "empty", { cacheKey: "h:r1", rawSig: "sig-r1", allowReveal: true });
-assert.equal(wd._turnCount, 2, "desktop post-glide cold open mounts only 2 trailing turns on Frame 1");
+assert.equal(wd._turnCount, 2, "desktop cold open mounts only 2 trailing turns on Frame 1");
 assert.equal(wd._chunking, true, "desktop cold open enters progressive backfill for remaining 10 turns");
 
 drainTimers(30);
 assert.equal(wd._turnCount, 12, "backfill completes all 12 turns");
 assert.equal(wd._chunking, false, "chunking clears after backfill finishes");
 assert.ok(wd._appends.length >= 5 && wd._appends.every((a) => a.turns <= 2), "each backfill slice prepends at most 2 turns (got " + JSON.stringify(wd._appends) + ")");
-
-// Desktop mid-glide open defers backfill until _onDesktopGlideSettled
-wd._sig = "";
-wd._chunking = false;
-wd._backfilling = false;
-timers.clear();
-T.setGlideOpen({ drawerEl: wdDrawer, kind: "open" });
-T.mountWdThread(turns12, "empty", { cacheKey: "h:r1-g", rawSig: "sig-r1-g", allowReveal: false });
-assert.equal(wd._turnCount, 2, "desktop mid-glide open mounts only 2 trailing turns");
-assert.equal(typeof wdDrawer._onDesktopGlideSettled, "function", "desktop mid-glide registers post-glide backfill callback");
-T.setGlideOpen(null);
-wdDrawer._onDesktopGlideSettled();
-drainTimers(30);
-assert.equal(wd._turnCount, 12, "post-glide callback backfills all 12 turns");
 
 console.log("OK: all 3 CDP P2 polish perf contracts verified");
 `

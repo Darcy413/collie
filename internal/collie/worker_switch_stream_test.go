@@ -620,7 +620,7 @@ function createHarness({ desktop = true } = {}) {
     "    setView: (v, cur = null) => { view = v; current = cur; },",
     "    setState: (s) => { state = { ok: true, machines: [], agents: [], shells: [], ...s }; },",
     "    setSup: (s) => { sup = { router: { alive: true, status: 'idle' }, entries: [], workers: [], ...s }; },",
-    "    fireDesktopGlideSettled: () => { finishDrawerGlide(true); },",
+    "    fireDesktopGlideSettled: () => {},",
     "  };",
     "})();",
   ].join("\n");

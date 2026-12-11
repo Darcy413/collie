@@ -14,8 +14,6 @@
   --np-border: var(--line);
   --np-shadow: 0 1px 2px rgba(0, 0, 0, .03), 0 8px 24px rgba(0, 0, 0, .06);
   --np-shadow-exp: 0 2px 6px rgba(0, 0, 0, .04), 0 12px 32px rgba(0, 0, 0, .085);
-  --np-inset-hl: none;
-  --np-inset-hl-exp: none;
   --np-ease: cubic-bezier(.24, .82, .30, 1);
   --np-ease-close: cubic-bezier(.28, .76, .28, 1);
   --np-ease-fade: cubic-bezier(.22, .61, .36, 1);
@@ -44,8 +42,6 @@
   --np-bg: color-mix(in srgb, var(--fg) 4.5%, var(--bg));
   --np-shadow: inset 0 1px 0 rgba(255, 255, 255, .045), 0 2px 6px rgba(0, 0, 0, .28), 0 12px 28px rgba(0, 0, 0, .36);
   --np-shadow-exp: inset 0 1px 0 rgba(255, 255, 255, .055), 0 4px 10px rgba(0, 0, 0, .34), 0 16px 36px rgba(0, 0, 0, .44);
-  --np-inset-hl: inset 0 1px 0 rgba(255, 255, 255, .045);
-  --np-inset-hl-exp: inset 0 1px 0 rgba(255, 255, 255, .055);
   --bg-2: color-mix(in srgb, var(--fg) 5.5%, var(--np-bg));
   --bg-3: color-mix(in srgb, var(--fg) 9%, var(--np-bg));
 }
@@ -54,8 +50,6 @@
     --np-bg: color-mix(in srgb, var(--fg) 4.5%, var(--bg));
     --np-shadow: inset 0 1px 0 rgba(255, 255, 255, .045), 0 2px 6px rgba(0, 0, 0, .28), 0 12px 28px rgba(0, 0, 0, .36);
     --np-shadow-exp: inset 0 1px 0 rgba(255, 255, 255, .055), 0 4px 10px rgba(0, 0, 0, .34), 0 16px 36px rgba(0, 0, 0, .44);
-    --np-inset-hl: inset 0 1px 0 rgba(255, 255, 255, .045);
-    --np-inset-hl-exp: inset 0 1px 0 rgba(255, 255, 255, .055);
     --bg-2: color-mix(in srgb, var(--fg) 5.5%, var(--np-bg));
     --bg-3: color-mix(in srgb, var(--fg) 9%, var(--np-bg));
   }
@@ -81,43 +75,6 @@
   grid-template-columns: 10px minmax(0, 1fr);
   gap: 7px;
 }
-.np-morph-shadow {
-  display: none;
-  position: absolute;
-  inset: -1px;
-  pointer-events: none;
-  z-index: 0;
-}
-.np-ms-top,
-.np-ms-mid-box,
-.np-ms-btm {
-  position: absolute;
-  left: 0; right: 0; top: 0;
-  border-radius: 14px;
-  background: transparent;
-  box-shadow: var(--np-shadow);
-  pointer-events: none;
-}
-.np-ms-mid {
-  position: absolute;
-  left: 0; right: 0; top: 0;
-  transform-origin: 0 0;
-  pointer-events: none;
-}
-.np-morph-cap {
-  display: none;
-  box-sizing: border-box;
-  position: absolute;
-  left: -1px; right: -1px; top: -1px;
-  height: 16px;
-  border-radius: 0 0 14px 14px;
-  border: 1px solid var(--np-border);
-  border-top: 0;
-  background: linear-gradient(to bottom, transparent 0%, color-mix(in srgb, var(--np-bg) 70%, transparent) 55%, var(--np-bg) 86%);
-  background-clip: padding-box;
-  pointer-events: none;
-  z-index: var(--z-menu);
-}
 .np-body {
   flex: 1; min-height: 0;
   overflow-y: auto; overflow-x: hidden;
@@ -133,7 +90,7 @@
 }
 .notepane.is-hidden .np-body { opacity: 0; }
 @media (prefers-reduced-motion: no-preference) {
-  /* Pure GPU compositor transitions (transform / opacity / WAAPI clip-path only, 0 per-frame layout reflow) */
+  /* Pure GPU compositor transitions (transform / opacity only, 0 per-frame layout reflow) */
   .np-sec-panel.is-mode-entering { animation: np-mode-enter 180ms var(--np-ease-fade); }
   .is-np-reveal { animation: np-reveal 210ms var(--np-ease-fade) var(--stagger, 0ms) backwards; }
   .notepane {
@@ -171,7 +128,7 @@
   from { opacity: 0; }
   to { opacity: 1; }
 }
-@media (min-width: 1280px) and (hover: hover) and (pointer: fine) {
+@media (min-width: 1281px) and (hover: hover) and (pointer: fine) {
   .notepane { cursor: pointer; }
   .notepane .np-pin-grp { cursor: default; }
 }
@@ -274,11 +231,6 @@
   grid-template-rows: 1fr;
   pointer-events: auto;
 }
-.np-ref-sec:not(.is-folded).is-np-folding .np-fold,
-.np-ref-sec.is-np-folding-open .np-fold {
-  grid-template-rows: 1fr;
-  pointer-events: none;
-}
 .notepane.is-expanded .np-sec-primary .np-fold > .np-fold-inner,
 .np-ref-sec.is-ref-open .np-fold > .np-fold-inner {
   opacity: 1;
@@ -327,8 +279,6 @@
 .np-ref-sec.is-folded .np-sec-chev { transform: rotate(-90deg); }
 .np-ref-sec.is-folded .np-sec-body { display: none; }
 .np-ref-sec.is-folded .np-sec-head { margin-bottom: 0; }
-.np-ref-sec.is-folded.is-np-folding .np-sec-body { display: block; pointer-events: none; }
-.np-ref-sec.is-folded.is-np-folding .np-sec-head { margin-bottom: 3px; }
 .np-sec-body { min-width: 0; }
 .np-sec-count { font-size: 10px; font-weight: 400; line-height: 1.3; font-variant-numeric: tabular-nums; color: var(--fg-3); opacity: .72; white-space: nowrap; }
 .np-sec-count:empty,
@@ -423,10 +373,6 @@ html.is-idle .np-skel-bar { animation: none; }
 .np-adhoc-row.is-open > .np-adhoc-body {
   grid-template-rows: 1fr;
   pointer-events: auto;
-}
-.np-adhoc-row.is-np-folding > .np-adhoc-body {
-  grid-template-rows: 1fr;
-  pointer-events: none;
 }
 .np-adhoc-row.is-open > .np-adhoc-body > .np-adhoc-body-inner {
   opacity: 1;
@@ -684,8 +630,8 @@ html.is-idle .np-skel-bar { animation: none; }
 .np-timer-freq { font-size: 10.5px; color: var(--fg-3); font-weight: 400; white-space: nowrap; }
 
 @media (min-width: 1001px) {
-  .app:is(.is-side-opening, .is-side-closing, .is-drawer-opening, .is-drawer-widening, .is-drawer-narrowing) #v-collie .viewer.chatbg,
-  .app:is(.is-side-opening, .is-side-closing, .is-drawer-opening, .is-drawer-widening, .is-drawer-narrowing) #v-collie .composer,
+  .app:is(.is-side-opening, .is-side-closing) #v-collie .viewer.chatbg,
+  .app:is(.is-side-opening, .is-side-closing) #v-collie .composer,
   #v-collie.is-collie-gliding .thread,
   #v-collie.is-collie-gliding .working-row,
   #v-collie.is-collie-gliding .composer { will-change: transform; }
@@ -695,7 +641,7 @@ html.is-idle .np-skel-bar { animation: none; }
   #v-collie .viewer.chatbg { contain: style; will-change: auto; }
   #v-collie .composer { contain: style; }
 }
-@media (min-width: 1280px) and (hover: hover) and (pointer: fine) {
+@media (min-width: 1281px) and (hover: hover) and (pointer: fine) {
   #v-collie {
     --np-ease: cubic-bezier(.24, .82, .30, 1);
     --notes-reserve: calc(var(--notes-w) + var(--notes-gap));
@@ -736,7 +682,7 @@ html.is-idle .np-skel-bar { animation: none; }
   .app.side-collapsed:not(.is-side-closing) #v-collie :is(#super-thread, #super-working, #super-composer) {
     --side-w: 54px;
   }
-  /* Constant safe right clearance on 1280px–1399px so toggling #v-collie.has-notes never alters padding or triggers main-chat reflow; yields cleanly when a side drawer opens */
+  /* Constant safe right clearance on 1281px–1399px so toggling #v-collie.has-notes never alters padding or triggers main-chat reflow; yields cleanly when a side drawer opens */
   .app:not(.has-drawer) #v-collie #super-thread,
   .app:not(.has-drawer) #v-collie #super-working {
     padding-right: max(20px, calc((100% - var(--col)) / 2), calc(var(--notes-safe-right) - var(--notes-shift-abs)));
@@ -787,97 +733,11 @@ html.is-idle .np-skel-bar { animation: none; }
     opacity: 0;
     transition: opacity 160ms var(--np-ease-fade);
   }
-  .notepane.has-scroll-bottom:not(.is-hidden):not(.is-np-morph) > .np-inner::after {
+  .notepane.has-scroll-bottom:not(.is-hidden) > .np-inner::after {
     opacity: 1;
   }
-  .notepane.is-np-morph > .np-inner::after {
-    transition: none;
-  }
-  /* Native WAAPI card-height clip on .np-inner + synced 3-slice floating shadow + 1px rounded bottom cap during wide-card expand/collapse */
-  .notepane.is-np-morph {
-    contain: layout style;
-    overflow: visible;
-    background: transparent;
-    border-color: transparent;
-    box-shadow: none;
-    will-change: transform, opacity;
-  }
-  .notepane.is-np-morph > .np-inner {
-    position: relative;
-    z-index: 1;
-    margin: -1px;
-    width: calc(100% + 2px);
-    border-radius: 14px;
-    border: 1px solid var(--np-border);
-    background: var(--np-bg);
-    box-shadow: var(--np-inset-hl, none);
-    overflow: hidden;
-    will-change: clip-path, transform;
-  }
-  .notepane.is-np-morph.is-expanded > .np-inner {
-    box-shadow: var(--np-inset-hl-exp, none);
-  }
-  .notepane.is-np-morph > .np-morph-shadow:not([hidden]) {
-    display: block;
-    will-change: opacity;
-  }
-  .notepane.is-np-morph > .np-morph-shadow :is(.np-ms-mid, .np-ms-btm) {
-    will-change: transform;
-  }
-  .notepane.is-np-morph.is-expanded > .np-morph-shadow :is(.np-ms-top, .np-ms-mid-box, .np-ms-btm),
-  .notepane.is-np-morph.is-np-shadow-exp > .np-morph-shadow :is(.np-ms-top, .np-ms-mid-box, .np-ms-btm) {
-    box-shadow: var(--np-shadow-exp);
-  }
-  .notepane.is-np-morph > .np-morph-cap:not([hidden]) {
-    display: block;
-    will-change: transform;
-  }
 }
-/* Suppress staggered inner opacity lag during whole-card swap so the entire sheet fades uniformly */
-.notepane.is-np-swap :is(.np-fold > .np-fold-inner, .np-adhoc-body > .np-adhoc-body-inner, .np-th-inactive-body-inner, .np-ref .np-more-pill) {
-  transition: none !important;
-}
-/* Opaque section/row curtains during single-section/single-card WAAPI FLIP so sliding rows never overlap or bleed text */
-.notepane.is-np-flip .np-sec-primary { position: relative; z-index: 1; }
-.notepane.is-np-flip :is(.np-th-list > .th-card, .np-th-sublist > .th-card) {
-  position: relative; z-index: 1;
-  background: var(--np-bg);
-  box-shadow: -8px 0 0 0 var(--np-bg), 8px 0 0 0 var(--np-bg), 0 -1.5px 0 0 var(--np-bg);
-}
-.notepane.is-np-flip .np-th-list > .np-fold-more {
-  position: relative; z-index: 2;
-  background: var(--np-bg);
-}
-.notepane.is-np-flip :is(.th-card.is-np-target, .th-card.is-np-folding, .np-th-sec-inactive.is-np-target, .np-th-sec-inactive.is-np-folding) {
-  z-index: 0;
-  box-shadow: none;
-}
-.notepane.is-np-flip .np-ref {
-  position: relative; z-index: 3;
-  background: var(--np-bg);
-  box-shadow: -8px 0 0 0 var(--np-bg), 8px 0 0 0 var(--np-bg);
-}
-.notepane.is-np-flip .np-ref::before,
-.notepane.is-np-flip .np-ref-sec + .np-ref-sec::before {
-  content: ""; position: absolute; left: -8px; right: -8px; top: -7px; height: 6px;
-  background: var(--np-bg); pointer-events: none;
-}
-.notepane.is-np-flip .np-ref-sec {
-  position: relative;
-  background: var(--np-bg);
-  box-shadow: -8px 0 0 0 var(--np-bg), 8px 0 0 0 var(--np-bg);
-}
-.notepane.is-np-flip .np-ref-sec:last-child::after,
-.notepane.is-np-flip .np-ref::after {
-  content: ""; position: absolute; left: -8px; right: -8px; top: 100%; height: 140px;
-  background: var(--np-bg); pointer-events: none;
-}
-.notepane.is-np-flip #np-sec-plans { z-index: 1; }
-.notepane.is-np-flip #np-sec-files { z-index: 2; }
-.notepane.is-np-flip #np-sec-timers { z-index: 3; }
-.notepane.is-np-flip :is(.th-row-wrap, .th-pop-item, .np-item, .np-adhoc-toggle, .np-pin-row, .np-timer-btn) { position: relative; z-index: 2; }
-.notepane.is-np-flip :is(.th-row-wrap:not(.is-active):not(:hover), .th-pop-item:not(.active):not(:hover), .np-item:not(:hover), .np-adhoc-toggle:not(:hover), .np-pin-row:not(.is-cur):not(:hover), .np-timer-btn:not(:hover)) { background: var(--np-bg); }
-@media (min-width: 1280px) and (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+@media (min-width: 1281px) and (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
   #v-collie.is-notes-shifting:not(.no-notes-anim) .thread,
   #v-collie.is-notes-shifting:not(.no-notes-anim) .working-row,
   #v-collie.is-notes-shifting:not(.no-notes-anim) .composer {
@@ -901,9 +761,9 @@ html.is-idle .np-skel-bar { animation: none; }
   animation: none !important;
 }
 
-/* Narrow desktop & tablet (< 1280px): plus touch tablets including 13" iPad 1366x1024;
+/* Narrow desktop & tablet (<= 1280px): plus touch tablets including 13" iPad 1366x1024;
    auto-yields floating card; opens on demand as unified slide-in sheet (#t21025) */
-@media (max-width: 1279px), (hover: none), (pointer: coarse) {
+@media (max-width: 1280px), (hover: none), (pointer: coarse) {
   #v-collie.has-notes:not(.is-parked),
   #v-collie.is-notes-closing:not(.is-parked) {
     contain: style;
@@ -1067,7 +927,7 @@ html.is-idle .np-skel-bar { animation: none; }
   .notepane .th-pin-btn.is-pinned:active { background: var(--bg-3); }
   .notepane .th-row-wrap.is-pinned .th-pin-mark { display: none; }
 }
-@media (max-width: 1279px) and (prefers-color-scheme: dark), (hover: none) and (prefers-color-scheme: dark), (pointer: coarse) and (prefers-color-scheme: dark) {
+@media (max-width: 1280px) and (prefers-color-scheme: dark), (hover: none) and (prefers-color-scheme: dark), (pointer: coarse) and (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) .notepane,
   :root:not([data-theme="light"]) .notepane.is-expanded {
     --np-bg: var(--bg);
@@ -1192,8 +1052,6 @@ html.is-idle .np-skel-bar { animation: none; }
   .notepane .np-adhoc-link { min-block-size: 32px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .np-morph-cap { display: none !important; }
-  .np-morph-shadow { display: none !important; }
   .notepane, .notepane:not(.is-hidden), .notepane.is-hidden, .notepane.is-drag-dismissing, .notepane > .np-inner::after, .notepane .np-body, .notepane:not(.is-hidden) .np-body,
   .np-handle-pill, .np-sec-panel.is-mode-entering, .is-np-reveal, .np-skel-bar, .np-slash-tab,
   #v-collie .thread, #v-collie .working-row, #v-collie .composer,

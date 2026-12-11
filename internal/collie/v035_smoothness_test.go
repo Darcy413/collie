@@ -27,7 +27,6 @@ assert.ok(
     && cssSrc.includes("@media (min-width: 1281px) and (hover: hover) and (pointer: fine)"),
   "P0-1: iPad overlay breakpoint covers <=1280px and touch tablets while fine desktop >=1281px docks",
 );
-assert.ok(cssSrc.includes("padding-right: var(--thread-top-pr, 0px);"), "P0-1: .collie-top reserves right clearance locally without touching #super-thread");
 
 // 2) P0-2: content-visibility: hidden parked #v-collie (zero visibility:hidden / zero .is-parked .dot rules) + mobile 1x1 grid
 assert.ok(cssSrc.includes("#v-collie.is-parked") && cssSrc.includes("content-visibility: hidden;"), "P0-2: parked #v-collie must use content-visibility: hidden");

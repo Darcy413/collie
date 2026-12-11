@@ -122,93 +122,6 @@ dialog#launch {
   .app.has-worker {
     grid-template-columns: var(--side-w) minmax(0, 1fr) var(--drawer-w, var(--drawer-default-w, 460px));
   }
-  /* Desktop 240ms GPU drawer slide/widen */
-  .app.has-drawer.is-drawer-opening,
-  .app.has-file.is-drawer-opening,
-  .app.has-thread.is-drawer-opening,
-  .app.has-worker.is-drawer-opening {
-    grid-template-columns: var(--side-w) minmax(0, 1fr) var(--drawer-stage-w, 0px);
-  }
-  .app.has-drawer.is-drawer-widening > .main,
-  .app.has-drawer.is-drawer-narrowing > .main {
-    overflow: visible;
-  }
-  .app.has-drawer.is-drawer-widening #v-collie .viewer.chatbg,
-  .app.has-drawer.is-drawer-widening #v-collie .collie-top {
-    box-sizing: border-box;
-    width: calc(100% + var(--drawer-widen-delta, 0px));
-    padding-right: var(--drawer-widen-delta, 0px);
-  }
-  .app.has-drawer.is-drawer-opening .side-drawer:not([hidden]):not(.is-closing) {
-    position: fixed;
-    top: 0;
-    right: 0;
-    bottom: 0;
-    left: auto;
-    z-index: 4;
-    width: var(--drawer-w, var(--drawer-default-w, 460px));
-    height: 100%;
-    border-left: 1px solid var(--line);
-    box-shadow: none;
-    backface-visibility: hidden;
-    will-change: transform;
-  }
-  .app.has-drawer.is-drawer-widening .side-drawer:not([hidden]):not(.is-closing),
-  .app.has-drawer.is-drawer-narrowing .side-drawer:not([hidden]):not(.is-closing) {
-    position: fixed;
-    top: 0;
-    right: 0;
-    bottom: 0;
-    left: auto;
-    z-index: 4;
-    height: 100%;
-    border-left: 1px solid var(--line);
-    box-shadow: none;
-    transform: translate3d(0, 0, 0);
-    backface-visibility: hidden;
-  }
-  .app.has-drawer.is-drawer-widening .side-drawer:not([hidden]):not(.is-closing) > .sd-inner > :is(.wd-viewer, .td-body, .fv-body),
-  .app.has-drawer.is-drawer-narrowing .side-drawer:not([hidden]):not(.is-closing) > .sd-inner > :is(.wd-viewer, .td-body, .fv-body),
-  .app.has-drawer.is-drawer-widening .side-drawer:not([hidden]):not(.is-closing) .wd-thread,
-  .app.has-drawer.is-drawer-narrowing .side-drawer:not([hidden]):not(.is-closing) .wd-thread {
-    scrollbar-color: transparent transparent;
-  }
-  .app.has-drawer.is-drawer-widening .side-drawer :is(.sd-top, .sd-head, .wd-peek-foot),
-  .app.has-drawer.is-drawer-narrowing .side-drawer :is(.sd-top, .sd-head, .wd-peek-foot) {
-    overflow: hidden;
-  }
-  .app.has-drawer.is-drawer-widening .side-drawer :is(.sd-head-acts, #wd-interject-btn),
-  .app.has-drawer.is-drawer-narrowing .side-drawer :is(.sd-head-acts, #wd-interject-btn) {
-    position: relative;
-    z-index: 2;
-    background: var(--bg);
-  }
-  @media (prefers-reduced-motion: no-preference) {
-    .app.has-drawer:is(.is-drawer-widening, .is-drawer-narrowing) .side-drawer :is(.sd-head, .td-body, .td-workers, .td-foot, .wd-foot, .wd-summary, .wd-bar, .wd-thread, .wd-live, .fv-body) {
-      transition: padding 300ms cubic-bezier(.28, .80, .28, 1);
-    }
-  }
-  .app.has-drawer.is-drawer-widening .side-drawer .thread-skel .sk,
-  .app.has-drawer.is-drawer-widening .side-drawer .dot,
-  .app.has-drawer.is-drawer-widening .side-drawer .dot::after,
-  .app.has-drawer.is-drawer-widening .side-drawer .tl-node-live::after,
-  .app.has-drawer.is-drawer-widening .side-drawer .tl-capsule.is-live .tl-cap-main::after,
-  .app.has-drawer.is-drawer-widening .side-drawer .tl-step.is-running .tl-line::after,
-  .app.has-drawer.is-drawer-narrowing .side-drawer .thread-skel .sk,
-  .app.has-drawer.is-drawer-narrowing .side-drawer .dot,
-  .app.has-drawer.is-drawer-narrowing .side-drawer .dot::after,
-  .app.has-drawer.is-drawer-narrowing .side-drawer .tl-node-live::after,
-  .app.has-drawer.is-drawer-narrowing .side-drawer .tl-capsule.is-live .tl-cap-main::after,
-  .app.has-drawer.is-drawer-narrowing .side-drawer .tl-step.is-running .tl-line::after {
-    animation-play-state: paused !important;
-  }
-  #v-collie.has-drawer-col-cap .thread,
-  #v-collie.has-drawer-col-cap .working-row {
-    padding-inline: max(20px, calc((100% - var(--drawer-col-cap, var(--col))) / 2));
-  }
-  #v-collie.has-drawer-col-cap .composer {
-    padding-inline: max(12px, calc((100% - var(--drawer-comp-w, calc(var(--col) + 24px))) / 2));
-  }
   .side-drawer {
     grid-column: 3;
     grid-row: 1;
@@ -259,8 +172,8 @@ dialog#launch {
     .side-drawer.is-switching > .sd-inner {
       animation: sd-swap 140ms ease-out;
     }
-    .side-drawer.is-widen-settle > .sd-inner > :is(.wd-viewer, .td-body, .fv-body) {
-      animation: sd-widen-settle 120ms ease-out;
+    .side-drawer.is-closing {
+      animation: sd-close 170ms cubic-bezier(.32, .72, 0, 1) forwards;
     }
   }
 }
@@ -272,9 +185,9 @@ dialog#launch {
   from { opacity: 0; transform: translate3d(0, 4px, 0); }
   to { opacity: 1; transform: translate3d(0, 0, 0); }
 }
-@keyframes sd-widen-settle {
-  from { opacity: .94; }
-  to { opacity: 1; }
+@keyframes sd-close {
+  from { opacity: 1; transform: translate3d(0, 0, 0); }
+  to { opacity: 0; transform: translate3d(24px, 0, 0); }
 }
 body.dragging .app, body.dragging .side-drawer, body.dragging .sd-inner, body.dragging .threadpane, body.dragging .td-inner { transition: none !important; }
 body.dragging { cursor: col-resize; user-select: none; }
@@ -1395,8 +1308,8 @@ body.dragging :is(.sd-grip, .fv-grip, .td-grip, .wd-grip)::after {
   .threadpane.is-closing.is-closing-wide .td-text .thumb { --thumb-max-w: 320px; --thumb-max-h: 220px; }
   .app.has-thread.thread-wide .td-text.td-user-text .thumbs > .thumb:only-child,
   .threadpane.is-closing.is-closing-wide .td-text.td-user-text .thumbs > .thumb:only-child { --thumb-max-w: 460px; --thumb-max-h: 300px; }
-  .app.has-thread:not(.is-drawer-opening) #v-collie .viewer,
-  .app.has-thread:not(.is-drawer-opening) #v-collie .composer {
+  .app.has-thread #v-collie .viewer,
+  .app.has-thread #v-collie .composer {
     opacity: .64;
     transition: opacity .2s ease;
   }

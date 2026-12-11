@@ -120,7 +120,6 @@ for (const [name, src] of [["web/app.js", appSrc], ["docs/demo/app.js", demoAppS
   assert.ok(src.includes("is-just-expanded"), name + " prompt/code expand must toggle transient .is-just-expanded class");
   // Desktop / iPad landscape docked drawer zero-twitch JS contracts (#t15047)
   assert.ok(src.includes("_roLastW") && src.includes("flushPostGlideRichSync") && src.includes("syncCollieResizeBaseline"), name + " rich ROs must be width-only, glide-deferred, and sync resize baseline on glide end");
-  assert.ok(src.includes("lockSnap: passedSnap = null") && src.includes("let preStageCls = \"\";"), name + " runDesktopDrawerGlide must accept pre-mutation lockSnap and stage grid class before layout reads");
   assert.ok(src.includes("_pendingHtmlCardHeights") && src.includes("function applyHtmlCardHeight("), name + " HTML card height updates must defer during layout glide and preserve bottom stick");
 }
 

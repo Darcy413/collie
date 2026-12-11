@@ -3394,9 +3394,6 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
 .np-th-sec-inactive.is-open .np-th-inactive-body {
   grid-template-rows: 1fr; pointer-events: auto;
 }
-.np-th-sec-inactive.is-np-folding .np-th-inactive-body {
-  grid-template-rows: 1fr; pointer-events: none;
-}
 .np-th-sec-inactive.is-open .np-th-inactive-body-inner {
   opacity: 1;
 }

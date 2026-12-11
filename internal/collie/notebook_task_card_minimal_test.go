@@ -94,7 +94,6 @@ for (const [label, src] of [["web/app.js", appSrc], ["docs/demo/app.js", demoApp
 const emojiRe = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}]/u;
 for (const rel of [
   "web/js/16-notebook.js",
-  "web/js/16b-notebook-morph.js",
   "web/js/17-thread-drawer.js",
   "web/css/03-responsive-views-pickers.css",
   "web/css/05-notebook-sidecard.css",
@@ -262,7 +261,8 @@ async function runSuite(label, src) {
         if (q === "(min-width: 1px)") return true;
         if (q.includes("prefers-reduced-motion: reduce")) return true;
         if (q.includes("hover: none") || q.includes("pointer: coarse")) return coarseTouch;
-        if (q.includes("min-width: 1280px") && q.includes("hover: hover")) return ctx.innerWidth >= 1280 && !coarseTouch;
+        if (q.includes("min-width: 1281px") && q.includes("hover: hover")) return ctx.innerWidth >= 1281 && !coarseTouch;
+        if (q.includes("max-width: 1280px")) return ctx.innerWidth <= 1280;
         if (q.includes("max-width: 760px")) return ctx.innerWidth <= 760;
         return false;
       },

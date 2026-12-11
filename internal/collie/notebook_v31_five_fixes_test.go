@@ -85,7 +85,7 @@ for (const [label, css] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoC
 
   // P0-2: wide desktop .notepane cursor: pointer + default cursor on non-toggle text zones
   assert.ok(
-    css.includes("@media (min-width: 1280px) and (hover: hover) and (pointer: fine) {\n  .notepane { cursor: pointer; }"),
+    css.includes("@media (min-width: 1281px) and (hover: hover) and (pointer: fine) {\n  .notepane { cursor: pointer; }"),
     label + ": P0-2 enables cursor: pointer on wide desktop .notepane",
   );
   assert.ok(
@@ -93,9 +93,9 @@ for (const [label, css] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoC
     label + ": P0-2 keeps cursor: default on non-toggle bookmark group headers",
   );
 
-  // P0-3: drawer (<1280px / touch) line-1 alignment, zero resting unpinned pin fence on hover & touch,
+  // P0-3: drawer (<=1280px / touch) line-1 alignment, zero resting unpinned pin fence on hover & touch,
   // hover-capable drawer reveals pin button on hover/focus-within, touch shows ONLY pinned solid pin with >=32px / 36px coarse target.
-  const drawerIdx = css.indexOf("@media (max-width: 1279px), (hover: none), (pointer: coarse)");
+  const drawerIdx = css.lastIndexOf("@media (max-width: 1280px), (hover: none), (pointer: coarse)");
   assert.ok(drawerIdx >= 0, label + ": drawer media query exists");
   const drawerEnd = css.indexOf("@media (prefers-reduced-motion: reduce)", drawerIdx);
   const drawerBlock = drawerEnd > drawerIdx ? css.slice(drawerIdx, drawerEnd) : css.slice(drawerIdx);
@@ -319,7 +319,8 @@ function createHarness(label, src) {
         if (q === "(min-width: 1px)") return true;
         if (q.includes("prefers-reduced-motion: reduce")) return true;
         if (q.includes("hover: none") || q.includes("pointer: coarse")) return coarsePointer;
-        if (q.includes("min-width: 1280px") && q.includes("hover: hover")) return !coarsePointer && ctx.innerWidth >= 1280;
+        if (q.includes("min-width: 1281px") && q.includes("hover: hover")) return !coarsePointer && ctx.innerWidth >= 1281;
+        if (q.includes("max-width: 1280px")) return ctx.innerWidth <= 1280;
         if (q.includes("max-width: 760px")) return ctx.innerWidth <= 760;
         return false;
       },

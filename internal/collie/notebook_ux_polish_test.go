@@ -99,7 +99,6 @@ for (const rel of [
   "web/css/05-notebook-sidecard.css",
   "web/js/16-notebook.js",
   "web/js/16a-notebook-pins.js",
-  "web/js/16b-notebook-morph.js",
 ]) {
   assert.equal(emojiRe.test(fs.readFileSync(path.join(rootDir, rel), "utf8")), false, rel + " must contain zero colored emoji");
 }
@@ -261,7 +260,8 @@ async function runSuite(label, src) {
       get matches() {
         if (q === "(min-width: 1px)") return true;
         if (q.includes("prefers-reduced-motion: reduce")) return true;
-        if (q.includes("min-width: 1280px") && q.includes("hover: hover")) return ctx.innerWidth >= 1280;
+        if (q.includes("min-width: 1281px") && q.includes("hover: hover")) return ctx.innerWidth >= 1281;
+        if (q.includes("max-width: 1280px")) return ctx.innerWidth <= 1280;
         if (q.includes("max-width: 760px")) return ctx.innerWidth <= 760;
         return false;
       },

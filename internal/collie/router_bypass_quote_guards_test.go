@@ -712,7 +712,7 @@ assert.ok(focusIdx >= 0, ".td-node.is-focused::after must exist");
 const focusBlock = css.slice(focusIdx, css.indexOf("}", focusIdx));
 assert.ok(!focusBlock.includes("var(--attn)"), ".td-node.is-focused::after must not flood warm peach --attn");
 assert.ok(focusBlock.includes("z-index: 3"), ".td-node.is-focused::after must paint cleanly over table surfaces");
-assert.ok(css.includes(".app.has-thread:not(.is-drawer-opening) #v-collie .viewer"), "main viewer dim must defer until open glide settles");
+assert.ok(css.includes(".app.has-thread #v-collie .viewer"), "thread drawer dims main viewer cleanly");
 const scrollIdx = css.indexOf(".md-table-vp.is-scrollable thead th:first-child");
 const scrollBlock = css.slice(scrollIdx, css.indexOf("}", scrollIdx));
 assert.ok(scrollBlock.includes("background: transparent;"), "unscrolled sticky th:first-child must stay transparent");
@@ -895,20 +895,13 @@ T.syncNotebookVisibility({ immediate: true });
 assert.equal(T.getNotesOpen(), true, "wide #notes-pane must start open");
 
 T.openThreadDrawer("e1", "e1", "e1");
-assert.equal(T.isLayoutGliding(), true, "desktop open from #notes-pane must run GPU glide");
+assert.equal(tdDrawer.classList.contains("is-entering"), true, "desktop open from #notes-pane must play pure CSS .is-entering");
+assert.equal(T.isLayoutGliding(), false, "desktop thread open runs zero manual rAF glide");
 assert.equal(vCollie.classList.contains("no-notes-anim"), true, "switching from wide #notes-pane to thread drawer must clear #notes-pane immediately without transition collision");
 assert.ok(T.getTdLastCount() <= 4, "45-msg table-heavy topic must cold-slice Frame 0 to <= 4 rows, got " + T.getTdLastCount());
-assert.equal(tdList.querySelectorAll(".is-focused").length, 0, "focus pulse must defer until after the 240ms glide settles");
 
-// Pump all glide frames and assert 0 mid-glide focus getBoundingClientRect reads!
-for (let step = 0; step < 30 && T.isLayoutGliding(); step++) {
-  mockNow += 16;
-  const batch = rafQueue.splice(0);
-  for (const r of batch) r.fn(mockNow);
-}
-assert.equal(midGlideRectReads, 0, "must perform ZERO mid-glide focus getBoundingClientRect reads, got " + midGlideRectReads);
-// Pump post-glide rAF + timers to verify focus pulse & chunked 45-msg backfill.
-for (let k = 0; k < 50; k++) {
+// Pump rAF + timers to verify .is-entering settles and chunked 45-msg backfill mounts all rows.
+for (let k = 0; k < 60; k++) {
   const batch = rafQueue.splice(0);
   for (const r of batch) r.fn(mockNow);
   if (!timers.length) break;
@@ -917,8 +910,9 @@ for (let k = 0; k < 50; k++) {
   if (t.at > mockNow) mockNow = t.at;
   t.fn();
 }
-assert.equal(T.getTdLastCount(), 45, "post-glide chunked backfill must mount all 45 messages, got " + T.getTdLastCount());
-console.log("OK: drawer color parity, #notes-pane immediate handoff, <=4 cold slice, 0 mid-glide layout reads, 45/45 backfill");
+assert.equal(tdDrawer.classList.contains("is-entering"), false, ".is-entering clears cleanly after animation");
+assert.equal(T.getTdLastCount(), 45, "chunked backfill must mount all 45 messages, got " + T.getTdLastCount());
+console.log("OK: drawer color parity, #notes-pane immediate handoff, <=4 cold slice, pure CSS enter, 45/45 backfill");
 `
 	out, err := runNodeTest(t, root, script)
 	if err != nil {

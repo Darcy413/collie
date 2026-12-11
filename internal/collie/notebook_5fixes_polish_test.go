@@ -283,7 +283,7 @@ for (const [label, css] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoC
     css.includes(".notepane > .np-inner::after") &&
       css.includes("scroll-padding-bottom: 36px;") &&
       css.includes("color-mix(in srgb, var(--np-bg) 0%, transparent)") &&
-      css.includes(".notepane.has-scroll-bottom:not(.is-hidden):not(.is-np-morph) > .np-inner::after"),
+      css.includes(".notepane.has-scroll-bottom:not(.is-hidden) > .np-inner::after"),
     label + ": 2-nits defines wide-card bottom fade veil, breathing room, and scroll-boundary toggle",
   );
   const fadeBlock = (css.match(/\.notepane\s*>\s*\.np-inner::after\s*\{[^}]*\}/) || [""])[0];
@@ -404,7 +404,8 @@ async function runSuite(label, src) {
       get matches() {
         if (q === "(min-width: 1px)") return true;
         if (q.includes("prefers-reduced-motion: reduce")) return true;
-        if (q.includes("min-width: 1280px") && q.includes("hover: hover")) return true;
+        if (q.includes("min-width: 1281px") && q.includes("hover: hover")) return ctx.innerWidth >= 1281;
+        if (q.includes("max-width: 1280px")) return ctx.innerWidth <= 1280;
         return false;
       },
       addEventListener() {},
