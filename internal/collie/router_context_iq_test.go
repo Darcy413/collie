@@ -250,11 +250,6 @@ func TestUnflushedIdleRotationActiveProtectionAndSnapshotInjection(t *testing.T)
 	if strings.Contains(snapBlock, "新唤醒问题：请基于前面结论起草摘要") {
 		t.Fatalf("injected snapshot must not duplicate the currently queued waking human message:\n%s", snapBlock)
 	}
-	// Note-read audit preamble stripper must strip the injected snapshot block so hub snapshots don't count as note reads.
-	stripped := stripHubNoteAuditPreamble(firstPrompt)
-	if strings.Contains(stripped, "notes/pricing.md") {
-		t.Fatalf("stripHubNoteAuditPreamble must strip hub-injected conversation snapshot:\n%s", stripped)
-	}
 }
 
 func TestDeliverSpillSourceTieredThresholds(t *testing.T) {

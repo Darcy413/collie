@@ -63,9 +63,8 @@ func TestProgressiveMemoryLayersRouterAndDreamContract(t *testing.T) {
 		}
 		for _, want := range []string{
 			"only top-level active notes in `notes/index.md`",
-			"L2/L3 + 30d audit",
-			"Split >10 KB notes to ≤8 KB",
-			"notes/archive/<topic>-history.md",
+			"note paths, sizes, and modification times as clues",
+			"Split notes over 10 KB to at most 8 KB",
 			"end link",
 			"prune orphan archives",
 		} {

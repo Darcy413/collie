@@ -1334,10 +1334,6 @@ func (sp *Super) routerSettled(ctx context.Context, pane string) {
 	_, unansweredChat := sp.classifyChatTriggersLocked(turnTriggers, asked, deliverAfter)
 	unansweredIDs := triggerIDSlice(unansweredChat)
 	hadAnyReply := sp.hasCollieReplySinceLocked(asked)
-	var backfillJob *groundingBackfillJob
-	if hadAnyReply {
-		backfillJob = sp.prepareGroundingBackfillLocked(asked, pane)
-	}
 	sp.routerAskedAt = time.Time{}
 	sp.routerAskedChat = false
 	sp.routerRestoredTurn = nil
@@ -1358,9 +1354,6 @@ func (sp *Super) routerSettled(ctx context.Context, pane string) {
 		sp.clearActiveTurnCheckpointLocked()
 		sp.notifyPendingUpdateWakeLocked()
 		sp.mu.Unlock()
-		if backfillJob != nil {
-			go sp.runGroundingBackfill(ctx, backfillJob)
-		}
 		return
 	}
 	if hadAnyReply && len(unansweredIDs) > 0 {
@@ -1380,9 +1373,6 @@ func (sp *Super) routerSettled(ctx context.Context, pane string) {
 		// outcome. Screen reads and retry backoff can cross a Hub restart.
 	}
 	sp.mu.Unlock()
-	if backfillJob != nil {
-		go sp.runGroundingBackfill(ctx, backfillJob)
-	}
 
 	rr, err := sp.s.herdr.Read(ctx, pane, "recent_unwrapped", "text", 60)
 	if err != nil {

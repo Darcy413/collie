@@ -228,9 +228,9 @@ func TestPromptsRulesAndMemoryVolumeGuardrails(t *testing.T) {
 	// 3) dreamPrompt contract: lean tasks & hygiene strictly in dreams/ (never in memory/tasks/).
 	dp := renderDreamPrompt("2026-12-04-0400", "collie", 10, "", false)
 	for _, want := range []string{
-		"slim open tasks >1.5 KB to ≤1 KB pointers",
+		"Slim open tasks over 1.5 KB to at most 1 KB",
 		"notes/archive/<topic>-history.md",
-		"never write hygiene items to `memory/tasks/`",
+		"Record hygiene in `dreams/2026-12-04-0400.md`",
 	} {
 		if !strings.Contains(dp, want) {
 			t.Fatalf("dreamPrompt missing %q:\n%s", want, dp)

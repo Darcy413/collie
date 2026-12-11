@@ -59,6 +59,10 @@ func routineQuoteLabel(ref string) string {
 	}
 }
 
+func isDreamSkillsTrigger(t *Trigger) bool {
+	return t != nil && t.Source == "system" && (t.Ref == dreamSkillsRef || t.From == dreamSkillsRef)
+}
+
 func (sp *Super) findTimerLocked(id string) *Timer {
 	if sp == nil || sp.st == nil || id == "" {
 		return nil
@@ -272,7 +276,6 @@ func (sp *Super) settleRunningTimerTriggersWithLookupLocked(trigger func(string)
 	if sp == nil || len(triggerIDs) == 0 {
 		return
 	}
-	sp.settleDreamSkillsTriggersLocked(trigger, triggerIDs, status, now)
 	sum := cleanTimerRunSummary(summary)
 	seen := make(map[string]bool, len(triggerIDs))
 	for _, tid := range triggerIDs {
@@ -290,6 +293,10 @@ func (sp *Super) settleRunningTimerTriggersWithLookupLocked(trigger func(string)
 }
 
 func (sp *Super) settleRunningTimerRunLocked(trig *Trigger, status, summary string, now time.Time) {
+	if isDreamSkillsTrigger(trig) {
+		sp.settleDreamSkillsTriggerLocked(trig.ID, status, now)
+		return
+	}
 	sp.updateRunsForTriggerLocked(trig, func(run *TimerRun) bool {
 		if run.Status != timerRunStatusRunning {
 			return false

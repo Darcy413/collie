@@ -30,15 +30,14 @@ func TestNotebookArchiveGuardPrompts(t *testing.T) {
 		}
 	}
 	for _, want := range []string{
-		"when in doubt, keep open",
+		"When in doubt, keep open",
 		"clear closure evidence",
-		"NEVER auto-archive",
-		"running/hibernated worker awaiting sign-off",
-		"read-only triage/diagnosis/proposal",
-		"unresolved `pending` card",
-		"enabled timer",
-		"suggest closing long-stalled tasks in the dream journal only",
-		"Never delete merely for tracking a single worker",
+		"Keep open tasks",
+		"running or hibernated workers awaiting sign-off",
+		"read-only triage or proposals",
+		"unresolved pending cards",
+		"enabled timers",
+		"suggest closure in the journal",
 	} {
 		if !strings.Contains(dp, want) {
 			t.Fatalf("dreamPrompt missing archive-guard rule %q:\n%s", want, dp)

@@ -139,10 +139,6 @@ type routerRuntime struct {
 	routerNeedsBypassRelaunch bool                 // router pane missing bypass/model flags; heal once idle
 	routerBypassPane          string               // pane ID tied to routerNeedsBypassRelaunch
 	routerBypassSession       string               // session ID tied to routerNeedsBypassRelaunch
-	groundingScanFn           func(ctx context.Context, snap groundingTurnSnap) routerTurnScan
-	groundingScanTimeout      time.Duration
-	groundingBackfillDelay    time.Duration
-	groundingBackfillHook     func(entryID string, g *EntryGrounding)
 }
 
 // workerRuntime holds per-worker and pane-level liveness, turn/prompt/ack
@@ -278,7 +274,7 @@ type dreamHandover struct {
 	routineDates              map[string]string        // official routine kind → last evaluated local YYYY-MM-DD
 	routineStates             map[string]*routineState // official routine kind → cached routineState (incl. recent runs)
 	proactiveState            *routineState            // cached multi-run daytime state for proactive_checkin
-	dreamSkills               dreamSkillStore          // persisted pending/surfaced/resolved skill suggestions extracted from dreams/
+	dreamSkills               dreamSkillStore          // persisted skill proposals and decision receipts
 	dreamSkillsLoaded         bool                     // true once dreamSkills has been lazy-loaded from kv
 	hubUpdating               bool                     // set during the guarded Hub cutover
 	hubDeliveries             int                      // delivery and acknowledgement work admitted before cutover
@@ -1539,18 +1535,14 @@ func (sp *Super) ReplyWithTopic(thread, text, reID string, options []string, che
 // strictly in priority order: explicit --re > explicit --worker / single-worker
 // active turn (tracing OriginEntry first, falling back to worker label) > topic.
 func (sp *Super) ReplyWithTopicWorker(thread, text, reID, worker string, options []string, check bool, files []string, src SourceMeta, noCopyOpen bool, topic string) (*Entry, string) {
-	return sp.replyWithTopicWorkerGrounding(thread, text, reID, worker, options, check, files, src, noCopyOpen, topic, false, nil)
-}
-
-func (sp *Super) replyWithTopicWorkerGrounding(thread, text, reID, worker string, options []string, check bool, files []string, src SourceMeta, noCopyOpen bool, topic string, _ bool, scan *routerTurnScan) (*Entry, string) {
-	e, warn, err := sp.postReplyWithGrounding(thread, text, reID, worker, cleanOptions(options), check, files, src, noCopyOpen, topic, scan, approvalScope{})
+	e, warn, err := sp.postReplyWithGrounding(thread, text, reID, worker, cleanOptions(options), check, files, src, noCopyOpen, topic, nil, approvalScope{})
 	if err != nil {
 		return nil, err.Error()
 	}
 	return e, warn
 }
 
-func (sp *Super) postReplyWithGrounding(thread, text, reID, worker string, opts []string, check bool, files []string, src SourceMeta, noCopyOpen bool, topic string, scan *routerTurnScan, scope approvalScope) (*Entry, string, error) {
+func (sp *Super) postReplyWithGrounding(thread, text, reID, worker string, opts []string, check bool, files []string, src SourceMeta, noCopyOpen bool, topic string, scan *routerReplyGrounding, scope approvalScope) (*Entry, string, error) {
 	text = strings.TrimSpace(text)
 	if thread == "" {
 		thread = mainThread
@@ -1652,7 +1644,9 @@ func (sp *Super) postReplyWithGrounding(thread, text, reID, worker string, opts 
 	if noCopyOpen {
 		e.NoCopyOpen = true
 	}
-	e.Grounding = sp.resolveReplyGroundingLocked(e, thread, effReID, worker, resolvedWorker, tp, scan)
+	if peerRef == "" {
+		e.Grounding = sp.replyGroundingLocked(scan)
+	}
 	if tp != "" {
 		e.Topic = tp
 		var backbindID string

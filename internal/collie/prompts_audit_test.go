@@ -464,10 +464,9 @@ func TestSessionStartAndDreamPromptImprovements(t *testing.T) {
 	}
 	for _, want := range []string{
 		"[claps:N]",
-		"check notes/skills.md if present",
+		"Check `notes/skills.md` if present",
 		"in the human's language",
 		"Attention:",
-		"待关注：",
 		"/opt/collie list",
 	} {
 		if !strings.Contains(bypassPrompt, want) {
@@ -481,7 +480,7 @@ func TestSessionStartAndDreamPromptImprovements(t *testing.T) {
 	}
 
 	askPrompt := renderDreamPrompt("2026-11-29-0400", "/opt/collie", 10, "", true)
-	if !strings.Contains(askPrompt, "ask-before-tool") || !strings.Contains(askPrompt, "skip silent deletion and perform read-only inventory only") {
+	if !strings.Contains(askPrompt, "ask-before-tool") || !strings.Contains(askPrompt, "Use read-only inventory for environment hygiene") {
 		t.Fatalf("AskPermissions=true dreamPrompt must restrict hygiene to read-only inventory:\n%s", askPrompt)
 	}
 
@@ -506,19 +505,13 @@ func TestSessionStartAndDreamPromptImprovements(t *testing.T) {
 		}
 	}
 
-	// Bilingual dream journal skill/fix prefixes.
+	// Historical Markdown journals remain readable.
 	enJournal := filepath.Join(t.TempDir(), "2026-11-29-0400.md")
 	if err := os.WriteFile(enJournal, []byte("# Dream\nTidied memory and pruned 1 merged worktree.\nSkill candidates: db-readonly-query, release-check\nSkills to fix: feishu-todo (missed threads)\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if got := dreamSummary(enJournal); got != "Tidied memory and pruned 1 merged worktree." {
 		t.Fatalf("dreamSummary(en) = %q", got)
-	}
-	if got := dreamLineAny(enJournal, dreamSkillsPrefix, dreamSkillsPrefixEN); got != "db-readonly-query, release-check" {
-		t.Fatalf("dreamLineAny(skills) = %q", got)
-	}
-	if got := dreamLineAny(enJournal, dreamFixPrefix, dreamFixPrefixEN); got != "feishu-todo (missed threads)" {
-		t.Fatalf("dreamLineAny(fixes) = %q", got)
 	}
 }
 

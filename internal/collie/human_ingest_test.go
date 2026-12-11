@@ -215,7 +215,10 @@ func TestFeishuPickRollbackCanRetry(t *testing.T) {
 		}
 		reopened := &Super{st: st}
 		for _, instance := range []*Super{sp, reopened} {
-			if items := instance.dreamSkillSuggestions(); len(items) != 1 || items[0].Status != want {
+			instance.mu.Lock()
+			items := instance.loadDreamSkillStoreLocked().Items
+			instance.mu.Unlock()
+			if len(items) != 1 || items[0].Status != want {
 				t.Fatalf("dream skill status: got %+v, want %s", items, want)
 			}
 		}
