@@ -75,15 +75,16 @@ type QuotaSnapshot struct {
 
 // QuotaWorkerUsage summarizes recent worker dispatch frequency for a single
 // (machine, kind, quota_kind, model) tuple within the trailing 7-day window.
-// Clients use it to prioritize the most frequently used live quota pool when
-// the active router engine exposes no rolling quota of its own.
+// Display points to the resolved window used to prioritize frequently used
+// pools when the active router engine exposes no rolling quota of its own.
 type QuotaWorkerUsage struct {
-	Kind       string `json:"kind"`
-	QuotaKind  string `json:"quota_kind,omitempty"`
-	Model      string `json:"model,omitempty"`
-	Machine    string `json:"machine,omitempty"`
-	Count      int    `json:"count"`
-	LastUsedAt string `json:"last_used_at,omitempty"`
+	Kind       string              `json:"kind"`
+	QuotaKind  string              `json:"quota_kind,omitempty"`
+	Model      string              `json:"model,omitempty"`
+	Machine    string              `json:"machine,omitempty"`
+	Count      int                 `json:"count"`
+	LastUsedAt string              `json:"last_used_at,omitempty"`
+	Display    *quotaWorkerDisplay `json:"display,omitempty"`
 }
 
 // MachineQuota groups one machine's subscription quota snapshot so multi-machine
@@ -104,18 +105,19 @@ type MachineQuota struct {
 
 // AgentQuota describes one installed agent's normalized subscription quota state.
 type AgentQuota struct {
-	Kind       string      `json:"kind"`
-	Name       string      `json:"name"`
-	Plan       string      `json:"plan,omitempty"`
-	Status     string      `json:"status"` // "ok" | "degraded" | "optin" | "external" | "error"
-	Source     string      `json:"source,omitempty"`
-	UpdatedAt  string      `json:"updated_at,omitempty"`
-	Stale      bool        `json:"stale,omitempty"`
-	Note       string      `json:"note,omitempty"`
-	LinkText   string      `json:"link_text,omitempty"`
-	LinkURL    string      `json:"link_url,omitempty"`
-	AgentKinds []string    `json:"agent_kinds,omitempty"`
-	Pools      []QuotaPool `json:"pools,omitempty"`
+	Kind       string             `json:"kind"`
+	Name       string             `json:"name"`
+	Plan       string             `json:"plan,omitempty"`
+	Status     string             `json:"status"` // "ok" | "degraded" | "optin" | "external" | "error"
+	Source     string             `json:"source,omitempty"`
+	UpdatedAt  string             `json:"updated_at,omitempty"`
+	Stale      bool               `json:"stale,omitempty"`
+	Note       string             `json:"note,omitempty"`
+	LinkText   string             `json:"link_text,omitempty"`
+	LinkURL    string             `json:"link_url,omitempty"`
+	AgentKinds []string           `json:"agent_kinds,omitempty"`
+	Pools      []QuotaPool        `json:"pools,omitempty"`
+	Display    *quotaAgentDisplay `json:"display,omitempty"`
 
 	timedOut bool // internal marker: collection hit timeout (drives 1x retry & stale cache note)
 }
@@ -400,6 +402,19 @@ func (s *Server) quotaMgr() *quotaManager {
 
 // ---------------------------------------------------------------- HTTP & SSE hooks
 
+// The sidebar and dispatch picker can each request one model on a quota read.
+func quotaDisplayModels(r *http.Request) []string {
+	requested := r.URL.Query()["model"]
+	var models []string
+	for _, raw := range requested[:min(len(requested), 2)] {
+		model := strings.TrimSpace(raw)
+		if model != "" && !slices.Contains(models, model) {
+			models = append(models, model)
+		}
+	}
+	return models
+}
+
 func (s *Server) getQuota(w http.ResponseWriter, r *http.Request) {
 	qm := s.quotaMgr()
 	if qm == nil {
@@ -407,13 +422,14 @@ func (s *Server) getQuota(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	syncMode := r.URL.Query().Get("sync") == "1"
+	models := quotaDisplayModels(r)
 	if strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("machine")), "all") {
-		snap := s.collectAllMachinesQuota(r.Context(), false, syncMode)
+		snap := s.collectAllMachinesQuota(r.Context(), false, syncMode, models)
 		writeJSON(w, 200, snap)
 		return
 	}
 	snap := qm.Get(r.Context(), syncMode)
-	s.attachRecentWorkerUsage(&snap, qm.nowTime())
+	s.attachRecentWorkerUsage(&snap, qm.nowTime(), models...)
 	writeJSON(w, 200, snap)
 }
 
@@ -423,13 +439,14 @@ func (s *Server) refreshQuota(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, QuotaSnapshot{Agents: []AgentQuota{}})
 		return
 	}
+	models := quotaDisplayModels(r)
 	if strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("machine")), "all") {
-		snap := s.collectAllMachinesQuota(r.Context(), true, true)
+		snap := s.collectAllMachinesQuota(r.Context(), true, true, models)
 		writeJSON(w, 200, snap)
 		return
 	}
 	snap := qm.Refresh(r.Context())
-	s.attachRecentWorkerUsage(&snap, qm.nowTime())
+	s.attachRecentWorkerUsage(&snap, qm.nowTime(), models...)
 	writeJSON(w, 200, snap)
 }
 
@@ -453,7 +470,7 @@ func nonNilAgentQuotas(in []AgentQuota) []AgentQuota {
 	return in
 }
 
-func (s *Server) collectAllMachinesQuota(ctx context.Context, refresh, syncMode bool) QuotaSnapshot {
+func (s *Server) collectAllMachinesQuota(ctx context.Context, refresh, syncMode bool, models []string) QuotaSnapshot {
 	qm := s.quotaMgr()
 	var localMachine Machine
 	var remotes []Machine
@@ -535,7 +552,7 @@ func (s *Server) collectAllMachinesQuota(ctx context.Context, refresh, syncMode 
 		TokenUsage:         mergeQuotaTokenUsage(tokenUsageParts...),
 		UsageLink:          cloneQuotaUsageLink(localSnap.UsageLink),
 	}
-	s.attachRecentWorkerUsage(&snap, qm.nowTime())
+	s.attachRecentWorkerUsage(&snap, qm.nowTime(), models...)
 	return snap
 }
 
@@ -804,11 +821,12 @@ func (s *Server) collectRecentWorkerUsage(now time.Time) []QuotaWorkerUsage {
 	return out
 }
 
-func (s *Server) attachRecentWorkerUsage(snap *QuotaSnapshot, now time.Time) {
+func (s *Server) attachRecentWorkerUsage(snap *QuotaSnapshot, now time.Time, models ...string) {
 	if s == nil || snap == nil {
 		return
 	}
 	snap.RecentWorkerUsage = s.collectRecentWorkerUsage(now)
+	projectQuotaDisplay(snap, now, models)
 }
 
 // subscribe returns a channel notified whenever the cached quota snapshot changes.

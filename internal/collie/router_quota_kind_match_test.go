@@ -665,6 +665,10 @@ function runSuite(label, quotaPath, cachePath, appPath, headerPath) {
       {
         kind: "shared-gw", name: "Shared Gateway", plan: "Gateway Pool", status: "ok", source: "plugin",
         agent_kinds: ["gw-claude-proxy", "gw-codex-proxy"],
+        display: { model_scoped: true, default: [{ pool: 1, window: 0 }], models: {
+          "model-alpha": { scoped: true, windows: [{ pool: 0, window: 0 }] },
+          "model-beta": { scoped: true, windows: [{ pool: 1, window: 0 }] },
+        } },
         updated_at: iso(-60 * 1000),
         pools: [
           { group: "Model Alpha", models: ["model-alpha"], windows: [{ id: "daily-a", label: "日限额", remaining_pct: 85, resets_at: iso(15 * 3600 * 1000) }] },

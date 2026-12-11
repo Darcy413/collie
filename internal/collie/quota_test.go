@@ -957,7 +957,7 @@ func TestQuotaMultiMachineAllEndpoint(t *testing.T) {
 	routes := s.Routes()
 
 	// 1. GET /api/quota?sync=1 (without machine) keeps legacy single-machine shape (no machines array).
-	req := httptest.NewRequest(http.MethodGet, "/api/quota?sync=1", nil)
+	req := httptest.NewRequest(http.MethodGet, "/api/quota?sync=1&model=gemini-4-neon", nil)
 	req.Header.Set("Authorization", "Bearer test-secret-token")
 	rec := httptest.NewRecorder()
 	routes.ServeHTTP(rec, req)
@@ -971,9 +971,12 @@ func TestQuotaMultiMachineAllEndpoint(t *testing.T) {
 	if len(localOnly.Machines) != 0 || len(localOnly.Agents) != 2 {
 		t.Fatalf("expected legacy single-machine snapshot without machines[], got %+v", localOnly)
 	}
+	if display := localOnly.Agents[0].Display; display == nil || !display.Models["gemini-4-neon"].Scoped {
+		t.Fatalf("expected model projection on local GET, got %+v", display)
+	}
 
 	// 2. GET /api/quota?machine=all returns both local and online remote grouped without overwriting.
-	req = httptest.NewRequest(http.MethodGet, "/api/quota?machine=all&sync=1", nil)
+	req = httptest.NewRequest(http.MethodGet, "/api/quota?machine=all&sync=1&model=gemini-4-neon&model=unknown-v1", nil)
 	req.Header.Set("Authorization", "Bearer test-secret-token")
 	rec = httptest.NewRecorder()
 	routes.ServeHTTP(rec, req)
@@ -993,6 +996,13 @@ func TestQuotaMultiMachineAllEndpoint(t *testing.T) {
 	if allSnap.Machines[1].Local || allSnap.Machines[1].Machine != "remote-mac" || allSnap.Machines[1].Name != "MacBook" || allSnap.Machines[1].Agents[0].Pools[0].Windows[0].RemainingPct != 60 {
 		t.Fatalf("unexpected remote machine entry: %+v", allSnap.Machines[1])
 	}
+	// The hub projects both selections even though the node sent only raw pools.
+	for _, machine := range allSnap.Machines {
+		display := machine.Agents[0].Display
+		if display == nil || len(display.Models) != 2 || !display.Models["gemini-4-neon"].Scoped || len(display.Models["unknown-v1"].Windows) != 1 {
+			t.Fatalf("machine %q model projections = %+v", machine.Machine, display)
+		}
+	}
 
 	// 3. GET /api/quota?machine=remote-mac still forwards directly to remote-mac.
 	req = httptest.NewRequest(http.MethodGet, "/api/quota?machine=remote-mac", nil)
@@ -1011,7 +1021,7 @@ func TestQuotaMultiMachineAllEndpoint(t *testing.T) {
 	}
 
 	// 4. POST /api/quota/refresh?machine=all fans out refresh to remote node as well.
-	req = httptest.NewRequest(http.MethodPost, "/api/quota/refresh?machine=all", nil)
+	req = httptest.NewRequest(http.MethodPost, "/api/quota/refresh?machine=all&model=gemini-4-neon", nil)
 	req.Header.Set("Authorization", "Bearer test-secret-token")
 	rec = httptest.NewRecorder()
 	routes.ServeHTTP(rec, req)
@@ -1027,6 +1037,9 @@ func TestQuotaMultiMachineAllEndpoint(t *testing.T) {
 	}
 	if len(refreshedAll.Machines) != 2 || refreshedAll.Machines[1].Agents[0].Pools[0].Windows[0].RemainingPct != 58 {
 		t.Fatalf("expected refreshed remote value 58%%, got %+v", refreshedAll.Machines)
+	}
+	if display := refreshedAll.Machines[1].Agents[0].Display; display == nil || !display.Models["gemini-4-neon"].Scoped {
+		t.Fatalf("expected remote model projection on refresh, got %+v", display)
 	}
 }
 
@@ -1311,12 +1324,22 @@ const htmlOut = getEl("#qp-body").innerHTML;
 assert.ok(!htmlOut.includes("javascript:alert"), "unsafe link_url must be rejected");
 assert.ok(!htmlOut.includes("<img src=x"), "agent name must be HTML escaped");
 
+const quotaRef = (pool, window = 0) => ({ pool, window });
+const quotaModel = (pool, window = 0, scoped = true) => ({ windows: [quotaRef(pool, window)], scoped });
+
 // ─── 3. Model-Aware Bottleneck Selection & Live Switching Regressions ───
 const multiSnap = {
   updated_at: "2026-11-28T09:59:00Z",
   agents: [
     {
       kind: "agy", name: "Antigravity", plan: "Pro", status: "ok",
+      display: { model_scoped: true, default: [quotaRef(0, 1)], models: {
+        "gemini-4-neon-xhigh": quotaModel(0, 1),
+        "claude-opus-5-5-medium": quotaModel(1),
+        "claude-opus-5-5-high": quotaModel(1),
+        "gpt-oss-120b-medium": quotaModel(1),
+        "experimental-v1-high": quotaModel(0, 1, false),
+      } },
       pools: [
         {
           group: "Gemini",
@@ -1336,6 +1359,9 @@ const multiSnap = {
     },
     {
       kind: "codex", name: "Codex", plan: "Plus", status: "ok",
+      display: { model_scoped: true, default: [quotaRef(0, 1)], models: {
+        "gpt-5.3-codex-spark": quotaModel(1), "gpt-5.4": quotaModel(0, 1, false),
+      } },
       pools: [
         {
           group: "",
@@ -1397,6 +1423,12 @@ const perModelSnap = {
   agents: [
     {
       kind: "agy", name: "Antigravity", status: "ok",
+      display: { model_scoped: true, default: [quotaRef(0, 1)], models: {
+        "gemini-4-neon-xhigh": quotaModel(0, 1),
+        "gemini-4-carbon-high": quotaModel(1, 1),
+        "gemini-3.8-flash-low": quotaModel(2),
+        "claude-4.6-opus-max": quotaModel(3),
+      } },
       pools: [
         { group: "Gemini 4 Neon", windows: [{ id: "5h", label: "5 小时", remaining_pct: 60 }, { id: "weekly", label: "周额度", remaining_pct: 18 }] },
         { group: "Gemini 4", windows: [{ id: "5h", label: "5 小时", remaining_pct: 75 }, { id: "weekly", label: "周额度", remaining_pct: 70 }] },
@@ -1406,15 +1438,6 @@ const perModelSnap = {
     },
   ],
 };
-assert.strictEqual(Q.normalizeModelKey("anthropic/claude-4.6-opus-max"), "claude-4-6-opus");
-assert.strictEqual(Q.normalizeModelKey("gemini-4-neon-xhigh"), "gemini-4-neon");
-assert.strictEqual(Q.normalizeModelKey("openai/gpt-5.4:high"), "gpt-5-4");
-assert.strictEqual(Q.normalizeModelKey("claude-sonnet-4-6[1m]"), "claude-sonnet-4-6");
-assert.strictEqual(Q.scoreModelMatch("gpt-5.3-codex", "gpt-5.3-codex-spark"), 0, "non-spark codex must not falsely match spark sub-pool");
-assert.ok(Q.scoreModelMatch("gpt-5.3-codex-spark", "gpt-5.3-codex-spark") === 100);
-assert.ok(Q.scoreModelMatch("claude-opus-4-6", "Third-Party") > 0, "third-party pool group must match Claude/GPT families");
-assert.strictEqual(Q.scoreModelMatch("gemini-4-neon", "Third-Party"), 0, "third-party pool group must not match Gemini");
-
 const mNeon = Q.summarizeQuota(perModelSnap, nowMs, { kind: "agy", model: "gemini-4-neon-xhigh" });
 assert.strictEqual(mNeon.min, 18, "effort-stripped exact match Gemini 4 Neon must beat broader Gemini 4");
 assert.strictEqual(mNeon.level, "low");
@@ -1451,6 +1474,9 @@ const mixedClaudeSnap = {
   updated_at: "2026-11-28T09:59:00Z",
   agents: [{
     kind: "claude", name: "Claude Code", status: "ok",
+    display: { model_scoped: true, default: [quotaRef(0, 1)], models: {
+      sonnet: quotaModel(0, 1), "claude-opus-4-6": quotaModel(0),
+    } },
     pools: [{
       group: "",
       windows: [
@@ -1548,6 +1574,9 @@ const expiredSnap = {
   updated_at: "2026-11-28T09:59:00Z",
   agents: [{
     kind: "agy", name: "Antigravity", status: "ok",
+      display: { model_scoped: true, default: [quotaRef(0, 1)], models: {
+        "gemini-4-neon-high": { scoped: true, windows: [quotaRef(0), quotaRef(0, 1)] },
+      } },
     pools: [{
       group: "Gemini",
       windows: [
@@ -1938,6 +1967,9 @@ assert.strictEqual(navBtn.getAttribute("aria-expanded"), "false");
       },
       {
         kind: "custom-gw", name: "Custom Gateway", plan: "Workspace", status: "ok", source: "plugin",
+        display: { model_scoped: true, default: [quotaRef(0)], models: {
+          "model-alpha": quotaModel(0), "model-beta": quotaModel(1),
+        } },
         updated_at: "2026-11-28T10:00:00Z",
         pools: [
           {
@@ -2651,5 +2683,9 @@ func TestQuotaRecentWorkerUsageSSEBroadcast(t *testing.T) {
 	}
 	if len(snap.RecentWorkerUsage) != 1 || snap.RecentWorkerUsage[0].Kind != "codex" || snap.RecentWorkerUsage[0].Model != "gpt-5.4" || snap.RecentWorkerUsage[0].Count != 1 {
 		t.Fatalf("unexpected SSE recent_worker_usage: %+v", snap.RecentWorkerUsage)
+	}
+	display := snap.RecentWorkerUsage[0].Display
+	if display == nil || display.Kind != "codex" || display.Pool != 0 || display.Window != 0 || snap.Agents[0].Display == nil {
+		t.Fatalf("SSE event missing agent/worker quota display: %s", updFrame.data)
 	}
 }

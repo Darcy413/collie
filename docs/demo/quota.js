@@ -373,18 +373,6 @@
     return tr("common.daysAgo", "{n} 天前", { n: Math.floor(hr / 24) });
   }
 
-  // ─── Model-Aware Bottleneck Selection ───
-  const EFFORT_SUFFIXES = new Set([
-    "off", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "auto", "thinking",
-  ]);
-  const BRACKET_TAG_RE = /\s*\[[^\]]*\]/g;
-  const BRACKET_EFFORT_RE = /(?:^|[,;\s])effort\s*=\s*(off|none|minimal|low|medium|high|xhigh|max|ultra|auto|thinking)\b/i;
-  const PAREN_EFFORT_RE = /\s*\((off|none|minimal|low|medium|high|xhigh|max|ultra|auto|thinking)\)\s*$/i;
-  const TRAIL_EFFORT_RE = /[-:_](off|none|minimal|low|medium|high|xhigh|max|ultra|auto|thinking)$/i;
-  const SCOPE_SPLIT_RE = /(?:\s*\/\s*|\s*[,&+、·]\s*|\s+and\s+|\s+和\s+)/i;
-  const ZH_NOISE_RE = /(?:\d+\s*(?:分钟|小时|天)(?:窗口)?|周额度|日额度|月额度|主窗口|副窗口|周期额度|默认窗口|模型池|模型|额度|窗口|池)/g;
-  const EN_NOISE_RE = /(?:^|[\s_-])(?:five[\s_-]?hour|seven[\s_-]?day|thirty[\s_-]?day|24[\s_-]?hours?|5[\s_-]?hours?|7[\s_-]?days?|30[\s_-]?days?|\d+[mhd]|weekly|daily|monthly|primary|secondary|window|limits?|remaining|models?|pool|quota|default|all|shared|general|overall|account)(?=$|[\s_-])/gi;
-
   function normalizeQuotaKind(kind) {
     const k = String(kind || "").trim().toLowerCase();
     if (k === "agy" || k === "antigravity") return "agy";
@@ -408,424 +396,62 @@
     return s.length > 32 ? s.slice(0, 31) + "…" : s;
   }
 
-  function canonicalSlug(raw) {
-    return String(raw || "")
-      .trim()
-      .toLowerCase()
-      .replace(/[\s._:]+/g, "-")
-      .replace(/[^a-z0-9-]+/g, "-")
-      .replace(/-+/g, "-")
-      .replace(/^-|-$/g, "");
-  }
-
-  function parseModelDescriptor(raw, { stripProvider = false } = {}) {
-    let s = String(raw || "").trim();
-    if (stripProvider) s = stripProviderPrefix(s);
-    if (!s) return { rawSlug: "", baseSlug: "", effort: "", tokens: [], familyAliases: new Set() };
-
-    let effort = "";
-    const brackets = s.match(BRACKET_TAG_RE);
-    if (brackets) {
-      for (const b of brackets) {
-        const inner = b.trim().slice(1, -1).trim();
-        const bm = inner.match(BRACKET_EFFORT_RE);
-        if (bm) {
-          const e = bm[1].toLowerCase();
-          if (!effort && e !== "thinking") effort = e;
-        }
-      }
-      const cleaned = s.replace(BRACKET_TAG_RE, " ").trim();
-      if (cleaned) s = cleaned;
-    }
-
-    let working = s;
-    for (let i = 0; i < 6; i++) {
-      const pm = working.match(PAREN_EFFORT_RE);
-      if (!pm || pm.index <= 0) break;
-      const e = pm[1].toLowerCase();
-      if (!effort && e !== "thinking") effort = e;
-      working = working.slice(0, pm.index).trim();
-    }
-    const rawSlug = canonicalSlug(working);
-    let baseWorking = working;
-    for (let i = 0; i < 6; i++) {
-      const prev = baseWorking;
-      const pm = baseWorking.match(PAREN_EFFORT_RE);
-      if (pm && pm.index > 0) {
-        const e = pm[1].toLowerCase();
-        if (!effort && e !== "thinking") effort = e;
-        baseWorking = baseWorking.slice(0, pm.index).trim();
-      }
-      const tm = baseWorking.match(TRAIL_EFFORT_RE);
-      if (tm && tm.index > 0) {
-        const e = tm[1].toLowerCase();
-        if (!effort && e !== "thinking") effort = e;
-        baseWorking = baseWorking.slice(0, tm.index).trim();
-      }
-      if (baseWorking === prev) break;
-    }
-    const baseSlug = canonicalSlug(baseWorking) || rawSlug;
-    const tokens = baseSlug ? baseSlug.split("-").filter(Boolean) : [];
-    const familyAliases = new Set();
-    if (tokens.some((t) => t === "claude" || t === "sonnet" || t === "opus" || t === "haiku")) {
-      familyAliases.add("claude");
-    }
-    if (tokens.some((t) => t === "gpt" || t === "chatgpt" || t === "codex" || t === "openai" || /^o[134]$/.test(t))) {
-      familyAliases.add("gpt");
-      familyAliases.add("openai");
-    }
-    if (tokens.includes("gemini")) {
-      familyAliases.add("gemini");
-    }
-    return { rawSlug, baseSlug, effort, tokens, familyAliases };
-  }
-
-  function normalizeModelKey(raw) {
-    return parseModelDescriptor(raw, { stripProvider: true }).baseSlug;
-  }
-
-  function cleanScopeSegment(raw) {
-    let s = String(raw || "").trim();
-    if (!s) return "";
-    s = s.replace(ZH_NOISE_RE, " ");
-    for (let i = 0; i < 3; i++) {
-      const next = s.replace(EN_NOISE_RE, " ");
-      if (next === s) break;
-      s = next;
-    }
-    return s.replace(/^[\s\-_.:·]+|[\s\-_.:·]+$/g, "").trim();
-  }
-
-  function extractScopeSegments(raw) {
-    const str = String(raw || "").trim();
-    if (!str) return [];
-    const out = [];
-    for (const part of str.split(SCOPE_SPLIT_RE)) {
-      const cleaned = cleanScopeSegment(part);
-      if (!cleaned) continue;
-      const desc = parseModelDescriptor(cleaned, { stripProvider: false });
-      if (!desc.baseSlug || !/[a-z]/.test(desc.baseSlug)) continue;
-      if (EFFORT_SUFFIXES.has(desc.baseSlug)) continue;
-      out.push(cleaned);
-    }
-    return out;
-  }
-
-  function extraScopeTokensCompatible(scopeTokens, modelTokenSet, modelFamilies) {
-    for (const tok of scopeTokens) {
-      if (modelTokenSet.has(tok)) continue;
-      if (!/[a-z]/.test(tok)) continue;
-      if (modelFamilies.has(tok)) continue;
-      return false;
-    }
-    return true;
-  }
-
-  function scoreModelMatch(modelRaw, scopeRaw) {
-    const m = parseModelDescriptor(modelRaw, { stripProvider: true });
-    const s = parseModelDescriptor(scopeRaw, { stripProvider: true });
-    if (!m.baseSlug || !s.baseSlug) return 0;
-
-    // If a bucket explicitly specifies an effort tier that differs from the active model's effort, skip.
-    if (s.effort && m.effort && s.effort !== m.effort && m.baseSlug === s.baseSlug) {
-      return 0;
-    }
-    // Tier 1: exact raw ID match (including effort suffix if present on both)
-    if (m.rawSlug && s.rawSlug && m.rawSlug === s.rawSlug) return 100;
-    // Tier 2: exact normalized base model match (effort suffix stripped)
-    if (m.baseSlug === s.baseSlug) return 90;
-    // Tier 3: token-boundary prefix match (same series, e.g. gemini-4-neon -> gemini-4 or gemini)
-    if (m.baseSlug.startsWith(s.baseSlug + "-")) {
-      return 70 + Math.min(18, s.baseSlug.length);
-    }
-    const mSet = new Set(m.tokens);
-    const sSet = new Set(s.tokens);
-    if (s.baseSlug.startsWith(m.baseSlug + "-") && extraScopeTokensCompatible(s.tokens, mSet, m.familyAliases)) {
-      return 65 + Math.min(18, m.baseSlug.length);
-    }
-    // Tier 4: subset token match (all tokens of the narrower descriptor appear in the other, with >=1 alpha token)
-    if (s.tokens.length > 0 && s.tokens.some((t) => /[a-z]/.test(t)) && s.tokens.every((t) => mSet.has(t))) {
-      return 60 + Math.min(9, s.tokens.length * 3);
-    }
-    if (
-      m.tokens.length > 0 &&
-      m.tokens.some((t) => /[a-z]/.test(t)) &&
-      m.tokens.every((t) => sSet.has(t)) &&
-      extraScopeTokensCompatible(s.tokens, mSet, m.familyAliases)
-    ) {
-      return 58 + Math.min(9, m.tokens.length * 3);
-    }
-    // Tier 5: family alias match (e.g. sonnet -> claude, o3-mini -> gpt)
-    if (s.tokens.length === 1 && m.familyAliases.has(s.baseSlug)) {
-      return 50 + Math.min(9, s.baseSlug.length);
-    }
-    // Tier 5b: explicit third-party pool group (e.g. "Third-Party") matching non-Gemini families
-    if (
-      (s.baseSlug === "third-party" || s.baseSlug.includes("third-party")) &&
-      !m.familyAliases.has("gemini") &&
-      (m.familyAliases.has("claude") || m.familyAliases.has("gpt") || m.familyAliases.has("openai"))
-    ) {
-      return 52;
-    }
-    return 0;
-  }
-
-  function groupMatchesAgentSelf(group, ag) {
-    const g = canonicalSlug(group);
-    if (!g || !ag) return false;
-    const k = normalizeQuotaKind(ag.kind);
-    if (g === canonicalSlug(ag.kind) || g === canonicalSlug(ag.name) || g === k) return true;
-    if (k === "agy") return g === "antigravity";
-    if (k === "claude") return g === "claude" || g === "claude-code";
-    if (k === "codex") return g === "codex";
-    if (k === "cursor") return g === "cursor" || g === "cursor-agent";
-    return false;
-  }
-
-  function collectPoolScopes(pool, ag = null) {
-    const out = [];
-    const seen = new Set();
-    const push = (seg) => {
-      const k = canonicalSlug(seg);
-      if (!k || seen.has(k)) return;
-      seen.add(k);
-      out.push(seg);
+  function quotaDisplayEntry(ag, ref, nowMs) {
+    const pool = ag.pools?.[ref.pool];
+    const win = pool?.windows?.[ref.window];
+    if (!win || isWindowExpired(win, nowMs)) return null;
+    const over = isWindowOver(win);
+    const raw = win.remaining_pct;
+    if (!over && !Number.isFinite(raw)) return null;
+    const pct = Number.isFinite(raw) ? Math.max(0, Math.min(100, Math.round(raw))) : 0;
+    return {
+      poolIndex: ref.pool,
+      winIndex: ref.window,
+      pool, win, pct,
+      effectivePct: over ? 0 : pct,
+      over,
+      enforcing: !!win.enforcing,
     };
-    const hasModels = Array.isArray(pool?.models) && pool.models.some((m) => String(m || "").trim() !== "");
-    if (Array.isArray(pool?.models)) {
-      for (const m of pool.models) {
-        const t = String(m || "").trim();
-        if (t) push(t);
+  }
+
+  // Raw snapshots can still show the account summary. A single detailed pool
+  // also supports the demo's active context when the other pools are full.
+  function legacyQuotaEntry(ag, nowMs) {
+    let best = null;
+    for (const [pool, bucket] of (ag.pools || []).entries()) {
+      for (let window = 0; window < (bucket.windows || []).length; window++) {
+        const entry = quotaDisplayEntry(ag, { pool, window }, nowMs);
+        if (entry && (!best || entry.effectivePct < best.effectivePct ||
+            (entry.effectivePct === best.effectivePct && entry.enforcing && !best.enforcing))) best = entry;
       }
-    }
-    if (hasModels || !groupMatchesAgentSelf(pool?.group, ag)) {
-      for (const seg of extractScopeSegments(pool?.group)) push(seg);
-    }
-    return out;
-  }
-
-  function collectWindowScopes(win) {
-    const out = [];
-    const seen = new Set();
-    const push = (seg) => {
-      const k = canonicalSlug(seg);
-      if (!k || seen.has(k)) return;
-      seen.add(k);
-      out.push(seg);
-    };
-    if (win?.model) push(String(win.model).trim());
-    if (Array.isArray(win?.models)) {
-      for (const m of win.models) {
-        const t = String(m || "").trim();
-        if (t) push(t);
-      }
-    }
-    for (const seg of extractScopeSegments(win?.id)) push(seg);
-    for (const seg of extractScopeSegments(win?.label)) push(seg);
-    return out;
-  }
-
-  function collectActiveAgentEntries(ag, nowMs = Date.now()) {
-    if (!ag || ag.status !== "ok" || !Array.isArray(ag.pools)) return [];
-    const entries = [];
-    for (let poolIndex = 0; poolIndex < ag.pools.length; poolIndex++) {
-      const pool = ag.pools[poolIndex];
-      const poolScopes = collectPoolScopes(pool, ag);
-      const poolIsScoped = poolScopes.length > 0;
-      const wins = Array.isArray(pool?.windows) ? pool.windows : [];
-      for (let winIndex = 0; winIndex < wins.length; winIndex++) {
-        const win = wins[winIndex];
-        const over = isWindowOver(win);
-        const hasNumPct = typeof win?.remaining_pct === "number" && Number.isFinite(win.remaining_pct);
-        if (!hasNumPct && !over) continue;
-        if (isWindowExpired(win, nowMs)) continue;
-        const winScopes = collectWindowScopes(win);
-        const allScopes = [...poolScopes, ...winScopes];
-        const pct = hasNumPct ? Math.max(0, Math.min(100, Math.round(win.remaining_pct))) : 0;
-        const effectivePct = over ? 0 : pct;
-        entries.push({
-          kind: ag.kind || "",
-          agentName: ag.name || ag.kind || "",
-          poolIndex,
-          winIndex,
-          pool,
-          win,
-          pct,
-          effectivePct,
-          over,
-          enforcing: !!win?.enforcing,
-          poolIsScoped,
-          winIsScoped: winScopes.length > 0,
-          isScoped: allScopes.length > 0,
-          allScopes,
-          matchScore: 0,
-        });
-      }
-    }
-    return entries;
-  }
-
-  function isQuotaEntryMoreSevere(a, b) {
-    if (a.effectivePct !== b.effectivePct) return a.effectivePct < b.effectivePct;
-    if (a.over !== b.over) return a.over;
-    if (a.enforcing !== b.enforcing) return a.enforcing;
-    return a.pct < b.pct;
-  }
-
-  function pickMostSevereEntry(candidates) {
-    let best = candidates[0];
-    for (let i = 1; i < candidates.length; i++) {
-      if (isQuotaEntryMoreSevere(candidates[i], best)) best = candidates[i];
     }
     return best;
   }
 
-  // selectAgentBottleneck selects the bottleneck (minimum remaining %) window
-  // within one agent, scoping to buckets matching `model` when available and
-  // safely falling back to default/all active windows of that agent otherwise.
-  function selectAgentBottleneck(ag, model = "", nowMs = Date.now()) {
-    const entries = collectActiveAgentEntries(ag, nowMs);
-    if (!entries.length) return null;
-
-    const cleanModel = String(model || "").trim();
-    let maxScore = 0;
-    if (cleanModel) {
-      for (const e of entries) {
-        let best = 0;
-        for (const sc of e.allScopes) {
-          const scScore = scoreModelMatch(cleanModel, sc);
-          if (scScore > best) best = scScore;
-        }
-        e.matchScore = best;
-        if (best > maxScore) maxScore = best;
-      }
-    }
-
-    let candidates;
-    let matchMode;
-    if (cleanModel && maxScore > 0) {
-      const matched = entries.filter((e) => e.matchScore === maxScore);
-      const unscopedPoolIndices = new Set(matched.filter((e) => !e.poolIsScoped).map((e) => e.poolIndex));
-      if (unscopedPoolIndices.size > 0) {
-        const picked = new Set(matched);
-        for (const e of entries) {
-          if (!e.isScoped && unscopedPoolIndices.has(e.poolIndex)) picked.add(e);
-        }
-        candidates = entries.filter((e) => picked.has(e));
-      } else {
-        candidates = matched;
-      }
-      matchMode = "model";
-    } else {
-      const hasScopedPool = entries.some((e) => e.poolIsScoped);
-      const unscoped = entries.filter((e) => !e.isScoped);
-      const scopedOver = entries.filter((e) => e.over);
-      if (hasScopedPool && unscoped.length > 0) {
-        candidates = scopedOver.length > 0 ? [...unscoped, ...scopedOver.filter((e) => e.isScoped)] : unscoped;
-        matchMode = "agent";
-      } else {
-        candidates = entries;
-        matchMode = "agent";
-      }
-    }
-
-    const best = pickMostSevereEntry(candidates);
-    return { best, candidates, matchMode, min: best.effectivePct, over: best.over, enforcing: best.enforcing };
+  function projectedModel(ag, model) {
+    const models = ag?.display?.models;
+    return models && Object.prototype.hasOwnProperty.call(models, model) ? models[model] : null;
   }
 
-  // resolveWorkerFallbackPool maps a recent worker (kind, model) tuple onto the
-  // exact matching sub-pool within `ag` without allowing unrelated scoped pools
-  // (e.g. an exhausted spark sub-pool or an untouched 100% sibling sub-pool) to
-  // hijack the match.
-  function resolveWorkerFallbackPool(ag, model = "", nowMs = Date.now()) {
-    const entries = collectActiveAgentEntries(ag, nowMs);
-    if (!entries.length) return null;
-
-    const cleanModel = String(model || "").trim();
-    if (cleanModel) {
-      let maxScore = 0;
-      for (const e of entries) {
-        let best = 0;
-        for (const sc of e.allScopes) {
-          const scScore = scoreModelMatch(cleanModel, sc);
-          if (scScore > best) best = scScore;
-        }
-        e.matchScore = best;
-        if (best > maxScore) maxScore = best;
+  function selectAgentBottleneck(ag, model, nowMs) {
+    if (ag?.status !== "ok") return null;
+    const display = ag.display;
+    const needsModel = !!model && display?.model_scoped;
+    const selected = needsModel ? projectedModel(ag, model) : null;
+    if (needsModel && !selected) return null;
+    let best = null;
+    if (display) {
+      for (const ref of (selected ? selected.windows : display.default) || []) {
+        best = quotaDisplayEntry(ag, ref, nowMs);
+        if (best) break;
       }
-      if (maxScore > 0) {
-        const matched = entries.filter((e) => e.matchScore === maxScore);
-        const unscopedPoolIndices = new Set(matched.filter((e) => !e.poolIsScoped).map((e) => e.poolIndex));
-        let candidates = matched;
-        if (unscopedPoolIndices.size > 0) {
-          const picked = new Set(matched);
-          for (const e of entries) {
-            if (!e.isScoped && unscopedPoolIndices.has(e.poolIndex)) picked.add(e);
-          }
-          candidates = entries.filter((e) => picked.has(e));
-        }
-        const best = pickMostSevereEntry(candidates);
-        return { best, min: best.effectivePct, over: best.over, enforcing: best.enforcing };
-      }
-
-      // Explicit model did not match any named sub-pool: fall back to the agent's
-      // unscoped default pool (never mixing in unrelated scoped sub-pools), or
-      // the sole pool on a single-pool agent. Refuse blind cross-pool attribution
-      // on multi-pool agents where every pool is named for another model family.
-      const unscoped = entries.filter((e) => !e.isScoped);
-      if (unscoped.length > 0) {
-        const best = pickMostSevereEntry(unscoped);
-        return { best, min: best.effectivePct, over: best.over, enforcing: best.enforcing };
-      }
-      const poolIds = new Set(entries.map((e) => e.poolIndex));
-      if (poolIds.size === 1) {
-        const best = pickMostSevereEntry(entries);
-        return { best, min: best.effectivePct, over: best.over, enforcing: best.enforcing };
-      }
-      return null;
+    } else if (!model || (ag.pools || []).filter((pool) => !pool.compact_full).length <= 1) {
+      best = legacyQuotaEntry(ag, nowMs);
     }
-
-    // Worker used the agent's default model (empty model): prefer unscoped default
-    // windows when present; on all-named multi-pool agents (e.g. Antigravity),
-    // prefer an actively consumed healthy pool over untouched 100% or 0% sibling pools.
-    const unscoped = entries.filter((e) => !e.isScoped);
-    if (unscoped.length > 0) {
-      const best = pickMostSevereEntry(unscoped);
-      return { best, min: best.effectivePct, over: best.over, enforcing: best.enforcing };
-    }
-    const byPool = new Map();
-    for (const e of entries) {
-      const prev = byPool.get(e.poolIndex);
-      if (!prev || isQuotaEntryMoreSevere(e, prev)) {
-        byPool.set(e.poolIndex, e);
-      }
-    }
-    let chosen = null;
-    for (const cand of byPool.values()) {
-      if (!chosen) {
-        chosen = cand;
-        continue;
-      }
-      const cAvail = !cand.over && cand.effectivePct > 0;
-      const bAvail = !chosen.over && chosen.effectivePct > 0;
-      if (cAvail !== bAvail) {
-        if (cAvail) chosen = cand;
-        continue;
-      }
-      if (cAvail) {
-        const cUsed = !cand.pool?.compact_full && cand.effectivePct < 100;
-        const bUsed = !chosen.pool?.compact_full && chosen.effectivePct < 100;
-        if (cUsed !== bUsed) {
-          if (cUsed) chosen = cand;
-          continue;
-        }
-        if (cUsed && cand.effectivePct < chosen.effectivePct) {
-          chosen = cand;
-        }
-      }
-    }
-    if (!chosen) return null;
-    return { best: chosen, min: chosen.effectivePct, over: chosen.over, enforcing: chosen.enforcing };
+    return best && {
+      best, min: best.effectivePct, over: best.over, enforcing: best.enforcing,
+      matchMode: selected?.scoped ? "model" : "agent",
+    };
   }
 
   function normActiveContext(ctx) {
@@ -855,6 +481,12 @@
     return agents.find((ag) => Array.isArray(ag?.agent_kinds) && ag.agent_kinds.some((k) => normalizeQuotaKind(k) === kind)) || null;
   }
 
+  function matchContextGroup(groups, ctx) {
+    return ctx.machine
+      ? groups.find((g) => g.machine === ctx.machine)
+      : (groups.find((g) => g.local) || groups[0]);
+  }
+
   function describeUnavailableActive(matchedAg, ctx, targetGroup, snap, nowMs) {
     const agLabel = matchedAg?.name || ctx.kind;
     const reasonKind = matchedAg
@@ -870,6 +502,8 @@
     } else if (reasonKind === "expired") {
       reason = tr("quota.activeResetDue", "{agent} 额度已到重置点，待刷新", { agent: agLabel });
       shortLabel = tr("quota.resetDueShort", "待刷新");
+    } else if (!reasonKind && matchedAg?.display?.model_scoped) {
+      reason = shortLabel = tr("quota.syncing", "同步中…");
     } else if (matchedAg) {
       const detail = matchedAg.plan ? locQ(matchedAg.plan) : (matchedAg.note ? locQ(matchedAg.note) : "");
       reason = detail
@@ -954,19 +588,15 @@
       if (mgIdx < 0) continue;
       const mg = groups[mgIdx];
 
-      const uQuotaKind = normalizeQuotaKind(u.quota_kind);
-      const uKind = normalizeQuotaKind(u.kind);
-      let ag = null;
-      if (uQuotaKind) ag = matchQuotaAgent(mg.agents, uQuotaKind);
-      if (!ag && uKind && uKind !== uQuotaKind) ag = matchQuotaAgent(mg.agents, uKind);
-      if (!ag || ag.status !== "ok") continue;
+      const ref = u.display;
+      const agIdx = ref ? mg.agents.findIndex((ag) => ag.status === "ok" && ag.kind === ref.kind) : -1;
+      if (agIdx < 0) continue;
+      const ag = mg.agents[agIdx];
+      const selected = quotaDisplayEntry(ag, ref, nowMs);
+      if (!selected) continue;
 
-      const sel = resolveWorkerFallbackPool(ag, u.model || "", nowMs);
-      if (!sel || !sel.best) continue;
-
-      const agIdx = mg.agents.indexOf(ag);
-      const winScopeKey = sel.best.winIsScoped ? `win:${sel.best.winIndex}` : "";
-      const key = `${mg.machine || ""}\0${ag.kind || ""}\0${sel.best.poolIndex}\0${winScopeKey}`;
+      const winScopeKey = ref.window_scoped ? `win:${selected.winIndex}` : "";
+      const key = `${mg.machine || ""}\0${ag.kind}\0${selected.poolIndex}\0${winScopeKey}`;
       const prev = aggregated.get(key);
       if (prev) {
         prev.usageCount += Math.round(count);
@@ -982,16 +612,16 @@
         local: !!mg.local,
         kind: ag.kind || "",
         name: ag.name || ag.kind || "",
-        min: sel.min,
-        over: !!sel.over,
-        enforcing: !!sel.enforcing,
+        min: selected.effectivePct,
+        over: selected.over,
+        enforcing: selected.enforcing,
         stale,
         staleAgo: stale && agTs ? formatUpdatedAgo(agTs, nowMs) : "",
-        best: sel.best,
+        best: selected,
         usageCount: Math.round(count),
         lastUsedMs,
         fallbackReason: "recent_worker",
-        orderKey: [mgIdx, agIdx >= 0 ? agIdx : 9999, sel.best.poolIndex, sel.best.winIndex],
+        orderKey: [mgIdx, agIdx, selected.poolIndex, selected.winIndex],
       });
     }
 
@@ -1086,16 +716,9 @@
     const overAlerts = collectOverAlerts(snap, nowMs);
 
     if (ctx.kind) {
-      let targetGroup = null;
-      if (ctx.machine) {
-        targetGroup = groups.find((g) => g.machine === ctx.machine) || null;
-      } else {
-        targetGroup = groups.find((g) => g.local || !g.machine) || groups[0] || null;
-      }
-      const matchedAg = targetGroup ? matchQuotaAgent(targetGroup.agents, ctx.kind) : null;
-      const sel = matchedAg && matchedAg.status === "ok"
-        ? selectAgentBottleneck(matchedAg, ctx.model, nowMs)
-        : null;
+      const targetGroup = matchContextGroup(groups, ctx);
+      const matchedAg = matchQuotaAgent(targetGroup?.agents, ctx.kind);
+      const sel = selectAgentBottleneck(matchedAg, ctx.model, nowMs);
       if (sel && matchedAg && targetGroup) {
         const minVal = sel.min;
         const level = (sel.over || minVal === 0) ? "exhausted" : minVal < LOW_THRESHOLD ? "low" : "normal";
@@ -1371,6 +994,7 @@
   let openTickTimer = null;
   let remotePollTimer = null;
   let remotePollCount = 0;
+  let quotaReadPending = false;
   let scrimPress = null;
   let scrimHold = false;
   let scrimHoldTimer = 0;
@@ -1384,6 +1008,7 @@
     activeContextSig = sig;
     activeContext = norm;
     if (!silent) {
+      fetchMissingQuotaModels();
       renderTriggers();
       const pop = $("#quota-popover");
       if (isPopoverOpen(pop)) renderPopoverBody();
@@ -1413,6 +1038,7 @@
     dispatchContextSig = sig;
     dispatchContext = norm;
     if (!silent) {
+      fetchMissingQuotaModels();
       renderTriggers();
       const pop = $("#quota-popover");
       if (isPopoverOpen(pop)) renderPopoverBody();
@@ -1433,6 +1059,7 @@
       } catch {}
     }
     if (changed) {
+      fetchMissingQuotaModels();
       renderTriggers();
       const pop = $("#quota-popover");
       if (isPopoverOpen(pop)) renderPopoverBody();
@@ -2200,6 +1827,7 @@
       }
       renderPopoverBody();
       renderTriggers();
+      fetchMissingQuotaModels();
     }, 30000);
   }
 
@@ -2348,13 +1976,49 @@
     return false;
   }
 
-  async function fetchQuota({ isFollowUp = false } = {}) {
-    if (!hostAPI) return;
-    if (!isFollowUp) remotePollCount = 0;
+  function quotaModelQuery() {
+    const models = new Set([activeContext.model, dispatchContext.model]);
+    models.delete("");
+    return Array.from(models, (model) => `&model=${encodeURIComponent(model)}`).join("");
+  }
+
+  function fetchMissingQuotaModels() {
+    const groups = getMachineGroups(snapshot);
+    const nowMs = Date.now();
+    let missingLocal = false;
+    for (const ctx of [activeContext, dispatchContext]) {
+      if (!ctx.kind || !ctx.model) continue;
+      const group = matchContextGroup(groups, ctx);
+      const ag = matchQuotaAgent(group?.agents, ctx.kind);
+      if (!ag?.display?.model_scoped || selectAgentBottleneck(ag, ctx.model, nowMs)) continue;
+      if (!group.local) return fetchQuota();
+      missingLocal = true;
+    }
+    if (missingLocal) fetchQuota({ localOnly: true });
+  }
+
+  async function fetchQuota({ isFollowUp = false, localOnly = false } = {}) {
+    if (!hostAPI || quotaReadPending) return;
+    if (!isFollowUp && !localOnly) remotePollCount = 0;
+    quotaReadPending = true;
+    const modelQuery = quotaModelQuery();
+    const active = activeContext;
+    const dispatch = dispatchContext;
+    const before = snapshot;
+    let reread = false;
+    let rereadAll = false;
     try {
-      const data = await hostAPI("/api/quota?machine=all");
-      applySnapshot(data);
-      scheduleRemotePollIfNeeded();
+      const path = localOnly ? "/api/quota?" + modelQuery.slice(1) : "/api/quota?machine=all" + modelQuery;
+      const data = await hostAPI(path);
+      // The local quota may be updated by SSE while this request waits for nodes.
+      if (snapshot !== before && localQuotaChangedSinceRead(data)) {
+        reread = true;
+        rereadAll = hasNewRemoteUsage(before, snapshot);
+        return;
+      }
+      if (snapshot !== before) rereadAll = hasNewRemoteUsage(data, snapshot);
+      applySnapshot(data, { mergeLocalOnly: localOnly });
+      if (!localOnly) scheduleRemotePollIfNeeded();
     } catch (err) {
       // Quietly keep previous state; never disrupt main chat on quota errors.
       isRefreshing = false;
@@ -2366,6 +2030,11 @@
         if (isPopoverOpen(pop)) renderPopoverBody();
       }
       syncRefreshControls();
+    } finally {
+      quotaReadPending = false;
+      if (rereadAll) fetchQuota({ isFollowUp });
+      else if (reread) fetchQuota({ isFollowUp, localOnly });
+      else if (active !== activeContext || dispatch !== dispatchContext) fetchMissingQuotaModels();
     }
   }
 
@@ -2380,9 +2049,10 @@
     isRefreshing = true;
     syncRefreshControls();
     try {
-      const data = await hostAPI("/api/quota/refresh?machine=all", { method: "POST", body: {} });
+      const data = await hostAPI("/api/quota/refresh?machine=all" + quotaModelQuery(), { method: "POST", body: {} });
       isRefreshing = false;
       applySnapshot(data);
+      fetchMissingQuotaModels();
       scheduleRemotePollIfNeeded();
       const cd = Number(data?.refresh_cooldown_sec) || 30;
       startCooldown(cd);
@@ -2395,11 +2065,53 @@
     }
   }
 
+  function sameQuotaAgent(a, b) {
+    return a?.kind === b?.kind && a?.status === b?.status && a?.name === b?.name &&
+      JSON.stringify(a?.pools) === JSON.stringify(b?.pools);
+  }
+
+  function localQuotaChangedSinceRead(data) {
+    const updated = data?.updated_at || "";
+    if (snapshot.updated_at !== updated) return snapshot.updated_at > updated;
+    const agents = Array.isArray(data?.agents) ? data.agents : [];
+    return snapshot.agents.length !== agents.length || agents.some((ag, i) => !sameQuotaAgent(ag, snapshot.agents[i]));
+  }
+
+  function preserveModelDisplays(previous, agents) {
+    return agents.map((ag) => {
+      if (!ag?.display?.model_scoped || ag.display.models) return ag;
+      const old = previous.find((candidate) => candidate?.kind === ag.kind);
+      if (!old?.display?.models || !sameQuotaAgent(old, ag)) return ag;
+      return { ...ag, display: { ...ag.display, models: old.display.models } };
+    });
+  }
+
+  function remoteWorkerKey(u) {
+    return JSON.stringify([u.machine, u.kind, u.quota_kind, u.model]);
+  }
+
+  function hasNewRemoteUsage(previous, next) {
+    if (!next.machines?.some((m) => !m.local && m.online !== false && m.agents?.length)) return false;
+    const keys = new Set((previous?.recent_worker_usage || []).filter((u) => u?.machine).map(remoteWorkerKey));
+    return (next.recent_worker_usage || []).some((u) => u?.machine && !u.display && !keys.has(remoteWorkerKey(u)) &&
+      next.machines.some((m) => m.machine === u.machine && m.online !== false && m.agents?.length));
+  }
+
+  function mergeRemoteWorkerDisplays(usage) {
+    const previous = new Map(snapshot.recent_worker_usage.filter((u) => u?.machine).map((u) => [remoteWorkerKey(u), u.display]));
+    return usage.map((u) => {
+      if (!u?.machine || u.display) return u;
+      const display = previous.get(remoteWorkerKey(u));
+      return display ? { ...u, display } : u;
+    });
+  }
+
   function applySnapshot(data, { mergeLocalOnly = false } = {}) {
     if (!data || typeof data !== "object") return;
     fetchError = "";
-    const incomingAgents = Array.isArray(data.agents) ? data.agents : [];
     const hasMachinesField = Array.isArray(data.machines);
+    const incomingAgents = Array.isArray(data.agents) ? data.agents : [];
+    const agents = mergeLocalOnly && !hasMachinesField ? preserveModelDisplays(snapshot.agents, incomingAgents) : incomingAgents;
     const hasRecentUsageField = Object.prototype.hasOwnProperty.call(data, "recent_worker_usage");
     const incomingRecentUsage = Array.isArray(data.recent_worker_usage) ? data.recent_worker_usage : [];
     const incomingUsage = normalizeTokenUsage(data.token_usage);
@@ -2414,7 +2126,7 @@
             stale: !!data.stale,
             refreshing: !!data.refreshing,
             refresh_cooldown_sec: Number(data.refresh_cooldown_sec) || 0,
-            agents: incomingAgents,
+            agents,
             token_usage: incomingUsage,
           };
         }
@@ -2425,13 +2137,13 @@
         stale: !!data.stale || nextMachines.some((m) => !!m?.stale),
         refreshing: !!data.refreshing || nextMachines.some((m) => !!m?.refreshing),
         refresh_cooldown_sec: Number(data.refresh_cooldown_sec) || 0,
-        agents: incomingAgents,
+        agents,
         machines: nextMachines,
         token_usage: mergeMachineTokenUsage(nextMachines) || incomingUsage,
         usage_link: incomingLink,
         recent_worker_usage: hasRecentUsageField
-          ? incomingRecentUsage
-          : (Array.isArray(snapshot.recent_worker_usage) ? snapshot.recent_worker_usage : []),
+          ? mergeRemoteWorkerDisplays(incomingRecentUsage)
+          : snapshot.recent_worker_usage,
       };
     } else {
       snapshot = {
@@ -2439,7 +2151,7 @@
         stale: !!data.stale,
         refreshing: !!data.refreshing,
         refresh_cooldown_sec: Number(data.refresh_cooldown_sec) || 0,
-        agents: incomingAgents,
+        agents,
         machines: hasMachinesField ? data.machines : null,
         token_usage: incomingUsage || (hasMachinesField ? mergeMachineTokenUsage(data.machines) : null),
         usage_link: incomingLink,
@@ -2494,6 +2206,8 @@
     setExpandedAria(true);
     if (isSnapshotStale()) {
       fetchQuota();
+    } else {
+      fetchMissingQuotaModels();
     }
   }
 
@@ -3185,7 +2899,12 @@
 
   window.__collieQuota = {
     init,
-    onEvent: (data) => applySnapshot(data, { mergeLocalOnly: !Array.isArray(data?.machines) && Array.isArray(snapshot.machines) && snapshot.machines.length > 1 }),
+    onEvent: (data) => {
+      const previous = snapshot;
+      applySnapshot(data, { mergeLocalOnly: true });
+      if (hasNewRemoteUsage(previous, snapshot)) fetchQuota();
+      else fetchMissingQuotaModels();
+    },
     onLangChange,
     onContextChange,
     syncTriggers: renderTriggers,
@@ -3208,9 +2927,6 @@
     isWindowOver,
     quotaPacing,
     getMachineGroups,
-    selectAgentBottleneck,
-    scoreModelMatch,
-    normalizeModelKey,
     formatResetCountdown,
     formatUpdatedAgo,
     formatCompactTokens,

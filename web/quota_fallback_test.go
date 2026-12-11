@@ -290,7 +290,7 @@ class FixedDate extends Date {
   static now() { return nowMs; }
 }
 
-function createHarness(lang = "zh") {
+function createHarness(lang = "zh", api = async () => ({ updated_at: "2026-12-07T08:00:00Z", agents: [] })) {
   const els = new Map();
   const getEl = (sel) => { if (!els.has(sel)) els.set(sel, makeEl(sel)); return els.get(sel); };
   const ctx = {
@@ -319,7 +319,7 @@ function createHarness(lang = "zh") {
   vm.runInContext(i18nSrc, ctx);
   vm.runInContext(jsSrc, ctx);
   const Q = ctx.window.__collieQuota;
-  Q.init({ api: async () => ({ updated_at: "2026-12-07T08:00:00Z", agents: [] }), toast() {} });
+  Q.init({ api, toast() {} });
   return { Q, getEl };
 }
 
@@ -329,20 +329,25 @@ const navRing = getEl("#nav-quota-ring");
 const chpSub = getEl("#chp-quota-sub");
 
 // 1. Frequent worker pool beats unused 100% idle pool; ring stays calm neutral gray.
+const workerWindow = (kind, pool = 0, window = 0) => ({ kind, pool, window });
 const idleHogSnap = {
   updated_at: "2026-12-07T08:00:00Z",
   agents: [
     { kind: "claude", name: "Claude Code", status: "degraded", note: "API mode" },
     { kind: "cursor", name: "Cursor", status: "ok", pools: [{ group: "", windows: [{ id: "5h", label: "5 小时", remaining_pct: 100 }] }] },
-    { kind: "agy", name: "Antigravity", status: "ok", pools: [
+    { kind: "agy", name: "Antigravity", status: "ok", display: {
+      model_scoped: true, default: [workerWindow("agy", 0, 1)], models: {
+        "gemini-4-neon": { scoped: true, windows: [workerWindow("agy", 0, 1)] },
+      },
+    }, pools: [
       { group: "Gemini", windows: [{ id: "5h", label: "5 小时", remaining_pct: 88 }, { id: "weekly", label: "周额度", remaining_pct: 39 }] },
       { group: "Claude / GPT", compact_full: true, windows: [{ id: "5h", label: "5 小时", remaining_pct: 100 }] },
     ] },
     { kind: "codex", name: "Codex", status: "ok", pools: [{ group: "", windows: [{ id: "5h", label: "5 小时窗口", remaining_pct: 62 }] }] },
   ],
   recent_worker_usage: [
-    { kind: "codex", model: "gpt-5.4", count: 8, last_used_at: "2026-12-07T07:45:00Z" },
-    { kind: "agy", model: "gemini-4-neon-xhigh", count: 2, last_used_at: "2026-12-07T07:50:00Z" },
+    { kind: "codex", model: "gpt-5.4", display: workerWindow("codex"), count: 8, last_used_at: "2026-12-07T07:45:00Z" },
+    { kind: "agy", model: "gemini-4-neon-xhigh", display: workerWindow("agy", 0, 1), count: 2, last_used_at: "2026-12-07T07:50:00Z" },
   ],
 };
 Q.onEvent(idleHogSnap);
@@ -363,9 +368,9 @@ assert.ok(getEl("#qp-body").innerHTML.includes(">常用兜底</span>"));
 const aggSnap = {
   ...idleHogSnap,
   recent_worker_usage: [
-    { kind: "codex", model: "gpt-5.4", count: 6, last_used_at: "2026-12-07T07:55:00Z" },
-    { kind: "agy", model: "gemini-4-neon-xhigh", count: 5, last_used_at: "2026-12-07T07:40:00Z" },
-    { kind: "agy", model: "gemini-3-pro", count: 4, last_used_at: "2026-12-07T07:50:00Z" },
+    { kind: "codex", model: "gpt-5.4", display: workerWindow("codex"), count: 6, last_used_at: "2026-12-07T07:55:00Z" },
+    { kind: "agy", model: "gemini-4-neon-xhigh", display: workerWindow("agy", 0, 1), count: 5, last_used_at: "2026-12-07T07:40:00Z" },
+    { kind: "agy", model: "gemini-3-pro", display: workerWindow("agy", 0, 1), count: 4, last_used_at: "2026-12-07T07:50:00Z" },
   ],
 };
 const sumAgg = Q.summarizeQuota(aggSnap, nowMs, { kind: "claude", model: "sonnet", source: "router" });
@@ -382,8 +387,8 @@ assert.ok(sumAgg.tooltip.includes("agy · Gemini · 周额度 39%"), "tooltip: "
 const oppSubPoolSnap = {
   ...idleHogSnap,
   recent_worker_usage: [
-    { kind: "agy", model: "claude-opus-4-6", count: 7, last_used_at: "2026-12-07T07:50:00Z" },
-    { kind: "codex", model: "gpt-5.4", count: 3, last_used_at: "2026-12-07T07:40:00Z" },
+    { kind: "agy", model: "claude-opus-4-6", display: workerWindow("agy", 1), count: 7, last_used_at: "2026-12-07T07:50:00Z" },
+    { kind: "codex", model: "gpt-5.4", display: workerWindow("codex"), count: 3, last_used_at: "2026-12-07T07:40:00Z" },
   ],
 };
 Q.onEvent(oppSubPoolSnap);
@@ -406,7 +411,7 @@ const codexSubSnap = {
     ] },
   ],
   recent_worker_usage: [
-    { kind: "codex", model: "gpt-5.3-codex", count: 10, last_used_at: "2026-12-07T07:50:00Z" },
+    { kind: "codex", model: "gpt-5.3-codex", display: workerWindow("codex"), count: 10, last_used_at: "2026-12-07T07:50:00Z" },
   ],
 };
 const sumCodexMain = Q.summarizeQuota(codexSubSnap, nowMs, { kind: "claude", model: "sonnet", source: "router" });
@@ -426,7 +431,7 @@ const codexSparkHealthySnap = {
     ] },
   ],
   recent_worker_usage: [
-    { kind: "codex", model: "gpt-5.3-codex-spark", count: 10, last_used_at: "2026-12-07T07:50:00Z" },
+    { kind: "codex", model: "gpt-5.3-codex-spark", display: workerWindow("codex", 1), count: 10, last_used_at: "2026-12-07T07:50:00Z" },
   ],
 };
 const sumCodexSpark = Q.summarizeQuota(codexSparkHealthySnap, nowMs, { kind: "claude", model: "sonnet", source: "router" });
@@ -438,8 +443,8 @@ assert.equal(sumCodexSpark.bottleneck.poolIndex, 1);
 const tieRecencySnap = {
   ...idleHogSnap,
   recent_worker_usage: [
-    { kind: "codex", model: "gpt-5.4", count: 5, last_used_at: "2026-12-07T07:00:00Z" },
-    { kind: "agy", model: "gemini-4-neon", count: 5, last_used_at: "2026-12-07T07:55:00Z" },
+    { kind: "codex", model: "gpt-5.4", display: workerWindow("codex"), count: 5, last_used_at: "2026-12-07T07:00:00Z" },
+    { kind: "agy", model: "gemini-4-neon", display: workerWindow("agy", 0, 1), count: 5, last_used_at: "2026-12-07T07:55:00Z" },
   ],
 };
 const sumTie = Q.summarizeQuota(tieRecencySnap, nowMs, { kind: "claude", model: "sonnet", source: "router" });
@@ -456,8 +461,8 @@ const exhaustedTopSnap = {
     { kind: "agy", name: "Antigravity", status: "ok", pools: [{ group: "Gemini", windows: [{ id: "5h", label: "5 小时", remaining_pct: 14 }] }] },
   ],
   recent_worker_usage: [
-    { kind: "codex", model: "gpt-5.4", count: 20, last_used_at: "2026-12-07T07:58:00Z" },
-    { kind: "agy", model: "gemini-4-neon", count: 3, last_used_at: "2026-12-07T07:30:00Z" },
+    { kind: "codex", model: "gpt-5.4", display: workerWindow("codex"), count: 20, last_used_at: "2026-12-07T07:58:00Z" },
+    { kind: "agy", model: "gemini-4-neon", display: workerWindow("agy"), count: 3, last_used_at: "2026-12-07T07:30:00Z" },
   ],
 };
 Q.onEvent(exhaustedTopSnap);
@@ -473,7 +478,7 @@ assert.ok(navBtn.title.includes("常用 Worker 兜底偏低") && navBtn.title.in
 const allWorkersZeroSnap = {
   ...exhaustedTopSnap,
   recent_worker_usage: [
-    { kind: "codex", model: "gpt-5.4", count: 20, last_used_at: "2026-12-07T07:58:00Z" },
+    { kind: "codex", model: "gpt-5.4", display: workerWindow("codex"), count: 20, last_used_at: "2026-12-07T07:58:00Z" },
   ],
 };
 const sumAllWorkersZero = Q.summarizeQuota(allWorkersZeroSnap, nowMs, { kind: "claude", model: "sonnet", source: "router" });
@@ -491,8 +496,8 @@ const staleVsFreshSnap = {
     { kind: "agy", name: "Antigravity", status: "ok", updated_at: "2026-12-07T07:59:00Z", pools: [{ group: "Gemini", windows: [{ id: "5h", label: "5 小时", remaining_pct: 55 }] }] },
   ],
   recent_worker_usage: [
-    { kind: "codex", model: "gpt-5.4", count: 15, last_used_at: "2026-12-07T07:55:00Z" },
-    { kind: "agy", model: "gemini-4-neon", count: 3, last_used_at: "2026-12-07T07:50:00Z" },
+    { kind: "codex", model: "gpt-5.4", display: workerWindow("codex"), count: 15, last_used_at: "2026-12-07T07:55:00Z" },
+    { kind: "agy", model: "gemini-4-neon", display: workerWindow("agy"), count: 3, last_used_at: "2026-12-07T07:50:00Z" },
   ],
 };
 const sumFreshBeatsStale = Q.summarizeQuota(staleVsFreshSnap, nowMs, { kind: "claude", model: "sonnet", source: "router" });
@@ -502,7 +507,7 @@ assert.equal(sumFreshBeatsStale.fallbackKind, "agy", "fresh recent worker pool m
 const loneStaleWorkerSnap = {
   ...staleVsFreshSnap,
   recent_worker_usage: [
-    { kind: "codex", model: "gpt-5.4", count: 15, last_used_at: "2026-12-07T07:55:00Z" },
+    { kind: "codex", model: "gpt-5.4", display: workerWindow("codex"), count: 15, last_used_at: "2026-12-07T07:55:00Z" },
   ],
 };
 const sumLoneStale = Q.summarizeQuota(loneStaleWorkerSnap, nowMs, { kind: "claude", model: "sonnet", source: "router" });
@@ -537,9 +542,9 @@ const multiMachWorkerSnap = {
     },
   ],
   recent_worker_usage: [
-    { kind: "codex", machine: "node-off", model: "gpt-5.4", count: 50, last_used_at: "2026-12-07T07:59:00Z" },
-    { kind: "codex", machine: "node-b", model: "gpt-5.4", count: 12, last_used_at: "2026-12-07T07:55:00Z" },
-    { kind: "agy", machine: "", model: "gemini-4-neon", count: 2, last_used_at: "2026-12-07T07:50:00Z" },
+    { kind: "codex", machine: "node-off", model: "gpt-5.4", display: workerWindow("codex"), count: 50, last_used_at: "2026-12-07T07:59:00Z" },
+    { kind: "codex", machine: "node-b", model: "gpt-5.4", display: workerWindow("codex"), count: 12, last_used_at: "2026-12-07T07:55:00Z" },
+    { kind: "agy", machine: "", model: "gemini-4-neon", display: workerWindow("agy"), count: 2, last_used_at: "2026-12-07T07:50:00Z" },
   ],
 };
 const sumRemoteFrequent = Q.summarizeQuota(multiMachWorkerSnap, nowMs, { kind: "claude", model: "sonnet", source: "router" });
@@ -552,8 +557,8 @@ assert.ok(sumRemoteFrequent.tooltip.includes("Workstation/codex"));
 const tieMachSnap = {
   ...multiMachWorkerSnap,
   recent_worker_usage: [
-    { kind: "codex", machine: "node-b", model: "gpt-5.4", count: 5, last_used_at: "2026-12-07T07:50:00Z" },
-    { kind: "codex", machine: "", model: "gpt-5.4", count: 5, last_used_at: "2026-12-07T07:50:00Z" },
+    { kind: "codex", machine: "node-b", model: "gpt-5.4", display: workerWindow("codex"), count: 5, last_used_at: "2026-12-07T07:50:00Z" },
+    { kind: "codex", machine: "", model: "gpt-5.4", display: workerWindow("codex"), count: 5, last_used_at: "2026-12-07T07:50:00Z" },
   ],
 };
 const sumTieMach = Q.summarizeQuota(tieMachSnap, nowMs, { kind: "claude", model: "sonnet", source: "router" });
@@ -583,7 +588,7 @@ const gatewaySnap = {
     },
   ],
   recent_worker_usage: [
-    { kind: "my-proxy", quota_kind: "shared-gw", model: "claude-sonnet-4-6[1m]", count: 8, last_used_at: "2026-12-07T07:50:00Z" },
+    { kind: "my-proxy", quota_kind: "shared-gw", model: "claude-sonnet-4-6[1m]", display: workerWindow("shared-gw"), count: 8, last_used_at: "2026-12-07T07:50:00Z" },
   ],
 };
 const sumGw = Q.summarizeQuota(gatewaySnap, nowMs, { kind: "claude", model: "sonnet", source: "router" });
@@ -596,7 +601,7 @@ assert.equal(sumGw.bottleneck.poolIndex, 0);
 const expiredUsageSnap = {
   ...idleHogSnap,
   recent_worker_usage: [
-    { kind: "codex", model: "gpt-5.4", count: 99, last_used_at: "2026-11-29T07:59:59Z" },
+    { kind: "codex", model: "gpt-5.4", display: workerWindow("codex"), count: 99, last_used_at: "2026-11-29T07:59:59Z" },
   ],
 };
 const sumExpiredUsage = Q.summarizeQuota(expiredUsageSnap, nowMs, { kind: "claude", model: "sonnet", source: "router" });
@@ -616,7 +621,50 @@ enH.Q.open(enH.getEl("#nav-quota"));
 assert.ok(enH.getEl("#nav-quota").title.includes("Frequent worker fallback:") && enH.getEl("#nav-quota").title.includes("codex"), "en tooltip: " + enH.getEl("#nav-quota").title);
 assert.ok(enH.getEl("#qp-body").innerHTML.includes(">Frequent</span>"), "en popover must render Frequent tag");
 
-console.log("web quota frequent worker fallback tests ok");
+// 11. Model changes query the server, and local SSE can replace quota while a
+// read is pending. The older response must not replace the updated windows.
+(async () => {
+  const requests = [];
+  const h = createHarness("zh", (path) => new Promise((resolve) => requests.push({ path, resolve })));
+  const flush = () => new Promise((resolve) => setImmediate(resolve));
+  const model = "provider/model-new[effort=high]";
+  const snapshot = (pct, withModel) => ({
+    updated_at: "2026-12-07T08:00:00Z",
+    agents: [{
+      kind: "agy", status: "ok",
+      pools: [
+        { group: "default pool", windows: [{ id: "5h", remaining_pct: 75 }] },
+        { group: "model pool", windows: [{ id: "5h", remaining_pct: pct }] },
+      ],
+      display: {
+        model_scoped: true,
+        default: [{ pool: 0, window: 0 }],
+        ...(withModel ? { models: { [model]: { windows: [{ pool: 1, window: 0 }], scoped: true } } } : {}),
+      },
+    }],
+  });
+  requests[0].resolve(snapshot(12, false));
+  await flush();
+  h.Q.setContext({ kind: "agy", model });
+  assert.equal(requests[1].path, "/api/quota?model=" + encodeURIComponent(model));
+  assert.equal(h.getEl("#super-quota-alert").hidden, true);
+
+  h.Q.onEvent(snapshot(14, false));
+  requests[1].resolve(snapshot(12, true));
+  await flush();
+  assert.equal(h.Q.getSnapshot().agents[0].pools[1].windows[0].remaining_pct, 14);
+  requests[2].resolve(snapshot(14, true));
+  await flush();
+  assert.equal(h.getEl("#nav-quota-ring").style.getPropertyValue("--q-val"), "14");
+  assert.equal(h.getEl("#super-quota-alert").hidden, false);
+
+  h.Q.onEvent(snapshot(14, false));
+  assert.equal(requests.length, 3, "usage-only SSE must retain the resolved model");
+  assert.equal(h.getEl("#super-quota-alert").hidden, false);
+})().then(() => console.log("web quota frequent worker fallback tests ok")).catch((err) => {
+  console.error(err);
+  process.exitCode = 1;
+});
 `
 	if out, err := runNodeScript(t, "", script); err != nil {
 		t.Fatalf("web quota frequent worker fallback test failed: %v\n%s", err, string(out))

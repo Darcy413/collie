@@ -441,6 +441,10 @@ async function runSuite(label, appSrc, quotaSrc) {
       { kind: "codex", name: "Codex", status: "ok", pools: [{ group: "", windows: [{ id: "5h", label: "5 小时", remaining_pct: 78 }] }] },
       {
         kind: "agy", name: "Antigravity", status: "ok",
+        display: { model_scoped: true, default: [{ pool: 1, window: 0 }], models: {
+          "gemini-4-neon": { scoped: true, windows: [{ pool: 0, window: 0 }] },
+          "claude-sonnet-4-6": { scoped: true, windows: [{ pool: 1, window: 0 }] },
+        } },
         pools: [
           { group: "Gemini", models: ["gemini-4-neon"], windows: [{ id: "5h", label: "5 小时", remaining_pct: 64 }] },
           { group: "Claude", models: ["claude-sonnet-4-6"], windows: [{ id: "5h", label: "5 小时", remaining_pct: 0, over: true, enforcing: true }] },
