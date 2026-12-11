@@ -1856,7 +1856,6 @@ var knownCrossFileLexicalForwardRefs = map[string]bool{
 	"js/02-sidebar-routing.js -> js/04d-collie-chat-paging.js : anchorWin":                       true,
 	"js/02-sidebar-routing.js -> js/04d-collie-chat-paging.js : dismissedLocal":                  true,
 	"js/02-sidebar-routing.js -> js/04d-collie-chat-paging.js : flashEntry":                      true,
-	"js/02-sidebar-routing.js -> js/04d-collie-chat-paging.js : jumpSeq":                         true,
 	"js/02-sidebar-routing.js -> js/04d-collie-chat-paging.js : olderShowRow":                    true,
 	"js/02-sidebar-routing.js -> js/04d-collie-chat-paging.js : pickedReplyOpts":                 true,
 	"js/02-sidebar-routing.js -> js/05-collie-search.js : closeSuperSearchFn":                    true,

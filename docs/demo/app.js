@@ -1195,6 +1195,8 @@
     sup = { router: { status: "asleep" }, entries: [], workers: [], ended_worker_index: [], pending: [], topics: [], queued: 0 };
     localState = { ok: false, agents: [], shells: [] };
     state = localState;
+    apiEtags.delete("super");
+    apiEtags.delete("state");
     older = [];
     olderMore = null;
     cancelOlderTrimTimer();
@@ -1289,12 +1291,139 @@
   }
   const apiEtags = new Map();
   const API_NOT_MODIFIED = Object.freeze({ _notModified: true });
+  // Unified live snapshot receiver state for /api/super + SSE "super" and
+  // /api/state + SSE "state". Every REST fetch mints a monotonic client request
+  // sequence paired with the channel's SSE generation and current loginSeq;
+  // payload + ETag commit atomically only if no newer SSE frame, newer REST
+  // response, or login reset landed in between.
+  const snapshotChannels = {
+    super: { reqSeq: 0, appliedReqSeq: 0, sseGen: 0, lastAppliedSource: "" },
+    state: { reqSeq: 0, appliedReqSeq: 0, sseGen: 0, lastAppliedSource: "" },
+  };
+  let snapshotSseConnSeq = 0;
+  let snapshotActiveSseConnId = 0;
+  const restSnapshotTickets = new WeakMap();
+  function snapshotKindForApi(path, method, isRemoteHub, etagKey) {
+    if (isRemoteHub || method !== "GET") return "";
+    if (etagKey === "super" || etagKey === "state") return etagKey;
+    const raw = String(path || "");
+    if (raw === "/api/super") return "super";
+    if (raw === "/api/state") return "state";
+    return "";
+  }
+  function beginSnapshotRestRequest(kind) {
+    const ch = snapshotChannels[kind];
+    if (!ch) return null;
+    return {
+      kind,
+      source: "rest",
+      reqSeq: ++ch.reqSeq,
+      sseGen: ch.sseGen,
+      loginSeq,
+      etag: "",
+      hasEtag: false,
+    };
+  }
+  function attachSnapshotRestResponse(ticket, data, etag) {
+    if (!ticket) return;
+    const clean = typeof etag === "string" ? etag.trim() : "";
+    ticket.etag = clean;
+    ticket.hasEtag = !!clean;
+    if (data && typeof data === "object") {
+      restSnapshotTickets.set(data, ticket);
+    }
+  }
+  function getSnapshotRestTicket(kind, payload) {
+    if (!payload || typeof payload !== "object") return null;
+    const ticket = restSnapshotTickets.get(payload) || null;
+    if (!ticket || (kind && ticket.kind !== kind)) return null;
+    return ticket;
+  }
+  function isSnapshotRestTicketFresh(kind, ticket) {
+    const ch = snapshotChannels[kind];
+    if (!ch || !ticket || ticket.kind !== kind) return false;
+    if (ticket.loginSeq !== loginSeq) return false;
+    if (ticket.sseGen !== ch.sseGen) return false;
+    if (ticket.reqSeq <= ch.appliedReqSeq) return false;
+    return true;
+  }
+  function commitSnapshotEtag(kind, etag, isTransport) {
+    const clean = typeof etag === "string" ? etag.trim() : "";
+    if (clean) {
+      apiEtags.set(kind, clean);
+    } else if (isTransport) {
+      apiEtags.delete(kind);
+    }
+  }
+  function commitSnapshotChannel(kind, meta = {}) {
+    const ch = snapshotChannels[kind];
+    if (!ch) return;
+    const src = meta.source || "direct";
+    if (src === "sse") {
+      ch.sseGen++;
+      ch.appliedReqSeq = ch.reqSeq;
+      ch.lastAppliedSource = "sse";
+      commitSnapshotEtag(kind, meta.etag, true);
+      return;
+    }
+    if (src === "rest" && meta.ticket) {
+      if (meta.ticket.reqSeq > ch.appliedReqSeq) ch.appliedReqSeq = meta.ticket.reqSeq;
+      ch.lastAppliedSource = "rest";
+      commitSnapshotEtag(kind, meta.ticket.etag, true);
+      return;
+    }
+    if (!meta.hydrating) {
+      ch.appliedReqSeq = ch.reqSeq;
+      ch.lastAppliedSource = "direct";
+    }
+    commitSnapshotEtag(kind, meta.etag, false);
+  }
+  function commitSnapshotRestTicket(kind, ticket) {
+    if (!ticket) return;
+    commitSnapshotChannel(kind, { source: "rest", ticket });
+  }
+  function acknowledgeSameSseSnapshot(kind, opts = {}) {
+    const ch = snapshotChannels[kind];
+    if (!ch) return false;
+    if (opts.sseConnId && opts.sseConnId !== snapshotActiveSseConnId) return false;
+    if (typeof opts.loginSeq === "number" && opts.loginSeq !== loginSeq) return false;
+    ch.sseGen++;
+    ch.appliedReqSeq = ch.reqSeq;
+    ch.lastAppliedSource = "sse";
+    const clean = typeof opts.etag === "string" ? opts.etag.trim() : "";
+    if (clean) apiEtags.set(kind, clean);
+    return true;
+  }
+  function openSnapshotSseConnection() {
+    snapshotActiveSseConnId = ++snapshotSseConnSeq;
+    return snapshotActiveSseConnId;
+  }
+  function resetSnapshotReceiver() {
+    snapshotActiveSseConnId = ++snapshotSseConnSeq;
+    for (const kind of ["super", "state"]) {
+      const ch = snapshotChannels[kind];
+      ch.appliedReqSeq = ch.reqSeq;
+      ch.sseGen++;
+      ch.lastAppliedSource = "";
+      apiEtags.delete(kind);
+    }
+  }
+  function getSnapshotReceiverState() {
+    return {
+      activeSseConnId: snapshotActiveSseConnId,
+      loginSeq,
+      super: { ...snapshotChannels.super, etag: apiEtags.get("super") || "" },
+      state: { ...snapshotChannels.state, etag: apiEtags.get("state") || "" },
+    };
+  }
   async function api(path, opts = {}) {
     const r = routeReq(path, opts.body, opts.hub);
     const method = (opts.method || (opts.body ? "POST" : "GET")).toUpperCase();
     const headers = opts.body ? { "Content-Type": "application/json" } : {};
     if (r.hub) headers.Authorization = "Bearer " + r.hub.token;
     const etagKey = !r.hub && method === "GET" && opts.etagKey ? String(opts.etagKey) : "";
+    const snapKind = snapshotKindForApi(path, method, !!r.hub, etagKey);
+    const snapTicket = snapKind ? beginSnapshotRestRequest(snapKind) : null;
     if (etagKey && apiEtags.has(etagKey)) {
       headers["If-None-Match"] = apiEtags.get(etagKey);
     }
@@ -1399,7 +1528,9 @@
       if (data && typeof data.code === "string") err.code = data.code;
       throw err;
     }
-    if (etagKey) {
+    if (snapTicket) {
+      attachSnapshotRestResponse(snapTicket, data, res.headers?.get?.("ETag") || "");
+    } else if (etagKey) {
       const et = res.headers?.get?.("ETag");
       if (et) apiEtags.set(etagKey, et);
     }
@@ -2833,6 +2964,7 @@
     hideBootOfflineOverlay();
     clearSnapCache();
     resetCachedHydration();
+    resetSnapshotReceiver();
     superPeersCache = null;
     superPeersFetchedAt = 0;
     apiEtags.delete("peers");
@@ -2978,10 +3110,36 @@
       machines: [...(localState.machines && localState.machines.length ? localState.machines : [{ id: "", name: tx("common.localMachine", "本机"), local: true, online: localState.ok }]),
         ...parts.flatMap((p) => p.machines)] };
   }
-  function setLocalState(next) {
-    localState = next;
-    syncReadCursorFromServer(next?.last_read_entry_id, sup.entries);
-    state = mergedState();
+  function receiveStateSnapshot(rawState, opts = {}) {
+    if (!rawState || typeof rawState !== "object" || rawState._notModified) return false;
+    const isSSE = opts.source === "sse";
+    const ticket = !isSSE ? (opts.ticket || getSnapshotRestTicket("state", rawState)) : null;
+    if (isSSE) {
+      if (opts.sseConnId && opts.sseConnId !== snapshotActiveSseConnId) return false;
+      if (typeof opts.loginSeq === "number" && opts.loginSeq !== loginSeq) return false;
+    } else if (ticket) {
+      if (!isSnapshotRestTicketFresh("state", ticket)) return false;
+    }
+    const hydrating = !!opts.hydrating || (!isSSE && !ticket && hydratedFromCache && !liveSuperSynced);
+    localState = rawState;
+    syncReadCursorFromServer(localState?.last_read_entry_id, sup.entries);
+    const next = mergedState();
+    state = next;
+    commitSnapshotChannel("state", {
+      source: isSSE ? "sse" : (ticket ? "rest" : "direct"),
+      ticket,
+      etag: isSSE ? opts.etag : (ticket ? ticket.etag : opts.etag),
+      hydrating,
+    });
+    if (opts.notify) notifyTransitions(next);
+    if (opts.cacheWrite) scheduleSnapCacheWrite();
+    if (opts.render) {
+      scheduleLiveUpdates(LIVE_SIDE | LIVE_UPDATE_ENTRY | (view === "pane" ? LIVE_HEAD : 0) | (view === "collie" ? LIVE_SUPER : 0));
+    }
+    return true;
+  }
+  function setLocalState(next, opts = {}) {
+    return receiveStateSnapshot(next, opts);
   }
   function remoteChanged() {
     const m = mergedState();
@@ -3456,7 +3614,19 @@
     reconnectActiveAuxStreams(true);
     silentRevalidateOnResume(reason);
   }
-  function applyLiveSuper(rawSup, opts = {}) {
+  function receiveSuperSnapshot(rawSup, opts = {}) {
+    if (!rawSup || typeof rawSup !== "object" || rawSup._notModified) return false;
+    const isSSE = opts.source === "sse";
+    const ticket = !isSSE ? (opts.ticket || getSnapshotRestTicket("super", rawSup)) : null;
+    if (isSSE) {
+      if (opts.sseConnId && opts.sseConnId !== snapshotActiveSseConnId) return false;
+      if (typeof opts.loginSeq === "number" && opts.loginSeq !== loginSeq) return false;
+    } else if (ticket) {
+      if (!isSnapshotRestTicketFresh("super", ticket)) return false;
+    }
+    if (liveSuperSynced && (rawSup.chat_revision || 0) < (sup.chat_revision || 0)) {
+      return false;
+    }
     const fromCacheReconcile = !!opts.fromCacheReconcile;
     const fromResume = pendingResumeAnchor && !fromCacheReconcile;
     if (pendingResumeAnchor) pendingResumeAnchor = false;
@@ -3502,7 +3672,12 @@
         if (!willAutoJumpBottom) skipSpill = false;
       }
     }
-    sup = normSup(rawSup, { skipSpill, preserveAnchor: beforeAnchor, prevHadOlder });
+    sup = normSup(rawSup, { skipSpill, preserveAnchor: beforeAnchor, prevHadOlder, _fromSnapshotReceiver: true });
+    commitSnapshotChannel("super", {
+      source: isSSE ? "sse" : (ticket ? "rest" : "direct"),
+      ticket,
+      etag: isSSE ? opts.etag : (ticket ? ticket.etag : opts.etag),
+    });
     syncMsgStateTracking(sup, hadSyncedBefore);
     if (typeof reconcileSuperLocalSend === "function") reconcileSuperLocalSend(sup);
     if (prevBlockedWorkers.size) {
@@ -3526,10 +3701,10 @@
       maybePromptMorningBriefAfterNotify();
     }
     syncCollieNotifyWatermark(sup.entries, !!opts.allowNotify);
-    if (opts.liveState) setLocalState(opts.liveState);
+    const appliedLiveState = opts.liveState ? receiveStateSnapshot(opts.liveState) : false;
     syncQuotaContext();
     scheduleSnapCacheWrite();
-    if (opts.skipRender) return;
+    if (opts.skipRender) return true;
     if (fromCacheReconcile) {
       renderSide();
       renderRouterPendingBars();
@@ -3567,11 +3742,15 @@
         reanchorCollieUnread(false, true);
       } else {
         if (unreadNow.count === 0 && sessionUnreadMarkerId && sessionUnreadMarkerId !== preservedUpdateUnreadMarkerId && entryIdNum(readCursorId) >= entryIdNum(sessionUnreadMarkerId)) clearUnreadMarker();
-        scheduleLiveUpdates(LIVE_SIDE | LIVE_PENDING_BARS | LIVE_SUPER);
+        scheduleLiveUpdates(LIVE_SIDE | LIVE_PENDING_BARS | LIVE_SUPER | (appliedLiveState ? LIVE_UPDATE_ENTRY : 0));
       }
     } else {
-      scheduleLiveUpdates(LIVE_SIDE | LIVE_PENDING_BARS | (view === "collie" ? LIVE_SUPER : 0) | (view === "pane" ? LIVE_HEAD : 0));
+      scheduleLiveUpdates(LIVE_SIDE | LIVE_PENDING_BARS | (appliedLiveState ? LIVE_UPDATE_ENTRY : 0) | (view === "collie" ? LIVE_SUPER : 0) | (view === "pane" ? LIVE_HEAD : 0));
     }
+    return true;
+  }
+  function applyLiveSuper(rawSup, opts = {}) {
+    return receiveSuperSnapshot(rawSup, opts);
   }
   async function silentRevalidateOnResume(reason = "visible") {
     if (document.hidden || isLoginVisible()) return;
@@ -3587,7 +3766,6 @@
     lastResumeRevalidateAt = now;
     resumeRevalidateInFlight = (async () => {
       try {
-        const reqGen = liveSuperGen;
         if (hydratedFromCache && !liveSuperSynced) {
           apiEtags.delete("super");
           apiEtags.delete("state");
@@ -3602,11 +3780,8 @@
         const rawSup = supRes.status === "fulfilled" ? supRes.value : null;
         let supUpToDate = !!(rawSup && rawSup._notModified);
         if (rawSup && !rawSup._notModified) {
-          const incoming = rawSup;
-          const skipStale = liveSuperGen > reqGen && latestEntryNum(sup.entries) >= latestEntryNum(incoming.entries);
-          if (!skipStale) {
-            const wasCached = hydratedFromCache && !liveSuperSynced;
-            applyLiveSuper(incoming, { fromCacheReconcile: wasCached, allowNotify: false, liveState: nextState });
+          const wasCached = hydratedFromCache && !liveSuperSynced;
+          if (receiveSuperSnapshot(rawSup, { fromCacheReconcile: wasCached, allowNotify: false, liveState: nextState })) {
             return;
           }
           supUpToDate = true;
@@ -3618,9 +3793,7 @@
           }
         }
         if (nextState) {
-          setLocalState(nextState);
-          scheduleLiveUpdates(LIVE_SIDE | LIVE_UPDATE_ENTRY | (view === "pane" ? LIVE_HEAD : 0) | (view === "collie" ? LIVE_SUPER : 0));
-          scheduleSnapCacheWrite();
+          receiveStateSnapshot(nextState, { render: true, cacheWrite: true });
         }
       } catch {
         // Keep existing DOM visible on catch-up error.
@@ -3648,6 +3821,7 @@
       try { liveEv.close(); } catch {}
       liveEv = null;
     }
+    const sseConnId = openSnapshotSseConnection();
     const sseParams = new URLSearchParams();
     if (liveSuperSynced) {
       const supEtag = apiEtags.get("super");
@@ -3663,20 +3837,26 @@
     };
     ev.addEventListener("ping", touchSSE);
     ev.addEventListener("super", (e) => {
+      if (liveEv !== ev || sseConnId !== snapshotActiveSseConnId) return;
       touchSSE();
-      if (e.lastEventId) apiEtags.set("super", e.lastEventId);
-      if (e.data === lastSuperRaw) {
+      const etag = e.lastEventId ? String(e.lastEventId) : "";
+      if (e.data === lastSuperRaw && snapshotChannels.super.lastAppliedSource === "sse") {
+        acknowledgeSameSseSnapshot("super", { sseConnId, etag });
         if (pendingResumeAnchor) pendingResumeAnchor = false;
         return;
       }
-      lastSuperRaw = e.data;
+      let parsed;
+      try { parsed = JSON.parse(e.data); } catch { return; }
       const prevSum = JSON.stringify(sup.integrations_summary || null);
       const prevPeerSum = JSON.stringify(sup.peers_summary || null);
       const prevPlugSum = JSON.stringify(sup.plugins_summary || null);
       const prevInboxKey = `${sup.queued}:${(sup.entries || []).length}:${sup.entries?.[sup.entries.length - 1]?.id || ""}`;
       const prevTimersKey = `${sup.timers_count ?? ""}:${sup.follow?.next || ""}`;
       const wasCached = hydratedFromCache && !liveSuperSynced;
-      applyLiveSuper(JSON.parse(e.data), { fromCacheReconcile: wasCached, allowNotify: !wasCached });
+      if (!receiveSuperSnapshot(parsed, { source: "sse", sseConnId, etag, fromCacheReconcile: wasCached, allowNotify: !wasCached })) {
+        return;
+      }
+      lastSuperRaw = e.data;
       const nextPeerSum = JSON.stringify(sup.peers_summary || null);
       const nextPlugSum = JSON.stringify(sup.plugins_summary || null);
       if (intModal?.open && intModalKind === "peers" && intModalDraft && nextPeerSum !== prevPeerSum) {
@@ -3707,19 +3887,22 @@
       }
     });
     ev.addEventListener("state", (e) => {
+      if (liveEv !== ev || sseConnId !== snapshotActiveSseConnId) return;
       touchSSE();
-      if (e.lastEventId) apiEtags.set("state", e.lastEventId);
-      if (e.data === lastStateRaw) return;
+      const etag = e.lastEventId ? String(e.lastEventId) : "";
+      if (e.data === lastStateRaw && snapshotChannels.state.lastAppliedSource === "sse") {
+        acknowledgeSameSseSnapshot("state", { sseConnId, etag });
+        return;
+      }
+      let parsed;
+      try { parsed = JSON.parse(e.data); } catch { return; }
+      if (!receiveStateSnapshot(parsed, { source: "sse", sseConnId, etag, notify: true, render: true, cacheWrite: true })) {
+        return;
+      }
       lastStateRaw = e.data;
-      localState = JSON.parse(e.data);
-      syncReadCursorFromServer(localState?.last_read_entry_id, sup.entries);
-      const next = mergedState();
-      notifyTransitions(next);
-      state = next;
-      scheduleSnapCacheWrite();
-      scheduleLiveUpdates(LIVE_SIDE | LIVE_UPDATE_ENTRY | (view === "pane" ? LIVE_HEAD : 0) | (view === "collie" ? LIVE_SUPER : 0));
     });
     ev.addEventListener("quota", (e) => {
+      if (liveEv !== ev || sseConnId !== snapshotActiveSseConnId) return;
       touchSSE();
       try { window.__collieQuota?.onEvent?.(JSON.parse(e.data)); } catch {}
     });
@@ -5827,6 +6010,14 @@
     return changed;
   }
   function normSup(s, opts = null) {
+    if (!s || typeof s !== "object") return sup;
+    let directRestTicket = null;
+    if (!opts?._fromSnapshotReceiver && !opts?.hydrating && typeof getSnapshotRestTicket === "function") {
+      directRestTicket = getSnapshotRestTicket("super", s);
+      if (directRestTicket && !isSnapshotRestTicketFresh("super", directRestTicket)) {
+        return sup;
+      }
+    }
     // A cache can outlive a restored Hub database. Only discard out-of-order
     // revisions after the first live snapshot has established the baseline.
     const revision = s.chat_revision || 0, previous = sup.chat_revision || 0;
@@ -5994,6 +6185,9 @@
     }
     reconcileClapLocal(s.entries);
     reconcileDownvoteLocal(s.entries);
+    if (directRestTicket && typeof commitSnapshotRestTicket === "function") {
+      commitSnapshotRestTicket("super", directRestTicket);
+    }
     return s;
   }
   let _agentByNameCache = { ref: null, len: -1, map: new Map() };
@@ -6969,34 +7163,30 @@
   const scrollByRoute = new Map();
   const threadByIdx = new Map();
   let programmaticScrollUntil = 0;
-  let programmaticScrollSeq = 0;
+  let programmaticScrollMarks = 0;
+  let programmaticScrollSeq = 0; // Main-chat intents. Scroll-event grace marks do not advance it.
+  let collieSmoothScroll = null;
   let collieProgScrollExpect = null; // { top, atBottom } for delayed browser scroll events after scroller.scrollTop writes
   let collieRestoreRAF = 0;
   let superScrollRAF = 0;
   let activeCollieRestore = null;
   let collieLayoutLock = null;
   let activeJump = null;
+  let superJumpHiding = false;
+  let collieLastST = 0;
   const INITIAL_ANCHOR_MS = 2500;
   let collieInitialAnchor = null;
   let collieStickBottom = true;
   let collieResizeWasBottom = true;
   let collieForceBottomUntil = 0;
-  let collieRevealScrollSeq = 0;
   let collieRevealScrollActive = false;
 
   const setCollieBottomStick = (on) => {
     collieStickBottom = !!on;
     collieResizeWasBottom = !!on;
   };
-  function cancelCollieRevealScroll() {
-    if (!collieRevealScrollActive) return;
-    collieRevealScrollActive = false;
-    collieRevealScrollSeq++;
-    programmaticScrollUntil = 0;
-  }
-
   const markProgrammaticScroll = (ms = 90) => {
-    programmaticScrollSeq++;
+    programmaticScrollMarks++;
     programmaticScrollUntil = Math.max(programmaticScrollUntil, performance.now() + ms);
   };
   const noteCollieProgScrollPos = (sc, atBottom = false, knownTop = null) => {
@@ -7014,14 +7204,36 @@
   };
   const consumeCollieProgrammaticScroll = (sc) => {
     if (!sc) return false;
-    if (performance.now() < programmaticScrollUntil) {
+    const now = performance.now();
+    const curTop = typeof sc.scrollTop === "number" ? sc.scrollTop : 0;
+    const motion = collieSmoothScroll;
+    if (motion?.sc === sc && motion.seq === programmaticScrollSeq) {
+      // A native smooth scroll emits intermediate positions along its trajectory.
+      const maxTop = Math.max(0, sc.scrollHeight - sc.clientHeight);
+      const end = Math.min(motion.top, maxTop);
+      const prev = Math.min(motion.lastTop, maxTop);
+      if (curTop >= Math.min(prev, end) - 1 && curTop <= Math.max(prev, end) + 1) {
+        motion.lastTop = curTop;
+        return true;
+      }
+      return false;
+    }
+    // WebKit can reset scrollTop to zero once after committing a prepend at the top edge.
+    if (olderRecheckRAF && curTop === 0) return true;
+    if (now < programmaticScrollUntil && curTop >= 0
+      && (activeJump || superJumpHiding || skippedUnreadReturn?.returning || collieRevealScrollActive
+        || olderRecheckRAF || superScrollRAF || collieRestoreRAF || collieInitialAnchor)) {
+      if (!collieProgScrollExpect) return false;
+      const maxTop = Math.max(0, sc.scrollHeight - sc.clientHeight);
+      return Math.abs(curTop - Math.min(collieProgScrollExpect.top, maxTop)) <= 1;
+    }
+    if (now < programmaticScrollUntil) {
       if (collieProgScrollExpect) {
         if (isMatchingCollieProgScroll(sc)) {
           collieProgScrollExpect = null;
           return true;
         }
-        const curTop = typeof sc.scrollTop === "number" ? sc.scrollTop : 0;
-        if (!activeJump && curTop >= 0 && (
+        if (curTop >= 0 && (
           (collieProgScrollExpect.atBottom && !isCollieNearBottom(sc) && curTop < collieProgScrollExpect.top - AT_BOTTOM_PX)
           || (!collieProgScrollExpect.atBottom && Math.abs(curTop - collieProgScrollExpect.top) > 16)
         )) {
@@ -7060,15 +7272,14 @@
     get activeJump() { return activeJump; },
     get revealActive() { return collieRevealScrollActive; },
     set revealActive(v) { collieRevealScrollActive = !!v; },
-    get revealSeq() { return collieRevealScrollSeq; },
-    nextRevealSeq() { return ++collieRevealScrollSeq; },
     get progSeq() { return programmaticScrollSeq; },
     get progUntil() { return programmaticScrollUntil; },
+    get smoothScrolling() { return !!collieSmoothScroll || superJumpHiding || collieRevealScrollActive; },
     setBottomStick(on) { setCollieBottomStick(on); },
     isForceBottomActive(now = performance.now()) { return now < collieForceBottomUntil; },
     isStickyBottom(now = performance.now()) { return collieStickBottom || now < collieForceBottomUntil; },
     armBottomStick({ forceMs = 0, clearRestore = false, cancelReveal = false } = {}) {
-      if (cancelReveal) cancelCollieRevealScroll();
+      if (cancelReveal) this.cancelRevealScroll();
       setCollieBottomStick(true);
       collieForceBottomUntil = forceMs > 0 ? (performance.now() + forceMs) : 0;
       if (clearRestore) activeCollieRestore = null;
@@ -7109,45 +7320,164 @@
       if (this.isUnreadInitialAnchor()) cancelInitialAnchor();
       if (activeCollieRestore?.unreadSep) activeCollieRestore = null;
     },
-    cancelRevealScroll() { cancelCollieRevealScroll(); },
+    cancelRevealScroll() {
+      if (collieRevealScrollActive) this.beginProgrammatic();
+    },
     cancelSuperRAF() {
       if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(superScrollRAF);
       superScrollRAF = 0;
-    },
-    scheduleSuperRAF(fn) {
-      this.cancelSuperRAF();
-      if (typeof requestAnimationFrame === "function") {
-        superScrollRAF = requestAnimationFrame(fn);
-        return true;
-      }
-      return false;
     },
     cancelRestoreRAF() {
       if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(collieRestoreRAF);
       collieRestoreRAF = 0;
     },
+    scheduleFrame(fn) {
+      if (typeof requestAnimationFrame !== "function") return 0;
+      const seq = this.progSeq;
+      let ran = false;
+      const id = requestAnimationFrame(() => {
+        ran = true;
+        if (seq === this.progSeq && view === "collie") fn();
+      });
+      return ran ? 0 : id;
+    },
+    scheduleSuperRAF(fn) {
+      this.cancelSuperRAF();
+      if (typeof requestAnimationFrame !== "function") return false;
+      superScrollRAF = this.scheduleFrame(() => {
+        superScrollRAF = 0;
+        fn();
+      });
+      return true;
+    },
     scheduleRestoreRAF(fn) {
       this.cancelRestoreRAF();
-      if (typeof requestAnimationFrame === "function") {
-        collieRestoreRAF = requestAnimationFrame(fn);
-        return true;
-      }
-      return false;
+      if (typeof requestAnimationFrame !== "function") return false;
+      collieRestoreRAF = this.scheduleFrame(() => {
+        collieRestoreRAF = 0;
+        fn();
+      });
+      return true;
+    },
+    recheckPrepend(sc, snap) {
+      cancelOlderRecheckRAF();
+      olderRecheckRAF = this.scheduleFrame(() => {
+        olderRecheckRAF = 0;
+        if (collieTouchActive || activeJump || collieStickBottom || sc.clientHeight <= 0) return;
+        applyCollieAnchor(sc, snap);
+        syncCollieContentAnchor(sc, snap);
+        collieLastST = sc.scrollTop;
+        olderCommitTop = sc.scrollTop;
+        updateSuperJump();
+      });
     },
     cancelPendingRAFs() {
       this.cancelSuperRAF();
       this.cancelRestoreRAF();
     },
-    markProgrammatic(ms = 90) { markProgrammaticScroll(ms); },
-    noteProgPos(sc, atBottom = false, knownTop = null) { noteCollieProgScrollPos(sc, atBottom, knownTop); },
-    setProgExpect(top, atBottom = false) { collieProgScrollExpect = { top, atBottom: !!atBottom }; },
-    clearProgExpect() { collieProgScrollExpect = null; },
     consumeProgrammatic(sc) { return consumeCollieProgrammaticScroll(sc); },
-    snapToBottom(sc, markMs = 90, knownSH = -1, knownCH = -1) {
+    beginProgrammatic({ keepStopPosition = false } = {}) {
+      const seq = ++programmaticScrollSeq;
+      collieProgScrollExpect = null;
+      this.stopSmoothScroll();
+      this.cancelPendingRAFs();
+      cancelOlderRecheckRAF();
+      cancelActiveJump(false);
+      this.revealActive = false;
+      if (!keepStopPosition) collieProgScrollExpect = null;
+      programmaticScrollUntil = 0;
+      return seq;
+    },
+    stopSmoothScroll() {
+      const motion = collieSmoothScroll;
+      if (!motion) return;
+      collieSmoothScroll = null;
+      motion.finish?.();
+      // An instant scroll to the current position aborts the browser's smooth scroll.
+      const top = motion.sc.scrollTop;
+      this.writeTop(motion.sc, top, { behavior: "instant", markMs: 0, knownTop: top });
+    },
+    writeTop(sc, top, { seq = this.progSeq, markMs = 90, behavior, atBottom = false, knownTop = null } = {}) {
+      if (seq !== null && seq !== this.progSeq) return;
       markProgrammaticScroll(markMs);
+      const nativeScroll = behavior && typeof sc.scrollTo === "function";
+      let result;
+      if (nativeScroll) result = sc.scrollTo({ top, behavior });
+      else sc.scrollTop = top;
+      if (seq !== null && (behavior !== "smooth" || !nativeScroll)) {
+        noteCollieProgScrollPos(sc, atBottom, knownTop);
+      }
+      return result;
+    },
+    scrollSmooth(sc, top, { seq, markMs, isCanceled, keepProgrammatic }) {
+      if (isCanceled()) return Promise.resolve();
+      const motion = seq !== null && typeof sc.scrollTo === "function" ? { sc, seq, top, lastTop: sc.scrollTop } : null;
+      const res = this.writeTop(sc, top, { seq, markMs, behavior: "smooth" });
+      if (motion) {
+        collieSmoothScroll = motion;
+        collieProgScrollExpect = null;
+      }
+      if (Math.abs(sc.scrollTop - top) < 2 && !res?.then) {
+        if (motion && collieSmoothScroll === motion) {
+          collieSmoothScroll = null;
+          noteCollieProgScrollPos(sc);
+        }
+        return Promise.resolve();
+      }
+      return new Promise((resolve, reject) => {
+        let tid = 0, settled = false;
+        const done = (error) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(tid);
+          sc.removeEventListener?.("scrollend", onEnd);
+          sc.removeEventListener?.("scroll", onScroll);
+          if (motion && collieSmoothScroll === motion) {
+            collieSmoothScroll = null;
+            noteCollieProgScrollPos(sc);
+          }
+          if (error) reject(error);
+          else resolve();
+        };
+        const onEnd = () => done();
+        const onScroll = () => {
+          if (isCanceled()) { done(); return; }
+          if (keepProgrammatic) markProgrammaticScroll(180);
+          if (!res?.then) {
+            clearTimeout(tid);
+            tid = setTimeout(done, 110);
+          }
+        };
+        if (motion) motion.finish = done;
+        sc.addEventListener?.("scroll", onScroll, { passive: true });
+        if (res?.then) res.then(onEnd, done);
+        else {
+          sc.addEventListener?.("scrollend", onEnd, { once: true });
+          tid = setTimeout(done, 120);
+        }
+      });
+    },
+    snapToBottom(sc, markMs = 90, knownSH = -1, knownCH = -1) {
       const sh = knownSH >= 0 ? knownSH : sc.scrollHeight;
-      sc.scrollTop = sh;
-      noteCollieProgScrollPos(sc, true, knownSH >= 0 && knownCH >= 0 ? Math.max(0, sh - knownCH) : null);
+      const knownTop = knownSH >= 0 && knownCH >= 0 ? Math.max(0, sh - knownCH) : null;
+      this.writeTop(sc, sh, { markMs, atBottom: true, knownTop });
+    },
+    placeJumpTarget(sc, el, sourceId, targetId, seq, { markMs = 200, behavior, tolerance = 0 } = {}) {
+      if (!el || seq !== this.progSeq) return 0;
+      const top = measureJumpTargetTop(sc, el, sourceId, targetId);
+      const drift = Math.abs(top - sc.scrollTop);
+      if (drift > tolerance) this.writeTop(sc, top, { seq, markMs, behavior });
+      return drift;
+    },
+    capturePrependAnchor(sc) {
+      if (collieLayoutLock) return { ...collieLayoutLock.snap };
+      return {
+        scrollTop: sc.scrollTop,
+        fromBottom: sc.scrollHeight - sc.scrollTop,
+        ...captureCollieAnchor(sc),
+        atBottom: false,
+        useFromBottom: true,
+      };
     },
     cancelLayoutLock() { cancelCollieLayoutLock(); },
     captureInPlaceSnap(sc, anchorId = "") {
@@ -7161,28 +7491,32 @@
     },
     prepareForJump({ flushParked = false } = {}) {
       cancelOlderTrimTimer();
-      cancelActiveJump();
-      cancelCollieLayoutLock();
-      cancelInitialAnchor();
-      this.clearProgExpect();
+      const seq = this.beginProgrammatic();
+      if (skippedUnreadReturn?.returning) skippedUnreadReturn.returning = false;
+      this.cancelAnchors();
       if (typeof cancelFoldRevealScroll === "function") cancelFoldRevealScroll(viewScroller("collie"));
       clearKbFlip();
       if (flushParked && typeof flushParkedSuperRows === "function") flushParkedSuperRows();
-      this.releaseBottomStick({ clearRestore: true, cancelRAF: true });
+      this.releaseBottomStick();
+      return seq;
+    },
+    cancelAnchors() {
+      cancelCollieLayoutLock();
+      cancelInitialAnchor();
+      activeCollieRestore = null;
     },
     resetOnRouteLeave() {
-      cancelCollieLayoutLock();
-      cancelInitialAnchor();
-      cancelActiveJump();
-      activeCollieRestore = null;
-      collieProgScrollExpect = null;
+      this.beginProgrammatic();
+      this.cancelAnchors();
     },
     clearAutoOnUserGesture() {
-      cancelCollieRevealScroll();
-      collieProgScrollExpect = null;
-      cancelCollieLayoutLock();
-      cancelInitialAnchor();
-      activeCollieRestore = null;
+      const hadScrollIntent = !!(activeJump || collieSmoothScroll || collieRevealScrollActive
+        || superJumpHiding || skippedUnreadReturn?.returning);
+      this.beginProgrammatic({ keepStopPosition: true });
+      this.cancelAnchors();
+      if (hadScrollIntent) this.releaseBottomStick();
+      pendingUnreadAnchorOnVisible = false;
+      pendingResumeAnchor = false;
     },
   };
   function routeKeyFor(v, id) {
@@ -7478,9 +7812,7 @@
     const box = $("#super-thread");
     const applyDelta = (delta) => {
       if (Math.abs(delta) > 0.5) {
-        markProgrammaticScroll(120);
-        sc.scrollTop += delta;
-        noteCollieProgScrollPos(sc, false);
+        ScrollController.writeTop(sc, sc.scrollTop + delta, { markMs: 120 });
       }
     };
     if (snap.unreadSep && box) {
@@ -7536,9 +7868,7 @@
       ? Math.max(0, sc.scrollHeight - snap.fromBottom)
       : snap.scrollTop;
     if (Math.abs(sc.scrollTop - fallback) > 0.5) {
-      markProgrammaticScroll(120);
-      sc.scrollTop = fallback;
-      noteCollieProgScrollPos(sc, false);
+      ScrollController.writeTop(sc, fallback, { markMs: 120 });
     }
     return false;
   }
@@ -7582,9 +7912,7 @@
     if (snap.atBottom) {
       const target = Math.max(0, sc.scrollHeight - sc.clientHeight);
       if (Math.abs(sc.scrollTop - target) > 0.5) {
-        markProgrammaticScroll(120);
-        sc.scrollTop = sc.scrollHeight;
-        noteCollieProgScrollPos(sc, true);
+        ScrollController.snapToBottom(sc, 120);
       }
       return true;
     }
@@ -7599,7 +7927,7 @@
   function preserveCollieChromeAnchor(mutateFn) {
     if (_inRenderSuper) return mutateFn();
     const sc = view === "collie" ? viewScroller("collie") : null;
-    if (!sc || sc.clientHeight <= 0 || isLayoutGliding() || collieInitialAnchor || activeJump) {
+    if (!sc || sc.clientHeight <= 0 || isLayoutGliding() || collieInitialAnchor || activeJump || ScrollController.smoothScrolling) {
       return mutateFn();
     }
     const snap = collieLayoutLock?.snap
@@ -7620,7 +7948,7 @@
     const inSuper = view === "collie" && box
       && (!targetEl || targetEl === box || box.contains?.(targetEl) || !!targetEl.closest?.("#super-thread"));
     const sc = inSuper ? box.parentElement : null;
-    if (!sc || sc.clientHeight <= 0 || isLayoutGliding() || collieTouchActive || collieScrolling) {
+    if (!sc || sc.clientHeight <= 0 || isLayoutGliding() || collieTouchActive || collieScrolling || ScrollController.smoothScrolling) {
       return mutateFn();
     }
     _collieStreamAnchorDepth++;
@@ -7650,9 +7978,7 @@
       const anc = !stick ? captureCollieAnchor(sc) : null;
       const r = mutateFn();
       if (stick) {
-        markProgrammaticScroll(120);
-        sc.scrollTop = sc.scrollHeight;
-        noteCollieProgScrollPos(sc, true);
+        ScrollController.snapToBottom(sc, 120);
         captureViewScroll("collie", null, navCur);
         updateSuperJump({ dist: 0 });
         syncCollieContentAnchor(sc, null);
@@ -7994,7 +8320,8 @@
   }
   function flushCollieLayoutBatch() {
     const needTopH = _collieLayoutPending.topHeight;
-    const anchorJob = _collieLayoutPending.unreadAnchor;
+    const pendingAnchor = _collieLayoutPending.unreadAnchor;
+    const anchorJob = pendingAnchor?.seq === ScrollController.progSeq ? pendingAnchor : null;
     const needFocus = _collieLayoutPending.focusInput;
     _collieLayoutPending.topHeight = false;
     _collieLayoutPending.unreadAnchor = null;
@@ -8029,7 +8356,7 @@
     if (needTopH && topH > 0 && typeof syncCollieTopHeight === "function") {
       syncCollieTopHeight(topH);
     }
-    if (anchorJob && view === "collie" && typeof applySuperUnreadAnchorScrollNow === "function") {
+    if (anchorJob?.seq === ScrollController.progSeq && view === "collie" && typeof applySuperUnreadAnchorScrollNow === "function") {
       applySuperUnreadAnchorScrollNow(anchorJob.scroller, anchorJob.box, anchorJob.allEntries, anchorJob.forceBottom, preRead);
     }
     if (needFocus && view === "collie" && shouldAutoFocusInput()
@@ -8054,7 +8381,7 @@
   }
   function scheduleCollieLayoutBatch(job = {}) {
     if (job.topHeight) _collieLayoutPending.topHeight = true;
-    if (job.unreadAnchor) _collieLayoutPending.unreadAnchor = job.unreadAnchor;
+    if (job.unreadAnchor) _collieLayoutPending.unreadAnchor = { ...job.unreadAnchor, seq: ScrollController.progSeq };
     if (job.focusInput) _collieLayoutPending.focusInput = true;
     if (typeof requestAnimationFrame === "function") {
       if (!_collieLayoutRAF) {
@@ -8170,14 +8497,9 @@
       }
       endCollieUserScroll(true);
       clearScrollReadTimer();
-      cancelCollieLayoutLock();
-      cancelInitialAnchor();
-      jumpSeq++;
-      cancelActiveJump();
-      ScrollController.clearRestore();
+      ScrollController.resetOnRouteLeave();
       skippedUnreadReturn = null;
       preservedUpdateUnreadMarkerId = "";
-      ScrollController.clearProgExpect();
       pendingUnreadAnchorOnVisible = false;
       pendingResumeAnchor = false;
       pendingOpen = false;
@@ -8297,7 +8619,7 @@
         openThreadDrawer(wantThread.rootId, wantThread.focusId || "", wantThread.focusId || wantThread.rootId);
       } else if (wantEntry) {
         if (typeof requestAnimationFrame === "function") {
-          requestAnimationFrame(() => { if (view === "collie") jumpToEntry(wantEntry); });
+          ScrollController.scheduleFrame(() => jumpToEntry(wantEntry));
         } else {
           jumpToEntry(wantEntry);
         }
@@ -14920,7 +15242,7 @@
   const ICON_PIN = ICON_BOOKMARK;
   const ICON_TOPIC_PIN = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 4h6l-1 5.5 3 2.5v1.5H7V12l3-2.5L9 4z"/><path d="M12 13.5V20"/></svg>`;
   const ICON_TOPIC_PIN_FILLED = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 4h6l-1 5.5 3 2.5v1.5H7V12l3-2.5L9 4z" fill="currentColor" fill-opacity=".22"/><path d="M12 13.5V20"/></svg>`;
-  let flashEntry = { id: "", until: 0 }, jumpSeq = 0, superJumpHiding = false;
+  let flashEntry = { id: "", until: 0 };
   const SUPER_JUMP_DIST = 120;
   const SUPER_JUMP_DIST_MOBILE = 180;
 
@@ -14928,49 +15250,13 @@
   const SMART_SCROLL_MAX_SMOOTH_PX = 1400;
   const SMART_SCROLL_VIEWPORT_MULT = 1.5;
 
-  function scrollToAsync(sc, top, behavior = "smooth", opts = {}) {
-    const res = typeof sc.scrollTo === "function" ? sc.scrollTo({ top, behavior }) : (sc.scrollTop = top, undefined);
-    const keepProg = !!opts.keepProgrammatic;
-    if (res instanceof Promise) {
-      if (!keepProg && typeof opts.isCanceled !== "function") return res;
-      let onScroll = null;
-      if (keepProg && typeof sc.addEventListener === "function") {
-        onScroll = () => {
-          if (opts.isCanceled?.()) return;
-          markProgrammaticScroll(180);
-        };
-        sc.addEventListener("scroll", onScroll, { passive: true });
-      }
-      return res.finally(() => {
-        if (onScroll && typeof sc.removeEventListener === "function") {
-          sc.removeEventListener("scroll", onScroll);
-        }
-      });
-    }
-    if (behavior !== "smooth" || Math.abs(sc.scrollTop - top) < 2) return Promise.resolve();
-    return new Promise((resolve) => {
-      let tid = 0, settled = false;
-      const done = () => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(tid);
-        sc.removeEventListener("scrollend", done);
-        sc.removeEventListener("scroll", onScroll);
-        resolve();
-      };
-      const onScroll = () => {
-        if (opts.isCanceled?.()) { done(); return; }
-        if (keepProg) markProgrammaticScroll(180);
-        clearTimeout(tid);
-        tid = setTimeout(done, 110);
-      };
-      sc.addEventListener("scrollend", done, { once: true });
-      sc.addEventListener("scroll", onScroll, { passive: true });
-      tid = setTimeout(done, 120);
-    });
-  }
   async function smartScrollCollie(sc, targetTop, opts = {}) {
     if (!sc) return "noop";
+    if (opts.isCanceled?.()) return "canceled";
+    const main = sc === viewScroller("collie");
+    const seq = main ? (opts.seq ?? ScrollController.prepareForJump()) : null;
+    const isCanceled = () => (main && (seq !== ScrollController.progSeq || view !== "collie")) || opts.isCanceled?.();
+    if (isCanceled()) return "canceled";
     const maxTop = Math.max(0, sc.scrollHeight - sc.clientHeight);
     const want = Math.max(0, Math.min(maxTop, targetTop));
     const diff = want - sc.scrollTop;
@@ -14978,28 +15264,23 @@
     if (delta < 2) return "noop";
     const reduceMotion = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
     const markMs = opts.markMs ?? 260;
-    const scrollOpts = { isCanceled: opts.isCanceled, keepProgrammatic: opts.keepProgrammatic !== false };
+    const scrollOpts = { seq, markMs, isCanceled, keepProgrammatic: opts.keepProgrammatic !== false };
     if (reduceMotion) {
-      markProgrammaticScroll(markMs);
-      if (typeof sc.scrollTo === "function") sc.scrollTo({ top: want, behavior: "auto" });
-      else sc.scrollTop = want;
+      ScrollController.writeTop(sc, want, { seq, markMs, behavior: "auto" });
       return "instant";
     }
     const nearLimit = Math.min(SMART_SCROLL_MAX_SMOOTH_PX, Math.max(400, (sc.clientHeight || 800) * SMART_SCROLL_VIEWPORT_MULT));
     if (delta <= nearLimit) {
-      markProgrammaticScroll(markMs);
-      await scrollToAsync(sc, want, "smooth", scrollOpts);
-      return opts.isCanceled?.() ? "canceled" : "smooth";
+      await ScrollController.scrollSmooth(sc, want, scrollOpts);
+      return isCanceled() ? "canceled" : "smooth";
     }
     const glidePx = opts.glidePx ?? SMART_SCROLL_GLIDE_PX;
     const preTop = Math.max(0, Math.min(maxTop, want - Math.sign(diff) * glidePx));
-    markProgrammaticScroll(markMs);
-    if (typeof sc.scrollTo === "function") sc.scrollTo({ top: preTop, behavior: "auto" });
-    else sc.scrollTop = preTop;
+    ScrollController.writeTop(sc, preTop, { seq, markMs, behavior: "auto" });
     if (typeof requestAnimationFrame === "function") {
       await new Promise((resolve) => requestAnimationFrame(() => resolve()));
     }
-    if (opts.isCanceled?.()) return "canceled";
+    if (isCanceled()) return "canceled";
     let finalWant = want;
     if (typeof opts.remeasureTarget === "function") {
       const re = opts.remeasureTarget();
@@ -15008,9 +15289,8 @@
         finalWant = Math.max(0, Math.min(curMax, re));
       }
     }
-    markProgrammaticScroll(markMs);
-    await scrollToAsync(sc, finalWant, "smooth", scrollOpts);
-    return opts.isCanceled?.() ? "canceled" : "teleport-glide";
+    await ScrollController.scrollSmooth(sc, finalWant, scrollOpts);
+    return isCanceled() ? "canceled" : "teleport-glide";
   }
   let _lastJumpUiKey = "", _prevJumpUnread = 0, _prevJumpShow = false, _jumpNudgeAlt = false;
   function setSuperJumpVisible(btn, show, sc, opts = {}) {
@@ -15274,7 +15554,7 @@
     commitChatRead(latestId, opts);
     updateSuperJump();
   }
-  let olderGuardUntil = 0, collieScrollDir = 0, collieLastST = 0;
+  let olderGuardUntil = 0, collieScrollDir = 0;
   function maybeAdvanceReadByScroll(sc = viewScroller("collie")) {
     if (anchorWin || isMainChatObscuredForRead(true) || updateReloadPassiveReadPaused || collieInitialAnchor) return;
     if (!sc || sc.clientHeight <= 0 || performance.now() < programmaticScrollUntil || performance.now() < olderGuardUntil) return;
@@ -15738,12 +16018,13 @@
     return true;
   }
   function showOlderRowIfAtTop(keepPos = true) {
-    if (!olderBusy || olderShowRow || olderBgFetch || collieTouchActive || (collieTouchMomentum && collieScrolling)) return;
+    if (!olderBusy || olderShowRow || olderBgFetch || ScrollController.smoothScrolling
+      || collieTouchActive || (collieTouchMomentum && collieScrolling)) return;
     const scroller = $("#super-thread")?.parentElement || null;
     if (scroller && (scroller.scrollTop < 0 || scroller.scrollTop > 80)) return;
     olderShowRow = true;
     const snap = keepPos && scroller
-      ? (collieLayoutLock?.snap || { ...captureColliePos(scroller), useFromBottom: true })
+      ? ScrollController.capturePrependAnchor(scroller)
       : null;
     renderSuper(snap ? { restore: snap, once: true } : undefined);
   }
@@ -15755,16 +16036,7 @@
     let finalSnap = null;
     if (!(inAnchor && !anchorWin)) {
       let hasMoreOlder = !!initHasMore;
-      if (keepPos && scroller) {
-        const pos = captureColliePos(scroller);
-        const anc = pos?.anchorId ? null : captureCollieAnchor(scroller);
-        finalSnap = collieLayoutLock?.snap || {
-          ...pos,
-          atBottom: false,
-          ...(anc || null),
-          useFromBottom: true,
-        };
-      }
+      if (keepPos && scroller) finalSnap = ScrollController.capturePrependAnchor(scroller);
       const keepIds = collectAnchorKeepIds(finalSnap);
       if (anchorWin) {
         if (batch.length) {
@@ -15823,10 +16095,10 @@
     if (!added && !hadRow) {
       return false;
     }
-    if (finalSnap && trimmedBottom) finalSnap.useFromBottom = false;
     if (!finalSnap && keepPos && scroller) {
-      finalSnap = collieLayoutLock?.snap || { ...captureColliePos(scroller), useFromBottom: !trimmedBottom };
+      finalSnap = ScrollController.capturePrependAnchor(scroller);
     }
+    if (finalSnap && trimmedBottom) finalSnap.useFromBottom = false;
     const preST = scroller ? scroller.scrollTop : 0;
     if (added) {
       clearScrollReadTimer();
@@ -15845,18 +16117,8 @@
       collieLastST = scroller.scrollTop;
       if (added) {
         olderCommitTop = scroller.scrollTop;
-        if (finalSnap && (p.fromTouch || preST <= 80) && typeof requestAnimationFrame === "function") {
-          cancelOlderRecheckRAF();
-          const recheckSnap = finalSnap;
-          olderRecheckRAF = requestAnimationFrame(() => {
-            olderRecheckRAF = 0;
-            if (view !== "collie" || collieTouchActive || activeJump || collieStickBottom || !scroller || scroller.clientHeight <= 0) return;
-            applyCollieAnchor(scroller, recheckSnap);
-            syncCollieContentAnchor(scroller, recheckSnap);
-            collieLastST = scroller.scrollTop;
-            olderCommitTop = scroller.scrollTop;
-            updateSuperJump();
-          });
+        if (finalSnap && (p.fromTouch || preST <= 80)) {
+          ScrollController.recheckPrepend(scroller, finalSnap);
         }
       }
     }
@@ -15890,7 +16152,7 @@
       : null;
     renderSuper(snap ? { restore: snap, once: true, noEnterAnim: true } : { noEnterAnim: true });
   }
-  async function loadOlder(keepPos = true, untilId = "") {
+  async function loadOlder(keepPos = true, untilId = "", isCanceled) {
     cancelOlderTrimTimer();
     if (pendingOlderCommit) {
       if (!untilId && keepPos) return false;
@@ -15924,8 +16186,8 @@
       const r = await api(url);
       batch = r.entries || [];
       hasMoreOlder = batch.length ? !!(r.has_older ?? r.more) : false;
-      fetched = revision === sup.chat_revision;
-    } catch (e) { toast(e.message, "attn"); }
+      fetched = revision === sup.chat_revision && !isCanceled?.();
+    } catch (e) { if (!isCanceled?.()) toast(e.message, "attn"); }
     clearTimeout(olderRowTimer);
     olderRowTimer = 0;
     const hadRow = olderShowRow;
@@ -16049,7 +16311,7 @@
         }
         ok = true;
       }
-    } catch (e) { toast(e.message, "attn"); }
+    } catch (e) { if (!isCanceled?.()) toast(e.message, "attn"); }
     finally {
       olderBusy = false;
       olderBgFetch = false;
@@ -16106,7 +16368,7 @@
       }
     }, 1450);
   }
-  function cancelActiveJump() {
+  function cancelActiveJump(invalidate = true) {
     superJumpHiding = false;
     const j = activeJump;
     if (!j) return;
@@ -16130,24 +16392,20 @@
     if (j.onWinResize) {
       try { removeEventListener("resize", j.onWinResize); } catch {}
     }
+    if (invalidate) ScrollController.beginProgrammatic();
   }
   function abortJumpOnUserScroll() {
     const wasReturning = !!skippedUnreadReturn?.returning;
-    if (activeJump || performance.now() < programmaticScrollUntil || superJumpHiding || wasReturning) {
-      const wasHiding = superJumpHiding;
-      cancelActiveJump();
-      jumpSeq++;
-      programmaticScrollUntil = 0;
-      if (wasReturning && skippedUnreadReturn) {
-        const sc = viewScroller("collie");
-        if (view === "collie" && !anchorWin && sc && hasReachedSkippedUnreadAnchor(sc, $("#super-thread"))) {
-          skippedUnreadReturn = null;
-        } else {
-          skippedUnreadReturn.returning = false;
-        }
+    const wasHiding = superJumpHiding;
+    ScrollController.clearAutoOnUserGesture();
+    if (wasReturning) {
+      if (!anchorWin && hasReachedSkippedUnreadAnchor()) {
+        skippedUnreadReturn = null;
+      } else {
+        skippedUnreadReturn.returning = false;
       }
-      if (wasHiding || wasReturning) updateSuperJump();
     }
+    if (wasHiding || wasReturning) updateSuperJump();
   }
   function computeCenteredJumpTop(sc, rect, sr, ch, maxTop) {
     const rawTop = sc.scrollTop + (rect.top - sr.top);
@@ -16260,29 +16518,20 @@
 
     const finish = (skipAdjust = false) => {
       if (activeJump !== j) return;
-      if (seq === jumpSeq && view === "collie" && sc.isConnected) {
+      if (seq === ScrollController.progSeq && view === "collie" && sc.isConnected) {
         if (isKbFlipActive()) clearKbFlip();
         if (!skipAdjust) {
-          const hit = document.querySelector(sel);
-          if (hit) {
-            const want = measureJumpTargetTop(sc, hit, sourceId, targetId);
-            const drift = Math.abs(want - sc.scrollTop);
-            if (drift > 2) {
-              markProgrammaticScroll(180);
-              sc.scrollTop = want;
-              noteCollieProgScrollPos(sc, false);
-              if (drift > 32 && !j.rearmedFlash) {
-                j.rearmedFlash = true;
-                triggerJumpFlash(targetId, sourceId, { focus: false });
-              }
-            }
+          const drift = ScrollController.placeJumpTarget(sc, document.querySelector(sel), sourceId, targetId, seq, { markMs: 180, tolerance: 2 });
+          if (drift > 32 && !j.rearmedFlash) {
+            j.rearmedFlash = true;
+            triggerJumpFlash(targetId, sourceId, { focus: false });
           }
         }
         captureViewScroll("collie", null, navCur);
         updateSuperJump();
       }
-      cancelActiveJump();
-      if (seq === jumpSeq && view === "collie") syncCollieResizeBaseline();
+      cancelActiveJump(false);
+      if (seq === ScrollController.progSeq && view === "collie") syncCollieResizeBaseline();
     };
 
     const armQuiet = (delay = minQuietMs) => {
@@ -16304,8 +16553,9 @@
 
     const runCheck = () => {
       j.raf = 0;
-      if (activeJump !== j || seq !== jumpSeq || view !== "collie" || !sc.isConnected) {
-        cancelActiveJump();
+      if (activeJump !== j || seq !== ScrollController.progSeq) return;
+      if (view !== "collie" || !sc.isConnected) {
+        cancelActiveJump(false);
         return;
       }
       if (isKbFlipActive()) clearKbFlip();
@@ -16342,9 +16592,7 @@
           j.consecCorrSign = sign;
           j.lastCorrSign = sign;
         }
-        markProgrammaticScroll(200);
-        sc.scrollTop = want;
-        noteCollieProgScrollPos(sc, false);
+        ScrollController.writeTop(sc, want, { seq, markMs: 200 });
         captureViewScroll("collie", null, navCur);
         updateSuperJump();
         if (drift > 32 && !j.rearmedFlash) {
@@ -16366,7 +16614,7 @@
     };
 
     const scheduleRecheck = () => {
-      if (activeJump !== j || seq !== jumpSeq) return;
+      if (activeJump !== j || seq !== ScrollController.progSeq) return;
       armQuiet(minQuietMs);
       if (typeof requestAnimationFrame === "function") {
         if (!j.raf) j.raf = requestAnimationFrame(runCheck);
@@ -16439,8 +16687,8 @@
     const sourceId = opts?.sourceId || rawId;
     let targetId = resolveVisibleEntryId(opts?.targetId || rawId, allKnownEntries());
     if (!targetId) return;
-    const seq = ++jumpSeq;
-    ScrollController.prepareForJump({ flushParked: true });
+    const seq = ScrollController.prepareForJump({ flushParked: true });
+    const isCanceled = () => seq !== ScrollController.progSeq || view !== "collie";
     pendingOpen = false;
     renderPendingBar();
     drawerShell().dismissOverlaysForJump();
@@ -16491,15 +16739,15 @@
     }
     let guards = 0;
     while (!m && entryIdNum(targetId) > 0 && (anchorWin ? (anchorWin.hasOlder || anchorWin.hasNewer) : canLoadOlder()) && guards++ < 4) {
-      if (seq !== jumpSeq) return;
+      if (isCanceled()) return;
       found = resolveAndFind();
       m = found.el;
       sel = found.sel;
       if (m) break;
       if (found.entries.some((x) => x?.id === targetId)) break;
       const prevTargetId = targetId;
-      const ok = await loadAnchorWindow(targetId, () => seq !== jumpSeq);
-      if (seq !== jumpSeq) return;
+      const ok = await loadAnchorWindow(targetId, isCanceled);
+      if (isCanceled()) return;
       if (ok) switchedWindow = true;
       found = resolveAndFind();
       m = found.el;
@@ -16507,7 +16755,7 @@
       if (m) break;
       if (!ok && targetId === prevTargetId) break;
     }
-    if (seq !== jumpSeq) return;
+    if (isCanceled()) return;
     if (!m) {
       cancelActiveJump();
       toast(tx("collie.msgTooOld", "这条消息太早了，已经不在这里"));
@@ -16520,59 +16768,38 @@
     if (isKbFlipActive()) clearKbFlip();
     if (activeJump?.seq === seq) activeJump.phase = "scrolling";
     if (switchedWindow || opts?.expectKbDismiss) {
-      const want0 = measureJumpTargetTop(sc, m, sourceId, targetId);
-      markProgrammaticScroll(240);
-      if (typeof sc.scrollTo === "function") sc.scrollTo({ top: want0, behavior: "auto" });
-      else sc.scrollTop = want0;
-      noteCollieProgScrollPos(sc, false);
+      ScrollController.placeJumpTarget(sc, m, sourceId, targetId, seq, { markMs: 240, behavior: "auto" });
       if (!prefersReducedMotion() && typeof requestAnimationFrame === "function") {
         await new Promise((resolve) => requestAnimationFrame(() => resolve()));
-        if (seq !== jumpSeq) return;
+        if (isCanceled()) return;
         if (isKbFlipActive()) clearKbFlip();
-        const landed = document.querySelector(sel) || m;
-        if (landed) {
-          const want1 = measureJumpTargetTop(sc, landed, sourceId, targetId);
-          if (Math.abs(want1 - sc.scrollTop) > 2) {
-            markProgrammaticScroll(200);
-            if (typeof sc.scrollTo === "function") sc.scrollTo({ top: want1, behavior: "auto" });
-            else sc.scrollTop = want1;
-            noteCollieProgScrollPos(sc, false);
-          }
-        }
+        ScrollController.placeJumpTarget(sc, document.querySelector(sel), sourceId, targetId, seq, { behavior: "auto", tolerance: 2 });
       }
     } else {
       const want = measureJumpTargetTop(sc, m, sourceId, targetId);
       await smartScrollCollie(sc, want, {
-        isCanceled: () => seq !== jumpSeq,
+        seq,
         remeasureTarget: () => {
           if (isKbFlipActive()) clearKbFlip();
           const cur = document.querySelector(sel);
           return cur ? measureJumpTargetTop(sc, cur, sourceId, targetId) : null;
         },
       });
-      if (seq !== jumpSeq) return;
+      if (isCanceled()) return;
       if (isKbFlipActive()) clearKbFlip();
-      const settledHit = document.querySelector(sel);
-      if (settledHit) {
-        const want2 = measureJumpTargetTop(sc, settledHit, sourceId, targetId);
-        if (Math.abs(want2 - sc.scrollTop) > 2) {
-          markProgrammaticScroll(200);
-          sc.scrollTop = want2;
-          noteCollieProgScrollPos(sc, false);
-        }
-      }
+      ScrollController.placeJumpTarget(sc, document.querySelector(sel), sourceId, targetId, seq, { tolerance: 2 });
     }
     captureViewScroll("collie", null, navCur);
     updateSuperJump();
     if (_hasAnyTopicCursorUnread) syncTopicReadFromMainViewport({ fromUserScroll: true });
-    if (seq !== jumpSeq) return;
+    if (isCanceled()) return;
     triggerJumpFlash(targetId, sourceId, opts);
     beginJumpSettle(sc, box, targetId, sourceId, seq, opts);
   }
   async function jumpToWorkerEvent(worker, beforeId, opts) {
     if (!worker) return;
-    const seq = ++jumpSeq;
-    ScrollController.prepareForJump();
+    const seq = ScrollController.prepareForJump();
+    const isCanceled = () => seq !== ScrollController.progSeq || view !== "collie";
     pendingOpen = false;
     renderPendingBar();
     activeJump = { seq, sourceId: "", targetId: "", phase: "loading" };
@@ -16591,16 +16818,16 @@
     let id = findTarget();
     let guards = 0;
     while (!id && canLoadOlder() && guards++ < 40) {
-      while (olderBusy) await new Promise((r) => setTimeout(r, 35));
-      if (seq !== jumpSeq) return;
+      while (olderBusy && !isCanceled()) await new Promise((r) => setTimeout(r, 35));
+      if (isCanceled()) return;
       id = findTarget();
       if (id) break;
-      const ok = await loadOlder(false);
-      if (seq !== jumpSeq) return;
+      const ok = await loadOlder(false, "", isCanceled);
+      if (isCanceled()) return;
       id = findTarget();
       if (!ok) break;
     }
-    if (seq !== jumpSeq) return;
+    if (isCanceled()) return;
     if (!id) {
       cancelActiveJump();
       if (typeof openWorkerDrawer === "function") {
@@ -16772,8 +16999,7 @@
         dy = msgAfter.top - targetTop;
       }
       if (Math.abs(dy) > 0.5) {
-        markProgrammaticScroll(120);
-        sc.scrollTop += dy;
+        ScrollController.writeTop(sc, sc.scrollTop + dy, { markMs: 120 });
       }
       const nearBot = isCollieNearBottom(sc);
       noteCollieProgScrollPos(sc, nearBot);
@@ -17448,10 +17674,8 @@
       ScrollController.snapToBottom(scroller, 120, preRead ? sh : -1, preRead ? ch : -1);
       return { fitsAtBottom: true, wantTop: maxTop };
     }
-    ScrollController.markProgrammatic(240);
     ScrollController.setBottomStick(false);
-    scroller.scrollTop = wantTop;
-    ScrollController.noteProgPos(scroller, false, preRead ? wantTop : null);
+    ScrollController.writeTop(scroller, wantTop, { markMs: 240, knownTop: preRead ? wantTop : null });
     return { fitsAtBottom: false, wantTop };
   }
   function applyInitialAnchor(fromResize = false) {
@@ -19794,7 +20018,7 @@
     const af = getActiveInlineFocus();
     if (af && !af.inDrawer) return;
     if (flashEntry.until > Date.now()) return;
-    if (!ScrollController.isStickyBottom()) return;
+    if (!ScrollController.isStickyBottom() || ScrollController.smoothScrolling) return;
     ScrollController.snapToBottom(sc, 140);
     if (!ScrollController.scheduleSuperRAF(() => {
       if (view !== "collie" || ScrollController.initialAnchor || ScrollController.restore || ScrollController.activeJump || isDesktopThreadSideBySide()) return;
@@ -22467,10 +22691,10 @@
         ScrollController.cancelRevealScroll();
         ScrollController.cancelInitialAnchor();
         ScrollController.releaseBottomStick({ clearRestore: true, cancelRAF: true });
-        const seq = ScrollController.nextRevealSeq();
+        const seq = ScrollController.beginProgrammatic();
         ScrollController.revealActive = true;
         const finishSmartScroll = () => {
-          if (seq !== ScrollController.revealSeq) return;
+          if (seq !== ScrollController.progSeq) return;
           ScrollController.revealActive = false;
           if (view === "collie") {
             captureViewScroll("collie", null, navCur);
@@ -22479,18 +22703,10 @@
           }
         };
         if (prefersReducedMotion()) {
-          ScrollController.markProgrammatic(180);
-          if (typeof scroller.scrollTo === "function") scroller.scrollTo({ top: wantTop, behavior: "auto" });
-          else scroller.scrollTop = wantTop;
-          ScrollController.setProgExpect(wantTop, false);
+          ScrollController.writeTop(scroller, wantTop, { seq, markMs: 180, behavior: "auto" });
           finishSmartScroll();
         } else {
-          ScrollController.markProgrammatic(380);
-          ScrollController.setProgExpect(wantTop, false);
-          smartScrollCollie(scroller, wantTop, {
-            isCanceled: () => seq !== ScrollController.revealSeq || view !== "collie",
-            markMs: 360,
-          }).then(finishSmartScroll);
+          smartScrollCollie(scroller, wantTop, { seq, markMs: 380 }).then(finishSmartScroll);
         }
         updateSuperJump();
         return;
@@ -22506,7 +22722,6 @@
     syncCollieContentAnchor(scroller, null);
     const set = scroller.scrollTop;
     if (!ScrollController.scheduleSuperRAF(() => {
-      superScrollRAF = 0;
       const sh = scroller.scrollHeight;
       const dist = sh - scroller.scrollTop - scroller.clientHeight;
       let finalDist = dist;
@@ -22548,6 +22763,10 @@
       applySuperBottomOrRevealScroll(scroller, ctx.allEntries, ctx.forceBottom, ctx.newTailCollieEl);
       return;
     }
+    if (ctx.scrolling) {
+      updateSuperJump();
+      return;
+    }
     ScrollController.releaseBottomStick({ cancelRAF: true });
     if (activeJump?.phase === "settling") {
       activeJump.scheduleRecheck?.();
@@ -22567,6 +22786,10 @@
   function renderSuper(opts) {
     const force = opts === true || !!opts?.force;
     const forceBottom = !!opts?.scrollBottom;
+    if (forceBottom && opts?.scrollSeq !== ScrollController.progSeq) {
+      ScrollController.beginProgrammatic();
+      ScrollController.cancelAnchors();
+    }
     if (forceBottom && anchorWin) exitAnchorWindowToTail();
     const wantUnreadAnchor = !!opts?.unreadAnchor;
     const restore = opts?.restore || null;
@@ -22579,12 +22802,14 @@
     })();
     const drawerFreezeMain = !forceBottom && (drawerSideBySide || (!restore && !!activeInlineMain));
     const holdRestore = !forceBottom && (restore || ScrollController.layoutLock?.snap || ScrollController.activeRestore());
+    const scrolling = ScrollController.smoothScrolling || collieTouchActive || collieScrolling;
     const initialBottomLock = !forceBottom && !holdRestore && !activeThreadRoot && !anchorWin
       && ScrollController.isBottomInitialAnchor();
     const stickBottomLock = !forceBottom && !holdRestore && !activeThreadRoot && !anchorWin
       && ScrollController.isForceBottomActive();
     const activeJumping = !!activeJump;
-    const shouldApplyUnreadAnchor = (wantUnreadAnchor || !unreadAnchorApplied) && !forceBottom && !holdRestore && !activeThreadRoot && !activeJumping && !anchorWin && view === "collie";
+    const shouldApplyUnreadAnchor = (wantUnreadAnchor || !unreadAnchorApplied)
+      && !forceBottom && !holdRestore && !activeThreadRoot && !activeJumping && !scrolling && !anchorWin && view === "collie";
     const needDistRead = !forceBottom && !drawerFreezeMain && !anchorWin && !holdRestore && !initialBottomLock && !stickBottomLock && !shouldApplyUnreadAnchor;
     const distBefore = needDistRead ? (scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight) : 0;
     const atBottom = forceBottom ? true : (drawerFreezeMain || anchorWin) ? false : holdRestore ? !!holdRestore.atBottom : (initialBottomLock || stickBottomLock || shouldApplyUnreadAnchor || distBefore <= AT_BOTTOM_PX);
@@ -22596,8 +22821,10 @@
       ScrollController.releaseBottomStick();
     }
     const flashHighlighting = flashEntry.until > Date.now();
-    const suppressAutoBottom = activeJumping || flashHighlighting;
-    const needLiveAnchor = (!atBottom || flashHighlighting) && !forceBottom && !holdRestore && !activeJumping && !shouldApplyUnreadAnchor && !ScrollController.isUnreadInitialAnchor();
+    const suppressAutoBottom = activeJumping || flashHighlighting || scrolling;
+    const needLiveAnchor = (!atBottom || flashHighlighting)
+      && !forceBottom && !holdRestore && !activeJumping && !scrolling
+      && !shouldApplyUnreadAnchor && !ScrollController.isUnreadInitialAnchor();
     let liveAnchor = null;
     let liveAnchorCaptured = false;
     const ensureLiveAnchor = () => {
@@ -22681,7 +22908,7 @@
       scheduleNotebookRefresh(nbSig);
     }
 
-    const progSeqBefore = programmaticScrollSeq;
+    const progMarksBefore = programmaticScrollMarks;
     const prevInRenderSuper = _inRenderSuper;
     _inRenderSuper = true;
     let newTailCollieEl = null;
@@ -22718,7 +22945,7 @@
       }
       reconcileSuperScroll(scroller, box, {
         opts, allEntries, forceBottom, holdRestore, atBottom, suppressAutoBottom,
-        shouldApplyUnreadAnchor, activeJumping, topBarChanged,
+        shouldApplyUnreadAnchor, activeJumping, topBarChanged, scrolling,
         liveAnchor, prevScrollTop, newTailCollieEl,
       });
     } finally {
@@ -22738,7 +22965,7 @@
         ensureTopicReadSeeded(knownEntries);
       }
       renderCollieThreadsMenu(knownThreadInfo, knownEntries);
-      if (programmaticScrollSeq !== progSeqBefore) {
+      if (programmaticScrollMarks !== progMarksBefore) {
         markProgrammaticScroll();
       }
     }
@@ -22810,7 +23037,7 @@
       if (_inRenderSuper || _collieStreamAnchorDepth > 0) return false;
       if (isLayoutGliding() || isKbFlipActive() || vvTransitioning) return false;
       if (collieInitialAnchor || activeJump || collieLayoutLock || olderBusy || newerBusy || collieRevealScrollActive) return false;
-      if (collieScrolling || collieTouchActive || sc._foldRevealDriving) return false;
+      if (collieScrolling || collieTouchActive || ScrollController.smoothScrolling || sc._foldRevealDriving) return false;
       if (collieResizeW > 0 && collieResizeH > 0 && (sc.clientWidth !== collieResizeW || sc.clientHeight !== collieResizeH)) return false;
       const h = opts?.contentH || measureCollieContentH();
       if (h > 0) collieContentH = h;
@@ -22878,7 +23105,7 @@
       }
       if (collieInitialAnchor) applyInitialAnchor();
       else if (!inFixedGrid && sc && sc.clientHeight > 0) {
-        if (collieStickBottom || performance.now() < collieForceBottomUntil) {
+        if (!ScrollController.smoothScrolling && (collieStickBottom || performance.now() < collieForceBottomUntil)) {
           snapCollieStickBottom(sc);
         } else {
           compensateCollieAsyncAnchor(e.target);
@@ -22889,7 +23116,7 @@
       if (e.target?.tagName === "IMG") {
         if (collieInitialAnchor) applyInitialAnchor();
         else if (sc && sc.clientHeight > 0) {
-          if (collieStickBottom || performance.now() < collieForceBottomUntil) {
+          if (!ScrollController.smoothScrolling && (collieStickBottom || performance.now() < collieForceBottomUntil)) {
             snapCollieStickBottom(sc);
           } else {
             compensateCollieAsyncAnchor(e.target);
@@ -22934,14 +23161,13 @@
       if (collieInitialAnchor || collieLayoutLock || activeJump || (activeCollieRestore && !activeCollieRestore.atBottom && now < activeCollieRestore.until)) return;
       if (widthChanged) {
         collieWidthResizeUntil = now + 280;
-        collieResizeGraceUntil = Math.max(collieResizeGraceUntil, now + 120);
-        markProgrammaticScroll(120);
-      } else {
-        collieResizeGraceUntil = Math.max(collieResizeGraceUntil, now + 120);
-        markProgrammaticScroll(120);
       }
+      collieResizeGraceUntil = Math.max(collieResizeGraceUntil, now + 120);
+      if (!collieTouchActive && !collieScrolling) markProgrammaticScroll(120);
+      const seq = ScrollController.progSeq;
       const restoreNow = () => {
-        if (isLayoutGliding() || view !== "collie" || !sc || sc.clientHeight <= 0 || collieInitialAnchor || collieLayoutLock || activeJump) return;
+        if (seq !== ScrollController.progSeq || isLayoutGliding() || view !== "collie" || !sc || sc.clientHeight <= 0
+          || collieTouchActive || collieScrolling || collieInitialAnchor || collieLayoutLock || activeJump || ScrollController.smoothScrolling) return;
         if (activeCollieRestore && !activeCollieRestore.atBottom && performance.now() < activeCollieRestore.until) return;
         const inlineFocus = getActiveInlineFocus();
         if (inlineFocus && !inlineFocus.inDrawer && inlineFocus.scroller === sc) {
@@ -22956,10 +23182,8 @@
           const sh = sc.scrollHeight;
           const dist = sh - sc.scrollTop - sc.clientHeight;
           if (dist > 1) {
-            markProgrammaticScroll(48);
             collieResizeGraceUntil = Math.max(collieResizeGraceUntil, performance.now() + 48);
-            sc.scrollTop = sh;
-            noteCollieProgScrollPos(sc, true);
+            ScrollController.snapToBottom(sc, 48, sh, sc.clientHeight);
           }
           if (!$("#super-jump")?.hidden || dist > 1) updateSuperJump({ dist: dist > 1 ? 0 : dist });
         } else if ((inWidthSession || topShifted) && collieResizeAnchor) {
@@ -22989,6 +23213,7 @@
         if (collieResizeSettleTimer) clearTimeout(collieResizeSettleTimer);
         collieResizeSettleTimer = setTimeout(() => {
           collieResizeSettleTimer = 0;
+          if (seq !== ScrollController.progSeq) return;
           restoreNow();
           syncCollieResizeBaseline();
         }, 180);
@@ -23036,27 +23261,37 @@
     if (box && typeof ResizeObserver === "function") {
       new ResizeObserver(handleCollieContentResize).observe(box);
     }
-    const unstickOnUp = () => {
+    const clearCollieAuto = (markHydrate, clearKb) => {
+      if (view !== "collie") return;
       cancelOlderTrimTimer();
-      ScrollController.releaseBottomStick({ cancelRAF: true });
+      olderCommitChainLatch = false;
+      if (markHydrate && hydratedFromCache && !liveSuperSynced) collieUserGestureSinceHydrate = true;
+      abortJumpOnUserScroll();
       collieWidthResizeUntil = 0;
-      collieResizeGraceUntil = Math.min(collieResizeGraceUntil, performance.now() + 48);
+      collieResizeGraceUntil = 0;
+      if (collieResizeRestoreRAF) { cancelAnimationFrame(collieResizeRestoreRAF); collieResizeRestoreRAF = 0; }
       if (collieResizeSettleTimer) { clearTimeout(collieResizeSettleTimer); collieResizeSettleTimer = 0; }
+      if (clearKb && isKbFlipActive()) clearKbFlip({ flushVH: true });
     };
     sc?.addEventListener("wheel", (e) => {
+      if (view !== "collie") return;
       collieTouchMomentum = false;
-      if (e.deltaY < 0) unstickOnUp();
+      if (e.deltaY < 0) ScrollController.releaseBottomStick();
+      clearCollieAuto(true, true);
     }, { passive: true });
     let touchStartY = 0;
     sc?.addEventListener("touchstart", (e) => {
       collieTouchActive = true;
       collieTouchMomentum = true;
       touchStartY = e.touches?.[0]?.clientY || 0;
+      clearCollieAuto(false, true);
     }, { passive: true });
     sc?.addEventListener("touchmove", (e) => {
       const y = e.touches?.[0]?.clientY || 0;
-      if (touchStartY && y > touchStartY + 6) unstickOnUp();
+      if (touchStartY && y > touchStartY + 6) ScrollController.releaseBottomStick();
+      clearCollieAuto(true, false);
     }, { passive: true });
+    sc?.addEventListener("pointerdown", () => clearCollieAuto(false, false), { passive: true });
     sc?.addEventListener("touchend", () => {
       collieTouchActive = false;
       if (!collieScrolling && (!sc || sc.scrollTop >= 0)) collieTouchMomentum = false;
@@ -23122,9 +23357,15 @@
       if (maxRange > 100 && dist < prefetchEdgePx(maxRange)) loadNewer();
     };
     sc?.addEventListener("scroll", () => {
-      const isProg = consumeCollieProgrammaticScroll(sc);
-      if (!isProg && noteCollieUserScroll(sc, { checkedProg: true })) {
-        superJumpScrollSawUser = true;
+      if (view !== "collie") return;
+      const isProg = ScrollController.consumeProgrammatic(sc);
+      const nearBottom = !isProg && !anchorWin && isCollieNearBottom(sc);
+      if (!isProg) {
+        collieResizeGraceUntil = 0;
+        collieWidthResizeUntil = 0;
+        abortJumpOnUserScroll();
+        ScrollController.setBottomStick(nearBottom);
+        if (noteCollieUserScroll(sc, { checkedProg: true })) superJumpScrollSawUser = true;
       }
       const now = performance.now();
       if (isProg || now < programmaticScrollUntil) {
@@ -23137,13 +23378,10 @@
       }
       if (!isProg && now >= programmaticScrollUntil && now >= collieResizeGraceUntil && now >= collieWidthResizeUntil
         && sc.clientWidth === collieResizeW && sc.clientHeight === collieResizeH) {
-        const nearB = !anchorWin && isCollieNearBottom(sc);
-        ScrollController.setBottomStick(nearB);
-        if (nearB) {
+        if (nearBottom) {
           collieResizeAnchor = null;
           if (collieResizeAnchorTimer) { clearTimeout(collieResizeAnchorTimer); collieResizeAnchorTimer = 0; }
         } else {
-          ScrollController.clearForceBottom();
           if (collieResizeAnchorTimer) clearTimeout(collieResizeAnchorTimer);
           collieResizeAnchorTimer = setTimeout(captureCollieResizeMidAnchor, 60);
         }
@@ -23200,43 +23438,13 @@
         maybePrefetchNewer();
       }, { passive: true });
     }
-    const clearCollieAuto = (markHydrate, clearKb) => {
-      cancelOlderRecheckRAF();
-      olderCommitChainLatch = false;
-      if (clearKb && isKbFlipActive()) clearKbFlip({ flushVH: true });
-      if (markHydrate && hydratedFromCache && !liveSuperSynced) collieUserGestureSinceHydrate = true;
-      ScrollController.clearAutoOnUserGesture();
-    };
-    sc?.addEventListener("wheel", (e) => {
-      clearCollieAuto(true, true);
-      if (activeJump || performance.now() < programmaticScrollUntil || superJumpHiding || skippedUnreadReturn?.returning) {
-        abortJumpOnUserScroll();
-        if (e.deltaY < 0 && superJumpHiding) { superJumpHiding = false; updateSuperJump(); }
-      }
-    }, { passive: true });
-    sc?.addEventListener("touchstart", () => {
-      cancelOlderTrimTimer();
-      clearCollieAuto(false, true);
-      if (activeJump || performance.now() < programmaticScrollUntil || superJumpHiding || skippedUnreadReturn?.returning) abortJumpOnUserScroll();
-    }, { passive: true });
-    sc?.addEventListener("touchmove", () => {
-      clearCollieAuto(true, false);
-      if (activeJump || superJumpHiding || skippedUnreadReturn?.returning) abortJumpOnUserScroll();
-    }, { passive: true });
-    sc?.addEventListener("pointerdown", () => {
-      cancelOlderTrimTimer();
-      clearCollieAuto(false, false);
-      if (activeJump || superJumpHiding || skippedUnreadReturn?.returning) abortJumpOnUserScroll();
-    }, { passive: true });
     const onScrollKey = (e) => {
-      if (!collieRevealScrollActive && !collieInitialAnchor && !activeCollieRestore && !activeJump && !superJumpHiding && !skippedUnreadReturn?.returning && !(hydratedFromCache && !liveSuperSynced) && !olderRecheckRAF && !olderCommitChainLatch) return;
+      if (view !== "collie" || e.defaultPrevented) return;
       if (!["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(e.key)) return;
       const tag = e.target?.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || e.target?.isContentEditable) return;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || e.target?.isContentEditable || isMainOverlayBlocked()) return;
       clearCollieAuto(true, false);
-      if (activeJump || superJumpHiding || skippedUnreadReturn?.returning) abortJumpOnUserScroll();
     };
-    sc?.addEventListener("keydown", onScrollKey);
     document.addEventListener("keydown", onScrollKey);
     if (typeof ResizeObserver !== "function") {
       addEventListener("resize", () => updateSuperJump(), { passive: true });
@@ -23297,6 +23505,8 @@
       noteUserActive();
       if (wasPaused) clearUpdateReloadPassiveReadPause();
       if (wasPaused || !wasActive) {
+        // Let the scroller handle cancellation before resuming passive read work.
+        if (e?.type !== "keydown" && e?.target && (e.target === sc || sc?.contains?.(e.target))) return;
         if (e?.type === "wheel" && Number(e.deltaY) < 0) return;
         resumePassiveReadOnUserInteract();
       }
@@ -23336,15 +23546,10 @@
     });
     $("#super-jump")?.addEventListener("click", async () => {
       if (!sc) return;
-      const seq = ++jumpSeq;
-      ScrollController.cancelRevealScroll();
-      cancelActiveJump();
+      const seq = ScrollController.prepareForJump();
+      const isCanceled = () => seq !== ScrollController.progSeq || view !== "collie";
       clearScrollReadTimer();
       pendingUnreadAnchorOnVisible = false;
-      ScrollController.cancelLayoutLock();
-      ScrollController.cancelInitialAnchor();
-      ScrollController.clearRestore();
-      ScrollController.cancelSuperRAF();
 
       if (anchorWin) {
         ScrollController.armBottomStick();
@@ -23352,16 +23557,15 @@
         updateSuperJump();
         try {
           exitAnchorWindowToTail();
-          renderSuper({ noEnterAnim: true, scrollBottom: true });
-          if (seq !== jumpSeq || view !== "collie") return;
-          markProgrammaticScroll();
-          sc.scrollTop = sc.scrollHeight;
+          renderSuper({ noEnterAnim: true, scrollBottom: true, scrollSeq: seq });
+          if (isCanceled()) return;
+          ScrollController.snapToBottom(sc);
           captureViewScroll("collie", null, navCur);
           syncCollieResizeBaseline();
           const afterId = latestPersistedEntryId();
           if (afterId) commitChatRead(afterId, { immediate: true });
         } finally {
-          if (seq === jumpSeq) {
+          if (!isCanceled()) {
             superJumpHiding = false;
             updateSuperJump({ dist: 0 });
           }
@@ -23426,22 +23630,23 @@
         let res = "canceled";
         try {
           res = await smartScrollCollie(sc, resolved.wantTop, {
-            isCanceled: () => seq !== jumpSeq || view !== "collie" || skippedUnreadReturn !== ret,
+            seq,
+            isCanceled: () => skippedUnreadReturn !== ret,
             markMs: 420,
             remeasureTarget: () => resolveReturnTarget()?.wantTop,
           });
         } catch {
           res = "canceled";
         }
-        const interrupted = res === "canceled" || seq !== jumpSeq || view !== "collie";
+        const interrupted = res === "canceled" || isCanceled();
         if (interrupted) {
-          if (skippedUnreadReturn === ret) {
-            if (view === "collie" && !anchorWin && hasReachedSkippedUnreadAnchor(sc, box)) {
+          if (!isCanceled() && skippedUnreadReturn === ret) {
+            if (!anchorWin && hasReachedSkippedUnreadAnchor(sc, box)) {
               skippedUnreadReturn = null;
             } else {
               ret.returning = false;
             }
-            if (view === "collie") updateSuperJump();
+            updateSuperJump();
           }
           return;
         }
@@ -23470,11 +23675,11 @@
         ScrollController.releaseBottomStick();
         superJumpHiding = false;
         await smartScrollCollie(sc, target.wantTop, {
-          isCanceled: () => seq !== jumpSeq,
+          seq,
           markMs: 420,
           remeasureTarget: () => computeUnreadJumpTarget(sc, box)?.wantTop,
         });
-        if (seq !== jumpSeq) return;
+        if (isCanceled()) return;
         captureViewScroll("collie", null, navCur);
         updateSuperJump();
         const landed = computeUnreadJumpTarget(sc, box)?.anchorEl || target.anchorEl;
@@ -23501,18 +23706,18 @@
       try {
         const bottomTarget = Math.max(0, sc.scrollHeight - sc.clientHeight);
         await smartScrollCollie(sc, bottomTarget, {
-          isCanceled: () => seq !== jumpSeq || view !== "collie",
+          seq,
           remeasureTarget: () => Math.max(0, sc.scrollHeight - sc.clientHeight),
         });
-        if (seq !== jumpSeq || view !== "collie") return;
-        markProgrammaticScroll();
-        sc.scrollTop = sc.scrollHeight;
+        if (isCanceled()) return;
+        ScrollController.snapToBottom(sc);
         captureViewScroll("collie", null, navCur);
         const afterId = latestPersistedEntryId();
         if (afterId) commitChatRead(afterId, { immediate: true });
+        superJumpHiding = false;
         maybeTrimOlderAtBottom(sc);
       } finally {
-        if (seq === jumpSeq) {
+        if (!isCanceled()) {
           superJumpHiding = false;
           updateSuperJump();
         }
@@ -24711,11 +24916,9 @@
       pendingResumeAnchor = false;
       clearScrollReadTimer();
       if (skippedUnreadReturn?.returning) {
-        jumpSeq++;
         skippedUnreadReturn.returning = false;
       }
       if (preserveSkippedUnread && pendingReadDeferCursor) cancelPendingChatRead();
-      cancelActiveJump();
       ScrollController.cancelUnreadAnchor({ clearAllRestore: true });
       unreadAnchorApplied = true;
       clearUpdateReloadPassiveReadPause();
@@ -24851,7 +25054,7 @@
     if (!inDrawer) {
       ScrollController.cancelSuperRAF();
       if (want < maxTop - AT_BOTTOM_PX) ScrollController.releaseBottomStick();
-      if (opts.instant) { markProgrammaticScroll(240); sc.scrollTop = want; updateSuperJump(); }
+      if (opts.instant) { ScrollController.writeTop(sc, want, { markMs: 240 }); updateSuperJump(); }
       else smartScrollCollie(sc, want, { markMs: 280 });
     } else if (opts.instant || prefersReducedMotion() || typeof sc.scrollTo !== "function") sc.scrollTop = want;
     else sc.scrollTo({ top: want, behavior: "smooth" });

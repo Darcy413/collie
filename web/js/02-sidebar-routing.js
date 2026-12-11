@@ -498,34 +498,30 @@
   const scrollByRoute = new Map();
   const threadByIdx = new Map();
   let programmaticScrollUntil = 0;
-  let programmaticScrollSeq = 0;
+  let programmaticScrollMarks = 0;
+  let programmaticScrollSeq = 0; // Main-chat intents. Scroll-event grace marks do not advance it.
+  let collieSmoothScroll = null;
   let collieProgScrollExpect = null; // { top, atBottom } for delayed browser scroll events after scroller.scrollTop writes
   let collieRestoreRAF = 0;
   let superScrollRAF = 0;
   let activeCollieRestore = null;
   let collieLayoutLock = null;
   let activeJump = null;
+  let superJumpHiding = false;
+  let collieLastST = 0;
   const INITIAL_ANCHOR_MS = 2500;
   let collieInitialAnchor = null;
   let collieStickBottom = true;
   let collieResizeWasBottom = true;
   let collieForceBottomUntil = 0;
-  let collieRevealScrollSeq = 0;
   let collieRevealScrollActive = false;
 
   const setCollieBottomStick = (on) => {
     collieStickBottom = !!on;
     collieResizeWasBottom = !!on;
   };
-  function cancelCollieRevealScroll() {
-    if (!collieRevealScrollActive) return;
-    collieRevealScrollActive = false;
-    collieRevealScrollSeq++;
-    programmaticScrollUntil = 0;
-  }
-
   const markProgrammaticScroll = (ms = 90) => {
-    programmaticScrollSeq++;
+    programmaticScrollMarks++;
     programmaticScrollUntil = Math.max(programmaticScrollUntil, performance.now() + ms);
   };
   const noteCollieProgScrollPos = (sc, atBottom = false, knownTop = null) => {
@@ -543,14 +539,36 @@
   };
   const consumeCollieProgrammaticScroll = (sc) => {
     if (!sc) return false;
-    if (performance.now() < programmaticScrollUntil) {
+    const now = performance.now();
+    const curTop = typeof sc.scrollTop === "number" ? sc.scrollTop : 0;
+    const motion = collieSmoothScroll;
+    if (motion?.sc === sc && motion.seq === programmaticScrollSeq) {
+      // A native smooth scroll emits intermediate positions along its trajectory.
+      const maxTop = Math.max(0, sc.scrollHeight - sc.clientHeight);
+      const end = Math.min(motion.top, maxTop);
+      const prev = Math.min(motion.lastTop, maxTop);
+      if (curTop >= Math.min(prev, end) - 1 && curTop <= Math.max(prev, end) + 1) {
+        motion.lastTop = curTop;
+        return true;
+      }
+      return false;
+    }
+    // WebKit can reset scrollTop to zero once after committing a prepend at the top edge.
+    if (olderRecheckRAF && curTop === 0) return true;
+    if (now < programmaticScrollUntil && curTop >= 0
+      && (activeJump || superJumpHiding || skippedUnreadReturn?.returning || collieRevealScrollActive
+        || olderRecheckRAF || superScrollRAF || collieRestoreRAF || collieInitialAnchor)) {
+      if (!collieProgScrollExpect) return false;
+      const maxTop = Math.max(0, sc.scrollHeight - sc.clientHeight);
+      return Math.abs(curTop - Math.min(collieProgScrollExpect.top, maxTop)) <= 1;
+    }
+    if (now < programmaticScrollUntil) {
       if (collieProgScrollExpect) {
         if (isMatchingCollieProgScroll(sc)) {
           collieProgScrollExpect = null;
           return true;
         }
-        const curTop = typeof sc.scrollTop === "number" ? sc.scrollTop : 0;
-        if (!activeJump && curTop >= 0 && (
+        if (curTop >= 0 && (
           (collieProgScrollExpect.atBottom && !isCollieNearBottom(sc) && curTop < collieProgScrollExpect.top - AT_BOTTOM_PX)
           || (!collieProgScrollExpect.atBottom && Math.abs(curTop - collieProgScrollExpect.top) > 16)
         )) {
@@ -589,15 +607,14 @@
     get activeJump() { return activeJump; },
     get revealActive() { return collieRevealScrollActive; },
     set revealActive(v) { collieRevealScrollActive = !!v; },
-    get revealSeq() { return collieRevealScrollSeq; },
-    nextRevealSeq() { return ++collieRevealScrollSeq; },
     get progSeq() { return programmaticScrollSeq; },
     get progUntil() { return programmaticScrollUntil; },
+    get smoothScrolling() { return !!collieSmoothScroll || superJumpHiding || collieRevealScrollActive; },
     setBottomStick(on) { setCollieBottomStick(on); },
     isForceBottomActive(now = performance.now()) { return now < collieForceBottomUntil; },
     isStickyBottom(now = performance.now()) { return collieStickBottom || now < collieForceBottomUntil; },
     armBottomStick({ forceMs = 0, clearRestore = false, cancelReveal = false } = {}) {
-      if (cancelReveal) cancelCollieRevealScroll();
+      if (cancelReveal) this.cancelRevealScroll();
       setCollieBottomStick(true);
       collieForceBottomUntil = forceMs > 0 ? (performance.now() + forceMs) : 0;
       if (clearRestore) activeCollieRestore = null;
@@ -638,45 +655,164 @@
       if (this.isUnreadInitialAnchor()) cancelInitialAnchor();
       if (activeCollieRestore?.unreadSep) activeCollieRestore = null;
     },
-    cancelRevealScroll() { cancelCollieRevealScroll(); },
+    cancelRevealScroll() {
+      if (collieRevealScrollActive) this.beginProgrammatic();
+    },
     cancelSuperRAF() {
       if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(superScrollRAF);
       superScrollRAF = 0;
-    },
-    scheduleSuperRAF(fn) {
-      this.cancelSuperRAF();
-      if (typeof requestAnimationFrame === "function") {
-        superScrollRAF = requestAnimationFrame(fn);
-        return true;
-      }
-      return false;
     },
     cancelRestoreRAF() {
       if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(collieRestoreRAF);
       collieRestoreRAF = 0;
     },
+    scheduleFrame(fn) {
+      if (typeof requestAnimationFrame !== "function") return 0;
+      const seq = this.progSeq;
+      let ran = false;
+      const id = requestAnimationFrame(() => {
+        ran = true;
+        if (seq === this.progSeq && view === "collie") fn();
+      });
+      return ran ? 0 : id;
+    },
+    scheduleSuperRAF(fn) {
+      this.cancelSuperRAF();
+      if (typeof requestAnimationFrame !== "function") return false;
+      superScrollRAF = this.scheduleFrame(() => {
+        superScrollRAF = 0;
+        fn();
+      });
+      return true;
+    },
     scheduleRestoreRAF(fn) {
       this.cancelRestoreRAF();
-      if (typeof requestAnimationFrame === "function") {
-        collieRestoreRAF = requestAnimationFrame(fn);
-        return true;
-      }
-      return false;
+      if (typeof requestAnimationFrame !== "function") return false;
+      collieRestoreRAF = this.scheduleFrame(() => {
+        collieRestoreRAF = 0;
+        fn();
+      });
+      return true;
+    },
+    recheckPrepend(sc, snap) {
+      cancelOlderRecheckRAF();
+      olderRecheckRAF = this.scheduleFrame(() => {
+        olderRecheckRAF = 0;
+        if (collieTouchActive || activeJump || collieStickBottom || sc.clientHeight <= 0) return;
+        applyCollieAnchor(sc, snap);
+        syncCollieContentAnchor(sc, snap);
+        collieLastST = sc.scrollTop;
+        olderCommitTop = sc.scrollTop;
+        updateSuperJump();
+      });
     },
     cancelPendingRAFs() {
       this.cancelSuperRAF();
       this.cancelRestoreRAF();
     },
-    markProgrammatic(ms = 90) { markProgrammaticScroll(ms); },
-    noteProgPos(sc, atBottom = false, knownTop = null) { noteCollieProgScrollPos(sc, atBottom, knownTop); },
-    setProgExpect(top, atBottom = false) { collieProgScrollExpect = { top, atBottom: !!atBottom }; },
-    clearProgExpect() { collieProgScrollExpect = null; },
     consumeProgrammatic(sc) { return consumeCollieProgrammaticScroll(sc); },
-    snapToBottom(sc, markMs = 90, knownSH = -1, knownCH = -1) {
+    beginProgrammatic({ keepStopPosition = false } = {}) {
+      const seq = ++programmaticScrollSeq;
+      collieProgScrollExpect = null;
+      this.stopSmoothScroll();
+      this.cancelPendingRAFs();
+      cancelOlderRecheckRAF();
+      cancelActiveJump(false);
+      this.revealActive = false;
+      if (!keepStopPosition) collieProgScrollExpect = null;
+      programmaticScrollUntil = 0;
+      return seq;
+    },
+    stopSmoothScroll() {
+      const motion = collieSmoothScroll;
+      if (!motion) return;
+      collieSmoothScroll = null;
+      motion.finish?.();
+      // An instant scroll to the current position aborts the browser's smooth scroll.
+      const top = motion.sc.scrollTop;
+      this.writeTop(motion.sc, top, { behavior: "instant", markMs: 0, knownTop: top });
+    },
+    writeTop(sc, top, { seq = this.progSeq, markMs = 90, behavior, atBottom = false, knownTop = null } = {}) {
+      if (seq !== null && seq !== this.progSeq) return;
       markProgrammaticScroll(markMs);
+      const nativeScroll = behavior && typeof sc.scrollTo === "function";
+      let result;
+      if (nativeScroll) result = sc.scrollTo({ top, behavior });
+      else sc.scrollTop = top;
+      if (seq !== null && (behavior !== "smooth" || !nativeScroll)) {
+        noteCollieProgScrollPos(sc, atBottom, knownTop);
+      }
+      return result;
+    },
+    scrollSmooth(sc, top, { seq, markMs, isCanceled, keepProgrammatic }) {
+      if (isCanceled()) return Promise.resolve();
+      const motion = seq !== null && typeof sc.scrollTo === "function" ? { sc, seq, top, lastTop: sc.scrollTop } : null;
+      const res = this.writeTop(sc, top, { seq, markMs, behavior: "smooth" });
+      if (motion) {
+        collieSmoothScroll = motion;
+        collieProgScrollExpect = null;
+      }
+      if (Math.abs(sc.scrollTop - top) < 2 && !res?.then) {
+        if (motion && collieSmoothScroll === motion) {
+          collieSmoothScroll = null;
+          noteCollieProgScrollPos(sc);
+        }
+        return Promise.resolve();
+      }
+      return new Promise((resolve, reject) => {
+        let tid = 0, settled = false;
+        const done = (error) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(tid);
+          sc.removeEventListener?.("scrollend", onEnd);
+          sc.removeEventListener?.("scroll", onScroll);
+          if (motion && collieSmoothScroll === motion) {
+            collieSmoothScroll = null;
+            noteCollieProgScrollPos(sc);
+          }
+          if (error) reject(error);
+          else resolve();
+        };
+        const onEnd = () => done();
+        const onScroll = () => {
+          if (isCanceled()) { done(); return; }
+          if (keepProgrammatic) markProgrammaticScroll(180);
+          if (!res?.then) {
+            clearTimeout(tid);
+            tid = setTimeout(done, 110);
+          }
+        };
+        if (motion) motion.finish = done;
+        sc.addEventListener?.("scroll", onScroll, { passive: true });
+        if (res?.then) res.then(onEnd, done);
+        else {
+          sc.addEventListener?.("scrollend", onEnd, { once: true });
+          tid = setTimeout(done, 120);
+        }
+      });
+    },
+    snapToBottom(sc, markMs = 90, knownSH = -1, knownCH = -1) {
       const sh = knownSH >= 0 ? knownSH : sc.scrollHeight;
-      sc.scrollTop = sh;
-      noteCollieProgScrollPos(sc, true, knownSH >= 0 && knownCH >= 0 ? Math.max(0, sh - knownCH) : null);
+      const knownTop = knownSH >= 0 && knownCH >= 0 ? Math.max(0, sh - knownCH) : null;
+      this.writeTop(sc, sh, { markMs, atBottom: true, knownTop });
+    },
+    placeJumpTarget(sc, el, sourceId, targetId, seq, { markMs = 200, behavior, tolerance = 0 } = {}) {
+      if (!el || seq !== this.progSeq) return 0;
+      const top = measureJumpTargetTop(sc, el, sourceId, targetId);
+      const drift = Math.abs(top - sc.scrollTop);
+      if (drift > tolerance) this.writeTop(sc, top, { seq, markMs, behavior });
+      return drift;
+    },
+    capturePrependAnchor(sc) {
+      if (collieLayoutLock) return { ...collieLayoutLock.snap };
+      return {
+        scrollTop: sc.scrollTop,
+        fromBottom: sc.scrollHeight - sc.scrollTop,
+        ...captureCollieAnchor(sc),
+        atBottom: false,
+        useFromBottom: true,
+      };
     },
     cancelLayoutLock() { cancelCollieLayoutLock(); },
     captureInPlaceSnap(sc, anchorId = "") {
@@ -690,28 +826,32 @@
     },
     prepareForJump({ flushParked = false } = {}) {
       cancelOlderTrimTimer();
-      cancelActiveJump();
-      cancelCollieLayoutLock();
-      cancelInitialAnchor();
-      this.clearProgExpect();
+      const seq = this.beginProgrammatic();
+      if (skippedUnreadReturn?.returning) skippedUnreadReturn.returning = false;
+      this.cancelAnchors();
       if (typeof cancelFoldRevealScroll === "function") cancelFoldRevealScroll(viewScroller("collie"));
       clearKbFlip();
       if (flushParked && typeof flushParkedSuperRows === "function") flushParkedSuperRows();
-      this.releaseBottomStick({ clearRestore: true, cancelRAF: true });
+      this.releaseBottomStick();
+      return seq;
+    },
+    cancelAnchors() {
+      cancelCollieLayoutLock();
+      cancelInitialAnchor();
+      activeCollieRestore = null;
     },
     resetOnRouteLeave() {
-      cancelCollieLayoutLock();
-      cancelInitialAnchor();
-      cancelActiveJump();
-      activeCollieRestore = null;
-      collieProgScrollExpect = null;
+      this.beginProgrammatic();
+      this.cancelAnchors();
     },
     clearAutoOnUserGesture() {
-      cancelCollieRevealScroll();
-      collieProgScrollExpect = null;
-      cancelCollieLayoutLock();
-      cancelInitialAnchor();
-      activeCollieRestore = null;
+      const hadScrollIntent = !!(activeJump || collieSmoothScroll || collieRevealScrollActive
+        || superJumpHiding || skippedUnreadReturn?.returning);
+      this.beginProgrammatic({ keepStopPosition: true });
+      this.cancelAnchors();
+      if (hadScrollIntent) this.releaseBottomStick();
+      pendingUnreadAnchorOnVisible = false;
+      pendingResumeAnchor = false;
     },
   };
   function routeKeyFor(v, id) {
@@ -1007,9 +1147,7 @@
     const box = $("#super-thread");
     const applyDelta = (delta) => {
       if (Math.abs(delta) > 0.5) {
-        markProgrammaticScroll(120);
-        sc.scrollTop += delta;
-        noteCollieProgScrollPos(sc, false);
+        ScrollController.writeTop(sc, sc.scrollTop + delta, { markMs: 120 });
       }
     };
     if (snap.unreadSep && box) {
@@ -1065,9 +1203,7 @@
       ? Math.max(0, sc.scrollHeight - snap.fromBottom)
       : snap.scrollTop;
     if (Math.abs(sc.scrollTop - fallback) > 0.5) {
-      markProgrammaticScroll(120);
-      sc.scrollTop = fallback;
-      noteCollieProgScrollPos(sc, false);
+      ScrollController.writeTop(sc, fallback, { markMs: 120 });
     }
     return false;
   }
@@ -1111,9 +1247,7 @@
     if (snap.atBottom) {
       const target = Math.max(0, sc.scrollHeight - sc.clientHeight);
       if (Math.abs(sc.scrollTop - target) > 0.5) {
-        markProgrammaticScroll(120);
-        sc.scrollTop = sc.scrollHeight;
-        noteCollieProgScrollPos(sc, true);
+        ScrollController.snapToBottom(sc, 120);
       }
       return true;
     }
@@ -1128,7 +1262,7 @@
   function preserveCollieChromeAnchor(mutateFn) {
     if (_inRenderSuper) return mutateFn();
     const sc = view === "collie" ? viewScroller("collie") : null;
-    if (!sc || sc.clientHeight <= 0 || isLayoutGliding() || collieInitialAnchor || activeJump) {
+    if (!sc || sc.clientHeight <= 0 || isLayoutGliding() || collieInitialAnchor || activeJump || ScrollController.smoothScrolling) {
       return mutateFn();
     }
     const snap = collieLayoutLock?.snap
@@ -1149,7 +1283,7 @@
     const inSuper = view === "collie" && box
       && (!targetEl || targetEl === box || box.contains?.(targetEl) || !!targetEl.closest?.("#super-thread"));
     const sc = inSuper ? box.parentElement : null;
-    if (!sc || sc.clientHeight <= 0 || isLayoutGliding() || collieTouchActive || collieScrolling) {
+    if (!sc || sc.clientHeight <= 0 || isLayoutGliding() || collieTouchActive || collieScrolling || ScrollController.smoothScrolling) {
       return mutateFn();
     }
     _collieStreamAnchorDepth++;
@@ -1179,9 +1313,7 @@
       const anc = !stick ? captureCollieAnchor(sc) : null;
       const r = mutateFn();
       if (stick) {
-        markProgrammaticScroll(120);
-        sc.scrollTop = sc.scrollHeight;
-        noteCollieProgScrollPos(sc, true);
+        ScrollController.snapToBottom(sc, 120);
         captureViewScroll("collie", null, navCur);
         updateSuperJump({ dist: 0 });
         syncCollieContentAnchor(sc, null);
@@ -1523,7 +1655,8 @@
   }
   function flushCollieLayoutBatch() {
     const needTopH = _collieLayoutPending.topHeight;
-    const anchorJob = _collieLayoutPending.unreadAnchor;
+    const pendingAnchor = _collieLayoutPending.unreadAnchor;
+    const anchorJob = pendingAnchor?.seq === ScrollController.progSeq ? pendingAnchor : null;
     const needFocus = _collieLayoutPending.focusInput;
     _collieLayoutPending.topHeight = false;
     _collieLayoutPending.unreadAnchor = null;
@@ -1558,7 +1691,7 @@
     if (needTopH && topH > 0 && typeof syncCollieTopHeight === "function") {
       syncCollieTopHeight(topH);
     }
-    if (anchorJob && view === "collie" && typeof applySuperUnreadAnchorScrollNow === "function") {
+    if (anchorJob?.seq === ScrollController.progSeq && view === "collie" && typeof applySuperUnreadAnchorScrollNow === "function") {
       applySuperUnreadAnchorScrollNow(anchorJob.scroller, anchorJob.box, anchorJob.allEntries, anchorJob.forceBottom, preRead);
     }
     if (needFocus && view === "collie" && shouldAutoFocusInput()
@@ -1583,7 +1716,7 @@
   }
   function scheduleCollieLayoutBatch(job = {}) {
     if (job.topHeight) _collieLayoutPending.topHeight = true;
-    if (job.unreadAnchor) _collieLayoutPending.unreadAnchor = job.unreadAnchor;
+    if (job.unreadAnchor) _collieLayoutPending.unreadAnchor = { ...job.unreadAnchor, seq: ScrollController.progSeq };
     if (job.focusInput) _collieLayoutPending.focusInput = true;
     if (typeof requestAnimationFrame === "function") {
       if (!_collieLayoutRAF) {
@@ -1699,14 +1832,9 @@
       }
       endCollieUserScroll(true);
       clearScrollReadTimer();
-      cancelCollieLayoutLock();
-      cancelInitialAnchor();
-      jumpSeq++;
-      cancelActiveJump();
-      ScrollController.clearRestore();
+      ScrollController.resetOnRouteLeave();
       skippedUnreadReturn = null;
       preservedUpdateUnreadMarkerId = "";
-      ScrollController.clearProgExpect();
       pendingUnreadAnchorOnVisible = false;
       pendingResumeAnchor = false;
       pendingOpen = false;
@@ -1826,7 +1954,7 @@
         openThreadDrawer(wantThread.rootId, wantThread.focusId || "", wantThread.focusId || wantThread.rootId);
       } else if (wantEntry) {
         if (typeof requestAnimationFrame === "function") {
-          requestAnimationFrame(() => { if (view === "collie") jumpToEntry(wantEntry); });
+          ScrollController.scheduleFrame(() => jumpToEntry(wantEntry));
         } else {
           jumpToEntry(wantEntry);
         }

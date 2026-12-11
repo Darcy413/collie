@@ -1192,6 +1192,8 @@
     sup = { router: { status: "asleep" }, entries: [], workers: [], ended_worker_index: [], pending: [], topics: [], queued: 0 };
     localState = { ok: false, agents: [], shells: [] };
     state = localState;
+    apiEtags.delete("super");
+    apiEtags.delete("state");
     older = [];
     olderMore = null;
     cancelOlderTrimTimer();
@@ -1286,12 +1288,139 @@
   }
   const apiEtags = new Map();
   const API_NOT_MODIFIED = Object.freeze({ _notModified: true });
+  // Unified live snapshot receiver state for /api/super + SSE "super" and
+  // /api/state + SSE "state". Every REST fetch mints a monotonic client request
+  // sequence paired with the channel's SSE generation and current loginSeq;
+  // payload + ETag commit atomically only if no newer SSE frame, newer REST
+  // response, or login reset landed in between.
+  const snapshotChannels = {
+    super: { reqSeq: 0, appliedReqSeq: 0, sseGen: 0, lastAppliedSource: "" },
+    state: { reqSeq: 0, appliedReqSeq: 0, sseGen: 0, lastAppliedSource: "" },
+  };
+  let snapshotSseConnSeq = 0;
+  let snapshotActiveSseConnId = 0;
+  const restSnapshotTickets = new WeakMap();
+  function snapshotKindForApi(path, method, isRemoteHub, etagKey) {
+    if (isRemoteHub || method !== "GET") return "";
+    if (etagKey === "super" || etagKey === "state") return etagKey;
+    const raw = String(path || "");
+    if (raw === "/api/super") return "super";
+    if (raw === "/api/state") return "state";
+    return "";
+  }
+  function beginSnapshotRestRequest(kind) {
+    const ch = snapshotChannels[kind];
+    if (!ch) return null;
+    return {
+      kind,
+      source: "rest",
+      reqSeq: ++ch.reqSeq,
+      sseGen: ch.sseGen,
+      loginSeq,
+      etag: "",
+      hasEtag: false,
+    };
+  }
+  function attachSnapshotRestResponse(ticket, data, etag) {
+    if (!ticket) return;
+    const clean = typeof etag === "string" ? etag.trim() : "";
+    ticket.etag = clean;
+    ticket.hasEtag = !!clean;
+    if (data && typeof data === "object") {
+      restSnapshotTickets.set(data, ticket);
+    }
+  }
+  function getSnapshotRestTicket(kind, payload) {
+    if (!payload || typeof payload !== "object") return null;
+    const ticket = restSnapshotTickets.get(payload) || null;
+    if (!ticket || (kind && ticket.kind !== kind)) return null;
+    return ticket;
+  }
+  function isSnapshotRestTicketFresh(kind, ticket) {
+    const ch = snapshotChannels[kind];
+    if (!ch || !ticket || ticket.kind !== kind) return false;
+    if (ticket.loginSeq !== loginSeq) return false;
+    if (ticket.sseGen !== ch.sseGen) return false;
+    if (ticket.reqSeq <= ch.appliedReqSeq) return false;
+    return true;
+  }
+  function commitSnapshotEtag(kind, etag, isTransport) {
+    const clean = typeof etag === "string" ? etag.trim() : "";
+    if (clean) {
+      apiEtags.set(kind, clean);
+    } else if (isTransport) {
+      apiEtags.delete(kind);
+    }
+  }
+  function commitSnapshotChannel(kind, meta = {}) {
+    const ch = snapshotChannels[kind];
+    if (!ch) return;
+    const src = meta.source || "direct";
+    if (src === "sse") {
+      ch.sseGen++;
+      ch.appliedReqSeq = ch.reqSeq;
+      ch.lastAppliedSource = "sse";
+      commitSnapshotEtag(kind, meta.etag, true);
+      return;
+    }
+    if (src === "rest" && meta.ticket) {
+      if (meta.ticket.reqSeq > ch.appliedReqSeq) ch.appliedReqSeq = meta.ticket.reqSeq;
+      ch.lastAppliedSource = "rest";
+      commitSnapshotEtag(kind, meta.ticket.etag, true);
+      return;
+    }
+    if (!meta.hydrating) {
+      ch.appliedReqSeq = ch.reqSeq;
+      ch.lastAppliedSource = "direct";
+    }
+    commitSnapshotEtag(kind, meta.etag, false);
+  }
+  function commitSnapshotRestTicket(kind, ticket) {
+    if (!ticket) return;
+    commitSnapshotChannel(kind, { source: "rest", ticket });
+  }
+  function acknowledgeSameSseSnapshot(kind, opts = {}) {
+    const ch = snapshotChannels[kind];
+    if (!ch) return false;
+    if (opts.sseConnId && opts.sseConnId !== snapshotActiveSseConnId) return false;
+    if (typeof opts.loginSeq === "number" && opts.loginSeq !== loginSeq) return false;
+    ch.sseGen++;
+    ch.appliedReqSeq = ch.reqSeq;
+    ch.lastAppliedSource = "sse";
+    const clean = typeof opts.etag === "string" ? opts.etag.trim() : "";
+    if (clean) apiEtags.set(kind, clean);
+    return true;
+  }
+  function openSnapshotSseConnection() {
+    snapshotActiveSseConnId = ++snapshotSseConnSeq;
+    return snapshotActiveSseConnId;
+  }
+  function resetSnapshotReceiver() {
+    snapshotActiveSseConnId = ++snapshotSseConnSeq;
+    for (const kind of ["super", "state"]) {
+      const ch = snapshotChannels[kind];
+      ch.appliedReqSeq = ch.reqSeq;
+      ch.sseGen++;
+      ch.lastAppliedSource = "";
+      apiEtags.delete(kind);
+    }
+  }
+  function getSnapshotReceiverState() {
+    return {
+      activeSseConnId: snapshotActiveSseConnId,
+      loginSeq,
+      super: { ...snapshotChannels.super, etag: apiEtags.get("super") || "" },
+      state: { ...snapshotChannels.state, etag: apiEtags.get("state") || "" },
+    };
+  }
   async function api(path, opts = {}) {
     const r = routeReq(path, opts.body, opts.hub);
     const method = (opts.method || (opts.body ? "POST" : "GET")).toUpperCase();
     const headers = opts.body ? { "Content-Type": "application/json" } : {};
     if (r.hub) headers.Authorization = "Bearer " + r.hub.token;
     const etagKey = !r.hub && method === "GET" && opts.etagKey ? String(opts.etagKey) : "";
+    const snapKind = snapshotKindForApi(path, method, !!r.hub, etagKey);
+    const snapTicket = snapKind ? beginSnapshotRestRequest(snapKind) : null;
     if (etagKey && apiEtags.has(etagKey)) {
       headers["If-None-Match"] = apiEtags.get(etagKey);
     }
@@ -1396,7 +1525,9 @@
       if (data && typeof data.code === "string") err.code = data.code;
       throw err;
     }
-    if (etagKey) {
+    if (snapTicket) {
+      attachSnapshotRestResponse(snapTicket, data, res.headers?.get?.("ETag") || "");
+    } else if (etagKey) {
       const et = res.headers?.get?.("ETag");
       if (et) apiEtags.set(etagKey, et);
     }

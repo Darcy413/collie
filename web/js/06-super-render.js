@@ -1506,10 +1506,10 @@
         ScrollController.cancelRevealScroll();
         ScrollController.cancelInitialAnchor();
         ScrollController.releaseBottomStick({ clearRestore: true, cancelRAF: true });
-        const seq = ScrollController.nextRevealSeq();
+        const seq = ScrollController.beginProgrammatic();
         ScrollController.revealActive = true;
         const finishSmartScroll = () => {
-          if (seq !== ScrollController.revealSeq) return;
+          if (seq !== ScrollController.progSeq) return;
           ScrollController.revealActive = false;
           if (view === "collie") {
             captureViewScroll("collie", null, navCur);
@@ -1518,18 +1518,10 @@
           }
         };
         if (prefersReducedMotion()) {
-          ScrollController.markProgrammatic(180);
-          if (typeof scroller.scrollTo === "function") scroller.scrollTo({ top: wantTop, behavior: "auto" });
-          else scroller.scrollTop = wantTop;
-          ScrollController.setProgExpect(wantTop, false);
+          ScrollController.writeTop(scroller, wantTop, { seq, markMs: 180, behavior: "auto" });
           finishSmartScroll();
         } else {
-          ScrollController.markProgrammatic(380);
-          ScrollController.setProgExpect(wantTop, false);
-          smartScrollCollie(scroller, wantTop, {
-            isCanceled: () => seq !== ScrollController.revealSeq || view !== "collie",
-            markMs: 360,
-          }).then(finishSmartScroll);
+          smartScrollCollie(scroller, wantTop, { seq, markMs: 380 }).then(finishSmartScroll);
         }
         updateSuperJump();
         return;
@@ -1545,7 +1537,6 @@
     syncCollieContentAnchor(scroller, null);
     const set = scroller.scrollTop;
     if (!ScrollController.scheduleSuperRAF(() => {
-      superScrollRAF = 0;
       const sh = scroller.scrollHeight;
       const dist = sh - scroller.scrollTop - scroller.clientHeight;
       let finalDist = dist;
@@ -1587,6 +1578,10 @@
       applySuperBottomOrRevealScroll(scroller, ctx.allEntries, ctx.forceBottom, ctx.newTailCollieEl);
       return;
     }
+    if (ctx.scrolling) {
+      updateSuperJump();
+      return;
+    }
     ScrollController.releaseBottomStick({ cancelRAF: true });
     if (activeJump?.phase === "settling") {
       activeJump.scheduleRecheck?.();
@@ -1606,6 +1601,10 @@
   function renderSuper(opts) {
     const force = opts === true || !!opts?.force;
     const forceBottom = !!opts?.scrollBottom;
+    if (forceBottom && opts?.scrollSeq !== ScrollController.progSeq) {
+      ScrollController.beginProgrammatic();
+      ScrollController.cancelAnchors();
+    }
     if (forceBottom && anchorWin) exitAnchorWindowToTail();
     const wantUnreadAnchor = !!opts?.unreadAnchor;
     const restore = opts?.restore || null;
@@ -1618,12 +1617,14 @@
     })();
     const drawerFreezeMain = !forceBottom && (drawerSideBySide || (!restore && !!activeInlineMain));
     const holdRestore = !forceBottom && (restore || ScrollController.layoutLock?.snap || ScrollController.activeRestore());
+    const scrolling = ScrollController.smoothScrolling || collieTouchActive || collieScrolling;
     const initialBottomLock = !forceBottom && !holdRestore && !activeThreadRoot && !anchorWin
       && ScrollController.isBottomInitialAnchor();
     const stickBottomLock = !forceBottom && !holdRestore && !activeThreadRoot && !anchorWin
       && ScrollController.isForceBottomActive();
     const activeJumping = !!activeJump;
-    const shouldApplyUnreadAnchor = (wantUnreadAnchor || !unreadAnchorApplied) && !forceBottom && !holdRestore && !activeThreadRoot && !activeJumping && !anchorWin && view === "collie";
+    const shouldApplyUnreadAnchor = (wantUnreadAnchor || !unreadAnchorApplied)
+      && !forceBottom && !holdRestore && !activeThreadRoot && !activeJumping && !scrolling && !anchorWin && view === "collie";
     const needDistRead = !forceBottom && !drawerFreezeMain && !anchorWin && !holdRestore && !initialBottomLock && !stickBottomLock && !shouldApplyUnreadAnchor;
     const distBefore = needDistRead ? (scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight) : 0;
     const atBottom = forceBottom ? true : (drawerFreezeMain || anchorWin) ? false : holdRestore ? !!holdRestore.atBottom : (initialBottomLock || stickBottomLock || shouldApplyUnreadAnchor || distBefore <= AT_BOTTOM_PX);
@@ -1635,8 +1636,10 @@
       ScrollController.releaseBottomStick();
     }
     const flashHighlighting = flashEntry.until > Date.now();
-    const suppressAutoBottom = activeJumping || flashHighlighting;
-    const needLiveAnchor = (!atBottom || flashHighlighting) && !forceBottom && !holdRestore && !activeJumping && !shouldApplyUnreadAnchor && !ScrollController.isUnreadInitialAnchor();
+    const suppressAutoBottom = activeJumping || flashHighlighting || scrolling;
+    const needLiveAnchor = (!atBottom || flashHighlighting)
+      && !forceBottom && !holdRestore && !activeJumping && !scrolling
+      && !shouldApplyUnreadAnchor && !ScrollController.isUnreadInitialAnchor();
     let liveAnchor = null;
     let liveAnchorCaptured = false;
     const ensureLiveAnchor = () => {
@@ -1720,7 +1723,7 @@
       scheduleNotebookRefresh(nbSig);
     }
 
-    const progSeqBefore = programmaticScrollSeq;
+    const progMarksBefore = programmaticScrollMarks;
     const prevInRenderSuper = _inRenderSuper;
     _inRenderSuper = true;
     let newTailCollieEl = null;
@@ -1757,7 +1760,7 @@
       }
       reconcileSuperScroll(scroller, box, {
         opts, allEntries, forceBottom, holdRestore, atBottom, suppressAutoBottom,
-        shouldApplyUnreadAnchor, activeJumping, topBarChanged,
+        shouldApplyUnreadAnchor, activeJumping, topBarChanged, scrolling,
         liveAnchor, prevScrollTop, newTailCollieEl,
       });
     } finally {
@@ -1777,7 +1780,7 @@
         ensureTopicReadSeeded(knownEntries);
       }
       renderCollieThreadsMenu(knownThreadInfo, knownEntries);
-      if (programmaticScrollSeq !== progSeqBefore) {
+      if (programmaticScrollMarks !== progMarksBefore) {
         markProgrammaticScroll();
       }
     }

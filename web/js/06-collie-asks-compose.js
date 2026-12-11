@@ -1189,11 +1189,9 @@
       pendingResumeAnchor = false;
       clearScrollReadTimer();
       if (skippedUnreadReturn?.returning) {
-        jumpSeq++;
         skippedUnreadReturn.returning = false;
       }
       if (preserveSkippedUnread && pendingReadDeferCursor) cancelPendingChatRead();
-      cancelActiveJump();
       ScrollController.cancelUnreadAnchor({ clearAllRestore: true });
       unreadAnchorApplied = true;
       clearUpdateReloadPassiveReadPause();
@@ -1329,7 +1327,7 @@
     if (!inDrawer) {
       ScrollController.cancelSuperRAF();
       if (want < maxTop - AT_BOTTOM_PX) ScrollController.releaseBottomStick();
-      if (opts.instant) { markProgrammaticScroll(240); sc.scrollTop = want; updateSuperJump(); }
+      if (opts.instant) { ScrollController.writeTop(sc, want, { markMs: 240 }); updateSuperJump(); }
       else smartScrollCollie(sc, want, { markMs: 280 });
     } else if (opts.instant || prefersReducedMotion() || typeof sc.scrollTo !== "function") sc.scrollTop = want;
     else sc.scrollTo({ top: want, behavior: "smooth" });

@@ -645,10 +645,8 @@
       ScrollController.snapToBottom(scroller, 120, preRead ? sh : -1, preRead ? ch : -1);
       return { fitsAtBottom: true, wantTop: maxTop };
     }
-    ScrollController.markProgrammatic(240);
     ScrollController.setBottomStick(false);
-    scroller.scrollTop = wantTop;
-    ScrollController.noteProgPos(scroller, false, preRead ? wantTop : null);
+    ScrollController.writeTop(scroller, wantTop, { markMs: 240, knownTop: preRead ? wantTop : null });
     return { fitsAtBottom: false, wantTop };
   }
   function applyInitialAnchor(fromResize = false) {
@@ -2991,7 +2989,7 @@
     const af = getActiveInlineFocus();
     if (af && !af.inDrawer) return;
     if (flashEntry.until > Date.now()) return;
-    if (!ScrollController.isStickyBottom()) return;
+    if (!ScrollController.isStickyBottom() || ScrollController.smoothScrolling) return;
     ScrollController.snapToBottom(sc, 140);
     if (!ScrollController.scheduleSuperRAF(() => {
       if (view !== "collie" || ScrollController.initialAnchor || ScrollController.restore || ScrollController.activeJump || isDesktopThreadSideBySide()) return;
