@@ -1124,123 +1124,16 @@ func maxInt64(a, b int64) int64 {
 
 // ---------------------------------------------------------------- generic usage-plugin discovery
 
-var (
-	usagePluginExplicitKeywords = map[string]bool{
-		"quota-footer":      true,
-		"quota_footer":      true,
-		"token-usage":       true,
-		"token_usage":       true,
-		"usage-stats":       true,
-		"usage_stats":       true,
-		"usage-dashboard":   true,
-		"usage_dashboard":   true,
-		"usage-analytics":   true,
-		"usage_analytics":   true,
-		"leaderboard":       true,
-		"token-leaderboard": true,
-		"tokens":            true,
-		"usage":             true,
-		"analytics":         true,
-		"用量":                true,
-		"排行榜":               true,
-		"用量统计":              true,
-		"统计看板":              true,
-	}
-
-	usagePluginStrongWords = map[string]bool{
-		"leaderboard": true,
-		"tokencount":  true,
-		"tokenstats":  true,
-	}
-
-	usagePluginSubjectWords = map[string]bool{
-		"usage":  true,
-		"token":  true,
-		"tokens": true,
-		"spend":  true,
-		"cost":   true,
-	}
-
-	usagePluginViewWords = map[string]bool{
-		"rank":       true,
-		"ranking":    true,
-		"ranks":      true,
-		"stats":      true,
-		"stat":       true,
-		"statistics": true,
-		"analytics":  true,
-		"dashboard":  true,
-		"board":      true,
-		"report":     true,
-		"summary":    true,
-		"tracker":    true,
-		"meter":      true,
-		"overview":   true,
-		"chart":      true,
-		"metrics":    true,
-		"review":     true,
-	}
-
-	usagePluginCJKSignals = []string{
-		"用量", "排行榜", "榜单", "复盘看板", "战绩", "用量统计", "消耗统计", "统计看板",
-	}
-)
-
-// usagePluginMatchScore scores whether a plugin manifest advertises a token
-// usage / analytics / leaderboard page using purely generic manifest metadata.
-// Returns 0 for non-matching plugins.
-func usagePluginMatchScore(mf LocalPluginManifest) int {
-	for _, rawKW := range mf.Keywords {
-		kw := strings.ToLower(strings.TrimSpace(rawKW))
-		if usagePluginExplicitKeywords[kw] {
-			score := 100
-			if mf.Kind == "service" {
-				score += 10
-			}
-			return score
+// The quota footer uses the manifest's quota-footer tag or the existing
+// token-usage tag.
+func declaresQuotaFooter(mf LocalPluginManifest) bool {
+	for _, keyword := range mf.Keywords {
+		switch strings.ToLower(strings.TrimSpace(keyword)) {
+		case "quota-footer", "quota_footer", "token-usage", "token_usage":
+			return true
 		}
 	}
-
-	combined := strings.ToLower(strings.Join([]string{mf.ID, mf.Name, mf.Subtitle, mf.Description}, " "))
-	if strings.TrimSpace(combined) == "" {
-		return 0
-	}
-	words := strings.FieldsFunc(combined, func(r rune) bool {
-		return !((r >= 'a' && r <= 'z') || (r >= '0' && r <= '9'))
-	})
-	var hasSubject, hasView bool
-	matched := false
-	for _, w := range words {
-		if usagePluginStrongWords[w] {
-			matched = true
-			break
-		}
-		if usagePluginSubjectWords[w] {
-			hasSubject = true
-		}
-		if usagePluginViewWords[w] {
-			hasView = true
-		}
-	}
-	if !matched && hasSubject && hasView {
-		matched = true
-	}
-	if !matched {
-		for _, phrase := range usagePluginCJKSignals {
-			if strings.Contains(combined, phrase) {
-				matched = true
-				break
-			}
-		}
-	}
-	if !matched {
-		return 0
-	}
-	score := 50
-	if mf.Kind == "service" {
-		score += 10
-	}
-	return score
+	return false
 }
 
 // quotaUsageLinkHref returns a safe, browser-navigable href for a plugin web
@@ -1262,7 +1155,7 @@ func quotaUsageLinkHref(id, webURL string) string {
 }
 
 // DiscoverUsageLink inspects installed local plugins non-blockingly and returns
-// the best matching usage/leaderboard web page link, or nil if none is ready.
+// a ready web page link from a plugin that opted in to the quota footer.
 func (m *LocalPluginManager) DiscoverUsageLink(triggerProbe bool, onReady func()) *QuotaUsageLink {
 	if m == nil || strings.TrimSpace(m.collieDir) == "" {
 		return nil
@@ -1272,21 +1165,12 @@ func (m *LocalPluginManager) DiscoverUsageLink(triggerProbe bool, onReady func()
 		return nil
 	}
 
-	type candidate struct {
-		score int
-		id    string
-		name  string
-		href  string
-	}
-	var best candidate
+	var best *QuotaUsageLink
+	var bestService bool
 	var pendingProbes []*discoveredLocalPlugin
 
 	for _, it := range items {
-		if it == nil || it.meta.Disabled || it.permError != "" {
-			continue
-		}
-		score := usagePluginMatchScore(it.manifest)
-		if score <= 0 {
+		if it == nil || it.meta.Disabled || it.permError != "" || !declaresQuotaFooter(it.manifest) {
 			continue
 		}
 		statusCmd, startCmd, _, _, _ := m.effectiveCommands(&it.manifest)
@@ -1318,8 +1202,10 @@ func (m *LocalPluginManager) DiscoverUsageLink(triggerProbe bool, onReady func()
 		if name == "" {
 			continue
 		}
-		if score > best.score || (score == best.score && (best.id == "" || it.id < best.id)) {
-			best = candidate{score: score, id: it.id, name: name, href: href}
+		service := it.manifest.Kind == "service"
+		if best == nil || (service && !bestService) || (service == bestService && it.id < best.PluginID) {
+			best = &QuotaUsageLink{PluginID: it.id, Name: name, URL: href}
+			bestService = service
 		}
 	}
 
@@ -1343,14 +1229,7 @@ func (m *LocalPluginManager) DiscoverUsageLink(triggerProbe bool, onReady func()
 		}
 	}
 
-	if best.href == "" {
-		return nil
-	}
-	return &QuotaUsageLink{
-		PluginID: best.id,
-		Name:     best.name,
-		URL:      best.href,
-	}
+	return best
 }
 
 func cleanUsageLinkName(rawName, fallbackID string) string {

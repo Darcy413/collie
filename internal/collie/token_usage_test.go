@@ -302,16 +302,27 @@ func TestUsagePluginDiscoveryGenericAndSafe(t *testing.T) {
 		t.Fatalf("unrelated web plugin must not match, got %+v", link)
 	}
 
-	// 3. Semantic match service plugin (stopped) -> nil (must not render broken link)
-	writePlugin("usage-board", LocalPluginManifest{
+	// Names, descriptions and generic tags do not opt in to the quota footer.
+	board := LocalPluginManifest{
 		ID:          "usage-board",
 		Name:        "Usage Board",
 		Subtitle:    "Local token usage & leaderboard",
-		Description: "Read-only local dashboard for daily token stats.",
+		Description: "用量统计 · Read-only local dashboard for daily token stats.",
 		Kind:        "service",
 		Version:     "1.0.0",
+		Keywords:    []string{"analytics", "leaderboard"},
 		WebURL:      "http://127.0.0.1:8234/",
-	}, false)
+	}
+	writePlugin("usage-board", board, false)
+	pm.mu.Lock()
+	pm.probeCache["usage-board"] = cachedPluginProbe{at: time.Now(), state: "connected", enabled: true}
+	pm.mu.Unlock()
+	if link := pm.DiscoverUsageLink(false, nil); link != nil {
+		t.Fatalf("usage plugin without footer opt-in must not match, got %+v", link)
+	}
+
+	board.Keywords = []string{"quota_footer"}
+	writePlugin("usage-board", board, false)
 	pm.mu.Lock()
 	pm.probeCache["usage-board"] = cachedPluginProbe{at: time.Now(), state: "disabled", enabled: false}
 	pm.mu.Unlock()
@@ -325,11 +336,11 @@ func TestUsagePluginDiscoveryGenericAndSafe(t *testing.T) {
 	pm.mu.Unlock()
 	link := pm.DiscoverUsageLink(false, nil)
 	if link == nil || link.PluginID != "usage-board" || link.Name != "Usage Board" || link.URL != "/plugins/usage-board/" {
-		t.Fatalf("unexpected semantic link: %+v", link)
+		t.Fatalf("unexpected declared usage link: %+v", link)
 	}
 
-	// 5. Explicit keyword opt-in (Tier 1) takes priority over Tier 2 semantic match
-	writePlugin("token-insights", LocalPluginManifest{
+	// A declared service retains priority over a declared provider.
+	insights := LocalPluginManifest{
 		ID:          "token-insights",
 		Name:        "Token Insights",
 		Description: "Personal analytics page.",
@@ -337,25 +348,17 @@ func TestUsagePluginDiscoveryGenericAndSafe(t *testing.T) {
 		Version:     "1.0.0",
 		Keywords:    []string{"quota-footer", "analytics"},
 		WebURL:      "https://stats.example.com/overview",
-	}, false)
+	}
+	writePlugin("token-insights", insights, false)
 	link2 := pm.DiscoverUsageLink(false, nil)
-	if link2 == nil || link2.PluginID != "token-insights" || link2.Name != "Token Insights" || link2.URL != "https://stats.example.com/overview" {
-		t.Fatalf("explicit keyword plugin should win priority, got %+v", link2)
+	if link2 == nil || link2.PluginID != "usage-board" {
+		t.Fatalf("declared service should win priority, got %+v", link2)
 	}
 
-	// 6. Disabling the Tier 1 plugin falls back cleanly to the running Tier 2 plugin
-	writePlugin("token-insights", LocalPluginManifest{
-		ID:          "token-insights",
-		Name:        "Token Insights",
-		Description: "Personal analytics page.",
-		Kind:        "provider",
-		Version:     "1.0.0",
-		Keywords:    []string{"quota-footer"},
-		WebURL:      "https://stats.example.com/overview",
-	}, true)
+	writePlugin("usage-board", board, true)
 	link3 := pm.DiscoverUsageLink(false, nil)
-	if link3 == nil || link3.PluginID != "usage-board" {
-		t.Fatalf("expected fallback to usage-board when token-insights disabled, got %+v", link3)
+	if link3 == nil || link3.PluginID != "token-insights" || link3.Name != "Token Insights" || link3.URL != "https://stats.example.com/overview" {
+		t.Fatalf("expected declared HTTPS provider when service is disabled, got %+v", link3)
 	}
 
 	// 7. Non-loopback http:// URL must be rejected

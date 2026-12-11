@@ -1,9 +1,10 @@
 package collie
 
 import (
+	"encoding/json"
 	"fmt"
 	"regexp"
-	"strconv"
+	"slices"
 	"strings"
 	"time"
 )
@@ -32,39 +33,9 @@ var (
 		"high": true, "xhigh": true, "max": true, "ultra": true, "auto": true, "thinking": true,
 	}
 
-	// quotaSwitchSuggestionRe strips remediation advice ("Please switch to Gemini
-	// models", "use Claude instead", "请切换至 Gemini 模型") before attributing a
-	// quota error message to a specific sub-pool.
-	quotaSwitchSuggestionRe = regexp.MustCompile(`(?i)(?:\b(?:please\s+)?(?:switch\s+to|try\s+using|use|fall(?:ing)?\s+back\s+to)\s+[^.!?\n;。！？；,，:：]+|(?:请)?(?:切换(?:至|到)|切到|改用)\s*[^.!?\n;。！？；,，:：]+)`)
-	quotaThirdPartyErrRe    = regexp.MustCompile(`(?i)(?:\bthird[\s-]*party\b|第三方(?:模型)?(?:额度|配额)?)`)
-	quotaGeminiErrRe        = regexp.MustCompile(`(?i)\bgemini\b`)
-	quotaClaudeErrRe        = regexp.MustCompile(`(?i)\b(?:claude|opus|sonnet|haiku|anthropic)\b`)
-	quotaGPTErrRe           = regexp.MustCompile(`(?i)\b(?:gpt(?:-[a-z0-9.]+)?|openai|o[134](?:-[a-z0-9.]+)?)\b`)
-	quotaSparkErrRe         = regexp.MustCompile(`(?i)\b(?:codex[\s-]*spark|spark)\b`)
-
-	// quotaClauseExhaustedRe requires an explicit exhaustion predicate in the
-	// same clause as a model/family mention before attributing exhaustion to
-	// that sub-pool.
-	quotaClauseExhaustedRe = regexp.MustCompile(`(?i)(?:` +
-		`\b(?:quota|limit)(?:\s+(?:for|of)\s+[a-z0-9._/-]+(?:\s+[a-z0-9._/-]+)?)?(?:\s+limit)?\s+(?:(?:is|has\s+been|has)\s+)?(?:reached|exceeded|exhausted|depleted|full|hit)\b|` +
-		`\bquota\s+limit\b|` +
-		`\b(?:reached|exceeded|exhausted|depleted|hit)\s+(?:(?:your|the)\s+)?(?:[a-z0-9._/-]+\s+){0,4}(?:quota|limit|credits?)\b|` +
-		`\binsufficient[_\s-]+(?:quota|credits?|balance)\b|` +
-		`\bout\s+of\s+(?:[a-z0-9._/-]+\s+){0,2}(?:quota|credits?)\b|` +
-		`\bcredit\s+balance(?:\s+is)?\s+too\s+low\b|` +
-		`\b(?:usage|spending|billing|daily|weekly|monthly|5[\s-]*hour)\s+limit\b|` +
-		`(?:额度|配额)(?:已|已经)?(?:用完|耗尽|满|不足|达到上限|超限|触顶)|` +
-		`已达到.{0,24}(?:额度|配额|用量)上限|` +
-		`(?:余额|积分)不足` +
-		`)`)
-
-	// quotaClauseNonExhaustedRe excludes clauses describing availability,
-	// remaining capacity, switching, fallback, or active usage rather than
-	// exhaustion of the mentioned model/pool.
-	quotaClauseNonExhaustedRe = regexp.MustCompile(`(?i)(?:` +
-		`\b(?:available|remains?|remaining|left|switch(?:ing|ed)?|fall(?:ing)?[\s-]*back|fallback|using)\b|` +
-		`(?:仍|还|依然)可用|剩余|切换|改用|回退` +
-		`)`)
+	// Older terminal clients expose the affected pool as the leading name in
+	// a short quota banner. Only that prefix carries scope information.
+	quotaBannerScopeRe = regexp.MustCompile(`(?i)^(?:(?:api )?error:\s*)?([a-z0-9][a-z0-9._/-]*|third party|codex spark)\s*(?: quota (?:limit )?(?:reached|exceeded|exhausted)\b|额度已(?:满|用完|耗尽))`)
 )
 
 type quotaModelDescriptor struct {
@@ -330,19 +301,22 @@ func scoreQuotaModelMatch(modelRaw, scopeRaw string) int {
 	if m.baseSlug == "" || s.baseSlug == "" {
 		return 0
 	}
-	// Tier 1: exact raw ID match (including effort suffix if present on both).
-	if m.rawSlug != "" && s.rawSlug != "" && m.rawSlug == s.rawSlug {
+	if m.baseSlug == s.baseSlug {
+		// Match an explicit effort across suffixes and tags. A pool that lists
+		// a sibling effort still binds when there is no closer match.
+		if m.effort != "" && s.effort != "" {
+			if m.effort != s.effort {
+				return 85
+			}
+			return 100
+		}
+		if m.effort != s.effort || m.rawSlug != s.rawSlug {
+			return 90
+		}
 		return 100
 	}
-	// Tier 2: exact normalized base model match (effort suffix stripped).
-	// If both explicitly declare differing effort tiers, rank slightly below an
-	// effort-agnostic base match so effort-split buckets still win if present,
-	// while single pools listing one effort variant still match sibling efforts.
-	if m.baseSlug == s.baseSlug {
-		if s.effort != "" && m.effort != "" && s.effort != m.effort {
-			return 85
-		}
-		return 90
+	if m.rawSlug == s.rawSlug {
+		return 100
 	}
 	// Tier 3: token-boundary prefix match.
 	// A broader scope (e.g. "gemini" or "gemini-4") always matches a narrower
@@ -519,9 +493,40 @@ type quotaPoolEntry struct {
 	over         bool
 	enforcing    bool
 	poolIsScoped bool
-	isScoped     bool
+	winIsScoped  bool
 	allScopes    []string
-	matchScore   int
+}
+
+func activeQuotaEntries(ag *AgentQuota, now time.Time) []quotaPoolEntry {
+	if ag == nil || ag.Status != "ok" {
+		return nil
+	}
+	var entries []quotaPoolEntry
+	for poolIdx, pool := range ag.Pools {
+		poolScopes := collectQuotaPoolScopes(ag, pool)
+		for winIdx, win := range pool.Windows {
+			if isQuotaWindowExpired(win, now) {
+				continue
+			}
+			winScopes := collectQuotaWindowScopes(win)
+			scopes := poolScopes
+			if len(winScopes) > 0 {
+				scopes = append(slices.Clone(poolScopes), winScopes...)
+			}
+			entries = append(entries, quotaPoolEntry{
+				poolIdx:      poolIdx,
+				winIdx:       winIdx,
+				pct:          clampPct(win.RemainingPct),
+				effectivePct: quotaWindowEffectivePct(win),
+				over:         win.Over || win.RemainingPct <= 0,
+				enforcing:    win.Enforcing,
+				poolIsScoped: len(poolScopes) > 0,
+				winIsScoped:  len(winScopes) > 0,
+				allScopes:    scopes,
+			})
+		}
+	}
+	return entries
 }
 
 func quotaEntryMoreSevere(a, b quotaPoolEntry) bool {
@@ -537,7 +542,80 @@ func quotaEntryMoreSevere(a, b quotaPoolEntry) bool {
 	if a.pct != b.pct {
 		return a.pct < b.pct
 	}
-	return a.poolIdx < b.poolIdx
+	if a.poolIdx != b.poolIdx {
+		return a.poolIdx < b.poolIdx
+	}
+	return a.winIdx < b.winIdx
+}
+
+func bestQuotaEntry(entries []quotaPoolEntry) *quotaPoolEntry {
+	if len(entries) == 0 {
+		return nil
+	}
+	best := &entries[0]
+	for i := 1; i < len(entries); i++ {
+		if quotaEntryMoreSevere(entries[i], *best) {
+			best = &entries[i]
+		}
+	}
+	return best
+}
+
+func matchingQuotaEntries(entries []quotaPoolEntry, modelID, modelLabel string) []quotaPoolEntry {
+	if modelID == "" && modelLabel == "" {
+		return nil
+	}
+	var matched []quotaPoolEntry
+	maxScore := 0
+	for _, entry := range entries {
+		score := 0
+		for _, scope := range entry.allScopes {
+			score = max(score, scoreQuotaModelMatch(modelID, scope))
+			if modelLabel != "" {
+				score = max(score, scoreQuotaModelMatch(modelLabel, scope))
+			}
+		}
+		if score == 0 || score < maxScore {
+			continue
+		}
+		if score > maxScore {
+			matched = matched[:0]
+			maxScore = score
+		}
+		matched = append(matched, entry)
+	}
+	// A window scoped to one model can share a pool with account-wide windows.
+	sharedPools := map[int]bool{}
+	for _, entry := range matched {
+		if !entry.poolIsScoped {
+			sharedPools[entry.poolIdx] = true
+		}
+	}
+	if len(sharedPools) > 0 {
+		for _, entry := range entries {
+			if len(entry.allScopes) == 0 && sharedPools[entry.poolIdx] {
+				matched = append(matched, entry)
+			}
+		}
+	}
+	return matched
+}
+
+func unscopedQuotaEntries(entries []quotaPoolEntry) []quotaPoolEntry {
+	var unscoped []quotaPoolEntry
+	for _, entry := range entries {
+		if len(entry.allScopes) == 0 {
+			unscoped = append(unscoped, entry)
+		}
+	}
+	return unscoped
+}
+
+func bindingQuotaEntry(entries []quotaPoolEntry, modelID, modelLabel string) (*quotaPoolEntry, bool) {
+	if best := bestQuotaEntry(matchingQuotaEntries(entries, modelID, modelLabel)); best != nil {
+		return best, true
+	}
+	return bestQuotaEntry(unscopedQuotaEntries(entries)), false
 }
 
 func structuralModelQuotaPool(canonKind, modelID, modelLabel string) string {
@@ -580,15 +658,9 @@ func isThirdPartyModelHint(s string) bool {
 		strings.Contains(s, "anthropic") || strings.Contains(s, "openai")
 }
 
-// resolveModelQuotaPool resolves (canonKind, modelID, modelLabel) into a
-// canonical quota pool key, its binding remaining percentage (-1 if unknown),
-// and whether it matched a model-scoped pool in the cached snapshot.
-//
-// When a cached snapshot is present, it mirrors web/quota.js:selectAgentBottleneck
-// (skipping expired windows where resets_at <= now). When an engine exposes
-// only named sub-pools and none matched the queried model, it deliberately
-// refuses to fall back to the engine-wide minimum percentage and instead falls
-// through to structural pool grouping with remainingPct = -1.
+// resolveModelQuotaPool returns the binding quota pool key, remaining percentage
+// (-1 if unknown), and whether a model scope matched. Without a matching or
+// account-wide window, routing uses the structural pool key.
 func resolveModelQuotaPool(
 	snap QuotaSnapshot,
 	hasQuota bool,
@@ -602,121 +674,13 @@ func resolveModelQuotaPool(
 	if now.IsZero() {
 		now = time.Now()
 	}
-	cleanID := strings.TrimSpace(modelID)
-	cleanLabel := strings.TrimSpace(modelLabel)
-
 	if hasQuota {
-		if ag := matchQuotaAgent(snap.Agents, kind); ag != nil {
-			var entries []quotaPoolEntry
-			for poolIdx, p := range ag.Pools {
-				poolScopes := collectQuotaPoolScopes(ag, p)
-				poolIsScoped := len(poolScopes) > 0
-				for winIdx, w := range p.Windows {
-					if isQuotaWindowExpired(w, now) {
-						continue
-					}
-					pct := clampPct(w.RemainingPct)
-					over := w.Over || pct <= 0
-					effPct := pct
-					if over {
-						effPct = 0
-					}
-					winScopes := collectQuotaWindowScopes(w)
-					allScopes := make([]string, 0, len(poolScopes)+len(winScopes))
-					allScopes = append(allScopes, poolScopes...)
-					allScopes = append(allScopes, winScopes...)
-					entries = append(entries, quotaPoolEntry{
-						poolIdx:      poolIdx,
-						winIdx:       winIdx,
-						pct:          pct,
-						effectivePct: effPct,
-						over:         over,
-						enforcing:    w.Enforcing,
-						poolIsScoped: poolIsScoped,
-						isScoped:     len(allScopes) > 0,
-						allScopes:    allScopes,
-					})
-				}
-			}
-
-			if len(entries) > 0 {
-				maxScore := 0
-				if cleanID != "" || cleanLabel != "" {
-					for i := range entries {
-						best := 0
-						for _, sc := range entries[i].allScopes {
-							if cleanID != "" {
-								if s := scoreQuotaModelMatch(cleanID, sc); s > best {
-									best = s
-								}
-							}
-							if cleanLabel != "" {
-								if s := scoreQuotaModelMatch(cleanLabel, sc); s > best {
-									best = s
-								}
-							}
-						}
-						entries[i].matchScore = best
-						if best > maxScore {
-							maxScore = best
-						}
-					}
-				}
-
-				if (cleanID != "" || cleanLabel != "") && maxScore > 0 {
-					var matched []quotaPoolEntry
-					unscopedPoolIdx := map[int]bool{}
-					for _, e := range entries {
-						if e.matchScore == maxScore {
-							matched = append(matched, e)
-							if !e.poolIsScoped {
-								unscopedPoolIdx[e.poolIdx] = true
-							}
-						}
-					}
-					candidates := matched
-					if len(unscopedPoolIdx) > 0 {
-						seen := make(map[[2]int]bool, len(matched))
-						for _, e := range matched {
-							seen[[2]int{e.poolIdx, e.winIdx}] = true
-						}
-						for _, e := range entries {
-							if !e.isScoped && unscopedPoolIdx[e.poolIdx] && !seen[[2]int{e.poolIdx, e.winIdx}] {
-								candidates = append(candidates, e)
-							}
-						}
-					}
-					best := candidates[0]
-					for i := 1; i < len(candidates); i++ {
-						if quotaEntryMoreSevere(candidates[i], best) {
-							best = candidates[i]
-						}
-					}
-					return fmt.Sprintf("snap:%s:#%d", kind, best.poolIdx), best.effectivePct, true
-				}
-
-				var unscoped []quotaPoolEntry
-				for _, e := range entries {
-					if !e.isScoped {
-						unscoped = append(unscoped, e)
-					}
-				}
-				if len(unscoped) > 0 {
-					best := unscoped[0]
-					for i := 1; i < len(unscoped); i++ {
-						if quotaEntryMoreSevere(unscoped[i], best) {
-							best = unscoped[i]
-						}
-					}
-					return fmt.Sprintf("snap:%s:#%d", kind, best.poolIdx), best.effectivePct, false
-				}
-				// All active pools are named sub-pools and none matched:
-				// never fall back to global minimum; drop to structural pool.
-			}
+		ag := matchQuotaAgent(snap.Agents, kind)
+		if best, scoped := bindingQuotaEntry(activeQuotaEntries(ag, now), modelID, modelLabel); best != nil {
+			return fmt.Sprintf("snap:%s:#%d", kind, best.poolIdx), best.effectivePct, scoped
 		}
 	}
-
-	return structuralModelQuotaPool(kind, cleanID, cleanLabel), -1, false
+	return structuralModelQuotaPool(kind, modelID, modelLabel), -1, false
 }
 
 // sameQuotaPool enforces the hard invariant that within the same canonical
@@ -782,195 +746,35 @@ func deriveExhaustedQuotaSets(
 	return exhaustedPools, exhaustedBases
 }
 
-func parseSnapPoolIndex(poolKey string) (int, bool) {
-	if !strings.HasPrefix(poolKey, "snap:") {
-		return -1, false
-	}
-	idx := strings.LastIndex(poolKey, ":#")
-	if idx < 0 {
-		return -1, false
-	}
-	n, err := strconv.Atoi(poolKey[idx+2:])
-	if err != nil || n < 0 {
-		return -1, false
-	}
-	return n, true
-}
-
-func stripQuotaSwitchSuggestion(msg string) string {
-	return strings.TrimSpace(quotaSwitchSuggestionRe.ReplaceAllString(msg, " "))
-}
-
-type quotaErrorClause struct {
-	low  string
-	slug string
-}
-
-// splitQuotaErrorClauses splits an error banner into sentence/clause fragments
-// on . ; , 。；， ! ！ ? ？ \n \r — while keeping decimal model versions (e.g.
-// "gpt-5.4", "4.6") intact.
-func splitQuotaErrorClauses(msg string) []string {
-	var clauses []string
-	var buf strings.Builder
-	flush := func() {
-		if s := strings.TrimSpace(buf.String()); s != "" {
-			clauses = append(clauses, s)
+// quotaErrorScope accepts a model field from a structured quota error or the
+// leading scope in a legacy CLI quota banner. The router classifies exhaustion
+// before calling this guard, so a bare HTTP 429 still follows ordinary retry.
+func quotaErrorScope(msg string) string {
+	if start := strings.IndexByte(msg, '{'); start >= 0 {
+		var payload struct {
+			Model string `json:"model"`
+			Error struct {
+				Code   json.RawMessage `json:"code"`
+				Status string          `json:"status"`
+				Type   string          `json:"type"`
+				Model  string          `json:"model"`
+			} `json:"error"`
 		}
-		buf.Reset()
-	}
-	runes := []rune(msg)
-	for i, r := range runes {
-		switch r {
-		case ';', ',', '。', '；', '，', '!', '！', '?', '？', '\n', '\r', '—':
-			flush()
-		case '.':
-			if i > 0 && i+1 < len(runes) && runes[i-1] >= '0' && runes[i-1] <= '9' && runes[i+1] >= '0' && runes[i+1] <= '9' {
-				buf.WriteRune(r)
-			} else {
-				flush()
-			}
-		default:
-			buf.WriteRune(r)
-		}
-	}
-	flush()
-	return clauses
-}
-
-// extractQuotaExhaustionClauses returns only those clauses that contain an
-// explicit quota/limit exhaustion predicate and do NOT carry availability,
-// switching, fallback, or usage context (e.g. "Gemini remains available" or
-// "using Gemini").
-func extractQuotaExhaustionClauses(msg string) []quotaErrorClause {
-	cleaned := stripQuotaSwitchSuggestion(msg)
-	rawClauses := splitQuotaErrorClauses(cleaned)
-	var blamed []quotaErrorClause
-	for _, c := range rawClauses {
-		low := strings.ToLower(strings.TrimSpace(c))
-		if low == "" {
-			continue
-		}
-		if !quotaClauseExhaustedRe.MatchString(low) || quotaClauseNonExhaustedRe.MatchString(low) {
-			continue
-		}
-		blamed = append(blamed, quotaErrorClause{
-			low:  low,
-			slug: canonicalQuotaSlug(low),
-		})
-	}
-	return blamed
-}
-
-func clausesMatchRegex(clauses []quotaErrorClause, re *regexp.Regexp) bool {
-	for _, c := range clauses {
-		if re.MatchString(c.low) {
-			return true
-		}
-	}
-	return false
-}
-
-func clausesBlameModelOrScope(clauses []quotaErrorClause, model, base string, scopes []string) bool {
-	for _, c := range clauses {
-		if msgMentionsModelOrScope(c.low, c.slug, model, base, scopes) {
-			return true
-		}
-	}
-	return false
-}
-
-func clausesBlameOtherPoolScopes(clauses []quotaErrorClause, activeDesc quotaModelDescriptor, otherScopes []string) bool {
-	for _, c := range clauses {
-		if msgBlamesOtherPoolScopes(c.low, c.slug, activeDesc, otherScopes) {
-			return true
-		}
-	}
-	return false
-}
-
-func msgMentionsModelOrScope(msgCauseLow, msgCauseSlug, model, base string, scopes []string) bool {
-	if msgCauseLow == "" {
-		return false
-	}
-	if m := strings.ToLower(strings.TrimSpace(model)); len(m) >= 3 && strings.Contains(msgCauseLow, m) {
-		return true
-	}
-	if base != "" {
-		if strings.Contains(msgCauseLow, base) ||
-			strings.Contains(msgCauseLow, strings.ReplaceAll(base, "-", " ")) ||
-			(msgCauseSlug != "" && strings.Contains(msgCauseSlug, base)) {
-			return true
-		}
-	}
-	for _, sc := range scopes {
-		desc := parseQuotaModelDescriptor(sc, true)
-		if desc.baseSlug == "" {
-			continue
-		}
-		if strings.Contains(msgCauseLow, desc.baseSlug) ||
-			strings.Contains(msgCauseLow, strings.ReplaceAll(desc.baseSlug, "-", " ")) ||
-			(msgCauseSlug != "" && strings.Contains(msgCauseSlug, desc.baseSlug)) {
-			return true
-		}
-		if desc.baseSlug == "third-party" && quotaThirdPartyErrRe.MatchString(msgCauseLow) {
-			return true
-		}
-		if desc.familyAliases["gemini"] && quotaGeminiErrRe.MatchString(msgCauseLow) {
-			return true
-		}
-		if desc.familyAliases["claude"] && (quotaClaudeErrRe.MatchString(msgCauseLow) || quotaThirdPartyErrRe.MatchString(msgCauseLow)) {
-			return true
-		}
-		if (desc.familyAliases["gpt"] || desc.familyAliases["openai"]) && (quotaGPTErrRe.MatchString(msgCauseLow) || quotaThirdPartyErrRe.MatchString(msgCauseLow)) {
-			return true
-		}
-	}
-	return false
-}
-
-func msgBlamesOtherPoolScopes(msgCauseLow, msgCauseSlug string, activeDesc quotaModelDescriptor, otherScopes []string) bool {
-	if msgCauseLow == "" || len(otherScopes) == 0 {
-		return false
-	}
-	for _, sc := range otherScopes {
-		desc := parseQuotaModelDescriptor(sc, true)
-		if desc.baseSlug == "" {
-			continue
-		}
-		if strings.Contains(msgCauseLow, desc.baseSlug) ||
-			strings.Contains(msgCauseLow, strings.ReplaceAll(desc.baseSlug, "-", " ")) ||
-			(msgCauseSlug != "" && strings.Contains(msgCauseSlug, desc.baseSlug)) {
-			return true
-		}
-		if desc.baseSlug == "third-party" && quotaThirdPartyErrRe.MatchString(msgCauseLow) && !activeDesc.familyAliases["claude"] && !activeDesc.familyAliases["gpt"] {
-			return true
-		}
-		if len(desc.tokens) == 1 {
-			if desc.familyAliases["gemini"] && !activeDesc.familyAliases["gemini"] && quotaGeminiErrRe.MatchString(msgCauseLow) {
-				return true
-			}
-			if desc.familyAliases["claude"] && !activeDesc.familyAliases["claude"] && (quotaClaudeErrRe.MatchString(msgCauseLow) || quotaThirdPartyErrRe.MatchString(msgCauseLow)) {
-				return true
-			}
-			if (desc.familyAliases["gpt"] || desc.familyAliases["openai"]) && !activeDesc.familyAliases["gpt"] && !activeDesc.familyAliases["openai"] && (quotaGPTErrRe.MatchString(msgCauseLow) || quotaThirdPartyErrRe.MatchString(msgCauseLow)) {
-				return true
+		if json.NewDecoder(strings.NewReader(msg[start:])).Decode(&payload) == nil {
+			for _, signal := range []string{strings.Trim(string(payload.Error.Code), `"`), payload.Error.Status, payload.Error.Type} {
+				switch strings.ToLower(signal) {
+				case "429", "resource_exhausted", "insufficient_quota", "usage_limit_reached", "quota_exceeded", "quota_exhausted":
+					return firstNonEmpty(strings.TrimSpace(payload.Error.Model), strings.TrimSpace(payload.Model))
+				}
 			}
 		}
 	}
-	return false
+	if match := quotaBannerScopeRe.FindStringSubmatch(strings.TrimSpace(msg)); len(match) > 0 {
+		return match[1]
+	}
+	return ""
 }
 
-// confirmRouterQuotaErrorMatchesActivePool guards handleRouterQuotaExhausted
-// against cross-sub-pool false positives:
-//  1. If msg explicitly attributes the quota exhaustion to a different sub-pool
-//     than the live active model (for example active is agy/gemini-* while msg
-//     says "Third-party quota reached" or "Claude quota limit" without blaming
-//     Gemini), return false so the healthy active model is not killed.
-//  2. If a fresh cached quota snapshot shows the active sub-pool is healthy
-//     (>=20%) while another sub-pool of the same engine is at 0%, and msg does
-//     not explicitly name the active model or sub-pool, return false so the
-//     turn downgrades to regular backoff retry instead of popping a false
-//     "current model quota full" card.
 func (sp *Super) confirmRouterQuotaErrorMatchesActivePool(curKind, curModel, msg string) bool {
 	var qSnap QuotaSnapshot
 	hasQuota := false
@@ -994,91 +798,50 @@ func quotaErrorMatchesActivePool(
 	if canon == "" {
 		return true
 	}
-	model := strings.TrimSpace(curModel)
-	modelLow := strings.ToLower(model)
-	activeDesc := parseQuotaModelDescriptor(model, true)
-	base := activeDesc.baseSlug
-
-	// Strip remediation hints and split into exhaustion-blaming clauses so
-	// availability/fallback mentions ("Gemini remains available", "using Gemini")
-	// never falsely implicate the healthy active sub-pool.
-	blamedClauses := extractQuotaExhaustionClauses(msg)
-
-	// 1) Explicit cross-sub-pool conflict check (works even without a snapshot).
-	if canon == "agy" && model != "" {
-		activeIsGemini := strings.Contains(modelLow, "gemini")
-		activeIsThirdParty := !activeIsGemini && isThirdPartyModelHint(modelLow)
-		blamesGemini := clausesMatchRegex(blamedClauses, quotaGeminiErrRe) ||
-			(activeIsGemini && clausesBlameModelOrScope(blamedClauses, model, base, nil))
-		blamesThirdParty := clausesMatchRegex(blamedClauses, quotaThirdPartyErrRe) ||
-			clausesMatchRegex(blamedClauses, quotaClaudeErrRe) ||
-			clausesMatchRegex(blamedClauses, quotaGPTErrRe) ||
-			(activeIsThirdParty && clausesBlameModelOrScope(blamedClauses, model, base, nil))
-
-		if activeIsGemini && blamesThirdParty && !blamesGemini {
-			return false
-		}
-		if activeIsThirdParty && blamesGemini && !blamesThirdParty {
-			return false
-		}
+	if now.IsZero() {
+		now = time.Now()
 	}
-	if canon == "codex" && model != "" {
-		activeIsSpark := strings.Contains(modelLow, "spark")
-		blamesSpark := clausesMatchRegex(blamedClauses, quotaSparkErrRe)
-		if !activeIsSpark && blamesSpark && !clausesBlameModelOrScope(blamedClauses, model, base, nil) {
-			return false
-		}
+	var ag *AgentQuota
+	if hasQuota {
+		ag = matchQuotaAgent(qSnap.Agents, canon)
 	}
+	entries := activeQuotaEntries(ag, now)
+	active, _ := bindingQuotaEntry(entries, curModel, "")
 
-	// 2) Fresh snapshot cross-sub-pool check: if the active pool is healthy
-	// (>=20%) while another pool on the same engine is at 0% and no exhaustion
-	// clause explicitly blames the active model/pool, downgrade to normal retry.
-	if !hasQuota {
-		return true
-	}
-	ag := matchQuotaAgent(qSnap.Agents, canon)
-	if ag == nil || len(ag.Pools) < 2 {
-		return true
-	}
-	curPoolKey, curPct, _ := resolveModelQuotaPool(qSnap, true, canon, model, "", now)
-	curPoolIdx, okIdx := parseSnapPoolIndex(curPoolKey)
-	if !okIdx || curPoolIdx < 0 || curPoolIdx >= len(ag.Pools) {
-		return true
-	}
-
-	activeScopes := collectQuotaPoolScopes(ag, ag.Pools[curPoolIdx])
-	blamesActive := clausesBlameModelOrScope(blamedClauses, model, base, activeScopes)
-
-	// Also reject if an exhaustion clause explicitly blames another pool's scopes
-	// while no exhaustion clause blames the active model/pool (generalized
-	// multi-pool protection).
-	if !blamesActive {
-		for idx, p := range ag.Pools {
-			if idx == curPoolIdx {
-				continue
+	if scope := quotaErrorScope(msg); scope != "" && strings.TrimSpace(curModel) != "" {
+		if active != nil {
+			if reported := bestQuotaEntry(matchingQuotaEntries(entries, scope, "")); reported != nil {
+				return reported.poolIdx == active.poolIdx
 			}
-			otherScopes := collectQuotaPoolScopes(ag, p)
-			if len(otherScopes) > 0 && clausesBlameOtherPoolScopes(blamedClauses, activeDesc, otherScopes) {
+		}
+		if normalizeModelBaseKey(scope) == normalizeModelBaseKey(curModel) {
+			return true
+		}
+		// Native CLI banners can identify a known sub-pool before there is a snapshot.
+		switch canon {
+		case "agy":
+			activePool := structuralModelQuotaPool(canon, curModel, "")
+			reportedPool := structuralModelQuotaPool(canon, scope, "")
+			if activePool != "" && reportedPool != "" && !strings.Contains(activePool, ":base:") && !strings.Contains(reportedPool, ":base:") {
+				return activePool == reportedPool
+			}
+		case "codex":
+			reported := normalizeModelBaseKey(scope)
+			if reported == "spark" || strings.HasSuffix(reported, "-spark") {
+				current := normalizeModelBaseKey(curModel)
+				return current == "spark" || strings.HasSuffix(current, "-spark")
+			}
+		}
+	}
+
+	// A generic quota error is ambiguous if a fresh snapshot already identifies
+	// a different exhausted pool and the active binding still has headroom.
+	if active != nil && active.effectivePct >= quotaCrossPoolHealthyFloor && isQuotaAgentFresh(qSnap, ag, now) {
+		for _, entry := range entries {
+			if entry.poolIdx != active.poolIdx && entry.effectivePct == 0 {
 				return false
 			}
 		}
-	}
-
-	if !isQuotaAgentFresh(qSnap, ag, now) || curPct < quotaCrossPoolHealthyFloor {
-		return true
-	}
-	otherExhausted := false
-	for idx, p := range ag.Pools {
-		if idx == curPoolIdx {
-			continue
-		}
-		if poolMinActivePct(p, now) == 0 {
-			otherExhausted = true
-			break
-		}
-	}
-	if otherExhausted && !blamesActive {
-		return false
 	}
 	return true
 }
