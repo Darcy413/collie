@@ -452,7 +452,7 @@ ctx.globalThis = ctx;
 const marker = "  boot();\n})();";
 const instrumented = appSrc.replace(
   marker,
-  "  globalThis.__test = { setView: (v) => { view = v; }, setBooted: (b) => { booted = !!b; }, route, setSup: (s) => { sup = normSup(s); }, setState: (s) => { state = s; }, syncAnimPowerState, superThreadWorkerFingerprint, setNotesExpanded, getNotesExpanded: () => notesExpanded, syncNotebookVisibility, setNotebookData: (d) => { notebookData = d; }, renderCollieThreadsMenu, formatAutoNavSub, integrationsHTML, openThreadDrawer, getActiveThreadRoot: () => activeThreadRoot, replyOptsMarkup, bucketDoneMemoryItems, renderMemoryHTML, showFilePane, closeFilePane, getCollieLayoutLock: () => collieLayoutLock, smartScrollCollie, renderPrefs, renderSuper, setCollieStickBottom: (v) => { collieStickBottom = !!v; }, getCollieStickBottom: () => collieStickBottom };\n})();"
+  "  globalThis.__test = { setView: (v) => { view = v; }, setBooted: (b) => { booted = !!b; }, route, setSup: (s) => { sup = normSup(s); }, setState: (s) => { state = s; }, syncAnimPowerState, superThreadWorkerFingerprint, setNotesExpanded, getNotesExpanded: () => notesExpanded, syncNotebookVisibility, setNotebookData: (d) => { notebookData = d; }, renderCollieThreadsMenu, formatAutoNavSub, integrationsHTML, openThreadDrawer, getActiveThreadRoot: () => activeThreadRoot, replyOptsMarkup, bucketDoneMemoryItems, renderMemoryHTML, showFilePane, closeFilePane, finishDrawerGlide, getCollieLayoutLock: () => collieLayoutLock, smartScrollCollie, renderPrefs, renderSuper, setCollieStickBottom: (v) => { collieStickBottom = !!v; }, getCollieStickBottom: () => collieStickBottom };\n})();"
 );
 vm.runInNewContext(instrumented, ctx, { filename: "web/app.js" });
 const T = ctx.__test;
@@ -635,6 +635,8 @@ T.closeFilePane();
 assert.ok(!getEl("#app").classList.contains("has-file"), "closeFilePane must remove .has-file");
 const closeLock = T.getCollieLayoutLock();
 assert.ok(closeLock && closeLock.snap && closeLock.snap.anchorId === "e42", "closeFilePane must preserve layout scroll lock so closing CSV/file preview does not drift main chat");
+// Finish the close animation before later scenarios replace the queued frames.
+T.finishDrawerGlide();
 
 // 2f) Sidebar 自动化 overview subtitle (quiet by default, hover tooltip preserved) & clean integrations top row
 assert.deepEqual(
@@ -736,11 +738,16 @@ assert.ok(intHtml.includes("peer-int-card") && intHtml.includes('data-peer-open=
   const chatSc = threadBox.parentElement;
   chatSc.scrollHeight = 1400;
   chatSc.clientHeight = 600;
-  chatSc.scrollTop = 800;
+  let scrollTop = 800;
+  Object.defineProperty(chatSc, "scrollTop", {
+    get: () => scrollTop,
+    set(top) { scrollTop = Math.max(0, Math.min(chatSc.scrollHeight - chatSc.clientHeight, top)); },
+  });
   T.setCollieStickBottom(true);
   chatSc.scrollHeight = 1950; // simulate async image expanding bubble height
   threadBox.dispatch("load", { target: { tagName: "IMG" } });
-  assert.equal(chatSc.scrollTop, 1950, "image load while sticky-bottom must re-snap scroller to bottom");
+  assert.ok(Math.abs(chatSc.scrollHeight - chatSc.clientHeight - chatSc.scrollTop) <= 2,
+    "image load while sticky-bottom keeps the viewport within 2px of the tail");
   chatSc.dispatch("wheel", { deltaY: -40 });
   assert.equal(T.getCollieStickBottom(), false, "upward wheel must immediately cancel sticky-bottom");
   chatSc.scrollTop = 1200;

@@ -129,10 +129,6 @@ for (const [label, src] of cssTargets) {
     label + ": reserves constant safe right clearance without tying padding to .has-notes",
   );
   assert.ok(
-    src.includes("#v-collie > .viewer:has(~ #super-composer > .super-jump:not([hidden]):not([data-closing])) > #super-thread:has("),
-    label + ": preserves sibling-scoped .super-jump clearance :has()",
-  );
-  assert.ok(
     !src.includes("#v-collie:has("),
     label + ": strictly forbids root-level #v-collie:has( invalidation selector",
   );

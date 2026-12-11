@@ -498,7 +498,6 @@
   const scrollByRoute = new Map();
   const threadByIdx = new Map();
   let programmaticScrollUntil = 0;
-  let programmaticScrollMarks = 0;
   let programmaticScrollSeq = 0; // Main-chat intents. Scroll-event grace marks do not advance it.
   let collieSmoothScroll = null;
   let collieProgScrollExpect = null; // { top, atBottom } for delayed browser scroll events after scroller.scrollTop writes
@@ -512,16 +511,13 @@
   const INITIAL_ANCHOR_MS = 2500;
   let collieInitialAnchor = null;
   let collieStickBottom = true;
-  let collieResizeWasBottom = true;
   let collieForceBottomUntil = 0;
   let collieRevealScrollActive = false;
 
   const setCollieBottomStick = (on) => {
     collieStickBottom = !!on;
-    collieResizeWasBottom = !!on;
   };
   const markProgrammaticScroll = (ms = 90) => {
-    programmaticScrollMarks++;
     programmaticScrollUntil = Math.max(programmaticScrollUntil, performance.now() + ms);
   };
   const noteCollieProgScrollPos = (sc, atBottom = false, knownTop = null) => {
@@ -562,6 +558,12 @@
       const maxTop = Math.max(0, sc.scrollHeight - sc.clientHeight);
       return Math.abs(curTop - Math.min(collieProgScrollExpect.top, maxTop)) <= 1;
     }
+    const priorTop = ScrollController.readingPosition?.scrollTop;
+    if (curTop >= 0 && priorTop > curTop
+      && Math.abs(curTop - Math.max(0, sc.scrollHeight - sc.clientHeight)) <= 0.5) {
+      // A shorter transcript or taller viewport can clamp before observers run.
+      return true;
+    }
     if (now < programmaticScrollUntil) {
       if (collieProgScrollExpect) {
         if (isMatchingCollieProgScroll(sc)) {
@@ -588,15 +590,12 @@
     return false;
   };
 
-  // Lightweight state-machine facade over main-chat scroll stickiness, unread/initial
-  // anchoring, layout locks, and anti-jitter restore snapshots. Backing lexical bindings
-  // stay live-synced so existing diagnostics and tests observe identical state.
+  // Main-chat scroll intents and the reading position shared by render and resize.
   function collieScroll() { return ScrollController; }
   const ScrollController = {
     get stickBottom() { return collieStickBottom; },
     set stickBottom(v) { collieStickBottom = !!v; },
-    get resizeWasBottom() { return collieResizeWasBottom; },
-    set resizeWasBottom(v) { collieResizeWasBottom = !!v; },
+    readingPosition: null,
     get forceBottomUntil() { return collieForceBottomUntil; },
     set forceBottomUntil(v) { collieForceBottomUntil = v; },
     get initialAnchor() { return collieInitialAnchor; },
@@ -699,8 +698,7 @@
       olderRecheckRAF = this.scheduleFrame(() => {
         olderRecheckRAF = 0;
         if (collieTouchActive || activeJump || collieStickBottom || sc.clientHeight <= 0) return;
-        applyCollieAnchor(sc, snap);
-        syncCollieContentAnchor(sc, snap);
+        this.restoreGeometry(sc, snap);
         collieLastST = sc.scrollTop;
         olderCommitTop = sc.scrollTop;
         updateSuperJump();
@@ -797,6 +795,51 @@
       const knownTop = knownSH >= 0 && knownCH >= 0 ? Math.max(0, sh - knownCH) : null;
       this.writeTop(sc, sh, { markMs, atBottom: true, knownTop });
     },
+    captureReadingAnchor(sc) {
+      const snap = this.readingPosition;
+      // Media can resize before its load event or ResizeObserver has run.
+      // Reuse the last applied offset while the reader is still at that position.
+      if (snap?.anchorId && Math.abs(sc.scrollTop - snap.scrollTop) <= 0.5) return snap;
+      return captureCollieAnchor(sc);
+    },
+    isAtTrackedBottom(sc) {
+      const snap = this.readingPosition;
+      return this.stickBottom && snap?.atBottom && Math.abs(sc.scrollTop - snap.scrollTop) <= 0.5;
+    },
+    rememberReadingPosition(sc, snap = null) {
+      if (!sc || view !== "collie" || collieTouchActive) return;
+      if (!snap && !anchorWin && this.stickBottom && isCollieNearBottom(sc)) {
+        this.readingPosition = { atBottom: true, scrollTop: sc.scrollTop };
+        return;
+      }
+      const anchor = snap?.anchorId && !snap.pinScreen && !snap.unreadSep ? snap : captureCollieAnchor(sc);
+      this.readingPosition = anchor
+        ? { ...anchor, atBottom: false, pinScreen: false, useFromBottom: false, scrollTop: sc.scrollTop }
+        : null;
+    },
+    restoreGeometry(sc, snap, preRead = null) {
+      if (!sc || !snap) return;
+      const ch = preRead ? preRead.clientHeight : sc.clientHeight;
+      if (ch <= 0) return;
+      if (snap.atBottom) {
+        const sh = preRead ? preRead.scrollHeight : sc.scrollHeight;
+        const st = preRead ? preRead.scrollTop : sc.scrollTop;
+        const top = Math.max(0, sh - ch);
+        if (Math.abs(st - top) > 0.5) this.snapToBottom(sc, 120, sh, ch);
+        if (view === "collie") this.readingPosition = { atBottom: true, scrollTop: preRead ? top : sc.scrollTop };
+      } else {
+        const placed = applyCollieAnchor(sc, snap);
+        this.rememberReadingPosition(sc, placed ? snap : null);
+        return placed;
+      }
+      return true;
+    },
+    canFollowContentBottom() {
+      if (anchorWin || !this.isStickyBottom() || isMainOverlayBlocked() || isDesktopThreadSideBySide()
+        || flashEntry.until > Date.now()) return false;
+      const focus = getActiveInlineFocus();
+      return !focus || focus.inDrawer;
+    },
     placeJumpTarget(sc, el, sourceId, targetId, seq, { markMs = 200, behavior, tolerance = 0 } = {}) {
       if (!el || seq !== this.progSeq) return 0;
       const top = measureJumpTargetTop(sc, el, sourceId, targetId);
@@ -843,6 +886,7 @@
     resetOnRouteLeave() {
       this.beginProgrammatic();
       this.cancelAnchors();
+      this.readingPosition = null;
     },
     clearAutoOnUserGesture() {
       const hadScrollIntent = !!(activeJump || collieSmoothScroll || collieRevealScrollActive
@@ -1243,18 +1287,9 @@
     };
   }
   function applyColliePos(sc, snap) {
-    if (!sc || !snap || sc.clientHeight <= 0) return false;
-    if (snap.atBottom) {
-      const target = Math.max(0, sc.scrollHeight - sc.clientHeight);
-      if (Math.abs(sc.scrollTop - target) > 0.5) {
-        ScrollController.snapToBottom(sc, 120);
-      }
-      return true;
-    }
-    return applyCollieAnchor(sc, snap);
+    return ScrollController.restoreGeometry(sc, snap);
   }
   let syncCollieResizeBaseline = () => {};
-  let syncCollieContentAnchor = () => {};
   let compensateCollieAsyncAnchor = () => false;
   let reanchorCollieOnViewportChange = () => {};
   let _inRenderSuper = false;
@@ -1262,19 +1297,18 @@
   function preserveCollieChromeAnchor(mutateFn) {
     if (_inRenderSuper) return mutateFn();
     const sc = view === "collie" ? viewScroller("collie") : null;
-    if (!sc || sc.clientHeight <= 0 || isLayoutGliding() || collieInitialAnchor || activeJump || ScrollController.smoothScrolling) {
+    if (!sc || sc.clientHeight <= 0 || isLayoutGliding() || isKbFlipActive() || vvTransitioning
+      || collieScrolling || collieTouchActive || collieInitialAnchor || activeJump || ScrollController.smoothScrolling) {
       return mutateFn();
     }
-    const snap = collieLayoutLock?.snap
-      || (collieStickBottom && isCollieNearBottom(sc)
+    const snap = collieLayoutLock?.snap || ScrollController.activeRestore()
+      || (ScrollController.canFollowContentBottom() && (isCollieNearBottom(sc) || ScrollController.isAtTrackedBottom(sc))
         ? { atBottom: true, scrollTop: sc.scrollTop }
-        : captureColliePos(sc, { pinScreen: true }));
+        : { ...ScrollController.captureReadingAnchor(sc), pinScreen: true, scrollTop: sc.scrollTop });
     const res = mutateFn();
-    if (snap) {
-      applyColliePos(sc, snap);
-      updateSuperJump(snap.atBottom ? { dist: 0 } : undefined);
-      syncCollieResizeBaseline();
-    }
+    ScrollController.restoreGeometry(sc, snap);
+    updateSuperJump(snap.atBottom ? { dist: 0 } : undefined);
+    syncCollieResizeBaseline();
     return res;
   }
   function withCollieStreamScrollAnchor(targetEl, mutateFn, opts = {}) {
@@ -1283,7 +1317,8 @@
     const inSuper = view === "collie" && box
       && (!targetEl || targetEl === box || box.contains?.(targetEl) || !!targetEl.closest?.("#super-thread"));
     const sc = inSuper ? box.parentElement : null;
-    if (!sc || sc.clientHeight <= 0 || isLayoutGliding() || collieTouchActive || collieScrolling || ScrollController.smoothScrolling) {
+    if (!sc || sc.clientHeight <= 0 || isLayoutGliding() || isKbFlipActive() || vvTransitioning
+      || collieTouchActive || collieScrolling || ScrollController.smoothScrolling) {
       return mutateFn();
     }
     _collieStreamAnchorDepth++;
@@ -1298,29 +1333,18 @@
         activeJump.scheduleRecheck?.();
         return r;
       }
-      if (activeCollieRestore && !activeCollieRestore.atBottom && performance.now() < activeCollieRestore.until) {
-        const r = mutateFn();
-        applyCollieAnchor(sc, activeCollieRestore);
-        syncCollieContentAnchor(sc, activeCollieRestore);
-        return r;
-      }
+      const restore = collieLayoutLock?.snap || ScrollController.activeRestore();
       const af = getActiveInlineFocus();
-      const nearBottom = isCollieNearBottom(sc);
-      const stick = !opts.skipStick && nearBottom && (collieStickBottom || performance.now() < collieForceBottomUntil)
-        && !isDesktopThreadSideBySide()
-        && !(af && !af.inDrawer)
-        && !(flashEntry.until > Date.now());
-      const anc = !stick ? captureCollieAnchor(sc) : null;
+      const stick = !opts.skipStick && ScrollController.canFollowContentBottom()
+        && (isCollieNearBottom(sc) || ScrollController.isAtTrackedBottom(sc) || ScrollController.isForceBottomActive());
+      const snap = restore || (stick ? { atBottom: true } : null)
+        || (af && !af.inDrawer && captureEntryAnchor(sc, af.entryId, { pinScreen: true }))
+        || ScrollController.captureReadingAnchor(sc);
       const r = mutateFn();
-      if (stick) {
-        ScrollController.snapToBottom(sc, 120);
-        captureViewScroll("collie", null, navCur);
-        updateSuperJump({ dist: 0 });
-        syncCollieContentAnchor(sc, null);
-      } else if (anc) {
-        applyCollieAnchor(sc, anc);
-        updateSuperJump();
-        syncCollieContentAnchor(sc, anc);
+      if (snap) {
+        ScrollController.restoreGeometry(sc, snap);
+        if (snap.atBottom) captureViewScroll("collie", null, navCur);
+        updateSuperJump(snap.atBottom ? { dist: 0 } : undefined);
       }
       return r;
     } finally {
@@ -1353,7 +1377,7 @@
       if (collieLayoutLock !== lock) return;
       cancelCollieLayoutLock();
       if (view === "collie") {
-        applyColliePos(sc, snap);
+        ScrollController.restoreGeometry(sc, snap);
         captureViewScroll("collie", null, navCur);
         updateSuperJump();
       }
@@ -1676,11 +1700,9 @@
       const firstEl = ch > 0 && sessionUnreadMarkerId ? findUnreadRowEl(box, sessionUnreadMarkerId) : null;
       preRead = {
         clientHeight: ch,
-        clientWidth: ch > 0 ? sc.clientWidth : 0,
         scrollHeight: ch > 0 ? sc.scrollHeight : 0,
         scrollTop: ch > 0 ? sc.scrollTop : 0,
         scRect: ch > 0 && typeof sc.getBoundingClientRect === "function" ? sc.getBoundingClientRect() : null,
-        contentH: ch > 0 && box ? (box.offsetHeight || 0) : 0,
         sepEl,
         firstEl,
         sepRect: (sepEl && firstEl && typeof sepEl.getBoundingClientRect === "function") ? sepEl.getBoundingClientRect() : null,
@@ -1914,11 +1936,12 @@
       if (canSkipSuperRender) {
         unreadAnchorApplied = true;
         if (preferUnreadAnchor) {
-          ScrollController.stickBottom = true;
+          ScrollController.setBottomStick(true);
           scrollByRoute.delete("collie");
           if (typeof navCur === "number") scrollByIdx.delete(navCur);
           ScrollController.clearRestore();
         }
+        syncCollieResizeBaseline();
         updateSuperJump();
         if (_hasAnyTopicCursorUnread) syncTopicReadFromMainViewport({ entries: allEntries, allowDwellArm: true });
       } else if (!preferUnreadAnchor) {

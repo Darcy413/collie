@@ -459,7 +459,7 @@ function createHarness(label, appSrc) {
     "  computeUnreadInfo: () => computeUnreadInfo(),",
     "  syncReadCursorFromServer: (id, es) => syncReadCursorFromServer(id, es),",
     "  clearProgScroll: () => { programmaticScrollUntil = 0; },",
-    "  getState: () => ({ readCursorId, serverReadCursorId, sessionUnreadMarkerId, unreadAnchorApplied, pendingUnreadAnchorOnVisible, pendingResumeAnchor, superJumpHiding, collieStickBottom, collieResizeWasBottom, olderLen: older.length, collieScrollDir }),",
+    "  getState: () => ({ readCursorId, serverReadCursorId, sessionUnreadMarkerId, unreadAnchorApplied, pendingUnreadAnchorOnVisible, pendingResumeAnchor, superJumpHiding, collieStickBottom, olderLen: older.length, collieScrollDir }),",
     "  reset: (srv = '') => { localState = { agents: [], shells: [], workspaces: [], panes: [], machines: [], ok: true }; state = mergedState(); older = []; olderMore = false; sup = { router: { status: 'idle', alive: true }, entries: [], workers: [], pending: [], pinned: [] }; readCursorId = srv; serverReadCursorId = srv; sessionUnreadMarkerId = ''; unreadAnchorApplied = false; pendingUnreadAnchorOnVisible = false; pendingResumeAnchor = false; superJumpHiding = false; hydratedFromCache = false; liveSuperSynced = true; userScrolledSinceCacheHydrate = false; cachedUnreadFirstId = ''; activeThreadRoot = null; activeWorkerKey = null; sidePaneOverlay = ''; notesOpen = false; activeCollieRestore = null; cancelInitialAnchor(); cancelActiveJump(); clearScrollReadTimer(); cancelPendingChatRead(); programmaticScrollUntil = 0; olderGuardUntil = 0; collieScrollDir = 0; collieLastST = 0; _topicReadState = null; _topicReadLoaded = false; localStorage.removeItem('collie.chatReadEntryId'); localStorage.removeItem('collie.topicRead'); if (srv) localStorage.setItem('collie.chatReadEntryId', JSON.stringify(srv)); },",
     "};",
   ].join("\n");
@@ -660,7 +660,8 @@ async function runSuite(label, appSrc) {
   T.renderSuper({ force: true, unreadAnchor: true });
   assert.equal(T.hasPendingUnreadImages(threadBox, H.getSep()), true, label + " [P1-5]: detects pending Mermaid/SVG/KaTeX after #unread-sep");
   assert.equal(T.getState().collieStickBottom, true, label + " [P1-5]: fitsAtBottom sets collieStickBottom=true");
-  assert.equal(T.getState().collieResizeWasBottom, true, label + " [P1-5]: fitsAtBottom sets collieResizeWasBottom=true");
+  assert.ok(Math.abs(scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop) <= 2,
+    label + " [P1-5]: fitsAtBottom places the viewport within 2px of the tail");
   advanceTime(600);
   assert.equal(readCalls.length, 0, label + " [P1-5]: pending Mermaid suppresses premature 450ms deferCursor read");
 
