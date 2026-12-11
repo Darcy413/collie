@@ -42,7 +42,7 @@ for (const [name, src] of [["web/app.js", webApp], ["docs/demo/app.js", demoApp]
   assert.ok(!/const\s+isWideNotesViewport\s*=/.test(src), name + ": isWideNotesViewport must be a hoisted function, not a late const arrow");
   assert.match(src, /function\s+currentColW\s*\(\s*\)\s*\{/, name + ": currentColW function declaration missing");
   assert.match(src, /function\s+isWideNotesViewport\s*\(\s*\)\s*\{/, name + ": isWideNotesViewport function declaration missing");
-  const minIdx = src.indexOf("const NOTES_WIDE_MIN = 1280");
+  const minIdx = src.indexOf("const NOTES_WIDE_MIN = 1281");
   const callIdx = src.indexOf("if (sideCollapsed) setSideCollapsed(true");
   assert.ok(minIdx > 0 && callIdx > 0, name + ": NOTES_WIDE_MIN declaration or sidebar boot call not found");
   assert.ok(minIdx < callIdx, name + ": NOTES_WIDE_MIN must initialize before the early setSideCollapsed boot call (TDZ)");
@@ -221,6 +221,7 @@ const cases = [
   { name: "web/wide-1440-collapsed-threads-pref", source: webApp, width: 1440, storage: { sideCollapsed: true, sidePane: "threads" }, expectCollapsed: true },
   { name: "web/wide-1440-collapsed-notes-closed", source: webApp, width: 1440, storage: { sideCollapsed: true, sidePane: "none", notesClosed: true }, expectCollapsed: true },
   { name: "web/dock-1280-sideCollapsed", source: webApp, width: 1280, storage: { sideCollapsed: true }, expectCollapsed: true },
+  { name: "web/dock-1281-sideCollapsed", source: webApp, width: 1281, storage: { sideCollapsed: true }, expectCollapsed: true },
   { name: "web/tablet-820-sideCollapsed-overlay-range", source: webApp, width: 820, storage: { sideCollapsed: true }, expectCollapsed: true },
   { name: "web/tablet-1000-edge-sideCollapsed", source: webApp, width: 1000, storage: { sideCollapsed: true }, expectCollapsed: true },
   { name: "web/mobile-760-edge-sideCollapsed", source: webApp, width: 760, storage: { sideCollapsed: true }, expectCollapsed: true },
@@ -242,7 +243,7 @@ for (const c of cases) {
   assert.equal(T.getSideCollapsed(), c.expectCollapsed, c.name + ": sideCollapsed state mismatch");
   const colW = T.currentColW();
   assert.ok(Number.isFinite(colW) && colW >= 780 && colW <= 880, c.name + ": currentColW() out of range: " + colW);
-  assert.equal(T.isWideNotesViewport(), c.width >= 1280, c.name + ": isWideNotesViewport() mismatch at width " + c.width);
+  assert.equal(T.isWideNotesViewport(), c.width >= 1281, c.name + ": isWideNotesViewport() mismatch at width " + c.width);
   const shift = T.computeCollieShiftPx(280);
   assert.ok(Number.isFinite(shift) && shift <= 0, c.name + ": computeCollieShiftPx(280) must be a non-positive shift, got " + shift);
   // The restored state must be re-assertable through the real setters without TDZ.

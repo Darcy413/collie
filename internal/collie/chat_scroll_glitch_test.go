@@ -173,7 +173,7 @@ for (const [name, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCs
     !/\.viewer\.chatbg[^{]*\{[^}]*will-change:\s*scroll-position/m.test(src),
     name + ": .viewer.chatbg must not declare resting will-change: scroll-position",
   );
-  const dockedMarker = "@media (min-width: 1001px) {\n  .app:is(.is-side-opening, .is-side-closing, .is-drawer-opening, .is-drawer-widening, .is-drawer-narrowing) #v-collie .viewer.chatbg,";
+  const dockedMarker = "@media (min-width: 1001px) {\n  .app:is(.is-side-opening, .is-side-closing) #v-collie .viewer.chatbg,";
   const dockedIdx = src.indexOf(dockedMarker);
   assert.ok(dockedIdx > 0, name + ": must keep @media (min-width: 1001px) transient glide will-change block");
   const dockedBlock = src.slice(dockedIdx, dockedIdx + 700);
@@ -599,9 +599,9 @@ for (const [name, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCs
 
 for (const [name, src] of [["web/app.js", appSrc], ["docs/demo/app.js", demoAppSrc]]) {
   assert.ok(
-    src.includes('classList?.add("is-collie-gliding")')
-      && src.includes('classList?.remove("is-collie-gliding")'),
-    name + ": must manage transient .is-collie-gliding promotion during rAF glides and clean up on settle",
+    src.includes('classList?.add("is-collie-gliding"')
+      && src.includes('classList?.remove("is-collie-gliding"'),
+    name + ": must manage transient .is-collie-gliding promotion during CSS transitions and clean up on settle",
   );
   assert.ok(
     src.includes('if (e.target.closest("#v-collie .msg-acts button")) return;'),
@@ -733,7 +733,7 @@ const ctx = {
 };
 ctx.window = ctx; ctx.self = ctx; ctx.globalThis = ctx;
 
-const probe = "\nwindow.__SG = { syncCollieLeftShift, clearCollieShiftInline, runDesktopDrawerGlide, finishDrawerGlide, markProgrammaticScroll, setView: (v) => { view = v; } };\n";
+const probe = "\nwindow.__SG = { syncCollieLeftShift, clearCollieShiftInline, markProgrammaticScroll, setView: (v) => { view = v; } };\n";
 vm.runInNewContext(appSrc.replace(/\}\)\(\);\s*$/, probe + "})();\n"), ctx, { filename: "web/app.js" });
 const T = ctx.__SG;
 
@@ -778,12 +778,8 @@ T.clearCollieShiftInline();
 assert.equal(colEl.classList.contains("is-collie-gliding"), false, "clearCollieShiftInline removes .is-collie-gliding");
 assert.equal(colEl.classList.contains("is-notes-shifting"), false, "clearCollieShiftInline removes .is-notes-shifting");
 
-// Desktop drawer open glide promotes transiently and clears on finishDrawerGlide
-const drawer = getEl("#worker-drawer");
-T.runDesktopDrawerGlide({ kind: "open", drawerEl: drawer, fromW: 0, toW: 480 });
-assert.equal(colEl.classList.contains("is-collie-gliding"), true, "drawer open glide adds .is-collie-gliding");
-T.finishDrawerGlide(true);
-assert.equal(colEl.classList.contains("is-collie-gliding"), false, "finishDrawerGlide clears .is-collie-gliding");
+// Pure CSS desktop drawers never leave stale .is-collie-gliding
+assert.equal(colEl.classList.contains("is-collie-gliding"), false, "resting #v-collie stays free of .is-collie-gliding");
 
 // ─── 3. Runtime VM Verification: .viewer.chatbg.is-scrolling lifecycle ───
 const viewerEl = makeEl("collie-viewer");

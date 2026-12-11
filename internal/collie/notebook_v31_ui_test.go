@@ -70,13 +70,13 @@ for (const [label, html] of [["web/index.html", htmlSrc], ["docs/demo/index.html
 
 for (const [label, css] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCssSrc]]) {
   assert.ok(css.includes("--notes-w: 256px;") && css.includes("--notes-gap: 24px;"), label + ": fixed 256px width + 24px gap");
-  assert.ok(css.includes("@media (min-width: 1280px) and (hover: hover) and (pointer: fine)"), label + ": wide desktop breakpoint starts at 1280px");
-  assert.ok(css.includes("@media (max-width: 1279px), (hover: none), (pointer: coarse)"), label + ": drawer/touch breakpoint uses <=1279px");
-  assert.ok(css.includes("--notes-safe-right: calc(var(--notes-w) + var(--notes-right) + 20px);"), label + ": defines 1280px/1440px right safety reserve");
+  assert.ok(css.includes("@media (min-width: 1281px) and (hover: hover) and (pointer: fine)"), label + ": wide desktop breakpoint starts at 1281px");
+  assert.ok(css.includes("@media (max-width: 1280px), (hover: none), (pointer: coarse)"), label + ": drawer/touch breakpoint uses <=1280px");
+  assert.ok(css.includes("--notes-safe-right: calc(var(--notes-w) + var(--notes-right) + 20px);"), label + ": defines 1281px/1440px right safety reserve");
   assert.ok(css.includes("calc(var(--notes-safe-right) - var(--notes-shift-abs))"), label + ": reserves safe right padding on #super-thread/#super-working/#super-composer");
   const npRule = (css.match(/^\.notepane\s*\{[^}]*\}/m) || [""])[0];
   assert.ok(npRule.includes("width: var(--notes-w);"), label + ": desktop .notepane is fixed 256px");
-  assert.ok(css.includes("@media (min-width: 1280px) and (hover: hover) and (pointer: fine) {\n  .notepane { cursor: pointer; }"), label + ": wide desktop .notepane enables pointer cursor for blank-area toggle");
+  assert.ok(css.includes("@media (min-width: 1281px) and (hover: hover) and (pointer: fine) {\n  .notepane { cursor: pointer; }"), label + ": wide desktop .notepane enables pointer cursor for blank-area toggle");
   const npExpRule = (css.match(/^\.notepane\.is-expanded\s*\{[^}]*\}/m) || [""])[0];
   assert.ok(npExpRule.includes("width: var(--notes-w);"), label + ": expanded .notepane keeps exact var(--notes-w) width (0px horizontal change)");
   assert.ok(css.includes(".np-timer-btn {") && css.includes(".tm-row.is-timer-focus"), label + ": clickable timer button and timer-focus pulse styled");
@@ -89,7 +89,6 @@ for (const rel of [
   "web/css/05-notebook-sidecard.css",
   "web/js/16-notebook.js",
   "web/js/16a-notebook-pins.js",
-  "web/js/16b-notebook-morph.js",
 ]) {
   const src = fs.readFileSync(path.join(rootDir, rel), "utf8");
   assert.equal(emojiRe.test(src), false, rel + " must contain zero colored emoji");
@@ -217,8 +216,8 @@ async function runSuite(label, src) {
     location: { hash: "#/collie", origin: "http://127.0.0.1:7788", href: "http://127.0.0.1:7788/#/collie", pathname: "/", search: "" },
     history: { state: null, pushState() {}, replaceState() {}, back() {} },
     navigator: { language: "zh-CN", languages: ["zh-CN"], platform: "MacIntel", clipboard: { writeText: async () => {} } },
-    isSecureContext: true, innerWidth: 1280, innerHeight: 720,
-    visualViewport: { height: 720, offsetTop: 0, addEventListener() {} },
+    isSecureContext: true, innerWidth: 1440, innerHeight: 900,
+    visualViewport: { height: 900, offsetTop: 0, addEventListener() {} },
     CSS: { escape: (s) => String(s).replace(/([^\w-])/g, "\\$1"), supports: () => true },
     HTMLDialogElement: { prototype: {} }, HTMLElement: Object, Element: Object, Node: Object,
     Blob, Uint8Array, TextEncoder, TextDecoder, atob, AbortController,
@@ -236,7 +235,8 @@ async function runSuite(label, src) {
       get matches() {
         if (q === "(min-width: 1px)") return true;
         if (q.includes("prefers-reduced-motion: reduce")) return true;
-        if (q.includes("min-width: 1280px") && q.includes("hover: hover")) return ctx.innerWidth >= 1280;
+        if (q.includes("min-width: 1281px") && q.includes("hover: hover")) return ctx.innerWidth >= 1281;
+        if (q.includes("max-width: 1280px")) return ctx.innerWidth <= 1280;
         if (q.includes("max-width: 760px")) return ctx.innerWidth <= 760;
         return false;
       },
@@ -293,12 +293,14 @@ async function runSuite(label, src) {
   ctx.window.CollieI18n.setLang("zh");
   T.setView("collie");
 
-  // A) Legacy "notes" pref migrated to "threads", and 1280px is wide desktop (1279px is drawer)
+  // A) Legacy "notes" pref migrated to "threads", and 1281px+ is wide desktop (<=1280px is drawer)
   assert.equal(T.getMode(), "threads", label + ": legacy stored sidePane='notes' migrates to 'threads'");
-  assert.equal(T.isWideNotesViewport(), true, label + ": 1280px is wide desktop floating card");
-  ctx.innerWidth = 1279;
-  assert.equal(T.isWideNotesViewport(), false, label + ": 1279px enters drawer mode");
+  assert.equal(T.isWideNotesViewport(), true, label + ": 1440px is wide desktop floating card");
+  ctx.innerWidth = 1281;
+  assert.equal(T.isWideNotesViewport(), true, label + ": 1281px is wide desktop floating card");
   ctx.innerWidth = 1280;
+  assert.equal(T.isWideNotesViewport(), false, label + ": 1280px enters drawer mode");
+  ctx.innerWidth = 1440;
 
   // B) Seed topics (1 active with fused task card, 1 active with live worker sub-row, 1 old >30m history topic)
   //    + 1 unmatched standalone task + 1 unowned running ad-hoc worker + 4 bookmarks + 2 timers

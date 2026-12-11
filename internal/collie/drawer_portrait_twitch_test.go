@@ -22,11 +22,10 @@ const demoAppSrc = fs.readFileSync("docs/demo/app.js", "utf8");
 // ─── 1. Static CSS & JS Sync Contracts ───
 for (const [name, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCssSrc]]) {
   assert.ok(
-    src.includes(".app.has-drawer.is-drawer-opening")
-      && src.includes(".app.has-worker.is-drawer-opening")
-      && src.includes(".app.has-file.is-drawer-opening")
-      && src.includes(".app.has-thread.is-drawer-opening"),
-    name + " must stage grid-template-columns for every drawer class before .has-drawer toggles",
+    src.includes("@keyframes sd-enter")
+      && src.includes("@keyframes sd-close")
+      && !src.includes(".is-drawer-opening"),
+    name + " must use pure GPU CSS keyframes without .is-drawer-opening staging",
   );
   assert.ok(
     src.includes(".app.drawer-wide .head-text-btn:not(.notes-head-btn)")
@@ -49,13 +48,11 @@ for (const [name, src] of [["web/app.js", appSrc], ["docs/demo/app.js", demoAppS
     name + " must include height-scaled tail window and viewport-fill backfill guard",
   );
   assert.ok(
-    src.includes("function preStageDesktopDrawer(")
-      && src.includes("_toastTopOffsetDeferred"),
-    name + " must pre-stage desktop drawer grid before .has-worker and defer toast reflow during glides",
-  );
-  assert.ok(
-    !src.includes("0.9 + 0.1 * e"),
-    name + " must not dip desktop drawer opacity from 1.0 to 0.9 on Frame 1 during open",
+    src.includes("const playDrawerTransition =")
+      && src.includes("function playDesktopDrawerClose(")
+      && src.includes("_toastTopOffsetDeferred")
+      && !src.includes("function runDesktopDrawerGlide("),
+    name + " must use pure CSS desktop drawer transitions without manual rAF glide",
   );
 }
 
@@ -150,20 +147,9 @@ function makeEl(id = "", tagName = "DIV", onClassAdd = null) {
 }
 
 const bySel = new Map();
-let hasWorkerAddOrder = null;
 const getEl = (sel) => {
   if (!bySel.has(sel)) {
-    const onAdd = sel === "#app"
-      ? (cls, set) => {
-          if (cls === "has-worker") {
-            hasWorkerAddOrder = {
-              hadOpeningStage: set.has("is-drawer-opening"),
-              stageW: bySel.get("#app")?.style?.getPropertyValue("--drawer-stage-w") || "",
-            };
-          }
-        }
-      : null;
-    const el = makeEl(sel.startsWith("#") ? sel.slice(1) : sel, "DIV", onAdd);
+    const el = makeEl(sel.startsWith("#") ? sel.slice(1) : sel, "DIV");
     el.parentElement = makeEl(sel + ":parent");
     bySel.set(sel, el);
   }
@@ -283,8 +269,6 @@ const patchedApp = appSrc.replace(
     "    mountWdThread,\n" +
     "    openWorkerDrawer,\n" +
     "    closeWorkerDrawer,\n" +
-    "    runDesktopDrawerGlide,\n" +
-    "    finishDrawerGlide,\n" +
     "    syncNotebookVisibility,\n" +
     "    syncToastTopOffset,\n" +
     "    setUnifiedDrawerWide,\n" +
@@ -362,7 +346,12 @@ assert.ok(
 assert.ok(wdThread.scrollTop > 0, "offscreen _onPrepFrame pins scrollTop to bottom before slide starts");
 wdDrawer.classList.remove("is-sheet-prep");
 
-// ─── Test 3: 1440x2560 pre-staging BEFORE .has-worker + zero synchronous Toast reflow ───
+function flushTimers() {
+  const batch = timerQueue.splice(0, timerQueue.length);
+  for (const item of batch) item.fn();
+}
+
+// ─── Test 3 & 4: 1440x2560 pure CSS desktop open/close with layout lock & zero inline transforms ───
 ctx.innerWidth = 1440;
 ctx.innerHeight = 2560;
 T.setView("collie");
@@ -374,88 +363,47 @@ T.setState({
 T.setSup({
   workers: [{ name: "worker-a", kind: "claude", status: "working", pane_id: "w2:p1", task: "Portrait check" }],
 });
-// Open wide notes first (default on >=1360px) and mount a visible toast child
+// Open wide notes first (default on >=1281px)
 T.syncNotebookVisibility({ immediate: true });
 assert.equal(ctx.document.body.classList.contains("collie-has-notes"), true, "1440x2560 wide notes active before click");
-const toastHost = getEl("#toasts");
-toastHost.appendChild(makeEl("t1"));
-toastTopRectReads = 0;
-hasWorkerAddOrder = null;
 rafQueue = [];
+timerQueue = [];
 
 T.setUnifiedDrawerWide(true);
 T.openWorkerDrawer({ worker: "worker-a", paneId: "w2:p1" });
 
-assert.deepEqual(
-  hasWorkerAddOrder,
-  { hadOpeningStage: true, stageW: "0px" },
-  "1440x2560 openWorkerDrawer must pre-stage is-drawer-opening + --drawer-stage-w:0px BEFORE adding has-worker",
-);
-assert.equal(
-  toastTopRectReads,
-  0,
-  "syncToastTopOffset must NOT force synchronous layout reflow while drawer glide is staged/active",
-);
-assert.equal(T.isLayoutGliding(), true, "desktop portrait >=1281px starts GPU glide");
+assert.equal(getEl("#app").classList.contains("has-worker"), true, "1440x2560 opens docked worker drawer");
+assert.equal(wdDrawer.classList.contains("is-entering"), true, "1440x2560 open uses pure CSS .is-entering");
+assert.equal(T.isLayoutGliding(), false, "desktop open runs zero manual rAF glide");
+assert.equal(wdDrawer.style.transform, "", "desktop open leaves zero inline transform on drawer");
+assert.equal(wdDrawer.style.opacity, "", "desktop open leaves zero inline opacity on drawer");
+assert.equal(getEl("#super-thread").style.transform, "", "desktop open leaves zero inline transform on #super-thread");
 assert.ok(
   T.getCollieLayoutLock() && T.getCollieLayoutLock().snap,
-  "glided openWorkerDrawer arms collieLayoutLock for the full glide duration",
+  "openWorkerDrawer arms collieLayoutLock to preserve scroll position across track change",
 );
+flushTimers();
+assert.equal(wdDrawer.classList.contains("is-entering"), false, ".is-entering clears cleanly after CSS animation");
 
-// ─── Test 4: Monotonic 60fps geometry + zero opacity dip on open, clean toast flush on settle ───
-const parseTx = (tr) => {
-  const m = String(tr || "").match(/translate3d\(([-\d.]+)px/);
-  return m ? parseFloat(m[1]) : 0;
-};
-const drawerXs = [parseTx(wdDrawer.style.transform)];
-const headActsXs = [parseTx(getEl("#v-collie .d-head-acts").style.transform)];
-const threadXs = [parseTx(getEl("#super-thread").style.transform)];
-assert.equal(wdDrawer.style.opacity, "", "Frame 0 open drawer must not touch opacity (stays solid 1.0)");
-
-let guard = 0;
-while (T.isLayoutGliding() && guard++ < 40) {
-  flushOneRAF(16.67);
-  if (T.isLayoutGliding()) {
-    assert.ok(T.getCollieLayoutLock(), "collieLayoutLock must remain armed throughout mid-glide frames instead of expiring at Frame 1");
-    assert.equal(wdDrawer.style.opacity, "", "mid-glide open drawer must stay solid opacity 1.0 (zero 1->0.929 dip)");
-    drawerXs.push(parseTx(wdDrawer.style.transform));
-    headActsXs.push(parseTx(getEl("#v-collie .d-head-acts").style.transform));
-    threadXs.push(parseTx(getEl("#super-thread").style.transform));
-  }
-}
-assert.equal(T.isLayoutGliding(), false, "open glide settled cleanly");
-assert.equal(T.getCollieLayoutLock(), null, "glide cleanup atomically releases collieLayoutLock once grid track settles");
-assert.ok(drawerXs.length >= 10, "expected >=10 animation frames, got " + drawerXs.length);
-for (let i = 1; i < drawerXs.length; i++) {
-  assert.ok(drawerXs[i] <= drawerXs[i - 1] + 0.01, "drawer X must move monotonically left: " + drawerXs[i - 1] + " -> " + drawerXs[i]);
-  assert.ok(headActsXs[i] <= headActsXs[i - 1] + 0.01, "headActs X must move monotonically left: " + headActsXs[i - 1] + " -> " + headActsXs[i]);
-  assert.ok(threadXs[i] <= threadXs[i - 1] + 0.01, "thread X must move monotonically left: " + threadXs[i - 1] + " -> " + threadXs[i]);
-}
-assert.equal(getEl("#app").classList.contains("is-drawer-opening"), false, "glide cleanup removes is-drawer-opening");
-assert.equal(toastTopRectReads, 1, "deferred syncToastTopOffset flushes exactly once after glide lands");
-
-// Close glide still fades smoothly and keeps layout lock armed until settle
-rafQueue = [];
+// Desktop close runs pure CSS .is-closing and hides cleanly on settle
+timerQueue = [];
 T.closeWorkerDrawer();
-assert.equal(T.isLayoutGliding(), true, "desktop close starts GPU glide");
-assert.ok(T.getCollieLayoutLock(), "glided close keeps layout lock armed through glide");
-const closeOps = [];
-let cGuard = 0;
-while (T.isLayoutGliding() && cGuard++ < 40) {
-  flushOneRAF(16.67);
-  if (T.isLayoutGliding() && wdDrawer.style.opacity) closeOps.push(parseFloat(wdDrawer.style.opacity));
-}
-assert.equal(T.getCollieLayoutLock(), null, "close glide cleanup releases layout lock atomically");
-assert.ok(closeOps.length >= 5 && closeOps[closeOps.length - 1] < closeOps[0], "desktop close fades drawer smoothly");
+assert.equal(wdDrawer.hidden, false, "desktop close keeps drawer mounted during .is-closing");
+assert.equal(wdDrawer.classList.contains("is-closing"), true, "desktop close enters pure CSS .is-closing");
+assert.equal(T.isLayoutGliding(), false, "desktop close runs zero manual rAF glide");
+assert.ok(T.getCollieLayoutLock(), "desktop close arms layout lock across grid release");
+flushTimers();
+assert.equal(wdDrawer.hidden, true, "desktop close hides drawer cleanly after settle");
+assert.equal(wdDrawer.classList.contains("is-closing"), false, ".is-closing removed on settle");
 
-// ─── Test 5: Overlay portrait viewports (900x1600, 1080x1920, 1200x1920) & mobile 390x844 stay pure overlay ───
-for (const [w, h] of [[900, 1600], [1080, 1920], [1200, 1920], [390, 844]]) {
+// ─── Test 5: Overlay viewports (900x1600, 1080x1920, 1200x1920, 1280x800) & mobile 390x844 stay pure overlay ───
+for (const [w, h] of [[900, 1600], [1080, 1920], [1200, 1920], [1280, 800], [390, 844]]) {
   ctx.innerWidth = w;
   ctx.innerHeight = h;
   wdDrawer.hidden = true;
   rafQueue = [];
   T.openWorkerDrawer({ worker: "worker-a", paneId: "w2:p1" });
-  assert.equal(getEl("#app").classList.contains("is-drawer-opening"), false, w + "x" + h + " must never stage desktop 3-col glide");
+  assert.equal(wdDrawer.classList.contains("is-entering"), false, w + "x" + h + " must never trigger desktop .is-entering");
   assert.equal(T.isLayoutGliding(), false, w + "x" + h + " must stay pure GPU overlay sheet");
   T.closeWorkerDrawer({ immediate: true });
 }

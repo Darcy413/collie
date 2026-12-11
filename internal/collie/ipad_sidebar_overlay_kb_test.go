@@ -73,13 +73,13 @@ for (const [name, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCs
   assert.ok(
     src.includes(".app.side-collapsed.is-side-closing,\n  .app.is-side-closing { --side-w: var(--side-anim-w, 300px); }")
       && src.includes(".app.is-side-closing > .main { overflow: visible; }")
-      && src.includes("@media (min-width: 1001px) {\n  .app:is(.is-side-opening, .is-side-closing, .is-drawer-opening, .is-drawer-widening, .is-drawer-narrowing) #v-collie .viewer.chatbg,"),
+      && src.includes("@media (min-width: 1001px) {\n  .app:is(.is-side-opening, .is-side-closing) #v-collie .viewer.chatbg,"),
     name + " sidebar collapse must stage --side-w on .app.is-side-closing and pre-promote #v-collie GPU layers from 1001px+",
   );
-  const notesMediaIdx = src.indexOf("@media (max-width: 1279px), (hover: none), (pointer: coarse) {");
+  const notesMediaIdx = src.lastIndexOf("@media (max-width: 1280px), (hover: none), (pointer: coarse) {");
   assert.ok(
     notesMediaIdx > 0 && !src.slice(notesMediaIdx, notesMediaIdx + 900).includes("height: var(--side-full-h"),
-    name + " <=1279px/touch fixed .notepane must track layout viewport (bottom: 0) rather than --side-full-h",
+    name + " <=1280px/touch fixed .notepane must track layout viewport (bottom: 0) rather than --side-full-h",
   );
   assert.ok(
     notesMediaIdx > 0

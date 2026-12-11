@@ -796,7 +796,7 @@ const mkEntry = (n, role, text, extra = {}) => ({
   }
   T.setSup({ router: { status: "idle", alive: true }, entries: entries100, workers: [], pending: [], pinned: [] });
   T.renderSuper({ force: true });
-  T.openThreadDrawer("e1", "e100", "e100");
+  T.openThreadDrawer("e1", "e100", "e100", { immediate: true });
   assert.equal(tdInnerWrites, 0, "real DOM path must NEVER write #td-list.innerHTML");
   assert.equal(tdList._tdPatchStats.fullRebuilds, 1, "initial 100-msg drawer mount is 1 bulk mount");
 
