@@ -1871,15 +1871,6 @@
     if (phraseCustomSyncTimer) { clearTimeout(phraseCustomSyncTimer); phraseCustomSyncTimer = 0; }
     phraseCustomPendingVal = null;
   }
-  function syncSettingsCacheDelegatePref(enabled, label) {
-    if (autoCache?.settings?.data?.settings) {
-      autoCache.settings.data.settings.delegate_decision_enabled = enabled;
-      autoCache.settings.data.settings.delegate_decision_label = label;
-    }
-    if (typeof noteSettingsSaved === "function") {
-      noteSettingsSaved({ delegate_decision_enabled: enabled, delegate_decision_label: label });
-    }
-  }
   function syncCoatPickerUI() {
     const body = $("#prefs-body");
     if (!body) return false;
@@ -1950,7 +1941,8 @@
     if (!hasAnyKnown) return false;
 
     const srvUpdatedAt = typeof raw.updated_at === "number" && Number.isFinite(raw.updated_at) ? raw.updated_at : 0;
-    if (!opts.fromSave && srvUpdatedAt > 0 && srvUpdatedAt < uiPrefsUpdatedAt) return false;
+    const stale = srvUpdatedAt > 0 && srvUpdatedAt < uiPrefsUpdatedAt;
+    if (stale && !opts.fromSave) return false;
     uiPrefsSynced = true;
 
     let skipMigrationKeys = null;
@@ -1973,13 +1965,10 @@
     const hasOwnSeq = (obj, k) => Object.prototype.hasOwnProperty.call(obj, k);
     const canApplyField = (field) => {
       if (skipMigrationKeys && skipMigrationKeys.has(field)) return false;
-      if (opts.fromSave) {
-        if (opts.seqByField && hasOwnSeq(opts.seqByField, field)) {
-          return opts.seqByField[field] === uiPrefsFieldSeq[field];
-        }
-        return !uiPrefsDirtyFields.has(field);
+      if (opts.fromSave && opts.seqByField && hasOwnSeq(opts.seqByField, field)) {
+        return opts.seqByField[field] === uiPrefsFieldSeq[field];
       }
-      return !uiPrefsDirtyFields.has(field);
+      return !stale && !uiPrefsDirtyFields.has(field);
     };
 
     let coatChanged = false;
@@ -2024,7 +2013,6 @@
       if (hasDelEn) delPatch.enabled = raw.delegate_decision_enabled !== false;
       if (hasDelLbl) delPatch.label = raw.delegate_decision_label;
       delChanged = applyDelegateDecisionPref(delPatch, { persist: true, rerender: !opts.deferSuperRender });
-      syncSettingsCacheDelegatePref(delegateDecisionEnabled(), delegateDecisionCustomLabel());
       if (delChanged && opts.deferSuperRender && typeof renderThreadDrawer === "function" && typeof activeThreadRoot !== "undefined" && activeThreadRoot) {
         renderThreadDrawer();
       }
@@ -2080,9 +2068,9 @@
       uiPrefsDirtyFields.add(k);
     }
     try {
-      const res = await api("/api/ui-prefs", { method: "PATCH", body: patch });
-      applyUIPrefsFromHub(res, { fromSave: true, seqByField });
-      return res;
+      const res = await patchHubSettings(patch, true);
+      applyUIPrefsFromHub(res?.ui_prefs, { fromSave: true, seqByField });
+      return res?.ui_prefs;
     } catch (err) {
       if (opts.throwOnError) throw err;
       return null;
@@ -2629,14 +2617,8 @@
     if (e.target?.id === "prefs-notify-level") {
       const nextLevel = e.target.value === "normal" ? "normal" : "quiet";
       try {
-        const cur = ((await fetchSettingsCached()) || {}).settings || {};
-        const res = await api("/api/super/settings", { body: { settings: { ...cur, notify_level: nextLevel } } });
-        if (res?.settings) {
-          cacheSettingsData(res, true);
-          // 通知级别在这里保存，而「Collie 与派活」面板的 autosave 闭包仍握着旧快照；
-          // 同步进所有存活的 base，避免下一次 autosave 把这次保存静默回写覆盖。
-          noteSettingsSaved(res.settings);
-        }
+        const res = await patchHubSettings({ notify_level: nextLevel });
+        cacheSettingsData(res, true);
         toast(tx("common.saved", "已保存"));
       } catch (err) {
         toast(err.message, "attn");
@@ -2753,10 +2735,7 @@
     applyDelegateDecisionPref({ enabled: on }, { persist: true, rerender: true });
     renderPrefs();
     try {
-      const res = await syncUIPrefsPatch({ delegate_decision_enabled: on }, { throwOnError: true });
-      if (res && Object.prototype.hasOwnProperty.call(res, "delegate_decision_enabled")) {
-        syncSettingsCacheDelegatePref(res.delegate_decision_enabled !== false, res.delegate_decision_label || "");
-      }
+      await syncUIPrefsPatch({ delegate_decision_enabled: on }, { throwOnError: true });
       toast(tx("common.saved", "已保存"));
     } catch (err) {
       toast(err?.status ? (err.message || tx("common.saveFailed", "保存失败")) : tx("prefs.delegateSavedLocal", "已在当前设备生效（网络恢复后可再次保存同步全端）"), "attn");
@@ -2784,10 +2763,7 @@
     }
     applyDelegateDecisionPref({ enabled: delegateDecisionEnabled(), label: v.value }, { persist: true, rerender: true });
     try {
-      const res = await syncUIPrefsPatch({ delegate_decision_label: v.value }, { throwOnError: true });
-      if (res && Object.prototype.hasOwnProperty.call(res, "delegate_decision_label")) {
-        syncSettingsCacheDelegatePref(res.delegate_decision_enabled !== false, res.delegate_decision_label || "");
-      }
+      await syncUIPrefsPatch({ delegate_decision_label: v.value }, { throwOnError: true });
       toast(v.value ? tx("common.saved", "已保存") : tx("prefs.delegateLabelResetToast", "已恢复默认委托文案"));
       return true;
     } catch (err) {
@@ -3460,15 +3436,12 @@
     devAutoUpdateSaving = true;
     if (btn) btn.disabled = true;
     try {
-      const res = await api("/api/super/settings", { body: { auto_update: next } });
+      const res = await patchHubSettings({ auto_update: next });
       const saved = res?.settings && typeof res.settings.auto_update === "boolean" ? res.settings.auto_update : next;
       devAutoUpdate = saved;
       versionInfo.auto_update = saved;
       if (btn) btn.setAttribute("aria-checked", saved ? "true" : "false");
-      if (res?.settings) {
-        cacheSettingsData(res, true);
-        noteSettingsSaved(res.settings);
-      }
+      cacheSettingsData(res, true);
       if (!saved && updateFlow.phase === "queued" && updateFlow.pending?.source === "auto") {
         resetUpdateFlow(true);
         versionInfo.pending_update = null;

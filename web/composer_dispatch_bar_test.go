@@ -324,12 +324,12 @@ function makeEnv(label, appSrc, quotaSrc) {
         text: async () => JSON.stringify(obj),
       });
       if (u.includes("/api/ui-prefs")) {
-        if (method === "PATCH" && body) {
-          serverUIPrefs = { ...serverUIPrefs, ...body, updated_at: serverUIPrefs.updated_at + 100 };
-        }
         return mkResp(serverUIPrefs);
       }
       if (u.includes("/api/super/settings")) {
+        if (method === "PATCH") {
+          serverUIPrefs = { ...serverUIPrefs, ...body, updated_at: serverUIPrefs.updated_at + 100 };
+        }
         return mkResp({
           settings: {
             router_kind: "claude",
@@ -339,6 +339,7 @@ function makeEnv(label, appSrc, quotaSrc) {
             worker_model: "gpt-5.4",
             worker_effort: "medium",
           },
+          ui_prefs: serverUIPrefs,
         });
       }
       if (u.includes("/api/models")) {
@@ -463,11 +464,13 @@ async function runSuite(label, appSrc, quotaSrc) {
   assert.equal(alertBtn.hidden, false, label + ": #super-quota-alert lights up for 14% router when switch is OFF");
   assert.equal(alertText.textContent, "额度仅剩 14%", label + ": existing alert copy unchanged when OFF");
 
-  // 2) Turn switch ON via saveComposerDispatchBarEnabled -> PATCH /api/ui-prefs + #t-bar visible collapsed + #t-quota shows 78% (codex worker default), #super-quota-alert hidden (no duplicate quota trigger)
+  // 2) Turn the switch on and check the settings PATCH, collapsed bar, and quota.
   fetchCalls.length = 0;
   await T.saveComposerDispatchBarEnabled(true);
   await new Promise((r) => setImmediate(r));
-  assert.ok(fetchCalls.some((c) => c.url.includes("/api/ui-prefs") && c.method === "PATCH" && c.body?.composer_dispatch_bar_enabled === true), label + ": saving switch ON patches /api/ui-prefs");
+  assert.deepEqual(fetchCalls.filter((c) => c.method === "PATCH"), [
+    { url: "/api/super/settings", method: "PATCH", body: { composer_dispatch_bar_enabled: true } },
+  ], label + ": saving the switch sends one settings field");
   assert.equal(tBar.hidden, false, label + ": #t-bar visible when switch ON");
   assert.equal(tControls.hidden, true, label + ": #t-controls starts collapsed");
   assert.equal(tBar.classList.contains("is-collapsed"), true, label + ": #t-bar starts is-collapsed");

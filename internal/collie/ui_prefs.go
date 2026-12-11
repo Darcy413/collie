@@ -1,12 +1,9 @@
 package collie
 
 import (
-	"bytes"
-	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -17,7 +14,7 @@ import (
 // Whitelisted cross-device UI appearance & copy preferences stored on the Hub
 // and broadcast over the existing /api/events + /api/super/events SSE stream.
 //
-// Security boundary: this surface strictly exposes ONLY the 6 non-privileged
+// The compatibility endpoint accepts only the six non-privileged
 // UI preference fields below. Permissions, engines, models, webhooks, tokens,
 // and unknown keys are rejected outright (HTTP 400).
 
@@ -206,209 +203,59 @@ func (s *Server) getUIPrefs(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, view)
 }
 
-type uiPrefsPatch struct {
-	coat                       *string
-	phrasePack                 *string
-	phraseCustom               *string
-	delegateDecisionEnabled    *bool
-	delegateDecisionLabel      *string
-	composerDispatchBarEnabled *bool
-	reset                      bool
-	hasAnyField                bool
+func isUIPrefField(name string) bool {
+	switch name {
+	case "coat", "phrase_pack", "phrase_custom", "delegate_decision_enabled", "delegate_decision_label", "composer_dispatch_bar_enabled":
+		return true
+	default:
+		return false
+	}
 }
 
-func decodeUIPrefsPatch(r *http.Request, w http.ResponseWriter) (uiPrefsPatch, int, map[string]any) {
-	var p uiPrefsPatch
-	if r.Body == nil {
-		return p, http.StatusBadRequest, map[string]any{"error": "invalid JSON body", "code": "invalid_json"}
+func invalidUIPrefType(name string, typ reflect.Type) map[string]any {
+	if typ.Kind() == reflect.Pointer {
+		typ = typ.Elem()
 	}
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, uiPrefsMaxBodyBytes))
-	var rawMap map[string]json.RawMessage
-	if err := dec.Decode(&rawMap); err != nil {
-		var maxErr *http.MaxBytesError
-		if errors.As(err, &maxErr) {
-			return p, http.StatusRequestEntityTooLarge, map[string]any{"error": "request body too large", "code": "body_too_large"}
+	want := "a string"
+	if typ.Kind() == reflect.Bool {
+		want = "a boolean"
+	}
+	return map[string]any{"error": name + " must be " + want, "code": name + "_invalid"}
+}
+
+func (p *settingsPatch) normalizeUIPrefs() map[string]any {
+	if p.fields["coat"] {
+		coat, err := NormalizeCoat(p.values.Coat)
+		if err != nil {
+			return map[string]any{"error": err.Error(), "code": "coat_invalid", "allowed": validCoatIDs}
 		}
-		return p, http.StatusBadRequest, map[string]any{"error": "invalid JSON body", "code": "invalid_json"}
+		p.values.Coat = coat
 	}
-	if rawMap == nil {
-		return p, http.StatusBadRequest, map[string]any{"error": "JSON object required", "code": "invalid_json"}
+	if p.fields["phrase_pack"] {
+		pack, err := NormalizeThinkingPhrasePack(p.values.PhrasePack)
+		if err != nil {
+			return map[string]any{"error": err.Error(), "code": "phrase_pack_invalid", "allowed": validThinkingPhrasePackIDs}
+		}
+		p.values.PhrasePack = pack
 	}
-	var trailing any
-	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
-		return p, http.StatusBadRequest, map[string]any{"error": "unexpected trailing JSON data", "code": "invalid_json"}
+	if p.fields["phrase_custom"] {
+		p.values.PhraseCustom = NormalizeThinkingPhraseCustom(p.values.PhraseCustom)
 	}
-
-	isJSONNull := func(raw json.RawMessage) bool {
-		return bytes.Equal(bytes.TrimSpace(raw), []byte("null"))
-	}
-
-	for key, rawVal := range rawMap {
-		switch key {
-		case "coat":
-			if isJSONNull(rawVal) {
-				return p, http.StatusBadRequest, map[string]any{"error": "coat must be a string", "code": "coat_invalid"}
-			}
-			var s string
-			if err := json.Unmarshal(rawVal, &s); err != nil {
-				return p, http.StatusBadRequest, map[string]any{"error": "coat must be a string", "code": "coat_invalid"}
-			}
-			norm, err := NormalizeCoat(s)
-			if err != nil {
-				return p, http.StatusBadRequest, map[string]any{
-					"error":   err.Error(),
-					"code":    "coat_invalid",
-					"allowed": validCoatIDs,
-				}
-			}
-			p.coat = newString(norm)
-			p.hasAnyField = true
-		case "phrase_pack":
-			if isJSONNull(rawVal) {
-				return p, http.StatusBadRequest, map[string]any{"error": "phrase_pack must be a string", "code": "phrase_pack_invalid"}
-			}
-			var s string
-			if err := json.Unmarshal(rawVal, &s); err != nil {
-				return p, http.StatusBadRequest, map[string]any{"error": "phrase_pack must be a string", "code": "phrase_pack_invalid"}
-			}
-			norm, err := NormalizeThinkingPhrasePack(s)
-			if err != nil {
-				return p, http.StatusBadRequest, map[string]any{
-					"error":   err.Error(),
-					"code":    "phrase_pack_invalid",
-					"allowed": validThinkingPhrasePackIDs,
-				}
-			}
-			p.phrasePack = newString(norm)
-			p.hasAnyField = true
-		case "phrase_custom":
-			if isJSONNull(rawVal) {
-				return p, http.StatusBadRequest, map[string]any{"error": "phrase_custom must be a string", "code": "phrase_custom_invalid"}
-			}
-			var s string
-			if err := json.Unmarshal(rawVal, &s); err != nil {
-				return p, http.StatusBadRequest, map[string]any{"error": "phrase_custom must be a string", "code": "phrase_custom_invalid"}
-			}
-			norm := NormalizeThinkingPhraseCustom(s)
-			p.phraseCustom = newString(norm)
-			p.hasAnyField = true
-		case "delegate_decision_enabled":
-			if isJSONNull(rawVal) {
-				return p, http.StatusBadRequest, map[string]any{"error": "delegate_decision_enabled must be a boolean", "code": "delegate_decision_enabled_invalid"}
-			}
-			var b bool
-			if err := json.Unmarshal(rawVal, &b); err != nil {
-				return p, http.StatusBadRequest, map[string]any{"error": "delegate_decision_enabled must be a boolean", "code": "delegate_decision_enabled_invalid"}
-			}
-			p.delegateDecisionEnabled = newBool(b)
-			p.hasAnyField = true
-		case "delegate_decision_label":
-			if isJSONNull(rawVal) {
-				return p, http.StatusBadRequest, map[string]any{"error": "delegate_decision_label must be a string", "code": "delegate_decision_label_invalid"}
-			}
-			var s string
-			if err := json.Unmarshal(rawVal, &s); err != nil {
-				return p, http.StatusBadRequest, map[string]any{"error": "delegate_decision_label must be a string", "code": "delegate_decision_label_invalid"}
-			}
-			norm, err := NormalizeDelegateDecisionLabel(s)
-			if err != nil {
-				return p, http.StatusBadRequest, map[string]any{
-					"error":   "delegate_decision_label_invalid",
-					"code":    "delegate_decision_label_invalid",
-					"message": err.Error(),
-					"max":     MaxDelegateDecisionLabelRunes,
-				}
-			}
-			p.delegateDecisionLabel = newString(norm)
-			p.hasAnyField = true
-		case "composer_dispatch_bar_enabled":
-			if isJSONNull(rawVal) {
-				return p, http.StatusBadRequest, map[string]any{"error": "composer_dispatch_bar_enabled must be a boolean", "code": "composer_dispatch_bar_enabled_invalid"}
-			}
-			var b bool
-			if err := json.Unmarshal(rawVal, &b); err != nil {
-				return p, http.StatusBadRequest, map[string]any{"error": "composer_dispatch_bar_enabled must be a boolean", "code": "composer_dispatch_bar_enabled_invalid"}
-			}
-			p.composerDispatchBarEnabled = newBool(b)
-			p.hasAnyField = true
-		case "reset":
-			if isJSONNull(rawVal) {
-				return p, http.StatusBadRequest, map[string]any{"error": "reset must be a boolean", "code": "invalid_field"}
-			}
-			var b bool
-			if err := json.Unmarshal(rawVal, &b); err != nil {
-				return p, http.StatusBadRequest, map[string]any{"error": "reset must be a boolean", "code": "invalid_field"}
-			}
-			p.reset = b
-			if b {
-				p.hasAnyField = true
-			}
-		default:
-			return p, http.StatusBadRequest, map[string]any{
-				"error": fmt.Sprintf("unknown ui-prefs field %q", key),
-				"code":  "unknown_field",
-				"field": key,
+	if p.fields["delegate_decision_label"] {
+		label, err := NormalizeDelegateDecisionLabel(*p.values.DelegateDecisionLabel)
+		if err != nil {
+			return map[string]any{
+				"error":   "delegate_decision_label_invalid",
+				"code":    "delegate_decision_label_invalid",
+				"message": err.Error(),
+				"max":     MaxDelegateDecisionLabelRunes,
 			}
 		}
+		p.values.DelegateDecisionLabel = newString(label)
 	}
-	return p, 0, nil
+	return nil
 }
 
 func (s *Server) patchUIPrefs(w http.ResponseWriter, r *http.Request) {
-	sp := s.sup
-	if sp == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "ui prefs unavailable"})
-		return
-	}
-	patch, errStatus, errBody := decodeUIPrefsPatch(r, w)
-	if errStatus != 0 {
-		writeJSON(w, errStatus, errBody)
-		return
-	}
-	if !patch.hasAnyField {
-		sp.mu.Lock()
-		view := sp.st.Settings.uiPrefsView()
-		sp.mu.Unlock()
-		writeJSON(w, http.StatusOK, view)
-		return
-	}
-
-	sp.mu.Lock()
-	if patch.reset {
-		sp.st.Settings.Coat = DefaultCoatID
-		sp.st.Settings.PhrasePack = DefaultThinkingPackID
-		sp.st.Settings.PhraseCustom = ""
-		sp.st.Settings.DelegateDecisionEnabled = newBool(true)
-		sp.st.Settings.DelegateDecisionLabel = newString("")
-		sp.st.Settings.ComposerDispatchBarEnabled = false
-	}
-	if patch.coat != nil {
-		sp.st.Settings.Coat = *patch.coat
-	}
-	if patch.phrasePack != nil {
-		sp.st.Settings.PhrasePack = *patch.phrasePack
-	}
-	if patch.phraseCustom != nil {
-		sp.st.Settings.PhraseCustom = *patch.phraseCustom
-	}
-	if patch.delegateDecisionEnabled != nil {
-		sp.st.Settings.DelegateDecisionEnabled = newBool(*patch.delegateDecisionEnabled)
-	}
-	if patch.delegateDecisionLabel != nil {
-		sp.st.Settings.DelegateDecisionLabel = newString(*patch.delegateDecisionLabel)
-	}
-	if patch.composerDispatchBarEnabled != nil {
-		sp.st.Settings.ComposerDispatchBarEnabled = *patch.composerDispatchBarEnabled
-	}
-	sp.st.Settings.bumpUIPrefsUpdatedAt(sp.now())
-	sp.changedLocked()
-	view := sp.st.Settings.uiPrefsView()
-	sp.mu.Unlock()
-
-	if err := sp.flushErr(); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "persist ui prefs failed"})
-		return
-	}
-	w.Header().Set("Cache-Control", "no-cache")
-	writeJSON(w, http.StatusOK, view)
+	s.handleSettingsPatch(w, r, legacyPatchUIPrefs)
 }

@@ -783,27 +783,16 @@ const sandbox = {
   fetch: async (url, init = {}) => {
     const body = init.body ? JSON.parse(init.body) : null;
     fetchCalls.push({ url: String(url), method: init.method || "GET", body });
-    if (String(url).includes("/api/ui-prefs")) {
+    if (String(url) === "/api/super/settings") {
       if (typeof body?.delegate_decision_enabled === "boolean") srvEnabled = body.delegate_decision_enabled;
       if (typeof body?.delegate_decision_label === "string") srvLabel = body.delegate_decision_label;
+      const settings = { delegate_decision_enabled: srvEnabled, delegate_decision_label: srvLabel };
       return {
         ok: true, status: 200, headers: { get: () => "application/json" },
         text: async () => JSON.stringify({
-          coat: "border-collie",
-          phrase_pack: "collie",
-          phrase_custom: "",
-          delegate_decision_enabled: srvEnabled,
-          delegate_decision_label: srvLabel,
-          updated_at: 1000,
+          settings,
+          ui_prefs: { ...settings, updated_at: 1000 },
         }),
-      };
-    }
-    if (String(url).includes("/api/super/settings")) {
-      if (typeof body?.delegate_decision_enabled === "boolean") srvEnabled = body.delegate_decision_enabled;
-      if (typeof body?.delegate_decision_label === "string") srvLabel = body.delegate_decision_label;
-      return {
-        ok: true, status: 200, headers: { get: () => "application/json" },
-        text: async () => JSON.stringify({ settings: { delegate_decision_enabled: srvEnabled, delegate_decision_label: srvLabel } }),
       };
     }
     if (String(url).includes("/api/state")) {
@@ -859,7 +848,9 @@ sandbox.CollieI18n.setLang("zh");
   fetchCalls = [];
   const okSave = await T.saveDelegateDecisionLabel("  从第一性原理出发  ", { explicit: true });
   assert.equal(okSave, true);
-  assert.ok(fetchCalls.some((c) => c.url.includes("/api/ui-prefs") && c.method === "PATCH" && c.body?.delegate_decision_label === "从第一性原理出发"));
+  assert.deepEqual(fetchCalls.filter((c) => c.method === "PATCH"), [
+    { url: "/api/super/settings", method: "PATCH", body: { delegate_decision_label: "从第一性原理出发" } },
+  ]);
   assert.equal(T.delegateDecisionLabel(), "从第一性原理出发");
   assert.equal(storage.get("collie.delegateDecisionLabel"), JSON.stringify("从第一性原理出发"));
   const sigAfter = T.replyOptsSig(card, 0, [card], new Set(["e1"]));

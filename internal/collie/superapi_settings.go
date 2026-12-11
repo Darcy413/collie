@@ -1,10 +1,15 @@
 package collie
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
+	"reflect"
 	"strings"
 	"time"
 )
@@ -22,191 +27,261 @@ func (s *Server) superSettings(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+type settingsWriteMode int
+
+const (
+	patchSettings settingsWriteMode = iota
+	legacyPostSettings
+	legacyPatchUIPrefs
+)
+
+// settingsPatch carries typed values and their top-level field presence.
+// Use the Settings JSON tags for both decoding and applying these values.
+type settingsPatch struct {
+	values        Settings
+	fields        map[string]bool
+	clearFallback bool
+	resetUIPrefs  bool
+	touchUIPrefs  bool
+}
+
+var settingsFieldIndexes = func() map[string]int {
+	fields := map[string]int{}
+	typ := reflect.TypeFor[Settings]()
+	for i := range typ.NumField() {
+		name, _, _ := strings.Cut(typ.Field(i).Tag.Get("json"), ",")
+		if name != "" && name != "-" && name != "ui_prefs_updated_at" && name != "reply_words" {
+			fields[name] = i
+		}
+	}
+	return fields
+}()
+
+func (p settingsPatch) merge(prev Settings) Settings {
+	if p.resetUIPrefs {
+		prev.Coat = DefaultCoatID
+		prev.PhrasePack = DefaultThinkingPackID
+		prev.PhraseCustom = ""
+		prev.DelegateDecisionEnabled = newBool(true)
+		prev.DelegateDecisionLabel = newString("")
+		prev.ComposerDispatchBarEnabled = false
+	}
+	next := reflect.ValueOf(&prev).Elem()
+	values := reflect.ValueOf(p.values)
+	for name := range p.fields {
+		i := settingsFieldIndexes[name]
+		next.Field(i).Set(values.Field(i))
+	}
+	return prev
+}
+
+// PATCH accepts a JSON object of top-level Settings fields. Object and array
+// values replace the named field as a unit. Use explicit empty values to clear
+// fields (e.g. "" or {}); omitted fields are kept and null is rejected.
+// Like POST, this route requires an owner credential or a paired browser.
+func (s *Server) superPatchSettings(w http.ResponseWriter, r *http.Request) {
+	s.handleSettingsPatch(w, r, patchSettings)
+}
+
 func (s *Server) superSaveSettings(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Settings                *Settings `json:"settings"`
-		ClearFallback           bool      `json:"clear_fallback,omitempty"`
-		AutoUpdate              *bool     `json:"auto_update,omitempty"`
-		DelegateDecisionEnabled *bool     `json:"delegate_decision_enabled,omitempty"`
-		DelegateDecisionLabel   *string   `json:"delegate_decision_label,omitempty"`
+		ClearFallback           bool      `json:"clear_fallback"`
+		AutoUpdate              *bool     `json:"auto_update"`
+		DelegateDecisionEnabled *bool     `json:"delegate_decision_enabled"`
+		DelegateDecisionLabel   *string   `json:"delegate_decision_label"`
 	}
 	if !decode(w, r, &body) {
 		return
 	}
-	var normalizedDelegateLabel *string
-	if body.DelegateDecisionLabel != nil {
-		lbl, err := NormalizeDelegateDecisionLabel(*body.DelegateDecisionLabel)
-		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{
-				"error":   "delegate_decision_label_invalid",
-				"code":    "delegate_decision_label_invalid",
-				"message": err.Error(),
-				"max":     MaxDelegateDecisionLabelRunes,
-			})
-			return
-		}
-		normalizedDelegateLabel = newString(lbl)
-	} else if body.Settings != nil && body.Settings.DelegateDecisionLabel != nil {
-		lbl, err := NormalizeDelegateDecisionLabel(*body.Settings.DelegateDecisionLabel)
-		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{
-				"error":   "delegate_decision_label_invalid",
-				"code":    "delegate_decision_label_invalid",
-				"message": err.Error(),
-				"max":     MaxDelegateDecisionLabelRunes,
-			})
-			return
-		}
-		normalizedDelegateLabel = newString(lbl)
-	}
-	sp := s.sup
+
+	// Keep the legacy settings envelope's replacement semantics for ordinary
+	// settings. Optional pointers omitted by older clients retain their values.
+	patch := settingsPatch{fields: map[string]bool{}}
 	if body.Settings != nil {
-		wantDefaultWeb := strings.ToLower(strings.TrimSpace(body.Settings.DefaultWebPlugin))
-		body.Settings.DefaultWebPlugin = wantDefaultWeb
-		if wantDefaultWeb != "" {
-			if err := validateLocalPluginID(wantDefaultWeb); err != nil {
-				writeJSON(w, http.StatusBadRequest, map[string]any{
-					"error": "invalid default_web_plugin: " + err.Error(),
-					"code":  "invalid_default_web_plugin",
-				})
+		patch.values = *body.Settings
+		values := reflect.ValueOf(patch.values)
+		for name, i := range settingsFieldIndexes {
+			field := values.Field(i)
+			if !isUIPrefField(name) && (field.Kind() != reflect.Pointer || !field.IsNil()) {
+				patch.fields[name] = true
+			}
+		}
+		patch.clearFallback = body.ClearFallback
+	}
+	if body.AutoUpdate != nil {
+		patch.values.AutoUpdate = body.AutoUpdate
+		patch.fields["auto_update"] = true
+	}
+	if body.DelegateDecisionEnabled != nil {
+		patch.values.DelegateDecisionEnabled = body.DelegateDecisionEnabled
+	}
+	if body.DelegateDecisionLabel != nil {
+		patch.values.DelegateDecisionLabel = body.DelegateDecisionLabel
+	}
+	if patch.values.DelegateDecisionEnabled != nil {
+		patch.fields["delegate_decision_enabled"] = true
+	}
+	if patch.values.DelegateDecisionLabel != nil {
+		patch.fields["delegate_decision_label"] = true
+	}
+	patch.touchUIPrefs = body.DelegateDecisionEnabled != nil || body.DelegateDecisionLabel != nil
+	s.writeSettings(w, patch, legacyPostSettings)
+}
+
+func (s *Server) handleSettingsPatch(w http.ResponseWriter, r *http.Request, mode settingsWriteMode) {
+	if s.sup == nil {
+		message := "settings unavailable"
+		if mode == legacyPatchUIPrefs {
+			message = "ui prefs unavailable"
+		}
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": message})
+		return
+	}
+	limit := int64(1 << 20)
+	if mode == legacyPatchUIPrefs {
+		limit = uiPrefsMaxBodyBytes
+	}
+	raw := decodeSettingsPatch(w, r, limit)
+	if raw == nil {
+		return
+	}
+
+	patch := settingsPatch{fields: map[string]bool{}}
+	if mode == legacyPatchUIPrefs {
+		if v, ok := raw["reset"]; ok {
+			var reset *bool
+			if json.Unmarshal(v, &reset) != nil || reset == nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "reset must be a boolean", "code": "invalid_field"})
 				return
 			}
-			if wantDefaultWeb != sp.defaultWebPlugin() && sp.plugins != nil {
-				if err := sp.plugins.ValidateDefaultWebPlugin(wantDefaultWeb); err != nil {
-					writeJSON(w, http.StatusBadRequest, map[string]any{
-						"error": err.Error(),
-						"code":  "invalid_default_web_plugin",
-					})
-					return
-				}
+			patch.resetUIPrefs = *reset
+			patch.touchUIPrefs = *reset
+			delete(raw, "reset")
+		}
+	} else if v, ok := raw["clear_fallback"]; ok {
+		var clear *bool
+		if json.Unmarshal(v, &clear) != nil || clear == nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "clear_fallback must be a boolean", "code": "invalid_field"})
+			return
+		}
+		patch.clearFallback = *clear
+		delete(raw, "clear_fallback")
+	}
+
+	values := reflect.ValueOf(&patch.values).Elem()
+	for name, rawValue := range raw {
+		i, known := settingsFieldIndexes[name]
+		uiField := isUIPrefField(name)
+		if !known || (mode == legacyPatchUIPrefs && !uiField) {
+			label := "settings"
+			if mode == legacyPatchUIPrefs {
+				label = "ui-prefs"
+			}
+			writeJSON(w, http.StatusBadRequest, map[string]any{
+				"error": fmt.Sprintf("unknown %s field %q", label, name),
+				"code":  "unknown_field",
+				"field": name,
+			})
+			return
+		}
+		field := values.Field(i)
+		if bytes.Equal(rawValue, []byte("null")) || json.Unmarshal(rawValue, field.Addr().Interface()) != nil {
+			errBody := map[string]any{
+				"error": fmt.Sprintf("invalid value for %q", name),
+				"code":  "invalid_field",
+				"field": name,
+			}
+			if uiField {
+				errBody = invalidUIPrefType(name, field.Type())
+			}
+			writeJSON(w, http.StatusBadRequest, errBody)
+			return
+		}
+		patch.fields[name] = true
+		patch.touchUIPrefs = patch.touchUIPrefs || uiField
+	}
+	s.writeSettings(w, patch, mode)
+}
+
+func decodeSettingsPatch(w http.ResponseWriter, r *http.Request, limit int64) map[string]json.RawMessage {
+	if r.Body == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON body", "code": "invalid_json"})
+		return nil
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
+	var raw map[string]json.RawMessage
+	if err := dec.Decode(&raw); err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"error": "request body too large", "code": "body_too_large"})
+		} else {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON body", "code": "invalid_json"})
+		}
+		return nil
+	}
+	if raw == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "JSON object required", "code": "invalid_json"})
+		return nil
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "unexpected trailing JSON data", "code": "invalid_json"})
+		return nil
+	}
+	return raw
+}
+
+func (s *Server) writeSettings(w http.ResponseWriter, patch settingsPatch, mode settingsWriteMode) {
+	if errBody := patch.normalizeUIPrefs(); errBody != nil {
+		writeJSON(w, http.StatusBadRequest, errBody)
+		return
+	}
+	if patch.fields["engine_overrides"] {
+		ov, err := normalizeAndValidateEngineOverrides(patch.values.EngineOverrides)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "code": "invalid_engine_override"})
+			return
+		}
+		patch.values.EngineOverrides = ov
+	}
+	if patch.fields["reply_chars"] {
+		patch.values.migrateReply()
+	}
+	patch.values.normalizeRoutines(Settings{})
+	if patch.fields["default_web_plugin"] {
+		id := strings.ToLower(strings.TrimSpace(patch.values.DefaultWebPlugin))
+		patch.values.DefaultWebPlugin = id
+		if id != "" {
+			if err := s.validateDefaultWebPlugin(id); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "code": "invalid_default_web_plugin"})
+				return
 			}
 		}
 	}
+
+	sp := s.sup
 	var resolvedSwitchIDs []string
 	var resolvedSwitchSummary string
 	var syncMgr *IntegrationManager
 	var wakeRouter bool
-	var autoUpdateDisabled bool
-	var autoUpdateEnabledNow bool
 	sp.mu.Lock()
-	prevAutoUpdate := sp.st.Settings.autoUpdateEnabled()
-	if body.Settings != nil {
-		prev := sp.st.Settings
+	prev := sp.st.Settings
+	ns := patch.merge(prev)
+	s.normalizeSettingsPatch(&ns, prev, patch.fields)
+	if patch.touchUIPrefs || ns.delegateDecisionEnabled() != prev.delegateDecisionEnabled() ||
+		ns.delegateDecisionLabel() != prev.delegateDecisionLabel() {
+		ns.bumpUIPrefsUpdatedAt(sp.now())
+	}
+
+	dirty := len(patch.fields) != 0 || patch.clearFallback || patch.resetUIPrefs
+	if dirty {
 		effPrev := sp.effectiveRouterSettingsLocked()
-		ns := *body.Settings
-		if body.AutoUpdate != nil {
-			ns.AutoUpdate = newBool(*body.AutoUpdate)
-		} else if ns.AutoUpdate == nil {
-			ns.AutoUpdate = newBool(prev.autoUpdateEnabled())
-		} else {
-			ns.AutoUpdate = newBool(*ns.AutoUpdate)
-		}
-		if body.DelegateDecisionEnabled != nil {
-			ns.DelegateDecisionEnabled = newBool(*body.DelegateDecisionEnabled)
-		} else if ns.DelegateDecisionEnabled == nil {
-			ns.DelegateDecisionEnabled = newBool(prev.delegateDecisionEnabled())
-		} else {
-			ns.DelegateDecisionEnabled = newBool(*ns.DelegateDecisionEnabled)
-		}
-		if normalizedDelegateLabel != nil {
-			ns.DelegateDecisionLabel = newString(*normalizedDelegateLabel)
-		} else {
-			ns.DelegateDecisionLabel = newString(prev.delegateDecisionLabel())
-		}
-		ns.Coat = prev.Coat
-		ns.PhrasePack = prev.PhrasePack
-		ns.PhraseCustom = prev.PhraseCustom
-		ns.ComposerDispatchBarEnabled = prev.ComposerDispatchBarEnabled
-		ns.UIPrefsUpdatedAt = prev.UIPrefsUpdatedAt
-		if body.DelegateDecisionEnabled != nil || body.DelegateDecisionLabel != nil ||
-			ns.delegateDecisionEnabled() != prev.delegateDecisionEnabled() ||
-			ns.delegateDecisionLabel() != prev.delegateDecisionLabel() {
-			ns.bumpUIPrefsUpdatedAt(sp.now())
-		}
-		ov, ovErr := normalizeAndValidateEngineOverrides(ns.EngineOverrides)
-		if ovErr != nil {
-			sp.mu.Unlock()
-			writeJSON(w, http.StatusBadRequest, map[string]any{
-				"error": ovErr.Error(),
-				"code":  "invalid_engine_override",
-			})
-			return
-		}
-		ns.EngineOverrides = ov
-		ns.RouterKind = normalizeRouterWebKind(ns.RouterKind)
-		if canon, ok := kinds[ns.RouterKind]; !ok || !isRouterKind(canon) {
-			if p := s.localStandalonePlugin(ns.RouterKind); p != nil {
-				ns.RouterKind = p.ID
-			} else {
-				ns.RouterKind = sp.st.Settings.RouterKind
-			}
-		}
-		ns.RouterFallbackKind = normalizeRouterWebKind(ns.RouterFallbackKind)
-		if ns.RouterFallbackKind != "" {
-			if canon, ok := kinds[ns.RouterFallbackKind]; !ok || !isRouterKind(canon) {
-				if p := s.localStandalonePlugin(ns.RouterFallbackKind); p != nil {
-					ns.RouterFallbackKind = p.ID
-				} else {
-					ns.RouterFallbackKind = ""
-				}
-			}
-		}
-		if _, ok := kinds[ns.WorkerKind]; !ok {
-			wk := strings.ToLower(strings.TrimSpace(ns.WorkerKind))
-			if p := s.localStandalonePlugin(wk); p != nil {
-				ns.WorkerKind = p.ID
-			} else if ns.WorkerMachine != "" && pluginIDRe.MatchString(wk) && !pluginReservedID[wk] {
-				ns.WorkerKind = wk
-			} else {
-				ns.WorkerKind = sp.st.Settings.WorkerKind
-			}
-		}
-		if ns.NotifyLevel != "normal" {
-			ns.NotifyLevel = "quiet"
-		}
-		for _, p := range []*string{&ns.RouterModel, &ns.RouterEffort, &ns.RouterFallbackModel, &ns.WorkerModel, &ns.WorkerEffort} {
-			if *p = strings.TrimSpace(*p); !modelNameRe.MatchString(*p) {
-				*p = ""
-			}
-		}
-		if ns.RouterFallbackKind == "" {
-			ns.RouterFallbackModel = ""
-		}
-		ns.RouterEffort = effectiveEffort(ns.RouterKind, ns.RouterModel, ns.RouterEffort)
-		ns.WorkerEffort = effectiveEffort(ns.WorkerKind, ns.WorkerModel, ns.WorkerEffort)
-		ns.migrateReply()
-		if ns.DreamAt != "off" {
-			var h, m int
-			if _, err := fmt.Sscanf(ns.DreamAt, "%d:%d", &h, &m); err != nil || h < 0 || h > 23 || m < 0 || m > 59 {
-				ns.DreamAt = ""
-			} else {
-				ns.DreamAt = fmt.Sprintf("%02d:%02d", h, m)
-			}
-		}
-		ns.normalizeRoutines(prev)
-		if ns.RotatePct > 95 || (ns.RotatePct > 0 && ns.RotatePct < 20) {
-			ns.RotatePct = 0
-		} else if ns.RotatePct < 0 {
-			ns.RotatePct = -1
-		}
-		if ns.WorkerIdleGCMinutes < 0 {
-			ns.WorkerIdleGCMinutes = -1
-		}
-		if ns.WorkerMaxLivePerMachine < 0 {
-			ns.WorkerMaxLivePerMachine = -1
-		}
-		ns.WorkerMachine = s.machineByName(ns.WorkerMachine)
-		if ns.WorkerMachine == "" {
-			// Paths on other computers are resolved there, against their home.
-			ns.WorkerCwd = s.expand(ns.WorkerCwd)
-		} else if ns.WorkerCwd == "" {
-			ns.WorkerCwd = "~"
-		}
 		routerPrimaryChanged := ns.RouterKind != prev.RouterKind || ns.RouterModel != prev.RouterModel || ns.RouterEffort != prev.RouterEffort
 		if ns.RouterKind != prev.RouterKind {
 			sp.pendingEngineSwitch = nil
 		}
-		if routerPrimaryChanged || body.ClearFallback {
+		if routerPrimaryChanged || patch.clearFallback {
 			sp.clearRouterFallbackLocked()
 			sp.routerErr = nil
 			sp.routerLaunchAt = time.Time{}
@@ -219,12 +294,8 @@ func (s *Server) superSaveSettings(w http.ResponseWriter, r *http.Request) {
 		// If a pre-upgrade router is already running without a saved router_launch
 		// snapshot, remember the settings it was running with so changes to
 		// router_args or ask_permissions also surface router.pending accurately.
-		effNext := ns
-		if fb := sp.routerFallbackLocked(); fb != nil && fb.Active && strings.TrimSpace(fb.ToKind) != "" {
-			effNext.RouterKind = fb.ToKind
-			effNext.RouterModel = fb.ToModel
-			effNext.RouterEffort = fallbackRouterEffort(fb.ToKind, fb.ToModel, ns.RouterEffort)
-		}
+		sp.st.Settings = ns
+		effNext := sp.effectiveRouterSettingsLocked()
 		if !routerLaunchEqual(routerLaunchOf(effPrev), routerLaunchOf(effNext)) {
 			sp.pendingHandoverRetryAfter = time.Time{}
 			wakeRouter = true
@@ -239,33 +310,26 @@ func (s *Server) superSaveSettings(w http.ResponseWriter, r *http.Request) {
 		if prev.Paused && !ns.Paused {
 			wakeRouter = true
 		}
-		sp.st.Settings = ns
-	} else {
-		if body.AutoUpdate != nil {
-			sp.st.Settings.AutoUpdate = newBool(*body.AutoUpdate)
-		}
-		if body.DelegateDecisionEnabled != nil {
-			sp.st.Settings.DelegateDecisionEnabled = newBool(*body.DelegateDecisionEnabled)
-		}
-		if normalizedDelegateLabel != nil {
-			sp.st.Settings.DelegateDecisionLabel = newString(*normalizedDelegateLabel)
-		}
-		if body.DelegateDecisionEnabled != nil || normalizedDelegateLabel != nil {
-			sp.st.Settings.bumpUIPrefsUpdatedAt(sp.now())
-		}
+		sp.changedLocked()
 	}
-	nextAutoUpdate := sp.st.Settings.autoUpdateEnabled()
-	if prevAutoUpdate && !nextAutoUpdate {
-		autoUpdateDisabled = true
-	} else if !prevAutoUpdate && nextAutoUpdate {
-		autoUpdateEnabledNow = true
+	prevAutoUpdate, nextAutoUpdate := prev.autoUpdateEnabled(), ns.autoUpdateEnabled()
+	if !prevAutoUpdate && nextAutoUpdate {
 		sp.resetAutoUpdateBackoffLocked()
 	}
-	sp.changedLocked()
-	respSettings := sp.settingsSnapshotLocked()
+	var respSettings Settings
+	var uiPrefs UIPrefsView
+	if mode != legacyPatchUIPrefs {
+		respSettings = sp.settingsSnapshotLocked()
+	}
+	if mode != legacyPostSettings {
+		uiPrefs = ns.uiPrefsView()
+	}
 	sp.mu.Unlock()
-	if body.Settings != nil {
-		// ROUTER.md quotes some settings (reply length, where workers go).
+
+	if patch.fields["reply_chars"] || patch.fields["worker_kind"] || patch.fields["worker_cwd"] ||
+		patch.fields["worker_machine"] || patch.fields["worker_model"] || patch.fields["worker_effort"] ||
+		patch.fields["ask_permissions"] {
+		// ROUTER.md quotes the reply length, worker defaults, and permission mode.
 		if err := sp.writeRouterFiles(); err != nil {
 			log.Printf("router files: %v", err)
 		}
@@ -273,9 +337,9 @@ func (s *Server) superSaveSettings(w http.ResponseWriter, r *http.Request) {
 	if wakeRouter {
 		sp.wakeRouterLoop()
 	}
-	if autoUpdateDisabled {
+	if prevAutoUpdate && !nextAutoUpdate {
 		sp.cancelPendingUpdate(true, false)
-	} else if autoUpdateEnabledNow {
+	} else if !prevAutoUpdate && nextAutoUpdate {
 		sp.wakeAutoUpdate()
 	}
 	if syncMgr != nil && len(resolvedSwitchIDs) > 0 {
@@ -284,5 +348,128 @@ func (s *Server) superSaveSettings(w http.ResponseWriter, r *http.Request) {
 			go syncMgr.SyncResolved(context.Background(), rid, resolvedSwitchSummary, "")
 		}
 	}
-	writeJSON(w, 200, map[string]any{"settings": respSettings})
+	if mode != legacyPostSettings && dirty {
+		if err := sp.flushErr(); err != nil {
+			message := "persist settings failed"
+			if mode == legacyPatchUIPrefs {
+				message = "persist ui prefs failed"
+			}
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": message})
+			return
+		}
+	}
+	switch mode {
+	case legacyPatchUIPrefs:
+		if dirty {
+			w.Header().Set("Cache-Control", "no-cache")
+		}
+		writeJSON(w, http.StatusOK, uiPrefs)
+	case legacyPostSettings:
+		writeJSON(w, http.StatusOK, map[string]any{"settings": respSettings})
+	default:
+		writeJSON(w, http.StatusOK, map[string]any{"settings": respSettings, "ui_prefs": uiPrefs})
+	}
+}
+
+func (s *Server) validateDefaultWebPlugin(id string) error {
+	sp := s.sup
+	if sp.plugins != nil && id != sp.defaultWebPlugin() {
+		return sp.plugins.ValidateDefaultWebPlugin(id)
+	}
+	if err := validateLocalPluginID(id); err != nil {
+		return fmt.Errorf("invalid default_web_plugin: %w", err)
+	}
+	return nil
+}
+
+// Normalize the supplied fields against the merged settings, including the
+// engine/model and machine/path pairs. This runs under the settings lock.
+func (s *Server) normalizeSettingsPatch(ns *Settings, prev Settings, fields map[string]bool) {
+	if fields["router_kind"] {
+		ns.RouterKind = s.settingsRouterKind(ns.RouterKind, prev.RouterKind)
+	}
+	if fields["router_fallback_kind"] {
+		ns.RouterFallbackKind = s.settingsRouterKind(ns.RouterFallbackKind, "")
+	}
+	if fields["worker_kind"] {
+		if _, ok := kinds[ns.WorkerKind]; !ok {
+			wk := strings.ToLower(strings.TrimSpace(ns.WorkerKind))
+			if p := s.localStandalonePlugin(wk); p != nil {
+				ns.WorkerKind = p.ID
+			} else if ns.WorkerMachine != "" && pluginIDRe.MatchString(wk) && !pluginReservedID[wk] {
+				ns.WorkerKind = wk
+			} else {
+				ns.WorkerKind = prev.WorkerKind
+			}
+		}
+	}
+	if fields["notify_level"] && ns.NotifyLevel != "normal" {
+		ns.NotifyLevel = "quiet"
+	}
+	for name, v := range map[string]*string{
+		"router_model": &ns.RouterModel, "router_effort": &ns.RouterEffort,
+		"router_fallback_model": &ns.RouterFallbackModel,
+		"worker_model":          &ns.WorkerModel, "worker_effort": &ns.WorkerEffort,
+	} {
+		if fields[name] {
+			if *v = strings.TrimSpace(*v); !modelNameRe.MatchString(*v) {
+				*v = ""
+			}
+		}
+	}
+	if fields["router_fallback_model"] && ns.RouterFallbackKind == "" {
+		ns.RouterFallbackModel = ""
+	}
+	if fields["router_effort"] {
+		ns.RouterEffort = effectiveEffort(ns.RouterKind, ns.RouterModel, ns.RouterEffort)
+	}
+	if fields["worker_effort"] {
+		ns.WorkerEffort = effectiveEffort(ns.WorkerKind, ns.WorkerModel, ns.WorkerEffort)
+	}
+	if fields["dream_at"] && ns.DreamAt != "off" {
+		var h, m int
+		if _, err := fmt.Sscanf(ns.DreamAt, "%d:%d", &h, &m); err != nil || h < 0 || h > 23 || m < 0 || m > 59 {
+			ns.DreamAt = ""
+		} else {
+			ns.DreamAt = fmt.Sprintf("%02d:%02d", h, m)
+		}
+	}
+	if fields["rotate_pct"] {
+		if ns.RotatePct > 95 || (ns.RotatePct > 0 && ns.RotatePct < 20) {
+			ns.RotatePct = 0
+		} else if ns.RotatePct < 0 {
+			ns.RotatePct = -1
+		}
+	}
+	if fields["worker_idle_gc_minutes"] && ns.WorkerIdleGCMinutes < 0 {
+		ns.WorkerIdleGCMinutes = -1
+	}
+	if fields["worker_max_live_per_machine"] && ns.WorkerMaxLivePerMachine < 0 {
+		ns.WorkerMaxLivePerMachine = -1
+	}
+	if fields["worker_machine"] {
+		ns.WorkerMachine = s.machineByName(ns.WorkerMachine)
+	}
+	if fields["worker_cwd"] {
+		if ns.WorkerMachine == "" {
+			// Paths on other computers are resolved there, against their home.
+			ns.WorkerCwd = s.expand(ns.WorkerCwd)
+		} else if ns.WorkerCwd == "" {
+			ns.WorkerCwd = "~"
+		}
+	}
+}
+
+func (s *Server) settingsRouterKind(raw, fallback string) string {
+	kind := normalizeRouterWebKind(raw)
+	if kind == "" {
+		return fallback
+	}
+	if canon, ok := kinds[kind]; ok && isRouterKind(canon) {
+		return kind
+	}
+	if p := s.localStandalonePlugin(kind); p != nil {
+		return p.ID
+	}
+	return fallback
 }
