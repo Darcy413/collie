@@ -397,9 +397,6 @@ func (sp *Super) loadRoutineStateLocked(kind string) routineState {
 			return cloneRoutineState(*rs)
 		}
 	}
-	if kind == routineProactiveCheckin && sp.proactiveState != nil {
-		return cloneRoutineState(*sp.proactiveState)
-	}
 	if sp.st == nil {
 		return routineState{}
 	}
@@ -417,10 +414,6 @@ func (sp *Super) loadRoutineStateLocked(kind string) routineState {
 		sp.routineStates = map[string]*routineState{}
 	}
 	sp.routineStates[kind] = &cp
-	if kind == routineProactiveCheckin && sp.proactiveState == nil {
-		pc := cloneRoutineState(rs)
-		sp.proactiveState = &pc
-	}
 	return cloneRoutineState(rs)
 }
 
@@ -432,18 +425,10 @@ func (sp *Super) loadRoutineState(kind string) routineState {
 
 func (sp *Super) saveRoutineStateLocked(kind string, rs routineState) {
 	cp := cloneRoutineState(rs)
-	if sp.routineDates == nil {
-		sp.routineDates = map[string]string{}
-	}
-	sp.routineDates[kind] = cp.Date
 	if sp.routineStates == nil {
 		sp.routineStates = map[string]*routineState{}
 	}
 	sp.routineStates[kind] = &cp
-	if kind == routineProactiveCheckin {
-		pc := cloneRoutineState(cp)
-		sp.proactiveState = &pc
-	}
 	if sp.db == nil {
 		return
 	}
@@ -483,19 +468,8 @@ func (sp *Super) recordRoutineSkipped(kind, today string, now time.Time) {
 func (sp *Super) routineDoneOnDate(kind, today string) (done bool, prev routineState) {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
-	if sp.routineDates != nil {
-		if d, ok := sp.routineDates[kind]; ok && d == today {
-			return true, sp.loadRoutineStateLocked(kind)
-		}
-	}
 	rs := sp.loadRoutineStateLocked(kind)
-	if sp.routineDates == nil {
-		sp.routineDates = map[string]string{}
-	}
-	if sp.routineDates[kind] == "" {
-		sp.routineDates[kind] = rs.Date
-	}
-	return sp.routineDates[kind] == today, rs
+	return rs.Date == today, rs
 }
 
 func routineDueAt(kind string, cfg *RoutineConfig, now time.Time) bool {
@@ -536,25 +510,6 @@ func cloneRoutineState(rs routineState) routineState {
 	rs.StandingKeys = slices.Clone(rs.StandingKeys)
 	rs.Runs = cloneTimerRuns(rs.Runs)
 	return rs
-}
-
-func (sp *Super) getProactiveState() routineState {
-	sp.mu.Lock()
-	defer sp.mu.Unlock()
-	if sp.proactiveState != nil {
-		return cloneRoutineState(*sp.proactiveState)
-	}
-	rs := sp.loadRoutineStateLocked(routineProactiveCheckin)
-	cp := cloneRoutineState(rs)
-	sp.proactiveState = &cp
-	return rs
-}
-
-func (sp *Super) saveProactiveState(rs routineState) {
-	sp.mu.Lock()
-	sp.saveRoutineStateLocked(routineProactiveCheckin, rs)
-	sp.mu.Unlock()
-	sp.flush()
 }
 
 func proactiveInWindow(cfg *RoutineConfig, now time.Time) bool {
@@ -633,13 +588,9 @@ func (sp *Super) checkRoutinesAt(_ context.Context, now time.Time, _ map[string]
 			case mSig.Fired && wSig.Fired:
 				prompt := buildCombinedMorningWeeklyPrompt(sp.cliBin(), now, mSig.Summary, wSig.Summary)
 				sp.mu.Lock()
-				already := sp.routineDates != nil && (sp.routineDates[routineMorningBrief] == today || sp.routineDates[routineWeeklyReview] == today)
+				already := sp.loadRoutineStateLocked(routineMorningBrief).Date == today ||
+					sp.loadRoutineStateLocked(routineWeeklyReview).Date == today
 				if !already {
-					if sp.routineDates == nil {
-						sp.routineDates = map[string]string{}
-					}
-					sp.routineDates[routineMorningBrief] = today
-					sp.routineDates[routineWeeklyReview] = today
 					trig := sp.ingestLocked("system", mainThread, "routine:"+routineMorningWeekly, prompt, "routine:"+routineMorningWeekly+":"+today, "", "routine:"+routineMorningWeekly)
 					run := routineTriggeredRun(trig, now)
 					for _, rk := range []string{routineMorningBrief, routineWeeklyReview} {
@@ -707,12 +658,12 @@ func (sp *Super) checkRoutinesAt(_ context.Context, now time.Time, _ map[string]
 	}
 
 	if proactiveInWindow(proactiveCfg, now) {
-		prev := sp.getProactiveState()
+		prev := sp.loadRoutineState(routineProactiveCheckin)
 		if prev.At.IsZero() {
 			// Anchor the cooldown baseline on the first in-window observation so
 			// newly enabled proactive check-ins wait at least one full interval
 			// instead of firing immediately on a user's first chat.
-			sp.saveProactiveState(routineState{
+			sp.saveRoutineState(routineProactiveCheckin, routineState{
 				Date:            today,
 				Outcome:         "baseline",
 				At:              now,
@@ -724,7 +675,7 @@ func (sp *Super) checkRoutinesAt(_ context.Context, now time.Time, _ map[string]
 			sig, nextStanding := sp.evalProactiveCheckinGate(now, proactiveCfg, prev)
 			if !sig.Fired {
 				end := now
-				sp.saveProactiveState(routineState{
+				sp.saveRoutineState(routineProactiveCheckin, routineState{
 					Date:            today,
 					Outcome:         "skipped",
 					At:              now,
@@ -820,11 +771,11 @@ func routineTriggeredRun(trig *Trigger, now time.Time) *TimerRun {
 func (sp *Super) fireProactiveRoutine(today string, now time.Time, cfg *RoutineConfig, signals []string, standingKeys []string) {
 	prompt := buildProactiveCheckinPrompt(sp.cliBin(), now, cfg.Prompt, signals)
 	sp.mu.Lock()
-	if sp.proactiveState != nil && !proactiveDueAt(cfg, *sp.proactiveState, now) {
+	prev := sp.loadRoutineStateLocked(routineProactiveCheckin)
+	if !proactiveDueAt(cfg, prev, now) {
 		sp.mu.Unlock()
 		return
 	}
-	prev := sp.loadRoutineStateLocked(routineProactiveCheckin)
 	key := "routine:" + routineProactiveCheckin + ":" + now.Format("2006-01-02T15:04")
 	trig := sp.ingestLocked("system", mainThread, "routine:"+routineProactiveCheckin, prompt, key, "", "routine:"+routineProactiveCheckin)
 	nextState := routineState{
@@ -846,15 +797,11 @@ func (sp *Super) fireProactiveRoutine(today string, now time.Time, cfg *RoutineC
 func (sp *Super) fireSingleRoutine(kind, today string, now time.Time, signals []string) {
 	prompt := buildRoutinePrompt(sp.cliBin(), kind, now, signals)
 	sp.mu.Lock()
-	if sp.routineDates != nil && sp.routineDates[kind] == today {
+	prev := sp.loadRoutineStateLocked(kind)
+	if prev.Date == today {
 		sp.mu.Unlock()
 		return
 	}
-	if sp.routineDates == nil {
-		sp.routineDates = map[string]string{}
-	}
-	sp.routineDates[kind] = today
-	prev := sp.loadRoutineStateLocked(kind)
 	trig := sp.ingestLocked("system", mainThread, "routine:"+kind, prompt, "routine:"+kind+":"+today, "", "routine:"+kind)
 	nextState := routineState{
 		Date:    today,
@@ -932,103 +879,46 @@ func parseDreamJournalTime(name string, fallback time.Time, loc *time.Location) 
 	return fallback
 }
 
-var dreamNegationTokens = []string{
-	"无异常", "没有异常", "未发现异常", "未发现环境异常", "无环境异常",
-	"无待关注", "无告警", "无风险", "无报错", "无失败", "无需处理",
-	"一切正常", "均正常", "0 error", "no anomalies", "no anomaly",
-	"no issues", "no warnings", "nothing needs attention",
-	// Routine cleanup / normal inventory phrasing should never trigger anomaly alerts.
-	"已清理", "已删除", "已回收", "已归档", "已清除", "常规清理", "常规巡检",
-	"cleaned up", "cleaned ", "pruned ", "removed stale", "routine cleanup", "normal inventory",
+func isDreamAttentionLabel(s string) bool {
+	k := strings.ToLower(strings.Trim(s, " \t*_`"))
+	return k == "attention" || k == "待关注"
 }
 
-var dreamExplicitAttentionPrefixes = []string{
-	dreamAttentionPrefixZH,
-	"待关注:",
-	dreamAttentionPrefixEN,
-	"attention：",
-	"环境异常：",
-	"环境异常:",
-	"anomaly:",
-	"anomaly：",
-}
-
-var dreamAttentionTokens = []string{
-	"待关注", "环境异常", "需关注", "需处理", "待处理", "待拍板", "待确认",
-	"告警", "告急", "空间不足", "磁盘告急", "磁盘已满", "占盘过高", "异常", "警告",
-	"报错", "超时", "泄漏", "风险",
-	"warning", "alert", "anomaly", "needs attention", "action required",
-	"disk full", "failed", "error", "todo", "fixme", "⚠",
-}
-
-func hasDreamExplicitAttentionPrefix(l string) bool {
-	for _, p := range dreamExplicitAttentionPrefixes {
-		if _, ok := trimDreamPrefix(l, p); ok {
-			return true
-		}
-	}
-	return false
-}
-
+// dreamAttentionLines extracts up to 3 explicit Attention: / 待关注： items
+// (inline line prefix or Attention / 待关注 section/block) from a dream journal.
 func dreamAttentionLines(content string) []string {
-	var explicit []string
-	var fallback []string
-	inFence := false
-	inSkillBlock := false
+	var hits []string
+	var inFence, inSection, inBlock bool
 	for _, raw := range strings.Split(content, "\n") {
 		line := strings.TrimSpace(raw)
 		if strings.HasPrefix(line, "```") || strings.HasPrefix(line, "~~~") {
-			inFence = !inFence
-			inSkillBlock = false
+			inFence, inBlock = !inFence, false
 			continue
 		}
 		if inFence {
 			continue
 		}
+		if strings.HasPrefix(line, "#") {
+			inSection, inBlock = isDreamAttentionLabel(strings.Trim(strings.TrimLeft(line, "#"), " \t*_`:：")), false
+			continue
+		}
 		l := strings.TrimSpace(strings.TrimLeft(line, ">-*• "))
-		if rest, ok := legacyDreamSkillLine(l); ok {
-			inSkillBlock = (rest == "")
+		if l == "" || isDreamStatsLine(l) {
+			inBlock = inBlock && l != ""
 			continue
 		}
-		if inSkillBlock && l != "" && !strings.HasPrefix(l, "#") && !hasDreamExplicitAttentionPrefix(l) {
-			continue
-		}
-		inSkillBlock = false
-		if l == "" || strings.HasPrefix(l, "#") || isDreamStatsLine(l) {
-			continue
-		}
-		if hasDreamExplicitAttentionPrefix(l) {
-			if len(explicit) < 3 {
-				explicit = append(explicit, clip(oneLine(l), 140))
+		if i := strings.IndexAny(l, ":："); i > 0 && isDreamAttentionLabel(l[:i]) {
+			if inBlock = strings.Trim(l[i:], " \t:：*_`") == ""; inBlock {
+				continue
 			}
+		} else if !inSection && !inBlock {
 			continue
 		}
-		low := strings.ToLower(l)
-		negated := false
-		for _, neg := range dreamNegationTokens {
-			if strings.Contains(low, neg) {
-				negated = true
-				break
-			}
-		}
-		if negated {
-			continue
-		}
-		matched := false
-		for _, tok := range dreamAttentionTokens {
-			if strings.Contains(low, tok) {
-				matched = true
-				break
-			}
-		}
-		if matched && len(fallback) < 3 {
-			fallback = append(fallback, clip(oneLine(l), 140))
+		if hits = append(hits, clip(oneLine(l), 140)); len(hits) >= 3 {
+			break
 		}
 	}
-	if len(explicit) > 0 {
-		return explicit
-	}
-	return fallback
+	return hits
 }
 
 func (sp *Super) latestDreamAttention(since time.Time, loc *time.Location) (string, []string) {
@@ -1127,7 +1017,7 @@ func dedupStrings(in []string) []string {
 // evalMorningBriefGate checks near-24h signals purely in Go (0 tokens):
 // (a) open tasks in memory/tasks/ or tasks completed in memory/tasks/done/ within 24h,
 // (b) recent 24h worker activity (running/finished/errored/reported),
-// (c) latest dreams/ journal (within 24h) containing attention items or env anomalies,
+// (c) latest dreams/ journal (within 24h) containing explicit Attention: / 待关注： markers,
 // (d) pure main-chat activity only when no other substantive signal exists AND
 //
 //	at least morningBriefPureChatMinUserMsgs (3) human messages occurred in 24h

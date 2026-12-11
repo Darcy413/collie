@@ -1023,11 +1023,6 @@ func (sp *Super) finishDream(ctx context.Context, d *dreamRun, ok bool) {
 	sp.notifyPendingUpdateWake()
 }
 
-const (
-	dreamAttentionPrefixZH = "待关注："
-	dreamAttentionPrefixEN = "Attention:"
-)
-
 // journalName names one dream's journal: one file per run, so the hub reads
 // this run's summary, never an earlier one's from the same day.
 func journalName(at time.Time) string { return at.Format("2006-01-02-1504") }
@@ -1408,7 +1403,7 @@ Use ` + "`{{BIN}} topic`" + ` to preview and tidy. Keep one readable topic per t
 {{HYGIENE_PERMS}}
 - Safe silent cleanup requires clear evidence and zero data-loss risk. Verify inactivity with ` + "`{{BIN}} list`" + `. Remove clean temporary worktrees merged into the default branch with all commits pushed. Check ` + "`git status --porcelain`" + ` and keep primary checkouts. Run ` + "`git worktree prune`" + `. Remove scratch ` + "`/tmp/collie-*`" + ` paths older than 7 days after checking active cwd and process references. Remove orphan sockets after checking live holders.
 - Inventory dirty/unmerged worktrees, high disk use, files over 1 GB, orphan processes, idle compute, and uncertain cases. Preserve user source code, databases, configs, credentials, and active worker workspaces.
-- Record hygiene in ` + "`dreams/{{DATE}}.md`" + `. Prefix only anomalies needing human decision with ` + "`Attention:`" + `.
+- Record hygiene in ` + "`dreams/{{DATE}}.md`" + `. Start a line with ` + "`Attention:`" + ` only for anomalies needing human decision; daytime checks surface only marked lines.
 
 ## Write ` + "`dreams/{{DATE}}.md`" + ` and stop
 Start with a short sentence in the human's language. Keep the journal under 30 lines with changes, archived notes, patterns, hygiene, and any Code Guardrail TODOs.`

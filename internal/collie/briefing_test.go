@@ -373,30 +373,133 @@ func TestMorningBriefZeroTokenGateSignalsAndDedup(t *testing.T) {
 		t.Fatalf("day4 trigger missing worker hint: %s", got[1].Text)
 	}
 
-	// Day 5 (2026-11-27 09:05): clean dream journal (negated anomaly) must silently skip.
+	// Day 5 (2026-11-27 09:05): ordinary dream summary without explicit Attention: / 待关注：
+	// markers stays silently skipped, even when prose mentions error/warning/anomaly words.
 	day5 := time.Date(2026, 11, 27, 9, 5, 0, 0, loc)
 	sp.mu.Lock()
 	sp.st.Workers = map[string]*Worker{}
 	sp.mu.Unlock()
 	dreamsDir := filepath.Join(sp.routerDir(), "dreams")
 	mustWriteFileWithMod(t, filepath.Join(dreamsDir, "2026-11-27-0400.md"),
-		"精简了 instructions.md，归档 1 个已完成任务。\n\n- 巡检临时目录一切正常，未发现环境异常。\n",
+		"精简了 instructions.md，归档 1 个已完成任务。\n\n- 巡检临时目录一切正常，回顾了昨天的超时报错与磁盘告警记录。\n\n## Code Guardrail TODOs\n- Repeated spawn error on bad flags: validate flags early.\n",
 		day5.Add(-5*time.Hour))
 	sp.checkRoutinesAt(context.Background(), day5, nil, false)
 	if got := routineTriggers(sp, "routine:morning_brief"); len(got) != 2 {
-		t.Fatalf("clean dream journal falsely triggered morning brief: len=%d", len(got))
+		t.Fatalf("unmarked dream journal falsely triggered morning brief: len=%d", len(got))
 	}
 
-	// Day 6 (2026-11-28 09:05): signal (c) dream journal with environment anomaly triggers!
+	// Day 6 (2026-11-28 09:05): signal (c) dream journal with explicit 待关注： marker triggers.
 	day6 := time.Date(2026, 11, 28, 9, 5, 0, 0, loc)
 	mustWriteFileWithMod(t, filepath.Join(dreamsDir, "2026-11-28-0400.md"),
-		"整理了近期笔记并巡检运行环境。\n\n- 环境异常：工作盘剩余空间不足 8%，存在 3 个孤儿临时目录待关注。\n",
+		"整理了近期笔记并巡检运行环境。\n\n- 待关注：工作盘剩余空间不足 8%，存在 3 个孤儿临时目录。\n",
 		day6.Add(-5*time.Hour))
 	sp.checkRoutinesAt(context.Background(), day6, nil, false)
 	if got := routineTriggers(sp, "routine:morning_brief"); len(got) != 3 {
-		t.Fatalf("anomaly dream journal did not trigger morning brief: len=%d", len(got))
-	} else if !strings.Contains(got[2].Text, "dreams/2026-11-28-0400.md") || !strings.Contains(got[2].Text, "环境异常") {
-		t.Fatalf("day6 trigger missing dream anomaly detail: %s", got[2].Text)
+		t.Fatalf("marked ZH dream journal did not trigger morning brief: len=%d", len(got))
+	} else if !strings.Contains(got[2].Text, "dreams/2026-11-28-0400.md") || !strings.Contains(got[2].Text, "待关注：工作盘剩余空间不足 8%") {
+		t.Fatalf("day6 trigger missing dream attention detail: %s", got[2].Text)
+	}
+
+	// Day 7 (2026-11-29 09:05): signal (c) dream journal with explicit Attention: marker triggers.
+	day7 := time.Date(2026, 11, 29, 9, 5, 0, 0, loc)
+	mustWriteFileWithMod(t, filepath.Join(dreamsDir, "2026-11-29-0400.md"),
+		"Tidied notes and inspected workspace hygiene.\n\n- Attention: /data volume at 94% with 4 unmerged worktrees.\n",
+		day7.Add(-5*time.Hour))
+	sp.checkRoutinesAt(context.Background(), day7, nil, false)
+	if got := routineTriggers(sp, "routine:morning_brief"); len(got) != 4 {
+		t.Fatalf("marked EN dream journal did not trigger morning brief: len=%d", len(got))
+	} else if !strings.Contains(got[3].Text, "dreams/2026-11-29-0400.md") || !strings.Contains(got[3].Text, "Attention: /data volume at 94%") {
+		t.Fatalf("day7 trigger missing dream attention detail: %s", got[3].Text)
+	}
+}
+
+func TestDreamAttentionLines(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name string
+		body string
+		want []string
+	}{
+		{
+			name: "plain_summary_with_alarm_prose_stays_silent",
+			body: strings.Join([]string{
+				"精简了笔记并清理 2 个已合并 worktree。",
+				"- 回顾了昨天的报错、超时、告警、磁盘空间不足、风险与 warning/error/failed/TODO ⚠。",
+				"- 环境异常：无。",
+				"- Anomaly: none.",
+				"- Skills to fix: release-check (error handling).",
+				"## Code Guardrail TODOs",
+				"- Repeated CLI error on invalid flag: validate before dispatch.",
+				"- Notes on Attention: nothing urgent here.",
+			}, "\n"),
+		},
+		{
+			name: "fenced_and_empty_markers_stay_silent",
+			body: strings.Join([]string{
+				"Regular nightly summary.",
+				"```md",
+				"- Attention: example inside code fence",
+				"```",
+				"~~~",
+				"待关注：示例块内文本",
+				"~~~",
+				"- Attention:",
+				"",
+				"- Cleaned 1 stale socket.",
+				"## Attention",
+				"- Memory volume: up-front 4.2 KB / 10.0 KB; open tasks 0.",
+			}, "\n"),
+		},
+		{
+			name: "explicit_inline_markers_en_and_zh",
+			body: strings.Join([]string{
+				"整理了记忆并巡检环境。",
+				"- Attention: /data disk is 94% full.",
+				"> **待关注：** 有 2 个闲置计算节点待确认释放。",
+				"* attention：unmerged worktree needs decision.",
+				"- 待关注: 4th item capped out.",
+			}, "\n"),
+			want: []string{
+				"Attention: /data disk is 94% full.",
+				"待关注：** 有 2 个闲置计算节点待确认释放。",
+				"attention：unmerged worktree needs decision.",
+			},
+		},
+		{
+			name: "explicit_section_and_block_markers",
+			body: strings.Join([]string{
+				"Tidied notes.",
+				"## Attention",
+				"- /var disk at 92%.",
+				"- Memory volume: up-front 3.0 KB / 10.0 KB; open tasks 0.",
+				"## Summary",
+				"- Routine cleanup finished with 0 errors.",
+				"- 待关注：",
+				"  - 2 个临时分支未合入。",
+				"",
+				"- 普通总结行不应触发。",
+			}, "\n"),
+			want: []string{
+				"/var disk at 92%.",
+				"2 个临时分支未合入。",
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := dreamAttentionLines(tc.body)
+			if len(got) != len(tc.want) {
+				t.Fatalf("dreamAttentionLines() = %q, want %q", got, tc.want)
+			}
+			for i := range tc.want {
+				if got[i] != tc.want[i] {
+					t.Fatalf("hit[%d] = %q, want %q", i, got[i], tc.want[i])
+				}
+			}
+		})
 	}
 }
 
