@@ -975,9 +975,6 @@ func loadStateWithKV(db *sql.DB, home string) (*State, map[string]string, bool, 
 		json.Unmarshal([]byte(v), &st.Settings)
 		st.Settings.migrateReply()
 	}
-	if v, ok := kv["policies"]; ok {
-		json.Unmarshal([]byte(v), &st.Policies)
-	}
 	if v, ok := kv["dismissed"]; ok {
 		var ids []string
 		if json.Unmarshal([]byte(v), &ids) == nil {
@@ -1455,7 +1452,6 @@ func saveStateWithChatDelete(db *sql.DB, st *State, deletedTimers []string, cach
 		putKV(kvHubRestartCheckpoint, js(st.hubRestart))
 	}
 	putKV("settings", js(st.Settings))
-	putKV("policies", js(st.Policies))
 	dismissed := make([]string, 0, len(st.Dismissed))
 	for id, on := range st.Dismissed {
 		if on && id != "" {

@@ -837,7 +837,7 @@ func TestFeishuCardDelegateCallbackAndSecurityGuardrails(t *testing.T) {
 	if err != nil {
 		t.Fatalf("normalizeApprovalScope: %v", err)
 	}
-	apvEntry, _, err := sp.postReplyWithGrounding(mainThread, "准备外发评论到 PR #99", "", "", apvOpts, false, nil, SourceMeta{}, false, "", false, nil, apvScope)
+	apvEntry, _, err := sp.postReplyWithGrounding(mainThread, "准备外发评论到 PR #99", "", "", apvOpts, false, nil, SourceMeta{}, false, "", nil, apvScope)
 	if err != nil {
 		t.Fatalf("postReplyWithGrounding approval: %v", err)
 	}
@@ -1107,7 +1107,7 @@ func TestFeishuCardInlineReplyCallbackEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("normalizeApprovalScope inline: %v", err)
 	}
-	apvEntry, _, err := sp.postReplyWithGrounding(mainThread, "拟外发群公告草稿", "", "", apvInlineOpts, false, nil, SourceMeta{}, false, "", false, nil, apvInlineScope)
+	apvEntry, _, err := sp.postReplyWithGrounding(mainThread, "拟外发群公告草稿", "", "", apvInlineOpts, false, nil, SourceMeta{}, false, "", nil, apvInlineScope)
 	if err != nil {
 		t.Fatalf("postReplyWithGrounding inline approval: %v", err)
 	}

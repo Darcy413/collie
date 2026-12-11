@@ -448,12 +448,12 @@ func TestLaterPersistenceUnifiedSortCapAndCompatAlias(t *testing.T) {
 	t.Parallel()
 	sp, db, call := newPendingTestEnv(t)
 
-	// Validation: empty id -> 400; unknown / event / user / other-thread entry -> 404.
-	if rec := call("POST", "/api/super/later", map[string]any{"id": "", "on": true}); rec.Code != 400 {
-		t.Fatalf("empty later status = %d, want 400", rec.Code)
+	// Validation: empty id -> 400; unknown / event / other-thread entry -> 404.
+	if rec := call("POST", "/api/super/pin", map[string]any{"id": "", "pinned": true}); rec.Code != 400 {
+		t.Fatalf("empty pin status = %d, want 400", rec.Code)
 	}
-	if rec := call("POST", "/api/super/later", map[string]any{"id": "e999", "on": true}); rec.Code != 404 {
-		t.Fatalf("unknown later status = %d, want 404", rec.Code)
+	if rec := call("POST", "/api/super/pin", map[string]any{"id": "e999", "pinned": true}); rec.Code != 404 {
+		t.Fatalf("unknown pin status = %d, want 404", rec.Code)
 	}
 	sp.mu.Lock()
 	evEntry := sp.addEntryLocked("event", mainThread, "worker-a 完成了一轮", "worker-a", "done")
@@ -505,12 +505,12 @@ func TestLaterPersistenceUnifiedSortCapAndCompatAlias(t *testing.T) {
 	ch, unsub := sp.subscribe()
 	defer unsub()
 
-	// Pin via primary POST /api/super/pin and compat alias POST /api/super/later.
+	// Pin via POST /api/super/pin.
 	if rec := call("POST", "/api/super/pin", map[string]any{"id": pinnedCollie.ID, "pinned": true}); rec.Code != 200 {
 		t.Fatalf("pin status = %d: %s", rec.Code, rec.Body.String())
 	}
-	if rec := call("POST", "/api/super/later", map[string]any{"id": fileOnlyCollie.ID, "on": true}); rec.Code != 200 {
-		t.Fatalf("compat later alias status = %d: %s", rec.Code, rec.Body.String())
+	if rec := call("POST", "/api/super/pin", map[string]any{"id": fileOnlyCollie.ID, "pinned": true}); rec.Code != 200 {
+		t.Fatalf("pin file-only status = %d: %s", rec.Code, rec.Body.String())
 	}
 	if rec := call("POST", "/api/super/pin", map[string]any{"id": oldCollie.ID, "pinned": true}); rec.Code != 200 {
 		t.Fatalf("pin old status = %d", rec.Code)
@@ -609,13 +609,10 @@ func TestLaterPersistenceUnifiedSortCapAndCompatAlias(t *testing.T) {
 		t.Fatalf("reloaded + SQLite fallback pinned = %d, want 4", len(snap2.Pinned))
 	}
 
-	// Unpinning via primary and compat alias is idempotent.
+	// Unpinning is idempotent.
 	for range 2 {
 		if err := sp2.Pin(fileOnlyCollie.ID, false); err != nil {
 			t.Fatalf("unpin err = %v", err)
-		}
-		if err := sp2.Later(fileOnlyCollie.ID, false); err != nil {
-			t.Fatalf("unlater compat err = %v", err)
 		}
 	}
 	// Verify maxPinned (200) cap keeps the newest 200 items.
@@ -960,55 +957,30 @@ func TestStaleFollowIncludesUnansweredCardsOutsideWorkingSet(t *testing.T) {
 	}
 }
 
-func TestReversibleApplyRecommendedAndCheck24hFadeout(t *testing.T) {
+func TestPendingPriorityAndCheck24hFadeout(t *testing.T) {
 	t.Parallel()
-	// 1) CLI parseReply --reversible flag (default omitted/false; true when passed).
-	bodyDef, err := parseReply([]string{"--opt", "继续", "--opt", "暂停", "默认不可批处理"}, nil, true)
-	if err != nil {
-		t.Fatalf("parseReply default: %v", err)
-	}
-	if _, has := bodyDef["reversible"]; has {
-		t.Fatalf("default parseReply must omit reversible, got %+v", bodyDef)
-	}
-	bodyRev, err := parseReply([]string{"去重阈值定 0.85？", "--opt", "0.85", "--opt", "0.9", "--reversible"}, nil, true)
-	if err != nil {
-		t.Fatalf("parseReply --reversible: %v", err)
-	}
-	if rev, ok := bodyRev["reversible"].(bool); !ok || !rev {
-		t.Fatalf("parseReply --reversible = %+v, want reversible=true", bodyRev)
-	}
-
-	// 2) End-to-end HTTP API + SQLite persistence + cost priority + batch hard-rejection + 24h check fadeout.
+	// End-to-end HTTP API + SQLite persistence + opt > check priority + 24h check fadeout.
 	sp, db, call := newPendingTestEnv(t)
 	now := time.Now()
 
-	// Create: irreversible opt, 2 reversible opts, 1 fresh check (6h), 1 stale check (25h), 1 later (48h).
-	rIrrev := call("POST", "/api/super/reply", map[string]any{
+	// Create: 3 opts, 1 fresh check (6h), 1 stale check (25h), 1 pinned (48h).
+	rOpt1 := call("POST", "/api/super/reply", map[string]any{
 		"text": "正式发版合并上线？", "topic": "正式发版", "options": []string{"上线", "再等等"},
 	})
-	if rIrrev.Code != 200 {
-		t.Fatalf("reply irrev = %d: %s", rIrrev.Code, rIrrev.Body.String())
+	if rOpt1.Code != 200 {
+		t.Fatalf("reply opt1 = %d: %s", rOpt1.Code, rOpt1.Body.String())
 	}
-	var irrevResp struct{ Entry string }
-	_ = json.Unmarshal(rIrrev.Body.Bytes(), &irrevResp)
+	var opt1Resp struct{ Entry string }
+	_ = json.Unmarshal(rOpt1.Body.Bytes(), &opt1Resp)
 
-	rRev1 := call("POST", "/api/super/reply", map[string]any{
-		"text": "去重阈值定 0.85 还是 0.9？", "topic": "语料去重", "options": []string{"0.85", "0.9"}, "reversible": true,
+	rOpt2 := call("POST", "/api/super/reply", map[string]any{
+		"text": "去重阈值定 0.85 还是 0.9？", "topic": "语料去重", "options": []string{"0.85", "0.9"},
 	})
-	if rRev1.Code != 200 {
-		t.Fatalf("reply rev1 = %d: %s", rRev1.Code, rRev1.Body.String())
+	if rOpt2.Code != 200 {
+		t.Fatalf("reply opt2 = %d: %s", rOpt2.Code, rOpt2.Body.String())
 	}
-	var rev1Resp struct{ Entry string }
-	_ = json.Unmarshal(rRev1.Body.Bytes(), &rev1Resp)
-
-	rRev2 := call("POST", "/api/super/reply", map[string]any{
-		"text": "清理已合并的旧分支？", "topic": "分支维护", "options": []string{"清理", "保留"}, "reversible": true,
-	})
-	if rRev2.Code != 200 {
-		t.Fatalf("reply rev2 = %d: %s", rRev2.Code, rRev2.Body.String())
-	}
-	var rev2Resp struct{ Entry string }
-	_ = json.Unmarshal(rRev2.Body.Bytes(), &rev2Resp)
+	var opt2Resp struct{ Entry string }
+	_ = json.Unmarshal(rOpt2.Body.Bytes(), &opt2Resp)
 
 	chkFresh, _ := sp.Reply(mainThread, "6 小时前的待办确认", "", nil, true)
 	chkStale, _ := sp.Reply(mainThread, "25 小时前的过期 check 待办", "", nil, true)
@@ -1016,15 +988,7 @@ func TestReversibleApplyRecommendedAndCheck24hFadeout(t *testing.T) {
 	if err := sp.Pin(pinnedEnt.ID, true); err != nil {
 		t.Fatal(err)
 	}
-	// Quota switch card must NEVER be eligible for batch apply-recommended.
 	sp.mu.Lock()
-	swEnt := &Entry{
-		ID: sp.st.nextID("e"), Role: "collie", Thread: mainThread, Text: "配额切引擎", At: now,
-		Options: []string{"切到 Claude"}, Reversible: true,
-		SwitchOptions: []RouterSwitchOption{{Label: "切到 Claude", Kind: "claude"}},
-	}
-	sp.st.Entries = append(sp.st.Entries, swEnt)
-	sp.trackPendingLocked(swEnt.ID)
 	for _, e := range sp.st.Entries {
 		switch e.ID {
 		case chkFresh.ID:
@@ -1042,8 +1006,7 @@ func TestReversibleApplyRecommendedAndCheck24hFadeout(t *testing.T) {
 	// Verify /api/super pending:
 	// - chkStale (>24h) faded out of pending, but remains in entries!
 	// - pinnedEnt stays in snap.Pinned and NEVER enters snap.Pending!
-	// - Priority: non-reversible opt (swEnt, irrevResp) > reversible opt (rev2, rev1) > check (chkFresh).
-	// - Reversible flag propagated accurately (true only on rev1 & rev2; false on irrev and swEnt).
+	// - Priority: opt (newest first) > check (chkFresh).
 	snapRec := call("GET", "/api/super", nil)
 	var snap superView
 	if err := json.Unmarshal(snapRec.Body.Bytes(), &snap); err != nil {
@@ -1076,104 +1039,32 @@ func TestReversibleApplyRecommendedAndCheck24hFadeout(t *testing.T) {
 	if len(snap.Pinned) != 1 || snap.Pinned[0].ID != pinnedEnt.ID {
 		t.Fatalf("pinned = %+v, want [%s]", snap.Pinned, pinnedEnt.ID)
 	}
-	if pendByID[irrevResp.Entry].Reversible {
-		t.Fatalf("irrev entry must have reversible=false")
-	}
-	if pendByID[swEnt.ID].Reversible {
-		t.Fatalf("quota-switch entry must have PendingItem.Reversible=false")
-	}
-	if !pendByID[rev1Resp.Entry].Reversible || !pendByID[rev2Resp.Entry].Reversible {
-		t.Fatalf("rev entries must have reversible=true: %+v", pendByID)
-	}
-	idxIrrev := slices.Index(pendOrder, irrevResp.Entry)
-	idxRev1 := slices.Index(pendOrder, rev1Resp.Entry)
-	idxRev2 := slices.Index(pendOrder, rev2Resp.Entry)
+	idxOpt1 := slices.Index(pendOrder, opt1Resp.Entry)
+	idxOpt2 := slices.Index(pendOrder, opt2Resp.Entry)
 	idxChk := slices.Index(pendOrder, chkFresh.ID)
-	if !(idxIrrev >= 0 && idxIrrev < idxRev2 && idxRev2 < idxRev1 && idxRev1 < idxChk) {
-		t.Fatalf("unexpected cost priority order = %v (irrev=%d rev2=%d rev1=%d chk=%d)",
-			pendOrder, idxIrrev, idxRev2, idxRev1, idxChk)
+	if !(idxOpt2 >= 0 && idxOpt2 < idxOpt1 && idxOpt1 < idxChk) {
+		t.Fatalf("unexpected priority order = %v (opt2=%d opt1=%d chk=%d)",
+			pendOrder, idxOpt2, idxOpt1, idxChk)
 	}
 
-	// 3) Hard-reject batch apply-recommended when explicit ids include ANY unsafe target.
-	for name, badIDs := range map[string][]string{
-		"non-reversible opt mixed with reversible": {rev1Resp.Entry, irrevResp.Entry},
-		"terminal approval id":                     {"ask:w8:p1"},
-		"raw pane id":                              {"w8:p1"},
-		"check card":                               {chkFresh.ID},
-		"pinned item":                              {pinnedEnt.ID},
-		"quota-switch card":                        {swEnt.ID},
-	} {
-		rec := call("POST", "/api/super/apply-recommended", map[string]any{"ids": badIDs})
-		if rec.Code != 400 {
-			t.Fatalf("%s: status = %d, want 400 (%s)", name, rec.Code, rec.Body.String())
-		}
+	// Picking an option persists Pick across SQLite reload and clears pending.
+	if rec := call("POST", "/api/super/say", map[string]any{"re": opt2Resp.Entry, "pick": true, "text": "0.85"}); rec.Code != 200 {
+		t.Fatalf("pick opt2 status = %d: %s", rec.Code, rec.Body.String())
 	}
-	// Atomicity check: rev1 was NEVER mutated by the rejected mixed batch above.
-	if got := pendingIDs(t, call); !slices.Contains(got, rev1Resp.Entry) {
-		t.Fatalf("rejected batch must not mutate rev1, pending=%v", got)
+	if got := pendingIDs(t, call); slices.Contains(got, opt2Resp.Entry) {
+		t.Fatalf("picked opt2 should be cleared from pending; remaining=%v", got)
 	}
-
-	// 4) Batch apply-recommended with empty ids applies ONLY rev1 + rev2 (first option each).
-	recApply := call("POST", "/api/super/apply-recommended", map[string]any{"thread": mainThread})
-	if recApply.Code != 200 {
-		t.Fatalf("apply-recommended status = %d: %s", recApply.Code, recApply.Body.String())
-	}
-	var applyResp struct {
-		OK      bool                         `json:"ok"`
-		Count   int                          `json:"count"`
-		Applied []AppliedRecommendedDecision `json:"applied"`
-	}
-	if err := json.Unmarshal(recApply.Body.Bytes(), &applyResp); err != nil {
-		t.Fatal(err)
-	}
-	if !applyResp.OK || applyResp.Count != 2 || len(applyResp.Applied) != 2 {
-		t.Fatalf("apply-recommended resp = %+v, want 2 applied", applyResp)
-	}
-	gotOpt := map[string]string{}
-	for _, a := range applyResp.Applied {
-		gotOpt[a.ID] = a.Option
-		if a.Trigger == "" {
-			t.Fatalf("applied %s missing router trigger", a.ID)
-		}
-	}
-	if gotOpt[rev1Resp.Entry] != "0.85" || gotOpt[rev2Resp.Entry] != "清理" {
-		t.Fatalf("applied options = %+v, want rev1=0.85, rev2=清理", gotOpt)
-	}
-
-	// Non-reversible opt, switch card, and check MUST remain untouched!
-	rem := pendingIDs(t, call)
-	for _, keep := range []string{irrevResp.Entry, swEnt.ID, chkFresh.ID} {
-		if !slices.Contains(rem, keep) {
-			t.Fatalf("apply-recommended wrongly cleared %s; remaining=%v", keep, rem)
-		}
-	}
-	if slices.Contains(rem, rev1Resp.Entry) || slices.Contains(rem, rev2Resp.Entry) {
-		t.Fatalf("reversible items should be cleared after apply-recommended; remaining=%v", rem)
-	}
-
-	// Idempotent repeat call returns 0 applied with 200 OK.
-	recAgain := call("POST", "/api/super/apply-recommended", map[string]any{"thread": mainThread})
-	if recAgain.Code != 200 {
-		t.Fatalf("repeat apply-recommended status = %d", recAgain.Code)
-	}
-	var againResp struct{ Count int }
-	_ = json.Unmarshal(recAgain.Body.Bytes(), &againResp)
-	if againResp.Count != 0 {
-		t.Fatalf("repeat apply-recommended count = %d, want 0", againResp.Count)
-	}
-
-	// Verify SQLite persistence of Reversible & Pick across reload.
 	reloaded, err := loadState(db, sp.dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var sawRev1Persisted bool
+	var sawOpt2Persisted bool
 	for _, e := range reloaded.Entries {
-		if e.ID == rev1Resp.Entry && e.Reversible && e.Pick != nil && e.Pick.State == "picked" && e.Pick.Text == "0.85" {
-			sawRev1Persisted = true
+		if e.ID == opt2Resp.Entry && e.Pick != nil && e.Pick.State == "picked" && e.Pick.Text == "0.85" {
+			sawOpt2Persisted = true
 		}
 	}
-	if !sawRev1Persisted {
-		t.Fatalf("reloaded entries missing persisted reversible pick for %s", rev1Resp.Entry)
+	if !sawOpt2Persisted {
+		t.Fatalf("reloaded entries missing persisted pick for %s", opt2Resp.Entry)
 	}
 }

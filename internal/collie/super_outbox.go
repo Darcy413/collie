@@ -428,14 +428,13 @@ const pendingMaxAge = 24 * time.Hour
 // PendingItem is one active Collie message in chat:main (--opt or --check)
 // within pendingMaxAge that still awaits the human's answer or acknowledgement.
 type PendingItem struct {
-	ID         string    `json:"id"`
-	At         time.Time `json:"at"`
-	Summary    string    `json:"summary"`
-	Topic      string    `json:"topic,omitempty"`
-	Options    []string  `json:"options,omitempty"`
-	Check      bool      `json:"check,omitempty"`
-	Reversible bool      `json:"reversible,omitempty"`
-	Kind       string    `json:"kind,omitempty"` // "opt" | "check"
+	ID      string    `json:"id"`
+	At      time.Time `json:"at"`
+	Summary string    `json:"summary"`
+	Topic   string    `json:"topic,omitempty"`
+	Options []string  `json:"options,omitempty"`
+	Check   bool      `json:"check,omitempty"`
+	Kind    string    `json:"kind,omitempty"` // "opt" | "check"
 }
 
 // PinnedItem is one message in chat:main manually pinned by the human for
@@ -594,11 +593,6 @@ func (sp *Super) Pin(id string, pinned bool) error {
 		}
 	}
 	return nil
-}
-
-// Later is kept as a one-release compatibility alias for Pin.
-func (sp *Super) Later(id string, on bool) error {
-	return sp.Pin(id, on)
 }
 
 var errTopicRequired = errors.New("topic is required")

@@ -2,8 +2,6 @@ package collie
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"log"
 	"sort"
 	"strings"
@@ -76,23 +74,17 @@ func (sp *Super) effectiveEntryTopicLocked(e *Entry) string {
 func pendingKindRank(p PendingItem) int {
 	switch p.Kind {
 	case "opt":
-		if p.Reversible {
-			return 1
-		}
 		return 0
 	case "check":
-		return 2
+		return 1
 	}
 	if len(p.Options) > 0 {
-		if p.Reversible {
-			return 1
-		}
 		return 0
 	}
 	if p.Check {
-		return 2
+		return 1
 	}
-	return 3
+	return 2
 }
 
 func (sp *Super) effectiveEntryTopicDisplayWithCacheLocked(e *Entry, byID map[string]*Entry) string {
@@ -247,14 +239,13 @@ func pendingForThread(st *State, thread string, now time.Time, optMaxAge time.Du
 		}
 		seen[e.ID] = true
 		out = append(out, PendingItem{
-			ID:         e.ID,
-			At:         e.At,
-			Summary:    pendingEntrySummary(e, opts),
-			Topic:      topicDisplay,
-			Options:    opts,
-			Check:      e.Check,
-			Reversible: e.Reversible && len(opts) > 0 && len(e.SwitchOptions) == 0,
-			Kind:       kind,
+			ID:      e.ID,
+			At:      e.At,
+			Summary: pendingEntrySummary(e, opts),
+			Topic:   topicDisplay,
+			Options: opts,
+			Check:   e.Check,
+			Kind:    kind,
 		})
 	}
 
@@ -914,142 +905,4 @@ func (sp *Super) DismissAll(thread string, ids []string) []string {
 		}()
 	}
 	return dismissed
-}
-
-// errBatchApplyRejected signals that an explicit batch apply-recommended request
-// included a non-reversible item, terminal approval, or entry without options.
-var errBatchApplyRejected = errors.New("batch apply-recommended rejected")
-
-// AppliedRecommendedDecision describes one reversible pending card resolved by
-// ApplyRecommended via its recommended first option.
-type AppliedRecommendedDecision struct {
-	ID      string `json:"id"`
-	Option  string `json:"option"`
-	Trigger string `json:"trigger,omitempty"`
-}
-
-// ApplyRecommended atomically applies the recommended (first) option for
-// explicitly reversible --opt pending cards in thread.
-//
-// Safety invariants:
-//   - Only Collie --opt entries with Reversible == true, non-empty options, and
-//     no SwitchOptions are eligible.
-//   - When ids is non-empty, EVERY requested ID is validated up front; if ANY
-//     ID is a terminal approval (e.g. "ask:..."), unknown, wrong-thread,
-//     non-reversible, lacks options, or is a quota-switch card, the entire batch
-//     is rejected with errBatchApplyRejected and zero mutations occur.
-//   - When ids is empty, only currently pending reversible --opt items in thread
-//     are applied; irreversible cards, --check, later, and terminal approvals are
-//     never touched.
-func (sp *Super) ApplyRecommended(thread string, ids []string) ([]AppliedRecommendedDecision, error) {
-	th := normalizeThreadID(thread)
-	now := time.Now()
-
-	unlock := sp.lockHumanWrite()
-	defer unlock()
-	next := sp.stageHumanWriteLocked()
-	var targets []*Entry
-	var targetOpts []string
-	seen := map[string]bool{}
-
-	if len(ids) > 0 {
-		for _, raw := range ids {
-			id := strings.TrimSpace(raw)
-			if id == "" || !isValidEntryID(id) {
-				return nil, fmt.Errorf("%w: %q is not a reversible pending entry", errBatchApplyRejected, raw)
-			}
-			if seen[id] {
-				continue
-			}
-			seen[id] = true
-			e := next.entryByIDCachedLocked(id)
-			if e == nil || e.Role != "collie" || normalizeThreadID(e.Thread) != th {
-				return nil, fmt.Errorf("%w: entry %s not found in %s", errBatchApplyRejected, id, th)
-			}
-			opts := cleanOptions(e.Options)
-			if !e.Reversible || len(opts) == 0 || len(e.SwitchOptions) > 0 {
-				return nil, fmt.Errorf("%w: entry %s is not marked reversible with options", errBatchApplyRejected, id)
-			}
-			// Already resolved (idempotent skip after confirming the item itself was reversible).
-			if next.st.Dismissed[e.ID] || (e.Pick != nil && e.Pick.State != PickStateReceded) {
-				continue
-			}
-			if !e.At.IsZero() && now.Sub(e.At) > pendingMaxAge {
-				continue
-			}
-			targets = append(targets, e)
-			targetOpts = append(targetOpts, opts[0])
-		}
-	} else {
-		for _, p := range next.pendingForThreadLocked(th, now) {
-			if p.Kind != "opt" || !p.Reversible || len(p.Options) == 0 || p.ID == "" || seen[p.ID] {
-				continue
-			}
-			e := next.entryByIDCachedLocked(p.ID)
-			if e == nil || !e.Reversible || len(e.SwitchOptions) > 0 {
-				continue
-			}
-			opts := cleanOptions(e.Options)
-			if len(opts) == 0 {
-				continue
-			}
-			seen[p.ID] = true
-			targets = append(targets, e)
-			targetOpts = append(targetOpts, opts[0])
-		}
-	}
-
-	applied := make([]AppliedRecommendedDecision, 0, len(targets))
-	type resolvedSync struct {
-		id      string
-		summary string
-	}
-	var syncs []resolvedSync
-	dropSet := make(map[string]bool, len(targets))
-	for i, e := range targets {
-		pickedLabel := targetOpts[i]
-		e.Pick = &DecisionPick{State: "picked", Text: pickedLabel, At: now}
-		next.untrackPendingLocked(e.ID)
-		next.persistEntryMutationLocked(e)
-		next.resolveDreamSkillsForEntryLocked(e.ID, classifyDreamSkillDecisionReason("picked", pickedLabel), now)
-		dropSet[e.ID] = true
-		swept := next.supersedeExactPeersOnPickLocked(e, now)
-		for _, sid := range swept {
-			dropSet[sid] = true
-			syncs = append(syncs, resolvedSync{id: sid, summary: "相同选项组已随该提问的回答自动顶替"})
-		}
-		text := "[The human picked option \"" + clip(oneLine(pickedLabel), 300) + "\" in reply to your message \"" + clip(e.Text, 240) + "\"]\n" + pickedLabel
-		t := next.queueHumanLocked(th, "you", text, "", e.ID)
-		t.Immediate = true
-		if tok, ok := next.activateApprovalOnPickLocked(e.ID, pickedLabel, t.ID, now); ok {
-			t.ApprovalToken = tok
-		}
-		applied = append(applied, AppliedRecommendedDecision{
-			ID:      e.ID,
-			Option:  pickedLabel,
-			Trigger: t.ID,
-		})
-		syncs = append(syncs, resolvedSync{id: e.ID, summary: "已在网页端按推荐选择：" + clip(oneLine(pickedLabel), 40)})
-	}
-	if len(applied) == 0 {
-		return applied, nil
-	}
-	next.dropNotifyBufLocked(dropSet)
-	ctx, cancel := context.WithTimeout(context.Background(), humanWriteTimeout)
-	defer cancel()
-	if _, err := sp.commitHumanWriteLocked(ctx, next, humanKey{}); err != nil {
-		return nil, err
-	}
-	mgr := sp.integrations
-	unlock()
-
-	sp.wakeRouterLoop()
-	if mgr != nil && len(syncs) > 0 {
-		go func() {
-			for _, sc := range syncs {
-				mgr.SyncResolved(context.Background(), sc.id, sc.summary, "")
-			}
-		}()
-	}
-	return applied, nil
 }

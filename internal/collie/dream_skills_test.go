@@ -523,8 +523,8 @@ func TestDreamSkillResolutionPathsPreventNextDayRepopup(t *testing.T) {
 		if strings.Contains(t6.Text, "manual-close-skill") {
 			t.Fatalf("manually resolved skill leaked into trigger:\n%s", t6.Text)
 		}
-		cOld, _ := sp.ReplyWithTopic(mainThread, "建议新增 rebind-skill", "#"+t6.ID, []string{"一键落盘更新", "先跳过"}, false, nil, SourceMeta{}, false, "Skill 演进", true)
-		cNew, _ := sp.ReplyWithTopic(mainThread, "建议新增 rebind-skill", "", []string{"一键落盘更新", "先跳过"}, false, nil, SourceMeta{}, false, "Skill 演进", true)
+		cOld, _ := sp.ReplyWithTopic(mainThread, "建议新增 rebind-skill", "#"+t6.ID, []string{"一键落盘更新", "先跳过"}, false, nil, SourceMeta{}, false, "Skill 演进")
+		cNew, _ := sp.ReplyWithTopic(mainThread, "建议新增 rebind-skill", "", []string{"一键落盘更新", "先跳过"}, false, nil, SourceMeta{}, false, "Skill 演进")
 		var foundRebound *DreamSkillSuggestion
 		for _, it := range sp.dreamSkillSuggestions() {
 			if it.Key == "create:rebind-skill" {
@@ -535,14 +535,13 @@ func TestDreamSkillResolutionPathsPreventNextDayRepopup(t *testing.T) {
 		if foundRebound == nil || foundRebound.SurfacedEntry != cNew.ID {
 			t.Fatalf("superseded card %s should rebind skill to %s, got %+v", cOld.ID, cNew.ID, foundRebound)
 		}
-		// Batch ApplyRecommended on the rebound reversible card resolves the skill!
-		applied, err := sp.ApplyRecommended(mainThread, []string{cNew.ID})
-		if err != nil || len(applied) != 1 {
-			t.Fatalf("ApplyRecommended = (%+v, %v), want 1 applied", applied, err)
+		// Picking an option on the rebound card resolves the skill!
+		if rec := call("POST", "/api/super/say", map[string]any{"re": cNew.ID, "pick": true, "text": "一键落盘更新"}); rec.Code != 200 {
+			t.Fatalf("pick rebound card = %d: %s", rec.Code, rec.Body.String())
 		}
 		for _, it := range sp.dreamSkillSuggestions() {
 			if it.Key == "create:rebind-skill" && (it.Status != dreamSkillStatusResolved || it.ResolvedReason != "picked") {
-				t.Fatalf("ApplyRecommended did not resolve rebound skill: %+v", it)
+				t.Fatalf("pick did not resolve rebound skill: %+v", it)
 			}
 		}
 

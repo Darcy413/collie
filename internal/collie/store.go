@@ -1,6 +1,7 @@
 package collie
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -15,7 +16,7 @@ import (
 )
 
 // Durable state for the super-agent: the trigger inbox, threads, workers,
-// the human-facing conversation, timers, source policies and settings.
+// the human-facing conversation, timers, and settings.
 // It lives in one JSON file so the router/worker sessions (compute) can be
 // restarted at any time without losing what the system knows (state).
 
@@ -277,9 +278,6 @@ type Entry struct {
 	Files []string `json:"files,omitempty"`
 	// Marked by Collie (--check) when a reply without options still awaits the human's review or action.
 	Check bool `json:"check,omitempty"`
-	// Marked by Collie (--reversible) when an --opt decision is safely reversible
-	// and eligible for one-click batch "apply recommended" of its first option.
-	Reversible bool `json:"reversible,omitempty"`
 	// ApprovalAction records an explicit external-write approval scope bound via
 	// --approval-action / SetApprovalScope ("feishu_reply", "forge_comment",
 	// "peer_send", "plugin:<id>:<verb>", or "external" when target/payload/options
@@ -757,13 +755,6 @@ type Timer struct {
 	Runs      []TimerRun `json:"runs,omitempty"`
 }
 
-// Policy is the deterministic fast-path filter for one trigger source.
-type Policy struct {
-	Source string   `json:"source"` // e.g. webhook:github, webhook:feishu, webhook:*
-	Action string   `json:"action"` // respond | candidate | ignore
-	Allow  []string `json:"allow,omitempty"`
-}
-
 // EngineLaunchOverride customizes the launch command, static args, environment,
 // Herdr agent-detection hint, quota attribution, and optional context window
 // sizing for a built-in engine (e.g. a custom wrapper script or local gateway launcher).
@@ -942,7 +933,6 @@ type State struct {
 	PendingIDs      []string           `json:"pending_ids,omitempty"`
 	LastReadEntryID string             `json:"last_read_entry_id,omitempty"`
 	Timers          []*Timer           `json:"timers"`
-	Policies        []Policy           `json:"policies"`
 	Settings        Settings           `json:"settings"`
 }
 
@@ -970,12 +960,7 @@ func defaultState(home string) *State {
 		Threads:   map[string]*Thread{},
 		Workers:   map[string]*Worker{},
 		Dismissed: map[string]bool{},
-		Policies: []Policy{
-			{Source: "webhook:github", Action: "candidate"},
-			{Source: "webhook:feishu", Action: "candidate"},
-			{Source: "webhook:*", Action: "candidate"},
-		},
-		Settings: defaultSettings(home),
+		Settings:  defaultSettings(home),
 	}
 }
 
@@ -1147,13 +1132,12 @@ func (st *State) trim() {
 			ids = append(ids, id)
 		}
 		// Keep the highest entry numbers so recent dismissals never fall out.
-		for i := 0; i < len(ids)-1; i++ {
-			for j := i + 1; j < len(ids); j++ {
-				if idNum(ids[i]) > idNum(ids[j]) {
-					ids[i], ids[j] = ids[j], ids[i]
-				}
+		slices.SortFunc(ids, func(a, b string) int {
+			if c := cmp.Compare(idNum(a), idNum(b)); c != 0 {
+				return c
 			}
-		}
+			return cmp.Compare(a, b)
+		})
 		keep := make(map[string]bool, keepDismissed)
 		for _, id := range ids[len(ids)-keepDismissed:] {
 			keep[id] = true
@@ -1171,23 +1155,13 @@ func (st *State) trigger(id string) *Trigger {
 	return nil
 }
 
-func (st *State) policyFor(source string) Policy {
-	if source == "chat" || source == "worker" || source == "timer" || source == "system" || source == "router" {
-		return Policy{Source: source, Action: "respond"}
+func triggerActionForSource(source string) string {
+	switch source {
+	case "chat", "worker", "timer", "system", "router":
+		return "respond"
+	default:
+		return "candidate"
 	}
-	var wildcard *Policy
-	for i, p := range st.Policies {
-		if p.Source == source {
-			return p
-		}
-		if strings.HasSuffix(p.Source, "*") && strings.HasPrefix(source, strings.TrimSuffix(p.Source, "*")) {
-			wildcard = &st.Policies[i]
-		}
-	}
-	if wildcard != nil {
-		return *wildcard
-	}
-	return Policy{Source: source, Action: "candidate"}
 }
 
 // ---------------------------------------------------------------- timers

@@ -224,7 +224,6 @@
     if (e.from) out.from = String(e.from);
     if (e.in_place) out.in_place = true;
     if (e.check) out.check = true;
-    if (e.reversible) out.reversible = true;
     if (typeof e.approval_action === "string" && e.approval_action.trim()) {
       out.approval_action = clipChars(e.approval_action.trim(), 48);
     }
@@ -398,7 +397,6 @@
           if (typeof p.topic === "string" && p.topic.trim()) item.topic = clipChars(p.topic.trim(), 64);
           if (Array.isArray(p.options) && p.options.length) item.options = p.options.slice(0, 8).map((o) => String(o ?? ""));
           if (p.check) item.check = true;
-          if (p.reversible) item.reversible = true;
           if (typeof p.kind === "string" && p.kind) item.kind = String(p.kind);
           return item;
         })

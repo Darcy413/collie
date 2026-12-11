@@ -36,12 +36,10 @@ const demoAppSrc = fs.readFileSync("docs/demo/app.js", "utf8");
 const webCssSrc = require("./scripts/web-bundle.cjs").readWebAppCSS();
 const demoCssSrc = fs.readFileSync("docs/demo/app.css", "utf8");
 
-// 1) Module extraction, layout containment, dvh ghost-bar fix & cache.js contracts
+// 1) Module extraction, layout containment & dvh ghost-bar fix contracts
 const pqLines = pqModSrc.split("\n").length;
 assert.ok(pqLines <= 800, "06a-pending-queue.js must stay <= 800 lines, got " + pqLines);
 assert.ok(!/^  (?:const|let)\s+/m.test(pqModSrc), "06a-pending-queue.js must avoid top-level const/let to prevent TDZ");
-assert.ok(cacheSrc.includes("if (e.reversible) out.reversible = true;"), "cache.js must preserve entry.reversible");
-assert.ok(cacheSrc.includes("if (p.reversible) item.reversible = true;"), "cache.js must preserve pending.reversible");
 assert.ok(webCssSrc.includes("@supports (position-area: block-end)") && demoCssSrc.includes("@supports (position-area: block-end)"), "popover anchor positioning gated behind @supports in web & demo CSS");
 assert.ok(!webCssSrc.includes("calc(var(--vh, 100dvh) * .46)"), ".pending-list must NOT use non-inherited @property var(--vh) which collapses to a ghost empty bar");
 assert.ok(webCssSrc.includes("contain: layout style;") && demoCssSrc.includes("contain: layout style;"), ".pending-list must isolate layout/style containment");
@@ -203,9 +201,6 @@ async function runSuite(label, appSrc) {
         });
       }
       if (url.includes("/keys") || url.includes("/text")) return mk({ ok: true });
-      if (url === "/api/super/apply-recommended") {
-        return mk({ ok: true, applied: (body?.ids || []).map((id) => ({ id, option: "0.85" })), count: (body?.ids || []).length });
-      }
       if (url === "/api/super/say") return mk({ entry: "e999", trigger: "t999", picked: !!body?.pick, in_place: !!body?.in_place });
       if (url === "/api/super/dismiss" || url === "/api/super/dismiss-all") return mk({ ok: true, count: 1 });
       return mk({}, 401);
@@ -281,15 +276,15 @@ async function runSuite(label, appSrc) {
     router: { alive: true, status: "idle" },
     entries: [
       { id: "e1", role: "collie", text: "是否合并上线 v1.5？", topic: "正式发版", at: ts(10), options: ["上线", "再等等"] },
-      { id: "e2", role: "collie", text: "去重阈值定 0.85？", topic: "语料去重", at: ts(6), options: ["0.85", "0.9"], reversible: true },
-      { id: "e3", role: "collie", text: "清理旧分支？", topic: "分支维护", at: ts(4), options: ["清理", "保留"], reversible: true },
+      { id: "e2", role: "collie", text: "去重阈值定 0.85？", topic: "语料去重", at: ts(6), options: ["0.85", "0.9"] },
+      { id: "e3", role: "collie", text: "清理旧分支？", topic: "分支维护", at: ts(4), options: ["清理", "保留"] },
       { id: "e4", role: "collie", text: "控制台手动续签证书", topic: "证书", at: ts(3), check: true },
       { id: "e5", role: "collie", text: "架构备忘文档", topic: "架构", at: ts(1) },
     ],
     pending: [
       { id: "e1", at: ts(10), summary: "是否合并上线 v1.5？", topic: "正式发版", options: ["上线", "再等等"], kind: "opt" },
-      { id: "e2", at: ts(6), summary: "去重阈值定 0.85？", topic: "语料去重", options: ["0.85", "0.9"], kind: "opt", reversible: true },
-      { id: "e3", at: ts(4), summary: "清理旧分支？", topic: "分支维护", options: ["清理", "保留"], kind: "opt", reversible: true },
+      { id: "e2", at: ts(6), summary: "去重阈值定 0.85？", topic: "语料去重", options: ["0.85", "0.9"], kind: "opt" },
+      { id: "e3", at: ts(4), summary: "清理旧分支？", topic: "分支维护", options: ["清理", "保留"], kind: "opt" },
       { id: "e4", at: ts(3), summary: "控制台手动续签证书", topic: "证书", check: true, kind: "check" },
     ],
     pinned: [
@@ -304,9 +299,9 @@ async function runSuite(label, appSrc) {
   T.renderSide();
   T.renderSuper({ force: true });
 
-  // ── A1: Single unified count (5, excluding pinned e5) & cost order & zero duplicate stream/sidebar reminders ──
+  // ── A1: Single unified count (5, excluding pinned e5) & priority order & zero duplicate stream/sidebar reminders ──
   const q = T.unifiedPendingQueue();
-  assert.deepEqual(q.map((x) => x.id), ["ask:w8:p1", "e1", "e3", "e2", "e4"], label + ": cost priority order ask > irrev opt > rev opt > check");
+  assert.deepEqual(q.map((x) => x.id), ["ask:w8:p1", "e3", "e2", "e1", "e4"], label + ": priority order ask > opt (newest first) > check");
   assert.equal(T.unifiedPendingCount(), 5, label + ": unified count is 5 (pinned excluded)");
   assert.equal(sandbox.document.title, "(5) Collie", label + ": title shows unified 5");
   assert.deepEqual(badgeCalls[badgeCalls.length - 1], ["set", 5], label + ": PWA app badge shows unified 5");

@@ -42,55 +42,6 @@ func (s *Server) superDismissAll(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) superApplyRecommended(w http.ResponseWriter, r *http.Request) {
-	if !s.isOwnerInteraction(r) {
-		writeOwnerInteractionRequired(w)
-		return
-	}
-	var body struct {
-		Thread string   `json:"thread"`
-		IDs    []string `json:"ids"`
-	}
-	if !decodeOptionalJSON(w, r, &body) {
-		return
-	}
-	applied, err := s.sup.ApplyRecommended(body.Thread, body.IDs)
-	if err != nil {
-		code := 500
-		if errors.Is(err, errBatchApplyRejected) {
-			code = 400
-		}
-		writeJSON(w, code, map[string]any{"error": err.Error()})
-		return
-	}
-	writeJSON(w, 200, map[string]any{
-		"ok":      true,
-		"applied": applied,
-		"count":   len(applied),
-	})
-}
-
-// superLater is kept as a one-release compatibility alias for POST /api/super/pin.
-func (s *Server) superLater(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		ID string `json:"id"`
-		On bool   `json:"on"`
-	}
-	if !decode(w, r, &body) {
-		return
-	}
-	id := strings.TrimSpace(body.ID)
-	if id == "" {
-		writeJSON(w, 400, map[string]any{"error": "id is required"})
-		return
-	}
-	if err := s.sup.Pin(id, body.On); err != nil {
-		writeJSON(w, 404, map[string]any{"error": err.Error()})
-		return
-	}
-	writeJSON(w, 200, map[string]any{"ok": true, "pinned": body.On, "on": body.On})
-}
-
 type superPinsView struct {
 	Pinned       []PinnedItem  `json:"pinned"`
 	PinnedTopics []string      `json:"pinned_topics"`

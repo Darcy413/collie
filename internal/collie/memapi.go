@@ -419,12 +419,10 @@ func (s *Server) superMemory(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	_, okrSummary := s.readNotebookOKR(sp.memDir())
 	out := map[string]any{
 		"dir":        s.tilde(dir),
 		"files":      files,
 		"dreams":     dreams,
-		"okr":        okrSummary,
 		"up_front":   upFront,
 		"messages":   msgs,
 		"loaded":     upFront + msgs,
@@ -617,48 +615,6 @@ func (s *Server) superMemoryDone(w http.ResponseWriter, r *http.Request) {
 		"limit":    limit,
 		"has_more": end < total,
 	})
-}
-
-func countSubstrHits(haystackLower string, terms []string) int {
-	total := 0
-	for _, term := range terms {
-		if term == "" {
-			continue
-		}
-		for pos := 0; pos < len(haystackLower); {
-			idx := strings.Index(haystackLower[pos:], term)
-			if idx < 0 {
-				break
-			}
-			total++
-			pos += idx + len(term)
-		}
-	}
-	return total
-}
-
-func matchMemoryTerms(title, relPath, text string, terms []string) (matched bool, hits int) {
-	if len(terms) == 0 {
-		return false, 0
-	}
-	titleLow := strings.ToLower(title)
-	pathLow := strings.ToLower(relPath)
-	bodyLow := strings.ToLower(text)
-	for _, term := range terms {
-		if !strings.Contains(titleLow, term) && !strings.Contains(pathLow, term) && !strings.Contains(bodyLow, term) {
-			return false, 0
-		}
-	}
-	titleHits := countSubstrHits(titleLow, terms)
-	if pathLow != titleLow {
-		titleHits += countSubstrHits(pathLow, terms)
-	}
-	bodyHits := countSubstrHits(bodyLow, terms)
-	h := titleHits + bodyHits
-	if h < 1 {
-		h = 1
-	}
-	return true, h
 }
 
 func formatDreamStampGo(name string) string {

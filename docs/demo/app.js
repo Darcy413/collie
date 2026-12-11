@@ -7961,7 +7961,7 @@
       msgStatesFingerprint(sup.msg_states),
       workerStateFingerprint(),
       superThreadWorkerFingerprint(),
-      pend.map((p) => `${p.id}:${pendingKindOf(p)}:${p.reversible ? 1 : 0}`).join(","),
+      pend.map((p) => `${p.id}:${pendingKindOf(p)}`).join(","),
       (state.agents || []).filter(isAgentPendingAskVisible).map((a) => a.pane_id || a.id || "").join(","),
       clapLocalFingerprint(),
       downvoteLocalFingerprint(),
@@ -25647,8 +25647,8 @@
   function pendingKindRank(p) {
     const k = typeof p === "string" ? p : pendingKindOf(p);
     if (k === "ask") return 0;
-    if (k === "opt") return p?.reversible ? 2 : 1;
-    return 3;
+    if (k === "opt") return 1;
+    return 2;
   }
   function optimisticallyResolved(p, list = chatEntries()) {
     const id = typeof p === "string" ? p : p?.id;
@@ -25673,7 +25673,7 @@
     const out = [];
     for (let i = 0; i < list.length; i++) {
       const p = list[i];
-      if (!p?.id || p.kind === "later") continue;
+      if (!p?.id) continue;
       if (delKey && isPendingChatDelete(p.id)) continue;
       if (optimisticallyResolved(p, entries)) continue;
       out.push(p);

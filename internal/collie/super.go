@@ -884,18 +884,6 @@ func cloneWorker(w *Worker) *Worker {
 	return &wc
 }
 
-func clonePolicies(ps []Policy) []Policy {
-	if ps == nil {
-		return nil
-	}
-	out := make([]Policy, len(ps))
-	for i, p := range ps {
-		p.Allow = slices.Clone(p.Allow)
-		out[i] = p
-	}
-	return out
-}
-
 func cloneTimer(tm *Timer) *Timer {
 	cp := *tm
 	if tm.LastRun != nil {
@@ -976,9 +964,6 @@ func cloneStateForFlush(st *State) *State {
 			}
 			cp.Timers = append(cp.Timers, cloneTimer(tm))
 		}
-	}
-	if st.Policies != nil {
-		cp.Policies = clonePolicies(st.Policies)
 	}
 	return cp
 }
@@ -1545,28 +1530,27 @@ func (sp *Super) ReplyWithSource(thread, text, reID string, options []string, ch
 // noCopyOpen flag, and optional short topic title. When topic is non-empty,
 // it is persisted on the reply and auto-backbound to the originating untagged
 // message (from --re or the unique active trigger on thread).
-func (sp *Super) ReplyWithTopic(thread, text, reID string, options []string, check bool, files []string, src SourceMeta, noCopyOpen bool, topic string, reversible ...bool) (*Entry, string) {
-	return sp.ReplyWithTopicWorker(thread, text, reID, "", options, check, files, src, noCopyOpen, topic, reversible...)
+func (sp *Super) ReplyWithTopic(thread, text, reID string, options []string, check bool, files []string, src SourceMeta, noCopyOpen bool, topic string) (*Entry, string) {
+	return sp.ReplyWithTopicWorker(thread, text, reID, "", options, check, files, src, noCopyOpen, topic)
 }
 
 // ReplyWithTopicWorker posts Collie's message like ReplyWithTopic, additionally
 // accepting an optional worker name when --re is omitted. Provenance resolves
 // strictly in priority order: explicit --re > explicit --worker / single-worker
 // active turn (tracing OriginEntry first, falling back to worker label) > topic.
-func (sp *Super) ReplyWithTopicWorker(thread, text, reID, worker string, options []string, check bool, files []string, src SourceMeta, noCopyOpen bool, topic string, reversible ...bool) (*Entry, string) {
-	isReversible := len(reversible) > 0 && reversible[0]
-	return sp.replyWithTopicWorkerGrounding(thread, text, reID, worker, options, check, files, src, noCopyOpen, topic, isReversible, nil)
+func (sp *Super) ReplyWithTopicWorker(thread, text, reID, worker string, options []string, check bool, files []string, src SourceMeta, noCopyOpen bool, topic string) (*Entry, string) {
+	return sp.replyWithTopicWorkerGrounding(thread, text, reID, worker, options, check, files, src, noCopyOpen, topic, false, nil)
 }
 
-func (sp *Super) replyWithTopicWorkerGrounding(thread, text, reID, worker string, options []string, check bool, files []string, src SourceMeta, noCopyOpen bool, topic string, isReversible bool, scan *routerTurnScan) (*Entry, string) {
-	e, warn, err := sp.postReplyWithGrounding(thread, text, reID, worker, cleanOptions(options), check, files, src, noCopyOpen, topic, isReversible, scan, approvalScope{})
+func (sp *Super) replyWithTopicWorkerGrounding(thread, text, reID, worker string, options []string, check bool, files []string, src SourceMeta, noCopyOpen bool, topic string, _ bool, scan *routerTurnScan) (*Entry, string) {
+	e, warn, err := sp.postReplyWithGrounding(thread, text, reID, worker, cleanOptions(options), check, files, src, noCopyOpen, topic, scan, approvalScope{})
 	if err != nil {
 		return nil, err.Error()
 	}
 	return e, warn
 }
 
-func (sp *Super) postReplyWithGrounding(thread, text, reID, worker string, opts []string, check bool, files []string, src SourceMeta, noCopyOpen bool, topic string, isReversible bool, scan *routerTurnScan, scope approvalScope) (*Entry, string, error) {
+func (sp *Super) postReplyWithGrounding(thread, text, reID, worker string, opts []string, check bool, files []string, src SourceMeta, noCopyOpen bool, topic string, scan *routerTurnScan, scope approvalScope) (*Entry, string, error) {
 	text = strings.TrimSpace(text)
 	if thread == "" {
 		thread = mainThread
@@ -1667,9 +1651,6 @@ func (sp *Super) postReplyWithGrounding(thread, text, reID, worker string, opts 
 	e.SourceHandoff = sm.Handoff
 	if noCopyOpen {
 		e.NoCopyOpen = true
-	}
-	if isReversible && len(opts) > 0 {
-		e.Reversible = true
 	}
 	e.Grounding = sp.resolveReplyGroundingLocked(e, thread, effReID, worker, resolvedWorker, tp, scan)
 	if tp != "" {
@@ -2033,11 +2014,7 @@ func (sp *Super) wakeForTriggerLocked(t *Trigger) {
 }
 
 func (sp *Super) newTriggerLocked(source, thread, from, text, key, target, ref string) *Trigger {
-	pol := sp.st.policyFor(source)
-	action := pol.Action
-	if len(pol.Allow) > 0 && !contains(pol.Allow, from) {
-		action = "ignore"
-	}
+	action := triggerActionForSource(source)
 	topic := ""
 	if target == "" {
 		topic = sp.workerEventTopicLocked(source, from, ref)

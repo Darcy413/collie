@@ -64,10 +64,6 @@ func buildBenchState(baseNow time.Time, numEntries, numWorkers, numTriggers int)
 			NotifyLevel:  "normal",
 			StallMinutes: 20,
 		},
-		Policies: []Policy{
-			{Source: "webhook:github", Action: "respond", Allow: []string{"ci", "release"}},
-			{Source: "webhook:*", Action: "candidate"},
-		},
 	}
 
 	topics := []string{
@@ -231,7 +227,6 @@ func buildBenchState(baseNow time.Time, numEntries, numWorkers, numTriggers int)
 		} else if role == "collie" {
 			if i%17 == 0 {
 				e.Options = []string{"Proceed with defaults", "Run dry-run first", "Defer until next cycle"}
-				e.Reversible = true
 				if i < numEntries-90 {
 					e.Pick = &DecisionPick{State: "picked", Text: e.Options[0], At: at.Add(30 * time.Second)}
 					st.Dismissed[id] = true
