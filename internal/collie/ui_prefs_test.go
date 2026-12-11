@@ -235,10 +235,24 @@ func TestUIPrefsAPIWhitelistValidationAndPersistence(t *testing.T) {
 		t.Fatalf("unexpected normalized view: %+v", normView)
 	}
 
-	// 9) Unrelated POST /api/super/settings preserves all UI prefs + updated_at.
-	rec = doReq(http.MethodPost, "/api/super/settings", `{"settings":{"router_kind":"claude","worker_kind":"claude"}}`, s.token)
+	// 9) Legacy POST keeps replacement semantics for ordinary settings and
+	// ignores stale appearance prefs echoed by older settings clients.
+	rec = doReq(http.MethodPost, "/api/super/settings", `{"settings":{"reply_chars":320,"notify_level":"normal"}}`, s.token)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("legacy POST setup = %d: %s", rec.Code, rec.Body.String())
+	}
+	rec = doReq(http.MethodPost, "/api/super/settings", `{"settings":{"router_kind":"claude","worker_kind":"claude","coat":"husky","phrase_pack":"neko","phrase_custom":"old","composer_dispatch_bar_enabled":false,"ui_prefs_updated_at":1}}`, s.token)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("POST /api/super/settings = %d: %s", rec.Code, rec.Body.String())
+	}
+	var legacy struct {
+		Settings Settings `json:"settings"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &legacy); err != nil {
+		t.Fatal(err)
+	}
+	if legacy.Settings.ReplyChars != 200 || legacy.Settings.NotifyLevel != "quiet" {
+		t.Fatalf("legacy POST no longer replaces ordinary settings: %+v", legacy.Settings)
 	}
 	rec = doReq(http.MethodGet, "/api/ui-prefs", "", s.token)
 	var afterSettings UIPrefsView
@@ -271,6 +285,9 @@ func TestUIPrefsAPIWhitelistValidationAndPersistence(t *testing.T) {
 	}
 	if rec := doReq(http.MethodPost, "/api/super/settings", `{"settings":{"ask_permissions":true}}`, machineTok); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("machine POST /api/super/settings = %d, want 401", rec.Code)
+	}
+	if rec := doReq(http.MethodPatch, "/api/super/settings", `{"ask_permissions":true}`, machineTok); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("machine PATCH /api/super/settings = %d, want 401", rec.Code)
 	}
 
 	// 12) Reset restores defaults while keeping updated_at monotonically advancing.
@@ -342,9 +359,9 @@ func TestUIPrefsSSEBroadcast(t *testing.T) {
 		t.Fatal("timed out waiting for initial SSE super event")
 	}
 
-	// PATCH /api/ui-prefs and confirm live SSE push without reconnect.
+	// PATCH the unified settings route and confirm live SSE push without reconnect.
 	body := `{"coat":"black-cat","phrase_pack":"custom","phrase_custom":"第一句…\n第二句…","delegate_decision_enabled":true,"delegate_decision_label":"原神，启动！","composer_dispatch_bar_enabled":true}`
-	patchReq, err := http.NewRequestWithContext(ctx, http.MethodPatch, ts.URL+"/api/ui-prefs", strings.NewReader(body))
+	patchReq, err := http.NewRequestWithContext(ctx, http.MethodPatch, ts.URL+"/api/super/settings", strings.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -356,7 +373,7 @@ func TestUIPrefsSSEBroadcast(t *testing.T) {
 	}
 	patchResp.Body.Close()
 	if patchResp.StatusCode != http.StatusOK {
-		t.Fatalf("PATCH /api/ui-prefs = %d", patchResp.StatusCode)
+		t.Fatalf("PATCH /api/super/settings = %d", patchResp.StatusCode)
 	}
 
 	for {
@@ -577,7 +594,8 @@ assert.equal(demoMockSrc.includes('p === "/api/ui-prefs" && method === "GET"'), 
 assert.equal(demoMockSrc.includes('p === "/api/ui-prefs" && method === "PATCH"'), true, "docs/demo/demo.js must handle PATCH /api/ui-prefs");
 assert.equal(demoAppSrc.includes('"/api/ui-prefs"'), true, "docs/demo/app.js must include /api/ui-prefs sync");
 
-function runSuite(label, src) {
+function runSuite(label, src, demo = false) {
+  const patchPath = demo ? "/api/ui-prefs" : "/api/super/settings";
   function makeClassList() {
     const set = new Set();
     return {
@@ -722,12 +740,12 @@ function runSuite(label, src) {
       matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
       getComputedStyle: () => ({ getPropertyValue: () => "" }),
       addEventListener() {}, removeEventListener() {}, dispatchEvent() {},
-      __collieDemo: !!opts.demo,
+      __collieDemo: demo || !!opts.demo,
       fetch: async (url, init = {}) => {
         const u = String(url);
         const method = (init.method || "GET").toUpperCase();
         const body = init.body ? JSON.parse(init.body) : null;
-        if (u.includes("/api/ui-prefs") && method === "PATCH") {
+        if (u === patchPath && method === "PATCH") {
           patchCalls.push(body);
         }
         if (fetchImpl) return fetchImpl(u, method, body);
@@ -760,7 +778,7 @@ function runSuite(label, src) {
 
   return (async () => {
     // A) Pre-seeded legacy localStorage + sideCollapsed TDZ boot regression + one-time silent migration
-    {
+    if (!demo) {
       let hubState = {
         coat: "border-collie",
         phrase_pack: "collie",
@@ -779,9 +797,9 @@ function runSuite(label, src) {
         ["collie.delegateDecisionLabel", JSON.stringify("旧委托文案")],
         ["collie.composerDispatchBarEnabled", JSON.stringify(true)],
       ], async (u, method, body) => {
-        if (u.includes("/api/ui-prefs") && method === "PATCH") {
+        if (u === "/api/super/settings" && method === "PATCH") {
           hubState = { ...hubState, ...body, updated_at: 1001 };
-          return { ok: true, status: 200, headers: { get: () => "application/json" }, text: async () => JSON.stringify(hubState) };
+          return { ok: true, status: 200, headers: { get: () => "application/json" }, text: async () => JSON.stringify({ ui_prefs: hubState }) };
         }
         return { ok: true, status: 200, headers: { get: () => "application/json" }, text: async () => JSON.stringify(hubState) };
       });
@@ -877,7 +895,7 @@ function runSuite(label, src) {
       assert.equal(html.includes('aria-checked="true" data-dispatch-bar-pref="enabled"'), true, label + ": composer dispatch bar switch reflects SSE true");
     }
 
-    // D) Device-local preferences stay strictly local (never PATCH /api/ui-prefs);
+    // D) Device-local preferences stay in the browser;
     // offline/demo errors degrade gracefully with zero uncaught rejections.
     {
       const env = bootEnv([], async () => { throw new Error("offline"); });
@@ -885,14 +903,13 @@ function runSuite(label, src) {
       env.U.setPrefsTab("appearance");
       env.U.renderPrefs();
 
-      // Local-only prefs: theme, font, text, sendKey -> zero /api/ui-prefs PATCH.
-      for (const [k, v] of [["theme", "dark"], ["font", "serif"], ["text", "large"], ["sendKey", "mod"]]) {
+      for (const [k, v] of [["theme", "dark"], ["lang", "en"], ["font", "serif"], ["text", "large"], ["sendKey", "mod"]]) {
         const grp = makeEl("g-" + k); grp.dataset.pref = k;
         const btn = makeEl("b-" + k, "BUTTON"); btn.dataset.v = v;
         btn.closest = (sel) => (sel.includes(".seg") ? btn : sel === "[data-pref]" ? grp : null);
         env.prefsBody.dispatch("click", { target: btn });
       }
-      assert.equal(env.patchCalls.length, 0, label + ": device-local prefs must never call /api/ui-prefs");
+      assert.equal(env.patchCalls.length, 0, label + ": device-local prefs issue no settings PATCH");
 
       // Whitelisted coat & phrasePack still work locally even when Hub is offline (zero crash).
       env.U.selectCoatPref("ragdoll");
@@ -900,7 +917,7 @@ function runSuite(label, src) {
       await new Promise((r) => setTimeout(r, 0));
       assert.equal(env.storage.get("collie.coat"), JSON.stringify("ragdoll"));
       assert.equal(env.storage.get("collie.phrasePack"), JSON.stringify("worker"));
-      assert.equal(env.patchCalls.length, 2, label + ": coat and phrasePack attempt PATCH /api/ui-prefs");
+      assert.equal(env.patchCalls.length, 2, label + ": coat and phrasePack attempt PATCH " + patchPath);
       assert.equal(env.patchCalls[0].coat, "ragdoll");
       assert.equal(env.patchCalls[1].phrase_pack, "worker");
     }
@@ -918,7 +935,8 @@ function runSuite(label, src) {
 
 (async () => {
   await runSuite("web/app.js", webAppSrc);
-  await runSuite("docs/demo/app.js", demoAppSrc);
+  await runSuite("web/app.js with demo mock", webAppSrc, true);
+  await runSuite("docs/demo/app.js", demoAppSrc, true);
   console.log("ALL UI PREFS WEB TESTS PASSED");
 })().catch((err) => {
   console.error(err);

@@ -9,12 +9,11 @@ import (
 // contract at the frontend runtime layer:
 //
 //	(1) #/prefs 「通知与渠道」 saves notify_level (and 自动化 → 接入 saves
-//	    notify_webhook / notify_lark / always_notify) while the 「Collie 与派活」
+//	    notify_webhook / always_notify) while the 「Collie 与派活」
 //	    panel's createSettingsAutoSaver closure still holds the render-time base
 //	    snapshot;
-//	(2) a later autosave of an unrelated field in that panel must NOT write the
-//	    stale notification values back (the POST replaces the whole Settings
-//	    struct, so a stale base silently revokes the notification setting).
+//	(2) its later autosave includes only the edited fields, keeping the
+//	    notification changes and allowing a second edit during the save.
 //
 // The repo has no JS toolchain, so — like notify_dedup_test.go — the contract
 // runs the real web/i18n.js + bundled web/js/*.js inside a Node VM with a
@@ -108,7 +107,7 @@ const doc = {
   addEventListener() {}, removeEventListener() {},
 };
 
-// ── A tiny settings server: POST replaces the whole struct and echoes it back ──
+// ── A tiny settings server that merges fields and can delay a PATCH response ──
 let serverSettings = {
   router_kind: "claude", router_args: [], router_model: "", router_effort: "",
   worker_kind: "claude", worker_cwd: "~", worker_model: "", worker_effort: "", worker_machine: "",
@@ -120,19 +119,23 @@ let serverSettings = {
   stale_follow: { enabled: false, at: "17:30" },
   proactive_checkin: { enabled: true, start_at: "10:00", end_at: "21:00", interval_hours: 2 },
 };
-const postBodies = [];
+const patchBodies = [];
+let delayResponse = null;
 const fetchStub = async (url, init) => {
   const u = String(url);
   const method = (init && init.method) || "GET";
   let obj = { ok: true };
   if (u === "/api/super/settings") {
-    if (method === "POST" && init && init.body) {
+    if (method === "PATCH") {
       const body = JSON.parse(init.body);
-      postBodies.push(body);
-      serverSettings = body.settings;
-      obj = { settings: serverSettings, policies: [] };
+      patchBodies.push(body);
+      serverSettings = { ...serverSettings, ...body };
+      obj = { settings: serverSettings };
+      if (delayResponse && body.reply_chars !== undefined) await delayResponse;
+    } else if (method === "GET") {
+      obj = { settings: serverSettings };
     } else {
-      obj = { settings: serverSettings, policies: [] };
+      throw new Error("unexpected settings method " + method);
     }
   } else if (u === "/api/super") {
     obj = {
@@ -190,18 +193,18 @@ vm.runInNewContext(i18nSrc, ctx, { filename: "web/i18n.js" });
 const marker = "  boot();\n})();";
 const instrumented = appSrc.replace(
   marker,
-  "  globalThis.__prefsNotifyTest = { settingsCollieHTML, createSettingsAutoSaver, noteSettingsSaved };\n})();"
+  "  globalThis.__prefsNotifyTest = { settingsCollieHTML, createSettingsAutoSaver };\n})();"
 );
 assert.ok(instrumented !== appSrc, "app.js tail boot marker must be present and instrumented");
 vm.runInNewContext(instrumented, ctx, { filename: "web/app.js" });
 const T = ctx.__prefsNotifyTest;
-assert.ok(T && T.createSettingsAutoSaver && T.settingsCollieHTML && T.noteSettingsSaved, "instrumented exports missing");
+assert.ok(T && T.createSettingsAutoSaver && T.settingsCollieHTML, "instrumented exports missing");
 
 function ctrl(value, checked) {
   return { value: value, checked: !!checked, dataset: {}, disabled: false, addEventListener() {} };
 }
 // The 「Collie 与派活」 panel (#prefs-settings-form) renders router/worker + other
-// sections only: it has NO notify_level control, so collect() falls back to base.
+// sections only.
 function prefsForm() {
   return {
     isConnected: true,
@@ -241,15 +244,8 @@ async function waitFor(pred, what, timeoutMs = 3000) {
     await new Promise((r) => setTimeout(r, 10));
   }
 }
-function lastSettingsPost() {
-  for (let i = postBodies.length - 1; i >= 0; i--) {
-    if (postBodies[i] && postBodies[i].settings) return postBodies[i].settings;
-  }
-  throw new Error("no settings POST captured");
-}
-
 (async () => {
-  // ── 0) The prefs Collie panel really has no notify control (base is the only source) ──
+  // ── 0) The prefs Collie panel renders without a notify control ──
   const collieHtml = T.settingsCollieHTML({ settings: serverSettings, router_dir: "/tmp/r" });
   assert.ok(collieHtml.includes('id="prefs-settings-form"'), "prefs Collie panel must render #prefs-settings-form");
   assert.ok(!collieHtml.includes('name="notify_level"'), "prefs Collie panel must not own a notify_level control");
@@ -262,15 +258,21 @@ function lastSettingsPost() {
   const prefsBody = doc.querySelector("#prefs-body");
   prefsBody.dispatch("change", { target: { id: "prefs-notify-level", value: "normal" } });
   await waitFor(() => serverSettings.notify_level === "normal", "prefs notify_level save");
-  assert.equal(lastSettingsPost().notify_level, "normal", "prefs panel must persist notify_level=normal");
+  assert.deepEqual(patchBodies[0], { notify_level: "normal" });
 
-  const before1 = postBodies.length;
+  let resumeResponse;
+  delayResponse = new Promise((resolve) => { resumeResponse = resolve; });
   form1.reply_chars.value = "321";
   saver1.flush();
-  await waitFor(() => postBodies.length > before1, "Collie panel autosave after notify_level save");
-  const sent1 = lastSettingsPost();
-  assert.equal(sent1.reply_chars, 321, "the edited Collie-panel field must still be sent");
-  assert.equal(sent1.notify_level, "normal", "Collie panel autosave must NOT write the stale notify_level back");
+  await waitFor(() => patchBodies.length === 2, "first Collie panel save");
+  assert.deepEqual(patchBodies[1], { reply_chars: 321 });
+  form1.reply_chars.value = "200";
+  saver1.flush();
+  assert.equal(patchBodies.length, 2, "the second edit waits for the first save");
+  delayResponse = null;
+  resumeResponse();
+  await waitFor(() => patchBodies.length === 3, "queued Collie panel save");
+  assert.deepEqual(patchBodies[2], { reply_chars: 200 });
   assert.equal(serverSettings.notify_level, "normal", "server must still hold notify_level=normal");
 
   // ── 2) Channels: 自动化 → 接入 saves, then a Collie-panel autosave ──
@@ -287,39 +289,32 @@ function lastSettingsPost() {
   autoBody.dispatch("click", { target: fakeBtn("data-int-adv-always") });
   await waitFor(() => serverSettings.always_notify === true, "integrations always_notify save");
 
-  const before2 = postBodies.length;
+  const before2 = patchBodies.length;
   form2.stall_minutes.value = "7";
   saver2.flush();
-  await waitFor(() => postBodies.length > before2, "Collie panel autosave after channel saves");
-  const sent2 = lastSettingsPost();
-  assert.equal(sent2.stall_minutes, 7, "the edited Collie-panel field must still be sent");
-  assert.equal(sent2.notify_webhook, WEBHOOK, "Collie panel autosave must NOT clear the saved webhook");
-  assert.equal(sent2.always_notify, true, "Collie panel autosave must NOT revoke the saved always_notify");
-  assert.equal(sent2.notify_level, "normal", "Collie panel autosave must keep the saved notify_level");
+  await waitFor(() => patchBodies.length > before2, "Collie panel autosave after channel saves");
+  assert.deepEqual(patchBodies.slice(before2 - 2), [{ notify_webhook: WEBHOOK }, { always_notify: true }, { stall_minutes: 7 }]);
   assert.equal(serverSettings.notify_webhook, WEBHOOK, "server must still hold the webhook");
   assert.equal(serverSettings.always_notify, true, "server must still hold always_notify=true");
 
   // ── 3) A saver bound AFTER the saves must not regress them either ──
   const form3 = prefsForm();
   const saver3 = T.createSettingsAutoSaver(form3, JSON.parse(JSON.stringify(serverSettings)));
-  const before3 = postBodies.length;
+  const before3 = patchBodies.length;
   form3.dream_at.value = "02:00";
   saver3.flush();
-  await waitFor(() => postBodies.length > before3, "fresh saver autosave");
-  const sent3 = lastSettingsPost();
-  assert.equal(sent3.dream_at, "02:00", "the edited field must still be sent");
-  assert.equal(sent3.notify_level, "normal", "fresh saver must keep notify_level");
-  assert.equal(sent3.notify_webhook, WEBHOOK, "fresh saver must keep the webhook");
-  assert.equal(sent3.always_notify, true, "fresh saver must keep always_notify");
+  await waitFor(() => patchBodies.length > before3, "fresh saver autosave");
+  assert.deepEqual(patchBodies[before3], { dream_at: "02:00" });
 
-  // ── 4) A detached form's saver must drop out of the sync set ──
+  // ── 4) A detached form skips saving ──
   const form4 = prefsForm();
   const saver4 = T.createSettingsAutoSaver(form4, JSON.parse(JSON.stringify(serverSettings)));
   form4.isConnected = false;
-  const before4 = postBodies.length;
+  form4.reply_chars.value = "321";
+  const before4 = patchBodies.length;
   saver4.flush();
   await new Promise((r) => setTimeout(r, 50));
-  assert.equal(postBodies.length, before4, "a detached form must not autosave");
+  assert.equal(patchBodies.length, before4, "a detached form must not autosave");
 
   // Let the fire-and-forget post-save refresh chains settle.
   await new Promise((r) => setTimeout(r, 150));

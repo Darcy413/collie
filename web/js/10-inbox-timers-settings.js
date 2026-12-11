@@ -916,12 +916,11 @@
   let recommendedFoldOpen = false;   // remembers user's session expand choice when custom timers exist
   let proactiveExtraOpen = false;    // remembers user's session expand choice for proactive window/prompt
   let recommendedBase = null;        // last complete Settings struct from the server
-  let recommendedDraft = null;       // latest routine values read from the live controls
+  let recommendedDraft = {};        // pending writes keyed by routine
   let recommendedSaveTimer = null;
   let recommendedStateTimer = null;
   let recommendedSaving = false;
   let recommendedQueued = false;
-  let recommendedLastSig = "";
 
   function normalizeProactiveIntervalJS(raw) {
     const n = Number(raw);
@@ -1030,12 +1029,6 @@
       proactive_checkin: pc,
     };
   }
-  function recommendedPayload() {
-    const base = recommendedBase && typeof recommendedBase === "object" ? recommendedBase : recommendedBaseSnapshot();
-    const root = document.getElementById("tm-recommended");
-    const draft = root && root.isConnected ? recommendedReadDraft(root) : (recommendedDraft || recommendedRoutinesFrom(base));
-    return { ...base, ...draft };
-  }
   function recommendedSetState(mode, text) {
     const el = document.getElementById("tm-rec-state");
     if (!el) return;
@@ -1059,34 +1052,34 @@
       }, 1800);
     }
   }
-  function scheduleRecommendedSave(delayMs = 350) {
+  function scheduleRecommendedSave(root, name, delayMs = 350) {
+    const routine = name.slice(0, name.lastIndexOf("_"));
+    recommendedDraft[routine] = recommendedReadDraft(root)[routine];
     clearTimeout(recommendedSaveTimer);
     recommendedSaveTimer = setTimeout(flushRecommendedRoutines, delayMs);
   }
   async function flushRecommendedRoutines() {
     clearTimeout(recommendedSaveTimer);
-    const payload = recommendedPayload();
-    const sig = JSON.stringify(payload);
-    if (sig === recommendedLastSig) return;
+    if (!Object.keys(recommendedDraft).length) return;
     if (recommendedSaving) { recommendedQueued = true; return; }
+    const patch = recommendedDraft;
+    recommendedDraft = {};
     recommendedSaving = true;
     recommendedSetState("saving", tx("common.saving", "保存中…"));
     try {
-      const res = await api("/api/super/settings", { body: { settings: payload } });
+      const res = await patchHubSettings(patch);
       if (res?.settings) {
         recommendedBase = { ...res.settings };
-        recommendedDraft = null;
         cacheSettingsData(res, true);
-        noteSettingsSaved(res.settings);
         if (autoCache.timers) autoCache.timers.routines = recommendedRoutinesFrom(res.settings);
         const recRoot = document.getElementById("tm-recommended");
         syncRecommendedSummaryMeta(recRoot);
-        syncProactiveMeta(recRoot, res.settings.proactive_checkin);
+        const savedProactive = patch.proactive_checkin && !recommendedDraft.proactive_checkin ? res.settings.proactive_checkin : null;
+        syncProactiveMeta(recRoot, savedProactive);
       }
-      recommendedLastSig = sig;
       recommendedSetState("saved", tx("common.savedCheck", "✓ 已保存"));
     } catch (err) {
-      recommendedLastSig = "";
+      recommendedDraft = { ...patch, ...recommendedDraft };
       recommendedSetState("error", tx("set.saveErr", "保存失败：{msg}", { msg: err.message }));
       toast(err.message, "attn");
     } finally {
@@ -1596,33 +1589,16 @@
   }
 
   let latestSettingsBase = null;
-  // Notification settings are saved from several panels (#/prefs 「通知与渠道」的
-  // notify_level、自动化 → 接入的 notify_webhook / always_notify), but every
-  // autosave closure keeps its own `base` snapshot taken at bind/render time. A save that
-  // lands in another panel would then be silently written back by the next autosave of an
-  // untouched field, so every successful settings write pushes the notification keys into
-  // all live bases.
-  const NOTIFY_BASE_KEYS = ["notify_level", "notify_webhook", "always_notify", "auto_update", "delegate_decision_enabled", "delegate_decision_label"];
-  const notifyBaseSync = new Set();
-  function absorbNotifySettings(target, settings) {
-    if (!target || !settings || typeof settings !== "object") return;
-    for (const k of NOTIFY_BASE_KEYS) {
-      if (Object.prototype.hasOwnProperty.call(settings, k)) target[k] = settings[k];
+  function patchHubSettings(patch, uiPrefs = false) {
+    // The static demo's fetch mock merges the legacy settings envelope.
+    if (window.__collieDemo) {
+      if (uiPrefs) return api("/api/ui-prefs", { method: "PATCH", body: patch }).then((v) => ({ ui_prefs: v }));
+      return api("/api/super/settings", { body: { settings: patch } });
     }
+    return api("/api/super/settings", { method: "PATCH", body: patch });
   }
-  function noteSettingsSaved(settings) {
-    if (!settings || typeof settings !== "object") return;
-    latestSettingsBase = { ...(latestSettingsBase && typeof latestSettingsBase === "object" ? latestSettingsBase : {}), ...settings };
-    for (const sync of [...notifyBaseSync]) {
-      try { sync(settings); } catch { /* a detached saver must never break a save */ }
-    }
-  }
-  // 自动化 → 定时「推荐定时」保存同样整份回写 Settings，必须跟着吸收通知字段。
-  notifyBaseSync.add((settings) => absorbNotifySettings(recommendedBase, settings));
   function createSettingsAutoSaver(form, initial) {
-    let base = { ...(initial || {}) };
-    const absorbNotify = (settings) => absorbNotifySettings(base, settings);
-    notifyBaseSync.add(absorbNotify);
+    const base = initial || {};
     let saving = false, queued = false, debounceTimer = null, statusTimer = null;
     const statusEl = () => form.querySelector?.(".set-save-state") || $("#settings-save-state", form);
     const setStatus = (mode, text) => {
@@ -1669,11 +1645,9 @@
       const raw = sel.dataset.loading === "1" ? (sel.dataset.pendingValue ?? "") : sel.value;
       return parseRouterFallback(raw);
     };
-    const collect = () => {
-      const ovRes = readEngineOverridesFromForm(form, base.engine_overrides);
+    const collect = (engineOverrides) => {
       const fb = readFallback(form.router_fallback, base.router_fallback_kind, base.router_fallback_model);
-      const out = {
-        ...base,
+      return {
         router_kind: form.router_kind.value,
         router_args: form.router_args.value.split(/\s+/).filter(Boolean),
         router_model: readModel(form.router_model, base.router_model),
@@ -1689,69 +1663,46 @@
         stall_minutes: readNum(form.stall_minutes, base.stall_minutes || 0, 0),
         rotate_pct: Number(form.rotate_pct.value),
         dream_at: form.dream_at.value,
-        morning_brief: {
-          enabled: form.morning_brief_enabled ? !!form.morning_brief_enabled.checked : !!base.morning_brief?.enabled,
-          at: form.morning_brief_at?.value || base.morning_brief?.at || "09:00",
-        },
-        weekly_review: {
-          enabled: form.weekly_review_enabled ? !!form.weekly_review_enabled.checked : !!base.weekly_review?.enabled,
-          day: form.weekly_review_day?.value || base.weekly_review?.day || "mon",
-          at: form.weekly_review_at?.value || base.weekly_review?.at || "09:00",
-        },
-        stale_follow: {
-          enabled: form.stale_follow_enabled ? !!form.stale_follow_enabled.checked : !!base.stale_follow?.enabled,
-          at: form.stale_follow_at?.value || base.stale_follow?.at || "17:30",
-        },
-        proactive_checkin: (() => {
-          const pcPrompt = String(form.proactive_checkin_prompt ? form.proactive_checkin_prompt.value : (base.proactive_checkin?.prompt || "")).trim();
-          const pc = {
-            enabled: form.proactive_checkin_enabled ? !!form.proactive_checkin_enabled.checked : !!base.proactive_checkin?.enabled,
-            start_at: form.proactive_checkin_start?.value || base.proactive_checkin?.start_at || "09:00",
-            end_at: form.proactive_checkin_end?.value || base.proactive_checkin?.end_at || "22:00",
-            interval_hours: normalizeProactiveIntervalJS(form.proactive_checkin_interval?.value ?? base.proactive_checkin?.interval_hours),
-          };
-          if (pcPrompt) pc.prompt = pcPrompt;
-          return pc;
-        })(),
-        notify_webhook: String(base.notify_webhook || ""),
-        always_notify: !!base.always_notify,
-        notify_level: form.notify_level ? form.notify_level.value : (base.notify_level || "quiet"),
+        ...(form.notify_level ? { notify_level: form.notify_level.value } : {}),
         default_web_plugin: form.default_web_plugin ? form.default_web_plugin.value : (base.default_web_plugin || ""),
         paused: form.paused ? form.paused.checked : !!base.paused,
         ask_permissions: form.bypass ? !form.bypass.checked : !!base.ask_permissions,
+        engine_overrides: engineOverrides || {},
       };
-      if (ovRes.value) out.engine_overrides = ovRes.value;
-      else delete out.engine_overrides;
-      return out;
     };
-    let lastSent = JSON.stringify(collect());
+    let lastSaved = collect(readEngineOverridesFromForm(form, base.engine_overrides).value);
 
     async function run() {
-      if (!form.isConnected) { notifyBaseSync.delete(absorbNotify); return; }
-      if (!readEngineOverridesFromForm(form, base.engine_overrides).valid) return;
-      const payload = collect();
-      const sig = JSON.stringify(payload);
-      if (sig === lastSent) return;
+      if (!form.isConnected) return;
       if (saving) { queued = true; return; }
-      const prevSnap = { ...base };
+      const overrides = readEngineOverridesFromForm(form, base.engine_overrides);
+      if (!overrides.valid) return;
+      const draft = collect(overrides.value);
+      // Compare with what this form last displayed or saved, even when another
+      // panel has changed the corresponding server values in the meantime.
+      const patch = Object.fromEntries(Object.entries(draft).filter(([key, val]) => JSON.stringify(val) !== JSON.stringify(lastSaved[key])));
+      if (!Object.keys(patch).length) return;
+      for (const who of ["router", "worker"]) {
+        if (Object.hasOwn(patch, who + "_kind")) {
+          patch[who + "_model"] = draft[who + "_model"];
+          patch[who + "_effort"] = draft[who + "_effort"];
+        }
+      }
+      if (Object.hasOwn(patch, "router_fallback_kind") || Object.hasOwn(patch, "router_fallback_model")) {
+        patch.router_fallback_kind = draft.router_fallback_kind;
+        patch.router_fallback_model = draft.router_fallback_model;
+      }
+      if (Object.hasOwn(patch, "worker_machine")) patch.worker_cwd = draft.worker_cwd;
+      const routerChanged = ["router_kind", "router_model", "router_effort", "ask_permissions", "router_args"]
+        .some((key) => Object.hasOwn(patch, key));
       saving = true;
       setStatus("saving", tx("common.saving", "保存中…"));
       try {
-        const res = await api("/api/super/settings", { body: { settings: payload } });
-        const routerChanged = payload.router_kind !== prevSnap.router_kind
-          || payload.router_model !== prevSnap.router_model
-          || payload.router_effort !== prevSnap.router_effort
-          || payload.ask_permissions !== prevSnap.ask_permissions
-          || JSON.stringify(payload.router_args || []) !== JSON.stringify(prevSnap.router_args || []);
+        const res = await patchHubSettings(patch);
+        lastSaved = draft;
         if (res?.settings) {
-          base = { ...base, ...res.settings };
-          if (!res.settings.engine_overrides) delete base.engine_overrides;
-          // Keep every other live base (and latestSettingsBase) in step with what the
-          // server now holds, so a sibling panel cannot write this save back out.
-          noteSettingsSaved(res.settings);
-          recommendedBase = { ...(recommendedBase || {}), ...res.settings };
+          latestSettingsBase = res.settings;
           const merged = cacheSettingsData(res, true);
-          if (autoCache.timers) autoCache.timers.routines = recommendedRoutinesFrom(res.settings);
           const ab = $("#auto-body");
           if (ab && view === "auto" && autoTab === "settings" && ab._renderedTab === "settings") {
             ab._settingsSig = computeSettingsSig(merged);
@@ -1764,7 +1715,6 @@
           chpSyncSettingsBase(res.settings, sup.router);
           chpPopSig = "";
         }
-        lastSent = sig;
         chpEnginesLoaded = false;
         chpPendingModelName = "";
         renderTarget(true);
@@ -2247,10 +2197,9 @@
       if (e.target.type === "checkbox" && e.target.classList.contains("set-switch")) {
         e.target.closest(".set-routine-row")?.classList.toggle("is-on", e.target.checked);
       }
-      recommendedDraft = recommendedReadDraft(recRoot);
       syncRecommendedSummaryMeta(recRoot);
       syncProactiveMeta(recRoot);
-      scheduleRecommendedSave();
+      scheduleRecommendedSave(recRoot, e.target.name);
       return;
     }
     if (e.target.id === "inbox-thread-filter") {
@@ -2275,9 +2224,8 @@
     if (e.target?.name !== "proactive_checkin_prompt") return;
     const recRoot = e.target.closest?.("#tm-recommended");
     if (!recRoot) return;
-    recommendedDraft = recommendedReadDraft(recRoot);
     syncProactiveMeta(recRoot);
-    scheduleRecommendedSave(600);
+    scheduleRecommendedSave(recRoot, e.target.name, 600);
   });
 
   // Empty time fields fall back to routine default clock.
@@ -2288,9 +2236,8 @@
     if (!root) return;
     if (!el.value) {
       el.value = RECOMMENDED_TIME_FALLBACK[el.name] || "09:00";
-      recommendedDraft = recommendedReadDraft(root);
       syncProactiveMeta(root);
-      scheduleRecommendedSave();
+      scheduleRecommendedSave(root, el.name);
     }
   });
 
@@ -2439,10 +2386,8 @@
     if (t.hasAttribute("data-int-adv-save")) {
       const url = ($("#int-adv-webhook")?.value || "").trim();
       try {
-        const cur = await fetchSettingsCached();
-        const res = await api("/api/super/settings", { body: { settings: { ...cur.settings, notify_webhook: url } } });
+        const res = await patchHubSettings({ notify_webhook: url });
         cacheSettingsData(res, true);
-        noteSettingsSaved(res?.settings);
         toast(url ? tx("int.advWebhookSaved", "已保存通用单向推送地址") : tx("int.advWebhookCleared", "已清空通用单向推送地址"));
         loadAuto();
       } catch (err) { toast(err.message, "attn"); }
@@ -2463,10 +2408,8 @@
       const next = t.getAttribute("aria-checked") !== "true";
       gmSw(t, next, 1);
       try {
-        const cur = await fetchSettingsCached();
-        const res = await api("/api/super/settings", { body: { settings: { ...cur.settings, always_notify: next } } });
+        const res = await patchHubSettings({ always_notify: next });
         cacheSettingsData(res, true);
-        noteSettingsSaved(res?.settings);
         toast(next ? tx("int.advAlwaysOn", "已开启始终推送") : tx("int.advAlwaysOff", "已关闭始终推送"));
         await loadAuto();
       } catch (err) { gmSw(t, !next, 0); toast(err.message, "attn"); }

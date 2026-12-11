@@ -330,7 +330,7 @@ func TestQueuedUpdateAndAutoUpdateUIContracts(t *testing.T) {
       serverPending = null;
       return { body: { ok: true, canceled: true, version: "v0.4.4" } };
     }
-    if (url === "/api/super/settings" && method === "POST") {
+    if (url === "/api/super/settings" && method === "PATCH") {
       if (typeof body.auto_update === "boolean") serverAutoUpdate = body.auto_update;
       return { body: { settings: { auto_update: serverAutoUpdate }, policies: [] } };
     }
@@ -346,7 +346,7 @@ func TestQueuedUpdateAndAutoUpdateUIContracts(t *testing.T) {
   assert.equal(initialDevHtml.includes('data-act="toggle-auto-update"'), true, "Devices page renders auto_update switch");
   assert.equal(initialDevHtml.includes('role="switch" aria-checked="true"'), true, "auto_update switch defaults to aria-checked=true");
 
-  // Toggle auto-update off -> POST /api/super/settings {auto_update:false} -> aria-checked="false".
+  // Toggle auto-update off and verify the settings PATCH and aria-checked="false".
   await h.ctx.__test.toggleAutoUpdate(null);
   assert.equal(serverAutoUpdate, false, "toggleAutoUpdate persists auto_update=false");
   assert.equal(h.getEl("#devices-body").innerHTML.includes('role="switch" aria-checked="false"'), true, "auto_update switch updates to aria-checked=false");

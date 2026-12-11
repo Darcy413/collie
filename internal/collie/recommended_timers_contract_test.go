@@ -112,22 +112,17 @@ func TestRecommendedTimersMoveContracts(t *testing.T) {
 		contains(app, `tx("`+key+`"`, "routine copy key still used: "+key)
 	}
 
-	// ── app.js: data loading + dedicated full-struct saver ──────────────────
+	// ── app.js: data loading + routine PATCH ──────────────────
 	contains(app, "const RECOMMENDED_ROUTINE_NAMES = new Set([", "delegated change guard set exists")
 	contains(app, `loadRecommendedRoutines().catch(() => null)`, "timers load fans out the settings fetch without blocking")
 	contains(app, `api("/api/super/settings", { etagKey: "settings" })`, "recommended loader reuses the settings ETag key")
 	contains(app, "async function flushRecommendedRoutines()", "recommended auto-saver exists")
-	contains(app, `api("/api/super/settings", { body: { settings: payload } })`, "recommended saver posts the full Settings envelope")
-	contains(app, "recommendedBase = { ...res.settings }", "successful save refreshes the complete base")
+	contains(app, `recommendedDraft[routine] = recommendedReadDraft(root)[routine]`, "recommended saver collects the edited routine")
+	contains(app, `const res = await patchHubSettings(patch)`, "recommended saver uses settings PATCH")
 	contains(app, `if (recRoot && RECOMMENDED_ROUTINE_NAMES.has(e.target.name))`, "delegated change handler routes routine controls")
 	contains(app, `e.target.classList.contains("set-switch")`, "switch row is-on class toggled on change")
 	contains(app, `el.classList?.contains("set-routine-time") !== true) return;`, "focusout handler targets routine time inputs")
 	contains(app, `RECOMMENDED_TIME_FALLBACK[el.name]`, "empty time resets to the per-routine default")
-	// The Settings-tab saver must preserve routines when the form no longer has the controls.
-	contains(app, `enabled: form.morning_brief_enabled ? !!form.morning_brief_enabled.checked : !!base.morning_brief?.enabled`, "settings collect preserves morning enabled from base")
-	contains(app, `day: form.weekly_review_day?.value || base.weekly_review?.day || "mon"`, "settings collect preserves weekly day from base")
-	contains(app, `enabled: form.stale_follow_enabled ? !!form.stale_follow_enabled.checked : !!base.stale_follow?.enabled`, "settings collect preserves stale enabled from base")
-	contains(app, `enabled: form.proactive_checkin_enabled ? !!form.proactive_checkin_enabled.checked : !!base.proactive_checkin?.enabled`, "settings collect preserves proactive enabled from base")
 
 	// ── app.js: old location cleaned, no dead code / old anchors ────────────
 	notContains(app, "routinesSettingsHTML", "old routinesSettingsHTML renderer must be removed")

@@ -11,8 +11,7 @@ import (
 // dedup at the frontend runtime layer:
 //
 //	(a) the Settings form no longer renders notify_lark / notify_webhook
-//	    controls, but its autosave payload still carries the persisted channel
-//	    values through (the Settings POST replaces the whole Settings struct);
+//	    controls, and its autosave payload contains only edited form values;
 //	(b) the Integrations advanced area is the sole home for those channels and
 //	    the ultra-light "Feishu bot is managing pushes" note switches on only
 //	    when a Feishu integration reports a connected long connection, in both
@@ -114,18 +113,18 @@ const doc = {
   addEventListener() {}, removeEventListener() {},
 };
 
-const postBodies = [];
+const patchBodies = [];
 const fetchStub = async (url, init) => {
   const u = String(url);
   const method = (init && init.method) || "GET";
-  if (method === "POST" && u === "/api/super/settings") postBodies.push(init.body);
   let obj = { ok: true };
   if (u === "/api/super/settings") {
-    if (method === "POST" && init && init.body) {
-      try { obj = { settings: JSON.parse(init.body).settings }; } catch (e) { obj = { ok: true }; }
-    } else {
-      obj = { settings: baseSettings, policies: [] };
+    if (method === "PATCH") {
+      const patch = JSON.parse(init.body);
+      patchBodies.push(patch);
+      baseSettings = { ...baseSettings, ...patch };
     }
+    obj = { settings: baseSettings };
   } else if (u === "/api/super") {
     obj = {
       router: { status: "idle", alive: true }, workers: [], entries: [], pending: [],
@@ -293,34 +292,22 @@ async function waitFor(pred, timeoutMs) {
   assert.ok(html.includes("Also notify when Web is active"), "en subtitle copy missing");
   I18n.setLang("zh");
 
-  // ── (c) Settings autosave must passthrough persisted channels with no form controls ──
-  const WEBHOOK = "https://open.feishu.cn/open-apis/bot/v2/hook/regression";
+  // ── (c) Settings autosave sends only the edited field ──
   const form1 = fakeForm({ notify_level: ctrl("quiet") });
-  const initial1 = Object.assign({}, baseSettings, { notify_webhook: WEBHOOK, notify_level: "quiet", always_notify: true });
-  const saver1 = T.createSettingsAutoSaver(form1, initial1); // construction runs collect(): must not touch missing controls
+  const saver1 = T.createSettingsAutoSaver(form1, baseSettings);
   form1.notify_level.value = "normal";
-  const before1 = postBodies.length;
   saver1.flush();
-  await waitFor(() => postBodies.length > before1, 2000);
-  assert.ok(postBodies.length > before1, "Settings autosave POST must be captured");
-  const sent1 = JSON.parse(postBodies[postBodies.length - 1]);
-  assert.equal(sent1.settings.notify_webhook, WEBHOOK, "Settings save must passthrough notify_webhook unchanged");
-  assert.equal(sent1.settings.always_notify, true, "Settings save must passthrough always_notify=true");
-  assert.equal(sent1.settings.notify_level, "normal", "the changed notify_level must still be sent");
-  assert.deepEqual(sent1.settings.proactive_checkin, { enabled: true, start_at: "10:00", end_at: "21:00", interval_hours: 2, prompt: "Check ready goals" }, "Settings save must passthrough proactive_checkin unchanged");
+  await waitFor(() => patchBodies.length === 1, 2000);
+  assert.deepEqual(patchBodies[0], { notify_level: "normal" });
 
-  // Falsy channel values must round-trip as false / "" rather than being dropped.
-  const form2 = fakeForm({ reply_chars: ctrl("200") });
-  const initial2 = Object.assign({}, baseSettings, { notify_webhook: "", reply_chars: 200, always_notify: false });
-  const saver2 = T.createSettingsAutoSaver(form2, initial2);
-  form2.reply_chars.value = "321";
-  const before2 = postBodies.length;
+  // Explicit zero values still go over the wire.
+  const form2 = fakeForm({ stall_minutes: ctrl("7"), paused: ctrl("", true) });
+  const saver2 = T.createSettingsAutoSaver(form2, baseSettings);
+  form2.stall_minutes.value = "0";
+  form2.paused.checked = false;
   saver2.flush();
-  await waitFor(() => postBodies.length > before2, 2000);
-  const sent2 = JSON.parse(postBodies[postBodies.length - 1]);
-  assert.equal(sent2.settings.notify_webhook, "", "Settings save must passthrough empty notify_webhook");
-  assert.equal(sent2.settings.always_notify, false, "Settings save must passthrough always_notify=false");
-  assert.equal(sent2.settings.reply_chars, 321, "unrelated changed field must still be sent");
+  await waitFor(() => patchBodies.length === 2, 2000);
+  assert.deepEqual(patchBodies[1], { stall_minutes: 0, paused: false });
 
   // Let the fire-and-forget post-save refresh chain (renderSide/renderTarget) settle.
   await new Promise((r) => setTimeout(r, 100));
