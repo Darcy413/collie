@@ -1256,10 +1256,7 @@ func (sp *Super) writeDreamInput() error {
 			fmt.Fprintf(&b, "- %q [%s] %s\n", it.Key, it.Status, clip(oneLine(it.Raw), 240))
 		}
 	}
-	if noteAudit := sp.auditNoteReadRates(time.Now()).formatDreamSection(); noteAudit != "" {
-		b.WriteString("\n\n")
-		b.WriteString(strings.TrimRight(noteAudit, "\n"))
-	}
+	sp.writeDreamNoteMetadata(&b)
 	b.WriteString("\n\n## Collie's own sessions (its reasoning and the commands it ran)\n")
 
 	history.Lock()
@@ -1394,14 +1391,14 @@ func renderDreamPrompt(date, bin string, budgetKB int, migrate string, askPermis
 
 const dreamPrompt = `Scheduled offline memory-maintenance session. Stay strictly silent and work within this session. Write findings to disk. Use ROUTER.md for memory layout and deduping instructions.md.
 
-Read ` + "`dream/input.md`" + ` (chat, feedback, note audit, skill queue, and logs), ` + "`memory/`" + `, recent ` + "`dreams/`" + `, and ` + "`{{BIN}} list`" + ` for live agents and timers.
+Read ` + "`dream/input.md`" + ` (chat, feedback, note metadata, skill queue, and logs), ` + "`memory/`" + `, recent ` + "`dreams/`" + `, and ` + "`{{BIN}} list`" + ` for live agents and timers.
 {{MIGRATE}}
 ## Tidy memory
 Write self-contained skills, notes, tasks, and rules for fresh sessions. Keep up-front memory below ~{{BUDGET}} KB. Leave ` + "`tasks/index.md`" + ` and ` + "`messages.md`" + ` to the Hub.
 1. Move tasks to ` + "`tasks/done/`" + ` with a closing line on clear closure evidence. Keep open tasks with running or hibernated workers awaiting sign-off, read-only triage or proposals, unresolved pending cards, or enabled timers. When in doubt, keep open and suggest closure in the journal. Slim open tasks over 1.5 KB to at most 1 KB of pointers. Use ` + "`notes/archive/<topic>-history.md`" + ` for logs and ` + "`notes/<topic>.md`" + ` or ` + "`okr.md`" + ` for plans.
 2. Keep one short rule per bullet in ` + "`instructions.md`" + `. Preserve explicit rules. Deduplicate against active timers with notes, current skills, and ROUTER.md. Retire stale inferred rules and move detail to notes.
 3. Use repeated human preferences and [claps:N]/[downvoted] feedback for short "(inferred)" rules in instructions or notes. Record recurring mechanical errors in the journal under ` + "`## Code Guardrail TODOs`" + ` with the pattern and a code or CLI guardrail.
-4. Put reusable facts in topic notes and agent quirks in ` + "`notes/agents.md`" + `. Keep only top-level active notes in ` + "`notes/index.md`" + `. Prioritize the 30-day cold-note list for archival. Keep new and active notes, including ` + "`agents.md`" + ` and ` + "`skills.md`" + `. Split notes over 10 KB to at most 8 KB with an end link to archive history. Preserve unique history verbatim and prune orphan archives when permitted.
+4. Put reusable facts in topic notes and agent quirks in ` + "`notes/agents.md`" + `. Keep only top-level active notes in ` + "`notes/index.md`" + `. Use note paths, sizes, and modification times as clues. Check their index links and recent context to identify cold notes for ` + "`notes/archive/`" + `. Keep uncertain, new, and active notes, including ` + "`agents.md`" + ` and ` + "`skills.md`" + `. Split notes over 10 KB to at most 8 KB with an end link to archive history. Preserve unique history verbatim and prune orphan archives when permitted.
 5. In ` + "`okr.md`" + `, move completed goals after 3 days to ` + "`okr-done.md`" + `. Preserve unconfirmed objectives as written. Log stalled goals after 7 days.
 6. Check ` + "`notes/skills.md`" + ` if present and inspect installed skills. Replace covered notes with pointers. Propose reusable skills for repeated how-tos or workarounds and precise fixes for installed skills. Write ` + "`dreams/{{DATE}}.skills.json`" + ` as a JSON object up to 64 KiB, e.g. {"create:release-check":"Check artifacts before publishing","fix:calendar-sync":null}. Use a short string for a proposal and null for an exact queue key verified landed. Reuse the key for the same proposal. Give distinct fixes distinct keys and name the skill in the proposal. Use {} when there are no updates. Keep proposals in JSON for the daytime decision card.
 

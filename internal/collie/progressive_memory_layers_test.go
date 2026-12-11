@@ -63,7 +63,7 @@ func TestProgressiveMemoryLayersRouterAndDreamContract(t *testing.T) {
 		}
 		for _, want := range []string{
 			"only top-level active notes in `notes/index.md`",
-			"30-day cold-note list",
+			"note paths, sizes, and modification times as clues",
 			"Split notes over 10 KB to at most 8 KB",
 			"end link",
 			"prune orphan archives",
