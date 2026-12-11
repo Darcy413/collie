@@ -426,6 +426,9 @@ func normalizeApprovalScope(action, target, payloadSHA256 string, approveOpts, o
 	if scope.label != "" && len(options) == 0 {
 		return approvalScope{}, errors.New("approval scope requires reply options")
 	}
+	if scope.label != "" && len(options) > 2 && len(approveOpts) == 0 {
+		return approvalScope{}, errors.New("approval scope with more than 2 options requires --approve-opt")
+	}
 	for _, raw := range approveOpts {
 		label := strings.TrimSpace(raw)
 		if idx, err := strconv.Atoi(label); err == nil && idx >= 1 && idx <= len(options) {
@@ -466,43 +469,6 @@ func (sp *Super) issueApprovalTokenLocked(e *Entry, scope approvalScope, now tim
 	return nil
 }
 
-var (
-	declineExactOptions = map[string]bool{
-		"no": true, "cancel": true, "skip": true, "ignore": true, "dismiss": true,
-		"reject": true, "decline": true, "abort": true, "close": true, "drop": true,
-		"pass": true, "nevermind": true, "never mind": true, "not now": true, "later": true,
-		"don't send": true, "do not send": true, "don't reply": true, "do not reply": true,
-		"don't post": true, "do not post": true, "don't comment": true, "do not comment": true,
-		"取消": true, "拒绝": true, "驳回": true, "忽略": true, "跳过": true, "放弃": true,
-		"关闭": true, "算了": true, "不用": true, "不用了": true, "停止": true, "终止": true,
-		"不发": true, "不发送": true, "不回": true, "不回复": true, "不评论": true,
-		"先不发": true, "先不回": true, "先不发送": true, "先不回复": true, "先不评论": true,
-		"暂不": true, "暂不发": true, "暂不回": true, "暂不处理": true, "暂不发送": true, "暂不回复": true,
-		"别发": true, "不要发": true, "别回": true, "不要回": true,
-	}
-	declineLeadingENRe = regexp.MustCompile(`(?i)^(?:cancel|skip|ignore|dismiss|reject|decline|abort|don't\s+(?:send|reply|post|comment)|do\s+not\s+(?:send|reply|post|comment)|no\b)(?:[\s:：,，.。!！—\-]|$)`)
-	declineLeadingZH   = []string{
-		"先不发", "先不回", "先不发送", "先不回复", "先不评论",
-		"暂不发", "暂不回", "暂不处理", "暂不发送", "暂不回复", "暂不评论",
-		"不要发", "不要回", "别发", "别回", "不发送", "不回复", "不评论", "不发", "不回",
-		"取消", "拒绝", "驳回", "忽略", "跳过", "放弃",
-	}
-	delegateDecisionExact = map[string]bool{
-		"就决定交给你了": true, "交给你": true, "交给你了": true, "交给你吧": true,
-		"交给你来定": true, "交给你决定": true, "交给你判断": true, "全权交给你": true,
-		"你来定": true, "你看着办": true, "你来判断": true, "你来决定": true, "由你决定": true,
-		"由你来定": true, "由你判断": true, "听你的": true, "都听你的": true, "随你": true,
-		"your call": true, "you decide": true, "up to you": true, "your choice": true,
-		"leave it to you": true,
-	}
-	// delegateOptDupRe mirrors Web UI DELEGATE_OPT_DUP_RE so Feishu and Web
-	// apply identical option deduplication rules without misclassifying long
-	// multi-step action options that merely mention "你拍板" / "你来定".
-	delegateOptDupRe    = regexp.MustCompile(`(?i)^(?:(?:(?:(?:都可以|都行|无所谓|随便|好的|好|行|可以)[，,\s]+)?(?:那|好|行|直接|还是|干脆|就){0,2}(?:就决定交给你了|决定交给你|全权交给你|交给你(?:了|吧|办|来定|决定|来决定|判断|来判断|处理|安排|拿主意|看着办|定)?|你来定|由你(?:来定|定|决定|来决定|判断|拿主意|做主|来做主)|你看着办|你看着定|看着办|你来判断|你判断|你来决定|你决定|你拿主意|你拍板|你来做主|你做主|都?听你的|听你安排|随你(?:定|决定|便)?)(?:吧|了|就行|就好|即可)?)|(?:(?:(?:ok|okay|sure|fine|either way|any is fine|all good)[,.\s]+)?(?:just\s+)?(?:you\s+(?:decide|choose|pick|handle\s+it|make\s+the\s+call)|your\s+(?:call|choice|judgment|discretion)|(?:it'?s\s+)?up\s+to\s+you|leave\s+it\s+to\s+you|dealer'?s\s+choice|whatever\s+you\s+(?:think|prefer|recommend))(?:\s*(?:is\s+fine|works))?))(?:\s*[（(\[【]?(?:推荐|recommended)[）)\]】]?)?$`)
-	delegateTrimLeadRe  = regexp.MustCompile(`^[「『"'\[\(（【]+`)
-	delegateTrimTrailRe = regexp.MustCompile(`[」』"'\])）】.。!！?？:：;；…~～]+$`)
-)
-
 const (
 	defaultDelegateDecisionLabelZH = "就决定交给你了"
 	defaultDelegateDecisionLabelEN = "Your call"
@@ -511,19 +477,14 @@ const (
 func normalizeDecisionOptionText(raw string) string {
 	s := strings.NewReplacer("*", "", "_", "", "`", "", "~", "").Replace(raw)
 	s = strings.TrimSpace(s)
-	s = delegateTrimLeadRe.ReplaceAllString(s, "")
-	s = delegateTrimTrailRe.ReplaceAllString(s, "")
-	s = strings.Join(strings.Fields(s), " ")
-	return strings.ToLower(strings.TrimSpace(s))
+	s = strings.Trim(s, "「『\"'[]()（）【】.。!！?？:：;；…~～")
+	return strings.ToLower(strings.Join(strings.Fields(s), " "))
 }
 
 func isDelegateDecisionOptionMatch(raw, customLabel string) bool {
 	norm := normalizeDecisionOptionText(raw)
 	if norm == "" {
 		return false
-	}
-	if delegateDecisionExact[norm] {
-		return true
 	}
 	if norm == normalizeDecisionOptionText(defaultDelegateDecisionLabelZH) ||
 		norm == normalizeDecisionOptionText(defaultDelegateDecisionLabelEN) {
@@ -532,7 +493,7 @@ func isDelegateDecisionOptionMatch(raw, customLabel string) bool {
 	if custom := normalizeDecisionOptionText(customLabel); custom != "" && norm == custom {
 		return true
 	}
-	return delegateOptDupRe.MatchString(norm)
+	return false
 }
 
 func entryHasExplicitExternalApproval(e *Entry) bool {
@@ -574,48 +535,12 @@ func (sp *Super) entryHasExternalApprovalLocked(e *Entry) bool {
 	return false
 }
 
-func isDelegateDecisionOption(label string) bool {
-	s := strings.TrimSpace(stripMarkdownInline(label))
-	if s == "" {
-		return false
+func (sp *Super) isDelegateDecisionLabelLocked(label string) bool {
+	custom := ""
+	if sp != nil && sp.st != nil {
+		custom = sp.st.Settings.delegateDecisionLabel()
 	}
-	low := strings.ToLower(strings.TrimRight(s, ".。!！"))
-	if delegateDecisionExact[low] {
-		return true
-	}
-	return isDelegateDecisionOptionMatch(label, "")
-}
-
-func (sp *Super) isCustomDelegateDecisionOptionLocked(label string) bool {
-	if sp == nil || sp.st == nil {
-		return false
-	}
-	custom := sp.st.Settings.delegateDecisionLabel()
-	if custom == "" {
-		return false
-	}
-	nLabel := normalizeDecisionOptionText(label)
-	return nLabel != "" && nLabel == normalizeDecisionOptionText(custom)
-}
-
-func isDeclineApprovalOption(label string) bool {
-	s := strings.TrimSpace(stripMarkdownInline(label))
-	if s == "" {
-		return true
-	}
-	low := strings.ToLower(strings.TrimRight(s, ".。!！"))
-	if declineExactOptions[low] {
-		return true
-	}
-	if declineLeadingENRe.MatchString(low) {
-		return true
-	}
-	for _, p := range declineLeadingZH {
-		if strings.HasPrefix(s, p) {
-			return true
-		}
-	}
-	return false
+	return isDelegateDecisionOptionMatch(label, custom)
 }
 
 func containsApprovalOption(options []string, label string) bool {
@@ -626,8 +551,13 @@ func containsApprovalOption(options []string, label string) bool {
 }
 
 // activateApprovalOnPickLocked activates the pending approval token bound to
-// entryID ONLY when the human clicks an approving --opt choice. Clicking a
-// decline/non-matching option revokes the pending token instead. Caller holds sp.mu.
+// entryID only when the human explicitly picks an approving option:
+//   - when --approve-opt is bound, pickedLabel must match ApproveOpts;
+//   - otherwise, simple 1-2 option cards allow only the first option, while
+//     3+ option mixed cards fail closed unless --approve-opt is bound.
+//
+// Delegate-decision labels never activate an approval token. Any non-approving
+// pick revokes the pending token. Caller holds sp.mu.
 func (sp *Super) activateApprovalOnPickLocked(entryID, pickedLabel, triggerID string, now time.Time) (string, bool) {
 	if sp == nil || entryID == "" {
 		return "", false
@@ -644,16 +574,18 @@ func (sp *Super) activateApprovalOnPickLocked(entryID, pickedLabel, triggerID st
 		sp.persistApprovalTokenLocked(rec)
 		return "", false
 	}
+	picked := strings.TrimSpace(pickedLabel)
 	approved := false
-	if !isDelegateDecisionOption(pickedLabel) && !sp.isCustomDelegateDecisionOptionLocked(pickedLabel) {
-		if len(rec.ApproveOpts) > 0 {
-			approved = containsApprovalOption(rec.ApproveOpts, pickedLabel)
-		} else {
-			inDeclaredOpts := len(rec.Options) == 0 || containsApprovalOption(rec.Options, pickedLabel)
-			approved = inDeclaredOpts && !isDeclineApprovalOption(pickedLabel)
+	if picked != "" && !sp.isDelegateDecisionLabelLocked(picked) {
+		switch {
+		case len(rec.ApproveOpts) > 0:
+			approved = containsApprovalOption(rec.ApproveOpts, picked)
+		case len(rec.Options) == 1 || len(rec.Options) == 2:
+			first := strings.TrimSpace(rec.Options[0])
+			approved = first != "" && strings.EqualFold(first, picked)
 		}
 	}
-	rec.PickedOption = strings.TrimSpace(pickedLabel)
+	rec.PickedOption = picked
 	rec.TriggerID = strings.TrimSpace(triggerID)
 	if !approved {
 		rec.Status = approvalStatusRevoked

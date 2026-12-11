@@ -273,6 +273,7 @@ func TestReplyApprovalBindingFailureDoesNotPublishCard(t *testing.T) {
 		message          string
 	}{
 		{[]string{" "}, nil, http.StatusBadRequest, "approval scope requires reply options"},
+		{[]string{"Send", "View draft", "Cancel"}, nil, http.StatusBadRequest, "requires --approve-opt"},
 		{[]string{"Send"}, []string{"2"}, http.StatusBadRequest, "does not match a reply option"},
 		{[]string{"Send"}, []string{"1"}, http.StatusInternalServerError, "approval_binding_failed"},
 	} {
@@ -288,5 +289,83 @@ func TestReplyApprovalBindingFailureDoesNotPublishCard(t *testing.T) {
 	sp.mu.Unlock()
 	if entries != 0 || pending != 0 || notifications != 0 || sp.sseGeneration() != before {
 		t.Fatalf("failed reply published state: entries=%d pending=%d notifications=%d", entries, pending, notifications)
+	}
+}
+
+func TestDeterministicApprovalOptionActivation(t *testing.T) {
+	t.Parallel()
+	hub := newTestPeerHub(t, "approval-deterministic")
+
+	// 1) Mixed 3-option approval card without --approve-opt is rejected at publish time.
+	if r, body := hub.doOwner(http.MethodPost, "/api/super/reply", map[string]any{
+		"text":            "Draft ready",
+		"options":         []string{"查看草稿", "确认发送", "取消"},
+		"approval_action": "feishu_reply",
+		"approval_target": "oc_1:om_1",
+	}); r.StatusCode != http.StatusBadRequest || !strings.Contains(string(body), "requires --approve-opt") {
+		t.Fatalf("mixed scoped card without --approve-opt: HTTP %d %s", r.StatusCode, body)
+	}
+
+	// 2) Mixed 3-option approval card with explicit --approve-opt: "查看草稿" revokes; "确认发送" activates.
+	entryView, _ := createReplyApprovalCard(t, hub, map[string]any{
+		"text":             "Draft v1",
+		"options":          []string{"查看草稿", "确认发送", "取消"},
+		"approval_action":  "feishu_reply",
+		"approval_target":  "oc_1:om_1",
+		"approval_options": []string{"2"},
+	})
+	if got := activateReplyApprovalCard(t, hub, entryView, "查看草稿"); got.Status != approvalStatusRevoked {
+		t.Fatalf("picking view-draft option must revoke token, got %+v", got)
+	}
+	entrySend, _ := createReplyApprovalCard(t, hub, map[string]any{
+		"text":             "Draft v2",
+		"options":          []string{"查看草稿", "确认发送", "取消"},
+		"approval_action":  "feishu_reply",
+		"approval_target":  "oc_1:om_1",
+		"approval_options": []string{"2"},
+	})
+	if got := activateReplyApprovalCard(t, hub, entrySend, "确认发送"); got.Status != approvalStatusActive {
+		t.Fatalf("picking explicit --approve-opt option must activate token, got %+v", got)
+	}
+
+	// 3) Unscoped 3-option card without --approve-opt fails closed for every option (including option 1).
+	entryUnscoped3, _ := createReplyApprovalCard(t, hub, map[string]any{
+		"text":    "Three-way choice",
+		"options": []string{"查看草稿", "改一下再发", "先不回"},
+	})
+	if got := activateReplyApprovalCard(t, hub, entryUnscoped3, "查看草稿"); got.Status != approvalStatusRevoked {
+		t.Fatalf("unscoped 3-option card without --approve-opt must fail closed, got %+v", got)
+	}
+
+	// 4) Simple 2-option card without --approve-opt activates only option 1; option 2 always revokes regardless of wording.
+	entryTwoRevoke, _ := createReplyApprovalCard(t, hub, map[string]any{
+		"text":            "Confirm send?",
+		"options":         []string{"确认发送", "再想想"},
+		"approval_action": "peer_send",
+		"approval_target": "sam",
+	})
+	if got := activateReplyApprovalCard(t, hub, entryTwoRevoke, "再想想"); got.Status != approvalStatusRevoked {
+		t.Fatalf("2-option non-first choice must deterministically revoke, got %+v", got)
+	}
+	entryTwoApprove, _ := createReplyApprovalCard(t, hub, map[string]any{
+		"text":            "Confirm send?",
+		"options":         []string{"确认发送", "再想想"},
+		"approval_action": "peer_send",
+		"approval_target": "sam",
+	})
+	if got := activateReplyApprovalCard(t, hub, entryTwoApprove, "确认发送"); got.Status != approvalStatusActive {
+		t.Fatalf("2-option first choice must activate, got %+v", got)
+	}
+
+	// 5) 2-option card with explicit --approve-opt=2 activates only option 2 and revokes option 1.
+	entryOpt2, _ := createReplyApprovalCard(t, hub, map[string]any{
+		"text":             "Inspect or send?",
+		"options":          []string{"查看草稿", "确认发送"},
+		"approval_action":  "peer_send",
+		"approval_target":  "sam",
+		"approval_options": []string{"2"},
+	})
+	if got := activateReplyApprovalCard(t, hub, entryOpt2, "查看草稿"); got.Status != approvalStatusRevoked {
+		t.Fatalf("option 1 outside --approve-opt must revoke, got %+v", got)
 	}
 }
