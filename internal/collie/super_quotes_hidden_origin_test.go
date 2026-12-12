@@ -41,11 +41,10 @@ func newHiddenOriginQuoteEnv(t *testing.T) (*Super, *Worker, time.Time) {
 // exists on the same thread.
 func TestHiddenWorkerEventWriteLinksEntryAndDerefsToHumanOrigin(t *testing.T) {
 	t.Parallel()
-	sp, _, _ := newHiddenOriginQuoteEnv(t)
+	sp, w, _ := newHiddenOriginQuoteEnv(t)
 
 	sp.mu.Lock()
-	trig := sp.ingestWorkerEventLocked(mainThread, "img-fix",
-		"worker img-fix finished a turn. Last message:\n修好了", "img-fix 完成了一轮", "done")
+	trig := sp.ingestWorkerTurnLocked(w, "修好了")
 	if trig == nil {
 		sp.mu.Unlock()
 		t.Fatal("ingestWorkerEventLocked returned nil trigger")

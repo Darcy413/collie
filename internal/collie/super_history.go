@@ -82,7 +82,7 @@ func (sp *Super) snapshotMessagesLocked() (*State, map[string]*Entry) {
 	}
 	for name, w := range sp.st.Workers {
 		if w != nil {
-			st.Workers[name] = &Worker{Name: w.Name, Label: w.Label, Topic: w.Topic, OriginEntry: w.OriginEntry,
+			st.Workers[name] = &Worker{ID: w.ID, Name: w.Name, Label: w.Label, Topic: w.Topic, OriginEntry: w.OriginEntry,
 				Ended: w.Ended, CreatedAt: w.CreatedAt, Status: w.Status}
 		}
 	}
@@ -230,12 +230,12 @@ func (h historySnapshot) loadEntryLinks(ctx context.Context, db *sql.DB, st *Sta
 			}
 			if e.Re != nil {
 				next = append(next, e.Re.Entry)
-				if w := st.Workers[strings.TrimSpace(e.Re.Worker)]; w != nil && cleanTopic(w.Topic) == "" {
+				if w := st.Workers[strings.TrimSpace(e.Re.Worker)]; workerIDMatches(w, e.Re.WorkerID) && cleanTopic(w.Topic) == "" {
 					next = append(next, strings.TrimSpace(w.OriginEntry))
 				}
 			}
 			if e.Role == "event" && isWorkerEntryRef(e.Ref) {
-				if w := st.Workers[strings.TrimSpace(e.Ref)]; w != nil && cleanTopic(w.Topic) == "" {
+				if w := st.Workers[strings.TrimSpace(e.Ref)]; workerIDMatches(w, e.WorkerID) && cleanTopic(w.Topic) == "" {
 					next = append(next, strings.TrimSpace(w.OriginEntry))
 				}
 			}

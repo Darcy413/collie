@@ -39,7 +39,17 @@ type Trigger struct {
 	Immediate     bool      `json:"immediate,omitempty"`      // true for one-click option picks (0ms router dispatch)
 	Channel       string    `json:"channel,omitempty"`        // originating human channel (e.g. "feishu"); empty for Web UI
 	ApprovalToken string    `json:"approval_token,omitempty"` // hub-activated deferred approval token for one external write
+
+	Meta map[string]string `json:"meta,omitempty"` // immutable after ingestion
 }
+
+const (
+	triggerMetaKind       = "kind"
+	triggerMetaSummary    = "summary"
+	triggerMetaSubject    = "subject"
+	triggerMetaChannelTag = "channel_tag"
+	triggerMetaWorkerID   = "worker_id"
+)
 
 type Thread struct {
 	ID          string    `json:"id"`
@@ -50,6 +60,7 @@ type Thread struct {
 }
 
 type Worker struct {
+	ID               string    `json:"id,omitempty"` // immutable for this worker incarnation
 	Name             string    `json:"name"`
 	Label            string    `json:"label,omitempty"`
 	Kind             string    `json:"kind"`
@@ -252,7 +263,8 @@ type Entry struct {
 	Text       string    `json:"text"`
 	At         time.Time `json:"at"`
 	Ref        string    `json:"ref,omitempty"`
-	Tone       string    `json:"tone,omitempty"` // event flavour: spawn | done | blocked | info | error | quota-switch
+	WorkerID   string    `json:"worker_id,omitempty"` // worker that emitted this event
+	Tone       string    `json:"tone,omitempty"`      // event flavour: spawn | done | blocked | info | error | quota-switch
 	// What a reply is about, when Collie said (collie reply --re): copied at
 	// the time, so it still reads right after the original is trimmed away.
 	Re *Quote `json:"re,omitempty"`
@@ -573,6 +585,7 @@ type SearchResult struct {
 // A Quote is what a reply answers: a message of yours, a worker report/event, or a timer.
 type Quote struct {
 	Entry         string `json:"entry,omitempty"`          // main-chat entry (message or timeline event) to locate
+	WorkerID      string `json:"worker_id,omitempty"`      // worker incarnation associated with this quote
 	Worker        string `json:"worker,omitempty"`         // worker involved, if any
 	Who           string `json:"who"`                      // 你 | Collie | the worker's name | 定时
 	Text          string `json:"text"`                     // quoted message text or user-selected excerpt

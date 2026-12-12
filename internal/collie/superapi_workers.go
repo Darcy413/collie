@@ -497,6 +497,11 @@ func (s *Server) superTriggers(w http.ResponseWriter, r *http.Request) {
 		}
 		cp.Targets = slices.Clone(ts[i].Targets)
 		cp.Text = clip(cp.Text, 600)
+		// Keep summaries internal so the inbox's text preview stays bounded.
+		if _, hasSummary := cp.Meta[triggerMetaSummary]; hasSummary {
+			cp.Meta = cloneStringMap(cp.Meta)
+			delete(cp.Meta, triggerMetaSummary)
+		}
 		out = append(out, &cp)
 	}
 	ths := []*Thread{}

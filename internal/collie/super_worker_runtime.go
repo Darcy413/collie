@@ -650,9 +650,9 @@ func (sp *Super) workerDead(ctx context.Context, ref workerRef) {
 		return
 	}
 	log.Printf("worker %s: no agent in its pane %s; marked failed", w.Name, w.PaneID)
-	sp.ingestLocked("worker", w.Thread, w.Name, fmt.Sprintf(
+	sp.ingestWorkerTriggerLocked(w, workerTriggerError, fmt.Sprintf(
 		"worker %s failed: %s not running in pane (task undelivered).\nScreen:\n%s",
-		w.Name, w.Kind, tail), "", "", w.Name)
+		w.Name, w.Kind, tail), "出错了："+orStr(why, w.Kind+" 未运行，任务未送达"))
 	sp.changedLocked()
 }
 
@@ -773,13 +773,12 @@ func (sp *Super) workerSettled(ctx context.Context, fin tickFinishedWorker) {
 		if !askNow && !surfaceNow {
 			note = fmt.Sprintf("bypass: silent for %ds before surfacing", int(sp.bypassBlockedGrace().Seconds()))
 		}
-		t := sp.ingestLocked("worker", w.Thread, w.Name,
-			fmt.Sprintf("worker %s is BLOCKED on a dialog (%s). Answer routine prompts via `%s answer %s <choice>`; else leave for human.\nScreen:\n%s%s", w.Name, note, sp.cliBin(), w.Name, summary, choices), "", "", w.Name)
+		text := fmt.Sprintf("worker %s is BLOCKED on a dialog (%s). Answer routine prompts via `%s answer %s <choice>`; else leave for human.\nScreen:\n%s%s", w.Name, note, sp.cliBin(), w.Name, summary, choices)
+		quote := workerScreenQuote("等你确认", summary+choices)
 		if surfaceNow {
-			e := sp.addEntryLocked("event", w.Thread, w.Name+" 等你确认", w.Name, "blocked")
-			if t != nil && e != nil {
-				t.Entry = e.ID
-			}
+			sp.ingestWorkerEventLocked(w, workerTriggerBlocked, text, quote, w.Name+" 等你确认", "blocked")
+		} else {
+			sp.ingestWorkerTriggerLocked(w, workerTriggerBlocked, text, quote)
 		}
 		return
 	}
@@ -878,29 +877,36 @@ func (sp *Super) workerSettled(ctx context.Context, fin tickFinishedWorker) {
 	if suppressSettled {
 		log.Printf("worker %s: closing report already delivered for this turn; suppressing duplicate finished-a-turn", w.Name)
 	} else if foundNew {
-		sp.ingestWorkerEventLocked(w.Thread, w.Name,
-			fmt.Sprintf("worker %s finished a turn. Last message:\n%s", w.Name, summary), w.Name+" 完成了一轮", "done")
+		sp.ingestWorkerTurnLocked(w, summary)
 	} else if txPostReportWorked || screenToolAfter {
 		fallback := summary
 		if (fallback == "" || fallback == "(no new output captured for this turn)") && hasDetectScreen && strings.TrimSpace(detectScreen) != "" {
 			fallback = tailLines(detectScreen, 14)
 		}
-		sp.ingestWorkerEventLocked(w.Thread, w.Name,
-			fmt.Sprintf("worker %s finished a turn. Last message:\n%s", w.Name, fallback), w.Name+" 完成了一轮", "done")
+		sp.ingestWorkerTurnLocked(w, fallback)
 	} else if alertEmpty {
 		detail := formatWorkerEmptyTurnActivity(turnAct, hasTranscript)
 		log.Printf("worker %s: abnormal empty-output settle (%s); alerting router", w.Name, detail)
 		bin := sp.cliBin()
-		sp.ingestLocked("worker", w.Thread, w.Name, fmt.Sprintf(
+		sp.ingestWorkerTriggerLocked(w, workerTriggerError, fmt.Sprintf(
 			"worker %s settled with empty output and no report (%s). Inspect via `%s show %s`.",
 			w.Name, detail, bin, w.Name,
-		), "", "", w.Name)
+		), "无输出或回报："+detail)
 	} else {
 		log.Printf("worker %s: turn settled with no new output; suppressing router wake", w.Name)
 	}
 	if sp.s != nil {
 		sp.s.onWorkerSettledQuota(w.Kind)
 	}
+}
+
+func (sp *Super) ingestWorkerTurnLocked(w *Worker, summary string) *Trigger {
+	quote := strings.TrimSpace(summary)
+	if quote == "" || quote == "(no output captured)" {
+		quote = "完成了一轮"
+	}
+	return sp.ingestWorkerEventLocked(w, workerTriggerTurn,
+		fmt.Sprintf("worker %s finished a turn. Last message:\n%s", w.Name, summary), quote, w.Name+" 完成了一轮", "done")
 }
 
 func (sp *Super) forgetWorkerTranscripts(name string) {
@@ -1721,8 +1727,8 @@ func (sp *Super) verifyWorkerPendingAck(ctx context.Context, obs workerObservati
 	if w, _ := currentLocked(); w != nil && !probeExpired(ctx) {
 		delete(sp.workerPendingAck, w.Name)
 		log.Printf("worker %s: prompt still unconsumed after retries on %s", w.Name, pane)
-		sp.ingestLocked("worker", w.Thread, w.Name,
-			formatWorkerPromptRetryExhaustedTrigger(w.Name, ack.attempts), "", "", w.Name)
+		sp.ingestWorkerTriggerLocked(w, workerTriggerError,
+			formatWorkerPromptRetryExhaustedTrigger(w.Name, ack.attempts), "重试后任务仍未启动")
 	}
 }
 

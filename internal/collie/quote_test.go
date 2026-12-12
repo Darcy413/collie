@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -26,13 +27,14 @@ func TestWorkerReportQuoteUsesActualReportAndTimelineEntry(t *testing.T) {
 		st:   defaultState(dir),
 		subs: map[chan struct{}]bool{},
 	}
-	sp.st.Workers["data-sync"] = &Worker{
+	worker := &Worker{
 		Name:   "data-sync",
 		Kind:   "codex",
 		Thread: mainThread,
 		Task:   "初始任务 brief：请跑通 20261124 全量质检并核验底库（不该出现在回报引用里）",
 	}
-	eSpawn := sp.addEntryLocked("event", mainThread, "派出 data-sync（codex）：初始任务 brief", "data-sync", "spawn")
+	sp.installWorkerGenerationLocked(worker)
+	sp.addEntryLocked("event", mainThread, "派出 data-sync（codex）：初始任务 brief", "data-sync", "spawn")
 
 	reportBody := "BLOCKED: 需要在目标库注册空表 orders_20261125\n当前进度：50,243 行计算已落盘，等待建表后回写验收。"
 	if err := sp.Report("data-sync", reportBody); err != nil {
@@ -44,9 +46,14 @@ func TestWorkerReportQuoteUsesActualReportAndTimelineEntry(t *testing.T) {
 	}
 	trig := sp.st.Triggers[0]
 	eReport := sp.st.Entries[len(sp.st.Entries)-1]
-	if trig.Entry != eReport.ID {
-		t.Fatalf("trigger.Entry = %q, want report entry %q (spawn was %q)", trig.Entry, eReport.ID, eSpawn.ID)
+	if trig.Entry != eReport.ID || eReport.WorkerID != worker.ID {
+		t.Fatalf("report link: trigger=%+v entry=%+v", trig, eReport)
 	}
+	if !strings.HasPrefix(worker.ID, "w_") || trig.Meta[triggerMetaWorkerID] != worker.ID ||
+		trig.Meta[triggerMetaKind] != workerTriggerReport || trig.Meta[triggerMetaSummary] != reportBody {
+		t.Fatalf("report metadata = %v for worker %q", trig.Meta, worker.ID)
+	}
+	trig.Text = "This prompt no longer contains a report envelope."
 
 	// Simulate another worker reporting right after so the quote bar is displayed in chat.
 	sp.addEntryLocked("event", mainThread, "other-worker 回报：另一路试跑完成", "other-worker", "done")
@@ -61,7 +68,7 @@ func TestWorkerReportQuoteUsesActualReportAndTimelineEntry(t *testing.T) {
 	if reply.Re.Entry != eReport.ID {
 		t.Fatalf("reply.Re.Entry = %q, want %q", reply.Re.Entry, eReport.ID)
 	}
-	if reply.Re.Worker != "data-sync" || reply.Re.Who != "data-sync" {
+	if reply.Re.Worker != "data-sync" || reply.Re.Who != "data-sync" || reply.Re.WorkerID != worker.ID {
 		t.Fatalf("reply.Re worker/who = %q/%q, want data-sync", reply.Re.Worker, reply.Re.Who)
 	}
 	if !strings.HasPrefix(reply.Re.Text, "BLOCKED: 需要在目标库注册空表") {
@@ -77,8 +84,11 @@ func TestWorkerReportQuoteUsesActualReportAndTimelineEntry(t *testing.T) {
 	if err != nil {
 		t.Fatalf("loadState: %v", err)
 	}
-	if got := reloaded.trigger(trig.ID); got == nil || got.Entry != eReport.ID {
-		t.Fatalf("reloaded trigger = %+v, want Entry=%q", got, eReport.ID)
+	if got := reloaded.trigger(trig.ID); got == nil || got.Entry != eReport.ID || got.Meta[triggerMetaWorkerID] != worker.ID {
+		t.Fatalf("reloaded trigger = %+v, want entry %q and worker ID %q", got, eReport.ID, worker.ID)
+	}
+	if got := reloaded.Workers[worker.Name]; got == nil || got.ID != worker.ID {
+		t.Fatalf("reloaded worker = %+v, want ID %q", got, worker.ID)
 	}
 	var savedReply *Entry
 	for _, e := range reloaded.Entries {
@@ -87,7 +97,7 @@ func TestWorkerReportQuoteUsesActualReportAndTimelineEntry(t *testing.T) {
 			break
 		}
 	}
-	if savedReply == nil || savedReply.Re == nil || savedReply.Re.Entry != eReport.ID || !strings.HasPrefix(savedReply.Re.Text, "BLOCKED:") {
+	if savedReply == nil || savedReply.Re == nil || savedReply.Re.Entry != eReport.ID || savedReply.Re.WorkerID != worker.ID || !strings.HasPrefix(savedReply.Re.Text, "BLOCKED:") {
 		t.Fatalf("reloaded reply quote corrupted: %+v", savedReply)
 	}
 }
@@ -378,9 +388,6 @@ func TestFeishuGroupFeedbackQuoteCompatLegacyAndCurrentSQLite(t *testing.T) {
 	}
 
 	for i, tc := range cases {
-		if !isFeishuGroupFeedbackText(tc.text) {
-			t.Fatalf("%s: isFeishuGroupFeedbackText returned false", tc.id)
-		}
 		sp.st.Triggers = append(sp.st.Triggers, &Trigger{
 			ID:     tc.id,
 			Source: "webhook:feishu",
@@ -618,4 +625,102 @@ func TestWorkerFailureQuoteDoesNotCrossLinkToReusedSameNameWorker(t *testing.T) 
 			t.Fatalf("parent-reused child quote = %+v, want non-jumpable 503 summary (must not link to %s)", reply.Re, eNewParent.ID)
 		}
 	})
+}
+
+func TestWorkerIDFencesSameNameDuringRebuild(t *testing.T) {
+	t.Parallel()
+	sp, db, _ := newPendingTestEnv(t)
+	// Equal timestamps, with both origins earlier, remove all time-based hints.
+	at := time.Now().Truncate(time.Second)
+	const name = "builder"
+
+	sp.mu.Lock()
+	sp.nowFn = func() time.Time { return at }
+	oldOrigin := sp.addEntryLocked("user", mainThread, "Old task", "", "")
+	oldOrigin.At = at.Add(-time.Minute)
+	newOrigin := sp.addEntryLocked("user", mainThread, "New task", "", "")
+	newOrigin.At, newOrigin.Channel = oldOrigin.At, feishuKind
+	old := &Worker{Name: name, Thread: mainThread, OriginEntry: oldOrigin.ID, CreatedAt: at, Status: workerStatusWorking}
+	sp.installWorkerGenerationLocked(old)
+	brief := sp.ingestLocked("system", mainThread, routerName, "Old brief", "", name, name, workerTriggerMeta(old, workerTriggerBrief, "Old task"))
+	failure := sp.ingestWorkerEventLocked(old, workerTriggerBlocked, "A localized dialog prompt", "等你确认：确认构建参数", name+" 等你确认", "blocked")
+	failure.Status = "delivered"
+	sp.findEntryLocked(failure.Entry).At = at
+	sp.routerTurnTriggers = []string{failure.ID}
+	oldQuote := sp.quoteLocked(failure.ID)
+	sp.mu.Unlock()
+	if oldQuote == nil || oldQuote.WorkerID != old.ID || old.ID == "" {
+		t.Fatalf("old event didn't record worker identity: %+v", oldQuote)
+	}
+
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		<-start
+		sp.mu.Lock()
+		defer sp.mu.Unlock()
+		old.Ended = true
+		sp.installWorkerGenerationLocked(&Worker{Name: name, Thread: mainThread, OriginEntry: newOrigin.ID,
+			CreatedAt: at, Topic: "New task", Status: workerStatusWorking})
+		sp.addEntryLocked("event", mainThread, "New spawn", name, "spawn").At = at
+		var plan tickPlan
+		sp.routeQueuedTriggersLocked(&plan)
+		if brief.Status != "ignored" || len(plan.deliveries[name]) != 0 {
+			t.Errorf("old brief reached replacement: trigger status %q, plan %+v", brief.Status, plan.deliveries[name])
+		}
+	})
+	wg.Go(func() {
+		<-start
+		for range 12 {
+			if err := sp.flushErr(); err != nil {
+				t.Error(err)
+				return
+			}
+			for _, id := range []string{failure.ID, failure.Entry} {
+				reply, warn := sp.Reply(mainThread, "Old worker event", id, nil)
+				if warn != "" || reply.Re == nil {
+					t.Errorf("%s lost old event quote: reply=%+v warning=%q", id, reply, warn)
+					continue
+				}
+				if (reply.Re.Entry != "" && reply.Re.Entry != oldOrigin.ID) || len(reply.feishuOriginChain) > 1 ||
+					(len(reply.feishuOriginChain) == 1 && reply.feishuOriginChain[0] != oldOrigin.ID) {
+					t.Errorf("%s crossed worker incarnations: quote=%+v origins=%v", id, reply.Re, reply.feishuOriginChain)
+				}
+			}
+		}
+	})
+	close(start)
+	wg.Wait()
+	if err := sp.flushErr(); err != nil {
+		t.Fatal(err)
+	}
+	st, err := loadState(db, sp.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh := st.Workers[name]
+	if fresh == nil || fresh.ID == "" || fresh.ID == old.ID {
+		t.Fatalf("replacement reused the worker ID: old=%q persisted=%+v", old.ID, fresh)
+	}
+	loaded := &Super{st: st, db: db, routerRuntime: routerRuntime{routerTurnTriggers: []string{failure.ID}}}
+	for _, id := range []string{failure.ID, failure.Entry} {
+		q, _, warn := loaded.resolveReplyQuoteLocked(id, "")
+		if warn != "" || q == nil || q.WorkerID != old.ID || q.Worker != "" || q.Entry != "" {
+			t.Fatalf("reloaded quote for %s = %+v, warning=%q", id, q, warn)
+		}
+	}
+	if chain := loaded.replyOriginChainLocked(oldQuote, failure.ID, at); len(chain) != 0 {
+		t.Fatalf("old quote picked up replacement's origin: %v", chain)
+	}
+	if name := loaded.singleTurnWorkerLocked(mainThread, ""); name != "" {
+		t.Fatalf("old trigger attributed to current worker %q", name)
+	}
+	if origin := loaded.replyTurnOriginLocked(mainThread, ""); origin != "" {
+		t.Fatalf("old turn picked up replacement's origin %q", origin)
+	}
+	for _, id := range []string{failure.ID, failure.Entry} {
+		if origin := loaded.workerSpawnOriginLocked(id, newOrigin.ID); origin != "" {
+			t.Fatalf("old origin reference %s picked up replacement's origin %q", id, origin)
+		}
+	}
 }

@@ -236,6 +236,7 @@ type HumanEvent struct {
 // ExternalEvent represents an automated event from an external platform (PR/MR,
 // CI, issue) routed through durable deduplication and rate limiting.
 type ExternalEvent struct {
+	Meta       map[string]string
 	Source     string
 	DedupKey   string
 	Thread     string
@@ -1471,6 +1472,9 @@ func (s *managerSink) EmitHuman(ctx context.Context, ev HumanEvent) error {
 		}
 	}
 	t.Channel, t.SourceLabel, t.SourceContext = src, sm.Label, srcContext
+	if src == feishuKind && ev.ChatType != "" {
+		t.Meta = map[string]string{triggerMetaChannelTag: ev.ChatType}
+	}
 	if thread == mainThread && (ev.ChatType != "group" || isSilentPick || isCardInlineReply) && idNum(entryID) > idNum(next.st.LastReadEntryID) {
 		next.st.LastReadEntryID = entryID
 	}
@@ -1586,11 +1590,11 @@ func (s *managerSink) EmitEvent(ctx context.Context, ev ExternalEvent) (bool, er
 			thread = src + ":events"
 		}
 		if ev.NotifyOnly {
-			s.mgr.sp.IngestNotify("webhook:"+src, thread, ev.From, ev.Text, ev.DedupKey, ev.Ref, ev.Summary, ev.Tone)
+			s.mgr.sp.IngestNotify("webhook:"+src, thread, ev.From, ev.Text, ev.DedupKey, ev.Ref, ev.Summary, ev.Tone, ev.Meta)
 		} else if ev.Action != "" {
-			s.mgr.sp.IngestIntegration("webhook:"+src, thread, ev.From, ev.Text, ev.DedupKey, ev.Target, ev.Ref, ev.Action)
+			s.mgr.sp.IngestIntegration("webhook:"+src, thread, ev.From, ev.Text, ev.DedupKey, ev.Target, ev.Ref, ev.Action, ev.Meta)
 		} else {
-			s.mgr.sp.Ingest("webhook:"+src, thread, ev.From, ev.Text, ev.DedupKey, ev.Target, ev.Ref)
+			s.mgr.sp.Ingest("webhook:"+src, thread, ev.From, ev.Text, ev.DedupKey, ev.Target, ev.Ref, ev.Meta)
 		}
 	}
 	s.mgr.recordActivity(s.kind)

@@ -141,8 +141,9 @@ func (sp *Super) watchWorker(ctx context.Context, obs workerObservation, a liveA
 		}
 	}
 	if fireMins > 0 {
-		sp.ingestLocked("system", w.Thread, "watchdog",
-			fmt.Sprintf("watchdog: worker %s no progress for %dm ('working'). Check `%s show %s`.", obs.name, fireMins, sp.cliBin(), obs.name), "", "", obs.name)
+		summary := fmt.Sprintf("worker %s no progress for %dm ('working').", w.Name, fireMins)
+		text := fmt.Sprintf("watchdog: %s Check `%s show %s`.", summary, sp.cliBin(), w.Name)
+		sp.ingestLocked("system", w.Thread, "watchdog", text, "", "", w.Name, workerTriggerMeta(w, workerTriggerWatchdog, summary))
 	}
 	sp.mu.Unlock()
 }
@@ -540,7 +541,7 @@ func (sp *Super) failStartingWorker(ref workerRef, reason, screenTail string, cl
 		sp.mu.Unlock()
 		return
 	}
-	name, thread, paneID, wsID, kind := w.Name, w.Thread, w.PaneID, w.WorkspaceID, w.Kind
+	name, paneID, wsID, kind := w.Name, w.PaneID, w.WorkspaceID, w.Kind
 	errMsg := strings.TrimSpace(reason)
 	if why := deathReason(screenTail); why != "" {
 		errMsg = why
@@ -558,7 +559,7 @@ func (sp *Super) failStartingWorker(ref workerRef, reason, screenTail string, cl
 	if tail := strings.TrimSpace(screenTail); tail != "" {
 		trigBody = fmt.Sprintf("worker %s failed to start (%s): %s\nScreen:\n%s", name, kind, reason, tail)
 	}
-	sp.ingestLocked("worker", thread, name, trigBody, "", "", name)
+	sp.ingestWorkerTriggerLocked(w, workerTriggerStartFailure, trigBody, "启动失败："+errMsg)
 	sp.changedLocked()
 	sp.mu.Unlock()
 
@@ -631,7 +632,6 @@ func (sp *Super) checkStartingWorker(ctx context.Context, ref workerRef, live ma
 		return
 	}
 	name := w.Name
-	thread := w.Thread
 	paneID := w.PaneID
 	wsID := w.WorkspaceID
 	wMachine := workerMachineID(w)
@@ -796,7 +796,8 @@ func (sp *Super) checkStartingWorker(ctx context.Context, ref workerRef, live ma
 	}
 
 	sp.mu.Lock()
-	if sp.observedWorkerLocked(obs) == nil {
+	w = sp.observedWorkerLocked(obs)
+	if w == nil {
 		sp.mu.Unlock()
 		return
 	}
@@ -815,11 +816,12 @@ func (sp *Super) checkStartingWorker(ctx context.Context, ref workerRef, live ma
 		tail = tailLines(rr.Text, 12)
 	}
 	secs := int(now.Sub(createdAt).Seconds())
-	msg := fmt.Sprintf("watchdog: worker %s stuck in 'starting' for %ds. Check `%s show %s`.", name, secs, bin, name)
+	summary := fmt.Sprintf("worker %s stuck in 'starting' for %ds.", name, secs)
+	msg := fmt.Sprintf("watchdog: %s Check `%s show %s`.", summary, bin, name)
 	if tail != "" {
 		msg += "\nLast lines on its screen:\n" + tail
 	}
-	sp.ingestLocked("system", thread, "watchdog", msg, "", "", name)
+	sp.ingestLocked("system", w.Thread, "watchdog", msg, "", "", name, workerTriggerMeta(w, workerTriggerWatchdog, summary))
 }
 
 // watchRouter catches Collie itself hanging mid-turn (a stream that never

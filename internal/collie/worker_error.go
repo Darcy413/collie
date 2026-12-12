@@ -1522,7 +1522,7 @@ func (sp *Super) failWorkerAPIErrorLocked(w *Worker, errMsg, summary string, ret
 			)
 		}
 	}
-	sp.ingestLocked("worker", w.Thread, w.Name, body, "", "", w.Name)
+	sp.ingestWorkerTriggerLocked(w, workerTriggerError, body, "出错了："+errMsg)
 	sp.changedLocked()
 	return true
 }
@@ -1538,7 +1538,7 @@ func (sp *Super) failWorkerCLIAuthWall(obs workerObservation, wall cliAuthWall) 
 		sp.mu.Unlock()
 		return
 	}
-	wsID, paneID, kind, name, thread := w.WorkspaceID, w.PaneID, w.Kind, w.Name, w.Thread
+	wsID, paneID, kind, name := w.WorkspaceID, w.PaneID, w.Kind, w.Name
 	errMsg := formatWorkerCLIAuthError(kind)
 	now := sp.now()
 	if !sp.endWorkerLocked(w, workerTransitionCLIAuthWall, paneID, wsID, w.WorkspaceHistory, errMsg, now) {
@@ -1547,7 +1547,7 @@ func (sp *Super) failWorkerCLIAuthWall(obs workerObservation, wall cliAuthWall) 
 	}
 	delete(sp.workerLastPrompts, name)
 	rule := firstNonEmpty(wall.Rule, classifyCLIAuthRule(wall.Reason))
-	sp.ingestLocked("worker", thread, name, formatWorkerCLIAuthTrigger(name, kind, rule), "", "", name)
+	sp.ingestWorkerTriggerLocked(w, workerTriggerError, formatWorkerCLIAuthTrigger(name, kind, rule), errMsg)
 	sp.changedLocked()
 	sp.mu.Unlock()
 
@@ -1589,7 +1589,7 @@ func (sp *Super) failWorkerHardQuota(obs workerObservation, msg string) {
 		sp.mu.Unlock()
 		return
 	}
-	wsID, paneID, kind, name, thread := w.WorkspaceID, w.PaneID, w.Kind, w.Name, w.Thread
+	wsID, paneID, kind, name := w.WorkspaceID, w.PaneID, w.Kind, w.Name
 	errMsg := fmt.Sprintf("额度已耗尽：%s", clip(msg, 200))
 	now := sp.now()
 	if !sp.endWorkerLocked(w, workerTransitionHardQuota, paneID, wsID, w.WorkspaceHistory, errMsg, now) {
@@ -1597,7 +1597,7 @@ func (sp *Super) failWorkerHardQuota(obs workerObservation, msg string) {
 		return
 	}
 	delete(sp.workerLastPrompts, name)
-	sp.ingestLocked("worker", thread, name, formatWorkerHardQuotaTrigger(name, kind, msg), "", "", name)
+	sp.ingestWorkerTriggerLocked(w, workerTriggerError, formatWorkerHardQuotaTrigger(name, kind, msg), errMsg)
 	sp.changedLocked()
 	sp.mu.Unlock()
 

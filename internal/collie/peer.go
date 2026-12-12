@@ -1853,40 +1853,35 @@ func cleanPeerMessageTitle(raw string) string {
 	return strings.TrimSpace(s)
 }
 
-func extractPeerGuardBody(raw string) string {
-	s := strings.ReplaceAll(raw, "\r\n", "\n")
-	s = strings.ReplaceAll(s, "\r", "\n")
-	trimmed := strings.TrimSpace(s)
-	if trimmed == "" {
+// legacyPeerGuard splits the archived prompt around its correspondence envelope.
+func legacyPeerGuard(text string) (header, body string) {
+	if _, body, ok := strings.Cut(text, "--- 来信开始"); ok {
+		header, body, _ = strings.Cut(body, "\n")
+		body, _, _ = strings.Cut(body, "--- 来信结束 ---")
+		return header, strings.TrimSpace(body)
+	}
+	rest := strings.TrimSpace(text)
+	if strings.HasPrefix(rest, peerGuardTagPrefix) {
+		_, rest, _ = strings.Cut(rest, "\n")
+		for rest != "" {
+			line, tail, _ := strings.Cut(rest, "\n")
+			line = strings.TrimSpace(line)
+			if line != "" && !strings.HasPrefix(line, "硬约束") && !strings.HasPrefix(line, "动作：") {
+				break
+			}
+			rest = tail
+		}
+	}
+	return "", strings.TrimSpace(rest)
+}
+
+func legacyPeerTriggerBody(t *Trigger) string {
+	if len(t.Meta) > 0 {
+		// The new receiver writes the raw body in peer_messages with the trigger.
 		return ""
 	}
-	if idx := strings.Index(trimmed, "--- 来信开始"); idx >= 0 {
-		rest := trimmed[idx:]
-		if nl := strings.IndexByte(rest, '\n'); nl >= 0 {
-			content := rest[nl+1:]
-			if end := strings.Index(content, "--- 来信结束 ---"); end >= 0 {
-				content = content[:end]
-			}
-			return strings.TrimSpace(content)
-		}
-	}
-	if strings.HasPrefix(trimmed, peerGuardTagPrefix) {
-		lines := strings.Split(trimmed, "\n")
-		start := 0
-		for start < len(lines) {
-			line := strings.TrimSpace(lines[start])
-			if line == "" ||
-				strings.HasPrefix(line, peerGuardTagPrefix) ||
-				strings.HasPrefix(line, "硬约束") ||
-				strings.HasPrefix(line, "动作：") {
-				start++
-				continue
-			}
-			break
-		}
-		return strings.TrimSpace(strings.Join(lines[start:], "\n"))
-	}
-	return trimmed
+	_, body := legacyPeerGuard(t.Text)
+	return body
 }
 
 func extractPeerNoteEntryBody(mdText string) string {
@@ -1925,7 +1920,7 @@ func extractPeerNoteEntryBody(mdText string) string {
 }
 
 func cleanPeerMessageBody(raw string) string {
-	s := extractPeerGuardBody(raw)
+	s := strings.TrimSpace(raw)
 	if s == "" {
 		return ""
 	}
@@ -1998,7 +1993,7 @@ func (pm *PeerManager) hydratePeerMessageBodies(peerID string, msgs []PeerMessag
 			for _, t := range pm.sp.st.Triggers {
 				if t != nil {
 					if _, ok := needTrig[t.ID]; ok {
-						trigBodies[t.ID] = extractPeerGuardBody(t.Text)
+						trigBodies[t.ID] = legacyPeerTriggerBody(t)
 					}
 				}
 			}
@@ -2019,7 +2014,7 @@ func (pm *PeerManager) hydratePeerMessageBodies(peerID string, msgs []PeerMessag
 					if rows.Scan(&id, &data) == nil {
 						var t Trigger
 						if json.Unmarshal([]byte(data), &t) == nil {
-							trigBodies[id] = extractPeerGuardBody(t.Text)
+							trigBodies[id] = legacyPeerTriggerBody(&t)
 						}
 					}
 				}
@@ -4423,37 +4418,23 @@ func stripPeerNoteMarkup(mdText string) string {
 	return oneLine(strings.Join(lines, " "))
 }
 
-// peerTriggerKindLabel extracts the localized kind label (协查 / 协助 / 知会 / 回信 / 回执)
-// from a guarded peer trigger header.
-func peerTriggerKindLabel(text string) string {
-	firstLine := strings.TrimSpace(text)
-	if nl := strings.IndexByte(firstLine, '\n'); nl >= 0 {
-		firstLine = firstLine[:nl]
-	}
-	idx := strings.Index(firstLine, "类型：")
-	if idx < 0 {
-		return ""
-	}
-	rest := firstLine[idx+len("类型："):]
-	for _, sep := range []string{" · ", "]", "）"} {
-		if j := strings.Index(rest, sep); j >= 0 {
-			rest = rest[:j]
-		}
-	}
-	rest = strings.TrimSpace(rest)
-	if rest == "交接" {
-		return "协助"
-	}
-	return rest
-}
-
-// peerTriggerKind returns the canonical kind ("ask"|"assist"|"fyi"|"reply"|"ack")
-// for an inbound peer trigger, or "" if unknown.
+// peerTriggerKind returns the canonical inbound kind, also used by reply routing.
 func peerTriggerKind(t *Trigger) string {
 	if t == nil || !strings.HasPrefix(t.Source, "peer:") {
 		return ""
 	}
-	switch peerTriggerKindLabel(t.Text) {
+	if len(t.Meta) > 0 {
+		kind, _ := canonicalPeerKind(t.Meta[triggerMetaKind])
+		return kind
+	}
+	// Older rows encoded the kind in the first line. Match only that header.
+	header := firstLine(strings.TrimSpace(t.Text))
+	if !strings.HasPrefix(header, peerGuardTagPrefix) {
+		return ""
+	}
+	_, label, _ := strings.Cut(header, "类型：")
+	label = strings.TrimSpace(strings.SplitN(label, " · ", 2)[0])
+	switch strings.TrimRight(label, "]）") {
 	case "协查":
 		return "ask"
 	case "协助", "交接":
@@ -4464,51 +4445,27 @@ func peerTriggerKind(t *Trigger) string {
 		return "reply"
 	case "回执":
 		return "ack"
-	default:
-		return ""
 	}
+	return ""
 }
 
-// formatPeerTriggerQuote extracts a concise human-readable quote from a guarded
-// peer trigger for `collie reply --re <trigger_id>`, preserving the inbound kind.
 func formatPeerTriggerQuote(t *Trigger) *Quote {
 	if t == nil || !strings.HasPrefix(t.Source, "peer:") {
 		return nil
 	}
-	who := strings.TrimSpace(t.From)
-	if who == "" {
-		who = strings.TrimPrefix(t.Source, "peer:")
+	who := orStr(strings.TrimSpace(t.From), strings.TrimPrefix(t.Source, "peer:"))
+	subject := t.Meta[triggerMetaSubject]
+	if len(t.Meta) == 0 {
+		header, body := legacyPeerGuard(t.Text)
+		_, subject, _ = strings.Cut(header, "主题：")
+		subject = orStr(strings.TrimSpace(strings.TrimSuffix(subject, "）---")), body)
 	}
-	body := strings.TrimSpace(t.Text)
-	kindLbl := peerTriggerKindLabel(body)
-	decorate := func(s string) string {
-		s = oneLine(s)
-		if kindLbl != "" && s != "" && !strings.HasPrefix(s, "["+kindLbl+"]") {
-			return clip("["+kindLbl+"] "+s, 300)
-		}
-		return clip(s, 300)
-	}
-	if idx := strings.Index(body, "--- 来信开始"); idx >= 0 {
-		rest := body[idx:]
-		if nl := strings.IndexByte(rest, '\n'); nl >= 0 {
-			header := rest[:nl]
-			content := strings.TrimSpace(rest[nl+1:])
-			if end := strings.Index(content, "--- 来信结束 ---"); end >= 0 {
-				content = strings.TrimSpace(content[:end])
-			}
-			if subIdx := strings.Index(header, "主题："); subIdx >= 0 {
-				sub := header[subIdx+len("主题："):]
-				if endParen := strings.Index(sub, "）"); endParen >= 0 {
-					sub = strings.TrimSpace(sub[:endParen])
-				}
-				if sub != "" {
-					return &Quote{Entry: t.Entry, Who: who, Text: decorate(sub)}
-				}
-			}
-			if content != "" {
-				return &Quote{Entry: t.Entry, Who: who, Text: decorate(content)}
-			}
+	text := oneLine(subject)
+	if kind := peerTriggerKind(t); kind != "" && text != "" {
+		tag := "[" + peerKindLabel(kind) + "]"
+		if !strings.HasPrefix(text, tag) {
+			text = tag + " " + text
 		}
 	}
-	return &Quote{Entry: t.Entry, Who: who, Text: decorate(body)}
+	return &Quote{Entry: t.Entry, Who: who, Text: clip(text, 300)}
 }
