@@ -575,13 +575,10 @@ func (sp *Super) nextBuiltinRunLocked(def *builtinTimerDef, cfg *RoutineConfig, 
 		if !now.After(end) {
 			if tm != nil && tm.LastRun != nil && !tm.LastRun.IsZero() {
 				if cand := tm.LastRun.Add(interval); !cand.After(end) {
-					if cand.Before(now) {
-						return now
-					}
 					return cand
 				}
 			} else {
-				return now.Add(interval)
+				return time.Time{}
 			}
 		}
 		return start.AddDate(0, 0, 1)

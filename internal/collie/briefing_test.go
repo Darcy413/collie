@@ -3,6 +3,8 @@ package collie
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -1496,5 +1498,49 @@ func TestDefaultRoutinesInitAndMigrationV1(t *testing.T) {
 		if delRec.Code != 400 {
 			t.Fatalf("deleting built-in timer should return 400, got %d: %s", delRec.Code, delRec.Body.String())
 		}
+	})
+
+	t.Run("proactive_checkin_next_run_keeps_timers_etag_stable_in_window", func(t *testing.T) {
+		t.Parallel()
+		sp, _, _ := newPendingTestEnv(t)
+		cur := time.Date(2026, 12, 10, 12, 30, 0, 123456, loc)
+		sp.nowFn = func() time.Time {
+			out := cur
+			cur = cur.Add(25 * time.Millisecond)
+			return out
+		}
+		mux := http.NewServeMux()
+		sp.s.superRoutes(mux)
+
+		assertETag304 := func(label string) {
+			t.Helper()
+			r1 := httptest.NewRequest("GET", "/api/super/timers?ended_limit=0", nil)
+			r1.Header.Set("Authorization", "Bearer "+sp.s.token)
+			w1 := httptest.NewRecorder()
+			mux.ServeHTTP(w1, r1)
+			et := w1.Header().Get("ETag")
+			if w1.Code != http.StatusOK || et == "" {
+				t.Fatalf("%s: expected 200+ETag, got %d etag=%q", label, w1.Code, et)
+			}
+			r2 := httptest.NewRequest("GET", "/api/super/timers?ended_limit=0", nil)
+			r2.Header.Set("Authorization", "Bearer "+sp.s.token)
+			r2.Header.Set("If-None-Match", et)
+			w2 := httptest.NewRecorder()
+			mux.ServeHTTP(w2, r2)
+			if w2.Code != http.StatusNotModified {
+				t.Fatalf("%s: expected 304 on matching ETag across advancing clock, got %d", label, w2.Code)
+			}
+		}
+
+		// Case 1: unanchored proactive_checkin inside [09:00, 22:00] window.
+		assertETag304("unanchored_in_window")
+
+		// Case 2: overdue proactive_checkin (LastRun + interval < now) still returns fixed cand.
+		sp.mu.Lock()
+		last := time.Date(2026, 12, 10, 8, 0, 0, 0, loc)
+		tm := sp.ensureBuiltinTimerLocked(routineProactiveCheckin)
+		tm.LastRun = &last
+		sp.mu.Unlock()
+		assertETag304("overdue_in_window")
 	})
 }

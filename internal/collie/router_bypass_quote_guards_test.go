@@ -347,7 +347,8 @@ func TestLiveProcessBypassAndModelSelfHeal(t *testing.T) {
 	}
 	sp := &Super{
 		s: srv, dir: dir, bin: "collie", st: st,
-		subs: map[chan struct{}]bool{},
+		nowFn: func() time.Time { return time.Date(2026, 12, 12, 14, 0, 0, 0, time.UTC) },
+		subs:  map[chan struct{}]bool{},
 		workerRuntime: workerRuntime{
 			lastScreen:  map[string]screenMark{},
 			transcripts: map[string]*transcript{},

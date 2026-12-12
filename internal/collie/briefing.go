@@ -86,7 +86,7 @@ func (sp *Super) recordRoutineEval(kind, today, outcome string, now time.Time, r
 // checkRoutines runs on every Super tick: fast no-op unless an enabled built-in
 // routine enters its local-time window and has not yet been evaluated.
 func (sp *Super) checkRoutines(ctx context.Context, live map[string]liveAgent, queued bool) {
-	sp.checkRoutinesAt(ctx, time.Now(), live, queued)
+	sp.checkRoutinesAt(ctx, sp.now(), live, queued)
 }
 
 func (sp *Super) checkRoutinesAt(_ context.Context, now time.Time, _ map[string]liveAgent, _ bool) {
