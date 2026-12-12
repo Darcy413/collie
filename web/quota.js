@@ -633,16 +633,16 @@
         best = cand;
         continue;
       }
-      if (cand.stale !== best.stale) {
-        if (!cand.stale) best = cand;
-        continue;
-      }
       if (cand.usageCount !== best.usageCount) {
         if (cand.usageCount > best.usageCount) best = cand;
         continue;
       }
       if (cand.lastUsedMs !== best.lastUsedMs) {
         if (cand.lastUsedMs > best.lastUsedMs) best = cand;
+        continue;
+      }
+      if (cand.stale !== best.stale) {
+        if (!cand.stale) best = cand;
         continue;
       }
       if (cand.local !== best.local) {
@@ -666,8 +666,8 @@
   // selectFallbackQuota chooses the fallback engine/sub-pool when the active
   // engine has no valid rolling window:
   //   Priority 1: Among healthy pools (>0%, not over) with live quota data, pick
-  //     the most frequently used recent (7d) Worker engine/sub-pool (non-stale
-  //     first, count desc, last_used_at desc, local first, remaining_pct desc).
+  //     the most frequently used recent (7d) Worker engine/sub-pool (count desc,
+  //     last_used_at desc, non-stale first on tie, local first, remaining_pct desc).
   //   Priority 2 (no recent worker hits a healthy pool): keep the calmest,
   //     healthiest available engine (remaining_pct > 0 first, local machine first,
   //     highest remaining_pct, ties by traversal order).

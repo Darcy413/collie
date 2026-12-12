@@ -486,26 +486,64 @@ assert.equal(sumAllWorkersZero.fallbackReason, "healthiest");
 assert.equal(sumAllWorkersZero.fallbackKind, "cursor");
 assert.equal(sumAllWorkersZero.min, 100);
 
-// 6. Freshness preference: fresh worker pool beats stale worker pool; lone stale worker pool still beats 100% unused pool.
-const staleVsFreshSnap = {
+// 6. Mid-refresh partial-stale stability: higher 7d usage stays locked as fallback even when temporarily stale
+//    while a lower-usage engine finishes syncing first; freshness still breaks exact count+recency ties;
+//    and a lone stale worker pool still beats an unused 100% pool.
+const midRefreshPartialStaleSnap = {
   updated_at: "2026-12-07T08:00:00Z",
+  refreshing: true,
+  agents: [
+    { kind: "claude", name: "Claude Code", status: "degraded", note: "API mode" },
+    { kind: "cursor", name: "Cursor", status: "ok", updated_at: "2026-12-07T07:59:50Z", pools: [{ group: "", windows: [{ id: "5h", label: "5 小时", remaining_pct: 100 }] }] },
+    { kind: "agy", name: "Antigravity", status: "ok", updated_at: "2026-12-07T07:49:00Z", pools: [{ group: "Gemini", windows: [{ id: "5h", label: "5 小时", remaining_pct: 55 }] }] },
+    { kind: "codex", name: "Codex", status: "ok", updated_at: "2026-12-07T07:59:55Z", pools: [{ group: "", windows: [{ id: "5h", label: "5 小时", remaining_pct: 60 }] }] },
+  ],
+  recent_worker_usage: [
+    { kind: "agy", model: "gemini-4-neon", display: workerWindow("agy"), count: 315, last_used_at: "2026-12-07T07:55:00Z" },
+    { kind: "codex", model: "gpt-5.4", display: workerWindow("codex"), count: 115, last_used_at: "2026-12-07T07:50:00Z" },
+  ],
+};
+const sumMidRefresh = Q.summarizeQuota(midRefreshPartialStaleSnap, nowMs, { kind: "claude", model: "sonnet", source: "router" });
+assert.equal(sumMidRefresh.fallbackReason, "recent_worker");
+assert.equal(sumMidRefresh.fallbackKind, "agy", "dominant 7d worker pool must not jump to lower-usage engine when partially stale mid-refresh");
+assert.equal(sumMidRefresh.stale, true);
+assert.ok(sumMidRefresh.tooltip.includes("滞后"), "stale dominant fallback must honestly disclose staleness in tooltip: " + sumMidRefresh.tooltip);
+
+// Once the dominant pool finishes refreshing, fallback remains identically anchored on agy.
+const afterRefreshSnap = {
+  ...midRefreshPartialStaleSnap,
+  refreshing: false,
+  agents: midRefreshPartialStaleSnap.agents.map((ag) => (
+    ag.kind === "agy" ? { ...ag, updated_at: "2026-12-07T08:00:00Z", pools: [{ group: "Gemini", windows: [{ id: "5h", label: "5 小时", remaining_pct: 52 }] }] } : ag
+  )),
+};
+const sumAfterRefresh = Q.summarizeQuota(afterRefreshSnap, nowMs, { kind: "claude", model: "sonnet", source: "router" });
+assert.equal(sumAfterRefresh.fallbackReason, "recent_worker");
+assert.equal(sumAfterRefresh.fallbackKind, "agy");
+assert.equal(sumAfterRefresh.stale, false);
+assert.equal(sumAfterRefresh.min, 52);
+
+// Freshness still breaks exact count + last_used_at ties.
+const tieStaleVsFreshSnap = {
+  ...midRefreshPartialStaleSnap,
+  refreshing: false,
+  recent_worker_usage: [
+    { kind: "agy", model: "gemini-4-neon", display: workerWindow("agy"), count: 10, last_used_at: "2026-12-07T07:55:00Z" },
+    { kind: "codex", model: "gpt-5.4", display: workerWindow("codex"), count: 10, last_used_at: "2026-12-07T07:55:00Z" },
+  ],
+};
+const sumTieFresh = Q.summarizeQuota(tieStaleVsFreshSnap, nowMs, { kind: "claude", model: "sonnet", source: "router" });
+assert.equal(sumTieFresh.fallbackReason, "recent_worker");
+assert.equal(sumTieFresh.fallbackKind, "codex", "fresh worker pool must win when count and recency are tied");
+
+const loneStaleWorkerSnap = {
+  ...midRefreshPartialStaleSnap,
+  refreshing: false,
   agents: [
     { kind: "claude", name: "Claude Code", status: "degraded", note: "API mode" },
     { kind: "cursor", name: "Cursor", status: "ok", updated_at: "2026-12-07T07:59:00Z", pools: [{ group: "", windows: [{ id: "5h", label: "5 小时", remaining_pct: 100 }] }] },
     { kind: "codex", name: "Codex", status: "ok", stale: true, updated_at: "2026-12-07T07:20:00Z", pools: [{ group: "", windows: [{ id: "5h", label: "5 小时", remaining_pct: 60 }] }] },
-    { kind: "agy", name: "Antigravity", status: "ok", updated_at: "2026-12-07T07:59:00Z", pools: [{ group: "Gemini", windows: [{ id: "5h", label: "5 小时", remaining_pct: 55 }] }] },
   ],
-  recent_worker_usage: [
-    { kind: "codex", model: "gpt-5.4", display: workerWindow("codex"), count: 15, last_used_at: "2026-12-07T07:55:00Z" },
-    { kind: "agy", model: "gemini-4-neon", display: workerWindow("agy"), count: 3, last_used_at: "2026-12-07T07:50:00Z" },
-  ],
-};
-const sumFreshBeatsStale = Q.summarizeQuota(staleVsFreshSnap, nowMs, { kind: "claude", model: "sonnet", source: "router" });
-assert.equal(sumFreshBeatsStale.fallbackReason, "recent_worker");
-assert.equal(sumFreshBeatsStale.fallbackKind, "agy", "fresh recent worker pool must beat stale recent worker pool");
-
-const loneStaleWorkerSnap = {
-  ...staleVsFreshSnap,
   recent_worker_usage: [
     { kind: "codex", model: "gpt-5.4", display: workerWindow("codex"), count: 15, last_used_at: "2026-12-07T07:55:00Z" },
   ],

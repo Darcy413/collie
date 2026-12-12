@@ -11,6 +11,7 @@ import (
 	"log"
 	"math"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -2035,6 +2036,12 @@ func (qm *quotaManager) collectCodex(ctx context.Context) AgentQuota {
 	if bin == "" {
 		return AgentQuota{}
 	}
+	if codexUsesCustomProviderSettings(qm.codexHome) {
+		return AgentQuota{
+			Kind: "codex", Name: "Codex", Plan: "API / 网关模式", Status: "degraded",
+			Source: "config", UpdatedAt: nowStr, Note: "当前走 API 通道，无订阅周期窗口",
+		}
+	}
 	cctx, cancel := context.WithTimeout(ctx, qm.getCodexTimeout())
 	defer cancel()
 
@@ -2066,6 +2073,9 @@ func (qm *quotaManager) collectCodex(ctx context.Context) AgentQuota {
 }
 
 func (qm *quotaManager) collectCodexRolloutOnly() (AgentQuota, bool) {
+	if codexUsesCustomProviderSettings(qm.codexHome) {
+		return AgentQuota{}, false
+	}
 	rl, modTime, ok := readCodexRolloutRateLimits(qm.codexHome)
 	if !ok || rl == nil {
 		return AgentQuota{}, false
@@ -2079,6 +2089,227 @@ func (qm *quotaManager) collectCodexRolloutOnly() (AgentQuota, bool) {
 		return AgentQuota{}, false
 	}
 	return ag, true
+}
+
+// codexUsesCustomProviderSettings inspects OPENAI_BASE_URL, CODEX_HOME/config.toml,
+// and CODEX_HOME/auth.json read-only to check whether Codex CLI is routed to a
+// custom provider / API gateway rather than OpenAI's ChatGPT subscription backend
+// (never mutates user config or exposes secrets).
+func codexUsesCustomProviderSettings(codexHome string) bool {
+	if base := strings.TrimSpace(os.Getenv("OPENAI_BASE_URL")); base != "" && !isOfficialCodexChatGPTBaseURL(base) {
+		return true
+	}
+	if codexHome == "" {
+		return false
+	}
+	if b, err := os.ReadFile(filepath.Join(codexHome, "config.toml")); err == nil {
+		if codexConfigUsesCustomProvider(string(b)) {
+			return true
+		}
+	}
+	return codexAuthModeIsAPIKey(codexHome)
+}
+
+func isOfficialCodexChatGPTBaseURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Hostname() == "" {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	return host == "chatgpt.com" || host == "www.chatgpt.com" || host == "chat.openai.com"
+}
+
+func codexAuthModeIsAPIKey(codexHome string) bool {
+	b, err := os.ReadFile(filepath.Join(codexHome, "auth.json"))
+	if err != nil {
+		return false
+	}
+	var auth struct {
+		AuthMode string `json:"auth_mode"`
+	}
+	if json.Unmarshal(b, &auth) != nil {
+		return false
+	}
+	mode := strings.ToLower(strings.TrimSpace(auth.AuthMode))
+	return mode == "apikey" || mode == "api_key"
+}
+
+func codexConfigUsesCustomProvider(raw string) bool {
+	type profileCfg struct{ provider, baseURL, authMethod string }
+	var (
+		activeProfile string
+		top           profileCfg
+		profiles      = map[string]*profileCfg{}
+		openaiBaseURL string
+		openaiNoAuth  bool
+		openaiToken   bool
+		section       []string
+		inArrayTable  bool
+	)
+	applyProfile := func(p *profileCfg, key, val string) {
+		switch key {
+		case "model_provider":
+			p.provider = unquoteTOMLValue(val)
+		case "openai_base_url":
+			p.baseURL = unquoteTOMLValue(val)
+		case "preferred_auth_method":
+			p.authMethod = unquoteTOMLValue(val)
+		}
+	}
+
+	for _, rawLine := range strings.Split(raw, "\n") {
+		line := strings.TrimSpace(stripTOMLComment(rawLine))
+		if line == "" {
+			continue
+		}
+		if strings.HasPrefix(line, "[[") && strings.HasSuffix(line, "]]") {
+			section, inArrayTable = nil, true
+			continue
+		}
+		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
+			section, inArrayTable = parseTOMLTablePath(line[1:len(line)-1]), false
+			continue
+		}
+		if inArrayTable {
+			continue
+		}
+		kRaw, vRaw, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		kParts := parseTOMLTablePath(kRaw)
+		if len(kParts) == 0 {
+			continue
+		}
+		full := append(slices.Clone(section), kParts...)
+		switch {
+		case len(full) == 1 && full[0] == "profile":
+			activeProfile = unquoteTOMLValue(vRaw)
+		case len(full) == 1:
+			applyProfile(&top, full[0], vRaw)
+		case len(full) == 3 && full[0] == "profiles":
+			p := profiles[full[1]]
+			if p == nil {
+				p = &profileCfg{}
+				profiles[full[1]] = p
+			}
+			applyProfile(p, full[2], vRaw)
+		case len(full) == 3 && full[0] == "model_providers" && strings.EqualFold(full[1], "openai"):
+			switch full[2] {
+			case "base_url":
+				openaiBaseURL = unquoteTOMLValue(vRaw)
+			case "requires_openai_auth":
+				openaiNoAuth = strings.EqualFold(strings.TrimSpace(vRaw), "false")
+			case "experimental_bearer_token":
+				openaiToken = unquoteTOMLValue(vRaw) != ""
+			}
+		}
+	}
+
+	eff := top
+	if p := profiles[activeProfile]; activeProfile != "" && p != nil {
+		eff.provider = orStr(p.provider, eff.provider)
+		eff.baseURL = orStr(p.baseURL, eff.baseURL)
+		eff.authMethod = orStr(p.authMethod, eff.authMethod)
+	}
+	if m := strings.ToLower(strings.TrimSpace(eff.authMethod)); m == "apikey" || m == "api_key" {
+		return true
+	}
+	if strings.TrimSpace(eff.baseURL) != "" && !isOfficialCodexChatGPTBaseURL(eff.baseURL) {
+		return true
+	}
+	if p := strings.ToLower(strings.TrimSpace(eff.provider)); p != "" && p != "openai" {
+		return true
+	}
+	return openaiNoAuth || openaiToken || (strings.TrimSpace(openaiBaseURL) != "" && !isOfficialCodexChatGPTBaseURL(openaiBaseURL))
+}
+
+func stripTOMLComment(line string) string {
+	var inSingle, inDouble, escaped bool
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		switch {
+		case inDouble:
+			if escaped {
+				escaped = false
+			} else if c == '\\' {
+				escaped = true
+			} else if c == '"' {
+				inDouble = false
+			}
+		case inSingle:
+			if c == '\'' {
+				inSingle = false
+			}
+		default:
+			if c == '"' {
+				inDouble = true
+			} else if c == '\'' {
+				inSingle = true
+			} else if c == '#' {
+				return line[:i]
+			}
+		}
+	}
+	return line
+}
+
+func parseTOMLTablePath(raw string) []string {
+	var parts []string
+	var cur strings.Builder
+	var inSingle, inDouble, escaped bool
+	flush := func() {
+		if s := unquoteTOMLValue(cur.String()); s != "" {
+			parts = append(parts, s)
+		}
+		cur.Reset()
+	}
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		switch {
+		case inDouble:
+			cur.WriteByte(c)
+			if escaped {
+				escaped = false
+			} else if c == '\\' {
+				escaped = true
+			} else if c == '"' {
+				inDouble = false
+			}
+		case inSingle:
+			cur.WriteByte(c)
+			if c == '\'' {
+				inSingle = false
+			}
+		default:
+			if c == '.' {
+				flush()
+				continue
+			}
+			if c == '"' {
+				inDouble = true
+			} else if c == '\'' {
+				inSingle = true
+			}
+			cur.WriteByte(c)
+		}
+	}
+	flush()
+	return parts
+}
+
+func unquoteTOMLValue(raw string) string {
+	s := strings.TrimSpace(raw)
+	if len(s) >= 2 && s[0] == '"' && s[len(s)-1] == '"' {
+		if u, err := strconv.Unquote(s); err == nil {
+			return strings.TrimSpace(u)
+		}
+		return strings.TrimSpace(s[1 : len(s)-1])
+	}
+	if len(s) >= 2 && s[0] == '\'' && s[len(s)-1] == '\'' {
+		return strings.TrimSpace(s[1 : len(s)-1])
+	}
+	return s
 }
 
 // fetchCodexAppServerRateLimits queries a short-lived `codex app-server --listen stdio://`

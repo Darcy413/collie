@@ -247,6 +247,220 @@ func TestParseCodexRateLimitsAndRolloutFallback(t *testing.T) {
 	})
 }
 
+func TestCodexCustomProviderSkipsOpenAIFreeProbe(t *testing.T) {
+	t.Run("config and env detection matrix", func(t *testing.T) {
+		cases := []struct {
+			name       string
+			envBaseURL string
+			configTOML string
+			authJSON   string
+			want       bool
+		}{
+			{
+				name: "empty dir defaults to official openai",
+				want: false,
+			},
+			{
+				name: "default openai with unused custom provider table stays official",
+				configTOML: `
+model = "gpt-5.4"
+model_provider = "openai"
+
+[model_providers.custom-gw]
+base_url = "https://gateway.example.com/v1"
+requires_openai_auth = false
+`,
+				authJSON: `{"auth_mode":"chatgpt"}`,
+				want:     false,
+			},
+			{
+				name: "custom top-level model_provider degrades even when chatgpt auth.json exists",
+				configTOML: `
+model = "custom-model"
+model_provider = "custom-gw" # third-party gateway
+
+[model_providers.custom-gw]
+base_url = "https://gateway.example.com/v1"
+requires_openai_auth = false
+`,
+				authJSON: `{"auth_mode":"chatgpt","tokens":{"access_token":"dummy"}}`,
+				want:     true,
+			},
+			{
+				name: "active profile selecting custom model_provider degrades",
+				configTOML: `
+profile = "work"
+
+[profiles.work]
+model_provider = "corp-gw"
+
+[model_providers.corp-gw]
+base_url = "https://gateway.example.com/v1"
+`,
+				want: true,
+			},
+			{
+				name: "inactive profile with custom model_provider does not trigger",
+				configTOML: `
+model = "gpt-5.4"
+
+[profiles.work]
+model_provider = "corp-gw"
+`,
+				want: false,
+			},
+			{
+				name: "overridden openai provider base_url degrades",
+				configTOML: `
+[model_providers.openai]
+base_url = "https://gateway.example.com/v1"
+`,
+				want: true,
+			},
+			{
+				name: "official chatgpt base_url under openai provider stays official",
+				configTOML: `
+[model_providers.openai]
+base_url = "https://chatgpt.com/backend-api/codex"
+`,
+				want: false,
+			},
+			{
+				name: "openai provider with requires_openai_auth=false degrades",
+				configTOML: `
+[model_providers.openai]
+requires_openai_auth = false
+`,
+				want: true,
+			},
+			{
+				name:       "preferred_auth_method apikey degrades",
+				configTOML: `preferred_auth_method = "apikey"`,
+				authJSON:   `{"auth_mode":"chatgpt"}`,
+				want:       true,
+			},
+			{
+				name:     "auth.json apikey mode degrades",
+				authJSON: `{"auth_mode":"apikey"}`,
+				want:     true,
+			},
+			{
+				name:       "OPENAI_BASE_URL custom gateway env degrades",
+				envBaseURL: "https://gateway.example.com/v1",
+				want:       true,
+			},
+			{
+				name:       "OPENAI_BASE_URL official chatgpt host stays official",
+				envBaseURL: "https://chatgpt.com/backend-api/codex",
+				want:       false,
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Setenv("OPENAI_BASE_URL", tc.envBaseURL)
+				codexDir := t.TempDir()
+				if tc.configTOML != "" {
+					if err := os.WriteFile(filepath.Join(codexDir, "config.toml"), []byte(tc.configTOML), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if tc.authJSON != "" {
+					if err := os.WriteFile(filepath.Join(codexDir, "auth.json"), []byte(tc.authJSON), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if got := codexUsesCustomProviderSettings(codexDir); got != tc.want {
+					t.Fatalf("codexUsesCustomProviderSettings() = %v, want %v", got, tc.want)
+				}
+			})
+		}
+	})
+
+	t.Run("collectCodex and rollout fallback skip fake OpenAI Free quota for custom provider", func(t *testing.T) {
+		t.Setenv("OPENAI_BASE_URL", "")
+		home := t.TempDir()
+		codexDir := filepath.Join(home, ".codex")
+		binDir := filepath.Join(home, ".local", "bin")
+		sessDir := filepath.Join(codexDir, "sessions", "2026", "12", "12")
+		for _, dir := range []string{codexDir, binDir, sessDir} {
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		markerPath := filepath.Join(home, "codex-invoked")
+		fakeCodex := filepath.Join(binDir, "codex")
+		script := `#!/bin/sh
+touch "` + markerPath + `"
+while IFS= read -r line; do
+  case "$line" in
+    *'"id":1'*) echo '{"id":1,"result":{"ok":true}}' ;;
+    *'"id":2'*) echo '{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":0,"windowDurationMins":43200,"resetsAt":1799600000},"secondary":null,"planType":"free"}}}' ; exit 0 ;;
+  esac
+done
+`
+		if err := os.WriteFile(fakeCodex, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		rollout := `{"timestamp":"2026-12-12T03:00:00Z","payload":{"type":"token_count","rate_limits":{"plan_type":"free","primary":{"used_percent":0,"window_duration_mins":43200,"resets_at":1799600000}}}}` + "\n"
+		if err := os.WriteFile(filepath.Join(sessDir, "rollout-2026-12-12T03-00-00-test.jsonl"), []byte(rollout), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfgPath := filepath.Join(codexDir, "config.toml")
+		customCfg := "model_provider = \"custom-gw\"\n\n[model_providers.custom-gw]\nbase_url = \"https://gateway.example.com/v1\"\nrequires_openai_auth = false\n"
+		if err := os.WriteFile(cfgPath, []byte(customCfg), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(codexDir, "auth.json"), []byte(`{"auth_mode":"chatgpt"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		t.Setenv("CODEX_HOME", codexDir)
+		t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+		prevCodexBin, hadPrevCodexBin := binCache.Load("codex")
+		binCache.Delete("codex")
+		t.Cleanup(func() {
+			if hadPrevCodexBin {
+				binCache.Store("codex", prevCodexBin)
+			} else {
+				binCache.Delete("codex")
+			}
+		})
+		qm := newQuotaManager(home, t.TempDir())
+		qm.now = func() time.Time { return time.Date(2026, 12, 12, 3, 10, 0, 0, time.UTC) }
+
+		ag := qm.collectCodex(context.Background())
+		if ag.Status != "degraded" || ag.Plan != "API / 网关模式" || ag.Source != "config" || len(ag.Pools) != 0 {
+			t.Fatalf("expected degraded custom-provider codex quota, got %+v", ag)
+		}
+		if _, err := os.Stat(markerPath); !os.IsNotExist(err) {
+			t.Fatalf("fake codex app-server should not be invoked when custom provider is configured")
+		}
+		if local, ok := qm.collectCodexRolloutOnly(); ok {
+			t.Fatalf("rollout fallback must be skipped for custom provider, got %+v", local)
+		}
+		afterCfg, _ := os.ReadFile(cfgPath)
+		if string(afterCfg) != customCfg {
+			t.Fatalf("config.toml was unexpectedly modified")
+		}
+
+		// Switching back to official OpenAI resumes app-server and rollout collection.
+		if err := os.WriteFile(cfgPath, []byte("model = \"gpt-5.4\"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if local, ok := qm.collectCodexRolloutOnly(); !ok || local.Status != "ok" || local.Plan != "Free" {
+			t.Fatalf("expected official codex rollout fallback to resume, got ok=%v ag=%+v", ok, local)
+		}
+		agOfficial := qm.collectCodex(context.Background())
+		if agOfficial.Status != "ok" || agOfficial.Plan != "Free" || len(agOfficial.Pools) != 1 {
+			t.Fatalf("expected official codex app-server probe to resume, got %+v", agOfficial)
+		}
+		if _, err := os.Stat(markerPath); err != nil {
+			t.Fatalf("expected official codex app-server to be invoked: %v", err)
+		}
+	})
+}
+
 func TestParseClaudeAndCursorDegradation(t *testing.T) {
 	now := time.Date(2026, 11, 28, 9, 20, 0, 0, time.UTC)
 	nowStr := now.Format(time.RFC3339)
