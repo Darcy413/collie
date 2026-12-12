@@ -1056,7 +1056,7 @@
     const evTitle = hid ? hTitle
       : (resolvedPast || canOpenWorker) ? tx("collie.evFullRecord", "看它的完整记录")
       : isPeerReq ? tx("collie.evPeerReq", "点击打开狗友审批")
-      : isPeerChatEv ? tx("collie.evPeerHistory", "查看与该狗友的往来记录") : "";
+      : isPeerChatEv ? tx("collie.evPeerSearch", "在主对话中搜索该狗友往来") : "";
     const evTagName = evHref ? "a" : (isPeerReq || isPeerChatEv) ? "button" : "div";
     const tag = evTagName === "a" ? `a href="${evHref}"${evTitle ? ` title="${esc(evTitle)}"` : ""}`
       : evTagName === "button" ? `button type="button"${evTitle ? ` title="${esc(evTitle)}"` : ""}` : "div";

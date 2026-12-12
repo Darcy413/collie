@@ -2337,8 +2337,8 @@
       copyMyPeerInviteForRepair(t.dataset.peerName || "", t, null);
       return;
     }
-    if (t.dataset.peerOpenHistory) {
-      openPeerHistoryModal(t.dataset.peerOpenHistory);
+    if (t.dataset.peerSearch) {
+      searchPeerInChat(t.dataset.peerSearch);
       return;
     }
     if (t.dataset.peerOpen) {

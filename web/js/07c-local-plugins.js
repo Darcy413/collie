@@ -786,7 +786,6 @@
     if (!p || !intModal) return;
     resetIntModalChrome();
     intModal.setAttribute("data-modal-kind", "plugin");
-    clearPeerHistoryChrome();
     intModalKind = "plugin";
     intModalDraft = {
       id: p.id, p, tab,
@@ -1230,7 +1229,6 @@
     if (!intModal) return;
     resetIntModalChrome();
     intModal.setAttribute("data-modal-kind", "plugin-install");
-    clearPeerHistoryChrome();
     const tabsEl = $("#int-modal-tabs");
     if (tabsEl) { tabsEl.hidden = true; tabsEl.innerHTML = ""; }
     intModalKind = "plugin-install";
@@ -1382,7 +1380,6 @@
     if (!intModal) return;
     resetIntModalChrome();
     intModal.setAttribute("data-modal-kind", "plugin-update-all");
-    clearPeerHistoryChrome();
     const tabsEl = $("#int-modal-tabs");
     if (tabsEl) { tabsEl.hidden = true; tabsEl.innerHTML = ""; }
     intModalKind = "plugin-update-all";
