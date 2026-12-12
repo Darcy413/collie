@@ -678,7 +678,7 @@ func formatDeliverPrompt(target string, fresh bool, sessionPreamble string, word
 		if tok := strings.TrimSpace(t.ApprovalToken); tok != "" {
 			fmt.Fprintf(&b, "  [approval_token: %s — valid for one confirmed external send via --confirm=%s or --approval-token %s]\n", tok, tok, tok)
 		}
-		if timerID, rKinds := timerRunTargetsForTrigger(t); timerID != "" || len(rKinds) > 0 {
+		if len(timerIDsForTrigger(t)) > 0 {
 			fmt.Fprintf(&b, "  [if replying to this scheduled check, include `--re #%s`]\n", t.ID)
 		}
 		text := formatTriggerBody(target, t, bin)

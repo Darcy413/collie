@@ -931,12 +931,11 @@ func loadState(db *sql.DB, home string) (*State, error) {
 	return st, err
 }
 
-// initState loads durable state from db, persists detected defaults on first
-// initialization (when no "settings" row exists yet), and runs the one-time
-// routines_default_on_v1 migration for existing databases without overwriting
-// explicit user preferences or colliding with active custom timers.
+// initState loads durable state from db and persists detected defaults on first
+// initialization (when no "settings" row exists yet). Existing user settings
+// are preserved losslessly without overwriting custom toggles or schedules.
 func initState(db *sql.DB, home string, detect func(string) Settings) (*State, error) {
-	st, kv, hasSettings, err := loadStateWithKV(db, home)
+	st, _, hasSettings, err := loadStateWithKV(db, home)
 	if err != nil {
 		return nil, err
 	}
@@ -949,42 +948,7 @@ func initState(db *sql.DB, home string, detect func(string) Settings) (*State, e
 		if err != nil {
 			return nil, err
 		}
-		tx, err := db.Begin()
-		if err != nil {
-			return nil, err
-		}
-		defer tx.Rollback()
-		if _, err := tx.Exec(`INSERT INTO kv(k,v) VALUES('settings',?) ON CONFLICT(k) DO NOTHING`, string(b)); err != nil {
-			return nil, err
-		}
-		if _, err := tx.Exec(`INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO NOTHING`, routinesDefaultOnV1KVKey, "1"); err != nil {
-			return nil, err
-		}
-		if err := tx.Commit(); err != nil {
-			return nil, err
-		}
-		return st, nil
-	}
-	if strings.TrimSpace(kv[routinesDefaultOnV1KVKey]) == "" {
-		changed := migrateDefaultRoutinesV1(&st.Settings, st.Timers, kv)
-		tx, err := db.Begin()
-		if err != nil {
-			return nil, err
-		}
-		defer tx.Rollback()
-		if changed {
-			b, err := json.Marshal(st.Settings)
-			if err != nil {
-				return nil, err
-			}
-			if _, err := tx.Exec(`INSERT INTO kv(k,v) VALUES('settings',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, string(b)); err != nil {
-				return nil, err
-			}
-		}
-		if _, err := tx.Exec(`INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, routinesDefaultOnV1KVKey, "1"); err != nil {
-			return nil, err
-		}
-		if err := tx.Commit(); err != nil {
+		if _, err := db.Exec(`INSERT INTO kv(k,v) VALUES('settings',?) ON CONFLICT(k) DO NOTHING`, string(b)); err != nil {
 			return nil, err
 		}
 	}
@@ -1077,33 +1041,32 @@ func loadStateWithKV(db *sql.DB, home string) (*State, map[string]string, bool, 
 	if err := loadWorkers(db, func(w *Worker) { st.Workers[w.Name] = w }); err != nil {
 		return nil, nil, false, err
 	}
-	loadRows(db, `SELECT data FROM timers`, func(t *Timer) { st.Timers = append(st.Timers, t) })
+	var loadedTimers []*Timer
+	loadRows(db, `SELECT data FROM timers`, func(t *Timer) { loadedTimers = append(loadedTimers, t) })
 	loadNow := time.Now()
 	isIgnoredTrigger := func(id string) bool {
 		var status string
 		return id != "" && db.QueryRow(`SELECT status FROM triggers WHERE id = ?`, id).Scan(&status) == nil && status == "ignored"
 	}
-	for _, t := range st.Timers {
-		if t != nil && convergeOrphanTimerRuns(t.Runs, loadNow, isIgnoredTrigger) {
+	for _, t := range loadedTimers {
+		if t == nil {
+			continue
+		}
+		if convergeOrphanTimerRuns(t.Runs, loadNow, isIgnoredTrigger) {
 			if b, merr := json.Marshal(t); merr == nil {
 				_, _ = db.Exec(`INSERT INTO timers(id,data) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data`, t.ID, string(b))
 			}
 		}
-	}
-	for _, kind := range allOfficialRoutineKinds {
-		raw, ok := kv[routineKVPrefix+kind]
-		if !ok || strings.TrimSpace(raw) == "" {
-			continue
+		if kind, ok := builtinTimerKindFromTimer(t); ok {
+			t.Builtin = true
+			t.Kind = kind
+			t.ID = builtinTimerID(kind)
+			st.BuiltinTimers[kind] = t
+		} else {
+			st.Timers = append(st.Timers, t)
 		}
-		var rs routineState
-		if json.Unmarshal([]byte(raw), &rs) == nil && convergeOrphanTimerRuns(rs.Runs, loadNow, isIgnoredTrigger) {
-			if b, merr := json.Marshal(rs); merr == nil {
-				raw = string(b)
-				_, _ = db.Exec(`INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, routineKVPrefix+kind, string(b))
-			}
-		}
-		st.routerKV[routineKVPrefix+kind] = raw
 	}
+	migrateLegacyBuiltinTimers(db, st, kv, loadNow, isIgnoredTrigger)
 
 	inMemEntries := make(map[string]*Entry, len(st.Entries))
 	for _, e := range st.Entries {
@@ -1390,11 +1353,20 @@ func (c *flushCache) prune(st *State) {
 		}
 		c.entries = keep
 	}
-	if len(c.timers) > len(st.Timers) {
-		keep := make(map[string]string, len(st.Timers))
+	if totalTimers := len(st.Timers) + len(st.BuiltinTimers); len(c.timers) > totalTimers {
+		keep := make(map[string]string, totalTimers)
 		for _, t := range st.Timers {
-			if raw, ok := c.timers[t.ID]; ok {
-				keep[t.ID] = raw
+			if t != nil {
+				if raw, ok := c.timers[t.ID]; ok {
+					keep[t.ID] = raw
+				}
+			}
+		}
+		for _, t := range st.BuiltinTimers {
+			if t != nil {
+				if raw, ok := c.timers[t.ID]; ok {
+					keep[t.ID] = raw
+				}
 			}
 		}
 		c.timers = keep
@@ -1688,22 +1660,30 @@ func saveStateWithChatDelete(db *sql.DB, st *State, deletedTimers []string, cach
 		}
 	}
 
-	for _, t := range st.Timers {
-		if err != nil {
-			break
+	writeTimer := func(t *Timer) {
+		if err != nil || t == nil || t.ID == "" {
+			return
 		}
 		raw := js(t)
 		if cache != nil && cache.timers[t.ID] == raw {
-			continue
+			return
 		}
 		if timerStmt == nil {
 			timerStmt, err = tx.Prepare(`INSERT INTO timers(id,data) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data`)
 			if err != nil {
-				break
+				return
 			}
 		}
 		if _, err = timerStmt.Exec(t.ID, raw); err == nil && nextTimers != nil {
 			nextTimers[t.ID] = raw
+		}
+	}
+	for _, t := range st.Timers {
+		writeTimer(t)
+	}
+	for i := range builtinTimerRegistry {
+		if t := st.BuiltinTimers[builtinTimerRegistry[i].Kind]; t != nil {
+			writeTimer(t)
 		}
 	}
 

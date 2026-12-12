@@ -747,7 +747,9 @@ func convergeOrphanTimerRuns(runs []TimerRun, now time.Time, isIgnoredTrigger fu
 
 type Timer struct {
 	ID        string     `json:"id"`
-	Spec      string     `json:"spec"` // "in 30m" | "every 2h" | "daily 09:00" | "weekdays 09:00" | "weekly mon,thu 09:00" | "at 2026-11-18 09:00"
+	Builtin   bool       `json:"builtin,omitempty"` // true for official built-in timers (id = "builtin:<kind>")
+	Kind      string     `json:"kind,omitempty"`    // official built-in kind: morning_brief | weekly_review | stale_follow | proactive_checkin | dream
+	Spec      string     `json:"spec"`              // "in 30m" | "every 2h" | "daily 09:00" | "weekdays 09:00" | "weekly mon,thu 09:00" | "at 2026-11-18 09:00"
 	Thread    string     `json:"thread"`
 	Target    string     `json:"target,omitempty"` // worker name; empty = router
 	Topic     string     `json:"topic,omitempty"`
@@ -758,6 +760,11 @@ type Timer struct {
 	Owner     string     `json:"owner,omitempty"`
 	FireCount int        `json:"fire_count,omitempty"`
 	Runs      []TimerRun `json:"runs,omitempty"`
+	// Built-in timer bookkeeping stored directly on the unified Timer row.
+	LastDate        string     `json:"last_date,omitempty"`
+	LastOutcome     string     `json:"last_outcome,omitempty"`
+	LastTriggeredAt *time.Time `json:"last_triggered_at,omitempty"`
+	StandingKeys    []string   `json:"standing_keys,omitempty"`
 }
 
 // EngineLaunchOverride customizes the launch command, static args, environment,
@@ -936,6 +943,7 @@ type State struct {
 	PendingIDs      []string           `json:"pending_ids,omitempty"`
 	LastReadEntryID string             `json:"last_read_entry_id,omitempty"`
 	Timers          []*Timer           `json:"timers"`
+	BuiltinTimers   map[string]*Timer  `json:"builtin_timers,omitempty"`
 	Settings        Settings           `json:"settings"`
 }
 
@@ -960,10 +968,11 @@ func defaultSettings(home string) Settings {
 
 func defaultState(home string) *State {
 	return &State{
-		Threads:   map[string]*Thread{},
-		Workers:   map[string]*Worker{},
-		Dismissed: map[string]bool{},
-		Settings:  defaultSettings(home),
+		Threads:       map[string]*Thread{},
+		Workers:       map[string]*Worker{},
+		Dismissed:     map[string]bool{},
+		BuiltinTimers: map[string]*Timer{},
+		Settings:      defaultSettings(home),
 	}
 }
 

@@ -2505,6 +2505,19 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       if (method === "POST") timers.push({ id: "tm" + (++seq), spec: body.spec, text: body.text, target: body.target, enabled: true, next_run: later(60), owner: "you" });
       const active = timers.filter((t) => t.enabled);
       const ended = timers.filter((t) => !t.enabled);
+      const s = settings.settings || {};
+      const mb = s.morning_brief || { enabled: true, at: "09:00" };
+      const wr = s.weekly_review || { enabled: true, day: "mon", at: "09:00" };
+      const sf = s.stale_follow || { enabled: true, at: "17:30" };
+      const pc = s.proactive_checkin || { enabled: true, start_at: "09:00", end_at: "22:00", interval_hours: 4 };
+      const dreamAt = s.dream_at || "04:00";
+      const builtin_timers = [
+        { id: "builtin:morning_brief", kind: "morning_brief", label: "每日晨报", builtin: true, enabled: !!mb.enabled, spec: "daily " + (mb.at || "09:00"), config: mb },
+        { id: "builtin:weekly_review", kind: "weekly_review", label: "每周复盘", builtin: true, enabled: !!wr.enabled, spec: "weekly " + (wr.day || "mon") + " " + (wr.at || "09:00"), config: wr },
+        { id: "builtin:stale_follow", kind: "stale_follow", label: "滞留事项轻提醒", builtin: true, enabled: !!sf.enabled, spec: "weekdays " + (sf.at || "17:30"), config: sf },
+        { id: "builtin:proactive_checkin", kind: "proactive_checkin", label: "主动参谋", builtin: true, enabled: !!pc.enabled, spec: `window ${pc.start_at || "09:00"}-${pc.end_at || "22:00"} every ${pc.interval_hours || 4}h`, config: pc },
+        { id: "builtin:dream", kind: "dream", label: "夜间记忆整理", builtin: true, enabled: dreamAt !== "off", spec: dreamAt === "off" ? "off" : "daily " + dreamAt },
+      ];
       if (q.get("ended_only") === "1") {
         const off = Math.max(0, Number(q.get("ended_offset")) || 0);
         const lim = Math.max(1, Math.min(200, Number(q.get("ended_limit")) || 40));
@@ -2512,9 +2525,9 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       }
       if (q.has("ended_limit")) {
         const lim = Math.max(0, Math.min(200, Number(q.get("ended_limit")) || 0));
-        return json({ timers: [...active, ...ended.slice(0, lim)], active_count: active.length, ended_count: ended.length, ended_has_more: lim < ended.length });
+        return json({ timers: [...active, ...ended.slice(0, lim)], builtin_timers, active_count: active.length, ended_count: ended.length, ended_has_more: lim < ended.length });
       }
-      return json({ timers });
+      return json({ timers, builtin_timers });
     }
     const delTimerM = /^\/api\/super\/timers\/([^/]+)\/delete$/.exec(p);
     if (delTimerM && method === "POST") {

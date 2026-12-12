@@ -540,16 +540,13 @@ func TestTimerRunHistoryTerminalFailuresAndOrphanRecovery(t *testing.T) {
 	if run := reloaded.Timers[0].Runs[2]; run.Status != timerRunStatusFailed || run.EndedAt == nil {
 		t.Fatalf("previously ignored run should converge on startup, got %+v", run)
 	}
-	var rawRoutine string
-	if err := db.QueryRow(`SELECT v FROM kv WHERE k=?`, routineKVPrefix+routineMorningBrief).Scan(&rawRoutine); err != nil {
-		t.Fatal(err)
+	mbTimer := reloaded.BuiltinTimers[routineMorningBrief]
+	if mbTimer == nil || len(mbTimer.Runs) != 1 || mbTimer.Runs[0].Status != timerRunStatusFailed || mbTimer.Runs[0].EndedAt == nil {
+		t.Fatalf("stale >30m legacy routine running run should migrate into BuiltinTimers and converge to failed, got %+v", mbTimer)
 	}
-	var reloadedRS routineState
-	if err := json.Unmarshal([]byte(rawRoutine), &reloadedRS); err != nil {
-		t.Fatal(err)
-	}
-	if len(reloadedRS.Runs) != 1 || reloadedRS.Runs[0].Status != timerRunStatusFailed || reloadedRS.Runs[0].EndedAt == nil {
-		t.Fatalf("stale >30m routine running run should converge to failed, got %+v", reloadedRS.Runs)
+	var legacyCount int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM kv WHERE k=?`, routineKVPrefix+routineMorningBrief).Scan(&legacyCount); err != nil || legacyCount != 0 {
+		t.Fatalf("migrated legacy routine kv row should be removed, count=%d err=%v", legacyCount, err)
 	}
 }
 

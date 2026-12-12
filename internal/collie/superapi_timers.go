@@ -13,20 +13,14 @@ import (
 
 func (s *Server) superTimers(w http.ResponseWriter, r *http.Request) {
 	sp := s.sup
+	now := sp.now()
 	sp.mu.Lock()
 	sorted := sortedTimers(sp.st.Timers)
 	all := make([]*Timer, len(sorted))
 	for i, t := range sorted {
-		cp := *t
-		if t.LastRun != nil {
-			lr := *t.LastRun
-			cp.LastRun = &lr
-		}
-		if len(t.Runs) > 0 {
-			cp.Runs = cloneTimerRuns(t.Runs)
-		}
-		all[i] = &cp
+		all[i] = cloneTimer(t)
 	}
+	builtinTimers := sp.builtinTimersSnapshotLocked(now)
 	routineRuns := sp.routineRunsSnapshotLocked()
 	sp.mu.Unlock()
 
@@ -34,7 +28,11 @@ func (s *Server) superTimers(w http.ResponseWriter, r *http.Request) {
 	endedOnly := q.Get("ended_only") == "1" || q.Get("ended_only") == "true"
 	rawEndedLimit := strings.TrimSpace(q.Get("ended_limit"))
 	if !endedOnly && rawEndedLimit == "" {
-		writeJSONETag(w, r, map[string]any{"timers": all, "routine_runs": routineRuns})
+		writeJSONETag(w, r, map[string]any{
+			"timers":         all,
+			"builtin_timers": builtinTimers,
+			"routine_runs":   routineRuns,
+		})
 		return
 	}
 
@@ -86,6 +84,7 @@ func (s *Server) superTimers(w http.ResponseWriter, r *http.Request) {
 	combined = append(combined, endedSlice...)
 	writeJSONETag(w, r, map[string]any{
 		"timers":         combined,
+		"builtin_timers": builtinTimers,
 		"active_count":   len(active),
 		"ended_count":    len(ended),
 		"ended_has_more": hasMore,
@@ -172,6 +171,10 @@ func (s *Server) superAddTimer(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) superDeleteTimer(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	if isBuiltinTimerID(id) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "cannot delete built-in timer"})
+		return
+	}
 	sp := s.sup
 	sp.mu.Lock()
 	defer sp.mu.Unlock()

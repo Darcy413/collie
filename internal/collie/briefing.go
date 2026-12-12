@@ -2,474 +2,23 @@ package collie
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 )
 
-// Official routines: Morning Briefing, Weekly Review, Stale Follow-up, and
-// Proactive Check-in. New installs default-enable all four (with 4h daytime
-// cooldown for Proactive Check-in), while effectiveRoutines() still treats nil
-// pointers on legacy/zero Settings structs as disabled. Every routine runs a
-// pure-Go zero-token gate before ever waking the Router.
-
-const (
-	routineMorningBrief     = "morning_brief"
-	routineWeeklyReview     = "weekly_review"
-	routineMorningWeekly    = "morning_weekly"
-	routineStaleFollow      = "stale_follow"
-	routineProactiveCheckin = "proactive_checkin"
-
-	defaultMorningBriefAt               = "09:00"
-	defaultWeeklyReviewDay              = "mon"
-	defaultWeeklyReviewAt               = "09:00"
-	defaultStaleFollowAt                = "17:30"
-	defaultProactiveStartAt             = "09:00"
-	defaultProactiveEndAt               = "22:00"
-	defaultProactiveIntervalHours       = 4
-	legacyDefaultProactiveIntervalHours = 3
-	minProactiveIntervalHours           = 1
-	maxProactiveIntervalHours           = 12
-	maxProactivePromptRunes             = 2000
-
-	morningBriefPureChatMinUserMsgs = 3
-
-	routineCatchupWindow     = 3 * time.Hour
-	routineKVPrefix          = "routine_state_"
-	routinesDefaultOnV1KVKey = "routines_default_on_v1"
-)
-
-// RoutineConfig configures one official optional routine.
-type RoutineConfig struct {
-	Enabled       bool   `json:"enabled"`
-	At            string `json:"at,omitempty"`             // local "HH:MM" (daily/weekly/weekday routines)
-	Day           string `json:"day,omitempty"`            // "mon".."sun" (weekly_review only)
-	StartAt       string `json:"start_at,omitempty"`       // local "HH:MM" daytime window start (proactive_checkin only)
-	EndAt         string `json:"end_at,omitempty"`         // local "HH:MM" daytime window end (proactive_checkin only)
-	IntervalHours int    `json:"interval_hours,omitempty"` // sweep cadence in hours, 1..12 (proactive_checkin only)
-	Prompt        string `json:"prompt,omitempty"`         // optional custom check-in focus/copy (proactive_checkin only)
-}
-
-type routineState struct {
-	Date            string     `json:"date"`                        // local "YYYY-MM-DD"
-	Outcome         string     `json:"outcome,omitempty"`           // "triggered" | "skipped"
-	At              time.Time  `json:"at,omitempty"`                // last evaluated timestamp
-	LastTriggeredAt time.Time  `json:"last_triggered_at,omitempty"` // last triggered timestamp (multi-run routines)
-	StandingKeys    []string   `json:"standing_keys,omitempty"`     // last surfaced standing signal keys (anti-repeat)
-	Runs            []TimerRun `json:"runs,omitempty"`              // newest first, capped at maxTimerRuns (10)
-}
-
-var allOfficialRoutineKinds = []string{
-	routineMorningBrief,
-	routineWeeklyReview,
-	routineStaleFollow,
-	routineProactiveCheckin,
-}
+// Official Built-in Routine Scheduling, Pure-Go Zero-Token Gates & Prompts.
+// Registry metadata, settings normalization, migration, and run persistence live
+// in timer_runs.go under the unified Timer model.
 
 type routineSignal struct {
 	Fired   bool
 	Summary []string
-}
-
-func defaultMorningBriefConfig() *RoutineConfig {
-	return &RoutineConfig{
-		Enabled: true,
-		At:      defaultMorningBriefAt,
-	}
-}
-
-func defaultWeeklyReviewConfig() *RoutineConfig {
-	return &RoutineConfig{
-		Enabled: true,
-		Day:     defaultWeeklyReviewDay,
-		At:      defaultWeeklyReviewAt,
-	}
-}
-
-func defaultStaleFollowConfig() *RoutineConfig {
-	return &RoutineConfig{
-		Enabled: true,
-		At:      defaultStaleFollowAt,
-	}
-}
-
-func defaultProactiveCheckinConfig() *RoutineConfig {
-	return &RoutineConfig{
-		Enabled:       true,
-		StartAt:       defaultProactiveStartAt,
-		EndAt:         defaultProactiveEndAt,
-		IntervalHours: defaultProactiveIntervalHours,
-	}
-}
-
-var morningBriefConflictTokens = []string{
-	"晨报",
-	"早报",
-	"morning brief",
-	"morning-brief",
-	"morning_brief",
-	"morning briefing",
-	"daily brief",
-	"daily-brief",
-	"daily_brief",
-	"daily briefing",
-}
-
-var weeklyReviewConflictTokens = []string{
-	"周报",
-	"每周复盘",
-	"周复盘",
-	"每周总结",
-	"周总结",
-	"weekly review",
-	"weekly-review",
-	"weekly_review",
-	"weekly brief",
-	"weekly-brief",
-	"weekly summary",
-	"weekly-summary",
-	"weekly recap",
-}
-
-func hasConflictingCustomRoutineTimer(kind string, timers []*Timer) bool {
-	var tokens []string
-	switch kind {
-	case routineMorningBrief:
-		tokens = morningBriefConflictTokens
-	case routineWeeklyReview:
-		tokens = weeklyReviewConflictTokens
-	default:
-		return false
-	}
-	for _, tm := range timers {
-		if tm == nil || !tm.Enabled {
-			continue
-		}
-		hay := strings.ToLower(tm.Spec + " " + tm.Text)
-		for _, tok := range tokens {
-			if strings.Contains(hay, tok) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// isUntouchedRoutineForDefaultOn reports whether a routine in an existing DB
-// was never explicitly configured/disabled by the user:
-//   - nil pointer (field never persisted), OR
-//   - Enabled == false with exact pre-upgrade factory defaults AND no
-//     routine_state_<kind> history in kv (covers users whose frontend passively
-//     wrote back effectiveRoutines()'s default-off snapshot when saving another
-//     setting such as router model or notify level).
-func isUntouchedRoutineForDefaultOn(kind string, cfg *RoutineConfig, kv map[string]string) bool {
-	if cfg == nil {
-		return true
-	}
-	if cfg.Enabled {
-		return false
-	}
-	if strings.TrimSpace(kv[routineKVPrefix+kind]) != "" {
-		return false
-	}
-	at := strings.TrimSpace(cfg.At)
-	day := strings.TrimSpace(cfg.Day)
-	start := strings.TrimSpace(cfg.StartAt)
-	end := strings.TrimSpace(cfg.EndAt)
-	prompt := strings.TrimSpace(cfg.Prompt)
-	switch kind {
-	case routineMorningBrief:
-		return (at == "" || normalizeRoutineClock(at, "") == defaultMorningBriefAt) &&
-			day == "" && start == "" && end == "" && cfg.IntervalHours == 0 && prompt == ""
-	case routineWeeklyReview:
-		return (day == "" || normalizeRoutineDay(day, "") == defaultWeeklyReviewDay) &&
-			(at == "" || normalizeRoutineClock(at, "") == defaultWeeklyReviewAt) &&
-			start == "" && end == "" && cfg.IntervalHours == 0 && prompt == ""
-	case routineStaleFollow:
-		return (at == "" || normalizeRoutineClock(at, "") == defaultStaleFollowAt) &&
-			day == "" && start == "" && end == "" && cfg.IntervalHours == 0 && prompt == ""
-	case routineProactiveCheckin:
-		return (start == "" || normalizeRoutineClock(start, "") == defaultProactiveStartAt) &&
-			(end == "" || normalizeRoutineClock(end, "") == defaultProactiveEndAt) &&
-			(cfg.IntervalHours == 0 || cfg.IntervalHours == legacyDefaultProactiveIntervalHours) &&
-			prompt == "" && at == "" && day == ""
-	default:
-		return false
-	}
-}
-
-// migrateDefaultRoutinesV1 applies the one-time default-on upgrade to existing
-// databases, respecting explicit user opt-outs/customizations and skipping
-// morning_brief / weekly_review when an active custom timer already covers it.
-func migrateDefaultRoutinesV1(s *Settings, timers []*Timer, kv map[string]string) bool {
-	if s == nil {
-		return false
-	}
-	changed := false
-	if isUntouchedRoutineForDefaultOn(routineMorningBrief, s.MorningBrief, kv) &&
-		!hasConflictingCustomRoutineTimer(routineMorningBrief, timers) {
-		s.MorningBrief = defaultMorningBriefConfig()
-		changed = true
-	}
-	if isUntouchedRoutineForDefaultOn(routineWeeklyReview, s.WeeklyReview, kv) &&
-		!hasConflictingCustomRoutineTimer(routineWeeklyReview, timers) {
-		s.WeeklyReview = defaultWeeklyReviewConfig()
-		changed = true
-	}
-	if isUntouchedRoutineForDefaultOn(routineStaleFollow, s.StaleFollow, kv) {
-		s.StaleFollow = defaultStaleFollowConfig()
-		changed = true
-	}
-	if isUntouchedRoutineForDefaultOn(routineProactiveCheckin, s.ProactiveCheckin, kv) {
-		s.ProactiveCheckin = defaultProactiveCheckinConfig()
-		changed = true
-	}
-	return changed
-}
-
-func cloneRoutineConfig(c *RoutineConfig) *RoutineConfig {
-	if c == nil {
-		return nil
-	}
-	cp := *c
-	return &cp
-}
-
-func parseRoutineClock(raw string) (h, m int, ok bool) {
-	raw = strings.TrimSpace(raw)
-	parts := strings.Split(raw, ":")
-	if len(parts) != 2 || parts[0] == "" || parts[1] == "" || len(parts[0]) > 2 || len(parts[1]) != 2 {
-		return 0, 0, false
-	}
-	hv, err1 := strconv.Atoi(parts[0])
-	mv, err2 := strconv.Atoi(parts[1])
-	if err1 != nil || err2 != nil || hv < 0 || hv > 23 || mv < 0 || mv > 59 {
-		return 0, 0, false
-	}
-	return hv, mv, true
-}
-
-func normalizeRoutineClock(raw, fallback string) string {
-	if h, m, ok := parseRoutineClock(raw); ok {
-		return fmt.Sprintf("%02d:%02d", h, m)
-	}
-	return fallback
-}
-
-func normalizeRoutineDay(raw, fallback string) string {
-	v := strings.ToLower(strings.TrimSpace(raw))
-	if _, ok := weekdayNames[v]; ok {
-		return v
-	}
-	return fallback
-}
-
-func normalizeProactiveWindow(startRaw, endRaw string) (string, string) {
-	start := normalizeRoutineClock(startRaw, defaultProactiveStartAt)
-	end := normalizeRoutineClock(endRaw, defaultProactiveEndAt)
-	sh, sm, okS := parseRoutineClock(start)
-	eh, em, okE := parseRoutineClock(end)
-	if !okS || !okE || sh*60+sm >= eh*60+em {
-		return defaultProactiveStartAt, defaultProactiveEndAt
-	}
-	return start, end
-}
-
-func normalizeProactiveInterval(hours int) int {
-	if hours < minProactiveIntervalHours || hours > maxProactiveIntervalHours {
-		return defaultProactiveIntervalHours
-	}
-	return hours
-}
-
-func normalizeRoutinePrompt(raw string) string {
-	s := strings.TrimSpace(raw)
-	if s == "" || utf8.RuneCountInString(s) <= maxProactivePromptRunes {
-		return s
-	}
-	n := 0
-	for i := range s {
-		if n == maxProactivePromptRunes {
-			return strings.TrimSpace(s[:i])
-		}
-		n++
-	}
-	return s
-}
-
-// effectiveRoutines returns freshly allocated, normalized copies of all four
-// official routine configs so callers and JSON encoders always see valid defaults.
-func (s Settings) effectiveRoutines() (morning, weekly, stale, proactive *RoutineConfig) {
-	morning = &RoutineConfig{
-		Enabled: s.MorningBrief != nil && s.MorningBrief.Enabled,
-		At:      defaultMorningBriefAt,
-	}
-	if s.MorningBrief != nil {
-		morning.At = normalizeRoutineClock(s.MorningBrief.At, defaultMorningBriefAt)
-	}
-
-	weekly = &RoutineConfig{
-		Enabled: s.WeeklyReview != nil && s.WeeklyReview.Enabled,
-		Day:     defaultWeeklyReviewDay,
-		At:      defaultWeeklyReviewAt,
-	}
-	if s.WeeklyReview != nil {
-		weekly.Day = normalizeRoutineDay(s.WeeklyReview.Day, defaultWeeklyReviewDay)
-		weekly.At = normalizeRoutineClock(s.WeeklyReview.At, defaultWeeklyReviewAt)
-	}
-
-	stale = &RoutineConfig{
-		Enabled: s.StaleFollow != nil && s.StaleFollow.Enabled,
-		At:      defaultStaleFollowAt,
-	}
-	if s.StaleFollow != nil {
-		stale.At = normalizeRoutineClock(s.StaleFollow.At, defaultStaleFollowAt)
-	}
-
-	proactive = &RoutineConfig{
-		Enabled:       s.ProactiveCheckin != nil && s.ProactiveCheckin.Enabled,
-		StartAt:       defaultProactiveStartAt,
-		EndAt:         defaultProactiveEndAt,
-		IntervalHours: defaultProactiveIntervalHours,
-	}
-	if s.ProactiveCheckin != nil {
-		proactive.StartAt, proactive.EndAt = normalizeProactiveWindow(s.ProactiveCheckin.StartAt, s.ProactiveCheckin.EndAt)
-		proactive.IntervalHours = normalizeProactiveInterval(s.ProactiveCheckin.IntervalHours)
-		proactive.Prompt = normalizeRoutinePrompt(s.ProactiveCheckin.Prompt)
-	}
-	return morning, weekly, stale, proactive
-}
-
-// normalizeRoutines validates incoming routine configs and preserves previous
-// values whenever a field is omitted (nil) by an older client.
-func (s *Settings) normalizeRoutines(prev Settings) {
-	if s.MorningBrief == nil {
-		s.MorningBrief = cloneRoutineConfig(prev.MorningBrief)
-	} else {
-		s.MorningBrief = &RoutineConfig{
-			Enabled: s.MorningBrief.Enabled,
-			At:      normalizeRoutineClock(s.MorningBrief.At, defaultMorningBriefAt),
-		}
-	}
-	if s.WeeklyReview == nil {
-		s.WeeklyReview = cloneRoutineConfig(prev.WeeklyReview)
-	} else {
-		s.WeeklyReview = &RoutineConfig{
-			Enabled: s.WeeklyReview.Enabled,
-			Day:     normalizeRoutineDay(s.WeeklyReview.Day, defaultWeeklyReviewDay),
-			At:      normalizeRoutineClock(s.WeeklyReview.At, defaultWeeklyReviewAt),
-		}
-	}
-	if s.StaleFollow == nil {
-		s.StaleFollow = cloneRoutineConfig(prev.StaleFollow)
-	} else {
-		s.StaleFollow = &RoutineConfig{
-			Enabled: s.StaleFollow.Enabled,
-			At:      normalizeRoutineClock(s.StaleFollow.At, defaultStaleFollowAt),
-		}
-	}
-	if s.ProactiveCheckin == nil {
-		s.ProactiveCheckin = cloneRoutineConfig(prev.ProactiveCheckin)
-	} else {
-		startAt, endAt := normalizeProactiveWindow(s.ProactiveCheckin.StartAt, s.ProactiveCheckin.EndAt)
-		s.ProactiveCheckin = &RoutineConfig{
-			Enabled:       s.ProactiveCheckin.Enabled,
-			StartAt:       startAt,
-			EndAt:         endAt,
-			IntervalHours: normalizeProactiveInterval(s.ProactiveCheckin.IntervalHours),
-			Prompt:        normalizeRoutinePrompt(s.ProactiveCheckin.Prompt),
-		}
-	}
-}
-
-func (sp *Super) loadRoutineStateLocked(kind string) routineState {
-	if sp.routineStates != nil {
-		if rs, ok := sp.routineStates[kind]; ok && rs != nil {
-			return cloneRoutineState(*rs)
-		}
-	}
-	if sp.st == nil {
-		return routineState{}
-	}
-	raw := strings.TrimSpace(sp.st.routerKV[routineKVPrefix+kind])
-	if raw == "" {
-		return routineState{}
-	}
-	var rs routineState
-	if err := json.Unmarshal([]byte(raw), &rs); err != nil {
-		// Tolerate plain date string if ever stored directly.
-		rs = routineState{Date: strings.TrimSpace(raw)}
-	}
-	cp := cloneRoutineState(rs)
-	if sp.routineStates == nil {
-		sp.routineStates = map[string]*routineState{}
-	}
-	sp.routineStates[kind] = &cp
-	return cloneRoutineState(rs)
-}
-
-func (sp *Super) loadRoutineState(kind string) routineState {
-	sp.mu.Lock()
-	defer sp.mu.Unlock()
-	return sp.loadRoutineStateLocked(kind)
-}
-
-func (sp *Super) saveRoutineStateLocked(kind string, rs routineState) {
-	cp := cloneRoutineState(rs)
-	if sp.routineStates == nil {
-		sp.routineStates = map[string]*routineState{}
-	}
-	sp.routineStates[kind] = &cp
-	if sp.db == nil {
-		return
-	}
-	b, err := json.Marshal(cp)
-	if err != nil {
-		return
-	}
-	sp.setRouterKVLocked(routineKVPrefix+kind, string(b))
-}
-
-func (sp *Super) saveRoutineState(kind string, rs routineState) {
-	sp.mu.Lock()
-	sp.saveRoutineStateLocked(kind, rs)
-	sp.mu.Unlock()
-	sp.flush()
-}
-
-func (sp *Super) recordRoutineSkipped(kind, today string, now time.Time) {
-	sp.mu.Lock()
-	prev := sp.loadRoutineStateLocked(kind)
-	end := now
-	next := routineState{
-		Date:    today,
-		Outcome: "skipped",
-		At:      now,
-		Runs: prependTimerRun(prev.Runs, TimerRun{
-			FiredAt: now,
-			EndedAt: &end,
-			Status:  timerRunStatusSkipped,
-		}),
-	}
-	sp.saveRoutineStateLocked(kind, next)
-	sp.mu.Unlock()
-	sp.flush()
-}
-
-func (sp *Super) routineDoneOnDate(kind, today string) (done bool, prev routineState) {
-	sp.mu.Lock()
-	defer sp.mu.Unlock()
-	rs := sp.loadRoutineStateLocked(kind)
-	return rs.Date == today, rs
 }
 
 func routineDueAt(kind string, cfg *RoutineConfig, now time.Time) bool {
@@ -478,15 +27,12 @@ func routineDueAt(kind string, cfg *RoutineConfig, now time.Time) bool {
 	}
 	switch kind {
 	case routineMorningBrief:
-		// Every day.
 	case routineWeeklyReview:
-		wd, ok := weekdayNames[normalizeRoutineDay(cfg.Day, defaultWeeklyReviewDay)]
-		if !ok || now.Weekday() != wd {
+		if wd, ok := weekdayNames[normalizeRoutineDay(cfg.Day, defaultWeeklyReviewDay)]; !ok || now.Weekday() != wd {
 			return false
 		}
 	case routineStaleFollow:
-		wd := now.Weekday()
-		if wd == time.Saturday || wd == time.Sunday {
+		if wd := now.Weekday(); wd == time.Saturday || wd == time.Sunday {
 			return false
 		}
 	default:
@@ -500,48 +46,47 @@ func routineDueAt(kind string, cfg *RoutineConfig, now time.Time) bool {
 	return !now.Before(sched) && now.Before(sched.Add(routineCatchupWindow))
 }
 
-// checkRoutines runs on every Super tick: fast no-op unless an enabled routine
-// enters its daily/weekly local-time window and has not yet been evaluated today.
-func (sp *Super) checkRoutines(ctx context.Context, live map[string]liveAgent, queued bool) {
-	sp.checkRoutinesAt(ctx, time.Now(), live, queued)
-}
-
-func cloneRoutineState(rs routineState) routineState {
-	rs.StandingKeys = slices.Clone(rs.StandingKeys)
-	rs.Runs = cloneTimerRuns(rs.Runs)
-	return rs
-}
-
 func proactiveInWindow(cfg *RoutineConfig, now time.Time) bool {
-	if cfg == nil || !cfg.Enabled {
-		return false
-	}
-	startStr, endStr := normalizeProactiveWindow(cfg.StartAt, cfg.EndAt)
-	sh, sm, okS := parseRoutineClock(startStr)
-	eh, em, okE := parseRoutineClock(endStr)
-	if !okS || !okE {
-		return false
-	}
-	start := time.Date(now.Year(), now.Month(), now.Day(), sh, sm, 0, 0, now.Location())
-	end := time.Date(now.Year(), now.Month(), now.Day(), eh, em, 0, 0, now.Location())
-	if !end.After(start) {
-		return false
-	}
-	return !now.Before(start) && !now.After(end)
+	start, end, ok := proactiveWindowBounds(cfg, now)
+	return ok && !now.Before(start) && !now.After(end)
 }
 
 func proactiveDueAt(cfg *RoutineConfig, prev routineState, now time.Time) bool {
-	if !proactiveInWindow(cfg, now) {
-		return false
-	}
-	if prev.At.IsZero() {
+	if !proactiveInWindow(cfg, now) || prev.At.IsZero() {
 		return false
 	}
 	interval := time.Duration(normalizeProactiveInterval(cfg.IntervalHours)) * time.Hour
-	if now.Before(prev.At) || now.Sub(prev.At) < interval {
-		return false
+	return !now.Before(prev.At) && now.Sub(prev.At) >= interval
+}
+
+func routineTriggeredRun(trig *Trigger, now time.Time) *TimerRun {
+	if trig == nil {
+		return nil
 	}
-	return true
+	run := TimerRun{TriggerID: trig.ID, FiredAt: now, Status: timerRunStatusRunning}
+	if trig.Status == "ignored" {
+		end := now
+		run.EndedAt, run.Status = &end, timerRunStatusSilent
+	}
+	return &run
+}
+
+func skippedTimerRun(now time.Time) *TimerRun {
+	end := now
+	return &TimerRun{FiredAt: now, EndedAt: &end, Status: timerRunStatusSkipped}
+}
+
+func (sp *Super) recordRoutineEval(kind, today, outcome string, now time.Time, run *TimerRun, setTriggered bool, standingKeys []string, updateStanding bool) {
+	sp.mu.Lock()
+	sp.recordBuiltinEvalLocked(kind, today, outcome, now, run, setTriggered, standingKeys, updateStanding)
+	sp.mu.Unlock()
+	sp.flush()
+}
+
+// checkRoutines runs on every Super tick: fast no-op unless an enabled built-in
+// routine enters its local-time window and has not yet been evaluated.
+func (sp *Super) checkRoutines(ctx context.Context, live map[string]liveAgent, queued bool) {
+	sp.checkRoutinesAt(ctx, time.Now(), live, queued)
 }
 
 func (sp *Super) checkRoutinesAt(_ context.Context, now time.Time, _ map[string]liveAgent, _ bool) {
@@ -553,266 +98,123 @@ func (sp *Super) checkRoutinesAt(_ context.Context, now time.Time, _ map[string]
 	morningCfg, weeklyCfg, staleCfg, proactiveCfg := sp.st.Settings.effectiveRoutines()
 	sp.mu.Unlock()
 
-	type item struct {
-		kind string
-		cfg  *RoutineConfig
-	}
-	items := []item{
-		{routineMorningBrief, morningCfg},
-		{routineWeeklyReview, weeklyCfg},
-		{routineStaleFollow, staleCfg},
-	}
-
 	today := now.Format("2006-01-02")
-
-	// When morning_brief and weekly_review are both enabled and due at the exact
-	// same scheduled clock on the same day (e.g. Monday 09:00), evaluate both
-	// pure-Go gates together and merge into a single combined trigger if both
-	// fire, avoiding back-to-back briefing noise.
-	mergedHandled := false
-	if routineDueAt(routineMorningBrief, morningCfg, now) &&
-		routineDueAt(routineWeeklyReview, weeklyCfg, now) &&
-		morningCfg.At == weeklyCfg.At {
-		mDone, mPrev := sp.routineDoneOnDate(routineMorningBrief, today)
-		wDone, _ := sp.routineDoneOnDate(routineWeeklyReview, today)
-		if !mDone && !wDone {
-			mergedHandled = true
+	evalDaily := func(kind string, prev routineState) routineSignal {
+		switch kind {
+		case routineMorningBrief:
 			var prevTriggered time.Time
-			if mPrev.Outcome == "triggered" {
-				prevTriggered = mPrev.At
+			if prev.Outcome == "triggered" {
+				prevTriggered = prev.At
 			}
-			mSig := sp.evalMorningBriefGate(now, prevTriggered)
-			wSig := sp.evalWeeklyReviewGate(now)
+			return sp.evalMorningBriefGate(now, prevTriggered)
+		case routineWeeklyReview:
+			return sp.evalWeeklyReviewGate(now)
+		case routineStaleFollow:
+			return sp.evalStaleFollowGate(now)
+		}
+		return routineSignal{}
+	}
 
+	// Merge morning_brief + weekly_review into one combined trigger when both
+	// share the same clock on the same day and both pure-Go gates fire.
+	mergedHandled := false
+	if routineDueAt(routineMorningBrief, morningCfg, now) && routineDueAt(routineWeeklyReview, weeklyCfg, now) && morningCfg.At == weeklyCfg.At {
+		mPrev, wPrev := sp.loadRoutineState(routineMorningBrief), sp.loadRoutineState(routineWeeklyReview)
+		if mPrev.Date != today && wPrev.Date != today {
+			mergedHandled = true
+			mSig, wSig := evalDaily(routineMorningBrief, mPrev), evalDaily(routineWeeklyReview, wPrev)
 			switch {
 			case mSig.Fired && wSig.Fired:
 				prompt := buildCombinedMorningWeeklyPrompt(sp.cliBin(), now, mSig.Summary, wSig.Summary)
 				sp.mu.Lock()
-				already := sp.loadRoutineStateLocked(routineMorningBrief).Date == today ||
-					sp.loadRoutineStateLocked(routineWeeklyReview).Date == today
+				already := sp.ensureBuiltinTimerLocked(routineMorningBrief).LastDate == today ||
+					sp.ensureBuiltinTimerLocked(routineWeeklyReview).LastDate == today
 				if !already {
 					trig := sp.ingestLocked("system", mainThread, "routine:"+routineMorningWeekly, prompt, "routine:"+routineMorningWeekly+":"+today, "", "routine:"+routineMorningWeekly)
 					run := routineTriggeredRun(trig, now)
-					for _, rk := range []string{routineMorningBrief, routineWeeklyReview} {
-						prevRS := sp.loadRoutineStateLocked(rk)
-						nextRS := routineState{
-							Date:    today,
-							Outcome: "triggered",
-							At:      now,
-							Runs:    prevRS.Runs,
-						}
-						if run != nil {
-							nextRS.Runs = prependTimerRun(prevRS.Runs, *run)
-						}
-						sp.saveRoutineStateLocked(rk, nextRS)
-					}
+					sp.recordBuiltinEvalLocked(routineMorningBrief, today, "triggered", now, run, false, nil, false)
+					sp.recordBuiltinEvalLocked(routineWeeklyReview, today, "triggered", now, run, false, nil, false)
 				}
 				sp.mu.Unlock()
 				if !already {
 					sp.flush()
 				}
 			case mSig.Fired:
-				sp.recordRoutineSkipped(routineWeeklyReview, today, now)
+				sp.recordRoutineEval(routineWeeklyReview, today, "skipped", now, skippedTimerRun(now), false, nil, false)
 				sp.fireSingleRoutine(routineMorningBrief, today, now, mSig.Summary)
 			case wSig.Fired:
-				sp.recordRoutineSkipped(routineMorningBrief, today, now)
+				sp.recordRoutineEval(routineMorningBrief, today, "skipped", now, skippedTimerRun(now), false, nil, false)
 				sp.fireSingleRoutine(routineWeeklyReview, today, now, wSig.Summary)
 			default:
-				sp.recordRoutineSkipped(routineMorningBrief, today, now)
-				sp.recordRoutineSkipped(routineWeeklyReview, today, now)
+				sp.recordRoutineEval(routineMorningBrief, today, "skipped", now, skippedTimerRun(now), false, nil, false)
+				sp.recordRoutineEval(routineWeeklyReview, today, "skipped", now, skippedTimerRun(now), false, nil, false)
 			}
 		}
 	}
 
-	for _, it := range items {
-		if mergedHandled && (it.kind == routineMorningBrief || it.kind == routineWeeklyReview) {
+	for _, it := range []struct {
+		kind string
+		cfg  *RoutineConfig
+	}{
+		{routineMorningBrief, morningCfg},
+		{routineWeeklyReview, weeklyCfg},
+		{routineStaleFollow, staleCfg},
+	} {
+		if (mergedHandled && it.kind != routineStaleFollow) || !routineDueAt(it.kind, it.cfg, now) {
 			continue
 		}
-		if !routineDueAt(it.kind, it.cfg, now) {
+		prev := sp.loadRoutineState(it.kind)
+		if prev.Date == today {
 			continue
 		}
-		done, prev := sp.routineDoneOnDate(it.kind, today)
-		if done {
-			continue
+		if sig := evalDaily(it.kind, prev); !sig.Fired {
+			sp.recordRoutineEval(it.kind, today, "skipped", now, skippedTimerRun(now), false, nil, false)
+		} else {
+			sp.fireSingleRoutine(it.kind, today, now, sig.Summary)
 		}
-
-		var sig routineSignal
-		switch it.kind {
-		case routineMorningBrief:
-			var prevTriggered time.Time
-			if prev.Outcome == "triggered" {
-				prevTriggered = prev.At
-			}
-			sig = sp.evalMorningBriefGate(now, prevTriggered)
-		case routineWeeklyReview:
-			sig = sp.evalWeeklyReviewGate(now)
-		case routineStaleFollow:
-			sig = sp.evalStaleFollowGate(now)
-		}
-
-		if !sig.Fired {
-			sp.recordRoutineSkipped(it.kind, today, now)
-			continue
-		}
-		sp.fireSingleRoutine(it.kind, today, now, sig.Summary)
 	}
 
 	if proactiveInWindow(proactiveCfg, now) {
 		prev := sp.loadRoutineState(routineProactiveCheckin)
 		if prev.At.IsZero() {
-			// Anchor the cooldown baseline on the first in-window observation so
-			// newly enabled proactive check-ins wait at least one full interval
-			// instead of firing immediately on a user's first chat.
-			sp.saveRoutineState(routineProactiveCheckin, routineState{
-				Date:            today,
-				Outcome:         "baseline",
-				At:              now,
-				LastTriggeredAt: prev.LastTriggeredAt,
-				StandingKeys:    prev.StandingKeys,
-				Runs:            prev.Runs,
-			})
+			// Anchor cooldown baseline on first in-window observation so newly
+			// enabled proactive check-ins wait one full interval before firing.
+			sp.recordRoutineEval(routineProactiveCheckin, today, "baseline", now, nil, false, prev.StandingKeys, true)
 		} else if proactiveDueAt(proactiveCfg, prev, now) {
-			sig, nextStanding := sp.evalProactiveCheckinGate(now, proactiveCfg, prev)
-			if !sig.Fired {
-				end := now
-				sp.saveRoutineState(routineProactiveCheckin, routineState{
-					Date:            today,
-					Outcome:         "skipped",
-					At:              now,
-					LastTriggeredAt: prev.LastTriggeredAt,
-					StandingKeys:    nextStanding,
-					Runs: prependTimerRun(prev.Runs, TimerRun{
-						FiredAt: now,
-						EndedAt: &end,
-						Status:  timerRunStatusSkipped,
-					}),
-				})
+			if sig, nextStanding := sp.evalProactiveCheckinGate(now, proactiveCfg, prev); !sig.Fired {
+				sp.recordRoutineEval(routineProactiveCheckin, today, "skipped", now, skippedTimerRun(now), false, nextStanding, true)
 			} else {
 				sp.fireProactiveRoutine(today, now, proactiveCfg, sig.Summary, nextStanding)
 			}
 		}
 	}
 
-	// Standalone daytime decision card for pending dream skill suggestions
-	// (aligned with morning_brief.At when enabled, or 09:30 when disabled;
-	// pure-Go zero-token no-op whenever no pending suggestions exist).
 	sp.checkDreamSkillsAt(now, morningCfg)
-}
-
-func (sp *Super) checkDreamSkillsAt(now time.Time, morningCfg *RoutineConfig) {
-	clock := "09:30"
-	if morningCfg != nil && morningCfg.Enabled {
-		clock = normalizeRoutineClock(morningCfg.At, defaultMorningBriefAt)
-	}
-	if !routineDueAt(routineMorningBrief, &RoutineConfig{Enabled: true, At: clock}, now) {
-		return
-	}
-	sp.mu.Lock()
-	if sp.dream != nil {
-		sp.mu.Unlock()
-		return
-	}
-	store := sp.loadDreamSkillStoreLocked()
-	var pending []DreamSkillSuggestion
-	var keys []string
-	for _, it := range store.Items {
-		if it.Status == dreamSkillStatusPending {
-			pending = append(pending, it)
-			keys = append(keys, it.Key)
-		}
-	}
-	if len(pending) == 0 {
-		sp.mu.Unlock()
-		return
-	}
-	slices.Sort(keys)
-	digest := sha256.Sum256([]byte(strings.Join(keys, "\n")))
-	key := fmt.Sprintf("%s:%s:%x", dreamSkillsRef, now.Format("2006-01-02"), digest[:6])
-	trig := sp.ingestLocked("system", mainThread, dreamSkillsRef, buildDreamSkillsPrompt(sp.cliBin(), now, pending), key, "", dreamSkillsRef)
-	if trig == nil || trig.Status == "ignored" {
-		sp.mu.Unlock()
-		return
-	}
-	sp.updateDreamSkillsLocked(dreamSkillStatusPending, func(it *DreamSkillSuggestion) bool {
-		it.Status, it.SurfacedTrig = dreamSkillStatusSurfaced, trig.ID
-		return true
-	})
-	sp.mu.Unlock()
-	sp.flush()
-}
-
-func buildDreamSkillsPrompt(bin string, now time.Time, items []DreamSkillSuggestion) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "[Dream Skill Suggestions] %s\n", now.Format("2006-01-02"))
-	fmt.Fprintf(&b, "Verify proposals against installed skills and their source journals. If any need a decision, send one standalone card via %s reply --re <this trigger ID> with --opt choices and --topic set to Skill Updates in the human's language. Apply the approved choice. If none remain, end silently.\n\n", bin)
-	for _, it := range items {
-		fmt.Fprintf(&b, "- %s (%s): %s\n", it.Key, it.Source, it.Raw)
-	}
-	return b.String()
-}
-
-func routineTriggeredRun(trig *Trigger, now time.Time) *TimerRun {
-	if trig == nil {
-		return nil
-	}
-	run := TimerRun{
-		TriggerID: trig.ID,
-		FiredAt:   now,
-		Status:    timerRunStatusRunning,
-	}
-	if trig.Status == "ignored" {
-		end := now
-		run.EndedAt = &end
-		run.Status = timerRunStatusSilent
-	}
-	return &run
-}
-
-func (sp *Super) fireProactiveRoutine(today string, now time.Time, cfg *RoutineConfig, signals []string, standingKeys []string) {
-	prompt := buildProactiveCheckinPrompt(sp.cliBin(), now, cfg.Prompt, signals)
-	sp.mu.Lock()
-	prev := sp.loadRoutineStateLocked(routineProactiveCheckin)
-	if !proactiveDueAt(cfg, prev, now) {
-		sp.mu.Unlock()
-		return
-	}
-	key := "routine:" + routineProactiveCheckin + ":" + now.Format("2006-01-02T15:04")
-	trig := sp.ingestLocked("system", mainThread, "routine:"+routineProactiveCheckin, prompt, key, "", "routine:"+routineProactiveCheckin)
-	nextState := routineState{
-		Date:            today,
-		Outcome:         "triggered",
-		At:              now,
-		LastTriggeredAt: now,
-		StandingKeys:    slices.Clone(standingKeys),
-		Runs:            prev.Runs,
-	}
-	if run := routineTriggeredRun(trig, now); run != nil {
-		nextState.Runs = prependTimerRun(prev.Runs, *run)
-	}
-	sp.saveRoutineStateLocked(routineProactiveCheckin, nextState)
-	sp.mu.Unlock()
-	sp.flush()
 }
 
 func (sp *Super) fireSingleRoutine(kind, today string, now time.Time, signals []string) {
 	prompt := buildRoutinePrompt(sp.cliBin(), kind, now, signals)
 	sp.mu.Lock()
-	prev := sp.loadRoutineStateLocked(kind)
-	if prev.Date == today {
+	if sp.ensureBuiltinTimerLocked(kind).LastDate == today {
 		sp.mu.Unlock()
 		return
 	}
 	trig := sp.ingestLocked("system", mainThread, "routine:"+kind, prompt, "routine:"+kind+":"+today, "", "routine:"+kind)
-	nextState := routineState{
-		Date:    today,
-		Outcome: "triggered",
-		At:      now,
-		Runs:    prev.Runs,
+	sp.recordBuiltinEvalLocked(kind, today, "triggered", now, routineTriggeredRun(trig, now), false, nil, false)
+	sp.mu.Unlock()
+	sp.flush()
+}
+
+func (sp *Super) fireProactiveRoutine(today string, now time.Time, cfg *RoutineConfig, signals, standingKeys []string) {
+	prompt := buildProactiveCheckinPrompt(sp.cliBin(), now, cfg.Prompt, signals)
+	sp.mu.Lock()
+	if !proactiveDueAt(cfg, builtinTimerToRoutineState(sp.st.BuiltinTimers[routineProactiveCheckin]), now) {
+		sp.mu.Unlock()
+		return
 	}
-	if run := routineTriggeredRun(trig, now); run != nil {
-		nextState.Runs = prependTimerRun(prev.Runs, *run)
-	}
-	sp.saveRoutineStateLocked(kind, nextState)
+	key := "routine:" + routineProactiveCheckin + ":" + now.Format("2006-01-02T15:04")
+	trig := sp.ingestLocked("system", mainThread, "routine:"+routineProactiveCheckin, prompt, key, "", "routine:"+routineProactiveCheckin)
+	sp.recordBuiltinEvalLocked(routineProactiveCheckin, today, "triggered", now, routineTriggeredRun(trig, now), true, standingKeys, true)
 	sp.mu.Unlock()
 	sp.flush()
 }
@@ -831,50 +233,157 @@ func listNonEmptyMarkdown(dir string) []datedFile {
 	}
 	var out []datedFile
 	for _, de := range entries {
-		if de.IsDir() {
-			continue
-		}
 		name := de.Name()
-		if strings.HasPrefix(name, ".") || !strings.HasSuffix(name, ".md") {
+		if de.IsDir() || strings.HasPrefix(name, ".") || !strings.HasSuffix(name, ".md") {
 			continue
 		}
-		p := filepath.Join(dir, name)
-		fi, err := de.Info()
-		if err != nil || fi.Size() == 0 {
-			continue
+		if fi, err := de.Info(); err == nil && fi.Size() > 0 {
+			if b, err := os.ReadFile(filepath.Join(dir, name)); err == nil && strings.TrimSpace(string(b)) != "" {
+				out = append(out, datedFile{Name: name, Mod: fi.ModTime()})
+			}
 		}
-		b, err := os.ReadFile(p)
-		if err != nil || strings.TrimSpace(string(b)) == "" {
-			continue
-		}
-		out = append(out, datedFile{Name: name, Mod: fi.ModTime()})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
 }
 
 func listOpenTaskMarkdown(dir string) []datedFile {
-	all := listNonEmptyMarkdown(dir)
-	if len(all) == 0 {
-		return nil
-	}
-	out := make([]datedFile, 0, len(all))
-	for _, f := range all {
-		if isTasksIndexName(f.Name) {
-			continue
-		}
-		out = append(out, f)
+	return slices.DeleteFunc(listNonEmptyMarkdown(dir), func(f datedFile) bool { return isTasksIndexName(f.Name) })
+}
+
+func datedFileNames(files []datedFile) []string {
+	out := make([]string, len(files))
+	for i, f := range files {
+		out[i] = f.Name
 	}
 	return out
 }
 
+func filterRecentDoneFiles(files []datedFile, cutoff time.Time, strictAfter bool) []datedFile {
+	var out []datedFile
+	for _, f := range files {
+		if (strictAfter && f.Mod.After(cutoff)) || (!strictAfter && !f.Mod.Before(cutoff)) {
+			out = append(out, f)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Mod.After(out[j].Mod) })
+	return out
+}
+
+func filterStaleOpenFiles(files []datedFile, cutoff time.Time) []datedFile {
+	var out []datedFile
+	for _, f := range files {
+		if !f.Mod.After(cutoff) {
+			out = append(out, f)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Mod.Before(out[j].Mod) })
+	return out
+}
+
+func formatStaleFileParts(files []datedFile, now time.Time) []string {
+	parts := make([]string, len(files))
+	for i, f := range files {
+		parts[i] = fmt.Sprintf("%s（%s未更新）", f.Name, formatAgeZH(now.Sub(f.Mod)))
+	}
+	return parts
+}
+
+type windowActivity struct {
+	workerNotes    []string
+	userMsgs       int
+	collieMsgs     int
+	workerEvents   int
+	workerTriggers int
+	collabTriggers int
+}
+
+func (sp *Super) collectWindowActivityLocked(since, prevTriggeredAt time.Time, includeActiveWorkers, strictAfter bool) windowActivity {
+	inWindow := func(t time.Time) bool {
+		if t.IsZero() {
+			return false
+		}
+		if strictAfter {
+			return t.After(since)
+		}
+		return !t.Before(since)
+	}
+	var act windowActivity
+	names := make([]string, 0, len(sp.st.Workers))
+	for name := range sp.st.Workers {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		if w := sp.st.Workers[name]; w != nil && ((includeActiveWorkers && !w.Ended) || inWindow(w.CreatedAt) || inWindow(w.ReportAt)) {
+			lbl := w.Name
+			if w.Label != "" {
+				lbl = fmt.Sprintf("%s(%s)", w.Label, w.Name)
+			}
+			act.workerNotes = append(act.workerNotes, fmt.Sprintf("%s[%s]", lbl, w.Status))
+		}
+	}
+	sawUserAfterPrev := false
+	if !prevTriggeredAt.IsZero() {
+		for i := len(sp.st.Entries) - 1; i >= 0 && !sp.st.Entries[i].At.Before(prevTriggeredAt); i-- {
+			if sp.st.Entries[i].Role == "user" {
+				sawUserAfterPrev = true
+				break
+			}
+		}
+	}
+	for i := len(sp.st.Entries) - 1; i >= 0; i-- {
+		e := sp.st.Entries[i]
+		if !inWindow(e.At) {
+			break
+		}
+		switch e.Role {
+		case "user":
+			act.userMsgs++
+		case "collie":
+			if !sawUserAfterPrev && !prevTriggeredAt.IsZero() && !e.At.Before(prevTriggeredAt) && e.At.Sub(prevTriggeredAt) < 5*time.Minute {
+				continue
+			}
+			act.collieMsgs++
+		case "event":
+			if e.Tone == "done" || e.Tone == "error" || e.Tone == "blocked" || e.Tone == "spawn" {
+				act.workerEvents++
+			}
+		}
+	}
+	for i := len(sp.st.Triggers) - 1; i >= 0; i-- {
+		t := sp.st.Triggers[i]
+		if !inWindow(t.At) {
+			if strictAfter && t.Source == "system" {
+				continue
+			}
+			break
+		}
+		if t.Source == "worker" {
+			act.workerTriggers++
+		} else if isProactiveCollabSource(t.Source) {
+			act.collabTriggers++
+		}
+	}
+	return act
+}
+
+func formatWorkerActivityLine(notesPrefix, eventsPrefix string, act windowActivity) string {
+	if len(act.workerNotes) > 0 {
+		return notesPrefix + joinClipNames(act.workerNotes, 6)
+	}
+	if n := max(act.workerEvents, act.workerTriggers); n > 0 {
+		return fmt.Sprintf("%s %d 条 worker 完工/汇报/异常事件", eventsPrefix, n)
+	}
+	return ""
+}
+
 func parseDreamJournalTime(name string, fallback time.Time, loc *time.Location) time.Time {
 	base := strings.TrimSuffix(name, ".md")
-	if t, err := time.ParseInLocation("2006-01-02-1504", base, loc); err == nil {
-		return t
-	}
-	if t, err := time.ParseInLocation("2006-01-02", base, loc); err == nil {
-		return t
+	for _, layout := range []string{"2006-01-02-1504", "2006-01-02"} {
+		if t, err := time.ParseInLocation(layout, base, loc); err == nil {
+			return t
+		}
 	}
 	return fallback
 }
@@ -927,37 +436,30 @@ func (sp *Super) latestDreamAttention(since time.Time, loc *time.Location) (stri
 	if err != nil {
 		return "", nil
 	}
-	type cand struct {
-		name string
-		path string
-		at   time.Time
-	}
-	var newest *cand
+	var bestName, bestPath string
+	var bestAt time.Time
 	for _, de := range entries {
 		if de.IsDir() || strings.HasPrefix(de.Name(), ".") || !strings.HasSuffix(de.Name(), ".md") {
 			continue
 		}
-		fi, err := de.Info()
-		if err != nil || fi.Size() == 0 {
-			continue
-		}
-		at := parseDreamJournalTime(de.Name(), fi.ModTime(), loc)
-		if newest == nil || at.After(newest.at) || (at.Equal(newest.at) && de.Name() > newest.name) {
-			newest = &cand{name: de.Name(), path: filepath.Join(dreamsDir, de.Name()), at: at}
+		if fi, err := de.Info(); err == nil && fi.Size() > 0 {
+			at := parseDreamJournalTime(de.Name(), fi.ModTime(), loc)
+			if bestName == "" || at.After(bestAt) || (at.Equal(bestAt) && de.Name() > bestName) {
+				bestName, bestPath, bestAt = de.Name(), filepath.Join(dreamsDir, de.Name()), at
+			}
 		}
 	}
-	if newest == nil || newest.at.Before(since) {
+	if bestName == "" || bestAt.Before(since) {
 		return "", nil
 	}
-	b, err := os.ReadFile(newest.path)
+	b, err := os.ReadFile(bestPath)
 	if err != nil {
 		return "", nil
 	}
-	hits := dreamAttentionLines(string(b))
-	if len(hits) == 0 {
-		return "", nil
+	if hits := dreamAttentionLines(string(b)); len(hits) > 0 {
+		return bestName, hits
 	}
-	return newest.name, hits
+	return "", nil
 }
 
 func joinClipNames(names []string, limit int) string {
@@ -978,9 +480,6 @@ func formatAgeZH(d time.Duration) string {
 }
 
 func formatPendingSignalLine(items []PendingItem) string {
-	if len(items) == 0 {
-		return ""
-	}
 	cards := make([]string, 0, len(items))
 	for _, p := range items {
 		if p.ID == "" {
@@ -1005,162 +504,54 @@ func dedupStrings(in []string) []string {
 	out := make([]string, 0, len(in))
 	seen := make(map[string]struct{}, len(in))
 	for _, s := range in {
-		if _, ok := seen[s]; ok {
-			continue
+		if _, ok := seen[s]; !ok {
+			seen[s] = struct{}{}
+			out = append(out, s)
 		}
-		seen[s] = struct{}{}
-		out = append(out, s)
 	}
 	return out
 }
 
 // evalMorningBriefGate checks near-24h signals purely in Go (0 tokens):
-// (a) open tasks in memory/tasks/ or tasks completed in memory/tasks/done/ within 24h,
-// (b) recent 24h worker activity (running/finished/errored/reported),
-// (c) latest dreams/ journal (within 24h) containing explicit Attention: / 待关注： markers,
-// (d) pure main-chat activity only when no other substantive signal exists AND
-//
-//	at least morningBriefPureChatMinUserMsgs (3) human messages occurred in 24h
-//	(preventing a single casual "hello" from waking the Router the next morning).
-func (sp *Super) evalMorningBriefGate(now time.Time, prevTriggeredAt time.Time) routineSignal {
+// open/done tasks, 24h worker activity, explicit dream Attention: markers, and
+// multi-turn chat depth (>= morningBriefPureChatMinUserMsgs).
+func (sp *Super) evalMorningBriefGate(now, prevTriggeredAt time.Time) routineSignal {
 	since := now.Add(-24 * time.Hour)
 	var summary []string
 
-	// (a) Open tasks and near-24h completed tasks.
-	openFiles := listOpenTaskMarkdown(filepath.Join(sp.memDir(), "tasks"))
-	if len(openFiles) > 0 {
-		names := make([]string, 0, len(openFiles))
-		for _, f := range openFiles {
-			names = append(names, f.Name)
-		}
-		summary = append(summary, fmt.Sprintf("未关闭任务（%d 项）：%s", len(names), joinClipNames(names, 6)))
+	if openFiles := listOpenTaskMarkdown(filepath.Join(sp.memDir(), "tasks")); len(openFiles) > 0 {
+		summary = append(summary, fmt.Sprintf("未关闭任务（%d 项）：%s", len(openFiles), joinClipNames(datedFileNames(openFiles), 6)))
 	}
-	doneFiles := listNonEmptyMarkdown(filepath.Join(sp.memDir(), "tasks", "done"))
-	var recentDone24h []datedFile
-	for _, f := range doneFiles {
-		if !f.Mod.Before(since) {
-			recentDone24h = append(recentDone24h, f)
-		}
-	}
-	sort.Slice(recentDone24h, func(i, j int) bool { return recentDone24h[i].Mod.After(recentDone24h[j].Mod) })
-	if len(recentDone24h) > 0 {
-		names := make([]string, 0, len(recentDone24h))
-		for _, f := range recentDone24h {
-			names = append(names, f.Name)
-		}
-		summary = append(summary, fmt.Sprintf("近 24h 完工归档（%d 项）：%s", len(names), joinClipNames(names, 6)))
+	if done24h := filterRecentDoneFiles(listNonEmptyMarkdown(filepath.Join(sp.memDir(), "tasks", "done")), since, false); len(done24h) > 0 {
+		summary = append(summary, fmt.Sprintf("近 24h 完工归档（%d 项）：%s", len(done24h), joinClipNames(datedFileNames(done24h), 6)))
 	}
 
-	// (b) Recent 24h worker activity or main session activity.
 	sp.mu.Lock()
-	var workerNotes []string
-	workerNames := make([]string, 0, len(sp.st.Workers))
-	for name := range sp.st.Workers {
-		workerNames = append(workerNames, name)
-	}
-	sort.Strings(workerNames)
-	for _, name := range workerNames {
-		w := sp.st.Workers[name]
-		if w == nil {
-			continue
-		}
-		active := !w.Ended
-		recent := (!w.CreatedAt.IsZero() && !w.CreatedAt.Before(since)) ||
-			(!w.ReportAt.IsZero() && !w.ReportAt.Before(since))
-		if active || recent {
-			lbl := w.Name
-			if w.Label != "" {
-				lbl = fmt.Sprintf("%s(%s)", w.Label, w.Name)
-			}
-			workerNotes = append(workerNotes, fmt.Sprintf("%s[%s]", lbl, w.Status))
-		}
-	}
-
-	userMsgs := 0
-	collieMsgs := 0
-	workerEvents := 0
-	sawUserAfterPrev := false
-	if !prevTriggeredAt.IsZero() {
-		for i := len(sp.st.Entries) - 1; i >= 0; i-- {
-			e := sp.st.Entries[i]
-			if e.At.Before(prevTriggeredAt) {
-				break
-			}
-			if e.Role == "user" {
-				sawUserAfterPrev = true
-				break
-			}
-		}
-	}
-	for i := len(sp.st.Entries) - 1; i >= 0; i-- {
-		e := sp.st.Entries[i]
-		if e.At.Before(since) {
-			break
-		}
-		switch e.Role {
-		case "user":
-			userMsgs++
-		case "collie":
-			// Skip self-echo from yesterday's morning briefing reply if no human spoke after it.
-			if !sawUserAfterPrev && !prevTriggeredAt.IsZero() && !e.At.Before(prevTriggeredAt) && e.At.Sub(prevTriggeredAt) < 5*time.Minute {
-				continue
-			}
-			collieMsgs++
-		case "event":
-			if e.Tone == "done" || e.Tone == "error" || e.Tone == "blocked" || e.Tone == "spawn" {
-				workerEvents++
-			}
-		}
-	}
-	workerTriggers := 0
-	for i := len(sp.st.Triggers) - 1; i >= 0; i-- {
-		t := sp.st.Triggers[i]
-		if t.At.Before(since) {
-			break
-		}
-		if t.Source == "worker" {
-			workerTriggers++
-		}
-	}
+	act := sp.collectWindowActivityLocked(since, prevTriggeredAt, true, false)
 	var todayTimers []string
 	ny, nm, nd := now.Date()
 	for _, tm := range sortedTimers(sp.st.Timers) {
-		if tm == nil || !tm.Enabled || tm.NextRun.IsZero() {
+		if tm == nil || tm.Builtin || !tm.Enabled || tm.NextRun.IsZero() {
 			continue
 		}
 		nr := tm.NextRun.In(now.Location())
-		ty, tmMonth, td := nr.Date()
-		if ty == ny && tmMonth == nm && td == nd && !nr.Before(now) {
+		if ty, tmMonth, td := nr.Date(); ty == ny && tmMonth == nm && td == nd && !nr.Before(now) {
 			todayTimers = append(todayTimers, fmt.Sprintf("%s %s", nr.Format("15:04"), clip(oneLine(tm.Text), 32)))
 		}
 	}
 	sp.mu.Unlock()
 
-	if len(workerNotes) > 0 || workerEvents > 0 || workerTriggers > 0 {
-		if len(workerNotes) > 0 {
-			summary = append(summary, fmt.Sprintf("近 24h worker 动态：%s", joinClipNames(workerNotes, 6)))
-		} else {
-			summary = append(summary, fmt.Sprintf("近 24h 有 %d 条 worker 完工/汇报/异常事件", max(workerEvents, workerTriggers)))
-		}
+	if line := formatWorkerActivityLine("近 24h worker 动态：", "近 24h 有", act); line != "" {
+		summary = append(summary, line)
 	}
-
-	// (c) Latest dreams/ journal attention or environment anomalies.
 	if dreamName, hits := sp.latestDreamAttention(since, now.Location()); dreamName != "" {
 		summary = append(summary, fmt.Sprintf("做梦日志 dreams/%s 记录待关注/异常：%s", dreamName, strings.Join(hits, "；")))
 	}
-
-	// (d) Chat activity: attach as context whenever substantive signals exist,
-	// or fire on pure chat only when human engagement reached multi-turn depth.
-	if len(summary) > 0 {
-		if userMsgs > 0 || collieMsgs > 0 {
-			summary = append(summary, fmt.Sprintf("近 24h 主会话活跃（用户 %d 条、Collie %d 条）", userMsgs, collieMsgs))
-		}
-	} else if userMsgs >= morningBriefPureChatMinUserMsgs {
-		summary = append(summary, fmt.Sprintf("近 24h 主会话活跃（用户 %d 条、Collie %d 条）", userMsgs, collieMsgs))
+	if (len(summary) > 0 && (act.userMsgs > 0 || act.collieMsgs > 0)) || (len(summary) == 0 && act.userMsgs >= morningBriefPureChatMinUserMsgs) {
+		summary = append(summary, fmt.Sprintf("近 24h 主会话活跃（用户 %d 条、Collie %d 条）", act.userMsgs, act.collieMsgs))
 	}
-
 	if len(summary) == 0 {
-		return routineSignal{Fired: false}
+		return routineSignal{}
 	}
 	if line := formatPendingSignalLine(sp.pendingWithin7Days(now)); line != "" {
 		summary = append(summary, line)
@@ -1171,48 +562,17 @@ func (sp *Super) evalMorningBriefGate(now time.Time, prevTriggeredAt time.Time) 
 	return routineSignal{Fired: true, Summary: summary}
 }
 
-// evalWeeklyReviewGate checks weekly signals purely in Go (0 tokens):
-// (a) completed tasks archived in memory/tasks/done/ within the last 7 days,
-// (b) open tasks in memory/tasks/ untouched for >= 3 days.
+// evalWeeklyReviewGate checks 7d completed tasks and >=3d stale open tasks purely in Go.
 func (sp *Super) evalWeeklyReviewGate(now time.Time) routineSignal {
-	doneCutoff := now.Add(-7 * 24 * time.Hour)
-	staleCutoff := now.Add(-3 * 24 * time.Hour)
 	var summary []string
-
-	doneFiles := listNonEmptyMarkdown(filepath.Join(sp.memDir(), "tasks", "done"))
-	var recentDone []datedFile
-	for _, f := range doneFiles {
-		if !f.Mod.Before(doneCutoff) {
-			recentDone = append(recentDone, f)
-		}
+	if done := filterRecentDoneFiles(listNonEmptyMarkdown(filepath.Join(sp.memDir(), "tasks", "done")), now.Add(-7*24*time.Hour), false); len(done) > 0 {
+		summary = append(summary, fmt.Sprintf("近 7 天完工归档（%d 项）：%s", len(done), joinClipNames(datedFileNames(done), 8)))
 	}
-	sort.Slice(recentDone, func(i, j int) bool { return recentDone[i].Mod.After(recentDone[j].Mod) })
-	if len(recentDone) > 0 {
-		names := make([]string, 0, len(recentDone))
-		for _, f := range recentDone {
-			names = append(names, f.Name)
-		}
-		summary = append(summary, fmt.Sprintf("近 7 天完工归档（%d 项）：%s", len(names), joinClipNames(names, 8)))
+	if hanging := filterStaleOpenFiles(listOpenTaskMarkdown(filepath.Join(sp.memDir(), "tasks")), now.Add(-3*24*time.Hour)); len(hanging) > 0 {
+		summary = append(summary, fmt.Sprintf("挂起超 3 天任务（%d 项）：%s", len(hanging), joinClipNames(formatStaleFileParts(hanging, now), 6)))
 	}
-
-	openFiles := listOpenTaskMarkdown(filepath.Join(sp.memDir(), "tasks"))
-	var hanging []datedFile
-	for _, f := range openFiles {
-		if !f.Mod.After(staleCutoff) {
-			hanging = append(hanging, f)
-		}
-	}
-	sort.Slice(hanging, func(i, j int) bool { return hanging[i].Mod.Before(hanging[j].Mod) })
-	if len(hanging) > 0 {
-		parts := make([]string, 0, len(hanging))
-		for _, f := range hanging {
-			parts = append(parts, fmt.Sprintf("%s（%s未更新）", f.Name, formatAgeZH(now.Sub(f.Mod))))
-		}
-		summary = append(summary, fmt.Sprintf("挂起超 3 天任务（%d 项）：%s", len(parts), joinClipNames(parts, 6)))
-	}
-
 	if len(summary) == 0 {
-		return routineSignal{Fired: false}
+		return routineSignal{}
 	}
 	if line := formatPendingSignalLine(sp.pendingWithin7Days(now)); line != "" {
 		summary = append(summary, line)
@@ -1220,13 +580,9 @@ func (sp *Super) evalWeeklyReviewGate(now time.Time) routineSignal {
 	return routineSignal{Fired: true, Summary: summary}
 }
 
-// evalStaleFollowGate checks stale items purely in Go (0 tokens):
-// (a) pending --opt / --check items unanswered for 24 hours to 7 days,
-// (b) open tasks in memory/tasks/ untouched for >= 48 hours.
+// evalStaleFollowGate checks 24h..7d unanswered pending cards and >=48h stale open tasks purely in Go.
 func (sp *Super) evalStaleFollowGate(now time.Time) routineSignal {
-	taskCutoff := now.Add(-48 * time.Hour)
 	var summary []string
-
 	pending := sp.pendingWithin7Days(now)
 	staleCount := 0
 	for _, p := range pending {
@@ -1237,25 +593,11 @@ func (sp *Super) evalStaleFollowGate(now time.Time) routineSignal {
 	if staleCount > 0 {
 		summary = append(summary, fmt.Sprintf("超 24h 待拍板/待确认（%d 项）", staleCount))
 	}
-
-	openFiles := listOpenTaskMarkdown(filepath.Join(sp.memDir(), "tasks"))
-	var staleTasks []datedFile
-	for _, f := range openFiles {
-		if !f.Mod.After(taskCutoff) {
-			staleTasks = append(staleTasks, f)
-		}
+	if staleTasks := filterStaleOpenFiles(listOpenTaskMarkdown(filepath.Join(sp.memDir(), "tasks")), now.Add(-48*time.Hour)); len(staleTasks) > 0 {
+		summary = append(summary, fmt.Sprintf("超 48h 未推进任务（%d 项）：%s", len(staleTasks), joinClipNames(formatStaleFileParts(staleTasks, now), 6)))
 	}
-	sort.Slice(staleTasks, func(i, j int) bool { return staleTasks[i].Mod.Before(staleTasks[j].Mod) })
-	if len(staleTasks) > 0 {
-		parts := make([]string, 0, len(staleTasks))
-		for _, f := range staleTasks {
-			parts = append(parts, fmt.Sprintf("%s（%s未更新）", f.Name, formatAgeZH(now.Sub(f.Mod))))
-		}
-		summary = append(summary, fmt.Sprintf("超 48h 未推进任务（%d 项）：%s", len(parts), joinClipNames(parts, 6)))
-	}
-
 	if len(summary) == 0 {
-		return routineSignal{Fired: false}
+		return routineSignal{}
 	}
 	if line := formatPendingSignalLine(pending); line != "" {
 		summary = append(summary, line)
@@ -1273,15 +615,8 @@ func isProactiveCollabSource(source string) bool {
 }
 
 func hasUnseenStandingKey(cur, prev []string) bool {
-	if len(cur) == 0 {
-		return false
-	}
-	seen := make(map[string]struct{}, len(prev))
-	for _, k := range prev {
-		seen[k] = struct{}{}
-	}
 	for _, k := range cur {
-		if _, ok := seen[k]; !ok {
+		if !slices.Contains(prev, k) {
 			return true
 		}
 	}
@@ -1289,220 +624,120 @@ func hasUnseenStandingKey(cur, prev []string) bool {
 }
 
 func intersectStandingKeys(prev, cur []string) []string {
-	if len(prev) == 0 || len(cur) == 0 {
-		return nil
-	}
-	curSet := make(map[string]struct{}, len(cur))
-	for _, k := range cur {
-		curSet[k] = struct{}{}
-	}
 	var out []string
 	for _, k := range prev {
-		if _, ok := curSet[k]; ok {
+		if slices.Contains(cur, k) {
 			out = append(out, k)
 		}
 	}
-	sort.Strings(out)
-	return dedupStrings(out)
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+func readFileCapped(path string, maxBytes int64) (string, time.Time, bool) {
+	fi, err := os.Stat(path)
+	if err != nil || fi.IsDir() || fi.Size() == 0 {
+		return "", time.Time{}, false
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return "", time.Time{}, false
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, maxBytes))
+	if err != nil || strings.TrimSpace(string(raw)) == "" {
+		return "", time.Time{}, false
+	}
+	return string(raw), fi.ModTime(), true
 }
 
 // evalProactiveCheckinGate evaluates daytime proactive check-in signals purely
-// in Go (0 tokens) with strict anti-repeat silence:
-// (1) Standing signals from memory/okr.md (ready/confirm plans, or stale >48h
-//
-//	unfinished goals) and memory/tasks/ (open tasks idle >=24h) fire only
-//	when newly entering that state (tracked via StandingKeys).
-//
-// (2) Delta signals strictly newer than LastTriggeredAt (recent completed tasks,
-//
-//	worker completions/reports/blocks, and external collaboration triggers —
-//	never plain chat messages or Collie's own replies alone).
-//
-// Returns Fired=false whenever no substantive work signal has occurred since the last check-in.
+// in Go (0 tokens) with strict anti-repeat silence via StandingKeys + LastTriggeredAt.
 func (sp *Super) evalProactiveCheckinGate(now time.Time, cfg *RoutineConfig, prev routineState) (routineSignal, []string) {
 	interval := time.Duration(normalizeProactiveInterval(cfg.IntervalHours)) * time.Hour
 	since := prev.LastTriggeredAt
 	if since.IsZero() {
-		lookback := max(interval, 6*time.Hour)
-		since = now.Add(-lookback)
+		since = now.Add(-max(interval, 6*time.Hour))
 	} else if now.Sub(since) > 24*time.Hour {
 		since = now.Add(-24 * time.Hour)
 	}
 
-	var standingSummary []string
-	var standingKeys []string
-	var deltaSummary []string
+	var standingSummary, standingKeys, deltaSummary []string
 
-	// (1) Inspect memory/okr.md for ready/confirm deferred plans or stale goals.
-	okrUnfinishedTodo := 0
-	okrUnfinishedDoing := 0
-	okrFlagged := false
-	okrPath := filepath.Join(sp.memDir(), "okr.md")
-	if fi, err := os.Stat(okrPath); err == nil && !fi.IsDir() && fi.Size() > 0 {
-		if f, err := os.Open(okrPath); err == nil {
-			rawBytes, readErr := io.ReadAll(io.LimitReader(f, okrMaxReadBytes))
-			_ = f.Close()
-			if readErr == nil && strings.TrimSpace(string(rawBytes)) != "" {
-				_, _, _, plans, counts := parseOKRMarkdown(string(rawBytes), "memory/okr.md")
-				okrUnfinishedTodo = counts.Todo
-				okrUnfinishedDoing = counts.Doing
-				var readyTitles, confirmTitles []string
-				for _, p := range plans {
-					if p.Status != "todo" {
-						continue
-					}
-					switch p.State {
-					case "ready":
-						readyTitles = append(readyTitles, p.Title)
-						standingKeys = append(standingKeys, "okr:ready:"+p.Title)
-					case "confirm":
-						confirmTitles = append(confirmTitles, p.Title)
-						standingKeys = append(standingKeys, "okr:confirm:"+p.Title)
-					}
-				}
-				if len(readyTitles) > 0 {
-					okrFlagged = true
-					standingSummary = append(standingSummary, fmt.Sprintf("memory/okr.md 触发条件已就绪（%d 项）：%s", len(readyTitles), joinClipNames(readyTitles, 5)))
-				}
-				if len(confirmTitles) > 0 {
-					okrFlagged = true
-					standingSummary = append(standingSummary, fmt.Sprintf("memory/okr.md 待确认计划（%d 项）：%s", len(confirmTitles), joinClipNames(confirmTitles, 5)))
-				}
-				if (counts.Todo > 0 || counts.Doing > 0) && !fi.ModTime().After(now.Add(-48*time.Hour)) {
-					okrFlagged = true
-					standingKeys = append(standingKeys, "okr:stale:"+fi.ModTime().UTC().Format(time.RFC3339))
-					standingSummary = append(standingSummary, fmt.Sprintf("memory/okr.md 已 %s 未更新（待办 %d 项、进行中 %d 项）", formatAgeZH(now.Sub(fi.ModTime())), counts.Todo, counts.Doing))
-				}
+	// (1) Inspect memory/okr.md for ready/confirm plans or >48h stale goals.
+	okrTodo, okrDoing, okrFlagged := 0, 0, false
+	if rawOKR, okrMod, ok := readFileCapped(filepath.Join(sp.memDir(), "okr.md"), okrMaxReadBytes); ok {
+		_, _, _, plans, counts := parseOKRMarkdown(rawOKR, "memory/okr.md")
+		okrTodo, okrDoing = counts.Todo, counts.Doing
+		var readyTitles, confirmTitles []string
+		for _, p := range plans {
+			if p.Status != "todo" {
+				continue
+			}
+			switch p.State {
+			case "ready":
+				readyTitles, standingKeys = append(readyTitles, p.Title), append(standingKeys, "okr:ready:"+p.Title)
+			case "confirm":
+				confirmTitles, standingKeys = append(confirmTitles, p.Title), append(standingKeys, "okr:confirm:"+p.Title)
 			}
 		}
-	}
-
-	// (2) Inspect memory/tasks/ for idle open tasks (>=24h) and recent completions.
-	idleCutoff := now.Add(-24 * time.Hour)
-	openFiles := listOpenTaskMarkdown(filepath.Join(sp.memDir(), "tasks"))
-	var idleTasks []datedFile
-	for _, f := range openFiles {
-		if !f.Mod.After(idleCutoff) {
-			idleTasks = append(idleTasks, f)
+		if len(readyTitles) > 0 {
+			okrFlagged = true
+			standingSummary = append(standingSummary, fmt.Sprintf("memory/okr.md 触发条件已就绪（%d 项）：%s", len(readyTitles), joinClipNames(readyTitles, 5)))
+		}
+		if len(confirmTitles) > 0 {
+			okrFlagged = true
+			standingSummary = append(standingSummary, fmt.Sprintf("memory/okr.md 待确认计划（%d 项）：%s", len(confirmTitles), joinClipNames(confirmTitles, 5)))
+		}
+		if (counts.Todo > 0 || counts.Doing > 0) && !okrMod.After(now.Add(-48*time.Hour)) {
+			okrFlagged = true
+			standingKeys = append(standingKeys, "okr:stale:"+okrMod.UTC().Format(time.RFC3339))
+			standingSummary = append(standingSummary, fmt.Sprintf("memory/okr.md 已 %s 未更新（待办 %d 项、进行中 %d 项）", formatAgeZH(now.Sub(okrMod)), counts.Todo, counts.Doing))
 		}
 	}
-	sort.Slice(idleTasks, func(i, j int) bool { return idleTasks[i].Mod.Before(idleTasks[j].Mod) })
+
+	// (2) Inspect memory/tasks/ for >=24h idle tasks and recent completions.
+	openFiles := listOpenTaskMarkdown(filepath.Join(sp.memDir(), "tasks"))
+	idleTasks := filterStaleOpenFiles(openFiles, now.Add(-24*time.Hour))
 	if len(idleTasks) > 0 {
-		parts := make([]string, 0, len(idleTasks))
 		for _, f := range idleTasks {
 			standingKeys = append(standingKeys, "task:idle:"+f.Name)
-			parts = append(parts, fmt.Sprintf("%s（%s未更新）", f.Name, formatAgeZH(now.Sub(f.Mod))))
 		}
-		standingSummary = append(standingSummary, fmt.Sprintf("闲置超 24h 进行中任务（%d 项）：%s", len(parts), joinClipNames(parts, 6)))
+		standingSummary = append(standingSummary, fmt.Sprintf("闲置超 24h 进行中任务（%d 项）：%s", len(idleTasks), joinClipNames(formatStaleFileParts(idleTasks, now), 6)))
 	}
-
-	doneFiles := listNonEmptyMarkdown(filepath.Join(sp.memDir(), "tasks", "done"))
-	var recentDone []datedFile
-	for _, f := range doneFiles {
-		if f.Mod.After(since) {
-			recentDone = append(recentDone, f)
-		}
-	}
-	sort.Slice(recentDone, func(i, j int) bool { return recentDone[i].Mod.After(recentDone[j].Mod) })
-	if len(recentDone) > 0 {
-		names := make([]string, 0, len(recentDone))
-		for _, f := range recentDone {
-			names = append(names, f.Name)
-		}
-		deltaSummary = append(deltaSummary, fmt.Sprintf("近期完工归档（%d 项）：%s", len(names), joinClipNames(names, 6)))
+	if recentDone := filterRecentDoneFiles(listNonEmptyMarkdown(filepath.Join(sp.memDir(), "tasks", "done")), since, true); len(recentDone) > 0 {
+		deltaSummary = append(deltaSummary, fmt.Sprintf("近期完工归档（%d 项）：%s", len(recentDone), joinClipNames(datedFileNames(recentDone), 6)))
 	}
 
 	// (3) Inspect recent worker progress, collaboration triggers, and human chat strictly after since.
 	sp.mu.Lock()
-	var recentWorkers []string
-	workerNames := make([]string, 0, len(sp.st.Workers))
-	for name := range sp.st.Workers {
-		workerNames = append(workerNames, name)
-	}
-	sort.Strings(workerNames)
-	for _, name := range workerNames {
-		w := sp.st.Workers[name]
-		if w == nil {
-			continue
-		}
-		recent := (!w.CreatedAt.IsZero() && w.CreatedAt.After(since)) ||
-			(!w.ReportAt.IsZero() && w.ReportAt.After(since))
-		if recent {
-			lbl := w.Name
-			if w.Label != "" {
-				lbl = fmt.Sprintf("%s(%s)", w.Label, w.Name)
-			}
-			recentWorkers = append(recentWorkers, fmt.Sprintf("%s[%s]", lbl, w.Status))
-		}
-	}
-
-	userMsgs := 0
-	workerEvents := 0
-	for i := len(sp.st.Entries) - 1; i >= 0; i-- {
-		e := sp.st.Entries[i]
-		if !e.At.After(since) {
-			break
-		}
-		switch e.Role {
-		case "user":
-			userMsgs++
-		case "event":
-			if e.Tone == "done" || e.Tone == "error" || e.Tone == "blocked" || e.Tone == "spawn" {
-				workerEvents++
-			}
-		}
-	}
-
-	workerTriggers := 0
-	collabTriggers := 0
-	for i := len(sp.st.Triggers) - 1; i >= 0; i-- {
-		t := sp.st.Triggers[i]
-		if !t.At.After(since) {
-			if t.Source != "system" {
-				break
-			}
-			continue
-		}
-		if t.Source == "worker" {
-			workerTriggers++
-		} else if isProactiveCollabSource(t.Source) {
-			collabTriggers++
-		}
-	}
+	act := sp.collectWindowActivityLocked(since, time.Time{}, false, true)
 	sp.mu.Unlock()
 
-	if len(recentWorkers) > 0 {
-		deltaSummary = append(deltaSummary, fmt.Sprintf("近期 worker 进展：%s", joinClipNames(recentWorkers, 6)))
-	} else if workerEvents > 0 || workerTriggers > 0 {
-		deltaSummary = append(deltaSummary, fmt.Sprintf("近期有 %d 条 worker 完工/汇报/异常事件", max(workerEvents, workerTriggers)))
+	if line := formatWorkerActivityLine("近期 worker 进展：", "近期有", act); line != "" {
+		deltaSummary = append(deltaSummary, line)
 	}
-	if collabTriggers > 0 {
-		deltaSummary = append(deltaSummary, fmt.Sprintf("近期有 %d 条外部协作/仓库动态", collabTriggers))
+	if act.collabTriggers > 0 {
+		deltaSummary = append(deltaSummary, fmt.Sprintf("近期有 %d 条外部协作/仓库动态", act.collabTriggers))
 	}
 
-	sort.Strings(standingKeys)
-	standingKeys = dedupStrings(standingKeys)
-
-	hasNew := len(deltaSummary) > 0 || hasUnseenStandingKey(standingKeys, prev.StandingKeys)
-	if !hasNew {
-		return routineSignal{Fired: false}, intersectStandingKeys(prev.StandingKeys, standingKeys)
+	slices.Sort(standingKeys)
+	standingKeys = slices.Compact(standingKeys)
+	if len(deltaSummary) == 0 && !hasUnseenStandingKey(standingKeys, prev.StandingKeys) {
+		return routineSignal{}, intersectStandingKeys(prev.StandingKeys, standingKeys)
 	}
 
-	var summary []string
+	summary := make([]string, 0, len(standingSummary)+len(deltaSummary)+4)
 	summary = append(summary, standingSummary...)
 	summary = append(summary, deltaSummary...)
-	if userMsgs > 0 {
-		summary = append(summary, fmt.Sprintf("近期主会话有 %d 条新讨论上下文", userMsgs))
+	if act.userMsgs > 0 {
+		summary = append(summary, fmt.Sprintf("近期主会话有 %d 条新讨论上下文", act.userMsgs))
 	}
-	if !okrFlagged && (okrUnfinishedTodo > 0 || okrUnfinishedDoing > 0) {
-		summary = append(summary, fmt.Sprintf("memory/okr.md 当前有 %d 项待办、%d 项进行中", okrUnfinishedTodo, okrUnfinishedDoing))
+	if !okrFlagged && (okrTodo > 0 || okrDoing > 0) {
+		summary = append(summary, fmt.Sprintf("memory/okr.md 当前有 %d 项待办、%d 项进行中", okrTodo, okrDoing))
 	}
 	if len(idleTasks) == 0 && len(openFiles) > 0 {
-		names := make([]string, 0, len(openFiles))
-		for _, f := range openFiles {
-			names = append(names, f.Name)
-		}
-		summary = append(summary, fmt.Sprintf("当前进行中任务（%d 项）：%s", len(names), joinClipNames(names, 6)))
+		summary = append(summary, fmt.Sprintf("当前进行中任务（%d 项）：%s", len(openFiles), joinClipNames(datedFileNames(openFiles), 6)))
 	}
 	if line := formatPendingSignalLine(sp.pendingWithin7Days(now)); line != "" {
 		summary = append(summary, line)
@@ -1510,9 +745,8 @@ func (sp *Super) evalProactiveCheckinGate(now time.Time, cfg *RoutineConfig, pre
 	return routineSignal{Fired: true, Summary: summary}, standingKeys
 }
 
-// routinePendingOptRule is the concise shared per-item pending-card dedup
-// guardrail for routines whose scan windows (24h-7d) exceed dup_opts.go's
-// recent 20-entry / 30-minute automatic supersession window.
+// ---------------------------------------------------------------- prompt builders
+
 const routinePendingOptRule = "per item, cite open pending cards without duplicating `--opt`; add `--opt` only if none"
 
 func writeRoutineSignals(b *strings.Builder, signals []string) {
@@ -1523,11 +757,9 @@ func writeRoutineSignals(b *strings.Builder, signals []string) {
 
 func buildProactiveCheckinPrompt(bin string, now time.Time, customPrompt string, signals []string) string {
 	bin = orStr(strings.TrimSpace(bin), "collie")
-	stamp := now.Format("2006-01-02 15:04")
 	var b strings.Builder
-	fmt.Fprintf(&b, "[Official Routine · Proactive Check-in] %s\n", stamp)
-	custom := normalizeRoutinePrompt(customPrompt)
-	if custom != "" {
+	fmt.Fprintf(&b, "[Official Routine · Proactive Check-in] %s\n", now.Format("2006-01-02 15:04"))
+	if custom := normalizeRoutinePrompt(customPrompt); custom != "" {
 		fmt.Fprintf(&b, "Cross-check memory/okr.md, memory/tasks/*.md, memory/messages.md. Reply once via `%s reply` (per item: cite open pending cards; `--opt` only if none) only for substantive new progress, blockers, or next steps; else silent.\n\nCustom instructions:\n%s", bin, custom)
 	} else {
 		fmt.Fprintf(&b, "Cross-check memory/okr.md, memory/tasks/*.md, memory/messages.md, recent progress. Reply once via `%s reply` (per item: cite open pending cards; `--opt` only if decision/kickoff helps and none open) only for substantive unraised progress, blockers/stalled items, or concrete next steps; else silent.", bin)
@@ -1559,13 +791,12 @@ func buildRoutinePrompt(bin, kind string, now time.Time, signals []string) strin
 
 func buildCombinedMorningWeeklyPrompt(bin string, now time.Time, morningSignals, weeklySignals []string) string {
 	bin = orStr(strings.TrimSpace(bin), "collie")
-	stamp := now.Format("2006-01-02 15:04")
 	merged := make([]string, 0, len(weeklySignals)+len(morningSignals))
 	merged = append(merged, weeklySignals...)
 	merged = append(merged, morningSignals...)
 
 	var b strings.Builder
-	fmt.Fprintf(&b, "[Official Routine · Weekly Review + Morning Brief] %s\n", stamp)
+	fmt.Fprintf(&b, "[Official Routine · Weekly Review + Morning Brief] %s\n", now.Format("2006-01-02 15:04"))
 	fmt.Fprintf(&b, "Send ONE combined weekly review + morning brief via `%s reply` (not two messages) cross-checking memory/notes/*.md, memory/tasks/*.md, 7d memory/tasks/done/, memory/messages.md, dreams/ anomalies, >7d stalled tasks (per item cite open pending cards; `--opt` continue/close if none), priorities, today's timers; stay silent if nothing needs attention.", bin)
 	writeRoutineSignals(&b, merged)
 	return b.String()

@@ -389,7 +389,7 @@ func (sp *Super) loadActiveTurnCheckpointLocked() {
 		if t := sp.findTriggerLocked(id); deliveredToRouter(t) {
 			ids = append(ids, id)
 			hasChat = hasChat || t.Source == "chat"
-			if timer, routines := timerRunTargetsForTrigger(t); timer != "" || len(routines) > 0 {
+			if len(timerIDsForTrigger(t)) > 0 {
 				hasScheduled = true
 			}
 		}

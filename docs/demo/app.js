@@ -26359,9 +26359,19 @@
           const prevEndedLoaded = !!cacheObj?.endedLoaded;
           const prevEndedList = prevEndedLoaded && cacheObj.endedCount === (r.ended_count ?? 0) ? (cacheObj.endedList || []) : [];
           const hasEndedMeta = typeof r.ended_count === "number";
+          const builtinList = Array.isArray(r.builtin_timers) ? r.builtin_timers : [];
+          let routineRuns = (r.routine_runs && typeof r.routine_runs === "object") ? { ...r.routine_runs } : {};
+          const builtinRoutines = {};
+          for (const bt of builtinList) {
+            if (!bt || !bt.kind) continue;
+            if (Array.isArray(bt.runs) && bt.runs.length) routineRuns[bt.kind] = bt.runs;
+            if (bt.config && typeof bt.config === "object") builtinRoutines[bt.kind] = bt.config;
+          }
           cacheObj = {
             timers: r.timers || [],
-            routineRuns: (r.routine_runs && typeof r.routine_runs === "object") ? r.routine_runs : {},
+            builtinTimers: builtinList,
+            builtinRoutines: Object.keys(builtinRoutines).length ? builtinRoutines : null,
+            routineRuns,
             activeCount: typeof r.active_count === "number" ? r.active_count : null,
             endedCount: hasEndedMeta ? r.ended_count : null,
             endedHasMore: hasEndedMeta ? (prevEndedList.length > 0 ? prevEndedList.length < r.ended_count : !!r.ended_has_more) : false,
@@ -26370,7 +26380,7 @@
           };
           autoCache.timers = cacheObj;
         }
-        cacheObj.routines = routines || recommendedRoutinesFrom(recommendedBaseSnapshot());
+        cacheObj.routines = routines || (cacheObj.builtinRoutines ? recommendedRoutinesFrom(cacheObj.builtinRoutines) : recommendedRoutinesFrom(recommendedBaseSnapshot()));
         const sig = computeTimersSig(cacheObj);
         if (sig === body._timersSig && body._renderedTab === "timers" && body._tabRendered) {
           restoreAutoScroll(body, restore);

@@ -1,8 +1,10 @@
 package collie
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -192,4 +194,56 @@ func (sp *Super) rebindDreamSkillsEntryLocked(oldEntryID, newEntryID string) {
 		it.SurfacedEntry = newEntryID
 		return true
 	})
+}
+
+func (sp *Super) checkDreamSkillsAt(now time.Time, morningCfg *RoutineConfig) {
+	clock := "09:30"
+	if morningCfg != nil && morningCfg.Enabled {
+		clock = normalizeRoutineClock(morningCfg.At, defaultMorningBriefAt)
+	}
+	if !routineDueAt(routineMorningBrief, &RoutineConfig{Enabled: true, At: clock}, now) {
+		return
+	}
+	sp.mu.Lock()
+	if sp.dream != nil {
+		sp.mu.Unlock()
+		return
+	}
+	store := sp.loadDreamSkillStoreLocked()
+	var pending []DreamSkillSuggestion
+	var keys []string
+	for _, it := range store.Items {
+		if it.Status == dreamSkillStatusPending {
+			pending = append(pending, it)
+			keys = append(keys, it.Key)
+		}
+	}
+	if len(pending) == 0 {
+		sp.mu.Unlock()
+		return
+	}
+	slices.Sort(keys)
+	digest := sha256.Sum256([]byte(strings.Join(keys, "\n")))
+	key := fmt.Sprintf("%s:%s:%x", dreamSkillsRef, now.Format("2006-01-02"), digest[:6])
+	trig := sp.ingestLocked("system", mainThread, dreamSkillsRef, buildDreamSkillsPrompt(sp.cliBin(), now, pending), key, "", dreamSkillsRef)
+	if trig == nil || trig.Status == "ignored" {
+		sp.mu.Unlock()
+		return
+	}
+	sp.updateDreamSkillsLocked(dreamSkillStatusPending, func(it *DreamSkillSuggestion) bool {
+		it.Status, it.SurfacedTrig = dreamSkillStatusSurfaced, trig.ID
+		return true
+	})
+	sp.mu.Unlock()
+	sp.flush()
+}
+
+func buildDreamSkillsPrompt(bin string, now time.Time, items []DreamSkillSuggestion) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "[Dream Skill Suggestions] %s\n", now.Format("2006-01-02"))
+	fmt.Fprintf(&b, "Verify proposals against installed skills and their source journals. If any need a decision, send one standalone card via %s reply --re <this trigger ID> with --opt choices and --topic set to Skill Updates in the human's language. Apply the approved choice. If none remain, end silently.\n\n", bin)
+	for _, it := range items {
+		fmt.Fprintf(&b, "- %s (%s): %s\n", it.Key, it.Source, it.Raw)
+	}
+	return b.String()
 }

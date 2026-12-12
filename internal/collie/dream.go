@@ -512,6 +512,7 @@ func (sp *Super) recoverActiveDream(ctx context.Context) {
 		}
 	}
 	sp.setLastDreamOutcome("recovered")
+	sp.recordDreamRun(time.Now(), "recovered", "")
 	sp.mu.Lock()
 	sp.activeDreamPending = false
 	if closed > 0 {
@@ -616,6 +617,7 @@ func (sp *Super) checkDream(ctx context.Context, live map[string]liveAgent, queu
 	if !happened {
 		sp.setLastDream(now) // a quiet day: nothing to dream about
 		sp.setLastDreamOutcome("skipped")
+		sp.recordDreamRun(now, "skipped", "")
 		return
 	}
 	if alive && a.Status == "working" && routerStale {
@@ -698,6 +700,7 @@ func (sp *Super) StartDream(ctx context.Context, reason string) error {
 					sp.setLastDream(time.Now())
 				}
 				sp.setLastDreamOutcome("failed")
+				sp.recordDreamRun(time.Now(), "failed", friendlyDreamStartError(err))
 			}
 			if !skipEnsureRouter {
 				sp.ensureRouter(context.Background())
@@ -981,7 +984,8 @@ func (sp *Super) finishDream(ctx context.Context, d *dreamRun, ok bool) {
 	log.Printf("dream memory audit (ok=%v): %s", ok, statsLine)
 	summary := ""
 	if ok {
-		sp.setLastDream(time.Now())
+		doneAt := time.Now()
+		sp.setLastDream(doneAt)
 		sp.setLastDreamOutcome("ok")
 		journal := filepath.Join(sp.routerDir(), "dreams", journalName(d.at)+".md")
 		summary = dreamSummary(journal)
@@ -989,12 +993,15 @@ func (sp *Super) finishDream(ctx context.Context, d *dreamRun, ok bool) {
 			log.Printf("dream skill updates: %v", err)
 		}
 		appendDreamVolumeStats(journal, statsLine)
+		sp.recordDreamRun(doneAt, "ok", summary)
 	} else {
+		doneAt := time.Now()
 		if d != nil && d.reason == "nightly" {
 			// Advance nightly watermark on failure too so the 3-hour window does not spin every 2 minutes.
-			sp.setLastDream(time.Now())
+			sp.setLastDream(doneAt)
 		}
 		sp.setLastDreamOutcome("failed")
+		sp.recordDreamRun(doneAt, "failed", "")
 	}
 	sp.mu.Lock()
 	sp.dream = nil
