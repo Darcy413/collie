@@ -1106,12 +1106,12 @@
     if (superWorkingRotateTimer) { clearTimeout(superWorkingRotateTimer); superWorkingRotateTimer = 0; }
   }
   function scheduleSuperWorkingRotate(delayMs = SUPER_WK_ROTATE_MS) {
-    if (superWorkingRotateTimer || !superWorkingTurnActive || view !== "collie" || document.hidden) return;
+    if (superWorkingRotateTimer || !superWorkingTurnActive || view !== "collie" || document.hidden || isDesktopThreadSideBySide()) return;
     const pool = resolveThinkingPhrasePool();
     if (!hasDistinctThinkingPhrases(pool.items)) return;
     superWorkingRotateTimer = setTimeout(() => {
       superWorkingRotateTimer = 0;
-      if (!superWorkingTurnActive || view !== "collie" || document.hidden) return;
+      if (!superWorkingTurnActive || view !== "collie" || document.hidden || isDesktopThreadSideBySide()) return;
       if (collieScrolling || collieTouchActive) {
         scheduleSuperWorkingRotate(320);
         return;

@@ -16692,6 +16692,7 @@ html.is-idle .np-skel-bar { animation: none; }
   #v-collie.is-collie-gliding .thread,
   #v-collie.is-collie-gliding .working-row,
   #v-collie.is-collie-gliding .composer { will-change: transform; }
+  #v-collie.is-collie-gliding .working-row .wk-t { animation-play-state: paused; }
 }
 @supports (-webkit-touch-callout: none) {
   /* Prevent iPadOS/iOS WebKit stale composited scroll clip & flex height drift after composer/keyboard shrink. */

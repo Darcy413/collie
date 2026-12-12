@@ -19169,12 +19169,12 @@
     if (superWorkingRotateTimer) { clearTimeout(superWorkingRotateTimer); superWorkingRotateTimer = 0; }
   }
   function scheduleSuperWorkingRotate(delayMs = SUPER_WK_ROTATE_MS) {
-    if (superWorkingRotateTimer || !superWorkingTurnActive || view !== "collie" || document.hidden) return;
+    if (superWorkingRotateTimer || !superWorkingTurnActive || view !== "collie" || document.hidden || isDesktopThreadSideBySide()) return;
     const pool = resolveThinkingPhrasePool();
     if (!hasDistinctThinkingPhrases(pool.items)) return;
     superWorkingRotateTimer = setTimeout(() => {
       superWorkingRotateTimer = 0;
-      if (!superWorkingTurnActive || view !== "collie" || document.hidden) return;
+      if (!superWorkingTurnActive || view !== "collie" || document.hidden || isDesktopThreadSideBySide()) return;
       if (collieScrolling || collieTouchActive) {
         scheduleSuperWorkingRotate(320);
         return;
@@ -20555,7 +20555,7 @@
   // ───────────────────────────── Super-Chat Render Sub-Renderers (hoisted functions, zero TDZ)
   function syncSuperWorkingRow(wk, st, r, allEntries, opts, ctx) {
     const rawBusyInfo = resolveSuperBusy(r, allEntries, opts || {});
-    const busyInfo = (ctx.drawerSideBySide || anchorWin) ? null : rawBusyInfo;
+    const busyInfo = anchorWin ? null : rawBusyInfo;
     const busy = busyInfo?.text || null;
     const busyChanged = (busy || "") !== ctx.prevBusy;
     if (busyChanged) ctx.ensureLiveAnchor();
@@ -20647,7 +20647,7 @@
         }
       }
       if (!ctx.wasWorking) {
-        if (view === "collie" && !document.hidden && !prefersReducedMotion()) {
+        if (view === "collie" && !ctx.drawerSideBySide && !document.hidden && !prefersReducedMotion()) {
           const enterDelay = busyInfo.enterDelay || "";
           wk._enterDelayUntil = enterDelay === "pick" ? performance.now() + 140 : 0;
           if (wk.dataset) {
@@ -20672,7 +20672,7 @@
           }
         }
       }
-      if (busyInfo.rotating) scheduleSuperWorkingRotate();
+      if (busyInfo.rotating && !ctx.drawerSideBySide) scheduleSuperWorkingRotate();
       else stopSuperWorkingRotate();
     } else {
       stopSuperWorkingRotate();
@@ -22323,7 +22323,7 @@
     const willAnchorAtUnread = shouldApplyUnreadAnchor && !!sessionUnreadMarkerId;
     const mainAtBottomForMsg = !anchorWin && !willAnchorAtUnread && (forceBottom || shouldApplyUnreadAnchor || initialBottomLock || stickBottomLock || (scroller ? isCollieNearBottom(scroller) : true));
     lastMsgNearBottom = mainAtBottomForMsg;
-    const retryingInBanner = !!(busy && isSuperWorkingRetrying(r) && !drawerSideBySide && !anchorWin);
+    const retryingInBanner = !!(busy && isSuperWorkingRetrying(r) && !anchorWin);
     const msgCtx = computeMsgStateContext(allEntries, {
       inDrawer: false,
       atBottom: mainAtBottomForMsg,
@@ -63275,11 +63275,10 @@
     if (!glided && preStaged) clearPreStagedDesktopDrawer(appEl, preStaged);
     if (!glided && _parkedSuperRows.length) scheduleUnparkSuperRows(sc);
     if (desktopMode) {
-      // Quietly hide the main-stream thinking row while side-by-side drawer takes focus.
+      // Keep #super-working steadily mounted while side-by-side thread drawer opens
+      // (CSS dims .viewer and silences shimmer); pause phrase rotation to keep the
+      // recessed left stream calm without a display:none layout jump or post-close hitch (#t52718).
       stopSuperWorkingRotate();
-      const wk = $("#super-working"), st = $("#router-status");
-      if (wk) wk.hidden = true;
-      if (st) st.hidden = false;
     }
     clearTimeout(tdDrawer._markTimer);
     tdDrawer._markTimer = 0;
@@ -63444,6 +63443,7 @@
     appEl.classList.remove("has-thread");
     appEl.classList.remove("thread-wide");
     if (!switching) syncAppDrawerClasses();
+    else if (hadThread && desktopMode && superWorkingTurnActive) scheduleSuperWorkingRotate();
     $("#v-collie")?.classList?.remove("is-main-focused");
     syncThreadWideUI();
     if (!switching) syncDrawerBackButtons();

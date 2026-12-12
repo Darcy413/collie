@@ -1782,11 +1782,10 @@
     if (!glided && preStaged) clearPreStagedDesktopDrawer(appEl, preStaged);
     if (!glided && _parkedSuperRows.length) scheduleUnparkSuperRows(sc);
     if (desktopMode) {
-      // Quietly hide the main-stream thinking row while side-by-side drawer takes focus.
+      // Keep #super-working steadily mounted while side-by-side thread drawer opens
+      // (CSS dims .viewer and silences shimmer); pause phrase rotation to keep the
+      // recessed left stream calm without a display:none layout jump or post-close hitch (#t52718).
       stopSuperWorkingRotate();
-      const wk = $("#super-working"), st = $("#router-status");
-      if (wk) wk.hidden = true;
-      if (st) st.hidden = false;
     }
     clearTimeout(tdDrawer._markTimer);
     tdDrawer._markTimer = 0;
@@ -1951,6 +1950,7 @@
     appEl.classList.remove("has-thread");
     appEl.classList.remove("thread-wide");
     if (!switching) syncAppDrawerClasses();
+    else if (hadThread && desktopMode && superWorkingTurnActive) scheduleSuperWorkingRotate();
     $("#v-collie")?.classList?.remove("is-main-focused");
     syncThreadWideUI();
     if (!switching) syncDrawerBackButtons();

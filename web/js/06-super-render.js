@@ -1,7 +1,7 @@
   // ───────────────────────────── Super-Chat Render Sub-Renderers (hoisted functions, zero TDZ)
   function syncSuperWorkingRow(wk, st, r, allEntries, opts, ctx) {
     const rawBusyInfo = resolveSuperBusy(r, allEntries, opts || {});
-    const busyInfo = (ctx.drawerSideBySide || anchorWin) ? null : rawBusyInfo;
+    const busyInfo = anchorWin ? null : rawBusyInfo;
     const busy = busyInfo?.text || null;
     const busyChanged = (busy || "") !== ctx.prevBusy;
     if (busyChanged) ctx.ensureLiveAnchor();
@@ -93,7 +93,7 @@
         }
       }
       if (!ctx.wasWorking) {
-        if (view === "collie" && !document.hidden && !prefersReducedMotion()) {
+        if (view === "collie" && !ctx.drawerSideBySide && !document.hidden && !prefersReducedMotion()) {
           const enterDelay = busyInfo.enterDelay || "";
           wk._enterDelayUntil = enterDelay === "pick" ? performance.now() + 140 : 0;
           if (wk.dataset) {
@@ -118,7 +118,7 @@
           }
         }
       }
-      if (busyInfo.rotating) scheduleSuperWorkingRotate();
+      if (busyInfo.rotating && !ctx.drawerSideBySide) scheduleSuperWorkingRotate();
       else stopSuperWorkingRotate();
     } else {
       stopSuperWorkingRotate();
@@ -1769,7 +1769,7 @@
     const willAnchorAtUnread = shouldApplyUnreadAnchor && !!sessionUnreadMarkerId;
     const mainAtBottomForMsg = !anchorWin && !willAnchorAtUnread && (forceBottom || shouldApplyUnreadAnchor || initialBottomLock || stickBottomLock || (scroller ? isCollieNearBottom(scroller) : true));
     lastMsgNearBottom = mainAtBottomForMsg;
-    const retryingInBanner = !!(busy && isSuperWorkingRetrying(r) && !drawerSideBySide && !anchorWin);
+    const retryingInBanner = !!(busy && isSuperWorkingRetrying(r) && !anchorWin);
     const msgCtx = computeMsgStateContext(allEntries, {
       inDrawer: false,
       atBottom: mainAtBottomForMsg,

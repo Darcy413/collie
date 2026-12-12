@@ -116,7 +116,10 @@ getEl("#super-search").hidden = true;
 getEl("#collie-menu").hidden = true;
 getEl("#file-view").hidden = true;
 
-const storage = new Map();
+const storage = new Map([
+  ["collie.phrasePack", JSON.stringify("custom")],
+  ["collie.phraseCustom", JSON.stringify("风起地听风中，马上理清头绪…\n竖起耳朵琢磨…")],
+]);
 const doc = {
   documentElement: makeEl("html"),
   body: makeEl("body"),
@@ -165,7 +168,7 @@ ctx.globalThis = ctx;
 const marker = "  boot();\n})();";
 const instrumented = appSrc.replace(
   marker,
-  "  globalThis.__test = { setView: (v) => { view = v; }, setSup: (s) => { sup = normSup(s); }, renderSuper, openThreadDrawer, closeThreadDrawer, parseUserParts, renderUserMedia, syncNotebookVisibility };\n})();"
+  "  globalThis.__test = { setView: (v) => { view = v; }, setSup: (s) => { sup = normSup(s); }, renderSuper, openThreadDrawer, closeThreadDrawer, parseUserParts, renderUserMedia, syncNotebookVisibility, hasRotateTimer: () => !!superWorkingRotateTimer };\n})();"
 );
 vm.runInNewContext(instrumented, ctx, { filename: "web/app.js" });
 const T = ctx.__test;
@@ -201,7 +204,7 @@ const textBubbleMatch = threadHtml.match(/<div class="msg user" data-id="e1"[^>]
 assert.ok(textBubbleMatch && textBubbleMatch[1].includes("截图给你看") && !textBubbleMatch[1].includes("mine-media") && !textBubbleMatch[1].includes("thumb"), "text bubble must NOT wrap image thumbnails");
 assert.ok(threadHtml.includes('class="mine is-media-only"') && threadHtml.includes('<div class="msg user is-media-only" data-id="e2"'), "pure image-only message renders without dark text bubble");
 
-// 2) Desktop side-by-side thread drawer freezes left main chat scroll & suppresses #super-working
+// 2) Desktop side-by-side thread drawer freezes left main chat scroll & keeps #super-working calmly mounted (#t52718)
 const sc = getEl("#super-thread").parentElement;
 sc.scrollHeight = 1400;
 sc.clientHeight = 600;
@@ -223,7 +226,10 @@ T.setSup({
 });
 T.renderSuper({ immediate: true });
 assert.equal(sc.scrollTop, 800, "left main chat scrollTop must stay completely frozen while desktop thread drawer is open");
-assert.equal(getEl("#super-working").hidden, true, "left main chat must suppress #super-working thinking row while desktop thread drawer is open");
+const wkEl = getEl("#super-working");
+assert.equal(wkEl.hidden, false, "#super-working stays calmly mounted instead of display:none toggling while desktop thread drawer is open");
+assert.equal(wkEl.dataset.entering, undefined, "#super-working mounts calmly without entrance animation while side-by-side thread drawer has focus");
+assert.equal(T.hasRotateTimer(), false, "phrase rotation stays paused while side-by-side thread drawer has focus");
 
 // Clicking main chat restores focus highlight; clicking drawer clears it
 getEl("#v-collie").dispatch("pointerdown");
@@ -231,10 +237,28 @@ assert.equal(getEl("#v-collie").classList.contains("is-main-focused"), true);
 getEl("#thread-drawer").dispatch("pointerdown");
 assert.equal(getEl("#v-collie").classList.contains("is-main-focused"), false);
 
-// Closing drawer clears is-main-focused and restores #super-working if still working
+// Closing drawer clears is-main-focused, keeps #super-working mounted without re-entering animation, and resumes rotation
+const wkHtmlBeforeClose = wkEl.innerHTML;
 T.closeThreadDrawer({ immediate: true });
 assert.equal(getEl("#app").classList.contains("has-thread"), false);
-assert.equal(getEl("#super-working").hidden, false, "closing drawer restores #super-working when Collie is still actively thinking");
+assert.equal(wkEl.hidden, false, "closing drawer keeps #super-working steadily visible when Collie is still actively thinking");
+assert.equal(wkEl.dataset.entering, undefined, "closing drawer must NOT replay entrance animation on already-mounted #super-working");
+assert.equal(wkEl.innerHTML, wkHtmlBeforeClose, "closing drawer must NOT rebuild #super-working innerHTML");
+assert.equal(T.hasRotateTimer(), true, "closing drawer resumes phrase rotation when Collie is still thinking");
+
+// Re-opening thread drawer while Collie is ALREADY thinking must NOT hide #super-working or flip #router-status (#t52718)
+const stEl = getEl("#router-status");
+assert.equal(stEl.hidden, true, "#router-status stays hidden while #super-working is visible");
+T.openThreadDrawer("e1", "e4", "e4");
+assert.equal(getEl("#app").classList.contains("has-thread"), true);
+assert.equal(wkEl.hidden, false, "opening desktop thread drawer while thinking must keep #super-working steadily visible");
+assert.equal(stEl.hidden, true, "opening desktop thread drawer while thinking must not flip #router-status visible");
+assert.equal(T.hasRotateTimer(), false, "opening desktop thread drawer pauses phrase rotation");
+T.closeThreadDrawer({ immediate: true });
+assert.equal(wkEl.hidden, false, "closing desktop thread drawer keeps #super-working steadily visible");
+assert.equal(wkEl.dataset.entering, undefined, "closing desktop thread drawer must not replay entrance animation");
+assert.equal(T.hasRotateTimer(), true, "closing desktop thread drawer resumes phrase rotation");
+assert.ok(cssSrc.includes("#v-collie.is-collie-gliding .working-row .wk-t { animation-play-state: paused; }"), "gliding state pauses shimmer repaint on .working-row .wk-t");
 
 console.log("OK: all v0.3.2 polish runtime contracts passed");
 `
