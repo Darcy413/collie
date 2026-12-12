@@ -362,7 +362,9 @@ func TestAutoIntegrationsDecoupledRenderAndDemoSync(t *testing.T) {
 		}
 		return string(b)
 	}
-	autoJS := mustRead("web", "js", "07-automation-integrations.js")
+	autoJS := mustRead("web", "js", "07a-automation.js") +
+		mustRead("web", "js", "07b-integrations.js") +
+		mustRead("web", "js", "07c-local-plugins.js")
 	authJS := mustRead("web", "js", "01-auth-state-notify.js")
 	bootJS := mustRead("web", "js", "20-input-menus-boot.js")
 	demoJS := mustRead("docs", "demo", "app.js")
@@ -385,7 +387,7 @@ func TestAutoIntegrationsDecoupledRenderAndDemoSync(t *testing.T) {
 		}
 	}
 	if strings.Contains(autoJS, `if (autoTab === "integrations") autoTimer = setInterval(() => { if (!document.hidden && !$("#int-modal")?.open && !isLoginVisible()) loadAuto(); }, 6000);`) {
-		t.Fatal("07-automation-integrations.js still uses aggressive 6000ms integrations polling")
+		t.Fatal("07a-automation.js/07b-integrations.js/07c-local-plugins.js still uses aggressive 6000ms integrations polling")
 	}
 	if !strings.Contains(authJS, `if (intPayload) fetchAutoPlugins();`) {
 		t.Fatal("01-auth-state-notify.js missing incremental plugins_summary SSE refresh")

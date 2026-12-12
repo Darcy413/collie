@@ -36,7 +36,7 @@ func TestAutoSettingsTabZeroFlashContracts(t *testing.T) {
 		}
 		return string(b)
 	}
-	autoJS := mustRead("web", "js", "07-automation-integrations.js")
+	autoJS := mustRead("web", "js", "07a-automation.js")
 	setJS := mustRead("web", "js", "10-inbox-timers-settings.js")
 	bootJS := mustRead("web", "js", "20-input-menus-boot.js")
 	demoJS := mustRead("docs", "demo", "app.js")
@@ -51,7 +51,7 @@ func TestAutoSettingsTabZeroFlashContracts(t *testing.T) {
 		`else if (body._renderedTab === tab) gmIn(body, "");`,
 	} {
 		if !strings.Contains(autoJS, needle) {
-			t.Fatalf("web/js/07-automation-integrations.js missing %q", needle)
+			t.Fatalf("web/js/07a-automation.js missing %q", needle)
 		}
 		if !strings.Contains(demoJS, needle) {
 			t.Fatalf("docs/demo/app.js missing %q (out of sync with web/js)", needle)
