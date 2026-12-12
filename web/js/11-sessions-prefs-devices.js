@@ -960,8 +960,6 @@
     const entries = allEntries || chatEntries();
     const wtMap = workerThreadMap || computeWorkerThreadMap(null, entries);
     const many = (state.machines || []).length > 1;
-    let herdSeen = null;
-    const getHerdSeen = () => (herdSeen || (herdSeen = readHerdSeenCache()));
     const extRow = (e, rowOpts = null) => {
       const open = e.live && e.status === "idle";
       const name = extName(e);
@@ -1021,7 +1019,7 @@
       if (!(isCollieOwned(a) && a.name !== ROUTER)) return false;
       if (view === "pane" && current && a.pane_id === current) return false;
       if (drawerShell().matchesWorker({ worker: a.name, paneId: a.pane_id })) return false;
-      return herdStateOf(a, getHerdSeen) === "read-done";
+      return herdStateOf(a) === "read-done";
     };
     // A worker whose retries exhausted or hit a terminal error needs human
     // attention in 工作中 until a human has opened/read it in the drawer (and
@@ -1069,7 +1067,7 @@
       if (effectiveAgentStatus(a) !== "error") return false;
       if (view === "pane" && current && a.pane_id === current) return false;
       if (drawerShell().matchesWorker({ worker: a.name, paneId: a.pane_id })) return false;
-      if (getHerdSeen()[herdPaneKey(a)] === herdSigOf(a)) return true;
+      if (a.seen) return true;
       return hasNewerSameTopicTakeover(a);
     };
     const blockedPanes = [];
@@ -1124,11 +1122,11 @@
       if (activeItem) liveShown = [...liveShown, activeItem];
     }
     const streamItems = liveShown.map((s) => s.pane_id
-      ? itemSpec(s, wtMap, entries, getHerdSeen)
+      ? itemSpec(s, wtMap, entries)
       : (() => { const h = extRow(s); return { key: "x:" + s.id, sig: h, html: h }; })());
     // Blocked & unread terminal-error rows stay pinned in full above the 8-row cap.
-    const blockedItems = blockedPanes.map((a) => itemSpec(a, wtMap, entries, getHerdSeen));
-    const activeErrItems = activeErrPanes.map((a) => itemSpec(a, wtMap, entries, getHerdSeen));
+    const blockedItems = blockedPanes.map((a) => itemSpec(a, wtMap, entries));
+    const activeErrItems = activeErrPanes.map((a) => itemSpec(a, wtMap, entries));
     const liveItems = [...blockedItems, ...activeErrItems, ...streamItems];
     const liveRest = Math.max(0, live.length - liveShown.length);
     if (live.length > LIVE_N) {
@@ -1247,7 +1245,7 @@
           pushDayHeaderSpec(recentSpecs, seenRecentDays, "__rday:", x.t);
         }
         const html = x.kind === "pane"
-          ? itemSpec(x.raw, wtMap, entries, getHerdSeen, { inRecent: true }).html
+          ? itemSpec(x.raw, wtMap, entries, { inRecent: true }).html
           : x.kind === "ext"
             ? extRow(x.raw, { grouped: true })
             : histRow(x.raw);
@@ -1301,7 +1299,7 @@
     }
     setText($("#live-count"), liveCountText);
     // Active pane settles straight into read-done on completion.
-    markActiveHerdSeen();
+    if (view === "pane" && current) markPaneSeen(current);
 
     // Collapsed 54px Icon Rail: restrained vertical monogram + status dot strip for active agents (#t12760)
     const railLiveEl = $("#rail-live");
@@ -1563,7 +1561,7 @@
     });
     // Opening the worker drawer counts as viewing the pane: settle its herd cue while keeping it highlighted until closed.
     if (item.dataset.paneId) {
-      markHerdSeenForPane(item.dataset.paneId);
+      markPaneSeen(item.dataset.paneId);
       renderSessions();
     }
   };
@@ -1598,7 +1596,7 @@
     if (!worker && !paneId) return;
     ev.preventDefault();
     // Rail click also marks the pane seen.
-    if (paneId) markHerdSeenForPane(paneId);
+    if (paneId) markPaneSeen(paneId);
     openWorkerFromAnywhere({ worker, paneId });
   });
   $("#recent-add-btn")?.addEventListener("click", (e) => {

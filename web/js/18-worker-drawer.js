@@ -2997,7 +2997,7 @@
     }
     wdWasLive = !!(initCtx.liveAgent || (!initCtx.past ? initCtx.livePane : null));
     wdLastLivePaneId = initCtx.livePaneId || wdPaneId || "";
-    if (wdLastLivePaneId) markHerdSeenForPane(wdLastLivePaneId);
+    if (wdLastLivePaneId) markPaneSeen(wdLastLivePaneId);
     wdLastLiveTitle = "";
     if (wdGoneEl && !wdGoneEl.hidden) wdGoneEl.hidden = true;
     syncWorkerTodoUI(null);
@@ -3164,7 +3164,7 @@
     closeWorkerDrawerStream();
     clearWdScrollRestore();
     const closingPaneId = wdPaneId || wdLastLivePaneId;
-    if (closingPaneId) markHerdSeenForPane(closingPaneId);
+    if (closingPaneId) markPaneSeen(closingPaneId);
     DrawerShell.clearWorkerTarget();
     if (!desktopCloseAnim && !overlayCloseAnim) {
       syncWorkerTodoUI(null);

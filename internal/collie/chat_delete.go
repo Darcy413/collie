@@ -457,7 +457,7 @@ func (sp *Super) removeChatEntriesLocked(ids []string) error {
 	raw, _ := json.Marshal(ids)
 	// Quoted text is copied into replies, including older pages outside st.Entries.
 	err := loadEntryRows(sp.db, `WITH gone AS (SELECT value FROM json_each(?))
-		SELECT data,claps,downvoted,source_label,source_url,source_handoff FROM entries
+		SELECT data,source_label,source_url,source_handoff FROM entries
 		WHERE json_valid(data) AND (json_extract(data,'$.re.entry') IN gone
 		OR json_extract(data,'$.turn_origin') IN gone OR json_extract(data,'$.pick.by') IN gone)`,
 		func(e *Entry) {
@@ -478,7 +478,7 @@ func (sp *Super) removeChatEntriesLocked(ids []string) error {
 	if len(live) < 60 {
 		// Preserve a paging anchor even when the whole live window was deleted.
 		var tail []*Entry
-		if err := loadEntryRows(sp.db, `SELECT data, claps, downvoted, source_label, source_url, source_handoff
+		if err := loadEntryRows(sp.db, `SELECT data, source_label, source_url, source_handoff
           FROM (SELECT * FROM entries ORDER BY n DESC LIMIT 600) ORDER BY n`, func(e *Entry) { tail = append(tail, e) }); err == nil && len(tail) > len(live) {
 			for i, e := range tail {
 				if cur := current[e.ID]; cur != nil {

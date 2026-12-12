@@ -1311,10 +1311,6 @@ func TestDefaultRoutinesInitAndMigrationV1(t *testing.T) {
 		if sp.st.Settings.DreamAt != "" {
 			t.Fatalf("fresh dream_at = %q, want empty (default 04:00)", sp.st.Settings.DreamAt)
 		}
-		var flag string
-		if err := sp.db.QueryRow(`SELECT v FROM kv WHERE k=?`, routinesDefaultOnV1KVKey).Scan(&flag); err != nil || flag != "1" {
-			t.Fatalf("kv[%s] = %q err=%v, want 1", routinesDefaultOnV1KVKey, flag, err)
-		}
 
 		// Empty workspace: all 4 pure-Go gates skip 100% (0 tokens, 0 triggers).
 		mon0905 := time.Date(2026, 12, 7, 9, 5, 0, 0, loc)
@@ -1338,7 +1334,7 @@ func TestDefaultRoutinesInitAndMigrationV1(t *testing.T) {
 		}
 	})
 
-	t.Run("legacy_nil_routines_auto_enabled_once", func(t *testing.T) {
+	t.Run("legacy_nil_routines_remain_disabled_without_overwriting_settings", func(t *testing.T) {
 		t.Parallel()
 		dir := t.TempDir()
 		db, err := openDB(filepath.Join(dir, "herd.db"))
@@ -1347,27 +1343,10 @@ func TestDefaultRoutinesInitAndMigrationV1(t *testing.T) {
 		}
 		defer db.Close()
 
-		// Legacy settings row omitting all 4 routine fields.
 		raw := `{"router_kind":"claude","worker_kind":"codex","worker_cwd":"~","notify_level":"quiet","reply_chars":200}`
 		if _, err := db.Exec(`INSERT INTO kv(k,v) VALUES('settings',?)`, raw); err != nil {
 			t.Fatal(err)
 		}
-
-		// loadState keeps nil -> disabled via effectiveRoutines() without mutating.
-		loaded, err := loadState(db, dir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if loaded.Settings.MorningBrief != nil || loaded.Settings.WeeklyReview != nil ||
-			loaded.Settings.StaleFollow != nil || loaded.Settings.ProactiveCheckin != nil {
-			t.Fatalf("loadState must keep omitted legacy routine pointers nil: %+v", loaded.Settings)
-		}
-		lm, lw, ls, lp := loaded.Settings.effectiveRoutines()
-		if lm.Enabled || lw.Enabled || ls.Enabled || lp.Enabled {
-			t.Fatalf("effectiveRoutines on nil legacy settings must return disabled")
-		}
-
-		// initState applies routines_default_on_v1 once.
 		st, err := initState(db, dir, func(string) Settings {
 			t.Fatal("detector must not run on existing DB")
 			return Settings{}
@@ -1375,16 +1354,16 @@ func TestDefaultRoutinesInitAndMigrationV1(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		mb, wr, sf, pc := st.Settings.effectiveRoutines()
-		if !mb.Enabled || !wr.Enabled || !sf.Enabled || !pc.Enabled || pc.IntervalHours != 4 {
-			t.Fatalf("expected all 4 enabled (proactive 4h) after migration, got mb=%+v wr=%+v sf=%+v pc=%+v", mb, wr, sf, pc)
+		lm, lw, ls, lp := st.Settings.effectiveRoutines()
+		if lm.Enabled || lw.Enabled || ls.Enabled || lp.Enabled {
+			t.Fatalf("omitted legacy routine fields must stay disabled: mb=%+v wr=%+v sf=%+v pc=%+v", lm, lw, ls, lp)
 		}
 		if st.Settings.WorkerKind != "codex" {
-			t.Fatalf("migration altered unrelated settings: %+v", st.Settings)
+			t.Fatalf("existing unrelated settings altered: %+v", st.Settings)
 		}
 	})
 
-	t.Run("legacy_model_save_default_false_without_history_auto_enabled", func(t *testing.T) {
+	t.Run("existing_customized_settings_preserved_losslessly", func(t *testing.T) {
 		t.Parallel()
 		dir := t.TempDir()
 		db, err := openDB(filepath.Join(dir, "herd.db"))
@@ -1393,79 +1372,7 @@ func TestDefaultRoutinesInitAndMigrationV1(t *testing.T) {
 		}
 		defer db.Close()
 
-		// Simulates an active old user who switched models/notify so the frontend
-		// wrote back GET /api/super/settings's default-off snapshot (interval_hours=3)
-		// without ever enabling or running any routine (no routine_state_* rows in kv).
-		raw := `{"router_kind":"antigravity","router_model":"gemini-4-neon-medium","worker_kind":"codex","worker_cwd":"~","notify_level":"normal","reply_chars":240,"morning_brief":{"enabled":false,"at":"09:00"},"weekly_review":{"enabled":false,"day":"mon","at":"09:00"},"stale_follow":{"enabled":false,"at":"17:30"},"proactive_checkin":{"enabled":false,"start_at":"09:00","end_at":"22:00","interval_hours":3}}`
-		if _, err := db.Exec(`INSERT INTO kv(k,v) VALUES('settings',?)`, raw); err != nil {
-			t.Fatal(err)
-		}
-
-		st, err := initState(db, dir, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		mb, wr, sf, pc := st.Settings.effectiveRoutines()
-		if !mb.Enabled || mb.At != "09:00" ||
-			!wr.Enabled || wr.Day != "mon" || wr.At != "09:00" ||
-			!sf.Enabled || sf.At != "17:30" ||
-			!pc.Enabled || pc.StartAt != "09:00" || pc.EndAt != "22:00" || pc.IntervalHours != 4 {
-			t.Fatalf("passively-written factory defaults should auto-enable (proactive upgraded to 4h), got mb=%+v wr=%+v sf=%+v pc=%+v", mb, wr, sf, pc)
-		}
-		if st.Settings.RouterModel != "gemini-4-neon-medium" || st.Settings.NotifyLevel != "normal" {
-			t.Fatalf("unrelated user settings altered: %+v", st.Settings)
-		}
-	})
-
-	t.Run("legacy_previously_run_then_disabled_stays_off", func(t *testing.T) {
-		t.Parallel()
-		dir := t.TempDir()
-		db, err := openDB(filepath.Join(dir, "herd.db"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer db.Close()
-
-		// User previously ran morning_brief and proactive_checkin (so routine_state_* exists)
-		// and later manually disabled them; weekly_review and stale_follow were never touched.
-		raw := `{"router_kind":"claude","worker_kind":"claude","worker_cwd":"~","notify_level":"quiet","reply_chars":200,"morning_brief":{"enabled":false,"at":"09:00"},"weekly_review":{"enabled":false,"day":"mon","at":"09:00"},"stale_follow":{"enabled":false,"at":"17:30"},"proactive_checkin":{"enabled":false,"start_at":"09:00","end_at":"22:00","interval_hours":3}}`
-		if _, err := db.Exec(`INSERT INTO kv(k,v) VALUES('settings',?)`, raw); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := db.Exec(`INSERT INTO kv(k,v) VALUES('routine_state_morning_brief',?)`, `{"date":"2026-12-01","outcome":"triggered"}`); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := db.Exec(`INSERT INTO kv(k,v) VALUES('routine_state_proactive_checkin',?)`, `{"date":"2026-12-01","outcome":"skipped"}`); err != nil {
-			t.Fatal(err)
-		}
-
-		st, err := initState(db, dir, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		mb, wr, sf, pc := st.Settings.effectiveRoutines()
-		if mb.Enabled {
-			t.Fatalf("morning_brief with prior routine_state must remain disabled: %+v", mb)
-		}
-		if pc.Enabled || pc.IntervalHours != 3 {
-			t.Fatalf("proactive_checkin with prior routine_state must remain disabled with original interval 3: %+v", pc)
-		}
-		if !wr.Enabled || !sf.Enabled {
-			t.Fatalf("untouched weekly_review and stale_follow should auto-enable: wr=%+v sf=%+v", wr, sf)
-		}
-	})
-
-	t.Run("legacy_customized_then_disabled_stays_off", func(t *testing.T) {
-		t.Parallel()
-		dir := t.TempDir()
-		db, err := openDB(filepath.Join(dir, "herd.db"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer db.Close()
-
-		// Non-default schedules/prompts disabled without routine_state_* must remain strictly off.
-		raw := `{"router_kind":"claude","worker_kind":"claude","worker_cwd":"~","notify_level":"quiet","reply_chars":200,"morning_brief":{"enabled":false,"at":"08:30"},"weekly_review":{"enabled":false,"day":"fri","at":"09:00"},"stale_follow":{"enabled":false,"at":"18:00"},"proactive_checkin":{"enabled":false,"start_at":"09:00","end_at":"22:00","interval_hours":3,"prompt":"Only review open PRs"}}`
+		raw := `{"router_kind":"claude","worker_kind":"claude","worker_cwd":"~","notify_level":"quiet","reply_chars":200,"dream_at":"03:30","morning_brief":{"enabled":false,"at":"08:30"},"weekly_review":{"enabled":true,"day":"fri","at":"10:15"},"stale_follow":{"enabled":false,"at":"18:00"},"proactive_checkin":{"enabled":true,"start_at":"10:00","end_at":"20:00","interval_hours":3,"prompt":"Only review open PRs"}}`
 		if _, err := db.Exec(`INSERT INTO kv(k,v) VALUES('settings',?)`, raw); err != nil {
 			t.Fatal(err)
 		}
@@ -1476,20 +1383,23 @@ func TestDefaultRoutinesInitAndMigrationV1(t *testing.T) {
 		}
 		mb, wr, sf, pc := st.Settings.effectiveRoutines()
 		if mb.Enabled || mb.At != "08:30" {
-			t.Fatalf("customized disabled morning_brief overwritten: %+v", mb)
+			t.Fatalf("customized disabled morning_brief altered: %+v", mb)
 		}
-		if wr.Enabled || wr.Day != "fri" {
-			t.Fatalf("customized disabled weekly_review overwritten: %+v", wr)
+		if !wr.Enabled || wr.Day != "fri" || wr.At != "10:15" {
+			t.Fatalf("customized weekly_review altered: %+v", wr)
 		}
 		if sf.Enabled || sf.At != "18:00" {
-			t.Fatalf("customized disabled stale_follow overwritten: %+v", sf)
+			t.Fatalf("customized disabled stale_follow altered: %+v", sf)
 		}
-		if pc.Enabled || pc.Prompt != "Only review open PRs" {
-			t.Fatalf("customized disabled proactive_checkin overwritten: %+v", pc)
+		if !pc.Enabled || pc.StartAt != "10:00" || pc.EndAt != "20:00" || pc.IntervalHours != 3 || pc.Prompt != "Only review open PRs" {
+			t.Fatalf("customized proactive_checkin altered: %+v", pc)
+		}
+		if st.Settings.DreamAt != "03:30" {
+			t.Fatalf("customized dream_at altered: %q", st.Settings.DreamAt)
 		}
 	})
 
-	t.Run("legacy_active_custom_timer_collision_guard", func(t *testing.T) {
+	t.Run("legacy_kv_routine_state_and_dream_migrate_losslessly_into_builtin_timers", func(t *testing.T) {
 		t.Parallel()
 		dir := t.TempDir()
 		db, err := openDB(filepath.Join(dir, "herd.db"))
@@ -1498,13 +1408,26 @@ func TestDefaultRoutinesInitAndMigrationV1(t *testing.T) {
 		}
 		defer db.Close()
 
-		raw := `{"router_kind":"claude","worker_kind":"claude","worker_cwd":"~","notify_level":"quiet","reply_chars":200}`
-		if _, err := db.Exec(`INSERT INTO kv(k,v) VALUES('settings',?)`, raw); err != nil {
+		now := time.Date(2026, 12, 10, 14, 0, 0, 0, loc)
+		at := now.Add(-2 * time.Hour)
+		legacyRS := routineState{
+			Date:            "2026-12-10",
+			Outcome:         "triggered",
+			At:              at,
+			LastTriggeredAt: at,
+			StandingKeys:    []string{"task:idle:a.md"},
+			Runs: []TimerRun{
+				{TriggerID: "t99", FiredAt: at, EndedAt: &at, Status: timerRunStatusReplied, Summary: "晨报摘要", EntryID: "e50"},
+			},
+		}
+		b, _ := json.Marshal(legacyRS)
+		if _, err := db.Exec(`INSERT INTO kv(k,v) VALUES(?,?)`, routineKVPrefix+routineProactiveCheckin, string(b)); err != nil {
 			t.Fatal(err)
 		}
-		tmMorning, _ := json.Marshal(&Timer{ID: "tm1", Spec: "daily 09:00", Text: "每天汇总一份每日晨报发给我", Enabled: true})
-		tmWeekly, _ := json.Marshal(&Timer{ID: "tm2", Spec: "weekly fri 18:00", Text: "Send weekly review summary", Enabled: true})
-		if _, err := db.Exec(`INSERT INTO timers(id,data) VALUES('tm1',?),('tm2',?)`, string(tmMorning), string(tmWeekly)); err != nil {
+		if _, err := db.Exec(`INSERT INTO kv(k,v) VALUES('last_dream',?)`, at.Format(time.RFC3339)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(`INSERT INTO kv(k,v) VALUES(?,?)`, lastDreamOutcomeKVKey, "ok"); err != nil {
 			t.Fatal(err)
 		}
 
@@ -1512,81 +1435,66 @@ func TestDefaultRoutinesInitAndMigrationV1(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		mb, wr, sf, pc := st.Settings.effectiveRoutines()
-		if mb.Enabled {
-			t.Fatalf("morning_brief must skip auto-enable when an active custom morning brief timer exists: %+v", mb)
+		pcTm := st.BuiltinTimers[routineProactiveCheckin]
+		if pcTm == nil || pcTm.ID != builtinTimerID(routineProactiveCheckin) || !pcTm.Builtin ||
+			pcTm.LastDate != "2026-12-10" || pcTm.LastOutcome != "triggered" ||
+			len(pcTm.StandingKeys) != 1 || pcTm.StandingKeys[0] != "task:idle:a.md" ||
+			len(pcTm.Runs) != 1 || pcTm.Runs[0].EntryID != "e50" {
+			t.Fatalf("proactive_checkin migration mismatch: %+v", pcTm)
 		}
-		if wr.Enabled {
-			t.Fatalf("weekly_review must skip auto-enable when an active custom weekly review timer exists: %+v", wr)
+		dreamTm := st.BuiltinTimers[routineDream]
+		if dreamTm == nil || dreamTm.LastOutcome != "ok" || dreamTm.LastRun == nil {
+			t.Fatalf("dream legacy seed mismatch: %+v", dreamTm)
 		}
-		if !sf.Enabled || !pc.Enabled || pc.IntervalHours != 4 {
-			t.Fatalf("non-colliding stale_follow & proactive_checkin should still auto-enable: sf=%+v pc=%+v", sf, pc)
+		// Custom timers slice stays unaffected by built-in rows.
+		if len(st.Timers) != 0 {
+			t.Fatalf("builtin timers must not pollute custom st.Timers: %+v", st.Timers)
 		}
-
-		// Verify disabled custom morning timer + active unrelated timer do NOT block auto-enable.
-		dir2 := t.TempDir()
-		db2, err := openDB(filepath.Join(dir2, "herd.db"))
+		// Reopen DB: migrated row loads cleanly straight from SQLite timers table.
+		reloaded, err := loadState(db, dir)
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer db2.Close()
-		if _, err := db2.Exec(`INSERT INTO kv(k,v) VALUES('settings',?)`, raw); err != nil {
-			t.Fatal(err)
-		}
-		tmDisabled, _ := json.Marshal(&Timer{ID: "tm1", Spec: "daily 09:00", Text: "每日晨报", Enabled: false})
-		tmUnrelated, _ := json.Marshal(&Timer{ID: "tm2", Spec: "daily 09:00", Text: "检查 CI 构建状态", Enabled: true})
-		if _, err := db2.Exec(`INSERT INTO timers(id,data) VALUES('tm1',?),('tm2',?)`, string(tmDisabled), string(tmUnrelated)); err != nil {
-			t.Fatal(err)
-		}
-		st2, err := initState(db2, dir2, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		mb2, wr2, _, _ := st2.Settings.effectiveRoutines()
-		if !mb2.Enabled || !wr2.Enabled {
-			t.Fatalf("disabled or unrelated custom timers must not block migration: mb=%+v wr=%+v", mb2, wr2)
+		if reloaded.BuiltinTimers[routineProactiveCheckin] == nil || len(reloaded.BuiltinTimers[routineProactiveCheckin].Runs) != 1 {
+			t.Fatalf("reloaded builtin timer missing runs: %+v", reloaded.BuiltinTimers[routineProactiveCheckin])
 		}
 	})
 
-	t.Run("second_boot_never_reruns_migration", func(t *testing.T) {
+	t.Run("builtin_timers_api_includes_dream_and_blocks_delete", func(t *testing.T) {
 		t.Parallel()
-		dir := t.TempDir()
-		db, err := openDB(filepath.Join(dir, "herd.db"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer db.Close()
+		sp, _, call := newPendingTestEnv(t)
+		now := time.Date(2026, 12, 10, 4, 15, 0, 0, loc)
+		sp.recordDreamRun(now, "ok", "整理了 3 篇记忆")
 
-		// 1st boot on legacy nil DB runs migration and writes kv marker.
-		raw := `{"router_kind":"claude","worker_kind":"claude","worker_cwd":"~","notify_level":"quiet","reply_chars":200}`
-		if _, err := db.Exec(`INSERT INTO kv(k,v) VALUES('settings',?)`, raw); err != nil {
+		rec := call("GET", "/api/super/timers", nil)
+		if rec.Code != 200 {
+			t.Fatalf("GET /api/super/timers = %d: %s", rec.Code, rec.Body.String())
+		}
+		var out struct {
+			Timers        []Timer               `json:"timers"`
+			BuiltinTimers []BuiltinTimerView    `json:"builtin_timers"`
+			RoutineRuns   map[string][]TimerRun `json:"routine_runs"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
 			t.Fatal(err)
 		}
-		st1, err := initState(db, dir, nil)
-		if err != nil {
-			t.Fatal(err)
+		if len(out.BuiltinTimers) != len(builtinTimerRegistry) {
+			t.Fatalf("builtin_timers len = %d, want %d", len(out.BuiltinTimers), len(builtinTimerRegistry))
 		}
-		if mb, _, _, _ := st1.Settings.effectiveRoutines(); !mb.Enabled {
-			t.Fatalf("expected first boot migration to enable morning_brief")
+		var dreamView *BuiltinTimerView
+		for i := range out.BuiltinTimers {
+			if out.BuiltinTimers[i].Kind == routineDream {
+				dreamView = &out.BuiltinTimers[i]
+			}
+		}
+		if dreamView == nil || !dreamView.Enabled || dreamView.Spec != "daily 04:00" ||
+			dreamView.LastOutcome != "ok" || len(dreamView.Runs) != 1 || dreamView.Runs[0].Summary != "整理了 3 篇记忆" {
+			t.Fatalf("dream builtin_timers entry mismatch: %+v", dreamView)
 		}
 
-		// User manually turns all 4 off afterwards (even with factory defaults & no routine_state_*).
-		st1.Settings.MorningBrief = &RoutineConfig{Enabled: false, At: "09:00"}
-		st1.Settings.WeeklyReview = &RoutineConfig{Enabled: false, Day: "mon", At: "09:00"}
-		st1.Settings.StaleFollow = &RoutineConfig{Enabled: false, At: "17:30"}
-		st1.Settings.ProactiveCheckin = &RoutineConfig{Enabled: false, StartAt: "09:00", EndAt: "22:00", IntervalHours: 3}
-		if err := saveState(db, st1, nil); err != nil {
-			t.Fatal(err)
-		}
-
-		// 2nd boot must respect routines_default_on_v1 marker and keep all 4 off permanently.
-		st2, err := initState(db, dir, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		mb, wr, sf, pc := st2.Settings.effectiveRoutines()
-		if mb.Enabled || wr.Enabled || sf.Enabled || pc.Enabled {
-			t.Fatalf("second boot re-enabled routines after user disabled them: mb=%+v wr=%+v sf=%+v pc=%+v", mb, wr, sf, pc)
+		delRec := call("POST", "/api/super/timers/"+builtinTimerID(routineMorningBrief)+"/delete", nil)
+		if delRec.Code != 400 {
+			t.Fatalf("deleting built-in timer should return 400, got %d: %s", delRec.Code, delRec.Body.String())
 		}
 	})
 }

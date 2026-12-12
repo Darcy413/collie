@@ -179,7 +179,7 @@ const hook = [
   "    setExt: (e) => { ext = e; },",
   "    setView: (v, cur) => { view = v; current = cur === undefined ? null : cur; },",
   "    renderSide,",
-  "    markHerdSeenForPane,",
+  "    markPaneSeen,",
   "    openWorkerDrawer,",
   "    closeWorkerDrawer,",
   "  };",
@@ -239,7 +239,7 @@ I.setLang("zh");
 const retryAgent = { ...errAgent, pane_id: "w3:p1", name: "wk-retry", created_at: ts(11), topic: "issue token" };
 const retryWorker = { ...errWorker, name: "wk-retry", pane_id: "w3:p1", status: "retrying", retry_count: 1, created_at: ts(11), task: "issue write token" };
 r = render([routerAgent, retryAgent], [retryWorker]);
-T.markHerdSeenForPane("w3:p1");
+T.markPaneSeen("w3:p1");
 T.renderSide();
 assert.deepEqual(hrefIds(getEl("#live-list").innerHTML), ["w3:p1"], "retrying worker stays in 工作中");
 assert.deepEqual(hrefIds(getEl("#rail-live").innerHTML), ["w3:p1"], "retrying worker stays in icon rail");

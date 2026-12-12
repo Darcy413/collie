@@ -581,13 +581,13 @@ func parseReact(args []string) (map[string]any, error) {
 		noteVal = strings.TrimSpace(strings.Join(pos, " "))
 	}
 	if !*off {
-		canon, ok := normalizeReactionKind(kind)
+		canon, ok := normalizeStampReactionKind(kind)
 		if !ok {
 			return nil, errInvalidReactionKind
 		}
 		kind = canon
 	} else if kind != "" {
-		canon, ok := normalizeReactionKind(kind)
+		canon, ok := normalizeStampReactionKind(kind)
 		if !ok {
 			return nil, errInvalidReactionKind
 		}

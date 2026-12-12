@@ -274,12 +274,9 @@ type dreamHandover struct {
 	dream                     *dreamRun                // set while Collie sleeps and a dream session tidies its memory
 	activeDreamPending        bool                     // persisted active_dream marker waiting for restart cleanup
 	dreamRetryAfter           time.Time                // backoff gate before retrying a deferred nightly dream
-	dreamNightlyRetries       int                      // deferred nightly dream attempts used today
-	dreamRetryDay             string                   // local YYYY-MM-DD for dreamNightlyRetries
-	routineDates              map[string]string        // official routine kind → last evaluated local YYYY-MM-DD
-	routineStates             map[string]*routineState // official routine kind → cached routineState (incl. recent runs)
-	proactiveState            *routineState            // cached multi-run daytime state for proactive_checkin
-	dreamSkills               dreamSkillStore          // persisted skill proposals and decision receipts
+	dreamNightlyRetries       int                  // deferred nightly dream attempts used today
+	dreamRetryDay             string               // local YYYY-MM-DD for dreamNightlyRetries
+	dreamSkills               dreamSkillStore      // persisted skill proposals and decision receipts
 	dreamSkillsLoaded         bool                     // true once dreamSkills has been lazy-loaded from kv
 	hubUpdating               bool                     // set during the guarded Hub cutover
 	hubDeliveries             int                      // delivery and acknowledgement work admitted before cutover
@@ -907,6 +904,11 @@ func cloneTimer(tm *Timer) *Timer {
 		at := *tm.LastRun
 		cp.LastRun = &at
 	}
+	if tm.LastTriggeredAt != nil {
+		at := *tm.LastTriggeredAt
+		cp.LastTriggeredAt = &at
+	}
+	cp.StandingKeys = slices.Clone(tm.StandingKeys)
 	cp.Runs = cloneTimerRuns(tm.Runs)
 	return &cp
 }
@@ -982,6 +984,14 @@ func cloneStateForFlush(st *State) *State {
 			cp.Timers = append(cp.Timers, cloneTimer(tm))
 		}
 	}
+	if len(st.BuiltinTimers) > 0 {
+		cp.BuiltinTimers = make(map[string]*Timer, len(st.BuiltinTimers))
+		for k, tm := range st.BuiltinTimers {
+			if tm != nil {
+				cp.BuiltinTimers[k] = cloneTimer(tm)
+			}
+		}
+	}
 	return cp
 }
 
@@ -1046,7 +1056,7 @@ func stateSilentlyChangedSinceSnapshot(snap, cur *State) bool {
 			}
 			continue
 		}
-		if ce.ID != se.ID || ce.Topic != se.Topic || ce.Claps != se.Claps || ce.Downvoted != se.Downvoted {
+		if ce.ID != se.ID || ce.Topic != se.Topic || ce.SilentAck != se.SilentAck || !slices.Equal(ce.Reactions, se.Reactions) || ce.clapCount() != se.clapCount() || ce.isDownvoted() != se.isDownvoted() {
 			return true
 		}
 	}

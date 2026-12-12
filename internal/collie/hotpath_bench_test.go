@@ -500,7 +500,7 @@ func seedLongHistoryDB(b *testing.B, totalRows int) *sql.DB {
 	if err != nil {
 		b.Fatalf("begin tx: %v", err)
 	}
-	stmt, err := tx.Prepare(`INSERT INTO entries(id,n,at,thread,data,claps,downvoted,source_label,source_url,source_handoff) VALUES(?,?,?,?,?,?,?,?,?,?)`)
+	stmt, err := tx.Prepare(insertEntrySQL)
 	if err != nil {
 		_ = tx.Rollback()
 		b.Fatalf("prepare insert: %v", err)
@@ -539,12 +539,13 @@ func seedLongHistoryDB(b *testing.B, totalRows int) *sql.DB {
 				Text:  "Quoted parent message snippet",
 			}
 		}
+		normalizeEntryFeedback(&e)
 		raw, err := json.Marshal(&e)
 		if err != nil {
 			_ = tx.Rollback()
 			b.Fatalf("marshal entry %d: %v", i, err)
 		}
-		if _, err := stmt.Exec(e.ID, i, e.At.Unix(), thread, string(raw), e.Claps, 0, "", "", 0); err != nil {
+		if _, err := stmt.Exec(e.ID, i, e.At.Unix(), thread, string(raw), "", "", 0); err != nil {
 			_ = tx.Rollback()
 			b.Fatalf("insert entry %d: %v", i, err)
 		}

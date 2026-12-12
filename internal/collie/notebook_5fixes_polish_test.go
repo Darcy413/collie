@@ -296,7 +296,6 @@ async function runSuite(label, src) {
   const storage = new Map();
   const nowMs = Date.now();
   const isoAgo = (min) => new Date(nowMs - min * 60000).toISOString();
-  storage.set("collie.topicRead", JSON.stringify({ v: 1, base: { id: "e0", n: 0, at: nowMs - 3600000 }, topics: {} }));
   const openedWorkers = [];
 
   function makeClassList() {
@@ -506,10 +505,8 @@ async function runSuite(label, src) {
     pending,
     pinned: [],
     pinned_topics: ["置顶主题"],
+    last_read_entry_id: "e5",
   });
-  for (const eid of ["e12", "e32", "e42", "e62", "e72"]) {
-    T.markTopicReadByEntryId(eid);
-  }
   T.setNotebookData({
     date: "2026-12-12",
     tasks: [

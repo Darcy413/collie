@@ -22,14 +22,15 @@ func TestEntryDownvoteLosslessMigrationAPIAndSSE(t *testing.T) {
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "herd.db")
 
-	// 1) Simulate a legacy SQLite DB created BEFORE `downvoted` (and `claps`) columns existed.
+	// 1) Simulate a legacy SQLite DB containing historical claps/downvoted columns.
 	legacy, err := sql.Open("sqlite", "file:"+dbPath+"?_pragma=busy_timeout(5000)")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := legacy.Exec(`
-		CREATE TABLE entries (id TEXT PRIMARY KEY, n INTEGER NOT NULL, at INTEGER NOT NULL, thread TEXT NOT NULL, data TEXT NOT NULL);
+		CREATE TABLE entries (id TEXT PRIMARY KEY, n INTEGER NOT NULL, at INTEGER NOT NULL, thread TEXT NOT NULL, data TEXT NOT NULL, claps INTEGER NOT NULL DEFAULT 0, downvoted INTEGER NOT NULL DEFAULT 0);
 		CREATE INDEX entries_thread ON entries(thread, n);
+		CREATE INDEX entries_downvoted ON entries(downvoted) WHERE downvoted != 0;
 	`); err != nil {
 		t.Fatal(err)
 	}
@@ -42,8 +43,12 @@ func TestEntryDownvoteLosslessMigrationAPIAndSSE(t *testing.T) {
 	}
 	for _, e := range seedEntries {
 		b, _ := json.Marshal(e)
-		if _, err := legacy.Exec(`INSERT INTO entries(id,n,at,thread,data) VALUES(?,?,?,?,?)`,
-			e.ID, idNum(e.ID), e.At.Unix(), e.Thread, string(b)); err != nil {
+		colDown := 0
+		if e.ID == "e4" {
+			colDown = 1
+		}
+		if _, err := legacy.Exec(`INSERT INTO entries(id,n,at,thread,data,claps,downvoted) VALUES(?,?,?,?,?,?,?)`,
+			e.ID, idNum(e.ID), e.At.Unix(), e.Thread, string(b), 0, colDown); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -51,17 +56,13 @@ func TestEntryDownvoteLosslessMigrationAPIAndSSE(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 2) Reopen through openDB: lossless migration must add `downvoted` column with default 0.
+	// 2) Reopen through openDB: lossless migration folds legacy entries.downvoted into canonical Reactions.
 	db, err := openDB(dbPath)
 	if err != nil {
 		t.Fatalf("openDB after legacy schema: %v", err)
 	}
 	defer db.Close()
 
-	hasCol, err := tableHasColumn(db, "entries", "downvoted")
-	if err != nil || !hasCol {
-		t.Fatalf("entries.downvoted column missing after migration (has=%v, err=%v)", hasCol, err)
-	}
 	st, err := loadState(db, dir)
 	if err != nil {
 		t.Fatal(err)
@@ -69,9 +70,13 @@ func TestEntryDownvoteLosslessMigrationAPIAndSSE(t *testing.T) {
 	if len(st.Entries) != 4 {
 		t.Fatalf("loaded %d entries, want 4", len(st.Entries))
 	}
-	for _, e := range st.Entries {
-		if e.Downvoted {
-			t.Fatalf("legacy entry %s downvoted = true, want false", e.ID)
+	if !st.Entries[3].isDownvoted() || st.Entries[3].Downvoted {
+		t.Fatalf("migrated legacy e4 = (isDownvoted=%v, legacyDownvoted=%v, reactions=%+v), want (true, false, [downvote])",
+			st.Entries[3].isDownvoted(), st.Entries[3].Downvoted, st.Entries[3].Reactions)
+	}
+	for _, e := range st.Entries[:3] {
+		if e.isDownvoted() {
+			t.Fatalf("legacy entry %s isDownvoted = true, want false", e.ID)
 		}
 	}
 
@@ -229,17 +234,13 @@ func TestEntryDownvoteLosslessMigrationAPIAndSSE(t *testing.T) {
 	case <-ch:
 	default:
 	}
-	var colClaps, colDownvoted int
-	if err := db.QueryRow(`SELECT claps, downvoted FROM entries WHERE id='e4'`).Scan(&colClaps, &colDownvoted); err != nil {
-		t.Fatal(err)
-	}
-	if colClaps != 1 || colDownvoted != 0 {
-		t.Fatalf("after clapping downvoted e4: SQLite claps=%d downvoted=%d, want 1, 0", colClaps, colDownvoted)
+	if loaded := loadEntryByID(db, "e4"); loaded == nil || loaded.clapCount() != 1 || loaded.isDownvoted() {
+		t.Fatalf("after clapping downvoted e4: loaded = %+v, want clapCount=1 downvoted=false", loaded)
 	}
 
-	// Set e4 back to downvoted=true to verify GET /api/super + reload persistence.
-	if rec := call("POST", "/api/chat/downvote", "test-tok", map[string]any{"entry_id": "e4", "downvoted": true}); rec.Code != 200 {
-		t.Fatalf("re-downvote e4 = %d: %s", rec.Code, rec.Body.String())
+	// Set e4 back to downvoted=true via unified /api/super/react to verify GET /api/super + reload persistence.
+	if rec := call("POST", "/api/super/react", "test-tok", map[string]any{"entry_id": "e4", "kind": "downvote", "by": "you"}); rec.Code != 200 {
+		t.Fatalf("re-downvote e4 via /api/super/react = %d: %s", rec.Code, rec.Body.String())
 	}
 
 	// Zero-token invariant: downvoting MUST NEVER create triggers, wake router, or queue notifications.
@@ -255,7 +256,7 @@ func TestEntryDownvoteLosslessMigrationAPIAndSSE(t *testing.T) {
 	}
 	sp.mu.Unlock()
 
-	// GET /api/super reflects updated downvoted state (e4=true, e2=false).
+	// GET /api/super reflects updated downvoted state via canonical Reactions (e4=true, e2=false).
 	snapRec := call("GET", "/api/super", "test-tok", nil)
 	if snapRec.Code != 200 {
 		t.Fatalf("GET /api/super = %d", snapRec.Code)
@@ -266,15 +267,19 @@ func TestEntryDownvoteLosslessMigrationAPIAndSSE(t *testing.T) {
 	}
 	dvByID := map[string]bool{}
 	for _, e := range snap.Entries {
-		dvByID[e.ID] = e.Downvoted
+		if e.Downvoted {
+			t.Fatalf("entry %s should not emit legacy Downvoted=true alongside canonical Reactions", e.ID)
+		}
+		dvByID[e.ID] = e.isDownvoted()
 	}
 	if !dvByID["e4"] || dvByID["e2"] {
 		t.Fatalf("super snapshot downvoted = %+v, want e4=true e2=false", dvByID)
 	}
 
-	// Persistence across fresh loadState + direct SQLite column check.
-	if err := db.QueryRow(`SELECT downvoted, claps FROM entries WHERE id='e4'`).Scan(&colDownvoted, &colClaps); err != nil || colDownvoted != 1 || colClaps != 0 {
-		t.Fatalf("SQLite entries for e4 = (downvoted=%d, claps=%d, err=%v), want (1, 0)", colDownvoted, colClaps, err)
+	// Persistence across fresh loadState + direct SQLite data JSON check.
+	var rawData string
+	if err := db.QueryRow(`SELECT data FROM entries WHERE id='e4'`).Scan(&rawData); err != nil || !strings.Contains(rawData, `"kind":"downvote"`) || strings.Contains(rawData, `"kind":"clap"`) {
+		t.Fatalf("SQLite entries.data for e4 = %q (err=%v), want canonical downvote reaction only", rawData, err)
 	}
 	reloaded, err := loadState(db, dir)
 	if err != nil {
@@ -284,8 +289,8 @@ func TestEntryDownvoteLosslessMigrationAPIAndSSE(t *testing.T) {
 	for _, e := range reloaded.Entries {
 		if e.ID == "e4" {
 			foundE4 = true
-			if !e.Downvoted || e.Claps != 0 {
-				t.Fatalf("reloaded e4 = (downvoted=%v, claps=%d), want (true, 0)", e.Downvoted, e.Claps)
+			if !e.isDownvoted() || e.clapCount() != 0 {
+				t.Fatalf("reloaded e4 = (downvoted=%v, claps=%d), want (true, 0)", e.isDownvoted(), e.clapCount())
 			}
 		}
 	}
@@ -295,7 +300,7 @@ func TestEntryDownvoteLosslessMigrationAPIAndSSE(t *testing.T) {
 
 	// Older historical entry (not in memory sp.st.Entries) can also be downvoted and read back via entryHistory.
 	oldEntry := &Entry{ID: "e100", Role: "collie", Thread: mainThread, Text: "更早的历史回答", At: now.Add(-20 * time.Minute)}
-	if err := upsertEntryClaps(db, oldEntry); err != nil {
+	if err := upsertEntry(db, oldEntry); err != nil {
 		t.Fatal(err)
 	}
 	rec = call("POST", "/api/chat/downvote", "test-tok", map[string]any{"entry_id": "e100"})
@@ -303,8 +308,8 @@ func TestEntryDownvoteLosslessMigrationAPIAndSSE(t *testing.T) {
 		t.Fatalf("historical downvote e100 = %d: %s", rec.Code, rec.Body.String())
 	}
 	hist := entryHistory(db, mainThread, 101, 5)
-	if len(hist) == 0 || hist[0].ID != "e100" || !hist[0].Downvoted {
-		t.Fatalf("entryHistory for e100 = %+v, want e100 downvoted=true", hist)
+	if len(hist) == 0 || hist[0].ID != "e100" || !hist[0].isDownvoted() {
+		t.Fatalf("entryHistory for e100 = %+v, want e100 isDownvoted=true", hist)
 	}
 }
 
@@ -478,19 +483,22 @@ assert.ok(cssSrc.includes(".msg-acts button.dv-note-btn"), "ephemeral Add note b
 assert.ok(cssSrc.includes("transition-behavior: allow-discrete;"), "allow-discrete must be declared separately after transition");
 assert.ok(cssSrc.includes(".msg-acts button.dv-note-btn:where([hidden], [data-closing])"), "exit fallback via [data-closing] required for Firefox/WebKit");
 assert.ok(cssSrc.includes("@keyframes dv-pop-a"), "downvote GPU micro-motion keyframe missing");
-assert.ok(demoSrc.includes('p === "/api/chat/downvote"'), "demo.js must simulate POST /api/chat/downvote");
+assert.ok(demoSrc.includes('p === "/api/super/react"') && demoSrc.includes('p === "/api/chat/downvote"'), "demo.js must simulate unified POST /api/super/react and compat POST /api/chat/downvote");
 
-// 3) Snapshot cache preserves downvoted: true and omits it when false.
+// 3) Snapshot cache normalizes downvote feedback into canonical reactions and omits it when false.
 const cacheCtx = { window: {}, localStorage: { getItem: () => null, setItem() {}, removeItem() {} }, location: { origin: "https://collie.example.com" }, TextEncoder, URL };
 vm.runInNewContext(cacheSrc, cacheCtx);
 const compacted = cacheCtx.window.__collieCache.compactPayload({
   entries: [
     { id: "e1", role: "collie", at: "2026-12-03T00:00:00Z", text: "downvoted reply", downvoted: true },
     { id: "e2", role: "collie", at: "2026-12-03T00:01:00Z", text: "normal reply", downvoted: false },
+    { id: "e3", role: "collie", at: "2026-12-03T00:02:00Z", text: "reacted reply", reactions: [{ kind: "downvote", by: "you" }] },
   ],
 }, {});
-assert.equal(compacted.sup.entries[0].downvoted, true);
-assert.equal("downvoted" in compacted.sup.entries[1], false);
+assert.deepEqual(JSON.parse(JSON.stringify(compacted.sup.entries[0].reactions)), [{ kind: "downvote", by: "you" }]);
+assert.equal("downvoted" in compacted.sup.entries[0], false);
+assert.equal("reactions" in compacted.sup.entries[1], false);
+assert.deepEqual(JSON.parse(JSON.stringify(compacted.sup.entries[2].reactions)), [{ kind: "downvote", by: "you" }]);
 
 // 4) Runtime VM verification: toggle, zero router wake, draft preservation, 5.5s auto-fade, immediate hide on cancel, Add note quote+focus, clap/downvote compat.
 function makeClassList() {
@@ -666,15 +674,18 @@ const ctx = {
     const body = init.body ? JSON.parse(init.body) : null;
     fetchCalls.push({ url: u, method: init.method || "GET", body });
     if (u === "/api/session") return okJSON({ ok: true });
-    if (u === "/api/chat/downvote") {
-      serverDownvoted = typeof body.downvoted === "boolean" ? body.downvoted : !serverDownvoted;
-      if (serverDownvoted) serverClaps = 0;
-      return okJSON({ ok: true, entry_id: body.entry_id, downvoted: serverDownvoted, claps: serverClaps, changed: true });
-    }
-    if (u === "/api/chat/clap") {
-      serverClaps = Math.max(0, Math.min(50, serverClaps + (body.delta || 1)));
-      if (serverClaps > 0) serverDownvoted = false;
-      return okJSON({ ok: true, entry_id: body.entry_id, claps: serverClaps, max: 50, changed: true });
+    if (u === "/api/super/react") {
+      if (body?.kind === "downvote") {
+        serverDownvoted = body.remove ? false : (body.toggle ? !serverDownvoted : true);
+        if (serverDownvoted) serverClaps = 0;
+      } else if (body?.kind === "clap") {
+        serverClaps = body.remove ? 0 : Math.max(0, Math.min(50, serverClaps + (body.delta || 1)));
+        if (serverClaps > 0) serverDownvoted = false;
+      }
+      const reactions = serverDownvoted
+        ? [{ kind: "downvote", by: "you" }]
+        : (serverClaps > 0 ? [{ kind: "clap", by: "you", count: serverClaps }] : []);
+      return okJSON({ ok: true, entry_id: body.entry_id, reactions, downvoted: serverDownvoted, claps: serverClaps, max: 50, changed: true });
     }
     return okJSON({ ok: true, agents: [], shells: [], machines: [], entries: [], pending: [], pinned: [], workers: [], router: { status: "idle" } });
   },
@@ -696,7 +707,7 @@ vm.runInNewContext(instrumented, ctx, { filename: "web/app.js" });
     router: { status: "idle", kind: "claude" },
     entries: [
       { id: "e9", role: "user", thread: "chat:main", text: "帮我总结要点", at: nowIso },
-      { id: "e10", role: "collie", thread: "chat:main", text: "这里是很长的背景铺垫", at: nowIso, claps: 3 },
+      { id: "e10", role: "collie", thread: "chat:main", text: "这里是很长的背景铺垫", at: nowIso, reactions: [{ kind: "clap", by: "you", count: 3 }] },
     ],
     pending: [], pinned: [], workers: [],
   });
@@ -741,7 +752,7 @@ vm.runInNewContext(instrumented, ctx, { filename: "web/app.js" });
   inputFocusCalls = 0;
   fetchCalls.length = 0;
 
-  // 1) Click downvote: toggles ON, clears claps silently, shows Add note, preserves draft & focus, sends POST /api/chat/downvote only.
+  // 1) Click downvote: toggles ON, clears claps silently, shows Add note, preserves draft & focus, sends POST /api/super/react only.
   dispatchDoc("click", { target: dvBtn });
   await wait(30);
   assert.equal(dvBtn.classList.contains("on"), true, "downvote button active");
@@ -754,9 +765,9 @@ vm.runInNewContext(instrumented, ctx, { filename: "web/app.js" });
   assert.equal(inputFocusCalls, 0, "downvote must NOT steal focus to composer");
   assert.equal(T.getReplyTo(), null, "downvote must NOT attach quote before clicking Add note");
   assert.equal(getEl("#re-draft").hidden, true, "#re-draft stays hidden on pure downvote");
-  const dvCalls1 = fetchCalls.filter((c) => c.url === "/api/chat/downvote");
-  assert.equal(dvCalls1.length, 1, "one POST /api/chat/downvote sent");
-  assert.deepEqual(dvCalls1[0].body, { entry_id: "e10", downvoted: true });
+  const dvCalls1 = fetchCalls.filter((c) => c.url === "/api/super/react");
+  assert.equal(dvCalls1.length, 1, "one POST /api/super/react sent");
+  assert.deepEqual(dvCalls1[0].body, { entry_id: "e10", kind: "downvote", by: "you" });
   assert.equal(fetchCalls.filter((c) => c.url === "/api/super/say").length, 0, "downvote must never call /api/super/say");
 
   // 2) SSE snapshot arrives mid-window: Add note stays visible.
@@ -764,7 +775,7 @@ vm.runInNewContext(instrumented, ctx, { filename: "web/app.js" });
     router: { status: "idle", kind: "claude" },
     entries: [
       { id: "e9", role: "user", thread: "chat:main", text: "帮我总结要点", at: nowIso },
-      { id: "e10", role: "collie", thread: "chat:main", text: "这里是很长的背景铺垫", at: nowIso, downvoted: true },
+      { id: "e10", role: "collie", thread: "chat:main", text: "这里是很长的背景铺垫", at: nowIso, reactions: [{ kind: "downvote", by: "you" }] },
     ],
     pending: [], pinned: [], workers: [],
   });

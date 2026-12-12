@@ -11,6 +11,8 @@ const (
 	ReactionAck      = "ack"
 	ReactionWatching = "watching"
 	ReactionApproved = "approved"
+	ReactionClap     = "clap"
+	ReactionDownvote = "downvote"
 
 	ReactionByCollie = "collie"
 	ReactionByYou    = "you"
@@ -20,12 +22,22 @@ const (
 )
 
 var (
-	errInvalidReactionKind = errors.New("invalid reaction kind (supported: ack | watching | approved)")
+	errInvalidReactionKind = errors.New("invalid reaction kind (supported: ack | watching | approved | clap | downvote)")
 	errInvalidReactionBy   = errors.New("invalid reaction actor (supported: collie | you)")
 	errNotReactable        = errors.New("只能给主对话中的消息贴轻表态")
 )
 
-func normalizeReactionKind(raw string) (string, bool) {
+func isFeedbackReactionKind(kind string) bool {
+	return kind == ReactionClap || kind == ReactionDownvote
+}
+
+func isStampReactionKind(kind string) bool {
+	return kind == ReactionAck || kind == ReactionWatching || kind == ReactionApproved
+}
+
+// normalizeStampReactionKind normalizes the 3 monochrome stamp reaction kinds
+// accepted by Collie CLI (`collie react`).
+func normalizeStampReactionKind(raw string) (string, bool) {
 	k := strings.ToLower(strings.TrimSpace(raw))
 	switch k {
 	case ReactionAck, "paw", "ok", "got_it", "got-it", "received", "on_it", "on-it":
@@ -34,6 +46,23 @@ func normalizeReactionKind(raw string) (string, bool) {
 		return ReactionWatching, true
 	case ReactionApproved, "nod", "spark", "sparkle", "agree", "lgtm", "like", "check", "check_mark":
 		return ReactionApproved, true
+	default:
+		return "", false
+	}
+}
+
+// normalizeReactionKind is the backend single source of truth for canonical
+// reaction kind resolution across stamps (ack/watching/approved) and human
+// reply feedback (clap/downvote).
+func normalizeReactionKind(raw string) (string, bool) {
+	if kind, ok := normalizeStampReactionKind(raw); ok {
+		return kind, true
+	}
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case ReactionClap:
+		return ReactionClap, true
+	case ReactionDownvote:
+		return ReactionDownvote, true
 	default:
 		return "", false
 	}
@@ -61,6 +90,20 @@ func normalizeReactionBy(raw string) (string, bool) {
 	default:
 		return "", false
 	}
+}
+
+func normalizeReactionByForKind(rawBy, kind string) (string, bool) {
+	if isFeedbackReactionKind(kind) {
+		if strings.TrimSpace(rawBy) == "" {
+			return ReactionByYou, true
+		}
+		by, ok := normalizeReactionBy(rawBy)
+		if !ok || by != ReactionByYou {
+			return "", false
+		}
+		return ReactionByYou, true
+	}
+	return normalizeReactionBy(rawBy)
 }
 
 func cleanReactionNote(raw string) string {
@@ -101,15 +144,23 @@ func normalizeEntryReactions(in []EntryReaction) []EntryReaction {
 		if !ok {
 			continue
 		}
-		by, ok := normalizeReactionBy(r.By)
+		by, ok := normalizeReactionByForKind(r.By, kind)
 		if !ok {
 			continue
 		}
+		count := 0
+		if kind == ReactionClap {
+			count = clampClaps(r.Count)
+			if count <= 0 {
+				continue
+			}
+		}
 		clean := EntryReaction{
-			Kind: kind,
-			By:   by,
-			Note: cleanReactionNote(r.Note),
-			At:   r.At,
+			Kind:  kind,
+			By:    by,
+			Count: count,
+			Note:  cleanReactionNote(r.Note),
+			At:    r.At,
 		}
 		if idx, exists := idxByActor[by]; exists {
 			out[idx] = clean
@@ -127,6 +178,84 @@ func normalizeEntryReactions(in []EntryReaction) []EntryReaction {
 	return out
 }
 
+func reactionsClapCount(rs []EntryReaction) int {
+	for _, r := range rs {
+		if r.Kind == ReactionClap && r.By == ReactionByYou {
+			return clampClaps(r.Count)
+		}
+	}
+	return 0
+}
+
+func reactionsDownvoted(rs []EntryReaction) bool {
+	for _, r := range rs {
+		if r.Kind == ReactionDownvote && r.By == ReactionByYou {
+			return true
+		}
+	}
+	return false
+}
+
+// clapCount returns the effective clap count from canonical Reactions, falling
+// back to the legacy Entry.Claps field for un-normalized in-memory fixtures.
+func (e *Entry) clapCount() int {
+	if e == nil {
+		return 0
+	}
+	for _, r := range e.Reactions {
+		if r.By == ReactionByYou && isFeedbackReactionKind(r.Kind) {
+			if r.Kind == ReactionClap {
+				return clampClaps(r.Count)
+			}
+			return 0
+		}
+	}
+	return clampClaps(e.Claps)
+}
+
+// isDownvoted reports whether the human downvoted this entry from canonical
+// Reactions, falling back to legacy Entry.Downvoted for un-normalized fixtures.
+func (e *Entry) isDownvoted() bool {
+	if e == nil {
+		return false
+	}
+	for _, r := range e.Reactions {
+		if r.By == ReactionByYou && isFeedbackReactionKind(r.Kind) {
+			return r.Kind == ReactionDownvote
+		}
+	}
+	return e.Downvoted
+}
+
+// normalizeEntryFeedback folds legacy Claps / Downvoted fields into canonical
+// Reactions and clears the legacy fields so persisted rows and snapshots have
+// one single source of truth.
+func normalizeEntryFeedback(e *Entry) {
+	if e == nil {
+		return
+	}
+	rs := normalizeEntryReactions(e.Reactions)
+	hasYouFeedback := false
+	for _, r := range rs {
+		if r.By == ReactionByYou && isFeedbackReactionKind(r.Kind) {
+			hasYouFeedback = true
+			break
+		}
+	}
+	if !hasYouFeedback {
+		if claps := clampClaps(e.Claps); claps > 0 {
+			rs = append(rs, EntryReaction{Kind: ReactionClap, By: ReactionByYou, Count: claps})
+			rs = normalizeEntryReactions(rs)
+		} else if e.Downvoted {
+			rs = append(rs, EntryReaction{Kind: ReactionDownvote, By: ReactionByYou})
+			rs = normalizeEntryReactions(rs)
+		}
+	}
+	e.Reactions = rs
+	e.Claps = 0
+	e.Downvoted = false
+}
+
 func cloneEntryReactions(in []EntryReaction) []EntryReaction {
 	if len(in) == 0 {
 		return nil
@@ -136,12 +265,14 @@ func cloneEntryReactions(in []EntryReaction) []EntryReaction {
 	return cp
 }
 
-// ReactEntryOpts configures a lightweight monochrome reaction update on a chat entry.
+// ReactEntryOpts configures a lightweight reaction or feedback update on a chat entry.
 type ReactEntryOpts struct {
 	Target string // entry ID ("e42") or trigger ID ("t123" / "#t123")
-	Kind   string // ack | watching | approved (empty allowed when Remove=true)
+	Kind   string // ack | watching | approved | clap | downvote (empty allowed when Remove=true)
 	Note   string // optional short semantic hover note (<= 80 runes)
-	By     string // "collie" (default) | "you"
+	By     string // "collie" (default for stamps) | "you" (default/required for clap/downvote)
+	Delta  *int   // for clap: increment/decrement count (clamped 0..maxEntryClaps; 0 removes)
+	Count  *int   // for clap: absolute count (clamped 0..maxEntryClaps; 0 removes)
 	Toggle bool   // if true: same (by, kind) removes it; different kind switches to it
 	Remove bool   // if true: removes actor's reaction (if Kind specified, only when matching)
 }
@@ -151,6 +282,8 @@ type ReactEntryResult struct {
 	EntryID   string          `json:"entry_id"`
 	Reactions []EntryReaction `json:"reactions"`
 	SilentAck bool            `json:"silent_ack"`
+	Claps     int             `json:"claps"`
+	Downvoted bool            `json:"downvoted"`
 	Changed   bool            `json:"changed"`
 }
 
@@ -178,9 +311,10 @@ func (sp *Super) resolveReactionTargetIDLocked(raw string) (string, error) {
 	return id, nil
 }
 
-// ReactEntry sets, switches, toggles, or removes a lightweight monochrome hand-drawn
-// reaction on a chat:main entry and persists it directly to SQLite without waking the
-// router, creating triggers, adding a chat floor, or consuming tokens.
+// ReactEntry sets, switches, toggles, increments, or removes a reaction or
+// human feedback signal on a chat:main entry and persists it directly to SQLite
+// without waking the router, creating triggers, adding a chat floor, or
+// consuming tokens.
 //
 // Coexistence with SilentAck:
 //   - Setting or switching Collie's explicit reaction preserves SilentAck so the
@@ -192,10 +326,6 @@ func (sp *Super) resolveReactionTargetIDLocked(raw string) (string, error) {
 func (sp *Super) ReactEntry(opts ReactEntryOpts) (ReactEntryResult, error) {
 	if sp == nil {
 		return ReactEntryResult{}, errors.New("super not initialized")
-	}
-	by, ok := normalizeReactionBy(opts.By)
-	if !ok {
-		return ReactEntryResult{}, errInvalidReactionBy
 	}
 	kind := ""
 	if !opts.Remove {
@@ -210,6 +340,13 @@ func (sp *Super) ReactEntry(opts ReactEntryOpts) (ReactEntryResult, error) {
 		if !okKind {
 			return ReactEntryResult{}, errInvalidReactionKind
 		}
+	}
+	by, ok := normalizeReactionByForKind(opts.By, kind)
+	if !ok {
+		return ReactEntryResult{}, errInvalidReactionBy
+	}
+	if kind == ReactionClap && opts.Count != nil && *opts.Count < 0 {
+		return ReactEntryResult{}, errors.New("invalid claps: must be >= 0")
 	}
 	note := cleanReactionNote(opts.Note)
 
@@ -248,11 +385,30 @@ func (sp *Super) ReactEntry(opts ReactEntryOpts) (ReactEntryResult, error) {
 	if target == nil {
 		return ReactEntryResult{}, errEntryNotFound
 	}
-	if (target.Thread != "" && target.Thread != mainThread) || (target.Role != "user" && target.Role != "collie") {
+	if target.Thread != "" && target.Thread != mainThread {
+		if kind == ReactionClap {
+			return ReactEntryResult{}, errNotClappable
+		}
+		if kind == ReactionDownvote {
+			return ReactEntryResult{}, errNotDownvotable
+		}
+		return ReactEntryResult{}, errNotReactable
+	}
+	if isFeedbackReactionKind(kind) {
+		if target.Role != "collie" {
+			if kind == ReactionClap {
+				return ReactEntryResult{}, errNotClappable
+			}
+			return ReactEntryResult{}, errNotDownvotable
+		}
+	} else if target.Role != "user" && target.Role != "collie" {
 		return ReactEntryResult{}, errNotReactable
 	}
 
-	cur := normalizeEntryReactions(target.Reactions)
+	// Copy on stack to fold any legacy in-memory Claps/Downvoted before diffing.
+	base := *target
+	normalizeEntryFeedback(&base)
+	cur := base.Reactions
 	existIdx := -1
 	for i := range cur {
 		if cur[i].By == by {
@@ -275,6 +431,40 @@ func (sp *Super) ReactEntry(opts ReactEntryOpts) (ReactEntryResult, error) {
 		if by == ReactionByCollie && nextSilentAck && (kind == "" || kind == ReactionAck) {
 			nextSilentAck = false
 			changed = true
+		}
+
+	case kind == ReactionClap:
+		curCount := reactionsClapCount(cur)
+		nextCount := curCount
+		switch {
+		case opts.Count != nil:
+			nextCount = clampClaps(*opts.Count)
+		case opts.Delta != nil:
+			nextCount = clampClaps(curCount + *opts.Delta)
+		case opts.Toggle:
+			if curCount > 0 {
+				nextCount = 0
+			} else {
+				nextCount = 1
+			}
+		default:
+			nextCount = clampClaps(curCount + 1)
+		}
+		if nextCount <= 0 {
+			if existIdx >= 0 && next[existIdx].Kind == ReactionClap {
+				next = append(next[:existIdx], next[existIdx+1:]...)
+				changed = true
+			}
+		} else {
+			if existIdx < 0 || next[existIdx].Kind != ReactionClap || next[existIdx].Count != nextCount {
+				rec := EntryReaction{Kind: ReactionClap, By: ReactionByYou, Count: nextCount, At: now}
+				if existIdx >= 0 {
+					next[existIdx] = rec
+				} else {
+					next = append(next, rec)
+				}
+				changed = true
+			}
 		}
 
 	case opts.Toggle:
@@ -303,6 +493,8 @@ func (sp *Super) ReactEntry(opts ReactEntryOpts) (ReactEntryResult, error) {
 				EntryID:   id,
 				Reactions: cloneEntryReactions(cur),
 				SilentAck: target.SilentAck,
+				Claps:     reactionsClapCount(cur),
+				Downvoted: reactionsDownvoted(cur),
 				Changed:   false,
 			}, nil
 		}
@@ -321,6 +513,8 @@ func (sp *Super) ReactEntry(opts ReactEntryOpts) (ReactEntryResult, error) {
 			EntryID:   id,
 			Reactions: cloneEntryReactions(cur),
 			SilentAck: target.SilentAck,
+			Claps:     reactionsClapCount(cur),
+			Downvoted: reactionsDownvoted(cur),
 			Changed:   false,
 		}, nil
 	}
@@ -328,9 +522,11 @@ func (sp *Super) ReactEntry(opts ReactEntryOpts) (ReactEntryResult, error) {
 	// Copy-on-write so any concurrent JSON marshaling of a previous superView snapshot stays race-free.
 	cp := *target
 	cp.Reactions = next
+	cp.Claps = 0
+	cp.Downvoted = false
 	cp.SilentAck = nextSilentAck
 	if sp.db != nil {
-		if err := upsertEntryClapsPinned(sp.db, &cp, sp.pinnedSetLocked()); err != nil {
+		if err := upsertEntryPinned(sp.db, &cp, sp.pinnedSetLocked()); err != nil {
 			return ReactEntryResult{}, err
 		}
 		if _, pending := sp.st.offWindowAcks[id]; pending {
@@ -356,6 +552,8 @@ func (sp *Super) ReactEntry(opts ReactEntryOpts) (ReactEntryResult, error) {
 		EntryID:   id,
 		Reactions: cloneEntryReactions(next),
 		SilentAck: nextSilentAck,
+		Claps:     reactionsClapCount(next),
+		Downvoted: reactionsDownvoted(next),
 		Changed:   true,
 	}, nil
 }

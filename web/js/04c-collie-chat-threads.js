@@ -331,7 +331,7 @@
         for (let ri = 0; ri < e.reactions.length; ri++) {
           const rx = e.reactions[ri];
           if (!rx || typeof rx !== "object") continue;
-          h = fnvHashStr(h, `${rx.kind || ""}:${rx.by || ""}:${rx.note || ""}`);
+          h = fnvHashStr(h, `${rx.kind || ""}:${rx.by || ""}:${rx.count || 0}:${rx.note || ""}`);
         }
       }
       if (e.pick) {

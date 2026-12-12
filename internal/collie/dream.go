@@ -512,6 +512,7 @@ func (sp *Super) recoverActiveDream(ctx context.Context) {
 		}
 	}
 	sp.setLastDreamOutcome("recovered")
+	sp.recordDreamRun(time.Now(), "recovered", "")
 	sp.mu.Lock()
 	sp.activeDreamPending = false
 	if closed > 0 {
@@ -616,6 +617,7 @@ func (sp *Super) checkDream(ctx context.Context, live map[string]liveAgent, queu
 	if !happened {
 		sp.setLastDream(now) // a quiet day: nothing to dream about
 		sp.setLastDreamOutcome("skipped")
+		sp.recordDreamRun(now, "skipped", "")
 		return
 	}
 	if alive && a.Status == "working" && routerStale {
@@ -698,6 +700,7 @@ func (sp *Super) StartDream(ctx context.Context, reason string) error {
 					sp.setLastDream(time.Now())
 				}
 				sp.setLastDreamOutcome("failed")
+				sp.recordDreamRun(time.Now(), "failed", friendlyDreamStartError(err))
 			}
 			if !skipEnsureRouter {
 				sp.ensureRouter(context.Background())
@@ -981,7 +984,8 @@ func (sp *Super) finishDream(ctx context.Context, d *dreamRun, ok bool) {
 	log.Printf("dream memory audit (ok=%v): %s", ok, statsLine)
 	summary := ""
 	if ok {
-		sp.setLastDream(time.Now())
+		doneAt := time.Now()
+		sp.setLastDream(doneAt)
 		sp.setLastDreamOutcome("ok")
 		journal := filepath.Join(sp.routerDir(), "dreams", journalName(d.at)+".md")
 		summary = dreamSummary(journal)
@@ -989,12 +993,15 @@ func (sp *Super) finishDream(ctx context.Context, d *dreamRun, ok bool) {
 			log.Printf("dream skill updates: %v", err)
 		}
 		appendDreamVolumeStats(journal, statsLine)
+		sp.recordDreamRun(doneAt, "ok", summary)
 	} else {
+		doneAt := time.Now()
 		if d != nil && d.reason == "nightly" {
 			// Advance nightly watermark on failure too so the 3-hour window does not spin every 2 minutes.
-			sp.setLastDream(time.Now())
+			sp.setLastDream(doneAt)
 		}
 		sp.setLastDreamOutcome("failed")
+		sp.recordDreamRun(doneAt, "failed", "")
 	}
 	sp.mu.Lock()
 	sp.dream = nil
@@ -1183,24 +1190,26 @@ func (sp *Super) writeDreamInput() error {
 			who = "event"
 		}
 		var feedbackTags strings.Builder
-		if e.Role == "collie" && e.Claps > 0 {
-			fmt.Fprintf(&feedbackTags, " [claps:%d]", e.Claps)
-			cp := *e
-			applauded = append(applauded, &cp)
-		}
-		if e.Role == "collie" && e.Downvoted {
-			feedbackTags.WriteString(" [downvoted]")
-			if !downvotedSeen[e.ID] {
-				downvotedSeen[e.ID] = true
+		if e.Role == "collie" {
+			if claps := e.clapCount(); claps > 0 {
+				fmt.Fprintf(&feedbackTags, " [claps:%d]", claps)
 				cp := *e
-				downvoted = append(downvoted, &cp)
+				applauded = append(applauded, &cp)
+			}
+			if e.isDownvoted() {
+				feedbackTags.WriteString(" [downvoted]")
+				if !downvotedSeen[e.ID] {
+					downvotedSeen[e.ID] = true
+					cp := *e
+					downvoted = append(downvoted, &cp)
+				}
 			}
 		}
 		if e.Role == "user" && e.Re != nil {
 			if targetID := strings.TrimSpace(e.Re.Entry); targetID != "" {
 				cp := *e
 				correctionsByTarget[targetID] = append(correctionsByTarget[targetID], &cp)
-				if target := entryByID[targetID]; target != nil && target.Role == "collie" && target.Downvoted && !downvotedSeen[target.ID] {
+				if target := entryByID[targetID]; target != nil && target.Role == "collie" && target.isDownvoted() && !downvotedSeen[target.ID] {
 					downvotedSeen[target.ID] = true
 					tcp := *target
 					downvoted = append(downvoted, &tcp)
@@ -1216,8 +1225,8 @@ func (sp *Super) writeDreamInput() error {
 	b.WriteString(strings.Join(lines, "\n"))
 	if len(applauded) > 0 {
 		sort.SliceStable(applauded, func(i, j int) bool {
-			if applauded[i].Claps != applauded[j].Claps {
-				return applauded[i].Claps > applauded[j].Claps
+			if ci, cj := applauded[i].clapCount(), applauded[j].clapCount(); ci != cj {
+				return ci > cj
 			}
 			return applauded[i].At.After(applauded[j].At)
 		})
@@ -1226,7 +1235,7 @@ func (sp *Super) writeDreamInput() error {
 		}
 		b.WriteString("\n\n### Replies the human applauded (positive feedback signal)\n\n")
 		for _, e := range applauded {
-			fmt.Fprintf(&b, "- [claps:%d] %s: %s\n", e.Claps, e.At.Format("01-02 15:04"), clip(oneLine(e.Text), 240))
+			fmt.Fprintf(&b, "- [claps:%d] %s: %s\n", e.clapCount(), e.At.Format("01-02 15:04"), clip(oneLine(e.Text), 240))
 		}
 	}
 	if len(downvoted) > 0 {

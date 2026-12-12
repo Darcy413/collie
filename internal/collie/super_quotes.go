@@ -712,10 +712,7 @@ func (sp *Super) quoteLocked(id string) *Quote {
 	case "timer":
 		return &Quote{Who: "定时", Text: t.Text}
 	case "system":
-		if _, rKinds := timerRunTargetsForTrigger(t); len(rKinds) > 0 {
-			return &Quote{Who: "定时", Text: routineQuoteLabel(t.Ref)}
-		}
-		if isDreamSkillsTrigger(t) {
+		if len(timerIDsForTrigger(t)) > 0 || isDreamSkillsTrigger(t) {
 			return &Quote{Who: "定时", Text: routineQuoteLabel(t.Ref)}
 		}
 	case "webhook:feishu":

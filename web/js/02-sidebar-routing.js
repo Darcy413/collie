@@ -14,7 +14,7 @@
     const html = cur ? `<span class="sub-todo-ratio">${esc(ratio)}</span> · ${esc(cur)}` : `<span class="sub-todo-ratio">${esc(ratio)}</span>`;
     return { text, html };
   }
-  function itemSpec(v, workerThreadMap = null, allEntries = null, seenMap = null, opts = null) {
+  function itemSpec(v, workerThreadMap = null, allEntries = null, opts = null) {
     const isRealAgent = v.is_agent && v.name !== ROUTER;
     const supW = isRealAgent ? findWorkerForAgent(v) : null;
     const effKind = isRealAgent
@@ -65,7 +65,7 @@
     const baseCardTitle = tipMeta && tipMeta !== sumFull ? `${nmTitle} · ${tipMeta}` : nmTitle;
     const baseCardWithState = lastErr ? `${baseCardTitle} · ${stBadgeText}: ${lastErr}` : todoInfo ? `${baseCardTitle} · ${todoInfo.text}` : baseCardTitle;
     const cardTitle = ageTip ? `${baseCardWithState} · ${ageTip}` : timeTip ? `${baseCardWithState} · ${timeTip}` : baseCardWithState;
-    const herd = herdStateOf(v, seenMap);
+    const herd = herdStateOf(v);
     const herdCls = herd ? ` is-${herd}` : "";
     let dotCls = isAutoRetrying ? "dot working" : `dot ${effStatus || ""}`;
     let statusTitle = isTerminalErr && lastErr
@@ -204,72 +204,17 @@
   }
 
   const RECENT_PLAN_A_N = 3;
-  const HERD_SEEN_STORE_KEY = "planAHerdSeen";
-  const HERD_SEEN_LS_KEY = "collie." + HERD_SEEN_STORE_KEY;
-  let _herdSeenRaw = null;
-  let _herdSeenCache = null;
-  function readHerdSeenCache() {
-    let raw = null;
-    try { raw = localStorage.getItem(HERD_SEEN_LS_KEY); } catch { raw = null; }
-    if (raw == null) raw = null;
-    if (_herdSeenCache && raw === _herdSeenRaw) return _herdSeenCache;
-    let parsed = null;
-    if (raw !== null) {
-      try { parsed = JSON.parse(raw); } catch { parsed = null; }
-    }
-    _herdSeenRaw = raw;
-    _herdSeenCache = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
-    return _herdSeenCache;
-  }
-  function herdSeenMap() {
-    return { ...readHerdSeenCache() };
-  }
-  function herdPaneKey(v) {
-    return "p:" + (v?.pane_id || v?.name || "");
-  }
-  function herdSigOf(v) {
-    return `${effectiveAgentStatus(v) || ""}@${liveCreatedMs(v)}`;
-  }
   // "" for shells/router; else error|blocked|running|unread|read-done.
   // Auto-retrying workers stay calm ("running") in the sidebar until retries
   // exhaust and escalate into terminal "error".
-  function herdStateOf(v, seenMap = null) {
+  function herdStateOf(v) {
     if (!v || !v.is_agent || v.name === ROUTER) return "";
     const st = effectiveAgentStatus(v);
     if (st === "error") return "error";
     if (st === "blocked") return "blocked";
-    if (st === "done") {
-      const m = typeof seenMap === "function"
-        ? seenMap()
-        : (seenMap && typeof seenMap === "object" ? seenMap : readHerdSeenCache());
-      return m[herdPaneKey(v)] === herdSigOf(v) ? "read-done" : "unread";
-    }
+    if (st === "done") return "unread";
     if (st === "idle" || st === "gone") return "read-done";
     return "running";
-  }
-  function markHerdSeen(paneId, sig) {
-    if (!paneId) return;
-    const m = readHerdSeenCache();
-    const key = "p:" + paneId;
-    if (m[key] === sig) return;
-    const next = { ...m, [key]: sig };
-    try {
-      const raw = JSON.stringify(next);
-      localStorage.setItem(HERD_SEEN_LS_KEY, raw);
-      _herdSeenRaw = raw;
-      _herdSeenCache = next;
-    } catch {
-      _herdSeenRaw = null;
-      _herdSeenCache = null;
-    }
-  }
-  function markHerdSeenForPane(paneId) {
-    const av = (state.agents || []).find((a) => a.pane_id === paneId);
-    if (av) markHerdSeen(paneId, herdSigOf(av));
-  }
-  function markActiveHerdSeen() {
-    if (view !== "pane" || !current) return;
-    markHerdSeenForPane(current);
   }
 
   let sideRenderedOnce = false;
@@ -1868,8 +1813,8 @@
     }
     if (next !== "pane" || id !== current) disarmInterrupt("detail");
     view = next; current = next === "ext" ? null : id;
-    // Opening a pane settles its unread-done herd cue.
-    if (next === "pane" && id) markHerdSeenForPane(id);
+    // Opening a pane settles its unread-done / error cue across devices.
+    if (next === "pane" && id) markPaneSeen(id);
     liveRevealTarget = next === "pane" || (next === "ext" && !id.startsWith("h:")) ? id : null;
     if (next === "auto" && autoHashTab) {
       autoTab = autoHashTab;
@@ -1943,7 +1888,6 @@
         }
         syncCollieResizeBaseline();
         updateSuperJump();
-        if (_hasAnyTopicCursorUnread) syncTopicReadFromMainViewport({ entries: allEntries, allowDwellArm: true });
       } else if (!preferUnreadAnchor) {
         unreadAnchorApplied = true;
         renderSuper({ force: needRebuild, restore: saved });

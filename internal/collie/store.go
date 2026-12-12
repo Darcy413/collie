@@ -222,13 +222,14 @@ type RouterSwitchOption struct {
 	Effort string `json:"effort,omitempty"`
 }
 
-// EntryReaction represents one lightweight monochrome hand-drawn reaction
-// stamped on a chat entry without adding a reply floor or unread noise.
+// EntryReaction represents one lightweight reaction or feedback signal stamped
+// on a chat entry without adding a reply floor or unread noise.
 type EntryReaction struct {
-	Kind string    `json:"kind"`           // ack | watching | approved
-	By   string    `json:"by,omitempty"`   // collie (default) | you
-	Note string    `json:"note,omitempty"` // optional brief semantic hover note (<= 80 runes)
-	At   time.Time `json:"at,omitempty"`
+	Kind  string    `json:"kind"`            // ack | watching | approved | clap | downvote
+	By    string    `json:"by,omitempty"`    // collie (default for stamps) | you (for clap/downvote or human stamps)
+	Count int       `json:"count,omitempty"` // clap count (1..maxEntryClaps)
+	Note  string    `json:"note,omitempty"`  // optional brief semantic hover note (<= 80 runes)
+	At    time.Time `json:"at,omitempty"`
 }
 
 const (
@@ -293,18 +294,18 @@ type Entry struct {
 	// ClientMsgID echoes the sender's idempotency token so optimistic UI entries
 	// reconcile 1:1 with SSE snapshots even when SSE arrives before the HTTP reply.
 	ClientMsgID string `json:"client_msg_id,omitempty"`
-	// Claps records lightweight user applause on a Collie reply (0..maxEntryClaps);
-	// purely a zero-token UI/memory signal that never wakes the router or creates triggers.
-	Claps int `json:"claps,omitempty"`
-	// Downvoted records lightweight negative feedback on a Collie reply;
-	// purely a zero-token UI/memory signal that never wakes the router or creates triggers.
+	// Legacy read-compat fields folded into Reactions on normalize/load and
+	// omitted from newly persisted rows and API snapshots.
+	Claps     int  `json:"claps,omitempty"`
 	Downvoted bool `json:"downvoted,omitempty"`
 	// SilentAck marks a human message or resolved option receipt that Collie
 	// processed and chose to absorb silently without sending a visible reply.
 	SilentAck bool `json:"silent_ack,omitempty"`
-	// Reactions holds lightweight hand-drawn monochrome reactions stamped on this
-	// entry. Collie's SilentAck unifies onto the default "ack" paw reaction in
-	// the bottom-edge slot so explicit reactions and silent ack never collide.
+	// Reactions holds all lightweight reactions and feedback signals stamped on
+	// this entry (stamps: ack/watching/approved; human reply feedback:
+	// clap/downvote). Collie's SilentAck unifies onto the default "ack" paw
+	// reaction in the bottom-edge slot so explicit reactions and silent ack
+	// never collide.
 	Reactions []EntryReaction `json:"reactions,omitempty"`
 	// Optional external origin badge shown on messages pushed by external
 	// sidecars, plugins, bridges, or webhooks (e.g. "Bridge · #ops").
@@ -746,7 +747,9 @@ func convergeOrphanTimerRuns(runs []TimerRun, now time.Time, isIgnoredTrigger fu
 
 type Timer struct {
 	ID        string     `json:"id"`
-	Spec      string     `json:"spec"` // "in 30m" | "every 2h" | "daily 09:00" | "weekdays 09:00" | "weekly mon,thu 09:00" | "at 2026-11-18 09:00"
+	Builtin   bool       `json:"builtin,omitempty"` // true for official built-in timers (id = "builtin:<kind>")
+	Kind      string     `json:"kind,omitempty"`    // official built-in kind: morning_brief | weekly_review | stale_follow | proactive_checkin | dream
+	Spec      string     `json:"spec"`              // "in 30m" | "every 2h" | "daily 09:00" | "weekdays 09:00" | "weekly mon,thu 09:00" | "at 2026-11-18 09:00"
 	Thread    string     `json:"thread"`
 	Target    string     `json:"target,omitempty"` // worker name; empty = router
 	Topic     string     `json:"topic,omitempty"`
@@ -757,6 +760,11 @@ type Timer struct {
 	Owner     string     `json:"owner,omitempty"`
 	FireCount int        `json:"fire_count,omitempty"`
 	Runs      []TimerRun `json:"runs,omitempty"`
+	// Built-in timer bookkeeping stored directly on the unified Timer row.
+	LastDate        string     `json:"last_date,omitempty"`
+	LastOutcome     string     `json:"last_outcome,omitempty"`
+	LastTriggeredAt *time.Time `json:"last_triggered_at,omitempty"`
+	StandingKeys    []string   `json:"standing_keys,omitempty"`
 }
 
 // EngineLaunchOverride customizes the launch command, static args, environment,
@@ -935,6 +943,7 @@ type State struct {
 	PendingIDs      []string           `json:"pending_ids,omitempty"`
 	LastReadEntryID string             `json:"last_read_entry_id,omitempty"`
 	Timers          []*Timer           `json:"timers"`
+	BuiltinTimers   map[string]*Timer  `json:"builtin_timers,omitempty"`
 	Settings        Settings           `json:"settings"`
 }
 
@@ -959,10 +968,11 @@ func defaultSettings(home string) Settings {
 
 func defaultState(home string) *State {
 	return &State{
-		Threads:   map[string]*Thread{},
-		Workers:   map[string]*Worker{},
-		Dismissed: map[string]bool{},
-		Settings:  defaultSettings(home),
+		Threads:       map[string]*Thread{},
+		Workers:       map[string]*Worker{},
+		Dismissed:     map[string]bool{},
+		BuiltinTimers: map[string]*Timer{},
+		Settings:      defaultSettings(home),
 	}
 }
 

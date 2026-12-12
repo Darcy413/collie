@@ -632,7 +632,7 @@ const ctx = vm.createContext({
       return { ok: true, status: 200, headers: { get: () => null }, json: async () => ({ ok: true, entry: "e" + (++saySeq) }) };
     }
     if (u === "/api/chat/read") return { ok: true, status: 200, headers: { get: () => null }, json: async () => ({ ok: true }) };
-    if (u === "/api/chat/clap") return { ok: true, status: 200, headers: { get: () => null }, json: async () => ({ ok: true, entry_id: body?.entry_id, claps: 3 }) };
+    if (u === "/api/super/react" || u === "/api/chat/clap") return { ok: true, status: 200, headers: { get: () => null }, json: async () => ({ ok: true, entry_id: body?.entry_id, reactions: [{ kind: "clap", by: "you", count: 3 }], claps: 3 }) };
     if (u.startsWith("/api/super/earlier")) {
       return { ok: true, status: 200, headers: { get: () => null }, json: async () => ({ entries: [{ id: "e0", role: "collie", text: "更早的历史消息", at: "2026-11-28T07:00:00Z" }], more: false }) };
     }

@@ -381,11 +381,11 @@ function createHarness(label, appSrc, opts = {}) {
     "  setReadCursorId: (id) => { readCursorId = id || ''; serverReadCursorId = id || ''; },",
     "  setLiveSSEHealthy: () => { liveEv = { readyState: 1, close() {} }; lastSSEActivityAt = Date.now(); },",
     "  isUserRecentlyActive: () => isUserRecentlyActive(),",
-    "  getState: () => ({ readCursorId, serverReadCursorId, sessionUnreadMarkerId, lastUserActiveAt, topicDwellCount: _topicDwellTimers.size }),",
+    "  getState: () => ({ readCursorId, serverReadCursorId, sessionUnreadMarkerId, lastUserActiveAt }),",
     "  isTopicUnread: (rootId) => {",
     "    const info = computeReplyThreads(allKnownEntries());",
     "    const th = info.allThreads.get(rootId);",
-    "    return th ? { cursor: isTopicCursorUnread(th), visual: isTopicVisuallyUnread(th) } : null;",
+    "    return th ? { cursor: isTopicUnread(th), visual: isTopicVisuallyUnread(th) } : null;",
     "  },",
     "};",
   ].join("\n");
@@ -469,7 +469,6 @@ async function runSuite(label, appSrc) {
     assert.equal(H.readCalls.length, 0, label + " [1]: idle bottom tab must send 0 /api/chat/read requests");
     assert.equal(H.hasUnreadSep(), true, label + " [1]: #unread-sep divider must render for AFK unread");
     assert.equal(H.unreadSepId(), "e4", label + " [1]: #unread-sep must mark first AFK unread e4");
-    assert.equal(H.T.getState().topicDwellCount, 0, label + " [1]: idle bottom tab must NOT arm topic dwell timer");
     assert.equal(H.T.isTopicUnread("e1")?.cursor, true, label + " [1]: topic stays cursor-unread while idle");
     assert.equal(H.T.isTopicUnread("e1")?.visual, true, label + " [1]: topic stays visually-unread while idle");
     const { activeHtml, historyHtml } = H.splitSections();
@@ -485,23 +484,20 @@ async function runSuite(label, appSrc) {
     assert.equal(H.T.getState().readCursorId, "e3", label + " [1]: wheel up must NOT schedule bottom read");
     assert.equal(H.readCalls.length, 0, label + " [1]: wheel up must NOT POST /api/chat/read");
 
-    // Go idle again (>45s), then real pointerdown resumes passive read: 450ms main cursor, 1.4s topic dwell -> stays in active cooling area!
+    // Go idle again (>45s), then real pointerdown resumes passive read: 450ms advances server watermark & clears topic unread -> stays in active cooling area!
     H.advanceTime(46000);
     H.dispatchDoc("pointerdown");
     H.advanceTime(500);
     assert.equal(H.T.getState().readCursorId, "e4", label + " [1]: pointerdown resumes 450ms main cursor advancement");
     assert.equal(H.readCalls.length, 1, label + " [1]: pointerdown triggers /api/chat/read after 450ms");
-    assert.equal(H.T.isTopicUnread("e1").visual, true, label + " [1]: topic stays visually unread until 1.4s dwell completes");
-
-    H.advanceTime(1000);
-    assert.equal(H.T.isTopicUnread("e1")?.cursor, false, label + " [1]: topic clears cursor-unread after 1.4s dwell");
-    assert.equal(H.T.isTopicUnread("e1")?.visual, false, label + " [1]: topic clears visually-unread after 1.4s dwell");
+    assert.equal(H.T.isTopicUnread("e1")?.cursor, false, label + " [1]: topic clears cursor-unread in lockstep with read watermark");
+    assert.equal(H.T.isTopicUnread("e1")?.visual, false, label + " [1]: topic clears visually-unread in lockstep with read watermark");
     const afterRead = H.splitSections();
     assert.ok(afterRead.activeHtml.includes('data-th-pick="e1"'), label + " [1]: freshly read formed topic stays in active section during 30m cooling buffer");
     assert.ok(H.rowOf("e1").includes('class="th-pop-dot is-idle"') && !H.rowOf("e1").includes('data-th-unread="1"'), label + " [1]: cooled topic renders quiet idle dot");
   }
 
-  // ── 2) Active user chatting: no 0ms visual suppression; 1.4s dwell clears unread and keeps topic in active zone ──
+  // ── 2) Active user chatting: 450ms deferred read advances server watermark & clears topic unread while keeping topic in active zone ──
   {
     const H = createHarness(label + " [active-chat-dwell]", appSrc);
     const tsMinAgo = (m) => new Date(H.now() - m * 60000).toISOString();
@@ -529,26 +525,15 @@ async function runSuite(label, appSrc) {
     H.T.setSup({ router: { status: "idle", alive: true }, last_read_entry_id: "e12", entries: withReply, workers: [], pending: [] });
     H.T.renderSuper();
 
-    // At 0ms (same frame): NO 0ms suppression! Topic must be visibly unread while 1.4s dwell is armed.
-    assert.equal(H.T.getState().topicDwellCount, 1, label + " [2]: active user arms 1.4s topic dwell timer");
-    assert.equal(H.T.isTopicUnread("e10")?.cursor, true, label + " [2]: topic is cursor-unread at 0ms");
-    assert.equal(H.T.isTopicUnread("e10")?.visual, true, label + " [2]: topic is NOT visually suppressed at 0ms");
-    assert.ok(H.rowOf("e10").includes('data-th-unread="1"') && H.rowOf("e10").includes('class="th-pop-cue is-unread"'), label + " [2]: topic shows unread dot and cue before 1.4s dwell");
-
-    // At 600ms (> 450ms main debounce, < 1400ms topic dwell): main cursor advances, topic still waits for dwell.
+    // At 600ms (> 450ms main debounce): main cursor advances, /api/chat/read fires, and topic clears unread in lockstep while staying in active section!
     H.advanceTime(600);
     assert.equal(H.T.getState().readCursorId, "e13", label + " [2]: main readCursorId advances after 450ms while user is active");
     assert.equal(H.readCalls.length, 1, label + " [2]: /api/chat/read called once after 450ms");
-    assert.equal(H.T.isTopicUnread("e10").visual, true, label + " [2]: topic stays unread at 600ms (< 1400ms)");
-
-    // At 1500ms (> 1400ms): topic clears unread, persists cursor, switches to quiet is-idle dot, and stays in active section!
-    H.advanceTime(900);
-    assert.equal(H.T.isTopicUnread("e10")?.cursor, false, label + " [2]: topic clears cursor-unread after 1.4s dwell");
-    assert.equal(H.T.isTopicUnread("e10")?.visual, false, label + " [2]: topic clears visually-unread after 1.4s dwell");
-    const persisted = JSON.parse(H.storage.get("collie.topicRead") || "null");
-    assert.equal(persisted?.topics?.["t:构建脚本检查"]?.id, "e13", label + " [2]: topic read cursor e13 persisted after 1.4s dwell");
+    assert.equal(H.T.isTopicUnread("e10")?.cursor, false, label + " [2]: topic clears cursor-unread with server watermark");
+    assert.equal(H.T.isTopicUnread("e10")?.visual, false, label + " [2]: topic clears visually-unread with server watermark");
+    assert.equal(H.storage.get("collie.topicRead"), undefined, label + " [2]: legacy local collie.topicRead is never written");
     const sec = H.splitSections();
-    assert.ok(sec.activeHtml.includes('data-th-pick="e10"'), label + " [2]: formed topic stays in active section after dwell clears unread");
+    assert.ok(sec.activeHtml.includes('data-th-pick="e10"'), label + " [2]: formed topic stays in active section after read clears unread");
     assert.ok(!sec.historyHtml.includes('data-th-pick="e10"'), label + " [2]: formed topic must NOT immediately drop into history");
     assert.ok(H.rowOf("e10").includes('class="th-pop-dot is-idle"') && !H.rowOf("e10").includes("th-pop-cue"), label + " [2]: cooled active topic uses quiet is-idle dot without cue");
     assert.equal(H.getEl("#open-notes-dot").hidden, true, label + " [2]: cooled active topic does NOT light collapsed notebook dot");
@@ -601,7 +586,6 @@ async function runSuite(label, appSrc) {
     assert.equal(H.T.isUserRecentlyActive(), false, label + " [3/" + interactEv + "]: returning to visible+focus without interaction stays inactive");
     assert.equal(H.T.getState().readCursorId, "e22", label + " [3/" + interactEv + "]: visible+focus alone must NOT advance main readCursorId");
     assert.equal(H.readCalls.length, 0, label + " [3/" + interactEv + "]: visible+focus alone must NOT POST /api/chat/read");
-    assert.equal(H.T.getState().topicDwellCount, 0, label + " [3/" + interactEv + "]: visible+focus alone must NOT arm topic dwell");
     assert.equal(H.T.isTopicUnread("e20")?.cursor, true, label + " [3/" + interactEv + "]: topic remains cursor-unread until first real interaction");
     assert.equal(H.T.isTopicUnread("e20")?.visual, true, label + " [3/" + interactEv + "]: topic remains visually-unread until first real interaction");
 
@@ -611,19 +595,14 @@ async function runSuite(label, appSrc) {
     H.advanceTime(500);
     assert.equal(H.T.getState().readCursorId, "e23", label + " [3/" + interactEv + "]: main readCursorId advances 450ms after " + interactEv);
     assert.equal(H.readCalls.length, 1, label + " [3/" + interactEv + "]: /api/chat/read fires once after " + interactEv);
-    H.advanceTime(1000);
-    assert.equal(H.T.isTopicUnread("e20")?.cursor, false, label + " [3/" + interactEv + "]: topic clears cursor-unread 1.4s after " + interactEv);
-    assert.equal(H.T.isTopicUnread("e20")?.visual, false, label + " [3/" + interactEv + "]: topic clears visually-unread 1.4s after " + interactEv);
+    assert.equal(H.T.isTopicUnread("e20")?.cursor, false, label + " [3/" + interactEv + "]: topic clears cursor-unread with read watermark");
+    assert.equal(H.T.isTopicUnread("e20")?.visual, false, label + " [3/" + interactEv + "]: topic clears visually-unread with read watermark");
     assert.ok(H.splitSections().activeHtml.includes('data-th-pick="e20"'), label + " [3/" + interactEv + "]: read topic stays in active section during cooling buffer");
   }
 
   // ── 4) 30m cooling buffer: 5m formed stays active (quiet is-idle), 35m formed sinks to history, 2m stub sinks to history, priority order preserved ──
   {
-    const baseNow = Date.parse("2026-12-09T10:00:00.000Z");
-    const coolingStorage = new Map();
-    // Seed topicRead base at e69 so ONLY e72 (未读话题) is unread.
-    coolingStorage.set("collie.topicRead", JSON.stringify({ v: 1, base: { id: "e69", n: 69, at: baseNow - 25 * 60000 }, topics: {} }));
-    const H = createHarness(label + " [cooling-30m]", appSrc, { storage: coolingStorage });
+    const H = createHarness(label + " [cooling-30m]", appSrc);
     const tsMinAgo = (m) => new Date(H.now() - m * 60000).toISOString();
     const coolingEntries = [
       // Tier 0: stuck worker (-40m)
@@ -700,10 +679,7 @@ async function runSuite(label, appSrc) {
 
   // ── 4b) Standalone cooling lifecycle: 5m stays in active with zero attention dots; advancing +26m (now 31m > 30m) sinks naturally without entry changes ──
   {
-    const baseNow = Date.parse("2026-12-09T10:00:00.000Z");
-    const soloStorage = new Map();
-    soloStorage.set("collie.topicRead", JSON.stringify({ v: 1, base: { id: "e99", n: 99, at: baseNow }, topics: {} }));
-    const H = createHarness(label + " [cooling-life]", appSrc, { storage: soloStorage });
+    const H = createHarness(label + " [cooling-life]", appSrc);
     const tsMinAgo = (m) => new Date(H.now() - m * 60000).toISOString();
     const soloEntries = [
       { id: "e80", role: "user", text: "收尾核对", at: tsMinAgo(8), topic: "冷却生命周期话题" },

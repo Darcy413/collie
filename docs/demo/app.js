@@ -4012,14 +4012,32 @@
   });
   syncAnimPowerState();
 
-  // Mark finished pane seen across devices.
+  // Mark finished or errored pane seen across devices via server /api/seen.
   const seenAt = new Map();
-  function markSeen(v) {
-    if (v.status !== "done" || document.hidden || Date.now() - (seenAt.get(v.pane_id) || 0) < 3000) return;
-    seenAt.set(v.pane_id, Date.now());
-    api("/api/seen", { body: { pane: v.pane_id } }).catch(() => {});
+  function markPaneSeen(paneId) {
+    if (!paneId || document.hidden) return;
+    const av = (state.agents || []).find((a) => a.pane_id === paneId);
+    if (!av) return;
+    const st = effectiveAgentStatus(av);
+    if (st !== "done" && st !== "error") return;
+    if (st === "error" && av.seen) return;
+    if (st === "done") {
+      if (av.status === "done") av.status = "idle";
+      const supW = findWorkerForAgent(av);
+      if (supW && supW.status === "done") supW.status = "idle";
+    } else if (st === "error") {
+      av.seen = true;
+    }
+    const now = Date.now();
+    if (now - (seenAt.get(paneId) || 0) < 3000) return;
+    seenAt.set(paneId, now);
+    api("/api/seen", { body: { pane: paneId } }).catch(() => {});
   }
-  document.addEventListener("visibilitychange", () => { if (view === "pane" && find(current)) markSeen(find(current)); });
+  function markSeen(v) {
+    if (!v || !v.pane_id) return;
+    markPaneSeen(v.pane_id);
+  }
+  document.addEventListener("visibilitychange", () => { if (view === "pane" && current) markPaneSeen(current); });
 
   // ───────────────────────────── browser notifications (Collie replies + agents)
   const entryIdNum = (id) => {
@@ -4602,11 +4620,33 @@
     if (c >= MAX_CLAPS) return tx("clap.fullAria", "已赞满 {n} 次，右键或长按清零", { n: c });
     return tx("clap.countAria", "已点赞 {n} 次，再次点击可累加，右键或长按清零", { n: c });
   };
+  function entryFeedbackReaction(entry) {
+    const rs = entry?.reactions;
+    if (!Array.isArray(rs)) return null;
+    for (let i = 0; i < rs.length; i++) {
+      const r = rs[i];
+      if (!r || typeof r !== "object") continue;
+      if ((r.by === "you" || !r.by) && (r.kind === "clap" || r.kind === "downvote")) return r;
+    }
+    return null;
+  }
+  function entryClaps(entry) {
+    if (!entry || typeof entry !== "object") return 0;
+    const fb = entryFeedbackReaction(entry);
+    if (fb) return fb.kind === "clap" ? clampClaps(fb.count) : 0;
+    return clampClaps(entry.claps);
+  }
+  function entryDownvoted(entry) {
+    if (!entry || typeof entry !== "object") return false;
+    const fb = entryFeedbackReaction(entry);
+    if (fb) return fb.kind === "downvote";
+    return !!entry.downvoted;
+  }
   function serverClapsOf(id, entry = null) {
-    if (entry && typeof entry.claps === "number") return clampClaps(entry.claps);
+    if (entry && typeof entry === "object") return entryClaps(entry);
     if (!id) return 0;
     const hit = findChatEntryById(id);
-    return clampClaps(hit?.claps);
+    return entryClaps(hit);
   }
   function effectiveClaps(id, entry = null) {
     if (!id) return 0;
@@ -4625,7 +4665,7 @@
     if (!clapPending.size) return;
     const byId = new Map();
     for (const e of entries || []) {
-      if (e?.id) byId.set(e.id, clampClaps(e.claps));
+      if (e?.id) byId.set(e.id, entryClaps(e));
     }
     const now = Date.now();
     for (const [id, st] of clapPending) {
@@ -4637,8 +4677,18 @@
       }
     }
   }
+  function updateOlderEntryReactions(id, reactions) {
+    if (!id || !Array.isArray(reactions)) return;
+    patchHistoryEntryField(id, { reactions, claps: 0, downvoted: false });
+  }
   function updateOlderEntryClaps(id, count) {
-    patchHistoryEntryField(id, { claps: clampClaps(count) });
+    const hit = findChatEntryById(id);
+    const keep = Array.isArray(hit?.reactions)
+      ? hit.reactions.filter((r) => !(r && (r.by === "you" || !r.by) && (r.kind === "clap" || r.kind === "downvote")))
+      : [];
+    const c = clampClaps(count);
+    if (c > 0) keep.push({ kind: "clap", by: "you", count: c });
+    updateOlderEntryReactions(id, keep);
   }
   // ─── Main chat micro-motion helpers (compositor-only, reduced-motion aware) ───
   const SUPER_ANIM_MAX_KEYS = 800;
@@ -4830,17 +4880,17 @@
     if (st.inflight && !keepalive) return;
     let payload = null;
     if (st.reset) {
-      payload = { entry_id: id, reset: true };
+      payload = { entry_id: id, kind: "clap", by: "you", remove: true };
       st.reset = false;
       st.pendingDelta = 0;
     } else if (st.pendingDelta !== 0) {
-      payload = { entry_id: id, delta: st.pendingDelta };
+      payload = { entry_id: id, kind: "clap", by: "you", delta: st.pendingDelta };
       st.pendingDelta = 0;
     }
     if (!payload) return;
     if (keepalive && typeof fetch === "function") {
       try {
-        fetch("/api/chat/clap", {
+        fetch("/api/super/react", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           credentials: "same-origin",
@@ -4852,10 +4902,14 @@
     }
     st.inflight = true;
     try {
-      const res = await api("/api/chat/clap", { body: payload });
-      const srvClaps = clampClaps(res?.claps);
-      updateOlderEntryClaps(id, srvClaps);
-      if (srvClaps > 0) updateOlderEntryDownvoted(id, false);
+      const res = await api("/api/super/react", { body: payload });
+      const srvClaps = entryClaps(res);
+      if (Array.isArray(res?.reactions)) {
+        updateOlderEntryReactions(id, res.reactions);
+      } else {
+        updateOlderEntryClaps(id, srvClaps);
+        if (srvClaps > 0) updateOlderEntryDownvoted(id, false);
+      }
       if (clapPending.get(id) === st) {
         if (!st.reset && st.pendingDelta === 0) {
           st.display = srvClaps;
@@ -4974,10 +5028,10 @@
     return tx("downvote.aria", "给这条回复点踩");
   }
   function serverDownvotedOf(id, entry = null) {
-    if (entry && typeof entry.downvoted === "boolean") return entry.downvoted;
+    if (entry && typeof entry === "object") return entryDownvoted(entry);
     if (!id) return false;
     const hit = findChatEntryById(id);
-    return !!hit?.downvoted;
+    return entryDownvoted(hit);
   }
   function effectiveDownvoted(id, entry = null) {
     if (!id) return false;
@@ -5000,7 +5054,7 @@
     if (!downvotePending.size) return;
     const byId = new Map();
     for (const e of entries || []) {
-      if (e?.id) byId.set(e.id, !!e.downvoted);
+      if (e?.id) byId.set(e.id, entryDownvoted(e));
     }
     const now = Date.now();
     for (const [id, st] of downvotePending) {
@@ -5013,7 +5067,12 @@
     }
   }
   function updateOlderEntryDownvoted(id, downvoted) {
-    patchHistoryEntryField(id, { downvoted: !!downvoted });
+    const hit = findChatEntryById(id);
+    const keep = Array.isArray(hit?.reactions)
+      ? hit.reactions.filter((r) => !(r && (r.by === "you" || !r.by) && (r.kind === "clap" || r.kind === "downvote")))
+      : [];
+    if (downvoted) keep.push({ kind: "downvote", by: "you" });
+    updateOlderEntryReactions(id, keep);
   }
   function setDownvoteNoteVisibility(noteBtn, show, opts = null) {
     if (!noteBtn) return;
@@ -5147,10 +5206,12 @@
     if (st.inflight && !keepalive) return;
     const desired = !!st.desired;
     st.dirty = false;
-    const payload = { entry_id: id, downvoted: desired };
+    const payload = desired
+      ? { entry_id: id, kind: "downvote", by: "you" }
+      : { entry_id: id, kind: "downvote", by: "you", remove: true };
     if (keepalive && typeof fetch === "function") {
       try {
-        fetch("/api/chat/downvote", {
+        fetch("/api/super/react", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           credentials: "same-origin",
@@ -5162,11 +5223,19 @@
     }
     st.inflight = true;
     try {
-      const res = await api("/api/chat/downvote", { body: payload });
-      const srvDownvoted = typeof res?.downvoted === "boolean" ? res.downvoted : desired;
-      const srvClaps = typeof res?.claps === "number" ? clampClaps(res.claps) : null;
-      updateOlderEntryDownvoted(id, srvDownvoted);
-      if (srvClaps !== null) updateOlderEntryClaps(id, srvClaps);
+      const res = await api("/api/super/react", { body: payload });
+      const srvDownvoted = Array.isArray(res?.reactions)
+        ? entryDownvoted(res)
+        : (typeof res?.downvoted === "boolean" ? res.downvoted : desired);
+      const srvClaps = Array.isArray(res?.reactions)
+        ? entryClaps(res)
+        : (typeof res?.claps === "number" ? clampClaps(res.claps) : null);
+      if (Array.isArray(res?.reactions)) {
+        updateOlderEntryReactions(id, res.reactions);
+      } else {
+        updateOlderEntryDownvoted(id, srvDownvoted);
+        if (srvClaps !== null) updateOlderEntryClaps(id, srvClaps);
+      }
       if (downvotePending.get(id) === st) {
         if (!st.dirty) {
           st.display = srvDownvoted;
@@ -5322,7 +5391,6 @@
     }
   }
   function prepareReloadForUpdate() {
-    if (clearAllTopicDwellTimers(true) && thPopList) renderCollieThreadsMenu();
     if (pendingReadDeferCursor) cancelPendingChatRead();
     try {
       if (typeof sessionStorage !== "undefined") {
@@ -5402,6 +5470,7 @@
     } else if (srvN > prevReadN && skippedUnreadReturn && computeUnreadInfo(entries, readCursorId).count === 0) {
       skippedUnreadReturn = null;
     }
+    pruneSessionReadEntryIds(effectiveReadCursorNum());
   }
   function sendChatReadNow(entryId, keepalive = false) {
     const id = String(entryId || "").trim();
@@ -5425,16 +5494,14 @@
       })
       .catch(() => {});
   }
-  function applyPendingReadCursor(entryId) {
+  function applyPendingReadCursor(entryId, skipThreadsRender = false) {
     const id = String(entryId || "").trim();
     const n = entryIdNum(id);
     if (n > entryIdNum(readCursorId)) {
       readCursorId = id;
       store.set(CHAT_READ_KEY, id);
-      if (_hasAnyTopicCursorUnread) {
-        _topicReadGen++;
-        if (thPopList) renderCollieThreadsMenu();
-      }
+      pruneSessionReadEntryIds(n);
+      if (!skipThreadsRender && thPopList) renderCollieThreadsMenu();
     }
   }
   function cancelPendingChatRead() {
@@ -5465,7 +5532,7 @@
     if (n <= 0) return;
     const deferCursor = !!opts.deferCursor && !opts.immediate;
     const allowVisibleTail = !!opts.allowVisibleTail;
-    if (!deferCursor) applyPendingReadCursor(id);
+    if (!deferCursor) applyPendingReadCursor(id, !!opts.skipThreadsRender);
     const targetId = deferCursor
       ? (n > entryIdNum(readCursorId) ? id : readCursorId)
       : readCursorId;
@@ -5504,306 +5571,165 @@
         if (isMainChatObscuredForRead(true) || updateReloadPassiveReadPaused || !isUserRecentlyActive() || skippedUnreadReturn || !inReadZone) {
           return;
         }
-        applyPendingReadCursor(sendId);
+        applyPendingReadCursor(sendId, true);
         updateSuperJump();
         renderSide();
-        if (_hasAnyTopicCursorUnread && thPopList) renderCollieThreadsMenu();
+        if (thPopList) renderCollieThreadsMenu();
       }
       sendChatReadNow(sendId, false);
     }, opts.delay ?? CHAT_READ_DEBOUNCE_MS);
   }
 
-  const TOPIC_READ_STORE_KEY = "topicRead";
-  const TOPIC_READ_MAX_KEYS = 200;
-  const TOPIC_READ_DWELL_MS = 1400;
-  const TOPIC_UNREAD_DECAY_MS = 4 * 60 * 60 * 1000;
-  let _topicReadLoaded = false;
-  let _topicReadState = null; // { v: 1, base: { id, n, at }, topics: { [key]: { id, n, at } } }
-  let _topicReadGen = 0;
-  let _hasAnyTopicCursorUnread = false;
-  let _lastTopicScanKey = "";
-  const _topicInViewEntryIds = new Set();
-  const _topicDwellTimers = new Map(); // entryId -> timerId
-
-  function entryIdPrefix(id) {
-    if (!id) return "";
-    const s = String(id);
-    let i = 0;
-    while (i < s.length) {
-      const c = s.charCodeAt(i);
-      if ((c >= 65 && c <= 90) || (c >= 97 && c <= 122)) i++;
-      else break;
-    }
-    return i > 0 ? s.slice(0, i) : "";
-  }
-  function topicMarkOf(e) {
-    if (!e || !e.id) return null;
-    const id = String(e.id);
-    return { id, n: entryIdNum(id), at: +new Date(e.at) || 0 };
-  }
-  function isTopicMarkAfter(a, b) {
-    if (!a || !a.id) return false;
-    if (!b || !b.id) return true;
-    if (a.id === b.id) return false;
-    const pa = entryIdPrefix(a.id), pb = entryIdPrefix(b.id);
-    if (a.n > 0 && b.n > 0 && pa === pb) return a.n > b.n;
-    if (a.at !== b.at) return a.at > b.at;
-    if (a.n !== b.n) return a.n > b.n;
-    return a.id > b.id;
-  }
-  function maxTopicMarkOf(entries) {
-    let best = null;
-    for (let i = 0; i < (entries || []).length; i++) {
-      const m = topicMarkOf(entries[i]);
-      if (m && (!best || isTopicMarkAfter(m, best))) best = m;
-    }
-    return best;
-  }
-  function normTopicMark(raw) {
-    if (!raw || typeof raw !== "object" || typeof raw.id !== "string" || !raw.id) return null;
-    const id = raw.id.trim();
-    if (!id) return null;
-    return { id, n: Number(raw.n) || entryIdNum(id), at: Number(raw.at) || 0 };
-  }
-  function loadTopicReadState() {
-    if (_topicReadLoaded) return _topicReadState;
-    _topicReadLoaded = true;
-    const raw = store.get(TOPIC_READ_STORE_KEY, null);
-    if (!raw || typeof raw !== "object" || raw.v !== 1) return null;
-    const base = raw.base === null ? { id: "", n: 0, at: 0 } : (normTopicMark(raw.base) || { id: "", n: 0, at: 0 });
-    const topics = {};
-    if (raw.topics && typeof raw.topics === "object") {
-      for (const [k, v] of Object.entries(raw.topics)) {
-        if (!k || typeof k !== "string") continue;
-        const m = normTopicMark(v);
-        if (m) topics[k] = m;
-      }
-    }
-    _topicReadState = { v: 1, base, topics };
-    return _topicReadState;
-  }
-  function persistTopicReadState() {
-    if (!_topicReadState) return;
-    const keys = Object.keys(_topicReadState.topics);
-    if (keys.length > TOPIC_READ_MAX_KEYS) {
-      keys.sort((a, b) => (isTopicMarkAfter(_topicReadState.topics[a], _topicReadState.topics[b]) ? 1 : -1));
-      const drop = keys.length - TOPIC_READ_MAX_KEYS;
-      for (let i = 0; i < drop; i++) delete _topicReadState.topics[keys[i]];
-    }
-    store.set(TOPIC_READ_STORE_KEY, _topicReadState);
-  }
-  function clearTopicDwellTimer(entryId) {
-    if (!entryId) return;
-    const tid = _topicDwellTimers.get(entryId);
-    if (tid) {
-      clearTimeout(tid);
-      _topicDwellTimers.delete(entryId);
-    }
-  }
-  function clearAllTopicDwellTimers(dropInView = false) {
-    for (const tid of _topicDwellTimers.values()) clearTimeout(tid);
-    _topicDwellTimers.clear();
-    if (dropInView && _topicInViewEntryIds.size > 0) {
-      _topicInViewEntryIds.clear();
-      _topicReadGen++;
-      return true;
-    }
-    return false;
-  }
-  function ensureTopicReadSeeded(entries) {
-    loadTopicReadState();
-    const list = Array.isArray(entries) ? entries : [];
-    const maxMark = maxTopicMarkOf(list);
-    if (!_topicReadState) {
-      if (maxMark) {
-        _topicReadState = { v: 1, base: maxMark, topics: {} };
-        persistTopicReadState();
-        _topicReadGen++;
-      } else if (liveSuperSynced) {
-        _topicReadState = { v: 1, base: { id: "", n: 0, at: 0 }, topics: {} };
-        persistTopicReadState();
-        _topicReadGen++;
-      }
-      return _topicReadState;
-    }
-    // Reset if hub numeric IDs restarted below base.
-    const b = _topicReadState.base;
-    if (maxMark && b?.id && entryIdPrefix(b.id) === "e" && entryIdPrefix(maxMark.id) === "e" && b.n > 0 && maxMark.n > 0 && b.n > maxMark.n) {
-      _topicReadState = { v: 1, base: maxMark, topics: {} };
-      clearAllTopicDwellTimers(true);
-      persistTopicReadState();
-      _topicReadGen++;
-    }
-    return _topicReadState;
-  }
-  function topicPrimaryKey(th) {
-    if (!th) return "";
-    if (th.topicKey) return "t:" + th.topicKey;
-    if (th.rootId) return "r:" + th.rootId;
-    return "";
-  }
-  function topicExplicitCursor(th) {
-    const topics = _topicReadState?.topics;
-    if (!topics || !th) return null;
-    let best = null;
-    const k1 = th.topicKey ? ("t:" + th.topicKey) : "";
-    const k2 = th.rootId ? ("r:" + th.rootId) : "";
-    if (k1 && topics[k1]) best = topics[k1];
-    if (k2 && topics[k2] && (!best || isTopicMarkAfter(topics[k2], best))) best = topics[k2];
-    return best;
-  }
-  function topicEffectiveCursor(th) {
-    if (!_topicReadState) return null;
-    let best = _topicReadState.base?.id ? _topicReadState.base : null;
-    const exp = topicExplicitCursor(th);
-    if (exp && (!best || isTopicMarkAfter(exp, best))) best = exp;
-    return best;
-  }
   function topicLatestUnreadCandidate(th) {
     const list = th?.list;
-    if (!Array.isArray(list) || !list.length) return null;
-    for (let i = list.length - 1; i >= 0; i--) {
-      const m = list[i];
-      if (!m) continue;
-      if (m.role === "user") return null;
-      if (m.role === "collie" && m.id && !isHiddenSuperEntry(m)) return m;
+    if (Array.isArray(list) && list.length) {
+      for (let i = list.length - 1; i >= 0; i--) {
+        const m = list[i];
+        if (!m) continue;
+        if (m.role === "user") return null;
+        if (m.role === "collie" && m.id && !isHiddenSuperEntry(m)) return m;
+      }
+      return null;
     }
+    const latest = th?.latest;
+    if (latest && latest.role === "collie" && latest.id && !isHiddenSuperEntry(latest)) return latest;
     return null;
   }
-  function isEntryAfterMainReadCursor(cand) {
-    if (!cand?.id || !readCursorId) return false;
-    const candId = String(cand.id);
-    const curId = String(readCursorId);
-    if (candId === curId) return false;
-    const cn = entryIdNum(candId), rn = entryIdNum(curId);
-    if (cn > 0 && rn > 0 && entryIdPrefix(candId) === entryIdPrefix(curId)) {
-      return cn > rn;
+  // In-memory only: tracks out-of-order topic reads ahead of the monotonic
+  // server watermark so clicking Topic B never skips unread Topic A.
+  const _sessionReadEntryIds = new Set();
+  function pruneSessionReadEntryIds(cursorN = effectiveReadCursorNum()) {
+    if (cursorN <= 0 || !_sessionReadEntryIds.size) return;
+    for (const id of _sessionReadEntryIds) {
+      if (entryIdNum(id) <= cursorN) _sessionReadEntryIds.delete(id);
     }
-    return false;
   }
-  function isTopicCursorUnread(th) {
-    if (!_topicReadState) return false;
+  function effectiveReadCursorNum() {
+    return Math.max(entryIdNum(readCursorId), entryIdNum(serverReadCursorId));
+  }
+  function isTopicUnread(th, topic = null) {
     const cand = topicLatestUnreadCandidate(th);
-    if (!cand) return false;
-    const candMark = topicMarkOf(cand);
-    if (!candMark) return false;
-    if (!isTopicMarkAfter(candMark, topicEffectiveCursor(th))) return false;
-    if (candMark.at > 0 && (Date.now() - candMark.at) > TOPIC_UNREAD_DECAY_MS) {
-      return isEntryAfterMainReadCursor(cand);
+    if (!cand?.id) return false;
+    if (_sessionReadEntryIds.has(cand.id)) return false;
+    const readN = effectiveReadCursorNum();
+    const candN = entryIdNum(cand.id);
+    if (topic) {
+      if (!topic.unread) return false;
+      if (readN > 0 && candN > 0 && candN <= readN) return false;
+      return true;
     }
-    return true;
+    return readN > 0 && candN > 0 && candN > readN;
   }
-  function isTopicVisuallyUnread(th) {
-    if (!isTopicCursorUnread(th)) return false;
-    if (activeThreadRoot && th.rootId === activeThreadRoot && !tdDrawer?.hidden && !document.hidden && !isWindowUnfocused() && !updateReloadPassiveReadPaused && isUserRecentlyActive()) return false;
+  function isTopicVisuallyUnread(th, topic = null) {
+    if (!isTopicUnread(th, topic)) return false;
+    if (activeThreadRoot && th?.rootId === activeThreadRoot && !tdDrawer?.hidden && !document.hidden && !isWindowUnfocused() && !updateReloadPassiveReadPaused && isUserRecentlyActive()) return false;
     return true;
   }
   function markTopicRead(th, entry = null, opts = {}) {
     if (!th) return false;
-    const allEntries = opts.entries || allKnownEntries();
-    ensureTopicReadSeeded(allEntries);
-    if (!_topicReadState) return false;
-    let mark = entry ? topicMarkOf(entry) : null;
-    if (!mark) {
-      const list = Array.isArray(th.list) ? th.list : [];
-      for (let i = list.length - 1; i >= 0; i--) {
-        const m = topicMarkOf(list[i]);
-        if (m && (!mark || isTopicMarkAfter(m, mark))) mark = m;
-      }
-    }
-    if (!mark) return false;
-    const key = topicPrimaryKey(th);
-    if (!key) return false;
-    let changed = false;
-    const cur = topicEffectiveCursor(th);
     const isRealTopic = (th.totalCount || 0) >= 2 || !!th.topic;
-    const needMain = !opts.skipMainSync && isRealTopic && entryIdNum(readCursorId) > 0 && mark.n > entryIdNum(readCursorId) && isTopicMarkAfter(mark, topicExplicitCursor(th));
-    if (isTopicMarkAfter(mark, cur) || needMain) {
-      _topicReadState.topics[key] = mark;
-      if (th.topicKey && th.rootId) {
-        const rootKey = "r:" + th.rootId;
-        if (rootKey !== key && _topicReadState.topics[rootKey]) delete _topicReadState.topics[rootKey];
-      }
-      persistTopicReadState();
-      changed = true;
-    }
+    if (!isRealTopic) return false;
+    let targetId = entry?.id || "";
+    let targetN = entryIdNum(targetId);
     const list = Array.isArray(th.list) ? th.list : [];
-    for (let i = 0; i < list.length; i++) {
-      const id = list[i]?.id;
-      if (!id) continue;
-      clearTopicDwellTimer(id);
-      if (_topicInViewEntryIds.delete(id)) changed = true;
-    }
-    if (entry?.id) {
-      clearTopicDwellTimer(entry.id);
-      if (_topicInViewEntryIds.delete(entry.id)) changed = true;
-    }
-    if (changed) {
-      _topicReadGen++;
-      const info = (!opts.skipRender && thPopList) || !opts.skipMainSync ? (opts.threadInfo || computeReplyThreads(allEntries)) : null;
-      if (!opts.skipMainSync) {
-        const curN = entryIdNum(readCursorId);
-        if (curN > 0 && _topicReadState && allEntries.length) {
-          let advId = "";
-          for (let i = 0; i < allEntries.length; i++) {
-            const e = allEntries[i];
-            if (!isSubstantiveUnread(e) || entryIdNum(e.id) <= curN) continue;
-            const rid = info?.allMsgToRoot?.get(e.id) || "", t = rid ? info.allThreads?.get(rid) : null;
-            if (!t) break;
-            const em = topicMarkOf(e), tc = topicExplicitCursor(t);
-            if (!em || !tc || isTopicMarkAfter(em, tc)) break;
-            advId = e.id;
-          }
-          if (advId) {
-            commitChatRead(advId);
-            if (computeUnreadInfo(allEntries, readCursorId).count === 0 && sessionUnreadMarkerId && entryIdNum(readCursorId) >= entryIdNum(sessionUnreadMarkerId)) clearUnreadMarker();
-            updateSuperJump();
-            renderSide();
-          }
-        }
+    if (targetN <= 0) {
+      for (let i = list.length - 1; i >= 0; i--) {
+        const id = list[i]?.id || "";
+        const n = entryIdNum(id);
+        if (n > targetN) { targetN = n; targetId = id; }
       }
-      if (!opts.skipRender && thPopList) renderCollieThreadsMenu(info, allEntries);
+      if (targetN <= 0 && th.latest?.id) {
+        targetId = th.latest.id;
+        targetN = entryIdNum(targetId);
+      }
     }
-    return changed;
+    const prevN = effectiveReadCursorNum();
+    if (targetN <= 0 || targetN <= prevN) return false;
+    const prevHad = _sessionReadEntryIds.has(targetId);
+    for (let i = 0; i < list.length; i++) {
+      const id = list[i]?.id || "";
+      const n = entryIdNum(id);
+      if (id && n > prevN && n <= targetN) _sessionReadEntryIds.add(id);
+    }
+    _sessionReadEntryIds.add(targetId);
+    // Advance the authoritative server watermark only across a contiguous read
+    // prefix so reading a newer topic out-of-order never swallows an earlier unread topic.
+    const allEntries = opts.entries || allKnownEntries();
+    let advId = "";
+    if (!opts.skipWatermarkAdvance) {
+      if (prevN > 0 && allEntries.length) {
+        let blocked = false;
+        for (let i = 0; i < allEntries.length; i++) {
+          const e = allEntries[i];
+          const en = entryIdNum(e?.id);
+          if (en <= prevN || !isSubstantiveUnread(e)) continue;
+          if (!_sessionReadEntryIds.has(e.id)) {
+            blocked = true;
+            break;
+          }
+          advId = e.id;
+        }
+        if (!blocked && !advId && entryIdNum(allEntries[0]?.id) > targetN) {
+          advId = targetId;
+        }
+      } else if (prevN === 0) {
+        advId = targetId;
+      }
+    }
+    if (advId) {
+      commitChatRead(advId, { immediate: true, skipThreadsRender: true });
+      pruneSessionReadEntryIds(entryIdNum(advId));
+      if (computeUnreadInfo(allEntries, readCursorId).count === 0 && sessionUnreadMarkerId && entryIdNum(readCursorId) >= entryIdNum(sessionUnreadMarkerId)) {
+        clearUnreadMarker();
+      }
+      updateSuperJump();
+      renderSide();
+    } else if (prevHad) {
+      return false;
+    }
+    if (!opts.skipRender && thPopList) {
+      renderCollieThreadsMenu(opts.threadInfo || null, allEntries);
+    }
+    return true;
   }
   function markTopicReadByEntryId(entryId, allEntries = allKnownEntries(), opts = {}) {
     if (!entryId) return false;
     const info = opts.threadInfo || computeReplyThreads(allEntries);
     const rootId = info?.allMsgToRoot?.get(entryId) || "";
     const th = rootId ? info.allThreads?.get(rootId) : null;
-    if (!th) return false;
-    const ent = opts.wholeTopic ? null : (info.byId?.get(entryId) || null);
+    if (!th) {
+      const targetN = entryIdNum(entryId);
+      if (targetN <= 0 || targetN <= effectiveReadCursorNum()) return false;
+      _sessionReadEntryIds.add(entryId);
+      if (!opts.skipWatermarkAdvance) {
+        commitChatRead(entryId, { immediate: true, skipThreadsRender: true });
+        if (computeUnreadInfo(allEntries, readCursorId).count === 0 && sessionUnreadMarkerId && entryIdNum(readCursorId) >= entryIdNum(sessionUnreadMarkerId)) {
+          clearUnreadMarker();
+        }
+        updateSuperJump();
+        renderSide();
+      }
+      if (!opts.skipRender && thPopList) renderCollieThreadsMenu(info, allEntries);
+      return true;
+    }
+    const ent = opts.wholeTopic ? null : (info.byId?.get(entryId) || { id: entryId });
     return markTopicRead(th, ent, { ...opts, entries: allEntries, threadInfo: info });
   }
   function markAllTopicsRead(allEntries = allKnownEntries(), opts = {}) {
     const entries = Array.isArray(allEntries) ? allEntries : [];
-    ensureTopicReadSeeded(entries);
-    if (!_topicReadState) return false;
-    const maxMark = maxTopicMarkOf(entries);
-    let changed = false;
-    if (maxMark && isTopicMarkAfter(maxMark, _topicReadState.base)) {
-      _topicReadState.base = maxMark;
-      for (const [k, v] of Object.entries(_topicReadState.topics || {})) {
-        if (!isTopicMarkAfter(v, maxMark)) delete _topicReadState.topics[k];
-      }
-      persistTopicReadState();
-      changed = true;
+    const latestId = latestPersistedEntryId(entries);
+    if (!latestId || entryIdNum(latestId) <= effectiveReadCursorNum()) return false;
+    _sessionReadEntryIds.clear();
+    commitChatRead(latestId, { immediate: true, skipThreadsRender: true });
+    if (computeUnreadInfo(entries, readCursorId).count === 0 && sessionUnreadMarkerId && entryIdNum(readCursorId) >= entryIdNum(sessionUnreadMarkerId)) {
+      clearUnreadMarker();
     }
-    const info = opts.threadInfo || computeReplyThreads(entries);
-    for (const th of (info?.allThreads || info?.threads)?.values() || []) {
-      if (isTopicCursorUnread(th)) {
-        if (markTopicRead(th, null, { entries, threadInfo: info, skipRender: true, skipMainSync: true })) changed = true;
-      }
+    updateSuperJump();
+    renderSide();
+    if (!opts.skipRender && thPopList) {
+      renderCollieThreadsMenu(opts.threadInfo || null, entries);
     }
-    if (clearAllTopicDwellTimers(true)) changed = true;
-    _hasAnyTopicCursorUnread = false;
-    if (changed) {
-      _topicReadGen++;
-      if (!opts.skipRender && thPopList) {
-        renderCollieThreadsMenu(info, entries);
-      }
-    }
-    return changed;
+    return true;
   }
   function isMainOverlayBlocked() {
     return drawerShell().isMainOverlayBlocked();
@@ -5816,196 +5742,6 @@
     pendingUnreadAnchorOnVisible = false;
     reanchorCollieUnread(false, false);
     return true;
-  }
-  function resolveSuperEntryNode(box, entryId) {
-    if (!box || !entryId) return null;
-    const row = box._collieNodes?.get?.(entryId);
-    if (row && row.parentNode === box) {
-      if (row.dataset?.id === entryId) return row;
-      const ch = row.children;
-      if (ch) {
-        for (let i = 0; i < ch.length; i++) {
-          if (ch[i]?.dataset?.id === entryId) return ch[i];
-        }
-      }
-      const inner = row.querySelector?.(".msg[data-id], .event[data-id]");
-      if (inner && inner.dataset?.id === entryId) return inner;
-    }
-    const eid = CSS.escape(entryId);
-    return box.querySelector(`.msg[data-id="${eid}"], .event[data-id="${eid}"]`);
-  }
-  function rectVisibleInViewport(mr, sr) {
-    if (!mr || !sr) return false;
-    const sh = typeof sr.height === "number" ? sr.height : (sr.bottom - sr.top);
-    if (sh <= 0) return false;
-    const mh = typeof mr.height === "number" ? mr.height : (mr.bottom - mr.top);
-    if (mh <= 0) return false;
-    const visTop = Math.max(mr.top, sr.top);
-    const visBot = Math.min(mr.bottom, sr.bottom);
-    const visH = visBot - visTop;
-    const minVis = Math.max(8, Math.min(mh * 0.55, sh * 0.45));
-    return visH >= minVis;
-  }
-  function isEntryVisibleInMainViewport(entryId, box, sr) {
-    if (!entryId || !box || !sr) return false;
-    const sh = typeof sr.height === "number" ? sr.height : (sr.bottom - sr.top);
-    if (sh <= 0) return false;
-    const el = resolveSuperEntryNode(box, entryId);
-    if (!el || typeof el.getBoundingClientRect !== "function") return false;
-    return rectVisibleInViewport(el.getBoundingClientRect(), sr);
-  }
-  function syncTopicReadFromMainViewport(opts = {}) {
-    const entries = opts.entries || allKnownEntries();
-    ensureTopicReadSeeded(entries);
-    if (!_topicReadState) return false;
-    const decayBucket = _hasAnyTopicCursorUnread ? Math.floor(Date.now() / 60000) : 0;
-    const scanKey = `${entriesFingerprint(entries)}|${_topicReadGen}|rc:${readCursorId || ""}|db:${decayBucket}`;
-    if (!_hasAnyTopicCursorUnread && !_topicInViewEntryIds.size && !_topicDwellTimers.size && scanKey === _lastTopicScanKey) {
-      return false;
-    }
-    const info = opts.threadInfo || computeReplyThreads(entries);
-    const unreadItems = [];
-    const unreadEntryIds = new Set();
-    for (const th of (info?.allThreads || info?.threads)?.values() || []) {
-      if (!isTopicCursorUnread(th)) continue;
-      const cand = topicLatestUnreadCandidate(th);
-      if (!cand?.id) continue;
-      unreadItems.push({ th, cand });
-      unreadEntryIds.add(cand.id);
-    }
-    _hasAnyTopicCursorUnread = unreadItems.length > 0;
-    let changed = false;
-    for (const id of [..._topicDwellTimers.keys()]) {
-      if (!unreadEntryIds.has(id)) clearTopicDwellTimer(id);
-    }
-    for (const id of [..._topicInViewEntryIds]) {
-      if (!unreadEntryIds.has(id)) {
-        _topicInViewEntryIds.delete(id);
-        changed = true;
-      }
-    }
-    if (!unreadItems.length) {
-      if (changed) {
-        _topicReadGen++;
-        _lastTopicScanKey = `${entriesFingerprint(entries)}|${_topicReadGen}|rc:${readCursorId || ""}|db:0`;
-        if (!opts.skipRender && thPopList) renderCollieThreadsMenu(info, entries);
-      } else {
-        _lastTopicScanKey = scanKey;
-      }
-      return changed;
-    }
-    const fromUserScroll = !!opts.fromUserScroll;
-    if (isMainChatObscuredForRead(true)) {
-      if (clearAllTopicDwellTimers(true)) changed = true;
-      if (changed && !opts.skipRender && thPopList) renderCollieThreadsMenu(info, entries);
-      return changed;
-    }
-    const allowPassiveArm = !!opts.allowDwellArm && !updateReloadPassiveReadPaused && !isMainChatObscuredForRead(false) && isUserRecentlyActive();
-    const box = $("#super-thread");
-    const sc = box?.parentElement;
-    if (!box || !sc || sc.clientHeight <= 0 || typeof sc.getBoundingClientRect !== "function") {
-      return changed;
-    }
-    const sr = sc.getBoundingClientRect();
-    const sh = typeof sr.height === "number" ? sr.height : (sr.bottom - sr.top);
-    const entryPos = new Map();
-    for (let i = 0; i < entries.length; i++) {
-      const id = entries[i]?.id;
-      if (id) entryPos.set(id, i);
-    }
-    const checkItems = [];
-    for (let i = 0; i < unreadItems.length; i++) {
-      const item = unreadItems[i];
-      if (activeThreadRoot && item.th.rootId === activeThreadRoot && !tdDrawer?.hidden && !document.hidden && !isWindowUnfocused() && !updateReloadPassiveReadPaused && isUserRecentlyActive()) {
-        if (markTopicRead(item.th, item.cand, { entries, threadInfo: info, skipRender: true })) changed = true;
-        continue;
-      }
-      checkItems.push({ ...item, pos: entryPos.has(item.cand.id) ? entryPos.get(item.cand.id) : -1 });
-    }
-    const visibleIds = new Set();
-    if (sh > 0 && checkItems.length) {
-      const ordered = [];
-      const unordered = [];
-      for (let i = 0; i < checkItems.length; i++) {
-        const it = checkItems[i];
-        const el = resolveSuperEntryNode(box, it.cand.id);
-        if (!el || typeof el.getBoundingClientRect !== "function") continue;
-        if (it.pos >= 0) ordered.push({ id: it.cand.id, pos: it.pos, el });
-        else unordered.push({ id: it.cand.id, el });
-      }
-      if (ordered.length > 1) ordered.sort((a, b) => a.pos - b.pos);
-      if (ordered.length) {
-        // Binary-search viewport window to avoid off-screen layout reads.
-        const rects = new Array(ordered.length);
-        const rectAt = (idx) => rects[idx] || (rects[idx] = ordered[idx].el.getBoundingClientRect());
-        let lo = 0, hi = ordered.length - 1, firstIdx = ordered.length;
-        while (lo <= hi) {
-          const mid = (lo + hi) >> 1;
-          const mr = rectAt(mid);
-          if (mr && mr.bottom > sr.top) {
-            firstIdx = mid;
-            hi = mid - 1;
-          } else {
-            lo = mid + 1;
-          }
-        }
-        for (let i = firstIdx; i < ordered.length; i++) {
-          const mr = rectAt(i);
-          if (!mr) continue;
-          if (mr.top >= sr.bottom) break;
-          if (rectVisibleInViewport(mr, sr)) visibleIds.add(ordered[i].id);
-        }
-      }
-      for (let i = 0; i < unordered.length; i++) {
-        if (rectVisibleInViewport(unordered[i].el.getBoundingClientRect(), sr)) {
-          visibleIds.add(unordered[i].id);
-        }
-      }
-    }
-    let remainingUnread = 0;
-    for (let i = 0; i < checkItems.length; i++) {
-      const { th, cand } = checkItems[i];
-      const vis = visibleIds.has(cand.id);
-      if (vis) {
-        if (fromUserScroll) {
-          if (markTopicRead(th, cand, { entries, threadInfo: info, skipRender: true, skipMainSync: true })) changed = true;
-          continue;
-        }
-        remainingUnread++;
-        if (allowPassiveArm) {
-          if (!_topicDwellTimers.has(cand.id)) {
-            const targetId = cand.id;
-            const tid = setTimeout(() => {
-              _topicDwellTimers.delete(targetId);
-              const curEntries = allKnownEntries();
-              const curInfo = computeReplyThreads(curEntries);
-              const curBox = $("#super-thread");
-              const curSc = curBox?.parentElement;
-              const stillVis = !updateReloadPassiveReadPaused && !isMainChatObscuredForRead(false) && isUserRecentlyActive()
-                && !!curBox && !!curSc && curSc.clientHeight > 0
-                && typeof curSc.getBoundingClientRect === "function"
-                && isEntryVisibleInMainViewport(targetId, curBox, curSc.getBoundingClientRect());
-              if (stillVis) {
-                markTopicReadByEntryId(targetId, curEntries, { threadInfo: curInfo, skipMainSync: true });
-              }
-            }, TOPIC_READ_DWELL_MS);
-            _topicDwellTimers.set(targetId, tid);
-          }
-        }
-      } else {
-        remainingUnread++;
-        clearTopicDwellTimer(cand.id);
-        if (_topicInViewEntryIds.delete(cand.id)) changed = true;
-      }
-    }
-    _hasAnyTopicCursorUnread = remainingUnread > 0;
-    if (changed) {
-      _topicReadGen++;
-      if (!opts.skipRender && thPopList) renderCollieThreadsMenu(info, entries);
-    }
-    const endDecayBucket = _hasAnyTopicCursorUnread ? Math.floor(Date.now() / 60000) : 0;
-    _lastTopicScanKey = `${entriesFingerprint(entries)}|${_topicReadGen}|rc:${readCursorId || ""}|db:${endDecayBucket}`;
-    return changed;
   }
   function normSup(s, opts = null) {
     if (!s || typeof s !== "object") return sup;
@@ -6677,7 +6413,7 @@
     const html = cur ? `<span class="sub-todo-ratio">${esc(ratio)}</span> · ${esc(cur)}` : `<span class="sub-todo-ratio">${esc(ratio)}</span>`;
     return { text, html };
   }
-  function itemSpec(v, workerThreadMap = null, allEntries = null, seenMap = null, opts = null) {
+  function itemSpec(v, workerThreadMap = null, allEntries = null, opts = null) {
     const isRealAgent = v.is_agent && v.name !== ROUTER;
     const supW = isRealAgent ? findWorkerForAgent(v) : null;
     const effKind = isRealAgent
@@ -6728,7 +6464,7 @@
     const baseCardTitle = tipMeta && tipMeta !== sumFull ? `${nmTitle} · ${tipMeta}` : nmTitle;
     const baseCardWithState = lastErr ? `${baseCardTitle} · ${stBadgeText}: ${lastErr}` : todoInfo ? `${baseCardTitle} · ${todoInfo.text}` : baseCardTitle;
     const cardTitle = ageTip ? `${baseCardWithState} · ${ageTip}` : timeTip ? `${baseCardWithState} · ${timeTip}` : baseCardWithState;
-    const herd = herdStateOf(v, seenMap);
+    const herd = herdStateOf(v);
     const herdCls = herd ? ` is-${herd}` : "";
     let dotCls = isAutoRetrying ? "dot working" : `dot ${effStatus || ""}`;
     let statusTitle = isTerminalErr && lastErr
@@ -6867,72 +6603,17 @@
   }
 
   const RECENT_PLAN_A_N = 3;
-  const HERD_SEEN_STORE_KEY = "planAHerdSeen";
-  const HERD_SEEN_LS_KEY = "collie." + HERD_SEEN_STORE_KEY;
-  let _herdSeenRaw = null;
-  let _herdSeenCache = null;
-  function readHerdSeenCache() {
-    let raw = null;
-    try { raw = localStorage.getItem(HERD_SEEN_LS_KEY); } catch { raw = null; }
-    if (raw == null) raw = null;
-    if (_herdSeenCache && raw === _herdSeenRaw) return _herdSeenCache;
-    let parsed = null;
-    if (raw !== null) {
-      try { parsed = JSON.parse(raw); } catch { parsed = null; }
-    }
-    _herdSeenRaw = raw;
-    _herdSeenCache = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
-    return _herdSeenCache;
-  }
-  function herdSeenMap() {
-    return { ...readHerdSeenCache() };
-  }
-  function herdPaneKey(v) {
-    return "p:" + (v?.pane_id || v?.name || "");
-  }
-  function herdSigOf(v) {
-    return `${effectiveAgentStatus(v) || ""}@${liveCreatedMs(v)}`;
-  }
   // "" for shells/router; else error|blocked|running|unread|read-done.
   // Auto-retrying workers stay calm ("running") in the sidebar until retries
   // exhaust and escalate into terminal "error".
-  function herdStateOf(v, seenMap = null) {
+  function herdStateOf(v) {
     if (!v || !v.is_agent || v.name === ROUTER) return "";
     const st = effectiveAgentStatus(v);
     if (st === "error") return "error";
     if (st === "blocked") return "blocked";
-    if (st === "done") {
-      const m = typeof seenMap === "function"
-        ? seenMap()
-        : (seenMap && typeof seenMap === "object" ? seenMap : readHerdSeenCache());
-      return m[herdPaneKey(v)] === herdSigOf(v) ? "read-done" : "unread";
-    }
+    if (st === "done") return "unread";
     if (st === "idle" || st === "gone") return "read-done";
     return "running";
-  }
-  function markHerdSeen(paneId, sig) {
-    if (!paneId) return;
-    const m = readHerdSeenCache();
-    const key = "p:" + paneId;
-    if (m[key] === sig) return;
-    const next = { ...m, [key]: sig };
-    try {
-      const raw = JSON.stringify(next);
-      localStorage.setItem(HERD_SEEN_LS_KEY, raw);
-      _herdSeenRaw = raw;
-      _herdSeenCache = next;
-    } catch {
-      _herdSeenRaw = null;
-      _herdSeenCache = null;
-    }
-  }
-  function markHerdSeenForPane(paneId) {
-    const av = (state.agents || []).find((a) => a.pane_id === paneId);
-    if (av) markHerdSeen(paneId, herdSigOf(av));
-  }
-  function markActiveHerdSeen() {
-    if (view !== "pane" || !current) return;
-    markHerdSeenForPane(current);
   }
 
   let sideRenderedOnce = false;
@@ -8531,8 +8212,8 @@
     }
     if (next !== "pane" || id !== current) disarmInterrupt("detail");
     view = next; current = next === "ext" ? null : id;
-    // Opening a pane settles its unread-done herd cue.
-    if (next === "pane" && id) markHerdSeenForPane(id);
+    // Opening a pane settles its unread-done / error cue across devices.
+    if (next === "pane" && id) markPaneSeen(id);
     liveRevealTarget = next === "pane" || (next === "ext" && !id.startsWith("h:")) ? id : null;
     if (next === "auto" && autoHashTab) {
       autoTab = autoHashTab;
@@ -8606,7 +8287,6 @@
         }
         syncCollieResizeBaseline();
         updateSuperJump();
-        if (_hasAnyTopicCursorUnread) syncTopicReadFromMainViewport({ entries: allEntries, allowDwellArm: true });
       } else if (!preferUnreadAnchor) {
         unreadAnchorApplied = true;
         renderSuper({ force: needRebuild, restore: saved });
@@ -12595,11 +12275,10 @@
   };
   function normalizeReactionKind(raw) {
     const k = String(raw || "").trim().toLowerCase();
-    // Gracefully degrade legacy persisted "noted" rows onto "ack".
-    if (k === "ack" || k === "noted" || k === "paw" || k === "ok" || k === "got_it" || k === "got-it" || k === "received" || k === "on_it" || k === "on-it") return "ack";
-    if (k === "watching" || k === "eyes" || k === "look" || k === "looking" || k === "listening") return "watching";
-    if (k === "approved" || k === "nod" || k === "spark" || k === "sparkle" || k === "agree" || k === "lgtm" || k === "like" || k === "check" || k === "check_mark") return "approved";
-    return "";
+    // Backend is the single source of truth for reaction aliases; only retain
+    // legacy cached "noted" -> "ack" read fallback for the 3 monochrome stamps.
+    if (k === "noted") return "ack";
+    return Object.prototype.hasOwnProperty.call(REACTION_SVG, k) ? k : "";
   }
   function normalizeEntryReactions(entry) {
     if (!entry || !Array.isArray(entry.reactions) || !entry.reactions.length) return [];
@@ -14438,7 +14117,7 @@
         for (let ri = 0; ri < e.reactions.length; ri++) {
           const rx = e.reactions[ri];
           if (!rx || typeof rx !== "object") continue;
-          h = fnvHashStr(h, `${rx.kind || ""}:${rx.by || ""}:${rx.note || ""}`);
+          h = fnvHashStr(h, `${rx.kind || ""}:${rx.by || ""}:${rx.count || 0}:${rx.note || ""}`);
         }
       }
       if (e.pick) {
@@ -15010,7 +14689,6 @@
   function maybeAdvanceReadByScroll(sc = viewScroller("collie")) {
     if (anchorWin || isMainChatObscuredForRead(true) || updateReloadPassiveReadPaused || collieInitialAnchor) return;
     if (!sc || sc.clientHeight <= 0 || performance.now() < programmaticScrollUntil || performance.now() < olderGuardUntil) return;
-    if (_hasAnyTopicCursorUnread) syncTopicReadFromMainViewport({ fromUserScroll: true });
     if (activeThreadRoot) return;
     if (skippedUnreadReturn) {
       if (!skippedUnreadReturn.returning && hasReachedSkippedUnreadAnchor(sc, $("#super-thread"))) {
@@ -16241,7 +15919,6 @@
     }
     captureViewScroll("collie", null, navCur);
     updateSuperJump();
-    if (_hasAnyTopicCursorUnread) syncTopicReadFromMainViewport({ fromUserScroll: true });
     if (isCanceled()) return;
     triggerJumpFlash(targetId, sourceId, opts);
     beginJumpSettle(sc, box, targetId, sourceId, seq, opts);
@@ -16891,7 +16568,7 @@
       const act = task.action;
       if (act.kind === "worker") {
         if (act.paneId) {
-          markHerdSeenForPane(act.paneId);
+          markPaneSeen(act.paneId);
           renderSessions();
         }
         openWorkerFromAnywhere({
@@ -16901,7 +16578,7 @@
           archiveOnly: !!act.archiveOnly,
         });
       } else if (act.kind === "pane" && act.paneId) {
-        markHerdSeenForPane(act.paneId);
+        markPaneSeen(act.paneId);
         renderSessions();
         openWorkerFromAnywhere({ paneId: act.paneId });
       } else if (act.kind === "ext" && act.extId) {
@@ -17145,7 +16822,6 @@
       scrollByRoute.set("collie", snap);
       updateSuperJump();
       maybeScheduleReadAtBottom();
-      if (_hasAnyTopicCursorUnread) syncTopicReadFromMainViewport({ allowDwellArm: true });
       return;
     }
     const sepEl = sessionUnreadMarkerId ? $("#unread-sep", box) : null;
@@ -17178,7 +16854,6 @@
       captureViewScroll("collie", null, navCur);
     }
     updateSuperJump();
-    if (_hasAnyTopicCursorUnread) syncTopicReadFromMainViewport({ allowDwellArm: true });
   }
   function beginInitialAnchor(mode, opts = {}) {
     cancelInitialAnchor();
@@ -22020,11 +21695,9 @@
         if (!ScrollController.scheduleSuperRAF(() => {
           if (view !== "collie" || !ScrollController.initialAnchor) return;
           applyInitialAnchor();
-          if (_hasAnyTopicCursorUnread) syncTopicReadFromMainViewport({ allowDwellArm: true });
         })) {
           captureViewScroll("collie", null, navCur);
           if (!hasPendingUnreadImages(box, sepEl)) maybeScheduleReadAtBottom({ deferCursor: true });
-          if (_hasAnyTopicCursorUnread) syncTopicReadFromMainViewport({ allowDwellArm: true });
         }
       } else {
         beginInitialAnchor("unread", { atBottom: false });
@@ -22041,10 +21714,8 @@
         if (!ScrollController.scheduleRestoreRAF(() => {
           if (view !== "collie" || !ScrollController.restore?.unreadSep) return;
           applyInitialAnchor();
-          if (_hasAnyTopicCursorUnread) syncTopicReadFromMainViewport({ allowDwellArm: true });
         })) {
           captureViewScroll("collie", null, navCur);
-          if (_hasAnyTopicCursorUnread) syncTopicReadFromMainViewport({ allowDwellArm: true });
         }
       }
       updateSuperJump(placed.fitsAtBottom ? { dist: 0 } : (dist !== undefined ? { dist } : undefined));
@@ -22061,7 +21732,6 @@
       captureViewScroll("collie", null, navCur);
       updateSuperJump();
       maybeScheduleReadAtBottom();
-      if (_hasAnyTopicCursorUnread) syncTopicReadFromMainViewport({ allowDwellArm: true });
     })) {
       captureViewScroll("collie", null, navCur);
       maybeScheduleReadAtBottom();
@@ -22171,7 +21841,6 @@
       captureViewScroll("collie", null, navCur);
       updateSuperJump({ dist: finalDist });
       maybeScheduleReadAtBottom();
-      if (_hasAnyTopicCursorUnread) syncTopicReadFromMainViewport({ allowDwellArm: true });
       if (!anchorWin && older.length && isCollieNearBottom(scroller) && (older.length + (sup.entries?.length || 0) > OLDER_TRIM_THRESHOLD)) {
         scheduleOlderTrimAtBottom(scroller, 600);
       }
@@ -22393,15 +22062,6 @@
         playWorkingEnterFlip(box, scroller, wk, wkEnterSnap);
       }
       _inRenderSuper = prevInRenderSuper;
-      if (!isEmptyChat) {
-        if (shouldApplyUnreadAnchor && !unreadAnchorApplied) {
-          ensureTopicReadSeeded(knownEntries);
-        } else {
-          syncTopicReadFromMainViewport({ threadInfo: knownThreadInfo, entries: knownEntries, allowDwellArm: true, skipRender: true });
-        }
-      } else {
-        ensureTopicReadSeeded(knownEntries);
-      }
       renderCollieThreadsMenu(knownThreadInfo, knownEntries);
     }
   }
@@ -22676,7 +22336,6 @@
         updateSuperJump();
         if (sawUser && performance.now() >= programmaticScrollUntil) {
           noteUserActive();
-          if (_hasAnyTopicCursorUnread) syncTopicReadFromMainViewport({ fromUserScroll: true });
           maybeScheduleReadAtBottom({ fromUserAction: true, allowVisibleTail: collieScrollDir >= 0 });
           scheduleScrollReadCheck(260);
           maybePrefetchOlder({ fromUserScroll: true });
@@ -22770,9 +22429,6 @@
       if (document.hidden || cachePreAuth || isLoginVisible() || isMainChatObscuredForRead(true)) return;
       if (flushPendingUnreadAnchor()) return;
       if (!pendingResumeAnchor) maybeScheduleReadAtBottom({ deferCursor: true, allowVisibleTail: true });
-      if (view === "collie" && _hasAnyTopicCursorUnread) {
-        syncTopicReadFromMainViewport({ allowDwellArm: true });
-      }
     };
     const USER_ACTIVE_INTERACT_EVENTS = ["pointerdown", "keydown", "wheel", "touchstart"];
     const onUserActivity = (e) => {
@@ -22793,7 +22449,6 @@
     document.addEventListener("visibilitychange", () => {
       if (document.hidden) {
         clearUserActive();
-        if (clearAllTopicDwellTimers(true) && thPopList) renderCollieThreadsMenu();
         if (pendingReadDeferCursor) cancelPendingChatRead();
         else flushPendingChatRead(true);
         flushAllPendingClaps(true);
@@ -22808,13 +22463,11 @@
     });
     addEventListener("blur", () => {
       clearUserActive();
-      if (clearAllTopicDwellTimers(true) && thPopList) renderCollieThreadsMenu();
       if (pendingReadDeferCursor) cancelPendingChatRead();
     });
     addEventListener("pagehide", () => {
       clearUserActive();
       flushSnapCacheWrite();
-      if (clearAllTopicDwellTimers(true) && thPopList) renderCollieThreadsMenu();
       if (pendingReadDeferCursor) cancelPendingChatRead();
       else flushPendingChatRead(true);
       flushAllPendingClaps(true);
@@ -24399,7 +24052,7 @@
     }
     pickedReplyOpts.set(id, { state: "custom", text, at: new Date().toISOString(), sending: true, inPlace: isInPlace });
     markDecisionJustSettled(id);
-    markTopicReadByEntryId(id, allKnownEntries(), { wholeTopic: true, skipRender: true, skipMainSync: true });
+    markTopicReadByEntryId(id, allKnownEntries(), { skipRender: true, skipWatermarkAdvance: !shouldCommitRead });
     try {
       await sendSuper(
         text,
@@ -24601,7 +24254,7 @@
     }
     pickedReplyOpts.set(id, { state: "picked", text, at: new Date().toISOString(), sending: true });
     markDecisionJustSettled(id);
-    markTopicReadByEntryId(id, allKnownEntries(), { wholeTopic: true, skipRender: true, skipMainSync: true });
+    markTopicReadByEntryId(id, allKnownEntries(), { skipRender: true, skipWatermarkAdvance: !shouldCommitRead });
     const switchIdxRaw = b.dataset.switchOptIdx;
     if (switchIdxRaw !== undefined && switchIdxRaw !== "") {
       const switchIdx = Number(switchIdxRaw);
@@ -25534,7 +25187,8 @@
     if (!id || dismissedLocal.has(id)) return;
     const keepSnap = pqKeepSnap(id);
     dismissedLocal.add(id);
-    markTopicReadByEntryId(id, chatEntries(), { wholeTopic: true, skipRender: true, skipMainSync: true });
+    const nearBot = !anchorWin && isCollieNearBottom(viewScroller("collie"));
+    markTopicReadByEntryId(id, chatEntries(), { skipRender: true, skipWatermarkAdvance: !nearBot });
     if (replyTo?.entry === id) setReply(null);
     renderSide();
     if (view === "collie") renderSuper(keepSnap ? { restore: keepSnap } : undefined);
@@ -25559,9 +25213,10 @@
     closePendingMoreMenu();
     const keepSnap = pqKeepSnap();
     const added = [];
+    const nearBot = !anchorWin && isCollieNearBottom(viewScroller("collie"));
     for (const id of targets) {
       dismissedLocal.add(id);
-      markTopicReadByEntryId(id, chatEntries(), { wholeTopic: true, skipRender: true, skipMainSync: true });
+      markTopicReadByEntryId(id, chatEntries(), { skipRender: true, skipWatermarkAdvance: !nearBot });
       added.push(id);
       if (replyTo?.entry === id) setReply(null);
       if (openInlineDecisionId === id) { openInlineDecisionId = null; lastInlineFocusMeta = null; }
@@ -26701,9 +26356,19 @@
           const prevEndedLoaded = !!cacheObj?.endedLoaded;
           const prevEndedList = prevEndedLoaded && cacheObj.endedCount === (r.ended_count ?? 0) ? (cacheObj.endedList || []) : [];
           const hasEndedMeta = typeof r.ended_count === "number";
+          const builtinList = Array.isArray(r.builtin_timers) ? r.builtin_timers : [];
+          let routineRuns = (r.routine_runs && typeof r.routine_runs === "object") ? { ...r.routine_runs } : {};
+          const builtinRoutines = {};
+          for (const bt of builtinList) {
+            if (!bt || !bt.kind) continue;
+            if (Array.isArray(bt.runs) && bt.runs.length) routineRuns[bt.kind] = bt.runs;
+            if (bt.config && typeof bt.config === "object") builtinRoutines[bt.kind] = bt.config;
+          }
           cacheObj = {
             timers: r.timers || [],
-            routineRuns: (r.routine_runs && typeof r.routine_runs === "object") ? r.routine_runs : {},
+            builtinTimers: builtinList,
+            builtinRoutines: Object.keys(builtinRoutines).length ? builtinRoutines : null,
+            routineRuns,
             activeCount: typeof r.active_count === "number" ? r.active_count : null,
             endedCount: hasEndedMeta ? r.ended_count : null,
             endedHasMore: hasEndedMeta ? (prevEndedList.length > 0 ? prevEndedList.length < r.ended_count : !!r.ended_has_more) : false,
@@ -26712,7 +26377,7 @@
           };
           autoCache.timers = cacheObj;
         }
-        cacheObj.routines = routines || recommendedRoutinesFrom(recommendedBaseSnapshot());
+        cacheObj.routines = routines || (cacheObj.builtinRoutines ? recommendedRoutinesFrom(cacheObj.builtinRoutines) : recommendedRoutinesFrom(recommendedBaseSnapshot()));
         const sig = computeTimersSig(cacheObj);
         if (sig === body._timersSig && body._renderedTab === "timers" && body._tabRendered) {
           restoreAutoScroll(body, restore);
@@ -38895,8 +38560,6 @@
     const entries = allEntries || chatEntries();
     const wtMap = workerThreadMap || computeWorkerThreadMap(null, entries);
     const many = (state.machines || []).length > 1;
-    let herdSeen = null;
-    const getHerdSeen = () => (herdSeen || (herdSeen = readHerdSeenCache()));
     const extRow = (e, rowOpts = null) => {
       const open = e.live && e.status === "idle";
       const name = extName(e);
@@ -38956,7 +38619,7 @@
       if (!(isCollieOwned(a) && a.name !== ROUTER)) return false;
       if (view === "pane" && current && a.pane_id === current) return false;
       if (drawerShell().matchesWorker({ worker: a.name, paneId: a.pane_id })) return false;
-      return herdStateOf(a, getHerdSeen) === "read-done";
+      return herdStateOf(a) === "read-done";
     };
     // A worker whose retries exhausted or hit a terminal error needs human
     // attention in 工作中 until a human has opened/read it in the drawer (and
@@ -39004,7 +38667,7 @@
       if (effectiveAgentStatus(a) !== "error") return false;
       if (view === "pane" && current && a.pane_id === current) return false;
       if (drawerShell().matchesWorker({ worker: a.name, paneId: a.pane_id })) return false;
-      if (getHerdSeen()[herdPaneKey(a)] === herdSigOf(a)) return true;
+      if (a.seen) return true;
       return hasNewerSameTopicTakeover(a);
     };
     const blockedPanes = [];
@@ -39059,11 +38722,11 @@
       if (activeItem) liveShown = [...liveShown, activeItem];
     }
     const streamItems = liveShown.map((s) => s.pane_id
-      ? itemSpec(s, wtMap, entries, getHerdSeen)
+      ? itemSpec(s, wtMap, entries)
       : (() => { const h = extRow(s); return { key: "x:" + s.id, sig: h, html: h }; })());
     // Blocked & unread terminal-error rows stay pinned in full above the 8-row cap.
-    const blockedItems = blockedPanes.map((a) => itemSpec(a, wtMap, entries, getHerdSeen));
-    const activeErrItems = activeErrPanes.map((a) => itemSpec(a, wtMap, entries, getHerdSeen));
+    const blockedItems = blockedPanes.map((a) => itemSpec(a, wtMap, entries));
+    const activeErrItems = activeErrPanes.map((a) => itemSpec(a, wtMap, entries));
     const liveItems = [...blockedItems, ...activeErrItems, ...streamItems];
     const liveRest = Math.max(0, live.length - liveShown.length);
     if (live.length > LIVE_N) {
@@ -39182,7 +38845,7 @@
           pushDayHeaderSpec(recentSpecs, seenRecentDays, "__rday:", x.t);
         }
         const html = x.kind === "pane"
-          ? itemSpec(x.raw, wtMap, entries, getHerdSeen, { inRecent: true }).html
+          ? itemSpec(x.raw, wtMap, entries, { inRecent: true }).html
           : x.kind === "ext"
             ? extRow(x.raw, { grouped: true })
             : histRow(x.raw);
@@ -39236,7 +38899,7 @@
     }
     setText($("#live-count"), liveCountText);
     // Active pane settles straight into read-done on completion.
-    markActiveHerdSeen();
+    if (view === "pane" && current) markPaneSeen(current);
 
     // Collapsed 54px Icon Rail: restrained vertical monogram + status dot strip for active agents (#t12760)
     const railLiveEl = $("#rail-live");
@@ -39498,7 +39161,7 @@
     });
     // Opening the worker drawer counts as viewing the pane: settle its herd cue while keeping it highlighted until closed.
     if (item.dataset.paneId) {
-      markHerdSeenForPane(item.dataset.paneId);
+      markPaneSeen(item.dataset.paneId);
       renderSessions();
     }
   };
@@ -39533,7 +39196,7 @@
     if (!worker && !paneId) return;
     ev.preventDefault();
     // Rail click also marks the pane seen.
-    if (paneId) markHerdSeenForPane(paneId);
+    if (paneId) markPaneSeen(paneId);
     openWorkerFromAnywhere({ worker, paneId });
   });
   $("#recent-add-btn")?.addEventListener("click", (e) => {
@@ -60262,16 +59925,13 @@
   }
   function renderCollieThreadsMenu(threadInfo, allEntries) {
     if (!thPopList) return;
-    const entries = allEntries || allKnownEntries();
-    ensureTopicReadSeeded(entries);
     const now = Date.now();
     const recentMs = 30 * 60 * 1000;
     const topics = sup.topics || [];
     const pendingById = new Map(activePending().map((p) => [p.id, pendingKindOf(p)]));
     const pendingKey = [...pendingById].map(([id, kind]) => id + ":" + kind).join(",");
-    const decayBucket = _hasAnyTopicCursorUnread ? Math.floor(now / 60000) : 0;
     const rowsKey = [topicRenderKey(), pendingKey, pendingChatDeleteSig(), pinnedTopicsFingerprint(),
-      _topicReadGen, readCursorId, decayBucket, activeThreadRoot, curLang()].join("|");
+      readCursorId, serverReadCursorId, _sessionReadEntryIds.size, activeThreadRoot, curLang()].join("|");
     if (_nextTopicRecentExpireAt && now > _nextTopicRecentExpireAt) invalidateCollieThreadsMenu({ keepDomSig: true });
     const nbColdLoading = isNotebookColdLoading();
     const input = rowsKey + "|" + dayBounds() + "|" + nbColdLoading;
@@ -60281,22 +59941,11 @@
     const allRows = [];
     const pinSet = serverPinnedTopicKeySet();
     const empty = new Map();
-    let anyCursorUnread = false;
     _nextTopicRecentExpireAt = 0;
     for (const topic of topics) {
       if (!topic?.root_id || isPendingChatDelete(topic.latest_id || topic.root_id)) continue;
       const th = topicThread(topic, empty);
-      const cursorThread = { ...th, list: [th.latest] };
-      // Preserve the existing per-browser dwell and open-drawer behavior.
-      // The hub's latest message supplies the candidate even before paging.
-      const cursorUnread = isTopicCursorUnread(cursorThread);
-      const afterLocalRead = entryIdNum(th.latest.id) > entryIdNum(readCursorId);
-      const sharedUnread = topic.unread && afterLocalRead &&
-        isTopicMarkAfter(topicMarkOf(th.latest), topicExplicitCursor(th));
-      anyCursorUnread ||= cursorUnread || sharedUnread;
-      const openHere = activeThreadRoot === th.rootId && !tdDrawer?.hidden &&
-        !document.hidden && !isWindowUnfocused() && !updateReloadPassiveReadPaused && isUserRecentlyActive();
-      const unread = (cursorUnread || sharedUnread) && !openHere;
+      const unread = isTopicVisuallyUnread(th, topic);
       let pendingKind = topic.pending_kind || "", pendingTargetId = topic.focus_id || "";
       if (topic.stuck || !pendingById.has(pendingTargetId)) {
         // Select the next published decision if this one was just resolved locally.
@@ -60346,7 +59995,6 @@
         title, fullTitle: title, latest: { id: pin.root_id || "" }, _pinKey: keys[0] };
       allRows.push({ th, tier: 7, isPinned: true, pinnedFallback: true });
     }
-    _hasAnyTopicCursorUnread = anyCursorUnread;
     allRows.sort((a, b) => Number(b.isPinned) - Number(a.isPinned) || a.tier - b.tier
       || (b.latestAt || 0) - (a.latestAt || 0)
       || entryIdNum(b.th.latest?.id) - entryIdNum(a.th.latest?.id));
@@ -61485,7 +61133,7 @@
     updateThreadTargetBanner(th, info.byId);
     syncThreadComposerHint();
     syncThreadSendBtn();
-    if (activeThreadRoot === th.rootId && !tdDrawer?.hidden && !document.hidden && !isWindowUnfocused() && !updateReloadPassiveReadPaused && isUserRecentlyActive() && isTopicCursorUnread(th)) {
+    if (activeThreadRoot === th.rootId && !tdDrawer?.hidden && !document.hidden && !isWindowUnfocused() && !updateReloadPassiveReadPaused && isUserRecentlyActive() && isTopicUnread(th)) {
       const tdAtBottom = scrollBottom || !tdBodyEl || tdBodyEl.clientHeight <= 0 || (tdBodyEl.scrollHeight - tdBodyEl.scrollTop - tdBodyEl.clientHeight <= AT_BOTTOM_PX + 24);
       if (tdAtBottom) markTopicRead(th, null, { entries: allEntries, threadInfo: info });
     }
@@ -61966,11 +61614,11 @@
       tdBodyEl.addEventListener("scroll", () => {
         if (performance.now() < tdGraceUntil) return;
         tdWasAtBottom = (tdBodyEl.scrollHeight - tdBodyEl.scrollTop - tdBodyEl.clientHeight) <= 36;
-        if (tdWasAtBottom && activeThreadRoot && _hasAnyTopicCursorUnread && !document.hidden) {
+        if (tdWasAtBottom && activeThreadRoot && !document.hidden) {
           const curEntries = allKnownEntries();
           const curInfo = computeReplyThreads(curEntries);
           const curTh = curInfo.allThreads?.get(activeThreadRoot);
-          if (curTh && isTopicCursorUnread(curTh)) markTopicRead(curTh, null, { entries: curEntries, threadInfo: curInfo });
+          if (curTh && isTopicUnread(curTh)) markTopicRead(curTh, null, { entries: curEntries, threadInfo: curInfo });
         }
       }, { passive: true });
       if (typeof ResizeObserver === "function") {
@@ -65104,7 +64752,7 @@
     }
     wdWasLive = !!(initCtx.liveAgent || (!initCtx.past ? initCtx.livePane : null));
     wdLastLivePaneId = initCtx.livePaneId || wdPaneId || "";
-    if (wdLastLivePaneId) markHerdSeenForPane(wdLastLivePaneId);
+    if (wdLastLivePaneId) markPaneSeen(wdLastLivePaneId);
     wdLastLiveTitle = "";
     if (wdGoneEl && !wdGoneEl.hidden) wdGoneEl.hidden = true;
     syncWorkerTodoUI(null);
@@ -65271,7 +64919,7 @@
     closeWorkerDrawerStream();
     clearWdScrollRestore();
     const closingPaneId = wdPaneId || wdLastLivePaneId;
-    if (closingPaneId) markHerdSeenForPane(closingPaneId);
+    if (closingPaneId) markPaneSeen(closingPaneId);
     DrawerShell.clearWorkerTarget();
     if (!desktopCloseAnim && !overlayCloseAnim) {
       syncWorkerTodoUI(null);
@@ -71962,14 +71610,6 @@
         });
         if (changedSup) {
           sup = { ...sup, workers: nextWorkers };
-        }
-      }
-      if (targetPaneId) {
-        const seenMap = herdSeenMap();
-        const pk = "p:" + targetPaneId;
-        if (Object.prototype.hasOwnProperty.call(seenMap, pk)) {
-          delete seenMap[pk];
-          store.set(HERD_SEEN_STORE_KEY, seenMap);
         }
       }
       renderSide();

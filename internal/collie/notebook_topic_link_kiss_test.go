@@ -239,7 +239,6 @@ for (const [label, css] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoC
 async function runSuite(label, src) {
   const storage = new Map();
   const nowMs = Date.now();
-  storage.set("collie.topicRead", JSON.stringify({ v: 1, base: { id: "e0", n: 0, at: nowMs - 3600000 }, topics: {} }));
 
   function makeClassList() {
     const set = new Set();
@@ -393,6 +392,7 @@ async function runSuite(label, src) {
     // 4) Pinned calm running task topic (must show progress ring + trailing pin mark, NO preview, NO chevron)
     { id: "e40", role: "user", text: "推进流式任务", at: isoAgo(45), topic: "产线-流式补写" },
     { id: "e41", role: "collie", text: "后台分片推进中", at: isoAgo(40), re: { entry: "e40" }, topic: "产线-流式补写" },
+    { id: "e42", role: "user", text: "收到", at: isoAgo(39), re: { entry: "e41" }, topic: "产线-流式补写" },
   ];
   const workers = [
     { name: "impl-console-ui", label: "界面改造", status: "stopped", ended: true, stopped: true, topic: "控制台-界面优化", created_at: isoAgo(22) },
@@ -414,8 +414,8 @@ async function runSuite(label, src) {
     pending,
     pinned: [],
     pinned_topics: ["产线-流式补写"],
+    last_read_entry_id: "e5",
   });
-  T.markTopicReadByEntryId("e41");
 
   // Phase A: Cached notebookData BEFORE backend refresh (still references ended/stopped worker, NO topic field)
   T.setNotebookData({

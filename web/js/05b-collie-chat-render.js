@@ -66,7 +66,6 @@
       scrollByRoute.set("collie", snap);
       updateSuperJump();
       maybeScheduleReadAtBottom();
-      if (_hasAnyTopicCursorUnread) syncTopicReadFromMainViewport({ allowDwellArm: true });
       return;
     }
     const sepEl = sessionUnreadMarkerId ? $("#unread-sep", box) : null;
@@ -99,7 +98,6 @@
       captureViewScroll("collie", null, navCur);
     }
     updateSuperJump();
-    if (_hasAnyTopicCursorUnread) syncTopicReadFromMainViewport({ allowDwellArm: true });
   }
   function beginInitialAnchor(mode, opts = {}) {
     cancelInitialAnchor();

@@ -254,9 +254,12 @@ func (s *Server) superReact(w http.ResponseWriter, r *http.Request) {
 		Kind    string `json:"kind"`
 		Note    string `json:"note"`
 		By      string `json:"by"`
+		Delta   *int   `json:"delta"`
+		Count   *int   `json:"count"`
 		Toggle  bool   `json:"toggle"`
 		Off     bool   `json:"off"`
 		Remove  bool   `json:"remove"`
+		Reset   bool   `json:"reset"`
 	}
 	if !decode(w, r, &body) {
 		return
@@ -272,7 +275,17 @@ func (s *Server) superReact(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"error": "entry_id is required"})
 		return
 	}
-	by, okBy := normalizeReactionBy(body.By)
+	remove := body.Off || body.Remove || body.Reset
+	kind := ""
+	if !remove || strings.TrimSpace(body.Kind) != "" {
+		var okKind bool
+		kind, okKind = normalizeReactionKind(body.Kind)
+		if !okKind {
+			writeJSON(w, 400, map[string]any{"error": errInvalidReactionKind.Error()})
+			return
+		}
+	}
+	by, okBy := normalizeReactionByForKind(body.By, kind)
 	if !okBy {
 		writeJSON(w, 400, map[string]any{"error": errInvalidReactionBy.Error()})
 		return
@@ -283,17 +296,19 @@ func (s *Server) superReact(w http.ResponseWriter, r *http.Request) {
 	}
 	res, err := s.sup.ReactEntry(ReactEntryOpts{
 		Target: target,
-		Kind:   body.Kind,
+		Kind:   kind,
 		Note:   body.Note,
 		By:     by,
+		Delta:  body.Delta,
+		Count:  body.Count,
 		Toggle: body.Toggle,
-		Remove: body.Off || body.Remove,
+		Remove: remove,
 	})
 	if err != nil {
 		code := 500
 		if errors.Is(err, errEntryNotFound) {
 			code = 404
-		} else if errors.Is(err, errNotReactable) || errors.Is(err, errInvalidReactionKind) || errors.Is(err, errInvalidReactionBy) || strings.Contains(err.Error(), "invalid") {
+		} else if errors.Is(err, errNotReactable) || errors.Is(err, errNotClappable) || errors.Is(err, errNotDownvotable) || errors.Is(err, errInvalidReactionKind) || errors.Is(err, errInvalidReactionBy) || strings.Contains(err.Error(), "invalid") {
 			code = 400
 		}
 		writeJSON(w, code, map[string]any{"error": err.Error()})
@@ -308,6 +323,9 @@ func (s *Server) superReact(w http.ResponseWriter, r *http.Request) {
 		"entry_id":   res.EntryID,
 		"reactions":  reactions,
 		"silent_ack": res.SilentAck,
+		"claps":      res.Claps,
+		"downvoted":  res.Downvoted,
+		"max":        maxEntryClaps,
 		"changed":    res.Changed,
 	})
 }

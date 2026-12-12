@@ -22,14 +22,16 @@ func TestEntryClapsLosslessMigrationAndAPI(t *testing.T) {
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "herd.db")
 
-	// 1) Simulate a legacy SQLite DB created BEFORE the `claps` column existed.
+	// 1) Simulate a legacy SQLite DB containing historical entries.claps column
+	//    data and a pre-column style JSON entry.
 	legacy, err := sql.Open("sqlite", "file:"+dbPath+"?_pragma=busy_timeout(5000)")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := legacy.Exec(`
-		CREATE TABLE entries (id TEXT PRIMARY KEY, n INTEGER NOT NULL, at INTEGER NOT NULL, thread TEXT NOT NULL, data TEXT NOT NULL);
+		CREATE TABLE entries (id TEXT PRIMARY KEY, n INTEGER NOT NULL, at INTEGER NOT NULL, thread TEXT NOT NULL, data TEXT NOT NULL, claps INTEGER NOT NULL DEFAULT 0);
 		CREATE INDEX entries_thread ON entries(thread, n);
+		CREATE INDEX entries_claps ON entries(claps) WHERE claps > 0;
 	`); err != nil {
 		t.Fatal(err)
 	}
@@ -42,8 +44,12 @@ func TestEntryClapsLosslessMigrationAndAPI(t *testing.T) {
 	}
 	for _, e := range seedEntries {
 		b, _ := json.Marshal(e)
-		if _, err := legacy.Exec(`INSERT INTO entries(id,n,at,thread,data) VALUES(?,?,?,?,?)`,
-			e.ID, idNum(e.ID), e.At.Unix(), e.Thread, string(b)); err != nil {
+		colVal := 0
+		if e.ID == "e4" {
+			colVal = 4
+		}
+		if _, err := legacy.Exec(`INSERT INTO entries(id,n,at,thread,data,claps) VALUES(?,?,?,?,?,?)`,
+			e.ID, idNum(e.ID), e.At.Unix(), e.Thread, string(b), colVal); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -51,7 +57,7 @@ func TestEntryClapsLosslessMigrationAndAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 2) Reopen through openDB: lossless migration must add `claps` column with default 0.
+	// 2) Reopen through openDB: lossless migration folds legacy entries.claps into canonical Reactions.
 	db, err := openDB(dbPath)
 	if err != nil {
 		t.Fatalf("openDB after legacy schema: %v", err)
@@ -65,9 +71,15 @@ func TestEntryClapsLosslessMigrationAndAPI(t *testing.T) {
 	if len(st.Entries) != 4 {
 		t.Fatalf("loaded %d entries, want 4", len(st.Entries))
 	}
-	for _, e := range st.Entries {
-		if e.Claps != 0 {
-			t.Fatalf("legacy entry %s claps = %d, want 0", e.ID, e.Claps)
+	if got := st.Entries[3].clapCount(); got != 4 {
+		t.Fatalf("migrated legacy e4 clapCount = %d, want 4 (reactions=%+v)", got, st.Entries[3].Reactions)
+	}
+	if st.Entries[3].Claps != 0 {
+		t.Fatalf("migrated legacy e4 should clear legacy Claps field, got %d", st.Entries[3].Claps)
+	}
+	for _, e := range st.Entries[:3] {
+		if e.clapCount() != 0 {
+			t.Fatalf("legacy entry %s clapCount = %d, want 0", e.ID, e.clapCount())
 		}
 	}
 
@@ -244,7 +256,7 @@ func TestEntryClapsLosslessMigrationAndAPI(t *testing.T) {
 	}
 	sp.mu.Unlock()
 
-	// GET /api/super reflects updated claps (e4=7, e2 omitted/0).
+	// GET /api/super reflects updated claps in canonical Reactions (e4=7, e2=0) without legacy top-level claps.
 	snapRec := call("GET", "/api/super", "test-tok", nil)
 	if snapRec.Code != 200 {
 		t.Fatalf("GET /api/super = %d", snapRec.Code)
@@ -255,16 +267,19 @@ func TestEntryClapsLosslessMigrationAndAPI(t *testing.T) {
 	}
 	clapsByID := map[string]int{}
 	for _, e := range snap.Entries {
-		clapsByID[e.ID] = e.Claps
+		if e.Claps != 0 {
+			t.Fatalf("entry %s should not emit legacy Claps=%d alongside canonical Reactions", e.ID, e.Claps)
+		}
+		clapsByID[e.ID] = e.clapCount()
 	}
 	if clapsByID["e4"] != 7 || clapsByID["e2"] != 0 {
 		t.Fatalf("super snapshot claps = %+v, want e4=7 e2=0", clapsByID)
 	}
 
-	// Persistence across fresh loadState + direct SQLite column verification.
-	var colClaps int
-	if err := db.QueryRow(`SELECT claps FROM entries WHERE id='e4'`).Scan(&colClaps); err != nil || colClaps != 7 {
-		t.Fatalf("SQLite entries.claps for e4 = %d (err=%v), want 7", colClaps, err)
+	// Persistence across fresh loadState + direct SQLite data JSON verification.
+	var rawData string
+	if err := db.QueryRow(`SELECT data FROM entries WHERE id='e4'`).Scan(&rawData); err != nil || !strings.Contains(rawData, `"kind":"clap"`) || !strings.Contains(rawData, `"count":7`) {
+		t.Fatalf("SQLite entries.data for e4 = %q (err=%v), want canonical clap reaction count=7", rawData, err)
 	}
 	reloaded, err := loadState(db, dir)
 	if err != nil {
@@ -274,8 +289,8 @@ func TestEntryClapsLosslessMigrationAndAPI(t *testing.T) {
 	for _, e := range reloaded.Entries {
 		if e.ID == "e4" {
 			foundE4 = true
-			if e.Claps != 7 {
-				t.Fatalf("reloaded e4.Claps = %d, want 7", e.Claps)
+			if e.clapCount() != 7 {
+				t.Fatalf("reloaded e4.clapCount() = %d, want 7 (reactions=%+v)", e.clapCount(), e.Reactions)
 			}
 		}
 	}
@@ -283,18 +298,18 @@ func TestEntryClapsLosslessMigrationAndAPI(t *testing.T) {
 		t.Fatal("e4 missing after reload")
 	}
 
-	// Older historical entry (not in memory sp.st.Entries) can also be clapped and read back via /api/super/earlier.
+	// Older historical entry (not in memory sp.st.Entries) can also be clapped via unified /api/super/react and read back via entryHistory.
 	oldEntry := &Entry{ID: "e100", Role: "collie", Thread: mainThread, Text: "更早的历史回答", At: now.Add(-20 * time.Minute)}
-	if err := upsertEntryClaps(db, oldEntry); err != nil {
+	if err := upsertEntry(db, oldEntry); err != nil {
 		t.Fatal(err)
 	}
-	rec = call("POST", "/api/chat/clap", "test-tok", map[string]any{"entry_id": "e100", "delta": 3})
+	rec = call("POST", "/api/super/react", "test-tok", map[string]any{"entry_id": "e100", "kind": "clap", "by": "you", "delta": 3})
 	if rec.Code != 200 {
-		t.Fatalf("historical clap e100 = %d: %s", rec.Code, rec.Body.String())
+		t.Fatalf("historical unified react clap e100 = %d: %s", rec.Code, rec.Body.String())
 	}
 	hist := entryHistory(db, mainThread, 101, 5)
-	if len(hist) == 0 || hist[0].ID != "e100" || hist[0].Claps != 3 {
-		t.Fatalf("entryHistory for e100 = %+v, want e100 claps=3", hist)
+	if len(hist) == 0 || hist[0].ID != "e100" || hist[0].clapCount() != 3 {
+		t.Fatalf("entryHistory for e100 = %+v, want e100 clapCount=3", hist)
 	}
 }
 
@@ -410,7 +425,7 @@ assert.ok(cssSrc.includes("@media (prefers-reduced-motion: reduce)"), "CSS must 
 assert.ok(cssSrc.includes("animation-timing-function: linear("), "CSS icon spring pop must use linear() physics easing with cubic-bezier fallback");
 assert.ok(cssSrc.includes("font-variant-numeric: tabular-nums"), "clap count must use tabular-nums");
 assert.ok(cssSrc.includes("#v-collie .say.has-claps .msg-acts"), "clapped state must stay persistently visible");
-assert.ok(demoSrc.includes('p === "/api/chat/clap"'), "demo.js must simulate POST /api/chat/clap");
+assert.ok(demoSrc.includes('p === "/api/super/react"') && demoSrc.includes('p === "/api/chat/clap"'), "demo.js must simulate unified POST /api/super/react and compat POST /api/chat/clap");
 
 // 3) Verify playClapFx never forces synchronous layout reflow via offsetWidth/getBoundingClientRect.
 const fxStart = appSrc.indexOf("function playClapFx(");
@@ -592,11 +607,12 @@ const ctx = {
     const body = init.body ? JSON.parse(init.body) : null;
     fetchCalls.push({ url: u, method: init.method || "GET", body });
     if (u === "/api/session") return okJSON({ ok: true });
-    if (u === "/api/chat/clap") {
-      if (body.reset) serverClaps = 0;
-      else if (typeof body.claps === "number") serverClaps = Math.max(0, Math.min(50, body.claps));
+    if (u === "/api/super/react" && body?.kind === "clap") {
+      if (body.remove || body.reset) serverClaps = 0;
+      else if (typeof body.count === "number") serverClaps = Math.max(0, Math.min(50, body.count));
       else serverClaps = Math.max(0, Math.min(50, serverClaps + (body.delta || 1)));
-      return okJSON({ ok: true, entry_id: body.entry_id, claps: serverClaps, max: 50, changed: true });
+      const reactions = serverClaps > 0 ? [{ kind: "clap", by: "you", count: serverClaps }] : [];
+      return okJSON({ ok: true, entry_id: body.entry_id, reactions, claps: serverClaps, downvoted: false, max: 50, changed: true });
     }
     return okJSON({ ok: true, agents: [], shells: [], machines: [], entries: [], pending: [], pinned: [], workers: [], router: { status: "idle" } });
   },
@@ -616,7 +632,7 @@ vm.runInNewContext(instrumented, ctx, { filename: "web/app.js" });
   T.setView("collie");
   T.setSup({
     router: { status: "idle", kind: "claude" },
-    entries: [{ id: "e10", role: "collie", thread: "chat:main", text: "修复完成了", at: nowIso, claps: 2 }],
+    entries: [{ id: "e10", role: "collie", thread: "chat:main", text: "修复完成了", at: nowIso, reactions: [{ kind: "clap", by: "you", count: 2 }] }],
     pending: [], pinned: [], workers: [],
   });
   T.renderSuper({ force: true });
@@ -648,24 +664,24 @@ vm.runInNewContext(instrumented, ctx, { filename: "web/app.js" });
   }
   // Optimistic DOM count immediately reflects 2 + 4 = 6 before debounce fires!
   assert.equal(num.textContent, "6", "optimistic count updates immediately to 6");
-  assert.equal(fetchCalls.filter((c) => c.url === "/api/chat/clap").length, 0, "rapid clicks debounced before 350ms");
+  assert.equal(fetchCalls.filter((c) => c.url === "/api/super/react").length, 0, "rapid clicks debounced before 350ms");
 
   // Wait past 350ms debounce window: MUST aggregate into ONE API call with delta=4!
   await wait(420);
-  const clapCalls = fetchCalls.filter((c) => c.url === "/api/chat/clap");
-  assert.equal(clapCalls.length, 1, "4 rapid clicks aggregate into exactly 1 POST /api/chat/clap");
-  assert.deepStrictEqual(clapCalls[0].body, { entry_id: "e10", delta: 4 }, "debounced payload sends aggregated delta=4");
+  const clapCalls = fetchCalls.filter((c) => c.url === "/api/super/react");
+  assert.equal(clapCalls.length, 1, "4 rapid clicks aggregate into exactly 1 POST /api/super/react");
+  assert.deepStrictEqual(clapCalls[0].body, { entry_id: "e10", kind: "clap", by: "you", delta: 4 }, "debounced payload sends aggregated delta=4");
   assert.equal(serverClaps, 6, "server persisted claps = 6");
 
-  // Right-click resets to 0 immediately with reset: true and toast confirmation!
+  // Right-click resets to 0 immediately with remove: true and toast confirmation!
   const ctxEv = dispatchDoc("contextmenu", { target: btn });
   assert.equal(ctxEv.defaultPrevented, true, "contextmenu prevented on clapped button");
   assert.equal(num.textContent, "", "count cleared to empty string when reset to 0");
   assert.equal(sayEl.classList.contains("has-claps"), false, "has-claps removed on reset");
   await wait(40);
-  const allClapCalls = fetchCalls.filter((c) => c.url === "/api/chat/clap");
-  assert.equal(allClapCalls.length, 2, "reset sends immediate POST /api/chat/clap");
-  assert.deepStrictEqual(allClapCalls[1].body, { entry_id: "e10", reset: true }, "reset payload uses reset: true");
+  const allClapCalls = fetchCalls.filter((c) => c.url === "/api/super/react");
+  assert.equal(allClapCalls.length, 2, "reset sends immediate POST /api/super/react");
+  assert.deepStrictEqual(allClapCalls[1].body, { entry_id: "e10", kind: "clap", by: "you", remove: true }, "reset payload uses remove: true");
 
   // Long-press (520ms) also resets claps cleanly, and immediate re-clapping after pointerup is never swallowed!
   dispatchDoc("click", { target: btn });

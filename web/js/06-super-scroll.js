@@ -269,7 +269,6 @@
         updateSuperJump();
         if (sawUser && performance.now() >= programmaticScrollUntil) {
           noteUserActive();
-          if (_hasAnyTopicCursorUnread) syncTopicReadFromMainViewport({ fromUserScroll: true });
           maybeScheduleReadAtBottom({ fromUserAction: true, allowVisibleTail: collieScrollDir >= 0 });
           scheduleScrollReadCheck(260);
           maybePrefetchOlder({ fromUserScroll: true });
@@ -363,9 +362,6 @@
       if (document.hidden || cachePreAuth || isLoginVisible() || isMainChatObscuredForRead(true)) return;
       if (flushPendingUnreadAnchor()) return;
       if (!pendingResumeAnchor) maybeScheduleReadAtBottom({ deferCursor: true, allowVisibleTail: true });
-      if (view === "collie" && _hasAnyTopicCursorUnread) {
-        syncTopicReadFromMainViewport({ allowDwellArm: true });
-      }
     };
     const USER_ACTIVE_INTERACT_EVENTS = ["pointerdown", "keydown", "wheel", "touchstart"];
     const onUserActivity = (e) => {
@@ -386,7 +382,6 @@
     document.addEventListener("visibilitychange", () => {
       if (document.hidden) {
         clearUserActive();
-        if (clearAllTopicDwellTimers(true) && thPopList) renderCollieThreadsMenu();
         if (pendingReadDeferCursor) cancelPendingChatRead();
         else flushPendingChatRead(true);
         flushAllPendingClaps(true);
@@ -401,13 +396,11 @@
     });
     addEventListener("blur", () => {
       clearUserActive();
-      if (clearAllTopicDwellTimers(true) && thPopList) renderCollieThreadsMenu();
       if (pendingReadDeferCursor) cancelPendingChatRead();
     });
     addEventListener("pagehide", () => {
       clearUserActive();
       flushSnapCacheWrite();
-      if (clearAllTopicDwellTimers(true) && thPopList) renderCollieThreadsMenu();
       if (pendingReadDeferCursor) cancelPendingChatRead();
       else flushPendingChatRead(true);
       flushAllPendingClaps(true);

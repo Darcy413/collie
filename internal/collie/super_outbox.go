@@ -501,7 +501,7 @@ func (sp *Super) persistEntryMutationLocked(e *Entry) {
 		}
 	}
 	if !inMem && sp.db != nil {
-		if err := upsertEntryClapsPinned(sp.db, &cp, sp.pinnedSetLocked()); err != nil {
+		if err := upsertEntryPinned(sp.db, &cp, sp.pinnedSetLocked()); err != nil {
 			log.Printf("persist off-window entry %s: %v", e.ID, err)
 		}
 	}
@@ -766,12 +766,7 @@ func (sp *Super) MarkChatRead(entryID string) (string, bool, error) {
 		}
 	}
 	sp.st.LastReadEntryID = id
-	for ch := range sp.subs {
-		select {
-		case ch <- struct{}{}:
-		default:
-		}
-	}
+	sp.broadcastSSELocked()
 	return id, true, nil
 }
 
@@ -781,149 +776,57 @@ var (
 	errNotDownvotable = errors.New("只能给 Collie 的回复点踩")
 )
 
-// ClapEntry increments or sets lightweight applause on a Collie reply and persists
-// it directly to SQLite without waking the router, creating triggers, or consuming tokens.
+// ClapEntry increments or sets lightweight applause on a Collie reply via the
+// unified Reactions primitive (zero-token, no router wake or trigger creation).
 // Clapping (> 0) silently clears any active downvote on the same reply.
 func (sp *Super) ClapEntry(entryID string, delta int, setVal *int) (int, bool, error) {
 	id := strings.TrimSpace(entryID)
 	if !isValidEntryID(id) {
 		return 0, false, errors.New("invalid entry_id")
 	}
-	sp.flushMu.Lock()
-	defer sp.flushMu.Unlock()
-	sp.mu.Lock()
-	defer sp.mu.Unlock()
-
-	memIdx := -1
-	var target *Entry
-	for i := len(sp.st.Entries) - 1; i >= 0; i-- {
-		if sp.st.Entries[i].ID == id {
-			memIdx = i
-			target = sp.st.Entries[i]
-			break
-		}
+	opts := ReactEntryOpts{
+		Target: id,
+		Kind:   ReactionClap,
+		By:     ReactionByYou,
 	}
-	if target == nil && sp.db != nil {
-		target = loadEntryByID(sp.db, id)
-	}
-	if target == nil {
-		return 0, false, errEntryNotFound
-	}
-	if target.Role != "collie" || (target.Thread != "" && target.Thread != mainThread) {
-		return 0, false, errNotClappable
-	}
-	cur := clampClaps(target.Claps)
-	next := cur
 	if setVal != nil {
-		next = clampClaps(*setVal)
+		v := *setVal
+		opts.Count = &v
 	} else {
-		next = clampClaps(cur + delta)
+		d := delta
+		opts.Delta = &d
 	}
-	nextDownvoted := target.Downvoted
-	if next > 0 && nextDownvoted {
-		nextDownvoted = false
+	res, err := sp.ReactEntry(opts)
+	if err != nil {
+		return 0, false, err
 	}
-	if next == cur && nextDownvoted == target.Downvoted {
-		return cur, false, nil
-	}
-	// Copy-on-write so any concurrent JSON marshaling of a previous superView snapshot stays race-free.
-	cp := *target
-	cp.Claps = next
-	cp.Downvoted = nextDownvoted
-	if sp.db != nil {
-		if err := upsertEntryClapsPinned(sp.db, &cp, sp.pinnedSetLocked()); err != nil {
-			return cur, false, err
-		}
-	} else {
-		sp.dirty = true
-	}
-	if memIdx >= 0 {
-		sp.st.Entries[memIdx] = &cp
-	}
-	if sp.entryCache != nil {
-		if _, ok := sp.entryCache[id]; ok {
-			sp.entryCache[id] = &cp
-		}
-	}
-	for ch := range sp.subs {
-		select {
-		case ch <- struct{}{}:
-		default:
-		}
-	}
-	return next, true, nil
+	return res.Claps, res.Changed, nil
 }
 
 // DownvoteEntry toggles or sets lightweight negative feedback on a Collie reply
-// and persists it directly to SQLite without waking the router, creating triggers,
-// or consuming tokens. Setting downvoted=true silently clears claps on the same reply.
+// via the unified Reactions primitive. Setting downvoted=true silently clears
+// claps on the same reply.
 func (sp *Super) DownvoteEntry(entryID string, setVal *bool) (bool, int, bool, error) {
 	id := strings.TrimSpace(entryID)
 	if !isValidEntryID(id) {
 		return false, 0, false, errors.New("invalid entry_id")
 	}
-	sp.flushMu.Lock()
-	defer sp.flushMu.Unlock()
-	sp.mu.Lock()
-	defer sp.mu.Unlock()
-
-	memIdx := -1
-	var target *Entry
-	for i := len(sp.st.Entries) - 1; i >= 0; i-- {
-		if sp.st.Entries[i].ID == id {
-			memIdx = i
-			target = sp.st.Entries[i]
-			break
-		}
+	opts := ReactEntryOpts{
+		Target: id,
+		Kind:   ReactionDownvote,
+		By:     ReactionByYou,
 	}
-	if target == nil && sp.db != nil {
-		target = loadEntryByID(sp.db, id)
+	switch {
+	case setVal == nil:
+		opts.Toggle = true
+	case !*setVal:
+		opts.Remove = true
 	}
-	if target == nil {
-		return false, 0, false, errEntryNotFound
+	res, err := sp.ReactEntry(opts)
+	if err != nil {
+		return false, 0, false, err
 	}
-	if target.Role != "collie" || (target.Thread != "" && target.Thread != mainThread) {
-		return false, 0, false, errNotDownvotable
-	}
-	cur := target.Downvoted
-	curClaps := clampClaps(target.Claps)
-	next := !cur
-	if setVal != nil {
-		next = *setVal
-	}
-	nextClaps := curClaps
-	if next && nextClaps > 0 {
-		nextClaps = 0
-	}
-	if next == cur && nextClaps == curClaps {
-		return cur, curClaps, false, nil
-	}
-	// Copy-on-write so any concurrent JSON marshaling of a previous superView snapshot stays race-free.
-	cp := *target
-	cp.Downvoted = next
-	cp.Claps = nextClaps
-	if sp.db != nil {
-		if err := upsertEntryClapsPinned(sp.db, &cp, sp.pinnedSetLocked()); err != nil {
-			return cur, curClaps, false, err
-		}
-	} else {
-		sp.dirty = true
-	}
-	if memIdx >= 0 {
-		sp.st.Entries[memIdx] = &cp
-	}
-	if sp.entryCache != nil {
-		if _, ok := sp.entryCache[id]; ok {
-			sp.entryCache[id] = &cp
-		}
-	}
-	for ch := range sp.subs {
-		select {
-		case ch <- struct{}{}:
-		default:
-		}
-	}
-	return next, nextClaps, true, nil
+	return res.Downvoted, res.Claps, res.Changed, nil
 }
 
 // Dismiss marks one pending message as acknowledged/ignored by the human and persists it.

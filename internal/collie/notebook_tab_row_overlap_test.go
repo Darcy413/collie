@@ -276,9 +276,6 @@ function runSuite(label, src) {
   vm.createContext(ctx);
   vm.runInContext(i18nSrc, ctx, { filename: "web/i18n.js" });
 
-  // Pre-seed topicRead base in the past so recent threads render as unread
-  storage.set("collie.topicRead", JSON.stringify({ v: 1, base: { id: "e0", n: 0, at: nowMs - 3600000 }, topics: {} }));
-
   const marker = "  boot();\n})();";
   const hook = [
     "  globalThis.__T = {",
@@ -326,7 +323,7 @@ function runSuite(label, src) {
   T.setBooted(true);
   T.setView("collie");
   T.setCollieStickBottom(false);
-  T.setSup({ router: { status: "idle", alive: true }, entries, topics: srvTopics, workers: [], pending, pinned });
+  T.setSup({ router: { status: "idle", alive: true }, entries, topics: srvTopics, workers: [], pending, pinned, last_read_entry_id: "e1" });
   T.setNotebookData({
     date: "2026-12-04",
     tasks: [
