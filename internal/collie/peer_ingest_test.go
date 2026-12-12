@@ -155,6 +155,34 @@ func (r *peerReceiptTest) checkReceipt(t *testing.T) {
 	}
 }
 
+func TestPeerReceiptQuoteUsesDurableMeta(t *testing.T) {
+	t.Parallel()
+	r := newPeerReceiptTest(t, "advise", "fyi")
+	if w := r.post(); w.Code != http.StatusAccepted {
+		t.Fatalf("receive: %d %s", w.Code, w.Body)
+	}
+	reloaded, err := loadState(r.sp.db, r.sp.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := reloaded.Triggers[0]
+	if tr.Meta[triggerMetaKind] != "fyi" || tr.Meta[triggerMetaSubject] != r.msg.Subject {
+		t.Fatalf("peer metadata = %v", tr.Meta)
+	}
+	tr.Text = "[狗友来信 · 类型：回信] 拟用的新提示词"
+	q := formatPeerTriggerQuote(tr)
+	if q == nil || q.Text != "[知会] "+r.msg.Subject || q.Entry != tr.Entry {
+		t.Fatalf("peer quote = %+v", q)
+	}
+	// Resolve against a cold entry with the trigger outside the working set.
+	reloaded.Triggers = nil
+	sp := &Super{st: reloaded, db: r.sp.db}
+	reloaded.Entries[0].Text = "New timeline wording"
+	if !sp.isPeerFYIEntry(tr.Entry) {
+		t.Fatal("off-window peer quote lost its FYI routing")
+	}
+}
+
 func TestPeerReceiptWriteAndCommitFailures(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

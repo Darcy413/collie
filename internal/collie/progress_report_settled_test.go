@@ -1164,7 +1164,7 @@ func TestWorkerEventEntriesInheritWorkerTopicAndPreserveFrontendHideRules(t *tes
 
 	eSpawn := sp.addEntryLocked("event", mainThread, "派出 wk-tagged（claude）：排查构建抖动", "wk-tagged", "spawn")
 	eSpawnUntagged := sp.addEntryLocked("event", mainThread, "派出 wk-untagged（claude）：普通任务", "wk-untagged", "spawn")
-	eTurn := sp.ingestWorkerEventLocked(mainThread, "wk-tagged", "worker wk-tagged finished a turn. Last message:\nDone", "wk-tagged 完成了一轮", "done")
+	eTurn := sp.ingestWorkerTurnLocked(sp.st.Workers["wk-tagged"], "Done")
 	eBlocked := sp.addEntryLocked("event", mainThread, "wk-tagged 等你确认", "wk-tagged", "blocked")
 	sp.mu.Unlock()
 

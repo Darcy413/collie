@@ -54,112 +54,41 @@ func cutPrefixFold(s, prefix string) (string, bool) {
 	return s, false
 }
 
-func absDuration(d time.Duration) time.Duration {
-	if d < 0 {
-		return -d
-	}
-	return d
-}
-
-// workerTriggerEntryLocked finds the visible main-chat timeline entry that
-// corresponds to a worker trigger (its explicit Report/error event, or for
-// older/chatter-only triggers the nearest matching visible event of that worker).
+// workerTriggerEntryLocked prefers the explicitly linked timeline row. For
+// hidden events it can use a visible anchor from the same worker incarnation.
 func (sp *Super) workerTriggerEntryLocked(t *Trigger, name string) (string, *Entry) {
+	id := t.Meta[triggerMetaWorkerID]
 	var linked *Entry
 	if t.Entry != "" {
-		if e := sp.findEntryLocked(t.Entry); e != nil {
-			linked = e
-			if isVisibleTimelineEvent(e) {
+		linked = sp.findEntryLocked(t.Entry)
+		if linked != nil && id != "" && linked.WorkerID != id {
+			linked = nil
+		}
+		if isVisibleTimelineEvent(linked) {
+			return linked.ID, linked
+		}
+	}
+	if len(t.Meta) > 0 && t.Meta[triggerMetaKind] == workerTriggerReport {
+		return "", linked
+	}
+	if name == "" || (sp.st.Workers[name] != nil && sp.workerForIdentityLocked(name, id, t.At) == nil) {
+		return "", linked
+	}
+
+	if len(t.Meta) == 0 {
+		kind, _ := legacyWorkerTriggerDetails(t, name)
+		if kind == workerTriggerReport || kind == workerTriggerStartFailure {
+			if e := sp.legacyWorkerTimelineEntryLocked(t, name, kind); e != nil {
 				return e.ID, e
 			}
 		}
 	}
-	if name == "" {
-		return "", linked
-	}
-	// An explicit link identifies the original event. Matching by name and
-	// nearby timestamps can accidentally select a later generation's row.
-	if sp.st.Workers[name] != nil && sp.workerForEventLocked(name, t.At) == nil {
-		return "", linked
-	}
-	raw := strings.TrimSpace(t.Text)
-	reportBody, isReport := cutPrefixFold(raw, "report from "+name+":")
-	reportBody = strings.TrimSpace(reportBody)
-	// Worker API/process failures no longer emit visible error rows into
-	// chat:main, so only legacy start-failure triggers search for a dedicated
-	// Tone=="error" entry; other failure triggers fall through to anchor on the
-	// worker's latest visible timeline row at or before the trigger.
-	isStartFailure := strings.HasPrefix(raw, "worker "+name+" failed to start:")
-	sameThread := func(e *Entry) bool {
-		if t.Thread == "" || e.Thread == "" {
-			return true
-		}
-		return e.Thread == t.Thread
-	}
-
-	if isReport {
-		wantPrefix := name + " 回报："
-		wantClip := clip(reportBody, 160)
-		var best *Entry
-		var bestDiff time.Duration
-		for i := len(sp.st.Entries) - 1; i >= 0; i-- {
-			e := sp.st.Entries[i]
-			if !isVisibleTimelineEvent(e) || e.Ref != name || e.Tone != "done" || !strings.HasPrefix(e.Text, wantPrefix) || !sameThread(e) {
-				continue
-			}
-			gotBody := strings.TrimPrefix(e.Text, wantPrefix)
-			exact := wantClip != "" && gotBody == wantClip
-			if !t.At.IsZero() && !e.At.IsZero() {
-				diff := absDuration(e.At.Sub(t.At))
-				if diff <= 10*time.Second && (best == nil || diff < bestDiff) {
-					best, bestDiff = e, diff
-					if exact && diff <= 2*time.Second {
-						break
-					}
-				}
-			} else if exact {
-				return e.ID, e
-			} else if best == nil {
-				best = e
-			}
-		}
-		if best != nil {
-			return best.ID, best
-		}
-	}
-
-	if isStartFailure {
-		var best *Entry
-		var bestDiff time.Duration
-		for i := len(sp.st.Entries) - 1; i >= 0; i-- {
-			e := sp.st.Entries[i]
-			if !isVisibleTimelineEvent(e) || e.Ref != name || e.Tone != "error" || !sameThread(e) {
-				continue
-			}
-			if !t.At.IsZero() && !e.At.IsZero() {
-				diff := absDuration(e.At.Sub(t.At))
-				if diff <= 10*time.Second && (best == nil || diff < bestDiff) {
-					best, bestDiff = e, diff
-				}
-			} else if best == nil {
-				best = e
-				break
-			}
-		}
-		if best != nil {
-			return best.ID, best
-		}
-	}
-
-	// Chatter-only triggers (finished a turn, blocked dialog, exited, watchdog)
-	// have no dedicated visible timeline row: anchor to the worker's latest
-	// visible event (typically its spawn line) at or before the trigger.
 	for i := len(sp.st.Entries) - 1; i >= 0; i-- {
 		e := sp.st.Entries[i]
-		if !isVisibleTimelineEvent(e) || e.Ref != name || !sameThread(e) {
+		if !isVisibleTimelineEvent(e) || e.Ref != name || e.WorkerID != id || !workerEventOnThread(t, e) {
 			continue
 		}
-		if !t.At.IsZero() && !e.At.IsZero() && e.At.After(t.At.Add(2*time.Second)) {
+		if id == "" && !t.At.IsZero() && e.At.After(t.At.Add(2*time.Second)) {
 			continue
 		}
 		if linked == nil {
@@ -168,6 +97,35 @@ func (sp *Super) workerTriggerEntryLocked(t *Trigger, name string) (string, *Ent
 		return e.ID, linked
 	}
 	return "", linked
+}
+
+func workerEventOnThread(t *Trigger, e *Entry) bool {
+	return t.Thread == "" || e.Thread == "" || t.Thread == e.Thread
+}
+
+// Older reports and start failures could be written without an entry link.
+func (sp *Super) legacyWorkerTimelineEntryLocked(t *Trigger, name, kind string) *Entry {
+	var best *Entry
+	bestDiff := 10 * time.Second
+	for i := len(sp.st.Entries) - 1; i >= 0; i-- {
+		e := sp.st.Entries[i]
+		if !isVisibleTimelineEvent(e) || e.Ref != name || e.WorkerID != "" || !workerEventOnThread(t, e) {
+			continue
+		}
+		if kind == workerTriggerReport && (e.Tone != "done" || !strings.HasPrefix(e.Text, name+" 回报：")) {
+			continue
+		}
+		if kind == workerTriggerStartFailure && e.Tone != "error" {
+			continue
+		}
+		if t.At.IsZero() || e.At.IsZero() {
+			return e
+		}
+		if diff := e.At.Sub(t.At).Abs(); diff <= bestDiff {
+			best, bestDiff = e, diff
+		}
+	}
+	return best
 }
 
 func cleanWorkerEventText(text, name string) string {
@@ -184,107 +142,85 @@ func cleanWorkerEventText(text, name string) string {
 }
 
 func workerQuoteText(t *Trigger, linked *Entry, w *Worker, name string) string {
-	raw := strings.TrimSpace(t.Text)
-	if raw != "" {
-		if body, ok := cutPrefixFold(raw, "report from "+name+":"); ok {
-			if body = strings.TrimSpace(body); body != "" {
-				return clip(body, 600)
-			}
+	if len(t.Meta) > 0 {
+		return t.Meta[triggerMetaSummary]
+	}
+	if _, summary := legacyWorkerTriggerDetails(t, name); summary != "" {
+		return clip(summary, 600)
+	}
+	if text := strings.TrimSpace(t.Text); text != "" {
+		if isWorkerInitialBrief(t) && w != nil && strings.TrimSpace(w.Task) != "" {
+			return clip(w.Task, 600)
 		}
-		if body, ok := cutPrefixFold(raw, "worker "+name+" finished a turn. Last message:"); ok {
-			body = strings.TrimSpace(body)
-			if body != "" && body != "(no output captured)" {
-				return clip(body, 600)
-			}
-			return "完成了一轮"
-		}
-		if body, ok := cutPrefixFold(raw, "worker "+name+" stopped on an error from its agent, not because it was done:"); ok {
-			if i := strings.Index(body, "\nLast message before it:"); i >= 0 {
-				body = body[:i]
-			}
-			if body = strings.TrimSpace(body); body != "" {
-				return clip("出错了："+body, 600)
-			}
-			return "出错了"
-		}
-		if rest, ok := cutPrefixFold(raw, "worker "+name+" stopped on an error"); ok {
-			if _, after, hasColon := strings.Cut(rest, ":"); hasColon {
-				body := after
-				for _, cut := range []string{"\nLast message before it:", "\nLast:\n"} {
-					if i := strings.Index(body, cut); i >= 0 {
-						body = body[:i]
-					}
-				}
-				if body = strings.TrimSpace(body); body != "" {
-					return clip("出错了："+body, 600)
-				}
-				return "出错了"
-			}
-		}
-		if strings.HasPrefix(raw, "worker "+name+" is BLOCKED on a dialog") {
-			body := ""
-			if _, after, ok := strings.Cut(raw, "Screen:\n"); ok {
-				body = after
-				if i := strings.Index(body, "\nIf the answer follows"); i >= 0 {
-					body = body[:i]
-				}
-				body = strings.TrimSpace(body)
-			}
-			if body != "" && body != "(no output captured)" {
-				return clip("等你确认："+body, 600)
-			}
-			return "等你确认"
-		}
-		if body, ok := cutPrefixFold(raw, "worker "+name+" failed to start:"); ok {
-			if body = strings.TrimSpace(body); body != "" {
-				return clip("启动失败："+body, 600)
-			}
-			return "启动失败"
-		}
-		if strings.HasPrefix(raw, "worker "+name+" failed:") {
-			if linked != nil && linked.Tone == "error" && strings.TrimSpace(linked.Text) != "" {
-				return clip(cleanWorkerEventText(linked.Text, name), 600)
-			}
-			body := raw
-			if i := strings.Index(body, "\nFix the cause"); i >= 0 {
-				body = body[:i]
-			}
-			return clip(strings.TrimSpace(strings.TrimPrefix(body, "worker "+name+" ")), 600)
-		}
-		if strings.HasPrefix(raw, "worker "+name+" exited") {
-			return "已退出"
-		}
-		if strings.HasPrefix(raw, "worker "+name+" is back") {
-			return "回来了（herdr 恢复了它的窗格）"
-		}
-		if t.From == "watchdog" && strings.HasPrefix(raw, "watchdog:") {
-			body := strings.TrimSpace(strings.TrimPrefix(raw, "watchdog:"))
-			for _, cut := range []string{" Inspect with", " Check `"} {
-				if i := strings.Index(body, cut); i >= 0 {
-					body = body[:i]
-				}
-			}
-			if body != "" {
-				return clip(strings.TrimSpace(body), 600)
-			}
-		}
-		if t.Source == "system" && t.From == routerName && w != nil && strings.TrimSpace(w.Task) != "" {
-			// The spawn brief wraps the clean task in collaboration notes
-			// (legacy role-override wording or the new task-first footer):
-			// quote the worker's task itself for the sidebar/timeline.
-			if strings.HasPrefix(raw, "You are worker ") || strings.Contains(raw, workerBriefFooterMarker) {
-				return clip(strings.TrimSpace(w.Task), 600)
-			}
-		}
-		return clip(raw, 600)
+		return clip(text, 600)
 	}
 	if linked != nil && linked.Tone != "spawn" && strings.TrimSpace(linked.Text) != "" {
 		return clip(cleanWorkerEventText(linked.Text, name), 600)
 	}
-	if w != nil && strings.TrimSpace(w.Task) != "" {
-		return clip(strings.TrimSpace(w.Task), 600)
+	if w != nil {
+		return clip(w.Task, 600)
 	}
 	return ""
+}
+
+func workerScreenQuote(label, body string) string {
+	body = strings.TrimSpace(body)
+	if body == "" || body == "(no output captured)" {
+		return label
+	}
+	return label + "：" + body
+}
+
+// legacyWorkerTriggerDetails is only for rows stored before trigger metadata.
+func legacyWorkerTriggerDetails(t *Trigger, name string) (kind, summary string) {
+	raw := strings.TrimSpace(t.Text)
+	if body, ok := cutPrefixFold(raw, "report from "+name+":"); ok {
+		return workerTriggerReport, strings.TrimSpace(body)
+	}
+	if t.Source == "system" && t.From == "watchdog" {
+		if body, ok := strings.CutPrefix(raw, "watchdog:"); ok {
+			body, _, _ = strings.Cut(body, " Inspect with")
+			body, _, _ = strings.Cut(body, " Check `")
+			return workerTriggerWatchdog, strings.TrimSpace(body)
+		}
+	}
+	body, ok := cutPrefixFold(raw, "worker "+name+" ")
+	if !ok {
+		return "", ""
+	}
+	switch {
+	case strings.HasPrefix(body, "finished a turn."):
+		_, last, _ := strings.Cut(body, "Last message:")
+		if last = strings.TrimSpace(last); last != "" && last != "(no output captured)" {
+			return workerTriggerTurn, last
+		}
+		return workerTriggerTurn, "完成了一轮"
+	case strings.HasPrefix(body, "is BLOCKED on a dialog"):
+		_, screen, _ := strings.Cut(body, "Screen:\n")
+		screen, _, _ = strings.Cut(screen, "\nIf the answer follows")
+		return workerTriggerBlocked, workerScreenQuote("等你确认", screen)
+	case strings.HasPrefix(body, "failed to start"):
+		_, detail, _ := strings.Cut(body, ":")
+		return workerTriggerStartFailure, workerScreenQuote("启动失败", detail)
+	case strings.HasPrefix(body, "stopped on an error"):
+		_, detail, ok := strings.Cut(body, ":")
+		if !ok {
+			return workerTriggerError, raw
+		}
+		detail, _, _ = strings.Cut(detail, "\nLast message before it:")
+		detail, _, _ = strings.Cut(detail, "\nLast:\n")
+		return workerTriggerError, workerScreenQuote("出错了", detail)
+	case strings.HasPrefix(body, "failed:"):
+		body, _, _ = strings.Cut(body, "\nFix the cause")
+		return workerTriggerError, body
+	case strings.HasPrefix(body, "stopped on "), strings.HasPrefix(body, "did not "), strings.HasPrefix(body, "settled with "):
+		return workerTriggerError, raw
+	case strings.HasPrefix(body, "exited"):
+		return workerTriggerExited, "已退出"
+	case strings.HasPrefix(body, "is back"):
+		return workerTriggerRestored, "回来了（herdr 恢复了它的窗格）"
+	}
+	return "", ""
 }
 
 // routerHasDeliveryHistoryLocked reports whether this Super has actually run
@@ -382,51 +318,23 @@ func (sp *Super) resolveReplyQuoteLocked(reID, tp string) (*Quote, string, strin
 	return q, raw, warn
 }
 
-// workerTriggerSemanticallyHidden reports whether a worker trigger's text is
-// one of the chatter/error/exit notices whose main-chat timeline row is
-// intentionally hidden, regardless of whether it carries an entry link.
 func workerTriggerSemanticallyHidden(t *Trigger, name string) bool {
 	if t == nil || t.Source != "worker" || name == "" {
 		return false
 	}
-	raw := strings.TrimSpace(t.Text)
-	if raw == "" {
-		return false
+	kind := t.Meta[triggerMetaKind]
+	if len(t.Meta) == 0 {
+		kind, _ = legacyWorkerTriggerDetails(t, name)
 	}
-	if _, isReport := cutPrefixFold(raw, "report from "+name+":"); isReport {
-		return false
-	}
-	if strings.HasPrefix(raw, "worker "+name+" failed to start:") {
-		return false
-	}
-	prefixes := []string{
-		"worker " + name + " finished a turn.",
-		"worker " + name + " stopped on an error",
-		"worker " + name + " stopped on a hard quota-exhausted 429",
-		"worker " + name + " stopped on a region-restricted API error",
-		"worker " + name + " stopped on an underlying CLI auth gate",
-		"worker " + name + " exited",
-		"worker " + name + " is back",
-		"worker " + name + " is BLOCKED on a dialog",
-		"worker " + name + " failed:",
-		"worker " + name + " did not appear to start after delivering its prompt",
-		"worker " + name + " did not start after ",
-		"worker " + name + " settled with empty output",
-		"worker " + name + " settled with no visible assistant text output",
-	}
-	for _, p := range prefixes {
-		if strings.HasPrefix(raw, p) {
-			return true
-		}
+	switch kind {
+	case workerTriggerTurn, workerTriggerBlocked, workerTriggerError, workerTriggerExited, workerTriggerRestored:
+		return true
 	}
 	return false
 }
 
-// hiddenWorkerEventNameLocked reports the worker name when id names a worker
-// event row that the main chat timeline intentionally hides (worker chatter,
-// sleep/exit/error notices), whether given as an entry ID or as a worker
-// trigger anchored on such a row. Visible rows (reports, spawns, start
-// failures, blocked dialogs) return "".
+// hiddenWorkerEventNameLocked identifies worker chatter behind either an
+// entry ID or a trigger ID. New triggers carry their own event kind.
 func (sp *Super) hiddenWorkerEventNameLocked(id string) string {
 	id = strings.TrimPrefix(strings.TrimSpace(id), "#")
 	if id == "" {
@@ -449,11 +357,14 @@ func (sp *Super) hiddenWorkerEventNameLocked(id string) string {
 	if t == nil || t.Source != "worker" {
 		return ""
 	}
-	name := strings.TrimSpace(t.Ref)
+	name := workerTriggerName(t)
 	if name == "" {
-		name = strings.TrimSpace(t.From)
+		return ""
 	}
-	if name == "" {
+	if len(t.Meta) > 0 {
+		if workerTriggerSemanticallyHidden(t, name) {
+			return name
+		}
 		return ""
 	}
 	if t.Entry != "" {
@@ -487,55 +398,14 @@ func (sp *Super) hiddenWorkerEventNameLocked(id string) string {
 	return ""
 }
 
-type workerEventGenStatus int
+// A reference with an ID must match exactly. Rows predating IDs still use
+// their names, with the creation and origin timestamps as a best-effort guard.
+func workerMatchesEvent(w *Worker, id string, at time.Time, entry func(string) *Entry) bool {
+	return workerIDMatches(w, id) && (id != "" || !workerStartedAfterEvent(w, at, entry))
+}
 
-const (
-	workerEventGenMatched workerEventGenStatus = iota
-	workerEventGenMismatch
-	workerEventGenUnknown
-)
-
-// workerGenerationForEventLocked verifies that sp.st.Workers[name] still
-// represents the worker generation that emitted an event at eventAt. Because
-// worker names can be reused after an earlier generation ends, a newer worker's
-// CreatedAt, OriginEntry timestamp, or spawn row after eventAt proves a
-// generation mismatch and prevents cross-linking an old failure to a new task.
-func (sp *Super) workerGenerationForEventLocked(name string, eventAt time.Time) workerEventGenStatus {
-	name = strings.TrimSpace(name)
-	if sp == nil || sp.st == nil || name == "" {
-		return workerEventGenUnknown
-	}
-	w := sp.st.Workers[name]
-	if w == nil {
-		return workerEventGenUnknown
-	}
-	if !eventAt.IsZero() {
-		if workerStartedAfterEvent(w, eventAt, sp.findEntryLocked) {
-			return workerEventGenMismatch
-		}
-		for i := len(sp.st.Entries) - 1; i >= 0; i-- {
-			e := sp.st.Entries[i]
-			if e == nil || e.Role != "event" || e.Tone != "spawn" || e.Ref != name {
-				continue
-			}
-			if !e.At.IsZero() && e.At.After(eventAt) {
-				return workerEventGenMismatch
-			}
-		}
-		return workerEventGenMatched
-	}
-	// When eventAt is zero, check if multiple visible spawn rows exist for the
-	// same worker name; if so, generation cannot be confirmed safely.
-	spawns := 0
-	for _, e := range sp.st.Entries {
-		if e != nil && e.Role == "event" && e.Tone == "spawn" && e.Ref == name {
-			spawns++
-			if spawns > 1 {
-				return workerEventGenUnknown
-			}
-		}
-	}
-	return workerEventGenMatched
+func workerIDMatches(w *Worker, id string) bool {
+	return w != nil && (id == "" || w.ID == id)
 }
 
 func workerStartedAfterEvent(w *Worker, eventAt time.Time, entry func(string) *Entry) bool {
@@ -545,8 +415,8 @@ func workerStartedAfterEvent(w *Worker, eventAt time.Time, entry func(string) *E
 	if !w.CreatedAt.IsZero() && eventAt.Before(w.CreatedAt) {
 		return true
 	}
-	if id := strings.TrimSpace(w.OriginEntry); id != "" && entry != nil {
-		if origin := entry(id); origin != nil && eventAt.Before(origin.At) {
+	if entry != nil && w.OriginEntry != "" {
+		if origin := entry(w.OriginEntry); origin != nil && eventAt.Before(origin.At) {
 			return true
 		}
 	}
@@ -554,16 +424,48 @@ func workerStartedAfterEvent(w *Worker, eventAt time.Time, entry func(string) *E
 }
 
 func (sp *Super) workerForEventLocked(name string, at time.Time) *Worker {
-	if sp.workerGenerationForEventLocked(name, at) != workerEventGenMatched {
+	return sp.workerForIdentityLocked(name, "", at)
+}
+
+func (sp *Super) workerForIdentityLocked(name, id string, at time.Time) *Worker {
+	if sp == nil || sp.st == nil {
 		return nil
 	}
-	return sp.st.Workers[strings.TrimSpace(name)]
+	w := sp.st.Workers[strings.TrimSpace(name)]
+	if workerMatchesEvent(w, id, at, sp.findEntryLocked) {
+		return w
+	}
+	return nil
+}
+
+func workerTriggerName(t *Trigger) string {
+	if t.Source == "worker" {
+		return orStr(strings.TrimSpace(t.Ref), strings.TrimSpace(t.From))
+	}
+	return strings.TrimSpace(t.Ref)
+}
+
+func (sp *Super) workerForTriggerLocked(t *Trigger) *Worker {
+	return sp.workerForIdentityLocked(workerTriggerName(t), t.Meta[triggerMetaWorkerID], t.At)
+}
+
+func (sp *Super) workerTopicForTriggerLocked(t *Trigger) string {
+	if t.Source == "worker" || (t.Source == "system" && t.From == "watchdog") {
+		if w := sp.workerForTriggerLocked(t); w != nil {
+			return sp.workerTopicLocked(w.Name)
+		}
+	}
+	return ""
+}
+
+func (sp *Super) workerForQuoteLocked(q *Quote, replyAt time.Time) *Worker {
+	return sp.workerForIdentityLocked(q.Worker, q.WorkerID, quotedWorkerEventAt(q, replyAt, sp.findEntryLocked))
 }
 
 // A linked worker event supplies its own timestamp. Older worker-only quotes
 // can only use the containing reply's time as an upper bound.
 func quotedWorkerEventAt(q *Quote, replyAt time.Time, entry func(string) *Entry) time.Time {
-	if q.Entry != "" && entry != nil {
+	if q.WorkerID == "" && q.Entry != "" && entry != nil {
 		if e := entry(q.Entry); e != nil && e.Role == "event" && e.Ref == q.Worker {
 			return e.At
 		}
@@ -571,18 +473,11 @@ func quotedWorkerEventAt(q *Quote, replyAt time.Time, entry func(string) *Entry)
 	return replyAt
 }
 
-func (sp *Super) humanOriginQuoteForEventLocked(name string, eventAt time.Time) (*Quote, workerEventGenStatus) {
-	name = strings.TrimSpace(name)
-	gen := sp.workerGenerationForEventLocked(name, eventAt)
-	if gen != workerEventGenMatched {
-		return nil, gen
-	}
-	return sp.humanOriginQuoteForWorkerLocked(sp.st.Workers[name])
-}
-
-func (sp *Super) humanOriginQuoteForWorkerLocked(w *Worker) (*Quote, workerEventGenStatus) {
+// humanOriginQuoteForWorkerLocked also reports whether the origin chain
+// could be attributed to the recorded workers.
+func (sp *Super) humanOriginQuoteForWorkerLocked(w *Worker) (*Quote, bool) {
 	if w == nil {
-		return nil, workerEventGenUnknown
+		return nil, false
 	}
 	seen := map[string]bool{}
 	id := strings.TrimSpace(w.OriginEntry)
@@ -590,40 +485,110 @@ func (sp *Super) humanOriginQuoteForWorkerLocked(w *Worker) (*Quote, workerEvent
 		seen[id] = true
 		e := sp.findEntryLocked(id)
 		if e == nil {
-			return nil, workerEventGenMatched
+			break
 		}
 		switch e.Role {
 		case "user":
-			return sp.quoteLocked(e.ID), workerEventGenMatched
+			return sp.quoteLocked(e.ID), true
 		case "collie":
-			// A pick decision card carries the human's actual choice, so prefer
-			// "你选择了" even when the card also quotes an earlier message; only
-			// fall back to walking e.Re when there is no pick.
 			if e.Pick != nil && (e.Pick.State == "picked" || e.Pick.State == "custom") && e.Pick.Text != "" {
-				return &Quote{Entry: e.ID, Who: "你选择了", Text: "「" + e.Pick.Text + "」"}, workerEventGenMatched
+				return &Quote{Entry: e.ID, Who: "你选择了", Text: "「" + e.Pick.Text + "」"}, true
 			}
-			if e.Re != nil && strings.TrimSpace(e.Re.Entry) != "" {
+			if e.Re != nil {
 				id = strings.TrimSpace(e.Re.Entry)
 				continue
 			}
-			return nil, workerEventGenMatched
 		case "event":
-			ref := strings.TrimSpace(e.Ref)
-			if isWorkerEntryRef(ref) {
-				pgen := sp.workerGenerationForEventLocked(ref, e.At)
-				if pgen != workerEventGenMatched {
-					return nil, pgen
+			if isWorkerEntryRef(e.Ref) {
+				parent := sp.workerForIdentityLocked(e.Ref, e.WorkerID, e.At)
+				if parent == nil {
+					return nil, false
 				}
-				if pw := sp.st.Workers[ref]; pw != nil && strings.TrimSpace(pw.OriginEntry) != "" {
-					id = strings.TrimSpace(pw.OriginEntry)
-					continue
-				}
+				id = strings.TrimSpace(parent.OriginEntry)
+				continue
 			}
-			return nil, workerEventGenMatched
 		}
-		return nil, workerEventGenMatched
+		break
 	}
-	return nil, workerEventGenMatched
+	return nil, true
+}
+
+// replyTurnOriginLocked keeps stale worker events out of implicit reply
+// origin selection, including mixed turns that would bind a reply to them.
+func (sp *Super) replyTurnOriginLocked(thread, topic string) string {
+	for _, id := range sp.routerTurnTriggers {
+		t := sp.findTriggerLocked(id)
+		if t == nil || t.Status == "ignored" || normalizeThreadID(t.Thread) != normalizeThreadID(thread) {
+			continue
+		}
+		if t.Source == "worker" && t.Meta[triggerMetaWorkerID] != "" &&
+			(len(t.Targets) == 0 || contains(t.Targets, routerName)) && sp.workerForTriggerLocked(t) == nil {
+			return ""
+		}
+	}
+	return sp.captureDeliveredReplyOriginLocked(thread, topic)
+}
+
+// replyOriginChainLocked is used by outbound routing and topic backbinding.
+// Resolve worker links against their recorded identity before following an origin.
+func (sp *Super) replyOriginChainLocked(q *Quote, reID string, at time.Time) []string {
+	var ids []string
+	seen := map[string]bool{}
+	add := func(id string) {
+		if id != "" && !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+		}
+	}
+	var walkEntry func(string, int)
+	var walkQuote func(*Quote, time.Time, int)
+	walkWorker := func(w *Worker, depth int) {
+		if w != nil {
+			add(strings.TrimSpace(w.OriginEntry))
+			walkEntry(w.OriginEntry, depth)
+		}
+	}
+	walkEntry = func(id string, depth int) {
+		id = strings.TrimSpace(id)
+		if id == "" || depth > 6 {
+			return
+		}
+		e := sp.findEntryLocked(id)
+		if e == nil {
+			return
+		}
+		switch e.Role {
+		case "event":
+			if isWorkerEntryRef(e.Ref) {
+				walkWorker(sp.workerForIdentityLocked(e.Ref, e.WorkerID, e.At), depth+1)
+			}
+		case "collie":
+			walkQuote(e.Re, e.At, depth+1)
+		}
+	}
+	walkQuote = func(q *Quote, at time.Time, depth int) {
+		if q == nil || depth > 6 {
+			return
+		}
+		add(strings.TrimSpace(q.Entry))
+		if q.Worker != "" {
+			walkWorker(sp.workerForQuoteLocked(q, at), depth+1)
+		}
+		walkEntry(q.Entry, depth+1)
+	}
+	walkQuote(q, at, 0)
+	if id := strings.TrimPrefix(strings.TrimSpace(reID), "#"); id != "" {
+		if t := sp.findTriggerLocked(id); t != nil {
+			switch t.Source {
+			case "chat":
+				add(strings.TrimSpace(t.Ref))
+				walkEntry(t.Ref, 1)
+			case "worker":
+				walkWorker(sp.workerForTriggerLocked(t), 1)
+			}
+		}
+	}
+	return ids
 }
 
 // derefReplyQuoteLocked resolves a reply's --re. When it points at a hidden
@@ -639,21 +604,21 @@ func (sp *Super) derefReplyQuoteLocked(id, raw string) (*Quote, string) {
 	if name == "" {
 		return q, ""
 	}
-	var eventAt time.Time
+	var workerID string
+	var w *Worker
 	if e := sp.findEntryLocked(id); e != nil {
-		eventAt = e.At
+		workerID = e.WorkerID
+		w = sp.workerForIdentityLocked(name, workerID, e.At)
 	} else if t := sp.findTriggerLocked(id); t != nil {
-		eventAt = t.At
+		workerID = t.Meta[triggerMetaWorkerID]
+		w = sp.workerForTriggerLocked(t)
 	}
-	hq, gen := sp.humanOriginQuoteForEventLocked(name, eventAt)
+	hq, matched := sp.humanOriginQuoteForWorkerLocked(w)
 	if hq != nil {
 		return hq, ""
 	}
-	if gen != workerEventGenMatched && q != nil && strings.TrimSpace(q.Text) != "" {
-		return &Quote{
-			Who:  orStr(strings.TrimSpace(q.Who), name),
-			Text: q.Text,
-		}, ""
+	if !matched && q != nil && strings.TrimSpace(q.Text) != "" {
+		return &Quote{WorkerID: workerID, Who: orStr(strings.TrimSpace(q.Who), name), Text: q.Text}, ""
 	}
 	return nil, "--re " + raw + " points at a hidden worker event with no human original message; the reply went out without a quote"
 }
@@ -709,12 +674,16 @@ func (sp *Super) quoteLocked(id string) *Quote {
 			if isVisibleTimelineEvent(e) {
 				targetID = e.ID
 			} else if worker != "" {
-				targetID, _ = sp.workerTriggerEntryLocked(&Trigger{Thread: e.Thread, At: e.At}, worker)
+				t := &Trigger{Thread: e.Thread, At: e.At}
+				if e.WorkerID != "" {
+					t.Meta = map[string]string{triggerMetaWorkerID: e.WorkerID}
+				}
+				targetID, _ = sp.workerTriggerEntryLocked(t, worker)
 			}
-			if worker != "" && sp.workerForEventLocked(worker, e.At) == nil {
+			if worker != "" && sp.workerForIdentityLocked(worker, e.WorkerID, e.At) == nil {
 				worker = ""
 			}
-			return &Quote{Entry: targetID, Worker: worker, Who: who, Text: clip(text, 600)}
+			return &Quote{Entry: targetID, Worker: worker, WorkerID: e.WorkerID, Who: who, Text: clip(text, 600)}
 		}
 		return nil
 	}
@@ -750,47 +719,29 @@ func (sp *Super) quoteLocked(id string) *Quote {
 			return &Quote{Who: "定时", Text: routineQuoteLabel(t.Ref)}
 		}
 	case "webhook:feishu":
-		if isFeishuGroupFeedbackText(t.Text) {
-			who := "群反馈"
-			if from := strings.TrimSpace(t.From); from != "" {
-				who = "群反馈·" + from
-			}
-			body := strings.TrimSpace(t.Text)
-			if idx := strings.Index(body, "\n反馈内容：\n"); idx >= 0 {
-				body = strings.TrimSpace(body[idx+len("\n反馈内容：\n"):])
-			}
-			for _, cut := range []string{"\n\n[群聊最近上下文]", "\n\n[受控回群"} {
-				if idx := strings.Index(body, cut); idx >= 0 {
-					body = strings.TrimSpace(body[:idx])
-				}
-			}
-			return &Quote{Who: who, Text: clip(oneLine(body), 300)}
-		}
+		return formatFeishuFeedbackQuote(t)
 	}
 	if strings.HasPrefix(t.Source, "peer:") {
-		if q := formatPeerTriggerQuote(t); q != nil {
-			return q
-		}
+		return formatPeerTriggerQuote(t)
 	}
-	name := t.Ref
+	name := workerTriggerName(t)
 	if name == "" {
-		name = t.From
+		return nil
 	}
-	w := sp.st.Workers[name]
-	if w != nil || (t.Source == "worker" && name != "") {
-		entryID, linked := sp.workerTriggerEntryLocked(t, name)
-		wForQuote := sp.workerForEventLocked(name, t.At)
-		text := workerQuoteText(t, linked, wForQuote, name)
-		if text == "" {
-			return nil
-		}
-		q := &Quote{Entry: entryID, Who: name, Text: text}
-		if wForQuote != nil {
-			q.Worker = name
-		}
-		return q
+	w := sp.workerForTriggerLocked(t)
+	if w == nil && t.Source != "worker" && t.Meta[triggerMetaWorkerID] == "" {
+		return nil
 	}
-	return nil
+	entryID, linked := sp.workerTriggerEntryLocked(t, name)
+	text := workerQuoteText(t, linked, w, name)
+	if text == "" {
+		return nil
+	}
+	q := &Quote{Entry: entryID, Who: name, Text: text, WorkerID: t.Meta[triggerMetaWorkerID]}
+	if w != nil {
+		q.Worker = name
+	}
+	return q
 }
 
 // singleTurnWorkerLocked returns the unique worker name driving the Router's
@@ -820,24 +771,18 @@ func (sp *Super) singleTurnWorkerLocked(thread, replyTopic string) string {
 		if normalizeThreadID(t.Thread) != wantThread {
 			return ""
 		}
-		var wName string
-		if t.Source == "worker" {
-			wName = strings.TrimSpace(t.Ref)
-			if wName == "" {
-				wName = strings.TrimSpace(t.From)
-			}
-		} else if t.Source == "system" && t.From == "watchdog" {
-			wName = strings.TrimSpace(t.Ref)
-		} else {
+		if t.Source != "worker" && !(t.Source == "system" && t.From == "watchdog") {
 			return ""
 		}
-		if sp.workerForEventLocked(wName, t.At) == nil {
+		w := sp.workerForTriggerLocked(t)
+		if w == nil {
 			return ""
 		}
+		wName := w.Name
 		if tp != "" {
 			wTopic := cleanTopic(t.Topic)
 			if wTopic == "" {
-				wTopic = sp.workerEventTopicLocked(t.Source, t.From, t.Ref)
+				wTopic = sp.workerTopicLocked(w.Name)
 			}
 			if topicsConflict(wTopic, tp) {
 				return ""
@@ -867,6 +812,9 @@ func (sp *Super) singleTurnWorkerLocked(thread, replyTopic string) string {
 			continue
 		}
 		if t.Source == "worker" || (t.Source == "system" && t.From == "watchdog") {
+			if t.Meta[triggerMetaWorkerID] != "" && sp.workerForTriggerLocked(t) == nil {
+				return ""
+			}
 			continue
 		}
 		return ""
@@ -918,7 +866,7 @@ func (sp *Super) workerProvenanceQuoteLocked(workerName, replyTopic string, expl
 	if lbl == "" {
 		lbl = w.Name
 	}
-	return &Quote{Worker: w.Name, Who: lbl}, ""
+	return &Quote{Worker: w.Name, WorkerID: w.ID, Who: lbl}, ""
 }
 
 // autoExternalSourceQuoteLocked implements a conservative fallback for unquoted
@@ -1035,11 +983,7 @@ func (sp *Super) autoExternalSourceQuoteLocked(now time.Time, replyTopic string)
 		if t == nil {
 			return false
 		}
-		name := strings.TrimSpace(t.Ref)
-		if name == "" && t.Source == "worker" {
-			name = strings.TrimSpace(t.From)
-		}
-		w := sp.st.Workers[name]
+		w := sp.workerForTriggerLocked(t)
 		if w == nil || w.CreatedAt.IsZero() || (!latestUser.At.IsZero() && w.CreatedAt.Before(latestUser.At)) {
 			return false
 		}

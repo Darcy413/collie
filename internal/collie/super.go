@@ -1183,6 +1183,7 @@ func (sp *Super) addEntryReplyLocked(role, thread, text, ref, tone string, re *Q
 func (sp *Super) publishEntryLocked(e *Entry, externalOrigin bool) {
 	if e.Role == "event" && isWorkerEntryRef(e.Ref) && sp.st != nil {
 		if w := sp.st.Workers[e.Ref]; w != nil {
+			e.WorkerID = w.ID
 			if tp := cleanTopic(w.Topic); tp != "" {
 				e.Topic = tp
 			}
@@ -1605,7 +1606,7 @@ func (sp *Super) postReplyWithGrounding(thread, text, reID, worker string, opts 
 			}
 		}
 	}
-	originChain := sp.originEntryChainLocked(re, effReID, now)
+	originChain := sp.replyOriginChainLocked(re, effReID, now)
 	reFromFeishu := false
 	for _, oid := range originChain {
 		if ref := sp.findEntryLocked(oid); ref != nil && ref.Channel == feishuKind {
@@ -1620,7 +1621,11 @@ func (sp *Super) postReplyWithGrounding(thread, text, reID, worker string, opts 
 			}
 		}
 	}
-	externalOrigin := sp.isExternalReplyOriginLocked(thread, tp, re, effReID, originChain, sm, reFromFeishu, now)
+	var turnOrigin string
+	if re == nil && strings.TrimSpace(reID) == "" {
+		turnOrigin = sp.replyTurnOriginLocked(thread, tp)
+	}
+	externalOrigin := sp.isExternalReplyOriginLocked(thread, turnOrigin, re, effReID, originChain, sm, reFromFeishu, now)
 	peerRef, suppressMention := sp.peerReplyMetaLocked(effReID, re)
 	e := &Entry{
 		ID: sp.st.nextID("e"), Role: "collie", Thread: thread, Text: text, At: now,
@@ -1634,7 +1639,7 @@ func (sp *Super) postReplyWithGrounding(thread, text, reID, worker string, opts 
 	}
 	sp.publishEntryLocked(e, externalOrigin)
 	if re == nil && reID == "" && thread == mainThread {
-		e.TurnOrigin = sp.captureDeliveredReplyOriginLocked(thread, tp)
+		e.TurnOrigin = turnOrigin
 	}
 	sp.routerErr = nil
 	sp.routerRetries = 0
@@ -1692,8 +1697,11 @@ func (sp *Super) postReplyWithGrounding(thread, text, reID, worker string, opts 
 			}
 		}
 		if backbindID == "" && strings.TrimSpace(reID) == "" {
-			if originID := sp.captureDeliveredReplyOriginLocked(thread, tp); originID != "" {
-				backbindID = originID
+			switch {
+			case re == nil:
+				backbindID = turnOrigin
+			default:
+				backbindID = sp.replyTurnOriginLocked(thread, tp)
 			}
 		}
 		if backbindID != "" {
@@ -1733,12 +1741,8 @@ func (sp *Super) postReplyWithGrounding(thread, text, reID, worker string, opts 
 	if effectiveWorkerLabel == "" {
 		if tid := strings.TrimPrefix(strings.TrimSpace(effReID), "#"); tid != "" {
 			if trig := sp.findTriggerLocked(tid); trig != nil && trig.Source == "worker" {
-				wname := strings.TrimSpace(trig.Ref)
-				if wname == "" {
-					wname = strings.TrimSpace(trig.From)
-				}
-				if sp.workerForEventLocked(wname, trig.At) != nil {
-					effectiveWorkerLabel = sp.readableWorkerLabelLocked(wname)
+				if w := sp.workerForTriggerLocked(trig); w != nil {
+					effectiveWorkerLabel = sp.readableWorkerLabelLocked(w.Name)
 				}
 			}
 		}
@@ -1882,19 +1886,19 @@ func (sp *Super) threadLocked(id string) *Thread {
 
 // Ingest puts one trigger in the inbox after the fast-path policy check.
 // It returns the trigger (nil when it was a duplicate).
-func (sp *Super) Ingest(source, thread, from, text, key, target, ref string) *Trigger {
+func (sp *Super) Ingest(source, thread, from, text, key, target, ref string, meta ...map[string]string) *Trigger {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
-	return sp.ingestLocked(source, thread, from, text, key, target, ref)
+	return sp.ingestLocked(source, thread, from, text, key, target, ref, meta...)
 }
 
 // IngestIntegration puts an active-integration trigger in the inbox with an
 // explicit action override (e.g. "respond") so user-enabled integrations are
 // not downgraded by default webhook policies.
-func (sp *Super) IngestIntegration(source, thread, from, text, key, target, ref, action string) *Trigger {
+func (sp *Super) IngestIntegration(source, thread, from, text, key, target, ref, action string, meta ...map[string]string) *Trigger {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
-	t := sp.ingestLocked(source, thread, from, text, key, target, ref)
+	t := sp.ingestLocked(source, thread, from, text, key, target, ref, meta...)
 	if t == nil {
 		return nil
 	}
@@ -1913,13 +1917,13 @@ func (sp *Super) IngestIntegration(source, thread, from, text, key, target, ref,
 // IngestNotify records a notify-only integration event in the inbox without
 // waking Router (status="done") and posts a concise summary to the user stream
 // and configured notification channels.
-func (sp *Super) IngestNotify(source, thread, from, text, key, ref, summary, tone string) *Trigger {
+func (sp *Super) IngestNotify(source, thread, from, text, key, ref, summary, tone string, meta ...map[string]string) *Trigger {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
-	return sp.ingestNotifyLocked(source, thread, from, text, key, ref, summary, tone)
+	return sp.ingestNotifyLocked(source, thread, from, text, key, ref, summary, tone, meta...)
 }
 
-func (sp *Super) ingestNotifyLocked(source, thread, from, text, key, ref, summary, tone string) *Trigger {
+func (sp *Super) ingestNotifyLocked(source, thread, from, text, key, ref, summary, tone string, meta ...map[string]string) *Trigger {
 	if key != "" {
 		for i := len(sp.st.Triggers) - 1; i >= 0 && i > len(sp.st.Triggers)-400; i-- {
 			if sp.st.Triggers[i].Key == key {
@@ -1933,6 +1937,9 @@ func (sp *Super) ingestNotifyLocked(source, thread, from, text, key, ref, summar
 	t := &Trigger{
 		ID: sp.st.nextID("t"), Source: source, Thread: thread, From: from, Text: text,
 		At: time.Now(), Action: "notify", Status: "done", Key: key, Ref: ref,
+	}
+	if len(meta) > 0 {
+		t.Meta = maps.Clone(meta[0])
 	}
 	sp.st.Triggers = append(sp.st.Triggers, t)
 	th := sp.threadLocked(thread)
@@ -1986,6 +1993,13 @@ func (sp *Super) peerReplyMetaLocked(reID string, re *Quote) (peerRef string, su
 					return peerRef, suppressMention
 				}
 			}
+			if sp.db != nil {
+				peerID, _, _ := strings.Cut(strings.TrimPrefix(peerRef, "peer:"), ":")
+				var kind string
+				if sp.db.QueryRow("SELECT kind FROM peer_messages WHERE peer_id=? AND entry_id=? AND direction='in'", peerID, refEntry.ID).Scan(&kind) == nil {
+					return peerRef, kind == "fyi"
+				}
+			}
 			if refEntry.Role == "event" {
 				header, _, _ := strings.Cut(refEntry.Text, "：")
 				if strings.HasSuffix(header, "发来知会") || strings.Contains(header, "发来知会（#") {
@@ -2007,7 +2021,7 @@ func (sp *Super) isPeerFYIEntry(entryID string) bool {
 	return suppress
 }
 
-func (sp *Super) ingestLocked(source, thread, from, text, key, target, ref string) *Trigger {
+func (sp *Super) ingestLocked(source, thread, from, text, key, target, ref string, meta ...map[string]string) *Trigger {
 	if key != "" {
 		for i := len(sp.st.Triggers) - 1; i >= 0 && i > len(sp.st.Triggers)-400; i-- {
 			if sp.st.Triggers[i].Key == key {
@@ -2019,6 +2033,9 @@ func (sp *Super) ingestLocked(source, thread, from, text, key, target, ref strin
 		thread = mainThread
 	}
 	t := sp.newTriggerLocked(source, thread, from, text, key, target, ref)
+	if len(meta) > 0 {
+		t.Meta = maps.Clone(meta[0])
+	}
 	t.ID = sp.st.nextID("t")
 	sp.st.Triggers = append(sp.st.Triggers, t)
 	th := sp.threadLocked(thread)
@@ -2061,13 +2078,14 @@ func (sp *Super) newTriggerLocked(source, thread, from, text, key, target, ref s
 // timeline row it stands for, linking t.Entry back to that row. Without this
 // link, --re dereferencing cannot tell that a trigger represents an invisible
 // chatter/error/exit row once the worker also has a visible spawn row.
-func (sp *Super) ingestWorkerEventLocked(thread, name, text, entryText, tone string) *Trigger {
-	t := sp.ingestLocked("worker", thread, name, text, "", "", name)
-	e := sp.addEntryLocked("event", thread, entryText, name, tone)
-	if t != nil && e != nil {
-		t.Entry = e.ID
-	}
+func (sp *Super) ingestWorkerEventLocked(w *Worker, kind, text, summary, entryText, tone string) *Trigger {
+	t := sp.ingestWorkerTriggerLocked(w, kind, text, summary)
+	t.Entry = sp.addEntryLocked("event", w.Thread, entryText, w.Name, tone).ID
 	return t
+}
+
+func (sp *Super) ingestWorkerTriggerLocked(w *Worker, kind, text, summary string) *Trigger {
+	return sp.ingestLocked("worker", w.Thread, w.Name, text, "", "", w.Name, workerTriggerMeta(w, kind, summary))
 }
 
 func contains(list []string, v string) bool {

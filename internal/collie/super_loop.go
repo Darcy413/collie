@@ -995,7 +995,9 @@ func (sp *Super) reconcileWorkerTickLocked(w *Worker, live, liveByPane map[strin
 			if restoredStatus == workerStatusBlocked {
 				sp.planBlockedWorkerLocked(w, plan, now)
 			}
-			sp.ingestWorkerEventLocked(w.Thread, w.Name, fmt.Sprintf("worker %s is back: herdr restored its pane (status %s).", w.Name, restoredStatus), w.Name+" 回来了（herdr 恢复了它的窗格）", "info")
+			const restored = "回来了（herdr 恢复了它的窗格）"
+			sp.ingestWorkerEventLocked(w, workerTriggerRestored,
+				fmt.Sprintf("worker %s is back: herdr restored its pane (status %s).", w.Name, restoredStatus), restored, w.Name+" "+restored, "info")
 			sp.changedLocked()
 		}
 		return
@@ -1138,7 +1140,8 @@ func (sp *Super) reconcileMissingWorkerLocked(w *Worker, snapAt, now time.Time, 
 	if strings.TrimSpace(w.Session) != "" {
 		plan.goneArchives = append(plan.goneArchives, tickGoneArchive{ref: sp.workerRefLocked(w), wk: *cloneWorker(w), subs: sp.workerSubscribersLocked(w.Name)})
 	}
-	sp.ingestWorkerEventLocked(w.Thread, w.Name, fmt.Sprintf("worker %s exited (its herdr pane is gone).", w.Name), w.Name+" 已退出", "info")
+	sp.ingestWorkerEventLocked(w, workerTriggerExited,
+		fmt.Sprintf("worker %s exited (its herdr pane is gone).", w.Name), "已退出", w.Name+" 已退出", "info")
 }
 
 func (sp *Super) reconcileWorkerErrorOrRetryingLocked(w *Worker, a liveAgent, prev string, now time.Time, plan *tickPlan) {
@@ -1360,6 +1363,11 @@ func (sp *Super) routeQueuedTriggersLocked(plan *tickPlan) {
 		for _, target := range t.Targets {
 			if target != routerName {
 				w := sp.st.Workers[target]
+				if !workerBriefMatches(t, w) {
+					t.Status = "ignored"
+					sp.changedLocked()
+					break
+				}
 				if sp.isQuarantinedWorkerLocked(w) || sp.workerStopLocked(w) != nil {
 					continue
 				}

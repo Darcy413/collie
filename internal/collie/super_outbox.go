@@ -153,7 +153,7 @@ func (sp *Super) hasExternalOriginChainLocked(chain []string) bool {
 // messages carrying external source metadata/anchors, or workers spawned from
 // them). Ordinary Web UI replies—including Web messages that quote an earlier
 // external message—return false so Web-active silence stays strict.
-func (sp *Super) isExternalReplyOriginLocked(thread, tp string, re *Quote, reID string, originChain []string, sm SourceMeta, reFromFeishu bool, now time.Time) bool {
+func (sp *Super) isExternalReplyOriginLocked(thread, originID string, re *Quote, reID string, originChain []string, sm SourceMeta, reFromFeishu bool, now time.Time) bool {
 	if reFromFeishu {
 		return true
 	}
@@ -175,43 +175,39 @@ func (sp *Super) isExternalReplyOriginLocked(thread, tp string, re *Quote, reID 
 	// Unquoted reply (reID == "" and re == nil): fall back conservatively to the
 	// unambiguous active delivered Router turn on this thread (refusing queued
 	// triggers, mixed batches, stale turns, non-chat turns, and cross-topic replies).
-	if re == nil {
-		if originID := sp.captureDeliveredReplyOriginLocked(thread, tp); originID != "" {
-			wantThread := normalizeThreadID(thread)
-			fresh := false
-			hasExternalTurnTrigger := false
-			for _, tid := range sp.routerTurnTriggers {
-				trig := sp.findTriggerLocked(tid)
-				if trig == nil || trig.Status == "ignored" || trig.Source == "router" {
-					continue
-				}
-				if len(trig.Targets) > 0 && !contains(trig.Targets, routerName) {
-					continue
-				}
-				if trig.Source == "system" && !strings.HasPrefix(trig.From, "routine:") && trig.From != "watchdog" {
-					continue
-				}
-				if normalizeThreadID(trig.Thread) != wantThread {
-					continue
-				}
-				if now.IsZero() || trig.At.IsZero() || now.Sub(trig.At) <= autoSourceReMaxAge {
-					fresh = true
-				}
-				if isExternalChatTrigger(trig) {
-					hasExternalTurnTrigger = true
-				}
+	if re == nil && originID != "" {
+		wantThread := normalizeThreadID(thread)
+		fresh := false
+		hasExternalTurnTrigger := false
+		for _, tid := range sp.routerTurnTriggers {
+			trig := sp.findTriggerLocked(tid)
+			if trig == nil || trig.Status == "ignored" || trig.Source == "router" {
+				continue
 			}
-			if !fresh {
-				return false
+			if len(trig.Targets) > 0 && !contains(trig.Targets, routerName) {
+				continue
 			}
-			if hasExternalTurnTrigger {
-				return true
+			if trig.Source == "system" && !strings.HasPrefix(trig.From, "routine:") && trig.From != "watchdog" {
+				continue
 			}
-			turnChain := append([]string{originID}, sp.originEntryChainLocked(&Quote{Entry: originID}, "", time.Time{})...)
-			if sp.hasExternalOriginChainLocked(turnChain) {
-				return true
+			if normalizeThreadID(trig.Thread) != wantThread {
+				continue
+			}
+			if now.IsZero() || trig.At.IsZero() || now.Sub(trig.At) <= autoSourceReMaxAge {
+				fresh = true
+			}
+			if isExternalChatTrigger(trig) {
+				hasExternalTurnTrigger = true
 			}
 		}
+		if !fresh {
+			return false
+		}
+		if hasExternalTurnTrigger {
+			return true
+		}
+		turnChain := append([]string{originID}, sp.replyOriginChainLocked(&Quote{Entry: originID}, "", time.Time{})...)
+		return sp.hasExternalOriginChainLocked(turnChain)
 	}
 	return false
 }
@@ -231,12 +227,12 @@ func (sp *Super) noticeHasExternalOriginLocked(n notice) bool {
 			if sp.hasExternalOriginChainLocked(e.feishuOriginChain) {
 				return true
 			}
-			if e.Re != nil && sp.hasExternalOriginChainLocked(sp.originEntryChainLocked(e.Re, "", e.At)) {
+			if e.Re != nil && sp.hasExternalOriginChainLocked(sp.replyOriginChainLocked(e.Re, "", e.At)) {
 				return true
 			}
 		}
 	}
-	if n.re != nil && sp.hasExternalOriginChainLocked(sp.originEntryChainLocked(n.re, "", time.Time{})) {
+	if n.re != nil && sp.hasExternalOriginChainLocked(sp.replyOriginChainLocked(n.re, "", time.Time{})) {
 		return true
 	}
 	return false
@@ -1348,7 +1344,7 @@ func (sp *Super) show(id string, includeApprovalToken bool) (string, bool) {
 		}
 		tp := cleanTopic(t.Topic)
 		if tp == "" {
-			tp = sp.workerEventTopicLocked(t.Source, t.From, t.Ref)
+			tp = sp.workerTopicForTriggerLocked(t)
 		}
 		if tp != "" {
 			fmt.Fprintf(&b, "topic: %s\n", tp)

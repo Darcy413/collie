@@ -14,7 +14,51 @@ import (
 
 // ---------------------------------------------------------------- workers
 
+func (sp *Super) workerSpawnOriginLocked(ref, fallback string) string {
+	id := strings.TrimPrefix(ref, "#")
+	var w *Worker
+	if e := sp.findEntryLocked(id); e != nil {
+		if e.Role != "event" || e.WorkerID == "" {
+			return fallback
+		}
+		w = sp.workerForIdentityLocked(e.Ref, e.WorkerID, e.At)
+	} else if t := sp.findTriggerLocked(id); t != nil && t.Source == "worker" && t.Meta[triggerMetaWorkerID] != "" {
+		w = sp.workerForTriggerLocked(t)
+	} else {
+		return fallback
+	}
+	if w == nil {
+		return ""
+	}
+	return strings.TrimSpace(w.OriginEntry)
+}
+
+func workerBriefMatches(t *Trigger, w *Worker) bool {
+	id := t.Meta[triggerMetaWorkerID]
+	return t.Meta[triggerMetaKind] != workerTriggerBrief || id == "" || workerIDMatches(w, id)
+}
+
 var workerNameRe = regexp.MustCompile(`[^a-z0-9_-]+`)
+
+const (
+	workerTriggerReport       = "report"
+	workerTriggerTurn         = "turn"
+	workerTriggerBlocked      = "blocked"
+	workerTriggerError        = "error"
+	workerTriggerStartFailure = "start_failed"
+	workerTriggerExited       = "exited"
+	workerTriggerRestored     = "restored"
+	workerTriggerWatchdog     = "watchdog"
+	workerTriggerBrief        = "brief"
+)
+
+func workerTriggerMeta(w *Worker, kind, summary string) map[string]string {
+	return map[string]string{
+		triggerMetaKind:     kind,
+		triggerMetaWorkerID: w.ID,
+		triggerMetaSummary:  clip(strings.TrimSpace(strings.ToValidUTF8(summary, "\ufffd")), 600),
+	}
+}
 
 // Spawn starts a worker session asynchronously (start() returns at once; the
 // outcome arrives later as a trigger — the async ReAct pattern).
@@ -251,6 +295,11 @@ func (sp *Super) SpawnWithTopic(kind, cwd, task, thread, name, label, by, machin
 		}
 	}
 	originEntry := sp.resolveSpawnOriginLocked(thread, name, by, resume, explicitOrigin)
+	if explicitOrigin != "" {
+		// A worker event can be an explicit --origin. Use its stored ID even
+		// when a replacement has the same creation timestamp.
+		originEntry = sp.workerSpawnOriginLocked(explicitOrigin, originEntry)
+	}
 	topic := sp.resolveSpawnTopicLocked(name, resume, originEntry, explicitTopic)
 	w := &Worker{Name: name, Label: cleanWorkerLabel(label), Kind: kind, Model: model, Effort: effort, Machine: m.ID, Cwd: dir, Task: task, Thread: thread, WorkspaceHistory: prevHist, CreatedBy: by, CreatedAt: sp.now(), Status: workerStatusStarting, OriginEntry: originEntry, Topic: topic, Session: resume, cwdFallbackNote: cwdFallbackNote}
 	if topic != "" && originEntry != "" {
@@ -608,17 +657,15 @@ func (sp *Super) SpawnWithTopic(kind, cwd, task, thread, name, label, by, machin
 				tell(errors.New("worker state changed during spawn"))
 				return
 			}
-			sp.changedLocked()
-			sp.mu.Unlock()
 			if !tell(err) {
-				sp.mu.Lock()
 				trigBody := fmt.Sprintf("worker %s failed to start: %v", name, err)
 				if isCLIAuthErr {
 					trigBody = formatWorkerCLIAuthTrigger(name, canon, firstNonEmpty(authErr.Rule, authErr.Reason))
 				}
-				sp.ingestLocked("worker", thread, name, trigBody, "", "", name)
-				sp.mu.Unlock()
+				sp.ingestWorkerTriggerLocked(w, workerTriggerStartFailure, trigBody, "启动失败："+errText)
 			}
+			sp.changedLocked()
+			sp.mu.Unlock()
 			return
 		}
 		session := ""
@@ -676,7 +723,7 @@ func (sp *Super) SpawnWithTopic(kind, cwd, task, thread, name, label, by, machin
 		// brief (or inject this generation's brief into a successor). The brief
 		// is delivered like any other trigger, so it waits politely if the
 		// worker is stuck on a startup dialog.
-		sp.ingestLocked("system", thread, routerName, workerBrief(bin, w), "", name, name)
+		sp.ingestLocked("system", thread, routerName, workerBrief(bin, w), "", name, name, workerTriggerMeta(w, workerTriggerBrief, w.Task))
 		ref := sp.workerRefLocked(w)
 		sp.changedLocked()
 		sp.mu.Unlock()
@@ -857,11 +904,8 @@ func (sp *Super) reportWorker(name, pane, text string) error {
 	if !sp.recordWorkerReportLocked(w, text, now) {
 		return fmt.Errorf("worker %s changed before report", name)
 	}
-	t := sp.ingestLocked("worker", w.Thread, name, fmt.Sprintf("report from %s:\n%s", name, text), "", "", name)
-	e := sp.addEntryLocked("event", w.Thread, name+" 回报："+clip(text, 160), name, "done")
-	if t != nil && e != nil {
-		t.Entry = e.ID
-	}
+	sp.ingestWorkerEventLocked(w, workerTriggerReport, fmt.Sprintf("report from %s:\n%s", name, text),
+		text, name+" 回报："+clip(text, 160), "done")
 	return nil
 }
 

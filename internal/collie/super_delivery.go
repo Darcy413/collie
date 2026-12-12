@@ -434,10 +434,11 @@ func isWorkerTurnFinishedTrigger(t *Trigger) bool {
 	if t == nil || t.Source != "worker" {
 		return false
 	}
-	if t.From != "" && strings.HasPrefix(t.Text, "worker "+t.From+" finished a turn.") {
-		return true
+	kind := t.Meta[triggerMetaKind]
+	if len(t.Meta) == 0 {
+		kind, _ = legacyWorkerTriggerDetails(t, workerTriggerName(t))
 	}
-	return strings.HasPrefix(t.Text, "worker ") && strings.Contains(firstLine(t.Text), " finished a turn.")
+	return kind == workerTriggerTurn
 }
 
 func routerTriggerPriority(t *Trigger) int {
@@ -564,7 +565,7 @@ func deliverSpillLimit(target string, t *Trigger) int {
 		case "chat", "worker":
 			return routerInlineDeliverSpillRunes
 		case "system":
-			if strings.Contains(t.Text, "is BLOCKED") {
+			if t.Meta[triggerMetaKind] == workerTriggerBlocked || (len(t.Meta) == 0 && strings.Contains(t.Text, "is BLOCKED")) {
 				return routerInlineDeliverSpillRunes
 			}
 		}
@@ -961,6 +962,9 @@ func (sp *Super) deliverToSnapshot(ctx context.Context, target string, list []*T
 		if len(t.Targets) > 0 && !contains(t.Targets, target) {
 			continue
 		}
+		if target != routerName && !workerBriefMatches(t, targetWorker) {
+			continue
+		}
 		if target == routerName && sp.isChatDeleteHeldLocked(t, sp.now()) {
 			continue
 		}
@@ -1001,7 +1005,7 @@ func (sp *Super) deliverToSnapshot(ctx context.Context, target string, list []*T
 			}
 			cp := *t
 			if cleanTopic(cp.Topic) == "" {
-				if tp := sp.workerEventTopicLocked(cp.Source, cp.From, cp.Ref); tp != "" {
+				if tp := sp.workerTopicForTriggerLocked(&cp); tp != "" {
 					cp.Topic = tp
 				}
 			}

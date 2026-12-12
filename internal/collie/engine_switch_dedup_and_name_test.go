@@ -96,7 +96,7 @@ func TestEngineSwitchAndHandoverWorkerNotificationDedup(t *testing.T) {
 
 		// 1) Worker trigger replied to via --re is marked handled and skipped on requeue.
 		sp.mu.Lock()
-		tDone1 := sp.ingestWorkerEventLocked(mainThread, "wk-1", "worker wk-1 finished a turn. Last message:\nAll green.", "wk-1 完成了一轮", "done")
+		tDone1 := sp.ingestWorkerTurnLocked(&Worker{Name: "wk-1", Thread: mainThread}, "All green.")
 		tDone1.Status = "delivered"
 		tDone1.Targets = nil
 		tChatBlocked := sp.ingestLocked("chat", mainThread, "you", "帮我看一下下一个任务", "", "", "e-chat-1")
@@ -137,7 +137,7 @@ func TestEngineSwitchAndHandoverWorkerNotificationDedup(t *testing.T) {
 		sp.s.herdr = newHerdr(sock, "hub", sp.dir)
 
 		sp.mu.Lock()
-		tDone := sp.ingestWorkerEventLocked(mainThread, "wk-2", "worker wk-2 finished a turn. Last message:\nPatched.", "wk-2 完成了一轮", "done")
+		tDone := sp.ingestWorkerTurnLocked(&Worker{Name: "wk-2", Thread: mainThread}, "Patched.")
 		tDone.Status = "delivered"
 		tDone.Targets = nil
 		sp.routerTurnTriggers = []string{tDone.ID}
@@ -163,7 +163,7 @@ func TestEngineSwitchAndHandoverWorkerNotificationDedup(t *testing.T) {
 
 		// Worker completion trigger delivered <4s ago (before routerSettled cleared routerTurnTriggers).
 		sp.mu.Lock()
-		tRecent := sp.ingestWorkerEventLocked(mainThread, "wk-3", "worker wk-3 finished a turn. Last message:\nBuilt.", "wk-3 完成了一轮", "done")
+		tRecent := sp.ingestWorkerTurnLocked(&Worker{Name: "wk-3", Thread: mainThread}, "Built.")
 		tRecent.Status = "delivered"
 		tRecent.Targets = nil
 		sp.routerTurnTriggers = []string{tRecent.ID}
@@ -178,7 +178,7 @@ func TestEngineSwitchAndHandoverWorkerNotificationDedup(t *testing.T) {
 		turnLen := len(sp.routerTurnTriggers)
 		handled := sp.isRouterTriggerHandledLocked(tRecent.ID)
 		requeued := sp.requeueTriggersForRouterLocked([]string{tRecent.ID})
-		tQueuedDuringHandover := sp.ingestWorkerEventLocked(mainThread, "wk-4", "worker wk-4 finished a turn. Last message:\nNew.", "wk-4 完成了一轮", "done")
+		tQueuedDuringHandover := sp.ingestWorkerTurnLocked(&Worker{Name: "wk-4", Thread: mainThread}, "New.")
 		sp.mu.Unlock()
 
 		if turnLen != 0 || !handled || requeued != 0 {
@@ -199,8 +199,8 @@ func TestEngineSwitchAndHandoverWorkerNotificationDedup(t *testing.T) {
 		sp.s.herdr = newHerdr(sock, "hub", sp.dir)
 
 		sp.mu.Lock()
-		tOnce := sp.ingestWorkerEventLocked(mainThread, "wk-5", "worker wk-5 finished a turn. Last message:\nOK.", "wk-5 完成了一轮", "done")
-		tHandled := sp.ingestWorkerEventLocked(mainThread, "wk-6", "worker wk-6 finished a turn. Last message:\nOld.", "wk-6 完成了一轮", "done")
+		tOnce := sp.ingestWorkerTurnLocked(&Worker{Name: "wk-5", Thread: mainThread}, "OK.")
+		tHandled := sp.ingestWorkerTurnLocked(&Worker{Name: "wk-6", Thread: mainThread}, "Old.")
 		sp.markRouterTriggersHandledLocked([]string{tHandled.ID}, time.Now())
 		sp.mu.Unlock()
 

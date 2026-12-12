@@ -24,6 +24,7 @@ func (sp *Super) workerCanRetryLocked(w *Worker) bool {
 }
 
 func (sp *Super) installWorkerGenerationLocked(w *Worker) workerRef {
+	w.ID = sp.st.nextID("w_")
 	name := w.Name
 	sp.clearWorkerEndedRuntimeLocked(name)
 	sp.clearQuarantinedWorkerLocked(name)

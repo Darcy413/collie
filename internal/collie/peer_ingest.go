@@ -277,6 +277,7 @@ func (sp *Super) preparePeerReceiptLocked(p *Peer, source string, rec PeerMessag
 		e.At = time.Now()
 	}
 	if !r.existingTrigger {
+		t.Meta = map[string]string{triggerMetaKind: msg.Kind, triggerMetaSubject: subject}
 		t.ID = seq.nextID("t")
 		th.LastAt = t.At
 		th.Triggers = append(slices.Clone(th.Triggers), t.ID)

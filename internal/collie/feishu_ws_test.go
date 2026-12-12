@@ -548,6 +548,9 @@ func TestFeishuAllowlistAndGroupMentionGuard(t *testing.T) {
 	if len(sp.st.Entries) != 1 || sp.st.Entries[0].Text != "帮我看下昨晚构建" {
 		t.Fatalf("group mention text = %+v, want stripped '帮我看下昨晚构建'", sp.st.Entries)
 	}
+	if got := sp.st.Triggers[0].Meta[triggerMetaChannelTag]; got != "group" {
+		t.Fatalf("Feishu group channel_tag = %q", got)
+	}
 }
 
 func TestFeishuFullBidirectionalLoopAndReverseSync(t *testing.T) {
@@ -577,6 +580,9 @@ func TestFeishuFullBidirectionalLoopAndReverseSync(t *testing.T) {
 	}
 	if len(sp.st.Triggers) != 1 || len(fromHuman(sp.st.Triggers)) != 1 {
 		t.Fatalf("expected Feishu message to have fromHuman priority, triggers=%+v", sp.st.Triggers)
+	}
+	if got := sp.st.Triggers[0].Meta[triggerMetaChannelTag]; got != "p2p" {
+		t.Fatalf("Feishu direct channel_tag = %q", got)
 	}
 	// Verify async received reaction from the legal emoji pool was sent to incoming message.
 	p2pReactCall := ff.waitForCall(t, func(c fakeFeishuCall) bool {
@@ -1032,6 +1038,14 @@ func TestFeishuGroupFeedbackSecurityRouting(t *testing.T) {
 		t.Fatalf("group feedback must not carry fromHuman interrupt priority")
 	}
 	trig := sp.st.Triggers[0]
+	if trig.Meta[triggerMetaKind] != feishuTriggerGroupFeedback || trig.Meta[triggerMetaChannelTag] != "group" {
+		t.Fatalf("feedback metadata = %v", trig.Meta)
+	}
+	rewritten := *trig
+	rewritten.Text = "新的路由提示"
+	if q := formatFeishuFeedbackQuote(&rewritten); q == nil || q.Text != "手机端未读角标暗色下太亮了，建议改成黑白灰" {
+		t.Fatalf("feedback quote depends on its prompt: %+v", q)
+	}
 	if trig.Thread != mainThread || trig.Source != "webhook:feishu" || trig.Action != "respond" || len(trig.Targets) != 1 || trig.Targets[0] != routerName {
 		t.Fatalf("unexpected feedback trigger routing: %+v", trig)
 	}

@@ -625,7 +625,8 @@ func (s *Server) superNotebook(w http.ResponseWriter, r *http.Request) {
 			if !isMainEntry(e) {
 				continue
 			}
-			if e.Ref == wk.Name || (e.Re != nil && e.Re.Worker == wk.Name) {
+			if (e.Ref == wk.Name && workerMatchesEvent(wk, e.WorkerID, e.At, history.entry)) ||
+				(e.Re != nil && e.Re.Worker == wk.Name && workerMatchesEvent(wk, e.Re.WorkerID, quotedWorkerEventAt(e.Re, e.At, history.entry), history.entry)) {
 				if tp := history.topic(e); tp != "" {
 					return tp, e.ID
 				}

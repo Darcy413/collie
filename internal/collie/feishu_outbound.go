@@ -830,7 +830,10 @@ func (f *FeishuAdapter) resolveOriginForEntry(e *Entry, appID string) (feishuRou
 		}
 	}
 	if f.sp != nil && e.Re != nil {
-		for _, id := range f.sp.originEntryChain(e) {
+		f.sp.mu.Lock()
+		chain := f.sp.replyOriginChainLocked(e.Re, "", e.At)
+		f.sp.mu.Unlock()
+		for _, id := range chain {
 			add(id)
 		}
 	}

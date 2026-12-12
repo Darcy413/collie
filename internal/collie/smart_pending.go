@@ -53,7 +53,7 @@ func (sp *Super) effectiveEntryTopicLocked(e *Entry) string {
 		return k
 	}
 	if e.Re != nil && e.Re.Worker != "" && sp.st.Workers != nil {
-		if w := sp.workerForEventLocked(e.Re.Worker, quotedWorkerEventAt(e.Re, e.At, sp.findEntryLocked)); w != nil {
+		if w := sp.workerForQuoteLocked(e.Re, e.At); w != nil {
 			if k := normalizeTopicKey(w.Topic); k != "" {
 				return k
 			}
@@ -105,7 +105,7 @@ func entryTopicWithHistory(e *Entry, byID map[string]*Entry, workers map[string]
 		}
 		if cur.Re != nil && cur.Re.Worker != "" {
 			if w := workers[cur.Re.Worker]; w != nil {
-				if tp := cleanTopic(w.Topic); tp != "" && !workerStartedAfterEvent(w, quotedWorkerEventAt(cur.Re, cur.At, lookup), lookup) {
+				if tp := cleanTopic(w.Topic); tp != "" && workerMatchesEvent(w, cur.Re.WorkerID, quotedWorkerEventAt(cur.Re, cur.At, lookup), lookup) {
 					return tp
 				}
 			}
