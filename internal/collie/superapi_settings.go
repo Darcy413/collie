@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-// Hub settings endpoints.
+// Hub settings and local Lark CLI readiness endpoints.
 
 func (s *Server) superSettings(w http.ResponseWriter, r *http.Request) {
 	sp := s.sup
@@ -25,6 +25,12 @@ func (s *Server) superSettings(w http.ResponseWriter, r *http.Request) {
 		"settings": st,
 		"hook_key": s.hookKey(), "router_dir": sp.routerDir(), "bin": sp.bin,
 	})
+}
+
+// superLark says whom the hub's local lark-cli fallback would write to.
+func (s *Server) superLark(w http.ResponseWriter, r *http.Request) {
+	_, _, who, problem := lark.get(r.URL.Query().Has("fresh"))
+	writeJSON(w, 200, map[string]any{"ready": problem == "", "who": who, "problem": problem})
 }
 
 type settingsWriteMode int
@@ -245,10 +251,6 @@ func (s *Server) writeSettings(w http.ResponseWriter, patch settingsPatch, mode 
 		}
 		patch.values.EngineOverrides = ov
 	}
-	if patch.fields["reply_chars"] {
-		patch.values.migrateReply()
-	}
-	patch.values.normalizeRoutines(Settings{})
 	if patch.fields["default_web_plugin"] {
 		id := strings.ToLower(strings.TrimSpace(patch.values.DefaultWebPlugin))
 		patch.values.DefaultWebPlugin = id
@@ -268,7 +270,9 @@ func (s *Server) writeSettings(w http.ResponseWriter, patch settingsPatch, mode 
 	sp.mu.Lock()
 	prev := sp.st.Settings
 	ns := patch.merge(prev)
-	s.normalizeSettingsPatch(&ns, prev, patch.fields)
+	if mode != legacyPatchUIPrefs && (len(patch.fields) > 0 || patch.clearFallback || patch.resetUIPrefs) {
+		s.normalizeMergedSettings(&ns, prev)
+	}
 	if patch.touchUIPrefs || ns.delegateDecisionEnabled() != prev.delegateDecisionEnabled() ||
 		ns.delegateDecisionLabel() != prev.delegateDecisionLabel() {
 		ns.bumpUIPrefsUpdatedAt(sp.now())
@@ -326,9 +330,13 @@ func (s *Server) writeSettings(w http.ResponseWriter, patch settingsPatch, mode 
 	}
 	sp.mu.Unlock()
 
-	if patch.fields["reply_chars"] || patch.fields["worker_kind"] || patch.fields["worker_cwd"] ||
+	routerDocDirty := patch.fields["reply_chars"] || patch.fields["worker_kind"] || patch.fields["worker_cwd"] ||
 		patch.fields["worker_machine"] || patch.fields["worker_model"] || patch.fields["worker_effort"] ||
-		patch.fields["ask_permissions"] {
+		patch.fields["ask_permissions"] ||
+		ns.ReplyChars != prev.ReplyChars || ns.WorkerKind != prev.WorkerKind || ns.WorkerCwd != prev.WorkerCwd ||
+		ns.WorkerMachine != prev.WorkerMachine || ns.WorkerModel != prev.WorkerModel || ns.WorkerEffort != prev.WorkerEffort ||
+		ns.AskPermissions != prev.AskPermissions
+	if routerDocDirty {
 		// ROUTER.md quotes the reply length, worker defaults, and permission mode.
 		if err := sp.writeRouterFiles(); err != nil {
 			log.Printf("router files: %v", err)
@@ -382,51 +390,59 @@ func (s *Server) validateDefaultWebPlugin(id string) error {
 	return nil
 }
 
-// Normalize the supplied fields against the merged settings, including the
-// engine/model and machine/path pairs. This runs under the settings lock.
-func (s *Server) normalizeSettingsPatch(ns *Settings, prev Settings, fields map[string]bool) {
-	if fields["router_kind"] {
-		ns.RouterKind = s.settingsRouterKind(ns.RouterKind, prev.RouterKind)
-	}
-	if fields["router_fallback_kind"] {
-		ns.RouterFallbackKind = s.settingsRouterKind(ns.RouterFallbackKind, "")
-	}
-	if fields["worker_kind"] {
-		if _, ok := kinds[ns.WorkerKind]; !ok {
-			wk := strings.ToLower(strings.TrimSpace(ns.WorkerKind))
-			if p := s.localStandalonePlugin(wk); p != nil {
-				ns.WorkerKind = p.ID
-			} else if ns.WorkerMachine != "" && pluginIDRe.MatchString(wk) && !pluginReservedID[wk] {
-				ns.WorkerKind = wk
-			} else {
-				ns.WorkerKind = prev.WorkerKind
-			}
+// Normalize the merged settings holistically, including every cross-field
+// invariant (machine -> worker kind & cwd, fallback kind -> fallback model,
+// engine/model -> effort, reply chars, and routine configs). Runs under sp.mu.
+func (s *Server) normalizeMergedSettings(ns *Settings, prev Settings) {
+	ns.WorkerMachine = s.machineByName(ns.WorkerMachine)
+	ns.RouterKind = s.settingsRouterKind(ns.RouterKind, prev.RouterKind)
+	ns.RouterFallbackKind = s.settingsRouterKind(ns.RouterFallbackKind, "")
+
+	normalizeWorkerKind := func(raw string) (string, bool) {
+		if _, ok := kinds[raw]; ok {
+			return raw, true
 		}
+		wk := strings.ToLower(strings.TrimSpace(raw))
+		if wk == "" {
+			return "", false
+		}
+		if p := s.localStandalonePlugin(wk); p != nil {
+			return p.ID, true
+		}
+		if ns.WorkerMachine != "" && pluginIDRe.MatchString(wk) && !pluginReservedID[wk] {
+			return wk, true
+		}
+		return "", false
 	}
-	if fields["notify_level"] && ns.NotifyLevel != "normal" {
+	if wk, ok := normalizeWorkerKind(ns.WorkerKind); ok {
+		ns.WorkerKind = wk
+	} else if wk, ok := normalizeWorkerKind(prev.WorkerKind); ok {
+		ns.WorkerKind = wk
+	} else if wk, ok := normalizeWorkerKind(ns.RouterKind); ok {
+		ns.WorkerKind = wk
+	} else if prev.WorkerKind != "" {
+		ns.WorkerKind = "claude"
+	}
+
+	if ns.NotifyLevel != "normal" {
 		ns.NotifyLevel = "quiet"
 	}
-	for name, v := range map[string]*string{
-		"router_model": &ns.RouterModel, "router_effort": &ns.RouterEffort,
-		"router_fallback_model": &ns.RouterFallbackModel,
-		"worker_model":          &ns.WorkerModel, "worker_effort": &ns.WorkerEffort,
+	for _, v := range []*string{
+		&ns.RouterModel, &ns.RouterEffort,
+		&ns.RouterFallbackModel,
+		&ns.WorkerModel, &ns.WorkerEffort,
 	} {
-		if fields[name] {
-			if *v = strings.TrimSpace(*v); !modelNameRe.MatchString(*v) {
-				*v = ""
-			}
+		if *v = strings.TrimSpace(*v); !modelNameRe.MatchString(*v) {
+			*v = ""
 		}
 	}
-	if fields["router_fallback_model"] && ns.RouterFallbackKind == "" {
+	if ns.RouterFallbackKind == "" {
 		ns.RouterFallbackModel = ""
 	}
-	if fields["router_effort"] {
-		ns.RouterEffort = effectiveEffort(ns.RouterKind, ns.RouterModel, ns.RouterEffort)
-	}
-	if fields["worker_effort"] {
-		ns.WorkerEffort = effectiveEffort(ns.WorkerKind, ns.WorkerModel, ns.WorkerEffort)
-	}
-	if fields["dream_at"] && ns.DreamAt != "off" {
+	ns.RouterEffort = effectiveEffort(ns.RouterKind, ns.RouterModel, ns.RouterEffort)
+	ns.WorkerEffort = effectiveEffort(ns.WorkerKind, ns.WorkerModel, ns.WorkerEffort)
+	ns.migrateReply()
+	if ns.DreamAt != "off" {
 		var h, m int
 		if _, err := fmt.Sscanf(ns.DreamAt, "%d:%d", &h, &m); err != nil || h < 0 || h > 23 || m < 0 || m > 59 {
 			ns.DreamAt = ""
@@ -434,29 +450,23 @@ func (s *Server) normalizeSettingsPatch(ns *Settings, prev Settings, fields map[
 			ns.DreamAt = fmt.Sprintf("%02d:%02d", h, m)
 		}
 	}
-	if fields["rotate_pct"] {
-		if ns.RotatePct > 95 || (ns.RotatePct > 0 && ns.RotatePct < 20) {
-			ns.RotatePct = 0
-		} else if ns.RotatePct < 0 {
-			ns.RotatePct = -1
-		}
+	ns.normalizeRoutines(prev)
+	if ns.RotatePct > 95 || (ns.RotatePct > 0 && ns.RotatePct < 20) {
+		ns.RotatePct = 0
+	} else if ns.RotatePct < 0 {
+		ns.RotatePct = -1
 	}
-	if fields["worker_idle_gc_minutes"] && ns.WorkerIdleGCMinutes < 0 {
+	if ns.WorkerIdleGCMinutes < 0 {
 		ns.WorkerIdleGCMinutes = -1
 	}
-	if fields["worker_max_live_per_machine"] && ns.WorkerMaxLivePerMachine < 0 {
+	if ns.WorkerMaxLivePerMachine < 0 {
 		ns.WorkerMaxLivePerMachine = -1
 	}
-	if fields["worker_machine"] {
-		ns.WorkerMachine = s.machineByName(ns.WorkerMachine)
-	}
-	if fields["worker_cwd"] {
-		if ns.WorkerMachine == "" {
-			// Paths on other computers are resolved there, against their home.
-			ns.WorkerCwd = s.expand(ns.WorkerCwd)
-		} else if ns.WorkerCwd == "" {
-			ns.WorkerCwd = "~"
-		}
+	if ns.WorkerMachine == "" {
+		// Paths on other computers are resolved there, against their home.
+		ns.WorkerCwd = s.expand(ns.WorkerCwd)
+	} else if ns.WorkerCwd == "" {
+		ns.WorkerCwd = "~"
 	}
 }
 

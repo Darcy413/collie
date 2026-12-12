@@ -13,9 +13,10 @@ import (
 )
 
 // workerRetryWait defines the exponential backoff delays before each automatic
-// retry of a worker turn that stopped on a transient model API error (max 2
-// automatic retries). Tests can override Super.workerRetryWaits per instance.
-var workerRetryWait = []time.Duration{15 * time.Second, 45 * time.Second}
+// retry of a worker turn that stopped on a transient model API error (including
+// 5xx/stream interruptions and transient region-restricted 400 proxy egress
+// drift). Tests can override Super.workerRetryWaits per instance.
+var workerRetryWait = []time.Duration{5 * time.Second, 15 * time.Second, 45 * time.Second}
 
 // workerRateLimitRetryWait defines longer RPM-window-friendly backoff delays
 // before each automatic retry of a worker turn stopped on HTTP 429 / rate-limit
@@ -23,10 +24,6 @@ var workerRetryWait = []time.Duration{15 * time.Second, 45 * time.Second}
 // Requests" exits when Retry-After is absent). Tests can override
 // Super.workerRateLimitRetryWaits per instance.
 var workerRateLimitRetryWait = []time.Duration{30 * time.Second, 60 * time.Second, 120 * time.Second}
-
-// workerRegionRetryWait defines the single short silent backoff retry (2.5s)
-// for region-restricted 400 errors caused by transient proxy node drift.
-var workerRegionRetryWait = []time.Duration{2500 * time.Millisecond}
 
 const (
 	defaultWorkerFastSettleDelay   = 4 * time.Second
@@ -42,7 +39,6 @@ const (
 type workerAPIError struct {
 	Message        string
 	Retryable      bool
-	Region         bool
 	RateLimit      bool
 	ContentBlocked bool
 }
@@ -716,21 +712,21 @@ func scanWorkerScreenLines(rawLines []string) []screenLineInfo {
 }
 
 // classifyWorkerAPIError classifies a raw detected API error line as retryable
-// (transient 5xx/overload/stream/connection reset, 429/RPM rate-limit with
-// longer RPM-window backoff, or region-restricted 400 eligible for a single
-// short retry) or non-retryable (400/401/403/404/422/auth/invalid model/quota/
-// context window/bare exceeded retry limit without 429 or 5xx/generic
-// FAILED_PRECONDITION).
+// (transient 5xx/overload/stream/connection reset and region-restricted 400
+// proxy egress drift using the unified workerRetryWait backoff, or 429/RPM
+// rate-limit with longer RPM-window backoff) or non-retryable (400/401/403/404/
+// 422/auth/invalid model/quota/context window/bare exceeded retry limit without
+// 429 or 5xx/generic FAILED_PRECONDITION).
 func classifyWorkerAPIError(msg string) workerAPIError {
 	clean := clip(trimWorkerErrorLine(msg), 200)
 	if clean == "" {
 		return workerAPIError{}
 	}
 	// Region-restricted 400 errors (e.g. FAILED_PRECONDITION + User location is
-	// not supported) often stem from transient proxy node drift: retry once
-	// silently after a short 2.5s backoff before failing cleanly.
+	// not supported) often stem from transient proxy node drift: treat them as
+	// ordinary retryable transient errors on the unified workerRetryWait curve.
 	if isRegionRestrictedError(clean) {
-		return workerAPIError{Message: clean, Retryable: true, Region: true}
+		return workerAPIError{Message: clean, Retryable: true}
 	}
 	// Deterministic content moderation / safety / copyright-recitation blocks
 	// reproduce 100% on the same prefix and must never consume backoff retries.
@@ -1219,17 +1215,7 @@ func (sp *Super) rateLimitRetryWaits() []time.Duration {
 	return workerRateLimitRetryWait
 }
 
-func (sp *Super) regionRetryWaits() []time.Duration {
-	if sp != nil && len(sp.workerRegionRetryWaits) > 0 {
-		return sp.workerRegionRetryWaits
-	}
-	return workerRegionRetryWait
-}
-
 func (sp *Super) workerRetryWaitsFor(errInfo workerAPIError) []time.Duration {
-	if errInfo.Region {
-		return sp.regionRetryWaits()
-	}
 	if errInfo.RateLimit {
 		return sp.rateLimitRetryWaits()
 	}

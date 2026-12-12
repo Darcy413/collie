@@ -234,10 +234,24 @@ func (sp *Super) routerHasDeliveryHistoryLocked() bool {
 	return sp.routerWasAlive || !sp.routerAskedAt.IsZero()
 }
 
+func peerRefPrefix(raw string) string {
+	s := strings.TrimSpace(raw)
+	if !strings.HasPrefix(s, "peer:") {
+		return ""
+	}
+	peerID, _, _ := strings.Cut(strings.TrimPrefix(s, "peer:"), ":")
+	peerID = strings.TrimSpace(peerID)
+	if peerID == "" {
+		return ""
+	}
+	return "peer:" + peerID + ":"
+}
+
 // peerTriggerConflictsWithTopicLocked reports whether a peer:* trigger is being
 // attached to an explicit --topic that already exists in chat:main for
 // unrelated non-peer (or different-peer) entries. Brand-new topic titles and
-// topics already linked to the same peer thread are allowed.
+// topics already linked to the same peer (<peer_id>, across topic_id sessions)
+// are allowed.
 func (sp *Super) peerTriggerConflictsWithTopicLocked(t *Trigger, tp string) bool {
 	if sp == nil || sp.st == nil || t == nil || !strings.HasPrefix(t.Source, "peer:") {
 		return false
@@ -250,7 +264,21 @@ func (sp *Super) peerTriggerConflictsWithTopicLocked(t *Trigger, tp string) bool
 		return tKey != tpKey
 	}
 	peerThread := strings.TrimSpace(t.Thread)
+	peerPrefix := peerRefPrefix(peerThread)
+	if peerPrefix == "" {
+		peerPrefix = peerRefPrefix(t.Source)
+	}
 	peerEntryID := strings.TrimSpace(t.Entry)
+	matchesPeer := func(ref string) bool {
+		ref = strings.TrimSpace(ref)
+		if ref == "" {
+			return false
+		}
+		if peerThread != "" && ref == peerThread {
+			return true
+		}
+		return peerPrefix != "" && strings.HasPrefix(ref, peerPrefix)
+	}
 	hasExisting := false
 	hasMatch := false
 	for i := len(sp.st.Entries) - 1; i >= 0; i-- {
@@ -263,7 +291,7 @@ func (sp *Super) peerTriggerConflictsWithTopicLocked(t *Trigger, tp string) bool
 		}
 		hasExisting = true
 		if (peerEntryID != "" && (e.ID == peerEntryID || (e.Re != nil && e.Re.Entry == peerEntryID))) ||
-			(peerThread != "" && e.Ref == peerThread) {
+			matchesPeer(e.Ref) {
 			hasMatch = true
 			break
 		}
@@ -274,7 +302,7 @@ func (sp *Super) peerTriggerConflictsWithTopicLocked(t *Trigger, tp string) bool
 				continue
 			}
 			hasExisting = true
-			if peerThread != "" && w.Thread == peerThread {
+			if matchesPeer(w.Thread) {
 				hasMatch = true
 				break
 			}

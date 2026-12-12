@@ -124,21 +124,34 @@ func cleanReactionNote(raw string) string {
 	return s
 }
 
-func reactionActorRank(by string) int {
-	if by == ReactionByCollie {
-		return 0
-	}
-	return 1
+type reactionSlot struct {
+	by       string
+	feedback bool
 }
 
-// normalizeEntryReactions validates, deduplicates (at most one active reaction
-// per actor), and orders reactions deterministically (collie first, then you).
+func reactionSlotOf(by, kind string) reactionSlot {
+	return reactionSlot{by: by, feedback: isFeedbackReactionKind(kind)}
+}
+
+func reactionSlotRank(r EntryReaction) int {
+	if r.By == ReactionByCollie {
+		return 0
+	}
+	if !isFeedbackReactionKind(r.Kind) {
+		return 1
+	}
+	return 2
+}
+
+// normalizeEntryReactions validates, deduplicates (at most one active stamp per
+// actor plus one independent human feedback slot for clap/downvote), and orders
+// reactions deterministically (collie stamp, you stamp, you feedback).
 func normalizeEntryReactions(in []EntryReaction) []EntryReaction {
 	if len(in) == 0 {
 		return nil
 	}
 	var out []EntryReaction
-	idxByActor := make(map[string]int, 2)
+	idxBySlot := make(map[reactionSlot]int, 3)
 	for _, r := range in {
 		kind, ok := normalizeStoredReactionKind(r.Kind)
 		if !ok {
@@ -162,19 +175,20 @@ func normalizeEntryReactions(in []EntryReaction) []EntryReaction {
 			Note:  cleanReactionNote(r.Note),
 			At:    r.At,
 		}
-		if idx, exists := idxByActor[by]; exists {
+		slot := reactionSlotOf(by, kind)
+		if idx, exists := idxBySlot[slot]; exists {
 			out[idx] = clean
 		} else {
-			idxByActor[by] = len(out)
+			idxBySlot[slot] = len(out)
 			out = append(out, clean)
 		}
 	}
 	if len(out) == 0 {
 		return nil
 	}
-	if len(out) > 1 && reactionActorRank(out[0].By) > reactionActorRank(out[1].By) {
-		out[0], out[1] = out[1], out[0]
-	}
+	slices.SortStableFunc(out, func(a, b EntryReaction) int {
+		return reactionSlotRank(a) - reactionSlotRank(b)
+	})
 	return out
 }
 
@@ -409,9 +423,10 @@ func (sp *Super) ReactEntry(opts ReactEntryOpts) (ReactEntryResult, error) {
 	base := *target
 	normalizeEntryFeedback(&base)
 	cur := base.Reactions
+	wantSlot := reactionSlotOf(by, kind)
 	existIdx := -1
 	for i := range cur {
-		if cur[i].By == by {
+		if reactionSlotOf(cur[i].By, cur[i].Kind) == wantSlot {
 			existIdx = i
 			break
 		}

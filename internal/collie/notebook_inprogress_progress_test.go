@@ -812,9 +812,8 @@ async function runSuite(label, appSrc) {
   assert.equal(bStuck.includes('class="th-pop-cue is-stat"') && bStuck.includes(">2/3<"), true, label + ": stuck fused topic keeps concise 2-item read-only tail (卡住 + 2/3)");
 
   const bZeroRun = mainBtnOf("t-zero-running");
-  assert.ok(bZeroRun.includes('class="th-pop-dot is-worker"') && bZeroRun.includes(">0/4<"), label + ": running topic shows its status and 0/4 progress");
-  assert.ok(mainBtnOf("t-zero-idle").includes(">0/3<"), label + ": idle unstarted task renders 0/3 progress");
-  assert.ok(!tasksListEl.innerHTML.includes("np-task-ring"), label + ": progress is a read-only tail");
+  assert.ok(bZeroRun.includes("is-worker") && bZeroRun.includes("np-task-ring") && bZeroRun.includes(">0/4<"), label + ": running topic shows its worker status, progress ring, and 0/4 progress");
+  assert.ok(mainBtnOf("t-zero-idle").includes(">0/3<") && mainBtnOf("t-zero-idle").includes("np-task-ring"), label + ": idle unstarted task renders progress ring and 0/3 progress");
 
   // Zero inline accordion / phase list / archive / timer duplication inside topic list
   const listHtml = getEl("#collie-threads-list").innerHTML;

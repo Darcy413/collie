@@ -3749,6 +3749,7 @@
   }
 
   var shareCardLoadPromise = null;
+  var shareCardScriptPromise = null;
   var shareCardOpenSeq = 0;
   function shareCardAssetUrl(fileName, refSel, refFile) {
     try {
@@ -3759,13 +3760,20 @@
     } catch {}
     return "/" + fileName;
   }
+  function isShareCardStyleReady() {
+    const existing = document.querySelector?.('link[rel="stylesheet"][data-share-card-css], link[rel="stylesheet"][href*="share-card.css"]');
+    return !!(existing && (existing.dataset?.loaded === "1" || existing.sheet));
+  }
   function loadShareCardStyle(url) {
     const existing = document.querySelector?.('link[rel="stylesheet"][data-share-card-css], link[rel="stylesheet"][href*="share-card.css"]');
     if (existing) {
       if (existing.dataset?.loaded === "1" || existing.sheet) return Promise.resolve();
       return new Promise((resolve, reject) => {
         existing.addEventListener("load", () => { if (existing.dataset) existing.dataset.loaded = "1"; resolve(); }, { once: true });
-        existing.addEventListener("error", () => reject(new Error("share-card.css failed")), { once: true });
+        existing.addEventListener("error", () => {
+          try { existing.remove?.(); } catch {}
+          reject(new Error("share-card.css failed"));
+        }, { once: true });
       });
     }
     return new Promise((resolve, reject) => {
@@ -3785,7 +3793,8 @@
   }
   function loadShareCardScript(url) {
     if (window.__collieShareCard?.open) return Promise.resolve(window.__collieShareCard);
-    return new Promise((resolve, reject) => {
+    if (shareCardScriptPromise) return shareCardScriptPromise;
+    const sp = new Promise((resolve, reject) => {
       const script = document.createElement("script");
       script.src = url;
       script.async = true;
@@ -3801,10 +3810,14 @@
         reject(new Error("share-card.js failed"));
       }, { once: true });
       (document.head || document.body || document.documentElement).appendChild(script);
+    }).finally(() => {
+      if (shareCardScriptPromise === sp) shareCardScriptPromise = null;
     });
+    shareCardScriptPromise = sp;
+    return sp;
   }
   function ensureShareCardLoaded() {
-    if (window.__collieShareCard?.open) {
+    if (window.__collieShareCard?.open && isShareCardStyleReady()) {
       window.__collieShareCard?.init?.({ getContext: resolveShareCardContext, toast });
       return Promise.resolve(window.__collieShareCard);
     }
@@ -3815,19 +3828,19 @@
       .then(([, apiObj]) => {
         const sc = apiObj || window.__collieShareCard;
         if (!sc?.open) throw new Error("share-card unavailable");
+        if (!isShareCardStyleReady()) throw new Error("share-card.css failed");
         sc.init?.({ getContext: resolveShareCardContext, toast });
         return sc;
       })
-      .catch((err) => {
+      .finally(() => {
         if (shareCardLoadPromise === p) shareCardLoadPromise = null;
-        throw err;
       });
     shareCardLoadPromise = p;
     return p;
   }
   function openShareCardForEntry(entryId) {
     const id = String(entryId || "");
-    if (window.__collieShareCard?.open) {
+    if (window.__collieShareCard?.open && isShareCardStyleReady()) {
       window.__collieShareCard?.init?.({ getContext: resolveShareCardContext, toast });
       window.__collieShareCard?.open?.(id);
       return Promise.resolve(true);
@@ -3969,7 +3982,7 @@
       try { suggestName(); } catch {}
     }
     if (timerModal?.open) {
-      try { const tf = $("#tm-form"); if (tf) syncTimerForm(tf); } catch {}
+      try { const tf = timerForm || $("#timer-form"); if (tf) syncTimerForm(tf); } catch {}
     }
     try { window.__collieRefreshSearchLang?.(); } catch {}
   }

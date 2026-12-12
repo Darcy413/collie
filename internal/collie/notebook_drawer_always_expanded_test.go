@@ -43,7 +43,7 @@ const i18nSrc = fs.readFileSync(path.join(rootDir, "web", "i18n.js"), "utf8");
 // ─── 1. Static CSS & docs/demo Parity Contracts ───
 assert.ok(demoCssSrc.startsWith(cssSrc), "docs/demo/app.css must stay strictly synced with web/app.css");
 for (const [label, css] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCssSrc]]) {
-  const drawerStart = css.lastIndexOf("@media (max-width: 1280px), (hover: none), (pointer: coarse)");
+  const drawerStart = css.lastIndexOf("@media (max-width: 1279px), (hover: none), (pointer: coarse)");
   assert.ok(drawerStart > 0, label + ": drawer media block exists");
   const mobileStart = css.indexOf("/* Mobile (<= 760px): unified rounded bottom sheet", drawerStart);
   assert.ok(mobileStart > drawerStart, label + ": mobile sheet media block follows drawer block");
@@ -191,7 +191,7 @@ function runSuite(label, src) {
 
   const isExpandedLayout = () => notesPane.classList.contains("is-expanded");
   notesPane._rectFn = () => {
-    if (ctx.innerWidth <= 1280 || coarseTouch) return { top: 0, left: 0, width: Math.min(460, ctx.innerWidth), height: 800 };
+    if (ctx.innerWidth < 1280 || coarseTouch) return { top: 0, left: 0, width: Math.min(460, ctx.innerWidth), height: 800 };
     if (notesPane.style.height) return { top: 66, left: 1160, width: 256, height: parseFloat(notesPane.style.height) };
     return { top: 66, left: 1160, width: 256, height: isExpandedLayout() ? 480 : 400 };
   };
@@ -241,6 +241,8 @@ function runSuite(label, src) {
         if (q === "(min-width: 1px)") return true;
         if (q.includes("prefers-reduced-motion: reduce")) return false;
         if (q.includes("hover: none") || q.includes("pointer: coarse")) return coarseTouch;
+        if (q.includes("min-width: 1280px") && q.includes("hover: hover")) return ctx.innerWidth >= 1280 && !coarseTouch;
+        if (q.includes("max-width: 1279px")) return ctx.innerWidth <= 1279;
         if (q.includes("min-width: 1281px") && q.includes("hover: hover")) return ctx.innerWidth >= 1281 && !coarseTouch;
         if (q.includes("max-width: 1280px")) return ctx.innerWidth <= 1280;
         if (q.includes("max-width: 760px")) return ctx.innerWidth <= 760;
@@ -451,9 +453,9 @@ function runSuite(label, src) {
   assert.equal(foldTimersMore.inert, true);
   assert.equal((getEl("#np-pins-list").innerHTML.match(/class="np-pin-row/g) || []).length, 3, label + ": desktop collapse reverts bookmarks to 3 compact rows");
 
-  // ─── 2b. Drawer mode across narrow desktop (1280px & 1200px), touch 13" iPad (1366px), and mobile (390px) ───
+  // ─── 2b. Drawer mode across narrow desktop (1279px & 1200px), touch 13" iPad (1366px), and mobile (390px) ───
   for (const tc of [
-    { name: "narrow-1280", w: 1280, touch: false },
+    { name: "narrow-1279", w: 1279, touch: false },
     { name: "narrow-1200", w: 1200, touch: false },
     { name: "ipad-touch-1366", w: 1366, touch: true },
     { name: "mobile-390", w: 390, touch: false },

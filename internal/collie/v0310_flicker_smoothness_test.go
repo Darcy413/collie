@@ -60,8 +60,8 @@ assert.ok(!appSrc.includes('$("#conn").className ='), "connect() must never over
 assert.match(cssSrc, /\.notepane\s*\{[\s\S]*?left:\s*auto;\s*right:\s*var\(--notes-right/, ".notepane must anchor from right via viewport-only --notes-right");
 assert.ok(!htmlSrc.includes('id="crew"') && !cssSrc.includes("#crew"), "duplicate top #crew strip is removed from HTML and CSS");
 
-// 1d) Pure GPU CSS drawer transitions + containment + graceful notebook handoff (#t12980, #t13038)
-assert.ok(!cssSrc.includes(".app.has-drawer.is-drawer-narrowing") && cssSrc.includes("@keyframes sd-close"), "desktop drawer transitions stay pure CSS GPU without .is-drawer-narrowing staging");
+// 1d) Smooth GPU drawer narrow glide + containment + graceful notebook handoff (#t12980, #t13038)
+assert.ok(cssSrc.includes(".app.has-drawer.is-drawer-narrowing") && cssSrc.includes("@keyframes sd-close"), "narrowing drawer from wide to default width restores GPU staging class alongside CSS fallback");
 assert.ok(cssSrc.includes(".sd-inner") && cssSrc.includes("contain: layout style paint;"), ".sd-inner must isolate layout/style/paint");
 assert.ok(cssSrc.includes(".notepane.is-handoff-in"), "notebook baton-return after drawer close must have dedicated handoff transition");
 
@@ -356,12 +356,13 @@ stepRaf(16);
 stepRaf(260);
 assert.equal(getEl("#app").classList.contains("side-collapsed"), false, "sidebar expanded via Collie icon");
 
-// 2e) Desktop drawer open uses pure CSS .is-entering with zero manual rAF glide (#t12980)
+// 2e) Desktop drawer open uses synchronized runDesktopDrawerGlide (#t12980)
 T.openWorkerDrawer({ worker: "fix-alpha" });
-assert.equal(getEl("#worker-drawer").classList.contains("is-entering"), true, "desktop drawer open plays pure CSS .is-entering");
-assert.equal(T.isLayoutGliding(), false, "desktop drawer open runs zero manual rAF glide");
-advanceTimers(250);
-assert.equal(getEl("#worker-drawer").classList.contains("is-entering"), false, ".is-entering clears cleanly after animation");
+assert.equal(getEl("#app").classList.contains("is-drawer-opening"), true, "desktop drawer open stages .is-drawer-opening");
+assert.equal(T.isLayoutGliding(), true, "desktop drawer open runs synchronized drawer glide");
+stepRaf(16);
+stepRaf(260);
+assert.equal(T.isLayoutGliding(), false, "desktop drawer glide clears cleanly after settle");
 T.closeWorkerDrawer({ immediate: true });
 
 // 2f) Main chat worker links (prose backtick, event, need, ask-head) open right #worker-drawer without full-screen route jump (#t13010)
@@ -698,7 +699,7 @@ assert.equal(getEl("#open-notes-btn").tabIndex, 0);
   assert.equal(compOpen.effCompW, 431);
   assert.equal(compOpen.padLeft, 12);
 
-  // Tight fine-pointer desktop (1300x834, 300px sidebar -> docked side-by-side pure CSS open)
+  // Tight fine-pointer desktop (1300x834, 300px sidebar, 442px HTML drawer -> 558px main)
   ctx.innerWidth = 1300;
   ctx.innerHeight = 834;
   getEl(".side").offsetWidth = 300;
@@ -708,13 +709,16 @@ assert.equal(getEl("#open-notes-btn").tabIndex, 0);
   thEl.parentElement.offsetWidth = 1000;
   thEl.parentElement.clientWidth = 980;
   T.showFilePane();
-  assert.equal(getEl("#app").classList.contains("has-file"), true, "wide desktop >=1281px opens docked file drawer");
-  assert.equal(getEl("#file-view").classList.contains("is-entering"), true, "wide desktop >=1281px plays pure CSS .is-entering");
-  assert.equal(T.isLayoutGliding(), false, "desktop file drawer open runs zero manual rAF glide");
-  assert.equal(thEl.style.transform, "", "desktop file drawer open leaves zero inline transform on #super-thread");
-  assert.equal(compEl.style.transform, "", "desktop file drawer open leaves zero inline transform on #super-composer");
-  advanceTimers(250);
-  assert.equal(getEl("#file-view").classList.contains("is-entering"), false, ".is-entering clears cleanly");
+  assert.equal(getEl("#app").classList.contains("is-drawer-opening"), true, "wide desktop >=1281px starts staged glide");
+  assert.equal(colEl.classList.contains("has-drawer-col-cap"), true, "tight wide desktop caps column width on frame 0 so content never slides under incoming HTML drawer");
+  assert.equal(colEl.style.getPropertyValue("--drawer-col-cap"), "498px");
+  assert.equal(colEl.style.getPropertyValue("--drawer-comp-w"), "534px");
+  assert.notEqual(thEl.style.transform, compEl.style.transform, "thread (guttered) and composer (gutter-free) must apply distinct exact translate3d offsets");
+  stepRaf(16);
+  stepRaf(260);
+  assert.equal(colEl.classList.contains("has-drawer-col-cap"), false, "frame N removes has-drawer-col-cap atomically");
+  assert.equal(thEl.style.transform, "", "frame N clears thread inline transform");
+  assert.equal(compEl.style.transform, "", "frame N clears composer inline transform");
 
   // Resize while open from 1300x834 -> 1194x834 (crosses 1280px into iPad/tablet overlay)
   ctx.innerWidth = 1194;

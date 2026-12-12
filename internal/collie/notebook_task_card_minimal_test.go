@@ -446,11 +446,11 @@ async function runSuite(label, src) {
   assert.equal(plainTopicCard.includes('class="th-pop-preview"'), false, label + ": calm non-urgent topic omits 2nd-line preview");
   assert.ok(plainTopicCard.includes('class="th-pop-date"'), label + ": regular cross-day topic retains subtle date");
 
-  // - Leading indicator unification & read-only trailing progress badge:
+  // - Leading indicator unification & read-only trailing progress badge + live worker sub-row:
   const activeCard = cardHtmlOf("tk-active");
   const activeMainBtn = (activeCard.match(/<button[^>]*class="th-pop-item[\s\S]*?<\/button>/) || [""])[0];
-  assert.ok(activeCard.includes('class="th-pop-dot is-worker"'), label + ": running conversation has one worker activity dot");
-  assert.ok(!activeCard.includes("th-wk-sub") && !activeCard.includes("np-task-ring"), label + ": progress leaves the whole title row as the only conversation entry");
+  assert.ok(activeCard.includes("is-worker") && activeCard.includes("np-task-ring"), label + ": running task conversation renders progress ring and worker activity dot");
+  assert.ok(!activeCard.includes("th-task-toggle") && !activeCard.includes("np-task-exp"), label + ": fused task card emits zero inline accordion toggles");
   assert.ok(cardHtmlOf("tk-done").includes(">3/3<"), label + ": completed topic shows read-only progress");
   assert.equal(activeMainBtn.includes("定义缓存键规范"), false, label + ": fused topic never leaks phase checklist text inline");
   assert.equal(activeCard.includes('class="th-pop-date"'), false, label + ": cross-day task topic with progress omits visual .th-pop-date to reclaim title width");

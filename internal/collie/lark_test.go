@@ -2,9 +2,134 @@ package collie
 
 import (
 	"encoding/json"
+	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
+
+// A fake lark-cli: says who is logged in, and writes what it was asked to send.
+func fakeLark(t *testing.T) string {
+	dir := t.TempDir()
+	sent := filepath.Join(dir, "sent")
+	script := `#!/bin/sh
+if [ "$1" = auth ]; then echo '{"identities":{"bot":{"available":true},"user":{"openId":"ou_test","userName":"T"}}}'; exit 0; fi
+printf '%s\n' "$@" >> "` + sent + `"
+`
+	if err := os.WriteFile(filepath.Join(dir, "lark-cli"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	binCache.Delete("lark-cli")
+	lark.get(true)
+	t.Cleanup(func() { binCache.Delete("lark-cli"); lark.get(true) })
+	return sent
+}
+
+func TestLarkNotify(t *testing.T) {
+	sent := fakeLark(t)
+	sp := &Super{st: &State{Settings: Settings{NotifyLark: true, NotifyLevel: "normal"}}}
+
+	// Looking at Collie: held back.
+	sp.Seen("http://hub:7788")
+	sp.queueNotifyLocked("collie", "做完了", "", nil, false)
+	sp.sendNotifications()
+	if _, err := os.Stat(sent); err == nil {
+		t.Fatal("sent while you were looking")
+	}
+
+	// Away: sent, as the bot, to the logged-in user, with a link.
+	sp.seenAt = time.Now().Add(-5 * time.Minute)
+	sp.notifyAt = time.Time{}
+	sp.queueNotifyLocked("collie", "报告：都好了", "", nil, false)
+	sp.sendNotifications()
+	b, err := os.ReadFile(sent)
+	if err != nil {
+		t.Fatal("nothing sent")
+	}
+	got := string(b)
+	wantURL := `"default_url":"http://hub:7788/?lk_mobile_jump_to_browser=true&lk_jump_to_browser=true#/collie"`
+	for _, want := range []string{"--as\nbot", "--user-id\nou_test", "--msg-type\ninteractive", `"schema":"2.0"`, "报告：都好了", wantURL} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "做完了") {
+		t.Error("the held-back message went out later")
+	}
+}
+
+func TestLarkTextFallbackAndEndpoint(t *testing.T) {
+	dir := t.TempDir()
+	sent := filepath.Join(dir, "sent")
+	script := `#!/bin/sh
+if [ "$1" = auth ]; then echo '{"identities":{"bot":{"available":true},"user":{"openId":"ou_fb","userName":"Alex"}}}'; exit 0; fi
+for a in "$@"; do
+  if [ "$a" = interactive ]; then echo "card refused" >&2; exit 1; fi
+done
+printf '%s\n' "$@" >> "` + sent + `"
+`
+	if err := os.WriteFile(filepath.Join(dir, "lark-cli"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	binCache.Delete("lark-cli")
+	lark.get(true)
+	t.Cleanup(func() { binCache.Delete("lark-cli"); lark.get(true) })
+
+	if err := larkSend([]notice{{text: "兜底消息"}}, "http://hub:7788/#/collie"); err != nil {
+		t.Fatalf("larkSend text fallback error: %v", err)
+	}
+	b, err := os.ReadFile(sent)
+	if err != nil {
+		t.Fatal("fallback text was not sent")
+	}
+	got := string(b)
+	for _, want := range []string{"--as\nbot", "--user-id\nou_fb", "--text", "兜底消息", "lk_mobile_jump_to_browser=true"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in fallback output:\n%s", want, got)
+		}
+	}
+
+	_, _, call := newPendingTestEnv(t)
+	rec := call(http.MethodGet, "/api/super/lark?fresh", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/super/lark = %d %s", rec.Code, rec.Body.String())
+	}
+	var larkResp struct {
+		Ready   bool   `json:"ready"`
+		Who     string `json:"who"`
+		Problem string `json:"problem"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &larkResp); err != nil {
+		t.Fatal(err)
+	}
+	if !larkResp.Ready || larkResp.Who != "Alex" || larkResp.Problem != "" {
+		t.Fatalf("/api/super/lark = %+v, want ready=true who=Alex", larkResp)
+	}
+
+	rec = call(http.MethodPatch, "/api/super/settings", map[string]any{"notify_lark": true})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PATCH notify_lark = %d %s", rec.Code, rec.Body.String())
+	}
+	rec = call(http.MethodGet, "/api/super/integrations", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/super/integrations = %d %s", rec.Code, rec.Body.String())
+	}
+	var intResp struct {
+		Notify struct {
+			NotifyLark bool `json:"notify_lark"`
+		} `json:"notify"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &intResp); err != nil {
+		t.Fatal(err)
+	}
+	if !intResp.Notify.NotifyLark {
+		t.Fatalf("expected integrations.notify.notify_lark=true after PATCH")
+	}
+}
 
 func TestLarkJumpURL(t *testing.T) {
 	cases := map[string]string{

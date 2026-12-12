@@ -266,7 +266,7 @@ const mockPeers = [
 const mock = {
   peers: {
     hub_id: "hub_self_01", hub_name: "测试灰 hub", hub_bio: "我的名片简介 v0325",
-    enabled: true, default_mode: "advise", addrs: ["http://127.0.0.1:18788"],
+    enabled: true, default_mode: "advise", addrs: ["http://198.51.100.1:18788"],
     peers: mockPeers, blocklist: [],
   },
 };

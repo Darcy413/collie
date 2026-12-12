@@ -233,9 +233,10 @@ type EntryReaction struct {
 }
 
 const (
-	GroundingModeChecked = "checked"
-	GroundingModeMemory  = "memory"
-	GroundingModeNoCheck = "no_check"
+	GroundingModeChecked  = "checked"
+	GroundingModeFromTask = "from_task"
+	GroundingModeMemory   = "memory"
+	GroundingModeNoCheck  = "no_check"
 )
 
 // GroundingEvidence preserves evidence stored by earlier releases.
@@ -800,6 +801,9 @@ type Settings struct {
 	// (e.g. "claude", "codex", "agy"). Empty/omitted uses built-in defaults.
 	EngineOverrides map[string]EngineLaunchOverride `json:"engine_overrides,omitempty"`
 	NotifyWebhook   string                          `json:"notify_webhook,omitempty"`
+	// Send notifications via the hub's local lark-cli fallback (as bot, to
+	// whoever is logged in) when no Feishu bot WebSocket is connected.
+	NotifyLark bool `json:"notify_lark,omitempty"`
 	// AlwaysNotify keeps pushing through every configured channel even while the
 	// Web UI is open and visible (the default silence avoids duplicate alerts).
 	AlwaysNotify bool   `json:"always_notify,omitempty"`

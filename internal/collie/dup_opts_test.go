@@ -183,19 +183,30 @@ func TestDupOptionsDifferentTopicsAndThreadsUntouched(t *testing.T) {
 
 	a, _ := sp.Reply(mainThread, "合并策略？", "", []string{"squash", "merge commit"})
 	b, _ := sp.Reply(mainThread, "要不要写回归测试？", "", []string{"补测试", "跳过"})
-	c, _ := sp.Reply("peer:p1:t1", "好狗友那边的同款问题？", "", []string{"直接合并", "再看看"})
-	d, _ := sp.Reply("peer:p2:t2", "另一个会话里的同款问题？", "", []string{"直接合并", "再看看"})
+	c, _ := sp.Reply("chat:side-1", "另一个非主线程的同款问题？", "", []string{"直接合并", "再看看"})
+	d, _ := sp.Reply("chat:side-2", "第二个非主线程的同款问题？", "", []string{"直接合并", "再看看"})
 
 	for _, id := range []string{a.ID, b.ID, c.ID, d.ID} {
 		if e := dupEntry(sp, id); e.Pick != nil {
 			t.Fatalf("entry %s unexpectedly resolved: %+v", id, e.Pick)
 		}
 	}
-	// The pending bar/count is main-thread-only by existing design; the two
-	// peer-thread cards stay open in their own thread drawers (asserted above).
+	// The pending bar/count is main-thread-only by existing design; non-main
+	// threads stay isolated and do not cross-supersede.
 	ids := dupPendingIDs(sp)
 	if len(ids) != 2 || ids[0] != b.ID || ids[1] != a.ID {
 		t.Fatalf("main-thread pending IDs = %v, want [%s %s]", ids, b.ID, a.ID)
+	}
+
+	// peer:* replies fall back onto chat:main with preserved Ref and do not
+	// supersede each other across distinct peer sessions.
+	p1, _ := sp.Reply("peer:p1:t1", "狗友 A 的同款审批？", "", []string{"直接合并", "再看看"})
+	p2, _ := sp.Reply("peer:p2:t2", "狗友 B 的同款审批？", "", []string{"直接合并", "再看看"})
+	if p1.Thread != mainThread || p1.Ref != "peer:p1:t1" || p2.Thread != mainThread || p2.Ref != "peer:p2:t2" {
+		t.Fatalf("peer replies must land on chat:main with preserved Ref: p1=%+v p2=%+v", p1, p2)
+	}
+	if e1, e2 := dupEntry(sp, p1.ID), dupEntry(sp, p2.ID); e1.Pick != nil || e2.Pick != nil {
+		t.Fatalf("distinct peer sessions must not supersede each other: p1=%+v p2=%+v", e1.Pick, e2.Pick)
 	}
 }
 

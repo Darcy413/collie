@@ -429,6 +429,9 @@ func normalizeApprovalScope(action, target, payloadSHA256 string, approveOpts, o
 	if scope.label != "" && len(options) > 2 && len(approveOpts) == 0 {
 		return approvalScope{}, errors.New("approval scope with more than 2 options requires --approve-opt")
 	}
+	if scope.label != "" && len(options) <= 2 && len(approveOpts) == 0 && isDeclineApprovalOption(options[0]) {
+		return approvalScope{}, errors.New("approval scope with non-approving first option requires --approve-opt")
+	}
 	for _, raw := range approveOpts {
 		label := strings.TrimSpace(raw)
 		if idx, err := strconv.Atoi(label); err == nil && idx >= 1 && idx <= len(options) {
@@ -543,6 +546,51 @@ func (sp *Super) isDelegateDecisionLabelLocked(label string) bool {
 	return isDelegateDecisionOptionMatch(label, custom)
 }
 
+var (
+	declineExactOptions = map[string]bool{
+		"no": true, "cancel": true, "skip": true, "ignore": true, "dismiss": true,
+		"reject": true, "decline": true, "abort": true, "close": true, "drop": true,
+		"pass": true, "nevermind": true, "never mind": true, "not now": true, "later": true,
+		"don't send": true, "do not send": true, "don't reply": true, "do not reply": true,
+		"don't post": true, "do not post": true, "don't comment": true, "do not comment": true,
+		"view draft": true, "preview draft": true, "inspect draft": true,
+		"取消": true, "拒绝": true, "驳回": true, "忽略": true, "跳过": true, "放弃": true,
+		"关闭": true, "算了": true, "不用": true, "不用了": true, "停止": true, "终止": true,
+		"不发": true, "不发送": true, "不回": true, "不回复": true, "不评论": true,
+		"先不发": true, "先不回": true, "先不发送": true, "先不回复": true, "先不评论": true,
+		"暂不": true, "暂不发": true, "暂不回": true, "暂不处理": true, "暂不发送": true, "暂不回复": true, "暂不评论": true,
+		"别发": true, "不要发": true, "别回": true, "不要回": true,
+		"再想想": true, "稍后": true, "查看草稿": true, "先看草稿": true,
+	}
+	declineLeadingENRe = regexp.MustCompile(`(?i)^(?:cancel|skip|ignore|dismiss|reject|decline|abort|view\s+draft|preview\s+draft|don't\s+(?:send|reply|post|comment)|do\s+not\s+(?:send|reply|post|comment)|no\b)(?:[\s:：,，.。!！—\-]|$)`)
+	declineLeadingZH   = []string{
+		"先不发", "先不回", "先不发送", "先不回复", "先不评论",
+		"暂不发", "暂不回", "暂不处理", "暂不发送", "暂不回复", "暂不评论", "暂不",
+		"不要发", "不要回", "别发", "别回", "不发送", "不回复", "不评论", "不发", "不回",
+		"取消", "拒绝", "驳回", "忽略", "跳过", "放弃", "再想想", "查看草稿", "先看草稿",
+	}
+)
+
+func isDeclineApprovalOption(label string) bool {
+	s := strings.TrimSpace(stripMarkdownInline(label))
+	if s == "" {
+		return true
+	}
+	low := strings.ToLower(strings.TrimRight(s, ".。!！"))
+	if declineExactOptions[low] {
+		return true
+	}
+	if declineLeadingENRe.MatchString(low) {
+		return true
+	}
+	for _, p := range declineLeadingZH {
+		if strings.HasPrefix(s, p) {
+			return true
+		}
+	}
+	return false
+}
+
 func containsApprovalOption(options []string, label string) bool {
 	label = strings.TrimSpace(label)
 	return label != "" && slices.ContainsFunc(options, func(opt string) bool {
@@ -553,8 +601,10 @@ func containsApprovalOption(options []string, label string) bool {
 // activateApprovalOnPickLocked activates the pending approval token bound to
 // entryID only when the human explicitly picks an approving option:
 //   - when --approve-opt is bound, pickedLabel must match ApproveOpts;
-//   - otherwise, simple 1-2 option cards allow only the first option, while
-//     3+ option mixed cards fail closed unless --approve-opt is bound.
+//   - otherwise, simple 1-2 option cards allow only a non-declining first option;
+//   - pre-upgrade in-flight scoped 3+ option cards without ApproveOpts remain
+//     activatable on non-declining declared options (new scoped 3+ cards require
+//     --approve-opt at publish time; unscoped 3+ cards always fail closed).
 //
 // Delegate-decision labels never activate an approval token. Any non-approving
 // pick revokes the pending token. Caller holds sp.mu.
@@ -582,7 +632,9 @@ func (sp *Super) activateApprovalOnPickLocked(entryID, pickedLabel, triggerID st
 			approved = containsApprovalOption(rec.ApproveOpts, picked)
 		case len(rec.Options) == 1 || len(rec.Options) == 2:
 			first := strings.TrimSpace(rec.Options[0])
-			approved = first != "" && strings.EqualFold(first, picked)
+			approved = first != "" && strings.EqualFold(first, picked) && !isDeclineApprovalOption(picked)
+		case len(rec.Options) > 2 && approvalTokenHasExplicitScope(rec):
+			approved = containsApprovalOption(rec.Options, picked) && !isDeclineApprovalOption(picked)
 		}
 	}
 	rec.PickedOption = picked

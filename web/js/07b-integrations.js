@@ -168,9 +168,9 @@
               </div>
             </div>
             ${isRevoked
-              ? `<div class="peer-ov-acts"><button type="button" class="btn ghost small" data-peer-search="${esc(p.id)}" title="${esc(tx("peer.searchTitle", "在主对话中搜索与 {name} 的往来", { name: p.name }))}">${esc(tx("peer.searchBtn", "搜往来"))}</button><button type="button" class="btn ghost small" data-peer-ov-repair-cmd="${esc(p.id)}" data-peer-name="${esc(p.name)}" title="${esc(tx("peer.repairCopyCmdTitle", "复制给对方 Collie 的自然语言重配口令"))}">${esc(tx("peer.copyCmdBtn", "复制口令"))}</button><button type="button" class="btn small pm-repair-btn" data-peer-ov-repair="${esc(p.id)}" data-peer-name="${esc(p.name)}" title="${esc(tx("peer.repairCopyTitle", "复制我的邀请链接发给对方重新配对"))}">${esc(tx("peer.repairCopyBtn", "复制邀请链接重配"))}</button></div>`
+              ? `<div class="peer-ov-acts"><button type="button" class="btn ghost small" data-peer-open-history="${esc(p.id)}" title="${esc(tx("peer.historyBtnTitle", "查看与 {name} 的双人往来对话", { name: p.name }))}">${esc(tx("peer.historyBtn", "对话"))}</button><button type="button" class="btn ghost small" data-peer-search="${esc(p.id)}" title="${esc(tx("peer.searchTitle", "在主对话中搜索与 {name} 的往来", { name: p.name }))}">${esc(tx("peer.searchBtn", "搜往来"))}</button><button type="button" class="btn ghost small" data-peer-ov-repair-cmd="${esc(p.id)}" data-peer-name="${esc(p.name)}" title="${esc(tx("peer.repairCopyCmdTitle", "复制给对方 Collie 的自然语言重配口令"))}">${esc(tx("peer.copyCmdBtn", "复制口令"))}</button><button type="button" class="btn small pm-repair-btn" data-peer-ov-repair="${esc(p.id)}" data-peer-name="${esc(p.name)}" title="${esc(tx("peer.repairCopyTitle", "复制我的邀请链接发给对方重新配对"))}">${esc(tx("peer.repairCopyBtn", "复制邀请链接重配"))}</button></div>`
               : (!isIn && !isOut)
-                ? `<div class="peer-ov-acts"><button type="button" class="btn ghost small" data-peer-search="${esc(p.id)}" title="${esc(tx("peer.searchTitle", "在主对话中搜索与 {name} 的往来", { name: p.name }))}">${esc(tx("peer.searchBtn", "搜往来"))}</button><button type="button" class="btn ghost small" data-peer-open="list">${esc(tx("common.manage", "管理 ›"))}</button></div>`
+                ? `<div class="peer-ov-acts"><button type="button" class="btn ghost small" data-peer-open-history="${esc(p.id)}" title="${esc(tx("peer.historyBtnTitle", "查看与 {name} 的双人往来对话", { name: p.name }))}">${esc(tx("peer.historyBtn", "对话"))}</button><button type="button" class="btn ghost small" data-peer-search="${esc(p.id)}" title="${esc(tx("peer.searchTitle", "在主对话中搜索与 {name} 的往来", { name: p.name }))}">${esc(tx("peer.searchBtn", "搜往来"))}</button><button type="button" class="btn ghost small" data-peer-open="list">${esc(tx("common.manage", "管理 ›"))}</button></div>`
                 : `<button type="button" class="btn ${isIn ? "primary" : "ghost"} small" data-peer-open="list">${esc(isIn ? tx("common.review", "去审批") : tx("common.manage", "管理 ›"))}</button>`}
           </li>`;
     }).join("");
@@ -221,6 +221,7 @@
     const builtinLive = (plg || plgLoading) ? live.filter((x) => x.extra?.provider_type !== "cli") : live;
     const notify = r?.notify || {};
     const hasWebhook = !!String(notify.notify_webhook || "").trim();
+    const feishuManaged = live.some((x) => x.kind === "feishu" && intEffectiveState(x) === "connected");
     const peerInfo = peerCardSummary(pr);
     const peerList = Array.isArray(pr?.peers) ? pr.peers : [];
     const summaryText = integrationsSummaryText(r, pr, plg, plgLoading);
@@ -228,7 +229,9 @@
     const hookURL = `${hookOrigin}/hooks/ci?key=${encodeURIComponent(r?.hook_key || "")}`;
     const advPill = hasWebhook
       ? `<span class="sdot connected" aria-hidden="true"></span><span style="color:var(--fg);font-weight:500">${esc(tx("int.advConfigured", "已配置推送"))}</span>`
-      : `<span class="sdot unconfigured" aria-hidden="true"></span><span>${esc(tx("int.advNone", "未配置"))}</span>`;
+      : notify.notify_lark
+        ? `<span class="sdot disabled" aria-hidden="true"></span><span>${esc(tx("int.advFallback", "仅兜底开启"))}</span>`
+        : `<span class="sdot unconfigured" aria-hidden="true"></span><span>${esc(tx("int.advNone", "未配置"))}</span>`;
 
     const peerCard = `<article class="int-card is-peer-featured" id="peer-int-card">
         <div class="int-card-top">
@@ -312,7 +315,7 @@
       <details class="adv-fold" id="int-adv-fold">
         <summary>
           <span class="adv-sum-title">${esc(tx("int.advTitle", "自定义通知与本地脚本（高级）"))}</span>
-          <span class="adv-sum-desc">${esc(tx("int.advDesc", "单向群机器人推送 · 本地脚本触发入口"))}</span>
+          <span class="adv-sum-desc">${esc(tx("int.advDesc", "单向群机器人推送 · 本地脚本触发入口 · 本机 lark-cli 兜底"))}</span>
           <span class="adv-sum-right">${advPill}</span>
         </summary>
         <div class="adv-inner">
@@ -336,6 +339,16 @@
                 <button type="button" class="btn ghost small" data-copy="${esc(hookURL)}">${esc(tx("common.copy", "复制"))}</button>
                 <button type="button" class="btn ghost small" data-copy-hook-ai>${esc(tx("int.advScriptCopyAi", "复制 AI 提示词"))}</button>
               </div>
+            </div>
+          </div>
+          <div class="adv-block">
+            <div class="int-toggle-row">
+              <div class="tl">
+                <b>${esc(tx("int.advLarkTitle", "保留本机 lark-cli 单向提醒作为兜底"))}</b>
+                <small>${esc(tx("int.advLarkHint", "仅在未启用上方「飞书机器人」长连接时生效，启用长连接后会自动接管双向卡片推送。"))}<span id="int-adv-lark-who"></span></small>
+                ${feishuManaged ? `<small class="adv-lark-managed"><span class="adv-lark-managed-dot" aria-hidden="true"></span>${esc(tx("int.advLarkManagedNote", "已由飞书机器人推送，此处仅作断连兜底"))}</small>` : ""}
+              </div>
+              <button type="button" class="switch" role="switch" aria-checked="${notify.notify_lark ? "true" : "false"}" aria-label="${esc(tx("int.advLarkAria", "保留本机 lark-cli 兜底"))}" data-int-adv-lark></button>
             </div>
           </div>
           <div class="adv-block">
@@ -478,6 +491,12 @@
     clearTimeout(intModalCloseTabsTimer);
     intModalCloseTabsTimer = 0;
     stopPluginModalResources();
+    intModal?.removeAttribute?.("data-peer-view");
+    const backBtn = $("#peer-hist-back");
+    if (backBtn) {
+      backBtn.hidden = true;
+      backBtn.onclick = null;
+    }
     const tabsEl = $("#int-modal-tabs");
     if (tabsEl) {
       tabsEl.onclick = null;
@@ -555,6 +574,11 @@
         hidePeerPopovers();
         return;
       }
+      if (intModalKind === "peers" && intModalDraft?.historyPeerId) {
+        ev.preventDefault();
+        exitPeerHistory();
+        return;
+      }
       if (!supportsTopLayerExit()) {
         ev.preventDefault();
         closeIntModal("cancel");
@@ -572,6 +596,12 @@
         intModalCloseTabsTimer = 0;
         if (intModal.open) return;
         intModal.removeAttribute("data-modal-kind");
+        intModal.removeAttribute("data-peer-view");
+        const backBtn = $("#peer-hist-back");
+        if (backBtn) {
+          backBtn.hidden = true;
+          backBtn.onclick = null;
+        }
         const tabsEl = $("#int-modal-tabs");
         if (tabsEl) {
           tabsEl.hidden = true;

@@ -29,6 +29,10 @@
   --super-tail-clearance: 48px;
   padding-block-end: var(--super-tail-clearance);
 }
+/* Tighten stacked bottom clearance while the thinking row sits above the pending bar/composer (#t52138). */
+#v-collie > .viewer.chatbg:has(> #super-thread > :is(.say, .mine, .event)):has(> .working-row:not([hidden])) {
+  --super-tail-clearance: 10px;
+}
 .thread-empty { margin: auto; text-align: center; color: var(--fg-3); font-size: 13px; }
 .msg { max-width: 100%; min-width: 0; font-size: var(--msg-fs, 15px); line-height: 1.75; overflow-wrap: anywhere; }
 .msg.user {

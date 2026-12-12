@@ -7,6 +7,70 @@
     const r = String(ref || "");
     return r.startsWith("peer:") || r.startsWith("peer-req:");
   };
+  // Lightweight inline original-body disclosure state for main-chat inbound peer
+  // gray bars (.event.is-peer-chat); fetches on demand via GET /api/super/peers/{id}/messages.
+  const peerEventExpandedIds = new Set();
+  const peerEventBodyCache = new Map(); // entryId -> { state: "loading"|"ready"|"empty"|"error", msg, err, seq }
+  let peerEventBodySeq = 0;
+  let peerEventBodyRev = 0;
+  const ICON_PEER_EV_SEARCH = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7.25" cy="7.25" r="4.5"/><path d="M10.7 10.7L13.75 13.75"/></svg>`;
+  function peerEventKindBadge(kind) {
+    const k = String(kind || "").toLowerCase();
+    if (k === "fyi") return tx("peer.kindFyi", "知会");
+    if (k === "assist" || k === "handoff") return tx("peer.kindAssist", "协助");
+    if (k === "reply") return tx("peer.kindReply", "回信");
+    if (k === "ack") return tx("peer.kindAck", "回执");
+    return tx("peer.kindAsk", "协查");
+  }
+  async function togglePeerEventBody(evEl, opts = {}) {
+    if (!evEl) return false;
+    const entryId = String(evEl.dataset?.id || "").trim();
+    const parsed = parsePeerRef(evEl.dataset?.ref || "");
+    if (!parsed?.peerId) return false;
+    if (!entryId) {
+      return searchPeerInChat(parsed.peerId, { fallbackText: evEl.querySelector?.(".ev-text")?.textContent || "" });
+    }
+    if (!opts.forceRetry && peerEventExpandedIds.has(entryId)) {
+      peerEventExpandedIds.delete(entryId);
+      peerEventBodyRev++;
+      renderSuper();
+      return false;
+    }
+    peerEventExpandedIds.add(entryId);
+    const cached = peerEventBodyCache.get(entryId);
+    if (!opts.forceRetry && cached && (cached.state === "ready" || cached.state === "empty" || cached.state === "loading")) {
+      peerEventBodyRev++;
+      renderSuper();
+      return true;
+    }
+    const seq = ++peerEventBodySeq;
+    peerEventBodyCache.set(entryId, { state: "loading", msg: null, err: "", seq });
+    peerEventBodyRev++;
+    renderSuper();
+    try {
+      const qs = new URLSearchParams({ entry_id: entryId, limit: "5" });
+      if (parsed.topicId) qs.set("topic_id", parsed.topicId);
+      const res = await api(`/api/super/peers/${encodeURIComponent(parsed.peerId)}/messages?${qs.toString()}`);
+      if (peerEventBodyCache.get(entryId)?.seq !== seq) return false;
+      const msgs = Array.isArray(res?.messages) ? res.messages : [];
+      const anchorId = String(res?.anchor_msg_id || "");
+      const msg = (anchorId && msgs.find((m) => m?.msg_id === anchorId))
+        || msgs.find((m) => m?.entry_id === entryId)
+        || (parsed.topicId && msgs.find((m) => m?.topic_id === parsed.topicId && m?.direction === "in"))
+        || msgs[0]
+        || null;
+      peerEventBodyCache.set(entryId, { state: msg ? "ready" : "empty", msg, err: "", seq });
+      peerEventBodyRev++;
+      renderSuper();
+      return true;
+    } catch (err) {
+      if (peerEventBodyCache.get(entryId)?.seq !== seq) return false;
+      peerEventBodyCache.set(entryId, { state: "error", msg: null, err: err?.message || "", seq });
+      peerEventBodyRev++;
+      renderSuper();
+      return false;
+    }
+  }
   const workerChatter = (e) => e.ref && e.ref !== ROUTER && !isPeerEventRef(e.ref) && (
     ((e.tone === "done" || e.tone === "info" || e.tone === "blocked") && CHATTER.test(e.text)) ||
     (e.tone === "info" && WORKER_SLEEP_CHATTER.test(e.text)) ||
@@ -878,70 +942,24 @@
     return (+new Date(byN.created_at) || 0) >= (+new Date(byP.created_at) || 0) ? byN : byP;
   }
   const _goalTaskCache = new Map();
-  const GOAL_LABEL_RE = /^(?:任务目标|核心目标|目标|任务说明|任务|需求|目的|主题|工作目标|Task|Goal|Objective)\s*(?:[（(][^）)\n]{1,36}[）)])?\s*[:：]\s*(.+)$/i;
-  const GOAL_HEAD_ONLY_RE = /^(?:任务目标|核心目标|目标|任务说明|目的|需求|工作目标|Goal|Objective|Task)\s*[:：]?\s*$/i;
-  const SECTION_ONLY_RE = /^(?:背景|上下文|约束|注意|安全红线|交付物|要求|前置条件|验收标准|Context|Background|Constraints|Requirements|Deliverables)\s*[:：]?\s*$/i;
-  const HEADING_SHELL_RE = /^\s*(?:#{1,6}\s+.*|\*\*[^*]{1,28}\*\*\s*[:：]?|【[^】]{1,18}】|\[[^\]]{1,18}\])$/;
-  const TASK_PREAMBLE_RE = /^(?:You are worker\b|请先阅读|先阅读|先读|先看下?规范|并发隔离|隔离要求|安全红线|工作目录|路径|仓库|分支|注意|提醒|约束|背景|上下文|环境|Before you start|Note:|Context:)/i;
-  const TASK_PATH_ONLY_RE = /^(?:~\/|\/[A-Za-z0-9_.\-/]+)\s*$/;
-  const TASK_LEAD_BRACKET_RE = /^(?:【([^】\n]{2,36})】|（([^）\n]{2,36})）)\s*(.*)$/;
   function normIntentCmp(s) {
     return String(s || "").toLowerCase().replace(/[\s\-_·•:：,，.。()（）【】\[\]]+/g, "");
   }
   function isRedundantWithLabel(candidate, label) {
     const a = normIntentCmp(candidate), b = normIntentCmp(label);
-    if (!a || !b) return false;
-    if (a === b) return true;
-    if (b.includes(a)) return true;
-    if (a.startsWith(b) && (a.length - b.length) < 5) return true;
-    return false;
+    return !!a && !!b && a === b;
   }
-  function extractCleanIntent(rawTask, label = "") {
+  function cleanTaskBodyLines(rawTask) {
     const raw = String(rawTask || "")
       .replace(/\n+Local collaboration notes for worker[\s\S]*$/i, "")
       .trim();
-    if (!raw) return "";
-    const cleaned = stripFencedBlocks(raw, " ")
-      .replace(/\[image:[^\]]+\]/g, " ")
-      .replace(/\[([^\]\n]+)\]\([^)\n]+\)/g, "$1");
-    const rawLines = cleaned.split(/\r?\n/);
-    let expectGoalNext = false;
-    const goalCands = [];
-    const bodyCands = [];
-    for (let i = 0; i < rawLines.length && (goalCands.length + bodyCands.length) < 12; i++) {
-      const trimmed = rawLines[i].trim();
-      if (!trimmed) continue;
-      const plain = stripThreadMarkdownLine(trimmed);
-      if (!plain) continue;
-      const inlineM = plain.match(GOAL_LABEL_RE);
-      if (inlineM && inlineM[1].trim()) {
-        goalCands.push(inlineM[1].trim());
-        expectGoalNext = false;
-        continue;
-      }
-      const isMdHeading = /^\s*#{1,6}\s+/.test(trimmed);
-      if (GOAL_HEAD_ONLY_RE.test(plain)) {
-        expectGoalNext = true;
-        continue;
-      }
-      if (SECTION_ONLY_RE.test(plain) || (isMdHeading && plain.length <= 16) || HEADING_SHELL_RE.test(trimmed)) {
-        expectGoalNext = false;
-        continue;
-      }
-      if (TASK_PREAMBLE_RE.test(plain) || TASK_PATH_ONLY_RE.test(plain)) {
-        expectGoalNext = false;
-        continue;
-      }
-      if (expectGoalNext) {
-        goalCands.push(plain);
-        expectGoalNext = false;
-      } else {
-        bodyCands.push(plain);
-      }
-    }
-    const ordered = [...goalCands, ...bodyCands];
-    for (const c of ordered) {
-      if (!isRedundantWithLabel(c, label)) return c;
+    if (!raw) return [];
+    return cleanThreadLines(raw);
+  }
+  function extractCleanIntent(rawTask, label = "") {
+    const lines = cleanTaskBodyLines(rawTask);
+    for (const line of lines) {
+      if (!isRedundantWithLabel(line, label)) return line;
     }
     return "";
   }
@@ -950,75 +968,13 @@
     if (!raw) return { goal: "", full: "" };
     const hit = _goalTaskCache.get(raw);
     if (hit !== undefined) return hit;
-    const cleaned = stripFencedBlocks(raw, " ")
-      .replace(/\n+Local collaboration notes for worker[\s\S]*$/i, "")
-      .replace(/\[image:[^\]]+\]/g, " ")
-      .replace(/\[([^\]\n]+)\]\([^)\n]+\)/g, "$1");
-    const rawLines = cleaned.split(/\r?\n/);
-    const lines = [];
-    let promotedGoal = "";
-    let expectGoalNext = false;
-    for (let i = 0; i < rawLines.length && lines.length < 14; i++) {
-      const trimmed = rawLines[i].trim();
-      if (!trimmed) continue;
-      const s = stripThreadMarkdownLine(trimmed);
-      if (!s) continue;
-      const gm = s.match(GOAL_LABEL_RE);
-      if (gm && gm[1].trim()) {
-        if (!promotedGoal) promotedGoal = gm[1].trim();
-        expectGoalNext = false;
-        lines.push(gm[1].trim());
-        continue;
-      }
-      const isMdHeading = /^\s*#{1,6}\s+/.test(trimmed);
-      if (GOAL_HEAD_ONLY_RE.test(s)) {
-        expectGoalNext = true;
-        continue;
-      }
-      if (SECTION_ONLY_RE.test(s) || (isMdHeading && s.length <= 16) || HEADING_SHELL_RE.test(trimmed)) {
-        expectGoalNext = false;
-        continue;
-      }
-      if (expectGoalNext && !promotedGoal) {
-        promotedGoal = s;
-        expectGoalNext = false;
-      }
-      lines.push(s);
-    }
+    const lines = cleanTaskBodyLines(raw);
     let res;
     if (!lines.length) {
       res = { goal: "", full: "" };
-    } else if (promotedGoal) {
-      const full = lines.slice(0, 3).join(" ").trim();
-      res = { goal: promotedGoal, full: full.length > 260 ? full.slice(0, 260) + "…" : full };
     } else {
-      const isPreamble = (l) => TASK_PREAMBLE_RE.test(l) || TASK_PATH_ONLY_RE.test(l);
-      const first = lines[0];
-      const workerBracket = first.match(WORKER_TOPIC_PREFIX_RE);
-      if (workerBracket) {
-        const t = (workerBracket[2] || workerBracket[3] || "").trim();
-        if (t && !isMetaParen(t)) {
-          const rest = (workerBracket[4] || "").replace(/^[\s:：\-—–·•,，、]+/, "").trim();
-          const full = rest ? `${t}：${rest}` : t;
-          res = { goal: rest ? `${t} · ${rest}` : t, full };
-        }
-      }
-      if (!res) {
-        const leadBracket = first.match(TASK_LEAD_BRACKET_RE);
-        if (leadBracket) {
-          const t = (leadBracket[1] || leadBracket[2] || "").trim();
-          if (t && !isMetaParen(t)) {
-            const rest = (leadBracket[3] || "").replace(/^[\s:：\-—–·•,，、]+/, "").trim();
-            const full = rest ? `${t}：${rest}` : t;
-            res = { goal: rest ? `${t} · ${rest}` : t, full };
-          }
-        }
-      }
-      if (!res) {
-        const natural = lines.find((l) => !isPreamble(l)) || first;
-        const full = lines.slice(0, 3).join(" ").trim();
-        res = { goal: natural, full: full.length > 260 ? full.slice(0, 260) + "…" : full };
-      }
+      const full = lines.slice(0, 3).join(" ").trim();
+      res = { goal: lines[0], full: full.length > 260 ? full.slice(0, 260) + "…" : full };
     }
     if (_goalTaskCache.size > 500) _goalTaskCache.clear();
     _goalTaskCache.set(raw, res);

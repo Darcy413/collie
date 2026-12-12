@@ -573,6 +573,42 @@ function buildSandbox(opts = {}) {
     assert.equal(initCalls, 1, "P2a: initializes __collieShareCard bridge on first load");
     assert.equal(openedIds.join(","), "e103", "P2a: opens exact entry ID");
 
+    // Partial failure: share-card.js succeeds while share-card.css fails -> retry MUST re-fetch CSS (no unstyled modal).
+    {
+      const partialEnv = buildSandbox({
+        appCssHref: "/app.css?v=cafebabe",
+        appJsSrc: "/app.js?v=cafebabe",
+      });
+      const openedPartial = [];
+      let initPartial = 0;
+      const pFail = partialEnv.T.openShareCardForEntry("e201");
+      const pLinks1 = partialEnv.createdNodes.filter((n) => n.tagName === "LINK");
+      const pScripts1 = partialEnv.createdNodes.filter((n) => n.tagName === "SCRIPT");
+      assert.equal(pLinks1.length, 1, "P1-2: initial click injects 1 CSS link");
+      assert.equal(pScripts1.length, 1, "P1-2: initial click injects 1 JS script");
+      // JS loads and sets window.__collieShareCard, while CSS fails.
+      partialEnv.ctx.window.__collieShareCard = {
+        init() { initPartial++; },
+        open(id) { openedPartial.push(id); return true; },
+      };
+      pScripts1[0].dispatch("load");
+      pLinks1[0].dispatch("error");
+      assert.equal(await pFail, false, "P1-2: partial CSS failure rejects open instead of showing unstyled modal");
+      assert.equal(openedPartial.length, 0, "P1-2: must never open share card when CSS failed");
+
+      // Second click MUST NOT short-circuit on window.__collieShareCard.open; it must re-fetch share-card.css!
+      const pRetry = partialEnv.T.openShareCardForEntry("e202");
+      const pLinks2 = partialEnv.createdNodes.filter((n) => n.tagName === "LINK");
+      const pScripts2 = partialEnv.createdNodes.filter((n) => n.tagName === "SCRIPT");
+      assert.equal(pLinks2.length, 2, "P1-2: retry after CSS failure creates a fresh share-card.css <link>");
+      assert.equal(pScripts2.length, 1, "P1-2: already-loaded share-card.js is reused without duplicate <script>");
+      assert.equal(openedPartial.length, 0, "P1-2: retry waits for share-card.css load before calling open()");
+      pLinks2[1].dispatch("load");
+      assert.equal(await pRetry, true, "P1-2: retry opens cleanly once share-card.css finishes loading");
+      assert.equal(initPartial, 1, "P1-2: initializes bridge once CSS+JS are both ready");
+      assert.equal(openedPartial.join(","), "e202", "P1-2: opens target entry after CSS retry");
+    }
+
     // Demo relative URL derivation (docs/demo/ has no leading slash or ?v=)
     const demoEnv = buildSandbox({ appCssHref: "app.css", appJsSrc: "app.js" });
     assert.equal(demoEnv.T.shareCardAssetUrl("share-card.css", 'link[rel="stylesheet"][href*="app.css"]', "app.css"), "share-card.css", "P2a: demo derives relative share-card.css");

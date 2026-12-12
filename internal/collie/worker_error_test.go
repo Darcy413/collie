@@ -1047,29 +1047,32 @@ func TestWorkerDeadAndPendingAckCaptureLoginTimeout(t *testing.T) {
 	})
 }
 
-func TestWorkerRegionRestricted400SingleShortRetryAndFallback(t *testing.T) {
+func TestWorkerRegionRestricted400UnifiedRetryAndFallback(t *testing.T) {
 	t.Parallel()
 
-	if len(workerRegionRetryWait) != 1 || workerRegionRetryWait[0] < 2*time.Second || workerRegionRetryWait[0] > 3*time.Second {
-		t.Fatalf("workerRegionRetryWait = %v, want single 2-3s delay", workerRegionRetryWait)
+	if len(workerRetryWait) != 3 ||
+		workerRetryWait[0] != 5*time.Second ||
+		workerRetryWait[1] != 15*time.Second ||
+		workerRetryWait[2] != 45*time.Second {
+		t.Fatalf("workerRetryWait = %v, want [5s 15s 45s]", workerRetryWait)
 	}
 
 	clsRegion := classifyWorkerAPIError(`API Error: 400 {"error":{"code":400,"message":"User location is not supported for the API use.","status":"FAILED_PRECONDITION"}}`)
-	if !clsRegion.Retryable || !clsRegion.Region {
-		t.Fatalf("region 400 classification = %+v, want Retryable=true Region=true", clsRegion)
+	if !clsRegion.Retryable || clsRegion.RateLimit {
+		t.Fatalf("region 400 classification = %+v, want Retryable=true RateLimit=false", clsRegion)
 	}
 	clsOtherPrecond := classifyWorkerAPIError("FAILED_PRECONDITION: request precondition not met")
-	if clsOtherPrecond.Retryable || clsOtherPrecond.Region {
-		t.Fatalf("generic FAILED_PRECONDITION classification = %+v, want Retryable=false Region=false", clsOtherPrecond)
+	if clsOtherPrecond.Retryable {
+		t.Fatalf("generic FAILED_PRECONDITION classification = %+v, want Retryable=false", clsOtherPrecond)
 	}
 
-	t.Run("silent self-heal on first short retry", func(t *testing.T) {
+	t.Run("silent self-heal on first retry", func(t *testing.T) {
 		t.Parallel()
 		ctx := context.Background()
 		_, sp, mock := newWorkerErrTestEnv(t, []workerErrMockPane{
 			{name: "wk-reg-ok", paneID: "w10:p1", wsID: "w10", kind: "agy", status: "working", cwd: "/tmp", screen: "Working..."},
 		})
-		sp.workerRegionRetryWaits = []time.Duration{25 * time.Millisecond}
+		sp.workerRetryWaits = []time.Duration{25 * time.Millisecond, 25 * time.Millisecond, 25 * time.Millisecond}
 		sp.st.Workers["wk-reg-ok"] = &Worker{
 			Name: "wk-reg-ok", Kind: "antigravity", Cwd: "/tmp", Task: "run task",
 			Thread: mainThread, PaneID: "w10:p1", WorkspaceID: "w10",
@@ -1101,13 +1104,13 @@ func TestWorkerRegionRestricted400SingleShortRetryAndFallback(t *testing.T) {
 		}
 	})
 
-	t.Run("fails cleanly after 1 short retry when region restriction persists", func(t *testing.T) {
+	t.Run("fails cleanly after unified retries are exhausted", func(t *testing.T) {
 		t.Parallel()
 		ctx := context.Background()
 		_, sp, mock := newWorkerErrTestEnv(t, []workerErrMockPane{
 			{name: "wk-reg-fail", paneID: "w11:p1", wsID: "w11", kind: "agy", status: "working", cwd: "/tmp", screen: "Working..."},
 		})
-		sp.workerRegionRetryWaits = []time.Duration{25 * time.Millisecond}
+		sp.workerRetryWaits = []time.Duration{25 * time.Millisecond, 25 * time.Millisecond, 25 * time.Millisecond}
 		sp.st.Workers["wk-reg-fail"] = &Worker{
 			Name: "wk-reg-fail", Kind: "antigravity", Cwd: "/tmp", Task: "run task",
 			Thread: mainThread, PaneID: "w11:p1", WorkspaceID: "w11",
@@ -1117,26 +1120,37 @@ func TestWorkerRegionRestricted400SingleShortRetryAndFallback(t *testing.T) {
 		regionLine := `API Error: 400 {"error":{"code":400,"message":"User location is not supported for the API use.","status":"FAILED_PRECONDITION"}}`
 		mock.setPane("wk-reg-fail", "done", regionLine+"\n❯ ")
 		sp.tick(ctx)
-		waitUntil(t, 2*time.Second, "single region retry", func() bool { return mock.promptCount() == 1 })
 
-		mock.setPane("wk-reg-fail", "working", "❯ "+workerRetryPrompt+"\n...")
-		sp.tick(ctx)
-		mock.setPane("wk-reg-fail", "done", "❯ "+workerRetryPrompt+"\n"+regionLine+"\n❯ ")
-		sp.tick(ctx)
+		for attempt := 1; attempt <= 3; attempt++ {
+			sp.mu.Lock()
+			w := sp.st.Workers["wk-reg-fail"]
+			st, rc, nTrigs := w.Status, w.RetryCount, len(sp.st.Triggers)
+			sp.mu.Unlock()
+			if st != "retrying" || rc != attempt || nTrigs != 0 {
+				t.Fatalf("after region 400 attempt %d: status=%q retry=%d triggers=%d, want retrying/%d/0", attempt, st, rc, nTrigs, attempt)
+			}
+			wantPrompts := attempt
+			waitUntil(t, 2*time.Second, "region retry prompt", func() bool { return mock.promptCount() == wantPrompts })
+
+			mock.setPane("wk-reg-fail", "working", "❯ "+workerRetryPrompt+"\n...")
+			sp.tick(ctx)
+			mock.setPane("wk-reg-fail", "done", "❯ "+workerRetryPrompt+"\n"+regionLine+"\n❯ ")
+			sp.tick(ctx)
+		}
 
 		time.Sleep(60 * time.Millisecond)
-		if got := mock.promptCount(); got != 1 {
-			t.Fatalf("region 400 must retry at most once, got %d prompts", got)
+		if got := mock.promptCount(); got != 3 {
+			t.Fatalf("region 400 must retry at most 3 times, got %d prompts", got)
 		}
 		sp.mu.Lock()
 		w := sp.st.Workers["wk-reg-fail"]
 		st, rc := w.Status, w.RetryCount
 		trigs := append([]*Trigger(nil), sp.st.Triggers...)
 		sp.mu.Unlock()
-		if st != "error" || rc != 1 {
-			t.Fatalf("after exhausted region retry: status=%q retry=%d, want error/1", st, rc)
+		if st != "error" || rc != 3 {
+			t.Fatalf("after exhausted region retry: status=%q retry=%d, want error/3", st, rc)
 		}
-		if len(trigs) != 1 || !strings.Contains(trigs[0].Text, "region-restricted") || !strings.Contains(trigs[0].Text, "after 1 automatic retries") {
+		if len(trigs) != 1 || !strings.Contains(trigs[0].Text, "region-restricted") || !strings.Contains(trigs[0].Text, "after 3 automatic retries") {
 			t.Fatalf("expected region-restricted router trigger, got %+v", trigs)
 		}
 	})

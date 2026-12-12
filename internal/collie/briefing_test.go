@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -1503,8 +1504,16 @@ func TestDefaultRoutinesInitAndMigrationV1(t *testing.T) {
 	t.Run("proactive_checkin_next_run_keeps_timers_etag_stable_in_window", func(t *testing.T) {
 		t.Parallel()
 		sp, _, _ := newPendingTestEnv(t)
+		var clockMu sync.Mutex
 		cur := time.Date(2026, 12, 10, 12, 30, 0, 123456, loc)
+		setClock := func(ts time.Time) {
+			clockMu.Lock()
+			cur = ts
+			clockMu.Unlock()
+		}
 		sp.nowFn = func() time.Time {
+			clockMu.Lock()
+			defer clockMu.Unlock()
 			out := cur
 			cur = cur.Add(25 * time.Millisecond)
 			return out
@@ -1512,7 +1521,7 @@ func TestDefaultRoutinesInitAndMigrationV1(t *testing.T) {
 		mux := http.NewServeMux()
 		sp.s.superRoutes(mux)
 
-		assertETag304 := func(label string) {
+		fetchTimersAndCheckETag := func(label string) *time.Time {
 			t.Helper()
 			r1 := httptest.NewRequest("GET", "/api/super/timers?ended_limit=0", nil)
 			r1.Header.Set("Authorization", "Bearer "+sp.s.token)
@@ -1522,6 +1531,19 @@ func TestDefaultRoutinesInitAndMigrationV1(t *testing.T) {
 			if w1.Code != http.StatusOK || et == "" {
 				t.Fatalf("%s: expected 200+ETag, got %d etag=%q", label, w1.Code, et)
 			}
+			var out struct {
+				BuiltinTimers []BuiltinTimerView `json:"builtin_timers"`
+			}
+			if err := json.Unmarshal(w1.Body.Bytes(), &out); err != nil {
+				t.Fatalf("%s: unmarshal timers: %v", label, err)
+			}
+			var nextRun *time.Time
+			for _, bt := range out.BuiltinTimers {
+				if bt.Kind == routineProactiveCheckin {
+					nextRun = bt.NextRun
+					break
+				}
+			}
 			r2 := httptest.NewRequest("GET", "/api/super/timers?ended_limit=0", nil)
 			r2.Header.Set("Authorization", "Bearer "+sp.s.token)
 			r2.Header.Set("If-None-Match", et)
@@ -1530,17 +1552,65 @@ func TestDefaultRoutinesInitAndMigrationV1(t *testing.T) {
 			if w2.Code != http.StatusNotModified {
 				t.Fatalf("%s: expected 304 on matching ETag across advancing clock, got %d", label, w2.Code)
 			}
+			return nextRun
 		}
 
 		// Case 1: unanchored proactive_checkin inside [09:00, 22:00] window.
-		assertETag304("unanchored_in_window")
+		if nr := fetchTimersAndCheckETag("unanchored_in_window"); nr != nil {
+			t.Fatalf("unanchored_in_window: expected nil next_run, got %v", nr)
+		}
 
-		// Case 2: overdue proactive_checkin (LastRun + interval < now) still returns fixed cand.
+		// Case 2: overdue same-day proactive_checkin (LastRun 08:00 + 4h = 12:00 < now 12:30)
+		// must advance to the next boundary >= now (16:00) while keeping ETag 304 stable.
 		sp.mu.Lock()
-		last := time.Date(2026, 12, 10, 8, 0, 0, 0, loc)
+		lastSameDay := time.Date(2026, 12, 10, 8, 0, 0, 0, loc)
 		tm := sp.ensureBuiltinTimerLocked(routineProactiveCheckin)
-		tm.LastRun = &last
+		tm.LastRun = &lastSameDay
 		sp.mu.Unlock()
-		assertETag304("overdue_in_window")
+		wantSameDay := time.Date(2026, 12, 10, 16, 0, 0, 0, loc)
+		if nr := fetchTimersAndCheckETag("overdue_in_window"); nr == nil || !nr.Equal(wantSameDay) || nr.Before(time.Date(2026, 12, 10, 12, 30, 0, 0, loc)) {
+			t.Fatalf("overdue_in_window: next_run = %v, want %v (>= now)", nr, wantSameDay)
+		}
+
+		// Case 3: cross-day proactive_checkin (LastRun yesterday 18:00, now today 12:30)
+		// must NOT return yesterday 22:00; advances from today's 09:00 window start to 13:00.
+		sp.mu.Lock()
+		lastYesterday := time.Date(2026, 12, 9, 18, 0, 0, 0, loc)
+		tm.LastRun = &lastYesterday
+		sp.mu.Unlock()
+		setClock(time.Date(2026, 12, 10, 12, 30, 0, 123456, loc))
+		wantCrossDay := time.Date(2026, 12, 10, 13, 0, 0, 0, loc)
+		if nr := fetchTimersAndCheckETag("cross_day_in_window"); nr == nil || !nr.Equal(wantCrossDay) {
+			t.Fatalf("cross_day_in_window: next_run = %v, want %v", nr, wantCrossDay)
+		}
+
+		// Case 4: overdue near end of window (now 21:30, end 22:00, LastRun 08:30 -> next boundary 24:30 > end)
+		// rolls over cleanly to tomorrow 09:00 (>= now) with stable ETag.
+		sp.mu.Lock()
+		lastMorning := time.Date(2026, 12, 10, 8, 30, 0, 0, loc)
+		tm.LastRun = &lastMorning
+		sp.mu.Unlock()
+		setClock(time.Date(2026, 12, 10, 21, 30, 0, 0, loc))
+		wantTomorrow := time.Date(2026, 12, 11, 9, 0, 0, 0, loc)
+		if nr := fetchTimersAndCheckETag("missed_window_rollover"); nr == nil || !nr.Equal(wantTomorrow) {
+			t.Fatalf("missed_window_rollover: next_run = %v, want %v", nr, wantTomorrow)
+		}
+
+		// Case 5: concurrent GET /api/super/timers under -race sees zero clock races and >= now.
+		var wg sync.WaitGroup
+		for range 8 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				req := httptest.NewRequest("GET", "/api/super/timers?ended_limit=0", nil)
+				req.Header.Set("Authorization", "Bearer "+sp.s.token)
+				rec := httptest.NewRecorder()
+				mux.ServeHTTP(rec, req)
+				if rec.Code != http.StatusOK {
+					t.Errorf("concurrent GET /api/super/timers = %d", rec.Code)
+				}
+			}()
+		}
+		wg.Wait()
 	})
 }

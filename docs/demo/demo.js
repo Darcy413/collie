@@ -1893,6 +1893,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       hits.sort((a, b) => new Date(b.at) - new Date(a.at));
       return json({ query: rawQ, results: hits.slice(0, lim), total: hits.length, has_more: hits.length > lim });
     }
+    if (p === "/api/super/lark") return json({ ready: true, who: "Alex" });
     if (p === "/api/super/integrations") {
       return json({
         integrations: [demoFeishu, demoGitHub, demoGitCLI],
@@ -1900,6 +1901,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
         hook_key: settings.hook_key,
         notify: {
           notify_webhook: settings.settings.notify_webhook || "",
+          notify_lark: !!settings.settings.notify_lark,
           notify_level: settings.settings.notify_level || "quiet",
         },
       });

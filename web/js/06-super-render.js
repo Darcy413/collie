@@ -260,6 +260,7 @@
       routerRegionErr ? `${routerRegionErr.code}:${routerRegionErr.kind || ""}:${routerRegionErr.at || ""}` : "",
       shouldShowMobileNudge() ? 1 : 0,
       morningNudge.status || "",
+      peerEventBodyRev,
     ].join("|");
   }
 
@@ -774,12 +775,26 @@
     return `<div class="msg-workers" role="group" aria-label="${esc(groupLbl)}">${rows}</div>`;
   }
 
-  function computeSuperAttachedSpawns(allEntries, threadInfo, workerByNameMap) {
+  function latestSpawnKeyByRef(entries) {
+    const out = new Map();
+    if (!Array.isArray(entries) || !entries.length) return out;
+    for (let i = 0; i < entries.length; i++) {
+      const e = entries[i];
+      if (!e || e.role !== "event" || e.tone !== "spawn" || isHiddenSuperEntry(e)) continue;
+      const ref = String(e.ref || "").trim();
+      if (!ref) continue;
+      out.set(ref, entryKey(e) || e);
+    }
+    return out;
+  }
+
+  function computeSuperAttachedSpawns(allEntries, threadInfo, workerByNameMap, latestSpawns) {
     const byCollieKey = new Map();
     const attachedSpawnKeys = new Set();
     if (!Array.isArray(allEntries) || !allEntries.length) {
       return { byCollieKey, attachedSpawnKeys };
     }
+    const latestByRef = latestSpawns || latestSpawnKeyByRef(allEntries);
     const ATTACH_MAX_GAP_MS = 60 * 1000;
     const entryById = new Map();
     if (threadInfo?.byId) {
@@ -839,6 +854,7 @@
       const spKey = entryKey(sp) || ("__idx:" + i);
       const spAt = +new Date(sp.at) || 0;
       const spRef = String(sp.ref || "").trim();
+      if (spRef && latestByRef.get(spRef) !== (entryKey(sp) || sp)) continue;
       const wRec = spRef ? (workerByNameMap?.get(spRef) || null) : null;
       const wOrigin = typeof wRec?.origin_entry === "string" ? wRec.origin_entry.trim() : "";
       const wOriginRoot = wOrigin && threadInfo?.allMsgToRoot ? (threadInfo.allMsgToRoot.get(wOrigin) || "") : "";
@@ -1067,6 +1083,62 @@
     const hasEvChev = (evTagName === "a" && (canOpenWorker || isWorkerReportEv)) || isPeerChatEv;
     const cls = `event${e.tone === "error" ? " error" : ""}${isPeerReq ? " is-peer-req" : ""}${isPeerChatEv ? " is-peer-chat" : ""}${isWorkerReportEv ? " is-report" : ""}${hasEvChev ? " has-chev" : ""}`;
     const evDisplayText = locEv(e.text);
+    if (isPeerChatEv) {
+      const expanded = !!(e.id && peerEventExpandedIds.has(e.id));
+      const cache = e.id ? (peerEventBodyCache.get(e.id) || null) : null;
+      const detailId = e.id ? `peer-ev-body-${e.id}` : "";
+      const toggleTitle = expanded
+        ? tx("collie.evPeerCollapse", "收起来信原文")
+        : tx("collie.evPeerExpand", "点击展开完整来信原文");
+      const searchTitle = tx("collie.evPeerSearch", "在主对话中搜索该狗友往来");
+      const peerCls = `event${e.tone === "error" ? " error" : ""} is-peer-chat has-chev${expanded ? " is-expanded" : ""}`;
+      const cacheSig = cache ? `${cache.state}:${cache.msg?.msg_id || ""}:${(cache.msg?.body || "").length}:${cache.err || ""}` : "";
+      const peerMsgSig = `evp|${curLang()}|${e.id || ""}|${e.ref || ""}|${e.tone || ""}|${whenStr}|${evDisplayText}`;
+      const peerSig = `${peerMsgSig}|exp:${expanded ? 1 : 0}|c:${cacheSig}`;
+      return {
+        key: eKey,
+        sig: peerSig,
+        msgSig: peerMsgSig,
+        canPromoteEventInPlace: false,
+        tagName: "div",
+        href: "",
+        title: toggleTitle,
+        cls: peerCls,
+        tone,
+        wstate,
+        hasEvChev: true,
+        render: () => {
+          const idAttr = e.id ? ` data-id="${esc(e.id)}"` : "";
+          const refAttr = e.ref ? ` data-ref="${esc(e.ref)}"` : "";
+          const controlsAttr = detailId ? ` aria-controls="${esc(detailId)}"` : "";
+          let detailHtml = "";
+          if (expanded) {
+            const inner = (() => {
+              if (!cache || cache.state === "loading") {
+                return `<div class="ev-peer-detail-status" role="status">${esc(tx("collie.evPeerBodyLoading", "正在加载来信原文…"))}</div>`;
+              }
+              if (cache.state === "error") {
+                return `<div class="ev-peer-detail-status is-err"><span>${esc(tx("collie.evPeerBodyErr", "来信原文加载失败"))}</span><button type="button" class="ev-peer-retry" data-peer-ev-retry="${esc(e.id || "")}">${esc(tx("common.retry", "重试"))}</button></div>`;
+              }
+              const msg = cache.msg;
+              const rawBody = String(msg?.body || "").trim();
+              const rawTitle = String(msg?.title || msg?.subject || "").trim();
+              const bodyText = rawBody || rawTitle || tx("collie.evPeerBodyEmpty", "这条来信没有附带更多正文");
+              const metaParts = [];
+              if (msg?.kind) metaParts.push(peerEventKindBadge(msg.kind));
+              const topicSlug = String(msg?.topic_id || peerEvInfo.topicId || "").trim();
+              if (topicSlug) metaParts.push(`#${topicSlug}`);
+              if (msg?.created_at) metaParts.push(fullTime(msg.created_at));
+              const metaText = metaParts.join(" · ");
+              const showSubj = rawTitle && rawBody && !rawBody.startsWith(rawTitle);
+              return `<div class="ev-peer-detail-meta"><span class="ev-peer-detail-info">${esc(metaText)}</span><button type="button" class="ev-peer-detail-act" data-peer-ev-search="${esc(peerEvInfo.peerId)}" title="${esc(searchTitle)}">${ICON_PEER_EV_SEARCH}<span>${esc(tx("collie.evPeerSearchShort", "搜往来"))}</span></button></div>${showSubj ? `<div class="ev-peer-detail-subj">${esc(rawTitle)}</div>` : ""}<div class="ev-peer-detail-body">${esc(bodyText)}</div>`;
+            })();
+            detailHtml = `<div class="ev-peer-detail"${detailId ? ` id="${esc(detailId)}"` : ""}>${inner}</div>`;
+          }
+          return `<div class="${peerCls}"${idAttr}${refAttr}><div class="ev-peer-head"><button type="button" class="ev-peer-toggle" aria-expanded="${expanded ? "true" : "false"}"${controlsAttr} title="${esc(toggleTitle)}"><span class="dot ${tone}"></span><span class="when">${whenStr}</span><span class="ev-text">${esc(evDisplayText)}</span><span class="ev-chev" aria-hidden="true">›</span></button><button type="button" class="ev-peer-search-btn" data-peer-ev-search="${esc(peerEvInfo.peerId)}" title="${esc(searchTitle)}" aria-label="${esc(searchTitle)}">${ICON_PEER_EV_SEARCH}</button></div>${detailHtml}</div>`;
+        },
+      };
+    }
     const msgSig = `ev|${curLang()}|${e.id || ""}|${e.ref || ""}|${e.tone || ""}|${evTagName}|${whenStr}|${evDisplayText}`;
     const sig = `${msgSig}|${evHref}|${evTitle}|${tone}|${wstate}|${hasEvChev ? 1 : 0}`;
     return {
@@ -1173,7 +1245,8 @@
         lastTalkRoot: "",
       };
       const workerByNameMap = getWorkerLookup().byName;
-      const attachedSpawns = computeSuperAttachedSpawns(allEntries, curThreadInfo, workerByNameMap);
+      const latestSpawns = latestSpawnKeyByRef(knownEntries && knownEntries.length ? knownEntries : allEntries);
+      const attachedSpawns = computeSuperAttachedSpawns(allEntries, curThreadInfo, workerByNameMap, latestSpawns);
       st.workerByNameMap = workerByNameMap;
       st.attachedSpawnsByCollie = attachedSpawns.byCollieKey;
       const seenDayKeys = new Set();
@@ -1185,7 +1258,10 @@
         const e = allEntries[ei];
         if (isHiddenSuperEntry(e)) continue;
         const eKey = entryKey(e) || ("__idx:" + ei);
-        if (e.role === "event" && e.tone === "spawn" && attachedSpawns.attachedSpawnKeys.has(eKey)) continue;
+        if (e.role === "event" && e.tone === "spawn") {
+          const spRef = String(e.ref || "").trim();
+          if (attachedSpawns.attachedSpawnKeys.has(eKey) || (spRef && latestSpawns.get(spRef) !== (entryKey(e) || e))) continue;
+        }
         if (sessionUnreadMarkerId && e.id === sessionUnreadMarkerId) {
           const uId = e.id;
           items.push({
@@ -1388,9 +1464,11 @@
         if (!ScrollController.scheduleSuperRAF(() => {
           if (view !== "collie" || !ScrollController.initialAnchor) return;
           applyInitialAnchor();
+          if (_hasAnyTopicUnread) syncTopicReadFromMainViewport({ allowDwellArm: true });
         })) {
           captureViewScroll("collie", null, navCur);
           if (!hasPendingUnreadImages(box, sepEl)) maybeScheduleReadAtBottom({ deferCursor: true });
+          if (_hasAnyTopicUnread) syncTopicReadFromMainViewport({ allowDwellArm: true });
         }
       } else {
         beginInitialAnchor("unread", { atBottom: false });
@@ -1407,8 +1485,10 @@
         if (!ScrollController.scheduleRestoreRAF(() => {
           if (view !== "collie" || !ScrollController.restore?.unreadSep) return;
           applyInitialAnchor();
+          if (_hasAnyTopicUnread) syncTopicReadFromMainViewport({ allowDwellArm: true });
         })) {
           captureViewScroll("collie", null, navCur);
+          if (_hasAnyTopicUnread) syncTopicReadFromMainViewport({ allowDwellArm: true });
         }
       }
       updateSuperJump(placed.fitsAtBottom ? { dist: 0 } : (dist !== undefined ? { dist } : undefined));
@@ -1425,6 +1505,7 @@
       captureViewScroll("collie", null, navCur);
       updateSuperJump();
       maybeScheduleReadAtBottom();
+      if (_hasAnyTopicUnread) syncTopicReadFromMainViewport({ allowDwellArm: true });
     })) {
       captureViewScroll("collie", null, navCur);
       maybeScheduleReadAtBottom();
@@ -1534,6 +1615,7 @@
       captureViewScroll("collie", null, navCur);
       updateSuperJump({ dist: finalDist });
       maybeScheduleReadAtBottom();
+      if (_hasAnyTopicUnread) syncTopicReadFromMainViewport({ allowDwellArm: true });
       if (!anchorWin && older.length && isCollieNearBottom(scroller) && (older.length + (sup.entries?.length || 0) > OLDER_TRIM_THRESHOLD)) {
         scheduleOlderTrimAtBottom(scroller, 600);
       }
@@ -1755,6 +1837,9 @@
         playWorkingEnterFlip(box, scroller, wk, wkEnterSnap);
       }
       _inRenderSuper = prevInRenderSuper;
+      if (!isEmptyChat && !(shouldApplyUnreadAnchor && !unreadAnchorApplied)) {
+        syncTopicReadFromMainViewport({ threadInfo: knownThreadInfo, entries: knownEntries, allowDwellArm: true, skipRender: true });
+      }
       renderCollieThreadsMenu(knownThreadInfo, knownEntries);
     }
   }

@@ -132,12 +132,13 @@ func (sp *Super) SearchScoped(thread, query string, limit int, scope, cursor str
 	}
 	sp.syncPendingSearchDocs()
 
+	const chatEntryRoleSQL = "(json_extract(d.route_json,'$.role') IN ('user','collie') OR (json_extract(d.route_json,'$.role') = 'event' AND json_extract(d.route_json,'$.peer_event') = 1))"
 	var where []string
 	var filterArgs []any
 	switch scope {
 	case searchScopeChat:
 		where = append(where, "d.kind = 'entry'")
-		where = append(where, "json_extract(d.route_json,'$.role') IN ('user','collie')")
+		where = append(where, chatEntryRoleSQL)
 		if thread == mainThread {
 			where = append(where, "(COALESCE(json_extract(d.route_json,'$.thread'),'') = ? OR COALESCE(json_extract(d.route_json,'$.thread'),'') = '')")
 			filterArgs = append(filterArgs, mainThread)
@@ -146,7 +147,7 @@ func (sp *Super) SearchScoped(thread, query string, limit int, scope, cursor str
 			filterArgs = append(filterArgs, thread)
 		}
 	case searchScopeAll:
-		where = append(where, "(d.kind != 'entry' OR json_extract(d.route_json,'$.role') IN ('user','collie'))")
+		where = append(where, "(d.kind != 'entry' OR "+chatEntryRoleSQL+")")
 	case searchScopeWorker:
 		where = append(where, "d.kind = 'worker'")
 	case searchScopeTopic:

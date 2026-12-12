@@ -348,28 +348,28 @@ const demoAppSrc = fs.readFileSync("docs/demo/app.js", "utf8");
 const demoCssSrc = fs.readFileSync("docs/demo/app.css", "utf8");
 const demoI18nSrc = fs.readFileSync("docs/demo/i18n.js", "utf8");
 
-// 1. Shadow union-find history view is completely retired across web/ & docs/demo/
+// 1. 1-on-1 conversation view (A2) coexists cleanly with slim compose & FTS5 search across web/ & docs/demo/
 for (const [name, src] of [["web/index.html", htmlSrc], ["docs/demo/index.html", demoHtmlSrc]]) {
-  assert.ok(!src.includes('id="peer-hist-back"'), name + " must not keep removed #peer-hist-back button");
+  assert.ok(src.includes('id="peer-hist-back"'), name + " must expose #peer-hist-back button for 1-on-1 peer chat");
 }
 for (const [name, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCssSrc]]) {
-  for (const retired of [".pm-hist-timeline", ".pm-tl-fold", ".pm-fyi-card", ".pm-hist-trigger", ".pm-hist-back", "data-peer-view=\"history\""]) {
-    assert.ok(!src.includes(retired), name + " must remove retired history CSS: " + retired);
+  for (const retired of [".pm-hist-timeline", ".pm-tl-fold", ".pm-fyi-card"]) {
+    assert.ok(!src.includes(retired), name + " must not reintroduce union-find timeline bloat CSS: " + retired);
   }
-  for (const kept of [".event.is-peer-chat", ".pm-row-act {", ".pm-row-ico-act {"]) {
-    assert.ok(src.includes(kept), name + " missing slim Pals action CSS: " + kept);
+  for (const kept of [".event.is-peer-chat", ".pm-row-act {", ".pm-row-ico-act {", ".pm-hist-back", ".pm-chat-bubble", ".pm-chat-status", 'data-peer-view="history"']) {
+    assert.ok(src.includes(kept), name + " missing Pals action / 1-on-1 chat CSS: " + kept);
   }
 }
 for (const [name, src] of [["web/app.js", appSrc], ["docs/demo/app.js", demoAppSrc]]) {
-  for (const retired of ["function groupPeerHistoryTopics(", "function renderPeerTimelineTurnHTML(", "function enterPeerHistory(", "function exitPeerHistory(", "function openPeerHistoryModal(", 'id="peer-panel-history"']) {
-    assert.ok(!src.includes(retired), name + " must remove retired shadow history JS: " + retired);
+  for (const retired of ["function groupPeerHistoryTopics(", "function renderPeerTimelineTurnHTML("]) {
+    assert.ok(!src.includes(retired), name + " must not reintroduce union-find timeline bloat JS: " + retired);
   }
-  for (const kept of ["function parsePeerRef(", "function peerActionDisplayName(", "async function composeToPeer(", "async function searchPeerInChat(", 'data-peer-compose="', 'data-peer-search="', 'data-pm-act="compose"', 'data-pm-act="search"']) {
-    assert.ok(src.includes(kept), name + " missing slim Pals JS contract: " + kept);
+  for (const kept of ["function parsePeerRef(", "function peerActionDisplayName(", "async function composeToPeer(", "async function searchPeerInChat(", "function enterPeerHistory(", "function exitPeerHistory(", "async function openPeerHistoryModal(", 'id="peer-panel-history"', 'data-peer-history="', 'data-peer-compose="', 'data-peer-search="', 'data-pm-act="history"', 'data-pm-act="compose"', 'data-pm-act="search"']) {
+    assert.ok(src.includes(kept), name + " missing Pals JS contract: " + kept);
   }
 }
 
-// 2. Bilingual i18n parity for compose/search keys & retirement of old timeline keys
+// 2. Bilingual i18n parity for compose/search & 1-on-1 conversation keys
 const i18nKeys = [
   "collie.evPeerSearch",
   "peer.composeBtn",
@@ -379,13 +379,18 @@ const i18nKeys = [
   "peer.searchBtn",
   "peer.searchMenu",
   "peer.searchTitle",
+  "peer.historyBtn",
+  "peer.historyMenu",
+  "peer.historyBack",
+  "peer.historyStatusDelivered",
+  "peer.historyStatusQueued",
+  "peer.historyExpand",
 ];
 for (const [name, src] of [["web/i18n.js", i18nSrc], ["docs/demo/i18n.js", demoI18nSrc]]) {
   for (const k of i18nKeys) {
     const n = src.split('"' + k + '":').length - 1;
     assert.equal(n, 2, name + " key " + k + " must exist in both zh & en (got " + n + ")");
   }
-  assert.ok(!src.includes('"peer.historyFoldExpand"'), name + " must remove retired peer.history* keys");
 }
 
 // 3. Behavioral Node VM: row actions, one-click compose prefill, and main-chat FTS5 search jump
@@ -504,12 +509,27 @@ const ctx = {
     createElement: (tag) => makeEl(tag),
     addEventListener() {},
   },
-  fetch: async (url) => ({
-    ok: true, status: 200,
-    headers: { get: () => "" },
-    text: async () => JSON.stringify(String(url).includes("/api/super/peers") ? mockPeers : { ok: true }),
-    json: async () => (String(url).includes("/api/super/peers") ? mockPeers : { ok: true }),
-  }),
+  fetch: async (url) => {
+    const u = String(url);
+    if (u.includes("/api/super/peers/alice/messages")) {
+      const payload = {
+        peer: mockPeers.peers[0],
+        total: 2,
+        has_more: false,
+        messages: [
+          { msg_id: "pm_2", peer_id: "alice", direction: "out", kind: "reply", title: "回归确认", body: "全部单测已绿，可以切流。", status: "delivered", created_at: "2026-12-12T10:05:00Z" },
+          { msg_id: "pm_1", peer_id: "alice", direction: "in", kind: "ask", title: "依赖核对", body: "麻烦看下发布清单有没有遗漏。", status: "received", created_at: "2026-12-12T10:00:00Z" },
+        ],
+      };
+      return { ok: true, status: 200, headers: { get: () => "" }, text: async () => JSON.stringify(payload), json: async () => payload };
+    }
+    return {
+      ok: true, status: 200,
+      headers: { get: () => "" },
+      text: async () => JSON.stringify(u.includes("/api/super/peers") ? mockPeers : { ok: true }),
+      json: async () => (u.includes("/api/super/peers") ? mockPeers : { ok: true }),
+    };
+  },
 };
 ctx.window = ctx;
 ctx.globalThis = ctx;
@@ -520,7 +540,7 @@ const searched = [];
 const instrumented = appSrc.replace(
   marker,
   "  openSuperSearchWithQueryFn = (q) => { globalThis.__searched.push(q); return true; };\n" +
-  "  globalThis.__test = { openPeerModal, composeToPeer, searchPeerInChat, peerActionDisplayName, populatePeerActionPopover, parsePeerRef, extractPeerNameFromEventText };\n})();"
+  "  globalThis.__test = { openPeerModal, openPeerHistoryModal, enterPeerHistory, exitPeerHistory, composeToPeer, searchPeerInChat, peerActionDisplayName, populatePeerActionPopover, parsePeerRef, extractPeerNameFromEventText };\n})();"
 );
 ctx.__searched = searched;
 vm.runInNewContext(instrumented, ctx, { filename: "web/app.js" });
@@ -532,15 +552,32 @@ const T = ctx.__test;
   assert.deepEqual(T.parsePeerRef("peer:alice:release-sync"), { peerId: "alice", topicId: "release-sync" });
   assert.equal(T.extractPeerNameFromEventText("Alice 的 Collie 回执：收到"), "Alice 的 Collie");
 
-  // B) Pals modal list row renders 发信 + monochrome search icon (and hides 发信 for revoked pal)
+  // B) Pals modal list row renders 对话 + 发信 + monochrome search icon (and hides 发信 for revoked pal)
   await T.openPeerModal("friends", { refresh: true });
   const listHtml = getEl("#peer-list-slot").innerHTML;
+  assert.ok(listHtml.includes('data-peer-history="alice"') && listHtml.includes(">对话<"), "active pal row renders 1-on-1 对话 button");
   assert.ok(listHtml.includes('data-peer-compose="alice"') && listHtml.includes(">发信<"), "active pal row renders one-click 发信 button");
   assert.ok(listHtml.includes('data-peer-search="alice"'), "active pal row renders search-in-chat button");
-  assert.ok(!listHtml.includes('data-peer-compose="bob"') && listHtml.includes('data-peer-search="bob"'), "revoked pal hides compose while keeping search");
+  assert.ok(!listHtml.includes('data-peer-compose="bob"') && listHtml.includes('data-peer-search="bob"') && listHtml.includes('data-peer-history="bob"'), "revoked pal hides compose while keeping search & 1-on-1 history");
   T.populatePeerActionPopover("alice");
   const popHtml = getEl("#peer-action-popover").innerHTML;
-  assert.ok(popHtml.includes('data-pm-act="compose"') && popHtml.includes('data-pm-act="search"'), "overflow menu exposes compose & search actions");
+  assert.ok(popHtml.includes('data-pm-act="history"') && popHtml.includes('data-pm-act="compose"') && popHtml.includes('data-pm-act="search"'), "overflow menu exposes 1-on-1 chat, compose & search actions");
+
+  // B2) Entering 1-on-1 conversation view fetches /api/super/peers/alice/messages and renders two-party bubbles + status
+  T.enterPeerHistory("alice");
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(getEl("#int-modal").getAttribute("data-peer-view"), "history", "modal enters data-peer-view=history");
+  assert.equal(getEl("#peer-hist-back").hidden, false, "#peer-hist-back becomes visible in 1-on-1 view");
+  assert.equal(getEl("#int-modal-tabs").hidden, true, "top tabs hide inside 1-on-1 conversation view");
+  assert.equal(getEl("#int-modal-title").textContent, "Alice 的 Collie", "header displays peer name");
+  const histHtml = getEl("#peer-history-slot").innerHTML;
+  assert.ok(histHtml.includes("pm-chat-row is-in") && histHtml.includes("pm-chat-row is-out"), "1-on-1 view renders inbound and outbound bubbles");
+  assert.ok(histHtml.includes("麻烦看下发布清单有没有遗漏。") && histHtml.includes("全部单测已绿，可以切流。"), "1-on-1 view renders both message bodies");
+  assert.ok(histHtml.includes("已送达"), "outbound bubble renders delivery status");
+  assert.ok(histHtml.indexOf("pm_1") < histHtml.indexOf("pm_2"), "messages render chronologically oldest -> newest");
+  T.exitPeerHistory();
+  assert.equal(getEl("#peer-hist-back").hidden, true, "exiting 1-on-1 view hides #peer-hist-back");
+  assert.equal(getEl("#int-modal-tabs").hidden, false, "exiting 1-on-1 view restores top tabs");
 
   // C) One-click compose closes modal, routes to #/collie, prefills & focuses #super-input
   const okCompose = await T.composeToPeer("alice");

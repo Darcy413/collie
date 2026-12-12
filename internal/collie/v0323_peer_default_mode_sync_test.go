@@ -119,7 +119,7 @@ const mock = {
     hub_name: "小屿的边牧",
     enabled: true,
     default_mode: "propose",
-    addrs: ["http://127.0.0.1:18788"],
+    addrs: ["http://198.51.100.1:18788"],
     peers: [],
     blocklist: [],
   },

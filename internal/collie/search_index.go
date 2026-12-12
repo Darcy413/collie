@@ -179,17 +179,25 @@ func entryBoost(e *Entry, pinned map[string]bool) float64 {
 }
 
 // searchDocForEntry indexes the cleaned message text plus the structured bits
-// the legacy substring search surfaced indirectly: quoted text (re), decision
-// receipts (pick) and deliverable file paths.
+// the legacy substring search surfaced indirectly: quoted author/text (re),
+// decision receipts (pick) and deliverable file paths.
 func searchDocForEntry(e *Entry, pinned map[string]bool) searchDoc {
 	if e == nil || e.ID == "" {
 		return searchDoc{}
 	}
 	var b strings.Builder
 	b.WriteString(cleanSearchText(e, true))
-	if e.Re != nil && strings.TrimSpace(e.Re.Text) != "" {
-		b.WriteString("\n")
-		b.WriteString(e.Re.Text)
+	var reWho string
+	if e.Re != nil {
+		reWho = strings.TrimSpace(e.Re.Who)
+		if reWho != "" {
+			b.WriteString("\n")
+			b.WriteString(reWho)
+		}
+		if strings.TrimSpace(e.Re.Text) != "" {
+			b.WriteString("\n")
+			b.WriteString(e.Re.Text)
+		}
 	}
 	if e.Pick != nil && strings.TrimSpace(e.Pick.Text) != "" {
 		b.WriteString("\n")
@@ -201,15 +209,19 @@ func searchDocForEntry(e *Entry, pinned map[string]bool) searchDoc {
 			b.WriteString(fp)
 		}
 	}
-	route, _ := json.Marshal(map[string]any{
+	routeMap := map[string]any{
 		"scope":  "chat",
 		"thread": e.Thread,
 		"role":   e.Role,
 		"n":      idNum(e.ID),
-	})
+	}
+	if e.Role == "event" && isPeerEventRef(e.Ref) {
+		routeMap["peer_event"] = true
+	}
+	route, _ := json.Marshal(routeMap)
 	// Role is query-controlled metadata, not content: indexing it made a search
 	// for "collie"/"user" recall the entire history. Keep only real provenance.
-	meta := strings.TrimSpace(strings.Join(searchNonEmpty([]string{e.SourceLabel, e.Ref}), " "))
+	meta := strings.TrimSpace(strings.Join(searchNonEmpty([]string{e.SourceLabel, e.Ref, reWho}), " "))
 	title := strings.TrimSpace(e.Topic)
 	return searchDoc{
 		DocID:     "entry:" + e.ID,
@@ -388,11 +400,17 @@ func entryFilePaths(e *Entry) []string {
 	return out
 }
 
+func isPeerEventRef(ref string) bool {
+	r := strings.TrimSpace(ref)
+	return strings.HasPrefix(r, "peer:") || strings.HasPrefix(r, "peer-req:")
+}
+
 // searchEntryIndexable reports whether an entry belongs in the searchable
-// corpus. role=event rows are timeline chrome (spawn/done/info chatter) and
-// only pollute the index, so they are skipped everywhere.
+// corpus. Ordinary role=event rows (spawn/done/info chatter) are skipped,
+// while inbound peer events (peer:* / peer-req:*) are indexed into chat search
+// so clicking a peer gray bar or searching a pal name reliably matches.
 func searchEntryIndexable(e *Entry) bool {
-	return e != nil && e.ID != "" && (e.Role == "user" || e.Role == "collie")
+	return e != nil && e.ID != "" && (e.Role == "user" || e.Role == "collie" || (e.Role == "event" && isPeerEventRef(e.Ref)))
 }
 
 func searchDocsForEntryFiles(e *Entry) []searchDoc {
@@ -945,7 +963,7 @@ type searchFileWatermark struct {
 
 // ---------------------------------------------------------------- backfill
 
-const searchBackfillMarker = "search_index_v1"
+const searchBackfillMarker = "search_index_v2"
 
 func (sp *Super) startSearchBackfill() {
 	if sp == nil || sp.db == nil {
@@ -1119,10 +1137,8 @@ func (sp *Super) backfillEntries(aggs map[string]*topicAgg, pinned map[string]bo
 		if len(batch) == 0 {
 			return nil
 		}
-		tx, err := sp.db.Begin()
-		if err != nil {
-			return err
-		}
+		var batchEntries []*Entry
+		batchDocIDs := make([]string, 0, len(batch))
 		for _, r := range batch {
 			last = r.rowid
 			e, ok := hydrateEntryRow(r.data, r.sl, r.su, r.sh)
@@ -1130,20 +1146,37 @@ func (sp *Super) backfillEntries(aggs map[string]*topicAgg, pinned map[string]bo
 				continue
 			}
 			addTopicAgg(aggs, e.Topic, e.At, e.Thread, e.ID)
-			// Only user/collie entries are searchable; pin state feeds the
-			// boost so backfilled rows match the live index exactly.
 			if !searchEntryIndexable(e) {
 				continue
 			}
-			if err := upsertSearchDoc(tx, searchDocForEntry(e, pinned)); err != nil {
-				tx.Rollback()
-				return err
+			batchEntries = append(batchEntries, e)
+			batchDocIDs = append(batchDocIDs, "entry:"+e.ID)
+		}
+		if len(batchEntries) == 0 {
+			continue
+		}
+		existingHashes, _ := loadSearchDocHashes(sp.db, batchDocIDs)
+		var docsToWrite []searchDoc
+		for _, e := range batchEntries {
+			doc := searchDocForEntry(e, pinned)
+			if existingHashes[doc.DocID] != doc.Hash {
+				docsToWrite = append(docsToWrite, doc)
 			}
 			for _, fd := range searchDocsForEntryFiles(e) {
-				if err := upsertSearchDoc(tx, fd); err != nil {
-					tx.Rollback()
-					return err
-				}
+				docsToWrite = append(docsToWrite, fd)
+			}
+		}
+		if len(docsToWrite) == 0 {
+			continue
+		}
+		tx, err := sp.db.Begin()
+		if err != nil {
+			return err
+		}
+		for _, d := range docsToWrite {
+			if err := upsertSearchDoc(tx, d); err != nil {
+				tx.Rollback()
+				return err
 			}
 		}
 		if err := tx.Commit(); err != nil {

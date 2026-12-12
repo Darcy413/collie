@@ -7,8 +7,9 @@ import (
 
 // TestWebDrawerWidenFlipAndWorkerStartupLayout locks the drawer resize & polish contracts:
 //   - #t24295: desktop widened drawer splits remaining space after sidebar 50:50 (avail * 0.50, floor 540px, safe minMain).
-//   - Direct pure-CSS widen/narrow width updates across Worker/Thread/File drawers (0 manual rAF glide,
-//     0 inline transform/width/clip-path residue, stationary right chrome, and reduced-motion parity).
+//   - #t24315/#t24338/#t24517/#t24695: right-pinned smooth 300ms live-width widen/narrow across Worker/Thread/File drawers
+//     (0 translateX & 0 clip-path on outer .side-drawer -> 0 right-edge overflow/clip & 0 end-of-animation reflow snap,
+//     stationary right chrome, lockstep main conversation + header + composer, reduced-motion, and mid-flight reversal from curW).
 //   - #t24499/#t24504: Worker startup stays naturally top-aligned (no vertical centering spacers) while preserving --wd-col: 680px.
 //   - #t24475: notifyTransitions never fires a bare-path completion toast when a Collie worker stops.
 func TestWebDrawerWidenFlipAndWorkerStartupLayout(t *testing.T) {
@@ -28,19 +29,27 @@ const demoAppSrc = fs.readFileSync("docs/demo/app.js", "utf8");
 // ─── 1. Static CSS & JS + Demo Sync Contracts ───
 for (const [name, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCssSrc]]) {
   assert.ok(
-    !src.includes(".is-drawer-widening")
-      && !src.includes(".is-drawer-narrowing")
-      && !src.includes("--drawer-widen-delta"),
-    name + " must not keep deprecated rAF widen/narrow staging CSS",
+    src.includes(".app.has-drawer.is-drawer-widening > .main")
+      && src.includes(".app.has-drawer.is-drawer-narrowing > .main")
+      && src.includes("overflow: visible;"),
+    name + " must keep .main overflow: visible during widen/narrow FLIP glide",
   );
   assert.ok(
-    src.includes("border-left: 1px solid var(--line);")
+    src.includes(".app.has-drawer.is-drawer-widening #v-collie .viewer.chatbg")
+      && src.includes(".app.has-drawer.is-drawer-widening #v-collie .collie-top")
+      && src.includes("var(--drawer-widen-delta, 0px)"),
+    name + " must expand #v-collie .viewer.chatbg and .collie-top by --drawer-widen-delta on widen so translated bubbles and header actions never clip",
+  );
+  assert.ok(
+    src.includes("transform: translate3d(0, 0, 0);")
+      && src.includes("border-left: 1px solid var(--line);")
       && src.includes("backface-visibility: hidden;")
       && !src.includes("will-change: clip-path;"),
-    name + " must keep crisp 1px left seam, zero clip-path jump, and Safari backface shield",
+    name + " must keep right-pinned fixed drawer smoothly resizing width with 1px left seam, zero clip-path jump, and Safari backface shield",
   );
   assert.ok(
-    /\.app\.drawer-wide \.sd-head,[\s\S]{0,80}padding-right:\s*12px;/.test(src),
+    src.includes(":is(.sd-head-acts, #wd-interject-btn)")
+      && /\.app\.drawer-wide \.sd-head,[\s\S]{0,80}padding-right:\s*12px;/.test(src),
     name + " must keep right-edge drawer controls stationary at padding-right: 12px across widen & narrow",
   );
   assert.ok(
@@ -61,7 +70,7 @@ for (const [name, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCs
 }
 for (const [name, src] of [["web/app.js", appSrc], ["docs/demo/app.js", demoAppSrc]]) {
   assert.ok(src.includes("Math.round(avail * 0.50)"), name + " drawerWideW must compute 50:50 remaining-space width");
-  assert.ok(!src.includes("function runDesktopDrawerGlide(") && !src.includes("function captureDrawerResizeSnapshot("), name + " must remove manual rAF drawer glide engine");
+  assert.ok(src.includes("function captureDrawerResizeSnapshot("), name + " must capture pre-write resize snapshot for 0 forced reflows");
   assert.ok(!src.includes("function syncWdStartupStage("), name + " must remove syncWdStartupStage (#t24504)");
 }
 
@@ -283,7 +292,7 @@ function createEnv({ width = 1440, height = 900, sideW = 300, reducedMotion = fa
     "    setSup: (s) => { sup = normSup(s); },",
     "    drawerAvail, drawerDefaultW, drawerWideW, drawerGripWideCut, unifiedDrawerW, setUnifiedDrawerWide,",
     "    openWorkerDrawer, closeWorkerDrawer, showFilePane, closeFilePane, openThreadDrawer, closeThreadDrawer,",
-    "    renderStartupPlaceholder, renderPlainShellFallback, drawThread, isLayoutGliding,",
+    "    renderStartupPlaceholder, renderPlainShellFallback, drawThread, isLayoutGliding, finishDrawerGlide,",
     "    setThreadWide, notifyTransitions, renderSuper, store,",
     "  };",
     "  toast = (msg, kind) => { globalThis.__toasts.push({ msg, kind: kind || '' }); };",
@@ -352,11 +361,11 @@ function createEnv({ width = 1440, height = 900, sideW = 300, reducedMotion = fa
   }
 }
 
-// ─── 2b. Clean zero-rAF 50:50 widen & narrow at 1440px, 1920px, 2560px ───
-for (const [vw, defW, wideW] of [
-  [1440, 490, 570],
-  [1920, 540, 810],
-  [2560, 540, 1130],
+// ─── 2b. #t24315/#t24338/#t24517: Right-pinned zero-clip pure-GPU widen & narrow at 1440px, 1920px, 2560px ───
+for (const [vw, defW, wideW, expectChatFrom, expectMineDelta, expectCompScale] of [
+  [1440, 490, 570, 0, 80, true],
+  [1920, 540, 810, 80, 110, true],
+  [2560, 540, 1130, 295, 0, false],
 ]) {
   const E = createEnv({ width: vw, sideW: 300 });
   E.T.setView("collie");
@@ -367,44 +376,124 @@ for (const [vw, defW, wideW] of [
   });
   E.T.setSup({
     router: { status: "idle", alive: true },
-    workers: [{ name: "wk-flip", pane_id: "w1:p1", kind: "claude", status: "working", task: "Test widen" }],
+    workers: [{ name: "wk-flip", pane_id: "w1:p1", kind: "claude", status: "working", task: "Test right-pinned glide" }],
     entries: [],
   });
   E.T.openWorkerDrawer({ worker: "wk-flip", immediate: true });
+  E.drainGlide();
 
   const appEl = E.getEl("#app");
   const wdDrawer = E.getEl("#worker-drawer");
+  const wdGrip = wdDrawer.querySelector(".sd-grip");
+  const wdTitleWrap = wdDrawer.querySelector(".sd-title-wrap");
+  const wdActs = wdDrawer.querySelector(".sd-head-acts");
   const wdViewer = E.getEl("#wd-viewer");
+  const interjectBtn = E.getEl("#wd-interject-btn");
   const headActs = E.getEl("#v-collie .d-head-acts");
   const compEl = E.getEl("#super-composer");
   const wdWiden = E.getEl("#wd-widen");
+  const delta = wideW - defW;
 
-  // Widen click commits exact 50:50 --drawer-w immediately with zero rAF glide or inline style residue
+  // Widen click -> enters .is-drawer-widening with outer fixed drawer welded to viewport right (width glides defW -> wideW, 0 translateX, 0 clipPath)
   wdWiden.dispatch("click", { detail: 1 });
-  assert.equal(appEl.classList.contains("drawer-wide"), true, vw + " widen toggles .drawer-wide");
-  assert.equal(appEl.style.getPropertyValue("--drawer-w"), wideW + "px", vw + " widen commits exact --drawer-w");
-  assert.equal(E.T.isLayoutGliding(), false, vw + " widen runs zero manual rAF glide");
-  assert.equal(wdDrawer.style.width, "", vw + " widen leaves zero inline width on drawer");
-  assert.equal(wdDrawer.style.transform, "", vw + " widen leaves zero inline transform on drawer");
-  assert.equal(wdDrawer.style.clipPath, "", vw + " widen leaves zero inline clipPath on drawer");
-  assert.equal(wdViewer.style.transform, "", vw + " widen leaves zero inline transform on #wd-viewer");
-  assert.equal(headActs.style.transform, "", vw + " widen leaves zero inline transform on .d-head-acts");
-  assert.equal(compEl.style.transform, "", vw + " widen leaves zero inline transform on #super-composer");
-  assert.equal(E.scroller.style.transform, "", vw + " widen leaves zero inline transform on .viewer.chatbg");
-  assert.equal(E.mineNode.style.transform, "", vw + " widen leaves zero inline transform on .mine");
+  assert.equal(appEl.classList.contains("is-drawer-widening"), true, vw + " widen stages is-drawer-widening");
+  assert.equal(appEl.style.getPropertyValue("--drawer-w"), wideW + "px", vw + " widen commits final --drawer-w on Frame 0");
+  assert.equal(appEl.style.getPropertyValue("--drawer-widen-delta"), delta + "px", vw + " widen sets --drawer-widen-delta");
+  assert.equal(wdDrawer.style.transform, "", vw + " widen MUST NEVER translateX outer drawer off right viewport edge");
+  assert.equal(wdDrawer.style.clipPath, "", vw + " widen MUST NOT clip-path jump outer drawer");
+  assert.equal(E.parseWidth(wdDrawer.style.width), defW, vw + " widen starts right-pinned drawer at exact fromW (0 Frame-0 jump)");
+  assert.equal(wdGrip.style.transform, "", vw + " widen leaves .sd-grip naturally anchored to drawer left edge");
+  assert.equal(wdTitleWrap.style.transform, "", vw + " widen leaves .sd-title-wrap naturally anchored inside resizing drawer");
+  assert.equal(wdActs.style.transform, "", vw + " widen right .sd-head-acts stays naturally stationary (0px drift)");
+  assert.equal(interjectBtn.style.transform, "", vw + " widen right #wd-interject-btn stays naturally stationary (0px drift)");
+  assert.equal(wdViewer.style.transform, "", vw + " widen #wd-viewer flows natively with drawer width (0 end-of-animation snap)");
+  assert.equal(E.parseTx(headActs.style.transform), delta, vw + " widen main .d-head-acts starts at +deltaW");
+  assert.equal(E.parseTx(compEl.style.transform), delta / 2, vw + " widen #super-composer starts at exact center shift +deltaW/2");
+  if (expectCompScale) {
+    assert.ok(E.parseSx(compEl.style.transform) > 1.05, vw + " widen #super-composer FLIP scales from wider compW");
+  } else {
+    assert.equal(E.parseSx(compEl.style.transform), 1, vw + " widen #super-composer stays pure translate3d when compW unchanged");
+  }
+  if (expectChatFrom > 0) {
+    assert.equal(E.parseTx(E.scroller.style.transform), expectChatFrom, vw + " widen .viewer.chatbg starts at exact dLeft");
+  }
+  if (expectMineDelta > 0) {
+    assert.equal(E.parseTx(E.mineNode.style.transform), expectMineDelta, vw + " widen visible .mine starts at exact dRight-dLeft");
+  }
 
-  // Narrow click commits exact default --drawer-w immediately with zero rAF glide or inline style residue
+  // Mid-glide frames: right-pinned drawer width glides monotonically defW -> wideW over 300ms (~17 frames), outer transform & clipPath stay empty
+  let prevW = E.parseWidth(wdDrawer.style.width);
+  let frames = 0;
+  while (E.T.isLayoutGliding() && frames < 40) {
+    E.stepRaf(16.67);
+    if (!E.T.isLayoutGliding()) break;
+    frames++;
+    const curW = E.parseWidth(wdDrawer.style.width);
+    const hx = E.parseTx(headActs.style.transform);
+    assert.equal(wdDrawer.style.transform, "", vw + " widen outer drawer transform stays empty");
+    assert.equal(wdDrawer.style.clipPath, "", vw + " widen outer drawer clipPath stays empty");
+    assert.ok(curW !== null && curW >= prevW - 0.01 && curW <= wideW + 0.01, vw + " widen width glides monotonically defW -> wideW");
+    assert.ok(Math.abs((wideW - curW) - hx) < 0.25, vw + " widen main .d-head-acts stays in 1:1 lockstep with drawer left edge");
+    prevW = curW;
+  }
+  assert.ok(frames >= 12, vw + " widen rendered visible smooth 300ms rAF frames (" + frames + ")");
+  assert.equal(appEl.classList.contains("is-drawer-widening"), false, vw + " widen cleanup removes is-drawer-widening");
+  assert.equal(wdDrawer.style.width, "", vw + " widen cleanup clears inline drawer width");
+  assert.equal(wdDrawer.style.clipPath, "", vw + " widen cleanup clears clipPath");
+  assert.equal(wdDrawer.style.transform, "", vw + " widen cleanup clears drawer transform");
+  assert.equal(wdGrip.style.transform, "", vw + " widen cleanup clears .sd-grip transform");
+  assert.equal(wdViewer.style.transform, "", vw + " widen cleanup clears #wd-viewer transform");
+  assert.equal(compEl.style.transform, "", vw + " widen cleanup clears #super-composer transform");
+  assert.equal(E.scroller.style.transform, "", vw + " widen cleanup clears .viewer.chatbg transform");
+  assert.equal(E.mineNode.style.transform, "", vw + " widen cleanup clears .mine transform");
+  assert.equal(E.getEl("#super-thread").style.opacity, "", vw + " widen cleanup clears #super-thread opacity");
+
+  // Narrow click -> enters .is-drawer-narrowing with right edge welded to vw & width smoothly gliding wideW -> defW
   wdWiden.dispatch("click", { detail: 1 });
-  assert.equal(appEl.classList.contains("drawer-wide"), false, vw + " narrow removes .drawer-wide");
-  assert.equal(appEl.style.getPropertyValue("--drawer-w"), defW + "px", vw + " narrow restores exact default --drawer-w");
-  assert.equal(E.T.isLayoutGliding(), false, vw + " narrow runs zero manual rAF glide");
-  assert.equal(wdDrawer.style.width, "", vw + " narrow leaves zero inline width");
-  assert.equal(wdDrawer.style.transform, "", vw + " narrow leaves zero inline transform");
-  assert.equal(wdDrawer.style.clipPath, "", vw + " narrow leaves zero inline clipPath");
-  assert.equal(compEl.style.transform, "", vw + " narrow leaves zero inline transform on #super-composer");
+  assert.equal(appEl.classList.contains("is-drawer-narrowing"), true, vw + " narrow stages is-drawer-narrowing");
+  assert.equal(appEl.style.getPropertyValue("--drawer-w"), defW + "px", vw + " narrow commits final --drawer-w on Frame 0");
+  assert.equal(wdDrawer.style.transform, "", vw + " narrow MUST NEVER translateX outer drawer off right viewport edge");
+  assert.equal(wdDrawer.style.clipPath, "", vw + " narrow MUST NOT clip-path jump outer drawer");
+  assert.equal(E.parseWidth(wdDrawer.style.width), wideW, vw + " narrow starts right-pinned drawer at exact wideW");
+  assert.equal(wdActs.style.transform, "", vw + " narrow right .sd-head-acts stays naturally stationary");
+  assert.equal(E.parseTx(headActs.style.transform), -delta, vw + " narrow main .d-head-acts starts at -deltaW");
+  assert.equal(E.parseTx(compEl.style.transform), -delta / 2, vw + " narrow #super-composer starts at exact center shift -deltaW/2");
+  if (expectCompScale) {
+    assert.ok(E.parseSx(compEl.style.transform) < 0.95, vw + " narrow #super-composer FLIP scales from narrower compW");
+  } else {
+    assert.equal(E.parseSx(compEl.style.transform), 1, vw + " narrow #super-composer stays pure translate3d when compW unchanged");
+  }
+  if (expectChatFrom > 0) {
+    assert.equal(E.parseTx(E.scroller.style.transform), -expectChatFrom, vw + " narrow .viewer.chatbg starts at exact -dLeft");
+  }
+  if (expectMineDelta > 0) {
+    assert.equal(E.parseTx(E.mineNode.style.transform), -expectMineDelta, vw + " narrow visible .mine starts at exact -(dRight-dLeft)");
+  }
+
+  let prevNW = E.parseWidth(wdDrawer.style.width);
+  let nFrames = 0;
+  while (E.T.isLayoutGliding() && nFrames < 40) {
+    E.stepRaf(16.67);
+    if (!E.T.isLayoutGliding()) break;
+    nFrames++;
+    const curW = E.parseWidth(wdDrawer.style.width);
+    const hx = E.parseTx(headActs.style.transform);
+    assert.equal(wdDrawer.style.transform, "", vw + " narrow outer drawer transform stays empty");
+    assert.equal(wdDrawer.style.clipPath, "", vw + " narrow outer drawer clipPath stays empty");
+    assert.ok(curW !== null && curW <= prevNW + 0.01 && curW >= defW - 0.01, vw + " narrow width glides monotonically wideW -> defW");
+    assert.ok(Math.abs((defW - curW) - hx) < 0.25, vw + " narrow main .d-head-acts stays in 1:1 lockstep with drawer left edge");
+    prevNW = curW;
+  }
+  assert.ok(nFrames >= 12, vw + " narrow rendered visible smooth 300ms rAF frames (" + nFrames + ")");
+  assert.equal(appEl.classList.contains("is-drawer-narrowing"), false, vw + " narrow cleanup removes is-drawer-narrowing");
+  assert.equal(wdDrawer.style.width, "", vw + " narrow cleanup clears inline drawer width");
+  assert.equal(wdDrawer.style.clipPath, "", vw + " narrow cleanup clears clipPath");
+  assert.equal(wdDrawer.style.transform, "", vw + " narrow cleanup clears drawer transform");
+  assert.equal(wdViewer.style.transform, "", vw + " narrow cleanup clears #wd-viewer transform");
+  assert.equal(compEl.style.transform, "", vw + " narrow cleanup clears #super-composer transform");
 }
 
-// ─── 2c. File/MD + Thread drawer widen/narrow parity & prefers-reduced-motion: reduce ───
+// ─── 2c. Rapid mid-flight toggle (seamless curW handoff), File/MD + Thread drawer parity, & prefers-reduced-motion: reduce ───
 {
   const E = createEnv({ width: 1440, sideW: 300 });
   E.T.setView("collie");
@@ -413,27 +502,59 @@ for (const [vw, defW, wideW] of [
     { id: "e1", role: "user", text: "Root thread message", at: new Date().toISOString() },
     { id: "e2", role: "collie", text: "Reply message", re: { entry: "e1", who: "你", text: "Root thread message" }, at: new Date().toISOString() },
   ] });
+  E.T.openWorkerDrawer({ worker: "wk-flip", immediate: true });
+  E.drainGlide();
+  const wdWiden = E.getEl("#wd-widen");
+  wdWiden.dispatch("click", { detail: 1 });
+  E.stepRaf(16.67);
+  E.stepRaf(16.67);
+  E.stepRaf(16.67);
+  const midW = E.parseWidth(E.getEl("#worker-drawer").style.width);
+  assert.equal(E.getEl("#app").classList.contains("is-drawer-widening"), true);
+  assert.ok(midW > 495 && midW < 565, "mid-flight width is smoothly between 490 and 570: " + midW);
+  // Reverse mid-flight: must start cleanly from live midW (0 jump to wideW)
+  wdWiden.dispatch("click", { detail: 1 });
+  assert.equal(E.getEl("#app").classList.contains("is-drawer-widening"), false, "mid-flight reverse clears prior widening class");
+  assert.equal(E.getEl("#app").classList.contains("is-drawer-narrowing"), true, "mid-flight reverse enters narrowing cleanly");
+  assert.equal(E.getEl("#worker-drawer").style.transform, "", "mid-flight reverse keeps outer drawer right-pinned");
+  assert.ok(Math.abs(E.parseWidth(E.getEl("#worker-drawer").style.width) - midW) < 0.2, "mid-flight reverse resumes from exact live midW without snapping");
+  E.drainGlide();
+  assert.equal(E.getEl("#app").classList.contains("is-drawer-narrowing"), false);
+  assert.equal(E.getEl("#worker-drawer").style.width, "");
+  assert.equal(E.getEl("#app").style.getPropertyValue("--drawer-w"), "490px");
 
-  // File/MD drawer widen & narrow
+  // File/MD drawer widen & narrow use right-pinned live-width glide cleanly (#t24517/#t24695)
   E.T.showFilePane({ immediate: true });
   E.getEl("#fv-widen").dispatch("click", { detail: 1 });
-  assert.equal(E.getEl("#app").style.getPropertyValue("--drawer-w"), "570px", "file drawer widen commits 570px");
-  assert.equal(E.T.isLayoutGliding(), false, "file drawer widen runs zero rAF glide");
+  assert.equal(E.getEl("#app").classList.contains("is-drawer-widening"), true, "file drawer widen uses is-drawer-widening");
+  assert.equal(E.getEl("#file-view").style.transform, "", "file drawer widen keeps outer drawer right-pinned");
+  assert.equal(E.parseWidth(E.getEl("#file-view").style.width), 490, "file drawer widen starts at exact 490px");
+  E.drainGlide();
+  assert.equal(E.getEl("#app").classList.contains("is-drawer-widening"), false);
   assert.equal(E.getEl("#file-view").style.width, "");
-  assert.equal(E.getEl("#file-view").style.transform, "");
   E.getEl("#fv-widen").dispatch("click", { detail: 1 });
-  assert.equal(E.getEl("#app").style.getPropertyValue("--drawer-w"), "490px", "file drawer narrow restores 490px");
+  assert.equal(E.getEl("#app").classList.contains("is-drawer-narrowing"), true, "file drawer narrow uses is-drawer-narrowing");
+  assert.equal(E.getEl("#file-view").style.transform, "", "file drawer narrow keeps outer drawer right-pinned");
+  assert.equal(E.parseWidth(E.getEl("#file-view").style.width), 570, "file drawer narrow starts at exact 570px");
+  E.drainGlide();
+  assert.equal(E.getEl("#app").classList.contains("is-drawer-narrowing"), false);
   assert.equal(E.getEl("#file-view").style.width, "");
 
-  // Thread drawer widen & narrow
+  // Thread drawer widen & narrow use right-pinned live-width glide cleanly (#t24517/#t24695)
   E.T.openThreadDrawer("e1", "", "e1", { immediate: true });
   E.getEl("#td-widen").dispatch("click", { detail: 1 });
-  assert.equal(E.getEl("#app").style.getPropertyValue("--drawer-w"), "570px", "thread drawer widen commits 570px");
-  assert.equal(E.T.isLayoutGliding(), false, "thread drawer widen runs zero rAF glide");
+  assert.equal(E.getEl("#app").classList.contains("is-drawer-widening"), true, "thread drawer widen uses is-drawer-widening");
+  assert.equal(E.getEl("#thread-drawer").style.transform, "", "thread drawer widen keeps outer drawer right-pinned");
+  assert.equal(E.parseWidth(E.getEl("#thread-drawer").style.width), 490, "thread drawer widen starts at exact 490px");
+  E.drainGlide();
+  assert.equal(E.getEl("#app").classList.contains("is-drawer-widening"), false);
   assert.equal(E.getEl("#thread-drawer").style.width, "");
-  assert.equal(E.getEl("#thread-drawer").style.transform, "");
   E.getEl("#td-widen").dispatch("click", { detail: 1 });
-  assert.equal(E.getEl("#app").style.getPropertyValue("--drawer-w"), "490px", "thread drawer narrow restores 490px");
+  assert.equal(E.getEl("#app").classList.contains("is-drawer-narrowing"), true, "thread drawer narrow uses is-drawer-narrowing");
+  assert.equal(E.getEl("#thread-drawer").style.transform, "", "thread drawer narrow keeps outer drawer right-pinned");
+  assert.equal(E.parseWidth(E.getEl("#thread-drawer").style.width), 570, "thread drawer narrow starts at exact 570px");
+  E.drainGlide();
+  assert.equal(E.getEl("#app").classList.contains("is-drawer-narrowing"), false);
   assert.equal(E.getEl("#thread-drawer").style.width, "");
 }
 {
@@ -443,11 +564,12 @@ for (const [vw, defW, wideW] of [
   E.T.setSup({ router: { status: "idle", alive: true }, workers: [{ name: "wk-rm", pane_id: "w1:p1", kind: "claude", status: "working", task: "RM" }], entries: [] });
   E.T.openWorkerDrawer({ worker: "wk-rm", immediate: true });
   E.getEl("#wd-widen").dispatch("click", { detail: 1 });
-  assert.equal(E.getEl("#app").style.getPropertyValue("--drawer-w"), "570px", "reduced-motion updates width cleanly");
+  assert.equal(E.getEl("#app").style.getPropertyValue("--drawer-w"), "570px", "reduced-motion still updates width immediately");
+  assert.equal(E.getEl("#app").classList.contains("is-drawer-widening"), false, "reduced-motion never enters widening glide");
   assert.equal(E.T.isLayoutGliding(), false, "reduced-motion runs zero rAF glide");
-  assert.equal(E.getEl("#worker-drawer").style.width, "");
-  assert.equal(E.getEl("#worker-drawer").style.transform, "");
-  assert.equal(E.getEl("#worker-drawer").style.clipPath, "");
+  assert.equal(E.getEl("#worker-drawer").style.width, "", "reduced-motion leaves zero inline width");
+  assert.equal(E.getEl("#worker-drawer").style.transform, "", "reduced-motion leaves zero inline transform");
+  assert.equal(E.getEl("#worker-drawer").style.clipPath, "", "reduced-motion leaves zero inline clipPath");
 }
 
 // ─── 2d. #t24499/#t24504: Worker startup stays naturally top-aligned (no is-startup-stage vertical float) ───

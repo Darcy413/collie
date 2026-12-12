@@ -119,15 +119,32 @@
       openPeerModal("list");
       return;
     }
+    const peerEvSearchBtn = e.target.closest?.("[data-peer-ev-search]");
+    if (peerEvSearchBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      const peerChatEv = peerEvSearchBtn.closest?.('.event.is-peer-chat, .event[data-ref^="peer:"]');
+      const peerId = peerEvSearchBtn.dataset.peerEvSearch || parsePeerRef(peerChatEv?.dataset?.ref || "")?.peerId || "";
+      if (peerId) {
+        searchPeerInChat(peerId, {
+          fallbackText: peerChatEv?.querySelector?.(".ev-text")?.textContent || "",
+        });
+      }
+      return;
+    }
+    const peerEvRetryBtn = e.target.closest?.("[data-peer-ev-retry]");
+    if (peerEvRetryBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      const peerChatEv = peerEvRetryBtn.closest?.('.event.is-peer-chat, .event[data-ref^="peer:"]');
+      if (peerChatEv) togglePeerEventBody(peerChatEv, { forceRetry: true });
+      return;
+    }
     const peerChatEv = e.target.closest('.event.is-peer-chat, .event[data-ref^="peer:"]');
     if (peerChatEv) {
-      const parsed = parsePeerRef(peerChatEv.dataset.ref || "");
-      if (parsed?.peerId) {
-        searchPeerInChat(parsed.peerId, {
-          fallbackText: peerChatEv.querySelector?.(".ev-text")?.textContent || "",
-        });
-        return;
-      }
+      if (e.target.closest?.(".ev-peer-detail")) return;
+      togglePeerEventBody(peerChatEv);
+      return;
     }
     const wkLink = e.target.closest('a[data-open-worker], a.event[href], a.need[href], .ask-head a[href], a[href^="#/w/"], a[href^="#/p/"], a[href^="#/h/"]');
     if (wkLink && openWorkerFromLink(wkLink, e, "")) return;

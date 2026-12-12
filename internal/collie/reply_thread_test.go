@@ -1242,19 +1242,19 @@ const settle = async (n = 8) => { for (let i = 0; i < n; i++) await flush(); };
   assert.equal(getEl("#np-threads-more").textContent, "+2 历史", "section-1 +N pill reflects 2 settled historical threads");
 
   // ─── 11. Left sidebar Agent card: 1-line human summary + direct topic drawer button ───
-  // 11a) extractGoalFromTask handles preamble skipping, explicit goal labels, and bracket topics
+  // 11a) extractGoalFromTask takes the first clean readable body line (no brittle dictionary heuristics)
   assert.equal(
     T.extractGoalFromTask("找出 TestOrdersPagination 偶发失败的原因并修好").goal,
     "找出 TestOrdersPagination 偶发失败的原因并修好",
   );
   assert.equal(
-    T.extractGoalFromTask("请先阅读 ~/.agents/skills/guide/SKILL.md\n\n**并发隔离要求**：新建独立 worktree\n\n任务目标（#t8427 / #t8439）：把话题抽屉升级为极简专注视图").goal,
-    "把话题抽屉升级为极简专注视图",
-    "preamble skipped in favor of explicit 任务目标 line",
+    T.extractGoalFromTask("### 背景：核对上周巡检记录\n- **目标**：base/E65cbk12345\n\nLocal collaboration notes for worker foo:\n- stay local").goal,
+    "背景：核对上周巡检记录",
+    "WYSIWYG first readable line without promoting later raw-ID goal lines",
   );
   assert.equal(
     T.extractGoalFromTask("【登录态续签】修复移动端刷新掉登问题").goal,
-    "登录态续签 · 修复移动端刷新掉登问题",
+    "【登录态续签】修复移动端刷新掉登问题",
   );
 
   // 11b) Sidebar renders 1-line summary + sibling .item-th-btn (never nested inside <a>)

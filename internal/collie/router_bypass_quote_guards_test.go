@@ -340,14 +340,15 @@ func TestLiveProcessBypassAndModelSelfHeal(t *testing.T) {
 	st.Settings.AskPermissions = false
 	st.Settings.RouterKind = "agy"
 	st.Settings.RouterModel = "gemini-4-neon-medium"
+	testNow := time.Date(2026, 12, 12, 14, 0, 0, 0, time.UTC)
 	st.Workers["wk-bare"] = &Worker{
 		Name: "wk-bare", Kind: "agy", Cwd: workDir, Thread: mainThread,
 		PaneID: "ww1:p1", WorkspaceID: "ww1", Status: "idle", Session: "sess-wk-1",
-		CreatedAt: time.Now().Add(-5 * time.Minute),
+		CreatedAt: testNow.Add(-5 * time.Minute),
 	}
 	sp := &Super{
 		s: srv, dir: dir, bin: "collie", st: st,
-		nowFn: func() time.Time { return time.Date(2026, 12, 12, 14, 0, 0, 0, time.UTC) },
+		nowFn: func() time.Time { return testNow },
 		subs:  map[chan struct{}]bool{},
 		workerRuntime: workerRuntime{
 			lastScreen:  map[string]screenMark{},
@@ -898,24 +899,28 @@ T.syncNotebookVisibility({ immediate: true });
 assert.equal(T.getNotesOpen(), true, "wide #notes-pane must start open");
 
 T.openThreadDrawer("e1", "e1", "e1");
-assert.equal(tdDrawer.classList.contains("is-entering"), true, "desktop open from #notes-pane must play pure CSS .is-entering");
-assert.equal(T.isLayoutGliding(), false, "desktop thread open runs zero manual rAF glide");
+assert.equal(T.isLayoutGliding(), true, "desktop open from #notes-pane must run synchronized desktop drawer glide");
 assert.equal(vCollie.classList.contains("no-notes-anim"), true, "switching from wide #notes-pane to thread drawer must clear #notes-pane immediately without transition collision");
 assert.ok(T.getTdLastCount() <= 4, "45-msg table-heavy topic must cold-slice Frame 0 to <= 4 rows, got " + T.getTdLastCount());
 
-// Pump rAF + timers to verify .is-entering settles and chunked 45-msg backfill mounts all rows.
+// Pump rAF + timers to verify glide settles and chunked 45-msg backfill mounts all rows.
 for (let k = 0; k < 60; k++) {
+  mockNow += 20;
   const batch = rafQueue.splice(0);
   for (const r of batch) r.fn(mockNow);
-  if (!timers.length) break;
-  timers.sort((a, b) => a.at - b.at);
-  const t = timers.shift();
-  if (t.at > mockNow) mockNow = t.at;
-  t.fn();
+  if (!timers.length && !rafQueue.length) break;
+  if (timers.length) {
+    timers.sort((a, b) => a.at - b.at);
+    if (timers[0].at <= mockNow || !rafQueue.length) {
+      const t = timers.shift();
+      if (t.at > mockNow) mockNow = t.at;
+      t.fn();
+    }
+  }
 }
-assert.equal(tdDrawer.classList.contains("is-entering"), false, ".is-entering clears cleanly after animation");
+assert.equal(T.isLayoutGliding(), false, "desktop drawer glide clears cleanly after settle");
 assert.equal(T.getTdLastCount(), 45, "chunked backfill must mount all 45 messages, got " + T.getTdLastCount());
-console.log("OK: drawer color parity, #notes-pane immediate handoff, <=4 cold slice, pure CSS enter, 45/45 backfill");
+console.log("OK: drawer color parity, #notes-pane immediate handoff, <=4 cold slice, synchronized glide, 45/45 backfill");
 `
 	out, err := runTopicNodeScript(t, root, script)
 	if err != nil {

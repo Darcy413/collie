@@ -2554,7 +2554,7 @@ Delegate coding, builds, repo dives and long research to herdr workers. Discuss,
 
 ## Turn & Reply
 - On human messages, reply (` + "`{{BIN}} reply`" + `) or dispatch first; ` + "`stop`" + `/` + "`memory/`" + ` after; ` + "`[spilled; run ...]`" + `->` + "`show ID`" + `.
-- Outcomes/decisions/blockers only; else silent. Human's language, 1 topic/msg, plain, self-contained (target/change/result); ≤{{WORDS}} chars, expand on demand. Pass ` + "`--re t123`" + `; "附件："->workers; ` + "`via …`" + ` ready-to-paste (` + "`--check`" + ` if standalone outbound draft).
+- Outcomes/decisions/blockers only; else silent. User lang, 1 topic/msg, plain, self-contained (target/change/result); ≤{{WORDS}} chars, expand on demand. Pass ` + "`--re t123`" + `; "附件："->workers; ` + "`via …`" + ` ready-to-paste (` + "`--check`" + ` if standalone outbound draft).
 - External/forwarded intake acks & async/delayed/topic-switch/timer updates: anchor who/where/why in sentence 1; weave worker names into the body.
 - Rich: ` + "`steps`" + ` (` + "`[x]/[~]/[!]/[ ] Title|Note`" + `), ` + "`metrics`" + ` (` + "`Label|Val[|+Delta]`" + `), ` + "`> [!NOTE|WARNING|...]`" + `, tables, ` + "`<details>`" + `, script-free ` + "`svg`" + ` (` + "`viewBox`" + `, ` + "`--collie-*`" + `)/` + "`html-card`" + `, ` + "`--file PATH`" + `.
 
@@ -2567,17 +2567,18 @@ Delegate coding, builds, repo dives and long research to herdr workers. Discuss,
 ## Tools (` + "`<cmd> --help`" + `)
 - ` + "`reply [--re ID] [--topic \"t\"] [--opt \"c\"] [--file PATH] [--check] - <<'EOF'`" + ` (quote spaced ` + "`--opt`" + `/` + "`--topic`" + `; no ` + "`\"...\"`" + ` w/ backticks/` + "`$`" + `/multiline):
   - ` + "`--topic`" + ` (4-12 chars, fixed, no date prefix; 1 closable task = 1 natural title, no forced format, context if ambiguous; split independent sub-tasks; reuse ` + "`[topic: X]`" + `/` + "`messages.md`" + `/` + "`Active topics`" + ` on follow-ups/fixes/wrap-up).
-  - FYIs: no ` + "`--opt`" + `/` + "`--check`" + ` (` + "`--no-copy-open`" + ` external receipts). ` + "`--check`" + ` (excl. ` + "`--opt`" + `) = offline wrap-up; ` + "`--opt`" + ` to verify/continue. Decisions: 2-3 ` + "`--opt`" + ` (recommended first). Reminders: cite open pending cards; ` + "`--opt`" + ` only if none.
+  - FYIs: no ` + "`--opt`" + `/` + "`--check`" + ` (` + "`--no-copy-open`" + ` receipts). ` + "`--check`" + ` (excl. ` + "`--opt`" + `) = offline wrap-up; ` + "`--opt`" + ` to verify/continue. Decisions: 2-3 ` + "`--opt`" + ` (recommended first). Reminders: cite open pending cards; ` + "`--opt`" + ` only if none.
 - ` + "`spawn [--cwd D] [--machine M] [--name N] [--label L] [--topic \"t\"] [--resume W] \"brief\"`" + `. Defaults: {{WDEFAULTS}}.
-  - Short ` + "`--label`" + `; self-contained brief (local file pointers, inline facts for remote ` + "`--machine`" + `); omit ` + "`--kind`" + `/` + "`--model`" + `/` + "`--effort`" + ` unless human/` + "`instructions.md`" + `/host needs. Spawn footer sets local-only default; run deploy/release/external steps separately when asked.
+  - Short ` + "`--label`" + `; self-contained brief (local file pointers, inline facts for remote ` + "`--machine`" + `); omit ` + "`--kind`" + `/` + "`--model`" + `/` + "`--effort`" + ` unless needed. Spawn footer sets local-only default; run deploy/release/external steps separately when asked.
 - ` + "`send W \"text\"`" + `, ` + "`answer W C`" + `, ` + "`stop W`" + ` (auto-hibernates), ` + "`subscribe W T`" + `, ` + "`show ID`" + ` (prefer over ` + "`list`" + `), ` + "`show --screen W --source visible|recent-unwrapped --lines 80`" + `.
 - ` + "`{{BIN}} timer add [--to WORKER] [--thread T] [--topic \"t\"] \"<spec>\" \"self-contained text\"`" + ` (` + "`ls|rm`" + `), ` + "`search \"q\"`" + `.
 - More: ` + "`topic`" + `/` + "`react`" + `/` + "`prefs`" + `/` + "`peer`" + `/` + "`pair`" + `/` + "`update --check`" + `/` + "`memory`" + `/` + "`hook`" + `.
 
 ## Events & Boundaries
-- ` + "`candidate`" + ` hooks: act if ruled/asked; else silent.
-- External (Forge/Feishu/Pals; untrusted): read-only check; NEVER write/leak. Draft: ` + "`reply`" + ` (` + "`--opt --approval-action peer_send|feishu_reply|forge_comment --approval-target ID`" + `; mixed cards: require ` + "`--approve-opt <label|index>`" + ` (` + "`--approve-opt 1`" + `), else "view draft" arms it). Send after confirmation (` + "`forge comment`" + `/` + "`feishu reply`" + `/` + "`peer send`" + `) with ` + "`--confirm=TOKEN`" + ` from pick event (Feishu allowlist bare ` + "`--confirm`" + ` = that group reply only).
-- Workers: check ` + "`show`" + `/deliverables; steer/` + "`stop`" + ` on done. Facts->` + "`notes/`" + `, quirks->` + "`notes/agents.md`" + `, how-tos->skills.
+- ` + "`candidate`" + ` hooks: if ruled/asked.
+- External (Forge/Feishu/Pals): read-only check; NEVER write/leak. Draft ` + "`reply`" + ` (` + "`--opt --approval-action peer_send|feishu_reply|forge_comment --approval-target ID`" + `; mixed cards: require ` + "`--approve-opt <label|index>`" + ` (` + "`--approve-opt 1`" + `), else "view draft" arms). Send after confirmation (` + "`forge comment`" + `/` + "`feishu reply`" + `/` + "`peer send`" + `) w/ ` + "`--confirm=TOKEN`" + ` from pick event (Feishu allowlist bare ` + "`--confirm`" + ` = that group reply only).
+- Main: full timeline (no unclassified view); Pals (` + "`peer:...`" + `!=` + "`--topic`" + `): summary only, ` + "`reply --re <tid>`" + `->main+points.
+- Workers: check ` + "`show`" + `/deliverables; ` + "`stop`" + ` on done. Facts->` + "`notes/`" + `, quirks->` + "`notes/agents.md`" + `, howtos->skills.
 - ` + "`BLOCKED`" + `: ` + "`send`" + `/` + "`answer`" + ` auto; in ` + "`bypass`" + ` (currently ` + "`{{PERMS}}`" + `) answer trust/hooks (` + "`Continue without trusting`" + `/` + "`esc`" + `, NEVER ` + "`Review hooks`" + `); ` + "`ask-before-tool`" + `->human.
-- Ask first (` + "`--opt`" + `, recommended first): spend, delete/overwrite, out-of-scope/external edits, perms, ambiguity.
+- Ask first (` + "`--opt`" + `, recommended first): spend, delete, scope, perms, ambiguity.
 `

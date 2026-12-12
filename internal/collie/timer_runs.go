@@ -568,14 +568,39 @@ func (sp *Super) nextBuiltinRunLocked(def *builtinTimerDef, cfg *RoutineConfig, 
 		if !ok {
 			return time.Time{}
 		}
+		interval := time.Duration(normalizeProactiveInterval(cfg.IntervalHours)) * time.Hour
 		if now.Before(start) {
+			if tm != nil && tm.LastRun != nil && !tm.LastRun.IsZero() {
+				if cand := tm.LastRun.Add(interval); cand.After(start) {
+					if !cand.After(end) {
+						return cand.In(now.Location())
+					}
+					return start.AddDate(0, 0, 1)
+				}
+			}
 			return start
 		}
-		interval := time.Duration(normalizeProactiveInterval(cfg.IntervalHours)) * time.Hour
 		if !now.After(end) {
 			if tm != nil && tm.LastRun != nil && !tm.LastRun.IsZero() {
-				if cand := tm.LastRun.Add(interval); !cand.After(end) {
-					return cand
+				cand := tm.LastRun.Add(interval)
+				if cand.Before(now) {
+					// Cross-day or overdue inside today's window: advance to the next
+					// deterministic interval boundary >= now without depending on
+					// sub-interval clock jitter so /api/super/timers ETag stays 304-stable.
+					anchor := cand
+					if anchor.Before(start) {
+						anchor = start
+					}
+					if anchor.Before(now) {
+						diff := now.Sub(anchor)
+						steps := (diff + interval - 1) / interval
+						cand = anchor.Add(steps * interval)
+					} else {
+						cand = anchor
+					}
+				}
+				if !cand.After(end) {
+					return cand.In(now.Location())
 				}
 			} else {
 				return time.Time{}

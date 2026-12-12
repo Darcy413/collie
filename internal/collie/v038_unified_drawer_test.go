@@ -29,10 +29,10 @@ assert.ok(!/\.fv-inner\s*\{[^}]*width:\s*var\(--file-w/.test(cssSrc), ".fv-inner
 assert.ok(cssSrc.includes("--drawer-default-w: clamp(440px, 34vw, 540px);"), "all three right drawers share single --drawer-default-w golden default width");
 assert.ok(cssSrc.includes("grid-template-columns: var(--side-w) minmax(0, 1fr) var(--drawer-w, var(--drawer-default-w, 460px));"), "desktop >=1181px docks unified right drawer in grid column 3 with shared default width");
 
-// 1b) Pure GPU CSS drawer open/swap/close transitions — zero manual rAF glide & zero grid-template-columns animation
-assert.ok(cssSrc.includes("@keyframes sd-enter") && cssSrc.includes("@keyframes sd-close") && !cssSrc.includes(".is-drawer-opening"), "desktop drawer open/close uses pure GPU CSS keyframes without .is-drawer-opening staging");
-assert.ok(!cssSrc.includes("has-drawer-col-cap"), "deprecated narrow desktop column cap must be removed");
-assert.ok(appSrc.includes("const playDrawerTransition =") && appSrc.includes("function playDesktopDrawerClose(") && !appSrc.includes("function runDesktopDrawerGlide("), "desktop drawer open/close must use lightweight CSS transition helpers without manual rAF glide");
+// 1b) Zero-double-jitter desktop drawer glide staging + GPU transform transitions
+assert.ok(cssSrc.includes("@keyframes sd-enter") && cssSrc.includes("@keyframes sd-close") && cssSrc.includes(".is-drawer-opening"), "desktop drawer open/close restores zero-jitter .is-drawer-opening staging with GPU keyframes fallback");
+assert.ok(cssSrc.includes("has-drawer-col-cap"), "narrow desktop column cap restored for zero mid-glide reflow");
+assert.ok(appSrc.includes("const playDrawerTransition =") && appSrc.includes("function playDesktopDrawerClose(") && appSrc.includes("function runDesktopDrawerGlide("), "desktop drawer open/close restores runDesktopDrawerGlide with CSS fallback");
 
 // 1c) Minimalist sticky-note header (小本本 + date + ×) + section-1 inline slash toggle 话题 / 书签
 assert.ok(!htmlSrc.includes('id="collie-threads-btn"'), "drops duplicate top-bar 话题线 button");

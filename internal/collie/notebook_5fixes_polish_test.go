@@ -582,10 +582,10 @@ async function runSuite(label, src) {
 
   assert.equal(cardByTitle("独立隐身话题"), "", label + ": a worker topic without a conversation stays out of Topics");
   assert.equal(cardByTitle("独立无子行任务"), "", label + ": a standalone worker stays out of Topics");
-  assert.ok(!html.includes("data-th-worker=") && !html.includes("np-task-ring"), label + ": progress adds a read-only tail only");
+  assert.ok(html.includes("data-th-worker=") && html.includes("np-task-ring"), label + ": running topics restore live worker sub-row and task progress ring");
 
   const cTaskRun = cardByTitle("任务带在跑");
-  assert.ok(cTaskRun.includes(">2/4<") && cTaskRun.includes('class="th-pop-dot is-worker"'), label + ": running conversation shows 2/4 progress and one activity indicator");
+  assert.ok(cTaskRun.includes(">2/4<") && cTaskRun.includes("is-worker") && cTaskRun.includes("np-task-ring") && cTaskRun.includes("th-wk-sub"), label + ": running task conversation shows 2/4 progress, progress ring, and live worker sub-row");
   assert.ok(cardByTitle("纯在跑话题").includes('class="th-pop-dot is-worker"'), label + ": running conversation without progress keeps its activity indicator");
   assert.ok(cardByTitle("静态已完成3/3").includes(">3/3<"), label + ": completed task shows 3/3 progress");
 

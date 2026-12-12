@@ -625,8 +625,8 @@ async function runSuite(label, appSrc) {
   );
   const qualityProgress = ">1/2<";
   assert.ok(
-    tkRowOf("tk-run").includes('class="th-pop-dot is-worker"') && tkRowOf("tk-run").includes(qualityProgress),
-    label + ": active fused task renders lively monochrome worker spinner with a read-only progress cue: " + tkRowOf("tk-run"),
+    tkRowOf("tk-run").includes('np-task-compact-dot is-worker"') && tkRowOf("tk-run").includes("np-task-ring") && tkRowOf("tk-run").includes(qualityProgress),
+    label + ": active fused task renders task progress ring with compact worker dot and read-only progress cue: " + tkRowOf("tk-run"),
   );
   assert.equal(tkRowOf("tk-idle"), "", label + ": unlinked standalone idle task file is omitted from Topics");
   assert.equal(tkRowOf("tk-stuck-solo"), "", label + ": unlinked standalone task file without topic is omitted from Topics");

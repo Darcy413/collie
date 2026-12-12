@@ -25,7 +25,7 @@ func (sp *Super) queueNotifyLocked(role, text, tone string, re *Quote, check boo
 
 func (sp *Super) queueNotifyWithOriginLocked(role, text, tone string, re *Quote, check, externalOrigin bool, opts ...string) bool {
 	hasFeishuWS := sp.feishu != nil && sp.feishu.CanSendFallback()
-	if sp.st.Settings.NotifyWebhook == "" && !hasFeishuWS {
+	if sp.st.Settings.NotifyWebhook == "" && !sp.st.Settings.NotifyLark && !hasFeishuWS {
 		return false
 	}
 	if sp.st.Settings.NotifyLevel == "quiet" && role == "collie" && len(opts) == 0 && !check && !externalOrigin {
@@ -359,7 +359,7 @@ func (sp *Super) sendNotifications() {
 		sp.mu.Unlock()
 		return
 	}
-	url := sp.st.Settings.NotifyWebhook
+	url, toLark := sp.st.Settings.NotifyWebhook, sp.st.Settings.NotifyLark
 	alwaysNotify := sp.st.Settings.AlwaysNotify
 	looking := time.Since(sp.seenAt) < 75*time.Second
 	seenURL := sp.seenURL
@@ -392,6 +392,10 @@ func (sp *Super) sendNotifications() {
 			if err := feishuWS.SendNotices(context.Background(), pending, link); err != nil {
 				log.Printf("notify feishu ws: %v", err)
 			}
+		}
+	} else if toLark {
+		if err := larkSend(notices, link); err != nil {
+			log.Printf("notify lark: %v", err)
 		}
 	}
 	if url == "" {
@@ -1000,12 +1004,12 @@ func isHiddenMainEntry(e *Entry) bool {
 	if e.Ref == routerName && e.Tone == "info" && e.Role != "user" && e.Role != "collie" {
 		return true
 	}
-	if e.Role == "event" && e.Ref != "" && e.Ref != routerName &&
+	if e.Role == "event" && e.Ref != "" && e.Ref != routerName && !isPeerEventRef(e.Ref) &&
 		(e.Tone == "done" || e.Tone == "info" || e.Tone == "blocked") &&
 		searchWorkerChatterRe.MatchString(e.Text) {
 		return true
 	}
-	if e.Role == "event" && e.Ref != "" && e.Ref != routerName &&
+	if e.Role == "event" && e.Ref != "" && e.Ref != routerName && !isPeerEventRef(e.Ref) &&
 		e.Tone == "error" && workerErrorChatterRe.MatchString(e.Text) {
 		return true
 	}

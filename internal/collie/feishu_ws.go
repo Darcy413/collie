@@ -382,7 +382,7 @@ func (f *FeishuAdapter) ownerDisplayName() string {
 	if name := sanitizeFeishuOwnerName(cached); name != "" {
 		return name
 	}
-	return ""
+	return sanitizeFeishuOwnerName(lark.cachedWho())
 }
 
 func (f *FeishuAdapter) ExtraView() map[string]any {
