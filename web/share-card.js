@@ -71,6 +71,10 @@
       "share.anonUser": "提问者 · 已匿名",
       "share.badgeSingle": "单条摘录",
       "share.badgeMulti": "对话摘录",
+      "share.qSeal": "问",
+      "share.aTag": "答",
+      "share.modeQA": "问答",
+      "share.modeExcerpt": "摘录",
       "share.defaultTopic": "对话摘录",
       "share.imageChip": "图片 · {name}",
       "share.imageLabel": "图片",
@@ -139,6 +143,10 @@
       "share.anonUser": "Anonymous",
       "share.badgeSingle": "Excerpt",
       "share.badgeMulti": "Thread excerpt",
+      "share.qSeal": "Q",
+      "share.aTag": "A",
+      "share.modeQA": "Q&A",
+      "share.modeExcerpt": "Excerpt",
       "share.defaultTopic": "Conversation",
       "share.imageChip": "Image · {name}",
       "share.imageLabel": "Image",
@@ -518,111 +526,172 @@
   }
 
   /* ──────────────────────────────────────────────────────────────────────────
-     2. Calibrated 6 Coats × Light / Dark Palettes (mirrors 00-tokens-layout.css)
+     2. Calibrated 6 Coats × Light / Dark Swiss Broadsheet Palettes
+        All text, muted, accent, status, code-ln & QR contrasts strictly ≥ 4.5:1.
      ────────────────────────────────────────────────────────────────────────── */
   const PALETTE_PRESETS = {
     "border-collie": {
       light: {
-        bg: "#ffffff", bg2: "#f7f7f6", bg3: "#efefed", stageBg: "#f3f3f1", cardBg: "#ffffff",
-        line: "#e9e9e6", line2: "#dcdcd8", fg: "#111111", fg2: "#55554f", fg3: "#8e8e88",
-        accent: "#111111", onAccent: "#ffffff", humanBg: "#111111", humanFg: "#f7f7f5",
-        ok: "#15803d", attn: "#9e4908", danger: "#b42318", codeBg: "#f6f6f5", codeHead: "#efeff2",
-        codeFg: "#1f2328", codeLn: "#9b9b94", redactBg: "#e5e5e1", redactFg: "#6b6b64",
+        bg: "#f7f5f0", bg2: "#efeae0", bg3: "#e6e0d4", stageBg: "#ebe8e0", cardBg: "#f7f5f0",
+        tableHead: "#f1ede4",
+        codePillBg: "#eeeae0", codePillBorder: "#d4cec1", codePillFg: "#1d1c1a", codePillRadius: 2,
+        ruleStrong: "#191816", ruleMid: "#8e897f", line: "#d8d3c8", line2: "#bfb9ac",
+        fg: "#141413", fg2: "#44423d", fg3: "#646159",
+        accent: "#b8332a", onAccent: "#fcfbf8",
+        ok: "#1d6a42", attn: "#9a4708", danger: "#b8332a",
+        codeBg: "#f1ede4", codeHead: "#e8e3d8", codeFg: "#1f1e1b", codeLn: "#635f57",
+        redactBg: "#e5e0d4", redactFg: "#524f47",
+        qrBg: "#fcfbf8", qrFg: "#141413", qrBorder: "#191816",
       },
       dark: {
-        bg: "#111113", bg2: "#151518", bg3: "#1b1b1f", stageBg: "#0c0c0e", cardBg: "#141417",
-        line: "#26262b", line2: "#34343b", fg: "#ededeb", fg2: "#a8a8a3", fg3: "#858580",
-        accent: "#dcdcd9", onAccent: "#111113", humanBg: "#25252a", humanFg: "#ededeb",
-        ok: "#58c285", attn: "#e0a258", danger: "#e38c85", codeBg: "#161619", codeHead: "#1e1e23",
-        codeFg: "#e0e0da", codeLn: "#6a6a66", redactBg: "#242429", redactFg: "#90908a",
+        bg: "#111113", bg2: "#1a1a1e", bg3: "#232329", stageBg: "#09090b", cardBg: "#111113",
+        tableHead: "#1a1a1e",
+        codePillBg: "#212127", codePillBorder: "#363640", codePillFg: "#efece4", codePillRadius: 2,
+        ruleStrong: "#d8d4cb", ruleMid: "#5b5853", line: "#2a2a31", line2: "#3d3d46",
+        fg: "#efece4", fg2: "#b6b2a8", fg3: "#918d84",
+        accent: "#d96255", onAccent: "#111113",
+        ok: "#62bf89", attn: "#e3a352", danger: "#e06c60",
+        codeBg: "#18181c", codeHead: "#212127", codeFg: "#e7e4dc", codeLn: "#949087",
+        redactBg: "#232329", redactFg: "#a6a298",
+        qrBg: "#c6c2b8", qrFg: "#111113", qrBorder: "#4e4c48",
       },
     },
     shiba: {
       light: {
-        bg: "#faf4e8", bg2: "#f2e9d8", bg3: "#e9dec9", stageBg: "#efe6d4", cardBg: "#fdfaf2",
-        line: "#e4d8c3", line2: "#d0bf9f", fg: "#281f17", fg2: "#5c4d3e", fg3: "#705f4f",
-        accent: "#9e441f", onAccent: "#fffbf7", humanBg: "#423024", humanFg: "#fcf8f0",
-        ok: "#2f6b48", attn: "#a44127", danger: "#b42318", codeBg: "#efe6d4", codeHead: "#e6dac4",
-        codeFg: "#382a1f", codeLn: "#857462", redactBg: "#e5dac5", redactFg: "#6c5b4a",
+        bg: "#f9f3e6", bg2: "#f0e7d4", bg3: "#e7ddc8", stageBg: "#ede4d2", cardBg: "#f9f3e6",
+        tableHead: "#f2ead9",
+        codePillBg: "#eee4d0", codePillBorder: "#d3c4a9", codePillFg: "#241c15", codePillRadius: 2,
+        ruleStrong: "#281f17", ruleMid: "#8e7d69", line: "#ded2bc", line2: "#c7b698",
+        fg: "#241c15", fg2: "#524436", fg3: "#6b5a49",
+        accent: "#9e441f", onAccent: "#fffbf7",
+        ok: "#246642", attn: "#9a4218", danger: "#b42318",
+        codeBg: "#f2ead9", codeHead: "#e7ddc8", codeFg: "#2c2118", codeLn: "#665645",
+        redactBg: "#e4d8c1", redactFg: "#544535",
+        qrBg: "#fcf9f1", qrFg: "#241c15", qrBorder: "#281f17",
       },
       dark: {
-        bg: "#1c1713", bg2: "#241e19", bg3: "#2c251f", stageBg: "#15110e", cardBg: "#201a15",
-        line: "#332b24", line2: "#463b31", fg: "#f1e9dc", fg2: "#b9ab9b", fg3: "#988a7a",
-        accent: "#d88354", onAccent: "#1b130e", humanBg: "#352b23", humanFg: "#f6efe4",
-        ok: "#6eb588", attn: "#e0886b", danger: "#e38c85", codeBg: "#201a15", codeHead: "#29221c",
-        codeFg: "#e9dfce", codeLn: "#7b6e60", redactBg: "#302821", redactFg: "#9c8e7e",
+        bg: "#181410", bg2: "#221c17", bg3: "#2b241e", stageBg: "#110e0b", cardBg: "#181410",
+        tableHead: "#221c17",
+        codePillBg: "#2a231d", codePillBorder: "#43382e", codePillFg: "#f1e9dc", codePillRadius: 2,
+        ruleStrong: "#ded4c5", ruleMid: "#6b5e50", line: "#312922", line2: "#463b31",
+        fg: "#f1e9dc", fg2: "#bfb1a0", fg3: "#9c8d7c",
+        accent: "#d88354", onAccent: "#181410",
+        ok: "#6eb588", attn: "#e3a054", danger: "#e3827a",
+        codeBg: "#1f1a15", codeHead: "#29221c", codeFg: "#e9dfce", codeLn: "#9b8c7b",
+        redactBg: "#2d251e", redactFg: "#b0a18f",
+        qrBg: "#ccc2b2", qrFg: "#181410", qrBorder: "#56493d",
       },
     },
     husky: {
       light: {
-        bg: "#f4f7fa", bg2: "#ebf0f6", bg3: "#e2e9f2", stageBg: "#e7eef5", cardBg: "#fbfdff",
-        line: "#dce4ee", line2: "#c3d0df", fg: "#151e29", fg2: "#475567", fg3: "#5a6a7e",
-        accent: "#335982", onAccent: "#f9fbfe", humanBg: "#233144", humanFg: "#f5f8fc",
-        ok: "#256a57", attn: "#9e4908", danger: "#b42318", codeBg: "#ebf0f6", codeHead: "#e1e8f1",
-        codeFg: "#1f2e40", codeLn: "#748499", redactBg: "#dbe4ef", redactFg: "#546478",
+        bg: "#f3f6fa", bg2: "#e8eff6", bg3: "#dfe7f1", stageBg: "#e6edf5", cardBg: "#f3f6fa",
+        tableHead: "#ebf1f7",
+        codePillBg: "#e6edf5", codePillBorder: "#c5d3e3", codePillFg: "#141d27", codePillRadius: 2,
+        ruleStrong: "#172230", ruleMid: "#7d8ea3", line: "#d4dfec", line2: "#b9c8da",
+        fg: "#141d27", fg2: "#404f61", fg3: "#56667a",
+        accent: "#2c547e", onAccent: "#f9fbfe",
+        ok: "#1e6652", attn: "#9a4708", danger: "#b42318",
+        codeBg: "#ebf1f7", codeHead: "#dfe7f1", codeFg: "#1b2736", codeLn: "#536377",
+        redactBg: "#dae3ee", redactFg: "#455568",
+        qrBg: "#fafcff", qrFg: "#141d27", qrBorder: "#172230",
       },
       dark: {
-        bg: "#11161d", bg2: "#171e28", bg3: "#1e2734", stageBg: "#0c1016", cardBg: "#141a23",
-        line: "#242e3c", line2: "#344356", fg: "#eaf0f7", fg2: "#a4b3c4", fg3: "#8596aa",
-        accent: "#7ba6d4", onAccent: "#0f151d", humanBg: "#212c3b", humanFg: "#eff4fa",
-        ok: "#63b49c", attn: "#e0a258", danger: "#e38c85", codeBg: "#151b24", codeHead: "#1c2430",
-        codeFg: "#dce6f2", codeLn: "#6a7b8f", redactBg: "#222c3a", redactFg: "#8798ac",
+        bg: "#10151c", bg2: "#18202b", bg3: "#202a38", stageBg: "#0a0e13", cardBg: "#10151c",
+        tableHead: "#18202b",
+        codePillBg: "#202a38", codePillBorder: "#344459", codePillFg: "#eaf0f7", codePillRadius: 2,
+        ruleStrong: "#cfd9e6", ruleMid: "#53647a", line: "#242f3e", line2: "#35455b",
+        fg: "#eaf0f7", fg2: "#aab9ca", fg3: "#8a9bae",
+        accent: "#7ba6d4", onAccent: "#10151c",
+        ok: "#63b49c", attn: "#e3a352", danger: "#e3827a",
+        codeBg: "#161d27", codeHead: "#202a38", codeFg: "#dce6f2", codeLn: "#8c9db0",
+        redactBg: "#222c3a", redactFg: "#9fb0c4",
+        qrBg: "#bec8d4", qrFg: "#10151c", qrBorder: "#45556b",
       },
     },
     "russian-blue": {
       light: {
-        bg: "#f3f6f6", bg2: "#e9efef", bg3: "#e0e8e8", stageBg: "#e6eded", cardBg: "#fafcfc",
-        line: "#d9e2e2", line2: "#c1cfcf", fg: "#15201f", fg2: "#465756", fg3: "#586b6a",
-        accent: "#31615c", onAccent: "#f8fcfb", humanBg: "#233332", humanFg: "#f4f8f8",
-        ok: "#286b50", attn: "#9e4908", danger: "#b42318", codeBg: "#e9efef", codeHead: "#dfe7e7",
-        codeFg: "#1e302e", codeLn: "#728584", redactBg: "#d9e3e3", redactFg: "#516463",
+        bg: "#f2f6f5", bg2: "#e6eeee", bg3: "#dde6e6", stageBg: "#e4eceb", cardBg: "#f2f6f5",
+        tableHead: "#e9f0ef",
+        codePillBg: "#e4eceb", codePillBorder: "#c1d1d0", codePillFg: "#141f1e", codePillRadius: 2,
+        ruleStrong: "#162423", ruleMid: "#798f8e", line: "#d1dedd", line2: "#b6c8c7",
+        fg: "#141f1e", fg2: "#3e5150", fg3: "#536665",
+        accent: "#285b56", onAccent: "#f8fcfb",
+        ok: "#20674b", attn: "#9a4708", danger: "#b42318",
+        codeBg: "#e9f0ef", codeHead: "#dde6e6", codeFg: "#1a2a28", codeLn: "#506362",
+        redactBg: "#d7e2e1", redactFg: "#425554",
+        qrBg: "#f9fcfc", qrFg: "#141f1e", qrBorder: "#162423",
       },
       dark: {
-        bg: "#111616", bg2: "#181f1f", bg3: "#1f2828", stageBg: "#0c1010", cardBg: "#151c1c",
-        line: "#253030", line2: "#364646", fg: "#e9f1f1", fg2: "#a2b4b3", fg3: "#849897",
-        accent: "#79b0a9", onAccent: "#0f1616", humanBg: "#222e2e", humanFg: "#eff6f6",
-        ok: "#66b593", attn: "#e0a258", danger: "#e38c85", codeBg: "#151c1c", codeHead: "#1c2525",
-        codeFg: "#dae8e7", codeLn: "#697d7c", redactBg: "#222d2d", redactFg: "#869a99",
+        bg: "#101515", bg2: "#182121", bg3: "#202b2b", stageBg: "#0a0e0e", cardBg: "#101515",
+        tableHead: "#182121",
+        codePillBg: "#202b2b", codePillBorder: "#354747", codePillFg: "#e9f1f1", codePillRadius: 2,
+        ruleStrong: "#cedbdb", ruleMid: "#516666", line: "#243030", line2: "#364848",
+        fg: "#e9f1f1", fg2: "#a7b9b8", fg3: "#879b9a",
+        accent: "#79b0a9", onAccent: "#101515",
+        ok: "#66b593", attn: "#e3a352", danger: "#e3827a",
+        codeBg: "#161e1e", codeHead: "#202b2b", codeFg: "#dae8e7", codeLn: "#8a9e9d",
+        redactBg: "#222d2d", redactFg: "#9db1b0",
+        qrBg: "#bec9c8", qrFg: "#101515", qrBorder: "#455959",
       },
     },
     ragdoll: {
       light: {
-        bg: "#f8f7fb", bg2: "#efedf5", bg3: "#e7e4f0", stageBg: "#ece9f4", cardBg: "#fdfcfe",
-        line: "#e3dfee", line2: "#cfc9df", fg: "#1c1926", fg2: "#514c63", fg3: "#66607a",
-        accent: "#58507d", onAccent: "#fcfbfe", humanBg: "#322d42", humanFg: "#f8f7fc",
-        ok: "#286b5b", attn: "#9e4908", danger: "#b42318", codeBg: "#eeebf5", codeHead: "#e4e0ef",
-        codeFg: "#2b263b", codeLn: "#7d7792", redactBg: "#e1dceb", redactFg: "#5e5872",
+        bg: "#f7f5fa", bg2: "#edeaf4", bg3: "#e5e0ef", stageBg: "#eae6f2", cardBg: "#f7f5fa",
+        tableHead: "#f0edf6",
+        codePillBg: "#ebe7f2", codePillBorder: "#cfc7de", codePillFg: "#1b1824", codePillRadius: 2,
+        ruleStrong: "#201c2b", ruleMid: "#87809c", line: "#dcd7e8", line2: "#c3bbd4",
+        fg: "#1b1824", fg2: "#4b465d", fg3: "#625c76",
+        accent: "#544b79", onAccent: "#fcfbfe",
+        ok: "#226655", attn: "#9a4708", danger: "#b42318",
+        codeBg: "#f0edf6", codeHead: "#e5e0ef", codeFg: "#231f30", codeLn: "#5f5973",
+        redactBg: "#e0daea", redactFg: "#4e4861",
+        qrBg: "#fcfbfe", qrFg: "#1b1824", qrBorder: "#201c2b",
       },
       dark: {
-        bg: "#14131b", bg2: "#1c1a25", bg3: "#242130", stageBg: "#0f0e14", cardBg: "#181621",
-        line: "#2a2737", line2: "#3c384e", fg: "#efecf6", fg2: "#ada7c0", fg3: "#857f9b",
-        accent: "#a399ce", onAccent: "#14121c", humanBg: "#282536", humanFg: "#f3f1f9",
-        ok: "#65b6a2", attn: "#e0a258", danger: "#e38c85", codeBg: "#15131d", codeHead: "#221f2d",
-        codeFg: "#e2ddf0", codeLn: "#736d89", redactBg: "#282436", redactFg: "#8f89a6",
+        bg: "#13121a", bg2: "#1d1b27", bg3: "#262333", stageBg: "#0d0c12", cardBg: "#13121a",
+        tableHead: "#1d1b27",
+        codePillBg: "#262333", codePillBorder: "#3e3952", codePillFg: "#efecf6", codePillRadius: 2,
+        ruleStrong: "#d6d1e3", ruleMid: "#5d5773", line: "#2b2838", line2: "#3f3a52",
+        fg: "#efecf6", fg2: "#b2acc4", fg3: "#928ca6",
+        accent: "#a399ce", onAccent: "#13121a",
+        ok: "#65b6a2", attn: "#e3a352", danger: "#e3827a",
+        codeBg: "#1a1824", codeHead: "#252232", codeFg: "#e2ddf0", codeLn: "#948ea8",
+        redactBg: "#282436", redactFg: "#a6a0bc",
+        qrBg: "#c6c2d1", qrFg: "#13121a", qrBorder: "#4c4761",
       },
     },
     "black-cat": {
       light: {
-        bg: "#f7f7f8", bg2: "#eeeef0", bg3: "#e5e5e8", stageBg: "#ebebee", cardBg: "#fcfcfd",
-        line: "#e1e1e5", line2: "#ccccd2", fg: "#121215", fg2: "#4a4a52", fg3: "#62626c",
-        accent: "#8f6008", onAccent: "#fffdf8", humanBg: "#161619", humanFg: "#f8f8fa",
-        ok: "#25694b", attn: "#8f6008", danger: "#b42318", codeBg: "#ececf0", codeHead: "#e2e2e7",
-        codeFg: "#202026", codeLn: "#787884", redactBg: "#dfdfe4", redactFg: "#595962",
+        bg: "#f5f5f7", bg2: "#eaeaf0", bg3: "#e3e3e9", stageBg: "#e8e8ee", cardBg: "#f5f5f7",
+        tableHead: "#eeeef2",
+        codePillBg: "#e8e8ee", codePillBorder: "#cccdd6", codePillFg: "#121215", codePillRadius: 2,
+        ruleStrong: "#141418", ruleMid: "#82828e", line: "#d8d8e0", line2: "#bebec9",
+        fg: "#121215", fg2: "#44444d", fg3: "#5d5d67",
+        accent: "#8c5c05", onAccent: "#fffdf8",
+        ok: "#1f6647", attn: "#8c5c05", danger: "#b42318",
+        codeBg: "#eeeef2", codeHead: "#e3e3e9", codeFg: "#1b1b21", codeLn: "#5b5b65",
+        redactBg: "#dedee5", redactFg: "#4b4b54",
+        qrBg: "#fcfcfd", qrFg: "#121215", qrBorder: "#141418",
       },
       dark: {
-        bg: "#0d0d0f", bg2: "#151518", bg3: "#1c1c21", stageBg: "#08080a", cardBg: "#121216",
-        line: "#232329", line2: "#36363f", fg: "#f3f3f1", fg2: "#afafb5", fg3: "#83838c",
-        accent: "#dda642", onAccent: "#100d07", humanBg: "#202026", humanFg: "#f5f5f3",
-        ok: "#64b58d", attn: "#dda642", danger: "#e38c85", codeBg: "#0f0f13", codeHead: "#1b1b20",
-        codeFg: "#e6e6e2", codeLn: "#71717a", redactBg: "#23232a", redactFg: "#909098",
+        bg: "#0e0e10", bg2: "#18181c", bg3: "#212127", stageBg: "#070709", cardBg: "#0e0e10",
+        tableHead: "#18181c",
+        codePillBg: "#212127", codePillBorder: "#373742", codePillFg: "#f2f2ee", codePillRadius: 2,
+        ruleStrong: "#d6d6dc", ruleMid: "#5b5b66", line: "#27272e", line2: "#3b3b46",
+        fg: "#f2f2ee", fg2: "#b4b4ba", fg3: "#909099",
+        accent: "#dda642", onAccent: "#0e0e10",
+        ok: "#64b58d", attn: "#dda642", danger: "#e3827a",
+        codeBg: "#151519", codeHead: "#202026", codeFg: "#e6e6e2", codeLn: "#92929b",
+        redactBg: "#23232a", redactFg: "#a4a4ad",
+        qrBg: "#c5c5cb", qrFg: "#0e0e10", qrBorder: "#4a4a55",
       },
     },
   };
 
   const FONT_STACKS = {
-    sans: '-apple-system, BlinkMacSystemFont, "Inter", "PingFang SC", "Hiragino Sans GB", "Segoe UI", sans-serif',
+    sans: '-apple-system, BlinkMacSystemFont, "Inter", "PingFang SC", "Noto Sans CJK SC", "Hiragino Sans GB", "Segoe UI", sans-serif',
     serif: 'ui-serif, Georgia, "Songti SC", "STSong", "Noto Serif CJK SC", "Source Han Serif SC", serif',
-    mono: '"SF Mono", "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace',
+    mono: '"SF Mono", "JetBrains Mono", "Noto Sans Mono", ui-monospace, Menlo, Consolas, monospace',
   };
 
   function getActiveAppearance() {
@@ -637,47 +706,9 @@
     return { theme: isDark ? "dark" : "light", isDark, coat, fontKey };
   }
 
-  function isConcreteColor(v) {
-    const s = String(v || "").trim();
-    if (!s || s.includes("var(") || s.includes("color-mix(")) return false;
-    return /^(?:#[0-9a-f]{3,8}|rgba?\([^)]+\)|hsla?\([^)]+\))$/i.test(s);
-  }
-
   function resolvePalette() {
     const app = getActiveAppearance();
     const base = Object.assign({}, PALETTE_PRESETS[app.coat][app.theme]);
-    if (typeof getComputedStyle === "function" && typeof document !== "undefined" && document.documentElement) {
-      try {
-        const cs = getComputedStyle(document.documentElement);
-        const pick = (cssVar, key) => {
-          const val = cs.getPropertyValue(cssVar)?.trim();
-          if (isConcreteColor(val)) base[key] = val;
-        };
-        pick("--bg", "bg");
-        pick("--bg-2", "bg2");
-        pick("--bg-3", "bg3");
-        pick("--sc-stage-bg", "stageBg");
-        pick("--sc-card-bg", "cardBg");
-        pick("--line", "line");
-        pick("--line-2", "line2");
-        pick("--fg", "fg");
-        pick("--fg-2", "fg2");
-        pick("--fg-3", "fg3");
-        pick("--accent", "accent");
-        pick("--on-accent", "onAccent");
-        pick("--user-bubble-bg", "humanBg");
-        pick("--user-bubble-fg", "humanFg");
-        pick("--ok", "ok");
-        pick("--attn", "attn");
-        pick("--danger", "danger");
-        pick("--code-bg", "codeBg");
-        pick("--code-head", "codeHead");
-        pick("--code-fg", "codeFg");
-        pick("--code-ln", "codeLn");
-        pick("--sc-redact-bg", "redactBg");
-        pick("--sc-redact-fg", "redactFg");
-      } catch {}
-    }
     base.theme = app.theme;
     base.isDark = app.isDark;
     base.coat = app.coat;
@@ -2120,6 +2151,32 @@
     return `${hh}:${mm}`;
   }
 
+  function formatDateDot(rawAt) {
+    if (!rawAt) return "";
+    const d = new Date(rawAt);
+    if (Number.isNaN(d.getTime())) return "";
+    const yyyy = String(d.getFullYear());
+    const mm = String(d.getMonth() + 1).padStart(2, "0");
+    const dd = String(d.getDate()).padStart(2, "0");
+    return `${yyyy}.${mm}.${dd}`;
+  }
+
+  function isShortExcerptModel(model) {
+    if (!model || !Array.isArray(model.messages) || model.messages.length !== 1) return false;
+    const m = model.messages[0];
+    if (!m || m.role !== "collie") return false;
+    if (!Array.isArray(m.blocks) || m.blocks.length === 0 || m.blocks.length > 2) return false;
+    if (!m.blocks.every((b) => b.type === "paragraph" || b.type === "quote")) return false;
+    let totalLineBreaks = 0;
+    let charCount = 0;
+    for (const b of m.blocks) {
+      const plain = plainInlineText(b.text, !!model.sanitize);
+      totalLineBreaks += plain.split("\n").length - 1;
+      charCount += plain.replace(/\s+/g, "").length;
+    }
+    return charCount > 0 && charCount <= 140 && totalLineBreaks <= 3;
+  }
+
   function snippetOf(entry) {
     const split = entry?.role === "user" ? stripUserAttachHeader(entry?.text || "") : null;
     const raw = split ? split.body : String(entry?.text || "");
@@ -2347,18 +2404,27 @@
       messages.push({
         id: eid,
         role: e.role === "user" ? "user" : "collie",
+        at: e.at || "",
+        date: formatDateDot(e.at),
         time: formatHHMM(e.at),
         blocks: parseMessageBlocks(e, `m${eid}`),
       });
     }
     if (!messages.length) return null;
 
-    const firstTime = messages.find((m) => m.time)?.time || "";
+    const shortMode = isShortExcerptModel({ messages, sanitize: !!opts.sanitize });
+    const hasUser = messages.some((m) => m.role === "user");
+    const hasCollie = messages.some((m) => m.role === "collie");
+    const modeTag = (hasUser && hasCollie)
+      ? tr("share.modeQA", "问答")
+      : tr("share.modeExcerpt", "摘录");
+    const firstDated = messages.find((m) => m.date || m.time) || null;
     const metaParts = [];
-    if (!opts.hideUser && firstTime) metaParts.push(firstTime);
-    metaParts.push(messages.length > 1
-      ? tr("share.multiCount", "已连选 {n} 条", { n: messages.length })
-      : tr("share.badgeSingle", "单条摘录"));
+    if (!opts.hideUser && firstDated) {
+      if (firstDated.date) metaParts.push(firstDated.date);
+      if (firstDated.time) metaParts.push(firstDated.time);
+    }
+    metaParts.push(modeTag);
 
     return {
       topic: bundle.topic,
@@ -2369,6 +2435,9 @@
       sanitize: !!opts.sanitize,
       showStamp: !!opts.showStamp,
       contextMode: mode,
+      shortMode,
+      hasUser,
+      hasCollie,
       redactedIds: opts.redactedIds || new Set(),
       eyebrowMeta: metaParts.join(" · "),
       messages,
@@ -2445,8 +2514,11 @@
             return `<li class="sc-step is-${esc(st.status)}"><span class="sc-step-node" aria-hidden="true">${icon}</span><div${rCls("sc-step-body", st.rid, allowRedact)}><span class="sc-step-title">${renderInlineHtml(st.title, model.sanitize)}</span>${notePart}</div></li>`;
           }).join("")}</ol>`;
         } else if (b.type === "list") {
-          out += `<ul class="sc-list">${b.items.map((it) => `
-            <li class="sc-list-item"><span class="sc-list-marker" aria-hidden="true">${esc(it.marker)}</span><div${rAttrs(it.rid, allowRedact)}>${renderInlineHtml(it.text, model.sanitize)}</div></li>`).join("")}</ul>`;
+          out += `<ul class="sc-list">${b.items.map((it) => (
+            it.marker === "•"
+              ? `<li class="sc-list-item"><span class="sc-list-marker is-sq" aria-hidden="true"></span><div${rAttrs(it.rid, allowRedact)}>${renderInlineHtml(it.text, model.sanitize)}</div></li>`
+              : `<li class="sc-list-item"><span class="sc-list-marker" aria-hidden="true">${esc(it.marker)}</span><div${rAttrs(it.rid, allowRedact)}>${renderInlineHtml(it.text, model.sanitize)}</div></li>`
+          )).join("")}</ul>`;
         } else if (b.type === "code") {
           const langDisplay = model.sanitize && isSensitiveInlineCode(b.lang) ? "code · •••" : b.lang;
           out += `<div class="sc-code">
@@ -2471,64 +2543,71 @@
       return out;
     };
 
+    const shortMode = model.shortMode !== undefined ? !!model.shortMode : isShortExcerptModel(model);
+    const hasUser = model.hasUser !== undefined ? !!model.hasUser : model.messages.some((m) => m.role === "user");
+    const qSeal = tr("share.qSeal", "问");
+    const aTag = tr("share.aTag", "答");
+
     let html = "";
     if (model.showEyebrow) {
-      const countPill = model.messages.length > 2
-        ? `<span class="sc-count-pill">${esc(tr("share.multiCount", "已连选 {n} 条", { n: model.messages.length }))}</span>`
-        : "";
       html += `<div class="sc-eyebrow">
         <span class="sc-topic">
           <span class="sc-topic-hash" aria-hidden="true">#</span>
           <span${rCls("sc-topic-txt", "topic")}>${renderInlineHtml(model.topic, model.sanitize)}</span>
-          ${countPill}
         </span>
         <span class="sc-eyebrow-meta">${esc(model.eyebrowMeta)}</span>
       </div>`;
     }
 
-    html += `<div class="sc-turns">`;
-    let prevRole = "";
-    for (let mi = 0; mi < model.messages.length; mi++) {
-      const m = model.messages[mi];
-      if (mi > 0 && prevRole === "collie" && m.role === "user") {
-        html += `<div class="sc-turn-sep" aria-hidden="true"></div>`;
+    if (shortMode) {
+      const m = model.messages[0];
+      const pullHtml = m.blocks.map((b) => (
+        `<p${rCls("sc-pullquote-txt", b.rid)}>${renderInlineHtml(b.text, model.sanitize).replace(/\n/g, "<br>")}</p>`
+      )).join("");
+      html += `<div class="sc-pullquote">
+        <span class="sc-pullquote-bar" aria-hidden="true"></span>
+        <div class="sc-pullquote-body">${pullHtml}</div>
+        <div class="sc-pullquote-attr"><span class="sc-pullquote-dash" aria-hidden="true"></span><span>${esc(model.assistantName)}</span></div>
+      </div>`;
+    } else {
+      html += `<div class="sc-turns">`;
+      let prevRole = "";
+      for (let mi = 0; mi < model.messages.length; mi++) {
+        const m = model.messages[mi];
+        if (mi > 0 && prevRole === "collie" && m.role === "user") {
+          html += `<div class="sc-turn-sep" aria-hidden="true"></div>`;
+        }
+        if (m.role === "user") {
+          const singleBlock = m.blocks.length === 1;
+          const qBody = m.blocks.map((b) => {
+            if (b.type === "attach") {
+              const label = formatUserAttachLabel(b);
+              return `<p${rCls("sc-q-p sc-q-attach", b.rid)}>${esc(label)}</p>`;
+            }
+            return `<p${rCls("sc-q-p", b.rid)}>${renderInlineHtml(b.text, model.sanitize).replace(/\n/g, "<br>")}</p>`;
+          }).join("");
+          html += `<div class="sc-turn-user${singleBlock ? " is-single" : ""}">
+            <span class="sc-q-seal" aria-hidden="true">${esc(qSeal)}</span>
+            <div class="sc-q-body">${qBody}</div>
+          </div>`;
+        } else {
+          const showAiHead = prevRole !== "collie";
+          const blocksHtml = renderAiBlocksHtml(m.blocks, true);
+          html += `<div class="sc-turn-ai">
+            ${showAiHead ? `<div class="sc-ai-head">
+              <span class="sc-ai-who">
+                <span class="sc-ai-avatar">${COLLIE_SVG}</span>
+                <span class="sc-ai-name">${esc(model.assistantName)}</span>
+                ${hasUser ? `<span class="sc-ai-dot" aria-hidden="true">·</span><span class="sc-ai-role">${esc(aTag)}</span>` : ""}
+              </span>
+            </div>` : ""}
+            ${blocksHtml}
+          </div>`;
+        }
+        prevRole = m.role;
       }
-      if (m.role === "user") {
-        const timePart = !model.hideUser && m.time ? `<span>·</span><span class="sc-mono">${esc(m.time)}</span>` : "";
-        const singleBlock = m.blocks.length === 1;
-        const bubbleBody = m.blocks.map((b) => {
-          if (b.type === "attach") {
-            const label = formatUserAttachLabel(b);
-            return singleBlock
-              ? `<span>${esc(label)}</span>`
-              : `<span${rCls("sc-user-p", b.rid)}>${esc(label)}</span>`;
-          }
-          return singleBlock
-            ? `<p class="sc-user-p">${renderInlineHtml(b.text, model.sanitize)}</p>`
-            : `<p${rCls("sc-user-p", b.rid)}>${renderInlineHtml(b.text, model.sanitize)}</p>`;
-        }).join("");
-        const bubbleAttr = singleBlock ? rCls("sc-user-bubble", m.blocks[0].rid) : ` class="sc-user-bubble"`;
-        html += `<div class="sc-turn-user">
-          <div class="sc-user-meta"><span>${esc(model.userLabel)}</span>${timePart}</div>
-          <div${bubbleAttr}>${bubbleBody}</div>
-        </div>`;
-      } else {
-        const showAiHead = prevRole !== "collie";
-        const badgeText = !model.hideUser && m.time
-          ? m.time
-          : (model.messages.length > 1 ? tr("share.badgeMulti", "对话摘录") : tr("share.badgeSingle", "单条摘录"));
-        const blocksHtml = renderAiBlocksHtml(m.blocks, true);
-        html += `<div class="sc-turn-ai">
-          ${showAiHead ? `<div class="sc-ai-head">
-            <span class="sc-ai-who"><span class="sc-ai-avatar">${COLLIE_SVG}</span><span>${esc(model.assistantName)}</span></span>
-            <span class="sc-ai-badge">${esc(badgeText)}</span>
-          </div>` : ""}
-          ${blocksHtml}
-        </div>`;
-      }
-      prevRole = m.role;
+      html += `</div>`;
     }
-    html += `</div>`;
 
     if (model.showStamp) {
       html += `<footer class="sc-colophon">
@@ -2552,18 +2631,34 @@
   }
 
   /* ──────────────────────────────────────────────────────────────────────────
-     6. Pure Frontend Canvas 2D Engine (2× Retina, True Pixel Redaction)
+     6. Pure Frontend Canvas 2D Engine (2× Retina Swiss Broadsheet, True Pixel Redaction)
      ────────────────────────────────────────────────────────────────────────── */
-  const USER_BUBBLE_RADII = Object.freeze([16, 16, 4, 16]);
-  const USER_BUBBLE_PAD_X = 14;
-  const USER_BUBBLE_PAD_Y = 10;
-  const USER_BUBBLE_LINE_H = 21;
-  const USER_BUBBLE_BLOCK_GAP = 6;
-  const USER_BUBBLE_MIN_W = 48;
-  const USER_BUBBLE_REDACTED_MIN_W = 124;
-  const USER_BUBBLE_BASELINE_OFFSET = 15.5;
-  const USER_META_GAP = 5;
-  const USER_META_TO_BUBBLE_Y = 8;
+  const BROADSHEET_W = 640;
+  const BROADSHEET_PAD_X = 44;
+  const BROADSHEET_INNER_W = BROADSHEET_W - BROADSHEET_PAD_X * 2; // 552px
+  const EDITORIAL_Q_BADGE_COL = 32;
+  const EDITORIAL_Q_RIGHT_BREATH = 28;
+  const EDITORIAL_Q_LINE_H = 23.5;
+  const EDITORIAL_Q_BLOCK_GAP = 8;
+  const COLOPHON_QR_SIZE = 52;
+
+  function hRule(ctx, x, y, w, thickness, color) {
+    ctx.fillStyle = color;
+    ctx.fillRect(x, y, w, thickness);
+  }
+
+  function vRule(ctx, x, y, h, thickness, color) {
+    ctx.fillStyle = color;
+    ctx.fillRect(x, y, thickness, h);
+  }
+
+  function frameRect(ctx, x, y, w, h, thickness, color) {
+    const t = Math.max(0.5, Number(thickness) || 1);
+    hRule(ctx, x, y, w, t, color);
+    hRule(ctx, x, y + h - t, w, t, color);
+    vRule(ctx, x, y, h, t, color);
+    vRule(ctx, x + w - t, y, h, t, color);
+  }
 
   function roundRectPath(ctx, x, y, w, h, r) {
     let tl, tr, br, bl;
@@ -2595,14 +2690,14 @@
     ctx.closePath();
   }
 
-  function drawCollieMarkCanvas(ctx, x, y, size, color) {
+  function drawCollieMarkCanvas(ctx, x, y, size, color, strokeW = 2.4) {
     ctx.save();
     ctx.translate(x, y);
     const s = size / 64;
     ctx.scale(s, s);
     ctx.strokeStyle = color;
     ctx.fillStyle = color;
-    ctx.lineWidth = 2.5;
+    ctx.lineWidth = strokeW;
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
     if (typeof Path2D === "function") {
@@ -2623,21 +2718,19 @@
 
   function drawQrCanvas(ctx, x, y, size, url, pal, scale = 2) {
     ctx.save();
-    const qrBg = pal.isDark ? "#ededeb" : "#ffffff";
-    const qrFg = pal.isDark ? "#141417" : "#111111";
-    roundRectPath(ctx, x, y, size, size, 7);
+    const qrBg = pal.qrBg || (pal.isDark ? "#c6c2b8" : "#fcfbf8");
+    const qrFg = pal.qrFg || (pal.isDark ? "#111113" : "#141413");
+    const qrBorder = pal.qrBorder || (pal.isDark ? "#4e4c48" : "#191816");
     ctx.fillStyle = qrBg;
-    ctx.fill();
-    ctx.strokeStyle = pal.line2;
-    ctx.lineWidth = 1;
-    ctx.stroke();
+    ctx.fillRect(x, y, size, size);
+    frameRect(ctx, x, y, size, size, 1, qrBorder);
 
     const m = buildQrMatrix(url);
     const N = m.length;
     const quiet = 2;
     const totalMods = N + quiet * 2;
     const inner = Math.max(1, size - 2);
-    const pxScale = Math.max(1, Number(scale) || 1);
+    const pxScale = Math.max(1, Number(scale) || 2);
     const modDevPx = Math.max(1, Math.floor((inner * pxScale) / totalMods));
     const modLogical = modDevPx / pxScale;
     const qrSpan = modLogical * N;
@@ -2658,12 +2751,24 @@
     ctx.restore();
   }
 
-  function drawRedactedBlockCanvas(ctx, x, y, w, h, pal, radius = 6) {
+  function drawRedactedBlockCanvas(ctx, x, y, w, h, pal, radius = 0) {
     ctx.save();
-    roundRectPath(ctx, x, y, w, h, radius);
-    ctx.fillStyle = pal.redactBg;
-    ctx.fill();
-    ctx.clip();
+    if (radius && ((Array.isArray(radius) && radius.some((v) => v > 0)) || Number(radius) > 0)) {
+      roundRectPath(ctx, x, y, w, h, radius);
+      ctx.fillStyle = pal.redactBg;
+      ctx.fill();
+      ctx.clip();
+    } else {
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.lineTo(x + w, y);
+      ctx.lineTo(x + w, y + h);
+      ctx.lineTo(x, y + h);
+      ctx.closePath();
+      ctx.fillStyle = pal.redactBg;
+      ctx.fill();
+      ctx.clip();
+    }
     ctx.strokeStyle = pal.fg3;
     ctx.globalAlpha = 0.16;
     ctx.lineWidth = 1.5;
@@ -2724,13 +2829,13 @@
   }
 
   // Adaptive metrics-card typography & line-wrapping constants
-  const METRIC_COL_PAD = 14;
+  const METRIC_COL_PAD = 16;
   const METRIC_LABEL_FS = 11;
   const METRIC_LABEL_LH = 15;
-  const METRIC_DELTA_FS = 11;
-  const METRIC_DELTA_LH = 15;
-  const METRIC_VAL_SINGLE_SIZES = [20, 18, 16, 15];
-  const METRIC_ROW_GAP = 10;
+  const METRIC_DELTA_FS = 11.5;
+  const METRIC_DELTA_LH = 15.5;
+  const METRIC_VAL_SINGLE_SIZES = [24, 22, 20, 18, 16, 15];
+  const METRIC_ROW_GAP = 14;
   const METRIC_CJK_CHAR_RE = /^[\u4e00-\u9fff]$/;
   const METRIC_LATIN_UNIT_RE = /^[A-Za-z%‰℃℉°µμΩ]{1,5}$/;
   const METRIC_NUM_PREFIX_RE = /^(?:[+\-−~±≈≤≥$¥￥€£])?\d/;
@@ -2943,7 +3048,7 @@
     const numRows = Math.ceil(b.items.length / cols);
     const rows = [];
     const flatItems = [];
-    let curRowY = 0;
+    let curRowY = 16;
 
     for (let r = 0; r < numRows; r++) {
       const rowCells = [];
@@ -2965,7 +3070,7 @@
         let valueLines = null;
         if (!value.includes("\n")) {
           for (const fs of METRIC_VAL_SINGLE_SIZES) {
-            mCtx.font = `650 ${fs}px ${pal.bodyFont}`;
+            mCtx.font = `700 ${fs}px ${pal.bodyFont}`;
             if (measureTextWidth(mCtx, value) <= cellMaxW) {
               valueSize = fs;
               valueLines = [value];
@@ -2975,7 +3080,7 @@
         }
         if (!valueLines) {
           valueSize = cellMaxW < 110 ? 15 : 16;
-          valueLines = wrapMetricLines(mCtx, value, cellMaxW, `650 ${valueSize}px ${pal.bodyFont}`, {
+          valueLines = wrapMetricLines(mCtx, value, cellMaxW, `700 ${valueSize}px ${pal.bodyFont}`, {
             bindUnits: true,
             bindSlashes: true,
           });
@@ -2998,7 +3103,7 @@
           valueLineH,
           valueLines,
           deltaLines,
-          labelY: 18,
+          labelY: 13,
           valueY: 43,
           deltaY: 0,
           contentBottom: 0,
@@ -3012,9 +3117,9 @@
       );
 
       for (const c of rowCells) {
-        c.labelY = 18;
-        const labelBottomY = 6 + c.labelLines.length * METRIC_LABEL_LH;
-        const valTopY = labelBottomY + 6;
+        c.labelY = 13;
+        const labelBottomY = 16 + (c.labelLines.length - 1) * METRIC_LABEL_LH;
+        const valTopY = labelBottomY + 8;
         const valAscent = Math.round(c.valueSize * 0.80);
         const alignDrop = (uniformLabelLines && c.valueLines.length === 1 && rowMaxSingleValFs > c.valueSize)
           ? Math.round((rowMaxSingleValFs - c.valueSize) * 0.65)
@@ -3023,17 +3128,17 @@
         const valDescent = Math.ceil(c.valueSize * 0.24);
         const valueBottomY = c.valueY + (c.valueLines.length - 1) * c.valueLineH + valDescent;
         if (c.deltaLines.length > 0) {
-          c.deltaY = valueBottomY + 12;
-          c.contentBottom = c.deltaY + (c.deltaLines.length - 1) * METRIC_DELTA_LH + 4;
+          c.deltaY = valueBottomY + 14;
+          c.contentBottom = c.deltaY + (c.deltaLines.length - 1) * METRIC_DELTA_LH + 5;
         } else {
           c.deltaY = 0;
-          c.contentBottom = valueBottomY + 4;
+          c.contentBottom = valueBottomY + 5;
         }
         flatItems.push(c);
       }
 
-      const rowContentH = Math.max(52, ...rowCells.map((c) => c.contentBottom));
-      const rowH = rowContentH + 10;
+      const rowContentH = Math.max(66, ...rowCells.map((c) => c.contentBottom));
+      const rowH = rowContentH + 8;
       const offsetY = curRowY;
       curRowY += rowH;
       let sepY = null;
@@ -3045,14 +3150,14 @@
         index: r,
         offsetY,
         h: rowH,
-        dividerTop: 6,
-        dividerBottom: rowH - 10,
+        dividerTop: 2,
+        dividerBottom: rowH - 12,
         sepY,
         cells: rowCells,
       });
     }
 
-    const totalH = curRowY + 8;
+    const totalH = curRowY;
     return {
       kind: "metrics",
       rid: b.rid,
@@ -3073,12 +3178,12 @@
     const isItalic = kind === "italic" || !!tok.italic;
     if (kind === "code") return `${isItalic ? "italic " : ""}${isBold ? 600 : 400} ${Math.max(10.5, fontSize - 1.5)}px ${pal.monoFont}`;
     if (kind === "masked") return `500 ${Math.max(9.5, fontSize - 2.5)}px ${pal.monoFont}`;
-    const w = isBold ? 600 : baseWeight;
+    const w = isBold ? 650 : baseWeight;
     return `${isItalic ? "italic " : ""}${w} ${fontSize}px ${pal.bodyFont}`;
   }
 
   function inlineCodePadX(fontSize) {
-    return fontSize <= 12 ? 8 : 10;
+    return fontSize <= 12 ? 9 : 11;
   }
 
   function measureInlineNaturalMetrics(ctx, tokens, fontSize, pal, baseWeight = 400) {
@@ -3159,12 +3264,12 @@
 
     for (let ci = 0; ci < colCount; ci++) {
       const hToks = tokenizeInline(headers[ci] || "", sanitize);
-      const hm = measureInlineNaturalMetrics(ctx, hToks, 11.5, pal, 600);
+      const hm = measureInlineNaturalMetrics(ctx, hToks, 12, pal, 650);
       let maxNat = hm.naturalW;
       let maxAtom = Math.min(hm.naturalW, hm.maxAtomW);
       for (const row of rows) {
         const cToks = tokenizeInline(row.cells[ci] || "", sanitize);
-        const cm = measureInlineNaturalMetrics(ctx, cToks, 11.5, pal, 400);
+        const cm = measureInlineNaturalMetrics(ctx, cToks, 12, pal, 400);
         if (cm.naturalW > maxNat) maxNat = cm.naturalW;
         if (cm.maxAtomW > maxAtom) maxAtom = cm.maxAtomW;
       }
@@ -3574,7 +3679,11 @@
     ctx.textBaseline = "alphabetic";
     const padX = inlineCodePadX(fontSize);
     const codeHalfPad = padX / 2;
-    const codeFill = opts?.codeBg || (onDarkBubble ? "rgba(255,255,255,0.15)" : pal.bg2);
+    const codeFill = opts?.codeBg || (onDarkBubble ? "rgba(255,255,255,0.15)" : (pal.codePillBg || pal.bg2));
+    const codeBorder = opts?.codeBorder || (onDarkBubble ? "rgba(255,255,255,0.20)" : (pal.codePillBorder || pal.line2));
+    const codeFg = opts?.codeFg || (onDarkBubble ? color : (pal.codePillFg || color));
+    const codeRadius = opts?.codeRadius ?? pal.codePillRadius ?? 2;
+    const boldColor = opts?.boldColor || color;
     const align = opts?.align || "left";
     const boxW = Number(opts?.maxW || 0);
 
@@ -3589,10 +3698,10 @@
       const ly = y + li * lineH;
       for (const seg of lines[li]) {
         if (seg.kind === "masked") {
-          const pillH = Math.round(fontSize * 1.2);
-          const py = ly - Math.round(fontSize * 0.92);
+          const pillH = Math.round(fontSize * 1.24);
+          const py = ly - Math.round(fontSize * 0.94);
           ctx.save();
-          roundRectPath(ctx, cx + 1, py, seg.w - 2, pillH, 4);
+          roundRectPath(ctx, cx + 1, py, seg.w - 2, pillH, 2);
           ctx.fillStyle = onDarkBubble ? "rgba(255,255,255,0.18)" : pal.redactBg;
           ctx.fill();
           ctx.fillStyle = onDarkBubble ? "rgba(255,255,255,0.85)" : pal.redactFg;
@@ -3603,22 +3712,28 @@
           ctx.restore();
           cx += seg.w;
         } else if (seg.kind === "code") {
-          const pillH = Math.round(fontSize * 1.24);
-          const py = ly - Math.round(fontSize * 0.94);
+          const pillH = Math.round(fontSize * 1.28);
+          const py = ly - Math.round(fontSize * 0.96);
           ctx.save();
-          roundRectPath(ctx, cx + 1, py, seg.w - 2, pillH, 4);
-          ctx.fillStyle = codeFill;
-          ctx.fill();
-          ctx.strokeStyle = onDarkBubble ? "rgba(255,255,255,0.20)" : pal.line;
-          ctx.lineWidth = 1;
-          ctx.stroke();
-          ctx.fillStyle = color;
+          if (codeRadius > 0) {
+            roundRectPath(ctx, cx + 1, py, seg.w - 2, pillH, codeRadius);
+            ctx.fillStyle = codeFill;
+            ctx.fill();
+            ctx.strokeStyle = codeBorder;
+            ctx.lineWidth = 1;
+            ctx.stroke();
+          } else {
+            ctx.fillStyle = codeFill;
+            ctx.fillRect(cx + 1, py, seg.w - 2, pillH);
+            frameRect(ctx, cx + 1, py, seg.w - 2, pillH, 1, codeBorder);
+          }
+          ctx.fillStyle = codeFg;
           ctx.font = `${seg.italic ? "italic " : ""}${seg.bold ? 600 : 400} ${Math.max(10.5, fontSize - 1.5)}px ${pal.monoFont}`;
           ctx.textAlign = "left";
           ctx.textBaseline = "alphabetic";
           ctx.fillText(seg.text, cx + codeHalfPad, ly - 0.5);
           if (seg.strike) {
-            ctx.strokeStyle = color;
+            ctx.strokeStyle = codeFg;
             ctx.globalAlpha = 0.65;
             ctx.lineWidth = 1;
             ctx.beginPath();
@@ -3631,8 +3746,8 @@
         } else {
           const isBold = seg.kind === "bold" || !!seg.bold;
           const isItalic = seg.kind === "italic" || !!seg.italic;
-          const w = isBold ? 600 : baseWeight;
-          ctx.fillStyle = color;
+          const w = isBold ? 650 : baseWeight;
+          ctx.fillStyle = isBold ? boldColor : color;
           ctx.font = `${isItalic ? "italic " : ""}${w} ${fontSize}px ${pal.bodyFont}`;
           ctx.fillText(seg.text, cx, ly);
           if (seg.link) {
@@ -3648,7 +3763,7 @@
           }
           if (seg.strike) {
             ctx.save();
-            ctx.strokeStyle = color;
+            ctx.strokeStyle = isBold ? boldColor : color;
             ctx.globalAlpha = 0.6;
             ctx.lineWidth = 1;
             ctx.beginPath();
@@ -3726,19 +3841,15 @@
 
   function drawSvgFallbackCanvas(ctx, x, y, w, h, title, pal) {
     ctx.save();
-    roundRectPath(ctx, x, y, w, h, 9);
     ctx.fillStyle = pal.bg2;
-    ctx.fill();
-    ctx.strokeStyle = pal.line;
-    ctx.lineWidth = 1;
-    ctx.stroke();
+    ctx.fillRect(x, y, w, h);
+    frameRect(ctx, x, y, w, h, 1, pal.line2);
 
     const cx = x + w / 2;
     const cy = y + h / 2;
     ctx.strokeStyle = pal.fg3;
     ctx.lineWidth = 1.4;
-    roundRectPath(ctx, cx - 14, cy - 20, 28, 20, 4);
-    ctx.stroke();
+    frameRect(ctx, cx - 14, cy - 20, 28, 20, 1.2, pal.fg3);
     ctx.beginPath();
     ctx.moveTo(cx - 9, cy - 5);
     ctx.lineTo(cx - 3, cy - 11);
@@ -3759,49 +3870,59 @@
   function layoutAiBlocksCanvas(mCtx, blocks, startY, availW, indentX, model, pal) {
     const ops = [];
     let y = startY;
-    for (const b of blocks) {
+    const bodyFs = 14;
+    const bodyLh = 24;
+
+    for (let bi = 0; bi < blocks.length; bi++) {
+      const b = blocks[bi];
+      const nextType = blocks[bi + 1]?.type;
+
       if (b.type === "hr") {
-        ops.push({ kind: "hr", xOff: indentX, availW, y: y + 4 });
-        y += 16;
+        ops.push({ kind: "hr", xOff: indentX, availW, y: y + 8 });
+        y += 18;
       } else if (b.type === "heading") {
-        const fs = b.level === 1 ? 16 : (b.level === 2 ? 15 : 14);
-        const lh = Math.round(fs * 1.45);
-        const lines = layoutInlineLines(mCtx, b.text, availW, fs, pal, model.sanitize, 650);
+        if (bi > 0) y += (b.level === 1 ? 16 : (b.level === 2 ? 14 : 12));
+        const fs = b.level === 1 ? 21 : (b.level === 2 ? 18.5 : (b.level === 3 ? 16.5 : 15));
+        const lh = Math.round(fs * 1.38);
+        const lines = layoutInlineLines(mCtx, b.text, availW, fs, pal, model.sanitize, 700);
         const h = lines.length * lh;
-        ops.push({ kind: "heading", rid: b.rid, xOff: indentX, availW, y, fs, lh, h, lines });
-        y += h + 10;
-      } else if (b.type === "paragraph") {
-        const lh = 22;
-        const lines = layoutInlineLines(mCtx, b.text, availW, 13.5, pal, model.sanitize, 400);
-        const h = lines.length * lh;
-        ops.push({ kind: "paragraph", rid: b.rid, xOff: indentX, availW, y, lh, h, lines });
+        ops.push({ kind: "heading", rid: b.rid, level: b.level, xOff: indentX, availW, y, fs, lh, h, lines });
         y += h + 11;
+      } else if (b.type === "paragraph") {
+        const lines = layoutInlineLines(mCtx, b.text, availW, bodyFs, pal, model.sanitize, 400);
+        const h = lines.length * bodyLh;
+        ops.push({ kind: "paragraph", rid: b.rid, xOff: indentX, availW, y, fs: bodyFs, lh: bodyLh, h, lines });
+        y += h + (nextType === "metrics" ? 12 : 15);
       } else if (b.type === "quote") {
-        const lh = 21;
-        const lines = layoutInlineLines(mCtx, b.text, Math.max(40, availW - 16), 13, pal, model.sanitize, 400);
-        const h = lines.length * lh + 4;
-        ops.push({ kind: "quote", rid: b.rid, xOff: indentX, availW, y, lh, h, lines });
-        y += h + 12;
+        const qFs = 13.5;
+        const qLh = 22;
+        const lines = layoutInlineLines(mCtx, b.text, Math.max(40, availW - 28), qFs, pal, model.sanitize, 400);
+        const h = lines.length * qLh + 18;
+        ops.push({ kind: "quote", rid: b.rid, xOff: indentX, availW, y, fs: qFs, lh: qLh, h, lines });
+        y += h + 16;
       } else if (b.type === "callout") {
+        const headLh = 17;
         const lh = 20;
         const headTxt = b.extra ? `${calloutLabel(b.kind)} · ${plainInlineText(b.extra, model.sanitize)}` : calloutLabel(b.kind);
-        const lines = b.text ? layoutInlineLines(mCtx, b.text, Math.max(40, availW - 28), 12.5, pal, model.sanitize, 400) : [];
-        const h = 24 + (lines.length ? lines.length * lh + 8 : 4);
-        ops.push({ kind: "callout", rid: b.rid, xOff: indentX, availW, y, calloutKind: b.kind, headTxt, lh, h, lines });
-        y += h + 12;
+        const headLines = layoutInlineLines(mCtx, headTxt, Math.max(40, availW - 28), 11.5, pal, false, 650);
+        const headH = Math.max(headLh, headLines.length * headLh);
+        const lines = b.text ? layoutInlineLines(mCtx, b.text, Math.max(40, availW - 28), 13, pal, model.sanitize, 400) : [];
+        const h = 10 + headH + (lines.length ? 4 + lines.length * lh + 10 : 10);
+        ops.push({ kind: "callout", rid: b.rid, xOff: indentX, availW, y, calloutKind: b.kind, headTxt, headLines, headLh, headH, lh, h, lines });
+        y += h + 16;
       } else if (b.type === "details") {
         const sumText = b.summary || tr("common.expandDetails", "展开详情");
-        const headLh = 19;
-        const headLines = layoutInlineLines(mCtx, sumText, Math.max(40, availW - 20), 13, pal, model.sanitize, 600);
+        const headLh = 20;
+        const headLines = layoutInlineLines(mCtx, sumText, Math.max(40, availW - 20), 13.5, pal, model.sanitize, 650);
         const headH = Math.max(20, headLines.length * headLh);
         const bodyTop = y + headH + 8;
         const hasChildren = Array.isArray(b.blocks) && b.blocks.length > 0;
         let childOps = [];
         let bodyH = 0;
         if (hasChildren) {
-          const childLayout = layoutAiBlocksCanvas(mCtx, b.blocks, bodyTop + 6, Math.max(80, availW - 18), indentX + 18, model, pal);
+          const childLayout = layoutAiBlocksCanvas(mCtx, b.blocks, bodyTop + 2, Math.max(80, availW - 18), indentX + 18, model, pal);
           childOps = childLayout.ops;
-          bodyH = Math.max(12, childLayout.endY - bodyTop - 14);
+          bodyH = Math.max(12, childLayout.endY - bodyTop - 10);
         }
         const totalH = headH + (hasChildren ? bodyH + 10 : 4);
         ops.push({
@@ -3818,7 +3939,7 @@
           children: childOps,
           h: totalH,
         });
-        y += totalH + 10;
+        y += totalH + 14;
       } else if (b.type === "svg") {
         const prep = sanitizeAndThemeSvg(b.raw, pal, model.sanitize);
         const pad = 12;
@@ -3844,7 +3965,7 @@
           prepared: prep,
           title: prep?.title || "",
         });
-        y += boxH + 14;
+        y += boxH + 18;
       } else if (b.type === "image" || b.type === "attach") {
         const label = b.type === "image"
           ? b.names.map((nm) => tr("share.imageChip", "图片 · {name}", { name: model.sanitize ? "•••" : nm })).join(" · ")
@@ -3854,44 +3975,49 @@
       } else if (b.type === "metrics") {
         const mOp = layoutMetricsBlockCanvas(mCtx, b, availW, indentX, y, model, pal);
         ops.push(mOp);
-        y += mOp.h + 14;
+        y += mOp.h + 20;
       } else if (b.type === "steps") {
         const stepLayouts = b.items.map((st) => {
           const titleTokens = tokenizeInline(st.title, model.sanitize, { bold: true, italic: false, strike: false, link: false });
           const stepTokens = st.note
-            ? [...titleTokens, { kind: "text", text: " ：" }, ...tokenizeInline(st.note, model.sanitize)]
+            ? [...titleTokens, { kind: "text", text: "：" }, ...tokenizeInline(st.note, model.sanitize)]
             : titleTokens;
-          const lines = layoutInlineTokens(mCtx, stepTokens, Math.max(40, availW - 28), 13, pal, 400);
-          const bh = Math.max(22, lines.length * 20);
+          const lines = layoutInlineTokens(mCtx, stepTokens, Math.max(40, availW - 26), 13.5, pal, 400);
+          const bh = Math.max(22, lines.length * 21);
           return { rid: st.rid, status: st.status, lines, h: bh };
         });
         let totalH = 0;
-        for (const sl of stepLayouts) totalH += sl.h + 10;
+        for (let si = 0; si < stepLayouts.length; si++) {
+          totalH += stepLayouts[si].h + (si < stepLayouts.length - 1 ? 10 : 0);
+        }
         ops.push({ kind: "steps", xOff: indentX, availW, y, steps: stepLayouts, h: totalH });
-        y += totalH + 6;
+        y += totalH + 16;
       } else if (b.type === "list") {
+        const textIndent = b.ordered ? 24 : 18;
         const listItems = b.items.map((it) => {
-          const lines = layoutInlineLines(mCtx, it.text, Math.max(40, availW - 24), 13.5, pal, model.sanitize, 400);
-          const ih = Math.max(21, lines.length * 21);
+          const lines = layoutInlineLines(mCtx, it.text, Math.max(40, availW - textIndent), bodyFs, pal, model.sanitize, 400);
+          const ih = Math.max(bodyLh, lines.length * bodyLh);
           return { rid: it.rid, marker: it.marker, lines, h: ih };
         });
         let totalH = 0;
-        for (const li of listItems) totalH += li.h + 6;
-        ops.push({ kind: "list", xOff: indentX, availW, y, items: listItems, h: totalH });
-        y += totalH + 8;
+        for (let li = 0; li < listItems.length; li++) {
+          totalH += listItems[li].h + (li < listItems.length - 1 ? 7 : 0);
+        }
+        ops.push({ kind: "list", ordered: !!b.ordered, textIndent, xOff: indentX, availW, y, fs: bodyFs, lh: bodyLh, items: listItems, h: totalH });
+        y += totalH + 18;
       } else if (b.type === "code") {
         const codeFont = `400 11.5px ${pal.monoFont}`;
-        const codeMaxW = Math.max(60, availW - 44);
+        const codeMaxW = Math.max(60, availW - 46);
         const wrappedLines = b.lines.map((ln, idx) => {
           const segs = splitSensitiveSegments(ln.text, model.sanitize);
           const safeRaw = segs.map((sg) => (sg.kind === "masked" ? "[•••]" : sg.text)).join("");
           const sub = wrapPlainLines(mCtx, safeRaw, codeMaxW, codeFont);
           return { rid: ln.rid, lnNum: idx + 1, subLines: sub, h: Math.max(19, sub.length * 18) };
         });
-        let bodyH = 12;
+        let bodyH = 10;
         for (const wl of wrappedLines) bodyH += wl.h + 2;
         if (b.omittedLines > 0) bodyH += 20;
-        const boxH = 28 + bodyH + 6;
+        const boxH = 28 + bodyH + 8;
         ops.push({
           kind: "code",
           rid: b.rid,
@@ -3903,23 +4029,24 @@
           omittedLines: b.omittedLines,
           h: boxH,
         });
-        y += boxH + 14;
+        y += boxH + 18;
       } else if (b.type === "table") {
+        const fs = 12;
         const colWidths = computeTableColWidths(mCtx, b.headers, b.rows, availW, pal, model.sanitize);
         const aligns = Array.isArray(b.aligns) ? b.aligns : b.headers.map(() => "left");
         const headLineH = 18;
         const bodyLineH = 19;
         const headWrapped = b.headers.map((h, ci) => (
-          layoutInlineLines(mCtx, h || "", Math.max(24, colWidths[ci] - 18), 11.5, pal, model.sanitize, 600)
+          layoutInlineLines(mCtx, h || "", Math.max(24, colWidths[ci] - 18), fs, pal, model.sanitize, 650)
         ));
         const maxHeadLines = Math.max(1, ...headWrapped.map((c) => c.length));
-        const headH = Math.max(32, maxHeadLines * headLineH + 14);
+        const headH = Math.max(34, maxHeadLines * headLineH + 14);
         const bodyRows = b.rows.map((row) => {
           const cellWrapped = b.headers.map((_, ci) => (
-            layoutInlineLines(mCtx, row.cells[ci] || "", Math.max(24, colWidths[ci] - 18), 11.5, pal, model.sanitize, 400)
+            layoutInlineLines(mCtx, row.cells[ci] || "", Math.max(24, colWidths[ci] - 18), fs, pal, model.sanitize, 400)
           ));
           const maxLines = Math.max(1, ...cellWrapped.map((c) => c.length));
-          return { rid: row.rid, cells: cellWrapped, h: Math.max(30, maxLines * bodyLineH + 12) };
+          return { rid: row.rid, cells: cellWrapped, h: Math.max(35, maxLines * bodyLineH + 15) };
         });
         let totalH = headH;
         for (const r of bodyRows) totalH += r.h;
@@ -3929,6 +4056,7 @@
           xOff: indentX,
           availW,
           y,
+          fs,
           headers: headWrapped,
           colWidths,
           aligns,
@@ -3938,97 +4066,122 @@
           rows: bodyRows,
           h: totalH,
         });
-        y += totalH + 14;
+        y += totalH + 20;
       }
     }
     return { ops, endY: y };
   }
 
   function layoutCardCanvas(mCtx, model, pal) {
-    const cardW = 600;
-    const padX = 32;
-    const innerW = cardW - padX * 2;
-    const outerPad = 24;
+    const cardW = BROADSHEET_W;
+    const padX = BROADSHEET_PAD_X;
+    const innerW = BROADSHEET_INNER_W;
+    const outerPad = 0;
+    const shortMode = model.shortMode !== undefined ? !!model.shortMode : isShortExcerptModel(model);
+    const hasUser = model.hasUser !== undefined ? !!model.hasUser : model.messages.some((m) => m.role === "user");
     const ops = [];
     let y = 30;
 
     if (model.showEyebrow) {
-      ops.push({ kind: "eyebrow", y });
-      y += 38;
+      ops.push({ kind: "masthead", y });
+      y += shortMode ? 36 : 48;
     }
 
-    let prevRole = "";
-    for (let mi = 0; mi < model.messages.length; mi++) {
-      const m = model.messages[mi];
-      if (mi > 0 && prevRole === "collie" && m.role === "user") {
-        ops.push({ kind: "turn-sep", y: y + 2 });
-        y += 20;
+    if (shortMode) {
+      const m = model.messages[0];
+      const fs = 20.5;
+      const lh = 36;
+      const quoteMeasure = Math.round(innerW * 0.84);
+      const laidBlocks = [];
+      let quoteTextH = 0;
+      for (let bi = 0; bi < m.blocks.length; bi++) {
+        const b = m.blocks[bi];
+        const lines = layoutInlineLines(mCtx, b.text, quoteMeasure, fs, pal, model.sanitize, 500);
+        const h = Math.max(lh, lines.length * lh);
+        laidBlocks.push({ rid: b.rid, lines, h, offsetY: quoteTextH });
+        quoteTextH += h + (bi < m.blocks.length - 1 ? 16 : 0);
       }
+      const topBreath = model.showEyebrow ? 72 : 52;
+      const botBreath = model.showStamp ? 78 : 56;
+      const accentRuleH = 24;
+      const bylineH = 34;
+      ops.push({
+        kind: "pullquote",
+        y: y + topBreath,
+        blocks: laidBlocks,
+        fs,
+        lh,
+        quoteTextH,
+        accentRuleH,
+        bylineH,
+        measure: quoteMeasure,
+      });
+      y += topBreath + accentRuleH + quoteTextH + bylineH + botBreath;
+    } else {
+      let prevRole = "";
+      for (let mi = 0; mi < model.messages.length; mi++) {
+        const m = model.messages[mi];
+        if (mi > 0 && prevRole === "collie" && m.role === "user") {
+          ops.push({ kind: "turn-sep", y: y + 2 });
+          y += 22;
+        }
 
-      if (m.role === "user") {
-        const maxBubW = Math.floor(innerW * 0.86);
-        const maxBubInnerW = Math.floor(innerW * 0.82) - USER_BUBBLE_PAD_X * 2;
-        const laidBlocks = [];
-        let maxLineW = 0;
-        let totalTextH = 0;
-        let hasRedacted = false;
-        for (let bi = 0; bi < m.blocks.length; bi++) {
-          const b = m.blocks[bi];
-          if (model.redactedIds?.has(b.rid)) hasRedacted = true;
-          const txt = b.type === "attach" ? formatUserAttachLabel(b) : b.text;
-          const lines = layoutInlineLines(mCtx, txt, maxBubInnerW, 13.5, pal, model.sanitize, 400);
-          for (const ln of lines) {
-            const lw = ln.reduce((acc, seg) => acc + seg.w, 0);
-            if (lw > maxLineW) maxLineW = lw;
+        if (m.role === "user") {
+          const badgeColW = EDITORIAL_Q_BADGE_COL;
+          const textW = innerW - badgeColW - EDITORIAL_Q_RIGHT_BREATH;
+          const fs = 14;
+          const lh = EDITORIAL_Q_LINE_H;
+          const laidBlocks = [];
+          let totalTextH = 0;
+          for (let bi = 0; bi < m.blocks.length; bi++) {
+            const b = m.blocks[bi];
+            const txt = b.type === "attach" ? formatUserAttachLabel(b) : b.text;
+            const lines = layoutInlineLines(mCtx, txt, textW, fs, pal, model.sanitize, 450);
+            const h = Math.max(lh, lines.length * lh);
+            laidBlocks.push({ rid: b.rid, lines, h, offsetY: totalTextH });
+            totalTextH += h + (bi < m.blocks.length - 1 ? EDITORIAL_Q_BLOCK_GAP : 0);
           }
-          const h = Math.max(USER_BUBBLE_LINE_H, lines.length * USER_BUBBLE_LINE_H);
-          laidBlocks.push({ rid: b.rid, lines, h, offsetY: totalTextH });
-          totalTextH += h + (bi < m.blocks.length - 1 ? USER_BUBBLE_BLOCK_GAP : 0);
+          const contentH = Math.max(24, totalTextH);
+          const blockH = contentH + 14;
+          ops.push({
+            kind: "editorial-q",
+            y,
+            badgeColW,
+            textW,
+            fs,
+            lh,
+            blocks: laidBlocks,
+            contentH,
+            h: blockH,
+          });
+          y += blockH + 22;
+        } else {
+          if (prevRole !== "collie") {
+            ops.push({ kind: "broadsheet-byline", y, showAnswerTag: hasUser });
+            y += 34;
+          }
+          const laid = layoutAiBlocksCanvas(mCtx, m.blocks, y, innerW, 0, model, pal);
+          for (const subOp of laid.ops) ops.push(subOp);
+          y = laid.endY + 4;
         }
-        const minBubW = hasRedacted ? USER_BUBBLE_REDACTED_MIN_W : USER_BUBBLE_MIN_W;
-        const bubW = Math.min(maxBubW, Math.max(minBubW, Math.ceil(maxLineW) + USER_BUBBLE_PAD_X * 2));
-        const bubH = totalTextH + USER_BUBBLE_PAD_Y * 2;
-        ops.push({
-          kind: "user-turn",
-          y,
-          time: m.time,
-          bubW,
-          bubH,
-          padX: USER_BUBBLE_PAD_X,
-          padY: USER_BUBBLE_PAD_Y,
-          lineH: USER_BUBBLE_LINE_H,
-          baselineOffset: USER_BUBBLE_BASELINE_OFFSET,
-          radii: USER_BUBBLE_RADII,
-          maxLineW,
-          hasRedacted,
-          blocks: laidBlocks,
-        });
-        y += 18 + bubH + 18;
-      } else {
-        if (prevRole !== "collie") {
-          ops.push({ kind: "ai-head", y, time: m.time });
-          y += 32;
-        }
-        const laid = layoutAiBlocksCanvas(mCtx, m.blocks, y, innerW, 0, model, pal);
-        for (const subOp of laid.ops) ops.push(subOp);
-        y = laid.endY + 6;
+        prevRole = m.role;
       }
-      prevRole = m.role;
+      y += 6;
     }
 
     if (model.showStamp) {
-      ops.push({ kind: "colophon", y: y + 6 });
-      y += 102;
+      ops.push({ kind: "colophon", y });
+      y += 74;
     }
 
-    const cardH = y + 24;
-    const totalW = cardW + outerPad * 2;
-    const totalH = cardH + outerPad * 2;
+    const cardH = y + 32;
+    const totalW = cardW;
+    const totalH = cardH;
     let scale = 2;
     if (totalW * totalH * scale * scale > SAFARI_MAX_CANVAS_AREA) {
       scale = Math.max(1, Math.floor(Math.sqrt(SAFARI_MAX_CANVAS_AREA / (totalW * totalH)) * 4) / 4);
     }
-    return { cardW, cardH, padX, innerW, outerPad, totalW, totalH, scale, ops };
+    return { cardW, cardH, padX, innerW, outerPad, totalW, totalH, scale, shortMode, ops };
   }
 
   function renderShareCanvas(model, palOverride = null) {
@@ -4044,303 +4197,266 @@
     const ctx = cv.getContext("2d");
     ctx.scale(layout.scale, layout.scale);
 
-    const { cardW, cardH, padX, innerW, outerPad, totalW, totalH, ops } = layout;
-    const baseX = outerPad + padX;
+    const { padX, innerW, totalW, totalH, ops } = layout;
+    const baseX = padX;
 
-    // Gallery backdrop
-    ctx.fillStyle = pal.stageBg;
-    ctx.fillRect(0, 0, totalW, totalH);
-
-    // Paper card shadow & surface
-    ctx.save();
-    ctx.shadowColor = pal.isDark ? "rgba(0,0,0,0.52)" : "rgba(17,17,17,0.10)";
-    ctx.shadowBlur = 28;
-    ctx.shadowOffsetY = 10;
-    roundRectPath(ctx, outerPad, outerPad, cardW, cardH, 16);
+    // Full-bleed archival paper / dark-ink broadsheet surface (zero outer gray stage, zero rounded floating card)
     ctx.fillStyle = pal.cardBg;
-    ctx.fill();
-    ctx.restore();
-
-    roundRectPath(ctx, outerPad, outerPad, cardW, cardH, 16);
-    ctx.strokeStyle = pal.line;
-    ctx.lineWidth = 1;
-    ctx.stroke();
+    ctx.fillRect(0, 0, totalW, totalH);
 
     const redacted = model.redactedIds;
     const pendingSvgTasks = [];
+    const ruleStrong = pal.ruleStrong || pal.fg;
+    const ruleMid = pal.ruleMid || pal.fg3;
+    const tableHeadBg = pal.tableHead || pal.bg2;
+
+    const clipToWidth = (str, maxW) => {
+      if (measureTextWidth(ctx, str) <= maxW) return str;
+      const chars = Array.from(str);
+      let acc = "";
+      for (const ch of chars) {
+        if (measureTextWidth(ctx, acc + ch + "…") > maxW) break;
+        acc += ch;
+      }
+      return (acc || chars[0] || "") + "…";
+    };
 
     const paintOps = (opList) => {
       for (const op of opList) {
-        const oy = outerPad + op.y;
+        const oy = op.y;
         const x0 = baseX + (op.xOff || 0);
         const blockW = op.availW || innerW;
 
-        if (op.kind === "eyebrow") {
-          ctx.textAlign = "left";
+        if (op.kind === "masthead") {
+          const textBaseY = oy + 14;
           ctx.textBaseline = "alphabetic";
-          ctx.font = `600 12.5px ${pal.monoFont}`;
+          ctx.font = `400 10.5px ${pal.monoFont}`;
+          ctx.fillStyle = pal.fg3;
+          ctx.textAlign = "right";
+          const metaStr = String(model.eyebrowMeta || "");
+          const metaW = metaStr ? measureTextWidth(ctx, metaStr) : 0;
+          if (metaStr) ctx.fillText(metaStr, x0 + innerW, textBaseY);
+          ctx.textAlign = "left";
+
+          ctx.font = `700 13px ${pal.monoFont}`;
           ctx.fillStyle = pal.accent;
-          ctx.fillText("#", x0, oy);
+          ctx.fillText("#", x0, textBaseY);
+
+          const maxTopicW = Math.max(80, innerW - 14 - metaW - (metaW ? 18 : 0));
           if (redacted.has("topic")) {
-            drawRedactedBlockCanvas(ctx, x0 + 16, oy - 13, 210, 19, pal);
+            drawRedactedBlockCanvas(ctx, x0 + 14, oy + 1, Math.min(210, maxTopicW), 18, pal, 0);
           } else {
-            ctx.font = `500 12.5px ${pal.bodyFont}`;
-            ctx.fillStyle = pal.fg2;
+            ctx.font = `600 13px ${pal.bodyFont}`;
+            ctx.fillStyle = pal.fg;
             const topicTokens = tokenizeInline(model.topic, model.sanitize);
             const safeTopic = topicTokens.map((t) => (t.kind === "masked" ? "[•••]" : t.text)).join("");
-            const clipped = safeTopic.length > 36 ? safeTopic.slice(0, 36) + "…" : safeTopic;
-            ctx.fillText(clipped, x0 + 16, oy);
+            ctx.fillText(clipToWidth(safeTopic, maxTopicW), x0 + 14, textBaseY);
           }
-          ctx.font = `400 11px ${pal.monoFont}`;
-          ctx.fillStyle = pal.fg3;
-          ctx.textAlign = "right";
-          ctx.fillText(model.eyebrowMeta, x0 + innerW, oy);
-          ctx.textAlign = "left";
 
-          ctx.strokeStyle = pal.line;
-          ctx.beginPath();
-          ctx.moveTo(x0, oy + 14);
-          ctx.lineTo(x0 + innerW, oy + 14);
-          ctx.stroke();
+          // Classic Swiss double hairline rule (1.5px strong ink + 2.5px gap + 0.5px fine ink)
+          hRule(ctx, x0, oy + 26, innerW, 1.5, ruleStrong);
+          hRule(ctx, x0, oy + 30, innerW, 0.5, ruleMid);
+        } else if (op.kind === "pullquote") {
+          // Single-point vermilion editorial micro-rule (28px × 2px)
+          hRule(ctx, x0, oy, 28, 2, pal.accent);
+
+          const textStartTop = oy + op.accentRuleH;
+          for (const blk of op.blocks) {
+            const by = textStartTop + blk.offsetY;
+            if (redacted.has(blk.rid)) {
+              drawRedactedBlockCanvas(ctx, x0, by, op.measure, blk.h, pal, 0);
+            } else {
+              paintInlineLines(ctx, blk.lines, x0, by + 18, op.lh, op.fs, pal.fg, pal, false, 500);
+            }
+          }
+
+          // Quiet editorial attribution beneath quote
+          const attrY = textStartTop + op.quoteTextH + 24;
+          hRule(ctx, x0, attrY - 4.5, 14, 1, pal.fg3);
+          ctx.textAlign = "left";
+          ctx.textBaseline = "alphabetic";
+          ctx.font = `600 12px ${pal.bodyFont}`;
+          ctx.fillStyle = pal.fg2;
+          ctx.fillText(model.assistantName, x0 + 21, attrY);
         } else if (op.kind === "turn-sep") {
-          ctx.save();
-          ctx.setLineDash([4, 4]);
-          ctx.strokeStyle = pal.line2;
-          ctx.beginPath();
-          ctx.moveTo(x0, oy);
-          ctx.lineTo(x0 + innerW, oy);
-          ctx.stroke();
-          ctx.restore();
-        } else if (op.kind === "user-turn") {
-          const rightX = x0 + innerW;
-          ctx.fillStyle = pal.fg3;
-          ctx.textAlign = "right";
-          ctx.textBaseline = "alphabetic";
-          if (!model.hideUser && op.time) {
-            ctx.font = `400 11px ${pal.monoFont}`;
-            ctx.fillText(op.time, rightX, oy);
-            const timeW = measureTextWidth(ctx, op.time);
-            ctx.font = `400 11px ${pal.bodyFont}`;
-            const dotX = rightX - timeW - USER_META_GAP;
-            ctx.fillText("·", dotX, oy);
-            const dotW = measureTextWidth(ctx, "·");
-            ctx.fillText(model.userLabel, dotX - dotW - USER_META_GAP, oy);
-          } else {
-            ctx.font = `400 11px ${pal.bodyFont}`;
-            ctx.fillText(model.userLabel, rightX, oy);
-          }
-          ctx.textAlign = "left";
-
-          const bubX = rightX - op.bubW;
-          const bubY = oy + USER_META_TO_BUBBLE_Y;
-          const bubPadX = op.padX ?? USER_BUBBLE_PAD_X;
-          const bubPadY = op.padY ?? USER_BUBBLE_PAD_Y;
-          const bubLineH = op.lineH ?? USER_BUBBLE_LINE_H;
-          const baselineOff = op.baselineOffset ?? USER_BUBBLE_BASELINE_OFFSET;
-          const bubRadii = op.radii || USER_BUBBLE_RADII;
-          const single = op.blocks.length === 1;
-          if (single && redacted.has(op.blocks[0].rid)) {
-            drawRedactedBlockCanvas(ctx, bubX, bubY, op.bubW, op.bubH, pal, bubRadii);
-          } else {
-            roundRectPath(ctx, bubX, bubY, op.bubW, op.bubH, bubRadii);
-            ctx.fillStyle = pal.humanBg;
-            ctx.fill();
-            if (pal.isDark) {
-              roundRectPath(
-                ctx,
-                bubX + 0.5,
-                bubY + 0.5,
-                Math.max(0, op.bubW - 1),
-                Math.max(0, op.bubH - 1),
-                bubRadii.map((r) => Math.max(0, r - 0.5)),
-              );
-              ctx.strokeStyle = "rgba(255,255,255,0.08)";
-              ctx.lineWidth = 1;
-              ctx.stroke();
-            }
-            const innerContentW = op.bubW - bubPadX * 2;
-            const extraX = (!op.hasRedacted && op.maxLineW > 0 && op.maxLineW < innerContentW)
-              ? (innerContentW - op.maxLineW) / 2
-              : 0;
-            const textX = bubX + bubPadX + extraX;
-            for (const blk of op.blocks) {
-              const by = bubY + bubPadY + blk.offsetY;
-              if (redacted.has(blk.rid)) {
-                drawRedactedBlockCanvas(ctx, bubX + bubPadX, by, Math.max(0, op.bubW - bubPadX * 2), blk.h, pal);
-              } else {
-                paintInlineLines(ctx, blk.lines, textX, by + baselineOff, bubLineH, 13.5, pal.humanFg, pal, true, 400);
-              }
-            }
-          }
-        } else if (op.kind === "ai-head") {
-          roundRectPath(ctx, x0, oy - 14, 24, 24, 6);
-          ctx.fillStyle = pal.bg2;
-          ctx.fill();
-          ctx.strokeStyle = pal.line2;
-          ctx.lineWidth = 1;
-          ctx.stroke();
-          drawCollieMarkCanvas(ctx, x0 + 3, oy - 11, 18, pal.fg);
-
+          hRule(ctx, x0, oy, innerW, 1, pal.line2);
+        } else if (op.kind === "editorial-q") {
+          // Sharp 1px vermilion-bordered square "问 / Q" editorial seal (0px radius!)
+          const boxSz = 20;
+          frameRect(ctx, x0, oy, boxSz, boxSz, 1, pal.accent);
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.font = `650 11px ${pal.bodyFont}`;
+          ctx.fillStyle = pal.accent;
+          ctx.fillText(tr("share.qSeal", "问"), x0 + boxSz / 2, oy + boxSz / 2 + 0.5);
           ctx.textAlign = "left";
           ctx.textBaseline = "alphabetic";
-          ctx.font = `600 13px ${pal.bodyFont}`;
+
+          const tx = x0 + op.badgeColW;
+          for (const blk of op.blocks) {
+            const by = oy + blk.offsetY;
+            if (redacted.has(blk.rid)) {
+              drawRedactedBlockCanvas(ctx, tx, by, op.textW, blk.h, pal, 0);
+            } else {
+              paintInlineLines(ctx, blk.lines, tx, by + 15, op.lh, op.fs, pal.fg2, pal, false, 450);
+            }
+          }
+
+          // Razor-sharp 1px horizontal divider separating question from reply
+          hRule(ctx, x0, oy + op.h, innerW, 1, pal.line);
+        } else if (op.kind === "broadsheet-byline") {
+          const sz = 22;
+          frameRect(ctx, x0, oy, sz, sz, 1, pal.line2);
+          drawCollieMarkCanvas(ctx, x0 + 2.5, oy + 2.5, 17, pal.fg, 2.4);
+
+          const textBaseY = oy + 16;
+          ctx.textAlign = "left";
+          ctx.textBaseline = "alphabetic";
+          ctx.font = `700 13px ${pal.bodyFont}`;
           ctx.fillStyle = pal.fg;
-          ctx.fillText(model.assistantName, x0 + 32, oy + 2);
+          ctx.fillText(model.assistantName, x0 + sz + 10, textBaseY);
 
-          const badge = !model.hideUser && op.time
-            ? op.time
-            : (model.messages.length > 1 ? tr("share.badgeMulti", "对话摘录") : tr("share.badgeSingle", "单条摘录"));
-          ctx.font = `400 11px ${pal.monoFont}`;
-          ctx.fillStyle = pal.fg3;
-          ctx.textAlign = "right";
-          ctx.fillText(badge, x0 + innerW, oy + 2);
-          ctx.textAlign = "left";
+          if (op.showAnswerTag) {
+            const nameW = measureTextWidth(ctx, model.assistantName);
+            ctx.font = `400 11px ${pal.monoFont}`;
+            ctx.fillStyle = pal.fg3;
+            ctx.fillText("·", x0 + sz + 10 + nameW + 7, textBaseY - 0.5);
+            ctx.font = `500 11px ${pal.bodyFont}`;
+            ctx.fillText(tr("share.aTag", "答"), x0 + sz + 10 + nameW + 17, textBaseY - 0.5);
+          }
         } else if (op.kind === "hr") {
-          ctx.strokeStyle = pal.line;
-          ctx.beginPath();
-          ctx.moveTo(x0, oy);
-          ctx.lineTo(x0 + blockW, oy);
-          ctx.stroke();
+          hRule(ctx, x0, oy, blockW, 1, pal.line);
         } else if (op.kind === "heading") {
           if (redacted.has(op.rid)) {
-            drawRedactedBlockCanvas(ctx, x0, oy - 13, blockW, op.h + 2, pal);
+            drawRedactedBlockCanvas(ctx, x0, oy, blockW, op.h, pal, 0);
           } else {
-            paintInlineLines(ctx, op.lines, x0, oy + 2, op.lh, op.fs, pal.fg, pal, false, 650);
+            paintInlineLines(ctx, op.lines, x0, oy + Math.round(op.fs * 0.92), op.lh, op.fs, pal.fg, pal, false, 700);
           }
         } else if (op.kind === "paragraph") {
           if (redacted.has(op.rid)) {
-            drawRedactedBlockCanvas(ctx, x0, oy - 13, blockW, op.h + 2, pal);
+            drawRedactedBlockCanvas(ctx, x0, oy, blockW, op.h, pal, 0);
           } else {
-            paintInlineLines(ctx, op.lines, x0, oy + 2, op.lh, 13.5, pal.fg, pal, false, 400);
+            paintInlineLines(ctx, op.lines, x0, oy + 15, op.lh, op.fs || 14, pal.fg, pal, false, 400);
           }
         } else if (op.kind === "quote") {
           if (redacted.has(op.rid)) {
-            drawRedactedBlockCanvas(ctx, x0, oy - 12, blockW, op.h + 2, pal);
+            drawRedactedBlockCanvas(ctx, x0, oy, blockW, op.h, pal, 0);
           } else {
-            ctx.fillStyle = pal.line2;
-            ctx.fillRect(x0, oy - 11, 2.5, op.h);
-            paintInlineLines(ctx, op.lines, x0 + 13, oy + 2, op.lh, 13, pal.fg2, pal, false, 400);
+            ctx.fillStyle = pal.bg2;
+            ctx.fillRect(x0, oy, blockW, op.h);
+            vRule(ctx, x0, oy, op.h, 2.5, ruleMid);
+            hRule(ctx, x0, oy, blockW, 0.5, pal.line);
+            hRule(ctx, x0, oy + op.h - 0.5, blockW, 0.5, pal.line);
+            paintInlineLines(ctx, op.lines, x0 + 14, oy + 22, op.lh, op.fs || 13.5, pal.fg2, pal, false, 400, {
+              codeBg: pal.isDark ? pal.codePillBg : pal.cardBg,
+            });
           }
         } else if (op.kind === "callout") {
           if (redacted.has(op.rid)) {
-            drawRedactedBlockCanvas(ctx, x0, oy - 12, blockW, op.h + 2, pal);
+            drawRedactedBlockCanvas(ctx, x0, oy, blockW, op.h, pal, 0);
           } else {
             const ck = String(op.calloutKind || "NOTE").toUpperCase();
             const barColor = ck === "CAUTION" ? pal.danger
               : (ck === "TIP" ? pal.ok
-                : (ck === "WARNING" ? pal.accent : pal.fg2));
-            roundRectPath(ctx, x0, oy - 10, blockW, op.h, 8);
+                : (ck === "WARNING" ? pal.attn : pal.fg2));
+            // Flat sharp broadsheet note strip (0px corners, amber WARNING restored)
             ctx.fillStyle = pal.bg2;
-            ctx.fill();
-            ctx.save();
-            roundRectPath(ctx, x0, oy - 10, blockW, op.h, 8);
-            ctx.clip();
-            ctx.fillStyle = barColor;
-            ctx.fillRect(x0, oy - 10, 3, op.h);
-            ctx.restore();
-            roundRectPath(ctx, x0, oy - 10, blockW, op.h, 8);
-            ctx.strokeStyle = pal.line;
-            ctx.lineWidth = 1;
-            ctx.stroke();
-            ctx.textAlign = "left";
-            ctx.textBaseline = "alphabetic";
-            ctx.font = `600 11.5px ${pal.bodyFont}`;
-            ctx.fillStyle = barColor;
-            ctx.fillText(op.headTxt, x0 + 14, oy + 8);
+            ctx.fillRect(x0, oy, blockW, op.h);
+            vRule(ctx, x0, oy, op.h, 2.5, barColor);
+            hRule(ctx, x0, oy, blockW, 0.5, pal.line);
+            hRule(ctx, x0, oy + op.h - 0.5, blockW, 0.5, pal.line);
+
+            const calloutCodeBg = pal.isDark ? pal.codePillBg : pal.cardBg;
+            paintInlineLines(ctx, op.headLines, x0 + 14, oy + 20, op.headLh, 11.5, barColor, pal, false, 650, {
+              codeBg: calloutCodeBg,
+            });
             if (op.lines.length) {
-              paintInlineLines(ctx, op.lines, x0 + 14, oy + 28, op.lh, 12.5, pal.fg2, pal, false, 400);
+              paintInlineLines(ctx, op.lines, x0 + 14, oy + 10 + op.headH + 15, op.lh, 13, pal.fg2, pal, false, 400, {
+                codeBg: calloutCodeBg,
+              });
             }
           }
         } else if (op.kind === "details") {
           if (redacted.has(op.rid)) {
-            drawRedactedBlockCanvas(ctx, x0, oy - 11, blockW, op.h + 6, pal);
+            drawRedactedBlockCanvas(ctx, x0, oy, blockW, op.h, pal, 0);
           } else {
-            // Downward disclosure chevron matching main chat's open details.md-fold
             ctx.save();
             ctx.strokeStyle = pal.fg2;
             ctx.lineWidth = 1.6;
             ctx.lineCap = "round";
             ctx.lineJoin = "round";
             ctx.beginPath();
-            ctx.moveTo(x0 + 2.5, oy - 5.5);
-            ctx.lineTo(x0 + 6, oy - 2);
-            ctx.lineTo(x0 + 9.5, oy - 5.5);
+            ctx.moveTo(x0 + 2.5, oy + 8);
+            ctx.lineTo(x0 + 6, oy + 11.5);
+            ctx.lineTo(x0 + 9.5, oy + 8);
             ctx.stroke();
             ctx.restore();
 
-            paintInlineLines(ctx, op.headLines, x0 + 18, oy + 1, op.headLh, 13, pal.fg, pal, false, 600);
+            paintInlineLines(ctx, op.headLines, x0 + 18, oy + 14, op.headLh, 13.5, pal.fg, pal, false, 650);
 
             if (op.children && op.children.length) {
-              const ruleTop = outerPad + op.bodyY - 4;
-              const ruleH = Math.max(10, op.bodyH);
-              ctx.fillStyle = pal.line2;
-              ctx.fillRect(x0 + 5.5, ruleTop, 1.5, ruleH);
+              vRule(ctx, x0 + 5.5, op.bodyY, Math.max(10, op.bodyH), 1, pal.line2);
               paintOps(op.children);
             }
           }
         } else if (op.kind === "svg") {
-          const boxY = oy - 8;
           if (redacted.has(op.rid)) {
-            drawRedactedBlockCanvas(ctx, x0, boxY, blockW, op.h, pal);
+            drawRedactedBlockCanvas(ctx, x0, oy, blockW, op.h, pal, 0);
           } else if (!op.prepared) {
-            drawSvgFallbackCanvas(ctx, x0, boxY, blockW, op.h, op.title, pal);
+            drawSvgFallbackCanvas(ctx, x0, oy, blockW, op.h, op.title, pal);
           } else {
             const bgColor = op.prepared.lightCanvas ? "#f4f4f2" : pal.cardBg;
-            roundRectPath(ctx, x0, boxY, blockW, op.h, 9);
             ctx.fillStyle = bgColor;
-            ctx.fill();
-            ctx.strokeStyle = pal.line;
-            ctx.lineWidth = 1;
-            ctx.stroke();
+            ctx.fillRect(x0, oy, blockW, op.h);
+            frameRect(ctx, x0, oy, blockW, op.h, 1, pal.line2);
 
             const dx = x0 + Math.round((blockW - op.drawW) / 2);
-            const dy = boxY + op.pad;
+            const dy = oy + op.pad;
             const dataUrl = svgToDataUrl(op.prepared.toCanvasXml(op.drawW, op.drawH, layout.scale));
             const cachedImg = svgImageCache.get(dataUrl);
             if (cachedImg && typeof ctx.drawImage === "function") {
               try {
                 ctx.drawImage(cachedImg, dx, dy, op.drawW, op.drawH);
               } catch {
-                drawSvgFallbackCanvas(ctx, x0, boxY, blockW, op.h, op.title, pal);
+                drawSvgFallbackCanvas(ctx, x0, oy, blockW, op.h, op.title, pal);
               }
             } else if (typeof Image === "function" && typeof ctx.drawImage === "function") {
               pendingSvgTasks.push(
                 loadSafeSvgImage(dataUrl).then((img) => {
                   if (!img) {
-                    drawSvgFallbackCanvas(ctx, x0, boxY, blockW, op.h, op.title, pal);
+                    drawSvgFallbackCanvas(ctx, x0, oy, blockW, op.h, op.title, pal);
                     return;
                   }
                   try {
                     ctx.drawImage(img, dx, dy, op.drawW, op.drawH);
                   } catch {
-                    drawSvgFallbackCanvas(ctx, x0, boxY, blockW, op.h, op.title, pal);
+                    drawSvgFallbackCanvas(ctx, x0, oy, blockW, op.h, op.title, pal);
                   }
                 })
               );
             } else {
-              drawSvgFallbackCanvas(ctx, x0, boxY, blockW, op.h, op.title, pal);
+              drawSvgFallbackCanvas(ctx, x0, oy, blockW, op.h, op.title, pal);
             }
           }
         } else if (op.kind === "chip") {
           if (redacted.has(op.rid)) {
-            drawRedactedBlockCanvas(ctx, x0, oy - 12, Math.min(200, blockW), op.h, pal);
+            drawRedactedBlockCanvas(ctx, x0, oy, Math.min(200, blockW), op.h, pal, 0);
           } else {
             ctx.font = `400 12px ${pal.bodyFont}`;
             const cw = Math.min(blockW, measureTextWidth(ctx, op.label) + 22);
-            roundRectPath(ctx, x0, oy - 12, cw, op.h, 7);
             ctx.fillStyle = pal.bg2;
-            ctx.fill();
-            ctx.strokeStyle = pal.line;
-            ctx.stroke();
+            ctx.fillRect(x0, oy, cw, op.h);
+            frameRect(ctx, x0, oy, cw, op.h, 1, pal.line2);
             ctx.fillStyle = pal.fg2;
-            ctx.fillText(op.label, x0 + 11, oy + 6);
+            ctx.textAlign = "left";
+            ctx.textBaseline = "alphabetic";
+            ctx.fillText(op.label, x0 + 11, oy + 18);
           }
         } else if (op.kind === "metrics") {
-          ctx.lineWidth = 1;
-          ctx.strokeStyle = pal.line;
-          ctx.beginPath(); ctx.moveTo(x0, oy - 6); ctx.lineTo(x0 + blockW, oy - 6); ctx.stroke();
+          // Broadsheet data strip: strong 1.5px top rule, 1px fine bottom rule, razor 1px vertical guides
+          hRule(ctx, x0, oy, blockW, 1.5, ruleStrong);
           if (redacted.has(op.rid)) {
-            drawRedactedBlockCanvas(ctx, x0, oy + 4, blockW, Math.max(24, op.h - 14), pal);
+            drawRedactedBlockCanvas(ctx, x0, oy + 10, blockW, Math.max(24, op.h - 18), pal, 0);
           } else {
             const colW = blockW / op.cols;
             ctx.textAlign = "left";
@@ -4350,18 +4466,14 @@
               for (const cell of row.cells) {
                 const cx = x0 + cell.xOff;
                 if (cell.col > 0) {
-                  ctx.strokeStyle = pal.line;
-                  ctx.beginPath();
-                  ctx.moveTo(x0 + cell.col * colW, ry + row.dividerTop);
-                  ctx.lineTo(x0 + cell.col * colW, ry + row.dividerBottom);
-                  ctx.stroke();
+                  vRule(ctx, x0 + cell.col * colW, ry + row.dividerTop, Math.max(12, row.dividerBottom - row.dividerTop), 1, pal.line);
                 }
                 ctx.font = `500 ${METRIC_LABEL_FS}px ${pal.bodyFont}`;
                 ctx.fillStyle = pal.fg3;
                 for (let li = 0; li < cell.labelLines.length; li++) {
                   ctx.fillText(cell.labelLines[li], cx, ry + cell.labelY + li * METRIC_LABEL_LH);
                 }
-                ctx.font = `650 ${cell.valueSize}px ${pal.bodyFont}`;
+                ctx.font = `700 ${cell.valueSize}px ${pal.bodyFont}`;
                 ctx.fillStyle = pal.fg;
                 for (let vi = 0; vi < cell.valueLines.length; vi++) {
                   ctx.fillText(cell.valueLines[vi], cx, ry + cell.valueY + vi * cell.valueLineH);
@@ -4375,116 +4487,116 @@
                 }
               }
               if (row.sepY !== null) {
-                ctx.save();
-                ctx.strokeStyle = pal.line;
-                ctx.globalAlpha = 0.72;
-                ctx.beginPath();
-                ctx.moveTo(x0, oy + row.sepY);
-                ctx.lineTo(x0 + blockW, oy + row.sepY);
-                ctx.stroke();
-                ctx.restore();
+                hRule(ctx, x0, oy + row.sepY, blockW, 1, pal.line);
               }
             }
           }
-          ctx.strokeStyle = pal.line;
-          ctx.beginPath(); ctx.moveTo(x0, oy + op.h - 4); ctx.lineTo(x0 + blockW, oy + op.h - 4); ctx.stroke();
+          hRule(ctx, x0, oy + op.h, blockW, 1, pal.line2);
         } else if (op.kind === "steps") {
           let sy = oy;
           op.steps.forEach((sl, idx) => {
             if (idx < op.steps.length - 1) {
-              ctx.strokeStyle = pal.line2;
-              ctx.beginPath();
-              ctx.moveTo(x0 + 8, sy + 6);
-              ctx.lineTo(x0 + 8, sy + sl.h + 8);
-              ctx.stroke();
+              vRule(ctx, x0 + 6.5, sy + 17, sl.h - 3, 1, pal.line2);
             }
-            ctx.beginPath();
-            ctx.arc(x0 + 8, sy - 4, 8, 0, Math.PI * 2);
+            const sqX = x0 + 1;
+            const sqY = sy + 4;
             if (sl.status === "done") {
-              ctx.fillStyle = pal.fg;
-              ctx.fill();
+              ctx.fillStyle = ruleStrong;
+              ctx.fillRect(sqX, sqY, 12, 12);
               ctx.strokeStyle = pal.cardBg;
-              ctx.lineWidth = 1.8;
+              ctx.lineWidth = 1.6;
+              ctx.lineCap = "round";
+              ctx.lineJoin = "round";
               ctx.beginPath();
-              ctx.moveTo(x0 + 4.5, sy - 4);
-              ctx.lineTo(x0 + 7.1, sy - 1.4);
-              ctx.lineTo(x0 + 11.4, sy - 6.6);
+              ctx.moveTo(sqX + 2.5, sqY + 6);
+              ctx.lineTo(sqX + 5, sqY + 8.5);
+              ctx.lineTo(sqX + 9.5, sqY + 3.5);
               ctx.stroke();
               ctx.lineWidth = 1;
             } else if (sl.status === "error") {
               ctx.fillStyle = pal.danger;
-              ctx.fill();
+              ctx.fillRect(sqX, sqY, 12, 12);
               ctx.fillStyle = "#ffffff";
-              ctx.font = `700 10px ${pal.bodyFont}`;
+              ctx.font = `700 9.5px ${pal.bodyFont}`;
               ctx.textAlign = "center";
-              ctx.fillText("!", x0 + 8, sy - 0.5);
+              ctx.textBaseline = "middle";
+              ctx.fillText("!", sqX + 6, sqY + 6.5);
               ctx.textAlign = "left";
-            } else if (sl.status === "active") {
-              ctx.fillStyle = pal.cardBg;
-              ctx.fill();
-              ctx.strokeStyle = pal.accent;
-              ctx.lineWidth = 1.5;
-              ctx.stroke();
-              ctx.lineWidth = 1;
-              ctx.beginPath();
-              ctx.arc(x0 + 8, sy - 4, 3, 0, Math.PI * 2);
-              ctx.fillStyle = pal.accent;
-              ctx.fill();
+              ctx.textBaseline = "alphabetic";
             } else {
               ctx.fillStyle = pal.cardBg;
-              ctx.fill();
-              ctx.strokeStyle = pal.line2;
-              ctx.lineWidth = 1.5;
-              ctx.stroke();
-              ctx.lineWidth = 1;
+              ctx.fillRect(sqX, sqY, 12, 12);
+              frameRect(ctx, sqX, sqY, 12, 12, 1, sl.status === "active" ? pal.accent : pal.line2);
+              if (sl.status === "active") {
+                ctx.fillStyle = pal.accent;
+                ctx.fillRect(sqX + 3.5, sqY + 3.5, 5, 5);
+              }
             }
             if (redacted.has(sl.rid)) {
-              drawRedactedBlockCanvas(ctx, x0 + 26, sy - 13, blockW - 26, sl.h, pal);
+              drawRedactedBlockCanvas(ctx, x0 + 24, sy, blockW - 24, sl.h, pal, 0);
             } else {
-              paintInlineLines(ctx, sl.lines, x0 + 26, sy + 1, 20, 13, pal.fg2, pal, false, 400);
+              paintInlineLines(ctx, sl.lines, x0 + 24, sy + 14.5, 21, 13.5, pal.fg2, pal, false, 400, { boldColor: pal.fg });
             }
             sy += sl.h + 10;
           });
         } else if (op.kind === "list") {
           let ly = oy;
           for (const it of op.items) {
-            ctx.font = `500 12px ${pal.monoFont}`;
-            ctx.fillStyle = pal.fg3;
-            ctx.textAlign = "right";
-            ctx.fillText(it.marker, x0 + 16, ly + 1);
-            ctx.textAlign = "left";
-            if (redacted.has(it.rid)) {
-              drawRedactedBlockCanvas(ctx, x0 + 24, ly - 13, blockW - 24, it.h, pal);
+            if (it.marker === "•") {
+              // Sharp monochrome Swiss 3.5×3.5 square marker
+              ctx.fillStyle = pal.fg3;
+              ctx.fillRect(x0 + 2, ly + 8.5, 3.5, 3.5);
+            } else if (it.marker === "☑" || it.marker === "☐") {
+              const bx = x0 + 1;
+              const by = ly + 5;
+              if (it.marker === "☑") {
+                ctx.fillStyle = ruleStrong;
+                ctx.fillRect(bx, by, 10, 10);
+                ctx.strokeStyle = pal.cardBg;
+                ctx.lineWidth = 1.4;
+                ctx.beginPath();
+                ctx.moveTo(bx + 2, by + 5);
+                ctx.lineTo(bx + 4.2, by + 7.2);
+                ctx.lineTo(bx + 8, by + 2.8);
+                ctx.stroke();
+                ctx.lineWidth = 1;
+              } else {
+                frameRect(ctx, bx, by, 10, 10, 1, pal.line2);
+              }
             } else {
-              paintInlineLines(ctx, it.lines, x0 + 24, ly + 1, 21, 13.5, pal.fg, pal, false, 400);
+              ctx.font = `500 12px ${pal.monoFont}`;
+              ctx.fillStyle = pal.fg3;
+              ctx.textAlign = "right";
+              ctx.textBaseline = "alphabetic";
+              ctx.fillText(it.marker, x0 + 16, ly + 15);
+              ctx.textAlign = "left";
             }
-            ly += it.h + 6;
+            if (redacted.has(it.rid)) {
+              drawRedactedBlockCanvas(ctx, x0 + op.textIndent, ly, blockW - op.textIndent, it.h, pal, 0);
+            } else {
+              paintInlineLines(ctx, it.lines, x0 + op.textIndent, ly + 15, op.lh || 24, op.fs || 14, pal.fg, pal, false, 400);
+            }
+            ly += it.h + 7;
           }
         } else if (op.kind === "code") {
-          roundRectPath(ctx, x0, oy - 8, blockW, op.h, 10);
+          // Sharp Swiss technical code sheet (0px corners, lifted dark header surface)
           ctx.fillStyle = pal.codeBg;
-          ctx.fill();
-          ctx.strokeStyle = pal.line;
-          ctx.lineWidth = 1;
-          ctx.stroke();
-
-          ctx.save();
-          roundRectPath(ctx, x0, oy - 8, blockW, 28, 10);
+          ctx.fillRect(x0, oy, blockW, op.h);
           ctx.fillStyle = pal.codeHead;
-          ctx.fill();
-          ctx.fillRect(x0, oy + 10, blockW, 10);
-          ctx.restore();
-          ctx.strokeStyle = pal.line;
-          ctx.beginPath(); ctx.moveTo(x0, oy + 20); ctx.lineTo(x0 + blockW, oy + 20); ctx.stroke();
+          ctx.fillRect(x0, oy, blockW, 28);
+          frameRect(ctx, x0, oy, blockW, op.h, 1, pal.line2);
+          hRule(ctx, x0, oy + 28, blockW, 1, pal.line2);
 
+          ctx.textAlign = "left";
+          ctx.textBaseline = "alphabetic";
           ctx.font = `500 10.5px ${pal.monoFont}`;
           ctx.fillStyle = pal.fg3;
-          ctx.fillText(op.lang, x0 + 12, oy + 10);
+          ctx.fillText(op.lang, x0 + 12, oy + 18);
 
-          let cy = oy + 36;
+          let cy = oy + 46;
           for (const wl of op.lines) {
             if (redacted.has(wl.rid)) {
-              drawRedactedBlockCanvas(ctx, x0 + 10, cy - 12, blockW - 20, wl.h, pal);
+              drawRedactedBlockCanvas(ctx, x0 + 10, cy - 12, blockW - 20, wl.h, pal, 0);
             } else {
               ctx.font = `400 11.5px ${pal.monoFont}`;
               ctx.fillStyle = pal.codeLn;
@@ -4493,7 +4605,7 @@
               ctx.textAlign = "left";
               ctx.fillStyle = pal.codeFg;
               wl.subLines.forEach((sub, si) => {
-                ctx.fillText(sub, x0 + 36, cy + si * 18);
+                ctx.fillText(sub, x0 + 38, cy + si * 18);
               });
             }
             cy += wl.h + 2;
@@ -4504,24 +4616,16 @@
             ctx.fillText(tr("share.moreLines", "… 其余 {n} 行已省略", { n: op.omittedLines }), x0 + 12, cy + 2);
           }
         } else if (op.kind === "table") {
-          const boxTop = oy - 8;
-          roundRectPath(ctx, x0, boxTop, blockW, op.h, 9);
-          ctx.fillStyle = pal.cardBg;
-          ctx.fill();
-          ctx.strokeStyle = pal.line;
-          ctx.stroke();
-
-          ctx.save();
-          roundRectPath(ctx, x0, boxTop, blockW, op.headH, 9);
-          ctx.fillStyle = pal.bg2;
-          ctx.fill();
-          ctx.fillRect(x0, boxTop + op.headH - 8, blockW, 8);
-          ctx.restore();
+          // Pure Swiss horizontal-rule broadsheet table with clearly lifted header band
+          const top = oy;
+          ctx.fillStyle = tableHeadBg;
+          ctx.fillRect(x0, top + 1.5, blockW, op.headH - 1.5);
+          hRule(ctx, x0, top, blockW, 1.5, ruleStrong);
 
           let colX = x0;
           op.headers.forEach((hLines, ci) => {
             const cw = op.colWidths[ci];
-            paintInlineLines(ctx, hLines, colX + 9, boxTop + 20, op.headLineH, 11.5, pal.fg2, pal, false, 600, {
+            paintInlineLines(ctx, hLines, colX + 9, top + 22, op.headLineH, op.fs || 12, pal.fg2, pal, false, 650, {
               codeBg: pal.cardBg,
               align: op.aligns[ci],
               maxW: Math.max(24, cw - 18),
@@ -4529,17 +4633,18 @@
             colX += cw;
           });
 
-          let ry = boxTop + op.headH;
-          for (const row of op.rows) {
-            ctx.strokeStyle = pal.line;
-            ctx.beginPath(); ctx.moveTo(x0, ry); ctx.lineTo(x0 + blockW, ry); ctx.stroke();
+          hRule(ctx, x0, top + op.headH, blockW, 1, ruleStrong);
+
+          let ry = top + op.headH;
+          op.rows.forEach((row, ri) => {
+            if (ri > 0) hRule(ctx, x0, ry, blockW, 1, pal.line);
             if (redacted.has(row.rid)) {
-              drawRedactedBlockCanvas(ctx, x0 + 6, ry + 4, blockW - 12, row.h - 8, pal);
+              drawRedactedBlockCanvas(ctx, x0 + 4, ry + 4, blockW - 8, row.h - 8, pal, 0);
             } else {
               let cx = x0;
               row.cells.forEach((cLines, ci) => {
                 const cw = op.colWidths[ci];
-                paintInlineLines(ctx, cLines, cx + 9, ry + 19, op.bodyLineH, 11.5, pal.fg, pal, false, 400, {
+                paintInlineLines(ctx, cLines, cx + 9, ry + 22, op.bodyLineH, op.fs || 12, pal.fg, pal, false, 400, {
                   align: op.aligns[ci],
                   maxW: Math.max(24, cw - 18),
                 });
@@ -4547,25 +4652,27 @@
               });
             }
             ry += row.h;
-          }
+          });
+
+          hRule(ctx, x0, top + op.h - 1.5, blockW, 1.5, ruleStrong);
         } else if (op.kind === "colophon") {
-          ctx.strokeStyle = pal.line;
-          ctx.beginPath(); ctx.moveTo(x0, oy); ctx.lineTo(x0 + innerW, oy); ctx.stroke();
-          const qrSize = 68;
-          const qrGap = 12;
+          // Mirror double rule (0.5px fine + 2.5px gap + 1.5px strong ink)
+          hRule(ctx, x0, oy, innerW, 0.5, ruleMid);
+          hRule(ctx, x0, oy + 3.5, innerW, 1.5, ruleStrong);
+
+          const qrSize = COLOPHON_QR_SIZE;
+          const qrGap = 14;
           const qrX = x0 + innerW - qrSize;
-          const qrY = oy + 14;
+          const qrY = oy + 19;
           const textRight = qrX - qrGap;
           const emblemSize = 30;
           const cy = qrY + Math.round((qrSize - emblemSize) / 2);
 
-          roundRectPath(ctx, x0, cy, emblemSize, emblemSize, 8);
-          ctx.fillStyle = pal.bg2;
-          ctx.fill();
-          ctx.strokeStyle = pal.line2;
-          ctx.stroke();
-          drawCollieMarkCanvas(ctx, x0 + 4, cy + 4, 22, pal.fg);
+          // Sharp square-framed monochrome Collie line-art emblem (0px radius!)
+          frameRect(ctx, x0, cy, emblemSize, emblemSize, 1, ruleStrong);
+          drawCollieMarkCanvas(ctx, x0 + 4, cy + 4, 22, pal.fg, 2.4);
 
+          // Sharp square-framed 52px scannable QR code
           drawQrCanvas(ctx, qrX, qrY, qrSize, REPO_URL, pal, layout.scale);
 
           ctx.textBaseline = "alphabetic";
@@ -4580,14 +4687,14 @@
           const hintW = measureTextWidth(ctx, hintStr);
           ctx.fillText(hintStr, textRight, cy + 28);
 
-          const leftX = x0 + emblemSize + 10;
+          const leftX = x0 + emblemSize + 12;
           const maxLeftW = Math.max(120, textRight - Math.max(urlW, hintW) - 16 - leftX);
           const brandTitle = tr("share.brandTitle", "Collie · 你的个人 Super Agent");
-          let titleFs = 12;
-          ctx.font = `600 ${titleFs}px ${pal.bodyFont}`;
+          let titleFs = 12.5;
+          ctx.font = `700 ${titleFs}px ${pal.bodyFont}`;
           while (titleFs > 10 && measureTextWidth(ctx, brandTitle) > maxLeftW) {
             titleFs -= 0.5;
-            ctx.font = `600 ${titleFs}px ${pal.bodyFont}`;
+            ctx.font = `700 ${titleFs}px ${pal.bodyFont}`;
           }
           ctx.textAlign = "left";
           ctx.fillStyle = pal.fg;
@@ -5354,6 +5461,8 @@
       parseMessageBlocks,
       resolveContextBundle,
       buildRenderModel,
+      isShortExcerptModel,
+      formatDateDot,
       buildDomCardHtml,
       layoutInlineTokens,
       layoutInlineLines,
