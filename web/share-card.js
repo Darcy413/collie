@@ -20,8 +20,168 @@
     "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
   }[c]));
   const interp = (tpl, vars) => (!vars ? String(tpl ?? "") : String(tpl ?? "").replace(/\{([a-zA-Z0-9_]+)\}/g, (m, k) => (vars[k] !== undefined && vars[k] !== null ? String(vars[k]) : m)));
-  const tr = (key, fallback, vars) => (typeof window !== "undefined" && window.CollieI18n ? window.CollieI18n.t(key, vars, fallback) : interp(fallback, vars));
+  const SHARE_I18N = {
+    zh: {
+      "share.modalTitle": "生成对话分享图",
+      "share.modalCloseAria": "关闭分享图弹窗",
+      "share.ctxLabel": "上下文范围",
+      "share.ctxWithQ": "含提问",
+      "share.ctxWithQEmpty": "当前消息无关联提问",
+      "share.ctxReplyOnly": "仅回复",
+      "share.ctxMsgOnly": "仅此条",
+      "share.ctxMulti": "连选多条",
+      "share.multiHint": "勾选要收入分享图的相邻消息（最多 {max} 条）",
+      "share.multiCount": "已连选 {n} 条",
+      "share.optEyebrow": "显示话题眉标",
+      "share.optEyebrowSub": "便于阅读者快速了解上下文",
+      "share.privacyLabel": "隐私保护与打码",
+      "share.optHideUser": "隐藏提问者与时间",
+      "share.optHideUserSub": "匿名展示，隐去时间标识",
+      "share.optSanitize": "自动脱敏路径与敏感词",
+      "share.optSanitizeSub": "遮蔽本地路径、密钥、IP 与环境变量",
+      "share.redactIdle": "点击卡片任意段落可局部打码",
+      "share.redactIdlePng": "点左下角「局部打码」可点选遮挡段落",
+      "share.redactCount": "已手动局部打码 {n} 处（点击可恢复）",
+      "share.redactReset": "重置",
+      "share.redactResetToast": "已恢复全部手动打码段落",
+      "share.redactOverlay": "已打码 · 点击恢复",
+      "share.redactCanvas": "REDACTED · 已隐私打码",
+      "share.redactClickTitle": "点击切换此段打码",
+      "share.stampLabel": "品牌底栏",
+      "share.optStamp": "展示来源印章与二维码",
+      "share.optStampSub": "极细分割线 · 开源仓入口",
+      "share.brandTitle": "Collie · 你的个人 Super Agent",
+      "share.brandSub": "开源 · 本地优先",
+      "share.brandUrlHint": "扫码查看开源项目",
+      "share.stageHint": "点击卡片正文任意段可局部打码",
+      "share.pngPreviewHint": "右键可拷贝图片、长按可保存 · 纯前端本地绘制 2× PNG",
+      "share.pngAlt": "Collie 对话分享图预览",
+      "share.redactModeBtn": "局部打码",
+      "share.previewPng": "返回成图",
+      "share.backToEdit": "局部打码",
+      "share.copyBtn": "复制图片",
+      "share.copiedBtn": "已复制",
+      "share.downloadBtn": "下载 PNG",
+      "share.copiedToast": "已复制 2× 高清 PNG 到剪贴板",
+      "share.copyHttpFallback": "当前为 HTTP 链接，浏览器限制写入剪贴板，可右键预览图复制或点下载 PNG",
+      "share.copyFallbackToast": "当前环境限制写入剪贴板，可右键预览图复制或点下载 PNG",
+      "share.downloadedToast": "已开始下载 2× 高清 PNG",
+      "share.iosSaveHint": "已生成 2× 高清 PNG，可长按图片存储到相册或点击下载",
+      "share.renderFailed": "生成分享图失败，请重试",
+      "share.anonUser": "提问者 · 已匿名",
+      "share.badgeSingle": "单条摘录",
+      "share.badgeMulti": "对话摘录",
+      "share.defaultTopic": "对话摘录",
+      "share.imageChip": "图片 · {name}",
+      "share.imageLabel": "图片",
+      "share.imageTagSingle": "[图片]",
+      "share.imageTagMulti": "[图片 ×{n}]",
+      "share.attachTagSingle": "[附件]",
+      "share.attachTagMulti": "[附件 ×{n}]",
+      "share.attachChip": "附件 · {n} 个文件",
+      "share.moreLines": "… 其余 {n} 行已省略",
+      "share.themeLight": "浅色",
+      "share.themeDark": "深色",
+      "share.coat.border-collie": "边牧",
+      "share.coat.shiba": "柴犬",
+      "share.coat.husky": "哈士奇",
+      "share.coat.russian-blue": "俄蓝",
+      "share.coat.ragdoll": "布偶",
+      "share.coat.black-cat": "黑猫",
+    },
+    en: {
+      "share.modalTitle": "Share conversation",
+      "share.modalCloseAria": "Close share card dialog",
+      "share.ctxLabel": "Context",
+      "share.ctxWithQ": "With prompt",
+      "share.ctxWithQEmpty": "No linked prompt for this message",
+      "share.ctxReplyOnly": "Reply only",
+      "share.ctxMsgOnly": "This message",
+      "share.ctxMulti": "Multi-select",
+      "share.multiHint": "Pick nearby messages to include (up to {max})",
+      "share.multiCount": "{n} messages",
+      "share.optEyebrow": "Show topic header",
+      "share.optEyebrowSub": "Give readers quick context",
+      "share.privacyLabel": "Privacy & redaction",
+      "share.optHideUser": "Hide author & time",
+      "share.optHideUserSub": "Anonymize prompt label and timestamps",
+      "share.optSanitize": "Auto-mask paths & secrets",
+      "share.optSanitizeSub": "Mask file paths, tokens, IPs & env vars",
+      "share.redactIdle": "Click any block on the card to redact",
+      "share.redactIdlePng": "Click Redact blocks below to mask specific paragraphs",
+      "share.redactCount": "{n} redacted (click to restore)",
+      "share.redactReset": "Reset",
+      "share.redactResetToast": "Cleared manual redactions",
+      "share.redactOverlay": "Redacted · Click to restore",
+      "share.redactCanvas": "REDACTED",
+      "share.redactClickTitle": "Click to toggle redaction",
+      "share.stampLabel": "Footer stamp",
+      "share.optStamp": "Show Collie stamp & QR",
+      "share.optStampSub": "Hairline divider · Open-source repo link",
+      "share.brandTitle": "Collie · Your Personal Super Agent",
+      "share.brandSub": "Open-source · Local-first",
+      "share.brandUrlHint": "Scan to explore on GitHub",
+      "share.stageHint": "Click any block to redact",
+      "share.pngPreviewHint": "Right-click to copy or long-press to save · 2× PNG rendered locally",
+      "share.pngAlt": "Collie conversation share image preview",
+      "share.redactModeBtn": "Redact blocks",
+      "share.previewPng": "Back to PNG",
+      "share.backToEdit": "Redact blocks",
+      "share.copyBtn": "Copy image",
+      "share.copiedBtn": "Copied",
+      "share.downloadBtn": "Download PNG",
+      "share.copiedToast": "Copied 2× PNG to clipboard",
+      "share.copyHttpFallback": "HTTP connection blocks clipboard image write — right-click the preview image to copy or click Download PNG",
+      "share.copyFallbackToast": "Clipboard image write is restricted here — right-click the preview image to copy or click Download PNG",
+      "share.downloadedToast": "Downloading 2× PNG",
+      "share.iosSaveHint": "2× PNG ready — long-press image to save or tap Download",
+      "share.renderFailed": "Failed to render share image",
+      "share.anonUser": "Anonymous",
+      "share.badgeSingle": "Excerpt",
+      "share.badgeMulti": "Thread excerpt",
+      "share.defaultTopic": "Conversation",
+      "share.imageChip": "Image · {name}",
+      "share.imageLabel": "Image",
+      "share.imageTagSingle": "[Image]",
+      "share.imageTagMulti": "[Images ×{n}]",
+      "share.attachTagSingle": "[Attachment]",
+      "share.attachTagMulti": "[Attachments ×{n}]",
+      "share.attachChip": "{n} attachment(s)",
+      "share.moreLines": "… {n} more lines omitted",
+      "share.themeLight": "Light",
+      "share.themeDark": "Dark",
+      "share.coat.border-collie": "Border Collie",
+      "share.coat.shiba": "Shiba",
+      "share.coat.husky": "Husky",
+      "share.coat.russian-blue": "Russian Blue",
+      "share.coat.ragdoll": "Ragdoll",
+      "share.coat.black-cat": "Black Cat",
+    },
+  };
+  function registerShareI18n() {
+    const I = typeof window !== "undefined" ? window.CollieI18n : null;
+    if (!I?.D) return;
+    for (const lang of ["zh", "en"]) {
+      const dst = I.D[lang];
+      const src = SHARE_I18N[lang];
+      if (!dst || !src) continue;
+      for (const k of Object.keys(src)) {
+        if (!Object.prototype.hasOwnProperty.call(dst, k)) dst[k] = src[k];
+      }
+    }
+  }
+  registerShareI18n();
   const curLang = () => (typeof window !== "undefined" && window.CollieI18n ? window.CollieI18n.getLang() : "zh");
+  const tr = (key, fallback, vars) => {
+    const I = typeof window !== "undefined" ? window.CollieI18n : null;
+    const lang = curLang() === "en" ? "en" : "zh";
+    const localTpl = SHARE_I18N[lang]?.[key];
+    if (I?.t) {
+      const hasShared = !!(I.D?.[lang] && Object.prototype.hasOwnProperty.call(I.D[lang], key));
+      if (hasShared || localTpl === undefined) return I.t(key, vars, localTpl ?? fallback);
+    }
+    return interp(localTpl ?? fallback, vars);
+  };
 
   const COLLIE_MARK_PATHS = [
     "M9.5 31.5c6.5-1.4 12-3.2 17-6.2 2.6-3 5.2-5 8.4-5.9L38.4 10l6.4 10.4c4.6 3.2 7.2 8.4 7.4 14.6.2 3.6 1.4 6 2.8 8.2-1.6 1.4-2.4 3.4-2.4 5.8 0 2.2-.6 4-1.6 5.6",
@@ -4590,6 +4750,147 @@
     return ios && standalone;
   }
 
+  const SHARE_CARD_MODAL_HTML = `<dialog id="share-card-modal" class="sc-sheet" closedby="any" aria-labelledby="sc-modal-title">
+  <header class="sc-head">
+    <div class="sc-head-left">
+      <h2 id="sc-modal-title" data-i18n="share.modalTitle">生成对话分享图</h2>
+      <span class="sc-theme-pill" id="sc-theme-pill"></span>
+    </div>
+    <button type="button" class="icon-btn" id="sc-modal-close" autofocus data-i18n-aria="share.modalCloseAria" data-i18n-title="common.closeEsc" aria-label="关闭分享图弹窗" title="关闭 (Esc)">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+    </button>
+  </header>
+  <div class="sc-body">
+    <aside class="sc-controls" data-i18n-aria="share.modalTitle" aria-label="生成对话分享图">
+      <div class="sc-group">
+        <div class="sc-label"><span data-i18n="share.ctxLabel">上下文范围</span></div>
+        <div class="sc-seg" role="group" data-i18n-aria="share.ctxLabel" aria-label="上下文范围">
+          <button type="button" class="sc-seg-btn is-active" data-sc-ctx="with-q" aria-pressed="true" data-i18n="share.ctxWithQ">含提问</button>
+          <button type="button" class="sc-seg-btn" data-sc-ctx="reply-only" aria-pressed="false" data-i18n="share.ctxReplyOnly">仅回复</button>
+          <button type="button" class="sc-seg-btn" data-sc-ctx="multi" aria-pressed="false" data-i18n="share.ctxMulti">连选多条</button>
+        </div>
+        <div class="sc-multi-box" id="sc-multi-box" hidden>
+          <p class="sc-multi-hint" id="sc-multi-hint"></p>
+          <div class="sc-multi-list" id="sc-multi-list"></div>
+        </div>
+        <label class="sc-toggle">
+          <span class="sc-toggle-txt">
+            <span class="sc-toggle-title" data-i18n="share.optEyebrow">显示话题眉标</span>
+            <span class="sc-toggle-sub" data-i18n="share.optEyebrowSub">便于阅读者快速了解上下文</span>
+          </span>
+          <span class="sc-switch">
+            <input type="checkbox" id="sc-opt-eyebrow" checked>
+            <span class="sc-switch-track"></span>
+          </span>
+        </label>
+      </div>
+      <div class="sc-group">
+        <div class="sc-label"><span data-i18n="share.privacyLabel">隐私保护与打码</span></div>
+        <label class="sc-toggle">
+          <span class="sc-toggle-txt">
+            <span class="sc-toggle-title" data-i18n="share.optHideUser">隐藏提问者与时间</span>
+            <span class="sc-toggle-sub" data-i18n="share.optHideUserSub">匿名展示，隐去时间标识</span>
+          </span>
+          <span class="sc-switch">
+            <input type="checkbox" id="sc-opt-hide-user">
+            <span class="sc-switch-track"></span>
+          </span>
+        </label>
+        <label class="sc-toggle">
+          <span class="sc-toggle-txt">
+            <span class="sc-toggle-title" data-i18n="share.optSanitize">自动脱敏路径与敏感词</span>
+            <span class="sc-toggle-sub" data-i18n="share.optSanitizeSub">遮蔽本地路径、密钥、IP 与环境变量</span>
+          </span>
+          <span class="sc-switch">
+            <input type="checkbox" id="sc-opt-sanitize">
+            <span class="sc-switch-track"></span>
+          </span>
+        </label>
+        <div class="sc-redact-bar">
+          <span id="sc-redact-counter" data-i18n="share.redactIdle">点击卡片任意段落可局部打码</span>
+          <button type="button" class="sc-link-btn" id="sc-redact-reset" disabled data-i18n="share.redactReset">重置</button>
+        </div>
+      </div>
+      <div class="sc-group">
+        <div class="sc-label"><span data-i18n="share.stampLabel">品牌底栏</span></div>
+        <label class="sc-toggle">
+          <span class="sc-toggle-txt">
+            <span class="sc-toggle-title" data-i18n="share.optStamp">展示来源印章与二维码</span>
+            <span class="sc-toggle-sub" data-i18n="share.optStampSub">极细分割线 · 开源仓入口</span>
+          </span>
+          <span class="sc-switch">
+            <input type="checkbox" id="sc-opt-stamp" checked>
+            <span class="sc-switch-track"></span>
+          </span>
+        </label>
+      </div>
+    </aside>
+    <div class="sc-stage">
+      <div class="sc-stage-bar">
+        <span class="sc-stage-tip"><span class="sc-stage-dot" aria-hidden="true"></span><span id="sc-stage-tip-text" data-i18n="share.pngPreviewHint">右键可拷贝图片、长按可保存 · 纯前端本地绘制 2× PNG</span></span>
+      </div>
+      <div class="sc-png-view" id="sc-png-view">
+        <p class="sc-png-notice" id="sc-png-notice" role="status" aria-live="polite" hidden></p>
+        <img class="sc-png-img" id="sc-png-img" alt="Collie 对话分享图预览">
+        <div class="sc-png-meta"><span id="sc-png-meta">—</span></div>
+      </div>
+      <article class="sc-card" id="sc-live-card" data-i18n-aria="share.modalTitle" aria-label="生成对话分享图" hidden></article>
+    </div>
+  </div>
+  <footer class="sc-foot">
+    <div class="sc-foot-left">
+      <button type="button" class="btn ghost small" id="sc-preview-toggle" data-i18n="share.redactModeBtn">局部打码</button>
+    </div>
+    <div class="sc-foot-acts">
+      <button type="button" class="btn small" id="sc-download-btn">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+        <span data-i18n="share.downloadBtn">下载 PNG</span>
+      </button>
+      <button type="button" class="btn primary small" id="sc-copy-btn">
+        <svg class="ic-copy" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+        <svg class="ic-ok" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+        <span id="sc-copy-btn-label" data-i18n="share.copyBtn">复制图片</span>
+      </button>
+    </div>
+  </footer>
+</dialog>`;
+
+  function applyShareModalI18n(modal) {
+    if (!modal) return;
+    registerShareI18n();
+    const I = typeof window !== "undefined" ? window.CollieI18n : null;
+    if (typeof I?.applyDOM === "function") {
+      try { I.applyDOM(modal); return; } catch {}
+    }
+    $$("[data-i18n]", modal).forEach((el) => {
+      const k = el.getAttribute?.("data-i18n");
+      if (k) el.textContent = tr(k, el.textContent || "");
+    });
+    $$("[data-i18n-aria]", modal).forEach((el) => {
+      const k = el.getAttribute?.("data-i18n-aria");
+      if (k) el.setAttribute?.("aria-label", tr(k, el.getAttribute?.("aria-label") || ""));
+    });
+    $$("[data-i18n-title]", modal).forEach((el) => {
+      const k = el.getAttribute?.("data-i18n-title");
+      if (k) el.setAttribute?.("title", tr(k, el.getAttribute?.("title") || ""));
+    });
+  }
+
+  function ensureModalMounted() {
+    let modal = $("#share-card-modal");
+    if (modal) return modal;
+    if (typeof document === "undefined" || typeof document.createElement !== "function") return null;
+    const host = document.body || document.documentElement;
+    if (!host || typeof host.appendChild !== "function") return null;
+    const wrap = document.createElement("div");
+    wrap.innerHTML = SHARE_CARD_MODAL_HTML;
+    modal = wrap.firstElementChild || (wrap.children && wrap.children[0]) || null;
+    if (!modal) return null;
+    host.appendChild(modal);
+    applyShareModalI18n(modal);
+    return modal;
+  }
+
   function getModal() {
     return $("#share-card-modal");
   }
@@ -4984,7 +5285,7 @@
     const bundle = resolveContextBundle(rawCtx);
     if (!bundle) return false;
 
-    const modal = getModal();
+    const modal = ensureModalMounted();
     if (!modal) return false;
     wireModalEvents(modal);
 
@@ -5011,15 +5312,18 @@
   }
 
   function init(opts = {}) {
+    registerShareI18n();
     if (typeof opts.getContext === "function") bridge.getContext = opts.getContext;
     if (typeof opts.toast === "function") bridge.toast = opts.toast;
-    const modal = getModal();
+    const modal = ensureModalMounted();
     if (modal) wireModalEvents(modal);
   }
 
   function onLangChange() {
     const modal = getModal();
-    if (!modal || !modal.open) return;
+    if (!modal) return;
+    applyShareModalI18n(modal);
+    if (!modal.open) return;
     renderPreview();
   }
 
@@ -5033,6 +5337,10 @@
     _test: {
       REPO_URL,
       REPO_DISPLAY,
+      SHARE_I18N,
+      SHARE_CARD_MODAL_HTML,
+      ensureModalMounted,
+      registerShareI18n,
       buildQrMatrix,
       qrToSvg,
       PALETTE_PRESETS,

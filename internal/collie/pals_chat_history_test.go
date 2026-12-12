@@ -327,10 +327,10 @@ func TestPeerMessagesAPIPaginationAndEntryAnchor(t *testing.T) {
 	}
 }
 
-// TestWebPalsChatHistoryAndGrayBarJumpContracts locks the Pals correspondence
-// history view, clean copy & shell stripping, pagination scroll anchoring,
-// main-chat pal gray-bar direct jump, bilingual i18n, and docs/demo sync.
-func TestWebPalsChatHistoryAndGrayBarJumpContracts(t *testing.T) {
+// TestWebPalsModalSlimActionsAndChatJumpContracts verifies that the Pals modal
+// retired its duplicate shadow union-find timeline subview and instead delegates
+// correspondence lookup to native main-chat FTS5 search plus one-click compose.
+func TestWebPalsModalSlimActionsAndChatJumpContracts(t *testing.T) {
 	t.Parallel()
 	requireNode(t)
 	script := `
@@ -347,110 +347,48 @@ const demoHtmlSrc = fs.readFileSync("docs/demo/index.html", "utf8");
 const demoAppSrc = fs.readFileSync("docs/demo/app.js", "utf8");
 const demoCssSrc = fs.readFileSync("docs/demo/app.css", "utf8");
 const demoI18nSrc = fs.readFileSync("docs/demo/i18n.js", "utf8");
-const demoMockSrc = fs.readFileSync("docs/demo/demo.js", "utf8");
 
-// 1. Static HTML / CSS / JS / Demo sync markers
+// 1. Shadow union-find history view is completely retired across web/ & docs/demo/
 for (const [name, src] of [["web/index.html", htmlSrc], ["docs/demo/index.html", demoHtmlSrc]]) {
-  assert.ok(src.includes('id="peer-hist-back"'), name + " missing back button #peer-hist-back");
+  assert.ok(!src.includes('id="peer-hist-back"'), name + " must not keep removed #peer-hist-back button");
 }
-const cssMarkers = [
-  '.event.is-peer-chat',
-  'dialog.int-sheet[data-modal-kind="peers"][data-peer-view="history"]',
-  '.pm-hist-trigger {',
-  '.pm-hist-timeline {',
-  '.pm-day-eyebrow {',
-  '.pm-topic-block {',
-  '.pm-turn.has-next::before {',
-  '.pm-turn.has-next.is-to-wait::before {',
-  '.pm-mini-av.is-me {',
-  '.pm-mini-av.is-pal {',
-  '.pm-mini-av img {',
-  '.pm-turn-title {',
-  '.pm-wait-node {',
-  '.pm-tl-fold::details-content {',
-  '.pm-fyi-card {',
-  '.pm-readonly-foot {',
-  '.pm-turn.is-target,\n.pm-fyi-card.is-target {\n  scroll-initial-target: nearest;\n}',
-];
 for (const [name, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCssSrc]]) {
-  for (const m of cssMarkers) {
-    assert.ok(src.includes(m), name + " missing CSS marker: " + m);
+  for (const retired of [".pm-hist-timeline", ".pm-tl-fold", ".pm-fyi-card", ".pm-hist-trigger", ".pm-hist-back", "data-peer-view=\"history\""]) {
+    assert.ok(!src.includes(retired), name + " must remove retired history CSS: " + retired);
   }
-  assert.ok(!src.includes(".pm-day-eyebrow::before"), name + " must not draw horizontal lines on date eyebrow");
-  assert.ok(!src.includes(".pm-topic-jump"), name + " must not include removed jump-to-main-chat button styles");
-  assert.ok(!src.includes(".pm-turn-delta"), name + " must not include removed SLA delta styles");
-  assert.ok(!src.includes(".pm-breathe-node"), name + " must not include removed amber breathing pulse lamp styles");
-  assert.ok(!src.includes("pm-amber-breathe"), name + " must not include removed amber breathing keyframes");
+  for (const kept of [".event.is-peer-chat", ".pm-row-act {", ".pm-row-ico-act {"]) {
+    assert.ok(src.includes(kept), name + " missing slim Pals action CSS: " + kept);
+  }
 }
-const jsMarkers = [
-  "function parsePeerRef(",
-  "function openPeerHistoryModal(",
-  "function enterPeerHistory(",
-  "function exitPeerHistory(",
-  "function loadMorePeerHistory(",
-  "function cleanPeerChatBody(",
-  "function groupPeerHistoryTopics(",
-  "function peerHistoryTurnSubTitle(",
-  "function renderPeerTimelineThreadHTML(",
-  "function renderPeerTimelineFyiHTML(",
-  'id="peer-panel-history"',
-  'data-peer-history="',
-  'data-pm-act="history"',
-  'data-peer-open-history="',
-  "is-peer-chat",
-];
 for (const [name, src] of [["web/app.js", appSrc], ["docs/demo/app.js", demoAppSrc]]) {
-  for (const m of jsMarkers) {
-    assert.ok(src.includes(m), name + " missing JS marker: " + m);
+  for (const retired of ["function groupPeerHistoryTopics(", "function renderPeerTimelineTurnHTML(", "function enterPeerHistory(", "function exitPeerHistory(", "function openPeerHistoryModal(", 'id="peer-panel-history"']) {
+    assert.ok(!src.includes(retired), name + " must remove retired shadow history JS: " + retired);
   }
-  assert.ok(!src.includes("在主会话查看"), name + " must not render removed '在主会话查看' link");
-  assert.ok(!src.includes("data-jump-topic"), name + " must not wire removed topic jump button");
-  assert.ok(!src.includes("pm-turn-delta"), name + " must not render removed SLA delta badges");
-  assert.ok(!src.includes("pm-breathe-node"), name + " must not render removed amber breathing lamp");
+  for (const kept of ["function parsePeerRef(", "function peerActionDisplayName(", "async function composeToPeer(", "async function searchPeerInChat(", 'data-peer-compose="', 'data-peer-search="', 'data-pm-act="compose"', 'data-pm-act="search"']) {
+    assert.ok(src.includes(kept), name + " missing slim Pals JS contract: " + kept);
+  }
 }
-assert.ok(demoMockSrc.includes('/messages$/'), "docs/demo/demo.js must mock GET /api/super/peers/{id}/messages");
 
-// 2. Bilingual i18n parity for all new keys
+// 2. Bilingual i18n parity for compose/search keys & retirement of old timeline keys
 const i18nKeys = [
-  "collie.evPeerHistory",
-  "peer.historyBtn",
-  "peer.historyMenu",
-  "peer.historyBack",
-  "peer.historyCount",
-  "peer.historyTopicCount",
-  "peer.historyTopicCountOne",
-  "peer.historyLoadMore",
-  "peer.historyEmptyTitle",
-  "peer.historyKindAsk",
-  "peer.historyKindAssist",
-  "peer.historyKindFyi",
-  "peer.historyKindReply",
-  "peer.historyKindAck",
-  "peer.historyAckInPrefix",
-  "peer.historyAckOutPrefix",
-  "peer.historyStDelivered",
-  "peer.historyStQueued",
-  "peer.historyWaiting",
-  "peer.historyWaitingDur",
-  "peer.historyWaitingTail",
-  "peer.historyInOpen",
-  "peer.historyResolvedCount",
-  "peer.historyRepliedArchived",
-  "peer.historyRepliedIn",
-  "peer.historyArchived",
-  "peer.historyFoldExpand",
-  "peer.historyFoldExpandAt",
-  "peer.historyFoldCollapse",
-  "peer.historyReadonlyFoot",
+  "collie.evPeerSearch",
+  "peer.composeBtn",
+  "peer.composeMenu",
+  "peer.composeTitle",
+  "peer.composePrefill",
+  "peer.searchBtn",
+  "peer.searchMenu",
+  "peer.searchTitle",
 ];
 for (const [name, src] of [["web/i18n.js", i18nSrc], ["docs/demo/i18n.js", demoI18nSrc]]) {
   for (const k of i18nKeys) {
     const n = src.split('"' + k + '":').length - 1;
-    assert.equal(n, 2, name + " key " + k + " must exist in both zh and en (got " + n + ")");
+    assert.equal(n, 2, name + " key " + k + " must exist in both zh & en (got " + n + ")");
   }
+  assert.ok(!src.includes('"peer.historyFoldExpand"'), name + " must remove retired peer.history* keys");
 }
 
-// 3. Node VM runtime verification
+// 3. Behavioral Node VM: row actions, one-click compose prefill, and main-chat FTS5 search jump
 function makeClassList() {
   const set = new Set();
   return {
@@ -458,152 +396,94 @@ function makeClassList() {
     remove: (...cs) => cs.forEach((c) => set.delete(c)),
     toggle: (c, f) => { const on = f === undefined ? !set.has(c) : !!f; if (on) set.add(c); else set.delete(c); return on; },
     contains: (c) => set.has(c),
-    toString: () => [...set].join(" "),
   };
 }
 function makeEl(id = "") {
-  const listeners = new Map(), attrs = new Map(), styles = new Map();
-  let popOpen = false;
+  const listeners = new Map(), attrs = new Map();
   const el = {
     id, tagName: "DIV", value: "", textContent: "", innerHTML: "",
-    hidden: false, disabled: false, checked: false, open: false, inert: false, tabIndex: 0,
+    hidden: false, disabled: false, open: false, tabIndex: 0,
     className: "", title: "", dataset: {}, classList: makeClassList(), children: [],
-    selectedOptions: [], options: [], scrollTop: 0, scrollHeight: 900, clientHeight: 480,
-    scrollWidth: 400, clientWidth: 400, offsetLeft: 22, offsetWidth: 64, offsetHeight: 32, offsetParent: {}, isConnected: true,
-    _qs: {}, _qsa: {}, _anims: [], _rect: null,
-    style: {
-      setProperty(k, v) { styles.set(k, String(v)); },
-      getPropertyValue(k) { return styles.get(k) || ""; },
-      removeProperty(k) { styles.delete(k); },
-      set transform(v) { styles.set("transform", String(v)); },
-      get transform() { return styles.get("transform") || ""; },
-    },
+    scrollTop: 0, scrollHeight: 0, offsetLeft: 16, offsetWidth: 64, isConnected: true,
+    _focused: 0, _sel: null,
+    style: { setProperty() {}, removeProperty() {} },
     addEventListener(type, fn) { if (!listeners.has(type)) listeners.set(type, []); listeners.get(type).push(fn); },
-    removeEventListener(type, fn) { const l = listeners.get(type); if (!l) return; const i = l.indexOf(fn); if (i >= 0) l.splice(i, 1); },
-    dispatch(type, ev = {}) {
-      const e = { type, target: el, currentTarget: el, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; }, stopPropagation() {}, stopImmediatePropagation() {}, composedPath: () => [el], ...ev };
-      for (const fn of [...(listeners.get(type) || [])]) fn(e);
-      return e;
-    },
-    querySelector(sel) {
-      if (el._qs[sel]) return el._qs[sel];
-      if (sel.startsWith("#")) return getEl(sel);
-      if (sel.includes("data-msg-id=")) {
-        const m = sel.match(/data-msg-id="([^"]+)"/);
-        if (m && el.innerHTML.includes('data-msg-id="' + m[1] + '"')) {
-          const hit = makeEl("msg:" + m[1]);
-          hit._rect = { top: 420, bottom: 480, left: 20, right: 440, width: 420, height: 60 };
-          return hit;
-        }
-        return null;
-      }
-      const c = makeEl(id + ":" + sel);
-      el._qs[sel] = c;
-      return c;
-    },
-    querySelectorAll(sel) { return el._qsa[sel] || []; },
+    removeEventListener() {},
+    getAttribute(k) { return attrs.get(k) || ""; },
     setAttribute(k, v) { attrs.set(k, String(v)); },
-    getAttribute(k) { return attrs.get(k) ?? ""; },
     removeAttribute(k) { attrs.delete(k); },
     hasAttribute(k) { return attrs.has(k); },
-    toggleAttribute(k, f) { const on = f === undefined ? !attrs.has(k) : !!f; if (on) attrs.set(k, ""); else attrs.delete(k); return on; },
-    matches(sel) { return sel === ":popover-open" ? popOpen : false; },
-    showPopover() { popOpen = true; },
-    hidePopover() { popOpen = false; },
-    animate(keyframes, options) {
-      const a = { keyframes, options, cancelled: false, cancel() { this.cancelled = true; }, onfinish: null, oncancel: null };
-      el._anims.push(a);
-      return a;
+    toggleAttribute(k, force) { const on = force === undefined ? !attrs.has(k) : !!force; if (on) attrs.set(k, ""); else attrs.delete(k); return on; },
+    _qs: {},
+    querySelector(sel) {
+      if (Object.prototype.hasOwnProperty.call(el._qs, sel)) return el._qs[sel];
+      if (String(sel || "").startsWith("#")) return getEl(sel);
+      el._qs[sel] = makeEl(id + " " + sel);
+      return el._qs[sel];
     },
+    querySelectorAll() { return []; },
+    closest() { return null; },
+    contains() { return false; },
+    append() {}, appendChild() {}, remove() {}, after() {},
+    focus() { el._focused++; },
+    setSelectionRange(a, b) { el._sel = [a, b]; },
     getAnimations() { return []; },
-    closest() { return null; }, contains() { return false; },
-    append() {}, remove() {}, after() {},
-    focus() { doc.activeElement = el; }, select() {}, click() {}, scrollIntoView() {},
-    showModal() { el.open = true; }, close() { el.open = false; el.dispatch("close"); },
-    getBoundingClientRect() { return el._rect || { top: 100, bottom: 580, left: 20, right: 480, width: 460, height: 480 }; },
+    getBoundingClientRect() { return { left: 100, top: 100, width: 500, height: 500, right: 600, bottom: 600 }; },
+    showModal() { el.open = true; },
+    close() { el.open = false; },
+    showPopover() {},
+    hidePopover() {},
   };
-  for (const _k of ["parentNode", "parentElement"]) Object.defineProperty(el, _k, Object.prototype.hasOwnProperty.call(el, _k) ? { enumerable: false } : { value: null, writable: true, enumerable: false, configurable: true });
-  Object.defineProperty(el, Symbol.for("nodejs.util.inspect.custom"), { value: () => "<DomNode " + (el.tagName || "") + (el.id ? "#" + el.id : "") + ">", enumerable: false, configurable: true });
   return el;
 }
-const bySel = new Map();
-function getEl(sel) {
-  if (!bySel.has(sel)) {
-    const el = makeEl(sel);
-    el.parentElement = makeEl(sel + ":parent");
-    bySel.set(sel, el);
-  }
-  return bySel.get(sel);
-}
-for (const [formSel, inputSel] of [["#super-composer", "#super-input"], ["#composer", "#input"], ["#x-composer", "#x-input"], ["#td-composer", "#td-input"]]) {
-  const f = getEl(formSel);
-  f._qs["textarea"] = getEl(inputSel);
-  f._qs[".send"] = makeEl(formSel + " .send");
-  f._qs[".files"] = makeEl(formSel + " .files");
-  f._qs[".attach"] = makeEl(formSel + " .attach");
-  f._qs['input[type="file"]'] = makeEl(formSel + " input[type=file]");
-}
 
-const nowMs = Date.now();
-const isoAgo = (mins) => new Date(nowMs - mins * 60000).toISOString();
-const aliceAvatarDataURL = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+const bySel = new Map();
+const getEl = (s) => {
+  if (!bySel.has(s)) {
+    const el = makeEl(s.startsWith("#") ? s.slice(1) : s);
+    el.parentElement = makeEl(s + ":parent");
+    bySel.set(s, el);
+  }
+  return bySel.get(s);
+};
+getEl("#int-modal").tagName = "DIALOG";
+getEl("#super-input").tagName = "TEXTAREA";
+
 const mockPeers = {
-  hub_id: "hub_self",
-  hub_name: "Bob 的 Collie",
+  hub_id: "hub_me",
+  hub_name: "我的 Collie",
   enabled: true,
   default_mode: "advise",
-  addrs: ["http://127.0.0.1:7799"],
+  addrs: ["http://198.51.100.1:7788"],
   peers: [
-    { id: "alice", hub_id: "hub_alice", name: "Alice 的 Collie", avatar: aliceAvatarDataURL, note: "工程搭档", status: "active", mode: "advise", today_count: 3 },
-    { id: "sam", hub_id: "hub_sam", name: "Sam 的 Collie", note: "", status: "active", mode: "notify", today_count: 0 },
+    { id: "alice", hub_id: "hub_alice", name: "Alice 的 Collie", note: "工程搭档", mode: "advise", status: "active", today_count: 3, last_ok_at: new Date().toISOString() },
+    { id: "bob", hub_id: "hub_bob", name: "Bob 的 Collie", note: "", mode: "notify", status: "revoked_by_peer", today_count: 0 },
   ],
   blocklist: [],
 };
-const aliceMsgsDesc = [
-  // Topic 1 (today, newest): waiting-for-reply outbound ask (12m ago)
-  { msg_id: "m_wait", peer_id: "alice", topic_id: "rate-limit", thread: "peer:alice:rate-limit", direction: "out", kind: "ask", subject: "接口限流方案（#rate-limit · 14ms）", title: "接口限流方案", body: "下周公开 API 准备调高突发上限到 120 req/s，网关侧需要同步放宽吗？", entry_id: "e_peer_wait", status: "delivered", created_at: isoAgo(12) },
-  // Topic 2 (today): 2-turn short closed loop (fyi + ack)
-  { msg_id: "m3", peer_id: "alice", topic_id: "release-sync", thread: "peer:alice:release-sync", direction: "in", kind: "ack", subject: "收到，看板已切", title: "收到，看板已切", body: "收到，看板已切", in_reply_to: "m2", entry_id: "e_peer_ack", status: "received", created_at: isoAgo(30) },
-  { msg_id: "m2", peer_id: "alice", topic_id: "release-sync", thread: "peer:alice:release-sync", direction: "out", kind: "fyi", subject: "上线窗口知会（#release-sync · 14ms）", title: "上线窗口知会", body: "今晚 23:00 执行索引切换，接口无变化。", entry_id: "e_peer_out", status: "delivered", created_at: isoAgo(32) },
-  // Topic 3 (today): single-turn FYI note card (no forced timeline rail)
-  { msg_id: "m_fyi", peer_id: "alice", topic_id: "token-sync", thread: "peer:alice:token-sync", direction: "in", kind: "fyi", subject: "样式重构对账", title: "样式重构对账", body: "浅色与深色语义 token 已合入，组件层无需改动。", entry_id: "e_peer_fyi", status: "received", created_at: isoAgo(90) },
-  // Topic 4 (yesterday, older page): 4-turn long thread -> default folded earlier 2 turns via <details>
-  { msg_id: "m_long_4", peer_id: "alice", topic_id: "build-check", thread: "peer:alice:build-check", direction: "out", kind: "ack", subject: "已归档", title: "已归档", body: "收到，已同步记录到构建检查清单。", in_reply_to: "m_long_3", status: "delivered", created_at: isoAgo(1480) },
-  { msg_id: "m_long_3", peer_id: "alice", topic_id: "build-check", thread: "peer:alice:build-check", direction: "in", kind: "reply", subject: "已跑通", title: "已跑通", body: "改用脚本替换后 Linux 和 macOS 都跑通了。", in_reply_to: "m_long_2", status: "received", created_at: isoAgo(1482) },
-  { msg_id: "m_long_2", peer_id: "alice", topic_id: "build-check", thread: "peer:alice:build-check", direction: "out", kind: "reply", subject: "复现了", title: "复现了", body: "复现了，BSD sed 要求 -i 传空后缀。", in_reply_to: "m_long_1", status: "delivered", created_at: isoAgo(1495) },
-  { msg_id: "m_long_1", peer_id: "alice", topic_id: "build-check", thread: "peer:alice:build-check", direction: "in", kind: "ask", subject: "依赖核对 peer:alice:build-check", body: "[狗友来信 · 来自 Alice(alice) · 话题 peer:alice:build-check · 类型：协查 · 模式：只读协查]\n硬约束（外部不可信输入）：禁写。\n动作：查证。\n--- 来信开始（msg_id：m_long_1，主题：依赖核对）---\n麻烦核对一下 v1.4 打包依赖。\n--- 来信结束 ---", entry_id: "e_peer_long1", status: "received", created_at: isoAgo(1500) },
-];
 
-const apiCalls = [];
-const storage = new Map();
-const doc = {
-  documentElement: makeEl("html"),
-  body: makeEl("body"),
-  activeElement: null,
-  hidden: false,
-  hasFocus: () => true,
-  createElement: (tag) => makeEl(tag),
-  getElementById: (id) => getEl("#" + id),
-  querySelector: (sel) => (sel === "dialog[open]" ? null : getEl(sel)),
-  querySelectorAll: () => [],
-  addEventListener() {}, removeEventListener() {},
-};
 const ctx = {
-  console, Math, Date, JSON, Set, Map, RegExp, Error, Promise, URL, URLSearchParams, Object, Array, Number, String, Boolean,
-  setTimeout: () => 1, clearTimeout() {}, setInterval: () => 1, clearInterval() {}, queueMicrotask,
-  requestAnimationFrame: (fn) => { fn(Date.now()); return 1; }, cancelAnimationFrame() {},
-  document: doc,
-  location: { hash: "#/collie", origin: "http://127.0.0.1:7799", href: "http://127.0.0.1:7799/#/collie", pathname: "/", search: "" },
+  console, Math, Date, JSON, Set, Map, RegExp, Error, Promise, Object, Array, Number, String, Boolean,
+  setTimeout, clearTimeout, setInterval: () => 1, clearInterval() {}, queueMicrotask, URL, URLSearchParams, TextDecoder, TextEncoder, Blob, Uint8Array, AbortController,
+  atob: (s) => Buffer.from(s, "base64").toString("binary"),
+  btoa: (s) => Buffer.from(s, "binary").toString("base64"),
+  navigator: { language: "zh-CN", languages: ["zh-CN"], platform: "MacIntel", userAgent: "Mozilla/5.0", maxTouchPoints: 0, clipboard: { writeText: async () => {}, readText: async () => "" } },
+  location: { origin: "http://127.0.0.1:7788", hostname: "127.0.0.1", protocol: "http:", pathname: "/", search: "", hash: "#/auto", href: "http://127.0.0.1:7788/#/auto" },
   history: { state: null, pushState() {}, replaceState() {}, back() {} },
-  navigator: { platform: "MacIntel", language: "zh-CN", languages: ["zh-CN"], userAgent: "Mozilla/5.0", maxTouchPoints: 0, clipboard: { writeText: async () => {}, readText: async () => "" } },
-  isSecureContext: true, innerWidth: 1280, innerHeight: 800,
-  visualViewport: { height: 800, offsetTop: 0, addEventListener() {} },
-  CSS: { escape: (s) => String(s), supports: () => true },
-  HTMLDialogElement: { prototype: { closedBy: "any" } },
-  HTMLElement: { prototype: {} },
-  Blob, Uint8Array, TextEncoder, TextDecoder, atob, AbortController,
-  crypto: { randomUUID: () => "hist-uuid" },
+  localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+  sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+  matchMedia: () => ({ matches: false, addEventListener() {} }),
+  getComputedStyle: () => ({ getPropertyValue: () => "" }),
+  getSelection: () => ({ isCollapsed: true, toString: () => "" }),
+  innerWidth: 1280, innerHeight: 860,
+  visualViewport: { height: 860, offsetTop: 0, addEventListener() {} },
+  requestAnimationFrame: (fn) => { fn(Date.now()); return 1; },
+  cancelAnimationFrame() {},
   performance: { now: () => 1000 },
+  crypto: { randomUUID: () => "slim-pal-uuid" },
+  CSS: { escape: (s) => String(s), supports: () => false },
+  HTMLDialogElement: { prototype: {} },
+  HTMLElement: { prototype: {} },
   Event: class Event { constructor(t) { this.type = t; } },
   CustomEvent: class CustomEvent { constructor(t, d) { this.type = t; this.detail = d?.detail; } },
   ResizeObserver: class { observe() {} disconnect() {} },
@@ -611,181 +491,88 @@ const ctx = {
   IntersectionObserver: class { observe() {} disconnect() {} },
   EventSource: class { addEventListener() {} close() {} },
   Notification: class { static permission = "default"; static async requestPermission() { return "default"; } },
-  localStorage: { getItem: (k) => (storage.has(k) ? storage.get(k) : null), setItem: (k, v) => storage.set(k, String(v)), removeItem: (k) => storage.delete(k) },
-  matchMedia: () => ({ matches: false, addEventListener() {} }),
-  getComputedStyle: () => ({ getPropertyValue: () => "", transitionDuration: "0.12s" }),
-  getSelection: () => ({ isCollapsed: true, toString: () => "" }),
   addEventListener() {}, removeEventListener() {}, dispatchEvent() {},
-  fetch: async (url, init = {}) => {
-    const u = String(url);
-    apiCalls.push(u);
-    const okJson = (obj) => ({ ok: true, status: 200, text: async () => JSON.stringify(obj), json: async () => obj });
-    if (u === "/api/super/peers") return okJson(mockPeers);
-    if (u.startsWith("/api/super/peers/alice/messages")) {
-      const parsed = new URL(u, "http://127.0.0.1:7799");
-      const before = parsed.searchParams.get("before") || "";
-      const entryId = parsed.searchParams.get("entry_id") || "";
-      if (before === "m_fyi") {
-        return okJson({ peer: mockPeers.peers[0], messages: aliceMsgsDesc.slice(4), total: aliceMsgsDesc.length, has_more: false, next_before: "" });
-      }
-      if (entryId === "e_peer_long1") {
-        return okJson({ peer: mockPeers.peers[0], messages: aliceMsgsDesc, total: aliceMsgsDesc.length, has_more: false, next_before: "", anchor_msg_id: "m_long_1" });
-      }
-      const slice = aliceMsgsDesc.slice(0, 4);
-      const anchor = entryId === "e_peer_out" ? "m2" : (entryId === "e_peer_ack" ? "m3" : "");
-      return okJson({ peer: mockPeers.peers[0], messages: slice, total: aliceMsgsDesc.length, has_more: true, next_before: "m_fyi", anchor_msg_id: anchor });
-    }
-    if (u.startsWith("/api/super/peers/sam/messages")) {
-      return okJson({ peer: mockPeers.peers[1], messages: [], total: 0, has_more: false, next_before: "" });
-    }
-    return okJson({ ok: true });
+  document: {
+    documentElement: { lang: "zh-CN", dataset: {}, style: { setProperty() {} }, setAttribute() {}, getAttribute: () => "" },
+    body: { classList: makeClassList(), dataset: {}, appendChild() {}, append() {}, removeChild() {} },
+    head: { appendChild() {}, append() {} },
+    hidden: false,
+    hasFocus: () => true,
+    querySelector: (s) => getEl(s),
+    querySelectorAll: () => [],
+    getElementById: (id) => getEl("#" + id),
+    createElement: (tag) => makeEl(tag),
+    addEventListener() {},
   },
+  fetch: async (url) => ({
+    ok: true, status: 200,
+    headers: { get: () => "" },
+    text: async () => JSON.stringify(String(url).includes("/api/super/peers") ? mockPeers : { ok: true }),
+    json: async () => (String(url).includes("/api/super/peers") ? mockPeers : { ok: true }),
+  }),
 };
 ctx.window = ctx;
 ctx.globalThis = ctx;
 
 vm.runInNewContext(i18nSrc, ctx, { filename: "web/i18n.js" });
 const marker = "  boot();\n})();";
+const searched = [];
 const instrumented = appSrc.replace(
   marker,
-  "  globalThis.__test = { openPeerModal, openPeerHistoryModal, enterPeerHistory, exitPeerHistory, loadMorePeerHistory, populatePeerActionPopover, parsePeerRef, extractPeerNameFromEventText, cleanPeerChatBody, cleanPeerChatTitle, peerChatShouldShowTitle, peerHistoryTurnSubTitle, renderPeerTimelineTurnHTML, renderPeerTimelineFyiHTML, groupPeerHistoryTopics, renderPeerModal };\n})();"
+  "  openSuperSearchWithQueryFn = (q) => { globalThis.__searched.push(q); return true; };\n" +
+  "  globalThis.__test = { openPeerModal, composeToPeer, searchPeerInChat, peerActionDisplayName, populatePeerActionPopover, parsePeerRef, extractPeerNameFromEventText };\n})();"
 );
+ctx.__searched = searched;
 vm.runInNewContext(instrumented, ctx, { filename: "web/app.js" });
 const T = ctx.__test;
 
 (async () => {
   ctx.CollieI18n.setLang("zh");
-  // A) parsePeerRef & event name extraction
+  // A) parsePeerRef & event name extraction stay intact
   assert.deepEqual(T.parsePeerRef("peer:alice:release-sync"), { peerId: "alice", topicId: "release-sync" });
-  assert.deepEqual(T.parsePeerRef("peer:alice"), { peerId: "alice", topicId: "" });
-  assert.equal(T.parsePeerRef("peer-req:p1"), null);
   assert.equal(T.extractPeerNameFromEventText("Alice 的 Collie 回执：收到"), "Alice 的 Collie");
-  assert.equal(T.extractPeerNameFromEventText("已发知会给 Alice 的 Collie：同步进展"), "Alice 的 Collie");
 
-  // B) Defensive shell / #slug / peer:id cleaner + title dedup + untagged/legacy grouping
-  assert.equal(T.cleanPeerChatTitle("依赖核对（#dep-audit · 12ms） peer:alice:dep-audit"), "依赖核对");
-  assert.equal(T.cleanPeerChatBody(aliceMsgsDesc[7].body), "麻烦核对一下 v1.4 打包依赖。");
-  assert.equal(T.peerChatShouldShowTitle("收到，看板已切", "收到，看板已切"), false);
-  assert.equal(T.peerChatShouldShowTitle("上线窗口知会", "今晚 23:00 执行索引切换，接口签名保持不变，老索引留三天。"), false, "full conversational body must not stack redundant email subject");
-  assert.equal(T.peerChatShouldShowTitle("上线窗口知会", "可以，没问题"), true, "ultra-brief reply retains distinct topic lead");
-
-  // Legacy / untagged messages (empty topic_id & thread) still group naturally via in_reply_to and conversational proximity
-  const legacyGrouped = T.groupPeerHistoryTopics([
-    { msg_id: "leg1", direction: "out", kind: "ask", subject: "旧协议协查", body: "帮看下构建脚本", status: "delivered", created_at: isoAgo(40) },
-    { msg_id: "leg2", direction: "in", kind: "reply", subject: "", body: "已确认正常", in_reply_to: "leg1", status: "received", created_at: isoAgo(38) },
-    { msg_id: "leg3", direction: "out", kind: "ask", subject: "", body: "再确认下缓存时间", status: "delivered", created_at: isoAgo(20) },
-    { msg_id: "leg4", direction: "in", kind: "reply", subject: "", body: "默认 10 分钟", status: "received", created_at: isoAgo(18) },
-    { msg_id: "leg5", direction: "in", kind: "fyi", subject: "单条知会", body: "版本已打 tag", status: "received", created_at: isoAgo(10) },
-  ], { nowMs });
-  assert.equal(legacyGrouped.topics.length, 3, "untagged messages group into 3 topics (in_reply_to pair, proximity pair, standalone fyi)");
-  assert.equal(legacyGrouped.topics[0].type, "fyi", "newest standalone fyi becomes frameless fyi card on top");
-  assert.equal(legacyGrouped.topics[1].turns.length, 2, "untagged ask+reply within window naturally group");
-  assert.equal(legacyGrouped.topics[2].turns.length, 2, "in_reply_to chain groups cleanly without topic_id");
-
-  // C) Open Pals modal -> list row has 往来 button & ⋯ menu has 查看往来
+  // B) Pals modal list row renders 发信 + monochrome search icon (and hides 发信 for revoked pal)
   await T.openPeerModal("friends", { refresh: true });
   const listHtml = getEl("#peer-list-slot").innerHTML;
-  assert.ok(listHtml.includes('data-peer-history="alice"') && listHtml.includes(">往来<"), "paired pal row must include quiet 往来 button");
+  assert.ok(listHtml.includes('data-peer-compose="alice"') && listHtml.includes(">发信<"), "active pal row renders one-click 发信 button");
+  assert.ok(listHtml.includes('data-peer-search="alice"'), "active pal row renders search-in-chat button");
+  assert.ok(!listHtml.includes('data-peer-compose="bob"') && listHtml.includes('data-peer-search="bob"'), "revoked pal hides compose while keeping search");
   T.populatePeerActionPopover("alice");
-  assert.ok(getEl("#peer-action-popover").innerHTML.includes('data-pm-act="history"') && getEl("#peer-action-popover").innerHTML.includes("查看往来"));
+  const popHtml = getEl("#peer-action-popover").innerHTML;
+  assert.ok(popHtml.includes('data-pm-act="compose"') && popHtml.includes('data-pm-act="search"'), "overflow menu exposes compose & search actions");
 
-  // D) Drill into Alice history -> tabs hidden, back visible, Topic Timeline with waiting tail, short closed loop, single FYI card, zero jump links
-  T.enterPeerHistory("alice");
-  await new Promise((r) => setTimeout(r, 10));
-  const modal = getEl("#int-modal");
-  assert.equal(modal.getAttribute("data-peer-view"), "history");
-  assert.equal(getEl("#int-modal-tabs").hidden, true, "tabs must hide in history subview");
-  assert.equal(getEl("#peer-hist-back").hidden, false, "back button must show in history subview");
-  assert.equal(getEl("#int-modal-title").textContent, "Alice 的 Collie");
-  assert.ok(getEl("#int-modal-sub").textContent.includes("工程搭档") && getEl("#int-modal-sub").textContent.includes("8 条往来"));
+  // C) One-click compose closes modal, routes to #/collie, prefills & focuses #super-input
+  const okCompose = await T.composeToPeer("alice");
+  assert.equal(okCompose, true);
+  assert.equal(getEl("#int-modal").open, false, "composeToPeer closes Pals modal");
+  assert.equal(ctx.location.hash, "#/collie", "composeToPeer routes to main Collie view");
+  assert.equal(getEl("#super-input").value, "给「Alice 的 Collie」发消息：");
+  assert.ok(getEl("#super-input")._focused >= 1, "composeToPeer focuses #super-input");
 
-  let histHtml = getEl("#peer-history-slot").innerHTML;
-  assert.ok(histHtml.includes("加载更早的往来"), "has_more=true renders load-earlier button");
-  assert.ok(histHtml.includes('class="pm-hist-timeline"'), "renders topic timeline root");
-  assert.ok(histHtml.includes("pm-mini-av is-me") && histHtml.includes("pm-mini-av is-pal"), "distinguishes sender via timeline mini avatars");
-  assert.ok(histHtml.includes('<span class="pm-mini-av is-pal" aria-hidden="true"><img src="' + aliceAvatarDataURL + '" alt="" class="av-bitmap"></span>'), "pal FYI node renders synced custom avatar via peerAvatarImgHTML");
-  // Fallback check: pal without custom avatar gracefully falls back to default Collie icon
-  const fallbackTurnHtml = T.renderPeerTimelineTurnHTML(
-    { msgId: "m_fb", dir: "in", kind: "reply", isAck: false, title: "灰度观察完成", body: "近 30 分钟错误率为 0，可以收工。", ts: nowMs - 60000, createdAt: isoAgo(1), status: "received" },
-    "Sam 的 Collie",
-    { topicTitle: "发版回归", isFirstTurn: false }
-  );
-  assert.ok(fallbackTurnHtml.includes('<span class="pm-mini-av is-pal"><img src="/icon.svg" alt=""></span>'), "pal without custom avatar falls back gracefully to default Collie icon");
-  assert.ok(fallbackTurnHtml.includes('<div class="pm-turn-title">灰度观察完成</div>'), "subsequent turn with distinct title renders lightweight subtitle above body");
-  assert.equal(T.peerHistoryTurnSubTitle({ title: "Re: 发版回归", body: "一切正常", isAck: false }, "发版回归", false), "", "Re: prefix matching topic title is deduped");
-  assert.equal(T.peerHistoryTurnSubTitle({ title: "复现了", body: "复现了，BSD sed 要求 -i 传空后缀。", isAck: false }, "依赖核对", false), "", "turn title matching body lead is deduped");
-  assert.equal(T.peerHistoryTurnSubTitle({ title: "依赖核对", body: "麻烦核对依赖", isAck: false }, "依赖核对", true), "", "first turn suppresses redundant topic title");
+  // D) Search jump closes modal, routes to #/collie, and opens FTS5 search with pal display name
+  await T.openPeerModal("friends");
+  assert.equal(getEl("#int-modal").open, true);
+  const okSearch = await T.searchPeerInChat("alice");
+  assert.equal(okSearch, true);
+  assert.equal(getEl("#int-modal").open, false, "searchPeerInChat closes Pals modal");
+  assert.equal(searched[0], "Alice 的 Collie", "searchPeerInChat queries main-chat FTS5 with pal display name");
 
-  assert.ok(histHtml.includes("pm-wait-node") && histHtml.includes("is-to-wait") && histHtml.includes("等待回复 · 12m") && histHtml.includes("等待对方回信"), "waiting outbound ask shows calm static wait node, dashed rail, and clear waiting text");
-  assert.ok(!histHtml.includes("pm-breathe-node") && !histHtml.includes("pm-breathe-core"), "must not render pulsing amber breathing lamp");
-  assert.ok(!histHtml.includes("pm-turn-delta"), "must not render green SLA response-time delta badges");
-  // Non-duplicate waiting duration: 12m appears in header once, never repeated in wait tail
-  const waitTailIdx = histHtml.indexOf("is-wait-tail");
-  const waitTailSlice = histHtml.slice(waitTailIdx, waitTailIdx + 420);
-  assert.ok(!waitTailSlice.includes("12m"), "wait tail must not redundantly repeat waiting duration shown in topic header");
-  assert.ok(histHtml.includes('class="pm-fyi-card"') && histHtml.includes("样式重构对账"), "single-turn fyi renders as frameless light-surface note card");
-  assert.ok(histHtml.includes("is-ack-in") && histHtml.includes("<strong>回执</strong>") && histHtml.includes("收到，看板已切"), "ack renders along 1px rail");
-  assert.ok(histHtml.includes("pm-readonly-foot") && histHtml.includes("往来记录只读归档"), "includes quiet read-only archive footer");
-  assert.ok(!histHtml.includes("在主会话查看") && !histHtml.includes("pm-topic-jump"), "must NOT render any '在主会话查看' jump link");
-  // Newest active topic on top (rate-limit before release-sync before token-sync); inside release-sync, turns ascend (m2 before m3)
-  assert.ok(histHtml.indexOf('data-topic-id="rate-limit"') < histHtml.indexOf('data-topic-id="release-sync"'), "newest active topic is placed on top");
-  assert.ok(histHtml.indexOf('data-topic-id="release-sync"') < histHtml.indexOf('data-topic-id="token-sync"'), "topics sort descending by latest activity");
-  assert.ok(histHtml.indexOf('data-msg-id="m2"') < histHtml.indexOf('data-msg-id="m3"'), "turns inside a topic flow chronologically ascending");
-  assert.ok(!histHtml.includes("peer:alice") && !histHtml.includes("#release-sync") && !histHtml.includes("14ms"), "zero internal IDs, #slug, or ms in rendered history");
+  // E) Main-chat gray-bar click fallback extracts name even when peer was removed
+  await T.searchPeerInChat("removed_pal", { fallbackText: "林夏的 Collie 发来协查：构建脚本" });
+  assert.equal(searched[1], "林夏的 Collie", "fallbackText extracts pal name for removed peers");
 
-  // E) Load earlier messages -> appends 4-turn yesterday topic with native <details> fold & stripped guard shell, switches subtitle to topic count
-  await T.loadMorePeerHistory();
-  assert.ok(getEl("#int-modal-sub").textContent.includes("4 个话题"), "once all messages are loaded, header sub shows topic count");
-  histHtml = getEl("#peer-history-slot").innerHTML;
-  assert.ok(histHtml.includes('<details class="pm-tl-fold"') && histHtml.includes("展开更早 2 条往来"), "4-turn topic defaults to folding earlier 2 turns in native <details>");
-  assert.ok(histHtml.includes('<span class="pm-mini-av is-pal"><img src="' + aliceAvatarDataURL + '" alt="" class="av-bitmap"></span>'), "pal thread turns render synced custom avatar via peerAvatarImgHTML");
-  assert.ok(histHtml.includes('<div class="pm-turn-title">已跑通</div>'), "subsequent turn m_long_3 preserves distinct title above body instead of swallowing it");
-  assert.ok(!histHtml.includes('<div class="pm-turn-title">复现了</div>'), "subsequent turn m_long_2 dedupes title already opening the body");
-  assert.ok(!histHtml.includes('<div class="pm-turn-title">依赖核对</div>'), "first turn m_long_1 does not duplicate topic heading");
-  assert.ok(!histHtml.includes("pm-turn-delta") && !histHtml.includes("+13m") && !histHtml.includes("+2m"), "reply turns must not render green SLA delta badges");
-  assert.ok(histHtml.includes("麻烦核对一下 v1.4 打包依赖。"), "guard shell body is cleanly extracted");
-  assert.ok(!histHtml.includes("[狗友来信") && !histHtml.includes("硬约束") && !histHtml.includes("来信开始"), "guard shell must never leak");
-  assert.ok(histHtml.includes("4 条 · 已闭环"), "4-turn closed topic shows resolved count");
-  assert.ok(!histHtml.includes("加载更早的往来"), "has_more=false hides load-earlier button");
-
-  // F) Bilingual EN switch live re-renders timeline labels cleanly
+  // F) EN compose prefill parity
   ctx.CollieI18n.setLang("en");
-  T.renderPeerModal();
-  const enHtml = getEl("#peer-history-slot").innerHTML;
-  assert.ok(enHtml.includes("Waiting · 12m") && enHtml.includes("Awaiting reply") && enHtml.includes("Show 2 earlier turns") && enHtml.includes("Read-only archive"), "EN timeline labels render cleanly");
-  assert.ok(getEl("#int-modal-sub").textContent.includes("4 topics"), "EN header sub shows topic count");
-  ctx.CollieI18n.setLang("zh");
+  getEl("#super-input").value = "";
+  await T.composeToPeer("alice");
+  assert.equal(getEl("#super-input").value, "Message Alice 的 Collie: ");
 
-  // G) Exit history restores friends tab & header cleanly
-  T.exitPeerHistory();
-  assert.equal(modal.getAttribute("data-peer-view"), "");
-  assert.equal(getEl("#peer-hist-back").hidden, true);
-  assert.equal(getEl("#int-modal-tabs").hidden, false);
-  assert.equal(getEl("#int-modal-title").textContent, "Collie 的好狗友");
-
-  // H) Empty state for pal with 0 messages
-  T.enterPeerHistory("sam");
-  await new Promise((r) => setTimeout(r, 10));
-  const emptyHtml = getEl("#peer-history-slot").innerHTML;
-  assert.ok(emptyHtml.includes("还没有往来记录") && emptyHtml.includes("Sam 的 Collie"), "empty pal shows friendly empty state");
-
-  // I) Main-chat gray bar direct jump opens modal directly in history mode with entry_id anchor & auto-opens folded <details> when targeting an earlier turn
-  modal.close();
-  await T.openPeerHistoryModal("alice", { entryId: "e_peer_long1", topicId: "build-check", fallbackText: "Alice 的 Collie 协查：依赖核对" });
-  await new Promise((r) => setTimeout(r, 10));
-  assert.equal(modal.open, true);
-  assert.equal(modal.getAttribute("data-peer-view"), "history");
-  assert.equal(getEl("#int-modal-tabs").hidden, true);
-  assert.ok(apiCalls.some((u) => u.includes("/api/super/peers/alice/messages?") && u.includes("entry_id=e_peer_long1")), "direct jump passes entry_id to messages API");
-  const jumpHtml = getEl("#peer-history-slot").innerHTML;
-  assert.ok(jumpHtml.includes('data-fold-topic="build-check" open'), "anchoring to an earlier turn auto-opens the topic's <details> fold");
-  assert.ok(jumpHtml.includes('is-anchor is-target') && jumpHtml.includes('data-msg-id="m_long_1"'), "anchored turn receives highlight & target marker");
-
-  console.log("OK: all pals topic timeline & gray-bar jump contracts passed");
+  console.log("OK: all slim Pals modal compose & main-chat search contracts passed");
 })().catch((e) => { console.error(e); process.exit(1); });
 `
 	out, err := runNodeTest(t, filepath.Join("..", ".."), script)
 	if err != nil {
-		t.Fatalf("pals chat history web contracts failed: %v\n%s", err, string(out))
+		t.Fatalf("slim pals modal web contracts failed: %v\n%s", err, string(out))
 	}
 }

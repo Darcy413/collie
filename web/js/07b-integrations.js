@@ -168,9 +168,9 @@
               </div>
             </div>
             ${isRevoked
-              ? `<div class="peer-ov-acts"><button type="button" class="btn ghost small" data-peer-open-history="${esc(p.id)}" title="${esc(tx("peer.historyBtnTitle", "查看与 {name} 的往来记录", { name: p.name }))}">${esc(tx("peer.historyBtn", "往来"))}</button><button type="button" class="btn ghost small" data-peer-ov-repair-cmd="${esc(p.id)}" data-peer-name="${esc(p.name)}" title="${esc(tx("peer.repairCopyCmdTitle", "复制给对方 Collie 的自然语言重配口令"))}">${esc(tx("peer.copyCmdBtn", "复制口令"))}</button><button type="button" class="btn small pm-repair-btn" data-peer-ov-repair="${esc(p.id)}" data-peer-name="${esc(p.name)}" title="${esc(tx("peer.repairCopyTitle", "复制我的邀请链接发给对方重新配对"))}">${esc(tx("peer.repairCopyBtn", "复制邀请链接重配"))}</button></div>`
+              ? `<div class="peer-ov-acts"><button type="button" class="btn ghost small" data-peer-search="${esc(p.id)}" title="${esc(tx("peer.searchTitle", "在主对话中搜索与 {name} 的往来", { name: p.name }))}">${esc(tx("peer.searchBtn", "搜往来"))}</button><button type="button" class="btn ghost small" data-peer-ov-repair-cmd="${esc(p.id)}" data-peer-name="${esc(p.name)}" title="${esc(tx("peer.repairCopyCmdTitle", "复制给对方 Collie 的自然语言重配口令"))}">${esc(tx("peer.copyCmdBtn", "复制口令"))}</button><button type="button" class="btn small pm-repair-btn" data-peer-ov-repair="${esc(p.id)}" data-peer-name="${esc(p.name)}" title="${esc(tx("peer.repairCopyTitle", "复制我的邀请链接发给对方重新配对"))}">${esc(tx("peer.repairCopyBtn", "复制邀请链接重配"))}</button></div>`
               : (!isIn && !isOut)
-                ? `<div class="peer-ov-acts"><button type="button" class="btn ghost small" data-peer-open-history="${esc(p.id)}" title="${esc(tx("peer.historyBtnTitle", "查看与 {name} 的往来记录", { name: p.name }))}">${esc(tx("peer.historyBtn", "往来"))}</button><button type="button" class="btn ghost small" data-peer-open="list">${esc(tx("common.manage", "管理 ›"))}</button></div>`
+                ? `<div class="peer-ov-acts"><button type="button" class="btn ghost small" data-peer-search="${esc(p.id)}" title="${esc(tx("peer.searchTitle", "在主对话中搜索与 {name} 的往来", { name: p.name }))}">${esc(tx("peer.searchBtn", "搜往来"))}</button><button type="button" class="btn ghost small" data-peer-open="list">${esc(tx("common.manage", "管理 ›"))}</button></div>`
                 : `<button type="button" class="btn ${isIn ? "primary" : "ghost"} small" data-peer-open="list">${esc(isIn ? tx("common.review", "去审批") : tx("common.manage", "管理 ›"))}</button>`}
           </li>`;
     }).join("");
@@ -452,14 +452,7 @@
   guardPopoverClosePin($("#wd-topic-menu"));
   let peerPanelAnim = null;
   let peerTabResizeObserver = null;
-  let peerHistoryHighlightTimer = 0;
-  let peerHistoryScrollRAF = 0;
   let peerTabInkRAF = 0;
-  function clearPeerHistoryChrome() {
-    intModal?.removeAttribute?.("data-peer-view");
-    const backBtn = $("#peer-hist-back");
-    if (backBtn) backBtn.hidden = true;
-  }
   function stopPeerModalResources() {
     stopPeerCameraScan();
     hidePeerPopovers({ instant: true });
@@ -473,12 +466,6 @@
     }
     clearTimeout(peerCopyBtnTimer);
     peerCopyBtnTimer = 0;
-    clearTimeout(peerHistoryHighlightTimer);
-    peerHistoryHighlightTimer = 0;
-    if (peerHistoryScrollRAF && typeof cancelAnimationFrame === "function") {
-      cancelAnimationFrame(peerHistoryScrollRAF);
-      peerHistoryScrollRAF = 0;
-    }
     if (peerTabInkRAF && typeof cancelAnimationFrame === "function") {
       cancelAnimationFrame(peerTabInkRAF);
       peerTabInkRAF = 0;
@@ -528,7 +515,6 @@
   }
   if (intModal) {
     $("#int-modal-close")?.addEventListener("click", () => closeIntModal("cancel"));
-    $("#peer-hist-back")?.addEventListener("click", () => exitPeerHistory());
     bindDrawerSheetDrag(
       intModal,
       null,
@@ -585,7 +571,6 @@
       const clearTabs = () => {
         intModalCloseTabsTimer = 0;
         if (intModal.open) return;
-        clearPeerHistoryChrome();
         intModal.removeAttribute("data-modal-kind");
         const tabsEl = $("#int-modal-tabs");
         if (tabsEl) {
@@ -661,7 +646,6 @@
     if (!item || !intModal) return;
     resetIntModalChrome();
     intModal.setAttribute("data-modal-kind", kind === "feishu" ? "feishu" : "gitforge");
-    clearPeerHistoryChrome();
     const tabsEl = $("#int-modal-tabs");
     if (tabsEl) { tabsEl.hidden = true; tabsEl.innerHTML = ""; }
     intModalKind = kind;
@@ -858,7 +842,6 @@
     if (!intModal) return;
     resetIntModalChrome();
     intModal.setAttribute("data-modal-kind", "cli-guide");
-    clearPeerHistoryChrome();
     const tabsEl = $("#int-modal-tabs");
     if (tabsEl) { tabsEl.hidden = true; tabsEl.innerHTML = ""; }
     intModalKind = "cli-guide";

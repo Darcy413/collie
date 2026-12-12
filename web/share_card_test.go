@@ -46,20 +46,27 @@ func TestShareCardEmbeddedAndDemoSynced(t *testing.T) {
 		t.Fatalf("read served index.html: %v", err)
 	}
 	html := string(htmlBytes)
-	for _, needle := range []string{
-		`id="share-card-modal"`,
-		`closedby="any"`,
-	} {
-		if !strings.Contains(html, needle) {
-			t.Fatalf("served index.html missing %q", needle)
-		}
-	}
 	for _, eager := range []string{
 		`share-card.css`,
 		`share-card.js`,
+		`id="share-card-modal"`,
 	} {
 		if strings.Contains(html, eager) {
 			t.Fatalf("served index.html must lazy-load %s instead of mounting it synchronously on first screen", eager)
+		}
+	}
+	shareJSBytes, err := fs.ReadFile(FS, "share-card.js")
+	if err != nil {
+		t.Fatalf("read served share-card.js: %v", err)
+	}
+	shareJS := string(shareJSBytes)
+	for _, needle := range []string{
+		`id="share-card-modal"`,
+		`closedby="any"`,
+		`ensureModalMounted`,
+	} {
+		if !strings.Contains(shareJS, needle) {
+			t.Fatalf("served share-card.js missing lazy modal contract %q", needle)
 		}
 	}
 	appJS := string(AppJS())
@@ -98,23 +105,25 @@ const shareCss = fs.readFileSync(path.join(process.cwd(), "share-card.css"), "ut
 const i18nSrc = fs.readFileSync(path.join(process.cwd(), "i18n.js"), "utf8");
 const htmlSrc = fs.readFileSync(path.join(process.cwd(), "index.html"), "utf8");
 
-// ─── 1. Brand footer copy & CSS static contracts ───
-assert.equal(i18nSrc.includes('"share.brandTitle": "Collie · 你的个人 Super Agent"'), true, "ZH brand title matches Super Agent positioning");
-assert.equal(i18nSrc.includes('"share.brandSub": "开源 · 本地优先"'), true, "ZH brand subtitle matches");
-assert.equal(i18nSrc.includes('"share.brandTitle": "Collie · Your Personal Super Agent"'), true, "EN brand title matches Super Agent positioning");
-assert.equal(i18nSrc.includes('"share.brandSub": "Open-source · Local-first"'), true, "EN brand subtitle matches");
+// ─── 1. Brand footer copy, lazy modal template & CSS static contracts ───
+assert.equal(htmlSrc.includes('id="share-card-modal"'), false, "first-screen index.html must not eagerly ship #share-card-modal DOM");
+assert.equal(i18nSrc.includes('"share.brandTitle"'), false, "first-screen i18n.js must not eagerly ship share-card modal strings");
+assert.equal(shareSrc.includes('"share.brandTitle": "Collie · 你的个人 Super Agent"'), true, "ZH brand title matches Super Agent positioning");
+assert.equal(shareSrc.includes('"share.brandSub": "开源 · 本地优先"'), true, "ZH brand subtitle matches");
+assert.equal(shareSrc.includes('"share.brandTitle": "Collie · Your Personal Super Agent"'), true, "EN brand title matches Super Agent positioning");
+assert.equal(shareSrc.includes('"share.brandSub": "Open-source · Local-first"'), true, "EN brand subtitle matches");
 assert.equal(shareSrc.includes("多代理协同工作台") || i18nSrc.includes("多代理协同工作台"), false, "retired footer phrasing must not appear");
 assert.equal(shareCss.includes("contain: style;") && shareCss.includes("transform: none;"), true, "dialog.sc-sheet uses iPad-safe contain:style + transform:none");
 assert.equal(shareCss.includes("-webkit-touch-callout: default;"), true, "sc-png-img enables iOS long-press touch callout");
 assert.equal(shareCss.includes("max-height: 58vh;"), false, "sc-png-img must not squish tall 2x share cards to 58vh");
-assert.equal(htmlSrc.includes('<dialog id="share-card-modal" class="sc-sheet" closedby="any"'), true, "dialog uses standalone .sc-sheet without slide-in .sheet class");
-assert.equal(htmlSrc.includes('class="btn primary small" id="sc-copy-btn"'), true, "Copy image button is the primary action");
-assert.equal(htmlSrc.includes('class="btn small" id="sc-download-btn"'), true, "Download PNG button is the secondary action");
-assert.equal(htmlSrc.includes('id="sc-copy-btn-label"'), true, "Copy button includes dedicated label span for brief Copied feedback");
-assert.equal(htmlSrc.includes('<div class="sc-png-view" id="sc-png-view">'), true, "Real <img> PNG preview container is visible by default");
-assert.equal(htmlSrc.includes('<article class="sc-card" id="sc-live-card" data-i18n-aria="share.modalTitle" aria-label="生成对话分享图" hidden>'), true, "DOM redact card starts hidden until redact mode is toggled");
-assert.equal(i18nSrc.includes('"share.copyHttpFallback": "当前为 HTTP 链接，浏览器限制写入剪贴板，可右键预览图复制或点下载 PNG"'), true, "ZH HTTP clipboard fallback copy matches exact 1-line guidance");
-assert.equal(i18nSrc.includes('"share.copiedBtn": "已复制"') && i18nSrc.includes('"share.copiedBtn": "Copied"'), true, "Copied button label exists in ZH and EN");
+assert.equal(shareSrc.includes('<dialog id="share-card-modal" class="sc-sheet" closedby="any"'), true, "lazy dialog uses standalone .sc-sheet without slide-in .sheet class");
+assert.equal(shareSrc.includes('class="btn primary small" id="sc-copy-btn"'), true, "Copy image button is the primary action");
+assert.equal(shareSrc.includes('class="btn small" id="sc-download-btn"'), true, "Download PNG button is the secondary action");
+assert.equal(shareSrc.includes('id="sc-copy-btn-label"'), true, "Copy button includes dedicated label span for brief Copied feedback");
+assert.equal(shareSrc.includes('<div class="sc-png-view" id="sc-png-view">'), true, "Real <img> PNG preview container is visible by default");
+assert.equal(shareSrc.includes('<article class="sc-card" id="sc-live-card" data-i18n-aria="share.modalTitle" aria-label="生成对话分享图" hidden>'), true, "DOM redact card starts hidden until redact mode is toggled");
+assert.equal(shareSrc.includes('"share.copyHttpFallback": "当前为 HTTP 链接，浏览器限制写入剪贴板，可右键预览图复制或点下载 PNG"'), true, "ZH HTTP clipboard fallback copy matches exact 1-line guidance");
+assert.equal(shareSrc.includes('"share.copiedBtn": "已复制"') && shareSrc.includes('"share.copiedBtn": "Copied"'), true, "Copied button label exists in ZH and EN");
 
 // ─── 2. Load i18n + share-card.js in clean sandbox with recording Canvas 2D mock ───
 function createShareEnv({ lang = "zh", theme = "light", coat = "border-collie", secureContext = true, clipboardMode = "ok", iosStandalone = false, locationObj = undefined, mockImageMode = "none" } = {}) {
@@ -1239,7 +1248,7 @@ function createShareEnv({ lang = "zh", theme = "light", coat = "border-collie", 
   assert.equal(appSrc.includes("const ICON_SHARE ="), true, "app.js defines monochrome ICON_SHARE");
   assert.equal(appSrc.includes('class="share-btn" data-share="'), true, "msgActs renders restrained .share-btn");
   assert.equal(appSrc.includes("window.__collieShareCard?.open?.("), true, "click delegate dispatches [data-share] to __collieShareCard.open");
-  assert.equal(appSrc.includes("window.__collieShareCard?.init?.({ getContext: resolveShareCardContext, toast })"), true, "boot initializes __collieShareCard bridge");
+  assert.equal(appSrc.includes("window.__collieShareCard?.init?.({ getContext: resolveShareCardContext, toast })"), true, "lazy loader initializes __collieShareCard bridge on demand");
   assert.equal(appSrc.includes("window.__collieShareCard?.onLangChange?.()"), true, "language switch notifies __collieShareCard");
   assert.equal(appSrc.includes('.share-btn[data-share]'), true, "in-place action bar patchers manage .share-btn");
   assert.equal(appSrc.includes('class="td-act" data-share="'), true, "thread drawer exposes restrained share action for Collie replies");
@@ -1423,18 +1432,96 @@ function createShareEnv({ lang = "zh", theme = "light", coat = "border-collie", 
     assert.equal(cShare.getAttribute("aria-label"), "Share as image", "patchCollieActsInPlace updates Collie .share-btn aria-label");
   }
 
-  // ─── 7b. Regression guard: paintedFromCache early init & resolveShareCardContext symbol resolution in assembled app.js ───
+  // ─── 7b. Regression guard: lazy on-demand init, lazy DOM mount & resolveShareCardContext symbol resolution in assembled app.js ───
   {
-    // SWR cache-paint path must wire __collieShareCard.init before /api/super completes
+    // Boot/SWR paths stay zero-cost; openShareCardForEntry/ensureShareCardLoaded wire __collieShareCard.init on demand.
     const cacheStart = appSrc.indexOf("let paintedFromCache = false;");
     const cacheEnd = appSrc.indexOf("paintedFromCache = true;", cacheStart);
     assert.equal(cacheStart >= 0 && cacheEnd > cacheStart, true, "app.js contains SWR paintedFromCache boot block");
-    const cacheBlock = appSrc.slice(cacheStart, cacheEnd);
     assert.equal(
-      cacheBlock.includes("window.__collieShareCard?.init?.({ getContext: resolveShareCardContext, toast })"),
-      true,
-      "paintedFromCache path initializes __collieShareCard before /api/super completes"
+      appSrc.slice(cacheStart, cacheEnd).includes("__collieShareCard"),
+      false,
+      "paintedFromCache boot path must not eagerly touch __collieShareCard"
     );
+    const loaderIdx = appSrc.indexOf("function ensureShareCardLoaded()");
+    assert.equal(loaderIdx >= 0, true, "assembled app.js defines ensureShareCardLoaded");
+    const loaderSlice = appSrc.slice(loaderIdx, loaderIdx + 1200);
+    assert.equal(
+      loaderSlice.includes("sc.init?.({ getContext: resolveShareCardContext, toast })"),
+      true,
+      "ensureShareCardLoaded wires __collieShareCard.init right after lazy load"
+    );
+
+    // Verify ensureModalMounted lazily creates #share-card-modal into document.body & merges SHARE_I18N into CollieI18n.D
+    {
+      const bodyChildren = [];
+      let mountedModal = null;
+      const zhDict = {};
+      const enDict = {};
+      const lazyDoc = {
+        documentElement: { dataset: {}, lang: "en" },
+        body: {
+          appendChild(node) {
+            bodyChildren.push(node);
+            if (node.id === "share-card-modal") mountedModal = node;
+            return node;
+          },
+        },
+        createElement(tag) {
+          const el = {
+            tagName: String(tag).toUpperCase(),
+            _innerHTML: "",
+            children: [],
+            get firstElementChild() { return this.children[0] || null; },
+            set innerHTML(v) {
+              this._innerHTML = String(v);
+              if (this._innerHTML.includes('id="share-card-modal"')) {
+                this.children = [{
+                  id: "share-card-modal",
+                  tagName: "DIALOG",
+                  open: false,
+                  querySelector() { return null; },
+                  querySelectorAll() { return []; },
+                  addEventListener() {},
+                }];
+              }
+            },
+            get innerHTML() { return this._innerHTML; },
+          };
+          return el;
+        },
+        querySelector(sel) { return sel === "#share-card-modal" ? mountedModal : null; },
+        querySelectorAll() { return []; },
+      };
+      let appliedRoot = null;
+      const lazyCtx = {
+        window: null,
+        globalThis: null,
+        document: lazyDoc,
+        navigator: { userAgent: "Mozilla/5.0" },
+        CollieI18n: {
+          D: { zh: zhDict, en: enDict },
+          getLang: () => "en",
+          t: (k, _v, fb) => enDict[k] || fb || k,
+          applyDOM: (r) => { appliedRoot = r; },
+        },
+        URL, Blob, Uint8Array, Math, Date, JSON, Set, Map, RegExp, Promise,
+        setTimeout, clearTimeout,
+      };
+      lazyCtx.window = lazyCtx;
+      lazyCtx.globalThis = lazyCtx;
+      vm.runInNewContext(shareSrc, lazyCtx, { filename: "web/share-card.js" });
+      assert.equal(Object.keys(zhDict).length > 50 && Object.keys(enDict).length === Object.keys(zhDict).length, true, "share-card.js registers full bilingual SHARE_I18N into CollieI18n.D on load");
+      assert.equal(zhDict["share.brandTitle"], "Collie · 你的个人 Super Agent", "registered ZH brandTitle matches");
+      assert.equal(enDict["share.brandTitle"], "Collie · Your Personal Super Agent", "registered EN brandTitle matches");
+      assert.equal(mountedModal, null, "evaluating share-card.js does not mount dialog until init/open");
+      lazyCtx.__collieShareCard.init({});
+      assert.equal(bodyChildren.length, 1, "init() lazily appends #share-card-modal once");
+      assert.equal(mountedModal?.id, "share-card-modal", "mounted element has id share-card-modal");
+      assert.equal(appliedRoot === mountedModal, true, "CollieI18n.applyDOM translates lazily mounted dialog");
+      lazyCtx.__collieShareCard.init({});
+      assert.equal(bodyChildren.length, 1, "repeated init() never duplicates #share-card-modal");
+    }
 
     // Extract full resolveShareCardContext(...) function source from assembled app.js
     const sigIdx = appSrc.indexOf("function resolveShareCardContext(");

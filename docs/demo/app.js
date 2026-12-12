@@ -153,7 +153,6 @@
         if (intModal?.open && intModalKind === "peers") {
           patchPeerCardAvatar();
           patchPeerHeaderAndList();
-          if (intModalDraft?.historyPeerId) renderPeerHistory({ scrollMode: "none" });
         }
       } catch {}
     } catch {}
@@ -21689,7 +21688,7 @@
     const evTitle = hid ? hTitle
       : (resolvedPast || canOpenWorker) ? tx("collie.evFullRecord", "看它的完整记录")
       : isPeerReq ? tx("collie.evPeerReq", "点击打开狗友审批")
-      : isPeerChatEv ? tx("collie.evPeerHistory", "查看与该狗友的往来记录") : "";
+      : isPeerChatEv ? tx("collie.evPeerSearch", "在主对话中搜索该狗友往来") : "";
     const evTagName = evHref ? "a" : (isPeerReq || isPeerChatEv) ? "button" : "div";
     const tag = evTagName === "a" ? `a href="${evHref}"${evTitle ? ` title="${esc(evTitle)}"` : ""}`
       : evTagName === "button" ? `button type="button"${evTitle ? ` title="${esc(evTitle)}"` : ""}` : "div";
@@ -23129,9 +23128,7 @@
     if (peerChatEv) {
       const parsed = parsePeerRef(peerChatEv.dataset.ref || "");
       if (parsed?.peerId) {
-        openPeerHistoryModal(parsed.peerId, {
-          entryId: peerChatEv.dataset.id || "",
-          topicId: parsed.topicId || "",
+        searchPeerInChat(parsed.peerId, {
           fallbackText: peerChatEv.querySelector?.(".ev-text")?.textContent || "",
         });
         return;
@@ -26994,9 +26991,9 @@
               </div>
             </div>
             ${isRevoked
-              ? `<div class="peer-ov-acts"><button type="button" class="btn ghost small" data-peer-open-history="${esc(p.id)}" title="${esc(tx("peer.historyBtnTitle", "查看与 {name} 的往来记录", { name: p.name }))}">${esc(tx("peer.historyBtn", "往来"))}</button><button type="button" class="btn ghost small" data-peer-ov-repair-cmd="${esc(p.id)}" data-peer-name="${esc(p.name)}" title="${esc(tx("peer.repairCopyCmdTitle", "复制给对方 Collie 的自然语言重配口令"))}">${esc(tx("peer.copyCmdBtn", "复制口令"))}</button><button type="button" class="btn small pm-repair-btn" data-peer-ov-repair="${esc(p.id)}" data-peer-name="${esc(p.name)}" title="${esc(tx("peer.repairCopyTitle", "复制我的邀请链接发给对方重新配对"))}">${esc(tx("peer.repairCopyBtn", "复制邀请链接重配"))}</button></div>`
+              ? `<div class="peer-ov-acts"><button type="button" class="btn ghost small" data-peer-search="${esc(p.id)}" title="${esc(tx("peer.searchTitle", "在主对话中搜索与 {name} 的往来", { name: p.name }))}">${esc(tx("peer.searchBtn", "搜往来"))}</button><button type="button" class="btn ghost small" data-peer-ov-repair-cmd="${esc(p.id)}" data-peer-name="${esc(p.name)}" title="${esc(tx("peer.repairCopyCmdTitle", "复制给对方 Collie 的自然语言重配口令"))}">${esc(tx("peer.copyCmdBtn", "复制口令"))}</button><button type="button" class="btn small pm-repair-btn" data-peer-ov-repair="${esc(p.id)}" data-peer-name="${esc(p.name)}" title="${esc(tx("peer.repairCopyTitle", "复制我的邀请链接发给对方重新配对"))}">${esc(tx("peer.repairCopyBtn", "复制邀请链接重配"))}</button></div>`
               : (!isIn && !isOut)
-                ? `<div class="peer-ov-acts"><button type="button" class="btn ghost small" data-peer-open-history="${esc(p.id)}" title="${esc(tx("peer.historyBtnTitle", "查看与 {name} 的往来记录", { name: p.name }))}">${esc(tx("peer.historyBtn", "往来"))}</button><button type="button" class="btn ghost small" data-peer-open="list">${esc(tx("common.manage", "管理 ›"))}</button></div>`
+                ? `<div class="peer-ov-acts"><button type="button" class="btn ghost small" data-peer-search="${esc(p.id)}" title="${esc(tx("peer.searchTitle", "在主对话中搜索与 {name} 的往来", { name: p.name }))}">${esc(tx("peer.searchBtn", "搜往来"))}</button><button type="button" class="btn ghost small" data-peer-open="list">${esc(tx("common.manage", "管理 ›"))}</button></div>`
                 : `<button type="button" class="btn ${isIn ? "primary" : "ghost"} small" data-peer-open="list">${esc(isIn ? tx("common.review", "去审批") : tx("common.manage", "管理 ›"))}</button>`}
           </li>`;
     }).join("");
@@ -27278,14 +27275,7 @@
   guardPopoverClosePin($("#wd-topic-menu"));
   let peerPanelAnim = null;
   let peerTabResizeObserver = null;
-  let peerHistoryHighlightTimer = 0;
-  let peerHistoryScrollRAF = 0;
   let peerTabInkRAF = 0;
-  function clearPeerHistoryChrome() {
-    intModal?.removeAttribute?.("data-peer-view");
-    const backBtn = $("#peer-hist-back");
-    if (backBtn) backBtn.hidden = true;
-  }
   function stopPeerModalResources() {
     stopPeerCameraScan();
     hidePeerPopovers({ instant: true });
@@ -27299,12 +27289,6 @@
     }
     clearTimeout(peerCopyBtnTimer);
     peerCopyBtnTimer = 0;
-    clearTimeout(peerHistoryHighlightTimer);
-    peerHistoryHighlightTimer = 0;
-    if (peerHistoryScrollRAF && typeof cancelAnimationFrame === "function") {
-      cancelAnimationFrame(peerHistoryScrollRAF);
-      peerHistoryScrollRAF = 0;
-    }
     if (peerTabInkRAF && typeof cancelAnimationFrame === "function") {
       cancelAnimationFrame(peerTabInkRAF);
       peerTabInkRAF = 0;
@@ -27354,7 +27338,6 @@
   }
   if (intModal) {
     $("#int-modal-close")?.addEventListener("click", () => closeIntModal("cancel"));
-    $("#peer-hist-back")?.addEventListener("click", () => exitPeerHistory());
     bindDrawerSheetDrag(
       intModal,
       null,
@@ -27411,7 +27394,6 @@
       const clearTabs = () => {
         intModalCloseTabsTimer = 0;
         if (intModal.open) return;
-        clearPeerHistoryChrome();
         intModal.removeAttribute("data-modal-kind");
         const tabsEl = $("#int-modal-tabs");
         if (tabsEl) {
@@ -27487,7 +27469,6 @@
     if (!item || !intModal) return;
     resetIntModalChrome();
     intModal.setAttribute("data-modal-kind", kind === "feishu" ? "feishu" : "gitforge");
-    clearPeerHistoryChrome();
     const tabsEl = $("#int-modal-tabs");
     if (tabsEl) { tabsEl.hidden = true; tabsEl.innerHTML = ""; }
     intModalKind = kind;
@@ -27684,7 +27665,6 @@
     if (!intModal) return;
     resetIntModalChrome();
     intModal.setAttribute("data-modal-kind", "cli-guide");
-    clearPeerHistoryChrome();
     const tabsEl = $("#int-modal-tabs");
     if (tabsEl) { tabsEl.hidden = true; tabsEl.innerHTML = ""; }
     intModalKind = "cli-guide";
@@ -29765,7 +29745,6 @@
     if (!p || !intModal) return;
     resetIntModalChrome();
     intModal.setAttribute("data-modal-kind", "plugin");
-    clearPeerHistoryChrome();
     intModalKind = "plugin";
     intModalDraft = {
       id: p.id, p, tab,
@@ -30209,7 +30188,6 @@
     if (!intModal) return;
     resetIntModalChrome();
     intModal.setAttribute("data-modal-kind", "plugin-install");
-    clearPeerHistoryChrome();
     const tabsEl = $("#int-modal-tabs");
     if (tabsEl) { tabsEl.hidden = true; tabsEl.innerHTML = ""; }
     intModalKind = "plugin-install";
@@ -30361,7 +30339,6 @@
     if (!intModal) return;
     resetIntModalChrome();
     intModal.setAttribute("data-modal-kind", "plugin-update-all");
-    clearPeerHistoryChrome();
     const tabsEl = $("#int-modal-tabs");
     if (tabsEl) { tabsEl.hidden = true; tabsEl.innerHTML = ""; }
     intModalKind = "plugin-update-all";
@@ -30715,11 +30692,6 @@
         if (bioInput && bioInput.value !== d.hubBioInput) bioInput.value = d.hubBioInput;
       }
       patchPeerNameGuidance();
-      if (d.historyPeerId) {
-        const hit = (pr?.peers || []).find((x) => x.id === d.historyPeerId);
-        if (hit) d.historyPeer = hit;
-        syncPeerHistoryHeader();
-      }
       if (nextSig !== prevSig) {
         patchPeerHeaderAndList();
         patchPeerQRCard();
@@ -30855,974 +30827,63 @@
     }
   }
 
-  const PEER_CHAT_LEGACY_SLUG_RE = /\s*[（(]\s*#[a-z0-9][a-z0-9_-]{0,63}(?:\s*·\s*\d+\s*ms)?\s*[）)]/gi;
-  const PEER_CHAT_INTERNAL_REF_RE = /\bpeer:[A-Za-z0-9._-]+(?::[A-Za-z0-9._-]+)?/g;
-  const PEER_COLLIE_MARK_SVG = `<svg viewBox="0 0 64 64" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 31.5c6.5-1.4 12-3.2 17-6.2 2.6-3 5.2-5 8.4-5.9L38.4 10l6.4 10.4c4.6 3.2 7.2 8.4 7.4 14.6.2 3.6 1.4 6 2.8 8.2-1.6 1.4-2.4 3.4-2.4 5.8 0 2.2-.6 4-1.6 5.6"/><path d="M38.4 10l-3.6 3.2"/><path d="M9.5 31.5c1.2 2.6 4.6 4 10 4 3.4 0 6.4 1 8.8 3"/><path d="M28.3 38.5c-.4 2.8.6 4.6 2.6 5.8-.8 2.2-.2 4.2 1.8 5.6-.2 1.8.4 3.2 1.6 4.4"/><path d="M37 37c2 2.4 2.6 5.2 2 8.4M44 35c2.2 2.6 3 5.6 2.4 9"/></g><circle cx="30.6" cy="26.2" r="2.0" fill="currentColor"/><circle cx="10" cy="31.6" r="2.3" fill="currentColor"/></svg>`;
-  const PEER_SHIELD_QUIET_SVG = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 3v6c0 4.5-3 7.8-7 9-4-1.2-7-4.5-7-9V6l7-3z"/></svg>`;
-
-  function cleanPeerChatTitle(raw) {
-    let s = String(raw ?? "").replace(/\s+/g, " ").trim();
-    if (!s) return "";
-    s = s.replace(PEER_CHAT_LEGACY_SLUG_RE, "").replace(PEER_CHAT_INTERNAL_REF_RE, "").replace(/\s+/g, " ").trim();
-    return s.replace(/^[·\s]+|[·\s]+$/g, "").trim();
-  }
-
-  function cleanPeerChatBody(raw) {
-    let s = String(raw ?? "").replace(/\r\n?/g, "\n").trim();
-    if (!s) return "";
-    const startIdx = s.indexOf("--- 来信开始");
-    if (startIdx >= 0) {
-      const rest = s.slice(startIdx);
-      const nl = rest.indexOf("\n");
-      if (nl >= 0) {
-        s = rest.slice(nl + 1);
-        const endIdx = s.indexOf("--- 来信结束 ---");
-        if (endIdx >= 0) s = s.slice(0, endIdx);
-        s = s.trim();
-      }
-    } else if (s.startsWith("[狗友来信 · ")) {
-      const lines = s.split("\n");
-      let i = 0;
-      while (i < lines.length) {
-        const l = lines[i].trim();
-        if (!l || l.startsWith("[狗友来信 · ") || l.startsWith("硬约束") || l.startsWith("动作：")) {
-          i++;
-          continue;
-        }
-        break;
-      }
-      s = lines.slice(i).join("\n").trim();
-    }
-    s = s.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g, "");
-    s = s.split("\n").map((line) => line.replace(PEER_CHAT_LEGACY_SLUG_RE, "").replace(PEER_CHAT_INTERNAL_REF_RE, "").replace(/[ \t]+$/, "")).join("\n");
-    return s.replace(/\n{3,}/g, "\n\n").trim();
-  }
-
-  function peerChatShouldShowTitle(title, body) {
-    const t = String(title || "").trim();
-    const b = String(body || "").trim();
-    if (!t || !b) return false;
-    const norm = (v) => v.replace(/\s+/g, " ").trim();
-    const nt = norm(t).replace(/[…\.]{1,3}$/, "").trim();
-    const nb = norm(b);
-    if (!nt || nb === norm(t) || nb.startsWith(nt) || nb.includes(nt)) return false;
-    return nb.length < 20;
-  }
-
-  function peerChatKindLabel(kind) {
-    const k = String(kind || "").toLowerCase();
-    if (k === "assist" || k === "handoff") return tx("peer.historyKindAssist", "协助");
-    if (k === "fyi") return tx("peer.historyKindFyi", "知会");
-    if (k === "reply") return tx("peer.historyKindReply", "回信");
-    if (k === "ack") return tx("peer.historyKindAck", "回执");
-    return tx("peer.historyKindAsk", "协查");
-  }
-
-  function peerChatStatusInfo(direction, status) {
-    const isOut = String(direction || "").toLowerCase() === "out";
-    const st = String(status || "").toLowerCase();
-    if (!isOut) return { text: "", cls: "" };
-    if (st === "delivered") return { text: tx("peer.historyStDelivered", "已送达"), cls: "" };
-    if (st === "queued") return { text: tx("peer.historyStQueued", "待上线送达"), cls: "is-queued" };
-    if (st === "expired") return { text: tx("peer.historyStExpired", "已过期"), cls: "is-warn" };
-    if (st === "failed") return { text: tx("peer.historyStFailed", "未送达"), cls: "is-warn" };
-    return { text: "", cls: "" };
-  }
-
-  function peerHistoryClampTitle(raw, maxLen = 44) {
-    const s = String(raw || "").replace(/\s+/g, " ").trim();
-    if (!s) return "";
-    const chars = Array.from(s);
-    if (chars.length <= maxLen) return s;
-    return chars.slice(0, Math.max(1, maxLen - 1)).join("").trimEnd() + "…";
-  }
-
-  function peerHistoryDeriveTitle(turns) {
-    for (const t of turns) {
-      if (t.title) return peerHistoryClampTitle(t.title, 44);
-    }
-    const firstBody = String(turns[0]?.body || "").trim();
-    if (firstBody) {
-      const firstLine = firstBody.split(/\n/)[0].trim();
-      const firstClause = firstLine.split(/[。！？!?]/)[0].trim() || firstLine;
-      return peerHistoryClampTitle(firstClause, 26);
-    }
-    return tx("peer.historyUntitled", "未命名话题");
-  }
-
-  function peerHistoryNormCompare(raw) {
-    return String(raw || "")
-      .replace(/^(?:(?:re|fwd|回复|转发)\s*[:：]\s*)+/i, "")
-      .replace(/[…\.。！？!?]+$/g, "")
-      .replace(/\s+/g, " ")
-      .trim()
-      .toLowerCase();
-  }
-
-  function peerHistoryTurnSubTitle(turn, topicTitle, isFirstTurn = false) {
-    if (isFirstTurn || !turn || turn.isAck) return "";
-    const rawTitle = String(turn.title || "").trim();
-    if (!rawTitle) return "";
-    const nt = peerHistoryNormCompare(rawTitle);
-    if (!nt) return "";
-    const nTopic = peerHistoryNormCompare(topicTitle);
-    if (nTopic && (nt === nTopic || nTopic.startsWith(nt) || nt.startsWith(nTopic))) {
-      return "";
-    }
-    const body = String(turn.body || "").trim();
-    if (body) {
-      const firstLine = body.split(/\n/)[0].trim();
-      const firstSentence = firstLine.split(/[。！？!?]/)[0].trim() || firstLine;
-      const nFirst = peerHistoryNormCompare(firstSentence);
-      const nLine = peerHistoryNormCompare(firstLine);
-      if (
-        (nFirst && (nFirst === nt || nFirst.startsWith(nt) || nt.startsWith(nFirst) || nFirst.includes(nt))) ||
-        (nLine && (nLine === nt || nLine.startsWith(nt)))
-      ) {
-        return "";
-      }
-    }
-    return peerHistoryClampTitle(rawTitle, 44);
-  }
-
-  function peerHistoryCompactDur(ms, allowSec = false) {
-    if (!Number.isFinite(ms) || ms < 0) return "";
-    const sec = Math.floor(ms / 1000);
-    if (sec < 60) return allowSec && sec >= 10 ? `${sec}s` : "";
-    const min = Math.floor(sec / 60);
-    if (min < 60) return `${min}m`;
-    const hr = Math.floor(min / 60);
-    if (hr < 24) return `${hr}h`;
-    return `${Math.floor(hr / 24)}d`;
-  }
-
-  function peerHistoryProseDur(ms) {
-    if (!Number.isFinite(ms) || ms < 0) return "";
-    const sec = Math.floor(ms / 1000);
-    if (sec < 60) return tx("peer.historyDurLessMin", "不到 1 分钟");
-    const min = Math.floor(sec / 60);
-    if (min < 60) return tx("peer.historyDurMin", "{n} 分钟", { n: min });
-    const hr = Math.floor(min / 60);
-    if (hr < 24) return tx("peer.historyDurHour", "{n} 小时", { n: hr });
-    return tx("peer.historyDurDay", "{n} 天", { n: Math.floor(hr / 24) });
-  }
-
-  function peerHistoryTurnTimeLabel(ms, topicDayKey) {
-    if (!Number.isFinite(ms) || ms <= 0) return "";
-    if (topicDayKey && localDayKey(ms) !== topicDayKey) return sepTime(ms);
-    return hhmm(ms);
-  }
-
-  function peerHistoryNeedsReplyKind(kind) {
-    return kind === "ask" || kind === "assist" || kind === "handoff";
-  }
-
-  function groupPeerHistoryTopics(rawMsgs, opts = {}) {
-    const nowMs = Number.isFinite(opts.nowMs) ? opts.nowMs : Date.now();
-    const items = (Array.isArray(rawMsgs) ? rawMsgs : [])
-      .filter((m) => m && typeof m === "object")
-      .map((m, idx) => {
-        const dir = String(m.direction || "").toLowerCase() === "out" ? "out" : "in";
-        const kind = String(m.kind || "ask").toLowerCase();
-        const isAck = kind === "ack";
-        const tsRaw = +new Date(m.created_at);
-        const ts = Number.isFinite(tsRaw) ? tsRaw : 0;
-        const title = cleanPeerChatTitle(m.title || m.subject || "");
-        let body = cleanPeerChatBody(m.body || "");
-        if (!body) body = title || (isAck ? tx("peer.historyAckFallback", "已收到") : "");
-        const explicitTopic = String(m.topic_id || "").trim() || (parsePeerRef(m.thread || "")?.topicId || "");
-        return {
-          raw: m,
-          idx,
-          msgId: String(m.msg_id || `m_${idx}`),
-          entryId: String(m.entry_id || ""),
-          inReplyTo: String(m.in_reply_to || "").trim(),
-          explicitTopic,
-          dir,
-          kind,
-          isAck,
-          status: String(m.status || "").toLowerCase(),
-          title,
-          body,
-          ts,
-          createdAt: m.created_at,
-        };
-      })
-      .sort((a, b) => (a.ts - b.ts) || (a.idx - b.idx));
-
-    const n = items.length;
-    if (!n) return { topics: [], days: [] };
-
-    const parent = Array.from({ length: n }, (_, i) => i);
-    function find(x) {
-      let r = x;
-      while (parent[r] !== r) r = parent[r];
-      let c = x;
-      while (parent[c] !== r) {
-        const next = parent[c];
-        parent[c] = r;
-        c = next;
-      }
-      return r;
-    }
-    function unite(a, b) {
-      const ra = find(a);
-      const rb = find(b);
-      if (ra !== rb) parent[Math.max(ra, rb)] = Math.min(ra, rb);
-    }
-
-    const byMsgId = new Map();
-    const byTopic = new Map();
-    const linkedByReply = new Set();
-    for (let i = 0; i < n; i++) {
-      const it = items[i];
-      if (it.msgId && !byMsgId.has(it.msgId)) byMsgId.set(it.msgId, i);
-      if (it.explicitTopic) {
-        if (byTopic.has(it.explicitTopic)) unite(byTopic.get(it.explicitTopic), i);
-        else byTopic.set(it.explicitTopic, i);
-      }
-    }
-    for (let i = 0; i < n; i++) {
-      const ref = items[i].inReplyTo;
-      if (ref && byMsgId.has(ref)) {
-        unite(byMsgId.get(ref), i);
-        linkedByReply.add(i);
-      }
-    }
-    // Natural fallback for legacy/untagged messages lacking both topic_id and in_reply_to.
-    let lastUntaggedIdx = -1;
-    for (let i = 0; i < n; i++) {
-      const it = items[i];
-      if (it.explicitTopic || linkedByReply.has(i)) continue;
-      if (lastUntaggedIdx >= 0) {
-        const prev = items[lastUntaggedIdx];
-        const gap = it.ts - prev.ts;
-        const isFollowup = (it.kind === "reply" || it.kind === "ack") && gap >= 0 && gap <= 4 * 3600e3;
-        const isShortPair = it.kind !== "fyi" && prev.kind !== "fyi" && it.dir !== prev.dir && gap >= 0 && gap <= 30 * 60e3 && localDayKey(it.ts) === localDayKey(prev.ts);
-        if (isFollowup || isShortPair) {
-          unite(lastUntaggedIdx, i);
-        }
-      }
-      if (it.kind !== "fyi") lastUntaggedIdx = i;
-    }
-
-    const groupsMap = new Map();
-    for (let i = 0; i < n; i++) {
-      const root = find(i);
-      if (!groupsMap.has(root)) groupsMap.set(root, []);
-      groupsMap.get(root).push(items[i]);
-    }
-
-    const topics = [];
-    for (const turns of groupsMap.values()) {
-      turns.sort((a, b) => (a.ts - b.ts) || (a.idx - b.idx));
-      const first = turns[0];
-      const last = turns[turns.length - 1];
-      const firstTs = first.ts;
-      const lastTs = last.ts;
-      const dayKey = lastTs > 0 ? localDayKey(lastTs) : "";
-      const dayLabel = lastTs > 0 ? daySepLabel(lastTs) : "";
-      const explicitSlug = turns.find((t) => t.explicitTopic)?.explicitTopic || "";
-      const id = explicitSlug || first.msgId;
-      const title = peerHistoryDeriveTitle(turns);
-
-      const isSingleFyi = turns.length === 1 && first.kind === "fyi";
-      let state = isSingleFyi ? "fyi" : "done";
-      let stateClass = "is-ok";
-      let stateText = "";
-      let waitSub = "";
-
-      if (!isSingleFyi) {
-        if (last.dir === "out" && peerHistoryNeedsReplyKind(last.kind) && last.status !== "failed" && last.status !== "expired") {
-          state = "waiting";
-          stateClass = "is-wait";
-          const durStr = peerHistoryCompactDur(nowMs - lastTs, false);
-          stateText = durStr
-            ? tx("peer.historyWaitingDur", "等待回复 · {dur}", { dur: durStr })
-            : tx("peer.historyWaiting", "等待回复");
-          waitSub = peerChatStatusInfo("out", last.status).text;
-        } else if (last.dir === "out" && (last.status === "failed" || last.status === "expired")) {
-          state = "warn";
-          stateClass = "is-warn";
-          stateText = peerChatStatusInfo("out", last.status).text;
-        } else if (last.dir === "in" && peerHistoryNeedsReplyKind(last.kind)) {
-          state = "in-open";
-          stateClass = "is-muted";
-          stateText = tx("peer.historyInOpen", "待我方回复");
-        } else {
-          state = "done";
-          const firstResp = turns.find((t, idx) => idx > 0 && t.dir !== first.dir);
-          const turnaroundMs = firstResp ? (firstResp.ts - firstTs) : -1;
-          if (turns.length >= 4) {
-            stateClass = "is-ok";
-            stateText = tx("peer.historyResolvedCount", "{n} 条 · 已闭环", { n: turns.length });
-          } else if (firstResp && turnaroundMs >= 0 && turnaroundMs < 24 * 3600e3) {
-            stateClass = "is-ok";
-            const durProse = peerHistoryProseDur(turnaroundMs);
-            stateText = last.isAck
-              ? tx("peer.historyRepliedArchived", "{dur}回齐 · 已归档", { dur: durProse })
-              : tx("peer.historyRepliedIn", "{dur}回齐", { dur: durProse });
-          } else if (last.isAck) {
-            stateClass = "is-ok";
-            stateText = tx("peer.historyArchived", "已归档");
-          } else if (turns.length >= 2 && firstResp) {
-            stateClass = "is-ok";
-            stateText = tx("peer.historyResolved", "已闭环");
-          } else {
-            stateClass = "is-muted";
-            stateText = tx("peer.historyTurnCount", "{n} 条", { n: turns.length });
-          }
-        }
-      }
-
-      topics.push({
-        type: isSingleFyi ? "fyi" : "thread",
-        id,
-        title,
-        state,
-        stateClass,
-        stateText,
-        waitSub,
-        defaultFoldEarlier: !isSingleFyi && turns.length >= 4,
-        turns,
-        firstTs,
-        lastTs,
-        dayKey,
-        dayLabel,
-      });
-    }
-
-    topics.sort((a, b) => (b.lastTs - a.lastTs) || (b.firstTs - a.firstTs));
-    const days = [];
-    for (const tp of topics) {
-      let bucket = days[days.length - 1];
-      if (!bucket || bucket.dayKey !== tp.dayKey) {
-        bucket = { dayKey: tp.dayKey, dayLabel: tp.dayLabel, items: [] };
-        days.push(bucket);
-      }
-      bucket.items.push(tp);
-    }
-    return { topics, days };
-  }
-
-  function renderPeerTimelineTurnHTML(turn, palName, opts = {}) {
-    const {
-      hasNext = false,
-      toWait = false,
-      anchorId = "",
-      topicDayKey = "",
-      topicTitle = "",
-      isFirstTurn = false,
-      palAvHtml = "",
-    } = opts;
-    const isAnchor = !!anchorId && turn.msgId === anchorId;
-    const timeStr = peerHistoryTurnTimeLabel(turn.ts, topicDayKey);
-    const fullStr = fullTime(turn.createdAt);
-    const stInfo = peerChatStatusInfo(turn.dir, turn.status);
-    const commonAttrs = `data-msg-id="${esc(turn.msgId)}"${turn.entryId ? ` data-entry-id="${esc(turn.entryId)}"` : ""}${isAnchor ? ' tabindex="-1"' : ""}`;
-
-    if (turn.isAck) {
-      const ackLabel = turn.dir === "out"
-        ? tx("peer.historyAckOutPrefix", "已回执")
-        : tx("peer.historyAckInPrefix", "回执");
-      const warnSt = turn.dir === "out" && stInfo.text && stInfo.cls
-        ? `<span class="pm-turn-st ${stInfo.cls}">${esc(stInfo.text)}</span><span class="pm-turn-sep" aria-hidden="true">·</span>`
-        : "";
-      return `<div class="pm-turn is-ack${turn.dir === "out" ? " is-ack-out" : " is-ack-in"}${hasNext ? " has-next" : ""}${isAnchor ? " is-anchor is-target" : ""}" ${commonAttrs}>
-        <div class="pm-turn-rail" aria-hidden="true"><span class="pm-ack-node"></span></div>
-        <div class="pm-ack-row">
-          <span class="pm-ack-copy"><strong>${esc(ackLabel)}</strong> · ${esc(turn.body)}</span>
-          <span class="pm-ack-time"${fullStr ? ` title="${esc(fullStr)}"` : ""}>${warnSt}<time>${esc(timeStr)}</time></span>
-        </div>
-      </div>`;
-    }
-
-    const isMe = turn.dir === "out";
-    const who = isMe ? tx("peer.myCollie", "我的 Collie") : palName;
-    const avClass = isMe ? "is-me" : "is-pal";
-    const avInner = isMe
-      ? (isSafeIdentityAvatar(identityProfile.assistant_avatar) ? collieAvatarImgHTML() : PEER_COLLIE_MARK_SVG)
-      : (palAvHtml || peerAvatarImgHTML(null, ""));
-    const kindLbl = peerChatKindLabel(turn.kind);
-    const stHTML = isMe && stInfo.text && stInfo.cls
-      ? `<span class="pm-turn-sep" aria-hidden="true">·</span><span class="pm-turn-st ${stInfo.cls}">${esc(stInfo.text)}</span>`
-      : "";
-    const subTitle = peerHistoryTurnSubTitle(turn, topicTitle, isFirstTurn);
-
-    return `<div class="pm-turn${hasNext ? " has-next" : ""}${toWait ? " is-to-wait" : ""}${isAnchor ? " is-anchor is-target" : ""}" ${commonAttrs}>
-      <div class="pm-turn-rail" aria-hidden="true">
-        <span class="pm-mini-av ${avClass}">${avInner}</span>
-      </div>
-      <div class="pm-turn-col">
-        <div class="pm-turn-meta"${fullStr ? ` title="${esc(fullStr)}"` : ""}>
-          <span class="pm-turn-who">${esc(who)}</span>
-          <span class="pm-turn-sep" aria-hidden="true">·</span>
-          <span>${esc(kindLbl)}</span>
-          ${timeStr ? `<span class="pm-turn-sep" aria-hidden="true">·</span><time>${esc(timeStr)}</time>` : ""}
-          ${stHTML}
-        </div>
-        ${subTitle ? `<div class="pm-turn-title">${esc(subTitle)}</div>` : ""}
-        <p class="pm-turn-body">${esc(turn.body)}</p>
-      </div>
-    </div>`;
-  }
-
-  function renderPeerTimelineThreadHTML(topic, palName, opts = {}) {
-    const { anchorId = "", openTopicIds = null, palAvHtml = "" } = opts;
-    const isWaiting = topic.state === "waiting";
-    const turns = topic.turns || [];
-
-    let railHTML = "";
-    if (topic.defaultFoldEarlier && turns.length >= 4) {
-      const earlier = turns.slice(0, turns.length - 2);
-      const recent = turns.slice(turns.length - 2);
-      const openByAnchor = !!anchorId && earlier.some((t) => t.msgId === anchorId);
-      const openByUser = !!(openTopicIds && openTopicIds.has(topic.id));
-      const isOpen = openByAnchor || openByUser;
-      const startTime = peerHistoryTurnTimeLabel(earlier[0]?.ts, topic.dayKey);
-      const expandLbl = startTime
-        ? tx("peer.historyFoldExpandAt", "展开更早 {n} 条往来 · {at} 发起", { n: earlier.length, at: startTime })
-        : tx("peer.historyFoldExpand", "展开更早 {n} 条往来", { n: earlier.length });
-      const collapseLbl = tx("peer.historyFoldCollapse", "收起更早 {n} 条往来", { n: earlier.length });
-      const earlierHTML = earlier
-        .map((t, idx) => renderPeerTimelineTurnHTML(t, palName, {
-          hasNext: true,
-          anchorId,
-          topicDayKey: topic.dayKey,
-          topicTitle: topic.title,
-          isFirstTurn: idx === 0,
-          palAvHtml,
-        }))
-        .join("");
-      const recentHTML = recent
-        .map((t, idx) => {
-          const isLast = idx === recent.length - 1;
-          return renderPeerTimelineTurnHTML(t, palName, {
-            hasNext: !isLast || isWaiting,
-            toWait: isLast && isWaiting,
-            anchorId,
-            topicDayKey: topic.dayKey,
-            topicTitle: topic.title,
-            isFirstTurn: false,
-            palAvHtml,
-          });
-        })
-        .join("");
-
-      railHTML = `<details class="pm-tl-fold" data-fold-topic="${esc(topic.id)}"${isOpen ? " open" : ""}>
-        <summary>
-          <span class="pm-fold-node" aria-hidden="true"></span>
-          <span>
-            <span class="lbl-closed">${esc(expandLbl)}</span>
-            <span class="lbl-open">${esc(collapseLbl)}</span>
-          </span>
-        </summary>
-        <div class="pm-tl-fold-body">${earlierHTML}</div>
-      </details>
-      ${recentHTML}`;
-    } else {
-      railHTML = turns
-        .map((t, idx) => {
-          const isLast = idx === turns.length - 1;
-          return renderPeerTimelineTurnHTML(t, palName, {
-            hasNext: !isLast || isWaiting,
-            toWait: isLast && isWaiting,
-            anchorId,
-            topicDayKey: topic.dayKey,
-            topicTitle: topic.title,
-            isFirstTurn: idx === 0,
-            palAvHtml,
-          });
-        })
-        .join("");
-    }
-
-    const waitTailHTML = isWaiting
-      ? `<div class="pm-turn is-wait-tail">
-          <div class="pm-turn-rail" aria-hidden="true">
-            <span class="pm-wait-node"></span>
-          </div>
-          <div class="pm-wait-line">
-            <span>${esc(tx("peer.historyWaitingTail", "等待对方回信"))}</span>
-            ${topic.waitSub ? `<span class="pm-wait-sub">· ${esc(topic.waitSub)}</span>` : ""}
-          </div>
-        </div>`
-      : "";
-
-    return `<article class="pm-topic-block" data-topic-id="${esc(topic.id)}">
-      <div class="pm-topic-head">
-        <h3 class="pm-topic-title">${esc(topic.title)}</h3>
-        <span class="pm-topic-st ${topic.stateClass}">
-          <span class="pm-st-dot" aria-hidden="true"></span>
-          <span>${esc(topic.stateText)}</span>
-        </span>
-      </div>
-      <div class="pm-rail-list">
-        ${railHTML}
-        ${waitTailHTML}
-      </div>
-    </article>`;
-  }
-
-  function renderPeerTimelineFyiHTML(topic, palName, opts = {}) {
-    const { anchorId = "", palAvHtml = "" } = opts;
-    const t = topic.turns[0];
-    if (!t) return "";
-    const isMe = t.dir === "out";
-    const avClass = isMe ? "is-me" : "is-pal";
-    const avInner = isMe
-      ? (isSafeIdentityAvatar(identityProfile.assistant_avatar) ? collieAvatarImgHTML() : PEER_COLLIE_MARK_SVG)
-      : (palAvHtml || peerAvatarImgHTML(null, ""));
-    const isAnchor = !!anchorId && t.msgId === anchorId;
-    const timeStr = peerHistoryTurnTimeLabel(t.ts, topic.dayKey);
-    const fullStr = fullTime(t.createdAt);
-    const stInfo = peerChatStatusInfo(t.dir, t.status);
-    const normT = t.title.replace(/\s+/g, " ").trim();
-    const normB = t.body.replace(/\s+/g, " ").trim();
-    const hasDistinctTitle = !!normT && normT !== normB && !normB.startsWith(normT);
-    const headline = hasDistinctTitle
-      ? peerHistoryClampTitle(t.title, 44)
-      : (isMe ? tx("peer.myCollie", "我的 Collie") : palName);
-    const stHTML = isMe && stInfo.text && stInfo.cls
-      ? `<span class="pm-turn-st ${stInfo.cls}">${esc(stInfo.text)}</span>`
-      : "";
-    const commonAttrs = `data-msg-id="${esc(t.msgId)}"${t.entryId ? ` data-entry-id="${esc(t.entryId)}"` : ""}${isAnchor ? ' tabindex="-1"' : ""}`;
-
-    return `<article class="pm-fyi-block" data-topic-id="${esc(topic.id)}">
-      <div class="pm-fyi-card${isAnchor ? " is-anchor is-target" : ""}" ${commonAttrs}>
-        <span class="pm-mini-av ${avClass}" aria-hidden="true">${avInner}</span>
-        <div class="pm-fyi-main">
-          <div class="pm-fyi-top"${fullStr ? ` title="${esc(fullStr)}"` : ""}>
-            <span class="pm-fyi-tag">${esc(tx("peer.historyKindFyi", "知会"))}</span>
-            <span class="pm-fyi-title">${esc(headline)}</span>
-            ${timeStr ? `<time class="pm-fyi-time">${esc(timeStr)}</time>` : ""}
-            ${stHTML}
-          </div>
-          <p class="pm-fyi-text">${esc(t.body)}</p>
-        </div>
-      </div>
-    </article>`;
-  }
-
-  function scrollPeerHistoryToEl(container, el) {
-    if (!container || !el) return;
-    try {
-      const cr = container.getBoundingClientRect?.();
-      const er = el.getBoundingClientRect?.();
-      if (cr && er && cr.height > 0 && er.height > 0) {
-        const nextTop = container.scrollTop + (er.top - cr.top) - Math.max(12, (container.clientHeight - er.height) / 2);
-        const maxTop = Math.max(0, (container.scrollHeight || 0) - (container.clientHeight || 0));
-        markProgrammaticScroll();
-        container.scrollTop = Math.max(0, Math.min(nextTop, maxTop));
-        return;
-      }
-    } catch {}
-    if (typeof el.scrollIntoView === "function") {
-      markProgrammaticScroll();
-      try { el.scrollIntoView({ behavior: "instant", block: "center" }); } catch { try { el.scrollIntoView(); } catch {} }
-    }
-  }
-
-  function resolveHistoryPeerObj(d) {
-    if (!d || !d.historyPeerId) return null;
-    return d.historyPeer || (d.data?.peers || []).find((x) => x.id === d.historyPeerId) || null;
-  }
-
-  function syncPeerHistoryHeader() {
-    const d = intModalDraft;
-    if (!d || intModalKind !== "peers" || !intModal) return;
-    const iconEl = $("#int-modal-icon");
-    const titleEl = $("#int-modal-title");
-    const subEl = $("#int-modal-sub");
-    const backBtn = $("#peer-hist-back");
-    if (!d.historyPeerId) {
-      clearPeerHistoryChrome();
-      if (iconEl) iconEl.innerHTML = INT_ICONS.peers;
-      if (titleEl) titleEl.textContent = tx("peer.title", "Collie 的好狗友");
-      if (subEl) subEl.textContent = "";
-      return;
-    }
-    intModal.setAttribute("data-peer-view", "history");
-    if (backBtn) {
-      backBtn.hidden = false;
-      const backLbl = tx("peer.historyBack", "返回狗友列表");
-      backBtn.setAttribute("aria-label", backLbl);
-      backBtn.setAttribute("title", backLbl);
-    }
-    const peer = resolveHistoryPeerObj(d);
-    const displayName = (peer?.name || d.historyFallbackName || tx("peer.short", "狗友")).trim();
-    if (iconEl) iconEl.innerHTML = peerAvatarImgHTML(peer || { id: d.historyPeerId }, displayName);
-    if (titleEl) titleEl.textContent = displayName;
-    if (subEl) {
-      const parts = [];
-      const note = String(peer?.note || "").trim();
-      if (note) parts.push(note);
-      if (!peer && !d.historyLoading) {
-        parts.push(tx("peer.historyRemoved", "已移除连接"));
-      } else if (peer?.status === "paused") {
-        parts.push(tx("peer.pausedStatus", "已暂停接收"));
-      } else if (peer?.status === "revoked_by_peer") {
-        parts.push(tx("peer.revokedStatus", "已失效 · 需重配"));
-      } else if (peer?.mode) {
-        parts.push(peerModeInfo(peer.mode).short);
-      }
-      if (!d.historyHasMore && d.historyTopicCount > 0) {
-        parts.push(
-          d.historyTopicCount === 1
-            ? tx("peer.historyTopicCountOne", "1 个话题")
-            : tx("peer.historyTopicCount", "{n} 个话题", { n: d.historyTopicCount })
-        );
-      } else if (d.historyTotal > 0) {
-        parts.push(tx("peer.historyCount", "{n} 条往来", { n: d.historyTotal }));
-      }
-      subEl.textContent = parts.join(" · ");
-    }
-  }
-
-  function renderPeerHistory({ scrollMode = "none" } = {}) {
-    const d = intModalDraft;
-    if (!d || intModalKind !== "peers" || !d.historyPeerId) return;
-    const slot = $("#peer-history-slot");
-    if (!slot) return;
-    const peer = resolveHistoryPeerObj(d);
-    const displayName = (peer?.name || d.historyFallbackName || tx("peer.short", "狗友")).trim();
-
-    if (d.historyLoading && !d.historyMsgs.length) {
-      d.historyTopicCount = 0;
-      syncPeerHistoryHeader();
-      slot.innerHTML = `<div class="pm-hist-skeleton" role="status" aria-label="${esc(tx("peer.historyLoading", "正在加载往来记录…"))}">
-        <div class="pm-hist-skel-row is-short"></div>
-        <div class="pm-hist-skel-row is-out"></div>
-        <div class="pm-hist-skel-row"></div>
-      </div>`;
-      return;
-    }
-    if (d.historyErr && !d.historyMsgs.length) {
-      d.historyTopicCount = 0;
-      syncPeerHistoryHeader();
-      slot.innerHTML = `<div class="pm-hist-state" role="alert">
-        <h3>${esc(tx("peer.historyLoadErr", "暂时无法加载往来记录"))}</h3>
-        <p>${esc(d.historyErr)}</p>
-        <button type="button" class="pm-text-act" id="peer-hist-retry">${esc(tx("common.retry", "重试"))}</button>
-      </div>`;
-      slot.querySelector("#peer-hist-retry")?.addEventListener("click", () => {
-        loadPeerHistory(d.historyPeerId, {
-          entryId: d.historyAnchorEntryId,
-          topicId: d.historyAnchorTopicId,
-        });
-      });
-      return;
-    }
-    const revokedStripHTML = peer?.status === "revoked_by_peer"
-      ? `<div class="pm-hist-repair" role="status"><span class="pm-hist-repair-txt"><span class="pm-sdot attn" aria-hidden="true"></span>${esc(tx("peer.histRevokedHint", "令牌已失效，需重新配对"))}</span><span class="pm-hist-repair-acts"><button type="button" class="pm-text-act" data-peer-hist-repair="link">${esc(tx("peer.copyInviteBtn", "复制邀请链接"))}</button><button type="button" class="pm-text-act" data-peer-hist-repair="command">${esc(tx("peer.copyCmdBtn", "复制口令"))}</button><button type="button" class="pm-text-act" data-peer-hist-card>${esc(tx("peer.openCardResetShort", "名片 / 重置"))}</button></span></div>`
-      : "";
-    const bindHistRepair = () => {
-      slot.querySelectorAll?.("[data-peer-hist-repair]")?.forEach?.((btn) => {
-        btn.addEventListener("click", () => copyMyPeerInviteForRepair(displayName, btn, d, { mode: btn.dataset.peerHistRepair }));
-      });
-      slot.querySelector?.("[data-peer-hist-card]")?.addEventListener?.("click", () => openPeerCardForRepair(d));
-    };
-
-    if (!d.historyMsgs.length) {
-      d.historyTopicCount = 0;
-      syncPeerHistoryHeader();
-      slot.innerHTML = `<div class="pm-hist-state">
-        <svg class="pm-hist-state-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
-        <h3>${esc(tx("peer.historyEmptyTitle", "还没有往来记录"))}</h3>
-        <p>${esc(tx("peer.historyEmptyDesc", "你让 Collie 给「{name}」发消息，或对方来信时，往来记录会干净地收在这里。", { name: displayName }))}</p>
-      </div>${revokedStripHTML}`;
-      bindHistRepair();
-      return;
-    }
-
-    const grouped = groupPeerHistoryTopics(d.historyMsgs);
-    d.historyTopicCount = grouped.topics.length;
-    syncPeerHistoryHeader();
-
-    const openTopicIds = new Set();
-    slot.querySelectorAll?.("details.pm-tl-fold[open]")?.forEach?.((el) => {
-      const tid = el.getAttribute?.("data-fold-topic") || el.dataset?.foldTopic || "";
-      if (tid) openTopicIds.add(tid);
-    });
-
-    const anchorId = d.historyAnchorMsgId || "";
-    const palAvHtml = peerAvatarImgHTML(peer || { id: d.historyPeerId }, "");
-    const daysHTML = grouped.days
-      .map((g) => {
-        const itemsHTML = g.items
-          .map((item) => (
-            item.type === "fyi"
-              ? renderPeerTimelineFyiHTML(item, displayName, { anchorId, palAvHtml })
-              : renderPeerTimelineThreadHTML(item, displayName, { anchorId, openTopicIds, palAvHtml })
-          ))
-          .join("");
-        return `<div class="pm-day-group">
-          ${g.dayLabel ? `<div class="pm-day-eyebrow">${esc(g.dayLabel)}</div>` : ""}
-          <div class="pm-topic-list">${itemsHTML}</div>
-        </div>`;
-      })
-      .join("");
-
-    const moreHTML = d.historyHasMore ? `<div class="pm-hist-more-wrap">
-      <button type="button" class="pm-hist-more" id="peer-hist-more" ${d.historyLoadingMore ? "disabled" : ""}>${esc(d.historyLoadingMore ? tx("peer.historyLoadingMore", "正在加载更早记录…") : tx("peer.historyLoadMore", "加载更早的往来"))}</button>
-    </div>` : "";
-
-    const footHTML = `<footer class="pm-readonly-foot">
-      ${PEER_SHIELD_QUIET_SVG}
-      <span>${esc(tx("peer.historyReadonlyFoot", "往来记录只读归档 · 如需跟进，请在主会话直接交代 Collie"))}</span>
-    </footer>`;
-
-    slot.innerHTML = `<div class="pm-hist-timeline" role="log" aria-label="${esc(tx("peer.historyListAria", "与 {name} 的往来记录", { name: displayName }))}">${daysHTML}${moreHTML}</div>${revokedStripHTML}${footHTML}`;
-    slot.querySelector("#peer-hist-more")?.addEventListener("click", () => loadMorePeerHistory());
-    bindHistRepair();
-
-    if (peerHistoryScrollRAF && typeof cancelAnimationFrame === "function") {
-      cancelAnimationFrame(peerHistoryScrollRAF);
-      peerHistoryScrollRAF = 0;
-    }
-    const bodyEl = $("#int-modal-body");
-    if (!bodyEl || scrollMode === "none") return;
-
-    const applyScroll = () => {
-      if (!intModal?.open || intModalKind !== "peers" || intModalDraft !== d || !d.historyPeerId) return;
-      if (scrollMode === "anchor" && anchorId) {
-        const target = slot.querySelector(`[data-msg-id="${CSS.escape(anchorId)}"]`);
-        if (target) {
-          scrollPeerHistoryToEl(bodyEl, target);
-          clearTimeout(peerHistoryHighlightTimer);
-          peerHistoryHighlightTimer = setTimeout(() => {
-            peerHistoryHighlightTimer = 0;
-            if (intModalDraft === d && d.historyAnchorMsgId === anchorId) {
-              d.historyAnchorMsgId = "";
-              target.classList?.remove("is-anchor");
-            }
-          }, 2200);
-          return;
-        }
-      }
-      markProgrammaticScroll();
-      bodyEl.scrollTop = 0;
-    };
-    if (typeof requestAnimationFrame === "function") {
-      peerHistoryScrollRAF = requestAnimationFrame(() => {
-        peerHistoryScrollRAF = 0;
-        applyScroll();
-      });
-    } else {
-      applyScroll();
-    }
-  }
-
-  async function loadPeerHistory(peerId, opts = {}) {
-    const d = intModalDraft;
-    if (!d || intModalKind !== "peers" || !peerId) return;
-    const seq = ++d.historySeq;
-    d.historyLoading = true;
-    d.historyLoadingMore = false;
-    d.historyErr = "";
-    renderPeerHistory({ scrollMode: "none" });
-    try {
-      const qs = new URLSearchParams({ limit: "50" });
-      if (opts.entryId) qs.set("entry_id", opts.entryId);
-      if (opts.topicId) qs.set("topic_id", opts.topicId);
-      const res = await api(`/api/super/peers/${encodeURIComponent(peerId)}/messages?${qs.toString()}`);
-      if (!intModal?.open || intModalKind !== "peers" || intModalDraft !== d || d.historySeq !== seq || d.historyPeerId !== peerId) return;
-      const descList = Array.isArray(res?.messages) ? res.messages : [];
-      const ascList = [...descList].reverse();
-      if (res?.peer) {
-        d.historyPeer = res.peer;
-        if (res.peer.avatar && isSafeIdentityAvatar(res.peer.avatar)) {
-          peerAvatarMap.set(res.peer.id, res.peer.avatar);
-        }
-      }
-      d.historyMsgs = ascList;
-      d.historyTotal = Number(res?.total) || ascList.length;
-      d.historyHasMore = !!res?.has_more;
-      d.historyNextBefore = String(res?.next_before || "");
-      let anchor = String(res?.anchor_msg_id || "");
-      if (!anchor && opts.entryId) {
-        const hit = ascList.find((m) => m.entry_id === opts.entryId);
-        if (hit) anchor = hit.msg_id;
-      }
-      if (!anchor && opts.topicId) {
-        for (let i = ascList.length - 1; i >= 0; i--) {
-          if (ascList[i].topic_id === opts.topicId) { anchor = ascList[i].msg_id; break; }
-        }
-      }
-      d.historyAnchorMsgId = anchor;
-      d.historyLoading = false;
-      renderPeerHistory({ scrollMode: anchor ? "anchor" : "top" });
-    } catch (err) {
-      if (!intModal?.open || intModalKind !== "peers" || intModalDraft !== d || d.historySeq !== seq || d.historyPeerId !== peerId) return;
-      d.historyLoading = false;
-      d.historyErr = err?.message || tx("peer.historyLoadErr", "暂时无法加载往来记录");
-      renderPeerHistory({ scrollMode: "none" });
-    }
-  }
-
-  async function loadMorePeerHistory() {
-    const d = intModalDraft;
-    if (!d || intModalKind !== "peers" || !d.historyPeerId || !d.historyHasMore || !d.historyNextBefore || d.historyLoadingMore) return;
-    const peerId = d.historyPeerId;
-    const seq = d.historySeq;
-    const bodyEl = $("#int-modal-body");
-    const prevScrollTop = bodyEl?.scrollTop || 0;
-    d.historyLoadingMore = true;
-    const moreBtn = $("#peer-hist-more");
-    if (moreBtn) {
-      moreBtn.disabled = true;
-      moreBtn.textContent = tx("peer.historyLoadingMore", "正在加载更早记录…");
-    }
-    try {
-      const qs = new URLSearchParams({ limit: "50", before: d.historyNextBefore });
-      const res = await api(`/api/super/peers/${encodeURIComponent(peerId)}/messages?${qs.toString()}`);
-      if (!intModal?.open || intModalKind !== "peers" || intModalDraft !== d || d.historySeq !== seq || d.historyPeerId !== peerId) return;
-      const descList = Array.isArray(res?.messages) ? res.messages : [];
-      const olderAsc = [...descList].reverse();
-      const seen = new Set(d.historyMsgs.map((m) => m.msg_id));
-      const uniqueOlder = olderAsc.filter((m) => m && m.msg_id && !seen.has(m.msg_id));
-      d.historyMsgs = [...uniqueOlder, ...d.historyMsgs];
-      d.historyTotal = Number(res?.total) || Math.max(d.historyTotal, d.historyMsgs.length);
-      d.historyHasMore = !!res?.has_more;
-      d.historyNextBefore = String(res?.next_before || "");
-      d.historyLoadingMore = false;
-      renderPeerHistory({ scrollMode: "none" });
-      if (bodyEl) {
-        markProgrammaticScroll();
-        bodyEl.scrollTop = Math.max(0, prevScrollTop);
-      }
-    } catch (err) {
-      if (!intModal?.open || intModalKind !== "peers" || intModalDraft !== d || d.historySeq !== seq || d.historyPeerId !== peerId) return;
-      d.historyLoadingMore = false;
-      renderPeerHistory({ scrollMode: "none" });
-      toast(err?.message || tx("peer.historyLoadErr", "暂时无法加载往来记录"), "attn");
-    }
-  }
-
-  function enterPeerHistory(peerId, opts = {}) {
-    const d = intModalDraft;
-    if (!d || intModalKind !== "peers" || !peerId) return;
-    if (peerHistoryScrollRAF && typeof cancelAnimationFrame === "function") {
-      cancelAnimationFrame(peerHistoryScrollRAF);
-      peerHistoryScrollRAF = 0;
-    }
-    if (peerTabInkRAF && typeof cancelAnimationFrame === "function") {
-      cancelAnimationFrame(peerTabInkRAF);
-      peerTabInkRAF = 0;
-    }
-    const bodyEl = $("#int-modal-body");
-    if (bodyEl && bodyEl.scrollTop) {
-      markProgrammaticScroll();
-      bodyEl.scrollTop = 0;
-    }
-    hidePeerPopovers({ instant: true });
-    stopPeerCameraScan();
-    clearTimeout(peerHistoryHighlightTimer);
-    peerHistoryHighlightTimer = 0;
-    if (peerPanelAnim) {
-      try { peerPanelAnim.cancel(); } catch {}
-      peerPanelAnim = null;
-    }
-    clearTimeout(d.renameBlurTimer); d.renameBlurTimer = 0; d.renamingPeerId = ""; d.renameDraft = "";
-    clearTimeout(d.noteBlurTimer); d.noteBlurTimer = 0; d.noteEditingId = ""; d.noteDraft = ""; d.noteBusyId = "";
-    d.historyPeerId = peerId;
-    d.historyPeer = (d.data?.peers || []).find((x) => x.id === peerId) || null;
-    d.historyFallbackName = opts.fallbackName || extractPeerNameFromEventText(opts.fallbackText || "");
-    d.historyMsgs = [];
-    d.historyTotal = 0;
-    d.historyTopicCount = 0;
-    d.historyHasMore = false;
-    d.historyNextBefore = "";
-    d.historyErr = "";
-    d.historyAnchorMsgId = "";
-    d.historyAnchorEntryId = opts.entryId || "";
-    d.historyAnchorTopicId = opts.topicId || "";
-    syncPeerModalTabs();
-    syncPeerHistoryHeader();
-    const histPanel = $("#peer-panel-history");
-    if (histPanel && !prefersPeerReducedMotion() && typeof histPanel.animate === "function") {
-      peerPanelAnim = histPanel.animate(
-        [
-          { opacity: 0, transform: "translate3d(6px, 0, 0)" },
-          { opacity: 1, transform: "translate3d(0, 0, 0)" },
-        ],
-        { duration: 155, easing: "cubic-bezier(0.22, 1, 0.36, 1)" }
-      );
-      peerPanelAnim.onfinish = () => { peerPanelAnim = null; };
-      peerPanelAnim.oncancel = () => { peerPanelAnim = null; };
-    }
-    loadPeerHistory(peerId, { entryId: opts.entryId || "", topicId: opts.topicId || "" });
-  }
-
-  function exitPeerHistory() {
-    const d = intModalDraft;
-    if (!d || intModalKind !== "peers" || !d.historyPeerId) return;
-    if (peerHistoryScrollRAF && typeof cancelAnimationFrame === "function") {
-      cancelAnimationFrame(peerHistoryScrollRAF);
-      peerHistoryScrollRAF = 0;
-    }
-    if (peerTabInkRAF && typeof cancelAnimationFrame === "function") {
-      cancelAnimationFrame(peerTabInkRAF);
-      peerTabInkRAF = 0;
-    }
-    const bodyEl = $("#int-modal-body");
-    if (bodyEl && bodyEl.scrollTop) {
-      markProgrammaticScroll();
-      bodyEl.scrollTop = 0;
-    }
-    clearTimeout(peerHistoryHighlightTimer);
-    peerHistoryHighlightTimer = 0;
-    if (peerPanelAnim) {
-      try { peerPanelAnim.cancel(); } catch {}
-      peerPanelAnim = null;
-    }
-    d.historySeq++;
-    d.historyPeerId = "";
-    d.historyPeer = null;
-    d.historyFallbackName = "";
-    d.historyMsgs = [];
-    d.historyTopicCount = 0;
-    d.historyHasMore = false;
-    d.historyNextBefore = "";
-    d.historyLoading = false;
-    d.historyLoadingMore = false;
-    d.historyErr = "";
-    d.historyAnchorMsgId = "";
-    d.historyAnchorEntryId = "";
-    d.historyAnchorTopicId = "";
-    d.tab = "friends";
-    syncPeerHistoryHeader();
-    syncPeerModalTabs();
-    patchPeerHeaderAndList();
-    schedulePeerTabInk({ animate: false, preferObserver: true });
-    const friendsPanel = $("#peer-panel-friends");
-    if (friendsPanel && !prefersPeerReducedMotion() && typeof friendsPanel.animate === "function") {
-      peerPanelAnim = friendsPanel.animate(
-        [
-          { opacity: 0, transform: "translate3d(-6px, 0, 0)" },
-          { opacity: 1, transform: "translate3d(0, 0, 0)" },
-        ],
-        { duration: 155, easing: "cubic-bezier(0.22, 1, 0.36, 1)" }
-      );
-      peerPanelAnim.onfinish = () => { peerPanelAnim = null; };
-      peerPanelAnim.oncancel = () => { peerPanelAnim = null; };
-    }
-    try { $("#int-modal-title")?.focus?.({ preventScroll: true }); } catch {}
-  }
-
-  async function openPeerHistoryModal(peerId, opts = {}) {
+  function peerActionDisplayName(peerId, fallbackText = "") {
     const pid = String(peerId || "").trim();
-    if (!pid) return;
-    return openPeerModal("friends", { ...opts, historyPeerId: pid });
+    const list = (intModalDraft?.data?.peers) || (peersPayload?.peers) || (superPeersCache?.peers) || [];
+    const hit = pid ? list.find((x) => x.id === pid) : null;
+    if (hit?.name) return String(hit.name).trim();
+    const extracted = extractPeerNameFromEventText(fallbackText || "");
+    return extracted || String(fallbackText || "").trim() || pid;
+  }
+
+  async function ensureMainCollieView() {
+    if (intModal?.open) {
+      try { await closeIntModal("cancel"); } catch {}
+    }
+    if (view !== "collie") {
+      if (location.hash !== "#/collie") location.hash = "#/collie";
+      try { route(); } catch {}
+    }
+  }
+
+  async function composeToPeer(peerId, fallbackName = "") {
+    const name = peerActionDisplayName(peerId, fallbackName);
+    if (!name) return false;
+    await ensureMainCollieView();
+    const inp = $("#super-input");
+    if (!inp) return false;
+    const prefill = tx("peer.composePrefill", "给「{name}」发消息：", { name });
+    const cur = String(inp.value || "");
+    if (!cur.trim()) {
+      inp.value = prefill;
+    } else if (!cur.includes(name)) {
+      inp.value = `${prefill}${cur}`;
+    }
+    try { grow(inp); } catch {}
+    try {
+      inp.focus();
+      const len = inp.value.length;
+      if (typeof inp.setSelectionRange === "function") inp.setSelectionRange(len, len);
+    } catch {}
+    return true;
+  }
+
+  async function searchPeerInChat(peerId, opts = {}) {
+    const query = peerActionDisplayName(peerId, opts.fallbackName || opts.fallbackText || "");
+    if (!query) return false;
+    await ensureMainCollieView();
+    if (typeof openSuperSearchWithQueryFn === "function") {
+      return !!openSuperSearchWithQueryFn(query);
+    }
+    return false;
   }
 
   async function openPeerModal(initialTab = "auto", opts = {}) {
     if (!intModal) return;
     resetIntModalChrome();
     stopPeerModalResources();
-    const directHistoryPeerId = String(opts.historyPeerId || "").trim();
     let data = peersPayload || superPeersCache;
-    if (!directHistoryPeerId && (!data || opts.refresh)) {
+    if (!data || opts.refresh) {
       try {
         const fetched = await fetchSuperPeers({ force: !!opts.refresh, maxAgeMs: opts.refresh ? 0 : 5000 });
         if (fetched && !fetched._notModified) {
@@ -31866,22 +30927,6 @@
       _dataSig: peerDataSig(data),
       _mounted: false,
       tab, // friends | card | add
-      // Correspondence history drill-down state (non-empty peerId = history view)
-      historyPeerId: directHistoryPeerId,
-      historyPeer: directHistoryPeerId ? (list.find((x) => x.id === directHistoryPeerId) || null) : null,
-      historyFallbackName: directHistoryPeerId ? (opts.fallbackName || extractPeerNameFromEventText(opts.fallbackText || "")) : "",
-      historyMsgs: [],
-      historyTotal: 0,
-      historyTopicCount: 0,
-      historyHasMore: false,
-      historyNextBefore: "",
-      historyLoading: !!directHistoryPeerId,
-      historyLoadingMore: false,
-      historyErr: "",
-      historySeq: 0,
-      historyAnchorMsgId: "",
-      historyAnchorEntryId: directHistoryPeerId ? (opts.entryId || "") : "",
-      historyAnchorTopicId: directHistoryPeerId ? (opts.topicId || "") : "",
       focusNameOnce: !!opts.focusName,
       genMode: peerModeInfo(data?.default_mode).id,
       defaultModeSaving: false,
@@ -31934,20 +30979,16 @@
     intModalDraft = d;
     renderPeerModal();
     if (!wasOpen) intModal.showModal();
-    if (!directHistoryPeerId) {
-      schedulePeerTabInk({ animate: false, preferObserver: true });
-    }
+    schedulePeerTabInk({ animate: false, preferObserver: true });
     if (!wasOpen && !d.focusNameOnce) {
       try { $("#int-modal-title")?.focus?.({ preventScroll: true }); } catch {}
     }
-    if (directHistoryPeerId) {
-      loadPeerHistory(directHistoryPeerId, { entryId: opts.entryId || "", topicId: opts.topicId || "" });
-    } else if (tab === "card") {
+    if (tab === "card") {
       ensurePeerInvite(false);
     }
     // Refresh live peers data in the background in case another device changed it (reuses fresh <5s cache).
     refreshPeerModalData({ maxAgeMs: 5000 });
-    if (d.focusNameOnce && !directHistoryPeerId) {
+    if (d.focusNameOnce) {
       requestAnimationFrame(() => requestAnimationFrame(() => {
         if (intModal?.open && intModalKind === "peers" && intModalDraft === d) {
           $("#peer-name-display-btn")?.click();
@@ -32413,9 +31454,13 @@
     const roleMenu = supportsFocusGroup() ? "" : ' role="menu"';
     const roleItem = supportsFocusGroup() ? "" : ' role="menuitem"';
     pop.innerHTML = `<div class="pm-pop-list" focusgroup="menu nomemory"${roleMenu}>
-      <button type="button" class="pm-pop-act"${roleItem} data-pm-act="history">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
-        <span>${esc(tx("peer.historyMenu", "查看往来"))}</span>
+      ${!isRevoked ? `<button type="button" class="pm-pop-act"${roleItem} data-pm-act="compose">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M22 2 11 13"/><path d="M22 2 15 22l-4-9-9-4Z"/></svg>
+        <span>${esc(tx("peer.composeMenu", "发消息"))}</span>
+      </button>` : ""}
+      <button type="button" class="pm-pop-act"${roleItem} data-pm-act="search">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.2 4.2"/></svg>
+        <span>${esc(tx("peer.searchMenu", "搜索往来记录"))}</span>
       </button>
       <button type="button" class="pm-pop-act"${roleItem} data-pm-act="note">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h10M4 18h7"/></svg>
@@ -32461,8 +31506,12 @@
         peerPopOpenMeta.fromPointer = !!btn._ptr;
         try { pop.hidePopover(); } catch {}
         if (!intModal?.open || intModalKind !== "peers" || intModalDraft !== d) return;
-        if (act === "history") {
-          enterPeerHistory(p.id);
+        if (act === "compose") {
+          composeToPeer(p.id, p.name);
+          return;
+        }
+        if (act === "search") {
+          searchPeerInChat(p.id, { fallbackName: p.name });
           return;
         }
         if (act === "copy-repair-cmd") {
@@ -32553,7 +31602,7 @@
   }
   function syncPeerTabInk({ animate = false } = {}) {
     const d = intModalDraft;
-    if (!d || intModalKind !== "peers" || !intModal || !intModal.open || d.historyPeerId) return;
+    if (!d || intModalKind !== "peers" || !intModal || !intModal.open) return;
     const tabsEl = $("#int-modal-tabs");
     const inkEl = $("#peer-tab-ink");
     const activeBtn = $(`#peer-tab-${d.tab}`);
@@ -32578,7 +31627,7 @@
   }
   function schedulePeerTabInk({ animate = false, preferObserver = false } = {}) {
     const d = intModalDraft;
-    if (!d || intModalKind !== "peers" || !intModal || !intModal.open || d.historyPeerId) return;
+    if (!d || intModalKind !== "peers" || !intModal || !intModal.open) return;
     const req = (d._tabInkReqSeq = (d._tabInkReqSeq || 0) + 1);
     if (peerTabInkRAF && typeof cancelAnimationFrame === "function") {
       cancelAnimationFrame(peerTabInkRAF);
@@ -32586,7 +31635,7 @@
     }
     const commit = () => {
       peerTabInkRAF = 0;
-      if (!intModal?.open || intModalKind !== "peers" || intModalDraft !== d || d.historyPeerId) return;
+      if (!intModal?.open || intModalKind !== "peers" || intModalDraft !== d) return;
       if (d._tabInkSyncedSeq === req) return;
       syncPeerTabInk({ animate });
     };
@@ -32597,7 +31646,7 @@
     if (preferObserver) {
       peerTabInkRAF = requestAnimationFrame(() => {
         peerTabInkRAF = 0;
-        if (!intModal?.open || intModalKind !== "peers" || intModalDraft !== d || d.historyPeerId) return;
+        if (!intModal?.open || intModalKind !== "peers" || intModalDraft !== d) return;
         if (d._tabInkSyncedSeq === req) return;
         peerTabInkRAF = requestAnimationFrame(commit);
       });
@@ -32609,9 +31658,8 @@
   function syncPeerModalTabs() {
     const d = intModalDraft;
     if (!d || intModalKind !== "peers" || !intModal) return;
-    const inHist = !!d.historyPeerId;
     const tabsEl = $("#int-modal-tabs");
-    if (tabsEl) tabsEl.hidden = inHist;
+    if (tabsEl) tabsEl.hidden = false;
     for (const [id, key] of [
       ["#peer-tab-friends", "friends"],
       ["#peer-tab-card", "card"],
@@ -32619,7 +31667,7 @@
     ]) {
       const el = $(id);
       if (!el) continue;
-      const on = !inHist && d.tab === key;
+      const on = d.tab === key;
       el.setAttribute("aria-selected", String(on));
       el.tabIndex = on ? 0 : -1;
       el.toggleAttribute?.("focusgroupstart", on);
@@ -32627,11 +31675,9 @@
     const pFriends = $("#peer-panel-friends");
     const pCard = $("#peer-panel-card");
     const pAdd = $("#peer-panel-add");
-    const pHist = $("#peer-panel-history");
-    if (pFriends) pFriends.hidden = inHist || d.tab !== "friends";
-    if (pCard) pCard.hidden = inHist || d.tab !== "card";
-    if (pAdd) pAdd.hidden = inHist || d.tab !== "add";
-    if (pHist) pHist.hidden = !inHist;
+    if (pFriends) pFriends.hidden = d.tab !== "friends";
+    if (pCard) pCard.hidden = d.tab !== "card";
+    if (pAdd) pAdd.hidden = d.tab !== "add";
   }
 
   function isPeerLoopbackAddr(raw) {
@@ -32871,9 +31917,10 @@
     }
   }
 
-  const PEER_RENAME_PENCIL_SVG = `<svg class="pm-rename-pencil" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>`;
-  const PEER_NOTE_PENCIL_SVG = `<svg class="pm-note-pencil" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>`;
-  const PEER_BIO_PENCIL_SVG = `<svg class="pm-bio-pencil" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>`;
+  const peerPencilSVG = (cls) => `<svg class="${cls}" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>`;
+  const PEER_RENAME_PENCIL_SVG = peerPencilSVG("pm-rename-pencil");
+  const PEER_NOTE_PENCIL_SVG = peerPencilSVG("pm-note-pencil");
+  const PEER_BIO_PENCIL_SVG = peerPencilSVG("pm-bio-pencil");
 
   function peerNameCellHTML(p, d) {
     const pid = esc(p.id);
@@ -32973,7 +32020,7 @@
       setText(badgeEl, nextTxt);
       badgeEl.hidden = nextHidden;
     }
-    if (badgeWidthChanged && d.tab === "friends" && !d.historyPeerId) {
+    if (badgeWidthChanged && d.tab === "friends") {
       schedulePeerTabInk({ animate: false, preferObserver: true });
     }
 
@@ -33090,7 +32137,10 @@
             </div>
           </div>
           <div class="pm-friend-controls">
-            <button type="button" class="pm-hist-trigger" data-peer-history="${esc(p.id)}" title="${esc(tx("peer.historyBtnTitle", "查看与 {name} 的往来记录", { name: p.name }))}" ${busy ? "disabled" : ""}>${esc(tx("peer.historyBtn", "往来"))}</button>
+            ${!isRevoked ? `<button type="button" class="pm-row-act" data-peer-compose="${esc(p.id)}" data-peer-name="${esc(p.name)}" title="${esc(tx("peer.composeTitle", "一键在主对话给 {name} 发消息", { name: p.name }))}" ${busy ? "disabled" : ""}>${esc(tx("peer.composeBtn", "发信"))}</button>` : ""}
+            <button type="button" class="pm-row-ico-act" data-peer-search="${esc(p.id)}" data-peer-name="${esc(p.name)}" aria-label="${esc(tx("peer.searchTitle", "在主对话中搜索与 {name} 的往来", { name: p.name }))}" title="${esc(tx("peer.searchTitle", "在主对话中搜索与 {name} 的往来", { name: p.name }))}" ${busy ? "disabled" : ""}>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.2 4.2"/></svg>
+            </button>
             ${isRevoked ? `<button type="button" class="pm-repair-btn" data-peer-copy-repair="${esc(p.id)}" data-peer-name="${esc(p.name)}" ${busy ? "disabled" : ""} title="${esc(tx("peer.repairCopyTitle", "复制我的邀请链接发给对方重新配对"))}">
               <svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
               <span>${esc(tx("peer.repairCopyBtn", "复制邀请链接重配"))}</span>
@@ -33539,12 +32589,6 @@
       try { peerPanelAnim.cancel(); } catch {}
       peerPanelAnim = null;
     }
-    if (d.historyPeerId) {
-      d.historyPeerId = "";
-      d.historyPeer = null;
-      d.historyFallbackName = "";
-      syncPeerHistoryHeader();
-    }
     d.tab = next;
     // Leaving the friends list abandons any in-flight inline rename editor.
     clearTimeout(d.renameBlurTimer);
@@ -33635,12 +32679,12 @@
           peerTabResizeObserver = new ResizeObserver(() => syncPeerTabInk({ animate: false }));
           try { peerTabResizeObserver.observe(tabsEl); } catch {}
         }
-        if (!d.historyPeerId && document.fonts?.ready) {
+        if (document.fonts?.ready) {
           const bindFontsReady = () => {
-            if (!intModal?.open || intModalKind !== "peers" || intModalDraft !== d || d.historyPeerId) return;
+            if (!intModal?.open || intModalKind !== "peers" || intModalDraft !== d) return;
             try {
               document.fonts.ready.then(() => {
-                if (intModal?.open && intModalKind === "peers" && intModalDraft === d && !d.historyPeerId) {
+                if (intModal?.open && intModalKind === "peers" && intModalDraft === d) {
                   syncPeerTabInk({ animate: false });
                 }
               }).catch(() => {});
@@ -33652,13 +32696,10 @@
       }
 
       $("#int-modal-body").innerHTML = `
-        <div class="pm-panel" id="peer-panel-friends" role="tabpanel" aria-labelledby="peer-tab-friends" ${!d.historyPeerId && d.tab === "friends" ? "" : "hidden"}>
+        <div class="pm-panel" id="peer-panel-friends" role="tabpanel" aria-labelledby="peer-tab-friends" ${d.tab === "friends" ? "" : "hidden"}>
           <div class="pm-panel-pad" id="peer-list-slot"></div>
         </div>
-        <div class="pm-panel is-history" id="peer-panel-history" role="region" aria-labelledby="int-modal-title" ${d.historyPeerId ? "" : "hidden"}>
-          <div class="pm-hist-shell" id="peer-history-slot"></div>
-        </div>
-        <div class="pm-panel" id="peer-panel-card" role="tabpanel" aria-labelledby="peer-tab-card" ${!d.historyPeerId && d.tab === "card" ? "" : "hidden"}>
+        <div class="pm-panel" id="peer-panel-card" role="tabpanel" aria-labelledby="peer-tab-card" ${d.tab === "card" ? "" : "hidden"}>
           <div class="pm-panel-pad is-card">
             <section class="pm-card-hero" aria-label="${esc(tx("peer.cardHeroAria", "Collie 名片"))}">
               <div class="pm-qr-plate" id="peer-qr-plate" aria-label="${esc(tx("peer.qrPlateAria", "Collie 名片二维码"))}"></div>
@@ -33829,17 +32870,12 @@
     }
 
     syncPeerModalTabs();
-    syncPeerHistoryHeader();
     patchPeerHeaderAndList();
     patchPeerQRCard();
     patchPeerCardAvatar();
     patchPeerScanPanel();
     patchPeerNameGuidance();
-    if (d.historyPeerId) {
-      renderPeerHistory({ scrollMode: "none" });
-    } else {
-      schedulePeerTabInk({ animate: false, preferObserver: true });
-    }
+    schedulePeerTabInk({ animate: false, preferObserver: true });
   }
 
   function patchPeerNameGuidance() {
@@ -34226,6 +33262,26 @@
     });
   }
 
+  function bindPeerInlineFormKeys(form, inp, onSave, onCancel) {
+    const ime = trackIME(inp);
+    form.addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      if (isIMEComposing(ev, ime)) return;
+      onSave();
+    });
+    inp?.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        onCancel();
+        return;
+      }
+      if (ev.key === "Enter" && (isIMEComposing(ev, ime) || isPostCompositionSafariEnter(ev, ime))) {
+        ev.preventDefault();
+      }
+    });
+  }
+
   function bindPeerListEvents(slot) {
     const d = intModalDraft;
     if (!d || intModalKind !== "peers" || !slot) return;
@@ -34234,8 +33290,11 @@
       btn.addEventListener("click", () => switchPeerTab(btn.dataset.peerJumpTab));
     });
 
-    slot.querySelectorAll("[data-peer-history]").forEach((btn) => {
-      btn.addEventListener("click", () => enterPeerHistory(btn.dataset.peerHistory));
+    slot.querySelectorAll("[data-peer-compose]").forEach((btn) => {
+      btn.addEventListener("click", () => composeToPeer(btn.dataset.peerCompose, btn.dataset.peerName || ""));
+    });
+    slot.querySelectorAll("[data-peer-search]").forEach((btn) => {
+      btn.addEventListener("click", () => searchPeerInChat(btn.dataset.peerSearch, { fallbackName: btn.dataset.peerName || "" }));
     });
 
     slot.querySelectorAll("[data-peer-mode-target]").forEach((btn) => {
@@ -34262,23 +33321,7 @@
     slot.querySelectorAll("[data-peer-rename-form]").forEach((form) => {
       const pid = form.dataset.peerRenameForm;
       const inp = form.querySelector("[data-peer-rename-input]");
-      const ime = trackIME(inp);
-      form.addEventListener("submit", (ev) => {
-        ev.preventDefault();
-        if (isIMEComposing(ev, ime)) return;
-        commitPeerRename(pid, true);
-      });
-      inp?.addEventListener("keydown", (ev) => {
-        if (ev.key === "Escape") {
-          ev.preventDefault();
-          ev.stopPropagation();
-          commitPeerRename(pid, false);
-          return;
-        }
-        if (ev.key === "Enter" && (isIMEComposing(ev, ime) || isPostCompositionSafariEnter(ev, ime))) {
-          ev.preventDefault();
-        }
-      });
+      bindPeerInlineFormKeys(form, inp, () => commitPeerRename(pid, true), () => commitPeerRename(pid, false));
       inp?.addEventListener("blur", () => {
         clearTimeout(d.renameBlurTimer);
         d.renameBlurTimer = setTimeout(() => { commitPeerRename(pid, true); }, 80);
@@ -34291,23 +33334,7 @@
     slot.querySelectorAll("[data-peer-note-form]").forEach((form) => {
       const pid = form.dataset.peerNoteForm;
       const inp = form.querySelector("[data-peer-note-input]");
-      const ime = trackIME(inp);
-      form.addEventListener("submit", (ev) => {
-        ev.preventDefault();
-        if (isIMEComposing(ev, ime)) return;
-        commitPeerNote(pid, true);
-      });
-      inp?.addEventListener("keydown", (ev) => {
-        if (ev.key === "Escape") {
-          ev.preventDefault();
-          ev.stopPropagation();
-          commitPeerNote(pid, false);
-          return;
-        }
-        if (ev.key === "Enter" && (isIMEComposing(ev, ime) || isPostCompositionSafariEnter(ev, ime))) {
-          ev.preventDefault();
-        }
-      });
+      bindPeerInlineFormKeys(form, inp, () => commitPeerNote(pid, true), () => commitPeerNote(pid, false));
       inp?.addEventListener("blur", () => {
         clearTimeout(d.noteBlurTimer);
         d.noteBlurTimer = setTimeout(() => { commitPeerNote(pid, true); }, 80);
@@ -34320,23 +33347,7 @@
     slot.querySelectorAll("[data-peer-pending-name-form]").forEach((form) => {
       const pid = form.dataset.peerPendingNameForm;
       const inp = form.querySelector("[data-peer-pending-name-input]");
-      const ime = trackIME(inp);
-      form.addEventListener("submit", (ev) => {
-        ev.preventDefault();
-        if (isIMEComposing(ev, ime)) return;
-        commitPendingNameEdit(pid, true);
-      });
-      inp?.addEventListener("keydown", (ev) => {
-        if (ev.key === "Escape") {
-          ev.preventDefault();
-          ev.stopPropagation();
-          commitPendingNameEdit(pid, false);
-          return;
-        }
-        if (ev.key === "Enter" && (isIMEComposing(ev, ime) || isPostCompositionSafariEnter(ev, ime))) {
-          ev.preventDefault();
-        }
-      });
+      bindPeerInlineFormKeys(form, inp, () => commitPendingNameEdit(pid, true), () => commitPendingNameEdit(pid, false));
       inp?.addEventListener("blur", () => {
         clearTimeout(d.pendingNameBlurTimer);
         d.pendingNameBlurTimer = setTimeout(() => { commitPendingNameEdit(pid, true); }, 80);
@@ -34349,23 +33360,7 @@
     slot.querySelectorAll("[data-peer-pending-note-form]").forEach((form) => {
       const pid = form.dataset.peerPendingNoteForm;
       const inp = form.querySelector("[data-peer-pending-note-input]");
-      const ime = trackIME(inp);
-      form.addEventListener("submit", (ev) => {
-        ev.preventDefault();
-        if (isIMEComposing(ev, ime)) return;
-        commitPendingNoteEdit(pid, true);
-      });
-      inp?.addEventListener("keydown", (ev) => {
-        if (ev.key === "Escape") {
-          ev.preventDefault();
-          ev.stopPropagation();
-          commitPendingNoteEdit(pid, false);
-          return;
-        }
-        if (ev.key === "Enter" && (isIMEComposing(ev, ime) || isPostCompositionSafariEnter(ev, ime))) {
-          ev.preventDefault();
-        }
-      });
+      bindPeerInlineFormKeys(form, inp, () => commitPendingNoteEdit(pid, true), () => commitPendingNoteEdit(pid, false));
       inp?.addEventListener("blur", () => {
         clearTimeout(d.pendingNoteBlurTimer);
         d.pendingNoteBlurTimer = setTimeout(() => { commitPendingNoteEdit(pid, true); }, 80);
@@ -38392,8 +37387,8 @@
       copyMyPeerInviteForRepair(t.dataset.peerName || "", t, null);
       return;
     }
-    if (t.dataset.peerOpenHistory) {
-      openPeerHistoryModal(t.dataset.peerOpenHistory);
+    if (t.dataset.peerSearch) {
+      searchPeerInChat(t.dataset.peerSearch);
       return;
     }
     if (t.dataset.peerOpen) {
@@ -74604,7 +73599,6 @@
         $("#login").hidden = true;
         $("#app").hidden = false;
         setMode(mode);
-        window.__collieShareCard?.init?.({ getContext: resolveShareCardContext, toast });
         booted = false;
         view = undefined;
         route();
@@ -74713,7 +73707,6 @@
       }
       connect();
       window.__collieQuota?.init?.({ api, toast, getContext: resolveActiveQuotaContext, getDispatchContext: resolveDispatchQuotaContext });
-      window.__collieShareCard?.init?.({ getContext: resolveShareCardContext, toast });
       loadHubs();
       checkUpdates();
       if (view === "collie") {
@@ -74752,7 +73745,6 @@
       setMode(mode);
       connect();
       window.__collieQuota?.init?.({ api, toast, getContext: resolveActiveQuotaContext, getDispatchContext: resolveDispatchQuotaContext });
-      window.__collieShareCard?.init?.({ getContext: resolveShareCardContext, toast });
       booted = false;
       view = undefined;
       route();

@@ -61,8 +61,8 @@ func TestPerfP1P2FrontendContracts(t *testing.T) {
 		t.Fatalf("read served index.html: %v", err)
 	}
 	htmlStr := string(htmlBytes)
-	if strings.Contains(htmlStr, "share-card.js") || strings.Contains(htmlStr, "share-card.css") {
-		t.Fatalf("served index.html must not synchronously mount share-card.js or share-card.css")
+	if strings.Contains(htmlStr, "share-card.js") || strings.Contains(htmlStr, "share-card.css") || strings.Contains(htmlStr, `id="share-card-modal"`) {
+		t.Fatalf("served index.html must not synchronously mount share-card.js, share-card.css, or #share-card-modal")
 	}
 
 	tmpDir := t.TempDir()

@@ -150,7 +150,6 @@
         if (intModal?.open && intModalKind === "peers") {
           patchPeerCardAvatar();
           patchPeerHeaderAndList();
-          if (intModalDraft?.historyPeerId) renderPeerHistory({ scrollMode: "none" });
         }
       } catch {}
     } catch {}

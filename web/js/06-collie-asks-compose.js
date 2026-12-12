@@ -123,9 +123,7 @@
     if (peerChatEv) {
       const parsed = parsePeerRef(peerChatEv.dataset.ref || "");
       if (parsed?.peerId) {
-        openPeerHistoryModal(parsed.peerId, {
-          entryId: peerChatEv.dataset.id || "",
-          topicId: parsed.topicId || "",
+        searchPeerInChat(parsed.peerId, {
           fallbackText: peerChatEv.querySelector?.(".ev-text")?.textContent || "",
         });
         return;

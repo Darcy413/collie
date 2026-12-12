@@ -423,16 +423,12 @@ for (const k of [
   "peer.repairCopyCmdOk",
   "peer.openCardResetMenu",
   "peer.openCardResetShort",
-  "peer.histRevokedHint",
   "peer.advCmd",
   "peer.copyInviteFailOpenCard",
 ]) {
   assert.equal(i18nSrc.split('"' + k + '":').length - 1, 2, "key must exist in both zh & en: " + k);
 }
-for (const marker of [".pm-hist-repair {", ".pm-hist-repair-acts {"]) {
-  assert.ok(cssSrc.includes(marker) && demoCssSrc.includes(marker), "web/demo CSS missing " + marker);
-}
-for (const marker of ["data-peer-ov-repair-cmd", "data-peer-hist-repair", "peer-adv-copy-cmd", "copy-repair-cmd", "open-card-reset"]) {
+for (const marker of ["data-peer-ov-repair-cmd", "peer-adv-copy-cmd", "copy-repair-cmd", "open-card-reset"]) {
   assert.ok(appSrc.includes(marker) && demoAppSrc.includes(marker), "web/demo app.js missing " + marker);
 }
 
@@ -621,7 +617,7 @@ vm.runInNewContext(i18nSrc, ctx, { filename: "web/i18n.js" });
 const marker = "  boot();\n})();";
 const instrumented = appSrc.replace(
   marker,
-  "  globalThis.__T = { setPeers: (p) => { peersPayload = p; }, peerCommandText, extractPeerInviteCode, parsePeerInviteClient, integrationsHTML, copyMyPeerInviteForRepair, openPeerModal, openPeerHistoryModal, populatePeerActionPopover, getDraft: () => intModalDraft, openPeerCardForRepair, peerErrorText, peerAddrsLoopbackOnly };\n})();"
+  "  globalThis.__T = { setPeers: (p) => { peersPayload = p; }, peerCommandText, extractPeerInviteCode, parsePeerInviteClient, integrationsHTML, copyMyPeerInviteForRepair, openPeerModal, populatePeerActionPopover, getDraft: () => intModalDraft, openPeerCardForRepair, peerErrorText, peerAddrsLoopbackOnly };\n})();"
 );
 vm.runInNewContext(instrumented, ctx, { filename: "web/app.js" });
 const T = ctx.__T;
@@ -667,17 +663,7 @@ T.setPeers(mockPeers);
   T.populatePeerActionPopover("pal_ok");
   assert.equal(getEl("#peer-action-popover").innerHTML.includes("copy-repair-cmd"), false);
 
-  // 5) Revoked peer correspondence history renders quiet borderless repair strip; active peer does not
-  await T.openPeerHistoryModal("pal_rev");
-  await tick();
-  const revHistHtml = getEl("#peer-history-slot").innerHTML;
-  assert.ok(revHistHtml.includes("pm-hist-repair") && revHistHtml.includes('data-peer-hist-repair="command"') && revHistHtml.includes("data-peer-hist-card"));
-
-  await T.openPeerHistoryModal("pal_ok");
-  await tick();
-  assert.equal(getEl("#peer-history-slot").innerHTML.includes("pm-hist-repair"), false, "active peer history must stay clean");
-
-  // 6) Clipboard failure during repair gracefully opens Collie Card tab with #peer-adv-details expanded
+  // 5) Clipboard failure during repair gracefully opens Collie Card tab with #peer-adv-details expanded
   clipboardFail = true;
   execCopyOk = false;
   await T.openPeerModal("friends");
