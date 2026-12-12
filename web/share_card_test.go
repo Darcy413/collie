@@ -671,7 +671,7 @@ function createShareEnv({ lang = "zh", theme = "light", coat = "border-collie", 
   const qrBoxCssStart = shareCss.indexOf(".sc-qr-box {");
   const qrBoxCssBlock = shareCss.slice(qrBoxCssStart, shareCss.indexOf("}", qrBoxCssStart) + 1);
   assert.equal(qrBoxCssBlock.includes("flex-shrink: 0;"), true, ".sc-qr-box enforces flex-shrink: 0");
-  assert.equal(qrBoxCssBlock.includes("width: 68px;") && qrBoxCssBlock.includes("height: 68px;"), true, ".sc-qr-box reserves exact 68px frame (66px integer 2x inner)");
+  assert.equal(qrBoxCssBlock.includes("width: 52px;") && qrBoxCssBlock.includes("height: 52px;") && qrBoxCssBlock.includes("border-radius: 0;"), true, ".sc-qr-box reserves exact 52px sharp square frame for Plan B");
   const colRightStart = shareCss.indexOf(".sc-colophon-right {");
   const colRightBlock = shareCss.slice(colRightStart, shareCss.indexOf("}", colRightStart) + 1);
   assert.equal(colRightBlock.includes("flex-shrink: 0;") && /gap:\s*1[2-9]px;/.test(colRightBlock), true, ".sc-colophon-right sets flex-shrink: 0 and >=12px gap to prevent QR/URL overlap");
@@ -808,20 +808,21 @@ function createShareEnv({ lang = "zh", theme = "light", coat = "border-collie", 
   assert.equal(allCanvasText.includes("开源 · 本地优先"), true, "Canvas renders ZH brand subtitle");
   assert.equal(allCanvasText.includes("github.com/lihuanyu0w0/collie"), true, "Canvas renders open-source repo URL");
   {
-    const { buildQrMatrix, REPO_URL, REPO_DISPLAY } = env.api._test;
+    const { buildQrMatrix, REPO_URL, REPO_DISPLAY, resolvePalette } = env.api._test;
+    const shibaPal = resolvePalette();
     const expectedQr = buildQrMatrix(REPO_URL);
     const N = expectedQr.length;
     const scale = rendered.scale;
-    const qrFillColor = "#111111"; // light theme QR foreground
+    const qrFillColor = shibaPal.qrFg;
     const urlCall = paintLog.textCalls.find((t) => t.text === REPO_DISPLAY && t.align === "right");
     assert.equal(Boolean(urlCall), true, "Canvas draws right-aligned repo URL");
-    const qrRects = paintLog.rectCalls.filter((rc) => rc.fillStyle === qrFillColor && rc.x > urlCall.x);
+    const qrRects = paintLog.rectCalls.filter((rc) => rc.fillStyle === qrFillColor && rc.x > urlCall.x && rc.h <= 2 && rc.w >= 1);
     assert.equal(qrRects.length > 50, true, "Canvas draws crisp QR foreground runs to the right of repo URL");
     const minQrX = Math.min(...qrRects.map((rc) => rc.x));
     const minQrY = Math.min(...qrRects.map((rc) => rc.y));
     const modH = qrRects[0].h;
-    // Left edge of QR frame is minQrX - 5px (4px quiet zone + 1px border); URL right edge must stay >=12px clear of frame
-    const qrFrameLeft = minQrX - 5;
+    // Left edge of 52px QR frame is ~4.25px left of minQrX (quiet zone + 1px border); URL right edge must stay >=12px clear of frame
+    const qrFrameLeft = minQrX - 4.5;
     assert.equal(qrFrameLeft - urlCall.x >= 12, true, "Canvas repo URL leaves >=12px clearance before QR frame (actual: " + (qrFrameLeft - urlCall.x) + "px)");
     const canvasQrMat = Array.from({ length: N }, () => new Uint8Array(N));
     for (const rc of qrRects) {
@@ -2054,135 +2055,168 @@ function createShareEnv({ lang = "zh", theme = "light", coat = "border-collie", 
     assert.equal(redSvgEnv.imageLoads.length, 0, "redacted SVG loads zero data URLs");
   }
 
-  // ─── 7e. User bubble proportional sizing, asymmetric corners [16,16,4,16], vertical baseline, meta spacing & redacted floor ───
+  // ─── 7e. Plan B Swiss Newspaper Broadsheet: full-bleed sheet, double-rule masthead, "问/Q" seal, short pullquote, 3 bug fixes & WCAG >=4.5:1 ───
   {
-    // 1) CSS contracts: asymmetric corners preserved on .sc-redactable & .is-redacted, matching padding/limits
-    const ubStart = shareCss.indexOf(".sc-user-bubble {");
-    assert.equal(ubStart >= 0, true, "share-card.css defines .sc-user-bubble");
-    const ubBlock = shareCss.slice(ubStart, shareCss.indexOf("}", ubStart) + 1);
-    assert.equal(ubBlock.includes("border-radius: 16px 16px 4px 16px;"), true, ".sc-user-bubble uses asymmetric chat-tail radius 16 16 4 16");
-    assert.equal(ubBlock.includes("padding: 10px 14px;"), true, ".sc-user-bubble uses symmetric 10px/14px padding");
-    assert.equal(ubBlock.includes("min-width: 48px;") && ubBlock.includes("max-width: 86%;"), true, ".sc-user-bubble aligns min-width 48px and max-width 86% with Canvas");
-    assert.equal(shareCss.includes(".sc-user-bubble.sc-redactable"), true, "share-card.css overrides .sc-redactable border-radius on single-block user bubbles");
-    assert.equal(shareCss.includes(".sc-user-bubble.is-redacted"), true, "share-card.css protects redacted user bubble min-width and asymmetric corners");
-    const umStart = shareCss.indexOf(".sc-user-meta {");
-    const umBlock = shareCss.slice(umStart, shareCss.indexOf("}", umStart) + 1);
-    assert.equal(umBlock.includes("line-height: 1.35;") && umBlock.includes("gap: 5px;"), true, ".sc-user-meta sets crisp line-height 1.35 and 5px gap");
+    // 1) CSS contracts: full-bleed broadsheet sharp edges, editorial Q seal, amber WARNING callout, 52px square QR
+    assert.equal(shareCss.includes(".sc-q-seal {") && shareCss.includes("border: 1px solid var(--sc-accent);"), true, "share-card.css styles sharp vermilion .sc-q-seal");
+    assert.equal(shareCss.includes(".sc-callout.is-warning { border-left-color: var(--sc-attn); }"), true, "CSS WARNING callout uses amber --sc-attn");
+    assert.equal(shareCss.includes(".sc-callout.is-warning .sc-callout-head { color: var(--sc-attn); }"), true, "CSS WARNING callout head uses amber --sc-attn");
+    assert.equal(shareCss.includes(".sc-pullquote {"), true, "share-card.css styles short-quote .sc-pullquote monograph mode");
+    const scCardStart = shareCss.indexOf(".sc-card {");
+    const scCardBlock = shareCss.slice(scCardStart, shareCss.indexOf("}", scCardStart) + 1);
+    assert.equal(scCardBlock.includes("border-radius: 0;"), true, ".sc-card uses full-bleed sharp print edges");
+    const pngImgStart = shareCss.indexOf(".sc-png-img {");
+    const pngImgBlock = shareCss.slice(pngImgStart, shareCss.indexOf("}", pngImgStart) + 1);
+    assert.equal(pngImgBlock.includes("border-radius: 0;"), true, ".sc-png-img uses sharp broadsheet edges");
 
-    // 2) Short message ("六表分别存啥呢") tight width, symmetric padding, centered baseline, asymmetric corners & mono time meta
+    // 2) Full-bleed Q&A broadsheet layout, single authoritative timestamp, NO "已连选 N 条", editorial "问" seal & "Collie · 答" byline
     const env = createShareEnv({ lang: "zh", theme: "light", coat: "border-collie" });
-    const { resolveContextBundle, buildRenderModel, layoutCardCanvas, renderShareCanvas, resolvePalette, roundRectPath } = env.api._test;
-    const pal = resolvePalette();
+    const {
+      resolveContextBundle, buildRenderModel, buildDomCardHtml,
+      layoutCardCanvas, renderShareCanvas, resolvePalette, PALETTE_PRESETS, roundRectPath,
+    } = env.api._test;
+    const lightPal = resolvePalette();
     const mCtx = env.ctx.document.createElement("canvas").getContext("2d");
+    assert.equal(lightPal.cardBg, "#f7f5f0", "border-collie light uses warm archival paper #f7f5f0");
+    assert.equal(lightPal.accent, "#b8332a", "border-collie light uses restrained Swiss vermilion #b8332a");
 
-    const shortUser = { id: "u-short", role: "user", at: "2026-12-10T13:41:00.000Z", text: "六表分别存啥呢" };
-    const shortReply = { id: "c-short", role: "collie", at: "2026-12-10T13:41:30.000Z", re: { entry: "u-short" }, text: "这六张表分别负责主目录、文件校验与批次流转。" };
-    const sBundle = resolveContextBundle({ target: shortReply, entries: [shortUser, shortReply], userLabel: "我", assistantName: "Collie" });
-    const sModel = buildRenderModel(sBundle, {
+    const BT = "\x60";
+    const FENCE = BT + BT + BT;
+    const qaUser = { id: "u-qa", role: "user", at: "2026-12-12T06:22:00.000Z", text: "帮我看下网关 P99 突然飙到 480ms 是什么原因？" };
+    const qaReply = {
+      id: "c-qa", role: "collie", at: "2026-12-12T06:23:00.000Z", re: { entry: "u-qa" },
+      text: [
+        "已定位根因：连接池耗尽触发了短连接重试风暴。",
+        "",
+        FENCE + "steps",
+        "[x] 定位退化 | 捕获短连接风暴",
+        "[~] 调大连接池 | 扩容至 256",
+        FENCE,
+        "",
+        "> [!WARNING] 切换前核对连接上限",
+        "> 同步确认上游 max_conns 配置。",
+      ].join("\n"),
+    };
+    const qaBundle = resolveContextBundle({ target: qaReply, entries: [qaUser, qaReply], topic: "排查网关 P99 延迟", userLabel: "我", assistantName: "Collie" });
+    const qaModel = buildRenderModel(qaBundle, {
       contextMode: "with-q", showEyebrow: true, hideUser: false, sanitize: false, showStamp: true, redactedIds: new Set(),
     });
+    assert.equal(qaModel.shortMode, false, "Q&A conversation does not enter short pullquote mode");
+    assert.equal(qaModel.eyebrowMeta.includes("已连选"), false, "masthead dateline never leaks 已连选 N 条");
+    assert.equal(qaModel.eyebrowMeta.endsWith("· 问答"), true, "ZH Q&A masthead dateline ends with · 问答");
 
-    const sLayout = layoutCardCanvas(mCtx, sModel, pal);
-    const uOp = sLayout.ops.find((o) => o.kind === "user-turn");
-    assert.equal(Boolean(uOp), true, "layoutCardCanvas emits user-turn op");
-    assert.equal(uOp.maxLineW, 91, "7 CJK chars measure 91px in mock (not clamped to legacy 140px)");
-    assert.equal(uOp.bubW, 119, "short user bubble hugs text width + 28px symmetric pad (119px, not bloated to 168/170px)");
-    assert.equal(uOp.bubW < 140, true, "short 7-char message bubble stays well below legacy 140/168px floor");
-    assert.equal(uOp.bubH, 41, "single-line user bubble height is 21 + 20 = 41px");
-    assert.equal(uOp.baselineOffset, 15.5, "user bubble baseline offset is calibrated to 15.5px for vertical optical centering");
-    assert.equal(uOp.radii.join(","), "16,16,4,16", "user bubble layout records CSS-matching asymmetric radii [16,16,4,16]");
+    const qaLayout = layoutCardCanvas(mCtx, qaModel, lightPal);
+    assert.equal(qaLayout.outerPad, 0, "Plan B full-bleed broadsheet has outerPad === 0");
+    assert.equal(qaLayout.totalW, 640, "Plan B broadsheet logical width is 640px");
+    assert.equal(qaLayout.ops.some((o) => o.kind === "masthead"), true, "emits double-rule masthead op");
+    assert.equal(qaLayout.ops.some((o) => o.kind === "editorial-q"), true, "emits left-aligned editorial-q op");
+    assert.equal(qaLayout.ops.some((o) => o.kind === "broadsheet-byline"), true, "emits broadsheet-byline op");
 
     env.canvasDrawLogs.length = 0;
-    renderShareCanvas(sModel, pal);
-    const sPaint = env.canvasDrawLogs[env.canvasDrawLogs.length - 1];
-    const bubRightX = sLayout.outerPad + sLayout.padX + sLayout.innerW;
-    const bubX = bubRightX - uOp.bubW;
-    const metaY = sLayout.outerPad + uOp.y;
-    const bubY = metaY + 8;
+    renderShareCanvas(qaModel, lightPal);
+    const qaPaint = env.canvasDrawLogs[env.canvasDrawLogs.length - 1];
+    const qaText = qaPaint.texts.join("\n");
+    assert.equal(qaPaint.rectCalls[0].x === 0 && qaPaint.rectCalls[0].y === 0 && qaPaint.rectCalls[0].w === 640 && qaPaint.rectCalls[0].fillStyle === "#f7f5f0", true, "first paint op fills full-bleed #f7f5f0 archival sheet");
+    assert.equal(qaPaint.texts.includes("问"), true, "Canvas renders editorial 问 seal");
+    assert.equal(qaPaint.texts.includes("答"), true, "Canvas renders Collie · 答 micro-tag");
+    assert.equal(qaText.includes("已连选"), false, "Canvas never renders 已连选 N 条");
+    const expectedHHMM = new Date(qaUser.at).toTimeString().slice(0, 5);
+    const timeMatches = qaPaint.texts.filter((t) => t.includes(expectedHHMM));
+    assert.equal(timeMatches.length, 1, "timestamp appears exactly once on the entire card (in top masthead dateline only)");
+    // Bug fix #2: WARNING callout uses pal.attn (amber), NOT pal.accent (vermilion)
+    const warnBarRect = qaPaint.rectCalls.find((rc) => rc.w === 2.5 && rc.fillStyle === lightPal.attn);
+    assert.equal(Boolean(warnBarRect), true, "WARNING callout draws amber left rule using pal.attn (" + lightPal.attn + ")");
+    // Bug fix #3: steps colon has NO leading space before '：'
+    assert.equal(qaText.includes(" ："), false, "steps block never emits stray space before full-width colon");
+    assert.equal(qaText.includes("：捕获短连接风暴"), true, "steps block joins title and note directly with full-width colon");
 
-    // Bubble fill path draws exact asymmetric radii [tr=16, br=4, bl=16, tl=16]
-    const bubFillPath = sPaint.paths.find((p) => p.fillStyle === pal.humanBg);
-    assert.equal(Boolean(bubFillPath), true, "Canvas fills user bubble path with pal.humanBg");
-    assert.equal(bubFillPath.arcTos.map((a) => a.r).join(","), "16,4,16,16", "Canvas arcTo corners follow [tr=16, br=4, bl=16, tl=16] matching CSS 16px 16px 4px 16px");
-    assert.equal(Math.abs(bubFillPath.moveTo[0] - (bubX + 16)) < 1e-6 && Math.abs(bubFillPath.moveTo[1] - bubY) < 1e-6, true, "user bubble path starts at (bubX + tl, bubY)");
-
-    // Text inside short bubble is horizontally symmetric and vertically centered on calibrated baseline
-    const txtCall = sPaint.textCalls.find((tc) => tc.text === "六表分别存啥呢" && tc.y >= bubY);
-    assert.equal(Boolean(txtCall), true, "Canvas draws short user message text");
-    const leftMargin = txtCall.x - bubX;
-    const rightMargin = (bubX + uOp.bubW) - (txtCall.x + uOp.maxLineW);
-    assert.equal(Math.abs(leftMargin - 14) < 1e-6 && Math.abs(rightMargin - 14) < 1e-6, true, "short bubble has exact symmetric 14px left/right margins (got L=" + leftMargin + ", R=" + rightMargin + ")");
-    assert.equal(Math.abs(txtCall.y - (bubY + 10 + 15.5)) < 1e-6, true, "short bubble text baseline aligns at bubY + padY + 15.5 (not high legacy +14)");
-
-    // Above-bubble meta uses local time flush-right in monospace with 5px dot spacing.
-    assert.equal(sPaint.texts.some((t) => t.includes("  ·  ")), false, "user meta no longer uses double-space proportional string");
-    const expectedTime = new Date(shortUser.at).toTimeString().slice(0, 5);
-    const timeCall = sPaint.textCalls.find((tc) => tc.text === expectedTime && tc.y === metaY);
-    const dotCall = sPaint.textCalls.find((tc) => tc.text === "·" && tc.y === metaY);
-    const whoCall = sPaint.textCalls.find((tc) => tc.text === "我" && tc.y === metaY);
-    assert.equal(Boolean(timeCall && dotCall && whoCall), true, "Canvas draws user meta as separate right-aligned segments with local time");
-    assert.equal(timeCall.font.includes("monospace") && timeCall.align === "right" && Math.abs(timeCall.x - bubRightX) < 1e-6, true, "user meta time renders in monospace flush-right with bubble edge");
-    assert.equal(Math.abs((timeCall.x - mCtx.measureText(expectedTime).width - 5) - dotCall.x) < 1e-6, true, "meta dot sits exactly 5px left of timestamp");
-    assert.equal(Math.abs((dotCall.x - mCtx.measureText("·").width - 5) - whoCall.x) < 1e-6, true, "meta label sits exactly 5px left of dot");
-
-    // 3) Dark theme draws crisp 0.5px-inset asymmetric border [15.5, 3.5, 15.5, 15.5]
+    // 3) Dark mode special edition (#111113): lifted table header / code / quote surfaces + soft stone QR pad
     env.docEl.dataset.theme = "dark";
     const darkPal = resolvePalette();
+    assert.equal(darkPal.cardBg, "#111113", "border-collie dark uses #111113 dark-ink special edition");
+    assert.equal(darkPal.bg2 !== darkPal.cardBg && darkPal.tableHead !== darkPal.cardBg && darkPal.codeHead !== darkPal.codeBg, true, "dark mode lifts bg2/tableHead/codeHead clearly above cardBg");
+    assert.equal(darkPal.qrBg, "#c6c2b8", "dark mode QR uses muted warm stone quiet pad #c6c2b8 instead of blinding white");
     env.canvasDrawLogs.length = 0;
-    renderShareCanvas(sModel, darkPal);
+    renderShareCanvas(qaModel, darkPal);
     const darkPaint = env.canvasDrawLogs[env.canvasDrawLogs.length - 1];
-    const darkFillPath = darkPaint.paths.find((p) => p.fillStyle === darkPal.humanBg);
-    const darkStrokePath = darkPaint.paths.find((p) => p.strokeStyle === "rgba(255,255,255,0.08)");
-    assert.equal(Boolean(darkFillPath && darkStrokePath), true, "dark theme fills bubble and strokes crisp inset border");
-    assert.equal(darkFillPath.arcTos.map((a) => a.r).join(","), "16,4,16,16", "dark theme bubble fill keeps asymmetric radii [16,4,16,16]");
-    assert.equal(darkStrokePath.arcTos.map((a) => a.r).join(","), "15.5,3.5,15.5,15.5", "dark theme inset stroke keeps concentric asymmetric radii [15.5,3.5,15.5,15.5]");
+    assert.equal(darkPaint.rectCalls[0].fillStyle === "#111113", true, "dark broadsheet fills full-bleed #111113");
+    assert.equal(Boolean(darkPaint.rectCalls.find((rc) => rc.w === 2.5 && rc.fillStyle === darkPal.attn)), true, "dark WARNING callout uses warm amber pal.attn (" + darkPal.attn + ")");
     env.docEl.dataset.theme = "light";
 
-    // 4) Single-char message hits ~48px minimum floor with centered text; long message wraps <= 86%
-    const oneChar = { id: "u-one", role: "user", at: "2026-12-10T13:42:00.000Z", text: "好" };
-    const longMsg = { id: "u-long", role: "user", at: "2026-12-10T13:43:00.000Z", text: "这是一段足够长的用户提问文本，用于验证超过单行最大内宽时仍然按 maxBubInnerW 正常换行，且最终气泡宽度严格不超过卡片内容区宽度的 86%，同时保持紧凑美观。" };
-    const eEntries = [oneChar, longMsg, shortReply];
-    const eBundle = resolveContextBundle({ target: shortReply, entries: eEntries, thread: { list: eEntries } });
-    const eModel = buildRenderModel(eBundle, {
-      contextMode: "multi", multiSelectedIds: new Set(["u-one", "u-long"]), showEyebrow: false, hideUser: false, sanitize: false, showStamp: false, redactedIds: new Set(),
+    // 4) Short quote automatic monograph pull-quote mode (20.5px/36px, 84% measure, golden-ratio breath, attribution)
+    const shortEntry = { id: "s-quote", role: "collie", at: "2026-12-12T01:40:00.000Z", text: "好的工具不应该把复杂性伪装成配置项交给用户，而应该把判断留在系统里，把安静还给界面。" };
+    const sqBundle = resolveContextBundle({ target: shortEntry, entries: [shortEntry], topic: "关于架构克制的共识", assistantName: "Collie" });
+    const sqModel = buildRenderModel(sqBundle, {
+      contextMode: "reply-only", showEyebrow: true, hideUser: false, sanitize: false, showStamp: true, redactedIds: new Set(),
     });
-    const eLayout = layoutCardCanvas(mCtx, eModel, pal);
-    const [oneOp, longOp] = eLayout.ops.filter((o) => o.kind === "user-turn");
-    assert.equal(oneOp.bubW, 48, "single-character bubble clamps cleanly to 48px minimum floor");
-    assert.equal(longOp.blocks[0].lines.length >= 2, true, "long user message wraps across multiple lines within maxBubInnerW");
-    assert.equal(longOp.bubW <= Math.floor(eLayout.innerW * 0.86), true, "long user bubble width never exceeds 86% of innerW (got " + longOp.bubW + " vs cap " + Math.floor(eLayout.innerW * 0.86) + ")");
-    assert.equal(longOp.bubH, longOp.blocks[0].lines.length * 21 + 20, "multi-line user bubble height matches lines * 21 + 20");
+    assert.equal(sqModel.shortMode, true, "single short Collie quote automatically activates shortMode");
+    assert.equal(sqModel.eyebrowMeta.endsWith("· 摘录"), true, "short quote masthead ends with · 摘录");
+    const sqLayout = layoutCardCanvas(mCtx, sqModel, lightPal);
+    const pqOp = sqLayout.ops.find((o) => o.kind === "pullquote");
+    assert.equal(Boolean(pqOp), true, "shortMode emits pullquote op");
+    assert.equal(pqOp.fs === 20.5 && pqOp.lh === 36, true, "shortMode uses 20.5px/36px monograph typography");
+    assert.equal(pqOp.measure, Math.round(sqLayout.innerW * 0.84), "shortMode uses 84% Swiss asymmetrical editorial measure");
+    assert.equal(sqLayout.totalH >= 420, true, "shortMode golden-ratio vertical breath avoids flat receipt proportions (h=" + sqLayout.totalH + ")");
+    const sqDom = buildDomCardHtml(sqModel, lightPal);
+    assert.equal(sqDom.includes('class="sc-pullquote"'), true, "DOM preview renders .sc-pullquote layout in shortMode");
 
-    env.canvasDrawLogs.length = 0;
-    renderShareCanvas(eModel, pal);
-    const ePaint = env.canvasDrawLogs[env.canvasDrawLogs.length - 1];
-    const oneCall = ePaint.textCalls.find((tc) => tc.text === "好");
-    const oneBubX = eLayout.outerPad + eLayout.padX + eLayout.innerW - oneOp.bubW;
-    const oneLeft = oneCall.x - oneBubX;
-    const oneRight = (oneBubX + oneOp.bubW) - (oneCall.x + oneOp.maxLineW);
-    assert.equal(Math.abs(oneLeft - oneRight) < 1e-6, true, "single-char narrow bubble centers text horizontally inside 48px floor (L=" + oneLeft + ", R=" + oneRight + ")");
-
-    // 5) Redacted user bubbles (single-block & multi-block partial) preserve readable width and never draw redacted text
-    const multiBlkUser = { id: "u-multi", role: "user", at: "2026-12-10T13:44:00.000Z", text: "好\n\n私密信息" };
-    const rEntries = [oneChar, multiBlkUser];
-    const rBundle = resolveContextBundle({ target: oneChar, entries: rEntries, thread: { list: rEntries } });
-    const rModel = buildRenderModel(rBundle, {
-      contextMode: "multi", multiSelectedIds: new Set(["u-one", "u-multi"]), showEyebrow: false, hideUser: false, sanitize: false, showStamp: false,
-      redactedIds: new Set(["mu-one-p0", "mu-multi-p1"]),
+    // Redaction works in BOTH editorial-q and short pullquote modes without leaking text
+    const redQModel = buildRenderModel(qaBundle, {
+      contextMode: "with-q", showEyebrow: false, hideUser: true, sanitize: false, showStamp: false,
+      redactedIds: new Set(["mu-qa-p0"]),
     });
-    const rLayout = layoutCardCanvas(mCtx, rModel, pal);
-    const [rOneOp, rMultiOp] = rLayout.ops.filter((o) => o.kind === "user-turn");
-    assert.equal(rOneOp.hasRedacted && rOneOp.bubW >= 120, true, "redacted single-block short bubble keeps readable width >=120px (got " + rOneOp.bubW + ")");
-    assert.equal(rMultiOp.hasRedacted && rMultiOp.bubW >= 120 && rMultiOp.bubW - rMultiOp.padX * 2 >= 72, true, "multi-block user bubble with redacted paragraph keeps inner width >=72px for REDACTED label");
-
     env.canvasDrawLogs.length = 0;
-    renderShareCanvas(rModel, pal);
-    const rPaint = env.canvasDrawLogs[env.canvasDrawLogs.length - 1];
-    const rCanvasStr = rPaint.texts.join("\n");
-    assert.equal(rCanvasStr.includes("私密信息"), false, "redacted user paragraph text never drawn to Canvas");
-    assert.equal(rPaint.texts.filter((t) => t === "REDACTED").length, 2, "both redacted single-block and inner multi-block user bubbles render REDACTED stamp");
-    const rBubPath = rPaint.paths.find((p) => p.fillStyle === pal.redactBg && p.arcTos.map((a) => a.r).join(",") === "16,4,16,16");
-    assert.equal(Boolean(rBubPath), true, "redacted whole user bubble retains asymmetric [16,16,4,16] silhouette");
+    renderShareCanvas(redQModel, lightPal);
+    const redQText = env.canvasDrawLogs[env.canvasDrawLogs.length - 1].texts.join("\n");
+    assert.equal(redQText.includes("480ms"), false, "redacted editorial-q prompt never leaks text to Canvas");
+    assert.equal(redQText.includes("REDACTED"), true, "redacted editorial-q renders REDACTED stamp");
+
+    const redSqModel = buildRenderModel(sqBundle, {
+      contextMode: "reply-only", showEyebrow: false, hideUser: true, sanitize: false, showStamp: false,
+      redactedIds: new Set(["ms-quote-b0"]),
+    });
+    env.canvasDrawLogs.length = 0;
+    renderShareCanvas(redSqModel, lightPal);
+    const redSqText = env.canvasDrawLogs[env.canvasDrawLogs.length - 1].texts.join("\n");
+    assert.equal(redSqText.includes("好的工具"), false, "redacted pullquote never leaks text to Canvas");
+    assert.equal(redSqText.includes("REDACTED"), true, "redacted pullquote renders REDACTED stamp");
+
+    // 5) Strict WCAG >= 4.5:1 contrast audit across all 12 calibrated palettes (6 coats x light/dark)
+    const hexLum = (hex) => {
+      const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(hex);
+      assert.equal(Boolean(m), true, "valid 6-digit hex: " + hex);
+      const ch = [1, 2, 3].map((i) => {
+        const v = parseInt(m[i], 16) / 255;
+        return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+      });
+      return 0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2];
+    };
+    const contrastOf = (a, b) => {
+      const l1 = hexLum(a), l2 = hexLum(b);
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    };
+    for (const [coatName, pair] of Object.entries(PALETTE_PRESETS)) {
+      for (const [themeName, p] of Object.entries(pair)) {
+        for (const [lbl, fg, bg] of [
+          ["fg/cardBg", p.fg, p.cardBg],
+          ["fg2/cardBg", p.fg2, p.cardBg],
+          ["fg3/cardBg", p.fg3, p.cardBg],
+          ["fg2/tableHead", p.fg2, p.tableHead],
+          ["fg3/bg2", p.fg3, p.bg2],
+          ["accent/cardBg", p.accent, p.cardBg],
+          ["ok/cardBg", p.ok, p.cardBg],
+          ["attn/bg2", p.attn, p.bg2],
+          ["danger/bg2", p.danger, p.bg2],
+          ["codeFg/codeBg", p.codeFg, p.codeBg],
+          ["codeLn/codeBg", p.codeLn, p.codeBg],
+          ["redactFg/redactBg", p.redactFg, p.redactBg],
+          ["qrFg/qrBg", p.qrFg, p.qrBg],
+        ]) {
+          const r = contrastOf(fg, bg);
+          assert.equal(r >= 4.5, true, coatName + "/" + themeName + " " + lbl + " must meet WCAG AA >=4.5:1 (got " + r.toFixed(2) + ")");
+        }
+      }
+    }
 
     // 6) roundRectPath proportional CSS clamping on tiny boxes prevents corner overlap
     const tinyCv = env.ctx.document.createElement("canvas");
@@ -2359,9 +2393,9 @@ const [c0, c1, c2] = row0.cells;
 assert.equal(c0.padLeft === 0 && c0.padRight >= 14, true, "col 0 leaves >=14px breathing room before divider");
 assert.equal(c1.padLeft >= 14 && c1.padRight >= 14, true, "middle col leaves >=14px padding on both sides");
 assert.equal(c2.padLeft >= 14 && c2.padRight === 0, true, "last col leaves >=14px after divider and aligns flush right");
-assert.equal(c0.valueLines.length >= 2 || c0.valueSize < 20, true, "long compound value scales down or wraps instead of overflowing");
+assert.equal(c0.valueLines.length >= 2 || c0.valueSize < 24, true, "long compound value scales down or wraps instead of overflowing");
 assert.equal(c1.valueLines.length >= 2, true, "long unbroken token wraps safely across multiple lines");
-assert.equal(c2.valueSize, 20, "short metric value preserves full 20px hierarchy");
+assert.equal(c2.valueSize, 24, "short metric value preserves full 24px Swiss editorial numeral hierarchy");
 assert.equal(c0.deltaLines.length >= 2 && c2.deltaLines.length >= 2, true, "long deltas wrap cleanly inside column width");
 
 canvasDrawLogs.length = 0;
@@ -2394,7 +2428,7 @@ for (const cell of row0.cells) {
   }
 }
 
-// 5) Single-line gentle font-size step-down (20 -> 18/16/15) before wrapping
+// 5) Single-line gentle font-size step-down (24 -> 22/20/18/16/15) before wrapping
 const stepText = [
   FENCE + "metrics",
   "Throughput | 407.3K / 40.1 TB | steady",
@@ -2409,7 +2443,7 @@ const stepModel = buildRenderModel(stepBundle, {
 });
 const stepOp = layoutCardCanvas(mCtx, stepModel, pal).ops.find((o) => o.kind === "metrics");
 const stepC0 = stepOp.rows[0].cells[0];
-assert.equal(stepC0.valueLines.length === 1 && stepC0.valueSize >= 15 && stepC0.valueSize < 20, true, "moderately long value steps down gently (18/16/15px) on 1 line before wrapping (got size=" + stepC0.valueSize + ", lines=" + stepC0.valueLines.length + ")");
+assert.equal(stepC0.valueLines.length === 1 && stepC0.valueSize >= 15 && stepC0.valueSize < 24, true, "moderately long value steps down gently (22/20/18/16/15px) on 1 line before wrapping (got size=" + stepC0.valueSize + ", lines=" + stepC0.valueLines.length + ")");
 
 // 6) 4-item 2x2 grid & 5-item 3-col (2 rows): independent row heights & zero stray left/orphan dividers
 const m4Text = [
@@ -2429,7 +2463,7 @@ assert.equal(buildDomCardHtml(m4Model).includes('data-cols="2"'), true, "DOM 4-i
 const m4Op = layoutCardCanvas(mCtx, m4Model, pal).ops.find((o) => o.kind === "metrics");
 assert.equal(m4Op.cols, 2, "4 items lay out as 2x2 grid");
 assert.equal(m4Op.rows.length, 2, "4 items form 2 rows");
-assert.equal(m4Op.rows[0].h === 74 && m4Op.rows[1].h > m4Op.rows[0].h, true, "row 1 stays compact 74px while wrapped row 2 expands independently");
+assert.equal(m4Op.rows[0].h === 76 && m4Op.rows[1].h > m4Op.rows[0].h, true, "row 1 stays compact 76px while wrapped row 2 expands independently");
 assert.equal(m4Op.rows[0].sepY !== null && m4Op.rows[1].sepY === null, true, "draws row separator only between rows");
 assert.equal(m4Op.rows[1].cells[0].col === 0 && m4Op.rows[1].cells[0].xOff === 0, true, "row 2 col 1 starts flush-left with zero stray divider");
 
