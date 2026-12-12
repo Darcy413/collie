@@ -413,6 +413,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
+const topicFixture = require(process.env.COLLIE_TOPIC_TEST_HELPER);
 
 const rootDir = process.argv[1];
 const bundle = require(path.resolve(rootDir, "scripts/web-bundle.cjs"));
@@ -640,7 +641,6 @@ async function runSuite(label, appSrc) {
     "    setSup: (s) => { sup = normSup(s); },",
     "    setNotebookData: (d) => { notebookData = d; },",
     "    syncNotebookVisibility, switchNotebookTab, renderNotebook, renderCollieThreadsMenu, renderSuper, setNotesExpanded,",
-    "    taskProgressRatio,",
     "    getNotesExpanded: () => notesExpanded,",
     "    getNotebookRefreshSig: () => notebookLastRefreshSig,",
     "  };",
@@ -649,30 +649,10 @@ async function runSuite(label, appSrc) {
   ctx.__openedFiles = openedFiles;
   ctx.__openedWorkers = openedWorkers;
   assert.equal(appSrc.includes(marker), true, label + ": expected boot marker");
-  vm.runInContext(appSrc.replace(marker, hook), ctx, { filename: label });
+  topicFixture.install(ctx);
+  vm.runInContext(topicFixture.instrument(appSrc.replace(marker, hook)), ctx, { filename: label });
   const T = ctx.__T;
 
-  const parseAttrs = (tagHtml) => {
-    const ds = {};
-    for (const m of tagHtml.matchAll(/data-([a-z0-9-]+)="([^"]*)"/g)) {
-      ds[m[1].replace(/-([a-z])/g, (_, c) => c.toUpperCase())] = m[2];
-    }
-    return ds;
-  };
-  const clickAttrInTasks = (attrName, attrVal) => {
-    const html = getEl("#collie-threads-list").innerHTML;
-    const re = new RegExp('<button[^>]*' + attrName + '="' + attrVal.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + '"[^>]*>[\\s\\S]*?<\\/button>');
-    const m = html.match(re);
-    assert.equal(Boolean(m), true, label + ": expected button " + attrName + "=" + attrVal + " in #collie-threads-list");
-    const btn = makeEl("btn", "BUTTON");
-    btn.dataset = parseAttrs(m[0]);
-    btn.closest = (sel) => {
-      if (sel && sel.includes(attrName)) return btn;
-      return null;
-    };
-    const targetPane = attrName === "data-np-task-toggle" || attrName === "data-th-standalone-worker" ? "#collie-threads-list" : "#notes-pane";
-    getEl(targetPane).dispatch("click", { target: btn });
-  };
   const cardHtmlOf = (taskId) => {
     const html = getEl("#collie-threads-list").innerHTML;
     const parts = html.split('<div class="th-card');
@@ -684,12 +664,6 @@ async function runSuite(label, appSrc) {
     const m = card.match(/<button[^>]*class="th-pop-item[\s\S]*?<\/button>/);
     return m ? m[0] : "";
   };
-
-  // ── 2a) 0/N progress ring ratio checks ──
-  assert.equal(T.taskProgressRatio(0, 1, 4, "idle", false) >= 0.22, true, label + ": 0/4 with doing phase renders >=22% advancing arc");
-  assert.equal(T.taskProgressRatio(0, 0, 4, "active", true) >= 0.22, true, label + ": 0/4 with running worker renders >=22% advancing arc");
-  assert.equal(T.taskProgressRatio(0, 0, 4, "idle", false), 0, label + ": 0/4 idle with no doing/worker stays empty ring");
-  assert.equal(T.taskProgressRatio(0, 0, 4, "stuck", false), 0.25, label + ": 0/4 stuck renders 25% arc");
 
   const isoMinAgo = (m) => new Date(Date.now() - m * 60000).toISOString();
   const baseEntries = [
@@ -705,7 +679,14 @@ async function runSuite(label, appSrc) {
   ctx.window.CollieI18n.setLang("zh");
   T.setView("collie");
   T.setState({ agents: [] });
-  T.setSup({ router: { status: "idle", alive: true }, entries: baseEntries, workers: [], pending: [], tasks_sig: "3:aaa111" });
+  T.setSup({ router: { status: "idle", alive: true }, entries: baseEntries, workers: [], pending: [], tasks_sig: "3:aaa111",
+    topics: [
+      { root_id: "e1", latest_id: "e2", topic: "发布灰度回归", total_count: 2, entry_ids: ["e1", "e2"], stuck: true, active_workers: ["wk-ver"], focus_id: "e2", progress: { task_id: "t-stuck-ring", done: 2, total: 3 } },
+      { root_id: "e10", latest_id: "e11", topic: "索引重构主线", total_count: 2, entry_ids: ["e10", "e11"], active_workers: ["wk-1"], progress: { task_id: "t-zero-running", done: 0, total: 4 } },
+      { root_id: "e20", latest_id: "e21", topic: "日志采样清理", total_count: 2, entry_ids: ["e20", "e21"], active_workers: ["wk-s1", "wk-s2", "wk-s3"] },
+      { root_id: "e30", latest_id: "e31", topic: "冷启动基准排期", total_count: 2, entry_ids: ["e30", "e31"], progress: { task_id: "t-zero-idle", done: 0, total: 3 } },
+    ],
+  });
   T.setNotebookData({
     date: "2026-12-07",
     tasks: [
@@ -820,9 +801,9 @@ async function runSuite(label, appSrc) {
   T.renderNotebook();
   T.renderCollieThreadsMenu();
 
-  // Unified 话题 badge reflects all 6 active items (4 task-fused topics + 2 standalone ad-hoc running workers)
-  assert.equal(getEl("#np-threads-cnt").textContent, "6", label + ": unified 话题 tab badge shows 6 active items");
-  assert.equal(getEl("#np-threads-more").hidden, false, label + ": 6 active items exposes +3 compact pill");
+  // Only the four conversation topics contribute to the badge.
+  assert.equal(getEl("#np-threads-cnt").textContent, "4", label + ": badge counts conversation topics");
+  assert.equal(getEl("#np-threads-more").hidden, false, label + ": four active conversations expose the overflow pill");
 
   // Unified leading column (stuck dot for 卡住; monochrome ring for calm tracked tasks; dot for non-checklist) + read-only tail without accordion/chevron
   const bStuck = mainBtnOf("t-stuck-ring");
@@ -831,18 +812,9 @@ async function runSuite(label, appSrc) {
   assert.equal(bStuck.includes('class="th-pop-cue is-stat"') && bStuck.includes(">2/3<"), true, label + ": stuck fused topic keeps concise 2-item read-only tail (卡住 + 2/3)");
 
   const bZeroRun = mainBtnOf("t-zero-running");
-  assert.equal(bZeroRun.includes('class="np-ring np-task-ring"'), true, label + ": 0/4 running task topic renders monochrome 12px np-ring");
-  assert.equal(bZeroRun.includes('class="th-pop-cue is-stat"') && bZeroRun.includes(">0/4<"), true, label + ": 0/4 running task topic tail shows 0/4");
-  const zeroRunDash = bZeroRun.match(/stroke-dasharray="([\d.]+)\s+([\d.]+)"/);
-  assert.equal(Boolean(zeroRunDash && Number(zeroRunDash[1]) >= 6.5), true, label + ": 0/4 running task ring renders visible >=22% arc");
-  assert.equal(bZeroRun.includes('stroke-opacity="0"'), false, label + ": 0/4 running task ring arc is visible");
-
-  const bZeroIdle = mainBtnOf("t-zero-idle");
-  assert.equal(bZeroIdle.includes('stroke-dasharray="0.00 ') && bZeroIdle.includes('stroke-opacity="0"'), true, label + ": 0/3 idle unstarted task ring stays clean empty circle");
-
-  const bWorkers = mainBtnOf("t-workers-only");
-  assert.equal(bWorkers.includes('class="th-pop-dot is-worker"'), true, label + ": running task without checklist renders lively worker indicator .th-pop-dot.is-worker");
-  assert.equal(bWorkers.includes('class="th-pop-cue is-stat"') && bWorkers.includes(">3 在跑<"), true, label + ": non-checklist multi-worker topic shows 3 在跑");
+  assert.ok(bZeroRun.includes('class="th-pop-dot is-worker"') && bZeroRun.includes(">0/4<"), label + ": running topic shows its status and 0/4 progress");
+  assert.ok(mainBtnOf("t-zero-idle").includes(">0/3<"), label + ": idle unstarted task renders 0/3 progress");
+  assert.ok(!tasksListEl.innerHTML.includes("np-task-ring"), label + ": progress is a read-only tail");
 
   // Zero inline accordion / phase list / archive / timer duplication inside topic list
   const listHtml = getEl("#collie-threads-list").innerHTML;
@@ -861,19 +833,10 @@ async function runSuite(label, appSrc) {
   assert.equal(T.getNotesExpanded(), false, label + ": global collapse active");
   assert.equal(tasksListInnerSetCount, rendersBeforeExpand, label + ": global collapse must NOT rebuild #collie-threads-list.innerHTML");
 
-  // Unowned standalone ad-hoc workers surface directly in active zone without losing work
-  assert.equal(listHtml.includes('data-th-standalone-worker="wk-quick-1"') && listHtml.includes('data-th-standalone-worker="wk-quick-2"'), true, label + ": unowned ad-hoc workers surface directly in active zone");
-  clickAttrInTasks("data-th-standalone-worker", "wk-quick-2");
-  assert.equal(openedWorkers.length, 1, label + ": clicking standalone ad-hoc worker opens worker drawer");
-  assert.equal(openedWorkers[0].worker, "wk-quick-2");
-
-  // Bilingual switch to English updates read-only tails cleanly
+  assert.ok(!listHtml.includes("data-th-standalone-worker"), label + ": unowned workers stay out of Topics");
   ctx.window.CollieI18n.setLang("en");
   T.renderCollieThreadsMenu();
-  const enHtml = getEl("#collie-threads-list").innerHTML;
-  assert.equal(enHtml.includes(">3 live<"), true, label + ": English running count tail renders 3 live");
-  assert.equal(enHtml.includes(">Running<"), false, label + ": quiet non-urgent standalone running worker omits noisy Running cue");
-  assert.equal(enHtml.includes(">Stuck<"), true, label + ": stuck standalone worker keeps restrained Stuck cue");
+  assert.ok(getEl("#collie-threads-list").innerHTML.includes(">Stuck<"), label + ": linked stuck conversation retains a localized status cue");
   ctx.window.CollieI18n.setLang("zh");
 
   // ── 2c) tasks_sig change inside /api/super snapshot triggers notebook refresh via nbSig ──
@@ -898,7 +861,7 @@ async function runSuite(label, appSrc) {
   const fetchesAfterSigChange = fetchUrls.filter((u) => u === "/api/super/notebook").length;
   assert.equal(fetchesAfterSigChange > fetchesAfterFirst, true, label + ": tasks_sig change triggers fresh /api/super/notebook fetch");
 
-  // Standalone ad-hoc worker only (0 topics, 0 tasks): badge shows 1, renders directly without empty placeholder
+  // Standalone worker only: Topics remains empty
   T.setNotesExpanded(false);
   T.setNotebookData({
     date: "2026-12-07",
@@ -909,9 +872,9 @@ async function runSuite(label, appSrc) {
   });
   T.renderNotebook();
   T.renderCollieThreadsMenu();
-  assert.equal(getEl("#np-threads-cnt").textContent, "1", label + ": ad-hoc-only state shows badge count 1");
-  assert.equal(getEl("#collie-threads-list").innerHTML.includes('data-th-standalone-worker="wk-solo"'), true, label + ": ad-hoc-only state renders standalone worker row");
-  assert.equal(getEl("#collie-threads-list").innerHTML.includes("暂无多轮话题线"), false, label + ": ad-hoc-only state must not show empty placeholder");
+  assert.equal(getEl("#np-threads-cnt").textContent, "", label + ": ad-hoc-only state leaves badge empty");
+  assert.equal(getEl("#collie-threads-list").innerHTML.includes('data-th-standalone-worker="wk-solo"'), false, label + ": ad-hoc-only state has no conversation row");
+  assert.equal(getEl("#collie-threads-list").innerHTML.includes("暂无多轮话题线"), true, label + ": ad-hoc-only state shows empty Topics");
 }
 
 (async () => {
@@ -924,7 +887,7 @@ async function runSuite(label, appSrc) {
 });
 `
 
-	out, err := runNodeScript(t, script, rootDir)
+	out, err := runTopicNodeScript(t, "", script, rootDir)
 	if err != nil {
 		t.Fatalf("notebook in-progress contract test failed: %v\n%s", err, strings.TrimSpace(string(out)))
 	}

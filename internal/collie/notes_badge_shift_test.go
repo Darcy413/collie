@@ -33,6 +33,7 @@ func TestWebNotesExpandPendingBadgeStabilityContracts(t *testing.T) {
 const fs = require("fs");
 const path = require("path");
 const vm = require("vm");
+const topicFixture = require(process.env.COLLIE_TOPIC_TEST_HELPER);
 const assert = require("assert");
 
 const rootDir = process.argv[1];
@@ -229,7 +230,8 @@ for (const [label, appSrc] of [
     "  getNotesExpanded: () => notesExpanded,",
     "};",
   ].join("\n");
-  vm.runInContext(appSrc.slice(0, idx) + hook + appSrc.slice(idx), ctx, { filename: label });
+  topicFixture.install(ctx);
+  vm.runInContext(topicFixture.instrument(appSrc.slice(0, idx) + hook + appSrc.slice(idx)), ctx, { filename: label });
   const T = ctx.window.__badgeShiftTest;
 
   const now = Date.now();
@@ -275,7 +277,7 @@ for (const [label, appSrc] of [
 console.log("ALL_NOTES_BADGE_SHIFT_CONTRACTS_OK");
 `
 
-	out, err := runNodeScript(t, script, rootDir)
+	out, err := runTopicNodeScript(t, "", script, rootDir)
 	if err != nil {
 		t.Fatalf("notes badge shift contract test failed: %v\n%s", err, strings.TrimSpace(string(out)))
 	}

@@ -10,6 +10,7 @@ func TestWebV0311PeerModalRedesignContracts(t *testing.T) {
 	script := `
 const fs = require("fs");
 const vm = require("vm");
+const topicFixture = require(process.env.COLLIE_TOPIC_TEST_HELPER);
 const assert = require("assert");
 
 const htmlSrc = fs.readFileSync("web/index.html", "utf8");
@@ -341,7 +342,8 @@ const instrumented = appSrc.replace(
   marker,
   "  globalThis.__test = { openPeerModal, switchPeerTab, getDraft: () => intModalDraft, isPeerTriggerFullWidth, openPeerPopover, positionPeerPopoverFallback, ensurePeerInvite, patchPeerHeaderAndList, patchPeerQRCard, patchPeerScanPanel, computeReplyThreads, extractWorkerTargetFromEl, isSubstantiveUnread, renderCollieBody };\n})();"
 );
-vm.runInNewContext(instrumented, ctx, { filename: "web/app.js" });
+topicFixture.install(ctx);
+vm.runInNewContext(topicFixture.instrument(instrumented), ctx, { filename: "web/app.js" });
 const T = ctx.__test;
 
 (async () => {
@@ -513,10 +515,7 @@ const T = ctx.__test;
     { id: "e12", role: "event", ref: "peer-req:newpal", tone: "blocked", text: "NewPal 发来好狗友申请，点此审批" },
   ];
   const thInfo = T.computeReplyThreads(peerEntries);
-  assert.equal(thInfo.originRootByWorker.has("peer:bob:orders-v2"), false, "peer:<id>:<topic> must never pollute originRootByWorker");
-  assert.equal(thInfo.originRootByWorker.has("peer-req:newpal"), false, "peer-req:<id> must never pollute originRootByWorker");
   assert.equal(thInfo.workerReportOf.size, 0, "peer replies must never be misclassified as worker reports");
-  assert.equal(thInfo.originRootByPeerThread.get("peer:bob:orders-v2"), "e2", "first Collie reply establishes peer topic root");
   assert.equal(thInfo.msgToRoot.get("e2"), "e2");
   assert.equal(thInfo.msgToRoot.get("e3"), "e2");
   assert.equal(thInfo.msgToRoot.get("e6"), "e2", "second-round reply on same peer:<id>:<topic> merges into origin topic drawer");
@@ -547,7 +546,7 @@ const T = ctx.__test;
   console.log("OK: all v0.3.11 peer modal redesign contracts passed");
 })().catch((e) => { console.error(e); process.exit(1); });
 `
-	out, err := runNodeTest(t, filepath.Join("..", ".."), script)
+	out, err := runTopicNodeScript(t, filepath.Join("..", ".."), script)
 	if err != nil {
 		t.Fatalf("v0.3.11 peer modal tests failed: %v\n%s", err, string(out))
 	}

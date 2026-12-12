@@ -817,8 +817,7 @@ func TestPinnedTopicsSurviveHistoryPruningAndCap(t *testing.T) {
 		&Entry{ID: nextID(), Role: "collie", Thread: mainThread, Topic: "Legacy Migration", Text: "Migration archived", At: now.Add(-70 * time.Hour), Re: &Quote{Entry: oldRoot, Who: "you", Text: "Plan legacy migration"}},
 	)
 
-	// 2) 35 recent off-window topics (within 24h) that exceed superTopicsMax (30).
-	// Recent-01 is oldest among them and gets evicted past index 30 unless pinned.
+	// 2) 35 recent off-window topics (within 24h) to exercise the full projection.
 	for i := 1; i <= 35; i++ {
 		tp := fmt.Sprintf("Recent-%02d", i)
 		rid := nextID()
@@ -871,21 +870,12 @@ func TestPinnedTopicsSurviveHistoryPruningAndCap(t *testing.T) {
 		return false
 	}
 
-	// Before pinning: both Legacy Migration (>24h & before old200) and Recent-01 (past 30-cap) are pruned.
+	// The browser owns its display budget. The snapshot still carries the
+	// recent conversations for navigation and sorting.
 	before := getSuperTopics()
-	if len(before) != 30 {
-		t.Fatalf("before pin topics len = %d, want 30", len(before))
+	if hasTopic(before, "Legacy Migration") || !hasTopic(before, "Recent-01") || !hasTopic(before, "Recent-35") {
+		t.Fatal("expected recent topics and no expired unpinned topic")
 	}
-	if hasTopic(before, "Legacy Migration") {
-		t.Fatalf("expected Legacy Migration to be pruned before pinning")
-	}
-	if hasTopic(before, "Recent-01") {
-		t.Fatalf("expected Recent-01 to be evicted by 30-item cap before pinning")
-	}
-	env.sp.mu.Lock()
-	buildsBefore := env.sp.topicsCache.builds
-	env.sp.mu.Unlock()
-
 	// Pin both using mismatched casing + outer whitespace.
 	for _, pt := range []string{"  legacy migration ", "recent-01"} {
 		if rec := env.call(http.MethodPost, "/api/super/topics/pin", map[string]any{"topic": pt, "pinned": true}); rec.Code != http.StatusOK {
@@ -893,22 +883,15 @@ func TestPinnedTopicsSurviveHistoryPruningAndCap(t *testing.T) {
 		}
 	}
 
+	assertPinned := func(views []SuperTopicView, name string) {
+		t.Helper()
+		if !slices.ContainsFunc(views, func(v SuperTopicView) bool { return v.Topic == name && v.Pinned }) {
+			t.Fatalf("missing pin for %q in Topics", name)
+		}
+	}
 	afterPin := getSuperTopics()
-	env.sp.mu.Lock()
-	buildsAfterPin := env.sp.topicsCache.builds
-	env.sp.mu.Unlock()
-	if buildsAfterPin <= buildsBefore {
-		t.Fatalf("expected topicsCache invalidation on pin: before=%d after=%d", buildsBefore, buildsAfterPin)
-	}
-	if len(afterPin) != 30 {
-		t.Fatalf("after pin topics len = %d, want 30", len(afterPin))
-	}
-	if !hasTopic(afterPin, "Legacy Migration") {
-		t.Fatalf("pinned Legacy Migration was dropped by history window pruning")
-	}
-	if !hasTopic(afterPin, "Recent-01") {
-		t.Fatalf("pinned Recent-01 was dropped by superTopicsMax truncation")
-	}
+	assertPinned(afterPin, "Legacy Migration")
+	assertPinned(afterPin, "Recent-01")
 
 	// When more than 30 topics are pinned, every pinned historical topic still survives.
 	for i := 2; i <= 32; i++ {
@@ -918,11 +901,9 @@ func TestPinnedTopicsSurviveHistoryPruningAndCap(t *testing.T) {
 		}
 	}
 	afterMany := getSuperTopics()
-	if len(afterMany) != 33 {
-		t.Fatalf("after pinning 33 topics len = %d, want 33", len(afterMany))
-	}
-	if !hasTopic(afterMany, "Legacy Migration") || !hasTopic(afterMany, "Recent-01") || !hasTopic(afterMany, "Recent-32") {
-		t.Fatalf("expected all 33 pinned topics to be retained, got %d topics", len(afterMany))
+	assertPinned(afterMany, "Legacy Migration")
+	for i := 1; i <= 32; i++ {
+		assertPinned(afterMany, fmt.Sprintf("Recent-%02d", i))
 	}
 
 	// Unpinning Legacy Migration (case-insensitively) invalidates cache and drops it again.

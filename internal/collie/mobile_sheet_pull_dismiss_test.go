@@ -410,6 +410,7 @@ T.setState({
 T.setSup({
   router: { status: "idle", alive: true },
   workers: [{ name: "pull-worker", label: "下拉测试", pane_id: "p1", status: "working", task: "验证", ended: false }],
+  threads: [{ root_id: "e1", latest_id: "e2", title: "话题起点", total_count: 2, entry_ids: ["e1", "e2"], parent_ids: { e2: "e1" } }],
   entries: [
     { id: "e1", role: "user", text: "话题起点", at: "2026-12-03T01:00:00Z" },
     { id: "e2", role: "collie", text: "话题回复", at: "2026-12-03T01:01:00Z", re: { entry: "e1", who: "你", text: "话题起点" } },

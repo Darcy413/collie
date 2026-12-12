@@ -586,10 +586,10 @@ T.setView("collie");
 T.setSup({
   router: { status: "idle", alive: true },
   topics: [
-    { root_id: "e1", latest_id: "e1", latest_at: "2026-11-27T10:04:00Z", latest_role: "user", topic: "任务 1", title: "任务 1", total_count: 1 },
-    { root_id: "e2", latest_id: "e2", latest_at: "2026-11-27T10:03:00Z", latest_role: "user", topic: "任务 2", title: "任务 2", total_count: 1 },
-    { root_id: "e3", latest_id: "e3", latest_at: "2026-11-27T10:02:00Z", latest_role: "user", topic: "任务 3", title: "任务 3", total_count: 1 },
-    { root_id: "e4", latest_id: "e4", latest_at: "2026-11-27T10:01:00Z", latest_role: "user", topic: "任务 4", title: "任务 4", total_count: 1 },
+    { root_id: "e1", latest_id: "e1", latest_at: "2026-11-27T10:04:00Z", latest_role: "user", topic: "任务 1", title: "任务 1", total_count: 1, progress: { done: 1, total: 2 } },
+    { root_id: "e2", latest_id: "e2", latest_at: "2026-11-27T10:03:00Z", latest_role: "user", topic: "任务 2", title: "任务 2", total_count: 1, progress: { done: 1, total: 2 } },
+    { root_id: "e3", latest_id: "e3", latest_at: "2026-11-27T10:02:00Z", latest_role: "user", topic: "任务 3", title: "任务 3", total_count: 1, progress: { done: 1, total: 2 } },
+    { root_id: "e4", latest_id: "e4", latest_at: "2026-11-27T10:01:00Z", latest_role: "user", topic: "任务 4", title: "任务 4", total_count: 1, progress: { done: 1, total: 2 } },
   ],
 });
 T.setNotebookData({

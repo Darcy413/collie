@@ -12,6 +12,7 @@ func TestWebDrawerReturnStackAllViewports(t *testing.T) {
 	script := `
 const fs = require("fs");
 const vm = require("vm");
+const topicFixture = require(process.env.COLLIE_TOPIC_TEST_HELPER);
 const assert = require("assert");
 
 const htmlSrc = fs.readFileSync("web/index.html", "utf8");
@@ -409,9 +410,10 @@ ctx.globalThis = ctx;
 const marker = "  boot();\n})();";
 const instrumented = appSrc.replace(
   marker,
-  "  globalThis.__test = { getView: () => view, setSup: (s) => { sup = normSup(s); }, setState: (s) => { state = s; }, setNotebookData: (d) => { notebookData = d; }, getNotesOpen: () => notesOpen, getSidePaneActiveMode: () => sidePaneActiveMode, setSidePanePref: (v) => { sidePanePref = v; }, setSidePaneOverlay: (v) => { sidePaneOverlay = v; }, getActiveThreadRoot: () => activeThreadRoot, getActiveWorkerKey: () => activeWorkerKey, getReturnStack: () => drawerReturnStack.map((x) => ({ ...x })), route, syncNotebookVisibility, switchNotebookTab, openThreadDrawer, closeThreadDrawer, openWorkerDrawer, closeWorkerDrawer, openFile, closeFilePane, captureWorkerReturnTo, buildFileOpenOrigin, drawerReturnMeta, getFvCur: () => fvCur, getFileNavStack: () => fileNavStack.map((x) => ({ ...x })), setWorkerCwd: (c) => { wdMoreState.rawCwd = c; } };\n})();"
+  "  globalThis.__test = { getView: () => view, setSup: (s) => { sup = normSup(s); }, setState: (s) => { state = s; }, setNotebookData: (d) => { notebookData = d; }, getNotesOpen: () => notesOpen, getSidePaneActiveMode: () => sidePaneActiveMode, setSidePanePref: (v) => { sidePanePref = v; }, setSidePaneOverlay: (v) => { sidePaneOverlay = v; }, getActiveThreadRoot: () => activeThreadRoot, getActiveWorkerKey: () => activeWorkerKey, getReturnStack: () => drawerReturnStack.map((x) => ({ ...x })), route, syncNotebookVisibility, switchNotebookTab, openThreadDrawer, closeThreadDrawer, openFromNotebook, openWorkerDrawer, closeWorkerDrawer, openFile, closeFilePane, captureWorkerReturnTo, buildFileOpenOrigin, drawerReturnMeta, getFvCur: () => fvCur, getFileNavStack: () => fileNavStack.map((x) => ({ ...x })), setWorkerCwd: (c) => { wdMoreState.rawCwd = c; } };\n})();"
 );
-vm.runInNewContext(instrumented, ctx, { filename: "web/app.js" });
+topicFixture.install(ctx);
+vm.runInNewContext(topicFixture.instrument(instrumented), ctx, { filename: "web/app.js" });
 const T = ctx.__test;
 
 T.setState({
@@ -469,14 +471,11 @@ function dragDownDrawer(handleEl, drawerEl) {
 
 // ── Case 1: 小本本 (话题 Tab + scrollTop=148) -> Worker -> < 小本本 / close / swipe-down / Browser Back ──
 openMobileNotes("threads", 148);
-const thWorkerBtn = makeEl("np-w1", "BUTTON");
-thWorkerBtn.dataset.thStandaloneWorker = "fix-alpha";
-thWorkerBtn.dataset.npTitle = "分页任务";
-thWorkerBtn.closest = (sel) => (sel.includes("data-th-standalone-worker") ? thWorkerBtn : null);
+const openNotebookWorker = () => T.openFromNotebook((ret) => T.openWorkerDrawer({ worker: "fix-alpha", returnTo: ret }));
 const threadsList = getEl("#collie-threads-list");
 
 const histBefore1 = histIdx;
-threadsList.dispatch("click", { target: thWorkerBtn, button: 0 });
+openNotebookWorker();
 assert.equal(T.getActiveWorkerKey(), "fix-alpha");
 assert.equal(visibleDrawerCount(), 1, "zero stacked drawers: notes hidden immediately when worker opens");
 assert.equal(wdBack.hidden, false, "#wd-back visible when opened from notes");
@@ -498,7 +497,7 @@ assert.equal(histIdx, histBefore1, "in-app back unwinds history entry");
 
 // Re-enter Worker from notes, then swipe down handle -> dismisses straight to main chat and clears return stack (#t23932)
 npBody.scrollTop = 166;
-threadsList.dispatch("click", { target: thWorkerBtn, button: 0 });
+openNotebookWorker();
 assert.equal(T.getActiveWorkerKey(), "fix-alpha");
 assert.equal(T.getReturnStack().length, 1);
 dragDownDrawer(wdHandle, wdDrawer);
@@ -510,7 +509,7 @@ assert.equal(histIdx, histBefore1, "swiping down unwinds pushed drawer history")
 
 // Re-enter Worker from notes, then Browser Back (history.back -> popstate) -> returns to notes
 openMobileNotes("threads", 166);
-threadsList.dispatch("click", { target: thWorkerBtn, button: 0 });
+openNotebookWorker();
 assert.equal(T.getActiveWorkerKey(), "fix-alpha");
 ctx.history.back();
 assert.equal(T.getActiveWorkerKey(), null);
@@ -735,7 +734,7 @@ T.closeWorkerDrawer({ immediate: true });
 
 // Opening a new top-level entry while a return stack exists wipes the old stack cleanly
 openMobileNotes("threads", 77);
-threadsList.dispatch("click", { target: thWorkerBtn, button: 0 });
+openNotebookWorker();
 assert.equal(T.getReturnStack().length, 1);
 // Simulate top-level main chat opening a thread directly (no returnTo)
 T.openThreadDrawer("e1", "e3", "e3");
@@ -802,7 +801,7 @@ function wideWorkerFileRoundTrip(w, h, scrollTop) {
 //     the wide flow creates zero synthetic history entries.
 openNotesAtWidth(1440, 900, "threads", 303);
 const hist7A = histIdx;
-threadsList.dispatch("click", { target: thWorkerBtn, button: 0 });
+openNotebookWorker();
 assert.equal(T.getActiveWorkerKey(), "fix-alpha", "1440 notes->Worker opens Worker");
 assert.deepEqual(T.getReturnStack(), [{ kind: "notes", tab: "threads", scrollTop: 303 }], "1440 captures 小本本 return origin");
 assert.equal(wdBack.hidden, false, "1440 #wd-return visible after 小本本->Worker");
@@ -877,7 +876,7 @@ T.closeFilePane({ immediate: true });
 //     button still performs the pure-memory return with scroll; the narrow
 //     history lineage is detached at the 1000px boundary.
 openMobileNotes("threads", 50);
-threadsList.dispatch("click", { target: thWorkerBtn, button: 0 });
+openNotebookWorker();
 assert.equal(T.getReturnStack().length, 1, "phone notes->worker stack exists before rotation");
 assert.equal(wdBack.hidden, false);
 const histAfterMobilePush = histIdx;
@@ -1077,7 +1076,7 @@ function assertFvBackToWorker() {
   process.exit(1);
 });
 `
-	out, err := runNodeTest(t, filepath.Join("..", ".."), script)
+	out, err := runTopicNodeScript(t, filepath.Join("..", ".."), script)
 	if err != nil {
 		t.Fatalf("drawer return stack (all viewports) test failed: %v\n%s", err, out)
 	}

@@ -149,9 +149,53 @@
     const cur = routerSig(settings.settings);
     return cur.kind !== routerRun.kind || cur.model !== routerRun.model || cur.effort !== routerRun.effort || cur.args !== routerRun.args || cur.ask_permissions !== routerRun.ask_permissions;
   };
-  const sup = () => ({
+  const demoTopicSeeds = [
+    { ids: [entries[0].id, entries[1].id, ...entries.slice(9, 13).map((e) => e.id)],
+      title: "订单分页测试", workers: ["fix-flaky-test"], progress: { task_id: "v1.4-release", done: 2, doing: 1, total: 4 } },
+    { ids: [entries[4].id, entries[13].id, entries[14].id], title: "首页首屏性能" },
+    { ids: [entries[8].id], title: "v1.4 发布说明", workers: ["release-notes"] },
+    { ids: [entries[5].id], title: "旧回滚脚本处理" },
+    { ids: [entries[15].id], title: "测试环境证书续签" },
+    { ids: [entries.find((e) => e.role === "collie" && e.text.startsWith("shop-api #58")).id],
+      title: "游标排序评审", workers: ["review-auth"] },
+    { ids: ["e80", "e81"], title: "发布清单提醒" },
+  ];
+  function demoTopics(pending) {
+    const messages = new Map([...earlierEntries, ...entries].filter((e) => e.role !== "event").map((e) => [e.id, e]));
+    return demoTopicSeeds.flatMap(({ ids, title, workers: names = [], progress }) => {
+      const list = ids.map((id) => messages.get(id)).filter(Boolean);
+      if (!list.length) return [];
+      const root = list[0];
+      const latest = list.at(-1);
+      const decision = pending.find((p) => ids.includes(p.id));
+      const active = workers.filter((w) => names.includes(w.name) && !w.ended
+        && ["working", "starting", "waiting", "retrying", "blocked", "error"].includes(w.status));
+      return [{
+        root_id: root.id, latest_id: latest.id, latest_at: latest.at, latest_role: latest.role,
+        topic: title, title, preview: pendingSummary(latest.text),
+        total_count: list.length, reply_count: list.length - 1, entry_ids: list.map((e) => e.id),
+        parent_ids: Object.fromEntries(list.filter((e) => messages.has(e.re?.entry)).map((e) => [e.id, e.re.entry])),
+        workers: names, worker_links: Object.fromEntries(names.map((name) => [name, { entry_id: latest.id, owns: true, topic_match: true }])),
+        active_workers: active.map((w) => w.name), stuck: active.some((w) => w.status === "blocked" || w.status === "error"),
+        pinned: pinnedTopics.includes(title),
+        unread: latest.role === "collie" && Number(latest.id.slice(1)) > Number(lastReadEntryId?.slice(1) || 0),
+        ...(decision ? { pending_ids: [decision.id], pending_kind: decision.kind, focus_id: decision.id } : {}),
+        ...(progress ? { progress } : {}),
+      }];
+    });
+  }
+  function addDemoTopicEntry(message, parent = "", worker = "") {
+    let topic = demoTopicSeeds.find((row) => row.ids.includes(parent));
+    if (!topic) {
+      topic = { ids: [], title: pendingSummary(message.text).slice(0, 64) };
+      demoTopicSeeds.push(topic);
+    }
+    topic.ids.push(message.id);
+    if (worker) (topic.workers ||= []).push(worker);
+  }
+  const sup = (pending = computePending()) => ({
     router: { alive: true, status: routerStatus, pane_id: "w1:p1", kind: routerRun.kind, context: 23, rotate_at: 70, model: routerRun.model, effort: routerRun.effort, pending: routerPending(), handover: routerHandover },
-    entries, pending: computePending(), pinned: computePinned(), pinned_topics: [...pinnedTopics], ...(lastReadEntryId ? { last_read_entry_id: lastReadEntryId } : {}), workers, queued: 0, queued_router: 0, paused: !!settings.settings.paused, earlier: true,
+    entries, pending, topics: demoTopics(pending), pinned: computePinned(), pinned_topics: [...pinnedTopics], ...(lastReadEntryId ? { last_read_entry_id: lastReadEntryId } : {}), workers, queued: 0, queued_router: 0, paused: !!settings.settings.paused, earlier: true,
     delegate_decision: { enabled: settings.settings.delegate_decision_enabled !== false, ...(settings.settings.delegate_decision_label ? { label: settings.settings.delegate_decision_label } : {}) },
     ui_prefs: demoUIPrefsView(),
     follow: { next: new Date(new Date().setHours(33, 0, 0, 0)).toISOString(), next_text: "复查首页暗色模式的回归测试" }, // a check-again tomorrow 09:00
@@ -1070,22 +1114,29 @@
       ...(isInPlace ? { in_place: true } : {}),
     });
     if (clientMsgId) seenSayIds.set(clientMsgId, mine.id);
-    entries.push(mine); routerStatus = "working"; pushAll(); collieAnswer(text, mine);
+    entries.push(mine);
+    addDemoTopicEntry(mine, q?.id);
+    routerStatus = "working"; pushAll(); collieAnswer(text, mine);
     return mine.id;
   }
   async function colliePickAnswer(choice, targetEntry) {
     await wait(900);
-    entries.push(entry("collie", `收到，已按「${choice}」推进处理；有新进展我会第一时间同步给你。`, {
+    const reply = entry("collie", `收到，已按「${choice}」推进处理；有新进展我会第一时间同步给你。`, {
       re: { entry: targetEntry.id, who: "你选择了", text: `「${choice}」` },
-    }));
+    });
+    entries.push(reply);
+    addDemoTopicEntry(reply, targetEntry.id);
     routerStatus = "idle";
     pushAll();
   }
   async function collieAnswer(text, fromEntry) {
     await wait(1400);
     const name = "task-" + ["deps", "tests", "docs", "perf"][demoN++ % 4];
-    const reBack = fromEntry?.re ? { re: { entry: fromEntry.id, who: "你", text: fromEntry.text } } : {};
-    entries.push(entry("collie", `收到。这件事我交给 **${name}**（Codex · devbox）去做，它会在 \`~/code/shop-api\` 里动手；有结果或需要你拍板时我再说。`, reBack));
+    const dispatch = entry("collie", `收到。这件事我交给 **${name}**（Codex · devbox）去做，它会在 \`~/code/shop-api\` 里动手；有结果或需要你拍板时我再说。`, {
+      re: { entry: fromEntry.id, who: "你", text: fromEntry.text },
+    });
+    entries.push(dispatch);
+    addDemoTopicEntry(dispatch, fromEntry.id, name);
     const pane = "w" + (20 + demoN) + ":p1";
     const spawnedAt = new Date().toISOString();
     agents.push(agent({ pane_id: pane, workspace_id: pane.split(":")[0], name, kind: "codex", status: "working", cwd: "/home/alex/code/shop-api", created_at: spawnedAt, run: ["gpt-6.1-sol", "medium"] }));
@@ -1101,7 +1152,12 @@
     entries.push(entry("event", `${name} 回报：完成：发现 2 处问题，已修复并补了测试。`, { tone: "done", ref: name }));
     routerStatus = "working"; pushAll();
     await wait(1200);
-    entries.push(entry("collie", `${name} 做完了：发现 2 处问题，都已修复并补了测试，改动在 \`shop-api\` 的工作区里。要我开 PR 吗？`, { options: ["开 PR", "先不用"] }));
+    const result = entry("collie", `${name} 做完了：发现 2 处问题，都已修复并补了测试，改动在 \`shop-api\` 的工作区里。要我开 PR 吗？`, {
+      options: ["开 PR", "先不用"],
+      re: { entry: dispatch.id, who: "Collie", text: dispatch.text },
+    });
+    entries.push(result);
+    addDemoTopicEntry(result, dispatch.id);
     routerStatus = "idle"; pushAll();
   }
   async function promptPane(id, text) {
@@ -1639,6 +1695,13 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       }
       pushAll();
       return json({ ok: true, topic, pinned: on, pinned_topics: [...pinnedTopics] });
+    }
+    if (p === "/api/super/topics/view") {
+      const id = q.get("entry"), title = q.get("topic");
+      const topic = demoTopics(computePending()).find((t) => t.entry_ids.includes(id) || t.topic === title);
+      if (!topic) return json({ error: "topic not found" }, 404);
+      const messages = new Map([...earlierEntries, ...entries].map((e) => [e.id, e]));
+      return json({ topic, entries: topic.entry_ids.map((key) => messages.get(key)).filter(Boolean) });
     }
     if (p === "/api/super/earlier") { // earlier history pages, anchor window, after pagination, + legacy `until`
       const idN = (id) => parseInt(String(id || "").replace(/^[a-z]+/i, ""), 10) || 0;

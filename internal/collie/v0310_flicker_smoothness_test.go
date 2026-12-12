@@ -11,6 +11,7 @@ func TestWebV0310FlickerSmoothnessAndSidebarContracts(t *testing.T) {
 	script := `
 const fs = require("fs");
 const vm = require("vm");
+const topicFixture = require(process.env.COLLIE_TOPIC_TEST_HELPER);
 const assert = require("assert");
 
 const htmlSrc = fs.readFileSync("web/index.html", "utf8");
@@ -280,7 +281,8 @@ const instrumented = appSrc.replace(
   marker,
   "  globalThis.__test = { setView: (v) => { view = v; }, setCurrent: (c) => { current = c; }, setSup: (s) => { sup = normSup(s); }, setState: (s) => { state = s; }, setNotebookData: (d) => { notebookData = d; }, setFvCur: (c) => { fvCur = c; }, route, setConnDotState, syncSideActive, syncCollieTopHeight, renderSide, disarmInterrupt, isInterruptArmed, threadMetrics, composerMetrics, isDesktopDrawerViewport, isLayoutGliding, showFilePane, closeFilePane, setSideCollapsed, openWorkerDrawer, closeWorkerDrawer, drawWdLive, syncWorkerDrawerMeta, wdLiveCache, drawLive, renderHead, clearDetailLive, openThreadDrawer, closeThreadDrawer, syncNotebookVisibility, applyThumbSrc, watchImgDecode, decodedThumbs, md, resolveInlineWorker, openWorkerFromLink, openExternalLinkInStandalone, invokeCopy, getActiveWorkerKey: () => activeWorkerKey };\n})();"
 );
-vm.runInNewContext(instrumented, ctx, { filename: "web/app.js" });
+topicFixture.install(ctx);
+vm.runInNewContext(topicFixture.instrument(instrumented), ctx, { filename: "web/app.js" });
 const T = ctx.__test;
 
 // 2a) Gutter-aware threadMetrics matches exact Chrome layout box (1440px, 300px side, 20px stable scrollbar gutter)
@@ -847,7 +849,7 @@ assert.equal(getEl("#open-notes-btn").tabIndex, 0);
   console.log("ALL_V0310_FLICKER_SMOOTHNESS_TESTS_OK");
 })().catch((e) => { console.error(e); process.exit(1); });
 `
-	out, err := runNodeTest(t, filepath.Join("..", ".."), script)
+	out, err := runTopicNodeScript(t, filepath.Join("..", ".."), script)
 	if err != nil {
 		t.Fatalf("v0.3.10 flicker/smoothness test failed: %v\n%s", err, out)
 	}

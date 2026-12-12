@@ -136,6 +136,7 @@ func TestTypingIncrementalDomQuoteBusyAndWidenJS(t *testing.T) {
 const fs = require("fs");
 const path = require("path");
 const vm = require("vm");
+const topicFixture = require(process.env.COLLIE_TOPIC_TEST_HELPER);
 const assert = require("assert/strict");
 
 const appSrc = require(path.resolve(process.argv[1], "scripts/web-bundle.cjs")).readWebAppJS(process.argv[1]);
@@ -755,7 +756,8 @@ const hook = [
 ].join("\n");
 const marker = "  boot();\n})();";
 assert.ok(appSrc.includes(marker), "boot marker present");
-vm.runInContext(appSrc.replace(marker, hook + "\n" + marker), ctx);
+topicFixture.install(ctx);
+vm.runInContext(topicFixture.instrument(appSrc.replace(marker, hook + "\n" + marker)), ctx);
 
 const mkEntry = (n, role, text, extra = {}) => ({
   id: "e" + n,
@@ -1107,7 +1109,7 @@ const mkEntry = (n, role, text, extra = {}) => ({
   process.exit(1);
 });
 `
-	out, err := runNodeScript(t, jsTest, root)
+	out, err := runTopicNodeScript(t, "", jsTest, root)
 	if err != nil {
 		t.Fatalf("node typing/quote/widen test failed: %v\n%s", err, string(out))
 	}

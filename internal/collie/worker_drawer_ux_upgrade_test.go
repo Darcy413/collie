@@ -172,6 +172,7 @@ func TestWebWorkerDrawerUXAndFriendlyModelMapping(t *testing.T) {
 	script := `
 const fs = require("fs");
 const vm = require("vm");
+const topicFixture = require(process.env.COLLIE_TOPIC_TEST_HELPER);
 const assert = require("assert/strict");
 
 const i18nSrc = fs.readFileSync("web/i18n.js", "utf8");
@@ -582,7 +583,8 @@ function createHarness(bundlePath, src) {
     + " getWdLinkedThreads: () => wdLinkedThreads"
     + " };\n})();",
   );
-  vm.runInNewContext(instrumented, ctx, { filename: bundlePath });
+  topicFixture.install(ctx);
+  vm.runInNewContext(topicFixture.instrument(instrumented), ctx, { filename: bundlePath });
   return { T: ctx.__test, I: ctx.CollieI18n, getEl, doc, copiedTexts, getFocused: () => focusedEl };
 }
 
@@ -783,15 +785,23 @@ for (const [bundleName, bundleSrc] of [["web/app.js", webAppSrc], ["docs/demo/ap
 
       // Topic 5 (same lastMentionAt as Topic 3 & 4, unstructured plain mention only): MUST rank #5
       { id: "r-plain", role: "user", text: "顺便提一下 wk-multi 的日志格式", at: "2026-12-04T09:30:00Z" },
-      { id: "r-plain-2", role: "collie", text: "收到，记下了", at: "2026-12-04T09:35:00Z", re: { entry: "r-plain", text: "顺便提一下 wk-multi 的日志格式" } },
+      { id: "r-plain-2", role: "collie", text: "收到，记下了", at: "2026-12-04T09:35:00Z", re: { entry: "r-plain", text: "日志格式" } },
 
       // Single-topic worker
       { id: "r-single", role: "user", text: "单话题需求评审", at: "2026-12-05T14:00:00Z" },
       { id: "r-single-2", role: "collie", text: "派给 wk-single", at: "2026-12-05T14:01:00Z", re: { entry: "r-single", worker: "wk-single", text: "单话题需求评审" } },
     ],
-    // Older windowed-out topic carried via sup.topics + duplicate of r-recent to verify dedup
     topics: [
-      { root_id: "r-recent", title: "重构缓存层（旧摘要）", workers: ["wk-multi"], latest_at: "2026-12-05T12:00:00Z", total_count: 2 },
+      { root_id: "r-match", latest_id: "r-match-2", topic: "多话题测试", total_count: 2, entry_ids: ["r-match", "r-match-2"], workers: ["wk-multi"],
+        worker_links: { "wk-multi": { entry_id: "r-match-2", topic_match: true, owns: true } } },
+      { root_id: "r-recent", latest_id: "r-recent-2", title: "重构缓存层", latest_at: "2026-12-05T12:00:00Z", total_count: 2, entry_ids: ["r-recent", "r-recent-2"], workers: ["wk-multi"] },
+      { root_id: "r-struct-big", latest_id: "r-struct-big-3", title: "修复构建脚本", total_count: 3, entry_ids: ["r-struct-big", "r-struct-big-2", "r-struct-big-3"], workers: ["wk-multi"],
+        worker_links: { "wk-multi": { entry_id: "r-struct-big-2", mention_at: "2026-12-04T09:30:00Z", structured: true } } },
+      { root_id: "r-struct-small", latest_id: "r-struct-small-2", title: "核对文档链接", total_count: 2, entry_ids: ["r-struct-small", "r-struct-small-2"], workers: ["wk-multi"],
+        worker_links: { "wk-multi": { entry_id: "r-struct-small-2", mention_at: "2026-12-04T09:30:00Z", structured: true } } },
+      { root_id: "r-plain", latest_id: "r-plain-2", title: "日志格式", latest_at: "2026-12-04T09:35:00Z", total_count: 2, entry_ids: ["r-plain", "r-plain-2"], workers: ["wk-multi"],
+        worker_links: { "wk-multi": { entry_id: "r-plain", mention_at: "2026-12-04T09:30:00Z" } } },
+      { root_id: "r-single", latest_id: "r-single-2", title: "单话题需求评审", total_count: 2, entry_ids: ["r-single", "r-single-2"], workers: ["wk-single"] },
       { root_id: "r-archive", title: "早期架构讨论", workers: ["wk-multi"], latest_at: "2026-11-28T09:00:00Z", total_count: 5 },
     ],
   });
@@ -811,7 +821,7 @@ for (const [bundleName, bundleSrc] of [["web/app.js", webAppSrc], ["docs/demo/ap
   assert.deepEqual(
     Array.from(multiInfo.threads.map((x) => x.rootId)),
     ["r-match", "r-recent", "r-struct-big", "r-struct-small", "r-plain", "r-archive"],
-    bundleName + ": linked topics follow exact priority order (topicMatch > lastMentionAt > structured > totalCount>=3 > latestAt) and dedup sup.topics",
+    bundleName + ": linked topics follow exact priority order (topicMatch > lastMentionAt > structured > totalCount>=3 > latestAt) from the server projection",
   );
   assert.equal(tMap.get("wk-single")?.threads?.length, 1, bundleName + ": single-topic worker collects 1 topic");
   assert.equal(tMap.has("wk-zero"), false, bundleName + ": zero-topic worker has no map entry");
@@ -938,7 +948,7 @@ for (const [bundleName, bundleSrc] of [["web/app.js", webAppSrc], ["docs/demo/ap
 
 console.log("worker drawer UX & friendly model mapping contracts ok (web + docs/demo)");
 `
-	out, err := runNodeTest(t, filepath.Join("..", ".."), script)
+	out, err := runTopicNodeScript(t, filepath.Join("..", ".."), script)
 	if err != nil {
 		t.Fatalf("worker drawer UX upgrade test failed: %v\n%s", err, string(out))
 	}

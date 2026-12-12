@@ -533,19 +533,17 @@
     if (!Array.isArray(batch) || !batch.length) return false;
     const byId = new Map();
     for (let i = 0; i < tdEntries.length; i++) if (tdEntries[i]?.id) byId.set(tdEntries[i].id, tdEntries[i]);
-    const prevSize = byId.size;
     for (let i = 0; i < batch.length; i++) if (batch[i]?.id) byId.set(batch[i].id, batch[i]);
-    if (byId.size === prevSize) return false;
     const merged = [...byId.values()].sort((a, b) => entryIdNum(a.id) - entryIdNum(b.id));
     if (merged.length > TD_CACHE_MAX) {
       const keepIds = new Set(batch.map((e) => e?.id).filter(Boolean));
-      const trimmed = [];
-      let drop = merged.length - TD_CACHE_MAX;
-      for (let i = 0; i < merged.length; i++) {
-        if (drop > 0 && !keepIds.has(merged[i].id)) { drop--; continue; }
-        trimmed.push(merged[i]);
-      }
-      tdEntries = trimmed.length > TD_CACHE_MAX ? trimmed.slice(trimmed.length - TD_CACHE_MAX) : trimmed;
+      // Pin the current fetch within the drawer cache, including long topics.
+      let drop = merged.length - Math.max(TD_CACHE_MAX, keepIds.size);
+      tdEntries = merged.filter((entry) => {
+        if (drop <= 0 || keepIds.has(entry.id)) return true;
+        drop--;
+        return false;
+      });
     } else {
       tdEntries = merged;
     }

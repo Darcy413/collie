@@ -1,8 +1,10 @@
 package collie
 
 import (
-	"encoding/binary"
-	"hash/maphash"
+	"context"
+	"database/sql"
+	"net/http"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -970,27 +972,49 @@ func (sp *Super) activeWaitingTimersViewLocked() []WaitingTimerView {
 	return out
 }
 
-// SuperTopicView carries lightweight metadata for chat:main topics that extend
-// before the truncated first-screen window (superView.Entries), so the web UI's
-// Notebook "Topics" tab and pending/unread dots stay complete even when the
-// first-screen entry window is tightened to 60 entries or older DOM is trimmed.
+// SuperTopicView is the conversation projection used by HTTP, SSE and the drawer.
 type SuperTopicView struct {
-	RootID              string     `json:"root_id"`
-	LatestID            string     `json:"latest_id"`
-	LatestAt            time.Time  `json:"latest_at,omitempty"`
-	LatestRole          string     `json:"latest_role,omitempty"`
-	Topic               string     `json:"topic,omitempty"`
-	Title               string     `json:"title,omitempty"`
-	Preview             string     `json:"preview,omitempty"`
-	TotalCount          int        `json:"total_count"`
-	ReplyCount          int        `json:"reply_count,omitempty"`
-	PendingIDs          []string   `json:"pending_ids,omitempty"`
-	PendingKind         string     `json:"pending_kind,omitempty"` // "opt" | "check"
-	Workers             []string   `json:"workers,omitempty"`
-	HasInPlace          bool       `json:"has_in_place,omitempty"`
-	RouterBusy          bool       `json:"router_busy,omitempty"`
-	HasWaitingTimer     bool       `json:"has_waiting_timer,omitempty"`
-	WaitingTimerNextRun *time.Time `json:"waiting_timer_next_run,omitempty"`
+	RootID              string                     `json:"root_id"`
+	LatestID            string                     `json:"latest_id"`
+	LatestAt            time.Time                  `json:"latest_at,omitempty"`
+	LatestRole          string                     `json:"latest_role,omitempty"`
+	Topic               string                     `json:"topic,omitempty"`
+	Title               string                     `json:"title,omitempty"`
+	Preview             string                     `json:"preview,omitempty"`
+	TotalCount          int                        `json:"total_count"`
+	ReplyCount          int                        `json:"reply_count,omitempty"`
+	PendingIDs          []string                   `json:"pending_ids,omitempty"`
+	PendingKind         string                     `json:"pending_kind,omitempty"` // "opt" | "check"
+	Workers             []string                   `json:"workers,omitempty"`
+	HasInPlace          bool                       `json:"has_in_place,omitempty"`
+	RouterBusy          bool                       `json:"router_busy,omitempty"`
+	HasWaitingTimer     bool                       `json:"has_waiting_timer,omitempty"`
+	WaitingTimerNextRun *time.Time                 `json:"waiting_timer_next_run,omitempty"`
+	Pinned              bool                       `json:"pinned"`
+	Unread              bool                       `json:"unread"` // relative to the shared main-chat cursor
+	EntryIDs            []string                   `json:"entry_ids,omitempty"`
+	ParentIDs           map[string]string          `json:"parent_ids,omitempty"`
+	WorkerReports       map[string]string          `json:"worker_reports,omitempty"`
+	WorkerLinks         map[string]topicWorkerLink `json:"worker_links,omitempty"`
+	ActiveWorkers       []string                   `json:"active_workers,omitempty"`
+	Stuck               bool                       `json:"stuck,omitempty"`
+	FocusID             string                     `json:"focus_id,omitempty"`
+	BranchCount         int                        `json:"branch_count,omitempty"`
+	FullTitle           string                     `json:"full_title,omitempty"`
+	PreviewRole         string                     `json:"preview_role,omitempty"`
+	MissingRoot         *Quote                     `json:"missing_root,omitempty"`
+	Progress            *topicProgress             `json:"progress,omitempty"`
+	fromTail            int
+}
+
+// A worker can be mentioned in several conversations. Only an owned link
+// can make a conversation active or connect it to a task file.
+type topicWorkerLink struct {
+	EntryID    string    `json:"entry_id"`
+	MentionAt  time.Time `json:"mention_at,omitzero"`
+	Structured bool      `json:"structured,omitempty"`
+	Owns       bool      `json:"owns,omitempty"`
+	TopicMatch bool      `json:"topic_match,omitempty"`
 }
 
 func peerThreadKeyGo(raw string) string {
@@ -1011,372 +1035,127 @@ func isIgnoredThreadWorkerName(name string) bool {
 		return true
 	}
 	switch strings.ToLower(name) {
-	case "you", "user", "system", "watchdog", "collie", "assistant", "router", "feishu", "lark", "github", "gitlab", "webhook", "timer", "cron", memGuardRef:
+	case "you", "你", "user", "system", "watchdog", "collie", "assistant", "router", "feishu", "lark", "github", "gitlab", "webhook", "timer", "定时", "cron", memGuardRef:
 		return true
 	}
 	return false
 }
 
-func topicEntrySummaryText(e *Entry, maxRunes int) string {
-	if e == nil {
-		return ""
-	}
-	txt := e.Text
-	if e.Role == "user" {
-		txt = humanText(txt)
-	}
-	return clip(pendingSummary(txt, nil), maxRunes)
+// Chat writes and worker changes advance dirtyGen. Transactional chat
+// deletion and retagging advance ChatRevision.
+type topicRevision struct {
+	dirty      uint64
+	chat       int
+	entryCount int // a successful flush may trim the window without a write
 }
 
-var superTopicsHashSeed = maphash.MakeSeed()
-
-// superTopicsCacheKey captures a verifiable fingerprint of every non-clock input
-// read by superTopicsLocked so the cached snapshot never needs scattered
-// invalidation hooks across mutation sites.
-type superTopicsCacheKey struct {
-	cutStart           int
-	entriesLen         int
-	firstEntryID       string
-	lastEntryID        string
-	entriesDigest      uint64
-	workersLen         int
-	workersSum         uint64
-	workersXor         uint64
-	pendingLen         int
-	pendingDigest      uint64
-	processingCount    int
-	processingSum      uint64
-	processingXor      uint64
-	waitingTimersCount int
-	waitingTimersSum   uint64
-	waitingTimersXor   uint64
-	pinnedTopicsLen    int
-	pinnedTopicsDigest uint64
-}
-
-// superTopicsCache stores the latest immutable []SuperTopicView computed from a
-// state snapshot along with the exact 24h active-window bounds [validAfter, validUntil]
-// within which advancing or rewinding now cannot change any topic's inclusion.
 type superTopicsCache struct {
-	valid         bool
-	key           superTopicsCacheKey
-	hasValidAfter bool
-	validAfter    time.Time // exclusive lower bound: !now.After(validAfter) invalidates
-	hasValidUntil bool
-	validUntil    time.Time // inclusive upper bound: now.After(validUntil) invalidates
-	views         []SuperTopicView
-	builds        uint64
+	revision topicRevision
+	groups   []SuperTopicView
+	builds   uint64
+	tasksSig string
+	tasks    []topicTaskRef
 }
 
-func (c *superTopicsCache) matches(key superTopicsCacheKey, now time.Time) bool {
-	if !c.valid || c.key != key {
-		return false
-	}
-	if c.hasValidUntil && now.After(c.validUntil) {
-		return false
-	}
-	if c.hasValidAfter && !now.After(c.validAfter) {
-		return false
-	}
-	return true
+func (sp *Super) topicRevisionLocked() topicRevision {
+	return topicRevision{sp.dirtyGen, sp.st.ChatRevision, len(sp.st.Entries)}
 }
 
-func mixHash64(x uint64) uint64 {
-	x += 0x9e3779b97f4a7c15
-	x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9
-	x = (x ^ (x >> 27)) * 0x94d049bb133111eb
-	return x ^ (x >> 31)
-}
-
-func superTopicsKey(st *State, cutStart int, pending []PendingItem, processingEntries map[string]bool) superTopicsCacheKey {
-	es := st.Entries
-	key := superTopicsCacheKey{
-		cutStart:   cutStart,
-		entriesLen: len(es),
-	}
-	if len(es) > 0 {
-		if first := es[0]; first != nil {
-			key.firstEntryID = first.ID
-		}
-		if last := es[len(es)-1]; last != nil {
-			key.lastEntryID = last.ID
-		}
-	}
-
-	var h maphash.Hash
-	h.SetSeed(superTopicsHashSeed)
-
-	// 1. Entries fingerprint in slice order covering every field read by superTopicsLocked.
-	//    Common Role ("user"|"collie"|"event") and Thread (""|"chat:main") values are packed
-	//    into the header byte so every entry takes minimal Write calls while remaining injective.
-	var ehdr [33]byte
-	var rhdr [16]byte
-	for _, e := range es {
-		if e == nil {
-			_ = h.WriteByte(0)
-			continue
-		}
-		flags := byte(0x80)
-		if e.InPlace {
-			flags |= 1
-		}
-		var sec uint64
-		var nsec uint32
-		var tzOff uint32
-		if !e.At.IsZero() {
-			flags |= 2
-			sec = uint64(e.At.Unix())
-			nsec = uint32(e.At.Nanosecond())
-			if e.At.Location() != time.UTC {
-				_, off := e.At.Zone()
-				tzOff = uint32(int32(off))
-			}
-		}
-		if e.Re != nil {
-			flags |= 4
-		}
-		roleCode := byte(0)
-		switch e.Role {
-		case "user":
-			roleCode = 1
-		case "collie":
-			roleCode = 2
-		case "event":
-			roleCode = 3
-		}
-		flags |= roleCode << 3
-		threadCode := byte(0)
-		switch e.Thread {
-		case "":
-			threadCode = 1
-		case mainThread:
-			threadCode = 2
-		}
-		flags |= threadCode << 5
-
-		ehdr[0] = flags
-		binary.LittleEndian.PutUint64(ehdr[1:9], sec)
-		binary.LittleEndian.PutUint32(ehdr[9:13], nsec)
-		binary.LittleEndian.PutUint32(ehdr[13:17], tzOff)
-		binary.LittleEndian.PutUint32(ehdr[17:21], uint32(len(e.ID)))
-		binary.LittleEndian.PutUint32(ehdr[21:25], uint32(len(e.Topic)))
-		binary.LittleEndian.PutUint32(ehdr[25:29], uint32(len(e.Ref)))
-		binary.LittleEndian.PutUint32(ehdr[29:33], uint32(len(e.Text)))
-		_, _ = h.Write(ehdr[:])
-		if e.ID != "" {
-			_, _ = h.WriteString(e.ID)
-		}
-		if roleCode == 0 {
-			var lb [4]byte
-			binary.LittleEndian.PutUint32(lb[:], uint32(len(e.Role)))
-			_, _ = h.Write(lb[:])
-			if e.Role != "" {
-				_, _ = h.WriteString(e.Role)
-			}
-		}
-		if threadCode == 0 {
-			var lb [4]byte
-			binary.LittleEndian.PutUint32(lb[:], uint32(len(e.Thread)))
-			_, _ = h.Write(lb[:])
-			_, _ = h.WriteString(e.Thread)
-		}
-		if e.Topic != "" {
-			_, _ = h.WriteString(e.Topic)
-		}
-		if e.Ref != "" {
-			_, _ = h.WriteString(e.Ref)
-		}
-		if e.Text != "" {
-			_, _ = h.WriteString(e.Text)
-		}
-		if e.Re != nil {
-			binary.LittleEndian.PutUint32(rhdr[0:4], uint32(len(e.Re.Entry)))
-			binary.LittleEndian.PutUint32(rhdr[4:8], uint32(len(e.Re.Worker)))
-			binary.LittleEndian.PutUint32(rhdr[8:12], uint32(len(e.Re.Who)))
-			binary.LittleEndian.PutUint32(rhdr[12:16], uint32(len(e.Re.Text)))
-			_, _ = h.Write(rhdr[:])
-			if e.Re.Entry != "" {
-				_, _ = h.WriteString(e.Re.Entry)
-			}
-			if e.Re.Worker != "" {
-				_, _ = h.WriteString(e.Re.Worker)
-			}
-			if e.Re.Who != "" {
-				_, _ = h.WriteString(e.Re.Who)
-			}
-			if e.Re.Text != "" {
-				_, _ = h.WriteString(e.Re.Text)
-			}
-		}
-	}
-	key.entriesDigest = h.Sum64()
-
-	// 2. Workers fingerprint (order-independent commutative digest over map entries).
-	var whdr [29]byte
-	for name, w := range st.Workers {
-		if w == nil {
-			continue
-		}
-		key.workersLen++
-		h.Reset()
-		var flags byte
-		if w.Ended {
-			flags |= 1
-		}
-		var sec uint64
-		var nsec uint32
-		if !w.CreatedAt.IsZero() {
-			flags |= 2
-			sec = uint64(w.CreatedAt.Unix())
-			nsec = uint32(w.CreatedAt.Nanosecond())
-		}
-		whdr[0] = flags
-		binary.LittleEndian.PutUint64(whdr[1:9], sec)
-		binary.LittleEndian.PutUint32(whdr[9:13], nsec)
-		binary.LittleEndian.PutUint32(whdr[13:17], uint32(len(name)))
-		binary.LittleEndian.PutUint32(whdr[17:21], uint32(len(w.Status)))
-		binary.LittleEndian.PutUint32(whdr[21:25], uint32(len(w.Topic)))
-		binary.LittleEndian.PutUint32(whdr[25:29], uint32(len(w.OriginEntry)))
-		_, _ = h.Write(whdr[:])
-		if name != "" {
-			_, _ = h.WriteString(name)
-		}
-		if w.Status != "" {
-			_, _ = h.WriteString(w.Status)
-		}
-		if w.Topic != "" {
-			_, _ = h.WriteString(w.Topic)
-		}
-		if w.OriginEntry != "" {
-			_, _ = h.WriteString(w.OriginEntry)
-		}
-		wh := h.Sum64()
-		key.workersSum += wh
-		key.workersXor ^= mixHash64(wh)
-	}
-
-	// 3. Pending items fingerprint covering every PendingItem field inspected below.
-	if len(pending) > 0 {
-		h.Reset()
-		var phdr [9]byte
-		for _, p := range pending {
-			if p.ID == "" {
-				continue
-			}
-			key.pendingLen++
-			var flags byte
-			if len(p.Options) > 0 {
-				flags |= 1
-			}
-			if p.Check {
-				flags |= 2
-			}
-			phdr[0] = flags
-			binary.LittleEndian.PutUint32(phdr[1:5], uint32(len(p.ID)))
-			binary.LittleEndian.PutUint32(phdr[5:9], uint32(len(p.Kind)))
-			_, _ = h.Write(phdr[:])
-			_, _ = h.WriteString(p.ID)
-			if p.Kind != "" {
-				_, _ = h.WriteString(p.Kind)
-			}
-		}
-		if key.pendingLen > 0 {
-			key.pendingDigest = h.Sum64()
-		}
-	}
-
-	// 4. Processing entries fingerprint (order-independent over active IDs).
-	for eid, active := range processingEntries {
-		if !active || eid == "" {
-			continue
-		}
-		key.processingCount++
-		ph := maphash.String(superTopicsHashSeed, eid)
-		key.processingSum += ph
-		key.processingXor ^= mixHash64(ph)
-	}
-
-	// 5. Active one-shot waiting timers fingerprint (order-independent over main-chat topic timers).
-	var thdr [20]byte
-	for _, t := range st.Timers {
-		if !isActiveOneShotTimer(t) || normalizeThreadID(t.Thread) != mainThread {
-			continue
-		}
-		tp := cleanTopic(t.Topic)
-		tk := normalizeTopicKey(tp)
-		if tp == "" || tk == "" {
-			continue
-		}
-		key.waitingTimersCount++
-		h.Reset()
-		var tzOff uint32
-		if t.NextRun.Location() != time.UTC {
-			_, off := t.NextRun.Zone()
-			tzOff = uint32(int32(off))
-		}
-		binary.LittleEndian.PutUint64(thdr[0:8], uint64(t.NextRun.Unix()))
-		binary.LittleEndian.PutUint32(thdr[8:12], uint32(t.NextRun.Nanosecond()))
-		binary.LittleEndian.PutUint32(thdr[12:16], tzOff)
-		binary.LittleEndian.PutUint32(thdr[16:20], uint32(len(tk)))
-		_, _ = h.Write(thdr[:])
-		_, _ = h.WriteString(tk)
-		th := h.Sum64()
-		key.waitingTimersSum += th
-		key.waitingTimersXor ^= mixHash64(th)
-	}
-
-	// 6. Pinned topics fingerprint covering normalized pinned_topics entries.
-	if len(st.PinnedTopics) > 0 {
-		h.Reset()
-		var pthdr [4]byte
-		for _, pt := range normalizePinnedTopics(st.PinnedTopics) {
-			key.pinnedTopicsLen++
-			binary.LittleEndian.PutUint32(pthdr[:], uint32(len(pt)))
-			_, _ = h.Write(pthdr[:])
-			_, _ = h.WriteString(pt)
-		}
-		if key.pinnedTopicsLen > 0 {
-			key.pinnedTopicsDigest = h.Sum64()
-		}
-	}
-
-	return key
-}
-
-// superTopicsLocked summarizes recent chat:main topics from sp.st.Entries that
-// have at least one message before cutStart (wholly off-window or split across
-// the window boundary). Caller holds sp.mu. Output is deterministically sorted
-// so SSE JSON diffing never produces spurious updates.
-func (sp *Super) superTopicsLocked(now time.Time, cutStart int, pending []PendingItem, processingEntries map[string]bool) []SuperTopicView {
-	return sp.superTopicsWithIndexLocked(now, cutStart, pending, processingEntries, superEntryIndex{})
-}
-
-func (sp *Super) superTopicsWithIndexLocked(now time.Time, cutStart int, pending []PendingItem, processingEntries map[string]bool, idx superEntryIndex) []SuperTopicView {
-	if sp == nil {
-		return nil
-	}
-	return sp.superTopicsForState(sp.st, now, cutStart, pending, processingEntries, idx)
-}
-
-func (sp *Super) superTopicsForState(st *State, now time.Time, cutStart int, pending []PendingItem, processingEntries map[string]bool, idx superEntryIndex) []SuperTopicView {
-	if st == nil || cutStart <= 0 || cutStart >= len(st.Entries) {
-		return nil
-	}
-	cacheKey := superTopicsKey(st, cutStart, pending, processingEntries)
+func (sp *Super) topicGroups(ctx context.Context, st *State, revision topicRevision, h historySnapshot) []SuperTopicView {
 	sp.topicsMu.Lock()
 	defer sp.topicsMu.Unlock()
-	if sp.topicsCache.matches(cacheKey, now) {
-		return sp.topicsCache.views
+	cache := &sp.topicsCache
+	if cache.builds != 0 && cache.revision == revision {
+		return cache.groups
 	}
+	entries, err := sp.topicWindowEntries(ctx, st, h)
+	groups := buildTopicGroups(entries, st.Workers)
+	if err == nil {
+		cache.revision, cache.groups = revision, groups
+		cache.builds++
+	}
+	return groups
+}
 
-	es := st.Entries
-	byID := idx.byID
-	idxByID := idx.idxByID
-	needIndex := byID == nil || idxByID == nil
-	if needIndex {
-		byID = make(map[string]*Entry, len(es))
-		idxByID = make(map[string]int, len(es))
+// Include cold roots and still-tracked decisions from legacy SQLite history.
+// Ordinary snapshots only walk references out of the working set.
+func (sp *Super) topicWindowEntries(ctx context.Context, st *State, h historySnapshot) ([]*Entry, error) {
+	entries := st.Entries
+	if sp.db == nil {
+		return entries, nil
 	}
+	roots := slices.Clone(st.PendingIDs)
+	for _, w := range st.Workers {
+		if w != nil && !w.Ended && !w.Stopped {
+			roots = append(roots, w.OriginEntry)
+		}
+	}
+	for _, e := range entries {
+		if !entryInThread(e, mainThread) {
+			continue
+		}
+		if e.Role == "event" {
+			if w := st.Workers[e.Ref]; w != nil {
+				roots = append(roots, w.OriginEntry)
+			}
+		}
+		if e.Re == nil {
+			continue
+		}
+		roots = append(roots, e.Re.Entry)
+		if w := st.Workers[e.Re.Worker]; w != nil {
+			roots = append(roots, w.OriginEntry)
+		}
+	}
+	seen := make(map[string]bool, len(entries))
+	for _, e := range entries {
+		if e != nil {
+			seen[e.ID] = true
+		}
+	}
+	var cold []*Entry
+	for depth := 0; len(roots) > 0 && depth < 64; depth++ {
+		if err := h.loadEntries(ctx, sp.db, roots, st.offWindowAcks); err != nil {
+			return entries, err
+		}
+		var next []string
+		for _, id := range roots {
+			e := h.entries[id]
+			if seen[id] || e == nil || !entryInThread(e, mainThread) {
+				continue
+			}
+			seen[id] = true
+			cold = append(cold, e)
+			if e.Re != nil {
+				next = append(next, e.Re.Entry)
+				if w := st.Workers[e.Re.Worker]; w != nil {
+					next = append(next, w.OriginEntry)
+				}
+			}
+			if e.Role == "event" {
+				if w := st.Workers[e.Ref]; w != nil {
+					next = append(next, w.OriginEntry)
+				}
+			}
+		}
+		roots = next
+	}
+	if len(cold) > 0 {
+		entries = slices.Concat(cold, entries)
+		sort.SliceStable(entries, func(i, j int) bool {
+			a, b := entries[i], entries[j]
+			if a == nil || b == nil {
+				return a == nil && b != nil
+			}
+			return idNum(a.ID) < idNum(b.ID)
+		})
+	}
+	return entries, nil
+}
+
+func buildTopicGroups(es []*Entry, workers map[string]*Worker) []SuperTopicView {
+	byID := make(map[string]*Entry, len(es))
+	idxByID := make(map[string]int, len(es))
 	knownWorkers := map[string]bool{}
 	addKnownWorker := func(raw string) {
 		name := strings.TrimSpace(raw)
@@ -1386,14 +1165,12 @@ func (sp *Super) superTopicsForState(st *State, now time.Time, cutStart int, pen
 	}
 
 	// Deterministic worker ordering for tie-breaking when two workers share OriginEntry.
-	workerNames := make([]string, 0, len(st.Workers))
-	for name := range st.Workers {
+	workerNames := make([]string, 0, len(workers))
+	for name := range workers {
 		workerNames = append(workerNames, name)
 	}
 	sort.Strings(workerNames)
 
-	activeWorkers := map[string]bool{}
-	waitingTimersByTopic := activeWaitingTimersByTopic(st)
 	workerTopicByName := map[string]string{}
 	workerOriginByName := map[string]string{}
 	type originTopicMeta struct {
@@ -1406,14 +1183,11 @@ func (sp *Super) superTopicsForState(st *State, now time.Time, cutStart int, pen
 	workersByTopic := map[string][]string{}
 	workersByOrigin := map[string][]string{}
 	for _, name := range workerNames {
-		w := st.Workers[name]
-		if w == nil {
+		w := workers[name]
+		if w == nil || isIgnoredThreadWorkerName(name) {
 			continue
 		}
 		addKnownWorker(name)
-		if !w.Ended {
-			activeWorkers[name] = true
-		}
 		wt := cleanTopic(w.Topic)
 		if wt != "" {
 			workerTopicByName[name] = wt
@@ -1425,11 +1199,12 @@ func (sp *Super) superTopicsForState(st *State, now time.Time, cutStart int, pen
 			workerOriginByName[name] = wo
 			workersByOrigin[wo] = append(workersByOrigin[wo], name)
 			if wt != "" {
+				ended := w.Ended || w.Stopped
 				prev, ok := workerTopicByOrigin[wo]
-				better := !ok || (prev.ended && !w.Ended) ||
-					(prev.ended == w.Ended && (w.CreatedAt.After(prev.createdAt) || (w.CreatedAt.Equal(prev.createdAt) && name < prev.name)))
+				better := !ok || (prev.ended && !ended) ||
+					(prev.ended == ended && (w.CreatedAt.After(prev.createdAt) || (w.CreatedAt.Equal(prev.createdAt) && name < prev.name)))
 				if better {
-					workerTopicByOrigin[wo] = originTopicMeta{topic: wt, ended: w.Ended, createdAt: w.CreatedAt, name: name}
+					workerTopicByOrigin[wo] = originTopicMeta{topic: wt, ended: w.Ended || w.Stopped, createdAt: w.CreatedAt, name: name}
 				}
 			}
 		}
@@ -1437,13 +1212,11 @@ func (sp *Super) superTopicsForState(st *State, now time.Time, cutStart int, pen
 
 	eventsByReEntry := map[string][]*Entry{}
 	for i, e := range es {
-		if e == nil || e.ID == "" {
+		if !entryInThread(e, mainThread) {
 			continue
 		}
-		if needIndex {
-			byID[e.ID] = e
-			idxByID[e.ID] = i
-		}
+		byID[e.ID] = e
+		idxByID[e.ID] = i
 		if e.Role == "event" {
 			addKnownWorker(e.Ref)
 			if e.Re != nil && e.Re.Entry != "" {
@@ -1454,12 +1227,7 @@ func (sp *Super) superTopicsForState(st *State, now time.Time, cutStart int, pen
 		}
 	}
 
-	pendingByID := make(map[string]PendingItem, len(pending))
-	for _, p := range pending {
-		if p.ID != "" {
-			pendingByID[p.ID] = p
-		}
-	}
+	lookupEntry := func(id string) *Entry { return byID[id] }
 
 	replyQuoteWorker := func(m *Entry) string {
 		if m == nil || m.Role != "collie" || m.Re == nil {
@@ -1529,7 +1297,7 @@ func (sp *Super) superTopicsForState(st *State, now time.Time, cutStart int, pen
 		return ""
 	}
 
-	missingRootText := map[string]string{}
+	missingRoots := map[string]*Quote{}
 	mergedRoot := map[string]string{}
 	workerReportOf := map[string]string{}
 	originRootByWorker := map[string]string{}
@@ -1544,6 +1312,10 @@ func (sp *Super) superTopicsForState(st *State, now time.Time, cutStart int, pen
 		seen := map[string]bool{}
 		for curID != "" && !seen[curID] {
 			seen[curID] = true
+			if r, ok := resolvedCache[curID]; ok {
+				curID = r
+				break
+			}
 			if mr, ok := mergedRoot[curID]; ok {
 				curID = mr
 				continue
@@ -1557,8 +1329,10 @@ func (sp *Super) superTopicsForState(st *State, now time.Time, cutStart int, pen
 				break
 			}
 			if byID[pid] == nil {
-				if _, ok := missingRootText[pid]; !ok && cur.Re != nil {
-					missingRootText[pid] = cur.Re.Text
+				if missingRoots[pid] == nil && cur.Re != nil {
+					quote := *cur.Re
+					quote.Text = clip(quote.Text, 300)
+					missingRoots[pid] = &quote
 				}
 			}
 			curID = pid
@@ -1582,18 +1356,12 @@ func (sp *Super) superTopicsForState(st *State, now time.Time, cutStart int, pen
 		}
 	}
 
-	type baseGroup struct {
-		rootID string
-		list   []*Entry
-	}
-	baseOrder := []string{}
-	baseGroups := map[string]*baseGroup{}
+	var baseOrder []string
+	baseGroups := map[string][]*Entry{}
 
+	workerMentions := make(map[string][]string)
 	for _, m := range es {
-		if m == nil || m.ID == "" || (m.Role != "user" && m.Role != "collie") {
-			continue
-		}
-		if m.Thread != "" && m.Thread != mainThread {
+		if !entryInThread(m, mainThread) || (m.Role != "user" && m.Role != "collie") {
 			continue
 		}
 		directPid := parentOf(m)
@@ -1601,24 +1369,22 @@ func (sp *Super) superTopicsForState(st *State, now time.Time, cutStart int, pen
 		if directPid == "" {
 			repW = replyQuoteWorker(m)
 		}
+		currentWorker := repW
+		if w := workers[repW]; w != nil && workerStartedAfterEvent(w, quotedWorkerEventAt(m.Re, m.At, lookupEntry), lookupEntry) {
+			currentWorker = ""
+		}
 		if repW != "" {
 			workerReportOf[m.ID] = repW
 		}
 		peerTh := peerThreadOf(m)
 		var r string
-		if repW != "" {
-			existingOrigin := originRootByWorker[repW]
-			if existingOrigin == "" {
-				if origID := workerOriginByName[repW]; origID != "" {
-					if origEntry := byID[origID]; origEntry != nil && (origEntry.Role == "user" || origEntry.Role == "collie") {
-						wTk := normalizeTopicKey(workerTopicByName[repW])
-						origTk := normalizeTopicKey(origEntry.Topic)
-						if wTk == "" || origTk == "" || wTk == origTk {
-							existingOrigin = resolveRoot(origEntry.ID)
-							originRootByWorker[repW] = existingOrigin
-						}
-					}
-				}
+		if currentWorker != "" {
+			origID := workerOriginByName[repW]
+			var existingOrigin string
+			if origEntry := byID[origID]; pinnableEntry(origEntry) && origID != m.ID && !topicsConflict(workerTopicByName[repW], origEntry.Topic) {
+				existingOrigin = resolveRoot(origID)
+			} else {
+				existingOrigin = originRootByWorker[repW]
 			}
 			if existingOrigin != "" {
 				r = existingOrigin
@@ -1647,26 +1413,39 @@ func (sp *Super) superTopicsForState(st *State, now time.Time, cutStart int, pen
 		}
 		mTopicKey := normalizeTopicKey(m.Topic)
 		recordOrigin(m.Ref, r, mTopicKey)
-		if m.Re != nil {
+		if m.Re != nil && (repW == "" || currentWorker != "") {
 			recordOrigin(m.Re.Worker, r, mTopicKey)
 		}
-		grp, ok := baseGroups[r]
-		if !ok {
-			grp = &baseGroup{rootID: r}
-			baseGroups[r] = grp
+		// Older dispatch receipts may have only a worker name in the prose.
+		if len(workers) > 0 && m.Text != "" {
+			body := m.Text
+			if m.Role == "user" {
+				body = humanText(body)
+			}
+			for _, name := range topicWorkerTokens(body) {
+				w := workers[name]
+				if w == nil || workerStartedAfterEvent(w, m.At, lookupEntry) {
+					continue
+				}
+				workerMentions[m.ID] = append(workerMentions[m.ID], name)
+				if workerOriginByName[name] == "" && !topicsConflict(workerTopicByName[name], m.Topic) {
+					recordOrigin(name, r, mTopicKey)
+				}
+			}
+		}
+		if len(baseGroups[r]) == 0 {
 			baseOrder = append(baseOrder, r)
 		}
-		grp.list = append(grp.list, m)
+		baseGroups[r] = append(baseGroups[r], m)
 	}
 
 	type finalGroup struct {
-		rootID          string
-		list            []*Entry
-		topic           string
-		topicKey        string
-		missingRoot     bool
-		missingRootText string
-		hasDirectTopic  bool
+		rootID         string
+		list           []*Entry
+		topic          string
+		topicKey       string
+		missingRoot    *Quote
+		hasDirectTopic bool
 	}
 	var finalGroups []*finalGroup
 	topicGroupByKey := map[string]*finalGroup{}
@@ -1676,6 +1455,9 @@ func (sp *Super) superTopicsForState(st *State, now time.Time, cutStart int, pen
 			return direct
 		}
 		if repW := workerReportOf[m.ID]; repW != "" {
+			if w := workers[repW]; w != nil && workerStartedAfterEvent(w, quotedWorkerEventAt(m.Re, m.At, lookupEntry), lookupEntry) {
+				return ""
+			}
 			if wt := workerTopicByName[repW]; wt != "" {
 				return wt
 			}
@@ -1684,8 +1466,7 @@ func (sp *Super) superTopicsForState(st *State, now time.Time, cutStart int, pen
 	}
 
 	for _, baseRootID := range baseOrder {
-		grp := baseGroups[baseRootID]
-		list := grp.list
+		list := baseGroups[baseRootID]
 		chainFirstTopic := ""
 		type directHit struct {
 			tp       string
@@ -1719,13 +1500,12 @@ func (sp *Super) superTopicsForState(st *State, now time.Time, cutStart int, pen
 				}
 			}
 		}
-		mrText, hasMR := missingRootText[baseRootID]
+		missingRoot := missingRoots[baseRootID]
 		if chainFirstTopic == "" {
 			finalGroups = append(finalGroups, &finalGroup{
-				rootID:          baseRootID,
-				list:            list,
-				missingRoot:     hasMR,
-				missingRootText: mrText,
+				rootID:      baseRootID,
+				list:        list,
+				missingRoot: missingRoot,
 			})
 			continue
 		}
@@ -1776,24 +1556,21 @@ func (sp *Super) superTopicsForState(st *State, now time.Time, cutStart int, pen
 		}
 		for _, tk := range partOrder {
 			part := partsByTk[tk]
-			coversBase := len(part.list) == len(list) || part.list[0].ID == baseRootID || (hasMR && part.list[0] == list[0])
+			coversBase := len(part.list) == len(list) || part.list[0].ID == baseRootID || (missingRoot != nil && part.list[0] == list[0])
 			candRootID := part.list[0].ID
-			candMR := false
-			candMRText := ""
+			var candMR *Quote
 			if coversBase {
 				candRootID = baseRootID
-				candMR = hasMR
-				candMRText = mrText
+				candMR = missingRoot
 			}
 			if tg, exists := topicGroupByKey[tk]; !exists {
 				tg = &finalGroup{
-					rootID:          candRootID,
-					list:            append([]*Entry(nil), part.list...),
-					topic:           part.display,
-					topicKey:        tk,
-					missingRoot:     candMR,
-					missingRootText: candMRText,
-					hasDirectTopic:  part.isDirect,
+					rootID:         candRootID,
+					list:           append([]*Entry(nil), part.list...),
+					topic:          part.display,
+					topicKey:       tk,
+					missingRoot:    candMR,
+					hasDirectTopic: part.isDirect,
 				}
 				topicGroupByKey[tk] = tg
 				finalGroups = append(finalGroups, tg)
@@ -1814,301 +1591,469 @@ func (sp *Super) superTopicsForState(st *State, now time.Time, cutStart int, pen
 		}
 	}
 
-	const (
-		superTopicsMax      = 30
-		superTopicsMinTail  = 200
-		superTopicsWindow24 = 24 * time.Hour
-	)
-	old200Floor := len(es) - superTopicsMinTail
-	if old200Floor < 0 {
-		old200Floor = 0
-	}
-
-	type scoredTopic struct {
-		view      SuperTopicView
-		tier      int
-		latestAt  time.Time
-		latestNum int64
-		pinned    bool
-	}
-	pinnedTopics := normalizePinnedTopics(st.PinnedTopics)
-	var out []scoredTopic
-	var (
-		hasValidAfter bool
-		validAfter    time.Time
-		hasValidUntil bool
-		validUntil    time.Time
-	)
-
+	groups := make([]SuperTopicView, 0, len(finalGroups))
 	for _, g := range finalGroups {
-		if len(g.list) == 0 {
-			continue
-		}
-		firstIdx := idxByID[g.list[0].ID]
-		// Topics completely inside v.Entries are natively constructed by the frontend.
-		if firstIdx >= cutStart {
-			continue
-		}
 		latest := g.list[len(g.list)-1]
-		latestIdx := idxByID[latest.ID]
-
-		var pendingIDs []string
-		pendingKind := ""
-		hasInPlace := false
-		hasRouterBusy := processingEntries[g.rootID]
-		wSet := map[string]bool{}
-		addW := func(name string) {
+		root := byID[g.rootID]
+		total := len(g.list)
+		if g.missingRoot != nil {
+			total++
+		}
+		v := SuperTopicView{
+			RootID: g.rootID, Topic: g.topic,
+			LatestID: latest.ID, LatestAt: latest.At, LatestRole: latest.Role,
+			TotalCount: total, ReplyCount: total - 1, MissingRoot: g.missingRoot,
+			fromTail: len(es) - idxByID[latest.ID],
+		}
+		v.Title, v.FullTitle, v.Preview = topicSummaries(g.topic, root, g.missingRoot, g.list[0], latest)
+		if v.FullTitle == v.Title {
+			v.FullTitle = ""
+		}
+		addWorker := func(name, focus string, at time.Time, structured bool) {
 			name = strings.TrimSpace(name)
-			if !isIgnoredThreadWorkerName(name) && st.Workers[name] != nil {
-				wSet[name] = true
+			w := workers[name]
+			if w == nil || isIgnoredThreadWorkerName(name) || workerStartedAfterEvent(w, at, lookupEntry) {
+				return
+			}
+			if v.WorkerLinks == nil {
+				v.WorkerLinks = map[string]topicWorkerLink{}
+			}
+			link, exists := v.WorkerLinks[name]
+			if !exists {
+				v.Workers = append(v.Workers, name)
+				key := normalizeTopicKey(w.Topic)
+				link.Owns = key == "" || key == g.topicKey
+				link.TopicMatch = key != "" && key == g.topicKey
+			}
+			if link.EntryID == "" || (!at.IsZero() && idxByID[focus] > idxByID[link.EntryID]) {
+				link.EntryID = focus
+			}
+			if at.After(link.MentionAt) {
+				link.MentionAt = at
+			}
+			link.Structured = link.Structured || structured
+			v.WorkerLinks[name] = link
+		}
+		for i, e := range g.list {
+			v.EntryIDs = append(v.EntryIDs, e.ID)
+			v.HasInPlace = v.HasInPlace || e.InPlace
+			if pid := parentOf(e); pid != "" {
+				if v.ParentIDs == nil {
+					v.ParentIDs = map[string]string{}
+				}
+				v.ParentIDs[e.ID] = pid
+				if i > 0 && pid != g.list[i-1].ID {
+					v.BranchCount++
+				}
+			}
+			if wn := workerReportOf[e.ID]; wn != "" {
+				if v.WorkerReports == nil {
+					v.WorkerReports = map[string]string{}
+				}
+				v.WorkerReports[e.ID] = wn
+			}
+			addWorker(e.Ref, e.ID, e.At, true)
+			if e.Re != nil {
+				addWorker(e.Re.Worker, e.ID, quotedWorkerEventAt(e.Re, e.At, lookupEntry), true)
+				if target := byID[e.Re.Entry]; target != nil && target.Role == "event" {
+					addWorker(target.Ref, e.ID, target.At, true)
+				}
+			}
+			for _, name := range workerMentions[e.ID] {
+				addWorker(name, e.ID, e.At, false)
 			}
 		}
-		nodeIDs := make(map[string]bool, len(g.list)+1)
-		if g.rootID != "" {
-			nodeIDs[g.rootID] = true
+		for _, id := range append([]string{g.rootID}, v.EntryIDs...) {
+			for _, ev := range eventsByReEntry[id] {
+				addWorker(ev.Ref, id, ev.At, true)
+			}
+			for _, wn := range workersByOrigin[id] {
+				if tk := normalizeTopicKey(workerTopicByName[wn]); tk == "" || tk == g.topicKey {
+					addWorker(wn, id, time.Time{}, true)
+				}
+			}
 		}
-		for _, m := range g.list {
-			nodeIDs[m.ID] = true
-			if processingEntries[m.ID] {
-				hasRouterBusy = true
+		for _, wn := range workersByTopic[g.topicKey] {
+			addWorker(wn, latest.ID, time.Time{}, true)
+		}
+		sort.Strings(v.Workers)
+		groups = append(groups, v)
+	}
+	return groups
+}
+
+var (
+	topicWorkerPath  = regexp.MustCompile(`(?:https?://|[~/][^\s]*/)[^\s]+`)
+	topicSentenceEnd = regexp.MustCompile(`[。！？!?]|\.(?:\s|$)`)
+	topicAck         = regexp.MustCompile(`(?i)^(?:好[的呀啊]?|收到[了啦]?|明白[了啦]?|了解了?|搞定了?|可以|谢谢|嗯+|ok(?:ay)?|got it|thanks|done|sure)(?:[，。！？、：,.!? :]\s*|$)`)
+	topicWorkerTitle = regexp.MustCompile(`^[a-z][a-z0-9]*(?:[-_][a-z0-9]+)+(?:\s*（([^）]+)）|\s*\(([^)]+)\))\s*[:：\-—· ]*(.*)$`)
+	topicTableRow    = regexp.MustCompile(`^\s*\|.*\|\s*$`)
+	topicPreviewPath = regexp.MustCompile(`(?:~?/|(?:[\w.-]+/){2,})(?:[\w.-]+/)+([\w.-]+)(?::\d+(?:-\d+)?)?`)
+	topicPreviewWord = regexp.MustCompile(`[\p{L}\p{N}]`)
+)
+
+func topicWorkerTokens(text string) []string {
+	text = pendingFenceRe.ReplaceAllString(text, " ")
+	text = pendingLinkRe.ReplaceAllString(text, "$1")
+	text = topicWorkerPath.ReplaceAllString(text, " ")
+	return nbWordBoundRe.Split(text, -1)
+}
+
+func topicSummaries(topic string, root *Entry, missing *Quote, first, latest *Entry) (title, full, preview string) {
+	if topic != "" {
+		title, full = topic, topic
+	} else {
+		if root == nil {
+			root = first
+		}
+		body := root.Text
+		if root.Role == "user" {
+			body = humanText(body)
+		}
+		if missing != nil && missing.Text != "" {
+			body = missing.Text
+		}
+		// Prefer the first substantive line or clause for an unnamed topic.
+		body = pendingFenceRe.ReplaceAllString(body, "\n")
+		full = clip(pendingSummary(body, nil), 120)
+		for _, line := range strings.Split(body, "\n") {
+			line = pendingSummary(line, nil)
+			if line == "" {
+				continue
 			}
-			if m.InPlace {
-				hasInPlace = true
+			title = strings.TrimSpace(topicAck.ReplaceAllString(line, ""))
+			if title != "" {
+				break
 			}
-			if p, ok := pendingByID[m.ID]; ok {
-				pendingIDs = append(pendingIDs, m.ID)
-				if p.Kind == "opt" || len(p.Options) > 0 {
-					pendingKind = "opt"
-				} else if p.Kind == "check" || p.Check {
-					if pendingKind != "opt" {
-						pendingKind = "check"
+		}
+		if title == "" {
+			title = full
+		}
+		if m := topicWorkerTitle.FindStringSubmatch(title); len(m) != 0 {
+			title = firstNonEmpty(m[1], m[2])
+			if rest := strings.TrimSpace(topicSentenceEnd.Split(m[3], 2)[0]); rest != "" {
+				title += " · " + rest
+			}
+		} else if clause := topicSentenceEnd.Split(title, 2)[0]; len([]rune(clause)) > 4 {
+			title = clause
+		}
+		title = clipRunes(title, 48)
+	}
+	if latest != root || topic != "" || latest.Check || len(latest.Options) > 0 {
+		body := latest.Text
+		if latest.Role == "user" {
+			body = humanText(body)
+		}
+		body = pendingFenceRe.ReplaceAllString(body, "\n")
+		lines := strings.Split(body, "\n")
+		for i, line := range lines {
+			if topicTableRow.MatchString(line) {
+				lines[i] = ""
+			}
+		}
+		body = pendingLinkRe.ReplaceAllString(strings.Join(lines, "\n"), "$1")
+		body = nbURLStripRe.ReplaceAllString(body, " ")
+		body = topicPreviewPath.ReplaceAllString(body, "$1")
+		if topicPreviewWord.MatchString(body) {
+			preview = clip(pendingSummary(body, nil), 100)
+			withoutAck := normalizeDedupKey(topicAck.ReplaceAllString(preview, ""))
+			if withoutAck != "" && (withoutAck == normalizeDedupKey(title) || withoutAck == normalizeDedupKey(full)) {
+				preview = ""
+			}
+		}
+	}
+	return title, full, preview
+}
+
+type topicProgress struct {
+	TaskID string `json:"task_id"`
+	Done   int    `json:"done"`
+	Doing  int    `json:"doing,omitempty"`
+	Total  int    `json:"total"`
+}
+
+type topicTaskRef struct {
+	topic, title string
+	entries      []string
+	triggers     []string
+	workers      []string
+	progress     topicProgress
+}
+
+func (sp *Super) topicTaskRefs(sig string) []topicTaskRef {
+	sp.topicsMu.Lock()
+	defer sp.topicsMu.Unlock()
+	cache := &sp.topicsCache
+	if sig == "" {
+		cache.tasksSig, cache.tasks = "", nil
+		return nil
+	}
+	if cache.tasksSig != sig {
+		var refs []topicTaskRef
+		for _, file := range readNotebookTaskFiles(sp.memDir()) {
+			task := file.parsed
+			if task.ProgressTotal == 0 || strings.HasPrefix(file.base, ".") {
+				continue
+			}
+			ref := topicTaskRef{
+				topic: normalizeTopicKey(task.TopicHint), title: normalizeTopicKey(task.Title),
+				entries: task.EntryRefs, triggers: task.TriggerRefs,
+				progress: topicProgress{file.stem, task.ProgressDone, task.ProgressInProgress, task.ProgressTotal},
+			}
+			// Save whole tokens so task links can reflect a worker added later.
+			ref.workers = nbWordBoundRe.Split(file.stem+" "+file.text, -1)
+			refs = append(refs, ref)
+		}
+		// An edit racing the read is retried on the next snapshot.
+		if memoryTasksDirSig(sp.memDir()) == sig {
+			cache.tasksSig, cache.tasks = sig, refs
+		}
+		return refs
+	}
+	return cache.tasks
+}
+
+func (sp *Super) topicTaskProgress(ctx context.Context, tasks []topicTaskRef, groups []SuperTopicView, h historySnapshot) map[string]*topicProgress {
+	if len(tasks) == 0 {
+		return nil
+	}
+	byTopic, byTitle, byEntry, byWorker := map[string]string{}, map[string]string{}, map[string]string{}, map[string]string{}
+	index := func(m map[string]string, key, root string) {
+		if key == "" {
+			return
+		}
+		if old, found := m[key]; !found {
+			m[key] = root
+		} else if old != root {
+			m[key] = ""
+		}
+	}
+	for _, g := range groups {
+		if g.Topic == "" && g.TotalCount < 2 {
+			continue
+		}
+		index(byTopic, normalizeTopicKey(g.Topic), g.RootID)
+		index(byTitle, normalizeTopicKey(g.Title), g.RootID)
+		for _, id := range g.EntryIDs {
+			index(byEntry, id, g.RootID)
+		}
+		index(byEntry, g.RootID, g.RootID)
+		for name, link := range g.WorkerLinks {
+			if link.Owns {
+				index(byWorker, name, g.RootID)
+			}
+		}
+	}
+	var triggerIDs []string
+	for _, task := range tasks {
+		triggerIDs = append(triggerIDs, task.triggers...)
+	}
+	_ = h.loadTriggers(ctx, sp.db, triggerIDs)
+	progress := map[string]*topicProgress{}
+	for _, task := range tasks {
+		root := byTopic[task.topic]
+		if task.topic == "" {
+			link := func(matches map[string]string, keys []string) string {
+				var linked string
+				for _, key := range keys {
+					if target := matches[key]; target != "" {
+						if linked != "" && linked != target {
+							return ""
+						}
+						linked = target
 					}
 				}
+				return linked
 			}
-			addW(m.Ref)
-			if m.Re != nil {
-				addW(m.Re.Worker)
-				if target := byID[m.Re.Entry]; target != nil && target.Role == "event" {
-					addW(target.Ref)
+			entries := slices.Clone(task.entries)
+			for _, tid := range task.triggers {
+				if tr := h.triggers[tid]; tr != nil && normalizeThreadID(tr.Thread) == mainThread {
+					entries = append(entries, firstNonEmpty(tr.Entry, chatTriggerEntryID(tr)))
 				}
 			}
+			root = firstNonEmpty(link(byEntry, entries), link(byWorker, task.workers), byTopic[task.title], byTitle[task.title])
 		}
-		if g.topicKey != "" {
-			for _, wn := range workersByTopic[g.topicKey] {
-				addW(wn)
-			}
+		if root == "" {
+			continue
 		}
-		for nid := range nodeIDs {
-			for _, wn := range workersByOrigin[nid] {
-				wTk := normalizeTopicKey(workerTopicByName[wn])
-				if wTk != "" && wTk != g.topicKey {
-					continue
-				}
-				addW(wn)
-			}
-			for _, ev := range eventsByReEntry[nid] {
-				addW(ev.Ref)
-			}
+		if p := progress[root]; p != nil {
+			p.Done += task.progress.Done
+			p.Doing += task.progress.Doing
+			p.Total += task.progress.Total
+		} else {
+			p := task.progress
+			progress[root] = &p
 		}
+	}
+	return progress
+}
 
-		hasActiveWorker := false
-		var workers []string
-		for wn := range wSet {
-			workers = append(workers, wn)
-			if activeWorkers[wn] {
-				// Iron law: a worker with explicit Topic only makes its OWN topic active,
-				// never promoting another topic where it was merely mentioned.
-				if wTk := normalizeTopicKey(workerTopicByName[wn]); wTk == "" || wTk == g.topicKey {
-					hasActiveWorker = true
-				}
-			}
-		}
-		sort.Strings(workers)
+const (
+	superTopicsMinTail = 200
+	superTopicsWindow  = 24 * time.Hour
+)
 
-		hasWaitingTimer := false
-		var waitingTimerNextRun *time.Time
-		if g.topicKey != "" {
-			if wt, ok := waitingTimersByTopic[g.topicKey]; ok {
-				hasWaitingTimer = true
-				if !wt.NextRun.IsZero() {
-					nr := wt.NextRun
-					waitingTimerNextRun = &nr
+func projectTopics(groups []SuperTopicView, now time.Time, st *State, pending []PendingItem, processing map[string]bool, activity map[string]string, progress map[string]*topicProgress) (topics, threads []SuperTopicView) {
+	pendingByID := make(map[string]PendingItem, len(pending))
+	for _, p := range pending {
+		pendingByID[p.ID] = p
+	}
+	timerByTopic := activeWaitingTimersByTopic(st)
+	pins := normalizePinnedTopics(st.PinnedTopics)
+	read := idNum(st.LastReadEntryID)
+	for _, g := range groups {
+		tk := normalizeTopicKey(g.Topic)
+		g.Progress = progress[g.RootID]
+		g.Pinned = slices.ContainsFunc(pins, func(pin string) bool {
+			return strings.EqualFold(pin, g.RootID) || strings.EqualFold(pin, firstNonEmpty(g.Topic, g.Title))
+		})
+		if timer, ok := timerByTopic[tk]; ok {
+			g.HasWaitingTimer = true
+			g.WaitingTimerNextRun = &timer.NextRun
+		}
+		g.RouterBusy = processing[g.RootID]
+		g.FocusID = g.LatestID
+		for _, id := range g.EntryIDs {
+			g.RouterBusy = g.RouterBusy || processing[id]
+			if p, ok := pendingByID[id]; ok {
+				g.PendingIDs = append(g.PendingIDs, id)
+				kind := "check"
+				if p.Kind == "opt" || len(p.Options) > 0 {
+					kind = "opt"
+				}
+				if kind == "opt" || g.PendingKind != "opt" {
+					g.PendingKind, g.FocusID = kind, id
 				}
 			}
 		}
+		if g.PendingKind != "" && g.FocusID != g.LatestID {
+			g.Preview, g.PreviewRole = clip(pendingByID[g.FocusID].Summary, 100), "collie"
+		}
+		for _, name := range g.Workers {
+			link := g.WorkerLinks[name]
+			if !link.Owns {
+				continue
+			}
+			switch activity[name] {
+			case workerStatusBlocked, workerStatusError:
+				if !g.Stuck {
+					g.Stuck, g.FocusID = true, link.EntryID
+				}
+				g.ActiveWorkers = append(g.ActiveWorkers, name)
+			case workerStatusWorking, workerStatusStarting, workerStatusWaiting, workerStatusRetrying:
+				g.ActiveWorkers = append(g.ActiveWorkers, name)
+			}
+		}
+		g.Unread = g.LatestRole == "collie" && read > 0 && idNum(g.LatestID) > read
+		conversation := g.TotalCount > 1 || g.Topic != ""
+		active := g.Pinned || (g.RouterBusy && conversation) || g.HasWaitingTimer || len(g.ActiveWorkers) > 0 || g.PendingKind != "" || g.Progress != nil
+		// Keep the historical 24h / recent 200 bounds for quiet notebook rows.
+		inWindow := g.fromTail <= superTopicsMinTail || (!g.LatestAt.IsZero() && now.Sub(g.LatestAt) <= superTopicsWindow)
+		visible := active || (inWindow && (g.TotalCount >= 3 || g.Topic != "" || g.LatestRole == "collie"))
+		if !visible {
+			if conversation || len(g.Workers) > 0 {
+				threads = append(threads, g)
+			}
+			continue
+		}
+		topics = append(topics, g)
+	}
+	sort.SliceStable(topics, func(i, j int) bool {
+		a, b := topics[i], topics[j]
+		if a.Pinned != b.Pinned {
+			return a.Pinned
+		}
+		if !a.LatestAt.Equal(b.LatestAt) {
+			return a.LatestAt.After(b.LatestAt)
+		}
+		return idNum(a.LatestID) > idNum(b.LatestID)
+	})
+	return topics, threads
+}
 
-		totalCount := len(g.list)
-		if g.missingRoot {
-			totalCount++
+// superTopicView opens a conversation outside the snapshot window. It uses the
+// same grouping rules over the bounded SQLite history around the entry.
+func (s *Server) superTopicView(w http.ResponseWriter, r *http.Request) {
+	entryID := strings.TrimSpace(r.URL.Query().Get("entry"))
+	topic := normalizeTopicKey(r.URL.Query().Get("topic"))
+	if (entryID != "" && !isValidEntryID(entryID)) || (entryID == "" && topic == "") {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "entry or topic is required"})
+		return
+	}
+	sp := s.sup
+	sp.mu.Lock()
+	st, cached := sp.snapshotMessagesLocked()
+	revision := sp.topicRevisionLocked()
+	sp.mu.Unlock()
+
+	h := indexHistory(st, cached)
+	groups := sp.topicGroups(r.Context(), st, revision, h)
+	match := func(g SuperTopicView) bool {
+		if entryID != "" {
+			return g.RootID == entryID || slices.Contains(g.EntryIDs, entryID)
 		}
-		root := byID[g.rootID]
-		resolveTitle := func() string {
-			if g.topic != "" {
-				return g.topic
-			}
-			if root != nil {
-				return topicEntrySummaryText(root, 48)
-			}
-			if g.missingRootText != "" {
-				return clip(pendingSummary(g.missingRootText, nil), 48)
-			}
-			return topicEntrySummaryText(g.list[0], 48)
-		}
-		title := ""
-		titleResolved := false
-		isPinned := false
-		if len(pinnedTopics) > 0 {
-			for _, pt := range pinnedTopics {
-				if (g.topic != "" && pinnedTopicEqual(g.topic, pt)) ||
-					(g.rootID != "" && pinnedTopicEqual(g.rootID, pt)) {
-					isPinned = true
-					break
-				}
-			}
-			if !isPinned && g.topic == "" {
-				title = resolveTitle()
-				titleResolved = true
-				for _, pt := range pinnedTopics {
-					if title != "" && pinnedTopicEqual(title, pt) {
-						isPinned = true
+		return normalizeTopicKey(firstNonEmpty(g.Topic, g.Title)) == topic
+	}
+	var found *SuperTopicView
+	if i := slices.IndexFunc(groups, match); i >= 0 {
+		found = &groups[i]
+	}
+	if found == nil && sp.db != nil {
+		if entryID == "" {
+			// Read explicit topics even when the historical FTS index is absent.
+			err := sp.db.QueryRowContext(r.Context(), `SELECT id FROM entries
+				WHERE thread IN ('', ?) AND json_valid(data)
+				AND json_extract(data,'$.role') IN ('user','collie')
+				AND lower(trim(json_extract(data,'$.topic'))) = ?
+				ORDER BY n DESC LIMIT 1`, mainThread, topic).Scan(&entryID)
+			if err == sql.ErrNoRows {
+				for _, hit := range sp.Search(mainThread, topic, 20).Results {
+					if normalizeTopicKey(firstNonEmpty(hit.Topic, hit.Title)) == topic {
+						entryID = firstNonEmpty(hit.TargetID, hit.ID)
 						break
 					}
 				}
+			} else if err != nil {
+				writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "could not read topic history"})
+				return
 			}
 		}
-		isRecent24h := !latest.At.IsZero() && now.Sub(latest.At) <= superTopicsWindow24
-		isInOld200 := latestIdx >= old200Floor
-		// Match frontend filter: keep >=3 msg, pending, active worker, active router turn,
-		// active one-shot waiting timer, explicit topic, pinned topic, or recent Collie replies that may still carry an unread dot.
-		passesShapeFilter := !(totalCount < 3 && len(pendingIDs) == 0 && !hasActiveWorker && !hasRouterBusy && !hasWaitingTimer && !isPinned && g.topic == "" && latest.Role != "collie")
-		if passesShapeFilter && len(pendingIDs) == 0 && !hasActiveWorker && !hasRouterBusy && !hasWaitingTimer && !isPinned && !isInOld200 && !latest.At.IsZero() {
-			cutoff := latest.At.Add(superTopicsWindow24)
-			if isRecent24h {
-				if !hasValidUntil || cutoff.Before(validUntil) {
-					validUntil = cutoff
-					hasValidUntil = true
-				}
-			} else {
-				if !hasValidAfter || cutoff.After(validAfter) {
-					validAfter = cutoff
-					hasValidAfter = true
+		if entryID != "" {
+			es, _, _ := entryHistoryWindow(sp.db, mainThread, idNum(entryID), 200)
+			for i, e := range es {
+				if live := h.entries[e.ID]; live != nil {
+					es[i] = live
+				} else {
+					h.entries[e.ID] = e
 				}
 			}
-		}
-		if len(pendingIDs) == 0 && !hasActiveWorker && !hasRouterBusy && !hasWaitingTimer && !isPinned && !isRecent24h && !isInOld200 {
-			continue
-		}
-		if !passesShapeFilter {
-			continue
-		}
-
-		if !titleResolved {
-			title = resolveTitle()
-		}
-		preview := ""
-		if latest != root || g.topic != "" {
-			preview = topicEntrySummaryText(latest, 100)
-		}
-
-		tier := 4
-		if pendingKind == "opt" || pendingKind == "check" {
-			tier = 0
-		} else if hasActiveWorker || hasRouterBusy {
-			tier = 1
-		} else if hasWaitingTimer {
-			tier = 2
-		} else if totalCount >= 3 {
-			tier = 3
-		}
-
-		out = append(out, scoredTopic{
-			view: SuperTopicView{
-				RootID:              g.rootID,
-				LatestID:            latest.ID,
-				LatestAt:            latest.At,
-				LatestRole:          latest.Role,
-				Topic:               g.topic,
-				Title:               title,
-				Preview:             preview,
-				TotalCount:          totalCount,
-				ReplyCount:          max(0, totalCount-1),
-				PendingIDs:          slices.Clip(pendingIDs),
-				PendingKind:         pendingKind,
-				Workers:             slices.Clip(workers),
-				HasInPlace:          hasInPlace,
-				RouterBusy:          hasRouterBusy,
-				HasWaitingTimer:     hasWaitingTimer,
-				WaitingTimerNextRun: waitingTimerNextRun,
-			},
-			tier:      tier,
-			latestAt:  latest.At,
-			latestNum: idNum(latest.ID),
-			pinned:    isPinned,
-		})
-	}
-
-	if len(out) == 0 {
-		sp.topicsCache = superTopicsCache{
-			valid:         true,
-			key:           cacheKey,
-			hasValidAfter: hasValidAfter,
-			validAfter:    validAfter,
-			hasValidUntil: hasValidUntil,
-			validUntil:    validUntil,
-			views:         nil,
-			builds:        sp.topicsCache.builds + 1,
-		}
-		return nil
-	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].tier != out[j].tier {
-			return out[i].tier < out[j].tier
-		}
-		if !out[i].latestAt.Equal(out[j].latestAt) {
-			return out[i].latestAt.After(out[j].latestAt)
-		}
-		if out[i].latestNum != out[j].latestNum {
-			return out[i].latestNum > out[j].latestNum
-		}
-		return out[i].view.RootID > out[j].view.RootID
-	})
-	if len(out) > superTopicsMax {
-		pinnedCount := 0
-		for i := range out {
-			if out[i].pinned {
-				pinnedCount++
+			history, err := sp.topicWindowEntries(r.Context(), &State{Entries: es, Workers: st.Workers, offWindowAcks: st.offWindowAcks}, h)
+			if err != nil {
+				writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "could not read topic history"})
+				return
+			}
+			groups = buildTopicGroups(history, st.Workers)
+			if i := slices.IndexFunc(groups, match); i >= 0 {
+				found = &groups[i]
 			}
 		}
-		if pinnedCount == 0 {
-			out = out[:superTopicsMax]
-		} else {
-			unpinnedBudget := max(0, superTopicsMax-pinnedCount)
-			kept := make([]scoredTopic, 0, max(superTopicsMax, pinnedCount))
-			unpinnedKept := 0
-			for i := range out {
-				if out[i].pinned {
-					kept = append(kept, out[i])
-				} else if unpinnedKept < unpinnedBudget {
-					kept = append(kept, out[i])
-					unpinnedKept++
-				}
-			}
-			out = kept
+	}
+	if found == nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "topic not found"})
+		return
+	}
+	if err := h.loadEntries(r.Context(), sp.db, found.EntryIDs, st.offWindowAcks); err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "could not read topic messages"})
+		return
+	}
+	entries := make([]*Entry, 0, len(found.EntryIDs))
+	for _, id := range found.EntryIDs {
+		if e := h.entries[id]; e != nil {
+			entries = append(entries, e)
 		}
 	}
-	res := make([]SuperTopicView, len(out))
-	for i := range out {
-		res[i] = out[i].view
-	}
-	sp.topicsCache = superTopicsCache{
-		valid:         true,
-		key:           cacheKey,
-		hasValidAfter: hasValidAfter,
-		validAfter:    validAfter,
-		hasValidUntil: hasValidUntil,
-		validUntil:    validUntil,
-		views:         res,
-		builds:        sp.topicsCache.builds + 1,
-	}
-	return res
+	writeJSONETag(w, r, struct {
+		Topic   *SuperTopicView `json:"topic"`
+		Entries []*Entry        `json:"entries"`
+	}{found, entries})
 }

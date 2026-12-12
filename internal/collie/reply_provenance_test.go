@@ -225,6 +225,7 @@ func TestReplyProvenanceWebUIRenderJS(t *testing.T) {
 	jsTest := `
 const path = require("path");
 const vm = require("vm");
+const topicFixture = require(process.env.COLLIE_TOPIC_TEST_HELPER);
 const assert = require("assert/strict");
 
 const rootDir = process.argv[1];
@@ -373,7 +374,8 @@ function runSuite(label, appSrc) {
   const patched = appSrc.replace(marker,
     "  globalThis.__prov = { setSup: (s) => { sup = normSup(s); }, setView: (v) => { view = v; }, resetChat: () => { older = []; pendingSays.length = 0; dismissedLocal.clear(); stickyRenderedQuotes.clear(); }, renderSuper };\n})();"
   );
-  vm.runInNewContext(patched, ctx, { filename: label });
+  topicFixture.install(ctx);
+  vm.runInNewContext(topicFixture.instrument(patched), ctx, { filename: label });
   const T = ctx.__prov;
   T.setView("collie");
 
@@ -483,7 +485,7 @@ for (const [label, file] of [
 }
 console.log("OK");
 `
-	out, err := runNodeScript(t, jsTest, root)
+	out, err := runTopicNodeScript(t, "", jsTest, root)
 	if err != nil {
 		t.Fatalf("reply provenance Web UI test failed: %v\n%s", err, string(out))
 	}

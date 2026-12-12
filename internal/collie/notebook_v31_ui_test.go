@@ -38,6 +38,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
+const topicFixture = require(process.env.COLLIE_TOPIC_TEST_HELPER);
 
 const rootDir = process.argv[1];
 const bundle = require(path.resolve(rootDir, "scripts/web-bundle.cjs"));
@@ -288,7 +289,8 @@ async function runSuite(label, src) {
   ].join("\n");
   ctx.__openedFiles = openedFiles;
   ctx.__openedWorkers = openedWorkers;
-  vm.runInContext(src.replace(marker, hook), ctx, { filename: label });
+  topicFixture.install(ctx);
+  vm.runInContext(topicFixture.instrument(src.replace(marker, hook)), ctx, { filename: label });
   const T = ctx.__T;
   ctx.window.CollieI18n.setLang("zh");
   T.setView("collie");
@@ -403,8 +405,8 @@ async function runSuite(label, src) {
     label + ": stuck fused topic renders unified stuck dot + read-only tail (卡住 + 3/5) without inline accordion or chevron",
   );
   assert.ok(!thHtml.includes('data-np-task="tk-solo"') && !thHtml.includes(">独立跨天任务<"), label + ": unlinked standalone task file tk-solo is omitted from conversation Topics list");
-  assert.ok(thHtml.includes('data-th-standalone-worker="wk-adhoc"'), label + ": unowned ad-hoc worker wk-adhoc stays visible in active zone");
-  assert.ok(thHtml.includes('data-th-worker="wk-parser"'), label + ": non-task topic renders clickable worker sub-row");
+  assert.ok(!thHtml.includes("data-th-standalone-worker"), label + ": unowned workers stay out of Topics");
+  assert.ok(!thHtml.includes("data-th-worker="), label + ": conversation rows open the topic directly");
   assert.ok(thHtml.includes("np-th-inactive-fold") && thHtml.includes('data-th-pick="h1"'), label + ": >30m settled topic h1 starts inside history fold");
 
   // D) Topic pinning: pin history topic h1 with 404 fallback -> promotes to TOP of active zone,
@@ -487,7 +489,7 @@ async function runSuite(label, src) {
 });
 `
 
-	out, err := runNodeScript(t, script, rootDir)
+	out, err := runTopicNodeScript(t, "", script, rootDir)
 	if err != nil {
 		t.Fatalf("notebook v3.1 UI contract test failed: %v\n%s", err, strings.TrimSpace(string(out)))
 	}

@@ -35,6 +35,7 @@ function createEnv(opts = {}) {
   const apiCalls = [];
   const scrollToCalls = [];
   const earlierResponses = new Map(Object.entries(opts.earlierResponses || {}));
+  const topicResponses = new Map(Object.entries(opts.topicResponses || {}));
 
   function escAttr(s) {
     return String(s || "").replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -481,6 +482,10 @@ function createEnv(opts = {}) {
           json: async () => obj, text: async () => raw,
         };
       };
+      if (String(url).startsWith("/api/super/topics/view")) {
+        const entry = new URL(url, "http://localhost").searchParams.get("entry");
+        return mkResp(topicResponses.get(entry) || {});
+      }
       if (String(url).startsWith("/api/super/earlier")) {
         const parsed = new URL(url, "http://127.0.0.1:7788");
         const anchor = parsed.searchParams.get("anchor") || "";
@@ -505,6 +510,7 @@ function createEnv(opts = {}) {
     "  globalThis.__T = {",
     "    setView: (v) => { view = v; },",
     "    getActiveThread: () => activeThreadRoot,",
+    "    getChatEntries: () => liveChatEntries().map((e) => e.id),",
     "    getActiveJump: () => activeJump ? { seq: activeJump.seq, sourceId: activeJump.sourceId, targetId: activeJump.targetId, phase: activeJump.phase } : null,",
     "    getJumpSeq: () => ScrollController.progSeq,",
     "    applyLiveSuper: (s, o) => applyLiveSuper(s, o),",
@@ -570,6 +576,11 @@ function createEnv(opts = {}) {
   const t3 = "2026-12-07T07:56:00.000Z";
 
   // ─── Case 1: Cross-topic in_place reply switches & focuses when original topic drawer is already open ───
+  function topicRow(title, ids, latest, parentIds, extra = {}) {
+    return { root_id: ids[0], latest_id: latest.id, latest_at: latest.at, latest_role: latest.role,
+      title, topic: title, total_count: ids.length, entry_ids: ids, parent_ids: parentIds, ...extra };
+  }
+
   {
     const E = createEnv();
     const box = E.getEl("#super-thread");
@@ -586,6 +597,8 @@ function createEnv(opts = {}) {
     E.T.applyLiveSuper({
       router: { alive: true, status: "idle" },
       entries: [topicBRoot, topicBReply, topicARoot, topicAReply1, topicAReply2, inPlaceBeforeTopic],
+      topics: [topicRow("登录超时", ["e5", "e6"], topicBReply, { e6: "e5" }),
+        topicRow("发布准备", ["e10", "e11", "e12", "e13"], inPlaceBeforeTopic, { e11: "e10", e12: "e11", e13: "e10" }, { has_in_place: true })],
       workers: [], pending: [], pinned: [],
     });
     E.flushRAF();
@@ -601,6 +614,8 @@ function createEnv(opts = {}) {
     E.T.applyLiveSuper({
       router: { alive: true, status: "idle" },
       entries: [topicBRoot, topicBReply, topicARoot, topicAReply1, topicAReply2, inPlaceCrossTopic, topicBFollowUp],
+      topics: [topicRow("登录超时", ["e5", "e6", "e13", "e14"], topicBFollowUp, { e6: "e5", e13: "e10", e14: "e13" }, { has_in_place: true }),
+        topicRow("发布准备", ["e10", "e11", "e12"], topicAReply2, { e11: "e10", e12: "e11" })],
       workers: [], pending: [], pinned: [],
     });
     E.flushRAF();
@@ -640,7 +655,7 @@ function createEnv(opts = {}) {
     assert.equal(focusedStale.classList.contains("is-focused"), true, "redirected drawer focuses e13");
   }
 
-  // ─── Case 2: Target reply fetched via earlier anchor automatically switches topic and focuses ───
+  // ─── Case 2: Target reply fetched via the topic endpoint automatically switches topic and focuses ───
   {
     const earlierBatch = [
       { id: "e30", role: "user", topic: "历史告警", text: "上周的慢查询告警再看一眼", at: t0 },
@@ -648,8 +663,8 @@ function createEnv(opts = {}) {
       { id: "e36", role: "collie", topic: "历史告警", text: "好的，已归档到历史告警排查", re: { entry: "e35", who: "你", text: "这条是跨到历史告警话题的回复" }, at: t1 },
     ];
     const E = createEnv({
-      earlierResponses: {
-        e35: { entries: earlierBatch },
+      topicResponses: {
+        e35: { entries: earlierBatch, topic: topicRow("历史告警", ["e30", "e35", "e36"], earlierBatch[2], { e35: "e50", e36: "e35" }, { has_in_place: true }) },
       },
     });
     const tdList = E.getEl("#td-list");
@@ -662,13 +677,14 @@ function createEnv(opts = {}) {
       router: { alive: true, status: "idle" },
       earlier: true,
       entries: [curRoot, curReply1, curReply2],
+      topics: [topicRow("主话题确认", ["e50", "e51", "e52"], curReply2, { e51: "e50", e52: "e51" })],
       workers: [], pending: [], pinned: [],
     });
     E.flushRAF();
 
-    // e35 is not in local entries yet; openThreadDrawer starts on e50 and fetches /api/super/earlier?anchor=e35
+    // Resolve the unloaded focus before opening the drawer.
     E.T.openThreadDrawer("e50", "e35", "e35");
-    assert.equal(E.T.getActiveThread(), "e50", "before earlier anchor resolves, drawer initially opens e50");
+    assert.equal(E.T.getActiveThread(), null, "drawer waits for the requested topic");
 
     await E.flushMicrotasks();
     E.flushRAF();
@@ -676,14 +692,15 @@ function createEnv(opts = {}) {
     E.flushRAF();
 
     assert.equal(
-      E.apiCalls.some((c) => c.url.includes("/api/super/earlier?anchor=e35")),
+      E.apiCalls.some((c) => c.url.includes("/api/super/topics/view?entry=e35")),
       true,
-      "missing focusMsgId triggers earlier anchor fetch for e35",
+      "missing focusMsgId requests its topic from the server",
     );
-    assert.equal(E.T.getActiveThread(), "e30", "after earlier anchor loads cross-topic e35, drawer automatically switches to e30");
+    assert.equal(E.T.getActiveThread(), "e30", "the server maps the focus to topic e30");
     const focusedE35 = tdList.querySelector('.td-node[data-td-id="e35"]');
     assert.equal(Boolean(focusedE35), true, "switched drawer renders fetched target e35");
     assert.equal(focusedE35.classList.contains("is-focused"), true, "switched drawer focuses fetched target e35");
+    assert.deepEqual(Array.from(E.T.getChatEntries()), ["e50", "e51", "e52"], "drawer history stays out of the main chat window");
   }
 
   // ─── Case 3: Clicking [data-superseded-goto] inside thread drawer triggers jumpToEntry ───
@@ -717,6 +734,7 @@ function createEnv(opts = {}) {
     E.T.applyLiveSuper({
       router: { alive: true, status: "idle" },
       entries: [e70, e71, e72, e73],
+      topics: [topicRow("部署确认", ["e70", "e71", "e72", "e73"], e73, { e71: "e70", e72: "e71", e73: "e72" }, { pending_ids: ["e73"], pending_kind: "opt" })],
       workers: [], pending: [{ id: "e73", at: t2, summary: e73.text, options: e73.options }], pinned: [],
     });
     E.flushRAF();

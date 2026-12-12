@@ -195,6 +195,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
+const topicFixture = require(process.env.COLLIE_TOPIC_TEST_HELPER);
 
 const root = process.argv[1];
 const appSrc = require(path.resolve(root, "scripts/web-bundle.cjs")).readWebAppJS(root);
@@ -436,7 +437,8 @@ const instrumented = appSrc.replace(
   marker,
   "  globalThis.__test = { getSup: () => sup, setSup: (s) => { sup = normSup(s); }, setView: (v) => { view = v; }, setBooted: (b) => { booted = !!b; }, renderSuper, computeUnreadInfo, computeUnreadJumpTarget, computeReplyThreads, updateSuperJump, maybeAdvanceReadByScroll, replyOptsMarkup, handleQuickOptionClick, submitInlineDecision, setReply, getReplyTo: () => replyTo, getOpenInline: () => openInlineDecisionId, getInlineDraft, openThreadDrawer, closeThreadDrawer, resolveVisibleEntryId, clearProgScroll: () => { programmaticScrollUntil = 0; }, resetState: (srv = '') => { older = []; sup = { router: { status: 'idle', alive: true }, entries: [], workers: [], pending: [], pinned: [] }; pendingSays.length = 0; dismissedLocal.clear(); pickedReplyOpts.clear(); inlineDecisionDrafts.clear(); openInlineDecisionId = null; setReply(null); readCursorId = ''; serverReadCursorId = srv; sessionUnreadMarkerId = ''; unreadAnchorApplied = false; activeCollieRestore = null; cancelInitialAnchor(); clearScrollReadTimer(); cancelPendingChatRead(); localStorage.removeItem('collie.chatReadEntryId'); } };\n})();"
 );
-vm.runInNewContext(instrumented, ctx, { filename: "web/app.js" });
+topicFixture.install(ctx);
+vm.runInNewContext(topicFixture.instrument(instrumented), ctx, { filename: "web/app.js" });
 const T = ctx.__test;
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -724,7 +726,7 @@ const mkEntry = (num, role, text, extra = {}) => ({
   process.exit(1);
 });
 `
-	out, err := runNodeScript(t, jsTest, root)
+	out, err := runTopicNodeScript(t, "", jsTest, root)
 	if err != nil {
 		t.Fatalf("unread-reply-ux JS tests failed: %v\n%s", err, string(out))
 	}

@@ -895,7 +895,9 @@ function createHarness() {
     re: { entry: "m1", who: "Collie", text: "table" },
     at: new Date(now - 30000).toISOString(),
   };
-  H.T.setSup({ router: { status: "idle", alive: true }, entries: [m1, m2], workers: [] });
+  H.T.setSup({ router: { status: "idle", alive: true }, entries: [m1, m2], workers: [],
+    threads: [{ root_id: "m1", latest_id: "m2", latest_at: m2.at, latest_role: m2.role,
+      total_count: 2, entry_ids: ["m1", "m2"], parent_ids: { m2: "m1" } }] });
   H.T.setActiveThreadRoot("m1");
   H.T.resetTdSig();
   H.T.syncThreadDrawer();
@@ -922,7 +924,9 @@ function createHarness() {
     re: { entry: "m2", who: "Me", text: "追问一下" },
     at: new Date(now).toISOString(),
   };
-  H.T.setSup({ router: { status: "idle", alive: true }, entries: [m1, m2, m3], workers: [] });
+  H.T.setSup({ router: { status: "idle", alive: true }, entries: [m1, m2, m3], workers: [],
+    threads: [{ root_id: "m1", latest_id: "m3", latest_at: m3.at, latest_role: m3.role,
+      total_count: 3, entry_ids: ["m1", "m2", "m3"], parent_ids: { m2: "m1", m3: "m2" } }] });
   H.T.syncThreadDrawer();
   H.flushRAF();
 

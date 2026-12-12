@@ -36,6 +36,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
+const topicFixture = require(process.env.COLLIE_TOPIC_TEST_HELPER);
 
 const rootDir = process.argv[1];
 const bundle = require(path.resolve(rootDir, "scripts/web-bundle.cjs"));
@@ -363,7 +364,8 @@ function createHarness(label, src) {
   ctx.__toasts = toasts;
   ctx.__jumpedEntries = jumpedEntries;
   ctx.__openedFiles = openedFiles;
-  vm.runInContext(src.replace(marker, hook), ctx, { filename: label });
+  topicFixture.install(ctx);
+  vm.runInContext(topicFixture.instrument(src.replace(marker, hook)), ctx, { filename: label });
   ctx.window.CollieI18n.setLang("zh");
   ctx.__T.setView("collie");
 
@@ -545,119 +547,36 @@ async function runSuite(label, src) {
       getEl("#collie-threads-list").dispatch("click", { target: btn });
     };
 
-    // Case 1: Exact topic hit in /api/super/search -> hydrates /api/super/earlier -> opens Thread Drawer!
-    H.fetchCalls.length = 0;
-    T.clearTdCache();
-    T.closeThreadDrawer({ immediate: true });
+    const entries = [
+      { id: "e10", role: "user", text: "发起超窗旧话题", at: isoAgo(505), topic: "超窗旧话题" },
+      { id: "e11", role: "collie", text: "推进中", at: isoAgo(502), re: { entry: "e10" }, topic: "超窗旧话题" },
+      { id: "e12", role: "collie", text: "超窗旧话题收口", at: isoAgo(500), re: { entry: "e11" }, topic: "超窗旧话题" },
+    ];
+    const topic = { root_id: "e10", latest_id: "e12", topic: "超窗旧话题", total_count: 3,
+      entry_ids: ["e10", "e11", "e12"], parent_ids: { e11: "e10", e12: "e11" } };
     H.setFetchHandler(async ({ url }) => {
-      if (url.startsWith("/api/super/search")) {
-        return makeJSONResponse({
-          query: "超窗旧话题",
-          results: [{ id: "e12", role: "collie", at: isoAgo(500), snippet: "超窗旧话题收口", topic: "超窗旧话题" }],
-          total: 1, has_more: false,
-        });
-      }
-      if (url.startsWith("/api/super/earlier")) {
-        return makeJSONResponse({
-          entries: [
-            { id: "e10", role: "user", text: "发起超窗旧话题", at: isoAgo(505), topic: "超窗旧话题" },
-            { id: "e11", role: "collie", text: "推进中", at: isoAgo(502), re: { entry: "e10" }, topic: "超窗旧话题" },
-            { id: "e12", role: "collie", text: "超窗旧话题收口", at: isoAgo(500), re: { entry: "e11" }, topic: "超窗旧话题" },
-          ],
-          more: false, has_older: false,
-        });
-      }
-      return makeJSONResponse({ ok: true });
+      if (url === "/api/super/topics/view?topic=" + encodeURIComponent(topic.topic)) return makeJSONResponse({ topic, entries });
+      return makeJSONResponse({ error: "topic not found" }, 404);
     });
-    clickFallback("超窗旧话题");
-    await flushMicrotasks(12);
-    assert.ok(H.fetchCalls.some((c) => c.url.includes("/api/super/search")), label + ": P1-B Case 1 queries /api/super/search by topic");
-    assert.ok(H.fetchCalls.some((c) => c.url.includes("/api/super/earlier?anchor=e12")), label + ": P1-B Case 1 hydrates historical thread window");
-    assert.equal(T.getActiveThreadRoot(), "e10", label + ": P1-B Case 1 opens historical thread drawer on resolved root e10");
-    T.closeThreadDrawer({ immediate: true });
 
-    // Case 2: Exact topic hit whose /api/super/earlier returns empty -> falls back to jumpToEntry(hitId)
-    H.jumpedEntries.length = 0;
-    T.clearTdCache();
-    H.setFetchHandler(async ({ url }) => {
-      if (url.startsWith("/api/super/search")) {
-        return makeJSONResponse({
-          query: "超窗旧话题",
-          results: [{ id: "e77", role: "user", at: isoAgo(900), snippet: "单条旧消息", topic: "超窗旧话题" }],
-          total: 1, has_more: false,
-        });
-      }
-      if (url.startsWith("/api/super/earlier")) return makeJSONResponse({ entries: [], more: false });
-      return makeJSONResponse({ ok: true });
-    });
-    clickFallback("超窗旧话题");
-    await flushMicrotasks(12);
-    assert.ok(H.jumpedEntries.some((j) => j.id === "e77"), label + ": P1-B Case 2 jumps to hit entry e77 when thread window cannot form");
+    for (const key of ["超窗旧话题", "t:超窗旧话题"]) {
+      H.fetchCalls.length = 0;
+      T.clearTdCache();
+      clickFallback(key);
+      await flushMicrotasks(12);
+      assert.ok(H.fetchCalls.some((c) => c.url === "/api/super/topics/view?topic=" + encodeURIComponent(topic.topic)), label + ": resolves the normalized pin with one topic lookup");
+      assert.equal(H.fetchCalls.some((c) => c.url.startsWith("/api/super/search") || c.url.startsWith("/api/super/earlier")), false, label + ": historical topic requires no browser search or anchor window");
+      assert.equal(T.getActiveThreadRoot(), "e10", label + ": opens the server's historical topic root");
+      T.closeThreadDrawer({ immediate: true });
+    }
 
-    // Case 3: Non-exact chat search hits -> NEVER auto-opens global search overlay; emits restrained toast instead
-    H.fetchCalls.length = 0;
+    T.openSuperSearchWithQuery("旧话题搜索", { results: [], total: 0, has_more: false });
+    assert.equal(T.getSuperSearchOpen(), true, label + ": stale search overlay starts open");
     H.toasts.length = 0;
-    H.setFetchHandler(async ({ url }) => {
-      if (url.startsWith("/api/super/search")) {
-        return makeJSONResponse({
-          query: "仅关键词命中",
-          results: [{ id: "e88", role: "collie", at: isoAgo(800), snippet: "提到了仅关键词命中的上下文", topic: "其他话题" }],
-          total: 1, has_more: false,
-        });
-      }
-      return makeJSONResponse({ ok: true });
-    });
-    clickFallback("仅关键词命中");
-    await flushMicrotasks(10);
-    assert.equal(T.getSuperSearchOpen(), false, label + ": P1-B Case 3 must NOT auto-open Collie search overlay for non-exact hits");
-    assert.ok(H.toasts.some((t) => t.msg.includes("仅关键词命中") && t.tone === "attn"), label + ": P1-B Case 3 shows restrained toast when no exact topic hit exists");
-
-    // Case 4: Zero hits when an older search overlay is already open -> closes stale search overlay and emits clean toast
-    T.openSuperSearchWithQuery("旧话题搜索", {
-      results: [{ id: "e99", role: "collie", at: isoAgo(120), snippet: "旧搜索结果", topic: "旧话题" }],
-      total: 1, has_more: false,
-    });
-    assert.equal(T.getSuperSearchOpen(), true, label + ": P1-B Case 4 precondition opens stale search overlay");
-    H.toasts.length = 0;
-    H.setFetchHandler(async ({ url }) => {
-      if (url.startsWith("/api/super/search")) return makeJSONResponse({ query: "已删空话题", results: [], total: 0, has_more: false });
-      return makeJSONResponse({ ok: true });
-    });
     clickFallback("已删空话题");
-    await flushMicrotasks(10);
-    assert.equal(T.getSuperSearchOpen(), false, label + ": P1-B Case 4 closes stale search overlay before showing not-found toast");
-    assert.ok(H.toasts.some((t) => t.msg.includes("已删空话题") && t.tone === "attn"), label + ": P1-B Case 4 shows clear toast when no historical conversation exists");
-
-    // Case 5: Legacy t:-prefixed fallback click strips t: before searching and opens the historical thread drawer
-    H.fetchCalls.length = 0;
-    T.clearTdCache();
-    T.closeThreadDrawer({ immediate: true });
-    H.setFetchHandler(async ({ url }) => {
-      if (url.startsWith("/api/super/search")) {
-        return makeJSONResponse({
-          query: "超窗旧话题",
-          results: [{ id: "e12", role: "collie", at: isoAgo(500), snippet: "超窗旧话题收口", topic: "超窗旧话题" }],
-          total: 1, has_more: false,
-        });
-      }
-      if (url.startsWith("/api/super/earlier")) {
-        return makeJSONResponse({
-          entries: [
-            { id: "e10", role: "user", text: "发起超窗旧话题", at: isoAgo(505), topic: "超窗旧话题" },
-            { id: "e11", role: "collie", text: "推进中", at: isoAgo(502), re: { entry: "e10" }, topic: "超窗旧话题" },
-            { id: "e12", role: "collie", text: "超窗旧话题收口", at: isoAgo(500), re: { entry: "e11" }, topic: "超窗旧话题" },
-          ],
-          more: false, has_older: false,
-        });
-      }
-      return makeJSONResponse({ ok: true });
-    });
-    clickFallback("t:超窗旧话题");
     await flushMicrotasks(12);
-    const searchCall = H.fetchCalls.find((c) => c.url.startsWith("/api/super/search"));
-    assert.ok(searchCall && !searchCall.url.includes("t%3A") && !searchCall.url.includes("t:"), label + ": P1-B Case 5 strips legacy t: prefix from fallback search query");
-    assert.equal(T.getActiveThreadRoot(), "e10", label + ": P1-B Case 5 opens thread drawer for stripped legacy t: topic");
-    T.closeThreadDrawer({ immediate: true });
+    assert.equal(T.getSuperSearchOpen(), false, label + ": missing pin closes stale search overlay");
+    assert.ok(H.toasts.some((t) => t.msg.includes("已删空话题") && t.tone === "attn"), label + ": missing topic gets an actionable toast");
   }
 }
 
@@ -673,7 +592,7 @@ async function runSuite(label, src) {
 });
 `
 
-	out, err := runNodeScript(t, script, rootDir)
+	out, err := runTopicNodeScript(t, "", script, rootDir)
 	if err != nil {
 		t.Fatalf("notebook v3.1 five audit fixes test failed: %v\n%s", err, strings.TrimSpace(string(out)))
 	}

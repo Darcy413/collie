@@ -216,6 +216,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
+const topicFixture = require(process.env.COLLIE_TOPIC_TEST_HELPER);
 
 const rootDir = process.argv[1];
 const bundle = require(path.resolve(rootDir, "scripts/web-bundle.cjs"));
@@ -368,12 +369,12 @@ async function runSuite(label, src) {
     "    setSup: (s) => { sup = normSup(s); },",
     "    setNotebookData: (d) => { notebookData = d; },",
     "    syncNotebookVisibility, setNotesExpanded, renderNotebook, renderCollieThreadsMenu, closeThreadDrawer, markTopicReadByEntryId,",
-    "    resolveNotebookTasks,",
     "    getActiveThreadRoot: () => activeThreadRoot,",
     "  };",
     "})();",
   ].join("\n");
-  vm.runInContext(src.replace(marker, hook), ctx, { filename: label });
+  topicFixture.install(ctx);
+  vm.runInContext(topicFixture.instrument(src.replace(marker, hook)), ctx, { filename: label });
   const T = ctx.__T;
   ctx.window.CollieI18n.setLang("zh");
   T.setView("collie");
@@ -446,18 +447,6 @@ async function runSuite(label, src) {
     plans: [], artifacts: [], timers: [],
   });
 
-  // Stopped worker must NOT be treated as live/running in resolveNotebookTasks, yet still links threadRootId!
-  const resolvedA = T.resolveNotebookTasks(notebookTasksOfA());
-  function notebookTasksOfA() {
-    return [
-      { id: "webui-fixes", title: "webui-fixes", tone: "idle", worker: "impl-console-ui", workers: [{ name: "impl-console-ui", status: "working" }], progress_done: 3, progress_total: 4 },
-    ];
-  }
-  assert.equal(resolvedA[0].workers.length, 0, label + ": ended/stopped worker excluded from active workers[]");
-  assert.equal(resolvedA[0].runningCount, 0, label + ": ended/stopped worker has runningCount=0");
-  assert.equal(resolvedA[0].state, "idle", label + ": ended/stopped worker never promoted to active");
-  assert.equal(resolvedA[0].threadRootId, "e10", label + ": ended/stopped worker topic still binds task to e10");
-
   T.syncNotebookVisibility({ immediate: true });
   T.renderNotebook();
   T.renderCollieThreadsMenu();
@@ -491,10 +480,10 @@ async function runSuite(label, src) {
     assert.ok(c30.includes('class="th-pop-dot is-unread"') && c30.includes(">未读<"), label + " " + phase + ": plain unread topic uses gray dot + 未读 cue");
     assert.equal(c30.includes("th-pop-preview"), false, label + " " + phase + ": plain unread topic omits 2nd-line preview");
 
-    // Topic e40 (pinned calm tracked task): subtle progress ring + title-trailing pin mark + read-only 1/2 + single line
+    // Topic e40 (pinned calm tracked task): title-trailing pin mark + read-only 1/2 + single line
     const c40 = extractCard(html, "e40");
-    assert.ok(c40.includes('class="np-ring np-task-ring"') && c40.includes(">1/2<"), label + " " + phase + ": calm tracked topic renders progress ring + read-only 1/2");
-    assert.ok(c40.indexOf('class="th-pin-mark"') > c40.indexOf('class="th-pop-title"'), label + " " + phase + ": pinned mark sits after title without replacing left progress ring");
+    assert.ok(!c40.includes("np-task-ring") && c40.includes(">1/2<"), label + " " + phase + ": calm tracked topic renders read-only 1/2");
+    assert.ok(c40.indexOf('class="th-pin-mark"') > c40.indexOf('class="th-pop-title"'), label + " " + phase + ": pinned mark sits after title");
     assert.equal(c40.includes("th-pop-preview"), false, label + " " + phase + ": calm pinned topic stays single line");
   };
 
@@ -556,7 +545,7 @@ async function runSuite(label, src) {
   process.exit(1);
 });
 `
-	out, err := runNodeScript(t, script, rootDir)
+	out, err := runTopicNodeScript(t, "", script, rootDir)
 	if err != nil {
 		t.Fatalf("notebook topic link & KISS convergence test failed: %v\n%s", err, strings.TrimSpace(string(out)))
 	}

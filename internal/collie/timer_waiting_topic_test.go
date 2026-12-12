@@ -288,13 +288,13 @@ func TestSuperTopicsWaitingTimerCacheAnd24hExemption(t *testing.T) {
 		Threads: map[string]*Thread{},
 		Workers: map[string]*Worker{},
 	}
-	// Seed an old named topic (>36h old) positioned BEFORE old200Floor and BEFORE cutStart.
+	// Seed an old named topic (>36h old) positioned before the 200-entry tail.
 	st.Entries = append(st.Entries,
 		&Entry{ID: "e1", Role: "user", Thread: mainThread, Topic: "CI Pipeline", Text: "start ci", At: now.Add(-40 * time.Hour)},
 		&Entry{ID: "e2", Role: "collie", Thread: mainThread, Topic: "CI Pipeline", Text: "queued remote job", At: now.Add(-36 * time.Hour), Re: &Quote{Entry: "e1"}},
 		&Entry{ID: "e3", Role: "user", Thread: mainThread, Topic: "CI Pipeline", Text: "ok keep watching", At: now.Add(-35 * time.Hour), Re: &Quote{Entry: "e2"}},
 	)
-	// Push e1..e3 past superTopicsMinTail (200) and cutStart.
+	// Push e1..e3 past superTopicsMinTail (200).
 	for i := 4; i <= 260; i++ {
 		st.Entries = append(st.Entries, &Entry{
 			ID:     fmt.Sprintf("e%d", i),
@@ -311,12 +311,11 @@ func TestSuperTopicsWaitingTimerCacheAnd24hExemption(t *testing.T) {
 	)
 
 	sp := &Super{st: st, subs: map[chan struct{}]bool{}, nowFn: func() time.Time { return now }}
-	cutStart := len(st.Entries) - 60
 
 	// 1) Without any waiting timer, the 35h-old topic is cut off by the 24h window.
-	got := sp.superTopicsLocked(now, cutStart, nil, nil)
-	if len(got) != 0 {
-		t.Fatalf("expected 0 topics before waiting timer, got %+v", got)
+	got := projectFixtureTopics(sp, now, nil, nil)
+	if len(got) != 1 || got[0].Topic != "Deploy Check" {
+		t.Fatalf("expected only the recent conversation before waiting timer, got %+v", got)
 	}
 	if sp.topicsCache.builds != 1 {
 		t.Fatalf("initial builds = %d, want 1", sp.topicsCache.builds)
@@ -330,15 +329,15 @@ func TestSuperTopicsWaitingTimerCacheAnd24hExemption(t *testing.T) {
 		{ID: "m4", Spec: "in 30m", Thread: mainThread, Topic: "CI Pipeline", NextRun: time.Time{}, Enabled: true},
 		{ID: "m5", Spec: "in 30m", Thread: "github:org/repo#1", Topic: "CI Pipeline", NextRun: now.Add(30 * time.Minute), Enabled: true},
 	}
-	got = sp.superTopicsLocked(now, cutStart, nil, nil)
-	if len(got) != 0 {
+	got = projectFixtureTopics(sp, now, nil, nil)
+	if len(got) != 1 || got[0].Topic != "Deploy Check" {
 		t.Fatalf("non-qualifying timers must not exempt topic, got %+v", got)
 	}
 	if sp.topicsCache.builds != 1 {
 		t.Fatalf("non-qualifying timers unexpectedly rebuilt cache: builds=%d, want 1", sp.topicsCache.builds)
 	}
 
-	// 3) Adding active one-shot waiting timers (different casing/whitespace) invalidates cache,
+	// 3) Adding active one-shot waiting timers (different casing/whitespace) keeps the graph,
 	//    exempts the >24h topic, and picks the earliest NextRun.
 	laterRun := now.Add(90 * time.Minute)
 	earlierRun := now.Add(25 * time.Minute)
@@ -347,30 +346,29 @@ func TestSuperTopicsWaitingTimerCacheAnd24hExemption(t *testing.T) {
 		&Timer{ID: "m7", Spec: "at 2026-12-08 12:25", Thread: mainThread, Topic: "ci pipeline", NextRun: earlierRun, Enabled: true},
 		&Timer{ID: "m8", Spec: "in 45m", Thread: mainThread, Topic: "Deploy Check", NextRun: now.Add(45 * time.Minute), Enabled: true},
 	)
-	got = sp.superTopicsLocked(now, cutStart, nil, nil)
-	if sp.topicsCache.builds != 2 {
-		t.Fatalf("adding active one-shot timer must invalidate cache: builds=%d, want 2", sp.topicsCache.builds)
+	got = projectFixtureTopics(sp, now, nil, nil)
+	if sp.topicsCache.builds != 1 {
+		t.Fatalf("adding active one-shot timer must refresh the projection: builds=%d, want 1", sp.topicsCache.builds)
 	}
-	if len(got) != 1 || got[0].Topic != "CI Pipeline" || !got[0].HasWaitingTimer || got[0].WaitingTimerNextRun == nil || !got[0].WaitingTimerNextRun.Equal(earlierRun) {
+	if len(got) != 2 || got[1].Topic != "CI Pipeline" || !got[1].HasWaitingTimer || got[1].WaitingTimerNextRun == nil || !got[1].WaitingTimerNextRun.Equal(earlierRun) {
 		t.Fatalf("unexpected off-window waiting topic view: %+v", got)
 	}
 
 	// Cache hits cleanly on repeated call (even advancing now past 24h — waiting timer is exempt).
-	got2 := sp.superTopicsLocked(now.Add(10*time.Hour), cutStart, nil, nil)
-	if sp.topicsCache.builds != 2 || len(got2) != 1 || !got2[0].HasWaitingTimer {
+	got2 := projectFixtureTopics(sp, now.Add(10*time.Hour), nil, nil)
+	if sp.topicsCache.builds != 1 || len(got2) != 2 || !got2[1].HasWaitingTimer {
 		t.Fatalf("expected cache hit with waiting timer exemption: builds=%d got=%+v", sp.topicsCache.builds, got2)
 	}
 
-	// 4) Updating NextRun invalidates cache and reflects the new timestamp.
+	// 4) Updating NextRun preserves the graph and reflects the new timestamp.
 	newRun := now.Add(15 * time.Minute)
 	st.Timers[len(st.Timers)-2].NextRun = newRun
-	got3 := sp.superTopicsLocked(now, cutStart, nil, nil)
-	if sp.topicsCache.builds != 3 || len(got3) != 1 || got3[0].WaitingTimerNextRun == nil || !got3[0].WaitingTimerNextRun.Equal(newRun) {
-		t.Fatalf("updating NextRun must invalidate cache: builds=%d got=%+v", sp.topicsCache.builds, got3)
+	got3 := projectFixtureTopics(sp, now, nil, nil)
+	if sp.topicsCache.builds != 1 || len(got3) != 2 || got3[1].WaitingTimerNextRun == nil || !got3[1].WaitingTimerNextRun.Equal(newRun) {
+		t.Fatalf("updating NextRun must refresh the projection: builds=%d got=%+v", sp.topicsCache.builds, got3)
 	}
 
-	// 5) superView exposes WaitingTimers for both off-window and wholly in-window topics,
-	//    without duplicating wholly in-window topics into v.Topics.
+	// 5) The legacy WaitingTimers field still exposes both topics.
 	srv := &Server{sup: sp, token: "tok", home: t.TempDir(), web: fstest.MapFS{}}
 	sp.s = srv
 	sp.mu.Lock()
@@ -384,11 +382,11 @@ func TestSuperTopicsWaitingTimerCacheAnd24hExemption(t *testing.T) {
 		t.Fatalf("unexpected activeWaitingTimersViewLocked: %+v", wtView)
 	}
 
-	// 6) Disabling the one-shot timers invalidates cache and removes the >24h topic (self-cleaning).
+	// 6) Disabling the one-shot timers removes the >24h topic (self-cleaning).
 	st.Timers[len(st.Timers)-3].Enabled = false
 	st.Timers[len(st.Timers)-2].Enabled = false
-	got4 := sp.superTopicsLocked(now, cutStart, nil, nil)
-	if sp.topicsCache.builds != 4 || len(got4) != 0 {
+	got4 := projectFixtureTopics(sp, now, nil, nil)
+	if sp.topicsCache.builds != 1 || len(got4) != 1 || got4[0].Topic != "Deploy Check" {
 		t.Fatalf("disabling waiting timers must clear >24h topic: builds=%d got=%+v", sp.topicsCache.builds, got4)
 	}
 }
@@ -426,8 +424,7 @@ func TestSuperTopicViewJSONOmitsZeroWaitingTimerNextRun(t *testing.T) {
 	}
 
 	sp := &Super{st: st, subs: map[chan struct{}]bool{}, nowFn: func() time.Time { return now }}
-	cutStart := len(st.Entries) - 60
-	got := sp.superTopicsLocked(now, cutStart, nil, nil)
+	got := projectFixtureTopics(sp, now, nil, nil)
 	if len(got) != 2 {
 		t.Fatalf("expected 2 topics, got %d (%+v)", len(got), got)
 	}

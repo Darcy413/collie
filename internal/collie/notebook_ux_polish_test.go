@@ -34,6 +34,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
+const topicFixture = require(process.env.COLLIE_TOPIC_TEST_HELPER);
 
 const rootDir = process.argv[1];
 const bundle = require(path.resolve(rootDir, "scripts/web-bundle.cjs"));
@@ -290,7 +291,8 @@ async function runSuite(label, src) {
     "})();",
   ].join("\n");
   ctx.__openedWorkers = openedWorkers;
-  vm.runInContext(src.replace(marker, hook), ctx, { filename: label });
+  topicFixture.install(ctx);
+  vm.runInContext(topicFixture.instrument(src.replace(marker, hook)), ctx, { filename: label });
   const T = ctx.__T;
   ctx.window.CollieI18n.setLang("zh");
   T.setView("collie");
@@ -386,7 +388,7 @@ async function runSuite(label, src) {
   assert.ok(!thHtml.includes(">w:wk-adhoc<"), label + ": standalone ad-hoc worker strips w: prefix");
   assert.ok(thHtml.includes(">多端同步重构<") && thHtml.includes(">解析器回归<"), label + ": clean titles rendered after prefix stripping");
   assert.ok(!thHtml.includes(">独立离线迁移<"), label + ": unlinked standalone task file omitted from Topics list");
-  assert.ok(thHtml.includes('class="th-wk-sub-txt">跑边界回归<'), label + ": worker sub-row shows clean label without raw worker slug prefix");
+  assert.ok(!thHtml.includes("th-wk-sub"), label + ": conversation rows have no worker sub-buttons");
   assert.ok(!getEl("#np-plans-list").innerHTML.includes(">t:") && getEl("#np-plans-list").innerHTML.includes(">完成小本本减法<"), label + ": plans strip internal prefix");
 
   // Bookmarks expanded group omits redundant trailing count span & strips t: prefix
@@ -401,9 +403,6 @@ async function runSuite(label, src) {
   const fusedCard = thHtml.split('<div class="th-card').slice(1).find((c) => c.includes('data-np-task="tk-sync"')) || "";
   assert.ok(fusedCard.length > 0, label + ": t:多端同步重构 fused cleanly with task tk-sync");
   assert.ok(fusedCard.includes('class="th-pop-dot is-attn"') && fusedCard.includes("is-pending-check") && !fusedCard.includes("np-task-ring"), label + ": --check fused topic keeps unified monochrome dot on left");
-  const adhocRow = (thHtml.match(/<button[^>]*data-th-standalone-worker="wk-adhoc"[\s\S]*?<\/button>/) || [""])[0];
-  assert.ok(adhocRow.length > 0 && !adhocRow.includes(">在跑<"), label + ": normal running standalone worker omits noisy 在跑 cue");
-
   // C) Single whole-row action = open topic + read-only 1/3 progress badge (zero accordion / toggle / chevron)
   const fusedMainBtn = (fusedCard.match(/<button[^>]*class="th-pop-item[\s\S]*?<\/button>/) || [""])[0];
   assert.ok(fusedMainBtn.includes('data-th-pick="e1"') && !fusedMainBtn.includes("data-np-task-toggle"), label + ": fused main button has data-th-pick and NO data-np-task-toggle");
@@ -429,7 +428,7 @@ async function runSuite(label, src) {
 });
 `
 
-	out, err := runNodeScript(t, script, rootDir)
+	out, err := runTopicNodeScript(t, "", script, rootDir)
 	if err != nil {
 		t.Fatalf("notebook UX polish contract test failed: %v\n%s", err, strings.TrimSpace(string(out)))
 	}

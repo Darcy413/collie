@@ -190,6 +190,7 @@ func TestReplyThreadSettingsAndNotificationsJS(t *testing.T) {
 const fs = require("fs");
 const path = require("path");
 const vm = require("vm");
+const topicFixture = require(process.env.COLLIE_TOPIC_TEST_HELPER);
 const assert = require("assert/strict");
 
 const appSrc = require(path.resolve(process.argv[1], "scripts/web-bundle.cjs")).readWebAppJS(process.argv[1]);
@@ -331,6 +332,7 @@ const fetchCalls = [];
 let sayGate = null;
 let saySeq = 0;
 let earlierBatch = [];
+let loadedTopic = null;
 function deferred() {
   let resolve, reject;
   const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
@@ -448,6 +450,9 @@ ctx.fetch = async (url, init = {}) => {
     const newId = "e" + (500 + fetchCalls.length);
     return okJSON({ entry: newId, trigger: "t" + (500 + fetchCalls.length), client_msg_id: parsed.client_msg_id });
   }
+  if (u === "/api/super/topics/view?entry=e20") {
+    return okJSON(loadedTopic);
+  }
   if (u.startsWith("/api/super/earlier")) {
     const out = earlierBatch.slice();
     earlierBatch = [];
@@ -461,9 +466,10 @@ ctx.globalThis = ctx;
 const marker = "  boot();\n})();";
 assert.ok(appSrc.includes(marker), "expected boot() tail in web/app.js");
 const instrumented = appSrc.replace(marker,
-  "  globalThis.__test = { getSup: () => sup, setSup: (s) => { sup = normSup(s); }, resetChat: () => { older = []; pendingSays.length = 0; dismissedLocal.clear(); }, setState: (st) => { localState = st; state = mergedState(); }, setHist: (h) => { hist = h || []; }, setView: (v) => { view = v; }, setBooted: (b) => { booted = !!b; }, route, connect, renderSuper, renderSide, itemHTML, computeReplyThreads, computeWorkerThreadMap, extractGoalFromTask, agentTaskSummary, threadTitleFromText, threadPreviewFromEntry, isThreadPending, renderCollieThreadsMenu, setThreadsExpanded, getThreadsExpanded: () => threadsExpanded, dismissPending, extractThreadWorkers, openThreadDrawer, openThreadFromAnywhere, closeThreadDrawer, getActiveThreadRoot: () => activeThreadRoot, settingsHTML, renderPrefs, notifyEnvState, syncCollieNotifyWatermark, sendTestNotification };\n})();"
+  "  globalThis.__test = { getSup: () => sup, setSup: (s) => { sup = normSup(s); }, resetChat: () => { older = []; tdEntries = []; tdRootFetchTried.clear(); invalidateEntryCaches(); pendingSays.length = 0; dismissedLocal.clear(); }, setState: (st) => { localState = st; state = mergedState(); }, setHist: (h) => { hist = h || []; }, setView: (v) => { view = v; }, setBooted: (b) => { booted = !!b; }, route, connect, renderSuper, renderSide, itemHTML, computeReplyThreads, computeWorkerThreadMap, extractGoalFromTask, agentTaskSummary, threadTitleFromText, renderCollieThreadsMenu, setThreadsExpanded, getThreadsExpanded: () => threadsExpanded, dismissPending, extractThreadWorkers, openThreadDrawer, openThreadFromAnywhere, closeThreadDrawer, getActiveThreadRoot: () => activeThreadRoot, settingsHTML, renderPrefs, notifyEnvState, syncCollieNotifyWatermark, sendTestNotification };\n})();"
 );
-vm.runInNewContext(instrumented, ctx, { filename: "web/app.js" });
+topicFixture.install(ctx);
+vm.runInNewContext(topicFixture.instrument(instrumented), ctx, { filename: "web/app.js" });
 
 const flush = () => new Promise((r) => setImmediate(r));
 const settle = async (n = 8) => { for (let i = 0; i < n; i++) await flush(); };
@@ -672,23 +678,39 @@ const settle = async (n = 8) => { for (let i = 0; i < n; i++) await flush(); };
   const idxMax760HasThread = appCss.lastIndexOf(".app.has-thread { grid-template-columns: minmax(0, 1fr); }");
   assert.ok(idxMax1000HasThread > 0 && idxMax760HasThread > idxMax1000HasThread, "mobile 760px has-thread minmax(0, 1fr) rule must override tablet side-w rule");
 
-  // ─── 3. Missing-root auto-fetch via /api/super/earlier ───
+  // ─── 3. Missing-root auto-fetch via the topic endpoint ───
   const partialEntries = [
     { id: "e90", role: "collie", text: "第一次追问回复", at: ts(4), re: { entry: "e20", who: "你", text: "更早的起点问题" } },
     { id: "e91", role: "user", text: "第二次跟进确认", at: ts(2), re: { entry: "e90", who: "Collie", text: "第一次追问回复" } },
   ];
-  earlierBatch = [
-    { id: "e20", role: "user", text: "更早的起点问题。细节如下。", at: ts(60) },
-  ];
+  loadedTopic = {
+    topic: { root_id: "e20", latest_id: "e91", title: "更早的起点问题", total_count: 3, entry_ids: ["e20", "e90", "e91"], parent_ids: { e90: "e20", e91: "e90" } },
+    entries: [{ id: "e20", role: "user", text: "更早的起点问题。细节如下。", at: ts(60) }, ...partialEntries],
+  };
   T.setSup({ router: { status: "idle", alive: true }, entries: partialEntries, workers: [], earlier: true });
   T.renderSuper({ force: true });
   assert.ok(getEl("#super-thread").innerHTML.includes('data-open-thread="e20"'), "missing root with >=2 loaded replies forms >=3 thread");
   fetchCalls.length = 0;
   T.openThreadDrawer("e20");
   await settle();
-  assert.ok(fetchCalls.some((c) => c.url.includes("/api/super/earlier") && c.url.includes("anchor=e20")), "opening missing-root thread fetches bounded anchor window");
+  assert.ok(fetchCalls.some((c) => c.url === "/api/super/topics/view?entry=e20"), "opening missing-root thread fetches the topic");
   assert.ok(getEl("#td-list").innerHTML.includes("更早的起点问题。细节如下。"), "loaded root renders inside drawer");
   assert.equal(getEl("#td-title").textContent, "更早的起点问题");
+
+  const unseenReply = { id: "e92", role: "collie", text: "刷新后拉取未加载的最新回复。", at: ts(1), re: { entry: "e91" } };
+  loadedTopic = {
+    topic: { ...loadedTopic.topic, latest_id: unseenReply.id, latest_role: unseenReply.role, latest_at: unseenReply.at,
+      total_count: 4, entry_ids: [...loadedTopic.topic.entry_ids, unseenReply.id], parent_ids: { ...loadedTopic.topic.parent_ids, e92: "e91" } },
+    entries: [...loadedTopic.entries, unseenReply],
+  };
+  fetchCalls.length = 0;
+  T.setSup({ router: { status: "idle", alive: true }, entries: partialEntries, topics: [loadedTopic.topic], workers: [], earlier: true });
+  T.renderSuper({ force: true });
+  await settle();
+  assert.equal(fetchCalls.filter((c) => c.url === "/api/super/topics/view?entry=e20").length, 1,
+    "an updated topic with an unloaded latest message fetches once");
+  assert.ok(getEl("#td-list").innerHTML.includes(unseenReply.text), "drawer shows the latest reply from the new projection");
+  assert.ok(!getEl("#super-thread").innerHTML.includes(unseenReply.text), "topic history remains in the drawer");
   T.closeThreadDrawer({ immediate: true });
 
   // ─── 4. Settings page: 「重启 Collie」 moved into 「Collie 自己」 card header, removed from bottom ───
@@ -734,7 +756,7 @@ const settle = async (n = 8) => { for (let i = 0; i < n; i++) await flush(); };
   const sampleWorkers = [
     { name: "test", kind: "codex", status: "working", pane_id: "w90:p1", created_at: wTs(20) },
     { name: "wk-working", kind: "codex", status: "working", pane_id: "w91:p1", created_at: wTs(15) },
-    { name: "wk-blocked", kind: "claude", status: "blocked", pane_id: "w92:p1", created_at: wTs(18) },
+    { name: "wk-blocked", kind: "claude", status: "blocked", pane_id: "w92:p1", origin_entry: "eb2", created_at: wTs(18) },
     { name: "wk-waiting", kind: "agy", status: "waiting", pane_id: "w93:p1", created_at: wTs(12) },
     { name: "wk-done-old", kind: "claude", status: "done", pane_id: "w94:p1", created_at: wTs(25), report_at: wTs(10) },
     { name: "wk-done-new", kind: "claude", status: "done", pane_id: "w95:p1", created_at: wTs(22), report_at: wTs(2) },
@@ -758,10 +780,10 @@ const settle = async (n = 8) => { for (let i = 0; i < n; i++) await flush(); };
     { id: "ea3", role: "user", text: "好的，先这样。", at: wTs(23), re: { entry: "ea2", who: "Collie", text: "看了 test.go" } },
     // Worker report event quoted by Thread B root
     { id: "eb0", role: "event", ref: "wk-done-old", tone: "done", text: "wk-done-old 回报：旧报告", at: wTs(10) },
-    // Thread B: multiple workers via structured fields (re.worker, re.entry->event, e.worker, e.from, e.action) + exact prose boundary
+    // Thread B: multiple workers via structured fields (re.worker, re.entry, origin_entry) + exact prose boundary
     { id: "eb1", role: "collie", text: "已派出 **wk-working** 和 \x60wk-done-new\x60 并行推进。", at: wTs(9), re: { entry: "eb0", worker: "wk-done-old", who: "wk-done-old", text: "旧报告" } },
-    { id: "eb2", role: "user", text: "顺便盯着点 wk-waiting，另外 wk-ended 的记录也能看吗？", at: wTs(7), action: { type: "spawn", worker: "wk-blocked" }, re: { entry: "eb1", who: "Collie", text: "已派出 wk-working" } },
-    { id: "eb3", role: "collie", text: "可以，wk-working 还在跑（重复提及去重）。", at: wTs(5), worker: "wk-working", re: { entry: "eb2", who: "你", text: "顺便盯着点 wk-waiting" } },
+    { id: "eb2", role: "user", text: "顺便盯着点 wk-waiting，另外 wk-ended 的记录也能看吗？", at: wTs(7), re: { entry: "eb1", who: "Collie", text: "已派出 wk-working" } },
+    { id: "eb3", role: "collie", text: "可以，wk-working 还在跑（重复提及去重）。", at: wTs(5), ref: "wk-working", re: { entry: "eb2", who: "你", text: "顺便盯着点 wk-waiting" } },
   ];
 
   T.setState({ ok: true, agents: sampleAgents, shells: [], machines: [{ id: "", name: "local", local: true, online: true }] });
@@ -893,6 +915,7 @@ const settle = async (n = 8) => { for (let i = 0; i < n; i++) await flush(); };
   assert.equal(imgOnlyBody.re, "eb3", "image-only drawer send carries reply_to latest entry eb3");
   assert.equal(tdComposer._files.length, 0, "drawer files cleared after send");
   assert.equal(tdSendEl.disabled, true, "drawer send disabled again after send");
+  assert.ok(getEl("#td-list").innerHTML.includes("drawer-shot.png"), "acknowledged reply stays in the drawer before the next snapshot");
 
   // 7b) Text + non-image file drop -> carries text + attachment + re and renders .att link inside drawer
   fetchCalls.length = 0;
@@ -1030,7 +1053,8 @@ const settle = async (n = 8) => { for (let i = 0; i < n; i++) await flush(); };
 
   const popListHtml = getEl("#collie-threads-list").innerHTML;
   const popItems = popListHtml.match(/<button[^>]*class="th-pop-item[\s\S]*?<\/button>/g) || [];
-  assert.equal(popItems.length, 4, "all 4 threads rendered in #collie-threads-list");
+  assert.deepEqual(popItems.map((item) => item.match(/data-th-pick="([^"]*)"/)?.[1]).sort(),
+    ["p1", "p10", "p20", "p30"], "each conversation has one row");
 
   const findPopItem = (rootId) => popItems.find((h) => h.includes('data-th-pick="' + rootId + '"')) || "";
   const item1 = findPopItem("p1");
@@ -1061,24 +1085,6 @@ const settle = async (n = 8) => { for (let i = 0; i < n; i++) await flush(); };
   const afterDismissItems = (getEl("#collie-threads-list").innerHTML.match(/<button[^>]*class="th-pop-item[\s\S]*?<\/button>/g) || []);
   const item2After = afterDismissItems.find((h) => h.includes('data-th-pick="p10"')) || "";
   assert.ok(!item2After.includes("is-pending") && !item2After.includes("is-attn"), "dismissing p12 immediately removes pending amber dot");
-
-  // 8d) Alias markers (opts / buttons / pending) work cleanly when sup.pending is absent
-  const aliasEntries = [
-    { id: "a1", role: "user", text: "对比一下两个方案。", at: pTs(11) },
-    { id: "a2", role: "collie", text: "方案 A 更轻，方案 B 更稳。", at: pTs(10), re: { entry: "a1", who: "你", text: "对比一下两个方案。" } },
-    { id: "b1", role: "user", text: "看下另一个分支。", at: pTs(9) },
-    { id: "b2", role: "collie", text: "已经整理好了。", at: pTs(8), re: { entry: "b1", who: "你", text: "看下另一个分支。" } },
-    { id: "c1", role: "user", text: "第三条线也确认一下。", at: pTs(7) },
-    { id: "c2", role: "collie", text: "已就绪。", at: pTs(6), re: { entry: "c1", who: "你", text: "第三条线也确认一下。" } },
-    { id: "c3", role: "collie", text: "等你点头就开始。", at: pTs(5), pending: true, re: { entry: "c2", who: "Collie", text: "已就绪。" } },
-    { id: "b3", role: "collie", text: "等你确认后合并。", at: pTs(3), opts: ["确认合并"], re: { entry: "b2", who: "Collie", text: "已经整理好了。" } },
-    { id: "a3", role: "collie", text: "请拍板用哪个？", at: pTs(1), buttons: [{ label: "用方案 A" }, { label: "用方案 B" }], re: { entry: "a2", who: "Collie", text: "方案 A 更轻" } },
-  ];
-  T.setSup({ router: { status: "idle", alive: true }, entries: aliasEntries, workers: [] });
-  const aliasInfo = T.computeReplyThreads(aliasEntries);
-  assert.equal(T.isThreadPending(aliasInfo.threads.get("a1"), aliasEntries), true, "buttons alias marks thread pending");
-  assert.equal(T.isThreadPending(aliasInfo.threads.get("b1"), aliasEntries), true, "opts alias marks thread pending");
-  assert.equal(T.isThreadPending(aliasInfo.threads.get("c1"), aliasEntries), true, "pending flag alias marks thread pending");
 
   // 8e) CSS contracts for symmetrical threads card dot alignment & forced-colors support
   assert.ok(appCss.includes(".th-pop-preview"), "CSS defines .th-pop-preview");
@@ -1152,7 +1158,7 @@ const settle = async (n = 8) => { for (let i = 0; i < n; i++) await flush(); };
   // ─── 10. Symmetrical 话题线 side card (活跃话题 collapsed 1-line + +N 历史 pill -> expanded 历史话题) ───
   const qTs = (m) => new Date(now - m * 60000).toISOString();
   const filterWorkers = [
-    { name: "wk-run", kind: "codex", status: "working", pane_id: "w31:p1", task: "重构查询索引并补齐基准测试", created_at: qTs(20) },
+    { name: "wk-run", kind: "codex", status: "working", pane_id: "w31:p1", task: "重构查询索引并补齐基准测试", created_at: qTs(42), origin_entry: "q1" },
     { name: "wk-blk", kind: "claude", status: "blocked", pane_id: "w32:p1", task: "任务目标（#t900）：修复登录态刷新回调", created_at: qTs(18) },
     { name: "wk-fin", kind: "claude", status: "done", pane_id: "w33:p1", task: "清理历史废弃脚本", created_at: qTs(40), report_at: qTs(12) },
   ];
@@ -1315,7 +1321,7 @@ const settle = async (n = 8) => { for (let i = 0; i < n; i++) await flush(); };
   // ─── 12. Same-Agent background reports auto-fold into origin dispatch topic thread (#t8526) ───
   const mTs = (m) => new Date(now - m * 60000).toISOString();
   const mergeWorkers = [
-    { name: "ingest-batch-50m", kind: "codex", status: "working", pane_id: "w51:p1", task: "增量导入并校验 50m 数据批次", created_at: mTs(40) },
+    { name: "ingest-batch-50m", kind: "codex", status: "working", pane_id: "w51:p1", task: "增量导入并校验 50m 数据批次", created_at: mTs(40), origin_entry: "m1" },
     { name: "nightly-audit", kind: "claude", status: "done", pane_id: "w52:p1", task: "定时巡检夜间任务并汇报异常", created_at: mTs(30) },
   ];
   const mergeAgents = [
@@ -1715,75 +1721,6 @@ const settle = async (n = 8) => { for (let i = 0; i < n; i++) await flush(); };
   );
 
   // ─── 15. Topic list summary preview sanitization, redundancy suppression & slim meta ───
-  // 15a) threadPreviewFromEntry cleans fenced code, Markdown tables, quotes/bold/images, raw URLs, and long paths
-  assert.equal(
-    T.threadPreviewFromEntry({
-      role: "collie",
-      text: "> ### 结论\n> 已在 \x60~/code/shop-api/internal/orders/list.go:362-385\x60 补上 **第二排序键**（https://docs.example.com/shop-api/guide#sec2，第 2 节）。\n\n\x60\x60\x60go\nORDER BY created_at DESC, id DESC\n\x60\x60\x60\n\n| 指标 | 之前 | 之后 |\n| --- | ---: | ---: |\n| P99 | 142ms | 28ms |\n\n![对比图](https://img.example.com/p99.png)\n\n压测通过，可以直接发版。",
-    }),
-    "Collie：结论 已在 list.go 补上 第二排序键（第 2 节）。压测通过，可以直接发版。",
-    "preview strips fenced code, tables, quotes, bold, images, raw URLs, and condenses long paths to basename",
-  );
-  assert.equal(
-    T.threadPreviewFromEntry({ role: "collie", text: "日志写入 C:\\Users\\alex\\workspace\\app\\logs\\worker.log 后已恢复。" }),
-    "Collie：日志写入 worker.log 后已恢复。",
-    "preview condenses Windows long paths without corrupting drive letter",
-  );
-  // Empty, pure punctuation, code-only, table-only, raw URL-only, and bare long-path-only return ""
-  for (const noisy of [
-    "",
-    "   \n  ",
-    "...",
-    "---",
-    "？！。，",
-    "> > ---",
-    "\x60\x60\x60bash\ngo test ./...\n\x60\x60\x60",
-    "| 指标 | 数值 |\n| --- | --- |\n| P99 | 28ms |",
-    "Metric | Value\n--- | ---\nP99 | 28ms",
-    "https://metrics.example.com/shop-api/run-1020",
-    "/Users/alex/workspace/shop-api/internal/orders/list.go",
-  ]) {
-    assert.equal(T.threadPreviewFromEntry({ role: "collie", text: noisy }), "", "noisy/empty preview suppressed: " + JSON.stringify(noisy));
-  }
-  // User attachment-only and image-only still yield informative labels
-  assert.equal(
-    T.threadPreviewFromEntry({ role: "user", text: "附件：\n/tmp/uploads/001-check.png" }),
-    "你：附件消息",
-    "user attachment-only entry keeps 附件消息 preview",
-  );
-  assert.equal(
-    T.threadPreviewFromEntry({ role: "user", text: "[image:screenshot.png]" }),
-    "你：图片消息",
-    "user image-only entry keeps 图片消息 preview",
-  );
-
-  // 15b) Redundant-with-title suppression vs genuinely informative short/expanded updates
-  assert.equal(
-    T.threadPreviewFromEntry({ role: "collie", text: "修复登录态刷新回调。" }, { title: "修复登录态刷新回调" }),
-    "",
-    "exact/punctuation-only duplicate of title suppressed",
-  );
-  assert.equal(
-    T.threadPreviewFromEntry({ role: "collie", text: "好的，修复登录态刷新回调" }, { title: "修复登录态刷新回调" }),
-    "",
-    "ack-prefixed repetition of title suppressed",
-  );
-  assert.equal(
-    T.threadPreviewFromEntry({ role: "collie", text: "优化话题列表的摘要信息密度" }, { title: "优化话题列表摘要信息密度" }),
-    "",
-    "near-duplicate high-overlap preview suppressed",
-  );
-  assert.equal(
-    T.threadPreviewFromEntry({ role: "user", text: "直接发版" }, { title: "压测报告跑完了，要直接发版吗" }),
-    "你：直接发版",
-    "informative short user decision inside title question is NOT falsely suppressed",
-  );
-  assert.equal(
-    T.threadPreviewFromEntry({ role: "collie", text: "发布说明写好了：6 条改动，要我直接开 PR 吗？" }, { title: "发布说明" }),
-    "Collie：发布说明写好了：6 条改动，要我直接开 PR 吗？",
-    "progress update expanding on short topic title is preserved",
-  );
-
   // 15c) Rendered topic rows: zero 含分支 / 1 条消息, preview suppressed when empty or redundant, slim meta aligned
   const sTs = (m) => new Date(now - m * 60000).toISOString();
   const sumWorkers = [
@@ -1892,7 +1829,7 @@ const settle = async (n = 8) => { for (let i = 0; i < n; i++) await flush(); };
   process.exit(1);
 });
 `
-	out, err := runNodeScript(t, jsTest, root)
+	out, err := runTopicNodeScript(t, "", jsTest, root)
 	if err != nil {
 		t.Fatalf("node JS test failed: %v\n%s", err, string(out))
 	}
