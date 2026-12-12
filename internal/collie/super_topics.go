@@ -358,7 +358,7 @@ func (sp *Super) bindEntryTopicLocked(eid, topic string) bool {
 				return false
 			}
 			e.Topic = topic
-			_ = upsertEntryClapsPinned(sp.db, e, sp.pinnedSetLocked())
+			_ = upsertEntryPinned(sp.db, e, sp.pinnedSetLocked())
 			sp.markDirtyLocked()
 			if sp.entryCache != nil {
 				if _, ok := sp.entryCache[eid]; ok {

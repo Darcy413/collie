@@ -1046,7 +1046,7 @@ func stateSilentlyChangedSinceSnapshot(snap, cur *State) bool {
 			}
 			continue
 		}
-		if ce.ID != se.ID || ce.Topic != se.Topic || ce.Claps != se.Claps || ce.Downvoted != se.Downvoted {
+		if ce.ID != se.ID || ce.Topic != se.Topic || ce.SilentAck != se.SilentAck || !slices.Equal(ce.Reactions, se.Reactions) || ce.clapCount() != se.clapCount() || ce.isDownvoted() != se.isDownvoted() {
 			return true
 		}
 	}

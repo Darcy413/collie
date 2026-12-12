@@ -4603,11 +4603,33 @@
     if (c >= MAX_CLAPS) return tx("clap.fullAria", "已赞满 {n} 次，右键或长按清零", { n: c });
     return tx("clap.countAria", "已点赞 {n} 次，再次点击可累加，右键或长按清零", { n: c });
   };
+  function entryFeedbackReaction(entry) {
+    const rs = entry?.reactions;
+    if (!Array.isArray(rs)) return null;
+    for (let i = 0; i < rs.length; i++) {
+      const r = rs[i];
+      if (!r || typeof r !== "object") continue;
+      if ((r.by === "you" || !r.by) && (r.kind === "clap" || r.kind === "downvote")) return r;
+    }
+    return null;
+  }
+  function entryClaps(entry) {
+    if (!entry || typeof entry !== "object") return 0;
+    const fb = entryFeedbackReaction(entry);
+    if (fb) return fb.kind === "clap" ? clampClaps(fb.count) : 0;
+    return clampClaps(entry.claps);
+  }
+  function entryDownvoted(entry) {
+    if (!entry || typeof entry !== "object") return false;
+    const fb = entryFeedbackReaction(entry);
+    if (fb) return fb.kind === "downvote";
+    return !!entry.downvoted;
+  }
   function serverClapsOf(id, entry = null) {
-    if (entry && typeof entry.claps === "number") return clampClaps(entry.claps);
+    if (entry && typeof entry === "object") return entryClaps(entry);
     if (!id) return 0;
     const hit = findChatEntryById(id);
-    return clampClaps(hit?.claps);
+    return entryClaps(hit);
   }
   function effectiveClaps(id, entry = null) {
     if (!id) return 0;
@@ -4626,7 +4648,7 @@
     if (!clapPending.size) return;
     const byId = new Map();
     for (const e of entries || []) {
-      if (e?.id) byId.set(e.id, clampClaps(e.claps));
+      if (e?.id) byId.set(e.id, entryClaps(e));
     }
     const now = Date.now();
     for (const [id, st] of clapPending) {
@@ -4638,8 +4660,18 @@
       }
     }
   }
+  function updateOlderEntryReactions(id, reactions) {
+    if (!id || !Array.isArray(reactions)) return;
+    patchHistoryEntryField(id, { reactions, claps: 0, downvoted: false });
+  }
   function updateOlderEntryClaps(id, count) {
-    patchHistoryEntryField(id, { claps: clampClaps(count) });
+    const hit = findChatEntryById(id);
+    const keep = Array.isArray(hit?.reactions)
+      ? hit.reactions.filter((r) => !(r && (r.by === "you" || !r.by) && (r.kind === "clap" || r.kind === "downvote")))
+      : [];
+    const c = clampClaps(count);
+    if (c > 0) keep.push({ kind: "clap", by: "you", count: c });
+    updateOlderEntryReactions(id, keep);
   }
   // ─── Main chat micro-motion helpers (compositor-only, reduced-motion aware) ───
   const SUPER_ANIM_MAX_KEYS = 800;
@@ -4831,17 +4863,17 @@
     if (st.inflight && !keepalive) return;
     let payload = null;
     if (st.reset) {
-      payload = { entry_id: id, reset: true };
+      payload = { entry_id: id, kind: "clap", by: "you", remove: true };
       st.reset = false;
       st.pendingDelta = 0;
     } else if (st.pendingDelta !== 0) {
-      payload = { entry_id: id, delta: st.pendingDelta };
+      payload = { entry_id: id, kind: "clap", by: "you", delta: st.pendingDelta };
       st.pendingDelta = 0;
     }
     if (!payload) return;
     if (keepalive && typeof fetch === "function") {
       try {
-        fetch("/api/chat/clap", {
+        fetch("/api/super/react", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           credentials: "same-origin",
@@ -4853,10 +4885,14 @@
     }
     st.inflight = true;
     try {
-      const res = await api("/api/chat/clap", { body: payload });
-      const srvClaps = clampClaps(res?.claps);
-      updateOlderEntryClaps(id, srvClaps);
-      if (srvClaps > 0) updateOlderEntryDownvoted(id, false);
+      const res = await api("/api/super/react", { body: payload });
+      const srvClaps = entryClaps(res);
+      if (Array.isArray(res?.reactions)) {
+        updateOlderEntryReactions(id, res.reactions);
+      } else {
+        updateOlderEntryClaps(id, srvClaps);
+        if (srvClaps > 0) updateOlderEntryDownvoted(id, false);
+      }
       if (clapPending.get(id) === st) {
         if (!st.reset && st.pendingDelta === 0) {
           st.display = srvClaps;
@@ -4975,10 +5011,10 @@
     return tx("downvote.aria", "给这条回复点踩");
   }
   function serverDownvotedOf(id, entry = null) {
-    if (entry && typeof entry.downvoted === "boolean") return entry.downvoted;
+    if (entry && typeof entry === "object") return entryDownvoted(entry);
     if (!id) return false;
     const hit = findChatEntryById(id);
-    return !!hit?.downvoted;
+    return entryDownvoted(hit);
   }
   function effectiveDownvoted(id, entry = null) {
     if (!id) return false;
@@ -5001,7 +5037,7 @@
     if (!downvotePending.size) return;
     const byId = new Map();
     for (const e of entries || []) {
-      if (e?.id) byId.set(e.id, !!e.downvoted);
+      if (e?.id) byId.set(e.id, entryDownvoted(e));
     }
     const now = Date.now();
     for (const [id, st] of downvotePending) {
@@ -5014,7 +5050,12 @@
     }
   }
   function updateOlderEntryDownvoted(id, downvoted) {
-    patchHistoryEntryField(id, { downvoted: !!downvoted });
+    const hit = findChatEntryById(id);
+    const keep = Array.isArray(hit?.reactions)
+      ? hit.reactions.filter((r) => !(r && (r.by === "you" || !r.by) && (r.kind === "clap" || r.kind === "downvote")))
+      : [];
+    if (downvoted) keep.push({ kind: "downvote", by: "you" });
+    updateOlderEntryReactions(id, keep);
   }
   function setDownvoteNoteVisibility(noteBtn, show, opts = null) {
     if (!noteBtn) return;
@@ -5148,10 +5189,12 @@
     if (st.inflight && !keepalive) return;
     const desired = !!st.desired;
     st.dirty = false;
-    const payload = { entry_id: id, downvoted: desired };
+    const payload = desired
+      ? { entry_id: id, kind: "downvote", by: "you" }
+      : { entry_id: id, kind: "downvote", by: "you", remove: true };
     if (keepalive && typeof fetch === "function") {
       try {
-        fetch("/api/chat/downvote", {
+        fetch("/api/super/react", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           credentials: "same-origin",
@@ -5163,11 +5206,19 @@
     }
     st.inflight = true;
     try {
-      const res = await api("/api/chat/downvote", { body: payload });
-      const srvDownvoted = typeof res?.downvoted === "boolean" ? res.downvoted : desired;
-      const srvClaps = typeof res?.claps === "number" ? clampClaps(res.claps) : null;
-      updateOlderEntryDownvoted(id, srvDownvoted);
-      if (srvClaps !== null) updateOlderEntryClaps(id, srvClaps);
+      const res = await api("/api/super/react", { body: payload });
+      const srvDownvoted = Array.isArray(res?.reactions)
+        ? entryDownvoted(res)
+        : (typeof res?.downvoted === "boolean" ? res.downvoted : desired);
+      const srvClaps = Array.isArray(res?.reactions)
+        ? entryClaps(res)
+        : (typeof res?.claps === "number" ? clampClaps(res.claps) : null);
+      if (Array.isArray(res?.reactions)) {
+        updateOlderEntryReactions(id, res.reactions);
+      } else {
+        updateOlderEntryDownvoted(id, srvDownvoted);
+        if (srvClaps !== null) updateOlderEntryClaps(id, srvClaps);
+      }
       if (downvotePending.get(id) === st) {
         if (!st.dirty) {
           st.display = srvDownvoted;
@@ -12596,11 +12647,10 @@
   };
   function normalizeReactionKind(raw) {
     const k = String(raw || "").trim().toLowerCase();
-    // Gracefully degrade legacy persisted "noted" rows onto "ack".
-    if (k === "ack" || k === "noted" || k === "paw" || k === "ok" || k === "got_it" || k === "got-it" || k === "received" || k === "on_it" || k === "on-it") return "ack";
-    if (k === "watching" || k === "eyes" || k === "look" || k === "looking" || k === "listening") return "watching";
-    if (k === "approved" || k === "nod" || k === "spark" || k === "sparkle" || k === "agree" || k === "lgtm" || k === "like" || k === "check" || k === "check_mark") return "approved";
-    return "";
+    // Backend is the single source of truth for reaction aliases; only retain
+    // legacy cached "noted" -> "ack" read fallback for the 3 monochrome stamps.
+    if (k === "noted") return "ack";
+    return Object.prototype.hasOwnProperty.call(REACTION_SVG, k) ? k : "";
   }
   function normalizeEntryReactions(entry) {
     if (!entry || !Array.isArray(entry.reactions) || !entry.reactions.length) return [];
@@ -14439,7 +14489,7 @@
         for (let ri = 0; ri < e.reactions.length; ri++) {
           const rx = e.reactions[ri];
           if (!rx || typeof rx !== "object") continue;
-          h = fnvHashStr(h, `${rx.kind || ""}:${rx.by || ""}:${rx.note || ""}`);
+          h = fnvHashStr(h, `${rx.kind || ""}:${rx.by || ""}:${rx.count || 0}:${rx.note || ""}`);
         }
       }
       if (e.pick) {

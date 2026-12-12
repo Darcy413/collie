@@ -501,13 +501,13 @@ func (sp *Super) writeTopicChangesLocked(tx sqlExecer, to string, p topicChanges
 		e := live[id]
 		if e == nil {
 			var raw, label, url string
-			var claps, downvoted, handoff int
-			if err := tx.QueryRow(`SELECT data, claps, downvoted, source_label, source_url, source_handoff
-				FROM entries WHERE id=?`, id).Scan(&raw, &claps, &downvoted, &label, &url, &handoff); err != nil {
+			var handoff int
+			if err := tx.QueryRow(`SELECT data, source_label, source_url, source_handoff
+				FROM entries WHERE id=?`, id).Scan(&raw, &label, &url, &handoff); err != nil {
 				return err
 			}
 			var ok bool
-			e, ok = hydrateEntryRow(raw, claps, downvoted, label, url, handoff)
+			e, ok = hydrateEntryRow(raw, label, url, handoff)
 			if !ok || e.ID != id {
 				return fmt.Errorf("invalid stored entry %q", id)
 			}

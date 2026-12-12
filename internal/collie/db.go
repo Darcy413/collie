@@ -234,28 +234,7 @@ func migrateDB(db *sql.DB) error {
 			return err
 		}
 	}
-	hasClaps, err := tableHasColumn(db, "entries", "claps")
-	if err != nil {
-		return err
-	}
-	if !hasClaps {
-		if _, err := db.Exec(`ALTER TABLE entries ADD COLUMN claps INTEGER NOT NULL DEFAULT 0`); err != nil {
-			return err
-		}
-	}
-	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS entries_claps ON entries(claps) WHERE claps > 0`); err != nil {
-		return err
-	}
-	hasDownvoted, err := tableHasColumn(db, "entries", "downvoted")
-	if err != nil {
-		return err
-	}
-	if !hasDownvoted {
-		if _, err := db.Exec(`ALTER TABLE entries ADD COLUMN downvoted INTEGER NOT NULL DEFAULT 0`); err != nil {
-			return err
-		}
-	}
-	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS entries_downvoted ON entries(downvoted) WHERE downvoted != 0`); err != nil {
+	if err := migrateLegacyEntryFeedbackColumns(db); err != nil {
 		return err
 	}
 	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS entries_inplace_target ON entries(json_extract(data, '$.re.entry'), n) WHERE json_extract(data, '$.in_place') = 1`); err != nil {
@@ -686,17 +665,101 @@ func clampClaps(n int) int {
 	return n
 }
 
-func hydrateEntryRow(data string, colClaps, colDownvoted int, colSourceLabel, colSourceURL string, colSourceHandoff int) (*Entry, bool) {
+// migrateLegacyEntryFeedbackColumns folds historical entries.claps and
+// entries.downvoted columns (when present on upgraded DBs) into canonical
+// Entry.Reactions in data JSON once, then drops the redundant partial indexes.
+func migrateLegacyEntryFeedbackColumns(db *sql.DB) error {
+	hasClaps, err := tableHasColumn(db, "entries", "claps")
+	if err != nil {
+		return err
+	}
+	hasDownvoted, err := tableHasColumn(db, "entries", "downvoted")
+	if err != nil {
+		return err
+	}
+	if !hasClaps && !hasDownvoted {
+		return nil
+	}
+	clapExpr, downExpr := "0", "0"
+	var whereParts []string
+	var clearCols []string
+	if hasClaps {
+		clapExpr = "claps"
+		whereParts = append(whereParts, "claps > 0")
+		clearCols = append(clearCols, "claps = 0")
+	}
+	if hasDownvoted {
+		downExpr = "downvoted"
+		whereParts = append(whereParts, "downvoted != 0")
+		clearCols = append(clearCols, "downvoted = 0")
+	}
+	type legacyRow struct {
+		id, data        string
+		claps, down     int
+	}
+	rows, err := db.Query(`SELECT id, data, ` + clapExpr + `, ` + downExpr + ` FROM entries WHERE ` + strings.Join(whereParts, " OR "))
+	if err != nil {
+		return err
+	}
+	var pending []legacyRow
+	for rows.Next() {
+		var r legacyRow
+		if err := rows.Scan(&r.id, &r.data, &r.claps, &r.down); err != nil {
+			rows.Close()
+			return err
+		}
+		pending = append(pending, r)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	if len(pending) > 0 {
+		tx, err := db.Begin()
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		updSQL := `UPDATE entries SET data = ?, ` + strings.Join(clearCols, ", ") + ` WHERE id = ?`
+		stmt, err := tx.Prepare(updSQL)
+		if err != nil {
+			return err
+		}
+		defer stmt.Close()
+		for _, r := range pending {
+			v := new(Entry)
+			if json.Unmarshal([]byte(r.data), v) != nil {
+				continue
+			}
+			if r.claps > 0 && v.Claps == 0 {
+				v.Claps = r.claps
+			}
+			if r.down != 0 && !v.Downvoted {
+				v.Downvoted = true
+			}
+			normalizeEntryFeedback(v)
+			b, err := json.Marshal(v)
+			if err != nil {
+				return err
+			}
+			if _, err := stmt.Exec(string(b), r.id); err != nil {
+				return err
+			}
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+	}
+	_, _ = db.Exec(`DROP INDEX IF EXISTS entries_claps`)
+	_, _ = db.Exec(`DROP INDEX IF EXISTS entries_downvoted`)
+	return nil
+}
+
+func hydrateEntryRow(data string, colSourceLabel, colSourceURL string, colSourceHandoff int) (*Entry, bool) {
 	v := new(Entry)
 	if json.Unmarshal([]byte(data), v) != nil {
 		return nil, false
-	}
-	if colClaps > 0 && v.Claps == 0 {
-		v.Claps = colClaps
-	}
-	v.Claps = clampClaps(v.Claps)
-	if colDownvoted != 0 && !v.Downvoted {
-		v.Downvoted = true
 	}
 	if v.SourceLabel == "" && colSourceLabel != "" {
 		v.SourceLabel = colSourceLabel
@@ -712,9 +775,7 @@ func hydrateEntryRow(data string, colClaps, colDownvoted int, colSourceLabel, co
 	if v.Topic != "" {
 		v.Topic = cleanTopic(v.Topic)
 	}
-	if len(v.Reactions) > 0 {
-		v.Reactions = normalizeEntryReactions(v.Reactions)
-	}
+	normalizeEntryFeedback(v)
 	return v, true
 }
 
@@ -723,14 +784,14 @@ func loadEntryByID(db *sql.DB, id string) *Entry {
 		return nil
 	}
 	var data, colSourceLabel, colSourceURL string
-	var colClaps, colDownvoted, colSourceHandoff int
+	var colSourceHandoff int
 	if err := db.QueryRow(
-		`SELECT data, claps, downvoted, source_label, source_url, source_handoff FROM entries WHERE id = ?`,
+		`SELECT data, source_label, source_url, source_handoff FROM entries WHERE id = ?`,
 		id,
-	).Scan(&data, &colClaps, &colDownvoted, &colSourceLabel, &colSourceURL, &colSourceHandoff); err != nil {
+	).Scan(&data, &colSourceLabel, &colSourceURL, &colSourceHandoff); err != nil {
 		return nil
 	}
-	v, ok := hydrateEntryRow(data, colClaps, colDownvoted, colSourceLabel, colSourceURL, colSourceHandoff)
+	v, ok := hydrateEntryRow(data, colSourceLabel, colSourceURL, colSourceHandoff)
 	if !ok {
 		return nil
 	}
@@ -745,11 +806,11 @@ func loadEntryRows(db *sql.DB, q string, into func(*Entry), args ...any) error {
 	defer rows.Close()
 	for rows.Next() {
 		var data, colSourceLabel, colSourceURL string
-		var colClaps, colDownvoted, colSourceHandoff int
-		if err := rows.Scan(&data, &colClaps, &colDownvoted, &colSourceLabel, &colSourceURL, &colSourceHandoff); err != nil {
+		var colSourceHandoff int
+		if err := rows.Scan(&data, &colSourceLabel, &colSourceURL, &colSourceHandoff); err != nil {
 			return err
 		}
-		if v, ok := hydrateEntryRow(data, colClaps, colDownvoted, colSourceLabel, colSourceURL, colSourceHandoff); ok {
+		if v, ok := hydrateEntryRow(data, colSourceLabel, colSourceURL, colSourceHandoff); ok {
 			into(v)
 		}
 	}
@@ -764,12 +825,12 @@ func loadEntryRowsWithN(db *sql.DB, q string, into func(*Entry), args ...any) er
 	defer rows.Close()
 	for rows.Next() {
 		var data, colSourceLabel, colSourceURL string
-		var colClaps, colDownvoted, colSourceHandoff int
+		var colSourceHandoff int
 		var n int64
-		if err := rows.Scan(&data, &colClaps, &colDownvoted, &colSourceLabel, &colSourceURL, &colSourceHandoff, &n); err != nil {
+		if err := rows.Scan(&data, &colSourceLabel, &colSourceURL, &colSourceHandoff, &n); err != nil {
 			return err
 		}
-		if v, ok := hydrateEntryRow(data, colClaps, colDownvoted, colSourceLabel, colSourceURL, colSourceHandoff); ok {
+		if v, ok := hydrateEntryRow(data, colSourceLabel, colSourceURL, colSourceHandoff); ok {
 			into(v)
 		}
 	}
@@ -788,18 +849,18 @@ const (
 	insertTriggerSQL = `INSERT INTO triggers(id,n,at,status,source,thread,data) VALUES(?,?,?,?,?,?,?)`
 	upsertTriggerSQL = insertTriggerSQL + ` ON CONFLICT(id) DO UPDATE SET status=excluded.status, data=excluded.data`
 	upsertThreadSQL  = `INSERT INTO threads(id,last_at,data) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET last_at=excluded.last_at, data=excluded.data`
-	insertEntrySQL   = `INSERT INTO entries(id,n,at,thread,data,claps,downvoted,source_label,source_url,source_handoff) VALUES(?,?,?,?,?,?,?,?,?,?)`
-	upsertEntrySQL   = insertEntrySQL + ` ON CONFLICT(id) DO UPDATE SET data=excluded.data, claps=excluded.claps, downvoted=excluded.downvoted, source_label=excluded.source_label, source_url=excluded.source_url, source_handoff=excluded.source_handoff`
+	insertEntrySQL   = `INSERT INTO entries(id,n,at,thread,data,source_label,source_url,source_handoff) VALUES(?,?,?,?,?,?,?,?)`
+	upsertEntrySQL   = insertEntrySQL + ` ON CONFLICT(id) DO UPDATE SET data=excluded.data, source_label=excluded.source_label, source_url=excluded.source_url, source_handoff=excluded.source_handoff`
 )
 
-func upsertEntryClaps(db *sql.DB, e *Entry) error {
-	return upsertEntryClapsPinned(db, e, nil)
+func upsertEntry(db *sql.DB, e *Entry) error {
+	return upsertEntryPinned(db, e, nil)
 }
 
-// upsertEntryClapsPinned persists a single entry mutation and refreshes its
+// upsertEntryPinned persists a single entry mutation and refreshes its
 // search document. pinned carries the caller's current pin set so the indexed
-// boost keeps its +0.35 instead of being reset by every clap/downvote/pick.
-func upsertEntryClapsPinned(db *sql.DB, e *Entry, pinned map[string]bool) error {
+// boost keeps its +0.35 instead of being reset by every reaction/pick update.
+func upsertEntryPinned(db *sql.DB, e *Entry, pinned map[string]bool) error {
 	if db == nil || e == nil || e.ID == "" {
 		return nil
 	}
@@ -817,17 +878,16 @@ func upsertEntryClapsPinned(db *sql.DB, e *Entry, pinned map[string]bool) error 
 
 func writeEntryWithSearch(tx sqlExecer, query string, e *Entry, pinned map[string]bool) error {
 	cp := *e
-	cp.Claps = clampClaps(cp.Claps)
 	sm := cleanSourceMeta(SourceMeta{Label: cp.SourceLabel, URL: cp.SourceURL, Handoff: cp.SourceHandoff})
 	cp.SourceLabel, cp.SourceURL, cp.SourceHandoff = sm.Label, sm.URL, sm.Handoff
 	cp.Topic = cleanTopic(cp.Topic)
-	cp.Reactions = normalizeEntryReactions(cp.Reactions)
+	normalizeEntryFeedback(&cp)
 	b, err := json.Marshal(&cp)
 	if err != nil {
 		return err
 	}
 	if _, err := tx.Exec(query,
-		cp.ID, idNum(cp.ID), cp.At.Unix(), cp.Thread, string(b), cp.Claps, boolToInt(cp.Downvoted), cp.SourceLabel, cp.SourceURL, boolToInt(cp.SourceHandoff),
+		cp.ID, idNum(cp.ID), cp.At.Unix(), cp.Thread, string(b), cp.SourceLabel, cp.SourceURL, boolToInt(cp.SourceHandoff),
 	); err != nil {
 		return err
 	}
@@ -840,7 +900,7 @@ func writeEntryWithSearch(tx sqlExecer, query string, e *Entry, pinned map[strin
 // upsertEntryData persists a single Entry update (such as Pick on an off-window
 // pending card) directly to SQLite without rewriting the whole working set.
 func upsertEntryData(db *sql.DB, e *Entry) error {
-	return upsertEntryClaps(db, e)
+	return upsertEntry(db, e)
 }
 func idNum(id string) int64 {
 	n, _ := strconv.ParseInt(strings.TrimLeft(id, "abcdefghijklmnopqrstuvwxyz"), 10, 64)
@@ -1012,7 +1072,7 @@ func loadStateWithKV(db *sql.DB, home string) (*State, map[string]string, bool, 
 		return nil, nil, false, err
 	}
 	st.Triggers = append(older, trig...)
-	loadEntryRows(db, `SELECT data, claps, downvoted, source_label, source_url, source_handoff FROM (SELECT data, claps, downvoted, source_label, source_url, source_handoff, n FROM entries ORDER BY n DESC LIMIT 600) ORDER BY n`, func(e *Entry) { st.Entries = append(st.Entries, e) })
+	loadEntryRows(db, `SELECT data, source_label, source_url, source_handoff FROM (SELECT data, source_label, source_url, source_handoff, n FROM entries ORDER BY n DESC LIMIT 600) ORDER BY n`, func(e *Entry) { st.Entries = append(st.Entries, e) })
 	loadRows(db, `SELECT data FROM threads ORDER BY last_at DESC LIMIT 500`, func(t *Thread) { st.Threads[t.ID] = t })
 	if err := loadWorkers(db, func(w *Worker) { st.Workers[w.Name] = w }); err != nil {
 		return nil, nil, false, err
@@ -1130,7 +1190,7 @@ func loadStateWithKV(db *sql.DB, home string) (*State, map[string]string, bool, 
 		}
 		recentOrder = append(recentOrder, e)
 	}
-	loadEntryRows(db, `SELECT data, claps, downvoted, source_label, source_url, source_handoff FROM entries WHERE at >= ? ORDER BY n`, addRecent, cutoff)
+	loadEntryRows(db, `SELECT data, source_label, source_url, source_handoff FROM entries WHERE at >= ? ORDER BY n`, addRecent, cutoff)
 	for _, e := range st.Entries {
 		addRecent(e)
 	}
@@ -1586,11 +1646,10 @@ func saveStateWithChatDelete(db *sql.DB, st *State, deletedTimers []string, cach
 			break
 		}
 		cp := *e
-		cp.Claps = clampClaps(cp.Claps)
 		sm := cleanSourceMeta(SourceMeta{Label: cp.SourceLabel, URL: cp.SourceURL, Handoff: cp.SourceHandoff})
 		cp.SourceLabel, cp.SourceURL, cp.SourceHandoff = sm.Label, sm.URL, sm.Handoff
 		cp.Topic = cleanTopic(cp.Topic)
-		cp.Reactions = normalizeEntryReactions(cp.Reactions)
+		normalizeEntryFeedback(&cp)
 		raw := js(&cp)
 		if cache != nil && cache.entries[e.ID] == raw {
 			continue
@@ -1601,7 +1660,7 @@ func saveStateWithChatDelete(db *sql.DB, st *State, deletedTimers []string, cach
 				break
 			}
 		}
-		if _, err = entryStmt.Exec(cp.ID, idNum(cp.ID), cp.At.Unix(), cp.Thread, raw, cp.Claps, boolToInt(cp.Downvoted), cp.SourceLabel, cp.SourceURL, boolToInt(cp.SourceHandoff)); err == nil {
+		if _, err = entryStmt.Exec(cp.ID, idNum(cp.ID), cp.At.Unix(), cp.Thread, raw, cp.SourceLabel, cp.SourceURL, boolToInt(cp.SourceHandoff)); err == nil {
 			if nextEntries != nil {
 				nextEntries[e.ID] = raw
 			}
@@ -1751,7 +1810,7 @@ func threadHistory(db *sql.DB, thread string, before int64, limit int) []*Trigge
 	return out
 }
 
-const entryHistoryCols = `data, claps, downvoted, source_label, source_url, source_handoff, n`
+const entryHistoryCols = `data, source_label, source_url, source_handoff, n`
 
 func entryHistoryQuery(thread string, before int64, limit int) (string, []any) {
 	if thread == mainThread {

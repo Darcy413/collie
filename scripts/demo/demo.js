@@ -1593,52 +1593,100 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       if (changed) lastReadEntryId = cand;
       return json({ ok: true, last_read_entry_id: lastReadEntryId, changed });
     }
-    if (p === "/api/chat/clap" && method === "POST") {
-      const cand = String(body.entry_id || body.id || "").trim();
+    const applyDemoReaction = (reqBody) => {
+      const cand = String(reqBody.entry_id || reqBody.id || reqBody.re || "").trim().replace(/^#/, "");
       if (!/^e[0-9]+$/.test(cand)) return json({ error: "invalid entry_id" }, 400);
       const hit = entries.find((e) => e.id === cand) || earlierEntries.find((e) => e.id === cand);
       if (!hit) return json({ error: "找不到这条消息" }, 404);
-      if (hit.role !== "collie") return json({ error: "只能给 Collie 的回复点赞" }, 400);
-      const cur = Math.max(0, Math.min(50, Math.floor(Number(hit.claps) || 0)));
-      let next = cur;
-      if (body.reset) next = 0;
-      else if (typeof body.claps === "number") {
-        if (body.claps < 0) return json({ error: "claps must be >= 0" }, 400);
-        next = Math.max(0, Math.min(50, Math.floor(body.claps)));
-      } else {
-        const delta = typeof body.delta === "number" ? Math.trunc(body.delta) : 1;
-        next = Math.max(0, Math.min(50, cur + delta));
+      const remove = !!(reqBody.off || reqBody.remove || reqBody.reset);
+      const rawKind = String(reqBody.kind || "").trim().toLowerCase();
+      const kind = rawKind === "clap" || rawKind === "downvote" || rawKind === "ack" || rawKind === "watching" || rawKind === "approved" ? rawKind : "";
+      if ((!remove && !kind) || (remove && rawKind && !kind)) return json({ error: "invalid reaction kind" }, 400);
+      const isFb = kind === "clap" || kind === "downvote";
+      if (isFb && hit.role !== "collie") return json({ error: kind === "clap" ? "只能给 Collie 的回复点赞" : "只能给 Collie 的回复点踩" }, 400);
+      if (!isFb && hit.role !== "user" && hit.role !== "collie") return json({ error: "只能给主对话中的消息贴轻表态" }, 400);
+      const by = isFb ? "you" : (String(reqBody.by || "").trim().toLowerCase() === "you" ? "you" : "collie");
+      const curList = Array.isArray(hit.reactions) ? hit.reactions.map((r) => ({ ...r })) : [];
+      if (!curList.some((r) => r.by === "you")) {
+        const legClaps = Math.max(0, Math.min(50, Math.floor(Number(hit.claps) || 0)));
+        if (legClaps > 0) curList.push({ kind: "clap", by: "you", count: legClaps });
+        else if (hit.downvoted) curList.push({ kind: "downvote", by: "you" });
       }
-      const nextDownvoted = next > 0 ? false : !!hit.downvoted;
-      const changed = next !== cur || nextDownvoted !== !!hit.downvoted;
+      const existIdx = curList.findIndex((r) => r.by === by);
+      let changed = false;
+      const nowIso = new Date().toISOString();
+      if (remove) {
+        if (existIdx >= 0 && (!kind || curList[existIdx].kind === kind)) {
+          curList.splice(existIdx, 1);
+          changed = true;
+        }
+      } else if (kind === "clap") {
+        const curCount = existIdx >= 0 && curList[existIdx].kind === "clap" ? Math.max(0, Math.min(50, Math.floor(Number(curList[existIdx].count) || 0))) : 0;
+        let nextCount = curCount;
+        if (typeof reqBody.count === "number") {
+          if (reqBody.count < 0) return json({ error: "claps must be >= 0" }, 400);
+          nextCount = Math.max(0, Math.min(50, Math.floor(reqBody.count)));
+        } else if (typeof reqBody.delta === "number") {
+          nextCount = Math.max(0, Math.min(50, curCount + Math.trunc(reqBody.delta)));
+        } else if (reqBody.toggle) {
+          nextCount = curCount > 0 ? 0 : 1;
+        } else {
+          nextCount = Math.max(0, Math.min(50, curCount + 1));
+        }
+        if (nextCount <= 0) {
+          if (existIdx >= 0 && curList[existIdx].kind === "clap") {
+            curList.splice(existIdx, 1);
+            changed = true;
+          }
+        } else if (existIdx < 0 || curList[existIdx].kind !== "clap" || curList[existIdx].count !== nextCount) {
+          const rec = { kind: "clap", by: "you", count: nextCount, at: nowIso };
+          if (existIdx >= 0) curList[existIdx] = rec;
+          else curList.push(rec);
+          changed = true;
+        }
+      } else if (reqBody.toggle && existIdx >= 0 && curList[existIdx].kind === kind) {
+        curList.splice(existIdx, 1);
+        changed = true;
+      } else {
+        const note = typeof reqBody.note === "string" ? reqBody.note.replace(/\s+/g, " ").trim() : "";
+        if (existIdx < 0 || curList[existIdx].kind !== kind || (curList[existIdx].note || "") !== note) {
+          const rec = note ? { kind, by, note, at: nowIso } : { kind, by, at: nowIso };
+          if (existIdx >= 0) curList[existIdx] = rec;
+          else curList.push(rec);
+          changed = true;
+        }
+      }
+      curList.sort((a, b) => (a.by === "collie" ? 0 : 1) - (b.by === "collie" ? 0 : 1));
       if (changed) {
-        if (next > 0) hit.claps = next;
-        else delete hit.claps;
-        if (nextDownvoted) hit.downvoted = true;
-        else delete hit.downvoted;
+        if (curList.length) hit.reactions = curList;
+        else delete hit.reactions;
+        delete hit.claps;
+        delete hit.downvoted;
         pushAll();
       }
-      return json({ ok: true, entry_id: cand, claps: next, max: 50, changed });
+      const clapRec = curList.find((r) => r.by === "you" && r.kind === "clap");
+      const claps = clapRec ? clapRec.count : 0;
+      const downvoted = curList.some((r) => r.by === "you" && r.kind === "downvote");
+      return json({ ok: true, entry_id: cand, reactions: curList, silent_ack: !!hit.silent_ack, claps, downvoted, max: 50, changed });
+    };
+    if (p === "/api/super/react" && method === "POST") {
+      return applyDemoReaction(body);
+    }
+    if (p === "/api/chat/clap" && method === "POST") {
+      const req = { entry_id: body.entry_id || body.id, kind: "clap", by: "you" };
+      if (body.reset) req.remove = true;
+      else if (typeof body.claps === "number") req.count = body.claps;
+      else req.delta = typeof body.delta === "number" ? body.delta : 1;
+      return applyDemoReaction(req);
     }
     if (p === "/api/chat/downvote" && method === "POST") {
-      const cand = String(body.entry_id || body.id || "").trim();
-      if (!/^e[0-9]+$/.test(cand)) return json({ error: "invalid entry_id" }, 400);
-      const hit = entries.find((e) => e.id === cand) || earlierEntries.find((e) => e.id === cand);
-      if (!hit) return json({ error: "找不到这条消息" }, 404);
-      if (hit.role !== "collie") return json({ error: "只能给 Collie 的回复点踩" }, 400);
-      const cur = !!hit.downvoted;
-      const curClaps = Math.max(0, Math.min(50, Math.floor(Number(hit.claps) || 0)));
-      const next = typeof body.downvoted === "boolean" ? body.downvoted : !cur;
-      const nextClaps = next ? 0 : curClaps;
-      const changed = next !== cur || nextClaps !== curClaps;
-      if (changed) {
-        if (next) hit.downvoted = true;
-        else delete hit.downvoted;
-        if (nextClaps > 0) hit.claps = nextClaps;
-        else delete hit.claps;
-        pushAll();
+      const req = { entry_id: body.entry_id || body.id, kind: "downvote", by: "you" };
+      if (typeof body.downvoted === "boolean") {
+        if (!body.downvoted) req.remove = true;
+      } else {
+        req.toggle = true;
       }
-      return json({ ok: true, entry_id: cand, downvoted: next, claps: nextClaps, changed });
+      return applyDemoReaction(req);
     }
     if (p === "/api/super/dismiss") {
       if (body.id) {

@@ -232,26 +232,44 @@
       out.topic = clipChars(e.topic.trim(), 64);
     }
     if (e.client_msg_id) out.client_msg_id = String(e.client_msg_id);
-    if (typeof e.claps === "number" && e.claps > 0) out.claps = e.claps;
-    if (e.downvoted) out.downvoted = true;
     if (e.silent_ack) out.silent_ack = true;
-    if (Array.isArray(e.reactions) && e.reactions.length) {
-      const validKinds = { ack: true, watching: true, approved: true };
+    {
+      const validKinds = { ack: true, watching: true, approved: true, clap: true, downvote: true };
       const bySeen = new Set();
       const reacts = [];
-      for (const r of e.reactions) {
-        if (!r || typeof r !== "object") continue;
-        const rawKind = typeof r.kind === "string" ? r.kind.trim().toLowerCase() : "";
-        const kind = rawKind === "noted" ? "ack" : rawKind;
-        if (!validKinds[kind]) continue;
-        const by = typeof r.by === "string" && r.by.trim().toLowerCase() === "you" ? "you" : "collie";
-        if (bySeen.has(by)) continue;
-        bySeen.add(by);
-        const item = { kind, by };
-        if (typeof r.note === "string" && r.note.trim()) item.note = clipChars(r.note.trim(), 80);
-        if (r.at) item.at = r.at;
-        reacts.push(item);
-        if (reacts.length >= 2) break;
+      if (Array.isArray(e.reactions) && e.reactions.length) {
+        for (const r of e.reactions) {
+          if (!r || typeof r !== "object") continue;
+          const rawKind = typeof r.kind === "string" ? r.kind.trim().toLowerCase() : "";
+          const kind = rawKind === "noted" ? "ack" : rawKind;
+          if (!validKinds[kind]) continue;
+          const isFb = kind === "clap" || kind === "downvote";
+          const by = isFb ? "you" : (typeof r.by === "string" && r.by.trim().toLowerCase() === "you" ? "you" : "collie");
+          if (bySeen.has(by)) continue;
+          if (kind === "clap") {
+            const count = Math.max(0, Math.min(50, Math.floor(Number(r.count) || 0)));
+            if (count <= 0) continue;
+            bySeen.add(by);
+            const item = { kind, by, count };
+            if (r.at) item.at = r.at;
+            reacts.push(item);
+          } else {
+            bySeen.add(by);
+            const item = { kind, by };
+            if (typeof r.note === "string" && r.note.trim()) item.note = clipChars(r.note.trim(), 80);
+            if (r.at) item.at = r.at;
+            reacts.push(item);
+          }
+          if (reacts.length >= 2) break;
+        }
+      }
+      if (!bySeen.has("you")) {
+        const legacyClaps = typeof e.claps === "number" ? Math.max(0, Math.min(50, Math.floor(e.claps))) : 0;
+        if (legacyClaps > 0) {
+          reacts.push({ kind: "clap", by: "you", count: legacyClaps });
+        } else if (e.downvoted) {
+          reacts.push({ kind: "downvote", by: "you" });
+        }
       }
       if (reacts.length) out.reactions = reacts;
     }

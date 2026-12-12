@@ -485,11 +485,10 @@
   };
   function normalizeReactionKind(raw) {
     const k = String(raw || "").trim().toLowerCase();
-    // Gracefully degrade legacy persisted "noted" rows onto "ack".
-    if (k === "ack" || k === "noted" || k === "paw" || k === "ok" || k === "got_it" || k === "got-it" || k === "received" || k === "on_it" || k === "on-it") return "ack";
-    if (k === "watching" || k === "eyes" || k === "look" || k === "looking" || k === "listening") return "watching";
-    if (k === "approved" || k === "nod" || k === "spark" || k === "sparkle" || k === "agree" || k === "lgtm" || k === "like" || k === "check" || k === "check_mark") return "approved";
-    return "";
+    // Backend is the single source of truth for reaction aliases; only retain
+    // legacy cached "noted" -> "ack" read fallback for the 3 monochrome stamps.
+    if (k === "noted") return "ack";
+    return Object.prototype.hasOwnProperty.call(REACTION_SVG, k) ? k : "";
   }
   function normalizeEntryReactions(entry) {
     if (!entry || !Array.isArray(entry.reactions) || !entry.reactions.length) return [];

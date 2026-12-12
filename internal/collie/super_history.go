@@ -186,14 +186,14 @@ func (h historySnapshot) loadTriggers(ctx context.Context, db *sql.DB, ids []str
 }
 
 func (h historySnapshot) loadEntries(ctx context.Context, db *sql.DB, ids []string, acks map[string]bool) error {
-	return loadHistoryRows(ctx, db, "SELECT id, data, claps, downvoted, source_label, source_url, source_handoff FROM entries WHERE id IN ", ids, h.entries,
+	return loadHistoryRows(ctx, db, "SELECT id, data, source_label, source_url, source_handoff FROM entries WHERE id IN ", ids, h.entries,
 		func(rows *sql.Rows) (string, *Entry, error) {
 			var id, data, label, url string
-			var claps, downvoted, handoff int
-			if err := rows.Scan(&id, &data, &claps, &downvoted, &label, &url, &handoff); err != nil {
+			var handoff int
+			if err := rows.Scan(&id, &data, &label, &url, &handoff); err != nil {
 				return id, nil, err
 			}
-			e, ok := hydrateEntryRow(data, claps, downvoted, label, url, handoff)
+			e, ok := hydrateEntryRow(data, label, url, handoff)
 			if ok {
 				if ack, found := acks[id]; found {
 					e.SilentAck = ack

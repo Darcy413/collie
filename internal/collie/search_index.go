@@ -169,10 +169,10 @@ func entryBoost(e *Entry, pinned map[string]bool) float64 {
 	if pinned[e.ID] {
 		b += 0.35
 	}
-	if e.Claps > 0 {
-		b += math.Min(0.25, 0.05*float64(e.Claps))
+	if claps := e.clapCount(); claps > 0 {
+		b += math.Min(0.25, 0.05*float64(claps))
 	}
-	if e.Downvoted {
+	if e.isDownvoted() {
 		b -= 0.6
 	}
 	return b
@@ -1094,7 +1094,7 @@ func (sp *Super) backfillEntries(aggs map[string]*topicAgg, pinned map[string]bo
 		if sp.searchStopped() {
 			return errSearchBackfillStopped
 		}
-		rows, err := sp.db.Query(`SELECT rowid,data,claps,downvoted,source_label,source_url,source_handoff
+		rows, err := sp.db.Query(`SELECT rowid,data,source_label,source_url,source_handoff
 			FROM entries WHERE rowid > ? ORDER BY rowid ASC LIMIT 500`, last)
 		if err != nil {
 			return err
@@ -1102,8 +1102,6 @@ func (sp *Super) backfillEntries(aggs map[string]*topicAgg, pinned map[string]bo
 		type row struct {
 			rowid int64
 			data  string
-			claps int
-			down  int
 			sl    string
 			su    string
 			sh    int
@@ -1111,7 +1109,7 @@ func (sp *Super) backfillEntries(aggs map[string]*topicAgg, pinned map[string]bo
 		var batch []row
 		for rows.Next() {
 			var r row
-			if err := rows.Scan(&r.rowid, &r.data, &r.claps, &r.down, &r.sl, &r.su, &r.sh); err != nil {
+			if err := rows.Scan(&r.rowid, &r.data, &r.sl, &r.su, &r.sh); err != nil {
 				rows.Close()
 				return err
 			}
@@ -1127,7 +1125,7 @@ func (sp *Super) backfillEntries(aggs map[string]*topicAgg, pinned map[string]bo
 		}
 		for _, r := range batch {
 			last = r.rowid
-			e, ok := hydrateEntryRow(r.data, r.claps, r.down, r.sl, r.su, r.sh)
+			e, ok := hydrateEntryRow(r.data, r.sl, r.su, r.sh)
 			if !ok {
 				continue
 			}
