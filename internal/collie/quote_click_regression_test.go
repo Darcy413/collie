@@ -24,6 +24,7 @@ func TestQuoteClickSelectionAndInPlacePatchRegression(t *testing.T) {
 const fs = require("fs");
 const path = require("path");
 const vm = require("vm");
+const topicFixture = require(process.env.COLLIE_TOPIC_TEST_HELPER);
 const assert = require("assert/strict");
 
 const rootDir = process.argv[1];
@@ -493,7 +494,8 @@ const instrumented = appSrc.replace(
   marker,
   "  globalThis.__test = { setView: (v) => { view = v; }, setSup: (s, opts) => { sup = normSup(s, opts); }, setOlder: (a) => { older = a; }, renderSuper, setReply, getReplyTo: () => replyTo, findChatEntryById, resetCachedHydration, setHydratedFlag: (v) => { hydratedFromCache = v; } };\n})();"
 );
-vm.runInNewContext(instrumented, ctx, { filename: "web/app.js" });
+topicFixture.install(ctx);
+vm.runInNewContext(topicFixture.instrument(instrumented), ctx, { filename: "web/app.js" });
 const T = ctx.__test;
 T.setView("collie");
 
@@ -674,7 +676,7 @@ assert.equal(T.findChatEntryById("e1"), null, "P2c: resetCachedHydration must cl
 
 console.log("OK: quote click P0 + P2 regression checks passed");
 `
-	out, err := runNodeScript(t, jsTest, root)
+	out, err := runTopicNodeScript(t, "", jsTest, root)
 	if err != nil {
 		t.Fatalf("quote click regression test failed: %v\n%s", err, string(out))
 	}

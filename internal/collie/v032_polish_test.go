@@ -186,6 +186,7 @@ const nowIso = new Date().toISOString();
 T.setView("collie");
 T.setSup({
   router: { status: "idle", alive: true },
+  threads: [{ root_id: "e1", latest_id: "e3", total_count: 2, entry_ids: ["e1", "e3"], parent_ids: { e3: "e1" } }],
   entries: [
     { id: "e1", role: "user", text: "截图给你看\n\n附件：\n/tmp/a1b2c3-shot.png", at: nowIso },
     { id: "e2", role: "user", text: "附件：\n/tmp/d4e5f6-only.png", at: nowIso },
@@ -211,6 +212,7 @@ assert.equal(getEl("#app").classList.contains("has-thread"), true);
 sc.scrollHeight = 1680;
 T.setSup({
   router: { status: "working", alive: true, turn_kind: "chat" },
+  threads: [{ root_id: "e1", latest_id: "e4", total_count: 3, entry_ids: ["e1", "e3", "e4"], parent_ids: { e3: "e1", e4: "e3" } }],
   entries: [
     { id: "e1", role: "user", text: "截图给你看\n\n附件：\n/tmp/a1b2c3-shot.png", at: nowIso },
     { id: "e2", role: "user", text: "附件：\n/tmp/d4e5f6-only.png", at: nowIso },

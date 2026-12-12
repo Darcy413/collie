@@ -538,6 +538,7 @@ func TestWebWorkerLabelUIContracts(t *testing.T) {
 	script := `
 const fs = require("fs");
 const vm = require("vm");
+const topicFixture = require(process.env.COLLIE_TOPIC_TEST_HELPER);
 const assert = require("assert");
 
 const htmlSrc = fs.readFileSync("web/index.html", "utf8");
@@ -669,7 +670,8 @@ const instrumented = appSrc.replace(
   marker,
   "  globalThis.__test = { setView: (v) => { view = v; }, setCurrent: (p) => { current = p; }, setState: (s) => { state = s; }, setSup: (s) => { sup = normSup(s); }, renderSuper, renderSide, renderHead, renderThreadWorkers, computeReplyThreads, itemHTML, title };\n})();"
 );
-vm.runInNewContext(instrumented, ctx, { filename: "web/app.js" });
+topicFixture.install(ctx);
+vm.runInNewContext(topicFixture.instrument(instrumented), ctx, { filename: "web/app.js" });
 const T = ctx.__test;
 
 const nowIso = new Date().toISOString();
@@ -740,7 +742,7 @@ assert.ok(tdHtml.includes('data-td-worker="fix-pagination"'), "thread drawer pil
 assert.ok(tdHtml.includes('<span class="td-worker-name">修分页单测</span>'), "thread drawer pill must display label");
 assert.ok(tdHtml.includes('title="fix-pagination · Codex · 工作中 — 修复 TestOrdersPagination 偶发失败"'), "thread drawer pill title must expose ASCII name + engine + task summary, got: " + tdHtml);
 `
-	out, err := runNodeTest(t, filepath.Join("..", ".."), script)
+	out, err := runTopicNodeScript(t, filepath.Join("..", ".."), script)
 	if err != nil {
 		t.Fatalf("node UI contract test failed: %v\n%s", err, out)
 	}

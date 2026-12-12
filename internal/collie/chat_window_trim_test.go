@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -137,14 +138,22 @@ func TestSuperWindow60Unread180Earlier80AndTopicsCompat(t *testing.T) {
 		t.Fatalf("v.Pinned = %+v, want [id=%s]", v.Pinned, pinnedEnt.ID)
 	}
 
-	// 3) Topics summary preserves off-window pending, active worker, unread, and split topics,
-	//    while omitting wholly in-window topics.
+	// 3) Topics carries one projection for in-window, split and historical conversations.
 	byTopic := map[string]SuperTopicView{}
+	members := map[string]string{}
+	for _, tp := range slices.Concat(v.Topics, v.Threads) {
+		for _, id := range tp.EntryIDs {
+			if root, exists := members[id]; exists {
+				t.Fatalf("entry %s belongs to both %s and %s", id, root, tp.RootID)
+			}
+			members[id] = tp.RootID
+		}
+	}
 	for _, tp := range v.Topics {
 		byTopic[tp.Topic] = tp
 	}
-	if _, leaked := byTopic["纯首屏内话题"]; leaked {
-		t.Fatalf("wholly in-window topic should not be duplicated in v.Topics")
+	if tp := byTopic["纯首屏内话题"]; tp.RootID != inWinRoot.ID || len(tp.EntryIDs) != 2 {
+		t.Fatalf("missing in-window topic membership: %+v", tp)
 	}
 	if tp, ok := byTopic["灰度开关拍板"]; !ok || tp.RootID != pendRoot.ID || tp.PendingKind != "opt" || len(tp.PendingIDs) != 1 || tp.PendingIDs[0] != pendCard.ID {
 		t.Fatalf("off-window pending topic missing/wrong in v.Topics: %+v", tp)
@@ -155,7 +164,8 @@ func TestSuperWindow60Unread180Earlier80AndTopicsCompat(t *testing.T) {
 	if tp, ok := byTopic["缓存命中率巡检"]; !ok || tp.RootID != unreadRoot.ID || tp.LatestID != unreadLast.ID || tp.LatestRole != "collie" || tp.TotalCount != 3 {
 		t.Fatalf("off-window unread topic missing/wrong in v.Topics: %+v", tp)
 	}
-	if tp, ok := byTopic["分页协议重构"]; !ok || tp.RootID != splitRoot.ID || tp.LatestID != splitTail.ID || tp.TotalCount != 4 {
+	if tp := byTopic["分页协议重构"]; tp.RootID != splitRoot.ID || tp.LatestID != splitTail.ID || tp.TotalCount != 4 ||
+		!slices.Equal(tp.EntryIDs, []string{splitRoot.ID, splitMid1.ID, splitMid2.ID, splitTail.ID}) {
 		t.Fatalf("split-boundary topic missing/wrong in v.Topics: %+v", tp)
 	}
 
@@ -419,6 +429,7 @@ func TestChatWindowBottomAutoTrimAndTopicsCompatJS(t *testing.T) {
 const assert = require("node:assert/strict");
 const path = require("node:path");
 const vm = require("node:vm");
+const topicFixture = require(process.env.COLLIE_TOPIC_TEST_HELPER);
 const bundle = require(path.resolve(process.argv[1], "scripts/web-bundle.cjs"));
 
 const rootDir = process.argv[1];
@@ -747,6 +758,12 @@ function createHarness(label, appSrc, opts = {}) {
     dispatchEvent() {},
     fetch: async (url) => {
       const u = String(url);
+      if (u === "/api/super/topics/view?entry=e52") {
+        earlierCalls.push(u);
+        const payload = { topic: { root_id: "e50", latest_id: "e52", topic: "拍板老话题", total_count: 2,
+          entry_ids: ["e50", "e52"], parent_ids: { e52: "e50" } }, entries: [dbEntries[49], dbEntries[51]] };
+        return { ok: true, status: 200, headers: { get: () => "application/json" }, text: async () => JSON.stringify(payload), json: async () => payload };
+      }
       if (u.startsWith("/api/super/earlier")) {
         earlierCalls.push(u);
         const sp = new URLSearchParams(u.split("?")[1] || "");
@@ -830,7 +847,7 @@ function createHarness(label, appSrc, opts = {}) {
     "    getChatLen: () => chatEntries().length,",
     "    getChatIds: () => chatEntries().map((e) => e.id),",
     "    getLatestPersistedId: () => latestPersistedEntryId(),",
-    "    getTdCacheLen: () => tdEntries.length,",
+    "    getTdCacheLen: () => tdEntries.length, mergeTdEntries,",
     "    getActiveThreadRoot: () => activeThreadRoot,",
     "    getTdRootFetchTriedSize: () => tdRootFetchTried.size,",
     "    addTdRootFetchTried: (id) => tdRootFetchTried.add(id),",
@@ -840,7 +857,8 @@ function createHarness(label, appSrc, opts = {}) {
   ].join("\n");
   const marker = "  boot();\n})();";
   assert.ok(appSrc.includes(marker), label + ": boot marker present");
-  vm.runInContext(appSrc.replace(marker, hook + "\n" + marker), ctx);
+  topicFixture.install(ctx);
+  vm.runInContext(topicFixture.instrument(appSrc.replace(marker, hook + "\n" + marker)), ctx);
 
   const flushRAF = (rounds = 6) => {
     for (let r = 0; r < rounds; r++) {
@@ -890,9 +908,12 @@ async function runSuite(label, appSrc) {
   }
   const tail60 = dbEntries.slice(240); // e241..e300
   const srvTopics = [
-    { root_id: "e50", latest_id: "e52", latest_at: dbEntries[51].at, latest_role: "collie", topic: "拍板老话题", title: "拍板老话题", preview: "选方案 A 还是 B？", total_count: 2, reply_count: 1, pending_ids: ["e52"], pending_kind: "opt" },
-    { root_id: "e80", latest_id: "e82", latest_at: dbEntries[81].at, latest_role: "collie", topic: "缓存未读话题", title: "缓存未读话题", preview: "缓存已恢复 96%", total_count: 3, reply_count: 2 },
-    { root_id: "e90", latest_id: "e295", latest_at: dbEntries[294].at, latest_role: "collie", topic: "跨窗口话题", title: "跨窗口话题", preview: "跨窗口新结论", total_count: 4, reply_count: 3 },
+    { root_id: "e50", latest_id: "e52", latest_at: dbEntries[51].at, latest_role: "collie", topic: "拍板老话题", title: "拍板老话题", preview: "选方案 A 还是 B？", total_count: 2,
+      entry_ids: ["e50", "e52"], parent_ids: { e52: "e50" }, reply_count: 1, focus_id: "e52", pending_ids: ["e52"], pending_kind: "opt" },
+    { root_id: "e80", latest_id: "e82", latest_at: dbEntries[81].at, latest_role: "collie", topic: "缓存未读话题", title: "缓存未读话题", preview: "缓存已恢复 96%", total_count: 3,
+      entry_ids: ["e80", "e81", "e82"], parent_ids: { e81: "e80", e82: "e81" }, reply_count: 2 },
+    { root_id: "e90", latest_id: "e295", latest_at: dbEntries[294].at, latest_role: "collie", topic: "跨窗口话题", title: "跨窗口话题", preview: "跨窗口新结论", total_count: 4,
+      entry_ids: ["e90", "e91", "e92", "e295"], parent_ids: { e91: "e90", e92: "e91", e295: "e92" }, reply_count: 3 },
   ];
   const srvPending = [{ id: "e52", at: dbEntries[51].at, summary: "选方案 A 还是 B？", topic: "拍板老话题", options: ["方案 A", "方案 B"] }];
 
@@ -914,9 +935,9 @@ async function runSuite(label, appSrc) {
   const thHtml = H.getEl("#collie-threads-list").innerHTML;
   assert.ok(thHtml.includes('data-th-pick="e50"') && thHtml.includes('data-th-pending="1"'), label + ": off-window pending topic appears in 小本本 话题");
   assert.ok(thHtml.includes('data-th-pick="e80"') && thHtml.includes('data-th-unread="1"'), label + ": off-window unread topic appears in 小本本 话题 with unread dot");
-  const splitMatches = thHtml.match(/跨窗口话题/g) || [];
-  assert.equal(splitMatches.length >= 1 && (thHtml.match(/data-th-pick="e92"/g) || []).length, 1, label + ": split-boundary topic renders once (no duplicate)");
-  assert.ok(!thHtml.includes('data-th-pick="e92" data-th-latest="e295" data-th-unread="1" data-th-stub="1"'), label + ": split-boundary topic upgraded to totalCount=4 must NOT be demoted to stub");
+  const splitRows = (thHtml.match(/<button[^>]*data-th-pick="e90"[^>]*>/g) || []);
+  assert.equal(splitRows.length, 1, label + ": split-boundary topic renders once at the server's root");
+  assert.ok(!thHtml.includes('data-th-pick="e92"') && !splitRows[0].includes("data-th-stub"), label + ": the loaded fragment does not create a second topic or demote the row to a stub");
   assert.equal(H.getEl("#open-notes-dot").hidden, false, label + ": collapsed notebook dot lit for off-window pending");
   assert.equal(H.getEl("#open-notes-dot").classList.contains("is-unread-only"), false, label + ": pending dot stays yellow (not is-unread-only)");
 
@@ -999,16 +1020,23 @@ async function runSuite(label, appSrc) {
   const distAfter = H.scroller.scrollHeight - H.scroller.scrollTop - H.scroller.clientHeight;
   assert.equal(distAfter, targetDist, label + ": dist from bottom preserved at exact 18px (0px visual jump), got " + distAfter);
 
-  // ── 3) Clicking off-window topic in 小本本 after trim loads bounded anchor window into tdEntries (0 pollution in main older[])! ──
+  // ── 3) Clicking off-window topic in 小本本 after trim loads topic messages into tdEntries (0 pollution in main older[])! ──
   H.earlierCalls.length = 0;
   H.T.openThreadDrawer("e50", "e52", "e52", { immediate: true });
   await H.advance(100);
-  assert.ok(H.earlierCalls.some((u) => u.includes("anchor=e50") && u.includes("win=120")), label + ": opening trimmed off-window topic loads via anchor=e50&win=120");
+  assert.ok(H.earlierCalls.some((u) => u === "/api/super/topics/view?entry=e52"), label + ": opening trimmed off-window topic loads by focus entry");
   assert.equal(H.earlierCalls.length, 1, label + ": openThreadDrawer avoids redundant gap fetches for covered targets");
   assert.equal(H.T.getOlderLen(), 0, label + ": openThreadDrawer must NOT pollute global older[]");
   assert.equal(H.T.getChatLen(), 60, label + ": main feed stays at 60 tail entries when opening off-window topic drawer");
   assert.equal(H.T.getActiveThreadRoot(), "e50", label + ": off-window topic drawer opened after bounded fetch");
   H.T.closeThreadDrawer({ immediate: true });
+
+  const longTopic = Array.from({ length: 520 }, (_, i) => ({ id: "e" + (1000 + i) }));
+  H.T.mergeTdEntries(longTopic);
+  assert.equal(H.T.getTdCacheLen(), 520, label + ": the current conversation fits in the drawer cache");
+  H.T.mergeTdEntries(dbEntries.slice(49, 52));
+  assert.equal(H.T.getTdCacheLen(), 480, label + ": the drawer trims older batches when opening another conversation");
+  assert.equal(H.T.getChatLen(), 60, label + ": the drawer cache is separate from the chat window");
 
   // ── 4) Upward wheel cancels pending bottom settle trim timer ──
   H.scroller.scrollTop = 400;
@@ -1243,7 +1271,7 @@ for (const [name, css] of cssTargets) {
   process.exit(1);
 });
 `
-	out, err := runNodeScript(t, script, rootDir)
+	out, err := runTopicNodeScript(t, "", script, rootDir)
 	if err != nil {
 		t.Fatalf("chat window trim & topics compat JS test failed: %v\n%s", err, strings.TrimSpace(string(out)))
 	}

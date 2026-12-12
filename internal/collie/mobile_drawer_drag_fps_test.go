@@ -310,6 +310,7 @@ T.setState({
 T.setSup({
   router: { status: "idle", alive: true },
   workers: [{ name: "fps-worker", label: "帧率助手", pane_id: "p1", status: "working", task: "压测", ended: false }],
+  threads: [{ root_id: "e1", latest_id: "e2", total_count: 2, entry_ids: ["e1", "e2"], parent_ids: { e2: "e1" } }],
   entries: [
     { id: "e1", role: "user", text: "测试话题", at: "2026-11-28T10:00:00Z" },
     { id: "e2", role: "collie", text: "第一条回复", at: "2026-11-28T10:01:00Z", re: { entry: "e1", who: "你", text: "测试话题" } },

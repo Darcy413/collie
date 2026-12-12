@@ -524,6 +524,10 @@ function createEnv() {
       { name: "wk-before", label: "先派后回任务", kind: "codex", status: "working", pane_id: "w1:p1", topic: "主题A", origin_entry: "u1" },
       { name: "wk-after", label: "先回后派任务", kind: "codex", status: "working", pane_id: "w1:p2", topic: "主题B", origin_entry: "u2" },
     ],
+    topics: [
+      { root_id: "u1", latest_id: "c1", topic: "主题A", total_count: 2, entry_ids: ["u1", "c1"], parent_ids: { c1: "u1" } },
+      { root_id: "u2", latest_id: "c2", topic: "主题B", total_count: 2, entry_ids: ["u2", "c2"], parent_ids: { c2: "u2" } },
+    ],
     entries: [
       { id: "u1", role: "user", text: "帮我查一下 A", topic: "主题A", at: "2026-12-07T07:50:00Z" },
       { id: "sp1", role: "event", tone: "spawn", ref: "wk-before", topic: "主题A", text: "派出 wk-before", at: "2026-12-07T07:50:02Z" },
@@ -568,6 +572,10 @@ function createEnv() {
       { name: "wk-after", label: "先回后派任务", kind: "codex", status: "working", pane_id: "w1:p2", topic: "主题B", origin_entry: "u2" },
       { name: "wk-after-2", label: "追加第二路", kind: "codex", status: "working", pane_id: "w1:p3", topic: "主题B", origin_entry: "u2" },
     ],
+    topics: [
+      { root_id: "u1", latest_id: "c1", topic: "主题A", total_count: 2, entry_ids: ["u1", "c1"], parent_ids: { c1: "u1" } },
+      { root_id: "u2", latest_id: "c2", topic: "主题B", total_count: 2, entry_ids: ["u2", "c2"], parent_ids: { c2: "u2" } },
+    ],
     entries: [
       { id: "u1", role: "user", text: "帮我查一下 A", topic: "主题A", at: "2026-12-07T07:50:00Z" },
       { id: "sp1", role: "event", tone: "spawn", ref: "wk-before", topic: "主题A", text: "派出 wk-before", at: "2026-12-07T07:50:02Z" },
@@ -608,6 +616,8 @@ function createEnv() {
       { name: "wk-m2", label: "第二路已完成", kind: "codex", status: "done", ended: true, topic: "三路并推" },
       { name: "wk-m3", label: "第三路待确认", kind: "codex", status: "blocked", pane_id: "w2:p3", topic: "三路并推" },
     ],
+    topics: [{ root_id: "u10", latest_id: "u11", topic: "三路并推", total_count: 3,
+      entry_ids: ["u10", "c10", "u11"], parent_ids: { c10: "u10", u11: "c10" }, has_in_place: true }],
     entries: [
       { id: "u10", role: "user", text: "三件事一块办了", topic: "三路并推", at: "2026-12-07T07:54:00Z" },
       { id: "sp10", role: "event", tone: "spawn", ref: "wk-m1", topic: "三路并推", text: "派出 wk-m1", at: "2026-12-07T07:54:02Z" },
@@ -729,6 +739,8 @@ function createEnv() {
       { name: "wk-live-sync", label: "状态同步任务", kind: "codex", status: "working", pane_id: "w4:p1", topic: "同步验证", origin_entry: "u40" },
     ],
     entries: baseEntries,
+    topics: [{ root_id: "u40", latest_id: "c40", topic: "同步验证", total_count: 2,
+      latest_at: baseEntries[2].at, latest_role: "collie", entry_ids: ["u40", "c40"], parent_ids: { c40: "u40" } }],
   });
   E.T.renderSuper({ force: true });
 
@@ -762,6 +774,8 @@ function createEnv() {
       { name: "wk-live-sync", label: "状态同步任务", kind: "codex", status: "blocked", pane_id: "w4:p1", topic: "同步验证", origin_entry: "u40" },
     ],
     entries: baseEntries,
+    topics: [{ root_id: "u40", latest_id: "c40", topic: "同步验证", total_count: 2,
+      latest_at: baseEntries[2].at, latest_role: "collie", entry_ids: ["u40", "c40"], parent_ids: { c40: "u40" } }],
   });
   E.T.renderSuper();
   const mainRowBlocked = E.superThread.querySelector('.msg.assistant[data-id="c40"] .msg-worker-row[data-ref="wk-live-sync"]');
@@ -783,6 +797,8 @@ function createEnv() {
       { name: "wk-live-sync", label: "状态同步任务", kind: "codex", status: "failed", ended: true, topic: "同步验证", origin_entry: "u40" },
     ],
     entries: baseEntries,
+    topics: [{ root_id: "u40", latest_id: "c40", topic: "同步验证", total_count: 2,
+      latest_at: baseEntries[2].at, latest_role: "collie", entry_ids: ["u40", "c40"], parent_ids: { c40: "u40" } }],
   });
   E.T.renderSuper();
   const mainRowErr = E.superThread.querySelector('.msg.assistant[data-id="c40"] .msg-worker-row[data-ref="wk-live-sync"]');
@@ -792,7 +808,10 @@ function createEnv() {
   assert.equal(mainRowErr.getAttribute("href"), "#/h/h-sync-err", "href upgraded to archive link in place");
 
   // Click verification in main chat AND thread drawer (identical worker drawer open behavior, including pruned hist worker)
-  E.T.setSup({ router: { status: "idle", alive: true }, workers: [], entries: baseEntries });
+  E.T.setSup({ router: { status: "idle", alive: true }, workers: [], entries: baseEntries,
+    topics: [{ root_id: "u40", latest_id: "c40", topic: "同步验证", total_count: 2,
+      latest_at: baseEntries[2].at, latest_role: "collie", entry_ids: ["u40", "c40"], parent_ids: { c40: "u40" } }],
+  });
   E.T.renderSuper();
   const mainRowHist = E.superThread.querySelector('.msg.assistant[data-id="c40"] .msg-worker-row[data-ref="wk-live-sync"]');
   const targetMain = E.T.extractWorkerTargetFromEl(mainRowHist);

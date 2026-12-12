@@ -178,7 +178,7 @@ func TestSuperNotebookAndTopicsWorkerTopicIronLaw(t *testing.T) {
 	//    promoted to active tier 1 by wk-alpha because wk-alpha owns TopicA, not TopicC!
 	sp.mu.Lock()
 	sp.st.Entries = append(sp.st.Entries, makeFillerEntries(now, 210)...)
-	topics := sp.superTopicsLocked(now, len(sp.st.Entries)-1, nil, nil)
+	topics := projectFixtureTopics(sp, now, nil, nil)
 	sp.mu.Unlock()
 	foundTopicA := false
 	for _, tp := range topics {
@@ -221,6 +221,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
+const topicFixture = require(process.env.COLLIE_TOPIC_TEST_HELPER);
 
 const rootDir = process.argv[1];
 const bundle = require(path.resolve(rootDir, "scripts/web-bundle.cjs"));
@@ -430,26 +431,16 @@ async function runSuite(label, src) {
     "    setReadCursorId: (id) => { readCursorId = id; },",
     "    syncNotebookVisibility, setNotesExpanded, renderNotebook, renderCollieThreadsMenu, markTopicReadByEntryId,",
     "    syncNotebookScrollEdge,",
-    "    taskRingSVG,",
     "  };",
     "})();",
   ].join("\n");
   ctx.__openedWorkers = openedWorkers;
-  vm.runInContext(src.replace(marker, hook), ctx, { filename: label });
+  topicFixture.install(ctx);
+  vm.runInContext(topicFixture.instrument(src.replace(marker, hook)), ctx, { filename: label });
   const T = ctx.__T;
   ctx.window.CollieI18n.setLang("zh");
   T.setView("collie");
 
-  // ── A. Fix 3: taskRingSVG arc differentiation (1/4 < 2/4 < 3/4) & 3/3 completion checkmark ──
-  const r14 = T.taskRingSVG(1, 0, 4, "idle", false);
-  const r24 = T.taskRingSVG(2, 0, 4, "idle", false);
-  const r34 = T.taskRingSVG(3, 0, 4, "idle", false);
-  const r33 = T.taskRingSVG(3, 0, 3, "idle", false);
-  const dashOf = (svg) => Number((svg.match(/stroke-dasharray="([\d.]+)/) || [])[1] || 0);
-  assert.ok(dashOf(r14) > 0 && dashOf(r14) < dashOf(r24) && dashOf(r24) < dashOf(r34), label + ": 1/4 < 2/4 < 3/4 arcs strictly increase");
-  assert.ok(r33.includes("is-done") && r33.includes('class="np-ring-chk"') && !r33.includes("np-ring-tr"), label + ": 3/3 renders distinct .is-done full-ring checkmark");
-
-  // ── B. Fixes 2, 3, 4, and 5 end-to-end in #collie-threads-list ──
   const entries = [
     // 1) Pinned quiet topic
     { id: "e10", role: "user", text: "长期观察项", at: isoAgo(120), topic: "置顶主题" },
@@ -592,47 +583,19 @@ async function runSuite(label, src) {
   assert.equal(cTopicB.includes("wk-cross") || cTopicB.includes("th-wk-sub"), false, label + ": Fix 4 forbids cross-topic wk-cross on TopicB");
   assert.ok(cTopicB.includes('class="th-pop-dot is-unread"') && cTopicB.includes(">未读<"), label + ": TopicB stays pure unread row");
 
-  const cSynth = cardByTitle("独立隐身话题");
-  assert.ok(cSynth, label + ": Fix 4 synthesizes active topic row for worker.topic 独立隐身话题");
-  assert.ok(cSynth.includes('data-th-worker="wk-cross"') && cSynth.includes('class="th-wk-sub-txt">跨话题专属任务<'), label + ": Fix 4 attaches wk-cross under 独立隐身话题");
-  assert.ok(cSynth.includes('class="th-pop-dot is-worker"'), label + ": Fix 3 synthesized running topic uses lively worker spinner");
-  assert.equal(html.includes('data-th-standalone-worker="wk-cross"'), false, label + ": Fix 4 avoids duplicate standalone worker row once topic row owns wk-cross");
+  assert.equal(cardByTitle("独立隐身话题"), "", label + ": a worker topic without a conversation stays out of Topics");
+  assert.equal(cardByTitle("独立无子行任务"), "", label + ": a standalone worker stays out of Topics");
+  assert.ok(!html.includes("data-th-worker=") && !html.includes("np-task-ring"), label + ": progress adds a read-only tail only");
 
-  // Clicking synthesized worker-topic title opens worker drawer gracefully when no chat history exists
-  const synthBtnHtml = (cSynth.match(/<button[^>]*class="th-pop-item[\s\S]*?<\/button>/) || [""])[0];
-  const fakeSynthBtn = makeEl("synth-btn", "BUTTON");
-  for (const m of synthBtnHtml.matchAll(/data-([a-z0-9-]+)="([^"]*)"/g)) {
-    fakeSynthBtn.dataset[m[1].replace(/-([a-z])/g, (_, ch) => ch.toUpperCase())] = m[2];
-  }
-  fakeSynthBtn.closest = (sel) => (sel === "[data-th-pick]" ? fakeSynthBtn : null);
-  getEl("#collie-threads-list").dispatch("click", { target: fakeSynthBtn });
-  for (let i = 0; i < 8; i++) await Promise.resolve();
-  assert.equal(openedWorkers.length, 1, label + ": clicking synthesized worker-topic row opens worker drawer fallback");
-  assert.equal(openedWorkers[0].worker, "wk-cross");
-
-  // Fix 2: Task-card topic "任务带在跑" renders BOTH progress ring 2/4 AND 1-line .th-wk-sub picking newest worker + "+1"!
   const cTaskRun = cardByTitle("任务带在跑");
-  assert.ok(cTaskRun.includes('class="np-ring np-task-ring"') && cTaskRun.includes(">2/4<"), label + ": Fix 2 keeps task progress ring & 2/4 stat");
-  assert.ok(cTaskRun.includes('data-th-worker="wk-t-new"') && cTaskRun.includes('class="th-wk-sub-txt">新分片抽检<'), label + ": Fix 2 surfaces newest active worker on task-card topic");
-  assert.ok(cTaskRun.includes('<span class="th-wk-sub-more" aria-hidden="true">+1</span>'), label + ": Fix 2 appends +1 when 2 workers run in same topic");
-
-  // Fix 3 + 2-nits: Topics with .th-wk-sub mark .has-worker-sub on .th-card (so title-row shows
-  // static live beacon while .th-wk-sub carries the sole spinner); standalone worker keeps spinning title dot.
-  const cPlainRun = cardByTitle("纯在跑话题");
-  assert.ok(cPlainRun.includes('class="th-pop-dot is-worker"'), label + ": Fix 3 non-task running topic keeps lively .is-worker spinner in .th-wk-sub");
-  assert.ok(cPlainRun.startsWith('<div class="th-card has-worker-sub"'), label + ": 2-nits non-task running topic marks .has-worker-sub to eliminate double spinners");
-  assert.ok(cSynth.startsWith('<div class="th-card has-worker-sub"'), label + ": 2-nits synthesized worker-topic marks .has-worker-sub to eliminate double spinners");
-  assert.ok(cTaskRun.startsWith('<div class="th-card has-task has-worker-sub"'), label + ": 2-nits running task-card topic marks .has-worker-sub (prevents compact double spinners)");
-  const cSolo = cardByTitle("独立无子行任务");
-  assert.ok(cSolo.includes("is-standalone-worker") && !cSolo.includes("has-worker-sub") && !cSolo.includes("th-wk-sub"), label + ": 2-nits standalone running worker keeps original title-row spinner without .has-worker-sub");
-  assert.ok(cSolo.includes('class="th-pop-dot is-worker"'), label + ": 2-nits standalone running worker keeps spinning .is-worker dot");
-  const cDone33 = cardByTitle("静态已完成3/3");
-  assert.ok(cDone33.includes("np-task-ring is-idle is-done") && cDone33.includes("np-ring-chk"), label + ": Fix 3 completed 3/3 task shows checkmark completion ring");
+  assert.ok(cTaskRun.includes(">2/4<") && cTaskRun.includes('class="th-pop-dot is-worker"'), label + ": running conversation shows 2/4 progress and one activity indicator");
+  assert.ok(cardByTitle("纯在跑话题").includes('class="th-pop-dot is-worker"'), label + ": running conversation without progress keeps its activity indicator");
+  assert.ok(cardByTitle("静态已完成3/3").includes(">3/3<"), label + ": completed task shows 3/3 progress");
 
   // Fix 5: Strict priority order + breathing divider strictly between dynamic/attention and quiet tracked rows
   assert.deepEqual(
     titles,
-    ["置顶主题", "主链路拍板", "任务带在跑", "独立隐身话题", "独立无子行任务", "纯在跑话题", "错挂目标话题B", "静态未完2/4", "静态已完成3/3"],
+    ["置顶主题", "主链路拍板", "纯在跑话题", "任务带在跑", "错挂目标话题B", "静态未完2/4", "静态已完成3/3"],
     label + ": Fix 5 enforces pinned > pending > running workers > unread > quiet incomplete tasks > 100% done tasks; got " + JSON.stringify(titles),
   );
   const sepIdx = html.indexOf('class="np-th-calm-sep"');
@@ -678,7 +641,7 @@ async function runSuite(label, src) {
   process.exit(1);
 });
 `
-	out, err := runNodeScript(t, script, rootDir)
+	out, err := runTopicNodeScript(t, "", script, rootDir)
 	if err != nil {
 		t.Fatalf("notebook 5 polish fixes test failed: %v\n%s", err, strings.TrimSpace(string(out)))
 	}

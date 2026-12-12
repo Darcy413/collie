@@ -786,7 +786,8 @@ function makeEntry(id, role, text, extra = {}) {
         "collie.topicRead": topicSeed,
         "collie.chatReadEntryId": JSON.stringify("e100"),
       },
-      superResponse: { router: { status: "idle" }, entries, last_read_entry_id: "e100", workers: [], pending: [], topics: [], queued: 0 },
+      superResponse: { router: { status: "idle" }, entries, last_read_entry_id: "e100", workers: [], pending: [], topics: [{ root_id: "e100", latest_id: "e101", latest_role: "collie", latest_at: entries[1].at,
+        topic: "Topic A", total_count: 2, entry_ids: ["e100", "e101"], unread: true }], queued: 0 },
     });
     const bootP = env.T.boot();
     await env.flushMicrotasks(20);
@@ -939,7 +940,8 @@ function makeEntry(id, role, text, extra = {}) {
         "collie.reloadedForUpdate": "1",
         "collie.reloadedUnreadMarker": "e101",
       },
-      superResponse: { router: { status: "idle" }, entries, last_read_entry_id: "e100", workers: [], pending: [], topics: [], queued: 0 },
+      superResponse: { router: { status: "idle" }, entries, last_read_entry_id: "e100", workers: [], pending: [], topics: [{ root_id: "e100", latest_id: "e102", latest_role: "collie", latest_at: entries[2].at,
+        topic: "Topic B", total_count: 3, entry_ids: ["e100", "e101", "e102"], unread: true }], queued: 0 },
     });
 
     // Markers must be consumed & cleared immediately on load (one-shot).

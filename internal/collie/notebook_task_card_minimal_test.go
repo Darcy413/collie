@@ -37,6 +37,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
+const topicFixture = require(process.env.COLLIE_TOPIC_TEST_HELPER);
 
 const rootDir = process.argv[1];
 const bundle = require(path.resolve(rootDir, "scripts/web-bundle.cjs"));
@@ -281,7 +282,7 @@ async function runSuite(label, src) {
   const hook = [
     "  openWorkerDrawer = (o) => { globalThis.__openedWorkers.push(o); };",
     "  openFile = (p, o) => { globalThis.__openedFiles.push({ path: p, returnTo: Boolean(o && o.returnTo) }); };",
-    "  jumpToNotebookEntry = async (id, tone) => { globalThis.__jumpedEntries.push({ id, tone }); };",
+    "  jumpToEntry = async (id) => { globalThis.__jumpedEntries.push(id); };",
     "  globalThis.__T = {",
     "    setView: (v) => { view = v; },",
     "    setState: (st) => { localState = Object.assign({ agents: [], shells: [], workspaces: [], panes: [], ok: true }, st); state = mergedState(); },",
@@ -298,7 +299,8 @@ async function runSuite(label, src) {
   ctx.__openedWorkers = openedWorkers;
   ctx.__openedFiles = openedFiles;
   ctx.__jumpedEntries = jumpedEntries;
-  vm.runInContext(src.replace(marker, hook), ctx, { filename: label });
+  topicFixture.install(ctx);
+  vm.runInContext(topicFixture.instrument(src.replace(marker, hook)), ctx, { filename: label });
   const T = ctx.__T;
   ctx.window.CollieI18n.setLang("zh");
   T.setView("collie");
@@ -447,19 +449,9 @@ async function runSuite(label, src) {
   // - Leading indicator unification & read-only trailing progress badge:
   const activeCard = cardHtmlOf("tk-active");
   const activeMainBtn = (activeCard.match(/<button[^>]*class="th-pop-item[\s\S]*?<\/button>/) || [""])[0];
-  assert.ok(
-    activeCard.includes('<span class="th-pop-dot np-task-compact-dot is-worker" aria-hidden="true"></span><svg class="np-ring np-task-ring"'),
-    label + ": running active task topic emits lively worker compact dot alongside high-contrast monochrome progress ring",
-  );
-  assert.ok(
-    activeCard.includes('class="th-wk-sub"') && activeCard.includes('data-th-worker="wk-cache"'),
-    label + ": running task topic also displays live worker quick sub-row (.th-wk-sub)",
-  );
-  assert.ok(
-    cardHtmlOf("tk-done").includes('<span class="th-pop-dot np-task-compact-dot is-idle" aria-hidden="true"></span><svg class="np-ring np-task-ring is-idle is-done"') &&
-      cardHtmlOf("tk-done").includes('class="np-ring-chk"'),
-    label + ": completed 3/3 task topic renders full-ring checkmark completion state (.is-done + .np-ring-chk)",
-  );
+  assert.ok(activeCard.includes('class="th-pop-dot is-worker"'), label + ": running conversation has one worker activity dot");
+  assert.ok(!activeCard.includes("th-wk-sub") && !activeCard.includes("np-task-ring"), label + ": progress leaves the whole title row as the only conversation entry");
+  assert.ok(cardHtmlOf("tk-done").includes(">3/3<"), label + ": completed topic shows read-only progress");
   assert.equal(activeMainBtn.includes("定义缓存键规范"), false, label + ": fused topic never leaks phase checklist text inline");
   assert.equal(activeCard.includes('class="th-pop-date"'), false, label + ": cross-day task topic with progress omits visual .th-pop-date to reclaim title width");
   assert.ok(activeMainBtn.includes('<span class="th-pop-cue is-stat" aria-hidden="true">2/4</span>'), label + ": fused task topic renders pure read-only 2/4 progress badge without chevron");
@@ -473,7 +465,7 @@ async function runSuite(label, src) {
   assert.equal(T.getActiveThreadRoot(), "e10", label + ": clicking completed task topic row opens thread drawer e10");
   T.closeThreadDrawer({ immediate: true });
 
-  // C) Mobile drawer mode (390px + touch): pending standalone entry e30 stays a direct jump with unified orange dot & 1-line preview
+  // C) Mobile drawer mode: pending standalone entry opens its conversation.
   coarseTouch = true;
   ctx.innerWidth = 390;
   T.setSidePaneOverlay("threads");
@@ -487,11 +479,9 @@ async function runSuite(label, src) {
   fakeE30.dataset = parseBtnAttrs(e30BtnHtml);
   fakeE30.closest = (sel) => (sel === "[data-th-pick]" ? fakeE30 : null);
   thListEl.dispatch("click", { target: fakeE30 });
-  assert.equal(T.getActiveThreadRoot(), null, label + ": standalone untagged pending entry does not open empty thread drawer");
+  assert.equal(T.getActiveThreadRoot(), "e30", label + ": standalone pending entry opens the one-message drawer");
   assert.equal(T.getNotesOpen(), false, label + ": tapping pending entry closes mobile drawer");
-  assert.equal(jumpedEntries.length, 1, label + ": tapping pending entry jumps directly to main-chat entry");
-  assert.equal(jumpedEntries[0].id, "e30");
-  assert.equal(jumpedEntries[0].tone, "attn");
+  assert.equal(jumpedEntries.length, 0, label + ": the row never jumps to the main chat");
 }
 
 (async () => {
@@ -504,7 +494,7 @@ async function runSuite(label, src) {
 });
 `
 
-	out, err := runNodeScript(t, script, rootDir)
+	out, err := runTopicNodeScript(t, "", script, rootDir)
 	if err != nil {
 		t.Fatalf("notebook task card minimal contract test failed: %v\n%s", err, strings.TrimSpace(string(out)))
 	}

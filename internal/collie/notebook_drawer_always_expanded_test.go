@@ -30,6 +30,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
+const topicFixture = require(process.env.COLLIE_TOPIC_TEST_HELPER);
 
 const rootDir = process.argv[1];
 const bundle = require(path.resolve(rootDir, "scripts/web-bundle.cjs"));
@@ -274,7 +275,8 @@ function runSuite(label, src) {
     "  };",
     "})();",
   ].join("\n");
-  vm.runInContext(src.replace(marker, hook), ctx, { filename: label });
+  topicFixture.install(ctx);
+  vm.runInContext(topicFixture.instrument(src.replace(marker, hook)), ctx, { filename: label });
   const T = ctx.__T;
   ctx.window.CollieI18n.setLang("zh");
 
@@ -611,7 +613,7 @@ for (const [label, src] of [["web/app.js", appSrc], ["docs/demo/app.js", demoApp
 }
 console.log("OK_NOTEBOOK_DRAWER_ALWAYS_EXPANDED");
 `
-	out, err := runNodeScript(t, script, rootDir)
+	out, err := runTopicNodeScript(t, "", script, rootDir)
 	if err != nil {
 		t.Fatalf("notebook drawer always-expanded test failed: %v\n%s", err, strings.TrimSpace(string(out)))
 	}

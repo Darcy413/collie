@@ -10,6 +10,7 @@ func TestWebV0311UnifiedMobileTabletWorkerDrawer(t *testing.T) {
 	script := `
 const fs = require("fs");
 const vm = require("vm");
+const topicFixture = require(process.env.COLLIE_TOPIC_TEST_HELPER);
 const assert = require("assert");
 
 const htmlSrc = fs.readFileSync("web/index.html", "utf8");
@@ -203,9 +204,10 @@ ctx.globalThis = ctx;
 const marker = "  boot();\n})();";
 const instrumented = appSrc.replace(
   marker,
-  "  globalThis.__test = { getView: () => view, setView: (v) => { view = v; }, setSup: (s) => { sup = normSup(s); }, setState: (s) => { state = s; }, setHist: (h) => { hist = h; }, setNotebookData: (d) => { notebookData = d; }, setSidePaneOverlay: (v) => { sidePaneOverlay = v; }, getActiveWorkerKey: () => activeWorkerKey, getActiveThreadRoot: () => activeThreadRoot, getWdHistId: () => wdHistId, getWdPaneId: () => wdPaneId, route, openWorkerDrawer, openWorkerFromAnywhere, closeWorkerDrawer, openThreadDrawer, closeThreadDrawer, renderMemCrewHTML, syncNotebookVisibility, setVH };\n})();"
+  "  globalThis.__test = { getView: () => view, setView: (v) => { view = v; }, setSup: (s) => { sup = normSup(s); }, setState: (s) => { state = s; }, setHist: (h) => { hist = h; }, setNotebookData: (d) => { notebookData = d; }, setSidePaneOverlay: (v) => { sidePaneOverlay = v; }, getActiveWorkerKey: () => activeWorkerKey, getActiveThreadRoot: () => activeThreadRoot, getWdHistId: () => wdHistId, getWdPaneId: () => wdPaneId, route, openWorkerDrawer, openWorkerFromAnywhere, closeWorkerDrawer, openThreadDrawer, closeThreadDrawer, renderMemCrewHTML, syncNotebookVisibility, openFromNotebook, setVH };\n})();"
 );
-vm.runInNewContext(instrumented, ctx, { filename: "web/app.js" });
+topicFixture.install(ctx);
+vm.runInNewContext(topicFixture.instrument(instrumented), ctx, { filename: "web/app.js" });
 const T = ctx.__test;
 
 T.setState({
@@ -294,17 +296,13 @@ T.setNotebookData({ date: "2026-11-28", tasks: [{ id: "t1", title: "分页任务
 T.setSidePaneOverlay("notes");
 T.syncNotebookVisibility({ immediate: true });
 assert.equal(getEl("#v-collie").classList.contains("has-notes"), true);
-const npWorker = makeEl("np-w", "BUTTON");
-npWorker.dataset.thStandaloneWorker = "fix-alpha";
-npWorker.dataset.npTitle = "分页任务";
-npWorker.closest = (sel) => (sel.includes("data-th-standalone-worker") ? npWorker : null);
 let sawNoNotesAnim = false;
 const origColAdd = getEl("#v-collie").classList.add;
 getEl("#v-collie").classList.add = (...cs) => {
   if (cs.includes("no-notes-anim")) sawNoNotesAnim = true;
   return origColAdd(...cs);
 };
-getEl("#collie-threads-list").dispatch("click", { target: npWorker, button: 0 });
+T.openFromNotebook((ret) => T.openWorkerDrawer({ worker: "fix-alpha", returnTo: ret }));
 getEl("#v-collie").classList.add = origColAdd;
 assert.equal(getEl("#v-collie").classList.contains("has-notes"), false, "notebook scrim clears immediately when handing off to worker drawer");
 assert.equal(sawNoNotesAnim, true, "notebook handoff applies no-notes-anim to suppress scrim fade overlap");
@@ -384,7 +382,7 @@ assert.equal(getEl("#app").classList.contains("has-worker"), false, "#wd-mp-popo
 
 console.log("ALL_V0311_MOBILE_TABLET_WORKER_DRAWER_TESTS_OK");
 `
-	out, err := runNodeTest(t, filepath.Join("..", ".."), script)
+	out, err := runTopicNodeScript(t, filepath.Join("..", ".."), script)
 	if err != nil {
 		t.Fatalf("v0.3.11 mobile/tablet worker drawer test failed: %v\n%s", err, out)
 	}

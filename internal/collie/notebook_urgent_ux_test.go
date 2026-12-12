@@ -46,6 +46,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
+const topicFixture = require(process.env.COLLIE_TOPIC_TEST_HELPER);
 
 const rootDir = process.argv[1];
 const bundle = require(path.resolve(rootDir, "scripts/web-bundle.cjs"));
@@ -363,7 +364,8 @@ function createHarness(label, appSrc) {
   ].join("\n");
   const idx = appSrc.lastIndexOf("})();");
   assert.ok(idx > 0, label + ": expected IIFE closing");
-  vm.runInContext(appSrc.slice(0, idx) + hook + appSrc.slice(idx), ctx, { filename: label });
+  topicFixture.install(ctx);
+  vm.runInContext(topicFixture.instrument(appSrc.slice(0, idx) + hook + appSrc.slice(idx)), ctx, { filename: label });
 
   const parseBtnAttrs = (html) => {
     const ds = {};
@@ -525,22 +527,19 @@ async function runSuite(label, appSrc) {
     thRowOf("e10").includes('class="th-pop-dot is-stuck"') &&
     thRowOf("e10").includes('class="th-pop-cue is-stuck"') &&
     thRowOf("e10").includes(">卡住<") &&
-    thRowOf("e10").includes('data-th-focus="e11"') &&
-    thRowOf("e10").includes('data-th-has-topic="1"'),
+    thRowOf("e10").includes('data-th-focus="e11"'),
     label + ": stuck topic row renders red dot, 卡住 cue, and targets stuck worker message e11 (not later e12): " + thRowOf("e10"),
   );
   assert.ok(
     thRowOf("e30").includes('class="th-pop-dot is-attn"') &&
     thRowOf("e30").includes('class="th-pop-cue is-opt"') &&
     thRowOf("e30").includes(">待拍板<") &&
-    thRowOf("e30").includes('data-th-focus="e31"') &&
-    thRowOf("e30").includes('data-th-has-topic="1"'),
+    thRowOf("e30").includes('data-th-focus="e31"'),
     label + ": pending topic row renders amber dot, 待拍板 cue, and targets exact --opt entry e31 (not later e32): " + thRowOf("e30"),
   );
   assert.ok(
-    !thRowOf("e40").includes('data-th-has-topic="1"') &&
     thRowOf("e40").includes('data-th-focus="e40"'),
-    label + ": standalone untagged pending item e40 has no owning topic: " + thRowOf("e40"),
+    label + ": standalone untagged pending item focuses its own message: " + thRowOf("e40"),
   );
   assert.ok(
     thRowOf("e50").includes('class="th-pop-dot is-worker"') && !thRowOf("e50").includes("th-pop-cue"),
@@ -554,7 +553,7 @@ async function runSuite(label, appSrc) {
   assert.equal(getEl("#collie-threads-dot").classList.contains("is-stuck"), true, label + ": 话题 tab dot turns red when stuck > 0");
   assert.ok(getEl("#open-notes-btn").getAttribute("aria-label").includes("卡住"), label + ": collapsed button aria-label surfaces stuck state");
 
-  // ── 4) Tab 1 click routing: topic-first + highlight pulse vs standalone main-chat fallback ──
+  // ── 4) Topic rows open the drawer and highlight the actionable message ──
   // 4a) Pending topic -> opens thread drawer at exact --opt entry e31 with amber focus pulse
   H.clickThreadRow("e30");
   assert.equal(T.getActiveThreadRoot(), "e30", label + ": clicking pending topic opens its thread drawer");
@@ -571,16 +570,17 @@ async function runSuite(label, appSrc) {
     label + ": thread drawer focuses & red-pulses stuck worker message e11");
   T.closeThreadDrawer({ immediate: true });
 
-  // 4c) Standalone untagged pending item e40 on mobile (390px) -> closes drawer & jumps main chat + flash
+  // 4c) Standalone pending item opens the same drawer on mobile.
   ctx.innerWidth = 390;
   T.openNotesOverlay("threads");
   assert.equal(T.getNotesOpen(), true, label + ": mobile notebook sheet opened");
   H.clickThreadRow("e40");
   await new Promise((r) => setTimeout(r, 0));
-  assert.equal(T.getActiveThreadRoot(), null, label + ": standalone untagged pending entry must NOT open 1-msg thread drawer");
-  assert.equal(T.getNotesOpen(), false, label + ": mobile notebook sheet auto-closes after main-chat jump");
-  const msgE40 = H.getMsgNode("e40");
-  assert.ok(msgE40 && msgE40.classList.contains("flash"), label + ": main chat flashes original standalone pending entry e40");
+  assert.equal(T.getActiveThreadRoot(), "e40", label + ": standalone pending row opens its one-message conversation");
+  assert.equal(T.getNotesOpen(), false, label + ": mobile notebook sheet closes when its conversation opens");
+  const tdE40 = H.getTdNode("e40");
+  assert.ok(tdE40?.classList.contains("is-focus-attn"), label + ": drawer focuses the standalone decision");
+  T.closeThreadDrawer({ immediate: true });
 
   // ── 5) Cross-day tasks fused into 话题: Red stuck > Amber pending > Colorless active > Colorless idle + click routing ──
   ctx.innerWidth = 1440;
@@ -589,10 +589,10 @@ async function runSuite(label, appSrc) {
     date: "2026-12-04",
     tasks: [
       { id: "tk-idle", title: "空闲排期任务", note: "排在后面", tone: "idle", file_path: "~/idle.md" },
-      { id: "tk-run", title: "正常推进任务", note: "跑基准中", tone: "active", worker: "wk-run", file_path: "~/run.md" },
-      { id: "tk-opt-topic", title: "灰度切版", note: "待拍板 10%/20%", tone: "attn", entry_id: "e31", worker: "wk-run", file_path: "~/gray.md" },
+      { id: "tk-run", title: "正常推进任务", note: "跑基准中", tone: "active", entry_id: "e51", worker: "wk-run", file_path: "~/run.md", progress_done: 1, progress_total: 2 },
+      { id: "tk-opt-topic", title: "灰度切版", note: "待拍板 10%/20%", tone: "attn", entry_id: "e31", worker: "wk-run", file_path: "~/gray.md", progress_done: 2, progress_total: 3 },
       { id: "tk-opt-solo", title: "临时账号确认", note: "无归属话题", tone: "attn", entry_id: "e40", file_path: "~/solo.md" },
-      { id: "tk-stuck-topic", title: "构建流水线", note: "权限审批", tone: "active", worker: "wk-stuck", file_path: "~/build.md" },
+      { id: "tk-stuck-topic", title: "构建流水线", note: "权限审批", tone: "active", worker: "wk-stuck", file_path: "~/build.md", progress_done: 1, progress_total: 3 },
       { id: "tk-stuck-solo", title: "孤立卡住任务", note: "终端卡住", tone: "active", worker: "wk-orphan", file_path: "~/orphan.md" },
     ],
     artifacts: [],
@@ -623,9 +623,10 @@ async function runSuite(label, appSrc) {
     tkRowOf("tk-opt-topic").includes('data-th-focus="e31"'),
     label + ": pending fused task binds amber dot + owning topic e30/e31: " + tkRowOf("tk-opt-topic"),
   );
+  const qualityProgress = ">1/2<";
   assert.ok(
-    tkRowOf("tk-run").includes('class="th-pop-dot is-worker"') && !tkRowOf("tk-run").includes("th-pop-cue"),
-    label + ": active fused task renders lively monochrome worker spinner with zero cue: " + tkRowOf("tk-run"),
+    tkRowOf("tk-run").includes('class="th-pop-dot is-worker"') && tkRowOf("tk-run").includes(qualityProgress),
+    label + ": active fused task renders lively monochrome worker spinner with a read-only progress cue: " + tkRowOf("tk-run"),
   );
   assert.equal(tkRowOf("tk-idle"), "", label + ": unlinked standalone idle task file is omitted from Topics");
   assert.equal(tkRowOf("tk-stuck-solo"), "", label + ": unlinked standalone task file without topic is omitted from Topics");
@@ -648,10 +649,11 @@ async function runSuite(label, appSrc) {
   assert.equal(Boolean(T.getActiveWorkerKey()), false, label + ": clicking normal active fused topic must NOT hijack into worker drawer");
   T.closeThreadDrawer({ immediate: true });
 
-  // ── 6) Far off-window pending entry in split-boundary topic fetches anchor window into thread drawer ──
+  // ── 6) Far off-window pending entry in split-boundary topic fetches the topic into the drawer ──
   H.setFetchHandler(async (url) => {
-    if (String(url).includes("/api/super/earlier") && String(url).includes("anchor=e901")) {
+    if (String(url) === "/api/super/topics/view?entry=e901") {
       const payload = {
+        topic: { root_id: "e900", latest_id: "e950", topic: "远端待拍板话题", total_count: 3, entry_ids: ["e900", "e901", "e950"], parent_ids: { e901: "e900", e950: "e900" } },
         entries: [
           { id: "e900", role: "user", text: "远端历史话题起点", at: ts(120), topic: "远端待拍板话题" },
           { id: "e901", role: "collie", text: "远端待拍板方案 A 还是 B？", at: ts(115), re: { entry: "e900" }, topic: "远端待拍板话题", options: ["方案 A", "方案 B"] },
@@ -669,7 +671,7 @@ async function runSuite(label, appSrc) {
       { id: "e950", role: "collie", text: "远端话题最新跟进说明。", at: ts(5), re: { entry: "e900", who: "你", text: "远端历史话题起点" }, topic: "远端待拍板话题" },
     ],
     topics: [
-      { root_id: "e900", latest_id: "e950", latest_at: ts(5), latest_role: "collie", topic: "远端待拍板话题", title: "远端待拍板话题", total_count: 3, reply_count: 2, pending_ids: ["e901"], pending_kind: "opt" },
+      { root_id: "e900", latest_id: "e950", latest_at: ts(5), latest_role: "collie", topic: "远端待拍板话题", title: "远端待拍板话题", total_count: 3, reply_count: 2, entry_ids: ["e900", "e901", "e950"], pending_ids: ["e901"], pending_kind: "opt" },
     ],
     workers: [],
     pending: [
@@ -680,8 +682,8 @@ async function runSuite(label, appSrc) {
   T.renderSuper({ force: true });
   H.clickThreadRow("e900");
   await new Promise((r) => setTimeout(r, 0));
-  assert.ok(H.fetchCalls.some((u) => u.includes("/api/super/earlier") && u.includes("anchor=e901")),
-    label + ": split-boundary off-window pending entry triggers /api/super/earlier?anchor=e901 fetch");
+  assert.ok(H.fetchCalls.some((u) => u === "/api/super/topics/view?entry=e901"),
+    label + ": split-boundary topic targets e901; requests: " + JSON.stringify(H.fetchCalls));
   const tdFar = H.getTdNode("e901");
   assert.ok(tdFar && tdFar.classList.contains("is-focused") && tdFar.classList.contains("is-focus-attn"),
     label + ": far off-window pending entry e901 mounts into thread drawer and receives amber focus pulse");
@@ -698,7 +700,7 @@ async function runSuite(label, appSrc) {
 });
 `
 
-	out, err := runNodeScript(t, script, rootDir)
+	out, err := runTopicNodeScript(t, "", script, rootDir)
 	if err != nil {
 		t.Fatalf("notebook urgent ux contract test failed: %v\n%s", err, strings.TrimSpace(string(out)))
 	}

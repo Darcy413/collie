@@ -180,7 +180,7 @@ assert.equal(compacted.sup.topics[1].waiting_timer_next_run, undefined);
 assert.equal(JSON.stringify(compacted.sup.waiting_timers), JSON.stringify([{ topic: "Deploy Check", next_run: "2026-12-08T11:15:00Z" }]));
 
 // 2) Instrument app.js to expose renderCollieThreadsMenu and sup/state hooks.
-const hookCode = "\n  window.__testHook = { setSup(v) { sup = v; }, setState(v) { state = v; }, setReadCursor(id) { readCursorId = id; }, render: () => renderCollieThreadsMenu(), getRows: () => _thMenuRowsCache.allRows };\n})();";
+const hookCode = "\n  window.__testHook = { setSup(v) { sup = v; }, setState(v) { state = v; }, setReadCursor(id) { readCursorId = id; }, render: () => renderCollieThreadsMenu() };\n})();";
 const patched = appSrc.replace(/\}\)\(\);\s*$/, hookCode);
 assert.ok(patched.includes("__testHook"), "failed to inject test hook");
 vm.runInContext(patched, ctx);
@@ -208,16 +208,12 @@ hook.setSup({
     { id: "e15", role: "collie", thread: "chat:main", topic: "Done Topic", text: "b", at: "2026-12-08T09:11:00Z", re: { entry: "e14" } },
     { id: "e16", role: "user", thread: "chat:main", topic: "Done Topic", text: "thanks", at: "2026-12-08T09:12:00Z", re: { entry: "e15" } },
   ],
-  // Off-window topic (>24h old) kept via HasWaitingTimer on SuperTopicView.
   topics: [
-    {
-      root_id: "e1", latest_id: "e3", latest_role: "collie", latest_at: "2026-12-06T08:00:00Z",
-      topic: "Old Eval Job", title: "Old Eval Job", preview: "waiting for batch",
-      total_count: 3, reply_count: 2,
-      has_waiting_timer: true, waiting_timer_next_run: "2026-12-08T10:30:00Z",
-    },
+    { root_id: "e10", latest_id: "e11", latest_role: "collie", latest_at: "2026-12-08T09:51:00Z", topic: "Active Build", total_count: 2, active_workers: ["wk-live"], entry_ids: ["e10", "e11"] },
+    { root_id: "e12", latest_id: "e13", latest_role: "collie", latest_at: "2026-12-08T09:53:00Z", topic: "Deploy Check", total_count: 2, entry_ids: ["e12", "e13"], has_waiting_timer: true, waiting_timer_next_run: "2026-12-08T10:45:00Z" },
+    { root_id: "e14", latest_id: "e16", latest_role: "user", latest_at: "2026-12-08T09:12:00Z", topic: "Done Topic", total_count: 3, entry_ids: ["e14", "e15", "e16"] },
+    { root_id: "e1", latest_id: "e3", latest_role: "collie", latest_at: "2026-12-06T08:00:00Z", topic: "Old Eval Job", preview: "waiting for batch", total_count: 3, has_waiting_timer: true, waiting_timer_next_run: "2026-12-08T10:30:00Z" },
   ],
-  // Wholly in-window waiting timer matched case-insensitively with extra spaces.
   waiting_timers: [
     { topic: "  deploy   check ", next_run: "2026-12-08T10:45:00Z" },
   ],
@@ -264,7 +260,10 @@ hook.setSup({
     { id: "e12", role: "user", thread: "chat:main", topic: "Deploy Check", text: "kick off deploy", at: "2026-12-08T09:52:00Z" },
     { id: "e13", role: "collie", thread: "chat:main", topic: "Deploy Check", text: "queued; checking back in 45m", at: "2026-12-08T09:53:00Z", re: { entry: "e12" } },
   ],
-  topics: [],
+  topics: [
+    { root_id: "e10", latest_id: "e11", latest_role: "collie", latest_at: "2026-12-08T09:51:00Z", topic: "Active Build", total_count: 2, active_workers: ["wk-live"], entry_ids: ["e10", "e11"] },
+    { root_id: "e12", latest_id: "e13", latest_role: "collie", latest_at: "2026-12-08T09:53:00Z", topic: "Deploy Check", total_count: 2, entry_ids: ["e12", "e13"] },
+  ],
   waiting_timers: [],
 });
 hook.render();
@@ -308,15 +307,6 @@ hook.setSup({
   ],
 });
 hook.render();
-
-const rowsZero = hook.getRows();
-const rowInWin = rowsZero.find((r) => r.th.topic === "Done In-Window");
-const rowOffWin = rowsZero.find((r) => r.th.topic === "Done Off-Window");
-assert.ok(rowInWin && rowOffWin, "both completed topics should exist in drawer rows");
-assert.equal(rowInWin.hasWaitingTimer, false, "zero waiting_timer_next_run must yield hasWaitingTimer=false (in-window)");
-assert.equal(rowInWin.inProgress, false, "zero waiting_timer_next_run must yield inProgress=false (in-window)");
-assert.equal(rowOffWin.hasWaitingTimer, false, "zero waiting_timer_next_run must yield hasWaitingTimer=false (off-window)");
-assert.equal(rowOffWin.inProgress, false, "zero waiting_timer_next_run must yield inProgress=false (off-window)");
 
 const htmlZero = thPopList.innerHTML;
 const activeZero = htmlZero.split("np-th-sec-inactive")[0];

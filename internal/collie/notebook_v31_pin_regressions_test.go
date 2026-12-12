@@ -36,6 +36,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
+const topicFixture = require(process.env.COLLIE_TOPIC_TEST_HELPER);
 
 const rootDir = process.argv[1];
 const bundle = require(path.resolve(rootDir, "scripts/web-bundle.cjs"));
@@ -344,7 +345,8 @@ function createAppHarness(label, src, opts = {}) {
     "})();",
   ].join("\n");
   ctx.__openedFiles = openedFiles;
-  vm.runInContext(src.replace(marker, hook), ctx, { filename: label });
+  topicFixture.install(ctx);
+  vm.runInContext(topicFixture.instrument(src.replace(marker, hook)), ctx, { filename: label });
   const T = ctx.__T;
   ctx.window.CollieI18n.setLang("zh");
   T.setView("collie");
@@ -647,62 +649,11 @@ async function runFrontendRegressions(label, src) {
       { name: "wk-shared", label: "重构执行", status: "working", pane_id: "p1", topic: "发布重构", created_at: isoAgo(14) },
     ];
     H.T.setState({ agents: [{ pane_id: "p1", name: "wk-shared", status: "working", is_agent: true }] });
-    H.T.setSup({ router: { status: "idle", alive: true }, entries, workers, pending: [], pinned: [], pinned_topics: [] });
-    H.T.setNotebookData({
-      date: "2026-12-09",
-      tasks: [
-        // Two distinct tasks matching m1 via the same worker wk-shared + one duplicate
-        {
-          id: "tk-worker-a",
-          title: "发布重构·协议层",
-          tone: "active",
-          worker: "wk-shared",
-          workers: [{ name: "wk-shared", label: "重构执行", status: "working" }],
-          phases: [{ text: "协议定义完成", status: "done" }, { text: "协议兼容回归", status: "doing" }],
-          progress_done: 1, progress_in_progress: 1, progress_total: 2,
-          file_path: "~/.collie/router/memory/tasks/worker-a.md",
-        },
-        {
-          id: "tk-worker-b",
-          title: "发布重构·灰度验收",
-          tone: "active",
-          worker: "wk-shared",
-          workers: [{ name: "wk-shared", label: "重构执行", status: "working" }],
-          phases: [{ text: "灰度基线采集", status: "done" }, { text: "多端回归核验", status: "done" }, { text: "发布收尾归档", status: "todo" }],
-          progress_done: 2, progress_in_progress: 0, progress_total: 3,
-          file_path: "~/.collie/router/memory/tasks/worker-b.md",
-        },
-        {
-          id: "tk-worker-b",
-          title: "发布重构·灰度验收",
-          tone: "active",
-          worker: "wk-shared",
-          workers: [{ name: "wk-shared", label: "重构执行", status: "working" }],
-          phases: [{ text: "灰度基线采集", status: "done" }],
-          progress_done: 1, progress_in_progress: 0, progress_total: 1,
-          file_path: "~/.collie/router/memory/tasks/worker-b.md",
-        },
-        // Two distinct tasks matching m10 via the same root message entry_id
-        {
-          id: "tk-root-a",
-          title: "索引迁移·双写",
-          tone: "active",
-          entry_id: "m10",
-          phases: [{ text: "开启双写开关", status: "done" }],
-          progress_done: 1, progress_in_progress: 0, progress_total: 1,
-          file_path: "~/.collie/router/memory/tasks/root-a.md",
-        },
-        {
-          id: "tk-root-b",
-          title: "索引迁移·切读",
-          tone: "idle",
-          entry_id: "m10",
-          phases: [{ text: "抽样核对读流量", status: "todo" }],
-          progress_done: 0, progress_in_progress: 0, progress_total: 1,
-          file_path: "~/.collie/router/memory/tasks/root-b.md",
-        },
+    H.T.setSup({ router: { status: "idle", alive: true }, entries, workers, pending: [], pinned: [], pinned_topics: [],
+      topics: [
+        { root_id: "m1", latest_id: "m2", latest_role: "collie", latest_at: entries[1].at, topic: "发布重构", total_count: 2, entry_ids: ["m1", "m2"], progress: { task_id: "tk-worker-a", done: 3, total: 5 } },
+        { root_id: "m10", latest_id: "m11", latest_role: "collie", latest_at: entries[3].at, topic: "索引迁移", total_count: 2, entry_ids: ["m10", "m11"], progress: { task_id: "tk-root-a", done: 1, total: 2 } },
       ],
-      plans: [], artifacts: [], timers: [],
     });
     H.T.syncNotebookVisibility({ immediate: true });
     H.T.renderNotebook();
@@ -947,7 +898,7 @@ for (const [label, css] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoC
 });
 `
 
-	out, err := runNodeScript(t, script, rootDir)
+	out, err := runTopicNodeScript(t, "", script, rootDir)
 	if err != nil {
 		t.Fatalf("notebook v3.1 pin & task regression test failed: %v\n%s", err, strings.TrimSpace(string(out)))
 	}

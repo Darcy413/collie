@@ -102,6 +102,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
+const topicFixture = require(process.env.COLLIE_TOPIC_TEST_HELPER);
 
 const rootDir = process.argv[1];
 const i18nSrc = fs.readFileSync(path.join(rootDir, "web", "i18n.js"), "utf8");
@@ -465,7 +466,8 @@ function createHarness(label, appSrc) {
   ].join("\n");
   const idx = appSrc.lastIndexOf("})();");
   assert.ok(idx > 0, label + ": expected IIFE closing");
-  vm.runInContext(appSrc.slice(0, idx) + hook + appSrc.slice(idx), ctx, { filename: label });
+  topicFixture.install(ctx);
+  vm.runInContext(topicFixture.instrument(appSrc.slice(0, idx) + hook + appSrc.slice(idx)), ctx, { filename: label });
 
   const advanceTime = (ms) => {
     const target = nowMs + ms;
@@ -775,7 +777,7 @@ async function runSuite(label, appSrc) {
 });
 `
 
-	out, err := runNodeScript(t, script, rootDir)
+	out, err := runTopicNodeScript(t, "", script, rootDir)
 	if err != nil {
 		t.Fatalf("main unread anchor P0+P1 web JS test failed: %v\n%s", err, strings.TrimSpace(string(out)))
 	}

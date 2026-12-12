@@ -14251,16 +14251,6 @@
     }
     return str.replace(/[？?。！!.]+$/, "").trim() || str;
   }
-  function threadFullTitleText(text, fallbackSummary = "") {
-    const lines = cleanThreadLines(text);
-    if (!lines.length) return fallbackSummary;
-    let out = lines[0];
-    if (lines.length > 1 && (isThreadAckPhrase(stripLeadingThreadAck(out)) || threadTitleVisualUnits(out) <= THREAD_TITLE_SHORT_CLAUSE_UNITS)) {
-      const sep = /[！。？，、：；]$/.test(out) ? "" : " ";
-      out = `${out}${sep}${lines[1]}`;
-    }
-    return out.length > 120 ? out.slice(0, 120) + "…" : out;
-  }
   const WORKER_TOPIC_PREFIX_RE = /^([a-z][a-z0-9]*(?:[-_][a-z0-9]+)+|[a-z]+\d+[a-z0-9]*)\s*(?:（([^）\n]+)）|\(([^)\n]+)\))(.*)$/;
   function threadTitleFromText(text, fallback = tx("drawer.threadTitle", "话题线")) {
     const lines = cleanThreadLines(text);
@@ -14298,98 +14288,6 @@
     }
     const first = extractThreadTitleClause(clean) || clean;
     return clipThreadTitle(first);
-  }
-  const PREVIEW_TABLE_SEP_RE = /^\s*\|?\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)+\|?\s*$|^\s*\|\s*:?-{2,}:?\s*\|\s*$/;
-  const PREVIEW_HR_RE = /^\s*(?:[-*_]\s*){3,}$/;
-  const PREVIEW_URL_RE = /\b(?:https?|ftp|file|hdfs|s3|gs):\/\/[^\s<>()（）\[\]【】「」『』"'，。！？、；：]+/gi;
-  const PREVIEW_LONG_PATH_RE = /(?<![A-Za-z0-9_])(?:(?:~\/|\/|\.\.?\/)(?:[^\s/\\<>()（）\[\]【】「」『』"'，。！？、；：]+[/\\]){2,}[^\s<>()（）\[\]【】「」『』"'，。！？、；：]*|[A-Za-z]:\\(?:[^\s/\\<>()（）\[\]【】「」『』"'，。！？、；：]+\\){2,}[^\s<>()（）\[\]【】「」『』"'，。！？、；：]*|(?:[A-Za-z0-9_.-]+\/){3,}[A-Za-z0-9_.-]+(?::\d+(?:-\d+)?)?)/g;
-  const PREVIEW_HAS_WORD_RE = /[\p{L}\p{N}]/u;
-
-  function stripMarkdownTableLines(text) {
-    const rawLines = String(text || "").replace(/\r\n?/g, "\n").split("\n");
-    const drop = new Array(rawLines.length).fill(false);
-    for (let i = 0; i < rawLines.length; i++) {
-      if (PREVIEW_TABLE_SEP_RE.test(rawLines[i])) {
-        drop[i] = true;
-        if (i > 0 && rawLines[i - 1].includes("|")) drop[i - 1] = true;
-        let j = i + 1;
-        while (j < rawLines.length && rawLines[j].trim() && rawLines[j].includes("|")) {
-          drop[j] = true;
-          j++;
-        }
-        i = j - 1;
-      } else if (/^\s*\|.*\|\s*$/.test(rawLines[i])) {
-        drop[i] = true;
-      }
-    }
-    const out = [];
-    for (let i = 0; i < rawLines.length; i++) {
-      if (!drop[i]) out.push(rawLines[i]);
-    }
-    return out.join("\n");
-  }
-  function shortenPreviewLongPath(match) {
-    const segs = String(match || "").replace(/[/\\]+$/, "").split(/[/\\]+/).filter(Boolean);
-    const rawBase = segs.length ? segs[segs.length - 1] : "";
-    const base = rawBase.replace(/(?::\d+(?:-\d+)?|[#?]\S*)$/, "");
-    if (!base || base === "." || base === ".." || base.length > 36) return "";
-    return base;
-  }
-  function cleanThreadPreviewLine(raw) {
-    let s = String(raw || "").trim();
-    if (!s || PREVIEW_HR_RE.test(s)) return "";
-    let prev = "";
-    for (let pass = 0; pass < 4 && s !== prev; pass++) {
-      prev = s;
-      s = s
-        .replace(/^(?:>\s*)+/, "")
-        .replace(/^\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*/i, "")
-        .replace(/^#{1,6}(?:\s+|$)/, "")
-        .replace(/^(?:[-*+•]\s+|\d+[.)]\s+)/, "")
-        .replace(/^\[[ xX~*!]\]\s+/, "")
-        .trim();
-    }
-    if (!s || PREVIEW_HR_RE.test(s)) return "";
-    s = s
-      .replace(/<\/?(?:details(?:\s+open(?:\s*=\s*(?:"(?:open)?"|'(?:open)?'|open))?)?|summary|br\s*\/?)>/gi, " ")
-      .replace(/<\/?(?:kbd|code|b|strong|i|em|span|del|s|mark|u|small|sub|sup)\b[^>]*>/gi, "")
-      .replace(/!\[[^\]\n]*\]\([^)\n]+\)/g, " ")
-      .replace(/\[([^\]\n]+)\]\([^)\n]+\)/g, "$1")
-      .replace(/\[image:[^\]]+\]/g, " ")
-      .replace(/\\([!"#$%&'()*+,\-.\/:;<=>?@\[\\\]^_`{|}~])/g, "$1")
-      .replace(/(\*\*|__|~~)/g, "")
-      .replace(/`+/g, "")
-      .replace(/(^|[\s（(【\[「『])\*([^\s*][^*]*?[^\s*]|[^\s*])\*(?=$|[\s，。！？、：；.,!?)）】\]」』])/g, "$1$2")
-      .replace(/(^|[\s（(【\[「『])_([^\s_][^_]*?[^\s_]|[^\s_])_(?=$|[\s，。！？、：；.,!?)）】\]」』])/g, "$1$2");
-    const withoutRefs = s.replace(PREVIEW_URL_RE, " ").replace(PREVIEW_LONG_PATH_RE, " ");
-    if (!PREVIEW_HAS_WORD_RE.test(withoutRefs)) return "";
-    s = s
-      .replace(PREVIEW_URL_RE, " ")
-      .replace(PREVIEW_LONG_PATH_RE, (m) => shortenPreviewLongPath(m))
-      .replace(/[（(]\s*[，,、；;：:\s]*[）)]/g, "")
-      .replace(/[（(]\s*[，,、；;：:]+\s*/g, (m) => m[0])
-      .replace(/\s*[，,、；;：:]+\s*([）)])/g, "$1")
-      .replace(/\[\s*\]/g, "")
-      .replace(/【\s*】/g, "")
-      .replace(/\s+([，。！？、：；.,!?;:])/g, "$1")
-      .replace(/([（(【\[「『])\s+/g, "$1")
-      .replace(/\s+/g, " ")
-      .trim();
-    return PREVIEW_HAS_WORD_RE.test(s) ? s : "";
-  }
-  function cleanThreadPreviewText(rawText) {
-    const raw = String(rawText || "");
-    const stripped = stripMarkdownTableLines(stripFencedBlocks(raw, "\n"));
-    const lines = [];
-    for (const line of stripped.split("\n")) {
-      const cleaned = cleanThreadPreviewLine(line);
-      if (cleaned) lines.push(cleaned);
-    }
-    if (lines.length) {
-      return lines.join(" ").replace(/([，。！？、：；])\s+/g, "$1").replace(/\s+/g, " ").trim();
-    }
-    if (/\[image:[^\]]+\]/.test(raw)) return tx("collie.imageMsg", "图片消息");
-    return "";
   }
   function normalizeThreadCompareText(s) {
     return String(s || "").toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, "");
@@ -14432,17 +14330,6 @@
     }
     return false;
   }
-  function threadPreviewFromEntry(e, opts = null) {
-    if (!e) return "";
-    const body = cleanThreadPreviewText(threadEntryPlainText(e));
-    if (!body) return "";
-    if (opts && (opts.title || opts.fullTitle) && isThreadPreviewRedundant(body, opts.title, opts.fullTitle)) {
-      return "";
-    }
-    const who = threadWhoLabel(e);
-    const clipped = body.length > 120 ? body.slice(0, 120) + "…" : body;
-    return `${who}：${clipped}`;
-  }
   function entryConfirmOptions(e) {
     const raw = Array.isArray(e?.options) ? e.options
       : Array.isArray(e?.opts) ? e.opts
@@ -14455,53 +14342,16 @@
       return false;
     });
   }
-  function entryHasConfirmMarker(e) {
-    if (!e || e.role !== "collie") return false;
-    if (e.pick || e.picked || e.resolved || e.dismissed) return false;
-    return entryConfirmOptions(e).length > 0 || !!e.check || !!e.pending;
-  }
   function topicsConflict(a, b) {
     const ka = normalizeTopicKey(a), kb = normalizeTopicKey(b);
     return !!(ka && kb && ka !== kb);
   }
-  function effectiveEntryTopic(e, entries = chatEntries(), byId = null) {
+  function effectiveEntryTopic(e, entries = chatEntries()) {
     if (!e) return "";
     const direct = normalizeTopicKey(e.topic);
     if (direct) return direct;
-    const workerTopic = (name) => {
-      const wn = typeof name === "string" ? name.trim() : "";
-      if (!wn) return "";
-      for (const w of sup.workers || []) {
-        if (w?.name === wn) {
-          const wt = normalizeTopicKey(w.topic);
-          if (wt) return wt;
-        }
-      }
-      return "";
-    };
-    if (e.re?.worker) {
-      const wt = workerTopic(e.re.worker);
-      if (wt) return wt;
-    }
-    if (!e.re?.entry) return "";
-    let map = byId;
-    if (!map) {
-      map = new Map();
-      for (const x of entries || []) {
-        if (x?.id) map.set(x.id, x);
-      }
-    }
-    let cur = map.get(e.re.entry);
-    for (let step = 0; step < 64 && cur; step++) {
-      const ct = normalizeTopicKey(cur.topic);
-      if (ct) return ct;
-      if (cur.re?.worker) {
-        const wt = workerTopic(cur.re.worker);
-        if (wt) return wt;
-      }
-      cur = cur.re?.entry ? map.get(cur.re.entry) : null;
-    }
-    return "";
+    const info = computeReplyThreads(entries);
+    return info.allThreads.get(info.allMsgToRoot.get(entryKey(e)))?.topicKey || "";
   }
   function userReplyResolvesEntry(userEntry, targetEntry, entries = chatEntries(), byId = null) {
     if (!userEntry || userEntry.role !== "user" || !userEntry.re?.entry) return false;
@@ -14513,66 +14363,16 @@
     const tObj = typeof targetEntry === "object" && targetEntry
       ? targetEntry
       : (byId?.get(tid) || (entries || []).find((x) => x?.id === tid) || null);
-    const tTopic = effectiveEntryTopic(tObj, entries, byId);
-    const uTopic = effectiveEntryTopic(userEntry, entries, byId);
+    const tTopic = effectiveEntryTopic(tObj, entries);
+    const uTopic = effectiveEntryTopic(userEntry, entries);
     if (topicsConflict(tTopic, uTopic)) return false;
     return true;
-  }
-  function entryPendingKind(e, allEntries = chatEntries(), pendIds = null, idxByEntry = null, byId = null, pendById = null) {
-    if (!e || e.role !== "collie") return "";
-    const id = e.id || "";
-    if (id && dismissedLocal.has(id)) return "";
-    const pendItem = id ? (pendById ? pendById.get(id) : activePending().find((p) => p?.id === id)) : null;
-    if (e.pick || e.picked || e.resolved || e.dismissed) return "";
-    if (id && optimisticallyResolved(e, allEntries)) return "";
-    const pset = pendIds || new Set(activePending().map((p) => p.id));
-    const hasOpts = entryConfirmOptions(e).length > 0
-      || (Array.isArray(pendItem?.options) && pendItem.options.some((o) => typeof o === "string" && o.trim()));
-    if (sup.hasPending) {
-      if (id && pset.has(id)) return hasOpts ? "opt" : "check";
-      const hasAlias = !e.options?.length && !e.check && (
-        (Array.isArray(e.opts) && hasOpts) ||
-        (Array.isArray(e.buttons) && hasOpts) ||
-        !!e.pending
-      );
-      if (!hasAlias) return "";
-    } else if (!entryHasConfirmMarker(e)) {
-      return "";
-    }
-    const idx = idxByEntry ? (idxByEntry.get(e) ?? -1) : allEntries.indexOf(e);
-    if (idx < 0) return hasOpts ? "opt" : (entryHasConfirmMarker(e) ? "check" : "");
-    for (let j = idx + 1; j < allEntries.length; j++) {
-      const next = allEntries[j];
-      if (next.role === "user" && userReplyResolvesEntry(next, e, allEntries, byId)) return "";
-    }
-    return hasOpts ? "opt" : "check";
-  }
-  function threadPendingKind(th, allEntries = chatEntries(), pendIds = null, idxByEntry = null, byId = null, pendById = null) {
-    if (!th) return "";
-    const list = Array.isArray(th.list) && th.list.length ? th.list : (th.latest ? [th.latest] : []);
-    if (!list.length) return "";
-    const pset = pendIds || new Set(activePending().map((p) => p.id));
-    let kind = "";
-    for (let i = list.length - 1; i >= 0; i--) {
-      const k = entryPendingKind(list[i], allEntries, pset, idxByEntry, byId, pendById);
-      if (k === "opt") return "opt";
-      if (k === "check") kind = "check";
-    }
-    return kind;
-  }
-  function isThreadPending(th, allEntries = chatEntries(), pendIds = null, idxByEntry = null) {
-    const k = threadPendingKind(th, allEntries, pendIds, idxByEntry);
-    return k === "opt" || k === "check";
   }
   function threadSnippet(text, max = 24) {
     const clean = String(text || "").replace(/\s+/g, " ").trim();
     return clean.length > max ? clean.slice(0, max) + "…" : clean;
   }
   const _entriesFpWeak = new WeakMap();
-  const _workerReCache = new Map();
-  let _textWorkersCacheKey = "";
-  const _textWorkersCache = new Map();
-  let _replyThreadsCache = { key: "", val: null };
   function fnvHashStr(h, s) {
     if (!s) return h;
     for (let i = 0, n = s.length; i < n; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619);
@@ -14671,57 +14471,6 @@
     _entriesFpWeak.set(arr, { n, fk, lk, lt, lre, ltp, ftp, lgr, fp });
     return fp;
   }
-  function workerNameRe(name) {
-    let re = _workerReCache.get(name);
-    if (!re) {
-      re = new RegExp(`(?:^|[^A-Za-z0-9_\\-/.\\\\])${escRegex(name)}(?![A-Za-z0-9_\\-/\\\\]|\\.[A-Za-z0-9_])`);
-      if (_workerReCache.size > 1000) _workerReCache.clear();
-      _workerReCache.set(name, re);
-    }
-    return re;
-  }
-  function matchWorkerNamesInText(cleaned, workerNames, namesKey) {
-    if (!cleaned || !workerNames.length) return [];
-    if (_textWorkersCacheKey !== namesKey) {
-      _textWorkersCacheKey = namesKey;
-      _textWorkersCache.clear();
-    }
-    let hits = _textWorkersCache.get(cleaned);
-    if (hits !== undefined) return hits;
-    hits = [];
-    for (let i = 0; i < workerNames.length; i++) {
-      const name = workerNames[i];
-      if (cleaned.includes(name) && workerNameRe(name).test(cleaned)) hits.push(name);
-    }
-    if (_textWorkersCache.size > 4000) _textWorkersCache.clear();
-    _textWorkersCache.set(cleaned, hits);
-    return hits;
-  }
-  let _kwFpCache = { wRef: null, wLen: -1, aRef: null, aLen: -1, hRef: null, hLen: -1, fp: "" };
-  function knownWorkersFingerprint() {
-    const workers = sup.workers || [], agents = state.agents || [], hs = hist || [];
-    if (_kwFpCache.wRef === workers && _kwFpCache.wLen === workers.length &&
-      _kwFpCache.aRef === agents && _kwFpCache.aLen === agents.length &&
-      _kwFpCache.hRef === hs && _kwFpCache.hLen === hs.length) {
-      return _kwFpCache.fp;
-    }
-    let h = 2166136261, n = 0;
-    for (let i = 0; i < workers.length; i++) {
-      const w = workers[i];
-      const nm = w?.name;
-      if (nm) {
-        h = fnvHashStr(h, nm);
-        if (w.topic) h = fnvHashStr(h, "\x1ft:" + w.topic);
-        if (w.origin_entry) h = fnvHashStr(h, "\x1fo:" + w.origin_entry);
-        n++;
-      }
-    }
-    for (let i = 0; i < agents.length; i++) { const nm = agents[i]?.name; if (nm) { h = fnvHashStr(h, nm); n++; } }
-    for (let i = 0; i < hs.length; i++) { const nm = hs[i]?.name; if (nm) { h = fnvHashStr(h, nm); n++; } }
-    const fp = `${n}:${h >>> 0}`;
-    _kwFpCache = { wRef: workers, wLen: workers.length, aRef: agents, aLen: agents.length, hRef: hs, hLen: hs.length, fp };
-    return fp;
-  }
   let _wsFpCache = { wRef: null, wLen: -1, aRef: null, aLen: -1, hRef: null, hLen: -1, fp: "" };
   function workerStateFingerprint() {
     const workers = sup.workers || [], agents = state.agents || [], hs = hist || [];
@@ -14774,10 +14523,11 @@
   let _stWfpCache = { wRef: null, wLen: -1, aRef: null, aLen: -1, hRef: null, hLen: -1, fp: "" };
   function superThreadWorkerFingerprint() {
     const workers = sup.workers || [], agents = state.agents || [], hs = hist || [];
+    const topics = topicRenderKey();
     if (_stWfpCache.wRef === workers && _stWfpCache.wLen === workers.length &&
       _stWfpCache.aRef === agents && _stWfpCache.aLen === agents.length &&
       _stWfpCache.hRef === hs && _stWfpCache.hLen === hs.length) {
-      return _stWfpCache.fp;
+      return topics + "|" + _stWfpCache.fp;
     }
     let h = 2166136261;
     for (let i = 0; i < workers.length; i++) {
@@ -14803,9 +14553,15 @@
     h = fnvHashStr(h, lastH);
     const fp = `${workers.length}:${agents.length}:${hs.length}:${h >>> 0}`;
     _stWfpCache = { wRef: workers, wLen: workers.length, aRef: agents, aLen: agents.length, hRef: hs, hLen: hs.length, fp };
-    return fp;
+    return topics + "|" + fp;
   }
-  const isPeerRef = (raw) => typeof raw === "string" && (raw.startsWith("peer:") || raw.startsWith("peer-req:"));
+  function cleanTextForWorkerMatch(raw, role) {
+    const text = role === "user" ? splitUserAttachmentBlock(raw).body : raw;
+    return stripFencedBlocks(String(text || ""), " ").replace(/\]\([^)\n]+\)/g, "]").replace(/https?:\/\/\S+/gi, " ");
+  }
+  function isPeerRef(raw) {
+    return typeof raw === "string" && (raw.startsWith("peer:") || raw.startsWith("peer-req:"));
+  }
   function parsePeerRef(raw) {
     if (typeof raw !== "string" || !raw.startsWith("peer:")) return null;
     const rest = raw.slice(5);
@@ -14832,429 +14588,104 @@
     if (m && m[1]) return m[1].trim();
     return "";
   }
-  const peerThreadKey = (raw) => {
-    const s = typeof raw === "string" ? raw.trim() : "";
-    if (!s.startsWith("peer:")) return "";
-    const rest = s.slice(5);
-    const sep = rest.indexOf(":");
-    return sep > 0 && sep < rest.length - 1 ? s : "";
-  };
+
+  // Adapt the server's membership IDs to the messages loaded by each caller.
+  // A local send and a standalone message can open the focus drawer immediately.
+  var _topicInfoCache, _topicRenderKeyCache;
+  function topicRenderKey() {
+    const topics = sup?.topics, threads = sup?.threads;
+    const detail = activeThreadTopic();
+    const cached = _topicRenderKeyCache;
+    if (cached && cached.topics === topics && cached.threads === threads && cached.detail === detail) return cached.key;
+    const key = JSON.stringify([topics, threads, detail]);
+    _topicRenderKeyCache = { topics, threads, detail, key };
+    return key;
+  }
+  function topicThread(topic, byId) {
+    const rootId = topic.root_id;
+    const latest = byId.get(topic.latest_id) || {
+      id: topic.latest_id, role: topic.latest_role, at: topic.latest_at,
+    };
+    const root = byId.get(rootId) || null;
+    const ids = topic.entry_ids || [rootId, topic.latest_id];
+    const list = [];
+    for (const id of new Set(ids)) {
+      const entry = byId.get(id);
+      if (entry) list.push(entry);
+    }
+    const title = topic.title || topic.topic || tx("drawer.threadTitle", "话题线");
+    return {
+      rootId, root, latest, list, entryIDs: ids,
+      missingRoot: !root && topic.total_count > 1 ? { ...topic.missing_root, id: rootId } : null,
+      topic: topic.topic || "",
+      topicKey: normalizeTopicKey(topic.topic),
+      _pinKey: !topic.topic && topic.pinned ? normalizePinnedTopicKey(title) : "",
+      title,
+      fullTitle: topic.full_title || title,
+      preview: topic.preview ? threadWhoLabel({ role: topic.preview_role || latest.role }) + "：" + topic.preview : "",
+      totalCount: topic.total_count,
+      localOnly: !!topic.localOnly,
+      replyCount: topic.reply_count ?? Math.max(0, topic.total_count - 1),
+      branchCount: topic.branch_count || 0,
+      hasInPlace: !!topic.has_in_place,
+      workerLinks: topic.worker_links || {},
+      workers: topic.workers || [],
+    };
+  }
   function computeReplyThreads(allEntries) {
     const entries = allEntries || [];
-    const cacheKey = `${curLang()}|${entriesFingerprint(entries)}|${knownWorkersFingerprint()}`;
-    if (_replyThreadsCache.val && _replyThreadsCache.key === cacheKey) {
-      return _replyThreadsCache.val;
+    const topics = sup?.topics, threads = sup?.threads;
+    const detail = activeThreadTopic(), lang = curLang();
+    const cached = _topicInfoCache;
+    if (cached?.entries === entries && cached.topics === topics && cached.threads === threads && cached.detail === detail && cached.lang === lang) {
+      return cached.info;
     }
-    const byId = new Map();
-    const entryOrder = new Map();
-    const knownWorkers = new Set();
-    const addKnownWorker = (raw) => {
-      const name = typeof raw === "string" ? raw.trim() : "";
-      if (!name || THREAD_IGNORED_WORKERS.has(name) || name.startsWith("h:") || isPeerRef(name)) return;
-      knownWorkers.add(name);
-    };
-    const supWorkerByName = new Map();
-    for (const w of sup.workers || []) {
-      const name = typeof w?.name === "string" ? w.name.trim() : "";
-      addKnownWorker(name);
-      if (!name || name === ROUTER) continue;
-      const prev = supWorkerByName.get(name);
-      if (!prev) {
-        supWorkerByName.set(name, w);
-      } else {
-        const prevEnded = !!prev.ended, curEnded = !!w.ended;
-        if ((prevEnded && !curEnded) || (prevEnded === curEnded && (+new Date(w.created_at) || 0) >= (+new Date(prev.created_at) || 0))) {
-          supWorkerByName.set(name, w);
-        }
-      }
+    const byId = new Map(), allThreads = new Map(), allMsgToRoot = new Map();
+    const grouped = new Map(), msgToRoot = new Map(), parents = new Map(), workerReportOf = new Map();
+    for (const e of entries) {
+      const id = entryKey(e);
+      if (id) byId.set(id, e);
     }
-    const workerTopicByName = new Map();
-    const workerOriginByName = new Map();
-    const workerTopicByOrigin = new Map(); // origin_entry -> { topic, ended, createdAt }
-    for (const [name, w] of supWorkerByName.entries()) {
-      const wt = cleanTopicText(w?.topic);
-      if (wt) workerTopicByName.set(name, wt);
-      const wo = typeof w?.origin_entry === "string" ? w.origin_entry.trim() : "";
-      if (wo) {
-        workerOriginByName.set(name, wo);
-        if (wt) {
-          const curEnded = !!w.ended;
-          const curAt = +new Date(w.created_at) || 0;
-          const prev = workerTopicByOrigin.get(wo);
-          if (!prev || (prev.ended && !curEnded) || (prev.ended === curEnded && curAt >= prev.createdAt)) {
-            workerTopicByOrigin.set(wo, { topic: wt, ended: curEnded, createdAt: curAt });
-          }
-        }
+    const add = (t) => {
+      if (!t?.root_id) return;
+      const th = topicThread(t, byId);
+      allThreads.set(th.rootId, th);
+      allMsgToRoot.set(th.rootId, th.rootId);
+      const showCapsule = th.totalCount >= 3 || (th.totalCount >= 2 && (th.hasInPlace || th.topic));
+      if (showCapsule) grouped.set(th.rootId, th);
+      for (const id of th.entryIDs) {
+        if (!id) continue;
+        allMsgToRoot.set(id, th.rootId);
+        if (showCapsule) msgToRoot.set(id, th.rootId);
       }
-    }
-    for (const a of state.agents || []) addKnownWorker(a?.name);
-    for (const h of hist || []) addKnownWorker(h?.name);
-    for (let i = 0; i < entries.length; i++) {
-      const e = entries[i];
-      const k = entryKey(e);
-      if (k) {
-        byId.set(k, e);
-        entryOrder.set(k, i);
-      }
-      if (!e) continue;
-      if (e.role === "event") {
-        addKnownWorker(e.ref);
-        addKnownWorker(e.worker);
-      } else if (e.role === "collie" && e.re) {
-        addKnownWorker(e.re.worker);
-        if (e.re.kind === "trigger") addKnownWorker(e.re.from);
-      }
-    }
-    const replyQuoteWorker = (m) => {
-      if (!m || m.role !== "collie" || !m.re) return "";
-      const q = m.re;
-      const pick = (raw, requireKnown = false) => {
-        const name = typeof raw === "string" ? raw.trim() : "";
-        if (!name || THREAD_IGNORED_WORKERS.has(name) || name.startsWith("h:") || isPeerRef(name)) return "";
-        if (requireKnown && !knownWorkers.has(name)) return "";
-        return name;
-      };
-      const wDirect = pick(q.worker, false);
-      if (wDirect) return wDirect;
-      if (q.entry) {
-        const target = byId.get(q.entry);
-        if (target && target.role === "event") {
-          const wEv = pick(target.ref, false) || pick(target.worker, false) || pick(target.from, false);
-          if (wEv) return wEv;
-        }
-      }
-      if (q.kind === "trigger") {
-        const wTrig = pick(q.from, false) || pick(q.who, true);
-        if (wTrig) return wTrig;
-      }
-      const wFrom = pick(q.from, true);
-      if (wFrom) return wFrom;
-      if (!q.entry || !byId.has(q.entry)) {
-        const wWho = pick(q.who, true);
-        if (wWho) return wWho;
-      }
-      return "";
+      for (const [id, parent] of Object.entries(t.parent_ids || {})) parents.set(id, parent);
+      for (const [id, worker] of Object.entries(t.worker_reports || {})) workerReportOf.set(id, worker);
     };
-    const parentOf = (m) => {
-      const pid = m?.re?.entry;
-      if (!pid) return "";
-      const target = byId.get(pid);
-      if (target) return (target.role === "user" || target.role === "collie") ? pid : "";
-      if (m.re.worker || m.re.kind === "trigger") return "";
-      if (m.re.from && knownWorkers.has(String(m.re.from).trim())) return "";
-      if (m.re.who && knownWorkers.has(String(m.re.who).trim())) return "";
-      return pid;
-    };
-    const knownWorkerNames = [...knownWorkers];
-    const knownNamesKey = knownWorkerNames.join("\0");
-    const missingRoots = new Map();
-    const mergedRoot = new Map(); // entryKey -> origin thread rootId (for worker-report & peer-topic replies)
-    const workerReportOf = new Map(); // entryKey -> worker name (for Collie replies quoting a worker report)
-    const originRootByWorker = new Map(); // worker name -> origin thread rootId
-    const originRootByPeerThread = new Map(); // peer:<id>:<topic> -> origin thread rootId
-    const peerThreadOf = (m) => {
-      if (!m) return "";
-      const direct = peerThreadKey(m.ref);
-      if (direct) return direct;
-      if (m.re?.entry) {
-        const target = byId.get(m.re.entry);
-        if (target) {
-          const tPeer = peerThreadKey(target.ref);
-          if (tPeer) return tPeer;
-        }
-      }
-      return "";
-    };
-    const resolvedRootCache = new Map();
-    const resolveRoot = (id) => {
-      if (resolvedRootCache.has(id)) return resolvedRootCache.get(id);
-      let curId = id;
-      const seen = new Set();
-      while (curId && !seen.has(curId)) {
-        seen.add(curId);
-        if (mergedRoot.has(curId)) {
-          curId = mergedRoot.get(curId);
-          continue;
-        }
-        const cur = byId.get(curId);
-        if (!cur) break;
-        const pid = parentOf(cur);
-        if (!pid) break;
-        if (!byId.has(pid) && !missingRoots.has(pid)) {
-          missingRoots.set(pid, {
-            id: pid,
-            who: cur.re?.who || tx("collie.historyMsg", "历史消息"),
-            text: cur.re?.text || "",
-            missing: true,
-          });
-        }
-        curId = pid;
-      }
-      resolvedRootCache.set(id, curId);
-      return curId;
-    };
-    const recordOrigin = (rawName, rootId, entryTopicKey = "") => {
-      const name = typeof rawName === "string" ? rawName.trim() : "";
-      if (!name || !rootId || !knownWorkers.has(name) || originRootByWorker.has(name)) return;
-      if (entryTopicKey) {
-        const wTk = normalizeTopicKey(workerTopicByName.get(name));
-        if (wTk && wTk !== entryTopicKey) return;
-      }
-      originRootByWorker.set(name, rootId);
-    };
-    const recordActionOrigin = (act, rootId, entryTopicKey = "") => {
-      if (!act || typeof act !== "object") return;
-      if (Array.isArray(act)) { for (const x of act) recordActionOrigin(x, rootId, entryTopicKey); return; }
-      recordOrigin(act.worker, rootId, entryTopicKey);
-      recordOrigin(act.ref, rootId, entryTopicKey);
-      recordOrigin(act.target, rootId, entryTopicKey);
-      if (act.name && (!act.type || /spawn|worker|send|agent|report/i.test(String(act.type)))) {
-        recordOrigin(act.name, rootId, entryTopicKey);
-      }
-    };
-    const baseGroups = new Map();
-    for (const m of entries) {
-      if (!m || (m.role !== "user" && m.role !== "collie")) continue;
-      const k = entryKey(m);
-      if (!k) continue;
-      const directPid = parentOf(m);
-      const repW = !directPid ? replyQuoteWorker(m) : "";
-      if (repW) workerReportOf.set(k, repW);
-      const peerTh = peerThreadOf(m);
-      let r;
-      if (repW) {
-        let existingOrigin = originRootByWorker.get(repW);
-        if (!existingOrigin && workerOriginByName.has(repW)) {
-          const origId = workerOriginByName.get(repW);
-          const origEntry = origId ? byId.get(origId) : null;
-          if (origEntry && (origEntry.role === "user" || origEntry.role === "collie")) {
-            const wTk = normalizeTopicKey(workerTopicByName.get(repW));
-            const origTk = normalizeTopicKey(origEntry.topic);
-            if (!wTk || !origTk || wTk === origTk) {
-              existingOrigin = resolveRoot(entryKey(origEntry));
-              originRootByWorker.set(repW, existingOrigin);
-            }
-          }
-        }
-        if (existingOrigin) {
-          r = existingOrigin;
-          mergedRoot.set(k, r);
-          resolvedRootCache.set(k, r);
-        } else {
-          r = resolveRoot(k);
-          originRootByWorker.set(repW, r);
-        }
-      } else if (!directPid && peerTh) {
-        const existingPeerOrigin = originRootByPeerThread.get(peerTh);
-        if (existingPeerOrigin) {
-          r = existingPeerOrigin;
-          mergedRoot.set(k, r);
-          resolvedRootCache.set(k, r);
-        } else {
-          r = resolveRoot(k);
-          originRootByPeerThread.set(peerTh, r);
-        }
-      } else {
-        r = resolveRoot(k);
-        if (peerTh && !originRootByPeerThread.has(peerTh)) {
-          originRootByPeerThread.set(peerTh, r);
-        }
-      }
-      const mTopicKey = normalizeTopicKey(m.topic);
-      recordOrigin(m.worker, r, mTopicKey);
-      recordOrigin(m.from, r, mTopicKey);
-      recordOrigin(m.ref, r, mTopicKey);
-      recordOrigin(m.re?.worker, r, mTopicKey);
-      recordActionOrigin(m.action, r, mTopicKey);
-      recordActionOrigin(m.actions, r, mTopicKey);
-      if (knownWorkerNames.length && originRootByWorker.size < knownWorkerNames.length && m.text) {
-        const cleaned = cleanTextForWorkerMatch(m.text, m.role);
-        if (cleaned) {
-          const hits = matchWorkerNamesInText(cleaned, knownWorkerNames, knownNamesKey);
-          for (let hi = 0; hi < hits.length; hi++) {
-            const wName = hits[hi];
-            if (originRootByWorker.has(wName)) continue;
-            if (mTopicKey) {
-              const wTk = normalizeTopicKey(workerTopicByName.get(wName));
-              if (wTk && wTk !== mTopicKey) continue;
-            }
-            originRootByWorker.set(wName, r);
-          }
-        }
-      }
-      if (!baseGroups.has(r)) baseGroups.set(r, []);
-      baseGroups.get(r).push(m);
-    }
-    const explicitTopicOf = (m) => {
-      const direct = cleanTopicText(m?.topic);
-      if (direct) return direct;
-      const k = entryKey(m);
-      const repW = k ? workerReportOf.get(k) : "";
-      if (repW && workerTopicByName.has(repW)) return workerTopicByName.get(repW);
-      return "";
-    };
-    const finalGroups = []; // { rootId, list, topic, topicKey, missingRoot, hasDirectTopic }
-    const topicGroupByKey = new Map();
-    for (const [baseRootId, list] of baseGroups.entries()) {
-      let chainFirstTopic = "";
-      const directByKey = new Map();
-      const listKeySet = new Set();
-      for (let i = 0; i < list.length; i++) {
-        const m = list[i];
-        const k = entryKey(m);
-        if (k) listKeySet.add(k);
-        const rawDirect = cleanTopicText(m?.topic);
-        const tp = rawDirect || explicitTopicOf(m);
-        if (tp) {
-          directByKey.set(k, { tp, isDirect: !!rawDirect });
-          if (!chainFirstTopic) chainFirstTopic = tp;
-        }
-      }
-      if (!chainFirstTopic) {
-        let wt = workerTopicByOrigin.get(baseRootId)?.topic || "";
-        if (!wt) {
-          for (let i = 0; i < list.length; i++) {
-            const k = entryKey(list[i]);
-            if (k && workerTopicByOrigin.has(k)) {
-              wt = workerTopicByOrigin.get(k).topic;
-              break;
-            }
-          }
-        }
-        if (wt) chainFirstTopic = wt;
-      }
-      if (!chainFirstTopic) {
-        finalGroups.push({
-          rootId: baseRootId,
-          list,
-          topic: "",
-          topicKey: "",
-          missingRoot: missingRoots.get(baseRootId) || null,
-        });
+    for (const t of threads || []) add(t);
+    for (const t of topics || []) add(t);
+    if (detail && !allMsgToRoot.has(detail.root_id) && !detail.entry_ids?.some((id) => allMsgToRoot.has(id))) add(detail);
+    for (const [id, entry] of byId) {
+      if (entry.role !== "user" && entry.role !== "collie") continue;
+      if (allMsgToRoot.has(id)) continue;
+      const target = entry._localId && entry.re?.entry;
+      const th = target ? allThreads.get(allMsgToRoot.get(target)) : null;
+      if (th && !topicsConflict(entry.topic, th.topic)) {
+        th.list.push(entry);
+        th.hasInPlace ||= !!entry.in_place;
+        th.totalCount++;
+        th.replyCount++;
+        allMsgToRoot.set(id, th.rootId);
+        parents.set(id, target);
         continue;
       }
-      const partsByTk = new Map();
-      for (let i = 0; i < list.length; i++) {
-        const m = list[i];
-        const k = entryKey(m);
-        let chosen = directByKey.get(k) || null;
-        if (!chosen) {
-          let cur = m;
-          const seen = new Set([k]);
-          while (cur) {
-            const pid = parentOf(cur);
-            if (!pid || !listKeySet.has(pid) || seen.has(pid)) break;
-            seen.add(pid);
-            const hit = directByKey.get(pid);
-            if (hit) {
-              chosen = hit;
-              break;
-            }
-            cur = byId.get(pid);
-          }
-        }
-        const tp = chosen ? chosen.tp : chainFirstTopic;
-        const isDirect = !!(chosen && chosen.isDirect);
-        const tk = normalizeTopicKey(tp);
-        let part = partsByTk.get(tk);
-        if (!part) {
-          part = { list: [], display: tp, isDirect };
-          partsByTk.set(tk, part);
-        } else if (isDirect) {
-          part.display = tp;
-          part.isDirect = true;
-        }
-        part.list.push(m);
-      }
-      for (const [tk, part] of partsByTk.entries()) {
-        const coversBaseRoot = part.list.length === list.length
-          || entryKey(part.list[0]) === baseRootId
-          || (missingRoots.has(baseRootId) && part.list[0] === list[0]);
-        const candRootId = coversBaseRoot ? baseRootId : entryKey(part.list[0]);
-        const candMissingRoot = coversBaseRoot ? (missingRoots.get(baseRootId) || null) : null;
-        let tg = topicGroupByKey.get(tk);
-        if (!tg) {
-          tg = {
-            rootId: candRootId,
-            list: part.list.slice(),
-            topic: part.display,
-            topicKey: tk,
-            missingRoot: candMissingRoot,
-            hasDirectTopic: part.isDirect,
-          };
-          topicGroupByKey.set(tk, tg);
-          finalGroups.push(tg);
-        } else {
-          for (let i = 0; i < part.list.length; i++) tg.list.push(part.list[i]);
-          if (part.isDirect || !tg.hasDirectTopic) {
-            tg.topic = part.display;
-            if (part.isDirect) tg.hasDirectTopic = true;
-          }
-          if (tg.list.length > 1) {
-            tg.list.sort((a, b) => (entryOrder.get(entryKey(a)) ?? 0) - (entryOrder.get(entryKey(b)) ?? 0));
-          }
-        }
-      }
+      const raw = threadEntryPlainText(entry);
+      const title = cleanTopicText(entry.topic) || threadTitleFromText(raw);
+      add({ root_id: id, latest_id: id, total_count: 1, title, topic: entry.topic, localOnly: true });
     }
-    const threads = new Map();
-    const allThreads = new Map();
-    const msgToRoot = new Map();
-    const allMsgToRoot = new Map();
-    for (let gi = 0; gi < finalGroups.length; gi++) {
-      const grp = finalGroups[gi];
-      const { rootId, list, topic, topicKey, missingRoot } = grp;
-      const totalCount = missingRoot ? list.length + 1 : list.length;
-      const root = byId.get(rootId) || null;
-      let branchCount = 0;
-      for (let i = 1; i < list.length; i++) {
-        const prevK = entryKey(list[i - 1]);
-        const pid = parentOf(list[i]);
-        if (pid && pid !== prevK) branchCount++;
-      }
-      const latest = list[list.length - 1];
-      const latestReply = latest && latest !== root ? latest : null;
-      const replyCount = totalCount - 1;
-      const rootRaw = root ? threadEntryPlainText(root) : (missingRoot?.text ? String(missingRoot.text) : threadEntryPlainText(list[0]));
-      const rootSummary = root ? threadCleanText(root) : (missingRoot?.text ? firstCleanThreadLine(missingRoot.text) || collieNotifySummary(missingRoot.text) : threadCleanText(list[0]));
-      const rootTitleSource = rootRaw || rootSummary;
-      const rootFullTitle = threadFullTitleText(rootTitleSource, rootSummary);
-      const hasInPlace = list.some((x) => !!x?.in_place);
-      const title = topic || threadTitleFromText(rootTitleSource);
-      const fullTitle = topic || rootFullTitle;
-      const previewSource = latestReply || (topic ? latest : null);
-      const thObj = {
-        rootId,
-        root,
-        missingRoot,
-        list,
-        latest,
-        replyCount,
-        totalCount,
-        branchCount,
-        hasInPlace,
-        topic,
-        topicKey,
-        title,
-        fullTitle,
-        preview: previewSource ? threadPreviewFromEntry(previewSource, { title, fullTitle }) : "",
-      };
-      allThreads.set(rootId, thObj);
-      for (const x of list) allMsgToRoot.set(entryKey(x), rootId);
-      if (totalCount < 3 && !(totalCount >= 2 && (hasInPlace || !!topic))) continue;
-      threads.set(rootId, thObj);
-      for (const x of list) msgToRoot.set(entryKey(x), rootId);
-    }
-    for (const [wName, rId] of originRootByWorker.entries()) {
-      const mapped = allMsgToRoot.get(rId);
-      if (mapped && mapped !== rId) originRootByWorker.set(wName, mapped);
-    }
-    for (const [pKey, rId] of originRootByPeerThread.entries()) {
-      const mapped = allMsgToRoot.get(rId);
-      if (mapped && mapped !== rId) originRootByPeerThread.set(pKey, mapped);
-    }
-    const out = { byId, threads, allThreads, msgToRoot, allMsgToRoot, parentOf, workerReportOf, originRootByWorker, originRootByPeerThread };
-    _replyThreadsCache = { key: cacheKey, val: out };
-    return out;
+    const info = { byId, allThreads, allMsgToRoot, threads: grouped, msgToRoot, workerReportOf,
+      parentOf: (e) => parents.get(entryKey(e)) || "" };
+    _topicInfoCache = { entries, topics, threads, detail, lang, info };
+    return info;
   }
   const dismissedLocal = new Set();
   const pickedReplyOpts = new Map();
@@ -15791,19 +15222,17 @@
     if (!Array.isArray(batch) || !batch.length) return false;
     const byId = new Map();
     for (let i = 0; i < tdEntries.length; i++) if (tdEntries[i]?.id) byId.set(tdEntries[i].id, tdEntries[i]);
-    const prevSize = byId.size;
     for (let i = 0; i < batch.length; i++) if (batch[i]?.id) byId.set(batch[i].id, batch[i]);
-    if (byId.size === prevSize) return false;
     const merged = [...byId.values()].sort((a, b) => entryIdNum(a.id) - entryIdNum(b.id));
     if (merged.length > TD_CACHE_MAX) {
       const keepIds = new Set(batch.map((e) => e?.id).filter(Boolean));
-      const trimmed = [];
-      let drop = merged.length - TD_CACHE_MAX;
-      for (let i = 0; i < merged.length; i++) {
-        if (drop > 0 && !keepIds.has(merged[i].id)) { drop--; continue; }
-        trimmed.push(merged[i]);
-      }
-      tdEntries = trimmed.length > TD_CACHE_MAX ? trimmed.slice(trimmed.length - TD_CACHE_MAX) : trimmed;
+      // Pin the current fetch within the drawer cache, including long topics.
+      let drop = merged.length - Math.max(TD_CACHE_MAX, keepIds.size);
+      tdEntries = merged.filter((entry) => {
+        if (drop <= 0 || keepIds.has(entry.id)) return true;
+        drop--;
+        return false;
+      });
     } else {
       tdEntries = merged;
     }
@@ -60378,7 +59807,7 @@
   let notebookData = null, notebookFetching = false, notebookRefreshTimer = 0, notebookLastRefreshSig = "";
   let _nbLoadSettled = false, _nbInitialLoadArmed = false, _nbFetchSeq = 0, _nbFetchPromise = null, _nbFetchStartedAt = 0;
   let threadsExpanded = false, _npHasExtraThreads = false, _npHasExtraPlans = false;
-  var notesExpanded = false, _npHasExtraPins = false, _lastNotesDrawerMode = null, _nbTaskStuckCount = 0;
+  var notesExpanded = false, _npHasExtraPins = false, _lastNotesDrawerMode = null;
   let _npRefExtras = { plans: 0, files: 0, timers: 0 }, _npPlansMoreDoneOnly = false, _lastCollieTopH = 0, _lastNotebookRenderKey = "", _lastNbTasksKey = "";
   let _lastNbDateSig = "", _lastNbPlansSig = "", _lastNbFilesSig = "", _lastNbTimersSig = "", _lastNbColdLoading = false;
   var _npScrollEdgeRAF = 0;
@@ -60393,9 +59822,6 @@
   }
   function warmNotebook() {
     if (!notebookData && !notebookFetching) loadNotebook(false);
-  }
-  function isAdHocNotebookTask(tk) {
-    return Boolean(tk && (tk.ad_hoc === true || tk.kind === "ad_hoc" || (!tk.kind && String(tk.id || "").startsWith("w:"))));
   }
   function stripNotebookInternalPrefix(raw) {
     let s = typeof raw === "string" ? raw.trim() : "";
@@ -60420,266 +59846,11 @@
     const stripped = stripNotebookInternalPrefix(raw);
     return typeof cleanTopicText === "function" ? cleanTopicText(stripped) : stripped;
   }
-  function taskProgressRatio(done, doing, total, state, hasRunning = false) {
-    if (total <= 0) return 0;
-    if (done >= total) return 1;
-    const raw = (done + doing * 0.45) / total;
-    const inFlight = doing > 0 || !!hasRunning || state === "active";
-    if (done === 0 && (inFlight || state === "stuck")) {
-      return Math.max(state === "stuck" ? 0.25 : 0.22, Math.min(0.95, raw));
-    }
-    if (raw > 0) return Math.max(0.18, Math.min(0.95, raw));
-    return state === "stuck" ? 0.25 : 0;
-  }
-  function taskRingSVG(done, doing, total, state, hasRunning = false) {
-    const isDone = total > 0 && done >= total;
-    const cls = (state === "stuck" ? " is-stuck" : state === "attn" ? " is-attn" : state === "idle" ? " is-idle" : "") + (isDone ? " is-done" : "");
-    if (isDone) {
-      return `<svg class="np-ring np-task-ring${cls}" viewBox="0 0 12 12" aria-hidden="true"><circle class="np-ring-fl" cx="6" cy="6" r="4.85"/><path class="np-ring-chk" d="M3.7 6.15l1.55 1.55 3.1-3.25"/></svg>`;
-    }
-    const r = 4.75, c = 2 * Math.PI * r;
-    const pct = taskProgressRatio(done, doing, total, state, hasRunning);
-    const arcStyle = pct <= 0 ? ' stroke-opacity="0"' : "";
-    return `<svg class="np-ring np-task-ring${cls}" viewBox="0 0 12 12" aria-hidden="true"><circle class="np-ring-tr" cx="6" cy="6" r="${r}"/><circle class="np-ring-fl" cx="6" cy="6" r="${r}" stroke-dasharray="${(c * pct).toFixed(2)} ${c.toFixed(2)}"${arcStyle}/></svg>`;
-  }
-  function isWorkerStuckStatus(w) {
-    if (!w || w.ended) return false;
-    const st = typeof workerStatus === "function" ? workerStatus(w) : (w.status || "");
-    return st === "blocked" || st === "error";
-  }
-  function isTopicHasOwningThread(th) {
-    return !!th && (!!th.topic || (Number(th.totalCount) || 0) >= 2 || (Array.isArray(th.list) && th.list.length >= 2) || !!th.missingRoot);
-  }
   function notebookUrgentCue(stuck, pendingKind) {
     if (stuck) return { kind: "stuck", label: tx("notes.stuckCue", "卡住"), prefix: tx("notes.stuckPrefix", "卡住，") };
     if (pendingKind === "opt") return { kind: "opt", label: tx("collie.needsDecision", "待拍板"), prefix: tx("notes.decisionPrefix", "待拍板，") };
     if (pendingKind === "check") return { kind: "check", label: tx("collie.todoCue", "待处理"), prefix: tx("notes.pendingPrefix", "待处理，") };
     return null;
-  }
-  function findWorkerMsgInThread(th, names, workerByName = null) {
-    if (!th || !names?.length) return "";
-    const list = Array.isArray(th.list) ? th.list : [], set = new Set(names);
-    for (let i = list.length - 1; i >= 0; i--) {
-      const m = list[i], k = m ? entryKey(m) : "";
-      if (k && (set.has(m.worker) || set.has(m.ref) || set.has(m.re?.worker) || set.has(m.re?.from) || (m.text && names.some((n) => m.text.includes(n))))) return k;
-    }
-    if (workerByName) {
-      const ids = new Set(list.map((m) => entryKey(m)).filter(Boolean));
-      for (const n of names) { const orig = workerByName.get(n)?.origin_entry; if (orig && ids.has(orig)) return orig; }
-    }
-    return entryKey(th.latest) || th.rootId || "";
-  }
-  async function jumpToNotebookEntry(entryId, urgentTone = "") {
-    if (!entryId) return;
-    for (const prev of document.querySelectorAll?.("#v-collie .is-flash-stuck") || []) prev.classList.remove("is-flash-stuck");
-    await jumpToEntry(entryId, { focus: true });
-    if (urgentTone === "stuck") {
-      const hit = document.querySelector?.("#v-collie .flash");
-      if (hit) { hit.classList.add("is-flash-stuck"); setTimeout(() => hit.classList.remove("is-flash-stuck"), 1450); }
-    }
-  }
-  function resolveNotebookTasks(rawTasks) {
-    if (!Array.isArray(rawTasks) || !rawTasks.length) return [];
-    const pendList = typeof activePending === "function" ? activePending() : [], pendById = new Map(pendList.map((p) => [p.id, p]));
-    const wl = typeof getWorkerLookup === "function" ? getWorkerLookup() : { byName: new Map() };
-    const abn = typeof getAgentByName === "function" ? getAgentByName() : new Map();
-    const entries = typeof allKnownEntries === "function" ? allKnownEntries() : [];
-    const tInfo = entries.length && typeof computeReplyThreads === "function" ? computeReplyThreads(entries) : null;
-    const wThMap = entries.length && typeof computeWorkerThreadMap === "function" ? computeWorkerThreadMap(tInfo, entries) : new Map();
-    const srvTopics = Array.isArray(sup?.topics) ? sup.topics : [];
-    const findThreadByTopicKey = (key, allowTitle = false) => {
-      if (!key) return null;
-      if (tInfo) {
-        for (const th of (tInfo.allThreads || tInfo.threads)?.values() || []) {
-          const thKey = normalizeTopicKey(cleanNotebookTitle(th.topic) || (allowTitle ? cleanNotebookTitle(th.title) : "")) || (allowTitle ? th.topicKey : normalizeTopicKey(th.topic));
-          if (thKey && thKey === key && isTopicHasOwningThread(th)) {
-            return { rootId: th.rootId, targetEntryId: entryKey(th.latest) || th.rootId };
-          }
-        }
-      }
-      if (srvTopics.length) {
-        const st = srvTopics.find((x) => {
-          const stk = normalizeTopicKey(cleanNotebookTitle(x?.topic) || (allowTitle ? cleanNotebookTitle(x?.title) : ""));
-          return stk && stk === key && (x.topic || Number(x.total_count) >= 2);
-        });
-        if (st) return { rootId: st.root_id, targetEntryId: st.latest_id || st.root_id };
-      }
-      return null;
-    };
-    const findThreadRootByEntryId = (eid, expectedTopicKey = "", strictTopic = false) => {
-      if (!eid) return "";
-      const r = (tInfo?.allMsgToRoot || tInfo?.msgToRoot)?.get(eid) || "";
-      const th = r ? resolveThread(tInfo, r, eid) : null;
-      if (isTopicHasOwningThread(th)) {
-        const thTopicKey = normalizeTopicKey(cleanNotebookTitle(th.topic)) || th.topicKey;
-        if (!expectedTopicKey || (thTopicKey ? thTopicKey === expectedTopicKey : !strictTopic)) return th.rootId;
-      }
-      const st = srvTopics.find((x) => x?.root_id === eid || x?.latest_id === eid || (Array.isArray(x?.pending_ids) && x.pending_ids.includes(eid)));
-      if (st && (st.topic || Number(st.total_count) >= 2)) {
-        const stTopicKey = normalizeTopicKey(cleanNotebookTitle(st.topic));
-        if (!expectedTopicKey || (stTopicKey ? stTopicKey === expectedTopicKey : !strictTopic)) return st.root_id;
-      }
-      return "";
-    };
-    const workerExplicitTkOf = (name) => {
-      const w = wl.byName.get(name) || abn.get(name);
-      if (!w || typeof w.topic !== "string" || !w.topic.trim()) return "";
-      return normalizeTopicKey(cleanNotebookTitle(w.topic)) || normalizeTopicKey(w.topic);
-    };
-    const items = rawTasks.map((tk, origIdx) => {
-      const adHoc = isAdHocNotebookTask(tk);
-      const explicitTaskTk = normalizeTopicKey(cleanNotebookTitle(tk?.topic));
-      const rawWorkers = Array.isArray(tk?.workers) && tk.workers.length ? tk.workers : (tk?.worker ? [{ name: tk.worker }] : []);
-      const seenWk = new Set(), workers = [], linkWorkerNames = [];
-      const addLinkWorker = (nm) => {
-        const n = String(nm || "").trim();
-        if (n && !linkWorkerNames.includes(n)) linkWorkerNames.push(n);
-      };
-      for (const rw of rawWorkers) {
-        const name = String(rw?.name || "").trim();
-        if (!name || seenWk.has(name)) continue;
-        seenWk.add(name);
-        const wTk = workerExplicitTkOf(name);
-        if (!adHoc && explicitTaskTk && wTk && wTk !== explicitTaskTk) continue;
-        addLinkWorker(name);
-        const w = wl.byName.get(name), live = abn.get(name);
-        if (w && (w.ended || w.stopped) && !live) continue;
-        const st = ((w || live) && !(w && w.ended))
-          ? (w ? resolveEffectiveWorkerStatus(w, live) : effectiveAgentStatus(live))
-          : String(rw?.status || "").toLowerCase();
-        const isStuckWk = st === "blocked" || st === "error";
-        const isRunningWk = /^(?:working|starting|waiting|retrying)$/.test(st);
-        const label = String(w?.label || rw?.label || "").trim();
-        workers.push({ name, label, displayName: label || name, status: st, isStuck: isStuckWk, isRunning: isRunningWk, origIdx: workers.length });
-      }
-      if (tk?.worker) {
-        const tw = String(tk.worker).trim();
-        const twTk = workerExplicitTkOf(tw);
-        if (adHoc || !explicitTaskTk || !twTk || twTk === explicitTaskTk) addLinkWorker(tw);
-      }
-      workers.sort((a, b) => ((a.isStuck ? 0 : a.isRunning ? 1 : 2) - (b.isStuck ? 0 : b.isRunning ? 1 : 2)) || (a.origIdx - b.origIdx));
-      const workerNames = workers.map((x) => x.name);
-      const wName = workers[0]?.name || "";
-      const stuckWorkers = workers.filter((x) => x.isStuck);
-      const runningCount = workers.filter((x) => x.isRunning).length;
-      const rawEntry = String(tk?.entry_id || "").trim(), titleStr = cleanNotebookTitle(tk?.title) || String(tk?.title || "").trim();
-      let topicKey = explicitTaskTk;
-      const primaryExplicitWkTk = adHoc && wName ? workerExplicitTkOf(wName) : "";
-      if (primaryExplicitWkTk) topicKey = primaryExplicitWkTk;
-      const pendCompatible = (p) => {
-        if (!p || !topicKey) return true;
-        const pTk = normalizeTopicKey(cleanNotebookTitle(p.topic));
-        return !pTk || pTk === topicKey;
-      };
-      const rawPend = rawEntry ? pendById.get(rawEntry) : null;
-      const pendItem = (rawPend && pendCompatible(rawPend) ? rawPend : null)
-        || pendList.find((p) => pendCompatible(p) && ((workerNames.some((n) => p.summary?.includes(n) || p.topic?.includes(n))) || (titleStr.length >= 3 && (p.topic === titleStr || p.summary?.includes(titleStr)))))
-        || null;
-      const rawTone = String(tk?.tone || "").toLowerCase();
-      const isStuck = stuckWorkers.length > 0 || /^(?:blocked|stuck|error|danger)$/.test(rawTone);
-      const isAttn = !isStuck && (!!pendItem || (rawTone === "attn" && (!rawEntry || !sup?.hasPending)));
-      const isActive = !isStuck && !isAttn && (runningCount > 0 || /^(?:active|live|working)$/.test(rawTone));
-      const state = isStuck ? "stuck" : isAttn ? "attn" : isActive ? "active" : "idle";
-      const tier = isStuck ? 0 : isAttn ? 1 : isActive ? 2 : 3;
-      const pendingKind = isAttn ? (pendItem ? pendingKindOf(pendItem) : (tk?.pending_kind === "check" ? "check" : "opt")) : "";
-      let threadRootId = "", targetEntryId = pendItem?.id || rawEntry || "";
-      const strictTopic = !!primaryExplicitWkTk;
-      if (pendItem?.id) {
-        threadRootId = findThreadRootByEntryId(pendItem.id, topicKey, strictTopic);
-      }
-      if (!threadRootId && topicKey) {
-        const hit = findThreadByTopicKey(topicKey, false);
-        if (hit) {
-          threadRootId = hit.rootId;
-          if (!targetEntryId) targetEntryId = hit.targetEntryId;
-        }
-      }
-      if (!threadRootId && rawEntry) {
-        threadRootId = findThreadRootByEntryId(rawEntry, topicKey, strictTopic);
-      }
-      const matchWorkerNames = [];
-      for (const n of [...stuckWorkers.map((x) => x.name), ...workerNames, ...linkWorkerNames]) {
-        if (n && !matchWorkerNames.includes(n)) matchWorkerNames.push(n);
-      }
-      if (!threadRootId && matchWorkerNames.length) {
-        for (const wn of matchWorkerNames) {
-          const wRec = wl.byName.get(wn) || abn.get(wn);
-          const wTk = workerExplicitTkOf(wn);
-          if (wTk) {
-            // Iron law: a worker with explicit worker.topic can ONLY bind to topic == worker.topic.
-            if (!topicKey) topicKey = wTk;
-            if (wTk !== topicKey) continue;
-            const hit = findThreadByTopicKey(wTk, false);
-            if (hit) {
-              threadRootId = hit.rootId;
-              if (!targetEntryId || isStuck) targetEntryId = hit.targetEntryId;
-              break;
-            }
-            continue;
-          }
-          const wm = wThMap.get(wn), th = wm?.rootId && tInfo ? resolveThread(tInfo, wm.rootId, wm.focusId) : null;
-          if (isTopicHasOwningThread(th)) {
-            const thTk = normalizeTopicKey(cleanNotebookTitle(th.topic)) || th.topicKey;
-            if (!topicKey || !thTk || thTk === topicKey) {
-              threadRootId = th.rootId;
-              if (!targetEntryId || isStuck) targetEntryId = findWorkerMsgInThread(th, stuckWorkers.length ? stuckWorkers.map((x) => x.name) : [wn], wl.byName) || wm.focusId || th.rootId;
-              break;
-            }
-          }
-          const st = srvTopics.find((x) => Array.isArray(x?.workers) && x.workers.includes(wn));
-          if (st && (st.topic || Number(st.total_count) >= 2)) {
-            const stTk = normalizeTopicKey(cleanNotebookTitle(st.topic));
-            if (!topicKey || !stTk || stTk === topicKey) {
-              threadRootId = st.root_id;
-              if (!targetEntryId || isStuck) targetEntryId = st.latest_id || st.root_id;
-              break;
-            }
-          }
-          if (wRec && wRec.origin_entry) {
-            const origRoot = findThreadRootByEntryId(String(wRec.origin_entry).trim(), topicKey, strictTopic);
-            if (origRoot) {
-              threadRootId = origRoot;
-              if (!targetEntryId || isStuck) targetEntryId = String(wRec.origin_entry).trim();
-              break;
-            }
-          }
-        }
-        if (!threadRootId && isStuck && !targetEntryId) {
-          const snList = stuckWorkers.length ? stuckWorkers.map((x) => x.name) : matchWorkerNames;
-          const snSet = new Set(snList);
-          let fallbackId = "";
-          for (let i = entries.length - 1; i >= 0; i--) {
-            const e = entries[i];
-            if (e?.role === "event" && (e.tone === "blocked" || e.tone === "error") && snSet.has(e.ref) && e.id) { targetEntryId = e.id; break; }
-            if (!fallbackId && e?.id && (e.role === "collie" || e.role === "user") && (snSet.has(e.worker) || snSet.has(e.re?.worker) || snList.some((n) => e.text?.includes(n)))) fallbackId = e.id;
-          }
-          if (!targetEntryId) {
-            for (const sn of snList) { const orig = wl.byName.get(sn)?.origin_entry; if (orig) { targetEntryId = orig; break; } }
-            if (!targetEntryId) targetEntryId = fallbackId;
-          }
-        }
-      }
-      if (!topicKey && !threadRootId && matchWorkerNames.length) {
-        for (const wn of matchWorkerNames) {
-          const wTk = workerExplicitTkOf(wn);
-          if (wTk) { topicKey = wTk; break; }
-        }
-      }
-      const titleKey = titleStr ? normalizeTopicKey(titleStr) : "";
-      if (!threadRootId && titleKey && !strictTopic) {
-        const hit = findThreadByTopicKey(titleKey, true);
-        if (hit) {
-          threadRootId = hit.rootId;
-          if (!targetEntryId) targetEntryId = hit.targetEntryId;
-        }
-      }
-      const progressTotal = Math.max(0, Number(tk?.progress_total) || 0);
-      const progressDone = Math.max(0, Math.min(progressTotal, Number(tk?.progress_done) || 0));
-      const progressInProgress = Math.max(0, Math.min(progressTotal - progressDone, Number(tk?.progress_in_progress) || 0));
-      const filePath = tk?.file_path || (/^(?:~\/|\/)/.test(String(tk?.path || "")) ? tk.path : "");
-      return { tk, origIdx, state, tier, pendingKind, threadRootId, targetEntryId, workers, linkWorkerNames, primaryWorker: wName, runningCount, stuckCount: stuckWorkers.length, progressDone, progressInProgress, progressTotal, filePath, titleKey, topicKey, adHoc };
-    });
-    return items.sort((a, b) => (a.tier - b.tier) || (a.origIdx - b.origIdx));
   }
   function notebookTasksFingerprint(data = notebookData) {
     const raw = Array.isArray(data?.tasks) ? data.tasks : [];
@@ -61039,13 +60210,6 @@
     if (!notesPane) return;
     const coldLoading = isNotebookColdLoading();
     const data = notebookData || { date: "", tasks: [], plans: [], okr: null, artifacts: [], timers: [] };
-    const rawTasks = Array.isArray(data.tasks) ? data.tasks : [];
-    const allTasks = resolveNotebookTasks(rawTasks);
-    const nextTaskStuck = allTasks.filter((x) => x.state === "stuck").length;
-    if (nextTaskStuck !== _nbTaskStuckCount) {
-      _nbTaskStuckCount = nextTaskStuck;
-      if (typeof syncNotebookPendingIndicators === "function") syncNotebookPendingIndicators();
-    }
     const lang = curLang();
     const loadTag = coldLoading ? "L" : "R";
     const dateSig = `${lang}|${loadTag}|${data.date || ""}`;
@@ -61618,7 +60782,7 @@
   });
   notesPane?.addEventListener("keydown", (ev) => {
     if ((ev.key !== "ArrowDown" && ev.key !== "ArrowUp") || ev.target?.matches?.("[role=tab], input, textarea")) return;
-    const rowSel = ".th-pop-item, .th-wk-sub, .np-pin-row, .np-plan-row, .np-file, .np-timer-btn";
+    const rowSel = ".th-pop-item, .np-pin-row, .np-plan-row, .np-file, .np-timer-btn";
     const rows = [...(notesPane.querySelectorAll?.(rowSel) || [])].filter((el) => el.offsetParent !== null);
     if (!rows.length) return;
     const i = rows.indexOf(ev.target?.closest?.(rowSel));
@@ -61848,7 +61012,6 @@
   function invalidateCollieThreadsMenu(opts) {
     if (!opts?.keepDomSig) thPopSig = "";
     _thPopInputSig = "";
-    _thMenuRowsCache = { key: "", allRows: [], activeRows: [] };
   }
   async function toggleTopicPin(pinKey, rootId = "", topic = "", title = "") {
     const cleanTopic = cleanTopicText(typeof extractPinnedTopicDisplay === "function" ? extractPinnedTopicDisplay(topic) : topic);
@@ -62029,7 +61192,6 @@
   function closeCollieThreadsPop() {
     // Threads now live inside #notes-pane's in-card 话题 tab; no standalone dropdown popover exists.
   }
-  let _thMenuRowsCache = { key: "", allRows: [], activeRows: [] };
   var _thPopInputSig = "";
   let _nextTopicRecentExpireAt = 0;
   function validWaitingTimerTime(raw) {
@@ -62039,53 +61201,7 @@
     const ms = Date.parse(s);
     return Number.isFinite(ms) && ms > 0 ? s : "";
   }
-  function supTopicsFingerprint(topics) {
-    if (!Array.isArray(topics) || !topics.length) return "0";
-    let h = 2166136261;
-    for (let i = 0; i < topics.length; i++) {
-      const t = topics[i];
-      if (!t) continue;
-      h = fnvHashStr(h, t.root_id || "");
-      h = fnvHashStr(h, t.latest_id || "");
-      h = fnvHashStr(h, t.latest_at || "");
-      h = fnvHashStr(h, t.latest_role || "");
-      h = fnvHashStr(h, t.topic || "");
-      h = fnvHashStr(h, t.title || "");
-      h = fnvHashStr(h, t.preview || "");
-      h = Math.imul(h ^ (Number(t.total_count) || 0), 16777619);
-      if (Array.isArray(t.pending_ids) && t.pending_ids.length) h = fnvHashStr(h, t.pending_ids.join(","));
-      if (t.pending_kind) h = fnvHashStr(h, t.pending_kind);
-      if (t.router_busy) h = Math.imul(h ^ 1, 16777619);
-      if (t.has_waiting_timer) h = Math.imul(h ^ 2, 16777619);
-      if (t.pinned) h = Math.imul(h ^ 4, 16777619);
-      const wtNext = validWaitingTimerTime(t.waiting_timer_next_run);
-      if (wtNext) h = fnvHashStr(h, wtNext);
-      if (Array.isArray(t.workers) && t.workers.length) h = fnvHashStr(h, t.workers.join(","));
-    }
-    return `${topics.length}:${h >>> 0}`;
-  }
-  function waitingTimersFingerprint(timers) {
-    if (!Array.isArray(timers) || !timers.length) return "0";
-    let h = 2166136261;
-    for (let i = 0; i < timers.length; i++) {
-      const t = timers[i];
-      if (!t) continue;
-      h = fnvHashStr(h, t.topic || "");
-      h = fnvHashStr(h, validWaitingTimerTime(t.next_run));
-    }
-    return `${timers.length}:${h >>> 0}`;
-  }
   var _nbTopicStuckRows = 0, _nbTopicPendingRows = 0, _nbTopicUnreadRows = 0, tdFocusSeq = 0;
-  function findThreadPendingTarget(th, allEntries, pendIds, idxByEntry, byId, pendById) {
-    const list = Array.isArray(th?.list) && th.list.length ? th.list : (th?.latest ? [th.latest] : []);
-    let kind = "", id = "";
-    for (let i = list.length - 1; i >= 0; i--) {
-      const k = entryPendingKind(list[i], allEntries, pendIds, idxByEntry, byId, pendById);
-      if (k === "opt") return { kind: "opt", id: entryKey(list[i]) };
-      if (k === "check" && !kind) { kind = "check"; id = entryKey(list[i]); }
-    }
-    return { kind, id };
-  }
   function syncNotebookPendingIndicators(unifiedTotalOverride = null, blockedCountOverride = null) {
     const total = unifiedTotalOverride === null ? unifiedPendingCount() : Math.max(0, Number(unifiedTotalOverride) || 0);
     const stuckAgents = blockedCountOverride === null
@@ -62094,7 +61210,7 @@
     const action = blockedCountOverride === null
       ? unifiedActionPendingCount()
       : Math.max(0, Number(blockedCountOverride) || 0) + activePending().length;
-    const stuckCount = Math.max(_nbTopicStuckRows, _nbTaskStuckCount || 0, stuckAgents);
+    const stuckCount = Math.max(_nbTopicStuckRows, stuckAgents);
     const hasStuck = stuckCount > 0;
     const hasPending = _nbTopicPendingRows > 0 || action > 0;
     const hasAttention = hasStuck || hasPending || _nbTopicUnreadRows > 0;
@@ -62133,731 +61249,99 @@
   }
   function renderCollieThreadsMenu(threadInfo, allEntries) {
     if (!thPopList) return;
-    const TOPIC_RECENT_ACTIVE_MS = 30 * 60 * 1000;
     const entries = allEntries || allKnownEntries();
     ensureTopicReadSeeded(entries);
     const now = Date.now();
-    if (_nextTopicRecentExpireAt > 0 && now > _nextTopicRecentExpireAt) {
-      _thPopInputSig = "";
-      _thMenuRowsCache = { key: "", allRows: [], activeRows: [] };
-    }
-    const pendList = activePending();
-    const pendKey = `${sup.hasPending ? 1 : 0}:${pendList.map((p) => `${p.id}:${pendingKindOf(p)}`).join(",")}:${dismissedLocal.size ? [...dismissedLocal].join(",") : ""}`;
+    const recentMs = 30 * 60 * 1000;
+    const topics = sup.topics || [];
+    const pendingById = new Map(activePending().map((p) => [p.id, pendingKindOf(p)]));
+    const pendingKey = [...pendingById].map(([id, kind]) => id + ":" + kind).join(",");
     const decayBucket = _hasAnyTopicCursorUnread ? Math.floor(now / 60000) : 0;
-    const srvTopics = Array.isArray(sup.topics) ? sup.topics : [];
-    const srvWaitingTimers = Array.isArray(sup.waiting_timers) ? sup.waiting_timers : [];
-    const nbTasksFp = typeof notebookTasksFingerprint === "function" ? notebookTasksFingerprint() : "0";
-    const pinTopicsFp = typeof pinnedTopicsFingerprint === "function" ? pinnedTopicsFingerprint() : "";
-    const rowsKey = `${entriesFingerprint(entries)}|${workerStateFingerprint()}|${pendKey}|ms:${msgStatesFingerprint(sup.msg_states)}|tp:${supTopicsFingerprint(srvTopics)}|wt:${waitingTimersFingerprint(srvWaitingTimers)}|tr:${_topicReadGen}|rc:${readCursorId || ""}|db:${decayBucket}|nt:${nbTasksFp}|pt:${pinTopicsFp}`;
-    const nbColdLoading = typeof isNotebookColdLoading === "function" && isNotebookColdLoading();
-    const fullInputSig = `${curLang()}|${rowsKey}|${activeThreadRoot || ""}|${dayBounds()}|${nbColdLoading ? 1 : 0}`;
-    if (fullInputSig === _thPopInputSig) return;
-    _thPopInputSig = fullInputSig;
+    const rowsKey = [topicRenderKey(), pendingKey, pendingChatDeleteSig(), pinnedTopicsFingerprint(),
+      _topicReadGen, readCursorId, decayBucket, activeThreadRoot, curLang()].join("|");
+    if (_nextTopicRecentExpireAt && now > _nextTopicRecentExpireAt) invalidateCollieThreadsMenu({ keepDomSig: true });
+    const nbColdLoading = isNotebookColdLoading();
+    const input = rowsKey + "|" + dayBounds() + "|" + nbColdLoading;
+    if (input === _thPopInputSig) return;
+    _thPopInputSig = input;
 
-    let allRows, activeRows;
-    if (_thMenuRowsCache.key === rowsKey) {
-      allRows = _thMenuRowsCache.allRows;
-      activeRows = _thMenuRowsCache.activeRows;
-    } else {
-      const info = threadInfo || computeReplyThreads(entries);
-      const pendIds = new Set(pendList.map((p) => p.id));
-      const pendById = new Map(pendList.map((p) => [p.id, p]));
-      const idxByEntry = new Map();
-      const byId = new Map();
-      for (let i = 0; i < entries.length; i++) {
-        idxByEntry.set(entries[i], i);
-        if (entries[i]?.id) byId.set(entries[i].id, entries[i]);
-      }
-      const wCtx = makeWorkerExtractCtx(entries);
-      const srvPinSet = typeof serverPinnedTopicKeySet === "function" ? serverPinnedTopicKeySet(sup.pinned_topics) : new Set();
-      const waitingByTopicKey = new Map();
-      const pickEarlierTime = (a, b) => {
-        if (!a) return b || "";
-        if (!b) return a;
-        const ta = +new Date(a), tb = +new Date(b);
-        if (Number.isFinite(ta) && Number.isFinite(tb)) return tb < ta ? b : a;
-        return a;
-      };
-      for (let i = 0; i < srvWaitingTimers.length; i++) {
-        const wt = srvWaitingTimers[i];
-        if (!wt) continue;
-        const tk = normalizeTopicKey(cleanNotebookTitle(wt.topic));
-        const nr = validWaitingTimerTime(wt.next_run);
-        if (!tk || !nr) continue;
-        waitingByTopicKey.set(tk, pickEarlierTime(waitingByTopicKey.get(tk), nr));
-      }
-      const rowTaskAllDone = (row) => {
-        const list = Array.isArray(row?.tasks) && row.tasks.length ? row.tasks : (row?.hasTask && row?.task ? [row.task] : []);
-        if (!list.length) return false;
-        let total = 0, done = 0;
-        for (let i = 0; i < list.length; i++) {
-          total += list[i].progressTotal || 0;
-          done += list[i].progressDone || 0;
-        }
-        return total > 0 && done >= total;
-      };
-      const rowTierOf = (hasBlockedWorker, pending, pendingKind, unread, isStub, hasActiveWorker, hasCollieBusy, hasWaitingTimer, isRecentlyActive, hasTask = false, isTaskAllDone = false, standaloneWorker = false) => (
-        hasBlockedWorker ? 0
-          : pending ? 1
-            : (hasActiveWorker || hasCollieBusy || standaloneWorker) ? 2
-              : (unread && !isStub) ? 3
-                : hasWaitingTimer ? 3.5
-                  : (hasTask && !isTaskAllDone) ? 5
-                    : isRecentlyActive ? 5.5
-                      : (hasTask && isTaskAllDone) ? 6
-                        : !isStub ? 7 : 8
-      );
-      const rowTopicKeySet = (row) => {
-        const s = new Set();
-        if (row?.th?.topicKey) s.add(row.th.topicKey);
-        const rawTk = normalizeTopicKey(row?.th?.topic);
-        if (rawTk) s.add(rawTk);
-        const cleanTk = normalizeTopicKey(cleanNotebookTitle(row?.th?.topic));
-        if (cleanTk) s.add(cleanTk);
-        return s;
-      };
-      const workerLastActiveTs = (w) => {
-        if (!w) return 0;
-        const rec = wCtx.workerByName.get(w.name) || null;
-        return Math.max(Number(w.lastActive) || 0, toValidTs(rec?.report_at), toValidTs(rec?.created_at));
-      };
-      const sortRowActiveWorkers = (list) => {
-        if (!Array.isArray(list) || list.length <= 1) return list || [];
-        return list.slice().sort((a, b) => {
-          const sa = isWorkerStuckStatus(a) ? 0 : 1;
-          const sb = isWorkerStuckStatus(b) ? 0 : 1;
-          if (sa !== sb) return sa - sb;
-          const ta = workerLastActiveTs(a);
-          const tb = workerLastActiveTs(b);
-          if (tb !== ta) return tb - ta;
-          return String(a?.name || "").localeCompare(String(b?.name || ""));
-        });
-      };
-      allRows = [];
-      let anyCursorUnread = false;
-      for (const th of (info?.allThreads || info?.threads)?.values() || []) {
-        const workers = extractThreadWorkers(th, info, entries, wCtx);
-        const stuckWorkers = workers.filter(isWorkerStuckStatus);
-        const activeWorkers = workers.filter((w) => isWorkerActiveStatus(w) || isWorkerStuckStatus(w));
-        const pendInfo = findThreadPendingTarget(th, entries, pendIds, idxByEntry, byId, pendById);
-        const pendingKind = pendInfo.kind;
-        const pending = !!pendingKind;
-        const hasBlockedWorker = stuckWorkers.length > 0;
-        const hasActiveWorker = activeWorkers.length > 0;
-        const hasCollieBusy = !!(th.list && th.list.some((m) => m?.id && isEntryCollieProcessing(m.id))) || !!(th.rootId && isEntryCollieProcessing(th.rootId));
-        const waitingTimerNextRun = (th.topicKey && waitingByTopicKey.get(th.topicKey)) || "";
-        const hasWaitingTimer = !!waitingTimerNextRun;
-        const hasTopicLike = th.totalCount >= 2 || !!th.topic;
-        const inProgress = hasActiveWorker || pending || (hasCollieBusy && hasTopicLike) || hasWaitingTimer;
-        const cursorUnread = isTopicCursorUnread(th);
-        if (cursorUnread) anyCursorUnread = true;
-        const unread = cursorUnread && isTopicVisuallyUnread(th);
-        const isPinned = isTopicRowPinned(th, null, srvPinSet);
-        const isStub = th.totalCount < 3 && !inProgress;
-        if (th.totalCount < 3 && !inProgress && !unread && !th.topic && !isPinned) continue;
-        const latestAt = toValidTs(th.latest?.at);
-        const isRecentlyActive = !isStub && latestAt > 0 && (now - latestAt) <= TOPIC_RECENT_ACTIVE_MS;
-        const tier = rowTierOf(hasBlockedWorker, pending, pendingKind, unread, isStub, hasActiveWorker, hasCollieBusy, hasWaitingTimer, isRecentlyActive);
-        const urgentTargetId = hasBlockedWorker
-          ? (findWorkerMsgInThread(th, stuckWorkers.map((w) => w.name), wCtx.workerByName) || pendInfo.id || entryKey(th.latest) || th.rootId)
-          : (pendInfo.id || entryKey(th.latest) || th.rootId);
-        allRows.push({
-          th,
-          tier,
-          isPinned,
-          isStub,
-          hasTopic: isTopicHasOwningThread(th),
-          pending,
-          pendingKind,
-          pendingTargetId: pendInfo.id || "",
-          urgentTargetId,
-          unread,
-          activeWorkers,
-          linkedWorkerNames: workers.map((w) => w.name).filter(Boolean),
-          hasActiveWorker,
-          hasBlockedWorker,
-          hasCollieBusy,
-          hasWaitingTimer,
-          waitingTimerNextRun,
-          latestAt,
-          isRecentlyActive,
-          inProgress,
-          task: null,
-          tasks: [],
-          hasTask: false,
-          standaloneWorker: false,
-          pinnedFallback: false,
-        });
-      }
-      const rowByRoot = new Map();
-      const rowByTopicKey = new Map();
-      const rowByNormTitle = new Map();
-      const indexRow = (r) => {
-        if (r.th.rootId && !rowByRoot.has(r.th.rootId)) rowByRoot.set(r.th.rootId, r);
-        if (r.th.topicKey && !rowByTopicKey.has(r.th.topicKey)) rowByTopicKey.set(r.th.topicKey, r);
-        const cleanTk = normalizeTopicKey(cleanNotebookTitle(r.th.topic));
-        if (cleanTk && !rowByTopicKey.has(cleanTk)) rowByTopicKey.set(cleanTk, r);
-        const nt = normalizeTopicKey(cleanNotebookTitle(r.th.title) || r.th.title);
-        if (nt && !rowByNormTitle.has(nt)) rowByNormTitle.set(nt, r);
-      };
-      for (let i = 0; i < allRows.length; i++) indexRow(allRows[i]);
-      if (srvTopics.length) {
-        const collectActiveTopicWorkers = (st, tk) => {
-          const seen = new Set();
-          const out = [];
-          const allowedTks = new Set([tk, normalizeTopicKey(st?.topic)].filter(Boolean));
-          const checkName = (rawName) => {
-            const name = typeof rawName === "string" ? rawName.trim() : "";
-            if (!name || seen.has(name)) return;
-            seen.add(name);
-            const w = wCtx.workerByName.get(name) || null;
-            const live = wCtx.liveAgentByName.get(name) || null;
-            if (!w && !live) return;
-            const wTk = workerExplicitTopicKey(w || live);
-            if (wTk && !allowedTks.has(wTk)) return;
-            const ended = w ? !!w.ended : !live;
-            if (ended) return;
-            const status = resolveEffectiveWorkerStatus(w, live);
-            const lastActive = Math.max(toValidTs(w?.report_at), toValidTs(w?.created_at));
-            const obj = { name, label: String(w?.label || live?.label || "").trim(), ended, status, lastActive };
-            if (isWorkerActiveStatus(obj) || status === "error") out.push(obj);
-          };
-          if (Array.isArray(st.workers)) for (const wn of st.workers) checkName(wn);
-          if (tk) for (const [wn] of (wCtx.workersByTopic.get(tk) || [])) checkName(wn);
-          if (st.root_id) for (const [wn] of (wCtx.workersByOriginEntry.get(st.root_id) || [])) checkName(wn);
-          return out;
-        };
-        for (let i = 0; i < srvTopics.length; i++) {
-          const st = srvTopics[i];
-          if (!st || !st.root_id) continue;
-          const topicStr = cleanNotebookTitle(st.topic);
-          const stTk = normalizeTopicKey(topicStr);
-          let existing = (stTk && rowByTopicKey.get(stTk)) || rowByRoot.get(st.root_id) || null;
-          if (!existing) {
-            const mapped = (st.latest_id && info?.allMsgToRoot?.get(st.latest_id)) || info?.allMsgToRoot?.get(st.root_id) || "";
-            if (mapped) existing = rowByRoot.get(mapped) || null;
-          }
-          let stRawKind = "", stPendingId = "";
-          if (Array.isArray(st.pending_ids)) {
-            for (let pi = st.pending_ids.length - 1; pi >= 0; pi--) {
-              const pid = st.pending_ids[pi];
-              if (!pid || !pendIds.has(pid)) continue;
-              const pItem = pendById.get(pid);
-              const pk = pItem ? pendingKindOf(pItem) : (st.pending_kind || "check");
-              if (pk === "opt") { stRawKind = "opt"; stPendingId = pid; break; }
-              if (pk === "check" && !stRawKind) { stRawKind = "check"; stPendingId = pid; }
-            }
-          }
-          const stPendingKind = (stRawKind === "opt" || stRawKind === "check") ? stRawKind : "";
-          const stActiveWorkers = collectActiveTopicWorkers(st, stTk);
-          const stCollieBusy = !!st.router_busy || !!(st.root_id && isEntryCollieProcessing(st.root_id)) || !!(st.latest_id && isEntryCollieProcessing(st.latest_id));
-          const stWaitingNextRun = pickEarlierTime(
-            validWaitingTimerTime(st.waiting_timer_next_run),
-            (stTk && waitingByTopicKey.get(stTk)) || "",
-          );
-          const stHasWaitingTimer = !!st.has_waiting_timer || !!stWaitingNextRun;
-          if (existing) {
-            existing.isPinned = isTopicRowPinned(existing.th, st, srvPinSet);
-            if (stPendingKind && (!existing.pending || (stPendingKind === "opt" && existing.pendingKind !== "opt"))) {
-              existing.pending = true;
-              existing.pendingKind = stPendingKind;
-              if (stPendingId) existing.pendingTargetId = stPendingId;
-            } else if (stPendingId && !existing.pendingTargetId) {
-              existing.pendingTargetId = stPendingId;
-            }
-            if (Array.isArray(st.workers) && st.workers.length) {
-              if (!Array.isArray(existing.linkedWorkerNames)) existing.linkedWorkerNames = [];
-              const exTks = rowTopicKeySet(existing);
-              for (const wn of st.workers) {
-                if (!wn || existing.linkedWorkerNames.includes(wn)) continue;
-                const wTk = workerExplicitTopicKey(wCtx.workerByName.get(wn) || wCtx.liveAgentByName.get(wn));
-                if (wTk && !exTks.has(wTk)) continue;
-                existing.linkedWorkerNames.push(wn);
-              }
-            }
-            if (stActiveWorkers.length) {
-              const haveW = new Set(existing.activeWorkers.map((w) => w.name));
-              for (const w of stActiveWorkers) if (!haveW.has(w.name)) existing.activeWorkers.push(w);
-              existing.hasActiveWorker = existing.activeWorkers.length > 0;
-              existing.hasBlockedWorker = existing.activeWorkers.some(isWorkerStuckStatus);
-            }
-            if (stCollieBusy) existing.hasCollieBusy = true;
-            if (stHasWaitingTimer) {
-              existing.hasWaitingTimer = true;
-              existing.waitingTimerNextRun = pickEarlierTime(existing.waitingTimerNextRun, stWaitingNextRun);
-            }
-            existing.inProgress = existing.hasActiveWorker || existing.pending || !!existing.hasCollieBusy || !!existing.hasWaitingTimer;
-            const effTotal = Math.max(existing.th.totalCount || 0, Number(st.total_count) || 0);
-            existing.hasTopic = existing.hasTopic || !!topicStr || effTotal >= 2;
-            existing.isStub = effTotal < 3 && !existing.inProgress;
-            const stLatestAt = toValidTs(st.latest_at);
-            if (stLatestAt > (existing.latestAt || 0)) existing.latestAt = stLatestAt;
-            existing.isRecentlyActive = !existing.isStub && existing.latestAt > 0 && (now - existing.latestAt) <= TOPIC_RECENT_ACTIVE_MS;
-            existing.tier = rowTierOf(existing.hasBlockedWorker, existing.pending, existing.pendingKind, existing.unread, existing.isStub, existing.hasActiveWorker, existing.hasCollieBusy, existing.hasWaitingTimer, existing.isRecentlyActive, existing.hasTask, rowTaskAllDone(existing), existing.standaloneWorker);
-            if (existing.hasBlockedWorker) {
-              const stNames = existing.activeWorkers.filter(isWorkerStuckStatus).map((w) => w.name);
-              existing.urgentTargetId = findWorkerMsgInThread(existing.th, stNames, wCtx.workerByName) || existing.pendingTargetId || entryKey(existing.th.latest) || existing.th.rootId;
-            } else if (existing.pendingTargetId) {
-              existing.urgentTargetId = existing.pendingTargetId;
-            }
-            continue;
-          }
-          const latestEnt = { id: st.latest_id || st.root_id, role: st.latest_role || "collie", at: st.latest_at || "" };
-          const totalCount = Math.max(1, Number(st.total_count) || 1);
-          const title = topicStr || cleanNotebookTitle(st.title) || tx("drawer.threadTitle", "话题线");
-          const rawPrev = cleanTopicText(st.preview);
-          const preview = rawPrev && !isThreadPreviewRedundant(rawPrev, title, title)
-            ? `${threadWhoLabel(latestEnt)}：${rawPrev}`
-            : "";
-          const th = {
-            rootId: st.root_id,
-            root: null,
-            missingRoot: null,
-            list: [latestEnt],
-            latest: latestEnt,
-            replyCount: Number(st.reply_count) || Math.max(0, totalCount - 1),
-            totalCount,
-            branchCount: 0,
-            hasInPlace: !!st.has_in_place,
-            topic: topicStr,
-            topicKey: stTk,
-            title,
-            fullTitle: title,
-            preview,
-            _fromServer: true,
-          };
-          const pending = !!stPendingKind;
-          const hasBlockedWorker = stActiveWorkers.some(isWorkerStuckStatus);
-          const hasActiveWorker = stActiveWorkers.length > 0;
-          const hasCollieBusy = stCollieBusy;
-          const hasWaitingTimer = stHasWaitingTimer;
-          const waitingTimerNextRun = stWaitingNextRun;
-          const inProgress = hasActiveWorker || pending || hasCollieBusy || hasWaitingTimer;
-          const cursorUnread = isTopicCursorUnread(th);
-          if (cursorUnread) anyCursorUnread = true;
-          const unread = cursorUnread && isTopicVisuallyUnread(th);
-          const isPinned = isTopicRowPinned(th, st, srvPinSet);
-          const isStub = totalCount < 3 && !inProgress;
-          if (totalCount < 3 && !inProgress && !unread && !topicStr && !isPinned) continue;
-          const latestAt = toValidTs(latestEnt.at);
-          const isRecentlyActive = !isStub && latestAt > 0 && (now - latestAt) <= TOPIC_RECENT_ACTIVE_MS;
-          const tier = rowTierOf(hasBlockedWorker, pending, stPendingKind, unread, isStub, hasActiveWorker, hasCollieBusy, hasWaitingTimer, isRecentlyActive);
-          const stAllowedTks = new Set([stTk, normalizeTopicKey(st.topic)].filter(Boolean));
-          const stLinkedWorkers = Array.isArray(st.workers)
-            ? st.workers.filter((wn) => {
-                if (!wn) return false;
-                const wTk = workerExplicitTopicKey(wCtx.workerByName.get(wn) || wCtx.liveAgentByName.get(wn));
-                return !wTk || stAllowedTks.has(wTk);
-              })
-            : [];
-          const row = {
-            th,
-            tier,
-            isPinned,
-            isStub,
-            hasTopic: !!topicStr || totalCount >= 2,
-            pending,
-            pendingKind: stPendingKind,
-            pendingTargetId: stPendingId,
-            urgentTargetId: stPendingId || entryKey(latestEnt) || th.rootId,
-            unread,
-            activeWorkers: stActiveWorkers,
-            linkedWorkerNames: stLinkedWorkers,
-            hasActiveWorker,
-            hasBlockedWorker,
-            hasCollieBusy,
-            hasWaitingTimer,
-            waitingTimerNextRun,
-            latestAt,
-            isRecentlyActive,
-            inProgress,
-            task: null,
-            tasks: [],
-            hasTask: false,
-            standaloneWorker: false,
-            pinnedFallback: false,
-          };
-          allRows.push(row);
-          indexRow(row);
+    const allRows = [];
+    const pinSet = serverPinnedTopicKeySet();
+    const empty = new Map();
+    let anyCursorUnread = false;
+    _nextTopicRecentExpireAt = 0;
+    for (const topic of topics) {
+      if (!topic?.root_id || isPendingChatDelete(topic.latest_id || topic.root_id)) continue;
+      const th = topicThread(topic, empty);
+      const cursorThread = { ...th, list: [th.latest] };
+      // Preserve the existing per-browser dwell and open-drawer behavior.
+      // The hub's latest message supplies the candidate even before paging.
+      const cursorUnread = isTopicCursorUnread(cursorThread);
+      const afterLocalRead = entryIdNum(th.latest.id) > entryIdNum(readCursorId);
+      const sharedUnread = topic.unread && afterLocalRead &&
+        isTopicMarkAfter(topicMarkOf(th.latest), topicExplicitCursor(th));
+      anyCursorUnread ||= cursorUnread || sharedUnread;
+      const openHere = activeThreadRoot === th.rootId && !tdDrawer?.hidden &&
+        !document.hidden && !isWindowUnfocused() && !updateReloadPassiveReadPaused && isUserRecentlyActive();
+      const unread = (cursorUnread || sharedUnread) && !openHere;
+      let pendingKind = topic.pending_kind || "", pendingTargetId = topic.focus_id || "";
+      if (topic.stuck || !pendingById.has(pendingTargetId)) {
+        // Select the next published decision if this one was just resolved locally.
+        pendingKind = pendingTargetId = "";
+        for (const id of topic.pending_ids || []) {
+          const kind = pendingById.get(id);
+          if (!kind || (pendingKind === "opt" && kind !== "opt")) continue;
+          pendingKind = kind;
+          pendingTargetId = id;
         }
       }
-      // Iron law: every active worker with an explicit non-empty worker.topic MUST belong
-      // exclusively to topic == worker.topic; if no visible thread row exists for that topic
-      // yet, synthesize an active topic row for worker.topic so the worker is never dropped
-      // or misattributed to another topic.
-      const seenExplicitTopicWorkers = new Set();
-      const ensureExplicitTopicWorker = (name, wRec, liveRec) => {
-        if (!name || seenExplicitTopicWorkers.has(name)) return;
-        seenExplicitTopicWorkers.add(name);
-        const src = wRec || liveRec;
-        const wTk = workerExplicitTopicKey(src);
-        if (!wTk) return;
-        const ended = wRec ? !!wRec.ended : !liveRec;
-        if (ended) return;
-        const status = resolveEffectiveWorkerStatus(wRec, liveRec);
-        const lastActive = Math.max(toValidTs(wRec?.report_at), toValidTs(wRec?.created_at));
-        const wObj = {
-          name,
-          label: String(wRec?.label || liveRec?.label || "").trim(),
-          ended: false,
-          status,
-          lastActive,
-        };
-        if (!isWorkerActiveStatus(wObj) && !isWorkerStuckStatus(wObj)) return;
-        const rawTopic = cleanNotebookTitle(src?.topic) || cleanTopicText(src?.topic);
-        if (!rawTopic) return;
-        let targetRow = rowByTopicKey.get(wTk) || null;
-        if (targetRow) {
-          if (!targetRow.activeWorkers.some((x) => x.name === name)) {
-            targetRow.activeWorkers.push(wObj);
-          }
-          if (!Array.isArray(targetRow.linkedWorkerNames)) targetRow.linkedWorkerNames = [];
-          if (!targetRow.linkedWorkerNames.includes(name)) targetRow.linkedWorkerNames.push(name);
-          targetRow.hasActiveWorker = targetRow.activeWorkers.length > 0;
-          targetRow.hasBlockedWorker = targetRow.activeWorkers.some(isWorkerStuckStatus);
-          targetRow.inProgress = true;
-          targetRow.isStub = false;
-          if (lastActive > (targetRow.latestAt || 0)) targetRow.latestAt = lastActive;
-          return;
-        }
-        const isStuck = isWorkerStuckStatus(wObj);
-        const waitingTimerNextRun = waitingByTopicKey.get(wTk) || "";
-        const hasWaitingTimer = !!waitingTimerNextRun;
-        const wAtIso = wRec?.report_at || wRec?.created_at || "";
-        const th = {
-          rootId: "",
-          root: null,
-          missingRoot: null,
-          list: [],
-          latest: { id: "", at: wAtIso },
-          replyCount: 0,
-          totalCount: 0,
-          branchCount: 0,
-          hasInPlace: false,
-          topic: rawTopic,
-          topicKey: wTk,
-          title: rawTopic,
-          fullTitle: rawTopic,
-          preview: "",
-          _pinKey: wTk,
-          _workerTopicRow: true,
-        };
-        const isPinned = isTopicRowPinned(th, null, srvPinSet);
-        const row = {
-          th,
-          tier: rowTierOf(isStuck, false, "", false, false, true, false, hasWaitingTimer, false),
-          isPinned,
-          isStub: false,
-          hasTopic: true,
-          pending: false,
-          pendingKind: "",
-          pendingTargetId: "",
-          urgentTargetId: "",
-          unread: false,
-          activeWorkers: [wObj],
-          linkedWorkerNames: [name],
-          hasActiveWorker: true,
-          hasBlockedWorker: isStuck,
-          hasCollieBusy: false,
-          hasWaitingTimer,
-          waitingTimerNextRun,
-          latestAt: lastActive,
-          isRecentlyActive: false,
-          inProgress: true,
-          task: null,
-          tasks: [],
-          hasTask: false,
-          standaloneWorker: false,
-          pinnedFallback: false,
-        };
-        allRows.push(row);
-        indexRow(row);
-      };
-      for (const [name, wRec] of wCtx.workerByName.entries()) {
-        ensureExplicitTopicWorker(name, wRec, wCtx.liveAgentByName.get(name) || null);
+      const pending = !!pendingKind;
+      const isPinned = isTopicRowPinned(th, topic, pinSet);
+      const hasBlockedWorker = !!topic.stuck;
+      const hasActiveWorker = !!topic.active_workers?.length;
+      const hasCollieBusy = !!topic.router_busy;
+      const waitingTimerNextRun = validWaitingTimerTime(topic.waiting_timer_next_run);
+      const hasWaitingTimer = !!topic.has_waiting_timer && !!waitingTimerNextRun;
+      const hasTopic = th.totalCount >= 2 || !!th.topic;
+      const inProgress = hasActiveWorker || pending || (hasCollieBusy && hasTopic) || hasWaitingTimer;
+      const progress = topic.progress;
+      const isStub = th.totalCount < 3 && !inProgress && !progress;
+      if (isStub && !unread && !th.topic && !isPinned) continue;
+      const latestAt = toValidTs(th.latest?.at);
+      const recent = !isStub && latestAt > 0 && now - latestAt <= recentMs;
+      if (recent) {
+        const expiry = latestAt + recentMs;
+        _nextTopicRecentExpireAt = Math.min(_nextTopicRecentExpireAt || expiry, expiry);
       }
-      // Fuse cross-day task cards (memory/tasks/*.md) into matching topic rows, and surface
-      // unowned ad-hoc running workers alongside active topics; unlinked task files stay out of
-      // the conversation Topics list.
-      const resolvedNbTasks = (notebookData && Array.isArray(notebookData.tasks) && notebookData.tasks.length && typeof resolveNotebookTasks === "function")
-        ? resolveNotebookTasks(notebookData.tasks)
-        : [];
-      if (resolvedNbTasks.length) {
-        const rowByWorker = new Map();
-        const canBindWorkerToRow = (wn, r) => {
-          if (!wn || !r) return false;
-          const wTk = workerExplicitTopicKey(wCtx.workerByName.get(wn) || wCtx.liveAgentByName.get(wn));
-          if (!wTk) return true;
-          return rowTopicKeySet(r).has(wTk);
-        };
-        for (let i = 0; i < allRows.length; i++) {
-          const r = allRows[i];
-          for (const w of r.activeWorkers || []) {
-            if (w?.name && !rowByWorker.has(w.name) && canBindWorkerToRow(w.name, r)) rowByWorker.set(w.name, r);
-          }
-          for (const wn of r.linkedWorkerNames || []) {
-            if (wn && !rowByWorker.has(wn) && canBindWorkerToRow(wn, r)) rowByWorker.set(wn, r);
-          }
-          if (r.th.rootId) {
-            for (const [wn] of (wCtx.workersByOriginEntry.get(r.th.rootId) || [])) {
-              if (wn && !rowByWorker.has(wn) && canBindWorkerToRow(wn, r)) rowByWorker.set(wn, r);
-            }
-          }
-          const tKeys = [r.th.topicKey, normalizeTopicKey(cleanNotebookTitle(r.th.topic))].filter(Boolean);
-          for (const tk of tKeys) {
-            for (const [wn] of (wCtx.workersByTopic.get(tk) || [])) {
-              if (wn && !rowByWorker.has(wn) && canBindWorkerToRow(wn, r)) rowByWorker.set(wn, r);
-            }
-          }
-        }
-        const rowTopicCompatible = (r, expectedTk) => {
-          if (!r) return false;
-          if (!expectedTk) return true;
-          const rTks = rowTopicKeySet(r);
-          return rTks.size === 0 ? false : rTks.has(expectedTk);
-        };
-        const findMatchingTopicRow = (nt) => {
-          if (nt.topicKey) {
-            const byTopic = rowByTopicKey.get(nt.topicKey);
-            if (byTopic) return byTopic;
-          }
-          if (nt.threadRootId) {
-            const hit = rowByRoot.get(nt.threadRootId);
-            if (hit && rowTopicCompatible(hit, nt.topicKey)) return hit;
-          }
-          for (const w of nt.workers || []) {
-            if (w?.name && rowByWorker.has(w.name)) {
-              const hit = rowByWorker.get(w.name);
-              if (rowTopicCompatible(hit, nt.topicKey)) return hit;
-            }
-          }
-          for (const wn of nt.linkWorkerNames || []) {
-            if (wn && rowByWorker.has(wn)) {
-              const hit = rowByWorker.get(wn);
-              if (rowTopicCompatible(hit, nt.topicKey)) return hit;
-            }
-          }
-          if (nt.titleKey) {
-            const byTk = rowByTopicKey.get(nt.titleKey) || rowByNormTitle.get(nt.titleKey);
-            if (byTk && rowTopicCompatible(byTk, nt.topicKey)) return byTk;
-          }
-          return null;
-        };
-        const taskIdentity = (nt) => {
-          const id = String(nt?.tk?.id || "").trim().toLowerCase();
-          const fp = String(nt?.filePath || nt?.tk?.path || "").trim().toLowerCase();
-          return { id, fp };
-        };
-        const attachTaskToRow = (row, nt) => {
-          if (!Array.isArray(row.tasks)) row.tasks = row.task ? [row.task] : [];
-          const { id, fp } = taskIdentity(nt);
-          const dup = row.tasks.some((ex) => {
-            const exId = taskIdentity(ex);
-            return (id && exId.id && id === exId.id) || (fp && exId.fp && fp === exId.fp);
-          });
-          if (dup) return;
-          row.tasks.push(nt);
-          row.task = row.tasks[0];
-          row.hasTask = true;
-          if (nt.state === "stuck") {
-            row.hasBlockedWorker = true;
-            if (nt.targetEntryId && (!row.urgentTargetId || row.urgentTargetId === row.th.rootId)) row.urgentTargetId = nt.targetEntryId;
-          }
-          if (nt.state === "attn" && (!row.pending || (nt.pendingKind === "opt" && row.pendingKind !== "opt"))) {
-            row.pending = true;
-            row.pendingKind = nt.pendingKind || "opt";
-            if (nt.targetEntryId && !row.pendingTargetId) {
-              row.pendingTargetId = nt.targetEntryId;
-              if (!row.hasBlockedWorker) row.urgentTargetId = nt.targetEntryId;
-            }
-          }
-          if (nt.workers?.length) {
-            const haveW = new Set(row.activeWorkers.map((w) => w.name));
-            const rowTks = rowTopicKeySet(row);
-            for (const w of nt.workers) {
-              if (!w?.name) continue;
-              const wRec = wCtx.workerByName.get(w.name) || wCtx.liveAgentByName.get(w.name) || null;
-              const wTk = workerExplicitTopicKey(wRec);
-              if (wTk && !rowTks.has(wTk)) continue;
-              const wObj = {
-                name: w.name,
-                label: w.label || "",
-                ended: false,
-                status: w.status || "",
-                lastActive: Math.max(toValidTs(wRec?.report_at), toValidTs(wRec?.created_at)),
-              };
-              const isLive = w.isStuck || w.isRunning || isWorkerActiveStatus(wObj) || isWorkerStuckStatus(wObj);
-              if (isLive && !haveW.has(w.name)) {
-                haveW.add(w.name);
-                row.activeWorkers.push(wObj);
-              }
-              if (!rowByWorker.has(w.name)) rowByWorker.set(w.name, row);
-            }
-            if (row.activeWorkers.length > 0) row.hasActiveWorker = true;
-            if (row.activeWorkers.some(isWorkerStuckStatus)) row.hasBlockedWorker = true;
-          }
-          const anyTaskActive = row.tasks.some((t) => t.state === "active" || t.state === "stuck" || t.state === "attn" || (t.runningCount || 0) > 0);
-          if (anyTaskActive || row.hasActiveWorker) row.inProgress = true;
-          row.isStub = false;
-          const tkAt = toValidTs(nt.tk.updated_at);
-          if (tkAt > (row.latestAt || 0)) row.latestAt = tkAt;
-          row.tier = rowTierOf(row.hasBlockedWorker, row.pending, row.pendingKind, row.unread, row.isStub, row.hasActiveWorker, row.hasCollieBusy, row.hasWaitingTimer, row.isRecentlyActive, row.hasTask, rowTaskAllDone(row), row.standaloneWorker);
-        };
-        for (const nt of resolvedNbTasks) {
-          if (!nt || !nt.tk) continue;
-          if (!nt.adHoc) {
-            const matched = findMatchingTopicRow(nt);
-            if (matched) attachTaskToRow(matched, nt);
-          } else {
-            // Standalone ad-hoc worker: only surface if not already owned by a topic row.
-            const owned = findMatchingTopicRow(nt);
-            if (owned) continue;
-            const wName = nt.primaryWorker || nt.workers?.[0]?.name || "";
-            if (!wName) continue;
-            const dispTitle = cleanNotebookTitle(nt.tk.title || nt.workers?.[0]?.displayName || wName) || stripNotebookInternalPrefix(wName) || wName;
-            const isStuck = nt.state === "stuck";
-            const adHocW = wCtx.workerByName.get(wName);
-            const adHocAt = Math.max(toValidTs(nt.tk.updated_at), toValidTs(adHocW?.report_at), toValidTs(adHocW?.created_at));
-            const th = {
-              rootId: "",
-              root: null,
-              missingRoot: null,
-              list: [],
-              latest: { id: nt.targetEntryId || nt.tk.entry_id || "", at: nt.tk.updated_at || adHocW?.report_at || adHocW?.created_at || "" },
-              replyCount: 0,
-              totalCount: 0,
-              branchCount: 0,
-              hasInPlace: false,
-              topic: "",
-              topicKey: "",
-              title: dispTitle,
-              fullTitle: dispTitle,
-              preview: nt.tk.note || "",
-              _pinKey: `worker:${wName}`,
-            };
-            const row = {
-              th,
-              tier: rowTierOf(isStuck, false, "", false, false, true, false, false, false, false, false, true),
-              isPinned: false,
-              isStub: false,
-              hasTopic: false,
-              pending: false,
-              pendingKind: "",
-              pendingTargetId: "",
-              urgentTargetId: nt.targetEntryId || nt.tk.entry_id || "",
-              unread: false,
-              activeWorkers: [{ name: wName, label: nt.workers?.[0]?.label || "", ended: false, status: nt.workers?.[0]?.status || (isStuck ? "blocked" : "working"), lastActive: adHocAt }],
-              hasActiveWorker: true,
-              hasBlockedWorker: isStuck,
-              hasCollieBusy: false,
-              hasWaitingTimer: false,
-              waitingTimerNextRun: "",
-              latestAt: adHocAt,
-              isRecentlyActive: false,
-              inProgress: true,
-              task: nt,
-              tasks: [],
-              hasTask: false,
-              standaloneWorker: true,
-              pinnedFallback: false,
-            };
-            allRows.push(row);
-            rowByWorker.set(wName, row);
-          }
-        }
-      }
-      // Guarantee visibility for every pinned topic even after it scrolls out of current messages & server topic summaries.
-      if (typeof computeEffectivePinnedTopicsRecords === "function") {
-        const coveredPinKeys = new Set();
-        for (let i = 0; i < allRows.length; i++) {
-          for (const k of topicCandidatePinKeys(allRows[i].th)) coveredPinKeys.add(k);
-        }
-        const effectivePins = computeEffectivePinnedTopicsRecords();
-        for (let i = 0; i < effectivePins.length; i++) {
-          const pe = effectivePins[i];
-          const peKeys = extractPinnedTopicKeys(pe);
-          if (!peKeys.length || peKeys.some((k) => coveredPinKeys.has(k))) continue;
-          const displayTopic = cleanTopicText(extractPinnedTopicDisplay(pe));
-          if (!displayTopic) continue;
-          const tk = normalizeTopicKey(displayTopic);
-          const th = {
-            rootId: String(pe.root_id || "").trim(),
-            root: null,
-            missingRoot: null,
-            list: [],
-            latest: { id: String(pe.root_id || "").trim(), at: "" },
-            replyCount: 0,
-            totalCount: 0,
-            branchCount: 0,
-            hasInPlace: false,
-            topic: displayTopic,
-            topicKey: tk,
-            title: displayTopic,
-            fullTitle: displayTopic,
-            preview: "",
-            _pinKey: tk || normalizePinnedTopicKey(pe.key),
-            _pinnedFallback: true,
-          };
-          const row = {
-            th,
-            tier: 7,
-            isPinned: true,
-            isStub: false,
-            hasTopic: true,
-            pending: false,
-            pendingKind: "",
-            pendingTargetId: "",
-            urgentTargetId: th.rootId,
-            unread: false,
-            activeWorkers: [],
-            hasActiveWorker: false,
-            hasBlockedWorker: false,
-            hasCollieBusy: false,
-            hasWaitingTimer: false,
-            waitingTimerNextRun: "",
-            latestAt: 0,
-            isRecentlyActive: false,
-            inProgress: false,
-            task: null,
-            tasks: [],
-            hasTask: false,
-            standaloneWorker: false,
-            pinnedFallback: true,
-          };
-          allRows.push(row);
-          for (const k of topicCandidatePinKeys(th)) coveredPinKeys.add(k);
-        }
-      }
-      _hasAnyTopicCursorUnread = anyCursorUnread;
-      let nextRecentExpireAt = 0;
-      for (let i = 0; i < allRows.length; i++) {
-        const r = allRows[i];
-        if (Array.isArray(r.activeWorkers) && r.activeWorkers.length > 1) {
-          r.activeWorkers = sortRowActiveWorkers(r.activeWorkers);
-        }
-        r.hasActiveWorker = Array.isArray(r.activeWorkers) && r.activeWorkers.length > 0;
-        r.hasBlockedWorker = r.hasBlockedWorker || (r.hasActiveWorker && r.activeWorkers.some(isWorkerStuckStatus));
-        r.tier = rowTierOf(r.hasBlockedWorker, r.pending, r.pendingKind, r.unread, r.isStub, r.hasActiveWorker, r.hasCollieBusy, r.hasWaitingTimer, r.isRecentlyActive, r.hasTask, rowTaskAllDone(r), r.standaloneWorker);
-        if (!r.isRecentlyActive || !(r.latestAt > 0)) continue;
-        const exp = r.latestAt + TOPIC_RECENT_ACTIVE_MS;
-        if (nextRecentExpireAt === 0 || exp < nextRecentExpireAt) nextRecentExpireAt = exp;
-      }
-      _nextTopicRecentExpireAt = nextRecentExpireAt;
-      allRows.sort((a, b) => {
-        if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
-        if (a.tier !== b.tier) return a.tier - b.tier;
-        if (a.isStub && b.isStub && a.unread !== b.unread) return a.unread ? -1 : 1;
-        const ta = a.latestAt || (+new Date(a.th.latest?.at || 0) || 0);
-        const tb = b.latestAt || (+new Date(b.th.latest?.at || 0) || 0);
-        if (tb !== ta) return tb - ta;
-        return String(b.th.latest?.id || "").localeCompare(String(a.th.latest?.id || ""));
+      const tier = hasBlockedWorker ? 0 : pending ? 1 : hasActiveWorker || hasCollieBusy ? 2
+        : unread && !isStub ? 3 : hasWaitingTimer ? 4
+          : progress && progress.done < progress.total ? 5 : recent ? 5.5 : progress ? 6 : isStub ? 8 : 7;
+      allRows.push({ th, tier, isPinned, isStub, pending, pendingKind, unread, hasCollieBusy,
+        hasBlockedWorker, hasActiveWorker, hasWaitingTimer, waitingTimerNextRun, latestAt,
+        isRecentlyActive: recent, inProgress, progress,
+        urgentTargetId: (hasBlockedWorker ? topic.focus_id : pendingTargetId) || th.latest.id || th.rootId,
       });
-      activeRows = allRows.filter((r) => r.isPinned || r.inProgress || r.hasTask || r.standaloneWorker || (r.unread && !r.isStub) || r.isRecentlyActive);
-      _thMenuRowsCache = { key: rowsKey, allRows, activeRows };
     }
+    // A legacy pin can outlive the message window. Resolve it when opened.
+    const coveredPins = new Set(allRows.flatMap((r) => topicCandidatePinKeys(r.th)));
+    for (const pin of computeEffectivePinnedTopicsRecords()) {
+      const keys = extractPinnedTopicKeys(pin);
+      if (keys.some((key) => coveredPins.has(key))) continue;
+      const title = cleanTopicText(extractPinnedTopicDisplay(pin));
+      if (!title) continue;
+      const th = { rootId: pin.root_id || "", topic: title, topicKey: normalizeTopicKey(title),
+        title, fullTitle: title, latest: { id: pin.root_id || "" }, _pinKey: keys[0] };
+      allRows.push({ th, tier: 7, isPinned: true, pinnedFallback: true });
+    }
+    _hasAnyTopicCursorUnread = anyCursorUnread;
+    allRows.sort((a, b) => Number(b.isPinned) - Number(a.isPinned) || a.tier - b.tier
+      || (b.latestAt || 0) - (a.latestAt || 0)
+      || entryIdNum(b.th.latest?.id) - entryIdNum(a.th.latest?.id));
+    const isActive = (r) => r.isPinned || r.inProgress || r.progress || (r.unread && !r.isStub) || r.isRecentlyActive;
+    const activeRows = allRows.filter(isActive);
     const thCntEl = $("#np-threads-cnt");
     if (thCntEl) thCntEl.textContent = activeRows.length > 0 ? String(activeRows.length) : "";
-    const inactiveRows = allRows.filter((r) => !r.isPinned && !r.inProgress && !r.hasTask && !r.standaloneWorker && (!r.unread || r.isStub) && !r.isRecentlyActive);
+    const inactiveRows = allRows.filter((r) => !isActive(r));
     const stuckRowsCount = allRows.filter((r) => r.hasBlockedWorker).length;
     const pendingRowsCount = allRows.filter((r) => r.pending).length;
     const unreadRowsCount = allRows.filter((r) => r.unread).length;
@@ -62869,38 +61353,7 @@
     const unpinnedActive = activeRows.filter((r) => !r.isPinned);
     const shownActive = [...pinnedActive, ...unpinnedActive.slice(0, 20)];
     const shownInactive = inactiveRows.slice(0, Math.max(0, 30 - Math.min(20, shownActive.length)));
-    const rowSigOf = ({ th, tier, isPinned, isStub, hasTopic, pending, pendingKind, urgentTargetId, unread, activeWorkers, hasBlockedWorker, hasCollieBusy, hasWaitingTimer, waitingTimerNextRun, latestAt, isRecentlyActive, inProgress, hasTask, standaloneWorker, pinnedFallback, task, tasks }) => {
-      const rowTasks = Array.isArray(tasks) && tasks.length ? tasks : (hasTask && task ? [task] : []);
-      return [
-        th.rootId || th._pinKey || "",
-        tier,
-        isPinned ? 1 : 0,
-        isStub ? 1 : 0,
-        hasTopic ? 1 : 0,
-        th.replyCount,
-        th.branchCount,
-        th.latest?.id || "",
-        th.latest?.at || "",
-        latestAt || 0,
-        th.title,
-        th.preview || "",
-        pending ? 1 : 0,
-        pendingKind || "",
-        urgentTargetId || "",
-        unread ? 1 : 0,
-        activeWorkers.map((w) => `${w.name}:${w.status || ""}:${w.label || ""}`).join(","),
-        hasBlockedWorker ? 1 : 0,
-        hasCollieBusy ? 1 : 0,
-        hasWaitingTimer ? 1 : 0,
-        waitingTimerNextRun || "",
-        isRecentlyActive ? 1 : 0,
-        inProgress ? 1 : 0,
-        hasTask ? 1 : 0,
-        standaloneWorker ? 1 : 0,
-        pinnedFallback ? 1 : 0,
-        rowTasks.map((t) => `${t.tk?.id || ""}:${t.progressDone}/${t.progressInProgress}/${t.progressTotal}`).join("|"),
-      ];
-    };
+    const rowSigOf = ({ th, ...row }) => [th.rootId, th.title, th.fullTitle, th.topic, th.preview, th.latest, row];
     // Stable DOM signature: intentionally excludes notesExpanded so CSS 0fr -> 1fr runs without DOM rebuild.
     const sig = JSON.stringify([
       curLang(),
@@ -62928,9 +61381,9 @@
       return;
     }
     const renderRow = (r, foldPreview) => {
-      const { th, isPinned, isStub, hasTopic, pending, pendingKind, urgentTargetId, unread, activeWorkers, hasActiveWorker, hasBlockedWorker, hasCollieBusy, hasWaitingTimer, waitingTimerNextRun, inProgress, hasTask, standaloneWorker, pinnedFallback, task, tasks } = r;
-      const rowTasks = Array.isArray(tasks) && tasks.length ? tasks : (hasTask && task ? [task] : []);
-      const primaryTask = rowTasks[0] || task || null;
+      const { th, isPinned, isStub, pending, pendingKind, urgentTargetId, unread,
+        hasActiveWorker, hasBlockedWorker, hasCollieBusy, hasWaitingTimer, waitingTimerNextRun,
+        inProgress, pinnedFallback, progress } = r;
       const isAct = !!th.rootId && activeThreadRoot === th.rootId, stuck = !!hasBlockedWorker;
       const waitingNextText = hasWaitingTimer && waitingTimerNextRun ? when(waitingTimerNextRun) : "";
       const waitingCueActive = !!hasWaitingTimer && !stuck && !pending && !hasCollieBusy && !hasActiveWorker;
@@ -62958,82 +61411,27 @@
                 ? tx("notes.waitingAtPrefix", "等待定时 {time}，", { time: waitingNextText })
                 : tx("notes.waitingPrefix", "等待定时，"))
               : "";
-      let aggTotal = 0, aggDone = 0, aggDoing = 0, aggRunning = 0;
-      for (let ti = 0; ti < rowTasks.length; ti++) {
-        const t = rowTasks[ti];
-        aggTotal += t.progressTotal || 0;
-        aggDone += t.progressDone || 0;
-        aggDoing += t.progressInProgress || 0;
-        aggRunning += t.runningCount || 0;
-      }
-      const hasProgress = !!(hasTask && rowTasks.length && aggTotal > 0);
-      const anyRowTaskActive = rowTasks.some((t) => (t.runningCount || 0) > 0 || t.state === "active");
-      const taskRingState = (hasActiveWorker || hasCollieBusy || anyRowTaskActive) ? "active" : "idle";
-      // Left column strictly signals urgency/state: urgent/pending/unread keep uniform dots,
-      // while background-running or calm tracked topics with task progress render the subtle monochrome progress ring.
-      const showProgressRing = !!(hasProgress && !stuck && !pending && !unreadCueActive);
-      const leadHtml = showProgressRing
-        ? `<span class="th-pop-dot np-task-compact-dot${dotCls ? " " + dotCls : ""}" aria-hidden="true"></span>${taskRingSVG(aggDone, aggDoing, aggTotal, taskRingState, aggRunning > 0 || hasActiveWorker)}${srPrefix ? `<span class="visually-hidden">${esc(srPrefix)}</span>` : ""}`
-        : standaloneWorker
-          ? `<span class="th-pop-dot is-worker${stuck ? " is-stuck" : ""}" aria-hidden="true"></span>${srPrefix ? `<span class="visually-hidden">${esc(srPrefix)}</span>` : ""}`
-          : `<span class="th-pop-dot${dotCls ? " " + dotCls : ""}" aria-hidden="true"></span>${srPrefix ? `<span class="visually-hidden">${esc(srPrefix)}</span>` : ""}`;
-      const cleanRowTopic = cleanNotebookTitle(th.topic);
+      const leadHtml = `<span class="th-pop-dot${dotCls ? " " + dotCls : ""}" aria-hidden="true"></span>${srPrefix ? `<span class="visually-hidden">${esc(srPrefix)}</span>` : ""}`;
+      const cleanRowTopic = cleanNotebookTitle(th.topic || (th._pinKey ? th.title : ""));
       const dispTitle = cleanNotebookTitle(th.title) || cleanTopicText(th.title) || tx("drawer.threadTitle", "话题线");
       const dispFullTitle = cleanNotebookTitle(th.fullTitle) || dispTitle;
-      const cleanRowTitle = dispTitle;
-      const taskId = hasTask && primaryTask?.tk?.id ? String(primaryTask.tk.id) : "";
-
-      const stepStatText = hasProgress
-        ? `${aggDone}/${aggTotal}`
-        : (!cue && aggRunning > 1 ? tx("notes.runningCount", "{n} 在跑", { n: aggRunning }) : "");
+      const stepStatText = progress?.total > 0 ? `${progress.done}/${progress.total}` : "";
       const rowAt = toValidTs(r.latestAt) || toValidTs(th.latest?.at);
       const crossDayDate = formatSubtleDayLabel(rowAt, { hideToday: true });
       const fullDateTip = rowAt ? fullTime(rowAt) : "";
       const dateHtml = crossDayDate
         ? `<time class="th-pop-date" datetime="${esc(new Date(rowAt).toISOString())}" title="${esc(fullDateTip)}">${esc(crossDayDate)}</time>`
         : "";
-      const showTaskDate = !cue && !stepStatText && !!dateHtml;
-      let cueHtml = "";
-      if (hasTask && rowTasks.length) {
-        const tailParts = [];
-        if (cue) tailParts.push(`<span class="th-pop-cue is-${cue.kind}" aria-hidden="true">${esc(cue.label)}</span>`);
-        else if (showTaskDate) tailParts.push(dateHtml);
-        if (stepStatText) tailParts.push(`<span class="th-pop-cue is-stat" aria-hidden="true">${esc(stepStatText)}</span>`);
-        if (tailParts.length === 1) cueHtml = tailParts[0];
-        else if (tailParts.length > 1) cueHtml = `<span class="th-tail">${tailParts.join("")}</span>`;
-      } else if (cue && dateHtml) {
-        cueHtml = `<span class="th-tail"><span class="th-pop-cue is-${cue.kind}" aria-hidden="true">${esc(cue.label)}</span>${dateHtml}</span>`;
-      } else if (cue) {
-        cueHtml = `<span class="th-pop-cue is-${cue.kind}" aria-hidden="true">${esc(cue.label)}</span>`;
-      } else if (dateHtml) {
-        cueHtml = dateHtml;
-      }
-
-      // Live worker quick sub-row for ALL topics (including task-card topics):
-      // prioritize stuck or newest worker and append subtle +N when multiple workers run.
-      let workerSubHtml = "";
-      const primaryActiveWorker = (!standaloneWorker && activeWorkers && activeWorkers.length > 0)
-        ? (activeWorkers.find(isWorkerStuckStatus) || activeWorkers[0])
-        : null;
-      if (primaryActiveWorker?.name) {
-        const pw = primaryActiveWorker;
-        const extraWorkers = Math.max(0, activeWorkers.length - 1);
-        const wkLabel = cleanNotebookTitle(pw.label);
-        const wkDisp = wkLabel || stripNotebookInternalPrefix(pw.name) || pw.name;
-        const wkBase = wkLabel && wkLabel !== pw.name ? `${wkLabel} (${pw.name})` : wkDisp;
-        const wkExtraTip = extraWorkers > 0 ? ` (+${extraWorkers})` : "";
-        const wkTitle = `${wkBase}${wkExtraTip} · ${tx("notes.workerRunDetailsTitle", "点击查看后台任务只读运行详情")}`;
-        const moreWkHtml = extraWorkers > 0 ? `<span class="th-wk-sub-more" aria-hidden="true">+${extraWorkers}</span>` : "";
-        workerSubHtml = `<button type="button" class="th-wk-sub" data-th-worker="${esc(pw.name)}" data-np-title="${esc(dispTitle)}" title="${esc(wkTitle)}"><span class="th-pop-dot is-worker${isWorkerStuckStatus(pw) ? " is-stuck" : ""}" aria-hidden="true"></span><span class="th-wk-sub-txt">${esc(wkDisp)}</span>${moreWkHtml}</button>`;
-      }
-
-      // Reserve 2nd-line preview strictly for urgent/actionable topics (待拍板 / 待处理 / 卡住);
-      // plain unread and calm topics stay single-line compact.
-      const showPreview = !standaloneWorker && (stuck || pending) && !!th.preview;
+      const tail = [
+        cue ? `<span class="th-pop-cue is-${cue.kind}" aria-hidden="true">${esc(cue.label)}</span>` : "",
+        stepStatText ? `<span class="th-pop-cue is-stat" aria-hidden="true">${esc(stepStatText)}</span>` : dateHtml,
+      ].filter(Boolean);
+      const cueHtml = tail.length > 1 ? `<span class="th-tail">${tail.join("")}</span>` : (tail[0] || "");
+      const showPreview = (stuck || pending) && !!th.preview;
       const previewInner = showPreview ? `<div class="th-pop-preview" title="${esc(th.preview)}">${esc(th.preview)}</div>` : "";
       const previewHtml = previewInner ? (foldPreview ? `<div class="np-fold" style="--stagger: 35ms"><div class="np-fold-inner">${previewInner}</div></div>` : previewInner) : "";
 
-      const canPin = !standaloneWorker && !!cleanRowTopic && !!cleanRowTitle;
+      const canPin = !!cleanRowTopic;
       const pinKey = canPin ? normalizePinnedTopicKey(cleanRowTopic) : "";
       const pinTip = isPinned ? tx("notes.unpinTopicTitle", "取消置顶话题") : tx("notes.pinTopicTitle", "置顶此话题防沉底");
       const pinAria = isPinned ? tx("notes.unpinTopic", "取消置顶话题") : tx("notes.pinTopic", "置顶话题");
@@ -63043,17 +61441,15 @@
       // Alignment polish: place subtle pinned thumbtack AFTER the title so ALL topic titles align on the exact same left edge.
       const pinMarkHtml = isPinned ? `<span class="th-pin-mark" aria-hidden="true">${ICON_TOPIC_PIN_FILLED}</span>` : "";
 
-      const cls = `th-pop-item${isAct ? " active" : ""}${stuck ? " is-stuck" : ""}${pending ? ` is-pending is-pending-${pendingKind}` : ""}${hasCollieBusy && !pending && !stuck ? " is-collie-busy" : ""}${unread && !pending && !stuck ? " is-unread" : ""}${waitingCueActive && !unread ? " is-waiting" : ""}${(isPinned || inProgress || hasTask || standaloneWorker || (unread && !isStub)) ? " is-active" : " is-inactive"}${hasTask ? " has-task" : ""}`;
-      const rowAttrs = standaloneWorker && activeWorkers[0]?.name
-        ? `data-th-standalone-worker="${esc(activeWorkers[0].name)}" data-np-title="${esc(dispTitle)}" data-np-note="${esc(primaryTask?.tk?.note || "")}" data-np-entry="${esc(primaryTask?.tk?.entry_id || "")}"`
-        : `data-th-pick="${esc(th.rootId)}"${hasTask && taskId ? ` data-np-task="${esc(taskId)}"` : ""}${!th.rootId && primaryActiveWorker?.name ? ` data-th-worker-fallback="${esc(primaryActiveWorker.name)}"` : ""}`;
-      const rowMetaAttrs = `${th.rootId ? ` data-th-latest="${esc(entryKey(th.latest))}" data-th-focus="${esc(urgentTargetId || entryKey(th.latest))}"` : ""}${hasTopic ? ' data-th-has-topic="1"' : ""}${stuck ? ' data-th-stuck="1"' : ""}${pending ? ` data-th-pending="1" data-th-pending-kind="${pendingKind}"` : ""}${hasCollieBusy ? ' data-th-collie-busy="1"' : ""}${hasWaitingTimer ? ' data-th-waiting="1"' : ""}${waitingTimerNextRun ? ` data-th-waiting-next="${esc(waitingTimerNextRun)}"` : ""}${unread ? ' data-th-unread="1"' : ""}${inProgress ? ' data-th-active="1"' : ""}${isStub ? ' data-th-stub="1"' : ""}${isPinned ? ' data-th-pinned="1"' : ""}${pinnedFallback ? ' data-th-pinned-fallback="1"' : ""}${cleanRowTopic ? ` data-th-topic="${esc(cleanRowTopic)}"` : ""}`;
+      const cls = `th-pop-item${isAct ? " active" : ""}${stuck ? " is-stuck" : ""}${pending ? ` is-pending is-pending-${pendingKind}` : ""}${hasCollieBusy && !pending && !stuck ? " is-collie-busy" : ""}${unread && !pending && !stuck ? " is-unread" : ""}${waitingCueActive && !unread ? " is-waiting" : ""}${(isPinned || inProgress || progress || (unread && !isStub)) ? " is-active" : " is-inactive"}${progress ? " has-task" : ""}`;
+      const rowAttrs = `data-th-pick="${esc(th.rootId)}"${progress?.task_id ? ` data-np-task="${esc(progress.task_id)}"` : ""}`;
+      const rowMetaAttrs = `${th.rootId ? ` data-th-latest="${esc(entryKey(th.latest))}" data-th-focus="${esc(urgentTargetId || entryKey(th.latest))}"` : ""}${stuck ? ' data-th-stuck="1"' : ""}${pending ? ` data-th-pending="1" data-th-pending-kind="${pendingKind}"` : ""}${hasCollieBusy ? ' data-th-collie-busy="1"' : ""}${hasWaitingTimer ? ' data-th-waiting="1"' : ""}${waitingTimerNextRun ? ` data-th-waiting-next="${esc(waitingTimerNextRun)}"` : ""}${unread ? ' data-th-unread="1"' : ""}${inProgress ? ' data-th-active="1"' : ""}${isStub ? ' data-th-stub="1"' : ""}${isPinned ? ' data-th-pinned="1"' : ""}${pinnedFallback ? ' data-th-pinned-fallback="1"' : ""}${cleanRowTopic ? ` data-th-topic="${esc(cleanRowTopic)}"` : ""}`;
       const baseRowTitleTip = (pinnedFallback && !th.rootId)
         ? tx("notes.pinnedFallbackTip", "{title} · 点击查找历史对话", { title: dispTitle })
         : dispFullTitle;
       const rowTitleTip = crossDayDate && fullDateTip ? `${baseRowTitleTip} · ${fullDateTip}` : baseRowTitleTip;
 
-      return `<div class="th-card${hasTask ? " has-task" : ""}${isPinned ? " is-pinned" : ""}${standaloneWorker ? " is-standalone-worker" : ""}${workerSubHtml ? " has-worker-sub" : ""}" role="listitem">
+      return `<div class="th-card${progress ? " has-task" : ""}${isPinned ? " is-pinned" : ""}" role="listitem">
         <div class="th-row-wrap${isAct ? " is-active" : ""}${isPinned ? " is-pinned" : ""}${!canPin ? " no-pin" : ""}">
           <button type="button" class="${cls}" ${rowAttrs}${rowMetaAttrs} title="${esc(rowTitleTip)}">
             <div class="th-pop-main${cueHtml ? " has-cue" : ""}">${leadHtml}<div class="th-title-box"><div class="th-pop-title">${esc(dispTitle)}</div>${pinMarkHtml}</div>${cueHtml}</div>
@@ -63061,7 +61457,6 @@
           </button>
           ${pinBtnHtml}
         </div>
-        ${workerSubHtml}
       </div>`;
     };
     const primaryActive = shownActive.slice(0, THREADS_COMPACT_ACTIVE);
@@ -63116,108 +61511,26 @@
     const keep = !isCollieNearBottom(sc) ? captureCollieAnchor(sc) : null;
     renderSuper(keep ? { restore: { ...keep, atBottom: false }, once: true, noEnterAnim: true } : { noEnterAnim: true });
   }
-  let _pinnedFallbackOpenSeq = 0;
-  async function openPinnedFallbackTopic(rawTopic, fallbackWorker = "") {
-    const cleanRaw = typeof extractPinnedTopicDisplay === "function" ? extractPinnedTopicDisplay(rawTopic) : rawTopic;
-    const topic = cleanTopicText(cleanRaw);
+  async function openPinnedFallbackTopic(rawTopic) {
+    const topic = cleanTopicText(extractPinnedTopicDisplay(rawTopic));
     if (!topic) return;
-    const mySeq = ++_pinnedFallbackOpenSeq;
-    const targetKey = normalizeTopicKey(topic);
+    const seq = ++tdOpenSeq;
+    const stillCurrent = () => seq === tdOpenSeq;
     const ret = captureNotesReturnTo();
-    // 1) Check local loaded entries (including short stubs or cached windows)
-    const localEntries = allKnownEntries();
-    const localInfo = computeReplyThreads(localEntries);
-    let localRoot = "", localFocus = "";
-    for (const th of (localInfo?.allThreads || localInfo?.threads)?.values() || []) {
-      const tk = th.topicKey || normalizeTopicKey(th.topic) || normalizeTopicKey(th.title);
-      if (tk && tk === targetKey && th.rootId) {
-        localRoot = th.rootId;
-        localFocus = entryKey(th.latest) || th.rootId;
-        break;
-      }
-    }
-    if (!localRoot) {
-      for (let i = localEntries.length - 1; i >= 0; i--) {
-        const e = localEntries[i];
-        if (!e?.id) continue;
-        if (normalizeTopicKey(cleanTopicText(e.topic)) === targetKey) {
-          localFocus = e.id;
-          localRoot = localInfo?.allMsgToRoot?.get(e.id) || e.id;
-          break;
-        }
-      }
-    }
-    if (localRoot) {
-      if (superSearchOpen && typeof closeSuperSearchFn === "function") closeSuperSearchFn(false);
-      DrawerShell.clearNotesOverlay();
-      openThreadDrawer(localRoot, localFocus || localRoot, localFocus || localRoot, { ...(ret ? { returnTo: ret } : {}), _fromFallback: true });
-      return;
-    }
-    // 2) Check matching notebook task file (e.g. standalone/finished task)
-    const nbTasks = Array.isArray(notebookData?.tasks) ? notebookData.tasks : [];
-    const matchedTask = nbTasks.find((tk) => tk && normalizeTopicKey(cleanTopicText(tk.title)) === targetKey);
-    if (matchedTask) {
-      const fp = matchedTask.file_path || (/^(?:~\/|\/)/.test(String(matchedTask.path || "")) ? matchedTask.path : "");
-      if (fp) {
-        if (superSearchOpen && typeof closeSuperSearchFn === "function") closeSuperSearchFn(false);
-        openFromNotebook((r) => openFile(fp, r ? { returnTo: r } : undefined));
-        return;
-      }
-    }
-    // 3) Query backend search by topic to locate out-of-window historical entries/thread
-    let searchData = null;
     try {
-      const res = await authFetch(`/api/super/search?q=${encodeURIComponent(topic)}&limit=20`, {
-        credentials: "same-origin",
-      });
-      if (mySeq !== _pinnedFallbackOpenSeq) return;
-      if (res?.headers?.get) noteBuild(res.headers.get("X-Collie-Web"));
-      if (res && res.status === 401) { showLogin(); return; }
-      if (res && res.ok) searchData = await res.json();
-    } catch {}
-    if (mySeq !== _pinnedFallbackOpenSeq) return;
-    const results = Array.isArray(searchData?.results) ? searchData.results : [];
-    const exactHit = results.find((h) => {
-      if (!h || !h.id) return false;
-      const hk = normalizeTopicKey(cleanTopicText(h.topic || h.title));
-      return !!hk && hk === targetKey;
-    });
-    if (exactHit) {
-      const hitId = String(exactHit.target_id || exactHit.id || "").trim();
-      if (hitId) {
-        await fetchThreadWindowIntoCache(hitId);
-        if (mySeq !== _pinnedFallbackOpenSeq) return;
-        const curEntries = allKnownEntries();
-        const curInfo = computeReplyThreads(curEntries);
-        let resolvedRoot = curInfo?.allMsgToRoot?.get(hitId) || "";
-        if (!resolvedRoot) {
-          for (const th of (curInfo?.allThreads || curInfo?.threads)?.values() || []) {
-            const tk = th.topicKey || normalizeTopicKey(th.topic) || normalizeTopicKey(th.title);
-            if (tk && tk === targetKey && th.rootId) { resolvedRoot = th.rootId; break; }
-          }
-        }
-        if (superSearchOpen && typeof closeSuperSearchFn === "function") closeSuperSearchFn(false);
-        if (resolvedRoot && resolveThread(curInfo, resolvedRoot, hitId)) {
-          DrawerShell.clearNotesOverlay();
-          openThreadDrawer(resolvedRoot, hitId, hitId, { ...(ret ? { returnTo: ret } : {}), _loaded: true, _fromFallback: true });
-          return;
-        }
-        DrawerShell.clearNotesOverlay({ sync: true });
-        clearDrawerReturnStack({ syncHistory: false });
-        jumpToEntry(hitId, { sourceId: exactHit.id, targetId: exactHit.target_id || "" });
-        return;
+      const result = await fetchThreadTopic("topic", topic, stillCurrent);
+      if (!stillCurrent() || !result) return;
+      if (superSearchOpen) closeSuperSearchFn?.(false);
+      DrawerShell.clearNotesOverlay();
+      openThreadDrawer(result.root_id, result.latest_id, result.latest_id, { returnTo: ret, _loaded: true });
+    } catch (err) {
+      if (!stillCurrent()) return;
+      if (superSearchOpen) closeSuperSearchFn?.(false);
+      if (err?.status === 404) {
+        toast(tx("notes.pinnedTopicNotFound", "未找到「{topic}」的历史对话，可点击图钉取消置顶", { topic }), "attn");
+      } else {
+        toast(err.message, "attn");
       }
-    }
-    // 4) No exact historical conversation found: if this row carries an active worker
-    //    for worker.topic, open that worker's read-only detail drawer directly; otherwise
-    //    close any open search overlay and give restrained feedback.
-    if (superSearchOpen && typeof closeSuperSearchFn === "function") closeSuperSearchFn(false);
-    if (fallbackWorker) {
-      openFromNotebook((r) => openWorkerDrawer({ worker: fallbackWorker, title: topic, ...(r ? { returnTo: r } : {}) }));
-      return;
-    }
-    if (typeof toast === "function") {
-      toast(tx("notes.pinnedTopicNotFound", "未找到「{topic}」的历史对话，可点击图钉取消置顶", { topic }), "attn");
     }
   }
   thPopList?.addEventListener("click", (e) => {
@@ -63245,31 +61558,6 @@
       if (typeof syncNotebookScrollEdge === "function") syncNotebookScrollEdge();
       return;
     }
-    const contBtn = e.target.closest("[data-th-continue]");
-    if (contBtn) {
-      e.preventDefault();
-      e.stopPropagation();
-      const rootId = contBtn.dataset.thContinue || "";
-      const focusId = contBtn.dataset.thFocus || rootId;
-      const urgentTone = contBtn.dataset.npUrgency || "";
-      if (rootId) {
-        const ret = captureNotesReturnTo();
-        DrawerShell.clearNotesOverlay();
-        openThreadDrawer(rootId, focusId, focusId, { ...(ret ? { returnTo: ret } : {}), ...(urgentTone ? { urgentTone } : {}) });
-      }
-      return;
-    }
-    const wkSubBtn = e.target.closest("[data-th-worker], [data-th-standalone-worker]");
-    if (wkSubBtn) {
-      e.preventDefault();
-      e.stopPropagation();
-      const worker = wkSubBtn.dataset.thWorker || wkSubBtn.dataset.thStandaloneWorker || "";
-      if (worker) {
-        const { npTitle: taskTitle = "", npNote: taskNote = "", npEntry: entryId = "" } = wkSubBtn.dataset;
-        openFromNotebook((ret) => openWorkerDrawer({ worker, title: taskTitle, note: taskNote, entryId, ...(ret ? { returnTo: ret } : {}) }));
-      }
-      return;
-    }
     const item = e.target.closest("[data-th-pick]");
     if (!item) return;
     e.stopPropagation();
@@ -63277,23 +61565,11 @@
     const rawRowTopic = item.dataset.thTopic || "";
     const rowTopic = cleanTopicText(typeof extractPinnedTopicDisplay === "function" ? extractPinnedTopicDisplay(rawRowTopic) : rawRowTopic);
     if (!rootId) {
-      const fallbackWorker = item.dataset.thWorkerFallback || "";
-      const rawFallback = rawRowTopic || item.querySelector?.(".th-pop-title")?.textContent || "";
-      const fallbackTopic = rowTopic || cleanTopicText(typeof extractPinnedTopicDisplay === "function" ? extractPinnedTopicDisplay(rawFallback) : rawFallback);
-      if (fallbackTopic) openPinnedFallbackTopic(fallbackTopic, fallbackWorker);
-      else if (fallbackWorker) openFromNotebook((ret) => openWorkerDrawer({ worker: fallbackWorker, title: rawFallback, ...(ret ? { returnTo: ret } : {}) }));
+      openPinnedFallbackTopic(rowTopic);
       return;
     }
     const focusId = item.dataset.thFocus || item.dataset.thLatest || rootId || "";
     const urgentTone = item.dataset.thStuck === "1" ? "stuck" : (item.dataset.thPending === "1" ? "attn" : "");
-    const hasTopic = item.dataset.thHasTopic === "1";
-    const mainJump = item.dataset.thMainJump === "1";
-    if ((mainJump || (urgentTone && !hasTopic)) && focusId) {
-      DrawerShell.clearNotesOverlay({ sync: true });
-      clearDrawerReturnStack({ syncHistory: false });
-      jumpToNotebookEntry(focusId, urgentTone);
-      return;
-    }
     const ret = captureNotesReturnTo();
     DrawerShell.clearNotesOverlay();
     openThreadDrawer(rootId, focusId, focusId, { ...(ret ? { returnTo: ret } : {}), ...(urgentTone ? { urgentTone } : {}), ...(rowTopic ? { fallbackTopic: rowTopic } : {}) });
@@ -63365,416 +61641,72 @@
   let tdComposerCtrl = null, tdAutoStickUntil = 0, tdDraftRoot = null;
 
   const escRegex = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const THREAD_IGNORED_WORKERS = new Set(["", ROUTER, "you", "You", "你", "Collie", "collie", "定时", "Timer", "system", "router"]);
   function threadWorkerRank(status, ended) {
     if (ended || status === "gone" || status === "failed") return 4;
     if (status === "blocked" || status === "error") return 0;
     if (status === "working" || status === "starting" || status === "retrying") return 1;
-    if (status === "waiting") return 2;
-    return 3;
+    return status === "waiting" ? 2 : 3;
   }
-  const _cleanTextCache = new Map();
-  function cleanTextForWorkerMatch(raw, role) {
-    let t = String(raw || "");
-    if (!t) return "";
-    const ck = `${role || ""}\0${t}`;
-    const hit = _cleanTextCache.get(ck);
-    if (hit !== undefined) return hit;
-    if (role === "user") {
-      t = splitUserAttachmentBlock(t).body;
-    }
-    const out = t
-      .replace(/```[\s\S]*?```/g, " ")
-      .replace(/\]\([^)\n]+\)/g, "]")
-      .replace(/https?:\/\/\S+/gi, " ");
-    if (_cleanTextCache.size > 4000) _cleanTextCache.clear();
-    _cleanTextCache.set(ck, out);
-    return out;
-  }
-  function workerExplicitTopicKey(w) {
-    if (!w || typeof w.topic !== "string" || !w.topic.trim()) return "";
-    const cleaned = typeof cleanNotebookTitle === "function" ? cleanNotebookTitle(w.topic) : w.topic;
-    return normalizeTopicKey(cleaned) || normalizeTopicKey(w.topic);
-  }
-  let _workerExtractCtxCache = { key: "", ctx: null };
-  let _workerThreadMapCache = { key: "", val: null };
-  function makeWorkerExtractCtx(allEntries) {
-    const entries = allEntries || allKnownEntries();
-    const key = `${entriesFingerprint(entries)}|${workerStateFingerprint()}`;
-    if (_workerExtractCtxCache.ctx && _workerExtractCtxCache.key === key) {
-      return _workerExtractCtxCache.ctx;
-    }
-    // Deduplicate sup.workers by name: prefer active (!ended), then newest created_at.
-    const workerByName = new Map();
-    const workersByThread = new Map();
-    const workersByTopic = new Map();
-    const workersByOriginEntry = new Map();
-    for (const w of sup.workers || []) {
-      const name = typeof w?.name === "string" ? w.name.trim() : "";
-      if (!name || name === ROUTER) continue;
-      const prev = workerByName.get(name);
-      if (!prev) {
-        workerByName.set(name, w);
-      } else {
-        const prevEnded = !!prev.ended, curEnded = !!w.ended;
-        if ((prevEnded && !curEnded) || (prevEnded === curEnded && (+new Date(w.created_at) || 0) >= (+new Date(prev.created_at) || 0))) {
-          workerByName.set(name, w);
-        }
-      }
-    }
-    for (const [name, w] of workerByName.entries()) {
-      if (w.thread) {
-        let list = workersByThread.get(w.thread);
-        if (!list) { list = []; workersByThread.set(w.thread, list); }
-        list.push([name, w]);
-      }
-      const rawTk = normalizeTopicKey(w.topic);
-      const cleanTk = workerExplicitTopicKey(w);
-      for (const tk of (cleanTk && cleanTk !== rawTk ? [rawTk, cleanTk] : (rawTk ? [rawTk] : []))) {
-        let list = workersByTopic.get(tk);
-        if (!list) { list = []; workersByTopic.set(tk, list); }
-        list.push([name, w]);
-      }
-      const orig = typeof w.origin_entry === "string" ? w.origin_entry.trim() : "";
-      if (orig) {
-        let list = workersByOriginEntry.get(orig);
-        if (!list) { list = []; workersByOriginEntry.set(orig, list); }
-        list.push([name, w]);
-      }
-    }
-    const liveAgentByName = new Map();
-    for (const a of state.agents || []) {
-      if (a?.name && a.name !== ROUTER && !liveAgentByName.has(a.name)) liveAgentByName.set(a.name, a);
-    }
-    const histIdx = getHistIndex();
-    const histNames = new Set(histIdx.byName.keys());
-    const latestEventAtByName = new Map();
-    const eventsByReEntry = new Map();
-    const eventsByThread = new Map();
-    for (const ev of entries) {
-      if (!ev || ev.role !== "event") continue;
-      if (ev.ref && ev.ref !== ROUTER && !ev.ref.startsWith("h:") && !isPeerRef(ev.ref)) {
-        const t = +new Date(ev.at) || 0;
-        if (t > (latestEventAtByName.get(ev.ref) || 0)) latestEventAtByName.set(ev.ref, t);
-      }
-      if (ev.re?.entry) {
-        let list = eventsByReEntry.get(ev.re.entry);
-        if (!list) { list = []; eventsByReEntry.set(ev.re.entry, list); }
-        list.push(ev);
-      }
-      if (ev.thread) {
-        let list = eventsByThread.get(ev.thread);
-        if (!list) { list = []; eventsByThread.set(ev.thread, list); }
-        list.push(ev);
-      }
-    }
-    const workerNames = [...workerByName.keys()];
-    const workerNamesKey = workerNames.join("\0");
-    const ctx = {
-      entries, workerByName, workersByThread, workersByTopic, workersByOriginEntry, liveAgentByName, histNames, histByName: histIdx.byName,
-      latestEventAtByName, eventsByReEntry, eventsByThread, workerNames, workerNamesKey,
-      threadWorkersWeak: new WeakMap(),
-      threadWorkersMentionWeak: new WeakMap(),
-    };
-    _workerExtractCtxCache = { key, ctx };
-    return ctx;
-  }
-  function extractThreadWorkers(th, info, allEntries, ctx = null, opts = null) {
-    if (!th) return [];
-    const c = ctx || makeWorkerExtractCtx(allEntries);
-    const includeCrossTopic = !!(opts && opts.includeCrossTopicMentions);
-    const cacheMap = includeCrossTopic ? c.threadWorkersMentionWeak : c.threadWorkersWeak;
-    const cachedList = cacheMap.get(th);
-    if (cachedList) return cachedList;
-    const {
-      entries, workerByName, workersByThread, workersByTopic, workersByOriginEntry, liveAgentByName, histNames, histByName,
-      latestEventAtByName, eventsByReEntry, eventsByThread, workerNames, workerNamesKey,
-    } = c;
-    const byId = info?.byId || new Map(entries.map((e) => [entryKey(e), e]).filter(([k]) => !!k));
-
-    const thTopicKey = th.topicKey || normalizeTopicKey(th.topic);
-    const cleanThTopicKey = normalizeTopicKey(typeof cleanNotebookTitle === "function" ? cleanNotebookTitle(th.topic) : th.topic);
-    const topicKeysToCheck = cleanThTopicKey && cleanThTopicKey !== thTopicKey
-      ? [thTopicKey, cleanThTopicKey].filter(Boolean)
-      : (thTopicKey ? [thTopicKey] : []);
-    const thTopicKeySet = new Set(topicKeysToCheck);
-
-    const found = new Map(); // name -> { lastMentionAt, structured }
-    const record = (rawName, atMs, viaStructured) => {
-      const name = typeof rawName === "string" ? rawName.trim() : "";
-      if (!name || THREAD_IGNORED_WORKERS.has(name) || name.startsWith("h:") || isPeerRef(name)) return;
-      // Iron law: once a worker specifies its own non-empty worker.topic, it may ONLY
-      // belong to a topic row whose topic matches worker.topic (never cross-topic).
-      if (!includeCrossTopic) {
-        const wRec = workerByName.get(name) || liveAgentByName.get(name);
-        const wTk = workerExplicitTopicKey(wRec);
-        if (wTk && !thTopicKeySet.has(wTk)) return;
-      }
-      if (viaStructured) {
-        const known = workerByName.has(name) || liveAgentByName.has(name) || histNames.has(name);
-        if (!known) return;
-      }
-      const prev = found.get(name);
-      const at = atMs || 0;
-      if (!prev) found.set(name, { lastMentionAt: at, structured: !!viaStructured });
-      else {
-        if (at > prev.lastMentionAt) prev.lastMentionAt = at;
-        if (viaStructured) prev.structured = true;
-      }
-    };
-    const recordAction = (act, at) => {
-      if (!act || typeof act !== "object") return;
-      if (Array.isArray(act)) { for (const x of act) recordAction(x, at); return; }
-      record(act.worker, at, true);
-      record(act.ref, at, true);
-      record(act.target, at, true);
-      if (act.name && (!act.type || /spawn|worker|send|agent|report/i.test(String(act.type)))) {
-        record(act.name, at, true);
-      }
-    };
-
-    const nodeIds = new Set();
-    if (th.rootId) nodeIds.add(th.rootId);
-    const textParts = [];
-    for (let i = 0; i < (th.list || []).length; i++) {
-      const m = th.list[i];
-      if (!m) continue;
-      const k = entryKey(m);
-      if (k) nodeIds.add(k);
-      const at = +new Date(m.at) || 0;
-      record(m.worker, at, true);
-      record(m.from, at, true);
-      record(m.ref, at, true);
-      record(m.re?.worker, at, true);
-      recordAction(m.action, at);
-      recordAction(m.actions, at);
-      if (m.re?.entry) {
-        const target = byId.get(m.re.entry);
-        if (target && target.role === "event") {
-          const tat = +new Date(target.at) || at;
-          record(target.ref, tat, true);
-          record(target.worker, tat, true);
-          record(target.from, tat, true);
-        }
-      }
-      const cleaned = cleanTextForWorkerMatch(m.text, m.role);
-      if (cleaned) textParts.push({ text: cleaned, at });
-      if (i === 0 && !th.missingRoot && m.re?.text) {
-        const rq = cleanTextForWorkerMatch(m.re.text, "");
-        if (rq) textParts.push({ text: rq, at });
-      }
-    }
-    if (th.missingRoot?.text) {
-      const mq = cleanTextForWorkerMatch(th.missingRoot.text, "");
-      if (mq) textParts.push({ text: mq, at: 0 });
-    }
-    const recordEv = (ev) => {
-      const at = +new Date(ev.at) || 0;
-      record(ev.ref, at, true);
-      record(ev.worker, at, true);
-      record(ev.from, at, true);
-    };
-    for (let tki = 0; tki < topicKeysToCheck.length; tki++) {
-      const topicWs = workersByTopic.get(topicKeysToCheck[tki]);
-      if (topicWs) {
-        for (let i = 0; i < topicWs.length; i++) {
-          const [name, w] = topicWs[i];
-          record(name, +new Date(w.report_at || w.created_at) || 0, true);
-        }
-      }
-    }
-    for (const nid of nodeIds) {
-      const evs = eventsByReEntry.get(nid);
-      if (evs) for (let i = 0; i < evs.length; i++) recordEv(evs[i]);
-      const ows = workersByOriginEntry.get(nid);
-      if (ows) {
-        for (let i = 0; i < ows.length; i++) {
-          const [name, w] = ows[i];
-          const wTk = workerExplicitTopicKey(w);
-          if (wTk && thTopicKeySet.size && !thTopicKeySet.has(wTk)) continue;
-          record(name, +new Date(w.report_at || w.created_at) || 0, true);
-        }
-      }
-    }
-    if (th.rootId) {
-      const tevs = eventsByThread.get(th.rootId);
-      if (tevs) for (let i = 0; i < tevs.length; i++) recordEv(tevs[i]);
-      const tws = workersByThread.get(th.rootId);
-      if (tws) {
-        for (let i = 0; i < tws.length; i++) {
-          const [name, w] = tws[i];
-          record(name, +new Date(w.report_at || w.created_at) || 0, true);
-        }
-      }
-    }
-    if (textParts.length && workerNames.length) {
-      for (let pi = 0; pi < textParts.length; pi++) {
-        const part = textParts[pi];
-        const hits = matchWorkerNamesInText(part.text, workerNames, workerNamesKey);
-        for (let hi = 0; hi < hits.length; hi++) record(hits[hi], part.at, false);
-      }
-    }
-
+  function extractThreadWorkers(th) {
+    const workers = getWorkerLookup().byName;
+    const agents = getAgentByName();
     const out = [];
-    for (const [name, meta] of found.entries()) {
-      const w = workerByName.get(name) || null;
-      const live = liveAgentByName.get(name) || null;
-      const ended = w ? !!w.ended : !live;
-      const status = ended
-        ? ((w?.status === "failed" || w?.status === "error") ? w.status : "gone")
+    for (const [name, link] of Object.entries(th?.workerLinks || {})) {
+      if (!link.owns) continue;
+      const w = workers.get(name);
+      const live = agents.get(name);
+      const ended = !!w?.ended || (!w && !live);
+      const status = ended ? (w?.status === "failed" || w?.status === "error" ? w.status : "gone")
         : resolveEffectiveWorkerStatus(w, live);
-      const lastError = (status === "error" || status === "retrying") ? effectiveAgentLastError(live, w) : "";
-      const pane = !ended ? (live?.pane_id || w?.pane_id || "") : "";
-      const past = !pane ? ((w ? archiveForWorker(w) : workerHist(name, 0)) || (!w?.session ? histByName.get(name)?.[0]?.h : null) || null) : null;
+      const pane = ended ? "" : (live?.pane_id || w?.pane_id || "");
+      const past = !pane ? (w ? archiveForWorker(w) : workerHist(name, 0)) : null;
       const href = pane ? `#/p/${encodeURIComponent(pane)}` : past ? `#/h/${encodeURIComponent(past.id)}` : "";
-      const kind = live?.kind || w?.kind || past?.kind || "";
-      const lastActive = Math.max(
-        meta.lastMentionAt || 0,
-        +new Date(w?.report_at || 0) || 0,
-        +new Date(w?.created_at || 0) || 0,
-        latestEventAtByName.get(name) || 0,
-        +new Date(past?.ended || 0) || 0,
-      );
       out.push({
-        name,
+        name, ended, status, pane, href, isHist: !pane && !!past,
         label: cleanLabel(w?.label || live?.label || ""),
         task: w?.task || "",
-        status,
-        last_error: lastError,
-        ended,
-        kind,
-        pane,
-        href,
-        isHist: !pane && !!past,
-        rank: threadWorkerRank(status, ended),
-        lastActive,
-        lastMentionAt: meta.lastMentionAt || 0,
-        structured: !!meta.structured,
+        kind: live?.kind || w?.kind || past?.kind || "",
+        last_error: status === "error" || status === "retrying" ? effectiveAgentLastError(live, w) : "",
+        lastActive: Math.max(toValidTs(w?.report_at), toValidTs(w?.created_at), toValidTs(past?.ended)),
       });
     }
-    out.sort((a, b) => {
-      if (a.rank !== b.rank) return a.rank - b.rank;
-      if (b.lastActive !== a.lastActive) return b.lastActive - a.lastActive;
-      return a.name.localeCompare(b.name);
-    });
-    cacheMap.set(th, out);
-    return out;
+    return out.sort((a, b) => threadWorkerRank(a.status, a.ended) - threadWorkerRank(b.status, b.ended)
+      || b.lastActive - a.lastActive || a.name.localeCompare(b.name));
   }
-  function compareWorkerThreadCand(a, b) {
-    if (a.topicMatch !== b.topicMatch) return a.topicMatch ? -1 : 1;
-    if (a.lastMentionAt !== b.lastMentionAt) return b.lastMentionAt - a.lastMentionAt;
-    if (a.structured !== b.structured) return a.structured ? -1 : 1;
-    const aMulti = (a.totalCount || 0) >= 3, bMulti = (b.totalCount || 0) >= 3;
-    if (aMulti !== bMulti) return aMulti ? -1 : 1;
-    if (a.latestAt !== b.latestAt) return b.latestAt - a.latestAt;
-    return String(a.rootId || "").localeCompare(String(b.rootId || ""));
-  }
-  function computeWorkerThreadMap(threadInfo = null, allEntries = null) {
-    const entries = allEntries || allKnownEntries();
-    const srvTopics = Array.isArray(sup?.topics) ? sup.topics : [];
-    if (!entries.length && !srvTopics.length) return new Map();
-    const topicsSig = srvTopics.length ? srvTopics.map((t) => `${t?.root_id || ""}:${t?.total_count || 0}:${t?.latest_id || ""}`).join(",") : "";
-    const cacheKey = `${entriesFingerprint(entries)}|${workerStateFingerprint()}|${topicsSig}`;
-    if (!threadInfo && _workerThreadMapCache.val && _workerThreadMapCache.key === cacheKey) {
-      return _workerThreadMapCache.val;
-    }
+
+  var _workerThreadMapCache;
+  function computeWorkerThreadMap() {
+    const key = topicRenderKey();
+    if (_workerThreadMapCache?.key === key) return _workerThreadMapCache.map;
     const out = new Map();
-    const info = threadInfo || computeReplyThreads(entries);
-    const wCtx = makeWorkerExtractCtx(entries);
-    if (!wCtx.workerByName.size && !wCtx.liveAgentByName.size) {
-      if (!threadInfo) _workerThreadMapCache = { key: cacheKey, val: out };
-      return out;
-    }
-    const byWorker = new Map(); // workerName -> Map<rootId, cand>
-    const addCand = (workerName, cand) => {
-      if (!workerName || !cand?.rootId) return;
-      let m = byWorker.get(workerName);
-      if (!m) { m = new Map(); byWorker.set(workerName, m); }
-      const prev = m.get(cand.rootId);
-      if (!prev || compareWorkerThreadCand(cand, prev) < 0) m.set(cand.rootId, cand);
-    };
-    const seenTopicKeysByWorker = new Map();
-    const noteTopicKey = (workerName, tk) => {
-      if (!workerName || !tk) return;
-      let s = seenTopicKeysByWorker.get(workerName);
-      if (!s) { s = new Set(); seenTopicKeysByWorker.set(workerName, s); }
-      s.add(tk);
-    };
-    for (const th of (info.allThreads || info.threads).values()) {
-      const workers = extractThreadWorkers(th, info, entries, wCtx, { includeCrossTopicMentions: true });
-      if (!workers.length) continue;
-      const latestAt = +new Date(th.latest?.at || 0) || 0;
-      const focusId = entryKey(th.latest) || th.rootId;
-      const thTopicKey = th.topicKey || normalizeTopicKey(th.topic);
-      for (const w of workers) {
-        const wRec = wCtx.workerByName.get(w.name);
-        const wTopicKey = normalizeTopicKey(wRec?.topic);
-        const topicMatch = !!(wTopicKey && thTopicKey === wTopicKey);
-        addCand(w.name, {
-          rootId: th.rootId,
-          focusId,
-          title: th.title || cleanTopicText(th.topic) || "",
-          topic: th.topic || "",
-          list: th.list,
-          lastMentionAt: w.lastMentionAt || latestAt,
-          structured: !!w.structured,
-          topicMatch,
-          totalCount: th.totalCount,
-          latestAt,
-        });
-        if (thTopicKey) noteTopicKey(w.name, thTopicKey);
+    for (const t of [...(sup.topics || []), ...(sup.threads || [])]) {
+      const latestAt = toValidTs(t.latest_at);
+      for (const name of t.workers || []) {
+        const link = t.worker_links?.[name];
+        const cand = {
+          rootId: t.root_id, focusId: link?.entry_id || t.latest_id || t.root_id,
+          title: t.title || t.topic, topic: t.topic || "", list: [],
+          topicMatch: !!link?.topic_match, totalCount: t.total_count, latestAt,
+          lastMentionAt: toValidTs(link?.mention_at) || latestAt, structured: link ? !!link.structured : true,
+        };
+        if (!out.has(name)) out.set(name, []);
+        out.get(name).push(cand);
       }
     }
-    // Also fold in server-indexed older topics outside the loaded entry window.
-    for (let i = 0; i < srvTopics.length; i++) {
-      const st = srvTopics[i];
-      if (!st || !st.root_id) continue;
-      const topicStr = cleanTopicText(st.topic);
-      const totalCount = Math.max(1, Number(st.total_count) || 1);
-      if (!topicStr && totalCount < 2) continue;
-      const stTk = normalizeTopicKey(topicStr);
-      const mappedRoot = (st.latest_id && info?.allMsgToRoot?.get(st.latest_id)) || info?.allMsgToRoot?.get(st.root_id) || "";
-      const rootId = mappedRoot || st.root_id;
-      const latestAt = +new Date(st.latest_at || 0) || 0;
-      const title = topicStr || cleanTopicText(st.title) || tx("drawer.threadTitle", "话题线");
-      const names = new Set();
-      if (Array.isArray(st.workers)) for (const wn of st.workers) if (wn && wn !== ROUTER) names.add(wn);
-      if (stTk) for (const [wn] of (wCtx.workersByTopic.get(stTk) || [])) names.add(wn);
-      if (st.root_id) for (const [wn] of (wCtx.workersByOriginEntry.get(st.root_id) || [])) names.add(wn);
-      const stAllowedTks = new Set([stTk, normalizeTopicKey(typeof cleanNotebookTitle === "function" ? cleanNotebookTitle(st.topic) : st.topic)].filter(Boolean));
-      for (const wn of names) {
-        if (!wCtx.workerByName.has(wn) && !wCtx.liveAgentByName.has(wn)) continue;
-        if (byWorker.get(wn)?.has(rootId)) continue;
-        if (stTk && seenTopicKeysByWorker.get(wn)?.has(stTk)) continue;
-        const wRec = wCtx.workerByName.get(wn) || wCtx.liveAgentByName.get(wn);
-        const wTopicKey = workerExplicitTopicKey(wRec);
-        const topicMatch = !!(wTopicKey && stAllowedTks.has(wTopicKey));
-        addCand(wn, {
-          rootId,
-          focusId: st.latest_id || rootId,
-          title,
-          topic: topicStr,
-          list: [],
-          lastMentionAt: latestAt,
-          structured: true,
-          topicMatch,
-          totalCount,
-          latestAt,
-        });
-        if (stTk) noteTopicKey(wn, stTk);
-      }
+    for (const [name, threads] of out) {
+      threads.sort((a, b) => Number(b.topicMatch) - Number(a.topicMatch)
+        || b.lastMentionAt - a.lastMentionAt || Number(b.structured) - Number(a.structured)
+        || Number(b.totalCount >= 3) - Number(a.totalCount >= 3) || b.latestAt - a.latestAt
+        || a.rootId.localeCompare(b.rootId));
+      out.set(name, { ...threads[0], threads });
     }
-    for (const [wName, candByRoot] of byWorker.entries()) {
-      const threads = [...candByRoot.values()].sort(compareWorkerThreadCand);
-      if (threads.length) out.set(wName, { ...threads[0], threads });
-    }
-    if (!threadInfo) _workerThreadMapCache = { key: cacheKey, val: out };
+    _workerThreadMapCache = { key, map: out };
     return out;
   }
-  function renderThreadWorkers(th, info, allEntries, force = false) {
+  function renderThreadWorkers(th, force = false) {
     if (!tdWorkersEl) return;
     const tdHeadEl = tdDrawer?.querySelector?.(".td-head");
-    const list = extractThreadWorkers(th, info, allEntries);
+    const list = extractThreadWorkers(th);
     if (!list.length) {
       if (!tdWorkersEl.hidden || tdWorkersSig !== "") {
         tdWorkersEl.hidden = true;
@@ -63914,40 +61846,29 @@
     if (opts.scrollOnly) return;
     applyPulse(node);
   }
-  async function fetchThreadWindowIntoCache(targetId) {
-    if (!targetId || entryIdNum(targetId) <= 0) return { added: false, entries: [] };
-    try {
-      const revision = sup.chat_revision;
-      const r = await api(`/api/super/earlier?anchor=${encodeURIComponent(targetId)}&win=${ANCHOR_WIN_HALF}`);
-      if (revision !== sup.chat_revision) return { added: false, entries: [] };
-      const batch = r.entries || [];
-      if (!batch.length) return { added: false, entries: [] };
-      const added = mergeTdEntries(batch);
-      return { added, entries: batch };
-    } catch (e) {
-      toast(e.message, "attn");
-      return { added: false, entries: [] };
-    }
+  var _threadTopicDetail;
+  function activeThreadTopic() {
+    return (_threadTopicDetail?.revision === (sup?.chat_revision || 0)) ? _threadTopicDetail.topic : null;
   }
-  async function ensureThreadRootLoaded(rootId, manual = false) {
-    if (!rootId || tdLoadingRoot || (!canLoadOlder() && !sup.earlier && !anchorWin)) return;
-    if (!manual && tdRootFetchTried.has(rootId)) return;
-    tdRootFetchTried.add(rootId);
+  async function fetchThreadTopic(key, value, stillCurrent = () => true) {
+    if (!value) return null;
+    const revision = sup.chat_revision || 0;
+    const result = await api(`/api/super/topics/view?${key}=${encodeURIComponent(value)}`);
+    if (!stillCurrent() || revision !== (sup.chat_revision || 0) || !result?.topic?.root_id) return null;
+    mergeTdEntries(result.entries);
+    _threadTopicDetail = { revision, topic: result.topic };
+    return result.topic;
+  }
+  async function ensureThreadRootLoaded(rootId, manual = false, latestId = "") {
+    const attempt = rootId + "|" + latestId + "|" + (sup.chat_revision || 0);
+    if (!rootId || tdLoadingRoot || (!manual && tdRootFetchTried.has(attempt))) return;
+    tdRootFetchTried.add(attempt);
     tdLoadingRoot = true;
     syncThreadDrawer();
     try {
-      let guards = 0;
-      const triedIds = new Set();
-      while (activeThreadRoot && guards++ < 6) {
-        const info = computeReplyThreads(allKnownEntries());
-        const th = resolveThread(info, activeThreadRoot, activeThreadAnchor);
-        if (!th || !th.missingRoot) break;
-        const targetId = th.missingRoot.id;
-        if (!targetId || triedIds.has(targetId)) break;
-        triedIds.add(targetId);
-        const res = await fetchThreadWindowIntoCache(targetId);
-        if (!res.added) break;
-      }
+      await fetchThreadTopic("entry", activeThreadAnchor || rootId, () => activeThreadRoot === rootId);
+    } catch (err) {
+      if (manual && err?.status !== 404) toast(err.message, "attn");
     } finally {
       tdLoadingRoot = false;
       if (activeThreadRoot) syncThreadDrawer();
@@ -64282,7 +62203,7 @@
       if (tdLocateRootBtn) {
         tdLocateRootBtn.hidden = !th.root?.id && !th.list[0]?.id;
       }
-      renderThreadWorkers(th, info, allEntries, !!opts.force);
+      renderThreadWorkers(th, !!opts.force);
     }
 
     const pendListNow = activePending();
@@ -64565,6 +62486,9 @@
         requestAnimationFrame(() => { tdBodyEl.scrollTop = tdBodyEl.scrollHeight; });
       }
     }
+    if (prevCount > 0 && th.latest?.id && !info.byId.has(th.latest.id)) {
+      ensureThreadRootLoaded(th.rootId, false, th.latest.id);
+    }
   }
   function syncThreadDrawer(opts = {}) {
     if (!activeThreadRoot) return;
@@ -64578,45 +62502,26 @@
     cancelInitialAnchor();
     const allEntries = allKnownEntries();
     const info = computeReplyThreads(allEntries);
-    let resolved = resolveThread(info, rootId, anchorId || focusMsgId || rootId);
-    if (focusMsgId) {
-      const hasFocus = !!(resolved && resolved.list.some((m) => entryKey(m) === focusMsgId || m.id === focusMsgId));
-      if (!hasFocus) {
-        const focusRoot = info.allMsgToRoot?.get(focusMsgId) || "";
-        if (focusRoot && info.allThreads?.has(focusRoot)) {
-          resolved = info.allThreads.get(focusRoot);
-        }
-      }
-    }
-    if (!resolved) {
-      if (!opts._loaded && (canLoadOlder() || anchorWin || sup.earlier)) {
-        (async () => {
-          const targets = [rootId, focusMsgId, anchorId].filter((x, i, a) => x && entryIdNum(x) > 0 && a.indexOf(x) === i);
-          const covered = [];
-          for (const tid of targets) {
-            const tn = entryIdNum(tid);
-            if (covered.some(([lo, hi]) => tn >= lo && tn <= hi)) continue;
-            if (myOpenSeq !== tdOpenSeq) return;
-            const res = await fetchThreadWindowIntoCache(tid);
-            if (myOpenSeq !== tdOpenSeq) return;
-            if (res.entries.length) {
-              covered.push([entryIdNum(res.entries[0]?.id), entryIdNum(res.entries[res.entries.length - 1]?.id)]);
-            }
-            const curInfo = computeReplyThreads(allKnownEntries());
-            if (resolveThread(curInfo, rootId, anchorId || focusMsgId || rootId)) {
-              openThreadDrawer(rootId, focusMsgId, anchorId, { ...opts, _loaded: true });
-              return;
-            }
-          }
-          if (myOpenSeq === tdOpenSeq && opts.fallbackTopic && !opts._fromFallback) {
-            openPinnedFallbackTopic(opts.fallbackTopic);
-          }
-        })();
-      } else if (opts.fallbackTopic && !opts._fromFallback) {
-        openPinnedFallbackTopic(opts.fallbackTopic);
-      }
+    const targetId = focusMsgId || anchorId || rootId;
+    const focusRoot = info.allMsgToRoot.get(targetId);
+    const focusThread = info.allThreads.get(focusRoot);
+    const resolved = focusThread && !focusThread.localOnly ? focusThread : resolveThread(info, rootId, targetId);
+    const hasTarget = resolved?.list.some((m) => entryKey(m) === targetId);
+    if (!opts._loaded && entryIdNum(targetId) > 0 && (!hasTarget ||
+        (resolved.localOnly && sup.earlier && !sup.entries?.some((e) => e.id === targetId)))) {
+      fetchThreadTopic("entry", targetId, () => myOpenSeq === tdOpenSeq).then((result) => {
+        if (myOpenSeq !== tdOpenSeq) return;
+        if (result) openThreadDrawer(result.root_id, focusMsgId || result.latest_id, anchorId || targetId, { ...opts, _loaded: true });
+        else if (resolved?.list.length) openThreadDrawer(rootId, focusMsgId, anchorId, { ...opts, _loaded: true });
+      }).catch((err) => {
+        if (myOpenSeq !== tdOpenSeq) return;
+        if (resolved?.list.length) openThreadDrawer(rootId, focusMsgId, anchorId, { ...opts, _loaded: true });
+        else if (opts.fallbackTopic) openPinnedFallbackTopic(opts.fallbackTopic);
+        else if (err?.status !== 404) toast(err.message, "attn");
+      });
       return;
     }
+    if (!resolved?.list.length) return;
     const realRoot = resolved.rootId;
     const clearedTopicUnread = markTopicRead(resolved, null, { entries: allEntries, threadInfo: info, skipRender: true });
     const appEl = $("#app");
@@ -64787,24 +62692,8 @@
       };
       tdDrawer._fullRenderTimer = setTimeout(mountNextChunk, desktopMode ? 220 : 290);
     }
-    if (focusMsgId && focusIdx < 0 && !opts._focusLoaded && entryIdNum(focusMsgId) > 0 && (canLoadOlder() || anchorWin || sup.earlier)) {
-      (async () => {
-        const res = await fetchThreadWindowIntoCache(focusMsgId);
-        if (myOpenSeq !== tdOpenSeq || activeThreadRoot !== realRoot) return;
-        const curInfo = computeReplyThreads(allKnownEntries());
-        if (res.added) {
-          const nextRoot = curInfo.allMsgToRoot?.get(focusMsgId) || "";
-          if (nextRoot && nextRoot !== activeThreadRoot && curInfo.allThreads?.has(nextRoot)) {
-            openThreadDrawer(nextRoot, focusMsgId, focusMsgId, { ...opts, _focusLoaded: true, immediate: true });
-            return;
-          }
-          renderThreadDrawer({ focusMsgId, instantFocus: true, urgentTone: opts.urgentTone || "", force: true });
-        }
-        const curTh = resolveThread(curInfo, activeThreadRoot, activeThreadAnchor);
-        if (curTh?.missingRoot && canLoadOlder()) ensureThreadRootLoaded(activeThreadRoot, false);
-      })();
-    } else if (resolved.missingRoot && canLoadOlder()) {
-      ensureThreadRootLoaded(activeThreadRoot, false);
+    if (!opts._loaded && (resolved.missingRoot || resolved.entryIDs?.some((id) => !info.byId.has(id) && !isPendingChatDelete(id)))) {
+      ensureThreadRootLoaded(activeThreadRoot, false, resolved.latest?.id);
     }
   }
   function closeThreadDrawer(opts = {}) {

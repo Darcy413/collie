@@ -1197,7 +1197,7 @@ function createEnv(opts = {}) {
       d3: { state: "processing", since: t0 },
       d4: { state: "missed", reason: "interrupted", since: t0 },
     },
-    topics: [{ root_id: "d1", latest_id: "d4", latest_role: "user", latest_at: t0, topic: "对齐检查", title: "对齐检查", total_count: 4, reply_count: 3, router_busy: true }],
+    topics: [{ root_id: "d1", latest_id: "d4", latest_role: "user", latest_at: t0, topic: "对齐检查", title: "对齐检查", total_count: 4, reply_count: 3, router_busy: true, entry_ids: ["d1", "d2", "d3", "d4"], parent_ids: { d2: "d1", d3: "d2", d4: "d2" } }],
     workers: [], pending: [], pinned: [],
   });
   E.flushRAF();

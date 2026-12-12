@@ -64,7 +64,7 @@ func (sp *Super) snapshotMessagesLocked() (*State, map[string]*Entry) {
 	st := &State{
 		Entries: make([]*Entry, len(sp.st.Entries)), Triggers: make([]*Trigger, len(sp.st.Triggers)),
 		Workers: make(map[string]*Worker, len(sp.st.Workers)), Timers: make([]*Timer, len(sp.st.Timers)),
-		Pinned: slices.Clone(sp.st.Pinned), PinnedTopics: slices.Clone(sp.st.PinnedTopics),
+		Pinned: slices.Clone(sp.st.Pinned), PinnedTopics: slices.Clone(sp.st.PinnedTopics), LastReadEntryID: sp.st.LastReadEntryID,
 		PendingIDs: slices.Clone(sp.st.PendingIDs), Dismissed: maps.Clone(sp.st.Dismissed),
 		offWindowAcks: maps.Clone(sp.st.offWindowAcks),
 	}
@@ -83,7 +83,7 @@ func (sp *Super) snapshotMessagesLocked() (*State, map[string]*Entry) {
 	for name, w := range sp.st.Workers {
 		if w != nil {
 			st.Workers[name] = &Worker{Name: w.Name, Label: w.Label, Topic: w.Topic, OriginEntry: w.OriginEntry,
-				Ended: w.Ended, CreatedAt: w.CreatedAt, Status: w.Status}
+				Ended: w.Ended, Stopped: w.Stopped, Hibernating: w.Hibernating, CreatedAt: w.CreatedAt, Status: w.Status}
 		}
 	}
 	for i, t := range sp.st.Timers {

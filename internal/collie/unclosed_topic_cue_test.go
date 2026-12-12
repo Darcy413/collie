@@ -327,6 +327,7 @@ func TestWebUnclosedTopicCueContracts(t *testing.T) {
 const fs = require("fs");
 const path = require("path");
 const vm = require("vm");
+const topicFixture = require(process.env.COLLIE_TOPIC_TEST_HELPER);
 const assert = require("assert");
 
 const rootDir = process.argv[1];
@@ -539,7 +540,8 @@ async function runSuite(label, appSrc) {
   const idx = appSrc.lastIndexOf(needle);
   assert.ok(idx > 0, label + ": expected IIFE closing");
   const patched = appSrc.slice(0, idx) + hook + appSrc.slice(idx);
-  vm.runInContext(patched, ctx, { filename: label });
+  topicFixture.install(ctx);
+  vm.runInContext(topicFixture.instrument(patched), ctx, { filename: label });
   const T = ctx.window.__collieTest;
 
   const now = Date.now();
@@ -781,7 +783,7 @@ async function runSuite(label, appSrc) {
 })().catch((err) => { console.error(err); process.exit(1); });
 `
 
-	out, err := runNodeScript(t, script, rootDir)
+	out, err := runTopicNodeScript(t, "", script, rootDir)
 	if err != nil {
 		t.Fatalf("node unclosed topic cue contract test failed: %v\n%s", err, strings.TrimSpace(string(out)))
 	}

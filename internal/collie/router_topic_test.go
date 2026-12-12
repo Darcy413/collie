@@ -542,6 +542,7 @@ func TestRouterTopicWebUIContractsJS(t *testing.T) {
 const fs = require("fs");
 const path = require("path");
 const vm = require("vm");
+const topicFixture = require(process.env.COLLIE_TOPIC_TEST_HELPER);
 const assert = require("assert/strict");
 
 const rootDir = process.argv[1];
@@ -901,7 +902,8 @@ function runSuite(label, appSrc) {
   const lastIife = appSrc.lastIndexOf("})();");
   assert.ok(lastIife > 0, label + " should end with IIFE");
   const patched = appSrc.slice(0, lastIife) + hook;
-  vm.runInContext(patched, ctx, { filename: label });
+  topicFixture.install(ctx);
+  vm.runInContext(topicFixture.instrument(patched), ctx, { filename: label });
 
   const T = ctx.__topicTest;
   const now = Date.now();
@@ -1121,7 +1123,7 @@ function runSuite(label, appSrc) {
   });
   T.renderSuper();
   const hrHtml2 = getEl("#super-thread").innerHTML;
-  assert.equal((hrHtml2.match(/class="re"/g) || []).length, 1, label + ": adjacent follow-up hr4 stays silent while hr3 keeps single topic header");
+  assert.equal((hrHtml2.match(/class="re"/g) || []).length, 1, label + ": adjacent follow-up keeps only one topic header " + (hrHtml2.match(/<(?:button|div)[^>]+class="re"[^>]*>/g) || []).join(" "));
   assert.ok(
     hrHtml2.includes('<button type="button" class="re" data-open-thread="hr1" data-focus-msg="hr3" aria-expanded="false" title="插件误报排查">') &&
     hrHtml2.includes('<span class="re-tail" aria-hidden="true">4<svg'),
@@ -1322,7 +1324,7 @@ assert.equal(loadedSnap?.sup?.workers?.[0]?.origin_entry, "e1", "cache.js preser
 
 console.log("OK");
 `
-	out, err := runNodeScript(t, jsTest, root)
+	out, err := runTopicNodeScript(t, "", jsTest, root)
 	if err != nil {
 		t.Fatalf("router topic web UI contract test failed: %v\n%s", err, string(out))
 	}

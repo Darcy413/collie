@@ -1,22 +1,40 @@
 package collie
 
 import (
+	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
 	"reflect"
+	"slices"
 	"sync"
 	"testing"
 	"time"
 )
 
-func uncachedSuperTopics(st *State, now time.Time, cutStart int, pending []PendingItem, processingEntries map[string]bool) []SuperTopicView {
-	fresh := &Super{st: st}
-	return fresh.superTopicsLocked(now, cutStart, pending, processingEntries)
+// projectFixtureTopics captures the same inputs as the HTTP/SSE snapshot.
+func projectFixtureTopics(sp *Super, now time.Time, pending []PendingItem, processing map[string]bool) []SuperTopicView {
+	groups := sp.topicGroups(context.Background(), sp.st, sp.topicRevisionLocked(), indexHistory(sp.st, nil))
+	topics, _ := projectTopics(groups, now, sp.st, pending, processing, topicFixtureActivity(sp.st.Workers), nil)
+	return topics
 }
 
-func makeTopicsCacheFixture(baseNow time.Time) (*Super, int) {
+func topicFixtureActivity(workers map[string]*Worker) map[string]string {
+	activity := map[string]string{}
+	for _, w := range workers {
+		if w != nil && !w.Ended && !w.Stopped && !w.Hibernating {
+			activity[w.Name] = w.Status
+		}
+	}
+	return activity
+}
+
+func makeTopicsCacheFixture(baseNow time.Time) *Super {
 	st := &State{
 		Workers: map[string]*Worker{
 			"wk-alpha": {
@@ -76,214 +94,52 @@ func makeTopicsCacheFixture(baseNow time.Time) (*Super, int) {
 		subs:  map[chan struct{}]bool{},
 		nowFn: func() time.Time { return baseNow },
 	}
-	cutStart := len(st.Entries) - 60 // 20
-	return sp, cutStart
+	return sp
 }
 
 func TestSuperTopicsCacheHitAndInvalidation(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
-	sp, cutStart := makeTopicsCacheFixture(now)
-
-	assertMatchesFresh := func(label string, got []SuperTopicView, curNow time.Time, curCut int, pend []PendingItem, proc map[string]bool) {
-		t.Helper()
-		want := uncachedSuperTopics(sp.st, curNow, curCut, pend, proc)
-		if !reflect.DeepEqual(got, want) {
-			t.Fatalf("%s: cached topics mismatch\ngot:  %+v\nwant: %+v", label, got, want)
-		}
+	sp := makeTopicsCacheFixture(now)
+	first := projectFixtureTopics(sp, now, nil, nil)
+	if sp.topicsCache.builds != 1 || len(first) == 0 {
+		t.Fatalf("first projection: builds=%d topics=%v", sp.topicsCache.builds, first)
 	}
 
-	// 1) Initial miss builds cache; 15 repeated calls hit cache and produce identical JSON.
-	first := sp.superTopicsLocked(now, cutStart, nil, nil)
-	if sp.topicsCache.builds != 1 {
-		t.Fatalf("initial builds = %d, want 1", sp.topicsCache.builds)
-	}
-	assertMatchesFresh("initial", first, now, cutStart, nil, nil)
-	wantJSON, err := json.Marshal(first)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for i := 0; i < 15; i++ {
-		var proc map[string]bool
-		if i%3 == 1 {
-			proc = map[string]bool{}
-		} else if i%3 == 2 {
-			proc = map[string]bool{"e1": false}
-		}
-		got := sp.superTopicsLocked(now, cutStart, nil, proc)
-		if sp.topicsCache.builds != 1 {
-			t.Fatalf("hit iteration %d unexpectedly rebuilt cache (builds=%d)", i, sp.topicsCache.builds)
-		}
-		gotJSON, err := json.Marshal(got)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if string(gotJSON) != string(wantJSON) {
-			t.Fatalf("iteration %d JSON drift:\ngot:  %s\nwant: %s", i, gotJSON, wantJSON)
-		}
-	}
-
-	// 2) Unrelated entry/state mutations must NOT invalidate the topics cache.
-	sp.st.Entries[2].Claps = 7
-	sp.st.Entries[2].Downvoted = true
-	sp.st.Entries[0].SilentAck = true
-	sp.dirtyGen++
-	got := sp.superTopicsLocked(now, cutStart, nil, nil)
-	if sp.topicsCache.builds != 1 {
-		t.Fatalf("unrelated metadata mutation rebuilt cache (builds=%d, want 1)", sp.topicsCache.builds)
-	}
-	assertMatchesFresh("unrelated metadata", got, now, cutStart, nil, nil)
-
-	wantBuilds := uint64(1)
-	expectRebuild := func(label string, curCut int, pend []PendingItem, proc map[string]bool) []SuperTopicView {
-		t.Helper()
-		wantBuilds++
-		res := sp.superTopicsLocked(now, curCut, pend, proc)
-		if sp.topicsCache.builds != wantBuilds {
-			t.Fatalf("%s: builds = %d, want %d (stale cache hit)", label, sp.topicsCache.builds, wantBuilds)
-		}
-		assertMatchesFresh(label, res, now, curCut, pend, proc)
-		return res
-	}
-
-	// 3) Entries length change (append new reply to Beta Work).
-	sp.st.Entries = append(sp.st.Entries, &Entry{
-		ID:     "e81",
-		Role:   "collie",
-		Thread: mainThread,
-		Topic:  "Beta Work",
-		Text:   "Beta follow-up note",
-		At:     now.Add(-30 * time.Second),
-		Re:     &Quote{Entry: "e6", Who: "Collie", Text: "Beta summary posted"},
-	})
-	expectRebuild("entries append", cutStart, nil, nil)
-
-	// 4) Same entries length after head trim + tail append (firstEntryID & lastEntryID shift).
-	sp.st.Entries = append(append([]*Entry(nil), sp.st.Entries[1:]...), &Entry{
-		ID:     "e82",
-		Role:   "user",
-		Thread: mainThread,
-		Text:   "Trim-and-append filler",
-		At:     now.Add(-15 * time.Second),
-	})
-	expectRebuild("entries trim+append same len", cutStart, nil, nil)
-
-	// 5) Entry Topic backbinding via bindEntryTopicLocked (sets sp.dirty=true without changedLocked).
-	if !sp.bindEntryTopicLocked("e7", "Gamma Backbound") {
-		t.Fatal("expected bindEntryTopicLocked(e7) to succeed")
-	}
-	resTopic := expectRebuild("entry topic backbind", cutStart, nil, nil)
-	foundGamma := false
-	for _, tp := range resTopic {
-		if tp.Topic == "Gamma Backbound" {
-			foundGamma = true
-			break
-		}
-	}
-	if !foundGamma {
-		t.Fatalf("backbound topic Gamma Backbound missing after invalidation: %+v", resTopic)
-	}
-
-	// 6) Direct in-place Entry field mutations (Text, InPlace, Ref, Re).
-	sp.st.Entries[len(sp.st.Entries)-1].Text = "Edited filler text"
-	expectRebuild("entry text edit", cutStart, nil, nil)
-
-	for _, e := range sp.st.Entries {
-		if e.ID == "e9" {
-			e.InPlace = true
-			break
-		}
-	}
-	resInPlace := expectRebuild("entry in_place toggle", cutStart, nil, nil)
-	foundInPlace := false
-	for _, tp := range resInPlace {
-		if tp.Topic == "Gamma Backbound" && tp.HasInPlace {
-			foundInPlace = true
-			break
-		}
-	}
-	if !foundInPlace {
-		t.Fatalf("expected HasInPlace=true on Gamma Backbound: %+v", resInPlace)
-	}
-
-	// 7) Worker mutations: status, Ended, Topic, OriginEntry, CreatedAt, add, delete.
+	// The graph survives time, pending, router, pin and cursor changes.
+	sp.st.PinnedTopics = []string{"Alpha Work"}
+	sp.st.LastReadEntryID = "e1"
 	sp.st.Workers["wk-alpha"].Status = "blocked"
-	expectRebuild("worker status change", cutStart, nil, nil)
-
-	sp.st.Workers["wk-alpha"].Ended = true
-	expectRebuild("worker ended toggle", cutStart, nil, nil)
-
-	sp.st.Workers["wk-beta"].Topic = "Gamma Backbound"
-	resWTopic := expectRebuild("worker topic change", cutStart, nil, nil)
-	foundBetaOnGamma := false
-	for _, tp := range resWTopic {
-		if tp.Topic == "Gamma Backbound" {
-			for _, wn := range tp.Workers {
-				if wn == "wk-beta" {
-					foundBetaOnGamma = true
-				}
-			}
-		}
+	next := projectFixtureTopics(sp, now.Add(time.Minute), []PendingItem{{ID: "e3", Kind: "opt"}}, map[string]bool{"e2": true})
+	alpha := next[0]
+	if sp.topicsCache.builds != 1 || alpha.RootID != "e1" || !alpha.Pinned || !alpha.Unread ||
+		!alpha.Stuck || !alpha.RouterBusy || alpha.PendingKind != "opt" || len(alpha.EntryIDs) != 3 {
+		t.Fatalf("live metadata should update on a cache hit: builds=%d alpha=%+v", sp.topicsCache.builds, alpha)
 	}
-	if !foundBetaOnGamma {
-		t.Fatalf("expected wk-beta attached to Gamma Backbound after worker topic change: %+v", resWTopic)
+	if reflect.DeepEqual(first, next) || first[0].Pinned || len(first[0].PendingIDs) != 0 {
+		t.Fatal("previous projection changed after publishing a new one")
 	}
 
-	sp.st.Workers["wk-beta"].OriginEntry = "e7"
-	expectRebuild("worker origin_entry change", cutStart, nil, nil)
-
-	sp.st.Workers["wk-beta"].CreatedAt = now.Add(-5 * time.Minute)
-	expectRebuild("worker created_at change", cutStart, nil, nil)
-
-	sp.st.Workers["wk-new"] = &Worker{
-		Name:        "wk-new",
-		Kind:        "codex",
-		Thread:      mainThread,
-		Status:      "working",
-		Topic:       "Beta Work",
-		OriginEntry: "e4",
-		CreatedAt:   now.Add(-1 * time.Minute),
+	// Backbinding marks the working set dirty without changing chat_revision.
+	if !sp.bindEntryTopicLocked("e7", "Gamma Backbound") {
+		t.Fatal("backbind failed")
 	}
-	expectRebuild("worker added", cutStart, nil, nil)
-
-	delete(sp.st.Workers, "wk-new")
-	expectRebuild("worker deleted", cutStart, nil, nil)
-
-	// 8) Pending input mutations: opt -> check -> later -> empty.
-	pendOpt := []PendingItem{{ID: "e3", Kind: "opt", Options: []string{"Ship", "Hold"}}}
-	resPendOpt := expectRebuild("pending opt added", cutStart, pendOpt, nil)
-	if len(resPendOpt) == 0 || resPendOpt[0].PendingKind != "opt" {
-		t.Fatalf("expected top topic to have pending_kind=opt, got %+v", resPendOpt)
+	_ = projectFixtureTopics(sp, now, nil, nil)
+	if sp.topicsCache.builds != 2 {
+		t.Fatal("backbinding did not invalidate the graph")
 	}
-
-	pendCheck := []PendingItem{{ID: "e3", Kind: "check", Check: true}}
-	resPendCheck := expectRebuild("pending opt->check", cutStart, pendCheck, nil)
-	if len(resPendCheck) == 0 || resPendCheck[0].PendingKind != "check" {
-		t.Fatalf("expected top topic to have pending_kind=check, got %+v", resPendCheck)
+	// Organize and delete publish a new chat revision.
+	sp.st.ChatRevision++
+	sp.st.Entries[0].Topic = "Renamed"
+	got := projectFixtureTopics(sp, now, nil, nil)
+	if sp.topicsCache.builds != 3 || !slices.ContainsFunc(got, func(v SuperTopicView) bool { return v.Topic == "Renamed" }) {
+		t.Fatalf("chat revision did not invalidate the graph: builds=%d", sp.topicsCache.builds)
 	}
-
-	pendLater := []PendingItem{{ID: "e3", Kind: "later"}}
-	expectRebuild("pending check->later", cutStart, pendLater, nil)
-
-	expectRebuild("pending cleared", cutStart, nil, nil)
-
-	// 9) processingEntries mutations: add, change, clear.
-	resBusy := expectRebuild("processingEntries add", cutStart, nil, map[string]bool{"e4": true})
-	foundBusy := false
-	for _, tp := range resBusy {
-		if tp.RootID == "e4" && tp.RouterBusy {
-			foundBusy = true
-			break
-		}
+	sp.st.Entries = sp.st.Entries[1:]
+	_ = projectFixtureTopics(sp, now, nil, nil)
+	if sp.topicsCache.builds != 4 {
+		t.Fatal("working set trim did not invalidate the graph")
 	}
-	if !foundBusy {
-		t.Fatalf("expected e4 topic RouterBusy=true, got %+v", resBusy)
-	}
-	expectRebuild("processingEntries change", cutStart, nil, map[string]bool{"e7": true})
-	expectRebuild("processingEntries clear", cutStart, nil, nil)
-
-	// 10) cutStart mutation.
-	expectRebuild("cutStart change", cutStart-5, nil, nil)
 }
 
 func TestSuperTopicsCache24hBoundaryAndEmptyCache(t *testing.T) {
@@ -319,7 +175,6 @@ func TestSuperTopicsCache24hBoundaryAndEmptyCache(t *testing.T) {
 	}
 	st.Entries = entries
 	sp := &Super{st: st, subs: map[chan struct{}]bool{}}
-	cutStart := len(st.Entries) - 60
 
 	topicNames := func(vs []SuperTopicView) []string {
 		out := make([]string, 0, len(vs))
@@ -330,11 +185,7 @@ func TestSuperTopicsCache24hBoundaryAndEmptyCache(t *testing.T) {
 	}
 	checkStep := func(label string, now time.Time, wantBuilds uint64, wantNames []string) {
 		t.Helper()
-		got := sp.superTopicsLocked(now, cutStart, nil, nil)
-		want := uncachedSuperTopics(sp.st, now, cutStart, nil, nil)
-		if !reflect.DeepEqual(got, want) {
-			t.Fatalf("%s: mismatch vs uncached\ngot:  %+v\nwant: %+v", label, got, want)
-		}
+		got := projectFixtureTopics(sp, now, nil, nil)
 		if sp.topicsCache.builds != wantBuilds {
 			t.Fatalf("%s: builds = %d, want %d", label, sp.topicsCache.builds, wantBuilds)
 		}
@@ -349,19 +200,19 @@ func TestSuperTopicsCache24hBoundaryAndEmptyCache(t *testing.T) {
 	checkStep("exact 24h for A (hit)", t0.Add(24*time.Hour), 1, []string{"Window Topic B", "Window Topic A"})
 
 	// 1ns past A's 24h cutoff -> immediate invalidation, A drops while B stays.
-	checkStep("24h+1ns A expires (miss)", t0.Add(24*time.Hour+time.Nanosecond), 2, []string{"Window Topic B"})
-	checkStep("24h+5m (hit)", t0.Add(24*time.Hour+5*time.Minute), 2, []string{"Window Topic B"})
-	checkStep("exact 24h for B (hit)", t0.Add(24*time.Hour+10*time.Minute), 2, []string{"Window Topic B"})
+	checkStep("24h+1ns A expires (same graph)", t0.Add(24*time.Hour+time.Nanosecond), 1, []string{"Window Topic B"})
+	checkStep("24h+5m (hit)", t0.Add(24*time.Hour+5*time.Minute), 1, []string{"Window Topic B"})
+	checkStep("exact 24h for B (hit)", t0.Add(24*time.Hour+10*time.Minute), 1, []string{"Window Topic B"})
 
 	// 1ns past B's 24h cutoff -> immediate invalidation, empty (nil) result cached.
-	checkStep("24h+10m+1ns B expires (miss)", t0.Add(24*time.Hour+10*time.Minute+time.Nanosecond), 3, []string{})
-	if got := sp.superTopicsLocked(t0.Add(25*time.Hour), cutStart, nil, nil); got != nil || sp.topicsCache.builds != 3 {
-		t.Fatalf("empty cache hit at 25h failed: got=%v builds=%d, want nil / 3", got, sp.topicsCache.builds)
+	checkStep("24h+10m+1ns B expires (same graph)", t0.Add(24*time.Hour+10*time.Minute+time.Nanosecond), 1, []string{})
+	if got := projectFixtureTopics(sp, t0.Add(25*time.Hour), nil, nil); got != nil || sp.topicsCache.builds != 1 {
+		t.Fatalf("empty cache hit at 25h failed: got=%v builds=%d, want nil / 1", got, sp.topicsCache.builds)
 	}
 
 	// Clock rewind across B and then A boundaries -> immediate invalidation each time.
-	checkStep("rewind to 24h+5m (miss)", t0.Add(24*time.Hour+5*time.Minute), 4, []string{"Window Topic B"})
-	checkStep("rewind to 23h (miss)", t0.Add(23*time.Hour), 5, []string{"Window Topic B", "Window Topic A"})
+	checkStep("rewind to 24h+5m (same graph)", t0.Add(24*time.Hour+5*time.Minute), 1, []string{"Window Topic B"})
+	checkStep("rewind to 23h (same graph)", t0.Add(23*time.Hour), 1, []string{"Window Topic B", "Window Topic A"})
 }
 
 func TestSuperStateWithLiveTopicsCacheDeterminismAndRaceFree(t *testing.T) {
@@ -465,51 +316,207 @@ func TestSuperStateWithLiveTopicsCacheDeterminismAndRaceFree(t *testing.T) {
 	wg.Wait()
 }
 
+func TestSuperTopicViewReadsColdSQLiteHistory(t *testing.T) {
+	t.Parallel()
+	env := newTopicPinTestEnv(t)
+	st := env.sp.st
+	now := time.Now()
+	add := func(thread, role, text, topic, parent string) string {
+		e := &Entry{ID: st.nextID("e"), Thread: thread, Role: role, Text: text, Topic: topic, At: now}
+		if parent != "" {
+			e.Re = &Quote{Entry: parent}
+		}
+		st.Entries = append(st.Entries, e)
+		return e.ID
+	}
+	const title = "旧版 SQLite 话题"
+	root := add("", "user", "历史起点", title, "")
+	reply := add(mainThread, "collie", "历史回复", title, root)
+	other := add("worker:private", "collie", "独立会话", title, "")
+	for i := 0; i < 600; i++ {
+		add(mainThread, "user", "后续对话", "", "")
+	}
+	env.sp.dirty = true
+	if err := env.sp.flushErr(); err != nil {
+		t.Fatal(err)
+	}
+	if slices.ContainsFunc(st.Entries, func(e *Entry) bool { return e.ID == root || e.ID == reply }) {
+		t.Fatal("history fixture must be outside the in-memory window")
+	}
+	for _, query := range []string{"entry=" + root, "entry=" + reply, "topic=" + url.QueryEscape(title)} {
+		rec := env.call(http.MethodGet, "/api/super/topics/view?"+query, nil)
+		var got struct {
+			Topic   SuperTopicView `json:"topic"`
+			Entries []*Entry       `json:"entries"`
+		}
+		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &got) != nil {
+			t.Fatalf("read %s: status %d, body %s", query, rec.Code, rec.Body.String())
+		}
+		want := []string{root, reply}
+		if got.Topic.RootID != root || got.Topic.LatestID != reply ||
+			!slices.Equal(got.Topic.EntryIDs, want) || len(got.Entries) != 2 ||
+			got.Entries[0].ID != root || got.Entries[1].ID != reply || got.Topic.ParentIDs[reply] != root {
+			t.Fatalf("read %s: wrong conversation: %s", query, rec.Body.String())
+		}
+	}
+	if rec := env.call(http.MethodGet, "/api/super/topics/view?entry="+other, nil); rec.Code != http.StatusNotFound {
+		t.Fatalf("entry outside main chat: status %d", rec.Code)
+	}
+}
+
+func TestSuperTopicTaskProgressFollowsExactWorkerAndFileEdits(t *testing.T) {
+	t.Parallel()
+	env := newTopicPinTestEnv(t)
+	st := env.sp.st
+	now := time.Now()
+	for _, pair := range []struct{ topic, worker string }{
+		{"索引检查", "wk-index"},
+		{"索引归档", "wk-index-archive"},
+	} {
+		id := st.nextID("e")
+		st.Entries = append(st.Entries, &Entry{ID: id, Thread: mainThread, Role: "user", Text: "检查进展", Topic: pair.topic, At: now})
+		st.Workers[pair.worker] = &Worker{Name: pair.worker, Topic: pair.topic, OriginEntry: id, CreatedAt: now}
+	}
+	dir := filepath.Join(env.sp.memDir(), "tasks")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	task := filepath.Join(dir, "index-task.md")
+	writeTask := func(body string) {
+		t.Helper()
+		if err := os.WriteFile(task, []byte("# 维护记录\nWorker: wk-index-archive\n"+body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	expect := func(done, total int) {
+		t.Helper()
+		rec := env.call(http.MethodGet, "/api/super", nil)
+		var got superView
+		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &got) != nil {
+			t.Fatalf("read snapshot: status %d, body %s", rec.Code, rec.Body.String())
+		}
+		if len(got.Topics) != 2 {
+			t.Fatalf("expected two topic rows: %+v", got.Topics)
+		}
+		for _, row := range got.Topics {
+			if row.Topic == "索引检查" {
+				if row.Progress != nil {
+					t.Fatalf("a similar worker name gained unrelated progress: %+v", row.Progress)
+				}
+				continue
+			}
+			if row.Topic != "索引归档" || row.Progress == nil ||
+				row.Progress.TaskID != "index-task" || row.Progress.Done != done || row.Progress.Total != total {
+				t.Fatalf("expected progress %d/%d in 索引归档: %+v", done, total, row)
+			}
+		}
+	}
+	writeTask("- [x] 完成准备\n- [ ] 验证结果\n")
+	expect(1, 2)
+	writeTask("- [x] 完成准备\n- [x] 验证结果\n- [ ] 记录结果\n")
+	expect(2, 3)
+}
+
 func BenchmarkSuperTopicsLocked(b *testing.B) {
 	baseNow := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 	_, sp, _ := newBenchSuperServer(b, baseNow, 420, 32, 120, false)
-	cutStart := len(sp.st.Entries) - 60
-
-	sp.mu.Lock()
-	pending, entryIdx := sp.pendingWithIndexLocked(baseNow)
-	warm := sp.superTopicsWithIndexLocked(baseNow, cutStart, pending, nil, entryIdx)
-	sp.mu.Unlock()
+	ctx := context.Background()
+	revision := sp.topicRevisionLocked()
+	h := indexHistory(sp.st, nil)
+	warm := sp.topicGroups(ctx, sp.st, revision, h)
 	if len(warm) == 0 {
-		b.Fatal("expected non-empty topics for benchmark fixture")
+		b.Fatal("expected groups for benchmark fixture")
 	}
-
 	b.Run("CacheHit", func(b *testing.B) {
 		b.ReportAllocs()
-		b.ResetTimer()
 		for i := 0; i < b.N; i++ {
-			sp.mu.Lock()
-			got := sp.superTopicsWithIndexLocked(baseNow, cutStart, pending, nil, entryIdx)
-			sp.mu.Unlock()
-			benchSinkInt = len(got)
+			benchSinkInt = len(sp.topicGroups(ctx, sp.st, revision, h))
 		}
 	})
-
-	b.Run("CacheMissWithIndex", func(b *testing.B) {
+	b.Run("CacheMiss", func(b *testing.B) {
 		b.ReportAllocs()
-		b.ResetTimer()
 		for i := 0; i < b.N; i++ {
-			sp.mu.Lock()
-			sp.topicsCache.valid = false
-			got := sp.superTopicsWithIndexLocked(baseNow, cutStart, pending, nil, entryIdx)
-			sp.mu.Unlock()
-			benchSinkInt = len(got)
+			revision.dirty++
+			benchSinkInt = len(sp.topicGroups(ctx, sp.st, revision, h))
 		}
 	})
+}
 
-	b.Run("CacheMissNoIndex", func(b *testing.B) {
-		b.ReportAllocs()
-		b.ResetTimer()
-		for i := 0; i < b.N; i++ {
-			sp.mu.Lock()
-			sp.topicsCache.valid = false
-			got := sp.superTopicsLocked(baseNow, cutStart, pending, nil)
-			sp.mu.Unlock()
-			benchSinkInt = len(got)
+// TestTopicProjectionFixture is run as a child by browser VM tests. Keeping the
+// fixture behind the public projection avoids a second grouping algorithm.
+func TestTopicProjectionFixture(t *testing.T) {
+	if os.Getenv("COLLIE_TOPIC_FIXTURE") != "1" {
+		t.Skip("fixture subprocess")
+	}
+	input := bufio.NewScanner(os.Stdin)
+	input.Buffer(make([]byte, 64*1024), 64*1024*1024)
+	out := json.NewEncoder(os.Stdout)
+	for input.Scan() {
+		var f struct {
+			Entries    []*Entry
+			Workers    []*Worker
+			Pending    *[]PendingItem
+			Pins       []string
+			Timers     []WaitingTimerView
+			Processing map[string]bool
+			Read       string
+			Tasks      []notebookTask
+			NowMillis  int64
 		}
-	})
+		if err := json.Unmarshal(input.Bytes(), &f); err != nil {
+			t.Fatal(err)
+		}
+		now := time.UnixMilli(f.NowMillis)
+		st := &State{Entries: f.Entries, Workers: map[string]*Worker{}, PinnedTopics: f.Pins, LastReadEntryID: f.Read}
+		for _, w := range f.Workers {
+			if w != nil {
+				st.Workers[w.Name] = w
+			}
+		}
+		for _, timer := range f.Timers {
+			st.Timers = append(st.Timers, &Timer{Thread: mainThread, Enabled: true, Topic: timer.Topic, Spec: "in 1h", NextRun: timer.NextRun})
+		}
+		groups := buildTopicGroups(st.Entries, st.Workers)
+		for i := range groups {
+			if groups[i].Topic != "" {
+				continue
+			}
+			// A few fixtures have browser-local synthetic labels. Grouping and
+			// membership still come from Go.
+			if groups[i].Title == "" {
+				groups[i].Title = groups[i].RootID
+			}
+		}
+		var pending []PendingItem
+		if f.Pending == nil {
+			pending, _ = pendingForThread(st, mainThread, now, pendingMaxAge, func(string) *Entry { return nil })
+		} else {
+			pending = *f.Pending
+		}
+		var refs []topicTaskRef
+		for _, task := range f.Tasks {
+			if task.AdHoc || task.Kind == "ad_hoc" || task.ProgressTotal <= 0 {
+				continue
+			}
+			ref := topicTaskRef{topic: normalizeTopicKey(task.Topic), title: normalizeTopicKey(task.Title),
+				entries: []string{task.EntryID}, workers: []string{task.Worker},
+				progress: topicProgress{task.ID, task.ProgressDone, task.ProgressInProgress, task.ProgressTotal}}
+			for _, worker := range task.Workers {
+				ref.workers = append(ref.workers, worker.Name)
+			}
+			refs = append(refs, ref)
+		}
+		progress := (&Super{}).topicTaskProgress(t.Context(), refs, groups, indexHistory(st, nil))
+		topics, threads := projectTopics(groups, now, st, pending, f.Processing, topicFixtureActivity(st.Workers), progress)
+		if err := out.Encode(struct {
+			Topics  []SuperTopicView `json:"topics"`
+			Threads []SuperTopicView `json:"threads"`
+			Pending []PendingItem    `json:"pending"`
+		}{topics, threads, pending}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := input.Err(); err != nil {
+		t.Fatal(err)
+	}
 }

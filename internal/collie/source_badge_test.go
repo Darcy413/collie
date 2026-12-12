@@ -2693,6 +2693,7 @@ func TestSourceBadgeCopyOpenAutoCheckContract(t *testing.T) {
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const vm = require("node:vm");
+const topicFixture = require(process.env.COLLIE_TOPIC_TEST_HELPER);
 
 const i18nSrc = fs.readFileSync("web/i18n.js", "utf8");
 const appSrc = require("./scripts/web-bundle.cjs").readWebAppJS();
@@ -3176,7 +3177,8 @@ const exposed = appSrc.replace(
   "  globalThis.__test = { setSup: (s) => { sup = normSup(s); }, setState: (st) => { localState = st; state = mergedState(); }, setView: (v) => { view = v; }, renderSuper, renderSide, openThreadDrawer, closeThreadDrawer, activePending, isCopyOpenUsed, isPendingCheckOnlyEntry, hasDismissedLocal: (id) => dismissedLocal.has(id), clearLocal: () => { dismissedLocal.clear(); pickedReplyOpts.clear(); _copyOpenUsedList = null; _copyOpenUsedSet = null; storage.clear(); } };\n})();"
 );
 vm.runInNewContext(i18nSrc, ctx, { filename: "web/i18n.js" });
-vm.runInNewContext(exposed, ctx, { filename: "web/app.js" });
+topicFixture.install(ctx);
+vm.runInNewContext(topicFixture.instrument(exposed), ctx, { filename: "web/app.js" });
 const T = ctx.__test;
 
 const flushMicrotasks = async () => { for (let i = 0; i < 6; i++) await Promise.resolve(); };
@@ -3499,7 +3501,7 @@ const flushMicrotasks = async () => { for (let i = 0; i < 6; i++) await Promise.
   process.exit(1);
 });
 `
-	out, err := runNodeTest(t, filepath.Join("..", ".."), script)
+	out, err := runTopicNodeScript(t, filepath.Join("..", ".."), script)
 	if err != nil {
 		t.Fatalf("node copy-open auto-check test failed: %v\n%s", err, out)
 	}

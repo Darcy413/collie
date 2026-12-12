@@ -49,7 +49,7 @@ func TestSuperTopicsMultiTopicWorkerMetadata(t *testing.T) {
 		},
 	}
 
-	topics := sp.superTopicsLocked(now, 6, nil, nil)
+	topics := projectFixtureTopics(sp, now, nil, nil)
 	if len(topics) < 3 {
 		t.Fatalf("expected >=3 windowed-out topics, got %d: %+v", len(topics), topics)
 	}
@@ -89,6 +89,7 @@ func TestWebTopicWorkerNavPlanA(t *testing.T) {
 	script := `
 const fs = require("fs");
 const vm = require("vm");
+const topicFixture = require(process.env.COLLIE_TOPIC_TEST_HELPER);
 const assert = require("assert/strict");
 
 const i18nSrc = fs.readFileSync("web/i18n.js", "utf8");
@@ -556,7 +557,8 @@ function createHarness(bundleName, src) {
     + " getFileNavStack: () => fileNavStack.map((x) => ({ ...x }))"
     + " };\n})();",
   );
-  vm.runInNewContext(instrumented, ctx, { filename: bundleName });
+  topicFixture.install(ctx);
+  vm.runInNewContext(topicFixture.instrument(instrumented), ctx, { filename: bundleName });
   return {
     ctx, T: ctx.__test, I: ctx.CollieI18n, getEl, doc, wdHead, fvClose,
     getFocused: () => focusedEl,
@@ -861,7 +863,7 @@ for (const [bundleName, bundleSrc] of [["web/app.js", webAppSrc], ["docs/demo/ap
 
 console.log("ALL_TOPIC_WORKER_NAV_PLAN_A_TESTS_OK");
 `
-	out, err := runNodeTest(t, filepath.Join("..", ".."), script)
+	out, err := runTopicNodeScript(t, filepath.Join("..", ".."), script)
 	if err != nil {
 		t.Fatalf("topic-worker nav Plan A test failed: %v\n%s", err, out)
 	}

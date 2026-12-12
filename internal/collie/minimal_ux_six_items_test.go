@@ -479,7 +479,7 @@ T.setSup({
   ],
   entries: [],
   topics: [
-    { root_id: "e-mem1", latest_id: "e-mem1", latest_at: tNow, latest_role: "user", topic: "长期语料清洗主线", title: "长期语料清洗主线", total_count: 1 },
+    { root_id: "e-mem1", latest_id: "e-mem1", latest_at: tNow, latest_role: "user", topic: "长期语料清洗主线", title: "长期语料清洗主线", total_count: 1, progress: { task_id: "mem-t1", done: 1, total: 3 } },
   ],
 });
 // Opening and closing wk-read marks it seen -> read-done Collie worker retires immediately on close

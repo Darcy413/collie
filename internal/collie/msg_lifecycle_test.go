@@ -662,6 +662,7 @@ func TestWebMsgPendingStateMicroIndicators(t *testing.T) {
 	script := `
 const fs = require("fs");
 const vm = require("vm");
+const topicFixture = require(process.env.COLLIE_TOPIC_TEST_HELPER);
 const assert = require("assert/strict");
 
 const webBundle = require("./scripts/web-bundle.cjs");
@@ -1101,7 +1102,8 @@ function createEnv() {
   const marker = "  boot();\n})();";
   const expose = "  globalThis.__T = { setView: (v) => { view = v; }, setActiveThread: (r) => { activeThreadRoot = r; }, applyLiveSuper: (s, o) => applyLiveSuper(s, o), renderSuper: (o) => renderSuper(o), renderThreadDrawer: (o) => renderThreadDrawer(o), renderCollieThreadsMenu: (i, e) => renderCollieThreadsMenu(i, e), noteCollieUserScroll: (sc) => noteCollieUserScroll(sc, { checkedProg: true }), getSup: () => sup };\n})();";
   assert.ok(appSrc.includes(marker), "failed to locate final boot() marker");
-  vm.runInContext(appSrc.replace(marker, expose), ctx, { filename: "app.js" });
+  topicFixture.install(ctx);
+  vm.runInContext(topicFixture.instrument(appSrc.replace(marker, expose)), ctx, { filename: "app.js" });
 
   function flushRAF() {
     let guard = 0;
@@ -1667,7 +1669,7 @@ console.log("ALL_MSG_PENDING_STATE_VM_TESTS_OK");
 })().catch((err) => { console.error(err); process.exit(1); });
 `
 
-	out, err := runNodeTest(t, filepath.Join("..", ".."), script)
+	out, err := runTopicNodeScript(t, filepath.Join("..", ".."), script)
 	if err != nil {
 		t.Fatalf("msg pending state VM test failed: %v\n%s", err, string(out))
 	}

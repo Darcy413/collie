@@ -527,55 +527,54 @@ func notebookWorkerActivityTime(wk *Worker) time.Time {
 	return best
 }
 
+type notebookTaskFile struct {
+	path   string
+	base   string
+	stem   string
+	mod    time.Time
+	text   string
+	parsed parsedTaskMarkdown
+}
+
+func readNotebookTaskFiles(memDir string) []notebookTaskFile {
+	if memDir == "" {
+		return nil
+	}
+	tasksDir := filepath.Join(memDir, "tasks")
+	matches, _ := filepath.Glob(filepath.Join(tasksDir, "*.md"))
+	var tasks []notebookTaskFile
+	for _, p := range matches {
+		base := filepath.Base(p)
+		if isTasksIndexName(base) || !pathWithinDir(tasksDir, p) {
+			continue
+		}
+		fi, err := os.Stat(p)
+		if err != nil || fi.IsDir() {
+			continue
+		}
+		b, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		stem, txt := strings.TrimSuffix(base, ".md"), string(b)
+		tasks = append(tasks, notebookTaskFile{p, base, stem, fi.ModTime(), txt, parseTaskMarkdownDetail(stem, txt)})
+	}
+	sort.SliceStable(tasks, func(i, j int) bool { return tasks[i].mod.After(tasks[j].mod) })
+	return tasks
+}
+
 func (s *Server) superNotebook(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 	memDirHint := ""
 	if s.sup != nil {
 		memDirHint = s.sup.memDir()
 	}
-	tasksDir := filepath.Join(memDirHint, "tasks")
 
-	// Read memory/tasks/*.md first so any off-window entry/trigger references
-	// inside task cards can be batch-loaded from SQLite in one snapshot pass.
-	type rawTaskFile struct {
-		path   string
-		base   string
-		stem   string
-		mod    time.Time
-		text   string
-		parsed parsedTaskMarkdown
-	}
-	var rawTasks []rawTaskFile
+	rawTasks := readNotebookTaskFiles(memDirHint)
 	var taskEntryRefs, taskTriggerRefs []string
-	if memDirHint != "" {
-		if matches, _ := filepath.Glob(filepath.Join(tasksDir, "*.md")); len(matches) > 0 {
-			for _, p := range matches {
-				if isTasksIndexName(filepath.Base(p)) || !pathWithinDir(tasksDir, p) {
-					continue
-				}
-				fi, err := os.Stat(p)
-				if err != nil || fi.IsDir() {
-					continue
-				}
-				b, err := os.ReadFile(p)
-				if err != nil {
-					continue
-				}
-				base := filepath.Base(p)
-				stem := strings.TrimSuffix(base, ".md")
-				txt := string(b)
-				parsed := parseTaskMarkdownDetail(stem, txt)
-				taskEntryRefs = append(taskEntryRefs, parsed.EntryRefs...)
-				taskTriggerRefs = append(taskTriggerRefs, parsed.TriggerRefs...)
-				rawTasks = append(rawTasks, rawTaskFile{path: p, base: base, stem: stem, mod: fi.ModTime(), text: txt, parsed: parsed})
-			}
-			sort.Slice(rawTasks, func(i, j int) bool {
-				if !rawTasks[i].mod.Equal(rawTasks[j].mod) {
-					return rawTasks[i].mod.After(rawTasks[j].mod)
-				}
-				return rawTasks[i].path < rawTasks[j].path
-			})
-		}
+	for _, task := range rawTasks {
+		taskEntryRefs = append(taskEntryRefs, task.parsed.EntryRefs...)
+		taskTriggerRefs = append(taskTriggerRefs, task.parsed.TriggerRefs...)
 	}
 
 	entries, pending, workers, timers, pinnedTopics, memDir, history := s.sup.notebookSnapshot(r.Context(), now, taskEntryRefs, taskTriggerRefs)

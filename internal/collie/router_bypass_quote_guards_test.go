@@ -698,6 +698,7 @@ func TestThreadDrawerNotesHandoffColorAndZeroMidGlideReflowJS(t *testing.T) {
 const fs = require("fs");
 const path = require("path");
 const vm = require("vm");
+const topicFixture = require(process.env.COLLIE_TOPIC_TEST_HELPER);
 const assert = require("assert");
 const { readWebAppJS, readWebAppCSS } = require(path.resolve("scripts/web-bundle.cjs"));
 
@@ -867,7 +868,8 @@ ctx.globalThis = ctx;
 ctx.self = ctx;
 vm.createContext(ctx);
 vm.runInContext(i18nSrc, ctx);
-vm.runInContext(src, ctx);
+topicFixture.install(ctx);
+vm.runInContext(topicFixture.instrument(src), ctx);
 ctx.__T.setState({ agents: [], shells: [], machines: [] });
 
 const T = ctx.__T;
@@ -914,7 +916,7 @@ assert.equal(tdDrawer.classList.contains("is-entering"), false, ".is-entering cl
 assert.equal(T.getTdLastCount(), 45, "chunked backfill must mount all 45 messages, got " + T.getTdLastCount());
 console.log("OK: drawer color parity, #notes-pane immediate handoff, <=4 cold slice, pure CSS enter, 45/45 backfill");
 `
-	out, err := runNodeTest(t, root, script)
+	out, err := runTopicNodeScript(t, root, script)
 	if err != nil {
 		t.Fatalf("drawer JS/CSS regression test failed: %v\n%s", err, string(out))
 	}

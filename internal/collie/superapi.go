@@ -30,6 +30,7 @@ func (s *Server) superRoutes(mux *http.ServeMux) {
 	api("GET /api/super/pins", s.superPins)
 	api("POST /api/super/pin", s.superPin)
 	api("GET "+topicListPath, s.superTopicList)
+	api("GET /api/super/topics/view", s.superTopicView)
 	api("POST "+topicOrganizePath, s.superTopicOrganize)
 	api("POST /api/super/topics/pin", s.superTopicPin)
 	api("POST /api/chat/read", s.superMarkRead)
@@ -233,8 +234,10 @@ type superView struct {
 	Pinned []PinnedItem `json:"pinned"`
 	// PinnedTopics: topic titles/keys manually pinned by the human, preserving pin order.
 	PinnedTopics []string `json:"pinned_topics"`
-	// Topics: compact summaries for recent chat:main topics extending before Entries[0].
+	// Topics includes the notebook rows across the entire working set.
 	Topics []SuperTopicView `json:"topics,omitempty"`
+	// Threads carries the remaining conversations for chat and drawer navigation.
+	Threads []SuperTopicView `json:"threads,omitempty"`
 	// WaitingTimers: earliest next_run per topic for active one-shot main-chat timers.
 	WaitingTimers []WaitingTimerView `json:"waiting_timers,omitempty"`
 	// MsgStates maps entry_id -> live lifecycle state (queued | processing | missed)
@@ -508,6 +511,7 @@ func (s *Server) superStateFromLive(ctx context.Context, live map[string]liveAge
 	)
 	now := sp.now()
 	messageState, cachedEntries := sp.snapshotMessagesLocked()
+	topicsRevision := sp.topicRevisionLocked()
 	routerMessages := sp.routerMessageViewLocked()
 	retrying := sp.routerRetrying && v.Router.Alive && !v.Router.Dreaming && !v.Router.Handover && (v.Router.Status == "idle" || v.Router.Status == "done")
 	v.PinnedTopics = sp.pinnedTopicsLocked()
@@ -521,6 +525,7 @@ func (s *Server) superStateFromLive(ctx context.Context, live map[string]liveAge
 	if state != nil {
 		*state = workerStateSnap{lastReadEntryID: sp.st.LastReadEntryID, generation: sp.sseGeneration()}
 	}
+	activity := make(map[string]string, len(sp.st.Workers))
 	activeWorkers := make([]*Worker, 0, len(sp.st.Workers))
 	endedWorkers := make([]*Worker, 0, len(sp.st.Workers))
 	for _, w := range sp.st.Workers {
@@ -528,6 +533,9 @@ func (s *Server) superStateFromLive(ctx context.Context, live map[string]liveAge
 			continue
 		}
 		display, pane := s.workerDisplayLocked(w, workerLive, now)
+		if !w.Ended && !w.Stopped && !w.Hibernating {
+			activity[w.Name] = display.status
+		}
 		if state != nil && pane != "" {
 			state.add(w, display, pane)
 		}
@@ -692,10 +700,10 @@ func (s *Server) superStateFromLive(ctx context.Context, live map[string]liveAge
 	}
 	var processingEntries map[string]bool
 	v.MsgStates, processingEntries = routerMessages.msgStates(messageState, history, v.Router, retrying, now)
-	if start > 0 {
-		v.Topics = sp.superTopicsForState(messageState, now, start, v.Pending, processingEntries, entryIdx)
-	}
 	v.TasksSig = memoryTasksDirSig(sp.memDir())
+	groups := sp.topicGroups(ctx, messageState, topicsRevision, h)
+	progress := sp.topicTaskProgress(ctx, sp.topicTaskRefs(v.TasksSig), groups, h)
+	v.Topics, v.Threads = projectTopics(groups, now, messageState, v.Pending, processingEntries, activity, progress)
 	v.Router.QuotaKind = s.resolveRouterQuotaKind(activeRouterKind, effEngineOverrides)
 	if v.Router.ContextWindow <= 0 {
 		if cfgWin := s.resolveConfiguredRouterWindow(activeRouterKind, v.Router.Model, effEngineOverrides, effAskPermissions).effectiveWindow(); cfgWin > 0 {

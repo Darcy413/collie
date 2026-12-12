@@ -11,6 +11,7 @@ func TestWebMobileExpandAnimFPSContracts(t *testing.T) {
 	script := `
 const fs = require("fs");
 const vm = require("vm");
+const topicFixture = require(process.env.COLLIE_TOPIC_TEST_HELPER);
 const assert = require("assert/strict");
 
 const cssSrc = require("./scripts/web-bundle.cjs").readWebAppCSS();
@@ -254,7 +255,8 @@ const expose = [
   "  };",
   "})();",
 ].join("\n");
-vm.runInNewContext(appSrc.replace(marker, expose), ctx, { filename: "web/app.js" });
+topicFixture.install(ctx);
+vm.runInNewContext(topicFixture.instrument(appSrc.replace(marker, expose)), ctx, { filename: "web/app.js" });
 const T = ctx.__perfTest;
 
 // 2a) Static render classes emitted by mdRender()
@@ -326,7 +328,7 @@ assert.equal(reflowReads.length, 0, "mobile syncNotebookVisibility() must trigge
 assert.equal(ctx.document.body.classList.contains("collie-has-notes"), false, "mobile notebook must not toggle desktop-only body.collie-has-notes");
 trackReflow = false;
 `
-	out, err := runNodeTest(t, filepath.Join("..", ".."), script)
+	out, err := runTopicNodeScript(t, filepath.Join("..", ".."), script)
 	if err != nil {
 		t.Fatalf("mobile expand anim fps test failed: %v\n%s", err, out)
 	}

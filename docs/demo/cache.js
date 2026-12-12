@@ -464,23 +464,39 @@
         : { enabled: rawSup.delegate_decision.enabled !== false };
     }
     if (rawSup.last_read_entry_id) compactSup.last_read_entry_id = String(rawSup.last_read_entry_id);
+    const keptEntryIDs = new Set(entries.map((e) => e.id));
+    const compactTopic = (t) => {
+      const item = { root_id: String(t.root_id), latest_id: String(t.latest_id || t.root_id), total_count: Number(t.total_count) || 1 };
+      if (t.latest_at) item.latest_at = t.latest_at;
+      if (t.latest_role) item.latest_role = String(t.latest_role);
+      if (t.topic) item.topic = clipChars(t.topic, 64);
+      if (t.title) item.title = clipChars(t.title, 64);
+      if (t.preview) item.preview = clipChars(t.preview, 100);
+      if (t.reply_count) item.reply_count = Number(t.reply_count) || 0;
+      if (Array.isArray(t.pending_ids) && t.pending_ids.length) item.pending_ids = t.pending_ids.slice(0, 8).map(String);
+      if (t.pending_kind) item.pending_kind = String(t.pending_kind);
+      if (Array.isArray(t.workers) && t.workers.length) item.workers = t.workers.slice(0, 8).map(String);
+      if (t.has_waiting_timer) item.has_waiting_timer = true;
+      const wtNext = validWaitingTimerTime(t.waiting_timer_next_run);
+      if (wtNext) item.waiting_timer_next_run = wtNext;
+      for (const key of ["pinned", "unread", "router_busy", "stuck", "has_in_place"]) {
+        if (typeof t[key] === "boolean") item[key] = t[key];
+      }
+      for (const key of ["preview_role", "focus_id", "full_title", "branch_count", "progress", "active_workers", "worker_links"]) {
+        if (t[key]) item[key] = t[key];
+      }
+      if (t.missing_root) item.missing_root = { who: t.missing_root.who, text: clipChars(t.missing_root.text, 100) };
+      if (Array.isArray(t.entry_ids)) item.entry_ids = t.entry_ids.filter((id) => keptEntryIDs.has(id));
+      for (const key of ["parent_ids", "worker_reports"]) {
+        if (t[key]) item[key] = Object.fromEntries(Object.entries(t[key]).filter(([id]) => keptEntryIDs.has(id)));
+      }
+      return item;
+    };
     if (Array.isArray(rawSup.topics) && rawSup.topics.length) {
-      compactSup.topics = rawSup.topics.slice(0, 30).filter((t) => t && t.root_id).map((t) => {
-        const item = { root_id: String(t.root_id), latest_id: String(t.latest_id || t.root_id), total_count: Number(t.total_count) || 1 };
-        if (t.latest_at) item.latest_at = t.latest_at;
-        if (t.latest_role) item.latest_role = String(t.latest_role);
-        if (t.topic) item.topic = clipChars(t.topic, 64);
-        if (t.title) item.title = clipChars(t.title, 64);
-        if (t.preview) item.preview = clipChars(t.preview, 100);
-        if (t.reply_count) item.reply_count = Number(t.reply_count) || 0;
-        if (Array.isArray(t.pending_ids) && t.pending_ids.length) item.pending_ids = t.pending_ids.slice(0, 8).map(String);
-        if (t.pending_kind) item.pending_kind = String(t.pending_kind);
-        if (Array.isArray(t.workers) && t.workers.length) item.workers = t.workers.slice(0, 8).map(String);
-        if (t.has_waiting_timer) item.has_waiting_timer = true;
-        const wtNext = validWaitingTimerTime(t.waiting_timer_next_run);
-        if (wtNext) item.waiting_timer_next_run = wtNext;
-        return item;
-      });
+      compactSup.topics = rawSup.topics.filter((t) => t?.root_id).slice(0, 30).map(compactTopic);
+    }
+    if (Array.isArray(rawSup.threads) && rawSup.threads.length) {
+      compactSup.threads = rawSup.threads.filter((t) => t?.root_id && t.entry_ids?.some((id) => keptEntryIDs.has(id))).map(compactTopic);
     }
     if (Object.prototype.hasOwnProperty.call(rawSup, "pinned_topics") && Array.isArray(rawSup.pinned_topics)) {
       const seenTopicPins = new Set();
