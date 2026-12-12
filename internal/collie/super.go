@@ -2403,7 +2403,7 @@ func (sp *Super) activeThreadSubscribers(thread string) []string {
 	return active
 }
 
-func (sp *Super) notebookSnapshot(ctx context.Context, now time.Time, extraEntryIDs, extraTriggerIDs []string) (entries []*Entry, pending []PendingItem, workers []*Worker, timers []*Timer, pinnedTopics []string, memDir string, history messageHistory) {
+func (sp *Super) notebookSnapshot(ctx context.Context, now time.Time, extraEntryIDs, extraTriggerIDs []string, mentionedWorkerNames map[string]struct{}) (entries []*Entry, pending []PendingItem, workers []*Worker, timers []*Timer, pinnedTopics []string, memDir string, history messageHistory) {
 	if sp == nil {
 		return nil, nil, nil, nil, []string{}, "", messageHistory{
 			entry:   func(string) *Entry { return nil },
@@ -2421,16 +2421,31 @@ func (sp *Super) notebookSnapshot(ctx context.Context, now time.Time, extraEntry
 		}
 	}
 	st, cached := sp.snapshotMessagesLocked()
-	workers = make([]*Worker, 0, len(sp.st.Workers))
+	workers = make([]*Worker, 0, 32)
 	for _, wk := range sp.st.Workers {
-		if wk != nil {
-			workers = append(workers, cloneWorker(wk))
+		if wk == nil {
+			continue
 		}
+		if isNotebookInactiveWorker(wk) && mentionedWorkerNames != nil {
+			if _, ok := mentionedWorkerNames[wk.Name]; !ok {
+				continue
+			}
+		}
+		workers = append(workers, cloneWorker(wk))
 	}
 	for _, timer := range sp.st.Timers {
-		if timer != nil {
-			timers = append(timers, cloneTimer(timer))
+		if timer == nil || !timer.Enabled || timer.NextRun.IsZero() {
+			continue
 		}
+		timers = append(timers, &Timer{
+			ID:      timer.ID,
+			Spec:    timer.Spec,
+			Text:    timer.Text,
+			NextRun: timer.NextRun,
+			Target:  timer.Target,
+			Owner:   timer.Owner,
+			Enabled: true,
+		})
 	}
 	pinnedTopics = sp.pinnedTopicsLocked()
 	sp.mu.Unlock()

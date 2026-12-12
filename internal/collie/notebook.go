@@ -91,10 +91,9 @@ var (
 	nbFieldLineRe     = regexp.MustCompile(`^\s*(?:\*{1,2}|_{1,2})?([A-Za-z][A-Za-z0-9 _/-]{0,24}|[\p{Han}]{1,8})(?:\*{1,2}|_{1,2})?\s*[:：]\s*(.*)$`)
 	nbWordBoundRe     = regexp.MustCompile(`[^\p{L}\p{N}_-]+`)
 	nbURLStripRe      = regexp.MustCompile(`https?://\S+`)
-	nbEntryRefRe      = regexp.MustCompile(`^e\d+$`)
-	nbTriggerRefRe    = regexp.MustCompile(`^t\d+$`)
 	nbInlineTopicRe   = regexp.MustCompile("(?i)(?:话题|topic)\\s*(?:[:：]\\s*)?(?:`([^`\\n]+)`|「([^」\\n]+)」|“([^”\\n]+)”|\"([^\"\\n]+)\")")
 	nbInlineZhTopicRe = regexp.MustCompile(`话题\s*[:：]\s*([^，,。；;）)\n]+)`)
+	nbInlineStripper  = strings.NewReplacer("**", "", "__", "", "`", "", "~~", "")
 )
 
 func isIgnoredNotebookArtifact(p string) bool {
@@ -133,8 +132,10 @@ func trimLeadingDecorEmoji(s string) string {
 }
 
 func stripMarkdownInline(s string) string {
-	s = pendingLinkRe.ReplaceAllString(s, "$1")
-	s = strings.NewReplacer("**", "", "__", "", "`", "", "~~", "").Replace(s)
+	if strings.Contains(s, "](") {
+		s = pendingLinkRe.ReplaceAllString(s, "$1")
+	}
+	s = nbInlineStripper.Replace(s)
 	return trimLeadingDecorEmoji(oneLine(s))
 }
 
@@ -174,7 +175,109 @@ type parsedTaskMarkdown struct {
 	ProgressTotal      int
 }
 
+func containsASCIIFold(s, lowerNeedle string) bool {
+	n := len(lowerNeedle)
+	if n == 0 || len(s) < n {
+		return false
+	}
+	for i := 0; i <= len(s)-n; i++ {
+		matched := true
+		for j := 0; j < n; j++ {
+			c := s[i+j]
+			if c >= 'A' && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			if c != lowerNeedle[j] {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			return true
+		}
+	}
+	return false
+}
+
+func isDigitsRef(tok string, prefix byte) bool {
+	if len(tok) < 2 || tok[0] != prefix {
+		return false
+	}
+	for i := 1; i < len(tok); i++ {
+		if tok[i] < '0' || tok[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func isWordTokenRune(r rune) bool {
+	if r < utf8.RuneSelf {
+		return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-'
+	}
+	return unicode.IsLetter(r) || unicode.IsNumber(r)
+}
+
+// forEachWordToken yields each non-empty token separated by nbWordBoundRe
+// ([^\p{L}\p{N}_-]+) without invoking the regexp engine or allocating slices.
+func forEachWordToken(s string, fn func(tok string) bool) {
+	i := 0
+	for i < len(s) {
+		for i < len(s) {
+			b := s[i]
+			if b < utf8.RuneSelf {
+				if isWordTokenRune(rune(b)) {
+					break
+				}
+				i++
+				continue
+			}
+			r, sz := utf8.DecodeRuneInString(s[i:])
+			if isWordTokenRune(r) {
+				break
+			}
+			i += sz
+		}
+		if i >= len(s) {
+			break
+		}
+		start := i
+		for i < len(s) {
+			b := s[i]
+			if b < utf8.RuneSelf {
+				if !isWordTokenRune(rune(b)) {
+					break
+				}
+				i++
+				continue
+			}
+			r, sz := utf8.DecodeRuneInString(s[i:])
+			if !isWordTokenRune(r) {
+				break
+			}
+			i += sz
+		}
+		if !fn(s[start:i]) {
+			return
+		}
+	}
+}
+
+func collectWordTokens(s string, dst map[string]struct{}) {
+	forEachWordToken(s, func(tok string) bool {
+		dst[tok] = struct{}{}
+		return true
+	})
+}
+
+func isNotebookInactiveWorker(wk *Worker) bool {
+	return wk == nil || wk.Ended || wk.Stopped || wk.Status == "gone" || wk.Status == "stopped"
+}
+
 func extractTaskInlineTopic(line string) string {
+	if !strings.Contains(line, "话题") && !containsASCIIFold(line, "topic") {
+		return ""
+	}
 	if m := nbInlineTopicRe.FindStringSubmatch(line); len(m) == 5 {
 		for i := 1; i < len(m); i++ {
 			if tp := cleanTopic(stripMarkdownInline(m[i])); tp != "" {
@@ -227,19 +330,20 @@ func parseTaskMarkdownDetail(stem, raw string) parsedTaskMarkdown {
 		if inFence || trimmed == "" || strings.HasPrefix(trimmed, "---") {
 			continue
 		}
-		refLine := nbURLStripRe.ReplaceAllString(trimmed, " ")
-		for _, tok := range nbWordBoundRe.Split(refLine, -1) {
-			if tok == "" {
-				continue
-			}
-			if nbEntryRefRe.MatchString(tok) && !seenEntryRef[tok] {
+		refLine := trimmed
+		if strings.Contains(trimmed, "http://") || strings.Contains(trimmed, "https://") {
+			refLine = nbURLStripRe.ReplaceAllString(trimmed, " ")
+		}
+		forEachWordToken(refLine, func(tok string) bool {
+			if isDigitsRef(tok, 'e') && !seenEntryRef[tok] {
 				seenEntryRef[tok] = true
 				out.EntryRefs = append(out.EntryRefs, tok)
-			} else if nbTriggerRefRe.MatchString(tok) && !seenTriggerRef[tok] {
+			} else if isDigitsRef(tok, 't') && !seenTriggerRef[tok] {
 				seenTriggerRef[tok] = true
 				out.TriggerRefs = append(out.TriggerRefs, tok)
 			}
-		}
+			return true
+		})
 		if out.TopicHint == "" {
 			if tp := extractTaskInlineTopic(trimmed); tp != "" {
 				out.TopicHint = tp
@@ -260,52 +364,54 @@ func parseTaskMarkdownDetail(stem, raw string) parsedTaskMarkdown {
 		}
 
 		// Track okr.md-compatible checkboxes (- [x] / - [~] / - [/] / - [ ], incl. backtick-wrapped).
-		if cm := okrCheckLineRe.FindStringSubmatch(l); len(cm) == 3 {
-			pendingRank = 0
-			out.ProgressTotal++
-			mark := strings.ToLower(cm[1])
-			itemText := stripMarkdownInline(cm[2])
-			phaseStatus := "todo"
-			switch mark {
-			case "x":
-				out.ProgressDone++
-				phaseStatus = "done"
-			case "~", "/":
-				out.ProgressInProgress++
-				phaseStatus = "doing"
-				if itemText != "" {
-					if sectionRank > 0 {
-						consider(sectionRank, itemText)
-						sectionRank = 0
+		if strings.ContainsRune(l, '[') {
+			if cm := okrCheckLineRe.FindStringSubmatch(l); len(cm) == 3 {
+				pendingRank = 0
+				out.ProgressTotal++
+				mark := strings.ToLower(cm[1])
+				itemText := stripMarkdownInline(cm[2])
+				phaseStatus := "todo"
+				switch mark {
+				case "x":
+					out.ProgressDone++
+					phaseStatus = "done"
+				case "~", "/":
+					out.ProgressInProgress++
+					phaseStatus = "doing"
+					if itemText != "" {
+						if sectionRank > 0 {
+							consider(sectionRank, itemText)
+							sectionRank = 0
+						}
+						if fallbackDoing == "" {
+							fallbackDoing = itemText
+						}
+						if fallbackUnchecked == "" {
+							fallbackUnchecked = itemText
+						}
 					}
-					if fallbackDoing == "" {
-						fallbackDoing = itemText
-					}
-					if fallbackUnchecked == "" {
-						fallbackUnchecked = itemText
+				default:
+					if itemText != "" {
+						if sectionRank > 0 {
+							consider(sectionRank, itemText)
+							sectionRank = 0
+						}
+						if fallbackUnchecked == "" {
+							fallbackUnchecked = itemText
+						}
 					}
 				}
-			default:
-				if itemText != "" {
-					if sectionRank > 0 {
-						consider(sectionRank, itemText)
-						sectionRank = 0
-					}
-					if fallbackUnchecked == "" {
-						fallbackUnchecked = itemText
-					}
+				if itemText != "" && len(out.Phases) < maxNotebookTaskPhases {
+					out.Phases = append(out.Phases, notebookTaskPhase{
+						Text:   clip(itemText, 72),
+						Status: phaseStatus,
+					})
 				}
+				if itemText != "" && fallbackAny == "" {
+					fallbackAny = itemText
+				}
+				continue
 			}
-			if itemText != "" && len(out.Phases) < maxNotebookTaskPhases {
-				out.Phases = append(out.Phases, notebookTaskPhase{
-					Text:   clip(itemText, 72),
-					Status: phaseStatus,
-				})
-			}
-			if itemText != "" && fallbackAny == "" {
-				fallbackAny = itemText
-			}
-			continue
 		}
 
 		// Indented continuation under an empty labeled field like "- **Goal**:\n  1. ..."
@@ -318,32 +424,40 @@ func parseTaskMarkdownDetail(stem, raw string) parsedTaskMarkdown {
 		}
 		pendingRank = 0
 
-		isChecked := nbCheckedLine.MatchString(l)
-		unbulleted := nbCheckPrefix.ReplaceAllString(trimmed, "")
-		if m := nbFieldLineRe.FindStringSubmatch(unbulleted); len(m) == 3 {
-			key, val := m[1], strings.TrimSpace(m[2])
-			if isTaskMetaFieldKey(key) {
-				lowKey := strings.ToLower(strings.TrimSpace(key))
-				if out.TopicHint == "" && (lowKey == "topic" || lowKey == "话题") && val != "" {
-					if cut, _, ok := strings.Cut(val, " · "); ok {
-						val = cut
+		isChecked := strings.ContainsRune(l, '[') && nbCheckedLine.MatchString(l)
+		unbulleted := trimmed
+		if b0 := trimmed[0]; b0 == '-' || b0 == '*' || b0 == '+' || b0 == '>' || (b0 >= '0' && b0 <= '9') || strings.HasPrefix(trimmed, "•") {
+			unbulleted = nbCheckPrefix.ReplaceAllString(trimmed, "")
+		}
+		if strings.ContainsAny(unbulleted, ":：") {
+			if m := nbFieldLineRe.FindStringSubmatch(unbulleted); len(m) == 3 {
+				key, val := m[1], strings.TrimSpace(m[2])
+				if isTaskMetaFieldKey(key) {
+					lowKey := strings.ToLower(strings.TrimSpace(key))
+					if out.TopicHint == "" && (lowKey == "topic" || lowKey == "话题") && val != "" {
+						if cut, _, ok := strings.Cut(val, " · "); ok {
+							val = cut
+						}
+						if tp := cleanTopic(stripMarkdownInline(val)); tp != "" {
+							out.TopicHint = tp
+						}
 					}
-					if tp := cleanTopic(stripMarkdownInline(val)); tp != "" {
-						out.TopicHint = tp
+					continue
+				}
+				if rk := taskFieldRank(key); rk > 0 {
+					if val != "" {
+						consider(rk, val)
+					} else {
+						pendingRank = rk
 					}
+					continue
 				}
-				continue
-			}
-			if rk := taskFieldRank(key); rk > 0 {
-				if val != "" {
-					consider(rk, val)
-				} else {
-					pendingRank = rk
-				}
-				continue
 			}
 		}
 
+		if sectionRank == 0 && fallbackUnchecked != "" && fallbackAny != "" {
+			continue
+		}
 		clean := stripMarkdownInline(unbulleted)
 		if clean == "" {
 			continue
@@ -428,21 +542,19 @@ func peekArtifactTitle(localPath, ext, fallbackName string) string {
 	return fallbackName
 }
 
-func sameLocalDay(a, b time.Time) bool {
-	al, bl := a.Local(), b.Local()
-	return al.Year() == bl.Year() && al.Month() == bl.Month() && al.Day() == bl.Day()
-}
-
 func textMentionsToken(haystack, token string) bool {
 	if haystack == "" || token == "" {
 		return false
 	}
-	for _, part := range nbWordBoundRe.Split(haystack, -1) {
+	found := false
+	forEachWordToken(haystack, func(part string) bool {
 		if part == token {
-			return true
+			found = true
+			return false
 		}
-	}
-	return false
+		return true
+	})
+	return found
 }
 
 // memoryTasksDirSig returns a lightweight fingerprint of memory/tasks/*.md
@@ -572,12 +684,21 @@ func (s *Server) superNotebook(w http.ResponseWriter, r *http.Request) {
 
 	rawTasks := readNotebookTaskFiles(memDirHint)
 	var taskEntryRefs, taskTriggerRefs []string
-	for _, task := range rawTasks {
+	taskTokens := make([]map[string]struct{}, len(rawTasks))
+	allTaskTokens := make(map[string]struct{}, len(rawTasks)*64)
+	for i, task := range rawTasks {
 		taskEntryRefs = append(taskEntryRefs, task.parsed.EntryRefs...)
 		taskTriggerRefs = append(taskTriggerRefs, task.parsed.TriggerRefs...)
+		toks := make(map[string]struct{}, 64)
+		collectWordTokens(task.text, toks)
+		collectWordTokens(task.stem, toks)
+		taskTokens[i] = toks
+		for tok := range toks {
+			allTaskTokens[tok] = struct{}{}
+		}
 	}
 
-	entries, pending, workers, timers, pinnedTopics, memDir, history := s.sup.notebookSnapshot(r.Context(), now, taskEntryRefs, taskTriggerRefs)
+	entries, pending, workers, timers, pinnedTopics, memDir, history := s.sup.notebookSnapshot(r.Context(), now, taskEntryRefs, taskTriggerRefs, allTaskTokens)
 
 	sort.Slice(workers, func(i, j int) bool {
 		if !workers[i].CreatedAt.Equal(workers[j].CreatedAt) {
@@ -594,28 +715,48 @@ func (s *Server) superNotebook(w http.ResponseWriter, r *http.Request) {
 		if wk == nil {
 			continue
 		}
-		if wk.Ended || wk.Stopped || wk.Status == "gone" || wk.Status == "stopped" {
+		if isNotebookInactiveWorker(wk) {
 			inactiveWorkers = append(inactiveWorkers, wk)
 			continue
 		}
 		activeWorkers = append(activeWorkers, wk)
 	}
+	type rankedWorker struct {
+		rank int
+		wk   *Worker
+	}
+	inactiveByName := make(map[string]rankedWorker, len(inactiveWorkers))
+	for idx, wk := range inactiveWorkers {
+		inactiveByName[wk.Name] = rankedWorker{rank: idx, wk: wk}
+	}
 
 	isMainEntry := func(e *Entry) bool {
 		return e != nil && (e.Thread == "" || e.Thread == mainThread)
 	}
+	type resolvedWorkerTopicVal struct {
+		topic string
+		entry string
+	}
+	resolvedWorkerTopics := make(map[string]resolvedWorkerTopicVal, len(workers))
 	resolveWorkerTopic := func(wk *Worker) (string, string) {
 		if wk == nil {
 			return "", ""
 		}
-		orig := strings.TrimSpace(wk.OriginEntry)
-		if tp := cleanTopic(wk.Topic); tp != "" {
-			return tp, orig
+		if cached, ok := resolvedWorkerTopics[wk.Name]; ok {
+			return cached.topic, cached.entry
 		}
-		if orig != "" {
-			if e := history.entry(orig); isMainEntry(e) {
+		res := resolvedWorkerTopicVal{entry: strings.TrimSpace(wk.OriginEntry)}
+		if tp := cleanTopic(wk.Topic); tp != "" {
+			res.topic = tp
+			resolvedWorkerTopics[wk.Name] = res
+			return res.topic, res.entry
+		}
+		if res.entry != "" {
+			if e := history.entry(res.entry); isMainEntry(e) {
 				if tp := history.topic(e); tp != "" {
-					return tp, orig
+					res.topic = tp
+					resolvedWorkerTopics[wk.Name] = res
+					return res.topic, res.entry
 				}
 			}
 		}
@@ -627,19 +768,24 @@ func (s *Server) superNotebook(w http.ResponseWriter, r *http.Request) {
 			if (e.Ref == wk.Name && workerMatchesEvent(wk, e.WorkerID, e.At, history.entry)) ||
 				(e.Re != nil && e.Re.Worker == wk.Name && workerMatchesEvent(wk, e.Re.WorkerID, quotedWorkerEventAt(e.Re, e.At, history.entry), history.entry)) {
 				if tp := history.topic(e); tp != "" {
-					return tp, e.ID
+					res.topic = tp
+					res.entry = e.ID
+					resolvedWorkerTopics[wk.Name] = res
+					return res.topic, res.entry
 				}
 			}
 		}
-		return "", orig
+		resolvedWorkerTopics[wk.Name] = res
+		return res.topic, res.entry
 	}
 
 	// 1. Tasks from memory/tasks/*.md (newest modified first), supplemented with
 	// any live workers not referenced by an open task card.
 	var taskItems []notebookTask
 	coveredWorkers := make(map[string]bool, len(activeWorkers))
-	for _, rf := range rawTasks {
+	for i, rf := range rawTasks {
 		base, stem, parsed := rf.base, rf.stem, rf.parsed
+		rfTokens := taskTokens[i]
 		title, note := parsed.Title, parsed.Note
 		tone := "idle"
 		matchedWorker := ""
@@ -649,7 +795,7 @@ func (s *Server) superNotebook(w http.ResponseWriter, r *http.Request) {
 		var taskWorkers []string
 		var taskWorkerObjs []notebookTaskWorker
 		for _, wk := range activeWorkers {
-			if textMentionsToken(rf.text, wk.Name) || textMentionsToken(stem, wk.Name) {
+			if _, ok := rfTokens[wk.Name]; ok {
 				if wkTp := cleanTopic(wk.Topic); wkTp != "" && parsed.TopicHint != "" && topicsConflict(wkTp, parsed.TopicHint) {
 					continue
 				}
@@ -723,12 +869,9 @@ func (s *Server) superNotebook(w http.ResponseWriter, r *http.Request) {
 		// referenced entries/triggers without ever marking stopped workers active.
 		histWkTopic, histWkEntry := "", ""
 		var histWkAt time.Time
-		for _, wk := range inactiveWorkers {
-			if !textMentionsToken(rf.text, wk.Name) && !textMentionsToken(stem, wk.Name) {
-				continue
-			}
+		considerInactive := func(wk *Worker) {
 			if wkTp := cleanTopic(wk.Topic); wkTp != "" && parsed.TopicHint != "" && topicsConflict(wkTp, parsed.TopicHint) {
-				continue
+				return
 			}
 			tp, orig := resolveWorkerTopic(wk)
 			at := notebookWorkerActivityTime(wk)
@@ -739,6 +882,26 @@ func (s *Server) superNotebook(w http.ResponseWriter, r *http.Request) {
 			} else if histWkTopic == "" && histWkEntry == "" && orig != "" {
 				histWkEntry = orig
 				histWkAt = at
+			}
+		}
+		if len(inactiveWorkers) <= len(rfTokens) {
+			for _, wk := range inactiveWorkers {
+				if _, ok := rfTokens[wk.Name]; ok {
+					considerInactive(wk)
+				}
+			}
+		} else {
+			var matched []rankedWorker
+			for tok := range rfTokens {
+				if rw, ok := inactiveByName[tok]; ok {
+					matched = append(matched, rw)
+				}
+			}
+			if len(matched) > 1 {
+				sort.Slice(matched, func(a, b int) bool { return matched[a].rank < matched[b].rank })
+			}
+			for _, rw := range matched {
+				considerInactive(rw.wk)
 			}
 		}
 
@@ -962,9 +1125,14 @@ func (s *Server) superNotebook(w http.ResponseWriter, r *http.Request) {
 	}
 
 	const maxNotebookArtifacts = 20
+	nowY, nowM, nowD := now.Local().Date()
 	for i := len(entries) - 1; i >= 0 && len(artifacts) < maxNotebookArtifacts; i-- {
 		e := entries[i]
-		if e == nil || (e.Thread != "" && e.Thread != mainThread) || e.At.IsZero() || !sameLocalDay(e.At, now) {
+		if e == nil || (e.Thread != "" && e.Thread != mainThread) || e.At.IsZero() {
+			continue
+		}
+		ey, em, ed := e.At.Local().Date()
+		if ey != nowY || em != nowM || ed != nowD {
 			continue
 		}
 		if e.Role != "collie" && !(e.Role == "event" && e.Tone == "done") {
@@ -979,13 +1147,15 @@ func (s *Server) superNotebook(w http.ResponseWriter, r *http.Request) {
 		if len(artifacts) >= maxNotebookArtifacts {
 			break
 		}
-		for _, m := range nbFilePathRe.FindAllStringSubmatch(e.Text, -1) {
-			if len(m) < 2 {
-				continue
-			}
-			addArtifact(m[1], e)
-			if len(artifacts) >= maxNotebookArtifacts {
-				break
+		if strings.Contains(e.Text, "/") && strings.Contains(e.Text, ".") {
+			for _, m := range nbFilePathRe.FindAllStringSubmatch(e.Text, -1) {
+				if len(m) < 2 {
+					continue
+				}
+				addArtifact(m[1], e)
+				if len(artifacts) >= maxNotebookArtifacts {
+					break
+				}
 			}
 		}
 	}
