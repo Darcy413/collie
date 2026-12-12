@@ -4,7 +4,9 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -20,8 +22,10 @@ type routerAckMockHerdr struct {
 	mu       sync.Mutex
 	pane     workerErrMockPane
 	session  string
+	notReady bool
 	columns  int
 	prompts  []struct{ target, text string }
+	pastes   []struct{ pane, text string }
 	sentKeys []struct {
 		pane string
 		keys []string
@@ -79,6 +83,7 @@ func (m *routerAckMockHerdr) handle(method string, params map[string]any) (any, 
 	case "agent.list":
 		p := m.pane
 		sess := m.session
+		ready := !m.notReady
 		m.mu.Unlock()
 		ag := map[string]any{
 			"name":              p.name,
@@ -87,7 +92,7 @@ func (m *routerAckMockHerdr) handle(method string, params map[string]any) (any, 
 			"agent":             p.kind,
 			"agent_status":      p.status,
 			"cwd":               p.cwd,
-			"interactive_ready": true,
+			"interactive_ready": ready,
 		}
 		if sess != "" {
 			ag["session"] = map[string]any{"kind": "id", "value": sess}
@@ -127,6 +132,12 @@ func (m *routerAckMockHerdr) handle(method string, params map[string]any) (any, 
 		if err != nil {
 			return nil, err
 		}
+		return map[string]any{"ok": true}, nil
+	case "pane.send_text":
+		m.pastes = append(m.pastes, struct{ pane, text string }{
+			pane: stringVal(params["pane_id"]), text: stringVal(params["text"]),
+		})
+		m.mu.Unlock()
 		return map[string]any{"ok": true}, nil
 	case "pane.send_keys":
 		pane, _ := params["pane_id"].(string)
@@ -555,6 +566,159 @@ func TestRouterDeliveryAck_ExhaustedRetriesRequeueAndAlert(t *testing.T) {
 	}
 	if !foundAlert {
 		t.Fatalf("expected explicit error event in chat:main after retries exhausted, got entries=%+v", entries)
+	}
+}
+
+func TestRouterDeliveryAck_ExhaustedRestoredBatchReleasesDelivery(t *testing.T) {
+	ctx := t.Context()
+	_, sp, mock, transcript := newRouterAckTestEnv(t, "claude", "idle", "❯ \n  ? for shortcuts", true)
+	sp.st.Settings.AskPermissions = true
+	now := time.Now().Add(-time.Minute)
+	sp.nowFn = func() time.Time { return now }
+	appendRouterUserLog(t, transcript, "Previous turn", now.Add(-time.Minute))
+	a := liveAgent{Pane: mock.pane.paneID, Kind: "claude", Session: mock.session, Status: "idle", Ready: true}
+	first := sp.Ingest("chat", mainThread, "you", "unconfirmed message", "", routerName, "")
+	sp.deliverWithLive(ctx, routerName, []*Trigger{first}, &a, false)
+	if len(sp.routerPendingAck) != 1 {
+		t.Fatal("first delivery must be awaiting acknowledgment")
+	}
+	sp.routerPendingAck[0].Attempts = maxRouterDeliveryRetries
+
+	// Herdr consumes the next batch, but its response is lost. The hot restart
+	// restores both this in-flight attempt and the earlier pending ACK.
+	recovered := sp.Ingest("worker", mainThread, "worker", "report accepted before restart", "", routerName, "")
+	mock.mu.Lock()
+	mock.promptErr = io.ErrUnexpectedEOF
+	mock.mu.Unlock()
+	sp.deliverWithLive(ctx, routerName, []*Trigger{recovered}, &a, false)
+	if sp.routerInterruptedDelivery == nil || recovered.Status != "queued" || mock.promptCount() != 2 {
+		t.Fatal("second delivery must have an uncertain transport outcome")
+	}
+	appendRouterUserLog(t, transcript, mock.promptTexts()[1], now)
+	mock.mu.Lock()
+	mock.promptErr = nil
+	mock.mu.Unlock()
+	sp.mu.Lock()
+	turn := sp.hubRestartCheckpointLocked(version).Turn
+	turn.hotRestart = true
+	sp.routerRestoredTurn = &turn
+	sp.mu.Unlock()
+
+	now = now.Add(10 * time.Second)
+	sp.tickRouter(ctx)
+	if len(sp.routerPendingAck) != 0 || first.Status != "queued" || recovered.Status != "delivered" {
+		t.Fatalf("after recovery: acks=%d first=%s recovered=%s", len(sp.routerPendingAck), first.Status, recovered.Status)
+	}
+	if sp.routerDeliveryBlockedLocked() || !sp.routerAskedAt.IsZero() {
+		t.Error("exhausting the last restored ACK left the Router blocked")
+	}
+
+	followup := sp.Ingest("worker", mainThread, "worker", "report after recovery", "", routerName, "")
+	sp.tickRouter(ctx)
+	if followup.Status != "delivered" || first.Status != "delivered" || mock.promptCount() != 3 {
+		t.Fatalf("after next tick: followup=%s first=%s prompts=%d", followup.Status, first.Status, mock.promptCount())
+	}
+	if !sp.isRouterTriggerHandledLocked(recovered.ID) {
+		t.Fatal("the recovered, consumed report must settle as handled")
+	}
+}
+
+func TestRequestHandoverPreservesWorkerReportAwaitingAck(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	_, sp, mock, transcript := newRouterAckTestEnv(t, "claude", "idle", "❯ \n  ? for shortcuts", true)
+	sp.st.Settings.AskPermissions = true
+	now := time.Now().Add(-time.Minute)
+	sp.nowFn = func() time.Time { return now }
+	a := liveAgent{Pane: mock.pane.paneID, Kind: "claude", Session: mock.session, Status: "idle", Ready: true}
+	worker := &Worker{Name: "worker", Thread: mainThread, Status: workerStatusIdle}
+	sp.st.Workers[worker.Name] = worker
+	if err := sp.Report(worker.Name, "report crossing the handover boundary"); err != nil {
+		t.Fatal(err)
+	}
+	report := sp.st.Triggers[len(sp.st.Triggers)-1]
+
+	promptInFlight := make(chan struct{})
+	releasePrompt := make(chan struct{})
+	release := sync.OnceFunc(func() { close(releasePrompt) })
+	mock.onPrompt = func(n int, _, _ string) {
+		if n == 1 {
+			close(promptInFlight)
+			<-releasePrompt
+		}
+	}
+	delivered := make(chan struct{})
+	go func() {
+		defer close(delivered)
+		sp.deliverWithLive(ctx, routerName, []*Trigger{report}, &a, false)
+	}()
+	defer func() {
+		release()
+		<-delivered
+	}()
+	select {
+	case <-promptInFlight:
+	case <-ctx.Done():
+		t.Fatal("the report did not reach Herdr")
+	}
+	if _, err := sp.RequestHandover(ctx); !errors.Is(err, ErrHandoverRouterBusy) {
+		t.Errorf("handover during a delivery RPC: got %v, want router busy", err)
+	}
+	release()
+	<-delivered
+	if report.Status != "delivered" || len(sp.routerPendingAck) != 1 {
+		t.Fatalf("report after delivery: status=%s acks=%d", report.Status, len(sp.routerPendingAck))
+	}
+	if _, err := sp.RequestHandover(ctx); !errors.Is(err, ErrHandoverRouterBusy) {
+		t.Errorf("handover before consumption ACK: got %v, want router busy", err)
+	}
+	if sp.handover != nil || len(sp.routerPendingAck) != 1 || sp.isRouterTriggerHandledLocked(report.ID) {
+		t.Fatal("handover changed the state of an unconfirmed report")
+	}
+
+	appendRouterUserLog(t, transcript, mock.promptTexts()[0], now)
+	sp.tickRouter(ctx)
+	if _, err := sp.RequestHandover(ctx); err != nil {
+		t.Fatalf("handover after the report is consumed: %v", err)
+	}
+	if !sp.isRouterTriggerHandledLocked(report.ID) || mock.promptCount() != 2 {
+		t.Fatal("consumed report must be handled once before handover")
+	}
+}
+
+func TestNativeCodexStaleRouterDispatchAndAck(t *testing.T) {
+	overrideDreamTestTimings(t)
+	promptPasteEnterDelay = 0
+	ctx := t.Context()
+	srv, sp, mock, _ := newRouterAckTestEnv(t, "codex", "working", "› \n  ? for shortcuts", false)
+	t.Setenv("CODEX_HOME", filepath.Join(sp.dir, ".codex"))
+	srv.engineLookup = engineTestLookup("codex")
+	sp.st.Settings.AskPermissions = true
+	mock.notReady = true
+	mock.promptErr = &HerdrError{Code: "agent_blocked", Message: "agent is working"}
+	now := time.Now()
+	sp.nowFn = func() time.Time { return now }
+	report := sp.Ingest("worker", mainThread, "worker", "native Codex report", "", routerName, "")
+	sp.tickRouter(ctx)
+	now = now.Add(routerStaleObserveWindow)
+	sp.tickRouter(ctx)
+	now = now.Add(max(routerStaleScreenSettle, routerStaleReadInterval))
+	sp.tickRouter(ctx)
+	if report.Status != "delivered" || len(mock.pastes) != 1 || mock.enterCount() != 1 || len(sp.routerPendingAck) != 1 {
+		t.Fatalf("stale Codex did not consume a direct prompt: status=%s pastes=%d enters=%d acks=%d",
+			report.Status, len(mock.pastes), mock.enterCount(), len(sp.routerPendingAck))
+	}
+
+	// Herdr continues to report interactive_ready=false after the turn. The
+	// idle composer and the Router's reply are enough to resolve the ACK.
+	mock.setStatusScreen("idle", "› \n  ? for shortcuts")
+	now = now.Add(time.Second)
+	sp.mu.Lock()
+	sp.addEntryLocked("collie", mainThread, "Consumed the report.", "", "").At = now
+	sp.mu.Unlock()
+	sp.tickRouter(ctx)
+	if len(sp.routerPendingAck) != 0 || mock.promptCount() != 1 {
+		t.Fatalf("native Codex idle ACK: acks=%d prompts=%d", len(sp.routerPendingAck), mock.promptCount())
 	}
 }
 

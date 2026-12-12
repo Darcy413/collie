@@ -522,13 +522,12 @@ func (sp *Super) maybeExecutePendingEngineSwitch(ctx context.Context, live map[s
 	a, alive := live[routerName]
 	sp.mu.Lock()
 	ps := sp.pendingEngineSwitch
-	if ps == nil || sp.handoverBusyLocked() || sp.dream != nil || sp.isHubUpdatingLocked() || sp.hasReadyPendingUpdateLocked() ||
-		sp.routerLaunching || sp.routerRetrying || len(sp.routerPendingAck) > 0 || len(sp.routerDelivering) > 0 || sp.routerInterruptedDelivery != nil || sp.routerNudgeInFlight != nil {
+	if ps == nil || sp.hubUpdating || sp.hasReadyPendingUpdateLocked() || sp.routerHandoverBlockedLocked() {
 		sp.mu.Unlock()
 		return false
 	}
 	routerDown := !alive || isRouterDeadStatus(a.Status)
-	routerIdle := alive && (a.Status == "idle" || a.Status == "done")
+	routerIdle := routerAtIdleBoundary(a.Status, sp.routerStaleForPaneLocked(a))
 	if !routerDown && (!routerIdle || !sp.routerAskedAt.IsZero()) {
 		sp.mu.Unlock()
 		return false
@@ -714,25 +713,11 @@ func (sp *Super) applyRouterEngineSwitchWithOptions(webKind, rawModel, rawEffort
 // delivering the memory-flush prompt, so a caller can decide whether a
 // handover can start before mutating persisted settings.
 func (sp *Super) handoverPreflight(ctx context.Context) error {
-	live, _ := sp.liveAgents(ctx)
+	live, _, _ := sp.routerTickSnapshot(ctx)
 	a, alive := live[routerName]
 	sp.mu.Lock()
-	switch {
-	case sp.handoverBusyLocked(), sp.dream != nil:
-		sp.mu.Unlock()
-		return ErrHandoverInProgress
-	case sp.isHubUpdatingLocked():
-		sp.mu.Unlock()
-		return ErrHandoverHubUpdating
-	}
-	sp.mu.Unlock()
-	if !alive || isRouterDeadStatus(a.Status) {
-		return ErrHandoverRouterDown
-	}
-	if a.Status != "idle" && a.Status != "done" {
-		return ErrHandoverRouterBusy
-	}
-	return nil
+	defer sp.mu.Unlock()
+	return sp.handoverGuardLocked(a, alive)
 }
 
 // writeHandoverError maps RequestHandover sentinel errors to the shared

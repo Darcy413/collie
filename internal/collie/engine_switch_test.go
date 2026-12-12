@@ -1264,3 +1264,68 @@ func TestSuperSwitchRouterEngineBusyQueueLifecycle(t *testing.T) {
 
 	waitRouterFilesSettled(t, sp.dir)
 }
+
+func TestQueuedEngineSwitchDrainsStaleRouterWithoutLosingReports(t *testing.T) {
+	overrideDreamTestTimings(t)
+	promptPasteEnterDelay = 0
+	ctx := t.Context()
+	srv, sp, mock, _ := newRouterAckTestEnv(t, "claude", "working", "· Thinking…", false)
+	t.Setenv("CODEX_HOME", filepath.Join(sp.dir, ".codex"))
+	srv.token = "handover-test-tok"
+	srv.engineLookup = engineTestLookup("claude", "codex")
+	sp.st.Settings.AskPermissions = true
+	mock.promptErr = &HerdrError{Code: "agent_blocked", Message: "agent is working"}
+	now := time.Now()
+	sp.nowFn = func() time.Time { return now }
+	worker := &Worker{Name: "worker", Thread: mainThread, Status: workerStatusIdle}
+	sp.st.Workers[worker.Name] = worker
+	if err := sp.Report(worker.Name, "report before engine switch"); err != nil {
+		t.Fatal(err)
+	}
+	before := sp.st.Triggers[len(sp.st.Triggers)-1]
+	rec := engineSwitchRequest(t, srv, http.MethodPost, "/api/super/router/engine", `{"kind":"codex","confirm":true}`)
+	if rec.Code != http.StatusAccepted || decodeEngineBody(t, rec)["queued"] != true {
+		t.Fatalf("busy switch request: got %d %s, want queued", rec.Code, rec.Body.String())
+	}
+	sp.tickRouter(ctx)
+	if sp.pendingEngineSwitch == nil || sp.handover != nil || mock.promptCount() != 0 || before.Status != "queued" {
+		t.Fatal("a genuinely busy router must keep the switch and worker report queued")
+	}
+
+	mock.setStatusScreen("working", "❯ \n  ? for shortcuts")
+	now = now.Add(routerStaleObserveWindow)
+	sp.tickRouter(ctx)
+	now = now.Add(max(routerStaleScreenSettle, routerStaleReadInterval))
+	sp.tickRouter(ctx)
+	if sp.pendingEngineSwitch != nil || sp.handover == nil || sp.st.Settings.RouterKind != "codex" {
+		t.Fatalf("stale router did not start the switch: stale=%v pending=%+v handover=%+v kind=%q",
+			sp.routerStaleWorking, sp.pendingEngineSwitch, sp.handover, sp.st.Settings.RouterKind)
+	}
+	if len(mock.pastes) != 1 || mock.enterCount() != 1 || mock.pastes[0].pane != mock.pane.paneID ||
+		!strings.Contains(mock.pastes[0].text, "[collie] Handover.") || before.Status != "queued" {
+		t.Fatal("the old pane must receive only the handover prompt while the report stays queued")
+	}
+	if err := sp.Report(worker.Name, "report during handover"); err != nil {
+		t.Fatal(err)
+	}
+	during := sp.st.Triggers[len(sp.st.Triggers)-1]
+	sp.tickRouter(ctx)
+	if before.Status != "queued" || during.Status != "queued" || mock.promptCount() != 1 {
+		t.Fatal("reports must stay queued while the old pane is handing over")
+	}
+
+	// Herdr exposes a new canonical pane after relaunch. Router reconciliation
+	// must clear the old marker and deliver the queued reports to this pane.
+	mock.mu.Lock()
+	mock.pane.paneID, mock.pane.wsID, mock.pane.kind, mock.pane.status = "r2:p1", "r2", "codex", "idle"
+	mock.pane.screen, mock.promptErr = "› \n  ? for shortcuts", nil
+	mock.mu.Unlock()
+	sp.tickRouter(ctx)
+	if sp.handover != nil || before.Status != "delivered" || during.Status != "delivered" || mock.promptCount() != 2 {
+		t.Fatalf("after switch: handover=%+v reports=%s/%s prompts=%d", sp.handover, before.Status, during.Status, mock.promptCount())
+	}
+	prompt := mock.prompts[1]
+	if prompt.target != "r2:p1" || strings.Count(prompt.text, "#"+before.ID+" ·") != 1 || strings.Count(prompt.text, "#"+during.ID+" ·") != 1 {
+		t.Fatalf("new engine did not receive each report once: %+v", prompt)
+	}
+}

@@ -82,8 +82,7 @@ func (sp *Super) isCustomCodexTarget(target string, a liveAgent) bool {
 	return false
 }
 
-// agentReadyForAckLocked reports whether a live agent pane is ready for
-// post-delivery consumption ACK verification. Caller holds sp.mu.
+// agentReadyForAckLocked is the lock-only readiness check for worker ACKs.
 func (sp *Super) agentReadyForAckLocked(target string, a liveAgent) bool {
 	if a.Kind == "" || a.Status == "blocked" || a.LaunchPending {
 		return false
@@ -116,7 +115,7 @@ func (sp *Super) agentReadyForAckLocked(target string, a liveAgent) bool {
 // agent_status=idle|done with interactive_ready=false; once the detection
 // screen is verified free of dialogs, auth walls, and boot banners, delivery
 // proceeds reliably without stalling on interactive_ready.
-func (sp *Super) agentReadyForDelivery(ctx context.Context, target string, a liveAgent) bool {
+func (sp *Super) agentReadyForDelivery(ctx context.Context, target string, a liveAgent, stale bool) bool {
 	if a.Kind == "" || a.Status == "blocked" || a.LaunchPending {
 		return false
 	}
@@ -141,7 +140,7 @@ func (sp *Super) agentReadyForDelivery(ctx context.Context, target string, a liv
 			return true
 		}
 	}
-	if a.Status != "idle" && a.Status != "done" {
+	if !routerAtIdleBoundary(a.Status, stale) {
 		return false
 	}
 	// Check live detection screen when Herdr leaves interactive_ready=false so
@@ -180,7 +179,7 @@ func (sp *Super) agentReadyForDelivery(ctx context.Context, target string, a liv
 	if isCustom || a.Status == "done" {
 		return true
 	}
-	// Native built-in Codex still in "idle" with interactive_ready=false:
+	// Native Codex idle (including stale "working") with interactive_ready=false:
 	// require positive screen confirmation of the live interactive composer.
 	return hasScreen && screenLooksCodexReady(screen)
 }
@@ -1029,7 +1028,7 @@ func (sp *Super) deliverToSnapshot(ctx context.Context, target string, list []*T
 			}
 			routerSession = live.Session
 			wasMidTurn = (live.Status == "working" || sp.routerNudgeGraceActiveLocked()) && !routerStale
-			freshRouterTurnBoundary = !wasMidTurn && (live.Status == "idle" || live.Status == "done" || routerStale)
+			freshRouterTurnBoundary = !wasMidTurn && routerAtIdleBoundary(live.Status, routerStale)
 		}
 		routerKind = normalizeRouterLiveKind(routerKind)
 	} else {

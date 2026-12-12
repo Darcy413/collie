@@ -1631,14 +1631,14 @@ func (sp *Super) dispatchRouterTick(parent, ctx context.Context, live map[string
 		return
 	}
 	a, alive := live[routerName]
-	if sp.hasPendingEngineSwitch() && (!alive || isRouterDeadStatus(a.Status) || a.Status == "idle" || a.Status == "done" || stale) {
+	if sp.hasPendingEngineSwitch() && (!alive || isRouterDeadStatus(a.Status) || routerAtIdleBoundary(a.Status, stale)) {
 		return
 	}
 	if !alive {
 		sp.ensureRouter(ctx)
 		return
 	}
-	if !sp.agentReadyForDelivery(ctx, routerName, a) {
+	if !sp.agentReadyForDelivery(ctx, routerName, a, stale) {
 		return
 	}
 	sp.mu.Lock()
@@ -1674,7 +1674,7 @@ func (sp *Super) dispatchWorkerTick(parent, ctx context.Context, target string, 
 	if ref.generation != 0 && ((ref.paneID != "" && ref.paneID != a.Pane) || !sp.activeWorkerRefCurrent(ref)) {
 		return
 	}
-	if sp.agentReadyForDelivery(ctx, target, a) && ctx.Err() == nil {
+	if sp.agentReadyForDelivery(ctx, target, a, false) && ctx.Err() == nil {
 		// A prompt may already have been accepted when the transport fails.
 		// Reserve the normal prompt timeout once ready, independent of probes.
 		sp.deliverToSnapshot(parent, target, list, &a, false, ref)
@@ -1682,7 +1682,7 @@ func (sp *Super) dispatchWorkerTick(parent, ctx context.Context, target string, 
 }
 
 func (sp *Super) finalizeRouterTick(ctx context.Context, live map[string]liveAgent, plan *tickPlan, routerStale bool, now time.Time) {
-	if a, ok := live[routerName]; ok && (a.Status == "done" || a.Status == "idle" || routerStale) {
+	if a, ok := live[routerName]; ok && routerAtIdleBoundary(a.Status, routerStale) {
 		sp.routerSettled(ctx, a.Pane)
 	}
 	hasRouterDeliveries := len(plan.deliveries[routerName]) > 0

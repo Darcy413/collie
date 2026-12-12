@@ -349,18 +349,39 @@ func (sp *Super) handoverBusyLocked() bool {
 	return sp.handover != nil || sp.handoverStarting
 }
 
+func (sp *Super) routerHandoverBlockedLocked() bool {
+	return sp.routerDeliveryBlockedLocked() || len(sp.routerPendingAck) > 0 || sp.routerLaunching || sp.routerRetrying
+}
+
+func (sp *Super) routerStaleForPaneLocked(a liveAgent) bool {
+	return a.Status == "working" && a.Pane != "" && sp.routerStaleWorking && sp.routerWorkingPane == a.Pane
+}
+
+func (sp *Super) handoverGuardLocked(a liveAgent, alive bool) error {
+	switch {
+	case sp.handoverBusyLocked(), sp.dream != nil:
+		return ErrHandoverInProgress
+	case sp.hubUpdating:
+		return ErrHandoverHubUpdating
+	case !alive || isRouterDeadStatus(a.Status):
+		return ErrHandoverRouterDown
+	case sp.routerHandoverBlockedLocked() || !routerAtIdleBoundary(a.Status, sp.routerStaleForPaneLocked(a)):
+		return ErrHandoverRouterBusy
+	}
+	return nil
+}
+
 // Reserve the in-memory handover before its first side effect and release
 // the reservation only after the caller has saved the active marker.
-func (sp *Super) sendHandoverPrompt(ctx context.Context, usage ctxUsage) (func(), error) {
+func (sp *Super) sendHandoverPrompt(ctx context.Context, a liveAgent, usage ctxUsage) (func(), error) {
 	sp.mu.Lock()
-	if sp.handoverBusyLocked() || sp.dream != nil {
+	// A delivery can start after the live snapshot. Check its reservation and
+	// ACK queue under the same lock that reserves the handover.
+	if err := sp.handoverGuardLocked(a, true); err != nil {
 		sp.mu.Unlock()
-		return nil, ErrHandoverInProgress
+		return nil, err
 	}
-	if sp.hubUpdating {
-		sp.mu.Unlock()
-		return nil, ErrHandoverHubUpdating
-	}
+	stale := sp.routerStaleForPaneLocked(a)
 	sp.handoverStarting = true
 	sp.mu.Unlock()
 	release := func() {
@@ -369,11 +390,24 @@ func (sp *Super) sendHandoverPrompt(ctx context.Context, usage ctxUsage) (func()
 		sp.notifyPendingUpdateWakeLocked()
 		sp.mu.Unlock()
 	}
+	if !sp.agentReadyForDelivery(ctx, routerName, a, stale) {
+		release()
+		return nil, ErrHandoverRouterBusy
+	}
 	if err := sp.writeRouterFiles(); err != nil {
 		log.Printf("router files: %v", err)
 	}
-	if err := sp.s.herdr.Prompt(ctx, routerName, sp.handoverPrompt(usage)); err != nil {
+	prompt := sp.handoverPrompt(usage)
+	err := sp.s.herdr.Prompt(ctx, firstNonEmpty(a.Pane, routerName), prompt)
+	if stale && isAgentBlockedWorkingErr(err) {
+		err = sp.s.herdr.PromptPaneDirect(ctx, a.Pane, prompt)
+	}
+	if err != nil {
 		release()
+		var he *HerdrError
+		if errors.As(err, &he) && (he.Code == "agent_blocked" || he.Code == "agent_not_ready") {
+			return nil, ErrHandoverRouterBusy
+		}
 		return nil, err
 	}
 	return release, nil
@@ -529,7 +563,7 @@ func (sp *Super) checkHandoverAt(ctx context.Context, live map[string]liveAgent,
 	if pending && !paused && !hubUpdating && idle && !queued && asked.IsZero() && !pendingAck && !launching && !retrying && !nudgeInFlight && !typing &&
 		(retryAfter.IsZero() || !now.Before(retryAfter)) && sp.s != nil && sp.s.herdr != nil {
 		if sess != "" {
-			release, err := sp.sendHandoverPrompt(ctx, u)
+			release, err := sp.sendHandoverPrompt(ctx, a, u)
 			if err != nil {
 				log.Printf("pending auto-handover prompt: %v", err)
 				sp.mu.Lock()
@@ -566,7 +600,7 @@ func (sp *Super) checkHandoverAt(ctx context.Context, live map[string]liveAgent,
 	if !rotate || paused || hubUpdating || !idle || queued || !asked.IsZero() || nudgeInFlight || (!launched.IsZero() && now.Sub(launched) < 5*time.Minute) || sess == "" {
 		return
 	}
-	release, err := sp.sendHandoverPrompt(ctx, u)
+	release, err := sp.sendHandoverPrompt(ctx, a, u)
 	if err != nil {
 		log.Printf("handover prompt: %v", err)
 		return
@@ -896,55 +930,42 @@ func isRouterDeadStatus(status string) bool {
 	}
 }
 
+func routerAtIdleBoundary(status string, stale bool) bool {
+	return status == "idle" || status == "done" || (status == "working" && stale)
+}
+
 // RequestHandover starts a memory handover at the human's explicit request,
 // bypassing the automatic rotate threshold and the launch/queue timing guards.
-// The router must be alive and idle/done; no handover, dream or hub update
-// may already be in flight. It returns the measured context percentage.
+// The router must be at an idle boundary with no outstanding deliveries.
+// It returns the measured context percentage.
 func (sp *Super) RequestHandover(ctx context.Context) (int, error) {
 	live, _, _ := sp.routerTickSnapshot(ctx)
 	a, alive := live[routerName]
 	sp.mu.Lock()
-	switch {
-	case sp.handoverBusyLocked(), sp.dream != nil:
-		sp.mu.Unlock()
-		return 0, ErrHandoverInProgress
-	case sp.isHubUpdatingLocked():
-		sp.mu.Unlock()
-		return 0, ErrHandoverHubUpdating
-	}
+	err := sp.handoverGuardLocked(a, alive)
 	sp.mu.Unlock()
-	if !alive || isRouterDeadStatus(a.Status) {
-		return 0, ErrHandoverRouterDown
-	}
-	if a.Status != "idle" && a.Status != "done" {
-		return 0, ErrHandoverRouterBusy
+	if err != nil {
+		return 0, err
 	}
 	win := sp.resolveRouterWindow(ctx, a, sp.now())
 	u, sess := sp.routerContextUsageWithSpec(a, win)
 	kind := normalizeRouterLiveKind(a.Kind)
-	release, err := sp.sendHandoverPrompt(ctx, u)
+	release, err := sp.sendHandoverPrompt(ctx, a, u)
 	if err != nil {
 		log.Printf("manual handover prompt: %v", err)
 		return 0, fmt.Errorf("deliver handover prompt: %w", err)
 	}
 	defer release()
-	hNew := &handover{at: time.Now(), kind: kind, session: sess, pane: a.Pane, pct: u.Pct()}
+	hNew := &handover{at: sp.now(), kind: kind, session: sess, pane: a.Pane, pct: u.Pct()}
 	sp.mu.Lock()
 	sp.handover = hNew
-	// The old router was verified idle/done and has accepted handover: mark its
+	// The old router was verified idle and has accepted handover: mark its
 	// already-delivered turn triggers handled and clear active turn state so
 	// finishHandover -> RestartRouter never re-queues or re-delivers them.
 	if len(sp.routerTurnTriggers) > 0 {
 		sp.markRouterTriggersHandledLocked(sp.routerTurnTriggers, sp.now())
 	}
-	sp.routerAskedAt = time.Time{}
-	sp.routerAskedChat = false
-	sp.routerTurnTriggers = nil
-	sp.routerTurnDeliverAfter = nil
-	sp.routerTurnPane = ""
-	sp.routerTurnSession = ""
-	sp.routerTurnPreUserCnt = 0
-	sp.routerPendingAck = nil
+	sp.clearRouterActiveTurnLocked()
 	sp.clearActiveTurnCheckpointLocked()
 	sp.addSilentEntryLocked("event", mainThread, fmt.Sprintf("Collie 的上下文用了 %d%%，正在把要记住的事写进记忆，马上换一个新会话", u.Pct()), "", "info")
 	sp.mu.Unlock()

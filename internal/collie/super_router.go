@@ -233,9 +233,7 @@ func (sp *Super) handleRouterAuthWall(ctx context.Context, pane, kind string, wa
 	log.Printf("router stopped on underlying %s CLI sign-in wall (waiting=%v, rule=%s)", kind, wall.Waiting, firstNonEmpty(wall.Rule, classifyCLIAuthRule(wall.Reason)))
 }
 
-// resetRouterTurnStateLocked clears ephemeral per-session turn and stale-working
-// tracking whenever the router session is closed, rotated, or freshly launched.
-func (sp *Super) resetRouterTurnStateLocked() {
+func (sp *Super) clearRouterActiveTurnLocked() {
 	sp.routerAskedAt = time.Time{}
 	sp.routerAskedChat = false
 	sp.routerTurnTriggers = nil
@@ -244,6 +242,12 @@ func (sp *Super) resetRouterTurnStateLocked() {
 	sp.routerTurnPane = ""
 	sp.routerTurnSession = ""
 	sp.routerTurnPreUserCnt = 0
+}
+
+// resetRouterTurnStateLocked clears ephemeral per-session turn and stale-working
+// tracking whenever the router session is closed, rotated, or freshly launched.
+func (sp *Super) resetRouterTurnStateLocked() {
+	sp.clearRouterActiveTurnLocked()
 	sp.routerPendingAck = nil
 	sp.routerNudged = false
 	sp.routerNudgeInFlight = nil
@@ -1314,7 +1318,7 @@ func (sp *Super) routerSettled(ctx context.Context, pane string) {
 	sp.mu.Lock()
 	asked := sp.routerAskedAt
 	// Escape from the watchdog can briefly make an interrupted turn look idle.
-	if asked.IsZero() || time.Since(asked) < 4*time.Second || len(sp.routerPendingAck) > 0 || sp.routerInterruptedDelivery != nil || sp.routerNudgeInFlight != nil || sp.hubUpdating {
+	if asked.IsZero() || time.Since(asked) < 4*time.Second || len(sp.routerPendingAck) > 0 || sp.routerInterruptedDelivery != nil || sp.routerNudgeInFlight != nil || sp.handoverBusyLocked() || sp.hubUpdating {
 		sp.mu.Unlock()
 		return
 	}
@@ -2498,7 +2502,7 @@ func (sp *Super) verifyRouterPendingAck(ctx context.Context, live map[string]liv
 		return false
 	}
 	a, alive := live[routerName]
-	if !alive || !sp.agentReadyForAckLocked(routerName, a) {
+	if !alive {
 		sp.mu.Unlock()
 		return false
 	}
@@ -2509,6 +2513,9 @@ func (sp *Super) verifyRouterPendingAck(ctx context.Context, live map[string]liv
 	sp.hubDeliveries++
 	sp.mu.Unlock()
 	defer sp.finishHubDelivery()
+	if !sp.agentReadyForDelivery(ctx, routerName, a, routerStale) {
+		return false
+	}
 
 	pane := firstNonEmpty(a.Pane, pending[0].PaneID)
 	kind := normalizeRouterLiveKind(firstNonEmpty(a.Kind, pending[0].Kind, effKind))
@@ -2570,7 +2577,7 @@ func (sp *Super) verifyRouterPendingAck(ctx context.Context, live map[string]liv
 	}
 
 	routerWorking := a.Status == "working" && !routerStale
-	routerIdle := a.Status == "idle" || a.Status == "done" || routerStale
+	routerIdle := routerAtIdleBoundary(a.Status, routerStale)
 
 	var due *pendingRouterDelivery
 	sp.mu.Lock()
@@ -2748,15 +2755,11 @@ func (sp *Super) verifyRouterPendingAck(ctx context.Context, live map[string]liv
 		}
 		sp.routerTurnTriggers = rem
 	}
-	if len(sp.routerPendingAck) == 0 {
-		sp.routerAskedAt = time.Time{}
-		sp.routerAskedChat = false
-		sp.routerTurnTriggers = nil
-		sp.routerTurnDeliverAfter = nil
-		sp.routerTurnPane = ""
-		sp.routerTurnSession = ""
-		sp.routerTurnPreUserCnt = 0
+	if len(sp.routerPendingAck) == 0 && len(sp.routerTurnTriggers) == 0 {
+		sp.clearRouterActiveTurnLocked()
 	}
+	// A consumed batch can share this turn with the requeued batch. Keep its
+	// turn open so routerSettled records the outcome and releases recovery.
 	sp.saveActiveTurnCheckpointLocked()
 	log.Printf("router delivery requeued: triggers=%v requeued=%d pane=%s mid_turn=%v attempts=%d elapsed=%s",
 		due.TriggerIDs, requeued, checkPane, due.WasMidTurn, due.Attempts, now.Sub(due.DeliveredAt).Round(time.Millisecond))
