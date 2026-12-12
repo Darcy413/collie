@@ -50,9 +50,12 @@ for (const [name, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCs
   const geometryRules = [...src.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
     .filter(([, , body]) => /(?:padding(?:-bottom|-block(?:-end)?)?|--super-tail-clearance)\s*:/.test(body));
   assert.ok(geometryRules.some(([, sel, body]) => sel.includes("#v-collie > .viewer.chatbg")
-    && /--super-tail-clearance\s*:\s*48px\b/.test(body)
+    && /--super-tail-clearance\s*:\s*10px\b/.test(body)
     && /padding-block-end\s*:\s*var\(--super-tail-clearance\)/.test(body)),
-  name + ": main conversation has an explicit 48px tail clearance");
+  name + ": main conversation has a compact 10px tail clearance");
+  assert.ok(geometryRules.some(([, sel, body]) => sel.includes("#v-collie > .viewer.chatbg > #super-thread:not(:has(+ .working-row:not([hidden])))")
+    && /padding-bottom\s*:\s*10px\b/.test(body)),
+  name + ": idle main conversation tightens #super-thread padding-bottom to 10px");
   assert.ok(!geometryRules.some(([, sel]) => sel.includes("#super-thread") && sel.includes(".super-jump")),
     name + ": mounting or hiding the jump button cannot change transcript padding");
 }

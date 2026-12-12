@@ -24,14 +24,14 @@
 #v-collie > .viewer.chatbg {
   overflow-anchor: none;
 }
-/* Leave room for the floating jump button throughout the conversation. */
+/* Compact tail clearance kept independent of #super-jump so jump-button visibility never shifts scroll geometry. */
 #v-collie > .viewer.chatbg:has(> #super-thread > :is(.say, .mine, .event)) {
-  --super-tail-clearance: 48px;
+  --super-tail-clearance: 10px;
   padding-block-end: var(--super-tail-clearance);
 }
-/* Tighten stacked bottom clearance while the thinking row sits above the pending bar/composer (#t52138). */
-#v-collie > .viewer.chatbg:has(> #super-thread > :is(.say, .mine, .event)):has(> .working-row:not([hidden])) {
-  --super-tail-clearance: 10px;
+/* Keep idle bottom breathing room compact while preserving full thread-gap rhythm above #super-working. */
+#v-collie > .viewer.chatbg > #super-thread:not(:has(+ .working-row:not([hidden]))) {
+  padding-bottom: 10px;
 }
 .thread-empty { margin: auto; text-align: center; color: var(--fg-3); font-size: 13px; }
 .msg { max-width: 100%; min-width: 0; font-size: var(--msg-fs, 15px); line-height: 1.75; overflow-wrap: anywhere; }
@@ -875,15 +875,15 @@
   #v-collie .mine .msg-acts button { width: 24px; height: 24px; border-radius: 6px; }
   #v-collie .thread > .say + :is(.time-sep, .day-sep) { margin-top: calc(22px - var(--thread-gap)); }
 }
-@media (hover: hover) and (max-width: 760px) {
-  #v-collie .thread:not(:has(+ .working-row:not([hidden]))) { padding-bottom: 22px; }
-}
 @media (hover: hover) and (min-width: 761px) {
   #v-collie .say:is(:not(.has-copy-open), .has-copy-open.has-co-check):not(:has(+ :is(.say.cont, .time-sep, .day-sep, .unread-sep, .tools))) .msg-acts {
     height: 23px; padding-top: 3px;
   }
   #v-collie .say:is(:not(.has-copy-open), .has-copy-open.has-co-check):not(:has(+ :is(.say.cont, .time-sep, .day-sep, .unread-sep, .tools))) .msg.assistant:has(> :is(.reply-receipt, .decision-wrap, .reply-opts, .inplace-receipts, pre, .snap-card, .rv-card, .thumbs, .md-gallery, .file-gallery-wrap, .file-videos, .reply-receipt-wrap, .msg-workers) + .msg-acts) > .msg-acts {
     height: 25px; padding-top: 5px;
+  }
+  #v-collie #super-thread:not(:has(+ .working-row:not([hidden]))) > .say:last-child:is(:not(.has-copy-open), .has-copy-open.has-co-check) .msg-acts {
+    height: 20px; padding-top: 0;
   }
 }
 .clap-burst {
@@ -1461,7 +1461,6 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
 }
 @media (hover: none) and (max-width: 760px) {
   #v-collie .thread { --thread-gap: 26px; }
-  #v-collie .thread:not(:has(+ .working-row:not([hidden]))) { padding-bottom: 30px; }
   #v-collie .thread:has(+ .working-row:not([hidden])) { padding-bottom: 22px; }
   #v-collie .say:is(:not(.has-copy-open), .has-copy-open.has-co-check):not(:has(+ :is(.say.cont, .unread-sep, .tools))) .msg-acts {
     height: 24px;
@@ -1470,6 +1469,10 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
   #v-collie .say:is(:not(.has-copy-open), .has-copy-open.has-co-check):not(:has(+ :is(.say.cont, .unread-sep, .tools))) .msg.assistant:has(> :is(.reply-receipt, .decision-wrap, .reply-opts, .inplace-receipts, pre, .snap-card, .rv-card, .thumbs, .md-gallery, .file-gallery-wrap, .file-videos, .reply-receipt-wrap, .msg-workers) + .msg-acts) > .msg-acts {
     height: 25px;
     padding-top: 3px;
+  }
+  #v-collie #super-thread:not(:has(+ .working-row:not([hidden]))) > .say:last-child:is(:not(.has-copy-open), .has-copy-open.has-co-check) .msg-acts {
+    height: 20px;
+    padding-top: 0;
   }
 }
 @media (hover: none) and (min-width: 761px) {
@@ -3029,11 +3032,13 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
   padding-bottom: max(12px, env(safe-area-inset-bottom));
   contain: layout style;
 }
+:where(#v-collie) .composer { padding-top: 4px; }
 @media (max-width: 760px) {
   .composer {
     padding-left: max(12px, env(safe-area-inset-left, 0px));
     padding-right: max(12px, env(safe-area-inset-right, 0px));
   }
+  :where(#v-collie) .composer { padding-top: 2px; }
 }
 #v-collie .composer { background: var(--bg); z-index: 4; }
 .super-jump {

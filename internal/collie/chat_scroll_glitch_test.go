@@ -366,9 +366,9 @@ for (const [name, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCs
   );
   assert.ok(
     staticRules.some(
-      (r) => r.sel === "#v-collie .thread:not(:has(+ .working-row:not([hidden])))" && /\bpadding-bottom:\s*22px\b/.test(r.body),
+      (r) => r.sel === "#v-collie > .viewer.chatbg > #super-thread:not(:has(+ .working-row:not([hidden])))" && /\bpadding-bottom:\s*10px\b/.test(r.body),
     ),
-    name + ": narrow <=760px desktop hover #v-collie .thread must keep 22px bottom clearance when working-row is hidden",
+    name + ": idle #super-thread must tighten bottom padding to 10px (pairing with 10px --super-tail-clearance for 20px viewer tail)",
   );
 
   // Breathing-space centering for spacious desktop floating rows (28px normal gap / 30px thinking row),
@@ -415,7 +415,8 @@ for (const [name, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCs
       && touchLayoutBlock.includes("#v-collie .say.has-copy-open:not(.has-co-check) .msg-acts {\n    position: relative;")
       && touchLayoutBlock.includes("#v-collie .say.has-claps .msg-acts,\n  #v-collie .say.has-downvote .msg-acts,\n  #v-collie .say.has-copy-open:not(.has-co-check) .msg-acts")
       && touchLayoutBlock.includes("#v-collie .thread { --thread-gap: 26px; }")
-      && touchLayoutBlock.includes("#v-collie .thread:not(:has(+ .working-row:not([hidden]))) { padding-bottom: 30px; }"),
+      && touchLayoutBlock.includes("#v-collie .thread:has(+ .working-row:not([hidden])) { padding-bottom: 22px; }")
+      && touchLayoutBlock.includes("#v-collie #super-thread:not(:has(+ .working-row:not([hidden]))) > .say:last-child:is(:not(.has-copy-open), .has-copy-open.has-co-check) .msg-acts {"),
     name + ": touch @media (hover: none) must keep floating .say/.mine .msg-acts out-of-flow with breathing clearance and reserve flow only for in-bar .has-copy-open",
   );
   assert.ok(
