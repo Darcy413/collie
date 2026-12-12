@@ -1583,8 +1583,12 @@ func (sp *Super) ReplyWithTopicWorker(thread, text, reID, worker string, options
 
 func (sp *Super) postReplyWithGrounding(thread, text, reID, worker string, opts []string, check bool, files []string, src SourceMeta, noCopyOpen bool, topic string, scan *routerReplyGrounding, scope approvalScope) (*Entry, string, error) {
 	text = strings.TrimSpace(text)
-	if thread == "" {
+	rawThread := strings.TrimSpace(thread)
+	peerThreadFallback := strings.HasPrefix(rawThread, "peer:")
+	if rawThread == "" || peerThreadFallback {
 		thread = mainThread
+	} else {
+		thread = rawThread
 	}
 	if check && len(opts) > 0 {
 		check = false
@@ -1602,7 +1606,7 @@ func (sp *Super) postReplyWithGrounding(thread, text, reID, worker string, opts 
 			if re != nil {
 				resolvedWorker = wn
 			}
-		} else {
+		} else if !peerThreadFallback {
 			if sm.URL == "" && normalizeThreadID(thread) == mainThread {
 				re = sp.autoExternalSourceQuoteLocked(now, tp)
 			}
@@ -1632,11 +1636,14 @@ func (sp *Super) postReplyWithGrounding(thread, text, reID, worker string, opts 
 		}
 	}
 	var turnOrigin string
-	if re == nil && strings.TrimSpace(reID) == "" {
+	if re == nil && strings.TrimSpace(reID) == "" && !peerThreadFallback {
 		turnOrigin = sp.replyTurnOriginLocked(thread, tp)
 	}
 	externalOrigin := sp.isExternalReplyOriginLocked(thread, turnOrigin, re, effReID, originChain, sm, reFromFeishu, now)
 	peerRef, suppressMention := sp.peerReplyMetaLocked(effReID, re)
+	if peerRef == "" && peerThreadFallback {
+		peerRef = rawThread
+	}
 	e := &Entry{
 		ID: sp.st.nextID("e"), Role: "collie", Thread: thread, Text: text, At: now,
 		Ref: peerRef, Re: re, Options: opts, Files: fs, Check: check, ApprovalAction: scope.label,

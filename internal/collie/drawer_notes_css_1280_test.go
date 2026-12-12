@@ -58,7 +58,7 @@ for (const [name, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCs
     name + " must align desktop docked/floating-card vs overlay breakpoints at 1280px / 1281px",
   );
   assert.ok(
-    /\.notepane\s*\{[^}]*transition:\s*opacity\s+180ms\s+var\(--np-ease-close\),\s*transform\s+220ms\s+var\(--np-ease-close\)/.test(src),
+    /\.notepane\s*\{[^}]*transition:\s*opacity\s+220ms\s+var\(--np-ease-close\),\s*transform\s+260ms\s+var\(--np-ease-close\)/.test(src),
     name + " .notepane must use pure GPU opacity + transform transitions",
   );
   assert.ok(

@@ -243,6 +243,9 @@ func (sp *Super) supersedeDuplicatesOnWriteLocked(newE *Entry) []string {
 		if effectiveEntryTopicInMap(old, byID, sp.st.Workers) != newTopic {
 			continue
 		}
+		if (isPeerEventRef(old.Ref) || isPeerEventRef(newE.Ref)) && strings.TrimSpace(old.Ref) != strings.TrimSpace(newE.Ref) {
+			continue
+		}
 		if optionSetsDuplicate(old.Options, newE.Options) {
 			if sp.markSupersededLocked(old, newE.ID, now) {
 				closed = append(closed, old.ID)

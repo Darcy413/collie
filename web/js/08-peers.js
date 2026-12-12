@@ -215,6 +215,15 @@
   async function ensurePeerInvite(reset = false) {
     if (!intModal?.open || intModalKind !== "peers" || !intModalDraft) return false;
     const d = intModalDraft;
+    if (!reset && peerAddrsLoopbackOnly(d.data?.addrs)) {
+      d.inviteSeq++;
+      d.invite = null;
+      d.inviteLoading = false;
+      d.inviteErr = "";
+      d.inviteErrCode = "peer_loopback_only_generate";
+      patchPeerQRCard();
+      return false;
+    }
     const hubNameKey = d.data?.hub_name || d.hubNameInput || "";
     const cacheKey = `${hubNameKey}|${d.genMode}`;
     if (!reset) {
@@ -1258,7 +1267,9 @@
             ? tx("peer.qrLoopbackOnly", "仅检测到回环地址")
             : (d.inviteErr ? tx("common.loadFailed", "加载失败") : tx("peer.qrWaiting", "等待加载"));
           plate.innerHTML = `<div class="pm-qr-fallback"><span>${esc(plateMsg)}</span><button type="button" class="btn xs" id="peer-invite-retry">${esc(tx("common.retry", "重试"))}</button></div>`;
-          $("#peer-invite-retry", plate)?.addEventListener("click", () => ensurePeerInvite(false));
+          $("#peer-invite-retry", plate)?.addEventListener("click", () => {
+            refreshPeerModalData().then(() => ensurePeerInvite(false));
+          });
         }
       }
     }

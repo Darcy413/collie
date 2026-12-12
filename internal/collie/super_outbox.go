@@ -1000,12 +1000,12 @@ func isHiddenMainEntry(e *Entry) bool {
 	if e.Ref == routerName && e.Tone == "info" && e.Role != "user" && e.Role != "collie" {
 		return true
 	}
-	if e.Role == "event" && e.Ref != "" && e.Ref != routerName &&
+	if e.Role == "event" && e.Ref != "" && e.Ref != routerName && !isPeerEventRef(e.Ref) &&
 		(e.Tone == "done" || e.Tone == "info" || e.Tone == "blocked") &&
 		searchWorkerChatterRe.MatchString(e.Text) {
 		return true
 	}
-	if e.Role == "event" && e.Ref != "" && e.Ref != routerName &&
+	if e.Role == "event" && e.Ref != "" && e.Ref != routerName && !isPeerEventRef(e.Ref) &&
 		e.Tone == "error" && workerErrorChatterRe.MatchString(e.Text) {
 		return true
 	}

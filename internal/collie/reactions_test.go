@@ -1507,3 +1507,90 @@ console.log("ALL_REACTION_VM_TESTS_OK");
 	}
 	t.Log(string(out))
 }
+
+func TestYouStampAndFeedbackCoexistenceAndIndependentRemoval(t *testing.T) {
+	t.Parallel()
+	sp, db, _ := newPendingTestEnv(t)
+
+	sp.mu.Lock()
+	e := sp.addEntryLocked("collie", mainThread, "这是一条可供表态与点赞的回复。", "", "")
+	sp.mu.Unlock()
+	sp.flush()
+
+	// 1) Human stamps "approved" (by:"you"), then claps +3 -> BOTH must coexist.
+	r1, err := sp.ReactEntry(ReactEntryOpts{Target: e.ID, Kind: ReactionApproved, By: ReactionByYou, Note: "拍板通过"})
+	if err != nil || !r1.Changed || len(r1.Reactions) != 1 {
+		t.Fatalf("initial you stamp failed: res=%+v err=%v", r1, err)
+	}
+	claps, changed, err := sp.ClapEntry(e.ID, 3, nil)
+	if err != nil || !changed || claps != 3 {
+		t.Fatalf("ClapEntry(+3) failed: claps=%d changed=%v err=%v", claps, changed, err)
+	}
+	loaded := loadEntryByID(db, e.ID)
+	if loaded == nil || len(loaded.Reactions) != 2 ||
+		loaded.Reactions[0].Kind != ReactionApproved || loaded.Reactions[0].By != ReactionByYou || loaded.Reactions[0].Note != "拍板通过" ||
+		loaded.Reactions[1].Kind != ReactionClap || loaded.Reactions[1].By != ReactionByYou || loaded.Reactions[1].Count != 3 {
+		t.Fatalf("you stamp + clap must coexist: %+v", loaded.Reactions)
+	}
+
+	// 2) Switching human feedback to downvote clears clap while keeping human stamp intact.
+	dv, clapsAfterDV, changed, err := sp.DownvoteEntry(e.ID, newBool(true))
+	if err != nil || !changed || !dv || clapsAfterDV != 0 {
+		t.Fatalf("DownvoteEntry(true) failed: dv=%v claps=%d changed=%v err=%v", dv, clapsAfterDV, changed, err)
+	}
+	loaded = loadEntryByID(db, e.ID)
+	if len(loaded.Reactions) != 2 ||
+		loaded.Reactions[0].Kind != ReactionApproved || loaded.Reactions[0].By != ReactionByYou ||
+		loaded.Reactions[1].Kind != ReactionDownvote || loaded.Reactions[1].By != ReactionByYou {
+		t.Fatalf("downvote must preserve you stamp: %+v", loaded.Reactions)
+	}
+
+	// 3) Collie stamp + you stamp + you feedback all coexist in deterministic slot order.
+	rCollie, err := sp.ReactEntry(ReactEntryOpts{Target: e.ID, Kind: ReactionWatching, By: ReactionByCollie})
+	if err != nil || !rCollie.Changed || len(rCollie.Reactions) != 3 {
+		t.Fatalf("3-slot coexistence failed: res=%+v err=%v", rCollie, err)
+	}
+	if rCollie.Reactions[0].By != ReactionByCollie || rCollie.Reactions[0].Kind != ReactionWatching ||
+		rCollie.Reactions[1].By != ReactionByYou || rCollie.Reactions[1].Kind != ReactionApproved ||
+		rCollie.Reactions[2].By != ReactionByYou || rCollie.Reactions[2].Kind != ReactionDownvote {
+		t.Fatalf("unexpected 3-slot ordering: %+v", rCollie.Reactions)
+	}
+
+	// 4) Switching you stamp (approved -> ack) preserves collie stamp and you downvote.
+	rSwitch, err := sp.ReactEntry(ReactEntryOpts{Target: e.ID, Kind: ReactionAck, By: ReactionByYou})
+	if err != nil || !rSwitch.Changed || len(rSwitch.Reactions) != 3 || !rSwitch.Downvoted ||
+		rSwitch.Reactions[1].Kind != ReactionAck || rSwitch.Reactions[2].Kind != ReactionDownvote {
+		t.Fatalf("switching you stamp clobbered feedback: %+v err=%v", rSwitch, err)
+	}
+
+	// 5) Removing downvote leaves both stamps intact.
+	dv, _, changed, err = sp.DownvoteEntry(e.ID, newBool(false))
+	if err != nil || !changed || dv {
+		t.Fatalf("DownvoteEntry(false) failed: dv=%v changed=%v err=%v", dv, changed, err)
+	}
+	loaded = loadEntryByID(db, e.ID)
+	if len(loaded.Reactions) != 2 || loaded.Reactions[0].Kind != ReactionWatching || loaded.Reactions[1].Kind != ReactionAck {
+		t.Fatalf("removing downvote must preserve both stamps: %+v", loaded.Reactions)
+	}
+
+	// 6) Clap again, then remove you stamp via Remove with empty Kind -> clap stays intact!
+	if _, _, err := sp.ClapEntry(e.ID, 2, nil); err != nil {
+		t.Fatalf("ClapEntry(+2): %v", err)
+	}
+	rOff, err := sp.ReactEntry(ReactEntryOpts{Target: e.ID, By: ReactionByYou, Remove: true})
+	if err != nil || !rOff.Changed || rOff.Claps != 2 || len(rOff.Reactions) != 2 ||
+		rOff.Reactions[0].Kind != ReactionWatching || rOff.Reactions[1].Kind != ReactionClap {
+		t.Fatalf("removing you stamp with empty kind must preserve clap: res=%+v err=%v", rOff, err)
+	}
+
+	// 7) Legacy Claps field normalization alongside an existing by:"you" stamp preserves both.
+	legacy := &Entry{
+		ID: "e_legacy", Role: "collie", Thread: mainThread, Text: "legacy",
+		Claps:     4,
+		Reactions: []EntryReaction{{Kind: ReactionApproved, By: ReactionByYou}},
+	}
+	normalizeEntryFeedback(legacy)
+	if len(legacy.Reactions) != 2 || legacy.Reactions[0].Kind != ReactionApproved || legacy.Reactions[1].Kind != ReactionClap || legacy.Reactions[1].Count != 4 {
+		t.Fatalf("normalizeEntryFeedback clobbered you stamp: %+v", legacy.Reactions)
+	}
+}

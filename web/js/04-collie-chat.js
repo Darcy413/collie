@@ -7,6 +7,70 @@
     const r = String(ref || "");
     return r.startsWith("peer:") || r.startsWith("peer-req:");
   };
+  // Lightweight inline original-body disclosure state for main-chat inbound peer
+  // gray bars (.event.is-peer-chat); fetches on demand via GET /api/super/peers/{id}/messages.
+  const peerEventExpandedIds = new Set();
+  const peerEventBodyCache = new Map(); // entryId -> { state: "loading"|"ready"|"empty"|"error", msg, err, seq }
+  let peerEventBodySeq = 0;
+  let peerEventBodyRev = 0;
+  const ICON_PEER_EV_SEARCH = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7.25" cy="7.25" r="4.5"/><path d="M10.7 10.7L13.75 13.75"/></svg>`;
+  function peerEventKindBadge(kind) {
+    const k = String(kind || "").toLowerCase();
+    if (k === "fyi") return tx("peer.kindFyi", "知会");
+    if (k === "assist" || k === "handoff") return tx("peer.kindAssist", "协助");
+    if (k === "reply") return tx("peer.kindReply", "回信");
+    if (k === "ack") return tx("peer.kindAck", "回执");
+    return tx("peer.kindAsk", "协查");
+  }
+  async function togglePeerEventBody(evEl, opts = {}) {
+    if (!evEl) return false;
+    const entryId = String(evEl.dataset?.id || "").trim();
+    const parsed = parsePeerRef(evEl.dataset?.ref || "");
+    if (!parsed?.peerId) return false;
+    if (!entryId) {
+      return searchPeerInChat(parsed.peerId, { fallbackText: evEl.querySelector?.(".ev-text")?.textContent || "" });
+    }
+    if (!opts.forceRetry && peerEventExpandedIds.has(entryId)) {
+      peerEventExpandedIds.delete(entryId);
+      peerEventBodyRev++;
+      renderSuper();
+      return false;
+    }
+    peerEventExpandedIds.add(entryId);
+    const cached = peerEventBodyCache.get(entryId);
+    if (!opts.forceRetry && cached && (cached.state === "ready" || cached.state === "empty" || cached.state === "loading")) {
+      peerEventBodyRev++;
+      renderSuper();
+      return true;
+    }
+    const seq = ++peerEventBodySeq;
+    peerEventBodyCache.set(entryId, { state: "loading", msg: null, err: "", seq });
+    peerEventBodyRev++;
+    renderSuper();
+    try {
+      const qs = new URLSearchParams({ entry_id: entryId, limit: "5" });
+      if (parsed.topicId) qs.set("topic_id", parsed.topicId);
+      const res = await api(`/api/super/peers/${encodeURIComponent(parsed.peerId)}/messages?${qs.toString()}`);
+      if (peerEventBodyCache.get(entryId)?.seq !== seq) return false;
+      const msgs = Array.isArray(res?.messages) ? res.messages : [];
+      const anchorId = String(res?.anchor_msg_id || "");
+      const msg = (anchorId && msgs.find((m) => m?.msg_id === anchorId))
+        || msgs.find((m) => m?.entry_id === entryId)
+        || (parsed.topicId && msgs.find((m) => m?.topic_id === parsed.topicId && m?.direction === "in"))
+        || msgs[0]
+        || null;
+      peerEventBodyCache.set(entryId, { state: msg ? "ready" : "empty", msg, err: "", seq });
+      peerEventBodyRev++;
+      renderSuper();
+      return true;
+    } catch (err) {
+      if (peerEventBodyCache.get(entryId)?.seq !== seq) return false;
+      peerEventBodyCache.set(entryId, { state: "error", msg: null, err: err?.message || "", seq });
+      peerEventBodyRev++;
+      renderSuper();
+      return false;
+    }
+  }
   const workerChatter = (e) => e.ref && e.ref !== ROUTER && !isPeerEventRef(e.ref) && (
     ((e.tone === "done" || e.tone === "info" || e.tone === "blocked") && CHATTER.test(e.text)) ||
     (e.tone === "info" && WORKER_SLEEP_CHATTER.test(e.text)) ||

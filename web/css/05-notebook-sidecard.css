@@ -2,7 +2,7 @@
   display: none; position: fixed; inset: 0; z-index: var(--z-drawer-scrim);
   background: rgba(10, 10, 12, .32);
   opacity: 0; pointer-events: none;
-  transition: opacity 260ms cubic-bezier(.24, .82, .30, 1);
+  transition: opacity 320ms cubic-bezier(.22, 1, .36, 1);
   overflow: hidden; overscroll-behavior: contain; touch-action: none;
 }
 :root[data-theme="dark"] .notes-scrim { background: rgba(0, 0, 0, .58); }
@@ -14,9 +14,9 @@
   --np-border: var(--line);
   --np-shadow: 0 1px 2px rgba(0, 0, 0, .03), 0 8px 24px rgba(0, 0, 0, .06);
   --np-shadow-exp: 0 2px 6px rgba(0, 0, 0, .04), 0 12px 32px rgba(0, 0, 0, .085);
-  --np-ease: cubic-bezier(.24, .82, .30, 1);
-  --np-ease-close: cubic-bezier(.28, .76, .28, 1);
-  --np-ease-fade: cubic-bezier(.22, .61, .36, 1);
+  --np-ease: cubic-bezier(.22, 1, .36, 1);
+  --np-ease-close: cubic-bezier(.32, .72, 0, 1);
+  --np-ease-fade: cubic-bezier(.22, 1, .36, 1);
   position: absolute;
   top: calc(var(--collie-top-h, var(--head-h, 60px)) + 6px);
   left: auto;
@@ -91,33 +91,33 @@
 .notepane.is-hidden .np-body { opacity: 0; }
 @media (prefers-reduced-motion: no-preference) {
   /* Pure GPU compositor transitions (transform / opacity only, 0 per-frame layout reflow) */
-  .np-sec-panel.is-mode-entering { animation: np-mode-enter 180ms var(--np-ease-fade); }
-  .is-np-reveal { animation: np-reveal 210ms var(--np-ease-fade) var(--stagger, 0ms) backwards; }
+  .np-sec-panel.is-mode-entering { animation: np-mode-enter 220ms var(--np-ease-fade); }
+  .is-np-reveal { animation: np-reveal 250ms var(--np-ease-fade) var(--stagger, 0ms) backwards; }
   .notepane {
     will-change: transform, opacity;
     transition:
-      opacity 180ms var(--np-ease-close),
-      transform 220ms var(--np-ease-close),
-      visibility 0ms linear 220ms;
+      opacity 220ms var(--np-ease-close),
+      transform 260ms var(--np-ease-close),
+      visibility 0ms linear 260ms;
   }
-  .notepane .np-body { transition: opacity 150ms var(--np-ease-close); }
+  .notepane .np-body { transition: opacity 180ms var(--np-ease-close); }
   .notepane:not(.is-hidden) {
     transition:
-      opacity 240ms var(--np-ease),
-      transform 270ms var(--np-ease),
+      opacity 300ms var(--np-ease),
+      transform 360ms var(--np-ease),
       visibility 0ms;
   }
   .notepane:not(.is-hidden) .np-body {
-    transition: opacity 210ms var(--np-ease);
+    transition: opacity 280ms var(--np-ease);
   }
   .notepane.is-handoff-in:not(.is-hidden) {
     transition:
-      opacity 240ms var(--np-ease) 55ms,
-      transform 270ms var(--np-ease) 55ms,
+      opacity 300ms var(--np-ease) 55ms,
+      transform 360ms var(--np-ease) 55ms,
       visibility 0ms;
   }
   .notepane.is-handoff-in:not(.is-hidden) .np-body {
-    transition: opacity 210ms var(--np-ease) 55ms;
+    transition: opacity 280ms var(--np-ease) 55ms;
   }
 }
 @keyframes np-mode-enter {
@@ -741,7 +741,7 @@ html.is-idle .np-skel-bar { animation: none; }
   #v-collie.is-notes-shifting:not(.no-notes-anim) .thread,
   #v-collie.is-notes-shifting:not(.no-notes-anim) .working-row,
   #v-collie.is-notes-shifting:not(.no-notes-anim) .composer {
-    transition: transform 240ms var(--np-ease);
+    transition: transform 340ms var(--np-ease);
   }
 }
 /* Instant steady-state snap when returning to #/collie from another route (zero replay flicker) */
@@ -771,15 +771,15 @@ html.is-idle .np-skel-bar { animation: none; }
   }
   .notes-scrim {
     display: block;
-    transition: opacity var(--sheet-dismiss-dur, 190ms) var(--sheet-dismiss-ease, cubic-bezier(.36, 0, .66, 1));
+    transition: opacity var(--sheet-dismiss-dur, 230ms) var(--sheet-dismiss-ease, cubic-bezier(.32, .72, 0, 1));
   }
   #v-collie.has-notes .notes-scrim {
     opacity: 1; pointer-events: auto;
-    transition: opacity 260ms var(--np-ease);
+    transition: opacity 320ms var(--np-ease);
   }
   .notes-scrim.is-drag-dismissing {
     pointer-events: none;
-    transition: opacity var(--sheet-dismiss-dur, 190ms) var(--sheet-dismiss-ease, cubic-bezier(.36, 0, .66, 1));
+    transition: opacity var(--sheet-dismiss-dur, 230ms) var(--sheet-dismiss-ease, cubic-bezier(.32, .72, 0, 1));
     will-change: opacity;
   }
   .notepane,
@@ -794,7 +794,7 @@ html.is-idle .np-skel-bar { animation: none; }
     transform-origin: right center;
     opacity: 1; visibility: visible;
     transform: translate3d(0, 0, 0);
-    transition: transform 270ms var(--np-ease), visibility 0ms;
+    transition: transform 350ms var(--np-ease), visibility 0ms;
   }
   :root[data-theme="dark"] .notepane,
   :root[data-theme="dark"] .notepane.is-expanded {
@@ -809,15 +809,15 @@ html.is-idle .np-skel-bar { animation: none; }
     opacity: 1; visibility: hidden;
     transform: translate3d(100%, 0, 0);
     pointer-events: none;
-    transition: transform var(--sheet-dismiss-dur, 195ms) var(--sheet-dismiss-ease, cubic-bezier(.36, 0, .66, 1)), visibility 0ms linear var(--sheet-dismiss-dur, 195ms);
+    transition: transform var(--sheet-dismiss-dur, 240ms) var(--sheet-dismiss-ease, cubic-bezier(.32, .72, 0, 1)), visibility 0ms linear var(--sheet-dismiss-dur, 240ms);
   }
   .notepane.is-drag-dismissing {
     pointer-events: none;
     will-change: transform;
   }
   .notepane.is-hidden .np-body { opacity: 0; transform: none; }
-  .notepane .np-body { opacity: 1; transition: opacity 150ms var(--np-ease-close); }
-  .notepane:not(.is-hidden) .np-body { opacity: 1; transition: opacity 200ms var(--np-ease); }
+  .notepane .np-body { opacity: 1; transition: opacity 180ms var(--np-ease-close); }
+  .notepane:not(.is-hidden) .np-body { opacity: 1; transition: opacity 280ms var(--np-ease); }
   .notepane.is-dragging .np-body { opacity: 1; transition: none !important; }
   .notepane .np-head {
     height: var(--head-h);
@@ -944,10 +944,10 @@ html.is-idle .np-skel-bar { animation: none; }
   :root { --head-h: 54px; --strip-h: 36px; }
   .notes-scrim {
     background: rgba(10, 10, 12, .38);
-    transition: opacity var(--sheet-dismiss-dur, 190ms) var(--sheet-dismiss-ease, cubic-bezier(.36, 0, .66, 1));
+    transition: opacity var(--sheet-dismiss-dur, 230ms) var(--sheet-dismiss-ease, cubic-bezier(.32, .72, 0, 1));
   }
   #v-collie.has-notes .notes-scrim {
-    transition: opacity 260ms var(--np-ease);
+    transition: opacity 320ms var(--np-ease);
   }
   :root[data-theme="dark"] .notes-scrim { background: rgba(0, 0, 0, .62); }
   .notepane,
@@ -966,7 +966,7 @@ html.is-idle .np-skel-bar { animation: none; }
     opacity: 1; visibility: visible;
     transform: translate3d(0, 0, 0);
     will-change: auto;
-    transition: transform 270ms var(--np-ease), visibility 0ms;
+    transition: transform 350ms var(--np-ease), visibility 0ms;
   }
   :root[data-theme="dark"] .notepane,
   :root[data-theme="dark"] .notepane.is-expanded {
@@ -981,15 +981,15 @@ html.is-idle .np-skel-bar { animation: none; }
     opacity: 1; visibility: hidden;
     transform: translate3d(0, 100%, 0);
     pointer-events: none;
-    transition: transform var(--sheet-dismiss-dur, 200ms) var(--sheet-dismiss-ease, cubic-bezier(.36, 0, .66, 1)), visibility 0ms linear var(--sheet-dismiss-dur, 200ms);
+    transition: transform var(--sheet-dismiss-dur, 240ms) var(--sheet-dismiss-ease, cubic-bezier(.32, .72, 0, 1)), visibility 0ms linear var(--sheet-dismiss-dur, 240ms);
   }
   .notepane.is-drag-dismissing {
     pointer-events: none;
     will-change: transform;
   }
   .notepane.is-hidden .np-body { opacity: 0; }
-  .notepane .np-body { opacity: 1; transition: opacity 150ms var(--np-ease-close); }
-  .notepane:not(.is-hidden) .np-body { opacity: 1; transition: opacity 200ms var(--np-ease); }
+  .notepane .np-body { opacity: 1; transition: opacity 180ms var(--np-ease-close); }
+  .notepane:not(.is-hidden) .np-body { opacity: 1; transition: opacity 280ms var(--np-ease); }
   .notepane.is-dragging .np-body { opacity: 1; transition: none !important; }
   .notepane.is-dragging,
   .notepane.is-dragging:not(.is-hidden),

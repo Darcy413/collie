@@ -1089,7 +1089,7 @@
       if (view === "auto" && autoTab === "timers") {
         const nextTimersKey = `${sup.timers_count ?? ""}:${sup.follow?.next || ""}`;
         const autoBody = $("#auto-body");
-        if (nextTimersKey !== prevTimersKey && !$("#tm-modal")?.open && !(pickOpen && autoBody?.contains?.(pickOpen))) {
+        if (nextTimersKey !== prevTimersKey && !$("#timer-modal")?.open && !(pickOpen && autoBody?.contains?.(pickOpen))) {
           loadAuto();
         }
       }

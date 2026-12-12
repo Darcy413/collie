@@ -368,4 +368,84 @@ func TestDeterministicApprovalOptionActivation(t *testing.T) {
 	if got := activateReplyApprovalCard(t, hub, entryOpt2, "查看草稿"); got.Status != approvalStatusRevoked {
 		t.Fatalf("option 1 outside --approve-opt must revoke, got %+v", got)
 	}
+
+	// 6) 1-2 option scoped card whose option 1 is a decline/preview word without --approve-opt is rejected at publish time.
+	for _, opts := range [][]string{
+		{"取消", "确认发送"},
+		{"先不发", "确认发送"},
+		{"Cancel", "Send"},
+		{"查看草稿", "确认发送"},
+		{"取消"},
+	} {
+		r, body := hub.doOwner(http.MethodPost, "/api/super/reply", map[string]any{
+			"text":            "Confirm send?",
+			"options":         opts,
+			"approval_action": "peer_send",
+			"approval_target": "sam",
+		})
+		if r.StatusCode != http.StatusBadRequest || !strings.Contains(string(body), "requires --approve-opt") {
+			t.Fatalf("scoped card with non-approving first option %v: HTTP %d %s", opts, r.StatusCode, body)
+		}
+	}
+
+	// 7) Unscoped 1-2 option card with a decline/preview option 1 must NEVER arm an approval token on pick.
+	for _, opts := range [][]string{
+		{"取消", "继续"},
+		{"先不发"},
+		{"Cancel", "Proceed"},
+		{"查看草稿", "取消"},
+	} {
+		eid, _ := createReplyApprovalCard(t, hub, map[string]any{
+			"text":    "Pick one",
+			"options": opts,
+		})
+		if got := activateReplyApprovalCard(t, hub, eid, opts[0]); got.Status != approvalStatusRevoked {
+			t.Fatalf("picking decline/preview option 1 (%q) must revoke token, got %+v", opts[0], got)
+		}
+	}
+
+	// 8) Pre-upgrade in-flight pending 3+ option scoped card without ApproveOpts remains activatable on approving choice,
+	//    while still revoking decline/preview/delegate choices.
+	seedLegacyScopedCard := func(suffix string) string {
+		t.Helper()
+		sp := hub.sup
+		now := sp.now()
+		sp.mu.Lock()
+		defer sp.mu.Unlock()
+		e := sp.addEntryLocked("collie", mainThread, "旧版 3 选项外发审批卡 "+suffix, "", "")
+		e.Options = []string{"查看草稿", "确认发送", "取消"}
+		e.ApprovalAction = approvalActionFeishuReply
+		rec := &approvalToken{
+			Token:     newApprovalTokenString(),
+			EntryID:   e.ID,
+			Thread:    mainThread,
+			Action:    approvalActionFeishuReply,
+			Target:    "oc_1:om_legacy_" + suffix,
+			Options:   []string{"查看草稿", "确认发送", "取消"},
+			Status:    approvalStatusPending,
+			CreatedAt: now,
+			ExpiresAt: now.Add(approvalPendingTTL),
+		}
+		if err := sp.persistApprovalTokenLocked(rec); err != nil {
+			t.Fatalf("persist legacy scoped card: %v", err)
+		}
+		sp.approvalTokens[rec.Token] = rec
+		return e.ID
+	}
+	legacyApproveID := seedLegacyScopedCard("approve")
+	if got := activateReplyApprovalCard(t, hub, legacyApproveID, "确认发送"); got.Status != approvalStatusActive {
+		t.Fatalf("legacy in-flight 3-option scoped card must activate on approving option, got %+v", got)
+	}
+	legacyDeclineID := seedLegacyScopedCard("decline")
+	if got := activateReplyApprovalCard(t, hub, legacyDeclineID, "取消"); got.Status != approvalStatusRevoked {
+		t.Fatalf("legacy in-flight 3-option scoped card must revoke on decline option, got %+v", got)
+	}
+	legacyPreviewID := seedLegacyScopedCard("preview")
+	if got := activateReplyApprovalCard(t, hub, legacyPreviewID, "查看草稿"); got.Status != approvalStatusRevoked {
+		t.Fatalf("legacy in-flight 3-option scoped card must revoke on preview option, got %+v", got)
+	}
+	legacyDelegateID := seedLegacyScopedCard("delegate")
+	if got := activateReplyApprovalCard(t, hub, legacyDelegateID, defaultDelegateDecisionLabelZH); got.Status != approvalStatusRevoked {
+		t.Fatalf("legacy in-flight 3-option scoped card must revoke on delegate label, got %+v", got)
+	}
 }

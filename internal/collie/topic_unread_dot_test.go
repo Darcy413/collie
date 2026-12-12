@@ -811,7 +811,7 @@ async function runSuite(label, appSrc) {
   H5.T.setState({ agents: [{ pane_id: "w1:p1", name: "wk-solo", kind: "codex", status: "working", is_agent: true }] });
   H5.T.setSup({
     router: { status: "idle", alive: true },
-    last_read_entry_id: "e1",
+    last_read_entry_id: "e27",
     entries: stubEntries,
     workers: [{ name: "wk-solo", kind: "codex", status: "working", pane_id: "w1:p1", topic: "在跑单条任务", created_at: hAgo(0.1) }],
     pending: [],
@@ -830,6 +830,24 @@ async function runSuite(label, appSrc) {
   assert.ok(histPart.includes('data-th-pick="e12"') && H5.rowOf("e12").includes('data-th-stub="1"') && H5.rowOf("e12").includes("is-inactive"), label + ": finished 2-msg Q&A parked quietly in history section (not lost)");
   assert.ok(histPart.includes('data-th-pick="e0"') && H5.rowOf("e0").includes('data-th-stub="1"') && H5.rowOf("e0").includes("is-inactive"), label + ": 1-msg truncated remnant parked quietly in history section (not lost)");
   assert.ok(histPart.indexOf('data-th-pick="e15"') < histPart.indexOf('data-th-pick="e12"'), label + ": substantial >=3-msg history topic sorts ahead of newer 1-2 msg stub in history");
+
+  // ── 14) Unread 1-2 msg topic MUST stay in active zone (topbar unread dot never diverges from active list) ──
+  const H6 = createHarness(label + " (unread stub)", appSrc, new Map());
+  H6.T.setView("collie");
+  H6.T.setState({ agents: [{ pane_id: "w1:p1", name: "wk-solo", kind: "codex", status: "working", is_agent: true }] });
+  H6.T.setSup({
+    router: { status: "idle", alive: true },
+    last_read_entry_id: "e11",
+    entries: stubEntries,
+    workers: [{ name: "wk-solo", kind: "codex", status: "working", pane_id: "w1:p1", topic: "在跑单条任务", created_at: hAgo(0.1) }],
+    pending: [],
+  });
+  H6.ctx.window.CollieI18n.setLang("zh");
+  H6.T.renderSuper({ force: true });
+  const unreadStubHtml = H6.getEl("#collie-threads-list").innerHTML;
+  const unreadHistIdx = unreadStubHtml.indexOf("np-th-sec-inactive");
+  const unreadActivePart = unreadHistIdx > 0 ? unreadStubHtml.slice(0, unreadHistIdx) : unreadStubHtml;
+  assert.ok(unreadActivePart.includes('data-th-pick="e12"') && H6.rowOf("e12").includes('data-th-unread="1"') && H6.rowOf("e12").includes("is-active"), label + ": unread 2-msg topic stays in active zone instead of hiding in history");
 }
 
 (async () => {

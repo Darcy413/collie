@@ -3879,7 +3879,7 @@
       if (view === "auto" && autoTab === "timers") {
         const nextTimersKey = `${sup.timers_count ?? ""}:${sup.follow?.next || ""}`;
         const autoBody = $("#auto-body");
-        if (nextTimersKey !== prevTimersKey && !$("#tm-modal")?.open && !(pickOpen && autoBody?.contains?.(pickOpen))) {
+        if (nextTimersKey !== prevTimersKey && !$("#timer-modal")?.open && !(pickOpen && autoBody?.contains?.(pickOpen))) {
           loadAuto();
         }
       }
@@ -10469,6 +10469,70 @@
     const r = String(ref || "");
     return r.startsWith("peer:") || r.startsWith("peer-req:");
   };
+  // Lightweight inline original-body disclosure state for main-chat inbound peer
+  // gray bars (.event.is-peer-chat); fetches on demand via GET /api/super/peers/{id}/messages.
+  const peerEventExpandedIds = new Set();
+  const peerEventBodyCache = new Map(); // entryId -> { state: "loading"|"ready"|"empty"|"error", msg, err, seq }
+  let peerEventBodySeq = 0;
+  let peerEventBodyRev = 0;
+  const ICON_PEER_EV_SEARCH = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7.25" cy="7.25" r="4.5"/><path d="M10.7 10.7L13.75 13.75"/></svg>`;
+  function peerEventKindBadge(kind) {
+    const k = String(kind || "").toLowerCase();
+    if (k === "fyi") return tx("peer.kindFyi", "知会");
+    if (k === "assist" || k === "handoff") return tx("peer.kindAssist", "协助");
+    if (k === "reply") return tx("peer.kindReply", "回信");
+    if (k === "ack") return tx("peer.kindAck", "回执");
+    return tx("peer.kindAsk", "协查");
+  }
+  async function togglePeerEventBody(evEl, opts = {}) {
+    if (!evEl) return false;
+    const entryId = String(evEl.dataset?.id || "").trim();
+    const parsed = parsePeerRef(evEl.dataset?.ref || "");
+    if (!parsed?.peerId) return false;
+    if (!entryId) {
+      return searchPeerInChat(parsed.peerId, { fallbackText: evEl.querySelector?.(".ev-text")?.textContent || "" });
+    }
+    if (!opts.forceRetry && peerEventExpandedIds.has(entryId)) {
+      peerEventExpandedIds.delete(entryId);
+      peerEventBodyRev++;
+      renderSuper();
+      return false;
+    }
+    peerEventExpandedIds.add(entryId);
+    const cached = peerEventBodyCache.get(entryId);
+    if (!opts.forceRetry && cached && (cached.state === "ready" || cached.state === "empty" || cached.state === "loading")) {
+      peerEventBodyRev++;
+      renderSuper();
+      return true;
+    }
+    const seq = ++peerEventBodySeq;
+    peerEventBodyCache.set(entryId, { state: "loading", msg: null, err: "", seq });
+    peerEventBodyRev++;
+    renderSuper();
+    try {
+      const qs = new URLSearchParams({ entry_id: entryId, limit: "5" });
+      if (parsed.topicId) qs.set("topic_id", parsed.topicId);
+      const res = await api(`/api/super/peers/${encodeURIComponent(parsed.peerId)}/messages?${qs.toString()}`);
+      if (peerEventBodyCache.get(entryId)?.seq !== seq) return false;
+      const msgs = Array.isArray(res?.messages) ? res.messages : [];
+      const anchorId = String(res?.anchor_msg_id || "");
+      const msg = (anchorId && msgs.find((m) => m?.msg_id === anchorId))
+        || msgs.find((m) => m?.entry_id === entryId)
+        || (parsed.topicId && msgs.find((m) => m?.topic_id === parsed.topicId && m?.direction === "in"))
+        || msgs[0]
+        || null;
+      peerEventBodyCache.set(entryId, { state: msg ? "ready" : "empty", msg, err: "", seq });
+      peerEventBodyRev++;
+      renderSuper();
+      return true;
+    } catch (err) {
+      if (peerEventBodyCache.get(entryId)?.seq !== seq) return false;
+      peerEventBodyCache.set(entryId, { state: "error", msg: null, err: err?.message || "", seq });
+      peerEventBodyRev++;
+      renderSuper();
+      return false;
+    }
+  }
   const workerChatter = (e) => e.ref && e.ref !== ROUTER && !isPeerEventRef(e.ref) && (
     ((e.tone === "done" || e.tone === "info" || e.tone === "blocked") && CHATTER.test(e.text)) ||
     (e.tone === "info" && WORKER_SLEEP_CHATTER.test(e.text)) ||
@@ -16292,13 +16356,13 @@
         searchHits.forEach((h) => {
           const idx = optIdx++;
           searchFlat.push({ kind: "hit", key: "h:" + (h.id || idx), hit: h });
-          const who = h.role === "user" ? tx("common.you", "你") : "Collie";
+          const who = h.role === "user" ? tx("common.you", "你") : h.role === "event" ? tx("peer.searchHitWho", "狗友") : "Collie";
           const at = +new Date(h.at) || 0;
           const srcLbl = cleanSourceBadgeLabel(h.source_label);
           const srcHtml = srcLbl ? `<span class="ss-src" title="${esc(srcLbl)}">${esc(srcLbl)}</span>` : "";
           const targetAttr = h.target_id ? ` data-target-id="${esc(h.target_id)}"` : "";
           parts.push(`<button type="button" class="ss-item" id="ss-opt-${idx}" role="option" aria-selected="false" data-hit-id="${esc(h.id)}"${targetAttr}>
-          <div class="ss-top"><span class="ss-who ${h.role === "user" ? "user" : "collie"}">${who}</span>${srcHtml}<span class="ss-when"${at ? ` title="${esc(fullTime(at))}"` : ""}>${esc(at ? sepTime(at) : "")}</span></div>
+          <div class="ss-top"><span class="ss-who ${h.role === "user" ? "user" : h.role === "event" ? "task" : "collie"}">${who}</span>${srcHtml}<span class="ss-when"${at ? ` title="${esc(fullTime(at))}"` : ""}>${esc(at ? sepTime(at) : "")}</span></div>
           <div class="ss-snip">${highlightSnippet(h.snippet, q)}</div>
         </button>`);
         });
@@ -20567,6 +20631,7 @@
       routerRegionErr ? `${routerRegionErr.code}:${routerRegionErr.kind || ""}:${routerRegionErr.at || ""}` : "",
       shouldShowMobileNudge() ? 1 : 0,
       morningNudge.status || "",
+      peerEventBodyRev,
     ].join("|");
   }
 
@@ -21081,12 +21146,26 @@
     return `<div class="msg-workers" role="group" aria-label="${esc(groupLbl)}">${rows}</div>`;
   }
 
-  function computeSuperAttachedSpawns(allEntries, threadInfo, workerByNameMap) {
+  function latestSpawnKeyByRef(entries) {
+    const out = new Map();
+    if (!Array.isArray(entries) || !entries.length) return out;
+    for (let i = 0; i < entries.length; i++) {
+      const e = entries[i];
+      if (!e || e.role !== "event" || e.tone !== "spawn" || isHiddenSuperEntry(e)) continue;
+      const ref = String(e.ref || "").trim();
+      if (!ref) continue;
+      out.set(ref, entryKey(e) || e);
+    }
+    return out;
+  }
+
+  function computeSuperAttachedSpawns(allEntries, threadInfo, workerByNameMap, latestSpawns) {
     const byCollieKey = new Map();
     const attachedSpawnKeys = new Set();
     if (!Array.isArray(allEntries) || !allEntries.length) {
       return { byCollieKey, attachedSpawnKeys };
     }
+    const latestByRef = latestSpawns || latestSpawnKeyByRef(allEntries);
     const ATTACH_MAX_GAP_MS = 60 * 1000;
     const entryById = new Map();
     if (threadInfo?.byId) {
@@ -21146,6 +21225,7 @@
       const spKey = entryKey(sp) || ("__idx:" + i);
       const spAt = +new Date(sp.at) || 0;
       const spRef = String(sp.ref || "").trim();
+      if (spRef && latestByRef.get(spRef) !== (entryKey(sp) || sp)) continue;
       const wRec = spRef ? (workerByNameMap?.get(spRef) || null) : null;
       const wOrigin = typeof wRec?.origin_entry === "string" ? wRec.origin_entry.trim() : "";
       const wOriginRoot = wOrigin && threadInfo?.allMsgToRoot ? (threadInfo.allMsgToRoot.get(wOrigin) || "") : "";
@@ -21374,6 +21454,62 @@
     const hasEvChev = (evTagName === "a" && (canOpenWorker || isWorkerReportEv)) || isPeerChatEv;
     const cls = `event${e.tone === "error" ? " error" : ""}${isPeerReq ? " is-peer-req" : ""}${isPeerChatEv ? " is-peer-chat" : ""}${isWorkerReportEv ? " is-report" : ""}${hasEvChev ? " has-chev" : ""}`;
     const evDisplayText = locEv(e.text);
+    if (isPeerChatEv) {
+      const expanded = !!(e.id && peerEventExpandedIds.has(e.id));
+      const cache = e.id ? (peerEventBodyCache.get(e.id) || null) : null;
+      const detailId = e.id ? `peer-ev-body-${e.id}` : "";
+      const toggleTitle = expanded
+        ? tx("collie.evPeerCollapse", "收起来信原文")
+        : tx("collie.evPeerExpand", "点击展开完整来信原文");
+      const searchTitle = tx("collie.evPeerSearch", "在主对话中搜索该狗友往来");
+      const peerCls = `event${e.tone === "error" ? " error" : ""} is-peer-chat has-chev${expanded ? " is-expanded" : ""}`;
+      const cacheSig = cache ? `${cache.state}:${cache.msg?.msg_id || ""}:${(cache.msg?.body || "").length}:${cache.err || ""}` : "";
+      const peerMsgSig = `evp|${curLang()}|${e.id || ""}|${e.ref || ""}|${e.tone || ""}|${whenStr}|${evDisplayText}`;
+      const peerSig = `${peerMsgSig}|exp:${expanded ? 1 : 0}|c:${cacheSig}`;
+      return {
+        key: eKey,
+        sig: peerSig,
+        msgSig: peerMsgSig,
+        canPromoteEventInPlace: false,
+        tagName: "div",
+        href: "",
+        title: toggleTitle,
+        cls: peerCls,
+        tone,
+        wstate,
+        hasEvChev: true,
+        render: () => {
+          const idAttr = e.id ? ` data-id="${esc(e.id)}"` : "";
+          const refAttr = e.ref ? ` data-ref="${esc(e.ref)}"` : "";
+          const controlsAttr = detailId ? ` aria-controls="${esc(detailId)}"` : "";
+          let detailHtml = "";
+          if (expanded) {
+            const inner = (() => {
+              if (!cache || cache.state === "loading") {
+                return `<div class="ev-peer-detail-status" role="status">${esc(tx("collie.evPeerBodyLoading", "正在加载来信原文…"))}</div>`;
+              }
+              if (cache.state === "error") {
+                return `<div class="ev-peer-detail-status is-err"><span>${esc(tx("collie.evPeerBodyErr", "来信原文加载失败"))}</span><button type="button" class="ev-peer-retry" data-peer-ev-retry="${esc(e.id || "")}">${esc(tx("common.retry", "重试"))}</button></div>`;
+              }
+              const msg = cache.msg;
+              const rawBody = String(msg?.body || "").trim();
+              const rawTitle = String(msg?.title || msg?.subject || "").trim();
+              const bodyText = rawBody || rawTitle || tx("collie.evPeerBodyEmpty", "这条来信没有附带更多正文");
+              const metaParts = [];
+              if (msg?.kind) metaParts.push(peerEventKindBadge(msg.kind));
+              const topicSlug = String(msg?.topic_id || peerEvInfo.topicId || "").trim();
+              if (topicSlug) metaParts.push(`#${topicSlug}`);
+              if (msg?.created_at) metaParts.push(fullTime(msg.created_at));
+              const metaText = metaParts.join(" · ");
+              const showSubj = rawTitle && rawBody && !rawBody.startsWith(rawTitle);
+              return `<div class="ev-peer-detail-meta"><span class="ev-peer-detail-info">${esc(metaText)}</span><button type="button" class="ev-peer-detail-act" data-peer-ev-search="${esc(peerEvInfo.peerId)}" title="${esc(searchTitle)}">${ICON_PEER_EV_SEARCH}<span>${esc(tx("collie.evPeerSearchShort", "搜往来"))}</span></button></div>${showSubj ? `<div class="ev-peer-detail-subj">${esc(rawTitle)}</div>` : ""}<div class="ev-peer-detail-body">${esc(bodyText)}</div>`;
+            })();
+            detailHtml = `<div class="ev-peer-detail"${detailId ? ` id="${esc(detailId)}"` : ""}>${inner}</div>`;
+          }
+          return `<div class="${peerCls}"${idAttr}${refAttr}><div class="ev-peer-head"><button type="button" class="ev-peer-toggle" aria-expanded="${expanded ? "true" : "false"}"${controlsAttr} title="${esc(toggleTitle)}"><span class="dot ${tone}"></span><span class="when">${whenStr}</span><span class="ev-text">${esc(evDisplayText)}</span><span class="ev-chev" aria-hidden="true">›</span></button><button type="button" class="ev-peer-search-btn" data-peer-ev-search="${esc(peerEvInfo.peerId)}" title="${esc(searchTitle)}" aria-label="${esc(searchTitle)}">${ICON_PEER_EV_SEARCH}</button></div>${detailHtml}</div>`;
+        },
+      };
+    }
     const msgSig = `ev|${curLang()}|${e.id || ""}|${e.ref || ""}|${e.tone || ""}|${evTagName}|${whenStr}|${evDisplayText}`;
     const sig = `${msgSig}|${evHref}|${evTitle}|${tone}|${wstate}|${hasEvChev ? 1 : 0}`;
     return {
@@ -21480,7 +21616,8 @@
         lastTalkRoot: "",
       };
       const workerByNameMap = getWorkerLookup().byName;
-      const attachedSpawns = computeSuperAttachedSpawns(allEntries, curThreadInfo, workerByNameMap);
+      const latestSpawns = latestSpawnKeyByRef(knownEntries && knownEntries.length ? knownEntries : allEntries);
+      const attachedSpawns = computeSuperAttachedSpawns(allEntries, curThreadInfo, workerByNameMap, latestSpawns);
       st.workerByNameMap = workerByNameMap;
       st.attachedSpawnsByCollie = attachedSpawns.byCollieKey;
       const seenDayKeys = new Set();
@@ -21492,7 +21629,10 @@
         const e = allEntries[ei];
         if (isHiddenSuperEntry(e)) continue;
         const eKey = entryKey(e) || ("__idx:" + ei);
-        if (e.role === "event" && e.tone === "spawn" && attachedSpawns.attachedSpawnKeys.has(eKey)) continue;
+        if (e.role === "event" && e.tone === "spawn") {
+          const spRef = String(e.ref || "").trim();
+          if (attachedSpawns.attachedSpawnKeys.has(eKey) || (spRef && latestSpawns.get(spRef) !== (entryKey(e) || e))) continue;
+        }
         if (sessionUnreadMarkerId && e.id === sessionUnreadMarkerId) {
           const uId = e.id;
           items.push({
@@ -22777,15 +22917,32 @@
       openPeerModal("list");
       return;
     }
+    const peerEvSearchBtn = e.target.closest?.("[data-peer-ev-search]");
+    if (peerEvSearchBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      const peerChatEv = peerEvSearchBtn.closest?.('.event.is-peer-chat, .event[data-ref^="peer:"]');
+      const peerId = peerEvSearchBtn.dataset.peerEvSearch || parsePeerRef(peerChatEv?.dataset?.ref || "")?.peerId || "";
+      if (peerId) {
+        searchPeerInChat(peerId, {
+          fallbackText: peerChatEv?.querySelector?.(".ev-text")?.textContent || "",
+        });
+      }
+      return;
+    }
+    const peerEvRetryBtn = e.target.closest?.("[data-peer-ev-retry]");
+    if (peerEvRetryBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      const peerChatEv = peerEvRetryBtn.closest?.('.event.is-peer-chat, .event[data-ref^="peer:"]');
+      if (peerChatEv) togglePeerEventBody(peerChatEv, { forceRetry: true });
+      return;
+    }
     const peerChatEv = e.target.closest('.event.is-peer-chat, .event[data-ref^="peer:"]');
     if (peerChatEv) {
-      const parsed = parsePeerRef(peerChatEv.dataset.ref || "");
-      if (parsed?.peerId) {
-        searchPeerInChat(parsed.peerId, {
-          fallbackText: peerChatEv.querySelector?.(".ev-text")?.textContent || "",
-        });
-        return;
-      }
+      if (e.target.closest?.(".ev-peer-detail")) return;
+      togglePeerEventBody(peerChatEv);
+      return;
     }
     const wkLink = e.target.closest('a[data-open-worker], a.event[href], a.need[href], .ask-head a[href], a[href^="#/w/"], a[href^="#/p/"], a[href^="#/h/"]');
     if (wkLink && openWorkerFromLink(wkLink, e, "")) return;
@@ -30367,6 +30524,15 @@
   async function ensurePeerInvite(reset = false) {
     if (!intModal?.open || intModalKind !== "peers" || !intModalDraft) return false;
     const d = intModalDraft;
+    if (!reset && peerAddrsLoopbackOnly(d.data?.addrs)) {
+      d.inviteSeq++;
+      d.invite = null;
+      d.inviteLoading = false;
+      d.inviteErr = "";
+      d.inviteErrCode = "peer_loopback_only_generate";
+      patchPeerQRCard();
+      return false;
+    }
     const hubNameKey = d.data?.hub_name || d.hubNameInput || "";
     const cacheKey = `${hubNameKey}|${d.genMode}`;
     if (!reset) {
@@ -31410,7 +31576,9 @@
             ? tx("peer.qrLoopbackOnly", "仅检测到回环地址")
             : (d.inviteErr ? tx("common.loadFailed", "加载失败") : tx("peer.qrWaiting", "等待加载"));
           plate.innerHTML = `<div class="pm-qr-fallback"><span>${esc(plateMsg)}</span><button type="button" class="btn xs" id="peer-invite-retry">${esc(tx("common.retry", "重试"))}</button></div>`;
-          $("#peer-invite-retry", plate)?.addEventListener("click", () => ensurePeerInvite(false));
+          $("#peer-invite-retry", plate)?.addEventListener("click", () => {
+            refreshPeerModalData().then(() => ensurePeerInvite(false));
+          });
         }
       }
     }
@@ -59976,7 +60144,7 @@
         _nextTopicRecentExpireAt = Math.min(_nextTopicRecentExpireAt || expiry, expiry);
       }
       const tier = hasBlockedWorker ? 0 : pending ? 1 : hasActiveWorker || hasCollieBusy ? 2
-        : unread && !isStub ? 3 : hasWaitingTimer ? 4
+        : unread && !isStub ? 3 : unread ? 3.5 : hasWaitingTimer ? 4
           : progress && progress.done < progress.total ? 5 : recent ? 5.5 : progress ? 6 : isStub ? 8 : 7;
       allRows.push({ th, tier, isPinned, isStub, pending, pendingKind, unread, hasCollieBusy,
         hasBlockedWorker, hasActiveWorker, hasWaitingTimer, waitingTimerNextRun, latestAt,
@@ -59998,7 +60166,7 @@
     allRows.sort((a, b) => Number(b.isPinned) - Number(a.isPinned) || a.tier - b.tier
       || (b.latestAt || 0) - (a.latestAt || 0)
       || entryIdNum(b.th.latest?.id) - entryIdNum(a.th.latest?.id));
-    const isActive = (r) => r.isPinned || r.inProgress || r.progress || (r.unread && !r.isStub) || r.isRecentlyActive;
+    const isActive = (r) => r.isPinned || r.inProgress || r.progress || r.unread || r.isRecentlyActive;
     const activeRows = allRows.filter(isActive);
     const thCntEl = $("#np-threads-cnt");
     if (thCntEl) thCntEl.textContent = activeRows.length > 0 ? String(activeRows.length) : "";
@@ -60102,7 +60270,7 @@
       // Alignment polish: place subtle pinned thumbtack AFTER the title so ALL topic titles align on the exact same left edge.
       const pinMarkHtml = isPinned ? `<span class="th-pin-mark" aria-hidden="true">${ICON_TOPIC_PIN_FILLED}</span>` : "";
 
-      const cls = `th-pop-item${isAct ? " active" : ""}${stuck ? " is-stuck" : ""}${pending ? ` is-pending is-pending-${pendingKind}` : ""}${hasCollieBusy && !pending && !stuck ? " is-collie-busy" : ""}${unread && !pending && !stuck ? " is-unread" : ""}${waitingCueActive && !unread ? " is-waiting" : ""}${(isPinned || inProgress || progress || (unread && !isStub)) ? " is-active" : " is-inactive"}${progress ? " has-task" : ""}`;
+      const cls = `th-pop-item${isAct ? " active" : ""}${stuck ? " is-stuck" : ""}${pending ? ` is-pending is-pending-${pendingKind}` : ""}${hasCollieBusy && !pending && !stuck ? " is-collie-busy" : ""}${unread && !pending && !stuck ? " is-unread" : ""}${waitingCueActive && !unread ? " is-waiting" : ""}${(isPinned || inProgress || progress || unread) ? " is-active" : " is-inactive"}${progress ? " has-task" : ""}`;
       const rowAttrs = `data-th-pick="${esc(th.rootId)}"${progress?.task_id ? ` data-np-task="${esc(progress.task_id)}"` : ""}`;
       const rowMetaAttrs = `${th.rootId ? ` data-th-latest="${esc(entryKey(th.latest))}" data-th-focus="${esc(urgentTargetId || entryKey(th.latest))}"` : ""}${stuck ? ' data-th-stuck="1"' : ""}${pending ? ` data-th-pending="1" data-th-pending-kind="${pendingKind}"` : ""}${hasCollieBusy ? ' data-th-collie-busy="1"' : ""}${hasWaitingTimer ? ' data-th-waiting="1"' : ""}${waitingTimerNextRun ? ` data-th-waiting-next="${esc(waitingTimerNextRun)}"` : ""}${unread ? ' data-th-unread="1"' : ""}${inProgress ? ' data-th-active="1"' : ""}${isStub ? ' data-th-stub="1"' : ""}${isPinned ? ' data-th-pinned="1"' : ""}${pinnedFallback ? ' data-th-pinned-fallback="1"' : ""}${cleanRowTopic ? ` data-th-topic="${esc(cleanRowTopic)}"` : ""}`;
       const baseRowTitleTip = (pinnedFallback && !th.rootId)
@@ -73431,6 +73599,7 @@
   }
 
   var shareCardLoadPromise = null;
+  var shareCardScriptPromise = null;
   var shareCardOpenSeq = 0;
   function shareCardAssetUrl(fileName, refSel, refFile) {
     try {
@@ -73441,13 +73610,20 @@
     } catch {}
     return "/" + fileName;
   }
+  function isShareCardStyleReady() {
+    const existing = document.querySelector?.('link[rel="stylesheet"][data-share-card-css], link[rel="stylesheet"][href*="share-card.css"]');
+    return !!(existing && (existing.dataset?.loaded === "1" || existing.sheet));
+  }
   function loadShareCardStyle(url) {
     const existing = document.querySelector?.('link[rel="stylesheet"][data-share-card-css], link[rel="stylesheet"][href*="share-card.css"]');
     if (existing) {
       if (existing.dataset?.loaded === "1" || existing.sheet) return Promise.resolve();
       return new Promise((resolve, reject) => {
         existing.addEventListener("load", () => { if (existing.dataset) existing.dataset.loaded = "1"; resolve(); }, { once: true });
-        existing.addEventListener("error", () => reject(new Error("share-card.css failed")), { once: true });
+        existing.addEventListener("error", () => {
+          try { existing.remove?.(); } catch {}
+          reject(new Error("share-card.css failed"));
+        }, { once: true });
       });
     }
     return new Promise((resolve, reject) => {
@@ -73467,7 +73643,8 @@
   }
   function loadShareCardScript(url) {
     if (window.__collieShareCard?.open) return Promise.resolve(window.__collieShareCard);
-    return new Promise((resolve, reject) => {
+    if (shareCardScriptPromise) return shareCardScriptPromise;
+    const sp = new Promise((resolve, reject) => {
       const script = document.createElement("script");
       script.src = url;
       script.async = true;
@@ -73483,10 +73660,14 @@
         reject(new Error("share-card.js failed"));
       }, { once: true });
       (document.head || document.body || document.documentElement).appendChild(script);
+    }).finally(() => {
+      if (shareCardScriptPromise === sp) shareCardScriptPromise = null;
     });
+    shareCardScriptPromise = sp;
+    return sp;
   }
   function ensureShareCardLoaded() {
-    if (window.__collieShareCard?.open) {
+    if (window.__collieShareCard?.open && isShareCardStyleReady()) {
       window.__collieShareCard?.init?.({ getContext: resolveShareCardContext, toast });
       return Promise.resolve(window.__collieShareCard);
     }
@@ -73497,19 +73678,19 @@
       .then(([, apiObj]) => {
         const sc = apiObj || window.__collieShareCard;
         if (!sc?.open) throw new Error("share-card unavailable");
+        if (!isShareCardStyleReady()) throw new Error("share-card.css failed");
         sc.init?.({ getContext: resolveShareCardContext, toast });
         return sc;
       })
-      .catch((err) => {
+      .finally(() => {
         if (shareCardLoadPromise === p) shareCardLoadPromise = null;
-        throw err;
       });
     shareCardLoadPromise = p;
     return p;
   }
   function openShareCardForEntry(entryId) {
     const id = String(entryId || "");
-    if (window.__collieShareCard?.open) {
+    if (window.__collieShareCard?.open && isShareCardStyleReady()) {
       window.__collieShareCard?.init?.({ getContext: resolveShareCardContext, toast });
       window.__collieShareCard?.open?.(id);
       return Promise.resolve(true);
@@ -73651,7 +73832,7 @@
       try { suggestName(); } catch {}
     }
     if (timerModal?.open) {
-      try { const tf = $("#tm-form"); if (tf) syncTimerForm(tf); } catch {}
+      try { const tf = timerForm || $("#timer-form"); if (tf) syncTimerForm(tf); } catch {}
     }
     try { window.__collieRefreshSearchLang?.(); } catch {}
   }
