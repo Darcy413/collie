@@ -73,6 +73,10 @@ func TestSidebarStraysCopyAndCollapseContract(t *testing.T) {
 	mustContain(appCSS, `.side.is-plan-a .recent-toggle[aria-expanded="true"]::after`, "expanded chevron rotation")
 	mustContain(appCSS, `@media (prefers-reduced-motion: reduce) { .side.is-plan-a .recent-toggle::after { transition: none; } }`, "reduced-motion chevron guard")
 	mustContain(appCSS, `.side.is-plan-a .recent-toggle::before { content: ""; position: absolute; inset: -10px 0; }`, "coarse pointer touch-target guard")
+	mustContain(appCSS, ".side.is-plan-a .recent-head .recent-find-btn,\n  .side .recent-head .group-add-btn,", "desktop hover-reveal hides find button alongside + at rest")
+	mustContain(appCSS, ".side.is-plan-a .recent-head:hover .recent-find-btn,\n  .side.is-plan-a .recent-head:focus-within .recent-find-btn,", "desktop hover/focus-within reveals find button with +")
+	mustContain(appCSS, ".side.is-plan-a .recent-head .recent-find-btn:hover,\n  .side.is-plan-a .recent-head .recent-find-btn:focus-visible,", "desktop button hover/focus-visible promotes find button to full opacity")
+	mustNotContain(appCSS, `.recent-head[data-find-toggled] > .recent-find-btn:not([hidden])`, "find button must not retain forwards animation opacity:1 after toggling inline search")
 
 	// i18n dictionary checks: external group updated; time-range keys preserved untouched.
 	mustContain(i18nJS, `"side.recent": "散养的"`, "zh side.recent copy")

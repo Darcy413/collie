@@ -1572,22 +1572,29 @@ html.is-bg .side.is-plan-a .nav-auto-slim .auto-meta.is-queued::before {
 .side .group-add-btn:hover { background: var(--bg-3); color: var(--fg); opacity: 1; }
 .side .group-add-btn:focus-visible { outline: 2px solid color-mix(in srgb, var(--fg) 32%, transparent); outline-offset: -1px; }
 .side .group-add-btn svg { width: 13.5px; height: 13.5px; stroke-width: 1.75; }
-/* Desktop pointers: the + stays out of the way until its own group header row is hovered or focused,
-   so a collapsed Strays group never stacks two + buttons on the right. Space is kept, so nothing shifts. */
+/* Desktop pointers: header row actions (find and +) stay out of the way until their own group
+   header row is hovered or focused, so a collapsed Strays group never leaves a floating icon or
+   stacks two + buttons on the right. Space is kept, so nothing shifts. */
 @media (hover: hover) and (pointer: fine) {
+  .side.is-plan-a .recent-head .recent-find-btn,
   .side .recent-head .group-add-btn,
   .side #shell-group > summary.shell-head .group-add-btn { opacity: 0; pointer-events: none; }
+  .side.is-plan-a .recent-head:hover .recent-find-btn,
+  .side.is-plan-a .recent-head:focus-within .recent-find-btn,
   .side .recent-head:hover .group-add-btn,
   .side .recent-head:focus-within .group-add-btn,
   .side #shell-group > summary.shell-head:hover .group-add-btn,
   .side #shell-group > summary.shell-head:focus-within .group-add-btn { opacity: .64; pointer-events: auto; }
+  .side.is-plan-a .recent-head .recent-find-btn:hover,
+  .side.is-plan-a .recent-head .recent-find-btn:focus-visible,
   .side .recent-head .group-add-btn:hover,
   .side .recent-head .group-add-btn:focus-visible,
   .side #shell-group > summary.shell-head .group-add-btn:hover,
   .side #shell-group > summary.shell-head .group-add-btn:focus-visible { opacity: 1; }
 }
-/* Touch (phones, tablets, iPad): stay lightly visible and tappable — there is no hover to reveal it. */
+/* Touch (phones, tablets, iPad): stay lightly visible and tappable — there is no hover to reveal them. */
 @media (hover: none), (pointer: coarse) {
+  .side.is-plan-a .recent-head .recent-find-btn,
   .side .group-add-btn { opacity: .64; pointer-events: auto; }
 }
 #shell-group > summary.shell-head {
@@ -1609,8 +1616,7 @@ html.is-bg .side.is-plan-a .nav-auto-slim .auto-meta.is-queued::before {
 }
 @media (prefers-reduced-motion: no-preference) {
   .side.is-plan-a .recent-inline:not([hidden]),
-  .side.is-plan-a .recent-head[data-find-toggled] > h2:not([hidden]),
-  .side.is-plan-a .recent-head[data-find-toggled] > .recent-find-btn:not([hidden]) {
+  .side.is-plan-a .recent-head[data-find-toggled] > h2:not([hidden]) {
     animation: recent-inline-fade .14s ease both;
   }
 }
