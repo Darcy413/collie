@@ -694,8 +694,8 @@ func migrateLegacyEntryFeedbackColumns(db *sql.DB) error {
 		clearCols = append(clearCols, "downvoted = 0")
 	}
 	type legacyRow struct {
-		id, data        string
-		claps, down     int
+		id, data    string
+		claps, down int
 	}
 	rows, err := db.Query(`SELECT id, data, ` + clapExpr + `, ` + downExpr + ` FROM entries WHERE ` + strings.Join(whereParts, " OR "))
 	if err != nil {

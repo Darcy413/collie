@@ -218,10 +218,12 @@ func defaultRoutineConfig(kind string) *RoutineConfig {
 	return nil
 }
 
-func defaultMorningBriefConfig() *RoutineConfig     { return defaultRoutineConfig(routineMorningBrief) }
-func defaultWeeklyReviewConfig() *RoutineConfig     { return defaultRoutineConfig(routineWeeklyReview) }
-func defaultStaleFollowConfig() *RoutineConfig      { return defaultRoutineConfig(routineStaleFollow) }
-func defaultProactiveCheckinConfig() *RoutineConfig { return defaultRoutineConfig(routineProactiveCheckin) }
+func defaultMorningBriefConfig() *RoutineConfig { return defaultRoutineConfig(routineMorningBrief) }
+func defaultWeeklyReviewConfig() *RoutineConfig { return defaultRoutineConfig(routineWeeklyReview) }
+func defaultStaleFollowConfig() *RoutineConfig  { return defaultRoutineConfig(routineStaleFollow) }
+func defaultProactiveCheckinConfig() *RoutineConfig {
+	return defaultRoutineConfig(routineProactiveCheckin)
+}
 
 func cloneRoutineConfig(c *RoutineConfig) *RoutineConfig {
 	if c == nil {
@@ -713,8 +715,12 @@ func (sp *Super) uniqueTimerTurnTriggerLocked(runningOnly bool) *Trigger {
 	return only
 }
 
-func (sp *Super) uniquePureTimerTurnTriggerLocked() *Trigger    { return sp.uniqueTimerTurnTriggerLocked(false) }
-func (sp *Super) uniqueRunningTimerTurnTriggerLocked() *Trigger { return sp.uniqueTimerTurnTriggerLocked(true) }
+func (sp *Super) uniquePureTimerTurnTriggerLocked() *Trigger {
+	return sp.uniqueTimerTurnTriggerLocked(false)
+}
+func (sp *Super) uniqueRunningTimerTurnTriggerLocked() *Trigger {
+	return sp.uniqueTimerTurnTriggerLocked(true)
+}
 
 func (sp *Super) updateRunsForTriggerLocked(trig *Trigger, fn func(run *TimerRun) bool) {
 	if sp == nil || trig == nil || trig.ID == "" {
