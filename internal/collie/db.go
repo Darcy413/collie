@@ -29,11 +29,14 @@ CREATE TABLE IF NOT EXISTS triggers (id TEXT PRIMARY KEY, n INTEGER NOT NULL, at
                                      status TEXT NOT NULL, source TEXT NOT NULL, thread TEXT NOT NULL, data TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS triggers_status ON triggers(status);
 CREATE INDEX IF NOT EXISTS triggers_thread ON triggers(thread, n);
+CREATE INDEX IF NOT EXISTS triggers_n ON triggers(n);
+CREATE INDEX IF NOT EXISTS triggers_entry ON triggers(json_extract(data, '$.entry')) WHERE json_valid(data) AND json_extract(data, '$.entry') IS NOT NULL AND json_extract(data, '$.entry') != '';
 CREATE TABLE IF NOT EXISTS threads  (id TEXT PRIMARY KEY, last_at INTEGER NOT NULL, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS workers  (name TEXT PRIMARY KEY, created_at INTEGER NOT NULL, label TEXT NOT NULL DEFAULT '', origin_entry TEXT NOT NULL DEFAULT '', data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS entries  (id TEXT PRIMARY KEY, n INTEGER NOT NULL, at INTEGER NOT NULL, thread TEXT NOT NULL, data TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS entries_thread ON entries(thread, n);
 CREATE INDEX IF NOT EXISTS entries_at ON entries(at);
+CREATE INDEX IF NOT EXISTS entries_n ON entries(n);
 CREATE TABLE IF NOT EXISTS timers   (id TEXT PRIMARY KEY, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS integrations (
     kind       TEXT PRIMARY KEY,
@@ -158,16 +161,17 @@ CREATE TABLE IF NOT EXISTS approval_tokens (
 CREATE INDEX IF NOT EXISTS approval_tokens_entry ON approval_tokens(entry_id);
 CREATE INDEX IF NOT EXISTS approval_tokens_status_exp ON approval_tokens(status, expires_at);
 CREATE TABLE IF NOT EXISTS search_docs (
-    id         INTEGER PRIMARY KEY AUTOINCREMENT,
-    doc_id     TEXT NOT NULL UNIQUE,
-    kind       TEXT NOT NULL,
-    title      TEXT NOT NULL DEFAULT '',
-    body       TEXT NOT NULL DEFAULT '',
-    meta       TEXT NOT NULL DEFAULT '',
-    route_json TEXT NOT NULL DEFAULT '{}',
-    ts         INTEGER NOT NULL DEFAULT 0,
-    boost      REAL NOT NULL DEFAULT 0,
-    hash       TEXT NOT NULL DEFAULT ''
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    doc_id      TEXT NOT NULL UNIQUE,
+    kind        TEXT NOT NULL,
+    title       TEXT NOT NULL DEFAULT '',
+    body        TEXT NOT NULL DEFAULT '',
+    meta        TEXT NOT NULL DEFAULT '',
+    route_json  TEXT NOT NULL DEFAULT '{}',
+    ts          INTEGER NOT NULL DEFAULT 0,
+    boost       REAL NOT NULL DEFAULT 0,
+    hash        TEXT NOT NULL DEFAULT '',
+    chat_thread TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS search_docs_kind ON search_docs(kind);
 CREATE INDEX IF NOT EXISTS search_docs_ts ON search_docs(ts);
@@ -321,10 +325,85 @@ func migrateDB(db *sql.DB) error {
 	if err := migrateSearchDocsRowID(db); err != nil {
 		return err
 	}
+	if err := migrateSearchDocsChatThread(db); err != nil {
+		return err
+	}
 	if err := migrateSearchFTSContentless(db); err != nil {
 		return err
 	}
+	if err := migrateEntriesTopic(db); err != nil {
+		return err
+	}
+	for _, idxSQL := range []string{
+		`CREATE INDEX IF NOT EXISTS triggers_n ON triggers(n)`,
+		`CREATE INDEX IF NOT EXISTS triggers_entry ON triggers(json_extract(data, '$.entry')) WHERE json_valid(data) AND json_extract(data, '$.entry') IS NOT NULL AND json_extract(data, '$.entry') != ''`,
+		`CREATE INDEX IF NOT EXISTS entries_n ON entries(n)`,
+	} {
+		if _, err := db.Exec(idxSQL); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+// migrateEntriesTopic materializes entries.topic (NULL for malformed/unmigrated
+// rows, ” for untagged valid entries) and creates a covering index on
+// (topic, at) so /api/super/topics aggregates 30k+ rows without table fetches
+// or per-row JSON parsing.
+func migrateEntriesTopic(db *sql.DB) error {
+	hasCol, err := tableHasColumn(db, "entries", "topic")
+	if err != nil {
+		return err
+	}
+	if !hasCol {
+		if _, err := db.Exec(`ALTER TABLE entries ADD COLUMN topic TEXT`); err != nil {
+			return err
+		}
+		if _, err := db.Exec(`UPDATE entries SET topic = COALESCE(json_extract(data,'$.topic'),'') WHERE json_valid(data)`); err != nil {
+			return err
+		}
+	}
+	// Replace any legacy expression index on entries_topic_at with the covering
+	// column index.
+	var idxSQL string
+	if err := db.QueryRow(`SELECT COALESCE(sql,'') FROM sqlite_master WHERE type='index' AND name='entries_topic_at'`).Scan(&idxSQL); err == nil && strings.Contains(idxSQL, "json_extract") {
+		if _, err := db.Exec(`DROP INDEX IF EXISTS entries_topic_at`); err != nil {
+			return err
+		}
+	}
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS entries_topic_at ON entries(topic, at) WHERE topic IS NOT NULL`); err != nil {
+		return err
+	}
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS entries_topic_null ON entries(id) WHERE topic IS NULL`); err != nil {
+		return err
+	}
+	return nil
+}
+
+// migrateSearchDocsChatThread materializes the normalized chat thread on
+// indexable entry rows in search_docs so chat/all FTS5 queries filter directly
+// on an indexed-width text column instead of invoking json_extract(route_json)
+// multiple times per matched row.
+func migrateSearchDocsChatThread(db *sql.DB) error {
+	hasCol, err := tableHasColumn(db, "search_docs", "chat_thread")
+	if err != nil {
+		return err
+	}
+	if hasCol {
+		return nil
+	}
+	if _, err := db.Exec(`ALTER TABLE search_docs ADD COLUMN chat_thread TEXT NOT NULL DEFAULT ''`); err != nil {
+		return err
+	}
+	_, err = db.Exec(`UPDATE search_docs
+		SET chat_thread = CASE
+			WHEN COALESCE(json_extract(route_json,'$.thread'),'') = '' THEN ?
+			ELSE json_extract(route_json,'$.thread')
+		END
+		WHERE kind = 'entry' AND json_valid(route_json)
+		  AND (json_extract(route_json,'$.role') IN ('user','collie')
+		       OR (json_extract(route_json,'$.role') = 'event' AND json_extract(route_json,'$.peer_event') = 1))`, mainThread)
+	return err
 }
 
 // migrateSearchDocsRowID upgrades the original search_docs table (doc_id TEXT
@@ -849,8 +928,8 @@ const (
 	insertTriggerSQL = `INSERT INTO triggers(id,n,at,status,source,thread,data) VALUES(?,?,?,?,?,?,?)`
 	upsertTriggerSQL = insertTriggerSQL + ` ON CONFLICT(id) DO UPDATE SET status=excluded.status, data=excluded.data`
 	upsertThreadSQL  = `INSERT INTO threads(id,last_at,data) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET last_at=excluded.last_at, data=excluded.data`
-	insertEntrySQL   = `INSERT INTO entries(id,n,at,thread,data,source_label,source_url,source_handoff) VALUES(?,?,?,?,?,?,?,?)`
-	upsertEntrySQL   = insertEntrySQL + ` ON CONFLICT(id) DO UPDATE SET data=excluded.data, source_label=excluded.source_label, source_url=excluded.source_url, source_handoff=excluded.source_handoff`
+	insertEntrySQL   = `INSERT INTO entries(id,n,at,thread,data,source_label,source_url,source_handoff,topic) VALUES(?,?,?,?,?,?,?,?,?)`
+	upsertEntrySQL   = insertEntrySQL + ` ON CONFLICT(id) DO UPDATE SET data=excluded.data, source_label=excluded.source_label, source_url=excluded.source_url, source_handoff=excluded.source_handoff, topic=excluded.topic`
 )
 
 func upsertEntry(db *sql.DB, e *Entry) error {
@@ -887,7 +966,7 @@ func writeEntryWithSearch(tx sqlExecer, query string, e *Entry, pinned map[strin
 		return err
 	}
 	if _, err := tx.Exec(query,
-		cp.ID, idNum(cp.ID), cp.At.Unix(), cp.Thread, string(b), cp.SourceLabel, cp.SourceURL, boolToInt(cp.SourceHandoff),
+		cp.ID, idNum(cp.ID), cp.At.Unix(), cp.Thread, string(b), cp.SourceLabel, cp.SourceURL, boolToInt(cp.SourceHandoff), cp.Topic,
 	); err != nil {
 		return err
 	}
@@ -1260,29 +1339,40 @@ func loadStateWithKV(db *sql.DB, home string) (*State, map[string]string, bool, 
 	return st, kv, hasSettings, nil
 }
 
-// flushCache remembers the last JSON payload persisted to SQLite for each row
-// in a Super's working set so frequent flushes only upsert rows that changed.
+// flushCache remembers the last payload or 128-bit digest persisted to SQLite
+// for each row in a Super's working set so frequent flushes only upsert rows
+// that changed. Unbounded collections (workers, timers) store compact flushSigs
+// instead of multi-megabyte raw JSON strings.
 type flushCache struct {
-	kv       map[string]string
-	triggers map[string]string
-	threads  map[string]string
-	workers  map[string]string
-	entries  map[string]string
-	timers   map[string]string
+	kv           map[string]string
+	triggers     map[string]flushSig
+	threads      map[string]string
+	workers      map[string]flushSig
+	workerQuicks map[string]workerQuick
+	entries      map[string]string
+	timers       map[string]flushSig
 	// search maps search doc IDs to their indexed content hash, letting both
 	// saveStateCached and the search path skip unchanged documents.
 	search map[string]string
+	// workerTopics caches the per-topic aggregate across sp.st.Workers so
+	// incremental flushes with unchanged workers avoid re-scanning 3,000+ workers
+	// to rebuild topic search docs.
+	workerTopics      map[string]topicAgg
+	workerTopicsCount int
+	topicAggs         map[string]topicAgg
 }
 
 func newFlushCache() *flushCache {
 	return &flushCache{
-		kv:       map[string]string{},
-		triggers: map[string]string{},
-		threads:  map[string]string{},
-		workers:  map[string]string{},
-		entries:  map[string]string{},
-		timers:   map[string]string{},
-		search:   map[string]string{},
+		kv:           map[string]string{},
+		triggers:     map[string]flushSig{},
+		threads:      map[string]string{},
+		workers:      map[string]flushSig{},
+		workerQuicks: map[string]workerQuick{},
+		entries:      map[string]string{},
+		timers:       map[string]flushSig{},
+		search:       map[string]string{},
+		topicAggs:    map[string]topicAgg{},
 	}
 }
 
@@ -1294,23 +1384,45 @@ func (c *flushCache) ensureMaps() {
 		c.kv = map[string]string{}
 	}
 	if c.triggers == nil {
-		c.triggers = map[string]string{}
+		c.triggers = map[string]flushSig{}
 	}
 	if c.threads == nil {
 		c.threads = map[string]string{}
 	}
 	if c.workers == nil {
-		c.workers = map[string]string{}
+		c.workers = map[string]flushSig{}
+	}
+	if c.workerQuicks == nil {
+		c.workerQuicks = map[string]workerQuick{}
 	}
 	if c.entries == nil {
 		c.entries = map[string]string{}
 	}
 	if c.timers == nil {
-		c.timers = map[string]string{}
+		c.timers = map[string]flushSig{}
 	}
 	if c.search == nil {
 		c.search = map[string]string{}
 	}
+	if c.topicAggs == nil {
+		c.topicAggs = map[string]topicAgg{}
+	}
+}
+
+func (c *flushCache) invalidateWorker(name string) {
+	if c == nil {
+		return
+	}
+	delete(c.workers, name)
+	delete(c.workerQuicks, name)
+	c.workerTopics = nil
+}
+
+func (c *flushCache) invalidateTimer(id string) {
+	if c == nil {
+		return
+	}
+	delete(c.timers, id)
 }
 
 func (c *flushCache) prune(st *State) {
@@ -1318,10 +1430,10 @@ func (c *flushCache) prune(st *State) {
 		return
 	}
 	if len(c.triggers) > len(st.Triggers) {
-		keep := make(map[string]string, len(st.Triggers))
+		keep := make(map[string]flushSig, len(st.Triggers))
 		for _, t := range st.Triggers {
-			if raw, ok := c.triggers[t.ID]; ok {
-				keep[t.ID] = raw
+			if sig, ok := c.triggers[t.ID]; ok {
+				keep[t.ID] = sig
 			}
 		}
 		c.triggers = keep
@@ -1336,13 +1448,19 @@ func (c *flushCache) prune(st *State) {
 		c.threads = keep
 	}
 	if len(c.workers) > len(st.Workers) {
-		keep := make(map[string]string, len(st.Workers))
+		keep := make(map[string]flushSig, len(st.Workers))
+		keepQ := make(map[string]workerQuick, len(st.Workers))
 		for name := range st.Workers {
-			if raw, ok := c.workers[name]; ok {
-				keep[name] = raw
+			if sig, ok := c.workers[name]; ok {
+				keep[name] = sig
+			}
+			if q, ok := c.workerQuicks[name]; ok {
+				keepQ[name] = q
 			}
 		}
 		c.workers = keep
+		c.workerQuicks = keepQ
+		c.workerTopics = nil
 	}
 	if len(c.entries) > len(st.Entries) {
 		keep := make(map[string]string, len(st.Entries))
@@ -1354,18 +1472,18 @@ func (c *flushCache) prune(st *State) {
 		c.entries = keep
 	}
 	if totalTimers := len(st.Timers) + len(st.BuiltinTimers); len(c.timers) > totalTimers {
-		keep := make(map[string]string, totalTimers)
+		keep := make(map[string]flushSig, totalTimers)
 		for _, t := range st.Timers {
 			if t != nil {
-				if raw, ok := c.timers[t.ID]; ok {
-					keep[t.ID] = raw
+				if sig, ok := c.timers[t.ID]; ok {
+					keep[t.ID] = sig
 				}
 			}
 		}
 		for _, t := range st.BuiltinTimers {
 			if t != nil {
-				if raw, ok := c.timers[t.ID]; ok {
-					keep[t.ID] = raw
+				if sig, ok := c.timers[t.ID]; ok {
+					keep[t.ID] = sig
 				}
 			}
 		}
@@ -1441,14 +1559,18 @@ func saveStateWithChatDelete(db *sql.DB, st *State, deletedTimers []string, cach
 		}
 	}
 
-	var nextKV, nextTriggers, nextThreads, nextWorkers, nextEntries, nextTimers, nextSearch map[string]string
+	var nextKV, nextThreads, nextEntries, nextSearch map[string]string
+	var nextTriggers, nextWorkers, nextTimers map[string]flushSig
+	var nextWorkerQuicks map[string]workerQuick
+	var sigHasher flushSigHasher
 	if cache != nil {
 		nextKV = map[string]string{}
-		nextTriggers = map[string]string{}
+		nextTriggers = map[string]flushSig{}
 		nextThreads = map[string]string{}
-		nextWorkers = map[string]string{}
+		nextWorkers = map[string]flushSig{}
+		nextWorkerQuicks = map[string]workerQuick{}
 		nextEntries = map[string]string{}
-		nextTimers = map[string]string{}
+		nextTimers = map[string]flushSig{}
 		nextSearch = map[string]string{}
 	}
 
@@ -1524,7 +1646,31 @@ func saveStateWithChatDelete(db *sql.DB, st *State, deletedTimers []string, cach
 
 	// Aggregate entry/worker topic titles into topic docs before the per-row
 	// loops so scope=topic spans the full historical topic vocabulary.
-	for _, d := range searchDocsForTopics(st) {
+	var topicDocs []searchDoc
+	var nextTopicAggs map[string]topicAgg
+	if st.flushDelta != nil && st.flushDelta.topicAggs != nil {
+		if cache != nil && cache.topicAggs != nil {
+			changedAggs := make(map[string]*topicAgg)
+			for key, a := range st.flushDelta.topicAggs {
+				if prev, ok := cache.topicAggs[key]; ok && prev == *a && cache.search["topic:"+key] != "" {
+					continue
+				}
+				changedAggs[key] = a
+				if nextTopicAggs == nil {
+					nextTopicAggs = make(map[string]topicAgg)
+				}
+				nextTopicAggs[key] = *a
+			}
+			if len(changedAggs) > 0 {
+				topicDocs = topicDocsFromAggs(changedAggs)
+			}
+		} else {
+			topicDocs = topicDocsFromAggs(st.flushDelta.topicAggs)
+		}
+	} else {
+		topicDocs = searchDocsForTopics(st)
+	}
+	for _, d := range topicDocs {
 		if cache != nil && cache.search[d.DocID] == d.Hash {
 			continue
 		}
@@ -1540,10 +1686,14 @@ func saveStateWithChatDelete(db *sql.DB, st *State, deletedTimers []string, cach
 		if err != nil {
 			break
 		}
-		raw := js(t)
-		if cache != nil && cache.triggers[t.ID] == raw {
-			continue
+		var sig flushSig
+		if cache != nil {
+			sig = sigHasher.trigger(t)
+			if prev, ok := cache.triggers[t.ID]; ok && prev == sig {
+				continue
+			}
 		}
+		raw := js(t)
 		if trigStmt == nil {
 			trigStmt, err = tx.Prepare(upsertTriggerSQL)
 			if err != nil {
@@ -1551,7 +1701,7 @@ func saveStateWithChatDelete(db *sql.DB, st *State, deletedTimers []string, cach
 			}
 		}
 		if _, err = trigStmt.Exec(t.ID, idNum(t.ID), t.At.Unix(), t.Status, t.Source, t.Thread, raw); err == nil && nextTriggers != nil {
-			nextTriggers[t.ID] = raw
+			nextTriggers[t.ID] = sig
 		}
 	}
 
@@ -1587,12 +1737,16 @@ func saveStateWithChatDelete(db *sql.DB, st *State, deletedTimers []string, cach
 		if err != nil {
 			break
 		}
+		var sig flushSig
+		if cache != nil {
+			sig = sigHasher.worker(w)
+			if prev, ok := cache.workers[w.Name]; ok && prev == sig {
+				continue
+			}
+		}
 		cp := *w
 		cp.Topic = cleanTopic(cp.Topic)
 		raw := js(&cp)
-		if cache != nil && cache.workers[w.Name] == raw {
-			continue
-		}
 		if workerStmt == nil {
 			workerStmt, err = tx.Prepare(`INSERT INTO workers(name,created_at,label,origin_entry,data) VALUES(?,?,?,?,?) ON CONFLICT(name) DO UPDATE SET created_at=excluded.created_at, label=excluded.label, origin_entry=excluded.origin_entry, data=excluded.data`)
 			if err != nil {
@@ -1601,7 +1755,8 @@ func saveStateWithChatDelete(db *sql.DB, st *State, deletedTimers []string, cach
 		}
 		if _, err = workerStmt.Exec(cp.Name, cp.CreatedAt.Unix(), cp.Label, cp.OriginEntry, raw); err == nil {
 			if nextWorkers != nil {
-				nextWorkers[w.Name] = raw
+				nextWorkers[w.Name] = sig
+				nextWorkerQuicks[w.Name] = makeWorkerQuick(w)
 			}
 			doc := searchDocForWorker(&cp)
 			if ierr := upsertSearchDoc(tx, doc); ierr != nil {
@@ -1632,7 +1787,7 @@ func saveStateWithChatDelete(db *sql.DB, st *State, deletedTimers []string, cach
 				break
 			}
 		}
-		if _, err = entryStmt.Exec(cp.ID, idNum(cp.ID), cp.At.Unix(), cp.Thread, raw, cp.SourceLabel, cp.SourceURL, boolToInt(cp.SourceHandoff)); err == nil {
+		if _, err = entryStmt.Exec(cp.ID, idNum(cp.ID), cp.At.Unix(), cp.Thread, raw, cp.SourceLabel, cp.SourceURL, boolToInt(cp.SourceHandoff), cp.Topic); err == nil {
 			if nextEntries != nil {
 				nextEntries[e.ID] = raw
 			}
@@ -1664,10 +1819,14 @@ func saveStateWithChatDelete(db *sql.DB, st *State, deletedTimers []string, cach
 		if err != nil || t == nil || t.ID == "" {
 			return
 		}
-		raw := js(t)
-		if cache != nil && cache.timers[t.ID] == raw {
-			return
+		var sig flushSig
+		if cache != nil {
+			sig = sigHasher.timer(t)
+			if prev, ok := cache.timers[t.ID]; ok && prev == sig {
+				return
+			}
 		}
+		raw := js(t)
 		if timerStmt == nil {
 			timerStmt, err = tx.Prepare(`INSERT INTO timers(id,data) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data`)
 			if err != nil {
@@ -1675,7 +1834,7 @@ func saveStateWithChatDelete(db *sql.DB, st *State, deletedTimers []string, cach
 			}
 		}
 		if _, err = timerStmt.Exec(t.ID, raw); err == nil && nextTimers != nil {
-			nextTimers[t.ID] = raw
+			nextTimers[t.ID] = sig
 		}
 	}
 	for _, t := range st.Timers {
@@ -1758,6 +1917,12 @@ func saveStateWithChatDelete(db *sql.DB, st *State, deletedTimers []string, cach
 		for k, v := range nextWorkers {
 			cache.workers[k] = v
 		}
+		if cache.workerQuicks == nil {
+			cache.workerQuicks = map[string]workerQuick{}
+		}
+		for k, v := range nextWorkerQuicks {
+			cache.workerQuicks[k] = v
+		}
 		for k, v := range nextEntries {
 			cache.entries[k] = v
 		}
@@ -1776,6 +1941,14 @@ func saveStateWithChatDelete(db *sql.DB, st *State, deletedTimers []string, cach
 		}
 		for _, id := range deletedTimers {
 			delete(cache.timers, id)
+		}
+		if len(nextTopicAggs) > 0 {
+			if cache.topicAggs == nil {
+				cache.topicAggs = map[string]topicAgg{}
+			}
+			for k, v := range nextTopicAggs {
+				cache.topicAggs[k] = v
+			}
 		}
 	}
 	return nextSearch, nil

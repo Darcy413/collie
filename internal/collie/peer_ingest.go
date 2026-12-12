@@ -350,7 +350,7 @@ func (r peerReceipt) saveState(tx sqlExecer) error {
 	if err != nil {
 		return fmt.Errorf("encode entry: %w", err)
 	}
-	if err := execOneChangedRow(tx, insertEntrySQL, e.ID, idNum(e.ID), e.At.Unix(), e.Thread, string(eRaw), "", "", 0); err != nil {
+	if err := execOneChangedRow(tx, insertEntrySQL, e.ID, idNum(e.ID), e.At.Unix(), e.Thread, string(eRaw), "", "", 0, e.Topic); err != nil {
 		return fmt.Errorf("entry: %w", err)
 	}
 	thRaw, err := json.Marshal(th)

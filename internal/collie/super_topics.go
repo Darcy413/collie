@@ -1693,10 +1693,21 @@ var (
 )
 
 func topicWorkerTokens(text string) []string {
-	text = pendingFenceRe.ReplaceAllString(text, " ")
-	text = pendingLinkRe.ReplaceAllString(text, "$1")
-	text = topicWorkerPath.ReplaceAllString(text, " ")
-	return nbWordBoundRe.Split(text, -1)
+	if strings.Contains(text, "```") || strings.Contains(text, "~~~") {
+		text = pendingFenceRe.ReplaceAllString(text, " ")
+	}
+	if strings.Contains(text, "](") {
+		text = pendingLinkRe.ReplaceAllString(text, "$1")
+	}
+	if strings.ContainsAny(text, "/~") {
+		text = topicWorkerPath.ReplaceAllString(text, " ")
+	}
+	var out []string
+	forEachWordToken(text, func(tok string) bool {
+		out = append(out, tok)
+		return true
+	})
+	return out
 }
 
 func topicSummaries(topic string, root *Entry, missing *Quote, first, latest *Entry) (title, full, preview string) {
@@ -1801,7 +1812,8 @@ func (sp *Super) topicTaskRefs(sig string) []topicTaskRef {
 				progress: topicProgress{file.stem, task.ProgressDone, task.ProgressInProgress, task.ProgressTotal},
 			}
 			// Save whole tokens so task links can reflect a worker added later.
-			ref.workers = nbWordBoundRe.Split(file.stem+" "+file.text, -1)
+			forEachWordToken(file.stem, func(tok string) bool { ref.workers = append(ref.workers, tok); return true })
+			forEachWordToken(file.text, func(tok string) bool { ref.workers = append(ref.workers, tok); return true })
 			refs = append(refs, ref)
 		}
 		// An edit racing the read is retried on the next snapshot.

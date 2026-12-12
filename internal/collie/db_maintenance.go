@@ -721,7 +721,7 @@ func (sp *Super) reconcilePrunedState(delTrigs, delToks, delTimers []string) {
 			delete(sp.saved.triggers, id)
 		}
 		for id := range timerSet {
-			delete(sp.saved.timers, id)
+			sp.saved.invalidateTimer(id)
 		}
 	}
 	sp.mu.Unlock()

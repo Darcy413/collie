@@ -251,8 +251,19 @@ func (sp *Super) listTopics(ctx context.Context, limit int) ([]topicSummary, err
 		return row
 	}
 	err := sp.readTopicInventory(ctx, func(inv topicInventory, query topicQuery) error {
-		if err := inv.walkEntries(query, func(item topicItem) { get(item).Entries++ }); err != nil {
+		coldCount, coldMaxSec, liveSet, err := inv.aggregateColdEntries(query)
+		if err != nil {
 			return err
+		}
+		for tp, cnt := range coldCount {
+			if cnt <= 0 {
+				continue
+			}
+			row := get(topicItem{topic: tp})
+			row.Entries += cnt
+		}
+		for _, item := range inv.entries {
+			get(item).Entries++
 		}
 		for _, item := range inv.workers {
 			get(item).Workers++
@@ -273,7 +284,7 @@ func (sp *Super) listTopics(ctx context.Context, limit int) ([]topicSummary, err
 				get(topicItem{topic: pin}).Pinned = true
 			}
 		}
-		return nil
+		return resolveColdTopicLastAt(query, byTopic, coldCount, coldMaxSec, liveSet, limit)
 	})
 	if err != nil {
 		return nil, err
@@ -293,6 +304,264 @@ func (sp *Super) listTopics(ctx context.Context, limit int) ([]topicSummary, err
 		return a.Topic < b.Topic
 	})
 	return out[:min(len(out), limit)], nil
+}
+
+// aggregateColdEntries summarizes cold SQLite entries (those not shadowed by
+// inv.entries) using the entries_topic_at covering index on materialized
+// entries.topic, avoiding table fetches and per-row JSON parsing on 30k+ rows.
+// Any raw-SQL rows inserted with topic IS NULL are folded in via entries_topic_null.
+func (inv topicInventory) aggregateColdEntries(query topicQuery) (map[string]int, map[string]int64, map[string]bool, error) {
+	coldCount := map[string]int{}
+	coldMaxSec := map[string]int64{}
+	rows, err := query(`SELECT topic, COUNT(*), COALESCE(MAX(at),0)
+		FROM entries WHERE topic IS NOT NULL GROUP BY topic`)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	for rows.Next() {
+		var tp string
+		var cnt int
+		var maxAt int64
+		if err := rows.Scan(&tp, &cnt, &maxAt); err != nil {
+			rows.Close()
+			return nil, nil, nil, err
+		}
+		coldCount[tp] = cnt
+		coldMaxSec[tp] = maxAt
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, nil, nil, err
+	}
+	rows.Close()
+
+	liveSet := make(map[string]bool, len(inv.entries))
+	liveIDs := make([]string, 0, len(inv.entries))
+	for _, item := range inv.entries {
+		if item.id != "" && !liveSet[item.id] {
+			liveSet[item.id] = true
+			liveIDs = append(liveIDs, item.id)
+		}
+	}
+
+	// Fold in any unmaterialized rows (topic IS NULL, e.g. raw SQL inserts).
+	// Empty in normal operation (0 index hits on entries_topic_null).
+	nullRows, err := query(`SELECT id, COALESCE(json_extract(data,'$.topic'),''), at
+		FROM entries WHERE topic IS NULL AND json_valid(data)`)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	var nullMaxSec map[string]int64
+	for nullRows.Next() {
+		var id, tp string
+		var at int64
+		if err := nullRows.Scan(&id, &tp, &at); err != nil {
+			nullRows.Close()
+			return nil, nil, nil, err
+		}
+		if liveSet[id] {
+			continue
+		}
+		if nullMaxSec == nil {
+			nullMaxSec = map[string]int64{}
+		}
+		if prev, ok := nullMaxSec[tp]; !ok || at > prev {
+			nullMaxSec[tp] = at
+		}
+		coldCount[tp]++
+		if coldCount[tp] == 1 || at > coldMaxSec[tp] {
+			coldMaxSec[tp] = at
+		}
+	}
+	if err := nullRows.Err(); err != nil {
+		nullRows.Close()
+		return nil, nil, nil, err
+	}
+	nullRows.Close()
+
+	if len(liveIDs) == 0 {
+		return coldCount, coldMaxSec, liveSet, nil
+	}
+
+	recomputeMax := map[string]bool{}
+	const batchSize = 400
+	for start := 0; start < len(liveIDs); start += batchSize {
+		end := min(start+batchSize, len(liveIDs))
+		batch := liveIDs[start:end]
+		args := make([]any, len(batch))
+		for i, id := range batch {
+			args[i] = id
+		}
+		q := `SELECT id, topic, at FROM entries WHERE topic IS NOT NULL AND id IN (` +
+			strings.Repeat("?,", len(batch)-1) + `?)`
+		brows, err := query(q, args...)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		for brows.Next() {
+			var id, dbTopic string
+			var dbAt int64
+			if err := brows.Scan(&id, &dbTopic, &dbAt); err != nil {
+				brows.Close()
+				return nil, nil, nil, err
+			}
+			coldCount[dbTopic]--
+			if dbAt >= coldMaxSec[dbTopic] {
+				recomputeMax[dbTopic] = true
+			}
+		}
+		if err := brows.Err(); err != nil {
+			brows.Close()
+			return nil, nil, nil, err
+		}
+		brows.Close()
+	}
+
+	for tp := range recomputeMax {
+		if coldCount[tp] <= 0 {
+			delete(coldCount, tp)
+			delete(coldMaxSec, tp)
+			continue
+		}
+		mrows, err := query(`SELECT id, at FROM entries
+			WHERE topic IS NOT NULL AND topic = ?
+			ORDER BY at DESC`, tp)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		found := false
+		for mrows.Next() {
+			var id string
+			var at int64
+			if err := mrows.Scan(&id, &at); err != nil {
+				mrows.Close()
+				return nil, nil, nil, err
+			}
+			if liveSet[id] {
+				continue
+			}
+			coldMaxSec[tp] = at
+			found = true
+			break
+		}
+		if err := mrows.Err(); err != nil {
+			mrows.Close()
+			return nil, nil, nil, err
+		}
+		mrows.Close()
+		if ns, ok := nullMaxSec[tp]; ok && (!found || ns > coldMaxSec[tp]) {
+			coldMaxSec[tp] = ns
+			found = true
+		}
+		if !found {
+			delete(coldCount, tp)
+			delete(coldMaxSec, tp)
+		}
+	}
+	return coldCount, coldMaxSec, liveSet, nil
+}
+
+// resolveColdTopicLastAt fetches exact RFC3339Nano timestamps only for cold-winning
+// topics that can rank inside the top `limit` (using the entries_topic_at index).
+func resolveColdTopicLastAt(query topicQuery, byTopic map[string]*topicSummary, coldCount map[string]int, coldMaxSec map[string]int64, liveSet map[string]bool, limit int) error {
+	type cand struct {
+		row      *topicSummary
+		hasTime  bool
+		upperSec int64
+		needCold bool
+		coldSec  int64
+	}
+	cands := make([]cand, 0, len(byTopic))
+	for tp, row := range byTopic {
+		c := cand{row: row}
+		if row.LastAt != nil {
+			c.hasTime = true
+			c.upperSec = row.LastAt.Unix()
+		}
+		if coldCount[tp] > 0 {
+			sec := coldMaxSec[tp]
+			c.coldSec = sec
+			if !c.hasTime || sec >= c.upperSec {
+				c.needCold = true
+				if !c.hasTime || sec > c.upperSec {
+					if sec > 0 {
+						c.upperSec = sec
+						c.hasTime = true
+					}
+				}
+			}
+		}
+		cands = append(cands, c)
+	}
+	sort.Slice(cands, func(i, j int) bool {
+		a, b := cands[i], cands[j]
+		if a.hasTime != b.hasTime {
+			return a.hasTime
+		}
+		if a.upperSec != b.upperSec {
+			return a.upperSec > b.upperSec
+		}
+		return a.row.Topic < b.row.Topic
+	})
+	hasCutoff := limit > 0 && len(cands) > limit
+	var cutoffHasTime bool
+	var cutoffSec int64
+	if hasCutoff {
+		cutoffHasTime = cands[limit-1].hasTime
+		cutoffSec = cands[limit-1].upperSec
+	}
+	for i := range cands {
+		c := &cands[i]
+		if !c.needCold {
+			continue
+		}
+		// Any topic strictly below the top-limit second (accounting for up to
+		// 999ms sub-second offset and zero-at legacy rows) cannot enter the
+		// top `limit` output, so skip its index lookup.
+		if hasCutoff && cutoffHasTime && c.coldSec > 0 && c.upperSec < cutoffSec {
+			// Populate a coarse LastAt only if needed for sorting below cutoff.
+			at := time.Unix(c.coldSec, 0).UTC()
+			if c.row.LastAt == nil || at.After(*c.row.LastAt) {
+				c.row.LastAt = &at
+			}
+			continue
+		}
+		rows, err := query(`SELECT id, COALESCE(json_extract(data,'$.at'),'')
+			FROM entries
+			WHERE topic IS NOT NULL AND topic = ? AND at = ?
+			UNION ALL
+			SELECT id, COALESCE(json_extract(data,'$.at'),'')
+			FROM entries
+			WHERE topic IS NULL AND json_valid(data) AND COALESCE(json_extract(data,'$.topic'),'') = ? AND at = ?`,
+			c.row.Topic, c.coldSec, c.row.Topic, c.coldSec)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var id, rawAt string
+			if err := rows.Scan(&id, &rawAt); err != nil {
+				rows.Close()
+				return err
+			}
+			if liveSet[id] {
+				continue
+			}
+			at, perr := time.Parse(time.RFC3339Nano, rawAt)
+			if perr != nil && c.coldSec != 0 {
+				at = time.Unix(c.coldSec, 0).UTC()
+			}
+			if !at.IsZero() && (c.row.LastAt == nil || at.After(*c.row.LastAt)) {
+				u := at.UTC()
+				c.row.LastAt = &u
+			}
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		rows.Close()
+	}
+	return nil
 }
 
 type topicChanges struct {
@@ -472,7 +741,15 @@ func (sp *Super) commitTopicChanges(ctx context.Context, req topicOrganizeReques
 // Patch existing JSON in place so unknown fields and the separate columns for
 // provenance, reactions, and timestamps survive reclassification.
 func updateTopicRow(tx sqlExecer, table, key, id, to string) (bool, error) {
-	result, err := tx.Exec("UPDATE "+table+" SET data=json_set(data,'$.topic',?) WHERE "+key+"=?", to, id)
+	var (
+		result sql.Result
+		err    error
+	)
+	if table == "entries" {
+		result, err = tx.Exec("UPDATE entries SET data=json_set(data,'$.topic',?), topic=? WHERE "+key+"=?", to, to, id)
+	} else {
+		result, err = tx.Exec("UPDATE "+table+" SET data=json_set(data,'$.topic',?) WHERE "+key+"=?", to, id)
+	}
 	if err != nil {
 		return false, err
 	}
@@ -655,11 +932,12 @@ func (sp *Super) publishTopicChangesLocked(to string, p topicChanges, revision i
 			delete(sp.saved.entries, id)
 		}
 		for name := range p.workers {
-			delete(sp.saved.workers, name)
+			sp.saved.invalidateWorker(name)
 		}
 		for id := range p.timers {
-			delete(sp.saved.timers, id)
+			sp.saved.invalidateTimer(id)
 		}
+		sp.saved.topicAggs = nil
 		delete(sp.saved.kv, "pinned_topics")
 		delete(sp.saved.kv, "chat_revision")
 		delete(sp.saved.kv, "seq")

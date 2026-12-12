@@ -106,14 +106,21 @@ type searchRawRow struct {
 // SearchScoped runs one FTS5 query over search_docs. scope=chat (or empty) is
 // the legacy conversation search; scope=all covers every dimension.
 func (sp *Super) SearchScoped(thread, query string, limit int, scope, cursor string) SearchResult {
+	return sp.searchScopedLimit(thread, query, limit, scope, cursor, maxSearchLimit)
+}
+
+func (sp *Super) searchScopedLimit(thread, query string, limit int, scope, cursor string, capLimit int) SearchResult {
 	scope = normalizeSearchScope(scope)
 	if thread = strings.TrimSpace(thread); thread == "" {
 		thread = mainThread
 	}
+	if capLimit <= 0 {
+		capLimit = maxSearchLimit
+	}
 	if limit <= 0 {
 		limit = defaultSearchLimit
-	} else if limit > maxSearchLimit {
-		limit = maxSearchLimit
+	} else if limit > capLimit {
+		limit = capLimit
 	}
 	q := strings.TrimSpace(query)
 	out := SearchResult{Query: q, Results: []SearchHit{}, Scope: scope}
@@ -132,22 +139,15 @@ func (sp *Super) SearchScoped(thread, query string, limit int, scope, cursor str
 	}
 	sp.syncPendingSearchDocs()
 
-	const chatEntryRoleSQL = "(json_extract(d.route_json,'$.role') IN ('user','collie') OR (json_extract(d.route_json,'$.role') = 'event' AND json_extract(d.route_json,'$.peer_event') = 1))"
 	var where []string
 	var filterArgs []any
 	switch scope {
 	case searchScopeChat:
 		where = append(where, "d.kind = 'entry'")
-		where = append(where, chatEntryRoleSQL)
-		if thread == mainThread {
-			where = append(where, "(COALESCE(json_extract(d.route_json,'$.thread'),'') = ? OR COALESCE(json_extract(d.route_json,'$.thread'),'') = '')")
-			filterArgs = append(filterArgs, mainThread)
-		} else {
-			where = append(where, "COALESCE(json_extract(d.route_json,'$.thread'),'') = ?")
-			filterArgs = append(filterArgs, thread)
-		}
+		where = append(where, "d.chat_thread = ?")
+		filterArgs = append(filterArgs, thread)
 	case searchScopeAll:
-		where = append(where, "(d.kind != 'entry' OR "+chatEntryRoleSQL+")")
+		where = append(where, "(d.kind != 'entry' OR d.chat_thread != '')")
 	case searchScopeWorker:
 		where = append(where, "d.kind = 'worker'")
 	case searchScopeTopic:
@@ -162,20 +162,82 @@ func (sp *Super) SearchScoped(thread, query string, limit int, scope, cursor str
 		whereSQL = " AND " + strings.Join(where, " AND ")
 	}
 
+	offset := decodeSearchCursor(cursor)
+	nowMS := time.Now().UnixMilli()
+
+	buildPageQuery := func(matchExpr string, ranked bool, rowLimit, rowOffset int) (string, []any) {
+		if !ranked {
+			// Single-pass CTE: scans search_fts once for both total count and
+			// top-N rowids ordered by d.ts DESC without pulling wide body/meta
+			// columns or bm25 computations into the top-N sorter.
+			sqlStr := `WITH hits AS MATERIALIZED (
+					SELECT search_fts.rowid AS rid, d.ts AS ts
+					FROM search_fts JOIN search_docs d NOT INDEXED ON d.id = search_fts.rowid
+					WHERE search_fts MATCH ?` + whereSQL + `
+				),
+				cnt AS (SELECT COUNT(*) AS total FROM hits),
+				page AS (SELECT rid, ts FROM hits ORDER BY ts DESC, rid DESC LIMIT ? OFFSET ?)
+				SELECT d.doc_id,d.kind,d.title,d.body,d.meta,d.route_json,d.ts,d.boost,0.0 AS rank,cnt.total
+				FROM page CROSS JOIN cnt JOIN search_docs d ON d.id = page.rid
+				ORDER BY page.ts DESC, page.rid DESC`
+			args := make([]any, 0, len(filterArgs)+3)
+			args = append(args, matchExpr)
+			args = append(args, filterArgs...)
+			args = append(args, rowLimit, rowOffset)
+			return sqlStr, args
+		}
+		sqlStr := `WITH hits AS MATERIALIZED (
+				SELECT search_fts.rowid AS rid, d.ts AS ts,
+					(-bm25(search_fts,0.0,0.0,3.0,2.0,1.0)) AS rank,
+					` + searchRankExpr() + ` AS score
+				FROM search_fts JOIN search_docs d NOT INDEXED ON d.id = search_fts.rowid
+				WHERE search_fts MATCH ?` + whereSQL + `
+			),
+			cnt AS (SELECT COUNT(*) AS total FROM hits),
+			page AS (SELECT rid, ts, rank, score FROM hits ORDER BY score DESC, ts DESC, rid DESC LIMIT ? OFFSET ?)
+			SELECT d.doc_id,d.kind,d.title,d.body,d.meta,d.route_json,d.ts,d.boost,page.rank,cnt.total
+			FROM page CROSS JOIN cnt JOIN search_docs d ON d.id = page.rid
+			ORDER BY page.score DESC, page.ts DESC, page.rid DESC`
+		args := make([]any, 0, len(filterArgs)+4)
+		args = append(args, nowMS, matchExpr)
+		args = append(args, filterArgs...)
+		args = append(args, rowLimit, rowOffset)
+		return sqlStr, args
+	}
+
 	countSQL := `SELECT COUNT(*) FROM search_fts JOIN search_docs d NOT INDEXED ON d.id = search_fts.rowid WHERE search_fts MATCH ?` + whereSQL
-	countArgs := append([]any{match}, filterArgs...)
-	count := sp.searchCount(countSQL, countArgs)
+
+	// Chat keeps newest-first unless it fell back to loose bigram recall, where
+	// relevance ordering is the only sensible ranking.
+	useRank := scope != searchScopeChat
+	qSQL, qArgs := buildPageQuery(match, useRank, limit, offset)
+	firstRows, count, err := sp.searchRowsWithTotal(qSQL, qArgs)
+	if err != nil {
+		log.Printf("search: query: %v", err)
+		return out
+	}
+	if len(firstRows) == 0 && offset > 0 {
+		count = sp.searchCount(countSQL, append([]any{match}, filterArgs...))
+	}
 	// Zero strict hits: retry with ANDed bigrams, then the maximally permissive
 	// OR tier. Only the OR tier is "loose" and gets relevance ordering.
-	looseFallback := false
 	if count == 0 {
 		for _, fb := range ftsFallbackQueries(groups) {
 			if fb.query == "" || fb.query == match {
 				continue
 			}
-			countArgs = append([]any{fb.query}, filterArgs...)
-			if n := sp.searchCount(countSQL, countArgs); n > 0 {
-				match, count, looseFallback = fb.query, n, fb.loose
+			fbRank := scope != searchScopeChat || fb.loose
+			fbSQL, fbArgs := buildPageQuery(fb.query, fbRank, limit, offset)
+			rows, n, qerr := sp.searchRowsWithTotal(fbSQL, fbArgs)
+			if qerr != nil {
+				log.Printf("search: query: %v", qerr)
+				return out
+			}
+			if len(rows) == 0 && offset > 0 {
+				n = sp.searchCount(countSQL, append([]any{fb.query}, filterArgs...))
+			}
+			if n > 0 {
+				match, count, useRank, firstRows = fb.query, n, fbRank, rows
 				break
 			}
 		}
@@ -183,22 +245,6 @@ func (sp *Super) SearchScoped(thread, query string, limit int, scope, cursor str
 	if count == 0 {
 		return out
 	}
-
-	offset := decodeSearchCursor(cursor)
-	nowMS := time.Now().UnixMilli()
-	// Chat keeps newest-first unless it fell back to loose bigram recall, where
-	// relevance ordering is the only sensible ranking.
-	useRank := scope != searchScopeChat || looseFallback
-	orderSQL := "d.ts DESC, d.rowid DESC"
-	baseArgs := append([]any{match}, filterArgs...)
-	if useRank {
-		orderSQL = searchRankExpr() + " DESC, d.ts DESC, d.rowid DESC"
-		baseArgs = append(baseArgs, nowMS)
-	}
-	pageSQL := `SELECT d.doc_id,d.kind,d.title,d.body,d.meta,d.route_json,d.ts,d.boost,
-		(-bm25(search_fts,0.0,0.0,3.0,2.0,1.0)) AS rank
-		FROM search_fts JOIN search_docs d NOT INDEXED ON d.id = search_fts.rowid
-		WHERE search_fts MATCH ?` + whereSQL + ` ORDER BY ` + orderSQL + ` LIMIT ? OFFSET ?`
 
 	// Only entry hydration needs the in-memory entry window.
 	memByID := map[string]*Entry{}
@@ -215,11 +261,17 @@ func (sp *Super) SearchScoped(thread, query string, limit int, scope, cursor str
 	// like chat instead of returning an empty page with has_more=true.
 	paged := scope == searchScopeChat || scope == searchScopeAll
 	for round := 0; round < 8; round++ {
-		args := append(append([]any{}, baseArgs...), limit, cur)
-		rows, err := sp.searchRows(pageSQL, args)
-		if err != nil {
-			log.Printf("search: query: %v", err)
-			return out
+		var rows []searchRawRow
+		if round == 0 {
+			rows = firstRows
+		} else {
+			pSQL, pArgs := buildPageQuery(match, useRank, limit, cur)
+			var qerr error
+			rows, _, qerr = sp.searchRowsWithTotal(pSQL, pArgs)
+			if qerr != nil {
+				log.Printf("search: query: %v", qerr)
+				return out
+			}
 		}
 		if len(rows) == 0 {
 			break
@@ -304,21 +356,22 @@ func (sp *Super) searchCount(query string, args []any) int {
 	return n
 }
 
-func (sp *Super) searchRows(query string, args []any) ([]searchRawRow, error) {
+func (sp *Super) searchRowsWithTotal(query string, args []any) ([]searchRawRow, int, error) {
 	rows, err := sp.db.Query(query, args...)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer rows.Close()
 	var out []searchRawRow
+	total := 0
 	for rows.Next() {
 		var r searchRawRow
-		if err := rows.Scan(&r.docID, &r.kind, &r.title, &r.body, &r.meta, &r.routeJSON, &r.ts, &r.boost, &r.rank); err != nil {
-			return nil, err
+		if err := rows.Scan(&r.docID, &r.kind, &r.title, &r.body, &r.meta, &r.routeJSON, &r.ts, &r.boost, &r.rank, &total); err != nil {
+			return nil, 0, err
 		}
 		out = append(out, r)
 	}
-	return out, rows.Err()
+	return out, total, rows.Err()
 }
 
 func (sp *Super) searchMemEntries() map[string]*Entry {

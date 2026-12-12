@@ -14513,12 +14513,92 @@
   // Adapt the server's membership IDs to the messages loaded by each caller.
   // A local send and a standalone message can open the focus drawer immediately.
   var _topicInfoCache, _topicRenderKeyCache;
+  function hashTopicValue(st, v) {
+    if (v === null) {
+      st.h1 = Math.imul(st.h1 ^ 1, 16777619);
+      st.h2 = Math.imul(st.h2 ^ 0x9e3779ba, 2246822519);
+      return;
+    }
+    if (v === undefined) {
+      st.h1 = Math.imul(st.h1 ^ 2, 16777619);
+      st.h2 = Math.imul(st.h2 ^ 0x9e3779bb, 2246822519);
+      return;
+    }
+    const t = typeof v;
+    if (t === "string") {
+      const len = v.length;
+      let h1 = Math.imul(Math.imul(st.h1 ^ 3, 16777619) ^ len, 16777619);
+      let h2 = Math.imul(st.h2 ^ (len + 0x9e3779b9), 2246822519);
+      for (let i = 0; i < len; i++) {
+        const c = v.charCodeAt(i);
+        h1 = Math.imul(h1 ^ c, 16777619);
+        h2 = Math.imul(h2 ^ c, 2246822519);
+      }
+      st.h1 = h1; st.h2 = h2;
+      return;
+    }
+    if (t === "number") {
+      if ((v | 0) === v) {
+        st.h1 = Math.imul(Math.imul(st.h1 ^ 4, 16777619) ^ v, 16777619);
+        st.h2 = Math.imul(st.h2 ^ (v + 0x9e3779b9), 2246822519);
+      } else {
+        const s = String(v);
+        let h1 = Math.imul(Math.imul(st.h1 ^ 4, 16777619) ^ s.length, 16777619);
+        let h2 = st.h2;
+        for (let i = 0; i < s.length; i++) {
+          const c = s.charCodeAt(i);
+          h1 = Math.imul(h1 ^ c, 16777619);
+          h2 = Math.imul(h2 ^ c, 2246822519);
+        }
+        st.h1 = h1; st.h2 = h2;
+      }
+      return;
+    }
+    if (t === "boolean") {
+      const b = v ? 5 : 6;
+      st.h1 = Math.imul(st.h1 ^ b, 16777619);
+      st.h2 = Math.imul(st.h2 ^ (b + 0x9e3779b9), 2246822519);
+      return;
+    }
+    if (Array.isArray(v)) {
+      const len = v.length;
+      st.h1 = Math.imul(Math.imul(st.h1 ^ 7, 16777619) ^ len, 16777619);
+      st.h2 = Math.imul(st.h2 ^ (len + 0x9e3779b9), 2246822519);
+      for (let i = 0; i < len; i++) hashTopicValue(st, v[i]);
+      return;
+    }
+    if (t === "object") {
+      st.h1 = Math.imul(st.h1 ^ 8, 16777619);
+      let count = 0;
+      for (const k in v) {
+        const val = v[k];
+        if (val === undefined) continue;
+        count++;
+        const klen = k.length;
+        let h1 = Math.imul(Math.imul(st.h1 ^ 9, 16777619) ^ klen, 16777619);
+        let h2 = Math.imul(st.h2 ^ (klen + 0x9e3779b9), 2246822519);
+        for (let i = 0; i < klen; i++) {
+          const c = k.charCodeAt(i);
+          h1 = Math.imul(h1 ^ c, 16777619);
+          h2 = Math.imul(h2 ^ c, 2246822519);
+        }
+        st.h1 = h1; st.h2 = h2;
+        hashTopicValue(st, val);
+      }
+      st.h1 = Math.imul(st.h1 ^ count, 16777619);
+      st.h2 = Math.imul(st.h2 ^ (count + 0x9e3779b9), 2246822519);
+    }
+  }
   function topicRenderKey() {
     const topics = sup?.topics, threads = sup?.threads;
     const detail = activeThreadTopic();
     const cached = _topicRenderKeyCache;
     if (cached && cached.topics === topics && cached.threads === threads && cached.detail === detail) return cached.key;
-    const key = JSON.stringify([topics, threads, detail]);
+    const st = { h1: 2166136261, h2: 0x811c9dc5 ^ 0x5bd1e995 };
+    hashTopicValue(st, topics);
+    hashTopicValue(st, threads);
+    hashTopicValue(st, detail);
+    const key = `${Array.isArray(topics) ? topics.length : 0}:${Array.isArray(threads) ? threads.length : 0}:${detail?.root_id || ""}:${st.h1 >>> 0}:${st.h2 >>> 0}`;
     _topicRenderKeyCache = { topics, threads, detail, key };
     return key;
   }
@@ -67610,6 +67690,7 @@
   const mdCacheMathKeys = new Set();
   const mdCacheWorkerKeys = new Map(); // cacheKey -> Set<candidateInlineCodeToken>
   let mdWorkerState = new Map();       // workerName -> "${paneId}|${label}|${status}"
+  let _mdWorkerSyncCache = { wsRef: null, wsLen: -1, aRef: null, aLen: -1 };
   let _mdCurWorkerCandidates = null;
   function workerLinkStatus(w, a) {
     if (w && w.ended) return (w.status === "error" || w.status === "failed") ? "error" : "ended";
@@ -67635,6 +67716,13 @@
     return m;
   }
   function syncMdWorkerCache() {
+    const ws = typeof allKnownWorkers === "function" ? allKnownWorkers() : (sup.workers || []);
+    const agents = state.agents || [];
+    if (_mdWorkerSyncCache.wsRef === ws && _mdWorkerSyncCache.wsLen === ws.length
+      && _mdWorkerSyncCache.aRef === agents && _mdWorkerSyncCache.aLen === agents.length) {
+      return;
+    }
+    _mdWorkerSyncCache = { wsRef: ws, wsLen: ws.length, aRef: agents, aLen: agents.length };
     const next = currentMdWorkerState();
     let changed = null;
     let added = null;
@@ -67686,7 +67774,16 @@
   const INLINE_WORKER_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
   let _bareWorkerNamesKey = "";
   let _bareWorkerRe = null;
+  let _bareWorkerByNameRef = null;
+  let _bareAgentByNameRef = null;
   function getBareInlineWorkerRe() {
+    const byName = getWorkerLookup().byName;
+    const agentMap = getAgentByName();
+    if (_bareWorkerByNameRef === byName && _bareAgentByNameRef === agentMap) {
+      return _bareWorkerRe;
+    }
+    _bareWorkerByNameRef = byName;
+    _bareAgentByNameRef = agentMap;
     const names = [];
     const seen = new Set();
     const addName = (raw) => {
@@ -67695,8 +67792,8 @@
       seen.add(raw);
       names.push(raw);
     };
-    for (const name of getWorkerLookup().byName.keys()) addName(name);
-    for (const [name, a] of getAgentByName()) {
+    for (const name of byName.keys()) addName(name);
+    for (const [name, a] of agentMap) {
       if (a && a.is_agent && a.name !== ROUTER) addName(name);
     }
     if (!names.length) {

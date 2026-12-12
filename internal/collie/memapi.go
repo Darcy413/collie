@@ -666,26 +666,9 @@ func (sp *Super) memorySearchFTS(q string, limit int, includeText bool) (outFile
 		return
 	}
 	terms := searchQueryTerms(q)
-	var hits []SearchHit
-	cursor := ""
-	for len(hits) < limit {
-		need := limit - len(hits)
-		if need > maxSearchLimit {
-			need = maxSearchLimit
-		}
-		res := sp.SearchScoped(mainThread, q, need, searchScopeMemory, cursor)
-		if totalFiles == 0 {
-			totalFiles = res.Total
-		}
-		if len(res.Results) == 0 {
-			break
-		}
-		hits = append(hits, res.Results...)
-		if !res.HasMore || res.NextCursor == "" {
-			break
-		}
-		cursor = res.NextCursor
-	}
+	res := sp.searchScopedLimit(mainThread, q, limit, searchScopeMemory, "", 200)
+	totalFiles = res.Total
+	hits := res.Results
 	if len(hits) > limit {
 		hits = hits[:limit]
 	}

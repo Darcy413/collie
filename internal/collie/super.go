@@ -328,30 +328,35 @@ type deliveryQueue struct {
 // search backfill/synchronization, and SQLite WAL checkpoint scheduling so
 // heavy I/O never contends with Super.mu.
 type searchSync struct {
-	memIOMu            sync.Mutex
-	memMetaMu          sync.Mutex
-	memMeta            map[string]memMetaEntry
-	memGen             atomic.Uint64
-	msgWriteMu         sync.Mutex
-	taskIndexWriteMu   sync.Mutex
-	memTaskMoveMu      sync.Mutex
-	searchSyncMu       sync.Mutex
-	walCheckpointMu    sync.Mutex
-	walCheckpointRun   atomic.Bool
-	walCheckpointWG    sync.WaitGroup
-	walCheckpointFn    func(time.Time) (string, walCheckpointResult, bool)
-	lastWALPassive     time.Time
-	lastWALTruncate    time.Time
-	dbMaintMu          sync.Mutex
-	dbMaintRunning     atomic.Bool
-	dbMaintWG          sync.WaitGroup
-	lastDBMaint        time.Time
-	lastDBMaintLoaded  bool
-	searchBackfillOnce sync.Once
-	searchBackfillDone chan struct{}
-	searchStop         chan struct{} // closed on shutdown to abort a running backfill
-	searchStopOnce     sync.Once
-	searchHashesInit   bool
+	memIOMu             sync.Mutex
+	memMetaMu           sync.Mutex
+	memMeta             map[string]memMetaEntry
+	memGen              atomic.Uint64
+	msgWriteMu          sync.Mutex
+	taskIndexWriteMu    sync.Mutex
+	memTaskMoveMu       sync.Mutex
+	searchSyncMu        sync.Mutex
+	walCheckpointMu     sync.Mutex
+	walCheckpointRun    atomic.Bool
+	walCheckpointWG     sync.WaitGroup
+	walCheckpointFn     func(time.Time) (string, walCheckpointResult, bool)
+	lastWALPassive      time.Time
+	lastWALTruncate     time.Time
+	dbMaintMu           sync.Mutex
+	dbMaintRunning      atomic.Bool
+	dbMaintWG           sync.WaitGroup
+	lastDBMaint         time.Time
+	lastDBMaintLoaded   bool
+	searchBackfillOnce  sync.Once
+	searchBackfillDone  chan struct{}
+	searchStop          chan struct{} // closed on shutdown to abort a running backfill
+	searchStopOnce      sync.Once
+	searchHashesInit    bool
+	searchSyncedGen     uint64
+	searchSyncedRev     int
+	searchSyncedClean   bool
+	searchFileCache     map[string]searchFileWatermark
+	searchFileCacheInit bool
 }
 
 type sayReceipt struct {
@@ -912,6 +917,130 @@ func cloneTimer(tm *Timer) *Timer {
 	return &cp
 }
 
+func cloneStateForFlushFiltered(st *State, cache *flushCache, workerStops map[string]*workerStop) *State {
+	if st == nil {
+		return nil
+	}
+	cp := &State{
+		routerKV:        cloneStringMap(st.routerKV),
+		offWindowAcks:   maps.Clone(st.offWindowAcks),
+		Seq:             st.Seq,
+		ChatRevision:    st.ChatRevision,
+		Pinned:          slices.Clone(st.Pinned),
+		PinnedTopics:    slices.Clone(st.PinnedTopics),
+		PendingIDs:      slices.Clone(st.PendingIDs),
+		LastReadEntryID: st.LastReadEntryID,
+		Settings:        cloneSettingsForFlush(st.Settings),
+	}
+	var h flushSigHasher
+	if st.Triggers != nil {
+		cp.Triggers = make([]*Trigger, 0)
+		for _, t := range st.Triggers {
+			if t == nil {
+				continue
+			}
+			if prev, ok := cache.triggers[t.ID]; ok && prev == h.trigger(t) {
+				continue
+			}
+			tc := *t
+			tc.Targets = slices.Clone(t.Targets)
+			cp.Triggers = append(cp.Triggers, &tc)
+		}
+	}
+	if st.Threads != nil {
+		cp.Threads = make(map[string]*Thread, len(st.Threads))
+		for k, th := range st.Threads {
+			if th == nil {
+				continue
+			}
+			thc := *th
+			thc.Subscribers = slices.Clone(th.Subscribers)
+			thc.Triggers = slices.Clone(th.Triggers)
+			cp.Threads[k] = &thc
+		}
+	}
+	if st.Workers != nil {
+		cp.Workers = make(map[string]*Worker)
+		for k, w := range st.Workers {
+			if w == nil {
+				continue
+			}
+			if workerStops[k] == nil {
+				if prev, ok := cache.workers[k]; ok && prev == h.worker(w) {
+					continue
+				}
+			}
+			cp.Workers[k] = cloneWorker(w)
+		}
+	}
+	if st.Entries != nil {
+		cp.Entries = make([]*Entry, 0, len(st.Entries))
+		for _, e := range st.Entries {
+			if e == nil {
+				continue
+			}
+			cp.Entries = append(cp.Entries, cloneEntry(e))
+		}
+	}
+	if st.Dismissed != nil {
+		cp.Dismissed = make(map[string]bool, len(st.Dismissed))
+		for k, v := range st.Dismissed {
+			cp.Dismissed[k] = v
+		}
+	}
+	if st.Timers != nil {
+		cp.Timers = make([]*Timer, 0)
+		for _, tm := range st.Timers {
+			if tm == nil {
+				continue
+			}
+			if prev, ok := cache.timers[tm.ID]; ok && prev == h.timer(tm) {
+				continue
+			}
+			cp.Timers = append(cp.Timers, cloneTimer(tm))
+		}
+	}
+	if len(st.BuiltinTimers) > 0 {
+		cp.BuiltinTimers = make(map[string]*Timer, len(st.BuiltinTimers))
+		for k, tm := range st.BuiltinTimers {
+			if tm != nil {
+				cp.BuiltinTimers[k] = cloneTimer(tm)
+			}
+		}
+	}
+	if cache.workerTopics == nil || len(cp.Workers) > 0 || cache.workerTopicsCount != len(st.Workers) {
+		wt := make(map[string]*topicAgg)
+		for _, w := range st.Workers {
+			if w != nil {
+				addTopicAgg(wt, w.Topic, w.CreatedAt, w.Thread, w.Name)
+			}
+		}
+		flat := make(map[string]topicAgg, len(wt))
+		for k, a := range wt {
+			flat[k] = *a
+		}
+		cache.workerTopics = flat
+		cache.workerTopicsCount = len(st.Workers)
+	}
+	aggs := make(map[string]*topicAgg, len(cache.workerTopics)+8)
+	for k, a := range cache.workerTopics {
+		cpAgg := a
+		aggs[k] = &cpAgg
+	}
+	for _, e := range st.Entries {
+		if e != nil {
+			addTopicAgg(aggs, e.Topic, e.At, e.Thread, e.ID)
+		}
+	}
+	cp.flushDelta = &flushStateDelta{
+		totalWorkers:  len(st.Workers),
+		totalTimers:   len(st.Timers),
+		totalTriggers: len(st.Triggers),
+		topicAggs:     aggs,
+	}
+	return cp
+}
+
 func cloneStateForFlush(st *State) *State {
 	if st == nil {
 		return nil
@@ -1024,27 +1153,52 @@ func timePtrEqual(a, b *time.Time) bool {
 // sp.dirty = true directly without bumping sp.dirtyGen via sp.changedLocked()
 // (e.g. worker Session/IdleSince updates in super_loop.go or topic backbinding),
 // ensuring flush never drops their dirty flag or trims unflushed state.
-func stateSilentlyChangedSinceSnapshot(snap, cur *State) bool {
+func stateSilentlyChangedSinceSnapshot(snap, cur *State, saved *flushCache) bool {
 	if snap == nil || cur == nil {
 		return snap != cur
 	}
+	expectedWorkers := len(snap.Workers)
+	expectedTimers := len(snap.Timers)
+	expectedTriggers := len(snap.Triggers)
+	if snap.flushDelta != nil {
+		expectedWorkers = snap.flushDelta.totalWorkers
+		expectedTimers = snap.flushDelta.totalTimers
+		expectedTriggers = snap.flushDelta.totalTriggers
+	}
 	if cur.Seq != snap.Seq ||
 		cur.LastReadEntryID != snap.LastReadEntryID ||
-		len(cur.Triggers) != len(snap.Triggers) ||
+		len(cur.Triggers) != expectedTriggers ||
 		len(cur.Threads) != len(snap.Threads) ||
-		len(cur.Workers) != len(snap.Workers) ||
+		len(cur.Workers) != expectedWorkers ||
 		len(cur.Entries) != len(snap.Entries) ||
-		len(cur.Timers) != len(snap.Timers) ||
+		len(cur.Timers) != expectedTimers ||
 		len(cur.Pinned) != len(snap.Pinned) ||
 		!slices.Equal(cur.PinnedTopics, snap.PinnedTopics) ||
 		len(cur.PendingIDs) != len(snap.PendingIDs) ||
 		len(cur.Dismissed) != len(snap.Dismissed) {
 		return true
 	}
-	for name, sw := range snap.Workers {
-		cw := cur.Workers[name]
-		if cw == nil || cw.Session != sw.Session || !timePtrEqual(cw.IdleSince, sw.IdleSince) || cw.Status != sw.Status || cw.Topic != sw.Topic {
-			return true
+	if snap.flushDelta != nil && saved != nil {
+		for name, cw := range cur.Workers {
+			if cw == nil {
+				continue
+			}
+			if sw, ok := snap.Workers[name]; ok {
+				if cw.Session != sw.Session || !timePtrEqual(cw.IdleSince, sw.IdleSince) || cw.Status != sw.Status || cw.Topic != sw.Topic {
+					return true
+				}
+				continue
+			}
+			if q, ok := saved.workerQuicks[name]; !ok || !q.matches(cw) {
+				return true
+			}
+		}
+	} else {
+		for name, sw := range snap.Workers {
+			cw := cur.Workers[name]
+			if cw == nil || cw.Session != sw.Session || !timePtrEqual(cw.IdleSince, sw.IdleSince) || cw.Status != sw.Status || cw.Topic != sw.Topic {
+				return true
+			}
 		}
 	}
 	for i, se := range snap.Entries {
@@ -1091,7 +1245,13 @@ func (sp *Super) flushLocked(force bool, mutateSnap func(*State), applyOnSuccess
 	} else {
 		sp.saved.ensureMaps()
 	}
-	snap := cloneStateForFlush(sp.st)
+	saveFn := sp.flushSaveFn
+	var snap *State
+	if !force && mutateSnap == nil && saveFn == nil && len(sp.saved.workers) > 0 {
+		snap = cloneStateForFlushFiltered(sp.st, sp.saved, sp.workerStops)
+	} else {
+		snap = cloneStateForFlush(sp.st)
+	}
 	for name, stop := range sp.workerStops {
 		if w := sp.st.Workers[name]; w != nil && w.generation == stop.ref.generation && w.stopEpoch == stop.ref.stopEpoch {
 			// A hub restart during close uses the last committed lifecycle.
@@ -1105,18 +1265,21 @@ func (sp *Super) flushLocked(force bool, mutateSnap func(*State), applyOnSuccess
 	delTimers := slices.Clone(sp.deletedTimers)
 	delCount := len(sp.deletedTimers)
 	gen := sp.dirtyGen
-	saveFn := sp.flushSaveFn
 	// Non-search maps in sp.saved are exclusively accessed under sp.flushMu.
 	// Only sp.saved.search is shared with search_index.go under sp.mu, so pass
 	// a snapshot copy and merge newly indexed hashes back under sp.mu after commit.
 	workCache := &flushCache{
-		kv:       sp.saved.kv,
-		triggers: sp.saved.triggers,
-		threads:  sp.saved.threads,
-		workers:  sp.saved.workers,
-		entries:  sp.saved.entries,
-		timers:   sp.saved.timers,
-		search:   cloneStringMap(sp.saved.search),
+		kv:                sp.saved.kv,
+		triggers:          sp.saved.triggers,
+		threads:           sp.saved.threads,
+		workers:           sp.saved.workers,
+		workerQuicks:      sp.saved.workerQuicks,
+		entries:           sp.saved.entries,
+		timers:            sp.saved.timers,
+		search:            cloneStringMap(sp.saved.search),
+		workerTopics:      sp.saved.workerTopics,
+		workerTopicsCount: sp.saved.workerTopicsCount,
+		topicAggs:         sp.saved.topicAggs,
 	}
 	if workCache.search == nil {
 		workCache.search = map[string]string{}
@@ -1141,6 +1304,9 @@ func (sp *Super) flushLocked(force bool, mutateSnap func(*State), applyOnSuccess
 	for k, v := range searchDelta {
 		sp.saved.search[k] = v
 	}
+	if workCache.topicAggs != nil {
+		sp.saved.topicAggs = workCache.topicAggs
+	}
 	for id, ack := range snap.offWindowAcks {
 		if current, ok := sp.st.offWindowAcks[id]; ok && current == ack {
 			delete(sp.st.offWindowAcks, id)
@@ -1156,7 +1322,7 @@ func (sp *Super) flushLocked(force bool, mutateSnap func(*State), applyOnSuccess
 	if applyOnSuccess != nil {
 		applyOnSuccess()
 	}
-	if sp.dirtyGen == gen && !stateSilentlyChangedSinceSnapshot(snap, sp.st) {
+	if sp.dirtyGen == gen && !stateSilentlyChangedSinceSnapshot(snap, sp.st, sp.saved) {
 		sp.st.trim() // history beyond the working set stays in SQLite
 		sp.saved.prune(sp.st)
 		sp.dirty = false

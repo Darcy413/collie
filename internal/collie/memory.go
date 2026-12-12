@@ -711,14 +711,51 @@ func extractTaskPointers(raw string, explicitWorkers, explicitTimers []string, e
 			add("timer", m[1])
 		}
 	}
-	for _, wn := range knownWorkers {
-		if wn != "" && textMentionsToken(raw, wn) {
-			add("worker", wn)
+	if len(knownWorkers) > 0 || len(activeTimers) > 0 {
+		// Tokenize raw once with the zero-alloc word tokenizer instead of
+		// scanning raw per worker and per timer.
+		var workerWant, timerWant map[string]bool
+		if len(knownWorkers) > 0 {
+			workerWant = make(map[string]bool, len(knownWorkers))
+			for _, wn := range knownWorkers {
+				if wn != "" {
+					workerWant[wn] = true
+				}
+			}
 		}
-	}
-	for _, tid := range activeTimers {
-		if tid != "" && textMentionsToken(raw, tid) {
-			add("timer", tid)
+		if len(activeTimers) > 0 {
+			timerWant = make(map[string]bool, len(activeTimers))
+			for _, tid := range activeTimers {
+				if tid != "" {
+					timerWant[tid] = true
+				}
+			}
+		}
+		var workerHit, timerHit map[string]bool
+		forEachWordToken(raw, func(tok string) bool {
+			if workerWant[tok] {
+				if workerHit == nil {
+					workerHit = make(map[string]bool)
+				}
+				workerHit[tok] = true
+			}
+			if timerWant[tok] {
+				if timerHit == nil {
+					timerHit = make(map[string]bool)
+				}
+				timerHit[tok] = true
+			}
+			return true
+		})
+		for _, wn := range knownWorkers {
+			if wn != "" && workerHit[wn] {
+				add("worker", wn)
+			}
+		}
+		for _, tid := range activeTimers {
+			if tid != "" && timerHit[tid] {
+				add("timer", tid)
+			}
 		}
 	}
 	if len(ptrs) == 0 {

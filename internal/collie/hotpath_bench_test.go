@@ -545,7 +545,7 @@ func seedLongHistoryDB(b *testing.B, totalRows int) *sql.DB {
 			_ = tx.Rollback()
 			b.Fatalf("marshal entry %d: %v", i, err)
 		}
-		if _, err := stmt.Exec(e.ID, i, e.At.Unix(), thread, string(raw), "", "", 0); err != nil {
+		if _, err := stmt.Exec(e.ID, i, e.At.Unix(), thread, string(raw), "", "", 0, e.Topic); err != nil {
 			_ = tx.Rollback()
 			b.Fatalf("insert entry %d: %v", i, err)
 		}

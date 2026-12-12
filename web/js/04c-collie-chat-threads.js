@@ -484,12 +484,92 @@
   // Adapt the server's membership IDs to the messages loaded by each caller.
   // A local send and a standalone message can open the focus drawer immediately.
   var _topicInfoCache, _topicRenderKeyCache;
+  function hashTopicValue(st, v) {
+    if (v === null) {
+      st.h1 = Math.imul(st.h1 ^ 1, 16777619);
+      st.h2 = Math.imul(st.h2 ^ 0x9e3779ba, 2246822519);
+      return;
+    }
+    if (v === undefined) {
+      st.h1 = Math.imul(st.h1 ^ 2, 16777619);
+      st.h2 = Math.imul(st.h2 ^ 0x9e3779bb, 2246822519);
+      return;
+    }
+    const t = typeof v;
+    if (t === "string") {
+      const len = v.length;
+      let h1 = Math.imul(Math.imul(st.h1 ^ 3, 16777619) ^ len, 16777619);
+      let h2 = Math.imul(st.h2 ^ (len + 0x9e3779b9), 2246822519);
+      for (let i = 0; i < len; i++) {
+        const c = v.charCodeAt(i);
+        h1 = Math.imul(h1 ^ c, 16777619);
+        h2 = Math.imul(h2 ^ c, 2246822519);
+      }
+      st.h1 = h1; st.h2 = h2;
+      return;
+    }
+    if (t === "number") {
+      if ((v | 0) === v) {
+        st.h1 = Math.imul(Math.imul(st.h1 ^ 4, 16777619) ^ v, 16777619);
+        st.h2 = Math.imul(st.h2 ^ (v + 0x9e3779b9), 2246822519);
+      } else {
+        const s = String(v);
+        let h1 = Math.imul(Math.imul(st.h1 ^ 4, 16777619) ^ s.length, 16777619);
+        let h2 = st.h2;
+        for (let i = 0; i < s.length; i++) {
+          const c = s.charCodeAt(i);
+          h1 = Math.imul(h1 ^ c, 16777619);
+          h2 = Math.imul(h2 ^ c, 2246822519);
+        }
+        st.h1 = h1; st.h2 = h2;
+      }
+      return;
+    }
+    if (t === "boolean") {
+      const b = v ? 5 : 6;
+      st.h1 = Math.imul(st.h1 ^ b, 16777619);
+      st.h2 = Math.imul(st.h2 ^ (b + 0x9e3779b9), 2246822519);
+      return;
+    }
+    if (Array.isArray(v)) {
+      const len = v.length;
+      st.h1 = Math.imul(Math.imul(st.h1 ^ 7, 16777619) ^ len, 16777619);
+      st.h2 = Math.imul(st.h2 ^ (len + 0x9e3779b9), 2246822519);
+      for (let i = 0; i < len; i++) hashTopicValue(st, v[i]);
+      return;
+    }
+    if (t === "object") {
+      st.h1 = Math.imul(st.h1 ^ 8, 16777619);
+      let count = 0;
+      for (const k in v) {
+        const val = v[k];
+        if (val === undefined) continue;
+        count++;
+        const klen = k.length;
+        let h1 = Math.imul(Math.imul(st.h1 ^ 9, 16777619) ^ klen, 16777619);
+        let h2 = Math.imul(st.h2 ^ (klen + 0x9e3779b9), 2246822519);
+        for (let i = 0; i < klen; i++) {
+          const c = k.charCodeAt(i);
+          h1 = Math.imul(h1 ^ c, 16777619);
+          h2 = Math.imul(h2 ^ c, 2246822519);
+        }
+        st.h1 = h1; st.h2 = h2;
+        hashTopicValue(st, val);
+      }
+      st.h1 = Math.imul(st.h1 ^ count, 16777619);
+      st.h2 = Math.imul(st.h2 ^ (count + 0x9e3779b9), 2246822519);
+    }
+  }
   function topicRenderKey() {
     const topics = sup?.topics, threads = sup?.threads;
     const detail = activeThreadTopic();
     const cached = _topicRenderKeyCache;
     if (cached && cached.topics === topics && cached.threads === threads && cached.detail === detail) return cached.key;
-    const key = JSON.stringify([topics, threads, detail]);
+    const st = { h1: 2166136261, h2: 0x811c9dc5 ^ 0x5bd1e995 };
+    hashTopicValue(st, topics);
+    hashTopicValue(st, threads);
+    hashTopicValue(st, detail);
+    const key = `${Array.isArray(topics) ? topics.length : 0}:${Array.isArray(threads) ? threads.length : 0}:${detail?.root_id || ""}:${st.h1 >>> 0}:${st.h2 >>> 0}`;
     _topicRenderKeyCache = { topics, threads, detail, key };
     return key;
   }

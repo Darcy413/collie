@@ -65,15 +65,43 @@ func truncateUTF8Bytes(s string, maxBytes int) string {
 // searchDoc is one indexed unit. title/meta/body are the raw text kept for
 // snippets; the FTS table stores their tokenized forms.
 type searchDoc struct {
-	DocID     string
-	Kind      string
-	Title     string
-	Body      string
-	Meta      string
-	RouteJSON string
-	TS        int64
-	Boost     float64
-	Hash      string
+	DocID      string
+	Kind       string
+	Title      string
+	Body       string
+	Meta       string
+	RouteJSON  string
+	TS         int64
+	Boost      float64
+	Hash       string
+	ChatThread string
+}
+
+func searchDocChatThread(d searchDoc) string {
+	if d.Kind != searchKindEntry {
+		return ""
+	}
+	if d.ChatThread != "" {
+		return d.ChatThread
+	}
+	if strings.TrimSpace(d.RouteJSON) == "" {
+		return ""
+	}
+	var route struct {
+		Role      string `json:"role"`
+		Thread    string `json:"thread"`
+		PeerEvent bool   `json:"peer_event"`
+	}
+	if err := json.Unmarshal([]byte(d.RouteJSON), &route); err != nil {
+		return ""
+	}
+	if route.Role == "user" || route.Role == "collie" || (route.Role == "event" && route.PeerEvent) {
+		if route.Thread == "" {
+			return mainThread
+		}
+		return route.Thread
+	}
+	return ""
 }
 
 func (d searchDoc) withHash() searchDoc {
@@ -101,11 +129,12 @@ func upsertSearchDoc(ex sqlExecer, d searchDoc) error {
 	if d.DocID == "" {
 		return nil
 	}
-	_, err := ex.Exec(`INSERT INTO search_docs(doc_id,kind,title,body,meta,route_json,ts,boost,hash)
-		VALUES(?,?,?,?,?,?,?,?,?)
+	chatThread := searchDocChatThread(d)
+	_, err := ex.Exec(`INSERT INTO search_docs(doc_id,kind,title,body,meta,route_json,ts,boost,hash,chat_thread)
+		VALUES(?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(doc_id) DO UPDATE SET kind=excluded.kind, title=excluded.title, body=excluded.body,
-			meta=excluded.meta, route_json=excluded.route_json, ts=excluded.ts, boost=excluded.boost, hash=excluded.hash`,
-		d.DocID, d.Kind, d.Title, d.Body, d.Meta, d.RouteJSON, d.TS, d.Boost, d.Hash)
+			meta=excluded.meta, route_json=excluded.route_json, ts=excluded.ts, boost=excluded.boost, hash=excluded.hash, chat_thread=excluded.chat_thread`,
+		d.DocID, d.Kind, d.Title, d.Body, d.Meta, d.RouteJSON, d.TS, d.Boost, d.Hash, chatThread)
 	if err != nil {
 		return err
 	}
@@ -223,15 +252,20 @@ func searchDocForEntry(e *Entry, pinned map[string]bool) searchDoc {
 	// for "collie"/"user" recall the entire history. Keep only real provenance.
 	meta := strings.TrimSpace(strings.Join(searchNonEmpty([]string{e.SourceLabel, e.Ref, reWho}), " "))
 	title := strings.TrimSpace(e.Topic)
+	chatThread := ""
+	if searchEntryIndexable(e) {
+		chatThread = orStr(e.Thread, mainThread)
+	}
 	return searchDoc{
-		DocID:     "entry:" + e.ID,
-		Kind:      searchKindEntry,
-		Title:     title,
-		Body:      b.String(),
-		Meta:      meta,
-		RouteJSON: string(route),
-		TS:        e.At.UnixMilli(),
-		Boost:     entryBoost(e, pinned),
+		DocID:      "entry:" + e.ID,
+		Kind:       searchKindEntry,
+		Title:      title,
+		Body:       b.String(),
+		Meta:       meta,
+		RouteJSON:  string(route),
+		TS:         e.At.UnixMilli(),
+		Boost:      entryBoost(e, pinned),
+		ChatThread: chatThread,
 	}.withHash()
 }
 
@@ -592,6 +626,14 @@ func (sp *Super) syncPendingSearchDocs() {
 		sp.mu.Unlock()
 		return
 	}
+	if sp.searchHashesInit && !sp.dirty && sp.searchSyncedClean &&
+		sp.searchSyncedGen == sp.dirtyGen && sp.searchSyncedRev == sp.st.ChatRevision {
+		sp.mu.Unlock()
+		return
+	}
+	curGen := sp.dirtyGen
+	curRev := sp.st.ChatRevision
+	curDirty := sp.dirty
 	if sp.saved == nil {
 		sp.saved = newFlushCache()
 	}
@@ -696,6 +738,16 @@ func (sp *Super) syncPendingSearchDocs() {
 	}
 
 	if len(docs) == 0 && len(stale) == 0 {
+		if !curDirty {
+			sp.mu.Lock()
+			if sp.searchHashesInit && !sp.dirty && sp.st != nil &&
+				sp.dirtyGen == curGen && sp.st.ChatRevision == curRev {
+				sp.searchSyncedGen = curGen
+				sp.searchSyncedRev = curRev
+				sp.searchSyncedClean = true
+			}
+			sp.mu.Unlock()
+		}
 		return
 	}
 	var deleted []string
@@ -726,6 +778,13 @@ func (sp *Super) syncPendingSearchDocs() {
 		for _, d := range docs {
 			sp.saved.search[d.DocID] = d.Hash
 		}
+	}
+	if !curDirty && sp.searchHashesInit && !sp.dirty && sp.st != nil &&
+		sp.dirtyGen == curGen && sp.st.ChatRevision == curRev &&
+		len(deleted) == len(stale) && (len(docs) == 0 || indexed) {
+		sp.searchSyncedGen = curGen
+		sp.searchSyncedRev = curRev
+		sp.searchSyncedClean = true
 	}
 }
 
@@ -838,7 +897,7 @@ func (sp *Super) syncMemorySearchDocs() {
 			if rerr != nil {
 				return nil
 			}
-			fi, serr := os.Stat(p)
+			fi, serr := d.Info()
 			if serr != nil {
 				return nil
 			}
@@ -868,20 +927,25 @@ func (sp *Super) syncMemorySearchDocs() {
 		files = append(files, scanFile{rel: "dreams/" + name, kind: searchKindDream, routePath: "dreams/" + name, size: fi.Size(), mtime: fi.ModTime()})
 	}
 
-	known := map[string]searchFileWatermark{}
-	rows, err := sp.db.Query(`SELECT rel,size,mtime_ns,hash,doc_id FROM search_files`)
-	if err == nil {
-		for rows.Next() {
-			var w searchFileWatermark
-			if rows.Scan(&w.rel, &w.size, &w.mtimeNS, &w.hash, &w.docID) == nil {
-				known[w.rel] = w
+	known := sp.searchFileCache
+	if !sp.searchFileCacheInit || known == nil {
+		known = map[string]searchFileWatermark{}
+		rows, err := sp.db.Query(`SELECT rel,size,mtime_ns,hash,doc_id FROM search_files`)
+		if err == nil {
+			for rows.Next() {
+				var w searchFileWatermark
+				if rows.Scan(&w.rel, &w.size, &w.mtimeNS, &w.hash, &w.docID) == nil {
+					known[w.rel] = w
+				}
 			}
+			rows.Close()
+			sp.searchFileCache = known
+			sp.searchFileCacheInit = true
 		}
-		rows.Close()
 	}
 
 	var docs []searchDoc
-	watermarks := make([]searchFileWatermark, 0, len(files))
+	var updatedWatermarks []searchFileWatermark
 	seen := map[string]bool{}
 	for _, f := range files {
 		if seen[f.rel] {
@@ -890,7 +954,6 @@ func (sp *Super) syncMemorySearchDocs() {
 		seen[f.rel] = true
 		docID := f.kind + ":" + f.rel
 		if w, ok := known[f.rel]; ok && w.size == f.size && w.mtimeNS == f.mtime.UnixNano() && w.docID == docID {
-			watermarks = append(watermarks, w)
 			continue
 		}
 		// rel is relative to routerDir: memory/... , dreams/... , or legacy memory.md.
@@ -902,7 +965,7 @@ func (sp *Super) syncMemorySearchDocs() {
 		d := memoryDocFor(text, f.rel, f.routePath, f.kind, f.size, f.mtime)
 		docs = append(docs, d)
 		h := sha256.Sum256(b)
-		watermarks = append(watermarks, searchFileWatermark{
+		updatedWatermarks = append(updatedWatermarks, searchFileWatermark{
 			rel: f.rel, size: f.size, mtimeNS: f.mtime.UnixNano(), hash: hex.EncodeToString(h[:])[:32], docID: d.DocID,
 		})
 	}
@@ -916,7 +979,7 @@ func (sp *Super) syncMemorySearchDocs() {
 			stale = append(stale, w)
 		}
 	}
-	if len(docs) == 0 && len(stale) == 0 && len(watermarks) == len(known) {
+	if len(docs) == 0 && len(stale) == 0 && len(updatedWatermarks) == 0 {
 		return
 	}
 	tx, err := sp.db.Begin()
@@ -931,7 +994,7 @@ func (sp *Super) syncMemorySearchDocs() {
 			return
 		}
 	}
-	for _, w := range watermarks {
+	for _, w := range updatedWatermarks {
 		if _, err := tx.Exec(`INSERT INTO search_files(rel,size,mtime_ns,hash,doc_id) VALUES(?,?,?,?,?)
 			ON CONFLICT(rel) DO UPDATE SET size=excluded.size, mtime_ns=excluded.mtime_ns, hash=excluded.hash, doc_id=excluded.doc_id`,
 			w.rel, w.size, w.mtimeNS, w.hash, w.docID); err != nil {
@@ -950,6 +1013,15 @@ func (sp *Super) syncMemorySearchDocs() {
 	}
 	if err := tx.Commit(); err != nil {
 		log.Printf("search: memory sync commit: %v", err)
+		return
+	}
+	if sp.searchFileCacheInit && sp.searchFileCache != nil {
+		for _, w := range updatedWatermarks {
+			sp.searchFileCache[w.rel] = w
+		}
+		for _, w := range stale {
+			delete(sp.searchFileCache, w.rel)
+		}
 	}
 }
 

@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 // ---------------------------------------------------------------- Compatibility, upgrade diff, doctor & validate
@@ -735,9 +736,35 @@ func (m *LocalPluginManager) Doctor(ctx context.Context, targetID string) (Local
 		resp.Errors = errs
 		resp.Healthy = false
 	}
-	for _, it := range items {
-		rep := m.doctorOne(ctx, it)
-		resp.Reports = append(resp.Reports, rep)
+	if len(items) == 0 {
+		return resp, nil
+	}
+	reports := make([]LocalPluginDoctorReport, len(items))
+	if len(items) == 1 {
+		reports[0] = m.doctorOne(ctx, items[0])
+	} else {
+		conc := localPluginProbeConcurrency
+		if conc < 1 {
+			conc = 1
+		}
+		if conc > len(items) {
+			conc = len(items)
+		}
+		sem := make(chan struct{}, conc)
+		var wg sync.WaitGroup
+		for i, it := range items {
+			wg.Add(1)
+			go func(idx int, item *discoveredLocalPlugin) {
+				defer wg.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				reports[idx] = m.doctorOne(ctx, item)
+			}(i, it)
+		}
+		wg.Wait()
+	}
+	resp.Reports = reports
+	for _, rep := range reports {
 		if !rep.Healthy {
 			resp.Healthy = false
 		}

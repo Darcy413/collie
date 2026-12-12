@@ -3,6 +3,7 @@
   const mdCacheMathKeys = new Set();
   const mdCacheWorkerKeys = new Map(); // cacheKey -> Set<candidateInlineCodeToken>
   let mdWorkerState = new Map();       // workerName -> "${paneId}|${label}|${status}"
+  let _mdWorkerSyncCache = { wsRef: null, wsLen: -1, aRef: null, aLen: -1 };
   let _mdCurWorkerCandidates = null;
   function workerLinkStatus(w, a) {
     if (w && w.ended) return (w.status === "error" || w.status === "failed") ? "error" : "ended";
@@ -28,6 +29,13 @@
     return m;
   }
   function syncMdWorkerCache() {
+    const ws = typeof allKnownWorkers === "function" ? allKnownWorkers() : (sup.workers || []);
+    const agents = state.agents || [];
+    if (_mdWorkerSyncCache.wsRef === ws && _mdWorkerSyncCache.wsLen === ws.length
+      && _mdWorkerSyncCache.aRef === agents && _mdWorkerSyncCache.aLen === agents.length) {
+      return;
+    }
+    _mdWorkerSyncCache = { wsRef: ws, wsLen: ws.length, aRef: agents, aLen: agents.length };
     const next = currentMdWorkerState();
     let changed = null;
     let added = null;
@@ -79,7 +87,16 @@
   const INLINE_WORKER_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
   let _bareWorkerNamesKey = "";
   let _bareWorkerRe = null;
+  let _bareWorkerByNameRef = null;
+  let _bareAgentByNameRef = null;
   function getBareInlineWorkerRe() {
+    const byName = getWorkerLookup().byName;
+    const agentMap = getAgentByName();
+    if (_bareWorkerByNameRef === byName && _bareAgentByNameRef === agentMap) {
+      return _bareWorkerRe;
+    }
+    _bareWorkerByNameRef = byName;
+    _bareAgentByNameRef = agentMap;
     const names = [];
     const seen = new Set();
     const addName = (raw) => {
@@ -88,8 +105,8 @@
       seen.add(raw);
       names.push(raw);
     };
-    for (const name of getWorkerLookup().byName.keys()) addName(name);
-    for (const [name, a] of getAgentByName()) {
+    for (const name of byName.keys()) addName(name);
+    for (const [name, a] of agentMap) {
       if (a && a.is_agent && a.name !== ROUTER) addName(name);
     }
     if (!names.length) {

@@ -1244,7 +1244,7 @@ func (sp *Super) show(id string, includeApprovalToken bool) (string, bool) {
 	}
 	sp.mu.Lock()
 	var b strings.Builder
-	if t := sp.findTriggerLocked(cleanID); t != nil {
+	formatTrigger := func(t *Trigger) string {
 		fmt.Fprintf(&b, "trigger %s\nsource: %s  thread: %s  from: %s  at: %s  status: %s  action: %s\n", t.ID, t.Source, t.Thread, t.From, t.At.Format(time.RFC3339), t.Status, t.Action)
 		if lbl := cleanSourceLabel(t.SourceLabel); lbl != "" {
 			fmt.Fprintf(&b, "via: %s\n", lbl)
@@ -1269,8 +1269,22 @@ func (sp *Super) show(id string, includeApprovalToken bool) (string, bool) {
 			fmt.Fprintf(&b, "\nQuoted context:\n%s\n", sc)
 		}
 		fmt.Fprintf(&b, "\n%s\n", t.Text)
+		return b.String()
+	}
+	// Check in-memory triggers first; for valid entry IDs ("e<digits>"), look up
+	// the entry before hitting SQLite triggers so `collie show eXXXX` avoids a
+	// pointless triggers table miss.
+	if t := sp.st.trigger(cleanID); t != nil {
+		out := formatTrigger(t)
 		sp.mu.Unlock()
-		return b.String(), true
+		return out, true
+	}
+	if !isValidEntryID(cleanID) {
+		if t := sp.findTriggerLocked(cleanID); t != nil {
+			out := formatTrigger(t)
+			sp.mu.Unlock()
+			return out, true
+		}
 	}
 	if isValidEntryID(cleanID) {
 		if e := sp.findEntryLocked(cleanID); e != nil {
@@ -1320,6 +1334,11 @@ func (sp *Super) show(id string, includeApprovalToken bool) (string, bool) {
 			fmt.Fprintf(&b, "\n%s\n", e.Text)
 			sp.mu.Unlock()
 			return b.String(), true
+		}
+		if t := sp.findTriggerLocked(cleanID); t != nil {
+			out := formatTrigger(t)
+			sp.mu.Unlock()
+			return out, true
 		}
 	}
 	if th := sp.st.Threads[rawID]; th != nil {
@@ -1405,9 +1424,15 @@ func (sp *Super) show(id string, includeApprovalToken bool) (string, bool) {
 }
 
 func (sp *Super) entryTriggerRefsLocked(entryID string) []string {
+	if entryID == "" {
+		return nil
+	}
 	ids := map[string]bool{}
 	if sp.db != nil {
-		rows, err := sp.db.Query(`SELECT id FROM triggers WHERE json_extract(data, '$.entry') = ?`, entryID)
+		rows, err := sp.db.Query(
+			`SELECT id FROM triggers WHERE json_valid(data) AND json_extract(data, '$.entry') IS NOT NULL AND json_extract(data, '$.entry') != '' AND json_extract(data, '$.entry') = ?`,
+			entryID,
+		)
 		if err == nil {
 			for rows.Next() {
 				var id string
