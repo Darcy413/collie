@@ -29,9 +29,9 @@
   --super-tail-clearance: 10px;
   padding-block-end: var(--super-tail-clearance);
 }
-/* Keep idle bottom breathing room compact while preserving full thread-gap rhythm above #super-working. */
+/* Reserve breathing room below the last message's floating .msg-acts while preserving full inter-row rhythm above #super-working. */
 #v-collie > .viewer.chatbg > #super-thread:not(:has(+ .working-row:not([hidden]))) {
-  padding-bottom: 10px;
+  padding-bottom: 26px;
 }
 .thread-empty { margin: auto; text-align: center; color: var(--fg-3); font-size: 13px; }
 .msg { max-width: 100%; min-width: 0; font-size: var(--msg-fs, 15px); line-height: 1.75; overflow-wrap: anywhere; }
@@ -460,6 +460,7 @@
 #v-collie .mine > .re.active { border-left-color: transparent; border-right-color: var(--fg); }
 #v-collie .say.has-quote > .avatar { margin-top: 0; }
 #v-collie .say .msg.assistant > .re:first-child { margin-top: 4px; }
+#v-collie .say.cont .msg.assistant > .re:first-child { margin-top: 0; }
 @media (prefers-reduced-motion: no-preference) {
   #v-collie .re-tail { transform: translateX(-3px); transition: opacity .15s ease, transform .15s var(--ease-out-expo, cubic-bezier(.22, 1, .36, 1)); }
   #v-collie .re:is(:hover, :focus-visible, .active) .re-tail { transform: translateX(0); }
@@ -881,9 +882,6 @@
   }
   #v-collie .say:is(:not(.has-copy-open), .has-copy-open.has-co-check):not(:has(+ :is(.say.cont, .time-sep, .day-sep, .unread-sep, .tools))) .msg.assistant:has(> :is(.reply-receipt, .decision-wrap, .reply-opts, .inplace-receipts, pre, .snap-card, .rv-card, .thumbs, .md-gallery, .file-gallery-wrap, .file-videos, .reply-receipt-wrap, .msg-workers) + .msg-acts) > .msg-acts {
     height: 25px; padding-top: 5px;
-  }
-  #v-collie #super-thread:not(:has(+ .working-row:not([hidden]))) > .say:last-child:is(:not(.has-copy-open), .has-copy-open.has-co-check) .msg-acts {
-    height: 20px; padding-top: 0;
   }
 }
 .clap-burst {
@@ -1470,10 +1468,6 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
     height: 25px;
     padding-top: 3px;
   }
-  #v-collie #super-thread:not(:has(+ .working-row:not([hidden]))) > .say:last-child:is(:not(.has-copy-open), .has-copy-open.has-co-check) .msg-acts {
-    height: 20px;
-    padding-top: 0;
-  }
 }
 @media (hover: none) and (min-width: 761px) {
   #v-collie .say:is(:not(.has-copy-open), .has-copy-open.has-co-check):not(:has(+ :is(.say.cont, .unread-sep, .tools))) .msg-acts {
@@ -2024,9 +2018,9 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
   background: linear-gradient(to left, transparent, color-mix(in srgb, var(--line-2) 68%, var(--line)) 22%, color-mix(in srgb, var(--line-2) 68%, var(--line)));
 }
 .unread-sep span { flex: none; padding: 0 2px; }
-.thread > .unread-sep { margin-top: calc(22px - var(--thread-gap)); }
+.thread > .unread-sep { margin-top: calc(26px - var(--thread-gap)); }
 .thread > .unread-sep:first-child { margin-top: 0; }
-.thread > .unread-sep + :is(.say, .mine, .event, .msg, .tools, .needs) { margin-top: calc(16px - var(--thread-gap)); }
+.thread > .unread-sep + :is(.say, .mine, .event, .msg, .tools, .needs) { margin-top: calc(20px - var(--thread-gap)); }
 .thread > .unread-sep + .time-sep { margin-top: calc(8px - var(--thread-gap)); }
 .thread > .time-sep + .unread-sep { margin-top: calc(8px - var(--thread-gap)); }
 
@@ -2046,8 +2040,8 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
   flex: none; padding: 0; border: 0; border-radius: 0; background: transparent;
 }
 .thread > .day-sep {
-  margin-top: calc(20px - var(--thread-gap));
-  margin-bottom: calc(10px - var(--thread-gap));
+  margin-top: calc(26px - var(--thread-gap));
+  margin-bottom: calc(16px - var(--thread-gap));
 }
 .thread > .day-sep:first-child { margin-top: 8px; }
 .thread > .day-sep + :is(.say, .mine, .event, .msg, .tools, .needs) { margin-top: 0; }
@@ -3038,7 +3032,6 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
     padding-left: max(12px, env(safe-area-inset-left, 0px));
     padding-right: max(12px, env(safe-area-inset-right, 0px));
   }
-  :where(#v-collie) .composer { padding-top: 2px; }
 }
 #v-collie .composer { background: var(--bg); z-index: 4; }
 .super-jump {

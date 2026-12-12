@@ -366,9 +366,41 @@ for (const [name, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCs
   );
   assert.ok(
     staticRules.some(
-      (r) => r.sel === "#v-collie > .viewer.chatbg > #super-thread:not(:has(+ .working-row:not([hidden])))" && /\bpadding-bottom:\s*10px\b/.test(r.body),
+      (r) => r.sel === "#v-collie > .viewer.chatbg > #super-thread:not(:has(+ .working-row:not([hidden])))" && /\bpadding-bottom:\s*26px\b/.test(r.body),
     ),
-    name + ": idle #super-thread must tighten bottom padding to 10px (pairing with 10px --super-tail-clearance for 20px viewer tail)",
+    name + ": idle #super-thread must keep 26px bottom padding (pairing with 10px --super-tail-clearance + 4px composer padding-top for 14-17px breathing room below floating .msg-acts)",
+  );
+  assert.ok(
+    staticRules.some(
+      (r) => r.sel === "#v-collie .thread:has(+ .working-row.is-ack-collapsing)" && /\bpadding-bottom:\s*26px\b/.test(r.body),
+    ),
+    name + ": silent-ack collapse padding-bottom target must match idle 26px so hiding #super-working never steps",
+  );
+  assert.ok(
+    !staticRules.some(
+      (r) => r.sel.includes("> .say:last-child") && r.sel.includes(".msg-acts") && /\bpadding-top:\s*0\b/.test(r.body),
+    ),
+    name + ": last-child .msg-acts must not be crushed to padding-top: 0 (inherits consistent breathing rhythm)",
+  );
+  assert.ok(
+    staticRules.some(
+      (r) => r.sel === "#v-collie .say.cont .msg.assistant > .re:first-child" && /\bmargin-top:\s*0\b/.test(r.body),
+    ),
+    name + ": .say.cont without visible avatar must zero extra .re:first-child top offset so hairline breathing stays balanced",
+  );
+  assert.ok(
+    staticRules.some(
+      (r) => r.sel === ".thread > .unread-sep" && /margin-top:\s*calc\(26px - var\(--thread-gap\)\)/.test(r.body),
+    ) && staticRules.some(
+      (r) => r.sel === ".thread > .unread-sep + :is(.say, .mine, .event, .msg, .tools, .needs)" && /margin-top:\s*calc\(20px - var\(--thread-gap\)\)/.test(r.body),
+    ),
+    name + ": .unread-sep must clear 25-26px .mine .msg-acts above (26px) and balance 20px below",
+  );
+  assert.ok(
+    staticRules.some(
+      (r) => r.sel === ".thread > .day-sep" && /margin-top:\s*calc\(26px - var\(--thread-gap\)\)/.test(r.body) && /margin-bottom:\s*calc\(16px - var\(--thread-gap\)\)/.test(r.body),
+    ),
+    name + ": .day-sep must clear .mine .msg-acts above (26px) and give 16px breathing below",
   );
 
   // Breathing-space centering for spacious desktop floating rows (28px normal gap / 30px thinking row),
@@ -415,8 +447,7 @@ for (const [name, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCs
       && touchLayoutBlock.includes("#v-collie .say.has-copy-open:not(.has-co-check) .msg-acts {\n    position: relative;")
       && touchLayoutBlock.includes("#v-collie .say.has-claps .msg-acts,\n  #v-collie .say.has-downvote .msg-acts,\n  #v-collie .say.has-copy-open:not(.has-co-check) .msg-acts")
       && touchLayoutBlock.includes("#v-collie .thread { --thread-gap: 26px; }")
-      && touchLayoutBlock.includes("#v-collie .thread:has(+ .working-row:not([hidden])) { padding-bottom: 22px; }")
-      && touchLayoutBlock.includes("#v-collie #super-thread:not(:has(+ .working-row:not([hidden]))) > .say:last-child:is(:not(.has-copy-open), .has-copy-open.has-co-check) .msg-acts {"),
+      && touchLayoutBlock.includes("#v-collie .thread:has(+ .working-row:not([hidden])) { padding-bottom: 22px; }"),
     name + ": touch @media (hover: none) must keep floating .say/.mine .msg-acts out-of-flow with breathing clearance and reserve flow only for in-bar .has-copy-open",
   );
   assert.ok(

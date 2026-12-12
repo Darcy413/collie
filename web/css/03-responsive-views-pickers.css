@@ -2812,7 +2812,7 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
   /* the thread's bottom clearance flips when the row is finally hidden: move that
      change inside the same 200ms window so it never steps in one frame */
   #v-collie .thread:has(+ .working-row.is-ack-collapsing) {
-    padding-bottom: 10px;
+    padding-bottom: 26px;
     transition: padding-bottom 200ms ease;
   }
 }
