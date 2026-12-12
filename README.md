@@ -261,7 +261,9 @@ Configure integrations in **Automation → Integrations** (credentials are store
 The Router, Workers, and you all use the same `collie` binary (on joined nodes, CLI commands automatically read `~/.collie/node.json` and talk to the hub):
 
 ```bash
-collie reply [--re ID] [--opt "choice"]... [--check] "…"     # Router → you
+collie reply [--re ID] [--opt "choice"]... [--check] - <<'EOF'  # Router → you (default heredoc stdin; avoid "..." for `/$/multiline)
+…
+EOF
 collie spawn [-kind claude] [-machine mac] [-cwd ~/x] \
              [-model ID] [-effort E] [-name n] [-thread t] [-subscribe] "task"
 collie send <worker> "follow-up"                             # message a running worker

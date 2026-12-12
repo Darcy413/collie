@@ -261,7 +261,9 @@ sh docs/install.sh node --hub http://<hub>:7788 --code <配对码>   # 加入电
 Router、Worker 与用户共用同一个 `collie` 二进制（在已加入 hub 的电脑上会自动读取 `~/.collie/node.json` 转发到 hub）：
 
 ```bash
-collie reply [--re ID] [--opt "选项"]... [--check] "…"        # Router → 你
+collie reply [--re ID] [--opt "选项"]... [--check] - <<'EOF'    # Router → 你（默认单引号 heredoc 走 stdin；含反引号/$/多行禁双引号参数）
+…
+EOF
 collie spawn [-kind claude] [-machine mac] [-cwd ~/x] \
              [-model ID] [-effort E] [-name n] [-thread t] [-subscribe] "任务"
 collie send <worker> "追加指令"                               # 给运行中的 worker 发消息

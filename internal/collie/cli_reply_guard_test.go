@@ -661,4 +661,66 @@ func TestCLIReplyRejectBeforeHubCallAndRouterDocQuoteReminder(t *testing.T) {
 	if !strings.Contains(doc, "quote spaced `--opt`/`--topic`") {
 		t.Fatalf("ROUTER.md missing concise --opt/--topic quoting reminder:\n%s", doc)
 	}
+	if !strings.Contains(doc, "- <<'EOF'") || !strings.Contains(doc, "backticks/`$`/multiline") {
+		t.Fatalf("ROUTER.md missing single-quoted heredoc default and backtick/$/multiline warning:\n%s", doc)
+	}
+}
+
+func TestReplyHelpAndHeredocVerbatimGuidance(t *testing.T) {
+	t.Parallel()
+
+	// 1. `collie reply --help` defaults to single-quoted heredoc stdin (- <<'EOF')
+	//    and warns against double-quoted positional args for backticks / $ / multiline.
+	var helpOut bytes.Buffer
+	if _, _, err := parseReplyWithWarnAndOutput([]string{"--help"}, nil, true, &helpOut); !errors.Is(err, flag.ErrHelp) {
+		t.Fatalf("parseReplyWithWarnAndOutput(--help) err = %v, want flag.ErrHelp", err)
+	}
+	helpText := helpOut.String()
+	for _, want := range []string{
+		"usage: collie reply [flags] - <<'EOF'",
+		"collie reply [flags] \"short plain text\"",
+		"single-quoted heredoc stdin (- <<'EOF')",
+		"backticks (`), $, or multiple lines",
+		"Example:",
+		"-re string",
+		"-opt value",
+	} {
+		if !strings.Contains(helpText, want) {
+			t.Fatalf("collie reply --help missing %q:\n%s", want, helpText)
+		}
+	}
+
+	// 2. Single-quoted heredoc stdin (`-` or omitted positional) preserves backticks,
+	//    $VAR, $(cmd), and newlines verbatim without altering positional compatibility.
+	rawBody := "Updated `ROUTER.md` and `cli.go`.\nChecked $HOME and $(uname) verbatim.\n"
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"explicit dash stdin", []string{"--re", "t42", "--opt", "Ship it", "-"}},
+		{"implicit piped stdin", []string{"--re", "t42", "--opt", "Ship it"}},
+	} {
+		body, err := parseReply(tc.args, strings.NewReader(rawBody), false)
+		if err != nil {
+			t.Fatalf("%s: parseReply failed: %v", tc.name, err)
+		}
+		if body["text"] != rawBody {
+			t.Fatalf("%s: text = %q, want verbatim %q", tc.name, body["text"], rawBody)
+		}
+	}
+
+	// 3. README.md and README.zh-CN.md CLI reference reflect the heredoc default.
+	root, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range []string{"README.md", "README.zh-CN.md"} {
+		body, err := os.ReadFile(filepath.Join(root, rel))
+		if err != nil {
+			t.Fatalf("read %s: %v", rel, err)
+		}
+		if !strings.Contains(string(body), "collie reply [--re ID]") || !strings.Contains(string(body), "- <<'EOF'") {
+			t.Fatalf("%s CLI reference missing heredoc collie reply example", rel)
+		}
+	}
 }
