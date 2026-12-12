@@ -482,20 +482,43 @@ func (s *Server) superList(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) superTriggers(w http.ResponseWriter, r *http.Request) {
+	const recentLimit = 120
+	const pageLimit = 2 * recentLimit
+	var before int64
+	if cursor := r.URL.Query().Get("before"); cursor != "" {
+		before = idNum(cursor)
+		if before <= 0 || cursor != "t"+strconv.FormatInt(before, 10) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid trigger cursor"})
+			return
+		}
+	}
 	owner := s.isOwnerInteraction(r)
 	sp := s.sup
 	sp.mu.Lock()
 	ts := sp.st.Triggers
-	if len(ts) > 120 {
-		ts = ts[len(ts)-120:]
+	cutoff := max(0, len(ts)-recentLimit)
+	end := len(ts)
+	if before != 0 {
+		// Ingestion and restart recovery keep trigger IDs in ascending order.
+		end = sort.Search(len(ts), func(i int) bool { return idNum(ts[i].ID) >= before })
 	}
-	out := make([]*Trigger, 0, len(ts))
-	for i := len(ts) - 1; i >= 0; i-- {
-		cp := *ts[i]
+	out := make([]*Trigger, 0, min(end, pageLimit))
+	var nextBefore string
+	for i := end - 1; i >= 0; i-- {
+		t := ts[i]
+		// Keep recent history plus every queued trigger. Only the feed page is capped.
+		if i < cutoff && t.Status != "queued" {
+			continue
+		}
+		if len(out) == pageLimit {
+			nextBefore = out[len(out)-1].ID
+			break
+		}
+		cp := *t
 		if !owner {
 			cp.ApprovalToken = ""
 		}
-		cp.Targets = slices.Clone(ts[i].Targets)
+		cp.Targets = slices.Clone(t.Targets)
 		cp.Text = clip(cp.Text, 600)
 		// Keep summaries internal so the inbox's text preview stays bounded.
 		if _, hasSummary := cp.Meta[triggerMetaSummary]; hasSummary {
@@ -505,19 +528,24 @@ func (s *Server) superTriggers(w http.ResponseWriter, r *http.Request) {
 		out = append(out, &cp)
 	}
 	ths := []*Thread{}
-	for _, th := range sp.st.Threads {
-		cp := *th
-		cp.Subscribers = slices.Clone(th.Subscribers)
-		cp.Triggers = slices.Clone(th.Triggers)
-		ths = append(ths, &cp)
+	if before == 0 {
+		for _, th := range sp.st.Threads {
+			cp := *th
+			cp.Subscribers = slices.Clone(th.Subscribers)
+			cp.Triggers = slices.Clone(th.Triggers)
+			ths = append(ths, &cp)
+		}
 	}
 	sp.mu.Unlock()
-	sort.Slice(ths, func(i, j int) bool { return ths[i].LastAt.After(ths[j].LastAt) })
-	if len(ths) > 40 {
-		ths = ths[:40]
+	resp := map[string]any{"triggers": out}
+	if nextBefore != "" {
+		resp["next_before"] = nextBefore
 	}
-	resp := map[string]any{"triggers": out, "threads": ths}
-	if sp.peers != nil {
+	if before == 0 {
+		sort.Slice(ths, func(i, j int) bool { return ths[i].LastAt.After(ths[j].LastAt) })
+		resp["threads"] = ths[:min(len(ths), 40)]
+	}
+	if before == 0 && sp.peers != nil {
 		if peers, err := sp.peers.ListPeers(); err == nil && len(peers) > 0 {
 			names := make(map[string]string, len(peers))
 			for _, p := range peers {

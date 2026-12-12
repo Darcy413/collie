@@ -491,12 +491,12 @@
       </div>${routesPanel}`;
     }
     const visible = shown.slice(0, inboxRenderLimit);
-    const moreCount = Math.max(0, shown.length - visible.length);
-    const feedFoot = shown.length > 0
-      ? (moreCount > 0
-        ? `<div class="inbox-feed-foot" id="inbox-feed-foot" data-inbox-sentinel="more" role="status" aria-live="polite"><span class="inbox-feed-status">${esc(tx("inbox.loadingMore", "正在加载更多…"))}</span></div>`
-        : `<div class="inbox-feed-foot is-done" id="inbox-feed-foot"><span class="inbox-feed-status">${esc(tx("inbox.allShown", "已显示全部 {n} 条", { n: shown.length }))}</span></div>`)
-      : "";
+    const hasMore = shown.length > visible.length || !!autoCache.inbox?.nextBefore;
+    const feedFoot = hasMore
+      ? `<div class="inbox-feed-foot" id="inbox-feed-foot" data-inbox-sentinel="more" role="status" aria-live="polite"><span class="inbox-feed-status">${esc(tx("inbox.loadingMore", "正在加载更多…"))}</span></div>`
+      : shown.length > 0
+        ? `<div class="inbox-feed-foot is-done" id="inbox-feed-foot"><span class="inbox-feed-status">${esc(tx("inbox.allShown", "已显示全部 {n} 条", { n: shown.length }))}</span></div>`
+        : "";
     return `${threadBar}
       <div class="card inbox-list-card"><ul class="rows" id="inbox-list">${visible.length ? visible.map((t) => inboxRowHTML(t, fmtCtx)).join("") : `<li class="empty-row">${esc(inboxThread ? tx("inbox.emptyThread", "该来源里还没有事件") : tx("inbox.emptyAll", "收件箱是空的"))}</li>`}</ul></div>${feedFoot}`;
   }

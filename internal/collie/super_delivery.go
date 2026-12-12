@@ -503,19 +503,25 @@ func (sp *Super) rerouteToRouter(target string, list []*Trigger, ref workerRef) 
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	w := sp.st.Workers[target]
-	if sp.workerStopLocked(w) != nil || (ref.generation != 0 && sp.workerForRefLocked(ref) == nil) ||
+	if sp.st.Settings.Paused || (ref.generation != 0 && sp.workerForRefLocked(ref) == nil) ||
 		(ref.generation == 0 && w != nil) {
 		return
 	}
-	if w != nil && !w.Ended && (w.Status == "starting" || time.Since(w.CreatedAt) < 2*time.Minute || sp.workerMissed[target] > 0) {
-		return // still launching or transiently missing
+	// Known workers can be starting, reconnecting, or rolling back a close.
+	// Reconciliation must confirm the worker has ended before falling back.
+	if w != nil && (!w.Ended || w.Stopped || w.Hibernating || !workerCanRestorePane(w) || sp.isQuarantinedWorkerLocked(w)) {
+		return
 	}
+	changed := false
 	for _, t := range list {
 		if t.Status == "queued" && contains(t.Targets, target) {
 			t.Targets = replace(t.Targets, target, routerName)
+			changed = true
 		}
 	}
-	sp.changedLocked()
+	if changed {
+		sp.changedLocked()
+	}
 }
 
 func replace(list []string, from, to string) []string {

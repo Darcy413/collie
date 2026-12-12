@@ -742,7 +742,10 @@ func (sp *Super) tickWorkers(parent context.Context, herdrRecovered bool) {
 		if w == nil || w.Stopped || !answered[workerMachineID(w)] || sp.isQuarantinedWorkerLocked(w) {
 			continue
 		}
-		canRestore := w.Status == workerStatusGone && w.PaneID != "" && live[name].Pane != ""
+		canRestore := false
+		if w.Ended && workerCanRestorePane(w) {
+			_, canRestore = workerTickAgent(name, w.PaneID, live, byPane)
+		}
 		if !w.Ended || w.Hibernating || canRestore || len(plan.deliveries[name]) != 0 {
 			names = append(names, name)
 		}
@@ -796,10 +799,7 @@ func (sp *Super) tickWorker(parent, ctx context.Context, name string, live, byPa
 	}
 	sp.mu.Unlock()
 
-	a, alive := live[name]
-	if pane, ok := byPane[ref.paneID]; ok && (pane.Name == "" || pane.Name == name) {
-		a, alive = pane, true
-	}
+	a, alive := workerTickAgent(name, ref.paneID, live, byPane)
 	if alive {
 		a.Status = sp.s.herdr.screenStatus(ctx, a.Pane, a.Status, a.Kind)
 		a = sp.resolveLiveSession(a, false)
@@ -817,6 +817,10 @@ func (sp *Super) tickWorker(parent, ctx context.Context, name string, live, byPa
 	}
 	plan := tickPlan{paused: sp.st.Settings.Paused, askPermissions: sp.st.Settings.AskPermissions, herdrRecovered: herdrRecovered}
 	sp.reconcileWorkerTickLocked(w, live, byPane, answered, snapAt, now, &plan)
+	if w != nil && w.Ended {
+		// Only a pane accepted by reconciliation can restore an ended worker.
+		delete(live, name)
+	}
 	// Starting workers with a pane also need the startup watchdog if herdr
 	// still sees an empty shell or a CLI that has not become interactive.
 	ref = sp.workerRefLocked(w)
@@ -847,6 +851,14 @@ func (sp *Super) tickWorker(parent, ctx context.Context, name string, live, byPa
 	stall := time.Duration(sp.st.Settings.StallMinutes) * time.Minute
 	sp.mu.Unlock()
 	sp.watchWorker(ctx, obs, a, stall, now)
+}
+
+func workerTickAgent(name, paneID string, live, byPane map[string]liveAgent) (liveAgent, bool) {
+	if a, ok := byPane[paneID]; ok && (a.Name == "" || a.Name == name) {
+		return a, true
+	}
+	a, ok := live[name]
+	return a, ok
 }
 
 func (sp *Super) recordWorkerProbe(start time.Time) {
@@ -983,7 +995,8 @@ func (sp *Super) reconcileWorkerTickLocked(w *Worker, live, liveByPane map[strin
 	}
 	if w.Ended {
 		// herdr restored its pane (a herdr restart or update): it's back.
-		if a, ok := live[w.Name]; ok && w.Status == workerStatusGone && w.PaneID != "" &&
+		a, alive := workerTickAgent(w.Name, w.PaneID, live, liveByPane)
+		if alive && workerCanRestorePane(w) &&
 			!sp.isRecentlyClosedPaneLocked(a.Pane, now) && workerPaneMatches(w, a, wMachine, true) {
 			restoredStatus, okStatus := normalizeLiveWorkerStatus(a.Status)
 			if !okStatus {
@@ -991,6 +1004,12 @@ func (sp *Super) reconcileWorkerTickLocked(w *Worker, live, liveByPane map[strin
 			}
 			if !sp.transitionWorkerLiveLocked(w, restoredStatus, workerTransitionHerdrPaneRestored, a.Pane, now) {
 				return
+			}
+			if live != nil {
+				live[w.Name] = a
+			}
+			if a.Name == "" {
+				plan.rememberPanes = append(plan.rememberPanes, sp.workerRefLocked(w))
 			}
 			if restoredStatus == workerStatusBlocked {
 				sp.planBlockedWorkerLocked(w, plan, now)
@@ -1331,26 +1350,11 @@ func (sp *Super) routeQueuedTriggersLocked(plan *tickPlan) {
 		if sp.isChatDeleteHeldLocked(t, now) {
 			continue
 		}
-		if t.Source == "timer" && len(t.Targets) == 1 {
-			if w := sp.st.Workers[t.Targets[0]]; w != nil {
-				if sp.isQuarantinedWorkerLocked(w) || sp.workerStopLocked(w) != nil {
-					continue
-				}
-				switch {
-				case w.Stopped:
-					sp.ignoreWorkerTriggerLocked(t, timerRunStatusSkipped, "目标任务已停止："+w.Name, now)
-					continue
-				case w.Ended && w.Status == workerStatusFailed:
-					sp.ignoreWorkerTriggerLocked(t, timerRunStatusFailed, "目标任务无法运行："+w.Name, now)
-					continue
-				}
-			}
-		}
 		if len(t.Targets) == 0 {
 			if t.Source != "worker" && t.Source != "chat" {
 				if th := sp.st.Threads[t.Thread]; th != nil {
 					for _, sub := range th.Subscribers {
-						if w := sp.st.Workers[sub]; w != nil && !w.Ended && !sp.isQuarantinedWorkerLocked(w) && sub != t.From {
+						if w := sp.st.Workers[sub]; w != nil && !w.Ended && !w.Stopped && !sp.isQuarantinedWorkerLocked(w) && sub != t.From {
 							t.Targets = append(t.Targets, sub)
 						}
 					}
@@ -1363,13 +1367,26 @@ func (sp *Super) routeQueuedTriggersLocked(plan *tickPlan) {
 		for _, target := range t.Targets {
 			if target != routerName {
 				w := sp.st.Workers[target]
+				if sp.isQuarantinedWorkerLocked(w) || sp.workerStopLocked(w) != nil {
+					continue
+				}
+				if w != nil {
+					switch {
+					case w.Stopped:
+						sp.discardWorkerTriggerTargetLocked(t, target, timerRunStatusSkipped, "目标任务已停止："+target, now)
+						continue
+					case w.Hibernating:
+						continue
+					case w.Ended && !workerCanRestorePane(w):
+						// A completed hibernation requires an explicit resume.
+						sp.discardWorkerTriggerTargetLocked(t, target, timerRunStatusFailed, "目标任务无法运行："+target, now)
+						continue
+					}
+				}
 				if !workerBriefMatches(t, w) {
 					t.Status = "ignored"
 					sp.changedLocked()
 					break
-				}
-				if sp.isQuarantinedWorkerLocked(w) || sp.workerStopLocked(w) != nil {
-					continue
 				}
 				if _, ok := plan.workerDeliveries[target]; !ok {
 					plan.workerDeliveries[target] = sp.workerRefLocked(w)

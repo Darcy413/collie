@@ -617,12 +617,18 @@ func (sp *Super) clearStoppedWorkerQueueLocked(name string, now time.Time) {
 		}
 	}
 	for _, t := range sp.st.Triggers {
-		if t != nil && t.Status == "queued" && contains(t.Targets, name) {
-			t.Targets = remove(t.Targets, name)
-			if len(t.Targets) == 0 {
-				sp.ignoreWorkerTriggerLocked(t, timerRunStatusSkipped, "目标任务已停止："+name, now)
-			}
+		if t != nil && t.Status == "queued" && contains(t.Targets, name) && !sp.isQuarantinedTriggerLocked(t) {
+			sp.discardWorkerTriggerTargetLocked(t, name, timerRunStatusSkipped, "目标任务已停止："+name, now)
 		}
+	}
+}
+
+func (sp *Super) discardWorkerTriggerTargetLocked(t *Trigger, target, status, reason string, now time.Time) {
+	t.Targets = remove(t.Targets, target)
+	if len(t.Targets) == 0 {
+		sp.ignoreWorkerTriggerLocked(t, status, reason, now)
+	} else {
+		sp.changedLocked()
 	}
 }
 

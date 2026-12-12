@@ -215,6 +215,9 @@ function buildRow(id, { truncated = false, expanded = false, top = 0, bottom = 9
 
 let mockTriggers = [];
 let mockThreads = [];
+let nextBefore = "";
+let olderTriggers = [];
+let pageRequests = 0;
 const autoBody = getEl("#auto-body");
 autoBody.clientHeight = 500;
 autoBody._rect = { top: 0, bottom: 500, left: 0, right: 600, width: 600, height: 500 };
@@ -282,9 +285,12 @@ const ctx = {
         ok: true,
         status: 200,
         headers: { get: () => "application/json" },
-        text: async () => JSON.stringify({ triggers: mockTriggers, threads: mockThreads }),
-        json: async () => ({ triggers: mockTriggers, threads: mockThreads }),
+        text: async () => JSON.stringify({ triggers: mockTriggers, threads: mockThreads, next_before: nextBefore }),
       };
+    }
+    if (u === "/api/super/triggers?before=" + nextBefore) {
+      pageRequests++;
+      return { ok: true, status: 200, text: async () => JSON.stringify({ triggers: olderTriggers }) };
     }
     return {
       ok: true,
@@ -301,7 +307,7 @@ ctx.globalThis = ctx;
 const marker = "  boot();\n})();";
 assert.ok(appSrc.includes(marker), "expected boot() tail in web/app.js");
 const instrumented = appSrc.replace(marker,
-  "  globalThis.__test = { inboxHTML, inboxExpanded, syncInboxRow, syncInboxOverflow, toggleInboxRow, loadAuto, setView: (v) => { view = v; }, setAutoTab: (t) => { autoTab = t; }, getBody: () => $(\"#auto-body\") };\n})();"
+  "  globalThis.__test = { inboxHTML, inboxExpanded, syncInboxRow, syncInboxOverflow, toggleInboxRow, loadAuto, loadMoreInboxRows, selectInboxThread, formatAutoNavSub, setView: (v) => { view = v; }, setAutoTab: (t) => { autoTab = t; }, getBody: () => $(\"#auto-body\") };\n})();"
 );
 vm.runInNewContext(instrumented, ctx, { filename: "web/app.js" });
 
@@ -403,6 +409,33 @@ vm.runInNewContext(instrumented, ctx, { filename: "web/app.js" });
   assert.equal(rLongAfter.row.classList.contains("is-expanded"), false);
   assert.equal(rLongAfter.btnEl.getAttribute("aria-expanded"), "false");
   assert.equal(rLongAfter.lblEl.textContent, "展开");
+
+  // The existing scroll trigger can reach queued rows beyond the server's first page.
+  mockTriggers = Array.from({ length: 40 }, (_, i) => ({ ...mockTriggers[2], id: "t" + (50 - i) }));
+  const archivedThread = "events:archive";
+  mockThreads = [...mockThreads, { id: archivedThread, last_at: now, subscribers: [], triggers: [] }];
+  olderTriggers = [{ ...mockTriggers[0], id: "t10", status: "queued", thread: archivedThread }];
+  nextBefore = "t11";
+  await T.loadAuto();
+  assert.match(autoBody.innerHTML, /data-inbox-sentinel="more"/);
+  assert.doesNotMatch(autoBody.innerHTML, /data-inbox-id="t10"/);
+  assert.equal(pageRequests, 0);
+  assert.equal(T.loadMoreInboxRows(), true);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.match(autoBody.innerHTML, /data-inbox-id="t10"/);
+  assert.doesNotMatch(autoBody.innerHTML, /data-inbox-sentinel="more"/);
+  const queuedRows = (autoBody.innerHTML.match(/class="badge queued"/g) || []).length;
+  assert.equal(queuedRows, 1);
+  assert.equal(T.formatAutoNavSub({ queued: queuedRows }).text, "排队 1");
+  assert.equal(pageRequests, 1);
+  T.selectInboxThread(archivedThread);
+  assert.match(autoBody.innerHTML, /data-inbox-id="t10"/);
+  assert.doesNotMatch(autoBody.innerHTML, /data-inbox-id="t50"/);
+
+  // Settling an older trigger can leave the first page unchanged.
+  olderTriggers = [];
+  await T.loadAuto();
+  assert.doesNotMatch(autoBody.innerHTML, /data-inbox-id="t10"|data-inbox-sentinel="more"/);
 
   console.log("OK: all inbox expand/collapse and mobile footer contract tests passed");
 })().catch((err) => {

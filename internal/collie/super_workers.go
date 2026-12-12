@@ -283,11 +283,8 @@ func (sp *Super) SpawnWithTopic(kind, cwd, task, thread, name, label, by, machin
 	var prevHist []string
 	if prev := sp.st.Workers[name]; prev != nil {
 		prevHist = appendUniqueWorkspace(prev.WorkspaceHistory, prev.WorkspaceID)
-		if sp.workerStopLocked(prev) != nil {
-			// A workspace owned by a pending stop may already be closing.
-			// Start the new generation with its own workspace.
-			sp.clearStoppedWorkerQueueLocked(name, sp.now())
-		} else {
+		// A workspace owned by a pending stop may already be closing.
+		if sp.workerStopLocked(prev) == nil {
 			if prev.Session != "" && prev.Session != resume {
 				retiredKind, retiredMachine, retiredSession = prev.Kind, prev.Machine, prev.Session
 			}

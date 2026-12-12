@@ -26,6 +26,9 @@ func (sp *Super) workerCanRetryLocked(w *Worker) bool {
 func (sp *Super) installWorkerGenerationLocked(w *Worker) workerRef {
 	w.ID = sp.st.nextID("w_")
 	name := w.Name
+	if prev := sp.st.Workers[name]; prev != nil && prev.Stopped && !sp.isQuarantinedWorkerLocked(prev) {
+		sp.clearStoppedWorkerQueueLocked(name, sp.now())
+	}
 	sp.clearWorkerEndedRuntimeLocked(name)
 	sp.clearQuarantinedWorkerLocked(name)
 	delete(sp.workerTurnAt, name)
@@ -99,6 +102,10 @@ func (w *Worker) markEnded(at time.Time) {
 		w.EndedAt = at
 	}
 	w.Ended = true
+}
+
+func workerCanRestorePane(w *Worker) bool {
+	return w.Status == workerStatusGone && w.PaneID != ""
 }
 
 // transitionWorkerLiveLocked handles a live status or startup observation.

@@ -24,6 +24,7 @@ type stabilityMockHerdr struct {
 	screens     map[string]string
 	sentKeys    map[string][][]string
 	sentText    map[string][]string
+	prompts     map[string][]string
 	onAgentList func()
 	rawListResp string // when non-empty, returned verbatim as the RPC result for agent.list
 }
@@ -118,6 +119,14 @@ func (m *stabilityMockHerdr) handle(method string, params map[string]any) (any, 
 	case "pane.read":
 		pid, _ := params["pane_id"].(string)
 		return map[string]any{"read": map[string]any{"text": m.screens[pid], "revision": 1}}, nil
+	case "agent.prompt":
+		target, _ := params["target"].(string)
+		prompt, _ := params["text"].(string)
+		if m.prompts == nil {
+			m.prompts = map[string][]string{}
+		}
+		m.prompts[target] = append(m.prompts[target], prompt)
+		return map[string]any{"ok": true}, nil
 	case "pane.send_keys":
 		pid, _ := params["pane_id"].(string)
 		var ks []string

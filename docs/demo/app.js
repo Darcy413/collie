@@ -25796,7 +25796,7 @@
   const autoCache = {
     memory: null,
     timers: null,       // { timers, activeCount, endedCount, endedHasMore, endedList, endedLoaded }
-    inbox: null,        // { triggers, threads }
+    inbox: null,        // { triggers, threads, nextBefore }
     integrations: null, // { intData, peersData }
     settings: null,     // { data }
   };
@@ -26219,11 +26219,19 @@
     if (inboxLoadingMore) return false;
     if (!body || view !== "auto" || autoTab !== "inbox" || !autoCache.inbox) return false;
     const shown = filteredInboxTriggers(autoCache.inbox.triggers);
+    const gen = inboxObserverGen;
     if (inboxRenderLimit >= shown.length) {
+      if (autoCache.inbox.nextBefore) {
+        inboxRenderLimit += INBOX_PAGE_SIZE;
+        inboxLoadingMore = true;
+        loadAuto().finally(() => {
+          if (gen === inboxObserverGen) inboxLoadingMore = false;
+        });
+        return true;
+      }
       disconnectInboxObserver();
       return false;
     }
-    const gen = inboxObserverGen;
     inboxLoadingMore = true;
     const foot = body.querySelector?.("#inbox-feed-foot");
     if (inboxObserver && foot && typeof inboxObserver.unobserve === "function") {
@@ -26262,9 +26270,9 @@
       }
       body._inboxSig = computeInboxSig(autoCache.inbox.triggers, autoCache.inbox.threads);
       const curFoot = body.querySelector?.("#inbox-feed-foot");
-      const remaining = Math.max(0, curShown.length - inboxRenderLimit);
+      const hasMore = curShown.length > inboxRenderLimit || !!autoCache.inbox.nextBefore;
       if (curFoot) {
-        if (remaining > 0) {
+        if (hasMore) {
           curFoot.setAttribute?.("data-inbox-sentinel", "more");
           curFoot.dataset.inboxSentinel = "more";
           curFoot.classList.remove("is-done");
@@ -26279,7 +26287,7 @@
         }
       }
       inboxLoadingMore = false;
-      if (remaining > 0) {
+      if (hasMore) {
         if (inboxObserver && curFoot && typeof inboxObserver.observe === "function") {
           try { inboxObserver.observe(curFoot); } catch {}
         } else {
@@ -26327,6 +26335,7 @@
     }
   }
   function selectInboxThread(nextThread) {
+    inboxLoadSeq++;
     inboxThread = String(nextThread || "");
     inboxRenderLimit = INBOX_PAGE_SIZE;
     if (inboxThread) inboxRoutesOpen = false;
@@ -26473,6 +26482,7 @@
     return JSON.stringify({
       t: triggers,
       th: threads,
+      nextBefore: autoCache.inbox?.nextBefore || "",
       f: inboxThread,
       lim: inboxRenderLimit,
       w: activeWorkers,
@@ -26582,23 +26592,33 @@
         // Avoid tearing down the inbox DOM while the user is interacting with its dropdown.
         if (pickOpen && body.contains(pickOpen)) return;
         const iSeq = ++inboxLoadSeq;
+        const current = () => seq === autoLoadSeq && iSeq === inboxLoadSeq && view === "auto" && autoTab === "inbox"
+          && !(pickOpen && body.contains(pickOpen));
         const r = await api("/api/super/triggers", { etagKey: "inbox" });
-        if (seq !== autoLoadSeq || iSeq !== inboxLoadSeq || view !== "auto" || autoTab !== "inbox") return;
-        if (pickOpen && body.contains(pickOpen)) return;
-        let triggers, threads;
-        if (r?._notModified && autoCache.inbox) {
-          triggers = autoCache.inbox.triggers;
-          threads = autoCache.inbox.threads;
-        } else if (!r || r._notModified) {
-          return;
-        } else {
-          triggers = r.triggers || [];
-          threads = r.threads || [];
-          if (r.peer_names && typeof r.peer_names === "object") {
-            inboxPeerNames = { ...r.peer_names };
+        // A partial response's ETag says nothing about older pages.
+        if (r?.next_before) apiEtags.delete("inbox");
+        if (!current() || !r) return;
+        const data = r._notModified ? autoCache.inbox : r;
+        if (!data) return;
+        const threads = data.threads || [];
+        let triggers = data.triggers || [];
+        let nextBefore = (r._notModified ? data.nextBefore : data.next_before) || "";
+        if (nextBefore) {
+          let shown = filteredInboxTriggers(triggers).length;
+          if (shown < inboxRenderLimit) triggers = triggers.slice();
+          while (nextBefore && shown < inboxRenderLimit) {
+            const page = await api("/api/super/triggers?before=" + encodeURIComponent(nextBefore));
+            if (!current()) return;
+            const rows = page.triggers || [];
+            triggers.push(...rows);
+            shown += filteredInboxTriggers(rows).length;
+            nextBefore = page.next_before || "";
           }
-          autoCache.inbox = { triggers, threads, peerNames: inboxPeerNames };
         }
+        if (r.peer_names && typeof r.peer_names === "object") {
+          inboxPeerNames = { ...r.peer_names };
+        }
+        autoCache.inbox = { triggers, threads, nextBefore };
         ensureInboxPeersLoaded(triggers, threads);
         const sameInbox = !!body._inboxRendered && (!body._renderedTab || body._renderedTab === "inbox");
         const sig = computeInboxSig(triggers, threads);
@@ -36526,12 +36546,12 @@
       </div>${routesPanel}`;
     }
     const visible = shown.slice(0, inboxRenderLimit);
-    const moreCount = Math.max(0, shown.length - visible.length);
-    const feedFoot = shown.length > 0
-      ? (moreCount > 0
-        ? `<div class="inbox-feed-foot" id="inbox-feed-foot" data-inbox-sentinel="more" role="status" aria-live="polite"><span class="inbox-feed-status">${esc(tx("inbox.loadingMore", "正在加载更多…"))}</span></div>`
-        : `<div class="inbox-feed-foot is-done" id="inbox-feed-foot"><span class="inbox-feed-status">${esc(tx("inbox.allShown", "已显示全部 {n} 条", { n: shown.length }))}</span></div>`)
-      : "";
+    const hasMore = shown.length > visible.length || !!autoCache.inbox?.nextBefore;
+    const feedFoot = hasMore
+      ? `<div class="inbox-feed-foot" id="inbox-feed-foot" data-inbox-sentinel="more" role="status" aria-live="polite"><span class="inbox-feed-status">${esc(tx("inbox.loadingMore", "正在加载更多…"))}</span></div>`
+      : shown.length > 0
+        ? `<div class="inbox-feed-foot is-done" id="inbox-feed-foot"><span class="inbox-feed-status">${esc(tx("inbox.allShown", "已显示全部 {n} 条", { n: shown.length }))}</span></div>`
+        : "";
     return `${threadBar}
       <div class="card inbox-list-card"><ul class="rows" id="inbox-list">${visible.length ? visible.map((t) => inboxRowHTML(t, fmtCtx)).join("") : `<li class="empty-row">${esc(inboxThread ? tx("inbox.emptyThread", "该来源里还没有事件") : tx("inbox.emptyAll", "收件箱是空的"))}</li>`}</ul></div>${feedFoot}`;
   }
