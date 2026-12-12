@@ -3565,7 +3565,6 @@
         $("#login").hidden = true;
         $("#app").hidden = false;
         setMode(mode);
-        window.__collieShareCard?.init?.({ getContext: resolveShareCardContext, toast });
         booted = false;
         view = undefined;
         route();
@@ -3674,7 +3673,6 @@
       }
       connect();
       window.__collieQuota?.init?.({ api, toast, getContext: resolveActiveQuotaContext, getDispatchContext: resolveDispatchQuotaContext });
-      window.__collieShareCard?.init?.({ getContext: resolveShareCardContext, toast });
       loadHubs();
       checkUpdates();
       if (view === "collie") {
@@ -3713,7 +3711,6 @@
       setMode(mode);
       connect();
       window.__collieQuota?.init?.({ api, toast, getContext: resolveActiveQuotaContext, getDispatchContext: resolveDispatchQuotaContext });
-      window.__collieShareCard?.init?.({ getContext: resolveShareCardContext, toast });
       booted = false;
       view = undefined;
       route();
