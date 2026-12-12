@@ -480,9 +480,9 @@ async function runSuite(label, src) {
     assert.ok(c30.includes('class="th-pop-dot is-unread"') && c30.includes(">未读<"), label + " " + phase + ": plain unread topic uses gray dot + 未读 cue");
     assert.equal(c30.includes("th-pop-preview"), false, label + " " + phase + ": plain unread topic omits 2nd-line preview");
 
-    // Topic e40 (pinned calm tracked task): title-trailing pin mark + read-only 1/2 + single line
+    // Topic e40 (pinned calm tracked task): title-trailing pin mark + progress ring + read-only 1/2 + single line
     const c40 = extractCard(html, "e40");
-    assert.ok(!c40.includes("np-task-ring") && c40.includes(">1/2<"), label + " " + phase + ": calm tracked topic renders read-only 1/2");
+    assert.ok(c40.includes("np-task-ring") && c40.includes(">1/2<"), label + " " + phase + ": calm tracked topic renders progress ring and read-only 1/2");
     assert.ok(c40.indexOf('class="th-pin-mark"') > c40.indexOf('class="th-pop-title"'), label + " " + phase + ": pinned mark sits after title");
     assert.equal(c40.includes("th-pop-preview"), false, label + " " + phase + ": calm pinned topic stays single line");
   };

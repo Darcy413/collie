@@ -848,6 +848,63 @@ async function runSuite(label, appSrc) {
   const unreadHistIdx = unreadStubHtml.indexOf("np-th-sec-inactive");
   const unreadActivePart = unreadHistIdx > 0 ? unreadStubHtml.slice(0, unreadHistIdx) : unreadStubHtml;
   assert.ok(unreadActivePart.includes('data-th-pick="e12"') && H6.rowOf("e12").includes('data-th-unread="1"') && H6.rowOf("e12").includes("is-active"), label + ": unread 2-msg topic stays in active zone instead of hiding in history");
+
+  // ── 15) A6: Single ungrouped unread entry (totalCount===1, topic==="") clears immediately on open + out-of-order read persists across refresh + main-chat scroll-to-read clears visible unread topic ──
+  const a6Storage = new Map();
+  const H7 = createHarness(label + " (a6-single-and-persist)", appSrc, a6Storage);
+  const a6Entries = [
+    { id: "e1", role: "user", text: "旧消息", at: hAgo(2), topic: "旧话题" },
+    { id: "e2", role: "collie", text: "旧结论", at: hAgo(1.9), re: { entry: "e1" }, topic: "旧话题" },
+    // Earlier unread Topic X
+    { id: "e3", role: "user", text: "问话题X", at: hAgo(1.2), topic: "话题X" },
+    { id: "e4", role: "collie", text: "话题X 最新结论。", at: hAgo(1.1), re: { entry: "e3" }, topic: "话题X" },
+    // Single ungrouped unread Collie reply (totalCount===1, topic==="")
+    { id: "e5", role: "collie", text: "独立未归类提醒：镜像构建完成。", at: hAgo(0.8) },
+    // Later unread Topic Y
+    { id: "e6", role: "user", text: "问话题Y", at: hAgo(0.5), topic: "话题Y" },
+    { id: "e7", role: "collie", text: "话题Y 最新结论。", at: hAgo(0.4), re: { entry: "e6" }, topic: "话题Y" },
+  ];
+  H7.T.setView("collie");
+  H7.T.setState({ agents: [] });
+  H7.T.setReadCursorId("e2");
+  H7.T.setSup({ router: { status: "idle", alive: true }, last_read_entry_id: "e2", entries: a6Entries, workers: [], pending: [] });
+  H7.ctx.window.CollieI18n.setLang("zh");
+  H7.scroller.scrollTop = 0;
+  H7.T.renderSuper({ force: true });
+  assert.ok(H7.rowOf("e5").includes('data-th-unread="1"'), label + " [A6]: single ungrouped unread entry e5 starts unread in active zone");
+  assert.ok(H7.rowOf("e3").includes('data-th-unread="1"') && H7.rowOf("e6").includes('data-th-unread="1"'), label + " [A6]: Topic X and Topic Y start unread");
+
+  // Clicking single ungrouped unread entry e5 clears its unread dot immediately without skipping earlier Topic X!
+  H7.T.openThreadDrawer("e5", "e5", "e5", { immediate: true });
+  assert.ok(!H7.rowOf("e5").includes('data-th-unread="1"'), label + " [A6]: opening single ungrouped unread entry e5 clears its unread dot immediately");
+  assert.ok(H7.rowOf("e3").includes('data-th-unread="1"'), label + " [A6]: earlier Topic X remains unread after opening out-of-order e5");
+  assert.equal(H7.T.getReadCursorId(), "e2", label + " [A6]: opening lone ungrouped e5 does not prematurely skip unread Topic X");
+  H7.T.closeThreadDrawer({ immediate: true });
+
+  // Out-of-order read of Topic Y (e7) + e5 persists across simulated page reload via collie.topicRead!
+  H7.T.openThreadDrawer("e6", "e7", "e7", { immediate: true });
+  assert.ok(!H7.rowOf("e6").includes('data-th-unread="1"'), label + " [A6]: opening Topic Y clears its unread dot");
+  assert.ok(a6Storage.has("collie.topicRead"), label + " [A6]: out-of-order topic reads persist to collie.topicRead");
+  H7.T.closeThreadDrawer({ immediate: true });
+
+  const H7Reload = createHarness(label + " (a6-reloaded)", appSrc, a6Storage);
+  H7Reload.T.setView("collie");
+  H7Reload.T.setState({ agents: [] });
+  H7Reload.T.setSup({ router: { status: "idle", alive: true }, last_read_entry_id: "e2", entries: a6Entries, workers: [], pending: [] });
+  H7Reload.ctx.window.CollieI18n.setLang("zh");
+  H7Reload.scroller.scrollTop = 0;
+  H7Reload.T.renderSuper({ force: true });
+  assert.ok(!H7Reload.rowOf("e5").includes('data-th-unread="1"'), label + " [A6-reload]: single ungrouped e5 stays read across reload");
+  assert.ok(!H7Reload.rowOf("e6").includes('data-th-unread="1"'), label + " [A6-reload]: Topic Y stays read across reload");
+  assert.ok(H7Reload.rowOf("e3").includes('data-th-unread="1"'), label + " [A6-reload]: untouched Topic X remains unread across reload");
+
+  // Scrolling Topic X (e4) into main-chat viewport clears its unread dot immediately!
+  const e4Node = H7Reload.nodeOf("e4");
+  assert.ok(e4Node, label + " [A6-scroll]: layout node for e4 exists");
+  H7Reload.advanceTime(2500);
+  H7Reload.scroller.scrollTop = Math.max(0, e4Node.y - 40);
+  H7Reload.scroller.dispatch("scroll");
+  assert.ok(!H7Reload.rowOf("e3").includes('data-th-unread="1"'), label + " [A6-scroll]: scrolling Topic X into viewport clears its unread dot immediately");
 }
 
 (async () => {

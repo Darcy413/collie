@@ -17,6 +17,7 @@
   --np-ease: cubic-bezier(.22, 1, .36, 1);
   --np-ease-close: cubic-bezier(.32, .72, 0, 1);
   --np-ease-fade: cubic-bezier(.22, 1, .36, 1);
+  interpolate-size: allow-keywords;
   position: absolute;
   top: calc(var(--collie-top-h, var(--head-h, 60px)) + 6px);
   left: auto;
@@ -128,7 +129,7 @@
   from { opacity: 0; }
   to { opacity: 1; }
 }
-@media (min-width: 1281px) and (hover: hover) and (pointer: fine) {
+@media (min-width: 1280px) and (hover: hover) and (pointer: fine) {
   .notepane { cursor: pointer; }
   .notepane .np-pin-grp { cursor: default; }
 }
@@ -236,11 +237,13 @@
   opacity: 1;
 }
 @media (prefers-reduced-motion: no-preference) {
-  .np-fold > .np-fold-inner {
+  .np-fold > .np-fold-inner,
+  .np-adhoc-body > .np-adhoc-body-inner {
     transition: opacity 160ms var(--np-ease-close);
   }
   .notepane.is-expanded .np-sec-primary .np-fold > .np-fold-inner,
-  .np-ref-sec.is-ref-open .np-fold > .np-fold-inner {
+  .np-ref-sec.is-ref-open .np-fold > .np-fold-inner,
+  .np-adhoc-row.is-open > .np-adhoc-body > .np-adhoc-body-inner {
     transition: opacity 210ms var(--np-ease-fade) var(--stagger, 36ms);
   }
   @starting-style {
@@ -632,6 +635,8 @@ html.is-idle .np-skel-bar { animation: none; }
 @media (min-width: 1001px) {
   .app:is(.is-side-opening, .is-side-closing) #v-collie .viewer.chatbg,
   .app:is(.is-side-opening, .is-side-closing) #v-collie .composer,
+  .app:is(.is-drawer-opening, .is-drawer-widening, .is-drawer-narrowing) #v-collie .viewer.chatbg,
+  .app:is(.is-drawer-opening, .is-drawer-widening, .is-drawer-narrowing) #v-collie .composer,
   #v-collie.is-collie-gliding .thread,
   #v-collie.is-collie-gliding .working-row,
   #v-collie.is-collie-gliding .composer { will-change: transform; }
@@ -641,9 +646,9 @@ html.is-idle .np-skel-bar { animation: none; }
   #v-collie .viewer.chatbg { contain: style; will-change: auto; }
   #v-collie .composer { contain: style; }
 }
-@media (min-width: 1281px) and (hover: hover) and (pointer: fine) {
+@media (min-width: 1280px) and (hover: hover) and (pointer: fine) {
   #v-collie {
-    --np-ease: cubic-bezier(.24, .82, .30, 1);
+    --np-ease: cubic-bezier(.22, 1, .36, 1);
     --notes-reserve: calc(var(--notes-w) + var(--notes-gap));
     /* Viewport-right anchor independent of --side-w so left-sidebar expand/collapse keeps #notes-pane rock-solid (dx=0, dy=0). */
     --np-ref-side: clamp(268px, calc(108px + 16vw), 300px);
@@ -682,7 +687,7 @@ html.is-idle .np-skel-bar { animation: none; }
   .app.side-collapsed:not(.is-side-closing) #v-collie :is(#super-thread, #super-working, #super-composer) {
     --side-w: 54px;
   }
-  /* Constant safe right clearance on 1281px–1399px so toggling #v-collie.has-notes never alters padding or triggers main-chat reflow; yields cleanly when a side drawer opens */
+  /* Constant safe right clearance on 1280px–1399px so toggling #v-collie.has-notes never alters padding or triggers main-chat reflow; yields cleanly when a side drawer opens */
   .app:not(.has-drawer) #v-collie #super-thread,
   .app:not(.has-drawer) #v-collie #super-working {
     padding-right: max(20px, calc((100% - var(--col)) / 2), calc(var(--notes-safe-right) - var(--notes-shift-abs)));
@@ -737,7 +742,7 @@ html.is-idle .np-skel-bar { animation: none; }
     opacity: 1;
   }
 }
-@media (min-width: 1281px) and (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+@media (min-width: 1280px) and (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
   #v-collie.is-notes-shifting:not(.no-notes-anim) .thread,
   #v-collie.is-notes-shifting:not(.no-notes-anim) .working-row,
   #v-collie.is-notes-shifting:not(.no-notes-anim) .composer {
@@ -761,9 +766,9 @@ html.is-idle .np-skel-bar { animation: none; }
   animation: none !important;
 }
 
-/* Narrow desktop & tablet (<= 1280px): plus touch tablets including 13" iPad 1366x1024;
+/* Narrow desktop & tablet (< 1280px): plus touch tablets including 13" iPad 1366x1024;
    auto-yields floating card; opens on demand as unified slide-in sheet (#t21025) */
-@media (max-width: 1280px), (hover: none), (pointer: coarse) {
+@media (max-width: 1279px), (hover: none), (pointer: coarse) {
   #v-collie.has-notes:not(.is-parked),
   #v-collie.is-notes-closing:not(.is-parked) {
     contain: style;
@@ -927,7 +932,7 @@ html.is-idle .np-skel-bar { animation: none; }
   .notepane .th-pin-btn.is-pinned:active { background: var(--bg-3); }
   .notepane .th-row-wrap.is-pinned .th-pin-mark { display: none; }
 }
-@media (max-width: 1280px) and (prefers-color-scheme: dark), (hover: none) and (prefers-color-scheme: dark), (pointer: coarse) and (prefers-color-scheme: dark) {
+@media (max-width: 1279px) and (prefers-color-scheme: dark), (hover: none) and (prefers-color-scheme: dark), (pointer: coarse) and (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) .notepane,
   :root:not([data-theme="light"]) .notepane.is-expanded {
     --np-bg: var(--bg);

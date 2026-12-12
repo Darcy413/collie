@@ -166,7 +166,6 @@ type workerRuntime struct {
 	workerMissed               map[string]int                    // worker → consecutive ticks absent from live snapshot
 	workerRetryWaits           []time.Duration                   // optional test override for worker API error retry backoff
 	workerRateLimitRetryWaits  []time.Duration                   // optional test override for worker 429/rate-limit retry backoff
-	workerRegionRetryWaits     []time.Duration                   // optional test override for worker region-restricted 400 retry backoff
 	workerFastSettleDelay      time.Duration                     // optional test override for fast-settle detection delay
 	workerBgRecheckInterval    time.Duration                     // optional test override for waiting-worker background recheck interval
 	workerAckDelay             time.Duration                     // optional test override for post-delivery consumption check delay
@@ -1695,7 +1694,7 @@ func (sp *Super) postReplyWithGrounding(thread, text, reID, worker string, opts 
 		e.NoCopyOpen = true
 	}
 	if peerRef == "" {
-		e.Grounding = sp.replyGroundingLocked(scan)
+		e.Grounding = sp.resolveReplyGroundingLocked(e, thread, effReID, worker, resolvedWorker, tp, scan)
 	}
 	if tp != "" {
 		e.Topic = tp

@@ -261,15 +261,17 @@ async function waitFor(pred, timeoutMs) {
   assert.ok(!html.includes("Send alerts via lark-cli on hub"), "old English Settings lark label must be gone");
   I18n.setLang("zh");
 
-  // ── (b) Advanced area is the sole home; legacy lark-cli toggle is retired ──
+  // ── (b) Advanced area hosts webhook + restored local lark-cli fallback toggle ──
   const peers = { enabled: true, peers: [] };
   const payload = (integrations, notify) => ({ integrations: integrations, notify: notify, hook_key: "test-hook" });
   const feishuConnected = [{ kind: "feishu", name: "Feishu", enabled: true, configured: true, health: { state: "connected" } }];
 
-  html = T.integrationsHTML(payload(feishuConnected, { notify_webhook: "https://example/hook" }), peers);
-  assert.ok(!html.includes('data-int-adv-lark'), "retired legacy lark-cli fallback switch must be gone");
-  assert.ok(!html.includes('adv-lark-managed'), "retired lark-cli managed note must be gone");
+  html = T.integrationsHTML(payload(feishuConnected, { notify_webhook: "https://example/hook", notify_lark: true }), peers);
+  assert.ok(html.includes('data-int-adv-lark') && html.includes('aria-checked="true"'), "restored local lark-cli fallback switch must render with persisted aria state");
+  assert.ok(html.includes('adv-lark-managed'), "lark-cli managed fallback note must render when Feishu bot WS is connected");
   assert.ok(html.includes('id="int-adv-webhook"') && html.includes("https://example/hook"), "advanced webhook input must keep its value");
+  const htmlNoFeishu = T.integrationsHTML(payload([], { notify_webhook: "", notify_lark: false }), peers);
+  assert.ok(htmlNoFeishu.includes('data-int-adv-lark') && !htmlNoFeishu.includes('adv-lark-managed'), "lark-cli managed note must stay hidden when Feishu bot WS is not connected");
 
   // ── (b2) Minimal "Always notify" switch (#t17167): exact restrained copy,
   //         shared switch markup, persisted aria state, bilingual. ──

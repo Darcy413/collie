@@ -1536,6 +1536,7 @@
     const col = $("#v-collie");
     if (!col) return;
     if (parked) {
+      if (typeof finishDrawerGlide === "function") finishDrawerGlide(true);
       clearSuperEnterMarks($("#super-thread"));
       clearSuperFlipMarks($("#super-thread"));
       gmIn(col, "");

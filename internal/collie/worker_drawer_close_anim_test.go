@@ -31,17 +31,16 @@ for (const [name, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCs
       && src.includes("animation-play-state: paused !important;"),
     name + " desktop .side-drawer.is-closing must pause ambient animations during glide",
   );
-  assert.ok(
-    src.includes("@keyframes sd-close")
-      && src.includes("animation: sd-close 170ms cubic-bezier(.32, .72, 0, 1) forwards;"),
-    name + " desktop .side-drawer.is-closing must animate via pure GPU CSS @keyframes sd-close",
-  );
 }
 for (const [name, src] of [["web/app.js", appSrc], ["docs/demo/app.js", demoAppSrc]]) {
-  assert.ok(src.includes("function playDesktopDrawerClose("), name + " must declare playDesktopDrawerClose");
+  assert.ok(src.includes("function easeOutSheetClose("), name + " must declare easeOutSheetClose");
   assert.ok(
-    !src.includes("function easeOutSheetClose(") && !src.includes("function runDesktopDrawerGlide("),
-    name + " must not keep manual rAF desktop drawer glide helpers",
+    src.includes("isCloseGlide ? easeOutSheetClose(p) : easeOutSilk(p)"),
+    name + " desktop close glide must use easeOutSheetClose curve",
+  );
+  assert.ok(
+    src.includes("Math.max(0, 1 - Math.pow(p, 1.15))"),
+    name + " desktop close glide must fade opacity smoothly 1->0",
   );
   const closeFnIdx = src.indexOf("function playOverlaySheetClose(");
   assert.ok(closeFnIdx >= 0, name + " must declare playOverlaySheetClose");
@@ -296,6 +295,7 @@ function createEnv(opts) {
       "    syncNotebookVisibility,\n" +
       "    syncDrawerScrimsForViewport,\n" +
       "    isLayoutGliding,\n" +
+      "    easeOutSheetClose,\n" +
       "  };\n})();\n",
   );
   assert.notEqual(patchedApp, appSrc, "failed to hook test exports");
@@ -349,9 +349,9 @@ function seedLiveWorkers(T) {
   });
 }
 
-// ─── 3. Desktop 1440x900: Notes-origin pure CSS close, Esc, Double-close, Scrim-sync, Worker End ───
+// ─── 3. Desktop 1440x900: Notes-origin close, Esc, Double-close, Scrim-sync, Worker End ───
 {
-  const { ctx, T, getEl, esInstances, advanceTimers } = createEnv({ width: 1440, height: 900, finePointer: true });
+  const { ctx, T, getEl, esInstances, stepRAF } = createEnv({ width: 1440, height: 900, finePointer: true });
   seedLiveWorkers(T);
   const wdDrawer = getEl("#worker-drawer");
   const notesPane = getEl("#notes-pane");
@@ -360,57 +360,73 @@ function seedLiveWorkers(T) {
   npBody.scrollTop = 144;
   assert.equal(T.getNotesOpen(), true, "wide desktop notes open initially");
 
-  // 3a) Open Worker from wide #notes-pane -> click #wd-close plays pure CSS .is-closing (NOT 0ms snap)
+  // 3a) Open Worker from wide #notes-pane -> click #wd-close must play full 240ms GPU close glide (NOT 0ms snap)
   T.openWorkerDrawer({ worker: "wk-alpha", returnTo: { kind: "notes", tab: "notes", scrollTop: 144 } });
-  advanceTimers(250);
+  for (let i = 0; i < 18; i++) stepRAF(16.67);
   assert.equal(wdDrawer.hidden, false);
   assert.equal(T.getReturnStack().length, 1);
 
   getEl("#wd-close").dispatch("click");
   assert.equal(wdDrawer.hidden, false, "wide desktop closing worker opened from notes must NOT snap hidden on Frame 0");
-  assert.equal(wdDrawer.classList.contains("is-closing"), true, "wide desktop close must enter pure CSS .is-closing");
-  assert.equal(T.isLayoutGliding(), false, "desktop close uses pure CSS animation with zero manual rAF glide");
-  assert.equal(T.getNotesOpen(), true, "floating notes restores alongside close animation");
+  assert.equal(wdDrawer.classList.contains("is-closing"), true, "wide desktop close must enter .is-closing glide");
+  assert.equal(T.getNotesOpen(), true, "floating notes restores alongside close glide");
   assert.equal(notesPane.classList.contains("is-handoff-in"), true, "floating notes plays baton handoff");
   assert.equal(T.getReturnStack().length, 0, "return stack popped cleanly");
 
-  // 3b) Re-entrant double close & non-force syncDrawerScrimsForViewport mid-close must NEVER snap hidden
-  T.closeWorkerDrawer();
-  ctx.document.dispatch("keydown", { key: "Escape" });
-  T.syncDrawerScrimsForViewport();
-  assert.equal(wdDrawer.hidden, false, "double-close and non-force scrim sync mid-close must not snap hidden");
-  assert.equal(wdDrawer.classList.contains("is-closing"), true, ".is-closing stays active after re-entrant close");
-
-  // animationend for sd-close hides drawer cleanly and clears .is-closing
-  wdDrawer.dispatch("animationend", { animationName: "sd-close" });
-  assert.equal(wdDrawer.hidden, true, "drawer hides cleanly once sd-close animation ends");
+  // Sample RAF frames: Frame 1 must not teleport off-screen, X increases monotonically, opacity fades smoothly 1 -> 0
+  const xs = [];
+  const ops = [];
+  for (let i = 0; i < 20; i++) {
+    stepRAF(16.67);
+    if (!wdDrawer.hidden) {
+      const m = /translate3d\(([-\d.]+)px/.exec(wdDrawer.style.transform || "");
+      if (m) xs.push(parseFloat(m[1]));
+      if (wdDrawer.style.opacity !== "") ops.push(parseFloat(wdDrawer.style.opacity));
+    }
+    // 3b) Re-entrant double close & non-force syncDrawerScrimsForViewport mid-glide must NEVER snap hidden
+    if (i === 2) {
+      T.closeWorkerDrawer();
+      ctx.document.dispatch("keydown", { key: "Escape" });
+      T.syncDrawerScrimsForViewport();
+      assert.equal(wdDrawer.hidden, false, "double-close and non-force scrim sync mid-glide must not snap hidden");
+      assert.equal(wdDrawer.classList.contains("is-closing"), true, "glide remains active after re-entrant close");
+    }
+  }
+  assert.ok(xs.length >= 10, "expected >=10 desktop close glide frames, got " + xs.length);
+  assert.ok(xs[0] > 0 && xs[0] < 80, "Frame 1 must start smoothly (<80px, no 140px+ teleport), got " + xs[0]);
+  for (let i = 1; i < xs.length; i++) {
+    assert.ok(xs[i] >= xs[i - 1], "close translateX must advance monotonically");
+  }
+  assert.ok(ops[0] >= 0.90, "Frame 1 opacity must stay >=0.90, got " + ops[0]);
+  assert.ok(ops[ops.length - 1] < 0.15, "final glide opacity must fade near 0 before hide, got " + ops[ops.length - 1]);
+  assert.equal(wdDrawer.hidden, true, "drawer hides cleanly once glide completes");
   assert.equal(wdDrawer.classList.contains("is-closing"), false, ".is-closing removed on settle");
   assert.equal(npBody.scrollTop, 144, "notes scrollTop restored after wide return");
 
-  // 3c) Esc close when opened from wide #notes-pane animates & clears return stack (honest close),
+  // 3c) Esc close when opened from wide #notes-pane glides smoothly & clears return stack (honest close),
   //     while clicking #wd-return steps back and restores captured notes scrollTop.
   T.openWorkerDrawer({ worker: "wk-alpha", returnTo: { kind: "notes", tab: "notes", scrollTop: 96 } });
-  advanceTimers(250);
+  for (let i = 0; i < 18; i++) stepRAF(16.67);
   ctx.document.dispatch("keydown", { key: "Escape" });
   assert.equal(wdDrawer.hidden, false, "Esc close on wide desktop must animate, not snap");
   assert.equal(wdDrawer.classList.contains("is-closing"), true);
   assert.equal(T.getReturnStack().length, 0, "Esc close clears return stack cleanly");
-  advanceTimers(200);
+  for (let i = 0; i < 20; i++) stepRAF(16.67);
   assert.equal(wdDrawer.hidden, true);
   assert.equal(T.getNotesOpen(), true, "wide desktop floating notes stays restored after Esc close");
 
   T.openWorkerDrawer({ worker: "wk-alpha", returnTo: { kind: "notes", tab: "notes", scrollTop: 96 } });
-  advanceTimers(250);
+  for (let i = 0; i < 18; i++) stepRAF(16.67);
   getEl("#wd-return").dispatch("click");
-  assert.equal(wdDrawer.hidden, false, "wide desktop ← back to notes also animates cleanly");
+  assert.equal(wdDrawer.hidden, false, "wide desktop ← back to notes also glides smoothly");
   assert.equal(wdDrawer.classList.contains("is-closing"), true);
-  advanceTimers(200);
+  for (let i = 0; i < 20; i++) stepRAF(16.67);
   assert.equal(wdDrawer.hidden, true);
   assert.equal(npBody.scrollTop, 96, "← back restores captured notes scrollTop");
 
-  // 3d) Live Worker ends via SSE "gone" while opened from wide notes -> smooth CSS close + #wd-live cleared + #wd-peek-note frozen until settle
+  // 3d) Live Worker ends via SSE "gone" while opened from wide notes -> smooth glide + #wd-live cleared + #wd-peek-note frozen until settle
   T.openWorkerDrawer({ worker: "wk-beta", returnTo: { kind: "notes", tab: "notes", scrollTop: 50 } });
-  advanceTimers(250);
+  for (let i = 0; i < 18; i++) stepRAF(16.67);
   T.drawWdLive({ status: "working", tail: "running suite...", meta: "3s" });
   const peekNoteBeforeEnd = getEl("#wd-peek-note").textContent;
   T.drawWdLive({ status: "blocked", approval: { question: "Allow?", choices: [{ label: "Yes" }] } });
@@ -422,10 +438,10 @@ function seedLiveWorkers(T) {
   assert.equal(getEl("#wd-live").innerHTML, "", "ended worker clears #wd-live innerHTML immediately");
   assert.equal(T.wdLiveCache.has("p-w2"), false, "ended worker evicts wdLiveCache immediately");
   assert.equal(getEl("#wd-peek-note").textContent, peekNoteBeforeEnd, "#wd-peek-note stays visually frozen during slide-out");
-  assert.equal(wdDrawer.hidden, false, "ended live worker must animate out smoothly instead of snapping hidden");
+  assert.equal(wdDrawer.hidden, false, "ended live worker must glide out smoothly instead of snapping hidden");
   assert.equal(wdDrawer.classList.contains("is-closing"), true);
-  advanceTimers(200);
-  assert.equal(wdDrawer.hidden, true, "ended worker hides cleanly after close animation completes");
+  for (let i = 0; i < 20; i++) stepRAF(16.67);
+  assert.equal(wdDrawer.hidden, true, "ended worker hides cleanly after glide completes");
 }
 
 // ─── 4. iPad (1194x834) & Mobile (390x844): Mid-open transitioncancel immunity, Resume reopen, Worker end ───

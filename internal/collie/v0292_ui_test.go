@@ -627,13 +627,13 @@ assert.equal(getEl("#notes-pane").classList.contains("is-expanded"), true, "setN
 T.setNotesExpanded(false);
 assert.equal(getEl("#notes-pane").classList.contains("is-expanded"), false);
 
-// Floating notebook stays open at 1281px+ and auto-yields at <= 1280px
-ctx.innerWidth = 1281;
-T.syncNotebookVisibility();
-assert.equal(getEl("#notes-pane").classList.contains("is-hidden"), false, "notebook stays open at 1281px");
+// Floating notebook stays open at 1280px+ and auto-yields at <= 1279px
 ctx.innerWidth = 1280;
 T.syncNotebookVisibility();
-assert.equal(getEl("#notes-pane").classList.contains("is-hidden"), true, "notebook must auto-yield at <= 1280px");
+assert.equal(getEl("#notes-pane").classList.contains("is-hidden"), false, "notebook stays open at 1280px");
+ctx.innerWidth = 1279;
+T.syncNotebookVisibility();
+assert.equal(getEl("#notes-pane").classList.contains("is-hidden"), true, "notebook must auto-yield at <= 1279px");
 
 // Auto-yield when file drawer opens at 1440px, restore on close
 ctx.innerWidth = 1440;

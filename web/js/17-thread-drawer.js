@@ -244,10 +244,31 @@
     const now = Date.now();
     const recentMs = 30 * 60 * 1000;
     const topics = sup.topics || [];
+    const { byName: workerByName } = getWorkerLookup();
+    const agentByName = getAgentByName();
+    const resolveTopicActiveWorkers = (names) => {
+      if (!Array.isArray(names) || !names.length) return [];
+      const out = [];
+      for (const rawName of names) {
+        const name = String(rawName || "").trim();
+        if (!name) continue;
+        const w = workerByName.get(name);
+        const a = agentByName.get(name);
+        const status = a ? effectiveAgentStatus(a) : (w ? workerStatus(w) : "working");
+        const label = w?.label || a?.label || "";
+        out.push({ name, label, status, ended: false });
+      }
+      return out;
+    };
     const pendingById = new Map(activePending().map((p) => [p.id, pendingKindOf(p)]));
     const pendingKey = [...pendingById].map(([id, kind]) => id + ":" + kind).join(",");
-    const rowsKey = [topicRenderKey(), pendingKey, pendingChatDeleteSig(), pinnedTopicsFingerprint(),
-      readCursorId, serverReadCursorId, _sessionReadEntryIds.size, activeThreadRoot, curLang()].join("|");
+    const activeWorkersKey = topics.map((t) => (t?.active_workers || []).map((n) => {
+      const w = workerByName.get(n);
+      const a = agentByName.get(n);
+      return `${n}:${w?.label || a?.label || ""}:${a ? effectiveAgentStatus(a) : (w ? workerStatus(w) : "")}`;
+    }).join(",")).join(";");
+    const rowsKey = [topicRenderKey(), pendingKey, activeWorkersKey, pendingChatDeleteSig(), pinnedTopicsFingerprint(),
+      readCursorId, serverReadCursorId, _sessionReadGen, activeThreadRoot, curLang()].join("|");
     if (_nextTopicRecentExpireAt && now > _nextTopicRecentExpireAt) invalidateCollieThreadsMenu({ keepDomSig: true });
     const nbColdLoading = isNotebookColdLoading();
     const input = rowsKey + "|" + dayBounds() + "|" + nbColdLoading;
@@ -276,7 +297,8 @@
       const pending = !!pendingKind;
       const isPinned = isTopicRowPinned(th, topic, pinSet);
       const hasBlockedWorker = !!topic.stuck;
-      const hasActiveWorker = !!topic.active_workers?.length;
+      const activeWorkers = resolveTopicActiveWorkers(topic.active_workers);
+      const hasActiveWorker = activeWorkers.length > 0;
       const hasCollieBusy = !!topic.router_busy;
       const waitingTimerNextRun = validWaitingTimerTime(topic.waiting_timer_next_run);
       const hasWaitingTimer = !!topic.has_waiting_timer && !!waitingTimerNextRun;
@@ -295,7 +317,7 @@
         : unread && !isStub ? 3 : unread ? 3.5 : hasWaitingTimer ? 4
           : progress && progress.done < progress.total ? 5 : recent ? 5.5 : progress ? 6 : isStub ? 8 : 7;
       allRows.push({ th, tier, isPinned, isStub, pending, pendingKind, unread, hasCollieBusy,
-        hasBlockedWorker, hasActiveWorker, hasWaitingTimer, waitingTimerNextRun, latestAt,
+        hasBlockedWorker, hasActiveWorker, activeWorkers, hasWaitingTimer, waitingTimerNextRun, latestAt,
         isRecentlyActive: recent, inProgress, progress,
         urgentTargetId: (hasBlockedWorker ? topic.focus_id : pendingTargetId) || th.latest.id || th.rootId,
       });
@@ -322,6 +344,7 @@
     const stuckRowsCount = allRows.filter((r) => r.hasBlockedWorker).length;
     const pendingRowsCount = allRows.filter((r) => r.pending).length;
     const unreadRowsCount = allRows.filter((r) => r.unread).length;
+    _hasAnyTopicUnread = unreadRowsCount > 0;
     _nbTopicStuckRows = stuckRowsCount;
     _nbTopicPendingRows = pendingRowsCount;
     _nbTopicUnreadRows = unreadRowsCount;
@@ -359,7 +382,7 @@
     }
     const renderRow = (r, foldPreview) => {
       const { th, isPinned, isStub, pending, pendingKind, urgentTargetId, unread,
-        hasActiveWorker, hasBlockedWorker, hasCollieBusy, hasWaitingTimer, waitingTimerNextRun,
+        hasActiveWorker, activeWorkers, hasBlockedWorker, hasCollieBusy, hasWaitingTimer, waitingTimerNextRun,
         inProgress, pinnedFallback, progress } = r;
       const isAct = !!th.rootId && activeThreadRoot === th.rootId, stuck = !!hasBlockedWorker;
       const waitingNextText = hasWaitingTimer && waitingTimerNextRun ? when(waitingTimerNextRun) : "";
@@ -388,11 +411,16 @@
                 ? tx("notes.waitingAtPrefix", "等待定时 {time}，", { time: waitingNextText })
                 : tx("notes.waitingPrefix", "等待定时，"))
               : "";
-      const leadHtml = `<span class="th-pop-dot${dotCls ? " " + dotCls : ""}" aria-hidden="true"></span>${srPrefix ? `<span class="visually-hidden">${esc(srPrefix)}</span>` : ""}`;
+      const hasProgress = !!(progress && progress.total > 0);
+      const taskRingState = (hasActiveWorker || hasCollieBusy || (progress?.doing || 0) > 0) ? "active" : "idle";
+      const showProgressRing = !!(hasProgress && !stuck && !pending && !unreadCueActive);
+      const leadHtml = showProgressRing
+        ? `<span class="th-pop-dot np-task-compact-dot${dotCls ? " " + dotCls : ""}" aria-hidden="true"></span>${taskRingSVG(progress.done || 0, progress.doing || 0, progress.total, taskRingState, hasActiveWorker)}${srPrefix ? `<span class="visually-hidden">${esc(srPrefix)}</span>` : ""}`
+        : `<span class="th-pop-dot${dotCls ? " " + dotCls : ""}" aria-hidden="true"></span>${srPrefix ? `<span class="visually-hidden">${esc(srPrefix)}</span>` : ""}`;
       const cleanRowTopic = cleanNotebookTitle(th.topic || (th._pinKey ? th.title : ""));
       const dispTitle = cleanNotebookTitle(th.title) || cleanTopicText(th.title) || tx("drawer.threadTitle", "话题线");
       const dispFullTitle = cleanNotebookTitle(th.fullTitle) || dispTitle;
-      const stepStatText = progress?.total > 0 ? `${progress.done}/${progress.total}` : "";
+      const stepStatText = hasProgress ? `${progress.done}/${progress.total}` : "";
       const rowAt = toValidTs(r.latestAt) || toValidTs(th.latest?.at);
       const crossDayDate = formatSubtleDayLabel(rowAt, { hideToday: true });
       const fullDateTip = rowAt ? fullTime(rowAt) : "";
@@ -404,6 +432,21 @@
         stepStatText ? `<span class="th-pop-cue is-stat" aria-hidden="true">${esc(stepStatText)}</span>` : dateHtml,
       ].filter(Boolean);
       const cueHtml = tail.length > 1 ? `<span class="th-tail">${tail.join("")}</span>` : (tail[0] || "");
+      let workerSubHtml = "";
+      const primaryActiveWorker = (Array.isArray(activeWorkers) && activeWorkers.length > 0)
+        ? (activeWorkers.find(isWorkerStuckStatus) || activeWorkers[0])
+        : null;
+      if (primaryActiveWorker?.name) {
+        const pw = primaryActiveWorker;
+        const extraWorkers = Math.max(0, activeWorkers.length - 1);
+        const wkLabel = cleanNotebookTitle(pw.label);
+        const wkDisp = wkLabel || stripNotebookInternalPrefix(pw.name) || pw.name;
+        const wkBase = wkLabel && wkLabel !== pw.name ? `${wkLabel} (${pw.name})` : wkDisp;
+        const wkExtraTip = extraWorkers > 0 ? ` (+${extraWorkers})` : "";
+        const wkTitle = `${wkBase}${wkExtraTip} · ${tx("notes.workerRunDetailsTitle", "点击查看后台任务只读运行详情")}`;
+        const moreWkHtml = extraWorkers > 0 ? `<span class="th-wk-sub-more" aria-hidden="true">+${extraWorkers}</span>` : "";
+        workerSubHtml = `<button type="button" class="th-wk-sub" data-th-worker="${esc(pw.name)}" data-np-title="${esc(dispTitle)}" title="${esc(wkTitle)}"><span class="th-pop-dot is-worker${isWorkerStuckStatus(pw) ? " is-stuck" : ""}" aria-hidden="true"></span><span class="th-wk-sub-txt">${esc(wkDisp)}</span>${moreWkHtml}</button>`;
+      }
       const showPreview = (stuck || pending) && !!th.preview;
       const previewInner = showPreview ? `<div class="th-pop-preview" title="${esc(th.preview)}">${esc(th.preview)}</div>` : "";
       const previewHtml = previewInner ? (foldPreview ? `<div class="np-fold" style="--stagger: 35ms"><div class="np-fold-inner">${previewInner}</div></div>` : previewInner) : "";
@@ -426,7 +469,7 @@
         : dispFullTitle;
       const rowTitleTip = crossDayDate && fullDateTip ? `${baseRowTitleTip} · ${fullDateTip}` : baseRowTitleTip;
 
-      return `<div class="th-card${progress ? " has-task" : ""}${isPinned ? " is-pinned" : ""}" role="listitem">
+      return `<div class="th-card${progress ? " has-task" : ""}${isPinned ? " is-pinned" : ""}${workerSubHtml ? " has-worker-sub" : ""}" role="listitem">
         <div class="th-row-wrap${isAct ? " is-active" : ""}${isPinned ? " is-pinned" : ""}${!canPin ? " no-pin" : ""}">
           <button type="button" class="${cls}" ${rowAttrs}${rowMetaAttrs} title="${esc(rowTitleTip)}">
             <div class="th-pop-main${cueHtml ? " has-cue" : ""}">${leadHtml}<div class="th-title-box"><div class="th-pop-title">${esc(dispTitle)}</div>${pinMarkHtml}</div>${cueHtml}</div>
@@ -434,6 +477,7 @@
           </button>
           ${pinBtnHtml}
         </div>
+        ${workerSubHtml}
       </div>`;
     };
     const primaryActive = shownActive.slice(0, THREADS_COMPACT_ACTIVE);
@@ -524,15 +568,38 @@
       e.stopPropagation();
       const willOpen = !inactiveThreadsOpen;
       const sec = toggleBtn.closest?.(".np-th-sec-inactive");
-      inactiveThreadsOpen = willOpen;
-      if (sec) sec.classList?.toggle("is-open", inactiveThreadsOpen);
-      toggleBtn.setAttribute?.("aria-expanded", inactiveThreadsOpen ? "true" : "false");
-      const body = sec?.querySelector?.(".np-th-inactive-body");
-      if (body) {
-        if ("inert" in body) body.inert = !inactiveThreadsOpen;
-        body.setAttribute?.("aria-hidden", inactiveThreadsOpen ? "false" : "true");
+      const mutate = () => {
+        inactiveThreadsOpen = willOpen;
+        if (sec) sec.classList?.toggle("is-open", inactiveThreadsOpen);
+        toggleBtn.setAttribute?.("aria-expanded", inactiveThreadsOpen ? "true" : "false");
+        const body = sec?.querySelector?.(".np-th-inactive-body");
+        if (body) {
+          if ("inert" in body) body.inert = !inactiveThreadsOpen;
+          body.setAttribute?.("aria-hidden", inactiveThreadsOpen ? "false" : "true");
+        }
+      };
+      if (typeof runNotebookTransition === "function") {
+        const inner = sec?.querySelector?.(".np-th-inactive-body-inner") || null;
+        runNotebookTransition(mutate, {
+          isCollapse: !willOpen,
+          revealEl: willOpen ? inner : null,
+          revealCls: "is-np-reveal",
+        });
+      } else {
+        mutate();
+        if (typeof syncNotebookScrollEdge === "function") syncNotebookScrollEdge();
       }
-      if (typeof syncNotebookScrollEdge === "function") syncNotebookScrollEdge();
+      return;
+    }
+    const wkSubBtn = e.target.closest("[data-th-worker]");
+    if (wkSubBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      const worker = wkSubBtn.dataset.thWorker || "";
+      if (worker) {
+        const taskTitle = wkSubBtn.dataset.npTitle || "";
+        openFromNotebook((ret) => openWorkerDrawer({ worker, title: taskTitle, ...(ret ? { returnTo: ret } : {}) }));
+      }
       return;
     }
     const item = e.target.closest("[data-th-pick]");
@@ -606,13 +673,29 @@
       syncThreadWideUI();
       return;
     }
-    const desktopMode = isDesktopDrawerViewport();
-    const sideW = desktopMode ? currentSideW() : undefined;
-    const sc = desktopMode && !opts.immediate && activeThreadRoot && view === "collie" ? viewScroller("collie") : null;
-    const lockSnap = sc ? (collieLayoutLock?.snap || captureColliePos(sc)) : null;
+    const midW = (_drawerGlideState?.drawerEl === tdDrawer && _drawerGlideState?.curW > 0) ? _drawerGlideState.curW : 0;
+    finishDrawerGlide(true);
+    const prevW = midW || _lastThreadW || _lastDrawerW || drawerDefaultW();
+    const canResize = !opts.immediate && activeThreadRoot && isDesktopDrawerViewport();
+    const resizeSnap = canResize ? captureDrawerResizeSnapshot(tdDrawer) : null;
+    const lockSnap = resizeSnap ? resizeSnap.lockSnap : null;
+    const appEl = $("#app");
     setUnifiedDrawerWide(wide, { fromToggle: opts.fromToggle !== false });
-    applyThreadWidth(sideW);
-    if (lockSnap && view === "collie") beginCollieLayoutLock(lockSnap, { trackTransition: false, duration: 160 });
+    const targetW = isDesktopDrawerViewport() ? unifiedDrawerW(resizeSnap?.sideW) : prevW;
+    const stageKind = canResize
+      ? (targetW > prevW + 1 ? "widen" : (targetW < prevW - 1 ? "narrow" : ""))
+      : "";
+    const preStaged = stageKind ? preStageDesktopDrawer(appEl, stageKind, prevW, targetW) : "";
+    applyThreadWidth(resizeSnap?.sideW);
+    const nextW = _lastThreadW || _lastDrawerW || drawerDefaultW(resizeSnap?.sideW);
+    let glided = false;
+    if (canResize) {
+      if (nextW > prevW + 1) glided = runDesktopDrawerGlide({ kind: "widen", drawerEl: tdDrawer, fromW: prevW, toW: nextW, lockSnap, resizeSnap });
+      else if (nextW < prevW - 1) glided = runDesktopDrawerGlide({ kind: "narrow", drawerEl: tdDrawer, fromW: prevW, toW: nextW, lockSnap, resizeSnap });
+    }
+    if (!glided && preStaged) clearPreStagedDesktopDrawer(appEl, preStaged);
+    if (!glided && _parkedSuperRows.length) scheduleUnparkSuperRows(viewScroller("collie"));
+    if (lockSnap && view === "collie") beginCollieLayoutLock(lockSnap, { trackTransition: false, duration: 300, skipInitialApply: glided });
   }
   let tdHideTimer = 0, tdFocusTimer = 0, tdLoadingRoot = false, tdWorkersSig = "";
   let tdComposerCtrl = null, tdAutoStickUntil = 0, tdDraftRoot = null;
@@ -1510,9 +1593,17 @@
       if (ae && $("#v-collie")?.contains?.(ae) && typeof ae.blur === "function") ae.blur();
     }
     const closingNotesOverlay = !isWideNotesViewport() && notesOpen;
+    const prevOpenW = wasAnyDrawer ? (_drawerGlideState ? _drawerGlideState.targetW : _lastDrawerW) : 0;
     const sc = desktopMode && view === "collie" ? viewScroller("collie") : null;
-    const preSideW = desktopMode ? currentSideW() : -1;
-    const lockSnap = (sc && !hadThread) ? (collieLayoutLock?.snap || captureColliePos(sc)) : null;
+    const preM = desktopMode ? captureDesktopDrawerMetrics(sc, { skipLockSnap: hadThread }) : null;
+    const preSideW = preM ? preM.sideW : -1;
+    const preGutter = preM ? preM.gutter : -1;
+    const lockSnap = preM ? preM.lockSnap : null;
+    const prevVisualShift = desktopMode ? captureCollieVisualShift(wasAnyDrawer, prevOpenW, preSideW, preGutter) : 0;
+    const targetNextW = desktopMode ? unifiedDrawerW(preSideW) : (_lastThreadW || _lastDrawerW || 432);
+    if (desktopMode && !hadThread && !wasAnyDrawer && !opts.immediate && sc && mainColWidthChangesForDrawer(targetNextW, preSideW, preGutter)) {
+      parkOffscreenSuperRows(sc);
+    }
     applyDrawerReturnOnOpen(opts);
     if (appEl.classList.contains("has-file")) closeFilePane({ immediate: true, switching: true });
     if (activeWorkerKey) closeWorkerDrawer({ immediate: true, switching: true });
@@ -1539,6 +1630,7 @@
       tdLastCount = 0;
     }
     applyThreadWidth(preSideW >= 0 ? preSideW : undefined);
+    const nextW = _lastThreadW || _lastDrawerW || 432;
     const mobileSwap = !isDesktopDrawerViewport() && (!!opts.returnTo || !!opts.restoring || closingNotesOverlay || wasAnyDrawer);
     clearTimeout(tdDrawer._fullRenderTimer);
     tdDrawer._fullRenderTimer = 0;
@@ -1573,6 +1665,13 @@
         if (tdScrim) promoteSheetWillChange(tdScrim, "opacity", 340);
       }
     }
+    let preStaged = "";
+    const threadStageKind = (!hadThread && !opts.immediate && desktopMode)
+      ? (!wasAnyDrawer ? "open" : (nextW > prevOpenW + 1 ? "widen" : (nextW < prevOpenW - 1 ? "narrow" : "")))
+      : "";
+    if (threadStageKind) {
+      preStaged = preStageDesktopDrawer(appEl, threadStageKind, wasAnyDrawer ? prevOpenW : 0, nextW);
+    }
     tdDrawer.setAttribute("aria-hidden", "false");
     $("#v-collie")?.classList?.remove("is-main-focused");
     appEl.classList.add("has-thread");
@@ -1580,8 +1679,10 @@
     syncDrawerBackButtons();
     const closingWideNotes = desktopMode && notesOpen && isWideNotesViewport();
     if (!closingNotesOverlay) {
-      syncNotebookVisibility({ immediate: wasAnyDrawer || !!opts.immediate || closingWideNotes, sideW: preSideW });
+      syncNotebookVisibility({ immediate: wasAnyDrawer || !!opts.immediate || closingWideNotes, deferShift: !hadThread && !opts.immediate && desktopMode, sideW: preSideW });
     }
+    const reducedMotion = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const willDesktopGlide = desktopMode && !hadThread && !opts.immediate && !reducedMotion && typeof requestAnimationFrame === "function" && (!wasAnyDrawer || Math.abs(nextW - prevOpenW) > 1);
     const hasRestore = typeof opts.restoreScrollTop === "number";
     const alreadyWarm = tdListEl?._tdRoot === realRoot && (tdListEl?.childElementCount || 0) >= resolved.list.length;
     let coldCap = 6;
@@ -1596,7 +1697,7 @@
       }
       coldCap = (hasTable || (sampleChars / sampleN) >= 180) ? 4 : 6;
     }
-    const coldSlice = !hadThread && !opts.immediate && !hasRestore && !alreadyWarm && resolved.list.length > coldCap;
+    const coldSlice = (desktopMode ? willDesktopGlide : true) && !hadThread && !opts.immediate && !hasRestore && !alreadyWarm && resolved.list.length > coldCap;
     let initialSliceStart = 0;
     let initialSliceEnd = resolved.list.length;
     const focusIdx = focusMsgId ? resolved.list.findIndex((m) => entryKey(m) === focusMsgId || m.id === focusMsgId) : -1;
@@ -1608,11 +1709,78 @@
         ? Math.min(resolved.list.length, initialSliceStart + coldCap)
         : resolved.list.length;
     }
+    let desktopPostBackfill = null;
+    let pendingPostGlideFocus = (willDesktopGlide && focusMsgId) ? focusMsgId : "";
+    let focusAlreadyAligned = false;
+    if (willDesktopGlide) {
+      if (tdDrawer?.style) tdDrawer.style.width = Math.round(nextW) + "px";
+      renderThreadDrawer({
+        allEntries,
+        info,
+        focusMsgId,
+        instantFocus: true,
+        deferFocus: true,
+        scrollBottom: !focusMsgId && !hasRestore,
+        restoreScrollTop: hasRestore ? opts.restoreScrollTop : undefined,
+        sliceStart: initialSliceStart,
+        sliceEnd: initialSliceEnd,
+        force: !alreadyWarm,
+      });
+      if (tdBodyEl) {
+        if (hasRestore) {
+          markProgrammaticScroll(120);
+          tdBodyEl.scrollTop = opts.restoreScrollTop;
+        } else if (focusMsgId) {
+          if (focusIdx >= 0 && focusIdx === initialSliceStart) {
+            markProgrammaticScroll(120);
+            tdBodyEl.scrollTop = 0;
+            focusAlreadyAligned = true;
+          } else {
+            focusNodeInDrawer(focusMsgId, { instant: true, scrollOnly: true });
+            focusAlreadyAligned = true;
+          }
+        } else {
+          markProgrammaticScroll(120);
+          tdBodyEl.scrollTop = tdBodyEl.scrollHeight;
+        }
+      }
+    }
+    let glided = false;
+    const onOpenPostGlide = () => {
+      if (activeThreadRoot === realRoot && !tdDrawer.hidden) {
+        if (pendingPostGlideFocus) {
+          const fid = pendingPostGlideFocus;
+          pendingPostGlideFocus = "";
+          focusNodeInDrawer(fid, { instant: true, skipScroll: focusAlreadyAligned, urgentTone: opts.urgentTone || "" });
+        }
+        if (desktopPostBackfill) {
+          const fn = desktopPostBackfill;
+          desktopPostBackfill = null;
+          fn();
+        }
+        if (thPopList) {
+          const curEntries = allKnownEntries();
+          renderCollieThreadsMenu(computeReplyThreads(curEntries), curEntries);
+        }
+      }
+    };
     if (mobileSwap && !hadThread && !opts.immediate) {
       playMobileSheetSwap(tdDrawer, opts.restoring ? "return" : "drill");
     } else if (!hadThread && !opts.immediate && desktopMode) {
-      playDrawerTransition(tdDrawer, wasAnyDrawer);
+      if (!wasAnyDrawer) {
+        glided = runDesktopDrawerGlide({
+          kind: "open", drawerEl: tdDrawer, fromW: 0, toW: nextW, startOffset: prevVisualShift, lockSnap,
+          sideW: preSideW, gutter: preGutter, onPostGlide: onOpenPostGlide,
+        });
+        if (!glided) playDrawerTransition(tdDrawer, false);
+      } else {
+        if (nextW > prevOpenW + 1) glided = runDesktopDrawerGlide({ kind: "widen", drawerEl: tdDrawer, fromW: prevOpenW, toW: nextW, lockSnap, sideW: preSideW, gutter: preGutter, onPostGlide: onOpenPostGlide });
+        else if (nextW < prevOpenW - 1) glided = runDesktopDrawerGlide({ kind: "narrow", drawerEl: tdDrawer, fromW: prevOpenW, toW: nextW, lockSnap, sideW: preSideW, gutter: preGutter, onPostGlide: onOpenPostGlide });
+        playDrawerTransition(tdDrawer, true);
+      }
     }
+    if (!glided && preStaged) clearPreStagedDesktopDrawer(appEl, preStaged);
+    if (!glided && _parkedSuperRows.length) scheduleUnparkSuperRows(sc);
     if (desktopMode) {
       // Quietly hide the main-stream thinking row while side-by-side drawer takes focus.
       stopSuperWorkingRotate();
@@ -1623,7 +1791,7 @@
     clearTimeout(tdDrawer._markTimer);
     tdDrawer._markTimer = 0;
     if (desktopMode) {
-      syncActiveThreadMarks(info);
+      syncActiveThreadMarks(info, { skipMenu: glided });
     } else {
       if ($("#super-thread")?.querySelector?.(".in-active-thread")) {
         // Mobile bottom sheet covers #super-thread completely; only clear stale marks if resized from desktop.
@@ -1632,20 +1800,45 @@
       if (clearedTopicUnread) renderCollieThreadsMenu(info, allEntries);
     }
     if (desktopMode && lockSnap && view === "collie") {
-      beginCollieLayoutLock(lockSnap, { trackTransition: false, duration: 240 });
+      beginCollieLayoutLock(lockSnap, { trackTransition: false, duration: 240, skipInitialApply: glided });
     }
-    renderThreadDrawer({
-      allEntries,
-      info,
-      focusMsgId,
-      urgentTone: opts.urgentTone || "",
-      instantFocus: !hadThread && !opts.immediate,
-      scrollBottom: !focusMsgId && !hasRestore,
-      restoreScrollTop: hasRestore ? opts.restoreScrollTop : undefined,
-      sliceStart: initialSliceStart,
-      sliceEnd: initialSliceEnd,
-      force: !alreadyWarm,
-    });
+    if (!willDesktopGlide) {
+      renderThreadDrawer({
+        allEntries,
+        info,
+        focusMsgId,
+        urgentTone: opts.urgentTone || "",
+        instantFocus: (!desktopMode || glided) && !hadThread && !opts.immediate,
+        scrollBottom: !focusMsgId && !hasRestore,
+        restoreScrollTop: hasRestore ? opts.restoreScrollTop : undefined,
+        sliceStart: initialSliceStart,
+        sliceEnd: initialSliceEnd,
+        force: !alreadyWarm,
+      });
+    } else if (!glided) {
+      if (initialSliceStart > 0 || initialSliceEnd < resolved.list.length) {
+        initialSliceStart = 0;
+        initialSliceEnd = resolved.list.length;
+        renderThreadDrawer({
+          allEntries,
+          info,
+          focusMsgId,
+          urgentTone: opts.urgentTone || "",
+          instantFocus: true,
+          deferFocus: !!pendingPostGlideFocus,
+          scrollBottom: !focusMsgId && !hasRestore,
+          restoreScrollTop: hasRestore ? opts.restoreScrollTop : undefined,
+          sliceStart: 0,
+          sliceEnd: resolved.list.length,
+          force: false,
+        });
+      }
+      if (pendingPostGlideFocus) {
+        const fid = pendingPostGlideFocus;
+        pendingPostGlideFocus = "";
+        focusNodeInDrawer(fid, { instant: true, skipScroll: focusAlreadyAligned && initialSliceStart === 0, urgentTone: opts.urgentTone || "" });
+      }
+    }
     if (initialSliceStart > 0 || initialSliceEnd < resolved.list.length) {
       let remStart = initialSliceStart;
       let remEnd = initialSliceEnd;
@@ -1667,7 +1860,11 @@
           tdDrawer._fullRenderTimer = setTimeout(mountNextChunk, 48);
         }
       };
-      tdDrawer._fullRenderTimer = setTimeout(mountNextChunk, desktopMode ? 220 : 290);
+      if (desktopMode && glided) {
+        desktopPostBackfill = mountNextChunk;
+      } else {
+        tdDrawer._fullRenderTimer = setTimeout(mountNextChunk, 290);
+      }
     }
     if (!opts._loaded && (resolved.missingRoot || resolved.entryIDs?.some((id) => !info.byId.has(id) && !isPendingChatDelete(id)))) {
       ensureThreadRootLoaded(activeThreadRoot, false, resolved.latest?.id);
@@ -1696,13 +1893,20 @@
     if (ae && tdDrawer.contains?.(ae) && typeof ae.blur === "function") ae.blur();
     const sc = desktopMode && wasOpen && !switching && view === "collie" ? viewScroller("collie") : null;
     const closingW = _lastThreadW || _lastDrawerW || 432;
-    const preSideW = desktopMode && !switching && hadThread ? currentSideW() : -1;
-    const lockSnap = sc ? (collieLayoutLock?.snap || captureColliePos(sc)) : null;
+    const preM = desktopMode && !switching && hadThread ? captureDesktopDrawerMetrics(sc, { captureMine: true }) : null;
+    const preSideW = preM ? preM.sideW : -1;
+    const preGutter = preM ? preM.gutter : -1;
+    const lockSnap = preM ? preM.lockSnap : (sc ? (collieLayoutLock?.snap || captureColliePos(sc)) : null);
+    const startOffset = desktopMode && !switching && hadThread ? captureCollieVisualShift(true, closingW, preSideW, preGutter) : 0;
+    if (switching || opts.immediate) finishDrawerGlide(true);
     const dragMotion = tdDrawer._pendingDismissMotion || null;
     tdDrawer._pendingDismissMotion = null;
     const reduced = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
     const desktopCloseAnim = !opts.immediate && !switching && !reduced && hadThread && desktopMode && !tdDrawer.hidden;
     const overlayCloseAnim = !opts.immediate && !switching && !reduced && !desktopMode && wasOpen && !tdDrawer.hidden;
+    if (desktopCloseAnim && sc && mainColWidthChangesForDrawer(closingW, preSideW, preGutter)) {
+      parkOffscreenSuperRows(sc);
+    }
     clearTimeout(tdDrawer._markTimer);
     tdDrawer._markTimer = 0;
     clearTimeout(tdDrawer._fullRenderTimer);
@@ -1751,7 +1955,7 @@
     syncThreadWideUI();
     if (!switching) syncDrawerBackButtons();
     if (!switching) ensureDockedSidebarInteractive();
-    if (!switching) syncNotebookVisibility({ immediate: !!opts.immediate, fromDrawerClose: desktopCloseAnim, sideW: preSideW });
+    if (!switching) syncNotebookVisibility({ immediate: !!opts.immediate, deferShift: desktopCloseAnim, fromDrawerClose: desktopCloseAnim, sideW: preSideW });
     tdDrawer.setAttribute("aria-hidden", "true");
     clearTimeout(tdHideTimer);
     tdHideTimer = 0;
@@ -1778,10 +1982,25 @@
         }
       }
     };
+    const postCloseSync = () => {
+      if (activeThreadRoot || appEl.classList.contains("has-thread")) return;
+      if (wasOpen && !switching && opts.rerender !== false && view === "collie") {
+        syncActiveThreadMarks();
+        if (hadThread && desktopMode) renderSuper();
+      }
+    };
+    let glided = false;
     if (opts.immediate || switching || reduced) {
       hideNow();
     } else if (desktopCloseAnim) {
-      tdHideTimer = playDesktopDrawerClose(tdDrawer, hideNow);
+      const targetShift = view === "collie" && $("#v-collie")?.classList?.contains("has-notes") && isWideNotesViewport()
+        ? computeCollieShiftPx(280, preSideW) : 0;
+      glided = runDesktopDrawerGlide({
+        kind: "close", drawerEl: tdDrawer, fromW: closingW, toW: 0, startOffset, targetShift, lockSnap,
+        sideW: preSideW, gutter: preGutter, mineEls: preM?.mineEls || [],
+        onDone: hideNow, onPostGlide: postCloseSync,
+      });
+      if (!glided) tdHideTimer = playDesktopDrawerClose(tdDrawer, hideNow);
     } else if (overlayCloseAnim) {
       tdHideTimer = playOverlaySheetClose(tdDrawer, tdScrim, hideNow, dragMotion);
     } else {
@@ -1792,14 +2011,21 @@
       reconcileMobileViewportAfterReturn();
     }
     if (desktopMode && lockSnap && view === "collie") {
-      beginCollieLayoutLock(lockSnap, { trackTransition: false, duration: 240 });
+      beginCollieLayoutLock(lockSnap, { trackTransition: false, duration: 240, skipInitialApply: glided });
     }
     if (wasOpen && !switching && opts.rerender !== false && view === "collie") {
-      if (desktopMode || $("#super-thread")?.querySelector?.(".in-active-thread")) {
-        syncActiveThreadMarks();
-      }
-      if (hadThread && desktopMode) {
-        renderSuper();
+      if (glided) {
+        syncActiveThreadMarks(null, { skipMenu: true });
+        if (thPopList) {
+          for (const it of thPopList.querySelectorAll?.(".th-pop-item.active") || []) it.classList.remove("active");
+        }
+      } else {
+        if (desktopMode || $("#super-thread")?.querySelector?.(".in-active-thread")) {
+          syncActiveThreadMarks();
+        }
+        if (hadThread && desktopMode) {
+          renderSuper();
+        }
       }
     }
   }
@@ -1835,6 +2061,7 @@
       const wChanged = innerWidth !== lastThreadResizeW;
       lastThreadResizeW = innerWidth;
       if (!wChanged) return;
+      finishDrawerGlide(true);
       if (activeThreadRoot) applyThreadWidth();
       else syncThreadWideUI();
     }, { passive: true });
@@ -2017,6 +2244,7 @@
     tdGripEl?.addEventListener("pointerdown", (e) => {
       if (!isDesktopDrawerViewport()) return;
       e.preventDefault();
+      finishDrawerGlide(true);
       const grip = e.currentTarget;
       grip.setPointerCapture(e.pointerId);
       document.body.classList.add("dragging");

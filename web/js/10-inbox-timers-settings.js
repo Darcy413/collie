@@ -2170,6 +2170,9 @@
       loadMoreEndedTimers(d, { reset: true });
       return;
     }
+    if (d.id === "int-adv-fold") {
+      loadLarkStatus("#int-adv-lark-who", "integrations", false);
+    }
   }, true);
 
   $("#auto-body").addEventListener("submit", async (e) => {
@@ -2271,6 +2274,7 @@
           const d = $("#int-adv-fold");
           if (d) {
             d.open = true;
+            loadLarkStatus("#int-adv-lark-who", "integrations", false);
           } else if (tries < 25) {
             setTimeout(() => openAdvFold(tries + 1), 100);
           }
@@ -2335,6 +2339,10 @@
     }
     if (t.dataset.peerOvRepair) {
       copyMyPeerInviteForRepair(t.dataset.peerName || "", t, null);
+      return;
+    }
+    if (t.dataset.peerOpenHistory) {
+      openPeerHistoryModal(t.dataset.peerOpenHistory);
       return;
     }
     if (t.dataset.peerSearch) {
@@ -2402,6 +2410,17 @@
         toast(res.message || tx("int.advWebhookTestSent", "测试提醒已发送"));
       } catch (err) { toast(err.message, "attn"); }
       finally { t.disabled = false; }
+      return;
+    }
+    if (t.hasAttribute("data-int-adv-lark")) {
+      const next = t.getAttribute("aria-checked") !== "true";
+      gmSw(t, next, 1);
+      try {
+        const res = await patchHubSettings({ notify_lark: next });
+        cacheSettingsData(res, true);
+        toast(next ? tx("int.advLarkOn", "已开启本机 lark-cli 兜底提醒") : tx("int.advLarkOff", "已关闭本机 lark-cli 兜底提醒"));
+        await loadAuto();
+      } catch (err) { gmSw(t, !next, 0); toast(err.message, "attn"); }
       return;
     }
     if (t.hasAttribute("data-int-adv-always")) {

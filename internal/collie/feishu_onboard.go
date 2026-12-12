@@ -613,7 +613,7 @@ func (o *feishuOnboarder) ownerName() string {
 	if name, ok := o.sp.feishuOwnerDisplayName(); ok {
 		return name
 	}
-	return ""
+	return sanitizeFeishuOwnerName(lark.cachedWho())
 }
 
 // buildFeishuOnboardURL enriches Feishu's verification_uri_complete (/page/launcher)

@@ -7,11 +7,12 @@ import (
 )
 
 // TestWebDrawerNotesPureCSSAnd1280Breakpoint guards:
-//  1. Removal of the 9-slice WAAPI shadow morph (16b-notebook-morph.js) and manual rAF
-//     desktop drawer glide engine in favor of pure GPU CSS transform/opacity transitions.
-//  2. Unified <=1280px overlay vs >=1281px docked/floating-card breakpoint parity across
-//     CSS media queries and JS viewport predicates (1280x800 laptop vs 1281x800 / 1440x900).
-//  3. Silent background notebook refresh (zero flash/swap/WAAPI churn) and resize handoff.
+//  1. Zero 9-slice WAAPI shadow morph (16b-notebook-morph.js remains deleted) while
+//     synchronized desktop drawer glide (runDesktopDrawerGlide) and lean Notebook
+//     height/FLIP transitions (runNotebookTransition) stay intact without mid-glide double jitter.
+//  2. Restored 1280px floating Notebook card breakpoint (min-width: 1280px fine pointer;
+//     overlay sheet at <=1279px / touch) while right drawers keep >=1281px dock threshold.
+//  3. Silent background notebook refresh (zero flash/swap churn) and resize handoff.
 func TestWebDrawerNotesPureCSSAnd1280Breakpoint(t *testing.T) {
 	t.Parallel()
 	requireNode(t)
@@ -39,27 +40,28 @@ assert.ok(!htmlSrc.includes("np-morph-shadow") && !htmlSrc.includes("np-morph-ca
 for (const [name, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCssSrc]]) {
   for (const dead of [
     ".np-morph-shadow", ".np-morph-cap", ".is-np-morph", ".is-np-swap",
-    ".is-drawer-opening", ".is-drawer-widening", ".is-drawer-narrowing",
-    "--drawer-stage-w", "--drawer-col-cap", "--drawer-comp-w", "--thread-top-pr",
-    "max-width: 1279px", "min-width: 1280px",
   ]) {
-    assert.ok(!src.includes(dead), name + " must not contain dead morph/rAF/1279px CSS token: " + dead);
+    assert.ok(!src.includes(dead), name + " must not contain dead 9-slice morph CSS token: " + dead);
   }
   assert.ok(
     src.includes("@keyframes sd-enter")
       && src.includes("@keyframes sd-swap")
       && src.includes("@keyframes sd-close")
-      && src.includes("animation: sd-close 170ms cubic-bezier(.32, .72, 0, 1) forwards;"),
-    name + " must define pure GPU CSS drawer open/swap/close keyframes",
+      && src.includes(".is-drawer-opening")
+      && src.includes(".is-drawer-widening")
+      && src.includes(".is-drawer-narrowing"),
+    name + " must define desktop drawer glide staging classes alongside GPU CSS keyframes",
   );
   assert.ok(
-    src.includes("@media (min-width: 1281px) and (hover: hover) and (pointer: fine)")
-      && src.includes("@media (max-width: 1280px), (hover: none), (pointer: coarse)"),
-    name + " must align desktop docked/floating-card vs overlay breakpoints at 1280px / 1281px",
+    src.includes("@media (min-width: 1280px) and (hover: hover) and (pointer: fine)")
+      && src.includes("@media (max-width: 1279px), (hover: none), (pointer: coarse)"),
+    name + " must restore 1280px floating Notebook vs <=1279px overlay breakpoint",
   );
   assert.ok(
-    /\.notepane\s*\{[^}]*transition:\s*opacity\s+220ms\s+var\(--np-ease-close\),\s*transform\s+260ms\s+var\(--np-ease-close\)/.test(src),
-    name + " .notepane must use pure GPU opacity + transform transitions",
+    /\.notepane\s*\{[^}]*transition:\s*opacity\s+220ms\s+var\(--np-ease-close\),\s*transform\s+260ms\s+var\(--np-ease-close\)/.test(src)
+      && src.includes("transform 360ms var(--np-ease)")
+      && src.includes("transform 340ms var(--np-ease)"),
+    name + " .notepane and #v-collie must use smooth GPU opacity + transform transitions",
   );
   assert.ok(
     !/\.notepane[^{]*\{[^}]*transition:[^;]*(?:box-shadow|max-height|grid-template-rows|width|height)/i.test(src),
@@ -69,20 +71,19 @@ for (const [name, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCs
 
 for (const [name, src] of [["web/app.js", appSrc], ["docs/demo/app.js", demoAppSrc]]) {
   for (const dead of [
-    "runNotebookMorph", "stopNotebookMorph", "runDesktopDrawerGlide",
-    "finishDrawerGlide", "easeOutSheetClose", "preStageDesktopDrawer",
-    "captureDrawerResizeSnapshot", "is-drawer-opening", "is-drawer-widening", "is-drawer-narrowing",
-    "max-width: 1279px",
+    "runNotebookMorph", "stopNotebookMorph",
   ]) {
-    assert.ok(!src.includes(dead), name + " must not retain deleted morph/rAF/1279px symbol: " + dead);
+    assert.ok(!src.includes(dead), name + " must not retain deleted 9-slice morph symbol: " + dead);
   }
   assert.ok(
-    src.includes("const NOTES_WIDE_MIN = 1281;")
-      && src.includes('const NOTES_WIDE_MQ = "(min-width: 1281px) and (hover: hover) and (pointer: fine)";')
+    src.includes("const NOTES_WIDE_MIN = 1280;")
+      && src.includes('const NOTES_WIDE_MQ = "(min-width: 1280px) and (hover: hover) and (pointer: fine)";')
       && src.includes('const DESKTOP_DRAWER_MQ = "(min-width: 1281px) and (hover: hover) and (pointer: fine)";')
+      && src.includes("function runDesktopDrawerGlide(")
+      && src.includes("function runNotebookTransition(")
       && src.includes("const playDrawerTransition =")
       && src.includes("function playDesktopDrawerClose("),
-    name + " must align 1281px MQ constants and expose pure CSS drawer transition helpers",
+    name + " must restore 1280px Notes MQ, synchronized drawer glide, and lean notebook transition",
   );
 }
 
@@ -239,7 +240,9 @@ function createEnv({ width, height, finePointer = true, reducedMotion = false })
       let matches = false;
       if (q.includes("prefers-reduced-motion: reduce")) matches = !!reducedMotion;
       else if (q.includes("min-width: 1px")) matches = true;
+      else if (q.includes("min-width: 1280px") && q.includes("hover: hover") && q.includes("pointer: fine")) matches = finePointer && ctx.innerWidth >= 1280;
       else if (q.includes("min-width: 1281px") && q.includes("hover: hover") && q.includes("pointer: fine")) matches = finePointer && ctx.innerWidth >= 1281;
+      else if (q.includes("max-width: 1279px")) matches = ctx.innerWidth <= 1279;
       else if (q.includes("max-width: 1280px")) matches = ctx.innerWidth <= 1280;
       else if (q.includes("max-width: 1000px")) matches = ctx.innerWidth <= 1000;
       else if (q.includes("max-width: 760px")) matches = ctx.innerWidth <= 760;
@@ -312,7 +315,12 @@ function createEnv({ width, height, finePointer = true, reducedMotion = false })
       }
     }
   }
-  return { ctx, T: ctx.__T, getEl, advanceTimers, getAnimateCalls: () => animateCalls };
+  function stepRAF(dt = 20) {
+    nowMs += dt;
+    const batch = rafQueue.splice(0, rafQueue.length);
+    for (const r of batch) r.fn(nowMs);
+  }
+  return { ctx, T: ctx.__T, getEl, advanceTimers, stepRAF, getAnimateCalls: () => animateCalls };
 }
 
 function seedData(T) {
@@ -335,41 +343,51 @@ function seedData(T) {
   });
 }
 
-// ─── 2a. 1280x800 narrow laptop -> overlay drawer mode for both Notes & Right Drawers ───
+// ─── 2a. 1279x800 narrow viewport -> overlay drawer mode; 1280x800 laptop -> floating Notes card (A4) ───
 {
-  const { T, getEl } = createEnv({ width: 1280, height: 800, finePointer: true });
+  const { T, getEl } = createEnv({ width: 1279, height: 800, finePointer: true });
   seedData(T);
-  assert.equal(T.isWideNotesViewport(), false, "1280x800 must NOT treat Notes as wide floating card");
-  assert.equal(T.isNotesDrawerMode(), true, "1280x800 must treat Notes as overlay drawer");
-  assert.equal(T.isDesktopDrawerViewport(), false, "1280x800 must treat File/Thread/Worker drawers as overlay");
+  assert.equal(T.isWideNotesViewport(), false, "1279x800 must NOT treat Notes as wide floating card");
+  assert.equal(T.isNotesDrawerMode(), true, "1279x800 must treat Notes as overlay drawer");
+  assert.equal(T.isDesktopDrawerViewport(), false, "1279x800 must treat File/Thread/Worker drawers as overlay");
 
   T.syncNotebookVisibility({ immediate: true });
-  assert.equal(T.getNotesOpen(), false, "1280x800 keeps Notes closed by default until opened on demand");
-  assert.equal(getEl("#v-collie").classList.contains("has-notes"), false, "1280x800 applies zero left shift on main chat");
+  assert.equal(T.getNotesOpen(), false, "1279x800 keeps Notes closed by default until opened on demand");
+  assert.equal(getEl("#v-collie").classList.contains("has-notes"), false, "1279x800 applies zero left shift on main chat");
 
   // Open Notes overlay on demand
   getEl("#open-notes-btn").dispatch("click");
-  assert.equal(T.getNotesOpen(), true, "1280x800 opens Notes overlay on click");
-  assert.equal(getEl("#notes-pane").classList.contains("is-hidden"), false, "1280x800 reveals #notes-pane overlay");
-  assert.equal(getEl("#notes-pane").getAttribute("role"), "dialog", "1280x800 Notes overlay sets role=dialog");
-  assert.equal(getEl("#notes-pane").getAttribute("aria-modal"), "true", "1280x800 Notes overlay sets aria-modal=true");
-  assert.equal(getEl("#v-collie").classList.contains("has-notes"), true, "1280x800 activates #v-collie.has-notes for CSS overlay scrim");
+  assert.equal(T.getNotesOpen(), true, "1279x800 opens Notes overlay on click");
+  assert.equal(getEl("#notes-pane").classList.contains("is-hidden"), false, "1279x800 reveals #notes-pane overlay");
+  assert.equal(getEl("#notes-pane").getAttribute("role"), "dialog", "1279x800 Notes overlay sets role=dialog");
+  assert.equal(getEl("#notes-pane").getAttribute("aria-modal"), "true", "1279x800 Notes overlay sets aria-modal=true");
+  assert.equal(getEl("#v-collie").classList.contains("has-notes"), true, "1279x800 activates #v-collie.has-notes for CSS overlay scrim");
   getEl("#np-close").dispatch("click");
-  assert.equal(T.getNotesOpen(), false, "1280x800 closes Notes overlay cleanly");
-  assert.equal(getEl("#v-collie").classList.contains("has-notes"), false, "1280x800 clears #v-collie.has-notes on close");
+  assert.equal(T.getNotesOpen(), false, "1279x800 closes Notes overlay cleanly");
+  assert.equal(getEl("#v-collie").classList.contains("has-notes"), false, "1279x800 clears #v-collie.has-notes on close");
+}
 
-  // Worker drawer at 1280x800 runs overlay sheet, never desktop .is-entering
+{
+  // 1280x800 mainstream laptop: floating right Notes card is open by default (not fullscreen scrim overlay!)
+  const { T, getEl } = createEnv({ width: 1280, height: 800, finePointer: true });
+  seedData(T);
+  assert.equal(T.isWideNotesViewport(), true, "1280x800 laptop restores floating right Notes card");
+  assert.equal(T.isNotesDrawerMode(), false, "1280x800 laptop is NOT overlay Notes mode");
+  T.syncNotebookVisibility({ immediate: true });
+  assert.equal(T.getNotesOpen(), true, "1280x800 laptop opens floating Notes card by default");
+  assert.equal(getEl("#notes-pane").hasAttribute("role"), false, "1280x800 floating Notes omits dialog role");
+  assert.equal(getEl("#v-collie").classList.contains("has-notes"), true, "1280x800 shifts main chat left for floating Notes card");
+  // Right drawers still use overlay at 1280x800 (docked >=1281px)
   T.openWorkerDrawer({ worker: "wk-1" });
   assert.equal(getEl("#worker-drawer").hidden, false);
   assert.equal(getEl("#worker-scrim").hidden, false, "1280x800 worker drawer shows overlay scrim");
-  assert.equal(getEl("#worker-drawer").classList.contains("is-entering"), false, "1280x800 worker drawer does not use desktop .is-entering");
   assert.equal(T.isLayoutGliding(), false);
   T.closeWorkerDrawer({ immediate: true });
 }
 
-// ─── 2b. 1281x800 & 1440x900 desktop -> floating right card + left-shifted chat + pure CSS docked drawers ───
+// ─── 2b. 1281x800 & 1440x900 desktop -> floating right card + synchronized drawer glide ───
 for (const [vw, vh] of [[1281, 800], [1440, 900]]) {
-  const { ctx, T, getEl, advanceTimers, getAnimateCalls } = createEnv({ width: vw, height: vh, finePointer: true });
+  const { ctx, T, getEl, advanceTimers, stepRAF, getAnimateCalls } = createEnv({ width: vw, height: vh, finePointer: true });
   seedData(T);
   assert.equal(T.isWideNotesViewport(), true, vw + "px enables wide floating Notes card");
   assert.equal(T.isNotesDrawerMode(), false, vw + "px is not overlay Notes mode");
@@ -383,7 +401,8 @@ for (const [vw, vh] of [[1281, 800], [1440, 900]]) {
   assert.equal(getEl("#v-collie").classList.contains("has-notes"), true, vw + "px shifts main chat left for floating Notes card");
   assert.equal(getEl("#super-thread").style.transform, "", vw + "px leaves zero inline JS transform on #super-thread");
 
-  // Silent background refresh & interactive expand/tab toggles use zero WAAPI animate() and zero .is-gm-swap flash
+  // Silent background refresh uses zero WAAPI animate() and zero .is-gm-swap flash
+  const animBeforeBg = getAnimateCalls();
   T.setNotebookData({
     date: "2026-12-12",
     tasks: [
@@ -396,67 +415,68 @@ for (const [vw, vh] of [[1281, 800], [1440, 900]]) {
   T.renderNotebook();
   assert.equal(getEl("#np-body").classList.contains("is-gm-swap"), false, "background notebook refresh must not flash .is-gm-swap");
   assert.equal(notesPane.classList.contains("is-np-morph"), false, "notebook never enters deleted .is-np-morph");
+  assert.equal(getAnimateCalls(), animBeforeBg, "silent background notebook refresh must perform zero WAAPI calls");
   T.setNotesExpanded(true);
   T.switchNotebookTab("pins");
   T.switchNotebookTab("threads");
   T.setNotesExpanded(false);
-  assert.equal(getAnimateCalls(), 0, "notebook interactions must perform zero WAAPI animate() morph calls");
 
-  // Docked drawer open/close uses pure CSS .is-entering / .is-closing and hands baton back to floating Notes
+  // Docked drawer open/close runs synchronized runDesktopDrawerGlide and hands baton back to floating Notes
   T.openWorkerDrawer({ worker: "wk-1" });
   const wd = getEl("#worker-drawer");
   assert.equal(wd.hidden, false);
-  assert.equal(wd.classList.contains("is-entering"), true, vw + "px desktop drawer plays pure CSS .is-entering");
-  assert.equal(T.isLayoutGliding(), false, vw + "px desktop drawer runs zero rAF glide");
+  assert.equal(T.isLayoutGliding(), true, vw + "px desktop drawer runs synchronized drawer glide");
   assert.equal(T.getNotesOpen(), false, vw + "px floating Notes yields while right drawer is open");
-  wd.dispatch("animationend", { animationName: "sd-enter" });
-  assert.equal(wd.classList.contains("is-entering"), false, ".is-entering cleans up on animationend");
+  for (let i = 0; i < 20; i++) stepRAF(20);
+  assert.equal(T.isLayoutGliding(), false, "drawer open glide settles cleanly");
 
   T.closeWorkerDrawer();
-  assert.equal(wd.hidden, false, vw + "px desktop close stays mounted for CSS sd-close");
+  assert.equal(wd.hidden, false, vw + "px desktop close stays mounted during synchronized close glide");
   assert.equal(wd.classList.contains("is-closing"), true, vw + "px desktop close sets .is-closing");
+  assert.equal(T.isLayoutGliding(), true, vw + "px desktop close runs synchronized close glide");
   assert.equal(T.getNotesOpen(), true, vw + "px closing drawer restores floating Notes card");
   assert.equal(notesPane.classList.contains("is-handoff-in"), true, vw + "px floating Notes plays baton handoff");
-  wd.dispatch("animationend", { animationName: "sd-close" });
-  assert.equal(wd.hidden, true, "sd-close animationend hides drawer cleanly");
+  for (let i = 0; i < 20; i++) stepRAF(20);
+  assert.equal(wd.hidden, true, "drawer hides cleanly once close glide completes");
   assert.equal(wd.classList.contains("is-closing"), false);
 
-  // File drawer open/close follows identical pure CSS contract
+  // File drawer open/close follows identical synchronized glide contract
   T.showFilePane();
   const fv = getEl("#file-view");
   assert.equal(fv.hidden, false);
-  assert.equal(fv.classList.contains("is-entering"), true);
+  assert.equal(T.isLayoutGliding(), true);
+  for (let i = 0; i < 20; i++) stepRAF(20);
   T.closeFilePane();
   assert.equal(fv.classList.contains("is-closing"), true);
-  advanceTimers(200);
+  advanceTimers(400);
   assert.equal(fv.hidden, true);
   assert.equal(fv.classList.contains("is-closing"), false);
 
-  // Crossing breakpoint via resize: 1440/1281 -> 1280 yields floating card; 1280 -> 1440 restores it
+  // Crossing breakpoint via resize: 1440 -> 1279 yields floating card; 1279 -> 1280 restores it
   if (vw === 1440) {
-    ctx.innerWidth = 1280;
+    ctx.innerWidth = 1279;
     ctx.innerHeight = 800;
     ctx.dispatchEvent({ type: "resize" });
     assert.equal(T.isWideNotesViewport(), false);
-    assert.equal(T.getNotesOpen(), false, "resizing 1440 -> 1280 yields floating Notes card cleanly");
+    assert.equal(T.getNotesOpen(), false, "resizing 1440 -> 1279 yields floating Notes card cleanly");
     assert.equal(getEl("#v-collie").classList.contains("has-notes"), false);
 
-    ctx.innerWidth = 1440;
-    ctx.innerHeight = 900;
+    ctx.innerWidth = 1280;
+    ctx.innerHeight = 800;
     ctx.dispatchEvent({ type: "resize" });
     assert.equal(T.isWideNotesViewport(), true);
-    assert.equal(T.getNotesOpen(), true, "resizing 1280 -> 1440 restores floating Notes card cleanly");
+    assert.equal(T.getNotesOpen(), true, "resizing 1279 -> 1280 restores floating Notes card cleanly");
     assert.equal(getEl("#v-collie").classList.contains("has-notes"), true);
   }
 }
 
-console.log("OK: pure CSS drawer/notes transitions & 1280px vs 1440px breakpoint contracts passed");
+console.log("OK: synchronized drawer glide & 1280px floating Notes breakpoint contracts passed");
 `
 	out, err := runNodeScript(t, script, root)
 	if err != nil {
-		t.Fatalf("drawer/notes pure CSS & 1280px breakpoint test failed: %v\n%s", err, string(out))
+		t.Fatalf("drawer/notes glide & 1280px breakpoint test failed: %v\n%s", err, string(out))
 	}
-	if !strings.Contains(string(out), "OK: pure CSS drawer/notes transitions & 1280px vs 1440px breakpoint contracts passed") {
+	if !strings.Contains(string(out), "OK: synchronized drawer glide & 1280px floating Notes breakpoint contracts passed") {
 		t.Fatalf("unexpected output:\n%s", string(out))
 	}
 }

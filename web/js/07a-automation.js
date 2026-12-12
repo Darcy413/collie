@@ -222,6 +222,40 @@
     return (settingsWarmPromise = p);
   }
 
+  let larkCache = { at: 0, data: null, promise: null };
+
+  function formatLarkStatusText(l, mode) {
+    if (!l) return "";
+    if (mode === "integrations") {
+      return l.ready ? tx("int.larkReadyInt", "已就绪：发给 {who}（以机器人身份）", { who: l.who || tx("int.larkLocalUser", "本机登录用户") }) : tx("int.larkProblemInt", "{problem}，当前不可用", { problem: l.problem });
+    }
+    return l.ready ? tx("int.larkReadySet", "发给 {who}（以机器人身份）", { who: l.who || tx("int.larkCliUser", "lark-cli 登录的人") }) : tx("int.larkProblemSet", "{problem}，所以不会发", { problem: l.problem });
+  }
+
+  function loadLarkStatus(sel, mode, fresh = false) {
+    const apply = (l) => {
+      const el = $(sel);
+      if (el && l) el.textContent = formatLarkStatusText(l, mode);
+    };
+    if (!fresh && larkCache.data && Date.now() - larkCache.at < 60000) {
+      apply(larkCache.data);
+      return;
+    }
+    if (!fresh && larkCache.promise) {
+      larkCache.promise.then(apply).catch(() => {});
+      return;
+    }
+    const p = api(fresh ? "/api/super/lark?fresh" : "/api/super/lark").then((l) => {
+      larkCache = { at: Date.now(), data: l, promise: null };
+      apply(l);
+      return l;
+    }).catch(() => {
+      larkCache.promise = null;
+      return null;
+    });
+    if (!fresh) larkCache.promise = p;
+  }
+
   function scheduleAutoWarmup() {
     const nbNeedsWarm = typeof needsNotebookWarmup === "function" && needsNotebookWarmup();
     if (!nbNeedsWarm && (autoCache.integrations || intWarmPromise) && (autoCache.settings || settingsWarmPromise)) return;
@@ -1111,6 +1145,7 @@
               if (advOpen) {
                 const d = body.querySelector("#int-adv-fold");
                 if (d) d.open = true;
+                loadLarkStatus("#int-adv-lark-who", "integrations", false);
               }
             }, sameInt, ".int-foot");
             applyAfter(keepTop);

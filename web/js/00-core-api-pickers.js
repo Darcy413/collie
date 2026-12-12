@@ -2594,7 +2594,8 @@
   const TOAST_BANNER_GAP = 12;
   function syncToastTopOffset(host = toastHost || $("#toasts")) {
     if (!host || !host.style || typeof host.style.setProperty !== "function") return 0;
-    if (_isGlideActive()) {
+    const appEl = $("#app");
+    if (_isGlideActive() || appEl?.classList?.contains?.("is-drawer-opening") || appEl?.classList?.contains?.("is-drawer-narrowing")) {
       _toastTopOffsetDeferred = true;
       return 0;
     }

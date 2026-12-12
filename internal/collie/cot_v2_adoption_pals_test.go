@@ -371,9 +371,9 @@ const hook = [
 vm.runInContext(appSrc.replace(marker, hook + "\n})();"), ctx, { filename: "web/app.js" });
 const T = ctx.__T;
 
-// A) Clean intent strips bare 目标 / ### 目标
-assert.equal(T.extractCleanIntent("### 目标\n实现卡片减法", ""), "实现卡片减法");
-assert.equal(T.extractCleanIntent("目标：修复列表过滤", ""), "修复列表过滤");
+// A) Clean intent is WYSIWYG first clean body line (strips markdown & collaboration footer, skips exact duplicate of --label)
+assert.equal(T.extractCleanIntent("### 任务背景：检查发布清单\n- **目标**：base/E65cbk123", ""), "任务背景：检查发布清单");
+assert.equal(T.extractCleanIntent("修复列表过滤\n补充边界用例\n\nLocal collaboration notes for worker w1:\n- local only", "修复列表过滤"), "补充边界用例");
 
 // B) Main-chat dispatch strip: paired spawn mounts inline inside Collie reply (.msg-workers / .msg-worker-row),
 //    while silent spawns without a paired reply keep compact standalone .event.is-dispatch; no ↗, no 已派出, coaxial ring/dot

@@ -3401,9 +3401,9 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
   opacity: 1;
 }
 @media (prefers-reduced-motion: no-preference) {
-  .np-th-chev { transition: transform 240ms var(--np-ease, cubic-bezier(.24, .82, .30, 1)), opacity 160ms ease; }
-  .np-th-inactive-body-inner { transition: opacity 160ms var(--np-ease-close, cubic-bezier(.28, .76, .28, 1)); }
-  .np-th-sec-inactive.is-open .np-th-inactive-body-inner { transition: opacity 210ms var(--np-ease-fade, cubic-bezier(.22, .61, .36, 1)) 30ms; }
+  .np-th-chev { transition: transform 240ms var(--np-ease, cubic-bezier(.22, 1, .36, 1)), opacity 160ms ease; }
+  .np-th-inactive-body-inner { transition: opacity 160ms var(--np-ease-close, cubic-bezier(.32, .72, 0, 1)); }
+  .np-th-sec-inactive.is-open .np-th-inactive-body-inner { transition: opacity 210ms var(--np-ease-fade, cubic-bezier(.22, 1, .36, 1)) 30ms; }
 }
 .th-card { min-width: 0; }
 .th-row-wrap {
