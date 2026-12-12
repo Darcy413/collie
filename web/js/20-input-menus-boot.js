@@ -1930,14 +1930,6 @@
           sup = { ...sup, workers: nextWorkers };
         }
       }
-      if (targetPaneId) {
-        const seenMap = herdSeenMap();
-        const pk = "p:" + targetPaneId;
-        if (Object.prototype.hasOwnProperty.call(seenMap, pk)) {
-          delete seenMap[pk];
-          store.set(HERD_SEEN_STORE_KEY, seenMap);
-        }
-      }
       renderSide();
       if (managedWorker && view === "collie") renderSuper();
       const drawerMatches = DrawerShell.matchesWorker({ worker: workerName, paneId: targetPaneId, wsId });

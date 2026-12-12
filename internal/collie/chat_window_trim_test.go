@@ -887,7 +887,7 @@ function createHarness(label, appSrc, opts = {}) {
     flushRAF();
   };
 
-  return { T: ctx.__T, ctx, getEl, scroller, threadBox, storage, earlierCalls, advance, flushRAF };
+  return { T: ctx.__T, ctx, doc, getEl, scroller, threadBox, storage, earlierCalls, advance, flushRAF };
 }
 
 async function runSuite(label, appSrc) {
@@ -911,24 +911,22 @@ async function runSuite(label, appSrc) {
     { root_id: "e50", latest_id: "e52", latest_at: dbEntries[51].at, latest_role: "collie", topic: "拍板老话题", title: "拍板老话题", preview: "选方案 A 还是 B？", total_count: 2,
       entry_ids: ["e50", "e52"], parent_ids: { e52: "e50" }, reply_count: 1, focus_id: "e52", pending_ids: ["e52"], pending_kind: "opt" },
     { root_id: "e80", latest_id: "e82", latest_at: dbEntries[81].at, latest_role: "collie", topic: "缓存未读话题", title: "缓存未读话题", preview: "缓存已恢复 96%", total_count: 3,
-      entry_ids: ["e80", "e81", "e82"], parent_ids: { e81: "e80", e82: "e81" }, reply_count: 2 },
+      entry_ids: ["e80", "e81", "e82"], parent_ids: { e81: "e80", e82: "e81" }, reply_count: 2, unread: true },
     { root_id: "e90", latest_id: "e295", latest_at: dbEntries[294].at, latest_role: "collie", topic: "跨窗口话题", title: "跨窗口话题", preview: "跨窗口新结论", total_count: 4,
       entry_ids: ["e90", "e91", "e92", "e295"], parent_ids: { e91: "e90", e92: "e91", e295: "e92" }, reply_count: 3 },
   ];
   const srvPending = [{ id: "e52", at: dbEntries[51].at, summary: "选方案 A 还是 B？", topic: "拍板老话题", options: ["方案 A", "方案 B"] }];
 
   // ── 1) Click ↓ (#super-jump Stage 2) trims >250 older DOM, restores olderMore=true, 0px jump, seamless re-load ──
-  const initStorage = new Map();
-  initStorage.set("collie.topicRead", JSON.stringify({ v: 1, base: { id: "e40", n: 40, at: 50000 - 2 * 3600000 }, topics: {} }));
-  const H = createHarness(label, appSrc, { dbEntries, withScrollend: true, storage: initStorage });
+  const H = createHarness(label, appSrc, { dbEntries, withScrollend: true });
+  H.doc.hidden = true; // hold passive bottom auto-read while verifying off-window unread projection
   H.T.setView("collie");
   H.ctx.window.CollieI18n.setLang("zh");
   H.T.setState({ agents: [] });
-  H.T.setSup({ router: { status: "idle", alive: true }, entries: tail60, earlier: true, workers: [], pending: srvPending, pinned: [], topics: srvTopics, last_read_entry_id: "e300" }, { skipSpill: true });
+  H.T.setSup({ router: { status: "idle", alive: true }, entries: tail60, earlier: true, workers: [], pending: srvPending, pinned: [], topics: srvTopics, last_read_entry_id: "e79" }, { skipSpill: true });
   H.T.syncNotebookVisibility({ immediate: true });
   H.T.renderSuper({ force: true });
   H.flushRAF();
-  await H.advance(2500);
 
   // Verify initial 60-entry window preserves pending bar topic, notebook topics, yellow/gray dots!
   assert.ok(H.getEl("#pending-bar").innerHTML.includes("拍板老话题"), label + ": #pending-bar displays topic from PendingItem.Topic when entry is outside 60-entry window");
@@ -946,6 +944,10 @@ async function runSuite(label, appSrc) {
   H.flushRAF();
   assert.equal(H.getEl("#open-notes-dot").hidden, false, label + ": dot remains lit for off-window unread e80");
   assert.equal(H.getEl("#open-notes-dot").classList.contains("is-unread-only"), true, label + ": dot shifts to is-unread-only once pending dismissed");
+  H.doc.hidden = false;
+  H.T.setSup({ router: { status: "idle", alive: true }, entries: tail60, earlier: true, workers: [], pending: [], pinned: [], topics: srvTopics.map((t) => ({ ...t, unread: false })), last_read_entry_id: "e300" }, { skipSpill: true });
+  H.T.renderSuper({ force: true });
+  H.flushRAF();
 
   // Load 3 pages of 80 (total = 300 > 250, reaching e1 so olderMore becomes false!)
   H.scroller.scrollTop = 200;

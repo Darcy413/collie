@@ -137,6 +137,7 @@ function buildEnv() {
     return bySel.get(sel);
   }
 
+  const seenCalls = [];
   const doc = {
     documentElement: makeEl("html"),
     body: makeEl("body"),
@@ -206,7 +207,10 @@ function buildEnv() {
     HTMLDialogElement: { prototype: {} },
     getComputedStyle() { return { getPropertyValue() { return ""; } }; },
     getSelection() { return { isCollapsed: true, toString() { return ""; } }; },
-    fetch: async () => ({ ok: true, status: 200, headers: { get() { return ""; } }, json: async () => ({ ok: true }) }),
+    fetch: async (url, init) => {
+      seenCalls.push({ url: String(url || ""), body: init?.body ? JSON.parse(init.body) : null });
+      return { ok: true, status: 200, headers: { get() { return ""; } }, json: async () => ({ ok: true }) };
+    },
   };
   ctx.window = ctx;
   ctx.globalThis = ctx;
@@ -222,7 +226,7 @@ function buildEnv() {
     "    setView: (v, cur, ec) => { view = v; if (cur !== undefined) current = cur; if (ec !== undefined) extCur = ec; },\n" +
     "    setExtAll: (v) => { extAll = !!v; },\n" +
     "    setRecentFind: (open, q) => { recentFindOpen = !!open; recentFindQuery = String(q || ''); },\n" +
-    "    renderSessions, renderSide, herdSeenMap, herdStateOf, herdSigOf, markHerdSeen, gmLive,\n" +
+    "    renderSessions, renderSide, herdStateOf, markPaneSeen, gmLive,\n" +
     "    addTopicTakeoverCandidate,\n" +
     "    makeMap: (entries) => new Map(entries),\n" +
     "  };\n})();";
@@ -230,6 +234,7 @@ function buildEnv() {
 
   function resetTrackers() {
     ops.length = 0;
+    seenCalls.length = 0;
     stats.herdGetItem = 0;
     stats.herdSetItem = 0;
     stats.jsonParseTotal = 0;
@@ -237,7 +242,7 @@ function buildEnv() {
     stats.rectReads.length = 0;
   }
 
-  return { ctx, getEl, storage, ops, stats, resetTrackers, T: ctx.__S };
+  return { ctx, getEl, storage, ops, stats, seenCalls, resetTrackers, T: ctx.__S };
 }
 
 const base = Date.parse("2026-12-06T09:00:00Z");
@@ -245,30 +250,24 @@ const ts = (min) => new Date(base - min * 60000).toISOString();
 const oneMachine = [{ id: "", name: "devbox", local: true, online: true }];
 const hrefIds = (html) => Array.from(String(html || "").matchAll(/href="#\/[pxh]\/([^"]+)"/g)).map((m) => decodeURIComponent(m[1]));
 
-// ── 1. planAHerdSeen in-memory cache + direct localStorage invalidation ──
+// ── 1. Server-backed herd state: 0 localStorage reads/JSON.parse, markPaneSeen posts /api/seen ──
 {
   const E = buildEnv();
-  const { T, storage, stats } = E;
+  const { T, stats, seenCalls } = E;
   assert.equal(T.gmLive(), true, "gmLive must be active in test VM");
 
   const doneAgents = Array.from({ length: 12 }, (_, i) => ({
     pane_id: "w" + (i + 1) + ":p1",
     name: "worker-" + (i + 1),
     kind: "claude",
-    status: "done",
+    status: i < 6 ? "idle" : "done",
     is_agent: true,
     cwd: "/tmp/w" + i,
     created_at: ts(i + 1),
   }));
   const workers = doneAgents.map((a) => ({
-    name: a.name, kind: a.kind, pane_id: a.pane_id, status: "done", created_at: a.created_at, ended: true,
+    name: a.name, kind: a.kind, pane_id: a.pane_id, status: a.status, created_at: a.created_at, ended: true,
   }));
-  // Seed half of the done agents as already seen directly via localStorage.
-  const initialSeen = {};
-  for (let i = 0; i < 6; i++) {
-    initialSeen["p:" + doneAgents[i].pane_id] = T.herdSigOf(doneAgents[i]);
-  }
-  storage.set("collie.planAHerdSeen", JSON.stringify(initialSeen));
 
   T.setState({ ok: true, agents: doneAgents, shells: [], machines: oneMachine });
   T.setSup({ router: { status: "idle", alive: true }, entries: [], workers });
@@ -277,67 +276,28 @@ const hrefIds = (html) => Array.from(String(html || "").matchAll(/href="#\/[pxh]
 
   E.resetTrackers();
   T.renderSessions();
-  assert.equal(stats.jsonParseHerd, 1, "initial renderSessions parses planAHerdSeen exactly once across 12 done agents");
-  assert.equal(stats.herdGetItem, 1, "initial renderSessions reads localStorage once per render via shared seenMap");
+  assert.equal(stats.jsonParseHerd, 0, "initial renderSessions performs 0 JSON.parse on removed planAHerdSeen");
+  assert.equal(stats.herdGetItem, 0, "initial renderSessions performs 0 localStorage.getItem for planAHerdSeen");
 
-  // 10 consecutive unchanged 1s SSE ticks: zero JSON.parse calls.
+  // 10 consecutive unchanged 1s SSE ticks: zero localStorage/JSON.parse calls.
   E.resetTrackers();
   for (let i = 0; i < 10; i++) T.renderSessions();
-  assert.equal(stats.jsonParseHerd, 0, "10 steady-state SSE ticks perform 0 JSON.parse on planAHerdSeen");
-  assert.equal(stats.herdGetItem, 10, "each tick checks raw string at most once across all 12 done agents");
+  assert.equal(stats.jsonParseHerd, 0, "10 steady-state SSE ticks perform 0 JSON.parse");
+  assert.equal(stats.herdGetItem, 0, "10 steady-state SSE ticks perform 0 localStorage reads");
 
-  // Direct herdStateOf reads also hit memory cache with 0 JSON.parse.
+  // Direct herdStateOf reads classify server status purely in O(1).
   E.resetTrackers();
   for (let i = 0; i < 12; i++) {
     assert.equal(T.herdStateOf(doneAgents[i]), i < 6 ? "read-done" : "unread");
   }
-  assert.equal(stats.jsonParseHerd, 0, "12 direct herdStateOf calls perform 0 JSON.parse on warm cache");
+  assert.equal(stats.jsonParseHerd, 0, "12 direct herdStateOf calls perform 0 JSON.parse");
 
-  // Unit tests mutating localStorage directly must take effect immediately.
-  const updatedSeen = { ...initialSeen, ["p:" + doneAgents[6].pane_id]: T.herdSigOf(doneAgents[6]) };
-  E.ctx.localStorage.setItem("collie.planAHerdSeen", JSON.stringify(updatedSeen));
+  // markPaneSeen optimistically settles done -> read-done and posts /api/seen without touching localStorage.
   E.resetTrackers();
-  assert.equal(T.herdStateOf(doneAgents[6]), "read-done", "direct localStorage.setItem immediately invalidates cache");
-  assert.equal(stats.jsonParseHerd, 1, "raw string change triggers exactly 1 fresh JSON.parse");
-  assert.equal(T.herdStateOf(doneAgents[6]), "read-done", "second read reuses refreshed cache");
-  assert.equal(stats.jsonParseHerd, 1, "no duplicate JSON.parse after cache refresh");
-
-  // Direct localStorage.removeItem immediately resets to unread.
-  E.ctx.localStorage.removeItem("collie.planAHerdSeen");
-  E.resetTrackers();
-  assert.equal(T.herdStateOf(doneAgents[0]), "unread", "direct localStorage.removeItem immediately clears seen state");
-  assert.equal(stats.jsonParseHerd, 0, "null raw storage skips JSON.parse");
-
-  // markHerdSeen updates both localStorage and memory cache without forcing re-parse.
-  E.resetTrackers();
-  T.markHerdSeen(doneAgents[0].pane_id, T.herdSigOf(doneAgents[0]));
-  assert.equal(stats.herdSetItem, 1, "markHerdSeen writes localStorage once");
-  assert.equal(T.herdStateOf(doneAgents[0]), "read-done", "markHerdSeen reflected immediately");
-  assert.equal(stats.jsonParseHerd, 0, "markHerdSeen warms cache so subsequent read needs 0 JSON.parse");
-
-  // Mutating the object returned by herdSeenMap() must NOT corrupt internal cache.
-  const leaked = T.herdSeenMap();
-  delete leaked["p:" + doneAgents[0].pane_id];
-  assert.equal(T.herdStateOf(doneAgents[0]), "read-done", "mutating herdSeenMap() return value does not poison cache");
-
-  // Corrupt/non-object JSON in localStorage falls back safely and caches.
-  E.ctx.localStorage.setItem("collie.planAHerdSeen", "{not-json");
-  assert.equal(T.herdStateOf(doneAgents[0]), "unread", "corrupt JSON falls back safely to empty map");
-  E.ctx.localStorage.setItem("collie.planAHerdSeen", "[1,2,3]");
-  assert.equal(T.herdStateOf(doneAgents[0]), "unread", "array JSON falls back safely to empty map");
-
-  // When there are zero done agents, renderSessions does not even touch localStorage.
-  T.setState({
-    ok: true,
-    agents: [{ pane_id: "w99:p1", name: "run-1", kind: "codex", status: "working", is_agent: true, created_at: ts(1) }],
-    shells: [],
-    machines: oneMachine,
-  });
-  T.setSup({ router: { status: "idle", alive: true }, entries: [], workers: [] });
-  E.resetTrackers();
-  T.renderSessions();
-  assert.equal(stats.herdGetItem, 0, "0 done agents => 0 localStorage.getItem calls for planAHerdSeen");
-  assert.equal(stats.jsonParseHerd, 0, "0 done agents => 0 JSON.parse calls for planAHerdSeen");
+  T.markPaneSeen(doneAgents[6].pane_id);
+  assert.equal(stats.herdSetItem, 0, "markPaneSeen writes 0 legacy localStorage keys");
+  assert.equal(T.herdStateOf(doneAgents[6]), "read-done", "markPaneSeen settles done row immediately");
+  assert.ok(seenCalls.some((c) => c.url === "/api/seen" && c.body?.pane === doneAgents[6].pane_id), "markPaneSeen posts /api/seen");
 }
 
 // ── 2. Lazy recent HTML materialization (sort lightweight -> slice -> render) ──

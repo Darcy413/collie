@@ -78,7 +78,9 @@ func TestSidebarPlanAContract(t *testing.T) {
 	mustContain(scriptAppSource(t, root), `RECENT_PLAN_A_N = 3`, "Recent default page size pinned to 3")
 	mustContain(scriptAppSource(t, root), `data-act="recent-expand"`, "recent expand action rendered")
 	mustContain(scriptAppSource(t, root), `"extAll"`, "expand choice reuses persisted extAll key")
-	mustContain(scriptAppSource(t, root), `planAHerdSeen`, "per-pane herd seen store key")
+	mustContain(scriptAppSource(t, root), `markPaneSeen`, "server-backed pane seen helper")
+	mustContain(scriptAppSource(t, root), `/api/seen`, "server pane seen endpoint")
+	mustNotContain(scriptAppSource(t, root), `planAHerdSeen`, "legacy localStorage herd seen store removed")
 
 	// ── (d) Footer device entry: structured noun-led label + 0-height guards ──
 	mustContain(indexHTML, `id="nav-devices"`, "footer device link id kept")
@@ -198,6 +200,7 @@ function buildEnv(sharedStorage) {
     querySelectorAll() { return []; },
     addEventListener() {}, removeEventListener() {},
   };
+  const seenCalls = [];
   const ctx = {
     console: { log() { console.log.apply(console, arguments); }, info() {}, warn() { console.warn.apply(console, arguments); }, error() { console.error.apply(console, arguments); } },
     document: doc, window: null, globalThis: null,
@@ -230,14 +233,17 @@ function buildEnv(sharedStorage) {
     HTMLDialogElement: { prototype: {} },
     getComputedStyle() { return { getPropertyValue() { return ""; } }; },
     getSelection() { return { isCollapsed: true, toString() { return ""; } }; },
-    fetch: async () => ({ ok: true, status: 200, headers: { get() { return ""; } }, json: async () => ({ ok: true }) }),
+    fetch: async (url, init) => {
+      seenCalls.push({ url: String(url || ""), body: init?.body ? JSON.parse(init.body) : null });
+      return { ok: true, status: 200, headers: { get() { return ""; } }, json: async () => ({ ok: true }) };
+    },
   };
   ctx.window = ctx;
   ctx.globalThis = ctx;
   vm.runInNewContext(i18nSrc, ctx, { filename: "web/i18n.js" });
-  const expose = "  globalThis.__planA = { setState: (s) => { state = s; }, setSup: (s) => { sup = normSup(s); }, setExt: (e) => { ext = e; }, setHist: (h) => { hist = h || []; }, setView: (v) => { view = v; }, route, renderSide, herdStateOf, herdSigOf, markHerdSeen, herdSeenMap, RECENT_PLAN_A_N };\n})();";
+  const expose = "  globalThis.__planA = { setState: (s) => { state = s; }, setSup: (s) => { sup = normSup(s); }, setExt: (e) => { ext = e; }, setHist: (h) => { hist = h || []; }, setView: (v) => { view = v; }, route, renderSide, herdStateOf, markPaneSeen, RECENT_PLAN_A_N };\n})();";
   vm.runInNewContext(appSrc.replace(marker, expose), ctx, { filename: "web/app.js" });
-  return { ctx, getEl, storage, T: ctx.__planA };
+  return { ctx, getEl, storage, seenCalls, T: ctx.__planA };
 }
 
 const env = buildEnv();
@@ -305,14 +311,13 @@ assert.ok(!rowHasClass(runRow1, "is-blocked") && !rowHasClass(runRow1, "is-unrea
 assert.equal(getEl("#live-count").textContent, "1/4 在跑", "A1: live-count drops duplicate 等你 suffix and keeps working ratio");
 assert.equal(getEl("#nav-pending").textContent, "2", "A1: sidebar Collie capsule shows unified blocked count");
 
-// Viewing the fresh done pane persists its signature -> row settles to read-done.
+// Viewing the fresh done pane notifies server /api/seen and settles row to read-done.
 const doneAgent = herdAgents.find((a) => a.pane_id === "w12:p1");
-const doneSig = T.herdSigOf(doneAgent);
 assert.equal(T.herdStateOf(doneAgent), "unread", "fresh done classifies unread before seen");
-T.markHerdSeen("w12:p1", doneSig);
-assert.equal(T.herdStateOf(doneAgent), "read-done", "after markHerdSeen the done row classifies read-done");
-const seenStore = JSON.parse(storage.get("collie.planAHerdSeen") || "{}");
-assert.equal(seenStore["p:w12:p1"], doneSig, "seen signature persisted under p:<pane_id>");
+T.markPaneSeen("w12:p1");
+assert.equal(T.herdStateOf(doneAgent), "read-done", "after markPaneSeen the done row classifies read-done");
+assert.ok(env.seenCalls.some((c) => c.url === "/api/seen" && c.body?.pane === "w12:p1"), "markPaneSeen posts /api/seen for cross-device sync");
+assert.equal(storage.get("collie.planAHerdSeen"), undefined, "legacy collie.planAHerdSeen is no longer written");
 T.renderSide();
 const liveHtml2 = getEl("#live-list").innerHTML;
 const doneRow2 = rowOf(liveHtml2, "w12:p1");
@@ -320,9 +325,9 @@ assert.ok(rowHasClass(doneRow2, "is-read-done"), "viewed done row re-renders is-
 assert.ok(doneRow2.includes("dot read-done"), "viewed done row uses hollow read-done dot");
 assert.ok(doneRow2.includes('title="已完成 · 已读"'), "read-done dot tooltip");
 assert.ok(!doneRow2.includes("sub-done-cue"), "read-done row drops the 刚完工 cue");
-// A new completion episode (new creation timestamp) re-arms the unread cue.
-const rearmed = Object.assign({}, doneAgent, { created_at: ts(0.5) });
-assert.equal(T.herdStateOf(rearmed), "unread", "status/creation change re-arms unread");
+// A new completion episode reported by server as status=done re-arms the unread cue.
+const rearmed = Object.assign({}, doneAgent, { status: "done", created_at: ts(0.5) });
+assert.equal(T.herdStateOf(rearmed), "unread", "fresh server status=done re-arms unread");
 // Blocked state is independent of the seen map.
 assert.equal(T.herdStateOf(herdAgents[0]), "blocked", "blocked always classifies blocked");
 

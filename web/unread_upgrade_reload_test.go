@@ -627,16 +627,12 @@ function createEnv(opts = {}) {
     "      pendingResumeAnchor,",
     "      unreadAnchorApplied,",
     "      initialAnchorMode: collieInitialAnchor?.mode || '',",
-    "      topicDwellCount: _topicDwellTimers.size,",
-    "      hasAnyTopicCursorUnread: _hasAnyTopicCursorUnread,",
-    "      topicInViewCount: _topicInViewEntryIds.size,",
-    "      topicReadState: _topicReadState ? JSON.parse(JSON.stringify(_topicReadState)) : null,",
     "    }),",
     "    setSessionUnreadMarkerId: (id) => { sessionUnreadMarkerId = id; },",
     "    isTopicUnread: (rootId) => {",
     "      const info = computeReplyThreads(allKnownEntries());",
     "      const th = info.allThreads.get(rootId);",
-    "      return th ? { cursor: isTopicCursorUnread(th), visual: isTopicVisuallyUnread(th) } : null;",
+    "      return th ? { cursor: isTopicUnread(th), visual: isTopicVisuallyUnread(th) } : null;",
     "    },",
     "  };",
     "})();",
@@ -769,21 +765,15 @@ function makeEntry(id, role, text, extra = {}) {
     assert.equal(calls[0].body.entry_id, "e102");
   }
 
-  // ── 2) Unfocused window blocks passive 450ms main read & 1.4s topic dwell; window focus resumes both
+  // ── 2) Unfocused window blocks passive 450ms main/topic read; window focus + interaction resumes both together
   {
     const entries = [
       makeEntry("e100", "user", "topic root question", { topic: "Topic A" }),
       makeEntry("e101", "collie", "topic reply unread", { reply_to: "e100", topic: "Topic A" }),
     ];
-    const topicSeed = JSON.stringify({
-      v: 1,
-      base: { id: "e100", n: 100, at: Date.parse(entries[0].at) },
-      topics: {},
-    });
     const env = createEnv({
       focused: false,
       localStorage: {
-        "collie.topicRead": topicSeed,
         "collie.chatReadEntryId": JSON.stringify("e100"),
       },
       superResponse: { router: { status: "idle" }, entries, last_read_entry_id: "e100", workers: [], pending: [], topics: [{ root_id: "e100", latest_id: "e101", latest_role: "collie", latest_at: entries[1].at,
@@ -795,13 +785,12 @@ function makeEntry(id, role, text, extra = {}) {
     await bootP;
     env.flushRAF();
 
-    // Advance well past 450ms main read and 1400ms topic dwell while window stays unfocused.
+    // Advance well past 450ms main read while window stays unfocused.
     await env.advanceTimers(2500);
     let st = env.T.getState();
     assert.equal(env.T.isMainChatObscuredForRead(true), true, "unfocused window must obscure passive read");
     assert.equal(st.readCursorId, "e100", "unfocused window must not advance main readCursorId");
     assert.equal(env.chatReadCalls().length, 0, "unfocused window must not send /api/chat/read");
-    assert.equal(st.topicDwellCount, 0, "unfocused window must not arm topic dwell timers");
     assert.equal(env.T.isTopicUnread("e100").cursor, true, "topic must remain unread while unfocused");
     assert.equal(env.T.isTopicUnread("e100").visual, true, "topic must remain visually unread while unfocused");
     assert.ok(env.document.querySelector("#unread-sep"), "#unread-sep should be visible");
@@ -814,8 +803,7 @@ function makeEntry(id, role, text, extra = {}) {
     assert.equal(env.T.getState().readCursorId, "e100", "focus outside collie view must not advance read");
     assert.equal(env.T.isTopicUnread("e100").cursor, true, "focus outside collie view must not clear topic unread");
 
-    // Focus while side #file-view is open on desktop: main chat is visible side-by-side,
-    // but passive topic dwell must NOT arm (allowSide = false). On mobile overlay, NEITHER may arm.
+    // Focus while mobile file overlay obscures main chat must not advance read.
     env.T.setView("collie");
     env.setFocused(false);
     env.document.querySelector("#file-view").hidden = false;
@@ -838,26 +826,24 @@ function makeEntry(id, role, text, extra = {}) {
     env.dispatchWin("focus");
     st = env.T.getState();
     assert.equal(st.pendingReadDeferCursor, false, "focus alone without interaction must not arm deferred main read");
-    assert.equal(st.topicDwellCount, 0, "focus alone without interaction must not arm topic dwell timer");
     await env.advanceTimers(2000);
     assert.equal(env.T.getState().readCursorId, "e100", "focus alone without interaction must not advance main readCursorId");
     assert.equal(env.chatReadCalls().length, 0, "focus alone without interaction must not POST /api/chat/read");
     assert.equal(env.T.isTopicUnread("e100").cursor, true, "focus alone without interaction must keep topic unread");
 
-    // First real interaction after focus arms deferred main read & topic dwell; blur before 450ms cancels both!
+    // First real interaction after focus arms deferred main read; blur before 450ms cancels it!
     env.dispatchDoc("pointerdown");
     st = env.T.getState();
     assert.equal(st.pendingReadDeferCursor, true, "first interaction after focus should arm deferred main read");
-    assert.equal(st.topicDwellCount, 1, "first interaction after focus should arm topic dwell timer");
     await env.advanceTimers(150);
     env.setFocused(false);
     env.dispatchWin("blur");
     await env.advanceTimers(2000);
     assert.equal(env.T.getState().readCursorId, "e100", "blur before 450ms must cancel deferred main read");
     assert.equal(env.chatReadCalls().length, 0, "blur before 450ms must prevent /api/chat/read");
-    assert.equal(env.T.isTopicUnread("e100").cursor, true, "blur before 1.4s must cancel topic dwell");
+    assert.equal(env.T.isTopicUnread("e100").cursor, true, "blur before 450ms keeps topic unread");
 
-    // Refocus + real interaction and stay focused -> 450ms advances main read, 1400ms clears topic unread.
+    // Refocus + real interaction and stay focused -> 450ms advances main read & clears topic unread in lockstep.
     env.setFocused(true);
     env.dispatchWin("focus");
     assert.equal(env.T.getState().pendingReadDeferCursor, false, "refocus alone still waits for real interaction");
@@ -865,10 +851,7 @@ function makeEntry(id, role, text, extra = {}) {
     await env.advanceTimers(500);
     assert.equal(env.T.getState().readCursorId, "e101", "main readCursorId should advance 450ms after interaction");
     assert.equal(env.chatReadCalls().length, 1, "POST /api/chat/read should fire 450ms after interaction");
-    assert.equal(env.T.isTopicUnread("e100").cursor, true, "topic cursor should still wait for 1.4s dwell");
-
-    await env.advanceTimers(1000);
-    assert.equal(env.T.isTopicUnread("e100").cursor, false, "topic cursor should clear after 1.4s dwell");
+    assert.equal(env.T.isTopicUnread("e100").cursor, false, "topic unread clears in lockstep with authoritative read watermark");
   }
 
   // ── 3a) #update-bar click & waitForHubRestartAndReload write sessionStorage markers and cancel deferCursor
@@ -925,15 +908,9 @@ function makeEntry(id, role, text, extra = {}) {
       makeEntry("e101", "collie", "first unread reply", { reply_to: "e100", topic: "Topic B" }),
       makeEntry("e102", "collie", "second unread reply", { reply_to: "e100", topic: "Topic B" }),
     ];
-    const topicSeed = JSON.stringify({
-      v: 1,
-      base: { id: "e100", n: 100, at: Date.parse(entries[0].at) },
-      topics: {},
-    });
     const env = createEnv({
       focused: true,
       localStorage: {
-        "collie.topicRead": topicSeed,
         "collie.chatReadEntryId": JSON.stringify("e100"),
       },
       sessionStorage: {
@@ -955,7 +932,7 @@ function makeEntry(id, role, text, extra = {}) {
     await bootP;
     env.flushRAF();
 
-    // Advance past 450ms, 1400ms dwell, and INITIAL_ANCHOR_MS (1800ms+), plus synthetic focus event.
+    // Advance past 450ms and INITIAL_ANCHOR_MS (1800ms+), plus synthetic focus event.
     await env.advanceTimers(3000);
     env.dispatchWin("focus");
     await env.advanceTimers(2000);
@@ -968,7 +945,6 @@ function makeEntry(id, role, text, extra = {}) {
     assert.equal(sep.dataset.firstUnread, "e101");
     assert.equal(st.readCursorId, "e100", "main readCursorId must stay paused before user interaction (" + interactEv + ")");
     assert.equal(env.chatReadCalls().length, 0, "no /api/chat/read before user interaction (" + interactEv + ")");
-    assert.equal(st.topicDwellCount, 0, "no topic dwell armed before user interaction (" + interactEv + ")");
     assert.equal(env.T.isTopicUnread("e100").cursor, true, "topic must remain unread before user interaction (" + interactEv + ")");
 
     // Dispatch first active user interaction.
@@ -979,9 +955,7 @@ function makeEntry(id, role, text, extra = {}) {
     assert.equal(env.T.getState().readCursorId, "e102", interactEv + " should allow 450ms main read to proceed");
     assert.equal(env.chatReadCalls().length, 1, interactEv + " should send /api/chat/read after 450ms");
     assert.ok(env.document.querySelector("#unread-sep"), "#unread-sep stays visible in session after read");
-
-    await env.advanceTimers(1000);
-    assert.equal(env.T.isTopicUnread("e100").cursor, false, interactEv + " should allow 1.4s topic dwell to finish");
+    assert.equal(env.T.isTopicUnread("e100").cursor, false, interactEv + " clears topic unread in lockstep with server watermark");
   }
 
   // ── 3c) Post-update-reload preserves #unread-sep even if readCursorId had already caught up before reload

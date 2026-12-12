@@ -514,7 +514,8 @@
     if (!id || dismissedLocal.has(id)) return;
     const keepSnap = pqKeepSnap(id);
     dismissedLocal.add(id);
-    markTopicReadByEntryId(id, chatEntries(), { wholeTopic: true, skipRender: true, skipMainSync: true });
+    const nearBot = !anchorWin && isCollieNearBottom(viewScroller("collie"));
+    markTopicReadByEntryId(id, chatEntries(), { skipRender: true, skipWatermarkAdvance: !nearBot });
     if (replyTo?.entry === id) setReply(null);
     renderSide();
     if (view === "collie") renderSuper(keepSnap ? { restore: keepSnap } : undefined);
@@ -539,9 +540,10 @@
     closePendingMoreMenu();
     const keepSnap = pqKeepSnap();
     const added = [];
+    const nearBot = !anchorWin && isCollieNearBottom(viewScroller("collie"));
     for (const id of targets) {
       dismissedLocal.add(id);
-      markTopicReadByEntryId(id, chatEntries(), { wholeTopic: true, skipRender: true, skipMainSync: true });
+      markTopicReadByEntryId(id, chatEntries(), { skipRender: true, skipWatermarkAdvance: !nearBot });
       added.push(id);
       if (replyTo?.entry === id) setReply(null);
       if (openInlineDecisionId === id) { openInlineDecisionId = null; lastInlineFocusMeta = null; }

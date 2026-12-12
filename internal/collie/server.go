@@ -623,6 +623,7 @@ type AgentView struct {
 	Label          string        `json:"label,omitempty"`
 	Kind           string        `json:"kind"`
 	Status         string        `json:"status"`
+	Seen           bool          `json:"seen,omitempty"`
 	LastError      string        `json:"last_error,omitempty"`
 	RetryCount     int           `json:"retry_count,omitempty"`
 	Cwd            string        `json:"cwd"`
@@ -783,6 +784,11 @@ func (s *Server) stateFromSnapshotWithWorkers(ctx context.Context, snap herdrSna
 					v.Status = workerStatusWaiting
 				}
 			}
+			var errCreated time.Time
+			if v.CreatedAt != nil {
+				errCreated = *v.CreatedAt
+			}
+			v.Seen = s.seen.observeError(p.ID, v.Status, errCreated)
 		}
 		if v.IsAgent && v.Name != routerName && v.Status == "working" {
 			v.Todo = topics[v.Machine][local].Todo

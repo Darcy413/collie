@@ -241,16 +241,13 @@
   }
   function renderCollieThreadsMenu(threadInfo, allEntries) {
     if (!thPopList) return;
-    const entries = allEntries || allKnownEntries();
-    ensureTopicReadSeeded(entries);
     const now = Date.now();
     const recentMs = 30 * 60 * 1000;
     const topics = sup.topics || [];
     const pendingById = new Map(activePending().map((p) => [p.id, pendingKindOf(p)]));
     const pendingKey = [...pendingById].map(([id, kind]) => id + ":" + kind).join(",");
-    const decayBucket = _hasAnyTopicCursorUnread ? Math.floor(now / 60000) : 0;
     const rowsKey = [topicRenderKey(), pendingKey, pendingChatDeleteSig(), pinnedTopicsFingerprint(),
-      _topicReadGen, readCursorId, decayBucket, activeThreadRoot, curLang()].join("|");
+      readCursorId, serverReadCursorId, _sessionReadEntryIds.size, activeThreadRoot, curLang()].join("|");
     if (_nextTopicRecentExpireAt && now > _nextTopicRecentExpireAt) invalidateCollieThreadsMenu({ keepDomSig: true });
     const nbColdLoading = isNotebookColdLoading();
     const input = rowsKey + "|" + dayBounds() + "|" + nbColdLoading;
@@ -260,22 +257,11 @@
     const allRows = [];
     const pinSet = serverPinnedTopicKeySet();
     const empty = new Map();
-    let anyCursorUnread = false;
     _nextTopicRecentExpireAt = 0;
     for (const topic of topics) {
       if (!topic?.root_id || isPendingChatDelete(topic.latest_id || topic.root_id)) continue;
       const th = topicThread(topic, empty);
-      const cursorThread = { ...th, list: [th.latest] };
-      // Preserve the existing per-browser dwell and open-drawer behavior.
-      // The hub's latest message supplies the candidate even before paging.
-      const cursorUnread = isTopicCursorUnread(cursorThread);
-      const afterLocalRead = entryIdNum(th.latest.id) > entryIdNum(readCursorId);
-      const sharedUnread = topic.unread && afterLocalRead &&
-        isTopicMarkAfter(topicMarkOf(th.latest), topicExplicitCursor(th));
-      anyCursorUnread ||= cursorUnread || sharedUnread;
-      const openHere = activeThreadRoot === th.rootId && !tdDrawer?.hidden &&
-        !document.hidden && !isWindowUnfocused() && !updateReloadPassiveReadPaused && isUserRecentlyActive();
-      const unread = (cursorUnread || sharedUnread) && !openHere;
+      const unread = isTopicVisuallyUnread(th, topic);
       let pendingKind = topic.pending_kind || "", pendingTargetId = topic.focus_id || "";
       if (topic.stuck || !pendingById.has(pendingTargetId)) {
         // Select the next published decision if this one was just resolved locally.
@@ -325,7 +311,6 @@
         title, fullTitle: title, latest: { id: pin.root_id || "" }, _pinKey: keys[0] };
       allRows.push({ th, tier: 7, isPinned: true, pinnedFallback: true });
     }
-    _hasAnyTopicCursorUnread = anyCursorUnread;
     allRows.sort((a, b) => Number(b.isPinned) - Number(a.isPinned) || a.tier - b.tier
       || (b.latestAt || 0) - (a.latestAt || 0)
       || entryIdNum(b.th.latest?.id) - entryIdNum(a.th.latest?.id));
@@ -1464,7 +1449,7 @@
     updateThreadTargetBanner(th, info.byId);
     syncThreadComposerHint();
     syncThreadSendBtn();
-    if (activeThreadRoot === th.rootId && !tdDrawer?.hidden && !document.hidden && !isWindowUnfocused() && !updateReloadPassiveReadPaused && isUserRecentlyActive() && isTopicCursorUnread(th)) {
+    if (activeThreadRoot === th.rootId && !tdDrawer?.hidden && !document.hidden && !isWindowUnfocused() && !updateReloadPassiveReadPaused && isUserRecentlyActive() && isTopicUnread(th)) {
       const tdAtBottom = scrollBottom || !tdBodyEl || tdBodyEl.clientHeight <= 0 || (tdBodyEl.scrollHeight - tdBodyEl.scrollTop - tdBodyEl.clientHeight <= AT_BOTTOM_PX + 24);
       if (tdAtBottom) markTopicRead(th, null, { entries: allEntries, threadInfo: info });
     }
@@ -1945,11 +1930,11 @@
       tdBodyEl.addEventListener("scroll", () => {
         if (performance.now() < tdGraceUntil) return;
         tdWasAtBottom = (tdBodyEl.scrollHeight - tdBodyEl.scrollTop - tdBodyEl.clientHeight) <= 36;
-        if (tdWasAtBottom && activeThreadRoot && _hasAnyTopicCursorUnread && !document.hidden) {
+        if (tdWasAtBottom && activeThreadRoot && !document.hidden) {
           const curEntries = allKnownEntries();
           const curInfo = computeReplyThreads(curEntries);
           const curTh = curInfo.allThreads?.get(activeThreadRoot);
-          if (curTh && isTopicCursorUnread(curTh)) markTopicRead(curTh, null, { entries: curEntries, threadInfo: curInfo });
+          if (curTh && isTopicUnread(curTh)) markTopicRead(curTh, null, { entries: curEntries, threadInfo: curInfo });
         }
       }, { passive: true });
       if (typeof ResizeObserver === "function") {

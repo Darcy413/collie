@@ -136,6 +136,7 @@ func serve() {
 	if !sup.WorkerRecoveryBlocked() {
 		loadAgentNames(sup.db, srv.herdr)
 		loadAgentRuns(sup.db, srv.herdr)
+		srv.seen.attachDB(sup.db)
 	}
 	loadMachineAliases(sup.db, srv.herdr)
 

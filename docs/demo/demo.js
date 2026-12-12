@@ -1583,6 +1583,22 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       pushAll();
       return json({ ok: true, mode: "restart" }, 202);
     }
+    if (p === "/api/seen" && method === "POST") {
+      const pane = String(body.pane || "").trim();
+      let changed = false;
+      if (pane) {
+        for (const a of agents) {
+          if (a.pane_id !== pane) continue;
+          if (a.status === "done") { a.status = "idle"; changed = true; }
+          else if (a.status === "error" && !a.seen) { a.seen = true; changed = true; }
+        }
+        for (const w of workers) {
+          if (w.pane_id === pane && w.status === "done") { w.status = "idle"; changed = true; }
+        }
+        if (changed) pushAll();
+      }
+      return json({ ok: true });
+    }
     if (p === "/api/super/seen") return json({ ok: true });
     if (p === "/api/super/typing") return json({ ok: true });
     if (p === "/api/chat/read" && method === "POST") {
@@ -1590,7 +1606,10 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       const cand = String(body.entry_id || body.last_read_entry_id || "").trim();
       if (!/^e[0-9]+$/.test(cand) || idN(cand) <= 0) return json({ error: "invalid entry_id" }, 400);
       const changed = idN(cand) > idN(lastReadEntryId);
-      if (changed) lastReadEntryId = cand;
+      if (changed) {
+        lastReadEntryId = cand;
+        pushAll();
+      }
       return json({ ok: true, last_read_entry_id: lastReadEntryId, changed });
     }
     const applyDemoReaction = (reqBody) => {

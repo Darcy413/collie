@@ -416,7 +416,7 @@
       const act = task.action;
       if (act.kind === "worker") {
         if (act.paneId) {
-          markHerdSeenForPane(act.paneId);
+          markPaneSeen(act.paneId);
           renderSessions();
         }
         openWorkerFromAnywhere({
@@ -426,7 +426,7 @@
           archiveOnly: !!act.archiveOnly,
         });
       } else if (act.kind === "pane" && act.paneId) {
-        markHerdSeenForPane(act.paneId);
+        markPaneSeen(act.paneId);
         renderSessions();
         openWorkerFromAnywhere({ paneId: act.paneId });
       } else if (act.kind === "ext" && act.extId) {

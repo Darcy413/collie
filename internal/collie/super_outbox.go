@@ -766,12 +766,7 @@ func (sp *Super) MarkChatRead(entryID string) (string, bool, error) {
 		}
 	}
 	sp.st.LastReadEntryID = id
-	for ch := range sp.subs {
-		select {
-		case ch <- struct{}{}:
-		default:
-		}
-	}
+	sp.broadcastSSELocked()
 	return id, true, nil
 }
 
