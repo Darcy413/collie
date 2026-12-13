@@ -119,7 +119,8 @@ func paneCodexHelper(parent, argv []string) bool {
 	}
 	switch paneCommandName(argv[0]) {
 	case "codex-code-mode-host":
-		return len(argv) == 3 && argv[1] == "--listen" && argv[2] == "grpc+stdio"
+		return len(argv) == 3 && argv[1] == "--listen" &&
+			(argv[2] == "grpc+stdio" || argv[2] == "grpc+stdio://")
 	case "node", "nodejs":
 		return len(argv) == 2 && (argv[1] == "./mcp/server.mjs" || argv[1] == "./mcp/launch.mjs")
 	}

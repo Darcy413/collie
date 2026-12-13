@@ -59,12 +59,15 @@ func TestPaneWorkDescendantsCodexHelpers(t *testing.T) {
 	}
 	args := map[int][]string{
 		20: {"/opt/bin/codex", "resume"},
-		30: {"/opt/bin/codex-code-mode-host", "--listen", "grpc+stdio"},
+		30: {"/opt/bin/codex-code-mode-host", "--listen", "grpc+stdio://"},
 		31: {"/usr/bin/node", "./mcp/server.mjs"},
 		32: {"node", "./mcp/launch.mjs"},
 	}
-	if paneHasWorkDescendant(info, "codex", tree, args) {
-		t.Fatal("persistent Codex helpers must not keep an idle worker waiting")
+	for _, transport := range []string{"grpc+stdio", "grpc+stdio://"} {
+		args[30][2] = transport
+		if paneHasWorkDescendant(info, "codex", tree, args) {
+			t.Fatalf("persistent Codex helpers must not keep an idle worker waiting (transport %q)", transport)
+		}
 	}
 	for _, tc := range []struct {
 		name string
@@ -76,6 +79,7 @@ func TestPaneWorkDescendantsCodexHelpers(t *testing.T) {
 		{"plugin job", 31, []string{"node", "build.mjs"}},
 		{"nested server", 32, []string{"node", "./mcp/server.mjs"}},
 		{"other transport", 20, []string{"codex-code-mode-host", "--listen", "tcp"}},
+		{"other endpoint", 20, []string{"codex-code-mode-host", "--listen", "grpc+stdio://job"}},
 		{"unrelated server", 20, []string{"node", "./server.mjs"}},
 		{"project server", 20, []string{"node", "./project/mcp/server.mjs"}},
 		{"extra arguments", 20, []string{"node", "./mcp/launch.mjs", "--build"}},
