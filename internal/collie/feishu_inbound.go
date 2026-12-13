@@ -705,6 +705,38 @@ func (f *FeishuAdapter) extractMessageContentPartsWithSender(ctx context.Context
 			}
 		}
 		return text, paths, nil
+	case "interactive":
+		text, imgKeys, downgraded := parseFeishuInteractiveContentMeta(rawContent)
+		// If the pushed event payload is empty, unparseable, or downgraded to a
+		// client-upgrade placeholder, fetch the message once via im.v1.message.get
+		// in case the server holds a richer card payload.
+		if (downgraded || (strings.TrimSpace(text) == "" && len(imgKeys) == 0)) && client != nil && strings.TrimSpace(messageID) != "" {
+			if items, ferr := f.fetchMessageItems(ctx, client, messageID); ferr == nil && len(items) > 0 {
+				if item := findFeishuMessageItem(items, messageID); item != nil && (item.Deleted == nil || !*item.Deleted) && item.Body != nil {
+					if fetchedRaw := deref(item.Body.Content); fetchedRaw != "" && fetchedRaw != rawContent {
+						fetchedText, fetchedImgs, fetchedDowngraded := parseFeishuInteractiveContentMeta(fetchedRaw)
+						if !fetchedDowngraded && strings.TrimSpace(fetchedText) != "" {
+							text, imgKeys = fetchedText, fetchedImgs
+						} else if !fetchedDowngraded && len(fetchedImgs) > 0 {
+							imgKeys = fetchedImgs
+						} else if strings.TrimSpace(text) == "" && strings.TrimSpace(fetchedText) != "" {
+							text, imgKeys = fetchedText, fetchedImgs
+						}
+					}
+				}
+			}
+		}
+		text = cleanFeishuInboundHTML(stripFeishuMentions(text, mentions))
+		var paths []string
+		for _, k := range dedupNonEmpty(imgKeys) {
+			if p, err := f.downloadImage(ctx, client, messageID, k); err == nil && p != "" {
+				paths = append(paths, p)
+			}
+		}
+		if strings.TrimSpace(text) == "" && len(paths) == 0 {
+			return "[飞书 interactive 消息]", nil, nil
+		}
+		return text, paths, nil
 	case "merge_forward":
 		text, paths, err := f.fetchMergeForwardWithSender(ctx, client, messageID, senderOpenID)
 		if err != nil {

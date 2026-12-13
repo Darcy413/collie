@@ -1580,9 +1580,43 @@ func isLarkFooterLine(s string) bool {
 // Card JSON 1.0/2.0 payloads), filtering out Feishu's client-upgrade fallback
 // placeholder and Collie's own homepage footer.
 func parseFeishuInteractiveContent(raw string) (string, []string) {
+	text, imgs, _ := parseFeishuInteractiveContentMeta(raw)
+	return text, imgs
+}
+
+func pickFeishuLocalizedText(m map[string]any) string {
+	if m == nil {
+		return ""
+	}
+	if s, _ := m["content"].(string); strings.TrimSpace(s) != "" {
+		return s
+	}
+	if i18n, ok := m["i18n"].(map[string]any); ok {
+		for _, k := range []string{"zh_cn", "en_us", "ja_jp"} {
+			if s, _ := i18n[k].(string); strings.TrimSpace(s) != "" {
+				return s
+			}
+		}
+		extra := make([]string, 0, len(i18n))
+		for k := range i18n {
+			if k != "zh_cn" && k != "en_us" && k != "ja_jp" {
+				extra = append(extra, k)
+			}
+		}
+		slices.Sort(extra)
+		for _, k := range extra {
+			if s, _ := i18n[k].(string); strings.TrimSpace(s) != "" {
+				return s
+			}
+		}
+	}
+	return ""
+}
+
+func parseFeishuInteractiveContentMeta(raw string) (string, []string, bool) {
 	var doc map[string]any
 	if err := json.Unmarshal([]byte(raw), &doc); err != nil || doc == nil {
-		return "", nil
+		return "", nil, false
 	}
 	var titleLines []string
 	var bodyLines []string
@@ -1591,7 +1625,11 @@ func parseFeishuInteractiveContent(raw string) (string, []string) {
 
 	addTitle := func(s string) {
 		s = strings.TrimSpace(s)
-		if s == "" || isFeishuCardDowngradePlaceholder(s) || slices.Contains(titleLines, s) {
+		if s == "" || slices.Contains(titleLines, s) {
+			return
+		}
+		if isFeishuCardDowngradePlaceholder(s) {
+			sawDowngrade = true
 			return
 		}
 		titleLines = append(titleLines, s)
@@ -1613,12 +1651,12 @@ func parseFeishuInteractiveContent(raw string) (string, []string) {
 	}
 	if header, ok := doc["header"].(map[string]any); ok {
 		if titleObj, ok := header["title"].(map[string]any); ok {
-			if content, _ := titleObj["content"].(string); content != "" {
+			if content := pickFeishuLocalizedText(titleObj); content != "" {
 				addTitle(content)
 			}
 		}
 		if subObj, ok := header["subtitle"].(map[string]any); ok {
-			if content, _ := subObj["content"].(string); content != "" {
+			if content := pickFeishuLocalizedText(subObj); content != "" {
 				addTitle(content)
 			}
 		}
@@ -1630,6 +1668,13 @@ func parseFeishuInteractiveContent(raw string) (string, []string) {
 		case []any:
 			var rowParts []string
 			hasInline := false
+			flushInline := func() {
+				if hasInline {
+					addBody(strings.Join(rowParts, ""))
+					rowParts = rowParts[:0]
+					hasInline = false
+				}
+			}
 			for _, it := range v {
 				if m, ok := it.(map[string]any); ok {
 					tag, _ := m["tag"].(string)
@@ -1649,6 +1694,7 @@ func parseFeishuInteractiveContent(raw string) (string, []string) {
 						}
 						continue
 					case "md", "markdown", "lark_md":
+						flushInline()
 						s, _ := m["content"].(string)
 						if s == "" {
 							s, _ = m["text"].(string)
@@ -1688,14 +1734,14 @@ func parseFeishuInteractiveContent(raw string) (string, []string) {
 						}
 						continue
 					case "button", "hr", "action":
+						flushInline()
 						continue
 					}
 				}
+				flushInline()
 				walk(it)
 			}
-			if hasInline {
-				addBody(strings.Join(rowParts, ""))
-			}
+			flushInline()
 		case map[string]any:
 			tag, _ := v["tag"].(string)
 			switch tag {
@@ -1706,7 +1752,7 @@ func parseFeishuInteractiveContent(raw string) (string, []string) {
 				}
 				addBody(s)
 			case "plain_text":
-				s, _ := v["content"].(string)
+				s := pickFeishuLocalizedText(v)
 				if s == "" {
 					s, _ = v["text"].(string)
 				}
@@ -1717,6 +1763,16 @@ func parseFeishuInteractiveContent(raw string) (string, []string) {
 					s, _ = v["content"].(string)
 				}
 				addBody(s)
+			case "a":
+				txt, _ := v["text"].(string)
+				href, _ := v["href"].(string)
+				if txt != "" && href != "" {
+					addBody(fmt.Sprintf("[%s](%s)", txt, href))
+				} else if txt != "" {
+					addBody(txt)
+				} else if href != "" {
+					addBody(href)
+				}
 			case "img":
 				if k, _ := v["image_key"].(string); strings.TrimSpace(k) != "" {
 					imgs = append(imgs, strings.TrimSpace(k))
@@ -1758,16 +1814,19 @@ func parseFeishuInteractiveContent(raw string) (string, []string) {
 	if len(bodyLines) == 0 {
 		if i18nEls, ok := doc["i18n_elements"].(map[string]any); ok {
 			tryKeys := []string{"zh_cn", "en_us", "ja_jp"}
+			extra := make([]string, 0, len(i18nEls))
 			for k := range i18nEls {
 				if !slices.Contains(tryKeys, k) {
-					tryKeys = append(tryKeys, k)
+					extra = append(extra, k)
 				}
 			}
+			slices.Sort(extra)
+			tryKeys = append(tryKeys, extra...)
 			for _, k := range tryKeys {
 				if sub, ok := i18nEls[k]; ok {
-					before := len(bodyLines)
+					beforeBody, beforeImgs := len(bodyLines), len(imgs)
 					walk(sub)
-					if len(bodyLines) > before {
+					if len(bodyLines) > beforeBody || (!sawDowngrade && len(imgs) > beforeImgs) {
 						break
 					}
 				}
@@ -1786,15 +1845,15 @@ func parseFeishuInteractiveContent(raw string) (string, []string) {
 
 	if len(bodyLines) > 0 {
 		lines := append(append([]string{}, titleLines...), bodyLines...)
-		return strings.Join(lines, "\n"), imgs
+		return strings.Join(lines, "\n"), imgs, false
 	}
 	if sawDowngrade {
 		// Downgraded Card 2.0 fallback payloads include a system placeholder icon
 		// (img_v3_...) alongside the upgrade notice; never try downloading it.
 		if len(titleLines) > 0 {
-			return fmt.Sprintf("[飞书卡片：%s]", strings.Join(titleLines, " · ")), nil
+			return fmt.Sprintf("[飞书卡片：%s]", strings.Join(titleLines, " · ")), nil, true
 		}
-		return "", nil
+		return "", nil, true
 	}
-	return strings.Join(titleLines, "\n"), imgs
+	return strings.Join(titleLines, "\n"), imgs, false
 }
