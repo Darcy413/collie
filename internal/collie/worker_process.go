@@ -90,6 +90,7 @@ func paneHasWorkDescendant(info PaneProcessInfo, kind string, descendants []proc
 	// listDescendantProcs visits parents before their children. The launcher
 	// chain and idle shells can contain jobs, so keep examining their children.
 	mcp := map[int]bool{}
+	isCodex := canonicalSessionKind(kind) == "codex"
 	for _, proc := range descendants {
 		argv := args[proc.PID]
 		if mcp[proc.PPID] || paneMCPServer(argv) {
@@ -99,10 +100,28 @@ func paneHasWorkDescendant(info PaneProcessInfo, kind string, descendants []proc
 		if launchers[proc.PID] || len(argv) == 0 {
 			continue
 		}
+		if isCodex && launchers[proc.PPID] && paneCodexHelper(args[proc.PPID], argv) {
+			continue
+		}
 		if shellNamesSet[paneCommandName(argv[0])] && (hasChild[proc.PID] || !paneShellRunsCommand(argv[1:])) {
 			continue
 		}
 		return true
+	}
+	return false
+}
+
+// Codex keeps its code mode host and plugin servers alive between turns.
+// Skip only direct helpers of the CLI so their own jobs still count as work.
+func paneCodexHelper(parent, argv []string) bool {
+	if len(argv) < 2 || !matchesNativeAgentProcess("codex", PaneProcess{Argv: parent}) {
+		return false
+	}
+	switch paneCommandName(argv[0]) {
+	case "codex-code-mode-host":
+		return len(argv) == 3 && argv[1] == "--listen" && argv[2] == "grpc+stdio"
+	case "node", "nodejs":
+		return len(argv) == 2 && (argv[1] == "./mcp/server.mjs" || argv[1] == "./mcp/launch.mjs")
 	}
 	return false
 }
