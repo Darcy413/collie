@@ -331,17 +331,19 @@ type LocalPluginLoadError struct {
 }
 
 type LocalPluginsSummary struct {
-	Total           int `json:"total"`
-	Running         int `json:"running"`
-	Stopped         int `json:"stopped"`
-	Error           int `json:"error"`
-	UpdateAvailable int `json:"update_available,omitempty"`
+	Total           int  `json:"total"`
+	Running         int  `json:"running"`
+	Stopped         int  `json:"stopped"`
+	Error           int  `json:"error"`
+	UpdateAvailable int  `json:"update_available,omitempty"`
+	SafeAutoUpdate  bool `json:"safe_auto_update,omitempty"`
 }
 
 type LocalPluginsListResponse struct {
-	Plugins []LocalPluginView      `json:"plugins"`
-	Errors  []LocalPluginLoadError `json:"errors"`
-	Summary LocalPluginsSummary    `json:"summary"`
+	Plugins        []LocalPluginView      `json:"plugins"`
+	Errors         []LocalPluginLoadError `json:"errors"`
+	Summary        LocalPluginsSummary    `json:"summary"`
+	SafeAutoUpdate bool                   `json:"safe_auto_update"`
 }
 
 type LocalPluginConfigResponse struct {
@@ -690,6 +692,7 @@ type LocalPluginManager struct {
 	// Periodic read-only update check cache & configuration.
 	updateCache         map[string]cachedPluginUpdate
 	updateCheckInFlight bool
+	updateWakeCh        chan struct{}
 	updateCatalogCache  cachedPluginCatalog
 	updateCatalogURL    string
 	updateCheckInterval time.Duration
@@ -702,8 +705,10 @@ type LocalPluginManager struct {
 	nowFn               func() time.Time
 	fetchCatalogFn      func(ctx context.Context, catalogURL string) (map[string]pluginCatalogEntry, error)
 
-	// Optional callback returning the configured default_web_plugin ID (if any).
+	// Optional callbacks into Hub runtime state.
 	defaultWebPluginFn func() string
+	safeAutoUpdateFn   func() bool
+	hasActiveWorkersFn func() bool
 
 	// Optional per-manager overrides for deterministic unit tests.
 	runGitFn   func(ctx context.Context, cwd string, args ...string) (string, error)
@@ -843,6 +848,32 @@ func (m *LocalPluginManager) configuredDefaultWebPlugin() string {
 		return ""
 	}
 	return strings.ToLower(strings.TrimSpace(m.defaultWebPluginFn()))
+}
+
+func (m *LocalPluginManager) safeAutoUpdateEnabled() bool {
+	if m == nil {
+		return false
+	}
+	m.mu.Lock()
+	fn := m.safeAutoUpdateFn
+	m.mu.Unlock()
+	if fn == nil {
+		return false
+	}
+	return fn()
+}
+
+func (m *LocalPluginManager) hasActiveWorkers() bool {
+	if m == nil {
+		return false
+	}
+	m.mu.Lock()
+	fn := m.hasActiveWorkersFn
+	m.mu.Unlock()
+	if fn == nil {
+		return false
+	}
+	return fn()
 }
 
 func (m *LocalPluginManager) autoStartServices(ctx context.Context, probed []LocalPluginView) {
@@ -1066,6 +1097,7 @@ func (m *LocalPluginManager) Summary() LocalPluginsSummary {
 	items, errs := m.discover()
 	var s LocalPluginsSummary
 	s.Total = len(items)
+	s.SafeAutoUpdate = m.safeAutoUpdateEnabled()
 	for _, it := range items {
 		if it.permError != "" {
 			s.Error++

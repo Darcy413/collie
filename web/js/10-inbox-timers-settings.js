@@ -2291,6 +2291,10 @@
       openPluginInstallModal();
       return;
     }
+    if (t.hasAttribute("data-plugin-safe-auto-update")) {
+      togglePluginSafeAutoUpdate(t);
+      return;
+    }
     if (t.hasAttribute("data-plugin-check-updates")) {
       checkAllPluginUpdates();
       return;

@@ -49,8 +49,8 @@ func (m *LocalPluginManager) Update(ctx context.Context, id string, req LocalPlu
 		}
 		mf := pvResp.Plugins[0]
 		diff := mf.Diff
-		subCmp := m.buildPluginSubpathCompare(ctx, it, st, stagedSrc)
-		hasUpdate := pluginHasUpdate(it, &mf, pvResp.Commit, diff, subCmp)
+		allowHeal := strings.TrimSpace(req.Source) == "" && strings.TrimSpace(req.Ref) == ""
+		hasUpdate, subCmp, _ := m.evaluateStagedUpdateAndHeal(ctx, it, st, stagedSrc, &mf, pvResp.Commit, allowHeal)
 		if reqSource := strings.TrimSpace(req.Source); reqSource != "" {
 			if _, normSrc, verr := validateSourceURLOrPath(reqSource, m.home); verr == nil {
 				if !it.meta.Managed || strings.TrimSpace(it.meta.Source) != normSrc {
@@ -61,7 +61,7 @@ func (m *LocalPluginManager) Update(ctx context.Context, id string, req LocalPlu
 		if reqRef := strings.TrimSpace(req.Ref); reqRef != "" && pvResp.ResolvedRef != it.meta.Ref {
 			hasUpdate = true
 		}
-		if strings.TrimSpace(req.Source) == "" && strings.TrimSpace(req.Ref) == "" {
+		if allowHeal {
 			m.recordPluginUpdateCheckResult(it, mf.Version, pvResp.Commit, hasUpdate, subCmp.subpath != "")
 			m.refreshSummaryIfChanged()
 		}
@@ -303,8 +303,8 @@ func (m *LocalPluginManager) previewUpdateAll(ctx context.Context) (LocalPluginB
 			m.populateStagedSubpathState(ctx, stagedSrc, st)
 			mf := m.buildPreviewManifest(st, it)
 			diff := mf.Diff
-			subCmp := m.buildPluginSubpathCompare(ctx, it, st, stagedSrc)
-			hasUpd := pluginHasUpdate(it, &mf, stagedSrc.commit, diff, subCmp)
+			hasUpd, subCmp, _ := m.evaluateStagedUpdateAndHeal(ctx, it, st, stagedSrc, &mf, stagedSrc.commit, true)
+			items[idx].CurrentCommit = it.meta.Commit
 			items[idx].LatestVersion = mf.Version
 			items[idx].Subpath = st.subpath
 			items[idx].HasUpdate = hasUpd

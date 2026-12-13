@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -29,18 +30,23 @@ const (
 )
 
 type cachedPluginUpdate struct {
-	checkedAt        time.Time
-	nextAllowedAt    time.Time
-	consecutiveFail  int
-	installedVer     string
-	installedCommit  string
-	installedTree    string
-	installedSHA     string
-	latestVersion    string
-	latestCommit     string
-	updateAvailable  bool
-	subpathInspected bool
-	errMsg           string
+	checkedAt           time.Time
+	nextAllowedAt       time.Time
+	consecutiveFail     int
+	installedVer        string
+	installedCommit     string
+	installedTree       string
+	installedSHA        string
+	latestVersion       string
+	latestCommit        string
+	updateAvailable     bool
+	subpathInspected    bool
+	errMsg              string
+	autoUpdateChecked   bool
+	autoUpdateBlocked   bool
+	autoUpdateDeferred  bool
+	autoUpdateFails     int
+	autoUpdateNextTryAt time.Time
 }
 
 type pluginCatalogEntry struct {
@@ -257,6 +263,84 @@ func (m *LocalPluginManager) recordPluginUpdateCheckResult(it *discoveredLocalPl
 	m.mu.Unlock()
 }
 
+func (m *LocalPluginManager) recordPluginAutoUpdateOutcome(it *discoveredLocalPlugin, latestVer, latestCommit string, subpathInspected, blocked, deferred, failed bool) {
+	if m == nil || it == nil {
+		return
+	}
+	now := m.now()
+	normVer := strings.TrimSpace(latestVer)
+	normCommit := strings.TrimSpace(latestCommit)
+	m.mu.Lock()
+	m.ensureUpdateStateLocked()
+	prev := m.updateCache[it.id]
+	fails := 0
+	var nextTry time.Time
+	if failed {
+		fails = 1
+		if cachedUpdateMatchesInstalled(prev, it) && prev.latestVersion == normVer && prev.latestCommit == normCommit && prev.autoUpdateFails > 0 {
+			fails = prev.autoUpdateFails + 1
+		}
+		nextTry = now.Add(m.computeUpdateBackoffLocked(fails))
+	}
+	m.updateCache[it.id] = cachedPluginUpdate{
+		checkedAt:           now,
+		nextAllowedAt:       time.Time{},
+		consecutiveFail:     0,
+		installedVer:        it.manifest.Version,
+		installedCommit:     it.meta.Commit,
+		installedTree:       it.meta.SubpathTreeHash,
+		installedSHA:        it.meta.ManifestSHA256,
+		latestVersion:       normVer,
+		latestCommit:        normCommit,
+		updateAvailable:     true,
+		subpathInspected:    subpathInspected,
+		errMsg:              "",
+		autoUpdateChecked:   true,
+		autoUpdateBlocked:   blocked,
+		autoUpdateDeferred:  deferred,
+		autoUpdateFails:     fails,
+		autoUpdateNextTryAt: nextTry,
+	}
+	m.mu.Unlock()
+}
+
+func (m *LocalPluginManager) hasDeferredSafeAutoUpdate() bool {
+	if m == nil || !m.safeAutoUpdateEnabled() {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, c := range m.updateCache {
+		if c.updateAvailable && c.autoUpdateDeferred {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *LocalPluginManager) ensureUpdateWakeCh() chan struct{} {
+	m.mu.Lock()
+	if m.updateWakeCh == nil {
+		m.updateWakeCh = make(chan struct{}, 1)
+	}
+	ch := m.updateWakeCh
+	m.mu.Unlock()
+	return ch
+}
+
+// WakeAutoUpdate nudges the periodic plugin update loop so enabling safe
+// auto-update or leaving an active-worker window takes effect promptly.
+func (m *LocalPluginManager) WakeAutoUpdate() {
+	if m == nil {
+		return
+	}
+	ch := m.ensureUpdateWakeCh()
+	select {
+	case ch <- struct{}{}:
+	default:
+	}
+}
+
 func (m *LocalPluginManager) reuseInspectedSubpathCache(it *discoveredLocalPlugin, remoteSHA string) bool {
 	if m == nil || it == nil || strings.TrimSpace(remoteSHA) == "" {
 		return false
@@ -270,7 +354,24 @@ func (m *LocalPluginManager) reuseInspectedSubpathCache(it *discoveredLocalPlugi
 	if !gitCommitMatches(prev.latestCommit, remoteSHA) {
 		return false
 	}
-	m.recordPluginUpdateCheckResult(it, prev.latestVersion, shortCommitHash(remoteSHA), prev.updateAvailable, true)
+	if prev.updateAvailable && m.safeAutoUpdateEnabled() {
+		if !prev.autoUpdateChecked {
+			return false
+		}
+		if prev.autoUpdateDeferred && !m.hasActiveWorkers() {
+			return false
+		}
+		if !prev.autoUpdateBlocked && !prev.autoUpdateDeferred && !prev.autoUpdateNextTryAt.IsZero() && !m.now().Before(prev.autoUpdateNextTryAt) {
+			return false
+		}
+	}
+	now := m.now()
+	m.mu.Lock()
+	m.ensureUpdateStateLocked()
+	prev.checkedAt = now
+	prev.latestCommit = shortCommitHash(remoteSHA)
+	m.updateCache[it.id] = prev
+	m.mu.Unlock()
 	return true
 }
 
@@ -773,7 +874,176 @@ func (m *LocalPluginManager) evaluateLsRemoteForPlugin(it *discoveredLocalPlugin
 	return latestVer, latestCommit, updateAvailable, needsSubpathInspect
 }
 
-func (m *LocalPluginManager) checkLocalSourceReadOnly(ctx context.Context, normSrc string, items []*discoveredLocalPlugin) {
+func (m *LocalPluginManager) subSpecCommandsChanged(it *discoveredLocalPlugin, st *stagedPreviewItem) bool {
+	if it == nil || st == nil {
+		return true
+	}
+	cand := &discoveredLocalPlugin{
+		id:           st.id,
+		dir:          st.srcDir,
+		resolvedDir:  st.srcDir,
+		manifestPath: st.manifestPath,
+		manifest:     st.manifest,
+	}
+	if strings.TrimSpace(it.manifest.AgentFile) != "" || strings.TrimSpace(st.manifest.AgentFile) != "" {
+		oldSpec, oldErr := m.loadAgentSpec(it)
+		newSpec, newErr := m.loadAgentSpec(cand)
+		if oldErr != nil || newErr != nil || (oldSpec == nil) != (newSpec == nil) {
+			return true
+		}
+		if oldSpec != nil {
+			if oldSpec.Protocol != newSpec.Protocol ||
+				strings.TrimSpace(oldSpec.Command) != strings.TrimSpace(newSpec.Command) ||
+				!slices.Equal(oldSpec.Args, newSpec.Args) {
+				return true
+			}
+		}
+	}
+	if strings.TrimSpace(it.manifest.ProviderFile) != "" || strings.TrimSpace(st.manifest.ProviderFile) != "" {
+		oldProv, oldErr := m.loadProviderSpec(it)
+		newProv, newErr := m.loadProviderSpec(cand)
+		if oldErr != nil || newErr != nil || (oldProv == nil) != (newProv == nil) {
+			return true
+		}
+		if oldProv != nil {
+			var oldReposCmd, newReposCmd, oldCommentCmd, newCommentCmd []string
+			if oldProv.spec.ReposCmd != nil {
+				oldReposCmd = oldProv.spec.ReposCmd.Cmd
+			}
+			if newProv.spec.ReposCmd != nil {
+				newReposCmd = newProv.spec.ReposCmd.Cmd
+			}
+			if oldProv.spec.CommentCmd != nil {
+				oldCommentCmd = oldProv.spec.CommentCmd.Cmd
+			}
+			if newProv.spec.CommentCmd != nil {
+				newCommentCmd = newProv.spec.CommentCmd.Cmd
+			}
+			if !slices.Equal(oldProv.spec.Probe.Cmd, newProv.spec.Probe.Cmd) ||
+				!slices.Equal(oldReposCmd, newReposCmd) ||
+				!slices.Equal(oldProv.spec.PollCmd, newProv.spec.PollCmd) ||
+				!slices.Equal(oldProv.spec.SampleCmd, newProv.spec.SampleCmd) ||
+				!slices.Equal(oldCommentCmd, newCommentCmd) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (m *LocalPluginManager) pluginUpdateTouchesRuntime(ctx context.Context, it *discoveredLocalPlugin, st *stagedPreviewItem) bool {
+	if it == nil {
+		return false
+	}
+	kind := it.manifest.Kind
+	if st != nil && st.manifest.Kind != "" && st.manifest.Kind != kind {
+		return true
+	}
+	if kind != "service" && kind != "bridge" {
+		return false
+	}
+	if it.meta.Disabled {
+		return false
+	}
+	if kind == "bridge" {
+		return true
+	}
+	oldStatus, _, _, _, _ := m.effectiveCommands(&it.manifest)
+	if len(oldStatus) > 0 {
+		p := m.probeOne(ctx, it, false)
+		if p.state == "disabled" || p.state == "unconfigured" {
+			return false
+		}
+		return true
+	}
+	return true
+}
+
+func (m *LocalPluginManager) trySafeAutoUpdateStaged(
+	ctx context.Context,
+	it *discoveredLocalPlugin,
+	st *stagedPreviewItem,
+	stagedSrc stagedSourceResult,
+	mf *LocalPluginPreviewManifest,
+	latestCommit string,
+	subpathInspected bool,
+	force bool,
+) bool {
+	// Gate (a): opt-in switch enabled and managed non-readonly healthy plugin.
+	if !m.safeAutoUpdateEnabled() || it == nil || it.readOnly || !it.meta.Managed || it.permError != "" || st == nil || mf == nil {
+		return false
+	}
+	// Gate (b): host compatibility checks must pass.
+	if mf.Compat == nil || !mf.Compat.Compatible {
+		m.recordPluginAutoUpdateOutcome(it, mf.Version, latestCommit, subpathInspected, true, false, false)
+		log.Printf("plugin safe-auto-update skipped id=%s version=%s->%s reason=incompatible", it.id, it.manifest.Version, mf.Version)
+		return false
+	}
+	// Gate (c): zero permission escalations, executable command changes, link changes, or kind changes.
+	if mf.Diff == nil || mf.Diff.RequiresConfirmation || st.manifest.Kind != it.manifest.Kind || m.subSpecCommandsChanged(it, st) {
+		m.recordPluginAutoUpdateOutcome(it, mf.Version, latestCommit, subpathInspected, true, false, false)
+		log.Printf("plugin safe-auto-update skipped id=%s version=%s->%s reason=requires_confirmation", it.id, it.manifest.Version, mf.Version)
+		return false
+	}
+	// Respect failure backoff on non-forced periodic runs for the same failing candidate.
+	if !force {
+		m.mu.Lock()
+		prev, ok := m.updateCache[it.id]
+		m.mu.Unlock()
+		if ok && cachedUpdateMatchesInstalled(prev, it) &&
+			prev.latestVersion == strings.TrimSpace(mf.Version) &&
+			prev.latestCommit == strings.TrimSpace(latestCommit) &&
+			!prev.autoUpdateNextTryAt.IsZero() && m.now().Before(prev.autoUpdateNextTryAt) {
+			return false
+		}
+	}
+	// Gate (d): never disrupt running tasks by restarting or swapping active service/bridge plugins.
+	touchesRuntime := m.pluginUpdateTouchesRuntime(ctx, it, st)
+	if touchesRuntime && m.hasActiveWorkers() {
+		m.recordPluginAutoUpdateOutcome(it, mf.Version, latestCommit, subpathInspected, false, true, false)
+		log.Printf("plugin safe-auto-update deferred id=%s kind=%s version=%s->%s reason=active_workers", it.id, it.manifest.Kind, it.manifest.Version, mf.Version)
+		return false
+	}
+	// Re-check switch and active workers immediately before landing files.
+	if ctx.Err() != nil || !m.safeAutoUpdateEnabled() {
+		return false
+	}
+	if touchesRuntime && m.hasActiveWorkers() {
+		m.recordPluginAutoUpdateOutcome(it, mf.Version, latestCommit, subpathInspected, false, true, false)
+		log.Printf("plugin safe-auto-update deferred id=%s kind=%s version=%s->%s reason=active_workers", it.id, it.manifest.Kind, it.manifest.Version, mf.Version)
+		return false
+	}
+
+	commit := strings.TrimSpace(latestCommit)
+	if commit == "" {
+		commit = strings.TrimSpace(stagedSrc.commit)
+	}
+	pv := &pendingPluginPreview{
+		source:     stagedSrc.source,
+		sourceType: stagedSrc.sourceType,
+		repoURL:    orStr(stagedSrc.repoURL, it.meta.RepoURL),
+		ref:        orStr(stagedSrc.resolvedRef, it.meta.Ref),
+		commit:     commit,
+		forPlugin:  it.id,
+	}
+	applyCtx, cancel := context.WithTimeout(ctx, localPluginInstallTimeout)
+	defer cancel()
+
+	prevVer := it.manifest.Version
+	prevCommit := it.meta.Commit
+	view, _, restarted, err := m.installStagedItem(applyCtx, pv, st, true, true)
+	if err != nil {
+		log.Printf("plugin safe-auto-update failed id=%s version=%s->%s err=%s", it.id, prevVer, mf.Version, redactPluginText(m.secrets, err.Error()))
+		if view.ID == "" {
+			m.recordPluginAutoUpdateOutcome(it, mf.Version, commit, subpathInspected, false, false, true)
+		}
+		return false
+	}
+	log.Printf("plugin safe-auto-update applied id=%s version=%s->%s commit=%s->%s restarted=%v", it.id, prevVer, view.Version, prevCommit, pv.commit, restarted)
+	return true
+}
+
+func (m *LocalPluginManager) checkLocalSourceReadOnly(ctx context.Context, normSrc string, items []*discoveredLocalPlugin, force bool) {
 	scanned, scanErr := m.scanStagedManifests(normSrc)
 	runGit := m.gitRunner()
 	stagedSrc := stagedSourceResult{
@@ -817,13 +1087,17 @@ func (m *LocalPluginManager) checkLocalSourceReadOnly(ctx context.Context, normS
 		}
 		m.populateStagedSubpathState(tctx, stagedSrc, st)
 		mf := m.buildPreviewManifest(st, it)
-		subCmp := m.buildPluginSubpathCompare(tctx, it, st, stagedSrc)
-		hasUpd := pluginHasUpdate(it, &mf, stagedSrc.commit, mf.Diff, subCmp)
-		m.recordPluginUpdateCheckResult(it, mf.Version, stagedSrc.commit, hasUpd, subCmp.subpath != "")
+		hasUpd, subCmp, _ := m.evaluateStagedUpdateAndHeal(tctx, it, st, stagedSrc, &mf, stagedSrc.commit, true)
+		subInspected := subCmp.subpath != ""
+		if hasUpd && m.safeAutoUpdateEnabled() {
+			m.trySafeAutoUpdateStaged(ctx, it, st, stagedSrc, &mf, stagedSrc.commit, subInspected, force)
+			continue
+		}
+		m.recordPluginUpdateCheckResult(it, mf.Version, stagedSrc.commit, hasUpd, subInspected)
 	}
 }
 
-func (m *LocalPluginManager) checkRemoteSubpathPluginsReadOnly(ctx context.Context, normSrc, ref, remoteSHA string, items []*discoveredLocalPlugin) {
+func (m *LocalPluginManager) checkRemoteSubpathPluginsReadOnly(ctx context.Context, normSrc, ref, remoteSHA string, items []*discoveredLocalPlugin, force bool) {
 	if len(items) == 0 || ctx.Err() != nil {
 		return
 	}
@@ -870,8 +1144,11 @@ func (m *LocalPluginManager) checkRemoteSubpathPluginsReadOnly(ctx context.Conte
 		}
 		m.populateStagedSubpathState(inspectCtx, stagedSrc, st)
 		mf := m.buildPreviewManifest(st, it)
-		subCmp := m.buildPluginSubpathCompare(inspectCtx, it, st, stagedSrc)
-		hasUpd := pluginHasUpdate(it, &mf, latestCommit, mf.Diff, subCmp)
+		hasUpd, _, _ := m.evaluateStagedUpdateAndHeal(inspectCtx, it, st, stagedSrc, &mf, latestCommit, true)
+		if hasUpd && m.safeAutoUpdateEnabled() {
+			m.trySafeAutoUpdateStaged(ctx, it, st, stagedSrc, &mf, latestCommit, true, force)
+			continue
+		}
 		m.recordPluginUpdateCheckResult(it, mf.Version, latestCommit, hasUpd, true)
 	}
 }
@@ -887,10 +1164,21 @@ func (m *LocalPluginManager) shouldSkipCachedUpdateCheck(it *discoveredLocalPlug
 	if !ok || !cachedUpdateMatchesInstalled(c, it) {
 		return false
 	}
-	if c.errMsg == "" {
-		return now.Before(c.checkedAt.Add(ttl))
+	if c.errMsg != "" {
+		return now.Before(c.nextAllowedAt)
 	}
-	return now.Before(c.nextAllowedAt)
+	if c.updateAvailable && m.safeAutoUpdateEnabled() {
+		if !c.autoUpdateChecked {
+			return false
+		}
+		if c.autoUpdateDeferred && !m.hasActiveWorkers() {
+			return false
+		}
+		if !c.autoUpdateBlocked && !c.autoUpdateDeferred && !c.autoUpdateNextTryAt.IsZero() && !now.Before(c.autoUpdateNextTryAt) {
+			return false
+		}
+	}
+	return now.Before(c.checkedAt.Add(ttl))
 }
 
 func (m *LocalPluginManager) runPeriodicUpdateLoop(ctx context.Context) {
@@ -898,12 +1186,15 @@ func (m *LocalPluginManager) runPeriodicUpdateLoop(ctx context.Context) {
 	if m.isPeriodicUpdateDisabled() {
 		return
 	}
+	wakeCh := m.ensureUpdateWakeCh()
 	if delay := m.effectiveUpdateInitialDelay(); delay > 0 {
 		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
 			return
+		case <-wakeCh:
+			timer.Stop()
 		case <-timer.C:
 		}
 	}
@@ -921,14 +1212,21 @@ func (m *LocalPluginManager) runPeriodicUpdateLoop(ctx context.Context) {
 			return
 		case <-ticker.C:
 			m.CheckUpdatesReadOnly(ctx, false)
+		case <-wakeCh:
+			m.CheckUpdatesReadOnly(ctx, false)
 		}
 	}
 }
 
-// CheckUpdatesReadOnly performs a lightweight, strictly read-only version check
-// across installed managed plugins using (1) optional remote catalog URL,
-// (2) direct read of existing local source manifests, or (3) `git ls-remote`
-// against resolved remote repositories. It never mutates files or runs scripts.
+// CheckUpdatesReadOnly performs a lightweight periodic version check across
+// installed managed plugins using (1) optional remote catalog URL, (2) direct
+// read of existing local source manifests, or (3) `git ls-remote` against
+// resolved remote repositories. When local managed files already match remote
+// content byte-for-byte with stale .meta.json, it atomically self-heals
+// .meta.json and marks the plugin up to date. Only when the opt-in
+// plugin_safe_auto_update setting is enabled and every safety gate passes
+// (compatible, requires_confirmation == false, and no active workers for
+// service/bridge plugins) does it silently apply an update.
 func (m *LocalPluginManager) CheckUpdatesReadOnly(ctx context.Context, force bool) {
 	if m == nil || ctx.Err() != nil {
 		return
@@ -1007,11 +1305,18 @@ func (m *LocalPluginManager) CheckUpdatesReadOnly(ctx context.Context, force boo
 				if candVer == "" {
 					candVer = it.manifest.Version
 				}
+				if hasUpd && m.safeAutoUpdateEnabled() {
+					if _, _, _, hasSrc := m.resolvePluginUpdateSource(it); hasSrc {
+						// Fall through to staged source inspection so safety gates can be verified.
+						goto inspectSource
+					}
+				}
 				m.recordPluginUpdateCheckSuccess(it, candVer, shortCommitHash(entry.Commit), hasUpd)
 				continue
 			}
 		}
 
+	inspectSource:
 		src, ref, _, ok := m.resolvePluginUpdateSource(it)
 		if !ok {
 			if catalogConfigured && catalogErr != "" {
@@ -1069,7 +1374,7 @@ func (m *LocalPluginManager) CheckUpdatesReadOnly(ctx context.Context, force boo
 				defer func() { <-sem }()
 
 				if g.sourceType == "local" {
-					m.checkLocalSourceReadOnly(ctx, g.normSrc, g.items)
+					m.checkLocalSourceReadOnly(ctx, g.normSrc, g.items, force)
 					return
 				}
 
@@ -1089,9 +1394,13 @@ func (m *LocalPluginManager) CheckUpdatesReadOnly(ctx context.Context, force boo
 				inspectByRef := map[string][]*discoveredLocalPlugin{}
 				inspectRemoteSHA := map[string]string{}
 				var inspectRefOrder []string
+				safeAutoOn := m.safeAutoUpdateEnabled()
 				for _, it := range g.items {
 					_, itemRef, _, _ := m.resolvePluginUpdateSource(it)
 					latestVer, latestCommit, hasUpd, needsInspect := m.evaluateLsRemoteForPlugin(it, itemRef, refs, tags)
+					if !needsInspect && hasUpd && (safeAutoOn || m.localManifestDrifted(it)) {
+						needsInspect = true
+					}
 					if !needsInspect {
 						m.recordPluginUpdateCheckSuccess(it, latestVer, latestCommit, hasUpd)
 						continue
@@ -1110,7 +1419,7 @@ func (m *LocalPluginManager) CheckUpdatesReadOnly(ctx context.Context, force boo
 					if ctx.Err() != nil {
 						return
 					}
-					m.checkRemoteSubpathPluginsReadOnly(ctx, g.normSrc, refKey, inspectRemoteSHA[refKey], inspectByRef[refKey])
+					m.checkRemoteSubpathPluginsReadOnly(ctx, g.normSrc, refKey, inspectRemoteSHA[refKey], inspectByRef[refKey], force)
 				}
 			}(grp)
 		}

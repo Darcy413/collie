@@ -220,6 +220,7 @@
       stopped: demoPlugins.filter((x) => x.state !== "connected" && x.state !== "error").length,
       error: demoPlugins.filter((x) => x.state === "error").length,
       update_available: demoPlugins.filter((x) => !x.readonly && x.update_available).length,
+      safe_auto_update: !!settings.settings.plugin_safe_auto_update,
     },
   });
   let demoPeersEnabled = true;
@@ -1520,9 +1521,10 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     if (p === "/api/super") return json(sup());
     if (p === "/api/super/notebook") return json(demoNotebook());
     if (p === "/api/super/settings") {
-      if (method === "POST") {
+      if (method === "POST" || method === "PATCH") {
         if (body.settings) settings.settings = { ...settings.settings, ...body.settings };
         if (typeof body.auto_update === "boolean") settings.settings.auto_update = body.auto_update;
+        if (typeof body.plugin_safe_auto_update === "boolean") settings.settings.plugin_safe_auto_update = body.plugin_safe_auto_update;
         if (typeof body.delegate_decision_enabled === "boolean") {
           settings.settings.delegate_decision_enabled = body.delegate_decision_enabled;
           demoUIPrefs.delegate_decision_enabled = body.delegate_decision_enabled;
@@ -1537,6 +1539,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
         pushAll();
       }
       if (typeof settings.settings.auto_update !== "boolean") settings.settings.auto_update = true;
+      if (typeof settings.settings.plugin_safe_auto_update !== "boolean") settings.settings.plugin_safe_auto_update = false;
       if (typeof settings.settings.delegate_decision_enabled !== "boolean") settings.settings.delegate_decision_enabled = true;
       if (typeof settings.settings.delegate_decision_label !== "string") settings.settings.delegate_decision_label = "";
       return json(settings);
@@ -1912,6 +1915,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
         plugins: demoPlugins.map(demoPluginView),
         errors: [],
         summary: sup().plugins_summary,
+        safe_auto_update: !!settings.settings.plugin_safe_auto_update,
       });
     }
     if (p === "/api/super/plugins/install/preview" && method === "POST") {

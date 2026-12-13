@@ -1235,6 +1235,7 @@ func (m *LocalPluginManager) List(ctx context.Context, refresh bool) LocalPlugin
 
 	var sum LocalPluginsSummary
 	sum.Total = len(views)
+	sum.SafeAutoUpdate = m.safeAutoUpdateEnabled()
 	for _, v := range views {
 		switch v.State {
 		case "connected":
@@ -1263,8 +1264,9 @@ func (m *LocalPluginManager) List(ctx context.Context, refresh bool) LocalPlugin
 	}
 
 	return LocalPluginsListResponse{
-		Plugins: views,
-		Errors:  errs,
-		Summary: sum,
+		Plugins:        views,
+		Errors:         errs,
+		Summary:        sum,
+		SafeAutoUpdate: sum.SafeAutoUpdate,
 	}
 }

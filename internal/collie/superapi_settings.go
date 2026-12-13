@@ -317,6 +317,7 @@ func (s *Server) writeSettings(w http.ResponseWriter, patch settingsPatch, mode 
 		sp.changedLocked()
 	}
 	prevAutoUpdate, nextAutoUpdate := prev.autoUpdateEnabled(), ns.autoUpdateEnabled()
+	prevPluginAutoUpdate, nextPluginAutoUpdate := prev.pluginSafeAutoUpdateEnabled(), ns.pluginSafeAutoUpdateEnabled()
 	if !prevAutoUpdate && nextAutoUpdate {
 		sp.resetAutoUpdateBackoffLocked()
 	}
@@ -349,6 +350,12 @@ func (s *Server) writeSettings(w http.ResponseWriter, patch settingsPatch, mode 
 		sp.cancelPendingUpdate(true, false)
 	} else if !prevAutoUpdate && nextAutoUpdate {
 		sp.wakeAutoUpdate()
+	}
+	if prevPluginAutoUpdate != nextPluginAutoUpdate && sp.plugins != nil {
+		if nextPluginAutoUpdate {
+			sp.plugins.WakeAutoUpdate()
+		}
+		sp.plugins.refreshSummaryIfChanged()
 	}
 	if syncMgr != nil && len(resolvedSwitchIDs) > 0 {
 		for _, rid := range resolvedSwitchIDs {

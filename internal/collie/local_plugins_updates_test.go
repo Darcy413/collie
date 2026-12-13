@@ -659,11 +659,14 @@ func TestLocalPluginUpdatesWebUIVMAndSyncContract(t *testing.T) {
 		src := read(p)
 		for _, want := range []string{
 			`function pluginUpdateBadgeInfo(p)`,
+			`function pluginSafeAutoUpdateEnabled(`,
 			`function pluginTopBarActionsHTML(`,
 			`function pluginDiffListHTML(diff)`,
+			`async function togglePluginSafeAutoUpdate(`,
 			`async function checkAllPluginUpdates()`,
 			`function openPluginBatchUpdateModal()`,
 			`function renderPluginBatchUpdateModal(`,
+			`data-plugin-safe-auto-update`,
 			`data-plugin-check-updates`,
 			`data-plugin-update-all`,
 			`data-modal-kind", "plugin-update-all"`,
@@ -673,7 +676,7 @@ func TestLocalPluginUpdatesWebUIVMAndSyncContract(t *testing.T) {
 				t.Errorf("%s missing %q", p, want)
 			}
 		}
-		for _, fn := range []string{"pluginUpdateBadgeInfo", "pluginTopBarActionsHTML", "pluginDiffListHTML", "openPluginBatchUpdateModal"} {
+		for _, fn := range []string{"pluginUpdateBadgeInfo", "pluginSafeAutoUpdateEnabled", "pluginTopBarActionsHTML", "pluginDiffListHTML", "openPluginBatchUpdateModal", "togglePluginSafeAutoUpdate"} {
 			if strings.Contains(src, "const "+fn) || strings.Contains(src, "let "+fn) {
 				t.Errorf("%s must declare %s as hoisted function to avoid TDZ", p, fn)
 			}
@@ -683,6 +686,8 @@ func TestLocalPluginUpdatesWebUIVMAndSyncContract(t *testing.T) {
 		src := read(p)
 		for _, want := range []string{
 			`.plg-upd-pill`,
+			`.plg-auto-upd`,
+			`.plg-auto-upd-sw`,
 			`.plg-diff-list`,
 			`.plg-diff-warn-banner`,
 			`.plg-batch-upd-btn`,
@@ -795,8 +800,11 @@ let currentPlugins = {
     { id: "legacy", name: "Legacy RO", kind: "provider", version: "legacy", latest_version: "9.0.0", update_available: true, readonly: true, state: "connected", enabled: true, summary: "ro", capabilities: { toggle: false, update: false } },
   ],
   errors: [],
-  summary: { total: 3, running: 3, stopped: 0, error: 0, update_available: 1 },
+  summary: { total: 3, running: 3, stopped: 0, error: 0, update_available: 1, safe_auto_update: false },
+  safe_auto_update: false,
 };
+let serverSafeAutoUpdate = false;
+let failNextSettingsPatch = false;
 const dryRunPayload = {
   dry_run: true,
   preview_token: "tok-batch-123",
@@ -868,6 +876,23 @@ const ctx = {
       json: async () => data,
       text: async () => JSON.stringify(data),
     });
+    if (String(url).startsWith("/api/super/settings")) {
+      if (failNextSettingsPatch) {
+        failNextSettingsPatch = false;
+        return {
+          ok: false, status: 500,
+          headers: { get: (k) => (String(k).toLowerCase() === "content-type" ? "application/json" : "") },
+          json: async () => ({ error: "save failed" }),
+          text: async () => JSON.stringify({ error: "save failed" }),
+        };
+      }
+      if (method === "PATCH" && body && typeof body.plugin_safe_auto_update === "boolean") {
+        serverSafeAutoUpdate = body.plugin_safe_auto_update;
+        currentPlugins.safe_auto_update = serverSafeAutoUpdate;
+        currentPlugins.summary.safe_auto_update = serverSafeAutoUpdate;
+      }
+      return makeRes({ settings: { plugin_safe_auto_update: serverSafeAutoUpdate } });
+    }
     if (String(url).startsWith("/api/super/plugins/update")) {
       if (body && body.preview_token === "tok-batch-123") {
         currentPlugins.plugins[0].version = "1.2.0";
@@ -894,8 +919,10 @@ ctx.globalThis = ctx;
 const probe =
   "  globalThis.__T = {\n" +
   "    localPluginsSectionHTML,\n" +
+  "    pluginSafeAutoUpdateEnabled,\n" +
   "    pluginTopBarActionsHTML,\n" +
   "    pluginDiffListHTML,\n" +
+  "    togglePluginSafeAutoUpdate,\n" +
   "    checkAllPluginUpdates,\n" +
   "    openPluginBatchUpdateModal,\n" +
   "    setPluginsPayload: (p) => { pluginsPayload = p; },\n" +
@@ -911,11 +938,38 @@ vm.runInContext(source.replace(marker, probe + "\n})();"), ctx);
   T.setViewAutoInt();
   T.setPluginsPayload(currentPlugins);
 
-  // 1) Card badge renders restrained pill only for non-readonly plugins with update_available.
+  // 1) Card badge renders restrained pill only for non-readonly plugins with update_available,
+  //    and section header renders restrained borderless safe auto-update switch (default off).
   const secHTML = T.localPluginsSectionHTML(currentPlugins, false);
   assert.ok(secHTML.includes('class="plg-upd-pill"'), "card with update_available must show update badge");
   assert.ok(secHTML.includes("v1.2.0 可更新"), "badge must display target latest version");
   assert.ok(!secHTML.includes("v9.0.0 可更新"), "readonly plugin must not show update badge");
+  assert.ok(secHTML.includes('data-plugin-safe-auto-update'), "section header must include safe auto-update switch");
+  assert.ok(secHTML.includes('for="btn-plugin-safe-auto-update"') && secHTML.includes('aria-labelledby="plg-auto-upd-lbl"'), "switch must link label via for/id and aria-labelledby");
+  assert.ok(secHTML.includes('aria-checked="false"'), "safe auto-update switch must default to false");
+  assert.ok(secHTML.includes("安全补丁自动更新"), "switch label must match restrained Chinese copy");
+
+  // 1b) Toggle safe auto-update ON -> PATCH /api/super/settings -> aria-checked=true, then OFF, then error revert.
+  const swBtn = makeEl("btn-plugin-safe-auto-update", "BUTTON");
+  swBtn.setAttribute("aria-checked", "false");
+  await T.togglePluginSafeAutoUpdate(swBtn);
+  assert.equal(serverSafeAutoUpdate, true, "toggling on must persist plugin_safe_auto_update=true");
+  assert.equal(swBtn.getAttribute("aria-checked"), "true", "switch aria-checked must become true");
+  assert.equal(T.pluginSafeAutoUpdateEnabled(), true, "in-memory helper must reflect enabled state");
+  const settingsPatches = apiCalls.filter((c) => c.url === "/api/super/settings" && c.method === "PATCH");
+  assert.equal(settingsPatches.length, 1, "toggle must send PATCH /api/super/settings");
+  assert.deepEqual(settingsPatches[0].body, { plugin_safe_auto_update: true });
+  const secHTMLOn = T.localPluginsSectionHTML(currentPlugins, false);
+  assert.ok(secHTMLOn.includes('id="btn-plugin-safe-auto-update" role="switch" aria-checked="true"'), "re-rendered section must keep switch on");
+
+  failNextSettingsPatch = true;
+  await T.togglePluginSafeAutoUpdate(swBtn);
+  assert.equal(swBtn.getAttribute("aria-checked"), "true", "failed PATCH must revert switch to previous state");
+  assert.equal(T.pluginSafeAutoUpdateEnabled(), true, "failed PATCH must preserve enabled state");
+
+  await T.togglePluginSafeAutoUpdate(swBtn);
+  assert.equal(serverSafeAutoUpdate, false, "toggling off must persist plugin_safe_auto_update=false");
+  assert.equal(swBtn.getAttribute("aria-checked"), "false", "switch aria-checked must return to false");
 
   // 2) Top bar renders Check updates + highlighted Update all (1), and disabled state when 0 available.
   const barReady = T.pluginTopBarActionsHTML(currentPlugins, false);

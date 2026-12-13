@@ -843,6 +843,10 @@ type Settings struct {
 	// AutoUpdate enables silent background upgrades to newer stable minor/patch
 	// releases during idle windows. Nil defaults to true.
 	AutoUpdate *bool `json:"auto_update,omitempty"`
+	// PluginSafeAutoUpdate enables silent background updates for managed local
+	// plugins when compatibility passes, manifest diff requires no confirmation,
+	// and no active workers would be disrupted. Nil defaults to false.
+	PluginSafeAutoUpdate *bool `json:"plugin_safe_auto_update,omitempty"`
 	// DelegateDecisionEnabled controls whether the single decision-bar delegate
 	// button ("就决定交给你了" / "Your call") is displayed. Nil defaults to true.
 	DelegateDecisionEnabled *bool `json:"delegate_decision_enabled,omitempty"`
@@ -876,6 +880,10 @@ func newString(v string) *string { return &v }
 
 func (s Settings) autoUpdateEnabled() bool {
 	return s.AutoUpdate == nil || *s.AutoUpdate
+}
+
+func (s Settings) pluginSafeAutoUpdateEnabled() bool {
+	return s.PluginSafeAutoUpdate != nil && *s.PluginSafeAutoUpdate
 }
 
 func (s Settings) delegateDecisionEnabled() bool {

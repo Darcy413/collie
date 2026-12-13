@@ -1,5 +1,6 @@
   // ───────────────────────────── local plugins: cards, sidebar pages & modals
   let plgBatchChecking = false;
+  let plgAutoUpdateSaving = false;
   let plgBatchPreviewCache = null; // { resp, at }
   let plgPanelAnim = null;
   let plgTabResizeObserver = null;
@@ -590,10 +591,22 @@
     }).join("");
     return `<div class="plg-diff-list" aria-label="${esc(tx("plg.diffAria", "清单安全差异"))}">${rows}</div>`;
   }
+  function pluginSafeAutoUpdateEnabled(plg = pluginsPayload) {
+    if (typeof plg?.safe_auto_update === "boolean") return plg.safe_auto_update;
+    if (typeof autoCache?.settings?.data?.settings?.plugin_safe_auto_update === "boolean") {
+      return autoCache.settings.data.settings.plugin_safe_auto_update;
+    }
+    if (typeof sup?.plugins_summary?.safe_auto_update === "boolean") {
+      return sup.plugins_summary.safe_auto_update;
+    }
+    return false;
+  }
   function localPluginsSectionHTML(plg = pluginsPayload, loading = false) {
     const pluginList = Array.isArray(plg?.plugins) ? plg.plugins : [];
     const pluginErrors = Array.isArray(plg?.errors) ? plg.errors : [];
     const countLabel = plg ? pluginList.length : (loading ? (sup.plugins_summary?.total ?? "…") : 0);
+    const autoOn = pluginSafeAutoUpdateEnabled(plg);
+    const autoTip = tx("plg.safeAutoUpdateTip", "仅在兼容、无命令或权限变更且无在跑任务时后台静默更新；含权限或命令变更仍需手动确认");
     const pluginCards = pluginList.length ? pluginList.map((p) => {
       const st = p.state || "unconfigured", ver = p.readonly ? "" : plgVer(p.version);
       const updBadgeInfo = pluginUpdateBadgeInfo(p);
@@ -617,8 +630,14 @@
       : `<article class="int-card is-empty-install"><div><h3 class="int-title" style="margin-bottom:4px">${esc(tx("plg.emptyTitle"))}</h3><p class="int-desc" style="margin:0">${esc(tx("plg.emptyDesc"))}</p></div><button type="button" class="btn small" data-plugin-install-open>${INT_ICONS.plus}${esc(tx("plg.installFirstBtn"))}</button></article>`);
     const loadErrHTML = pluginErrors.length ? `<div class="int-modal-alert plg-load-errs" role="alert"><span class="sdot error" aria-hidden="true"></span><div><strong>${esc(tx("plg.loadErrTitle"))}</strong><ul>${pluginErrors.map((e) => `<li><code class="mono">${esc(e.path || e.id || "")}</code> — ${esc(e.error || "")}</li>`).join("")}</ul></div></div>` : "";
     return `<div class="int-sec-bar">
-        <h2 class="int-sec-heading">${esc(tx("plg.secLocal"))} <span class="int-sec-count">${esc(String(countLabel))}</span></h2>
-        <span class="int-sec-path">~/.collie/plugins/</span>
+        <div class="int-sec-head-left">
+          <h2 class="int-sec-heading">${esc(tx("plg.secLocal"))} <span class="int-sec-count">${esc(String(countLabel))}</span></h2>
+          <span class="int-sec-path">~/.collie/plugins/</span>
+        </div>
+        <div class="plg-auto-upd" title="${esc(autoTip)}">
+          <label class="plg-auto-upd-lbl" id="plg-auto-upd-lbl" for="btn-plugin-safe-auto-update">${esc(tx("plg.safeAutoUpdateLabel", "安全补丁自动更新"))}</label>
+          <button type="button" class="switch plg-auto-upd-sw" id="btn-plugin-safe-auto-update" role="switch" aria-checked="${autoOn ? "true" : "false"}" aria-labelledby="plg-auto-upd-lbl" aria-description="${esc(autoTip)}" data-plugin-safe-auto-update${plgAutoUpdateSaving ? " disabled" : ""}></button>
+        </div>
       </div>
       ${loadErrHTML}
       <section class="int-grid" aria-label="${esc(tx("plg.secLocalAria"))}">${pluginCards}</section>`;
@@ -1318,6 +1337,49 @@
     if (view !== "auto" || autoTab !== "integrations") return;
     const acts = $("#auto-body")?.querySelector?.("#int-intro-acts");
     if (acts) acts.innerHTML = pluginTopBarActionsHTML(pluginsPayload, !pluginsPayload && !!pluginsFetchPromise);
+  }
+
+  async function togglePluginSafeAutoUpdate(btn) {
+    if (plgAutoUpdateSaving) return;
+    const prev = pluginSafeAutoUpdateEnabled();
+    const next = !prev;
+    plgAutoUpdateSaving = true;
+    if (btn) {
+      btn.disabled = true;
+      gmSw(btn, next, 1);
+    }
+    try {
+      const res = await patchHubSettings({ plugin_safe_auto_update: next });
+      const saved = res?.settings && typeof res.settings.plugin_safe_auto_update === "boolean"
+        ? res.settings.plugin_safe_auto_update
+        : next;
+      if (res) cacheSettingsData(res, true);
+      if (pluginsPayload && typeof pluginsPayload === "object") {
+        pluginsPayload = {
+          ...pluginsPayload,
+          safe_auto_update: saved,
+          summary: pluginsPayload.summary ? { ...pluginsPayload.summary, safe_auto_update: saved } : pluginsPayload.summary,
+        };
+        if (autoCache.integrations) autoCache.integrations = { ...autoCache.integrations, pluginsData: pluginsPayload };
+      }
+      if (sup?.plugins_summary && typeof sup.plugins_summary === "object") {
+        sup.plugins_summary.safe_auto_update = saved;
+      }
+      if (btn) btn.setAttribute("aria-checked", saved ? "true" : "false");
+      toast(saved
+        ? tx("plg.safeAutoUpdateOnToast", "已开启安全补丁自动更新（仅无权限或命令变更且空闲时生效）")
+        : tx("plg.safeAutoUpdateOffToast", "已关闭安全补丁自动更新"));
+    } catch (err) {
+      if (btn) gmSw(btn, prev, 0);
+      toast(err.message || tx("common.saveFailed", "保存失败"), "attn");
+    } finally {
+      plgAutoUpdateSaving = false;
+      if (btn) btn.disabled = false;
+      const body = $("#auto-body");
+      if (body && view === "auto" && autoTab === "integrations") {
+        patchLocalPluginsSection(body, pluginsPayload, !pluginsPayload && !!pluginsFetchPromise);
+      }
+    }
   }
 
   async function checkAllPluginUpdates() {

@@ -29,6 +29,7 @@ Commands:
   enable <id>                                  enable a plugin
   disable <id>                                 disable a plugin
   autostart <id> [on|off]                      view or toggle Hub-startup auto-start for a service plugin
+  auto-update [on|off] [--json]                view or toggle silent safe auto-updates for managed plugins
   default-web [id | --clear] [--json]          view, set, or clear the default web plugin homepage
   logs <id> [--lines N]                        show redacted plugin logs
   update <id> [--source SRC] [--ref REF] [--check] [--yes] [--no-restart] [--json]
@@ -79,7 +80,7 @@ func (r *pluginCLIRunner) run(args []string) error {
 		r.in = strings.NewReader("")
 	}
 	if len(args) == 0 {
-		return fmt.Errorf("usage: collie plugin ls|info|add|start|stop|restart|enable|disable|autostart|default-web|logs|update|remove|doctor|validate …")
+		return fmt.Errorf("usage: collie plugin ls|info|add|start|stop|restart|enable|disable|autostart|auto-update|default-web|logs|update|remove|doctor|validate …")
 	}
 	switch args[0] {
 	case "-h", "--help", "help":
@@ -95,6 +96,8 @@ func (r *pluginCLIRunner) run(args []string) error {
 		return r.cmdAction(args[0], args[1:])
 	case "autostart":
 		return r.cmdAutoStart(args[1:])
+	case "auto-update", "autoupdate":
+		return r.cmdAutoUpdate(args[1:])
 	case "default-web":
 		return r.cmdDefaultWeb(args[1:])
 	case "logs":
@@ -108,7 +111,7 @@ func (r *pluginCLIRunner) run(args []string) error {
 	case "validate":
 		return r.cmdValidate(args[1:])
 	default:
-		return fmt.Errorf("unknown plugin command %q (supported: ls, info, add, start, stop, restart, enable, disable, autostart, default-web, logs, update, remove, doctor, validate)", args[0])
+		return fmt.Errorf("unknown plugin command %q (supported: ls, info, add, start, stop, restart, enable, disable, autostart, auto-update, default-web, logs, update, remove, doctor, validate)", args[0])
 	}
 }
 
@@ -704,6 +707,81 @@ func (r *pluginCLIRunner) cmdAutoStart(args []string) error {
 		state = "on"
 	}
 	fmt.Fprintf(r.out, "✓ %s auto-start=%s\n", res.Plugin.ID, state)
+	return nil
+}
+
+func (r *pluginCLIRunner) cmdAutoUpdate(args []string) error {
+	fs := flag.NewFlagSet("plugin auto-update", flag.ContinueOnError)
+	fs.SetOutput(r.errOut)
+	asJSON := fs.Bool("json", false, "output raw JSON")
+	reordered := reorderKnownFlagsFirst(args, map[string]bool{}, map[string]bool{"json": true, "h": true, "help": true})
+	if err := fs.Parse(reordered); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if fs.NArg() > 1 {
+		return fmt.Errorf("usage: collie plugin auto-update [on|off] [--json]")
+	}
+	if fs.NArg() == 0 {
+		b, err := r.callAPI("GET", "/api/super/settings", nil, 20*time.Second)
+		if err != nil {
+			return err
+		}
+		var cur struct {
+			Settings Settings `json:"settings"`
+		}
+		if err := json.Unmarshal(b, &cur); err != nil {
+			return fmt.Errorf("parse settings: %w", err)
+		}
+		enabled := cur.Settings.pluginSafeAutoUpdateEnabled()
+		if *asJSON {
+			out, _ := json.Marshal(map[string]any{"plugin_safe_auto_update": enabled})
+			fmt.Fprintln(r.out, string(out))
+			return nil
+		}
+		if enabled {
+			fmt.Fprintln(r.out, "Plugin safe auto-update: on (compatible updates without command/permission changes; defers service/bridge while workers are active)")
+		} else {
+			fmt.Fprintln(r.out, "Plugin safe auto-update: off")
+		}
+		return nil
+	}
+	val := strings.ToLower(strings.TrimSpace(fs.Arg(0)))
+	var want bool
+	switch val {
+	case "on", "true", "1", "enable", "enabled":
+		want = true
+	case "off", "false", "0", "disable", "disabled":
+		want = false
+	default:
+		return fmt.Errorf("invalid auto-update value %q (expected on or off)", fs.Arg(0))
+	}
+	sb, err := r.callAPI("PATCH", "/api/super/settings", map[string]any{
+		"plugin_safe_auto_update": want,
+	}, 20*time.Second)
+	if err != nil {
+		return err
+	}
+	var saved struct {
+		Settings Settings `json:"settings"`
+	}
+	if err := json.Unmarshal(sb, &saved); err != nil {
+		r.out.Write(sb)
+		return nil
+	}
+	enabled := saved.Settings.pluginSafeAutoUpdateEnabled()
+	if *asJSON {
+		out, _ := json.Marshal(map[string]any{"plugin_safe_auto_update": enabled})
+		fmt.Fprintln(r.out, string(out))
+		return nil
+	}
+	if enabled {
+		fmt.Fprintln(r.out, "✓ Plugin safe auto-update enabled")
+	} else {
+		fmt.Fprintln(r.out, "✓ Plugin safe auto-update disabled")
+	}
 	return nil
 }
 

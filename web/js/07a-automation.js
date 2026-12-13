@@ -133,7 +133,8 @@
   }
 
   function plgSig(plg, loading) {
-    return loading && !plg ? "L" : JSON.stringify(plg || null);
+    const autoOn = typeof pluginSafeAutoUpdateEnabled === "function" ? pluginSafeAutoUpdateEnabled(plg) : false;
+    return (loading && !plg ? "L" : JSON.stringify(plg || null)) + "|au:" + (autoOn ? "1" : "0");
   }
 
   function fetchAutoPlugins() {

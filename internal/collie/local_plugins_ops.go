@@ -220,6 +220,7 @@ func (m *LocalPluginManager) recomputeSummary(alwaysNotify bool) {
 	items, errs := m.discover()
 	var sum LocalPluginsSummary
 	sum.Total = len(items)
+	sum.SafeAutoUpdate = m.safeAutoUpdateEnabled()
 	m.mu.Lock()
 	for _, it := range items {
 		if !it.readOnly {

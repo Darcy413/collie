@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log"
 	"net/url"
 	"os"
 	"os/exec"
@@ -382,6 +383,30 @@ func filesByteEqual(pathA, pathB string) (bool, error) {
 	}
 }
 
+func isIgnoredPluginCompareDir(base string) bool {
+	switch base {
+	case ".git", "__pycache__", ".pytest_cache", ".mypy_cache", ".venv":
+		return true
+	}
+	return false
+}
+
+func isIgnoredPluginCompareFile(base string) bool {
+	if base == ".meta.json" || base == ".DS_Store" {
+		return true
+	}
+	low := strings.ToLower(base)
+	for _, suf := range []string{".pyc", ".pyo", ".bak", ".pid", ".sock", ".lock", ".log", ".tmp", ".swp", ".swo"} {
+		if strings.HasSuffix(low, suf) {
+			return true
+		}
+	}
+	if strings.Contains(low, ".bak.") || strings.Contains(low, ".log.") {
+		return true
+	}
+	return false
+}
+
 func (m *LocalPluginManager) stagedPluginFilesDiffer(stagedDir string, it *discoveredLocalPlugin) (differ bool, ok bool) {
 	if strings.TrimSpace(stagedDir) == "" || it == nil || strings.TrimSpace(it.resolvedDir) == "" {
 		return false, false
@@ -407,14 +432,29 @@ func (m *LocalPluginManager) stagedPluginFilesDiffer(stagedDir string, it *disco
 	}
 
 	var cfgSkipRel string
+	var logSkipRel string
 	if m != nil {
 		if cfgPath, cerr := m.resolveConfigPath(it); cerr == nil && isWithinDir(cfgPath, dstEval) {
 			if rel, rerr := filepath.Rel(dstEval, cfgPath); rerr == nil && rel != "." && !hasPathTraversalSegment(rel) {
 				cfgSkipRel = filepath.ToSlash(rel)
 			}
 		}
+		if _, _, _, _, logsSpec := m.effectiveCommands(&it.manifest); logsSpec != nil && logsSpec.Type == "file" && strings.TrimSpace(logsSpec.Path) != "" {
+			cfgPath, _ := m.resolveConfigPath(it)
+			if logPath, lerr := m.resolveLogFilePath(logsSpec.Path, it, cfgPath); lerr == nil && isWithinDir(logPath, dstEval) {
+				if rel, rerr := filepath.Rel(dstEval, logPath); rerr == nil && rel != "." && !hasPathTraversalSegment(rel) {
+					logSkipRel = filepath.ToSlash(rel)
+				}
+			}
+		}
+	}
+	isSkippedRel := func(relSlash string) bool {
+		return relSlash == "config.json" ||
+			(cfgSkipRel != "" && relSlash == cfgSkipRel) ||
+			(logSkipRel != "" && relSlash == logSkipRel)
 	}
 
+	srcFiles := map[string]bool{}
 	walkErr := filepath.WalkDir(srcEval, func(path string, d fs.DirEntry, wErr error) error {
 		if wErr != nil {
 			return wErr
@@ -427,14 +467,15 @@ func (m *LocalPluginManager) stagedPluginFilesDiffer(stagedDir string, it *disco
 			return nil
 		}
 		base := filepath.Base(path)
-		if base == ".git" || base == ".meta.json" {
-			if d.IsDir() {
+		if d.IsDir() {
+			if isIgnoredPluginCompareDir(base) {
 				return filepath.SkipDir
 			}
+		} else if isIgnoredPluginCompareFile(base) {
 			return nil
 		}
 		relSlash := filepath.ToSlash(rel)
-		if relSlash == "config.json" || (cfgSkipRel != "" && relSlash == cfgSkipRel) {
+		if isSkippedRel(relSlash) {
 			return nil
 		}
 
@@ -466,6 +507,7 @@ func (m *LocalPluginManager) stagedPluginFilesDiffer(stagedDir string, it *disco
 			if srcTarget != dstTarget {
 				return errStagedPluginDiff
 			}
+			srcFiles[relSlash] = true
 			return nil
 		}
 		if d.IsDir() {
@@ -493,6 +535,7 @@ func (m *LocalPluginManager) stagedPluginFilesDiffer(stagedDir string, it *disco
 		if !eq {
 			return errStagedPluginDiff
 		}
+		srcFiles[relSlash] = true
 		return nil
 	})
 	if errors.Is(walkErr, errStagedPluginDiff) {
@@ -501,7 +544,168 @@ func (m *LocalPluginManager) stagedPluginFilesDiffer(stagedDir string, it *disco
 	if walkErr != nil {
 		return false, false
 	}
+
+	// Reverse pass: detect tracked plugin files deleted upstream while ignoring
+	// runtime, user config, and backup artifacts inside the installed directory.
+	revErr := filepath.WalkDir(dstEval, func(path string, d fs.DirEntry, wErr error) error {
+		if wErr != nil {
+			return wErr
+		}
+		rel, err := filepath.Rel(dstEval, path)
+		if err != nil {
+			return err
+		}
+		if rel == "." {
+			return nil
+		}
+		base := filepath.Base(path)
+		if d.IsDir() {
+			if isIgnoredPluginCompareDir(base) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if isIgnoredPluginCompareFile(base) {
+			return nil
+		}
+		relSlash := filepath.ToSlash(rel)
+		if isSkippedRel(relSlash) {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		if info.Mode()&os.ModeSymlink == 0 && !info.Mode().IsRegular() {
+			return nil
+		}
+		if !srcFiles[relSlash] {
+			return errStagedPluginDiff
+		}
+		return nil
+	})
+	if errors.Is(revErr, errStagedPluginDiff) {
+		return true, true
+	}
+	if revErr != nil {
+		return false, false
+	}
 	return false, true
+}
+
+func (m *LocalPluginManager) localManifestDrifted(it *discoveredLocalPlugin) bool {
+	if it == nil || it.readOnly || !it.meta.Managed || it.manifestPath == "" {
+		return false
+	}
+	recorded := strings.TrimSpace(it.meta.ManifestSHA256)
+	if recorded == "" {
+		return false
+	}
+	actual, err := fileSHA256Hex(it.manifestPath)
+	if err != nil || actual == "" {
+		return false
+	}
+	return !strings.EqualFold(actual, recorded)
+}
+
+func (m *LocalPluginManager) healPluginMetaIfContentMatches(
+	it *discoveredLocalPlugin,
+	st *stagedPreviewItem,
+	stagedSrc stagedSourceResult,
+	subCmp pluginSubpathCompare,
+	latestCommit string,
+) bool {
+	if m == nil || it == nil || it.readOnly || !it.meta.Managed || it.isSymlink || strings.TrimSpace(it.resolvedDir) == "" {
+		return false
+	}
+	lk := m.lockFor(it.id)
+	lk.Lock()
+	defer lk.Unlock()
+
+	curMeta := readLocalPluginMeta(it.resolvedDir)
+	if !curMeta.Managed {
+		return false
+	}
+	before := curMeta
+
+	commitCand := strings.TrimSpace(latestCommit)
+	if commitCand == "" {
+		commitCand = strings.TrimSpace(stagedSrc.commit)
+	}
+	if commitCand != "" && commitCand != "local directory" && isHexCommitHash(commitCand) {
+		short := shortCommitHash(commitCand)
+		if !pluginCommitsEqual(curMeta.Commit, short) {
+			curMeta.Commit = short
+		}
+	}
+	if st != nil {
+		if curMeta.Subpath == "" {
+			if normSub := normalizePluginSubpath(st.subpath); normSub != "" {
+				curMeta.Subpath = normSub
+			}
+		}
+		if !st.subpathDirty {
+			wantTree := normalizeGitTreeHash(st.subpathTreeHash)
+			if wantTree == "" {
+				wantTree = normalizeGitTreeHash(subCmp.latestTreeHash)
+			}
+			if wantTree != "" && curMeta.SubpathTreeHash != wantTree {
+				curMeta.SubpathTreeHash = wantTree
+			}
+		}
+		if st.manifestSHA256 != "" && curMeta.ManifestSHA256 != st.manifestSHA256 {
+			curMeta.ManifestSHA256 = st.manifestSHA256
+		}
+	}
+
+	if curMeta == before {
+		it.meta = curMeta
+		return false
+	}
+	if err := writeLocalPluginMeta(it.resolvedDir, curMeta); err != nil {
+		log.Printf("plugin meta self-heal write failed id=%s err=%s", it.id, redactPluginText(m.secrets, err.Error()))
+		return false
+	}
+	it.meta = curMeta
+	log.Printf("plugin meta self-healed id=%s commit=%s tree=%s", it.id, curMeta.Commit, shortCommitHash(curMeta.SubpathTreeHash))
+	return true
+}
+
+func (m *LocalPluginManager) evaluateStagedUpdateAndHeal(
+	ctx context.Context,
+	it *discoveredLocalPlugin,
+	st *stagedPreviewItem,
+	stagedSrc stagedSourceResult,
+	mf *LocalPluginPreviewManifest,
+	latestCommit string,
+	allowHeal bool,
+) (hasUpdate bool, subCmp pluginSubpathCompare, healed bool) {
+	subCmp = m.buildPluginSubpathCompare(ctx, it, st, stagedSrc)
+	hasUpdate = pluginHasUpdate(it, mf, latestCommit, mf.Diff, subCmp)
+	if !hasUpdate {
+		return false, subCmp, false
+	}
+	if it == nil || it.readOnly || !it.meta.Managed || it.permError != "" || st == nil || strings.TrimSpace(st.srcDir) == "" || mf == nil {
+		return true, subCmp, false
+	}
+	if mf.Version != it.manifest.Version || (mf.Diff != nil && mf.Diff.HasChanges) {
+		return true, subCmp, false
+	}
+	differed := true
+	ok := false
+	if subCmp.hasFileDiffResult {
+		differed = subCmp.fileDiffChanged
+		ok = true
+	} else {
+		differed, ok = m.stagedPluginFilesDiffer(st.srcDir, it)
+	}
+	if !ok || differed {
+		return true, subCmp, false
+	}
+	if allowHeal {
+		healed = m.healPluginMetaIfContentMatches(it, st, stagedSrc, subCmp, latestCommit)
+	}
+	return false, subCmp, healed
 }
 
 func (m *LocalPluginManager) buildPluginSubpathCompare(ctx context.Context, it *discoveredLocalPlugin, st *stagedPreviewItem, stagedSrc stagedSourceResult) pluginSubpathCompare {

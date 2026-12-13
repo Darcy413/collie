@@ -155,6 +155,7 @@ func (sp *Super) settingsSnapshotLocked() Settings {
 	st.EngineOverrides = cloneEngineOverrides(st.EngineOverrides)
 	st.MorningBrief, st.WeeklyReview, st.StaleFollow, st.ProactiveCheckin = st.effectiveRoutines()
 	st.AutoUpdate = newBool(st.autoUpdateEnabled())
+	st.PluginSafeAutoUpdate = newBool(st.pluginSafeAutoUpdateEnabled())
 	st.DelegateDecisionEnabled = newBool(st.delegateDecisionEnabled())
 	st.DelegateDecisionLabel = newString(st.delegateDecisionLabel())
 	return st

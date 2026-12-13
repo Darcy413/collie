@@ -137,6 +137,9 @@ func (sp *Super) Run(ctx context.Context) {
 			if sp.s != nil && !sp.s.node {
 				sp.s.maybeAutoUpdate(ctx, latestVersion(false))
 			}
+			if sp.plugins != nil && sp.plugins.hasDeferredSafeAutoUpdate() && !sp.hasActiveWorkers() {
+				sp.plugins.WakeAutoUpdate()
+			}
 		case <-sp.routerWakeCh:
 			runTick(false)
 		case <-tick.C:

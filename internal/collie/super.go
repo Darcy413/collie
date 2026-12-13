@@ -792,6 +792,8 @@ func newSuper(s *Server, dir string) (*Super, error) {
 		sp.mu.Unlock()
 	})
 	sp.plugins.defaultWebPluginFn = sp.defaultWebPlugin
+	sp.plugins.safeAutoUpdateFn = sp.pluginSafeAutoUpdateEnabled
+	sp.plugins.hasActiveWorkersFn = sp.hasActiveWorkers
 	// #t17087: collapse duplicate open option groups already in the loaded
 	// state (stacks accumulated before this feature or cards written through
 	// direct entry paths) so the first snapshot after upgrade is clean.
@@ -1132,6 +1134,9 @@ func cloneSettingsForFlush(s Settings) Settings {
 	s.ProactiveCheckin = cloneRoutineConfig(s.ProactiveCheckin)
 	if s.AutoUpdate != nil {
 		s.AutoUpdate = newBool(*s.AutoUpdate)
+	}
+	if s.PluginSafeAutoUpdate != nil {
+		s.PluginSafeAutoUpdate = newBool(*s.PluginSafeAutoUpdate)
 	}
 	if s.DelegateDecisionEnabled != nil {
 		s.DelegateDecisionEnabled = newBool(*s.DelegateDecisionEnabled)
@@ -2520,6 +2525,39 @@ func (sp *Super) defaultWebPlugin() string {
 		return ""
 	}
 	return strings.ToLower(strings.TrimSpace(sp.st.Settings.DefaultWebPlugin))
+}
+
+func (sp *Super) pluginSafeAutoUpdateEnabled() bool {
+	if sp == nil {
+		return false
+	}
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	if sp.st == nil {
+		return false
+	}
+	return sp.st.Settings.pluginSafeAutoUpdateEnabled()
+}
+
+func (sp *Super) hasActiveWorkers() bool {
+	if sp == nil {
+		return false
+	}
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	if sp.st == nil {
+		return false
+	}
+	for _, w := range sp.st.Workers {
+		if w == nil || w.Ended || w.Stopped {
+			continue
+		}
+		switch w.Status {
+		case "working", "blocked", "starting":
+			return true
+		}
+	}
+	return false
 }
 
 func (sp *Super) engineOverride(canonKind string) (EngineLaunchOverride, bool) {

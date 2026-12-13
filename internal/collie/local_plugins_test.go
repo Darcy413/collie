@@ -1762,6 +1762,9 @@ func TestLocalPluginUpdateAllMultiGitRepoDeduplicationAndSecurity(t *testing.T) 
 	writeManifest(filepath.Join(packDir, "p1"), "git-a1", "1.0.0")
 	writeManifest(filepath.Join(packDir, "p2"), "git-a2", "2.0.0")
 	writeManifest(betaDir, "git-b1", "1.0.0")
+	if err := os.WriteFile(filepath.Join(betaDir, "README.md"), []byte("v1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	writeManifest(downDir, "git-down", "1.0.0")
 
 	packURL := "https://token_secret_abc@github.com/example/pack-alpha.git"
@@ -1847,6 +1850,9 @@ func TestLocalPluginUpdateAllMultiGitRepoDeduplicationAndSecurity(t *testing.T) 
 	writeManifest(filepath.Join(packDir, "p1"), "git-a1", "1.3.0")
 	writeManifest(filepath.Join(packDir, "p2"), "git-a2", "2.1.0")
 	repos[packURL].commit = "aaa2222"
+	if err := os.WriteFile(filepath.Join(betaDir, "README.md"), []byte("v2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	repos[betaURL].commit = "bbb2222"
 	repos[downURL].fail = "fatal: repository unreachable"
 	cloneCounts = map[string]int{}
