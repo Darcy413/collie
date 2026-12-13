@@ -333,6 +333,9 @@ type Entry struct {
 	// feishuWorkerLabel carries an optional pre-resolved readable worker label
 	// for Feishu card header subtitle synthesis (never persisted).
 	feishuWorkerLabel string
+	// On outbound snapshots only, indexed like Files. Keys are stored with
+	// the integration message, never in the shared conversation entry.
+	feishuImageKeys []string
 }
 
 // SourceMeta carries optional external message origin metadata.

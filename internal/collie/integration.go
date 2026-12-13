@@ -63,9 +63,10 @@ type TestResult struct {
 // OutboundReceipt identifies an outbound message/card posted to an external
 // chat platform so later resolution can update it in place.
 type OutboundReceipt struct {
-	Kind       string `json:"kind"`
-	ChatID     string `json:"chat_id"`
-	ExternalID string `json:"external_id"`
+	Kind       string   `json:"kind"`
+	ChatID     string   `json:"chat_id"`
+	ExternalID string   `json:"external_id"`
+	imageKeys  []string // Reuse the original uploads when rebuilding a resolved card.
 }
 
 // SampleEvent is one read-only preview item returned by PullSampler.
@@ -1258,6 +1259,7 @@ func (m *IntegrationManager) SendReply(ctx context.Context, e *Entry, link strin
 				Kind:       out.Kind(),
 				ChatID:     receipt.ChatID,
 				ExternalID: receipt.ExternalID,
+				imageKeys:  receipt.imageKeys,
 				CreatedAt:  m.now().Unix(),
 			}); err != nil {
 				log.Printf("save integration message (%s/%s): %v", out.Kind(), e.ID, err)
