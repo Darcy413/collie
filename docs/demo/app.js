@@ -43480,6 +43480,7 @@
   }
 
   function resetScreen() {
+    closeTermLinkMenu?.();
     screenSeq++;
     screenWriting = false;
     screenQueuedFrame = null;
@@ -43497,6 +43498,7 @@
     size = { cols: 0, rows: 0 };
     hideJump();
     if (term) {
+      termFrameWraps.delete(term);
       term.reset();
       const el = $("#screen");
       if (el) { el.scrollTop = 0; el.scrollLeft = 0; }
@@ -43504,6 +43506,11 @@
   }
 
   const TERM_LINK_RE = /https?:\/\/[^\s<>"'`\x00-\x1f\x7f\u3000-\u303f\uff00-\uffef\u4e00-\u9fff]+/gi;
+  const termFrameWraps = new WeakMap();
+  const termColumnSelections = new WeakSet();
+  function updateTermFrameWraps(t, wraps, offset) {
+    termFrameWraps.set(t, { rows: wraps, bufferRows: new Set(wraps?.map((row) => row + offset)) });
+  }
   function termCursorBlink() {
     return !(typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches);
   }
@@ -43569,13 +43576,36 @@
     if (e.ctrlKey && !e.metaKey) return true;
     return false;
   }
-  function copyTermSelection(sel) {
-    const text = String(sel || "").replace(/\r\n/g, "\n");
+  function termSelectionText(t, selection) {
+    const { start, end } = t.getSelectionPosition?.() || {};
+    const wraps = termFrameWraps.get(t)?.bufferRows;
+    if (!start || start.y === end.y || !wraps?.size || termColumnSelections.has(t)) return selection;
+    const buf = t.buffer.active;
+    let original = "", joined = "";
+    for (let row = start.y; row <= end.y; row++) {
+      const line = buf.getLine(row);
+      if (!line) return selection;
+      if (row > start.y && !line.isWrapped) {
+        original += "\n";
+        if (!wraps.has(row)) joined += "\n";
+      }
+      const text = line.translateToString(true, row === start.y ? start.x : 0, row === end.y ? end.x : undefined);
+      original += text;
+      joined += text;
+    }
+    // xterm also supports rectangular selection. Adjust only a normal
+    // selection whose text matches these buffer ranges.
+    return original.replace(/\u00a0/g, " ") === selection ? joined.replace(/\u00a0/g, " ") : selection;
+  }
+  function copyTermText(text) {
     if (!text) return false;
     Promise.resolve(copyText(text)).then((ok) => {
       if (ok) toast(tx("common.copied", "已复制"));
     });
     return true;
+  }
+  function copyTermSelection(t) {
+    return copyTermText(termSelectionText(t, (t.getSelection?.() || "").replace(/\r\n/g, "\n")));
   }
   function trimTermUrlTail(raw) {
     let url = raw;
@@ -43601,36 +43631,55 @@
     }
     return url;
   }
-  function readTermBufferLine(line) {
+  function readTermBufferLine(line, withCols = true) {
     if (!line) return { text: "", startCol: null, endCol: null };
     if (typeof line.getCell === "function" && typeof line.length === "number") {
       let text = "";
-      const startCol = [];
-      const endCol = [];
+      let contentEnd = 0;
+      const startCol = withCols ? [] : null;
+      const endCol = withCols ? [] : null;
       for (let col = 0; col < line.length; col++) {
         const cell = line.getCell(col);
         if (!cell) break;
         const w = typeof cell.getWidth === "function" ? cell.getWidth() : 1;
         if (w === 0) continue;
-        const ch = (typeof cell.getChars === "function" ? cell.getChars() : "") || " ";
-        for (let i = 0; i < ch.length; i++) {
-          startCol.push(col);
-          endCol.push(col + Math.max(1, w) - 1);
+        const chars = typeof cell.getChars === "function" ? cell.getChars() : "";
+        const ch = chars || " ";
+        if (withCols) {
+          for (let i = 0; i < ch.length; i++) {
+            startCol.push(col);
+            endCol.push(col + Math.max(1, w) - 1);
+          }
         }
         text += ch;
+        if (chars) contentEnd = text.length;
       }
-      text = text.replace(/\s+$/, "");
-      return { text, startCol, endCol };
+      return { text: text.slice(0, contentEnd), startCol, endCol };
     }
     const text = typeof line.translateToString === "function" ? line.translateToString(true) : String(line || "");
     return { text, startCol: null, endCol: null };
   }
   function extractTermLinks(t, bufferLineNumber) {
     const buf = t?.buffer?.active;
-    const line = buf && typeof buf.getLine === "function" ? buf.getLine(bufferLineNumber - 1) : null;
-    if (!line) return undefined;
-    const { text, startCol, endCol } = readTermBufferLine(line);
-    if (!text || !/https?:\/\//i.test(text)) return undefined;
+    const row = bufferLineNumber - 1;
+    if (!buf || typeof buf.getLine !== "function" || !buf.getLine(row)) return undefined;
+    const wraps = termFrameWraps.get(t)?.bufferRows;
+    const isWrapped = (r) => !!(wraps?.has(r) || buf.getLine(r)?.isWrapped);
+    let first = row;
+    while (first > 0 && isWrapped(first) && buf.getLine(first - 1)) first--;
+    let text = "", offset = 0, visible;
+    for (let r = first; ; r++) {
+      const line = buf.getLine(r);
+      if (!line) break;
+      const part = readTermBufferLine(line, r === row);
+      if (r === row) {
+        offset = text.length;
+        visible = part;
+      }
+      text += part.text;
+      if (!isWrapped(r + 1)) break;
+    }
+    if (!visible || !text || !/https?:\/\//i.test(text)) return undefined;
     const links = [];
     TERM_LINK_RE.lastIndex = 0;
     let m;
@@ -43638,14 +43687,16 @@
       const trimmed = trimTermUrlTail(m[0]);
       const parsedUrl = trimmed ? parseSafeExternalUrl(trimmed) : null;
       if (!parsedUrl || isNonUrlLocalHost(parsedUrl.hostname)) continue;
-      const startIdx = m.index;
-      const endIdx = startIdx + trimmed.length;
-      const sx = startCol ? (startCol[startIdx] + 1) : (termDisplayWidth(text.slice(0, startIdx)) + 1);
-      const ex = endCol ? (endCol[endIdx - 1] + 1) : termDisplayWidth(text.slice(0, endIdx));
+      const startIdx = Math.max(0, m.index - offset);
+      const endIdx = Math.min(visible.text.length, m.index + trimmed.length - offset);
+      if (endIdx <= startIdx) continue;
+      const sx = visible.startCol ? visible.startCol[startIdx] + 1 : termDisplayWidth(visible.text.slice(0, startIdx)) + 1;
+      const ex = visible.endCol ? visible.endCol[endIdx - 1] + 1 : termDisplayWidth(visible.text.slice(0, endIdx));
       if (sx < 1 || ex < sx) continue;
       links.push({
         range: { start: { x: sx, y: bufferLineNumber }, end: { x: ex, y: bufferLineNumber } },
         text: trimmed,
+        wrapped: endIdx - startIdx < trimmed.length,
         decorations: { pointerCursor: true, underline: true },
         activate(ev, url) {
           if (ev && typeof ev.button === "number" && ev.button !== 0) return;
@@ -43656,17 +43707,90 @@
     }
     return links.length ? links : undefined;
   }
+  function wrappedTermLinkAt(t, clientX, clientY) {
+    const screen = t.element?.querySelector(".xterm-screen");
+    if (!screen || t.hasSelection?.() || !t.cols || !t.rows) return;
+    const rect = screen.getBoundingClientRect();
+    if (!rect || rect.width <= 0 || rect.height <= 0) return;
+    const x = Math.floor((clientX - rect.left) * t.cols / rect.width) + 1;
+    const y = Math.floor((clientY - rect.top) * t.rows / rect.height);
+    if (x < 1 || x > t.cols || y < 0 || y >= t.rows) return;
+    const links = extractTermLinks(t, t.buffer.active.viewportY + y + 1);
+    return links?.find(({ range, wrapped }) => wrapped && x >= range.start.x && x <= range.end.x);
+  }
+  let closeTermLinkMenu;
+  function showWrappedTermLinkMenu(link, x, y) {
+    const menu = document.createElement("div");
+    closeTermLinkMenu?.();
+    menu.className = "menu term-link-menu";
+    const copy = document.createElement("button");
+    copy.type = "button";
+    copy.textContent = tx("common.copyLink", "复制链接");
+    const dismiss = new AbortController();
+    const close = () => {
+      dismiss.abort();
+      menu.remove();
+      closeTermLinkMenu = null;
+    };
+    closeTermLinkMenu = close;
+    copy.addEventListener("click", () => {
+      copyTermText(link.text);
+      close();
+    });
+    document.addEventListener("pointerdown", (e) => { if (!menu.contains(e.target)) close(); },
+      { capture: true, signal: dismiss.signal });
+    document.addEventListener("keydown", (e) => { if (e.key === "Escape") close(); }, { signal: dismiss.signal });
+    document.addEventListener("wheel", close, { capture: true, passive: true, signal: dismiss.signal });
+    document.addEventListener("scroll", close, { capture: true, passive: true, signal: dismiss.signal });
+    addEventListener("resize", close, { passive: true, signal: dismiss.signal });
+    addEventListener("blur", close, { passive: true, signal: dismiss.signal });
+    menu.appendChild(copy);
+    document.body.appendChild(menu);
+    menu.style.left = Math.max(0, Math.min(x, innerWidth - (menu.offsetWidth || 0))) + "px";
+    menu.style.top = Math.max(0, Math.min(y, innerHeight - (menu.offsetHeight || 0))) + "px";
+  }
+  function bindWrappedTermLinkMenu(t, el) {
+    let hold;
+    const cancelHold = () => { clearTimeout(hold?.timer); hold = null; };
+    el.addEventListener("contextmenu", (e) => {
+      const link = wrappedTermLinkAt(t, e.clientX, e.clientY);
+      if (link) {
+        e.preventDefault();
+        e.stopPropagation();
+        showWrappedTermLinkMenu(link, e.clientX, e.clientY);
+      }
+    }, true);
+    el.addEventListener("touchstart", (e) => {
+      cancelHold();
+      if (e.touches.length !== 1) return;
+      const { clientX: x, clientY: y } = e.touches[0];
+      const link = wrappedTermLinkAt(t, x, y);
+      if (!link) return;
+      hold = { x, y, opened: false, timer: setTimeout(() => {
+        if (wrappedTermLinkAt(t, x, y)?.text !== link.text) return;
+        hold.opened = true;
+        showWrappedTermLinkMenu(link, x, y);
+      }, 500) };
+    }, { passive: true });
+    el.addEventListener("touchmove", (e) => {
+      const touch = e.touches[0];
+      if (hold && !hold.opened && (!touch || Math.hypot(touch.clientX - hold.x, touch.clientY - hold.y) > 10)) cancelHold();
+    }, { capture: true, passive: true });
+    el.addEventListener("touchend", (e) => {
+      if (hold?.opened) e.preventDefault();
+      cancelHold();
+    }, { passive: false });
+    el.addEventListener("touchcancel", cancelHold, { passive: true });
+  }
   function bindTermUX(t, el, { setSelecting, isSelecting, onClearSelection }) {
     t.attachCustomKeyEventHandler?.((e) => {
       const isCopy = isTermCopyShortcut(e);
       const isCtrlShiftC = !!(e && e.ctrlKey && e.shiftKey && !e.metaKey && !e.altKey && typeof e.key === "string" && e.key.toLowerCase() === "c");
       if (isCopy && t.hasSelection?.()) {
         if (e.type === "keydown") {
-          const sel = t.getSelection?.() || "";
-          if (sel) {
+          if (copyTermSelection(t)) {
             e.preventDefault?.();
             e.stopPropagation?.();
-            copyTermSelection(sel);
           }
         }
         return false;
@@ -43679,8 +43803,20 @@
         cb(extractTermLinks(t, bufferLineNumber));
       },
     });
+    if (el) bindWrappedTermLinkMenu(t, el);
+    el?.addEventListener?.("copy", (e) => {
+      if (!e.clipboardData || !t.hasSelection?.()) return;
+      const native = (t.getSelection?.() || "").replace(/\r\n/g, "\n");
+      const text = termSelectionText(t, native);
+      if (text === native) return;
+      e.clipboardData.setData("text/plain", text);
+      e.preventDefault();
+      e.stopPropagation();
+    }, true);
     const startSel = (e) => {
       if (e && typeof e.button === "number" && e.button !== 0) return;
+      if (e?.altKey) termColumnSelections.add(t);
+      else termColumnSelections.delete(t);
       setSelecting(true);
     };
     const endSel = () => {
@@ -43696,7 +43832,10 @@
     addEventListener("mouseup", endSel, { passive: true });
     addEventListener("blur", endSel, { passive: true });
     t.onSelectionChange?.(() => {
-      if (!isSelecting() && !t.hasSelection?.()) onClearSelection();
+      if (!isSelecting() && !t.hasSelection?.()) {
+        termColumnSelections.delete(t);
+        onClearSelection();
+      }
     });
     matchMedia("(prefers-reduced-motion: reduce)")?.addEventListener?.("change", () => {
       t.options.cursorBlink = termCursorBlink();
@@ -43715,10 +43854,7 @@
         ? term
         : null;
     if (!activeTerm) return;
-    const sel = activeTerm.getSelection?.() || "";
-    if (!sel) return;
-    e.preventDefault();
-    copyTermSelection(sel);
+    if (copyTermSelection(activeTerm)) e.preventDefault();
   });
 
   function bindTermScrollUX(t, el) {
@@ -43757,7 +43893,7 @@
         activate(ev, url) {
           if (ev && typeof ev.button === "number" && ev.button !== 0) return;
           if (term?.hasSelection?.()) return;
-          openSafeExternalUrl(url);
+          if (parseSafeExternalUrl(url)) openSafeExternalUrl(url);
         },
       },
     });
@@ -43886,7 +44022,7 @@
     const wantRows = desiredTermRows(el, size.rows, fsChanged);
     const rowsChanged = term.rows !== wantRows;
     if (rowsChanged && !screenWriting && !screenSelecting && !term.hasSelection?.() && prevScreenLines) {
-      const replay = { text: prevScreenLines.join("\n"), cols: size.cols, rows: size.rows };
+      const replay = { text: prevScreenLines.join("\n"), cols: size.cols, rows: size.rows, soft_wraps: termFrameWraps.get(term)?.rows };
       prevScreenLines = null;
       drawScreen(replay, was ? { atBottom: true } : { atBottom: false, termLine: term.buffer?.active?.viewportY || 0 });
     } else if (fsChanged && was) {
@@ -44188,6 +44324,7 @@
     screenCursorOffBottom = !!delta.cursorOffBottom;
 
     const applyScroll = () => {
+      updateTermFrameWraps(term, f.soft_wraps, delta.bufLines - lines.length);
       const buf = term?.buffer?.active;
       if (stick) {
         if (buf && buf.viewportY !== buf.baseY) term.scrollToBottom?.();
@@ -44205,6 +44342,7 @@
 
     const seq = screenSeq;
     screenWriting = true;
+    termFrameWraps.delete(term);
     term.write(delta.out, () => {
       if (seq !== screenSeq) return;
       screenWriting = false;
@@ -64777,6 +64915,7 @@
     wdLastLive = null; wdShowRaw = false;
   }
   function resetWdScreen() {
+    closeTermLinkMenu?.();
     wdScreenSeq++;
     wdScreenWriting = false;
     wdScreenQueuedFrame = null;
@@ -64794,6 +64933,7 @@
     wdSize = { cols: 0, rows: 0 };
     if (wdJumpBtn) wdJumpBtn.hidden = true;
     if (wdTerm) {
+      termFrameWraps.delete(wdTerm);
       wdTerm.reset();
       if (wdScreenEl) { wdScreenEl.scrollTop = 0; wdScreenEl.scrollLeft = 0; }
     }
@@ -64842,7 +64982,7 @@
     const { fsChanged, cellStale } = applyWdTermFontSize(fs);
     const wantRows = desiredWdTermRows(wdScreenEl, wdSize.rows, cellStale, fs);
     if (wdTerm.rows !== wantRows && !wdScreenWriting && !wdScreenSelecting && !wdTerm.hasSelection?.() && wdPrevScreenLines) {
-      const replay = { text: wdPrevScreenLines.join("\n"), cols: wdSize.cols, rows: wdSize.rows };
+      const replay = { text: wdPrevScreenLines.join("\n"), cols: wdSize.cols, rows: wdSize.rows, soft_wraps: termFrameWraps.get(wdTerm)?.rows };
       wdPrevScreenLines = null;
       drawWdScreen(replay, was ? { atBottom: true } : { atBottom: false, termLine: wdTerm.buffer?.active?.viewportY || 0 });
     } else if (fsChanged && was) {
@@ -64867,7 +65007,7 @@
         activate(ev, url) {
           if (ev && typeof ev.button === "number" && ev.button !== 0) return;
           if (wdTerm?.hasSelection?.()) return;
-          openSafeExternalUrl(url);
+          if (parseSafeExternalUrl(url)) openSafeExternalUrl(url);
         },
       },
     });
@@ -64994,6 +65134,7 @@
     wdScreenBufLines = delta.bufLines;
     wdScreenCursorOffBottom = !!delta.cursorOffBottom;
     const applyScroll = () => {
+      updateTermFrameWraps(wdTerm, f.soft_wraps, delta.bufLines - lines.length);
       const buf = wdTerm?.buffer?.active;
       if (stick) {
         if (!buf || buf.viewportY !== buf.baseY) wdTerm.scrollToBottom?.();
@@ -65006,6 +65147,7 @@
     if (delta.kind === "noop" || !delta.out) { applyScroll(); return; }
     const seq = wdScreenSeq;
     wdScreenWriting = true;
+    termFrameWraps.delete(wdTerm);
     wdTerm.write(delta.out, () => {
       if (seq !== wdScreenSeq) return;
       wdScreenWriting = false;
@@ -66818,6 +66960,7 @@
 
     disarmInterrupt("worker");
     disarmInterrupt("worker-more");
+    closeTermLinkMenu?.();
     closeWdMoreMenu({ immediate: true });
     closeWdTopicMenu({ immediate: true });
     if (wdModelEl) wdModelEl._key = "";

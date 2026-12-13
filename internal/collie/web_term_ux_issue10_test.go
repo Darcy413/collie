@@ -65,6 +65,12 @@ class DomNode {
   get children() { return this.childNodes; }
   get firstElementChild() { return this.childNodes[0] || null; }
   get parentElement() { return this.parentNode; }
+  get offsetWidth() { return this._offsetWidth ?? 120; }
+  get offsetHeight() { return this._offsetHeight ?? 44; }
+  contains(node) {
+    for (let cur = node; cur; cur = cur.parentNode) if (cur === this) return true;
+    return false;
+  }
   appendChild(c) { c.parentNode = this; this.childNodes.push(c); return c; }
   append(...cs) { cs.forEach((c) => { if (c && typeof c === "object") this.appendChild(c); }); }
   remove() {
@@ -77,9 +83,13 @@ class DomNode {
   getAttribute(k) { return this._attrs.has(k) ? this._attrs.get(k) : null; }
   hasAttribute(k) { return this._attrs.has(k); }
   removeAttribute(k) { this._attrs.delete(k); }
-  addEventListener(type, fn) {
+  addEventListener(type, fn, opts) {
     if (!this._listeners.has(type)) this._listeners.set(type, []);
-    this._listeners.get(type).push(fn);
+    const arr = this._listeners.get(type);
+    arr.push(fn);
+    if (opts && typeof opts === "object" && opts.signal) {
+      opts.signal.addEventListener("abort", () => this.removeEventListener(type, fn), { once: true });
+    }
   }
   removeEventListener(type, fn) {
     const arr = this._listeners.get(type);
@@ -89,11 +99,12 @@ class DomNode {
   }
   dispatch(type, ev = {}) {
     const e = { type, target: this, currentTarget: this, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; }, stopPropagation() { this._stopped = true; }, ...ev };
-    for (const fn of (this._listeners.get(type) || [])) fn(e);
+    for (const fn of [...(this._listeners.get(type) || [])]) fn(e);
     return e;
   }
   querySelector(sel) {
     if (sel === ".xterm-viewport") return this._vp || null;
+    if (sel === ".xterm-screen") return this._screen || null;
     if (!this._qs) this._qs = {};
     if (!this._qs[sel]) this._qs[sel] = new DomNode(sel.includes("input") ? "INPUT" : "DIV");
     return this._qs[sel];
@@ -145,11 +156,22 @@ const doc = {
   getElementById: (id) => getEl("#" + id),
   querySelector: (sel) => (sel === "dialog[open]" ? null : getEl(sel)),
   querySelectorAll: () => [],
-  addEventListener: (type, fn) => {
+  addEventListener: (type, fn, opts) => {
     if (!docListeners.has(type)) docListeners.set(type, []);
     docListeners.get(type).push(fn);
+    if (opts && typeof opts === "object" && opts.signal) {
+      opts.signal.addEventListener("abort", () => {
+        const arr = docListeners.get(type);
+        const i = arr ? arr.indexOf(fn) : -1;
+        if (i >= 0) arr.splice(i, 1);
+      }, { once: true });
+    }
   },
-  removeEventListener: () => {},
+  removeEventListener: (type, fn) => {
+    const arr = docListeners.get(type);
+    const i = arr ? arr.indexOf(fn) : -1;
+    if (i >= 0) arr.splice(i, 1);
+  },
   execCommand: (cmd) => {
     if (cmd !== "copy" || !execCopyEnabled) return false;
     const ta = body.childNodes.find((n) => n.tagName === "TEXTAREA");
@@ -158,8 +180,8 @@ const doc = {
     return true;
   },
   dispatchDoc(type, ev = {}) {
-    const e = { type, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; }, stopPropagation() { this._stopped = true; }, ...ev };
-    for (const fn of (docListeners.get(type) || [])) fn(e);
+    const e = { type, target: body, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; }, stopPropagation() { this._stopped = true; }, ...ev };
+    for (const fn of [...(docListeners.get(type) || [])]) fn(e);
     return e;
   },
 };
@@ -181,7 +203,10 @@ function makeBufferLine(text, cols = 120) {
   return {
     length: cells.length,
     getCell: (i) => cells[i] || null,
-    translateToString: () => text,
+    translateToString: (trim, start = 0, end = cells.length) => {
+      const value = cells.slice(start, end).map((cell) => cell.getChars() || (cell.getWidth() ? " " : "")).join("");
+      return trim ? value.trimEnd() : value;
+    },
   };
 }
 
@@ -222,12 +247,23 @@ class MockTerminal {
     const vp = new DomNode("DIV");
     el._vp = vp;
     el.appendChild(vp);
+    const root = new DomNode("DIV");
+    root.classList.add("xterm");
+    const scr = new DomNode("DIV");
+    scr.clientWidth = this.cols * 8;
+    scr.clientHeight = this.rows * 18;
+    root._screen = scr;
+    root.appendChild(scr);
+    el.appendChild(root);
+    this.element = root;
+    this._screenEl = scr;
   }
   onData(cb) { this._onDataCbs.push(cb); }
   onScroll() {}
   onSelectionChange(cb) { this._onSelCbs.push(cb); }
   hasSelection() { return this._selectionText.length > 0; }
   getSelection() { return this._selectionText; }
+  getSelectionPosition() { return this.selectionPosition; }
   setSelectionText(txt) {
     this._selectionText = String(txt || "");
     for (const cb of this._onSelCbs) cb();
@@ -251,9 +287,27 @@ let clipboardShouldFail = false;
 const openedWins = [];
 let openReturnsNull = false;
 
+let fakeTimers = null;
+let fakeTimerSeq = 1;
+function vmSetTimeout(fn, ms) {
+  if (fakeTimers) {
+    const id = fakeTimerSeq++;
+    fakeTimers.set(id, { fn, ms });
+    return id;
+  }
+  return setTimeout(fn, ms);
+}
+function vmClearTimeout(id) {
+  if (fakeTimers) {
+    fakeTimers.delete(id);
+    return;
+  }
+  clearTimeout(id);
+}
+
 const storage = new Map();
 const ctx = vm.createContext({
-  console, setTimeout, clearTimeout, setInterval: () => 0, clearInterval() {}, queueMicrotask,
+  console, setTimeout: vmSetTimeout, clearTimeout: vmClearTimeout, setInterval: () => 0, clearInterval() {}, queueMicrotask,
   URL, URLSearchParams, Blob, Uint8Array, TextEncoder, atob, AbortController, Event,
   Map, Set, Date, Math, JSON, RegExp, Array, Object, Promise, Error, Number, String, Boolean,
   Element: DomNode,
@@ -303,14 +357,25 @@ const ctx = vm.createContext({
     }
     return { matches: false, addEventListener() {} };
   },
-  addEventListener(type, fn) {
+  addEventListener(type, fn, opts) {
     if (!winListeners.has(type)) winListeners.set(type, []);
     winListeners.get(type).push(fn);
+    if (opts && typeof opts === "object" && opts.signal) {
+      opts.signal.addEventListener("abort", () => {
+        const arr = winListeners.get(type);
+        const i = arr ? arr.indexOf(fn) : -1;
+        if (i >= 0) arr.splice(i, 1);
+      }, { once: true });
+    }
   },
-  removeEventListener() {},
+  removeEventListener(type, fn) {
+    const arr = winListeners.get(type);
+    const i = arr ? arr.indexOf(fn) : -1;
+    if (i >= 0) arr.splice(i, 1);
+  },
   dispatchEvent() {},
   dispatchWin(type, ev = {}) {
-    for (const fn of (winListeners.get(type) || [])) fn({ type, ...ev });
+    for (const fn of [...(winListeners.get(type) || [])]) fn({ type, ...ev });
   },
   focus() {},
   getSelection: () => ({ toString: () => "" }),
@@ -345,6 +410,9 @@ const hook = [
   "    ensureWdTerm: (c, r) => ensureWdTerm(c, r),",
   "    drawScreen: (f, r) => drawScreen(f, r),",
   "    drawWdScreen: (f, r) => drawWdScreen(f, r),",
+  "    resetScreen: () => resetScreen(),",
+  "    resetWdScreen: () => resetWdScreen(),",
+  "    wrappedTermLinkAt: (t, x, y) => wrappedTermLinkAt(t, x, y),",
   "    computeScreenDelta: (...a) => computeScreenDelta(...a),",
   "    trimTermUrlTail: (u) => trimTermUrlTail(u),",
   "    openSafeExternalUrl: (u) => openSafeExternalUrl(u),",
@@ -550,14 +618,229 @@ vm.runInContext(appSrc.replace(marker, hook + "\n" + marker), ctx);
     assert.equal(openedWins[beforeOpen].target, "_blank");
     assert.equal(openedWins[beforeOpen].features, "noopener,noreferrer");
     assert.equal(openedWins[beforeOpen].win.opener, null);
+    // OSC 8 links may have a different display label. Open only explicit HTTP(S) targets.
+    const oscTarget = "https://links.example.invalid/oauth?state=synthetic";
+    tObj.options.linkHandler.activate({ button: 0 }, oscTarget);
+    assert.equal(openedWins.at(-1).url, oscTarget);
+    for (const badOsc of ["javascript:alert(1)", "file:///etc/passwd", "data:text/html,hi", "vscode://file/tmp/a"]) {
+      tObj.options.linkHandler.activate({ button: 0 }, badOsc);
+    }
+    assert.equal(openedWins.length, beforeOpen + 2, label + " rejects non-HTTP(S) OSC 8 targets");
 
     // Click during active selection or right-click does NOT open link
     tObj.setSelectionText("https://example.com");
     links1[0].activate({ button: 0 }, links1[0].text);
-    assert.equal(openedWins.length, beforeOpen + 1, label + " suppresses link open when selection active");
+    assert.equal(openedWins.length, beforeOpen + 2, label + " suppresses link open when selection active");
     tObj.setSelectionText("");
     links1[0].activate({ button: 2 }, links1[0].text);
-    assert.equal(openedWins.length, beforeOpen + 1, label + " ignores non-left button link click");
+    assert.equal(openedWins.length, beforeOpen + 2, label + " ignores non-left button link click");
+  }
+
+  // Both panes receive physical rows plus the logical breaks from the SSE frame.
+  const wrappedRows = [
+    "  https://login.example.invalid/oauth?",
+    "client_id=synthetic&scope=openid",
+    "&state=synthetic",
+    "https://example.invalid/hard",
+    "  &state=separate",
+  ];
+  const wrappedUrl = wrappedRows.slice(0, 3).join("").trimStart();
+  const wrappedFrame = { text: wrappedRows.join("\n"), cols: 42, rows: 32, soft_wraps: [1, 2] };
+  for (const [tObj, draw] of [[mainTerm, T.drawScreen], [wdTerm, T.drawWdScreen]]) {
+    draw(wrappedFrame, { atBottom: true });
+    tObj.setBufferLines(wrappedRows);
+    const rowLinks = (row) => {
+      let result;
+      tObj._linkProviders[0].provideLinks(row, (links) => { result = links; });
+      return result;
+    };
+    assert.equal(rowLinks(1)[0].range.start.x, 3, "prompt indentation is outside the link");
+    for (const row of [1, 2, 3]) {
+      const [link] = rowLinks(row);
+      assert.equal(link.text, wrappedUrl);
+      assert.equal(link.range.start.y, row);
+      assert.equal(link.range.end.y, row);
+      link.activate({ button: 0 }, link.text);
+      assert.equal(openedWins.at(-1).url, wrappedUrl);
+    }
+    assert.equal(rowLinks(4)[0].text, wrappedRows[3]);
+    assert.equal(rowLinks(5), undefined, "a hard line break must not extend a URL");
+
+    const copy = async (native, start, end) => {
+      tObj.selectionPosition = { start, end };
+      tObj.setSelectionText(native);
+      tObj._keyHandler({ type: "keydown", key: "c", ctrlKey: true });
+      await new Promise((r) => queueMicrotask(r));
+      return clipboardWritten;
+    };
+    assert.equal(await copy(wrappedRows.slice(0, 3).join("\n").trimStart(),
+      { x: 2, y: 0 }, { x: wrappedRows[2].length, y: 2 }), wrappedUrl);
+    assert.equal(await copy(wrappedRows.slice(3).join("\n"),
+      { x: 0, y: 3 }, { x: wrappedRows[4].length, y: 4 }), wrappedRows.slice(3).join("\n"));
+    tObj.setSelectionText("");
+    tObj.selectionPosition = undefined;
+
+    draw({ ...wrappedFrame, soft_wraps: [] }, { atBottom: true });
+    assert.equal(rowLinks(2), undefined, "changed logical breaks apply even when physical text is unchanged");
+  }
+
+  // ── 4) Wrapped-link context menu, touch-hold, zero-rect guard, copy event, Alt column selection, and scrollback offset ──
+  const findTermLinkMenu = () => body.childNodes.find((n) => String(n.className || "").includes("term-link-menu"));
+  for (const [label, tObj, el, draw, resetFn] of [
+    ["main #screen", mainTerm, getEl("#screen"), T.drawScreen, T.resetScreen],
+    ["drawer #wd-screen", wdTerm, getEl("#wd-screen"), T.drawWdScreen, T.resetWdScreen],
+  ]) {
+    draw(wrappedFrame, { atBottom: true });
+    tObj.setBufferLines(wrappedRows);
+    tObj.buffer.active.viewportY = 0;
+    tObj._screenEl.clientWidth = tObj.cols * 8;
+    tObj._screenEl.clientHeight = tObj.rows * 18;
+    const hitX = 5 * 8 + 2; // col 6 -> inside wrapped URL on row 0/1
+    const hitY = 1 * 18 + 4; // row 1 -> second wrapped segment
+
+    // Zero-size rect must NOT produce NaN hit or open menu
+    tObj._screenEl.clientWidth = 0;
+    assert.equal(T.wrappedTermLinkAt(tObj, hitX, hitY), undefined, label + " guards rect.width === 0");
+    tObj._screenEl.clientWidth = tObj.cols * 8;
+    tObj._screenEl.clientHeight = 0;
+    assert.equal(T.wrappedTermLinkAt(tObj, hitX, hitY), undefined, label + " guards rect.height === 0");
+    tObj._screenEl.clientHeight = tObj.rows * 18;
+
+    // Right-click on unwrapped link (row 3) must NOT open term-link-menu
+    const hardCtxEv = el.dispatch("contextmenu", { clientX: 5 * 8 + 2, clientY: 3 * 18 + 4 });
+    assert.equal(hardCtxEv.defaultPrevented, false, label + " ignores contextmenu on unwrapped link");
+    assert.equal(findTermLinkMenu(), undefined, label + " does not open menu for unwrapped link");
+
+    // Right-click on wrapped segment opens menu; clicking button copies full URL and closes menu
+    const ctxEv = el.dispatch("contextmenu", { clientX: hitX, clientY: hitY });
+    assert.equal(ctxEv.defaultPrevented, true, label + " contextmenu intercepts wrapped link");
+    const menu = findTermLinkMenu();
+    assert.ok(menu, label + " opens .term-link-menu on wrapped link");
+    clipboardWritten = "";
+    menu.firstElementChild.dispatch("click");
+    await new Promise((r) => queueMicrotask(r));
+    assert.equal(clipboardWritten, wrappedUrl, label + " menu button copies full wrapped URL");
+    assert.equal(findTermLinkMenu(), undefined, label + " menu closes after clicking copy");
+
+    // Auto-dismiss on wheel / scroll / resize / blur / Escape / outside pointerdown / reset
+    for (const [evName, dismissFn] of [
+      ["wheel", () => doc.dispatchDoc("wheel")],
+      ["scroll", () => doc.dispatchDoc("scroll")],
+      ["resize", () => ctx.dispatchWin("resize")],
+      ["blur", () => ctx.dispatchWin("blur")],
+      ["Escape", () => doc.dispatchDoc("keydown", { key: "Escape" })],
+      ["outside pointerdown", () => doc.dispatchDoc("pointerdown", { target: body })],
+      ["reset", () => resetFn()],
+    ]) {
+      draw(wrappedFrame, { atBottom: true });
+      tObj.setBufferLines(wrappedRows);
+      el.dispatch("contextmenu", { clientX: hitX, clientY: hitY });
+      assert.ok(findTermLinkMenu(), label + " opens menu before " + evName);
+      dismissFn();
+      assert.equal(findTermLinkMenu(), undefined, label + " dismisses menu on " + evName);
+    }
+
+    // Re-draw after resetFn for touch-hold, native copy, Alt column selection, and offset tests
+    draw(wrappedFrame, { atBottom: true });
+    tObj.setBufferLines(wrappedRows);
+
+    // Touch long-press opens menu after 500ms and suppresses touchend synthetic click; >10px move cancels hold
+    fakeTimers = new Map();
+    el.dispatch("touchstart", { touches: [{ clientX: hitX, clientY: hitY }] });
+    assert.equal(fakeTimers.size, 1, label + " touchstart schedules hold timer");
+    el.dispatch("touchmove", { touches: [{ clientX: hitX + 20, clientY: hitY }] });
+    assert.equal(fakeTimers.size, 0, label + " touchmove >10px cancels hold timer");
+    assert.equal(findTermLinkMenu(), undefined);
+
+    el.dispatch("touchstart", { touches: [{ clientX: hitX, clientY: hitY }] });
+    assert.equal(fakeTimers.size, 1);
+    const [entry] = fakeTimers.values();
+    assert.equal(entry.ms, 500);
+    entry.fn();
+    assert.ok(findTermLinkMenu(), label + " 500ms touch hold opens menu");
+    const touchEndEv = el.dispatch("touchend", { touches: [] });
+    assert.equal(touchEndEv.defaultPrevented, true, label + " touchend prevents default after hold opened menu");
+    doc.dispatchDoc("keydown", { key: "Escape" });
+    assert.equal(findTermLinkMenu(), undefined);
+    fakeTimers = null;
+
+    // Native DOM copy event rewrites clipboardData for wrapped selection and ignores hard breaks
+    const wrappedSel = wrappedRows.slice(0, 3).join("\n").trimStart();
+    tObj.selectionPosition = { start: { x: 2, y: 0 }, end: { x: wrappedRows[2].length, y: 2 } };
+    tObj.setSelectionText(wrappedSel);
+    let copiedMime = "", copiedData = "";
+    const copyEv = el.dispatch("copy", {
+      clipboardData: { setData(mime, val) { copiedMime = mime; copiedData = val; } },
+    });
+    assert.equal(copyEv.defaultPrevented, true, label + " native copy event intercepts wrapped selection");
+    assert.equal(copiedMime, "text/plain");
+    assert.equal(copiedData, wrappedUrl, label + " native copy event joins wrapped URL");
+
+    const hardSel = wrappedRows.slice(3).join("\n");
+    tObj.selectionPosition = { start: { x: 0, y: 3 }, end: { x: wrappedRows[4].length, y: 4 } };
+    tObj.setSelectionText(hardSel);
+    copiedData = "";
+    const hardCopyEv = el.dispatch("copy", {
+      clipboardData: { setData(mime, val) { copiedData = val; } },
+    });
+    assert.equal(hardCopyEv.defaultPrevented, false, label + " native copy leaves hard break untouched");
+    assert.equal(copiedData, "");
+
+    // Alt rectangular/column selection must NOT join wrapped rows on Ctrl+C or native copy
+    el.dispatch("mousedown", { button: 0, altKey: true });
+    tObj.selectionPosition = { start: { x: 2, y: 0 }, end: { x: wrappedRows[2].length, y: 2 } };
+    tObj.setSelectionText(wrappedSel);
+    ctx.dispatchWin("mouseup");
+    await new Promise((r) => queueMicrotask(r));
+    clipboardWritten = "";
+    tObj._keyHandler({ type: "keydown", key: "c", ctrlKey: true });
+    await new Promise((r) => queueMicrotask(r));
+    assert.equal(clipboardWritten, wrappedSel, label + " Alt column Ctrl+C preserves raw newlines");
+    copiedData = "";
+    const altCopyEv = el.dispatch("copy", {
+      clipboardData: { setData(mime, val) { copiedData = val; } },
+    });
+    assert.equal(altCopyEv.defaultPrevented, false, label + " Alt column native copy preserves raw selection");
+    assert.equal(copiedData, "");
+    tObj.setSelectionText("");
+    tObj.selectionPosition = undefined;
+
+    // Non-zero scrollback offset (offset > 0 via sliding append when N > visRows) maps soft_wraps to shifted buffer rows
+    resetFn();
+    const baseLines = Array.from({ length: 40 }, (_, i) => "older-line-" + i);
+    draw({ text: baseLines.join("\n"), cols: 42, rows: 10 }, { atBottom: true });
+    const shiftedFrameLines = [...baseLines.slice(3), ...wrappedRows.slice(0, 3)]; // N=40 > visRows, overlap=37, append 3 -> bufLines=43, offset=3
+    draw({ text: shiftedFrameLines.join("\n"), cols: 42, rows: 10, soft_wraps: [38, 39] }, { atBottom: true });
+    const fullBufferLines = [...baseLines.slice(0, 3), ...shiftedFrameLines]; // length 43; wrapped URL at buffer rows 40,41,42
+    tObj.setBufferLines(fullBufferLines);
+    const vpY = Math.max(1, fullBufferLines.length - tObj.rows);
+    tObj.buffer.active.baseY = vpY;
+    tObj.buffer.active.viewportY = vpY;
+    tObj._screenEl.clientWidth = tObj.cols * 8;
+    tObj._screenEl.clientHeight = tObj.rows * 18;
+    const offsetLinks = (bufRow1Based) => {
+      let res;
+      tObj._linkProviders[0].provideLinks(bufRow1Based, (l) => { res = l; });
+      return res;
+    };
+    for (const row1 of [41, 42, 43]) {
+      const [lnk] = offsetLinks(row1);
+      assert.equal(lnk.text, wrappedUrl, label + " offset>0 provideLinks row " + row1);
+      assert.equal(lnk.wrapped, true);
+    }
+    // Viewport row corresponding to buffer row 41 (1-based line 42, middle wrapped segment)
+    const hitOffset = T.wrappedTermLinkAt(tObj, 5 * 8 + 2, (41 - vpY) * 18 + 4);
+    assert.ok(hitOffset && hitOffset.text === wrappedUrl, label + " offset>0 wrappedTermLinkAt hits shifted viewport row");
+    tObj.selectionPosition = { start: { x: 2, y: 40 }, end: { x: wrappedRows[2].length, y: 42 } };
+    tObj.setSelectionText(wrappedSel);
+    copiedData = "";
+    const offsetCopyEv = el.dispatch("copy", {
+      clipboardData: { setData(mime, val) { copiedData = val; } },
+    });
+    assert.equal(offsetCopyEv.defaultPrevented, true, label + " offset>0 copy joins shifted wrapped rows");
+    assert.equal(copiedData, wrappedUrl);
+    tObj.setSelectionText("");
+    tObj.selectionPosition = undefined;
   }
 
   // Direct defense-in-depth check on openSafeExternalUrl
