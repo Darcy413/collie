@@ -746,6 +746,8 @@ func (f *FeishuAdapter) extractMessageContentPartsWithSender(ctx context.Context
 			return "[飞书 merge_forward 消息]", nil, err
 		}
 		return text, paths, nil
+	case "audio", "media", "sticker":
+		return feishuSimpleMediaPlaceholder(msgType), nil, nil
 	default:
 		if msgType == "" {
 			return "", nil, nil

@@ -156,6 +156,19 @@ func (f *FeishuAdapter) resolveGroupContextSender(ctx context.Context, client *l
 	return maskIdentifier(id)
 }
 
+func feishuSimpleMediaPlaceholder(msgType string) string {
+	switch msgType {
+	case "audio":
+		return "[语音]"
+	case "media":
+		return "[视频]"
+	case "sticker":
+		return "[表情]"
+	default:
+		return ""
+	}
+}
+
 func (f *FeishuAdapter) extractGroupContextBody(item *larkim.Message) string {
 	if item == nil || (item.Deleted != nil && *item.Deleted) {
 		return ""
@@ -216,12 +229,8 @@ func (f *FeishuAdapter) extractGroupContextBody(item *larkim.Message) string {
 			return fmt.Sprintf("[飞书文件：%s]", name)
 		}
 		return "[飞书文件]"
-	case "audio":
-		return "[语音]"
-	case "media":
-		return "[视频]"
-	case "sticker":
-		return "[表情]"
+	case "audio", "media", "sticker":
+		return feishuSimpleMediaPlaceholder(msgType)
 	case "merge_forward":
 		return "[合并转发消息]"
 	default:
@@ -1023,6 +1032,9 @@ func (f *FeishuAdapter) renderMergeForwardChildren(st *feishuMergeForwardState, 
 				}
 			}
 
+		case "audio", "media", "sticker":
+			lines = appendFormattedSenderLines(lines, indent, sender, feishuSimpleMediaPlaceholder(childType))
+
 		case "merge_forward":
 			if childID != "" && st.visited[childID] {
 				lines = appendFormattedSenderLines(lines, indent, sender, "[循环引用合并转发已跳过]")
@@ -1325,6 +1337,8 @@ func (f *FeishuAdapter) buildQuotedParentFromItems(totalCtx context.Context, cli
 				q.savedFiles++
 			}
 		}
+	case "audio", "media", "sticker":
+		q.text = feishuSimpleMediaPlaceholder(parentType)
 	default:
 		if parentType != "" {
 			q.text = fmt.Sprintf("[飞书 %s 消息]", parentType)

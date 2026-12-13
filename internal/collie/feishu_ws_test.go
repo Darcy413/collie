@@ -2994,6 +2994,193 @@ func TestFeishuMergeForwardResourceFallbackFilesAndSenderMapping(t *testing.T) {
 	}
 }
 
+func TestFeishuNonTextMediaPlaceholders(t *testing.T) {
+	t.Parallel()
+	_, sp, fa, ff, sink := setupFeishuTestHarness(t)
+	sp.integrations.humanBurst = 30
+	ctx := context.Background()
+
+	ff.mu.Lock()
+	ff.messages["om_mf_media"] = fakeFeishuMessage{
+		Items: []map[string]any{
+			{
+				"message_id":  "om_mf_media",
+				"msg_type":    "merge_forward",
+				"create_time": "1732622000000",
+				"body":        map[string]any{"content": "Merged and Forwarded Message"},
+			},
+			{
+				"message_id":       "om_mf_sticker",
+				"upper_message_id": "om_mf_media",
+				"msg_type":         "sticker",
+				"create_time":      "1732622001000",
+				"sender":           map[string]any{"sender_name": "Alice", "sender_type": "user"},
+				"body":             map[string]any{"content": `{"file_key":"file_sticker_1"}`},
+			},
+			{
+				"message_id":       "om_mf_audio",
+				"upper_message_id": "om_mf_media",
+				"msg_type":         "audio",
+				"create_time":      "1732622002000",
+				"sender":           map[string]any{"sender_name": "Bob", "sender_type": "user"},
+				"body":             map[string]any{"content": `{"file_key":"file_audio_1","duration":3000}`},
+			},
+			{
+				"message_id":       "om_mf_video",
+				"upper_message_id": "om_mf_media",
+				"msg_type":         "media",
+				"create_time":      "1732622003000",
+				"sender":           map[string]any{"sender_name": "Charlie", "sender_type": "user"},
+				"body":             map[string]any{"content": `{"file_key":"file_media_1","image_key":"img_thumb_1"}`},
+			},
+			{
+				"message_id":       "om_mf_unknown",
+				"upper_message_id": "om_mf_media",
+				"msg_type":         "location",
+				"create_time":      "1732622004000",
+				"sender":           map[string]any{"sender_name": "Dave", "sender_type": "user"},
+				"body":             map[string]any{"content": `{}`},
+			},
+		},
+	}
+	ff.messages["om_parent_sticker"] = fakeFeishuMessage{
+		Items: []map[string]any{{
+			"message_id":  "om_parent_sticker",
+			"msg_type":    "sticker",
+			"create_time": "1732622010000",
+			"body":        map[string]any{"content": `{"file_key":"file_sticker_parent"}`},
+		}},
+	}
+	ff.messages["om_parent_audio"] = fakeFeishuMessage{
+		Items: []map[string]any{{
+			"message_id":  "om_parent_audio",
+			"msg_type":    "audio",
+			"create_time": "1732622011000",
+			"body":        map[string]any{"content": `{"file_key":"file_audio_parent"}`},
+		}},
+	}
+	ff.messages["om_parent_media"] = fakeFeishuMessage{
+		Items: []map[string]any{{
+			"message_id":  "om_parent_media",
+			"msg_type":    "media",
+			"create_time": "1732622012000",
+			"body":        map[string]any{"content": `{"file_key":"file_media_parent"}`},
+		}},
+	}
+	ff.mu.Unlock()
+
+	sendEvent := func(evID, msgID, parentID, msgType, content string) string {
+		t.Helper()
+		ev := &larkim.P2MessageReceiveV1{
+			EventV2Base: &larkevent.EventV2Base{Header: &larkevent.EventHeader{EventID: evID}},
+			Event: &larkim.P2MessageReceiveV1Data{
+				Sender: &larkim.EventSender{
+					SenderType: strPtr("user"),
+					SenderId:   &larkim.UserId{OpenId: strPtr("ou_allowed_owner")},
+				},
+				Message: &larkim.EventMessage{
+					MessageId:   strPtr(msgID),
+					ParentId:    strPtr(parentID),
+					ChatId:      strPtr("oc_media_placeholder_chat"),
+					ChatType:    strPtr("p2p"),
+					MessageType: strPtr(msgType),
+					Content:     strPtr(content),
+				},
+			},
+		}
+		sp.mu.Lock()
+		before := len(sp.st.Entries)
+		sp.mu.Unlock()
+		if err := fa.handleMessageReceive(ctx, ev, sink); err != nil {
+			t.Fatalf("handleMessageReceive(%s): %v", evID, err)
+		}
+		sp.mu.Lock()
+		defer sp.mu.Unlock()
+		if len(sp.st.Entries) != before+1 {
+			t.Fatalf("%s: expected 1 new entry (before=%d, after=%d)", evID, before, len(sp.st.Entries))
+		}
+		return sp.st.Entries[len(sp.st.Entries)-1].Text
+	}
+
+	// 1) merge_forward children: sticker/audio/media use unified Chinese placeholders; unknown keeps generic fallback.
+	gotMF := sendEvent("evt_ph_mf", "om_mf_media", "", "merge_forward", "Merged and Forwarded Message")
+	for _, want := range []string{
+		"[合并转发]",
+		"Alice：[表情]",
+		"Bob：[语音]",
+		"Charlie：[视频]",
+		"Dave：[飞书 location 消息]",
+	} {
+		if !strings.Contains(gotMF, want) {
+			t.Fatalf("merge_forward media placeholders missing %q:\n%s", want, gotMF)
+		}
+	}
+	for _, bad := range []string{"[飞书 sticker 消息]", "[飞书 audio 消息]", "[飞书 media 消息]", "\n\n附件：\n"} {
+		if strings.Contains(gotMF, bad) {
+			t.Fatalf("merge_forward media placeholders must not contain %q:\n%s", bad, gotMF)
+		}
+	}
+
+	// 2) Direct inbound messages.
+	for _, tc := range []struct {
+		evID    string
+		msgID   string
+		msgType string
+		content string
+		want    string
+	}{
+		{"evt_ph_sticker", "om_dir_sticker", "sticker", `{"file_key":"file_sticker_direct"}`, "[表情]"},
+		{"evt_ph_audio", "om_dir_audio", "audio", `{"file_key":"file_audio_direct","duration":2000}`, "[语音]"},
+		{"evt_ph_media", "om_dir_media", "media", `{"file_key":"file_media_direct","image_key":"img_thumb_direct"}`, "[视频]"},
+		{"evt_ph_unknown", "om_dir_location", "location", `{}`, "[飞书 location 消息]"},
+	} {
+		if got := sendEvent(tc.evID, tc.msgID, "", tc.msgType, tc.content); got != tc.want {
+			t.Fatalf("direct inbound %s = %q, want %q", tc.msgType, got, tc.want)
+		}
+	}
+
+	// 3) Quoted parent messages.
+	for _, tc := range []struct {
+		evID     string
+		msgID    string
+		parentID string
+		content  string
+		want     string
+	}{
+		{"evt_ph_q_sticker", "om_q_sticker", "om_parent_sticker", `{"text":"笑死"}`, "[引用消息]\n> [表情]\n\n笑死"},
+		{"evt_ph_q_audio", "om_q_audio", "om_parent_audio", `{"text":"帮听一下"}`, "[引用消息]\n> [语音]\n\n帮听一下"},
+		{"evt_ph_q_media", "om_q_media", "om_parent_media", `{"text":"看看这段"}`, "[引用消息]\n> [视频]\n\n看看这段"},
+	} {
+		if got := sendEvent(tc.evID, tc.msgID, tc.parentID, "text", tc.content); got != tc.want {
+			t.Fatalf("quoted parent %s = %q, want %q", tc.parentID, got, tc.want)
+		}
+	}
+
+	// 4) Group context parity check.
+	for _, tc := range []struct {
+		msgType string
+		want    string
+	}{
+		{"sticker", "[表情]"},
+		{"audio", "[语音]"},
+		{"media", "[视频]"},
+	} {
+		got := fa.extractGroupContextBody(&larkim.Message{MsgType: strPtr(tc.msgType)})
+		if got != tc.want {
+			t.Fatalf("extractGroupContextBody(%s) = %q, want %q", tc.msgType, got, tc.want)
+		}
+	}
+
+	// 5) Strictly zero resource/image download calls for sticker/audio/media.
+	ff.mu.Lock()
+	defer ff.mu.Unlock()
+	for _, c := range ff.calls {
+		if strings.Contains(c.Path, "/resources/") || strings.Contains(c.Path, "/images/") {
+			t.Fatalf("sticker/audio/media placeholders must never trigger media downloads, got %s %s", c.Method, c.Path)
+		}
+	}
+}
+
 func TestFeishuQuotedLocalImageUsesNativeReplyWithoutDuplication(t *testing.T) {
 	t.Parallel()
 	_, sp, fa, ff, sink := setupFeishuTestHarness(t)
