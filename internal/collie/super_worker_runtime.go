@@ -783,8 +783,8 @@ func (sp *Super) workerSettled(ctx context.Context, fin tickFinishedWorker) {
 		return
 	}
 	errInfo := sp.detectWorkerAPIError(ctx, &snapshot, summary)
-	if errInfo.Message == "" && !errorOnly && !hasBg && sp.s != nil && sp.s.herdr != nil {
-		hasBg = sp.s.herdr.paneHasLocalWork(ctx, snapshot.PaneID, snapshot.Kind)
+	if errInfo.Message == "" && !errorOnly && !hasBg {
+		hasBg = sp.s.paneHasLocalWork(ctx, snapshot.PaneID, snapshot.Kind)
 	}
 	screenToolAfter := false
 	if hasDetectScreen && !hasTranscript && !checkedReportAt.IsZero() {
