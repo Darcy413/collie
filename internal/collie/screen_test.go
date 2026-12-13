@@ -375,6 +375,7 @@ func TestTrimScreenBlankTail(t *testing.T) {
 func TestStreamPaneScreenRecentANSI(t *testing.T) {
 	t.Parallel()
 	var reads atomic.Int32
+	var unwrappedReads atomic.Int32
 	var gotSource, gotFormat string
 	var gotLines int
 	var gotStrip bool
@@ -411,6 +412,7 @@ func TestStreamPaneScreenRecentANSI(t *testing.T) {
 							}
 						case "pane.read":
 							if req.Params["source"] == "recent_unwrapped" {
+								unwrappedReads.Add(1)
 								logical := "firstsecond"
 								if reads.Load() >= 3 {
 									logical = "first\r\nsecond\r\nthird"
@@ -509,6 +511,9 @@ func TestStreamPaneScreenRecentANSI(t *testing.T) {
 	if gotSource != "recent" || gotFormat != "ansi" || gotLines != screenLines || gotStrip {
 		t.Fatalf("pane.read params: source=%q format=%q lines=%d strip_ansi=%v", gotSource, gotFormat, gotLines, gotStrip)
 	}
+	if got := unwrappedReads.Load(); got != 2 {
+		t.Fatalf("recent_unwrapped reads = %d, want 2 (idle poll #2 must not re-fetch)", got)
+	}
 	if len(events) != 3 || events[0].event != "frame" || events[1].event != "frame" || events[2].event != "gone" {
 		t.Fatalf("events = %+v, want [frame, frame, gone] (unchanged read #2 must be deduplicated)", events)
 	}
@@ -557,6 +562,51 @@ func TestScreenSoftWraps(t *testing.T) {
 			physical: "https://example/a\r\nb\r\noriginal",
 			logical:  "https://example/ab\r\nupdated",
 		},
+		{
+			name:     "truncated window with extra leading logical lines",
+			physical: "https://example.com/\r\npath/one\r\nplain\r\nhttps://two.example/\r\npart-a\r\npart-b",
+			logical:  "scrolled off 1\r\nscrolled off 2\r\nhttps://example.com/path/one\r\nplain\r\nhttps://two.example/part-apart-b",
+			want:     []int{1, 4, 5},
+		},
+		{
+			name:     "truncated window starting mid-wrap on row 0",
+			physical: "oauth?client_id=abc&\r\nscope=openid&state=xyz\r\ndone",
+			logical:  "older\r\nhttps://login.example.com/oauth?client_id=abc&scope=openid&state=xyz\r\ndone",
+			want:     []int{1},
+		},
+		{
+			name:     "truncated single-row tail on row 0 followed by wrapped URL",
+			physical: "tail-of-scrolled-line\r\nhttps://example.com/\r\nrest",
+			logical:  "head-of-scrolled-line-tail-of-scrolled-line\r\nhttps://example.com/rest",
+			want:     []int{2},
+		},
+		{
+			name:     "multi-line consecutive wraps across four rows",
+			physical: "https://login.example/\r\naaaa\r\nbbbb\r\ncccc\r\nhard\r\nhttps://x/\r\ny\r\nz",
+			logical:  "https://login.example/aaaabbbbcccc\r\nhard\r\nhttps://x/yz",
+			want:     []int{1, 2, 3, 6, 7},
+		},
+		{
+			name:     "wide CJK characters wrapped completely and mid-wrap truncated",
+			physical: "说明https://example.com/\r\ndocs/中文路径\r\n参数=值\r\n正文结束",
+			logical:  "前置说明https://example.com/docs/中文路径参数=值\r\n正文结束",
+			want:     []int{1, 2},
+		},
+		{
+			name:     "empty physical row inside non-empty logical line rejected",
+			physical: "a\r\n\r\nb",
+			logical:  "ab",
+		},
+		{
+			name:     "mid-screen mismatch rejected",
+			physical: "https://example/a\r\nb\r\nchanged\r\ntail",
+			logical:  "https://example/ab\r\noriginal\r\ntail",
+		},
+		{
+			name:     "logical shorter than physical rejected",
+			physical: "extra\r\nhttps://example/a\r\nb",
+			logical:  "https://example/ab",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := screenSoftWraps(tc.physical, tc.logical); !slices.Equal(got, tc.want) {
@@ -564,4 +614,205 @@ func TestScreenSoftWraps(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestStreamPaneSoftWrapsIdleAndTransientErrors(t *testing.T) {
+	t.Parallel()
+
+	type mockStep struct {
+		recent    map[string]any
+		unwrapped map[string]any
+		unwErr    map[string]any
+	}
+	type framePayload struct {
+		Text      string `json:"text"`
+		Revision  uint64 `json:"revision"`
+		SoftWraps []int  `json:"soft_wraps"`
+	}
+
+	runStream := func(t *testing.T, steps []mockStep) ([]framePayload, int32) {
+		t.Helper()
+		var recentIdx atomic.Int32
+		var unwCount atomic.Int32
+		h := &Herdr{
+			local: &Machine{
+				ID: "", Name: "test", Local: true, Online: true,
+				conn: &herdrConn{dial: func(ctx context.Context) (net.Conn, error) {
+					c1, c2 := net.Pipe()
+					go func() {
+						defer c2.Close()
+						sc := bufio.NewScanner(c2)
+						for sc.Scan() {
+							var req struct {
+								ID     string         `json:"id"`
+								Method string         `json:"method"`
+								Params map[string]any `json:"params"`
+							}
+							if json.Unmarshal(sc.Bytes(), &req) != nil {
+								return
+							}
+							var resp map[string]any
+							switch req.Method {
+							case "pane.layout":
+								resp = map[string]any{
+									"id": req.ID,
+									"result": map[string]any{
+										"layout": map[string]any{
+											"panes": []map[string]any{
+												{"pane_id": "w1:p1", "rect": map[string]any{"width": 80, "height": 24}},
+											},
+										},
+									},
+								}
+							case "pane.read":
+								if req.Params["source"] == "recent_unwrapped" {
+									unwCount.Add(1)
+									idx := int(recentIdx.Load()) - 1
+									if idx >= 0 && idx < len(steps) {
+										st := steps[idx]
+										if st.unwErr != nil {
+											resp = map[string]any{"id": req.ID, "error": st.unwErr}
+										} else {
+											resp = map[string]any{"id": req.ID, "result": map[string]any{"read": st.unwrapped}}
+										}
+									}
+									break
+								}
+								idx := int(recentIdx.Add(1)) - 1
+								if idx < len(steps) {
+									resp = map[string]any{"id": req.ID, "result": map[string]any{"read": steps[idx].recent}}
+								} else {
+									resp = map[string]any{"id": req.ID, "error": map[string]any{"code": "pane_not_found", "message": "closed"}}
+								}
+							}
+							b, _ := json.Marshal(resp)
+							c2.Write(append(b, '\n'))
+						}
+					}()
+					return c1, nil
+				}},
+			},
+			remote: map[string]*Machine{},
+			names:  map[string]string{},
+			named:  map[string]string{},
+			runs:   map[string][2]string{},
+			asks:   map[string]askCheck{},
+		}
+
+		srv := &Server{herdr: h, token: "tok", web: fstest.MapFS{}}
+		ts := httptest.NewServer(srv.Routes())
+		defer ts.Close()
+
+		req, _ := http.NewRequest("GET", ts.URL+"/api/panes/w1:p1/stream?mode=screen", nil)
+		req.Header.Set("Authorization", "Bearer tok")
+		res, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+
+		var frames []framePayload
+		sc := bufio.NewScanner(res.Body)
+		var ev, data string
+		for sc.Scan() {
+			line := sc.Text()
+			if strings.HasPrefix(line, "event: ") {
+				ev = strings.TrimPrefix(line, "event: ")
+			} else if strings.HasPrefix(line, "data: ") {
+				data = strings.TrimPrefix(line, "data: ")
+			} else if line == "" && ev != "" {
+				if ev == "frame" {
+					var f framePayload
+					if err := json.Unmarshal([]byte(data), &f); err != nil {
+						t.Fatalf("unmarshal frame: %v", err)
+					}
+					frames = append(frames, f)
+				}
+				ev, data = "", ""
+			}
+		}
+		return frames, unwCount.Load()
+	}
+
+	t.Run("transient error and revision mismatch keep existing wraps", func(t *testing.T) {
+		t.Parallel()
+		steps := []mockStep{
+			{
+				recent:    map[string]any{"text": "https://a/\r\nb", "revision": 10},
+				unwrapped: map[string]any{"text": "https://a/b", "revision": 10},
+			},
+			// Idle poll at rev 10: must not re-fetch recent_unwrapped.
+			{
+				recent:    map[string]any{"text": "https://a/\r\nb", "revision": 10},
+				unwrapped: map[string]any{"text": "should-not-be-called", "revision": 10},
+			},
+			// Revision bumped with same text, transient RPC error: must NOT emit a wrap-clearing frame.
+			{
+				recent: map[string]any{"text": "https://a/\r\nb", "revision": 11},
+				unwErr: map[string]any{"code": "transient", "message": "busy"},
+			},
+			// Retry at rev 11, revision mismatch: still must NOT clear existing wraps.
+			{
+				recent:    map[string]any{"text": "https://a/\r\nb", "revision": 11},
+				unwrapped: map[string]any{"text": "https://a/\r\nb", "revision": 12},
+			},
+			// Retry at rev 11 succeeds with confirmed hard break: now emit wrap-cleared frame.
+			{
+				recent:    map[string]any{"text": "https://a/\r\nb", "revision": 11},
+				unwrapped: map[string]any{"text": "https://a/\r\nb", "revision": 11},
+			},
+			// Subsequent idle poll at rev 11: no more recent_unwrapped calls.
+			{
+				recent:    map[string]any{"text": "https://a/\r\nb", "revision": 11},
+				unwrapped: map[string]any{"text": "should-not-be-called", "revision": 11},
+			},
+		}
+		frames, unwCalls := runStream(t, steps)
+		if unwCalls != 4 {
+			t.Fatalf("recent_unwrapped calls = %d, want 4 (skipping both idle polls)", unwCalls)
+		}
+		if len(frames) != 2 {
+			t.Fatalf("frames = %+v, want exactly 2 (initial wrap + confirmed clear)", frames)
+		}
+		if !slices.Equal(frames[0].SoftWraps, []int{1}) {
+			t.Fatalf("frame 0 soft_wraps = %v, want [1]", frames[0].SoftWraps)
+		}
+		if len(frames[1].SoftWraps) != 0 {
+			t.Fatalf("frame 1 soft_wraps = %v, want empty", frames[1].SoftWraps)
+		}
+	})
+
+	t.Run("changed text with revision mismatch retries wraps on settled poll", func(t *testing.T) {
+		t.Parallel()
+		steps := []mockStep{
+			// New text arrives, unwrapped revision races ahead -> emit text, mark wraps unknown.
+			{
+				recent:    map[string]any{"text": "https://a/\r\nb", "revision": 1},
+				unwrapped: map[string]any{"text": "https://a/b", "revision": 2},
+			},
+			// Same text & revision now settled -> retry succeeds and pushes soft_wraps.
+			{
+				recent:    map[string]any{"text": "https://a/\r\nb", "revision": 1},
+				unwrapped: map[string]any{"text": "https://a/b", "revision": 1},
+			},
+			// Idle poll -> no extra recent_unwrapped call.
+			{
+				recent:    map[string]any{"text": "https://a/\r\nb", "revision": 1},
+				unwrapped: map[string]any{"text": "should-not-be-called", "revision": 1},
+			},
+		}
+		frames, unwCalls := runStream(t, steps)
+		if unwCalls != 2 {
+			t.Fatalf("recent_unwrapped calls = %d, want 2", unwCalls)
+		}
+		if len(frames) != 2 {
+			t.Fatalf("frames = %+v, want 2", frames)
+		}
+		if len(frames[0].SoftWraps) != 0 {
+			t.Fatalf("frame 0 soft_wraps = %v, want empty on mismatched rev", frames[0].SoftWraps)
+		}
+		if !slices.Equal(frames[1].SoftWraps, []int{1}) {
+			t.Fatalf("frame 1 soft_wraps = %v, want [1] after settled retry", frames[1].SoftWraps)
+		}
+	})
 }

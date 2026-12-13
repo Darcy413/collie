@@ -310,6 +310,7 @@
   }
 
   function resetScreen() {
+    closeTermLinkMenu?.();
     screenSeq++;
     screenWriting = false;
     screenQueuedFrame = null;
@@ -460,23 +461,25 @@
     }
     return url;
   }
-  function readTermBufferLine(line) {
+  function readTermBufferLine(line, withCols = true) {
     if (!line) return { text: "", startCol: null, endCol: null };
     if (typeof line.getCell === "function" && typeof line.length === "number") {
       let text = "";
       let contentEnd = 0;
-      const startCol = [];
-      const endCol = [];
+      const startCol = withCols ? [] : null;
+      const endCol = withCols ? [] : null;
       for (let col = 0; col < line.length; col++) {
         const cell = line.getCell(col);
         if (!cell) break;
         const w = typeof cell.getWidth === "function" ? cell.getWidth() : 1;
         if (w === 0) continue;
-        const chars = cell.getChars();
+        const chars = typeof cell.getChars === "function" ? cell.getChars() : "";
         const ch = chars || " ";
-        for (let i = 0; i < ch.length; i++) {
-          startCol.push(col);
-          endCol.push(col + Math.max(1, w) - 1);
+        if (withCols) {
+          for (let i = 0; i < ch.length; i++) {
+            startCol.push(col);
+            endCol.push(col + Math.max(1, w) - 1);
+          }
         }
         text += ch;
         if (chars) contentEnd = text.length;
@@ -489,14 +492,16 @@
   function extractTermLinks(t, bufferLineNumber) {
     const buf = t?.buffer?.active;
     const row = bufferLineNumber - 1;
-    if (!buf?.getLine?.(row)) return undefined;
+    if (!buf || typeof buf.getLine !== "function" || !buf.getLine(row)) return undefined;
     const wraps = termFrameWraps.get(t)?.bufferRows;
-    const isWrapped = (r) => wraps?.has(r) || buf.getLine(r)?.isWrapped;
+    const isWrapped = (r) => !!(wraps?.has(r) || buf.getLine(r)?.isWrapped);
     let first = row;
-    while (first > 0 && isWrapped(first)) first--;
+    while (first > 0 && isWrapped(first) && buf.getLine(first - 1)) first--;
     let text = "", offset = 0, visible;
     for (let r = first; ; r++) {
-      const part = readTermBufferLine(buf.getLine(r));
+      const line = buf.getLine(r);
+      if (!line) break;
+      const part = readTermBufferLine(line, r === row);
       if (r === row) {
         offset = text.length;
         visible = part;
@@ -504,7 +509,7 @@
       text += part.text;
       if (!isWrapped(r + 1)) break;
     }
-    if (!text || !/https?:\/\//i.test(text)) return undefined;
+    if (!visible || !text || !/https?:\/\//i.test(text)) return undefined;
     const links = [];
     TERM_LINK_RE.lastIndex = 0;
     let m;
@@ -517,6 +522,7 @@
       if (endIdx <= startIdx) continue;
       const sx = visible.startCol ? visible.startCol[startIdx] + 1 : termDisplayWidth(visible.text.slice(0, startIdx)) + 1;
       const ex = visible.endCol ? visible.endCol[endIdx - 1] + 1 : termDisplayWidth(visible.text.slice(0, endIdx));
+      if (sx < 1 || ex < sx) continue;
       links.push({
         range: { start: { x: sx, y: bufferLineNumber }, end: { x: ex, y: bufferLineNumber } },
         text: trimmed,
@@ -533,8 +539,9 @@
   }
   function wrappedTermLinkAt(t, clientX, clientY) {
     const screen = t.element?.querySelector(".xterm-screen");
-    if (!screen || t.hasSelection?.()) return;
+    if (!screen || t.hasSelection?.() || !t.cols || !t.rows) return;
     const rect = screen.getBoundingClientRect();
+    if (!rect || rect.width <= 0 || rect.height <= 0) return;
     const x = Math.floor((clientX - rect.left) * t.cols / rect.width) + 1;
     const y = Math.floor((clientY - rect.top) * t.rows / rect.height);
     if (x < 1 || x > t.cols || y < 0 || y >= t.rows) return;
@@ -563,10 +570,14 @@
     document.addEventListener("pointerdown", (e) => { if (!menu.contains(e.target)) close(); },
       { capture: true, signal: dismiss.signal });
     document.addEventListener("keydown", (e) => { if (e.key === "Escape") close(); }, { signal: dismiss.signal });
+    document.addEventListener("wheel", close, { capture: true, passive: true, signal: dismiss.signal });
+    document.addEventListener("scroll", close, { capture: true, passive: true, signal: dismiss.signal });
+    addEventListener("resize", close, { passive: true, signal: dismiss.signal });
+    addEventListener("blur", close, { passive: true, signal: dismiss.signal });
     menu.appendChild(copy);
     document.body.appendChild(menu);
-    menu.style.left = Math.max(0, Math.min(x, innerWidth - menu.offsetWidth)) + "px";
-    menu.style.top = Math.max(0, Math.min(y, innerHeight - menu.offsetHeight)) + "px";
+    menu.style.left = Math.max(0, Math.min(x, innerWidth - (menu.offsetWidth || 0))) + "px";
+    menu.style.top = Math.max(0, Math.min(y, innerHeight - (menu.offsetHeight || 0))) + "px";
   }
   function bindWrappedTermLinkMenu(t, el) {
     let hold;

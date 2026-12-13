@@ -1123,6 +1123,7 @@
     wdLastLive = null; wdShowRaw = false;
   }
   function resetWdScreen() {
+    closeTermLinkMenu?.();
     wdScreenSeq++;
     wdScreenWriting = false;
     wdScreenQueuedFrame = null;
@@ -3167,6 +3168,7 @@
 
     disarmInterrupt("worker");
     disarmInterrupt("worker-more");
+    closeTermLinkMenu?.();
     closeWdMoreMenu({ immediate: true });
     closeWdTopicMenu({ immediate: true });
     if (wdModelEl) wdModelEl._key = "";

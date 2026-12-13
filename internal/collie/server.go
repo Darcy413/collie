@@ -936,6 +936,8 @@ func (s *Server) streamPane(w http.ResponseWriter, r *http.Request) {
 	}
 	var lastText string
 	var lastWraps []int
+	var lastRev uint64
+	var wrapsKnown bool
 	var lastSize Rect
 	var sentSize Rect
 	var sizeAt time.Time
@@ -947,6 +949,7 @@ func (s *Server) streamPane(w http.ResponseWriter, r *http.Request) {
 			wraps []int
 			err   error
 		)
+		nextWrapsKnown := wrapsKnown
 		if mode == "log" {
 			res, err = s.herdr.Read(ctx, id, "recent_unwrapped", "text", 600)
 		} else {
@@ -959,10 +962,25 @@ func (s *Server) streamPane(w http.ResponseWriter, r *http.Request) {
 			res, err = s.herdr.Read(ctx, id, "recent", "ansi", screenLines)
 			if err == nil {
 				res.Text = trimScreenBlankTail(res.Text)
-				if strings.Contains(res.Text, "\n") {
+				textChanged := res.Text != lastText
+				revChanged := lastText != "" && res.Revision != lastRev
+				sizeChanged := lastText != "" && lastSize != sentSize
+				if textChanged {
+					wraps = nil
+					nextWrapsKnown = false
+				} else {
+					wraps = lastWraps
+				}
+				if res.Text == "" || !strings.Contains(res.Text, "\n") {
+					wraps = nil
+					nextWrapsKnown = true
+				} else if textChanged || revChanged || sizeChanged || !wrapsKnown {
 					logical, e := s.herdr.Read(ctx, id, "recent_unwrapped", "ansi", screenLines)
 					if e == nil && logical.Revision == res.Revision {
 						wraps = screenSoftWraps(res.Text, trimScreenBlankTail(logical.Text))
+						nextWrapsKnown = true
+					} else {
+						nextWrapsKnown = false
 					}
 				}
 			}
@@ -976,8 +994,17 @@ func (s *Server) streamPane(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		} else {
+			if mode != "log" {
+				wrapsKnown = nextWrapsKnown
+				if wrapsKnown {
+					lastRev = res.Revision
+				}
+			}
 			if res.Text != lastText || !slices.Equal(wraps, lastWraps) || (lastText != "" && lastSize != sentSize) {
 				lastText, lastWraps, sentSize = res.Text, wraps, lastSize
+				if mode != "log" {
+					lastRev = res.Revision
+				}
 				frame := map[string]any{
 					"text": res.Text, "revision": res.Revision, "truncated": res.Truncated,
 					"cols": lastSize.Width, "rows": lastSize.Height,
@@ -1005,9 +1032,10 @@ func (s *Server) streamPane(w http.ResponseWriter, r *http.Request) {
 }
 
 // screenSoftWraps returns the zero-based rows that continue a logical line.
-// Compare the visible characters because Herdr can emit different SGR runs
-// around a wrap. Keep the physical frame for rendering. If the snapshots
-// cannot be aligned, keep their row breaks intact.
+// Compare visible characters from the bottom up because Herdr can emit
+// different SGR runs around a wrap and truncated >screenLines snapshots can
+// drop leading logical lines or the start of row 0. Keep the physical frame
+// for rendering; if snapshots cannot be aligned, keep their row breaks intact.
 func screenSoftWraps(physical, logical string) []int {
 	physical = strings.ReplaceAll(stripANSI(physical), "\r\n", "\n")
 	logical = strings.ReplaceAll(stripANSI(logical), "\r\n", "\n")
@@ -1015,25 +1043,45 @@ func screenSoftWraps(physical, logical string) []int {
 		return nil
 	}
 	rows := strings.Split(physical, "\n")
-	remaining, rest, more := strings.Cut(logical, "\n")
+	lines := strings.Split(logical, "\n")
+	j := len(lines) - 1
+	rem := lines[j]
+	inWrap := false
 	var wraps []int
-	for i, row := range rows {
+	for i := len(rows) - 1; i >= 0; i-- {
+		if j < 0 {
+			return nil
+		}
+		row := rows[i]
+		if row == "" {
+			if inWrap || rem != "" {
+				return nil
+			}
+			j--
+			if j >= 0 {
+				rem = lines[j]
+			}
+			continue
+		}
 		var ok bool
-		remaining, ok = strings.CutPrefix(remaining, row)
+		rem, ok = strings.CutSuffix(rem, row)
 		if !ok {
 			return nil
 		}
-		if remaining != "" {
-			wraps = append(wraps, i+1)
-		} else if i < len(rows)-1 && more {
-			remaining, rest, more = strings.Cut(rest, "\n")
-		} else if i < len(rows)-1 || more {
-			return nil
+		if rem != "" {
+			if i > 0 {
+				wraps = append(wraps, i)
+				inWrap = true
+			}
+		} else {
+			inWrap = false
+			j--
+			if j >= 0 {
+				rem = lines[j]
+			}
 		}
 	}
-	if remaining != "" {
-		return nil
-	}
+	slices.Reverse(wraps)
 	return wraps
 }
 
