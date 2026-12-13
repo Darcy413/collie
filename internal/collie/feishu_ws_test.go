@@ -60,15 +60,16 @@ type fakeFeishuChatHistory struct {
 }
 
 type fakeFeishuServer struct {
-	srv         *httptest.Server
-	mu          sync.Mutex
-	calls       []fakeFeishuCall
-	msgSeq      int
-	imgData     []byte
-	messages    map[string]fakeFeishuMessage
-	chatHistory map[string]fakeFeishuChatHistory
-	resources   map[string]fakeFeishuResource
-	images      map[string]fakeFeishuResource
+	srv           *httptest.Server
+	mu            sync.Mutex
+	calls         []fakeFeishuCall
+	msgSeq        int
+	imgData       []byte
+	messages      map[string]fakeFeishuMessage
+	chatHistory   map[string]fakeFeishuChatHistory
+	resources     map[string]fakeFeishuResource
+	images        map[string]fakeFeishuResource
+	onPostMessage func(r *http.Request, body string) (status int, resp string, handled bool)
 }
 
 func newFakeFeishuServer(t *testing.T) *fakeFeishuServer {
@@ -111,15 +112,39 @@ func newFakeFeishuServer(t *testing.T) *fakeFeishuServer {
 
 		case r.Method == http.MethodPost && r.URL.Path == "/open-apis/im/v1/messages":
 			ff.mu.Lock()
+			hook := ff.onPostMessage
+			ff.mu.Unlock()
+			if hook != nil {
+				if status, resp, handled := hook(r, string(raw)); handled {
+					if status > 0 {
+						w.WriteHeader(status)
+					}
+					_, _ = w.Write([]byte(resp))
+					return
+				}
+			}
+			ff.mu.Lock()
 			ff.msgSeq++
-			id := "om_card_" + string(rune('0'+ff.msgSeq))
+			id := "om_card_" + strconv.Itoa(ff.msgSeq)
 			ff.mu.Unlock()
 			_, _ = w.Write([]byte(`{"code":0,"msg":"ok","data":{"message_id":"` + id + `"}}`))
 
 		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/reply"):
 			ff.mu.Lock()
+			hook := ff.onPostMessage
+			ff.mu.Unlock()
+			if hook != nil {
+				if status, resp, handled := hook(r, string(raw)); handled {
+					if status > 0 {
+						w.WriteHeader(status)
+					}
+					_, _ = w.Write([]byte(resp))
+					return
+				}
+			}
+			ff.mu.Lock()
 			ff.msgSeq++
-			id := "om_reply_" + string(rune('0'+ff.msgSeq))
+			id := "om_reply_" + strconv.Itoa(ff.msgSeq)
 			ff.mu.Unlock()
 			_, _ = w.Write([]byte(`{"code":0,"msg":"ok","data":{"message_id":"` + id + `"}}`))
 
@@ -5871,4 +5896,893 @@ func TestOpenSourceRepoZeroInternalTerms(t *testing.T) {
 			return nil
 		})
 	}
+}
+
+func postMessageCalls(ff *fakeFeishuServer) []fakeFeishuCall {
+	ff.mu.Lock()
+	defer ff.mu.Unlock()
+	var out []fakeFeishuCall
+	for _, c := range ff.calls {
+		if c.Method == http.MethodPost && (c.Path == "/open-apis/im/v1/messages" || strings.HasSuffix(c.Path, "/reply")) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func TestFeishuSendNoticesMixedBatchBidirectionalAndSyncResolved(t *testing.T) {
+	t.Parallel()
+
+	t.Run("mixed batch splits in order with bidirectional callbacks, SyncResolved PATCH, and single-plain quote mapping", func(t *testing.T) {
+		t.Parallel()
+		_, sp, fa, ff, sink := setupFeishuTestHarness(t)
+		ctx := context.Background()
+
+		sp.mu.Lock()
+		plain1 := sp.addEntryLocked("collie", mainThread, "第一步：依赖扫描完成", "", "")
+		plain2 := sp.addEntryLocked("collie", mainThread, "第二步：单测全部通过", "", "")
+		optEntry := sp.addEntryReplyLocked("collie", mainThread, "是否切换默认路由？", "", "", nil, []string{"立刻切换", "保持现状"}, false)
+		plain3 := sp.addEntryLocked("collie", mainThread, "补充日志已归档到制品目录", "", "")
+		checkEntry := sp.addEntryReplyLocked("collie", mainThread, "请确认回滚脚本参数", "", "", nil, nil, true)
+		errEntry := sp.addEntryLocked("event", mainThread, "备份校验返回非零退出码", "", "error")
+		plain4 := sp.addEntryLocked("collie", mainThread, "其余节点状态正常", "", "")
+		sp.mu.Unlock()
+
+		batch := []notice{
+			{entryID: plain1.ID, text: plain1.Text},
+			{entryID: plain2.ID, text: plain2.Text},
+			{entryID: optEntry.ID, text: optEntry.Text, options: optEntry.Options},
+			{entryID: plain3.ID, text: plain3.Text},
+			{entryID: checkEntry.ID, text: checkEntry.Text, check: true},
+			{entryID: errEntry.ID, tone: "error", text: errEntry.Text},
+			{entryID: plain4.ID, text: plain4.Text},
+		}
+		if err := fa.SendNotices(ctx, batch, "http://127.0.0.1:7788"); err != nil {
+			t.Fatalf("SendNotices(mixed): %v", err)
+		}
+
+		posts := postMessageCalls(ff)
+		if len(posts) != 5 {
+			t.Fatalf("mixed batch POST count = %d, want 5; calls=%+v", len(posts), posts)
+		}
+
+		// Card 1: [plain1, plain2] merged summary without buttons or <at>.
+		c1 := extractCardContent(posts[0].Body)
+		if !strings.Contains(c1, "第一步：依赖扫描完成") || !strings.Contains(c1, "第二步：单测全部通过") {
+			t.Fatalf("card 1 missing merged plain1+plain2:\n%s", c1)
+		}
+		if strings.Contains(c1, "pick_opt") || strings.Contains(c1, "<at") {
+			t.Fatalf("card 1 should have no buttons and no <at>:\n%s", c1)
+		}
+
+		// Card 2: optEntry native interactive card with real callback buttons & <at>.
+		c2 := extractCardContent(posts[1].Body)
+		if !strings.Contains(c2, "是否切换默认路由？") || !strings.Contains(c2, `"action":"pick_opt"`) || !strings.Contains(c2, optEntry.ID) {
+			t.Fatalf("card 2 missing interactive --opt callback buttons:\n%s", c2)
+		}
+		if !strings.Contains(c2, "<at id=ou_allowed_owner></at>") {
+			t.Fatalf("card 2 missing owner <at>:\n%s", c2)
+		}
+		optRec, err := getIntegrationMessage(sp.db, optEntry.ID, feishuKind)
+		if err != nil || optRec == nil || optRec.ExternalID == "" || optRec.Resolved {
+			t.Fatalf("optEntry mapping = (%+v, %v), want unresolved record with ExternalID", optRec, err)
+		}
+
+		// Card 3: [plain3] single-item plain summary without <at>, retaining Resolved: true mapping for quote-reply.
+		c3 := extractCardContent(posts[2].Body)
+		if !strings.Contains(c3, "补充日志已归档到制品目录") || strings.Contains(c3, "<at") || strings.Contains(c3, `"action":"`) {
+			t.Fatalf("card 3 unexpected single plain card:\n%s", c3)
+		}
+		plain3Rec, err := getIntegrationMessage(sp.db, plain3.ID, feishuKind)
+		if err != nil || plain3Rec == nil || plain3Rec.ExternalID == "" || !plain3Rec.Resolved {
+			t.Fatalf("plain3 mapping = (%+v, %v), want Resolved=true mapping for quote-reply", plain3Rec, err)
+		}
+
+		// Card 4: checkEntry native interactive card with real ack button & <at>.
+		c4 := extractCardContent(posts[3].Body)
+		if !strings.Contains(c4, "请确认回滚脚本参数") || !strings.Contains(c4, `"action":"ack"`) || !strings.Contains(c4, checkEntry.ID) {
+			t.Fatalf("card 4 missing interactive --check ack button:\n%s", c4)
+		}
+		checkRec, err := getIntegrationMessage(sp.db, checkEntry.ID, feishuKind)
+		if err != nil || checkRec == nil || checkRec.ExternalID == "" || checkRec.Resolved {
+			t.Fatalf("checkEntry mapping = (%+v, %v), want unresolved record with ExternalID", checkRec, err)
+		}
+
+		// Card 5: [errEntry, plain4] merged summary with single <at> and error tone.
+		c5 := extractCardContent(posts[4].Body)
+		if !strings.Contains(c5, "备份校验返回非零退出码") || !strings.Contains(c5, "其余节点状态正常") {
+			t.Fatalf("card 5 missing merged error+plain4:\n%s", c5)
+		}
+		if strings.Count(c5, "<at id=ou_allowed_owner></at>") != 1 {
+			t.Fatalf("card 5 should mention owner exactly once:\n%s", c5)
+		}
+
+		// Bidirectional check 1: clicking optEntry button on Feishu resolves it in Collie.
+		cbResp, err := fa.handleCardAction(ctx, &larkcallback.CardActionTriggerEvent{
+			EventV2Base: &larkevent.EventV2Base{Header: &larkevent.EventHeader{EventID: "evt_mixed_pick_1"}},
+			Event: &larkcallback.CardActionTriggerRequest{
+				Operator: &larkcallback.Operator{OpenID: "ou_allowed_owner"},
+				Context:  &larkcallback.Context{OpenChatID: "oc_p2p_mixed", OpenMessageID: optRec.ExternalID},
+				Action:   &larkcallback.CallBackAction{Value: map[string]any{"action": "pick_opt", "entry_id": optEntry.ID, "opt_idx": "0"}},
+			},
+		}, sink)
+		if err != nil || cbResp == nil || cbResp.Card == nil {
+			t.Fatalf("handleCardAction optEntry: resp=%+v err=%v", cbResp, err)
+		}
+		sp.mu.Lock()
+		picked := cloneEntry(sp.findEntryLocked(optEntry.ID))
+		sp.mu.Unlock()
+		if picked == nil || picked.Pick == nil || picked.Pick.State != "picked" || picked.Pick.Text != "立刻切换" {
+			t.Fatalf("optEntry Pick after Feishu button click = %+v, want picked(立刻切换)", picked)
+		}
+
+		// Bidirectional check 2: dismissing checkEntry on Web triggers SyncResolved PATCH on card 4.
+		sp.Dismiss(checkEntry.ID)
+		patchCall := ff.waitForCall(t, func(c fakeFeishuCall) bool {
+			return c.Method == http.MethodPatch && c.Path == "/open-apis/im/v1/messages/"+checkRec.ExternalID
+		})
+		patchCard := extractCardContent(patchCall.Body)
+		if !strings.Contains(patchCard, "已处理") || strings.Contains(patchCard, `"action":"ack"`) || strings.Contains(patchCard, "<at") {
+			t.Fatalf("SyncResolved PATCH card for checkEntry invalid:\n%s", patchCard)
+		}
+
+		// Quote-reply check 3: clear in-memory sentCards and quote single plain3 card ->
+		// must resolve quoted Collie text strictly from persisted integration_messages mapping.
+		fa.mu.Lock()
+		fa.sentCards = map[string]string{}
+		fa.sentCardOrder = nil
+		fa.mu.Unlock()
+		if err := fa.handleMessageReceive(ctx, &larkim.P2MessageReceiveV1{
+			EventV2Base: &larkevent.EventV2Base{Header: &larkevent.EventHeader{EventID: "evt_mixed_quote_plain3"}},
+			Event: &larkim.P2MessageReceiveV1Data{
+				Sender: &larkim.EventSender{
+					SenderType: strPtr("user"),
+					SenderId:   &larkim.UserId{OpenId: strPtr("ou_allowed_owner")},
+				},
+				Message: &larkim.EventMessage{
+					MessageId:   strPtr("om_quote_plain3"),
+					ParentId:    strPtr(plain3Rec.ExternalID),
+					ChatId:      strPtr("oc_p2p_mixed"),
+					ChatType:    strPtr("p2p"),
+					MessageType: strPtr("text"),
+					Content:     strPtr(`{"text":"归档路径发我一下"}`),
+				},
+			},
+		}, sink); err != nil {
+			t.Fatalf("quote-reply plain3 handleMessageReceive: %v", err)
+		}
+		sp.mu.Lock()
+		lastUser := cloneEntry(sp.st.Entries[len(sp.st.Entries)-1])
+		sp.mu.Unlock()
+		if lastUser == nil || !strings.Contains(lastUser.Text, "[引用消息]\n> 补充日志已归档到制品目录") || !strings.Contains(lastUser.Text, "归档路径发我一下") {
+			t.Fatalf("quote-reply plain3 did not resolve persisted card text: %+v", lastUser)
+		}
+	})
+
+	t.Run("pure plain batch regression keeps single merged card including buttonless blocked and whitespace options", func(t *testing.T) {
+		t.Parallel()
+		_, sp, fa, ff, _ := setupFeishuTestHarness(t)
+		ctx := context.Background()
+
+		sp.mu.Lock()
+		e1 := sp.addEntryLocked("collie", mainThread, "索引重建中", "", "")
+		e2 := sp.addEntryLocked("event", mainThread, "构建节点等待人工解锁", "", "blocked")
+		e3 := sp.addEntryLocked("collie", mainThread, "同步日志已落盘", "", "")
+		sp.mu.Unlock()
+
+		batch := []notice{
+			{entryID: e1.ID, text: e1.Text, options: []string{"  ", ""}},
+			{entryID: e2.ID, tone: "blocked", text: e2.Text},
+			{entryID: e3.ID, text: e3.Text},
+		}
+		if err := fa.SendNotices(ctx, batch, "http://127.0.0.1:7788"); err != nil {
+			t.Fatalf("SendNotices(pure plain): %v", err)
+		}
+		posts := postMessageCalls(ff)
+		if len(posts) != 1 {
+			t.Fatalf("pure plain batch POST count = %d, want 1", len(posts))
+		}
+		card := extractCardContent(posts[0].Body)
+		for _, want := range []string{"索引重建中", "构建节点等待人工解锁", "同步日志已落盘"} {
+			if !strings.Contains(card, want) {
+				t.Fatalf("merged plain card missing %q:\n%s", want, card)
+			}
+		}
+		if strings.Contains(card, `"action":"pick_opt"`) || strings.Contains(card, `"action":"ack"`) {
+			t.Fatalf("pure plain batch should not emit callback buttons:\n%s", card)
+		}
+		if strings.Count(card, "<at id=ou_allowed_owner></at>") != 1 {
+			t.Fatalf("blocked plain batch should mention owner once:\n%s", card)
+		}
+		for _, eid := range []string{e1.ID, e2.ID, e3.ID} {
+			if rec, _ := getIntegrationMessage(sp.db, eid, feishuKind); rec != nil {
+				t.Fatalf("multi-item plain summary should not create per-entry mapping for %s: %+v", eid, rec)
+			}
+		}
+	})
+
+	t.Run("all-interactive multi-decision batch preserves feishuOriginChain and defers fallback target check", func(t *testing.T) {
+		t.Parallel()
+		_, sp, fa, ff, _ := setupFeishuTestHarness(t)
+		ctx := context.Background()
+
+		// Clear AllowOpenIDs and all P2P routes so routeTargetForEntry(nil, cfg) returns empty.
+		noFallbackCfg := FeishuConfig{
+			Region:           "cn",
+			AppID:            "cli_test_app",
+			AllowOpenIDs:     nil,
+			GroupMentionOnly: true,
+			InstantChatSync:  false,
+		}
+		cfgJSON, _ := json.Marshal(noFallbackCfg)
+		sp.integrations.mu.Lock()
+		rec := sp.integrations.records[feishuKind]
+		rec.Config = cfgJSON
+		sp.integrations.records[feishuKind] = rec
+		sp.integrations.mu.Unlock()
+		fa.mu.Lock()
+		fa.activeCfg = noFallbackCfg
+		fa.lastInbound = feishuRoute{}
+		fa.lastP2P = feishuRoute{}
+		fa.mu.Unlock()
+
+		if _, recvID, _, _ := fa.routeTargetForEntry(nil, noFallbackCfg); recvID != "" {
+			t.Fatalf("expected empty fallback recvID, got %q", recvID)
+		}
+
+		// Two group-origin interactive entries whose ONLY route link is feishuOriginChain (e.Re == nil).
+		sp.mu.Lock()
+		originA := sp.addEntryLocked("user", mainThread, "群 A 话题任务", "", "")
+		originB := sp.addEntryLocked("user", mainThread, "群 B 审批任务", "", "")
+		optA := sp.addEntryReplyLocked("collie", mainThread, "群 A 请选择发布策略", "", "", nil, []string{"灰度 10%", "全量发布"}, false)
+		optA.feishuOriginChain = []string{originA.ID}
+		checkB := sp.addEntryReplyLocked("collie", mainThread, "群 B 请确认变更窗口", "", "", nil, nil, true)
+		checkB.feishuOriginChain = []string{originB.ID}
+		sp.mu.Unlock()
+
+		fa.bindEntryOrigin(originA.ID, feishuRoute{
+			chatID:    "oc_group_alpha",
+			chatType:  "group",
+			messageID: "om_group_a_1",
+			rootID:    "om_group_a_root",
+			threadID:  "omt_group_a_thread",
+			openID:    "ou_sender_alpha",
+			at:        time.Now(),
+		})
+		fa.bindEntryOrigin(originB.ID, feishuRoute{
+			chatID:    "oc_group_beta",
+			chatType:  "group",
+			messageID: "om_group_b_2",
+			openID:    "ou_sender_beta",
+			at:        time.Now(),
+		})
+
+		batch := []notice{
+			{entryID: optA.ID, text: optA.Text, options: optA.Options},
+			{entryID: checkB.ID, text: checkB.Text, check: true},
+		}
+		if err := fa.SendNotices(ctx, batch, "http://127.0.0.1:7788"); err != nil {
+			t.Fatalf("all-interactive batch without fallback target failed: %v", err)
+		}
+
+		posts := postMessageCalls(ff)
+		if len(posts) != 2 {
+			t.Fatalf("all-interactive POST count = %d, want 2; calls=%+v", len(posts), posts)
+		}
+		if posts[0].Path != "/open-apis/im/v1/messages/om_group_a_1/reply" {
+			t.Fatalf("optA path = %q, want reply to om_group_a_1", posts[0].Path)
+		}
+		if !strings.Contains(posts[0].Body, `"reply_in_thread":true`) {
+			t.Fatalf("optA should preserve reply_in_thread from originA:\n%s", posts[0].Body)
+		}
+		if cardA := extractCardContent(posts[0].Body); !strings.Contains(cardA, "<at id=ou_sender_alpha></at>") || !strings.Contains(cardA, `"action":"pick_opt"`) {
+			t.Fatalf("optA card missing originA mention or pick_opt buttons:\n%s", cardA)
+		}
+		if posts[1].Path != "/open-apis/im/v1/messages/om_group_b_2/reply" {
+			t.Fatalf("checkB path = %q, want reply to om_group_b_2", posts[1].Path)
+		}
+		if cardB := extractCardContent(posts[1].Body); !strings.Contains(cardB, "<at id=ou_sender_beta></at>") || !strings.Contains(cardB, `"action":"ack"`) {
+			t.Fatalf("checkB card missing originB mention or ack button:\n%s", cardB)
+		}
+
+		recA, _ := getIntegrationMessage(sp.db, optA.ID, feishuKind)
+		recB, _ := getIntegrationMessage(sp.db, checkB.ID, feishuKind)
+		if recA == nil || recA.ExternalID == "" || recA.Resolved || recB == nil || recB.ExternalID == "" || recB.Resolved {
+			t.Fatalf("independent mappings missing: recA=%+v recB=%+v", recA, recB)
+		}
+
+		sp.integrations.SyncResolved(ctx, optA.ID, "已在网页端选择：灰度 10%", "")
+		sp.integrations.SyncResolved(ctx, checkB.ID, "已在网页端标记已处理", "")
+		ff.waitForCall(t, func(c fakeFeishuCall) bool {
+			return c.Method == http.MethodPatch && c.Path == "/open-apis/im/v1/messages/"+recA.ExternalID
+		})
+		ff.waitForCall(t, func(c fakeFeishuCall) bool {
+			return c.Method == http.MethodPatch && c.Path == "/open-apis/im/v1/messages/"+recB.ExternalID
+		})
+	})
+
+	t.Run("in-batch duplicate entryID dedup and missing-entry degradation to summary card", func(t *testing.T) {
+		t.Parallel()
+		_, sp, fa, ff, _ := setupFeishuTestHarness(t)
+		ctx := context.Background()
+
+		sp.mu.Lock()
+		opt1 := sp.addEntryReplyLocked("collie", mainThread, "是否重启缓存节点？", "", "", nil, []string{"重启", "取消"}, false)
+		plain1 := sp.addEntryLocked("collie", mainThread, "节点健康检查完成", "", "")
+		sp.mu.Unlock()
+
+		batch := []notice{
+			{text: "无 entryID 系统事件 1"},
+			{entryID: opt1.ID, text: opt1.Text, options: opt1.Options},
+			{entryID: " " + opt1.ID + " ", text: opt1.Text, options: opt1.Options},
+			{entryID: "e_missing_999", text: "找不到对应 Entry 的选项通知", options: []string{"A", "B"}},
+			{entryID: plain1.ID, text: plain1.Text},
+			{entryID: plain1.ID, text: plain1.Text},
+			{text: "无 entryID 系统事件 2"},
+		}
+		if err := fa.SendNotices(ctx, batch, "http://127.0.0.1:7788"); err != nil {
+			t.Fatalf("SendNotices(dedup+missing): %v", err)
+		}
+
+		posts := postMessageCalls(ff)
+		if len(posts) != 3 {
+			t.Fatalf("dedup+missing POST count = %d, want 3 (sys1, opt1, [missingOpt+plain1+sys2]); calls=%+v", len(posts), posts)
+		}
+		if c0 := extractCardContent(posts[0].Body); !strings.Contains(c0, "无 entryID 系统事件 1") {
+			t.Fatalf("card 0 unexpected:\n%s", c0)
+		}
+		if c1 := extractCardContent(posts[1].Body); !strings.Contains(c1, `"action":"pick_opt"`) || !strings.Contains(c1, opt1.ID) {
+			t.Fatalf("card 1 should be interactive opt1:\n%s", c1)
+		}
+		c2 := extractCardContent(posts[2].Body)
+		if !strings.Contains(c2, "找不到对应 Entry 的选项通知") || !strings.Contains(c2, "无 entryID 系统事件 2") {
+			t.Fatalf("card 2 missing degraded missingOpt or sys2:\n%s", c2)
+		}
+		if strings.Count(c2, "节点健康检查完成") != 1 {
+			t.Fatalf("duplicate plain1 should appear once in card 2:\n%s", c2)
+		}
+		if strings.Contains(c2, `"action":"pick_opt"`) {
+			t.Fatalf("degraded missingOpt must not emit callback buttons:\n%s", c2)
+		}
+	})
+}
+
+func TestFeishuSendNoticesStaleResolutionGuardAndConcurrentPatch(t *testing.T) {
+	t.Parallel()
+
+	t.Run("pre-flush picked, dismissed, superseded, and DB-resolved entries never emit stale buttons or regress resolved", func(t *testing.T) {
+		t.Parallel()
+		_, sp, fa, ff, _ := setupFeishuTestHarness(t)
+		ctx := context.Background()
+
+		sp.mu.Lock()
+		plainBefore := sp.addEntryLocked("collie", mainThread, "前序进度汇报", "", "")
+		pickedOpt := sp.addEntryReplyLocked("collie", mainThread, "已选过的决策", "", "", nil, []string{"方案 A", "方案 B"}, false)
+		pickedOpt.Pick = &DecisionPick{State: "picked", Text: "方案 A", At: time.Now()}
+		dismissedCheck := sp.addEntryReplyLocked("collie", mainThread, "已忽略的复核项", "", "", nil, nil, true)
+		supersededOpt := sp.addEntryReplyLocked("collie", mainThread, "已顶替的旧决策", "", "", nil, []string{"旧 A", "旧 B"}, false)
+		liveOpt := sp.addEntryReplyLocked("collie", mainThread, "当前有效新决策", "", "", nil, []string{"新 A", "新 B"}, false)
+		supersededOpt.Pick = &DecisionPick{State: PickStateSuperseded, By: liveOpt.ID, At: time.Now()}
+		sp.st.Dismissed[supersededOpt.ID] = true
+		dbResolvedOpt := sp.addEntryReplyLocked("collie", mainThread, "DB 已标记解决的决策", "", "", nil, []string{"确认", "取消"}, false)
+		plainAfter := sp.addEntryLocked("collie", mainThread, "后续进度汇报", "", "")
+		sp.mu.Unlock()
+
+		sp.Dismiss(dismissedCheck.ID)
+		if err := saveIntegrationMessage(sp.db, IntegrationMessage{
+			EntryID:    dbResolvedOpt.ID,
+			Kind:       feishuKind,
+			ChatID:     "oc_p2p_prev",
+			ExternalID: "om_prev_resolved_card",
+			Resolved:   true,
+			CreatedAt:  time.Now().Unix(),
+		}); err != nil {
+			t.Fatalf("seed dbResolvedOpt: %v", err)
+		}
+
+		batch := []notice{
+			{entryID: plainBefore.ID, text: plainBefore.Text},
+			{entryID: pickedOpt.ID, text: pickedOpt.Text, options: pickedOpt.Options},
+			{entryID: dismissedCheck.ID, text: dismissedCheck.Text, check: true},
+			{entryID: supersededOpt.ID, text: supersededOpt.Text, options: supersededOpt.Options},
+			{entryID: dbResolvedOpt.ID, text: dbResolvedOpt.Text, options: dbResolvedOpt.Options},
+			{entryID: plainAfter.ID, text: plainAfter.Text},
+			{entryID: liveOpt.ID, text: liveOpt.Text, options: liveOpt.Options},
+		}
+		if err := fa.SendNotices(ctx, batch, "http://127.0.0.1:7788"); err != nil {
+			t.Fatalf("SendNotices(stale guard): %v", err)
+		}
+
+		posts := postMessageCalls(ff)
+		if len(posts) != 2 {
+			t.Fatalf("stale-filtered POST count = %d, want 2 (merged plainBefore+plainAfter, then liveOpt); calls=%+v", len(posts), posts)
+		}
+		c0 := extractCardContent(posts[0].Body)
+		if !strings.Contains(c0, "前序进度汇报") || !strings.Contains(c0, "后续进度汇报") {
+			t.Fatalf("resolved entries should not split adjacent plain notices:\n%s", c0)
+		}
+		for _, staleText := range []string{"已选过的决策", "已忽略的复核项", "已顶替的旧决策", "DB 已标记解决的决策"} {
+			if strings.Contains(c0, staleText) {
+				t.Fatalf("stale resolved notice %q leaked into summary card:\n%s", staleText, c0)
+			}
+		}
+		c1 := extractCardContent(posts[1].Body)
+		if !strings.Contains(c1, "当前有效新决策") || !strings.Contains(c1, `"action":"pick_opt"`) {
+			t.Fatalf("liveOpt card missing interactive buttons:\n%s", c1)
+		}
+
+		// Verify DB resolved=1 row was NEVER overwritten back to 0.
+		rec, err := getIntegrationMessage(sp.db, dbResolvedOpt.ID, feishuKind)
+		if err != nil || rec == nil || !rec.Resolved || rec.ExternalID != "om_prev_resolved_card" {
+			t.Fatalf("dbResolvedOpt mapping regressed: rec=%+v err=%v", rec, err)
+		}
+	})
+
+	t.Run("concurrent resolution during SendReply flight writes Resolved=true and immediately PATCHes card", func(t *testing.T) {
+		t.Parallel()
+		_, sp, fa, ff, _ := setupFeishuTestHarness(t)
+		ctx := context.Background()
+
+		sp.mu.Lock()
+		raceOpt := sp.addEntryReplyLocked("collie", mainThread, "并发解决测试决策", "", "", nil, []string{"批准", "拒绝"}, false)
+		sp.mu.Unlock()
+
+		// Resolve on Web right while SendReply POST is in flight (also proves sp.mu is not held across network I/O).
+		ff.mu.Lock()
+		ff.onPostMessage = func(r *http.Request, body string) (int, string, bool) {
+			if strings.Contains(extractCardContent(body), raceOpt.ID) {
+				sp.mu.Lock()
+				if e := sp.findEntryLocked(raceOpt.ID); e != nil {
+					e.Pick = &DecisionPick{State: "picked", Text: "批准", At: time.Now()}
+				}
+				sp.mu.Unlock()
+				return http.StatusOK, `{"code":0,"msg":"ok","data":{"message_id":"om_race_sent_1"}}`, true
+			}
+			return 0, "", false
+		}
+		ff.mu.Unlock()
+
+		if err := fa.SendNotices(ctx, []notice{{entryID: raceOpt.ID, text: raceOpt.Text, options: raceOpt.Options}}, "http://127.0.0.1:7788"); err != nil {
+			t.Fatalf("SendNotices(concurrent race): %v", err)
+		}
+
+		rec, err := getIntegrationMessage(sp.db, raceOpt.ID, feishuKind)
+		if err != nil || rec == nil || rec.ExternalID != "om_race_sent_1" || !rec.Resolved {
+			t.Fatalf("concurrently resolved mapping = (%+v, %v), want ExternalID=om_race_sent_1 Resolved=true", rec, err)
+		}
+		patchCall := ff.waitForCall(t, func(c fakeFeishuCall) bool {
+			return c.Method == http.MethodPatch && c.Path == "/open-apis/im/v1/messages/om_race_sent_1"
+		})
+		patchCard := extractCardContent(patchCall.Body)
+		if !strings.Contains(patchCard, "已选择：批准") || strings.Contains(patchCard, `"action":"pick_opt"`) || strings.Contains(patchCard, "<at") {
+			t.Fatalf("catch-up PATCH card invalid:\n%s", patchCard)
+		}
+	})
+
+	t.Run("resolution during preceding plain summary flush skips following interactive card", func(t *testing.T) {
+		t.Parallel()
+		_, sp, fa, ff, _ := setupFeishuTestHarness(t)
+		ctx := context.Background()
+
+		sp.mu.Lock()
+		plain1 := sp.addEntryLocked("collie", mainThread, "前置进度更新", "", "")
+		check2 := sp.addEntryReplyLocked("collie", mainThread, "待复核但很快被网页端处理", "", "", nil, nil, true)
+		sp.mu.Unlock()
+
+		ff.mu.Lock()
+		ff.onPostMessage = func(r *http.Request, body string) (int, string, bool) {
+			if strings.Contains(extractCardContent(body), "前置进度更新") {
+				sp.Dismiss(check2.ID)
+			}
+			return 0, "", false
+		}
+		ff.mu.Unlock()
+
+		batch := []notice{
+			{entryID: plain1.ID, text: plain1.Text},
+			{entryID: check2.ID, text: check2.Text, check: true},
+		}
+		if err := fa.SendNotices(ctx, batch, "http://127.0.0.1:7788"); err != nil {
+			t.Fatalf("SendNotices(resolve during plain flush): %v", err)
+		}
+
+		posts := postMessageCalls(ff)
+		if len(posts) != 1 {
+			t.Fatalf("expected only plain1 to be sent after check2 resolved mid-flush, got %d posts", len(posts))
+		}
+	})
+}
+
+func TestFeishuSendNoticesPartialFailureIsolationAndRateLimitRetry(t *testing.T) {
+	t.Parallel()
+
+	t.Run("middle card non-transient failure is isolated and later cards still deliver via errors.Join", func(t *testing.T) {
+		t.Parallel()
+		_, sp, fa, ff, _ := setupFeishuTestHarness(t)
+		ctx := context.Background()
+
+		sp.mu.Lock()
+		plain1 := sp.addEntryLocked("collie", mainThread, "第一段普通进展", "", "")
+		optFail := sp.addEntryReplyLocked("collie", mainThread, "中间会永久失败的决策", "", "", nil, []string{"同意", "拒绝"}, false)
+		plain2 := sp.addEntryLocked("collie", mainThread, "第二段普通进展", "", "")
+		checkOK := sp.addEntryReplyLocked("collie", mainThread, "末尾应当送达的复核", "", "", nil, nil, true)
+		sp.mu.Unlock()
+
+		var failAttempts int
+		ff.mu.Lock()
+		ff.onPostMessage = func(r *http.Request, body string) (int, string, bool) {
+			if strings.Contains(extractCardContent(body), optFail.ID) {
+				failAttempts++
+				return http.StatusBadRequest, `{"code":230002,"msg":"bot not in chat"}`, true
+			}
+			return 0, "", false
+		}
+		ff.mu.Unlock()
+
+		batch := []notice{
+			{entryID: plain1.ID, text: plain1.Text},
+			{entryID: optFail.ID, text: optFail.Text, options: optFail.Options},
+			{entryID: plain2.ID, text: plain2.Text},
+			{entryID: checkOK.ID, text: checkOK.Text, check: true},
+		}
+		err := fa.SendNotices(ctx, batch, "http://127.0.0.1:7788")
+		if err == nil || !strings.Contains(err.Error(), "230002") {
+			t.Fatalf("SendNotices err = %v, want error mentioning 230002", err)
+		}
+		if failAttempts != 1 {
+			t.Fatalf("non-retryable 230002 attempts = %d, want 1", failAttempts)
+		}
+		posts := postMessageCalls(ff)
+		if len(posts) != 4 {
+			t.Fatalf("total POST attempts = %d, want 4 (plain1, optFail, plain2, checkOK)", len(posts))
+		}
+		if rec, _ := getIntegrationMessage(sp.db, checkOK.ID, feishuKind); rec == nil || rec.ExternalID == "" || rec.Resolved {
+			t.Fatalf("trailing checkOK should still deliver and persist mapping, got %+v", rec)
+		}
+		if rec, _ := getIntegrationMessage(sp.db, plain2.ID, feishuKind); rec == nil || !rec.Resolved {
+			t.Fatalf("middle plain2 should still deliver with Resolved=true mapping, got %+v", rec)
+		}
+	})
+
+	t.Run("retries 429, 99991400, and 230020 transiently but never retries HTTP 500", func(t *testing.T) {
+		t.Parallel()
+		_, sp, fa, ff, _ := setupFeishuTestHarness(t)
+		ctx := context.Background()
+
+		sp.mu.Lock()
+		plain1 := sp.addEntryLocked("collie", mainThread, "限流重试摘要项", "", "")
+		optRetry := sp.addEntryReplyLocked("collie", mainThread, "限流两次后成功的决策", "", "", nil, []string{"继续", "暂停"}, false)
+		check500 := sp.addEntryReplyLocked("collie", mainThread, "服务端 500 不应重试", "", "", nil, nil, true)
+		sp.mu.Unlock()
+
+		var (
+			mu            sync.Mutex
+			plainTries    int
+			optRetryTries int
+			check500Tries int
+		)
+		ff.mu.Lock()
+		ff.onPostMessage = func(r *http.Request, body string) (int, string, bool) {
+			card := extractCardContent(body)
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case strings.Contains(card, "限流重试摘要项"):
+				plainTries++
+				if plainTries == 1 {
+					return http.StatusTooManyRequests, `{"code":99991400,"msg":"request trigger frequency limit"}`, true
+				}
+			case strings.Contains(card, optRetry.ID):
+				optRetryTries++
+				if optRetryTries == 1 {
+					return http.StatusOK, `{"code":99991400,"msg":"request trigger frequency limit"}`, true
+				}
+				if optRetryTries == 2 {
+					return http.StatusOK, `{"code":230020,"msg":"chat send rate limit"}`, true
+				}
+			case strings.Contains(card, check500.ID):
+				check500Tries++
+				return http.StatusInternalServerError, `{"code":500,"msg":"internal error"}`, true
+			}
+			return 0, "", false
+		}
+		ff.mu.Unlock()
+
+		batch := []notice{
+			{entryID: plain1.ID, text: plain1.Text},
+			{entryID: optRetry.ID, text: optRetry.Text, options: optRetry.Options},
+			{entryID: check500.ID, text: check500.Text, check: true},
+		}
+		err := fa.SendNotices(ctx, batch, "http://127.0.0.1:7788")
+		if err == nil || !strings.Contains(err.Error(), "code=500") {
+			t.Fatalf("SendNotices err = %v, want isolated HTTP 500 error", err)
+		}
+		mu.Lock()
+		gotPlain, gotOpt, got500 := plainTries, optRetryTries, check500Tries
+		mu.Unlock()
+		if gotPlain != 2 {
+			t.Fatalf("summary 429 retry tries = %d, want 2", gotPlain)
+		}
+		if gotOpt != 3 {
+			t.Fatalf("interactive 99991400+230020 retry tries = %d, want 3", gotOpt)
+		}
+		if got500 != 1 {
+			t.Fatalf("ambiguous HTTP 500 tries = %d, want 1 (must not retry)", got500)
+		}
+		if rec, _ := getIntegrationMessage(sp.db, optRetry.ID, feishuKind); rec == nil || rec.ExternalID == "" || rec.Resolved {
+			t.Fatalf("retried optRetry should persist unresolved mapping, got %+v", rec)
+		}
+	})
+
+	t.Run("missing ExternalID and DB save errors report failure without ever resending", func(t *testing.T) {
+		t.Parallel()
+		_, sp, fa, ff, _ := setupFeishuTestHarness(t)
+		ctx := context.Background()
+
+		sp.mu.Lock()
+		optNoID := sp.addEntryReplyLocked("collie", mainThread, "返回空 message_id 的交互卡", "", "", nil, []string{"是", "否"}, false)
+		plainNoID := sp.addEntryLocked("collie", mainThread, "返回空 message_id 的单条摘要", "", "")
+		sp.mu.Unlock()
+
+		var (
+			mu         sync.Mutex
+			optCalls   int
+			plainCalls int
+		)
+		ff.mu.Lock()
+		ff.onPostMessage = func(r *http.Request, body string) (int, string, bool) {
+			card := extractCardContent(body)
+			mu.Lock()
+			defer mu.Unlock()
+			if strings.Contains(card, optNoID.ID) {
+				optCalls++
+				return http.StatusOK, `{"code":0,"msg":"ok","data":{}}`, true
+			}
+			if strings.Contains(card, "返回空 message_id 的单条摘要") {
+				plainCalls++
+				return http.StatusOK, `{"code":0,"msg":"ok","data":{}}`, true
+			}
+			return 0, "", false
+		}
+		ff.mu.Unlock()
+
+		err := fa.SendNotices(ctx, []notice{
+			{entryID: optNoID.ID, text: optNoID.Text, options: optNoID.Options},
+			{entryID: plainNoID.ID, text: plainNoID.Text},
+		}, "http://127.0.0.1:7788")
+		if err == nil || !strings.Contains(err.Error(), "without message_id") {
+			t.Fatalf("expected missing message_id error, got %v", err)
+		}
+		mu.Lock()
+		gotOpt, gotPlain := optCalls, plainCalls
+		mu.Unlock()
+		if gotOpt != 1 || gotPlain != 1 {
+			t.Fatalf("missing message_id must never resend: optCalls=%d plainCalls=%d, want 1/1", gotOpt, gotPlain)
+		}
+
+		// Closed DB: saveIntegrationMessage fails after card is delivered -> report error, never resend.
+		sp.mu.Lock()
+		optDBErr := sp.addEntryReplyLocked("collie", mainThread, "写映射失败的交互卡", "", "", nil, []string{"确认", "忽略"}, false)
+		sp.mu.Unlock()
+		var dbErrCalls int
+		ff.mu.Lock()
+		ff.onPostMessage = func(r *http.Request, body string) (int, string, bool) {
+			if strings.Contains(extractCardContent(body), optDBErr.ID) {
+				mu.Lock()
+				dbErrCalls++
+				mu.Unlock()
+			}
+			return 0, "", false
+		}
+		ff.mu.Unlock()
+
+		_ = sp.db.Close()
+		err = fa.SendNotices(ctx, []notice{{entryID: optDBErr.ID, text: optDBErr.Text, options: optDBErr.Options}}, "http://127.0.0.1:7788")
+		if err == nil || !strings.Contains(err.Error(), "save integration message") {
+			t.Fatalf("expected save integration message error on closed DB, got %v", err)
+		}
+		mu.Lock()
+		gotDBErrCalls := dbErrCalls
+		mu.Unlock()
+		if gotDBErrCalls != 1 {
+			t.Fatalf("DB save failure must never resend card: calls=%d, want 1", gotDBErrCalls)
+		}
+	})
+}
+
+func TestFeishuSendNoticesInstantChatSyncCompatibility(t *testing.T) {
+	t.Parallel()
+
+	t.Run("InstantChatSync sent card is not duplicated while queued plain and interactive notices split cleanly", func(t *testing.T) {
+		t.Parallel()
+		_, sp, fa, ff, sink := setupFeishuTestHarness(t)
+		ctx := context.Background()
+
+		// Simulate Feishu inbound P2P message so replies quoting it trigger InstantChatSync.
+		if err := fa.handleMessageReceive(ctx, &larkim.P2MessageReceiveV1{
+			EventV2Base: &larkevent.EventV2Base{Header: &larkevent.EventHeader{EventID: "evt_instant_compat_1"}},
+			Event: &larkim.P2MessageReceiveV1Data{
+				Sender: &larkim.EventSender{
+					SenderType: strPtr("user"),
+					SenderId:   &larkim.UserId{OpenId: strPtr("ou_allowed_owner")},
+				},
+				Message: &larkim.EventMessage{
+					MessageId:   strPtr("om_instant_in_1"),
+					ChatId:      strPtr("oc_p2p_instant_compat"),
+					ChatType:    strPtr("p2p"),
+					MessageType: strPtr("text"),
+					Content:     strPtr(`{"text":"查一下发版状态"}`),
+				},
+			},
+		}, sink); err != nil {
+			t.Fatalf("handleMessageReceive: %v", err)
+		}
+		sp.mu.Lock()
+		inTrig := sp.st.Triggers[len(sp.st.Triggers)-1]
+		sp.mu.Unlock()
+
+		instantOpt, _ := sp.Reply(mainThread, "飞书即时同步的选项卡", inTrig.ID, []string{"立刻推进", "先等等"}, false)
+		ff.waitForCall(t, func(c fakeFeishuCall) bool {
+			return c.Method == http.MethodPost && c.Path == "/open-apis/im/v1/messages" && strings.Contains(extractCardContent(c.Body), instantOpt.ID)
+		})
+		// Wait until sendInstantReply marks the buffered notice as instantNoticeSent.
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			sp.mu.Lock()
+			done := false
+			for _, n := range sp.notifyBuf {
+				if n.entryID == instantOpt.ID && n.instant == instantNoticeSent {
+					done = true
+					break
+				}
+			}
+			sp.mu.Unlock()
+			if done {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+
+		// Age lastInbound past feishuInstantSyncWindow and mark Web away so Web-origin replies queue for 20s batch.
+		fa.mu.Lock()
+		fa.lastInbound.at = time.Now().Add(-2 * time.Hour)
+		fa.mu.Unlock()
+		sp.mu.Lock()
+		sp.st.Settings.NotifyLevel = "normal"
+		sp.seenAt = time.Now().Add(-5 * time.Minute)
+		sp.mu.Unlock()
+
+		webPlain, _ := sp.Reply(mainThread, "网页端离席期间的普通进展", "", nil, false)
+		webOpt, _ := sp.Reply(mainThread, "网页端离席期间的待拍板选项", "", []string{"上线", "回滚"}, false)
+
+		sp.mu.Lock()
+		sp.notifyAt = time.Time{}
+		sp.mu.Unlock()
+		sp.sendNotifications()
+
+		posts := postMessageCalls(ff)
+		instantCount, webPlainCount, webOptCount := 0, 0, 0
+		for _, p := range posts {
+			card := extractCardContent(p.Body)
+			if strings.Contains(card, instantOpt.ID) {
+				instantCount++
+			}
+			if strings.Contains(card, "网页端离席期间的普通进展") {
+				webPlainCount++
+			}
+			if strings.Contains(card, webOpt.ID) && strings.Contains(card, `"action":"pick_opt"`) {
+				webOptCount++
+			}
+		}
+		if instantCount != 1 {
+			t.Fatalf("instant-synced opt card sent %d times, want 1", instantCount)
+		}
+		if webPlainCount != 1 || webOptCount != 1 {
+			t.Fatalf("queued batch cards counts = (plain=%d, opt=%d), want (1, 1); posts=%+v", webPlainCount, webOptCount, posts)
+		}
+		if rec, _ := getIntegrationMessage(sp.db, webPlain.ID, feishuKind); rec == nil || !rec.Resolved {
+			t.Fatalf("webPlain mapping = %+v, want Resolved=true", rec)
+		}
+		webOptRec, _ := getIntegrationMessage(sp.db, webOpt.ID, feishuKind)
+		if webOptRec == nil || webOptRec.ExternalID == "" || webOptRec.Resolved {
+			t.Fatalf("webOpt mapping = %+v, want unresolved ExternalID", webOptRec)
+		}
+		sp.Dismiss(webOpt.ID)
+		ff.waitForCall(t, func(c fakeFeishuCall) bool {
+			return c.Method == http.MethodPatch && c.Path == "/open-apis/im/v1/messages/"+webOptRec.ExternalID
+		})
+	})
+
+	t.Run("failed InstantChatSync interactive card keeps real buttons when retried in mixed 20s batch", func(t *testing.T) {
+		t.Parallel()
+		_, sp, fa, ff, sink := setupFeishuTestHarness(t)
+		ctx := context.Background()
+
+		if err := fa.handleMessageReceive(ctx, &larkim.P2MessageReceiveV1{
+			EventV2Base: &larkevent.EventV2Base{Header: &larkevent.EventHeader{EventID: "evt_instant_fail_1"}},
+			Event: &larkim.P2MessageReceiveV1Data{
+				Sender: &larkim.EventSender{
+					SenderType: strPtr("user"),
+					SenderId:   &larkim.UserId{OpenId: strPtr("ou_allowed_owner")},
+				},
+				Message: &larkim.EventMessage{
+					MessageId:   strPtr("om_instant_fail_in"),
+					ChatId:      strPtr("oc_p2p_instant_fail"),
+					ChatType:    strPtr("p2p"),
+					MessageType: strPtr("text"),
+					Content:     strPtr(`{"text":"准备切流"}`),
+				},
+			},
+		}, sink); err != nil {
+			t.Fatalf("handleMessageReceive: %v", err)
+		}
+		sp.mu.Lock()
+		inTrig := sp.st.Triggers[len(sp.st.Triggers)-1]
+		sp.mu.Unlock()
+
+		var (
+			mu         sync.Mutex
+			failedOnce bool
+		)
+		ff.mu.Lock()
+		ff.onPostMessage = func(r *http.Request, body string) (int, string, bool) {
+			if strings.Contains(extractCardContent(body), "切流确认选项") {
+				mu.Lock()
+				shouldFail := !failedOnce
+				failedOnce = true
+				mu.Unlock()
+				if shouldFail {
+					return http.StatusBadRequest, `{"code":230001,"msg":"temporary reject"}`, true
+				}
+			}
+			return 0, "", false
+		}
+		ff.mu.Unlock()
+
+		failedOpt, _ := sp.Reply(mainThread, "切流确认选项：是否切到新集群？", inTrig.ID, []string{"切新集群", "暂不切"}, false)
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			sp.mu.Lock()
+			markedFailed := false
+			for _, n := range sp.notifyBuf {
+				if n.entryID == failedOpt.ID && n.instant == instantNoticeFailed {
+					markedFailed = true
+					break
+				}
+			}
+			sp.mu.Unlock()
+			if markedFailed {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+
+		// Also enqueue a plain notice in the same batch while Web is away.
+		fa.mu.Lock()
+		fa.lastInbound.at = time.Now().Add(-2 * time.Hour)
+		fa.mu.Unlock()
+		sp.mu.Lock()
+		sp.st.Settings.NotifyLevel = "normal"
+		sp.seenAt = time.Now().Add(-5 * time.Minute)
+		sp.mu.Unlock()
+		_, _ = sp.Reply(mainThread, "同批次普通进度说明", "", nil, false)
+
+		sp.mu.Lock()
+		sp.notifyAt = time.Time{}
+		sp.mu.Unlock()
+		sp.sendNotifications()
+
+		ff.waitForCall(t, func(c fakeFeishuCall) bool {
+			card := extractCardContent(c.Body)
+			return c.Method == http.MethodPost &&
+				c.Path == "/open-apis/im/v1/messages" &&
+				strings.Contains(card, failedOpt.ID) &&
+				strings.Contains(card, `"action":"pick_opt"`) &&
+				!strings.Contains(card, "同批次普通进度说明")
+		})
+		rec, err := getIntegrationMessage(sp.db, failedOpt.ID, feishuKind)
+		if err != nil || rec == nil || rec.ExternalID == "" || rec.Resolved {
+			t.Fatalf("fallback-delivered failedOpt mapping = (%+v, %v), want unresolved record", rec, err)
+		}
+	})
 }

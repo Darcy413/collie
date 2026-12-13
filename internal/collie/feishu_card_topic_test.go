@@ -581,4 +581,98 @@ func TestLarkCardAndSendNoticesTopicDisplay(t *testing.T) {
 			t.Fatalf("SendNotices interactive summary = %q, want 告警阈值已放宽，请复核。", chkDoc.Config.Summary.Content)
 		}
 	})
+
+	t.Run("SendNotices split batches recompute topic counts, worker labels, and independent @mention discipline", func(t *testing.T) {
+		_, sp, fa, ff, _ := setupFeishuTestHarness(t)
+		ctx := context.Background()
+
+		sp.mu.Lock()
+		pDeploy := sp.addEntryLocked("user", mainThread, "盯着今天发版", "", "")
+		pDeploy.Topic = "部署上线"
+		plainA1 := sp.addEntryReLocked("collie", mainThread, "镜像构建完成", "", "", &Quote{Entry: pDeploy.ID, Who: "你", Text: "盯着今天发版"})
+		plainA2 := sp.addEntryReLocked("collie", mainThread, "预发冒烟通过", "", "", &Quote{Entry: pDeploy.ID, Who: "你", Text: "盯着今天发版"})
+
+		optB := sp.addEntryReplyLocked("collie", mainThread, "是否放行生产权限变更？", "", "", nil, []string{"放行", "拒绝"}, false)
+		optB.Topic = "权限审批"
+		optB.feishuWorkerLabel = "鉴权助手"
+
+		fyiOpt := sp.addEntryReplyLocked("collie", mainThread, "收到协作者变更知会，是否顺手记入笔记？", "", "", nil, []string{"记进笔记", "忽略"}, false)
+		fyiOpt.Topic = "接口变更"
+		fyiOpt.suppressFeishuMention = true
+
+		plainC := sp.addEntryLocked("collie", mainThread, "日志采集恢复正常", "", "")
+		plainC.Topic = "日志排查"
+		blockedD := sp.addEntryLocked("event", mainThread, "归档脚本等待手动确认磁盘空间", "", "blocked")
+		blockedD.Topic = "日志排查"
+		sp.mu.Unlock()
+
+		batch := []notice{
+			{entryID: plainA1.ID, text: plainA1.Text},
+			{entryID: plainA2.ID, text: plainA2.Text},
+			{entryID: optB.ID, text: optB.Text, options: optB.Options},
+			{entryID: fyiOpt.ID, text: fyiOpt.Text, options: fyiOpt.Options, suppressMention: true},
+			{entryID: plainC.ID, text: plainC.Text},
+			{entryID: blockedD.ID, tone: "blocked", text: blockedD.Text},
+		}
+		if err := fa.SendNotices(ctx, batch, "http://127.0.0.1:7788"); err != nil {
+			t.Fatalf("SendNotices(topic+mention split): %v", err)
+		}
+
+		posts := postMessageCalls(ff)
+		if len(posts) != 4 {
+			t.Fatalf("split batch POST count = %d, want 4 ([plainA1,plainA2], optB, fyiOpt, [plainC,blockedD]); calls=%+v", len(posts), posts)
+		}
+
+		// 1) [plainA1, plainA2]: inherited topic "部署上线", subtitle counts ONLY these 2 items, NO <at>.
+		raw1 := extractCardContent(posts[0].Body)
+		doc1 := parseCardDoc(t, raw1)
+		if tit, tpl := cardHeaderTitle(t, doc1); tit != "部署上线" || tpl != "default" {
+			t.Fatalf("card 1 header = (%q, %q), want (部署上线, default)", tit, tpl)
+		}
+		if sub, has := cardHeaderSubtitle(doc1); !has || sub != "2 条进展" {
+			t.Fatalf("card 1 subtitle = (%q, %v), want (2 条进展, true)", sub, has)
+		}
+		if strings.Contains(raw1, "<at") {
+			t.Fatalf("normal progress summary card 1 must NOT contain <at>:\n%s", raw1)
+		}
+
+		// 2) optB: native interactive card with topic "权限审批 · 需要你", worker subtitle "鉴权助手", and owner <at>.
+		raw2 := extractCardContent(posts[1].Body)
+		doc2 := parseCardDoc(t, raw2)
+		if tit, tpl := cardHeaderTitle(t, doc2); tit != "权限审批 · 需要你" || tpl != "orange" {
+			t.Fatalf("card 2 header = (%q, %q), want (权限审批 · 需要你, orange)", tit, tpl)
+		}
+		if sub, has := cardHeaderSubtitle(doc2); !has || sub != "鉴权助手" {
+			t.Fatalf("card 2 subtitle = (%q, %v), want (鉴权助手, true)", sub, has)
+		}
+		if strings.Count(raw2, "<at id="+ownerID+"></at>") != 1 || !strings.Contains(raw2, `"action":"pick_opt"`) {
+			t.Fatalf("card 2 must keep owner <at> and pick_opt buttons:\n%s", raw2)
+		}
+
+		// 3) fyiOpt: native interactive card KEEPING buttons while honoring suppressMention (NO <at>).
+		raw3 := extractCardContent(posts[2].Body)
+		doc3 := parseCardDoc(t, raw3)
+		if tit, tpl := cardHeaderTitle(t, doc3); tit != "接口变更 · 需要你" || tpl != "orange" {
+			t.Fatalf("card 3 header = (%q, %q), want (接口变更 · 需要你, orange)", tit, tpl)
+		}
+		if strings.Contains(raw3, "<at") {
+			t.Fatalf("FYI interactive card 3 must suppress <at>:\n%s", raw3)
+		}
+		if !strings.Contains(raw3, `"action":"pick_opt"`) || !strings.Contains(raw3, "记进笔记") {
+			t.Fatalf("FYI interactive card 3 must preserve callback buttons:\n%s", raw3)
+		}
+
+		// 4) [plainC, blockedD]: same-topic summary with 1 blocked item -> orange header, subtitle "待你拍板（1 项）", <at> once.
+		raw4 := extractCardContent(posts[3].Body)
+		doc4 := parseCardDoc(t, raw4)
+		if tit, tpl := cardHeaderTitle(t, doc4); tit != "日志排查 · 需要你" || tpl != "orange" {
+			t.Fatalf("card 4 header = (%q, %q), want (日志排查 · 需要你, orange)", tit, tpl)
+		}
+		if sub, has := cardHeaderSubtitle(doc4); !has || sub != "待你拍板（1 项）" {
+			t.Fatalf("card 4 subtitle = (%q, %v), want (待你拍板（1 项）, true)", sub, has)
+		}
+		if strings.Count(raw4, "<at id="+ownerID+"></at>") != 1 {
+			t.Fatalf("blocked summary card 4 must mention owner exactly once:\n%s", raw4)
+		}
+	})
 }

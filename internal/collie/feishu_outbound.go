@@ -7,12 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/http"
 	"regexp"
 	"slices"
 	"strings"
 	"time"
 
 	larksdk "github.com/larksuite/oapi-sdk-go/v3"
+	larkcore "github.com/larksuite/oapi-sdk-go/v3/core"
 	larkim "github.com/larksuite/oapi-sdk-go/v3/service/im/v1"
 )
 
@@ -1130,8 +1132,339 @@ func (f *FeishuAdapter) entryCardOptions(e *Entry, mentionOpenID string) feishuE
 	return opts
 }
 
+const (
+	feishuCodeRateLimitApp  = 99991400 // Feishu OpenAPI app-level frequency limit
+	feishuCodeRateLimitChat = 230020   // Feishu IM single-chat send frequency limit
+
+	feishuNoticeMaxRateLimitRetries = 2
+	feishuNoticeRetryBaseDelay      = 200 * time.Millisecond
+)
+
+type feishuAPIError struct {
+	op         string
+	statusCode int
+	code       int
+	msg        string
+}
+
+func (e *feishuAPIError) Error() string {
+	if e.code != 0 || e.msg != "" {
+		return fmt.Sprintf("feishu %s failed: code=%d msg=%s", e.op, e.code, e.msg)
+	}
+	return fmt.Sprintf("feishu %s failed: status=%d", e.op, e.statusCode)
+}
+
+func apiRespStatusCode(resp *larkcore.ApiResp) int {
+	if resp == nil {
+		return 0
+	}
+	return resp.StatusCode
+}
+
+// isFeishuRateLimitError reports whether err is a confirmed-not-delivered
+// Feishu rate-limit rejection (HTTP 429 or Feishu frequency-limit codes).
+// Ambiguous transport/5xx errors return false to avoid sending duplicate cards.
+func isFeishuRateLimitError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var apiErr *feishuAPIError
+	if errors.As(err, &apiErr) {
+		return apiErr.statusCode == http.StatusTooManyRequests ||
+			apiErr.code == feishuCodeRateLimitApp ||
+			apiErr.code == feishuCodeRateLimitChat
+	}
+	return strings.Contains(err.Error(), "StatusCode: 429")
+}
+
+func retryOnFeishuRateLimit(ctx context.Context, fn func(attempt int) error) error {
+	var err error
+	for attempt := 0; attempt <= feishuNoticeMaxRateLimitRetries; attempt++ {
+		if attempt > 0 {
+			delay := feishuNoticeRetryBaseDelay << (attempt - 1)
+			t := time.NewTimer(delay)
+			select {
+			case <-ctx.Done():
+				t.Stop()
+				return ctx.Err()
+			case <-t.C:
+			}
+		}
+		err = fn(attempt)
+		if err == nil || !isFeishuRateLimitError(err) {
+			return err
+		}
+	}
+	return err
+}
+
+func isInteractiveNotice(n notice) bool {
+	return strings.TrimSpace(n.entryID) != "" && (len(cleanOptions(n.options)) > 0 || n.check)
+}
+
+func (sp *Super) isEntryResolvedLocked(e *Entry) bool {
+	if sp == nil || e == nil || e.ID == "" {
+		return false
+	}
+	if sp.st != nil && sp.st.Dismissed[e.ID] {
+		return true
+	}
+	return e.Pick != nil && e.Pick.State != PickStateReceded
+}
+
+func resolvedSummaryForEntry(e *Entry, dismissed bool) string {
+	if e != nil && e.Pick != nil {
+		switch e.Pick.State {
+		case "picked":
+			if t := strings.TrimSpace(e.Pick.Text); t != "" {
+				return "已选择：" + clip(oneLine(t), 120)
+			}
+		case "custom":
+			if t := strings.TrimSpace(e.Pick.Text); t != "" {
+				return "已补充：" + clip(oneLine(t), 120)
+			}
+		case PickStateSuperseded:
+			return "已被更新的选项提问自动顶替"
+		case "dismissed":
+			return "已在网页端标记已处理"
+		}
+	}
+	if dismissed {
+		return "已在网页端标记已处理"
+	}
+	return "已在网页端处理"
+}
+
+func (f *FeishuAdapter) checkInteractiveResolvedInSuper(entryID string) (bool, string) {
+	if f == nil || f.sp == nil || strings.TrimSpace(entryID) == "" {
+		return false, ""
+	}
+	f.sp.mu.Lock()
+	defer f.sp.mu.Unlock()
+	dismissed := f.sp.st != nil && f.sp.st.Dismissed[entryID]
+	e := f.sp.findEntryLocked(entryID)
+	if dismissed || (e != nil && f.sp.isEntryResolvedLocked(e)) {
+		return true, resolvedSummaryForEntry(e, dismissed)
+	}
+	return false, ""
+}
+
+func (f *FeishuAdapter) checkInteractiveResolved(entryID string) (bool, string) {
+	if resolved, summary := f.checkInteractiveResolvedInSuper(entryID); resolved {
+		return true, summary
+	}
+	if db := f.db(); db != nil {
+		if rec, err := getIntegrationMessage(db, entryID, feishuKind); err == nil && rec != nil && rec.Resolved {
+			return true, "已处理"
+		}
+	}
+	return false, ""
+}
+
+// snapshotInteractiveNotice looks up the backing Entry for an interactive
+// notice under sp.mu, returning a deep snapshot that explicitly preserves
+// feishuOriginChain for route resolution. Returns:
+//   - (cp, true, false): entry exists and is still unresolved; send via SendReply
+//   - (nil, true, true): entry is already resolved (Pick/Dismiss/Superseded or DB resolved=1); skip
+//   - (nil, false, false): entry missing or non-interactive; degrade back to summary card
+func (f *FeishuAdapter) snapshotInteractiveNotice(n notice) (cp *Entry, found bool, resolved bool) {
+	eid := strings.TrimSpace(n.entryID)
+	if f == nil || f.sp == nil || eid == "" {
+		return nil, false, false
+	}
+	f.sp.mu.Lock()
+	e := f.sp.findEntryLocked(eid)
+	if e == nil || (len(cleanOptions(e.Options)) == 0 && !e.Check) {
+		f.sp.mu.Unlock()
+		return nil, false, false
+	}
+	if f.sp.isEntryResolvedLocked(e) {
+		f.sp.mu.Unlock()
+		return nil, true, true
+	}
+	snap := cloneEntry(e)
+	snap.feishuOriginChain = slices.Clone(e.feishuOriginChain)
+	if n.suppressMention {
+		snap.suppressFeishuMention = true
+	}
+	if cleanTopic(snap.Topic) == "" {
+		snap.Topic = f.sp.effectiveEntryTopicDisplayLocked(e)
+	}
+	if cleanTopic(snap.Topic) == "" {
+		snap.Topic = cleanTopic(n.topic)
+	}
+	if strings.TrimSpace(snap.feishuWorkerLabel) == "" {
+		snap.feishuWorkerLabel = f.sp.effectiveEntryWorkerLabelLocked(e)
+	}
+	if strings.TrimSpace(snap.feishuWorkerLabel) == "" {
+		snap.feishuWorkerLabel = cleanWorkerLabel(n.workerLabel)
+	}
+	f.sp.mu.Unlock()
+
+	if db := f.db(); db != nil {
+		if rec, err := getIntegrationMessage(db, snap.ID, feishuKind); err == nil && rec != nil && rec.Resolved {
+			return nil, true, true
+		}
+	}
+	return snap, true, false
+}
+
+func (f *FeishuAdapter) sendInteractiveNotice(ctx context.Context, cp *Entry, link string) error {
+	var (
+		receipt OutboundReceipt
+		skipped bool
+	)
+	err := retryOnFeishuRateLimit(ctx, func(attempt int) error {
+		if attempt > 0 {
+			if resolved, _ := f.checkInteractiveResolved(cp.ID); resolved {
+				skipped = true
+				return nil
+			}
+		}
+		var sendErr error
+		receipt, sendErr = f.SendReply(ctx, cp, link)
+		return sendErr
+	})
+	if err != nil {
+		return err
+	}
+	if skipped {
+		return nil
+	}
+	if f.mgr != nil {
+		f.mgr.recordActivity(feishuKind)
+	}
+	if receipt.ExternalID == "" {
+		return fmt.Errorf("feishu interactive card %s sent without message_id", cp.ID)
+	}
+	patchCard := func(summary string) error {
+		if patchErr := retryOnFeishuRateLimit(ctx, func(_ int) error {
+			return f.SyncResolved(ctx, receipt, summary)
+		}); patchErr != nil {
+			return fmt.Errorf("feishu sync resolved card %s: %w", cp.ID, patchErr)
+		}
+		return nil
+	}
+	db := f.db()
+	if db == nil {
+		if resolved, summary := f.checkInteractiveResolvedInSuper(cp.ID); resolved {
+			return patchCard(summary)
+		}
+		return nil
+	}
+
+	resolvedNow, summary := f.checkInteractiveResolved(cp.ID)
+	if err := saveIntegrationMessage(db, IntegrationMessage{
+		EntryID:    cp.ID,
+		Kind:       feishuKind,
+		ChatID:     receipt.ChatID,
+		ExternalID: receipt.ExternalID,
+		Resolved:   resolvedNow,
+		CreatedAt:  time.Now().Unix(),
+	}); err != nil {
+		return fmt.Errorf("save integration message (%s): %w", cp.ID, err)
+	}
+	if resolvedNow {
+		return patchCard(summary)
+	}
+	if resolvedAfter, summaryAfter := f.checkInteractiveResolvedInSuper(cp.ID); resolvedAfter {
+		changed, markErr := markIntegrationMessageResolved(db, cp.ID, feishuKind)
+		if markErr != nil {
+			return fmt.Errorf("mark integration message resolved (%s): %w", cp.ID, markErr)
+		}
+		if changed {
+			return patchCard(summaryAfter)
+		}
+	}
+	return nil
+}
+
+func (f *FeishuAdapter) sendPlainNoticesBatch(ctx context.Context, client *larksdk.Client, cfg FeishuConfig, batch []notice, link string) error {
+	if len(batch) == 0 {
+		return nil
+	}
+	recvType, recvID, _, mentionOpenID := f.routeTargetForEntry(nil, cfg)
+	if recvID == "" {
+		return errors.New("no target Feishu chat_id or allow_open_id available")
+	}
+	chunk := append([]notice(nil), batch...)
+	if f.sp != nil {
+		needsLookup := false
+		for _, n := range chunk {
+			if n.entryID != "" && (cleanTopic(n.topic) == "" || strings.TrimSpace(n.workerLabel) == "" || !n.suppressMention) {
+				needsLookup = true
+				break
+			}
+		}
+		if needsLookup {
+			f.sp.mu.Lock()
+			for i := range chunk {
+				if chunk[i].entryID == "" {
+					continue
+				}
+				if e := f.sp.findEntryLocked(chunk[i].entryID); e != nil {
+					if cleanTopic(chunk[i].topic) == "" {
+						chunk[i].topic = f.sp.effectiveEntryTopicDisplayLocked(e)
+					}
+					if strings.TrimSpace(chunk[i].workerLabel) == "" {
+						chunk[i].workerLabel = f.sp.effectiveEntryWorkerLabelLocked(e)
+					}
+					if e.suppressFeishuMention {
+						chunk[i].suppressMention = true
+					} else if !chunk[i].suppressMention && e.Re != nil && e.Re.Entry != "" {
+						if _, suppress := f.sp.peerReplyMetaLocked("", &Quote{Entry: e.Re.Entry}); suppress {
+							chunk[i].suppressMention = true
+						}
+					}
+				}
+			}
+			f.sp.mu.Unlock()
+		}
+	}
+	raw := buildFeishuNoticesCard(chunk, link, mentionOpenID)
+	var msgID string
+	err := retryOnFeishuRateLimit(ctx, func(_ int) error {
+		var sendErr error
+		msgID, sendErr = f.sendRawCard(ctx, client, recvType, recvID, "", raw)
+		return sendErr
+	})
+	if err != nil {
+		return err
+	}
+	if f.mgr != nil {
+		f.mgr.recordActivity(feishuKind)
+	}
+	if msgID != "" {
+		f.recordSentCard(msgID, noticesText(chunk))
+	}
+	if len(chunk) == 1 && chunk[0].entryID != "" {
+		if msgID == "" {
+			return fmt.Errorf("feishu summary card %s sent without message_id", chunk[0].entryID)
+		}
+		if db := f.db(); db != nil {
+			if err := saveIntegrationMessage(db, IntegrationMessage{
+				EntryID:    chunk[0].entryID,
+				Kind:       feishuKind,
+				ChatID:     recvID,
+				ExternalID: msgID,
+				Resolved:   true,
+				CreatedAt:  time.Now().Unix(),
+			}); err != nil {
+				return fmt.Errorf("save integration message (%s): %w", chunk[0].entryID, err)
+			}
+		}
+	}
+	return nil
+}
+
 // SendNotices sends batched asynchronous notifications (when the human is away
 // from the web page) using the active Feishu OpenAPI credentials.
+//
+// Consecutive plain notices (including buttonless blocked/error/progress items)
+// stay merged into a single summary card. Whenever an unresolved interactive
+// entry (--opt or --check) is encountered, accumulated plain notices are
+// flushed first in order, then the interactive entry is sent individually via
+// SendReply with its own integration_messages mapping for bidirectional sync.
 func (f *FeishuAdapter) SendNotices(ctx context.Context, ns []notice, link string) error {
 	if len(ns) == 0 {
 		return nil
@@ -1140,100 +1473,54 @@ func (f *FeishuAdapter) SendNotices(ctx context.Context, ns []notice, link strin
 	if err != nil {
 		return err
 	}
-	recvType, recvID, _, mentionOpenID := f.routeTargetForEntry(nil, cfg)
-	if recvID == "" {
-		return errors.New("no target Feishu chat_id or allow_open_id available")
-	}
 	link = f.resolveCardLink(link)
-	// If there is a single notice backed by an interactive Entry, send with real
-	// callback buttons and persist the mapping for bidirectional sync.
-	if len(ns) == 1 && ns[0].entryID != "" && (len(ns[0].options) > 0 || ns[0].check) && f.sp != nil {
-		f.sp.mu.Lock()
-		e := f.sp.findEntryLocked(ns[0].entryID)
-		var cp Entry
-		if e != nil {
-			cp = *e
-			if cleanTopic(cp.Topic) == "" {
-				cp.Topic = f.sp.effectiveEntryTopicDisplayLocked(e)
-			}
-			if cleanTopic(cp.Topic) == "" {
-				cp.Topic = cleanTopic(ns[0].topic)
-			}
-			if strings.TrimSpace(cp.feishuWorkerLabel) == "" {
-				cp.feishuWorkerLabel = f.sp.effectiveEntryWorkerLabelLocked(e)
-			}
-			if strings.TrimSpace(cp.feishuWorkerLabel) == "" {
-				cp.feishuWorkerLabel = cleanWorkerLabel(ns[0].workerLabel)
-			}
+
+	var (
+		plainBuf []notice
+		errs     []error
+		seenIDs  = make(map[string]struct{}, len(ns))
+	)
+	flushPlain := func() bool {
+		if len(plainBuf) == 0 {
+			return false
 		}
-		f.sp.mu.Unlock()
-		if e != nil {
-			receipt, err := f.SendReply(ctx, &cp, link)
-			if err != nil {
-				return err
-			}
-			if receipt.ExternalID != "" && f.mgr != nil {
-				_ = saveIntegrationMessage(f.mgr.db, IntegrationMessage{
-					EntryID:    cp.ID,
-					Kind:       feishuKind,
-					ChatID:     receipt.ChatID,
-					ExternalID: receipt.ExternalID,
-					CreatedAt:  time.Now().Unix(),
-				})
-				f.mgr.recordActivity(feishuKind)
-			}
-			return nil
+		batch := plainBuf
+		plainBuf = nil
+		if err := f.sendPlainNoticesBatch(ctx, client, cfg, batch, link); err != nil {
+			errs = append(errs, err)
 		}
+		return true
 	}
-	if f.sp != nil {
-		needsLookup := false
-		for _, n := range ns {
-			if n.entryID != "" && (cleanTopic(n.topic) == "" || strings.TrimSpace(n.workerLabel) == "") {
-				needsLookup = true
-				break
+
+	for _, n := range ns {
+		n.entryID = strings.TrimSpace(n.entryID)
+		if n.entryID != "" {
+			if _, dup := seenIDs[n.entryID]; dup {
+				continue
 			}
+			seenIDs[n.entryID] = struct{}{}
 		}
-		if needsLookup {
-			enriched := append([]notice(nil), ns...)
-			f.sp.mu.Lock()
-			for i := range enriched {
-				if enriched[i].entryID == "" {
+		if isInteractiveNotice(n) {
+			cp, found, resolved := f.snapshotInteractiveNotice(n)
+			if found {
+				if resolved {
 					continue
 				}
-				if e := f.sp.findEntryLocked(enriched[i].entryID); e != nil {
-					if cleanTopic(enriched[i].topic) == "" {
-						enriched[i].topic = f.sp.effectiveEntryTopicDisplayLocked(e)
-					}
-					if strings.TrimSpace(enriched[i].workerLabel) == "" {
-						enriched[i].workerLabel = f.sp.effectiveEntryWorkerLabelLocked(e)
+				if flushPlain() {
+					if resolvedNow, _ := f.checkInteractiveResolved(cp.ID); resolvedNow {
+						continue
 					}
 				}
-			}
-			f.sp.mu.Unlock()
-			ns = enriched
-		}
-	}
-	raw := buildFeishuNoticesCard(ns, link, mentionOpenID)
-	msgID, err := f.sendRawCard(ctx, client, recvType, recvID, "", raw)
-	if err == nil {
-		if msgID != "" {
-			f.recordSentCard(msgID, noticesText(ns))
-			if len(ns) == 1 && ns[0].entryID != "" && f.mgr != nil && f.mgr.db != nil {
-				_ = saveIntegrationMessage(f.mgr.db, IntegrationMessage{
-					EntryID:    ns[0].entryID,
-					Kind:       feishuKind,
-					ChatID:     recvID,
-					ExternalID: msgID,
-					Resolved:   true,
-					CreatedAt:  time.Now().Unix(),
-				})
+				if err := f.sendInteractiveNotice(ctx, cp, link); err != nil {
+					errs = append(errs, err)
+				}
+				continue
 			}
 		}
-		if f.mgr != nil {
-			f.mgr.recordActivity(feishuKind)
-		}
+		plainBuf = append(plainBuf, n)
 	}
-	return err
+	flushPlain()
+	return errors.Join(errs...)
 }
 
 // SyncResolved updates a previously sent Feishu interactive card in place
@@ -1247,18 +1534,18 @@ func (f *FeishuAdapter) SyncResolved(ctx context.Context, receipt OutboundReceip
 		return err
 	}
 	var entry *Entry
-	if f.sp != nil && f.mgr != nil {
-		if rec, _ := getIntegrationMessageByExternal(f.mgr.db, feishuKind, receipt.ExternalID); rec != nil {
+	if db := f.db(); f.sp != nil && db != nil {
+		if rec, _ := getIntegrationMessageByExternal(db, feishuKind, receipt.ExternalID); rec != nil {
 			f.sp.mu.Lock()
 			if e := f.sp.findEntryLocked(rec.EntryID); e != nil {
-				cp := *e
+				cp := cloneEntry(e)
 				if cleanTopic(cp.Topic) == "" {
 					cp.Topic = f.sp.effectiveEntryTopicDisplayLocked(e)
 				}
 				if strings.TrimSpace(cp.feishuWorkerLabel) == "" {
 					cp.feishuWorkerLabel = f.sp.effectiveEntryWorkerLabelLocked(e)
 				}
-				entry = &cp
+				entry = cp
 			}
 			f.sp.mu.Unlock()
 		}
@@ -1286,8 +1573,8 @@ func (f *FeishuAdapter) SyncResolved(ctx context.Context, receipt OutboundReceip
 	if err != nil {
 		return err
 	}
-	if !resp.Success() {
-		return fmt.Errorf("feishu patch card failed: code=%d msg=%s", resp.Code, resp.Msg)
+	if status := apiRespStatusCode(resp.ApiResp); !resp.Success() || status >= 400 {
+		return &feishuAPIError{op: "patch card", statusCode: status, code: resp.Code, msg: resp.Msg}
 	}
 	return nil
 }
@@ -1347,8 +1634,13 @@ func (f *FeishuAdapter) sendRawCardWithMeta(ctx context.Context, client *larksdk
 				return feishuSentMessage{}, err
 			}
 		}
-		if !resp.Success() {
-			return feishuSentMessage{}, fmt.Errorf("feishu reply failed: code=%d msg=%s", resp.Code, resp.Msg)
+		if status := apiRespStatusCode(resp.ApiResp); !resp.Success() || status >= 400 {
+			return feishuSentMessage{}, &feishuAPIError{
+				op:         "reply",
+				statusCode: status,
+				code:       resp.Code,
+				msg:        resp.Msg,
+			}
 		}
 		if resp.Data != nil {
 			return feishuSentMessage{
@@ -1372,8 +1664,13 @@ func (f *FeishuAdapter) sendRawCardWithMeta(ctx context.Context, client *larksdk
 	if err != nil {
 		return feishuSentMessage{}, err
 	}
-	if !resp.Success() {
-		return feishuSentMessage{}, fmt.Errorf("feishu send failed: code=%d msg=%s", resp.Code, resp.Msg)
+	if status := apiRespStatusCode(resp.ApiResp); !resp.Success() || status >= 400 {
+		return feishuSentMessage{}, &feishuAPIError{
+			op:         "send",
+			statusCode: status,
+			code:       resp.Code,
+			msg:        resp.Msg,
+		}
 	}
 	if resp.Data != nil {
 		return feishuSentMessage{
