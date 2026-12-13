@@ -15,14 +15,14 @@ import (
 // paneHasLocalWork checks the process tree rooted at the pane's own PTY
 // shell. It is a best-effort probe for settlement and automatic hibernation.
 // Remote process IDs belong to the node and cannot be inspected here.
-func (h *Herdr) paneHasLocalWork(ctx context.Context, paneID, kind string) bool {
-	if !isHubLocalPane(paneID) {
+func (s *Server) paneHasLocalWork(ctx context.Context, paneID, kind string) bool {
+	if s == nil || s.herdr == nil || !isHubLocalPane(paneID) {
 		return false
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 
-	info, err := h.ProcessInfo(ctx, paneID)
+	info, err := s.herdr.ProcessInfo(ctx, paneID)
 	if err != nil || info.ShellPID <= 1 {
 		return false
 	}
@@ -30,7 +30,7 @@ func (h *Herdr) paneHasLocalWork(ctx context.Context, paneID, kind string) bool 
 	if len(descendants) == 0 || ctx.Err() != nil {
 		return false
 	}
-	return paneHasWorkDescendant(info, kind, descendants, paneProcessArgs(ctx, descendants))
+	return s.paneHasWorkDescendant(info, kind, descendants, paneProcessArgs(ctx, descendants))
 }
 
 func paneProcessArgs(ctx context.Context, descendants []procTreeEntry) map[int][]string {
@@ -63,7 +63,7 @@ func paneProcessArgs(ctx context.Context, descendants []procTreeEntry) map[int][
 	return args
 }
 
-func paneHasWorkDescendant(info PaneProcessInfo, kind string, descendants []procTreeEntry, args map[int][]string) bool {
+func (s *Server) paneHasWorkDescendant(info PaneProcessInfo, kind string, descendants []procTreeEntry, args map[int][]string) bool {
 	parents := make(map[int]int, len(descendants))
 	hasChild := make(map[int]bool, len(descendants))
 	for _, proc := range descendants {
@@ -78,11 +78,23 @@ func paneHasWorkDescendant(info PaneProcessInfo, kind string, descendants []proc
 		}
 	}
 	addLauncher(info.ForegroundGroupID)
+
+	// A TUI profile can use its own name or the native CLI named by detect_as.
+	detectKind := s.resolveTranscriptKind(kind)
 	agentNames := agentTitleTokens(kind)
+	if detectKind != kind {
+		agentNames = append(agentNames, agentTitleTokens(detectKind)...)
+	}
+	isAgent := func(proc PaneProcess) bool {
+		proc.Argv = processArgv(proc)
+		return matchesNativeAgentProcess(detectKind, proc) ||
+			slices.Contains(agentNames, paneCommandName(proc.Name)) ||
+			(len(proc.Argv) > 0 && slices.Contains(agentNames, paneCommandName(proc.Argv[0])))
+	}
+	agents := map[int]bool{}
 	for _, proc := range info.ForegroundProcesses {
-		argv := processArgv(proc)
-		if matchesNativeAgentProcess(kind, proc) || slices.Contains(agentNames, paneCommandName(proc.Name)) ||
-			(len(argv) > 0 && slices.Contains(agentNames, paneCommandName(argv[0]))) {
+		if isAgent(proc) {
+			agents[proc.PID] = true
 			addLauncher(proc.PID)
 		}
 	}
@@ -99,12 +111,37 @@ func paneHasWorkDescendant(info PaneProcessInfo, kind string, descendants []proc
 		if launchers[proc.PID] || len(argv) == 0 {
 			continue
 		}
+		// The foreground group leader can be a shell or an npm wrapper.
+		if detectKind == "codex" && launchers[proc.PPID] && paneCodexHelper(argv) &&
+			(agents[proc.PPID] || isAgent(PaneProcess{Argv: args[proc.PPID]})) {
+			continue
+		}
 		if shellNamesSet[paneCommandName(argv[0])] && (hasChild[proc.PID] || !paneShellRunsCommand(argv[1:])) {
 			continue
 		}
 		return true
 	}
 	return false
+}
+
+// Codex keeps the stdio Code Mode Host alive between turns. Its children
+// can run jobs, so skip only the host itself.
+func paneCodexHelper(argv []string) bool {
+	if len(argv) == 0 || paneCommandName(argv[0]) != "codex-code-mode-host" {
+		return false
+	}
+	var endpoint string
+	switch {
+	case len(argv) == 1:
+		return true
+	case len(argv) == 2 && strings.HasPrefix(argv[1], "--listen="):
+		endpoint = strings.TrimPrefix(argv[1], "--listen=")
+	case len(argv) == 3 && argv[1] == "--listen":
+		endpoint = argv[2]
+	default:
+		return false
+	}
+	return endpoint == "grpc+stdio://" || endpoint == "stdio://" || endpoint == "stdio"
 }
 
 func paneCommandName(arg string) string {
@@ -144,6 +181,14 @@ func paneMCPServer(argv []string) bool {
 		}
 	}
 	server := func(arg string) bool {
+		// Plugin entry points can launch a persistent server of their own.
+		dir, file := filepath.Split(filepath.Clean(arg))
+		if filepath.Base(dir) == "mcp" {
+			stem, ext, _ := strings.Cut(file, ".")
+			if (stem == "server" || stem == "launch") && ext != "" {
+				return true
+			}
+		}
 		name := strings.ReplaceAll(paneCommandName(arg), "_", "-")
 		name, _, _ = strings.Cut(name, "@")
 		switch ext := filepath.Ext(name); ext {

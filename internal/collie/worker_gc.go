@@ -688,8 +688,7 @@ func (sp *Super) hibernateWorker(ctx context.Context, cand workerGCCandidate, no
 }
 
 func (sp *Super) workerGCQuiet(ctx context.Context, cand workerGCCandidate) bool {
-	h := sp.s.herdr
-	rr, err := h.Read(ctx, cand.paneID, "detection", "text", 0)
+	rr, err := sp.s.herdr.Read(ctx, cand.paneID, "detection", "text", 0)
 	if err != nil {
 		log.Printf("worker gc: screen read failed for %s (%s): %v", cand.name, cand.paneID, err)
 		return false
@@ -698,7 +697,7 @@ func (sp *Super) workerGCQuiet(ctx context.Context, cand workerGCCandidate) bool
 		log.Printf("worker gc: keeping %s awake (active terminal footer)", cand.name)
 		return false
 	}
-	if firstNonEmpty(cand.machine, machineOf(cand.paneID)) == "" && h.paneHasLocalWork(ctx, cand.paneID, cand.kind) {
+	if firstNonEmpty(cand.machine, machineOf(cand.paneID)) == "" && sp.s.paneHasLocalWork(ctx, cand.paneID, cand.kind) {
 		log.Printf("worker gc: keeping %s awake (active child process)", cand.name)
 		return false
 	}
