@@ -6339,6 +6339,64 @@ dialog.chat-delete { box-sizing: border-box; width: min(420px, 92vw); max-height
   .grounding-btn.is-verified-req { color: GrayText; }
   .grounding-btn:focus-visible { outline-color: Highlight; }
 }
+
+/* Local plugin message actions share the native hover and tap affordance. */
+#v-collie .mine > .msg-acts:has(> .ma-slot) { max-width: calc(100% + 6px); }
+.ma-slot {
+  display: flex; flex: 0 1 auto; min-width: 25px; gap: 2px;
+  overflow-x: auto; scrollbar-width: none; overscroll-behavior-x: contain;
+}
+.ma-slot:has(.ma-button + .ma-button) span { display: none; }
+#v-collie :is(.say, .mine) .msg-acts button.ma-button {
+  display: inline-flex; align-items: center; justify-content: center;
+  flex: none; width: auto; min-width: 24px; padding: 0 5px; gap: 5px;
+  font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.ma-button span:empty { display: none; }
+.ma-slot button.ma-button:focus-visible { outline-offset: -2px; }
+#v-collie .msg-acts:has(.ma-button[aria-expanded="true"]),
+#v-collie .msg-acts > .ma-slot:has(.ma-button[aria-expanded="true"]) { opacity: 1; visibility: visible; pointer-events: auto; }
+#v-collie .msg-acts button.ma-button[aria-expanded="true"] { color: var(--fg); background: var(--st-tint-strong); }
+.ma-panel {
+  position: fixed; z-index: var(--z-popover-fallback);
+  display: flex; flex-direction: column; overflow: hidden;
+  width: min(372px, 100vw - 24px); box-shadow: var(--pin-list-shadow);
+  background: var(--bg); color: var(--fg); border: 1px solid var(--line-2); border-radius: 16px;
+  font-size: 13px; line-height: 1.45; overflow-wrap: anywhere;
+}
+.ma-panel header, .ma-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.ma-panel header { padding: 12px 12px 10px 18px; }
+.ma-panel header button {
+  flex: none; display: grid; place-items: center; width: 28px; height: 28px;
+  border: 0; border-radius: 8px; background: none; color: var(--fg-2);
+  font-size: 21px; line-height: 1; cursor: pointer;
+}
+.ma-panel header button:hover { background: var(--st-tint); color: var(--fg); }
+.ma-panel :is(h3, h4, p) { margin: 0; }
+.ma-panel h3 { font-size: 15px; font-weight: 600; }
+.ma-panel h4 { color: var(--fg); font-size: 13px; font-weight: 600; }
+.ma-body {
+  padding: 0 18px 16px; overflow-y: auto; overscroll-behavior: contain;
+  color: var(--fg-2); font-variant-numeric: tabular-nums;
+}
+.ma-body:focus-visible { outline: 1px solid var(--fg-3); outline-offset: -3px; }
+.ma-metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; padding: 12px 14px; background: var(--bg-2); border-radius: 11px; }
+.ma-metric { display: grid; gap: 2px; font-size: 12px; }
+.ma-metric strong { font-size: 19px; font-weight: 600; color: var(--fg); letter-spacing: -.02em; }
+.ma-group { padding-top: 12px; }
+.ma-group > summary { cursor: pointer; }
+.ma-group > summary h4 { display: inline; }
+.ma-group > summary p { padding-left: 16px; }
+.ma-group + .ma-group, .ma-body .ma-note:not(:first-child) { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 12px; }
+.ma-row { margin-top: 6px; align-items: baseline; }
+.ma-row strong { font-weight: 500; text-align: right; color: var(--fg); }
+.ma-panel p { font-size: 12px; line-height: 1.5; }
+.ma-group p { margin-top: 3px; }
+@media (max-width: 760px) {
+  #v-collie .msg-acts:has(> .ma-slot) { gap: 2px; }
+  #v-collie .mine .ma-slot button::after { inset-inline: 0; }
+  #v-collie .msg-acts .ma-button span { display: none; }
+}
 /* ─── automation & unified settings ─── */
 #v-auto .d-head { min-height: 52px; flex: none; }
 #v-auto .d-head .d-name { font-size: 13.5px; font-weight: 500; }

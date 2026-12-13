@@ -182,6 +182,19 @@ type LocalPluginSidebarView struct {
 	Icon    string `json:"icon,omitempty"`
 }
 
+// LocalPluginMessageAction declares a read-only panel in a topic or message menu.
+// Path is relative to the plugin's validated loopback web proxy.
+type LocalPluginMessageAction struct {
+	ID           string `json:"id"`
+	Title        string `json:"title"`
+	TitleZH      string `json:"title_zh,omitempty"`
+	Icon         string `json:"icon,omitempty"`
+	Scope        string `json:"scope"`
+	Path         string `json:"path"`
+	Summary      bool   `json:"summary,omitempty"`
+	TopicContext bool   `json:"topic_context,omitempty"`
+}
+
 // LocalPluginManifest is the declarative schema loaded from ~/.collie/plugins/<id>/plugin.json.
 type LocalPluginManifest struct {
 	SchemaVersion     int                                     `json:"schema_version,omitempty"` // 0/1 = v1 (default), 2 = v2
@@ -198,6 +211,7 @@ type LocalPluginManifest struct {
 	Repository        string                                  `json:"repository,omitempty"`
 	WebURL            string                                  `json:"web_url,omitempty"`
 	Sidebar           *LocalPluginSidebar                     `json:"sidebar,omitempty"`
+	MessageActions    []LocalPluginMessageAction              `json:"message_actions,omitempty"`
 	Keywords          []string                                `json:"keywords,omitempty"`
 	Requires          *LocalPluginRequires                    `json:"requires,omitempty"`
 	Permissions       *LocalPluginPermissions                 `json:"permissions,omitempty"`
@@ -307,6 +321,8 @@ type LocalPluginView struct {
 	LatestVersion    string                  `json:"latest_version,omitempty"`
 	UpdateAvailable  bool                    `json:"update_available,omitempty"`
 	UpdateCheckError string                  `json:"update_check_error,omitempty"`
+
+	MessageActions []LocalPluginMessageAction `json:"message_actions,omitempty"`
 }
 
 type LocalPluginLoadError struct {
@@ -559,6 +575,7 @@ type cachedPluginProbe struct {
 	version             string
 	webURL              string
 	sidebar             *LocalPluginSidebar
+	messageActions      []LocalPluginMessageAction
 	timedOut            bool
 	hasExplicitErrJSON  bool
 	consecutiveTimeouts int

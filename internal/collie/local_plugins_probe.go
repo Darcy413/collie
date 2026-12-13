@@ -359,6 +359,7 @@ type statusCmdJSON struct {
 	Version                string               `json:"version"`
 	WebURL                 string               `json:"web_url,omitempty"`
 	Sidebar                *LocalPluginSidebar  `json:"sidebar,omitempty"`
+	MessageActions         json.RawMessage      `json:"message_actions,omitempty"`
 	Error                  string               `json:"error"`
 	Quota                  *PluginQuotaPayload  `json:"quota,omitempty"`
 	ContextWindow          int                  `json:"context_window,omitempty"`
@@ -938,6 +939,7 @@ func (m *LocalPluginManager) runProbe(ctx context.Context, it *discoveredLocalPl
 		}
 		webURL := ""
 		var dynamicSidebar *LocalPluginSidebar
+		var dynamicMessageActions []LocalPluginMessageAction
 		if hasJSON && strings.TrimSpace(parsed.WebURL) != "" {
 			if clean, uerr := validatePluginWebURL(parsed.WebURL); uerr == nil {
 				webURL = clean
@@ -945,6 +947,9 @@ func (m *LocalPluginManager) runProbe(ctx context.Context, it *discoveredLocalPl
 		}
 		if hasJSON && parsed.Sidebar != nil {
 			dynamicSidebar = sanitizeDynamicPluginSidebar(parsed.Sidebar)
+		}
+		if hasJSON && len(parsed.MessageActions) != 0 {
+			dynamicMessageActions = sanitizeDynamicPluginMessageActions(parsed.MessageActions)
 		}
 		hasExplicitErrJSON := hasJSON && (strings.TrimSpace(parsed.Error) != "" || mapRawStatusState(parsed.State, "") == "error")
 		timedOut := err != nil && (errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) || strings.Contains(strings.ToLower(err.Error()), "timed out"))
@@ -963,6 +968,7 @@ func (m *LocalPluginManager) runProbe(ctx context.Context, it *discoveredLocalPl
 			version:            strings.TrimSpace(parsed.Version),
 			webURL:             webURL,
 			sidebar:            dynamicSidebar,
+			messageActions:     dynamicMessageActions,
 			timedOut:           timedOut,
 			hasExplicitErrJSON: hasExplicitErrJSON,
 			quota:              parsed.Quota,
@@ -1160,6 +1166,7 @@ func (m *LocalPluginManager) buildView(it *discoveredLocalPlugin, probe cachedPl
 		WebURL:           webURL,
 		WebProxyURL:      webProxyURL,
 		Sidebar:          sidebarView,
+		MessageActions:   m.effectiveMessageActions(it, probe, webProxyURL),
 		Keywords:         slices.Clone(it.manifest.Keywords),
 		Requires:         it.manifest.Requires,
 		Permissions:      it.manifest.Permissions,
