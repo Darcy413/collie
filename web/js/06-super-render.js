@@ -678,6 +678,7 @@
     const evTagName = evHref ? "a" : "div";
     const whenStr = hhmm(at || e.at);
     const w = knownWorker;
+    const liveA = pane ? find(pane) : null;
     const wSt = w ? workerStatus(w) : "";
     const busyW = w && workerBusy(w);
     const stuck = w && !w.ended && wSt === "blocked";
@@ -696,14 +697,13 @@
       : `<span class="dl-dot${dState === "blocked" ? " is-attn" : dState === "error" ? " is-danger" : " is-done"}" aria-hidden="true"></span>`;
     const dlStateText = dState === "running" ? tx("dispatch.running", "进行中")
       : dState === "retrying" ? tx("dispatch.retrying", "重试中")
-      : dState === "blocked" ? tx("dispatch.blocked", "等你确认")
+      : dState === "blocked" ? blockedWorkerLabel(liveA, tx("dispatch.blocked", "等你确认"))
       : dState === "error" ? tx("dispatch.error", "出错")
       : tx("dispatch.done", "已完成");
     const dlStateCls = dState === "running" ? " is-running"
       : (dState === "blocked" || dState === "retrying") ? " is-attn"
       : dState === "error" ? " is-danger"
       : "";
-    const liveA = pane ? find(pane) : null;
     const rawLbl = (w?.label || "").trim()
       || (past?.label || "").trim()
       || (liveA ? agentLabelOf(liveA) : "")

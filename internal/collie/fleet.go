@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -78,7 +79,7 @@ type Herdr struct {
 	runs     map[string][2]string
 	saveRuns func(map[string][2]string)
 
-	asks         map[string]askCheck // pane → recent look at an "idle" screen
+	asks         map[string]askCheck // pane → recent screen probe
 	lastListOK   map[string]bool     // machine id → whether its herdr answered the latest list call
 	customCmd    map[string]bool     // pane → started via shell custom command / TUI plugin
 	localSocket  string
@@ -238,9 +239,23 @@ func (h *Herdr) listTickResources(ctx context.Context, method string, out any) (
 }
 
 type askCheck struct {
-	at      time.Time
-	asks    bool
-	bgShell bool
+	at             time.Time
+	asks           bool
+	bgShell        bool
+	queuedQuestion bool
+}
+
+var codexQueuedQuestionRe = regexp.MustCompile(`(?m)^[ \t]*Queued follow-up inputs[\s·•]+\?\s+[1-9]\d*\s+questions?\b`)
+
+// Look for progress above the collapsed question. A cancel hint below it
+// could belong to another prompt and is not evidence of an active run.
+func hasActiveCodexQuestion(screen string) bool {
+	if !strings.Contains(screen, "Queued follow-up inputs") {
+		return false
+	}
+	footer := tailLines(screen, 8)
+	match := codexQueuedQuestionRe.FindStringIndex(footer)
+	return match != nil && screenLooksActivelyWorking(footer[:match[0]])
 }
 
 func isClaudeAgentKind(kind string) bool {
@@ -260,6 +275,7 @@ func (h *Herdr) probeScreenStatus(ctx context.Context, pane string) askCheck {
 	if res, err := h.Read(ctx, pane, "detection", "text", 0); err == nil {
 		next.asks = screenAsks(res.Text)
 		next.bgShell = hasClaudeBackgroundShell(res.Text)
+		next.queuedQuestion = !next.asks && hasActiveCodexQuestion(res.Text)
 	} else if ctx.Err() != nil {
 		return next
 	}
@@ -281,7 +297,8 @@ func (h *Herdr) idleButAsking(ctx context.Context, pane string) bool {
 // fixStatus rewrites agent_status "idle", "unknown", or "starting" to "blocked"
 // where the screen asks (so startup polling exits early on dialogs), and keeps
 // Claude panes in "working" while a background shell is still running in the
-// bottom footer so they are neither mislabeled "done" nor GC'd.
+// bottom footer so they are neither mislabeled "done" nor GC'd. An active
+// Codex run with only a queued question is also still working.
 func (h *Herdr) fixStatus(ctx context.Context, item map[string]any) bool {
 	pane, _ := item["pane_id"].(string)
 	st, _ := item["agent_status"].(string)
@@ -297,14 +314,15 @@ func (h *Herdr) screenStatus(ctx context.Context, pane, st, kind string) string 
 	checkAsks := st == "idle" || st == "unknown" || st == "starting"
 	isClaude := isClaudeAgentKind(kind)
 	checkBg := isClaude && (st == "idle" || st == "done")
-	if pane == "" || kind == "" || (!checkAsks && !checkBg) {
+	checkQueued := kind == "codex" && st == "blocked"
+	if pane == "" || kind == "" || (!checkAsks && !checkBg && !checkQueued) {
 		return st
 	}
 	probe := h.probeScreenStatus(ctx, pane)
 	if checkAsks && probe.asks {
 		return "blocked"
 	}
-	if checkBg && probe.bgShell {
+	if (checkBg && probe.bgShell) || (checkQueued && probe.queuedQuestion) {
 		return "working"
 	}
 	return st

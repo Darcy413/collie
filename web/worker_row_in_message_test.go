@@ -496,6 +496,9 @@ function createEnv() {
     "    setState: (s) => { state = { agents: [], shells: [], machines: [], ...s }; },",
     "    setHist: (h) => { hist = h || []; },",
     "    renderSuper: (o) => renderSuper(o),",
+    "    syncSuperAskFromLive, blockedAskPendingItems, flushLiveUpdates,",
+    "    expandPending: () => { pendingOpen = true; renderPendingBar(); },",
+    "    t: CollieI18n.t,",
     "    openThreadDrawer: (r, f, a, o) => openThreadDrawer(r, f, a, o),",
     "    syncThreadDrawer: (o) => syncThreadDrawer(o),",
     "    extractWorkerTargetFromEl: (el) => extractWorkerTargetFromEl(el),",
@@ -787,6 +790,25 @@ function createEnv() {
   assert.equal(tdRowBlocked === tdRow, true, "thread drawer .msg-worker-row updated in place (no flicker)");
   assert.equal(tdRowBlocked.classList.contains("state-blocked"), true);
   assert.equal(tdRowBlocked.querySelector(".dl-state").textContent, "等你确认");
+
+  // The menu can disappear and return without a new worker or agent snapshot.
+  E.T.syncSuperAskFromLive("w4:p1", "wk-live-sync", { status: "blocked", asking: false });
+  E.T.flushLiveUpdates();
+  assert.equal(E.T.blockedAskPendingItems().length, 0);
+  for (const row of [mainRow, tdRow]) {
+    assert.equal(row.querySelector(".dl-state").textContent, E.T.t("worker.viewStatus"));
+    assert.equal(row.getAttribute("href"), "#/p/w4%3Ap1");
+  }
+
+  const approval = { question: "Choose a format", choices: [{ label: "Compact" }, { label: "Detailed" }] };
+  E.T.syncSuperAskFromLive("w4:p1", "wk-live-sync", { status: "blocked", asking: true, approval });
+  E.T.flushLiveUpdates();
+  E.T.expandPending();
+  assert.equal(E.T.blockedAskPendingItems().length, 1);
+  assert.equal(E.getEl("#pending-list").querySelector('[data-pq-ask-choice="0"]').textContent, "Compact");
+  for (const row of [mainRow, tdRow]) {
+    assert.equal(row.querySelector(".dl-state").textContent, E.T.t("dispatch.blocked"));
+  }
 
   // Live transition 2: blocked -> ended error (even after pane disappears and hist lands)
   E.T.setState({ agents: [] });
