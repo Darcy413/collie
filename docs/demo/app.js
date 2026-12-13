@@ -8390,7 +8390,6 @@
     closePick();
     closeDirPick(false);
     if (chpOpen) closeCollieHeadPop();
-    resetWideKeyboardInsetsOnRoute();
     const prevView = view, prevId = view === "ext" ? extCur : current, prevIdx = navCur;
     const wasExistingIdx = typeof history.state?.collieIdx === "number";
     syncHistoryIndex();
@@ -8450,6 +8449,7 @@
         pendingJumpEntry = null;
         jumpToEntry(wantEntry);
       }
+      resetWideKeyboardInsetsOnRoute();
       return;
     }
     // Snapshot the departing view right before its DOM is hidden/parked.
@@ -8533,6 +8533,7 @@
     $("#v-ext").hidden = next !== "ext";
     $("#detail").hidden = next !== "pane";
     $("#v-file").hidden = next !== "file";
+    resetWideKeyboardInsetsOnRoute();
     if (prevView === "collie" && next !== "collie") syncNotebookVisibility({ immediate: true });
     if (!sideRenderedOnce || !syncSideActive()) {
       renderSide();
@@ -74598,6 +74599,41 @@
     if (/iPad|iPhone|iPod/i.test(plat) || /iPad|iPhone|iPod/i.test(ua)) return true;
     return /Mac/i.test(plat) && mtp > 1;
   };
+  const isIOSPhone = () => {
+    const plat = typeof navigator !== "undefined" ? String(navigator.platform || "") : "";
+    const ua = typeof navigator !== "undefined" ? String(navigator.userAgent || "") : "";
+    return /iPhone|iPod/i.test(plat) || /iPhone|iPod/i.test(ua);
+  };
+  function iosStandaloneScreenHeight(vw) {
+    if (!isIOSPhone() || !isStandaloneMode()) return 0;
+    const sc = typeof screen !== "undefined" ? screen : null;
+    const sw = sc && typeof sc.width === "number" && sc.width > 0 ? Math.round(sc.width) : 0;
+    const sh = sc && typeof sc.height === "number" && sc.height > 0 ? Math.round(sc.height) : 0;
+    if (!sw || !sh) return 0;
+    const sMin = Math.min(sw, sh), sMax = Math.max(sw, sh);
+    if (vw > 0) {
+      if (Math.abs(vw - sMin) <= 12) return sMax;
+      if (Math.abs(vw - sMax) <= 12) return sMin;
+      return 0;
+    }
+    return sMax;
+  }
+  // Resolve true full viewport height in narrow mode when iOS WebKit leaves
+  // window.innerHeight stuck at the keyboard-shrunk height (alone or together
+  // with visualViewport.height) after dismiss, resume, or route transitions.
+  function resolveNarrowFullHeight(winH, vvH, vw, opts = {}) {
+    let fullH = Math.max(winH > 0 ? winH : 0, (!opts.zoomed && vvH > 0) ? vvH : 0);
+    if (!opts.zoomed) {
+      const pwaH = iosStandaloneScreenHeight(vw);
+      if (pwaH > fullH) fullH = pwaH;
+      const sameWidth = !opts.widthChanged && !opts.modeChg && !opts.settlingOrient
+        && (!lastVWNum || !vw || Math.abs(vw - lastVWNum) <= 2);
+      if (isIOSPhone() && sameWidth && narrowBaseH > 0 && narrowBaseH - fullH > 100) {
+        fullH = narrowBaseH;
+      }
+    }
+    return fullH;
+  }
   const isTabletTouchLockEligible = () => isCoarsePrimary() || isIPadTouchDevice();
   function isKeyboardEditableEl(el) {
     if (!el) return false;
@@ -74657,7 +74693,8 @@
     };
     if (isN) {
       const winH = (typeof innerHeight === "number" && innerHeight > 0) ? Math.round(innerHeight) : 0;
-      const fhNow = winH || lastVHNum;
+      const vwNow = Math.round((v && typeof v.width === "number" && v.width > 0) ? v.width : (typeof innerWidth === "number" ? innerWidth : 0));
+      const fhNow = resolveNarrowFullHeight(winH, vvH, vwNow, { zoomed }) || lastVHNum;
       const appHeightNum = appEl?.style?.height ? parseFloat(appEl.style.height) : 0;
       const vvGap = (vvH > 0 && fhNow > 0) ? (fhNow - vvH) : 0;
       // Narrow iOS form accessory bar / bottom toolbar (24px < gap <= 100px):
@@ -74701,7 +74738,7 @@
         lastIsKbOpen = false;
         appEl?.classList?.remove?.("is-kb-open");
       }
-      if (curScrollY > 0 || curScrollX > 0) {
+      if (curScrollY > 0 || curScrollX > 0 || vvTop > 0) {
         try { window.scrollTo?.(0, 0); } catch {}
       }
       scheduleJumpSync();
@@ -74744,7 +74781,8 @@
     if (isEditableFocused()) {
       const ae = document.activeElement;
       const aeView = ae?.closest?.(".view");
-      if (aeView && (aeView.hidden || aeView.classList?.contains?.("is-parked"))) {
+      const aeInHiddenSide = narrow() && !!document.body?.classList?.contains?.("show-main") && !!ae?.closest?.(".side");
+      if ((aeView && (aeView.hidden || aeView.classList?.contains?.("is-parked"))) || aeInHiddenSide) {
         ae.blur?.();
       } else {
         return;
@@ -74907,10 +74945,15 @@
     const nextVHNum = Math.round(v ? v.height : innerHeight);
     const nextVWNum = Math.round((v && typeof v.width === "number" && v.width > 0) ? v.width : innerWidth);
     const nextVTopNum = v ? Math.max(0, Math.round(v.offsetTop)) : 0;
-    const fh = Math.round((typeof innerHeight === "number" && innerHeight > 0) ? innerHeight : nextVHNum);
+    const rawWinH = (typeof innerHeight === "number" && innerHeight > 0) ? Math.round(innerHeight) : 0;
     const zoomed = !!(v && typeof v.scale === "number" && v.scale > 1.02);
     const widthChanged = !!lastVH && lastVWNum > 0 && Math.abs(nextVWNum - lastVWNum) > 2;
     const modeChg = lastNarrow !== null && lastNarrow !== isN;
+    const anyEditable = isEditableFocused();
+    const settlingOrientNarrow = isN && orientSettleUntil > 0 && performance.now() < orientSettleUntil && !anyEditable;
+    const fh = isN
+      ? (resolveNarrowFullHeight(rawWinH, nextVHNum, nextVWNum, { zoomed, widthChanged, modeChg, settlingOrient: settlingOrientNarrow }) || nextVHNum)
+      : (rawWinH > 0 ? rawWinH : nextVHNum);
 
     const rawAppH = (!isN && !modeChg && appEl && !appEl.hidden && !appEl.style?.height
       && typeof appEl.clientHeight === "number" && appEl.clientHeight > 0)
@@ -74919,12 +74962,14 @@
     const appH = !isN ? (rawAppH > 0 ? rawAppH : fh) : fh;
     const coarsePrimary = !isN && isCoarsePrimary();
     const tabletTouch = !isN && isTabletTouchLockEligible();
-    const anyEditable = isEditableFocused();
     const editable = !isN && anyEditable;
     let effVHNum = nextVHNum;
     let effVTopNum = nextVTopNum;
     const narrowVVGap = (isN && !zoomed && fh > 0 && nextVHNum > 0) ? (fh - nextVHNum) : 0;
     const narrowAccessoryBar = narrowVVGap > 24 && narrowVVGap <= 100;
+    if (!lastVH && isN && !zoomed && !anyEditable && narrowVVGap > 100) {
+      staleVVUntilNextFocus = true;
+    }
     if (staleVVUntilNextFocus) {
       const recovered = anyEditable || widthChanged || modeChg || ((isN ? (nextVHNum >= fh - 24) : (nextVHNum >= appH - 20)) && nextVTopNum <= 2);
       if (recovered) {
@@ -74958,14 +75003,13 @@
       nextSideLockH = (alwaysLockBase || (tabletTouch && kbActive)) ? (nextBaseH + "px") : "";
     } else {
       const maxCurH = Math.max(fh, effVHNum);
-      const settlingOrient = orientSettleUntil > 0 && performance.now() < orientSettleUntil && !anyEditable;
-      if (!narrowBaseH || widthChanged || modeChg || settlingOrient) {
+      if (!narrowBaseH || widthChanged || modeChg || settlingOrientNarrow) {
         nextNarrowBaseH = maxCurH;
       } else if (maxCurH >= narrowBaseH) {
         nextNarrowBaseH = maxCurH;
       } else {
         const drop = narrowBaseH - maxCurH;
-        const keepBase = anyEditable || (lastIsKbOpen && drop >= 100);
+        const keepBase = anyEditable || ((lastIsKbOpen || isIOSPhone()) && drop >= 100);
         nextNarrowBaseH = keepBase ? narrowBaseH : maxCurH;
       }
     }
@@ -75223,6 +75267,7 @@
     const t = e.target;
     if (!isKeyboardEditableEl(t)) return;
     lastBlurAt = 0;
+    const hadStaleVV = staleVVUntilNextFocus;
     staleVVUntilNextFocus = false;
     const hadWideDismissGuard = !narrow() && !!kbBlurResetTimer;
     cancelKbBlurWatchdogs();
@@ -75231,7 +75276,7 @@
     if (activeJump && t.id !== "super-search-input") {
       cancelActiveJump();
     }
-    if (hadWideDismissGuard) scheduleSetVH();
+    if (hadWideDismissGuard || hadStaleVV) scheduleSetVH();
     if (!isKbFlipActive()) return;
     if (kbFlipDir > 0 || t !== kbFlipFocusedEl) clearKbFlip({ flushVH: true });
   }, true);
@@ -75273,11 +75318,15 @@
     if (isEditableFocused() || isKbFlipActive()) return;
     const v = window.visualViewport;
     if (narrow()) {
-      const fhNow = (typeof innerHeight === "number" && innerHeight > 0) ? Math.round(innerHeight) : 0;
+      const winH = (typeof innerHeight === "number" && innerHeight > 0) ? Math.round(innerHeight) : 0;
       const vvH = (v && typeof v.height === "number" && v.height > 0) ? Math.round(v.height) : 0;
+      const vwNow = Math.round((v && typeof v.width === "number" && v.width > 0) ? v.width : (typeof innerWidth === "number" ? innerWidth : 0));
+      const zoomed = !!(v && typeof v.scale === "number" && v.scale > 1.02);
+      if (zoomed) return;
+      const fhNow = resolveNarrowFullHeight(winH, vvH, vwNow, { zoomed });
       if (fhNow > 0 && lastVHNum > 0 && (
         (fhNow - lastVHNum > 24 && (!vvH || vvH >= fhNow - 24))
-        || (fhNow - lastVHNum > 100 && vvH >= fhNow - 100)
+        || (fhNow - lastVHNum > 100 && (!kbBlurResetTimer || vvH >= fhNow - 100))
       )) {
         forceResetStuckViewport();
         scheduleSetVH();

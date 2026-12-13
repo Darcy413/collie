@@ -1705,7 +1705,6 @@
     closePick();
     closeDirPick(false);
     if (chpOpen) closeCollieHeadPop();
-    resetWideKeyboardInsetsOnRoute();
     const prevView = view, prevId = view === "ext" ? extCur : current, prevIdx = navCur;
     const wasExistingIdx = typeof history.state?.collieIdx === "number";
     syncHistoryIndex();
@@ -1765,6 +1764,7 @@
         pendingJumpEntry = null;
         jumpToEntry(wantEntry);
       }
+      resetWideKeyboardInsetsOnRoute();
       return;
     }
     // Snapshot the departing view right before its DOM is hidden/parked.
@@ -1848,6 +1848,7 @@
     $("#v-ext").hidden = next !== "ext";
     $("#detail").hidden = next !== "pane";
     $("#v-file").hidden = next !== "file";
+    resetWideKeyboardInsetsOnRoute();
     if (prevView === "collie" && next !== "collie") syncNotebookVisibility({ immediate: true });
     if (!sideRenderedOnce || !syncSideActive()) {
       renderSide();
