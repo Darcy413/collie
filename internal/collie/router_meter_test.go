@@ -9,6 +9,157 @@ import (
 	"time"
 )
 
+func TestEffectiveRouterRotateTokensMatchesShouldRotate(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name       string
+		usage      ctxUsage
+		rotatePct  int
+		wantCap    int
+		wantReason string
+	}{
+		{
+			name:       "512k_default_75_capped_at_250k",
+			usage:      ctxUsage{Window: 512000},
+			rotatePct:  defaultRotatePct,
+			wantCap:    250000,
+			wantReason: "tokens",
+		},
+		{
+			name:       "1M_default_75_capped_at_250k",
+			usage:      ctxUsage{Window: 1000000},
+			rotatePct:  defaultRotatePct,
+			wantCap:    250000,
+			wantReason: "tokens",
+		},
+		{
+			name:       "200k_default_75_pct_150k",
+			usage:      ctxUsage{Window: 200000},
+			rotatePct:  defaultRotatePct,
+			wantCap:    150000,
+			wantReason: "pct",
+		},
+		{
+			name:       "128k_default_75_pct_96k",
+			usage:      ctxUsage{Window: 128000},
+			rotatePct:  defaultRotatePct,
+			wantCap:    96000,
+			wantReason: "pct",
+		},
+		{
+			name:       "200k_custom_rotate_pct_60",
+			usage:      ctxUsage{Window: 200000},
+			rotatePct:  60,
+			wantCap:    120000,
+			wantReason: "pct",
+		},
+		{
+			name:       "1M_custom_rotate_pct_20_below_250k",
+			usage:      ctxUsage{Window: 1000000},
+			rotatePct:  20,
+			wantCap:    200000,
+			wantReason: "pct",
+		},
+		{
+			name:       "512k_auto_compact_below_250k",
+			usage:      ctxUsage{Window: 512000, AutoCompactWindow: 200000},
+			rotatePct:  defaultRotatePct,
+			wantCap:    200000,
+			wantReason: "tokens",
+		},
+		{
+			name:       "200k_auto_compact_below_pct_cap",
+			usage:      ctxUsage{Window: 200000, AutoCompactWindow: 100000},
+			rotatePct:  defaultRotatePct,
+			wantCap:    100000,
+			wantReason: "tokens",
+		},
+		{
+			name:       "512k_auto_compact_above_250k_stays_250k",
+			usage:      ctxUsage{Window: 512000, AutoCompactWindow: 409600},
+			rotatePct:  defaultRotatePct,
+			wantCap:    250000,
+			wantReason: "tokens",
+		},
+		{
+			name:       "non_divisible_window_ceil_boundary_131072_70pct",
+			usage:      ctxUsage{Window: 131072},
+			rotatePct:  70,
+			wantCap:    91751,
+			wantReason: "pct",
+		},
+		{
+			name:       "non_divisible_window_ceil_boundary_100001_75pct",
+			usage:      ctxUsage{Window: 100001},
+			rotatePct:  75,
+			wantCap:    75001,
+			wantReason: "pct",
+		},
+		{
+			name:       "unknown_window_uses_250k_cap",
+			usage:      ctxUsage{},
+			rotatePct:  defaultRotatePct,
+			wantCap:    250000,
+			wantReason: "tokens",
+		},
+		{
+			name:       "unknown_window_uses_auto_compact_cap",
+			usage:      ctxUsage{AutoCompactWindow: 180000},
+			rotatePct:  defaultRotatePct,
+			wantCap:    180000,
+			wantReason: "tokens",
+		},
+		{
+			name:      "disabled_rotate_pct_zero",
+			usage:     ctxUsage{Window: 512000, AutoCompactWindow: 200000},
+			rotatePct: 0,
+			wantCap:   0,
+		},
+		{
+			name:      "disabled_rotate_pct_negative",
+			usage:     ctxUsage{Window: 512000, AutoCompactWindow: 200000},
+			rotatePct: -1,
+			wantCap:   0,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			gotCap := effectiveRouterRotateTokens(tc.usage, tc.rotatePct)
+			if gotCap != tc.wantCap {
+				t.Fatalf("effectiveRouterRotateTokens(%+v, %d) = %d, want %d", tc.usage, tc.rotatePct, gotCap, tc.wantCap)
+			}
+			if gotCap <= 0 {
+				over := tc.usage
+				over.Used = 350000
+				if ok, why := shouldRotateForSize(over, tc.rotatePct); ok || why != "" {
+					t.Fatalf("disabled rotation unexpectedly triggered: (%v, %q)", ok, why)
+				}
+				return
+			}
+			below := tc.usage
+			below.Used = gotCap - 1
+			if ok, why := shouldRotateForSize(below, tc.rotatePct); ok || why != "" {
+				t.Fatalf("used=%d (cap-1) should not rotate, got (%v, %q)", below.Used, ok, why)
+			}
+			if got := formatRouterMeter(routerMeter{Usage: below, RotateCap: gotCap}); strings.Contains(got, "ctx 100%") {
+				t.Fatalf("used=%d (cap-1) unexpectedly formatted as 100%%: %q", below.Used, got)
+			}
+
+			atCap := tc.usage
+			atCap.Used = gotCap
+			if ok, why := shouldRotateForSize(atCap, tc.rotatePct); !ok || why != tc.wantReason {
+				t.Fatalf("used=%d (at cap) shouldRotateForSize = (%v, %q), want (true, %q)", atCap.Used, ok, why, tc.wantReason)
+			}
+			if got := formatRouterMeter(routerMeter{Usage: atCap, RotateCap: gotCap}); !strings.HasPrefix(got, "ctx 100% (") {
+				t.Fatalf("used=%d (at cap) meter = %q, want ctx 100%% prefix", atCap.Used, got)
+			}
+		})
+	}
+}
+
 func TestFormatRouterMeter(t *testing.T) {
 	t.Parallel()
 
@@ -23,32 +174,69 @@ func TestFormatRouterMeter(t *testing.T) {
 			want: "",
 		},
 		{
-			name: "full_200k_mixed_workers",
+			name: "200k_default_75_cap_mixed_workers",
 			in: routerMeter{
-				Usage:   ctxUsage{Used: 84200, Window: 200000},
-				Workers: routerWorkerCounts{Known: true, Working: 2, Idle: 1, Blocked: 1},
-				Turn:    12,
+				Usage:     ctxUsage{Used: 84200, Window: 200000},
+				RotateCap: 150000,
+				Workers:   routerWorkerCounts{Known: true, Working: 2, Idle: 1, Blocked: 1},
+				Turn:      12,
 			},
-			want: "ctx 42% (84k/200k) · workers 2 working, 1 idle, 1 blocked · turn 12",
+			want: "ctx 56% (84k/150k) · workers 2 working, 1 idle, 1 blocked · turn 12",
 		},
 		{
-			name: "one_million_window_tokens_and_zero_workers",
+			name: "512k_capped_at_250k",
 			in: routerMeter{
-				Usage:   ctxUsage{Used: 210000, Window: 1000000},
-				Workers: routerWorkerCounts{Known: true},
-				Turn:    27,
+				Usage:     ctxUsage{Used: 196000, Window: 512000},
+				RotateCap: 250000,
+				Workers:   routerWorkerCounts{Known: true},
+				Turn:      18,
 			},
-			want: "ctx 21% (210k/1000k) · workers 0 · turn 27",
+			want: "ctx 78% (196k/250k) · workers 0 · turn 18",
+		},
+		{
+			name: "one_million_capped_at_250k_and_zero_workers",
+			in: routerMeter{
+				Usage:     ctxUsage{Used: 210000, Window: 1000000},
+				RotateCap: 250000,
+				Workers:   routerWorkerCounts{Known: true},
+				Turn:      27,
+			},
+			want: "ctx 84% (210k/250k) · workers 0 · turn 27",
+		},
+		{
+			name: "over_cap_shows_exact_pct_above_100",
+			in: routerMeter{
+				Usage:     ctxUsage{Used: 255000, Window: 512000},
+				RotateCap: 250000,
+			},
+			want: "ctx 102% (255k/250k)",
+		},
+		{
+			name: "auto_compact_below_250k",
+			in: routerMeter{
+				Usage:     ctxUsage{Used: 160000, Window: 512000, AutoCompactWindow: 200000},
+				RotateCap: 200000,
+			},
+			want: "ctx 80% (160k/200k)",
+		},
+		{
+			name: "disabled_cap_falls_back_to_model_window",
+			in: routerMeter{
+				Usage:     ctxUsage{Used: 196000, Window: 512000},
+				RotateCap: 0,
+			},
+			want: "ctx 38% (196k/512k)",
 		},
 		{
 			name: "sub_1k_tokens_and_rounding",
 			in: routerMeter{
-				Usage: ctxUsage{Used: 500, Window: 200000},
+				Usage:     ctxUsage{Used: 500, Window: 200000},
+				RotateCap: 150000,
 			},
-			want: "ctx 0% (500/200k)",
+			want: "ctx 0% (500/150k)",
 		},
 		{
-			name: "used_without_window_omits_pct",
+			name: "used_without_cap_or_window_omits_pct",
 			in: routerMeter{
 				Usage: ctxUsage{Used: 84500},
 				Turn:  3,
@@ -58,9 +246,10 @@ func TestFormatRouterMeter(t *testing.T) {
 		{
 			name: "unsampled_usage_omits_ctx",
 			in: routerMeter{
-				Usage:   ctxUsage{Used: 0, Window: 200000},
-				Workers: routerWorkerCounts{Known: true, Working: 1},
-				Turn:    1,
+				Usage:     ctxUsage{Used: 0, Window: 200000},
+				RotateCap: 150000,
+				Workers:   routerWorkerCounts{Known: true, Working: 1},
+				Turn:      1,
 			},
 			want: "workers 1 working · turn 1",
 		},
@@ -72,7 +261,7 @@ func TestFormatRouterMeter(t *testing.T) {
 			want: "workers 1 blocked, 2 errored, 1 unknown",
 		},
 		{
-			name: "unknown_turn_and_workers_only_ctx",
+			name: "unknown_turn_and_workers_only_ctx_window_fallback",
 			in: routerMeter{
 				Usage: ctxUsage{Used: 128000, Window: 200000},
 				Turn:  0,
@@ -129,11 +318,11 @@ func TestSnapshotRouterMeterLocked(t *testing.T) {
 	fresh := sp.snapshotRouterMeterLocked(true)
 	sp.mu.Unlock()
 
-	if mid.Usage.Used != 96000 || mid.Usage.Window != 200000 {
-		t.Fatalf("mid-session usage = %+v, want 96000/200000", mid.Usage)
+	if mid.Usage.Used != 96000 || mid.Usage.Window != 200000 || mid.RotateCap != 150000 {
+		t.Fatalf("mid-session usage/cap = %+v (cap=%d), want 96000/200000 cap=150000", mid.Usage, mid.RotateCap)
 	}
-	if fresh.Usage.Used != 0 || fresh.Usage.Window != 0 {
-		t.Fatalf("fresh session must suppress stale routerUsage, got %+v", fresh.Usage)
+	if fresh.Usage.Used != 0 || fresh.Usage.Window != 0 || fresh.RotateCap != 0 {
+		t.Fatalf("fresh session must suppress stale routerUsage and RotateCap, got usage=%+v cap=%d", fresh.Usage, fresh.RotateCap)
 	}
 	wantWorkers := routerWorkerCounts{
 		Known:   true,
@@ -151,6 +340,116 @@ func TestSnapshotRouterMeterLocked(t *testing.T) {
 	}
 }
 
+func TestSnapshotRouterMeterLockedRotateCapScenarios(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name      string
+		rotatePct int
+		usage     ctxUsage
+		fresh     bool
+		wantCap   int
+		wantMeter string
+	}{
+		{
+			name:      "512k_default_75_uses_250k_cap",
+			rotatePct: 0,
+			usage:     ctxUsage{Used: 196000, Window: 512000},
+			wantCap:   250000,
+			wantMeter: "ctx 78% (196k/250k) · workers 0",
+		},
+		{
+			name:      "1M_default_75_uses_250k_cap",
+			rotatePct: 0,
+			usage:     ctxUsage{Used: 210000, Window: 1000000},
+			wantCap:   250000,
+			wantMeter: "ctx 84% (210k/250k) · workers 0",
+		},
+		{
+			name:      "200k_default_75_uses_150k_cap",
+			rotatePct: 0,
+			usage:     ctxUsage{Used: 84000, Window: 200000},
+			wantCap:   150000,
+			wantMeter: "ctx 56% (84k/150k) · workers 0",
+		},
+		{
+			name:      "custom_rotate_pct_60_on_200k",
+			rotatePct: 60,
+			usage:     ctxUsage{Used: 84000, Window: 200000},
+			wantCap:   120000,
+			wantMeter: "ctx 70% (84k/120k) · workers 0",
+		},
+		{
+			name:      "custom_rotate_pct_20_on_1M_below_250k",
+			rotatePct: 20,
+			usage:     ctxUsage{Used: 150000, Window: 1000000},
+			wantCap:   200000,
+			wantMeter: "ctx 75% (150k/200k) · workers 0",
+		},
+		{
+			name:      "auto_compact_below_250k",
+			rotatePct: 0,
+			usage:     ctxUsage{Used: 160000, Window: 512000, AutoCompactWindow: 200000},
+			wantCap:   200000,
+			wantMeter: "ctx 80% (160k/200k) · workers 0",
+		},
+		{
+			name:      "disabled_rotate_pct_negative_falls_back_to_window",
+			rotatePct: -1,
+			usage:     ctxUsage{Used: 196000, Window: 512000},
+			wantCap:   0,
+			wantMeter: "ctx 38% (196k/512k) · workers 0",
+		},
+		{
+			name:      "disabled_rotate_pct_negative_without_window_omits_pct",
+			rotatePct: -1,
+			usage:     ctxUsage{Used: 84500},
+			wantCap:   0,
+			wantMeter: "ctx 85k · workers 0",
+		},
+		{
+			name:      "over_cap_not_clamped",
+			rotatePct: 0,
+			usage:     ctxUsage{Used: 255000, Window: 512000},
+			wantCap:   250000,
+			wantMeter: "ctx 102% (255k/250k) · workers 0",
+		},
+		{
+			name:      "fresh_turn_suppresses_ctx_and_cap",
+			rotatePct: 0,
+			usage:     ctxUsage{Used: 255000, Window: 512000},
+			fresh:     true,
+			wantCap:   0,
+			wantMeter: "workers 0",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			sp := &Super{
+				st: &State{
+					Settings: Settings{RotatePct: tc.rotatePct},
+					Workers:  map[string]*Worker{},
+				},
+				routerRuntime: routerRuntime{
+					routerUsage: tc.usage,
+				},
+			}
+			sp.mu.Lock()
+			m := sp.snapshotRouterMeterLocked(tc.fresh)
+			sp.mu.Unlock()
+
+			if m.RotateCap != tc.wantCap {
+				t.Fatalf("RotateCap = %d, want %d", m.RotateCap, tc.wantCap)
+			}
+			if got := formatRouterMeter(m); got != tc.wantMeter {
+				t.Fatalf("formatRouterMeter = %q, want %q", got, tc.wantMeter)
+			}
+		})
+	}
+}
+
 func TestFormatDeliverPromptWithMeter(t *testing.T) {
 	t.Parallel()
 
@@ -158,19 +457,20 @@ func TestFormatDeliverPromptWithMeter(t *testing.T) {
 	t1 := &Trigger{ID: "t57120", Thread: mainThread, Source: "chat", From: "you", Text: "check PR", At: at}
 	t2 := &Trigger{ID: "t57121", Thread: mainThread, Source: "worker", From: "wk-a", Text: "done", At: at.Add(time.Minute)}
 	meter := routerMeter{
-		Usage:   ctxUsage{Used: 84000, Window: 200000},
-		Workers: routerWorkerCounts{Known: true, Working: 2, Idle: 1},
-		Turn:    9,
+		Usage:     ctxUsage{Used: 84000, Window: 200000},
+		RotateCap: 150000,
+		Workers:   routerWorkerCounts{Known: true, Working: 2, Idle: 1},
+		Turn:      9,
 	}
 
 	single := formatDeliverPromptWithMeter(routerName, false, "", 200, "collie", []*Trigger{t1}, meter)
-	wantSingleHead := "[collie] 1 new event · ctx 42% (84k/200k) · workers 2 working, 1 idle · turn 9\n\n#t57120 · chat:main · chat · from you · 14:30\n"
+	wantSingleHead := "[collie] 1 new event · ctx 56% (84k/150k) · workers 2 working, 1 idle · turn 9\n\n#t57120 · chat:main · chat · from you · 14:30\n"
 	if !strings.HasPrefix(single, wantSingleHead) {
 		t.Fatalf("single metered prompt mismatch:\nwant prefix:\n%s\ngot:\n%s", wantSingleHead, single)
 	}
 
 	batched := formatDeliverPromptWithMeter(routerName, false, "", 200, "collie", []*Trigger{t1, t2}, meter)
-	wantBatchHead := "[collie] 2 new events (batched) · ctx 42% (84k/200k) · workers 2 working, 1 idle · turn 9\n\n#t57120 · "
+	wantBatchHead := "[collie] 2 new events (batched) · ctx 56% (84k/150k) · workers 2 working, 1 idle · turn 9\n\n#t57120 · "
 	if !strings.HasPrefix(batched, wantBatchHead) {
 		t.Fatalf("batched metered prompt mismatch:\nwant prefix:\n%s\ngot:\n%s", wantBatchHead, batched)
 	}
@@ -224,7 +524,7 @@ func TestDeliverRouterMeterEndToEnd(t *testing.T) {
 		if !strings.Contains(prompts[0], "\n[collie] 1 new event · workers 1 working, 1 idle, 1 blocked · turn 1\n") {
 			t.Fatalf("fresh turn 1 meter mismatch:\n%s", prompts[0])
 		}
-		if strings.Contains(prompts[0], "ctx 75%") {
+		if strings.Contains(prompts[0], "ctx ") {
 			t.Fatalf("fresh turn 1 leaked stale pre-handover ctx:\n%s", prompts[0])
 		}
 
@@ -248,7 +548,7 @@ func TestDeliverRouterMeterEndToEnd(t *testing.T) {
 		if len(prompts) != 2 {
 			t.Fatalf("prompts = %d, want 2", len(prompts))
 		}
-		wantLine := "[collie] 1 new event · ctx 42% (84k/200k) · workers 2 working, 1 idle, 1 blocked · turn 4\n"
+		wantLine := "[collie] 1 new event · ctx 56% (84k/150k) · workers 2 working, 1 idle, 1 blocked · turn 4\n"
 		if !strings.HasPrefix(prompts[1], wantLine) {
 			t.Fatalf("turn 4 meter mismatch:\nwant prefix: %q\ngot:\n%s", wantLine, prompts[1])
 		}
@@ -280,7 +580,7 @@ func TestDeliverRouterMeterEndToEnd(t *testing.T) {
 		if len(prompts) != 1 {
 			t.Fatalf("prompts = %d, want 1", len(prompts))
 		}
-		wantLine := "[collie] 1 new event · ctx 58% (116k/200k) · workers 0\n"
+		wantLine := "[collie] 1 new event · ctx 77% (116k/150k) · workers 0\n"
 		if !strings.HasPrefix(prompts[0], wantLine) {
 			t.Fatalf("adopted >1 MiB session must omit inexact turn count:\nwant prefix: %q\ngot:\n%s", wantLine, prompts[0])
 		}
@@ -303,9 +603,41 @@ func TestDeliverRouterMeterEndToEnd(t *testing.T) {
 		if len(prompts) != 1 {
 			t.Fatalf("prompts = %d, want 1", len(prompts))
 		}
-		wantLine := "[collie] 1 new event · ctx 20% (40k/200k) · workers 0\n"
+		wantLine := "[collie] 1 new event · ctx 26% (40k/150k) · workers 0\n"
 		if !strings.HasPrefix(prompts[0], wantLine) {
 			t.Fatalf("missing-transcript prompt mismatch:\nwant prefix: %q\ngot:\n%s", wantLine, prompts[0])
+		}
+	})
+
+	t.Run("512k_window_uses_250k_cap_and_disabled_rotate_falls_back_to_window", func(t *testing.T) {
+		_, sp, mock, _ := newRouterAckTestEnv(t, "claude", "idle", "❯ ", false)
+		sp.mu.Lock()
+		sp.routerUsage = ctxUsage{Used: 196000, Window: 512000}
+		sp.mu.Unlock()
+
+		live := liveAgent{Name: routerName, Pane: mock.pane.paneID, Kind: "claude", Status: "idle", Ready: true}
+		trig1 := sp.Ingest("chat", mainThread, "you", "512k default cap", "", "", "")
+		sp.deliverWithLive(ctx, routerName, []*Trigger{trig1}, &live, false)
+
+		sp.mu.Lock()
+		sp.routerPendingAck = nil
+		sp.st.Settings.RotatePct = -1 // disable automatic handover
+		sp.mu.Unlock()
+
+		trig2 := sp.Ingest("chat", mainThread, "you", "512k auto-handover disabled", "", "", "")
+		sp.deliverWithLive(ctx, routerName, []*Trigger{trig2}, &live, false)
+
+		prompts := mock.promptTexts()
+		if len(prompts) != 2 {
+			t.Fatalf("prompts = %d, want 2", len(prompts))
+		}
+		wantCapped := "[collie] 1 new event · ctx 78% (196k/250k) · workers 0\n"
+		if !strings.HasPrefix(prompts[0], wantCapped) {
+			t.Fatalf("512k capped prompt mismatch:\nwant prefix: %q\ngot:\n%s", wantCapped, prompts[0])
+		}
+		wantFallback := "[collie] 1 new event · ctx 38% (196k/512k) · workers 0\n"
+		if !strings.HasPrefix(prompts[1], wantFallback) {
+			t.Fatalf("512k disabled-rotate fallback mismatch:\nwant prefix: %q\ngot:\n%s", wantFallback, prompts[1])
 		}
 	})
 }
@@ -315,9 +647,10 @@ func TestRouterMeterPreservesEventParsersAndScreenDetectors(t *testing.T) {
 
 	now := time.Date(2026, 12, 14, 15, 0, 0, 0, time.UTC)
 	meter := routerMeter{
-		Usage:   ctxUsage{Used: 120000, Window: 200000},
-		Workers: routerWorkerCounts{Known: true, Working: 2, Idle: 1, Blocked: 1, Errored: 1},
-		Turn:    17,
+		Usage:     ctxUsage{Used: 255000, Window: 512000},
+		RotateCap: 250000,
+		Workers:   routerWorkerCounts{Known: true, Working: 2, Idle: 1, Blocked: 1, Errored: 1},
+		Turn:      17,
 	}
 	triggers := []*Trigger{
 		{

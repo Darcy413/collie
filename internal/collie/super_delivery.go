@@ -660,9 +660,10 @@ type routerWorkerCounts struct {
 // prefix, so prompt caching stays intact). Missing or unsampled fields are
 // omitted rather than fabricated.
 type routerMeter struct {
-	Usage   ctxUsage
-	Workers routerWorkerCounts
-	Turn    int // 1-based turn in the current router session; 0 = unknown/omitted
+	Usage     ctxUsage
+	RotateCap int // effective automatic-handover token cap; 0 = disabled/fallback to Usage.Window
+	Workers   routerWorkerCounts
+	Turn      int // 1-based turn in the current router session; 0 = unknown/omitted
 }
 
 func (sp *Super) snapshotRouterMeterLocked(fresh bool) routerMeter {
@@ -672,6 +673,9 @@ func (sp *Super) snapshotRouterMeterLocked(fresh bool) routerMeter {
 	var m routerMeter
 	if !fresh {
 		m.Usage = sp.routerUsage
+		if m.Usage.Used > 0 && sp.st != nil {
+			m.RotateCap = effectiveRouterRotateTokens(m.Usage, sp.rotateAtLocked())
+		}
 	}
 	if sp.st != nil {
 		m.Workers.Known = true
@@ -712,8 +716,13 @@ func formatMeterTokens(n int) string {
 func formatRouterMeter(m routerMeter) string {
 	var parts []string
 	if m.Usage.Used > 0 {
-		if m.Usage.Window > 0 {
-			parts = append(parts, fmt.Sprintf("ctx %d%% (%s/%s)", m.Usage.Pct(), formatMeterTokens(m.Usage.Used), formatMeterTokens(m.Usage.Window)))
+		denom := m.RotateCap
+		if denom <= 0 {
+			denom = m.Usage.Window
+		}
+		if denom > 0 {
+			pct := int(int64(m.Usage.Used) * 100 / int64(denom))
+			parts = append(parts, fmt.Sprintf("ctx %d%% (%s/%s)", pct, formatMeterTokens(m.Usage.Used), formatMeterTokens(denom)))
 		} else {
 			parts = append(parts, fmt.Sprintf("ctx %s", formatMeterTokens(m.Usage.Used)))
 		}

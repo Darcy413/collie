@@ -164,24 +164,40 @@ func idleColdCachePolicyForSession(kind string, u ctxUsage, claudeCfg claudeSett
 	return longAbsenceIdleRotatePolicy
 }
 
-// shouldRotateForSize reports whether a router context usage warrants automatic
-// handover under min(rotatePct%, routerRotateMaxTokens, autoCompactWindow).
-// rotatePct <= 0 disables automatic rotation completely.
-func shouldRotateForSize(u ctxUsage, rotatePct int) (bool, string) {
-	if rotatePct <= 0 || u.Used <= 0 {
-		return false, ""
-	}
-	if u.Pct() >= rotatePct {
-		return true, "pct"
+// effectiveRouterRotateTokens returns the exact minimum u.Used token count at
+// which automatic handover triggers under min(rotatePct%, routerRotateMaxTokens,
+// AutoCompactWindow), or 0 when automatic rotation is disabled (rotatePct <= 0).
+func effectiveRouterRotateTokens(u ctxUsage, rotatePct int) int {
+	if rotatePct <= 0 {
+		return 0
 	}
 	capTokens := routerRotateMaxTokens
 	if u.AutoCompactWindow > 0 && u.AutoCompactWindow < capTokens {
 		capTokens = u.AutoCompactWindow
 	}
-	if u.Used >= capTokens {
-		return true, "tokens"
+	if u.Window > 0 {
+		// Smallest integer used such that used*100/u.Window >= rotatePct,
+		// matching ctxUsage.Pct() integer-division semantics.
+		pctCap := (int64(u.Window)*int64(rotatePct) + 99) / 100
+		if pctCap < int64(capTokens) {
+			capTokens = int(pctCap)
+		}
 	}
-	return false, ""
+	return capTokens
+}
+
+// shouldRotateForSize reports whether a router context usage warrants automatic
+// handover under min(rotatePct%, routerRotateMaxTokens, autoCompactWindow).
+// rotatePct <= 0 disables automatic rotation completely.
+func shouldRotateForSize(u ctxUsage, rotatePct int) (bool, string) {
+	capTokens := effectiveRouterRotateTokens(u, rotatePct)
+	if capTokens <= 0 || u.Used <= 0 || u.Used < capTokens {
+		return false, ""
+	}
+	if u.Pct() >= rotatePct {
+		return true, "pct"
+	}
+	return true, "tokens"
 }
 
 // shouldRotateIdleColdCache reports whether an idle router session has crossed
