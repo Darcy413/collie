@@ -82,7 +82,10 @@ var feishuCalloutStyles = map[string]feishuCalloutStyle{
 	"CAUTION":   {color: "red", label: "风险"},
 }
 
-const feishuDetailsMaxBodyRunes = 600
+const (
+	feishuDetailsMaxBodyRunes = 600
+	feishuImagePlaceholder    = "<font color='grey'>[图片 · 请在 Collie 查看]</font>"
+)
 
 // sanitizeFeishuCardText prepares notification/reply text for a Feishu Card
 // JSON 2.0 markdown element:
@@ -837,7 +840,20 @@ func sanitizeFeishuInline(line string, removedIPv6 bool) string {
 		return ""
 	}
 
-	// Process segments outside inline backtick code spans.
+	cleaned := strings.TrimSpace(rewriteFeishuInlineText(rest, func(seg string) string {
+		return sanitizeFeishuInlineSegment(seg, removedIPv6)
+	}))
+	if indent != "" && feishuListPrefixRe.MatchString(cleaned) {
+		return strings.ReplaceAll(indent, "\t", "    ") + cleaned
+	}
+	return cleaned
+}
+
+// Apply rewrite only outside matched inline backtick code spans.
+func rewriteFeishuInlineText(rest string, rewrite func(string) string) string {
+	if !strings.ContainsRune(rest, '`') {
+		return rewrite(rest)
+	}
 	var b strings.Builder
 	segStart := 0
 	for i := 0; i < len(rest); {
@@ -850,7 +866,7 @@ func sanitizeFeishuInline(line string, removedIPv6 bool) string {
 			closeIdx := findInlineCodeClose(rest, i+ticks, delim)
 			if closeIdx >= 0 {
 				if i > segStart {
-					b.WriteString(sanitizeFeishuInlineSegment(rest[segStart:i], removedIPv6))
+					b.WriteString(rewrite(rest[segStart:i]))
 				}
 				b.WriteString(rest[i : closeIdx+ticks])
 				i = closeIdx + ticks
@@ -863,17 +879,9 @@ func sanitizeFeishuInline(line string, removedIPv6 bool) string {
 		i++
 	}
 	if segStart < len(rest) {
-		b.WriteString(sanitizeFeishuInlineSegment(rest[segStart:], removedIPv6))
+		b.WriteString(rewrite(rest[segStart:]))
 	}
-
-	cleaned := strings.TrimSpace(b.String())
-	if cleaned == "" {
-		return ""
-	}
-	if indent != "" && feishuListPrefixRe.MatchString(cleaned) {
-		return strings.ReplaceAll(indent, "\t", "    ") + cleaned
-	}
-	return cleaned
+	return b.String()
 }
 
 func findInlineCodeClose(s string, from int, delim string) int {
@@ -988,7 +996,7 @@ func sanitizeFeishuInlineSegment(seg string, removedIPv6 bool) string {
 			if alt != "" {
 				return fmt.Sprintf("<font color='grey'>[图片：%s · 请在 Collie 查看]</font>", alt)
 			}
-			return "<font color='grey'>[图片 · 请在 Collie 查看]</font>"
+			return feishuImagePlaceholder
 		})
 	}
 
@@ -1140,7 +1148,8 @@ func removeEmptyWrapperPair(s, open, close string, aggressive bool) string {
 			break
 		}
 		inner := strings.TrimSpace(rest[:ci])
-		if inner != "" {
+		// Empty alt text is part of a valid Markdown image, ![](img_key).
+		if inner != "" || (open == "[" && oi > 0 && s[oi-1] == '!' && strings.HasPrefix(rest[ci:], "](")) {
 			start = oi + len(open)
 			continue
 		}

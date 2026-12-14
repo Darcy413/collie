@@ -57,6 +57,7 @@ CREATE TABLE IF NOT EXISTS integration_messages (
     kind        TEXT NOT NULL,
     chat_id     TEXT NOT NULL,
     external_id TEXT NOT NULL,
+    image_keys  TEXT NOT NULL DEFAULT '',
     resolved    INTEGER NOT NULL DEFAULT 0,
     created_at  INTEGER NOT NULL,
     PRIMARY KEY (entry_id, kind)
@@ -220,6 +221,15 @@ func openDB(path string) (*sql.DB, error) {
 
 // migrateDB applies lossless, idempotent schema upgrades for existing databases.
 func migrateDB(db *sql.DB) error {
+	hasImageKeys, err := tableHasColumn(db, "integration_messages", "image_keys")
+	if err != nil {
+		return err
+	}
+	if !hasImageKeys {
+		if _, err := db.Exec(`ALTER TABLE integration_messages ADD COLUMN image_keys TEXT NOT NULL DEFAULT ''`); err != nil {
+			return err
+		}
+	}
 	hasLabel, err := tableHasColumn(db, "workers", "label")
 	if err != nil {
 		return err
@@ -2261,6 +2271,7 @@ type IntegrationMessage struct {
 	ExternalID string
 	Resolved   bool
 	CreatedAt  int64
+	imageKeys  []string
 }
 
 func loadIntegrations(db *sql.DB) (map[string]IntegrationRecord, error) {
@@ -2385,14 +2396,19 @@ func saveIntegrationMessage(db *sql.DB, m IntegrationMessage) error {
 	if m.CreatedAt == 0 {
 		m.CreatedAt = time.Now().Unix()
 	}
+	var keys []byte
+	if len(m.imageKeys) > 0 {
+		keys, _ = json.Marshal(m.imageKeys)
+	}
 	_, err := db.Exec(`
-		INSERT INTO integration_messages(entry_id, kind, chat_id, external_id, resolved, created_at)
-		VALUES(?, ?, ?, ?, ?, ?)
+		INSERT INTO integration_messages(entry_id, kind, chat_id, external_id, resolved, created_at, image_keys)
+		VALUES(?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(entry_id, kind) DO UPDATE SET
 			chat_id=excluded.chat_id,
 			external_id=excluded.external_id,
+			image_keys=excluded.image_keys,
 			resolved=excluded.resolved`,
-		m.EntryID, m.Kind, m.ChatID, m.ExternalID, resolved, m.CreatedAt)
+		m.EntryID, m.Kind, m.ChatID, m.ExternalID, resolved, m.CreatedAt, string(keys))
 	return err
 }
 
@@ -2400,28 +2416,23 @@ func getIntegrationMessage(db *sql.DB, entryID, kind string) (*IntegrationMessag
 	if db == nil || entryID == "" || kind == "" {
 		return nil, nil
 	}
-	var m IntegrationMessage
-	var resolved int
-	err := db.QueryRow(`SELECT entry_id, kind, chat_id, external_id, resolved, created_at FROM integration_messages WHERE entry_id=? AND kind=?`,
-		entryID, kind).Scan(&m.EntryID, &m.Kind, &m.ChatID, &m.ExternalID, &resolved, &m.CreatedAt)
-	if err == sql.ErrNoRows {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	m.Resolved = resolved != 0
-	return &m, nil
+	return scanIntegrationMessage(db.QueryRow(`SELECT entry_id, kind, chat_id, external_id, resolved, created_at, image_keys
+		FROM integration_messages WHERE entry_id=? AND kind=?`, entryID, kind))
 }
 
 func getIntegrationMessageByExternal(db *sql.DB, kind, externalID string) (*IntegrationMessage, error) {
 	if db == nil || kind == "" || externalID == "" {
 		return nil, nil
 	}
+	return scanIntegrationMessage(db.QueryRow(`SELECT entry_id, kind, chat_id, external_id, resolved, created_at, image_keys
+		FROM integration_messages WHERE kind=? AND external_id=? LIMIT 1`, kind, externalID))
+}
+
+func scanIntegrationMessage(row *sql.Row) (*IntegrationMessage, error) {
 	var m IntegrationMessage
 	var resolved int
-	err := db.QueryRow(`SELECT entry_id, kind, chat_id, external_id, resolved, created_at FROM integration_messages WHERE kind=? AND external_id=? LIMIT 1`,
-		kind, externalID).Scan(&m.EntryID, &m.Kind, &m.ChatID, &m.ExternalID, &resolved, &m.CreatedAt)
+	var keys string
+	err := row.Scan(&m.EntryID, &m.Kind, &m.ChatID, &m.ExternalID, &resolved, &m.CreatedAt, &keys)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -2429,6 +2440,9 @@ func getIntegrationMessageByExternal(db *sql.DB, kind, externalID string) (*Inte
 		return nil, err
 	}
 	m.Resolved = resolved != 0
+	if keys != "" && json.Unmarshal([]byte(keys), &m.imageKeys) != nil {
+		m.imageKeys = nil // Malformed preview data must not block resolution.
+	}
 	return &m, nil
 }
 

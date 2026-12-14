@@ -332,9 +332,12 @@ func (f *FeishuAdapter) handleCardAction(ctx context.Context, event *larkcallbac
 	}
 
 	alreadyResolved := alreadyDismissed
-	if !alreadyResolved && f.mgr != nil && f.mgr.db != nil {
-		if rec, _ := getIntegrationMessage(f.mgr.db, entryID, feishuKind); rec != nil && rec.Resolved {
-			alreadyResolved = true
+	if db := f.db(); db != nil {
+		if rec, _ := getIntegrationMessage(db, entryID, feishuKind); rec != nil {
+			alreadyResolved = alreadyResolved || rec.Resolved
+			if rec.ExternalID == openMsgID {
+				entryCopy.feishuImageKeys = rec.imageKeys
+			}
 		}
 	}
 	if alreadyResolved {

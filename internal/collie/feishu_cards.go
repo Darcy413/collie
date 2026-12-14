@@ -300,6 +300,27 @@ func buildFeishuEntryCardWithMention(e *Entry, link, resolvedSummary, mentionOpe
 }
 
 func buildFeishuEntryCardWithOptions(e *Entry, link, resolvedSummary string, cardOpts feishuEntryCardOptions) map[string]any {
+	if len(e.feishuImageKeys) > 0 {
+		cp := *e
+		cp.Text = feishuCardImageText(e)
+		e = &cp
+	}
+	// IM limits the escaped request to 30 KB. Reserve space for its envelope.
+	// Rebuild after clipping so images cut from Markdown get their own element.
+	for limit := feishuCardMaxBodyRunes; ; limit /= 2 {
+		card := buildFeishuEntryCardAtSize(e, link, resolvedSummary, cardOpts, limit)
+		if len(e.feishuImageKeys) == 0 || limit <= 256 {
+			return card
+		}
+		raw, _ := marshalCardJSON(card)
+		quoted, _ := json.Marshal(raw)
+		if len(quoted) <= 30*1024-256 {
+			return card
+		}
+	}
+}
+
+func buildFeishuEntryCardAtSize(e *Entry, link, resolvedSummary string, cardOpts feishuEntryCardOptions, limit int) map[string]any {
 	link = larkJumpURL(link)
 	opts := cleanOptions(e.Options)
 	needsAction := len(opts) > 0 || e.Check || e.Tone == "blocked"
@@ -320,7 +341,7 @@ func buildFeishuEntryCardWithOptions(e *Entry, link, resolvedSummary string, car
 	}
 
 	var els []any
-	bodyText := clipFeishuCardBody(sanitizeFeishuCardText(e.Text), feishuCardMaxBodyRunes, link != "")
+	bodyText := clipFeishuCardBody(sanitizeFeishuCardText(e.Text), limit, link != "")
 	if mentionTag != "" {
 		bodyText = prependFeishuMention(bodyText, mentionTag)
 	}
@@ -328,6 +349,7 @@ func buildFeishuEntryCardWithOptions(e *Entry, link, resolvedSummary string, car
 		bodyText = "<font color='grey'>↩ " + larkEscape(e.Re.line()) + "</font>\n" + bodyText
 	}
 	els = append(els, map[string]any{"tag": "markdown", "content": bodyText})
+	els = appendFeishuCardImages(els, bodyText, e.feishuImageKeys)
 
 	if resolvedSummary != "" {
 		els = append(els, map[string]any{
@@ -1647,6 +1669,7 @@ func cardSummary(ns []notice) string {
 		l = feishuSubAtTagRe.ReplaceAllString(l, " ")
 		l = feishuSubFontTagRe.ReplaceAllString(l, "")
 		l = feishuSubBrTagRe.ReplaceAllString(l, " ")
+		l = feishuSubMDImageRe.ReplaceAllString(l, "$1")
 		l = mdMarks.Replace(l)
 		l = strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(l), "#>-*•▸ "))
 		if l != "" {

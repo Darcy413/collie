@@ -69,6 +69,7 @@ type fakeFeishuServer struct {
 	chatHistory   map[string]fakeFeishuChatHistory
 	resources     map[string]fakeFeishuResource
 	images        map[string]fakeFeishuResource
+	onPostImage   http.HandlerFunc
 	onPostMessage func(r *http.Request, body string) (status int, resp string, handled bool)
 }
 
@@ -109,6 +110,17 @@ func newFakeFeishuServer(t *testing.T) *fakeFeishuServer {
 
 		case r.URL.Path == "/open-apis/bot/v3/info":
 			_, _ = w.Write([]byte(`{"code":0,"msg":"ok","bot":{"app_name":"Collie Test Bot","open_id":"ou_bot_collie"}}`))
+
+		case r.Method == http.MethodPost && r.URL.Path == "/open-apis/im/v1/images":
+			ff.mu.Lock()
+			hook := ff.onPostImage
+			ff.mu.Unlock()
+			if hook == nil {
+				http.Error(w, "unexpected image upload", http.StatusBadRequest)
+				return
+			}
+			r.Body = io.NopCloser(bytes.NewReader(raw))
+			hook(w, r)
 
 		case r.Method == http.MethodPost && r.URL.Path == "/open-apis/im/v1/messages":
 			ff.mu.Lock()

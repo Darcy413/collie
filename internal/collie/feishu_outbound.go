@@ -1051,6 +1051,12 @@ func (f *FeishuAdapter) SendReply(ctx context.Context, e *Entry, link string) (O
 	if e == nil {
 		return OutboundReceipt{}, nil
 	}
+	cp := *e
+	return f.sendReplySnapshot(ctx, &cp, link)
+}
+
+// The caller owns the snapshot. Keep uploaded keys across rate-limit retries.
+func (f *FeishuAdapter) sendReplySnapshot(ctx context.Context, e *Entry, link string) (OutboundReceipt, error) {
 	client, cfg, err := f.sdkClientForOutbound()
 	if err != nil {
 		return OutboundReceipt{}, err
@@ -1060,36 +1066,40 @@ func (f *FeishuAdapter) SendReply(ctx context.Context, e *Entry, link string) (O
 		return OutboundReceipt{}, errors.New("no target Feishu chat_id or allow_open_id available")
 	}
 	if !e.suppressFeishuMention && f.sp != nil && e.Re != nil && e.Re.Entry != "" && f.sp.isPeerFYIEntry(e.Re.Entry) {
-		cp := *e
-		cp.suppressFeishuMention = true
-		e = &cp
+		e.suppressFeishuMention = true
 	}
 	if f.sp != nil {
-		needTopic := cleanTopic(e.Topic) == ""
-		needWorkerLabel := strings.TrimSpace(e.feishuWorkerLabel) == ""
-		if needTopic || needWorkerLabel {
-			var tp, wl string
-			if needTopic {
-				tp = f.sp.effectiveEntryTopicDisplay(e)
-			}
-			if needWorkerLabel {
-				wl = f.sp.effectiveEntryWorkerLabel(e)
-			}
-			if tp != "" || wl != "" {
-				cp := *e
-				if tp != "" {
-					cp.Topic = tp
-				}
-				if wl != "" {
-					cp.feishuWorkerLabel = wl
-				}
-				e = &cp
-			}
+		if cleanTopic(e.Topic) == "" {
+			e.Topic = f.sp.effectiveEntryTopicDisplay(e)
+		}
+		if strings.TrimSpace(e.feishuWorkerLabel) == "" {
+			e.feishuWorkerLabel = f.sp.effectiveEntryWorkerLabel(e)
 		}
 	}
 	link = f.resolveCardLink(link)
-	card := buildFeishuEntryCardWithOptions(e, link, "", f.entryCardOptions(e, target.mentionOpenID))
-	sent, err := f.sendCardWithMeta(ctx, client, target.recvType, target.recvID, target.replyMsgID, target.replyInThread, card)
+	if e.feishuImageKeys == nil {
+		e.feishuImageKeys = f.uploadCardImages(ctx, client, e)
+		// The user may have answered on the web while the files uploaded.
+		if len(e.feishuImageKeys) > 0 {
+			if resolved, _ := f.checkInteractiveResolved(e.ID); resolved {
+				return OutboundReceipt{skippedResolved: true}, nil
+			}
+		}
+	}
+	opts := f.entryCardOptions(e, target.mentionOpenID)
+	send := func() (feishuSentMessage, error) {
+		card := buildFeishuEntryCardWithOptions(e, link, "", opts)
+		return f.sendCardWithMeta(ctx, client, target.recvType, target.recvID, target.replyMsgID, target.replyInThread, card)
+	}
+	sent, err := send()
+	// Retry without images only after an explicit size or card validation
+	// rejection. A transport failure may have already delivered the card.
+	var apiErr *feishuAPIError
+	if errors.As(err, &apiErr) && apiErr.statusCode < 500 && (apiErr.code == 230025 || apiErr.code == 230099) &&
+		slices.ContainsFunc(e.feishuImageKeys, func(key string) bool { return key != "" }) {
+		clear(e.feishuImageKeys)
+		sent, err = send()
+	}
 	if err != nil {
 		return OutboundReceipt{}, err
 	}
@@ -1108,6 +1118,7 @@ func (f *FeishuAdapter) SendReply(ctx context.Context, e *Entry, link string) (O
 		Kind:       feishuKind,
 		ChatID:     target.recvID,
 		ExternalID: sent.messageID,
+		imageKeys:  e.feishuImageKeys,
 	}, nil
 }
 
@@ -1310,25 +1321,22 @@ func (f *FeishuAdapter) snapshotInteractiveNotice(n notice) (cp *Entry, found bo
 }
 
 func (f *FeishuAdapter) sendInteractiveNotice(ctx context.Context, cp *Entry, link string) error {
-	var (
-		receipt OutboundReceipt
-		skipped bool
-	)
+	var receipt OutboundReceipt
 	err := retryOnFeishuRateLimit(ctx, func(attempt int) error {
 		if attempt > 0 {
 			if resolved, _ := f.checkInteractiveResolved(cp.ID); resolved {
-				skipped = true
+				receipt = OutboundReceipt{skippedResolved: true}
 				return nil
 			}
 		}
 		var sendErr error
-		receipt, sendErr = f.SendReply(ctx, cp, link)
+		receipt, sendErr = f.sendReplySnapshot(ctx, cp, link)
 		return sendErr
 	})
 	if err != nil {
 		return err
 	}
-	if skipped {
+	if receipt.skippedResolved {
 		return nil
 	}
 	if f.mgr != nil {
@@ -1359,6 +1367,7 @@ func (f *FeishuAdapter) sendInteractiveNotice(ctx context.Context, cp *Entry, li
 		Kind:       feishuKind,
 		ChatID:     receipt.ChatID,
 		ExternalID: receipt.ExternalID,
+		imageKeys:  receipt.imageKeys,
 		Resolved:   resolvedNow,
 		CreatedAt:  time.Now().Unix(),
 	}); err != nil {
@@ -1464,7 +1473,7 @@ func (f *FeishuAdapter) sendPlainNoticesBatch(ctx context.Context, client *larks
 // stay merged into a single summary card. Whenever an unresolved interactive
 // entry (--opt or --check) is encountered, accumulated plain notices are
 // flushed first in order, then the interactive entry is sent individually via
-// SendReply with its own integration_messages mapping for bidirectional sync.
+// the same delivery path as SendReply with its own integration_messages mapping.
 func (f *FeishuAdapter) SendNotices(ctx context.Context, ns []notice, link string) error {
 	if len(ns) == 0 {
 		return nil
@@ -1539,6 +1548,7 @@ func (f *FeishuAdapter) SyncResolved(ctx context.Context, receipt OutboundReceip
 			f.sp.mu.Lock()
 			if e := f.sp.findEntryLocked(rec.EntryID); e != nil {
 				cp := cloneEntry(e)
+				cp.feishuImageKeys = rec.imageKeys
 				if cleanTopic(cp.Topic) == "" {
 					cp.Topic = f.sp.effectiveEntryTopicDisplayLocked(e)
 				}

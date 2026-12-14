@@ -76,15 +76,21 @@ func (sp *Super) reserveInstantNoticeLocked(entryID string) bool {
 func (sp *Super) sendInstantReply(e *Entry, link string, queued bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
+	receipts := sp.integrations.SendReply(ctx, e, link)
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
 	result := instantNoticeFailed
-	for _, receipt := range sp.integrations.SendReply(ctx, e, link) {
+	for _, receipt := range receipts {
 		if receipt.Kind == feishuKind {
+			if receipt.skippedResolved {
+				// Also suppress the generic webhook for a decision already made.
+				sp.dropNotifyBufLocked(map[string]bool{e.ID: true})
+				return
+			}
 			result = instantNoticeSent
 			break
 		}
 	}
-	sp.mu.Lock()
-	defer sp.mu.Unlock()
 	if queued {
 		for i := len(sp.notifyBuf) - 1; i >= 0; i-- {
 			n := &sp.notifyBuf[i]
