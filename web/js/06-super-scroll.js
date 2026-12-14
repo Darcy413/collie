@@ -266,6 +266,14 @@
           && hasReachedSkippedUnreadAnchor(sc, $("#super-thread"))) {
           skippedUnreadReturn = null;
         }
+        if (sawUser && jumpReturnOrigin && !jumpReturnOrigin.returning
+          && performance.now() >= programmaticScrollUntil) {
+          const distNow = sc.scrollHeight - sc.scrollTop - sc.clientHeight;
+          const sameWin = !anchorWin === !jumpReturnOrigin.fromAnchorWin;
+          if ((!anchorWin && distNow <= 42) || (sameWin && Math.abs(sc.scrollTop - jumpReturnOrigin.scrollTop) <= 84)) {
+            jumpReturnOrigin = null;
+          }
+        }
         updateSuperJump();
         if (sawUser && performance.now() >= programmaticScrollUntil) {
           noteUserActive();
@@ -426,6 +434,83 @@
       const isCanceled = () => seq !== ScrollController.progSeq || view !== "collie";
       clearScrollReadTimer();
       pendingUnreadAnchorOnVisible = false;
+
+      const isUnreadReturnNow = !anchorWin && !!skippedUnreadReturn && !skippedUnreadReturn.returning && computeUnreadInfo().count > 0;
+      if (!isUnreadReturnNow && jumpReturnOrigin && !jumpReturnOrigin.returning) {
+        const origin = jumpReturnOrigin;
+        origin.returning = true;
+        superJumpHiding = true;
+        updateSuperJump();
+        try {
+          let switchedWin = false;
+          if (anchorWin && !origin.fromAnchorWin) {
+            exitAnchorWindowToTail();
+            renderSuper({ noEnterAnim: true });
+            switchedWin = true;
+            if (isCanceled()) return;
+          }
+          const originEl = origin.entryId ? document.querySelector(entrySelector(origin.entryId)) : null;
+          if (origin.fromBottom && !origin.fromAnchorWin) {
+            ScrollController.armBottomStick();
+            if (switchedWin) {
+              finishBottomJump();
+            } else {
+              const bottomTarget = Math.max(0, sc.scrollHeight - sc.clientHeight);
+              await smartScrollCollie(sc, bottomTarget, {
+                seq,
+                isCanceled: () => jumpReturnOrigin !== origin,
+                remeasureTarget: () => Math.max(0, sc.scrollHeight - sc.clientHeight),
+              });
+              if (isCanceled()) return;
+              finishBottomJump();
+            }
+            maybeTrimOlderAtBottom(sc);
+          } else if (originEl) {
+            ScrollController.releaseBottomStick();
+            const wantTop = measureJumpTargetTop(sc, originEl, "", origin.entryId);
+            if (switchedWin) {
+              ScrollController.writeTop(sc, wantTop, { seq, markMs: 240, behavior: "auto" });
+            } else {
+              await smartScrollCollie(sc, wantTop, {
+                seq,
+                isCanceled: () => jumpReturnOrigin !== origin,
+                remeasureTarget: () => {
+                  const cur = origin.entryId ? document.querySelector(entrySelector(origin.entryId)) : null;
+                  return cur ? measureJumpTargetTop(sc, cur, "", origin.entryId) : origin.scrollTop;
+                },
+              });
+              if (isCanceled()) return;
+            }
+            captureViewScroll("collie", null, navCur);
+            syncCollieResizeBaseline();
+          } else if (origin.entryId && origin.fromAnchorWin) {
+            if (jumpReturnOrigin === origin) jumpReturnOrigin = null;
+            superJumpHiding = false;
+            await jumpToEntry(origin.entryId, { soft: true });
+            return;
+          } else {
+            ScrollController.releaseBottomStick();
+            await smartScrollCollie(sc, origin.scrollTop, {
+              seq,
+              isCanceled: () => jumpReturnOrigin !== origin,
+            });
+            if (isCanceled()) return;
+            captureViewScroll("collie", null, navCur);
+            syncCollieResizeBaseline();
+          }
+          if (jumpReturnOrigin === origin) jumpReturnOrigin = null;
+          superJumpHiding = false;
+          updateSuperJump(origin.fromBottom && !origin.fromAnchorWin ? { dist: 0 } : undefined);
+          if (origin.entryId) triggerJumpFlash(origin.entryId, "", { soft: true, focus: false });
+        } finally {
+          if (jumpReturnOrigin === origin && !isCanceled()) {
+            jumpReturnOrigin = null;
+            superJumpHiding = false;
+            updateSuperJump();
+          }
+        }
+        return;
+      }
 
       if (anchorWin) {
         ScrollController.armBottomStick();

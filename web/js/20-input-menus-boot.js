@@ -1005,6 +1005,15 @@
           if (closeParen > closeBracket + 2) {
             const rawUrlEsc = escaped.slice(closeBracket + 2, closeParen);
             const rawUrl = unesc(rawUrlEsc).replace(/[\u0000-\u001f\u007f]+/g, "").trim();
+            if (/^#(e\d+)$/.test(rawUrl) && !(i > 0 && escaped[i - 1] === "!")) {
+              const rawLabelEsc = escaped.slice(i + 1, closeBracket);
+              const labelRaw = unesc(rawLabelEsc).replace(/\\([\[\]])/g, "$1").trim();
+              if (labelRaw && labelRaw.length <= 40) {
+                out += keep(renderInlineCitePill(labelRaw, rawUrl.slice(1)));
+                i = closeParen + 1;
+                continue;
+              }
+            }
             const urlInfo = (!/[\s<>"]/.test(rawUrl) ? parseSafePastedHttpUrl(rawUrl) : null);
             if (urlInfo && !isNonUrlLocalHost(urlInfo.parsed.hostname)) {
               const rawLabelEsc = escaped.slice(i + 1, closeBracket);

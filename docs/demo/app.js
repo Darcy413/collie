@@ -5340,6 +5340,7 @@
   let serverReadCursorId = "";
   let sessionUnreadMarkerId = "";
   let skippedUnreadReturn = null; // { anchorId, anchorOffset, unreadFirstId, fromAnchorWin, returning: false }
+  let jumpReturnOrigin = null; // { entryId, scrollTop, fromBottom, fromAnchorWin, dir: "down"|"up", returning: false }
   let unreadAnchorApplied = false;
   let pendingUnreadAnchorOnVisible = false;
   let readSyncTimer = 0;
@@ -8487,6 +8488,7 @@
       clearScrollReadTimer();
       ScrollController.resetOnRouteLeave();
       skippedUnreadReturn = null;
+      jumpReturnOrigin = null;
       preservedUpdateUnreadMarkerId = "";
       pendingUnreadAnchorOnVisible = false;
       pendingResumeAnchor = false;
@@ -8584,6 +8586,7 @@
         if (typeof navCur === "number") scrollByIdx.delete(navCur);
         ScrollController.clearRestore();
         skippedUnreadReturn = null;
+      jumpReturnOrigin = null;
         unreadAnchorApplied = false;
         sessionUnreadMarkerId = preservedUpdateUnreadMarkerId || "";
         renderSuper({ force: needRebuild, unreadAnchor: true });
@@ -14823,25 +14826,29 @@
     if (skippedUnreadReturn && unreadCount <= 0) skippedUnreadReturn = null;
     const isUnreadReturn = view === "collie" && !pendingOpen && !superJumpHiding && !anchorWin
       && !!skippedUnreadReturn && !skippedUnreadReturn.returning && unreadCount > 0;
+    const isJumpReturn = view === "collie" && !pendingOpen && !superJumpHiding && !isUnreadReturn
+      && !!jumpReturnOrigin && !jumpReturnOrigin.returning;
     const baseThreshold = narrow() ? SUPER_JUMP_DIST_MOBILE : SUPER_JUMP_DIST;
     let target = null;
     let threshold = baseThreshold;
     let unreadBelowFold = false;
-    if (!isUnreadReturn && view === "collie" && !pendingOpen && !superJumpHiding && !anchorWin && unreadCount > 0 && dist > AT_BOTTOM_PX) {
+    if (!isUnreadReturn && !isJumpReturn && view === "collie" && !pendingOpen && !superJumpHiding && !anchorWin && unreadCount > 0 && dist > AT_BOTTOM_PX) {
       target = computeUnreadJumpTarget(sc, $("#super-thread"));
       unreadBelowFold = !!(target?.anchorEl && target.rawTop > sc.scrollTop + sc.clientHeight - 24);
       if (target && (!target.fitsAtBottom || unreadBelowFold)) threshold = AT_BOTTOM_PX;
     }
-    const show = isUnreadReturn || (view === "collie" && !pendingOpen && !superJumpHiding && (!!anchorWin || dist > threshold));
-    const stage = isUnreadReturn ? "unread-return" : (show && !anchorWin && target?.isStage1 ? "unread-start" : "latest");
+    const show = isUnreadReturn || isJumpReturn || (view === "collie" && !pendingOpen && !superJumpHiding && (!!anchorWin || dist > threshold));
+    const stage = isUnreadReturn ? "unread-return" : isJumpReturn ? "jump-return" : (show && !anchorWin && target?.isStage1 ? "unread-start" : "latest");
     const isStage1 = stage === "unread-start";
     const isPill = isUnreadReturn || isStage1;
     const compactCount = unreadCount > 99 ? "99+" : unreadCount > 0 ? String(unreadCount) : "";
     const badgeMode = isUnreadReturn && compactCount ? 3
+      : isJumpReturn ? 4
       : isStage1 && compactCount ? 2
-      : (show && !isPill && unreadCount > 0 && (!!anchorWin || unreadBelowFold) && compactCount) ? 1 : 0;
+      : (show && !isPill && !isJumpReturn && unreadCount > 0 && (!!anchorWin || unreadBelowFold) && compactCount) ? 1 : 0;
     const visibleNow = !btn.hidden && !btn.hasAttribute?.("data-closing");
-    const uiKey = `${show ? 1 : 0}|${stage}|${badgeMode}|${unreadCount}|${anchorWin ? 1 : 0}|${curLang()}`;
+    const retDir = isJumpReturn ? (jumpReturnOrigin?.dir || "down") : "";
+    const uiKey = `${show ? 1 : 0}|${stage}|${badgeMode}|${unreadCount}|${anchorWin ? 1 : 0}|${retDir}|${curLang()}`;
     if (uiKey === _lastJumpUiKey && visibleNow === show) return;
     const unreadIncreased = show && unreadCount > _prevJumpUnread && (_prevJumpShow || _prevJumpUnread > 0);
     _lastJumpUiKey = uiKey;
@@ -14850,11 +14857,14 @@
     btn.dataset.stage = stage;
     const ariaText = isUnreadReturn
       ? tx("collie.jumpBackUnread", "回到未读（{n} 条）", { n: unreadCount })
-      : isStage1
-        ? tx("collie.jumpUnreadStart", "跳到未读开头，{n} 条未读", { n: unreadCount })
-        : unreadCount > 0
-          ? tx("collie.jumpLatestUnread", "跳到最新，余 {n} 条未读", { n: unreadCount })
-          : tx("collie.jumpLatest", "跳到最新");
+      : isJumpReturn
+        ? tx("collie.jumpReturnOrigin", "回到刚才位置")
+        : isStage1
+          ? tx("collie.jumpUnreadStart", "跳到未读开头，{n} 条未读", { n: unreadCount })
+          : unreadCount > 0
+            ? tx("collie.jumpLatestUnread", "跳到最新，余 {n} 条未读", { n: unreadCount })
+            : tx("collie.jumpLatest", "跳到最新");
+    const titleText = isJumpReturn ? tx("collie.jumpReturnOriginTip", "回到跳走前的位置") : ariaText;
     const badgeEl = $("#super-jump-badge", btn);
     if (badgeEl) {
       if (badgeMode === 3) {
@@ -14910,12 +14920,21 @@
           if (badgeEl.dataset) badgeEl.dataset.badgeKey = wantKey;
         }
         badgeEl.hidden = false;
+      } else if (badgeMode === 4) {
+        const oldNum = badgeEl.querySelector?.(".sj-n");
+        if (oldNum) rollCounterSlot(oldNum, "", false);
+        rollCounterSlot(badgeEl, "", false);
+        const retLbl = tx("collie.jumpReturnOrigin", "回到刚才位置");
+        if (badgeEl.textContent !== retLbl) badgeEl.textContent = retLbl;
+        if (badgeEl.dataset) badgeEl.dataset.badgeKey = "4:" + curLang();
+        badgeEl.hidden = false;
       } else {
+        const prevKey = badgeEl.dataset?.badgeKey || "";
         const oldNum = badgeEl.querySelector?.(".sj-n");
         if (oldNum) rollCounterSlot(oldNum, "", false);
         if (badgeEl.dataset) delete badgeEl.dataset.badgeKey;
         if (badgeMode === 1) {
-          if (oldNum) { badgeEl.textContent = ""; badgeEl.innerHTML = ""; }
+          if (oldNum || prevKey) { badgeEl.textContent = ""; badgeEl.innerHTML = ""; }
           rollCounterSlot(badgeEl, compactCount, unreadIncreased);
           if (typeof badgeEl.replaceChildren !== "function" && badgeEl.innerHTML !== compactCount) badgeEl.innerHTML = compactCount;
           badgeEl.hidden = false;
@@ -14929,9 +14948,11 @@
     }
     btn.classList.toggle("stage-unread", isPill);
     btn.classList.toggle("stage-unread-up", isUnreadReturn);
-    btn.classList.toggle("has-unread", unreadCount > 0);
-    if (btn.title !== ariaText) {
-      btn.title = ariaText;
+    btn.classList.toggle("stage-return", isJumpReturn);
+    btn.classList.toggle("stage-return-up", isJumpReturn && retDir === "up");
+    btn.classList.toggle("has-unread", !isJumpReturn && unreadCount > 0);
+    if (btn.title !== titleText || btn.getAttribute("aria-label") !== ariaText) {
+      btn.title = titleText;
       btn.setAttribute("aria-label", ariaText);
     }
     if (visibleNow !== show) {
@@ -14940,7 +14961,7 @@
     if (!show) {
       if (btn._jumpNudgeTimer) { clearTimeout(btn._jumpNudgeTimer); btn._jumpNudgeTimer = 0; }
       btn.classList.remove("nudge-a", "nudge-b");
-    } else if (unreadIncreased && !prefersReducedMotion() && !document.hidden) {
+    } else if (!isJumpReturn && unreadIncreased && !prefersReducedMotion() && !document.hidden) {
       _jumpNudgeAlt = !_jumpNudgeAlt;
       btn.classList.remove("nudge-a", "nudge-b");
       btn.classList.add(_jumpNudgeAlt ? "nudge-a" : "nudge-b");
@@ -15785,7 +15806,7 @@
     if (flashClearTimer) { clearTimeout(flashClearTimer); flashClearTimer = 0; }
     if (typeof document?.querySelectorAll !== "function") return;
     for (const el of document.querySelectorAll("#v-collie .msg.flash, #v-collie .event.flash, #v-collie .msg-worker-row.flash, #v-collie .inplace-receipt.flash, #v-collie .reply-receipt.flash, #v-collie .rf-row.flash")) {
-      el.classList.remove("flash");
+      el.classList.remove("flash", "is-flash-soft");
     }
   }
   function findJumpSubReceipt(hit, sourceId, targetId) {
@@ -15803,9 +15824,10 @@
     if (!hit) return;
     const sameAlready = hit.classList.contains("flash");
     clearJumpFlashes();
-    flashEntry = { id: targetId, sourceId: sourceId || "", until: Date.now() + 1400 };
+    flashEntry = { id: targetId, sourceId: sourceId || "", soft: !!opts?.soft, until: Date.now() + 1400 };
     if (sameAlready) void hit.offsetWidth;
     hit.classList.add("flash");
+    if (opts?.soft) hit.classList.add("is-flash-soft");
     if (sourceId && sourceId !== targetId && typeof hit.querySelector === "function") {
       const sub = findJumpSubReceipt(hit, sourceId, targetId)
         || hit.querySelector(".reply-receipt");
@@ -15850,6 +15872,7 @@
   }
   function abortJumpOnUserScroll() {
     const wasReturning = !!skippedUnreadReturn?.returning;
+    const wasJumpReturning = !!jumpReturnOrigin?.returning;
     const wasHiding = superJumpHiding;
     ScrollController.clearAutoOnUserGesture();
     if (wasReturning) {
@@ -15859,7 +15882,8 @@
         skippedUnreadReturn.returning = false;
       }
     }
-    if (wasHiding || wasReturning) updateSuperJump();
+    if (wasJumpReturning) jumpReturnOrigin = null;
+    if (wasHiding || wasReturning || wasJumpReturning) updateSuperJump();
   }
   function computeCenteredJumpTop(sc, rect, sr, ch, maxTop) {
     const rawTop = sc.scrollTop + (rect.top - sr.top);
@@ -16141,6 +16165,15 @@
     const sourceId = opts?.sourceId || rawId;
     let targetId = resolveVisibleEntryId(opts?.targetId || rawId, allKnownEntries());
     if (!targetId) return;
+    const originSc = $("#super-thread")?.parentElement;
+    const candidateOrigin = (opts?.recordReturn && !jumpReturnOrigin && originSc && view === "collie") ? {
+      entryId: typeof opts.recordReturn === "string" ? opts.recordReturn : (opts.originEntryId || ""),
+      scrollTop: originSc.scrollTop,
+      fromBottom: !anchorWin && (originSc.scrollHeight - originSc.scrollTop - originSc.clientHeight) <= 42,
+      fromAnchorWin: !!anchorWin,
+      dir: "down",
+      returning: false,
+    } : null;
     const seq = ScrollController.prepareForJump({ flushParked: true });
     const isCanceled = () => seq !== ScrollController.progSeq || view !== "collie";
     pendingOpen = false;
@@ -16222,6 +16255,15 @@
     if (isKbFlipActive()) clearKbFlip();
     if (activeJump?.seq === seq) activeJump.phase = "scrolling";
     if (switchedWindow || opts?.expectKbDismiss) {
+      if (candidateOrigin) {
+        const want = switchedWindow ? null : measureJumpTargetTop(sc, m, sourceId, targetId);
+        if (switchedWindow || Math.abs(want - candidateOrigin.scrollTop) > 84) {
+          candidateOrigin.dir = switchedWindow
+            ? ((candidateOrigin.fromBottom || (candidateOrigin.entryId && entryIdNum(targetId) < entryIdNum(candidateOrigin.entryId))) ? "down" : "up")
+            : (want < candidateOrigin.scrollTop ? "down" : "up");
+          jumpReturnOrigin = candidateOrigin;
+        }
+      }
       ScrollController.placeJumpTarget(sc, m, sourceId, targetId, seq, { markMs: 240, behavior: "auto" });
       if (!prefersReducedMotion() && typeof requestAnimationFrame === "function") {
         await new Promise((resolve) => requestAnimationFrame(() => resolve()));
@@ -16231,6 +16273,13 @@
       }
     } else {
       const want = measureJumpTargetTop(sc, m, sourceId, targetId);
+      if (candidateOrigin && Math.abs(want - candidateOrigin.scrollTop) > 84) {
+        candidateOrigin.dir = want < candidateOrigin.scrollTop ? "down" : "up";
+        jumpReturnOrigin = candidateOrigin;
+        updateSuperJump();
+      } else if (jumpReturnOrigin && !anchorWin && !jumpReturnOrigin.fromAnchorWin) {
+        jumpReturnOrigin.dir = want < jumpReturnOrigin.scrollTop ? "down" : "up";
+      }
       await smartScrollCollie(sc, want, {
         seq,
         remeasureTarget: () => {
@@ -22369,11 +22418,15 @@
       }
       renderPendingBar({ skipJump: true, entries: ctx.knownEntries, threadInfo: ctx.knownThreadInfo });
       syncActiveFileMarks(box, ctx.openFilePathNow);
+      syncCitePillMarks(box);
       syncActiveThreadMarks(ctx.knownThreadInfo, { skipMenu: true });
       if (flashEntry.until > Date.now() && flashEntry.id) {
         const fid = CSS.escape(flashEntry.id);
         const fEl = box.querySelector(`.msg[data-id="${fid}"], .event[data-id="${fid}"], .msg-worker-row[data-id="${fid}"]`);
-        if (fEl && !fEl.classList.contains("flash")) fEl.classList.add("flash");
+        if (fEl && !fEl.classList.contains("flash")) {
+          fEl.classList.add("flash");
+          if (flashEntry.soft) fEl.classList.add("is-flash-soft");
+        }
         if (fEl && flashEntry.sourceId && flashEntry.sourceId !== flashEntry.id && typeof fEl.querySelector === "function") {
           const sub = findJumpSubReceipt(fEl, flashEntry.sourceId, flashEntry.id)
             || fEl.querySelector(".reply-receipt");
@@ -22388,6 +22441,7 @@
     } else {
       renderPendingBar({ skipJump: true, entries: ctx.knownEntries, threadInfo: ctx.knownThreadInfo });
       syncActiveFileMarks(box, ctx.openFilePathNow);
+      syncCitePillMarks(box);
       syncActiveThreadMarks(ctx.knownThreadInfo, { skipMenu: true });
       if (activeThreadRoot) syncThreadDrawer();
       if (!needScrollWork) {
@@ -22633,6 +22687,7 @@
       ScrollController.beginProgrammatic();
       ScrollController.cancelAnchors();
     }
+    if (forceBottom && !jumpReturnOrigin?.returning) jumpReturnOrigin = null;
     if (forceBottom && anchorWin) exitAnchorWindowToTail();
     const wantUnreadAnchor = !!opts?.unreadAnchor;
     const restore = opts?.restore || null;
@@ -22761,6 +22816,7 @@
       if (!force && nextBodyKey === superBodyKey && (!canPatchSuperDom(box) || box.firstElementChild)) {
         renderPendingBar({ skipJump: true, entries: knownEntries, threadInfo: knownThreadInfo });
         syncActiveFileMarks(box, openFilePathNow);
+        syncCitePillMarks(box);
         if (!busyChanged && !topBarChanged && !shouldApplyUnreadAnchor && !holdRestore && !forceBottom) {
           syncActiveThreadMarks(knownThreadInfo, { skipMenu: true });
           if (activeThreadRoot) syncThreadDrawer();
@@ -23072,6 +23128,14 @@
           && hasReachedSkippedUnreadAnchor(sc, $("#super-thread"))) {
           skippedUnreadReturn = null;
         }
+        if (sawUser && jumpReturnOrigin && !jumpReturnOrigin.returning
+          && performance.now() >= programmaticScrollUntil) {
+          const distNow = sc.scrollHeight - sc.scrollTop - sc.clientHeight;
+          const sameWin = !anchorWin === !jumpReturnOrigin.fromAnchorWin;
+          if ((!anchorWin && distNow <= 42) || (sameWin && Math.abs(sc.scrollTop - jumpReturnOrigin.scrollTop) <= 84)) {
+            jumpReturnOrigin = null;
+          }
+        }
         updateSuperJump();
         if (sawUser && performance.now() >= programmaticScrollUntil) {
           noteUserActive();
@@ -23232,6 +23296,83 @@
       const isCanceled = () => seq !== ScrollController.progSeq || view !== "collie";
       clearScrollReadTimer();
       pendingUnreadAnchorOnVisible = false;
+
+      const isUnreadReturnNow = !anchorWin && !!skippedUnreadReturn && !skippedUnreadReturn.returning && computeUnreadInfo().count > 0;
+      if (!isUnreadReturnNow && jumpReturnOrigin && !jumpReturnOrigin.returning) {
+        const origin = jumpReturnOrigin;
+        origin.returning = true;
+        superJumpHiding = true;
+        updateSuperJump();
+        try {
+          let switchedWin = false;
+          if (anchorWin && !origin.fromAnchorWin) {
+            exitAnchorWindowToTail();
+            renderSuper({ noEnterAnim: true });
+            switchedWin = true;
+            if (isCanceled()) return;
+          }
+          const originEl = origin.entryId ? document.querySelector(entrySelector(origin.entryId)) : null;
+          if (origin.fromBottom && !origin.fromAnchorWin) {
+            ScrollController.armBottomStick();
+            if (switchedWin) {
+              finishBottomJump();
+            } else {
+              const bottomTarget = Math.max(0, sc.scrollHeight - sc.clientHeight);
+              await smartScrollCollie(sc, bottomTarget, {
+                seq,
+                isCanceled: () => jumpReturnOrigin !== origin,
+                remeasureTarget: () => Math.max(0, sc.scrollHeight - sc.clientHeight),
+              });
+              if (isCanceled()) return;
+              finishBottomJump();
+            }
+            maybeTrimOlderAtBottom(sc);
+          } else if (originEl) {
+            ScrollController.releaseBottomStick();
+            const wantTop = measureJumpTargetTop(sc, originEl, "", origin.entryId);
+            if (switchedWin) {
+              ScrollController.writeTop(sc, wantTop, { seq, markMs: 240, behavior: "auto" });
+            } else {
+              await smartScrollCollie(sc, wantTop, {
+                seq,
+                isCanceled: () => jumpReturnOrigin !== origin,
+                remeasureTarget: () => {
+                  const cur = origin.entryId ? document.querySelector(entrySelector(origin.entryId)) : null;
+                  return cur ? measureJumpTargetTop(sc, cur, "", origin.entryId) : origin.scrollTop;
+                },
+              });
+              if (isCanceled()) return;
+            }
+            captureViewScroll("collie", null, navCur);
+            syncCollieResizeBaseline();
+          } else if (origin.entryId && origin.fromAnchorWin) {
+            if (jumpReturnOrigin === origin) jumpReturnOrigin = null;
+            superJumpHiding = false;
+            await jumpToEntry(origin.entryId, { soft: true });
+            return;
+          } else {
+            ScrollController.releaseBottomStick();
+            await smartScrollCollie(sc, origin.scrollTop, {
+              seq,
+              isCanceled: () => jumpReturnOrigin !== origin,
+            });
+            if (isCanceled()) return;
+            captureViewScroll("collie", null, navCur);
+            syncCollieResizeBaseline();
+          }
+          if (jumpReturnOrigin === origin) jumpReturnOrigin = null;
+          superJumpHiding = false;
+          updateSuperJump(origin.fromBottom && !origin.fromAnchorWin ? { dist: 0 } : undefined);
+          if (origin.entryId) triggerJumpFlash(origin.entryId, "", { soft: true, focus: false });
+        } finally {
+          if (jumpReturnOrigin === origin && !isCanceled()) {
+            jumpReturnOrigin = null;
+            superJumpHiding = false;
+            updateSuperJump();
+          }
+        }
+        return;
+      }
 
       if (anchorWin) {
         ScrollController.armBottomStick();
@@ -55167,12 +55308,21 @@
       openThreadDrawer(openTh.dataset.openThread, openTh.dataset.focusMsg || "", openTh.dataset.focusMsg || "");
       return;
     }
-    const a = e.target.closest("a.re[data-goto], a.re[data-goto-worker], a.mine-reply-jump[data-goto]");
+    const a = e.target.closest("a.cite-pill[data-goto], a.re[data-goto], a.re[data-goto-worker], a.mine-reply-jump[data-goto]");
     if (!a) return;
     e.preventDefault();
-    const opts = e.detail === 0 && a.matches(":focus-visible") ? { focus: true } : undefined;
-    if (a.dataset.goto) jumpToEntry(a.dataset.goto, opts);
-    else if (a.dataset.gotoWorker) jumpToWorkerEvent(a.dataset.gotoWorker, a.dataset.before || "", opts);
+    const focus = e.detail === 0 && a.matches(":focus-visible");
+    if (a.dataset.goto) {
+      const originMsg = a.closest?.("#v-collie .msg[data-id]");
+      const originId = originMsg?.dataset?.id || "";
+      const isCite = !!a.classList?.contains("cite-pill");
+      const opts = {};
+      if (focus) opts.focus = true;
+      if (isCite || originId) opts.recordReturn = originId || true;
+      jumpToEntry(a.dataset.goto, Object.keys(opts).length ? opts : undefined);
+    } else if (a.dataset.gotoWorker) {
+      jumpToWorkerEvent(a.dataset.gotoWorker, a.dataset.before || "", focus ? { focus: true } : undefined);
+    }
   });
   // No hover on a phone: tap a Collie chat message to see when it was said.
   document.addEventListener("click", (e) => {
@@ -68108,10 +68258,13 @@
   const mdCache = new Map();
   const mdCacheImgKeys = new Set();
   const mdCacheMathKeys = new Set();
+  const mdCacheCiteKeys = new Set();
   const mdCacheWorkerKeys = new Map(); // cacheKey -> Set<candidateInlineCodeToken>
   let mdWorkerState = new Map();       // workerName -> "${paneId}|${label}|${status}"
   let _mdWorkerSyncCache = { wsRef: null, wsLen: -1, aRef: null, aLen: -1 };
   let _mdCurWorkerCandidates = null;
+  let _mdCiteSyncSig = "";
+  let _citeKnownRef = null, _citeKnownLen = -1, _citeKnownMap = null;
   function workerLinkStatus(w, a) {
     if (w && w.ended) return (w.status === "error" || w.status === "failed") ? "error" : "ended";
     const st = w ? (workerStatus(w) || w.status || "") : (a ? (effectiveAgentStatus(a) || "") : "");
@@ -68173,6 +68326,7 @@
         mdCache.delete(cacheKey);
         mdCacheImgKeys.delete(cacheKey);
         mdCacheMathKeys.delete(cacheKey);
+        mdCacheCiteKeys.delete(cacheKey);
         mdCacheWorkerKeys.delete(cacheKey);
       }
     }
@@ -68186,6 +68340,7 @@
           mdCache.delete(cacheKey);
           mdCacheImgKeys.delete(cacheKey);
           mdCacheMathKeys.delete(cacheKey);
+          mdCacheCiteKeys.delete(cacheKey);
           mdCacheWorkerKeys.delete(cacheKey);
         }
       }
@@ -68254,6 +68409,7 @@
         mdCache.delete(k);
         mdCacheImgKeys.delete(k);
         mdCacheMathKeys.delete(k);
+        mdCacheCiteKeys.delete(k);
         mdCacheWorkerKeys.delete(k);
       }
     }
@@ -68279,8 +68435,30 @@
     }
     return { rawKey: rest, opts: { ...(baseOpts || {}), includePathImages: true } };
   }
+  function currentMdCiteSig() {
+    const pend = typeof activePending === "function" ? activePending() : [];
+    const pIds = pend.length ? pend.map((p) => p.id).join(",") : "";
+    const dis = dismissedLocal.size ? [...dismissedLocal].join(",") : "";
+    const pk = pickedReplyOpts.size ? [...pickedReplyOpts.keys()].join(",") : "";
+    const knownLen = typeof allKnownEntries === "function" ? (allKnownEntries()?.length || 0) : 0;
+    return `${curLang()}|${knownLen}|${pIds}|${dis}|${pk}`;
+  }
+  function syncMdCiteCache() {
+    if (!mdCacheCiteKeys.size) return;
+    const sig = currentMdCiteSig();
+    if (sig === _mdCiteSyncSig) return;
+    _mdCiteSyncSig = sig;
+    for (const cacheKey of [...mdCacheCiteKeys]) {
+      mdCache.delete(cacheKey);
+      mdCacheImgKeys.delete(cacheKey);
+      mdCacheMathKeys.delete(cacheKey);
+      mdCacheWorkerKeys.delete(cacheKey);
+      mdCacheCiteKeys.delete(cacheKey);
+    }
+  }
   function md(src, opts = null) {
     syncMdWorkerCache();
+    syncMdCiteCache();
     const rawKey = String(src || "");
     if (opts && opts.noCache) {
       return mdRender(rawKey, opts);
@@ -68307,11 +68485,16 @@
         mdCache.delete(oldest);
         mdCacheImgKeys.delete(oldest);
         mdCacheMathKeys.delete(oldest);
+        mdCacheCiteKeys.delete(oldest);
         mdCacheWorkerKeys.delete(oldest);
       }
       mdCache.set(key, out);
       if (out.includes("md-thumb")) mdCacheImgKeys.add(key);
       if (out.includes("md-math-pending")) mdCacheMathKeys.add(key);
+      if (out.includes("cite-pill")) {
+        mdCacheCiteKeys.add(key);
+        _mdCiteSyncSig = currentMdCiteSig();
+      }
       if (cands.size) mdCacheWorkerKeys.set(key, cands);
     }
     return out;
@@ -68445,6 +68628,61 @@
     const eu = esc(rawUrl);
     const fullLabel = `${ent.prefix}${ent.sep}${ent.ref}`;
     return `<a class="url entity-pill is-${ent.kind}" href="${eu}" target="_blank" rel="noopener noreferrer" title="${eu}" aria-label="${esc(`${ent.kindAria} ${fullLabel}`)}">${ent.icon}<span class="ep-text"><span class="ep-repo">${esc(ent.prefix)}</span><span class="ep-ref">${esc(ent.sep + ent.ref)}</span></span></a>`;
+  }
+  const ICON_CITE_ARROW = `<svg class="cite-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M11.2 11.2 4.8 4.8"/><path d="M9.6 4.8H4.8v4.8"/></svg>`;
+  function findCiteTargetEntry(eid) {
+    if (!eid || typeof allKnownEntries !== "function") return null;
+    const entries = allKnownEntries();
+    if (!Array.isArray(entries) || !entries.length) return null;
+    if (_citeKnownRef !== entries || _citeKnownLen !== entries.length) {
+      const m = new Map();
+      for (let i = 0; i < entries.length; i++) {
+        const x = entries[i];
+        if (x?.id) m.set(x.id, x);
+      }
+      _citeKnownRef = entries;
+      _citeKnownLen = entries.length;
+      _citeKnownMap = m;
+    }
+    return _citeKnownMap.get(eid) || null;
+  }
+  function isCiteTargetOpenPending(target, eid) {
+    if (!target || target.role !== "collie" || !eid) return false;
+    if (!Array.isArray(target.options) || !target.options.some((o) => typeof o === "string" && o.trim())) return false;
+    if (target.pick || dismissedLocal.has(eid) || pickedReplyOpts.has(eid) || sup.dismissed?.[eid]) return false;
+    if (sup.hasPending) return activePending().some((p) => p?.id === eid);
+    const entries = typeof allKnownEntries === "function" ? allKnownEntries() : null;
+    return !(Array.isArray(entries) && entries.some((x) => x?.role === "user" && x.re?.entry === eid));
+  }
+  function citeEntrySummary(raw) {
+    const s = String(raw || "")
+      .replace(/```[\s\S]*?```/g, " ")
+      .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+      .replace(/[*`~#>]+|__/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+    return s.length > 48 ? s.slice(0, 48).trimEnd() + "…" : s;
+  }
+  function buildCitePillMeta(labelRaw, eid) {
+    const target = findCiteTargetEntry(eid);
+    const isPending = isCiteTargetOpenPending(target, eid);
+    const when = target?.at ? sepTime(target.at) : "";
+    const sum = target?.text ? citeEntrySummary(target.text) : "";
+    const fallback = tx("collie.citeJumpFallback", "跳转到历史消息");
+    const tip = target ? ([when, sum].filter(Boolean).join(" · ") || fallback) : fallback;
+    const aria = isPending
+      ? (when
+        ? tx("collie.citeAriaPendingAt", "{label}（待拍板），跳转到 {when} 的消息", { label: labelRaw, when })
+        : tx("collie.citeAriaPending", "{label}（待拍板），跳转到历史消息", { label: labelRaw }))
+      : (when
+        ? tx("collie.citeAriaAt", "{label}，跳转到 {when} 的消息", { label: labelRaw, when })
+        : tx("collie.citeAria", "{label}，跳转到历史消息", { label: labelRaw }));
+    return { tip, aria, isPending };
+  }
+  function renderInlineCitePill(labelRaw, eid) {
+    const { tip, aria, isPending } = buildCitePillMeta(labelRaw, eid);
+    const dot = isPending ? `<span class="cite-pending-dot" aria-hidden="true"></span>` : "";
+    return `<a class="cite-pill" href="#${esc(eid)}" data-goto="${esc(eid)}" title="${esc(tip)}" aria-label="${esc(aria)}">${ICON_CITE_ARROW}<span class="cite-lbl">${esc(labelRaw)}</span>${dot}</a>`;
   }
   const linkifyUrlMatch = (m) => {
     const raw = unesc(m);
@@ -69004,6 +69242,33 @@
         } else if (!active && dot) {
           dot.remove();
         }
+      }
+    }
+  }
+  let _lastCiteMarkGen = -1, _lastCiteMarkSig = "";
+  function syncCitePillMarks(box) {
+    if (!box || typeof box.querySelectorAll !== "function") return;
+    const sig = currentMdCiteSig();
+    if (_lastCiteMarkGen === superDomGen && _lastCiteMarkSig === sig) return;
+    _lastCiteMarkGen = superDomGen;
+    _lastCiteMarkSig = sig;
+    const pills = box.querySelectorAll("a.cite-pill[data-goto]");
+    if (!pills || !pills.length) return;
+    for (const a of pills) {
+      const eid = a.dataset?.goto || "";
+      if (!eid) continue;
+      const labelRaw = a.querySelector?.(".cite-lbl")?.textContent || a.textContent || "";
+      const { tip, aria, isPending } = buildCitePillMeta(labelRaw, eid);
+      if (a.title !== tip) a.title = tip;
+      if (a.getAttribute?.("aria-label") !== aria) a.setAttribute?.("aria-label", aria);
+      const dot = a.querySelector?.(".cite-pending-dot") || null;
+      if (isPending && !dot && typeof document?.createElement === "function") {
+        const sp = document.createElement("span");
+        sp.className = "cite-pending-dot";
+        sp.setAttribute?.("aria-hidden", "true");
+        a.appendChild?.(sp);
+      } else if (!isPending && dot) {
+        dot.remove?.();
       }
     }
   }
@@ -71433,6 +71698,12 @@
           }
           return keep(`<a href="${u}" target="_blank" rel="noopener noreferrer">${applyInlineStyle(l)}</a>`);
         })
+        .replace(/(?<!!)\[([^\]\n]{1,64})\]\(#(e\d+)\)/g, (full, labelEsc, eid) => {
+          if (labelEsc.includes("\u0001")) return full;
+          const labelRaw = unesc(labelEsc).trim();
+          if (!labelRaw || labelRaw.length > 40) return full;
+          return keep(renderInlineCitePill(labelRaw, eid));
+        })
         .replace(/\[([^\]\n]+)\]\((&lt;(?:(?!&gt;)[^\n])+&gt;|(?:[^()\s]|\([^()\s]*\))+)(?:\s+(?:&quot;(?:(?!&quot;)[^\n])*&quot;|&#39;(?:(?!&#39;)[^\n])*&#39;))?\)/g, (full, label, rawTargetEsc) => {
           const parsed = parseLocalLinkTarget(unesc(rawTargetEsc), { allowRelative: !!basePath });
           if (!parsed) return full;
@@ -73324,6 +73595,15 @@
           if (closeParen > closeBracket + 2) {
             const rawUrlEsc = escaped.slice(closeBracket + 2, closeParen);
             const rawUrl = unesc(rawUrlEsc).replace(/[\u0000-\u001f\u007f]+/g, "").trim();
+            if (/^#(e\d+)$/.test(rawUrl) && !(i > 0 && escaped[i - 1] === "!")) {
+              const rawLabelEsc = escaped.slice(i + 1, closeBracket);
+              const labelRaw = unesc(rawLabelEsc).replace(/\\([\[\]])/g, "$1").trim();
+              if (labelRaw && labelRaw.length <= 40) {
+                out += keep(renderInlineCitePill(labelRaw, rawUrl.slice(1)));
+                i = closeParen + 1;
+                continue;
+              }
+            }
             const urlInfo = (!/[\s<>"]/.test(rawUrl) ? parseSafePastedHttpUrl(rawUrl) : null);
             if (urlInfo && !isNonUrlLocalHost(urlInfo.parsed.hostname)) {
               const rawLabelEsc = escaped.slice(i + 1, closeBracket);

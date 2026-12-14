@@ -377,8 +377,8 @@ func TestRouterDocTaskChecklistConciseAndBudget(t *testing.T) {
 		t.Fatal(err)
 	}
 	doc := string(b)
-	if len(b) > 4300 {
-		t.Fatalf("ROUTER.md exceeded 4300B budget: %d bytes", len(b))
+	if len(b) > 4608 {
+		t.Fatalf("ROUTER.md exceeded 4608B budget: %d bytes", len(b))
 	}
 	for _, want := range []string{
 		"`[x]/[~]/[ ]`",
@@ -388,15 +388,15 @@ func TestRouterDocTaskChecklistConciseAndBudget(t *testing.T) {
 			t.Fatalf("ROUTER.md Tasks guidance missing %q:\n%s", want, doc)
 		}
 	}
-	// Verify Turn & Reply section stays compact (<=750B).
+	// Verify Turn & Reply section stays compact (<=1060B).
 	talkStart := strings.Index(doc, "## Turn & Reply\n")
 	talkEnd := strings.Index(doc, "\n## Memory ")
 	if talkStart < 0 || talkEnd <= talkStart {
 		t.Fatalf("missing Turn & Reply section")
 	}
 	talkSec := strings.TrimSpace(doc[talkStart:talkEnd])
-	if len(talkSec) > 750 {
-		t.Fatalf("Turn & Reply section exceeded 750B: %d", len(talkSec))
+	if len(talkSec) > 1060 {
+		t.Fatalf("Turn & Reply section exceeded 1060B: %d", len(talkSec))
 	}
 }
 

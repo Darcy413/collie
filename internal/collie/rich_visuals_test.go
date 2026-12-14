@@ -1269,8 +1269,8 @@ func TestRouterDocIncludesRichReplyGuidance(t *testing.T) {
 	if strings.Contains(talkingSection, "Use them only when") {
 		t.Fatalf("ROUTER.md should use intuitive scenario guidance instead of discouraging 'Use them only when':\n%s", talkingSection)
 	}
-	if talkingLen := len(strings.TrimSpace(talkingSection)); talkingLen > 750 {
-		t.Fatalf("ROUTER.md Turn & Reply section too verbose (%d bytes > 750):\n%s", talkingLen, talkingSection)
+	if talkingLen := len(strings.TrimSpace(talkingSection)); talkingLen > 1060 {
+		t.Fatalf("ROUTER.md Turn & Reply section too verbose (%d bytes > 1060):\n%s", talkingLen, talkingSection)
 	}
 	if !strings.Contains(talkingSection, "- Rich:") {
 		t.Fatalf("ROUTER.md Turn & Reply section missing compact Rich block line:\n%s", talkingSection)

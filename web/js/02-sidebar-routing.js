@@ -1802,6 +1802,7 @@
       clearScrollReadTimer();
       ScrollController.resetOnRouteLeave();
       skippedUnreadReturn = null;
+      jumpReturnOrigin = null;
       preservedUpdateUnreadMarkerId = "";
       pendingUnreadAnchorOnVisible = false;
       pendingResumeAnchor = false;
@@ -1899,6 +1900,7 @@
         if (typeof navCur === "number") scrollByIdx.delete(navCur);
         ScrollController.clearRestore();
         skippedUnreadReturn = null;
+      jumpReturnOrigin = null;
         unreadAnchorApplied = false;
         sessionUnreadMarkerId = preservedUpdateUnreadMarkerId || "";
         renderSuper({ force: needRebuild, unreadAnchor: true });

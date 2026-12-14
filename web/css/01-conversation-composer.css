@@ -1836,6 +1836,14 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
 #v-collie .mine .msg.user.is-media-only.flash::before {
   border-radius: 16px;
 }
+#v-collie .msg.flash.is-flash-soft::before {
+  background: color-mix(in srgb, var(--fg) 5.5%, transparent);
+  border-left-color: color-mix(in srgb, var(--fg-3) 55%, transparent);
+}
+#v-collie .mine .msg.user.flash.is-flash-soft::before {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--fg-3) 55%, transparent);
+}
 #v-collie .event.flash::before {
   inset: -1px;
   border-radius: 8px;
@@ -3134,6 +3142,42 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
 }
 .super-jump.stage-unread svg { width: 14px; height: 14px; color: var(--attn); }
 .super-jump.stage-unread-up svg { transform: rotate(180deg); }
+.super-jump.stage-return {
+  width: auto;
+  min-width: 34px;
+  height: 32px;
+  padding: 0 11px 0 13px;
+  border-radius: 999px;
+  display: inline-flex;
+  flex-direction: row-reverse;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  border-color: var(--line-2);
+  background: color-mix(in oklab, var(--bg) 96%, var(--bg-2));
+  color: var(--fg);
+  box-shadow: none;
+}
+:root[data-theme="dark"] .super-jump.stage-return {
+  background: color-mix(in oklab, var(--bg-2) 96%, var(--bg-3));
+  border-color: var(--line-2);
+  box-shadow: none;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .super-jump.stage-return {
+    background: color-mix(in oklab, var(--bg-2) 96%, var(--bg-3));
+    border-color: var(--line-2);
+    box-shadow: none;
+  }
+}
+.super-jump.stage-return:hover { background: var(--bg-2); border-color: var(--fg-3); box-shadow: none; }
+:root[data-theme="dark"] .super-jump.stage-return:hover { background: var(--bg-3); border-color: var(--fg-3); box-shadow: none; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .super-jump.stage-return:hover { background: var(--bg-3); border-color: var(--fg-3); box-shadow: none; }
+}
+.super-jump.stage-return svg { width: 14px; height: 14px; color: var(--fg-2); }
+.super-jump.stage-return:hover svg { color: var(--fg); }
+.super-jump.stage-return-up svg { transform: rotate(180deg); }
 .super-jump .sj-badge {
   position: absolute;
   top: -5px;
@@ -3190,6 +3234,22 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
 :root[data-theme="dark"] .super-jump.stage-unread .sj-badge { box-shadow: none; }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) .super-jump.stage-unread .sj-badge { box-shadow: none; }
+}
+.super-jump.stage-return .sj-badge {
+  position: static;
+  min-width: 0;
+  height: auto;
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  font: 500 12.5px/1 var(--sans);
+  letter-spacing: -0.01em;
+  box-shadow: none;
+}
+:root[data-theme="dark"] .super-jump.stage-return .sj-badge { box-shadow: none; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .super-jump.stage-return .sj-badge { box-shadow: none; }
 }
 .super-jump:focus-visible {
   outline: 2px solid color-mix(in oklab, var(--fg) 62%, transparent);
@@ -3258,7 +3318,8 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
   .super-jump { border-color: ButtonBorder; }
   .super-jump:focus-visible { outline-color: Highlight; }
   .super-jump .sj-badge { background: Highlight; color: HighlightText; border: 1px solid Canvas; }
-  .super-jump.stage-unread .sj-badge { background: transparent; color: CanvasText; border: 0; }
+  .super-jump.stage-unread .sj-badge,
+  .super-jump.stage-return .sj-badge { background: transparent; color: CanvasText; border: 0; }
 }
 .pending-wrap { position: relative; margin-bottom: 8px; min-width: 0; }
 .pending-wrap[hidden] { display: none; }

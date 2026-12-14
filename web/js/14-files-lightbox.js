@@ -2717,12 +2717,21 @@
       openThreadDrawer(openTh.dataset.openThread, openTh.dataset.focusMsg || "", openTh.dataset.focusMsg || "");
       return;
     }
-    const a = e.target.closest("a.re[data-goto], a.re[data-goto-worker], a.mine-reply-jump[data-goto]");
+    const a = e.target.closest("a.cite-pill[data-goto], a.re[data-goto], a.re[data-goto-worker], a.mine-reply-jump[data-goto]");
     if (!a) return;
     e.preventDefault();
-    const opts = e.detail === 0 && a.matches(":focus-visible") ? { focus: true } : undefined;
-    if (a.dataset.goto) jumpToEntry(a.dataset.goto, opts);
-    else if (a.dataset.gotoWorker) jumpToWorkerEvent(a.dataset.gotoWorker, a.dataset.before || "", opts);
+    const focus = e.detail === 0 && a.matches(":focus-visible");
+    if (a.dataset.goto) {
+      const originMsg = a.closest?.("#v-collie .msg[data-id]");
+      const originId = originMsg?.dataset?.id || "";
+      const isCite = !!a.classList?.contains("cite-pill");
+      const opts = {};
+      if (focus) opts.focus = true;
+      if (isCite || originId) opts.recordReturn = originId || true;
+      jumpToEntry(a.dataset.goto, Object.keys(opts).length ? opts : undefined);
+    } else if (a.dataset.gotoWorker) {
+      jumpToWorkerEvent(a.dataset.gotoWorker, a.dataset.before || "", focus ? { focus: true } : undefined);
+    }
   });
   // No hover on a phone: tap a Collie chat message to see when it was said.
   document.addEventListener("click", (e) => {

@@ -1,10 +1,13 @@
   const mdCache = new Map();
   const mdCacheImgKeys = new Set();
   const mdCacheMathKeys = new Set();
+  const mdCacheCiteKeys = new Set();
   const mdCacheWorkerKeys = new Map(); // cacheKey -> Set<candidateInlineCodeToken>
   let mdWorkerState = new Map();       // workerName -> "${paneId}|${label}|${status}"
   let _mdWorkerSyncCache = { wsRef: null, wsLen: -1, aRef: null, aLen: -1 };
   let _mdCurWorkerCandidates = null;
+  let _mdCiteSyncSig = "";
+  let _citeKnownRef = null, _citeKnownLen = -1, _citeKnownMap = null;
   function workerLinkStatus(w, a) {
     if (w && w.ended) return (w.status === "error" || w.status === "failed") ? "error" : "ended";
     const st = w ? (workerStatus(w) || w.status || "") : (a ? (effectiveAgentStatus(a) || "") : "");
@@ -66,6 +69,7 @@
         mdCache.delete(cacheKey);
         mdCacheImgKeys.delete(cacheKey);
         mdCacheMathKeys.delete(cacheKey);
+        mdCacheCiteKeys.delete(cacheKey);
         mdCacheWorkerKeys.delete(cacheKey);
       }
     }
@@ -79,6 +83,7 @@
           mdCache.delete(cacheKey);
           mdCacheImgKeys.delete(cacheKey);
           mdCacheMathKeys.delete(cacheKey);
+          mdCacheCiteKeys.delete(cacheKey);
           mdCacheWorkerKeys.delete(cacheKey);
         }
       }
@@ -147,6 +152,7 @@
         mdCache.delete(k);
         mdCacheImgKeys.delete(k);
         mdCacheMathKeys.delete(k);
+        mdCacheCiteKeys.delete(k);
         mdCacheWorkerKeys.delete(k);
       }
     }
@@ -172,8 +178,30 @@
     }
     return { rawKey: rest, opts: { ...(baseOpts || {}), includePathImages: true } };
   }
+  function currentMdCiteSig() {
+    const pend = typeof activePending === "function" ? activePending() : [];
+    const pIds = pend.length ? pend.map((p) => p.id).join(",") : "";
+    const dis = dismissedLocal.size ? [...dismissedLocal].join(",") : "";
+    const pk = pickedReplyOpts.size ? [...pickedReplyOpts.keys()].join(",") : "";
+    const knownLen = typeof allKnownEntries === "function" ? (allKnownEntries()?.length || 0) : 0;
+    return `${curLang()}|${knownLen}|${pIds}|${dis}|${pk}`;
+  }
+  function syncMdCiteCache() {
+    if (!mdCacheCiteKeys.size) return;
+    const sig = currentMdCiteSig();
+    if (sig === _mdCiteSyncSig) return;
+    _mdCiteSyncSig = sig;
+    for (const cacheKey of [...mdCacheCiteKeys]) {
+      mdCache.delete(cacheKey);
+      mdCacheImgKeys.delete(cacheKey);
+      mdCacheMathKeys.delete(cacheKey);
+      mdCacheWorkerKeys.delete(cacheKey);
+      mdCacheCiteKeys.delete(cacheKey);
+    }
+  }
   function md(src, opts = null) {
     syncMdWorkerCache();
+    syncMdCiteCache();
     const rawKey = String(src || "");
     if (opts && opts.noCache) {
       return mdRender(rawKey, opts);
@@ -200,11 +228,16 @@
         mdCache.delete(oldest);
         mdCacheImgKeys.delete(oldest);
         mdCacheMathKeys.delete(oldest);
+        mdCacheCiteKeys.delete(oldest);
         mdCacheWorkerKeys.delete(oldest);
       }
       mdCache.set(key, out);
       if (out.includes("md-thumb")) mdCacheImgKeys.add(key);
       if (out.includes("md-math-pending")) mdCacheMathKeys.add(key);
+      if (out.includes("cite-pill")) {
+        mdCacheCiteKeys.add(key);
+        _mdCiteSyncSig = currentMdCiteSig();
+      }
       if (cands.size) mdCacheWorkerKeys.set(key, cands);
     }
     return out;
@@ -338,6 +371,61 @@
     const eu = esc(rawUrl);
     const fullLabel = `${ent.prefix}${ent.sep}${ent.ref}`;
     return `<a class="url entity-pill is-${ent.kind}" href="${eu}" target="_blank" rel="noopener noreferrer" title="${eu}" aria-label="${esc(`${ent.kindAria} ${fullLabel}`)}">${ent.icon}<span class="ep-text"><span class="ep-repo">${esc(ent.prefix)}</span><span class="ep-ref">${esc(ent.sep + ent.ref)}</span></span></a>`;
+  }
+  const ICON_CITE_ARROW = `<svg class="cite-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M11.2 11.2 4.8 4.8"/><path d="M9.6 4.8H4.8v4.8"/></svg>`;
+  function findCiteTargetEntry(eid) {
+    if (!eid || typeof allKnownEntries !== "function") return null;
+    const entries = allKnownEntries();
+    if (!Array.isArray(entries) || !entries.length) return null;
+    if (_citeKnownRef !== entries || _citeKnownLen !== entries.length) {
+      const m = new Map();
+      for (let i = 0; i < entries.length; i++) {
+        const x = entries[i];
+        if (x?.id) m.set(x.id, x);
+      }
+      _citeKnownRef = entries;
+      _citeKnownLen = entries.length;
+      _citeKnownMap = m;
+    }
+    return _citeKnownMap.get(eid) || null;
+  }
+  function isCiteTargetOpenPending(target, eid) {
+    if (!target || target.role !== "collie" || !eid) return false;
+    if (!Array.isArray(target.options) || !target.options.some((o) => typeof o === "string" && o.trim())) return false;
+    if (target.pick || dismissedLocal.has(eid) || pickedReplyOpts.has(eid) || sup.dismissed?.[eid]) return false;
+    if (sup.hasPending) return activePending().some((p) => p?.id === eid);
+    const entries = typeof allKnownEntries === "function" ? allKnownEntries() : null;
+    return !(Array.isArray(entries) && entries.some((x) => x?.role === "user" && x.re?.entry === eid));
+  }
+  function citeEntrySummary(raw) {
+    const s = String(raw || "")
+      .replace(/```[\s\S]*?```/g, " ")
+      .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+      .replace(/[*`~#>]+|__/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+    return s.length > 48 ? s.slice(0, 48).trimEnd() + "…" : s;
+  }
+  function buildCitePillMeta(labelRaw, eid) {
+    const target = findCiteTargetEntry(eid);
+    const isPending = isCiteTargetOpenPending(target, eid);
+    const when = target?.at ? sepTime(target.at) : "";
+    const sum = target?.text ? citeEntrySummary(target.text) : "";
+    const fallback = tx("collie.citeJumpFallback", "跳转到历史消息");
+    const tip = target ? ([when, sum].filter(Boolean).join(" · ") || fallback) : fallback;
+    const aria = isPending
+      ? (when
+        ? tx("collie.citeAriaPendingAt", "{label}（待拍板），跳转到 {when} 的消息", { label: labelRaw, when })
+        : tx("collie.citeAriaPending", "{label}（待拍板），跳转到历史消息", { label: labelRaw }))
+      : (when
+        ? tx("collie.citeAriaAt", "{label}，跳转到 {when} 的消息", { label: labelRaw, when })
+        : tx("collie.citeAria", "{label}，跳转到历史消息", { label: labelRaw }));
+    return { tip, aria, isPending };
+  }
+  function renderInlineCitePill(labelRaw, eid) {
+    const { tip, aria, isPending } = buildCitePillMeta(labelRaw, eid);
+    const dot = isPending ? `<span class="cite-pending-dot" aria-hidden="true"></span>` : "";
+    return `<a class="cite-pill" href="#${esc(eid)}" data-goto="${esc(eid)}" title="${esc(tip)}" aria-label="${esc(aria)}">${ICON_CITE_ARROW}<span class="cite-lbl">${esc(labelRaw)}</span>${dot}</a>`;
   }
   const linkifyUrlMatch = (m) => {
     const raw = unesc(m);
@@ -897,6 +985,33 @@
         } else if (!active && dot) {
           dot.remove();
         }
+      }
+    }
+  }
+  let _lastCiteMarkGen = -1, _lastCiteMarkSig = "";
+  function syncCitePillMarks(box) {
+    if (!box || typeof box.querySelectorAll !== "function") return;
+    const sig = currentMdCiteSig();
+    if (_lastCiteMarkGen === superDomGen && _lastCiteMarkSig === sig) return;
+    _lastCiteMarkGen = superDomGen;
+    _lastCiteMarkSig = sig;
+    const pills = box.querySelectorAll("a.cite-pill[data-goto]");
+    if (!pills || !pills.length) return;
+    for (const a of pills) {
+      const eid = a.dataset?.goto || "";
+      if (!eid) continue;
+      const labelRaw = a.querySelector?.(".cite-lbl")?.textContent || a.textContent || "";
+      const { tip, aria, isPending } = buildCitePillMeta(labelRaw, eid);
+      if (a.title !== tip) a.title = tip;
+      if (a.getAttribute?.("aria-label") !== aria) a.setAttribute?.("aria-label", aria);
+      const dot = a.querySelector?.(".cite-pending-dot") || null;
+      if (isPending && !dot && typeof document?.createElement === "function") {
+        const sp = document.createElement("span");
+        sp.className = "cite-pending-dot";
+        sp.setAttribute?.("aria-hidden", "true");
+        a.appendChild?.(sp);
+      } else if (!isPending && dot) {
+        dot.remove?.();
       }
     }
   }
@@ -3325,6 +3440,12 @@
             if (ent) return keep(renderGitEntityPill(rawU, ent));
           }
           return keep(`<a href="${u}" target="_blank" rel="noopener noreferrer">${applyInlineStyle(l)}</a>`);
+        })
+        .replace(/(?<!!)\[([^\]\n]{1,64})\]\(#(e\d+)\)/g, (full, labelEsc, eid) => {
+          if (labelEsc.includes("\u0001")) return full;
+          const labelRaw = unesc(labelEsc).trim();
+          if (!labelRaw || labelRaw.length > 40) return full;
+          return keep(renderInlineCitePill(labelRaw, eid));
         })
         .replace(/\[([^\]\n]+)\]\((&lt;(?:(?!&gt;)[^\n])+&gt;|(?:[^()\s]|\([^()\s]*\))+)(?:\s+(?:&quot;(?:(?!&quot;)[^\n])*&quot;|&#39;(?:(?!&#39;)[^\n])*&#39;))?\)/g, (full, label, rawTargetEsc) => {
           const parsed = parseLocalLinkTarget(unesc(rawTargetEsc), { allowRelative: !!basePath });

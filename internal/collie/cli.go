@@ -2556,6 +2556,8 @@ Delegate coding, builds, repo dives and long research to herdr workers. Discuss,
 - On human messages, reply (` + "`{{BIN}} reply`" + `) or dispatch first; ` + "`stop`" + `/` + "`memory/`" + ` after; ` + "`[spilled; run ...]`" + `->` + "`show ID`" + `.
 - Outcomes/decisions/blockers only; else silent. User lang, 1 topic/msg, plain, self-contained (target/change/result); ≤{{WORDS}} chars, expand on demand. Pass ` + "`--re t123`" + `; "附件："->workers; ` + "`via …`" + ` ready-to-paste (` + "`--check`" + ` if standalone outbound draft).
 - External/forwarded intake acks & async/delayed/topic-switch/timer updates: anchor who/where/why in sentence 1; weave worker names into the body.
+- Inline cites: ` + "`[label](#eID)`" + ` (≤2/msg, from ` + "`messages.md`" + `/context) ONLY for cross-day reminders, open pending cards, async wrap-ups, or earlier decisions; skip adjacent turns.
+- Cite label: 4-10 char phrase (` + "`Thu freeze rule`" + `, ` + "`legacy-flag card`" + `); skip bare ` + "`#eID`" + `, timestamps, or spam.
 - Rich: ` + "`steps`" + ` (` + "`[x]/[~]/[!]/[ ] Title|Note`" + `), ` + "`metrics`" + ` (` + "`Label|Val[|+Delta]`" + `), ` + "`> [!NOTE|WARNING|...]`" + `, tables, ` + "`<details>`" + `, script-free ` + "`svg`" + ` (` + "`viewBox`" + `, ` + "`--collie-*`" + `)/` + "`html-card`" + `, ` + "`--file PATH`" + `.
 
 ## Memory (` + "`{{MEMDIR}}/`" + ` under ` + "`router/`" + `; dream->` + "`dreams/`" + `)

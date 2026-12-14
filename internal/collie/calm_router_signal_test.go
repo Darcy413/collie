@@ -439,9 +439,9 @@ func TestRouterDocCalmContractAndByteBudget(t *testing.T) {
 	}
 	doc := string(b)
 
-	// Strictly disciplined prompt size (<= 4.2 KB budget while retaining core protocol & safety boundaries).
-	if len(b) > 4300 {
-		t.Fatalf("ROUTER.md grew too large (%d bytes > 4300)", len(b))
+	// Strictly disciplined prompt size (<= 4.5 KB budget while retaining core protocol & safety boundaries).
+	if len(b) > 4608 {
+		t.Fatalf("ROUTER.md grew too large (%d bytes > 4608)", len(b))
 	}
 	for _, want := range []string{
 		"dispatch first",

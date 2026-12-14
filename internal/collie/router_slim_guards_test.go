@@ -349,9 +349,9 @@ func TestRouterDocSlimBudgetAndNoRepeatedConfirmWarnings(t *testing.T) {
 	}
 	doc := string(b)
 
-	// Rendered ROUTER.md must stay inside the tightened <= 4.2 KB budget.
-	if len(b) < 2200 || len(b) > 4300 {
-		t.Fatalf("ROUTER.md size = %d bytes, want in [2200, 4300] (<=4.2 KB)", len(b))
+	// Rendered ROUTER.md must stay inside the tightened <= 4.5 KB budget.
+	if len(b) < 2200 || len(b) > 4608 {
+		t.Fatalf("ROUTER.md size = %d bytes, want in [2200, 4608] (<=4.5 KB)", len(b))
 	}
 	// Outbound confirmation red line appears once cleanly (enforced in code by approval.go).
 	if n := strings.Count(doc, "--confirm=TOKEN"); n != 1 {
@@ -387,8 +387,8 @@ func TestRouterDocDispatchSizingScopeDecouplingAndLightWorkContract(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(b) > 4300 {
-		t.Fatalf("ROUTER.md exceeded 4300 byte budget: %d", len(b))
+	if len(b) > 4608 {
+		t.Fatalf("ROUTER.md exceeded 4608 byte budget: %d", len(b))
 	}
 	doc := string(b)
 
@@ -441,8 +441,8 @@ func TestRouterDocAsyncContextLeadGuidance(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read ROUTER.md: %v", err)
 	}
-	if len(b) > 4300 {
-		t.Fatalf("ROUTER.md exceeded 4300 byte budget: %d", len(b))
+	if len(b) > 4608 {
+		t.Fatalf("ROUTER.md exceeded 4608 byte budget: %d", len(b))
 	}
 	doc := string(b)
 
@@ -452,8 +452,8 @@ func TestRouterDocAsyncContextLeadGuidance(t *testing.T) {
 		t.Fatalf("ROUTER.md missing ## Turn & Reply section boundaries:\n%s", doc)
 	}
 	turnSec := strings.TrimSpace(doc[turnStart:turnEnd])
-	if len(turnSec) > 750 {
-		t.Fatalf("ROUTER.md Turn & Reply exceeded 750 byte budget: %d\n%s", len(turnSec), turnSec)
+	if len(turnSec) > 1060 {
+		t.Fatalf("ROUTER.md Turn & Reply exceeded 1060 byte budget: %d\n%s", len(turnSec), turnSec)
 	}
 	for _, want := range []string{
 		"External/forwarded intake acks",
@@ -509,8 +509,8 @@ func TestRouterDocSelfContainedGuidanceAndBudget(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read ROUTER.md: %v", err)
 	}
-	if len(b) > 4300 {
-		t.Fatalf("ROUTER.md exceeded 4300 byte budget: %d", len(b))
+	if len(b) > 4608 {
+		t.Fatalf("ROUTER.md exceeded 4608 byte budget: %d", len(b))
 	}
 	doc := string(b)
 
@@ -520,8 +520,8 @@ func TestRouterDocSelfContainedGuidanceAndBudget(t *testing.T) {
 		t.Fatalf("ROUTER.md missing ## Turn & Reply section boundaries:\n%s", doc)
 	}
 	turnSec := strings.TrimSpace(doc[turnStart:turnEnd])
-	if len(turnSec) > 750 {
-		t.Fatalf("ROUTER.md Turn & Reply exceeded 750 byte budget: %d\n%s", len(turnSec), turnSec)
+	if len(turnSec) > 1060 {
+		t.Fatalf("ROUTER.md Turn & Reply exceeded 1060 byte budget: %d\n%s", len(turnSec), turnSec)
 	}
 	if !strings.Contains(turnSec, "plain, self-contained (target/change/result)") {
 		t.Fatalf("ROUTER.md Turn & Reply missing positive self-contained guidance:\n%s", turnSec)
@@ -550,8 +550,8 @@ func TestRouterDocSelfContainedGuidanceAndBudget(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read long ROUTER.md: %v", err)
 	}
-	if len(bLong) > 4300 {
-		t.Fatalf("ROUTER.md with long defaults exceeded 4300 byte budget: %d", len(bLong))
+	if len(bLong) > 4608 {
+		t.Fatalf("ROUTER.md with long defaults exceeded 4608 byte budget: %d", len(bLong))
 	}
 }
 

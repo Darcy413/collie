@@ -1410,11 +1410,15 @@
       }
       renderPendingBar({ skipJump: true, entries: ctx.knownEntries, threadInfo: ctx.knownThreadInfo });
       syncActiveFileMarks(box, ctx.openFilePathNow);
+      syncCitePillMarks(box);
       syncActiveThreadMarks(ctx.knownThreadInfo, { skipMenu: true });
       if (flashEntry.until > Date.now() && flashEntry.id) {
         const fid = CSS.escape(flashEntry.id);
         const fEl = box.querySelector(`.msg[data-id="${fid}"], .event[data-id="${fid}"], .msg-worker-row[data-id="${fid}"]`);
-        if (fEl && !fEl.classList.contains("flash")) fEl.classList.add("flash");
+        if (fEl && !fEl.classList.contains("flash")) {
+          fEl.classList.add("flash");
+          if (flashEntry.soft) fEl.classList.add("is-flash-soft");
+        }
         if (fEl && flashEntry.sourceId && flashEntry.sourceId !== flashEntry.id && typeof fEl.querySelector === "function") {
           const sub = findJumpSubReceipt(fEl, flashEntry.sourceId, flashEntry.id)
             || fEl.querySelector(".reply-receipt");
@@ -1429,6 +1433,7 @@
     } else {
       renderPendingBar({ skipJump: true, entries: ctx.knownEntries, threadInfo: ctx.knownThreadInfo });
       syncActiveFileMarks(box, ctx.openFilePathNow);
+      syncCitePillMarks(box);
       syncActiveThreadMarks(ctx.knownThreadInfo, { skipMenu: true });
       if (activeThreadRoot) syncThreadDrawer();
       if (!needScrollWork) {
@@ -1674,6 +1679,7 @@
       ScrollController.beginProgrammatic();
       ScrollController.cancelAnchors();
     }
+    if (forceBottom && !jumpReturnOrigin?.returning) jumpReturnOrigin = null;
     if (forceBottom && anchorWin) exitAnchorWindowToTail();
     const wantUnreadAnchor = !!opts?.unreadAnchor;
     const restore = opts?.restore || null;
@@ -1802,6 +1808,7 @@
       if (!force && nextBodyKey === superBodyKey && (!canPatchSuperDom(box) || box.firstElementChild)) {
         renderPendingBar({ skipJump: true, entries: knownEntries, threadInfo: knownThreadInfo });
         syncActiveFileMarks(box, openFilePathNow);
+        syncCitePillMarks(box);
         if (!busyChanged && !topBarChanged && !shouldApplyUnreadAnchor && !holdRestore && !forceBottom) {
           syncActiveThreadMarks(knownThreadInfo, { skipMenu: true });
           if (activeThreadRoot) syncThreadDrawer();

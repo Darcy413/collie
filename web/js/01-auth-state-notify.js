@@ -2549,6 +2549,7 @@
   let serverReadCursorId = "";
   let sessionUnreadMarkerId = "";
   let skippedUnreadReturn = null; // { anchorId, anchorOffset, unreadFirstId, fromAnchorWin, returning: false }
+  let jumpReturnOrigin = null; // { entryId, scrollTop, fromBottom, fromAnchorWin, dir: "down"|"up", returning: false }
   let unreadAnchorApplied = false;
   let pendingUnreadAnchorOnVisible = false;
   let readSyncTimer = 0;

@@ -23,8 +23,8 @@ func TestRouterDocDispatchReceiptAndPreferenceContract(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read %s: %v", fname, err)
 		}
-		if len(b) > 4300 {
-			t.Fatalf("%s exceeded 4300 byte budget: %d", fname, len(b))
+		if len(b) > 4608 {
+			t.Fatalf("%s exceeded 4608 byte budget: %d", fname, len(b))
 		}
 		doc := string(b)
 		for _, want := range []string{

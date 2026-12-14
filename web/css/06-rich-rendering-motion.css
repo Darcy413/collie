@@ -3608,6 +3608,95 @@ a.url.entity-pill .ep-ref { font-weight: 550; color: var(--fg); font-variant-num
   color: inherit;
   opacity: .72;
 }
+:is(.msg, .td-text, .mem-body, .fv-md, .rv-md) a.cite-pill {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-inline-size: 100%;
+  vertical-align: baseline;
+  padding: .08em .56em .08em .42em;
+  margin: 0 .12em;
+  border: 1px solid color-mix(in srgb, var(--fg) 12.5%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--fg) 4.4%, transparent);
+  color: var(--fg-2);
+  font-family: var(--sans);
+  font-size: .82em;
+  font-weight: 500;
+  line-height: 1.38;
+  letter-spacing: -.005em;
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color .14s ease, border-color .14s ease, color .14s ease;
+}
+a.cite-pill .cite-ico {
+  width: 11px;
+  height: 11px;
+  flex: none;
+  color: var(--fg-3);
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: color .14s ease;
+}
+a.cite-pill .cite-lbl {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+a.cite-pill .cite-pending-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--attn);
+  flex: none;
+  margin-left: 1px;
+}
+:is(.msg, .td-text, .mem-body, .fv-md, .rv-md) a.cite-pill:is(:hover, :focus-visible) {
+  background: color-mix(in srgb, var(--fg) 9%, transparent);
+  border-color: color-mix(in srgb, var(--fg) 24%, transparent);
+  color: var(--fg);
+  text-decoration: none;
+}
+:is(.msg, .td-text, .mem-body, .fv-md, .rv-md) a.cite-pill:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--fg) 48%, transparent);
+  outline-offset: 2px;
+  border-radius: 999px;
+}
+a.cite-pill:is(:hover, :focus-visible) .cite-ico { color: var(--fg); }
+:is(.msg, .td-text, .mem-body, .fv-md, .rv-md) a.cite-pill:active {
+  background: color-mix(in srgb, var(--fg) 13%, transparent);
+}
+.msg.user a.cite-pill {
+  background: color-mix(in srgb, var(--user-bubble-fg, var(--human-line)) 13%, transparent);
+  border-color: color-mix(in srgb, var(--user-bubble-fg, var(--human-line)) 26%, transparent);
+  color: var(--user-bubble-fg, var(--human-line));
+}
+.msg.user a.cite-pill .cite-ico { color: color-mix(in srgb, var(--user-bubble-fg, var(--human-line)) 72%, transparent); }
+.msg.user a.cite-pill:is(:hover, :focus-visible) {
+  background: color-mix(in srgb, var(--user-bubble-fg, var(--human-line)) 22%, transparent);
+  border-color: color-mix(in srgb, var(--user-bubble-fg, var(--human-line)) 44%, transparent);
+  color: var(--user-bubble-fg, var(--human-line));
+}
+.msg.user a.cite-pill:is(:hover, :focus-visible) .cite-ico { color: var(--user-bubble-fg, var(--human-line)); }
+@media (pointer: coarse) {
+  a.cite-pill::after { content: ""; position: absolute; inset: -5px -3px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  :is(.msg, .td-text, .mem-body, .fv-md, .rv-md) a.cite-pill {
+    transition: background-color .14s ease, border-color .14s ease, color .14s ease, transform .12s var(--ease-out-expo);
+  }
+  a.cite-pill .cite-ico { transition: color .14s ease, transform .15s var(--ease-out-expo); }
+  a.cite-pill:hover .cite-ico { transform: translate(-1px, -1px); }
+  :is(.msg, .td-text, .mem-body, .fv-md, .rv-md) a.cite-pill:active { transform: scale(.97); }
+}
 
 :is(.msg, .td-text, .mem-body, .fv-md, .rv-md) kbd.md-kbd {
   display: inline-block;
@@ -3673,6 +3762,8 @@ a.url.entity-pill .ep-ref { font-weight: 550; color: var(--fg); font-variant-num
   li.md-step:not(:last-child)::before { background: CanvasText; }
   .md-step-node { border: 1.5px solid CanvasText; }
   :is(.msg, .td-text, .mem-body, .fv-md, .rv-md) a.url.entity-pill { border: 1px solid LinkText; text-decoration: underline; }
+  :is(.msg, .td-text, .mem-body, .fv-md, .rv-md) a.cite-pill { border-color: LinkText; color: LinkText; }
+  a.cite-pill .cite-pending-dot { background: Highlight; forced-color-adjust: none; }
   :is(.msg, .td-text, .mem-body, .fv-md, .rv-md) kbd.md-kbd { border: 1px solid ButtonBorder; box-shadow: none; }
   :is(.msg, .td-text, .mem-body, .fv-md, .rv-md) mark.md-mark { background-color: Mark; color: MarkText; }
   .msg.assistant ul:not([class]) > li::before { background: CanvasText; border: 2px solid CanvasText; }
