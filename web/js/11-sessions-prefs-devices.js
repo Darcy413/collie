@@ -4496,6 +4496,76 @@
       e.target.removeAttribute("aria-invalid");
     }
   });
+  function isLoopbackHostname(host) {
+    const h = String(host || "").trim().toLowerCase().replace(/^\[|\]$/g, "");
+    return !h || h === "localhost" || h === "::1" || h === "0.0.0.0" || h.endsWith(".localhost") || /^127(?:\.\d{1,3}){3}$/.test(h);
+  }
+  function resolveLocalHubUrlForPeer(peerUrl, candidates = []) {
+    const peerSafe = parseSafeHubUrl(peerUrl);
+    if (!peerSafe) return { ok: false, reason: "no-url", url: "" };
+    const peerU = new URL(peerSafe);
+    const peerLb = isLoopbackHostname(peerU.hostname), peerHttps = peerU.protocol === "https:";
+    const seen = new Set();
+    let sawMixed = false, fbLb = "";
+    for (const raw of candidates) {
+      const safe = parseSafeHubUrl(raw);
+      if (!safe || safe === peerSafe || seen.has(safe)) continue;
+      seen.add(safe);
+      const u = new URL(safe), isLb = isLoopbackHostname(u.hostname);
+      if (!peerLb && isLb) continue;
+      if (peerHttps && u.protocol !== "https:") { sawMixed = true; continue; }
+      if (!isLb) return { ok: true, reason: "", url: safe };
+      if (!fbLb) fbLb = safe;
+    }
+    if (peerLb && fbLb) return { ok: true, reason: "", url: fbLb };
+    return { ok: false, reason: sawMixed ? "mixed-proto" : "no-url", url: "" };
+  }
+  async function registerLocalHubOnPeer(peerUrl, peerToken, peerHost, { candidates = [], localName = "", peerName = "" } = {}) {
+    const peerSafe = parseSafeHubUrl(peerUrl), tokB = String(peerToken || "").trim();
+    if (!peerSafe || !tokB) return { ok: false, reason: "failed" };
+    const resolved = resolveLocalHubUrlForPeer(peerSafe, candidates);
+    if (!resolved.ok) return { ok: false, reason: resolved.reason };
+
+    let localDevId = "", localTok = "";
+    try {
+      const code = String((await api("/api/pair/new", { body: { kind: "browser" } }))?.code || "").trim();
+      if (!code) return { ok: false, reason: "failed" };
+      const peerLabel = String(peerName || "").trim() || String(peerHost || new URL(peerSafe).host).trim();
+      const pairRes = await fetch("/api/pair", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "omit",
+        body: JSON.stringify({ code, kind: "browser", name: "Hub · " + peerLabel, want_token: true }),
+      });
+      const pairData = await pairRes.json().catch(() => ({}));
+      if (!pairRes.ok || !pairData?.token) return { ok: false, reason: "failed" };
+      localDevId = String(pairData.id || "").trim();
+      localTok = String(pairData.token || "").trim();
+    } catch { return { ok: false, reason: "failed" }; }
+
+    const cleanup = () => { if (localDevId) api(`/api/devices/${encodeURIComponent(localDevId)}/delete`, { body: {} }).catch(() => {}); };
+    const t = timeoutSignal(5000);
+    try {
+      const regRes = await fetch(peerSafe + "/api/hubs/register", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Authorization": "Bearer " + tokB },
+        credentials: "omit",
+        body: JSON.stringify({
+          name: String(localName || currentHubDisplayName() || "").trim().slice(0, 30),
+          url: resolved.url,
+          token: localTok,
+        }),
+        signal: t.signal,
+      });
+      if (regRes?.ok) return { ok: true, reason: "", url: resolved.url };
+      cleanup();
+      return { ok: false, reason: (regRes && (regRes.status === 404 || regRes.status === 405)) ? "old-peer" : "failed" };
+    } catch {
+      cleanup();
+      return { ok: false, reason: "failed" };
+    } finally { t.clear(); }
+  }
+
   $("#devices-body").addEventListener("submit", async (e) => {
     if (e.target.id !== "add-hub") return;
     e.preventDefault();
@@ -4540,17 +4610,18 @@
         const mutRes = await registerLocalHubOnPeer(url, d.token, u.host, {
           candidates: [devAddr, ...(devPayload?.addresses || []), location.origin],
           localName: currentHubDisplayName(),
+          peerName: name,
         });
+        const mutMsgs = {
+          "mixed-proto": ["dev.addedHubMutualMixed", "已添加 {name}（本机为 HTTP 地址，无法自动加入 HTTPS 对方列表）"],
+          "no-url": ["dev.addedHubMutualNoUrl", "已添加 {name}（未能推导出对方可访问的本机地址，可在对方设备页手动添加）"],
+          "old-peer": ["dev.addedHubMutualOldPeer", "已添加 {name}（对方版本较旧，暂不支持自动反向加入）"],
+        };
         if (mutRes.ok) {
           toast(tx("dev.addedHubMutualOk", "已添加 {name}，并同步将本机加入对方切换列表", { name }));
-        } else if (mutRes.reason === "mixed-proto") {
-          toast(tx("dev.addedHubMutualMixed", "已添加 {name}（本机为 HTTP 地址，无法自动加入 HTTPS 对方列表）", { name }), "attn");
-        } else if (mutRes.reason === "no-url") {
-          toast(tx("dev.addedHubMutualNoUrl", "已添加 {name}（未能推导出对方可访问的本机地址，可在对方设备页手动添加）", { name }), "attn");
-        } else if (mutRes.reason === "old-peer") {
-          toast(tx("dev.addedHubMutualOldPeer", "已添加 {name}（对方版本较旧，暂不支持自动反向加入）", { name }), "attn");
         } else {
-          toast(tx("dev.addedHubMutualFailed", "已添加 {name}（未能自动加入对方切换列表，可在对方设备页手动添加）", { name }), "attn");
+          const [k, fb] = mutMsgs[mutRes.reason] || ["dev.addedHubMutualFailed", "已添加 {name}（未能自动加入对方切换列表，可在对方设备页手动添加）"];
+          toast(tx(k, fb, { name }), "attn");
         }
       } else {
         toast(tx("dev.addedHub", "已添加 {name}", { name }));
@@ -4646,8 +4717,6 @@
       }
       else if (b.dataset.delHub) {
         if (!confirm(tx("dev.rmHubConfirm", "不再显示「{name}」的会话？那个 hub 本身不受影响。", { name: b.dataset.name }))) return;
-        const removed = hubs.find((h) => h.key === b.dataset.delHub);
-        if (removed?.url) forgetHubOriginVisited(removed.url);
         hubs = (await api("/api/hubs", { body: { hubs: hubs.filter((h) => h.key !== b.dataset.delHub) } })).hubs;
         await loadHubs(); loadExternal(); loadHistory(); loadDevices();
       }

@@ -77,10 +77,10 @@ func TestQuickHubSwitcherContractsAndRuntime(t *testing.T) {
 		}
 	}
 
-	// Visual iron rules: 1px hairline border, zero shadow, pure GPU opacity fade without transform.
-	popIdx := strings.Index(sideCSS, "#hub-switch-pop {")
+	// Visual iron rules: shared 1px hairline border, zero shadow, pure GPU opacity fade without transform.
+	popIdx := strings.Index(sideCSS, "#hub-switch-pop,\n#side-plugins-pop {")
 	if popIdx < 0 {
-		t.Fatal("07-header-onboarding-sidebar.css missing #hub-switch-pop rule")
+		t.Fatal("07-header-onboarding-sidebar.css missing shared #hub-switch-pop, #side-plugins-pop rule")
 	}
 	popEnd := strings.Index(sideCSS[popIdx:], "}")
 	popRule := sideCSS[popIdx : popIdx+popEnd+1]
@@ -96,15 +96,14 @@ func TestQuickHubSwitcherContractsAndRuntime(t *testing.T) {
 		"transition-behavior: allow-discrete;",
 	} {
 		if !strings.Contains(popRule, want) {
-			t.Errorf("#hub-switch-pop rule missing %q:\n%s", want, popRule)
+			t.Errorf("#hub-switch-pop shared shell rule missing %q:\n%s", want, popRule)
 		}
 	}
 	if strings.Contains(popRule, "transform") {
 		t.Errorf("#hub-switch-pop must use pure opacity fade without transform:\n%s", popRule)
 	}
 	for _, want := range []string{
-		".hub-trig[hidden] { display: none; }",
-		".sr-hub-btn[hidden] { display: none; }",
+		".hub-trig[hidden], .sr-hub-btn[hidden] { display: none; }",
 		"#hub-switch-pop:is(:popover-open, .\\:popover-open)",
 		"#hub-switch-pop::backdrop",
 	} {
@@ -124,12 +123,10 @@ func TestQuickHubSwitcherContractsAndRuntime(t *testing.T) {
 		}
 	}
 
-	// Anti-TDZ: all hub switcher & mutual registration helpers must be hoisted function declarations.
+	// Anti-TDZ & slim hygiene: hoisted functions present, removed stale cache/comment absent.
 	appJSStr := string(AppJS())
 	for _, hoisted := range []string{
 		"function parseSafeHubUrl(",
-		"function hubOriginOf(",
-		"function shouldMintHubPairCode(",
 		"function currentHubDisplayName(",
 		"function formatHubPwaShortName(",
 		"function resolveLocalHubUrlForPeer(",
@@ -142,6 +139,16 @@ func TestQuickHubSwitcherContractsAndRuntime(t *testing.T) {
 	} {
 		if !strings.Contains(appJSStr, hoisted) {
 			t.Errorf("web/app.js must declare %q as hoisted function to prevent TDZ", hoisted)
+		}
+	}
+	for _, forbidden := range []string{
+		"HUB_PAIRED_ORIGINS_KEY",
+		"hubPairedOrigins",
+		"shouldMintHubPairCode",
+		"Plan A: pure frontend",
+	} {
+		if strings.Contains(appJSStr, forbidden) {
+			t.Errorf("web/app.js must not contain removed artifact %q", forbidden)
 		}
 	}
 
@@ -498,10 +505,10 @@ const hook = [
   '    setLocalMachines: (ms) => { localState = { ...localState, ok: true, machines: ms }; },',
   '    setRemoteOnline: (k, online) => { remote.set(k, { online }); },',
   '    setDevAddr: (a) => { devAddr = a; },',
-  '    parseSafeHubUrl, hubOriginOf, shouldMintHubPairCode, currentHubDisplayName, formatHubPwaShortName,',
+  '    parseSafeHubUrl, currentHubDisplayName, formatHubPwaShortName,',
   '    resolveLocalHubUrlForPeer, registerLocalHubOnPeer,',
   '    renderHubSwitcher, openHubSwitchPop, closeHubSwitchPop, isHubSwitchPopOpen,',
-  '    switchToHub, handleHubSwitchClick, hasVisitedHubOrigin, forgetHubOriginVisited,',
+  '    switchToHub, handleHubSwitchClick,',
   '  };',
   '})();',
 ].join("\n");
@@ -599,7 +606,7 @@ const T = ctx.__hubTest;
   assert.equal(focusedId, "item-1", "Home moves focus to first item");
   T.closeHubSwitchPop();
 
-  // ── 4. Zero-copy passwordless switch: first visit -> pair, second -> direct ─
+  // ── 4. On-demand passwordless switch: ALWAYS mints fresh ?pair= across origins ─
   navHistory.length = 0;
   fetchLog.length = 0;
   toasts.length = 0;
@@ -612,28 +619,25 @@ const T = ctx.__hubTest;
   assert.equal(fetchLog[0].headers.Authorization, "Bearer tok-home");
   assert.equal(fetchLog[0].credentials, "omit");
   assert.equal(navHistory[0].url, "https://home.example.com/?pair=PAIR7788");
-  assert.equal(T.hasVisitedHubOrigin("https://home.example.com"), true, "first paired switch records visited origin");
+  assert.equal(storage.has("hubPairedOrigins"), false, "must never persist fake hubPairedOrigins auth cache");
 
-  // Second visit on desktop skips /api/pair/new and navigates cleanly to h.url.
+  // Second visit on desktop ALSO mints fresh one-time ?pair= (never gets stuck after cleared cookies / incognito / revoked token).
   navHistory.length = 0;
   fetchLog.length = 0;
   const rSecond = await T.switchToHub(hubHome, { newTab: false });
-  assert.equal(rSecond.mode, "direct", "visited origin jumps directly without minting new pair code");
-  assert.equal(fetchLog.length, 0);
-  assert.equal(navHistory[0].url, "https://home.example.com");
-
-  // Mobile PWA standalone mode ALWAYS mints pair code even for visited origin.
-  standaloneMode = true;
-  navHistory.length = 0;
-  fetchLog.length = 0;
-  const rPwa = await T.switchToHub(hubHome, { newTab: false });
-  assert.equal(rPwa.mode, "pair", "standalone PWA always mints pair code");
+  assert.equal(rSecond.mode, "pair", "subsequent cross-hub visits always mint fresh pair code");
   assert.equal(fetchLog.length, 1);
   assert.equal(navHistory[0].url, "https://home.example.com/?pair=PAIR7788");
-  standaloneMode = false;
+
+  // Same-origin switch navigates directly without calling /api/pair/new.
+  navHistory.length = 0;
+  fetchLog.length = 0;
+  const rSame = await T.switchToHub({ key: "h0", name: "self", url: "https://devbox.example.com", token: "tok-self" }, { newTab: false });
+  assert.equal(rSame.mode, "direct", "same-origin switch skips /api/pair/new");
+  assert.equal(fetchLog.length, 0);
+  assert.equal(navHistory[0].url, "https://devbox.example.com");
 
   // ── 5. New tab Safari/WebKit sync window.open("about:blank", "_blank") ───
-  T.forgetHubOriginVisited("https://home.example.com");
   openedTabs.length = 0;
   fetchLog.length = 0;
   const rTab = await T.switchToHub(hubHome, { newTab: true });
@@ -645,7 +649,6 @@ const T = ctx.__hubTest;
   assert.equal(openedTabs[0].navs[0].url, "https://home.example.com/?pair=PAIR7788");
 
   // Popup blocked fallback degrades smoothly to current tab with toast.
-  T.forgetHubOriginVisited("https://home.example.com");
   blockPopup = true;
   navHistory.length = 0;
   toasts.length = 0;
@@ -656,7 +659,6 @@ const T = ctx.__hubTest;
   blockPopup = false;
 
   // ── 6. Pair failure & missing token smooth fallback ──────────────────────
-  T.forgetHubOriginVisited("https://home.example.com");
   pairNewBehavior = { ok: false, status: 401, body: { error: "unauthorized" } };
   navHistory.length = 0;
   toasts.length = 0;
@@ -691,14 +693,25 @@ const T = ctx.__hubTest;
   // Loopback peer allows loopback local hub (dual local hubs).
   assert.equal(T.resolveLocalHubUrlForPeer("http://127.0.0.1:18002", ["http://127.0.0.1:18001"]).url, "http://127.0.0.1:18001");
 
-  // Happy path bidirectional register: mints local browser token + POSTs /api/hubs/register with Bearer peer token.
+  // Happy path bidirectional register: mints local browser token named "Hub · <peerName>" + POSTs /api/hubs/register.
   fetchLog.length = 0;
   const mutOk = await T.registerLocalHubOnPeer("https://home.example.com", "tok-for-b", "home.example.com", {
     candidates: ["https://devbox.example.com"],
     localName: "云端开发机",
+    peerName: "家里 Mac",
   });
   assert.equal(mutOk.ok, true);
+  assert.equal(fetchLog.some((f) => f.url === "/api/pair" && f.body.name === "Hub · 家里 Mac"), true, "mints local credential named Hub · <peerName>");
   assert.equal(fetchLog.some((f) => f.url === "https://home.example.com/api/hubs/register" && f.headers.Authorization === "Bearer tok-for-b" && f.credentials === "omit" && f.body.url === "https://devbox.example.com" && f.body.token === "tok-local-for-b"), true);
+
+  // Without peerName, credential name falls back to "Hub · <host>".
+  fetchLog.length = 0;
+  const mutHost = await T.registerLocalHubOnPeer("https://home.example.com", "tok-for-b", "home.example.com", {
+    candidates: ["https://devbox.example.com"],
+    localName: "云端开发机",
+  });
+  assert.equal(mutHost.ok, true);
+  assert.equal(fetchLog.some((f) => f.url === "/api/pair" && f.body.name === "Hub · home.example.com"), true, "falls back to Hub · <host> when peerName omitted");
 
   // Old peer returning 404 degrades with "old-peer" AND cleans up minted local device credential.
   fetchLog.length = 0;

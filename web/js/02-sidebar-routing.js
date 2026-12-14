@@ -337,473 +337,182 @@
     syncAnimPowerState();
     return foundTarget;
   }
-  // ───────────────────────────── quick hub switcher (Plan A: pure frontend, zero backend changes)
-  const HUB_PAIRED_ORIGINS_KEY = "hubPairedOrigins";
-  let _hubSwitchSig = "";
-  let _hubSwitchPopTrigger = null;
-  let _hubSwitchPendingClose = null;
-  let _hubSwitchPopWired = false;
-  let _hubSwitchTriggersWired = false;
-  let _hubSwitchInFlight = null;
+  // ───────────────────────────── quick hub switcher
+  let _hubSwitchSig = "", _hubSwitchPopTrigger = null, _hubSwitchPendingClose = null, _hubSwitchInFlight = null;
+  let _hubSwitchPopWired = false, _hubSwitchTriggersWired = false;
 
   function parseSafeHubUrl(raw) {
     const s = String(raw || "").trim();
     if (!s) return "";
     let u;
     try { u = new URL(s); } catch { return ""; }
-    if (u.protocol !== "http:" && u.protocol !== "https:") return "";
-    if (!u.hostname || u.username || u.password) return "";
-    const path = (u.pathname || "").replace(/\/+$/, "");
-    return u.origin + (path && path !== "/" ? path : "");
+    if ((u.protocol !== "http:" && u.protocol !== "https:") || !u.hostname || u.username || u.password) return "";
+    const p = (u.pathname || "").replace(/\/+$/, "");
+    return u.origin + (p && p !== "/" ? p : "");
   }
-  function hubOriginOf(raw) {
-    const safe = parseSafeHubUrl(raw);
-    if (!safe) return "";
-    try { return new URL(safe).origin; } catch { return ""; }
-  }
-  function readPairedHubOrigins() {
-    const raw = store.get(HUB_PAIRED_ORIGINS_KEY, null);
-    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
-    return raw;
-  }
-  function hasVisitedHubOrigin(origin) {
-    const key = String(origin || "").trim();
-    if (!key) return false;
-    return Boolean(readPairedHubOrigins()[key]);
-  }
-  function markHubOriginVisited(origin) {
-    const key = String(origin || "").trim();
-    if (!key) return;
-    const map = { ...readPairedHubOrigins(), [key]: Date.now() };
-    const entries = Object.entries(map);
-    if (entries.length > 64) {
-      entries.sort((a, b) => (Number(b[1]) || 0) - (Number(a[1]) || 0));
-      const trimmed = {};
-      for (const [k, v] of entries.slice(0, 64)) trimmed[k] = v;
-      store.set(HUB_PAIRED_ORIGINS_KEY, trimmed);
-      return;
-    }
-    store.set(HUB_PAIRED_ORIGINS_KEY, map);
-  }
-  function forgetHubOriginVisited(rawOrOrigin) {
-    const key = hubOriginOf(rawOrOrigin) || String(rawOrOrigin || "").trim();
-    if (!key) return;
-    const map = { ...readPairedHubOrigins() };
-    if (!Object.prototype.hasOwnProperty.call(map, key)) return;
-    delete map[key];
-    store.set(HUB_PAIRED_ORIGINS_KEY, map);
-  }
-  function shouldMintHubPairCode(hub, safeUrl) {
-    const url = safeUrl || parseSafeHubUrl(hub?.url);
-    if (!url) return false;
-    const origin = hubOriginOf(url);
-    if (!origin || origin === location?.origin) return false;
-    if (!isStandaloneMode() && hasVisitedHubOrigin(origin)) return false;
-    return Boolean(String(hub?.token || "").trim());
+  function localHubMachine() {
+    const ms = Array.isArray(localState?.machines) ? localState.machines : [];
+    return ms.find((m) => m && m.local) || ms[0] || null;
   }
   function currentHubDisplayName() {
-    const ms = Array.isArray(localState?.machines) ? localState.machines : [];
-    const localM = ms.find((m) => m && m.local) || ms[0] || null;
-    const alias = String(localM?.alias || "").trim();
-    if (alias) return alias;
-    const name = String(localM?.name || "").trim();
-    if (name) return name;
-    const host = String(location?.hostname || "").trim();
-    if (host) return host;
-    return tx("common.localMachine", "本机");
+    const m = localHubMachine();
+    return String(m?.alias || "").trim() || String(m?.name || "").trim() || String(location?.hostname || "").trim() || tx("common.localMachine", "本机");
   }
-  function currentHubOnline() {
-    if (offlineBootPending) return false;
-    const conn = $("#conn");
-    if (conn?.classList?.contains?.("off")) return false;
-    return true;
-  }
-  function isLoopbackHostname(host) {
-    const h = String(host || "").trim().toLowerCase().replace(/^\[|\]$/g, "");
-    if (!h) return true;
-    return h === "localhost" || h === "::1" || h === "0.0.0.0" || h.endsWith(".localhost") || /^127(?:\.\d{1,3}){3}$/.test(h);
-  }
+  function currentHubOnline() { return !offlineBootPending && !$("#conn")?.classList?.contains?.("off"); }
   function formatHubPwaShortName(alias) {
     const a = String(alias || "").replace(/[\x00-\x1f\x7f]/g, "").trim();
     if (!a || a.toLowerCase() === "collie") return "Collie";
     const low = a.toLowerCase();
-    const full = (low.startsWith("collie · ") || low.startsWith("collie·") || low.startsWith("collie - "))
-      ? a
-      : `Collie · ${a}`;
-    const chars = Array.from(full);
-    if (chars.length <= 16) return full;
-    return chars.slice(0, 15).join("").replace(/[ ·-]+$/, "") + "…";
+    const full = (low.startsWith("collie · ") || low.startsWith("collie·") || low.startsWith("collie - ")) ? a : `Collie · ${a}`;
+    const cs = Array.from(full);
+    return cs.length <= 16 ? full : cs.slice(0, 15).join("").replace(/[ ·-]+$/, "") + "…";
   }
   function syncHubPwaMetaTitle() {
     const meta = document.querySelector?.('meta[name="apple-mobile-web-app-title"]');
     if (!meta) return;
-    const ms = Array.isArray(localState?.machines) ? localState.machines : [];
-    const localM = ms.find((m) => m && m.local) || ms[0] || null;
-    const next = formatHubPwaShortName(localM?.alias || "");
-    if (meta.getAttribute?.("content") !== next) {
-      meta.setAttribute?.("content", next);
-    }
+    const next = formatHubPwaShortName(localHubMachine()?.alias || "");
+    if (meta.getAttribute?.("content") !== next) meta.setAttribute?.("content", next);
   }
-  function resolveLocalHubUrlForPeer(peerUrl, candidates = []) {
-    const peerSafe = parseSafeHubUrl(peerUrl);
-    if (!peerSafe) return { ok: false, reason: "no-url", url: "" };
-    let peerU;
-    try { peerU = new URL(peerSafe); } catch { return { ok: false, reason: "no-url", url: "" }; }
-    const peerLoopback = isLoopbackHostname(peerU.hostname);
-    const peerHttps = peerU.protocol === "https:";
-    const seen = new Set();
-    let sawHttpOnlyForHttps = false;
-    let fallbackLoopback = "";
-    for (const raw of candidates) {
-      const safe = parseSafeHubUrl(raw);
-      if (!safe || safe === peerSafe || seen.has(safe)) continue;
-      seen.add(safe);
-      let u;
-      try { u = new URL(safe); } catch { continue; }
-      const isLb = isLoopbackHostname(u.hostname);
-      if (!peerLoopback && isLb) continue;
-      if (peerHttps && u.protocol !== "https:") {
-        sawHttpOnlyForHttps = true;
-        continue;
-      }
-      if (!isLb) return { ok: true, reason: "", url: safe };
-      if (!fallbackLoopback) fallbackLoopback = safe;
+  function hubSwitchExtSVG() { return `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M9.5 3.5h3v3M7 9l5.5-5.5M12.5 9.2v2.3a1 1 0 0 1-1 1h-7a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1h2.3"/></svg>`; }
+  function isHubSwitchPopOpen(pop = $("#hub-switch-pop")) { return isPopoverOpen(pop); }
+  function setHubPopOpen(pop, open) {
+    if (!pop) return;
+    const fn = open ? "showPopover" : "hidePopover";
+    if (hasNativePopover && typeof pop[fn] === "function") {
+      try { if (open !== isPopoverOpen(pop)) pop[fn](); return; } catch {}
     }
-    if (peerLoopback && fallbackLoopback) {
-      return { ok: true, reason: "", url: fallbackLoopback };
-    }
-    return { ok: false, reason: sawHttpOnlyForHttps ? "mixed-proto" : "no-url", url: "" };
-  }
-  async function registerLocalHubOnPeer(peerUrl, peerToken, peerHost, { candidates = [], localName = "" } = {}) {
-    const peerSafe = parseSafeHubUrl(peerUrl);
-    const tokB = String(peerToken || "").trim();
-    if (!peerSafe || !tokB) return { ok: false, reason: "failed" };
-    const resolved = resolveLocalHubUrlForPeer(peerSafe, candidates);
-    if (!resolved.ok) return { ok: false, reason: resolved.reason };
-
-    // Mint a dedicated, revocable browser credential on this hub for peer B.
-    let localDevId = "";
-    let localTok = "";
-    try {
-      const minted = await api("/api/pair/new", { body: { kind: "browser" } });
-      const code = String(minted?.code || "").trim();
-      if (!code) return { ok: false, reason: "failed" };
-      const pairRes = await fetch("/api/pair", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        credentials: "omit",
-        body: JSON.stringify({
-          code,
-          kind: "browser",
-          name: "hub " + String(peerHost || new URL(peerSafe).host),
-          want_token: true,
-        }),
-      });
-      const pairData = await pairRes.json().catch(() => ({}));
-      if (!pairRes.ok || !pairData?.token) return { ok: false, reason: "failed" };
-      localDevId = String(pairData.id || "").trim();
-      localTok = String(pairData.token || "").trim();
-    } catch {
-      return { ok: false, reason: "failed" };
-    }
-
-    const cleanupLocalDev = () => {
-      if (!localDevId) return;
-      api(`/api/devices/${encodeURIComponent(localDevId)}/delete`, { body: {} }).catch(() => {});
-    };
-    const t = timeoutSignal(5000);
-    try {
-      const regName = String(localName || currentHubDisplayName() || "").trim().slice(0, 30);
-      const regRes = await fetch(peerSafe + "/api/hubs/register", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Authorization": "Bearer " + tokB,
-        },
-        credentials: "omit",
-        body: JSON.stringify({
-          name: regName,
-          url: resolved.url,
-          token: localTok,
-        }),
-        signal: t.signal,
-      });
-      if (regRes && regRes.ok) {
-        return { ok: true, reason: "", url: resolved.url };
-      }
-      cleanupLocalDev();
-      if (regRes && (regRes.status === 404 || regRes.status === 405)) {
-        return { ok: false, reason: "old-peer" };
-      }
-      return { ok: false, reason: "failed" };
-    } catch {
-      cleanupLocalDev();
-      return { ok: false, reason: "failed" };
-    } finally {
-      t.clear();
-    }
-  }
-  function hubSwitchExtSVG() {
-    return `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M9.5 3.5h3v3M7 9l5.5-5.5M12.5 9.2v2.3a1 1 0 0 1-1 1h-7a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1h2.3"/></svg>`;
-  }
-  function hubSwitchCheckSVG() {
-    return `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5 6.5 11.5 12.5 4.8"/></svg>`;
-  }
-  function isHubSwitchPopOpen(pop = $("#hub-switch-pop")) {
-    return isPopoverOpen(pop);
+    pop.classList?.toggle(":popover-open", open);
   }
   function syncHubSwitchTriggerAria(open) {
-    for (const btn of [$("#hub-switch-btn"), $("#rail-hub-btn")]) {
-      if (!btn) continue;
-      btn.setAttribute("aria-expanded", open && btn === _hubSwitchPopTrigger ? "true" : "false");
-    }
+    for (const btn of [$("#hub-switch-btn"), $("#rail-hub-btn")]) btn?.setAttribute("aria-expanded", open && btn === _hubSwitchPopTrigger ? "true" : "false");
   }
   function closeHubSwitchPop({ restoreFocus = false } = {}) {
-    const pop = $("#hub-switch-pop");
-    const prevTrigger = _hubSwitchPopTrigger;
+    const prev = _hubSwitchPopTrigger;
     _hubSwitchPendingClose = null;
-    if (pop && isHubSwitchPopOpen(pop)) {
-      if (hasNativePopover && typeof pop.hidePopover === "function") {
-        try { pop.hidePopover(); } catch { pop.classList?.remove(":popover-open"); }
-      } else {
-        pop.classList?.remove(":popover-open");
-      }
-    }
+    setHubPopOpen($("#hub-switch-pop"), false);
     _hubSwitchPopTrigger = null;
     syncHubSwitchTriggerAria(false);
-    if (restoreFocus && prevTrigger && prevTrigger.isConnected) {
-      try { prevTrigger.focus({ preventScroll: true }); } catch { try { prevTrigger.focus(); } catch {} }
-    }
+    if (restoreFocus && prev?.isConnected) { try { prev.focus({ preventScroll: true }); } catch { try { prev.focus(); } catch {} } }
   }
   function renderHubSwitchPopBody() {
     const pop = $("#hub-switch-pop");
     if (!pop) return;
-    const curName = currentHubDisplayName();
-    const curOn = currentHubOnline();
+    const curName = currentHubDisplayName(), curOn = currentHubOnline();
     const curUrl = parseSafeHubUrl(location?.origin) || String(location?.host || "");
-    const extSvg = hubSwitchExtSVG();
-    const chkSvg = hubSwitchCheckSVG();
-    const totalCount = 1 + hubs.length;
+    const extSvg = hubSwitchExtSVG(), chkSvg = `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5 6.5 11.5 12.5 4.8"/></svg>`;
     const curRow = `<li class="hsp-item is-cur"><button type="button" class="hsp-row" data-hub-current="1" aria-current="true"><span class="dot ${curOn ? "online" : "offline"}" aria-hidden="true"></span><span class="hsp-meta"><span class="hsp-name-line"><span class="hsp-name">${esc(curName)}</span><span class="hsp-tag">${esc(tx("dev.currentTag", "当前"))}</span></span>${curUrl ? `<span class="hsp-url">${esc(curUrl)}</span>` : ""}</span><span class="hsp-chk" aria-hidden="true">${chkSvg}</span></button></li>`;
     const otherRows = hubs.map((h) => {
-      const on = !!remote.get(h.key)?.online;
-      const safeUrl = parseSafeHubUrl(h.url);
+      const on = !!remote.get(h.key)?.online, safeUrl = parseSafeHubUrl(h.url);
       const dispName = String(h.name || "").trim() || safeUrl || String(h.url || "");
-      const dispUrl = safeUrl || String(h.url || "");
-      if (!safeUrl) {
-        return `<li class="hsp-item is-off"><button type="button" class="hsp-row" disabled><span class="dot offline" aria-hidden="true"></span><span class="hsp-meta"><span class="hsp-name-line"><span class="hsp-name">${esc(dispName)}</span><span class="hsp-tag">${esc(tx("hub.invalidUrl", "链接无效"))}</span></span></span></button></li>`;
-      }
-      const openTip = tx("hub.openAria", "切换到 {name}", { name: dispName });
-      const newTabTip = tx("hub.openNewTabAria", "新标签打开 {name}", { name: dispName });
-      return `<li class="hsp-item${on ? "" : " is-off"}"><a class="hsp-row" href="${esc(safeUrl)}" data-hub-switch="${esc(h.key)}" title="${esc(openTip)}" aria-label="${esc(openTip)}"><span class="dot ${on ? "online" : "offline"}" aria-hidden="true"></span><span class="hsp-meta"><span class="hsp-name-line"><span class="hsp-name">${esc(dispName)}</span>${on ? "" : `<span class="hsp-tag">${esc(tx("dev.offline", "离线"))}</span>`}</span><span class="hsp-url">${esc(dispUrl)}</span></span></a><a class="hsp-ext" href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer" data-hub-switch="${esc(h.key)}" data-hub-newtab="1" title="${esc(newTabTip)}" aria-label="${esc(newTabTip)}">${extSvg}</a></li>`;
+      if (!safeUrl) return `<li class="hsp-item is-off"><button type="button" class="hsp-row" disabled><span class="dot offline" aria-hidden="true"></span><span class="hsp-meta"><span class="hsp-name-line"><span class="hsp-name">${esc(dispName)}</span><span class="hsp-tag">${esc(tx("hub.invalidUrl", "链接无效"))}</span></span></span></button></li>`;
+      const openTip = tx("hub.openAria", "切换到 {name}", { name: dispName }), newTabTip = tx("hub.openNewTabAria", "新标签打开 {name}", { name: dispName });
+      return `<li class="hsp-item${on ? "" : " is-off"}"><a class="hsp-row" href="${esc(safeUrl)}" data-hub-switch="${esc(h.key)}" title="${esc(openTip)}" aria-label="${esc(openTip)}"><span class="dot ${on ? "online" : "offline"}" aria-hidden="true"></span><span class="hsp-meta"><span class="hsp-name-line"><span class="hsp-name">${esc(dispName)}</span>${on ? "" : `<span class="hsp-tag">${esc(tx("dev.offline", "离线"))}</span>`}</span><span class="hsp-url">${esc(safeUrl)}</span></span></a><a class="hsp-ext" href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer" data-hub-switch="${esc(h.key)}" data-hub-newtab="1" title="${esc(newTabTip)}" aria-label="${esc(newTabTip)}">${extSvg}</a></li>`;
     }).join("");
-    pop.innerHTML = `<div class="hsp-head"><span>${esc(tx("hub.switchTitle", "切换 Hub"))}</span><span class="hsp-count">${esc(tx("hub.count", "{n} 台", { n: totalCount }))}</span></div><ul class="hsp-list" role="list">${curRow}${otherRows}</ul><div class="hsp-foot"><a class="hsp-manage" id="hsp-manage-link" href="#/devices"><span>${esc(tx("hub.manage", "管理 Hub"))}</span><span class="hsp-manage-chev" aria-hidden="true">›</span></a></div>`;
+    pop.innerHTML = `<div class="hsp-head"><span>${esc(tx("hub.switchTitle", "切换 Hub"))}</span><span class="hsp-count">${esc(tx("hub.count", "{n} 台", { n: 1 + hubs.length }))}</span></div><ul class="hsp-list" role="list">${curRow}${otherRows}</ul><div class="hsp-foot"><a class="hsp-manage" id="hsp-manage-link" href="#/devices"><span>${esc(tx("hub.manage", "管理 Hub"))}</span><span class="hsp-manage-chev" aria-hidden="true">›</span></a></div>`;
   }
-  function positionHubSwitchPop(pop, triggerEl) {
+  function positionHubSwitchPop(pop, trig) {
     if (!pop?.style) return;
-    pop.style.top = "";
-    pop.style.bottom = "";
-    pop.style.left = "";
-    pop.style.right = "";
-    pop.style.width = "";
-    pop.style.maxHeight = "";
-    const vw = typeof innerWidth === "number" && innerWidth > 0 ? innerWidth : 1280;
-    const vh = typeof innerHeight === "number" && innerHeight > 0 ? innerHeight : 800;
-    const r = triggerEl?.getBoundingClientRect?.();
-    const hasRect = !!(r && (r.width > 0 || r.height > 0));
+    const s = pop.style;
+    s.top = s.bottom = s.left = s.right = s.width = s.maxHeight = "";
+    const vw = innerWidth > 0 ? innerWidth : 1280, vh = innerHeight > 0 ? innerHeight : 800;
+    const r = trig?.getBoundingClientRect?.(), hasRect = !!(r && (r.width > 0 || r.height > 0));
+    const clampH = (a) => `${Math.max(140, Math.min(380, Math.round(a)))}px`;
     if (narrow()) {
-      const w = Math.max(200, vw - 24);
-      pop.style.left = "12px";
-      pop.style.width = `${Math.round(w)}px`;
-      if (hasRect) {
-        const spaceBelow = vh - r.bottom - 14;
-        if (spaceBelow >= 160 || r.top < vh * 0.55) {
-          const top = Math.max(10, Math.round(r.bottom + 6));
-          pop.style.top = `${top}px`;
-          pop.style.maxHeight = `${Math.max(140, Math.min(380, vh - top - 12))}px`;
-        } else {
-          const bottom = Math.max(12, Math.round(vh - r.top + 6));
-          pop.style.bottom = `${bottom}px`;
-          pop.style.maxHeight = `${Math.max(140, Math.min(380, Math.round(r.top - 16)))}px`;
-        }
-      } else {
-        pop.style.top = "56px";
-        pop.style.maxHeight = `${Math.max(140, Math.min(380, vh - 72))}px`;
-      }
+      s.left = "12px";
+      s.width = `${Math.round(Math.max(200, vw - 24))}px`;
+      const above = hasRect && vh - r.bottom - 14 < 160 && r.top >= vh * 0.55;
+      const top = hasRect ? Math.max(10, Math.round(r.bottom + 6)) : 56;
+      if (above) { s.bottom = `${Math.max(12, Math.round(vh - r.top + 6))}px`; s.maxHeight = clampH(r.top - 16); }
+      else { s.top = `${top}px`; s.maxHeight = clampH(vh - top - 12); }
       return;
     }
     const popW = Math.min(256, vw - 24);
-    pop.style.width = `${Math.round(popW)}px`;
+    let left = 12, top = 52;
     if (hasRect) {
-      if (triggerEl?.id === "rail-hub-btn") {
-        const railRect = triggerEl?.closest?.(".side-rail")?.getBoundingClientRect?.() || triggerEl?.closest?.(".side")?.getBoundingClientRect?.();
-        const anchorRight = railRect && railRect.width > 0 && railRect.right >= r.right ? railRect.right : r.right;
-        const left = anchorRight + 8 + popW <= vw - 12
-          ? Math.round(anchorRight + 8)
-          : Math.max(10, Math.min(vw - popW - 10, Math.round(r.left)));
-        const top = Math.max(10, Math.min(vh - 148, Math.round(r.top - 4)));
-        pop.style.left = `${left}px`;
-        pop.style.top = `${top}px`;
-        pop.style.maxHeight = `${Math.max(140, Math.min(380, vh - top - 12))}px`;
-        return;
-      }
-      const left = Math.max(10, Math.min(vw - popW - 10, Math.round(r.right - popW)));
-      const top = Math.max(10, Math.min(vh - 148, Math.round(r.bottom + 6)));
-      pop.style.left = `${left}px`;
-      pop.style.top = `${top}px`;
-      pop.style.maxHeight = `${Math.max(140, Math.min(380, vh - top - 12))}px`;
-    } else {
-      pop.style.left = "12px";
-      pop.style.top = "52px";
-      pop.style.maxHeight = `${Math.max(140, Math.min(380, vh - 68))}px`;
+      const isRail = trig?.id === "rail-hub-btn";
+      const rail = isRail ? trig.closest?.(".side-rail, .side")?.getBoundingClientRect?.() : null;
+      const anchorR = rail?.width > 0 && rail.right >= r.right ? rail.right : r.right;
+      left = isRail && anchorR + 8 + popW <= vw - 12
+        ? Math.round(anchorR + 8)
+        : Math.max(10, Math.min(vw - popW - 10, Math.round(isRail ? r.left : r.right - popW)));
+      top = Math.max(10, Math.min(vh - 148, Math.round(isRail ? r.top - 4 : r.bottom + 6)));
     }
+    s.width = `${Math.round(popW)}px`; s.left = `${left}px`; s.top = `${top}px`; s.maxHeight = clampH(vh - top - 12);
   }
-  function navigateToManageHubs(ev) {
-    closeHubSwitchPop();
-    try { drawerShell().closeSidebarOverlay(); } catch {}
-    if (location.hash === "#/devices") {
-      ev?.preventDefault?.();
-      if (view === "devices") {
-        openDevices();
-      } else {
-        route();
-      }
-      if (narrow()) document.body?.classList?.add("show-main");
-    }
-  }
-  function openBlankTabForHubSwitch() {
-    let win = null;
-    try { win = window.open("about:blank", "_blank"); } catch { return null; }
-    if (win) {
-      try { win.opener = null; } catch {}
-    }
-    return win || null;
-  }
-  function openDirectNewTabForHub(url) {
-    try { return window.open(url, "_blank", "noopener,noreferrer"); } catch { return null; }
-  }
-  function navigateWindowToHub(win, url, { replace = false } = {}) {
-    const target = win || window;
+  function navHub(win, url, replace = false) {
+    const loc = (win || window).location;
+    if (!loc) return;
     try {
-      if (replace && typeof target.location?.replace === "function") {
-        target.location.replace(url);
-        return true;
-      }
-      if (typeof target.location?.assign === "function") {
-        target.location.assign(url);
-        return true;
-      }
-      if (target.location) {
-        target.location.href = url;
-        return true;
-      }
-    } catch {
-      try {
-        if (target.location) {
-          target.location.href = url;
-          return true;
-        }
-      } catch {}
-    }
-    return false;
+      if (replace && typeof loc.replace === "function") loc.replace(url);
+      else if (typeof loc.assign === "function") loc.assign(url);
+      else loc.href = url;
+    } catch { try { loc.href = url; } catch {} }
   }
   async function mintHubPairUrl(hub, safeUrl) {
     const tok = String(hub?.token || "").trim();
     if (!tok) return { url: safeUrl, paired: false, reason: "no-token" };
-    if (location?.protocol === "https:" && safeUrl.startsWith("http://")) {
-      return { url: safeUrl, paired: false, reason: "mixed-content" };
-    }
+    if (location?.protocol === "https:" && safeUrl.startsWith("http://")) return { url: safeUrl, paired: false, reason: "mixed-content" };
     const t = timeoutSignal(3500);
     try {
       const res = await fetch(safeUrl + "/api/pair/new", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Authorization": "Bearer " + tok,
-        },
+        headers: { "Content-Type": "application/json", "Authorization": "Bearer " + tok },
         credentials: "omit",
         body: JSON.stringify({ kind: "browser" }),
         signal: t.signal,
       });
-      if (!res || !res.ok) return { url: safeUrl, paired: false, reason: "http-" + (res?.status || 0) };
-      const data = await res.json().catch(() => null);
-      const code = String(data?.code || "").trim();
-      if (!code || !/^[A-Za-z0-9_-]{4,64}$/.test(code)) {
-        return { url: safeUrl, paired: false, reason: "bad-code" };
-      }
+      if (!res?.ok) return { url: safeUrl, paired: false, reason: "http-" + (res?.status || 0) };
+      const code = String((await res.json().catch(() => null))?.code || "").trim();
+      if (!/^[A-Za-z0-9_-]{4,64}$/.test(code)) return { url: safeUrl, paired: false, reason: "bad-code" };
       return { url: `${safeUrl}/?pair=${encodeURIComponent(code)}`, paired: true, code };
-    } catch {
-      return { url: safeUrl, paired: false, reason: "network" };
-    } finally {
-      t.clear();
-    }
+    } catch { return { url: safeUrl, paired: false, reason: "network" }; }
+    finally { t.clear(); }
   }
   async function switchToHub(hub, { newTab = false, event = null, nativeLink = false } = {}) {
     const safeUrl = parseSafeHubUrl(hub?.url);
-    if (!safeUrl) {
-      event?.preventDefault?.();
-      toast(tx("hub.invalidUrl", "链接无效"), "attn");
-      return { ok: false, reason: "invalid-url", url: "" };
-    }
-    const dispName = String(hub?.name || "").trim() || safeUrl;
-    const origin = hubOriginOf(safeUrl);
-    const standalone = isStandaloneMode();
-    const visited = !standalone && hasVisitedHubOrigin(origin);
-    const tok = String(hub?.token || "").trim();
+    if (!safeUrl) { event?.preventDefault?.(); toast(tx("hub.invalidUrl", "链接无效"), "attn"); return { ok: false, reason: "invalid-url", url: "" }; }
+    const dispName = String(hub?.name || "").trim() || safeUrl, tok = String(hub?.token || "").trim();
+    let sameOrigin = false;
+    try { sameOrigin = new URL(safeUrl).origin === location?.origin; } catch {}
     closeHubSwitchPop();
     try { drawerShell().closeSidebarOverlay(); } catch {}
-
-    if (visited || origin === location?.origin) {
-      if (nativeLink && newTab) {
-        return { ok: true, mode: "native-direct", url: safeUrl };
-      }
+    if (sameOrigin || !tok) {
+      if (!sameOrigin) toast(tx("hub.noTokenFallback", "未保存自动免登凭据，已直接打开 {name}", { name: dispName }), "attn");
+      const mode = sameOrigin ? (nativeLink && newTab ? "native-direct" : "direct") : (nativeLink && newTab ? "no-token-native" : "no-token-fallback");
+      if (nativeLink && newTab) return { ok: true, mode, url: safeUrl };
       event?.preventDefault?.();
-      if (newTab) openDirectNewTabForHub(safeUrl);
-      else navigateWindowToHub(window, safeUrl);
-      return { ok: true, mode: "direct", url: safeUrl };
+      if (newTab) { try { window.open(safeUrl, "_blank", "noopener,noreferrer"); } catch {} } else navHub(window, safeUrl);
+      return { ok: true, mode, url: safeUrl };
     }
-    if (!tok) {
-      toast(tx("hub.noTokenFallback", "未保存自动免登凭据，已直接打开 {name}", { name: dispName }), "attn");
-      if (nativeLink && newTab) {
-        return { ok: true, mode: "no-token-native", url: safeUrl };
-      }
-      event?.preventDefault?.();
-      if (newTab) openDirectNewTabForHub(safeUrl);
-      else navigateWindowToHub(window, safeUrl);
-      return { ok: true, mode: "no-token-fallback", url: safeUrl };
-    }
-
     event?.preventDefault?.();
     const key = String(hub?.key || safeUrl) + (newTab ? ":tab" : ":cur");
     if (_hubSwitchInFlight === key) return { ok: false, reason: "in-flight", url: safeUrl };
     _hubSwitchInFlight = key;
-    // Synchronously reserve blank tab during user activation to prevent Safari/WebKit popup blocking.
-    const reservedWin = newTab ? openBlankTabForHubSwitch() : null;
+    // Synchronously reserve blank tab during user gesture to avoid Safari/WebKit popup blocking.
+    let reservedWin = null;
+    if (newTab) {
+      try { reservedWin = window.open("about:blank", "_blank"); } catch {}
+      if (reservedWin) try { reservedWin.opener = null; } catch {}
+    }
     try {
       const minted = await mintHubPairUrl(hub, safeUrl);
-      if (minted.paired && !standalone) {
-        markHubOriginVisited(origin);
-      } else if (!minted.paired) {
-        toast(tx("hub.pairFallback", "未能自动免登，已直接打开 {name}", { name: dispName }), "attn");
-      }
+      if (!minted.paired) toast(tx("hub.pairFallback", "未能自动免登，已直接打开 {name}", { name: dispName }), "attn");
       if (newTab) {
         if (reservedWin && !reservedWin.closed) {
           try { reservedWin.opener = null; } catch {}
-          navigateWindowToHub(reservedWin, minted.url, { replace: true });
+          navHub(reservedWin, minted.url, true);
           return { ok: true, mode: minted.paired ? "pair-newtab" : "fallback-newtab", url: minted.url };
         }
         if (!reservedWin) {
           toast(tx("hub.popupBlocked", "新标签页被拦截，正在当前页打开 {name}", { name: dispName }), "attn");
-          navigateWindowToHub(window, minted.url);
+          navHub(window, minted.url);
           return { ok: true, mode: "popup-blocked-fallback", url: minted.url };
         }
         return { ok: false, reason: "tab-closed", url: minted.url };
       }
-      navigateWindowToHub(window, minted.url);
+      navHub(window, minted.url);
       return { ok: true, mode: minted.paired ? "pair" : "fallback", url: minted.url };
-    } finally {
-      if (_hubSwitchInFlight === key) _hubSwitchInFlight = null;
-    }
+    } finally { if (_hubSwitchInFlight === key) _hubSwitchInFlight = null; }
   }
   function handleHubSwitchClick(ev, linkEl) {
     if (!linkEl) return null;
@@ -811,195 +520,105 @@
       closeHubSwitchPop();
       return null;
     }
-    const key = linkEl.dataset?.hubSwitch || "";
-    const hub = hubs.find((h) => h && h.key === key) || null;
-    if (!hub) {
-      ev?.preventDefault?.();
-      closeHubSwitchPop();
-      return null;
-    }
-    const newTab = linkEl.dataset?.hubNewtab === "1" || linkEl.getAttribute?.("target") === "_blank";
-    return switchToHub(hub, { newTab, event: ev, nativeLink: true });
+    const hub = hubs.find((h) => h && h.key === (linkEl.dataset?.hubSwitch || "")) || null;
+    if (!hub) { ev?.preventDefault?.(); closeHubSwitchPop(); return null; }
+    return switchToHub(hub, { newTab: linkEl.dataset?.hubNewtab === "1" || linkEl.getAttribute?.("target") === "_blank", event: ev, nativeLink: true });
   }
   function wireHubSwitchPop() {
-    if (_hubSwitchPopWired) return;
     const pop = $("#hub-switch-pop");
-    if (!pop) return;
+    if (_hubSwitchPopWired || !pop) return;
     _hubSwitchPopWired = true;
-    pop.addEventListener("toggle", (ev) => {
-      const open = ev.newState === "open";
-      syncHubSwitchTriggerAria(open);
-      if (!open) _hubSwitchPopTrigger = null;
-    });
+    pop.addEventListener("toggle", (ev) => { const open = ev.newState === "open"; syncHubSwitchTriggerAria(open); if (!open) _hubSwitchPopTrigger = null; });
     pop.addEventListener("click", (ev) => {
-      const manage = ev.target?.closest?.("#hsp-manage-link");
-      if (manage) {
-        navigateToManageHubs(ev);
-        return;
-      }
-      const curBtn = ev.target?.closest?.("[data-hub-current]");
-      if (curBtn) {
+      if (ev.target?.closest?.("#hsp-manage-link")) {
         closeHubSwitchPop();
+        try { drawerShell().closeSidebarOverlay(); } catch {}
+        if (location.hash === "#/devices") { ev.preventDefault?.(); if (view === "devices") openDevices(); else route(); if (narrow()) document.body?.classList?.add("show-main"); }
         return;
       }
+      if (ev.target?.closest?.("[data-hub-current]")) { closeHubSwitchPop(); return; }
       const link = ev.target?.closest?.("a[data-hub-switch]");
-      if (link) {
-        handleHubSwitchClick(ev, link);
-      }
+      if (link) handleHubSwitchClick(ev, link);
     });
     pop.addEventListener("keydown", (ev) => {
-      if (ev.key === "Escape") {
-        ev.preventDefault();
-        ev.stopPropagation();
-        closeHubSwitchPop({ restoreFocus: true });
-        return;
-      }
-      if (ev.key === "Tab") {
-        closeHubSwitchPop();
-        return;
-      }
+      if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); closeHubSwitchPop({ restoreFocus: true }); return; }
+      if (ev.key === "Tab") { closeHubSwitchPop(); return; }
       if (ev.key === "ArrowDown" || ev.key === "ArrowUp" || ev.key === "Home" || ev.key === "End") {
         const items = [...(pop.querySelectorAll?.(".hsp-row:not([disabled]), .hsp-ext, #hsp-manage-link") || [])];
         if (!items.length) return;
         const cur = items.indexOf(document.activeElement);
-        const next = ev.key === "Home" ? 0
-          : ev.key === "End" ? items.length - 1
-          : cur < 0 ? 0
-          : (cur + (ev.key === "ArrowUp" ? -1 : 1) + items.length) % items.length;
-        ev.preventDefault();
-        ev.stopPropagation();
+        const next = ev.key === "Home" ? 0 : ev.key === "End" ? items.length - 1 : cur < 0 ? 0 : (cur + (ev.key === "ArrowUp" ? -1 : 1) + items.length) % items.length;
+        ev.preventDefault(); ev.stopPropagation();
         items[next]?.focus?.({ preventScroll: true });
       }
     });
-    document.addEventListener("pointerup", (ev) => {
-      if (_hubSwitchPendingClose && ev.target !== _hubSwitchPendingClose && !_hubSwitchPendingClose.contains?.(ev.target)) {
-        _hubSwitchPendingClose = null;
-      }
-    });
-    document.addEventListener("keydown", (ev) => {
-      if (ev.key === "Escape" && !hasNativePopover && isHubSwitchPopOpen(pop)) {
-        closeHubSwitchPop({ restoreFocus: true });
-      }
-    });
-    document.addEventListener("click", (ev) => {
-      if (!hasNativePopover && isHubSwitchPopOpen(pop)) {
-        if (pop.contains?.(ev.target)) return;
-        if (_hubSwitchPopTrigger && (ev.target === _hubSwitchPopTrigger || _hubSwitchPopTrigger.contains?.(ev.target))) return;
+    document.addEventListener("pointerup", (ev) => { if (_hubSwitchPendingClose && ev.target !== _hubSwitchPendingClose && !_hubSwitchPendingClose.contains?.(ev.target)) _hubSwitchPendingClose = null; });
+    if (!hasNativePopover) {
+      document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && isHubSwitchPopOpen(pop)) closeHubSwitchPop({ restoreFocus: true }); });
+      document.addEventListener("click", (ev) => {
+        if (!isHubSwitchPopOpen(pop) || pop.contains?.(ev.target) || (_hubSwitchPopTrigger && (ev.target === _hubSwitchPopTrigger || _hubSwitchPopTrigger.contains?.(ev.target)))) return;
         closeHubSwitchPop();
-      }
-    });
+      });
+    }
     window.addEventListener("resize", () => {
       if (!isHubSwitchPopOpen(pop)) return;
-      const trig = _hubSwitchPopTrigger;
-      const r = trig?.getBoundingClientRect?.();
-      if (!trig || !trig.isConnected || !r || !(r.width > 0 || r.height > 0)) {
-        closeHubSwitchPop();
-        return;
-      }
-      positionHubSwitchPop(pop, trig);
+      const trig = _hubSwitchPopTrigger, r = trig?.getBoundingClientRect?.();
+      if (!trig?.isConnected || !r || !(r.width > 0 || r.height > 0)) closeHubSwitchPop(); else positionHubSwitchPop(pop, trig);
     });
   }
   function openHubSwitchPop(triggerEl, { fromPointer = false } = {}) {
-    if (!hubs.length) {
-      closeHubSwitchPop();
-      return;
-    }
+    if (!hubs.length) { closeHubSwitchPop(); return; }
     const pop = $("#hub-switch-pop");
     if (!pop || !triggerEl) return;
     wireHubSwitchPop();
     renderHubSwitchPopBody();
     _hubSwitchPopTrigger = triggerEl;
     positionHubSwitchPop(pop, triggerEl);
-    if (hasNativePopover && typeof pop.showPopover === "function") {
-      try {
-        if (!isHubSwitchPopOpen(pop)) pop.showPopover();
-      } catch {
-        pop.classList?.add(":popover-open");
-      }
-    } else {
-      pop.classList?.add(":popover-open");
-    }
+    setHubPopOpen(pop, true);
     syncHubSwitchTriggerAria(true);
-    if (!fromPointer) {
-      pop.querySelector?.(".hsp-row:not([disabled])")?.focus?.({ preventScroll: true });
-    }
+    if (!fromPointer) pop.querySelector?.(".hsp-row:not([disabled])")?.focus?.({ preventScroll: true });
   }
   function wireHubSwitchTriggers() {
-    if (_hubSwitchTriggersWired) return;
     const btns = [$("#hub-switch-btn"), $("#rail-hub-btn")].filter(Boolean);
-    if (!btns.length) return;
+    if (_hubSwitchTriggersWired || !btns.length) return;
     _hubSwitchTriggersWired = true;
     window.addEventListener("collie:lang", () => { renderHubSwitcher(); });
     for (const btn of btns) {
       btn.addEventListener("pointerdown", (ev) => {
-        if (ev.isPrimary === false) return;
-        if (ev.pointerType === "mouse" && ev.button !== 0) return;
-        const pop = $("#hub-switch-pop");
-        _hubSwitchPendingClose = isHubSwitchPopOpen(pop) && _hubSwitchPopTrigger === btn ? btn : null;
+        if (ev.isPrimary === false || (ev.pointerType === "mouse" && ev.button !== 0)) return;
+        _hubSwitchPendingClose = isHubSwitchPopOpen() && _hubSwitchPopTrigger === btn ? btn : null;
       });
-      btn.addEventListener("keydown", (ev) => {
-        if (ev.key === "Enter" || ev.key === " ") _hubSwitchPendingClose = null;
-      });
+      btn.addEventListener("keydown", (ev) => { if (ev.key === "Enter" || ev.key === " ") _hubSwitchPendingClose = null; });
       btn.addEventListener("click", (ev) => {
         ev.stopPropagation();
-        if (_hubSwitchPendingClose === btn) {
-          _hubSwitchPendingClose = null;
-          closeHubSwitchPop();
-          return;
-        }
+        const wasPending = _hubSwitchPendingClose === btn;
         _hubSwitchPendingClose = null;
-        if (isHubSwitchPopOpen() && _hubSwitchPopTrigger === btn) {
-          closeHubSwitchPop();
-          return;
-        }
-        openHubSwitchPop(btn, { fromPointer: ev.detail > 0 });
+        if (wasPending || (isHubSwitchPopOpen() && _hubSwitchPopTrigger === btn)) closeHubSwitchPop();
+        else openHubSwitchPop(btn, { fromPointer: ev.detail > 0 });
       });
     }
   }
   function renderHubSwitcher() {
     syncHubPwaMetaTitle();
-    const btn = $("#hub-switch-btn");
-    const railBtn = $("#rail-hub-btn");
+    const btn = $("#hub-switch-btn"), railBtn = $("#rail-hub-btn");
     if (!btn && !railBtn) return;
     wireHubSwitchTriggers();
     const lang = window.CollieI18n?.getLang?.() || document.documentElement?.dataset?.lang || "";
-    const curName = currentHubDisplayName();
-    const curOn = currentHubOnline();
+    const curName = currentHubDisplayName(), curOn = currentHubOnline();
     const sig = `${lang}|${curName}|${curOn ? 1 : 0}|${hubs.map((h) => `${h.key}\0${h.name}\0${h.url}\0${remote.get(h.key)?.online ? 1 : 0}`).join("\x1f")}`;
     if (sig === _hubSwitchSig) return;
     _hubSwitchSig = sig;
-    if (!hubs.length) {
-      if (btn && !btn.hidden) btn.hidden = true;
-      if (railBtn && !railBtn.hidden) railBtn.hidden = true;
-      closeHubSwitchPop();
-      return;
+    if (!hubs.length) { if (btn) btn.hidden = true; if (railBtn) railBtn.hidden = true; closeHubSwitchPop(); return; }
+    const tip = tx("hub.switchBtnTitle", "切换 Hub（当前：{name}）", { name: curName }), st = curOn ? "online" : "offline";
+    for (const [el, dot, cls] of [[btn, $("#hub-switch-dot"), `dot ${st}`], [railBtn, $("#rail-hub-dot"), `sr-hub-dot ${st}`]]) {
+      if (!el) continue;
+      el.hidden = false;
+      if (dot && dot.className !== cls) dot.className = cls;
+      if (el.title !== tip) { el.title = tip; el.setAttribute("aria-label", tip); }
     }
-    const tip = tx("hub.switchBtnTitle", "切换 Hub（当前：{name}）", { name: curName });
-    if (btn) {
-      if (btn.hidden) btn.hidden = false;
-      const lbl = $("#hub-switch-lbl");
-      if (lbl) setText(lbl, curName);
-      const dot = $("#hub-switch-dot");
-      const dotCls = `dot ${curOn ? "online" : "offline"}`;
-      if (dot && dot.className !== dotCls) dot.className = dotCls;
-      if (btn.title !== tip) {
-        btn.title = tip;
-        btn.setAttribute("aria-label", tip);
-      }
-    }
-    if (railBtn) {
-      if (railBtn.hidden) railBtn.hidden = false;
-      const rDot = $("#rail-hub-dot");
-      const rDotCls = `sr-hub-dot ${curOn ? "online" : "offline"}`;
-      if (rDot && rDot.className !== rDotCls) rDot.className = rDotCls;
-      if (railBtn.title !== tip) {
-        railBtn.title = tip;
-        railBtn.setAttribute("aria-label", tip);
-      }
-    }
-    if (isHubSwitchPopOpen()) {
-      renderHubSwitchPopBody();
-    }
+    const lbl = $("#hub-switch-lbl");
+    if (btn && lbl) setText(lbl, curName);
+    if (isHubSwitchPopOpen()) renderHubSwitchPopBody();
   }
 
   function renderSide() {

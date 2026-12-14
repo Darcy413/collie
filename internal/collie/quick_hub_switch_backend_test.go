@@ -123,7 +123,7 @@ func TestDynamicManifestWebAppNames(t *testing.T) {
 		t.Fatalf("duplicate-Collie alias produced (%v, %v)", docDup["name"], docDup["short_name"])
 	}
 
-	// 3) Explicit alias with quotes / special chars -> dynamic valid JSON, gzip + ETag + 304.
+	// 3) Explicit alias with quotes / special chars -> dynamic valid JSON, ETag + 304 + HEAD.
 	herdr.SetMachineAlias("", `dev "box" \ 家里`)
 	recAliased, docAliased := fetchManifest(t, "/manifest.webmanifest", false, "")
 	if docAliased["name"] != `Collie · dev "box" \ 家里` {
@@ -136,6 +136,12 @@ func TestDynamicManifestWebAppNames(t *testing.T) {
 	if docAliased["display"] != "standalone" || docAliased["icons"] == nil {
 		t.Fatalf("aliased manifest dropped static fields: %+v", docAliased)
 	}
+	if cc := recAliased.Header().Get("Cache-Control"); cc != "no-cache" {
+		t.Fatalf("aliased Cache-Control = %q, want no-cache", cc)
+	}
+	if ct := recAliased.Header().Get("Content-Type"); !strings.Contains(ct, "application/manifest+json") {
+		t.Fatalf("aliased Content-Type = %q, want application/manifest+json", ct)
+	}
 	etagAliased := recAliased.Header().Get("ETag")
 	if etagAliased == "" || etagAliased == etag0 {
 		t.Fatalf("aliased ETag %q should differ from base ETag %q", etagAliased, etag0)
@@ -147,23 +153,19 @@ func TestDynamicManifestWebAppNames(t *testing.T) {
 		t.Fatalf("If-None-Match status = %d, want 304", rec304.Code)
 	}
 
-	// Gzip negotiation works on aliased manifest with distinct -gz ETag.
-	recGz, docGz := fetchManifest(t, "/manifest.webmanifest", true, "")
-	if recGz.Header().Get("Content-Encoding") != "gzip" {
-		t.Fatalf("aliased gzip Content-Encoding = %q, want gzip", recGz.Header().Get("Content-Encoding"))
-	}
-	if gzTag := recGz.Header().Get("ETag"); !strings.HasSuffix(gzTag, `-gz"`) {
-		t.Fatalf("aliased gzip ETag = %q, want -gz suffix", gzTag)
-	}
-	if docGz["name"] != docAliased["name"] || docGz["short_name"] != docAliased["short_name"] {
-		t.Fatalf("gzipped aliased manifest mismatch: %+v vs %+v", docGz, docAliased)
+	// HEAD returns headers with empty body.
+	headReq := httptest.NewRequest(http.MethodHead, "/manifest.webmanifest", nil)
+	headRec := httptest.NewRecorder()
+	h.ServeHTTP(headRec, headReq)
+	if headRec.Code != http.StatusOK || headRec.Body.Len() != 0 || headRec.Header().Get("ETag") != etagAliased {
+		t.Fatalf("HEAD /manifest.webmanifest = %d body=%d etag=%q", headRec.Code, headRec.Body.Len(), headRec.Header().Get("ETag"))
 	}
 
-	// 4) Clearing alias immediately restores "Collie".
+	// 4) Clearing alias immediately restores original static manifest ("Collie").
 	herdr.SetMachineAlias("", "")
-	_, docReset := fetchManifest(t, "/manifest.webmanifest", false, "")
-	if docReset["name"] != "Collie" || docReset["short_name"] != "Collie" {
-		t.Fatalf("cleared alias manifest = (%v, %v), want (Collie, Collie)", docReset["name"], docReset["short_name"])
+	recReset, docReset := fetchManifest(t, "/manifest.webmanifest", false, "")
+	if docReset["name"] != "Collie" || docReset["short_name"] != "Collie" || recReset.Header().Get("ETag") != etag0 {
+		t.Fatalf("cleared alias manifest = (%v, %v, %q), want (Collie, Collie, %q)", docReset["name"], docReset["short_name"], recReset.Header().Get("ETag"), etag0)
 	}
 }
 
@@ -194,7 +196,7 @@ func TestRegisterHubEndpointSecurityAndUpsert(t *testing.T) {
 	h := srv.Routes()
 
 	// Seed an existing unrelated hub C so we verify atomic preservation & zero token leakage.
-	if err := saveHubsAt(srv.hubsDir(), srv.hubsFilePath(), []remoteHub{
+	if err := saveHubs(srv.hubsPath(), []remoteHub{
 		{Key: "hc0001", Name: "hub-c", URL: "https://hub-c.example.com", Token: "secret-c-token"},
 	}); err != nil {
 		t.Fatalf("seed hubs.json: %v", err)
@@ -263,7 +265,7 @@ func TestRegisterHubEndpointSecurityAndUpsert(t *testing.T) {
 	}
 
 	// Verify hub-c was preserved alongside hub-a.
-	saved := loadHubsAt(srv.hubsFilePath())
+	saved := loadHubs(srv.hubsPath())
 	if len(saved) != 2 || saved[0].Key != "hc0001" || saved[0].Token != "secret-c-token" || saved[1].Key != resp1.Hub.Key || saved[1].Token != "tok-a-1" {
 		t.Fatalf("hubs.json after register = %+v", saved)
 	}
@@ -284,7 +286,7 @@ func TestRegisterHubEndpointSecurityAndUpsert(t *testing.T) {
 	if err := json.Unmarshal(rec2.Body.Bytes(), &resp2); err != nil || !resp2.OK || !resp2.Existed || resp2.Hub.Key != resp1.Hub.Key || resp2.Hub.Name != "hub-a-renamed" {
 		t.Fatalf("unexpected upsert response: %s", rec2.Body.String())
 	}
-	saved2 := loadHubsAt(srv.hubsFilePath())
+	saved2 := loadHubs(srv.hubsPath())
 	if len(saved2) != 2 || saved2[1].Token != "tok-a-2" || saved2[1].Name != "hub-a-renamed" {
 		t.Fatalf("hubs.json after upsert = %+v", saved2)
 	}

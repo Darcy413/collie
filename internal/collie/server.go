@@ -2060,7 +2060,6 @@ func init() {
 }
 
 type staticAsset struct {
-	raw          []byte
 	gz           []byte
 	hash         string
 	etag         string
@@ -2069,98 +2068,62 @@ type staticAsset struct {
 	compressible bool
 }
 
-func cleanManifestAlias(raw string) string {
-	var b strings.Builder
-	b.Grow(len(raw))
-	for _, r := range raw {
-		if r < 0x20 || r == 0x7f {
-			continue
-		}
-		b.WriteRune(r)
-	}
-	return strings.TrimSpace(b.String())
-}
-
-func trimManifestShortName(s string, maxRunes int) string {
-	rs := []rune(s)
-	if maxRunes <= 0 || len(rs) <= maxRunes {
-		return s
-	}
-	if maxRunes == 1 {
-		return "…"
-	}
-	return strings.TrimRight(string(rs[:maxRunes-1]), " ·-") + "…"
-}
-
-// hubManifestNames returns the PWA manifest name and restrained short_name for
-// the current Hub. When no explicit alias is set (or it duplicates "Collie"),
-// both stay "Collie".
+// hubManifestNames returns the PWA manifest name and <=16-rune short_name.
+// Without an explicit alias (or duplicating "Collie"), both remain "Collie".
 func hubManifestNames(alias string) (name, shortName string) {
-	const base = "Collie"
-	a := cleanManifestAlias(alias)
-	if a == "" || strings.EqualFold(a, base) {
-		return base, base
+	a := stripControlChars(alias)
+	if a == "" || strings.EqualFold(a, "Collie") {
+		return "Collie", "Collie"
 	}
 	low := strings.ToLower(a)
 	if strings.HasPrefix(low, "collie · ") || strings.HasPrefix(low, "collie·") || strings.HasPrefix(low, "collie - ") {
 		name = a
 	} else {
-		name = base + " · " + a
+		name = "Collie · " + a
 	}
-	return name, trimManifestShortName(name, 16)
+	if rs := []rune(name); len(rs) > 16 {
+		return name, strings.TrimRight(string(rs[:15]), " ·-") + "…"
+	}
+	return name, name
 }
 
-func (s *Server) manifestHubAlias() string {
+func (s *Server) serveDynamicManifest(w http.ResponseWriter, r *http.Request) bool {
 	if s == nil || s.herdr == nil {
-		return ""
+		return false
 	}
-	return cleanManifestAlias(s.herdr.MachineAlias(""))
-}
-
-func buildStaticAsset(p string, b []byte, keepRaw bool) *staticAsset {
-	sum := sha256.Sum256(b)
-	base := hex.EncodeToString(sum[:8])
-	ct := mime.TypeByExtension(path.Ext(p))
-	if ct == "" {
-		ct = http.DetectContentType(b)
+	name, shortName := hubManifestNames(s.herdr.MachineAlias(""))
+	if name == "Collie" && shortName == "Collie" {
+		return false
 	}
-	a := &staticAsset{
-		hash:         base,
-		etag:         `"` + base + `"`,
-		gzETag:       `"` + base + `-gz"`,
-		contentType:  ct,
-		compressible: isCompressibleStatic(p),
+	baseBytes, err := fs.ReadFile(s.web, "manifest.webmanifest")
+	if err != nil {
+		return false
 	}
-	if keepRaw {
-		a.raw = b
-	}
-	if a.compressible && len(b) > 0 {
-		var buf bytes.Buffer
-		zw, err := gzip.NewWriterLevel(&buf, gzip.BestCompression)
-		if err == nil {
-			if _, werr := zw.Write(b); werr == nil {
-				if cerr := zw.Close(); cerr == nil && buf.Len() > 0 && buf.Len() < len(b) {
-					a.gz = buf.Bytes()
-				}
-			}
-		}
-	}
-	return a
-}
-
-func renderDynamicManifestBytes(baseBytes []byte, name, shortName string) ([]byte, bool) {
 	var doc map[string]any
 	if err := json.Unmarshal(baseBytes, &doc); err != nil || doc == nil {
-		return nil, false
+		return false
 	}
-	doc["name"] = name
-	doc["short_name"] = shortName
+	doc["name"], doc["short_name"] = name, shortName
 	out, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
-		return nil, false
+		return false
 	}
 	out = append(out, '\n')
-	return out, true
+	sum := sha256.Sum256(out)
+	tag := `"` + hex.EncodeToString(sum[:8]) + `"`
+	w.Header().Set("Content-Type", "application/manifest+json")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("ETag", tag)
+	if etagMatches(r, tag) {
+		w.WriteHeader(http.StatusNotModified)
+		return true
+	}
+	w.Header().Set("Content-Length", strconv.Itoa(len(out)))
+	w.WriteHeader(http.StatusOK)
+	if r.Method != http.MethodHead {
+		_, _ = w.Write(out)
+	}
+	return true
 }
 
 func isCompressibleStatic(p string) bool {
@@ -2213,11 +2176,6 @@ func (s *Server) static() http.Handler {
 	// by its content, cache its gzipped representation in memory, and negotiate
 	// Content-Encoding with distinct ETags for compressed vs raw responses.
 	var cache sync.Map
-	var dynManifestMu sync.RWMutex
-	var dynManifestKey string
-	var dynManifestAsset *staticAsset
-	var baseManifestOnce sync.Once
-	var baseManifestBytes []byte
 	buildHash := web.AssetBuildHash(s.web)
 	loadAsset := func(p string) *staticAsset {
 		if v, ok := cache.Load(p); ok {
@@ -2227,54 +2185,42 @@ func (s *Server) static() http.Handler {
 		if err != nil {
 			return nil
 		}
-		a := buildStaticAsset(p, b, false)
+		sum := sha256.Sum256(b)
+		base := hex.EncodeToString(sum[:8])
+		ct := mime.TypeByExtension(path.Ext(p))
+		if ct == "" {
+			ct = http.DetectContentType(b)
+		}
+		a := &staticAsset{
+			hash:         base,
+			etag:         `"` + base + `"`,
+			gzETag:       `"` + base + `-gz"`,
+			contentType:  ct,
+			compressible: isCompressibleStatic(p),
+		}
+		if a.compressible && len(b) > 0 {
+			var buf bytes.Buffer
+			zw, err := gzip.NewWriterLevel(&buf, gzip.BestCompression)
+			if err == nil {
+				if _, werr := zw.Write(b); werr == nil {
+					if cerr := zw.Close(); cerr == nil && buf.Len() > 0 && buf.Len() < len(b) {
+						a.gz = buf.Bytes()
+					}
+				}
+			}
+		}
 		actual, _ := cache.LoadOrStore(p, a)
 		return actual.(*staticAsset)
-	}
-	loadDynamicManifest := func() *staticAsset {
-		name, shortName := hubManifestNames(s.manifestHubAlias())
-		if name == "Collie" && shortName == "Collie" {
-			return nil
-		}
-		key := name + "\x00" + shortName
-		dynManifestMu.RLock()
-		if dynManifestKey == key && dynManifestAsset != nil {
-			a := dynManifestAsset
-			dynManifestMu.RUnlock()
-			return a
-		}
-		dynManifestMu.RUnlock()
-
-		baseManifestOnce.Do(func() {
-			baseManifestBytes, _ = fs.ReadFile(s.web, "manifest.webmanifest")
-		})
-		if len(baseManifestBytes) == 0 {
-			return nil
-		}
-		rendered, ok := renderDynamicManifestBytes(baseManifestBytes, name, shortName)
-		if !ok {
-			return nil
-		}
-		a := buildStaticAsset("manifest.webmanifest", rendered, true)
-		dynManifestMu.Lock()
-		dynManifestKey = key
-		dynManifestAsset = a
-		dynManifestMu.Unlock()
-		return a
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := strings.TrimPrefix(r.URL.Path, "/")
 		if p == "" {
 			p = "index.html"
 		}
-		var a *staticAsset
-		if p == "manifest.webmanifest" {
-			a = loadDynamicManifest()
+		if p == "manifest.webmanifest" && s.serveDynamicManifest(w, r) {
+			return
 		}
-		if a == nil {
-			a = loadAsset(p)
-		}
-		if a != nil {
+		if a := loadAsset(p); a != nil {
 			if a.compressible {
 				w.Header().Add("Vary", "Accept-Encoding")
 			}
@@ -2302,15 +2248,6 @@ func (s *Server) static() http.Handler {
 				w.WriteHeader(http.StatusOK)
 				if r.Method != http.MethodHead {
 					_, _ = w.Write(a.gz)
-				}
-				return
-			}
-			if len(a.raw) > 0 {
-				w.Header().Set("Content-Type", a.contentType)
-				w.Header().Set("Content-Length", strconv.Itoa(len(a.raw)))
-				w.WriteHeader(http.StatusOK)
-				if r.Method != http.MethodHead {
-					_, _ = w.Write(a.raw)
 				}
 				return
 			}
