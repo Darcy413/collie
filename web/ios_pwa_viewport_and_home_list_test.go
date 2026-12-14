@@ -6,20 +6,25 @@ import (
 	"testing"
 )
 
-// TestIOSPWAViewportAndMobileHomeListRegression guards against two real iPhone
-// standalone PWA / mobile Safari regressions:
-//  1. When WebKit leaves window.innerHeight stuck at the keyboard-shrunk height
-//     (~556px on a 420x912 screen) — either alone while visualViewport.height
-//     recovered, or together with visualViewport.height — forceResetStuckViewport
-//     and setVH previously clobbered narrowBaseH to 556px, removed .is-kb-open,
-//     and pinned #app to 556px (~60% height) across chat & home views (crushing
-//     .side-scroll to ~198px so only 2 of 3 running tasks fit above the fold and
-//     leaving ~40% blank space below .side-foot and #super-composer).
-//  2. Leaving #/collie to mobile Home while #super-input remained focused ran
-//     resetWideKeyboardInsetsOnRoute() before #v-collie was parked, skipping
-//     blur + viewport recovery.
-//  3. Mobile home running counts (#nav-collie-sub "3 个任务在跑", #live-count
-//     "3 个在跑") and #live-list rendered rows must stay 100% consistent across
+// TestIOSPWAViewportAndMobileHomeListRegression guards against real iPhone
+// standalone PWA / mobile Safari viewport & header regressions:
+//  1. When WebKit leaves BOTH window.innerHeight and visualViewport.height stuck
+//     at the keyboard-shrunk height (~571px / ~556px on a 420x912 screen),
+//     collie must NEVER fabricate #app height from screen.height or a stale
+//     baseline (which pushed the bottom composer past the real viewport clip
+//     edge and sliced chat text in half). Instead #app strictly tracks the real
+//     drawable viewport, clears .is-kb-open, triggers lightweight native
+//     window.scrollTo(0, 0) reset, and expands back to 912px as soon as the real
+//     viewport recovers (while still healing asymmetric innerHeight vs vv gaps).
+//  2. Mobile (<=760px) lifts html/body overflow: clip lock back to overflow:
+//     hidden while preserving iPadOS (>760px) #app height: 100% overflow: clip
+//     and html overflow: clip guardrails, and .collie-top::after adds a ~10px
+//     pointer-events: none bottom fade without backdrop-filter or heavy shadow.
+//  3. Leaving #/collie to mobile Home while #super-input remained focused runs
+//     resetWideKeyboardInsetsOnRoute() after #v-collie is parked, blurring it
+//     and reconciling the real viewport.
+//  4. Mobile home running counts (#nav-collie-sub "3 个任务在跑", #live-count
+//     "3 个在跑") and #live-list rendered rows stay 100% consistent across
 //     initial and incremental renders.
 func TestIOSPWAViewportAndMobileHomeListRegression(t *testing.T) {
 	t.Parallel()
@@ -38,8 +43,16 @@ const webCSS = bundle.readWebAppCSS(rootDir);
 const demoCSS = fs.readFileSync(path.join(rootDir, "docs", "demo", "app.css"), "utf8");
 const i18nSrc = fs.readFileSync(path.join(rootDir, "web", "i18n.js"), "utf8");
 
-// Static WebKit invariants stay intact in both web/app.css and docs/demo/app.css.
+// Static WebKit, mobile/iPad overflow breakpoint, header fade, and no-screen.height invariants.
 for (const [label, css] of [["web/app.css", webCSS], ["docs/demo/app.css", demoCSS]]) {
+  assert.ok(
+    css.includes("html { overflow: hidden; overflow: clip; overscroll-behavior: none; }"),
+    label + ": preserve base html overflow:clip for wide/iPadOS screens",
+  );
+  assert.ok(
+    /@media\s*\(max-width:\s*760px\)\s*\{\s*html,\s*body\s*\{\s*overflow:\s*hidden;\s*\}\s*\}/.test(css),
+    label + ": mobile <=760px must lift html/body overflow:clip lock",
+  );
   assert.ok(
     css.includes("@media (min-width: 761px) {\n  .app { position: relative; height: 100%; grid-template-rows: minmax(0, 100%); overflow: hidden; overflow: clip; }"),
     label + ": preserve iPadOS #app height:100% overflow:clip invariant",
@@ -49,6 +62,23 @@ for (const [label, css] of [["web/app.css", webCSS], ["docs/demo/app.css", demoC
     label + ": preserve narrow touch fixed #app shell",
   );
   assert.equal(css.includes("#v-collie { contain: strict"), false, label + ": #v-collie must not use contain: strict");
+
+  const fadeMatch = /\.collie-top::after\s*\{([^}]+)\}/.exec(css);
+  assert.ok(fadeMatch, label + ": missing .collie-top::after bottom fade rule");
+  const fadeBody = fadeMatch[1];
+  for (const want of ["content: \"\";", "position: absolute;", "top: 100%;", "height: 10px;", "pointer-events: none;", "linear-gradient(to bottom,", "var(--bg)", "transparent"]) {
+    assert.ok(fadeBody.includes(want), label + ": .collie-top::after missing " + want);
+  }
+  for (const forbidden of ["backdrop-filter", "box-shadow"]) {
+    assert.equal(fadeBody.includes(forbidden), false, label + ": .collie-top::after must not use " + forbidden);
+  }
+}
+
+for (const [label, js] of [["web/app.js", webJS], ["docs/demo/app.js", demoJS]]) {
+  const noCommentsJS = js.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:\\])\/\/[^\n]*/g, "$1");
+  assert.equal(noCommentsJS.includes("iosStandaloneScreenHeight"), false, label + ": must not inflate #app height with iosStandaloneScreenHeight");
+  assert.equal(/\bscreen\.height\b/.test(noCommentsJS), false, label + ": must not fabricate viewport height from screen.height");
+  assert.equal(noCommentsJS.includes("sc.height"), false, label + ": must not fabricate viewport height from sc.height");
 }
 
 function makeClassList(initial = []) {
@@ -273,7 +303,9 @@ function bootEnv(appSrc, label, initOpts = {}) {
 }
 
 for (const [label, appSrc] of [["web/app.js", webJS], ["docs/demo/app.js", demoJS]]) {
-  // ─── 1. iPhone Standalone PWA (420x912): BOTH innerHeight & visualViewport.height stuck at 556 after keyboard dismiss ───
+  // ─── 1. iPhone Standalone PWA (420x912): BOTH innerHeight & visualViewport.height stay at 571 after dismiss ───
+  // Must strictly track real drawable viewport (571px, NEVER inflate to screen.height=912px),
+  // clear .is-kb-open, run native window.scrollTo(0, 0) reset, and recover to 912px once real viewport recovers.
   {
     const E = bootEnv(appSrc, label, { width: 420, innerHeight: 912, vvHeight: 912, standalone: true, screen: { width: 420, height: 912 } });
     E.T.setView("collie");
@@ -281,46 +313,70 @@ for (const [label, appSrc] of [["web/app.js", webJS], ["docs/demo/app.js", demoJ
 
     E.superInput.focus();
     E.doc.dispatch("focusin", { target: E.superInput });
-    E.ctx.innerHeight = 556;
+    E.ctx.innerHeight = 571;
+    E.fakeVV.height = 571;
+    E.fakeVV.dispatch("resize");
+    E.flushRAF();
+    assert.equal(E.appEl.style.height, "571px", label + ": keyboard open tracks real 571px");
+    assert.equal(E.appEl.classList.contains("is-kb-open"), true, label + ": keyboard open sets .is-kb-open");
+
+    // Keyboard dismisses, WebKit leaves BOTH innerHeight=571 and visualViewport.height=571 stuck.
+    E.scrollToCalls.length = 0;
+    E.superInput.blur();
+    E.doc.dispatch("focusout", { target: E.superInput });
+    E.advanceTimers(400); // 120ms native reset + 380ms blur watchdog
+    E.flushRAF();
+    assert.equal(E.appEl.style.height, "571px", label + ": must NOT fabricate screen.height=912px when real viewport is 571px");
+    assert.equal(E.rootEl.style.getPropertyValue("--vh"), "571px", label + ": :root --vh matches real 571px drawable viewport");
+    assert.equal(E.appEl.classList.contains("is-kb-open"), false, label + ": .is-kb-open cleared after dismiss");
+    assert.equal(E.T.getState().narrowBaseH, 571, label + ": narrowBaseH aligns to real 571px until viewport recovers");
+    assert.equal(E.T.getState().staleVV, false, label + ": matched real viewport does not set staleVVUntilNextFocus");
+    assert.ok(E.scrollToCalls.some(([x, y]) => x === 0 && y === 0), label + ": keyboard dismiss performs lightweight native scrollTo(0, 0) reset");
+
+    // Follow-up ticks while still 571/571 stay safely inside real 571px viewport (composer stays visible & tappable).
+    E.fakeVV.dispatch("resize");
+    E.flushRAF();
+    assert.equal(E.appEl.style.height, "571px", label + ": follow-up tick stays at real 571px");
+
+    // Once WebKit natively restores the real viewport to 912px, #app immediately recovers to 912px.
+    E.ctx.innerHeight = 912;
+    E.fakeVV.height = 912;
+    E.fakeVV.dispatch("resize");
+    E.flushRAF();
+    E.advanceTimers(160);
+    assert.equal(E.appEl.style.height, "912px", label + ": real viewport recovery restores #app to 912px");
+    assert.equal(E.rootEl.style.getPropertyValue("--vh"), "912px", label + ": real viewport recovery restores :root --vh to 912px");
+    assert.equal(E.T.getState().narrowBaseH, 912, label + ": narrowBaseH rises back to 912");
+
+    // Asymmetric case: innerHeight=912 while vv.height stays stuck at 556 -> heals to real innerHeight=912px and re-focus shrinks back to 556px.
+    E.superInput.focus();
+    E.doc.dispatch("focusin", { target: E.superInput });
     E.fakeVV.height = 556;
     E.fakeVV.dispatch("resize");
     E.flushRAF();
-    assert.equal(E.appEl.style.height, "556px", label + ": keyboard open tracks 556px");
-    assert.equal(E.appEl.classList.contains("is-kb-open"), true, label + ": keyboard open sets .is-kb-open");
-
-    // Keyboard dismisses, WebKit leaves BOTH innerHeight=556 and visualViewport.height=556 stuck!
+    assert.equal(E.appEl.style.height, "556px", label + ": asymmetric keyboard open tracks 556px");
     E.superInput.blur();
     E.doc.dispatch("focusout", { target: E.superInput });
-    E.advanceTimers(400); // 380ms blur watchdog
+    E.advanceTimers(400);
     E.flushRAF();
-    assert.equal(E.appEl.style.height, "912px", label + ": stuck innerHeight+vv 556px heals to full 912px (no 40% blank gap)");
-    assert.equal(E.rootEl.style.getPropertyValue("--vh"), "912px", label + ": :root --vh restores to 912px");
-    assert.equal(E.appEl.classList.contains("is-kb-open"), false, label + ": .is-kb-open cleared");
-    assert.equal(E.T.getState().narrowBaseH, 912, label + ": narrowBaseH is NOT clobbered to 556");
-    assert.equal(E.T.getState().staleVV, true, label + ": staleVVUntilNextFocus guards follow-up ticks");
-
-    // Follow-up setVH ticks while WebKit still reports 556/556 must stay at 912px!
-    E.fakeVV.dispatch("resize");
-    E.flushRAF();
-    assert.equal(E.appEl.style.height, "912px", label + ": follow-up tick stays at 912px");
-
-    // Re-focusing #super-input even without a new vv.resize (vv remained 556) re-engages 556px above keyboard.
+    assert.equal(E.appEl.style.height, "912px", label + ": real innerHeight=912 heals stale vv=556 to 912px");
+    assert.equal(E.T.getState().staleVV, true, label + ": stale vv=556 vs real innerHeight=912 sets staleVVUntilNextFocus");
     E.superInput.focus();
     E.doc.dispatch("focusin", { target: E.superInput });
     E.flushRAF();
     assert.equal(E.appEl.style.height, "556px", label + ": re-focus after staleVV re-shrinks #app to 556px");
     assert.equal(E.appEl.classList.contains("is-kb-open"), true, label + ": re-focus re-enables .is-kb-open");
 
-    // Leaving #/collie to mobile Home (#/) while #super-input is still focused must park #v-collie, blur it, and restore 912px!
+    // Leaving #/collie to mobile Home (#/) while #super-input is still focused parks #v-collie, blurs it, and restores real 912px.
     E.ctx.location.hash = "";
     E.T.route();
     E.flushRAF();
     assert.notEqual(E.doc.activeElement, E.superInput, label + ": route leave to mobile Home blurs focused input in parked #v-collie");
-    assert.equal(E.appEl.style.height, "912px", label + ": mobile Home opens at full 912px so .side-scroll never clips 3rd task");
+    assert.equal(E.appEl.style.height, "912px", label + ": mobile Home opens at real full 912px");
     assert.equal(E.appEl.classList.contains("is-kb-open"), false, label + ": mobile Home clears .is-kb-open");
   }
 
-  // ─── 2. iPhone Standalone PWA (420x912): innerHeight stuck at 556 while vv.height recovered to 912 ───
+  // ─── 2. iPhone Standalone PWA (420x912): innerHeight lags at 556 while vv.height recovered to 912 ───
   {
     const E = bootEnv(appSrc, label, { width: 420, innerHeight: 912, vvHeight: 912, standalone: true, screen: { width: 420, height: 912 } });
     E.T.setView("collie");
@@ -333,34 +389,38 @@ for (const [label, appSrc] of [["web/app.js", webJS], ["docs/demo/app.js", demoJ
 
     E.superInput.blur();
     E.doc.dispatch("focusout", { target: E.superInput });
-    E.fakeVV.height = 912; // vv recovered, innerHeight still stuck at 556
+    E.fakeVV.height = 912; // vv recovered, innerHeight still lagging at 556
     E.fakeVV.dispatch("resize");
     E.flushRAF();
-    assert.equal(E.appEl.style.height, "912px", label + ": recovered vv=912 overrides stuck innerHeight=556");
+    assert.equal(E.appEl.style.height, "912px", label + ": recovered vv=912 overrides lagging innerHeight=556");
 
-    // 380ms & 750ms watchdogs must NOT shrink #app back down to stuck innerHeight=556!
+    // 380ms & 750ms watchdogs must NOT shrink #app back down to lagging innerHeight=556!
     E.advanceTimers(800);
     E.flushRAF();
     assert.equal(E.appEl.style.height, "912px", label + ": watchdogs keep 912px when innerHeight lags behind vv=912");
     assert.equal(E.T.getState().narrowBaseH, 912, label + ": narrowBaseH stays 912 when innerHeight lags");
   }
 
-  // ─── 3. iPhone Standalone PWA (420x912): cold boot / reload while WebKit already reports stuck 556/556 unfocused ───
+  // ─── 3. iPhone Standalone PWA (420x912): cold boot never inflates #app via screen.height ───
   {
-    const E = bootEnv(appSrc, label, { width: 420, innerHeight: 556, vvHeight: 556, standalone: true, screen: { width: 420, height: 912 } });
-    assert.equal(E.appEl.style.height, "912px", label + ": cold boot with stuck 556/556 immediately claims full 912px");
-    assert.equal(E.rootEl.style.getPropertyValue("--vh"), "912px", label + ": cold boot sets :root --vh to 912px");
+    const E = bootEnv(appSrc, label, { width: 420, innerHeight: 571, vvHeight: 571, standalone: true, screen: { width: 420, height: 912 } });
+    assert.equal(E.appEl.style.height, "571px", label + ": cold boot with real 571/571 stays at 571px (no screen.height inflation)");
+    assert.equal(E.rootEl.style.getPropertyValue("--vh"), "571px", label + ": cold boot sets :root --vh to real 571px");
     assert.equal(E.appEl.classList.contains("is-kb-open"), false, label + ": cold boot does not get stuck in .is-kb-open");
+
+    // Cold boot with real innerHeight=912 and stale vv=556 still heals to real 912px.
+    const E2 = bootEnv(appSrc, label, { width: 420, innerHeight: 912, vvHeight: 556, standalone: true, screen: { width: 420, height: 912 } });
+    assert.equal(E2.appEl.style.height, "912px", label + ": cold boot with real innerHeight=912 and stale vv=556 heals to 912px");
+    assert.equal(E2.appEl.classList.contains("is-kb-open"), false, label + ": cold boot asymmetric heal clears .is-kb-open");
   }
 
-  // ─── 4. Non-standalone iPhone Safari (420x810): stuck 470 heals to 810, while 64px URL bar shift tracks 746 ───
+  // ─── 4. Non-standalone iPhone Safari (420x810): asymmetric vv heal, 64px URL bar shift, and touchend recovery ───
   {
     const E = bootEnv(appSrc, label, { width: 420, innerHeight: 810, vvHeight: 810, standalone: false, screen: { width: 420, height: 912 } });
     E.T.setView("collie");
     E.superInput.focus();
     E.doc.dispatch("focusin", { target: E.superInput });
-    E.ctx.innerHeight = 470;
-    E.fakeVV.height = 470;
+    E.fakeVV.height = 470; // Safari vv-only shrink while layout innerHeight stays 810
     E.fakeVV.dispatch("resize");
     E.flushRAF();
     assert.equal(E.appEl.style.height, "470px");
@@ -369,7 +429,7 @@ for (const [label, appSrc] of [["web/app.js", webJS], ["docs/demo/app.js", demoJ
     E.doc.dispatch("focusout", { target: E.superInput });
     E.advanceTimers(400);
     E.flushRAF();
-    assert.equal(E.appEl.style.height, "810px", label + ": non-standalone iPhone Safari heals stuck 470/470 back to 810px");
+    assert.equal(E.appEl.style.height, "810px", label + ": non-standalone iPhone Safari heals stuck vv=470 back to real innerHeight=810px");
     assert.equal(E.T.getState().narrowBaseH, 810, label + ": non-standalone iPhone preserves narrowBaseH=810");
 
     // Genuine 64px Safari address bar expansion (810 -> 746, <= 100px) updates smoothly.
@@ -379,14 +439,14 @@ for (const [label, appSrc] of [["web/app.js", webJS], ["docs/demo/app.js", demoJ
     E.flushRAF();
     assert.equal(E.appEl.style.height, "746px", label + ": 64px Safari toolbar shrink tracks 746px");
 
-    // Unfocused stuck full keyboard without focusout heals on touchend once no blur timer is pending.
+    // Silent viewport recovery (innerHeight restored to 810 without resize event) heals on touchend.
     E.ctx.innerHeight = 810; E.fakeVV.height = 810; E.fakeVV.dispatch("resize"); E.flushRAF();
     E.superInput.focus(); E.doc.dispatch("focusin", { target: E.superInput });
-    E.ctx.innerHeight = 470; E.fakeVV.height = 470; E.fakeVV.dispatch("resize"); E.flushRAF();
+    E.fakeVV.height = 470; E.fakeVV.dispatch("resize"); E.flushRAF();
     E.doc.activeElement = E.bodyEl; // silent focus loss without focusout
     E.doc.dispatch("touchend", {});
     E.flushRAF();
-    assert.equal(E.appEl.style.height, "810px", label + ": touchend heals silent unfocused stuck 470/470 to 810px");
+    assert.equal(E.appEl.style.height, "810px", label + ": touchend heals silent unfocused stuck vv=470 back to real innerHeight=810px");
   }
 
   // ─── 5. Mobile Home 3 running tasks: #nav-collie-sub, #live-count, and #live-list stay 100% consistent ───

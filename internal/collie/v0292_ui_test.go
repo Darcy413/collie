@@ -407,7 +407,7 @@ assert.ok(htmlSrc.includes('id="fv-mode-seg"') && htmlSrc.includes('id="rv-mode-
 assert.ok(htmlSrc.includes('id="fv-sandbox-tag"') && htmlSrc.includes('id="fv-widen"'), "file drawer must provide HTML sandbox badge and widen toggle");
 
 assert.ok(cssSrc.includes("--head-h: 60px"), "CSS must unify --head-h to 60px for 0px top-bar alignment");
-assert.ok(!cssSrc.includes(".collie-top::after") && cssSrc.includes("container-type: inline-size"), "seamless top bar must omit bottom hairline/veil and use container query");
+assert.ok(cssSrc.includes(".collie-top::after") && cssSrc.includes("height: 10px;") && !cssSrc.includes(".collie-top.is-scrolled") && cssSrc.includes("container-type: inline-size"), "top bar must keep subtle 10px bottom fade without hairline and use container query");
 assert.ok(cssSrc.includes("@container collie-top"), "CSS must adapt #crew capsules via @container collie-top");
 assert.ok(cssSrc.includes(".dispatch-pill.is-override"), "CSS must keep default dispatch pill borderless ghost and add capsule only on .is-override");
 assert.ok(cssSrc.includes(".notepane") && cssSrc.includes("@media (min-width: 1281px)"), "CSS must implement floating white-paper notebook with 1281px wide breakpoint");

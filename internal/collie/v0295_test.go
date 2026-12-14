@@ -299,7 +299,7 @@ const thTabHtml = htmlSrc.match(/<button[^>]*id="np-tab-threads"[\s\S]*?<\/butto
 assert.ok(notesBtnHtml.includes("小本本") && !notesBtnHtml.includes("<svg") && notesBtnHtml.includes('id="open-notes-dot"'), "notebook trigger must be plain-text 小本本 button with subtle pending dot and no SVG icon");
 assert.ok(thTabHtml.includes("话题") && !thTabHtml.includes("<svg") && thTabHtml.includes('id="collie-threads-dot"'), "in-card 话题 tab must expose subtle pending dot without trailing number badge");
 assert.ok(!htmlSrc.includes('id="td-back"'), "thread focus drawer header must omit redundant ← 话题线 back button");
-assert.ok(!cssSrc.includes(".collie-top::after") && !cssSrc.includes(".collie-top.is-scrolled"), ".collie-top must stay seamless without bottom hairline or fog veil");
+assert.ok(cssSrc.includes(".collie-top::after") && cssSrc.includes("height: 10px;") && !cssSrc.includes(".collie-top.is-scrolled"), ".collie-top must use subtle 10px bottom fade without bottom hairline");
 assert.ok(!appSrc.includes("+ 添加好友边牧"), "integrations top status row must not render redundant + 添加好友边牧 CTA button");
 assert.ok(cssSrc.includes("--notes-reserve: calc(var(--notes-w) + var(--notes-gap))"), "wide desktop must preserve v0.2.94 left-biased --notes-reserve layout");
 assert.ok(cssSrc.includes(".notepane.is-hidden") && cssSrc.includes("transform-origin: right top") && cssSrc.includes("translate3d(10px, 0, 0) scale(.988)"), "desktop notebook open/close must use silky compositor transform+opacity");

@@ -26,8 +26,8 @@ assert.ok(
 );
 assert.ok(cssSrc.includes(".working-row { padding: 0 16px 18px; }"), "mobile working-row must match mobile .thread 16px side padding");
 
-// 1b) Top bar has neither 22px fog veil nor 1px scrolled bottom hairline (seamless header into chat stream)
-assert.ok(!cssSrc.includes(".collie-top::after"), ".collie-top::after must be removed so header stays seamless when static or scrolled");
+// 1b) Top bar keeps a subtle 10px pointer-events:none bottom fade without 1px scrolled hairline or heavy shadow/backdrop-filter
+assert.ok(cssSrc.includes(".collie-top::after") && cssSrc.includes("height: 10px;"), ".collie-top::after must provide a lightweight 10px bottom fade");
 assert.ok(!cssSrc.includes(".collie-top.is-scrolled"), ".collie-top.is-scrolled hairline must be removed");
 
 // 1c) Deprecated #crew top strip removed cleanly from HTML/CSS/JS while preserving .td-workers and .mem-crew
