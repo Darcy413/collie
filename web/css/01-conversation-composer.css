@@ -479,6 +479,112 @@
 @media (pointer: coarse) {
   #v-collie :is(a.re[href], button.re)::after { content: ""; position: absolute; inset: -4px -2px; }
 }
+/* Structured external reply quote strip (reuses .re above user bubbles) */
+#v-collie .re.is-ext-quote {
+  display: flex; align-items: flex-start; gap: 6px;
+  height: auto; min-block-size: 24px;
+  padding: 5px 10px 5px 9px;
+  border-radius: 2px 7px 7px 2px;
+  border-left: 2px solid color-mix(in srgb, var(--fg-3) 38%, var(--line-2));
+  background: color-mix(in srgb, var(--fg) 4.2%, transparent);
+  color: color-mix(in srgb, var(--fg-2) 78%, var(--fg-3));
+  font-size: 12px; line-height: 1.48;
+  white-space: normal; text-align: left;
+  interpolate-size: allow-keywords;
+  transition: background-color .14s ease, border-color .14s ease, color .14s ease;
+}
+#v-collie .mine > .re.is-ext-quote {
+  align-self: flex-end;
+  max-width: min(82%, 440px);
+  margin: 0 2px 6px;
+  padding: 5px 9px 5px 10px;
+  border-left: 0;
+  border-right: 2px solid color-mix(in srgb, var(--fg-3) 38%, var(--line-2));
+  border-radius: 7px 2px 2px 7px;
+}
+#v-collie .mine > .re.is-ext-quote.is-expanded {
+  max-width: min(84%, 520px);
+}
+#v-collie .re.is-ext-quote.is-expandable {
+  cursor: pointer; touch-action: manipulation;
+}
+#v-collie .re.is-ext-quote.is-expandable:is(:hover, :focus-visible) {
+  background: color-mix(in srgb, var(--fg) 6.8%, transparent);
+  color: var(--fg-2);
+  border-left-color: var(--fg-3);
+}
+#v-collie .mine > .re.is-ext-quote.is-expandable:is(:hover, :focus-visible) {
+  border-left-color: transparent;
+  border-right-color: var(--fg-3);
+}
+#v-collie .re.is-ext-quote.is-expanded {
+  background: color-mix(in srgb, var(--fg) 5.5%, transparent);
+  color: var(--fg-2);
+}
+#v-collie .re.is-ext-quote .re-ext-main {
+  flex: 1 1 auto; min-width: 0;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+  overflow: hidden; overflow-wrap: anywhere; word-break: break-word;
+  white-space: normal;
+}
+#v-collie .re.is-ext-quote .re-who {
+  display: inline; flex: none; max-width: none; overflow: visible; text-overflow: clip;
+  color: var(--fg-2); font-weight: 500;
+}
+#v-collie .re.is-ext-quote .re-ext-sep { display: inline; color: var(--fg-3); }
+#v-collie .re.is-ext-quote .re-ext-txt { display: inline; }
+#v-collie .re.is-ext-quote.is-expanded .re-ext-main {
+  display: block; -webkit-line-clamp: unset; overflow: visible;
+}
+#v-collie .re.is-ext-quote.is-expanded .re-who {
+  display: block; margin-bottom: 3px; color: var(--fg-2);
+}
+#v-collie .re.is-ext-quote.is-expanded .re-ext-sep { display: none; }
+#v-collie .re.is-ext-quote.is-expanded .re-ext-txt {
+  display: block; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word;
+  color: var(--fg-2);
+}
+.re-ext-chev {
+  flex: none; display: inline-flex; align-items: center; justify-content: center;
+  width: 14px; height: 18px; color: var(--fg-3); opacity: .72;
+  transition: color .14s ease, opacity .14s ease;
+}
+.re-ext-chev svg {
+  width: 12px; height: 12px; flex: none; fill: none; stroke: currentColor;
+  stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round;
+}
+.re.is-ext-quote.is-expandable:is(:hover, :focus-visible, .is-expanded) .re-ext-chev {
+  opacity: 1; color: var(--fg-2);
+}
+.re.is-ext-quote.is-expanded .re-ext-chev svg { transform: rotate(180deg); }
+@keyframes ext-quote-reveal {
+  from { opacity: .76; transform: translateY(-2px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes ext-quote-collapse {
+  from { opacity: .84; }
+  to { opacity: 1; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .re-ext-chev svg { transition: transform .18s var(--ease-out-expo, cubic-bezier(.22, 1, .36, 1)); }
+  .re.is-ext-quote.is-just-expanded .re-ext-main { animation: ext-quote-reveal 180ms var(--ease-out-expo, cubic-bezier(.22, 1, .36, 1)) both; }
+  .re.is-ext-quote.is-just-collapsed .re-ext-main { animation: ext-quote-collapse 140ms ease-out both; }
+}
+@media (max-width: 760px) {
+  #v-collie .re.is-ext-quote { height: auto; line-height: 1.48; margin-bottom: 6px; }
+  #v-collie .mine > .re.is-ext-quote,
+  #v-collie .mine > .re.is-ext-quote.is-expanded { max-width: 82%; }
+}
+@media (pointer: coarse) {
+  #v-collie button.re.is-ext-quote { min-block-size: 32px; }
+  #v-collie button.re.is-ext-quote::after { content: none; }
+}
+#v-collie .msg.user.is-quote-only {
+  padding: 5px 11px; border-radius: 12px;
+  background: var(--bg-2); color: var(--fg-3);
+  font-size: 12.5px; line-height: 1.4;
+  box-shadow: inset 0 0 0 1px var(--line);
+}
 .msg-acts { display: flex; align-items: center; gap: 6px; height: 28px; margin: 0 0 -28px -6px; color: var(--fg-3); position: relative;
   opacity: 0; visibility: hidden; pointer-events: none; }
 #v-collie .say .msg-acts {

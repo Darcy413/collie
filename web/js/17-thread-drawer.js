@@ -1316,7 +1316,7 @@
         const tdMsSig = msgStateSlotSig(resolveEntryMicroState(m, tdMsgCtx));
         const tdWkSig = m.role === "collie" ? (tdWorkersSigByMsgKey.get(k) || "") : "";
         const tdGrSig = m.role === "collie" ? entryGroundingSig(m) : "";
-        return [k, m.id || "", m.role, m.text, m.source_label || "", m.source_url || "", m.source_handoff ? 1 : 0, m.no_copy_open ? 1 : 0, m.approval_action || "", coTarget ? `${coTarget.url}:${coTarget.handoff ? 1 : 0}:${coUsed ? 1 : 0}:${hasCoCheck ? 1 : 0}` : "", m.re?.entry || "", m.re?.excerpt ? `1:${m.re?.text || ""}` : "", m.at || "", hasPendingOpts ? 1 : 0, picked ? `${picked.sending ? 1 : 0}:${picked.state || "picked"}:${picked.text}` : "", srvPick, m.id && m.id === openInlineDecisionId ? 1 : 0, filesSig, m.role === "collie" && m.id ? effectiveClaps(m.id, m) : 0, tdMsSig, tdWkSig, tdGrSig];
+        return [k, m.id || "", m.role, m.text, m.source_label || "", m.source_url || "", m.source_handoff ? 1 : 0, m.no_copy_open ? 1 : 0, m.approval_action || "", coTarget ? `${coTarget.url}:${coTarget.handoff ? 1 : 0}:${coUsed ? 1 : 0}:${hasCoCheck ? 1 : 0}` : "", m.re?.entry || "", m.re?.excerpt ? `1:${m.re?.text || ""}` : (m.role === "user" && isStructuredExternalQuote(m.re) ? `ext:${m.re?.who || ""}:${m.re?.text || ""}` : ""), m.at || "", hasPendingOpts ? 1 : 0, picked ? `${picked.sending ? 1 : 0}:${picked.state || "picked"}:${picked.text}` : "", srvPick, m.id && m.id === openInlineDecisionId ? 1 : 0, filesSig, m.role === "collie" && m.id ? effectiveClaps(m.id, m) : 0, tdMsSig, tdWkSig, tdGrSig];
       }),
     ]);
     if (sig !== tdLastSig || opts.force) {
@@ -1359,7 +1359,8 @@
         const who = threadWhoLabel(m);
         const isWorkerReport = !!info.workerReportOf?.has(k);
         const hasExcerptQuote = !!(m.re && m.re.excerpt && m.re.text);
-        const hasRootQuote = !!(isRoot || isWorkerReport || hasExcerptQuote) && !!(m.re && m.re.text);
+        const hasExternalQuote = !!(m.role === "user" && isStructuredExternalQuote(m.re));
+        const hasRootQuote = !!(isRoot || isWorkerReport || hasExcerptQuote || hasExternalQuote) && !!(m.re && m.re.text);
         const entryIdx = idxByKey.get(k) ?? -1;
         const hasOpts = Array.isArray(m.options) && m.options.some((o) => typeof o === "string" && o.trim());
         const hasPendingOpts = m.role === "collie" && !!m.id && (hasOpts || !!m.check) && entryIdx >= 0 && entryPendingNow(allEntries, entryIdx, m.id, pendIds, hasOpts);
@@ -1433,21 +1434,23 @@
               ? `<button type="button" class="td-branch-ref" data-jump-drawer="${esc(entryKey(parent))}" title="${esc(tx("drawer.threadBranchJumpTitle", "跳到分支来源消息"))}">` +
           `<span>${esc(tx("drawer.threadBranchRef", "↳ 回复 {at}{who}「{snip}」", { at: +new Date(parent.at) ? sepTime(+new Date(parent.at)) + " " : "", who: threadWhoLabel(parent), snip: threadSnippet(threadCleanText(parent), 24) }))}</span></button>`
               : "";
-            const rootQuoteFmt = hasRootQuote
+            const rootQuoteFmt = hasRootQuote && !hasExternalQuote
               ? (hasExcerptQuote
                 ? { plain: formatExcerptQuotes(cleanSelectionQuoteText(m.re.text || "")), html: esc(formatExcerptQuotes(cleanSelectionQuoteText(m.re.text || ""))) }
                 : formatQuoteSnippet(m.re.text || "", m.re.entry ? (info.byId.get(m.re.entry) || null) : null))
               : null;
-            const rootQuoteInner = hasRootQuote
+            const rootQuoteInner = hasRootQuote && !hasExternalQuote
               ? `<span class="re-who">${esc(m.re.who || "")}</span><span class="re-snip">${rootQuoteFmt.html}</span>`
               : "";
             const rootQuoteHtml = !hasRootQuote
               ? ""
-              : (hasExcerptQuote && m.re.entry
-                ? (info.byId.has(m.re.entry)
-                  ? `<button type="button" class="re is-excerpt" data-jump-drawer="${esc(m.re.entry)}" title="${esc(rootQuoteFmt.plain || m.re.text || "")}">${rootQuoteInner}</button>`
-                  : `<a class="re is-excerpt" href="#" data-goto="${esc(m.re.entry)}" title="${esc(rootQuoteFmt.plain || m.re.text || "")}">${rootQuoteInner}</a>`)
-                : `<div class="re${hasExcerptQuote ? " is-excerpt" : ""}" title="${esc(rootQuoteFmt.plain || m.re.text || "")}">${rootQuoteInner}</div>`);
+              : hasExternalQuote
+                ? renderExternalQuoteHtml(m.re, k ? `td:${k}` : "")
+                : (hasExcerptQuote && m.re.entry
+                  ? (info.byId.has(m.re.entry)
+                    ? `<button type="button" class="re is-excerpt" data-jump-drawer="${esc(m.re.entry)}" title="${esc(rootQuoteFmt.plain || m.re.text || "")}">${rootQuoteInner}</button>`
+                    : `<a class="re is-excerpt" href="#" data-goto="${esc(m.re.entry)}" title="${esc(rootQuoteFmt.plain || m.re.text || "")}">${rootQuoteInner}</a>`)
+                  : `<div class="re${hasExcerptQuote ? " is-excerpt" : ""}" title="${esc(rootQuoteFmt.plain || m.re.text || "")}">${rootQuoteInner}</div>`);
             const artifactsHtml = renderEntryArtifacts(m);
             const srcBadgeHtml = renderSourceBadgeHtml(m, "td-src-badge");
             const attachedWorkersHtml = m.role === "collie" ? renderAttachedWorkersHtml(attachedWorkers) : "";
@@ -1457,8 +1460,9 @@
             const tdAckCls = tdUserMs?.kind === "silent_ack" ? " has-silent-ack" : "";
             const tdReactCls = tdUserMs && (tdUserMs.kind === "reaction" || (tdUserMs.kind === "silent_ack" && Array.isArray(tdUserMs.reactions) && tdUserMs.reactions.some((r) => !r.implicitSilentAck))) ? " has-reaction" : "";
             const tdMsCls = tdUserMs && tdUserMs.kind !== "silent_ack" && tdUserMs.kind !== "reaction" ? " has-msg-state" : "";
+            const tdUserBody = m.role === "user" ? userText(m.text) : "";
             const bodyHtml = m.role === "user"
-              ? `<div class="td-text td-user-text">${rootQuoteHtml}${userText(m.text)}</div>`
+              ? `<div class="td-text td-user-text">${rootQuoteHtml}${tdUserBody || (hasExternalQuote ? `<span class="td-quote-only">${esc(tx("quote.onlyPlaceholder", "引用了以上消息"))}</span>` : "")}</div>`
               : `<div class="td-text msg assistant">${rootQuoteHtml}${renderCollieBody(m.text, m.files, m.tone === "peer-note")}${artifactsHtml}${attachedWorkersHtml}${optsHtml}</div>`;
             return `<article class="td-node${isBranch ? " is-branch" : ""}${tdAckCls}${tdReactCls}${tdMsCls}" data-td-id="${esc(k)}" data-entry-id="${esc(m.id || "")}">
           ${branchBreakHtml}

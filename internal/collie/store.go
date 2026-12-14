@@ -49,6 +49,8 @@ const (
 	triggerMetaSubject    = "subject"
 	triggerMetaChannelTag = "channel_tag"
 	triggerMetaWorkerID   = "worker_id"
+	triggerMetaQuoteWho   = "quote_who"
+	triggerMetaQuoteText  = "quote_text"
 )
 
 type Thread struct {
@@ -600,7 +602,115 @@ type Quote struct {
 	SourceHandoff bool   `json:"source_handoff,omitempty"` // copied app-handoff hint from the quoted entry
 }
 
-const quoteExcerptMaxRunes = 300
+// ExternalQuoteInput carries a structured external reply-quote attached to an
+// inbound chat-bridge message. It is persisted in Entry.Re with Entry == ""
+// and Excerpt == false (no schema migration required).
+type ExternalQuoteInput struct {
+	Who  string `json:"who"`
+	Text string `json:"text"`
+}
+
+const (
+	quoteExcerptMaxRunes     = 300
+	externalQuoteMaxRunes    = 4000
+	externalQuoteWhoMaxRunes = 80
+)
+
+// cleanExternalQuoteWho normalizes the optional author label of an external
+// quote: repairs invalid UTF-8, collapses whitespace into one line, strips
+// control characters, and caps length at externalQuoteWhoMaxRunes runes.
+func cleanExternalQuoteWho(s string) string {
+	if s == "" {
+		return ""
+	}
+	s = strings.ToValidUTF8(s, "\ufffd")
+	s = strings.Map(func(r rune) rune {
+		if r == '\r' || r == '\n' || r == '\t' {
+			return ' '
+		}
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, s)
+	s = strings.Join(strings.Fields(s), " ")
+	if s == "" {
+		return ""
+	}
+	if len(s) <= externalQuoteWhoMaxRunes || utf8.RuneCountInString(s) <= externalQuoteWhoMaxRunes {
+		return s
+	}
+	limit := externalQuoteWhoMaxRunes - 1
+	n := 0
+	for i := range s {
+		if n == limit {
+			return strings.TrimRightFunc(s[:i], unicode.IsSpace) + "…"
+		}
+		n++
+	}
+	return s
+}
+
+// cleanExternalQuoteText normalizes the body of a structured external quote:
+// repairs invalid UTF-8, normalizes line endings, preserves newlines and tabs
+// while stripping unsafe control characters, trims outer whitespace, and caps
+// length on a rune boundary at externalQuoteMaxRunes runes.
+func cleanExternalQuoteText(s string) string {
+	if s == "" {
+		return ""
+	}
+	s = strings.ToValidUTF8(s, "\ufffd")
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	s = strings.ReplaceAll(s, "\r", "\n")
+	s = strings.Map(func(r rune) rune {
+		if r == '\n' || r == '\t' {
+			return r
+		}
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, s)
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	if len(s) <= externalQuoteMaxRunes || utf8.RuneCountInString(s) <= externalQuoteMaxRunes {
+		return s
+	}
+	limit := externalQuoteMaxRunes - 1
+	n := 0
+	for i := range s {
+		if n == limit {
+			return strings.TrimRightFunc(s[:i], unicode.IsSpace) + "…"
+		}
+		n++
+	}
+	return s
+}
+
+// cleanExternalQuote converts an ExternalQuoteInput into a persisted Quote
+// (Entry == "", Excerpt == false), returning nil when the quote text is empty.
+func cleanExternalQuote(in *ExternalQuoteInput) *Quote {
+	if in == nil {
+		return nil
+	}
+	text := cleanExternalQuoteText(in.Text)
+	if text == "" {
+		return nil
+	}
+	return &Quote{
+		Who:  cleanExternalQuoteWho(in.Who),
+		Text: text,
+	}
+}
+
+// isExternalStructuredQuote reports whether q is an inbound structured quote
+// from an external chat bridge (stored in Entry.Re without a local entry or
+// worker target).
+func isExternalStructuredQuote(q *Quote) bool {
+	return q != nil && q.Entry == "" && q.Worker == "" && !q.Excerpt && strings.TrimSpace(q.Text) != ""
+}
 
 // cleanQuoteExcerpt normalizes an optional user-selected quote excerpt: repairs
 // invalid UTF-8, replaces line breaks and tabs with spaces, strips remaining

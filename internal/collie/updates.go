@@ -866,6 +866,7 @@ func (s *Server) getVersion(w http.ResponseWriter, r *http.Request) {
 		resp["check_status"] = checkStatus
 	}
 	if s.sup != nil && !s.node {
+		resp["capabilities"] = []string{"external_quote"}
 		resp["auto_update"] = s.sup.autoUpdateEnabled()
 		if pu := s.sup.pendingUpdateView(); pu != nil {
 			resp["pending_update"] = pu

@@ -668,7 +668,7 @@ func (sp *Super) quoteLocked(id string) *Quote {
 			return &Quote{
 				Entry:         e.ID,
 				Who:           "你",
-				Text:          humanText(e.Text),
+				Text:          userEntryQuotePreview(e),
 				SourceLabel:   sm.Label,
 				SourceURL:     sm.URL,
 				SourceHandoff: sm.Handoff,
@@ -1164,7 +1164,7 @@ func (sp *Super) autoExternalSourceQuoteLocked(now time.Time, replyTopic string)
 	return &Quote{
 		Entry:         latestUser.ID,
 		Who:           "你",
-		Text:          humanText(latestUser.Text),
+		Text:          userEntryQuotePreview(latestUser),
 		SourceLabel:   sm.Label,
 		SourceURL:     sm.URL,
 		SourceHandoff: sm.Handoff,
@@ -1185,12 +1185,94 @@ func clipQuoteRunes(s string, maxRunes int) string {
 	return clipRunesPreserveLines(strings.TrimSpace(s), maxRunes)
 }
 
+func userEntryQuotePreview(e *Entry) string {
+	if e == nil {
+		return ""
+	}
+	if s := humanText(e.Text); s != "" {
+		return s
+	}
+	if isExternalStructuredQuote(e.Re) {
+		body := clip(oneLine(e.Re.Text), 120)
+		if who := cleanExternalQuoteWho(e.Re.Who); who != "" && body != "" {
+			return who + "：" + body
+		}
+		return body
+	}
+	return ""
+}
+
+// formatExternalQuoteBlock renders an external chat-bridge quote as a clearly
+// bounded block for the Router so full author attribution and multi-line quote
+// content arrive intact without colliding with SourceContext ("Quoted context:").
+func formatExternalQuoteBlock(who, text string) string {
+	qText := cleanExternalQuoteText(text)
+	if qText == "" {
+		return ""
+	}
+	qWho := cleanExternalQuoteWho(who)
+	if qWho != "" {
+		return "[Quoted message from " + qWho + "]\n" + qText + "\n[/Quoted message]"
+	}
+	return "[Quoted message]\n" + qText + "\n[/Quoted message]"
+}
+
+func setTriggerExternalQuote(t *Trigger, q *Quote) {
+	if t == nil || !isExternalStructuredQuote(q) {
+		return
+	}
+	qText := cleanExternalQuoteText(q.Text)
+	if qText == "" {
+		return
+	}
+	if t.Meta == nil {
+		t.Meta = map[string]string{}
+	}
+	t.Meta[triggerMetaQuoteText] = qText
+	if qWho := cleanExternalQuoteWho(q.Who); qWho != "" {
+		t.Meta[triggerMetaQuoteWho] = qWho
+	}
+}
+
+func copyTriggerExternalQuote(dst, src *Trigger) bool {
+	if dst == nil || src == nil || len(src.Meta) == 0 {
+		return false
+	}
+	qText := cleanExternalQuoteText(src.Meta[triggerMetaQuoteText])
+	if qText == "" {
+		return false
+	}
+	if dst.Meta == nil {
+		dst.Meta = map[string]string{}
+	}
+	dst.Meta[triggerMetaQuoteText] = qText
+	if qWho := cleanExternalQuoteWho(src.Meta[triggerMetaQuoteWho]); qWho != "" {
+		dst.Meta[triggerMetaQuoteWho] = qWho
+	}
+	return true
+}
+
+func hasTriggerExternalQuote(t *Trigger) bool {
+	return t != nil && len(t.Meta) > 0 && cleanExternalQuoteText(t.Meta[triggerMetaQuoteText]) != ""
+}
+
+func formatTriggerExternalQuote(t *Trigger) string {
+	if t == nil || len(t.Meta) == 0 {
+		return ""
+	}
+	return formatExternalQuoteBlock(t.Meta[triggerMetaQuoteWho], t.Meta[triggerMetaQuoteText])
+}
+
 // formatReplyQuoteContext builds the bracketed reply context header prepended to
 // a human chat trigger sent to the Router, distinguishing user-selected excerpts
-// from whole-message replies while preserving legacy formatting verbatim.
+// and structured external quotes from whole-message replies while preserving
+// legacy formatting verbatim.
 func formatReplyQuoteContext(re *Quote) string {
 	if re == nil {
 		return ""
+	}
+	if isExternalStructuredQuote(re) {
+		return formatExternalQuoteBlock(re.Who, re.Text)
 	}
 	if re.Excerpt {
 		excerpt := cleanQuoteExcerpt(re.Text)
@@ -1281,7 +1363,7 @@ func (sp *Super) sayQuoteLocked(id string) *Quote {
 		return &Quote{
 			Entry:         e.ID,
 			Who:           "你",
-			Text:          humanText(e.Text),
+			Text:          userEntryQuotePreview(e),
 			SourceLabel:   sm.Label,
 			SourceURL:     sm.URL,
 			SourceHandoff: sm.Handoff,

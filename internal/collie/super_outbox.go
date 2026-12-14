@@ -1274,7 +1274,12 @@ func (sp *Super) show(id string, includeApprovalToken bool) (string, bool) {
 		if sc := cleanSourceContext(t.SourceContext); sc != "" {
 			fmt.Fprintf(&b, "\nQuoted context:\n%s\n", sc)
 		}
-		fmt.Fprintf(&b, "\n%s\n", t.Text)
+		if qBlock := formatTriggerExternalQuote(t); qBlock != "" {
+			fmt.Fprintf(&b, "\n%s\n", qBlock)
+		}
+		if strings.TrimSpace(t.Text) != "" || !hasTriggerExternalQuote(t) {
+			fmt.Fprintf(&b, "\n%s\n", t.Text)
+		}
 		return b.String()
 	}
 	// Check in-memory triggers first; for valid entry IDs ("e<digits>"), look up
@@ -1326,7 +1331,15 @@ func (sp *Super) show(id string, includeApprovalToken bool) (string, bool) {
 				fmt.Fprintf(&b, "workers: %s\n", strings.Join(workers, ", "))
 			}
 			if e.Re != nil && (e.Re.Entry != "" || e.Re.Text != "") {
-				fmt.Fprintf(&b, "in_reply_to: %s (%s): %s\n", e.Re.Entry, e.Re.Who, oneLine(e.Re.Text))
+				if e.Role == "user" && isExternalStructuredQuote(e.Re) {
+					if who := cleanExternalQuoteWho(e.Re.Who); who != "" {
+						fmt.Fprintf(&b, "quoted_message (%s):\n%s\n", who, e.Re.Text)
+					} else {
+						fmt.Fprintf(&b, "quoted_message:\n%s\n", e.Re.Text)
+					}
+				} else {
+					fmt.Fprintf(&b, "in_reply_to: %s (%s): %s\n", e.Re.Entry, e.Re.Who, oneLine(e.Re.Text))
+				}
 			}
 			if len(e.Files) > 0 {
 				fmt.Fprintf(&b, "files: %s\n", strings.Join(e.Files, ", "))
@@ -1355,7 +1368,11 @@ func (sp *Super) show(id string, includeApprovalToken bool) (string, bool) {
 		}
 		for _, tid := range ids {
 			if t := sp.findTriggerLocked(tid); t != nil {
-				fmt.Fprintf(&b, "  #%s %s %s: %s\n", t.ID, t.At.Format("01-02 15:04"), t.Source, clip(firstLine(t.Text), 90))
+				line := firstLine(t.Text)
+				if line == "" && len(t.Meta) > 0 {
+					line = firstLine(t.Meta[triggerMetaQuoteText])
+				}
+				fmt.Fprintf(&b, "  #%s %s %s: %s\n", t.ID, t.At.Format("01-02 15:04"), t.Source, clip(line, 90))
 			}
 		}
 		sp.mu.Unlock()

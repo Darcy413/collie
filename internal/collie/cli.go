@@ -644,12 +644,14 @@ func parseSay(args []string, in io.Reader, tty bool) (map[string]any, error) {
 	sourceRootID := fs.String("source-root-id", "", "optional external thread root message ID")
 	sourceThreadID := fs.String("source-thread-id", "", "optional external thread/topic ID")
 	sourceOpenID := fs.String("source-open-id", "", "optional sender open_id for outbound mention targeting")
+	quoteWho := fs.String("quote-who", "", "optional author label of a structured external quoted message")
+	quoteText := fs.String("quote-text", "", "optional text of a structured external quoted message")
 	reordered := reorderKnownFlagsFirst(args,
 		map[string]bool{
 			"source-label": true, "source-url": true, "source-context": true,
 			"source-channel": true, "source-chat-id": true, "source-chat-type": true,
 			"source-message-id": true, "source-root-id": true, "source-thread-id": true,
-			"source-open-id": true,
+			"source-open-id": true, "quote-who": true, "quote-text": true,
 		},
 		map[string]bool{"source-handoff": true, "h": true, "help": true},
 	)
@@ -664,10 +666,18 @@ func parseSay(args []string, in io.Reader, tty bool) (map[string]any, error) {
 		}
 		t = string(b)
 	}
-	if strings.TrimSpace(t) == "" {
+	extQ := cleanExternalQuote(&ExternalQuoteInput{Who: *quoteWho, Text: *quoteText})
+	if strings.TrimSpace(t) == "" && extQ == nil {
 		return nil, fmt.Errorf("text is required")
 	}
 	body := map[string]any{"text": t}
+	if extQ != nil {
+		qObj := map[string]any{"text": extQ.Text}
+		if extQ.Who != "" {
+			qObj["who"] = extQ.Who
+		}
+		body["quote"] = qObj
+	}
 	if sl := cleanSourceLabel(*sourceLabel); sl != "" {
 		body["source_label"] = sl
 	}

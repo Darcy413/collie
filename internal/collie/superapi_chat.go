@@ -12,30 +12,31 @@ import (
 // `POST /api/super/reply`).
 
 type superSayRequest struct {
-	Text            string             `json:"text"`
-	Machine         string             `json:"machine"` // where to dispatch this time, "" = the default
-	Kind            string             `json:"kind"`
-	Model           string             `json:"model"`
-	Effort          string             `json:"effort"`
-	Re              string             `json:"re"`                // a message of Collie's this answers
-	ReplyTo         string             `json:"reply_to"`          // optional alias for re
-	QuoteText       string             `json:"quote_text"`        // optional user-selected excerpt from the quoted entry
-	Topic           string             `json:"topic"`             // optional explicit topic to preserve on the new user entry/trigger
-	Pick            bool               `json:"pick"`              // true when tapping a --opt button: collapse card in-place without a user bubble
-	InPlace         bool               `json:"in_place"`          // true when replying to an earlier message while scrolled up: settle under target & thread without a main-bottom bubble
-	ClientMsgID     string             `json:"client_msg_id"`     // optional client idempotency token
-	SourceLabel     string             `json:"source_label"`      // optional external origin badge label (e.g. "Bridge · #ops")
-	SourceURL       string             `json:"source_url"`        // optional http(s):// or native app scheme:// link to the original external message
-	SourceHandoff   bool               `json:"source_handoff"`    // optional hint that source_url hands off to an external app so stub tabs auto-close
-	SourceContext   string             `json:"source_context"`    // optional hidden external context delivered to Router before the message (never shown in UI bubble)
-	SourceChannel   string             `json:"source_channel"`    // optional external channel identifier (e.g. "feishu")
-	SourceChatID    string             `json:"source_chat_id"`    // optional external chat/group ID for outbound topic anchoring
-	SourceChatType  string             `json:"source_chat_type"`  // optional chat type ("p2p" | "group")
-	SourceMessageID string             `json:"source_message_id"` // optional external message ID to anchor replies to
-	SourceRootID    string             `json:"source_root_id"`    // optional external thread root message ID
-	SourceThreadID  string             `json:"source_thread_id"`  // optional external thread/topic ID
-	SourceOpenID    string             `json:"source_open_id"`    // optional sender open_id for outbound mention targeting
-	ReplyTarget     *FeishuOriginInput `json:"reply_target"`      // optional structured reply-target anchor (alias for source_* anchor fields)
+	Text            string              `json:"text"`
+	Machine         string              `json:"machine"` // where to dispatch this time, "" = the default
+	Kind            string              `json:"kind"`
+	Model           string              `json:"model"`
+	Effort          string              `json:"effort"`
+	Re              string              `json:"re"`                // a message of Collie's this answers
+	ReplyTo         string              `json:"reply_to"`          // optional alias for re
+	QuoteText       string              `json:"quote_text"`        // optional user-selected excerpt from the quoted entry
+	Quote           *ExternalQuoteInput `json:"quote,omitempty"`   // optional structured external quote (used when re/reply_to is empty)
+	Topic           string              `json:"topic"`             // optional explicit topic to preserve on the new user entry/trigger
+	Pick            bool                `json:"pick"`              // true when tapping a --opt button: collapse card in-place without a user bubble
+	InPlace         bool                `json:"in_place"`          // true when replying to an earlier message while scrolled up: settle under target & thread without a main-bottom bubble
+	ClientMsgID     string              `json:"client_msg_id"`     // optional client idempotency token
+	SourceLabel     string              `json:"source_label"`      // optional external origin badge label (e.g. "Bridge · #ops")
+	SourceURL       string              `json:"source_url"`        // optional http(s):// or native app scheme:// link to the original external message
+	SourceHandoff   bool                `json:"source_handoff"`    // optional hint that source_url hands off to an external app so stub tabs auto-close
+	SourceContext   string              `json:"source_context"`    // optional hidden external context delivered to Router before the message (never shown in UI bubble)
+	SourceChannel   string              `json:"source_channel"`    // optional external channel identifier (e.g. "feishu")
+	SourceChatID    string              `json:"source_chat_id"`    // optional external chat/group ID for outbound topic anchoring
+	SourceChatType  string              `json:"source_chat_type"`  // optional chat type ("p2p" | "group")
+	SourceMessageID string              `json:"source_message_id"` // optional external message ID to anchor replies to
+	SourceRootID    string              `json:"source_root_id"`    // optional external thread root message ID
+	SourceThreadID  string              `json:"source_thread_id"`  // optional external thread/topic ID
+	SourceOpenID    string              `json:"source_open_id"`    // optional sender open_id for outbound mention targeting
+	ReplyTarget     *FeishuOriginInput  `json:"reply_target"`      // optional structured reply-target anchor (alias for source_* anchor fields)
 }
 
 func extractFeishuOriginInput(body superSayRequest) FeishuOriginInput {
@@ -162,19 +163,28 @@ func syncResolvedPendingCards(mgr *IntegrationManager, beforePending, afterPendi
 
 func (s *Server) superSay(w http.ResponseWriter, r *http.Request) {
 	var body superSayRequest
-	if !decode(w, r, &body) || strings.TrimSpace(body.Text) == "" {
-		if strings.TrimSpace(body.Text) == "" {
-			writeJSON(w, 400, map[string]any{"error": "empty message"})
-		}
-		return
-	}
-	if body.Pick && !s.isOwnerInteraction(r) {
-		writeOwnerInteractionRequired(w)
+	if !decode(w, r, &body) {
 		return
 	}
 	reRef := strings.TrimSpace(body.Re)
 	if reRef == "" {
 		reRef = strings.TrimSpace(body.ReplyTo)
+	}
+	var extQuote *Quote
+	if reRef == "" {
+		extQuote = cleanExternalQuote(body.Quote)
+	}
+	textEmpty := strings.TrimSpace(body.Text) == ""
+	if textEmpty && (body.Pick || extQuote == nil) {
+		writeJSON(w, 400, map[string]any{"error": "empty message"})
+		return
+	}
+	if textEmpty {
+		body.Text = ""
+	}
+	if body.Pick && !s.isOwnerInteraction(r) {
+		writeOwnerInteractionRequired(w)
+		return
 	}
 	quoteExcerpt := cleanQuoteExcerpt(body.QuoteText)
 	cid := strings.TrimSpace(body.ClientMsgID)
@@ -222,6 +232,8 @@ func (s *Server) superSay(w http.ResponseWriter, r *http.Request) {
 	if re != nil && quoteExcerpt != "" {
 		re.Text = quoteExcerpt
 		re.Excerpt = true
+	} else if re == nil && reRef == "" && extQuote != nil {
+		re = extQuote
 	}
 	var reTarget, pickTarget *Entry
 	if re != nil && re.Entry != "" {
@@ -325,7 +337,7 @@ func (s *Server) superSay(w http.ResponseWriter, r *http.Request) {
 		if re != nil && re.Entry != "" {
 			next.resolvePendingChainForUserReplyLocked(e, mainThread)
 		}
-		if re != nil { // which message they mean: Collie need not guess
+		if re != nil && !isExternalStructuredQuote(re) { // which message they mean: Collie need not guess
 			text = formatReplyQuoteContext(re) + "\n" + text
 		}
 	}
@@ -363,6 +375,9 @@ func (s *Server) superSay(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	t.Channel, t.SourceLabel, t.SourceContext = trigChannel, srcMeta.Label, srcContext
+	if isExternalStructuredQuote(re) {
+		setTriggerExternalQuote(t, re)
+	}
 	if origin != nil {
 		origin.EntryID = entryID
 		next.humanWrite.origin = origin

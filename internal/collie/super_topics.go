@@ -1719,7 +1719,7 @@ func topicSummaries(topic string, root *Entry, missing *Quote, first, latest *En
 		}
 		body := root.Text
 		if root.Role == "user" {
-			body = humanText(body)
+			body = userEntryQuotePreview(root)
 		}
 		if missing != nil && missing.Text != "" {
 			body = missing.Text
@@ -1753,7 +1753,7 @@ func topicSummaries(topic string, root *Entry, missing *Quote, first, latest *En
 	if latest != root || topic != "" || latest.Check || len(latest.Options) > 0 {
 		body := latest.Text
 		if latest.Role == "user" {
-			body = humanText(body)
+			body = userEntryQuotePreview(latest)
 		}
 		body = pendingFenceRe.ReplaceAllString(body, "\n")
 		lines := strings.Split(body, "\n")

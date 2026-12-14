@@ -364,6 +364,24 @@
   function buildSuperQuoteInfo(q, k, idx, tr, trTh, allEntries, threadInfo, knownThreadInfo, opts = null) {
     const synthesizedTopic = !!opts?.synthesizedTopic;
     const workerByNameMap = opts?.workerByNameMap || null;
+    const isExternalQuote = !!(opts?.isUserEntry && !synthesizedTopic && isStructuredExternalQuote(q));
+    if (isExternalQuote) {
+      return {
+        q,
+        targetId: "",
+        isWorkerQuote: false,
+        isExcerpt: false,
+        isExternalQuote: true,
+        synthesizedTopic: false,
+        openRoot: "",
+        topicTitle: "",
+        totalCount: 0,
+        hasExplicitTopic: false,
+        workerLabel: "",
+        fullTitle: "",
+        sig: `ext|${q.who || ""}|${q.text || ""}`,
+      };
+    }
     const targetId = q.entry || (q.worker ? findWorkerEventBeforeEntry(allEntries, q.worker, idx) : "");
     const isWorkerQuote = !synthesizedTopic && !!(q.worker || threadInfo.workerReportOf?.has(k) || knownThreadInfo.workerReportOf?.has(k)
       || (targetId && (threadInfo.byId.get(targetId)?.role === "event" || knownThreadInfo.byId.get(targetId)?.role === "event")));
@@ -385,6 +403,7 @@
       targetId: effectiveTargetId,
       isWorkerQuote,
       isExcerpt,
+      isExternalQuote: false,
       synthesizedTopic,
       openRoot,
       topicTitle,
@@ -414,10 +433,12 @@
       const sticky = k ? stickyRenderedQuotes.get(k) : null;
       if (!sticky || sticky.entrySig !== quoteEntrySig || !sticky.qi) return null;
       const prevQi = sticky.qi;
+      if (prevQi.isExternalQuote) return prevQi;
       if ((!prevQi.isWorkerQuote || effectiveTh?.topic) && effectiveTh && (effectiveTh.totalCount >= 2 || (!prevQi.isWorkerQuote && prevQi.synthesizedTopic && effectiveTh.topic))) {
         const nextQi = buildSuperQuoteInfo(prevQi.q, k, idx, effectiveTr, effectiveTh, allEntries, threadInfo, knownThreadInfo, {
           synthesizedTopic: !!prevQi.synthesizedTopic,
           workerByNameMap,
+          isUserEntry: e.role === "user",
         });
         recordStickyQuote(k, quoteEntrySig, nextQi);
         return nextQi;
@@ -482,6 +503,7 @@
     const qi = buildSuperQuoteInfo(q, k, idx, quoteTr, quoteTh, allEntries, threadInfo, knownThreadInfo, {
       synthesizedTopic,
       workerByNameMap,
+      isUserEntry: e.role === "user",
     });
     if (!qi.openRoot && !qi.targetId && !qi.q?.worker && !qi.hasExplicitTopic && !(qi.q?.who || "").trim() && !plainLine(qi.q?.text || "")) {
       return null;
@@ -529,8 +551,11 @@
 
   function renderSuperQuoteHtml(qi, e, entryById, threadInfo, knownThreadInfo) {
     if (!qi) return "";
-    const { q, targetId, isWorkerQuote, isExcerpt, openRoot, topicTitle, totalCount, hasExplicitTopic, workerLabel, fullTitle } = qi;
+    const { q, targetId, isWorkerQuote, isExcerpt, isExternalQuote, openRoot, topicTitle, totalCount, hasExplicitTopic, workerLabel, fullTitle } = qi;
     const eKey = entryKey(e);
+    if (isExternalQuote) {
+      return renderExternalQuoteHtml(q, eKey ? `main:${eKey}` : "");
+    }
     const targetEnt = targetId
       ? (entryById.get(targetId) || threadInfo.byId.get(targetId) || knownThreadInfo.byId.get(targetId) || null)
       : null;
@@ -657,6 +682,9 @@
         const replyRowHtml = hasReplyJump ? renderUserReplyRowHtml(replyJump, ms, { entering: hasReaction && isSilentAckEntering(e.id || "") }) : "";
         if (mediaHtml && !parts.hasBubbleContent) {
           return `<div class="mine is-media-only${quoteCls}${pinCls}${ackCls}${reactCls}${msCls}"${rootAttr}>${pinBadge}${srcBadgeHtml}${quoteHtml}<div class="mine-bubble-row"><div class="msg user is-media-only" ${idTitleAttrs}>${mediaHtml}</div>${cornerPawHtml}</div>${belowBarHtml}${replyRowHtml}${inPlaceHtml}${renderFoot()}</div>`;
+        }
+        if (!mediaHtml && !parts.hasBubbleContent && qi?.isExternalQuote) {
+          return `<div class="mine is-quote-only${quoteCls}${pinCls}${ackCls}${reactCls}${msCls}"${rootAttr}>${pinBadge}${srcBadgeHtml}${quoteHtml}<div class="mine-bubble-row"><div class="msg user is-quote-only" ${idTitleAttrs}>${esc(tx("quote.onlyPlaceholder", "引用了以上消息"))}</div>${cornerPawHtml}</div>${belowBarHtml}${replyRowHtml}${inPlaceHtml}${renderFoot()}</div>`;
         }
         return `<div class="mine${mediaHtml ? " has-media" : ""}${quoteCls}${pinCls}${ackCls}${reactCls}${msCls}"${rootAttr}>${pinBadge}${srcBadgeHtml}${quoteHtml}${mediaHtml}<div class="mine-bubble-row">${renderUserMsgBubbleHtml(parts, idTitleAttrs, e.id || eKey)}${cornerPawHtml}</div>${belowBarHtml}${replyRowHtml}${inPlaceHtml}${renderFoot()}</div>`;
       },

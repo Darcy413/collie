@@ -629,11 +629,19 @@ func formatTriggerBody(target string, t *Trigger, bin string) string {
 			body = string(runes[:limit]) + spillNote
 		}
 	}
+	var prefix []string
 	if sc := cleanSourceContext(t.SourceContext); sc != "" {
+		prefix = append(prefix, "Quoted context:\n"+sc)
+	}
+	if qBlock := formatTriggerExternalQuote(t); qBlock != "" {
+		prefix = append(prefix, qBlock)
+	}
+	if len(prefix) > 0 {
+		head := strings.Join(prefix, "\n\n")
 		if body == "" {
-			return "Quoted context:\n" + sc
+			return head
 		}
-		return "Quoted context:\n" + sc + "\n\n" + body
+		return head + "\n\n" + body
 	}
 	return body
 }

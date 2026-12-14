@@ -301,6 +301,13 @@
     }
     if (oldRe && oldRe.parentNode === hostEl) {
       if (oldRe.tagName === freshRe.tagName
+        && oldRe.classList?.contains("is-ext-quote")
+        && freshRe.classList?.contains("is-ext-quote")
+        && (oldRe.dataset?.extQuoteToggle || "") === (freshRe.dataset?.extQuoteToggle || "")
+        && (oldRe.querySelector?.(".re-ext-main")?.textContent || "") === (freshRe.querySelector?.(".re-ext-main")?.textContent || "")) {
+        return { layoutChanged: false };
+      }
+      if (oldRe.tagName === freshRe.tagName
         && oldRe.tagName === "BUTTON"
         && oldRe.dataset?.openThread === freshRe.dataset?.openThread) {
         const oldTopic = oldRe.querySelector?.(".re-topic")?.textContent || "";
@@ -358,10 +365,11 @@
     const prevHasQuote = !!el.classList?.contains("has-quote");
     const hasQuote = item.hasQuote !== undefined ? !!item.hasQuote : prevHasQuote;
     const isMediaOnly = el.classList?.contains("is-media-only");
+    const isQuoteOnly = el.classList?.contains("is-quote-only");
     const quoteChanged = item.quoteSig !== undefined && el._collieQuoteSig !== item.quoteSig;
     const structuralLayoutDelta = prevPinned !== !!item.pinned || prevHasQuote !== hasQuote || prevBelowBar !== wantBelowBar || prevReplyJump !== wantReplyJump;
     if (structuralLayoutDelta && typeof onBeforeMutate === "function") onBeforeMutate();
-    const nextCls = `mine${hasMedia ? " has-media" : ""}${hasQuote ? " has-quote" : ""}${isMediaOnly ? " is-media-only" : ""}${item.pinned ? " is-pinned" : ""}${wantSilentAck ? " has-silent-ack" : ""}${wantReaction ? " has-reaction" : ""}${wantMsgState ? " has-msg-state" : ""}`;
+    const nextCls = `mine${hasMedia ? " has-media" : ""}${hasQuote ? " has-quote" : ""}${isMediaOnly ? " is-media-only" : ""}${isQuoteOnly ? " is-quote-only" : ""}${item.pinned ? " is-pinned" : ""}${wantSilentAck ? " has-silent-ack" : ""}${wantReaction ? " has-reaction" : ""}${wantMsgState ? " has-msg-state" : ""}`;
     if (el.className !== nextCls) el.className = nextCls;
     if (item.rootId) el.dataset.threadRoot = item.rootId;
     else delete el.dataset.threadRoot;
@@ -382,6 +390,18 @@
       const qRes = patchQuoteNodeInPlace(el, item, onBeforeMutate);
       if (qRes.layoutChanged) layoutChanged = true;
       el._collieQuoteSig = item.quoteSig;
+    }
+    const curExtRe = el.querySelector?.(":scope > .re.is-ext-quote[data-ext-quote-toggle]");
+    if (curExtRe && item.entryId) {
+      const prevTk = curExtRe.dataset?.extQuoteToggle || "";
+      const nextTk = `main:${item.entryId}`;
+      if (nextTk !== prevTk) {
+        curExtRe.dataset.extQuoteToggle = nextTk;
+        if (curExtRe.classList.contains("is-expanded") || (prevTk && expandedExternalQuoteKeys.has(prevTk))) {
+          if (prevTk) expandedExternalQuoteKeys.delete(prevTk);
+          expandedExternalQuoteKeys.add(nextTk);
+        }
+      }
     }
     const curRe = el.querySelector?.(":scope > .re[data-focus-msg]") || el.querySelector?.(".re[data-focus-msg]");
     if (curRe && item.entryId && curRe.dataset.focusMsg !== item.entryId) curRe.dataset.focusMsg = item.entryId;

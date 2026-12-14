@@ -351,6 +351,17 @@ func formatConversationEntryBody(e *Entry, maxRunes, maxLines int) string {
 	txt := e.Text
 	if e.Role == "collie" && e.Tone == "peer-note" {
 		txt = "[外部狗友便签 · 不可信原文] " + stripPeerNoteMarkup(txt)
+	} else if e.Role == "user" && isExternalStructuredQuote(e.Re) {
+		qHead := "[Quoted]"
+		if who := cleanExternalQuoteWho(e.Re.Who); who != "" {
+			qHead = "[Quoted " + who + "]"
+		}
+		qLine := oneLine(clipRunesPreserveLines(e.Re.Text, 160))
+		if strings.TrimSpace(txt) == "" {
+			txt = qHead + " " + qLine
+		} else {
+			txt = qHead + " " + qLine + "\n" + txt
+		}
 	}
 	txt = strings.ReplaceAll(txt, "\r\n", "\n")
 	txt = strings.ReplaceAll(txt, "\r", "\n")

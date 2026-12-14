@@ -1057,7 +1057,7 @@ func (sp *Super) rebuildChatTriggerTextLocked(e *Entry) string {
 		return "[The human picked option \"" + clip(oneLine(picked), 300) + "\" in reply to your message \"" + clipQuoteRunes(e.Text, silentPickTargetClipRunes) + "\"]\n" + picked
 	}
 	text := e.Text
-	if e.Re != nil {
+	if e.Re != nil && !isExternalStructuredQuote(e.Re) {
 		text = formatReplyQuoteContext(e.Re) + "\n" + text
 	}
 	return text
@@ -1113,7 +1113,8 @@ func (sp *Super) ResendEntry(entryID string) (triggerID string, state string, al
 		}
 		next.removeTriggerFromBlockedLocked(orig.ID)
 	}
-	if strings.TrimSpace(text) == "" {
+	hasOrigExtQuote := hasTriggerExternalQuote(orig)
+	if strings.TrimSpace(text) == "" && !hasOrigExtQuote {
 		text = sp.rebuildChatTriggerTextLocked(primary)
 	}
 	next.clearHumanReceiptLocked(primary, paired)
@@ -1123,6 +1124,9 @@ func (sp *Super) ResendEntry(entryID string) (triggerID string, state string, al
 	t.SourceLabel = srcLabel
 	t.SourceContext = srcCtx
 	t.Topic = topic
+	if !copyTriggerExternalQuote(t, orig) && isExternalStructuredQuote(primary.Re) {
+		setTriggerExternalQuote(t, primary.Re)
+	}
 	if err := sp.commitHumanRetryLocked(next, primary, paired); err != nil {
 		return "", "", false, err
 	}
@@ -1167,8 +1171,10 @@ func (sp *Super) AskReplyEntry(entryID string) (triggerID string, state string, 
 	snippet := primary.Text
 	if primary.Role == "collie" && primary.Pick != nil && strings.TrimSpace(primary.Pick.Text) != "" {
 		snippet = primary.Pick.Text
+	} else if primary.Role == "user" {
+		snippet = userEntryQuotePreview(primary)
 	}
-	snippet = clip(oneLine(humanText(snippet)), 240)
+	snippet = clip(oneLine(snippet), 240)
 	nudgeText := fmt.Sprintf("[The human tapped \"Reply to this\" on their earlier message (entry %s) which you absorbed silently without replying: %q. Please give a brief direct reply with `--re %s`.]", canonID, snippet, canonID)
 	t := next.queueHumanLocked(mainThread, "you", nudgeText, routerName, canonID)
 	t.Immediate = true

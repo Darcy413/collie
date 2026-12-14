@@ -1813,14 +1813,126 @@
     }
     return true;
   }
+  const EXT_QUOTE_EXPANDED_MAX = 200;
+  const EXT_QUOTE_COLLAPSE_COLS = 42;
+  const expandedExternalQuoteKeys = new Set();
+  const ICON_EXT_QUOTE_CHEV = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.25 6.25L8 10l3.75-3.75"/></svg>';
+  function isStructuredExternalQuote(q) {
+    return !!(q && !q.entry && !q.worker && !q.excerpt && String(q.text || "").trim());
+  }
+  function isExternalQuoteExpandable(who, rawText) {
+    const s = String(rawText || "").replace(/\r\n?/g, "\n").trim();
+    if (!s) return false;
+    const lines = s.split("\n");
+    if (lines.length > 2) return true;
+    const w = String(who || "").trim();
+    let totalLines = 0;
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      let cols = 0;
+      if (i === 0 && w) {
+        for (let k = 0; k < w.length; k++) cols += w.charCodeAt(k) > 0x7f ? 1.9 : 1;
+        cols += 3;
+      }
+      for (let j = 0; j < line.length; j++) cols += line.charCodeAt(j) > 0x7f ? 1.9 : 1;
+      totalLines += Math.max(1, Math.ceil(cols / EXT_QUOTE_COLLAPSE_COLS));
+      if (totalLines > 2) return true;
+    }
+    return false;
+  }
+  function renderExternalQuoteHtml(q, toggleKey) {
+    if (!isStructuredExternalQuote(q)) return "";
+    const who = String(q.who || "").trim();
+    const rawText = String(q.text || "").replace(/\r\n?/g, "\n").trim();
+    if (!rawText) return "";
+    const expandable = isExternalQuoteExpandable(who, rawText);
+    const tk = String(toggleKey || "");
+    const expanded = !!(expandable && tk && expandedExternalQuoteKeys.has(tk));
+    const whoHtml = who ? `<span class="re-who">${esc(who)}</span><span class="re-ext-sep" aria-hidden="true"> · </span>` : "";
+    const mainHtml = `<span class="re-ext-main">${whoHtml}<span class="re-ext-txt">${esc(rawText)}</span></span>`;
+    if (!expandable) {
+      return `<div class="re is-ext-quote">${mainHtml}</div>`;
+    }
+    const tip = expanded ? tx("quote.collapse", "收起引文") : tx("quote.expand", "展开完整引文");
+    return `<button type="button" class="re is-ext-quote is-expandable${expanded ? " is-expanded" : ""}" data-ext-quote-toggle="${esc(tk)}" aria-expanded="${expanded ? "true" : "false"}" title="${esc(tip)}">${mainHtml}<span class="re-ext-chev" aria-hidden="true">${ICON_EXT_QUOTE_CHEV}</span></button>`;
+  }
+  function setExternalQuoteExpanded(btn, expanded, opts = {}) {
+    if (!btn || !btn.classList?.contains("is-expandable")) return false;
+    const want = !!expanded;
+    const was = btn.classList.contains("is-expanded");
+    const tip = want ? tx("quote.collapse", "收起引文") : tx("quote.expand", "展开完整引文");
+    if (want === was) {
+      btn.setAttribute?.("aria-expanded", want ? "true" : "false");
+      btn.setAttribute?.("title", tip);
+      return false;
+    }
+    const sc = btn.closest?.(".td-body, .viewer.chatbg") || (view === "collie" ? viewScroller("collie") : null);
+    const canAnchor = !opts.skipScrollAnchor && sc && sc.clientHeight > 0
+      && typeof sc.getBoundingClientRect === "function"
+      && typeof btn.getBoundingClientRect === "function";
+    const sr = canAnchor ? sc.getBoundingClientRect() : null;
+    const top0 = canAnchor ? btn.getBoundingClientRect().top : 0;
+
+    btn.classList.toggle("is-expanded", want);
+    btn.setAttribute?.("aria-expanded", want ? "true" : "false");
+    btn.setAttribute?.("title", tip);
+    const tk = btn.dataset?.extQuoteToggle || btn.getAttribute?.("data-ext-quote-toggle") || "";
+    if (tk) {
+      if (want) {
+        if (expandedExternalQuoteKeys.size >= EXT_QUOTE_EXPANDED_MAX) {
+          const oldest = expandedExternalQuoteKeys.values().next().value;
+          if (oldest !== undefined) expandedExternalQuoteKeys.delete(oldest);
+        }
+        expandedExternalQuoteKeys.add(tk);
+      } else {
+        expandedExternalQuoteKeys.delete(tk);
+      }
+    }
+    clearTimeout(btn._extQAnimTimer);
+    btn._extQAnimTimer = 0;
+    btn.classList.remove("is-just-expanded", "is-just-collapsed");
+    if (!opts.noAnim && !prefersReducedMotion()) {
+      const cls = want ? "is-just-expanded" : "is-just-collapsed";
+      btn.classList.add(cls);
+      btn._extQAnimTimer = setTimeout(() => {
+        btn._extQAnimTimer = 0;
+        btn.classList.remove(cls);
+      }, want ? 200 : 160);
+    }
+    if (canAnchor && sr && sr.height > 0) {
+      const after = btn.getBoundingClientRect();
+      const dy = after.top - top0;
+      if (Math.abs(dy) >= 0.5) {
+        if (sc.classList?.contains?.("viewer")) {
+          ScrollController.restoreGeometry(sc, { scrollTop: sc.scrollTop + dy });
+          updateSuperJump();
+          captureViewScroll("collie", null, navCur);
+          syncCollieResizeBaseline();
+        } else {
+          sc.scrollTop = Math.max(0, sc.scrollTop + dy);
+        }
+      }
+    }
+    return true;
+  }
   if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
     document.addEventListener("click", (ev) => {
       const btn = ev.target?.closest?.("[data-user-fold]");
-      if (!btn) return;
-      const msg = btn.closest?.(".msg.user.is-user-fold");
-      if (!msg) return;
+      if (btn) {
+        const msg = btn.closest?.(".msg.user.is-user-fold");
+        if (!msg) return;
+        ev.preventDefault();
+        setUserMsgFoldExpanded(msg, !msg.classList.contains("is-expanded"));
+        return;
+      }
+      const eqBtn = ev.target?.closest?.("button[data-ext-quote-toggle]");
+      if (!eqBtn) return;
+      if (eqBtn.classList?.contains("is-expanded") && typeof window !== "undefined" && typeof window.getSelection === "function") {
+        const sel = String(window.getSelection()?.toString?.() || "").trim();
+        if (sel) return;
+      }
       ev.preventDefault();
-      setUserMsgFoldExpanded(msg, !msg.classList.contains("is-expanded"));
+      setExternalQuoteExpanded(eqBtn, !eqBtn.classList.contains("is-expanded"));
     });
     document.addEventListener("focusin", (ev) => {
       const body = ev.target?.closest?.(".msg.user.is-user-fold:not(.is-expanded) .uf-body");

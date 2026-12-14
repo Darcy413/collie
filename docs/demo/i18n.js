@@ -3146,6 +3146,9 @@
       "quote.imageBracket": "[图片]",
       "quote.videoBracket": "[视频]",
       "quote.attachBracket": "[附件]",
+      "quote.expand": "展开完整引文",
+      "quote.collapse": "收起引文",
+      "quote.onlyPlaceholder": "引用了以上消息",
     },
 
     en: {
@@ -6205,6 +6208,9 @@
       "quote.imageBracket": "[Image]",
       "quote.videoBracket": "[Video]",
       "quote.attachBracket": "[Attachment]",
+      "quote.expand": "Expand quote",
+      "quote.collapse": "Collapse quote",
+      "quote.onlyPlaceholder": "Quoted above",
     },
   };
 

@@ -2580,6 +2580,12 @@
     if (!b) return;
     const e = findChatEntryById(b.dataset.copy);
     if (e) {
+      if (!String(e.text || "").trim() && isStructuredExternalQuote(e.re)) {
+        const ok = await copyText(e.re.text);
+        if (ok) flashCopyButtonOk(b, 1500);
+        toast(ok ? tx("common.copied", "已复制") : tx("common.copyFailed", "复制失败"), ok ? "" : "attn");
+        return;
+      }
       const ok = await copyText(e.text);
       if (ok) flashCopyButtonOk(b, 1500);
       toast(ok ? tx("common.copied", "已复制") : tx("common.copyFailed", "复制失败"), ok ? "" : "attn");

@@ -16508,14 +16508,126 @@
     }
     return true;
   }
+  const EXT_QUOTE_EXPANDED_MAX = 200;
+  const EXT_QUOTE_COLLAPSE_COLS = 42;
+  const expandedExternalQuoteKeys = new Set();
+  const ICON_EXT_QUOTE_CHEV = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.25 6.25L8 10l3.75-3.75"/></svg>';
+  function isStructuredExternalQuote(q) {
+    return !!(q && !q.entry && !q.worker && !q.excerpt && String(q.text || "").trim());
+  }
+  function isExternalQuoteExpandable(who, rawText) {
+    const s = String(rawText || "").replace(/\r\n?/g, "\n").trim();
+    if (!s) return false;
+    const lines = s.split("\n");
+    if (lines.length > 2) return true;
+    const w = String(who || "").trim();
+    let totalLines = 0;
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      let cols = 0;
+      if (i === 0 && w) {
+        for (let k = 0; k < w.length; k++) cols += w.charCodeAt(k) > 0x7f ? 1.9 : 1;
+        cols += 3;
+      }
+      for (let j = 0; j < line.length; j++) cols += line.charCodeAt(j) > 0x7f ? 1.9 : 1;
+      totalLines += Math.max(1, Math.ceil(cols / EXT_QUOTE_COLLAPSE_COLS));
+      if (totalLines > 2) return true;
+    }
+    return false;
+  }
+  function renderExternalQuoteHtml(q, toggleKey) {
+    if (!isStructuredExternalQuote(q)) return "";
+    const who = String(q.who || "").trim();
+    const rawText = String(q.text || "").replace(/\r\n?/g, "\n").trim();
+    if (!rawText) return "";
+    const expandable = isExternalQuoteExpandable(who, rawText);
+    const tk = String(toggleKey || "");
+    const expanded = !!(expandable && tk && expandedExternalQuoteKeys.has(tk));
+    const whoHtml = who ? `<span class="re-who">${esc(who)}</span><span class="re-ext-sep" aria-hidden="true"> · </span>` : "";
+    const mainHtml = `<span class="re-ext-main">${whoHtml}<span class="re-ext-txt">${esc(rawText)}</span></span>`;
+    if (!expandable) {
+      return `<div class="re is-ext-quote">${mainHtml}</div>`;
+    }
+    const tip = expanded ? tx("quote.collapse", "收起引文") : tx("quote.expand", "展开完整引文");
+    return `<button type="button" class="re is-ext-quote is-expandable${expanded ? " is-expanded" : ""}" data-ext-quote-toggle="${esc(tk)}" aria-expanded="${expanded ? "true" : "false"}" title="${esc(tip)}">${mainHtml}<span class="re-ext-chev" aria-hidden="true">${ICON_EXT_QUOTE_CHEV}</span></button>`;
+  }
+  function setExternalQuoteExpanded(btn, expanded, opts = {}) {
+    if (!btn || !btn.classList?.contains("is-expandable")) return false;
+    const want = !!expanded;
+    const was = btn.classList.contains("is-expanded");
+    const tip = want ? tx("quote.collapse", "收起引文") : tx("quote.expand", "展开完整引文");
+    if (want === was) {
+      btn.setAttribute?.("aria-expanded", want ? "true" : "false");
+      btn.setAttribute?.("title", tip);
+      return false;
+    }
+    const sc = btn.closest?.(".td-body, .viewer.chatbg") || (view === "collie" ? viewScroller("collie") : null);
+    const canAnchor = !opts.skipScrollAnchor && sc && sc.clientHeight > 0
+      && typeof sc.getBoundingClientRect === "function"
+      && typeof btn.getBoundingClientRect === "function";
+    const sr = canAnchor ? sc.getBoundingClientRect() : null;
+    const top0 = canAnchor ? btn.getBoundingClientRect().top : 0;
+
+    btn.classList.toggle("is-expanded", want);
+    btn.setAttribute?.("aria-expanded", want ? "true" : "false");
+    btn.setAttribute?.("title", tip);
+    const tk = btn.dataset?.extQuoteToggle || btn.getAttribute?.("data-ext-quote-toggle") || "";
+    if (tk) {
+      if (want) {
+        if (expandedExternalQuoteKeys.size >= EXT_QUOTE_EXPANDED_MAX) {
+          const oldest = expandedExternalQuoteKeys.values().next().value;
+          if (oldest !== undefined) expandedExternalQuoteKeys.delete(oldest);
+        }
+        expandedExternalQuoteKeys.add(tk);
+      } else {
+        expandedExternalQuoteKeys.delete(tk);
+      }
+    }
+    clearTimeout(btn._extQAnimTimer);
+    btn._extQAnimTimer = 0;
+    btn.classList.remove("is-just-expanded", "is-just-collapsed");
+    if (!opts.noAnim && !prefersReducedMotion()) {
+      const cls = want ? "is-just-expanded" : "is-just-collapsed";
+      btn.classList.add(cls);
+      btn._extQAnimTimer = setTimeout(() => {
+        btn._extQAnimTimer = 0;
+        btn.classList.remove(cls);
+      }, want ? 200 : 160);
+    }
+    if (canAnchor && sr && sr.height > 0) {
+      const after = btn.getBoundingClientRect();
+      const dy = after.top - top0;
+      if (Math.abs(dy) >= 0.5) {
+        if (sc.classList?.contains?.("viewer")) {
+          ScrollController.restoreGeometry(sc, { scrollTop: sc.scrollTop + dy });
+          updateSuperJump();
+          captureViewScroll("collie", null, navCur);
+          syncCollieResizeBaseline();
+        } else {
+          sc.scrollTop = Math.max(0, sc.scrollTop + dy);
+        }
+      }
+    }
+    return true;
+  }
   if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
     document.addEventListener("click", (ev) => {
       const btn = ev.target?.closest?.("[data-user-fold]");
-      if (!btn) return;
-      const msg = btn.closest?.(".msg.user.is-user-fold");
-      if (!msg) return;
+      if (btn) {
+        const msg = btn.closest?.(".msg.user.is-user-fold");
+        if (!msg) return;
+        ev.preventDefault();
+        setUserMsgFoldExpanded(msg, !msg.classList.contains("is-expanded"));
+        return;
+      }
+      const eqBtn = ev.target?.closest?.("button[data-ext-quote-toggle]");
+      if (!eqBtn) return;
+      if (eqBtn.classList?.contains("is-expanded") && typeof window !== "undefined" && typeof window.getSelection === "function") {
+        const sel = String(window.getSelection()?.toString?.() || "").trim();
+        if (sel) return;
+      }
       ev.preventDefault();
-      setUserMsgFoldExpanded(msg, !msg.classList.contains("is-expanded"));
+      setExternalQuoteExpanded(eqBtn, !eqBtn.classList.contains("is-expanded"));
     });
     document.addEventListener("focusin", (ev) => {
       const body = ev.target?.closest?.(".msg.user.is-user-fold:not(.is-expanded) .uf-body");
@@ -17433,6 +17545,13 @@
     }
     if (oldRe && oldRe.parentNode === hostEl) {
       if (oldRe.tagName === freshRe.tagName
+        && oldRe.classList?.contains("is-ext-quote")
+        && freshRe.classList?.contains("is-ext-quote")
+        && (oldRe.dataset?.extQuoteToggle || "") === (freshRe.dataset?.extQuoteToggle || "")
+        && (oldRe.querySelector?.(".re-ext-main")?.textContent || "") === (freshRe.querySelector?.(".re-ext-main")?.textContent || "")) {
+        return { layoutChanged: false };
+      }
+      if (oldRe.tagName === freshRe.tagName
         && oldRe.tagName === "BUTTON"
         && oldRe.dataset?.openThread === freshRe.dataset?.openThread) {
         const oldTopic = oldRe.querySelector?.(".re-topic")?.textContent || "";
@@ -17490,10 +17609,11 @@
     const prevHasQuote = !!el.classList?.contains("has-quote");
     const hasQuote = item.hasQuote !== undefined ? !!item.hasQuote : prevHasQuote;
     const isMediaOnly = el.classList?.contains("is-media-only");
+    const isQuoteOnly = el.classList?.contains("is-quote-only");
     const quoteChanged = item.quoteSig !== undefined && el._collieQuoteSig !== item.quoteSig;
     const structuralLayoutDelta = prevPinned !== !!item.pinned || prevHasQuote !== hasQuote || prevBelowBar !== wantBelowBar || prevReplyJump !== wantReplyJump;
     if (structuralLayoutDelta && typeof onBeforeMutate === "function") onBeforeMutate();
-    const nextCls = `mine${hasMedia ? " has-media" : ""}${hasQuote ? " has-quote" : ""}${isMediaOnly ? " is-media-only" : ""}${item.pinned ? " is-pinned" : ""}${wantSilentAck ? " has-silent-ack" : ""}${wantReaction ? " has-reaction" : ""}${wantMsgState ? " has-msg-state" : ""}`;
+    const nextCls = `mine${hasMedia ? " has-media" : ""}${hasQuote ? " has-quote" : ""}${isMediaOnly ? " is-media-only" : ""}${isQuoteOnly ? " is-quote-only" : ""}${item.pinned ? " is-pinned" : ""}${wantSilentAck ? " has-silent-ack" : ""}${wantReaction ? " has-reaction" : ""}${wantMsgState ? " has-msg-state" : ""}`;
     if (el.className !== nextCls) el.className = nextCls;
     if (item.rootId) el.dataset.threadRoot = item.rootId;
     else delete el.dataset.threadRoot;
@@ -17514,6 +17634,18 @@
       const qRes = patchQuoteNodeInPlace(el, item, onBeforeMutate);
       if (qRes.layoutChanged) layoutChanged = true;
       el._collieQuoteSig = item.quoteSig;
+    }
+    const curExtRe = el.querySelector?.(":scope > .re.is-ext-quote[data-ext-quote-toggle]");
+    if (curExtRe && item.entryId) {
+      const prevTk = curExtRe.dataset?.extQuoteToggle || "";
+      const nextTk = `main:${item.entryId}`;
+      if (nextTk !== prevTk) {
+        curExtRe.dataset.extQuoteToggle = nextTk;
+        if (curExtRe.classList.contains("is-expanded") || (prevTk && expandedExternalQuoteKeys.has(prevTk))) {
+          if (prevTk) expandedExternalQuoteKeys.delete(prevTk);
+          expandedExternalQuoteKeys.add(nextTk);
+        }
+      }
     }
     const curRe = el.querySelector?.(":scope > .re[data-focus-msg]") || el.querySelector?.(".re[data-focus-msg]");
     if (curRe && item.entryId && curRe.dataset.focusMsg !== item.entryId) curRe.dataset.focusMsg = item.entryId;
@@ -21388,6 +21520,24 @@
   function buildSuperQuoteInfo(q, k, idx, tr, trTh, allEntries, threadInfo, knownThreadInfo, opts = null) {
     const synthesizedTopic = !!opts?.synthesizedTopic;
     const workerByNameMap = opts?.workerByNameMap || null;
+    const isExternalQuote = !!(opts?.isUserEntry && !synthesizedTopic && isStructuredExternalQuote(q));
+    if (isExternalQuote) {
+      return {
+        q,
+        targetId: "",
+        isWorkerQuote: false,
+        isExcerpt: false,
+        isExternalQuote: true,
+        synthesizedTopic: false,
+        openRoot: "",
+        topicTitle: "",
+        totalCount: 0,
+        hasExplicitTopic: false,
+        workerLabel: "",
+        fullTitle: "",
+        sig: `ext|${q.who || ""}|${q.text || ""}`,
+      };
+    }
     const targetId = q.entry || (q.worker ? findWorkerEventBeforeEntry(allEntries, q.worker, idx) : "");
     const isWorkerQuote = !synthesizedTopic && !!(q.worker || threadInfo.workerReportOf?.has(k) || knownThreadInfo.workerReportOf?.has(k)
       || (targetId && (threadInfo.byId.get(targetId)?.role === "event" || knownThreadInfo.byId.get(targetId)?.role === "event")));
@@ -21409,6 +21559,7 @@
       targetId: effectiveTargetId,
       isWorkerQuote,
       isExcerpt,
+      isExternalQuote: false,
       synthesizedTopic,
       openRoot,
       topicTitle,
@@ -21438,10 +21589,12 @@
       const sticky = k ? stickyRenderedQuotes.get(k) : null;
       if (!sticky || sticky.entrySig !== quoteEntrySig || !sticky.qi) return null;
       const prevQi = sticky.qi;
+      if (prevQi.isExternalQuote) return prevQi;
       if ((!prevQi.isWorkerQuote || effectiveTh?.topic) && effectiveTh && (effectiveTh.totalCount >= 2 || (!prevQi.isWorkerQuote && prevQi.synthesizedTopic && effectiveTh.topic))) {
         const nextQi = buildSuperQuoteInfo(prevQi.q, k, idx, effectiveTr, effectiveTh, allEntries, threadInfo, knownThreadInfo, {
           synthesizedTopic: !!prevQi.synthesizedTopic,
           workerByNameMap,
+          isUserEntry: e.role === "user",
         });
         recordStickyQuote(k, quoteEntrySig, nextQi);
         return nextQi;
@@ -21506,6 +21659,7 @@
     const qi = buildSuperQuoteInfo(q, k, idx, quoteTr, quoteTh, allEntries, threadInfo, knownThreadInfo, {
       synthesizedTopic,
       workerByNameMap,
+      isUserEntry: e.role === "user",
     });
     if (!qi.openRoot && !qi.targetId && !qi.q?.worker && !qi.hasExplicitTopic && !(qi.q?.who || "").trim() && !plainLine(qi.q?.text || "")) {
       return null;
@@ -21553,8 +21707,11 @@
 
   function renderSuperQuoteHtml(qi, e, entryById, threadInfo, knownThreadInfo) {
     if (!qi) return "";
-    const { q, targetId, isWorkerQuote, isExcerpt, openRoot, topicTitle, totalCount, hasExplicitTopic, workerLabel, fullTitle } = qi;
+    const { q, targetId, isWorkerQuote, isExcerpt, isExternalQuote, openRoot, topicTitle, totalCount, hasExplicitTopic, workerLabel, fullTitle } = qi;
     const eKey = entryKey(e);
+    if (isExternalQuote) {
+      return renderExternalQuoteHtml(q, eKey ? `main:${eKey}` : "");
+    }
     const targetEnt = targetId
       ? (entryById.get(targetId) || threadInfo.byId.get(targetId) || knownThreadInfo.byId.get(targetId) || null)
       : null;
@@ -21681,6 +21838,9 @@
         const replyRowHtml = hasReplyJump ? renderUserReplyRowHtml(replyJump, ms, { entering: hasReaction && isSilentAckEntering(e.id || "") }) : "";
         if (mediaHtml && !parts.hasBubbleContent) {
           return `<div class="mine is-media-only${quoteCls}${pinCls}${ackCls}${reactCls}${msCls}"${rootAttr}>${pinBadge}${srcBadgeHtml}${quoteHtml}<div class="mine-bubble-row"><div class="msg user is-media-only" ${idTitleAttrs}>${mediaHtml}</div>${cornerPawHtml}</div>${belowBarHtml}${replyRowHtml}${inPlaceHtml}${renderFoot()}</div>`;
+        }
+        if (!mediaHtml && !parts.hasBubbleContent && qi?.isExternalQuote) {
+          return `<div class="mine is-quote-only${quoteCls}${pinCls}${ackCls}${reactCls}${msCls}"${rootAttr}>${pinBadge}${srcBadgeHtml}${quoteHtml}<div class="mine-bubble-row"><div class="msg user is-quote-only" ${idTitleAttrs}>${esc(tx("quote.onlyPlaceholder", "引用了以上消息"))}</div>${cornerPawHtml}</div>${belowBarHtml}${replyRowHtml}${inPlaceHtml}${renderFoot()}</div>`;
         }
         return `<div class="mine${mediaHtml ? " has-media" : ""}${quoteCls}${pinCls}${ackCls}${reactCls}${msCls}"${rootAttr}>${pinBadge}${srcBadgeHtml}${quoteHtml}${mediaHtml}<div class="mine-bubble-row">${renderUserMsgBubbleHtml(parts, idTitleAttrs, e.id || eKey)}${cornerPawHtml}</div>${belowBarHtml}${replyRowHtml}${inPlaceHtml}${renderFoot()}</div>`;
       },
@@ -55208,6 +55368,12 @@
     if (!b) return;
     const e = findChatEntryById(b.dataset.copy);
     if (e) {
+      if (!String(e.text || "").trim() && isStructuredExternalQuote(e.re)) {
+        const ok = await copyText(e.re.text);
+        if (ok) flashCopyButtonOk(b, 1500);
+        toast(ok ? tx("common.copied", "已复制") : tx("common.copyFailed", "复制失败"), ok ? "" : "attn");
+        return;
+      }
       const ok = await copyText(e.text);
       if (ok) flashCopyButtonOk(b, 1500);
       toast(ok ? tx("common.copied", "已复制") : tx("common.copyFailed", "复制失败"), ok ? "" : "attn");
@@ -63502,7 +63668,7 @@
         const tdMsSig = msgStateSlotSig(resolveEntryMicroState(m, tdMsgCtx));
         const tdWkSig = m.role === "collie" ? (tdWorkersSigByMsgKey.get(k) || "") : "";
         const tdGrSig = m.role === "collie" ? entryGroundingSig(m) : "";
-        return [k, m.id || "", m.role, m.text, m.source_label || "", m.source_url || "", m.source_handoff ? 1 : 0, m.no_copy_open ? 1 : 0, m.approval_action || "", coTarget ? `${coTarget.url}:${coTarget.handoff ? 1 : 0}:${coUsed ? 1 : 0}:${hasCoCheck ? 1 : 0}` : "", m.re?.entry || "", m.re?.excerpt ? `1:${m.re?.text || ""}` : "", m.at || "", hasPendingOpts ? 1 : 0, picked ? `${picked.sending ? 1 : 0}:${picked.state || "picked"}:${picked.text}` : "", srvPick, m.id && m.id === openInlineDecisionId ? 1 : 0, filesSig, m.role === "collie" && m.id ? effectiveClaps(m.id, m) : 0, tdMsSig, tdWkSig, tdGrSig];
+        return [k, m.id || "", m.role, m.text, m.source_label || "", m.source_url || "", m.source_handoff ? 1 : 0, m.no_copy_open ? 1 : 0, m.approval_action || "", coTarget ? `${coTarget.url}:${coTarget.handoff ? 1 : 0}:${coUsed ? 1 : 0}:${hasCoCheck ? 1 : 0}` : "", m.re?.entry || "", m.re?.excerpt ? `1:${m.re?.text || ""}` : (m.role === "user" && isStructuredExternalQuote(m.re) ? `ext:${m.re?.who || ""}:${m.re?.text || ""}` : ""), m.at || "", hasPendingOpts ? 1 : 0, picked ? `${picked.sending ? 1 : 0}:${picked.state || "picked"}:${picked.text}` : "", srvPick, m.id && m.id === openInlineDecisionId ? 1 : 0, filesSig, m.role === "collie" && m.id ? effectiveClaps(m.id, m) : 0, tdMsSig, tdWkSig, tdGrSig];
       }),
     ]);
     if (sig !== tdLastSig || opts.force) {
@@ -63545,7 +63711,8 @@
         const who = threadWhoLabel(m);
         const isWorkerReport = !!info.workerReportOf?.has(k);
         const hasExcerptQuote = !!(m.re && m.re.excerpt && m.re.text);
-        const hasRootQuote = !!(isRoot || isWorkerReport || hasExcerptQuote) && !!(m.re && m.re.text);
+        const hasExternalQuote = !!(m.role === "user" && isStructuredExternalQuote(m.re));
+        const hasRootQuote = !!(isRoot || isWorkerReport || hasExcerptQuote || hasExternalQuote) && !!(m.re && m.re.text);
         const entryIdx = idxByKey.get(k) ?? -1;
         const hasOpts = Array.isArray(m.options) && m.options.some((o) => typeof o === "string" && o.trim());
         const hasPendingOpts = m.role === "collie" && !!m.id && (hasOpts || !!m.check) && entryIdx >= 0 && entryPendingNow(allEntries, entryIdx, m.id, pendIds, hasOpts);
@@ -63619,21 +63786,23 @@
               ? `<button type="button" class="td-branch-ref" data-jump-drawer="${esc(entryKey(parent))}" title="${esc(tx("drawer.threadBranchJumpTitle", "跳到分支来源消息"))}">` +
           `<span>${esc(tx("drawer.threadBranchRef", "↳ 回复 {at}{who}「{snip}」", { at: +new Date(parent.at) ? sepTime(+new Date(parent.at)) + " " : "", who: threadWhoLabel(parent), snip: threadSnippet(threadCleanText(parent), 24) }))}</span></button>`
               : "";
-            const rootQuoteFmt = hasRootQuote
+            const rootQuoteFmt = hasRootQuote && !hasExternalQuote
               ? (hasExcerptQuote
                 ? { plain: formatExcerptQuotes(cleanSelectionQuoteText(m.re.text || "")), html: esc(formatExcerptQuotes(cleanSelectionQuoteText(m.re.text || ""))) }
                 : formatQuoteSnippet(m.re.text || "", m.re.entry ? (info.byId.get(m.re.entry) || null) : null))
               : null;
-            const rootQuoteInner = hasRootQuote
+            const rootQuoteInner = hasRootQuote && !hasExternalQuote
               ? `<span class="re-who">${esc(m.re.who || "")}</span><span class="re-snip">${rootQuoteFmt.html}</span>`
               : "";
             const rootQuoteHtml = !hasRootQuote
               ? ""
-              : (hasExcerptQuote && m.re.entry
-                ? (info.byId.has(m.re.entry)
-                  ? `<button type="button" class="re is-excerpt" data-jump-drawer="${esc(m.re.entry)}" title="${esc(rootQuoteFmt.plain || m.re.text || "")}">${rootQuoteInner}</button>`
-                  : `<a class="re is-excerpt" href="#" data-goto="${esc(m.re.entry)}" title="${esc(rootQuoteFmt.plain || m.re.text || "")}">${rootQuoteInner}</a>`)
-                : `<div class="re${hasExcerptQuote ? " is-excerpt" : ""}" title="${esc(rootQuoteFmt.plain || m.re.text || "")}">${rootQuoteInner}</div>`);
+              : hasExternalQuote
+                ? renderExternalQuoteHtml(m.re, k ? `td:${k}` : "")
+                : (hasExcerptQuote && m.re.entry
+                  ? (info.byId.has(m.re.entry)
+                    ? `<button type="button" class="re is-excerpt" data-jump-drawer="${esc(m.re.entry)}" title="${esc(rootQuoteFmt.plain || m.re.text || "")}">${rootQuoteInner}</button>`
+                    : `<a class="re is-excerpt" href="#" data-goto="${esc(m.re.entry)}" title="${esc(rootQuoteFmt.plain || m.re.text || "")}">${rootQuoteInner}</a>`)
+                  : `<div class="re${hasExcerptQuote ? " is-excerpt" : ""}" title="${esc(rootQuoteFmt.plain || m.re.text || "")}">${rootQuoteInner}</div>`);
             const artifactsHtml = renderEntryArtifacts(m);
             const srcBadgeHtml = renderSourceBadgeHtml(m, "td-src-badge");
             const attachedWorkersHtml = m.role === "collie" ? renderAttachedWorkersHtml(attachedWorkers) : "";
@@ -63643,8 +63812,9 @@
             const tdAckCls = tdUserMs?.kind === "silent_ack" ? " has-silent-ack" : "";
             const tdReactCls = tdUserMs && (tdUserMs.kind === "reaction" || (tdUserMs.kind === "silent_ack" && Array.isArray(tdUserMs.reactions) && tdUserMs.reactions.some((r) => !r.implicitSilentAck))) ? " has-reaction" : "";
             const tdMsCls = tdUserMs && tdUserMs.kind !== "silent_ack" && tdUserMs.kind !== "reaction" ? " has-msg-state" : "";
+            const tdUserBody = m.role === "user" ? userText(m.text) : "";
             const bodyHtml = m.role === "user"
-              ? `<div class="td-text td-user-text">${rootQuoteHtml}${userText(m.text)}</div>`
+              ? `<div class="td-text td-user-text">${rootQuoteHtml}${tdUserBody || (hasExternalQuote ? `<span class="td-quote-only">${esc(tx("quote.onlyPlaceholder", "引用了以上消息"))}</span>` : "")}</div>`
               : `<div class="td-text msg assistant">${rootQuoteHtml}${renderCollieBody(m.text, m.files, m.tone === "peer-note")}${artifactsHtml}${attachedWorkersHtml}${optsHtml}</div>`;
             return `<article class="td-node${isBranch ? " is-branch" : ""}${tdAckCls}${tdReactCls}${tdMsCls}" data-td-id="${esc(k)}" data-entry-id="${esc(m.id || "")}">
           ${branchBreakHtml}
