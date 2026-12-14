@@ -555,20 +555,48 @@ function createEnv() {
 `
 	runNodeScript(t, "", script, appJSPath)
 
-	// Static CSS + docs/demo sync check.
+	// Static CSS + docs/demo sync check (Plan A: pure hairline, no grey box/pill).
 	css := string(AppCSS())
 	for _, needle := range []string{
 		"#v-collie .re.is-ext-quote",
 		"#v-collie .mine > .re.is-ext-quote",
+		"padding: 1px 9px 1px 0;",
+		"border-right: 2px solid var(--line-2);",
+		"border-radius: 0;",
+		"background: transparent;",
 		"-webkit-line-clamp: 2",
 		"#v-collie .re.is-ext-quote.is-expanded .re-ext-txt",
 		"#v-collie .msg.user.is-quote-only",
+		"#v-collie .mine.in-active-thread .msg.user:not(.is-media-only, .is-quote-only)",
+		"padding: 0 2px; border-radius: 0;",
+		"background: transparent; box-shadow: none;",
 		".td-text .re.is-ext-quote",
+		"margin: 0 0 6px; padding: 1px 0 1px 9px;",
 		"interpolate-size: allow-keywords",
 		"@media (prefers-reduced-motion: no-preference)",
 	} {
 		if !strings.Contains(css, needle) {
 			t.Fatalf("AppCSS() missing expected external-quote rule %q", needle)
+		}
+	}
+	for _, decl := range parseCSSDecls("app.css", css) {
+		if strings.Contains(decl.selector, ".is-ext-quote") {
+			if decl.prop == "background" || decl.prop == "background-color" {
+				if decl.val != "transparent" && decl.val != "none" {
+					t.Fatalf("Plan A forbids grey box background on %q: %s: %s", decl.selector, decl.prop, decl.val)
+				}
+			}
+			if decl.prop == "border-radius" && decl.val != "0" {
+				t.Fatalf("Plan A forbids rounded box on %q: border-radius: %s", decl.selector, decl.val)
+			}
+		}
+		if strings.Contains(decl.selector, ".msg.user.is-quote-only") {
+			if (decl.prop == "background" || decl.prop == "background-color") && decl.val != "transparent" && decl.val != "none" {
+				t.Fatalf("Plan A forbids grey pill background on %q: %s: %s", decl.selector, decl.prop, decl.val)
+			}
+			if decl.prop == "box-shadow" && decl.val != "none" {
+				t.Fatalf("Plan A forbids pill outline shadow on %q: box-shadow: %s", decl.selector, decl.val)
+			}
 		}
 	}
 
@@ -583,7 +611,7 @@ function createEnv() {
 	if err != nil {
 		t.Fatalf("read docs/demo/app.css: %v", err)
 	}
-	if !strings.Contains(string(demoCSS), ".re.is-ext-quote") {
-		t.Fatal("docs/demo/app.css is out of sync (missing .re.is-ext-quote); run scripts/demo.sh")
+	if !strings.Contains(string(demoCSS), ".re.is-ext-quote") || strings.Contains(string(demoCSS), "border-radius: 7px 2px 2px 7px") {
+		t.Fatal("docs/demo/app.css is out of sync with Plan A external-quote styles; run scripts/demo.sh")
 	}
 }

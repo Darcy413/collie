@@ -1622,46 +1622,53 @@ a.td-worker.is-ended:hover { color: var(--fg-2); }
 .td-text :is(button.re, a.re):is(:hover, :focus-visible) { border-left-color: var(--fg-3); color: var(--fg-2); }
 .td-text :is(button.re, a.re):focus-visible { outline: 2px solid color-mix(in srgb, var(--fg) 42%, transparent); outline-offset: 2px; border-radius: 3px; }
 .td-text .re.is-ext-quote {
-  display: flex; align-items: flex-start; gap: 6px;
-  width: fit-content; max-width: 100%; height: auto; min-block-size: 24px;
-  margin: 0 0 7px; padding: 5px 10px 5px 9px;
-  border: 0; border-left: 2px solid color-mix(in srgb, var(--fg-3) 38%, var(--line-2));
-  border-radius: 2px 7px 7px 2px;
-  background: color-mix(in srgb, var(--fg) 4.2%, transparent);
-  color: color-mix(in srgb, var(--fg-2) 78%, var(--fg-3));
+  position: relative;
+  display: flex; align-items: flex-start; gap: 5px;
+  width: fit-content; max-width: 100%; height: auto;
+  margin: 0 0 6px; padding: 1px 0 1px 9px;
+  border: 0; border-left: 2px solid var(--line-2); border-radius: 0;
+  background: transparent;
+  color: var(--fg-3);
   font: inherit; font-size: 12px; line-height: 1.48;
   white-space: normal; text-align: left; overflow: visible;
+  -webkit-appearance: none; appearance: none;
   interpolate-size: allow-keywords;
-  transition: background-color .14s ease, border-color .14s ease, color .14s ease;
+  transition: border-color .14s ease, color .14s ease;
 }
 .td-text .re.is-ext-quote.is-expandable { cursor: pointer; touch-action: manipulation; }
-.td-text .re.is-ext-quote.is-expandable:is(:hover, :focus-visible) {
-  background: color-mix(in srgb, var(--fg) 6.8%, transparent);
+.td-text .re.is-ext-quote.is-expandable:is(:hover, :focus-visible),
+.td-text .re.is-ext-quote.is-expanded {
+  background: transparent;
   border-left-color: var(--fg-3); color: var(--fg-2);
 }
-.td-text .re.is-ext-quote.is-expanded {
-  background: color-mix(in srgb, var(--fg) 5.5%, transparent); color: var(--fg-2);
-}
+.td-text .re.is-ext-quote.is-expandable:is(:hover, :focus-visible) .re-who { color: var(--fg); }
+.td-text .re.is-ext-quote.is-expanded { user-select: text; -webkit-user-select: text; }
 .td-text .re.is-ext-quote .re-ext-main {
   flex: 1 1 auto; min-width: 0;
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
   overflow: hidden; overflow-wrap: anywhere; word-break: break-word;
   white-space: normal;
 }
-.td-text .re.is-ext-quote .re-who { display: inline; color: var(--fg-2); font-weight: 500; }
+.td-text .re.is-ext-quote .re-who { display: inline; color: var(--fg-2); font-weight: 500; transition: color .14s ease; }
 .td-text .re.is-ext-quote .re-ext-sep { display: inline; color: var(--fg-3); }
 .td-text .re.is-ext-quote .re-ext-txt { display: inline; }
 .td-text .re.is-ext-quote.is-expanded .re-ext-main { display: block; -webkit-line-clamp: unset; overflow: visible; }
-.td-text .re.is-ext-quote.is-expanded .re-who { display: block; margin-bottom: 3px; color: var(--fg-2); }
+.td-text .re.is-ext-quote.is-expanded .re-who { display: block; margin-bottom: 2px; color: var(--fg-2); }
 .td-text .re.is-ext-quote.is-expanded .re-ext-sep { display: none; }
 .td-text .re.is-ext-quote.is-expanded .re-ext-txt {
   display: block; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word;
   color: var(--fg-2);
 }
+.td-text button.re.is-ext-quote:not(.is-expanded)::after { content: ""; position: absolute; inset: -3px -2px; }
 @media (pointer: coarse) {
-  .td-text button.re.is-ext-quote { min-block-size: 32px; }
+  .td-text button.re.is-ext-quote:not(.is-expanded)::after { inset: -7px -4px; }
 }
-.td-quote-only { display: inline-block; font-size: 12.5px; color: var(--fg-3); }
+@media (forced-colors: active) {
+  .td-text .re.is-ext-quote { border-left-color: GrayText; color: CanvasText; }
+  .td-text .re.is-ext-quote.is-expandable:is(:hover, :focus-visible),
+  .td-text .re.is-ext-quote.is-expanded { border-left-color: Highlight; }
+}
+.td-quote-only { display: block; font-size: 12px; line-height: 1.4; color: var(--fg-3); }
 .td-text .thumbs { margin: 5px 0 2px; }
 .td-text .reply-opts { margin: 8px 0 2px; }
 .td-text .thumb { --thumb-max-w: 176px; --thumb-max-h: 148px; border: 1px solid var(--line); }
