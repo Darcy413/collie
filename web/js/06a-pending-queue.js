@@ -20,12 +20,22 @@
     return a ? JSON.stringify({ q: a.question || "", c: a.choices || [] }) : "";
   }
   function isAgentPendingAskVisible(a) {
-    if (!isAgentAskVisible(a)) return false;
+    if (!isAgentAskVisible(a) || a.asking === false) return false;
     const pid = String(a?.pane_id || "").trim();
     if (!pid) return true;
     const got = pqAsksMap().get(pid);
     if (got && got.asking === false) return false;
     return true;
+  }
+  function blockedWorkerLabel(agent, confirmation = STATUS_LABEL.blocked) {
+    return isAgentPendingAskVisible(agent) ? confirmation : tx("worker.viewStatus", "待查看");
+  }
+  function markSuperAskChanged(before, after) {
+    superAsksGen++;
+    // Refresh mounted rows when a menu disappears or returns on a still-blocked pane.
+    if ((before === false) !== (after === false)) {
+      scheduleLiveUpdates(LIVE_SIDE | LIVE_HEAD | (superBodyKey ? LIVE_SUPER : 0));
+    }
   }
   function clearSuperAskForPane(pane) {
     if (!pane) return false;
@@ -54,9 +64,9 @@
     if (!notAsking) {
       if (st === "blocked" && live.approval && !live.ask_silenced && live.asking !== false) {
         const asks = pqAsksMap(), prev = asks.get(pane);
-        if (prev && prev.asking === false) {
+        if (!prev?.sending && (prev?.loading || superAskVisibleSig(prev?.a) !== superAskVisibleSig(live.approval))) {
           asks.set(pane, { at: Date.now(), a: live.approval, asking: true, loading: false, sending: false });
-          superAsksGen++;
+          markSuperAskChanged(prev?.asking, true);
           if (view === "collie") renderPendingBar({ skipJump: true });
           syncNavPendingBadge();
         }
@@ -76,7 +86,7 @@
     const prevAsking = prev ? (prev.asking ?? (prev.a ? true : null)) : null;
     if (prevAsking === false && !prev?.a && !prev?.loading && !prev?.sending) return;
     asks.set(pane, { at: Date.now(), a: null, asking: false, loading: false, sending: false });
-    superAsksGen++;
+    markSuperAskChanged(prevAsking, false);
     if (view === "collie") renderPendingBar({ skipJump: true });
     syncNavPendingBadge();
   }
@@ -85,7 +95,8 @@
     const asks = pqAsksMap(), prev = asks.get(pane);
     if ((prev?.loading || prev?.sending) && !force) return;
     const prevAsking = prev ? (prev.asking ?? (prev.a ? true : null)) : null;
-    asks.set(pane, { ...prev, at: Date.now(), loading: true, sending: false });
+    const request = { ...prev, at: Date.now(), loading: true, sending: false };
+    asks.set(pane, request);
     let a = null, nextAsking = prevAsking, fetched = false;
     try {
       const r = await api(paneURL(pane, "ask"));
@@ -101,7 +112,8 @@
       a = prev?.a || null;
       nextAsking = prevAsking;
     }
-    if (asks.get(pane)?.sending && !force) return;
+    // A newer live event or answer supersedes this request.
+    if (asks.get(pane) !== request) return;
     const changed = superAskVisibleSig(a) !== superAskVisibleSig(prev?.a ?? null) || nextAsking !== prevAsking;
     const ag = (state.agents || []).find((x) => x && x.pane_id === pane);
     if (fetched && nextAsking === false) {
@@ -114,7 +126,7 @@
     } else {
       asks.set(pane, { at: Date.now(), a, asking: nextAsking, loading: false, sending: false });
     }
-    if (changed) superAsksGen++;
+    if (changed) markSuperAskChanged(prevAsking, nextAsking);
     if (force || changed) {
       if (view === "collie") renderPendingBar({ skipJump: true });
       syncNavPendingBadge();

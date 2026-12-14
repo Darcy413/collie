@@ -444,7 +444,7 @@
       if (effStatus === "blocked") {
         stateBucket = "blocked";
         dotCls = "blocked";
-        stateLabel = tx("search.taskStatusBlocked", "等我处理");
+        stateLabel = blockedWorkerLabel(a, tx("search.taskStatusBlocked", "等我处理"));
         isAttn = true;
       } else if (effStatus === "error") {
         stateBucket = "active";
@@ -725,7 +725,7 @@
         : status === "error" ? tx("st.error", "出错")
         : ended ? tx("search.taskStatusArchived", "已归档")
         : status === "done" ? tx("st.done", "已完成")
-        : status === "blocked" ? tx("search.taskStatusBlocked", "等我处理")
+        : status === "blocked" ? blockedWorkerLabel(getAgentByName().get(worker), tx("search.taskStatusBlocked", "等我处理"))
         : tx("search.taskStatusActive", "进行中");
       const task = known || {
         key: "indexed-worker:" + worker,
@@ -1319,7 +1319,7 @@
           const isW = isCollieOwned(s) && s.name !== ROUTER;
           const st = effectiveAgentStatus(s) || "idle";
           const railSt = st === "retrying" ? "working" : st;
-          const stTxt = STATUS_LABEL[railSt] || railSt;
+          const stTxt = railSt === "blocked" ? blockedWorkerLabel(s) : STATUS_LABEL[railSt] || railSt;
           const lastErr = st === "error" ? effectiveAgentLastError(s) : "";
           const todoTxt = (st === "working" || st === "retrying") ? (formatSidebarTodo(s.todo)?.text || "") : "";
           const tip = `${lbl}${s.name && lbl !== s.name ? ` (${s.name})` : ""} · ${stTxt}${todoTxt ? ` · ${todoTxt}` : ""}${lastErr ? `：${lastErr}` : ""}`;
