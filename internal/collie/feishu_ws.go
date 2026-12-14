@@ -32,6 +32,8 @@ const (
 	feishuMaxMemoryGroupThreads    = 1000
 	feishuMaxPersistedGroupThreads = 4000
 	feishuGroupThreadPruneInterval = 100
+	feishuFeedbackThreadTTL        = 24 * time.Hour
+	feishuMaxMemoryFeedbackThread  = 500
 	feishuSenderCacheTTL           = time.Hour
 	feishuMaxSenderCache           = 256
 	feishuQuoteMaxRunes            = 1000
@@ -76,19 +78,21 @@ var (
 // AppSecret is strictly stored in SecretStore (~/.collie/secrets.json, 0600)
 // and never appears in this struct or SQLite.
 type FeishuConfig struct {
-	Region           string   `json:"region"` // "cn" (default) | "intl"
-	AppID            string   `json:"app_id"`
-	AllowOpenIDs     []string `json:"allow_open_ids"`
-	FeedbackChatIDs  []string `json:"feedback_chat_ids,omitempty"`
-	GroupMentionOnly bool     `json:"group_mention_only"`
-	InstantChatSync  bool     `json:"instant_chat_sync"`
+	Region                 string   `json:"region"` // "cn" (default) | "intl"
+	AppID                  string   `json:"app_id"`
+	AllowOpenIDs           []string `json:"allow_open_ids"`
+	FeedbackChatIDs        []string `json:"feedback_chat_ids,omitempty"`
+	GroupMentionOnly       bool     `json:"group_mention_only"`
+	FeedbackThreadFollowUp bool     `json:"feedback_thread_follow_up"`
+	InstantChatSync        bool     `json:"instant_chat_sync"`
 }
 
 func defaultFeishuConfig() FeishuConfig {
 	return FeishuConfig{
-		Region:           "cn",
-		GroupMentionOnly: true,
-		InstantChatSync:  true,
+		Region:                 "cn",
+		GroupMentionOnly:       true,
+		FeedbackThreadFollowUp: false,
+		InstantChatSync:        true,
 	}
 }
 
@@ -133,14 +137,15 @@ func parseFeishuConfig(raw json.RawMessage) FeishuConfig {
 	}
 	// Accept both array ([]string) and single comma/newline-separated string forms.
 	var wire struct {
-		Region           *string         `json:"region"`
-		AppID            *string         `json:"app_id"`
-		AllowOpenIDs     json.RawMessage `json:"allow_open_ids"`
-		AllowOpenID      string          `json:"allow_open_id"`
-		FeedbackChatIDs  json.RawMessage `json:"feedback_chat_ids"`
-		FeedbackChatID   string          `json:"feedback_chat_id"`
-		GroupMentionOnly *bool           `json:"group_mention_only"`
-		InstantChatSync  *bool           `json:"instant_chat_sync"`
+		Region                 *string         `json:"region"`
+		AppID                  *string         `json:"app_id"`
+		AllowOpenIDs           json.RawMessage `json:"allow_open_ids"`
+		AllowOpenID            string          `json:"allow_open_id"`
+		FeedbackChatIDs        json.RawMessage `json:"feedback_chat_ids"`
+		FeedbackChatID         string          `json:"feedback_chat_id"`
+		GroupMentionOnly       *bool           `json:"group_mention_only"`
+		FeedbackThreadFollowUp *bool           `json:"feedback_thread_follow_up"`
+		InstantChatSync        *bool           `json:"instant_chat_sync"`
 	}
 	if err := json.Unmarshal(raw, &wire); err != nil {
 		return cfg
@@ -159,6 +164,9 @@ func parseFeishuConfig(raw json.RawMessage) FeishuConfig {
 	cfg.FeedbackChatIDs = parseFeishuIDList(wire.FeedbackChatIDs, wire.FeedbackChatID)
 	if wire.GroupMentionOnly != nil {
 		cfg.GroupMentionOnly = *wire.GroupMentionOnly
+	}
+	if wire.FeedbackThreadFollowUp != nil {
+		cfg.FeedbackThreadFollowUp = *wire.FeedbackThreadFollowUp
 	}
 	if wire.InstantChatSync != nil {
 		cfg.InstantChatSync = *wire.InstantChatSync
@@ -242,10 +250,13 @@ type FeishuAdapter struct {
 	mgr *IntegrationManager
 
 	// Test-only overrides (never set in production).
-	baseURLOverride       string
-	httpClient            *http.Client
-	maxMemoryOrigins      int
-	maxMemoryGroupThreads int
+	baseURLOverride         string
+	httpClient              *http.Client
+	maxMemoryOrigins        int
+	maxMemoryGroupThreads   int
+	maxMemoryFeedbackThread int
+	feedbackThreadTTL       time.Duration
+	nowFn                   func() time.Time
 
 	mu           sync.RWMutex
 	activeCfg    FeishuConfig
@@ -264,6 +275,8 @@ type FeishuAdapter struct {
 	groupThreads            map[feishuGroupThreadKey]struct{} // participated group threads/roots and outbound bot messages
 	groupThreadOrder        []feishuGroupThreadKey
 	groupThreadPersistCount int
+	feedbackThreads         map[feishuGroupThreadKey]time.Time // active participated threads in feedback groups (bounded + TTL)
+	feedbackThreadOrder     []feishuGroupThreadKey
 	msgEntries              map[string]feishuInboundEntry // inbound Feishu message_id -> Collie entry & cached metadata
 	msgEntryOrder           []string
 	inFlightMsgs            map[string]chan struct{}   // inbound Feishu message_id currently being processed
@@ -284,6 +297,7 @@ func newFeishuAdapter(sp *Super, mgr *IntegrationManager) *FeishuAdapter {
 		mgr:              mgr,
 		origins:          map[string]feishuRoute{},
 		groupThreads:     map[feishuGroupThreadKey]struct{}{},
+		feedbackThreads:  map[feishuGroupThreadKey]time.Time{},
 		msgEntries:       map[string]feishuInboundEntry{},
 		inFlightMsgs:     map[string]chan struct{}{},
 		parentWaiters:    map[string][]chan struct{}{},
@@ -342,14 +356,15 @@ func (f *FeishuAdapter) SanitizeConfig(cfg IntegrationConfig) map[string]any {
 		feedbackSingle = strings.Join(fc.FeedbackChatIDs, ", ")
 	}
 	return map[string]any{
-		"region":             fc.Region,
-		"app_id":             fc.AppID,
-		"allow_open_ids":     fc.AllowOpenIDs,
-		"allow_open_id":      allowSingle,
-		"feedback_chat_ids":  fc.FeedbackChatIDs,
-		"feedback_chat_id":   feedbackSingle,
-		"group_mention_only": fc.GroupMentionOnly,
-		"instant_chat_sync":  fc.InstantChatSync,
+		"region":                    fc.Region,
+		"app_id":                    fc.AppID,
+		"allow_open_ids":            fc.AllowOpenIDs,
+		"allow_open_id":             allowSingle,
+		"feedback_chat_ids":         fc.FeedbackChatIDs,
+		"feedback_chat_id":          feedbackSingle,
+		"group_mention_only":        fc.GroupMentionOnly,
+		"feedback_thread_follow_up": fc.FeedbackThreadFollowUp,
+		"instant_chat_sync":         fc.InstantChatSync,
 	}
 }
 
@@ -522,6 +537,8 @@ func (f *FeishuAdapter) Run(ctx context.Context, cfg IntegrationConfig, sink Eve
 		f.originOrder = nil
 		f.groupThreads = map[feishuGroupThreadKey]struct{}{}
 		f.groupThreadOrder = nil
+		f.feedbackThreads = map[feishuGroupThreadKey]time.Time{}
+		f.feedbackThreadOrder = nil
 		f.sentCards = map[string]string{}
 		f.sentCardOrder = nil
 		f.msgEntries = map[string]feishuInboundEntry{}

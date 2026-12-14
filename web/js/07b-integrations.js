@@ -692,6 +692,7 @@
         allow_open_id: cfg.allow_open_id || (Array.isArray(cfg.allow_open_ids) ? cfg.allow_open_ids.join(", ") : ""),
         feedback_chat_ids: cfg.feedback_chat_id || (Array.isArray(cfg.feedback_chat_ids) ? cfg.feedback_chat_ids.join(", ") : ""),
         group_mention_only: cfg.group_mention_only !== false,
+        feedback_thread_follow_up: !!cfg.feedback_thread_follow_up,
         instant_chat_sync: cfg.instant_chat_sync !== false,
         enabled: !!item.enabled,
         health: item.health || { state: "unconfigured" },
@@ -1046,6 +1047,7 @@
             d.app_secret = "";
             d.allow_open_id = fc.allow_open_id || (Array.isArray(fc.allow_open_ids) ? fc.allow_open_ids.join(", ") : (res.open_id || d.allow_open_id));
             d.feedback_chat_ids = fc.feedback_chat_id || (Array.isArray(fc.feedback_chat_ids) ? fc.feedback_chat_ids.join(", ") : d.feedback_chat_ids);
+            if (typeof fc.feedback_thread_follow_up === "boolean") d.feedback_thread_follow_up = fc.feedback_thread_follow_up;
             d.health = fresh.health || d.health;
             d.onboardDoneTitle = doneTitle;
             d.onboardDoneMsg = doneMsg;
@@ -1307,6 +1309,13 @@
       </div>
       <div class="int-toggle-row">
         <div class="tl">
+          <b>${esc(tx("fs.feedbackThreadFollowUpTitle", "反馈群已参与话题免 @ 跟进"))}</b>
+          <small>${tx("fs.feedbackThreadFollowUpDescHtml", "默认关闭，仅作用于上方显式配置的只读反馈监听群。开启后，在反馈群内被 @Collie 触发或受控回群回复过的话题中，24 小时内同一话题下非白名单成员后续未 @Collie 的跟进消息也会以只读反馈送入主会话（需应用已开通 <code>im:message.group_msg</code> 权限；白名单本人仍需显式 @Collie 才会触发执行，自动忽略机器人自身消息）。")}</small>
+        </div>
+        <button type="button" class="switch" id="fs-feedback-thread-followup-sw" role="switch" aria-checked="${d.feedback_thread_follow_up ? "true" : "false"}" aria-label="${esc(tx("fs.feedbackThreadFollowUpTitle", "反馈群已参与话题免 @ 跟进"))}"></button>
+      </div>
+      <div class="int-toggle-row">
+        <div class="tl">
           <b>${esc(tx("fs.instantSyncTitle", "飞书对话立即同步卡片"))}</b>
           <small>${esc(tx("fs.instantSyncDesc", "从飞书发出的消息会立刻回传交互卡片，不受「网页在线静默」限制。"))}</small>
         </div>
@@ -1475,6 +1484,7 @@
       allow_open_id: d.allow_open_id.trim(),
       feedback_chat_ids: splitIDList(d.feedback_chat_ids),
       group_mention_only: d.group_mention_only,
+      feedback_thread_follow_up: !!d.feedback_thread_follow_up,
       instant_chat_sync: d.instant_chat_sync,
     });
     const draftSecretsPayload = () => {
@@ -1716,6 +1726,7 @@
     $("#fs-openid")?.addEventListener("input", (ev) => { d.allow_open_id = ev.target.value; });
     $("#fs-feedback-chats")?.addEventListener("input", (ev) => { d.feedback_chat_ids = ev.target.value; });
     $("#fs-mention-sw")?.addEventListener("click", () => { d.group_mention_only = !d.group_mention_only; renderIntModal(item); });
+    $("#fs-feedback-thread-followup-sw")?.addEventListener("click", () => { d.feedback_thread_follow_up = !d.feedback_thread_follow_up; renderIntModal(item); });
     $("#fs-sync-sw")?.addEventListener("click", () => { d.instant_chat_sync = !d.instant_chat_sync; renderIntModal(item); });
 
     $("#fs-detect-id")?.addEventListener("click", async () => {
@@ -1787,7 +1798,7 @@
           body: {
             enabled: false,
             clear_secret: true,
-            config: { region: "cn", app_id: "", allow_open_id: "", feedback_chat_ids: [], group_mention_only: true, instant_chat_sync: true },
+            config: { region: "cn", app_id: "", allow_open_id: "", feedback_chat_ids: [], group_mention_only: true, feedback_thread_follow_up: false, instant_chat_sync: true },
           },
         });
         toast(tx("fs.clearedToast", "已清空飞书本地配置与凭据"));

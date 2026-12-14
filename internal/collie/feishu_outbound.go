@@ -295,13 +295,16 @@ func (f *FeishuAdapter) ReplyFeedbackGroup(ctx context.Context, chatID, replyToM
 	if !resp.Success() {
 		return OutboundReceipt{}, fmt.Errorf("feishu feedback reply failed: code=%d msg=%s", resp.Code, resp.Msg)
 	}
-	sentID := ""
-	if resp.Data != nil && resp.Data.MessageId != nil {
-		sentID = strings.TrimSpace(*resp.Data.MessageId)
+	var sentID, sentRootID, sentThreadID string
+	if resp.Data != nil {
+		sentID = strings.TrimSpace(deref(resp.Data.MessageId))
+		sentRootID = strings.TrimSpace(deref(resp.Data.RootId))
+		sentThreadID = strings.TrimSpace(deref(resp.Data.ThreadId))
 	}
 	if sentID != "" {
 		f.recordSentCard(sentID, text)
 	}
+	f.recordFeedbackThreadParticipation(cfg, chatID, sentThreadID, firstNonEmpty(sentRootID, replyToMessageID), sentID, f.now())
 	if f.mgr != nil {
 		f.mgr.recordActivity(feishuKind)
 	}
@@ -318,6 +321,236 @@ func (f *FeishuAdapter) memoryOriginCap() int {
 		return f.maxMemoryOrigins
 	}
 	return feishuMaxMemoryOrigins
+}
+
+func (f *FeishuAdapter) now() time.Time {
+	if f != nil && f.nowFn != nil {
+		return f.nowFn()
+	}
+	return time.Now()
+}
+
+func (f *FeishuAdapter) isOwnSentMessageLocked(messageID string) bool {
+	messageID = strings.TrimSpace(messageID)
+	if f == nil || messageID == "" || len(f.sentCards) == 0 {
+		return false
+	}
+	_, ok := f.sentCards[messageID]
+	return ok
+}
+
+func (f *FeishuAdapter) activeFeedbackThreadTTL() time.Duration {
+	if f != nil && f.feedbackThreadTTL > 0 {
+		return f.feedbackThreadTTL
+	}
+	return feishuFeedbackThreadTTL
+}
+
+func (f *FeishuAdapter) memoryFeedbackThreadCap() int {
+	if f != nil && f.maxMemoryFeedbackThread > 0 {
+		return f.maxMemoryFeedbackThread
+	}
+	return feishuMaxMemoryFeedbackThread
+}
+
+func (f *FeishuAdapter) promoteFeedbackThreadLocked(key feishuGroupThreadKey) {
+	if idx := slices.Index(f.feedbackThreadOrder, key); idx >= 0 && idx < len(f.feedbackThreadOrder)-1 {
+		copy(f.feedbackThreadOrder[idx:], f.feedbackThreadOrder[idx+1:])
+		f.feedbackThreadOrder[len(f.feedbackThreadOrder)-1] = key
+	}
+}
+
+func (f *FeishuAdapter) pruneExpiredFeedbackThreadsLocked(now time.Time, ttl time.Duration) {
+	if len(f.feedbackThreads) == 0 {
+		return
+	}
+	if ttl <= 0 {
+		clear(f.feedbackThreads)
+		f.feedbackThreadOrder = f.feedbackThreadOrder[:0]
+		return
+	}
+	kept := f.feedbackThreadOrder[:0]
+	for _, k := range f.feedbackThreadOrder {
+		ts, ok := f.feedbackThreads[k]
+		if !ok || now.Sub(ts) >= ttl {
+			delete(f.feedbackThreads, k)
+			continue
+		}
+		kept = append(kept, k)
+	}
+	f.feedbackThreadOrder = kept
+}
+
+func (f *FeishuAdapter) rememberFeedbackThreadLocked(appID, chatID, kind, refID string, at time.Time, memCap int, ttl time.Duration) {
+	appID = strings.TrimSpace(appID)
+	chatID = strings.TrimSpace(chatID)
+	kind = strings.TrimSpace(kind)
+	refID = strings.TrimSpace(refID)
+	if chatID == "" || kind == "" || refID == "" {
+		return
+	}
+	if memCap <= 0 {
+		memCap = feishuMaxMemoryFeedbackThread
+	}
+	if at.IsZero() {
+		at = f.now()
+	}
+	if f.feedbackThreads == nil {
+		f.feedbackThreads = map[feishuGroupThreadKey]time.Time{}
+	}
+	f.pruneExpiredFeedbackThreadsLocked(at, ttl)
+	key := feishuGroupThreadKey{
+		appID:  appID,
+		chatID: chatID,
+		kind:   kind,
+		refID:  refID,
+	}
+	if _, exists := f.feedbackThreads[key]; exists {
+		f.feedbackThreads[key] = at
+		f.promoteFeedbackThreadLocked(key)
+		return
+	}
+	f.feedbackThreads[key] = at
+	f.feedbackThreadOrder = append(f.feedbackThreadOrder, key)
+	for len(f.feedbackThreadOrder) > memCap {
+		drop := f.feedbackThreadOrder[0]
+		f.feedbackThreadOrder = f.feedbackThreadOrder[1:]
+		delete(f.feedbackThreads, drop)
+	}
+}
+
+func (f *FeishuAdapter) findFeedbackThreadKeyLocked(appID, chatID, kind, refID string, now time.Time, ttl time.Duration) (feishuGroupThreadKey, bool) {
+	if len(f.feedbackThreads) == 0 || chatID == "" || kind == "" || refID == "" || ttl <= 0 {
+		return feishuGroupThreadKey{}, false
+	}
+	valid := func(ts time.Time, ok bool) bool {
+		return ok && now.Sub(ts) < ttl
+	}
+	exact := feishuGroupThreadKey{appID: appID, chatID: chatID, kind: kind, refID: refID}
+	if ts, ok := f.feedbackThreads[exact]; valid(ts, ok) {
+		return exact, true
+	}
+	if appID != "" {
+		emptyApp := feishuGroupThreadKey{appID: "", chatID: chatID, kind: kind, refID: refID}
+		if ts, ok := f.feedbackThreads[emptyApp]; valid(ts, ok) {
+			return emptyApp, true
+		}
+		return feishuGroupThreadKey{}, false
+	}
+	for k, ts := range f.feedbackThreads {
+		if k.chatID == chatID && k.kind == kind && k.refID == refID && valid(ts, true) {
+			return k, true
+		}
+	}
+	return feishuGroupThreadKey{}, false
+}
+
+func (f *FeishuAdapter) recordFeedbackThreadParticipation(cfg FeishuConfig, chatID, threadID, rootID, botMsgID string, at time.Time) {
+	chatID = strings.TrimSpace(chatID)
+	threadID = strings.TrimSpace(threadID)
+	rootID = strings.TrimSpace(rootID)
+	botMsgID = strings.TrimSpace(botMsgID)
+	if chatID == "" {
+		return
+	}
+	type item struct {
+		kind  string
+		refID string
+	}
+	var items []item
+	if threadID != "" {
+		items = append(items, item{kind: feishuGroupRefThread, refID: threadID})
+	}
+	if rootID != "" {
+		items = append(items, item{kind: feishuGroupRefRoot, refID: rootID})
+	}
+	if botMsgID != "" {
+		items = append(items, item{kind: feishuGroupRefBotMsg, refID: botMsgID})
+	}
+	if len(items) == 0 {
+		return
+	}
+	if at.IsZero() {
+		at = f.now()
+	}
+	memCap := f.memoryFeedbackThreadCap()
+	ttl := f.activeFeedbackThreadTTL()
+	f.mu.Lock()
+	appID := strings.TrimSpace(cfg.AppID)
+	if appID == "" {
+		appID = strings.TrimSpace(f.activeCfg.AppID)
+	}
+	for _, it := range items {
+		f.rememberFeedbackThreadLocked(appID, chatID, it.kind, it.refID, at, memCap, ttl)
+	}
+	f.mu.Unlock()
+}
+
+func (f *FeishuAdapter) allowFeedbackThreadFollowUp(cfg FeishuConfig, chatID, threadID, rootID, parentID string) bool {
+	if !cfg.FeedbackThreadFollowUp {
+		return false
+	}
+	chatID = strings.TrimSpace(chatID)
+	threadID = strings.TrimSpace(threadID)
+	rootID = strings.TrimSpace(rootID)
+	parentID = strings.TrimSpace(parentID)
+	if chatID == "" || (threadID == "" && rootID == "" && parentID == "") {
+		return false
+	}
+	now := f.now()
+	ttl := f.activeFeedbackThreadTTL()
+
+	type ref struct {
+		kind  string
+		refID string
+	}
+	var refs [4]ref
+	n := 0
+	if threadID != "" {
+		refs[n] = ref{feishuGroupRefThread, threadID}
+		n++
+	}
+	if rootID != "" {
+		refs[n] = ref{feishuGroupRefRoot, rootID}
+		n++
+	}
+	if parentID != "" {
+		refs[n] = ref{feishuGroupRefBotMsg, parentID}
+		n++
+		if parentID != rootID {
+			refs[n] = ref{feishuGroupRefRoot, parentID}
+			n++
+		}
+	}
+
+	f.mu.RLock()
+	appID := strings.TrimSpace(cfg.AppID)
+	if appID == "" {
+		appID = strings.TrimSpace(f.activeCfg.AppID)
+	}
+	var matched [4]feishuGroupThreadKey
+	m := 0
+	for _, r := range refs[:n] {
+		if k, ok := f.findFeedbackThreadKeyLocked(appID, chatID, r.kind, r.refID, now, ttl); ok {
+			matched[m] = k
+			m++
+		}
+	}
+	f.mu.RUnlock()
+	if m == 0 {
+		return false
+	}
+
+	// Promote matched keys in LRU order without modifying their timestamps
+	// (non-sliding TTL: only explicit @Collie or bot replies refresh expiry).
+	f.mu.Lock()
+	for _, k := range matched[:m] {
+		if ts, ok := f.feedbackThreads[k]; ok && now.Sub(ts) < ttl {
+			f.promoteFeedbackThreadLocked(k)
+		}
+	}
+	f.mu.Unlock()
+	return true
 }
 
 func (f *FeishuAdapter) memoryGroupThreadCap() int {
@@ -851,7 +1084,7 @@ func (f *FeishuAdapter) resolveOriginForEntry(e *Entry, appID string) (feishuRou
 func (f *FeishuAdapter) recordSentCard(msgID, text string) {
 	msgID = strings.TrimSpace(msgID)
 	text = strings.TrimSpace(text)
-	if msgID == "" || text == "" {
+	if msgID == "" {
 		return
 	}
 	f.mu.Lock()
@@ -866,8 +1099,10 @@ func (f *FeishuAdapter) recordSentCard(msgID, text string) {
 			f.sentCardOrder = f.sentCardOrder[1:]
 			delete(f.sentCards, drop)
 		}
+		f.sentCards[msgID] = text
+	} else if text != "" {
+		f.sentCards[msgID] = text
 	}
-	f.sentCards[msgID] = text
 }
 
 // ShouldInstantSync reports whether Collie's reply should be mirrored immediately

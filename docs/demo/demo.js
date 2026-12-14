@@ -461,6 +461,7 @@
       feedback_chat_ids: ["oc_demo7c3e91a2"],
       feedback_chat_id: "oc_demo7c3e91a2",
       group_mention_only: true,
+      feedback_thread_follow_up: false,
       instant_chat_sync: true,
     },
     health: {

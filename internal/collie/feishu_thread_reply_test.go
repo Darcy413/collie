@@ -809,3 +809,669 @@ func TestFeishuGroupProactiveBotCardFollowUpWithoutPriorMention(t *testing.T) {
 		t.Fatalf("standalone message in proactive group must still be dropped, entries=%d", entryCount())
 	}
 }
+
+func TestFeishuFeedbackThreadFollowUpConfigContract(t *testing.T) {
+	t.Parallel()
+
+	// 1) Defaults remain strictly backward-compatible (opt-in false).
+	def := parseFeishuConfig(nil)
+	if !def.GroupMentionOnly || def.FeedbackThreadFollowUp || !def.InstantChatSync {
+		t.Fatalf("unexpected default FeishuConfig: %+v", def)
+	}
+
+	// 2) Single canonical key feedback_thread_follow_up; legacy/alias keys are ignored.
+	cCanon := parseFeishuConfig(json.RawMessage(`{"app_id":"cli_fb","allow_open_ids":["ou_1"],"feedback_chat_ids":["oc_fb_1"],"feedback_thread_follow_up":true}`))
+	if len(cCanon.FeedbackChatIDs) != 1 || cCanon.FeedbackChatIDs[0] != "oc_fb_1" || !cCanon.FeedbackThreadFollowUp {
+		t.Fatalf("canonical feedback_thread_follow_up parse failed: %+v", cCanon)
+	}
+	cAlias1 := parseFeishuConfig(json.RawMessage(`{"feedback_chat_ids":["oc_fb_1"],"thread_follow_up":true}`))
+	if cAlias1.FeedbackThreadFollowUp {
+		t.Fatalf("dropped alias thread_follow_up must not enable FeedbackThreadFollowUp: %+v", cAlias1)
+	}
+	cAlias2 := parseFeishuConfig(json.RawMessage(`{"feedback_chat_ids":["oc_fb_1"],"group_thread_follow_up":true}`))
+	if cAlias2.FeedbackThreadFollowUp {
+		t.Fatalf("old key group_thread_follow_up must not enable FeedbackThreadFollowUp: %+v", cAlias2)
+	}
+
+	fa := newFeishuAdapter(nil, nil)
+	norm, err := fa.ValidateSave(json.RawMessage(`{"region":"cn","app_id":"cli_fb","allow_open_id":"ou_1","feedback_chat_ids":"oc_fb_1, oc_fb_2","feedback_thread_follow_up":true}`))
+	if err != nil {
+		t.Fatalf("ValidateSave: %v", err)
+	}
+	san := fa.SanitizeConfig(IntegrationConfig{Config: norm})
+	gotIDs, _ := san["feedback_chat_ids"].([]string)
+	if len(gotIDs) != 2 || gotIDs[0] != "oc_fb_1" || gotIDs[1] != "oc_fb_2" || san["feedback_thread_follow_up"] != true {
+		t.Fatalf("SanitizeConfig mismatch: %+v", san)
+	}
+	if _, hasOld := san["group_thread_follow_up"]; hasOld {
+		t.Fatalf("SanitizeConfig must not emit old group_thread_follow_up key: %+v", san)
+	}
+
+	// 3) Explicit allowlist only: "*" is never treated as a wildcard.
+	cStar := FeishuConfig{FeedbackChatIDs: []string{"*"}}
+	if fa.isFeedbackChat(cStar, "oc_any_group") {
+		t.Fatal("feedback_chat_ids must be an explicit allowlist and never treat '*' as wildcard")
+	}
+	if !fa.isFeedbackChat(cCanon, "oc_fb_1") || fa.isFeedbackChat(cCanon, "oc_work_group") || fa.isFeedbackChat(cCanon, "") {
+		t.Fatal("isFeedbackChat must match only explicit configured chat IDs")
+	}
+}
+
+func TestFeishuFeedbackThreadFollowUpOptInGuardsAndSelfLoop(t *testing.T) {
+	t.Parallel()
+	_, sp, fa, _, sink := setupFeishuTestHarness(t)
+	sp.integrations.humanBurst = 100
+	ctx := context.Background()
+
+	setCfg := func(cfg FeishuConfig) {
+		cfgJSON, _ := json.Marshal(cfg)
+		rec := IntegrationRecord{Kind: feishuKind, Enabled: true, Config: cfgJSON}
+		_ = saveIntegration(sp.db, rec)
+		sp.integrations.mu.Lock()
+		sp.integrations.records[feishuKind] = rec
+		sp.integrations.mu.Unlock()
+		fa.mu.Lock()
+		fa.activeCfg = cfg
+		fa.mu.Unlock()
+	}
+
+	counts := func() (entries, triggers int) {
+		sp.mu.Lock()
+		defer sp.mu.Unlock()
+		return len(sp.st.Entries), len(sp.st.Triggers)
+	}
+
+	// 1) Opt-in OFF (default) with explicit feedback group: follow-up without @Collie stays blocked.
+	cfg := FeishuConfig{
+		Region:                 "cn",
+		AppID:                  "cli_test_app",
+		AllowOpenIDs:           []string{"ou_allowed_owner"},
+		FeedbackChatIDs:        []string{"oc_fb_optin"},
+		GroupMentionOnly:       true,
+		FeedbackThreadFollowUp: false,
+		InstantChatSync:        true,
+	}
+	setCfg(cfg)
+
+	if err := fa.handleMessageReceive(ctx, makeFeishuGroupTextMsg(
+		"evt_opt_at1", "om_opt_1", "oc_fb_optin", "", "om_opt_root1", "omt_opt_1", "ou_colleague_named", "@_user_1 导出失败了", true,
+	), sink); err != nil {
+		t.Fatal(err)
+	}
+	if err := fa.handleMessageReceive(ctx, makeFeishuGroupTextMsg(
+		"evt_opt_off_f1", "om_opt_2", "oc_fb_optin", "om_opt_1", "om_opt_root1", "omt_opt_1", "ou_colleague_named", "开关关闭时不应触发", false,
+	), sink); err != nil {
+		t.Fatal(err)
+	}
+	if e, tr := counts(); e != 0 || tr != 1 {
+		t.Fatalf("with feedback_thread_follow_up=false, follow-up must be blocked: entries=%d triggers=%d", e, tr)
+	}
+
+	// 2) Turn ON feedback_thread_follow_up=true:
+	//    a) Same thread_id follow-up without @Collie -> accepted as read-only feedback (0 entries, +1 trigger).
+	cfg.FeedbackThreadFollowUp = true
+	setCfg(cfg)
+
+	if err := fa.handleMessageReceive(ctx, makeFeishuGroupTextMsg(
+		"evt_opt_on_f1", "om_opt_3", "oc_fb_optin", "om_opt_1", "om_opt_root1", "omt_opt_1", "ou_colleague_named", "补充下报错截图信息", false,
+	), sink); err != nil {
+		t.Fatal(err)
+	}
+	if e, tr := counts(); e != 0 || tr != 2 {
+		t.Fatalf("expected thread_id follow-up to trigger read-only feedback: entries=%d triggers=%d", e, tr)
+	}
+
+	//    b) Reply chain using root_id (top-level @Collie without thread_id) -> follow-up without @Collie accepted.
+	if err := fa.handleMessageReceive(ctx, makeFeishuGroupTextMsg(
+		"evt_opt_root_at", "om_opt_chain_root", "oc_fb_optin", "", "", "", "ou_colleague_named", "@_user_1 帮看下灰度指标", true,
+	), sink); err != nil {
+		t.Fatal(err)
+	}
+	if err := fa.handleMessageReceive(ctx, makeFeishuGroupTextMsg(
+		"evt_opt_root_f1", "om_opt_chain_2", "oc_fb_optin", "om_opt_chain_root", "om_opt_chain_root", "", "ou_colleague_named", "还有一条错误率也飙升了", false,
+	), sink); err != nil {
+		t.Fatal(err)
+	}
+	if e, tr := counts(); e != 0 || tr != 4 {
+		t.Fatalf("expected root_id follow-up to trigger read-only feedback: entries=%d triggers=%d", e, tr)
+	}
+
+	//    c) Bot replies via ReplyFeedbackGroup -> colleague quoting bot reply parent_id without @Collie accepted.
+	fbReceipt, err := fa.ReplyFeedbackGroup(ctx, "oc_fb_optin", "om_opt_1", "已定位到原因")
+	if err != nil || fbReceipt.ExternalID == "" {
+		t.Fatalf("ReplyFeedbackGroup failed: receipt=%+v err=%v", fbReceipt, err)
+	}
+	if err := fa.handleMessageReceive(ctx, makeFeishuGroupTextMsg(
+		"evt_opt_quote_bot", "om_opt_qbot_1", "oc_fb_optin", fbReceipt.ExternalID, "", "", "ou_colleague_named", "什么时候能修好呀", false,
+	), sink); err != nil {
+		t.Fatal(err)
+	}
+	if e, tr := counts(); e != 0 || tr != 5 {
+		t.Fatalf("expected quoting bot feedback reply without @Collie to trigger read-only feedback: entries=%d triggers=%d", e, tr)
+	}
+
+	// 3) Empty-text outbound card must still be recorded in sentCards for self-loop protection,
+	//    while lookupOwnQuotedCard still returns ("", false) for empty cached text.
+	fa.recordSentCard("om_empty_text_card", "")
+	if txt, ok := fa.lookupOwnQuotedCard("om_empty_text_card"); ok || txt != "" {
+		t.Fatalf("lookupOwnQuotedCard must ignore empty-text entry, got %q/%v", txt, ok)
+	}
+
+	// 4) Permission boundaries & self-loop guards MUST block all of the following (stay at 0 entries, 5 triggers):
+	makeCustomSenderMsg := func(eventID, msgID, chatID, parentID, rootID, threadID, senderType, openID, text string) *larkim.P2MessageReceiveV1 {
+		ev := makeFeishuGroupTextMsg(eventID, msgID, chatID, parentID, rootID, threadID, openID, text, false)
+		ev.Event.Sender.SenderType = strPtr(senderType)
+		return ev
+	}
+	blocked := []struct {
+		name string
+		ev   *larkim.P2MessageReceiveV1
+	}{
+		{
+			name: "standalone message in feedback group without mention",
+			ev:   makeFeishuGroupTextMsg("evt_blk_standalone", "om_blk_1", "oc_fb_optin", "", "", "", "ou_colleague_named", "群里闲聊午饭", false),
+		},
+		{
+			name: "unrelated thread in feedback group without mention",
+			ev:   makeFeishuGroupTextMsg("evt_blk_other_thread", "om_blk_2", "oc_fb_optin", "", "om_other_root", "omt_unseen", "ou_colleague_named", "另一个无关话题", false),
+		},
+		{
+			name: "non-feedback group with spoofed participated thread_id",
+			ev:   makeFeishuGroupTextMsg("evt_blk_non_fb_chat", "om_blk_3", "oc_not_in_allowlist", "", "om_opt_root1", "omt_opt_1", "ou_colleague_named", "未授权群伪造同话题", false),
+		},
+		{
+			name: "self-loop guard: sender_type=bot in participated thread",
+			ev:   makeCustomSenderMsg("evt_blk_bot_type", "om_blk_4", "oc_fb_optin", "om_opt_1", "om_opt_root1", "omt_opt_1", "bot", "ou_other_bot", "bot echo"),
+		},
+		{
+			name: "self-loop guard: sender_type=app in participated thread",
+			ev:   makeCustomSenderMsg("evt_blk_app_type", "om_blk_5", "oc_fb_optin", "om_opt_1", "om_opt_root1", "omt_opt_1", "app", "ou_other_app", "app echo"),
+		},
+		{
+			name: "self-loop guard: sender open_id equals botOpenID",
+			ev:   makeCustomSenderMsg("evt_blk_bot_oid", "om_blk_6", "oc_fb_optin", "om_opt_1", "om_opt_root1", "omt_opt_1", "user", "ou_bot_collie", "own open_id echo"),
+		},
+		{
+			name: "self-loop guard: echoed own outbound message_id",
+			ev:   makeCustomSenderMsg("evt_blk_own_mid", fbReceipt.ExternalID, "oc_fb_optin", "om_opt_1", "om_opt_root1", "omt_opt_1", "user", "ou_colleague_named", "echoed outbound msg"),
+		},
+		{
+			name: "self-loop guard: echoed empty-text outbound card message_id",
+			ev:   makeCustomSenderMsg("evt_blk_empty_card", "om_empty_text_card", "oc_fb_optin", "om_opt_1", "om_opt_root1", "omt_opt_1", "user", "ou_colleague_named", "echoed empty card"),
+		},
+		{
+			name: "empty sender open_id without mention in participated thread",
+			ev:   makeCustomSenderMsg("evt_blk_empty_oid", "om_blk_8", "oc_fb_optin", "om_opt_1", "om_opt_root1", "omt_opt_1", "user", "", "anonymous follow-up"),
+		},
+	}
+	for _, tc := range blocked {
+		if err := fa.handleMessageReceive(ctx, tc.ev, sink); err != nil {
+			t.Fatalf("%s: unexpected err: %v", tc.name, err)
+		}
+		if e, tr := counts(); e != 0 || tr != 5 {
+			t.Fatalf("%s: must be dropped, got entries=%d triggers=%d", tc.name, e, tr)
+		}
+	}
+
+	// 5) Normal owner work group (not in feedback_chat_ids) keeps SQLite feishu_group_threads persistence intact.
+	if err := fa.handleMessageReceive(ctx, makeFeishuGroupTextMsg(
+		"evt_work_at", "om_work_1", "oc_owner_work_grp", "", "om_work_root", "omt_work_1", "ou_allowed_owner", "@_user_1 帮我跑下回归", true,
+	), sink); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := hasFeishuGroupThread(sp.db, "cli_test_app", "oc_owner_work_grp", feishuGroupRefThread, "omt_work_1"); err != nil || !ok {
+		t.Fatalf("normal owner work group must persist to SQLite feishu_group_threads: ok=%v err=%v", ok, err)
+	}
+	if err := fa.handleMessageReceive(ctx, makeFeishuGroupTextMsg(
+		"evt_work_f1", "om_work_2", "oc_owner_work_grp", "om_work_1", "om_work_root", "omt_work_1", "ou_allowed_owner", "再补跑一遍 race", false,
+	), sink); err != nil {
+		t.Fatal(err)
+	}
+	if e, tr := counts(); e != 2 || tr != 7 {
+		t.Fatalf("normal owner work group follow-up mismatch: entries=%d(want 2) triggers=%d(want 7)", e, tr)
+	}
+}
+
+func TestFeishuFeedbackThreadFollowUpCrossRoleIsolation(t *testing.T) {
+	t.Parallel()
+	_, sp, fa, _, sink := setupFeishuTestHarness(t)
+	sp.integrations.humanBurst = 50
+	ctx := context.Background()
+
+	cfg := FeishuConfig{
+		Region:                 "cn",
+		AppID:                  "cli_test_app",
+		AllowOpenIDs:           []string{"ou_allowed_owner"},
+		FeedbackChatIDs:        []string{"oc_fb_iso"},
+		GroupMentionOnly:       true,
+		FeedbackThreadFollowUp: true,
+		InstantChatSync:        true,
+	}
+	cfgJSON, _ := json.Marshal(cfg)
+	rec := IntegrationRecord{Kind: feishuKind, Enabled: true, Config: cfgJSON}
+	_ = saveIntegration(sp.db, rec)
+	sp.integrations.mu.Lock()
+	sp.integrations.records[feishuKind] = rec
+	sp.integrations.mu.Unlock()
+	fa.mu.Lock()
+	fa.activeCfg = cfg
+	fa.mu.Unlock()
+
+	counts := func() (entries, triggers int) {
+		sp.mu.Lock()
+		defer sp.mu.Unlock()
+		return len(sp.st.Entries), len(sp.st.Triggers)
+	}
+
+	// 1) Non-allowlisted stranger @Collie in feedback thread omt_stranger -> read-only feedback trigger.
+	if err := fa.handleMessageReceive(ctx, makeFeishuGroupTextMsg(
+		"evt_iso_s1", "om_iso_s1", "oc_fb_iso", "", "om_iso_s_root", "omt_stranger", "ou_colleague_named", "@_user_1 导出报 500", true,
+	), sink); err != nil {
+		t.Fatal(err)
+	}
+	fbReceipt, err := fa.ReplyFeedbackGroup(ctx, "oc_fb_iso", "om_iso_s1", "已收到，排查中")
+	if err != nil || fbReceipt.ExternalID == "" {
+		t.Fatalf("ReplyFeedbackGroup failed: receipt=%+v err=%v", fbReceipt, err)
+	}
+	if e, tr := counts(); e != 0 || tr != 1 {
+		t.Fatalf("expected 0 entries and 1 trigger, got entries=%d triggers=%d", e, tr)
+	}
+
+	// 2) Allowlisted owner casually replies in the stranger-initiated thread WITHOUT @Collie
+	//    (either in-thread or quoting Collie's feedback reply) -> MUST NOT enter EmitHuman or send Card 2.0.
+	for _, tc := range []struct {
+		name string
+		ev   *larkim.P2MessageReceiveV1
+	}{
+		{
+			name: "owner casual reply in stranger feedback thread without mention",
+			ev:   makeFeishuGroupTextMsg("evt_iso_owner_leak1", "om_iso_ol1", "oc_fb_iso", "om_iso_s1", "om_iso_s_root", "omt_stranger", "ou_allowed_owner", "好的我跟群友同步下", false),
+		},
+		{
+			name: "owner quoting bot feedback reply without mention",
+			ev:   makeFeishuGroupTextMsg("evt_iso_owner_leak2", "om_iso_ol2", "oc_fb_iso", fbReceipt.ExternalID, "om_iso_s_root", "omt_stranger", "ou_allowed_owner", "辛苦啦", false),
+		},
+	} {
+		if err := fa.handleMessageReceive(ctx, tc.ev, sink); err != nil {
+			t.Fatalf("%s: unexpected err: %v", tc.name, err)
+		}
+		if e, tr := counts(); e != 0 || tr != 1 {
+			t.Fatalf("%s: cross-role privilege leak! got entries=%d(want 0) triggers=%d(want 1)", tc.name, e, tr)
+		}
+	}
+
+	// 3) Allowlisted owner explicitly @Collie in feedback thread omt_owner -> enters EmitHuman,
+	//    but must NOT write to feedbackThreads or unlock mention-free follow-up for either role.
+	if err := fa.handleMessageReceive(ctx, makeFeishuGroupTextMsg(
+		"evt_iso_owner_at", "om_iso_o1", "oc_fb_iso", "", "om_iso_o_root", "omt_owner", "ou_allowed_owner", "@_user_1 帮我查下版本号", true,
+	), sink); err != nil {
+		t.Fatal(err)
+	}
+	if e, tr := counts(); e != 1 || tr != 2 {
+		t.Fatalf("expected owner @Collie in feedback group to enter EmitHuman: entries=%d triggers=%d", e, tr)
+	}
+	// Owner follow-up without @Collie in omt_owner -> still strictly blocked.
+	if err := fa.handleMessageReceive(ctx, makeFeishuGroupTextMsg(
+		"evt_iso_owner_f", "om_iso_o2", "oc_fb_iso", "om_iso_o1", "om_iso_o_root", "omt_owner", "ou_allowed_owner", "我再跟群友确认下", false,
+	), sink); err != nil {
+		t.Fatal(err)
+	}
+	// Stranger follow-up without @Collie in owner-initiated omt_owner -> still strictly blocked.
+	if err := fa.handleMessageReceive(ctx, makeFeishuGroupTextMsg(
+		"evt_iso_stranger_in_owner", "om_iso_s2", "oc_fb_iso", "om_iso_o1", "om_iso_o_root", "omt_owner", "ou_colleague_named", "顺便也帮我查下", false,
+	), sink); err != nil {
+		t.Fatal(err)
+	}
+	if e, tr := counts(); e != 1 || tr != 2 {
+		t.Fatalf("owner feedback thread must stay isolated and mention-only: entries=%d(want 1) triggers=%d(want 2)", e, tr)
+	}
+
+	// 4) Stranger follow-up without @Collie in omt_stranger still works as read-only feedback (0 new entries, +1 trigger).
+	if err := fa.handleMessageReceive(ctx, makeFeishuGroupTextMsg(
+		"evt_iso_s3", "om_iso_s3", "oc_fb_iso", "om_iso_s1", "om_iso_s_root", "omt_stranger", "ou_colleague_named", "我把复现步骤贴一下", false,
+	), sink); err != nil {
+		t.Fatal(err)
+	}
+	if e, tr := counts(); e != 1 || tr != 3 {
+		t.Fatalf("stranger follow-up in feedback thread should remain read-only feedback: entries=%d(want 1) triggers=%d(want 3)", e, tr)
+	}
+}
+
+func TestFeishuFeedbackThreadFollowUpAppSwitchedIsolation(t *testing.T) {
+	t.Parallel()
+	_, _, fa, _, sink := setupFeishuTestHarness(t)
+
+	cfgOld := FeishuConfig{
+		Region:                 "cn",
+		AppID:                  "cli_app_old",
+		AllowOpenIDs:           []string{"ou_allowed_owner"},
+		FeedbackChatIDs:        []string{"oc_fb_switch"},
+		GroupMentionOnly:       true,
+		FeedbackThreadFollowUp: true,
+		InstantChatSync:        true,
+	}
+	fa.mu.Lock()
+	fa.activeCfg = cfgOld
+	fa.mu.Unlock()
+	fa.maxMemoryFeedbackThread = 3
+
+	// Record threads under old app AND under empty appID (which previously could leak across apps).
+	now := fa.now()
+	fa.recordFeedbackThreadParticipation(cfgOld, "oc_fb_switch", "omt_old_1", "om_old_root", "", now)
+	fa.mu.Lock()
+	fa.rememberFeedbackThreadLocked("", "oc_fb_switch", feishuGroupRefThread, "omt_empty_app", now, 3, fa.activeFeedbackThreadTTL())
+	fa.mu.Unlock()
+
+	if !fa.allowFeedbackThreadFollowUp(cfgOld, "oc_fb_switch", "omt_old_1", "", "") {
+		t.Fatal("expected omt_old_1 active before app switch")
+	}
+	if !fa.allowFeedbackThreadFollowUp(cfgOld, "oc_fb_switch", "omt_empty_app", "", "") {
+		t.Fatal("expected omt_empty_app active before app switch")
+	}
+
+	// Trigger real appSwitched path inside FeishuAdapter.Run() using an already-canceled context.
+	cfgNew := cfgOld
+	cfgNew.AppID = "cli_app_new"
+	cfgNewJSON, err := json.Marshal(cfgNew)
+	if err != nil {
+		t.Fatalf("marshal cfgNew: %v", err)
+	}
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_ = fa.Run(canceledCtx, IntegrationConfig{
+		Kind:    feishuKind,
+		Enabled: true,
+		Config:  cfgNewJSON,
+		Secrets: map[string]string{"app_secret": "sec_new_app"},
+	}, sink)
+
+	fa.mu.RLock()
+	mapLen := len(fa.feedbackThreads)
+	orderLen := len(fa.feedbackThreadOrder)
+	fa.mu.RUnlock()
+	if mapLen != 0 || orderLen != 0 {
+		t.Fatalf("appSwitched must clear feedbackThreads/feedbackThreadOrder, got mapLen=%d orderLen=%d", mapLen, orderLen)
+	}
+	if fa.allowFeedbackThreadFollowUp(cfgNew, "oc_fb_switch", "omt_old_1", "", "") {
+		t.Fatal("new app must not inherit old app feedback thread")
+	}
+	if fa.allowFeedbackThreadFollowUp(cfgNew, "oc_fb_switch", "omt_empty_app", "", "") {
+		t.Fatal("new app must not inherit empty-appID stale feedback thread")
+	}
+}
+
+func TestFeishuFeedbackThreadFollowUpNonSlidingTTLAndTrueLRU(t *testing.T) {
+	t.Parallel()
+	_, sp, fa, _, sink := setupFeishuTestHarness(t)
+	sp.integrations.humanBurst = 100
+	ctx := context.Background()
+
+	var clockMu sync.Mutex
+	curTime := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
+	fa.nowFn = func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return curTime
+	}
+	advanceClock := func(d time.Duration) {
+		clockMu.Lock()
+		curTime = curTime.Add(d)
+		clockMu.Unlock()
+	}
+	fa.feedbackThreadTTL = 10 * time.Minute
+
+	cfg := FeishuConfig{
+		Region:                 "cn",
+		AppID:                  "cli_test_app",
+		AllowOpenIDs:           []string{"ou_allowed_owner"},
+		FeedbackChatIDs:        []string{"oc_fb_ttl"},
+		GroupMentionOnly:       true,
+		FeedbackThreadFollowUp: true,
+		InstantChatSync:        true,
+	}
+	cfgJSON, _ := json.Marshal(cfg)
+	rec := IntegrationRecord{Kind: feishuKind, Enabled: true, Config: cfgJSON}
+	_ = saveIntegration(sp.db, rec)
+	sp.integrations.mu.Lock()
+	sp.integrations.records[feishuKind] = rec
+	sp.integrations.mu.Unlock()
+	fa.mu.Lock()
+	fa.activeCfg = cfg
+	fa.mu.Unlock()
+
+	triggers := func() int {
+		sp.mu.Lock()
+		defer sp.mu.Unlock()
+		return len(sp.st.Triggers)
+	}
+
+	// --- Part 1: Non-sliding TTL ---
+	// T = 0m: explicit @Collie starts 10m TTL window (expires at T = 10m).
+	if err := fa.handleMessageReceive(ctx, makeFeishuGroupTextMsg(
+		"evt_ns_at0", "om_ns_0", "oc_fb_ttl", "", "om_ns_root", "omt_ns_1", "ou_colleague_named", "@_user_1 反馈一个问题", true,
+	), sink); err != nil {
+		t.Fatal(err)
+	}
+	if triggers() != 1 {
+		t.Fatalf("T=0m @Collie expected triggers=1, got %d", triggers())
+	}
+
+	// T = 6m: mention-free follow-up succeeds, but MUST NOT slide TTL to T = 16m.
+	advanceClock(6 * time.Minute)
+	if err := fa.handleMessageReceive(ctx, makeFeishuGroupTextMsg(
+		"evt_ns_f1", "om_ns_1", "oc_fb_ttl", "om_ns_0", "om_ns_root", "omt_ns_1", "ou_colleague_named", "补充细节", false,
+	), sink); err != nil {
+		t.Fatal(err)
+	}
+	if triggers() != 2 {
+		t.Fatalf("T=6m follow-up expected triggers=2, got %d", triggers())
+	}
+
+	// T = 11m (> T0+10m, < T6+10m): MUST be dropped because T=6m follow-up did not refresh TTL.
+	advanceClock(5 * time.Minute)
+	if err := fa.handleMessageReceive(ctx, makeFeishuGroupTextMsg(
+		"evt_ns_f2_exp", "om_ns_2", "oc_fb_ttl", "om_ns_1", "om_ns_root", "omt_ns_1", "ou_colleague_named", "不应滑窗续期", false,
+	), sink); err != nil {
+		t.Fatal(err)
+	}
+	if triggers() != 2 {
+		t.Fatalf("T=11m follow-up must expire under non-sliding TTL, got triggers=%d", triggers())
+	}
+
+	// T = 12m: explicit @Collie refreshes TTL (new expiry T = 22m).
+	advanceClock(1 * time.Minute)
+	if err := fa.handleMessageReceive(ctx, makeFeishuGroupTextMsg(
+		"evt_ns_at12", "om_ns_3", "oc_fb_ttl", "om_ns_1", "om_ns_root", "omt_ns_1", "ou_colleague_named", "@_user_1 再次提醒", true,
+	), sink); err != nil {
+		t.Fatal(err)
+	}
+	if triggers() != 3 {
+		t.Fatalf("T=12m explicit @Collie expected triggers=3, got %d", triggers())
+	}
+
+	// T = 18m: follow-up succeeds (still within T=22m).
+	advanceClock(6 * time.Minute)
+	if err := fa.handleMessageReceive(ctx, makeFeishuGroupTextMsg(
+		"evt_ns_f18", "om_ns_4", "oc_fb_ttl", "om_ns_3", "om_ns_root", "omt_ns_1", "ou_colleague_named", "日志也发出来了", false,
+	), sink); err != nil {
+		t.Fatal(err)
+	}
+	if triggers() != 4 {
+		t.Fatalf("T=18m follow-up expected triggers=4, got %d", triggers())
+	}
+
+	// T = 20m: bot reply via ReplyFeedbackGroup refreshes TTL (new expiry T = 30m).
+	advanceClock(2 * time.Minute)
+	fbReceipt, err := fa.ReplyFeedbackGroup(ctx, "oc_fb_ttl", "om_ns_3", "已修复，请回归验证")
+	if err != nil || fbReceipt.ExternalID == "" {
+		t.Fatalf("ReplyFeedbackGroup failed: receipt=%+v err=%v", fbReceipt, err)
+	}
+
+	// T = 28m (> T12+10m, < T20+10m): quoting bot reply passes thanks to bot-reply TTL refresh.
+	advanceClock(8 * time.Minute)
+	if err := fa.handleMessageReceive(ctx, makeFeishuGroupTextMsg(
+		"evt_ns_f28", "om_ns_5", "oc_fb_ttl", fbReceipt.ExternalID, "", "", "ou_colleague_named", "验证通过啦", false,
+	), sink); err != nil {
+		t.Fatal(err)
+	}
+	if triggers() != 5 {
+		t.Fatalf("T=28m follow-up after bot reply refresh expected triggers=5, got %d", triggers())
+	}
+
+	// T = 31m (> T20+10m): expired again (T=28m follow-up did not slide TTL).
+	advanceClock(3 * time.Minute)
+	if err := fa.handleMessageReceive(ctx, makeFeishuGroupTextMsg(
+		"evt_ns_f31_exp", "om_ns_6", "oc_fb_ttl", fbReceipt.ExternalID, "", "", "ou_colleague_named", "已超时不应再触发", false,
+	), sink); err != nil {
+		t.Fatal(err)
+	}
+	if triggers() != 5 {
+		t.Fatalf("T=31m follow-up must expire, got triggers=%d", triggers())
+	}
+
+	// --- Part 2: True LRU promotion (read-hit without sliding TTL + write-refresh) ---
+	fa.mu.Lock()
+	fa.feedbackThreads = map[feishuGroupThreadKey]time.Time{}
+	fa.feedbackThreadOrder = nil
+	fa.mu.Unlock()
+	fa.maxMemoryFeedbackThread = 3
+
+	// Record 0 (T=40m), 1 (T=41m), 2 (T=42m). Order: [0, 1, 2].
+	advanceClock(9 * time.Minute) // T = 40m
+	fa.recordFeedbackThreadParticipation(cfg, "oc_fb_ttl", "omt_lru_0", "", "", fa.now())
+	advanceClock(1 * time.Minute) // T = 41m
+	fa.recordFeedbackThreadParticipation(cfg, "oc_fb_ttl", "omt_lru_1", "", "", fa.now())
+	advanceClock(1 * time.Minute) // T = 42m
+	fa.recordFeedbackThreadParticipation(cfg, "oc_fb_ttl", "omt_lru_2", "", "", fa.now())
+
+	// T = 45m: read-hit on omt_lru_0 promotes it to MRU [1, 2, 0] WITHOUT refreshing its T=40m timestamp.
+	advanceClock(3 * time.Minute) // T = 45m
+	if !fa.allowFeedbackThreadFollowUp(cfg, "oc_fb_ttl", "omt_lru_0", "", "") {
+		t.Fatal("expected omt_lru_0 hit at T=45m")
+	}
+
+	// T = 46m: inserting omt_lru_3 must evict omt_lru_1 (LRU), keeping omt_lru_0 alive!
+	advanceClock(1 * time.Minute) // T = 46m
+	fa.recordFeedbackThreadParticipation(cfg, "oc_fb_ttl", "omt_lru_3", "", "", fa.now())
+	if fa.allowFeedbackThreadFollowUp(cfg, "oc_fb_ttl", "omt_lru_1", "", "") {
+		t.Fatal("omt_lru_1 should have been evicted as LRU after omt_lru_0 was promoted")
+	}
+	if !fa.allowFeedbackThreadFollowUp(cfg, "oc_fb_ttl", "omt_lru_0", "", "") {
+		t.Fatal("promoted omt_lru_0 should survive eviction of omt_lru_1")
+	}
+
+	// T = 51m (> 40m+10m, < 45m+10m): omt_lru_0 must STILL expire on its original T=40m timestamp!
+	advanceClock(5 * time.Minute) // T = 51m
+	if fa.allowFeedbackThreadFollowUp(cfg, "oc_fb_ttl", "omt_lru_0", "", "") {
+		t.Fatal("read-hit LRU promotion must NOT refresh TTL timestamp of omt_lru_0")
+	}
+	if !fa.allowFeedbackThreadFollowUp(cfg, "oc_fb_ttl", "omt_lru_2", "", "") || !fa.allowFeedbackThreadFollowUp(cfg, "oc_fb_ttl", "omt_lru_3", "", "") {
+		t.Fatal("omt_lru_2 and omt_lru_3 should still be unexpired at T=51m")
+	}
+
+	// Write-time LRU promotion: insert omt_lru_4 (prunes expired 0 -> [2, 3, 4]),
+	// re-record omt_lru_2 (promotes 2 -> [3, 4, 2]), then insert omt_lru_5 -> evicts 3, keeps 2.
+	fa.recordFeedbackThreadParticipation(cfg, "oc_fb_ttl", "omt_lru_4", "", "", fa.now())
+	fa.recordFeedbackThreadParticipation(cfg, "oc_fb_ttl", "omt_lru_2", "", "", fa.now())
+	fa.recordFeedbackThreadParticipation(cfg, "oc_fb_ttl", "omt_lru_5", "", "", fa.now())
+	if fa.allowFeedbackThreadFollowUp(cfg, "oc_fb_ttl", "omt_lru_3", "", "") {
+		t.Fatal("omt_lru_3 should have been evicted after write-time LRU promotion of omt_lru_2")
+	}
+	if !fa.allowFeedbackThreadFollowUp(cfg, "oc_fb_ttl", "omt_lru_2", "", "") ||
+		!fa.allowFeedbackThreadFollowUp(cfg, "oc_fb_ttl", "omt_lru_4", "", "") ||
+		!fa.allowFeedbackThreadFollowUp(cfg, "oc_fb_ttl", "omt_lru_5", "", "") {
+		t.Fatal("omt_lru_2, omt_lru_4, and omt_lru_5 must remain active")
+	}
+	fa.mu.RLock()
+	mapLen := len(fa.feedbackThreads)
+	orderLen := len(fa.feedbackThreadOrder)
+	fa.mu.RUnlock()
+	if mapLen != 3 || orderLen != 3 {
+		t.Fatalf("LRU invariants broken: mapLen=%d orderLen=%d want 3/3", mapLen, orderLen)
+	}
+}
+
+func TestFeishuFeedbackThreadFollowUpConcurrentRace(t *testing.T) {
+	t.Parallel()
+	_, sp, fa, _, sink := setupFeishuTestHarness(t)
+	sp.integrations.humanBurst = 500
+	ctx := context.Background()
+
+	var clockMu sync.Mutex
+	curTime := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	fa.nowFn = func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return curTime
+	}
+	fa.feedbackThreadTTL = 5 * time.Minute
+	fa.maxMemoryFeedbackThread = 16
+
+	cfg := FeishuConfig{
+		Region:                 "cn",
+		AppID:                  "cli_race_app",
+		AllowOpenIDs:           []string{"ou_allowed_owner"},
+		FeedbackChatIDs:        []string{"oc_fb_race"},
+		GroupMentionOnly:       true,
+		FeedbackThreadFollowUp: true,
+		InstantChatSync:        true,
+	}
+	cfgJSON, _ := json.Marshal(cfg)
+	rec := IntegrationRecord{Kind: feishuKind, Enabled: true, Config: cfgJSON}
+	_ = saveIntegration(sp.db, rec)
+	sp.integrations.mu.Lock()
+	sp.integrations.records[feishuKind] = rec
+	sp.integrations.mu.Unlock()
+	fa.mu.Lock()
+	fa.activeCfg = cfg
+	fa.mu.Unlock()
+
+	var wg sync.WaitGroup
+	for g := 0; g < 8; g++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := 0; i < 40; i++ {
+				tid := fmt.Sprintf("omt_race_%d", (id*7+i)%24)
+				rid := fmt.Sprintf("om_root_%d", (id*7+i)%24)
+				switch i % 4 {
+				case 0:
+					fa.recordFeedbackThreadParticipation(cfg, "oc_fb_race", tid, rid, fmt.Sprintf("om_bot_%d_%d", id, i), fa.now())
+				case 1:
+					_ = fa.allowFeedbackThreadFollowUp(cfg, "oc_fb_race", tid, rid, "")
+				case 2:
+					fa.recordSentCard(fmt.Sprintf("om_sent_%d_%d", id, i), "")
+					_ = fa.handleMessageReceive(ctx, makeFeishuGroupTextMsg(
+						fmt.Sprintf("evt_rc_%d_%d", id, i),
+						fmt.Sprintf("om_rc_%d_%d", id, i),
+						"oc_fb_race", rid, rid, tid, "ou_colleague_named", "并发跟进", i%8 == 0,
+					), sink)
+				case 3:
+					clockMu.Lock()
+					curTime = curTime.Add(5 * time.Second)
+					clockMu.Unlock()
+					_ = fa.handleMessageReceive(ctx, makeFeishuGroupTextMsg(
+						fmt.Sprintf("evt_rc_own_%d_%d", id, i),
+						fmt.Sprintf("om_rc_own_%d_%d", id, i),
+						"oc_fb_race", rid, rid, tid, "ou_allowed_owner", "owner 并发插话", false,
+					), sink)
+				}
+			}
+		}(g)
+	}
+	wg.Wait()
+
+	fa.mu.RLock()
+	mapLen := len(fa.feedbackThreads)
+	orderLen := len(fa.feedbackThreadOrder)
+	fa.mu.RUnlock()
+	if mapLen > 16 || orderLen > 16 || mapLen != orderLen {
+		t.Fatalf("concurrent LRU invariant violated: mapLen=%d orderLen=%d (cap 16)", mapLen, orderLen)
+	}
+	sp.mu.Lock()
+	entries := len(sp.st.Entries)
+	sp.mu.Unlock()
+	if entries != 0 {
+		t.Fatalf("concurrent owner unmentioned replies in feedback group must never enter EmitHuman, got entries=%d", entries)
+	}
+}

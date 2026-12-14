@@ -34,6 +34,7 @@ func (f *FeishuAdapter) allowSender(cfg FeishuConfig, openID string) bool {
 }
 
 func (f *FeishuAdapter) isFeedbackChat(cfg FeishuConfig, chatID string) bool {
+	chatID = strings.TrimSpace(chatID)
 	return chatID != "" && slices.Contains(cfg.FeedbackChatIDs, chatID)
 }
 
@@ -245,8 +246,11 @@ func (f *FeishuAdapter) handleMessageReceive(ctx context.Context, event *larkim.
 		return nil
 	}
 	sender := event.Event.Sender
-	if sender != nil && sender.SenderType != nil && strings.EqualFold(*sender.SenderType, "bot") {
-		return nil // ignore bot messages to prevent loops
+	if sender != nil && sender.SenderType != nil {
+		st := strings.ToLower(strings.TrimSpace(*sender.SenderType))
+		if st == "bot" || st == "app" {
+			return nil // ignore bot/app messages to prevent self-loops
+		}
 	}
 	senderOpenID := ""
 	if sender != nil && sender.SenderId != nil {
@@ -274,7 +278,15 @@ func (f *FeishuAdapter) handleMessageReceive(ctx context.Context, event *larkim.
 	botName := f.botName
 	client := f.activeClient
 	pairingActive := !f.pairUntil.IsZero() && time.Now().Before(f.pairUntil)
+	ownSent := messageID != "" && f.isOwnSentMessageLocked(messageID)
 	f.mu.RUnlock()
+
+	if botOpenID != "" && senderOpenID != "" && senderOpenID == botOpenID {
+		return nil // ignore own bot open_id to prevent self-loops
+	}
+	if ownSent {
+		return nil // ignore messages sent by this adapter to prevent self-loops
+	}
 
 	// 1. Temporary 2-minute pairing capture (private chat only).
 	if pairingActive && chatType == "p2p" && senderOpenID != "" {
@@ -291,10 +303,15 @@ func (f *FeishuAdapter) handleMessageReceive(ctx context.Context, event *larkim.
 	}
 	botMentioned := chatType == "group" && f.isBotMentioned(msg.Mentions, botOpenID, botName)
 	if isFeedback {
-		// Non-allowlisted members in feedback groups must explicitly @Collie;
-		// normal group chatter is silently dropped to prevent context explosion.
+		// Non-allowlisted members in feedback groups must explicitly @Collie unless
+		// opt-in feedback_thread_follow_up is enabled and the message belongs to a
+		// recent feedback thread/root where Collie was explicitly @mentioned or
+		// replied via ReplyFeedbackGroup; normal group chatter is silently dropped
+		// to prevent context explosion.
 		if !botMentioned {
-			return nil
+			if !cfg.FeedbackThreadFollowUp || senderOpenID == "" || !f.allowFeedbackThreadFollowUp(cfg, chatID, threadID, rootID, parentID) {
+				return nil
+			}
 		}
 		mainText, mainPaths, err := f.extractMessageContentPartsWithSender(ctx, client, messageID, msgType, deref(msg.Content), msg.Mentions, senderOpenID)
 		if err != nil {
@@ -347,7 +364,12 @@ func (f *FeishuAdapter) handleMessageReceive(ctx context.Context, event *larkim.
 		}
 		// Async lightweight emoji reaction so group members know Collie received
 		// their @mention, while never recording group route, binding origin, or
-		// auto-replying into the feedback group.
+		// auto-replying into the feedback group. Only refresh feedback thread TTL
+		// on explicit @Collie (non-sliding window; mention-free follow-ups do not
+		// extend expiry).
+		if accepted && botMentioned {
+			f.recordFeedbackThreadParticipation(cfg, chatID, threadID, nonEmpty(rootID, messageID), "", f.now())
+		}
 		if accepted && client != nil && messageID != "" {
 			go f.addReceivedReaction(client, messageID)
 		}
