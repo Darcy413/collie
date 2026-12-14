@@ -449,10 +449,14 @@ function fireDocEscape(btn) {
   renderedButtons.push(btn1Main, btn1Drawer, btn2Main, btn3Main);
 
   // Initial state sanity checks.
-  assert.equal(btn1Main.querySelector(".gr-lbl").textContent, "仅凭记忆");
+  assert.equal(btn1Main.querySelector(".gr-lbl").textContent, "基于记忆");
   assert.equal(btn1Main.classList.contains("is-warn"), true);
   assert.equal(btn1Main.classList.contains("is-confirming"), false);
-  assert.equal(btn2Main.querySelector(".gr-lbl").textContent, "未查实况");
+  assert.ok(btn1Main.getAttribute("aria-label").includes("基于记忆"), "memory aria-label must include visible label (WCAG 2.5.3)");
+  assert.equal(btn2Main.querySelector(".gr-lbl").textContent, "基于上下文");
+  assert.ok(btn2Main.getAttribute("aria-label").includes("基于上下文"), "no_check aria-label must include visible label (WCAG 2.5.3)");
+  assert.ok(btn2Main.querySelector(".gr-ico").innerHTML.includes("M8 7.5v3.3"), "no_check state must render info-circle icon");
+  assert.ok(!btn2Main.querySelector(".gr-ico").innerHTML.includes("M8 5.2v3.3"), "no_check state must not render exclamation warning icon");
 
   // 1) First click: enters confirming state in-place (both main & drawer), does NOT send or open native dialogs.
   const prev1 = fireDocClick(btn1Main);
@@ -488,9 +492,9 @@ function fireDocEscape(btn) {
     assert.equal(b.classList.contains("is-confirming"), false);
     assert.equal(b.classList.contains("is-warn"), true);
     assert.equal(b.getAttribute("data-grounding-confirm"), null);
-    assert.equal(b.querySelector(".gr-lbl").textContent, "仅凭记忆");
-    assert.equal(b.getAttribute("title"), "本条仅凭记忆回复，点击让 Collie 现场核查");
-    assert.equal(b.getAttribute("aria-label"), "仅凭记忆，点击让 Collie 现场核查");
+    assert.equal(b.querySelector(".gr-lbl").textContent, "基于记忆");
+    assert.equal(b.getAttribute("title"), "本条基于 Collie 记忆回复，未调工具查实况；点击可现场核查");
+    assert.equal(b.getAttribute("aria-label"), "基于记忆：本条基于 Collie 记忆回复，未调工具查实况；点击可现场核查");
     assert.equal(b.dataset.groundingSig, "zh|memory|");
   }
 
@@ -513,7 +517,7 @@ function fireDocEscape(btn) {
   assert.equal(fetchCalls.length, 1, "second click must trigger exactly one /api/super/say request");
   assert.equal(fetchCalls[0].body.reply_to, "e1");
   assert.equal(fetchCalls[0].body.topic, "核查主题");
-  assert.equal(fetchCalls[0].body.text, "请实时核查上面这条回复里的关键信息，有出入直接纠正");
+  assert.equal(fetchCalls[0].body.text, "请调工具核对一下上面这条回复里的关键信息，与实况一致就确认，有出入再说明");
 
   // Resolve in-flight request -> switches to checkmark "已请求核查" state.
   pendingSayResolve();
@@ -544,7 +548,7 @@ function fireDocEscape(btn) {
   assert.equal(hook.getState("e2"), "", "prior bubble confirming state must be canceled");
   assert.equal(btn2Main.classList.contains("is-confirming"), false);
   assert.equal(btn2Main.classList.contains("is-warn"), true);
-  assert.equal(btn2Main.querySelector(".gr-lbl").textContent, "未查实况");
+  assert.equal(btn2Main.querySelector(".gr-lbl").textContent, "基于上下文");
   assert.equal(hook.getState("e3"), "confirming");
   assert.equal(hook.getConfirmId(), "e3");
   assert.equal(btn3Main.classList.contains("is-confirming"), true);
@@ -572,17 +576,20 @@ function fireDocEscape(btn) {
   assert.equal(hook.getState("e2"), "");
   assert.equal(hook.hasTimer(), false);
   assert.equal(btn2Main.classList.contains("is-warn"), true);
-  assert.equal(btn2Main.querySelector(".gr-lbl").textContent, "Unverified");
+  assert.equal(btn2Main.querySelector(".gr-lbl").textContent, "From context");
+  assert.equal(btn2Main.getAttribute("title"), "Answered from context without live tools — click to verify");
+  assert.equal(btn2Main.getAttribute("aria-label"), "Answered from context without live tools — click to verify");
 
   // Failed send resets back to .is-warn cleanly so user can retry.
   fireDocClick(btn2Main);
   nextSayMode = "reject";
   await hook.requestVerify(btn2Main);
   assert.equal(fetchCalls.length, 3);
+  assert.equal(fetchCalls[2].body.text, "Please check the key details in the reply above with live tools—confirm if they match current reality, or note any differences.");
   assert.equal(hook.getState("e2"), "", "failed send must clear verifying state");
   assert.equal(btn2Main.classList.contains("is-warn"), true);
   assert.equal(btn2Main.disabled, false);
-  assert.equal(btn2Main.querySelector(".gr-lbl").textContent, "Unverified");
+  assert.equal(btn2Main.querySelector(".gr-lbl").textContent, "From context");
 
   // 6) Static CSS / JS / i18n / docs/demo parity checks.
   for (const [name, src] of [["web/app.js", appSrc], ["docs/demo/app.js", demoJSSrc]]) {
@@ -593,6 +600,10 @@ function fireDocEscape(btn) {
     assert.ok(!src.includes("window.confirm(") && !src.includes("window.alert("), name + " must not use native confirm/alert popups");
   }
   for (const [name, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCSSSrc]]) {
+    assert.ok(!src.includes("color-mix(in oklab, var(--attn) 84%, var(--fg-2))"), name + " must not keep harsh 84% orange .is-warn resting color");
+    assert.ok(src.includes(".td-node-top > button.td-grounding-btn.is-warn {\n  color: var(--fg-3);"), name + " resting .is-warn must use neutral --fg-3");
+    assert.ok(src.includes(".td-node-top > button.td-grounding-btn.is-warn:is(:hover, :focus-visible) {\n  color: var(--fg-2);"), name + " hover/focus-visible .is-warn must brighten softly to --fg-2");
+    assert.ok(src.includes(".has-copy-open.has-co-check:not(.has-claps, .has-downvote)):not(.has-grounding):hover .msg:not(.show-time) .msg-acts:not(:focus-within)"), name + " scroll-freeze hover rule must not hide .has-grounding .msg-acts");
     assert.ok(src.includes(".grounding-btn.is-confirming"), name + " missing .is-confirming styles");
     assert.ok(src.includes("var(--collie-attn, var(--attn))"), name + " must use theme token for confirming color");
     assert.ok(src.includes("background: var(--attn-soft);"), name + " must use --attn-soft for confirming highlight");
@@ -604,9 +615,23 @@ function fireDocEscape(btn) {
   }
   for (const [name, src] of [["web/i18n.js", i18nSrc], ["docs/demo/i18n.js", demoI18nSrc]]) {
     for (const req of [
+      '"grounding.memory": "基于记忆"',
+      '"grounding.noCheck": "基于上下文"',
+      '"grounding.memoryTitle": "本条基于 Collie 记忆回复，未调工具查实况；点击可现场核查"',
+      '"grounding.noCheckTitle": "本条基于上下文回复，未调工具查实况；点击可现场核查"',
+      '"grounding.memoryAria": "基于记忆：本条基于 Collie 记忆回复，未调工具查实况；点击可现场核查"',
+      '"grounding.noCheckAria": "本条基于上下文回复，未调工具查实况；点击可现场核查"',
+      '"grounding.verifyPrompt": "请调工具核对一下上面这条回复里的关键信息，与实况一致就确认，有出入再说明"',
       '"grounding.confirm": "确认核查？"',
       '"grounding.confirmTitle": "再次点击发送实时核查请求（3 秒后自动取消）"',
       '"grounding.confirmAria": "确认核查？再次点击发送实时核查请求，3 秒后自动取消"',
+      '"grounding.memory": "From memory"',
+      '"grounding.noCheck": "From context"',
+      '"grounding.memoryTitle": "Answered from memory without live tools — click to verify"',
+      '"grounding.noCheckTitle": "Answered from context without live tools — click to verify"',
+      '"grounding.memoryAria": "Answered from memory without live tools — click to verify"',
+      '"grounding.noCheckAria": "Answered from context without live tools — click to verify"',
+      '"grounding.verifyPrompt": "Please check the key details in the reply above with live tools—confirm if they match current reality, or note any differences."',
       '"grounding.confirm": "Confirm verify?"',
       '"grounding.confirmTitle": "Click again to send live verification request (cancels in 3s)"',
       '"grounding.confirmAria": "Confirm verify? Click again to send live verification request, cancels in 3s"',

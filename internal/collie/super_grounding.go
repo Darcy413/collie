@@ -541,7 +541,7 @@ func isSystemGroundingExempt(e *Entry) bool {
 var (
 	chitchatURLOrPathRe = regexp.MustCompile(`(?i)(?:https?://|[a-z]:\\|(?:^|[\s(「『【'"` + "`" + `])(?:~|\.{1,2})?/[^\s]+|[a-z0-9_.-]+/[a-z0-9_.-]+|\b[a-z0-9_-]+\.(?:go|js|jsx|ts|tsx|py|rb|rs|java|c|cc|cpp|h|hpp|sh|bash|zsh|md|json|ya?ml|toml|sql|css|scss|html?|xml|txt|log|csv|pdf|png|jpe?g|svg|zip|tar|gz|env|conf|ini)\b)`)
 	chitchatTableRe     = regexp.MustCompile(`(?m)^\s*\|.*\|`)
-	orderedListMarkerRe = regexp.MustCompile(`(?m)^\s*\d+[.)、]\s+`)
+	orderedListMarkerRe = regexp.MustCompile(`(?m)^\s*\d+(?:[.)]\s+|[、）]\s*)`)
 	attachBlockInlineRe = regexp.MustCompile(`(?i)(?:^|\n)(?:附件[：:]|attachments?[：:])[ \t]*(?:\n|(?:~|\.{1,2})?/|/|[a-z]:\\)`)
 	attachImageTokenRe  = regexp.MustCompile(`(?i)\[image(?::[^\]]*)?\]|!\[[^\]\n]*\]\([^)\n]+\)`)
 	attachColliePathRe  = regexp.MustCompile(`(?i)(?:/\.collie/(?:uploads|images)/|/api/uploads/)`)
@@ -669,7 +669,7 @@ func replyHasFactualOrStateClaim(text string, files []string) bool {
 	if chitchatURLOrPathRe.MatchString(trimmed) || chitchatTableRe.MatchString(trimmed) {
 		return true
 	}
-	// Strip leading ordered-list markers ("1. ", "2) ", "1、") so pure opinion
+	// Strip leading ordered-list markers ("1. ", "2) ", "1、", "1）") so pure opinion
 	// lists do not count as numeric data while real metrics/ports/versions do.
 	bodyNoListNums := orderedListMarkerRe.ReplaceAllString(trimmed, "")
 	for _, r := range bodyNoListNums {

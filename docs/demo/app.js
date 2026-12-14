@@ -11872,13 +11872,13 @@
     const isMemory = mode === "memory";
     return {
       mode,
-      text: isMemory ? tx("grounding.memory", "仅凭记忆") : tx("grounding.noCheck", "未查实况"),
+      text: isMemory ? tx("grounding.memory", "基于记忆") : tx("grounding.noCheck", "基于上下文"),
       title: isMemory
-        ? tx("grounding.memoryTitle", "本条仅凭记忆回复，点击让 Collie 现场核查")
-        : tx("grounding.noCheckTitle", "本条未查实时数据，点击让 Collie 现场核查"),
+        ? tx("grounding.memoryTitle", "本条基于 Collie 记忆回复，未调工具查实况；点击可现场核查")
+        : tx("grounding.noCheckTitle", "本条基于上下文回复，未调工具查实况；点击可现场核查"),
       aria: isMemory
-        ? tx("grounding.memoryAria", "仅凭记忆，点击让 Collie 现场核查")
-        : tx("grounding.noCheckAria", "未查实况，点击让 Collie 现场核查"),
+        ? tx("grounding.memoryAria", "基于记忆：本条基于 Collie 记忆回复，未调工具查实况；点击可现场核查")
+        : tx("grounding.noCheckAria", "本条基于上下文回复，未调工具查实况；点击可现场核查"),
     };
   }
   function entryGroundingVerifyState(e) {
@@ -11900,7 +11900,7 @@
     if (mode === "memory") {
       return `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.8 3.2h6.4a.8.8 0 0 1 .8.8v8.8L8 10.3l-4 2.5V4a.8.8 0 0 1 .8-.8z"/></svg>`;
     }
-    return `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><path d="M8 5.2v3.3"/><circle cx="8" cy="10.9" r=".6" fill="currentColor" stroke="none"/></svg>`;
+    return `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><circle cx="8" cy="5.2" r=".65" fill="currentColor" stroke="none"/><path d="M8 7.5v3.3"/></svg>`;
   }
   function groundingBtnMeta(e) {
     const g = resolveEntryGrounding(e);
@@ -55314,7 +55314,7 @@
       groundingVerifyConfirmId = "";
     }
     const inDrawer = !!triggerEl.closest?.("#thread-drawer");
-    const promptText = tx("grounding.verifyPrompt", "请实时核查上面这条回复里的关键信息，有出入直接纠正");
+    const promptText = tx("grounding.verifyPrompt", "请调工具核对一下上面这条回复里的关键信息，与实况一致就确认，有出入再说明");
     const entryTopic = resolveEntryTopicForVerify(entry);
     const reObj = { entry: entry.id, who: "Collie", text: entry.text || "" };
     const mainSc = view === "collie" ? viewScroller("collie") : null;

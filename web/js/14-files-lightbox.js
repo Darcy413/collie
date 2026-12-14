@@ -2686,7 +2686,7 @@
       groundingVerifyConfirmId = "";
     }
     const inDrawer = !!triggerEl.closest?.("#thread-drawer");
-    const promptText = tx("grounding.verifyPrompt", "请实时核查上面这条回复里的关键信息，有出入直接纠正");
+    const promptText = tx("grounding.verifyPrompt", "请调工具核对一下上面这条回复里的关键信息，与实况一致就确认，有出入再说明");
     const entryTopic = resolveEntryTopicForVerify(entry);
     const reObj = { entry: entry.id, who: "Collie", text: entry.text || "" };
     const mainSc = view === "collie" ? viewScroller("collie") : null;
