@@ -15252,7 +15252,11 @@
     const title = topic.title || topic.topic || tx("drawer.threadTitle", "话题线");
     return {
       rootId, root, latest, list, entryIDs: ids,
-      missingRoot: !root && topic.total_count > 1 ? { ...topic.missing_root, id: rootId } : null,
+      missingRoot: !root && !topic.has_older && (topic.missing_root || (topic.has_older == null && topic.total_count > 1))
+        ? { ...topic.missing_root, id: rootId } : null,
+      paged: topic.has_older != null,
+      hasOlder: !!topic.has_older,
+      hasNewer: !!topic.has_newer,
       topic: topic.topic || "",
       topicKey: normalizeTopicKey(topic.topic),
       _pinKey: !topic.topic && topic.pinned ? normalizePinnedTopicKey(title) : "",
@@ -15302,9 +15306,28 @@
     };
     for (const t of threads || []) add(t);
     for (const t of topics || []) add(t);
+    // A drawer page may overlap the tail snapshot or have an older root.
     if (detail) {
-      const existing = allThreads.get(detail.root_id);
-      if (existing) {
+      const existing = allThreads.get(detail.root_id)
+        || (detail.entry_ids?.reduce((found, id) => found || allThreads.get(allMsgToRoot.get(id)), null))
+        || (detail.topic ? [...allThreads.values()].find((th) => th.topicKey && th.topicKey === normalizeTopicKey(detail.topic)) : null);
+      if (detail.has_older != null) {
+        add(detail);
+        const paged = allThreads.get(detail.root_id);
+        if (paged && existing) {
+          if (existing.routerBusy) paged.routerBusy = true;
+          if (existing.routerBusySince && (!paged.routerBusySince || existing.routerBusySince < paged.routerBusySince)) {
+            paged.routerBusySince = existing.routerBusySince;
+          }
+          if (existing.workerLinks && typeof existing.workerLinks === "object") {
+            paged.workerLinks = { ...(paged.workerLinks || {}), ...existing.workerLinks };
+          }
+          if (Array.isArray(existing.workers) && existing.workers.length) {
+            paged.workers = Array.from(new Set([...(paged.workers || []), ...existing.workers]));
+          }
+          paged.workerLinksTrimmed = false;
+        }
+      } else if (existing) {
         if (detail.worker_links && typeof detail.worker_links === "object") {
           existing.workerLinks = { ...detail.worker_links, ...(existing.workerLinks || {}) };
         }
@@ -15321,7 +15344,7 @@
       if (allMsgToRoot.has(id)) continue;
       const target = entry._localId && entry.re?.entry;
       const th = target ? allThreads.get(allMsgToRoot.get(target)) : null;
-      if (th && !topicsConflict(entry.topic, th.topic)) {
+      if (th && !th.hasNewer && !topicsConflict(entry.topic, th.topic)) {
         th.list.push(entry);
         th.hasInPlace ||= !!entry.in_place;
         th.totalCount++;
@@ -15888,7 +15911,7 @@
     tdEntries = patchArr(tdEntries);
     if (changed) invalidateEntryCaches();
   }
-  function mergeTdEntries(batch) {
+  function mergeTdEntries(batch, pageIds = []) {
     if (!Array.isArray(batch) || !batch.length) return false;
     const byId = new Map();
     for (let i = 0; i < tdEntries.length; i++) if (tdEntries[i]?.id) byId.set(tdEntries[i].id, tdEntries[i]);
@@ -15896,6 +15919,7 @@
     const merged = [...byId.values()].sort((a, b) => entryIdNum(a.id) - entryIdNum(b.id));
     if (merged.length > TD_CACHE_MAX) {
       const keepIds = new Set(batch.map((e) => e?.id).filter(Boolean));
+      for (const id of pageIds) keepIds.add(id);
       // Pin the current fetch within the drawer cache, including long topics.
       let drop = merged.length - Math.max(TD_CACHE_MAX, keepIds.size);
       tdEntries = merged.filter((entry) => {
@@ -15916,7 +15940,7 @@
     anchorWin = null;
     older = [];
     olderMore = hadHist ? true : (sup.earlier ? true : null);
-    tdEntries = [];
+    if (!activeThreadRoot) tdEntries = [];
     tdRootFetchTried.clear();
     invalidateEntryCaches();
     _lastRenderedSuperEntries = null;
@@ -47017,6 +47041,7 @@
       }
     }
     if (!contiguous) {
+      tdEntries = [];
       exitAnchorWindowToTail();
       olderMore = null;
     } else {
@@ -55321,6 +55346,7 @@
     const topic = cleanTopicText(typeof extractPinnedTopicDisplay === "function" ? extractPinnedTopicDisplay(rawTopic) : rawTopic);
     if (!topic) return;
     const seq = ++tdOpenSeq;
+    resetThreadPaging();
     const stillCurrent = () => seq === tdOpenSeq;
     const ret = opts.fromSearch ? null : captureNotesReturnTo();
     try {
@@ -55695,7 +55721,7 @@
   }
   function updateThreadTargetBanner(th, byId) {
     if (!tdTargetText || !tdTargetReset) return;
-    const latest = th.latest;
+    const latest = th.hasNewer ? th.list.at(-1) || th.latest : th.latest;
     const excerptTarget = drawerReplyExcerpt
       ? ((drawerReplyTarget && byId.get(drawerReplyTarget)) || latest)
       : null;
@@ -55721,7 +55747,8 @@
       drawerReplyTarget = null;
       drawerReplyExcerpt = "";
       const at = +new Date(latest.at) || 0;
-      const prefix = th.totalCount <= 1 ? tx("drawer.threadAutoQuote", "自动引用此消息") : tx("drawer.threadAutoFollow", "自动接续最新");
+      const prefix = th.hasNewer ? tx("drawer.threadFollowPage", "接续已加载的最后一条")
+        : th.totalCount <= 1 ? tx("drawer.threadAutoQuote", "自动引用此消息") : tx("drawer.threadAutoFollow", "自动接续最新");
       tdTargetText.innerHTML = `${prefix} · <b>${esc(at ? sepTime(at) + " " : "")}${esc(threadWhoLabel(latest))}</b>`;
       tdTargetReset.hidden = true;
     }
@@ -55871,33 +55898,127 @@
     if (tdBodyEl) tdBodyEl.scrollTop = 0;
   }
   var _threadTopicDetail;
+  let tdPageBusy = "", tdPageError = "";
   function activeThreadTopic() {
     return (_threadTopicDetail?.revision === (sup?.chat_revision || 0)) ? _threadTopicDetail.topic : null;
   }
-  async function fetchThreadTopic(key, value, stillCurrent = () => true) {
+  function mergeThreadPage(previous, result, direction) {
+    const topic = result.topic;
+    if (result.has_older == null) return topic;
+    const ids = [...new Set([...(previous?.entry_ids || []), ...(topic.entry_ids || [])])];
+    ids.sort((a, b) => entryIdNum(a) - entryIdNum(b));
+    // An SSE update may have overtaken the HTTP response.
+    const newer = entryIdNum(previous?.latest_id) > entryIdNum(topic.latest_id) ? previous : topic;
+    return {
+      ...newer,
+      entry_ids: ids,
+      parent_ids: { ...previous?.parent_ids, ...topic.parent_ids },
+      worker_reports: { ...previous?.worker_reports, ...topic.worker_reports },
+      has_older: direction === "after" ? previous.has_older : result.has_older,
+      has_newer: (direction === "before" ? previous.has_newer : result.has_newer) || ids.at(-1) !== newer.latest_id,
+    };
+  }
+  function syncThreadTopicTail() {
+    const topic = activeThreadTopic();
+    if (topic?.has_newer == null) return;
+    const key = normalizeTopicKey(topic.topic);
+    const matches = t => key && t.topic ? normalizeTopicKey(t.topic) === key
+      : t.root_id === topic.root_id || t.entry_ids?.includes(topic.latest_id);
+    const live = sup.topics?.find(matches) || sup.threads?.find(matches);
+    const last = entryIdNum(topic.latest_id);
+    if (!live || entryIdNum(live.latest_id) <= last) return;
+    const ids = [...new Set([...(live.entry_ids || []), live.latest_id])].filter(id => entryIdNum(id) > last);
+    ids.sort((a, b) => entryIdNum(a) - entryIdNum(b));
+    const byId = new Map((sup.entries || []).map(e => [e.id, e]));
+    // Never bridge a gap with the tail snapshot, even after reconnecting.
+    const gap = topic.has_newer || ids.some(id => !byId.has(id));
+    const next = {
+      ...topic, latest_id: live.latest_id, latest_at: live.latest_at, latest_role: live.latest_role,
+      total_count: topic.total_count + ids.length, reply_count: topic.total_count + ids.length - 1,
+      has_newer: gap,
+    };
+    if (!gap) {
+      next.entry_ids = topic.entry_ids.concat(ids);
+      next.parent_ids = { ...topic.parent_ids, ...live.parent_ids };
+      next.worker_reports = { ...topic.worker_reports, ...live.worker_reports };
+      mergeTdEntries(ids.map(id => byId.get(id)), next.entry_ids);
+    }
+    _threadTopicDetail.topic = next;
+  }
+  function threadCountText(th) {
+    const n = th.list.length;
+    if (th.paged && (th.hasOlder || th.hasNewer || n < th.totalCount)) {
+      return tx("drawer.threadPageCount", "已加载 {n} 条，共 {total} 条消息", { n, total: th.totalCount });
+    }
+    if (th.missingRoot || tdLoadingRoot || tdPageError === "initial") {
+      return tx("drawer.threadLoadedCount", "已加载 {n} 条", { n });
+    }
+    return tx("drawer.threadTotalCount", "共 {n} 条消息", { n: th.totalCount });
+  }
+  function threadPageButton(direction) {
+    const label = tdPageBusy === direction ? tx("common.loading", "加载中…")
+      : tdPageError === direction ? tx("common.loadFailed", "加载失败") + " · " + tx("common.retry", "重试")
+      : direction === "before" ? tx("drawer.threadEarlier", "加载更早") : tx("drawer.threadLater", "加载更晚");
+    return {
+      key: "__td_" + direction + "__",
+      sig: [label, tdPageBusy].join("|"),
+      render: () => `<button type="button" class="btn small td-page" data-td-page="${direction}"${tdPageBusy ? " disabled" : ""}>${esc(label)}</button>`,
+    };
+  }
+  async function fetchThreadTopic(key, value, stillCurrent, direction = "") {
     if (!value) return null;
     const revision = sup.chat_revision || 0;
-    const result = await api(`/api/super/topics/view?${key}=${encodeURIComponent(value)}`);
+    const ids = activeThreadTopic()?.entry_ids;
+    const cursor = direction === "before" ? ids?.[0] : ids?.at(-1);
+    const page = direction ? `&${direction}=${encodeURIComponent(cursor)}` : "";
+    const result = await api(`/api/super/topics/view?${key}=${encodeURIComponent(value)}${page}`);
     if (!stillCurrent() || revision !== (sup.chat_revision || 0) || !result?.topic?.root_id) return null;
-    mergeTdEntries(result.entries);
     const prevRoot = _threadTopicDetail?.topic?.root_id || "";
-    _threadTopicDetail = { revision, topic: result.topic };
-    if (prevRoot && prevRoot !== result.topic.root_id) {
+    const topic = mergeThreadPage(direction ? activeThreadTopic() : null, result, direction);
+    mergeTdEntries(result.entries, topic.entry_ids);
+    _threadTopicDetail = { revision, topic };
+    if (prevRoot && prevRoot !== topic.root_id) {
       for (const k of [...tdRootFetchTried]) {
         if (k.startsWith(prevRoot + "|")) tdRootFetchTried.delete(k);
       }
     }
-    const matchTopic = Array.isArray(sup?.topics) && sup.topics.find((t) => t && t.root_id === result.topic.root_id);
-    if (matchTopic && !result.topic.worker_links_trimmed) {
-      if (result.topic.worker_links && typeof result.topic.worker_links === "object") {
-        matchTopic.worker_links = { ...result.topic.worker_links, ...(matchTopic.worker_links || {}) };
+    const matchTopic = Array.isArray(sup?.topics) && sup.topics.find((t) => t && t.root_id === topic.root_id);
+    if (matchTopic && !topic.worker_links_trimmed) {
+      if (topic.worker_links && typeof topic.worker_links === "object") {
+        matchTopic.worker_links = { ...topic.worker_links, ...(matchTopic.worker_links || {}) };
       }
-      if (Array.isArray(result.topic.workers) && result.topic.workers.length) {
-        matchTopic.workers = Array.from(new Set([...result.topic.workers, ...(matchTopic.workers || [])]));
+      if (Array.isArray(topic.workers) && topic.workers.length) {
+        matchTopic.workers = Array.from(new Set([...topic.workers, ...(matchTopic.workers || [])]));
       }
       matchTopic.worker_links_trimmed = false;
     }
-    return result.topic;
+    syncThreadTopicTail();
+    return activeThreadTopic();
+  }
+  async function loadThreadPage(direction) {
+    const topic = activeThreadTopic();
+    if (tdPageBusy || !topic || !(direction === "before" ? topic.has_older : topic.has_newer)) return;
+    const seq = tdOpenSeq;
+    const current = () => seq === tdOpenSeq && !!activeThreadRoot;
+    clearTdOpenFocus();
+    cancelTdColdSlice();
+    tdPageBusy = direction;
+    tdPageError = "";
+    syncThreadDrawer({ preserveAnchor: true });
+    try {
+      const anchor = topic.entry_ids.includes(activeThreadAnchor) ? activeThreadAnchor : topic.entry_ids[0];
+      const result = await fetchThreadTopic("entry", anchor, current, direction);
+      if (!current()) return;
+      if (!result) tdPageError = direction;
+    } catch {
+      if (current()) tdPageError = direction;
+    } finally {
+      if (current()) {
+        tdPageBusy = "";
+        tdAutoStickUntil = 0;
+        syncThreadDrawer({ preserveAnchor: true, prepend: direction === "before" && !tdPageError });
+      }
+    }
   }
   async function ensureThreadRootLoaded(rootId, manual = false, latestId = "", opts = {}) {
     const attempt = rootId + "|" + latestId + "|" + (sup.chat_revision || 0);
@@ -55908,6 +56029,7 @@
     const reqAnchor = activeThreadAnchor || rootId;
     const silent = !!opts.silent;
     const preserveFocusOnLoad = !!opts.preserveFocusOnLoad;
+    const current = () => openSeq === tdOpenSeq && loadSeq === tdRootLoadSeq && activeThreadRoot === rootId;
     const openFocusOnStart = activeTdOpenFocus(rootId);
     if (openFocusOnStart && openFocusOnStart.seq === openSeq) {
       openFocusOnStart.awaitingRootLoad = true;
@@ -55915,6 +56037,7 @@
     if (!silent) {
       tdLoadingRoot = true;
       tdLoadingRootFor = rootId;
+      tdPageError = "";
       if (opts.fromOpen) {
         const cold = tdColdSlice && tdColdSlice.seq === openSeq ? tdColdSlice : null;
         syncThreadDrawer({
@@ -55928,10 +56051,10 @@
     }
     let fetched = null;
     try {
-      fetched = await fetchThreadTopic("entry", reqAnchor, () => openSeq === tdOpenSeq && loadSeq === tdRootLoadSeq && activeThreadRoot === rootId);
+      fetched = await fetchThreadTopic("entry", reqAnchor, current);
     } catch (err) {
       tdRootFetchTried.delete(attempt);
-      if (manual && err?.status !== 404 && openSeq === tdOpenSeq && loadSeq === tdRootLoadSeq) toast(err.message, "attn");
+      if (!silent && current()) tdPageError = "initial";
     } finally {
       if (!fetched || openSeq !== tdOpenSeq || loadSeq !== tdRootLoadSeq) {
         tdRootFetchTried.delete(attempt);
@@ -56411,7 +56534,8 @@
     if (!tdDrawer || !tdListEl) return;
     const allEntries = opts.allEntries || allKnownEntries();
     const info = opts.info || computeReplyThreads(allEntries);
-    const th = resolveThread(info, activeThreadRoot, activeThreadAnchor);
+    const page = activeThreadTopic();
+    const th = page?.has_older != null ? info.allThreads.get(page.root_id) : resolveThread(info, activeThreadRoot, activeThreadAnchor);
     if (th && th.rootId !== activeThreadRoot) {
       if (tdDraftRoot === activeThreadRoot) tdDraftRoot = th.rootId;
       if (tdOpenFocus && tdOpenFocus.rootId === activeThreadRoot) tdOpenFocus.rootId = th.rootId;
@@ -56449,10 +56573,9 @@
         if (tdTitleEl.title !== nextFull) tdTitleEl.title = nextFull;
       }
       if (tdMetaEl) {
-        const parts = th.missingRoot
-          ? [tx("drawer.threadLoadedCount", "已加载 {n} 条", { n: th.list.length }), tx("drawer.threadHasEarlierRoot", "含更早起点")]
-        : [tx("drawer.threadTotalCount", "共 {n} 条消息", { n: th.totalCount })];
-      if (th.branchCount > 0) parts.push(tx("drawer.threadBranches", "含 {n} 处分支", { n: th.branchCount }));
+        const parts = [threadCountText(th)];
+        if (th.missingRoot) parts.push(tx("drawer.threadHasEarlierRoot", "含更早起点"));
+        if (th.branchCount > 0) parts.push(tx("drawer.threadBranches", "含 {n} 处分支", { n: th.branchCount }));
         tdMetaEl.textContent = parts.join(" · ");
       }
       if (tdLocateRootBtn) {
@@ -56496,6 +56619,7 @@
       peerAvatarVersion,
       tdMsgCtx.sig,
       th.missingRoot?.id || "",
+      th.hasOlder, th.hasNewer, tdPageBusy, tdPageError,
       tdLoadingRoot ? 1 : 0,
       canLoadOlder() ? 1 : 0,
       tdSlice.map((m) => {
@@ -56521,7 +56645,9 @@
       tdLastSig = sig;
       tdLastCount = renderedCount;
       const items = [];
-      if (sliceStart === 0 && th.missingRoot) {
+      if (sliceStart === 0 && (th.hasOlder || tdPageError === "initial")) {
+        items.push(threadPageButton(tdPageError === "initial" ? "initial" : "before"));
+      } else if (sliceStart === 0 && th.missingRoot) {
         const statusText = tdLoadingRoot
           ? tx("drawer.threadLoadingOlder", "正在拉取更早的话题起点…")
         : canLoadOlder()
@@ -56548,7 +56674,7 @@
       for (let i = sliceStart; i < sliceEnd; i++) {
         const m = th.list[i];
         const k = entryKey(m);
-        const isRoot = !th.missingRoot && i === 0;
+        const isRoot = !th.missingRoot && !th.hasOlder && i === 0;
         const prevInThread = i > 0 ? th.list[i - 1] : null;
         const pid = info.parentOf(m);
         const isBranch = !isRoot && !!pid && !!prevInThread && pid !== entryKey(prevInThread);
@@ -56684,6 +56810,9 @@
           },
         });
       }
+      if (sliceEnd === th.list.length && th.hasNewer) items.push(threadPageButton("after"));
+      const beforeHeight = opts.prepend && tdBodyEl ? tdBodyEl.scrollHeight : 0;
+      const beforeTop = beforeHeight ? tdBodyEl.scrollTop : 0;
       const savedDrawerInlineFocus = captureInlineInputFocus(tdListEl);
       let tdChangedNodes = null;
       if (canPatchSuperDom(tdListEl)) {
@@ -56698,11 +56827,11 @@
             prepTop = inlineNode.getBoundingClientRect().top;
           }
         }
-        if (!prepAnchor && !scrollBottom && !holdOpenFocus && !opts.focusMsgId && typeof opts.restoreScrollTop !== "number"
+        if (!prepAnchor && !opts.prepend && !scrollBottom && !holdOpenFocus && !opts.focusMsgId && typeof opts.restoreScrollTop !== "number"
           && tdBodyEl && sameOrUpgradedRoot && prevCount > 0 && renderedCount > prevCount) {
           const curFirst = tdListEl.querySelector?.(".td-node[data-td-id]");
           const firstKey = curFirst?.dataset?.tdId || "";
-          const nextFirstNodeItem = items.find((it) => it.key !== "__td_older__");
+          const nextFirstNodeItem = items.find((it) => it.entryId);
           if (curFirst && firstKey && nextFirstNodeItem && nextFirstNodeItem.key !== firstKey
             && typeof curFirst.getBoundingClientRect === "function") {
             prepAnchor = curFirst;
@@ -56733,6 +56862,9 @@
         hydrateRichContent(tdListEl);
       } else {
         hydrateRichNodes(tdListEl, tdChangedNodes);
+      }
+      if (beforeHeight && !activeInlineDrawer) {
+        tdBodyEl.scrollTop = beforeTop + tdBodyEl.scrollHeight - beforeHeight;
       }
     }
     syncThreadWorkingRow(th, {
@@ -56803,38 +56935,59 @@
         scheduleScroll(() => { setTdScrollTop(tdBodyEl.scrollHeight, 120); });
       }
     }
-    if (!opts.fromRootLoad && prevCount > 0 && th.latest?.id && !info.byId.has(th.latest.id)) {
+    if (!opts.fromRootLoad && !th.paged && prevCount > 0 && th.latest?.id && !info.byId.has(th.latest.id)) {
       ensureThreadRootLoaded(th.rootId, false, th.latest.id);
     }
   }
   function syncThreadDrawer(opts = {}) {
     if (!activeThreadRoot) return;
+    syncThreadTopicTail();
     renderThreadDrawer(opts);
+  }
+  function resetThreadPaging() {
+    tdRootLoadSeq++;
+    tdLoadingRoot = false;
+    tdLoadingRootFor = "";
+    tdPageBusy = tdPageError = "";
+    tdAutoStickUntil = 0;
+    tdRootFetchTried.clear();
+    _threadTopicDetail = null;
+    if (tdEntries.length > TD_CACHE_MAX) tdEntries = tdEntries.slice(-TD_CACHE_MAX);
   }
   function openThreadDrawer(rootId, focusMsgId = "", anchorId = "", opts = {}) {
     if (!tdDrawer || !rootId) return;
     const myOpenSeq = ++tdOpenSeq;
+    if (!opts._loaded) resetThreadPaging();
     if (replyTo?.mode === "supplement" && isSuperComposerEmpty()) setReply(null);
     cancelInitialAnchor();
     const allEntries = allKnownEntries();
     const info = computeReplyThreads(allEntries);
-    const targetId = focusMsgId || anchorId || rootId;
+    const targetId = focusMsgId || anchorId || (info.byId.has(rootId) && info.allThreads.get(rootId)?.latest.id) || rootId;
     const focusRoot = info.allMsgToRoot.get(targetId);
     const focusThread = info.allThreads.get(focusRoot);
     const resolved = focusThread && !focusThread.localOnly ? focusThread : resolveThread(info, rootId, targetId);
     const hasTarget = resolved?.list.some((m) => entryKey(m) === targetId || m.id === targetId);
-    if (!opts._loaded && entryIdNum(targetId) > 0 && (!hasTarget ||
-        (resolved.localOnly && sup.earlier && !sup.entries?.some((e) => e.id === targetId)))) {
+    // Keep complete reply chains and short, already visible topics synchronous.
+    const needsPage = !hasTarget || anchorWin || (resolved.totalCount > 60 && (resolved.topic || sup.earlier))
+      || (resolved.localOnly && sup.earlier && !sup.entries?.some((e) => e.id === targetId));
+    if (!opts._loaded && entryIdNum(targetId) > 0 && needsPage) {
       const canFallbackResolved = !!(resolved?.list.length && (hasTarget || !focusMsgId || focusMsgId === rootId));
       fetchThreadTopic("entry", targetId, () => myOpenSeq === tdOpenSeq).then((result) => {
         if (myOpenSeq !== tdOpenSeq) return;
-        if (result) openThreadDrawer(result.root_id, focusMsgId || result.latest_id, anchorId || targetId, { ...opts, _loaded: true });
-        else if (canFallbackResolved) openThreadDrawer(rootId, focusMsgId, anchorId, { ...opts, _loaded: true });
-        else if (opts.fallbackTopic) openTopicByTitle(opts.fallbackTopic, { fromSearch: !!opts.fromSearch });
+        if (result) {
+          const focus = focusMsgId || anchorId || (result.has_newer ? targetId : result.latest_id);
+          openThreadDrawer(result.root_id, focus, targetId, { ...opts, _loaded: true });
+        } else if (canFallbackResolved) {
+          openThreadDrawer(rootId, focusMsgId, anchorId, { ...opts, _loaded: true });
+        } else if (opts.fallbackTopic) {
+          openTopicByTitle(opts.fallbackTopic, { fromSearch: !!opts.fromSearch });
+        }
       }).catch((err) => {
         if (myOpenSeq !== tdOpenSeq) return;
-        if (canFallbackResolved) openThreadDrawer(rootId, focusMsgId, anchorId, { ...opts, _loaded: true });
-        else if (opts.fallbackTopic) openTopicByTitle(opts.fallbackTopic, { fromSearch: !!opts.fromSearch });
+        if (canFallbackResolved) {
+          tdPageError = "initial";
+          openThreadDrawer(rootId, focusMsgId, anchorId, { ...opts, _loaded: true });
+        } else if (opts.fallbackTopic) openTopicByTitle(opts.fallbackTopic, { fromSearch: !!opts.fromSearch });
         else if (err?.status !== 404) toast(err.message, "attn");
       });
       return;
@@ -56886,11 +57039,11 @@
       cancelAnimationFrame(tdDrawer._fullRenderRAF);
     }
     tdDrawer._fullRenderRAF = 0;
-    const switched = activeThreadRoot !== realRoot;
+    const switched = activeThreadRoot !== realRoot || activeThreadAnchor !== targetId;
     if (tdDraftRoot && tdDraftRoot !== realRoot) tdComposer?._clearFiles?.();
     tdDraftRoot = realRoot;
     activeThreadRoot = realRoot;
-    activeThreadAnchor = anchorId || focusMsgId || realRoot;
+    activeThreadAnchor = anchorId || targetId;
     if (switched) {
       drawerReplyTarget = null;
       drawerReplyExcerpt = "";
@@ -57154,14 +57307,15 @@
       tdColdSlice = { seq: myOpenSeq, start: initialSliceStart, end: initialSliceEnd, total: resolved.list.length };
       const mountNextChunk = () => {
         tdDrawer._fullRenderTimer = 0;
-        if (!tdColdSlice || tdColdSlice.seq !== myOpenSeq || myOpenSeq !== tdOpenSeq || !activeThreadRoot || tdDrawer.hidden) return;
+        if (!tdColdSlice || tdColdSlice.seq !== myOpenSeq || myOpenSeq !== tdOpenSeq || !activeThreadRoot || tdDrawer.hidden || tdPageBusy) return;
         if (isLayoutGliding()) {
           tdDrawer._fullRenderTimer = setTimeout(mountNextChunk, 48);
           return;
         }
         const curEntries = allKnownEntries();
         const curInfo = computeReplyThreads(curEntries);
-        const curTh = resolveThread(curInfo, activeThreadRoot, activeThreadAnchor);
+        const curPage = activeThreadTopic();
+        const curTh = curPage?.has_older != null ? curInfo.allThreads.get(curPage.root_id) : resolveThread(curInfo, activeThreadRoot, activeThreadAnchor);
         if (!curTh) {
           cancelTdColdSlice();
           return;
@@ -57208,7 +57362,7 @@
         tdDrawer._fullRenderTimer = setTimeout(mountNextChunk, 290);
       }
     }
-    const missingEntries = !!(resolved.missingRoot || resolved.entryIDs?.some((id) => !info.byId.has(id) && !isPendingChatDelete(id)));
+    const missingEntries = !!((sup.earlier && entryIdNum(targetId) > 0) || resolved.missingRoot || resolved.entryIDs?.some((id) => !info.byId.has(id) && !isPendingChatDelete(id)));
     if (!opts._loaded && (missingEntries || resolved.workerLinksTrimmed)) {
       ensureThreadRootLoaded(activeThreadRoot, false, resolved.latest?.id, {
         silent: !missingEntries,
@@ -57277,7 +57431,7 @@
     if (view === "collie" && !document.hidden && (superBusyShown?.health === "slow" || superBusyShown?.health === "stuck")) {
       scheduleRouterHealthTick();
     }
-    _threadTopicDetail = null;
+    resetThreadPaging();
     drawerReplyTarget = null;
     drawerReplyExcerpt = "";
     tdLastSig = "";
@@ -57496,6 +57650,13 @@
       }
       const wkLink = e.target.closest('a[data-open-worker], a[href^="#/w/"], a[href^="#/p/"], a[href^="#/h/"]');
       if (wkLink && openWorkerFromLink(wkLink, e, activeThreadRoot || "")) return;
+      const pageBtn = e.target.closest("[data-td-page]");
+      if (pageBtn) {
+        e.preventDefault();
+        if (pageBtn.dataset.tdPage === "initial") ensureThreadRootLoaded(activeThreadRoot, true);
+        else loadThreadPage(pageBtn.dataset.tdPage);
+        return;
+      }
       const loadBtn = e.target.closest("[data-td-load-older]");
       if (loadBtn) {
         e.preventDefault();

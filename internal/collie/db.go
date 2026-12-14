@@ -350,6 +350,8 @@ func migrateDB(db *sql.DB) error {
 		`CREATE INDEX IF NOT EXISTS triggers_entry ON triggers(json_extract(data, '$.entry')) WHERE json_valid(data) AND json_extract(data, '$.entry') IS NOT NULL AND json_extract(data, '$.entry') != ''`,
 		`CREATE INDEX IF NOT EXISTS entries_n ON entries(n)`,
 		`CREATE INDEX IF NOT EXISTS entries_user_thread_n ON entries(thread, n DESC) WHERE json_valid(data) AND json_extract(data, '$.role') = 'user'`,
+		`CREATE INDEX IF NOT EXISTS entries_reply_target ON entries(json_extract(data,'$.re.entry'))
+			WHERE json_valid(data) AND json_extract(data,'$.re.entry') IS NOT NULL`,
 	} {
 		if _, err := db.Exec(idxSQL); err != nil {
 			return err

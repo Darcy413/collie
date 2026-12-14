@@ -1988,6 +1988,7 @@
       }
     }
     if (!contiguous) {
+      tdEntries = [];
       exitAnchorWindowToTail();
       olderMore = null;
     } else {

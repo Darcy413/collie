@@ -603,7 +603,11 @@
     const title = topic.title || topic.topic || tx("drawer.threadTitle", "话题线");
     return {
       rootId, root, latest, list, entryIDs: ids,
-      missingRoot: !root && topic.total_count > 1 ? { ...topic.missing_root, id: rootId } : null,
+      missingRoot: !root && !topic.has_older && (topic.missing_root || (topic.has_older == null && topic.total_count > 1))
+        ? { ...topic.missing_root, id: rootId } : null,
+      paged: topic.has_older != null,
+      hasOlder: !!topic.has_older,
+      hasNewer: !!topic.has_newer,
       topic: topic.topic || "",
       topicKey: normalizeTopicKey(topic.topic),
       _pinKey: !topic.topic && topic.pinned ? normalizePinnedTopicKey(title) : "",
@@ -653,9 +657,28 @@
     };
     for (const t of threads || []) add(t);
     for (const t of topics || []) add(t);
+    // A drawer page may overlap the tail snapshot or have an older root.
     if (detail) {
-      const existing = allThreads.get(detail.root_id);
-      if (existing) {
+      const existing = allThreads.get(detail.root_id)
+        || (detail.entry_ids?.reduce((found, id) => found || allThreads.get(allMsgToRoot.get(id)), null))
+        || (detail.topic ? [...allThreads.values()].find((th) => th.topicKey && th.topicKey === normalizeTopicKey(detail.topic)) : null);
+      if (detail.has_older != null) {
+        add(detail);
+        const paged = allThreads.get(detail.root_id);
+        if (paged && existing) {
+          if (existing.routerBusy) paged.routerBusy = true;
+          if (existing.routerBusySince && (!paged.routerBusySince || existing.routerBusySince < paged.routerBusySince)) {
+            paged.routerBusySince = existing.routerBusySince;
+          }
+          if (existing.workerLinks && typeof existing.workerLinks === "object") {
+            paged.workerLinks = { ...(paged.workerLinks || {}), ...existing.workerLinks };
+          }
+          if (Array.isArray(existing.workers) && existing.workers.length) {
+            paged.workers = Array.from(new Set([...(paged.workers || []), ...existing.workers]));
+          }
+          paged.workerLinksTrimmed = false;
+        }
+      } else if (existing) {
         if (detail.worker_links && typeof detail.worker_links === "object") {
           existing.workerLinks = { ...detail.worker_links, ...(existing.workerLinks || {}) };
         }
@@ -672,7 +695,7 @@
       if (allMsgToRoot.has(id)) continue;
       const target = entry._localId && entry.re?.entry;
       const th = target ? allThreads.get(allMsgToRoot.get(target)) : null;
-      if (th && !topicsConflict(entry.topic, th.topic)) {
+      if (th && !th.hasNewer && !topicsConflict(entry.topic, th.topic)) {
         th.list.push(entry);
         th.hasInPlace ||= !!entry.in_place;
         th.totalCount++;
