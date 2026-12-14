@@ -512,6 +512,7 @@ func (t *transcript) agyLine(line []byte) bool {
 		Status    string `json:"status"`
 		CreatedAt string `json:"created_at"`
 		Content   string `json:"content"`
+		Error     string `json:"error"`
 		Thinking  string `json:"thinking"`
 		Thought   string `json:"thought"`
 		ToolCalls []struct {
@@ -611,11 +612,12 @@ func (t *transcript) agyLine(line []byte) bool {
 		attachToolOutput(m, agyOutput(e.Content), isErr)
 		return true
 	case "ERROR_MESSAGE":
-		if strings.TrimSpace(e.Content) == "" {
+		msg := orStr(strings.TrimSpace(e.Content), strings.TrimSpace(e.Error))
+		if msg == "" {
 			return false
 		}
 		t.finishRunningThoughts(tsMs)
-		t.add(&Message{Kind: "assistant", Text: "⚠ " + e.Content, StartedAt: tsMs})
+		t.add(&Message{Kind: "assistant", Text: "⚠ " + msg, Error: true, StartedAt: tsMs})
 		return true
 	}
 	return false

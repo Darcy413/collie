@@ -47,6 +47,7 @@ type workerTurnActivity struct {
 	asks              int
 	rawAssistant      bool
 	lastTool          string
+	lastInterim       string
 	latestTurnID      string
 	latestAt          int64
 	msgCount          int
@@ -749,7 +750,7 @@ func (sp *Super) workerSettled(ctx context.Context, fin tickFinishedWorker) {
 				}
 			}
 		}
-		if !foundNew && base.active() && screenText != "" {
+		if !foundNew && screenText != "" {
 			// On a blocked dialog, the terminal screen itself holds the dialog text.
 			summary = tailLines(screenText, 14)
 		}
@@ -888,10 +889,14 @@ func (sp *Super) workerSettled(ctx context.Context, fin tickFinishedWorker) {
 		detail := formatWorkerEmptyTurnActivity(turnAct, hasTranscript)
 		log.Printf("worker %s: abnormal empty-output settle (%s); alerting router", w.Name, detail)
 		bin := sp.cliBin()
-		sp.ingestWorkerTriggerLocked(w, workerTriggerError, fmt.Sprintf(
+		body := fmt.Sprintf(
 			"worker %s settled with empty output and no report (%s). Inspect via `%s show %s`.",
 			w.Name, detail, bin, w.Name,
-		), "无输出或回报："+detail)
+		)
+		if turnAct.lastInterim != "" {
+			body += "\nLast interim note: " + turnAct.lastInterim
+		}
+		sp.ingestWorkerTriggerLocked(w, workerTriggerError, body, "无输出或回报："+detail)
 	} else {
 		log.Printf("worker %s: turn settled with no new output; suppressing router wake", w.Name)
 	}
@@ -951,9 +956,11 @@ func (sp *Super) lockWorkerTranscript(w Worker, pane string, a agentDetail) *tra
 	return tr
 }
 
-// selectAssistantAfterBaseline returns the latest assistant message from msgs
-// that was produced strictly after base. When base is inactive (zero), it falls
-// back to returning the latest assistant message for backwards compatibility.
+// selectAssistantAfterBaseline returns the latest non-interim assistant message
+// from msgs that was produced strictly after base. Interim tool-lead commentary
+// (Phase == "interim") is skipped so an interrupted mid-turn narration cannot
+// masquerade as a completed turn. When base is inactive (zero), it falls back
+// to returning the latest non-interim assistant message.
 func selectAssistantAfterBaseline(msgs []*Message, base workerTurnBaseline) (text, turnID string, startedAt int64, ok bool) {
 	sinceMs := int64(0)
 	if !base.deliveredAt.IsZero() {
@@ -962,7 +969,7 @@ func selectAssistantAfterBaseline(msgs []*Message, base workerTurnBaseline) (tex
 	watermarkAt := max(base.lastActivityAt, base.lastAssistantAt)
 	for i := len(msgs) - 1; i >= 0; i-- {
 		m := msgs[i]
-		if m == nil || m.Kind != "assistant" {
+		if m == nil || m.Kind != "assistant" || m.Phase == "interim" {
 			continue
 		}
 		if !base.active() {
@@ -1029,7 +1036,8 @@ func selectTurnActivityAfterBaseline(msgs []*Message, tr *transcript, base worke
 		if m == nil || m.background {
 			continue
 		}
-		if m.Kind != "thought" && m.Kind != "tool" && m.Kind != "ask" && m.Kind != "user" {
+		isInterim := m.Kind == "assistant" && m.Phase == "interim"
+		if m.Kind != "thought" && m.Kind != "tool" && m.Kind != "ask" && m.Kind != "user" && !isInterim {
 			continue
 		}
 		if base.active() {
@@ -1077,6 +1085,13 @@ func selectTurnActivityAfterBaseline(msgs []*Message, tr *transcript, base worke
 		case "ask":
 			act.asks++
 			act.hasActivity = true
+		case "assistant":
+			if m.Phase == "interim" {
+				act.hasActivity = true
+				if txt := oneLine(m.Text); txt != "" {
+					act.lastInterim = clip(txt, 160)
+				}
+			}
 		case "user":
 			act.hasUserTurn = true
 		}
@@ -1154,6 +1169,9 @@ func formatWorkerEmptyTurnActivity(act workerTurnActivity, hasTranscript bool) s
 	}
 	if len(parts) > 0 {
 		return "transcript recorded " + strings.Join(parts, ", ") + " after baseline"
+	}
+	if act.lastInterim != "" {
+		return "transcript recorded only an interim note with no final assistant reply after baseline"
 	}
 	if act.rawAssistant {
 		return "transcript recorded an assistant response with no visible text after baseline"
@@ -1371,6 +1389,7 @@ func (sp *Super) inspectWorkerTurnOutcome(ctx context.Context, w *Worker, base w
 					AskCount          int    `json:"ask_count"`
 					RawAssistant      bool   `json:"raw_assistant"`
 					LastTool          string `json:"last_tool"`
+					LastInterim       string `json:"last_interim"`
 					ActivityAt        int64  `json:"activity_at"`
 					ActivityTurnID    string `json:"activity_turn_id"`
 					MsgCount          int    `json:"msg_count"`
@@ -1391,6 +1410,7 @@ func (sp *Super) inspectWorkerTurnOutcome(ctx context.Context, w *Worker, base w
 						asks:              out.AskCount,
 						rawAssistant:      out.RawAssistant,
 						lastTool:          out.LastTool,
+						lastInterim:       out.LastInterim,
 						latestTurnID:      out.ActivityTurnID,
 						latestAt:          out.ActivityAt,
 						msgCount:          out.MsgCount,
@@ -1486,7 +1506,7 @@ func (sp *Super) inspectWorkerTurnOutcome(ctx context.Context, w *Worker, base w
 				}
 			}
 		}
-		if (base.active() && (lastRes.hasTranscript || base.resumed)) || lastRes.activity.hasBackground {
+		if (base.active() && (lastRes.hasTranscript || base.resumed)) || lastRes.activity.hasBackground || (lastRes.hasTranscript && lastRes.activity.hasActivity) {
 			// Do not fall back to raw terminal lines when a transcript exists or the
 			// session was resumed: the screen still holds previous-turn output.
 			lastRes.summary = "(no new output captured for this turn)"
@@ -1602,8 +1622,9 @@ func (sp *Super) verifyWorkerPendingAck(ctx context.Context, obs workerObservati
 			_, snap := sp.readLocalWorkerTranscriptSnap(ctx, &snapshot)
 			return workerSnapConfirmsAck(snap, ack)
 		}
-		// Remote worker: if a post-baseline assistant message already arrived, it was consumed.
-		if _, found, _, _ := sp.lastAssistantWithBaseline(ctx, &snapshot, base, false); found {
+		// Remote worker: if post-baseline assistant output or turn activity already arrived, it was consumed.
+		out := sp.inspectWorkerTurnOutcome(ctx, &snapshot, base, time.Time{}, time.Time{}, false)
+		if out.foundNew || out.activity.hasUserTurn || out.activity.hasActivity {
 			return "remote-assistant", true
 		}
 		return "", false

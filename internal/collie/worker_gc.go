@@ -3,6 +3,7 @@ package collie
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"maps"
 	"regexp"
@@ -824,6 +825,9 @@ func (sp *Super) finalizeHibernatedWorker(ref workerRef, reason string, fault bo
 		sp.mu.Unlock()
 		return false
 	}
+	if !fault && w.ReportAt.IsZero() && w.Status == workerStatusIdle {
+		sp.notifyUnreportedWorkerHibernatedLocked(w, reason, lastAct, now)
+	}
 	// Keep auto-hibernation silent in the main chat timeline (#t27395): mark state dirty
 	// and wake SSE so sidebar/drawer reflect the ended resumable worker without chatter.
 	sp.changedLocked()
@@ -839,6 +843,25 @@ func (sp *Super) finalizeHibernatedWorker(ref workerRef, reason string, fault bo
 		sp.flush()
 	}
 	return true
+}
+
+func (sp *Super) notifyUnreportedWorkerHibernatedLocked(w *Worker, reason string, lastAct, now time.Time) {
+	if sp == nil || w == nil {
+		return
+	}
+	reasonText := orStr(strings.TrimSpace(reason), "idle memory reclamation")
+	lastActiveText := "unknown"
+	if !lastAct.IsZero() {
+		lastActiveText = fmt.Sprintf("%s (%s)", lastAct.Format("01-02 15:04"), formatShowAgo(now.Sub(lastAct)))
+	}
+	bin := sp.cliBin()
+	body := fmt.Sprintf(
+		"worker %s was hibernated to free memory without ever reporting (reason: %s; last active: %s). "+
+			"Inspect via `%s show %s`, continue via `%s spawn --resume %s \"...\"`, or retire via `%s stop %s`.",
+		w.Name, reasonText, lastActiveText, bin, w.Name, bin, w.Name, bin, w.Name,
+	)
+	summary := fmt.Sprintf("未回报即休眠（%s，最后活跃 %s）", reasonText, lastActiveText)
+	sp.ingestWorkerTriggerLocked(w, workerTriggerHibernated, body, summary)
 }
 
 func (sp *Super) reconcileHibernatingWorker(ctx context.Context, r gcReconcile, now time.Time) {

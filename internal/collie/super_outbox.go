@@ -1237,6 +1237,16 @@ func (sp *Super) workerShowSignals(w *Worker, isLocal bool, lastActive time.Time
 	return lastActive, todo
 }
 
+func workerDisplayStatusText(w *Worker) string {
+	if w == nil {
+		return ""
+	}
+	if w.Ended && !w.Stopped && (w.Status == workerStatusIdle || w.Status == workerStatusDone) {
+		return w.Status + " (hibernated)"
+	}
+	return w.Status
+}
+
 // Show renders any object by id with links to related ids (chain of recall).
 func (sp *Super) Show(id string) (string, bool) {
 	return sp.show(id, true)
@@ -1421,7 +1431,7 @@ func (sp *Super) show(id string, includeApprovalToken bool) (string, bool) {
 		machine += " (remote worker)"
 	}
 	fmt.Fprintf(&b, "machine: %s  session: %s\n", machine, orStr(wc.Session, "-"))
-	fmt.Fprintf(&b, "status: %s  thread: %s  pane: %s  cwd: %s\ncreated: %s by %s\n", wc.Status, wc.Thread, wc.PaneID, wc.Cwd, wc.CreatedAt.Format("01-02 15:04"), wc.CreatedBy)
+	fmt.Fprintf(&b, "status: %s  thread: %s  pane: %s  cwd: %s\ncreated: %s by %s\n", workerDisplayStatusText(&wc), wc.Thread, wc.PaneID, wc.Cwd, wc.CreatedAt.Format("01-02 15:04"), wc.CreatedBy)
 	if !lastActive.IsZero() {
 		fmt.Fprintf(&b, "last active: %s (%s)\n", lastActive.Format("01-02 15:04"), formatShowAgo(now.Sub(lastActive)))
 	}
@@ -1536,7 +1546,7 @@ func (sp *Super) List() string {
 		if w.Label != "" {
 			labelCol = fmt.Sprintf("label=%q  ", w.Label)
 		}
-		fmt.Fprintf(&b, "  %-14s %-8s %-8s thread=%s  %s%s\n", w.Name, w.Kind, w.Status, w.Thread, labelCol, clip(firstLine(w.Task), 70))
+		fmt.Fprintf(&b, "  %-14s %-8s %-8s thread=%s  %s%s\n", w.Name, w.Kind, workerDisplayStatusText(w), w.Thread, labelCol, clip(firstLine(w.Task), 70))
 	}
 	if !any {
 		b.WriteString("  (none)\n")

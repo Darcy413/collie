@@ -797,8 +797,8 @@ func (s *Server) lastMessage(w http.ResponseWriter, r *http.Request) {
 				})
 				return
 			}
-			if base.active() || tr.lastBackgroundRaw > tr.lastForegroundRaw {
-				act := selectTurnActivityAfterBaseline(msgs, tr, base)
+			act := selectTurnActivityAfterBaseline(msgs, tr, base)
+			if base.active() || tr.lastBackgroundRaw > tr.lastForegroundRaw || act.hasActivity {
 				writeJSON(w, 200, map[string]any{
 					"text":                "",
 					"stale":               true,
@@ -810,6 +810,7 @@ func (s *Server) lastMessage(w http.ResponseWriter, r *http.Request) {
 					"ask_count":           act.asks,
 					"raw_assistant":       act.rawAssistant,
 					"last_tool":           act.lastTool,
+					"last_interim":        act.lastInterim,
 					"activity_at":         act.latestAt,
 					"activity_turn_id":    act.latestTurnID,
 					"msg_count":           act.msgCount,

@@ -48,6 +48,7 @@ const (
 	workerTriggerStartFailure = "start_failed"
 	workerTriggerExited       = "exited"
 	workerTriggerRestored     = "restored"
+	workerTriggerHibernated   = "hibernated"
 	workerTriggerWatchdog     = "watchdog"
 	workerTriggerBrief        = "brief"
 )

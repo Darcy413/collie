@@ -355,7 +355,7 @@ func workerTriggerSemanticallyHidden(t *Trigger, name string) bool {
 		kind, _ = legacyWorkerTriggerDetails(t, name)
 	}
 	switch kind {
-	case workerTriggerTurn, workerTriggerBlocked, workerTriggerError, workerTriggerExited, workerTriggerRestored:
+	case workerTriggerTurn, workerTriggerBlocked, workerTriggerError, workerTriggerExited, workerTriggerRestored, workerTriggerHibernated:
 		return true
 	}
 	return false
