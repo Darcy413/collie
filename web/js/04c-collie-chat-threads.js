@@ -615,6 +615,7 @@
       fullTitle: topic.full_title || title,
       preview: topic.preview ? threadWhoLabel({ role: topic.preview_role || latest.role }) + "：" + topic.preview : "",
       totalCount: topic.total_count,
+      totalUnknown: !!topic.totalUnknown,
       localOnly: !!topic.localOnly,
       replyCount: topic.reply_count ?? Math.max(0, topic.total_count - 1),
       branchCount: topic.branch_count || 0,

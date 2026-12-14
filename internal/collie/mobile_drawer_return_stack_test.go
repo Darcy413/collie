@@ -410,6 +410,7 @@ ctx.globalThis = ctx;
 const marker = "  boot();\n})();";
 const instrumented = appSrc.replace(
   marker,
+  "  globalThis.setAnchorWindow = entries => { anchorWin = entries ? { entries } : null; invalidateEntryCaches(); };\n" +
   "  globalThis.__test = { getView: () => view, setSup: (s) => { sup = normSup(s); }, setState: (s) => { state = s; }, setNotebookData: (d) => { notebookData = d; }, getNotesOpen: () => notesOpen, getSidePaneActiveMode: () => sidePaneActiveMode, setSidePanePref: (v) => { sidePanePref = v; }, setSidePaneOverlay: (v) => { sidePaneOverlay = v; }, getActiveThreadRoot: () => activeThreadRoot, getActiveWorkerKey: () => activeWorkerKey, getReturnStack: () => drawerReturnStack.map((x) => ({ ...x })), route, syncNotebookVisibility, switchNotebookTab, openThreadDrawer, closeThreadDrawer, openFromNotebook, openWorkerDrawer, closeWorkerDrawer, openFile, closeFilePane, captureWorkerReturnTo, buildFileOpenOrigin, drawerReturnMeta, getFvCur: () => fvCur, getFileNavStack: () => fileNavStack.map((x) => ({ ...x })), setWorkerCwd: (c) => { wdMoreState.rawCwd = c; } };\n})();"
 );
 topicFixture.install(ctx);
@@ -1070,6 +1071,56 @@ function assertFvBackToWorker() {
   assert.ok(demoAppSrc.includes("captureWorkerReturnTo"), "docs/demo/app.js must be synced with the Worker return capture");
   assert.ok(demoAppSrc.includes("X-Collie-Resolved-Path"), "docs/demo/app.js must be synced with resolved-header handling");
 
+  // Notes -> paged topic -> worker. A single Back must stop at the topic,
+  // including when only local rows are available in the main anchor window.
+  T.closeWorkerDrawer({ immediate: true });
+  const originalFetch = ctx.fetch;
+  for (const anchored of [false, true]) {
+    const entries = Array.from({ length: anchored ? 3 : 65 }, (_, i) => ({
+      id: "e" + (i + 1), role: "collie", topic: "Sketches", text: "Sketch " + (i + 1),
+    }));
+    const target = entries.at(-1).id;
+    const topic = { root_id: "e1", latest_id: target, topic: "Sketches", total_count: entries.length,
+      entry_ids: entries.map(e => e.id) };
+    const page = { topic: { ...topic, entry_ids: topic.entry_ids.slice(-60) },
+      entries: entries.slice(-60), has_older: !anchored, has_newer: false };
+    let calls = 0, finish;
+    ctx.fetch = url => {
+      if (!String(url).includes("/api/super/topics/view")) return originalFetch(url);
+      calls++;
+      if (!anchored) return navJsonResponse(200, page);
+      if (calls === 1) return navJsonResponse(503, { error: "offline" });
+      return new Promise(resolve => { finish = resolve; });
+    };
+    T.setSup({ entries, topics: [topic] });
+    openMobileNotes("threads", 130);
+    ctx.setAnchorWindow(anchored ? entries : null);
+    const startDepth = histIdx;
+    T.openFromNotebook(ret => T.openThreadDrawer("e1", target, target, { returnTo: ret }));
+    await new Promise(setImmediate);
+    assert.equal(T.getActiveThreadRoot(), "e1");
+    tdBody.scrollTop = 190;
+    getEl("#td-workers").dispatch("click", { target: tdWorkerLink, button: 0 });
+    assert.equal(T.getActiveWorkerKey(), "fix-alpha");
+    assert.equal(T.getReturnStack().length, 2);
+    if (anchored) ctx.history.back();
+    else wdBack.dispatch("click");
+    assert.equal(T.getActiveWorkerKey(), null);
+    assert.equal(T.getActiveThreadRoot(), "e1", "Back restores local messages synchronously");
+    assert.equal(tdBody.scrollTop, 190);
+    assert.equal(T.getReturnStack().length, 1);
+    assert.equal(T.getReturnStack()[0].kind, "notes");
+    assert.equal(histIdx, startDepth + 1);
+    assert.equal(calls, anchored ? 2 : 1, "reuse an intact page or refresh the local fallback");
+    if (!anchored) assert.ok(getEl("#td-list").innerHTML.includes('data-td-page="before"'));
+    tdBack.dispatch("click");
+    if (finish) finish(navJsonResponse(200, page));
+    await new Promise(setImmediate);
+    assert.equal(T.getActiveThreadRoot(), null, "a late page cannot reopen the topic");
+    assert.equal(T.getNotesOpen(), true);
+    assert.equal(T.getReturnStack().length, 0);
+    assert.equal(histIdx, startDepth);
+  }
   console.log("ALL_WORKER_FILE_NAV_TESTS_OK");
 })().catch((e) => {
   console.error("WORKER_FILE_NAV_CASE_FAILED:", e && e.stack ? e.stack : e);

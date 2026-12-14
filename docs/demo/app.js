@@ -15264,6 +15264,7 @@
       fullTitle: topic.full_title || title,
       preview: topic.preview ? threadWhoLabel({ role: topic.preview_role || latest.role }) + "：" + topic.preview : "",
       totalCount: topic.total_count,
+      totalUnknown: !!topic.totalUnknown,
       localOnly: !!topic.localOnly,
       replyCount: topic.reply_count ?? Math.max(0, topic.total_count - 1),
       branchCount: topic.branch_count || 0,
@@ -15859,11 +15860,13 @@
     olderMore = true;
     olderCommitChainLatch = false;
     cancelOlderRecheckRAF();
-    tdEntries = [];
+    if (!activeThreadRoot) {
+      tdEntries = [];
+      tdRootFetchTried.clear();
+    }
     _chatEntriesCache = null;
     _knownEntriesCache = null;
     _lastRenderedSuperEntries = null;
-    tdRootFetchTried.clear();
     if (distBefore <= 1) {
       renderSuper({ noEnterAnim: true });
     } else {
@@ -15940,8 +15943,10 @@
     anchorWin = null;
     older = [];
     olderMore = hadHist ? true : (sup.earlier ? true : null);
-    if (!activeThreadRoot) tdEntries = [];
-    tdRootFetchTried.clear();
+    if (!activeThreadRoot) {
+      tdEntries = [];
+      tdRootFetchTried.clear();
+    }
     invalidateEntryCaches();
     _lastRenderedSuperEntries = null;
   }
@@ -50895,6 +50900,7 @@
   function captureThreadReturnTo() {
     if (!activeThreadRoot) return null;
     const anchorId = activeThreadAnchor || activeThreadRoot;
+    const page = captureThreadPage();
     let title = resolveReturnThreadTitle({ kind: "thread", entryId: activeThreadRoot, anchorId });
     if (!title) {
       const domTitle = cleanTopicText($("#td-title")?.textContent);
@@ -50904,6 +50910,7 @@
       kind: "thread",
       entryId: activeThreadRoot,
       anchorId,
+      ...(page ? { page } : {}),
       scrollTop: tdBodyEl ? Math.max(0, Math.round(tdBodyEl.scrollTop || 0)) : 0,
       ...(title ? { title } : {}),
     };
@@ -51126,11 +51133,9 @@
       return true;
     }
     if (entry.kind === "thread" && entry.entryId) {
-      const info = computeReplyThreads(allKnownEntries());
-      const resolved = resolveThread(info, entry.entryId, entry.anchorId || entry.entryId);
-      if (!resolved) return false;
-      openThreadDrawer(resolved.rootId, "", entry.anchorId || resolved.rootId, {
+      openThreadDrawer(entry.entryId, "", entry.anchorId || entry.entryId, {
         restoring: true,
+        restorePage: entry.page,
         restoreScrollTop: Math.max(0, Number(entry.scrollTop) || 0),
       });
       return !!activeThreadRoot;
@@ -55902,6 +55907,23 @@
   function activeThreadTopic() {
     return (_threadTopicDetail?.revision === (sup?.chat_revision || 0)) ? _threadTopicDetail.topic : null;
   }
+  // Closing the drawer trims the shared cache. Keep only this page's rows
+  // on the return stack so even a long, fully historical topic can reopen.
+  function captureThreadPage() {
+    const topic = activeThreadTopic();
+    if (topic?.has_older == null || topic.root_id !== activeThreadRoot) return null;
+    const ids = new Set(topic.entry_ids);
+    const entries = allKnownEntries().filter(e => ids.has(e.id));
+    if (entries.length !== ids.size) return null;
+    return { topic, entries, revision: _threadTopicDetail.revision };
+  }
+  function restoreThreadPage(saved) {
+    if (saved?.revision !== (sup.chat_revision || 0) || saved.entries.some(e => isPendingChatDelete(e.id))) return;
+    const cached = new Set(tdEntries.map(e => e.id));
+    mergeTdEntries(saved.entries.filter(e => !cached.has(e.id)), saved.topic.entry_ids);
+    _threadTopicDetail = { revision: saved.revision, topic: saved.topic };
+    syncThreadTopicTail();
+  }
   function mergeThreadPage(previous, result, direction) {
     const topic = result.topic;
     if (result.has_older == null) return topic;
@@ -55927,17 +55949,25 @@
     const live = sup.topics?.find(matches) || sup.threads?.find(matches);
     const last = entryIdNum(topic.latest_id);
     if (!live || entryIdNum(live.latest_id) <= last) return;
-    const ids = [...new Set([...(live.entry_ids || []), live.latest_id])].filter(id => entryIdNum(id) > last);
-    ids.sort((a, b) => entryIdNum(a) - entryIdNum(b));
-    const byId = new Map((sup.entries || []).map(e => [e.id, e]));
-    // Never bridge a gap with the tail snapshot, even after reconnecting.
-    const gap = topic.has_newer || ids.some(id => !byId.has(id));
     const next = {
       ...topic, latest_id: live.latest_id, latest_at: live.latest_at, latest_role: live.latest_role,
-      total_count: topic.total_count + ids.length, reply_count: topic.total_count + ids.length - 1,
-      has_newer: gap,
+      has_newer: true,
     };
-    if (!gap) {
+    // The snapshot can include a cold quoted root outside the live window.
+    // Require overlap in both the topic and the contiguous chat tail.
+    const byId = new Map((sup.entries || []).map(e => [e.id, e]));
+    const overlaps = live.entry_ids?.includes(topic.latest_id) && live.entry_ids.includes(live.latest_id)
+      && (!sup.earlier || byId.has(topic.latest_id));
+    if (topic.totalUnknown || !overlaps) {
+      _threadTopicDetail.topic = { ...next, totalUnknown: true };
+      return;
+    }
+    const ids = [...new Set(live.entry_ids)].filter(id => entryIdNum(id) > last);
+    ids.sort((a, b) => entryIdNum(a) - entryIdNum(b));
+    next.total_count += ids.length;
+    next.reply_count = next.total_count - 1;
+    if (!topic.has_newer && ids.every(id => byId.has(id))) {
+      next.has_newer = false;
       next.entry_ids = topic.entry_ids.concat(ids);
       next.parent_ids = { ...topic.parent_ids, ...live.parent_ids };
       next.worker_reports = { ...topic.worker_reports, ...live.worker_reports };
@@ -55947,10 +55977,10 @@
   }
   function threadCountText(th) {
     const n = th.list.length;
-    if (th.paged && (th.hasOlder || th.hasNewer || n < th.totalCount)) {
+    if (th.paged && !th.totalUnknown && (th.hasOlder || th.hasNewer || n < th.totalCount)) {
       return tx("drawer.threadPageCount", "已加载 {n} 条，共 {total} 条消息", { n, total: th.totalCount });
     }
-    if (th.missingRoot || tdLoadingRoot || tdPageError === "initial") {
+    if (th.totalUnknown || th.missingRoot || tdLoadingRoot || tdPageError === "initial") {
       return tx("drawer.threadLoadedCount", "已加载 {n} 条", { n });
     }
     return tx("drawer.threadTotalCount", "共 {n} 条消息", { n: th.totalCount });
@@ -56054,7 +56084,7 @@
       fetched = await fetchThreadTopic("entry", reqAnchor, current);
     } catch (err) {
       tdRootFetchTried.delete(attempt);
-      if (!silent && current()) tdPageError = "initial";
+      if (!silent && current() && err?.status !== 404) tdPageError = "initial";
     } finally {
       if (!fetched || openSeq !== tdOpenSeq || loadSeq !== tdRootLoadSeq) {
         tdRootFetchTried.delete(attempt);
@@ -56815,9 +56845,9 @@
       const beforeTop = beforeHeight ? tdBodyEl.scrollTop : 0;
       const savedDrawerInlineFocus = captureInlineInputFocus(tdListEl);
       let tdChangedNodes = null;
+      let prepAnchor = null, prepTop = 0;
       if (canPatchSuperDom(tdListEl)) {
         // Preserve reading scroll position if older messages were prepended while scrolled up.
-        let prepAnchor = null, prepTop = 0;
         const prevTdRoot = tdListEl._tdRoot || "";
         const sameOrUpgradedRoot = prevTdRoot === th.rootId || (!!prevTdRoot && !!tdListEl._tdNodes?.has(prevTdRoot) && items.some((it) => it.key === prevTdRoot));
         if (activeInlineDrawer?.entryId && tdBodyEl && sameOrUpgradedRoot) {
@@ -56827,7 +56857,7 @@
             prepTop = inlineNode.getBoundingClientRect().top;
           }
         }
-        if (!prepAnchor && !opts.prepend && !scrollBottom && !holdOpenFocus && !opts.focusMsgId && typeof opts.restoreScrollTop !== "number"
+        if (!prepAnchor && !scrollBottom && !holdOpenFocus && !opts.focusMsgId && typeof opts.restoreScrollTop !== "number"
           && tdBodyEl && sameOrUpgradedRoot && prevCount > 0 && renderedCount > prevCount) {
           const curFirst = tdListEl.querySelector?.(".td-node[data-td-id]");
           const firstKey = curFirst?.dataset?.tdId || "";
@@ -56845,12 +56875,6 @@
         } else {
           observeRichVisuals(tdListEl);
         }
-        if (prepAnchor && prepAnchor.isConnected && typeof prepAnchor.getBoundingClientRect === "function") {
-          const delta = prepAnchor.getBoundingClientRect().top - prepTop;
-          if (Math.abs(delta) > 0.5) {
-            setTdScrollTop(tdBodyEl.scrollTop + delta, 120);
-          }
-        }
       } else {
         tdListEl.innerHTML = items.map((it) => it.render()).join("");
         observeRichVisuals(tdListEl);
@@ -56863,8 +56887,11 @@
       } else {
         hydrateRichNodes(tdListEl, tdChangedNodes);
       }
-      if (beforeHeight && !activeInlineDrawer) {
-        tdBodyEl.scrollTop = beforeTop + tdBodyEl.scrollHeight - beforeHeight;
+      if (prepAnchor?.isConnected && typeof prepAnchor.getBoundingClientRect === "function") {
+        const delta = prepAnchor.getBoundingClientRect().top - prepTop;
+        if (Math.abs(delta) > 0.5) setTdScrollTop(tdBodyEl.scrollTop + delta, 120);
+      } else if (beforeHeight && !activeInlineDrawer) {
+        setTdScrollTop(beforeTop + tdBodyEl.scrollHeight - beforeHeight, 120);
       }
     }
     syncThreadWorkingRow(th, {
@@ -56960,6 +56987,7 @@
     if (!opts._loaded) resetThreadPaging();
     if (replyTo?.mode === "supplement" && isSuperComposerEmpty()) setReply(null);
     cancelInitialAnchor();
+    if (opts.restorePage) restoreThreadPage(opts.restorePage);
     const allEntries = allKnownEntries();
     const info = computeReplyThreads(allEntries);
     const targetId = focusMsgId || anchorId || (info.byId.has(rootId) && info.allThreads.get(rootId)?.latest.id) || rootId;
@@ -56968,9 +56996,11 @@
     const resolved = focusThread && !focusThread.localOnly ? focusThread : resolveThread(info, rootId, targetId);
     const hasTarget = resolved?.list.some((m) => entryKey(m) === targetId || m.id === targetId);
     // Keep complete reply chains and short, already visible topics synchronous.
-    const needsPage = !hasTarget || anchorWin || (resolved.totalCount > 60 && (resolved.topic || sup.earlier))
-      || (resolved.localOnly && sup.earlier && !sup.entries?.some((e) => e.id === targetId));
-    if (!opts._loaded && entryIdNum(targetId) > 0 && needsPage) {
+    const needsPage = entryIdNum(targetId) > 0 && (!hasTarget || anchorWin || (resolved.totalCount > 60 && (resolved.topic || sup.earlier))
+      || (resolved.localOnly && sup.earlier && !sup.entries?.some((e) => e.id === targetId)));
+    // Back navigation must resolve synchronously. Refresh partial local data
+    // after opening so a late response cannot pop or reopen another drawer.
+    if (!opts._loaded && !opts.restoring && needsPage) {
       const canFallbackResolved = !!(resolved?.list.length && (hasTarget || !focusMsgId || focusMsgId === rootId));
       fetchThreadTopic("entry", targetId, () => myOpenSeq === tdOpenSeq).then((result) => {
         if (myOpenSeq !== tdOpenSeq) return;
@@ -56985,7 +57015,7 @@
       }).catch((err) => {
         if (myOpenSeq !== tdOpenSeq) return;
         if (canFallbackResolved) {
-          tdPageError = "initial";
+          if (err?.status !== 404) tdPageError = "initial";
           openThreadDrawer(rootId, focusMsgId, anchorId, { ...opts, _loaded: true });
         } else if (opts.fallbackTopic) openTopicByTitle(opts.fallbackTopic, { fromSearch: !!opts.fromSearch });
         else if (err?.status !== 404) toast(err.message, "attn");
@@ -57362,8 +57392,8 @@
         tdDrawer._fullRenderTimer = setTimeout(mountNextChunk, 290);
       }
     }
-    const missingEntries = !!((sup.earlier && entryIdNum(targetId) > 0) || resolved.missingRoot || resolved.entryIDs?.some((id) => !info.byId.has(id) && !isPendingChatDelete(id)));
-    if (!opts._loaded && (missingEntries || resolved.workerLinksTrimmed)) {
+    const missingEntries = !!(needsPage || (sup.earlier && entryIdNum(targetId) > 0) || resolved.missingRoot || resolved.entryIDs?.some((id) => !info.byId.has(id) && !isPendingChatDelete(id)));
+    if (!opts._loaded && !resolved.paged && (missingEntries || resolved.workerLinksTrimmed)) {
       ensureThreadRootLoaded(activeThreadRoot, false, resolved.latest?.id, {
         silent: !missingEntries,
         fromOpen: true,

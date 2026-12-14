@@ -1103,6 +1103,7 @@
   function captureThreadReturnTo() {
     if (!activeThreadRoot) return null;
     const anchorId = activeThreadAnchor || activeThreadRoot;
+    const page = captureThreadPage();
     let title = resolveReturnThreadTitle({ kind: "thread", entryId: activeThreadRoot, anchorId });
     if (!title) {
       const domTitle = cleanTopicText($("#td-title")?.textContent);
@@ -1112,6 +1113,7 @@
       kind: "thread",
       entryId: activeThreadRoot,
       anchorId,
+      ...(page ? { page } : {}),
       scrollTop: tdBodyEl ? Math.max(0, Math.round(tdBodyEl.scrollTop || 0)) : 0,
       ...(title ? { title } : {}),
     };
@@ -1334,11 +1336,9 @@
       return true;
     }
     if (entry.kind === "thread" && entry.entryId) {
-      const info = computeReplyThreads(allKnownEntries());
-      const resolved = resolveThread(info, entry.entryId, entry.anchorId || entry.entryId);
-      if (!resolved) return false;
-      openThreadDrawer(resolved.rootId, "", entry.anchorId || resolved.rootId, {
+      openThreadDrawer(entry.entryId, "", entry.anchorId || entry.entryId, {
         restoring: true,
+        restorePage: entry.page,
         restoreScrollTop: Math.max(0, Number(entry.scrollTop) || 0),
       });
       return !!activeThreadRoot;

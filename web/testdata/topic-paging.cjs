@@ -12,6 +12,7 @@ const ctx = vm.createContext({
   entryKey: e => e.id, entryIdNum: id => Number(id?.slice(1) || 0),
   sup: {}, activeThreadRoot: "e1", activeThreadAnchor: "e10", tdRootFetchTried: new Set(),
   identityProfile: { rev: 0 }, tdOpenFocus: null, clearTimeout, performance,
+  pendingSays: [], pendingChatDeleteSig: () => "", isPendingChatDelete: () => false,
   api: url => { requests.push(url); return reply(); },
 });
 for (const file of ["i18n.js", "js/04c-collie-chat-threads.js", "js/04d-collie-chat-paging.js", "js/17-thread-drawer.js"]) {
@@ -77,12 +78,84 @@ async function run() {
   assert.equal(thread().hasOlder, false);
   assert.equal(thread().hasNewer, false);
 
+  ctx.sup.earlier = true;
   ctx.sup.topics = [page(["e40", "e41"], false, false, "e41").topic];
   ctx.sup.entries = messages(["e40", "e41"]);
   ctx.syncThreadDrawer();
   ctx.syncThreadDrawer();
   assert.deepEqual(loaded(), ["e1", "e9", "e10", "e20", "e30", "e40", "e41"]);
   assert.equal(count(), "7 messages");
+
+  // After a long disconnect the live snapshot may have lost entire pages.
+  ctx.sup = {};
+  reply = () => page(["e1", "e50"], false, false, "e50", 2);
+  await ctx.fetchThreadTopic("entry", "e50", () => true);
+  ctx.sup = {
+    earlier: true, entries: messages(["e720"]),
+    topics: [{ ...page(["e720"], false, false, "e720", 1).topic, root_id: "e720" }],
+  };
+  ctx.syncThreadDrawer();
+  ctx.syncThreadDrawer();
+  assert.deepEqual(loaded(), ["e1", "e50"]);
+  assert.equal(thread().hasNewer, true);
+  assert.equal(count(), "2 loaded", "do not guess the total from a disjoint snapshot");
+  // An overlapping follow-up snapshot still cannot fill the original gap.
+  ctx.sup.entries = messages(["e720", "e721"]);
+  ctx.sup.topics = [page(["e720", "e721"], false, false, "e721", 2).topic];
+  ctx.syncThreadDrawer();
+  assert.deepEqual(loaded(), ["e1", "e50"]);
+  assert.equal(count(), "2 loaded");
+  reply = () => page(["e70", "e80"], true, true, "e721", 6);
+  await ctx.loadThreadPage("after");
+  assert.match(requests.at(-1), /after=e50$/);
+  assert.equal(count(), "4 of 6 messages loaded");
+  reply = () => page(["e720", "e721"], true, false, "e721", 6);
+  await ctx.loadThreadPage("after");
+  assert.match(requests.at(-1), /after=e80$/);
+  assert.deepEqual(loaded(), ["e1", "e50", "e70", "e80", "e720", "e721"]);
+  assert.equal(thread().hasNewer, false);
+  assert.equal(count(), "6 messages");
+
+  // An old quote can survive in the topic index beyond the contiguous tail.
+  ctx.sup = {};
+  reply = () => page(["e1", "e50"], false, false, "e50", 2);
+  await ctx.fetchThreadTopic("entry", "e50", () => true);
+  ctx.sup = {
+    earlier: true, entries: messages(["e720", "e721"]),
+    topics: [page(["e50", "e720", "e721"], false, false, "e721", 3).topic],
+  };
+  ctx.syncThreadDrawer();
+  assert.deepEqual(loaded(), ["e1", "e50"]);
+  assert.ok(thread().hasNewer);
+  assert.equal(count(), "2 loaded");
+
+  // Exercise cleanup independently of the scheduler's open-drawer guard.
+  const cached = vm.runInContext("tdEntries", ctx);
+  ctx.tdRootFetchTried.add("e1|e50|0");
+  Object.assign(ctx, {
+    canTrimOlderAtBottom: () => true, clearTimeout, collieStickBottom: true,
+    cancelOlderRecheckRAF() {}, renderSuper() {}, navCur: 0, captureViewScroll() {}, syncCollieResizeBaseline() {},
+  });
+  vm.runInContext('older = Array.from({ length: 260 }, (_, i) => ({ id: "e" + (i + 1) }))', ctx);
+  assert.ok(ctx.maybeTrimOlderAtBottom({ scrollTop: 200, scrollHeight: 500, clientHeight: 300 }));
+  assert.equal(vm.runInContext("older.length", ctx), 58);
+  assert.equal(vm.runInContext("tdEntries", ctx), cached);
+  assert.ok(ctx.tdRootFetchTried.has("e1|e50|0"));
+  vm.runInContext("anchorWin = { entries: [] }", ctx);
+  ctx.exitAnchorWindowToTail();
+  assert.equal(vm.runInContext("tdEntries", ctx), cached);
+  assert.ok(ctx.tdRootFetchTried.has("e1|e50|0"));
+
+  // A standalone demo message has no topic. Genuine failures remain retryable.
+  ctx.sup = {};
+  vm.runInContext("resetThreadPaging()", ctx);
+  reply = () => { throw Object.assign(new Error("no topic"), { status: 404 }); };
+  await ctx.ensureThreadRootLoaded("e1");
+  assert.equal(vm.runInContext("tdPageError", ctx), "");
+  assert.equal(vm.runInContext("tdLoadingRoot", ctx), false);
+  reply = () => { throw new Error("offline"); };
+  await ctx.ensureThreadRootLoaded("e1", true);
+  assert.match(button("initial"), /Retry/);
 
   // Keep every explicitly loaded page, including the first one beyond the cache cap.
   ctx.sup = {};
@@ -95,6 +168,21 @@ async function run() {
   }
   assert.deepEqual(loaded(), ids);
   assert.equal(count(), "500 messages");
+
+  // Switching to a worker trims the cache to 480 rows, including the anchor.
+  const saved = ctx.captureThreadPage();
+  vm.runInContext("resetThreadPaging()", ctx);
+  assert.equal(vm.runInContext("tdEntries.length", ctx), 480);
+  ctx.restoreThreadPage(saved);
+  assert.deepEqual(loaded(), ids, "restore the whole page, including evicted rows");
+  vm.runInContext("resetThreadPaging()", ctx);
+  ctx.isPendingChatDelete = id => id === "e1";
+  ctx.restoreThreadPage(saved);
+  assert.equal(ctx.activeThreadTopic(), null, "pending deletions invalidate the saved page");
+  ctx.isPendingChatDelete = () => false;
+  ctx.sup = { chat_revision: 1 };
+  ctx.restoreThreadPage(saved);
+  assert.equal(ctx.activeThreadTopic(), null, "never restore a page from an older revision");
 
   reply = () => page(["e10"], true, true);
   await ctx.fetchThreadTopic("entry", "e10", () => true);

@@ -345,19 +345,44 @@ func migrateDB(db *sql.DB) error {
 	if err := migrateEntriesTopic(db); err != nil {
 		return err
 	}
+	if err := migrateEntriesReplyTarget(db); err != nil {
+		return err
+	}
 	for _, idxSQL := range []string{
 		`CREATE INDEX IF NOT EXISTS triggers_n ON triggers(n)`,
 		`CREATE INDEX IF NOT EXISTS triggers_entry ON triggers(json_extract(data, '$.entry')) WHERE json_valid(data) AND json_extract(data, '$.entry') IS NOT NULL AND json_extract(data, '$.entry') != ''`,
 		`CREATE INDEX IF NOT EXISTS entries_n ON entries(n)`,
 		`CREATE INDEX IF NOT EXISTS entries_user_thread_n ON entries(thread, n DESC) WHERE json_valid(data) AND json_extract(data, '$.role') = 'user'`,
-		`CREATE INDEX IF NOT EXISTS entries_reply_target ON entries(json_extract(data,'$.re.entry'))
-			WHERE json_valid(data) AND json_extract(data,'$.re.entry') IS NOT NULL`,
 	} {
 		if _, err := db.Exec(idxSQL); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// Narrow the legacy index once; reopening an upgraded database leaves it intact.
+func migrateEntriesReplyTarget(db *sql.DB) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var definition string
+	err = tx.QueryRow(`SELECT sql FROM sqlite_master WHERE type='index' AND name='entries_reply_target'`).Scan(&definition)
+	if err != nil && err != sql.ErrNoRows {
+		return err
+	}
+	if err == nil && !strings.Contains(strings.Join(strings.Fields(definition), ""), "json_extract(data,'$.re.entry')!=''") {
+		if _, err := tx.Exec(`DROP INDEX entries_reply_target`); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(`CREATE INDEX IF NOT EXISTS entries_reply_target ON entries(json_extract(data,'$.re.entry'))
+		WHERE json_valid(data) AND json_extract(data,'$.re.entry') IS NOT NULL AND json_extract(data,'$.re.entry') != ''`); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // migrateEntriesTopic materializes entries.topic (NULL for malformed/unmigrated

@@ -179,6 +179,121 @@ func TestSuperTopicPagingReplyInheritance(t *testing.T) {
 	}
 }
 
+func TestSuperTopicPagingColdUnnamedPinnedTitle(t *testing.T) {
+	t.Parallel()
+	env := newTopicPinTestEnv(t)
+	st := env.sp.st
+	const title = "Sample notebook review"
+	ids := []string{addTopicPagingEntry(st, "", "", "")}
+	st.Entries[len(st.Entries)-1].Text = title
+	for i := 0; i < 8; i++ {
+		ids = append(ids, addTopicPagingEntry(st, "", mainThread, ids[len(ids)-1]))
+	}
+	st.PinnedTopics = []string{title}
+	for i := 0; i < 650; i++ {
+		addTopicPagingEntry(st, "Other work", mainThread, "")
+	}
+	// A newer body match must not replace the chain with the matching title.
+	foreign := addTopicPagingEntry(st, "", mainThread, "")
+	st.Entries[len(st.Entries)-1].Text = "Unrelated discussion\n" + title
+	private := addTopicPagingEntry(st, "", "worker:sample", "")
+	st.Entries[len(st.Entries)-1].Text = title
+	env.sp.dirty = true
+	if err := env.sp.flushErr(); err != nil {
+		t.Fatal(err)
+	}
+	if slices.ContainsFunc(st.Entries, func(e *Entry) bool { return slices.Contains(ids, e.ID) }) {
+		t.Fatal("the entire pinned chain must be outside the working set")
+	}
+	hits := env.sp.Search(mainThread, title, 20).Results
+	if !slices.ContainsFunc(hits, func(hit SearchHit) bool {
+		return hit.ID == ids[0] && hit.Topic == "" && hit.Title == ""
+	}) || slices.ContainsFunc(hits, func(hit SearchHit) bool { return hit.ID == private }) {
+		t.Fatalf("fixture must search the unnamed main-chat root: %+v", hits)
+	}
+	query := "topic=" + url.QueryEscape(title) + "&limit=3"
+	for _, tc := range []struct {
+		name, cursor string
+		start, end   int
+		older, newer bool
+	}{
+		{"latest", "", 6, 9, true, false},
+		{"older", "&before=" + ids[6], 3, 6, true, true},
+		{"newer", "&after=" + ids[5], 6, 9, true, false},
+		{"first", "&before=" + ids[3], 0, 3, false, true},
+		{"before first", "&before=" + ids[0], 0, 0, false, true},
+		{"after last", "&after=" + ids[8], 9, 9, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := readTopicPaging(t, env, query+tc.cursor, ids[tc.start:tc.end], len(ids), tc.older, tc.newer)
+			if got.Topic.Topic != "" || got.Topic.Title != title || got.Topic.RootID != ids[0] ||
+				got.Topic.LatestID != ids[8] || got.Topic.ReplyCount != len(ids)-1 {
+				t.Fatalf("wrong cold-chain summary: %+v", got.Topic)
+			}
+			for i := max(1, tc.start); i < tc.end; i++ {
+				if got.Topic.ParentIDs[ids[i]] != ids[i-1] {
+					t.Fatalf("missing reply parent for %s: %+v", ids[i], got.Topic.ParentIDs)
+				}
+			}
+		})
+	}
+	if rec := env.call(http.MethodGet, "/api/super/topics/view?"+query+"&after="+foreign, nil); rec.Code != http.StatusBadRequest {
+		t.Fatalf("foreign cursor: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestEntriesReplyTargetIndexUpgrade(t *testing.T) {
+	t.Parallel()
+	env := newTopicPinTestEnv(t)
+	for i, data := range []string{`{}`, `{"re":{"entry":null}}`, `{"re":{"entry":""}}`, `{"re":{"entry":"e1"}}`} {
+		topicTestExec(t, env.db, `INSERT INTO entries(id,n,at,thread,data) VALUES(?,?,0,'chat:main',?)`, fmt.Sprintf("e%d", i+1), i+1, data)
+	}
+	topicTestExec(t, env.db, `DROP INDEX entries_reply_target`)
+	topicTestExec(t, env.db, `CREATE INDEX entries_reply_target ON entries(json_extract(data,'$.re.entry'))
+		WHERE json_valid(data) AND json_extract(data,'$.re.entry') IS NOT NULL`)
+	schemaVersion := func() int {
+		t.Helper()
+		var version int
+		if err := env.db.QueryRow(`PRAGMA schema_version`).Scan(&version); err != nil {
+			t.Fatal(err)
+		}
+		return version
+	}
+	before := schemaVersion()
+	if err := migrateDB(env.db); err != nil {
+		t.Fatal(err)
+	}
+	upgraded := schemaVersion()
+	if upgraded != before+2 {
+		t.Fatalf("legacy index must be dropped and recreated once: schema %d -> %d", before, upgraded)
+	}
+	if err := migrateDB(env.db); err != nil {
+		t.Fatal(err)
+	}
+	if got := schemaVersion(); got != upgraded {
+		t.Fatalf("upgraded index was rebuilt: schema %d -> %d", upgraded, got)
+	}
+	const query = `SELECT id FROM entries INDEXED BY entries_reply_target
+		WHERE json_valid(data) AND json_extract(data,'$.re.entry') IS NOT NULL AND json_extract(data,'$.re.entry') != ''`
+	var id string
+	if err := env.db.QueryRow(query).Scan(&id); err != nil || id != "e4" {
+		t.Fatalf("nonempty reply targets: id=%q err=%v", id, err)
+	}
+	if plan := explainPlanString(t, env.sp, query); !strings.Contains(plan, "entries_reply_target") {
+		t.Fatalf("nonempty reply scan did not use the partial index: %s", plan)
+	}
+	// The narrowed index cannot answer a query that also needs empty targets.
+	if rows, err := env.db.Query(`SELECT id FROM entries INDEXED BY entries_reply_target
+		WHERE json_valid(data) AND json_extract(data,'$.re.entry') IS NOT NULL`); err == nil {
+		rows.Close()
+		t.Fatal("reply index still includes empty targets")
+	}
+	plan := explainPlanString(t, env.sp, topicMembersQuery, `[]`, `["e1"]`)
+	if !strings.Contains(plan, "SEARCH e USING INDEX entries_reply_target") {
+		t.Fatalf("recursive history lookup lost its reply index: %s", plan)
+	}
+}
+
 func TestTopicHistoryMemberIndexes(t *testing.T) {
 	t.Parallel()
 	env := newTopicPinTestEnv(t)

@@ -495,11 +495,13 @@
     olderMore = true;
     olderCommitChainLatch = false;
     cancelOlderRecheckRAF();
-    tdEntries = [];
+    if (!activeThreadRoot) {
+      tdEntries = [];
+      tdRootFetchTried.clear();
+    }
     _chatEntriesCache = null;
     _knownEntriesCache = null;
     _lastRenderedSuperEntries = null;
-    tdRootFetchTried.clear();
     if (distBefore <= 1) {
       renderSuper({ noEnterAnim: true });
     } else {
@@ -576,8 +578,10 @@
     anchorWin = null;
     older = [];
     olderMore = hadHist ? true : (sup.earlier ? true : null);
-    if (!activeThreadRoot) tdEntries = [];
-    tdRootFetchTried.clear();
+    if (!activeThreadRoot) {
+      tdEntries = [];
+      tdRootFetchTried.clear();
+    }
     invalidateEntryCaches();
     _lastRenderedSuperEntries = null;
   }

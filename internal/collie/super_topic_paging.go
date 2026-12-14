@@ -180,6 +180,9 @@ func (sp *Super) drawerTopic(ctx context.Context, st *State, h historySnapshot, 
 		groups = buildTopicGroups(members, st.Workers)
 		i := find(groups)
 		if i < 0 {
+			if entryID == "" && len(seed.EntryIDs) == 0 {
+				return sp.drawerTopicFromSearch(ctx, st, h, topic)
+			}
 			return SuperTopicView{}, nil
 		}
 		g := groups[i]
@@ -189,6 +192,56 @@ func (sp *Super) drawerTopic(ctx context.Context, st *State, h historySnapshot, 
 		}
 		key = normalizeTopicKey(g.Topic)
 	}
+}
+
+// Search hits on unnamed chains have no title. Walk their reply links in one
+// batch and check the actual root titles in search order, ignoring body matches.
+func (sp *Super) drawerTopicFromSearch(ctx context.Context, st *State, h historySnapshot, topic string) (SuperTopicView, error) {
+	var ids []string
+	for _, hit := range sp.Search(mainThread, topic, 20).Results {
+		if id := firstNonEmpty(hit.TargetID, hit.ID); id != "" {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return SuperTopicView{}, nil
+	}
+	members, err := topicHistoryMembers(ctx, sp.db, h, ids, "")
+	if err != nil {
+		return SuperTopicView{}, err
+	}
+	groups := buildTopicGroups(members, st.Workers)
+	candidates := make([]*SuperTopicView, len(ids))
+	var roots []string
+	for i := range groups {
+		g := &groups[i]
+		if g.Topic != "" {
+			continue
+		}
+		for j, id := range ids {
+			if slices.Contains(g.EntryIDs, id) {
+				candidates[j] = g
+				roots = append(roots, g.EntryIDs[0])
+			}
+		}
+	}
+	if err := h.loadEntries(ctx, sp.db, roots, st.offWindowAcks); err != nil {
+		return SuperTopicView{}, err
+	}
+	for _, g := range candidates {
+		if g == nil {
+			continue
+		}
+		first := h.entries[g.EntryIDs[0]]
+		if !pinnableEntry(first) {
+			continue
+		}
+		title, _, _ := topicSummaries("", first, g.MissingRoot, first, first)
+		if normalizeTopicKey(title) == topic {
+			return *g, nil
+		}
+	}
+	return SuperTopicView{}, nil
 }
 
 // Use the covering topic index to resolve historical spellings. SQLite's
@@ -231,9 +284,11 @@ const topicMembersQuery = `WITH RECURSIVE
 			AND json_extract(data,'$.topic') IN names AND thread IN ('','chat:main')
 		UNION SELECT json_extract(e.data,'$.re.entry') FROM related r CROSS JOIN entries e ON e.id=r.id
 			WHERE e.thread IN ('','chat:main') AND json_valid(e.data) AND json_extract(e.data,'$.re.entry') IS NOT NULL
+			AND json_extract(e.data,'$.re.entry') != ''
 		UNION SELECT e.id FROM related r CROSS JOIN entries e INDEXED BY entries_reply_target
 			ON json_extract(e.data,'$.re.entry')=r.id
 			WHERE e.thread IN ('','chat:main') AND json_valid(e.data) AND json_extract(e.data,'$.re.entry') IS NOT NULL
+			AND json_extract(e.data,'$.re.entry') != ''
 	)
 	SELECT e.id, COALESCE(e.topic,json_extract(e.data,'$.topic'),''), COALESCE(json_extract(e.data,'$.role'),''),
 		COALESCE(json_extract(e.data,'$.at'),''), COALESCE(json_extract(e.data,'$.ref'),''),
