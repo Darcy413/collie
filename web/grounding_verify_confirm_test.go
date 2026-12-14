@@ -449,10 +449,10 @@ function fireDocEscape(btn) {
   renderedButtons.push(btn1Main, btn1Drawer, btn2Main, btn3Main);
 
   // Initial state sanity checks.
-  assert.equal(btn1Main.querySelector(".gr-lbl").textContent, "基于记忆");
+  assert.equal(btn1Main.querySelector(".gr-lbl").textContent, "基于 Collie 记忆");
   assert.equal(btn1Main.classList.contains("is-warn"), true);
   assert.equal(btn1Main.classList.contains("is-confirming"), false);
-  assert.ok(btn1Main.getAttribute("aria-label").includes("基于记忆"), "memory aria-label must include visible label (WCAG 2.5.3)");
+  assert.ok(btn1Main.getAttribute("aria-label").includes("基于 Collie 记忆"), "memory aria-label must include visible label (WCAG 2.5.3)");
   assert.equal(btn2Main.querySelector(".gr-lbl").textContent, "基于上下文");
   assert.ok(btn2Main.getAttribute("aria-label").includes("基于上下文"), "no_check aria-label must include visible label (WCAG 2.5.3)");
   assert.ok(btn2Main.querySelector(".gr-ico").innerHTML.includes("M8 7.5v3.3"), "no_check state must render info-circle icon");
@@ -492,9 +492,9 @@ function fireDocEscape(btn) {
     assert.equal(b.classList.contains("is-confirming"), false);
     assert.equal(b.classList.contains("is-warn"), true);
     assert.equal(b.getAttribute("data-grounding-confirm"), null);
-    assert.equal(b.querySelector(".gr-lbl").textContent, "基于记忆");
+    assert.equal(b.querySelector(".gr-lbl").textContent, "基于 Collie 记忆");
     assert.equal(b.getAttribute("title"), "本条基于 Collie 记忆回复，未调工具查实况；点击可现场核查");
-    assert.equal(b.getAttribute("aria-label"), "基于记忆：本条基于 Collie 记忆回复，未调工具查实况；点击可现场核查");
+    assert.equal(b.getAttribute("aria-label"), "基于 Collie 记忆：本条基于 Collie 记忆回复，未调工具查实况；点击可现场核查");
     assert.equal(b.dataset.groundingSig, "zh|memory|");
   }
 
@@ -564,6 +564,18 @@ function fireDocEscape(btn) {
 
   // 5) English i18n + Escape cancel + send error recovery.
   win.CollieI18n.setLang("en", { persist: false, notify: false });
+  const btnEnMem = makeGroundingBtnFromHtml(hook.renderBtn({
+    id: "e_en_mem",
+    role: "collie",
+    thread: "chat:main",
+    text: "Cached status note.",
+    grounding: { mode: "memory" },
+  }, "main"));
+  assert.equal(btnEnMem.querySelector(".gr-lbl").textContent, "From Collie memory");
+  assert.equal(btnEnMem.getAttribute("title"), "Answered from Collie memory without live tools — click to verify");
+  assert.equal(btnEnMem.getAttribute("aria-label"), "Answered from Collie memory without live tools — click to verify");
+  assert.ok(btnEnMem.getAttribute("aria-label").toLowerCase().includes("from collie memory"), "English memory aria-label must include visible label (WCAG 2.5.3)");
+
   fireDocClick(btn2Main);
   assert.equal(hook.getState("e2"), "confirming");
   assert.equal(btn2Main.querySelector(".gr-lbl").textContent, "Confirm verify?");
@@ -615,21 +627,21 @@ function fireDocEscape(btn) {
   }
   for (const [name, src] of [["web/i18n.js", i18nSrc], ["docs/demo/i18n.js", demoI18nSrc]]) {
     for (const req of [
-      '"grounding.memory": "基于记忆"',
+      '"grounding.memory": "基于 Collie 记忆"',
       '"grounding.noCheck": "基于上下文"',
       '"grounding.memoryTitle": "本条基于 Collie 记忆回复，未调工具查实况；点击可现场核查"',
       '"grounding.noCheckTitle": "本条基于上下文回复，未调工具查实况；点击可现场核查"',
-      '"grounding.memoryAria": "基于记忆：本条基于 Collie 记忆回复，未调工具查实况；点击可现场核查"',
+      '"grounding.memoryAria": "基于 Collie 记忆：本条基于 Collie 记忆回复，未调工具查实况；点击可现场核查"',
       '"grounding.noCheckAria": "本条基于上下文回复，未调工具查实况；点击可现场核查"',
       '"grounding.verifyPrompt": "请调工具核对一下上面这条回复里的关键信息，与实况一致就确认，有出入再说明"',
       '"grounding.confirm": "确认核查？"',
       '"grounding.confirmTitle": "再次点击发送实时核查请求（3 秒后自动取消）"',
       '"grounding.confirmAria": "确认核查？再次点击发送实时核查请求，3 秒后自动取消"',
-      '"grounding.memory": "From memory"',
+      '"grounding.memory": "From Collie memory"',
       '"grounding.noCheck": "From context"',
-      '"grounding.memoryTitle": "Answered from memory without live tools — click to verify"',
+      '"grounding.memoryTitle": "Answered from Collie memory without live tools — click to verify"',
       '"grounding.noCheckTitle": "Answered from context without live tools — click to verify"',
-      '"grounding.memoryAria": "Answered from memory without live tools — click to verify"',
+      '"grounding.memoryAria": "Answered from Collie memory without live tools — click to verify"',
       '"grounding.noCheckAria": "Answered from context without live tools — click to verify"',
       '"grounding.verifyPrompt": "Please check the key details in the reply above with live tools—confirm if they match current reality, or note any differences."',
       '"grounding.confirm": "Confirm verify?"',

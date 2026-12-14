@@ -11872,12 +11872,12 @@
     const isMemory = mode === "memory";
     return {
       mode,
-      text: isMemory ? tx("grounding.memory", "基于记忆") : tx("grounding.noCheck", "基于上下文"),
+      text: isMemory ? tx("grounding.memory", "基于 Collie 记忆") : tx("grounding.noCheck", "基于上下文"),
       title: isMemory
         ? tx("grounding.memoryTitle", "本条基于 Collie 记忆回复，未调工具查实况；点击可现场核查")
         : tx("grounding.noCheckTitle", "本条基于上下文回复，未调工具查实况；点击可现场核查"),
       aria: isMemory
-        ? tx("grounding.memoryAria", "基于记忆：本条基于 Collie 记忆回复，未调工具查实况；点击可现场核查")
+        ? tx("grounding.memoryAria", "基于 Collie 记忆：本条基于 Collie 记忆回复，未调工具查实况；点击可现场核查")
         : tx("grounding.noCheckAria", "本条基于上下文回复，未调工具查实况；点击可现场核查"),
     };
   }
