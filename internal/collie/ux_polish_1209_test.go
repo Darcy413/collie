@@ -7,7 +7,7 @@ import (
 )
 
 // TestWebFullUXPolish1209 verifies all 12 UX polish fixes across web/ and docs/demo/:
-//   - P0-1: Main chat .super-jump centered over .cbox across desktop/tablet/mobile.
+//   - P0-1: Main chat .super-jump right-aligned to the conversation column right edge across desktop/tablet/mobile without overlapping option pills or notebook.
 //   - P1-2: High-contrast light/dark ANSI terminal palette, minimumContrastRatio, and horizontal scroll overflow cues.
 //   - P1-3: Share card sticky .sc-png-meta (unclipped) and user bubble local attachment path sanitization to [图片]/[附件].
 //   - P1-4: Topic drawer .td-worker running/retrying spinner concentric 10px ring with border-box centering.
@@ -51,10 +51,10 @@ assert.equal(demoShareJsSrc, shareJsSrc, "docs/demo/share-card.js stays synced")
 
 // ── 1. Static CSS Contracts (P0-1, P1-2, P1-3, P1-4, P1-7, P2-9, P2-13) ──
 for (const [label, css] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCssSrc]]) {
-  // P0-1: centered .super-jump aligned to .cbox
-  assert.equal(/\.super-jump\s*\{\s*position:\s*absolute;\s*left:\s*50%;\s*right:\s*auto;\s*bottom:\s*calc\(100% \+ 10px\);\s*opacity:\s*1;\s*translate:\s*-50% 0;/.test(css), true, label + ": .super-jump centered cleanly above composer");
-  assert.equal(/\.super-jump\s+\.sj-badge\s*\{[^}]*left:\s*21px;\s*right:\s*auto;/.test(css), true, label + ": .super-jump .sj-badge keeps top-right offset on centered button");
-  assert.equal(css.includes("left: calc(50% + (var(--comp-pl) - var(--comp-pr)) / 2);"), true, label + ": .super-jump centers over .cbox across asymmetric 1280px-1399px composer padding");
+  // P0-1: right-edge-aligned .super-jump matching conversation column right edge
+  assert.equal(/\.super-jump\s*\{\s*position:\s*absolute;\s*left:\s*auto;\s*right:\s*max\(20px,\s*calc\(\(100% - var\(--col\)\) \/ 2\),\s*env\(safe-area-inset-right,\s*0px\)\);\s*bottom:\s*calc\(100% \+ 10px\);\s*opacity:\s*1;\s*translate:\s*0 0;/.test(css), true, label + ": .super-jump aligns cleanly to conversation column right edge above composer");
+  assert.equal(/\.super-jump\s+\.sj-badge\s*\{[^}]*left:\s*auto;\s*right:\s*-4px;/.test(css), true, label + ": .super-jump .sj-badge anchors right so multi-digit badges never overflow right edge");
+  assert.equal(css.includes("right: max(20px, calc((100% - var(--col)) / 2), var(--comp-pr));"), true, label + ": .super-jump preserves safe notebook clearance across 1280px-1399px via inherited --comp-pr");
   assert.equal(
     css.includes("#v-collie:has("),
     false,

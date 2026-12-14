@@ -700,7 +700,8 @@ html.is-idle .np-skel-bar { animation: none; }
     padding-right: max(12px, calc((100% - var(--col) - 24px) / 2), calc(var(--notes-safe-right) - var(--notes-shift-abs)));
   }
   .app:not(.has-drawer) #v-collie #super-composer > .super-jump {
-    left: calc(50% + (var(--comp-pl) - var(--comp-pr)) / 2);
+    left: auto;
+    right: max(20px, calc((100% - var(--col)) / 2), var(--comp-pr));
   }
   #v-collie.has-notes.is-collie-gliding .thread,
   #v-collie.has-notes.is-collie-gliding .working-row,

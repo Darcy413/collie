@@ -104,6 +104,9 @@ func TestQuickHubSwitcherContractsAndRuntime(t *testing.T) {
 	}
 	for _, want := range []string{
 		".hub-trig[hidden], .sr-hub-btn[hidden] { display: none; }",
+		".hub-trig:hover, .hub-trig[aria-expanded=\"true\"], .hub-trig:focus-visible { background: var(--st-tint); color: var(--fg); border-color: transparent; }",
+		".sr-hub-btn { border: 1px solid transparent; background: transparent; color: var(--fg-2); }",
+		".sr-hub-btn:hover, .sr-hub-btn[aria-expanded=\"true\"], .sr-hub-btn:focus-visible { background: var(--st-tint); color: var(--fg); border-color: transparent; }",
 		"#hub-switch-pop:is(:popover-open, .\\:popover-open)",
 		"#hub-switch-pop::backdrop",
 	} {
@@ -112,6 +115,17 @@ func TestQuickHubSwitcherContractsAndRuntime(t *testing.T) {
 		}
 		if !strings.Contains(string(demoCSSBytes), want) {
 			t.Errorf("docs/demo/app.css out of sync (missing %q)", want)
+		}
+	}
+	trigIdx := strings.Index(sideCSS, "\n.hub-trig {")
+	if trigIdx < 0 {
+		t.Fatal("07-header-onboarding-sidebar.css missing base .hub-trig rule")
+	}
+	trigEnd := strings.Index(sideCSS[trigIdx:], "}")
+	trigRule := sideCSS[trigIdx : trigIdx+trigEnd+1]
+	for _, want := range []string{"border: 1px solid transparent;", "background: transparent;"} {
+		if !strings.Contains(trigRule, want) {
+			t.Errorf(".hub-trig default rule must stay borderless & transparent (missing %q):\n%s", want, trigRule)
 		}
 	}
 	for _, want := range []string{".dev-hub-open", ".dev-hub-ext", ".hub-add-mutual"} {
@@ -563,7 +577,14 @@ const T = ctx.__hubTest;
   assert.equal(T.isHubSwitchPopOpen(), true, "clicking #hub-switch-btn opens #hub-switch-pop");
   assert.equal(btn.getAttribute("aria-expanded"), "true", "trigger aria-expanded=true when open");
   assert.equal(pop.innerHTML.includes("云端开发机"), true, "popover lists current hub");
+  assert.equal(pop.innerHTML.includes('aria-current="true"'), true, "current hub row marks aria-current=true");
+  assert.equal(pop.innerHTML.includes('class="hsp-chk"'), true, "current hub row renders checkmark");
+  const curRowMatch = pop.innerHTML.match(/<li class="hsp-item is-cur">[\s\S]*?<\/li>/);
+  assert.equal(!!curRowMatch, true, "popover renders .hsp-item.is-cur row");
+  assert.equal(curRowMatch[0].includes("hsp-tag"), false, "current hub row omits redundant bordered tag next to checkmark");
   assert.equal(pop.innerHTML.includes("home-mini"), true, "popover lists online remote hub");
+  assert.equal(pop.innerHTML.includes('<span class="hsp-tag">离线</span>'), true, "offline remote hub still shows status tag");
+  assert.equal(pop.innerHTML.includes('<span class="hsp-tag">链接无效</span>'), true, "invalid URL hub still shows status tag");
   assert.equal(pop.innerHTML.includes("gpu&lt;script&gt;1&lt;/script&gt;"), true, "popover strictly escapes HTML in hub names");
   assert.equal(pop.innerHTML.includes("<script>"), false, "no raw script tag in popover HTML");
   assert.equal(pop.innerHTML.includes("javascript:"), false, "unsafe javascript: URL never enters popover markup or href");
@@ -742,7 +763,8 @@ const T = ctx.__hubTest;
   T.openHubSwitchPop(btn);
   assert.equal(pop.innerHTML.includes("Switch Hub"), true, "English popover title");
   assert.equal(pop.innerHTML.includes("Manage Hubs"), true, "English popover Manage Hubs link");
-  assert.equal(pop.innerHTML.includes("Current"), true, "English current tag");
+  assert.equal(pop.innerHTML.includes('<span class="hsp-tag">Current</span>'), false, "English popover omits redundant Current tag on active row");
+  assert.equal(pop.innerHTML.includes('<span class="hsp-tag">Invalid URL</span>'), true, "English popover keeps Invalid URL status tag");
   T.closeHubSwitchPop();
 
   console.log("ALL_QUICK_HUB_SWITCH_TESTS_OK");

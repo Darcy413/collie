@@ -2185,25 +2185,28 @@ img.av-bitmap { object-fit: cover; }
 /* Quick Hub switcher trigger (.side-head + narrow rail) and popover rows (shell shared with #side-plugins-pop) */
 .hub-trig {
   position: relative; display: inline-flex; align-items: center; gap: 5px; flex: 0 1 auto; min-width: 0; max-width: 146px;
-  height: 28px; padding: 0 7px 0 8px; border: 1px solid var(--line-2); border-radius: 8px;
-  background: var(--bg); color: var(--fg-2); font: 500 12px/1 var(--sans); cursor: pointer;
+  height: 28px; padding: 0 7px 0 8px; border: 1px solid transparent; border-radius: 8px;
+  background: transparent; color: var(--fg-2); font: 500 12px/1 var(--sans); cursor: pointer;
   -webkit-appearance: none; appearance: none; touch-action: manipulation; -webkit-tap-highlight-color: transparent;
-  transition: background-color .12s ease, color .12s ease, border-color .12s ease;
+  transition: background-color .12s ease, color .12s ease;
 }
 .hub-trig[hidden], .sr-hub-btn[hidden] { display: none; }
-.hub-trig:hover, .hub-trig[aria-expanded="true"] { background: var(--st-tint); color: var(--fg); border-color: var(--fg-3); }
-.hub-trig:focus-visible { outline: 2px solid color-mix(in srgb, var(--fg) 32%, transparent); outline-offset: -1px; color: var(--fg); }
+.hub-trig:hover, .hub-trig[aria-expanded="true"], .hub-trig:focus-visible { background: var(--st-tint); color: var(--fg); border-color: transparent; }
+.hub-trig:focus-visible { outline: 2px solid color-mix(in srgb, var(--fg) 32%, transparent); outline-offset: -1px; }
 .hub-trig .dot, .hsp-row .dot { width: 7px; height: 7px; flex: none; justify-self: center; }
 .hub-trig-lbl, .hsp-name, .hsp-url { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hub-trig-ico, .hsp-chk svg, .hsp-ext svg { fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; }
 .hub-trig-ico { width: 12px; height: 12px; flex: none; color: var(--fg-3); stroke-width: 1.7; }
 @media (pointer: coarse) { .hub-trig::after { content: ""; position: absolute; inset: -6px -4px; } }
 @media (min-width: 761px) {
-  .sr-hub-btn { border: 1px solid var(--line); background: var(--bg); color: var(--fg-2); }
-  .sr-hub-btn:hover, .sr-hub-btn[aria-expanded="true"] { background: var(--st-tint-strong); color: var(--fg); border-color: var(--line-2); }
-  .sr-hub-dot { position: absolute; right: 5px; bottom: 5px; width: 6px; height: 6px; border-radius: 50%; background: var(--fg-3); border: 1.5px solid var(--bg); pointer-events: none; }
+  .sr-hub-btn { border: 1px solid transparent; background: transparent; color: var(--fg-2); }
+  .sr-hub-btn:hover, .sr-hub-btn[aria-expanded="true"], .sr-hub-btn:focus-visible { background: var(--st-tint); color: var(--fg); border-color: transparent; }
+  .sr-hub-dot { position: absolute; right: 5px; bottom: 5px; width: 6px; height: 6px; border-radius: 50%; background: var(--fg-3); border: 1.5px solid var(--bg-2); pointer-events: none; }
   .sr-hub-dot.online { background: var(--ok); }
-  .sr-hub-dot.offline { background: var(--bg); box-shadow: inset 0 0 0 1.5px var(--fg-3); }
+  .sr-hub-dot.offline { background: var(--bg-2); box-shadow: inset 0 0 0 1.5px var(--fg-3); }
+}
+@media (forced-colors: active) {
+  .hub-trig, .sr-hub-btn { border-color: CanvasText; background: Canvas; color: CanvasText; }
 }
 #hub-switch-pop { width: min(256px, calc(100vw - 24px)); max-height: min(380px, calc(var(--vh, 100dvh) - 24px)); }
 .hsp-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 8px 3px; font-size: 10.5px; font-weight: 600; letter-spacing: .04em; color: var(--fg-3); flex: none; }
