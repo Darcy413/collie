@@ -1082,7 +1082,7 @@ func (f *FeishuAdapter) sendReplySnapshot(ctx context.Context, e *Entry, link st
 		// The user may have answered on the web while the files uploaded.
 		if len(e.feishuImageKeys) > 0 {
 			if resolved, _ := f.checkInteractiveResolved(e.ID); resolved {
-				return OutboundReceipt{}, nil
+				return OutboundReceipt{skippedResolved: true}, nil
 			}
 		}
 	}
@@ -1321,14 +1321,11 @@ func (f *FeishuAdapter) snapshotInteractiveNotice(n notice) (cp *Entry, found bo
 }
 
 func (f *FeishuAdapter) sendInteractiveNotice(ctx context.Context, cp *Entry, link string) error {
-	var (
-		receipt OutboundReceipt
-		skipped bool
-	)
+	var receipt OutboundReceipt
 	err := retryOnFeishuRateLimit(ctx, func(attempt int) error {
 		if attempt > 0 {
 			if resolved, _ := f.checkInteractiveResolved(cp.ID); resolved {
-				skipped = true
+				receipt = OutboundReceipt{skippedResolved: true}
 				return nil
 			}
 		}
@@ -1339,7 +1336,7 @@ func (f *FeishuAdapter) sendInteractiveNotice(ctx context.Context, cp *Entry, li
 	if err != nil {
 		return err
 	}
-	if skipped || receipt.Kind == "" {
+	if receipt.skippedResolved {
 		return nil
 	}
 	if f.mgr != nil {

@@ -60,13 +60,14 @@ type TestResult struct {
 	Detail    map[string]any `json:"detail,omitempty"`
 }
 
-// OutboundReceipt identifies an outbound message/card posted to an external
-// chat platform so later resolution can update it in place.
+// OutboundReceipt identifies a delivered message for later updates or records
+// that delivery was skipped because the entry was already resolved.
 type OutboundReceipt struct {
-	Kind       string   `json:"kind"`
-	ChatID     string   `json:"chat_id"`
-	ExternalID string   `json:"external_id"`
-	imageKeys  []string // Reuse the original uploads when rebuilding a resolved card.
+	Kind            string   `json:"kind"`
+	ChatID          string   `json:"chat_id"`
+	ExternalID      string   `json:"external_id"`
+	imageKeys       []string // Reuse the original uploads when rebuilding a resolved card.
+	skippedResolved bool     // The entry was resolved before delivery. No fallback is needed.
 }
 
 // SampleEvent is one read-only preview item returned by PullSampler.
@@ -1226,7 +1227,7 @@ func (m *IntegrationManager) SamplePull(ctx context.Context, kind string, req Sa
 
 // ---------------------------------------------------------------- outbound hooks
 
-// SendReply dispatches Collie's reply and returns the channels that confirmed delivery.
+// SendReply reports confirmed deliveries and explicit skips for resolved entries.
 func (m *IntegrationManager) SendReply(ctx context.Context, e *Entry, link string) []OutboundReceipt {
 	if m == nil || e == nil {
 		return nil
@@ -1251,21 +1252,25 @@ func (m *IntegrationManager) SendReply(ctx context.Context, e *Entry, link strin
 			log.Printf("integration %s send reply: %s", out.Kind(), m.redact(err.Error()))
 			continue
 		}
-		if receipt.ExternalID != "" {
-			receipt.Kind = out.Kind()
-			receipts = append(receipts, receipt)
-			if err := saveIntegrationMessage(m.db, IntegrationMessage{
-				EntryID:    e.ID,
-				Kind:       out.Kind(),
-				ChatID:     receipt.ChatID,
-				ExternalID: receipt.ExternalID,
-				imageKeys:  receipt.imageKeys,
-				CreatedAt:  m.now().Unix(),
-			}); err != nil {
-				log.Printf("save integration message (%s/%s): %v", out.Kind(), e.ID, err)
-			}
-			m.recordActivity(out.Kind())
+		if receipt.ExternalID == "" && !receipt.skippedResolved {
+			continue
 		}
+		receipt.Kind = out.Kind()
+		receipts = append(receipts, receipt)
+		if receipt.skippedResolved {
+			continue
+		}
+		if err := saveIntegrationMessage(m.db, IntegrationMessage{
+			EntryID:    e.ID,
+			Kind:       out.Kind(),
+			ChatID:     receipt.ChatID,
+			ExternalID: receipt.ExternalID,
+			imageKeys:  receipt.imageKeys,
+			CreatedAt:  m.now().Unix(),
+		}); err != nil {
+			log.Printf("save integration message (%s/%s): %v", out.Kind(), e.ID, err)
+		}
+		m.recordActivity(out.Kind())
 	}
 	return receipts
 }

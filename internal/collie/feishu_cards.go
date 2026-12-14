@@ -1669,6 +1669,7 @@ func cardSummary(ns []notice) string {
 		l = feishuSubAtTagRe.ReplaceAllString(l, " ")
 		l = feishuSubFontTagRe.ReplaceAllString(l, "")
 		l = feishuSubBrTagRe.ReplaceAllString(l, " ")
+		l = feishuSubMDImageRe.ReplaceAllString(l, "$1")
 		l = mdMarks.Replace(l)
 		l = strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(l), "#>-*•▸ "))
 		if l != "" {

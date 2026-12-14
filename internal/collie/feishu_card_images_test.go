@@ -9,11 +9,13 @@ import (
 	"image/color"
 	"image/png"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	larkcallback "github.com/larksuite/oapi-sdk-go/v3/event/dispatcher/callback"
 )
@@ -85,7 +87,7 @@ func checkCardImages(t *testing.T, raw string, want ...string) {
 			continue
 		}
 		alt, _ := el["alt"].(map[string]any)
-		if alt["tag"] != "plain_text" || alt["content"] == nil || el["preview"] == false {
+		if alt["tag"] != "plain_text" || alt["content"] != "附件" || el["preview"] == false {
 			t.Errorf("invalid image component: %v", el)
 		}
 		key, _ := el["img_key"].(string)
@@ -244,7 +246,7 @@ func TestFeishuCardImageFallback(t *testing.T) {
 		raw := extractCardContent(post.Body)
 		checkCardImages(t, raw)
 		if !strings.Contains(raw, e.Text) || !strings.Contains(raw, `"action":"ack"`) ||
-			!strings.Contains(raw, "attachments in Collie") || strings.Contains(raw, s.home) || strings.Contains(raw, "notes.txt") {
+			!strings.Contains(raw, "<font color='grey'>[附件 · 请在 Collie 查看]</font>") || strings.Contains(raw, s.home) || strings.Contains(raw, "notes.txt") {
 			t.Fatalf("unexpected fallback card: %s", raw)
 		}
 	}
@@ -267,7 +269,7 @@ func TestFeishuCardImageFallback(t *testing.T) {
 	}
 	raw := extractCardContent(postMessageCalls(ff)[4].Body)
 	checkCardImages(t, raw, "img_v3_sample_7", "img_v3_sample_8")
-	if !strings.Contains(raw, `"action":"ack"`) || !strings.Contains(raw, "attachments in Collie") || strings.Contains(raw, s.home) {
+	if !strings.Contains(raw, `"action":"ack"`) || !strings.Contains(raw, "[附件 · 请在 Collie 查看]") || strings.Contains(raw, s.home) {
 		t.Fatalf("unexpected mixed card: %s", raw)
 	}
 }
@@ -288,10 +290,111 @@ func TestFeishuInlineCardImages(t *testing.T) {
 	raw := extractCardContent(postMessageCalls(ff)[0].Body)
 	checkCardImages(t, raw)
 	if cardUploadCount(ff) != 2 || strings.Contains(raw, s.home) ||
-		!strings.Contains(raw, "![A](img_v3_sample_1)") || !strings.Contains(raw, "![Attachment](img_v3_sample_2)") ||
+		!strings.Contains(raw, "![A](img_v3_sample_1)") || !strings.Contains(raw, "![附件](img_v3_sample_2)") ||
 		!strings.Contains(raw, "![D](img_v3_existing)") || !strings.Contains(raw, "https://example.org/chart.png") ||
 		strings.Contains(raw, "![C]") || !strings.Contains(raw, `"action":"ack"`) {
 		t.Fatalf("unexpected inline card: %s", raw)
+	}
+}
+
+func TestFeishuCardImageSummary(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ text, want string }{
+		{"![Chart](preview.png)\nWhich option?", "Chart"},
+		{"![](preview.png)\nWhich option?", "Which option?"},
+		{"**Review** ![Chart](preview.png) today", "Review Chart today"},
+	} {
+		e := &Entry{Text: tc.text, Check: true, Files: []string{"preview.png"}, feishuImageKeys: []string{"img_v3_preview"}}
+		raw, err := marshalCardJSON(buildFeishuEntryCard(e, "", ""))
+		if err != nil {
+			t.Fatal(err)
+		}
+		doc := parseCardDoc(t, raw)
+		if got := doc.Config.Summary.Content; got != tc.want {
+			t.Errorf("config.summary.content = %q, want %q", got, tc.want)
+		}
+		if body, _ := doc.Body.Elements[0]["content"].(string); !strings.Contains(body, "](img_v3_preview)") {
+			t.Errorf("missing inline image in body: %q", body)
+		}
+	}
+	batch := buildFeishuNoticesCard([]notice{{text: "Earlier"}, {text: "![Chart](img_v3_preview)"}}, "", "")
+	if got := parseCardDoc(t, batch).Config.Summary.Content; got != "Chart" {
+		t.Errorf("batch summary = %q, want Chart", got)
+	}
+}
+
+func TestFeishuCardImageMixedCode(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ ref, key, want string }{
+		{"![Demo](preview.png)", "img_v3_preview", "![Demo](img_v3_preview)"},
+		{"[image:preview.png]", "img_v3_preview", "![附件](img_v3_preview)"},
+		{"[image:preview.png]", "", "<font color='grey'>[图片 · 请在 Collie 查看]</font>"},
+	} {
+		code := " `" + tc.ref + "` and ``" + tc.ref + "``\n" +
+			"```md\n" + tc.ref + "\n```\n" +
+			"~~~\n" + tc.ref + "\n~~~\n"
+		e := &Entry{Text: tc.ref + code + tc.ref, Files: []string{"preview.png"}, feishuImageKeys: []string{tc.key}}
+		if got, want := feishuCardImageText(e), tc.want+code+tc.want; got != want {
+			t.Errorf("rewritten text = %q, want %q", got, want)
+		}
+	}
+}
+
+func TestFeishuCardImageFormats(t *testing.T) {
+	t.Parallel()
+	s, _, fa, ff, _ := setupFeishuTestHarness(t)
+	ff.mu.Lock()
+	ff.onPostImage = func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"code":0,"data":{"image_key":"img_v3_format"}}`))
+	}
+	ff.mu.Unlock()
+	for _, tc := range []struct{ file, header, want string }{
+		{"little.tif", "II*\x00", "img_v3_format"},
+		{"big.tiff", "MM\x00*", "img_v3_format"},
+		{"heic.heic", "\x00\x00\x00\x18ftypheic", "img_v3_format"},
+		{"heix.heic", "\x00\x00\x00\x18ftypheix", "img_v3_format"},
+		{"mif1.heic", "\x00\x00\x00\x18ftypmif1", "img_v3_format"},
+		{"msf1.heic", "\x00\x00\x00\x18ftypmsf1", "img_v3_format"},
+		{"short.heic", "\x00\x00\x00\x18ftypmif", ""},
+		{"video.heic", "\x00\x00\x00\x18ftypmp42", ""},
+	} {
+		p := filepath.Join(s.home, tc.file)
+		if err := os.WriteFile(p, []byte(tc.header), 0600); err != nil {
+			t.Fatal(err)
+		}
+		e := &Entry{Check: true, Files: []string{p}}
+		if got := fa.uploadCardImages(context.Background(), fa.activeClient, e); len(got) != 1 || got[0] != tc.want {
+			t.Errorf("%s: keys = %q, want [%q]", tc.file, got, tc.want)
+		}
+	}
+}
+
+func TestFeishuCardImageUploadBudget(t *testing.T) {
+	t.Parallel()
+	s, _, fa, ff, _ := setupFeishuTestHarness(t)
+	e := &Entry{ID: "e_timeout", Text: "Review", Check: true,
+		Files: []string{writeCardPNG(t, s.home, 1), writeCardPNG(t, s.home, 2)}}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	ff.mu.Lock()
+	ff.onPostImage = func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-ctx.Done():
+		}
+	}
+	ff.mu.Unlock()
+	if _, err := fa.SendReply(ctx, e, ""); err != nil {
+		t.Fatal(err)
+	}
+	posts := postMessageCalls(ff)
+	if len(posts) != 1 || cardUploadCount(ff) != 1 {
+		t.Fatalf("got %d cards, %d uploads, want one timed-out upload and one card", len(posts), cardUploadCount(ff))
+	}
+	raw := extractCardContent(posts[0].Body)
+	checkCardImages(t, raw)
+	if !strings.Contains(raw, `"action":"ack"`) || !strings.Contains(raw, "[附件 · 请在 Collie 查看]") {
+		t.Fatalf("missing fallback or button: %s", raw)
 	}
 }
 
@@ -442,6 +545,46 @@ func TestFeishuCardImageResolvedDuringUpload(t *testing.T) {
 	if err := fa.SendNotices(context.Background(), []notice{{entryID: e.ID, check: true}}, ""); err != nil {
 		t.Fatal(err)
 	}
+	if cardUploadCount(ff) != 1 || len(postMessageCalls(ff)) != 0 {
+		t.Fatal("expected one upload without a stale decision card")
+	}
+}
+
+func TestFeishuInstantReplyResolvedDuringUpload(t *testing.T) {
+	t.Parallel()
+	s, sp, _, ff, _ := setupFeishuTestHarness(t)
+	webhook := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("resolved entry reached the fallback webhook")
+	}))
+	defer webhook.Close()
+	p := writeCardPNG(t, s.home, 1)
+	sp.mu.Lock()
+	sp.st.Settings.NotifyWebhook = webhook.URL
+	sp.st.Settings.AlwaysNotify = true
+	e := *sp.addEntryReplyLocked("collie", mainThread, "Review", "", "", nil, nil, true, p)
+	queued := sp.reserveInstantNoticeLocked(e.ID)
+	sp.mu.Unlock()
+	if !queued {
+		t.Fatal("missing instant notice")
+	}
+	ff.mu.Lock()
+	ff.onPostImage = func(w http.ResponseWriter, r *http.Request) {
+		// Resolve via the mapping so the queued notice is still present.
+		if err := saveIntegrationMessage(sp.db, IntegrationMessage{
+			EntryID: e.ID, Kind: feishuKind, ExternalID: "om_resolved", Resolved: true,
+		}); err != nil {
+			t.Error(err)
+		}
+		_, _ = w.Write([]byte(`{"code":0,"data":{"image_key":"img_v3_resolved"}}`))
+	}
+	ff.mu.Unlock()
+	sp.sendInstantReply(&e, "", queued)
+	sp.mu.Lock()
+	if len(sp.notifyBuf) != 0 {
+		t.Errorf("resolved notice still queued: %+v", sp.notifyBuf)
+	}
+	sp.mu.Unlock()
+	sp.sendNotifications()
 	if cardUploadCount(ff) != 1 || len(postMessageCalls(ff)) != 0 {
 		t.Fatal("expected one upload without a stale decision card")
 	}
