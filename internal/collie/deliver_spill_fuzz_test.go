@@ -248,7 +248,7 @@ func FuzzDeliverSpillWorkerBriefGuardrails(f *testing.F) {
 		}
 
 		// Trailing collaboration notes footer MUST always survive spill intact.
-		expectedFooter := fmt.Sprintf("%s for worker %q (thread %s):\n%s\n- Optional status update when done: run `%s report` with a brief summary of your result.\n- If you are blocked on a user decision or missing access, note it via `%s report` prefixed with BLOCKED: and your suggested option.",
+		expectedFooter := fmt.Sprintf("%s for worker %q (thread %s):\n%s\n- Required when done or awaiting confirmation (including read-only findings/proposals): run `%s report` with a brief summary of your result.\n- If you are blocked on a user decision or missing access, note it via `%s report` prefixed with BLOCKED: and your suggested option.",
 			workerBriefFooterHeading, name, mainThread, workerBriefDefaultScopeNote, effBin, effBin)
 		if !strings.HasSuffix(out, expectedFooter) {
 			t.Fatalf("worker brief lost trailing collaboration footer:\nwant suffix:\n%s\ngot tail:\n%s",

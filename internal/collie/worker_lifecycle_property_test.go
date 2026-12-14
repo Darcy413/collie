@@ -897,6 +897,7 @@ func TestWorkerLifecyclePropertyStateMachine(t *testing.T) {
 								for mapName, present := range map[string]bool{
 									"noAgent":               !sp.noAgent[name].IsZero(),
 									"workerBgCheckAt":       !sp.workerBgCheckAt[name].IsZero(),
+									"workerWaiting":         sp.workerWaiting[name] != (workerWaitingTrack{}),
 									"workerReadyAt":         !sp.workerReadyAt[name].IsZero(),
 									"workerSeenLive":        sp.workerSeenLive[name],
 									"workerMissed":          sp.workerMissed[name] != 0,

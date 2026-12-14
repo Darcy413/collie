@@ -866,10 +866,10 @@ func workerBrief(bin string, w *Worker) string {
 		// The bridge exports the originating distro and Collie data directory.
 		psQuote := func(v string) string { return "'" + strings.ReplaceAll(v, "'", "''") + "'" }
 		cmd := fmt.Sprintf(`wsl.exe --distribution $env:COLLIE_WSL_DISTRO --exec env "COLLIE_HOME=$env:COLLIE_WSL_HOME" %s report --worker %s`, psQuote(bin), psQuote(w.Name))
-		fmt.Fprintf(&b, "- Optional status update when done: from Windows PowerShell, if permitted, use `%s` followed by your quoted summary. Prefix blocked updates with BLOCKED:. If the environment or permission is unavailable, just reply in this chat; do not bypass approvals.\n", cmd)
+		fmt.Fprintf(&b, "- Required when done or awaiting confirmation: from Windows PowerShell, if permitted, run `%s` followed by your quoted summary. Prefix blocked updates with BLOCKED:. If the environment or permission is unavailable, just reply in this chat; do not bypass approvals.\n", cmd)
 		return b.String()
 	}
-	fmt.Fprintf(&b, "- Optional status update when done: run `%s report` with a brief summary of your result.\n", bin)
+	fmt.Fprintf(&b, "- Required when done or awaiting confirmation (including read-only findings/proposals): run `%s report` with a brief summary of your result.\n", bin)
 	fmt.Fprintf(&b, "- If you are blocked on a user decision or missing access, note it via `%s report` prefixed with BLOCKED: and your suggested option.\n", bin)
 	return b.String()
 }

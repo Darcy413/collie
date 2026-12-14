@@ -1276,6 +1276,9 @@ func (sp *Super) initWorkerRetryMapsLocked() {
 	if sp.workerBgCheckAt == nil {
 		sp.workerBgCheckAt = map[string]time.Time{}
 	}
+	if sp.workerWaiting == nil {
+		sp.workerWaiting = map[string]workerWaitingTrack{}
+	}
 	if sp.workerBaseline == nil {
 		sp.workerBaseline = map[string]workerTurnBaseline{}
 	}

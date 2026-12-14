@@ -168,6 +168,7 @@ type workerRuntime struct {
 	workerRateLimitRetryWaits  []time.Duration                   // optional test override for worker 429/rate-limit retry backoff
 	workerFastSettleDelay      time.Duration                     // optional test override for fast-settle detection delay
 	workerBgRecheckInterval    time.Duration                     // optional test override for waiting-worker background recheck interval
+	workerWaitingNotifyDelay   time.Duration                     // optional test override for silent-waiting reminder debounce window
 	workerAckDelay             time.Duration                     // optional test override for post-delivery consumption check delay
 	workerAckEmptyGrace        time.Duration                     // optional test override for empty-composer grace before re-delivery (<0 disables)
 	workerFlushGrace           time.Duration                     // optional test override for transcript flush grace re-check
@@ -186,6 +187,7 @@ type workerRuntime struct {
 	workerTurnAt               map[string]time.Time              // worker → when the current turn started
 	workerPromptAt             map[string]time.Time              // worker → when a prompt was delivered, awaiting work/settle
 	workerBgCheckAt            map[string]time.Time              // worker → when its background-task footer was last checked while waiting
+	workerWaiting              map[string]workerWaitingTrack     // worker → continuous waiting-spell reminder & dedup state
 	workerBaseline             map[string]workerTurnBaseline     // worker → watermark before current turn (blocks stale resume replay)
 	workerPendingAck           map[string]pendingWorkerDelivery  // worker → post-delivery consumption verification state
 	workerReportState          map[string]workerReportTrack      // worker → post-report activity tracker for automatic mid-turn vs closing detection
@@ -402,6 +404,17 @@ type workerReportTrack struct {
 	lastRev           uint64    // latest observed pane revision while working after Report()
 	lastTool          string    // bottom-most non-report tool header observed on screen
 	screenChanges     int       // distinct progressHash updates after the initial post-report working sample
+}
+
+// workerWaitingTrack tracks one continuous "waiting" spell for a worker so Hub
+// can emit a single debounced reminder to the Router when a worker enters
+// waiting without calling `collie report`, while staying quiet on brief tool
+// jitter, already-reported turns, or pure background monitor heartbeats.
+type workerWaitingTrack struct {
+	enteredAt          time.Time // when this continuous waiting spell began
+	suppressed         bool      // true if already reported before waiting or pure bg monitor tick
+	notified           bool      // true once the one-shot reminder fired for this waiting spell
+	notifiedScreenHash string    // progressHash(detectScreen) at reminder time (no-transcript dedup)
 }
 
 const (
@@ -711,6 +724,8 @@ func newSuper(s *Server, dir string) (*Super, error) {
 			workerRetrySentAt:     map[string]time.Time{},
 			workerTurnAt:          map[string]time.Time{},
 			workerPromptAt:        map[string]time.Time{},
+			workerBgCheckAt:       map[string]time.Time{},
+			workerWaiting:         map[string]workerWaitingTrack{},
 			workerBlockedActivity: map[string]workerBlockedActivity{},
 			workerBaseline:        map[string]workerTurnBaseline{},
 			workerPendingAck:      map[string]pendingWorkerDelivery{},
