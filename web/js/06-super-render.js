@@ -1396,8 +1396,10 @@
           }
         }
         hydrateRichNodes(box, changedNodes);
+        if (typeof messageActions !== "undefined") messageActions.hydrate(changedNodes);
       } else {
         hydrateRichContent(box);
+        if (typeof messageActions !== "undefined") messageActions.hydrate(box.children);
         if (box._collieNodes instanceof Map) {
           for (const el of box._collieNodes.values()) {
             if (!el || el.nodeType !== 1 || el.isConnected === false) continue;

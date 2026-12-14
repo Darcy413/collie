@@ -36,6 +36,7 @@ var AppJSFiles = []string{
 	"js/05a-collie-search.js",
 	"js/05b-collie-chat-render.js",
 	"js/05c-collie-chat-motion.js",
+	"js/05d-message-actions.js",
 	"js/06-collie-onboarding.js",
 	"js/06-super-render.js",
 	"js/06-super-scroll.js",

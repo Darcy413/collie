@@ -458,6 +458,7 @@
     }
   }
   function renderSidePluginPages() {
+    if (typeof messageActions !== "undefined") messageActions.configure(pluginsPayload);
     const sideBox = $("#side-plugins");
     const railBox = $("#rail-plugins");
     if (!sideBox && !railBox) return;

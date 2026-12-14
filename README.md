@@ -192,6 +192,8 @@ One **hub** runs on an always-on machine; other computers run `collie node` to d
 
 ## Advanced & Reference
 
+Local plugins can [show read-only details in the chat action bar](docs/plugin-message-actions.md).
+
 <details>
 <summary><b>Multiple hubs, Mac desktop app &amp; install from source</b></summary>
 

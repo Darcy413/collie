@@ -334,7 +334,7 @@ ctx.globalThis = ctx;
 vm.createContext(ctx);
 vm.runInContext(i18nSrc, ctx);
 
-const hook = "  globalThis.__T = { parseSafePluginPageUrl, pluginSidebarEntry, pluginCanOpenWeb, pluginOpenWebHref, sidebarWebPlugins, writeSidePluginsCache, clearSidePluginsCache, renderSidePluginPages, openSidePluginsPop, closeSidePluginsPop, isSidePluginsPopOpen, setPluginsPayload: (p) => { pluginsPayload = p; }, getAutoTab: () => autoTab, setAutoTab: (t) => { autoTab = t; }, setView: (v) => { view = v; }, setSup: (s) => { sup = normSup(s); }, setSideCollapsed, connect };\n})();";
+const hook = "  globalThis.__T = { messageActions, parseSafePluginPageUrl, pluginSidebarEntry, pluginCanOpenWeb, pluginOpenWebHref, sidebarWebPlugins, writeSidePluginsCache, clearSidePluginsCache, renderSidePluginPages, openSidePluginsPop, closeSidePluginsPop, isSidePluginsPopOpen, setPluginsPayload: (p) => { pluginsPayload = p; }, getAutoTab: () => autoTab, setAutoTab: (t) => { autoTab = t; }, setView: (v) => { view = v; }, setSup: (s) => { sup = normSup(s); }, setSideCollapsed, connect };\n})();";
 vm.runInContext(appSrc.replace(marker, hook), ctx);
 
 const T = ctx.__T;
@@ -520,9 +520,14 @@ const tick = async () => { for (let i = 0; i < 6; i++) await new Promise((r) => 
   assert.equal(sidePlugins.hidden, true);
   T.connect();
   fetchLog.length = 0;
+  let actionPayload;
+  const configureActions = T.messageActions.configure;
+  T.messageActions.configure = payload => { actionPayload = payload; };
   mockPluginsResp = {
     plugins: [
-      { id: "live1", name: "Live Dash", kind: "service", state: "connected", enabled: true, capabilities: { start: true }, web_url: "https://live.example.com" },
+      { id: "live1", name: "Live Dash", kind: "service", state: "connected", enabled: true, capabilities: { start: true },
+        web_url: "https://live.example.com", web_proxy_url: "/plugins/live1/",
+        message_actions: [{ id: "inspect", title: "Inspect", scope: "message", path: "/inspect" }] },
     ],
     errors: [],
     summary: { total: 1, running: 1, stopped: 0, error: 0 },
@@ -530,6 +535,8 @@ const tick = async () => { for (let i = 0; i < 6; i++) await new Promise((r) => 
   sseListeners.super({ data: JSON.stringify({ entries: [], workers: [], queued: 0, plugins_summary: { total: 1, running: 1, stopped: 0, error: 0 } }) });
   await tick();
   assert.ok(fetchLog.some((u) => u.startsWith("/api/super/plugins")), "SSE plugins_summary change fetches /api/super/plugins outside Integrations view");
+  T.messageActions.configure = configureActions;
+  assert.equal(actionPayload.plugins[0].message_actions[0].path, "/inspect", "SSE refresh forwards actions to chat");
   assert.equal(sidePlugins.hidden, false, "SSE refresh populates sidebar plugin entry");
   assert.ok(sidePlugins.innerHTML.includes("Live Dash"), "sidebar displays newly started page plugin");
 

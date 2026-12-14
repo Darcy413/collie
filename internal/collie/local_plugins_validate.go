@@ -362,6 +362,9 @@ func validateLocalPluginManifest(mf *LocalPluginManifest, expectedID string) err
 	if err := validatePluginSidebar(mf.Sidebar); err != nil {
 		return err
 	}
+	if err := validatePluginMessageActions(mf.MessageActions); err != nil {
+		return err
+	}
 	if len(mf.Keywords) > 0 {
 		if len(mf.Keywords) > 20 {
 			return errors.New("keywords has too many entries (max 20)")
