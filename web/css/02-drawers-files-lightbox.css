@@ -209,9 +209,6 @@ dialog#launch {
   #v-collie.has-drawer-col-cap .composer {
     padding-inline: max(12px, calc((100% - var(--drawer-comp-w, calc(var(--col) + 24px))) / 2));
   }
-  #v-collie.has-drawer-col-cap #super-composer > .super-jump {
-    right: max(20px, calc((100% - var(--drawer-col-cap, var(--col))) / 2));
-  }
   .side-drawer {
     grid-column: 3;
     grid-row: 1;

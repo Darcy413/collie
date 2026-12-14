@@ -41,8 +41,8 @@ for (const [name, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCs
     name + " must pin #v-collie top:0 bottom:0 on <=760px so stale wide --kb-inset can never lift composer",
   );
   assert.ok(
-    /@media\s*\(max-width:\s*760px\)\s*\{\s*\.super-jump\s*\{\s*left:\s*auto;\s*right:\s*max\(16px,\s*env\(safe-area-inset-right,\s*0px\)\);\s*bottom:\s*calc\(100%\s*\+\s*10px\);\s*translate:\s*0\s+0;/.test(src),
-    name + " must align .super-jump to conversation column right edge above bottom composer on <=760px",
+    /@media\s*\(max-width:\s*760px\)\s*\{\s*\.super-jump\s*\{\s*left:\s*50%;\s*right:\s*auto;\s*bottom:\s*calc\(100%\s*\+\s*10px\);\s*translate:\s*-50%\s+0;/.test(src),
+    name + " must keep .super-jump horizontally centered above bottom composer on <=760px",
   );
   assert.equal(
     src.includes("#v-collie:has("),
