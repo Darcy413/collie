@@ -796,7 +796,7 @@ function createEnv() {
   E.T.flushLiveUpdates();
   assert.equal(E.T.blockedAskPendingItems().length, 0);
   for (const row of [mainRow, tdRow]) {
-    assert.equal(row.querySelector(".dl-state").textContent, E.T.t("worker.viewStatus"));
+    assert.equal(row.querySelector(".dl-state").textContent, "待查看");
     assert.equal(row.getAttribute("href"), "#/p/w4%3Ap1");
   }
 

@@ -1101,7 +1101,7 @@
       "worker.handleAria": "下滑或轻点收起任务抽屉",
       "worker.handleTitle": "收起任务抽屉",
       "worker.defaultTitle": "进行中任务",
-      "worker.viewStatus": "查看助手状态",
+      "worker.viewStatus": "待查看",
       "worker.openThread": "打开关联话题",
       "worker.linkedThread": "关联话题",
       "worker.linkedTopicsAria": "关联话题列表",

@@ -398,7 +398,6 @@
       wdKbdToggleBtn?.classList.remove("on");
       wdKbdToggleBtn?.setAttribute("aria-pressed", "false");
     }
-    renderWdPeekNote();
     if (wdHintEl) {
       const isMac = /Mac|iPhone|iPad/.test(navigator.platform || "");
       const keyLabel = prefs.sendKey() === "mod" ? (isMac ? "⌘Enter" : "Ctrl+Enter") : "Enter";
@@ -1838,6 +1837,7 @@
     }
     wdLastStatusCtx = { status, isLive, activePane, lastErr, retryCount, kind, archived: !!(wdArchiveOnly && !supW) };
     syncWdStatusLine(wdLastStatusCtx);
+    renderWdPeekNote();
     const rawCwd = activePane?.cwd || supW?.cwd || past?.cwd || "";
     const mach = activePane?.machine ?? supW?.machine ?? past?.machine ?? "";
     const ms = state.machines || [];

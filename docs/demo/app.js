@@ -25138,7 +25138,7 @@
     return true;
   }
   function blockedWorkerLabel(agent, confirmation = STATUS_LABEL.blocked) {
-    return isAgentPendingAskVisible(agent) ? confirmation : tx("worker.viewStatus", "查看助手状态");
+    return isAgentPendingAskVisible(agent) ? confirmation : tx("worker.viewStatus", "待查看");
   }
   function markSuperAskChanged(before, after) {
     superAsksGen++;
@@ -64284,7 +64284,6 @@
       wdKbdToggleBtn?.classList.remove("on");
       wdKbdToggleBtn?.setAttribute("aria-pressed", "false");
     }
-    renderWdPeekNote();
     if (wdHintEl) {
       const isMac = /Mac|iPhone|iPad/.test(navigator.platform || "");
       const keyLabel = prefs.sendKey() === "mod" ? (isMac ? "⌘Enter" : "Ctrl+Enter") : "Enter";
@@ -65724,6 +65723,7 @@
     }
     wdLastStatusCtx = { status, isLive, activePane, lastErr, retryCount, kind, archived: !!(wdArchiveOnly && !supW) };
     syncWdStatusLine(wdLastStatusCtx);
+    renderWdPeekNote();
     const rawCwd = activePane?.cwd || supW?.cwd || past?.cwd || "";
     const mach = activePane?.machine ?? supW?.machine ?? past?.machine ?? "";
     const ms = state.machines || [];

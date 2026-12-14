@@ -221,7 +221,15 @@ func countBlockedCards(sp *Super, workerName string) int {
 func TestCodexQueuedQuestions(t *testing.T) {
 	t.Parallel()
 	const working = "• Working (5s • esc to interrupt)\n"
-	const queued = "Queued follow-up inputs\n  ? 1 question · shift+← to answer"
+	const header = "Queued follow-up inputs\n"
+	const question = "  ? 1 question · shift+← to answer"
+	const queued = header + question
+	const messages = "  ↳ Check whether the build is working\n    on a clean checkout\n" +
+		"  ↳ Explain the message\n    • Working...\n" +
+		"  ↳ Document how to use\n    esc to interrupt\n"
+	const composer = "  ↑ edit last queued message\n› Ask Codex to do anything\n  ? for shortcuts"
+	// The progress line is exactly twelve non-empty lines from the bottom.
+	const fullQueue = queued + "\n" + messages + composer
 	const menu = "Choose a format\n› 1. Compact\n  2. Detailed\nEnter to confirm · Esc to cancel"
 	for _, tc := range []struct {
 		name, kind, screen, status string
@@ -229,6 +237,13 @@ func TestCodexQueuedQuestions(t *testing.T) {
 	}{
 		{"collapsed", "codex", working + queued, "working", false},
 		{"multiple", "codex", working + "Queued follow-up inputs · ? 2 questions", "working", false},
+		{"normalized kind", " Codex ", working + queued, "working", false},
+		{"wrapped inputs", "codex", working + fullQueue, "working", false},
+		{"question after wrapped inputs", "codex", working + header + messages + question + "\n" + composer, "working", false},
+		{"queued text is not progress", "codex", fullQueue, "blocked", false},
+		{"wrapped inputs before question only", "codex", header + messages + question + "\n" + composer, "blocked", false},
+		{"ordinary queue without question", "codex", working + header + messages + composer, "blocked", false},
+		{"progress outside footer", "codex", working + "Earlier output\n" + fullQueue, "blocked", false},
 		{"menu takes priority", "codex", working + queued + "\n" + menu, "blocked", true},
 		{"no active run", "codex", queued, "blocked", false},
 		{"cancel hint only", "codex", queued + "\nEsc to cancel", "blocked", false},

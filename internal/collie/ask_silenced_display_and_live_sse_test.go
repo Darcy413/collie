@@ -388,7 +388,6 @@ const fs = require("fs");
 const vm = require("vm");
 const assert = require("assert/strict");
 
-const i18nSrc = fs.readFileSync("web/i18n.js", "utf8");
 const cacheSrc = fs.readFileSync("web/cache.js", "utf8");
 const webAppSrc = require("./scripts/web-bundle.cjs").readWebAppJS();
 const demoAppSrc = fs.readFileSync("docs/demo/app.js", "utf8");
@@ -415,7 +414,9 @@ const demoAppSrc = fs.readFileSync("docs/demo/app.js", "utf8");
   assert.equal(compact.state.agents[0].ask_silenced, true, "cache.js must preserve agent.ask_silenced");
 }
 
-async function runSuite(label, appSrc) {
+async function runSuite(dir, appSrc) {
+  const label = dir + "/app.js";
+  const i18nSrc = fs.readFileSync(dir + "/i18n.js", "utf8");
   let fakeNow = 1700000000000;
   function makeClassList(el) {
     const set = new Set();
@@ -614,7 +615,7 @@ async function runSuite(label, appSrc) {
     localStorage,
     sessionStorage: localStorage,
     matchMedia: () => ({ matches: false, addEventListener() {} }),
-    fetch: async () => ({ ok: true, status: 200, headers: { get: () => "application/json" }, json: async () => ({}), text: async () => "{}" }),
+    fetch: async (url) => ({ ok: true, status: 200, headers: { get: () => "application/json" }, text: async () => url.endsWith("/ask") ? '{"asking":false}' : "{}" }),
     EventSource: function () { return { addEventListener() {}, close() {} }; },
     document: {
       documentElement: makeEl("html", "HTML"),
@@ -746,6 +747,13 @@ async function runSuite(label, appSrc) {
   assert.equal(wdThreadEl.classList.contains("asking"), true, label + ": escalated drawer adds .asking class");
   assert.equal(wdPeekNoteEl.textContent.includes("等待你确认"), true, label + ": escalated drawer peek note says 等待你确认");
 
+  // The poll can clear the prompt before the next live event arrives.
+  await T.loadSuperAsk("w2:p1");
+  assert.ok(wdStatusEl.innerHTML.includes("待查看"), label + ": poll updates the drawer header");
+  assert.equal(wdPeekNoteEl.textContent, sandbox.CollieI18n.t("worker.peekMonitoring"), label + ": poll clears the confirmation footer");
+  T.drawWdLive({ status: "blocked", asking: true, approval: sampleApproval });
+  assert.equal(wdPeekNoteEl.textContent, sandbox.CollieI18n.t("worker.peekBlocked"), label + ": a new prompt restores the footer");
+
   // ── 3) Menu disappears while raw status is STILL blocked -> asking:false clears everything ──
   toastsEl.replaceChildren();
   T.toast("代码排查 需要你确认", "attn", { key: "blocked:w2:p1", tag: "blocked", paneId: "w2:p1", worker: "wk-codex" });
@@ -812,8 +820,8 @@ async function runSuite(label, appSrc) {
 }
 
 (async () => {
-  await runSuite("web/app.js", webAppSrc);
-  await runSuite("docs/demo/app.js", demoAppSrc);
+  await runSuite("web", webAppSrc);
+  await runSuite("docs/demo", demoAppSrc);
   console.log("ALL ASK SILENCED DISPLAY & LIVE SSE JS TESTS PASSED");
 })().catch((err) => { console.error(err); process.exit(1); });
 `

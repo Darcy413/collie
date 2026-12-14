@@ -245,15 +245,18 @@ type askCheck struct {
 	queuedQuestion bool
 }
 
-var codexQueuedQuestionRe = regexp.MustCompile(`(?m)^[ \t]*Queued follow-up inputs[\s·•]+\?\s+[1-9]\d*\s+questions?\b`)
+// The count can be inline or follow indented, wrapped messages in the queue.
+var codexQueuedQuestionRe = regexp.MustCompile(`(?m)^[ \t]*Queued follow-up inputs` +
+	`(?:[ \t·•]+|\r?\n(?:[ \t]+.*\n)*[ \t·•]*)` +
+	`\?[ \t]+[1-9]\d*[ \t]+questions?\b`)
 
-// Look for progress above the collapsed question. A cancel hint below it
-// could belong to another prompt and is not evidence of an active run.
+// Only look for progress above the queue. Queued text and the composer
+// can quote a working line or an interrupt hint.
 func hasActiveCodexQuestion(screen string) bool {
 	if !strings.Contains(screen, "Queued follow-up inputs") {
 		return false
 	}
-	footer := tailLines(screen, 8)
+	footer := tailLines(screen, 12)
 	match := codexQueuedQuestionRe.FindStringIndex(footer)
 	return match != nil && screenLooksActivelyWorking(footer[:match[0]])
 }
@@ -314,7 +317,7 @@ func (h *Herdr) screenStatus(ctx context.Context, pane, st, kind string) string 
 	checkAsks := st == "idle" || st == "unknown" || st == "starting"
 	isClaude := isClaudeAgentKind(kind)
 	checkBg := isClaude && (st == "idle" || st == "done")
-	checkQueued := kind == "codex" && st == "blocked"
+	checkQueued := st == "blocked" && canonicalSessionKind(kind) == "codex"
 	if pane == "" || kind == "" || (!checkAsks && !checkBg && !checkQueued) {
 		return st
 	}

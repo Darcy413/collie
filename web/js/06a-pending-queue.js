@@ -28,7 +28,7 @@
     return true;
   }
   function blockedWorkerLabel(agent, confirmation = STATUS_LABEL.blocked) {
-    return isAgentPendingAskVisible(agent) ? confirmation : tx("worker.viewStatus", "查看助手状态");
+    return isAgentPendingAskVisible(agent) ? confirmation : tx("worker.viewStatus", "待查看");
   }
   function markSuperAskChanged(before, after) {
     superAsksGen++;
