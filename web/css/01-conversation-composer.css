@@ -2979,6 +2979,37 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
 }
 .ss-ico { display: inline-grid; place-items: center; color: var(--fg-3); cursor: text; flex: none; }
 .ss-ico svg { width: 16px; height: 16px; stroke-width: 1.75; }
+.ss-scope-chip {
+  position: relative; flex: none;
+  display: inline-flex; align-items: center; gap: 4px;
+  height: 24px; padding: 0 7px 0 9px;
+  border: 1px solid var(--line-2); border-radius: 999px;
+  background: var(--bg-2); color: var(--fg);
+  font-size: 12px; font-weight: 500; line-height: 1; white-space: nowrap;
+  cursor: pointer; transition: background .12s, border-color .12s, color .12s;
+}
+.ss-scope-chip:hover { background: var(--bg-3); border-color: var(--fg-3); }
+.ss-scope-chip:focus-visible { outline: none; box-shadow: 0 0 0 2px color-mix(in srgb, var(--fg) 18%, transparent); }
+.ss-scope-x {
+  width: 10px; height: 10px; flex: none;
+  fill: none; stroke: currentColor; stroke-width: 1.75;
+  stroke-linecap: round; opacity: .68;
+}
+.ss-scope-chip:hover .ss-scope-x { opacity: 1; }
+.ss-topic-ico {
+  display: inline-grid; place-items: center; flex: none;
+  width: 13px; height: 13px; color: var(--fg-3);
+}
+.ss-topic-ico svg {
+  width: 13px; height: 13px; fill: none; stroke: currentColor;
+  stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round;
+}
+.ss-item.active .ss-topic-ico { color: var(--fg-2); }
+.ss-topic-pin {
+  display: inline-grid; place-items: center; flex: none;
+  width: 12px; height: 12px; color: var(--fg-3); opacity: .75;
+}
+.ss-topic-pin svg { width: 11px; height: 11px; }
 .ss-field input {
   flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; border-radius: 0;
   background: transparent; box-shadow: none; font-size: 14.5px; color: var(--fg);
@@ -3094,6 +3125,16 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
   :root:not([data-theme="light"]) .ss-snip mark { background: color-mix(in srgb, var(--accent) 16%, transparent); }
 }
 .ss-empty { padding: 26px 16px; text-align: center; font-size: 13px; color: var(--fg-3); overflow-wrap: anywhere; }
+.ss-empty-msg { color: var(--fg-3); }
+.ss-empty-act {
+  margin-top: 12px; padding: 6px 12px;
+  border: 1px solid var(--line-2); border-radius: 8px;
+  background: var(--bg-2); color: var(--fg);
+  font-size: 12.5px; font-weight: 500; line-height: 1.2;
+  cursor: pointer; transition: background .12s, border-color .12s;
+}
+.ss-empty-act:hover { background: var(--bg-3); border-color: var(--fg-3); }
+.ss-empty-act:focus-visible { outline: none; box-shadow: 0 0 0 2px color-mix(in srgb, var(--fg) 22%, transparent); }
 .ss-foot {
   flex: none; display: flex; align-items: center; justify-content: space-between; gap: 12px;
   padding: 8px 16px; border-top: 1px solid var(--line);
@@ -3119,6 +3160,9 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
 }
 @media (pointer: coarse) {
   .ss-field input { font-size: 16px; }
+  .ss-scope-chip { height: 28px; padding: 0 8px 0 10px; font-size: 12.5px; }
+  .ss-scope-chip::after { content: ""; position: absolute; inset: -6px; }
+  .ss-empty-act { min-block-size: 36px; padding: 8px 14px; font-size: 13px; }
   .ss-clear { min-block-size: 32px; height: 32px; padding: 0 9px; font-size: 12.5px; }
   .ss-item { padding: 10px 12px; }
   .ss-foot-keys { display: none; }

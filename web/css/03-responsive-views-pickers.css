@@ -3381,11 +3381,17 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
 .np-th-sublist { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; min-width: 0; }
 .np-th-list > :not(.np-fold-more):not(.th-pop-item), .np-th-sublist > :not(.th-pop-item) { min-width: 0; max-width: 100%; }
 .np-th-list > .np-fold-more, .np-th-list > .th-pop-item, .np-th-sublist > .th-pop-item { min-width: 0; max-width: calc(100% + 12px); }
-.np-th-subhead { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 3px; }
+.np-th-subhead {
+  display: flex; align-items: center; gap: 2px;
+  width: calc(100% + 12px); max-width: calc(100% + 12px); margin: 0 -6px 3px;
+  min-width: 0;
+}
 .np-th-sec-inactive { margin-top: 8px; padding-top: 2px; border-top: 0; min-width: 0; }
 .np-th-sec-inactive.is-solo { margin-top: 2px; padding-top: 0; border-top: 0; }
 .np-th-inactive-toggle {
-  width: calc(100% + 12px); max-width: calc(100% + 12px); margin: 0 -6px; padding: 3px 6px;
+  flex: 1 1 auto; min-width: 0;
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  margin: 0; padding: 3px 6px;
   border: 0; border-radius: 6px; background: transparent; font-family: inherit;
   cursor: pointer; text-align: left; color: var(--fg-3);
   transition: background .12s ease, color .12s ease;
@@ -3393,7 +3399,47 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
 .np-th-inactive-toggle:hover { background: var(--bg-2); color: var(--fg-2); }
 .np-th-inactive-toggle:hover .np-sec-title { color: var(--fg-2); }
 .np-th-inactive-toggle:focus-visible { outline: 1.5px solid color-mix(in srgb, var(--fg) 42%, transparent); outline-offset: -1px; }
-.np-th-inactive-label { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
+.np-th-inactive-label { display: inline-flex; align-items: center; gap: 4px; min-width: 0; overflow: hidden; }
+.np-th-inactive-label .np-sec-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.np-th-search-btn {
+  position: relative; flex: none;
+  display: inline-grid; place-items: center;
+  width: 22px; height: 22px; padding: 0;
+  border: 0; border-radius: 6px;
+  background: transparent; color: var(--fg-3);
+  opacity: .56; cursor: pointer;
+  transition: background .12s ease, color .12s ease, opacity .12s ease;
+}
+.np-th-search-btn svg {
+  width: 13px; height: 13px; fill: none; stroke: currentColor;
+  stroke-width: 1.85; stroke-linecap: round; stroke-linejoin: round;
+}
+.np-th-subhead:hover .np-th-search-btn,
+.np-th-subhead:focus-within .np-th-search-btn { opacity: .82; }
+.np-th-search-btn:hover,
+.np-th-search-btn:focus-visible { background: var(--bg-2); color: var(--fg); opacity: 1; }
+.np-th-search-btn:focus-visible { outline: 1.5px solid color-mix(in srgb, var(--fg) 42%, transparent); outline-offset: -1px; }
+.np-th-search-more {
+  position: relative;
+  display: inline-flex; align-items: center; gap: 5px;
+  width: calc(100% + 12px); max-width: calc(100% + 12px); margin: 4px -6px 0; padding: 5px 6px;
+  border: 0; border-radius: 6px; background: transparent;
+  color: var(--fg-3); font-family: inherit; font-size: 11.5px; line-height: 1.3;
+  text-align: left; cursor: pointer;
+  transition: background .12s ease, color .12s ease;
+}
+.np-th-search-more.is-solo { margin-top: 6px; }
+.np-th-search-more svg {
+  width: 12px; height: 12px; flex: none; fill: none; stroke: currentColor;
+  stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; opacity: .82;
+}
+.np-th-search-more:hover { background: var(--bg-2); color: var(--fg-2); }
+.np-th-search-more:focus-visible { outline: 1.5px solid color-mix(in srgb, var(--fg) 42%, transparent); outline-offset: -1px; }
+@media (hover: none), (pointer: coarse) {
+  .np-th-search-btn { opacity: .64; }
+  .np-th-search-btn::after { content: ""; position: absolute; inset: -6px; }
+  .np-th-search-more { min-height: 32px; }
+}
 .np-th-chev {
   width: 10px; height: 10px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.75;
   stroke-linecap: round; stroke-linejoin: round; opacity: .75;

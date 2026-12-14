@@ -1768,8 +1768,12 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       return json({ ok: true, topic, pinned: on, pinned_topics: [...pinnedTopics] });
     }
     if (p === "/api/super/topics/view") {
-      const id = q.get("entry"), title = q.get("topic");
-      const topic = demoTopics(computePending()).find((t) => t.entry_ids.includes(id) || t.topic === title);
+      const id = (q.get("entry") || "").trim();
+      const titleLow = (q.get("topic") || "").trim().toLowerCase();
+      const topic = demoTopics(computePending()).find((t) =>
+        (id && (t.root_id === id || t.entry_ids.includes(id))) ||
+        (titleLow && (String(t.topic || "").trim().toLowerCase() === titleLow || String(t.title || "").trim().toLowerCase() === titleLow))
+      );
       if (!topic) return json({ error: "topic not found" }, 404);
       const messages = new Map([...earlierEntries, ...entries].map((e) => [e.id, e]));
       return json({ topic, entries: topic.entry_ids.map((key) => messages.get(key)).filter(Boolean) });
@@ -1850,6 +1854,29 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
         s = Math.max(0, end - 140);
         return (s > 0 ? "…" : "") + text.slice(s, end).trim() + (end < text.length ? "…" : "");
       };
+      if (q.get("scope") === "topic") {
+        const hits = [];
+        const seen = new Set();
+        for (const t of demoTopics(computePending())) {
+          const label = String(t.topic || "").trim();
+          if (!label) continue;
+          const key = label.toLowerCase();
+          if (seen.has(key)) continue;
+          if (snipOf(label) === null) continue;
+          seen.add(key);
+          hits.push({
+            id: label,
+            kind: "topic",
+            title: label,
+            snippet: label,
+            at: t.latest_at,
+            thread: "chat:main",
+            route: { scope: "topic", topic: label, entry: t.latest_id || t.root_id || "", thread: "chat:main" },
+          });
+        }
+        hits.sort((a, b) => new Date(b.at) - new Date(a.at));
+        return json({ query: rawQ, scope: "topic", results: hits.slice(0, lim), total: hits.length, has_more: hits.length > lim });
+      }
       if (q.get("scope") === "worker") {
         const hits = [];
         for (const w of workers) {

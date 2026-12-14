@@ -271,7 +271,7 @@
       readCursorId, serverReadCursorId, _sessionReadGen, activeThreadRoot, curLang()].join("|");
     if (_nextTopicRecentExpireAt && now > _nextTopicRecentExpireAt) invalidateCollieThreadsMenu({ keepDomSig: true });
     const nbColdLoading = isNotebookColdLoading();
-    const input = rowsKey + "|" + dayBounds() + "|" + nbColdLoading;
+    const input = rowsKey + "|" + dayBounds() + "|" + nbColdLoading + "|" + (sup.earlier ? 1 : 0);
     if (input === _thPopInputSig) return;
     _thPopInputSig = input;
 
@@ -362,6 +362,7 @@
       allRows.length,
       activeRows.length,
       nbColdLoading ? 1 : 0,
+      sup.earlier ? 1 : 0,
       shownActive.map(rowSigOf),
       shownInactive.map(rowSigOf),
     ]);
@@ -373,9 +374,12 @@
     thPopSig = sig;
     if (!allRows.length) {
       _npHasExtraThreads = false;
-      thPopList.innerHTML = nbColdLoading
+      const earlierBtnHtml = !nbColdLoading && sup.earlier
+        ? `<div class="np-fold np-fold-more" style="--stagger: 50ms"><div class="np-fold-inner"><button type="button" class="np-th-search-more is-solo" data-th-search><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.2 4.2"/></svg><span>${esc(tx("notes.searchHistoryTopicsEllipsis", "搜索历史话题…"))}</span></button></div></div>`
+        : "";
+      thPopList.innerHTML = (nbColdLoading
         ? '<div class="np-skel-row" aria-hidden="true"><span class="np-skel-bar" style="--skel-w:74%"></span></div>'
-        : `<div class="np-empty" role="status">${esc(tx("notes.emptyThreads", "暂无多轮话题线"))}</div>`;
+        : `<div class="np-empty" role="status">${esc(tx("notes.emptyThreads", "暂无多轮话题线"))}</div>`) + earlierBtnHtml;
       syncNotebookExpanded();
       if (done) done();
       return;
@@ -519,9 +523,17 @@
           : "")
       : `<div class="np-empty" role="status">${esc(tx("notes.emptyActiveThreads", "暂无活跃话题"))}</div>`;
     const histLabel = curLang() === "zh" ? "历史话题" : tx("notes.historyThreads", "历史话题");
-    const inactiveSecHtml = shownInactive.length
-      ? `<div class="np-fold np-fold-more np-th-inactive-fold" style="--stagger: 50ms"><div class="np-fold-inner"><div class="np-th-sec-inactive${shownActive.length === 0 ? " is-solo" : ""}${inactiveThreadsOpen ? " is-open" : ""}"><button type="button" class="np-th-subhead np-th-inactive-toggle" data-th-inactive-toggle aria-expanded="${inactiveThreadsOpen ? "true" : "false"}" aria-controls="np-th-inactive-list"><span class="np-th-inactive-label"><svg class="np-th-chev" viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 2.5L8 6l-3.5 3.5"/></svg><span class="np-sec-title" id="np-h-th-inactive">${esc(histLabel)}</span></span><span class="np-sub">${inactiveRows.length}</span></button><div class="np-th-inactive-body" id="np-th-inactive-list"${inactiveThreadsOpen ? "" : ' aria-hidden="true" inert'}><div class="np-th-inactive-body-inner"><div class="np-th-sublist">${shownInactive.map((r) => renderRow(r, false)).join("")}</div></div></div></div></div></div>`
+    const searchHistLabel = tx("notes.searchHistoryTopics", "搜索历史话题");
+    const searchIconSvg = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.2 4.2"/></svg>';
+    const hasMoreHistory = shownInactive.length < inactiveRows.length || !!sup.earlier;
+    const moreHistBtnHtml = hasMoreHistory
+      ? `<button type="button" class="np-th-search-more" data-th-search>${searchIconSvg}<span>${esc(tx("notes.searchMoreHistory", "搜索更早话题…"))}</span></button>`
       : "";
+    const inactiveSecHtml = shownInactive.length
+      ? `<div class="np-fold np-fold-more np-th-inactive-fold" style="--stagger: 50ms"><div class="np-fold-inner"><div class="np-th-sec-inactive${shownActive.length === 0 ? " is-solo" : ""}${inactiveThreadsOpen ? " is-open" : ""}"><div class="np-th-subhead"><button type="button" class="np-th-inactive-toggle" data-th-inactive-toggle aria-expanded="${inactiveThreadsOpen ? "true" : "false"}" aria-controls="np-th-inactive-list"><span class="np-th-inactive-label"><svg class="np-th-chev" viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 2.5L8 6l-3.5 3.5"/></svg><span class="np-sec-title" id="np-h-th-inactive">${esc(histLabel)}</span></span><span class="np-sub">${inactiveRows.length}</span></button><button type="button" class="np-th-search-btn" data-th-search title="${esc(searchHistLabel)}" aria-label="${esc(searchHistLabel)}">${searchIconSvg}</button></div><div class="np-th-inactive-body" id="np-th-inactive-list"${inactiveThreadsOpen ? "" : ' aria-hidden="true" inert'}><div class="np-th-inactive-body-inner"><div class="np-th-sublist">${shownInactive.map((r) => renderRow(r, false)).join("")}</div>${moreHistBtnHtml}</div></div></div></div></div>`
+      : (sup.earlier
+        ? `<div class="np-fold np-fold-more" style="--stagger: 50ms"><div class="np-fold-inner"><button type="button" class="np-th-search-more is-solo" data-th-search>${searchIconSvg}<span>${esc(tx("notes.searchHistoryTopicsEllipsis", "搜索历史话题…"))}</span></button></div></div>`
+        : "");
     thPopList.innerHTML = activeRowsHtml + inactiveSecHtml;
     syncNotebookExpanded();
     if (done) done();
@@ -532,29 +544,61 @@
     const keep = !isCollieNearBottom(sc) ? captureCollieAnchor(sc) : null;
     renderSuper(keep ? { restore: { ...keep, atBottom: false }, once: true, noEnterAnim: true } : { noEnterAnim: true });
   }
-  async function openPinnedFallbackTopic(rawTopic) {
-    const topic = cleanTopicText(extractPinnedTopicDisplay(rawTopic));
+  async function openTopicByTitle(rawTopic, opts = {}) {
+    const topic = cleanTopicText(typeof extractPinnedTopicDisplay === "function" ? extractPinnedTopicDisplay(rawTopic) : rawTopic);
     if (!topic) return;
     const seq = ++tdOpenSeq;
     const stillCurrent = () => seq === tdOpenSeq;
-    const ret = captureNotesReturnTo();
+    const ret = opts.fromSearch ? null : captureNotesReturnTo();
     try {
       const result = await fetchThreadTopic("topic", topic, stillCurrent);
       if (!stillCurrent() || !result) return;
       if (superSearchOpen) closeSuperSearchFn?.(false);
       DrawerShell.clearNotesOverlay();
-      openThreadDrawer(result.root_id, result.latest_id, result.latest_id, { returnTo: ret, _loaded: true });
+      openThreadDrawer(result.root_id, result.latest_id, result.latest_id, { ...(ret ? { returnTo: ret } : {}), _loaded: true });
     } catch (err) {
       if (!stillCurrent()) return;
       if (superSearchOpen) closeSuperSearchFn?.(false);
       if (err?.status === 404) {
-        toast(tx("notes.pinnedTopicNotFound", "未找到「{topic}」的历史对话，可点击图钉取消置顶", { topic }), "attn");
+        const msg = opts.fromSearch
+          ? tx("search.topicNotFound", "未找到「{topic}」的历史对话", { topic })
+          : tx("notes.pinnedTopicNotFound", "未找到「{topic}」的历史对话，可点击图钉取消置顶", { topic });
+        toast(msg, "attn");
       } else {
         toast(err.message, "attn");
       }
     }
   }
+  function openPinnedFallbackTopic(rawTopic) {
+    return openTopicByTitle(rawTopic, { fromSearch: false });
+  }
+  function openTopicFromSearch(item) {
+    if (!item) return;
+    const topicTitle = cleanTopicText(item.topic || item.title || "");
+    const rootId = String(item.rootId || "").trim();
+    const entryId = String(item.entryId || "").trim();
+    if (item.local && rootId) {
+      const focusId = String(item.focusId || item.latestId || rootId).trim();
+      const latestId = String(item.latestId || focusId || rootId).trim();
+      openThreadDrawer(rootId, focusId, latestId, { ...(topicTitle ? { fallbackTopic: topicTitle } : {}), fromSearch: true });
+      return;
+    }
+    if (/^e\d+$/.test(entryId)) {
+      openThreadDrawer(entryId, entryId, entryId, { ...(topicTitle ? { fallbackTopic: topicTitle } : {}), fromSearch: true });
+      return;
+    }
+    if (topicTitle) {
+      openTopicByTitle(topicTitle, { fromSearch: true });
+    }
+  }
   thPopList?.addEventListener("click", (e) => {
+    const searchHistBtn = e.target.closest("[data-th-search]");
+    if (searchHistBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (typeof openSuperSearchForTopics === "function") openSuperSearchForTopics();
+      return;
+    }
     const pinBtn = e.target.closest("[data-th-pin]");
     if (pinBtn) {
       e.preventDefault();
@@ -1578,10 +1622,11 @@
         if (myOpenSeq !== tdOpenSeq) return;
         if (result) openThreadDrawer(result.root_id, focusMsgId || result.latest_id, anchorId || targetId, { ...opts, _loaded: true });
         else if (resolved?.list.length) openThreadDrawer(rootId, focusMsgId, anchorId, { ...opts, _loaded: true });
+        else if (opts.fallbackTopic) openTopicByTitle(opts.fallbackTopic, { fromSearch: !!opts.fromSearch });
       }).catch((err) => {
         if (myOpenSeq !== tdOpenSeq) return;
         if (resolved?.list.length) openThreadDrawer(rootId, focusMsgId, anchorId, { ...opts, _loaded: true });
-        else if (opts.fallbackTopic) openPinnedFallbackTopic(opts.fallbackTopic);
+        else if (opts.fallbackTopic) openTopicByTitle(opts.fallbackTopic, { fromSearch: !!opts.fromSearch });
         else if (err?.status !== 404) toast(err.message, "attn");
       });
       return;

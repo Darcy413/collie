@@ -1987,7 +1987,8 @@ func projectTopics(groups []SuperTopicView, now time.Time, st *State, pending []
 // same grouping rules over the bounded SQLite history around the entry.
 func (s *Server) superTopicView(w http.ResponseWriter, r *http.Request) {
 	entryID := strings.TrimSpace(r.URL.Query().Get("entry"))
-	topic := normalizeTopicKey(r.URL.Query().Get("topic"))
+	rawTopic := cleanTopic(r.URL.Query().Get("topic"))
+	topic := normalizeTopicKey(rawTopic)
 	if (entryID != "" && !isValidEntryID(entryID)) || (entryID == "" && topic == "") {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "entry or topic is required"})
 		return
@@ -2012,12 +2013,20 @@ func (s *Server) superTopicView(w http.ResponseWriter, r *http.Request) {
 	}
 	if found == nil && sp.db != nil {
 		if entryID == "" {
-			// Read explicit topics even when the historical FTS index is absent.
+			// Fast path: probe the materialized entries_topic_at index first
+			// so exact-case cold topic lookups avoid scanning full JSON rows.
 			err := sp.db.QueryRowContext(r.Context(), `SELECT id FROM entries
-				WHERE thread IN ('', ?) AND json_valid(data)
+				WHERE topic IS NOT NULL AND topic = ? AND thread IN ('', ?) AND json_valid(data)
 				AND json_extract(data,'$.role') IN ('user','collie')
-				AND lower(trim(json_extract(data,'$.topic'))) = ?
-				ORDER BY n DESC LIMIT 1`, mainThread, topic).Scan(&entryID)
+				ORDER BY at DESC, n DESC LIMIT 1`, rawTopic, mainThread).Scan(&entryID)
+			if err == sql.ErrNoRows {
+				// Fallback for case-folded queries or unmaterialized legacy rows.
+				err = sp.db.QueryRowContext(r.Context(), `SELECT id FROM entries
+					WHERE thread IN ('', ?) AND json_valid(data)
+					AND json_extract(data,'$.role') IN ('user','collie')
+					AND lower(trim(json_extract(data,'$.topic'))) = ?
+					ORDER BY n DESC LIMIT 1`, mainThread, topic).Scan(&entryID)
+			}
 			if err == sql.ErrNoRows {
 				for _, hit := range sp.Search(mainThread, topic, 20).Results {
 					if normalizeTopicKey(firstNonEmpty(hit.Topic, hit.Title)) == topic {

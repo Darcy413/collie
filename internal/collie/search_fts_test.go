@@ -1290,3 +1290,166 @@ func TestSearchFTSGoneWorkerBodyTruncatedTo4KB(t *testing.T) {
 		t.Fatalf("active worker tail search = %+v", r)
 	}
 }
+
+func TestAddTopicAggPreservesValidEntryOverWorkerSlug(t *testing.T) {
+	t.Parallel()
+	base := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+
+	// Order 1: entry first, then newer worker on the same topic.
+	aggs1 := map[string]*topicAgg{}
+	addTopicAgg(aggs1, "风格迁移专题", base, mainThread, "e12")
+	addTopicAgg(aggs1, "风格迁移专题", base.Add(5*time.Minute), mainThread, "audit2")
+	a1 := aggs1[strings.ToLower("风格迁移专题")]
+	if a1 == nil || a1.entry != "e12" || a1.ts != base.Add(5*time.Minute).UnixMilli() {
+		t.Fatalf("entry-first agg = %+v, want entry=e12 and latest worker ts", a1)
+	}
+
+	// Order 2: newer worker first (as in prepareFlushDelta cache), then older entries.
+	aggs2 := map[string]*topicAgg{}
+	addTopicAgg(aggs2, "风格迁移专题", base.Add(10*time.Minute), mainThread, "audit2")
+	addTopicAgg(aggs2, "风格迁移专题", base.Add(1*time.Minute), mainThread, "e8")
+	addTopicAgg(aggs2, "风格迁移专题", base.Add(3*time.Minute), mainThread, "e12")
+	a2 := aggs2[strings.ToLower("风格迁移专题")]
+	if a2 == nil || a2.entry != "e12" || a2.ts != base.Add(10*time.Minute).UnixMilli() {
+		t.Fatalf("worker-first agg = %+v, want entry=e12 and latest worker ts", a2)
+	}
+
+	// Worker-only topic with no entries still keeps the latest worker slug.
+	aggs3 := map[string]*topicAgg{}
+	addTopicAgg(aggs3, "WorkerOnly", base, mainThread, "w1")
+	addTopicAgg(aggs3, "WorkerOnly", base.Add(2*time.Minute), mainThread, "w2")
+	a3 := aggs3["workeronly"]
+	if a3 == nil || a3.entry != "w2" {
+		t.Fatalf("worker-only agg = %+v, want entry=w2", a3)
+	}
+}
+
+func TestSearchFTSTopicColdRecallAndTopicViewIndex(t *testing.T) {
+	t.Parallel()
+	sp, db, call := newPendingTestEnv(t)
+	now := time.Now().UTC()
+	coldAt := now.Add(-72 * time.Hour)
+
+	sp.mu.Lock()
+	// Seed a cold Chinese topic and a cold mixed-case English topic far outside the 24h / 200-entry snapshot window.
+	coldEntries := []*Entry{
+		{ID: "e1", Role: "user", Thread: mainThread, Topic: "风格迁移专题", Text: "先整理风格迁移的对比样本", At: coldAt},
+		{ID: "e2", Role: "collie", Thread: mainThread, Topic: "风格迁移专题", Re: &Quote{Entry: "e1", Who: "You"}, Text: "已整理第一批风格迁移方案", At: coldAt.Add(time.Minute)},
+		{ID: "e3", Role: "user", Thread: mainThread, Topic: "AlphaRollout", Text: "Start alpha rollout checklist", At: coldAt.Add(2 * time.Minute)},
+		{ID: "e4", Role: "collie", Thread: mainThread, Topic: "AlphaRollout", Re: &Quote{Entry: "e3", Who: "You"}, Text: "Alpha rollout checklist ready", At: coldAt.Add(3 * time.Minute)},
+	}
+	// Worker created AFTER the cold topic's last entry must NOT clobber route.entry in scope=topic.
+	sp.st.Workers["audit2"] = &Worker{
+		Name:        "audit2",
+		Label:       "风格迁移复核",
+		Topic:       "风格迁移专题",
+		OriginEntry: "e1",
+		Thread:      mainThread,
+		Status:      "done",
+		Ended:       true,
+		CreatedAt:   coldAt.Add(30 * time.Minute),
+		EndedAt:     coldAt.Add(40 * time.Minute),
+	}
+	sp.st.Entries = append(sp.st.Entries, coldEntries...)
+	// Push 220 recent untagged entries so e1..e4 fall completely outside superTopicsMinTail (200) and superTopicsWindow (24h).
+	for i := 5; i <= 225; i++ {
+		sp.st.Entries = append(sp.st.Entries, &Entry{
+			ID:     fmt.Sprintf("e%d", i),
+			Role:   "user",
+			Thread: mainThread,
+			Text:   fmt.Sprintf("recent noise message %d", i),
+			At:     now.Add(-time.Duration(226-i) * time.Second),
+		})
+	}
+	sp.st.Seq = 225
+	sp.changedLocked()
+	sp.mu.Unlock()
+	sp.flush()
+
+	// Confirm the cold topic is genuinely absent from the default /api/super topics snapshot.
+	snap := sp.s.superState(t.Context())
+	for _, tp := range snap.Topics {
+		if tp.Topic == "风格迁移专题" || tp.Topic == "AlphaRollout" {
+			t.Fatalf("cold topic %q should be outside default snapshot window", tp.Topic)
+		}
+	}
+
+	// 1. Recall cold Chinese topic via scope=topic and assert route.entry stays valid e2 (not worker slug "audit2").
+	r := searchGET(t, call, "scope=topic&q="+url.QueryEscape("风格迁移"))
+	var foundEntry string
+	for i := range r.Results {
+		var rt struct {
+			Topic  string `json:"topic"`
+			Entry  string `json:"entry"`
+			Thread string `json:"thread"`
+		}
+		if json.Unmarshal(r.Results[i].Route, &rt) == nil && rt.Topic == "风格迁移专题" {
+			foundEntry = rt.Entry
+			break
+		}
+	}
+	if foundEntry == "" {
+		t.Fatalf("scope=topic missed cold Chinese topic: %+v", r.Results)
+	}
+	entryID := foundEntry
+	if entryID != "e2" {
+		t.Fatalf("cold topic route.entry = %q, want e2 (must not be overwritten by worker slug audit2)", entryID)
+	}
+
+	// 2. Hydrate full cold topic drawer via fast ?entry= path.
+	recEntry := call("GET", "/api/super/topics/view?entry="+url.QueryEscape(entryID), nil)
+	if recEntry.Code != 200 {
+		t.Fatalf("GET /api/super/topics/view?entry=%s = %d: %s", entryID, recEntry.Code, recEntry.Body.String())
+	}
+	var viewByEntry struct {
+		Topic   SuperTopicView `json:"topic"`
+		Entries []*Entry       `json:"entries"`
+	}
+	if err := json.Unmarshal(recEntry.Body.Bytes(), &viewByEntry); err != nil {
+		t.Fatal(err)
+	}
+	if viewByEntry.Topic.RootID != "e1" || len(viewByEntry.Entries) < 2 {
+		t.Fatalf("topic view by entry = %+v (entries=%d), want root e1 and >=2 entries", viewByEntry.Topic, len(viewByEntry.Entries))
+	}
+
+	// 3. Hydrate cold topics via ?topic= (both exact-case fast index path and case-folded fallback).
+	for _, qTopic := range []string{"风格迁移专题", "AlphaRollout", "alpharollout"} {
+		recTopic := call("GET", "/api/super/topics/view?topic="+url.QueryEscape(qTopic), nil)
+		if recTopic.Code != 200 {
+			t.Fatalf("GET /api/super/topics/view?topic=%s = %d: %s", qTopic, recTopic.Code, recTopic.Body.String())
+		}
+		var out struct {
+			Topic   SuperTopicView `json:"topic"`
+			Entries []*Entry       `json:"entries"`
+		}
+		if err := json.Unmarshal(recTopic.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		if len(out.Entries) < 2 {
+			t.Fatalf("topic view ?topic=%s returned %d entries, want >=2", qTopic, len(out.Entries))
+		}
+	}
+
+	// 4. Verify the fast-path query plan uses entries_topic_at instead of full-table scan.
+	planRows, err := db.Query(`EXPLAIN QUERY PLAN SELECT id FROM entries
+		WHERE topic IS NOT NULL AND topic = ? AND thread IN ('', ?) AND json_valid(data)
+		AND json_extract(data,'$.role') IN ('user','collie')
+		ORDER BY at DESC, n DESC LIMIT 1`, "风格迁移专题", mainThread)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer planRows.Close()
+	var plan strings.Builder
+	for planRows.Next() {
+		var id, parent, notused int
+		var detail string
+		if err := planRows.Scan(&id, &parent, &notused, &detail); err != nil {
+			t.Fatal(err)
+		}
+		plan.WriteString(detail)
+		plan.WriteByte('\n')
+	}
+	if !strings.Contains(plan.String(), "entries_topic_at") {
+		t.Fatalf("fast-path superTopicView query plan did not use entries_topic_at:\n%s", plan.String())
+	}
+}

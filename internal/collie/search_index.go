@@ -320,7 +320,7 @@ func searchDocForWorker(w *Worker) searchDoc {
 
 type topicAgg struct {
 	label, thread, entry string
-	ts                   int64
+	ts, entryTS          int64
 }
 
 func addTopicAgg(aggs map[string]*topicAgg, topic string, at time.Time, thread, entry string) {
@@ -334,8 +334,18 @@ func addTopicAgg(aggs map[string]*topicAgg, topic string, at time.Time, thread, 
 		a = &topicAgg{label: topic}
 		aggs[key] = a
 	}
-	if ms := at.UnixMilli(); ms > a.ts {
-		a.ts, a.thread, a.entry = ms, thread, entry
+	ms := at.UnixMilli()
+	valid := isValidEntryID(entry)
+	if ms > a.ts {
+		a.ts = ms
+		if valid || !isValidEntryID(a.entry) {
+			a.thread, a.entry = thread, entry
+		} else if a.thread == "" {
+			a.thread = thread
+		}
+	}
+	if valid && (ms > a.entryTS || !isValidEntryID(a.entry)) {
+		a.entryTS, a.thread, a.entry = ms, thread, entry
 	}
 }
 

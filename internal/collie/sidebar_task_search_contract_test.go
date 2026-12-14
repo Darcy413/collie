@@ -309,6 +309,9 @@ function buildEnv() {
         if (String(url).includes("scope=memory")) {
           return Promise.resolve({ ok: true, status: 200, headers: { get() { return ""; } }, json: async () => ({ results: memoryResults, total: memoryResults.length, has_more: false }) });
         }
+        if (String(url).includes("scope=topic")) {
+          return Promise.resolve({ ok: true, status: 200, headers: { get() { return ""; } }, json: async () => ({ results: [], total: 0, has_more: false }) });
+        }
         return new Promise((resolve) => { pendingFetchResolve = resolve; });
       }
       return Promise.resolve({ ok: true, status: 200, headers: { get() { return ""; } }, json: async () => ({ ok: true }) });

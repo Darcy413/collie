@@ -16925,7 +16925,7 @@
 
   // ───────────────────────────── Collie conversation search
   let searchTimer = 0, searchAbort = null, searchSeq = 0;
-  let superSearchOpen = false, collieMenuOpen = false, closeSuperSearchFn = null, openSuperSearchWithQueryFn = null;
+  let superSearchOpen = false, collieMenuOpen = false, closeSuperSearchFn = null, openSuperSearchWithQueryFn = null, openSuperSearchForTopicsFn = null;
   const hasTopRightOverlay = () => !!(superSearchOpen || collieMenuOpen);
   function closeCollieMenus() {
     collieMenuOpen = false;
@@ -16937,11 +16937,14 @@
     closeCollieHeadPop();
   }
   const SEARCH_TASK_COLLAPSED_N = 3;
+  const SEARCH_TOPIC_COLLAPSED_N = 3;
   let searchQuery = "", searchHits = [], searchTotal = 0, searchHasMore = false, searchIdx = -1;
   let searchTasks = [], searchTasksExpanded = false, searchFlat = [];
+  let searchTopics = [], searchTopicsExpanded = false, searchScopeMode = "all";
   {
-    let searchWorkers = null, searchMemories = null, searchPending = false;
+    let searchWorkers = null, searchMemories = null, searchRemoteTopics = null, searchPending = false, searchLastScope = "all";
     const btn = $("#super-search-btn"), wrap = $("#super-search"), card = $("#super-search-card"), input = $("#super-search-input");
+    const scopeBtn = $("#super-search-scope");
     const clearBtn = $("#super-search-clear"), closeBtn = $("#super-search-close");
     const metaEl = $("#super-search-meta"), panel = $("#super-search-panel");
     const headEl = $("#super-search-head"), listEl = $("#super-search-list");
@@ -16952,7 +16955,140 @@
         btn.title = tx("collie.searchShortcut", "搜索对话 ({key})", { key: isMac ? "⌘K" : "Ctrl+K" });
       }
     };
+    const syncSearchScopeUI = () => {
+      const isTopic = searchScopeMode === "topic";
+      wrap?.classList?.toggle("is-scope-topic", isTopic);
+      if (scopeBtn) {
+        scopeBtn.hidden = !isTopic;
+        const lbl = scopeBtn.querySelector?.(".ss-scope-label");
+        if (lbl) lbl.textContent = tx("search.scopeTopic", "话题");
+        scopeBtn.title = tx("search.scopeTopicClearTitle", "退出话题过滤，搜索全部");
+        scopeBtn.setAttribute?.("aria-label", tx("search.scopeTopicClearAria", "退出话题过滤，搜索全部"));
+      }
+      if (input) {
+        input.placeholder = isTopic
+          ? tx("search.placeholderTopic", "搜索全部历史话题…")
+          : tx("search.placeholder", "搜索对话或任务（多词用空格分隔）…");
+      }
+    };
     syncSearchBtnTitle();
+    syncSearchScopeUI();
+    const cleanSearchTopicTitle = (raw) => {
+      const s = typeof cleanNotebookTitle === "function" ? cleanNotebookTitle(raw) : cleanTopicText(raw);
+      return s || cleanTopicText(raw);
+    };
+    const collectLocalTopics = () => {
+      const src = [...(Array.isArray(sup?.topics) ? sup.topics : []), ...(Array.isArray(sup?.threads) ? sup.threads : [])];
+      const out = [];
+      const seenRoot = new Set();
+      for (const t of src) {
+        const rootId = String(t?.root_id || "").trim();
+        if (!rootId || seenRoot.has(rootId)) continue;
+        const latestId = String(t.latest_id || rootId).trim();
+        if (typeof isPendingChatDelete === "function" && isPendingChatDelete(latestId || rootId)) continue;
+        const rawTopic = cleanTopicText(t.topic || "");
+        const totalCount = Number(t.total_count) || 0;
+        if (!rawTopic && totalCount < 2) continue;
+        const title = cleanSearchTopicTitle(t.title || rawTopic);
+        if (!title) continue;
+        seenRoot.add(rootId);
+        const fullTitle = cleanSearchTopicTitle(t.full_title || "") || title;
+        const topic = rawTopic || title;
+        const topicKey = normalizeTopicKey(topic);
+        const entryIds = Array.isArray(t.entry_ids) ? t.entry_ids.map((x) => String(x || "").trim()).filter(Boolean) : [];
+        out.push({
+          key: rawTopic && topicKey ? "tp:" + topicKey : "tp:r:" + rootId,
+          topic,
+          topicKey,
+          title,
+          fullTitle,
+          preview: String(t.preview || "").trim(),
+          atMs: toValidTs(t.latest_at),
+          rootId,
+          latestId,
+          focusId: String(t.focus_id || latestId || rootId).trim(),
+          entryId: latestId || rootId,
+          entryIds,
+          totalCount,
+          pinned: !!t.pinned,
+          local: true,
+        });
+      }
+      out.sort((a, b) => (b.atMs || 0) - (a.atMs || 0) || entryIdNum(b.latestId) - entryIdNum(a.latestId));
+      return out;
+    };
+    const searchTopicsLocal = (q) => {
+      const raw = String(q || "").trim().toLowerCase();
+      if (!raw) return collectLocalTopics();
+      const terms = [...new Set(raw.split(/\s+/).filter(Boolean))];
+      if (!terms.length) return collectLocalTopics();
+      const scored = [];
+      for (const item of collectLocalTopics()) {
+        const titleLow = `${item.title} ${item.fullTitle} ${item.topic}`.toLowerCase();
+        const hayLow = item.preview ? `${titleLow} ${item.preview.toLowerCase()}` : titleLow;
+        if (!terms.every((tm) => hayLow.includes(tm))) continue;
+        const normTitle = item.title.toLowerCase();
+        const normTopic = item.topic.toLowerCase();
+        let rank = 3;
+        if (normTitle === raw || normTopic === raw) rank = 0;
+        else if (terms.every((tm) => titleLow.includes(tm))) {
+          rank = normTitle.startsWith(terms[0]) || normTopic.startsWith(terms[0]) ? 1 : 2;
+        }
+        scored.push({ item, rank });
+      }
+      scored.sort((a, b) => a.rank - b.rank
+        || Number(b.item.pinned) - Number(a.item.pinned)
+        || (b.item.atMs || 0) - (a.item.atMs || 0)
+        || entryIdNum(b.item.latestId) - entryIdNum(a.item.latestId));
+      return scored.map((x) => x.item);
+    };
+    const mergeTopicSearchResults = (q, localList, remoteData) => {
+      const out = Array.isArray(localList) ? localList.slice() : [];
+      const seenKeys = new Set();
+      const seenEntries = new Set();
+      for (const item of out) {
+        if (item.topicKey) seenKeys.add(item.topicKey);
+        const tkTitle = normalizeTopicKey(item.title);
+        if (tkTitle) seenKeys.add(tkTitle);
+        if (item.rootId) seenEntries.add(item.rootId);
+        if (item.latestId) seenEntries.add(item.latestId);
+        for (const eid of item.entryIds || []) seenEntries.add(eid);
+      }
+      const remoteHits = Array.isArray(remoteData?.results) ? remoteData.results : [];
+      for (const h of remoteHits) {
+        const rt = h?.route || {};
+        const rawTopic = cleanTopicText(rt.topic || "");
+        if (!rawTopic) continue;
+        const thread = String(rt.thread || h.thread || "").trim();
+        if (thread && thread !== "chat:main") continue;
+        const topicKey = normalizeTopicKey(rawTopic);
+        if (!topicKey || seenKeys.has(topicKey)) continue;
+        const rawEntry = String(rt.entry || "").trim();
+        const safeEntry = /^e\d+$/.test(rawEntry) ? rawEntry : "";
+        if (safeEntry && seenEntries.has(safeEntry)) continue;
+        seenKeys.add(topicKey);
+        if (safeEntry) seenEntries.add(safeEntry);
+        const title = cleanSearchTopicTitle(h.title || rawTopic) || rawTopic;
+        out.push({
+          key: "tp:" + topicKey,
+          topic: rawTopic,
+          topicKey,
+          title,
+          fullTitle: title,
+          preview: "",
+          atMs: toValidTs(h.at),
+          rootId: "",
+          latestId: "",
+          focusId: "",
+          entryId: safeEntry,
+          entryIds: safeEntry ? [safeEntry] : [],
+          totalCount: 0,
+          pinned: false,
+          local: false,
+        });
+      }
+      return out;
+    };
     const highlightSnippet = (snippet, q) => highlightTermsHTML(snippet, q);
     const syncSearchActive = (scrollInto = true) => {
       if (!listEl || !input) return;
@@ -16980,63 +17116,95 @@
     };
     const renderSearchResults = (q, hits, total, hasMore, opts = {}) => {
       const prevQuery = searchQuery;
+      const scopeChanged = searchScopeMode !== searchLastScope;
+      searchLastScope = searchScopeMode;
       const queryChanged = q !== prevQuery;
-      const prevKey = !queryChanged && searchIdx >= 0 && searchFlat[searchIdx] ? searchFlat[searchIdx].key : "";
+      const prevKey = !queryChanged && !scopeChanged && searchIdx >= 0 && searchFlat[searchIdx] ? searchFlat[searchIdx].key : "";
       searchQuery = q;
       searchHits = Array.isArray(hits) ? hits : [];
       searchTotal = Number(total) || 0;
       searchHasMore = !!hasMore;
-      if (queryChanged) {
+      if (queryChanged || scopeChanged) {
         searchTasksExpanded = false;
+        searchTopicsExpanded = false;
         searchWorkers = null;
         searchMemories = null;
+        searchRemoteTopics = null;
       }
       if (opts.workers !== undefined) searchWorkers = opts.workers;
       if (opts.memories !== undefined) searchMemories = opts.memories;
+      if (opts.topics !== undefined) searchRemoteTopics = opts.topics;
       searchPending = !!opts.pendingRemote;
+      const isTopicMode = searchScopeMode === "topic";
       const isEmptyQuery = !q;
-      const workerHasMore = !!searchWorkers?.has_more;
-      const memResults = !isEmptyQuery && Array.isArray(searchMemories?.results) ? searchMemories.results : [];
-      const memTotal = !isEmptyQuery ? (Number(searchMemories?.total) || memResults.length) : 0;
-      const memHasMore = !isEmptyQuery && !!searchMemories?.has_more;
-      searchTasks = isEmptyQuery ? collectArchivedWorkerTasks() : searchTasksLocal(q, searchWorkers?.results);
+      const parsedGlobal = (!isTopicMode && !isEmptyQuery) ? parseTaskStatusPrefix(q) : { statusFilter: "", textQuery: "" };
+      const skipGlobalTopics = !isTopicMode && (isEmptyQuery || !!parsedGlobal.statusFilter);
+      const workerHasMore = !isTopicMode && !!searchWorkers?.has_more;
+      const memResults = !isTopicMode && !isEmptyQuery && Array.isArray(searchMemories?.results) ? searchMemories.results : [];
+      const memTotal = !isTopicMode && !isEmptyQuery ? (Number(searchMemories?.total) || memResults.length) : 0;
+      const memHasMore = !isTopicMode && !isEmptyQuery && !!searchMemories?.has_more;
+      const activeHits = isTopicMode ? [] : searchHits;
+      searchTasks = isTopicMode ? [] : (isEmptyQuery ? collectArchivedWorkerTasks() : searchTasksLocal(q, searchWorkers?.results));
+      searchTopics = isTopicMode
+        ? (isEmptyQuery ? collectLocalTopics() : mergeTopicSearchResults(q, searchTopicsLocal(q), searchRemoteTopics))
+        : (skipGlobalTopics ? [] : mergeTopicSearchResults(q, searchTopicsLocal(q), searchRemoteTopics));
+      const topicHasMore = !isEmptyQuery && !skipGlobalTopics && !!searchRemoteTopics?.has_more;
       if (headEl) headEl.hidden = true;
-      if ((isEmptyQuery || searchPending) && !searchTasks.length && !searchHits.length && !memResults.length) {
+      if ((isEmptyQuery || searchPending) && !searchTopics.length && !searchTasks.length && !activeHits.length && !memResults.length) {
         searchFlat = [];
         if (metaEl) {
           metaEl.hidden = true;
           metaEl.textContent = "";
         }
-        if (hintEl) hintEl.textContent = tx("search.hintDefault", "多词用空格分隔");
+        if (hintEl) {
+          hintEl.textContent = isTopicMode
+            ? tx("search.hintTopicInput", "输入关键词搜索全部历史话题")
+            : tx("search.hintDefault", "多词用空格分隔");
+        }
         if (listEl) listEl.innerHTML = "";
         searchIdx = -1;
         window.__collieHideSearchPanel();
         return;
       }
+      const shownTopics = (isTopicMode || searchTopicsExpanded) ? searchTopics : searchTopics.slice(0, SEARCH_TOPIC_COLLAPSED_N);
       const shownTasks = searchTasksExpanded ? searchTasks : searchTasks.slice(0, SEARCH_TASK_COLLAPSED_N);
-      const chatTotal = searchTotal || searchHits.length;
-      const totalCombined = searchTasks.length + chatTotal + memTotal;
-      const shownCombined = shownTasks.length + searchHits.length + memResults.length;
-      if (!isEmptyQuery && !shownTasks.length && !searchHits.length && !memResults.length) {
+      const chatTotal = isTopicMode ? 0 : (searchTotal || activeHits.length);
+      const topicTotal = isTopicMode && !isEmptyQuery && !searchPending
+        ? Math.max(searchTopics.length, Number(searchRemoteTopics?.total) || 0)
+        : searchTopics.length;
+      const totalCombined = topicTotal + searchTasks.length + chatTotal + memTotal;
+      const shownCombined = shownTopics.length + shownTasks.length + activeHits.length + memResults.length;
+      if (!isEmptyQuery && !shownTopics.length && !shownTasks.length && !activeHits.length && !memResults.length) {
         searchFlat = [];
         if (metaEl) {
           metaEl.hidden = false;
           metaEl.textContent = tx("search.countTotal", "{total} 条", { total: 0 });
         }
-        if (hintEl) hintEl.textContent = workerHasMore
-          ? tx("search.hintWorkerMore", "还有任务命中，缩小关键词范围可查看")
-          : tx("search.hintEmpty", "换个关键词或减少筛选词试试");
-        if (listEl) listEl.innerHTML = `<div class="ss-empty">${esc(tx("search.empty", "没有找到包含「{q}」的对话或任务", { q }))}</div>`;
+        if (hintEl) {
+          hintEl.textContent = isTopicMode
+            ? tx("search.hintTopicEmpty", "未找到匹配标题，可切换搜索全部对话正文")
+            : workerHasMore
+              ? tx("search.hintWorkerMore", "还有任务命中，缩小关键词范围可查看")
+              : tx("search.hintEmpty", "换个关键词或减少筛选词试试");
+        }
+        if (listEl) {
+          listEl.innerHTML = isTopicMode
+            ? `<div class="ss-empty"><div class="ss-empty-msg">${esc(tx("search.emptyTopic", "没有找到包含「{q}」的历史话题", { q }))}</div><button type="button" class="ss-empty-act" data-act="ss-widen-all">${esc(tx("search.widenAll", "搜索全部对话与任务"))}</button></div>`
+            : `<div class="ss-empty">${esc(tx("search.empty", "没有找到包含「{q}」的对话或任务", { q }))}</div>`;
+        }
         searchIdx = -1;
         showSearchPanel();
         input?.removeAttribute("aria-activedescendant");
         return;
       }
-      const partial = !searchPending && (searchHasMore || memHasMore || shownTasks.length < searchTasks.length);
-      const shownCount = searchPending ? shownTasks.length : shownCombined;
-      const totalCount = searchPending ? searchTasks.length : totalCombined;
+      const partial = !searchPending && (
+        (!isTopicMode && (searchHasMore || memHasMore || shownTasks.length < searchTasks.length || shownTopics.length < searchTopics.length))
+        || (topicHasMore && totalCombined > shownCombined)
+      );
+      const shownCount = searchPending ? (shownTopics.length + shownTasks.length) : shownCombined;
+      const totalCount = searchPending ? (searchTopics.length + searchTasks.length) : totalCombined;
       if (metaEl) {
-        if (isEmptyQuery) {
+        if (isEmptyQuery && !isTopicMode) {
           metaEl.hidden = true;
           metaEl.textContent = "";
         } else {
@@ -17047,22 +17215,53 @@
         }
       }
       if (hintEl) {
-        hintEl.textContent = isEmptyQuery
-          ? tx("search.hintArchived", "输入关键词搜索对话或任务 · 回车打开只读归档")
-          : workerHasMore
-            ? tx("search.hintWorkerMore", "还有任务命中，缩小关键词范围可查看")
+        if (isTopicMode) {
+          hintEl.textContent = isEmptyQuery
+            ? tx("search.hintTopicBrowse", "输入关键词搜索全部历史话题 · 回车打开话题抽屉")
             : partial
-            ? tx("search.hintMore", "共 {total} 条命中，当前展示 {shown} 条", { total: totalCount, shown: shownCount })
-            : tx("search.hintJump", "回车或点击打开任务或定位消息");
+              ? tx("search.hintMore", "共 {total} 条命中，当前展示 {shown} 条", { total: totalCount, shown: shownCount })
+              : tx("search.hintTopicJump", "回车或点击打开话题抽屉");
+        } else {
+          hintEl.textContent = isEmptyQuery
+            ? tx("search.hintArchived", "输入关键词搜索对话或任务 · 回车打开只读归档")
+            : workerHasMore
+              ? tx("search.hintWorkerMore", "还有任务命中，缩小关键词范围可查看")
+              : partial
+                ? tx("search.hintMore", "共 {total} 条命中，当前展示 {shown} 条", { total: totalCount, shown: shownCount })
+                : tx("search.hintJump", "回车或点击打开任务或定位消息");
+        }
       }
       searchFlat = [];
       const parts = [];
       let optIdx = 0;
-      if (searchHits.length) {
-        if (shownTasks.length || memResults.length) {
-          parts.push(`<div class="ss-group-head" role="presentation"><span>${esc(tx("search.groupChats", "对话"))}</span></div>`);
+      if (shownTopics.length) {
+        const topicExpandLabel = topicHasMore
+          ? tx("search.topicsExpandShown", "展开 {n} 个", { n: searchTopics.length })
+          : tx("search.tasksExpandAll", "展开全部 {n} 个", { n: searchTopics.length });
+        const topicMoreBtn = !isTopicMode && searchTopics.length > SEARCH_TOPIC_COLLAPSED_N
+          ? `<button type="button" class="ss-group-more" data-act="ss-topics-toggle" aria-expanded="${searchTopicsExpanded}">${esc(searchTopicsExpanded ? tx("search.tasksCollapse", "收起") : topicExpandLabel)}</button>`
+          : "";
+        parts.push(`<div class="ss-group-head" role="presentation"><span>${esc(tx("search.groupTopics", "话题"))}</span>${topicMoreBtn}</div>`);
+        shownTopics.forEach((tp, ti) => {
+          const idx = optIdx++;
+          searchFlat.push({ kind: "topic", key: tp.key, topic: tp });
+          const titleHtml = q ? highlightTermsHTML(tp.title, q) : esc(tp.title);
+          const whenStr = tp.atMs ? (isTopicMode ? formatCalendarTimeCompact(tp.atMs) : sepTime(tp.atMs)) : "";
+          const whenTip = tp.atMs ? fullTime(tp.atMs) : "";
+          const cntHtml = tp.totalCount > 0 ? `<span class="ss-state-txt">${esc(tx("search.topicMsgCount", "{n} 条", { n: tp.totalCount }))}</span>` : "";
+          const pinHtml = tp.pinned ? `<span class="ss-topic-pin" aria-hidden="true">${ICON_TOPIC_PIN_FILLED}</span>` : "";
+          const snipHtml = tp.preview ? `<div class="ss-snip">${q ? highlightSnippet(tp.preview, q) : esc(tp.preview)}</div>` : "";
+          parts.push(`<button type="button" class="ss-item" id="ss-opt-${idx}" role="option" aria-selected="false" data-topic-idx="${ti}">
+          <div class="ss-top"><span class="ss-topic-ico" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M2.5 3.5h11a1 1 0 0 1 1 1v6.2a1 1 0 0 1-1 1H6.3l-2.8 2.1v-2.1h-1a1 1 0 0 1-1-1V4.5a1 1 0 0 1 1-1Z"/></svg></span><span class="ss-who task">${titleHtml}</span>${pinHtml}${cntHtml}<span class="ss-when"${whenTip ? ` title="${esc(whenTip)}"` : ""}>${esc(whenStr)}</span></div>
+          ${snipHtml}
+        </button>`);
+        });
+      }
+      if (activeHits.length) {
+        if (shownTopics.length || shownTasks.length || memResults.length) {
+          parts.push(`<div class="ss-group-head${shownTopics.length ? " has-sep" : ""}" role="presentation"><span>${esc(tx("search.groupChats", "对话"))}</span></div>`);
         }
-        searchHits.forEach((h) => {
+        activeHits.forEach((h) => {
           const idx = optIdx++;
           searchFlat.push({ kind: "hit", key: "h:" + (h.id || idx), hit: h });
           const who = h.role === "user" ? tx("common.you", "你") : h.role === "event" ? tx("peer.searchHitWho", "狗友") : "Collie";
@@ -17086,7 +17285,7 @@
         const groupTitle = isEmptyQuery
           ? tx("search.groupArchived", "已归档任务")
           : tx("search.groupTasks", "任务");
-        parts.push(`<div class="ss-group-head${searchHits.length ? " has-sep" : ""}" role="presentation"><span>${esc(groupTitle)}</span>${moreBtn}</div>`);
+        parts.push(`<div class="ss-group-head${shownTopics.length || activeHits.length ? " has-sep" : ""}" role="presentation"><span>${esc(groupTitle)}</span>${moreBtn}</div>`);
         const parsedTaskQ = isEmptyQuery ? { statusFilter: "archived", textQuery: "" } : parseTaskStatusPrefix(q);
         const groupTasksByDay = isEmptyQuery || (!parsedTaskQ.textQuery && (parsedTaskQ.statusFilter === "archived" || parsedTaskQ.statusFilter === "ended"));
         let lastTaskDayKey = "";
@@ -17121,7 +17320,7 @@
         });
       }
       if (memResults.length) {
-        parts.push(`<div class="ss-group-head${searchHits.length || shownTasks.length ? " has-sep" : ""}" role="presentation"><span>${esc(tx("search.groupMemory", "记忆"))}</span></div>`);
+        parts.push(`<div class="ss-group-head${shownTopics.length || activeHits.length || shownTasks.length ? " has-sep" : ""}" role="presentation"><span>${esc(tx("search.groupMemory", "记忆"))}</span></div>`);
         memResults.forEach((m, mi) => {
           const idx = optIdx++;
           const route = m.route || {};
@@ -17155,10 +17354,12 @@
     window.__collieRefreshSearchResults = refreshSearchResults;
     window.__collieRefreshSearchLang = () => {
       syncSearchBtnTitle();
+      syncSearchScopeUI();
       refreshSearchResults();
     };
     const runSuperSearch = async (raw) => {
       const q = String(raw || "").trim();
+      const mode = searchScopeMode;
       const seq = ++searchSeq;
       searchAbort?.abort();
       if (!q) {
@@ -17179,15 +17380,27 @@
         if (!res.ok) throw new Error(res.statusText);
         return res.json();
       };
-      const { textQuery } = parseTaskStatusPrefix(q);
-      const [chat, workers, memories] = await Promise.allSettled([
+      if (mode === "topic") {
+        const [topics] = await Promise.allSettled([
+          fetchScope(q, 30, "topic"),
+        ]);
+        if (seq !== searchSeq || searchScopeMode !== "topic" || input.value.trim() !== q) return;
+        renderSearchResults(q, [], 0, false, {
+          topics: topics.status === "fulfilled" ? topics.value : null,
+        });
+        return;
+      }
+      const { statusFilter, textQuery } = parseTaskStatusPrefix(q);
+      const [chat, topics, workers, memories] = await Promise.allSettled([
         fetchScope(q, 30),
+        !statusFilter ? fetchScope(q, 12, "topic") : null,
         textQuery ? fetchScope(textQuery, 50, "worker") : null,
         textQuery ? fetchScope(textQuery, 8, "memory") : null,
       ]);
-      if (seq !== searchSeq || input.value.trim() !== q) return;
+      if (seq !== searchSeq || searchScopeMode !== "all" || input.value.trim() !== q) return;
       const data = chat.status === "fulfilled" ? chat.value : null;
       renderSearchResults(q, data?.results, data?.total, data?.has_more, {
+        topics: topics.status === "fulfilled" ? topics.value : null,
         workers: workers.status === "fulfilled" ? workers.value : null,
         memories: memories.status === "fulfilled" ? memories.value : null,
       });
@@ -17198,13 +17411,30 @@
       if (searchCloseTimer) { clearTimeout(searchCloseTimer); searchCloseTimer = 0; }
       wrap?.removeAttribute?.("data-closing");
     };
-    const openSuperSearch = (selectExisting = false) => {
+    const openSuperSearch = (arg = false) => {
       if (!wrap || !input || !btn) return;
+      const opts = (arg && typeof arg === "object") ? arg : { selectExisting: !!arg };
+      const selectExisting = !!opts.selectExisting;
+      const nextScope = opts.scope === "topic" ? "topic" : "all";
       const wasHidden = !superSearchOpen || wrap.hidden || wrap.hasAttribute?.("data-closing");
+      const scopeChanged = nextScope !== searchScopeMode;
       cancelPendingSearchClose();
       closeCollieThreadsPop({ sync: false });
       closeCollieMenus();
       clearDrawerReturnStack({ syncHistory: false });
+      if (scopeChanged) {
+        clearTimeout(searchTimer);
+        searchAbort?.abort();
+        searchSeq++;
+        searchScopeMode = nextScope;
+        searchTasksExpanded = false;
+        searchTopicsExpanded = false;
+        searchRemoteTopics = null;
+      }
+      if (wasHidden && nextScope === "topic") {
+        input.value = "";
+      }
+      syncSearchScopeUI();
       superSearchOpen = true;
       if (typeof flushParkedSuperRows === "function") flushParkedSuperRows();
       wrap.hidden = false;
@@ -17215,15 +17445,18 @@
       if (selectExisting && !wasHidden && input.value) input.select();
       const q = input.value.trim();
       if (clearBtn) clearBtn.hidden = !input.value.length;
-      if (wasHidden) searchTasksExpanded = false;
+      if (wasHidden) {
+        searchTasksExpanded = false;
+        searchTopicsExpanded = false;
+      }
       if (q) {
-        if (q === searchQuery && !searchPending && (searchFlat.length || !panel.hidden)) showSearchPanel();
+        if (!scopeChanged && q === searchQuery && !searchPending && (searchFlat.length || !panel.hidden)) showSearchPanel();
         else {
-          renderSearchResults(q, [], 0, false, { pendingRemote: true, workers: null, memories: null });
+          renderSearchResults(q, [], 0, false, { pendingRemote: true, topics: null, workers: null, memories: null });
           runSuperSearch(q);
         }
       } else {
-        renderSearchResults("", [], 0, false);
+        renderSearchResults("", [], 0, false, { topics: null, workers: null, memories: null });
       }
       ensureHistoryLoaded();
     };
@@ -17235,6 +17468,12 @@
       if (searchCloseTimer) { clearTimeout(searchCloseTimer); searchCloseTimer = 0; }
       const alreadyHidden = wrap.hidden && !wrap.hasAttribute?.("data-closing");
       superSearchOpen = false;
+      if (searchScopeMode !== "all") {
+        searchScopeMode = "all";
+        searchRemoteTopics = null;
+        searchTopicsExpanded = false;
+        syncSearchScopeUI();
+      }
       btn.classList.remove("on");
       btn.setAttribute("aria-expanded", "false");
       input.setAttribute("aria-expanded", "false");
@@ -17305,9 +17544,18 @@
       Promise.allSettled(anims.map((a) => a.finished)).then(finishClose);
     };
     closeSuperSearchFn = closeSuperSearch;
+    openSuperSearchForTopicsFn = () => {
+      openSuperSearch({ scope: "topic" });
+    };
     openSuperSearchWithQueryFn = (rawQ, preloaded = null) => {
       const q = String(rawQ || "").trim();
       if (!wrap || !input || !btn) return false;
+      if (searchScopeMode !== "all") {
+        searchScopeMode = "all";
+        searchRemoteTopics = null;
+        searchTopicsExpanded = false;
+        syncSearchScopeUI();
+      }
       input.value = q;
       if (clearBtn) clearBtn.hidden = !q.length;
       if (q && preloaded && Array.isArray(preloaded.results)) {
@@ -17323,16 +17571,44 @@
         btn.setAttribute("aria-expanded", "true");
         syncNotebookVisibility();
         input.focus({ preventScroll: true });
-        if (wasHidden) searchTasksExpanded = false;
+        if (wasHidden) {
+          searchTasksExpanded = false;
+          searchTopicsExpanded = false;
+        }
         clearTimeout(searchTimer);
         searchAbort?.abort();
         searchSeq++;
-        renderSearchResults(q, preloaded.results, preloaded.total || preloaded.results.length, !!preloaded.has_more, { workers: null, memories: null });
+        renderSearchResults(q, preloaded.results, preloaded.total || preloaded.results.length, !!preloaded.has_more, { topics: null, workers: null, memories: null });
         ensureHistoryLoaded();
         return true;
       }
       openSuperSearch(false);
       return true;
+    };
+    const exitTopicScope = () => {
+      if (searchScopeMode !== "topic") return;
+      clearTimeout(searchTimer);
+      searchAbort?.abort();
+      searchSeq++;
+      searchScopeMode = "all";
+      searchTasksExpanded = false;
+      searchTopicsExpanded = false;
+      searchRemoteTopics = null;
+      syncSearchScopeUI();
+      const q = input.value.trim();
+      if (q) {
+        renderSearchResults(q, [], 0, false, { pendingRemote: true, topics: null, workers: null, memories: null });
+        runSuperSearch(q);
+      } else {
+        renderSearchResults("", [], 0, false, { topics: null, workers: null, memories: null });
+      }
+      input?.focus({ preventScroll: true });
+    };
+    const selectSearchTopic = (tp) => {
+      if (!tp) return;
+      closeSuperSearch(false);
+      if (document.activeElement === input) input?.blur();
+      if (typeof openTopicFromSearch === "function") openTopicFromSearch(tp);
     };
     const selectSearchTask = (task) => {
       if (!task?.action) return;
@@ -17395,12 +17671,16 @@
       searchSeq++;
       const q = raw.trim();
       if (!q) {
-        renderSearchResults("", [], 0, false);
+        renderSearchResults("", [], 0, false, { topics: null, workers: null, memories: null });
         return;
       }
-      renderSearchResults(q, [], 0, false, { pendingRemote: true, workers: null });
+      renderSearchResults(q, [], 0, false, { pendingRemote: true, topics: null, workers: null, memories: null });
       searchTimer = setTimeout(() => runSuperSearch(raw), 180);
     };
+    scopeBtn?.addEventListener("click", (e) => {
+      e.preventDefault();
+      exitTopicScope();
+    });
     btn?.addEventListener("click", (e) => {
       e.preventDefault();
       if (!superSearchOpen || wrap.hidden || wrap.hasAttribute?.("data-closing")) openSuperSearch(false);
@@ -17412,7 +17692,7 @@
       searchSeq++;
       input.value = "";
       clearBtn.hidden = true;
-      renderSearchResults("", [], 0, false);
+      renderSearchResults("", [], 0, false, { topics: null, workers: null, memories: null });
       input.focus({ preventScroll: true });
     });
     closeBtn?.addEventListener("click", () => closeSuperSearch(true));
@@ -17437,6 +17717,11 @@
     input?.addEventListener("keydown", (e) => {
       if (isIMEComposing(e, searchIme)) return;
       if (isPostCompositionSafariEnter(e, searchIme)) { e.preventDefault(); return; }
+      if (e.key === "Backspace" && searchScopeMode === "topic" && !input.value) {
+        e.preventDefault();
+        exitTopicScope();
+        return;
+      }
       if (e.key === "ArrowDown" && searchFlat.length) {
         e.preventDefault();
         if (panel.hidden) showSearchPanel();
@@ -17452,7 +17737,8 @@
         const q = input.value.trim();
         if (q === searchQuery && searchFlat.length) {
           const active = searchFlat[Math.max(0, searchIdx)];
-          if (active?.kind === "task") selectSearchTask(active.task);
+          if (active?.kind === "topic") selectSearchTopic(active.topic);
+          else if (active?.kind === "task") selectSearchTask(active.task);
           else if (active?.kind === "memory") selectSearchMemory(active.memory);
           else if (active?.kind === "hit" && active.hit?.id) selectSearchHit({ id: active.hit.id, targetId: active.hit.target_id || "" });
         } else if (q) {
@@ -17471,6 +17757,20 @@
       }
     });
     listEl?.addEventListener("click", (e) => {
+      const widenBtn = e.target.closest("[data-act=ss-widen-all]");
+      if (widenBtn) {
+        e.preventDefault();
+        exitTopicScope();
+        return;
+      }
+      const topicsToggle = e.target.closest("[data-act=ss-topics-toggle]");
+      if (topicsToggle) {
+        e.preventDefault();
+        searchTopicsExpanded = !searchTopicsExpanded;
+        refreshSearchResults();
+        input?.focus({ preventScroll: true });
+        return;
+      }
       const toggle = e.target.closest("[data-act=ss-tasks-toggle]");
       if (toggle) {
         e.preventDefault();
@@ -17478,6 +17778,18 @@
         refreshSearchResults();
         input?.focus({ preventScroll: true });
         return;
+      }
+      const topicItem = e.target.closest(".ss-item[data-topic-idx]");
+      if (topicItem) {
+        const ti = Number(topicItem.dataset.topicIdx);
+        const shown = (searchScopeMode === "topic" || searchTopicsExpanded)
+          ? searchTopics
+          : searchTopics.slice(0, SEARCH_TOPIC_COLLAPSED_N);
+        if (Number.isInteger(ti) && shown[ti]) {
+          e.preventDefault();
+          selectSearchTopic(shown[ti]);
+          return;
+        }
       }
       const taskItem = e.target.closest(".ss-item[data-task-idx]");
       if (taskItem) {
@@ -17526,6 +17838,9 @@
   }
   function hideSearchPanel() {
     window.__collieHideSearchPanel?.();
+  }
+  function openSuperSearchForTopics() {
+    openSuperSearchForTopicsFn?.();
   }
   // ───────────────────────────── Collie main conversation: initial anchor & in-place DOM patch
   function cancelInitialAnchor() {
@@ -62545,7 +62860,7 @@
     if (ev.target.closest("#np-close, #np-handle, #np-exp-btn, .np-pin-grp, [data-unpin], [data-goto-pin]")) return;
     const tabBtn = ev.target.closest("[data-np-tab]");
     if (tabBtn) { ev.preventDefault(); ev.stopPropagation(); switchNotebookTab(tabBtn.dataset.npTab); return; }
-    if (ev.target.closest("#np-tabs, [data-th-pick], [data-th-pin], [data-th-continue], [data-th-worker], [data-th-standalone-worker], [data-th-inactive-toggle]")) return;
+    if (ev.target.closest("#np-tabs, [data-th-pick], [data-th-pin], [data-th-continue], [data-th-worker], [data-th-standalone-worker], [data-th-inactive-toggle], [data-th-search]")) return;
     const foldBtn = ev.target.closest("[data-np-fold]");
     if (foldBtn) { ev.preventDefault(); ev.stopPropagation(); toggleNotebookRefFold(foldBtn.dataset.npFold); return; }
     const refMoreBtn = ev.target.closest("[data-np-ref-more]");
@@ -63031,7 +63346,7 @@
       readCursorId, serverReadCursorId, _sessionReadGen, activeThreadRoot, curLang()].join("|");
     if (_nextTopicRecentExpireAt && now > _nextTopicRecentExpireAt) invalidateCollieThreadsMenu({ keepDomSig: true });
     const nbColdLoading = isNotebookColdLoading();
-    const input = rowsKey + "|" + dayBounds() + "|" + nbColdLoading;
+    const input = rowsKey + "|" + dayBounds() + "|" + nbColdLoading + "|" + (sup.earlier ? 1 : 0);
     if (input === _thPopInputSig) return;
     _thPopInputSig = input;
 
@@ -63122,6 +63437,7 @@
       allRows.length,
       activeRows.length,
       nbColdLoading ? 1 : 0,
+      sup.earlier ? 1 : 0,
       shownActive.map(rowSigOf),
       shownInactive.map(rowSigOf),
     ]);
@@ -63133,9 +63449,12 @@
     thPopSig = sig;
     if (!allRows.length) {
       _npHasExtraThreads = false;
-      thPopList.innerHTML = nbColdLoading
+      const earlierBtnHtml = !nbColdLoading && sup.earlier
+        ? `<div class="np-fold np-fold-more" style="--stagger: 50ms"><div class="np-fold-inner"><button type="button" class="np-th-search-more is-solo" data-th-search><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.2 4.2"/></svg><span>${esc(tx("notes.searchHistoryTopicsEllipsis", "搜索历史话题…"))}</span></button></div></div>`
+        : "";
+      thPopList.innerHTML = (nbColdLoading
         ? '<div class="np-skel-row" aria-hidden="true"><span class="np-skel-bar" style="--skel-w:74%"></span></div>'
-        : `<div class="np-empty" role="status">${esc(tx("notes.emptyThreads", "暂无多轮话题线"))}</div>`;
+        : `<div class="np-empty" role="status">${esc(tx("notes.emptyThreads", "暂无多轮话题线"))}</div>`) + earlierBtnHtml;
       syncNotebookExpanded();
       if (done) done();
       return;
@@ -63279,9 +63598,17 @@
           : "")
       : `<div class="np-empty" role="status">${esc(tx("notes.emptyActiveThreads", "暂无活跃话题"))}</div>`;
     const histLabel = curLang() === "zh" ? "历史话题" : tx("notes.historyThreads", "历史话题");
-    const inactiveSecHtml = shownInactive.length
-      ? `<div class="np-fold np-fold-more np-th-inactive-fold" style="--stagger: 50ms"><div class="np-fold-inner"><div class="np-th-sec-inactive${shownActive.length === 0 ? " is-solo" : ""}${inactiveThreadsOpen ? " is-open" : ""}"><button type="button" class="np-th-subhead np-th-inactive-toggle" data-th-inactive-toggle aria-expanded="${inactiveThreadsOpen ? "true" : "false"}" aria-controls="np-th-inactive-list"><span class="np-th-inactive-label"><svg class="np-th-chev" viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 2.5L8 6l-3.5 3.5"/></svg><span class="np-sec-title" id="np-h-th-inactive">${esc(histLabel)}</span></span><span class="np-sub">${inactiveRows.length}</span></button><div class="np-th-inactive-body" id="np-th-inactive-list"${inactiveThreadsOpen ? "" : ' aria-hidden="true" inert'}><div class="np-th-inactive-body-inner"><div class="np-th-sublist">${shownInactive.map((r) => renderRow(r, false)).join("")}</div></div></div></div></div></div>`
+    const searchHistLabel = tx("notes.searchHistoryTopics", "搜索历史话题");
+    const searchIconSvg = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.2 4.2"/></svg>';
+    const hasMoreHistory = shownInactive.length < inactiveRows.length || !!sup.earlier;
+    const moreHistBtnHtml = hasMoreHistory
+      ? `<button type="button" class="np-th-search-more" data-th-search>${searchIconSvg}<span>${esc(tx("notes.searchMoreHistory", "搜索更早话题…"))}</span></button>`
       : "";
+    const inactiveSecHtml = shownInactive.length
+      ? `<div class="np-fold np-fold-more np-th-inactive-fold" style="--stagger: 50ms"><div class="np-fold-inner"><div class="np-th-sec-inactive${shownActive.length === 0 ? " is-solo" : ""}${inactiveThreadsOpen ? " is-open" : ""}"><div class="np-th-subhead"><button type="button" class="np-th-inactive-toggle" data-th-inactive-toggle aria-expanded="${inactiveThreadsOpen ? "true" : "false"}" aria-controls="np-th-inactive-list"><span class="np-th-inactive-label"><svg class="np-th-chev" viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 2.5L8 6l-3.5 3.5"/></svg><span class="np-sec-title" id="np-h-th-inactive">${esc(histLabel)}</span></span><span class="np-sub">${inactiveRows.length}</span></button><button type="button" class="np-th-search-btn" data-th-search title="${esc(searchHistLabel)}" aria-label="${esc(searchHistLabel)}">${searchIconSvg}</button></div><div class="np-th-inactive-body" id="np-th-inactive-list"${inactiveThreadsOpen ? "" : ' aria-hidden="true" inert'}><div class="np-th-inactive-body-inner"><div class="np-th-sublist">${shownInactive.map((r) => renderRow(r, false)).join("")}</div>${moreHistBtnHtml}</div></div></div></div></div>`
+      : (sup.earlier
+        ? `<div class="np-fold np-fold-more" style="--stagger: 50ms"><div class="np-fold-inner"><button type="button" class="np-th-search-more is-solo" data-th-search>${searchIconSvg}<span>${esc(tx("notes.searchHistoryTopicsEllipsis", "搜索历史话题…"))}</span></button></div></div>`
+        : "");
     thPopList.innerHTML = activeRowsHtml + inactiveSecHtml;
     syncNotebookExpanded();
     if (done) done();
@@ -63292,29 +63619,61 @@
     const keep = !isCollieNearBottom(sc) ? captureCollieAnchor(sc) : null;
     renderSuper(keep ? { restore: { ...keep, atBottom: false }, once: true, noEnterAnim: true } : { noEnterAnim: true });
   }
-  async function openPinnedFallbackTopic(rawTopic) {
-    const topic = cleanTopicText(extractPinnedTopicDisplay(rawTopic));
+  async function openTopicByTitle(rawTopic, opts = {}) {
+    const topic = cleanTopicText(typeof extractPinnedTopicDisplay === "function" ? extractPinnedTopicDisplay(rawTopic) : rawTopic);
     if (!topic) return;
     const seq = ++tdOpenSeq;
     const stillCurrent = () => seq === tdOpenSeq;
-    const ret = captureNotesReturnTo();
+    const ret = opts.fromSearch ? null : captureNotesReturnTo();
     try {
       const result = await fetchThreadTopic("topic", topic, stillCurrent);
       if (!stillCurrent() || !result) return;
       if (superSearchOpen) closeSuperSearchFn?.(false);
       DrawerShell.clearNotesOverlay();
-      openThreadDrawer(result.root_id, result.latest_id, result.latest_id, { returnTo: ret, _loaded: true });
+      openThreadDrawer(result.root_id, result.latest_id, result.latest_id, { ...(ret ? { returnTo: ret } : {}), _loaded: true });
     } catch (err) {
       if (!stillCurrent()) return;
       if (superSearchOpen) closeSuperSearchFn?.(false);
       if (err?.status === 404) {
-        toast(tx("notes.pinnedTopicNotFound", "未找到「{topic}」的历史对话，可点击图钉取消置顶", { topic }), "attn");
+        const msg = opts.fromSearch
+          ? tx("search.topicNotFound", "未找到「{topic}」的历史对话", { topic })
+          : tx("notes.pinnedTopicNotFound", "未找到「{topic}」的历史对话，可点击图钉取消置顶", { topic });
+        toast(msg, "attn");
       } else {
         toast(err.message, "attn");
       }
     }
   }
+  function openPinnedFallbackTopic(rawTopic) {
+    return openTopicByTitle(rawTopic, { fromSearch: false });
+  }
+  function openTopicFromSearch(item) {
+    if (!item) return;
+    const topicTitle = cleanTopicText(item.topic || item.title || "");
+    const rootId = String(item.rootId || "").trim();
+    const entryId = String(item.entryId || "").trim();
+    if (item.local && rootId) {
+      const focusId = String(item.focusId || item.latestId || rootId).trim();
+      const latestId = String(item.latestId || focusId || rootId).trim();
+      openThreadDrawer(rootId, focusId, latestId, { ...(topicTitle ? { fallbackTopic: topicTitle } : {}), fromSearch: true });
+      return;
+    }
+    if (/^e\d+$/.test(entryId)) {
+      openThreadDrawer(entryId, entryId, entryId, { ...(topicTitle ? { fallbackTopic: topicTitle } : {}), fromSearch: true });
+      return;
+    }
+    if (topicTitle) {
+      openTopicByTitle(topicTitle, { fromSearch: true });
+    }
+  }
   thPopList?.addEventListener("click", (e) => {
+    const searchHistBtn = e.target.closest("[data-th-search]");
+    if (searchHistBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (typeof openSuperSearchForTopics === "function") openSuperSearchForTopics();
+      return;
+    }
     const pinBtn = e.target.closest("[data-th-pin]");
     if (pinBtn) {
       e.preventDefault();
@@ -64338,10 +64697,11 @@
         if (myOpenSeq !== tdOpenSeq) return;
         if (result) openThreadDrawer(result.root_id, focusMsgId || result.latest_id, anchorId || targetId, { ...opts, _loaded: true });
         else if (resolved?.list.length) openThreadDrawer(rootId, focusMsgId, anchorId, { ...opts, _loaded: true });
+        else if (opts.fallbackTopic) openTopicByTitle(opts.fallbackTopic, { fromSearch: !!opts.fromSearch });
       }).catch((err) => {
         if (myOpenSeq !== tdOpenSeq) return;
         if (resolved?.list.length) openThreadDrawer(rootId, focusMsgId, anchorId, { ...opts, _loaded: true });
-        else if (opts.fallbackTopic) openPinnedFallbackTopic(opts.fallbackTopic);
+        else if (opts.fallbackTopic) openTopicByTitle(opts.fallbackTopic, { fromSearch: !!opts.fromSearch });
         else if (err?.status !== 404) toast(err.message, "attn");
       });
       return;
