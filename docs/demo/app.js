@@ -63268,7 +63268,7 @@
     const ms = Date.parse(s);
     return Number.isFinite(ms) && ms > 0 ? s : "";
   }
-  var _nbTopicStuckRows = 0, _nbTopicPendingRows = 0, _nbTopicUnreadRows = 0, tdFocusSeq = 0;
+  var _nbTopicStuckRows = 0, _nbTopicPendingRows = 0, _nbTopicUnreadRows = 0, tdFocusSeq = 0, tdOpenSeq = 0, tdRootLoadSeq = 0, tdLoadingRootFor = "";
   function syncNotebookPendingIndicators(unifiedTotalOverride = null, blockedCountOverride = null) {
     const total = unifiedTotalOverride === null ? unifiedPendingCount() : Math.max(0, Number(unifiedTotalOverride) || 0);
     const stuckAgents = blockedCountOverride === null
@@ -63985,11 +63985,13 @@
   }
   function focusNodeInDrawer(msgId, opts = {}) {
     if (!tdListEl || !msgId) return;
-    const node = tdListEl.querySelector(`.td-node[data-td-id="${CSS.escape(msgId)}"]`);
+    const node = tdListEl.querySelector?.(`.td-node[data-td-id="${CSS.escape(msgId)}"]`);
     if (!node) return;
+    const openSeq = tdOpenSeq;
+    const openRoot = activeThreadRoot;
     const urgentTone = opts.urgentTone || "";
     const applyPulse = (el) => {
-      if (!el || !el.isConnected) return;
+      if (!el || !el.isConnected || openSeq !== tdOpenSeq || activeThreadRoot !== openRoot) return;
       clearTimeout(tdFocusTimer);
       const wasAlreadyFocused = el.classList.contains("is-focused");
       tdListEl.querySelectorAll(".td-node.is-focused").forEach((n) => n.classList.remove("is-focused", "is-focus-attn", "is-focus-stuck"));
@@ -63997,9 +63999,12 @@
       el.classList.add("is-focused");
       if (urgentTone === "stuck") el.classList.add("is-focus-stuck");
       else if (urgentTone === "attn") el.classList.add("is-focus-attn");
-      tdFocusTimer = setTimeout(() => el.classList.remove("is-focused", "is-focus-attn", "is-focus-stuck"), urgentTone ? 1400 : 1150);
+      tdFocusTimer = setTimeout(() => {
+        tdFocusTimer = 0;
+        el.classList.remove("is-focused", "is-focus-attn", "is-focus-stuck");
+      }, urgentTone ? 1400 : 1150);
     };
-    if (tdBodyEl && !opts.skipScroll) {
+    if (tdBodyEl && !opts.skipScroll && typeof tdBodyEl.getBoundingClientRect === "function" && typeof node.getBoundingClientRect === "function") {
       const br = tdBodyEl.getBoundingClientRect();
       const nr = node.getBoundingClientRect();
       const maxTop = Math.max(0, tdBodyEl.scrollHeight - tdBodyEl.clientHeight);
@@ -64016,8 +64021,8 @@
         if (opts.scrollOnly) return;
         if (p && typeof p.then === "function") {
           p.then((res) => {
-            if (seq !== tdFocusSeq || res === "canceled") return;
-            applyPulse(tdListEl.querySelector(`.td-node[data-td-id="${CSS.escape(msgId)}"]`) || node);
+            if (seq !== tdFocusSeq || openSeq !== tdOpenSeq || activeThreadRoot !== openRoot || res === "canceled") return;
+            applyPulse(tdListEl.querySelector?.(`.td-node[data-td-id="${CSS.escape(msgId)}"]`) || node);
           });
           return;
         }
@@ -64025,6 +64030,38 @@
     }
     if (opts.scrollOnly) return;
     applyPulse(node);
+  }
+  function clearThreadDrawerDom() {
+    clearTimeout(tdFocusTimer);
+    tdFocusTimer = 0;
+    tdFocusSeq++;
+    if (tdDrawer?._scrollRAF && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(tdDrawer._scrollRAF);
+    }
+    if (tdDrawer) tdDrawer._scrollRAF = 0;
+    if (tdWorkersEl) {
+      tdWorkersEl.hidden = true;
+      tdWorkersEl.innerHTML = "";
+    }
+    if (tdListEl) {
+      if (typeof disposeHtmlCardsIn === "function") disposeHtmlCardsIn(tdListEl);
+      if (canPatchSuperDom(tdListEl)) {
+        while (tdListEl.firstChild) tdListEl.removeChild(tdListEl.firstChild);
+      } else if ("innerHTML" in tdListEl) {
+        tdListEl.innerHTML = "";
+      }
+      tdListEl._tdRoot = "";
+      tdListEl._tdNodes = null;
+    }
+    if (tdTitleEl) {
+      tdTitleEl.textContent = "";
+      tdTitleEl.title = "";
+    }
+    if (tdMetaEl) tdMetaEl.textContent = "";
+    if (tdTargetText) tdTargetText.textContent = "";
+    if (tdTargetReset) tdTargetReset.hidden = true;
+    if (tdLocateRootBtn) tdLocateRootBtn.hidden = true;
+    if (tdBodyEl) tdBodyEl.scrollTop = 0;
   }
   var _threadTopicDetail;
   function activeThreadTopic() {
@@ -64041,17 +64078,27 @@
   }
   async function ensureThreadRootLoaded(rootId, manual = false, latestId = "") {
     const attempt = rootId + "|" + latestId + "|" + (sup.chat_revision || 0);
-    if (!rootId || tdLoadingRoot || (!manual && tdRootFetchTried.has(attempt))) return;
+    if (!rootId || (tdLoadingRoot && tdLoadingRootFor === rootId) || (!manual && tdRootFetchTried.has(attempt))) return;
     tdRootFetchTried.add(attempt);
+    const loadSeq = ++tdRootLoadSeq;
+    const openSeq = tdOpenSeq;
+    const reqAnchor = activeThreadAnchor || rootId;
     tdLoadingRoot = true;
+    tdLoadingRootFor = rootId;
     syncThreadDrawer();
     try {
-      await fetchThreadTopic("entry", activeThreadAnchor || rootId, () => activeThreadRoot === rootId);
+      await fetchThreadTopic("entry", reqAnchor, () => openSeq === tdOpenSeq && loadSeq === tdRootLoadSeq && activeThreadRoot === rootId);
     } catch (err) {
-      if (manual && err?.status !== 404) toast(err.message, "attn");
+      if (manual && err?.status !== 404 && openSeq === tdOpenSeq && loadSeq === tdRootLoadSeq) toast(err.message, "attn");
     } finally {
-      tdLoadingRoot = false;
-      if (activeThreadRoot) syncThreadDrawer();
+      if (openSeq !== tdOpenSeq || loadSeq !== tdRootLoadSeq) {
+        tdRootFetchTried.delete(attempt);
+      }
+      if (loadSeq === tdRootLoadSeq) {
+        tdLoadingRoot = false;
+        tdLoadingRootFor = "";
+        if (openSeq === tdOpenSeq && activeThreadRoot === rootId) syncThreadDrawer();
+      }
     }
   }
   function promoteThreadDrawerNodeInPlace(el, item) {
@@ -64194,6 +64241,7 @@
       nodeMap = new Map();
       box._tdNodes = nodeMap;
       if (!items.length) {
+        if (typeof disposeHtmlCardsIn === "function") disposeHtmlCardsIn(box);
         while (box.firstChild) box.removeChild(box.firstChild);
         stats.fullRebuilds++;
         stats.lastAdded = stats.lastUpdated = stats.lastRemoved = stats.lastReused = 0;
@@ -64220,6 +64268,7 @@
         nodeMap.set(it.key, el);
         frag.appendChild(el);
       }
+      if (typeof disposeHtmlCardsIn === "function") disposeHtmlCardsIn(box);
       while (box.firstChild) box.removeChild(box.firstChild);
       box.appendChild(frag);
       stats.fullRebuilds++;
@@ -64662,12 +64711,30 @@
     }
 
     if (!opts.deferFocus) {
+      if (tdDrawer._scrollRAF && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(tdDrawer._scrollRAF);
+      }
+      tdDrawer._scrollRAF = 0;
+      const runSeq = tdOpenSeq;
+      const runRoot = th.rootId;
+      const scheduleScroll = (fn) => {
+        const guarded = () => {
+          tdDrawer._scrollRAF = 0;
+          if (runSeq !== tdOpenSeq || activeThreadRoot !== runRoot || tdDrawer.hidden) return;
+          fn();
+        };
+        if (typeof requestAnimationFrame === "function") {
+          tdDrawer._scrollRAF = requestAnimationFrame(guarded);
+        } else {
+          guarded();
+        }
+      };
       if (opts.focusMsgId) {
-        requestAnimationFrame(() => focusNodeInDrawer(opts.focusMsgId, { instant: !!opts.instantFocus, urgentTone: opts.urgentTone || "" }));
+        scheduleScroll(() => focusNodeInDrawer(opts.focusMsgId, { instant: !!opts.instantFocus, urgentTone: opts.urgentTone || "" }));
       } else if (typeof opts.restoreScrollTop === "number" && tdBodyEl) {
-        requestAnimationFrame(() => { tdBodyEl.scrollTop = opts.restoreScrollTop; });
+        scheduleScroll(() => { tdBodyEl.scrollTop = opts.restoreScrollTop; });
       } else if (scrollBottom && tdBodyEl) {
-        requestAnimationFrame(() => { tdBodyEl.scrollTop = tdBodyEl.scrollHeight; });
+        scheduleScroll(() => { tdBodyEl.scrollTop = tdBodyEl.scrollHeight; });
       }
     }
     if (prevCount > 0 && th.latest?.id && !info.byId.has(th.latest.id)) {
@@ -64678,7 +64745,6 @@
     if (!activeThreadRoot) return;
     renderThreadDrawer(opts);
   }
-  let tdOpenSeq = 0;
   function openThreadDrawer(rootId, focusMsgId = "", anchorId = "", opts = {}) {
     if (!tdDrawer || !rootId) return;
     const myOpenSeq = ++tdOpenSeq;
@@ -64693,14 +64759,15 @@
     const hasTarget = resolved?.list.some((m) => entryKey(m) === targetId);
     if (!opts._loaded && entryIdNum(targetId) > 0 && (!hasTarget ||
         (resolved.localOnly && sup.earlier && !sup.entries?.some((e) => e.id === targetId)))) {
+      const canFallbackResolved = !!(resolved?.list.length && (hasTarget || !focusMsgId || focusMsgId === rootId));
       fetchThreadTopic("entry", targetId, () => myOpenSeq === tdOpenSeq).then((result) => {
         if (myOpenSeq !== tdOpenSeq) return;
         if (result) openThreadDrawer(result.root_id, focusMsgId || result.latest_id, anchorId || targetId, { ...opts, _loaded: true });
-        else if (resolved?.list.length) openThreadDrawer(rootId, focusMsgId, anchorId, { ...opts, _loaded: true });
+        else if (canFallbackResolved) openThreadDrawer(rootId, focusMsgId, anchorId, { ...opts, _loaded: true });
         else if (opts.fallbackTopic) openTopicByTitle(opts.fallbackTopic, { fromSearch: !!opts.fromSearch });
       }).catch((err) => {
         if (myOpenSeq !== tdOpenSeq) return;
-        if (resolved?.list.length) openThreadDrawer(rootId, focusMsgId, anchorId, { ...opts, _loaded: true });
+        if (canFallbackResolved) openThreadDrawer(rootId, focusMsgId, anchorId, { ...opts, _loaded: true });
         else if (opts.fallbackTopic) openTopicByTitle(opts.fallbackTopic, { fromSearch: !!opts.fromSearch });
         else if (err?.status !== 404) toast(err.message, "attn");
       });
@@ -64725,6 +64792,7 @@
     const preGutter = preM ? preM.gutter : -1;
     const lockSnap = preM ? preM.lockSnap : null;
     const prevVisualShift = desktopMode ? captureCollieVisualShift(wasAnyDrawer, prevOpenW, preSideW, preGutter) : 0;
+    if (!desktopMode && _drawerGlideState) finishDrawerGlide(true);
     const targetNextW = desktopMode ? unifiedDrawerW(preSideW) : (_lastThreadW || _lastDrawerW || 432);
     if (desktopMode && !hadThread && !wasAnyDrawer && !opts.immediate && sc && mainColWidthChangesForDrawer(targetNextW, preSideW, preGutter)) {
       parkOffscreenSuperRows(sc);
@@ -64740,8 +64808,19 @@
     clearTimeout(tdHideTimer);
     tdHideTimer = 0;
     if (tdDrawer) tdDrawer._sdHideTimer = 0;
-    const wasClosingOverlay = !desktopMode && !hadThread && !!tdDrawer && !tdDrawer.hidden;
-    resetDrawerMotion(tdDrawer, { keepWillChange: wasClosingOverlay });
+    clearTimeout(tdFocusTimer);
+    tdFocusTimer = 0;
+    tdFocusSeq++;
+    if (tdDrawer._scrollRAF && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(tdDrawer._scrollRAF);
+    }
+    tdDrawer._scrollRAF = 0;
+    clearTimeout(tdDrawer._fullRenderTimer);
+    tdDrawer._fullRenderTimer = 0;
+    if (tdDrawer._fullRenderRAF && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(tdDrawer._fullRenderRAF);
+    }
+    tdDrawer._fullRenderRAF = 0;
     const switched = activeThreadRoot !== realRoot;
     if (tdDraftRoot && tdDraftRoot !== realRoot) tdComposer?._clearFiles?.();
     tdDraftRoot = realRoot;
@@ -64753,16 +64832,62 @@
       tdLastSig = "";
       tdWorkersSig = "";
       tdLastCount = 0;
+      tdRootLoadSeq++;
+      tdLoadingRoot = false;
+      tdLoadingRootFor = "";
     }
     applyThreadWidth(preSideW >= 0 ? preSideW : undefined);
     const nextW = _lastThreadW || _lastDrawerW || 432;
     const mobileSwap = !isDesktopDrawerViewport() && (!!opts.returnTo || !!opts.restoring || closingNotesOverlay || wasAnyDrawer);
-    clearTimeout(tdDrawer._fullRenderTimer);
-    tdDrawer._fullRenderTimer = 0;
-    if (tdDrawer._fullRenderRAF && typeof cancelAnimationFrame === "function") {
-      cancelAnimationFrame(tdDrawer._fullRenderRAF);
+    const reducedMotion = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const willDesktopGlide = desktopMode && !hadThread && !opts.immediate && !reducedMotion && typeof requestAnimationFrame === "function" && (!wasAnyDrawer || Math.abs(nextW - prevOpenW) > 1);
+    const hasRestore = typeof opts.restoreScrollTop === "number";
+    const alreadyWarm = tdListEl?._tdRoot === realRoot && (tdListEl?.childElementCount || 0) >= resolved.list.length;
+    let coldCap = 6;
+    if (desktopMode && resolved.list.length > 4) {
+      let sampleChars = 0;
+      let hasTable = false;
+      const sampleN = Math.min(6, resolved.list.length);
+      for (let i = resolved.list.length - sampleN; i < resolved.list.length; i++) {
+        const txt = resolved.list[i]?.text || "";
+        sampleChars += txt.length;
+        if (!hasTable && /(?:^|\n)\s*\|.+\|/.test(txt)) hasTable = true;
+      }
+      coldCap = (hasTable || (sampleChars / sampleN) >= 180) ? 4 : 6;
     }
-    tdDrawer._fullRenderRAF = 0;
+    const coldSlice = (desktopMode ? willDesktopGlide : true) && !hadThread && !opts.immediate && !hasRestore && !alreadyWarm && resolved.list.length > coldCap;
+    let initialSliceStart = 0;
+    let initialSliceEnd = resolved.list.length;
+    const focusIdx = focusMsgId ? resolved.list.findIndex((m) => entryKey(m) === focusMsgId || m.id === focusMsgId) : -1;
+    if (coldSlice) {
+      initialSliceStart = focusIdx >= 0
+        ? Math.max(0, Math.min(resolved.list.length - coldCap, focusIdx - (desktopMode ? 1 : 2)))
+        : Math.max(0, resolved.list.length - coldCap);
+      initialSliceEnd = desktopMode
+        ? Math.min(resolved.list.length, initialSliceStart + coldCap)
+        : resolved.list.length;
+    }
+    // Render the target topic synchronously BEFORE unhiding #thread-drawer or starting any transition,
+    // so frame 0 can never expose stale title/messages/scroll from a previously viewed topic.
+    if (willDesktopGlide && tdDrawer?.style) tdDrawer.style.width = Math.round(nextW) + "px";
+    renderThreadDrawer({
+      allEntries,
+      info,
+      focusMsgId,
+      instantFocus: true,
+      deferFocus: true,
+      scrollBottom: !focusMsgId && !hasRestore,
+      restoreScrollTop: hasRestore ? opts.restoreScrollTop : undefined,
+      sliceStart: initialSliceStart,
+      sliceEnd: initialSliceEnd,
+      force: switched || !alreadyWarm,
+    });
+    if (switched && tdBodyEl && !hasRestore) {
+      markProgrammaticScroll(120);
+      tdBodyEl.scrollTop = 0;
+    }
+    const wasClosingOverlay = !desktopMode && !hadThread && !!tdDrawer && !tdDrawer.hidden;
+    resetDrawerMotion(tdDrawer, { keepWillChange: wasClosingOverlay });
     if (!desktopMode && rootVHSyncTimer) syncRootVHNow();
     else if (!desktopMode && rootVHSyncPending) syncRootVHNow(true);
     const wasHidden = !!tdDrawer.hidden;
@@ -64806,73 +64931,32 @@
     if (!closingNotesOverlay) {
       syncNotebookVisibility({ immediate: wasAnyDrawer || !!opts.immediate || closingWideNotes, deferShift: !hadThread && !opts.immediate && desktopMode, sideW: preSideW });
     }
-    const reducedMotion = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const willDesktopGlide = desktopMode && !hadThread && !opts.immediate && !reducedMotion && typeof requestAnimationFrame === "function" && (!wasAnyDrawer || Math.abs(nextW - prevOpenW) > 1);
-    const hasRestore = typeof opts.restoreScrollTop === "number";
-    const alreadyWarm = tdListEl?._tdRoot === realRoot && (tdListEl?.childElementCount || 0) >= resolved.list.length;
-    let coldCap = 6;
-    if (desktopMode && resolved.list.length > 4) {
-      let sampleChars = 0;
-      let hasTable = false;
-      const sampleN = Math.min(6, resolved.list.length);
-      for (let i = resolved.list.length - sampleN; i < resolved.list.length; i++) {
-        const txt = resolved.list[i]?.text || "";
-        sampleChars += txt.length;
-        if (!hasTable && /(?:^|\n)\s*\|.+\|/.test(txt)) hasTable = true;
-      }
-      coldCap = (hasTable || (sampleChars / sampleN) >= 180) ? 4 : 6;
-    }
-    const coldSlice = (desktopMode ? willDesktopGlide : true) && !hadThread && !opts.immediate && !hasRestore && !alreadyWarm && resolved.list.length > coldCap;
-    let initialSliceStart = 0;
-    let initialSliceEnd = resolved.list.length;
-    const focusIdx = focusMsgId ? resolved.list.findIndex((m) => entryKey(m) === focusMsgId || m.id === focusMsgId) : -1;
-    if (coldSlice) {
-      initialSliceStart = focusIdx >= 0
-        ? Math.max(0, Math.min(resolved.list.length - coldCap, focusIdx - (desktopMode ? 1 : 2)))
-        : Math.max(0, resolved.list.length - coldCap);
-      initialSliceEnd = desktopMode
-        ? Math.min(resolved.list.length, initialSliceStart + coldCap)
-        : resolved.list.length;
-    }
+    if (tdWorkersEl && !tdWorkersEl.hidden) tdWorkersEl._syncScrollFade?.();
+    const snapTopicScroll = switched || !hadThread || !desktopMode || willDesktopGlide || !!opts.immediate;
     let desktopPostBackfill = null;
     let pendingPostGlideFocus = (willDesktopGlide && focusMsgId) ? focusMsgId : "";
     let focusAlreadyAligned = false;
-    if (willDesktopGlide) {
-      if (tdDrawer?.style) tdDrawer.style.width = Math.round(nextW) + "px";
-      renderThreadDrawer({
-        allEntries,
-        info,
-        focusMsgId,
-        instantFocus: true,
-        deferFocus: true,
-        scrollBottom: !focusMsgId && !hasRestore,
-        restoreScrollTop: hasRestore ? opts.restoreScrollTop : undefined,
-        sliceStart: initialSliceStart,
-        sliceEnd: initialSliceEnd,
-        force: !alreadyWarm,
-      });
-      if (tdBodyEl) {
-        if (hasRestore) {
+    if (tdBodyEl) {
+      if (hasRestore) {
+        markProgrammaticScroll(120);
+        tdBodyEl.scrollTop = opts.restoreScrollTop;
+      } else if (focusMsgId && snapTopicScroll) {
+        if (focusIdx >= 0 && focusIdx === initialSliceStart) {
           markProgrammaticScroll(120);
-          tdBodyEl.scrollTop = opts.restoreScrollTop;
-        } else if (focusMsgId) {
-          if (focusIdx >= 0 && focusIdx === initialSliceStart) {
-            markProgrammaticScroll(120);
-            tdBodyEl.scrollTop = 0;
-            focusAlreadyAligned = true;
-          } else {
-            focusNodeInDrawer(focusMsgId, { instant: true, scrollOnly: true });
-            focusAlreadyAligned = true;
-          }
+          tdBodyEl.scrollTop = 0;
+          focusAlreadyAligned = true;
         } else {
-          markProgrammaticScroll(120);
-          tdBodyEl.scrollTop = tdBodyEl.scrollHeight;
+          focusNodeInDrawer(focusMsgId, { instant: true, scrollOnly: true });
+          focusAlreadyAligned = true;
         }
+      } else if (!focusMsgId) {
+        markProgrammaticScroll(120);
+        tdBodyEl.scrollTop = tdBodyEl.scrollHeight;
       }
     }
     let glided = false;
     const onOpenPostGlide = () => {
-      if (activeThreadRoot === realRoot && !tdDrawer.hidden) {
+      if (myOpenSeq === tdOpenSeq && activeThreadRoot === realRoot && !tdDrawer.hidden) {
         if (pendingPostGlideFocus) {
           const fid = pendingPostGlideFocus;
           pendingPostGlideFocus = "";
@@ -64926,41 +65010,42 @@
     if (desktopMode && lockSnap && view === "collie") {
       beginCollieLayoutLock(lockSnap, { trackTransition: false, duration: 240, skipInitialApply: glided });
     }
-    if (!willDesktopGlide) {
+    if (willDesktopGlide && !glided && (initialSliceStart > 0 || initialSliceEnd < resolved.list.length)) {
+      initialSliceStart = 0;
+      initialSliceEnd = resolved.list.length;
       renderThreadDrawer({
         allEntries,
         info,
         focusMsgId,
         urgentTone: opts.urgentTone || "",
-        instantFocus: (!desktopMode || glided) && !hadThread && !opts.immediate,
+        instantFocus: true,
+        deferFocus: true,
         scrollBottom: !focusMsgId && !hasRestore,
         restoreScrollTop: hasRestore ? opts.restoreScrollTop : undefined,
-        sliceStart: initialSliceStart,
-        sliceEnd: initialSliceEnd,
-        force: !alreadyWarm,
+        sliceStart: 0,
+        sliceEnd: resolved.list.length,
+        force: false,
       });
-    } else if (!glided) {
-      if (initialSliceStart > 0 || initialSliceEnd < resolved.list.length) {
-        initialSliceStart = 0;
-        initialSliceEnd = resolved.list.length;
-        renderThreadDrawer({
-          allEntries,
-          info,
-          focusMsgId,
-          urgentTone: opts.urgentTone || "",
-          instantFocus: true,
-          deferFocus: !!pendingPostGlideFocus,
-          scrollBottom: !focusMsgId && !hasRestore,
-          restoreScrollTop: hasRestore ? opts.restoreScrollTop : undefined,
-          sliceStart: 0,
-          sliceEnd: resolved.list.length,
-          force: false,
-        });
-      }
-      if (pendingPostGlideFocus) {
-        const fid = pendingPostGlideFocus;
-        pendingPostGlideFocus = "";
-        focusNodeInDrawer(fid, { instant: true, skipScroll: focusAlreadyAligned && initialSliceStart === 0, urgentTone: opts.urgentTone || "" });
+      focusAlreadyAligned = false;
+    }
+    if (!glided) {
+      pendingPostGlideFocus = "";
+      const runPostOpenFocus = () => {
+        tdDrawer._scrollRAF = 0;
+        if (myOpenSeq !== tdOpenSeq || activeThreadRoot !== realRoot || tdDrawer.hidden) return;
+        if (focusMsgId) {
+          const skipScroll = focusAlreadyAligned && !(tdBodyEl && tdBodyEl.clientHeight <= 0);
+          focusNodeInDrawer(focusMsgId, { instant: snapTopicScroll, skipScroll, urgentTone: opts.urgentTone || "" });
+        } else if (hasRestore && tdBodyEl) {
+          tdBodyEl.scrollTop = opts.restoreScrollTop;
+        } else if (tdBodyEl) {
+          tdBodyEl.scrollTop = tdBodyEl.scrollHeight;
+        }
+      };
+      if (typeof requestAnimationFrame === "function") {
+        tdDrawer._scrollRAF = requestAnimationFrame(runPostOpenFocus);
+      } else {
+        runPostOpenFocus();
       }
     }
     if (initialSliceStart > 0 || initialSliceEnd < resolved.list.length) {
@@ -64968,7 +65053,7 @@
       let remEnd = initialSliceEnd;
       const mountNextChunk = () => {
         tdDrawer._fullRenderTimer = 0;
-        if (activeThreadRoot !== realRoot || tdDrawer.hidden) return;
+        if (myOpenSeq !== tdOpenSeq || activeThreadRoot !== realRoot || tdDrawer.hidden) return;
         if (isLayoutGliding()) {
           tdDrawer._fullRenderTimer = setTimeout(mountNextChunk, 48);
           return;
@@ -65039,6 +65124,13 @@
       cancelAnimationFrame(tdDrawer._fullRenderRAF);
     }
     tdDrawer._fullRenderRAF = 0;
+    if (tdDrawer._scrollRAF && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(tdDrawer._scrollRAF);
+    }
+    tdDrawer._scrollRAF = 0;
+    clearTimeout(tdFocusTimer);
+    tdFocusTimer = 0;
+    tdFocusSeq++;
     activeThreadRoot = null;
     activeThreadAnchor = "";
     drawerReplyTarget = null;
@@ -65046,6 +65138,9 @@
     tdLastSig = "";
     tdWorkersSig = "";
     tdLastCount = 0;
+    tdRootLoadSeq++;
+    tdLoadingRoot = false;
+    tdLoadingRootFor = "";
     if (!overlayCloseAnim && !desktopCloseAnim && tdWorkersEl) { tdWorkersEl.hidden = true; tdWorkersEl.innerHTML = ""; }
     if (desktopCloseAnim) {
       resetDrawerMotion(tdDrawer);
@@ -65090,9 +65185,9 @@
       if (tdDrawer) tdDrawer._sdHideTimer = 0;
       if (activeThreadRoot || appEl.classList.contains("has-thread")) return;
       resetDrawerMotion(tdDrawer);
-      if (tdWorkersEl) { tdWorkersEl.hidden = true; tdWorkersEl.innerHTML = ""; }
       tdDrawer.hidden = true;
       if ("inert" in tdDrawer) tdDrawer.inert = true;
+      clearThreadDrawerDom();
       if (tdScrim) {
         tdScrim.classList.remove("is-dragging", "is-scrim-prep", "is-scrim-opening", "is-scrim-closing", "is-scrim-hold", "is-drag-dismissing");
         clearSheetDismissMotion(tdScrim);
