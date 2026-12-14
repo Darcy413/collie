@@ -17550,6 +17550,14 @@
       }
       const oldShareBtn = oldActs.querySelector?.(".share-btn[data-share]");
       if (oldShareBtn && oldShareBtn.parentNode === oldActs) oldActs.removeChild(oldShareBtn);
+      const citeBtn = oldActs.querySelector?.(".cite-act-btn[data-cite]");
+      if (citeBtn) {
+        const citeLbl = tx("collie.citeInsert", "插入引用");
+        if (citeBtn.getAttribute?.("title") !== citeLbl) {
+          citeBtn.setAttribute?.("title", citeLbl);
+          citeBtn.setAttribute?.("aria-label", citeLbl);
+        }
+      }
       const pinBtn = oldActs.querySelector?.(".pin-btn[data-pin]");
       if (pinBtn) {
         const wantPin = !!item.pinned;
@@ -17656,6 +17664,14 @@
     if (reBtn.getAttribute?.("title") !== reLbl) {
       reBtn.setAttribute?.("title", reLbl);
       reBtn.setAttribute?.("aria-label", reLbl);
+    }
+    const citeBtn = actsEl.querySelector?.(".cite-act-btn[data-cite]");
+    if (citeBtn && citeBtn.parentNode === actsEl) {
+      const citeLbl = tx("collie.citeInsert", "插入引用");
+      if (citeBtn.getAttribute?.("title") !== citeLbl) {
+        citeBtn.setAttribute?.("title", citeLbl);
+        citeBtn.setAttribute?.("aria-label", citeLbl);
+      }
     }
     const shareBtn = actsEl.querySelector?.(".share-btn[data-share]");
     if (shareBtn && shareBtn.parentNode === actsEl) {
@@ -24367,7 +24383,9 @@
     }
   });
   $("#super-input")?.addEventListener("keydown", (ev) => {
+    if (ev.defaultPrevented) return;
     if (ev.key === "Escape" && replyTo && !ev.isComposing && ev.keyCode !== 229) {
+      if (typeof isSuperCiteSuggestOpen === "function" && isSuperCiteSuggestOpen()) return;
       ev.preventDefault();
       cancelComposerReplyTarget();
     }
@@ -24526,6 +24544,18 @@
       return;
     }
     collapseOpenSilentAcks();
+    const citeBtn = ev.target?.closest?.(".cite-act-btn[data-cite]");
+    if (citeBtn) {
+      const threadBox = $("#super-thread");
+      if (threadBox && typeof threadBox.contains === "function" && !threadBox.contains(citeBtn) && !citeBtn.closest?.("#super-thread")) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      const targetEntry = findChatEntryById(citeBtn.dataset.cite);
+      if (targetEntry && targetEntry.id && typeof insertEntryCiteIntoSuperInput === "function") {
+        insertEntryCiteIntoSuperInput(targetEntry);
+      }
+      return;
+    }
     const b = ev.target?.closest?.(".re-btn[data-re]");
     if (!b) return;
     const threadBox = $("#super-thread");
@@ -25549,6 +25579,7 @@
     fallbackToHubOnOffline: true,
     routerTyping: true,
     beforeSend: () => {
+      if (typeof closeSuperCiteSuggest === "function") closeSuperCiteSuggest();
       const re = replyTo;
       const sc = view === "collie" ? viewScroller("collie") : null;
       const nearBot = !re?.entry || (!anchorWin && isCollieNearBottom(sc));
@@ -26210,7 +26241,13 @@
     if (dis) { ev.preventDefault(); ev.stopPropagation(); dismissPending(dis.dataset.dismiss); return; }
     const askOpt = ev.target.closest("[data-pq-ask-pane][data-pq-ask-choice], [data-pq-ask-pane][data-pq-ask-key]");
     if (askOpt) { ev.preventDefault(); ev.stopPropagation(); answerPendingAsk(askOpt.dataset.pqAskPane, askOpt.dataset.pqAskChoice ?? null, askOpt.dataset.pqAskKey || ""); return; }
-    if (ev.target.closest("[data-toggle-pending]")) { ev.preventDefault(); pendingOpen = !pendingOpen; renderPendingBar(); return; }
+    if (ev.target.closest("[data-toggle-pending]")) {
+      ev.preventDefault();
+      pendingOpen = !pendingOpen;
+      if (pendingOpen && typeof closeSuperCiteSuggest === "function") closeSuperCiteSuggest();
+      renderPendingBar();
+      return;
+    }
     const openW = ev.target.closest("[data-pq-open-worker]");
     if (openW) { ev.preventDefault(); openPendingAskContext(openW.dataset.pqOpenWorker); return; }
     const go = ev.target.closest("[data-goto-pending]");
@@ -54488,6 +54525,12 @@
   const pinActBtn = (id, on) => `<button type="button" class="pin-btn${on ? " on" : ""}" data-pin="${esc(id)}" aria-pressed="${!!on}" title="${esc(on ? tx("collie.unpin", "取消书签") : tx("collie.pin", "加入书签"))}" aria-label="${esc(on ? tx("collie.unpin", "取消书签") : tx("collie.pin", "加入书签"))}">${ICON_PIN}</button>`;
   const shareActBtn = (id) => `<button type="button" class="share-btn" data-share="${esc(id)}" title="${esc(tx("share.btnTitle", "生成分享图"))}" aria-label="${esc(tx("share.btnTitle", "生成分享图"))}">${ICON_SHARE}</button>`;
   const focusActBtn = (id, rootId) => rootId ? `<button type="button" class="focus-btn" data-open-thread="${esc(rootId)}" data-focus-msg="${esc(id)}" aria-expanded="false" title="${esc(tx("collie.focusThread", "话题专注"))}" aria-label="${esc(tx("collie.focusThread", "话题专注"))}">${ICON_TOPIC}</button>` : "";
+  const ICON_CITE_INSERT = `<svg class="ic-cite" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4.5" width="18" height="15" rx="7.5"/><path d="M14.75 14.75 9.25 9.25"/><path d="M13.5 9.25H9.25v4.25"/></svg>`;
+  const citeActBtn = (id) => {
+    if (!id || !/^e\d+$/.test(String(id))) return "";
+    const lbl = esc(tx("collie.citeInsert", "插入引用"));
+    return `<button type="button" class="cite-act-btn" data-cite="${esc(id)}" title="${lbl}" aria-label="${lbl}">${ICON_CITE_INSERT}</button>`;
+  };
   // A deleted message may still be in an earlier page, a quoted reply or a
   // pending touch-scroll batch. Never spill it back into the new live window.
   function reconcileChatDeletion(s) {
@@ -54842,14 +54885,16 @@
       <span class="act-sep" aria-hidden="true"></span>
       <button type="button" class="copy-btn" data-copy="${esc(e.id)}" title="${esc(tx("common.copy", "复制"))}" aria-label="${esc(tx("common.copy", "复制"))}">${ICON_COPY}${ICON_COPY_OK}</button>
       <button type="button" class="re-btn" data-re="${esc(e.id)}" title="${esc(tx("collie.quoteReply", "引用回复"))}" aria-label="${esc(tx("collie.quoteReply", "引用回复"))}">${ICON_QUOTE}</button>
+      ${citeActBtn(e.id)}
       ${shareActBtn(e.id)}
       ${focusActBtn(e.id, focusRoot)}
       ${pinActBtn(e.id, pinned)}
       ${deleteChatBtn(e)}
       ${at ? `<span class="t">${esc(sepTime(at))}</span>` : ""}</div>` : "";
-  // Under your own message, at its right edge: when you said it, focus-thread, copy, and pin.
+  // Under your own message, at its right edge: when you said it, focus-thread, cite, copy, and pin.
   const mineActs = (e, at, pinned = false, focusRoot = "") => e.id ? `<div class="msg-acts">${at ? `<span class="t">${esc(sepTime(at))}</span>` : ""}
       ${focusActBtn(e.id, focusRoot)}
+      ${citeActBtn(e.id)}
       <button type="button" class="copy-btn" data-copy="${esc(e.id)}" title="${esc(tx("common.copy", "复制"))}" aria-label="${esc(tx("common.copy", "复制"))}">${ICON_COPY}${ICON_COPY_OK}</button>
       ${pinActBtn(e.id, pinned)}
       ${deleteChatBtn(e)}</div>` : "";
@@ -74259,7 +74304,7 @@
     if (!tracker || tracker.lastCompositionEndAt === null) return false;
     if (e?.key !== "Enter" || e.shiftKey || e.metaKey || e.ctrlKey || e.altKey) return false;
     const ts = (typeof e.timeStamp === "number" && e.timeStamp > 0) ? e.timeStamp : performance.now();
-    return Math.abs(ts - tracker.lastCompositionEndAt) <= 30;
+    return Math.abs(ts - tracker.lastCompositionEndAt) < 50;
   }
 
   function bindComposer(form, input, send, machine, opts = {}) {
@@ -74336,6 +74381,8 @@
       });
     }
     input.addEventListener("keydown", (e) => {
+      if (e.defaultPrevented) return;
+      if (input.id === "super-input" && typeof handleSuperCiteSuggestKeydown === "function" && handleSuperCiteSuggestKeydown(e, ime)) return;
       if (e.key !== "Enter" || e.shiftKey) return;
       if (isIMEComposing(e, ime)) return;
       if (isPostCompositionSafariEnter(e, ime)) {
@@ -76599,6 +76646,7 @@
       try { const tf = timerForm || $("#timer-form"); if (tf) syncTimerForm(tf); } catch {}
     }
     try { window.__collieRefreshSearchLang?.(); } catch {}
+    try { syncSuperCiteSuggestLang(); } catch {}
   }
   if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
     const _scrollRevealTimers = new WeakMap();
@@ -77060,6 +77108,655 @@
     window.addEventListener("hashchange", () => hideAll());
   }
 
+  // ───────────────────────────── Inline cite input & # quick autocomplete
+  const CITE_LABEL_MAX_UNITS = 1200;
+  const CITE_LABEL_CLAUSE_MIN_UNITS = 600;
+  const CITE_SUGGEST_MAX_ITEMS = 7;
+  const ICON_CITE_SUGGEST_ARROW = `<svg class="cs-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M11.2 11.2 4.8 4.8"/><path d="M9.6 4.8H4.8v4.8"/></svg>`;
+  const CITE_GENERIC_TOPICS = new Set(["话题线", "thread", "collie"]);
+
+  function sanitizeCiteLabel(raw) {
+    let s = String(raw ?? "")
+      .replace(/[\r\n\t]+/g, " ")
+      .replace(/[\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]+/g, "")
+      .replace(/```[\s\S]*?```/g, " ")
+      .replace(/\[image:[^\]]*\]/gi, " ")
+      .replace(/!\[([^\]\n]*)\]\([^)\n]*\)/g, "$1")
+      .replace(/\[([^\]\n]+)\]\([^)\n]*\)/g, "$1")
+      .replace(/^\s*(?:[#>*•]+|[-+*]\s+|\d+[.)]\s+)+/, "")
+      .replace(/\\([!"#$%&'()*+,\-.\/:;<=>?@\[\\\]^_`{|}~])/g, "$1")
+      .replace(/(\*\*|__|~~)/g, "")
+      .replace(/`+/g, "")
+      .replace(/[\[\]()\\]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    s = s.replace(/^[\s,，、：:；;·•—–。！？!?]+/, "")
+      .replace(/[\s,，、：:；;·•\-—–。！？!?]+$/, "")
+      .trim();
+    return s;
+  }
+
+  function clipCiteLabel(raw, maxUnits = CITE_LABEL_MAX_UNITS) {
+    const str = sanitizeCiteLabel(raw);
+    if (!str) return "";
+    const enforceMaxLen = (v) => {
+      const chars = Array.from(v);
+      return chars.length <= 36 ? v : chars.slice(0, 35).join("").trimEnd() + "…";
+    };
+    if (threadTitleVisualUnits(str) <= maxUnits) return enforceMaxLen(str);
+    let accU = 0;
+    let bestBreak = "";
+    let offset = 0;
+    for (const ch of str) {
+      const cu = threadTitleCharUnits(ch);
+      if (accU >= CITE_LABEL_CLAUSE_MIN_UNITS && accU <= maxUnits && /[，,、：:；;—–·|]/.test(ch)) {
+        bestBreak = str.slice(0, offset);
+      }
+      if (accU + cu > maxUnits) break;
+      accU += cu;
+      offset += ch.length;
+    }
+    if (bestBreak) {
+      const cleanBreak = sanitizeCiteLabel(bestBreak);
+      if (cleanBreak && threadTitleVisualUnits(cleanBreak) >= CITE_LABEL_CLAUSE_MIN_UNITS) {
+        return enforceMaxLen(cleanBreak);
+      }
+    }
+    const budget = Math.max(400, maxUnits - 100);
+    let u = 0;
+    let cutIdx = 0;
+    for (const ch of str) {
+      const cu = threadTitleCharUnits(ch);
+      if (u + cu > budget) break;
+      u += cu;
+      cutIdx += ch.length;
+    }
+    let clipped = str.slice(0, cutIdx);
+    const nextCh = str.slice(cutIdx, cutIdx + 1);
+    if (/[A-Za-z0-9]/.test(nextCh) && /[A-Za-z0-9]$/.test(clipped)) {
+      const ws = clipped.lastIndexOf(" ");
+      if (ws > 0 && ws >= clipped.length - 10 && threadTitleVisualUnits(clipped.slice(0, ws)) >= 500) {
+        clipped = clipped.slice(0, ws);
+      }
+    }
+    clipped = clipped.replace(/[\s,，、：:；;·•\-—–]+$/, "").trim();
+    const base = clipped || str.slice(0, Math.max(1, cutIdx)).trim();
+    return enforceMaxLen(base.length < str.length ? base + "…" : base);
+  }
+
+  function isUsableCiteTopic(topic) {
+    const clean = sanitizeCiteLabel(typeof cleanTopicText === "function" ? cleanTopicText(topic) : topic);
+    if (!clean) return "";
+    if (CITE_GENERIC_TOPICS.has(clean.toLowerCase())) return "";
+    return clean;
+  }
+
+  function buildEntryCiteTopicMap(entries) {
+    const map = new Map();
+    const list = Array.isArray(entries) ? entries : [];
+    if (Array.isArray(sup?.topics)) {
+      for (const t of sup.topics) {
+        const tp = isUsableCiteTopic(t?.topic || t?.title);
+        if (!tp) continue;
+        if (Array.isArray(t.entry_ids)) {
+          for (const eid of t.entry_ids) if (eid && !map.has(eid)) map.set(eid, tp);
+        }
+        if (t.root_id && !map.has(t.root_id)) map.set(t.root_id, tp);
+        if (t.latest_id && !map.has(t.latest_id)) map.set(t.latest_id, tp);
+      }
+    }
+    if (list.length && typeof computeReplyThreads === "function") {
+      try {
+        const info = computeReplyThreads(list);
+        if (info?.allMsgToRoot && info?.allThreads) {
+          for (const e of list) {
+            if (!e?.id || map.has(e.id)) continue;
+            const rootId = info.allMsgToRoot.get(e.id);
+            const th = rootId ? info.allThreads.get(rootId) : null;
+            const tp = isUsableCiteTopic(th?.topic);
+            if (tp) map.set(e.id, tp);
+          }
+        }
+      } catch {}
+    }
+    for (const e of list) {
+      if (!e?.id) continue;
+      const direct = isUsableCiteTopic(e.topic);
+      if (direct) map.set(e.id, direct);
+    }
+    return map;
+  }
+
+  function buildCiteShortLabel(entry, opts = null) {
+    const e = entry || {};
+    const directTopic = isUsableCiteTopic(opts?.topic ?? e.topic);
+    if (directTopic) {
+      const clipped = clipCiteLabel(directTopic);
+      if (clipped) return clipped;
+    }
+    if (e.id && opts?.topicMap instanceof Map) {
+      const mapped = isUsableCiteTopic(opts.topicMap.get(e.id));
+      if (mapped) {
+        const clipped = clipCiteLabel(mapped);
+        if (clipped) return clipped;
+      }
+    } else if (e.id && opts?.resolveTopic !== false && typeof allKnownEntries === "function") {
+      const mapped = isUsableCiteTopic(buildEntryCiteTopicMap(allKnownEntries()).get(e.id));
+      if (mapped) {
+        const clipped = clipCiteLabel(mapped);
+        if (clipped) return clipped;
+      }
+    }
+
+    const rawText = String(e.text || "");
+    const plain = typeof threadEntryPlainText === "function" ? threadEntryPlainText(e) : rawText;
+    const lines = typeof cleanThreadLines === "function" ? cleanThreadLines(plain) : [sanitizeCiteLabel(plain)].filter(Boolean);
+    if (lines.length) {
+      let lineIdx = 0;
+      while (lineIdx < lines.length - 1 && typeof isThreadAckPhrase === "function" && isThreadAckPhrase(stripLeadingThreadAck(lines[lineIdx]))) {
+        lineIdx++;
+      }
+      let lead = typeof stripLeadingThreadAck === "function" ? stripLeadingThreadAck(lines[lineIdx]) : lines[lineIdx];
+      if (!sanitizeCiteLabel(lead)) lead = lines[lineIdx];
+      const clause = typeof extractThreadTitleClause === "function" ? (extractThreadTitleClause(lead) || lead) : lead;
+      const clipped = clipCiteLabel(clause);
+      if (clipped) return clipped;
+    }
+    const rawClipped = clipCiteLabel(plain);
+    if (rawClipped) return rawClipped;
+
+    if (/\[image:[^\]]+\]/i.test(rawText)) {
+      return clipCiteLabel(tx("collie.imageMsg", "图片消息")) || "图片消息";
+    }
+    if (e.role === "user" && typeof splitUserAttachmentBlock === "function") {
+      const split = splitUserAttachmentBlock(rawText);
+      if (split.paths?.length) {
+        const hasImg = split.paths.some((p) => typeof IMG_EXT !== "undefined" && IMG_EXT.test(p));
+        const fb = hasImg ? tx("collie.imageMsg", "图片消息") : tx("collie.attachMsg", "附件消息");
+        return clipCiteLabel(fb) || "附件消息";
+      }
+    }
+    if (/^[ \t]{0,3}(?:`{3,}|~{3,})/m.test(rawText)) {
+      return clipCiteLabel(tx("collie.codeSnippet", "代码片段")) || "代码片段";
+    }
+    if (Array.isArray(e.options) && e.options.some((o) => typeof o === "string" && o.trim())) {
+      return clipCiteLabel(tx("collie.citeFallbackPending", "待拍板消息")) || "待拍板消息";
+    }
+    return clipCiteLabel(tx("collie.citeFallbackMsg", "历史消息")) || "历史消息";
+  }
+
+  function insertCiteTokenIntoValue(value, start, end, label, entryId, opts = null) {
+    const text = String(value ?? "");
+    const eid = String(entryId || "").trim();
+    const safeLabel = sanitizeCiteLabel(label) || clipCiteLabel(tx("collie.citeFallbackMsg", "历史消息")) || "历史消息";
+    const s = Math.max(0, Math.min(text.length, typeof start === "number" ? start : text.length));
+    const e = Math.max(s, Math.min(text.length, typeof end === "number" ? end : s));
+    const before = text.slice(0, s);
+    const after = text.slice(e);
+    const needLeadSpace = !opts?.fromHashTrigger && before.length > 0 && !/[\s\u00A0\u3000(\[{（【「『“‘：，、；]$/.test(before);
+    const lead = needLeadSpace ? " " : "";
+    const token = `[${safeLabel}](#${eid})`;
+    const hasTrailSpace = /^[ \t]/.test(after);
+    const trail = hasTrailSpace ? "" : " ";
+    const nextValue = before + lead + token + trail + after;
+    const caret = before.length + lead.length + token.length + 1;
+    return { value: nextValue, caret, token };
+  }
+
+  function extractHashCiteTrigger(value, caretPos, selectionEnd = caretPos) {
+    const text = String(value ?? "");
+    const start = typeof caretPos === "number" ? caretPos : text.length;
+    const end = typeof selectionEnd === "number" ? selectionEnd : start;
+    if (start !== end || start <= 0 || start > text.length) return null;
+    const before = text.slice(0, start);
+    const m = before.match(/(?:^|[\s\u00A0\u3000])#([^\s\u00A0\u3000]*)$/);
+    if (!m) return null;
+    const query = m[1] || "";
+    if (query.startsWith("#")) return null;
+    const hashStart = start - query.length - 1;
+    return { start: hashStart, end: start, query };
+  }
+
+  function rankCiteCandidates(entries, query, opts = null) {
+    const list = Array.isArray(entries) ? entries : [];
+    const limit = Math.max(1, Math.min(8, Number(opts?.limit) || CITE_SUGGEST_MAX_ITEMS));
+    const q = String(query ?? "").trim().toLowerCase();
+    const compactQ = q.replace(/[\s#\-_:/]+/g, "");
+    const topicMap = opts?.topicMap instanceof Map ? opts.topicMap : buildEntryCiteTopicMap(list);
+    const seen = new Set();
+    const dedup = [];
+    for (let i = list.length - 1; i >= 0; i--) {
+      const e = list[i];
+      if (!e || !e.id || !/^e\d+$/.test(String(e.id))) continue;
+      if (e.role !== "collie" && e.role !== "user") continue;
+      if (seen.has(e.id)) continue;
+      if (typeof isHiddenSuperEntry === "function" && isHiddenSuperEntry(e)) continue;
+      seen.add(e.id);
+      dedup.push({ entry: e, recency: i });
+    }
+
+    const scored = [];
+    for (let idx = 0; idx < dedup.length; idx++) {
+      const { entry: e, recency } = dedup[idx];
+      const topic = topicMap.get(e.id) || "";
+      const label = buildCiteShortLabel(e, { topic, topicMap, resolveTopic: false });
+      const rawPlain = typeof threadEntryPlainText === "function" ? threadEntryPlainText(e) : String(e.text || "");
+      const summary = citeEntrySummary(rawPlain);
+      const isPending = typeof opts?.isPending === "function" ? !!opts.isPending(e) : isCiteTargetOpenPending(e, e.id);
+      const when = e.at ? sepTime(e.at) : "";
+      let score = 0;
+      if (!q) {
+        score = 10;
+      } else {
+        const idLow = String(e.id).toLowerCase();
+        const topicLow = topic.toLowerCase();
+        const labelLow = label.toLowerCase();
+        const bodyLow = String(rawPlain || "").toLowerCase();
+        const compactTopic = topicLow ? topicLow.replace(/[\s#\-_:/`*]+/g, "") : "";
+        const compactLabel = labelLow.replace(/[\s#\-_:/`*]+/g, "");
+        const compactBody = bodyLow.replace(/[\s#\-_:/`*]+/g, "");
+        if (idLow === q || (/^\d+$/.test(q) && idLow === "e" + q)) score = 120;
+        else if ((topicLow && topicLow.startsWith(q)) || labelLow.startsWith(q)) score = 100;
+        else if ((topicLow && topicLow.includes(q)) || labelLow.includes(q)) score = 80;
+        else if (idLow.startsWith(q) || (/^\d+$/.test(q) && idLow.startsWith("e" + q))) score = 70;
+        else if (compactQ.length >= 2 && ((compactTopic && compactTopic.includes(compactQ)) || compactLabel.includes(compactQ))) score = 65;
+        else if (bodyLow.startsWith(q)) score = 50;
+        else if (bodyLow.includes(q)) score = 40;
+        else if (compactQ.length >= 2 && compactBody.includes(compactQ)) score = 35;
+        if (!score) continue;
+        if (isPending) score += 6;
+      }
+      const normLbl = typeof normalizeThreadCompareText === "function" ? normalizeThreadCompareText(label) : label.toLowerCase();
+      const normSum = typeof normalizeThreadCompareText === "function" ? normalizeThreadCompareText(summary) : summary.toLowerCase();
+      const redundant = !summary || (normLbl && normSum && (normSum === normLbl || (normLbl.includes(normSum) && normSum.length <= normLbl.length)));
+      const displaySummary = redundant
+        ? (e.role === "user" ? tx("common.you", "你") : (typeof identityDisplayName === "function" ? identityDisplayName() : "Collie"))
+        : summary;
+      scored.push({
+        id: e.id,
+        entry: e,
+        topic,
+        label,
+        summary: displaySummary,
+        when,
+        isPending,
+        score,
+        recency,
+      });
+    }
+    scored.sort((a, b) => (b.score - a.score) || (b.recency - a.recency));
+    return scored.slice(0, limit);
+  }
+
+  const citeSuggestState = {
+    open: false,
+    items: [],
+    activeIdx: 0,
+    trigger: null,
+    dismissedHashPos: -1,
+    pointerInside: false,
+    pointerInsideUntil: 0,
+    bound: false,
+    activeMenuKind: "",
+  };
+
+  function isCompetingSlashMenuOpen(input) {
+    if (citeSuggestState.activeMenuKind && citeSuggestState.activeMenuKind !== "cite") return true;
+    const val = String(input?.value || "");
+    const caret = typeof input?.selectionStart === "number" ? input.selectionStart : val.length;
+    if (/^\/[^\s]*$/.test(val.slice(0, caret))) return true;
+    if (typeof document !== "undefined" && typeof document.querySelectorAll === "function") {
+      try {
+        const nodes = document.querySelectorAll('#slash-menu:not([hidden]), .slash-menu:not([hidden]), [data-composer-menu="slash"]:not([hidden])');
+        for (const n of nodes || []) {
+          if (n && !n.hidden && n.getAttribute?.("aria-hidden") !== "true") return true;
+        }
+      } catch {}
+    }
+    return false;
+  }
+
+  function notifyComposerMenuState(kind, open) {
+    if (open) {
+      citeSuggestState.activeMenuKind = kind || "";
+      if (kind !== "cite") closeSuperCiteSuggest();
+    } else if (!kind || citeSuggestState.activeMenuKind === kind) {
+      citeSuggestState.activeMenuKind = "";
+    }
+  }
+
+  function isSuperCiteSuggestOpen() {
+    return !!citeSuggestState.open && citeSuggestState.items.length > 0;
+  }
+
+  function closeSuperCiteSuggest(opts = null) {
+    const wasOpen = citeSuggestState.open;
+    citeSuggestState.open = false;
+    citeSuggestState.items = [];
+    citeSuggestState.activeIdx = 0;
+    if (opts?.dismissAt != null) citeSuggestState.dismissedHashPos = opts.dismissAt;
+    if (opts?.clearDismiss) citeSuggestState.dismissedHashPos = -1;
+    citeSuggestState.trigger = null;
+    if (citeSuggestState.activeMenuKind === "cite") citeSuggestState.activeMenuKind = "";
+    const pop = $("#cite-suggest");
+    if (pop) {
+      pop.hidden = true;
+      pop.replaceChildren?.();
+    }
+    const inp = $("#super-input");
+    if (inp) {
+      inp.setAttribute?.("aria-expanded", "false");
+      inp.removeAttribute?.("aria-activedescendant");
+    }
+    return wasOpen;
+  }
+
+  function updateCiteSuggestActiveDOM() {
+    const pop = $("#cite-suggest");
+    const inp = $("#super-input");
+    if (!pop || !citeSuggestState.open) return;
+    const btns = pop.querySelectorAll?.(".cite-suggest-item") || [];
+    let activeId = "";
+    for (let i = 0; i < btns.length; i++) {
+      const on = i === citeSuggestState.activeIdx;
+      btns[i].classList?.toggle?.("is-active", on);
+      btns[i].setAttribute?.("aria-selected", on ? "true" : "false");
+      if (on) {
+        activeId = btns[i].id || "";
+        btns[i].scrollIntoView?.({ block: "nearest" });
+      }
+    }
+    if (inp) {
+      if (activeId) inp.setAttribute?.("aria-activedescendant", activeId);
+      else inp.removeAttribute?.("aria-activedescendant");
+    }
+  }
+
+  function renderSuperCiteSuggest() {
+    const pop = $("#cite-suggest");
+    const inp = $("#super-input");
+    if (!pop) return;
+    if (!citeSuggestState.open || !citeSuggestState.items.length) {
+      closeSuperCiteSuggest();
+      return;
+    }
+    const ariaLbl = tx("collie.citeSuggestAria", "引用历史消息");
+    if (pop.getAttribute?.("aria-label") !== ariaLbl) pop.setAttribute?.("aria-label", ariaLbl);
+    const html = citeSuggestState.items.map((item, i) => {
+      const on = i === citeSuggestState.activeIdx;
+      const optId = `cite-suggest-opt-${i}`;
+      const dot = item.isPending ? `<span class="cite-pending-dot" aria-hidden="true"></span>` : "";
+      const sum = item.summary ? `<span class="cs-sum">${esc(item.summary)}</span>` : "";
+      const when = item.when ? `<span class="cs-time">${esc(item.when)}</span>` : "";
+      return `<button type="button" role="option" id="${optId}" class="cite-suggest-item${on ? " is-active" : ""}" data-cite-idx="${i}" data-cite-id="${esc(item.id)}" aria-selected="${on ? "true" : "false"}" tabindex="-1">${ICON_CITE_SUGGEST_ARROW}<span class="cs-lbl">${esc(item.label)}</span>${dot}${sum}${when}</button>`;
+    }).join("");
+    pop.innerHTML = html;
+    pop.hidden = false;
+    if (inp) {
+      inp.setAttribute?.("aria-controls", "cite-suggest");
+      inp.setAttribute?.("aria-autocomplete", "list");
+      inp.setAttribute?.("aria-expanded", "true");
+      inp.setAttribute?.("aria-activedescendant", `cite-suggest-opt-${citeSuggestState.activeIdx}`);
+    }
+  }
+
+  function applySuperInputCiteValue(inp, nextVal, nextCaret) {
+    if (!inp) return;
+    inp.value = nextVal;
+    inp.focus?.({ preventScroll: true });
+    if (typeof inp.setSelectionRange === "function") {
+      try { inp.setSelectionRange(nextCaret, nextCaret); } catch {}
+    } else {
+      inp.selectionStart = nextCaret;
+      inp.selectionEnd = nextCaret;
+    }
+    grow(inp);
+    if (replyTo?.mode === "supplement" && replyTo.entry) {
+      setInlineDraft(replyTo.entry, inp.value);
+    }
+    try {
+      const form = $("#super-composer");
+      const hasUp = !!(form?._files || []).some((f) => f && !f.removed && (f.uploading || (!f.path && !f.err)));
+      pulseSuperTyping({ hasDraft: !!String(inp.value || "").trim(), uploading: hasUp });
+    } catch {}
+    try {
+      if (typeof Event === "function" && typeof inp.dispatchEvent === "function") {
+        inp.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+    } catch {}
+  }
+
+  function insertEntryCiteIntoSuperInput(entry, opts = null) {
+    const inp = $("#super-input");
+    if (!inp || !entry || !entry.id) return false;
+    closeSuperCiteSuggest({ clearDismiss: true });
+    const label = opts?.label || buildCiteShortLabel(entry);
+    const val = String(inp.value || "");
+    const hasStart = typeof inp.selectionStart === "number" && Number.isFinite(inp.selectionStart);
+    const hasEnd = typeof inp.selectionEnd === "number" && Number.isFinite(inp.selectionEnd);
+    const start = hasStart ? inp.selectionStart : val.length;
+    const end = hasEnd ? inp.selectionEnd : start;
+    const res = insertCiteTokenIntoValue(val, start, end, label, entry.id, { fromHashTrigger: false });
+    applySuperInputCiteValue(inp, res.value, res.caret);
+    return true;
+  }
+
+  function pickSuperCiteSuggestItem(idx) {
+    const inp = $("#super-input");
+    const item = citeSuggestState.items[idx];
+    if (!inp || !item) return false;
+    const val = String(inp.value || "");
+    const liveTrigger = extractHashCiteTrigger(
+      val,
+      typeof inp.selectionStart === "number" ? inp.selectionStart : val.length,
+      typeof inp.selectionEnd === "number" ? inp.selectionEnd : (typeof inp.selectionStart === "number" ? inp.selectionStart : val.length),
+    );
+    const trig = liveTrigger || citeSuggestState.trigger;
+    closeSuperCiteSuggest({ clearDismiss: true });
+    if (!trig) return false;
+    const res = insertCiteTokenIntoValue(val, trig.start, trig.end, item.label, item.id, { fromHashTrigger: true });
+    applySuperInputCiteValue(inp, res.value, res.caret);
+    return true;
+  }
+
+  function syncSuperCiteSuggest(opts = null) {
+    const inp = $("#super-input");
+    if (!inp) return false;
+    if (view !== "collie") {
+      closeSuperCiteSuggest({ clearDismiss: true });
+      return false;
+    }
+    const ime = inp._imeTracker;
+    if (!opts?.force && (ime?.composing || superComposing)) {
+      return isSuperCiteSuggestOpen();
+    }
+    if (isCompetingSlashMenuOpen(inp)) {
+      closeSuperCiteSuggest();
+      return false;
+    }
+    const val = String(inp.value || "");
+    const caretStart = typeof inp.selectionStart === "number" ? inp.selectionStart : val.length;
+    const caretEnd = typeof inp.selectionEnd === "number" ? inp.selectionEnd : caretStart;
+    const trig = extractHashCiteTrigger(val, caretStart, caretEnd);
+    if (!trig) {
+      closeSuperCiteSuggest({ clearDismiss: true });
+      return false;
+    }
+    if (citeSuggestState.dismissedHashPos === trig.start) {
+      closeSuperCiteSuggest();
+      return false;
+    }
+    citeSuggestState.dismissedHashPos = -1;
+    const entries = typeof allKnownEntries === "function" ? allKnownEntries() : [];
+    const items = rankCiteCandidates(entries, trig.query, { limit: CITE_SUGGEST_MAX_ITEMS });
+    if (!items.length) {
+      closeSuperCiteSuggest();
+      return false;
+    }
+    const prevId = citeSuggestState.open && citeSuggestState.items[citeSuggestState.activeIdx]?.id;
+    const keepIdx = prevId ? items.findIndex((x) => x.id === prevId) : -1;
+    citeSuggestState.open = true;
+    citeSuggestState.trigger = trig;
+    citeSuggestState.items = items;
+    citeSuggestState.activeIdx = keepIdx >= 0 ? keepIdx : 0;
+    citeSuggestState.activeMenuKind = "cite";
+    if (pendingOpen) {
+      pendingOpen = false;
+      renderPendingBar({ skipJump: true });
+    }
+    try {
+      if (typeof CustomEvent === "function" && typeof document?.dispatchEvent === "function") {
+        document.dispatchEvent(new CustomEvent("collie:composer-menu-open", { detail: { kind: "cite" } }));
+      }
+    } catch {}
+    renderSuperCiteSuggest();
+    return true;
+  }
+
+  function syncSuperCiteSuggestLang() {
+    if (isSuperCiteSuggestOpen()) syncSuperCiteSuggest({ force: true });
+  }
+
+  function handleSuperCiteSuggestKeydown(e, ime) {
+    if (!isSuperCiteSuggestOpen()) return false;
+    if (isIMEComposing(e, ime)) return false;
+    if (isPostCompositionSafariEnter(e, ime)) {
+      e.preventDefault();
+      return true;
+    }
+    const key = e.key;
+    if (key === "ArrowDown") {
+      e.preventDefault();
+      e.stopPropagation();
+      citeSuggestState.activeIdx = (citeSuggestState.activeIdx + 1) % citeSuggestState.items.length;
+      updateCiteSuggestActiveDOM();
+      return true;
+    }
+    if (key === "ArrowUp") {
+      e.preventDefault();
+      e.stopPropagation();
+      citeSuggestState.activeIdx = (citeSuggestState.activeIdx - 1 + citeSuggestState.items.length) % citeSuggestState.items.length;
+      updateCiteSuggestActiveDOM();
+      return true;
+    }
+    if ((key === "Enter" && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) || (key === "Tab" && !e.metaKey && !e.ctrlKey && !e.altKey)) {
+      e.preventDefault();
+      e.stopPropagation();
+      e.stopImmediatePropagation?.();
+      pickSuperCiteSuggestItem(citeSuggestState.activeIdx);
+      return true;
+    }
+    if (key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      e.stopImmediatePropagation?.();
+      closeSuperCiteSuggest({ dismissAt: citeSuggestState.trigger ? citeSuggestState.trigger.start : -1 });
+      return true;
+    }
+    return false;
+  }
+
+  function initSuperCiteSuggest() {
+    if (citeSuggestState.bound) return;
+    citeSuggestState.bound = true;
+    const inp = $("#super-input");
+    const pop = $("#cite-suggest");
+    if (pop) pop.hidden = true;
+    if (!inp || !pop) return;
+
+    const ime = trackIME(inp);
+    inp.addEventListener("input", (ev) => {
+      if (ev?.isComposing || ime?.composing || superComposing) return;
+      syncSuperCiteSuggest();
+    });
+    inp.addEventListener("compositionend", () => {
+      syncSuperCiteSuggest({ force: true });
+    });
+    inp.addEventListener("click", () => {
+      if (!ime?.composing && !superComposing) syncSuperCiteSuggest();
+    });
+    inp.addEventListener("keyup", (ev) => {
+      if (!ev || ime?.composing || ev.isComposing || ev.keyCode === 229) return;
+      if (ev.key === "ArrowLeft" || ev.key === "ArrowRight" || ev.key === "Home" || ev.key === "End") {
+        syncSuperCiteSuggest();
+      }
+    });
+    inp.addEventListener("blur", (ev) => {
+      if (!isSuperCiteSuggestOpen()) return;
+      const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+      if (citeSuggestState.pointerInside || now < citeSuggestState.pointerInsideUntil) return;
+      const rel = ev?.relatedTarget;
+      if (rel && pop.contains?.(rel)) return;
+      closeSuperCiteSuggest({ clearDismiss: true });
+    });
+
+    pop.addEventListener("mousedown", (ev) => {
+      if (ev.target?.closest?.(".cite-suggest-item")) {
+        ev.preventDefault();
+      }
+    });
+    pop.addEventListener("pointerdown", () => {
+      const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+      citeSuggestState.pointerInside = true;
+      citeSuggestState.pointerInsideUntil = now + 450;
+    });
+    pop.addEventListener("click", (ev) => {
+      const btn = ev.target?.closest?.(".cite-suggest-item[data-cite-idx]");
+      citeSuggestState.pointerInside = false;
+      citeSuggestState.pointerInsideUntil = 0;
+      if (!btn) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      const idx = Number(btn.dataset.citeIdx);
+      if (Number.isInteger(idx) && idx >= 0) pickSuperCiteSuggestItem(idx);
+    });
+    pop.addEventListener("pointermove", (ev) => {
+      const btn = ev.target?.closest?.(".cite-suggest-item[data-cite-idx]");
+      if (!btn) return;
+      const idx = Number(btn.dataset.citeIdx);
+      if (Number.isInteger(idx) && idx >= 0 && idx < citeSuggestState.items.length && idx !== citeSuggestState.activeIdx) {
+        citeSuggestState.activeIdx = idx;
+        updateCiteSuggestActiveDOM();
+      }
+    });
+
+    document.addEventListener("pointerup", (ev) => {
+      if (citeSuggestState.pointerInside && pop.contains?.(ev?.target)) {
+        const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+        citeSuggestState.pointerInsideUntil = now + 350;
+      }
+      citeSuggestState.pointerInside = false;
+    }, { capture: true, passive: true });
+    document.addEventListener("pointercancel", () => {
+      citeSuggestState.pointerInside = false;
+      citeSuggestState.pointerInsideUntil = 0;
+    }, { capture: true, passive: true });
+    document.addEventListener("pointerdown", (ev) => {
+      if (!isSuperCiteSuggestOpen()) return;
+      const t = ev.target;
+      if (pop.contains?.(t) || t === inp || inp.contains?.(t)) return;
+      citeSuggestState.pointerInside = false;
+      citeSuggestState.pointerInsideUntil = 0;
+      closeSuperCiteSuggest({ clearDismiss: true });
+    }, { capture: true });
+    document.addEventListener("collie:composer-menu-open", (ev) => {
+      const kind = ev?.detail?.kind || "";
+      if (kind && kind !== "cite") notifyComposerMenuState(kind, true);
+    });
+    document.addEventListener("collie:composer-menu-close", (ev) => {
+      const kind = ev?.detail?.kind || "";
+      notifyComposerMenuState(kind, false);
+    });
+    window.addEventListener("hashchange", () => closeSuperCiteSuggest({ clearDismiss: true }));
+    window.__collieComposerMenus = {
+      notifyOpen: (kind) => notifyComposerMenuState(kind, true),
+      notifyClose: (kind) => notifyComposerMenuState(kind, false),
+      closeCite: () => closeSuperCiteSuggest(),
+      isCiteOpen: () => isSuperCiteSuggestOpen(),
+    };
+  }
+
+  initSuperCiteSuggest();
   initSelectionQuoteReply();
   window.CollieI18n?.onChange?.(() => refreshAllForLang());
   boot();

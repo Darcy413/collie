@@ -1897,6 +1897,12 @@
   const pinActBtn = (id, on) => `<button type="button" class="pin-btn${on ? " on" : ""}" data-pin="${esc(id)}" aria-pressed="${!!on}" title="${esc(on ? tx("collie.unpin", "取消书签") : tx("collie.pin", "加入书签"))}" aria-label="${esc(on ? tx("collie.unpin", "取消书签") : tx("collie.pin", "加入书签"))}">${ICON_PIN}</button>`;
   const shareActBtn = (id) => `<button type="button" class="share-btn" data-share="${esc(id)}" title="${esc(tx("share.btnTitle", "生成分享图"))}" aria-label="${esc(tx("share.btnTitle", "生成分享图"))}">${ICON_SHARE}</button>`;
   const focusActBtn = (id, rootId) => rootId ? `<button type="button" class="focus-btn" data-open-thread="${esc(rootId)}" data-focus-msg="${esc(id)}" aria-expanded="false" title="${esc(tx("collie.focusThread", "话题专注"))}" aria-label="${esc(tx("collie.focusThread", "话题专注"))}">${ICON_TOPIC}</button>` : "";
+  const ICON_CITE_INSERT = `<svg class="ic-cite" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4.5" width="18" height="15" rx="7.5"/><path d="M14.75 14.75 9.25 9.25"/><path d="M13.5 9.25H9.25v4.25"/></svg>`;
+  const citeActBtn = (id) => {
+    if (!id || !/^e\d+$/.test(String(id))) return "";
+    const lbl = esc(tx("collie.citeInsert", "插入引用"));
+    return `<button type="button" class="cite-act-btn" data-cite="${esc(id)}" title="${lbl}" aria-label="${lbl}">${ICON_CITE_INSERT}</button>`;
+  };
   // A deleted message may still be in an earlier page, a quoted reply or a
   // pending touch-scroll batch. Never spill it back into the new live window.
   function reconcileChatDeletion(s) {
@@ -2251,14 +2257,16 @@
       <span class="act-sep" aria-hidden="true"></span>
       <button type="button" class="copy-btn" data-copy="${esc(e.id)}" title="${esc(tx("common.copy", "复制"))}" aria-label="${esc(tx("common.copy", "复制"))}">${ICON_COPY}${ICON_COPY_OK}</button>
       <button type="button" class="re-btn" data-re="${esc(e.id)}" title="${esc(tx("collie.quoteReply", "引用回复"))}" aria-label="${esc(tx("collie.quoteReply", "引用回复"))}">${ICON_QUOTE}</button>
+      ${citeActBtn(e.id)}
       ${shareActBtn(e.id)}
       ${focusActBtn(e.id, focusRoot)}
       ${pinActBtn(e.id, pinned)}
       ${deleteChatBtn(e)}
       ${at ? `<span class="t">${esc(sepTime(at))}</span>` : ""}</div>` : "";
-  // Under your own message, at its right edge: when you said it, focus-thread, copy, and pin.
+  // Under your own message, at its right edge: when you said it, focus-thread, cite, copy, and pin.
   const mineActs = (e, at, pinned = false, focusRoot = "") => e.id ? `<div class="msg-acts">${at ? `<span class="t">${esc(sepTime(at))}</span>` : ""}
       ${focusActBtn(e.id, focusRoot)}
+      ${citeActBtn(e.id)}
       <button type="button" class="copy-btn" data-copy="${esc(e.id)}" title="${esc(tx("common.copy", "复制"))}" aria-label="${esc(tx("common.copy", "复制"))}">${ICON_COPY}${ICON_COPY_OK}</button>
       ${pinActBtn(e.id, pinned)}
       ${deleteChatBtn(e)}</div>` : "";

@@ -3257,7 +3257,8 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
 }
 #super-composer:has(.pending-wrap.open) .super-jump { display: none; transition: none; }
 #super-composer:has(.sel-quote-bar.is-open) .super-jump,
-#super-composer:has(.chat-undo-bar.is-open) .super-jump { opacity: 0; pointer-events: none; }
+#super-composer:has(.chat-undo-bar.is-open) .super-jump,
+#super-composer:has(.cite-suggest:not([hidden])) .super-jump { opacity: 0; pointer-events: none; }
 @media (prefers-reduced-motion: no-preference) {
   .super-jump:active { scale: .93; }
   .super-jump.nudge-a .sj-badge { animation: cm-badge-pop-a 190ms var(--ease-out-expo); }
@@ -3557,6 +3558,177 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
 @media (prefers-reduced-motion: reduce) {
   .pending-bar, .pending-main, .pending-sum, .pending-kind, .pending-more, .pending-chev, .pending-done, .pending-item, .pending-overflow-btn, .pending-menu-item, .pq-opt { transition: none; }
   .pending-list { animation: none; }
+}
+.cite-suggest-wrap {
+  position: relative;
+  height: 0;
+  min-width: 0;
+}
+.cite-suggest {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 8px;
+  z-index: var(--z-cite-suggest);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  max-height: min(292px, 42vh);
+  max-height: min(292px, 42dvh);
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  padding: 4px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  contain: layout style;
+  border: 1px solid var(--line-2);
+  border-radius: 12px;
+  background: var(--bg);
+  color: var(--fg);
+  box-shadow: none;
+  transform-origin: bottom center;
+}
+:root[data-theme="dark"] .cite-suggest {
+  background: var(--bg-2);
+  border-color: var(--line-2);
+  box-shadow: none;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .cite-suggest {
+    background: var(--bg-2);
+    border-color: var(--line-2);
+    box-shadow: none;
+  }
+}
+@keyframes cite-suggest-up {
+  from { opacity: 0; transform: translateY(4px); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .cite-suggest { animation: cite-suggest-up .12s var(--ease-out-expo); }
+}
+.cite-suggest-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  min-height: 34px;
+  padding: 6px 9px;
+  box-sizing: border-box;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--fg);
+  font: 400 13px/1.3 var(--sans);
+  text-align: left;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color .11s ease, color .11s ease;
+}
+.cite-suggest-item:hover {
+  background: var(--st-tint);
+}
+.cite-suggest-item.is-active,
+.cite-suggest-item[aria-selected="true"] {
+  background: var(--st-tint-strong);
+}
+.cite-suggest-item:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--fg) 42%, transparent);
+  outline-offset: -2px;
+}
+.cite-suggest-item .cs-ico {
+  width: 12px;
+  height: 12px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  color: var(--fg-3);
+  transition: color .11s ease;
+}
+.cite-suggest-item:is(:hover, .is-active, [aria-selected="true"]) .cs-ico {
+  color: var(--fg-2);
+}
+.cite-suggest-item .cs-lbl {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 48%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 550;
+  color: var(--fg);
+}
+.cite-suggest-item .cite-pending-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--attn);
+  flex: none;
+  margin-inline-start: -3px;
+}
+.cite-suggest-item .cs-sum {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  color: var(--fg-3);
+}
+.cite-suggest-item:is(:hover, .is-active, [aria-selected="true"]) .cs-sum {
+  color: var(--fg-2);
+}
+.cite-suggest-item .cs-time {
+  flex: none;
+  margin-inline-start: auto;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: var(--fg-3);
+  opacity: .84;
+}
+@media (pointer: coarse), (max-width: 760px) {
+  .cite-suggest {
+    bottom: 6px;
+    border-radius: 11px;
+    max-height: min(332px, 46vh);
+    max-height: min(332px, 46dvh);
+  }
+  .cite-suggest-item {
+    min-height: 44px;
+    padding: 8px 10px;
+    gap: 7px;
+  }
+  .cite-suggest-item .cs-lbl {
+    max-width: 52%;
+    font-size: 13.5px;
+  }
+  .cite-suggest-item .cs-sum {
+    font-size: 12.5px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .cite-suggest { animation: none; }
+  .cite-suggest-item, .cite-suggest-item .cs-ico { transition: none; }
+}
+@media (forced-colors: active) {
+  .cite-suggest { border-color: ButtonBorder; }
+  .cite-suggest-item.is-active,
+  .cite-suggest-item[aria-selected="true"] {
+    outline: 1.5px solid Highlight;
+    outline-offset: -1.5px;
+  }
+  .cite-suggest-item .cite-pending-dot {
+    background: Highlight;
+    forced-color-adjust: none;
+  }
 }
 .cbox {
   display: flex; flex-direction: column; border: 1px solid var(--line-2); border-radius: 18px; background: var(--composer-bg, var(--bg));

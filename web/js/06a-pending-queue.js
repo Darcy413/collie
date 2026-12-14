@@ -633,7 +633,13 @@
     if (dis) { ev.preventDefault(); ev.stopPropagation(); dismissPending(dis.dataset.dismiss); return; }
     const askOpt = ev.target.closest("[data-pq-ask-pane][data-pq-ask-choice], [data-pq-ask-pane][data-pq-ask-key]");
     if (askOpt) { ev.preventDefault(); ev.stopPropagation(); answerPendingAsk(askOpt.dataset.pqAskPane, askOpt.dataset.pqAskChoice ?? null, askOpt.dataset.pqAskKey || ""); return; }
-    if (ev.target.closest("[data-toggle-pending]")) { ev.preventDefault(); pendingOpen = !pendingOpen; renderPendingBar(); return; }
+    if (ev.target.closest("[data-toggle-pending]")) {
+      ev.preventDefault();
+      pendingOpen = !pendingOpen;
+      if (pendingOpen && typeof closeSuperCiteSuggest === "function") closeSuperCiteSuggest();
+      renderPendingBar();
+      return;
+    }
     const openW = ev.target.closest("[data-pq-open-worker]");
     if (openW) { ev.preventDefault(); openPendingAskContext(openW.dataset.pqOpenWorker); return; }
     const go = ev.target.closest("[data-goto-pending]");
