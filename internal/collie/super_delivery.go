@@ -646,12 +646,118 @@ func formatTriggerBody(target string, t *Trigger, bin string) string {
 	return body
 }
 
+type routerWorkerCounts struct {
+	Known   bool
+	Working int
+	Idle    int
+	Blocked int
+	Errored int
+	Unknown int
+}
+
+// routerMeter holds live per-turn telemetry attached as cold numbers to the
+// Router's dynamic "[collie] ..." event batch header (never the static prompt
+// prefix, so prompt caching stays intact). Missing or unsampled fields are
+// omitted rather than fabricated.
+type routerMeter struct {
+	Usage   ctxUsage
+	Workers routerWorkerCounts
+	Turn    int // 1-based turn in the current router session; 0 = unknown/omitted
+}
+
+func (sp *Super) snapshotRouterMeterLocked(fresh bool) routerMeter {
+	if sp == nil {
+		return routerMeter{}
+	}
+	var m routerMeter
+	if !fresh {
+		m.Usage = sp.routerUsage
+	}
+	if sp.st != nil {
+		m.Workers.Known = true
+		for _, w := range sp.st.Workers {
+			if w == nil || w.Name == routerName || w.Ended || w.Stopped || w.Hibernating || sp.isQuarantinedWorkerLocked(w) {
+				continue
+			}
+			switch w.Status {
+			case workerStatusGone, workerStatusFailed:
+				continue
+			case workerStatusWorking, workerStatusStarting, workerStatusWaiting, workerStatusRetrying:
+				m.Workers.Working++
+			case workerStatusIdle, workerStatusDone:
+				m.Workers.Idle++
+			case workerStatusBlocked:
+				m.Workers.Blocked++
+			case workerStatusError:
+				m.Workers.Errored++
+			default:
+				if (w.Status == "" || w.Status == "shell") && isWorkerAgentKind(w.Kind) {
+					m.Workers.Working++
+				} else {
+					m.Workers.Unknown++
+				}
+			}
+		}
+	}
+	return m
+}
+
+func formatMeterTokens(n int) string {
+	if n >= 1000 {
+		return fmt.Sprintf("%dk", (n+500)/1000)
+	}
+	return fmt.Sprintf("%d", n)
+}
+
+func formatRouterMeter(m routerMeter) string {
+	var parts []string
+	if m.Usage.Used > 0 {
+		if m.Usage.Window > 0 {
+			parts = append(parts, fmt.Sprintf("ctx %d%% (%s/%s)", m.Usage.Pct(), formatMeterTokens(m.Usage.Used), formatMeterTokens(m.Usage.Window)))
+		} else {
+			parts = append(parts, fmt.Sprintf("ctx %s", formatMeterTokens(m.Usage.Used)))
+		}
+	}
+	if m.Workers.Known {
+		var ws []string
+		if m.Workers.Working > 0 {
+			ws = append(ws, fmt.Sprintf("%d working", m.Workers.Working))
+		}
+		if m.Workers.Idle > 0 {
+			ws = append(ws, fmt.Sprintf("%d idle", m.Workers.Idle))
+		}
+		if m.Workers.Blocked > 0 {
+			ws = append(ws, fmt.Sprintf("%d blocked", m.Workers.Blocked))
+		}
+		if m.Workers.Errored > 0 {
+			ws = append(ws, fmt.Sprintf("%d errored", m.Workers.Errored))
+		}
+		if m.Workers.Unknown > 0 {
+			ws = append(ws, fmt.Sprintf("%d unknown", m.Workers.Unknown))
+		}
+		if len(ws) == 0 {
+			parts = append(parts, "workers 0")
+		} else {
+			parts = append(parts, "workers "+strings.Join(ws, ", "))
+		}
+	}
+	if m.Turn > 0 {
+		parts = append(parts, fmt.Sprintf("turn %d", m.Turn))
+	}
+	return strings.Join(parts, " · ")
+}
+
 func formatDeliverPrompt(target string, fresh bool, sessionPreamble string, words int, bin string, list []*Trigger) string {
+	return formatDeliverPromptWithMeter(target, fresh, sessionPreamble, words, bin, list, routerMeter{})
+}
+
+func formatDeliverPromptWithMeter(target string, fresh bool, sessionPreamble string, words int, bin string, list []*Trigger, meter routerMeter) string {
 	bin = orStr(strings.TrimSpace(bin), "collie")
 	// Worker agents receive a plain, task-first prompt: the spawn brief is
 	// the task itself followed by local collaboration notes, and later
 	// follow-ups use a light [collie] header. The Router keeps the historical
-	// "[collie] N new event(s)" batch envelope exactly as before.
+	// "[collie] N new event(s)" batch envelope, optionally carrying a thin
+	// cold-number meter on the dynamic header line.
 	if target != routerName {
 		return formatWorkerDeliverPrompt(target, bin, list)
 	}
@@ -661,10 +767,15 @@ func formatDeliverPrompt(target string, fresh bool, sessionPreamble string, word
 		b.WriteString("\n")
 	}
 	if len(list) == 1 {
-		b.WriteString("[collie] 1 new event\n")
+		b.WriteString("[collie] 1 new event")
 	} else {
-		fmt.Fprintf(&b, "[collie] %d new events (batched)\n", len(list))
+		fmt.Fprintf(&b, "[collie] %d new events (batched)", len(list))
 	}
+	if line := formatRouterMeter(meter); line != "" {
+		b.WriteString(" · ")
+		b.WriteString(line)
+	}
+	b.WriteByte('\n')
 	for _, t := range list {
 		fmt.Fprintf(&b, "\n#%s · %s · %s", t.ID, t.Thread, t.Source)
 		if t.From != "" {
@@ -1003,6 +1114,7 @@ func (sp *Super) deliverToSnapshot(ctx context.Context, target string, list []*T
 	var freshRouterTurnBoundary bool
 	var deliverAfterEntryNum int64
 	var reservedRouterIDs []string
+	var meter routerMeter
 	if target == routerName {
 		if n := len(sp.st.Entries); n > 0 && sp.st.Entries[n-1] != nil {
 			deliverAfterEntryNum = idNum(sp.st.Entries[n-1].ID)
@@ -1039,6 +1151,7 @@ func (sp *Super) deliverToSnapshot(ctx context.Context, target string, list []*T
 			freshRouterTurnBoundary = !wasMidTurn && routerAtIdleBoundary(live.Status, routerStale)
 		}
 		routerKind = normalizeRouterLiveKind(routerKind)
+		meter = sp.snapshotRouterMeterLocked(fresh)
 	} else {
 		promptList = make([]*Trigger, 0, len(list))
 		for _, t := range list {
@@ -1063,7 +1176,13 @@ func (sp *Super) deliverToSnapshot(ctx context.Context, target string, list []*T
 
 	preRouterUserCnt := 0
 	if target == routerName {
-		preRouterUserCnt = sp.readRouterTranscriptSnapBounded(ctx, sp.s, routerKind, routerSession, routerPane, routerDir).userCount
+		snap := sp.readRouterTranscriptSnapBounded(ctx, sp.s, routerKind, routerSession, routerPane, routerDir)
+		preRouterUserCnt = snap.userCount
+		if fresh {
+			meter.Turn = 1
+		} else if snap.hasTranscript && snap.userCountExact {
+			meter.Turn = snap.userCount + 1
+		}
 	}
 	var preBase workerTurnBaseline
 	if targetWorker != nil {
@@ -1090,7 +1209,7 @@ func (sp *Super) deliverToSnapshot(ctx context.Context, target string, list []*T
 		preamble = sp.sessionStart()
 	}
 	bin := sp.binForTarget(target)
-	prompt := formatDeliverPrompt(target, fresh, preamble, words, bin, promptList)
+	prompt := formatDeliverPromptWithMeter(target, fresh, preamble, words, bin, promptList, meter)
 
 	routerDelivery := routerDeliveryAttempt{
 		PaneID: strings.TrimSpace(routerPane), Kind: routerKind, Session: strings.TrimSpace(routerSession),

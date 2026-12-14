@@ -2357,14 +2357,20 @@ type routerUserMsg struct {
 }
 
 type routerTranscriptSnap struct {
-	hasTranscript bool
-	userCount     int
-	recentUsers   []routerUserMsg
+	hasTranscript  bool
+	userCount      int
+	userCountExact bool
+	recentUsers    []routerUserMsg
 }
 
 func (sp *Super) loadRouterTranscript(srv *Server, kind, sess, pane, routerDir string) ([]*Message, int, bool) {
+	msgs, userCount, _, ok := sp.loadRouterTranscriptDetailed(srv, kind, sess, pane, routerDir)
+	return msgs, userCount, ok
+}
+
+func (sp *Super) loadRouterTranscriptDetailed(srv *Server, kind, sess, pane, routerDir string) ([]*Message, int, bool, bool) {
 	if sp == nil || srv == nil {
-		return nil, 0, false
+		return nil, 0, false, false
 	}
 	kind = normalizeRouterLiveKind(kind)
 	path, format := srv.findTranscript(kind, "id", sess, pane, routerDir)
@@ -2372,7 +2378,7 @@ func (sp *Super) loadRouterTranscript(srv *Server, kind, sess, pane, routerDir s
 		path, format = srv.findTranscript(kind, "", "", pane, routerDir)
 	}
 	if path == "" {
-		return nil, 0, false
+		return nil, 0, false, false
 	}
 	sp.transcriptsMu.Lock()
 	defer sp.transcriptsMu.Unlock()
@@ -2401,11 +2407,13 @@ func (sp *Super) loadRouterTranscript(srv *Server, kind, sess, pane, routerDir s
 			out[i] = &cp
 		}
 	}
-	return out, tr.userCount, true
+	exact := (tr.format == "cursor-store" && tr.storeMod != 0) ||
+		(tr.format != "cursor-store" && tr.began == 0 && !tr.partial)
+	return out, tr.userCount, exact, true
 }
 
 func (sp *Super) readRouterTranscriptSnap(srv *Server, kind, sess, pane, routerDir string) routerTranscriptSnap {
-	msgs, userCount, ok := sp.loadRouterTranscript(srv, kind, sess, pane, routerDir)
+	msgs, userCount, exact, ok := sp.loadRouterTranscriptDetailed(srv, kind, sess, pane, routerDir)
 	if !ok {
 		return routerTranscriptSnap{}
 	}
@@ -2424,9 +2432,10 @@ func (sp *Super) readRouterTranscriptSnap(srv *Server, kind, sess, pane, routerD
 		}
 	}
 	return routerTranscriptSnap{
-		hasTranscript: true,
-		userCount:     userCount,
-		recentUsers:   recent,
+		hasTranscript:  true,
+		userCount:      userCount,
+		userCountExact: exact,
+		recentUsers:    recent,
 	}
 }
 
