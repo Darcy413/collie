@@ -125,6 +125,11 @@
           </button>
           <a class="brand-name" href="#/collie" data-i18n-title="side.brandHome" title="回到 Collie 主会话">Collie</a>
         </div>
+        <button type="button" class="hub-trig" id="hub-switch-btn" aria-haspopup="dialog" aria-controls="hub-switch-pop" aria-expanded="false" data-i18n-title="hub.switchAria" data-i18n-aria="hub.switchAria" title="切换 Hub" aria-label="切换 Hub" hidden>
+          <span class="dot online" id="hub-switch-dot" aria-hidden="true"></span>
+          <span class="hub-trig-lbl" id="hub-switch-lbl"></span>
+          <svg class="hub-trig-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 6.2 8 3.2l3 3M5 9.8l3 3 3-3"/></svg>
+        </button>
       </header>
 
       <nav class="side-nav" data-i18n-aria="side.primaryNav" aria-label="主导航">
@@ -217,6 +222,10 @@
         <button type="button" class="sr-btn sr-brand brand-toggle" id="side-expand-btn" data-toggle-side aria-controls="side-full" aria-expanded="false" data-i18n-title="side.expandKey" data-i18n-aria="side.expand" title="展开侧栏 (⌘\)" aria-label="展开侧栏" aria-pressed="true">
           <img class="bt-logo" src="/icon.svg" alt="">
           <svg class="bt-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M9 4v16"/></svg>
+        </button>
+        <button type="button" class="sr-btn sr-hub-btn" id="rail-hub-btn" aria-haspopup="dialog" aria-controls="hub-switch-pop" aria-expanded="false" data-i18n-title="hub.switchAria" data-i18n-aria="hub.switchAria" title="切换 Hub" aria-label="切换 Hub" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 7h.01M7 17h.01"/></svg>
+          <span class="sr-hub-dot online" id="rail-hub-dot" aria-hidden="true"></span>
         </button>
         <a class="sr-btn" id="rail-collie" href="#/collie" data-i18n-title="side.chatCollie" data-i18n-aria="side.chatCollie" title="和 Collie 对话" aria-label="和 Collie 对话">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11.5a8.5 8.5 0 0 1-12.3 7.6L3 20.5l1.4-5.7A8.5 8.5 0 1 1 21 11.5z"/></svg>
@@ -1203,6 +1212,9 @@
 
 <div id="side-plugins-pop" class="side-plugins-pop" popover="auto" role="dialog"
      data-i18n-aria="side.pluginPages" aria-label="插件页面"></div>
+
+<div id="hub-switch-pop" class="hub-switch-pop" popover="auto" role="dialog"
+     data-i18n-aria="hub.switchAria" aria-label="切换 Hub"></div>
 
 <!-- ───────────── mobile connect dialog (QR pairing + notification channels) ───────────── -->
 <dialog id="mobile-connect-sheet" class="sheet mobile-connect-sheet" aria-labelledby="mc-title">

@@ -954,11 +954,15 @@ func TestDevicesOtherHubsCardUIContracts(t *testing.T) {
   assert.equal(popCardHtml.includes('<ul class="rows dev-comp-list dev-hub-list" role="list">'), true, "Populated card uses Computers-style list");
   assert.equal(popCardHtml.includes('<li class="dev-comp dev-hub-row">'), true, "Online external hub renders dev-comp row");
   assert.equal(popCardHtml.includes('<span class="dev-hub-name">家里 Mac</span>'), true, "Online external hub renders clean title");
-  assert.equal(popCardHtml.includes('<span class="dev-comp-state is-online">在线</span><span class="dev-comp-sep" aria-hidden="true"></span><button type="button" class="dev-comp-remove" data-del-hub="h1" data-name="家里 Mac" aria-label="移除 家里 Mac">移除</button>'), true, "Online external hub aligns 在线 + hairline + borderless 移除");
+  assert.equal(popCardHtml.includes('<span class="dev-comp-state is-online">在线</span><a class="dev-hub-open" href="https://home.example.com" data-hub-switch="h1"'), true, "Online external hub renders 在线 + Open action");
+  assert.equal(popCardHtml.includes('class="dev-hub-ext" href="https://home.example.com" target="_blank" rel="noopener noreferrer" data-hub-switch="h1" data-hub-newtab="1"'), true, "Online external hub renders new-tab link");
+  assert.equal(popCardHtml.includes('<span class="dev-comp-sep" aria-hidden="true"></span><button type="button" class="dev-comp-remove" data-del-hub="h1" data-name="家里 Mac" aria-label="移除 家里 Mac">移除</button>'), true, "Online external hub keeps hairline + borderless 移除");
   assert.equal(popCardHtml.includes('<span class="dev-meta-code is-path">https://home.example.com</span>'), true, "External hub URL renders in monospace metadata row");
   assert.equal(popCardHtml.includes('<li class="dev-comp is-offline dev-hub-row">'), true, "Unreachable external hub carries is-offline class");
-  assert.equal(popCardHtml.includes('<span class="dev-comp-state is-offline">连不上</span><span class="dev-comp-sep" aria-hidden="true"></span><button type="button" class="dev-comp-remove" data-del-hub="h2" data-name="云端开发机" aria-label="移除 云端开发机">移除</button>'), true, "Unreachable external hub aligns 连不上 + hairline + borderless 移除");
+  assert.equal(popCardHtml.includes('<span class="dev-comp-state is-offline">连不上</span><a class="dev-hub-open" href="https://cloud.example.com:7788" data-hub-switch="h2"'), true, "Unreachable external hub keeps Open action alongside 连不上");
+  assert.equal(popCardHtml.includes('<span class="dev-comp-sep" aria-hidden="true"></span><button type="button" class="dev-comp-remove" data-del-hub="h2" data-name="云端开发机" aria-label="移除 云端开发机">移除</button>'), true, "Unreachable external hub keeps hairline + borderless 移除");
   assert.equal(popCardHtml.includes('id="add-hub" class="hub-add" aria-label="添加其他 hub" hidden>'), true, "Populated card keeps add form collapsed until + 添加 is clicked");
+  assert.equal(popCardHtml.includes('id="add-hub-mutual" class="hub-add-mutual-chk" name="mutual" type="checkbox" checked>'), true, "Add hub form includes mutual registration checkbox");
 
   // C9. English i18n rendering check (empty state)
   i18nWin.CollieI18n.setLang("en");

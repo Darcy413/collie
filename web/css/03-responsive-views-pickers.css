@@ -683,13 +683,110 @@ a.foot-status:focus-visible { outline: none; box-shadow: 0 0 0 2.5px color-mix(i
 .dev-comp.is-offline .dev-hub-name {
   color: var(--fg-2);
 }
+.dev-hub-open,
+.dev-hub-ext {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  border-radius: 6px;
+  text-decoration: none;
+  -webkit-appearance: none;
+  appearance: none;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  cursor: pointer;
+  flex: none;
+  transition: color .14s ease, background-color .14s ease, border-color .14s ease, opacity .14s ease;
+}
+.dev-hub-open {
+  padding: 0 8px;
+  border: 1px solid var(--line-2);
+  background: var(--bg);
+  color: var(--fg);
+  font: 500 12px/1 var(--sans);
+  white-space: nowrap;
+}
+.dev-hub-open:hover {
+  background: var(--st-tint);
+  border-color: color-mix(in oklab, var(--fg-3) 56%, var(--line-2));
+}
+.dev-hub-ext {
+  width: 24px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--fg-3);
+}
+.dev-hub-ext:hover {
+  background: var(--st-tint);
+  color: var(--fg);
+}
+.dev-hub-ext svg {
+  width: 12.5px;
+  height: 12.5px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.dev-hub-open:active,
+.dev-hub-ext:active {
+  opacity: .76;
+}
+.dev-hub-open:focus-visible,
+.dev-hub-ext:focus-visible {
+  outline: 2px solid color-mix(in oklab, var(--fg) 38%, transparent);
+  outline-offset: 1px;
+  color: var(--fg);
+}
 .hub-add {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 16px;
+  border-top: 0;
+}
+.hub-add-row {
   display: flex;
   flex-wrap: nowrap;
   align-items: center;
   gap: 8px;
-  padding: 12px 16px;
-  border-top: 0;
+}
+.hub-add-mutual {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  width: fit-content;
+  max-width: 100%;
+  font: 400 12px/1.4 var(--sans);
+  color: var(--fg-2);
+  cursor: pointer;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.hub-add-mutual-chk {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  flex: none;
+  accent-color: var(--fg);
+  cursor: pointer;
+}
+.hub-add-mutual-chk:focus-visible {
+  outline: 2px solid color-mix(in oklab, var(--fg) 38%, transparent);
+  outline-offset: 2px;
+}
+@media (pointer: coarse) {
+  .hub-add-mutual {
+    min-height: 32px;
+  }
+  .hub-add-mutual-chk {
+    width: 16px;
+    height: 16px;
+  }
 }
 .dev-hub-list:not(:empty) + .hub-add {
   border-top: 1px solid var(--line);
@@ -769,8 +866,11 @@ a.foot-status:focus-visible { outline: none; box-shadow: 0 0 0 2.5px color-mix(i
 }
 @container dev-hubs (inline-size < 520px) {
   .hub-add {
-    flex-wrap: wrap;
     padding: 12px 16px;
+    gap: 8px;
+  }
+  .hub-add-row {
+    flex-wrap: wrap;
     gap: 8px;
   }
   .hub-add-link {
@@ -913,6 +1013,8 @@ a.foot-status:focus-visible { outline: none; box-shadow: 0 0 0 2.5px color-mix(i
   .dev-comp-indicator .dot.online { background: Highlight; border: 1px solid CanvasText; }
   .dev-comp-indicator .dot.offline { border-color: CanvasText; opacity: 1; }
   .dev-hub-badge { border: 1px solid CanvasText; }
+  .dev-hub-open { border: 1px solid CanvasText; color: LinkText; }
+  .dev-hub-ext { color: LinkText; }
   .dev-comp-meta .tag.attn,
   .dev-comp-agents .tag.attn { border: 1px solid Highlight; color: Highlight; }
   .dev-comp-remove { color: ButtonText; }

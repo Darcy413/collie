@@ -3004,6 +3004,7 @@
     }
     appEl.classList.toggle("side-overlay-open", want);
     if (!want && typeof closeSidePluginsPop === "function") closeSidePluginsPop();
+    if (!want && typeof closeHubSwitchPop === "function") closeHubSwitchPop();
     if (ov) syncSideToggleAria(!want);
   }
   function isDockedSidebarStaleLocked(appEl) {
@@ -3176,6 +3177,7 @@
     }
     if (prevCollapsed === want && !opts.force) return;
     if (typeof closeSidePluginsPop === "function") closeSidePluginsPop();
+    if (typeof closeHubSwitchPop === "function") closeHubSwitchPop();
 
     finishSideGlide(true);
     finishDrawerGlide(true);

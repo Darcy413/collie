@@ -3129,11 +3129,13 @@
         if (typeof form.reset === "function") form.reset();
         const linkEl = form.querySelector?.('[name="link"]');
         const nameEl = form.querySelector?.('[name="name"]');
+        const mutualEl = form.querySelector?.('[name="mutual"]');
         if (linkEl) {
           if (typeof form.reset !== "function") linkEl.value = "";
           linkEl.removeAttribute?.("aria-invalid");
         }
         if (nameEl && typeof form.reset !== "function") nameEl.value = "";
+        if (mutualEl && typeof form.reset !== "function") mutualEl.checked = true;
       }
       form.hidden = !devHubAddOpen;
     }
@@ -4333,7 +4335,9 @@
       if (restore) restoreSimpleScroll(body, restore);
       return;
     }
-    const typed = devHubAddOpen ? [...body.querySelectorAll("#add-hub input")].map((i) => i.value) : [];
+    const typed = devHubAddOpen
+      ? [...body.querySelectorAll("#add-hub input")].map((i) => (i.type === "checkbox" ? Boolean(i.checked) : i.value))
+      : [];
     body._devSig = devSig;
     body._devRendered = true;
 
@@ -4374,12 +4378,18 @@
     const otherHubRow = (h) => {
       const on = !!remote.get(h.key)?.online;
       const stateText = on ? tx("common.online", "在线") : tx("dev.unreachable", "连不上");
+      const safeUrl = parseSafeHubUrl(h.url);
+      const openTip = tx("hub.openAria", "切换到 {name}", { name: h.name });
+      const newTabTip = tx("hub.openNewTabAria", "新标签打开 {name}", { name: h.name });
+      const openActs = safeUrl
+        ? `<a class="dev-hub-open" href="${esc(safeUrl)}" data-hub-switch="${esc(h.key)}" title="${esc(openTip)}" aria-label="${esc(openTip)}">${esc(tx("hub.open", "打开"))}</a><a class="dev-hub-ext" href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer" data-hub-switch="${esc(h.key)}" data-hub-newtab="1" title="${esc(newTabTip)}" aria-label="${esc(newTabTip)}">${hubSwitchExtSVG()}</a>`
+        : "";
       return `<li class="dev-comp${on ? "" : " is-offline"} dev-hub-row">
           <span class="dev-comp-indicator" aria-hidden="true"><span class="dot ${on ? "online" : "offline"}"></span></span>
           <div class="dev-comp-main">
             <div class="dev-comp-head">
               <div class="dev-comp-id"><span class="dev-hub-name">${esc(h.name)}</span></div>
-              <div class="dev-comp-right"><span class="dev-comp-state ${on ? "is-online" : "is-offline"}">${esc(stateText)}</span><span class="dev-comp-sep" aria-hidden="true"></span><button type="button" class="dev-comp-remove" data-del-hub="${esc(h.key)}" data-name="${esc(h.name)}" aria-label="${esc(tx("dev.removeAria", "移除 {name}", { name: h.name }))}">${esc(tx("common.remove", "移除"))}</button></div>
+              <div class="dev-comp-right"><span class="dev-comp-state ${on ? "is-online" : "is-offline"}">${esc(stateText)}</span>${openActs}<span class="dev-comp-sep" aria-hidden="true"></span><button type="button" class="dev-comp-remove" data-del-hub="${esc(h.key)}" data-name="${esc(h.name)}" aria-label="${esc(tx("dev.removeAria", "移除 {name}", { name: h.name }))}">${esc(tx("common.remove", "移除"))}</button></div>
             </div>
             <div class="dev-comp-meta"><span class="dev-meta-code is-path">${esc(h.url)}</span></div>
           </div>
@@ -4440,14 +4450,20 @@
           ? `<ul class="rows dev-comp-list dev-hub-list" role="list">${hubs.map(otherHubRow).join("")}</ul>`
           : `<p class="dev-hubs-empty"${devHubAddOpen ? " hidden" : ""}>${esc(tx("dev.otherHubsDesc", "连接别的网络里的 Collie hub，在同一侧栏查看"))}</p>`}
         <form id="add-hub" class="hub-add" aria-label="${esc(tx("dev.addHubOpenAria", "添加其他 hub"))}"${devHubAddOpen ? "" : " hidden"}>
-          <label for="add-hub-link" class="visually-hidden">${esc(tx("dev.addHubLinkLabel", "配对链接"))}</label>
-          <input id="add-hub-link" class="hub-add-link" name="link" type="text" inputmode="url" enterkeyhint="next" required autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" placeholder="${esc(tx("dev.addHubLinkPh", "粘贴配对链接"))}">
-          <label for="add-hub-name" class="visually-hidden">${esc(tx("dev.addHubNameLabel", "备注名（可选）"))}</label>
-          <input id="add-hub-name" class="hub-add-name" name="name" type="text" maxlength="30" autocomplete="off" enterkeyhint="done" placeholder="${esc(tx("dev.addHubNamePh", "备注名（可选）"))}">
-          <div class="hub-add-acts">
-            <button type="button" class="dev-hub-cancel" data-hub-add-cancel>${esc(tx("common.cancel", "取消"))}</button>
-            <button type="submit" class="dev-hub-submit">${esc(tx("common.add", "添加"))}</button>
+          <div class="hub-add-row">
+            <label for="add-hub-link" class="visually-hidden">${esc(tx("dev.addHubLinkLabel", "配对链接"))}</label>
+            <input id="add-hub-link" class="hub-add-link" name="link" type="text" inputmode="url" enterkeyhint="next" required autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" placeholder="${esc(tx("dev.addHubLinkPh", "粘贴配对链接"))}">
+            <label for="add-hub-name" class="visually-hidden">${esc(tx("dev.addHubNameLabel", "备注名（可选）"))}</label>
+            <input id="add-hub-name" class="hub-add-name" name="name" type="text" maxlength="30" autocomplete="off" enterkeyhint="done" placeholder="${esc(tx("dev.addHubNamePh", "备注名（可选）"))}">
+            <div class="hub-add-acts">
+              <button type="button" class="dev-hub-cancel" data-hub-add-cancel>${esc(tx("common.cancel", "取消"))}</button>
+              <button type="submit" class="dev-hub-submit">${esc(tx("common.add", "添加"))}</button>
+            </div>
           </div>
+          <label class="hub-add-mutual" for="add-hub-mutual">
+            <input id="add-hub-mutual" class="hub-add-mutual-chk" name="mutual" type="checkbox" checked>
+            <span>${esc(tx("dev.addHubMutual", "同时将本机加入对方切换列表"))}</span>
+          </label>
         </form>
       </div>
 
@@ -4459,7 +4475,13 @@
         : `<li class="empty-row">${esc(tx("dev.browsersEmpty", "还没有配对过的手机。用访问令牌登录的浏览器不在这里列出。"))}</li>`}
       </ul></div>`;
     if (devHubAddOpen && typed.length) {
-      body.querySelectorAll("#add-hub input").forEach((i, n) => { i.value = typed[n] || ""; });
+      body.querySelectorAll("#add-hub input").forEach((i, n) => {
+        if (i.type === "checkbox") {
+          if (typeof typed[n] === "boolean") i.checked = typed[n];
+        } else {
+          i.value = typed[n] || "";
+        }
+      });
     }
     bindDevAgentsLayout(body);
     if (restore) restoreSimpleScroll(body, restore);
@@ -4480,8 +4502,10 @@
     const f = e.target;
     const linkEl = f.link || f.querySelector?.('[name="link"]');
     const nameEl = f.name || f.querySelector?.('[name="name"]');
+    const mutualEl = f.mutual || f.querySelector?.('[name="mutual"]');
     const btn = f.querySelector?.('button[type="submit"]') || f.querySelector?.("button");
     const cancelBtn = f.querySelector?.("[data-hub-add-cancel]");
+    const wantMutual = Boolean(mutualEl?.checked);
     const failInvalid = (msg) => {
       linkEl?.setAttribute?.("aria-invalid", "true");
       linkEl?.focus?.();
@@ -4489,6 +4513,7 @@
     };
     let u;
     try { u = new URL(String(linkEl?.value || "").trim()); } catch { failInvalid(tx("dev.errBadUrl", "链接不对：要以 http:// 或 https:// 开头")); return; }
+    if (u.protocol !== "http:" && u.protocol !== "https:") { failInvalid(tx("dev.errBadUrl", "链接不对：要以 http:// 或 https:// 开头")); return; }
     const code = u.searchParams.get("pair");
     if (!code) { failInvalid(tx("dev.errNoPair", "链接里没有配对码（?pair=…），在那个 hub 的「设备」页复制「连接手机或平板」下面的链接")); return; }
     const url = (u.origin + u.pathname).replace(/\/+$/, "");
@@ -4497,6 +4522,7 @@
     linkEl?.removeAttribute?.("aria-invalid");
     if (btn) btn.disabled = true;
     if (cancelBtn) cancelBtn.disabled = true;
+    if (mutualEl) mutualEl.disabled = true;
     try {
       let res;
       try {
@@ -4510,7 +4536,25 @@
       const next = [...hubs, { key, name, url, token: d.token }];
       hubs = (await api("/api/hubs", { body: { hubs: next } })).hubs;
       setHubAddOpen(false, { reset: true, restoreFocus: false });
-      toast(tx("dev.addedHub", "已添加 {name}", { name }));
+      if (wantMutual) {
+        const mutRes = await registerLocalHubOnPeer(url, d.token, u.host, {
+          candidates: [devAddr, ...(devPayload?.addresses || []), location.origin],
+          localName: currentHubDisplayName(),
+        });
+        if (mutRes.ok) {
+          toast(tx("dev.addedHubMutualOk", "已添加 {name}，并同步将本机加入对方切换列表", { name }));
+        } else if (mutRes.reason === "mixed-proto") {
+          toast(tx("dev.addedHubMutualMixed", "已添加 {name}（本机为 HTTP 地址，无法自动加入 HTTPS 对方列表）", { name }), "attn");
+        } else if (mutRes.reason === "no-url") {
+          toast(tx("dev.addedHubMutualNoUrl", "已添加 {name}（未能推导出对方可访问的本机地址，可在对方设备页手动添加）", { name }), "attn");
+        } else if (mutRes.reason === "old-peer") {
+          toast(tx("dev.addedHubMutualOldPeer", "已添加 {name}（对方版本较旧，暂不支持自动反向加入）", { name }), "attn");
+        } else {
+          toast(tx("dev.addedHubMutualFailed", "已添加 {name}（未能自动加入对方切换列表，可在对方设备页手动添加）", { name }), "attn");
+        }
+      } else {
+        toast(tx("dev.addedHub", "已添加 {name}", { name }));
+      }
       await loadHubs();
       setTimeout(loadExternal, 1500);
       loadDevices();
@@ -4518,9 +4562,15 @@
     finally {
       if (btn) btn.disabled = false;
       if (cancelBtn) cancelBtn.disabled = false;
+      if (mutualEl) mutualEl.disabled = false;
     }
   });
   $("#devices-body").addEventListener("click", async (e) => {
+    const hubLink = e.target.closest?.("a[data-hub-switch]");
+    if (hubLink) {
+      handleHubSwitchClick(e, hubLink);
+      return;
+    }
     const b = e.target.closest("button");
     if (!b) return;
     try {
@@ -4596,6 +4646,8 @@
       }
       else if (b.dataset.delHub) {
         if (!confirm(tx("dev.rmHubConfirm", "不再显示「{name}」的会话？那个 hub 本身不受影响。", { name: b.dataset.name }))) return;
+        const removed = hubs.find((h) => h.key === b.dataset.delHub);
+        if (removed?.url) forgetHubOriginVisited(removed.url);
         hubs = (await api("/api/hubs", { body: { hubs: hubs.filter((h) => h.key !== b.dataset.delHub) } })).hubs;
         await loadHubs(); loadExternal(); loadHistory(); loadDevices();
       }

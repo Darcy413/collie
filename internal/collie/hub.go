@@ -774,6 +774,7 @@ func (s *Server) hubRoutes(mux *http.ServeMux) {
 	api("POST /api/machine/rename", s.renameMachine)
 	api("GET /api/hubs", s.getHubs)
 	api("POST /api/hubs", s.setHubs)
+	api("POST /api/hubs/register", s.registerHub)
 }
 
 func (s *Server) detectedLanIfaces() []lanIface {
