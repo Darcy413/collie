@@ -21,18 +21,6 @@ var (
 	localPluginActionPathRe = regexp.MustCompile(`^/[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*$`)
 )
 
-func (action *LocalPluginMessageAction) UnmarshalJSON(raw []byte) error {
-	type plainAction LocalPluginMessageAction
-	var out plainAction
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&out); err != nil {
-		return err
-	}
-	*action = LocalPluginMessageAction(out)
-	return nil
-}
-
 func validatePluginActionTitle(field, title string, required bool) error {
 	if required && title == "" {
 		return fmt.Errorf("%s is required", field)
@@ -77,8 +65,8 @@ func validatePluginMessageActions(actions []LocalPluginMessageAction) error {
 		if len(action.Path) > localPluginMaxWebURLLen || !localPluginActionPathRe.MatchString(action.Path) {
 			return fmt.Errorf("invalid %s.path (must contain safe absolute path segments)", field)
 		}
-		if action.Scope != "topic" && (action.Summary || action.TopicContext) {
-			return fmt.Errorf("%s.summary and topic_context are only valid for topic scope", field)
+		if action.Scope != "topic" && action.Summary {
+			return fmt.Errorf("%s.summary is only valid for topic scope", field)
 		}
 	}
 	return nil

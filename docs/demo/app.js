@@ -8526,6 +8526,7 @@
       syncNotebookVisibility({ immediate: true });
     }
     setCollieParked(next !== "collie");
+    if (typeof messageActions !== "undefined") messageActions.syncView();
     syncDrawerScrimsForViewport({ force: next === "collie" && !drawerShell().isAnyRightOpen() });
     $("#v-auto").hidden = next !== "auto";
     $("#v-devices").hidden = next !== "devices";
@@ -19485,8 +19486,8 @@
   }
 
   // Local plugins supply data only. Collie owns every control and all markup.
-  const messageActions = (() => {
-    let actions = [], signature = "", panel = null, refreshTimer, badgeTimer;
+  var messageActions = (() => {
+    let actions = [], signature = "", panel = null, badgeTimer;
     const visible = new Set();
     let observer, lifecycle;
     const entryID = id => typeof id === "string" && /^e[0-9]{1,20}$/.test(id);
@@ -19508,28 +19509,10 @@
             title: (curLang() === "zh" && text(a.title_zh)) || text(a.title),
             icon: ["cpu", "git", "chat", "terminal"].includes(a.icon) ? a.icon : "plug",
             summary: a.scope === "topic" && a.summary === true,
-            context: a.scope === "topic" && a.topic_context === true,
           });
         }
       }
       return result;
-    }
-
-    // Opt-in projection for plugins that need to disambiguate topic membership.
-    // Never forward the raw snapshot, message text, paths or session metadata.
-    function topicMap(extra) {
-      const rows = new Map();
-      for (const t of [...(sup.threads || []), ...(sup.topics || []), activeThreadTopic(), extra]) {
-        if (!entryID(t?.root_id)) continue;
-        const links = Object.create(null);
-        for (const [name, link] of Object.entries(t.worker_links || {})) {
-          if (typeof link?.owns !== "boolean" && typeof link?.topic_match !== "boolean") continue;
-          links[name] = { owns: link.owns === true, topic_match: link.topic_match === true,
-            entry_id: entryID(link.entry_id) ? link.entry_id : "" };
-        }
-        rows.set(t.root_id, { root_id: t.root_id, entry_ids: (t.entry_ids || []).filter(entryID), worker_links: links });
-      }
-      return rows;
     }
 
     async function request(action, ids, detail) {
@@ -19539,31 +19522,10 @@
       owner.addEventListener("abort", abort);
       const timer = setTimeout(abort, 10000);
       const signal = controller.signal;
+      let data = null;
       try {
         const params = new URLSearchParams({ view: detail ? "detail" : "summary", lang: curLang() });
         const headers = { "X-Collie-Message-Action": action.id };
-        if (action.context) {
-          let rows = topicMap();
-          // Older pages can outlive the recent topic snapshot. Resolve only on click.
-          if (detail && !rows.has(ids[0])) {
-            const r = await api("/api/super/topics/view?entry=" + ids[0], { signal });
-            const t = r?.topic;
-            if (t?.root_id !== ids[0] && !t?.entry_ids?.includes(ids[0])) return null;
-            rows = topicMap(t);
-            ids = [t.root_id];
-          }
-          ids = ids.filter(id => rows.has(id));
-          if (!ids.length) return null;
-          const bytes = new TextEncoder().encode(JSON.stringify([...rows.values()]));
-          if (bytes.length > 45000) return null;
-          // Limit the argument count on WebKit. Encode once to avoid padding between chunks.
-          const chunkSize = 8192;
-          let binary = "";
-          for (let i = 0; i < bytes.length; i += chunkSize) {
-            binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
-          }
-          headers["X-Collie-Topics"] = btoa(binary);
-        }
         for (const id of ids) params.append(action.scope + "_id", id);
         const response = await fetch(action.url + "?" + params, {
           method: "GET", headers, credentials: "same-origin", mode: "same-origin",
@@ -19581,11 +19543,18 @@
           if ((size += value.length) > 256 * 1024) { controller.abort(); return null; }
           raw += decoder.decode(value, { stream: true });
         }
-        return JSON.parse(raw + decoder.decode());
+        data = JSON.parse(raw + decoder.decode());
+        return data;
       } catch { return null; }
       finally {
         clearTimeout(timer);
         owner.removeEventListener("abort", abort);
+        // Plugin changes normally arrive via plugins_summary. Recheck on failure,
+        // but don't turn a persistently failing badge into a plugin probe loop.
+        if (!data && !owner.aborted && !document.hidden && view === "collie" && (detail || !action.summaryFailed)) {
+          fetchAutoPlugins();
+        }
+        if (!detail) action.summaryFailed = !data;
       }
     }
 
@@ -19629,12 +19598,24 @@
     function position() {
       if (!panel) return;
       const { button, el } = panel;
+      if (!button.isConnected) return close();
       const r = button.getBoundingClientRect();
-      const above = r.top - 20, below = window.innerHeight - r.bottom - 20;
-      el.style.maxHeight = Math.min(592, Math.max(above, below)) + "px";
-      const x = Math.min(r.left, window.innerWidth - el.offsetWidth - 12);
-      el.style.left = Math.max(12, x) + "px";
-      el.style.top = (above > below ? r.top - el.offsetHeight - 8 : r.bottom + 8) + "px";
+      const vv = window.visualViewport;
+      const left = vv?.offsetLeft || 0, top = vv?.offsetTop || 0;
+      const width = vv?.width || window.innerWidth, height = vv?.height || window.innerHeight;
+      const right = left + width, bottom = top + height;
+      const outside = box => r.bottom <= box.top || r.top >= box.bottom || r.right <= box.left || r.left >= box.right;
+      if (outside({ left, top, right, bottom }) || outside(viewScroller("collie").getBoundingClientRect())
+        || outside(button.parentElement.getBoundingClientRect())) return close();
+
+      const pad = Math.min(12, width / 8, height / 8);
+      const above = r.top - top - pad - 8, below = bottom - r.bottom - pad - 8;
+      // Allow overlap with the anchor if neither side has room for a usable panel.
+      el.style.maxHeight = Math.min(592, height - 2 * pad, Math.max(120, above, below)) + "px";
+      el.style.maxWidth = (width - 2 * pad) + "px";
+      const y = above > below ? r.top - el.offsetHeight - 8 : r.bottom + 8;
+      el.style.left = Math.max(left + pad, Math.min(r.left, right - pad - el.offsetWidth)) + "px";
+      el.style.top = Math.max(top + pad, Math.min(y, bottom - pad - el.offsetHeight)) + "px";
     }
     function close(restore = false) {
       if (!panel) return;
@@ -19676,18 +19657,20 @@
         close(true);
       }, opts);
       window.addEventListener("resize", position, opts);
-      window.addEventListener("hashchange", () => close(), opts);
+      window.visualViewport?.addEventListener("resize", position, opts);
+      window.visualViewport?.addEventListener("scroll", position, opts);
       window.addEventListener("scroll", e => {
-        if (!el.contains(e.target)) close();
+        if (!button.isConnected || e.target === document || e.target === window || e.target.contains?.(button)) position();
       }, opts);
       el.addEventListener("toggle", position, opts);
       position();
+      if (!panel) return;
       dismiss.focus({ preventScroll: true });
       // Retain just the latest detail per action. Shared topic buttons reuse the flight.
       if (action.detail?.target !== target || Date.now() >= action.detail.expires) {
         const detail = { target, expires: Infinity, result: request(action, [target], true) };
         action.detail = detail;
-        detail.result.then(() => { detail.expires = Date.now() + 3000; });
+        detail.result.then(data => { detail.expires = data ? Date.now() + 3000 : 0; });
       }
       const data = await action.detail.result;
       if (panel?.el !== el) return;
@@ -19708,9 +19691,14 @@
       if (button.lastElementChild.textContent !== value) button.lastElementChild.textContent = value;
     }
 
+    function syncView() {
+      // Parked chat can keep intersecting on WebKit, even after a long absence.
+      if (document.hidden || view !== "collie") close();
+      scheduleBadges(150);
+    }
     function scheduleBadges(delay) {
       clearTimeout(badgeTimer);
-      if (visible.size && !document.hidden) badgeTimer = setTimeout(refreshBadges, delay);
+      if (visible.size && !document.hidden && view === "collie") badgeTimer = setTimeout(refreshBadges, delay);
     }
     function refreshBadges() {
       if (document.hidden || view !== "collie") return;
@@ -19792,7 +19780,6 @@
       if (signature === key) return;
       signature = key;
       close();
-      clearInterval(refreshTimer);
       clearTimeout(badgeTimer);
       lifecycle?.abort();
       observer?.disconnect();
@@ -19803,8 +19790,8 @@
       if (!actions.length) return;
       lifecycle = new AbortController();
       document.addEventListener("visibilitychange", () => {
-        if (document.hidden) close();
-        scheduleBadges(150);
+        syncView();
+        if (!document.hidden && view === "collie") fetchAutoPlugins();
       }, { signal: lifecycle.signal });
       if (actions.some(a => a.summary) && typeof IntersectionObserver === "function") {
         observer = new IntersectionObserver(entries => {
@@ -19818,12 +19805,8 @@
         });
       }
       hydrate(box.children);
-      // Also catch out-of-band stops and probe changes with unchanged plugin counts.
-      refreshTimer = setInterval(() => {
-        if (!document.hidden && view === "collie") fetchAutoPlugins();
-      }, 48000);
     }
-    return { configure, hydrate };
+    return { configure, hydrate, syncView };
   })();
   const ONB_CODES = ["not_installed", "auth", "region", "rate", "quota", "network", "launch_failed", "unknown"];
   const ONB_BADGE = {

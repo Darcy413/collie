@@ -185,14 +185,13 @@ type LocalPluginSidebarView struct {
 // LocalPluginMessageAction declares a read-only panel in a topic or message menu.
 // Path is relative to the plugin's validated loopback web proxy.
 type LocalPluginMessageAction struct {
-	ID           string `json:"id"`
-	Title        string `json:"title"`
-	TitleZH      string `json:"title_zh,omitempty"`
-	Icon         string `json:"icon,omitempty"`
-	Scope        string `json:"scope"`
-	Path         string `json:"path"`
-	Summary      bool   `json:"summary,omitempty"`
-	TopicContext bool   `json:"topic_context,omitempty"`
+	ID      string `json:"id"`
+	Title   string `json:"title"`
+	TitleZH string `json:"title_zh,omitempty"`
+	Icon    string `json:"icon,omitempty"`
+	Scope   string `json:"scope"`
+	Path    string `json:"path"`
+	Summary bool   `json:"summary,omitempty"`
 }
 
 // LocalPluginManifest is the declarative schema loaded from ~/.collie/plugins/<id>/plugin.json.

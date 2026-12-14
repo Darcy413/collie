@@ -1841,6 +1841,7 @@
       syncNotebookVisibility({ immediate: true });
     }
     setCollieParked(next !== "collie");
+    if (typeof messageActions !== "undefined") messageActions.syncView();
     syncDrawerScrimsForViewport({ force: next === "collie" && !drawerShell().isAnyRightOpen() });
     $("#v-auto").hidden = next !== "auto";
     $("#v-devices").hidden = next !== "devices";

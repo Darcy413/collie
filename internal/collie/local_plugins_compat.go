@@ -525,6 +525,55 @@ func (m *LocalPluginManager) computePluginManifestDiff(oldMF, newMF *LocalPlugin
 		}
 	}
 
+	// 5. Compare action declarations by ID. Reordering does not change an
+	// endpoint, but additions and changes must be reviewed before updating.
+	oldActions := make(map[string]LocalPluginMessageAction, len(oldMF.MessageActions))
+	for _, action := range oldMF.MessageActions {
+		oldActions[action.ID] = action
+	}
+	describeAction := func(action LocalPluginMessageAction) []string {
+		raw, _ := json.Marshal(action)
+		return []string{string(raw)}
+	}
+	for _, action := range newMF.MessageActions {
+		oldAction, hadAction := oldActions[action.ID]
+		delete(oldActions, action.ID)
+		if hadAction && oldAction == action {
+			continue
+		}
+		diff.HasChanges = true
+		diff.RequiresConfirmation = true
+		change := LocalPluginUpdateDiffChange{
+			Category: "message_action_added",
+			Field:    "message_actions[" + action.ID + "]",
+			Severity: "medium",
+			Summary:  fmt.Sprintf("added message action %s: %s %s", action.ID, action.Scope, action.Path),
+			After:    describeAction(action),
+		}
+		if hadAction {
+			change.Category = "message_action_changed"
+			change.Summary = fmt.Sprintf("modified message action %s", action.ID)
+			if oldAction.Scope != action.Scope || oldAction.Path != action.Path {
+				change.Summary += fmt.Sprintf(": %s %s -> %s %s", oldAction.Scope, oldAction.Path, action.Scope, action.Path)
+			}
+			change.Before = describeAction(oldAction)
+		}
+		diff.Changes = append(diff.Changes, change)
+	}
+	for _, action := range oldMF.MessageActions {
+		if _, removed := oldActions[action.ID]; !removed {
+			continue
+		}
+		diff.HasChanges = true
+		diff.Changes = append(diff.Changes, LocalPluginUpdateDiffChange{
+			Category: "message_action_removed",
+			Field:    "message_actions[" + action.ID + "]",
+			Severity: "info",
+			Summary:  fmt.Sprintf("removed message action %s: %s %s", action.ID, action.Scope, action.Path),
+			Before:   describeAction(action),
+		})
+	}
+
 	return diff
 }
 
@@ -772,8 +821,7 @@ func (m *LocalPluginManager) Doctor(ctx context.Context, targetID string) (Local
 	return resp, nil
 }
 
-func knownLocalPluginManifestKeys() map[string]bool {
-	t := reflect.TypeOf(LocalPluginManifest{})
+func knownLocalPluginJSONKeys(t reflect.Type) map[string]bool {
 	keys := make(map[string]bool, t.NumField())
 	for i := 0; i < t.NumField(); i++ {
 		tag := t.Field(i).Tag.Get("json")
@@ -829,17 +877,28 @@ func validateOnePluginDir(dir, collieDir, home string, strict bool) LocalPluginV
 		return res
 	}
 
-	// Check unknown top-level JSON keys (warn normally, fail under --strict).
+	// Check unknown manifest and action JSON keys (warn normally, fail under --strict).
 	var rawMap map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &rawMap); err != nil {
 		add("json_syntax", "fail", "invalid JSON: "+err.Error())
 		return res
 	}
-	known := knownLocalPluginManifestKeys()
+	known := knownLocalPluginJSONKeys(reflect.TypeOf(LocalPluginManifest{}))
 	var unknownKeys []string
 	for k := range rawMap {
 		if !known[k] {
 			unknownKeys = append(unknownKeys, k)
+		}
+	}
+	var rawActions []map[string]json.RawMessage
+	if raw := rawMap["message_actions"]; len(raw) > 0 && json.Unmarshal(raw, &rawActions) == nil {
+		knownActionKeys := knownLocalPluginJSONKeys(reflect.TypeOf(LocalPluginMessageAction{}))
+		for i, action := range rawActions {
+			for k := range action {
+				if !knownActionKeys[k] {
+					unknownKeys = append(unknownKeys, fmt.Sprintf("message_actions[%d].%s", i, k))
+				}
+			}
 		}
 	}
 	sort.Strings(unknownKeys)

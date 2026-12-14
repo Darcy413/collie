@@ -6360,7 +6360,7 @@ dialog.chat-delete { box-sizing: border-box; width: min(420px, 92vw); max-height
 .ma-panel {
   position: fixed; z-index: var(--z-popover-fallback);
   display: flex; flex-direction: column; overflow: hidden;
-  width: min(372px, 100vw - 24px); box-shadow: var(--pin-list-shadow);
+  width: 372px; max-width: calc(100vw - 24px); box-shadow: var(--pin-list-shadow);
   background: var(--bg); color: var(--fg); border: 1px solid var(--line-2); border-radius: 16px;
   font-size: 13px; line-height: 1.45; overflow-wrap: anywhere;
 }

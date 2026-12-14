@@ -37,11 +37,13 @@ list order and then declaration order. Each plugin can declare up to four action
 | `scope` | Required. Choose `message` for one entry or `topic` for a shared result keyed by the topic root. |
 | `path` | Required path inside the plugin proxy, up to 2,048 bytes. Each segment starts with a slash and contains only ASCII letters, digits, underscores or hyphens. |
 | `summary` | Optional boolean for topic actions. Enables periodic badge requests. Defaults to false. |
-| `topic_context` | Optional boolean for topic actions. Enables the membership header described below. Defaults to false. |
 
 The JSON output of `status_cmd` may replace the full array with the same schema.
 Omitting the field keeps the manifest value. An empty array, `null` or an invalid
-override hides all actions for that probe. Unknown action fields are rejected.
+override hides all actions for that probe. The Hub ignores unknown action fields
+at runtime. `collie plugin validate` warns about unknown fields in the manifest
+and fails with `--strict`. Adding or changing an action declaration in a manifest
+requires confirmation during a plugin update.
 
 ## Serve details on click
 
@@ -53,9 +55,11 @@ GET /plugins/review/checks?view=detail&lang=en&topic_id=e1 HTTP/1.1
 X-Collie-Message-Action: checks
 ```
 
-The plugin receives the request at `/checks`. For message scope, expect
-`message_id=e2` in place of `topic_id=e1`. Localize display strings using
-`lang` (`en` or `zh`). Return `application/json` with string display fields.
+The plugin receives the request at `/checks`. For a reply `e2` in a topic rooted
+at `e1`, a topic action sends `topic_id=e1` and a message action sends
+`message_id=e2`. Chat uses the entry's own ID as the root for a standalone
+message or an entry with no known topic. Localize display strings using `lang`
+(`en` or `zh`). Return `application/json` with string display fields.
 
 ```json
 {
@@ -80,8 +84,10 @@ The plugin receives the request at `/checks`. For message scope, expect
 Include at least one metric, group or note. The panel shows up to eight metrics,
 64 groups and 64 rows per group. Each group needs a title. Set `collapsed` to
 `true` for an expandable group. Optional `exact` text appears on hover.
-The client shares the latest in-flight detail for each action and reuses the
-result for three seconds. Escape or a click outside closes the panel.
+The client shares the latest in-flight detail for each action and reuses a
+successful result for three seconds. You can retry a failed request immediately.
+The panel follows the button while it scrolls. Leaving Chat, scrolling the
+button out of view, pressing Escape or clicking outside closes the panel.
 
 ## Optional topic badges
 
@@ -100,16 +106,9 @@ badges. Compact layouts can hide the value beside the icon.
 
 ## Privacy and limits
 
-By default the plugin receives only the requested IDs, action ID, language
-and view as action data. Enable `topic_context` only if the plugin must resolve
-membership across topics. It sends **all known topics**, including other topics,
-in `X-Collie-Topics` as Base64-encoded UTF-8 JSON. The projection includes entry
-IDs, worker names and ownership flags. It excludes message text, session metadata
-and file paths. A projection over 45,000 bytes suppresses the request.
-
-```json
-[{"root_id":"e1","entry_ids":["e1","e2"],"worker_links":{"writer":{"owns":true,"topic_match":true,"entry_id":"e1"}}}]
-```
+Action requests include only the requested message or topic IDs, the action ID,
+language and view as action data. They omit message text, topic membership,
+worker links, session metadata and file paths.
 
 Treat request data as untrusted input. Check origin and access in the service
 and keep the listener private. Local plugins run with the user's permissions.

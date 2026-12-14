@@ -1,11 +1,13 @@
 package collie
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -18,7 +20,6 @@ func TestLocalPluginMessageActionsValidation(t *testing.T) {
 	t.Parallel()
 	valid := samplePluginMessageAction()
 	valid.Summary = true
-	valid.TopicContext = false
 	if err := validatePluginMessageActions([]LocalPluginMessageAction{valid}); err != nil {
 		t.Fatal(err)
 	}
@@ -63,18 +64,12 @@ func TestLocalPluginMessageActionsValidation(t *testing.T) {
 			})
 		}
 	}
-	for _, flag := range []string{"summary", "topic_context"} {
-		for _, value := range []bool{true, false} {
-			action := samplePluginMessageAction()
-			action.Scope = "message"
-			if flag == "summary" {
-				action.Summary = value
-			} else {
-				action.TopicContext = value
-			}
-			if err := validatePluginMessageActions([]LocalPluginMessageAction{action}); (err != nil) != value {
-				t.Errorf("message action with %s=%v: %v", flag, value, err)
-			}
+	for _, value := range []bool{true, false} {
+		action := samplePluginMessageAction()
+		action.Scope = "message"
+		action.Summary = value
+		if err := validatePluginMessageActions([]LocalPluginMessageAction{action}); (err != nil) != value {
+			t.Errorf("message action with summary=%v: %v", value, err)
 		}
 	}
 	if err := validatePluginMessageActions([]LocalPluginMessageAction{valid, valid}); err == nil {
@@ -99,7 +94,6 @@ func TestLocalPluginMessageActionsDynamicSanitization(t *testing.T) {
 		`[]`, `null`, `{}`, `true`, `"invalid"`, `[null]`, `[1]`,
 		`[{"id":"inspect","title":"Inspect","scope":"topic","path":"/api","summary":"yes"}]`,
 		`[{"id":"inspect","title":"Inspect","scope":"topic","path":"//outside.example"}]`,
-		`[{"id":"inspect","title":"Inspect","scope":"topic","path":"/api","command":"run"}]`,
 	} {
 		var parsed statusCmdJSON
 		if err := json.Unmarshal([]byte(`{"state":"running","message_actions":`+raw+`}`), &parsed); err != nil {
@@ -113,10 +107,23 @@ func TestLocalPluginMessageActionsDynamicSanitization(t *testing.T) {
 			t.Fatalf("invalid or empty override %s produced %#v", raw, got)
 		}
 	}
-	valid := `[{"id":"inspect","title":"Inspect","scope":"topic","path":"/api/inspect","summary":true,"topic_context":false}]`
+	valid := `[{"id":"inspect","title":"Inspect","scope":"topic","path":"/api/inspect","summary":true,"future_option":{"enabled":true}}]`
 	got := sanitizeDynamicPluginMessageActions(json.RawMessage(valid))
-	if len(got) != 1 || !got[0].Summary || got[0].TopicContext {
-		t.Fatalf("valid override lost flags: %+v", got)
+	if len(got) != 1 || !got[0].Summary {
+		t.Fatalf("valid override with a future field lost flags: %+v", got)
+	}
+}
+
+func TestLocalPluginMessageActionJSONKnownFieldTypes(t *testing.T) {
+	t.Parallel()
+	for _, field := range []string{"id", "title", "title_zh", "icon", "scope", "path", "summary"} {
+		t.Run(field, func(t *testing.T) {
+			raw := []byte(fmt.Sprintf(`{%q:{"invalid":true},"future_option":true}`, field))
+			var action LocalPluginMessageAction
+			if err := json.Unmarshal(raw, &action); err == nil {
+				t.Fatalf("invalid known field %s accepted alongside a future field", field)
+			}
+		})
 	}
 }
 
@@ -127,12 +134,14 @@ func TestLocalPluginMessageActionsManifestLoading(t *testing.T) {
 	for _, tc := range []struct {
 		actions string
 		valid   bool
+		unknown bool
 	}{
-		{`[{"id":"inspect","title":"Inspect","scope":"topic","path":"/api/inspect"}]`, true},
-		{`[{"id":"inspect","title":"Inspect","scope":"topic","path":"/api/inspect","unknown":true}]`, false},
-		{`[{"id":"inspect","title":"Inspect","scope":"topic","path":"/api/../inspect"}]`, false},
-		{`[{"id":"inspect","title":"Inspect","scope":"topic","path":"/api/inspect","summary":"yes"}]`, false},
-		{`{}`, false},
+		{`[{"id":"inspect","title":"Inspect","scope":"topic","path":"/api/inspect"}]`, true, false},
+		{`[{"id":"inspect","title":"Inspect","scope":"topic","path":"/api/inspect","unknown":true}]`, true, true},
+		{`[{"id":"inspect","title":"Inspect","scope":"topic","path":"/api/../inspect"}]`, false, false},
+		{`[{"id":"inspect","title":"Inspect","scope":"topic","path":"/api/inspect","summary":"yes"}]`, false, false},
+		{`[{"id":"inspect","title":"Inspect","scope":5,"path":"/api/inspect","unknown":true}]`, false, true},
+		{`{}`, false, false},
 	} {
 		if err := os.WriteFile(filepath.Join(dir, "plugin.json"), []byte(fmt.Sprintf(manifest, tc.actions)), 0o644); err != nil {
 			t.Fatal(err)
@@ -141,15 +150,27 @@ func TestLocalPluginMessageActionsManifestLoading(t *testing.T) {
 		if (err == nil) != tc.valid {
 			t.Fatalf("actions %s: got error %v, valid=%v", tc.actions, err, tc.valid)
 		}
-		if tc.valid {
-			results, err := ValidatePluginDir(dir, filepath.Join(dir, ".collie"), dir, true)
-			if err != nil || len(results) != 1 || !results[0].Valid {
-				t.Fatalf("strict directory validation rejected message_actions: %+v (%v)", results, err)
+		for _, strict := range []bool{false, true} {
+			result := validateOnePluginDir(dir, filepath.Join(dir, ".collie"), dir, strict)
+			if wantValid := tc.valid && !(strict && tc.unknown); result.Valid != wantValid {
+				t.Fatalf("actions %s (strict=%v): validation=%+v, want valid=%v", tc.actions, strict, result, wantValid)
 			}
-			for _, check := range results[0].Checks {
-				if check.Name == "unknown_fields" {
-					t.Fatalf("message_actions must be a recognized manifest field: %+v", check)
+			foundUnknown := false
+			for _, check := range result.Checks {
+				if check.Name != "unknown_fields" {
+					continue
 				}
+				foundUnknown = true
+				wantStatus := "warn"
+				if strict {
+					wantStatus = "fail"
+				}
+				if check.Status != wantStatus || !strings.Contains(check.Message, "message_actions[0].unknown") {
+					t.Fatalf("unexpected unknown action field check: %+v", check)
+				}
+			}
+			if foundUnknown != tc.unknown {
+				t.Fatalf("unknown action fields reported=%v, want %v: %+v", foundUnknown, tc.unknown, result)
 			}
 		}
 	}
@@ -164,7 +185,7 @@ func TestLocalPluginMessageActionsAPI(t *testing.T) {
 		unsafe             bool
 	}{
 		{"static-actions", "http://127.0.0.1:9201", `{"state":"running"}`, false},
-		{"dynamic-actions", "http://localhost:9202", `{"state":"running","message_actions":[{"id":"detail","title":"Details","scope":"message","path":"/api/detail"}]}`, false},
+		{"dynamic-actions", "http://localhost:9202", `{"state":"running","message_actions":[{"id":"detail","title":"Details","scope":"message","path":"/api/detail","future_option":true}]}`, false},
 		{"clear-actions", "http://[::1]:9203", `{"state":"running","message_actions":[]}`, false},
 		{"invalid-actions", "http://127.0.0.1:9204", `{"state":"running","message_actions":{"invalid":true}}`, false},
 		{"external-actions", "https://outside.example", `{"state":"running"}`, false},
@@ -265,5 +286,174 @@ func TestLocalPluginMessageActionsRuntimeGatesAndClone(t *testing.T) {
 	}
 	if len(m.effectiveMessageActions(nil, probe, proxy)) != 0 {
 		t.Fatal("nil plugin exposed actions")
+	}
+}
+
+func TestLocalPluginMessageActionsManifestDiff(t *testing.T) {
+	t.Parallel()
+	m := &LocalPluginManager{}
+	base := LocalPluginManifest{MessageActions: []LocalPluginMessageAction{samplePluginMessageAction()}}
+	for _, field := range []string{"id", "title", "title_zh", "icon", "scope", "path", "summary"} {
+		t.Run(field, func(t *testing.T) {
+			changed := base
+			changed.MessageActions = slices.Clone(base.MessageActions)
+			action := &changed.MessageActions[0]
+			switch field {
+			case "id":
+				action.ID = "details"
+			case "title":
+				action.Title = "Details"
+			case "title_zh":
+				action.TitleZH = "Updated label"
+			case "icon":
+				action.Icon = "cpu"
+			case "scope":
+				action.Scope = "message"
+			case "path":
+				action.Path = "/api/details"
+			case "summary":
+				action.Summary = true
+			}
+			diff := m.computePluginManifestDiff(&base, &changed)
+			if !diff.HasChanges || !diff.RequiresConfirmation {
+				t.Fatalf("changing action %s must require confirmation: %+v", field, diff)
+			}
+			if field != "id" {
+				if len(diff.Changes) != 1 || diff.Changes[0].Category != "message_action_changed" || diff.Changes[0].Field != "message_actions[inspect]" || diff.Changes[0].Severity != "medium" {
+					t.Fatalf("unexpected action change: %+v", diff)
+				}
+				var before, after LocalPluginMessageAction
+				if err := json.Unmarshal([]byte(diff.Changes[0].Before[0]), &before); err != nil {
+					t.Fatal(err)
+				}
+				if err := json.Unmarshal([]byte(diff.Changes[0].After[0]), &after); err != nil {
+					t.Fatal(err)
+				}
+				if before != base.MessageActions[0] || after != *action {
+					t.Fatalf("action diff lost declaration details: %+v", diff.Changes[0])
+				}
+				if field == "scope" || field == "path" {
+					want := fmt.Sprintf("%s %s -> %s %s", before.Scope, before.Path, after.Scope, after.Path)
+					if !strings.Contains(diff.Changes[0].Summary, want) {
+						t.Fatalf("action target change missing from summary: %s", diff.Changes[0].Summary)
+					}
+				}
+			}
+		})
+	}
+
+	empty := LocalPluginManifest{}
+	added := m.computePluginManifestDiff(&empty, &base)
+	if !added.HasChanges || !added.RequiresConfirmation || len(added.Changes) != 1 || added.Changes[0].Category != "message_action_added" {
+		t.Fatalf("action addition must require confirmation: %+v", added)
+	}
+	removed := m.computePluginManifestDiff(&base, &empty)
+	if !removed.HasChanges || removed.RequiresConfirmation || len(removed.Changes) != 1 || removed.Changes[0].Category != "message_action_removed" || removed.Changes[0].Severity != "info" {
+		t.Fatalf("action removal must be informational: %+v", removed)
+	}
+	second := samplePluginMessageAction()
+	second.ID = "details"
+	ordered := LocalPluginManifest{MessageActions: []LocalPluginMessageAction{base.MessageActions[0], second}}
+	reordered := LocalPluginManifest{MessageActions: []LocalPluginMessageAction{second, base.MessageActions[0]}}
+	for _, candidate := range []*LocalPluginManifest{&ordered, &reordered} {
+		diff := m.computePluginManifestDiff(&ordered, candidate)
+		if diff.HasChanges || diff.RequiresConfirmation || len(diff.Changes) != 0 {
+			t.Fatalf("unchanged or reordered declarations must not require confirmation: %+v", diff)
+		}
+	}
+}
+
+func TestLocalPluginMessageActionsUpdatePreviewAndConfirmation(t *testing.T) {
+	t.Parallel()
+	action := samplePluginMessageAction()
+	changed := action
+	changed.Path = "/api/details"
+	for _, tc := range []struct {
+		name       string
+		installed  []LocalPluginMessageAction
+		actions    []LocalPluginMessageAction
+		confirm    bool
+		applyBatch bool
+	}{
+		{"added", nil, []LocalPluginMessageAction{action}, true, false},
+		{"changed", []LocalPluginMessageAction{action}, []LocalPluginMessageAction{changed}, true, true},
+		{"removed", []LocalPluginMessageAction{action}, nil, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _, collieDir := newTestPluginServer(t)
+			m := s.sup.plugins
+			srcDir := t.TempDir()
+			manifest := LocalPluginManifest{
+				ID: "action-demo", Name: "Action Demo", Description: "Action update fixture.",
+				Kind: "service", Version: "1.0.0", WebURL: "http://127.0.0.1:9201",
+			}
+			writeManifest := func() {
+				t.Helper()
+				raw, err := json.Marshal(manifest)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(srcDir, "plugin.json"), raw, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			manifest.MessageActions = tc.installed
+			writeManifest()
+			preview, err := m.PreviewInstall(context.Background(), srcDir, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := m.ConfirmInstall(context.Background(), LocalPluginInstallRequest{PreviewToken: preview.PreviewToken}); err != nil {
+				t.Fatal(err)
+			}
+			installedActions := func() []LocalPluginMessageAction {
+				t.Helper()
+				mf, _, err := loadLocalPluginManifestFile(filepath.Join(collieDir, "plugins", manifest.ID, "plugin.json"), manifest.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return mf.MessageActions
+			}
+
+			manifest.MessageActions = tc.actions
+			writeManifest()
+			// Keep the version fixed: action declarations alone must surface an update.
+			singleRec := doPluginReq(t, s.Routes(), "POST", "/api/super/plugins/action-demo/update", map[string]any{})
+			if singleRec.Code != http.StatusOK {
+				t.Fatalf("single preview returned %d: %s", singleRec.Code, singleRec.Body.String())
+			}
+			var single LocalPluginUpdateResponse
+			if err := json.Unmarshal(singleRec.Body.Bytes(), &single); err != nil {
+				t.Fatal(err)
+			}
+			if !single.HasUpdate || single.PreviewToken == "" || single.Diff == nil || !single.Diff.HasChanges || single.Diff.RequiresConfirmation != tc.confirm || single.Manifest == nil || single.Manifest.Diff == nil || single.Manifest.Diff.RequiresConfirmation != tc.confirm {
+				t.Fatalf("single update preview lost action confirmation: %+v", single)
+			}
+			batchRec := doPluginReq(t, s.Routes(), "POST", "/api/super/plugins/update", map[string]any{})
+			if batchRec.Code != http.StatusOK {
+				t.Fatalf("batch preview returned %d: %s", batchRec.Code, batchRec.Body.String())
+			}
+			var batch LocalPluginBatchUpdateResponse
+			if err := json.Unmarshal(batchRec.Body.Bytes(), &batch); err != nil {
+				t.Fatal(err)
+			}
+			if !batch.DryRun || batch.PreviewToken == "" || batch.RequiresConfirmation != tc.confirm || len(batch.Items) != 1 || !batch.Items[0].HasUpdate || batch.Items[0].Diff == nil || batch.Items[0].Diff.RequiresConfirmation != tc.confirm {
+				t.Fatalf("batch update preview lost action confirmation: %+v", batch)
+			}
+			if got := installedActions(); !slices.Equal(got, tc.installed) {
+				t.Fatalf("preview applied actions before confirmation: %+v", got)
+			}
+			endpoint, token := "/api/super/plugins/action-demo/update", single.PreviewToken
+			if tc.applyBatch {
+				endpoint, token = "/api/super/plugins/update", batch.PreviewToken
+			}
+			applied := doPluginReq(t, s.Routes(), "POST", endpoint, map[string]any{"preview_token": token})
+			if applied.Code != http.StatusOK {
+				t.Fatalf("confirmed update returned %d: %s", applied.Code, applied.Body.String())
+			}
+			if got := installedActions(); !slices.Equal(got, tc.actions) {
+				t.Fatalf("confirmed update actions=%+v, want %+v: %s", got, tc.actions, applied.Body.String())
+			}
+		})
 	}
 }
