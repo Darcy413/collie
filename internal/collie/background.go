@@ -36,11 +36,30 @@ var bgPromptLineRe = regexp.MustCompile(`^[❯›>](?:\s|$)`)
 // assistant/summary prose above an idle prompt (e.g. "Summary: 1 background
 // task running on another host").
 var bgAbovePromptStatusRe = regexp.MustCompile(
-	`(?i)^(?:(?:status\s*:\s*)|(?:[⏵·•✻✽]\s*)*)(?:[1-9]\d*\s+(?:background\s+(?:task|shell|job|agent|subagent|timer|terminal)s?(?:\s+(?:still\s+)?running)?|task\(s\)|timer\(s\)|subagent\(s\)|agent\(s\)|(?:tasks?|jobs?|shells?|agents?|subagents?|timers?|terminals?|monitors?)\s+(?:still\s+)?running|active\s+timers?|local\s+agents?|running\s+(?:tasks?|jobs?|shells?|agents?|subagents?|timers?|terminals?|monitors?))|background\s+(?:task|shell|job|agent|subagent|timer|terminal)s?\s+(?:still\s+)?running|timer\s+(?:running|active|pending)|` + claudeBgCounts + `)(?:\s*[·•|].*)?$`,
+	`(?i)^(?:(?:status\s*:\s*)|(?:[⏵·•✻✽]\s*)*)(?:[1-9]\d*\s+(?:background\s+(?:task|shell|job|agent|subagent|timer|terminal)s?(?:\s+(?:still\s+)?running)?|task\(s\)|timer\(s\)|subagent\(s\)|agent\(s\)|(?:tasks?|jobs?|shells?|agents?|subagents?|timers?|terminals?|monitors?)\s+(?:still\s+)?running|active\s+timers?|local\s+agents?|running\s+(?:tasks?|jobs?|shells?|agents?|subagents?|timers?|terminals?|monitors?))|background\s+(?:task|shell|job|agent|subagent|timer|terminal)s?\s+(?:still\s+)?running|timer\s+(?:running|active|pending)|` + claudeBgCounts + `)(?:\s*(?:[·•|]|↓\s*to\s+manage\b).*)?$`,
 )
+
+func looksLikePromptlessBgStatus(line string) bool {
+	if bgAbovePromptStatusRe.MatchString(line) {
+		return true
+	}
+	for _, seg := range strings.FieldsFunc(line, func(r rune) bool { return r == '·' || r == '•' }) {
+		if bgAbovePromptStatusRe.MatchString(strings.TrimSpace(seg)) {
+			return true
+		}
+	}
+	return false
+}
 
 func matchBottomFooter(screen string, match func(string, bool) bool) bool {
 	lines := bottomNonEmptyLines(screen, 5)
+	hasPrompt := false
+	for _, l := range lines {
+		if bgPromptLineRe.MatchString(l) {
+			hasPrompt = true
+			break
+		}
+	}
 	sawFooter := false
 	abovePrompt := false
 	for _, l := range lines {
@@ -64,7 +83,10 @@ func matchBottomFooter(screen string, match func(string, bool) bool) bool {
 			break
 		}
 		sawFooter = true
-		if match(l, false) {
+		if !hasPrompt && !looksLikePromptlessBgStatus(l) {
+			continue
+		}
+		if match(l, !hasPrompt) {
 			return true
 		}
 	}

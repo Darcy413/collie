@@ -66,6 +66,36 @@ func TestHasBackgroundFooterVariantsAndFalsePositives(t *testing.T) {
 			screen: "● Fixed 1 background task leak.\n> ",
 			want:   false,
 		},
+		{
+			name:   "claude NBSP prompt stops scan before prose mentioning background tasks",
+			screen: "● Audited 1 background task and 2 shells still running.\n────────────────────\n❯\u00a0Try \"refactor auth.go\"\n────────────────────\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\n",
+			want:   false,
+		},
+		{
+			name:   "claude NBSP prompt with real background footer below still detects waiting",
+			screen: "❯\u00a0Try \"refactor auth.go\"\n  ⏵⏵ bypass permissions on · 1 background task · ↓ to manage\n",
+			want:   true,
+		},
+		{
+			name:   "promptless assistant prose mentioning background task is ignored",
+			screen: "Summary:\n1. Fixed 1 background task running on another host.\n2. Verified 2 local agents exited cleanly.\n",
+			want:   false,
+		},
+		{
+			name:   "promptless codex bullet mentioning background terminal is ignored",
+			screen: "• Fixed the bug where 1 background terminal running blocked exit.\n",
+			want:   false,
+		},
+		{
+			name:   "promptless markdown table mentioning 1 shell is ignored",
+			screen: "| Item | Status |\n| 1 shell | ok |\n",
+			want:   false,
+		},
+		{
+			name:   "promptless delimited status footer with 1 task(s) still detects waiting",
+			screen: "How's the CLI experience so far?\n? for shortcuts      auto · Gemini 4 Neon · xhigh · 1 task(s) · /tasks\n",
+			want:   true,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -73,6 +103,9 @@ func TestHasBackgroundFooterVariantsAndFalsePositives(t *testing.T) {
 				t.Fatalf("hasBackground() = %v, want %v\nscreen:\n%s", got, tc.want, tc.screen)
 			}
 		})
+	}
+	if !screenLooksIdle("● Audited 1 background task.\n────\n❯\u00a0Try \"refactor auth.go\"\n────\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\n") {
+		t.Fatal("claude NBSP idle prompt must classify as screenLooksIdle=true")
 	}
 }
 
@@ -469,4 +502,71 @@ func TestRouterDocCalmContractAndByteBudget(t *testing.T) {
 	if strings.Contains(doc, "whenever you propose an actionable suggestion") {
 		t.Fatalf("ROUTER.md must not contain the old over-eager --opt clause")
 	}
+}
+
+func TestWorkerBriefRequiresReportAndEmptyTurnScopesReportToCurrentTurn(t *testing.T) {
+	t.Parallel()
+
+	t.Run("standard worker brief requires report without optional softening", func(t *testing.T) {
+		t.Parallel()
+		w := &Worker{
+			Name:   "codex-research",
+			Kind:   "codex",
+			Thread: mainThread,
+			Task:   "Investigate cache eviction and propose a fix plan.",
+		}
+		brief := workerBrief("/usr/local/bin/collie", w)
+		if strings.Contains(strings.ToLower(brief), "optional status update") {
+			t.Fatalf("workerBrief must not label collie report as optional:\n%s", brief)
+		}
+		for _, want := range []string{
+			workerBriefFooterHeading + ` for worker "codex-research" (thread ` + mainThread + `):`,
+			workerBriefDefaultScopeNote,
+			"Required when done or awaiting confirmation (including read-only findings/proposals): run `/usr/local/bin/collie report` with a brief summary of your result.",
+			"prefixed with BLOCKED: and your suggested option.",
+		} {
+			if !strings.Contains(brief, want) {
+				t.Fatalf("workerBrief missing %q:\n%s", want, brief)
+			}
+		}
+		if idx := workerBriefFooterIndex(brief); idx <= 0 {
+			t.Fatalf("workerBriefFooterIndex failed to match updated footer:\n%s", brief)
+		}
+	})
+
+	t.Run("windows codex brief requires report while preserving approval guardrail", func(t *testing.T) {
+		t.Parallel()
+		w := &Worker{
+			Name:   "win-codex-1",
+			Kind:   windowsCodexKind,
+			Thread: mainThread,
+			Task:   "Inspect Windows build logs and propose options.",
+		}
+		brief := workerBrief("/opt/bin/collie", w)
+		if strings.Contains(strings.ToLower(brief), "optional status update") {
+			t.Fatalf("windows-codex brief must not label report as optional:\n%s", brief)
+		}
+		for _, want := range []string{
+			"Required when done or awaiting confirmation:",
+			"wsl.exe --distribution",
+			"report --worker 'win-codex-1'",
+			"BLOCKED:",
+			"do not bypass approvals.",
+		} {
+			if !strings.Contains(brief, want) {
+				t.Fatalf("windows-codex brief missing %q:\n%s", want, brief)
+			}
+		}
+	})
+
+	t.Run("shouldAlertEmptyTurn scopes report suppression to current turn", func(t *testing.T) {
+		t.Parallel()
+		t0 := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+		if !shouldAlertEmptyTurn(workerTurnActivity{hasUserTurn: true}, true, true, t0, t0.Add(time.Minute), workerTurnBaseline{}) {
+			t.Fatal("Turn 1 report before Turn 2 turnAt must not suppress Turn 2 empty-output alert")
+		}
+		if shouldAlertEmptyTurn(workerTurnActivity{hasUserTurn: true}, true, true, t0.Add(70*time.Second), t0.Add(time.Minute), workerTurnBaseline{}) {
+			t.Fatal("report during current turn must still suppress empty-output alert")
+		}
+	})
 }

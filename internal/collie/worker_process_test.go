@@ -3,11 +3,15 @@ package collie
 import (
 	"bufio"
 	"context"
+	"io"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -295,5 +299,286 @@ func TestWorkerGCLocalProcessAndExplicitStop(t *testing.T) {
 	}
 	if node.processCalls != probes {
 		t.Fatalf("explicit stop consulted background process check: calls=%d, want %d", node.processCalls, probes)
+	}
+}
+
+func TestPaneWorkDescendantsPersistentHelpersAndFalsePositives(t *testing.T) {
+	t.Parallel()
+	srv := &Server{}
+
+	t.Run("CLI MCP subcommands, versioned runtimes, package paths, LSPs, stdio servers, and gitstatusd stay idle", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			name string
+			kind string
+			argv []string
+		}{
+			{"cli mcp subcommand", "claude", []string{"agent-browser", "mcp"}},
+			{"cli mcp single title", "claude", []string{"agent-browser mcp"}},
+			{"cli mcp with flag", "claude", []string{"agent-browser", "mcp", "--headless"}},
+			{"cli mcp serve", "codex", []string{"/usr/local/bin/tool-cli", "mcp", "serve"}},
+			{"docker mcp gateway", "claude", []string{"docker", "mcp", "gateway", "run"}},
+			{"cli start-mcp-server", "claude", []string{"serena", "start-mcp-server"}},
+			{"cli --mcp flag", "claude", []string{"/opt/bin/custom-cli", "--mcp"}},
+			{"env wrapped cli mcp", "claude", []string{"env", "FOO=1", "agent-browser", "mcp"}},
+			{"env -S wrapped cli mcp", "claude", []string{"env", "-S", "FOO=1 agent-browser mcp"}},
+			{"python3.11 mcp module", "claude", []string{"python3.11", "-m", "mcp_server_example"}},
+			{"node scoped playwright mcp cli", "claude", []string{"node", "/home/u/.npm/_npx/123/node_modules/@playwright/mcp/cli.js"}},
+			{"node scoped context7 mcp dist", "claude", []string{"node", "/home/u/.npm/_npx/123/node_modules/@upstash/context7-mcp/dist/index.js"}},
+			{"python site-packages mcp server", "codex", []string{"python3.12", "/opt/venv/lib/python3.12/site-packages/mcp_server_git/server.py"}},
+			{"gopls lsp binary", "claude", []string{"gopls"}},
+			{"gopls serve", "claude", []string{"/usr/local/bin/gopls", "serve"}},
+			{"rust-analyzer lsp", "claude", []string{"rust-analyzer"}},
+			{"clangd lsp", "claude", []string{"clangd"}},
+			{"node typescript language server", "claude", []string{"node", "/opt/bin/typescript-language-server", "--stdio"}},
+			{"python pyright langserver", "claude", []string{"python3.11", "/opt/bin/pyright-langserver", "--stdio"}},
+			{"deno lsp subcommand", "claude", []string{"deno", "lsp"}},
+			{"ruff server subcommand", "claude", []string{"ruff", "server"}},
+			{"custom stdio server flag", "claude", []string{"node", "/opt/custom-plugin/index.js", "--stdio"}},
+			{"custom transport stdio flag", "codex", []string{"/usr/local/bin/custom-bridge", "--transport", "stdio"}},
+			{"zsh gitstatusd helper", "claude", []string{"/home/u/.cache/gitstatus/gitstatusd-linux-x86_64", "-G", "v1.5.4"}},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				info := PaneProcessInfo{
+					ShellPID: 10, ForegroundGroupID: 20,
+					ForegroundProcesses: []PaneProcess{{PID: 20, Name: tc.kind, Argv: []string{tc.kind}}},
+				}
+				tree := []procTreeEntry{
+					{PID: 20, PPID: 10, PGID: 20},
+					{PID: 30, PPID: 20, PGID: 20},
+					{PID: 31, PPID: 30, PGID: 30}, // helper child daemon
+				}
+				args := map[int][]string{
+					20: {tc.kind},
+					30: tc.argv,
+					31: {"helper-worker"},
+				}
+				if srv.paneHasWorkDescendant(info, tc.kind, tree, args) {
+					t.Fatalf("persistent helper %q falsely counted as active work", tc.argv)
+				}
+			})
+		}
+	})
+
+	t.Run("real jobs mentioning mcp/lsp in env or args still count as active work", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			name string
+			argv []string
+		}{
+			{"env var with mcp prefix running sleep", []string{"env", "MCP_DEBUG=1", "sleep", "30"}},
+			{"grep searching for mcp", []string{"grep", "mcp", "app.log"}},
+			{"go test mcp package", []string{"go", "test", "./mcp/..."}},
+			{"cat mcp script", []string{"cat", "./mcp/server.mjs"}},
+			{"git log mentioning mcp", []string{"git", "log", "--grep", "mcp"}},
+			{"background sleep job", []string{"sleep", "60"}},
+			{"plain server without stdio", []string{"node", "./server.mjs"}},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				info := PaneProcessInfo{
+					ShellPID: 10, ForegroundGroupID: 20,
+					ForegroundProcesses: []PaneProcess{{PID: 20, Name: "claude", Argv: []string{"claude"}}},
+				}
+				tree := []procTreeEntry{
+					{PID: 20, PPID: 10, PGID: 20},
+					{PID: 30, PPID: 20, PGID: 30},
+				}
+				args := map[int][]string{20: {"claude"}, 30: tc.argv}
+				if !srv.paneHasWorkDescendant(info, "claude", tree, args) {
+					t.Fatalf("real background job %q was missed", tc.argv)
+				}
+			})
+		}
+	})
+
+	t.Run("flag and env wrapped native agent launchers settle cleanly", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name string
+			kind string
+			argv []string
+		}{
+			{"node flags before claude", "claude", []string{"node", "--no-warnings", "--max-old-space-size=4096", "/usr/local/bin/claude", "--resume", "abc"}},
+			{"env and node flags before claude", "claude", []string{"env", "FOO=1", "node", "--no-warnings", "/usr/local/bin/claude"}},
+			{"claude.exe symlink target", "claude", []string{"/opt/lib/node_modules/@anthropic-ai/claude-code/bin/claude.exe"}},
+			{"claude-code cli.js", "claude", []string{"node", "/opt/lib/node_modules/@anthropic-ai/claude-code/cli.js"}},
+			{"node codex.js wrapper", "codex", []string{"node", "--no-warnings", "/opt/bin/codex.js", "resume"}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				info := PaneProcessInfo{
+					ShellPID: 10, ForegroundGroupID: 20,
+					ForegroundProcesses: []PaneProcess{{PID: 21, Name: "node", Argv: tc.argv}},
+				}
+				tree := []procTreeEntry{
+					{PID: 20, PPID: 10, PGID: 20}, // wrapper shell
+					{PID: 21, PPID: 20, PGID: 20}, // wrapped native agent
+					{PID: 30, PPID: 21, PGID: 20}, // persistent MCP server
+				}
+				args := map[int][]string{
+					20: {"sh", "/opt/bin/launch.sh"},
+					21: tc.argv,
+					30: {"agent-browser", "mcp"},
+				}
+				if srv.paneHasWorkDescendant(info, tc.kind, tree, args) {
+					t.Fatalf("wrapped native agent %q falsely counted as work", tc.argv)
+				}
+			})
+		}
+		if matchesNativeAgentProcess("claude", PaneProcess{Name: "node", Argv: []string{"node", "-e", "console.log('claude')"}}) {
+			t.Fatal("node -e inline script must not match native claude process")
+		}
+	})
+
+	t.Run("real background shell alongside MCP and LSP still counts as active work", func(t *testing.T) {
+		t.Parallel()
+		info := PaneProcessInfo{
+			ShellPID: 10, ForegroundGroupID: 20,
+			ForegroundProcesses: []PaneProcess{{PID: 20, Name: "claude", Argv: []string{"claude"}}},
+		}
+		tree := []procTreeEntry{
+			{PID: 20, PPID: 10, PGID: 20}, // claude
+			{PID: 30, PPID: 20, PGID: 20}, // agent-browser mcp
+			{PID: 31, PPID: 20, PGID: 20}, // gopls
+			{PID: 40, PPID: 20, PGID: 40}, // background zsh -c
+			{PID: 41, PPID: 40, PGID: 40}, // sleep 5
+		}
+		args := map[int][]string{
+			20: {"claude"},
+			30: {"agent-browser", "mcp"},
+			31: {"gopls"},
+			40: {"/usr/bin/zsh", "-c", "sleep 5"},
+			41: {"sleep", "5"},
+		}
+		if !srv.paneHasWorkDescendant(info, "claude", tree, args) {
+			t.Fatal("active background shell alongside MCP/LSP must still count as work")
+		}
+	})
+}
+
+func TestPaneHelperProcess(t *testing.T) {
+	if os.Getenv("COLLIE_TEST_PANE_HELPER") != "1" {
+		return
+	}
+	_, _ = io.Copy(io.Discard, os.Stdin)
+	os.Exit(0)
+}
+
+func TestWorkerSettleWithRealPersistentHelperAndQuietLegitWaiting(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("requires local Unix process inspection")
+	}
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	testBin, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	goplsLink := filepath.Join(t.TempDir(), "gopls")
+	if err := os.Symlink(testBin, goplsLink); err != nil {
+		t.Fatal(err)
+	}
+
+	// Start a pane shell holding a real persistent `gopls` child (no work jobs).
+	shellCmd := exec.CommandContext(ctx, "sh", "-c",
+		`COLLIE_TEST_PANE_HELPER=1 "$1" -test.run=^TestPaneHelperProcess$ <&0 & child=$!; echo "$child"; read _; kill "$child" 2>/dev/null; wait "$child" 2>/dev/null`,
+		"sh", goplsLink,
+	)
+	stdin, err := shellCmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := shellCmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := shellCmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = stdin.Close()
+		_ = shellCmd.Wait()
+	})
+	line, err := bufio.NewReader(stdout).ReadString('\n')
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pid, perr := strconv.Atoi(strings.TrimSpace(line)); perr != nil || pid <= 1 {
+		t.Fatalf("helper child PID = %q, err=%v", line, perr)
+	}
+
+	t0 := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	var clkMu sync.Mutex
+	curNow := t0
+	setNow := func(ts time.Time) { clkMu.Lock(); curNow = ts; clkMu.Unlock() }
+
+	const pane = "w1:p1"
+	node := &gcMockNode{
+		panes: []gcMockPane{{
+			name: "wk-lsp", paneID: pane, wsID: "w1", kind: "claude", status: "done",
+			screen: "Audit complete; ready for review.\n❯\u00a0Try \"ask a follow-up\"\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\n",
+		}},
+		processInfo: map[string]PaneProcessInfo{pane: {ShellPID: shellCmd.Process.Pid}},
+	}
+	_, sp := newWorkerGCTestEnv(t, node, nil)
+	sp.nowFn = func() time.Time { clkMu.Lock(); defer clkMu.Unlock(); return curNow }
+	sp.workerBgRecheckInterval = 5 * time.Second
+	sp.st.Workers["wk-lsp"] = &Worker{
+		Name: "wk-lsp", Kind: "claude", Cwd: "/tmp", Task: "audit code",
+		Thread: mainThread, PaneID: pane, WorkspaceID: "w1",
+		CreatedBy: routerName, CreatedAt: t0.Add(-time.Minute), Status: workerStatusWorking,
+	}
+
+	// 1. Worker with only persistent gopls settles immediately to done and notifies Router.
+	sp.tick(ctx)
+	sp.mu.Lock()
+	if got := sp.st.Workers["wk-lsp"].Status; got != workerStatusDone {
+		sp.mu.Unlock()
+		t.Fatalf("worker with only persistent gopls settled to %q, want done", got)
+	}
+	if len(sp.st.Triggers) != 1 || !strings.Contains(sp.st.Triggers[0].Text, "finished a turn") {
+		sp.mu.Unlock()
+		t.Fatalf("expected immediate finished-a-turn trigger, got %+v", sp.st.Triggers)
+	}
+	sp.mu.Unlock()
+
+	// 2. Worker with a legitimate background footer stays quietly in waiting well past 30s
+	//    (no premature waiting reminder), then notifies once background finishes.
+	_, spBg, mockBg := newWorkerErrTestEnv(t, []workerErrMockPane{
+		{name: "wk-bg", paneID: "w2:p1", wsID: "w2", kind: "codex", status: "working", cwd: "/tmp", screen: "Launching tests..."},
+	})
+	spBg.nowFn = func() time.Time { clkMu.Lock(); defer clkMu.Unlock(); return curNow }
+	spBg.workerBgRecheckInterval = 5 * time.Second
+	spBg.st.Workers["wk-bg"] = &Worker{
+		Name: "wk-bg", Kind: "codex", Cwd: "/tmp", Task: "run long suite",
+		Thread: mainThread, PaneID: "w2:p1", WorkspaceID: "w2",
+		CreatedBy: routerName, CreatedAt: t0.Add(-time.Minute), Status: workerStatusWorking,
+	}
+	mockBg.setPane("wk-bg", "done", "Suite running in background.\n› \n  1 background terminal running · /ps to view\n  gpt-5 · 90% left · ~/repo\n")
+	spBg.tick(ctx)
+	for _, dt := range []time.Duration{35 * time.Second, 90 * time.Second, 5 * time.Minute} {
+		setNow(t0.Add(dt))
+		spBg.tick(ctx)
+		spBg.mu.Lock()
+		if spBg.st.Workers["wk-bg"].Status != workerStatusWaiting || len(spBg.st.Triggers) != 0 {
+			spBg.mu.Unlock()
+			t.Fatalf("legitimate background wait after %s must stay quiet in waiting: status=%q triggers=%+v",
+				dt, spBg.st.Workers["wk-bg"].Status, spBg.st.Triggers)
+		}
+		spBg.mu.Unlock()
+	}
+	setNow(t0.Add(6 * time.Minute))
+	mockBg.setPane("wk-bg", "done", "Suite passed.\n› \n  gpt-5 · 90% left · ~/repo\n")
+	spBg.tick(ctx)
+	spBg.mu.Lock()
+	defer spBg.mu.Unlock()
+	if spBg.st.Workers["wk-bg"].Status != workerStatusDone {
+		t.Fatalf("status after background cleared = %q, want done", spBg.st.Workers["wk-bg"].Status)
+	}
+	if len(spBg.st.Triggers) != 1 || !strings.Contains(spBg.st.Triggers[0].Text, "Suite passed.") {
+		t.Fatalf("expected 1 finished-a-turn trigger once background cleared, got %+v", spBg.st.Triggers)
 	}
 }

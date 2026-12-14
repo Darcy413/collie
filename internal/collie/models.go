@@ -309,31 +309,62 @@ func matchesNativeAgentProcess(kind string, proc PaneProcess) bool {
 		return false
 	}
 	check := func(tok string) bool {
-		base := strings.ToLower(filepath.Base(strings.TrimSpace(tok)))
+		clean := filepath.ToSlash(filepath.Clean(strings.TrimSpace(tok)))
+		base := strings.ToLower(filepath.Base(clean))
 		switch canon {
 		case "agy":
-			return base == "agy" || base == "antigravity"
+			return base == "agy" || base == "agy.exe" || base == "antigravity" || base == "antigravity.exe"
 		case "claude":
-			return base == "claude"
+			if base == "claude" || base == "claude.exe" || base == "claude.js" || base == "claude.mjs" || base == "claude.cjs" {
+				return true
+			}
+			return base == "cli.js" && strings.Contains(strings.ToLower(clean), "/@anthropic-ai/claude-code/")
 		case "codex":
-			return base == "codex"
+			return base == "codex" || base == "codex.exe" || base == "codex.js" || base == "codex.mjs" || base == "codex.cjs"
 		default:
 			return false
 		}
 	}
-	if len(proc.Argv) > 0 {
-		if check(proc.Argv[0]) {
+	argv := unwrapEnvArgv(proc.Argv)
+	if len(argv) > 0 {
+		if check(argv[0]) {
 			return true
 		}
-		// Node/Bun/env-wrapped CLIs (e.g. `node /usr/local/bin/claude ...`).
-		if len(proc.Argv) > 1 {
-			first := strings.ToLower(filepath.Base(strings.TrimSpace(proc.Argv[0])))
-			if (first == "node" || first == "bun" || first == "env") && check(proc.Argv[1]) {
+		// Node/Bun-wrapped CLIs, including leading runtime flags
+		// (e.g. `node --no-warnings /usr/local/bin/claude ...`).
+		first := paneCommandName(argv[0])
+		if first == "node" || first == "nodejs" || first == "bun" || isVersionedCommand(first, "node") {
+			if script := nodeScriptArg(argv[1:]); script != "" && check(script) {
 				return true
 			}
 		}
 	}
 	return proc.Name != "" && check(proc.Name)
+}
+
+func nodeScriptArg(args []string) string {
+	for i := 0; i < len(args); i++ {
+		arg := strings.TrimSpace(args[i])
+		switch arg {
+		case "":
+			continue
+		case "--":
+			if i+1 < len(args) {
+				return args[i+1]
+			}
+			return ""
+		case "-e", "--eval", "-p", "--print", "-c", "--check":
+			return ""
+		case "-r", "--require", "--import", "--loader", "--experimental-loader", "-C", "--conditions", "--env-file", "--env-file-if-exists":
+			i++
+			continue
+		}
+		if strings.HasPrefix(arg, "-") {
+			continue
+		}
+		return arg
+	}
+	return ""
 }
 
 // processArgv extracts argv from a PaneProcess, falling back to whitespace

@@ -66,7 +66,8 @@ func bottomNonEmptyLines(screen string, n int) []string {
 	raw := strings.Split(screen, "\n")
 	out := make([]string, 0, n)
 	for i := len(raw) - 1; i >= 0 && len(out) < n; i-- {
-		l := strings.TrimSpace(strings.Trim(strings.TrimSpace(raw[i]), "│┃|"))
+		line := strings.ReplaceAll(raw[i], "\u00a0", " ")
+		l := strings.TrimSpace(strings.Trim(strings.TrimSpace(line), "│┃|"))
 		if l == "" || strings.Trim(l, "─━═╭╮╰╯┌┐└┘╌┄┈ ") == "" {
 			continue
 		}

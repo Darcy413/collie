@@ -101,14 +101,14 @@ func (s *Server) paneHasWorkDescendant(info PaneProcessInfo, kind string, descen
 
 	// listDescendantProcs visits parents before their children. The launcher
 	// chain and idle shells can contain jobs, so keep examining their children.
-	mcp := map[int]bool{}
+	ignored := map[int]bool{}
 	for _, proc := range descendants {
 		argv := args[proc.PID]
-		if mcp[proc.PPID] || paneMCPServer(argv) {
-			mcp[proc.PID] = true
+		if launchers[proc.PID] || len(argv) == 0 {
 			continue
 		}
-		if launchers[proc.PID] || len(argv) == 0 {
+		if ignored[proc.PPID] || panePersistentHelper(argv) {
+			ignored[proc.PID] = true
 			continue
 		}
 		// The foreground group leader can be a shell or an npm wrapper.
@@ -148,6 +148,60 @@ func paneCommandName(arg string) string {
 	return strings.ToLower(strings.TrimLeft(filepath.Base(arg), "-"))
 }
 
+func isVersionedCommand(cmd, prefix string) bool {
+	if !strings.HasPrefix(cmd, prefix) || len(cmd) <= len(prefix) {
+		return false
+	}
+	for _, r := range cmd[len(prefix):] {
+		if (r < '0' || r > '9') && r != '.' {
+			return false
+		}
+	}
+	return true
+}
+
+func unwrapEnvArgv(argv []string) []string {
+	for len(argv) > 0 && paneCommandName(argv[0]) == "env" {
+		args := argv[1:]
+		var next []string
+		didSplit := false
+		for i := 0; i < len(args); i++ {
+			arg := args[i]
+			switch {
+			case arg == "--":
+				next = args[i+1:]
+			case arg == "-u" || arg == "--unset" || arg == "-C" || arg == "--chdir":
+				i++
+				continue
+			case (arg == "-S" || arg == "--split-string") && !didSplit:
+				if i+1 >= len(args) {
+					return nil
+				}
+				didSplit = true
+				args = append(strings.Fields(args[i+1]), args[i+2:]...)
+				i = -1
+				continue
+			case strings.HasPrefix(arg, "-") || strings.Contains(arg, "="):
+				continue
+			default:
+				next = args[i:]
+			}
+			break
+		}
+		argv = next
+	}
+	return argv
+}
+
+func normalizePaneArgv(argv []string) []string {
+	if len(argv) == 1 {
+		// Package runners and CLIs can replace argv[0] with a single title string
+		// such as "npm exec @modelcontextprotocol/server-filesystem".
+		argv = strings.Fields(argv[0])
+	}
+	return unwrapEnvArgv(argv)
+}
+
 func paneShellRunsCommand(args []string) bool {
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
@@ -168,45 +222,152 @@ func paneShellRunsCommand(args []string) bool {
 	return false
 }
 
+func isNonServerUtility(cmd string) bool {
+	switch cmd {
+	case "cat", "grep", "egrep", "fgrep", "rg", "find", "ls", "rm", "cp", "mv", "echo", "git":
+		return true
+	}
+	return shellNamesSet[cmd]
+}
+
+func isScriptRuntime(cmd string) bool {
+	switch cmd {
+	case "node", "nodejs", "bun", "bunx", "deno", "python", "python3",
+		"uv", "uvx", "pipx", "npm", "npx", "pnpm", "pnpx", "yarn",
+		"tsx", "ts-node", "docker", "podman":
+		return true
+	}
+	return isVersionedCommand(cmd, "python") || isVersionedCommand(cmd, "node")
+}
+
+func normalizedToolToken(arg string) string {
+	name := strings.ReplaceAll(paneCommandName(arg), "_", "-")
+	name, _, _ = strings.Cut(name, "@")
+	switch ext := filepath.Ext(name); ext {
+	case ".js", ".mjs", ".cjs", ".py", ".ts", ".exe":
+		name = strings.TrimSuffix(name, ext)
+	}
+	return name
+}
+
+func packageNameFromPath(cleanSlashPath string) string {
+	for _, root := range []string{"/node_modules/", "/site-packages/"} {
+		if idx := strings.LastIndex(cleanSlashPath, root); idx >= 0 {
+			parts := strings.Split(cleanSlashPath[idx+len(root):], "/")
+			if len(parts) >= 2 && strings.HasPrefix(parts[0], "@") {
+				return parts[1]
+			}
+			if len(parts) >= 1 {
+				return parts[0]
+			}
+		}
+	}
+	return ""
+}
+
+func isMCPName(name string) bool {
+	return name == "mcp" || strings.HasPrefix(name, "mcp-") ||
+		strings.HasSuffix(name, "-mcp-server") || strings.HasSuffix(name, "-mcp") ||
+		strings.HasSuffix(name, "-mcp-helper")
+}
+
+func matchesServerSubcommand(args []string, verb string, follow ...string) bool {
+	if len(args) == 0 || strings.ToLower(args[0]) != verb {
+		return false
+	}
+	return len(args) == 1 || strings.HasPrefix(args[1], "-") || slices.Contains(follow, strings.ToLower(args[1]))
+}
+
 func paneMCPServer(argv []string) bool {
+	return paneMCPServerArgv(normalizePaneArgv(argv))
+}
+
+func paneMCPServerArgv(argv []string) bool {
 	if len(argv) == 0 {
 		return false
 	}
-	// Package runners can replace argv[0] with a process title such as
-	// "npm exec @modelcontextprotocol/server-filesystem".
-	if len(argv) == 1 {
-		argv = strings.Fields(argv[0])
-		if len(argv) == 0 {
-			return false
-		}
+	cmd := paneCommandName(argv[0])
+	if cmd == "codex-code-mode-host" {
+		return false
 	}
 	server := func(arg string) bool {
 		// Plugin entry points can launch a persistent server of their own.
-		dir, file := filepath.Split(filepath.Clean(arg))
+		clean := filepath.Clean(arg)
+		dir, file := filepath.Split(clean)
 		if filepath.Base(dir) == "mcp" {
 			stem, ext, _ := strings.Cut(file, ".")
 			if (stem == "server" || stem == "launch") && ext != "" {
 				return true
 			}
 		}
-		name := strings.ReplaceAll(paneCommandName(arg), "_", "-")
-		name, _, _ = strings.Cut(name, "@")
-		switch ext := filepath.Ext(name); ext {
-		case ".js", ".mjs", ".cjs", ".py", ".ts", ".exe":
-			name = strings.TrimSuffix(name, ext)
+		slash := filepath.ToSlash(clean)
+		if strings.HasPrefix(arg, "@modelcontextprotocol/") || strings.Contains(slash, "/@modelcontextprotocol/") {
+			return true
 		}
-		return name == "mcp" || strings.HasPrefix(name, "mcp-") ||
-			strings.HasSuffix(name, "-mcp-server") || strings.HasSuffix(name, "-mcp") ||
-			strings.HasPrefix(arg, "@modelcontextprotocol/") || strings.Contains(arg, "/@modelcontextprotocol/")
+		if pkg := packageNameFromPath(slash); pkg != "" && isMCPName(normalizedToolToken(pkg)) {
+			return true
+		}
+		return isMCPName(normalizedToolToken(arg))
 	}
-	if server(argv[0]) {
+	if server(argv[0]) || (isScriptRuntime(cmd) && slices.ContainsFunc(argv[1:], server)) {
 		return true
 	}
-	switch paneCommandName(argv[0]) {
-	case "node", "nodejs", "bun", "deno", "python", "python3", "uv", "uvx", "npm", "npx", "pnpm", "yarn", "docker", "podman", "env":
-		return slices.ContainsFunc(argv[1:], server)
-	case "codex", "claude":
-		return len(argv) > 1 && (argv[1] == "mcp-server" || (len(argv) > 2 && argv[1] == "mcp" && argv[2] == "serve"))
+	if isNonServerUtility(cmd) || len(argv) < 2 {
+		return false
+	}
+	switch strings.ToLower(argv[1]) {
+	case "mcp-server", "mcp_server", "serve-mcp", "start-mcp-server", "run-mcp-server":
+		return true
+	}
+	if matchesServerSubcommand(argv[1:], "mcp", "serve", "start", "run", "stdio", "server", "gateway") {
+		return true
+	}
+	return slices.Contains(argv[1:], "--mcp") || slices.Contains(argv[1:], "--mcp-server")
+}
+
+func isLSPName(arg string) bool {
+	name := normalizedToolToken(arg)
+	switch name {
+	case "gopls", "rust-analyzer", "clangd", "jdtls", "zls", "vtsls", "solargraph",
+		"intelephense", "pylsp", "omnisharp", "marksman", "tinymist", "csharp-ls",
+		"terraform-ls", "haskell-language-server-wrapper":
+		return true
+	}
+	return strings.HasSuffix(name, "-language-server") || strings.HasSuffix(name, "-languageserver") ||
+		strings.HasSuffix(name, "-langserver") || strings.HasSuffix(name, "-lsp") || strings.HasPrefix(name, "lsp-")
+}
+
+// panePersistentHelper reports whether argv starts a persistent agent or shell
+// infrastructure subtree (MCP server, LSP server, stdio protocol server, or
+// shell prompt daemon) that stays alive across idle turns.
+func panePersistentHelper(argv []string) bool {
+	norm := normalizePaneArgv(argv)
+	if len(norm) == 0 {
+		return false
+	}
+	cmd := paneCommandName(norm[0])
+	if cmd == "codex-code-mode-host" {
+		return false
+	}
+	if cmd == "gitstatusd" || strings.HasPrefix(cmd, "gitstatusd-") || paneMCPServerArgv(norm) {
+		return true
+	}
+	if isLSPName(norm[0]) || ((isScriptRuntime(cmd) || cmd == "java") && slices.ContainsFunc(norm[1:], isLSPName)) {
+		return true
+	}
+	if isNonServerUtility(cmd) || len(norm) < 2 {
+		return false
+	}
+	sub := strings.ToLower(norm[1])
+	if sub == "lsp-proxy" || ((cmd == "ruff" || cmd == "ty") && sub == "server") ||
+		matchesServerSubcommand(norm[1:], "lsp", "stdio", "serve", "start", "run") {
+		return true
+	}
+	for i := 1; i < len(norm); i++ {
+		if norm[i] == "--stdio" || norm[i] == "--transport=stdio" ||
+			(norm[i] == "--transport" && i+1 < len(norm) && norm[i+1] == "stdio") {
+			return true
+		}
 	}
 	return false
 }

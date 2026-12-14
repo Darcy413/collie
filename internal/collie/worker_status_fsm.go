@@ -278,7 +278,6 @@ func (sp *Super) clearWorkerEndedRuntimeLocked(name string) {
 	delete(sp.workerSeenLive, name)
 	delete(sp.workerMissed, name)
 	delete(sp.workerBgCheckAt, name)
-	delete(sp.workerWaiting, name)
 	delete(sp.workerPromptAt, name)
 	delete(sp.workerBaseline, name)
 	delete(sp.workerPendingAck, name)
@@ -340,7 +339,6 @@ func (sp *Super) commitWorkerTransitionLocked(w *Worker, candidate Worker, next,
 	}
 	if next != workerStatusWaiting {
 		delete(sp.workerBgCheckAt, name)
-		delete(sp.workerWaiting, name)
 	}
 	if next != workerStatusStarting {
 		delete(sp.workerStartupWarned, name)
@@ -471,9 +469,6 @@ func (sp *Super) checkWorkerStatusInvariantsLocked(w *Worker) []string {
 	if status != workerStatusWaiting {
 		if !sp.workerBgCheckAt[name].IsZero() {
 			errs = append(errs, fmt.Sprintf("status=%q must clear workerBgCheckAt", w.Status))
-		}
-		if _, ok := sp.workerWaiting[name]; ok {
-			errs = append(errs, fmt.Sprintf("status=%q must clear workerWaiting", w.Status))
 		}
 	}
 	if status != workerStatusStarting {

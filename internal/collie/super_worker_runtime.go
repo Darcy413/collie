@@ -76,12 +76,11 @@ type pendingWorkerDelivery struct {
 }
 
 const (
-	defaultWorkerAckDelay           = 5 * time.Second
-	defaultWorkerAckEmptyGrace      = 14 * time.Second
-	defaultWorkerFlushGrace         = 350 * time.Millisecond
-	defaultBypassBlockedGrace       = 28 * time.Second
-	defaultPostReportCloseGrace     = 12 * time.Second
-	defaultWorkerWaitingNotifyDelay = 30 * time.Second
+	defaultWorkerAckDelay       = 5 * time.Second
+	defaultWorkerAckEmptyGrace  = 14 * time.Second
+	defaultWorkerFlushGrace     = 350 * time.Millisecond
+	defaultBypassBlockedGrace   = 28 * time.Second
+	defaultPostReportCloseGrace = 12 * time.Second
 
 	postReportToolSkewMs     = 1500
 	postReportReportLookback = 5000
@@ -100,13 +99,6 @@ func (sp *Super) postReportCloseGrace() time.Duration {
 		return sp.workerReportCloseGrace
 	}
 	return defaultPostReportCloseGrace
-}
-
-func (sp *Super) waitingNotifyDelay() time.Duration {
-	if sp != nil && sp.workerWaitingNotifyDelay > 0 {
-		return sp.workerWaitingNotifyDelay
-	}
-	return defaultWorkerWaitingNotifyDelay
 }
 
 var (
@@ -738,6 +730,8 @@ func (sp *Super) workerSettled(ctx context.Context, fin tickFinishedWorker) {
 	outcome := sp.inspectWorkerTurnOutcome(ctx, &snapshot, base, checkedReportAt, turnAt, !blocked && !errorOnly && !hasBg)
 	summary := outcome.summary
 	foundNew := outcome.foundNew
+	newTurnID := outcome.newTurnID
+	newAssistantAt := outcome.newAssistantAt
 	hasTranscript := outcome.hasTranscript
 	txPostReportWorked := outcome.txPostReportWorked
 	turnAct := outcome.activity
@@ -831,56 +825,16 @@ func (sp *Super) workerSettled(ctx context.Context, fin tickFinishedWorker) {
 		return
 	}
 	if hasBg {
-		pureBgMonitor := !foundNew && !turnAct.hasActivity && !turnAct.hasUserTurn && turnAct.hasBackground
-		if !fromWaiting {
-			alreadyReported := sp.shouldSuppressSettledByReportLocked(w, turnAt, checkedReportAt, now, hasTranscript, txPostReportWorked, screenToolAfter)
-			if !sp.transitionWorkerSettledLocked(w, workerStatusWaiting, now) {
-				return
-			}
-			sp.workerWaiting[w.Name] = workerWaitingTrack{
-				enteredAt:  now,
-				suppressed: alreadyReported || pureBgMonitor,
-			}
-			sp.changedLocked()
-			log.Printf("worker %s: turn ended with background work active; suppressing mid-turn wake", w.Name)
-			if sp.s != nil {
-				sp.s.onWorkerSettledQuota(w.Kind)
-			}
+		if fromWaiting || !sp.transitionWorkerSettledLocked(w, workerStatusWaiting, now) {
 			return
 		}
-		sp.initWorkerRetryMapsLocked()
-		wt, tracked := sp.workerWaiting[w.Name]
-		if !tracked || wt.enteredAt.IsZero() {
-			alreadyReported := sp.shouldSuppressSettledByReportLocked(w, turnAt, checkedReportAt, now, hasTranscript, txPostReportWorked, screenToolAfter)
-			sp.workerWaiting[w.Name] = workerWaitingTrack{
-				enteredAt:  now,
-				suppressed: alreadyReported || pureBgMonitor,
-			}
-			return
-		}
-		if wt.suppressed || wt.notified || now.Sub(wt.enteredAt) < sp.waitingNotifyDelay() {
-			return
-		}
-		if !w.ReportAt.IsZero() && (checkedReportAt.IsZero() || w.ReportAt.After(checkedReportAt)) &&
-			sp.workerReportedSinceLocked(w, turnAt, now) {
-			wt.suppressed = true
-			sp.workerWaiting[w.Name] = wt
-			return
-		}
-		wt.notified = true
-		if !hasTranscript && hasDetectScreen && strings.TrimSpace(detectScreen) != "" {
-			wt.notifiedScreenHash = progressHash(detectScreen)
-		}
-		sp.workerWaiting[w.Name] = wt
-		if hasTranscript && (foundNew || turnAct.hasBackground) {
-			sp.advanceWorkerBaselineLocked(w.Name, sp.workerBaseline[w.Name], outcome, false)
-		}
-		sp.ingestWorkerWaitingReminderLocked(w, now.Sub(wt.enteredAt), summary, foundNew, hasTranscript, detectScreen, hasDetectScreen)
 		sp.changedLocked()
-		log.Printf("worker %s: still waiting after %s without report; sent debounced reminder to router", w.Name, now.Sub(wt.enteredAt).Round(time.Second))
+		log.Printf("worker %s: turn ended with background work active; suppressing mid-turn wake", w.Name)
+		if sp.s != nil {
+			sp.s.onWorkerSettledQuota(w.Kind)
+		}
 		return
 	}
-	prevWaiting := sp.workerWaiting[w.Name]
 	prevStatus := w.Status
 	fromWorking := prevStatus == "working"
 	suppressSettled := sp.shouldSuppressSettledByReportLocked(w, turnAt, checkedReportAt, now, hasTranscript, txPostReportWorked, screenToolAfter)
@@ -896,15 +850,32 @@ func (sp *Super) workerSettled(ctx context.Context, fin tickFinishedWorker) {
 		return
 	}
 	if foundNew || alertEmpty || turnAct.hasBackground {
-		sp.advanceWorkerBaselineLocked(w.Name, curBase, outcome, alertEmpty)
+		sp.initWorkerRetryMapsLocked()
+		if newTurnID != "" {
+			curBase.lastTurnID = newTurnID
+		}
+		if newAssistantAt > curBase.lastAssistantAt {
+			curBase.lastAssistantAt = newAssistantAt
+		}
+		if newTurnID == "" && turnAct.latestTurnID != "" {
+			curBase.lastTurnID = turnAct.latestTurnID
+		}
+		curBase.lastActivityAt = max(curBase.lastActivityAt, turnAct.latestAt, newAssistantAt)
+		if turnAct.msgCount > curBase.msgCount {
+			curBase.msgCount = turnAct.msgCount
+		}
+		if turnAct.userCount > curBase.userCount {
+			curBase.userCount = turnAct.userCount
+		}
+		if turnAct.rawAssistantCount > curBase.rawAssistantCount {
+			curBase.rawAssistantCount = turnAct.rawAssistantCount
+		}
+		curBase.emptyAlerted = alertEmpty || (curBase.emptyAlerted && !foundNew)
+		sp.workerBaseline[w.Name] = curBase
 	}
 	sp.changedLocked()
-	unchangedAfterWaitingNotify := fromWaiting && prevWaiting.notified && !hasTranscript &&
-		prevWaiting.notifiedScreenHash != "" && hasDetectScreen && progressHash(detectScreen) == prevWaiting.notifiedScreenHash
 	if suppressSettled {
 		log.Printf("worker %s: closing report already delivered for this turn; suppressing duplicate finished-a-turn", w.Name)
-	} else if unchangedAfterWaitingNotify {
-		log.Printf("worker %s: waiting cleared with unchanged screen after reminder; suppressing duplicate finished-a-turn", w.Name)
 	} else if foundNew {
 		sp.ingestWorkerTurnLocked(w, summary)
 	} else if txPostReportWorked || screenToolAfter {
@@ -927,65 +898,6 @@ func (sp *Super) workerSettled(ctx context.Context, fin tickFinishedWorker) {
 	if sp.s != nil {
 		sp.s.onWorkerSettledQuota(w.Kind)
 	}
-}
-
-func (sp *Super) advanceWorkerBaselineLocked(name string, curBase workerTurnBaseline, outcome workerTurnOutcome, alertEmpty bool) {
-	sp.initWorkerRetryMapsLocked()
-	if outcome.newTurnID != "" {
-		curBase.lastTurnID = outcome.newTurnID
-	}
-	if outcome.newAssistantAt > curBase.lastAssistantAt {
-		curBase.lastAssistantAt = outcome.newAssistantAt
-	}
-	if outcome.newTurnID == "" && outcome.activity.latestTurnID != "" {
-		curBase.lastTurnID = outcome.activity.latestTurnID
-	}
-	curBase.lastActivityAt = max(curBase.lastActivityAt, outcome.activity.latestAt, outcome.newAssistantAt)
-	if outcome.activity.msgCount > curBase.msgCount {
-		curBase.msgCount = outcome.activity.msgCount
-	}
-	if outcome.activity.userCount > curBase.userCount {
-		curBase.userCount = outcome.activity.userCount
-	}
-	if outcome.activity.rawAssistantCount > curBase.rawAssistantCount {
-		curBase.rawAssistantCount = outcome.activity.rawAssistantCount
-	}
-	curBase.emptyAlerted = alertEmpty || (curBase.emptyAlerted && !outcome.foundNew)
-	sp.workerBaseline[name] = curBase
-}
-
-func isMeaningfulWorkerSummary(s string) bool {
-	s = strings.TrimSpace(s)
-	return s != "" && s != "(no output captured)" && s != "(no new output captured for this turn)"
-}
-
-func (sp *Super) ingestWorkerWaitingReminderLocked(w *Worker, waited time.Duration, summary string, foundNew, hasTranscript bool, detectScreen string, hasDetectScreen bool) *Trigger {
-	bin := sp.cliBin()
-	secs := int(waited.Round(time.Second).Seconds())
-	if secs < 1 {
-		secs = 1
-	}
-	header := fmt.Sprintf(
-		"worker %s has been in 'waiting' for %ds without calling `%s report` (background task/process active, or finished turn awaiting confirmation). Inspect via `%s show --screen %s --source recent-unwrapped --lines 80` if needed.",
-		w.Name, secs, bin, bin, w.Name,
-	)
-	text := header
-	quote := "等待中（未调用 report）"
-	switch {
-	case hasTranscript && foundNew && isMeaningfulWorkerSummary(summary):
-		lastMsg := strings.TrimSpace(summary)
-		text += "\nLast message:\n" + lastMsg
-		quote = lastMsg
-	case hasDetectScreen && strings.TrimSpace(detectScreen) != "":
-		screenTail := tailLines(detectScreen, 12)
-		text += "\nScreen tail:\n" + screenTail
-		quote = workerScreenQuote("等待中未回报", screenTail)
-	case foundNew && isMeaningfulWorkerSummary(summary):
-		lastMsg := strings.TrimSpace(summary)
-		text += "\nLast message:\n" + lastMsg
-		quote = lastMsg
-	}
-	return sp.ingestWorkerTriggerLocked(w, workerTriggerTurn, text, quote)
 }
 
 func (sp *Super) ingestWorkerTurnLocked(w *Worker, summary string) *Trigger {
