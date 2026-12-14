@@ -80,6 +80,8 @@
   flex: 1; min-height: 0;
   overflow-y: auto; overflow-x: hidden;
   overscroll-behavior: contain;
+  touch-action: pan-y;
+  -webkit-overflow-scrolling: touch;
   scrollbar-gutter: stable;
   padding: 3px 14px 12px;
   scrollbar-width: none;
@@ -796,6 +798,7 @@ html.is-idle .np-skel-bar { animation: none; }
     width: min(460px, 92vw); max-width: 92vw; max-height: none;
     border-radius: 0; border: 0; border-left: 1px solid var(--line);
     background: var(--bg); box-shadow: var(--shadow-lg);
+    contain: layout style;
     overscroll-behavior: contain;
     cursor: default;
     transform-origin: right center;

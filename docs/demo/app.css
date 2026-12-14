@@ -4999,8 +4999,9 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
 .super-search {
   position: fixed; inset: 0; z-index: var(--z-modal);
   display: flex; align-items: flex-start; justify-content: center;
-  padding: min(12vh, 96px) 16px 24px;
+  padding: calc(var(--kb-top, 0px) + min(12vh, 96px)) 16px calc(var(--kb-inset, 0px) + 24px);
   background: rgba(15, 15, 18, .22);
+  overscroll-behavior: contain;
   opacity: 1;
 }
 .super-search[hidden] { display: none; }
@@ -5010,13 +5011,13 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
 }
 .ss-card {
   width: min(580px, 100%);
-  max-height: min(540px, calc(var(--vh) - 120px));
+  max-height: min(540px, 100%);
   display: flex; flex-direction: column; overflow: hidden;
   border-radius: 16px; border: 1px solid var(--line);
   background: var(--bg);
   box-shadow: 0 4px 14px rgba(0, 0, 0, .06), 0 24px 64px rgba(0, 0, 0, .14);
   opacity: 1;
-  transform: translate3d(0, 0, 0) scale(1);
+  transform: none;
 }
 :root[data-theme="dark"] .ss-card {
   border-color: var(--line-2);
@@ -5121,15 +5122,17 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
 .ss-close { width: 30px; height: 30px; color: var(--fg-3); }
 .ss-close svg { width: 15.5px; height: 15.5px; stroke-width: 1.75; }
 .ss-panel {
-  flex: 1; min-height: 0; display: flex; flex-direction: column;
+  flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column;
   border-top: 1px solid var(--line); background: var(--bg); overflow: hidden;
   opacity: 1;
-  transform: translate3d(0, 0, 0);
+  transform: none;
 }
 .ss-panel[hidden] { display: none; }
 .ss-head { display: none; }
 .ss-list {
-  flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+  flex: 1 1 auto; min-height: 0; overflow-x: hidden; overflow-y: auto;
+  overscroll-behavior: contain; overscroll-behavior-y: contain;
+  touch-action: pan-y; -webkit-overflow-scrolling: touch;
   padding: 6px; scrollbar-width: thin;
 }
 .ss-item {
@@ -5243,7 +5246,7 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
   .super-search {
     padding: max(10px, env(safe-area-inset-top, 0px)) max(10px, env(safe-area-inset-right, 0px)) 10px max(10px, env(safe-area-inset-left, 0px));
   }
-  .ss-card { width: 100%; border-radius: 16px; max-height: calc(var(--vh) - max(20px, env(safe-area-inset-top)) - 14px); }
+  .ss-card { width: 100%; border-radius: 16px; max-height: 100%; }
   .ss-field { height: 48px; padding: 0 8px 0 14px; }
   .ss-field input { font-size: 16px; }
   .ss-foot { display: none; }
@@ -5256,6 +5259,20 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
   .ss-clear { min-block-size: 32px; height: 32px; padding: 0 9px; font-size: 12.5px; }
   .ss-item { padding: 10px 12px; }
   .ss-foot-keys { display: none; }
+}
+@media (min-width: 761px) {
+  #app.is-kb-open ~ .super-search {
+    padding: calc(var(--kb-top, 0px) + max(12px, env(safe-area-inset-top, 0px))) 16px calc(var(--kb-inset, 0px) + 12px);
+  }
+}
+@media (min-width: 761px) and (max-height: 620px) {
+  .super-search {
+    padding: calc(var(--kb-top, 0px) + max(12px, env(safe-area-inset-top, 0px))) 16px calc(var(--kb-inset, 0px) + 12px);
+  }
+  .ss-foot { display: none; }
+}
+@media (min-width: 761px) and (pointer: coarse) {
+  #app.is-kb-open ~ .super-search .ss-foot { display: none; }
 }
 @container collie-top (inline-size < 740px) {
   .head-text-btn { padding: 0 7px; gap: 3.5px; }
@@ -5837,6 +5854,7 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
+  touch-action: pan-y;
   -webkit-overflow-scrolling: touch;
   contain: layout style;
   border: 1px solid var(--line-2);
@@ -6820,7 +6838,7 @@ dialog.chat-delete { box-sizing: border-box; width: min(420px, 92vw); max-height
 .tabs button { flex: none; border: 0; background: transparent; padding: 6px 12px; border-radius: 8px; color: var(--fg-2); font-size: 13px; white-space: nowrap; }
 .tabs button:hover { background: var(--st-tint); color: var(--fg); }
 .tabs button.on { background: var(--st-tint-strong); color: var(--fg); font-weight: 550; }
-.auto-body { flex: 1; overflow: auto; padding: 20px max(16px, calc((100% - 820px) / 2), env(safe-area-inset-right, 0px)) 40px max(16px, calc((100% - 820px) / 2)); }
+.auto-body { flex: 1; min-height: 0; overflow: auto; overscroll-behavior-y: contain; touch-action: pan-y; -webkit-overflow-scrolling: touch; padding: 20px max(16px, calc((100% - 820px) / 2), env(safe-area-inset-right, 0px)) 40px max(16px, calc((100% - 820px) / 2)); }
 .panel-intro { margin: 0 0 16px; color: var(--fg-3); font-size: 13px; line-height: 1.7; }
 .card { border: 1px solid var(--line); border-radius: 14px; background: var(--bg); overflow: hidden; margin-bottom: 16px; }
 .card-h { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 12px 16px; border-bottom: 1px solid var(--line); font-weight: 500; font-size: 13px; }
@@ -9883,7 +9901,7 @@ dialog.lightbox.is-dragging .lb-svg { cursor: grabbing !important; }
 .dp-nav-btn.on { border-color: var(--fg-2); color: var(--fg); background: var(--bg-3); }
 .dp-nav-btn svg { width: 13px; height: 13px; }
 
-.dp-body { flex: 1; min-height: 92px; overflow: auto; padding: 6px; scrollbar-width: thin; }
+.dp-body { flex: 1; min-height: 92px; overflow: auto; overscroll-behavior: contain; touch-action: pan-y; -webkit-overflow-scrolling: touch; padding: 6px; scrollbar-width: thin; }
 .dp-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 1px; }
 .dp-item {
   display: flex; align-items: center; gap: 8px; width: 100%; min-block-size: 32px;
@@ -16747,6 +16765,8 @@ dialog.int-sheet[data-modal-kind="peers"] .pm-line1 .pm-note-input {
   flex: 1; min-height: 0;
   overflow-y: auto; overflow-x: hidden;
   overscroll-behavior: contain;
+  touch-action: pan-y;
+  -webkit-overflow-scrolling: touch;
   scrollbar-gutter: stable;
   padding: 3px 14px 12px;
   scrollbar-width: none;
@@ -17463,6 +17483,7 @@ html.is-idle .np-skel-bar { animation: none; }
     width: min(460px, 92vw); max-width: 92vw; max-height: none;
     border-radius: 0; border: 0; border-left: 1px solid var(--line);
     background: var(--bg); box-shadow: var(--shadow-lg);
+    contain: layout style;
     overscroll-behavior: contain;
     cursor: default;
     transform-origin: right center;

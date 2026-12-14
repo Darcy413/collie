@@ -2742,7 +2742,7 @@
     return isKeyboardEditableEl(document.activeElement);
   }
   function applyWideKeyboardInsets(kbTop, kbInset) {
-    for (const sel of [".main", "#v-collie", "#file-view", "#thread-drawer", "#worker-drawer", "#notes-pane"]) {
+    for (const sel of [".main", "#v-collie", "#file-view", "#thread-drawer", "#worker-drawer", "#notes-pane", "#super-search"]) {
       const st = $(sel)?.style;
       if (typeof st?.setProperty !== "function") continue;
       if (st.getPropertyValue?.("--kb-top") !== kbTop) st.setProperty("--kb-top", kbTop);
@@ -3450,7 +3450,8 @@
       if (criScroller && criScroller.scrollTop > 0) { criGuard = false; return; }
       const dy = e.touches[0].clientY - criTouchY;
       const dx = e.touches[0].clientX - criTouchX;
-      if (dy > 0 && Math.abs(dy) >= Math.abs(dx) && e.cancelable) {
+      if (dy < -2) { criGuard = false; return; }
+      if (dy > 4 && Math.abs(dy) >= Math.abs(dx) && e.cancelable) {
         e.preventDefault();
       }
     }, { passive: false });
