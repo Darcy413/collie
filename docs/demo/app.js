@@ -6771,8 +6771,8 @@
       subHtml = `<span class="sub-danger">${esc(errCue)}</span>`;
       subTitle = lastErr || errCue;
     } else if (herd === "blocked") {
-      statusTitle = tx("side.herdBlockedCue", "等你确认");
-      const cue = esc(tx("side.herdBlockedCue", "等你确认"));
+      statusTitle = blockedWorkerLabel(v, tx("side.herdBlockedCue", "等你确认"));
+      const cue = esc(statusTitle);
       const rest = esc((sumText || sub).replace(/^等待确认[：:]\s*/, ""));
       subHtml = `<span class="sub-attn">${cue}</span> · ${rest}`;
       subCls = "sub item-sum";
@@ -21654,6 +21654,7 @@
     const evTagName = evHref ? "a" : "div";
     const whenStr = hhmm(at || e.at);
     const w = knownWorker;
+    const liveA = pane ? find(pane) : null;
     const wSt = w ? workerStatus(w) : "";
     const busyW = w && workerBusy(w);
     const stuck = w && !w.ended && wSt === "blocked";
@@ -21672,14 +21673,13 @@
       : `<span class="dl-dot${dState === "blocked" ? " is-attn" : dState === "error" ? " is-danger" : " is-done"}" aria-hidden="true"></span>`;
     const dlStateText = dState === "running" ? tx("dispatch.running", "进行中")
       : dState === "retrying" ? tx("dispatch.retrying", "重试中")
-      : dState === "blocked" ? tx("dispatch.blocked", "等你确认")
+      : dState === "blocked" ? blockedWorkerLabel(liveA, tx("dispatch.blocked", "等你确认"))
       : dState === "error" ? tx("dispatch.error", "出错")
       : tx("dispatch.done", "已完成");
     const dlStateCls = dState === "running" ? " is-running"
       : (dState === "blocked" || dState === "retrying") ? " is-attn"
       : dState === "error" ? " is-danger"
       : "";
-    const liveA = pane ? find(pane) : null;
     const rawLbl = (w?.label || "").trim()
       || (past?.label || "").trim()
       || (liveA ? agentLabelOf(liveA) : "")
@@ -25473,12 +25473,22 @@
     return a ? JSON.stringify({ q: a.question || "", c: a.choices || [] }) : "";
   }
   function isAgentPendingAskVisible(a) {
-    if (!isAgentAskVisible(a)) return false;
+    if (!isAgentAskVisible(a) || a.asking === false) return false;
     const pid = String(a?.pane_id || "").trim();
     if (!pid) return true;
     const got = pqAsksMap().get(pid);
     if (got && got.asking === false) return false;
     return true;
+  }
+  function blockedWorkerLabel(agent, confirmation = STATUS_LABEL.blocked) {
+    return isAgentPendingAskVisible(agent) ? confirmation : tx("worker.viewStatus", "待查看");
+  }
+  function markSuperAskChanged(before, after) {
+    superAsksGen++;
+    // Refresh mounted rows when a menu disappears or returns on a still-blocked pane.
+    if ((before === false) !== (after === false)) {
+      scheduleLiveUpdates(LIVE_SIDE | LIVE_HEAD | (superBodyKey ? LIVE_SUPER : 0));
+    }
   }
   function clearSuperAskForPane(pane) {
     if (!pane) return false;
@@ -25507,9 +25517,9 @@
     if (!notAsking) {
       if (st === "blocked" && live.approval && !live.ask_silenced && live.asking !== false) {
         const asks = pqAsksMap(), prev = asks.get(pane);
-        if (prev && prev.asking === false) {
+        if (!prev?.sending && (prev?.loading || superAskVisibleSig(prev?.a) !== superAskVisibleSig(live.approval))) {
           asks.set(pane, { at: Date.now(), a: live.approval, asking: true, loading: false, sending: false });
-          superAsksGen++;
+          markSuperAskChanged(prev?.asking, true);
           if (view === "collie") renderPendingBar({ skipJump: true });
           syncNavPendingBadge();
         }
@@ -25529,7 +25539,7 @@
     const prevAsking = prev ? (prev.asking ?? (prev.a ? true : null)) : null;
     if (prevAsking === false && !prev?.a && !prev?.loading && !prev?.sending) return;
     asks.set(pane, { at: Date.now(), a: null, asking: false, loading: false, sending: false });
-    superAsksGen++;
+    markSuperAskChanged(prevAsking, false);
     if (view === "collie") renderPendingBar({ skipJump: true });
     syncNavPendingBadge();
   }
@@ -25538,7 +25548,8 @@
     const asks = pqAsksMap(), prev = asks.get(pane);
     if ((prev?.loading || prev?.sending) && !force) return;
     const prevAsking = prev ? (prev.asking ?? (prev.a ? true : null)) : null;
-    asks.set(pane, { ...prev, at: Date.now(), loading: true, sending: false });
+    const request = { ...prev, at: Date.now(), loading: true, sending: false };
+    asks.set(pane, request);
     let a = null, nextAsking = prevAsking, fetched = false;
     try {
       const r = await api(paneURL(pane, "ask"));
@@ -25554,7 +25565,8 @@
       a = prev?.a || null;
       nextAsking = prevAsking;
     }
-    if (asks.get(pane)?.sending && !force) return;
+    // A newer live event or answer supersedes this request.
+    if (asks.get(pane) !== request) return;
     const changed = superAskVisibleSig(a) !== superAskVisibleSig(prev?.a ?? null) || nextAsking !== prevAsking;
     const ag = (state.agents || []).find((x) => x && x.pane_id === pane);
     if (fetched && nextAsking === false) {
@@ -25567,7 +25579,7 @@
     } else {
       asks.set(pane, { at: Date.now(), a, asking: nextAsking, loading: false, sending: false });
     }
-    if (changed) superAsksGen++;
+    if (changed) markSuperAskChanged(prevAsking, nextAsking);
     if (force || changed) {
       if (view === "collie") renderPendingBar({ skipJump: true });
       syncNavPendingBadge();
@@ -39365,7 +39377,7 @@
       if (effStatus === "blocked") {
         stateBucket = "blocked";
         dotCls = "blocked";
-        stateLabel = tx("search.taskStatusBlocked", "等我处理");
+        stateLabel = blockedWorkerLabel(a, tx("search.taskStatusBlocked", "等我处理"));
         isAttn = true;
       } else if (effStatus === "error") {
         stateBucket = "active";
@@ -39646,7 +39658,7 @@
         : status === "error" ? tx("st.error", "出错")
         : ended ? tx("search.taskStatusArchived", "已归档")
         : status === "done" ? tx("st.done", "已完成")
-        : status === "blocked" ? tx("search.taskStatusBlocked", "等我处理")
+        : status === "blocked" ? blockedWorkerLabel(getAgentByName().get(worker), tx("search.taskStatusBlocked", "等我处理"))
         : tx("search.taskStatusActive", "进行中");
       const task = known || {
         key: "indexed-worker:" + worker,
@@ -40240,7 +40252,7 @@
           const isW = isCollieOwned(s) && s.name !== ROUTER;
           const st = effectiveAgentStatus(s) || "idle";
           const railSt = st === "retrying" ? "working" : st;
-          const stTxt = STATUS_LABEL[railSt] || railSt;
+          const stTxt = railSt === "blocked" ? blockedWorkerLabel(s) : STATUS_LABEL[railSt] || railSt;
           const lastErr = st === "error" ? effectiveAgentLastError(s) : "";
           const todoTxt = (st === "working" || st === "retrying") ? (formatSidebarTodo(s.todo)?.text || "") : "";
           const tip = `${lbl}${s.name && lbl !== s.name ? ` (${s.name})` : ""} · ${stTxt}${todoTxt ? ` · ${todoTxt}` : ""}${lastErr ? `：${lastErr}` : ""}`;
@@ -43644,7 +43656,7 @@
     const stVal = (isKnown && !v.is_agent) ? resolveEffectiveWorkerStatus(curW, v) : effectiveAgentStatus(v);
     const stErr = (stVal === "error" || stVal === "retrying") ? effectiveAgentLastError(v, curW) : "";
     const stRetries = (stVal === "error" || stVal === "retrying") ? effectiveAgentRetryCount(v, curW) : 0;
-    const stText = formatWorkerRetryStatusLabel(stVal, stRetries, true);
+    const stText = stVal === "blocked" ? blockedWorkerLabel(v) : formatWorkerRetryStatusLabel(stVal, stRetries, true);
     st.className = "status " + stVal;
     st.title = stErr ? `${stText}：${stErr}` : "";
     st.innerHTML = `<span class="dot ${esc(stVal)}" aria-hidden="true"></span>${esc(stText)}`;
@@ -62641,6 +62653,7 @@
       const href = pane ? `#/p/${encodeURIComponent(pane)}` : past ? `#/h/${encodeURIComponent(past.id)}` : "";
       out.push({
         name, ended, status, pane, href, isHist: !pane && !!past,
+        blockedLabel: status === "blocked" ? blockedWorkerLabel(live) : "",
         label: cleanLabel(w?.label || live?.label || ""),
         task: w?.task || "",
         kind: live?.kind || w?.kind || past?.kind || "",
@@ -62694,7 +62707,7 @@
       tdHeadEl?.classList?.toggle("has-workers", false);
       return;
     }
-    const sig = JSON.stringify(list.map((w) => [w.name, w.label || "", w.status, w.last_error || "", w.ended ? 1 : 0, w.href, w.kind]));
+    const sig = JSON.stringify(list.map((w) => [w.name, w.label || "", w.status, w.blockedLabel, w.last_error || "", w.ended ? 1 : 0, w.href, w.kind]));
     if (!force && sig === tdWorkersSig && !tdWorkersEl.hidden) {
       tdHeadEl?.classList?.toggle("has-workers", true);
       return;
@@ -62704,7 +62717,7 @@
     tdHeadEl?.classList?.toggle("has-workers", true);
     tdWorkersEl.innerHTML = list.map((w) => {
       const disp = w.label || w.name;
-      const stLabel = STATUS_LABEL[w.status] || (w.ended ? tx("st.stopped", "已停止") : w.status);
+      const stLabel = w.blockedLabel || STATUS_LABEL[w.status] || (w.ended ? tx("st.stopped", "已停止") : w.status);
       const wRec = getWorkerLookup().byName.get(w.name);
       const liveA = w.pane ? find(w.pane) : null;
       const badge = renderEngineModelBadge({ kind: wRec?.kind || w.kind, run: resolveWorkerRunTuple(liveA, wRec, null), machine: liveA?.machine ?? wRec?.machine ?? "" });
@@ -64526,7 +64539,7 @@
       return;
     }
     const liveNotAsking = !!(wdLastLive && wdLastLive.status === "blocked" && (wdLastLive.asking === false || wdLastLive.ask_silenced === true));
-    if (effStatus === "blocked" && isAgentAskVisible(paneMatch) && !liveNotAsking) {
+    if (effStatus === "blocked" && isAgentPendingAskVisible(paneMatch) && !liveNotAsking) {
       wdWorkingNoteActive = false;
       const msg = tx("worker.peekBlocked", "等待你确认 · 请在上方审批");
       if (wdPeekNoteEl._mode !== "plain") {
@@ -64615,7 +64628,6 @@
       wdKbdToggleBtn?.classList.remove("on");
       wdKbdToggleBtn?.setAttribute("aria-pressed", "false");
     }
-    renderWdPeekNote();
     if (wdHintEl) {
       const isMac = /Mac|iPhone|iPad/.test(navigator.platform || "");
       const keyLabel = prefs.sendKey() === "mod" ? (isMac ? "⌘Enter" : "Ctrl+Enter") : "Enter";
@@ -65955,7 +65967,8 @@
     const { status, isLive, lastErr, retryCount, kind } = ctx;
     const wantCls = "status " + status;
     if (wdStatusEl.className !== wantCls) wdStatusEl.className = wantCls;
-    const stLabel = formatWorkerRetryStatusLabel(status, retryCount, isLive, !!ctx.archived);
+    const stLabel = isLive && status === "blocked" ? blockedWorkerLabel(ctx.activePane)
+      : formatWorkerRetryStatusLabel(status, retryCount, isLive, !!ctx.archived);
     const showErr = !(isLive && status === "working") && !!lastErr;
     const badge = renderEngineModelBadge({
       kind,
@@ -66054,6 +66067,7 @@
     }
     wdLastStatusCtx = { status, isLive, activePane, lastErr, retryCount, kind, archived: !!(wdArchiveOnly && !supW) };
     syncWdStatusLine(wdLastStatusCtx);
+    renderWdPeekNote();
     const rawCwd = activePane?.cwd || supW?.cwd || past?.cwd || "";
     const mach = activePane?.machine ?? supW?.machine ?? past?.machine ?? "";
     const ms = state.machines || [];

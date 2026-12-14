@@ -723,6 +723,7 @@
       const href = pane ? `#/p/${encodeURIComponent(pane)}` : past ? `#/h/${encodeURIComponent(past.id)}` : "";
       out.push({
         name, ended, status, pane, href, isHist: !pane && !!past,
+        blockedLabel: status === "blocked" ? blockedWorkerLabel(live) : "",
         label: cleanLabel(w?.label || live?.label || ""),
         task: w?.task || "",
         kind: live?.kind || w?.kind || past?.kind || "",
@@ -776,7 +777,7 @@
       tdHeadEl?.classList?.toggle("has-workers", false);
       return;
     }
-    const sig = JSON.stringify(list.map((w) => [w.name, w.label || "", w.status, w.last_error || "", w.ended ? 1 : 0, w.href, w.kind]));
+    const sig = JSON.stringify(list.map((w) => [w.name, w.label || "", w.status, w.blockedLabel, w.last_error || "", w.ended ? 1 : 0, w.href, w.kind]));
     if (!force && sig === tdWorkersSig && !tdWorkersEl.hidden) {
       tdHeadEl?.classList?.toggle("has-workers", true);
       return;
@@ -786,7 +787,7 @@
     tdHeadEl?.classList?.toggle("has-workers", true);
     tdWorkersEl.innerHTML = list.map((w) => {
       const disp = w.label || w.name;
-      const stLabel = STATUS_LABEL[w.status] || (w.ended ? tx("st.stopped", "已停止") : w.status);
+      const stLabel = w.blockedLabel || STATUS_LABEL[w.status] || (w.ended ? tx("st.stopped", "已停止") : w.status);
       const wRec = getWorkerLookup().byName.get(w.name);
       const liveA = w.pane ? find(w.pane) : null;
       const badge = renderEngineModelBadge({ kind: wRec?.kind || w.kind, run: resolveWorkerRunTuple(liveA, wRec, null), machine: liveA?.machine ?? wRec?.machine ?? "" });

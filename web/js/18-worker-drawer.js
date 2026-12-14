@@ -309,7 +309,7 @@
       return;
     }
     const liveNotAsking = !!(wdLastLive && wdLastLive.status === "blocked" && (wdLastLive.asking === false || wdLastLive.ask_silenced === true));
-    if (effStatus === "blocked" && isAgentAskVisible(paneMatch) && !liveNotAsking) {
+    if (effStatus === "blocked" && isAgentPendingAskVisible(paneMatch) && !liveNotAsking) {
       wdWorkingNoteActive = false;
       const msg = tx("worker.peekBlocked", "等待你确认 · 请在上方审批");
       if (wdPeekNoteEl._mode !== "plain") {
@@ -398,7 +398,6 @@
       wdKbdToggleBtn?.classList.remove("on");
       wdKbdToggleBtn?.setAttribute("aria-pressed", "false");
     }
-    renderWdPeekNote();
     if (wdHintEl) {
       const isMac = /Mac|iPhone|iPad/.test(navigator.platform || "");
       const keyLabel = prefs.sendKey() === "mod" ? (isMac ? "⌘Enter" : "Ctrl+Enter") : "Enter";
@@ -1738,7 +1737,8 @@
     const { status, isLive, lastErr, retryCount, kind } = ctx;
     const wantCls = "status " + status;
     if (wdStatusEl.className !== wantCls) wdStatusEl.className = wantCls;
-    const stLabel = formatWorkerRetryStatusLabel(status, retryCount, isLive, !!ctx.archived);
+    const stLabel = isLive && status === "blocked" ? blockedWorkerLabel(ctx.activePane)
+      : formatWorkerRetryStatusLabel(status, retryCount, isLive, !!ctx.archived);
     const showErr = !(isLive && status === "working") && !!lastErr;
     const badge = renderEngineModelBadge({
       kind,
@@ -1837,6 +1837,7 @@
     }
     wdLastStatusCtx = { status, isLive, activePane, lastErr, retryCount, kind, archived: !!(wdArchiveOnly && !supW) };
     syncWdStatusLine(wdLastStatusCtx);
+    renderWdPeekNote();
     const rawCwd = activePane?.cwd || supW?.cwd || past?.cwd || "";
     const mach = activePane?.machine ?? supW?.machine ?? past?.machine ?? "";
     const ms = state.machines || [];

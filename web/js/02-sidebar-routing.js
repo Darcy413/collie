@@ -86,8 +86,8 @@
       subHtml = `<span class="sub-danger">${esc(errCue)}</span>`;
       subTitle = lastErr || errCue;
     } else if (herd === "blocked") {
-      statusTitle = tx("side.herdBlockedCue", "等你确认");
-      const cue = esc(tx("side.herdBlockedCue", "等你确认"));
+      statusTitle = blockedWorkerLabel(v, tx("side.herdBlockedCue", "等你确认"));
+      const cue = esc(statusTitle);
       const rest = esc((sumText || sub).replace(/^等待确认[：:]\s*/, ""));
       subHtml = `<span class="sub-attn">${cue}</span> · ${rest}`;
       subCls = "sub item-sum";

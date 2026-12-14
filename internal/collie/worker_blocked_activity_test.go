@@ -174,6 +174,7 @@ func newBlockedActivityTestEnv(t *testing.T, initial []blockedActivityMockPane, 
 	}
 
 	st := defaultState(dir)
+	st.Settings.Paused = true // Reconcile workers without launching a router for test triggers.
 	st.Settings.AskPermissions = false
 	srv := &Server{
 		herdr: h,
@@ -215,6 +216,63 @@ func countBlockedCards(sp *Super, workerName string) int {
 		}
 	}
 	return n
+}
+
+func TestCodexQueuedQuestions(t *testing.T) {
+	t.Parallel()
+	const working = "• Working (5s • esc to interrupt)\n"
+	const header = "Queued follow-up inputs\n"
+	const question = "  ? 1 question · shift+← to answer"
+	const queued = header + question
+	const messages = "  ↳ Check whether the build is working\n    on a clean checkout\n" +
+		"  ↳ Explain the message\n    • Working...\n" +
+		"  ↳ Document how to use\n    esc to interrupt\n"
+	const composer = "  ↑ edit last queued message\n› Ask Codex to do anything\n  ? for shortcuts"
+	// The progress line is exactly twelve non-empty lines from the bottom.
+	const fullQueue = queued + "\n" + messages + composer
+	const menu = "Choose a format\n› 1. Compact\n  2. Detailed\nEnter to confirm · Esc to cancel"
+	for _, tc := range []struct {
+		name, kind, screen, status string
+		asking                     bool
+	}{
+		{"collapsed", "codex", working + queued, "working", false},
+		{"multiple", "codex", working + "Queued follow-up inputs · ? 2 questions", "working", false},
+		{"normalized kind", " Codex ", working + queued, "working", false},
+		{"wrapped inputs", "codex", working + fullQueue, "working", false},
+		{"question after wrapped inputs", "codex", working + header + messages + question + "\n" + composer, "working", false},
+		{"queued text is not progress", "codex", fullQueue, "blocked", false},
+		{"wrapped inputs before question only", "codex", header + messages + question + "\n" + composer, "blocked", false},
+		{"ordinary queue without question", "codex", working + header + messages + composer, "blocked", false},
+		{"progress outside footer", "codex", working + "Earlier output\n" + fullQueue, "blocked", false},
+		{"menu takes priority", "codex", working + queued + "\n" + menu, "blocked", true},
+		{"no active run", "codex", queued, "blocked", false},
+		{"cancel hint only", "codex", queued + "\nEsc to cancel", "blocked", false},
+		{"old output", "codex", queued + "\n" + working, "blocked", false},
+		{"unknown prompt", "codex", working + "Input required", "blocked", false},
+		{"other engine", "claude", working + queued, "blocked", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const pane = "w1:p1"
+			srv, _, _, _ := newBlockedActivityTestEnv(t, []blockedActivityMockPane{{
+				name: "worker", paneID: pane, kind: tc.kind, status: "blocked", screen: tc.screen,
+			}}, time.Now())
+			agents, err := srv.herdr.Agents(context.Background())
+			if err != nil || len(agents) != 1 || agents[0].AgentStatus != tc.status {
+				t.Errorf("agents = %+v, err = %v, want status %q", agents, err, tc.status)
+			}
+			req := httptest.NewRequest(http.MethodGet, "/api/panes/"+pane+"/ask", nil)
+			req.SetPathValue("id", pane)
+			rec := httptest.NewRecorder()
+			srv.paneAsk(rec, req)
+			var reply map[string]any
+			if err := json.Unmarshal(rec.Body.Bytes(), &reply); err != nil {
+				t.Fatal(err)
+			}
+			if rec.Code != http.StatusOK || reply["asking"] != tc.asking || (reply["approval"] != nil) != tc.asking {
+				t.Fatalf("unexpected ask response: %d %s", rec.Code, rec.Body)
+			}
+		})
+	}
 }
 
 func TestWorkerBlockedActivityBaselineBypassEscalation(t *testing.T) {
