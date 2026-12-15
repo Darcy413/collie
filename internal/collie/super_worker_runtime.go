@@ -110,8 +110,9 @@ var (
 	collieReportCmdRe = regexp.MustCompile(
 		`(?i)(?:^|[;&|\n]\s*|\b(?:ba|z|da)?sh\s+-[a-z]*c\s+["']?|\bwsl\.exe\b[^\n]*?\s)(?:(?:env\s+)?(?:["']?[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|"[^"]*"|[^\s"']*)["']?\s+)*)["']?(?:[^\s"'` + "`" + `;&|]*[/\\])?collie(?:\.exe)?["']?(?:\s+--?[a-z0-9-]+(?:=\S+|\s+\S+)?)*\s+report(?:\s|$)`,
 	)
-	screenPlanToolRe   = regexp.MustCompile(`(?i)^[•●⏺✓✔✗✘✖]\s+(?:update_steps|todowrite|todo_write|update_plan)\s*[:(]`)
-	screenToolDigitsRe = regexp.MustCompile(`\d+`)
+	screenPlanToolRe    = regexp.MustCompile(`(?i)^[•●⏺✓✔✗✘✖]\s+(?:update_steps|todowrite|todo_write|update_plan)\s*[:(]`)
+	screenToolDigitsRe  = regexp.MustCompile(`\d+`)
+	trustTrailingBaseRe = regexp.MustCompile(`/([^/\n]+?)/?[ \t\f\r]*$`)
 )
 
 func isCollieReportTool(m *Message) bool {
@@ -2204,11 +2205,17 @@ func trustDialogFor(screen, dir, tilde string) bool {
 		}
 	}
 
-	normText := strings.Join(norm, "\n")
-	for _, base := range bases {
-		re := regexp.MustCompile(`(?m)/` + regexp.QuoteMeta(base) + `/?\s*$`)
-		if re.MatchString(screen) || re.MatchString(normText) {
+	for i, l := range rawLines {
+		if strings.IndexByte(l, '/') < 0 {
+			continue
+		}
+		if m := trustTrailingBaseRe.FindStringSubmatch(l); len(m) == 2 && slices.Contains(bases, m[1]) {
 			return true
+		}
+		if norm[i] != l {
+			if m := trustTrailingBaseRe.FindStringSubmatch(norm[i]); len(m) == 2 && slices.Contains(bases, m[1]) {
+				return true
+			}
 		}
 	}
 	return false

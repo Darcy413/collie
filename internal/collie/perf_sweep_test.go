@@ -366,6 +366,79 @@ func BenchmarkWidePerf_ExtractTaskPointers(b *testing.B) {
 	}
 }
 
+func BenchmarkWidePerf_WorkerGCSelect(b *testing.B) {
+	sp, _ := seedWidePerfDB(b, 200, 600, 3046, 50, false)
+	now := time.Now().UTC().Truncate(time.Second)
+	idleSince := now.Add(-3 * time.Hour)
+	sp.gc.gracePeriod = -1
+	live := map[string]liveAgent{}
+	for i := 0; i < 6; i++ {
+		name := fmt.Sprintf("worker-perf-%04d", i)
+		w := sp.st.Workers[name]
+		w.Ended = false
+		w.Status = workerStatusIdle
+		w.WorkspaceID = fmt.Sprintf("ws-%04d", i)
+		w.Session = fmt.Sprintf("sess-%04d", i)
+		w.IdleSince = &idleSince
+		live[name] = liveAgent{Name: name, Pane: w.PaneID, Workspace: w.WorkspaceID, Kind: w.Kind, Status: workerStatusIdle, Session: w.Session}
+	}
+	sp.st.Threads["thread:sub"] = &Thread{ID: "thread:sub", Subscribers: []string{"worker-perf-0001"}}
+	for i := 0; i < 12 && i < len(sp.st.Triggers); i++ {
+		sp.st.Triggers[i].Status = "queued"
+		if i%2 == 0 {
+			sp.st.Triggers[i].Targets = []string{"worker-perf-0000"}
+		} else {
+			sp.st.Triggers[i].Targets = nil
+			sp.st.Triggers[i].Source = "webhook:ci"
+			sp.st.Triggers[i].Thread = "thread:sub"
+		}
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		sp.mu.Lock()
+		cands := sp.selectWorkerGCCandidatesLocked(live, nil, now)
+		sp.mu.Unlock()
+		if len(cands) == 0 {
+			b.Fatal("expected GC candidates")
+		}
+	}
+}
+
+func BenchmarkWidePerf_WorkerStateSnapshot(b *testing.B) {
+	sp, _ := seedWidePerfDB(b, 200, 100, 3046, 50, false)
+	srv := &Server{sup: sp}
+	now := time.Now().UTC().Truncate(time.Second)
+	byPane := make(map[string]liveAgent, 6)
+	for i := 0; i < 6; i++ {
+		name := fmt.Sprintf("worker-perf-%04d", i)
+		w := sp.st.Workers[name]
+		w.Ended = false
+		w.Status = workerStatusWorking
+		byPane[w.PaneID] = liveAgent{Name: name, Pane: w.PaneID, Kind: w.Kind, Status: workerStatusWorking}
+	}
+	live := workerLiveSnapshot{at: now, byPane: byPane}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		snap := srv.workerStateSnapshot(live, now)
+		if len(snap.byPane) != 6 {
+			b.Fatalf("byPane len=%d, want 6", len(snap.byPane))
+		}
+	}
+}
+
+func BenchmarkWidePerf_TrustDialogForFallback(b *testing.B) {
+	screen := "Folder access check\nWorkspace: /srv/work/project-alpha   \nQuick safety check: Is this a project you trust?\n❯ 1. Yes, I trust this folder\n  2. No, exit"
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if !trustDialogFor(screen, "/home/u/project-alpha", "~/project-alpha") {
+			b.Fatal("expected trustDialogFor match")
+		}
+	}
+}
+
 func explainPlanString(t *testing.T, sp *Super, query string, args ...any) string {
 	t.Helper()
 	rows, err := sp.db.Query("EXPLAIN QUERY PLAN "+query, args...)

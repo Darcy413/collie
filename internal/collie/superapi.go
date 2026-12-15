@@ -428,7 +428,9 @@ func slimEndedWorkerView(cp *Worker, now time.Time) {
 }
 
 type superStateOpts struct {
-	allWorkers bool
+	allWorkers  bool
+	hasTasksSig bool
+	tasksSig    string
 }
 
 func (s *Server) superState(ctx context.Context) superView {
@@ -702,7 +704,11 @@ func (s *Server) superStateFromLive(ctx context.Context, live map[string]liveAge
 	}
 	var processingEntries map[string]bool
 	v.MsgStates, processingEntries = routerMessages.msgStates(messageState, history, v.Router, retrying, now)
-	v.TasksSig = memoryTasksDirSig(sp.memDir())
+	if opts.hasTasksSig {
+		v.TasksSig = opts.tasksSig
+	} else {
+		v.TasksSig = memoryTasksDirSig(sp.memDir())
+	}
 	groups := sp.topicGroups(ctx, messageState, topicsRevision, h)
 	progress := sp.topicTaskProgress(ctx, sp.topicTaskRefs(v.TasksSig), groups, h)
 	v.Topics, v.Threads = projectTopics(groups, now, messageState, v.Pending, processingEntries, activity, progress)

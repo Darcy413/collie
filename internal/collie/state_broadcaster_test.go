@@ -683,3 +683,64 @@ func TestSlimEndedWorkerViewBoundariesAndPayloadSavings(t *testing.T) {
 	reductionPct := float64(len(oldBytes)-len(newBytes)) * 100 / float64(len(oldBytes))
 	t.Logf("10 ended (>1h) workers JSON payload: prev(400/240)=%dB -> new(120/160)=%dB (-%.1f%%)", len(oldBytes), len(newBytes), reductionPct)
 }
+
+func TestSuperStateFromLivePrecomputedTasksSigPassthrough(t *testing.T) {
+	t.Parallel()
+	srv, sp, _, _, ts := newBroadcasterTestServer(t, 2*time.Millisecond, 25*time.Millisecond)
+	tasksDir := filepath.Join(sp.memDir(), "tasks")
+	if err := os.MkdirAll(tasksDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	taskPath := filepath.Join(tasksDir, "sample-task.md")
+	if err := os.WriteFile(taskPath, []byte("# Sample Task\n- [ ] step one\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	diskSig := memoryTasksDirSig(sp.memDir())
+	if diskSig == "" {
+		t.Fatal("expected non-empty memoryTasksDirSig for sample-task.md")
+	}
+
+	// Default call (hasTasksSig=false) computes signature from disk.
+	svDisk := srv.superStateFromLive(context.Background(), nil, workerLiveSnapshot{}, superStateOpts{}, nil)
+	if svDisk.TasksSig != diskSig {
+		t.Fatalf("default TasksSig = %q, want %q", svDisk.TasksSig, diskSig)
+	}
+
+	// Precomputed non-empty signature is passed through verbatim without overwriting from disk.
+	svPassed := srv.superStateFromLive(context.Background(), nil, workerLiveSnapshot{}, superStateOpts{
+		hasTasksSig: true,
+		tasksSig:    "precomputed-sig-token",
+	}, nil)
+	if svPassed.TasksSig != "precomputed-sig-token" {
+		t.Fatalf("precomputed TasksSig = %q, want precomputed-sig-token", svPassed.TasksSig)
+	}
+
+	// Explicit empty precomputed signature is also respected (does not re-stat disk).
+	svEmpty := srv.superStateFromLive(context.Background(), nil, workerLiveSnapshot{}, superStateOpts{
+		hasTasksSig: true,
+		tasksSig:    "",
+	}, nil)
+	if svEmpty.TasksSig != "" {
+		t.Fatalf("explicit empty precomputed TasksSig = %q, want empty", svEmpty.TasksSig)
+	}
+
+	// Broadcaster end-to-end: initial snapshot carries diskSig, edits on disk trigger rebuild with updated TasksSig.
+	frames, cancel := startSSETestReader(t, ts.URL+"/api/events", "tok")
+	defer cancel()
+	waitSSEFrame(t, frames, 2*time.Second, func(f sseFrame) bool {
+		return f.event == "super" && strings.Contains(f.data, `"tasks_sig":"`+diskSig+`"`)
+	}, "initial super with tasks_sig")
+
+	if err := os.WriteFile(taskPath, []byte("# Sample Task\n- [x] step one\n- [ ] step two\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	future := time.Now().Add(2 * time.Second)
+	_ = os.Chtimes(taskPath, future, future)
+	updatedSig := memoryTasksDirSig(sp.memDir())
+	if updatedSig == "" || updatedSig == diskSig {
+		t.Fatalf("expected updated tasks sig to differ from %q, got %q", diskSig, updatedSig)
+	}
+	waitSSEFrame(t, frames, 2*time.Second, func(f sseFrame) bool {
+		return f.event == "super" && strings.Contains(f.data, `"tasks_sig":"`+updatedSig+`"`)
+	}, "updated super with new tasks_sig")
+}

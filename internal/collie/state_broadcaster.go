@@ -324,7 +324,10 @@ func (b *stateBroadcaster) refresh(ctx context.Context, s *Server, runGen uint64
 			!maps.Equal(workers.byPane, rs.lastWorkerView) ||
 			now.Sub(rs.lastSuperBuildAt) >= superResyncInterval || now.Before(rs.lastSuperBuildAt)
 		if rebuildSuper {
-			sv := s.superStateFromLive(qctx, rs.lastLive, workerLive, superStateOpts{}, &workers)
+			sv := s.superStateFromLive(qctx, rs.lastLive, workerLive, superStateOpts{
+				hasTasksSig: true,
+				tasksSig:    curTasksSig,
+			}, &workers)
 			superJSON, _ = json.Marshal(sv)
 			hasSuper = true
 			rs.lastSuperBuilt = true

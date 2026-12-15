@@ -2,6 +2,7 @@ package collie
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -181,5 +182,73 @@ func TestWorkerDisplaySharesBindingAcrossSnapshots(t *testing.T) {
 	sp.mu.Unlock()
 	if status != workerStatusIdle || silenced {
 		t.Fatalf("view mutated worker storage: %s", persisted)
+	}
+}
+
+func TestWorkerDisplayEarlyExitPaths(t *testing.T) {
+	t.Parallel()
+	sp, _, _ := newPendingTestEnv(t)
+	s := sp.s
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+
+	sp.mu.Lock()
+	sp.st.LastReadEntryID = "e99"
+	sp.workerStaleWorking = map[string]workerStaleWorkingMark{}
+	sp.workerBlockedAt = map[string]time.Time{}
+	for i := 0; i < 200; i++ {
+		name := fmt.Sprintf("wk-hist-%03d", i)
+		sp.st.Workers[name] = &Worker{
+			Name: name, Kind: "claude", PaneID: fmt.Sprintf("hist:p%03d", i),
+			CreatedAt: now.Add(-2 * time.Hour), Ended: true, Status: workerStatusGone,
+		}
+		sp.workerStaleWorking[name] = workerStaleWorkingMark{paneID: fmt.Sprintf("hist:p%03d", i)}
+	}
+	sp.st.Workers["wk-live"] = &Worker{
+		Name: "wk-live", Kind: "claude", PaneID: "live:p1", WorkspaceID: "ws1", Session: "s1",
+		CreatedAt: now.Add(-time.Minute), Status: workerStatusRetrying,
+	}
+	sp.workerStaleWorking["wk-live"] = workerStaleWorkingMark{paneID: "live:p1"}
+	sp.st.Workers["wk-ended-still-bound"] = &Worker{
+		Name: "wk-ended-still-bound", Kind: "claude", PaneID: "live:p2", WorkspaceID: "ws2", Session: "s2",
+		CreatedAt: now.Add(-5 * time.Minute), Ended: true, Status: workerStatusDone,
+	}
+	sp.st.Workers["wk-stopped"] = &Worker{
+		Name: "wk-stopped", Kind: "claude", PaneID: "off:p3",
+		CreatedAt: now.Add(-5 * time.Minute), Stopped: true, Status: workerStatusBlocked,
+	}
+	sp.workerBlockedAt["wk-stopped"] = now
+	sp.mu.Unlock()
+
+	// 1. Empty live snapshot returns early with metadata intact and empty byPane.
+	emptySnap := s.workerStateSnapshot(workerLiveSnapshot{at: now}, now)
+	if emptySnap.lastReadEntryID != "e99" || len(emptySnap.byPane) != 0 {
+		t.Fatalf("empty live snapshot = %+v, want lastRead=e99 and empty byPane", emptySnap)
+	}
+
+	// 2. Populated live snapshot skips the 200 non-live historical workers and resolves only live panes.
+	liveSnap := workerLiveSnapshot{
+		at: now,
+		byPane: map[string]liveAgent{
+			"live:p1": {Name: "wk-live", Pane: "live:p1", Workspace: "ws1", Kind: "claude", Status: workerStatusWorking, Session: "s1"},
+			"live:p2": {Name: "wk-ended-still-bound", Pane: "live:p2", Workspace: "ws2", Kind: "claude", Status: workerStatusBlocked, Session: "s2"},
+		},
+	}
+	got := s.workerStateSnapshot(liveSnap, now)
+	if len(got.byPane) != 2 {
+		t.Fatalf("byPane len = %d, want 2: %+v", len(got.byPane), got.byPane)
+	}
+	if p1 := got.byPane["live:p1"]; p1.name != "wk-live" || p1.status != workerStatusRetrying || !p1.active {
+		t.Fatalf("live:p1 = %+v, want wk-live retrying active", p1)
+	}
+	if p2 := got.byPane["live:p2"]; p2.name != "wk-ended-still-bound" || p2.status != workerStatusDone || p2.askSilenced || p2.active {
+		t.Fatalf("live:p2 = %+v, want ended done without askSilenced", p2)
+	}
+
+	// 3. workerDisplayStatusLocked early-exit matches resolveWorkerDisplayStatus for terminal/stopped states.
+	sp.mu.Lock()
+	stoppedDisp := sp.workerDisplayStatusLocked(sp.st.Workers["wk-stopped"], workerStatusWorking, now)
+	sp.mu.Unlock()
+	if stoppedDisp.status != workerStatusBlocked || stoppedDisp.askSilenced {
+		t.Fatalf("stopped worker display = %+v, want status=blocked askSilenced=false", stoppedDisp)
 	}
 }

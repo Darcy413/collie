@@ -61,6 +61,72 @@ func TestTrustDialogFor(t *testing.T) {
 	}
 }
 
+func TestTrustDialogForTrailingBasePrecompiled(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name   string
+		screen string
+		dir    string
+		want   bool
+	}{
+		{
+			name:   "non-path prefix trailing base",
+			screen: "Trust this folder?\nWorkspace: /srv/work/project-alpha   \n",
+			dir:    "/home/u/project-alpha",
+			want:   true,
+		},
+		{
+			name:   "trailing single slash and tab",
+			screen: "Trust this folder?\nWorkspace: /srv/work/project-alpha/\t \r\n",
+			dir:    "/home/u/project-alpha",
+			want:   true,
+		},
+		{
+			name:   "double trailing slash rejected",
+			screen: "Trust this folder?\nWorkspace: /srv/work/project-alpha//  \n",
+			dir:    "/home/u/project-alpha",
+			want:   false,
+		},
+		{
+			name:   "boxed line matched via norm",
+			screen: "Trust this folder?\n│ Workspace: /srv/work/project-alpha │\n",
+			dir:    "/home/u/project-alpha",
+			want:   true,
+		},
+		{
+			name:   "regex metacharacters matched literally",
+			screen: "Trust this folder?\nWorkspace: /srv/work/repo.v1+(test)/  \n",
+			dir:    "/home/u/repo.v1+(test)",
+			want:   true,
+		},
+		{
+			name:   "regex metacharacters do not wildcard-match",
+			screen: "Trust this folder?\nWorkspace: /srv/work/repoXv1+(test)/  \n",
+			dir:    "/home/u/repo.v1+(test)",
+			want:   false,
+		},
+		{
+			name:   "folder with spaces",
+			screen: "Trust this folder?\nWorkspace: /srv/work/my project/  \n",
+			dir:    "/home/u/my project",
+			want:   true,
+		},
+		{
+			name:   "prefix-similar folder rejected",
+			screen: "Trust this folder?\nWorkspace: /srv/work/project-alpha-2  \n",
+			dir:    "/home/u/project-alpha",
+			want:   false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := trustDialogFor(tc.screen, tc.dir, ""); got != tc.want {
+				t.Fatalf("trustDialogFor() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestPickChoice(t *testing.T) {
 	t.Parallel()
 	a := Approval{Choices: []Choice{

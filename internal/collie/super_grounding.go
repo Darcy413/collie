@@ -37,8 +37,9 @@ type routerReplyGrounding struct {
 	scan          routerTurnScan
 }
 
-// scanRouterTurnGrounding shares the delivery probe's in-flight limit. A
-// missing or late transcript leaves the reply unlabelled.
+// scanRouterTurnGrounding uses its own in-flight slot prefix so a slow
+// grounding scan cannot starve or blank the next router delivery baseline.
+// A missing or late transcript leaves the reply unlabelled.
 func (sp *Super) scanRouterTurnGrounding(ctx context.Context) *routerReplyGrounding {
 	sp.mu.Lock()
 	res := routerReplyGrounding{askedAt: sp.routerAskedAt, pane: sp.routerTurnPane, session: sp.routerTurnSession}
@@ -51,7 +52,7 @@ func (sp *Super) scanRouterTurnGrounding(ctx context.Context) *routerReplyGround
 	before, triggers := sp.routerTurnPreUserCnt, slices.Clone(sp.routerTurnTriggers)
 	sp.mu.Unlock()
 
-	key := "router:" + firstNonEmpty(res.pane, res.session)
+	key := "grounding:router:" + firstNonEmpty(res.pane, res.session)
 	if ctx.Err() != nil || !sp.tryStartBaselineRead(key) {
 		return nil
 	}
@@ -59,13 +60,20 @@ func (sp *Super) scanRouterTurnGrounding(ctx context.Context) *routerReplyGround
 	defer cancel()
 	result := make(chan routerTurnScan, 1)
 	go func() {
-		defer sp.finishBaselineRead(key)
+		finished := false
+		defer func() {
+			if !finished {
+				sp.finishBaselineRead(key)
+			}
+		}()
 		msgs, count, ok := sp.loadRouterTranscript(srv, kind, res.session, res.pane, dir)
-		if !ok {
-			result <- routerTurnScan{}
-			return
+		var scan routerTurnScan
+		if ok {
+			scan = scanTranscriptGrounding(msgs, count, before, triggers, dir)
 		}
-		result <- scanTranscriptGrounding(msgs, count, before, triggers, dir)
+		finished = true
+		sp.finishBaselineRead(key)
+		result <- scan
 	}()
 	select {
 	case res.scan = <-result:

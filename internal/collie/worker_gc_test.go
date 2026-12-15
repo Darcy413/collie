@@ -1070,3 +1070,116 @@ func TestWorkerGCCreatedByNormalizationAndEmergencySweep(t *testing.T) {
 		t.Fatal("resumable idle worker should be hibernated when GC is enabled")
 	}
 }
+
+func TestWorkerGCSelectPrebuiltVetoAndEndedSkip(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	oldIdle := now.Add(-3 * time.Hour)
+	recentIdle := now.Add(-20 * time.Minute)
+
+	sp := &Super{
+		st: &State{
+			Settings: Settings{WorkerIdleGCMinutes: 120, WorkerMaxLivePerMachine: 3},
+			Workers:  map[string]*Worker{},
+			Threads: map[string]*Thread{
+				"gh:42": {ID: "gh:42", Subscribers: []string{"wk-sub-veto", "wk-self-from"}},
+			},
+			Triggers: []*Trigger{
+				{ID: "t-direct", Source: "router", Status: "queued", Targets: []string{"wk-direct-veto"}},
+				{ID: "t-sub", Source: "webhook:ci", Thread: "gh:42", From: "ci-bot", Status: "queued"},
+				{ID: "t-self", Source: "webhook:ci", Thread: "gh:42", From: "wk-self-from", Status: "queued"},
+				{ID: "t-chat", Source: "chat", Thread: "gh:42", From: "you", Status: "queued"},
+				{ID: "t-done", Source: "router", Status: "delivered", Targets: []string{"wk-idle-pick"}},
+			},
+		},
+	}
+	sp.gc.gracePeriod = -1
+
+	// Seed 200 historical ended workers (not startup empty shells) that must be skipped early.
+	for i := 0; i < 200; i++ {
+		name := fmt.Sprintf("wk-ended-%03d", i)
+		sp.st.Workers[name] = &Worker{
+			Name: name, Kind: "claude", PaneID: fmt.Sprintf("p-ended-%03d", i), WorkspaceID: fmt.Sprintf("ws-e-%03d", i),
+			Session: fmt.Sprintf("sess-e-%03d", i), CreatedBy: routerName, CreatedAt: now.Add(-10 * time.Hour),
+			Ended: true, Status: workerStatusGone,
+		}
+	}
+
+	// Ended startup empty shell MUST NOT be skipped by the ended-worker fast path.
+	sp.st.Workers["wk-ended-shell"] = &Worker{
+		Name: "wk-ended-shell", Kind: "claude", PaneID: "p-shell", WorkspaceID: "ws-shell",
+		CreatedBy: routerName, CreatedAt: now.Add(-2 * time.Hour), Ended: true, StartupFailed: true, Status: workerStatusFailed,
+	}
+
+	live := map[string]liveAgent{}
+	addLiveIdle := func(name string, idleAt time.Time) {
+		w := &Worker{
+			Name: name, Kind: "claude", PaneID: "p-" + name, WorkspaceID: "ws-" + name, Session: "s-" + name,
+			CreatedBy: routerName, CreatedAt: now.Add(-4 * time.Hour), Status: workerStatusIdle, IdleSince: &idleAt,
+		}
+		sp.st.Workers[name] = w
+		live[name] = liveAgent{Name: name, Pane: w.PaneID, Workspace: w.WorkspaceID, Kind: w.Kind, Status: workerStatusIdle, Session: w.Session}
+	}
+	addLiveIdle("wk-direct-veto", oldIdle)
+	addLiveIdle("wk-sub-veto", oldIdle)
+	addLiveIdle("wk-self-from", oldIdle)
+	addLiveIdle("wk-idle-pick", oldIdle.Add(time.Minute))
+	addLiveIdle("wk-cooldown", oldIdle)
+	addLiveIdle("wk-lru-victim", recentIdle)
+
+	// Record recent activity cooldown on wk-cooldown (90s ago: blocked by 2m regular cooldown,
+	// eligible under 30s emergency idleLimit, and still counts toward liveByM!).
+	sp.gc.activity = map[string]time.Time{"wk-cooldown": now.Add(-90 * time.Second)}
+	// Remove t-sub's veto on wk-self-from by using a dedicated thread where only t-self fires.
+	sp.st.Threads["gh:self"] = &Thread{ID: "gh:self", Subscribers: []string{"wk-self-from"}}
+	sp.st.Threads["gh:42"].Subscribers = []string{"wk-sub-veto"}
+	sp.st.Triggers[2].Thread = "gh:self"
+
+	sp.mu.Lock()
+	// Regular selection caps at workerGCMaxPerCycle (2): tierFault ("wk-ended-shell") first, then oldest idle ("wk-self-from").
+	cands := sp.selectWorkerGCCandidatesLocked(live, nil, now)
+	// Emergency selection bypasses activity cooldown and cap, skips fault shell, and still honors queued trigger vetoes.
+	emerg := sp.selectWorkerGCCandidatesWithOptsLocked(live, nil, now, workerGCOpts{
+		emergency: true, idleLimit: 30 * time.Second, reason: "mem-pressure",
+	})
+	sp.mu.Unlock()
+
+	if len(cands) != 2 || cands[0].name != "wk-ended-shell" || cands[0].rule != "fault" || cands[1].name != "wk-self-from" || cands[1].rule != "idle" {
+		t.Fatalf("regular candidates = %+v, want [wk-ended-shell(fault), wk-self-from(idle)]", cands)
+	}
+	emergNames := make([]string, 0, len(emerg))
+	for _, c := range emerg {
+		emergNames = append(emergNames, c.name)
+	}
+	for _, forbidden := range []string{"wk-direct-veto", "wk-sub-veto", "wk-ended-shell"} {
+		if slices.Contains(emergNames, forbidden) {
+			t.Fatalf("emergency candidates unexpectedly included %q: %v", forbidden, emergNames)
+		}
+	}
+	for _, want := range []string{"wk-self-from", "wk-idle-pick", "wk-cooldown", "wk-lru-victim"} {
+		if !slices.Contains(emergNames, want) {
+			t.Fatalf("emergency candidates missing %q: %v", want, emergNames)
+		}
+	}
+
+	// Verify vetoed live workers still count toward liveByM for soft-cap LRU.
+	sp.mu.Lock()
+	delete(sp.st.Workers, "wk-ended-shell")
+	delete(sp.st.Workers, "wk-self-from")
+	delete(sp.st.Workers, "wk-idle-pick")
+	// Remaining live managed workers on machine "": wk-direct-veto, wk-sub-veto, wk-cooldown, wk-lru-victim (4 > maxLive 3).
+	lruCands := sp.selectWorkerGCCandidatesLocked(live, nil, now)
+	// When only ended non-empty-shell workers remain, selection returns nil early.
+	for _, n := range []string{"wk-direct-veto", "wk-sub-veto", "wk-cooldown", "wk-lru-victim"} {
+		delete(sp.st.Workers, n)
+	}
+	emptyCands := sp.selectWorkerGCCandidatesLocked(live, nil, now)
+	sp.mu.Unlock()
+
+	if len(lruCands) != 1 || lruCands[0].name != "wk-lru-victim" || lruCands[0].rule != "lru" {
+		t.Fatalf("soft-cap LRU candidates = %+v, want [wk-lru-victim(lru)]", lruCands)
+	}
+	if len(emptyCands) != 0 {
+		t.Fatalf("ended-only workers should return empty candidates, got %+v", emptyCands)
+	}
+}

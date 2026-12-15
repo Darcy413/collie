@@ -233,11 +233,7 @@ func (sp *Super) workerSubscribersLocked(name string) []string {
 	return subs
 }
 
-func (sp *Super) workerVetoedLocked(name string, now time.Time) bool {
-	return sp.workerVetoedWithOptsLocked(name, now, false)
-}
-
-func (sp *Super) workerVetoedWithOptsLocked(name string, now time.Time, emergency bool) bool {
+func (sp *Super) workerTimingVetoedLocked(name string, now time.Time, emergency bool) bool {
 	if until := sp.gc.backoff[name]; !until.IsZero() && now.Before(until) {
 		return true
 	}
@@ -245,6 +241,47 @@ func (sp *Super) workerVetoedWithOptsLocked(name string, now time.Time, emergenc
 		if cd := gcDur(sp.gc.activityCooldown, defaultWorkerGCActivityCooldown); cd > 0 && !sp.gc.activity[name].IsZero() && now.Sub(sp.gc.activity[name]) < cd {
 			return true
 		}
+	}
+	return false
+}
+
+func (sp *Super) queuedTriggerVetoSetLocked() map[string]bool {
+	var vetoed map[string]bool
+	add := func(name string) {
+		if name == "" {
+			return
+		}
+		if vetoed == nil {
+			vetoed = map[string]bool{}
+		}
+		vetoed[name] = true
+	}
+	for _, t := range sp.st.Triggers {
+		if t == nil || t.Status != "queued" {
+			continue
+		}
+		if len(t.Targets) > 0 {
+			for _, target := range t.Targets {
+				add(target)
+			}
+			continue
+		}
+		if t.Source != "worker" && t.Source != "chat" {
+			if th := sp.st.Threads[t.Thread]; th != nil {
+				for _, sub := range th.Subscribers {
+					if sub != t.From {
+						add(sub)
+					}
+				}
+			}
+		}
+	}
+	return vetoed
+}
+
+func (sp *Super) workerVetoedWithOptsLocked(name string, now time.Time, emergency bool) bool {
+	if sp.workerTimingVetoedLocked(name, now, emergency) {
+		return true
 	}
 	for _, t := range sp.st.Triggers {
 		if t == nil || t.Status != "queued" {
@@ -340,8 +377,11 @@ func (sp *Super) selectWorkerGCCandidatesWithOptsLocked(live map[string]liveAgen
 	var tierFault, tierIdle, tierLRU []workerGCCandidate
 	lruPool := map[string][]workerGCCandidate{}
 
-	for _, n := range slices.Sorted(maps.Keys(sp.st.Workers)) {
-		w := sp.st.Workers[n]
+	var eligible []*Worker
+	for _, w := range sp.st.Workers {
+		if w == nil || (w.Ended && !isStartupEmptyShell(w)) {
+			continue
+		}
 		if !isManagedWorker(w) || w.Hibernating || sp.gc.closing[w.Name] != nil || sp.isQuarantinedWorkerLocked(w) {
 			continue
 		}
@@ -352,10 +392,20 @@ func (sp *Super) selectWorkerGCCandidatesWithOptsLocked(live map[string]liveAgen
 		if answered != nil && !answered[m] {
 			continue
 		}
+		eligible = append(eligible, w)
+	}
+	if len(eligible) == 0 {
+		return nil
+	}
+	slices.SortFunc(eligible, func(a, b *Worker) int { return strings.Compare(a.Name, b.Name) })
+	queuedVeto := sp.queuedTriggerVetoSetLocked()
+
+	for _, w := range eligible {
+		m := workerMachineID(w)
 		if !w.Ended {
 			liveByM[m]++
 		}
-		if sp.workerVetoedWithOptsLocked(w.Name, now, opts.emergency) {
+		if queuedVeto[w.Name] || sp.workerTimingVetoedLocked(w.Name, now, opts.emergency) {
 			continue
 		}
 		if sp.isWorkerSpawningLocked(w) {

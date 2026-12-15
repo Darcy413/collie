@@ -92,19 +92,32 @@ func (sp *Super) workerAskSilencedLocked(w *Worker, now time.Time) bool {
 	return at.IsZero() || now.Sub(at) < sp.bypassBlockedGrace()
 }
 
-func (s *Server) workerDisplayLocked(w *Worker, live workerLiveSnapshot, now time.Time) (workerDisplayStatus, string) {
+func (s *Server) workerLivePaneDisplayLocked(w *Worker, live workerLiveSnapshot, now time.Time) (workerDisplayStatus, string, bool) {
+	if w.PaneID == "" || len(live.byPane) == 0 {
+		return workerDisplayStatus{}, "", false
+	}
 	a, found := live.byPane[w.PaneID]
 	if !found || !workerMatchesLivePane(w, a, live.at) {
-		return s.sup.workerDisplayStatusLocked(w, "", now), ""
+		return workerDisplayStatus{}, "", false
 	}
 	status := ""
 	if a.Kind != "" && !w.Ended && !w.Stopped && !w.Hibernating {
 		status = s.seen.statusSince(a.Pane, a.Status, w.CreatedAt)
 	}
-	return s.sup.workerDisplayStatusLocked(w, status, now), a.Pane
+	return s.sup.workerDisplayStatusLocked(w, status, now), a.Pane, true
+}
+
+func (s *Server) workerDisplayLocked(w *Worker, live workerLiveSnapshot, now time.Time) (workerDisplayStatus, string) {
+	if display, pane, ok := s.workerLivePaneDisplayLocked(w, live, now); ok {
+		return display, pane
+	}
+	return s.sup.workerDisplayStatusLocked(w, "", now), ""
 }
 
 func (sp *Super) workerDisplayStatusLocked(w *Worker, live string, now time.Time) workerDisplayStatus {
+	if w.Ended || w.Stopped || w.Hibernating || w.Status == workerStatusGone || w.Status == workerStatusFailed {
+		return workerDisplayStatus{status: w.Status}
+	}
 	mark := sp.workerStaleWorking[w.Name]
 	return resolveWorkerDisplayStatus(w, live, mark.paneID != "" && mark.paneID == w.PaneID, sp.workerAskSilencedLocked(w, now))
 }
@@ -196,11 +209,14 @@ func (s *Server) workerStateSnapshot(live workerLiveSnapshot, now time.Time) wor
 		return workerStateSnap{}
 	}
 	snap := workerStateSnap{lastReadEntryID: sp.st.LastReadEntryID, generation: sp.sseGeneration()}
+	if len(live.byPane) == 0 {
+		return snap
+	}
 	for _, w := range sp.st.Workers {
 		if w == nil || w.PaneID == "" {
 			continue
 		}
-		if display, pane := s.workerDisplayLocked(w, live, now); pane != "" {
+		if display, pane, ok := s.workerLivePaneDisplayLocked(w, live, now); ok {
 			snap.add(w, display, pane)
 		}
 	}

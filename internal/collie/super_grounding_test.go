@@ -1,9 +1,13 @@
 package collie
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
+	"os"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -223,5 +227,214 @@ func TestLegacyGroundingRoundTrip(t *testing.T) {
 	got, err := json.Marshal(e)
 	if err != nil || string(got) != raw {
 		t.Fatalf("legacy entry = %s, %v", got, err)
+	}
+}
+
+func TestBaselineInFlightSlotIsolationAndDedup(t *testing.T) {
+	t.Parallel()
+	sp, _, _ := newPendingTestEnv(t)
+	now := time.Now()
+	const (
+		pane = "w0:p0"
+		sess = "slot-iso-session"
+	)
+	sp.mu.Lock()
+	sp.st.Settings.RouterKind = "pi"
+	t1 := sp.ingestLocked("chat", mainThread, "you", "First prompt", "", "", "")
+	t2 := sp.ingestLocked("chat", mainThread, "you", "Second prompt", "", "", "")
+	sp.routerAskedAt = now
+	sp.routerTurnPane = pane
+	sp.routerTurnSession = sess
+	sp.routerTurnPreUserCnt = 1
+	sp.routerTurnTriggers = []string{t2.ID}
+	sp.mu.Unlock()
+
+	tr := filepath.Join(sp.s.bridgeTranscriptDir("pi"), sess+".jsonl")
+	mustWriteFileWithMod(t, tr,
+		`{"type":"user","text":"#`+t1.ID+` First prompt"}`+"\n"+
+			`{"type":"assistant","text":"Done first"}`+"\n"+
+			`{"type":"user","text":"#`+t2.ID+` Second prompt"}`+"\n"+
+			`{"type":"tool","id":"tl1","title":"Read","kind":"read","input":"README.md","status":"completed"}`+"\n"+
+			`{"type":"assistant","text":"Checked"}`+"\n", now)
+
+	// 1. In-flight grounding slot deduplicates concurrent grounding scans while leaving delivery baseline intact.
+	groundKey := "grounding:router:" + pane
+	if !sp.tryStartBaselineRead(groundKey) {
+		t.Fatal("failed to reserve grounding slot")
+	}
+	if got := sp.scanRouterTurnGrounding(context.Background()); got != nil {
+		sp.finishBaselineRead(groundKey)
+		t.Fatalf("concurrent grounding scan should deduplicate while %q is in flight, got %+v", groundKey, got)
+	}
+	snap := sp.readRouterTranscriptSnapBounded(context.Background(), sp.s, "pi", sess, pane, sp.routerDir())
+	if !snap.hasTranscript || snap.userCount != 2 {
+		sp.finishBaselineRead(groundKey)
+		t.Fatalf("delivery baseline blanked by grounding slot: got %+v, want hasTranscript=true userCount=2", snap)
+	}
+	sp.finishBaselineRead(groundKey)
+
+	// After grounding slot is released, grounding scan succeeds.
+	gotGround := sp.scanRouterTurnGrounding(context.Background())
+	if gotGround == nil || !gotGround.scan.HasTranscript || !gotGround.scan.HasLiveCheck {
+		t.Fatalf("grounding scan after release = %+v, want HasTranscript & HasLiveCheck", gotGround)
+	}
+
+	// 2. In-flight delivery slot deduplicates concurrent delivery reads while leaving grounding scan intact.
+	deliveryKey := "router:" + pane
+	if !sp.tryStartBaselineRead(deliveryKey) {
+		t.Fatal("failed to reserve delivery slot")
+	}
+	degraded := sp.readRouterTranscriptSnapBounded(context.Background(), sp.s, "pi", sess, pane, sp.routerDir())
+	if degraded.hasTranscript || degraded.userCount != 0 {
+		sp.finishBaselineRead(deliveryKey)
+		t.Fatalf("concurrent delivery baseline should deduplicate while %q is in flight, got %+v", deliveryKey, degraded)
+	}
+	gotGroundWhileDelivery := sp.scanRouterTurnGrounding(context.Background())
+	sp.finishBaselineRead(deliveryKey)
+	if gotGroundWhileDelivery == nil || !gotGroundWhileDelivery.scan.HasTranscript || !gotGroundWhileDelivery.scan.HasLiveCheck {
+		t.Fatalf("grounding scan blocked by delivery slot: got %+v, want HasTranscript & HasLiveCheck", gotGroundWhileDelivery)
+	}
+
+	// 3. Concurrent race coverage hammering both grounding and delivery reads on the same pane/session.
+	var wg sync.WaitGroup
+	for g := 0; g < 4; g++ {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 20; i++ {
+				_ = sp.scanRouterTurnGrounding(context.Background())
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 20; i++ {
+				_ = sp.readRouterTranscriptSnapBounded(context.Background(), sp.s, "pi", sess, pane, sp.routerDir())
+			}
+		}()
+	}
+	wg.Wait()
+
+	sp.baselineMu.Lock()
+	remaining := len(sp.baselineInFlight)
+	sp.baselineMu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("baselineInFlight leaked %d entries after concurrent stress", remaining)
+	}
+}
+
+func TestGroundingSlowReadDoesNotBlankDeliveryBaseline(t *testing.T) {
+	resetClaimedForTest(t)
+	resetCodexRolloutCache()
+	setupTCCGuardTest(t)
+
+	sp, _, _ := newPendingTestEnv(t)
+	now := time.Now().UTC()
+	const (
+		pane          = "w0:p0"
+		groundingSess = "01950000-0000-7000-8000-000000000111"
+		deliverySess  = "01950000-0000-7000-8000-000000000123"
+	)
+	codexRoot := filepath.Join(sp.s.home, ".codex")
+	dayDir := filepath.Join(codexRoot, "sessions", now.Format("2006"), now.Format("01"), now.Format("02"))
+	if err := os.MkdirAll(dayDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CODEX_HOME", codexRoot)
+
+	rolloutPath := filepath.Join(dayDir, "rollout-"+now.Format("2006-01-02")+"T12-00-00-"+deliverySess+".jsonl")
+	rolloutBody := `{"timestamp":"2026-12-15T12:00:00Z","type":"session_meta","payload":{"id":"` + deliverySess + `","cwd":"` + sp.routerDir() + `","timestamp":"2026-12-15T12:00:00Z"}}` + "\n" +
+		`{"timestamp":"2026-12-15T12:00:01Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"#t1 first request"}]}}` + "\n" +
+		`{"timestamp":"2026-12-15T12:00:02Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"#t2 second request"}]}}` + "\n"
+	if err := os.WriteFile(rolloutPath, []byte(rolloutBody), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Warm the rollout path cache for deliverySess so delivery reads the file directly
+	// while the uncached groundingSess scan blocks inside tccPermGuard.ReadDir on the same pane.
+	if gotPath, gotFmt := sp.s.findTranscriptByExplicitID("codex", deliverySess); gotPath != rolloutPath || gotFmt != "codex" {
+		t.Fatalf("warm findTranscriptByExplicitID = (%q, %q), want (%q, codex)", gotPath, gotFmt, rolloutPath)
+	}
+
+	sp.mu.Lock()
+	sp.st.Settings.RouterKind = "codex"
+	sp.routerAskedAt = now
+	sp.routerTurnPane = pane
+	sp.routerTurnSession = groundingSess
+	sp.routerTurnPreUserCnt = 1
+	sp.routerTurnTriggers = []string{"t2"}
+	sp.mu.Unlock()
+
+	sessionsDir := filepath.Clean(filepath.Join(codexRoot, "sessions"))
+	var dirCalls atomic.Int32
+	slowEntered := make(chan struct{})
+	releaseSlow := make(chan struct{})
+	var slowWG sync.WaitGroup
+	t.Cleanup(func() {
+		select {
+		case <-releaseSlow:
+		default:
+			close(releaseSlow)
+		}
+		slowWG.Wait()
+	})
+
+	tccPermGuard.mu.Lock()
+	tccPermGuard.readDirFn = func(p string) ([]os.DirEntry, error) {
+		if filepath.Clean(p) == sessionsDir {
+			if dirCalls.Add(1) == 1 {
+				slowWG.Add(1)
+				defer slowWG.Done()
+				close(slowEntered)
+				<-releaseSlow
+			}
+		}
+		return os.ReadDir(p)
+	}
+	tccPermGuard.mu.Unlock()
+
+	// Grounding scan times out on a slow disk read, leaving its background goroutine in flight.
+	shortCtx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	if got := sp.scanRouterTurnGrounding(shortCtx); got != nil {
+		t.Fatalf("timed-out grounding scan = %+v, want nil", got)
+	}
+	select {
+	case <-slowEntered:
+	case <-time.After(time.Second):
+		t.Fatal("expected slow grounding scan to enter readDir hook")
+	}
+
+	// Second grounding scan deduplicates immediately without launching another disk read.
+	if got := sp.scanRouterTurnGrounding(context.Background()); got != nil {
+		t.Fatalf("duplicate grounding scan while wedged = %+v, want nil", got)
+	}
+	if calls := dirCalls.Load(); calls != 1 {
+		t.Fatalf("duplicate grounding scan triggered extra readDir calls: got %d, want 1", calls)
+	}
+
+	// Delivery baseline read uses its own slot ("router:<pane>") and still captures the real pre-delivery baseline.
+	snap := sp.readRouterTranscriptSnapBounded(context.Background(), sp.s, "codex", deliverySess, pane, sp.routerDir())
+	if !snap.hasTranscript || snap.userCount != 2 {
+		t.Fatalf("delivery baseline degraded while grounding read was slow: got %+v, want hasTranscript=true userCount=2", snap)
+	}
+
+	close(releaseSlow)
+	slowWG.Wait()
+
+	// Wait briefly for the released grounding goroutine's finishBaselineRead cleanup.
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		sp.baselineMu.Lock()
+		n := len(sp.baselineInFlight)
+		sp.baselineMu.Unlock()
+		if n == 0 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	sp.baselineMu.Lock()
+	remaining := len(sp.baselineInFlight)
+	sp.baselineMu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("baselineInFlight still holds %d entries after slow read finished", remaining)
 	}
 }
