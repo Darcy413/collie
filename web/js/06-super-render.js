@@ -206,6 +206,7 @@
     let knownThreadInfo = curThreadInfo;
     if (!isEmptyChat) {
       const unreadNow = computeUnreadInfo(liveChatEntries(), readCursorId);
+      const dockFirstId = shouldDockUnread(unreadNow) ? unreadNow.firstUnreadId : "";
       const curN = entryIdNum(readCursorId), markN = entryIdNum(sessionUnreadMarkerId);
       const markerStale = !sessionUnreadMarkerId || (curN > 0 && markN <= curN);
       const visibleAtBottom = !!(atBottom && !isMainOverlayBlocked() && !isWindowUnfocused()
@@ -221,13 +222,13 @@
         activeTurnQuietUnreadId = "";
       }
       if (shouldApplyUnreadAnchor) {
-        sessionUnreadMarkerId = resolveInitialUnreadMarker(unreadNow.firstUnreadId, liveChatEntries());
+        sessionUnreadMarkerId = resolveInitialUnreadMarker(dockFirstId, liveChatEntries());
       } else if (!sessionUnreadMarkerId && preservedUpdateUnreadMarkerId && liveChatEntries().some((e) => e?.id === preservedUpdateUnreadMarkerId)) {
-        sessionUnreadMarkerId = resolveInitialUnreadMarker(unreadNow.firstUnreadId, liveChatEntries());
-      } else if (unreadNow.firstUnreadId && markN > 0 && entryIdNum(unreadNow.firstUnreadId) < markN) {
-        sessionUnreadMarkerId = unreadNow.firstUnreadId;
-      } else if (markerStale && (!atBottom || isMainOverlayBlocked() || isWindowUnfocused() || updateReloadPassiveReadPaused || (!isUserRecentlyActive() && !quietActiveTurn) || !!skippedUnreadReturn) && unreadNow.firstUnreadId) {
-        sessionUnreadMarkerId = unreadNow.firstUnreadId;
+        sessionUnreadMarkerId = resolveInitialUnreadMarker(dockFirstId, liveChatEntries());
+      } else if (dockFirstId && markN > 0 && entryIdNum(dockFirstId) < markN) {
+        sessionUnreadMarkerId = dockFirstId;
+      } else if (markerStale && (!atBottom || isMainOverlayBlocked() || isWindowUnfocused() || updateReloadPassiveReadPaused || (!isUserRecentlyActive() && !quietActiveTurn) || !!skippedUnreadReturn) && dockFirstId) {
+        sessionUnreadMarkerId = dockFirstId;
       }
       curThreadInfo = computeReplyThreads(allEntries);
       knownThreadInfo = knownEntries === allEntries ? curThreadInfo : computeReplyThreads(knownEntries);
@@ -248,7 +249,9 @@
       isEmptyChat ? "E" : "L",
       entriesFingerprint(allEntries),
       msgCtx.sig,
-      sessionUnreadMarkerId || "",
+      sessionUnreadMarkerId
+        ? `${sessionUnreadMarkerId}:${countEntriesFromMarker(allEntries, sessionUnreadMarkerId)}:${computeUnreadInfo(liveChatEntries(), readCursorId).count === 0 ? 1 : 0}`
+        : "",
       olderShowRow ? 1 : 0,
       anchorWin ? 1 : 0,
       newerShowRow ? 1 : 0,
@@ -304,7 +307,39 @@
     return map;
   }
 
-  function renderSuperInPlaceReceipts(e, eKey, inPlaceByTarget, threadInfo, knownThreadInfo = threadInfo) {
+  function indexInPlaceCollieReplies(allEntries, ...extraLists) {
+    const map = new Map();
+    const seen = new Set();
+    const scan = (list) => {
+      if (!Array.isArray(list)) return;
+      for (let i = 0; i < list.length; i++) {
+        const c = list[i];
+        if (!c || c.role !== "collie" || !c.id || isHiddenSuperEntry(c)) continue;
+        if (c.tone === "quota-switch") continue;
+        const targetId = typeof c.re?.entry === "string" ? c.re.entry.trim() : "";
+        if (!targetId) continue;
+        if (seen.has(c.id)) continue;
+        seen.add(c.id);
+        const cNum = entryIdNum(c.id);
+        const prev = map.get(targetId);
+        if (!prev || (cNum > 0 && cNum >= prev.num)) {
+          const summary = inPlaceReplySummaryText(c);
+          if (!summary) continue;
+          map.set(targetId, {
+            id: c.id,
+            num: cNum,
+            summary,
+            at: c.at || "",
+          });
+        }
+      }
+    };
+    scan(allEntries);
+    for (let i = 0; i < extraLists.length; i++) scan(extraLists[i]);
+    return map;
+  }
+
+  function renderSuperInPlaceReceipts(e, eKey, inPlaceByTarget, threadInfo, knownThreadInfo = threadInfo, inPlaceCollieReplies = null) {
     const list = e?.id ? inPlaceByTarget.get(e.id) : null;
     if (!list || !list.length) return "";
     let shown = list;
@@ -323,7 +358,8 @@
     }
     if (!shown.length) return "";
     const lbl = tx("collie.receiptInPlace", "已回复：");
-    return `<div class="inplace-receipts">${shown.map((r) => {
+    const groupAria = tx("collie.inPlaceThreadletAria", "就地留评微回执");
+    return `<div class="inplace-receipts" role="group" aria-label="${esc(groupAria)}">${shown.map((r) => {
       const rk = entryKey(r);
       const replyRoot = (rk && (knownThreadInfo?.allMsgToRoot?.get(rk) || threadInfo.allMsgToRoot.get(rk)))
         || knownThreadInfo?.allMsgToRoot?.get(eKey)
@@ -344,11 +380,17 @@
         : "";
       const btnHtml = `<button type="button" class="inplace-receipt${r.pending ? " is-sending" : ""}${rProcCls}"${rStateAttr} data-open-thread="${esc(replyRoot)}" data-focus-msg="${esc(rk)}" title="${esc(full)}">${ICON_RECEIPT_PAW}<span class="ir-lbl">${esc(lbl)}</span><span class="ir-val">${esc(sum)}</span>${atStr ? `<span class="ir-time">· ${esc(atStr)}</span>` : ""}<span class="ir-chev" aria-hidden="true">${ICON_RE_CHEV}</span></button>`;
       const rxList = normalizeEntryReactions(r);
-      if (rxList.length > 0) {
-        const rxHtml = renderReceiptReactionSlotHtml(r.id || rk, rxList, { silentAck: !!r.silent_ack, busy: msgActionInFlight.has("ask:" + (r.id || "")) });
-        return `<div class="inplace-receipt-row has-reaction" data-focus-msg="${esc(rk)}">${btnHtml}${rxHtml}</div>`;
+      const mineRowHtml = rxList.length > 0
+        ? `<div class="inplace-receipt-row has-reaction" data-focus-msg="${esc(rk)}">${btnHtml}${renderReceiptReactionSlotHtml(r.id || rk, rxList, { silentAck: !!r.silent_ack, busy: msgActionInFlight.has("ask:" + (r.id || "")) })}</div>`
+        : btnHtml;
+      const colReply = r.id ? (inPlaceCollieReplies?.get?.(r.id) || null) : null;
+      let replyRowHtml = "";
+      if (colReply && colReply.id && colReply.summary) {
+        const repAtStr = colReply.at ? hhmm(colReply.at) : "";
+        const repTip = tx("collie.inPlaceReplyTitle", "查看 Collie 的回复：{snip}", { snip: colReply.summary });
+        replyRowHtml = `<a class="inplace-reply" href="#${esc(colReply.id)}" data-goto="${esc(colReply.id)}" data-reply-for="${esc(rk)}" title="${esc(repTip)}" aria-label="${esc(repTip)}">${ICON_INPLACE_REPLY}<span class="ir-reply-who">Collie</span><span class="ir-reply-sum">${esc(colReply.summary)}</span>${repAtStr ? `<span class="ir-reply-time">· ${esc(repAtStr)}</span>` : ""}<span class="ir-reply-chev" aria-hidden="true">${ICON_RE_CHEV}</span></a>`;
       }
-      return btnHtml;
+      return `<div class="inplace-threadlet${replyRowHtml ? " has-reply" : ""}" data-focus-msg="${esc(rk)}">${mineRowHtml}${replyRowHtml}</div>`;
     }).join("")}</div>`;
   }
 
@@ -642,7 +684,7 @@
   function buildSuperUserItem(e, eKey, at, eRoot, qi, st) {
     const qSig = qi ? qi.sig : "";
     const srcSig = `${e.source_label || ""}\x1f${e.source_url || ""}\x1f${e.source_handoff ? 1 : 0}`;
-    const inPlaceHtml = renderSuperInPlaceReceipts(e, eKey, st.inPlaceByTarget, st.threadInfo, st.knownThreadInfo);
+    const inPlaceHtml = renderSuperInPlaceReceipts(e, eKey, st.inPlaceByTarget, st.threadInfo, st.knownThreadInfo, st.inPlaceCollieReplies);
     const vidVerSig = VIDEO_EXT.test(e.text || "") ? `|vf:${failedMediaVideosVer}` : "";
     const isPinned = !!(e.id && st.pinIds.has(e.id));
     const ms = resolveEntryMicroState(e, st.msgCtx);
@@ -652,8 +694,8 @@
     const isMsgState = !!ms && ms.kind !== "silent_ack" && ms.kind !== "reaction";
     const replyJump = (!ms || ms.kind === "reaction") && e.id && st.crossFloorReplies ? (st.crossFloorReplies.get(e.id) || null) : null;
     const rjSig = replyJumpSig(replyJump);
-    const msgSig = `u:${curLang()}:${srcSig}|${inPlaceHtml}${vidVerSig}|${e.text || ""}`;
-    const sig = `u|${e.id || ""}|${at}|${isPinned ? 1 : 0}|ms:${msSig}|rj:${rjSig}|${eRoot}|${st.curDayStamp}|q:${qSig}|${msgSig}`;
+    const msgSig = `u:${curLang()}:${srcSig}${vidVerSig}|${e.text || ""}`;
+    const sig = `u|${e.id || ""}|${at}|${isPinned ? 1 : 0}|ms:${msSig}|rj:${rjSig}|ip:${inPlaceHtml}|${eRoot}|${st.curDayStamp}|q:${qSig}|${msgSig}`;
     const renderQuote = () => renderSuperQuoteHtml(qi, e, st.entryById, st.threadInfo, st.knownThreadInfo);
     const renderFoot = () => mineActs(e, at, isPinned, eRoot);
     return {
@@ -664,6 +706,7 @@
       quoteSig: qSig,
       hasQuote: !!qi,
       renderQuote,
+      inPlaceHtml,
       canPromoteInPlace: true,
       entryId: e.id || "",
       pinned: isPinned,
@@ -998,7 +1041,7 @@
     const renderOpts = () => (hasDecisionCard ? replyOptsMarkup(e, ei, allEntries, actionPendIds, optsArg) : "");
     const attachedWorkers = resolveAttachedWorkerInfos(attachedSpawnsByCollie?.get(eKey), workerByNameMap);
     const workersSig = attachedWorkers.length ? attachedWorkers.map((w) => w.sig).join("\x1f") : "";
-    const inPlaceHtml = renderSuperInPlaceReceipts(e, eKey, inPlaceByTarget, threadInfo, knownThreadInfo);
+    const inPlaceHtml = renderSuperInPlaceReceipts(e, eKey, inPlaceByTarget, threadInfo, knownThreadInfo, st.inPlaceCollieReplies);
     const artifactsSig = entryArtifactsSig(e);
     const claps = effectiveClaps(e.id, e);
     const downvoted = effectiveDownvoted(e.id, e);
@@ -1268,6 +1311,7 @@
         knownThreadInfo,
         entryById,
         inPlaceByTarget: indexSuperInPlaceReceipts(allEntries, knownEntries, anchorWin?.inPlaceEntries),
+        inPlaceCollieReplies: indexInPlaceCollieReplies(allEntries, knownEntries),
         crossFloorReplies: computeCrossFloorReplyMap(allEntries, knownEntries || allEntries),
         actionPendIds: new Set(pendList.map((p) => p.id)),
         pinIds: new Set(pinList.map((p) => p.id)),
@@ -1304,10 +1348,15 @@
         }
         if (sessionUnreadMarkerId && e.id === sessionUnreadMarkerId) {
           const uId = e.id;
+          const uCnt = countEntriesFromMarker(allEntries, uId);
+          const uRead = computeUnreadInfo(liveChatEntries(), readCursorId).count === 0;
+          const uLbl = uCnt > 0
+            ? tx("collie.unreadSepCount", "以下 {n} 条新动态", { n: uCnt })
+            : tx("collie.unreadSep", "以下为未读消息");
           items.push({
             key: "__unread__",
-            sig: `unread:${curLang()}:${uId}`,
-            render: () => `<div class="unread-sep" id="unread-sep" data-first-unread="${esc(uId)}" role="separator" aria-label="${esc(tx("collie.unreadSep", "以下为未读消息"))}"><span>${esc(tx("collie.unreadSep", "以下为未读消息"))}</span></div>`,
+            sig: `unread:${curLang()}:${uId}:${uCnt}:${uRead ? 1 : 0}`,
+            render: () => `<div class="unread-sep${uRead ? " is-read" : ""}" id="unread-sep" data-first-unread="${esc(uId)}" data-unread-count="${esc(String(uCnt))}" role="separator" aria-label="${esc(uLbl)}"><span class="unread-sep-lbl"><span class="unread-sep-dot" aria-hidden="true"></span><span class="unread-sep-txt">${esc(uLbl)}</span></span></div>`,
           });
           unreadSepBefore = true;
         }
@@ -1541,6 +1590,7 @@
       updateSuperJump(placed.fitsAtBottom ? { dist: 0 } : (dist !== undefined ? { dist } : undefined));
       return;
     }
+    const deferOneUnread = computeUnreadInfo(allEntries, readCursorId).count > 0;
     ScrollController.clearRestore();
     ScrollController.setBottomStick(true);
     beginInitialAnchor("bottom");
@@ -1552,11 +1602,11 @@
       }
       captureViewScroll("collie", null, navCur);
       updateSuperJump();
-      maybeScheduleReadAtBottom();
+      maybeScheduleReadAtBottom(deferOneUnread ? { deferCursor: true } : undefined);
       if (_hasAnyTopicUnread) syncTopicReadFromMainViewport({ allowDwellArm: true });
     })) {
       captureViewScroll("collie", null, navCur);
-      maybeScheduleReadAtBottom();
+      maybeScheduleReadAtBottom(deferOneUnread ? { deferCursor: true } : undefined);
     }
     updateSuperJump({ dist: 0 });
   }

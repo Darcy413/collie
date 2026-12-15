@@ -2761,17 +2761,19 @@
       openThreadDrawer(openTh.dataset.openThread, openTh.dataset.focusMsg || "", openTh.dataset.focusMsg || "");
       return;
     }
-    const a = e.target.closest("a.cite-pill[data-goto], a.re[data-goto], a.re[data-goto-worker], a.mine-reply-jump[data-goto]");
+    const a = e.target.closest("a.cite-pill[data-goto], a.re[data-goto], a.re[data-goto-worker], a.mine-reply-jump[data-goto], a.inplace-reply[data-goto]");
     if (!a) return;
     e.preventDefault();
     const focus = e.detail === 0 && a.matches(":focus-visible");
     if (a.dataset.goto) {
-      const originMsg = a.closest?.("#v-collie .msg[data-id]");
+      const originMsg = a.closest?.("#v-collie .msg[data-id]")
+        || a.closest?.("#v-collie .mine")?.querySelector?.(".msg[data-id]");
       const originId = originMsg?.dataset?.id || "";
       const isCite = !!a.classList?.contains("cite-pill");
+      const isInPlaceReply = !!a.classList?.contains("inplace-reply");
       const opts = {};
       if (focus) opts.focus = true;
-      if (isCite || originId) opts.recordReturn = originId || true;
+      if (isCite || isInPlaceReply || originId) opts.recordReturn = originId || true;
       jumpToEntry(a.dataset.goto, Object.keys(opts).length ? opts : undefined);
     } else if (a.dataset.gotoWorker) {
       jumpToWorkerEvent(a.dataset.gotoWorker, a.dataset.before || "", focus ? { focus: true } : undefined);

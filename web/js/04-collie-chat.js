@@ -137,6 +137,25 @@
     _unreadInfoCache = { key, val };
     return val;
   }
+  function shouldDockUnread(unreadInfo) {
+    return !!(unreadInfo && unreadInfo.count >= UNREAD_DOCK_MIN && unreadInfo.firstUnreadId);
+  }
+  function countEntriesFromMarker(allEntries = liveChatEntries(), markerId = sessionUnreadMarkerId) {
+    const markN = entryIdNum(markerId);
+    if (markN <= 0) return 0;
+    let count = 0;
+    for (const e of allEntries || []) {
+      if (!isSubstantiveUnread(e)) continue;
+      if (entryIdNum(e.id) >= markN) count++;
+    }
+    return count;
+  }
+  function syncUnreadSepReadState() {
+    const sep = $("#unread-sep");
+    if (!sep || !sessionUnreadMarkerId) return;
+    const isRead = computeUnreadInfo(liveChatEntries(), readCursorId).count === 0;
+    sep.classList?.toggle?.("is-read", isRead);
+  }
   function findUnreadRowEl(box, id) {
     if (!box || !id) return null;
     const eid = CSS.escape(id);
@@ -200,6 +219,7 @@
   const tdRootFetchTried = new Set();
   const ICON_TOPIC = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15.5 11a2 2 0 0 1-2 2H7l-3.5 3V6a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2z"/><path d="M15.5 8.5h3a2 2 0 0 1 2 2V20L17 17h-6.5a2 2 0 0 1-2-2v-2"/></svg>`;
   const ICON_RE_CHEV = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>`;
+  const ICON_INPLACE_REPLY = `<svg class="ir-reply-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 3.5v5A2.5 2.5 0 0 0 6 11h6.5"/><path d="M9.75 8.25 12.5 11l-2.75 2.75"/></svg>`;
   const ICON_TD_REPLY = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14L4 9l5-5"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>`;
   const ICON_TD_LOCATE = `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3"/></svg>`;
   const ICON_SHARE = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12v7a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7"/><path d="M16 6l-4-4-4 4"/><path d="M12 2v13"/></svg>`;

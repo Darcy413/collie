@@ -769,15 +769,16 @@ function makeEntry(id, role, text, extra = {}) {
   {
     const entries = [
       makeEntry("e100", "user", "topic root question", { topic: "Topic A" }),
-      makeEntry("e101", "collie", "topic reply unread", { reply_to: "e100", topic: "Topic A" }),
+      makeEntry("e101", "collie", "topic reply unread 1", { reply_to: "e100", topic: "Topic A" }),
+      makeEntry("e102", "collie", "topic reply unread 2", { reply_to: "e100", topic: "Topic A" }),
     ];
     const env = createEnv({
       focused: false,
       localStorage: {
         "collie.chatReadEntryId": JSON.stringify("e100"),
       },
-      superResponse: { router: { status: "idle" }, entries, last_read_entry_id: "e100", workers: [], pending: [], topics: [{ root_id: "e100", latest_id: "e101", latest_role: "collie", latest_at: entries[1].at,
-        topic: "Topic A", total_count: 2, entry_ids: ["e100", "e101"], unread: true }], queued: 0 },
+      superResponse: { router: { status: "idle" }, entries, last_read_entry_id: "e100", workers: [], pending: [], topics: [{ root_id: "e100", latest_id: "e102", latest_role: "collie", latest_at: entries[2].at,
+        topic: "Topic A", total_count: 3, entry_ids: ["e100", "e101", "e102"], unread: true }], queued: 0 },
     });
     const bootP = env.T.boot();
     await env.flushMicrotasks(20);
@@ -849,7 +850,7 @@ function makeEntry(id, role, text, extra = {}) {
     assert.equal(env.T.getState().pendingReadDeferCursor, false, "refocus alone still waits for real interaction");
     env.dispatchDoc("pointerdown");
     await env.advanceTimers(500);
-    assert.equal(env.T.getState().readCursorId, "e101", "main readCursorId should advance 450ms after interaction");
+    assert.equal(env.T.getState().readCursorId, "e102", "main readCursorId should advance 450ms after interaction");
     assert.equal(env.chatReadCalls().length, 1, "POST /api/chat/read should fire 450ms after interaction");
     assert.equal(env.T.isTopicUnread("e100").cursor, false, "topic unread clears in lockstep with authoritative read watermark");
   }
@@ -858,7 +859,8 @@ function makeEntry(id, role, text, extra = {}) {
   {
     const entries = [
       makeEntry("e100", "user", "hi"),
-      makeEntry("e101", "collie", "unread msg"),
+      makeEntry("e101", "collie", "unread msg 1"),
+      makeEntry("e102", "collie", "unread msg 2"),
     ];
     const env = createEnv({
       focused: true,

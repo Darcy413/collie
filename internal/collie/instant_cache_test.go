@@ -856,6 +856,7 @@ function makeEntries(from, to) {
     await new Promise((r) => setTimeout(r, 20));
     const liveEntries = makeEntries(80, 147);
     liveEntries.find((e) => e.id === "e144").claps = 5;
+    liveEntries.find((e) => e.id === "e147").role = "collie";
     superDef.resolve(mkRes(200, {
       router: { alive: true, status: "idle", kind: "claude", model: "sonnet" },
       entries: liveEntries,

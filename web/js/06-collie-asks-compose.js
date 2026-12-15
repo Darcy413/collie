@@ -1229,7 +1229,7 @@
         sessionUnreadMarkerId = "";
         preservedUpdateUnreadMarkerId = "";
         skippedUnreadReturn = null;
-      } else if (!sessionUnreadMarkerId && unreadBefore.firstUnreadId) {
+      } else if (!sessionUnreadMarkerId && shouldDockUnread(unreadBefore)) {
         sessionUnreadMarkerId = unreadBefore.firstUnreadId;
       }
     } else if (keepRestore) {

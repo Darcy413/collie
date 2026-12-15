@@ -945,7 +945,7 @@
       collieUserGestureSinceHydrate = false;
     } else if (fromResume && view === "collie") {
       const unreadNow = computeUnreadInfo(chatEntries(), readCursorId);
-      if (unreadNow.count > 0 && wasAtBottom) {
+      if (shouldDockUnread(unreadNow) && wasAtBottom) {
         renderSide();
         renderRouterPendingBars();
         reanchorCollieUnread(false, true);
@@ -2544,6 +2544,7 @@
   const UNREAD_SCROLL_BOTTOM_PAD = 2;
   const CHAT_READ_KEY = "chatReadEntryId";
   const UNREAD_TOP_PAD = 14;
+  const UNREAD_DOCK_MIN = 2;
   const CHAT_READ_DEBOUNCE_MS = 450;
   const USER_ACTIVE_WINDOW_MS = 45000;
   let readCursorId = "";
@@ -2716,6 +2717,7 @@
       readCursorId = id;
       store.set(CHAT_READ_KEY, id);
       pruneSessionReadEntryIds(n);
+      if (typeof syncUnreadSepReadState === "function") syncUnreadSepReadState();
       if (!skipThreadsRender && thPopList) renderCollieThreadsMenu();
     }
   }

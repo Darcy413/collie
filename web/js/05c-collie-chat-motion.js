@@ -759,6 +759,24 @@
         if (it.key === "__needs__") {
           noteLayoutMutate();
           promoted = patchNeedsBoxInPlace(el, it);
+        } else if (it.key === "__unread__" && el.id === "unread-sep") {
+          const fresh = parseSuperNode(it.render());
+          if (fresh) {
+            const keepPulse = !!el.classList?.contains?.("is-pulse");
+            el.className = fresh.className + (keepPulse ? " is-pulse" : "");
+            el.setAttribute("aria-label", fresh.getAttribute("aria-label") || "");
+            if (fresh.dataset?.firstUnread && el.dataset) el.dataset.firstUnread = fresh.dataset.firstUnread;
+            if (fresh.dataset?.unreadCount !== undefined && el.dataset) el.dataset.unreadCount = fresh.dataset.unreadCount;
+            const oldTxt = el.querySelector?.(".unread-sep-txt");
+            const newTxt = fresh.querySelector?.(".unread-sep-txt");
+            if (oldTxt && newTxt) {
+              if (oldTxt.textContent !== newTxt.textContent) oldTxt.textContent = newTxt.textContent;
+            } else {
+              el.innerHTML = fresh.innerHTML;
+            }
+            el._collieSig = it.sig;
+            promoted = { layoutChanged: false };
+          }
         } else if (it.canPromoteInPlace && el._collieMsgSig && el._collieMsgSig === it.msgSig) {
           promoted = promoteUserNodeInPlace(el, it, noteLayoutMutate);
         } else if (it.canPromoteCollieInPlace && el._collieMsgSig && el._collieMsgSig === it.msgSig) {

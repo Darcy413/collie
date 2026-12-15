@@ -160,28 +160,28 @@ const cacheSrc = fs.readFileSync(path.join(process.cwd(), "cache.js"), "utf8");
     "active settled decision receipt must use borderless neutral light gray capsule (no green wash)",
   );
   assert.ok(
-    cssSrc.includes("@media (pointer: coarse) {\n  .reply-receipt > summary,\n  .reply-receipt:not(.is-dismissed):not(.is-superseded) > summary,\n  .inplace-receipt {\n    min-block-size: 32px;\n    padding-block: 5px;\n  }"),
-    "coarse pointer receipt rule must match active .reply-receipt:not(.is-dismissed):not(.is-superseded) > summary specificity so picked and replied capsules share 32px height on touch",
-  );
-  const irActIdx = cssSrc.indexOf(".inplace-receipts > .inplace-receipt {");
-  assert.ok(irActIdx >= 0, "CSS must style .inplace-receipts > .inplace-receipt");
-  const irActBlk = cssSrc.slice(irActIdx, cssSrc.indexOf("}", irActIdx) + 1);
-  assert.ok(
-    irActBlk.includes("background: color-mix(in oklab, var(--fg) var(--ir-wash), transparent);") && !irActBlk.includes("var(--ok)"),
-    "inplace-receipt must use neutral light gray capsule (no green wash)",
+    cssSrc.includes("@media (pointer: coarse) {\n  .reply-receipt > summary,\n  .reply-receipt:not(.is-dismissed):not(.is-superseded) > summary,\n  .inplace-receipt,\n  .inplace-reply {\n    min-block-size: 32px;\n    padding-block: 5px;\n  }"),
+    "coarse pointer receipt rule must match active .reply-receipt:not(.is-dismissed):not(.is-superseded) > summary specificity and include .inplace-reply for 32px touch target",
   );
   const irWrapIdx = cssSrc.indexOf(".inplace-receipts {");
   assert.ok(irWrapIdx >= 0, "CSS must define .inplace-receipts");
   const irWrapBlk = cssSrc.slice(irWrapIdx, cssSrc.indexOf("}", irWrapIdx) + 1);
-  assert.ok(irWrapBlk.includes("min-width: 0;"), ".inplace-receipts must declare min-width: 0 for Safari flex truncation");
+  assert.ok(irWrapBlk.includes("min-width: 0;") && irWrapBlk.includes("position: relative;"), ".inplace-receipts must declare position: relative and min-width: 0 for 1px hairline and Safari flex truncation");
+  const irLineIdx = cssSrc.indexOf(".inplace-receipts::before {");
+  assert.ok(irLineIdx >= 0, "CSS must draw 1px vertical hairline on .inplace-receipts::before");
+  const irLineBlk = cssSrc.slice(irLineIdx, cssSrc.indexOf("}", irLineIdx) + 1);
+  assert.ok(irLineBlk.includes("width: 1px;") && irLineBlk.includes("background: var(--line-2);"), ".inplace-receipts::before must render restrained 1px vertical hairline");
   const irBaseIdx = cssSrc.indexOf(".inplace-receipt {");
   assert.ok(irBaseIdx >= 0, "CSS must define .inplace-receipt");
   const irBaseBlk = cssSrc.slice(irBaseIdx, cssSrc.indexOf("}", irBaseIdx) + 1);
   assert.ok(
     irBaseBlk.includes("flex-wrap: nowrap;")
+      && irBaseBlk.includes("border: 0;")
+      && irBaseBlk.includes("box-shadow: none;")
+      && irBaseBlk.includes("background: transparent;")
       && irBaseBlk.includes("-webkit-appearance: none;")
       && irBaseBlk.includes("touch-action: manipulation;"),
-    ".inplace-receipt must enforce single-line nowrap and crisp Safari button styling",
+    ".inplace-receipt must enforce borderless shadowless single-line nowrap and crisp Safari button styling",
   );
   const rrLblIdx = cssSrc.indexOf(".reply-receipt .rr-lbl {");
   assert.ok(rrLblIdx >= 0, "CSS must define .reply-receipt .rr-lbl");
@@ -217,7 +217,7 @@ const cacheSrc = fs.readFileSync(path.join(process.cwd(), "cache.js"), "utf8");
   assert.ok(irTimeIdx >= 0, "CSS must define .inplace-receipt .ir-time");
   const irTimeBlk = cssSrc.slice(irTimeIdx, cssSrc.indexOf("}", irTimeIdx) + 1);
   assert.ok(irTimeBlk.includes("flex: none;") && irTimeBlk.includes("white-space: nowrap;"), "inplace receipt time must never shrink or wrap");
-  const irChevIdx = cssSrc.indexOf(".inplace-receipt .ir-chev {");
+  const irChevIdx = cssSrc.indexOf(".inplace-receipt .ir-chev,");
   assert.ok(irChevIdx >= 0, "CSS must define .inplace-receipt .ir-chev");
   const irChevBlk = cssSrc.slice(irChevIdx, cssSrc.indexOf("}", irChevIdx) + 1);
   assert.ok(
@@ -227,7 +227,7 @@ const cacheSrc = fs.readFileSync(path.join(process.cwd(), "cache.js"), "utf8");
       && irChevBlk.includes("pointer-events: none;"),
     "inplace receipt trailing chevron must be non-shrinking 11px decorative indicator",
   );
-  const irChevSvgIdx = cssSrc.indexOf(".inplace-receipt .ir-chev svg {");
+  const irChevSvgIdx = cssSrc.indexOf(".inplace-receipt .ir-chev svg,");
   assert.ok(irChevSvgIdx >= 0, "CSS must define .inplace-receipt .ir-chev svg");
   const irChevSvgBlk = cssSrc.slice(irChevSvgIdx, cssSrc.indexOf("}", irChevSvgIdx) + 1);
   assert.ok(
@@ -236,23 +236,37 @@ const cacheSrc = fs.readFileSync(path.join(process.cwd(), "cache.js"), "utf8");
       && irChevSvgBlk.includes("stroke-width: 1.9;"),
     "inplace receipt chevron SVG must match topic-bar thin-stroke arrow style",
   );
+  const irReplyIdx = cssSrc.indexOf("\n.inplace-reply {");
+  assert.ok(irReplyIdx >= 0, "CSS must define .inplace-reply for Collie threadlet summary row");
+  const irReplyBlk = cssSrc.slice(irReplyIdx, cssSrc.indexOf("}", irReplyIdx) + 1);
+  assert.ok(
+    irReplyBlk.includes("border: 0;") && irReplyBlk.includes("box-shadow: none;") && irReplyBlk.includes("background: transparent;") && irReplyBlk.includes("flex-wrap: nowrap;"),
+    ".inplace-reply must be borderless, shadowless, transparent-at-rest single-line flex row",
+  );
+  const irReplySumIdx = cssSrc.indexOf(".inplace-reply .ir-reply-sum {");
+  assert.ok(irReplySumIdx >= 0, "CSS must define .inplace-reply .ir-reply-sum");
+  const irReplySumBlk = cssSrc.slice(irReplySumIdx, cssSrc.indexOf("}", irReplySumIdx) + 1);
+  assert.ok(
+    irReplySumBlk.includes("min-width: 0;") && irReplySumBlk.includes("text-overflow: ellipsis;") && irReplySumBlk.includes("white-space: nowrap;"),
+    ".inplace-reply .ir-reply-sum must truncate single-line cleanly with ellipsis",
+  );
   assert.ok(
     cssSrc.includes(".inplace-receipt > .ir-lbl:lang(zh) + .ir-val {\n  margin-inline-start: -4px;\n}"),
     "Chinese inplace receipt must tighten full-width colon gap by 4px via :lang(zh)",
   );
   assert.ok(
-    cssSrc.includes(".inplace-receipt:hover .ir-chev,\n.inplace-receipt:focus-visible .ir-chev {")
-      && cssSrc.includes(".inplace-receipt:active .ir-chev {")
-      && cssSrc.includes(".inplace-receipt:hover .ir-chev { transform: translateX(1.5px); }"),
-    "inplace receipt chevron must have restrained hover/focus/active feedback",
+    cssSrc.includes(".inplace-receipt:hover .ir-chev,\n.inplace-receipt:focus-visible .ir-chev,\n.inplace-reply:hover .ir-reply-chev,\n.inplace-reply:focus-visible .ir-reply-chev {")
+      && cssSrc.includes(".inplace-receipt:active .ir-chev,\n.inplace-reply:active .ir-reply-chev {")
+      && cssSrc.includes(".inplace-receipt:hover .ir-chev,\n    .inplace-reply:hover .ir-reply-chev { transform: translateX(1.5px); }"),
+    "inplace receipt and reply chevrons must have restrained hover/focus/active feedback",
   );
   assert.ok(
-    cssSrc.includes("@media (max-width: 760px) {\n  .inplace-receipt {\n    gap: 5px;\n    padding-inline: 9px 8px;\n  }"),
-    "narrow <=760px viewport must gently tighten inplace receipt gap & inline padding",
+    cssSrc.includes("@media (max-width: 760px) {\n  .inplace-receipts {\n    padding-inline-start: 11px;\n  }\n  .inplace-receipt,\n  .inplace-reply {\n    gap: 5px;\n    padding-inline: 5px 6px;\n  }"),
+    "narrow <=760px viewport must gently tighten inplace threadlet padding and gap",
   );
   assert.ok(
-    cssSrc.includes(".inplace-receipt .ir-chev { color: CanvasText; opacity: 1; }"),
-    "forced-colors mode must keep inplace receipt chevron crisp in CanvasText",
+    cssSrc.includes(".inplace-receipt .ir-chev,\n  .inplace-reply .ir-reply-chev { color: CanvasText; opacity: 1; }"),
+    "forced-colors mode must keep inplace chevrons crisp in CanvasText",
   );
   for (const icoSel of [".reply-receipt .rr-ico {", ".inplace-receipt .rr-ico {"]) {
     const icoIdx = cssSrc.indexOf(icoSel);

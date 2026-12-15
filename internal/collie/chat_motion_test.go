@@ -335,7 +335,7 @@ class DomNode {
       const custom = mockRectOverride(this);
       if (custom) return custom;
     }
-    if (this.dataset?.id === "e306" || this.id === "unread-sep") {
+    if (this.dataset?.id === "e306" || this.id === "unread-sep" || (this.classList?.contains?.("say") && this.querySelector?.('.msg[data-id="e306"]'))) {
       return { top: 2000 - scroller.scrollTop, bottom: 2040 - scroller.scrollTop, left: 0, right: 800, width: 800, height: 40 };
     }
     return { top: 0, bottom: 40, left: 0, right: 800, width: 800, height: 40 };

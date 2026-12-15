@@ -785,14 +785,24 @@ const mkEntry = (n, role, text, extra = {}) => ({
   assert.equal(scroller.scrollTop, scroller.scrollHeight, "reloading after read must stick to bottom");
   assert.equal(getEl("#super-jump").hidden, true, "reloading after read keeps jump button hidden");
 
-  // 6) Few unread (fits at bottom): anti-annoyance boundary keeps bottom + subtle divider + debounced read.
+  // 6a) Single unread (0–1 threshold): silent zero-presence bottom stick without #unread-sep.
   fetchCalls.length = 0;
   serverLastRead = "e11";
   curRowHeight = 90;
   T.resetReadState("", "");
   T.setSup({ router: { status: "idle" }, entries: manyEntries, workers: [], pending: [], pinned: [], last_read_entry_id: "e11" });
   T.renderSuper({ force: true, unreadAnchor: true });
-  assert.ok(threadBox.innerHTML.includes('id="unread-sep" data-first-unread="e12"'), "short unread still renders subtle divider");
+  assert.ok(!threadBox.innerHTML.includes('id="unread-sep"'), "single unread stays silent without #unread-sep");
+  assert.equal(scroller.scrollTop, scroller.scrollHeight, "single unread sticks directly to bottom");
+
+  // 6b) Few unread (>= 2, fits at bottom): anti-annoyance boundary keeps bottom + subtle divider + debounced read.
+  fetchCalls.length = 0;
+  serverLastRead = "e10";
+  curRowHeight = 90;
+  T.resetReadState("", "");
+  T.setSup({ router: { status: "idle" }, entries: manyEntries, workers: [], pending: [], pinned: [], last_read_entry_id: "e10" });
+  T.renderSuper({ force: true, unreadAnchor: true });
+  assert.ok(threadBox.innerHTML.includes('id="unread-sep" data-first-unread="e11"'), "short >=2 unread still renders subtle divider");
   assert.equal(scroller.scrollTop, scroller.scrollHeight, "short unread visible at bottom must NOT pull viewport upward");
   await wait(520);
   assert.equal(serverLastRead, "e12", "short unread visible at bottom must advance read cursor after debounce");

@@ -1322,7 +1322,7 @@ function createEnv() {
 
   // 6c) Collapsed quoted reply ("已回复：这个》") renders .inplace-receipt-row.has-reaction with sibling .is-receipt-react (ZERO nested button inside button.inplace-receipt!)
   const c1Msg = box.querySelector('.msg.assistant[data-id="c1"]');
-  const c1Row = c1Msg?.querySelector(".inplace-receipts > .inplace-receipt-row.has-reaction");
+  const c1Row = c1Msg?.querySelector(".inplace-receipts .inplace-receipt-row.has-reaction");
   const c1Btn = c1Row?.querySelector("button.inplace-receipt[data-focus-msg='u_c1']");
   const c1Slot = c1Row?.querySelector(".silent-ack-slot.is-receipt-react.has-reaction");
   assert.ok(c1Row && c1Btn && c1Slot, "reacted in-place quoted reply wraps button + sibling .is-receipt-react slot");
@@ -1332,7 +1332,7 @@ function createEnv() {
 
   // 6d) Collapsed quoted reply under user message (.mine) also renders .inplace-receipt-row.has-reaction
   const u1Mine = box.querySelector('.msg.user[data-id="u1"]')?.closest(".mine");
-  const u1Row = u1Mine?.querySelector(".inplace-receipts > .inplace-receipt-row.has-reaction");
+  const u1Row = u1Mine?.querySelector(".inplace-receipts .inplace-receipt-row.has-reaction");
   const u1Slot = u1Row?.querySelector(".silent-ack-slot.is-receipt-react.has-reaction");
   assert.ok(u1Row && u1Slot, "user-anchored in-place receipt renders trailing reaction");
   assert.equal(u1Slot.getAttribute("data-reaction"), "ack");
@@ -1374,7 +1374,7 @@ function createEnv() {
   assert.equal(box.querySelector('.msg.assistant[data-id="d1"] .reply-receipt-wrap'), null, "cleared decision reaction unwraps back to bare details.reply-receipt");
   assert.equal(box.querySelector('.msg.assistant[data-id="d1"] details.reply-receipt')?.open, true, "unwrapping preserves details.open");
   assert.equal(box.querySelector('.msg.assistant[data-id="c1"] .inplace-receipt-row'), null, "cleared in-place reaction unwraps back to bare button.inplace-receipt");
-  assert.ok(box.querySelector('.msg.assistant[data-id="c1"] .inplace-receipts > button.inplace-receipt[data-focus-msg="u_c1"]'), "bare button.inplace-receipt remains intact");
+  assert.ok(box.querySelector('.msg.assistant[data-id="c1"] .inplace-receipts .inplace-threadlet > button.inplace-receipt[data-focus-msg="u_c1"]'), "bare button.inplace-receipt remains intact");
 }
 
 // Case 7: Inline-left/right narrow-screen alignment (375px clamp, left receipt flip) and outside pointerdown dismissal.

@@ -944,10 +944,11 @@ async function runSuite(label, appSrc) {
     await env.advanceTime(60000);
     assert.equal(T.isUserRecentlyActive(), false, label + " [3]: user activity window expired after 60s");
 
-    // Reply arrives as turn completes (router transitions to idle/replied).
+    // Reply arrives as turn completes (router transitions to idle/replied), even with >=2 messages (above unread dock threshold).
     const withReply = [
       ...base,
       { id: "e101", role: "collie", text: "任务跑完了，全部指标正常。", at: new Date(env.now()).toISOString() },
+      { id: "e102", role: "collie", text: "详细报告已归档到结果目录。", at: new Date(env.now() + 100).toISOString() },
     ];
     T.setSup({
       router: { status: "idle", alive: true, replied: true },
@@ -979,7 +980,7 @@ async function runSuite(label, appSrc) {
     await env.advanceTime(10000);
     const withUnsolicited = [
       ...withReply,
-      { id: "e102", role: "collie", text: "定时巡检提醒：磁盘水位 82%。", at: new Date(env.now()).toISOString() },
+      { id: "e103", role: "collie", text: "定时巡检提醒：磁盘水位 82%。", at: new Date(env.now()).toISOString() },
     ];
     T.setSup({
       router: { status: "idle", alive: true, context: 38 },
@@ -992,13 +993,13 @@ async function runSuite(label, appSrc) {
     assert.ok(env.document.querySelector("#unread-sep"),
       label + " [3c]: unsolicited arrival while truly AFK must still insert #unread-sep");
 
-    // Contrast: if window loses focus while waiting for active chat turn reply, #unread-sep MUST still appear.
-    T.setReadCursor("e102");
+    // Contrast: if window loses focus while waiting for active chat turn reply (>=2 unread), #unread-sep MUST still appear.
+    T.setReadCursor("e103");
     T.noteUserActive();
     T.setSup({
       router: { status: "working", alive: true, turn_kind: "chat", replied: false },
       entries: withUnsolicited,
-      last_read_entry_id: "e102",
+      last_read_entry_id: "e103",
       workers: [], pending: [], topics: [],
     });
     T.renderSuper({ force: true });
@@ -1006,18 +1007,19 @@ async function runSuite(label, appSrc) {
     env.setFocused(false);
     const withUnfocusedReply = [
       ...withUnsolicited,
-      { id: "e103", role: "collie", text: "失焦时到达的回复。", at: new Date(env.now()).toISOString() },
+      { id: "e104", role: "collie", text: "失焦时到达的回复（一）。", at: new Date(env.now()).toISOString() },
+      { id: "e105", role: "collie", text: "失焦时到达的回复（二）。", at: new Date(env.now() + 100).toISOString() },
     ];
     T.setSup({
       router: { status: "idle", alive: true, replied: true },
       entries: withUnfocusedReply,
-      last_read_entry_id: "e102",
+      last_read_entry_id: "e103",
       workers: [], pending: [], topics: [],
     });
     T.renderSuper();
     env.flushRAF();
     const sepUnfocused = env.document.querySelector("#unread-sep");
-    assert.ok(sepUnfocused && sepUnfocused.dataset.firstUnread === "e103",
+    assert.ok(sepUnfocused && sepUnfocused.dataset.firstUnread === "e104",
       label + " [3d]: unfocused window must still mark active-turn reply unread with #unread-sep");
   }
 }

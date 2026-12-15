@@ -791,17 +791,25 @@ function buildSandbox(opts = {}) {
       entries: [
         { id: "e1", role: "collie", text: "Read message", at: "2026-12-10T09:00:00Z" },
         { id: "e2", role: "collie", text: "Unread 1", at: "2026-12-10T09:05:00Z" },
-        { id: "e3", role: "user", text: "Follow up question", at: "2026-12-10T09:06:00Z" },
+        { id: "e3", role: "collie", text: "Unread 2", at: "2026-12-10T09:05:30Z" },
+        { id: "e4", role: "user", text: "Follow up question", at: "2026-12-10T09:06:00Z" },
       ],
-      msg_states: { e3: { state: "processing", updated_at: "2026-12-10T09:06:01Z" } },
+      msg_states: { e4: { state: "processing", updated_at: "2026-12-10T09:06:01Z" } },
       workers: [], pending: [], pinned: [],
     });
     env.T.renderSuper({ force: true, unreadAnchor: true });
-    assert.equal(Boolean(env.T.getSessionUnreadMarkerId()), true, "P2-2: unread divider marker is active on unread anchor frame");
+    assert.equal(Boolean(env.T.getSessionUnreadMarkerId()), true, "P2-2: unread divider marker is active on unread anchor frame (>= 2 unread)");
     assert.equal(env.T.getLastMsgNearBottom(), false, "P2-2: unread anchor frame with divider must NOT force mainAtBottomForMsg=true");
 
+    // Contrast: 1 unread stays silent & sticks to bottom
+    env.T.setReadCursorId("e2");
+    env.T.setUnreadAnchorApplied(false);
+    env.T.renderSuper({ force: true, unreadAnchor: true });
+    assert.equal(env.T.getSessionUnreadMarkerId(), "", "P2-2: single unread does not activate unread divider");
+    assert.equal(env.T.getLastMsgNearBottom(), true, "P2-2: single unread sticks to bottom with mainAtBottomForMsg=true");
+
     // Contrast: no unread divider -> bottom snap keeps mainAtBottomForMsg=true
-    env.T.setReadCursorId("e3");
+    env.T.setReadCursorId("e4");
     env.T.setUnreadAnchorApplied(false);
     env.T.renderSuper({ force: true, unreadAnchor: true });
     assert.equal(env.T.getSessionUnreadMarkerId(), "", "P2-2: no unread divider when cursor is at latest");

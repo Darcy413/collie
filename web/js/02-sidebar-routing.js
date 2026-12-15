@@ -2159,7 +2159,7 @@
       const savedCursorN = entryIdNum(saved?.readCursorId);
       const savedAnchorN = entryIdNum(saved?.anchorId);
       const preferUnreadAnchor = !saved || saved.atBottom
-        || (!wasExistingIdx && unreadNow.count > 0)
+        || (!wasExistingIdx && shouldDockUnread(unreadNow))
         || (saved.wasUnreadAnchor && curCursorN > 0 && savedAnchorN > 0 && savedAnchorN <= curCursorN)
         || (savedCursorN > 0 && curCursorN > savedCursorN);
       const fastSig = wasCollieParked && !needRebuild ? computeSuperFastSig(allEntries) : "";

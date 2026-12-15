@@ -460,6 +460,7 @@ async function runSuite(label, appSrc) {
     const nextEntries = [
       ...baseEntries,
       { id: "e4", role: "collie", text: "定位到了：重试退避参数偏小，已整理修复建议。", at: new Date(H.now()).toISOString(), re: { entry: "e3" }, topic: "同步任务排查" },
+      { id: "e5", role: "collie", text: "补充：已确认压测环境可复现，等待你拍板是否直接调整。", at: new Date(H.now() + 1000).toISOString(), re: { entry: "e4" }, topic: "同步任务排查" },
     ];
     H.T.setSup({ router: { status: "idle", alive: true }, last_read_entry_id: "e3", entries: nextEntries, workers: [], pending: [] });
     H.T.renderSuper();
@@ -488,7 +489,7 @@ async function runSuite(label, appSrc) {
     H.advanceTime(46000);
     H.dispatchDoc("pointerdown");
     H.advanceTime(500);
-    assert.equal(H.T.getState().readCursorId, "e4", label + " [1]: pointerdown resumes 450ms main cursor advancement");
+    assert.equal(H.T.getState().readCursorId, "e5", label + " [1]: pointerdown resumes 450ms main cursor advancement");
     assert.equal(H.readCalls.length, 1, label + " [1]: pointerdown triggers /api/chat/read after 450ms");
     assert.equal(H.T.isTopicUnread("e1")?.cursor, false, label + " [1]: topic clears cursor-unread in lockstep with read watermark");
     assert.equal(H.T.isTopicUnread("e1")?.visual, false, label + " [1]: topic clears visually-unread in lockstep with read watermark");

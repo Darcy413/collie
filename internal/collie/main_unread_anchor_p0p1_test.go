@@ -653,12 +653,12 @@ async function runSuite(label, appSrc) {
 
   // ── P1-5: Rich-media pending protection (Mermaid/SVG/KaTeX/Video) & fitsAtBottom stickiness ──
   H.setCurRowHeight(80);
-  H.setServerLastRead("e9");
+  H.setServerLastRead("e8");
   readCalls.length = 0;
-  T.reset("e9");
+  T.reset("e8");
   const pendingMermaid = { tagName: "DIV", _afterSep: true };
   H.setExtraMedia([pendingMermaid]);
-  T.setSup({ router: { status: "idle", alive: true }, entries: mkEntries(1, 10), workers: [], pending: [], pinned: [], last_read_entry_id: "e9" });
+  T.setSup({ router: { status: "idle", alive: true }, entries: mkEntries(1, 10), workers: [], pending: [], pinned: [], last_read_entry_id: "e8" });
   T.renderSuper({ force: true, unreadAnchor: true });
   assert.equal(T.hasPendingUnreadImages(threadBox, H.getSep()), true, label + " [P1-5]: detects pending Mermaid/SVG/KaTeX after #unread-sep");
   assert.equal(T.getState().collieStickBottom, true, label + " [P1-5]: fitsAtBottom sets collieStickBottom=true");
@@ -734,13 +734,13 @@ async function runSuite(label, appSrc) {
 
   // ── P1-8: Ghost divider cleanup on cross-device/cache reconcile & cache micro-touch protection ──
   H.setCurRowHeight(80);
-  H.setServerLastRead("e9");
+  H.setServerLastRead("e8");
   readCalls.length = 0;
-  T.reset("e9");
+  T.reset("e8");
   T.setHydratedFromCache(true);
-  T.setSup({ router: { status: "idle", alive: true }, entries: mkEntries(1, 10), workers: [], pending: [], pinned: [], last_read_entry_id: "e9" });
+  T.setSup({ router: { status: "idle", alive: true }, entries: mkEntries(1, 10), workers: [], pending: [], pinned: [], last_read_entry_id: "e8" });
   T.renderSuper({ force: true, unreadAnchor: true });
-  assert.equal(T.getState().sessionUnreadMarkerId, "e10", label + " [P1-8a]: cache shows single-screen unread divider at e10");
+  assert.equal(T.getState().sessionUnreadMarkerId, "e9", label + " [P1-8a]: cache shows single-screen unread divider at e9");
   // Live reconcile brings cross-device read e10 (unread = 0) while wasAtBottom=true -> clears ghost divider!
   T.applyLiveSuper({ router: { status: "idle", alive: true }, entries: mkEntries(1, 10), workers: [], pending: [], pinned: [], last_read_entry_id: "e10" }, { fromCacheReconcile: true });
   assert.equal(T.getState().sessionUnreadMarkerId, "", label + " [P1-8a]: cross-device read during cache reconcile clears ghost divider");

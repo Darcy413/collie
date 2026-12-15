@@ -45,6 +45,21 @@
     if (line) return line.length > 120 ? line.slice(0, 120) + "…" : line;
     return collieNotifySummary(t);
   }
+  function inPlaceReplySummaryText(e) {
+    const raw = threadEntryPlainText(e);
+    if (!raw) return "";
+    const lines = cleanThreadLines(raw);
+    let text = "";
+    if (lines.length) {
+      text = lines[0];
+      if (lines.length > 1 && text.length < 24) {
+        text = `${text} ${lines[1]}`.replace(/\s+/g, " ").trim();
+      }
+    } else {
+      text = firstCleanThreadLine(raw);
+    }
+    return text.trim();
+  }
   const THREAD_TITLE_MAX_UNITS = 2800;
   const THREAD_TITLE_SHORT_CLAUSE_UNITS = 400; // <= 4 CJK chars (~6-7 ASCII chars)
   const THREAD_FULLWIDTH_RE = /[\u1100-\u115f\u2e80-\u303e\u3041-\u33ff\u3400-\u4dbf\u4e00-\u9fff\ua960-\ua97c\uac00-\ud7a3\uf900-\ufaff\ufe10-\ufe19\ufe30-\ufe6b\uff01-\uff60\uffe0-\uffe6]/;

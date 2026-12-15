@@ -65,7 +65,7 @@
       if (typeof navCur === "number") scrollByIdx.set(navCur, snap);
       scrollByRoute.set("collie", snap);
       updateSuperJump();
-      maybeScheduleReadAtBottom();
+      maybeScheduleReadAtBottom(computeUnreadInfo().count > 0 ? { deferCursor: true } : undefined);
       if (_hasAnyTopicUnread) syncTopicReadFromMainViewport({ allowDwellArm: true });
       return;
     }
@@ -367,8 +367,9 @@
     const isMediaOnly = el.classList?.contains("is-media-only");
     const isQuoteOnly = el.classList?.contains("is-quote-only");
     const quoteChanged = item.quoteSig !== undefined && el._collieQuoteSig !== item.quoteSig;
+    const inPlaceChanged = item.inPlaceHtml !== undefined && el._collieInPlaceHtml !== item.inPlaceHtml;
     const structuralLayoutDelta = prevPinned !== !!item.pinned || prevHasQuote !== hasQuote || prevBelowBar !== wantBelowBar || prevReplyJump !== wantReplyJump;
-    if (structuralLayoutDelta && typeof onBeforeMutate === "function") onBeforeMutate();
+    if ((structuralLayoutDelta || inPlaceChanged) && typeof onBeforeMutate === "function") onBeforeMutate();
     const nextCls = `mine${hasMedia ? " has-media" : ""}${hasQuote ? " has-quote" : ""}${isMediaOnly ? " is-media-only" : ""}${isQuoteOnly ? " is-quote-only" : ""}${item.pinned ? " is-pinned" : ""}${wantSilentAck ? " has-silent-ack" : ""}${wantReaction ? " has-reaction" : ""}${wantMsgState ? " has-msg-state" : ""}`;
     if (el.className !== nextCls) el.className = nextCls;
     if (item.rootId) el.dataset.threadRoot = item.rootId;
@@ -421,6 +422,33 @@
     const jumpRes = patchUserReplyRowInPlace(el, curReplyRow, item.replyJump || null, wantReplyJump ? ms : null, jumpRefEl);
     if (jumpRes.layoutChanged) layoutChanged = true;
     const oldActs = el.querySelector?.(":scope > .msg-acts") || null;
+    if (inPlaceChanged) {
+      const oldInPlace = el.querySelector?.(":scope > .inplace-receipts");
+      if (item.inPlaceHtml) {
+        const newInPlace = parseSuperNode(item.inPlaceHtml);
+        if (newInPlace) {
+          if (oldInPlace && oldInPlace.parentNode === el) {
+            const ipPatch = patchInPlaceReceiptsInPlace(oldInPlace, newInPlace);
+            if (!ipPatch) {
+              el.replaceChild(newInPlace, oldInPlace);
+              layoutChanged = true;
+            } else if (ipPatch.layoutChanged) {
+              layoutChanged = true;
+            }
+          } else if (oldActs && oldActs.parentNode === el) {
+            el.insertBefore(newInPlace, oldActs);
+            layoutChanged = true;
+          } else {
+            el.appendChild(newInPlace);
+            layoutChanged = true;
+          }
+        }
+      } else if (oldInPlace && oldInPlace.parentNode === el) {
+        el.removeChild(oldInPlace);
+        layoutChanged = true;
+      }
+      el._collieInPlaceHtml = item.inPlaceHtml;
+    }
     if (oldActs && oldActs.parentNode === el && el._collieEntryId === (item.entryId || "") && item.entryId) {
       const wantFocusRoot = item.rootId || "";
       const oldFocusBtn = oldActs.querySelector?.(".focus-btn");
@@ -1015,8 +1043,11 @@
         const newInPlace = parseSuperNode(item.inPlaceHtml);
         if (newInPlace) {
           if (oldInPlace && oldInPlace.parentNode === msgEl) {
-            if (!patchInPlaceReceiptsInPlace(oldInPlace, newInPlace)) {
+            const ipPatch = patchInPlaceReceiptsInPlace(oldInPlace, newInPlace);
+            if (!ipPatch) {
               msgEl.replaceChild(newInPlace, oldInPlace);
+              layoutChanged = true;
+            } else if (ipPatch.layoutChanged) {
               layoutChanged = true;
             }
           } else if (oldFoot && oldFoot.parentNode === msgEl) {

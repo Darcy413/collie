@@ -116,27 +116,44 @@
     return { layoutChanged: false };
   }
   function patchInPlaceReceiptsInPlace(oldWrap, newWrap) {
-    if (!oldWrap || !newWrap) return false;
+    if (!oldWrap || !newWrap) return null;
     const oKids = [...(oldWrap.children || [])];
     const nKids = [...(newWrap.children || [])];
-    if (!oKids.length || oKids.length !== nKids.length) return false;
-    const getBtn = (el) => el?.classList?.contains?.("inplace-receipt") ? el : (el?.querySelector?.(":scope > .inplace-receipt") || null);
+    if (!oKids.length || oKids.length !== nKids.length) return null;
+    const getRow = (pair) => pair?.querySelector?.(":scope > .inplace-receipt-row") || null;
+    const getBtn = (pair) => {
+      if (!pair) return null;
+      if (pair.classList?.contains?.("inplace-receipt")) return pair;
+      return pair.querySelector?.(":scope > .inplace-receipt")
+        || pair.querySelector?.(":scope > .inplace-receipt-row > .inplace-receipt")
+        || pair.querySelector?.("button.inplace-receipt")
+        || null;
+    };
+    const getReply = (pair) => pair?.querySelector?.(":scope > a.inplace-reply") || null;
     for (let i = 0; i < oKids.length; i++) {
       const ok = oKids[i], nk = nKids[i];
-      const oIsRow = !!ok?.classList?.contains?.("inplace-receipt-row");
-      const nIsRow = !!nk?.classList?.contains?.("inplace-receipt-row");
-      if (oIsRow !== nIsRow) return false;
+      const oIsPair = !!ok?.classList?.contains?.("inplace-threadlet");
+      const nIsPair = !!nk?.classList?.contains?.("inplace-threadlet");
+      if (oIsPair !== nIsPair) return null;
+      const oRow = oIsPair ? getRow(ok) : (ok?.classList?.contains?.("inplace-receipt-row") ? ok : null);
+      const nRow = nIsPair ? getRow(nk) : (nk?.classList?.contains?.("inplace-receipt-row") ? nk : null);
+      if (!!oRow !== !!nRow) return null;
       const ob = getBtn(ok), nb = getBtn(nk);
-      if (!ob || !nb) return false;
-      if ((ob.dataset?.focusMsg || "") !== (nb.dataset?.focusMsg || "")) return false;
-      if ((ob.querySelector?.(".ir-val")?.textContent || "") !== (nb.querySelector?.(".ir-val")?.textContent || "")) return false;
+      if (!ob || !nb) return null;
+      if ((ob.dataset?.focusMsg || "") !== (nb.dataset?.focusMsg || "")) return null;
+      if ((ob.querySelector?.(".ir-val")?.textContent || "") !== (nb.querySelector?.(".ir-val")?.textContent || "")) return null;
       const ol = ob.querySelector?.(".ir-lbl"), nl = nb.querySelector?.(".ir-lbl");
-      if (!!ol !== !!nl) return false;
+      if (!!ol !== !!nl) return null;
       const ot = ob.querySelector?.(".ir-time"), nt = nb.querySelector?.(".ir-time");
-      if (!!ot !== !!nt) return false;
+      if (!!ot !== !!nt) return null;
       const oc = ob.querySelector?.(".ir-chev"), nc = nb.querySelector?.(".ir-chev");
-      if (!!oc !== !!nc) return false;
+      if (!!oc !== !!nc) return null;
     }
+    const nextAria = newWrap.getAttribute?.("aria-label");
+    if (nextAria != null && oldWrap.getAttribute?.("aria-label") !== nextAria) {
+      oldWrap.setAttribute?.("aria-label", nextAria);
+    }
+    let layoutChanged = false;
     for (let i = 0; i < oKids.length; i++) {
       const ok = oKids[i], nk = nKids[i];
       const ob = getBtn(ok), nb = getBtn(nk);
@@ -152,19 +169,55 @@
       if (ol && nl && ol.textContent !== nl.textContent) ol.textContent = nl.textContent;
       const ot = ob.querySelector?.(".ir-time"), nt = nb.querySelector?.(".ir-time");
       if (ot && nt && ot.textContent !== nt.textContent) ot.textContent = nt.textContent;
-      if (ok.classList?.contains?.("inplace-receipt-row")) {
-        const oSlot = ok.querySelector?.(":scope > .silent-ack-slot");
-        const nSlot = nk.querySelector?.(":scope > .silent-ack-slot");
+      const oRow = ok.classList?.contains?.("inplace-threadlet")
+        ? getRow(ok)
+        : (ok.classList?.contains?.("inplace-receipt-row") ? ok : null);
+      const nRow = nk.classList?.contains?.("inplace-threadlet")
+        ? getRow(nk)
+        : (nk.classList?.contains?.("inplace-receipt-row") ? nk : null);
+      if (oRow && nRow) {
+        const oSlot = oRow.querySelector?.(":scope > .silent-ack-slot");
+        const nSlot = nRow.querySelector?.(":scope > .silent-ack-slot");
         if (oSlot && nSlot) {
-          patchReceiptReactionSlotEl(ok, oSlot, nSlot);
+          patchReceiptReactionSlotEl(oRow, oSlot, nSlot);
         } else if (nSlot && !oSlot) {
-          ok.appendChild(nSlot);
-        } else if (oSlot && !nSlot && oSlot.parentNode === ok) {
-          ok.removeChild(oSlot);
+          oRow.appendChild(nSlot);
+          layoutChanged = true;
+        } else if (oSlot && !nSlot && oSlot.parentNode === oRow) {
+          oRow.removeChild(oSlot);
+          layoutChanged = true;
+        }
+      }
+      if (ok.classList?.contains?.("inplace-threadlet")) {
+        const oRep = getReply(ok);
+        const nRep = getReply(nk);
+        ok.classList?.toggle?.("has-reply", !!nRep);
+        if (!oRep && nRep) {
+          ok.appendChild(nRep);
+          layoutChanged = true;
+        } else if (oRep && !nRep && oRep.parentNode === ok) {
+          ok.removeChild(oRep);
+          layoutChanged = true;
+        } else if (oRep && nRep) {
+          const oRt = oRep.querySelector?.(".ir-reply-time");
+          const nRt = nRep.querySelector?.(".ir-reply-time");
+          if (!!oRt !== !!nRt) {
+            ok.replaceChild(nRep, oRep);
+          } else {
+            for (const attr of ["href", "data-goto", "data-reply-for", "title", "aria-label"]) {
+              const nv = nRep.getAttribute?.(attr);
+              if (nv != null && nv !== "") oRep.setAttribute?.(attr, nv);
+              else oRep.removeAttribute?.(attr);
+            }
+            const oSum = oRep.querySelector?.(".ir-reply-sum");
+            const nSum = nRep.querySelector?.(".ir-reply-sum");
+            if (oSum && nSum && oSum.textContent !== nSum.textContent) oSum.textContent = nSum.textContent;
+            if (oRt && nRt && oRt.textContent !== nRt.textContent) oRt.textContent = nRt.textContent;
+          }
         }
       }
     }
-    return true;
+    return { patched: true, layoutChanged };
   }
   function patchReceiptReactionSlotEl(hostEl, oldSlot, newSlot) {
     if (!hostEl || !oldSlot || !newSlot) return false;
