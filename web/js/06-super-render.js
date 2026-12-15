@@ -201,20 +201,32 @@
     return { busy, busyChanged, topBarChanged };
   }
 
-  function syncSuperUnreadAndThreads(allEntries, knownEntries, isEmptyChat, { shouldApplyUnreadAnchor, atBottom }) {
+  function syncSuperUnreadAndThreads(allEntries, knownEntries, isEmptyChat, { shouldApplyUnreadAnchor, atBottom, awaitingActiveReply = false }) {
     let curThreadInfo = { threads: new Map(), allThreads: new Map(), msgToRoot: new Map(), allMsgToRoot: new Map() };
     let knownThreadInfo = curThreadInfo;
     if (!isEmptyChat) {
       const unreadNow = computeUnreadInfo(liveChatEntries(), readCursorId);
       const curN = entryIdNum(readCursorId), markN = entryIdNum(sessionUnreadMarkerId);
       const markerStale = !sessionUnreadMarkerId || (curN > 0 && markN <= curN);
+      const visibleAtBottom = !!(atBottom && !isMainOverlayBlocked() && !isWindowUnfocused()
+        && !updateReloadPassiveReadPaused && !skippedUnreadReturn);
+      const quietActiveTurn = visibleAtBottom && (
+        awaitingActiveReply
+        || (!!activeTurnQuietUnreadId && !!unreadNow.lastUnreadId
+          && entryIdNum(unreadNow.lastUnreadId) <= entryIdNum(activeTurnQuietUnreadId))
+      );
+      if (awaitingActiveReply && visibleAtBottom && unreadNow.lastUnreadId) {
+        activeTurnQuietUnreadId = unreadNow.lastUnreadId;
+      } else if (!unreadNow.firstUnreadId || !visibleAtBottom) {
+        activeTurnQuietUnreadId = "";
+      }
       if (shouldApplyUnreadAnchor) {
         sessionUnreadMarkerId = resolveInitialUnreadMarker(unreadNow.firstUnreadId, liveChatEntries());
       } else if (!sessionUnreadMarkerId && preservedUpdateUnreadMarkerId && liveChatEntries().some((e) => e?.id === preservedUpdateUnreadMarkerId)) {
         sessionUnreadMarkerId = resolveInitialUnreadMarker(unreadNow.firstUnreadId, liveChatEntries());
       } else if (unreadNow.firstUnreadId && markN > 0 && entryIdNum(unreadNow.firstUnreadId) < markN) {
         sessionUnreadMarkerId = unreadNow.firstUnreadId;
-      } else if (markerStale && (!atBottom || isMainOverlayBlocked() || isWindowUnfocused() || updateReloadPassiveReadPaused || !isUserRecentlyActive() || !!skippedUnreadReturn) && unreadNow.firstUnreadId) {
+      } else if (markerStale && (!atBottom || isMainOverlayBlocked() || isWindowUnfocused() || updateReloadPassiveReadPaused || (!isUserRecentlyActive() && !quietActiveTurn) || !!skippedUnreadReturn) && unreadNow.firstUnreadId) {
         sessionUnreadMarkerId = unreadNow.firstUnreadId;
       }
       curThreadInfo = computeReplyThreads(allEntries);
@@ -1489,9 +1501,9 @@
       updateSuperJump();
       return;
     }
-    pendingUnreadAnchorOnVisible = false;
     if (sepEl && firstEl) {
       const placed = placeUnreadAnchor(scroller, sepEl, preRead);
+      pendingUnreadAnchorOnVisible = false;
       const dist = preRead ? Math.max(0, preRead.scrollHeight - placed.wantTop - ch) : undefined;
       if (placed.fitsAtBottom) {
         beginInitialAnchor("unread-auto", { atBottom: true });
@@ -1533,6 +1545,7 @@
     ScrollController.setBottomStick(true);
     beginInitialAnchor("bottom");
     ScrollController.restoreGeometry(scroller, { atBottom: true }, preRead);
+    pendingUnreadAnchorOnVisible = false;
     if (!ScrollController.scheduleSuperRAF(() => {
       if (ScrollController.stickBottom) {
         ScrollController.restoreGeometry(scroller, { atBottom: true });
@@ -1718,12 +1731,12 @@
       const f = getActiveInlineFocus();
       return f && !f.inDrawer ? f : null;
     })();
-    const drawerFreezeMain = !forceBottom && (drawerSideBySide || (!restore && !!activeInlineMain));
+    const drawerFreezeMain = !forceBottom && (isDesktopDrawerFreezingMain() || (!restore && !!activeInlineMain));
     const holdRestore = !forceBottom && (restore || ScrollController.layoutLock?.snap || ScrollController.activeRestore());
     const scrolling = ScrollController.smoothScrolling || collieTouchActive || collieScrolling;
     const initialBottomLock = !forceBottom && !holdRestore && !activeThreadRoot && !anchorWin
       && ScrollController.isBottomInitialAnchor();
-    const stickBottomLock = !forceBottom && !holdRestore && !activeThreadRoot && !anchorWin
+    const stickBottomLock = !forceBottom && !holdRestore && (!activeThreadRoot || isDesktopMainFocused()) && !anchorWin
       && ScrollController.isForceBottomActive();
     const activeJumping = !!activeJump;
     const shouldApplyUnreadAnchor = (wantUnreadAnchor || !unreadAnchorApplied)
@@ -1756,6 +1769,11 @@
     const prevScrollTop = needLiveAnchor ? scroller.scrollTop : 0;
     const wasWorking = !wk.hidden && !wk.classList?.contains?.("is-ack-leaving");
     const wasSilentAck = !wk.hidden && !!wk.classList?.contains?.("is-ack-flash");
+    const wasActiveWorking = wasWorking && !wasSilentAck && (
+      superBusyShown
+        ? (superBusyShown.phase === "working" || superBusyShown.phase === "queued" || superBusyShown.phase === "waking")
+        : (!wk.classList?.contains?.("blocked") && !wk.classList?.contains?.("dreaming"))
+    );
     const prevBusy = wasWorking ? wk.textContent : "";
     const r = sup.router || {};
     const allEntries = chatEntries();
@@ -1793,8 +1811,12 @@
     const pendList = activePending();
     const pinList = activePinned();
     ensureSuperAsksFresh();
+    const isActiveChatTurnNow = isWaitingCollieReply(r) || !!r.queued_chat || pendingSays.length > 0
+      || hasLocalPendingSend(allEntries)
+      || superBusyShown?.phase === "working" || superBusyShown?.phase === "queued" || superBusyShown?.phase === "waking";
+    const awaitingActiveReply = wasActiveWorking || isActiveChatTurnNow;
     const { curThreadInfo, knownThreadInfo } = syncSuperUnreadAndThreads(allEntries, knownEntries, isEmptyChat, {
-      shouldApplyUnreadAnchor, atBottom,
+      shouldApplyUnreadAnchor, atBottom, awaitingActiveReply,
     });
 
     const curDayStamp = dayBounds();

@@ -2192,7 +2192,13 @@
     $("#v-collie")?.addEventListener("pointerdown", () => {
       if (isDesktopThreadSideBySide()) $("#v-collie")?.classList?.add("is-main-focused");
     });
+    $("#v-collie")?.addEventListener("focusin", () => {
+      if (isDesktopThreadSideBySide()) $("#v-collie")?.classList?.add("is-main-focused");
+    });
     tdDrawer.addEventListener("pointerdown", () => {
+      $("#v-collie")?.classList?.remove("is-main-focused");
+    });
+    tdDrawer.addEventListener("focusin", () => {
       $("#v-collie")?.classList?.remove("is-main-focused");
     });
     $("#v-collie")?.addEventListener("click", (e) => {

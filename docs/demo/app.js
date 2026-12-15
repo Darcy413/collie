@@ -3589,6 +3589,7 @@
   function clearUnreadMarker() {
     if (sessionUnreadMarkerId) unreadSepDirty = true;
     sessionUnreadMarkerId = "";
+    activeTurnQuietUnreadId = "";
     if (!updateReloadPassiveReadPaused && liveSuperSynced) preservedUpdateUnreadMarkerId = "";
     skippedUnreadReturn = null;
     collieScroll().cancelUnreadAnchor();
@@ -5342,6 +5343,7 @@
   let readCursorId = "";
   let serverReadCursorId = "";
   let sessionUnreadMarkerId = "";
+  let activeTurnQuietUnreadId = "";
   let skippedUnreadReturn = null; // { anchorId, anchorOffset, unreadFirstId, fromAnchorWin, returning: false }
   let jumpReturnOrigin = null; // { entryId, scrollTop, fromBottom, fromAnchorWin, dir: "down"|"up", returning: false }
   let unreadAnchorApplied = false;
@@ -5361,6 +5363,7 @@
   }
   function clearUserActive() {
     lastUserActiveAt = 0;
+    activeTurnQuietUnreadId = "";
   }
   function isUserRecentlyActive(now = Date.now()) {
     if (document.hidden || isWindowUnfocused()) return false;
@@ -5854,7 +5857,7 @@
   }
   function flushPendingUnreadAnchor() {
     if (!pendingUnreadAnchorOnVisible || view !== "collie" || isMainOverlayBlocked()) return false;
-    pendingUnreadAnchorOnVisible = false;
+    if (_collieLayoutRAF && _collieLayoutPending?.unreadAnchor?.seq === collieScroll().progSeq) return true;
     reanchorCollieUnread(false, false);
     return true;
   }
@@ -7754,7 +7757,8 @@
       return true;
     },
     canFollowContentBottom() {
-      if (anchorWin || !this.isStickyBottom() || isMainOverlayBlocked() || isDesktopThreadSideBySide()
+      if (anchorWin || !this.isStickyBottom() || isMainOverlayBlocked()
+        || (isDesktopThreadSideBySide() && !isDesktopMainFocused())
         || flashEntry.until > Date.now()) return false;
       const focus = getActiveInlineFocus();
       return !focus || focus.inDrawer;
@@ -20284,16 +20288,22 @@
   const THREAD_DESKTOP_MIN = 1280;
   const DESKTOP_DRAWER_MQ = "(min-width: 1281px) and (hover: hover) and (pointer: fine)";
   const isDesktopThreadSideBySide = () => !!(activeThreadRoot && drawerShell().isDesktopViewport() && $("#app")?.classList?.contains("has-thread"));
+  function isDesktopMainFocused() {
+    return isDesktopThreadSideBySide() && !!$("#v-collie")?.classList?.contains("is-main-focused");
+  }
+  function isDesktopDrawerFreezingMain() {
+    return isDesktopThreadSideBySide() && (!isDesktopMainFocused() || !ScrollController.isStickyBottom());
+  }
   function snapCollieStickBottom(sc = viewScroller("collie")) {
     if (view !== "collie" || !sc || isMainOverlayBlocked() || ScrollController.initialAnchor || ScrollController.restore || olderBusy || ScrollController.activeJump) return;
-    if (isDesktopThreadSideBySide()) return;
+    if (isDesktopDrawerFreezingMain()) return;
     const af = getActiveInlineFocus();
     if (af && !af.inDrawer) return;
     if (flashEntry.until > Date.now()) return;
     if (!ScrollController.isStickyBottom() || ScrollController.smoothScrolling) return;
     ScrollController.snapToBottom(sc, 140);
     if (!ScrollController.scheduleSuperRAF(() => {
-      if (view !== "collie" || ScrollController.initialAnchor || ScrollController.restore || ScrollController.activeJump || isDesktopThreadSideBySide()) return;
+      if (view !== "collie" || ScrollController.initialAnchor || ScrollController.restore || ScrollController.activeJump || isDesktopDrawerFreezingMain()) return;
       if (!ScrollController.isStickyBottom()) return;
       ScrollController.snapToBottom(sc, 120);
       captureViewScroll("collie", null, navCur);
@@ -22074,20 +22084,32 @@
     return { busy, busyChanged, topBarChanged };
   }
 
-  function syncSuperUnreadAndThreads(allEntries, knownEntries, isEmptyChat, { shouldApplyUnreadAnchor, atBottom }) {
+  function syncSuperUnreadAndThreads(allEntries, knownEntries, isEmptyChat, { shouldApplyUnreadAnchor, atBottom, awaitingActiveReply = false }) {
     let curThreadInfo = { threads: new Map(), allThreads: new Map(), msgToRoot: new Map(), allMsgToRoot: new Map() };
     let knownThreadInfo = curThreadInfo;
     if (!isEmptyChat) {
       const unreadNow = computeUnreadInfo(liveChatEntries(), readCursorId);
       const curN = entryIdNum(readCursorId), markN = entryIdNum(sessionUnreadMarkerId);
       const markerStale = !sessionUnreadMarkerId || (curN > 0 && markN <= curN);
+      const visibleAtBottom = !!(atBottom && !isMainOverlayBlocked() && !isWindowUnfocused()
+        && !updateReloadPassiveReadPaused && !skippedUnreadReturn);
+      const quietActiveTurn = visibleAtBottom && (
+        awaitingActiveReply
+        || (!!activeTurnQuietUnreadId && !!unreadNow.lastUnreadId
+          && entryIdNum(unreadNow.lastUnreadId) <= entryIdNum(activeTurnQuietUnreadId))
+      );
+      if (awaitingActiveReply && visibleAtBottom && unreadNow.lastUnreadId) {
+        activeTurnQuietUnreadId = unreadNow.lastUnreadId;
+      } else if (!unreadNow.firstUnreadId || !visibleAtBottom) {
+        activeTurnQuietUnreadId = "";
+      }
       if (shouldApplyUnreadAnchor) {
         sessionUnreadMarkerId = resolveInitialUnreadMarker(unreadNow.firstUnreadId, liveChatEntries());
       } else if (!sessionUnreadMarkerId && preservedUpdateUnreadMarkerId && liveChatEntries().some((e) => e?.id === preservedUpdateUnreadMarkerId)) {
         sessionUnreadMarkerId = resolveInitialUnreadMarker(unreadNow.firstUnreadId, liveChatEntries());
       } else if (unreadNow.firstUnreadId && markN > 0 && entryIdNum(unreadNow.firstUnreadId) < markN) {
         sessionUnreadMarkerId = unreadNow.firstUnreadId;
-      } else if (markerStale && (!atBottom || isMainOverlayBlocked() || isWindowUnfocused() || updateReloadPassiveReadPaused || !isUserRecentlyActive() || !!skippedUnreadReturn) && unreadNow.firstUnreadId) {
+      } else if (markerStale && (!atBottom || isMainOverlayBlocked() || isWindowUnfocused() || updateReloadPassiveReadPaused || (!isUserRecentlyActive() && !quietActiveTurn) || !!skippedUnreadReturn) && unreadNow.firstUnreadId) {
         sessionUnreadMarkerId = unreadNow.firstUnreadId;
       }
       curThreadInfo = computeReplyThreads(allEntries);
@@ -23362,9 +23384,9 @@
       updateSuperJump();
       return;
     }
-    pendingUnreadAnchorOnVisible = false;
     if (sepEl && firstEl) {
       const placed = placeUnreadAnchor(scroller, sepEl, preRead);
+      pendingUnreadAnchorOnVisible = false;
       const dist = preRead ? Math.max(0, preRead.scrollHeight - placed.wantTop - ch) : undefined;
       if (placed.fitsAtBottom) {
         beginInitialAnchor("unread-auto", { atBottom: true });
@@ -23406,6 +23428,7 @@
     ScrollController.setBottomStick(true);
     beginInitialAnchor("bottom");
     ScrollController.restoreGeometry(scroller, { atBottom: true }, preRead);
+    pendingUnreadAnchorOnVisible = false;
     if (!ScrollController.scheduleSuperRAF(() => {
       if (ScrollController.stickBottom) {
         ScrollController.restoreGeometry(scroller, { atBottom: true });
@@ -23591,12 +23614,12 @@
       const f = getActiveInlineFocus();
       return f && !f.inDrawer ? f : null;
     })();
-    const drawerFreezeMain = !forceBottom && (drawerSideBySide || (!restore && !!activeInlineMain));
+    const drawerFreezeMain = !forceBottom && (isDesktopDrawerFreezingMain() || (!restore && !!activeInlineMain));
     const holdRestore = !forceBottom && (restore || ScrollController.layoutLock?.snap || ScrollController.activeRestore());
     const scrolling = ScrollController.smoothScrolling || collieTouchActive || collieScrolling;
     const initialBottomLock = !forceBottom && !holdRestore && !activeThreadRoot && !anchorWin
       && ScrollController.isBottomInitialAnchor();
-    const stickBottomLock = !forceBottom && !holdRestore && !activeThreadRoot && !anchorWin
+    const stickBottomLock = !forceBottom && !holdRestore && (!activeThreadRoot || isDesktopMainFocused()) && !anchorWin
       && ScrollController.isForceBottomActive();
     const activeJumping = !!activeJump;
     const shouldApplyUnreadAnchor = (wantUnreadAnchor || !unreadAnchorApplied)
@@ -23629,6 +23652,11 @@
     const prevScrollTop = needLiveAnchor ? scroller.scrollTop : 0;
     const wasWorking = !wk.hidden && !wk.classList?.contains?.("is-ack-leaving");
     const wasSilentAck = !wk.hidden && !!wk.classList?.contains?.("is-ack-flash");
+    const wasActiveWorking = wasWorking && !wasSilentAck && (
+      superBusyShown
+        ? (superBusyShown.phase === "working" || superBusyShown.phase === "queued" || superBusyShown.phase === "waking")
+        : (!wk.classList?.contains?.("blocked") && !wk.classList?.contains?.("dreaming"))
+    );
     const prevBusy = wasWorking ? wk.textContent : "";
     const r = sup.router || {};
     const allEntries = chatEntries();
@@ -23666,8 +23694,12 @@
     const pendList = activePending();
     const pinList = activePinned();
     ensureSuperAsksFresh();
+    const isActiveChatTurnNow = isWaitingCollieReply(r) || !!r.queued_chat || pendingSays.length > 0
+      || hasLocalPendingSend(allEntries)
+      || superBusyShown?.phase === "working" || superBusyShown?.phase === "queued" || superBusyShown?.phase === "waking";
+    const awaitingActiveReply = wasActiveWorking || isActiveChatTurnNow;
     const { curThreadInfo, knownThreadInfo } = syncSuperUnreadAndThreads(allEntries, knownEntries, isEmptyChat, {
-      shouldApplyUnreadAnchor, atBottom,
+      shouldApplyUnreadAnchor, atBottom, awaitingActiveReply,
     });
 
     const curDayStamp = dayBounds();
@@ -23825,7 +23857,8 @@
       collieResizeH = h;
       collieResizeTop = top;
 
-      if (initializing && !unreadAnchorApplied && chatEntries().length && !activeThreadRoot && !activeJump) {
+      if ((initializing || (pendingUnreadAnchorOnVisible && !isMainOverlayBlocked()))
+        && !unreadAnchorApplied && chatEntries().length && !activeThreadRoot && !activeJump) {
         renderSuper({ unreadAnchor: true });
         return true;
       }
@@ -23924,7 +23957,13 @@
       if (touchStartY && y > touchStartY + 6) ScrollController.releaseBottomStick();
       clearCollieAuto(true, false);
     }, { passive: true });
-    sc?.addEventListener("pointerdown", () => clearCollieAuto(false, false), { passive: true });
+    const hasActiveAutoScroll = () => !!(
+      activeJump || ScrollController.smoothScrolling || ScrollController.revealActive
+      || skippedUnreadReturn?.returning || jumpReturnOrigin?.returning
+    );
+    sc?.addEventListener("pointerdown", () => {
+      if (hasActiveAutoScroll()) clearCollieAuto(false, false);
+    }, { passive: true });
     sc?.addEventListener("touchend", () => {
       collieTouchActive = false;
       if (!collieScrolling && (!sc || sc.scrollTop >= 0)) collieTouchMomentum = false;
@@ -24138,7 +24177,9 @@
       if (wasPaused) clearUpdateReloadPassiveReadPause();
       if (wasPaused || !wasActive) {
         // Let the scroller handle cancellation before resuming passive read work.
-        if (e?.type !== "keydown" && e?.target && (e.target === sc || sc?.contains?.(e.target))) return;
+        if (e?.type !== "keydown" && e?.target && (e.target === sc || sc?.contains?.(e.target))) {
+          if (e.type !== "pointerdown" || hasActiveAutoScroll()) return;
+        }
         if (e?.type === "wheel" && Number(e.deltaY) < 0) return;
         resumePassiveReadOnUserInteract();
       }
@@ -25650,6 +25691,7 @@
     noteUserActive();
     const localSendTok = beginSuperLocalSend({ isPick });
     if (scrollBottom) {
+      if (isDesktopThreadSideBySide()) $("#v-collie")?.classList?.add("is-main-focused");
       if (anchorWin) exitAnchorWindowToTail();
       if (isKbFlipActive()) clearKbFlip({ flushVH: true });
       pendingUnreadAnchorOnVisible = false;
@@ -65483,7 +65525,13 @@
     $("#v-collie")?.addEventListener("pointerdown", () => {
       if (isDesktopThreadSideBySide()) $("#v-collie")?.classList?.add("is-main-focused");
     });
+    $("#v-collie")?.addEventListener("focusin", () => {
+      if (isDesktopThreadSideBySide()) $("#v-collie")?.classList?.add("is-main-focused");
+    });
     tdDrawer.addEventListener("pointerdown", () => {
+      $("#v-collie")?.classList?.remove("is-main-focused");
+    });
+    tdDrawer.addEventListener("focusin", () => {
       $("#v-collie")?.classList?.remove("is-main-focused");
     });
     $("#v-collie")?.addEventListener("click", (e) => {

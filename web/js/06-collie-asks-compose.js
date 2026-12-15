@@ -1212,6 +1212,7 @@
     noteUserActive();
     const localSendTok = beginSuperLocalSend({ isPick });
     if (scrollBottom) {
+      if (isDesktopThreadSideBySide()) $("#v-collie")?.classList?.add("is-main-focused");
       if (anchorWin) exitAnchorWindowToTail();
       if (isKbFlipActive()) clearKbFlip({ flushVH: true });
       pendingUnreadAnchorOnVisible = false;

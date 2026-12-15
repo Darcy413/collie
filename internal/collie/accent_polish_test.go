@@ -51,8 +51,8 @@ for (const sel of [
 assert.ok(!cssSrc.includes(".thread-entry") && !cssSrc.includes(".msg-foot"), "Plan A must remove obsolete .thread-entry and .msg-foot rules");
 assert.ok(
   cssBlock(".unread-sep").includes("var(--fg-3)") &&
-  cssBlock(".unread-sep::before, .unread-sep::after").includes("var(--line-2)") &&
-  !cssBlock(".unread-sep::before, .unread-sep::after").includes("--attn"),
+  cssBlock(".unread-sep::after").includes("var(--line-2)") &&
+  !cssBlock(".unread-sep::after").includes("--attn"),
   ".unread-sep text and hairline gradient must stay restrained neutral gray"
 );
 

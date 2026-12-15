@@ -70,7 +70,8 @@
       collieResizeH = h;
       collieResizeTop = top;
 
-      if (initializing && !unreadAnchorApplied && chatEntries().length && !activeThreadRoot && !activeJump) {
+      if ((initializing || (pendingUnreadAnchorOnVisible && !isMainOverlayBlocked()))
+        && !unreadAnchorApplied && chatEntries().length && !activeThreadRoot && !activeJump) {
         renderSuper({ unreadAnchor: true });
         return true;
       }
@@ -169,7 +170,13 @@
       if (touchStartY && y > touchStartY + 6) ScrollController.releaseBottomStick();
       clearCollieAuto(true, false);
     }, { passive: true });
-    sc?.addEventListener("pointerdown", () => clearCollieAuto(false, false), { passive: true });
+    const hasActiveAutoScroll = () => !!(
+      activeJump || ScrollController.smoothScrolling || ScrollController.revealActive
+      || skippedUnreadReturn?.returning || jumpReturnOrigin?.returning
+    );
+    sc?.addEventListener("pointerdown", () => {
+      if (hasActiveAutoScroll()) clearCollieAuto(false, false);
+    }, { passive: true });
     sc?.addEventListener("touchend", () => {
       collieTouchActive = false;
       if (!collieScrolling && (!sc || sc.scrollTop >= 0)) collieTouchMomentum = false;
@@ -383,7 +390,9 @@
       if (wasPaused) clearUpdateReloadPassiveReadPause();
       if (wasPaused || !wasActive) {
         // Let the scroller handle cancellation before resuming passive read work.
-        if (e?.type !== "keydown" && e?.target && (e.target === sc || sc?.contains?.(e.target))) return;
+        if (e?.type !== "keydown" && e?.target && (e.target === sc || sc?.contains?.(e.target))) {
+          if (e.type !== "pointerdown" || hasActiveAutoScroll()) return;
+        }
         if (e?.type === "wheel" && Number(e.deltaY) < 0) return;
         resumePassiveReadOnUserInteract();
       }

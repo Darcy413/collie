@@ -1318,16 +1318,22 @@
   const THREAD_DESKTOP_MIN = 1280;
   const DESKTOP_DRAWER_MQ = "(min-width: 1281px) and (hover: hover) and (pointer: fine)";
   const isDesktopThreadSideBySide = () => !!(activeThreadRoot && drawerShell().isDesktopViewport() && $("#app")?.classList?.contains("has-thread"));
+  function isDesktopMainFocused() {
+    return isDesktopThreadSideBySide() && !!$("#v-collie")?.classList?.contains("is-main-focused");
+  }
+  function isDesktopDrawerFreezingMain() {
+    return isDesktopThreadSideBySide() && (!isDesktopMainFocused() || !ScrollController.isStickyBottom());
+  }
   function snapCollieStickBottom(sc = viewScroller("collie")) {
     if (view !== "collie" || !sc || isMainOverlayBlocked() || ScrollController.initialAnchor || ScrollController.restore || olderBusy || ScrollController.activeJump) return;
-    if (isDesktopThreadSideBySide()) return;
+    if (isDesktopDrawerFreezingMain()) return;
     const af = getActiveInlineFocus();
     if (af && !af.inDrawer) return;
     if (flashEntry.until > Date.now()) return;
     if (!ScrollController.isStickyBottom() || ScrollController.smoothScrolling) return;
     ScrollController.snapToBottom(sc, 140);
     if (!ScrollController.scheduleSuperRAF(() => {
-      if (view !== "collie" || ScrollController.initialAnchor || ScrollController.restore || ScrollController.activeJump || isDesktopThreadSideBySide()) return;
+      if (view !== "collie" || ScrollController.initialAnchor || ScrollController.restore || ScrollController.activeJump || isDesktopDrawerFreezingMain()) return;
       if (!ScrollController.isStickyBottom()) return;
       ScrollController.snapToBottom(sc, 120);
       captureViewScroll("collie", null, navCur);

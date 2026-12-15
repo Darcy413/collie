@@ -795,6 +795,7 @@
   function clearUnreadMarker() {
     if (sessionUnreadMarkerId) unreadSepDirty = true;
     sessionUnreadMarkerId = "";
+    activeTurnQuietUnreadId = "";
     if (!updateReloadPassiveReadPaused && liveSuperSynced) preservedUpdateUnreadMarkerId = "";
     skippedUnreadReturn = null;
     collieScroll().cancelUnreadAnchor();
@@ -2548,6 +2549,7 @@
   let readCursorId = "";
   let serverReadCursorId = "";
   let sessionUnreadMarkerId = "";
+  let activeTurnQuietUnreadId = "";
   let skippedUnreadReturn = null; // { anchorId, anchorOffset, unreadFirstId, fromAnchorWin, returning: false }
   let jumpReturnOrigin = null; // { entryId, scrollTop, fromBottom, fromAnchorWin, dir: "down"|"up", returning: false }
   let unreadAnchorApplied = false;
@@ -2567,6 +2569,7 @@
   }
   function clearUserActive() {
     lastUserActiveAt = 0;
+    activeTurnQuietUnreadId = "";
   }
   function isUserRecentlyActive(now = Date.now()) {
     if (document.hidden || isWindowUnfocused()) return false;
@@ -3060,7 +3063,7 @@
   }
   function flushPendingUnreadAnchor() {
     if (!pendingUnreadAnchorOnVisible || view !== "collie" || isMainOverlayBlocked()) return false;
-    pendingUnreadAnchorOnVisible = false;
+    if (_collieLayoutRAF && _collieLayoutPending?.unreadAnchor?.seq === collieScroll().progSeq) return true;
     reanchorCollieUnread(false, false);
     return true;
   }

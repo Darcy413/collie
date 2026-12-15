@@ -1065,7 +1065,8 @@
       return true;
     },
     canFollowContentBottom() {
-      if (anchorWin || !this.isStickyBottom() || isMainOverlayBlocked() || isDesktopThreadSideBySide()
+      if (anchorWin || !this.isStickyBottom() || isMainOverlayBlocked()
+        || (isDesktopThreadSideBySide() && !isDesktopMainFocused())
         || flashEntry.until > Date.now()) return false;
       const focus = getActiveInlineFocus();
       return !focus || focus.inDrawer;
