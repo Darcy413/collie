@@ -56,6 +56,7 @@ var (
 	}
 	localPluginIcons = map[string]bool{
 		"plug": true, "chat": true, "git": true, "cpu": true, "terminal": true,
+		"gauge": true, "chart": true, "activity": true,
 	}
 	localPluginKinds = map[string]bool{
 		"service": true, "provider": true, "bridge": true,
@@ -168,7 +169,7 @@ type LocalPluginSidebar struct {
 	Title   string `json:"title,omitempty"`   // optional short sidebar label (single-line, <= 32 runes); defaults to manifest name
 	Path    string `json:"path,omitempty"`    // optional safe root-relative path ("/...") or http(s):// URL
 	URL     string `json:"url,omitempty"`     // optional alias for path (safe root-relative path or http(s):// URL)
-	Icon    string `json:"icon,omitempty"`    // optional monochrome icon token (plug | chat | git | cpu | terminal)
+	Icon    string `json:"icon,omitempty"`    // optional monochrome icon token from localPluginIcons
 }
 
 // LocalPluginSidebarView is the sanitized sidebar page entry returned by

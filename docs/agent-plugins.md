@@ -8,6 +8,8 @@ Each JSON file registers either:
 
 Built-in engine command overrides (`claude`, `codex`, `agy`) can also be configured directly in **Automation → Settings → Local engines & command overrides** without hand-editing JSON files.
 
+For the built-in icons used by local service plugins, sidebar entries and chat buttons in `plugin.json`, see [Message actions for local plugins](plugin-message-actions.md#declare-an-action).
+
 ---
 
 ## 1. Local ACP v1 Engine (`protocol: "acp"`)
