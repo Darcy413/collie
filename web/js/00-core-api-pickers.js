@@ -2057,15 +2057,18 @@
     positionPick();
   }, { capture: true, passive: true });
   document.addEventListener("change", (e) => { if (e.target.tagName === "SELECT") syncPick(e.target); });
-  const NO_SELECT_IDS = new Set(["super-thread", "wd-thread", "wd-log", "td-list", "live-list", "recent-list", "attention", "shells", "rail-live", "collie-threads-list", "np-tasks-list", "np-files-list", "np-timers-list", "np-plans-list", "np-plans-groups", "np-pins-list", "screen", "log"]);
-  const NO_SELECT_ANCESTOR_SEL = "#super-thread,#wd-thread,#wd-log,#td-list,#live-list,#recent-list,#attention,#shells,#rail-live,#collie-threads-list,#np-tasks-list,#np-files-list,#np-timers-list,#np-plans-list,#np-plans-groups,#np-pins-list,#screen,#log";
+  const NO_SELECT_IDS = new Set(["super-thread", "wd-thread", "wd-screen", "wd-log", "td-list", "live-list", "recent-list", "shells", "rail-live", "collie-threads-list", "np-tasks-list", "np-files-list", "np-timers-list", "np-plans-list", "np-plans-groups", "np-pins-list", "screen", "log"]);
+  const NO_SELECT_ANCESTOR_SEL = [...NO_SELECT_IDS].map((id) => "#" + id).join(",");
   let _screenSkipHost = null;
+  let _wdScreenSkipHost = null;
   const isNoSelectSubtree = (t) => {
     if (!t) return false;
     if (NO_SELECT_IDS.has(t.id)) return true;
-    if (typeof t.closest === "function" && t.closest(NO_SELECT_ANCESTOR_SEL)) return true;
     const host = _screenSkipHost || (_screenSkipHost = $("#screen"));
-    return !!(host && typeof host.contains === "function" && host.contains(t));
+    if (host && typeof host.contains === "function" && host.contains(t)) return true;
+    const wdHost = _wdScreenSkipHost || (_wdScreenSkipHost = $("#wd-screen"));
+    if (wdHost && typeof wdHost.contains === "function" && wdHost.contains(t)) return true;
+    return !!(typeof t.closest === "function" && t.closest(NO_SELECT_ANCESTOR_SEL));
   };
   new MutationObserver((ms) => {
     for (const m of ms) {

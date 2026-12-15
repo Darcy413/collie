@@ -2,7 +2,7 @@
   var messageActions = (() => {
     let actions = [], signature = "", panel = null, badgeTimer;
     const visible = new Set();
-    let observer, lifecycle, hoverTimer, hoverButton;
+    let observer, lifecycle, hoverTimer, hoverButton, positionRAF = 0;
     const entryID = id => typeof id === "string" && /^e[0-9]{1,20}$/.test(id);
     const text = (s, max = 160) => typeof s === "string" ? s.trim().slice(0, max) : "";
     const list = (v, max) => Array.isArray(v) ? v.slice(0, max) : [];
@@ -107,10 +107,28 @@
       body.replaceChildren(content);
     }
 
-    function position() {
+    function cancelPosition() {
+      if (!positionRAF) return;
+      if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(positionRAF);
+      positionRAF = 0;
+    }
+    function schedulePosition() {
       if (!panel) return;
-      const { button, el } = panel;
+      if (typeof requestAnimationFrame !== "function") return position();
+      if (positionRAF) return;
+      const scheduled = panel;
+      positionRAF = requestAnimationFrame(() => {
+        positionRAF = 0;
+        if (!panel || panel !== scheduled) return;
+        position();
+      });
+    }
+    function position() {
+      cancelPosition();
+      if (!panel) return;
+      const { button, el, body } = panel;
       if (!button.isConnected) return close();
+      // Read phase: measure anchor, bounds, and panel size before writing styles.
       const r = button.getBoundingClientRect();
       const vv = window.visualViewport;
       const left = vv?.offsetLeft || 0, top = vv?.offsetTop || 0;
@@ -120,14 +138,36 @@
       if (outside({ left, top, right, bottom }) || outside(viewScroller("collie").getBoundingClientRect())
         || outside(button.parentElement.getBoundingClientRect())) return close();
 
+      const rawW = el.offsetWidth, rawH = el.offsetHeight;
+      const hasBodyMetrics = body && typeof body.scrollHeight === "number" && typeof body.clientHeight === "number";
+      const overflowH = hasBodyMetrics ? Math.max(0, body.scrollHeight - body.clientHeight) : 0;
       const pad = Math.min(12, width / 8, height / 8);
       const above = r.top - top - pad - 8, below = bottom - r.bottom - pad - 8;
       // Allow overlap with the anchor if neither side has room for a usable panel.
-      el.style.maxHeight = Math.min(592, height - 2 * pad, Math.max(120, above, below)) + "px";
-      el.style.maxWidth = (width - 2 * pad) + "px";
-      const y = above > below ? r.top - el.offsetHeight - 8 : r.bottom + 8;
-      el.style.left = Math.max(left + pad, Math.min(r.left, right - pad - el.offsetWidth)) + "px";
-      el.style.top = Math.max(top + pad, Math.min(y, bottom - pad - el.offsetHeight)) + "px";
+      const maxH = Math.min(592, height - 2 * pad, Math.max(120, above, below));
+      const maxW = width - 2 * pad;
+      const prevMaxW = panel.maxW || 0;
+      let panelW = maxW;
+      if (Number.isFinite(rawW) && rawW > 0) {
+        const wasClampedW = prevMaxW > 0 && rawW >= prevMaxW - 0.5;
+        if (!wasClampedW) panel.naturalW = rawW;
+        panelW = (wasClampedW && maxW > prevMaxW)
+          ? (panel.naturalW > 0 ? Math.min(panel.naturalW, maxW) : maxW)
+          : Math.min(rawW, maxW);
+      }
+      const panelH = Number.isFinite(rawH) && rawH > 0 ? Math.min(rawH + overflowH, maxH) : maxH;
+      const y = above > below ? r.top - panelH - 8 : r.bottom + 8;
+      const nextLeft = Math.max(left + pad, Math.min(r.left, right - pad - panelW)) + "px";
+      const nextTop = Math.max(top + pad, Math.min(y, bottom - pad - panelH)) + "px";
+      const nextMaxH = maxH + "px";
+      const nextMaxW = maxW + "px";
+      panel.maxW = maxW;
+
+      // Write phase: apply dimensions and coordinates without interleaved reads.
+      if (el.style.maxHeight !== nextMaxH) el.style.maxHeight = nextMaxH;
+      if (el.style.maxWidth !== nextMaxW) el.style.maxWidth = nextMaxW;
+      if (el.style.left !== nextLeft) el.style.left = nextLeft;
+      if (el.style.top !== nextTop) el.style.top = nextTop;
     }
     // One timer covers both the gap to the panel and travel between buttons.
     function cancelHover() {
@@ -157,6 +197,7 @@
     }
     function close(restore = false) {
       cancelHover();
+      cancelPosition();
       if (!panel) return;
       const { button, el, events } = panel;
       panel = null;
@@ -203,7 +244,8 @@
       body.setAttribute("aria-live", "polite");
       body.tabIndex = 0;
       const events = new AbortController(), opts = { capture: true, signal: events.signal };
-      panel = { el, events, dismiss };
+      const passiveOpts = { capture: true, passive: true, signal: events.signal };
+      panel = { el, body, events, dismiss };
       el.addEventListener("pointerenter", enter, { signal: events.signal });
       el.addEventListener("pointerleave", leave, { signal: events.signal });
       document.addEventListener("pointerdown", e => {
@@ -216,14 +258,16 @@
         e.stopPropagation();
         close(panel.pinned || el.contains(document.activeElement));
       }, opts);
-      window.addEventListener("resize", position, opts);
-      window.visualViewport?.addEventListener("resize", position, opts);
-      window.visualViewport?.addEventListener("scroll", position, opts);
+      window.addEventListener("resize", schedulePosition, passiveOpts);
+      window.visualViewport?.addEventListener("resize", schedulePosition, passiveOpts);
+      window.visualViewport?.addEventListener("scroll", schedulePosition, passiveOpts);
       window.addEventListener("scroll", e => {
+        if (!panel) return;
         const { button } = panel;
-        if (!button.isConnected || e.target === document || e.target === window || e.target.contains?.(button)) position();
-      }, opts);
-      el.addEventListener("toggle", position, opts);
+        if (!button.isConnected) return close();
+        if (e.target === document || e.target === window || e.target.contains?.(button)) schedulePosition();
+      }, passiveOpts);
+      el.addEventListener("toggle", schedulePosition, opts);
       anchor(button, pinned);
       if (!panel) return;
       // Retain just the latest detail per action. Shared topic buttons reuse the flight.

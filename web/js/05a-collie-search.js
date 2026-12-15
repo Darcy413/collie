@@ -326,7 +326,7 @@
           const cntHtml = tp.totalCount > 0 ? `<span class="ss-state-txt">${esc(tx("search.topicMsgCount", "{n} 条", { n: tp.totalCount }))}</span>` : "";
           const pinHtml = tp.pinned ? `<span class="ss-topic-pin" aria-hidden="true">${ICON_TOPIC_PIN_FILLED}</span>` : "";
           const snipHtml = tp.preview ? `<div class="ss-snip">${q ? highlightSnippet(tp.preview, q) : esc(tp.preview)}</div>` : "";
-          parts.push(`<button type="button" class="ss-item" id="ss-opt-${idx}" role="option" aria-selected="false" data-topic-idx="${ti}">
+          parts.push(`<button type="button" class="ss-item" id="ss-opt-${idx}" role="option" aria-selected="false" data-ss-idx="${idx}" data-topic-idx="${ti}">
           <div class="ss-top"><span class="ss-topic-ico" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M2.5 3.5h11a1 1 0 0 1 1 1v6.2a1 1 0 0 1-1 1H6.3l-2.8 2.1v-2.1h-1a1 1 0 0 1-1-1V4.5a1 1 0 0 1 1-1Z"/></svg></span><span class="ss-who task">${titleHtml}</span>${pinHtml}${cntHtml}<span class="ss-when"${whenTip ? ` title="${esc(whenTip)}"` : ""}>${esc(whenStr)}</span></div>
           ${snipHtml}
         </button>`);
@@ -344,7 +344,7 @@
           const srcLbl = cleanSourceBadgeLabel(h.source_label);
           const srcHtml = srcLbl ? `<span class="ss-src" title="${esc(srcLbl)}">${esc(srcLbl)}</span>` : "";
           const targetAttr = h.target_id ? ` data-target-id="${esc(h.target_id)}"` : "";
-          parts.push(`<button type="button" class="ss-item" id="ss-opt-${idx}" role="option" aria-selected="false" data-hit-id="${esc(h.id)}"${targetAttr}>
+          parts.push(`<button type="button" class="ss-item" id="ss-opt-${idx}" role="option" aria-selected="false" data-ss-idx="${idx}" data-hit-id="${esc(h.id)}"${targetAttr}>
           <div class="ss-top"><span class="ss-who ${h.role === "user" ? "user" : h.role === "event" ? "task" : "collie"}">${who}</span>${srcHtml}<span class="ss-when"${at ? ` title="${esc(fullTime(at))}"` : ""}>${esc(at ? sepTime(at) : "")}</span></div>
           <div class="ss-snip">${highlightSnippet(h.snippet, q)}</div>
         </button>`);
@@ -388,7 +388,7 @@
           }
           const snipHtml = t.briefSnippet ? `<div class="ss-snip">${highlightTermsHTML(t.briefSnippet, t.highlightQuery)}</div>` : "";
           const stateCls = t.isAttn ? " is-attn" : t.isArchivedWorker ? " is-archived" : "";
-          parts.push(`<button type="button" class="ss-item" id="ss-opt-${idx}" role="option" aria-selected="false" data-task-idx="${ti}">
+          parts.push(`<button type="button" class="ss-item" id="ss-opt-${idx}" role="option" aria-selected="false" data-ss-idx="${idx}" data-task-idx="${ti}">
           <div class="ss-top"><span class="ss-dot ${esc(t.dotCls)}" aria-hidden="true"></span><span class="ss-who task">${highlightTermsHTML(t.displayTitle, t.highlightQuery)}</span><span class="ss-state-txt${stateCls}">${esc(t.stateLabel)}</span><span class="ss-when"${whenTip ? ` title="${esc(whenTip)}"` : ""}>${esc(whenStr)}</span></div>
           ${snipHtml}
         </button>`);
@@ -405,7 +405,7 @@
           const pathBadge = memPath && memPath !== titleStr ? `<span class="ss-src" title="${esc(memPath)}">${esc(memPath)}</span>` : "";
           const at = +new Date(m.at) || 0;
           const snipHtml = m.snippet ? `<div class="ss-snip">${highlightSnippet(m.snippet, q)}</div>` : "";
-          parts.push(`<button type="button" class="ss-item" id="ss-opt-${idx}" role="option" aria-selected="false" data-mem-idx="${mi}">
+          parts.push(`<button type="button" class="ss-item" id="ss-opt-${idx}" role="option" aria-selected="false" data-ss-idx="${idx}" data-mem-idx="${mi}">
           <div class="ss-top"><span class="ss-who task">${highlightTermsHTML(titleStr, q)}</span>${pathBadge}<span class="ss-when"${at ? ` title="${esc(fullTime(at))}"` : ""}>${esc(at ? sepTime(at) : "")}</span></div>
           ${snipHtml}
         </button>`);
@@ -486,6 +486,7 @@
     };
     let searchCloseTimer = 0;
     let searchInputLastFocusedAt = 0;
+    let searchKeyNavAt = 0, lastSearchHoverX = NaN, lastSearchHoverY = NaN;
     const cancelPendingSearchClose = () => {
       if (searchCloseTimer) { clearTimeout(searchCloseTimer); searchCloseTimer = 0; }
       wrap?.removeAttribute?.("data-closing");
@@ -546,6 +547,9 @@
       searchAbort?.abort();
       searchSeq++;
       if (searchCloseTimer) { clearTimeout(searchCloseTimer); searchCloseTimer = 0; }
+      searchKeyNavAt = 0;
+      lastSearchHoverX = NaN;
+      lastSearchHoverY = NaN;
       const alreadyHidden = wrap.hidden && !wrap.hasAttribute?.("data-closing");
       superSearchOpen = false;
       if (typeof syncRootVHNow === "function") syncRootVHNow();
@@ -807,11 +811,13 @@
       if (e.key === "ArrowDown" && searchFlat.length) {
         e.preventDefault();
         if (panel.hidden) showSearchPanel();
+        searchKeyNavAt = performance.now();
         searchIdx = (searchIdx + 1) % searchFlat.length;
         syncSearchActive(true);
       } else if (e.key === "ArrowUp" && searchFlat.length) {
         e.preventDefault();
         if (panel.hidden) showSearchPanel();
+        searchKeyNavAt = performance.now();
         searchIdx = (searchIdx - 1 + searchFlat.length) % searchFlat.length;
         syncSearchActive(true);
       } else if (e.key === "Enter") {
@@ -829,11 +835,18 @@
         }
       }
     });
-    listEl?.addEventListener("mousemove", (e) => {
-      const item = e.target.closest(".ss-item");
+    listEl?.addEventListener("pointerover", (e) => {
+      if (e.pointerType === "touch") return;
+      if (Number.isFinite(e.clientX) && Number.isFinite(e.clientY)) {
+        if (e.clientX === lastSearchHoverX && e.clientY === lastSearchHoverY && (performance.now() - searchKeyNavAt) < 160) return;
+        lastSearchHoverX = e.clientX;
+        lastSearchHoverY = e.clientY;
+      }
+      const item = e.target?.closest?.(".ss-item");
       if (!item) return;
-      const idx = $$(".ss-item", listEl).indexOf(item);
-      if (idx >= 0 && idx !== searchIdx) {
+      const raw = item.dataset?.ssIdx ?? item.getAttribute?.("data-ss-idx");
+      const idx = (raw != null && raw !== "") ? Number(raw) : -1;
+      if (Number.isInteger(idx) && idx >= 0 && idx < searchFlat.length && idx !== searchIdx) {
         searchIdx = idx;
         syncSearchActive(false);
       }

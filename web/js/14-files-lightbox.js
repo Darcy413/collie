@@ -1773,36 +1773,66 @@
     thumbs.delete(p);
     thumbs.set(p, v);
   }
-  function isThumbNearViewport(p) {
-    if (!p || typeof document === "undefined" || typeof document.querySelectorAll !== "function") return false;
-    const vh = (typeof window !== "undefined" && window.innerHeight) || 900;
-    const margin = 800;
-    for (const btn of document.querySelectorAll(".thumb[data-img]")) {
-      if (btn.dataset?.img !== p || !btn.isConnected) continue;
-      if (typeof btn.getBoundingClientRect !== "function") return true;
-      const r = btn.getBoundingClientRect();
-      if ((r.width > 0 || r.height > 0) && r.bottom >= -margin && r.top <= vh + margin) return true;
-    }
-    return false;
-  }
   function evictThumbsLRU() {
     const max = thumbLRULimit();
     let loadedCount = 0;
     for (const v of thumbs.values()) if (v) loadedCount++;
     if (loadedCount <= max) return;
     const lbOpenSrc = (lightbox?.open && lbImg?.getAttribute?.("src")) || "";
-    for (const [p, url] of [...thumbs.entries()]) {
-      if (loadedCount <= max) break;
+    const candidates = [];
+    const candidatePaths = new Set();
+    for (const [p, url] of thumbs.entries()) {
       if (!url) continue;
       if (lbOpenSrc && lbOpenSrc === url) continue;
       if (lbTabProtected.has(url)) continue;
-      if (isThumbNearViewport(p)) continue;
+      candidates.push([p, url]);
+      candidatePaths.add(p);
+    }
+    if (!candidates.length) return;
+
+    // Single DOM collection pass for all eviction candidates.
+    const btnsByPath = new Map();
+    if (typeof document !== "undefined" && typeof document.querySelectorAll === "function") {
+      for (const btn of document.querySelectorAll(".thumb[data-img]")) {
+        const p = btn.dataset?.img;
+        if (!p || !candidatePaths.has(p)) continue;
+        let list = btnsByPath.get(p);
+        if (!list) { list = []; btnsByPath.set(p, list); }
+        list.push(btn);
+      }
+    }
+
+    // Read phase: measure viewport visibility/positions before mutating any node.
+    const vh = (typeof window !== "undefined" && window.innerHeight) || 900;
+    const margin = 800;
+    const toEvict = [];
+    for (const [p, url] of candidates) {
+      if (loadedCount - toEvict.length <= max) break;
+      const btns = btnsByPath.get(p);
+      let near = false;
+      if (btns) {
+        for (const btn of btns) {
+          if (!btn.isConnected) continue;
+          if (typeof btn.getBoundingClientRect !== "function") { near = true; break; }
+          const r = btn.getBoundingClientRect();
+          if ((r.width > 0 || r.height > 0) && r.bottom >= -margin && r.top <= vh + margin) {
+            near = true;
+            break;
+          }
+        }
+      }
+      if (!near) toEvict.push([p, url, btns]);
+    }
+    if (!toEvict.length) return;
+
+    // Write phase: batch-clear src/attributes, re-observe, and revoke object URLs.
+    for (const [p, url, btns] of toEvict) {
       thumbs.delete(p);
       decodedThumbs.delete(p);
-      loadedCount--;
-      if (typeof document !== "undefined" && typeof document.querySelectorAll === "function") {
-        for (const el of document.querySelectorAll(".thumb[data-img] img")) {
-          if (el.parentElement?.dataset?.img === p) {
+      if (btns) {
+        for (const btn of btns) {
+          const el = btn.querySelector?.("img") || (btn.children ? [...btn.children].find((c) => c?.tagName === "IMG") : null);
+          if (el && el.tagName === "IMG" && (el.parentElement == null || el.parentElement.dataset?.img === p)) {
             el.removeAttribute("src");
             if (el.dataset) delete el.dataset.asked;
             el.classList?.remove("is-img-loading");

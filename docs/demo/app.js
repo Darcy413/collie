@@ -2060,15 +2060,18 @@
     positionPick();
   }, { capture: true, passive: true });
   document.addEventListener("change", (e) => { if (e.target.tagName === "SELECT") syncPick(e.target); });
-  const NO_SELECT_IDS = new Set(["super-thread", "wd-thread", "wd-log", "td-list", "live-list", "recent-list", "attention", "shells", "rail-live", "collie-threads-list", "np-tasks-list", "np-files-list", "np-timers-list", "np-plans-list", "np-plans-groups", "np-pins-list", "screen", "log"]);
-  const NO_SELECT_ANCESTOR_SEL = "#super-thread,#wd-thread,#wd-log,#td-list,#live-list,#recent-list,#attention,#shells,#rail-live,#collie-threads-list,#np-tasks-list,#np-files-list,#np-timers-list,#np-plans-list,#np-plans-groups,#np-pins-list,#screen,#log";
+  const NO_SELECT_IDS = new Set(["super-thread", "wd-thread", "wd-screen", "wd-log", "td-list", "live-list", "recent-list", "shells", "rail-live", "collie-threads-list", "np-tasks-list", "np-files-list", "np-timers-list", "np-plans-list", "np-plans-groups", "np-pins-list", "screen", "log"]);
+  const NO_SELECT_ANCESTOR_SEL = [...NO_SELECT_IDS].map((id) => "#" + id).join(",");
   let _screenSkipHost = null;
+  let _wdScreenSkipHost = null;
   const isNoSelectSubtree = (t) => {
     if (!t) return false;
     if (NO_SELECT_IDS.has(t.id)) return true;
-    if (typeof t.closest === "function" && t.closest(NO_SELECT_ANCESTOR_SEL)) return true;
     const host = _screenSkipHost || (_screenSkipHost = $("#screen"));
-    return !!(host && typeof host.contains === "function" && host.contains(t));
+    if (host && typeof host.contains === "function" && host.contains(t)) return true;
+    const wdHost = _wdScreenSkipHost || (_wdScreenSkipHost = $("#wd-screen"));
+    if (wdHost && typeof wdHost.contains === "function" && wdHost.contains(t)) return true;
+    return !!(typeof t.closest === "function" && t.closest(NO_SELECT_ANCESTOR_SEL));
   };
   new MutationObserver((ms) => {
     for (const m of ms) {
@@ -17251,7 +17254,7 @@
           const cntHtml = tp.totalCount > 0 ? `<span class="ss-state-txt">${esc(tx("search.topicMsgCount", "{n} 条", { n: tp.totalCount }))}</span>` : "";
           const pinHtml = tp.pinned ? `<span class="ss-topic-pin" aria-hidden="true">${ICON_TOPIC_PIN_FILLED}</span>` : "";
           const snipHtml = tp.preview ? `<div class="ss-snip">${q ? highlightSnippet(tp.preview, q) : esc(tp.preview)}</div>` : "";
-          parts.push(`<button type="button" class="ss-item" id="ss-opt-${idx}" role="option" aria-selected="false" data-topic-idx="${ti}">
+          parts.push(`<button type="button" class="ss-item" id="ss-opt-${idx}" role="option" aria-selected="false" data-ss-idx="${idx}" data-topic-idx="${ti}">
           <div class="ss-top"><span class="ss-topic-ico" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M2.5 3.5h11a1 1 0 0 1 1 1v6.2a1 1 0 0 1-1 1H6.3l-2.8 2.1v-2.1h-1a1 1 0 0 1-1-1V4.5a1 1 0 0 1 1-1Z"/></svg></span><span class="ss-who task">${titleHtml}</span>${pinHtml}${cntHtml}<span class="ss-when"${whenTip ? ` title="${esc(whenTip)}"` : ""}>${esc(whenStr)}</span></div>
           ${snipHtml}
         </button>`);
@@ -17269,7 +17272,7 @@
           const srcLbl = cleanSourceBadgeLabel(h.source_label);
           const srcHtml = srcLbl ? `<span class="ss-src" title="${esc(srcLbl)}">${esc(srcLbl)}</span>` : "";
           const targetAttr = h.target_id ? ` data-target-id="${esc(h.target_id)}"` : "";
-          parts.push(`<button type="button" class="ss-item" id="ss-opt-${idx}" role="option" aria-selected="false" data-hit-id="${esc(h.id)}"${targetAttr}>
+          parts.push(`<button type="button" class="ss-item" id="ss-opt-${idx}" role="option" aria-selected="false" data-ss-idx="${idx}" data-hit-id="${esc(h.id)}"${targetAttr}>
           <div class="ss-top"><span class="ss-who ${h.role === "user" ? "user" : h.role === "event" ? "task" : "collie"}">${who}</span>${srcHtml}<span class="ss-when"${at ? ` title="${esc(fullTime(at))}"` : ""}>${esc(at ? sepTime(at) : "")}</span></div>
           <div class="ss-snip">${highlightSnippet(h.snippet, q)}</div>
         </button>`);
@@ -17313,7 +17316,7 @@
           }
           const snipHtml = t.briefSnippet ? `<div class="ss-snip">${highlightTermsHTML(t.briefSnippet, t.highlightQuery)}</div>` : "";
           const stateCls = t.isAttn ? " is-attn" : t.isArchivedWorker ? " is-archived" : "";
-          parts.push(`<button type="button" class="ss-item" id="ss-opt-${idx}" role="option" aria-selected="false" data-task-idx="${ti}">
+          parts.push(`<button type="button" class="ss-item" id="ss-opt-${idx}" role="option" aria-selected="false" data-ss-idx="${idx}" data-task-idx="${ti}">
           <div class="ss-top"><span class="ss-dot ${esc(t.dotCls)}" aria-hidden="true"></span><span class="ss-who task">${highlightTermsHTML(t.displayTitle, t.highlightQuery)}</span><span class="ss-state-txt${stateCls}">${esc(t.stateLabel)}</span><span class="ss-when"${whenTip ? ` title="${esc(whenTip)}"` : ""}>${esc(whenStr)}</span></div>
           ${snipHtml}
         </button>`);
@@ -17330,7 +17333,7 @@
           const pathBadge = memPath && memPath !== titleStr ? `<span class="ss-src" title="${esc(memPath)}">${esc(memPath)}</span>` : "";
           const at = +new Date(m.at) || 0;
           const snipHtml = m.snippet ? `<div class="ss-snip">${highlightSnippet(m.snippet, q)}</div>` : "";
-          parts.push(`<button type="button" class="ss-item" id="ss-opt-${idx}" role="option" aria-selected="false" data-mem-idx="${mi}">
+          parts.push(`<button type="button" class="ss-item" id="ss-opt-${idx}" role="option" aria-selected="false" data-ss-idx="${idx}" data-mem-idx="${mi}">
           <div class="ss-top"><span class="ss-who task">${highlightTermsHTML(titleStr, q)}</span>${pathBadge}<span class="ss-when"${at ? ` title="${esc(fullTime(at))}"` : ""}>${esc(at ? sepTime(at) : "")}</span></div>
           ${snipHtml}
         </button>`);
@@ -17411,6 +17414,7 @@
     };
     let searchCloseTimer = 0;
     let searchInputLastFocusedAt = 0;
+    let searchKeyNavAt = 0, lastSearchHoverX = NaN, lastSearchHoverY = NaN;
     const cancelPendingSearchClose = () => {
       if (searchCloseTimer) { clearTimeout(searchCloseTimer); searchCloseTimer = 0; }
       wrap?.removeAttribute?.("data-closing");
@@ -17471,6 +17475,9 @@
       searchAbort?.abort();
       searchSeq++;
       if (searchCloseTimer) { clearTimeout(searchCloseTimer); searchCloseTimer = 0; }
+      searchKeyNavAt = 0;
+      lastSearchHoverX = NaN;
+      lastSearchHoverY = NaN;
       const alreadyHidden = wrap.hidden && !wrap.hasAttribute?.("data-closing");
       superSearchOpen = false;
       if (typeof syncRootVHNow === "function") syncRootVHNow();
@@ -17732,11 +17739,13 @@
       if (e.key === "ArrowDown" && searchFlat.length) {
         e.preventDefault();
         if (panel.hidden) showSearchPanel();
+        searchKeyNavAt = performance.now();
         searchIdx = (searchIdx + 1) % searchFlat.length;
         syncSearchActive(true);
       } else if (e.key === "ArrowUp" && searchFlat.length) {
         e.preventDefault();
         if (panel.hidden) showSearchPanel();
+        searchKeyNavAt = performance.now();
         searchIdx = (searchIdx - 1 + searchFlat.length) % searchFlat.length;
         syncSearchActive(true);
       } else if (e.key === "Enter") {
@@ -17754,11 +17763,18 @@
         }
       }
     });
-    listEl?.addEventListener("mousemove", (e) => {
-      const item = e.target.closest(".ss-item");
+    listEl?.addEventListener("pointerover", (e) => {
+      if (e.pointerType === "touch") return;
+      if (Number.isFinite(e.clientX) && Number.isFinite(e.clientY)) {
+        if (e.clientX === lastSearchHoverX && e.clientY === lastSearchHoverY && (performance.now() - searchKeyNavAt) < 160) return;
+        lastSearchHoverX = e.clientX;
+        lastSearchHoverY = e.clientY;
+      }
+      const item = e.target?.closest?.(".ss-item");
       if (!item) return;
-      const idx = $$(".ss-item", listEl).indexOf(item);
-      if (idx >= 0 && idx !== searchIdx) {
+      const raw = item.dataset?.ssIdx ?? item.getAttribute?.("data-ss-idx");
+      const idx = (raw != null && raw !== "") ? Number(raw) : -1;
+      if (Number.isInteger(idx) && idx >= 0 && idx < searchFlat.length && idx !== searchIdx) {
         searchIdx = idx;
         syncSearchActive(false);
       }
@@ -20293,7 +20309,7 @@
   var messageActions = (() => {
     let actions = [], signature = "", panel = null, badgeTimer;
     const visible = new Set();
-    let observer, lifecycle, hoverTimer, hoverButton;
+    let observer, lifecycle, hoverTimer, hoverButton, positionRAF = 0;
     const entryID = id => typeof id === "string" && /^e[0-9]{1,20}$/.test(id);
     const text = (s, max = 160) => typeof s === "string" ? s.trim().slice(0, max) : "";
     const list = (v, max) => Array.isArray(v) ? v.slice(0, max) : [];
@@ -20398,10 +20414,28 @@
       body.replaceChildren(content);
     }
 
-    function position() {
+    function cancelPosition() {
+      if (!positionRAF) return;
+      if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(positionRAF);
+      positionRAF = 0;
+    }
+    function schedulePosition() {
       if (!panel) return;
-      const { button, el } = panel;
+      if (typeof requestAnimationFrame !== "function") return position();
+      if (positionRAF) return;
+      const scheduled = panel;
+      positionRAF = requestAnimationFrame(() => {
+        positionRAF = 0;
+        if (!panel || panel !== scheduled) return;
+        position();
+      });
+    }
+    function position() {
+      cancelPosition();
+      if (!panel) return;
+      const { button, el, body } = panel;
       if (!button.isConnected) return close();
+      // Read phase: measure anchor, bounds, and panel size before writing styles.
       const r = button.getBoundingClientRect();
       const vv = window.visualViewport;
       const left = vv?.offsetLeft || 0, top = vv?.offsetTop || 0;
@@ -20411,14 +20445,36 @@
       if (outside({ left, top, right, bottom }) || outside(viewScroller("collie").getBoundingClientRect())
         || outside(button.parentElement.getBoundingClientRect())) return close();
 
+      const rawW = el.offsetWidth, rawH = el.offsetHeight;
+      const hasBodyMetrics = body && typeof body.scrollHeight === "number" && typeof body.clientHeight === "number";
+      const overflowH = hasBodyMetrics ? Math.max(0, body.scrollHeight - body.clientHeight) : 0;
       const pad = Math.min(12, width / 8, height / 8);
       const above = r.top - top - pad - 8, below = bottom - r.bottom - pad - 8;
       // Allow overlap with the anchor if neither side has room for a usable panel.
-      el.style.maxHeight = Math.min(592, height - 2 * pad, Math.max(120, above, below)) + "px";
-      el.style.maxWidth = (width - 2 * pad) + "px";
-      const y = above > below ? r.top - el.offsetHeight - 8 : r.bottom + 8;
-      el.style.left = Math.max(left + pad, Math.min(r.left, right - pad - el.offsetWidth)) + "px";
-      el.style.top = Math.max(top + pad, Math.min(y, bottom - pad - el.offsetHeight)) + "px";
+      const maxH = Math.min(592, height - 2 * pad, Math.max(120, above, below));
+      const maxW = width - 2 * pad;
+      const prevMaxW = panel.maxW || 0;
+      let panelW = maxW;
+      if (Number.isFinite(rawW) && rawW > 0) {
+        const wasClampedW = prevMaxW > 0 && rawW >= prevMaxW - 0.5;
+        if (!wasClampedW) panel.naturalW = rawW;
+        panelW = (wasClampedW && maxW > prevMaxW)
+          ? (panel.naturalW > 0 ? Math.min(panel.naturalW, maxW) : maxW)
+          : Math.min(rawW, maxW);
+      }
+      const panelH = Number.isFinite(rawH) && rawH > 0 ? Math.min(rawH + overflowH, maxH) : maxH;
+      const y = above > below ? r.top - panelH - 8 : r.bottom + 8;
+      const nextLeft = Math.max(left + pad, Math.min(r.left, right - pad - panelW)) + "px";
+      const nextTop = Math.max(top + pad, Math.min(y, bottom - pad - panelH)) + "px";
+      const nextMaxH = maxH + "px";
+      const nextMaxW = maxW + "px";
+      panel.maxW = maxW;
+
+      // Write phase: apply dimensions and coordinates without interleaved reads.
+      if (el.style.maxHeight !== nextMaxH) el.style.maxHeight = nextMaxH;
+      if (el.style.maxWidth !== nextMaxW) el.style.maxWidth = nextMaxW;
+      if (el.style.left !== nextLeft) el.style.left = nextLeft;
+      if (el.style.top !== nextTop) el.style.top = nextTop;
     }
     // One timer covers both the gap to the panel and travel between buttons.
     function cancelHover() {
@@ -20448,6 +20504,7 @@
     }
     function close(restore = false) {
       cancelHover();
+      cancelPosition();
       if (!panel) return;
       const { button, el, events } = panel;
       panel = null;
@@ -20494,7 +20551,8 @@
       body.setAttribute("aria-live", "polite");
       body.tabIndex = 0;
       const events = new AbortController(), opts = { capture: true, signal: events.signal };
-      panel = { el, events, dismiss };
+      const passiveOpts = { capture: true, passive: true, signal: events.signal };
+      panel = { el, body, events, dismiss };
       el.addEventListener("pointerenter", enter, { signal: events.signal });
       el.addEventListener("pointerleave", leave, { signal: events.signal });
       document.addEventListener("pointerdown", e => {
@@ -20507,14 +20565,16 @@
         e.stopPropagation();
         close(panel.pinned || el.contains(document.activeElement));
       }, opts);
-      window.addEventListener("resize", position, opts);
-      window.visualViewport?.addEventListener("resize", position, opts);
-      window.visualViewport?.addEventListener("scroll", position, opts);
+      window.addEventListener("resize", schedulePosition, passiveOpts);
+      window.visualViewport?.addEventListener("resize", schedulePosition, passiveOpts);
+      window.visualViewport?.addEventListener("scroll", schedulePosition, passiveOpts);
       window.addEventListener("scroll", e => {
+        if (!panel) return;
         const { button } = panel;
-        if (!button.isConnected || e.target === document || e.target === window || e.target.contains?.(button)) position();
-      }, opts);
-      el.addEventListener("toggle", position, opts);
+        if (!button.isConnected) return close();
+        if (e.target === document || e.target === window || e.target.contains?.(button)) schedulePosition();
+      }, passiveOpts);
+      el.addEventListener("toggle", schedulePosition, opts);
       anchor(button, pinned);
       if (!panel) return;
       // Retain just the latest detail per action. Shared topic buttons reuse the flight.
@@ -55341,36 +55401,66 @@
     thumbs.delete(p);
     thumbs.set(p, v);
   }
-  function isThumbNearViewport(p) {
-    if (!p || typeof document === "undefined" || typeof document.querySelectorAll !== "function") return false;
-    const vh = (typeof window !== "undefined" && window.innerHeight) || 900;
-    const margin = 800;
-    for (const btn of document.querySelectorAll(".thumb[data-img]")) {
-      if (btn.dataset?.img !== p || !btn.isConnected) continue;
-      if (typeof btn.getBoundingClientRect !== "function") return true;
-      const r = btn.getBoundingClientRect();
-      if ((r.width > 0 || r.height > 0) && r.bottom >= -margin && r.top <= vh + margin) return true;
-    }
-    return false;
-  }
   function evictThumbsLRU() {
     const max = thumbLRULimit();
     let loadedCount = 0;
     for (const v of thumbs.values()) if (v) loadedCount++;
     if (loadedCount <= max) return;
     const lbOpenSrc = (lightbox?.open && lbImg?.getAttribute?.("src")) || "";
-    for (const [p, url] of [...thumbs.entries()]) {
-      if (loadedCount <= max) break;
+    const candidates = [];
+    const candidatePaths = new Set();
+    for (const [p, url] of thumbs.entries()) {
       if (!url) continue;
       if (lbOpenSrc && lbOpenSrc === url) continue;
       if (lbTabProtected.has(url)) continue;
-      if (isThumbNearViewport(p)) continue;
+      candidates.push([p, url]);
+      candidatePaths.add(p);
+    }
+    if (!candidates.length) return;
+
+    // Single DOM collection pass for all eviction candidates.
+    const btnsByPath = new Map();
+    if (typeof document !== "undefined" && typeof document.querySelectorAll === "function") {
+      for (const btn of document.querySelectorAll(".thumb[data-img]")) {
+        const p = btn.dataset?.img;
+        if (!p || !candidatePaths.has(p)) continue;
+        let list = btnsByPath.get(p);
+        if (!list) { list = []; btnsByPath.set(p, list); }
+        list.push(btn);
+      }
+    }
+
+    // Read phase: measure viewport visibility/positions before mutating any node.
+    const vh = (typeof window !== "undefined" && window.innerHeight) || 900;
+    const margin = 800;
+    const toEvict = [];
+    for (const [p, url] of candidates) {
+      if (loadedCount - toEvict.length <= max) break;
+      const btns = btnsByPath.get(p);
+      let near = false;
+      if (btns) {
+        for (const btn of btns) {
+          if (!btn.isConnected) continue;
+          if (typeof btn.getBoundingClientRect !== "function") { near = true; break; }
+          const r = btn.getBoundingClientRect();
+          if ((r.width > 0 || r.height > 0) && r.bottom >= -margin && r.top <= vh + margin) {
+            near = true;
+            break;
+          }
+        }
+      }
+      if (!near) toEvict.push([p, url, btns]);
+    }
+    if (!toEvict.length) return;
+
+    // Write phase: batch-clear src/attributes, re-observe, and revoke object URLs.
+    for (const [p, url, btns] of toEvict) {
       thumbs.delete(p);
       decodedThumbs.delete(p);
-      loadedCount--;
-      if (typeof document !== "undefined" && typeof document.querySelectorAll === "function") {
-        for (const el of document.querySelectorAll(".thumb[data-img] img")) {
-          if (el.parentElement?.dataset?.img === p) {
+      if (btns) {
+        for (const btn of btns) {
+          const el = btn.querySelector?.("img") || (btn.children ? [...btn.children].find((c) => c?.tagName === "IMG") : null);
+          if (el && el.tagName === "IMG" && (el.parentElement == null || el.parentElement.dataset?.img === p)) {
             el.removeAttribute("src");
             if (el.dataset) delete el.dataset.asked;
             el.classList?.remove("is-img-loading");
@@ -76654,7 +76744,7 @@
       "#super-input", "#input", "#x-input", "#wd-input", "#td-input",
       "#file-view", "#thread-drawer", "#worker-drawer", "#notes-pane",
       "#super-search", "#super-search-card", "#super-search-list",
-      "#login", "#quota-popover", "#collie-head-pop", "#side-plugins-pop", "#pending-list",
+      "#login", "#quota-popover", "#collie-head-pop", "#side-plugins-pop", "#hub-switch-pop", "#pending-list",
       "#wd-topic-menu", "#wd-more-menu",
     ]) setVHProp($(sel), v);
     setVHProp(pickPop, v);
