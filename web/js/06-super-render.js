@@ -608,7 +608,7 @@
     const { q, targetId, isWorkerQuote, isExcerpt, isExternalQuote, openRoot, topicTitle, totalCount, hasExplicitTopic, workerLabel, fullTitle } = qi;
     const eKey = entryKey(e);
     if (isExternalQuote) {
-      return renderExternalQuoteHtml(q, eKey ? `main:${eKey}` : "");
+      return renderExternalQuoteHtml(q, eKey ? `main:${eKey}` : "", e?.source_label || e?.via || "");
     }
     const targetEnt = targetId
       ? (entryById.get(targetId) || threadInfo.byId.get(targetId) || knownThreadInfo.byId.get(targetId) || null)

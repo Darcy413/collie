@@ -16947,9 +16947,22 @@
     }
     return false;
   }
-  function renderExternalQuoteHtml(q, toggleKey) {
+  function resolveExternalQuoteWho(rawWho, sourceLabel) {
+    const who = String(rawWho || "").trim();
+    if (!who) return "";
+    const src = cleanSourceBadgeLabel(sourceLabel);
+    if (src) {
+      const parts = src.split("·").map((s) => s.trim()).filter(Boolean);
+      const tail = parts.length ? parts[parts.length - 1] : "";
+      if (tail && tail.replace(/\s+/g, "") === who.replace(/\s+/g, "")) {
+        return "";
+      }
+    }
+    return who;
+  }
+  function renderExternalQuoteHtml(q, toggleKey, sourceLabel = "") {
     if (!isStructuredExternalQuote(q)) return "";
-    const who = String(q.who || "").trim();
+    const who = resolveExternalQuoteWho(q.who, sourceLabel);
     const rawText = String(q.text || "").replace(/\r\n?/g, "\n").trim();
     if (!rawText) return "";
     const expandable = isExternalQuoteExpandable(who, rawText);
@@ -22659,7 +22672,7 @@
     const { q, targetId, isWorkerQuote, isExcerpt, isExternalQuote, openRoot, topicTitle, totalCount, hasExplicitTopic, workerLabel, fullTitle } = qi;
     const eKey = entryKey(e);
     if (isExternalQuote) {
-      return renderExternalQuoteHtml(q, eKey ? `main:${eKey}` : "");
+      return renderExternalQuoteHtml(q, eKey ? `main:${eKey}` : "", e?.source_label || e?.via || "");
     }
     const targetEnt = targetId
       ? (entryById.get(targetId) || threadInfo.byId.get(targetId) || knownThreadInfo.byId.get(targetId) || null)
@@ -55234,7 +55247,7 @@
             const rootQuoteHtml = !hasRootQuote
               ? ""
               : hasExternalQuote
-                ? renderExternalQuoteHtml(m.re, k ? `td:${k}` : "")
+                ? renderExternalQuoteHtml(m.re, k ? `td:${k}` : "", m?.source_label || m?.via || "")
                 : (hasExcerptQuote && m.re.entry
                   ? (info.byId.has(m.re.entry)
                     ? `<button type="button" class="re is-excerpt" data-jump-drawer="${esc(m.re.entry)}" title="${esc(rootQuoteFmt.plain || m.re.text || "")}">${rootQuoteInner}</button>`

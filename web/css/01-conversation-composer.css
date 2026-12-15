@@ -551,6 +551,7 @@
 }
 #v-collie .re.is-ext-quote .re-ext-sep { display: inline; color: var(--fg-3); }
 #v-collie .re.is-ext-quote .re-ext-txt { display: inline; }
+#v-collie .re.is-ext-quote:not(.is-expanded) .re-ext-txt { word-break: break-all; }
 #v-collie .re.is-ext-quote.is-expanded .re-ext-main {
   display: block; -webkit-line-clamp: unset; overflow: visible;
 }

@@ -1555,7 +1555,7 @@
             const rootQuoteHtml = !hasRootQuote
               ? ""
               : hasExternalQuote
-                ? renderExternalQuoteHtml(m.re, k ? `td:${k}` : "")
+                ? renderExternalQuoteHtml(m.re, k ? `td:${k}` : "", m?.source_label || m?.via || "")
                 : (hasExcerptQuote && m.re.entry
                   ? (info.byId.has(m.re.entry)
                     ? `<button type="button" class="re is-excerpt" data-jump-drawer="${esc(m.re.entry)}" title="${esc(rootQuoteFmt.plain || m.re.text || "")}">${rootQuoteInner}</button>`

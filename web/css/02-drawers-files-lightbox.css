@@ -1652,6 +1652,7 @@ a.td-worker.is-ended:hover { color: var(--fg-2); }
 .td-text .re.is-ext-quote .re-who { display: inline; color: var(--fg-2); font-weight: 500; transition: color .14s ease; }
 .td-text .re.is-ext-quote .re-ext-sep { display: inline; color: var(--fg-3); }
 .td-text .re.is-ext-quote .re-ext-txt { display: inline; }
+.td-text .re.is-ext-quote:not(.is-expanded) .re-ext-txt { word-break: break-all; }
 .td-text .re.is-ext-quote.is-expanded .re-ext-main { display: block; -webkit-line-clamp: unset; overflow: visible; }
 .td-text .re.is-ext-quote.is-expanded .re-who { display: block; margin-bottom: 2px; color: var(--fg-2); }
 .td-text .re.is-ext-quote.is-expanded .re-ext-sep { display: none; }

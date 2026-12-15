@@ -551,6 +551,52 @@ function createEnv() {
   const tdPlaceholder13 = tdList.querySelector(".td-quote-only");
   assert.ok(tdPlaceholder13 && tdPlaceholder13.textContent === "引用了以上消息", "thread drawer quote-only message renders graceful placeholder");
   assert.equal(env.apiCalls.filter((u) => u.includes("/earlier")).length, 0, "no spurious /earlier lookups");
+
+  // 4) Direct-message source_label deduplication vs group chat preservation + width estimation.
+  //    Text of 80 ASCII cols: without "Alice · " (80 <= 84 -> 2 lines, NOT expandable),
+  //    with "Alice · " (80 + 8 = 88 > 84 -> 3 lines, expandable).
+  const borderQuote = { who: "Alice", text: "x".repeat(80) };
+  const dmHtml = hooks.renderExternalQuoteHtml(borderQuote, "main:dm1", "飞书·Alice");
+  assert.ok(dmHtml.startsWith('<div class="re is-ext-quote">'), "1v1 DM dedup drops redundant who so 80-col text fits in 2 lines without expand button: " + dmHtml);
+  assert.equal(dmHtml.includes("re-who"), false, "1v1 DM dedup must omit .re-who");
+  assert.equal(dmHtml.includes("re-ext-sep"), false, "1v1 DM dedup must omit .re-ext-sep");
+  const dmSpacedHtml = hooks.renderExternalQuoteHtml({ who: "Alice Lee", text: "收到，下午对齐" }, "main:dm2", "飞书 · Alice Lee");
+  assert.equal(dmSpacedHtml.includes("re-who"), false, "1v1 DM dedup matches after trimming spaces around ·");
+  const grpHtml = hooks.renderExternalQuoteHtml(borderQuote, "main:grp1", "飞书 · 产品讨论群");
+  assert.ok(grpHtml.startsWith('<button type="button" class="re is-ext-quote is-expandable"'), "group chat keeps who so 80-col + who overflows 2 lines and stays expandable: " + grpHtml);
+  assert.ok(grpHtml.includes('<span class="re-who">Alice</span><span class="re-ext-sep"'), "group chat keeps .re-who and .re-ext-sep");
+
+  // Main timeline & thread drawer both pass entry.source_label to renderExternalQuoteHtml.
+  hooks.setSup({
+    router: { alive: true, status: "idle", kind: "claude" },
+    entries: [
+      { id: "e20", role: "user", at: "2026-12-14T11:00:00Z", topic: "私聊去重验证", source_label: "飞书·Alice", text: "好的收到", re: { who: "Alice", text: "hdfs://cluster/data/2026/12/very_long_unspaced_segment_for_wrap_test.parquet" } },
+      { id: "e21", role: "collie", at: "2026-12-14T11:01:00Z", topic: "私聊去重验证", text: "已记录。", re: { entry: "e20", who: "你", text: "好的收到" } },
+      { id: "e22", role: "user", at: "2026-12-14T11:02:00Z", topic: "私聊去重验证", source_label: "飞书 · 产品讨论群", text: "群里也同步一下", re: { who: "Alice", text: "hdfs://cluster/data/2026/12/very_long_unspaced_segment_for_wrap_test.parquet" } },
+    ],
+    pending: [],
+    pinned: [],
+    pinned_topics: [],
+    workers: [],
+  });
+  hooks.drawSuper();
+  const dedupMines = superThread.querySelectorAll(".mine");
+  assert.equal(dedupMines.length, 2, "expected 2 user entries in dedup check");
+  const qDmMain = dedupMines[0].querySelector(".re.is-ext-quote");
+  const qGrpMain = dedupMines[1].querySelector(".re.is-ext-quote");
+  assert.equal(qDmMain?.querySelector(".re-who"), null, "main timeline 1v1 DM omits duplicate .re-who");
+  assert.equal(qDmMain?.querySelector(".re-ext-sep"), null, "main timeline 1v1 DM omits duplicate .re-ext-sep");
+  assert.ok(qDmMain?.querySelector(".re-ext-txt")?.textContent.startsWith("hdfs://"), "main timeline 1v1 DM still shows quote text");
+  assert.equal(qGrpMain?.querySelector(".re-who")?.textContent, "Alice", "main timeline group chat preserves .re-who");
+  assert.ok(qGrpMain?.querySelector(".re-ext-sep"), "main timeline group chat preserves .re-ext-sep");
+
+  hooks.openThreadDrawer("e20", "e20", "e20");
+  const tdNodes = tdList.querySelectorAll(".td-node");
+  const tdDmQuote = tdNodes[0]?.querySelector(".re.is-ext-quote");
+  const tdGrpQuote = tdNodes[2]?.querySelector(".re.is-ext-quote");
+  assert.equal(tdDmQuote?.querySelector(".re-who"), null, "thread drawer 1v1 DM omits duplicate .re-who");
+  assert.equal(tdDmQuote?.querySelector(".re-ext-sep"), null, "thread drawer 1v1 DM omits duplicate .re-ext-sep");
+  assert.equal(tdGrpQuote?.querySelector(".re-who")?.textContent, "Alice", "thread drawer group chat preserves .re-who");
 })();
 `
 	runNodeScript(t, "", script, appJSPath)
@@ -565,7 +611,10 @@ function createEnv() {
 		"border-radius: 0;",
 		"background: transparent;",
 		"-webkit-line-clamp: 2",
+		"#v-collie .re.is-ext-quote:not(.is-expanded) .re-ext-txt",
+		"word-break: break-all;",
 		"#v-collie .re.is-ext-quote.is-expanded .re-ext-txt",
+		".td-text .re.is-ext-quote:not(.is-expanded) .re-ext-txt",
 		"#v-collie .msg.user.is-quote-only",
 		"#v-collie .mine.in-active-thread .msg.user:not(.is-media-only, .is-quote-only)",
 		"padding: 0 2px; border-radius: 0;",
@@ -611,7 +660,7 @@ function createEnv() {
 	if err != nil {
 		t.Fatalf("read docs/demo/app.css: %v", err)
 	}
-	if !strings.Contains(string(demoCSS), ".re.is-ext-quote") || strings.Contains(string(demoCSS), "border-radius: 7px 2px 2px 7px") {
+	if !strings.Contains(string(demoCSS), ".re.is-ext-quote:not(.is-expanded) .re-ext-txt") || strings.Contains(string(demoCSS), "border-radius: 7px 2px 2px 7px") {
 		t.Fatal("docs/demo/app.css is out of sync with Plan A external-quote styles; run scripts/demo.sh")
 	}
 }
