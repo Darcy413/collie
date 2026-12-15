@@ -1,6 +1,7 @@
 package collie
 
 import (
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/url"
@@ -228,14 +229,30 @@ func TestSuperSearchRoleUserTimelinePaginationAndQuery(t *testing.T) {
 		t.Fatalf("old user topic hit mismatch or hub hint leaked: %+v", oldTopicHit)
 	}
 
-	// Verify explicit offset= pagination parity as well.
+	// Legacy offset= query param was removed; pagination is cursor-only so offset=10 starts from page 1.
 	offPage := getSearch("role=user&limit=5&offset=10")
 	if len(offPage.Results) != 5 || !slices.Equal(
 		[]string{offPage.Results[0].ID, offPage.Results[1].ID, offPage.Results[2].ID, offPage.Results[3].ID, offPage.Results[4].ID},
-		expectedMainUserIDs[10:15],
+		expectedMainUserIDs[:5],
 	) {
-		t.Fatalf("offset=10 pagination mismatch: got %+v, want %v", offPage.Results, expectedMainUserIDs[10:15])
+		t.Fatalf("removed offset= param should be ignored (start at page 1): got %+v, want %v", offPage.Results, expectedMainUserIDs[:5])
 	}
+
+	// Clean-state timeline query must not unconditionally trigger flush().
+	flushCalls := 0
+	sp.mu.Lock()
+	sp.flushSaveFn = func(db *sql.DB, st *State, del []string, cache *flushCache) (map[string]string, error) {
+		flushCalls++
+		return saveStateCachedWithSearchDelta(db, st, del, cache)
+	}
+	sp.mu.Unlock()
+	_ = getSearch("role=user&limit=5")
+	if flushCalls != 0 {
+		t.Fatalf("clean-state searchUserTimeline flushed %d times, want 0", flushCalls)
+	}
+	sp.mu.Lock()
+	sp.flushSaveFn = nil
+	sp.mu.Unlock()
 
 	// Explicit thread timeline returns only that thread's user messages.
 	otherThreadRes := getSearch("role=user&thread=" + url.QueryEscape("github:org/repo#99"))
@@ -290,5 +307,105 @@ func TestSuperSearchRoleUserTimelinePaginationAndQuery(t *testing.T) {
 	// Topic scope search remains completely unaffected.
 	if tpRes := getSearch("scope=topic&q=" + url.QueryEscape("搜索目录设计")); tpRes.Total < 1 || tpRes.Results[0].Kind != searchKindTopic {
 		t.Fatalf("topic scope regression: %+v", tpRes)
+	}
+}
+
+func TestSuperSearchSnippetHygieneNoEmojiNoLocalPathsNoTriggerNoise(t *testing.T) {
+	t.Parallel()
+	sp, _, call := newPendingTestEnv(t)
+
+	base := time.Date(2026, 12, 7, 10, 0, 0, 0, time.Local)
+	addUser := func(text string, mins int) *Entry {
+		sp.mu.Lock()
+		defer sp.mu.Unlock()
+		e := &Entry{
+			ID:     sp.st.nextID("e"),
+			Role:   "user",
+			Thread: mainThread,
+			Text:   text,
+			At:     base.Add(time.Duration(mins) * time.Minute),
+		}
+		sp.st.Entries = append(sp.st.Entries, e)
+		sp.changedLocked()
+		return e
+	}
+
+	eAttOnly := addUser("附件：\n/home/alex/.collie/uploads/20261207/ec2cd5-ScreenRecording_demo.mp4", 1)
+	eTextAtt := addUser("帮我看下图表\n\n附件：\n/data00/home/alex/.collie/uploads/20261207/a1b2c3-perf_chart.png\n\n[The human picked where this runs: spawn]", 2)
+	eImgTok := addUser("[image:/home/alex/.collie/uploads/20261207/b2c3d4-shot.png]", 3)
+	eInlinePath := addUser("帮我分析 /home/alex/.collie/uploads/20261207/c3d4e5-trace.log 里的报错", 4)
+	eAutoFlag := addUser("【经飞书 Flag 静默标记触发（研发群 · 小明）】请帮我跟进 v0.4.14 发版", 5)
+	eStackedMeta := addUser("【群只读反馈 · 用户群】【自动转发】按钮错位请核查", 6)
+	eEnMeta := addUser("[Auto-triggered via Flag (Ops)] Check latency spike", 7)
+	eHumanTag := addUser("【调研】对照长运行会话设计", 8)
+	eMetaPlusAtt := addUser("【经飞书 Flag 静默标记触发（研发群）】\n\n附件：\n/home/alex/.collie/uploads/20261207/d4e5f6-spec.pdf", 9)
+	eMetaOnly := addUser("【经飞书 Flag 静默标记触发（研发群）】", 10)
+
+	getSearch := func(raw string) SearchResult {
+		t.Helper()
+		rec := call("GET", "/api/super/search?"+raw, nil)
+		if rec.Code != 200 {
+			t.Fatalf("GET /api/super/search?%s = %d: %s", raw, rec.Code, rec.Body.String())
+		}
+		var out SearchResult
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		return out
+	}
+
+	tl := getSearch("role=user&limit=30")
+	byID := map[string]string{}
+	for _, h := range tl.Results {
+		byID[h.ID] = h.Snippet
+		if strings.Contains(h.Snippet, "📎") {
+			t.Fatalf("hit %s leaked paperclip emoji: %q", h.ID, h.Snippet)
+		}
+		if strings.Contains(h.Snippet, ".collie/uploads") || strings.Contains(h.Snippet, "/home/alex/") {
+			t.Fatalf("hit %s leaked local upload path: %q", h.ID, h.Snippet)
+		}
+		if strings.Contains(h.Snippet, "[The human picked") {
+			t.Fatalf("hit %s leaked hub pick hint: %q", h.ID, h.Snippet)
+		}
+	}
+
+	if got := byID[eAttOnly.ID]; got != "附件：ScreenRecording_demo.mp4" {
+		t.Fatalf("attachment-only snippet = %q, want %q", got, "附件：ScreenRecording_demo.mp4")
+	}
+	if got := byID[eTextAtt.ID]; got != "帮我看下图表 附件：perf_chart.png" {
+		t.Fatalf("text+attachment snippet = %q, want %q", got, "帮我看下图表 附件：perf_chart.png")
+	}
+	if got := byID[eImgTok.ID]; got != "附件：shot.png" {
+		t.Fatalf("image token snippet = %q, want %q", got, "附件：shot.png")
+	}
+	if got := byID[eInlinePath.ID]; got != "帮我分析 trace.log 里的报错" {
+		t.Fatalf("inline upload path snippet = %q, want %q", got, "帮我分析 trace.log 里的报错")
+	}
+	if got := byID[eAutoFlag.ID]; got != "请帮我跟进 v0.4.14 发版" {
+		t.Fatalf("auto flag trigger snippet = %q, want %q", got, "请帮我跟进 v0.4.14 发版")
+	}
+	if got := byID[eStackedMeta.ID]; got != "按钮错位请核查" {
+		t.Fatalf("stacked meta prefix snippet = %q, want %q", got, "按钮错位请核查")
+	}
+	if got := byID[eEnMeta.ID]; got != "Check latency spike" {
+		t.Fatalf("english auto-trigger snippet = %q, want %q", got, "Check latency spike")
+	}
+	if got := byID[eHumanTag.ID]; got != "【调研】对照长运行会话设计" {
+		t.Fatalf("human bracket tag must be preserved, got %q", got)
+	}
+	if got := byID[eMetaPlusAtt.ID]; got != "附件：spec.pdf" {
+		t.Fatalf("meta prefix + attachment snippet = %q, want %q", got, "附件：spec.pdf")
+	}
+	if got := byID[eMetaOnly.ID]; got == "" {
+		t.Fatalf("standalone meta prefix must not collapse to empty string")
+	}
+
+	// Keyword search by attachment filename still matches and stays free of emoji & local paths.
+	kw := getSearch("q=perf_chart.png&role=user")
+	if len(kw.Results) != 1 || kw.Results[0].ID != eTextAtt.ID {
+		t.Fatalf("filename keyword search failed: %+v", kw)
+	}
+	if strings.Contains(kw.Results[0].Snippet, "📎") || strings.Contains(kw.Results[0].Snippet, ".collie/uploads") {
+		t.Fatalf("keyword search snippet leaked emoji or local path: %q", kw.Results[0].Snippet)
 	}
 }

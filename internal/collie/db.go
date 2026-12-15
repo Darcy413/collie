@@ -2042,31 +2042,6 @@ func entryUserTimelineQuery(thread string, limit, offset int) (string, []any) {
 		[]any{thread, limit, offset}
 }
 
-func entryUserTimelineCount(db *sql.DB, thread string) int {
-	if db == nil {
-		return 0
-	}
-	var n int
-	var err error
-	if thread == mainThread {
-		err = db.QueryRow(
-			`SELECT (SELECT COUNT(*) FROM entries WHERE thread = ? AND json_valid(data) AND json_extract(data, '$.role') = 'user') + `+
-				`(SELECT COUNT(*) FROM entries WHERE thread = '' AND json_valid(data) AND json_extract(data, '$.role') = 'user')`,
-			mainThread,
-		).Scan(&n)
-	} else {
-		err = db.QueryRow(
-			`SELECT COUNT(*) FROM entries WHERE thread = ? AND json_valid(data) AND json_extract(data, '$.role') = 'user'`,
-			thread,
-		).Scan(&n)
-	}
-	if err != nil {
-		log.Printf("search: user timeline count: %v", err)
-		return 0
-	}
-	return n
-}
-
 func entryUserTimelinePage(db *sql.DB, thread string, limit, offset int) []*Entry {
 	if db == nil || limit <= 0 {
 		return nil

@@ -350,30 +350,34 @@ func (sp *Super) searchScopedRoleLimit(thread, query string, limit int, scope, r
 	return out
 }
 
+func (sp *Super) hasDirtyState() bool {
+	sp.mu.Lock()
+	dirty := sp.st != nil && sp.dirty
+	sp.mu.Unlock()
+	return dirty
+}
+
 // searchUserTimeline returns a newest-first (n DESC) paginated list of the
-// user's own messages in `thread`, flushing dirty in-memory entries first so
-// brand-new messages appear immediately alongside full SQLite history.
+// user's own messages in `thread`. It reads limit+1 rows in a single index
+// scan (doing at most one refill pass if orphan in-place entries were skipped)
+// and only flushes when in-memory state is dirty on the first page.
 func (sp *Super) searchUserTimeline(thread string, limit int, cursor string) SearchResult {
 	out := SearchResult{Query: "", Results: []SearchHit{}, Scope: searchScopeChat}
 	if sp == nil || sp.db == nil {
 		return out
 	}
-	sp.flush()
-	count := entryUserTimelineCount(sp.db, thread)
-	if count == 0 {
-		return out
-	}
 	offset := decodeSearchCursor(cursor)
-	if offset >= count {
-		out.Total = count
-		return out
+	if offset == 0 && sp.hasDirtyState() {
+		sp.flush()
 	}
 	memByID := sp.searchMemEntries()
 	hits := make([]SearchHit, 0, limit)
 	consumed := 0
 	cur := offset
-	for round := 0; round < 8; round++ {
-		page := entryUserTimelinePage(sp.db, thread, limit, cur)
+	hasMore := false
+	fetchN := limit + 1
+	for round := 0; round < 2; round++ {
+		page := entryUserTimelinePage(sp.db, thread, fetchN, cur)
 		if len(page) == 0 {
 			break
 		}
@@ -391,27 +395,26 @@ func (sp *Super) searchUserTimeline(thread string, limit int, cursor string) Sea
 			if !ok {
 				continue
 			}
-			hits = append(hits, hit)
 			if len(hits) >= limit {
-				consumed += i + 1
-				cur += i + 1
-				goto done
+				hasMore = true
+				break
 			}
+			hits = append(hits, hit)
+			consumed = (cur - offset) + i + 1
 		}
-		consumed += len(page)
-		cur += len(page)
-		if len(page) < limit {
+		if hasMore {
 			break
 		}
+		cur += len(page)
+		if len(page) < fetchN {
+			break
+		}
+		if round == 1 && len(hits) >= limit {
+			hasMore = true
+		}
 	}
-done:
-	total := count
-	if offset == 0 && consumed >= count {
-		total = len(hits)
-	}
-	hasMore := offset+consumed < count
 	out.Results = hits
-	out.Total = total
+	out.Total = len(hits)
 	out.HasMore = hasMore
 	if hasMore {
 		out.NextCursor = encodeSearchCursor(offset + consumed)
@@ -551,15 +554,12 @@ func entrySearchSnippet(e *Entry, terms [][]rune) string {
 				return snip
 			}
 		}
-		if snip, ok := matchTermsSnippet(oneLine(e.Text), terms); ok {
-			return snip
-		}
 	}
 	return clip(oneLine(clean), searchSnippetRunes)
 }
 
 func entrySelfMatches(e *Entry, terms [][]rune) bool {
-	candidates := []string{cleanSearchText(e, false), cleanSearchText(e, true), oneLine(e.Text), e.Topic}
+	candidates := []string{cleanSearchText(e, false), cleanSearchText(e, true), e.Topic}
 	if e.Pick != nil {
 		candidates = append(candidates, e.Pick.Text)
 	}

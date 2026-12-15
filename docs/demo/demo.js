@@ -1851,13 +1851,39 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
         return n > 0 ? n : 0;
       };
       const encodeCursor = (off) => (off > 0 ? btoa("o:" + off).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "") : "");
-      const off = decodeCursor(q.get("cursor") || q.get("offset") || "");
+      const off = decodeCursor(q.get("cursor") || "");
       const all = [...earlierEntries, ...entries].filter((e) => e.role === "user" || e.role === "collie");
+      const cleanAttachName = (p) => {
+        const base = String(p || "").trim().replace(/[?#].*$/, "").replace(/[\\/]+$/, "").split(/[\\/]/).pop() || "";
+        return base.replace(/^[0-9a-f]{6}-(?=.+)/i, "").trim() || base;
+      };
       const cleanOne = (e, withLinks) => {
-        let t = String(e.text || "").replace(/```[^\n`]*\n?([\s\S]*?)(?:```|$)/g, " $1 ");
-        if (!withLinks) t = t.replace(/\[image:[^\]]+\]/g, " ").replace(/\[([^\]\n]+)\]\([^)\n]+\)/g, "$1");
+        let t = String(e.text || "");
+        const pickIdx = t.indexOf("\n\n[The human picked");
+        if (pickIdx >= 0) t = t.slice(0, pickIdx);
+        const attNames = [];
+        const mlIdx = Math.max(t.lastIndexOf("附件：\n"), t.lastIndexOf("附件:\n"));
+        if (mlIdx >= 0 && (mlIdx === 0 || t[mlIdx - 1] === "\n")) {
+          const after = t.slice(mlIdx + 4).split("\n").map((l) => l.replace(/^[ \t]*[-•]\s+/, "").trim()).filter(Boolean);
+          if (after.length) {
+            t = t.slice(0, mlIdx).trimEnd();
+            for (const p of after) {
+              const name = cleanAttachName(p);
+              if (name && !attNames.includes(name)) attNames.push(name);
+            }
+          }
+        }
+        t = t.replace(/\s*📎\s*/g, " ")
+          .replace(/(?:~\/|[a-z]:\\|\/)[^\s"'`<>\]\)]*?[\\/]\.collie[\\/](?:uploads|images)[\\/][^\s"'`<>\]\)]+/gi, (m) => cleanAttachName(m))
+          .replace(/```[^\n`]*\n?([\s\S]*?)(?:```|$)/g, " $1 ");
+        if (!withLinks) t = t.replace(/\[image:[^\]]+\]/gi, " ").replace(/\[([^\]\n]+)\]\([^)\n]+\)/g, "$1");
         else t = t.replace(/\[([^\]\n]+)\]\(([^)\n]+)\)/g, "$1 ($2)") + (e.options?.length ? " " + e.options.join(" / ") : "");
-        return t.split("\n").map((l) => l.replace(/^\s*(?:[#>*•]+|-\s)\s*/, "").replace(/\*\*|__|`/g, "").trim()).filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
+        let out = t.split("\n").map((l) => l.replace(/^\s*(?:[#>*•]+|-\s)\s*/, "").replace(/\*\*|__|`/g, "").trim()).filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
+        if (attNames.length) {
+          const attTxt = "附件：" + attNames.join("、");
+          out = out ? `${out} ${attTxt}` : attTxt;
+        }
+        return out;
       };
       if (!rawQ) {
         if (roleFilter === "user") {

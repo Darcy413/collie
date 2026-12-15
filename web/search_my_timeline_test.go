@@ -26,16 +26,19 @@ const demoAppJS = fs.readFileSync(path.join(rootDir, "docs", "demo", "app.js"), 
 const demoMockJS = fs.readFileSync(path.join(rootDir, "docs", "demo", "demo.js"), "utf8");
 const i18nSrc = fs.readFileSync(path.join(rootDir, "web", "i18n.js"), "utf8");
 
-// ─── 1. Static HTML, CSS, i18n, and Demo Mock Contracts ───
+// ─── 1. Static HTML, CSS, i18n, Split-Budget, and Demo Mock Contracts ───
 for (const [label, html] of [["web/index.html", webHTML], ["docs/demo/index.html", demoHTML]]) {
   assert.ok(html.includes('id="super-search-scopes"'), label + ": missing 3-state #super-search-scopes tablist");
   assert.ok(html.includes('data-ss-scope="all"') && html.includes('data-ss-scope="mine"') && html.includes('data-ss-scope="topic"'),
     label + ": #super-search-scopes must render all/mine/topic tabs");
-  assert.ok(html.includes('id="super-search-scope" hidden'), label + ": preserves #super-search-scope topic chip");
+  assert.ok(!html.includes('id="super-search-scope"') && !html.includes('ss-scope-chip'),
+    label + ": redundant #super-search-scope / .ss-scope-chip must be removed");
 }
 
 for (const [label, css] of [["web/app.css", webCSS], ["docs/demo/app.css", demoCSS]]) {
   assert.ok(css.includes(".ss-scopes {"), label + ": missing .ss-scopes rule");
+  assert.ok(!css.includes(".ss-scope-chip"), label + ": redundant .ss-scope-chip CSS must be removed");
+  assert.ok(!css.includes(".ss-group-cnt"), label + ": engineering-style .ss-group-cnt counter CSS must be removed");
   assert.ok(css.includes('.ss-scope-tab[aria-selected="true"]::after'), label + ": active tab indicator uses border pseudo-element");
   assert.ok(css.includes("border-block-end: 1.5px solid var(--fg);"), label + ": active tab indicator uses 1.5px monochrome hairline");
   assert.ok(css.includes(".ss-item.is-timeline"), label + ": missing compact timeline item style");
@@ -46,8 +49,13 @@ for (const [label, css] of [["web/app.css", webCSS], ["docs/demo/app.css", demoC
     label + ": forced-colors must cover active scope tab underline, active item, and topic tag");
 }
 
+for (const rel of ["web/js/05a-collie-search-timeline.js", "web/js/05a-collie-search.js"]) {
+  const lines = fs.readFileSync(path.join(rootDir, rel), "utf8").trimEnd().split("\n").length;
+  assert.ok(lines < 800, rel + " must stay under 800-line hotspot cap, got " + lines);
+}
+
 for (const key of [
-  "search.scopesAria", "search.scopeAll", "search.scopeMine", "search.scopeTopic",
+  "search.scopesAria", "search.scopeAll", "search.scopeMine", "search.scopeTopic", "search.attachName",
   "search.placeholderMine", "search.groupMyRecent", "search.loadOlder", "search.loadingOlder",
   "search.emptyMine", "search.emptyMineTimeline", "search.hintMyRecent", "search.hintMineJump", "search.hintMineEmpty",
 ]) {
@@ -55,8 +63,11 @@ for (const key of [
   assert.ok(count >= 2, "i18n key " + key + " must exist in both zh and en (found " + count + ")");
 }
 
-assert.ok(demoMockJS.includes('roleFilter === "user"') && demoMockJS.includes("next_cursor"),
-  "docs/demo/demo.js must support role=user empty pagination and filtered search");
+const searchHandlerIdx = demoMockJS.indexOf('if (p === "/api/super/search")');
+assert.ok(searchHandlerIdx > 0, "docs/demo/demo.js must define /api/super/search handler");
+const searchHandlerSlice = demoMockJS.slice(searchHandlerIdx, searchHandlerIdx + 4500);
+assert.ok(searchHandlerSlice.includes('roleFilter === "user"') && searchHandlerSlice.includes("next_cursor") && !searchHandlerSlice.includes('q.get("offset")'),
+  "docs/demo/demo.js /api/super/search must support cursor-only role=user pagination without legacy offset fallback");
 
 // ─── 2. Runtime VM Suite (run on both web/app.js and docs/demo/app.js) ───
 async function runSuite(label, appSrc) {
@@ -157,7 +168,7 @@ async function runSuite(label, appSrc) {
       const tag = sel === "#super-search-input" ? "INPUT" : /input$/i.test(sel) ? "TEXTAREA" : "DIV";
       const el = makeEl(sel.replace(/^[#.]/, ""), tag);
       if (tag === "INPUT") el.type = "search";
-      if (["#super-search", "#super-search-panel", "#super-search-scope", "#super-search-clear", "#super-search-meta", "#super-search-head"].includes(sel)) {
+      if (["#super-search", "#super-search-panel", "#super-search-clear", "#super-search-meta", "#super-search-head"].includes(sel)) {
         el.hidden = true;
       }
       els.set(sel, el);
@@ -172,7 +183,6 @@ async function runSuite(label, appSrc) {
   const tabTopic = makeEl("ss-tab-topic", "BUTTON"); tabTopic.dataset.ssScope = "topic"; tabTopic.setAttribute("aria-selected", "false");
   scopesWrap.append(tabAll, tabMine, tabTopic);
   scopesWrap._qsa["[data-ss-scope]"] = [tabAll, tabMine, tabTopic];
-  getEl("#super-search-scope")._qs[".ss-scope-label"] = makeEl("ss-scope-label", "SPAN");
 
   const searchWrap = getEl("#super-search");
   const searchCard = getEl("#super-search-card");
@@ -365,10 +375,11 @@ async function runSuite(label, appSrc) {
   MT.setSup({
     entries: [
       { id: "e85", role: "collie", at: iso(14), topic: "前端体验", text: "Collie 的长回复不应出现在我最近发过的列表里" },
-      { id: "e86", role: "user", at: iso(12), topic: "专题-43", text: "我发过的消息记录 #43" },
+      { id: "e84", role: "user", at: iso(13), text: "附件：\n/home/alex/.collie/uploads/20261207/ec2cd5-demo_clip.mp4" },
+      { id: "e86", role: "user", at: iso(12), topic: "专题-43", text: "【经飞书 Flag 静默标记触发（研发群 · 小明）】我发过的消息记录 #43" },
       { id: "e88", role: "user", at: iso(10), topic: "待删消息", text: "这条正在撤回删除" },
       { id: "e89", role: "user", at: iso(8), in_place: true, re: { entry: "e85", who: "Collie" }, text: "就地回复：同意前端方案" },
-      { id: "e90", role: "user", at: iso(5), topic: "专题-45", text: "架构评审：搜索空态直出个人时间线目录" },
+      { id: "e90", role: "user", at: iso(5), topic: "专题-45", text: "【调研】架构评审：搜索空态直出个人时间线目录" },
     ],
     topics: [
       { root_id: "e85", latest_id: "e90", topic: "专题-45", title: "专题-45", latest_at: iso(5), total_count: 2 },
@@ -391,34 +402,41 @@ async function runSuite(label, appSrc) {
   assert.equal(MT.getScope(), "all");
   const zeroMsHtml = searchList.innerHTML;
   assert.ok(zeroMsHtml.includes("我最近发过的"), label + ": 0ms renders My recent messages group heading");
-  assert.ok(zeroMsHtml.includes("架构评审：搜索空态直出个人时间线目录"), label + ": 0ms renders newest local user message");
+  assert.ok(zeroMsHtml.includes("【调研】架构评审：搜索空态直出个人时间线目录"), label + ": 0ms preserves legitimate human bracket tag");
+  assert.ok(zeroMsHtml.includes("附件：demo_clip.mp4") && !zeroMsHtml.includes("📎") && !zeroMsHtml.includes("/home/alex/.collie/uploads"),
+    label + ": 0ms strips paperclip emoji and local upload path cleanly");
+  assert.ok(zeroMsHtml.includes("我发过的消息记录 #43") && !zeroMsHtml.includes("经飞书 Flag 静默标记触发"),
+    label + ": 0ms strips verbose machine trigger prefix");
   assert.ok(zeroMsHtml.includes('data-hit-id="e89"') && zeroMsHtml.includes('data-target-id="e85"') && zeroMsHtml.includes("前端体验"),
     label + ": 0ms includes in-place user reply with resolved target-id and inherited topic tag");
   assert.ok(!zeroMsHtml.includes("Collie 的长回复"), label + ": 0ms excludes Collie messages");
   assert.ok(!zeroMsHtml.includes("这条正在撤回删除"), label + ": 0ms excludes pending-delete user messages");
   assert.ok(zeroMsHtml.includes("已归档任务"), label + ": all-mode empty search keeps archived tasks separated below timeline");
-  assert.equal(fetchCalls.length, 1, label + ": silently kicks off background role=user timeline fetch");
+  assert.equal(fetchCalls.length, 1, label + ": kicks off single role=user timeline fetch");
   assert.equal(fetchCalls[0].role, "user");
   assert.equal(fetchCalls[0].q, "");
+  assert.ok(!fetchCalls[0].url.includes("offset="), label + ": must never send legacy offset= param");
 
-  // ── 2b. Resolve background page 1 while user scrolled -> preserves scrollTop and renders load-older button ──
+  // ── 2b. Resolve page 1 while user scrolled -> preserves scrollTop, renders load-older, ZERO 30/45 counter ──
   searchList.scrollTop = 180;
   page1Hold();
   await new Promise((r) => setImmediate(r));
   await new Promise((r) => setImmediate(r));
-  assert.equal(searchList.scrollTop, 180, label + ": background page 1 sync must preserve scrollTop");
-  assert.ok(searchList.innerHTML.includes('data-act="ss-my-more"'), label + ": renders Load older button when has_more=true");
-  assert.ok(searchList.innerHTML.includes("30/45"), label + ": shows loaded/total progress in group count");
+  assert.equal(searchList.scrollTop, 180, label + ": page 1 sync must preserve scrollTop");
+  assert.ok(searchList.innerHTML.includes('data-act="ss-load-more"'), label + ": renders unified load-older button when has_more=true");
+  assert.ok(!searchList.innerHTML.includes("30/45") && !searchList.innerHTML.includes("ss-group-cnt"),
+    label + ": personal timeline header must omit engineering loaded/total counter");
 
-  // ── 2c. Click Load older -> fetches cursor=p2, appends older SQLite history beyond initial sup.entries ──
-  const loadMoreTarget = { closest: (sel) => (sel === "[data-act=ss-my-more]" ? loadMoreTarget : null) };
+  // ── 2c. Click Load older -> fetches cursor=p2 (no offset=), appends older SQLite history beyond initial sup.entries ──
+  const loadMoreTarget = { closest: (sel) => (sel === "[data-act=ss-load-more]" ? loadMoreTarget : null) };
   searchList.dispatch("click", { target: loadMoreTarget });
   await new Promise((r) => setImmediate(r));
   await new Promise((r) => setImmediate(r));
   assert.equal(fetchCalls.length, 2, label + ": clicking load-more triggers page 2 fetch");
   assert.equal(fetchCalls[1].cursor, "p2");
+  assert.ok(!fetchCalls[1].url.includes("offset="), label + ": page 2 uses cursor only");
   assert.ok(searchList.innerHTML.includes('data-hit-id="e20"'), label + ": older historical user entry e20 appears after pagination");
-  assert.ok(!searchList.innerHTML.includes('data-act="ss-my-more"'), label + ": load-older button hides once all pages loaded");
+  assert.ok(!searchList.innerHTML.includes('data-act="ss-load-more"'), label + ": load-older button hides once all pages loaded");
   assert.equal(searchList.scrollTop, 180, label + ": loading page 2 preserves scrollTop");
 
   // ── 2d. Switch to "我发的" tab -> pure personal timeline (no archived tasks), aria-selected synced ──
@@ -426,15 +444,13 @@ async function runSuite(label, appSrc) {
   assert.equal(MT.getScope(), "mine");
   assert.equal(tabMine.getAttribute("aria-selected"), "true");
   assert.equal(tabAll.getAttribute("aria-selected"), "false");
-  assert.equal(getEl("#super-search-scope").hidden, true, label + ": topic chip stays hidden in mine scope");
   assert.ok(searchList.innerHTML.includes("我最近发过的") && !searchList.innerHTML.includes("已归档任务"),
     label + ": mine empty state shows pure personal timeline without archived tasks");
 
-  // ── 2e. Keyword search in "我发的" -> ONLY role=user request, zero topic/worker/memory noise, supports pagination ──
+  // ── 2e. Keyword search in "我发的" -> ONLY role=user request, zero topic/worker/memory noise, supports unified cursor pagination ──
   fetchCalls.length = 0;
   searchInput.value = "架构评审";
   searchInput.dispatch("input");
-  assert.ok(searchList.innerHTML.includes("架构评审"), label + ": 0ms local instant hit in mine mode");
   await flush180();
   assert.equal(fetchCalls.length, 1, label + ": mine keyword search issues single role=user request only");
   assert.equal(fetchCalls[0].role, "user");
@@ -442,12 +458,12 @@ async function runSuite(label, appSrc) {
   assert.equal(MT.getFlat().length, 2, label + ": mine keyword search returns both recent e90 and historical e20 user hits");
   assert.ok(searchList.innerHTML.includes("<mark>架构评审</mark>"), label + ": highlights matched terms in mine search");
 
-  // Keyword pagination in mine mode (hits-more)
+  // Keyword pagination in mine mode (unified ss-load-more)
   searchInput.value = "我发过的消息记录";
   searchInput.dispatch("input");
   await flush180();
-  assert.ok(searchList.innerHTML.includes('data-act="ss-hits-more"'), label + ": renders hits load-more in mine keyword search");
-  const hitsMoreTarget = { closest: (sel) => (sel === "[data-act=ss-hits-more]" ? hitsMoreTarget : null) };
+  assert.ok(searchList.innerHTML.includes('data-act="ss-load-more"'), label + ": renders unified load-more in mine keyword search");
+  const hitsMoreTarget = { closest: (sel) => (sel === "[data-act=ss-load-more]" ? hitsMoreTarget : null) };
   searchList.dispatch("click", { target: hitsMoreTarget });
   await new Promise((r) => setImmediate(r));
   await new Promise((r) => setImmediate(r));
@@ -472,7 +488,7 @@ async function runSuite(label, appSrc) {
   assert.equal(MT.getScope(), "mine", label + ": ArrowRight from all selects mine");
   scopesWrap.dispatch("keydown", { key: "ArrowRight" });
   assert.equal(MT.getScope(), "topic", label + ": ArrowRight from mine selects topic");
-  assert.equal(getEl("#super-search-scope").hidden, false, label + ": topic scope shows #super-search-scope chip");
+  assert.equal(tabTopic.getAttribute("aria-selected"), "true", label + ": topic tab is active without redundant chip");
   assert.ok(searchList.innerHTML.includes("专题-45"), label + ": topic scope preserves empty-input topic browse");
 
   // ── 2g. Live EN switch updates scope tabs & timeline labels ──

@@ -488,9 +488,6 @@ func (s *Server) superSearch(w http.ResponseWriter, r *http.Request) {
 	scope := query.Get("scope")
 	role := query.Get("role")
 	cursor := query.Get("cursor")
-	if strings.TrimSpace(cursor) == "" {
-		cursor = query.Get("offset")
-	}
 	limit := defaultSearchLimit
 	if raw := strings.TrimSpace(query.Get("limit")); raw != "" {
 		if n, err := strconv.Atoi(raw); err == nil && n > 0 {

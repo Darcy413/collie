@@ -38,15 +38,20 @@ func TestTopicSearchKissContract(t *testing.T) {
 		}
 	}
 
-	mustContain(indexHTML, `id="super-search-scope" hidden`, "topic scope chip in .ss-field")
-	mustContain(appCSS, `.ss-scope-chip`, "topic scope chip CSS")
+	if strings.Contains(indexHTML, `id="super-search-scope"`) {
+		t.Errorf("topic search static contract: redundant #super-search-scope chip must be removed from web/index.html")
+	}
+	if strings.Contains(appCSS, `.ss-scope-chip`) {
+		t.Errorf("topic search static contract: redundant .ss-scope-chip CSS must be removed from web/app.css")
+	}
+	mustContain(indexHTML, `id="super-search-scopes"`, "3-state scope tablist in .ss-bar")
+	mustContain(indexHTML, `data-ss-scope="topic"`, "topic scope tab in #super-search-scopes")
 	mustContain(appCSS, `.ss-empty-act`, "topic empty-state widen button CSS")
 	mustContain(appCSS, `.np-th-search-btn`, "notebook history heading search button CSS")
 	mustContain(appCSS, `.np-th-search-more`, "notebook history footer search trigger CSS")
 
 	keys := []string{
 		"search.groupTopics", "search.placeholderTopic", "search.scopeTopic",
-		"search.scopeTopicClearTitle", "search.scopeTopicClearAria",
 		"search.emptyTopic", "search.widenAll", "search.hintTopicBrowse",
 		"search.hintTopicInput", "search.hintTopicJump", "search.hintTopicEmpty",
 		"search.topicsExpandShown", "search.topicMsgCount", "search.topicNotFound",
@@ -168,14 +173,21 @@ const bySel = new Map();
 function getEl(sel) {
   if (!bySel.has(sel)) {
     const el = makeEl(sel.startsWith("#") ? sel.slice(1) : sel);
-    if (sel === "#super-search" || sel === "#super-search-panel" || sel === "#super-search-scope" ||
+    if (sel === "#super-search" || sel === "#super-search-panel" ||
         sel === "#super-search-clear" || sel === "#super-search-meta" || sel === "#super-search-head" ||
         sel === "#thread-drawer" || sel === "#thread-scrim" || sel === "#worker-drawer" ||
         sel === "#file-view" || sel === "#collie-menu" || sel === "#quota-popover") {
       el.hidden = true;
     }
-    if (sel === "#super-search-scope") {
-      el._qs[".ss-scope-label"] = makeEl("super-search-scope-label");
+    if (sel === "#super-search-scopes") {
+      const tabs = ["all", "mine", "topic"].map((sc) => {
+        const b = makeEl("ss-tab-" + sc);
+        b.dataset.ssScope = sc;
+        b.closest = (s) => (s === "[data-ss-scope]" ? b : null);
+        return b;
+      });
+      el._tabs = tabs;
+      el.querySelectorAll = (s) => (s === "[data-ss-scope]" ? tabs : []);
     }
     bySel.set(sel, el);
   }
@@ -339,10 +351,12 @@ async function flush180() {
   assert.equal(T.getInactiveOpen(), false, "clicking [data-th-search] must NOT toggle history fold");
   assert.equal(T.getNotesExpanded(), false, "clicking [data-th-search] must NOT toggle notebook expand");
 
-  // ── 2. Topic filter mode: chip visible + empty input lists ALL 38 topics (>30 cap!) ──
+  // ── 2. Topic filter mode: topic tab selected (zero redundant chip) + empty input lists ALL 38 topics (>30 cap!) ──
+  const scopeTabs = getEl("#super-search-scopes")._tabs;
   assert.equal(getEl("#super-search").hidden, false, "clicking [data-th-search] opens #super-search");
   assert.equal(T.getSearchScope(), "topic", "search enters topic scope mode");
-  assert.equal(getEl("#super-search-scope").hidden, false, "#super-search-scope chip is visible");
+  assert.equal(scopeTabs[2].getAttribute("aria-selected"), "true", "topic tab is selected directly");
+  assert.equal(scopeTabs[0].getAttribute("aria-selected"), "false", "all tab is deselected");
   assert.equal(T.getSearchFlat().length, 38, "empty-input topic mode breaks 30-item cap and lists all 38 loaded topics");
   assert.equal(getEl("#super-search-input")._focused, true, "input is synchronously focused");
 
@@ -401,7 +415,8 @@ async function flush180() {
   assert.equal(topicViewRequests[0].topic, "旧风格迁移复盘");
   assert.equal(T.getActiveThreadRoot(), "e910", "cold worker-slug topic opens drawer cleanly");
   assert.equal(T.getSearchScope(), "all", "closing search resets scope back to global all");
-  assert.equal(getEl("#super-search-scope").hidden, true, "scope chip hides after close");
+  assert.equal(scopeTabs[0].getAttribute("aria-selected"), "true", "all tab re-selected after close");
+  assert.equal(scopeTabs[2].getAttribute("aria-selected"), "false", "topic tab deselected after close");
 
   // ── 5. Valid e<N> fast path + 404 fallback to ?topic= (with search toast on double 404) ──
   T.closeThreadDrawer({ immediate: true });
@@ -448,24 +463,18 @@ async function flush180() {
   await new Promise((r) => setImmediate(r));
   await new Promise((r) => setImmediate(r));
   assert.equal(T.getSearchScope(), "all", "widen button clears topic scope");
-  assert.equal(getEl("#super-search-scope").hidden, true);
+  assert.equal(scopeTabs[0].getAttribute("aria-selected"), "true");
   assert.equal(sInp.value, "冷门词xyz", "widen preserves current query without retyping");
   assert.equal(T.getSearchFlat().length, 1, "widened search surfaces chat body hit");
 
-  // Backspace on empty input exits topic chip; IME Backspace ignored
+  // Clicking "全部" tab exits topic scope cleanly (no redundant chip / backspace hijack)
   T.openSuperSearchForTopics();
   assert.equal(T.getSearchScope(), "topic");
-  sInp.value = "a";
-  sInp.dispatch("keydown", { key: "Backspace" });
-  assert.equal(T.getSearchScope(), "topic", "Backspace on non-empty input keeps topic scope");
-  sInp.value = "";
-  sInp.dispatch("keydown", { key: "Backspace", isComposing: true });
-  assert.equal(T.getSearchScope(), "topic", "IME composing Backspace keeps topic scope");
-  sInp.dispatch("keydown", { key: "Backspace", keyCode: 229 });
-  assert.equal(T.getSearchScope(), "topic", "Safari 229 Backspace keeps topic scope");
-  sInp.dispatch("keydown", { key: "Backspace" });
-  assert.equal(T.getSearchScope(), "all", "empty-input Backspace exits topic scope");
-  assert.equal(getEl("#super-search-scope").hidden, true);
+  assert.equal(scopeTabs[2].getAttribute("aria-selected"), "true");
+  getEl("#super-search-scopes").dispatch("click", { target: scopeTabs[0] });
+  assert.equal(T.getSearchScope(), "all", "clicking all tab exits topic scope");
+  assert.equal(scopeTabs[0].getAttribute("aria-selected"), "true");
+  assert.equal(scopeTabs[2].getAttribute("aria-selected"), "false");
 
   // ── 7. Global Cmd+K: Topics group (top 3 + expand) above Chats, and invariance when 0 topics match ──
   mockTopicRes = { results: [], total: 0, has_more: false };

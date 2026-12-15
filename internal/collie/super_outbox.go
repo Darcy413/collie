@@ -981,11 +981,24 @@ const (
 )
 
 var (
-	searchCodeFenceRe     = regexp.MustCompile("(?s)```[^\\n`]*\\n?(.*?)(?:```|$)")
-	searchLinkKeepURLRe   = regexp.MustCompile(`\[([^\]\n]+)\]\(([^)\n]+)\)`)
-	searchQuoteLeadRe     = regexp.MustCompile(`^\s*[#>*•]+\s+`)
-	searchBulletRe        = regexp.MustCompile(`^\s*-\s+`)
-	searchWorkerChatterRe = regexp.MustCompile(`\s(完成了一轮|等你确认|已停止|已退出|回来了（herdr 恢复了它的窗格）)$`)
+	searchCodeFenceRe        = regexp.MustCompile("(?s)```[^\\n`]*\\n?(.*?)(?:```|$)")
+	searchLinkKeepURLRe      = regexp.MustCompile(`\[([^\]\n]+)\]\(([^)\n]+)\)`)
+	searchQuoteLeadRe        = regexp.MustCompile(`^\s*[#>*•]+\s+`)
+	searchBulletRe           = regexp.MustCompile(`^\s*-\s+`)
+	searchWorkerChatterRe    = regexp.MustCompile(`\s(完成了一轮|等你确认|已停止|已退出|回来了（herdr 恢复了它的窗格）)$`)
+	searchUploadPathRe       = regexp.MustCompile(`(?i)(?:~/|[a-z]:\\|/)[^\s"'` + "`" + `<>\]\)]*?[\\/]\.collie[\\/](?:uploads|images)[\\/][^\s"'` + "`" + `<>\]\)]+`)
+	searchUploadHashPrefixRe = regexp.MustCompile(`^[0-9a-fA-F]{6}-(.+)$`)
+	searchImageTokenRe       = regexp.MustCompile(`(?i)\[image:([^\]]+)\]`)
+	searchLeadAttachBlockRe  = regexp.MustCompile(`(?i)^(?:Attached files?|附件)[：:]\s*\n((?:[ \t]*[-•]\s+.+\n?)+)(?:\n([\s\S]*))?$`)
+	searchInlineAttachRe     = regexp.MustCompile(`(?i)(?:^|\n)(?:Attached files?|附件)[：:][ \t]*((?:/|~/|\.\.?/|[a-z]:\\)[^\n]*(?:\n(?:[ \t]*[-•]\s+)?(?:/|~/|\.\.?/|[a-z]:\\)[^\n]*)*)\s*$`)
+	searchAutoMetaInnerRe    = regexp.MustCompile(
+		`(?i)(?:` +
+			`^(?:经|由|来自)[^】\]]{0,48}(?:触发|转发|同步|推送|转入|静默标记|自动标记|唤醒)` +
+			`|(?:静默|自动|定时|外部|标记|反应|表情|webhook|flag|reaction|bot|bridge|relay|cron|schedule)\s*(?:标记)?\s*(?:触发|转发|同步|推送|转入|唤醒)` +
+			`|^(?:自动触发|定时触发|外部触发|静默触发|自动转发|自动同步|消息转发|跨群转发|来源[：:]|渠道[：:]|触发[：:])` +
+			`|^(?:auto[- ]?(?:triggered?|forwarded?|synced?|relayed?)|triggered?\s+(?:via|by|from)|forwarded?\s+(?:via|by|from)|silent(?:ly)?\s+(?:flagged|triggered?)|via\s+(?:feishu|lark|slack|webhook|flag|bridge|relay)\b)` +
+			`)`,
+	)
 )
 
 func entryInThread(e *Entry, thread string) bool {
@@ -1059,24 +1072,226 @@ func runesIndexFold(hayLow, needleLow []rune) int {
 	return -1
 }
 
-// cleanSearchText turns raw Markdown entry text into clean single-line plain text
-// while preserving code block bodies, numbers, paths, and (when includeURLs is set)
-// link target URLs and quick-reply options.
-func cleanSearchText(e *Entry, includeURLs bool) string {
-	t := e.Text
-	if e.Role == "user" {
-		if i := strings.Index(t, "\n\n[The human picked"); i >= 0 {
-			t = t[:i]
+func looksLikeSearchAttachPath(line string) bool {
+	s := strings.TrimSpace(line)
+	if s == "" {
+		return false
+	}
+	if strings.HasPrefix(s, "/") || strings.HasPrefix(s, "~/") || strings.HasPrefix(s, "./") || strings.HasPrefix(s, "../") {
+		return true
+	}
+	return len(s) >= 3 && ((s[0] >= 'A' && s[0] <= 'Z') || (s[0] >= 'a' && s[0] <= 'z')) && s[1] == ':' && (s[2] == '\\' || s[2] == '/')
+}
+
+func cleanSearchAttachName(rawPath string, stripHash bool) string {
+	s := strings.TrimSpace(rawPath)
+	if s == "" {
+		return ""
+	}
+	if idx := strings.IndexAny(s, "?#"); idx > 0 {
+		s = s[:idx]
+	}
+	s = strings.TrimRight(s, "/\\")
+	if idx := strings.LastIndexAny(s, "/\\"); idx >= 0 {
+		s = s[idx+1:]
+	}
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	if stripHash {
+		if m := searchUploadHashPrefixRe.FindStringSubmatch(s); len(m) == 2 && strings.TrimSpace(m[1]) != "" {
+			return strings.TrimSpace(m[1])
 		}
-		if i := strings.LastIndex(t, "附件：\n"); i >= 0 {
-			head := strings.TrimSpace(t[:i])
-			att := strings.Join(strings.Fields(t[i+len("附件：\n"):]), " ")
-			if att != "" {
-				t = strings.TrimSpace(head + " 📎 " + att)
-			} else {
-				t = head
+	}
+	return s
+}
+
+func scrubSearchUploadPaths(s string, stripHash bool) string {
+	if s == "" {
+		return ""
+	}
+	if strings.Contains(s, "📎") {
+		s = strings.ReplaceAll(s, "📎", " ")
+	}
+	if strings.Contains(strings.ToLower(s), ".collie") {
+		s = searchUploadPathRe.ReplaceAllStringFunc(s, func(m string) string {
+			if name := cleanSearchAttachName(m, stripHash); name != "" {
+				return name
+			}
+			return ""
+		})
+	}
+	return s
+}
+
+func stripSearchMetaPrefixes(raw string, allowEmpty bool) string {
+	orig := strings.TrimSpace(raw)
+	cur := orig
+	for pass := 0; pass < 3 && cur != ""; pass++ {
+		var closeStr string
+		var openLen int
+		switch {
+		case strings.HasPrefix(cur, "【"):
+			closeStr, openLen = "】", len("【")
+		case strings.HasPrefix(cur, "["):
+			closeStr, openLen = "]", 1
+		default:
+			return cur
+		}
+		end := strings.Index(cur[openLen:], closeStr)
+		if end <= 0 {
+			break
+		}
+		blockEnd := openLen + end + len(closeStr)
+		// Never touch Markdown links like [label](url).
+		if closeStr == "]" && blockEnd < len(cur) && cur[blockEnd] == '(' {
+			break
+		}
+		block := cur[:blockEnd]
+		inner := strings.TrimSpace(cur[openLen : openLen+end])
+		if strings.ContainsAny(inner, "\r\n") {
+			break
+		}
+		matched := false
+		if loc := externalChannelRoutingTagRe.FindStringIndex(block); loc != nil && loc[0] == 0 && loc[1] == len(block) {
+			matched = true
+		} else if searchAutoMetaInnerRe.MatchString(inner) {
+			matched = true
+		}
+		if !matched {
+			break
+		}
+		rest := strings.TrimLeft(cur[blockEnd:], " \t\r\n:：-—–·|")
+		if rest == "" {
+			if allowEmpty {
+				return ""
+			}
+			return orig
+		}
+		cur = rest
+	}
+	return cur
+}
+
+func extractSearchUserAttachments(raw string) (string, []string) {
+	s := strings.ReplaceAll(raw, "\r\n", "\n")
+	if i := strings.Index(s, "\n\n[The human picked"); i >= 0 {
+		s = s[:i]
+	}
+	body := s
+	var paths []string
+	if m := searchLeadAttachBlockRe.FindStringSubmatch(s); len(m) >= 2 {
+		for _, line := range strings.Split(strings.TrimSpace(m[1]), "\n") {
+			clean := strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(line), "-• \t"))
+			if clean != "" {
+				paths = append(paths, clean)
 			}
 		}
+		body = strings.TrimSpace(m[2])
+	} else {
+		mlIdx := -1
+		for _, hdr := range []string{"附件：\n", "附件:\n", "Attached files:\n", "Attached file:\n"} {
+			if idx := strings.LastIndex(s, hdr); idx > mlIdx {
+				mlIdx = idx
+			}
+		}
+		if mlIdx >= 0 && (mlIdx == 0 || s[mlIdx-1] == '\n') {
+			nl := strings.IndexByte(s[mlIdx:], '\n')
+			after := ""
+			if nl >= 0 {
+				after = s[mlIdx+nl+1:]
+			}
+			var cand []string
+			valid := true
+			for _, line := range strings.Split(after, "\n") {
+				clean := strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(line), "-• \t"))
+				if clean == "" {
+					continue
+				}
+				if strings.HasPrefix(clean, "[The human picked") {
+					valid = false
+					break
+				}
+				cand = append(cand, clean)
+			}
+			if valid && len(cand) > 0 {
+				body = strings.TrimRight(s[:mlIdx], " \t\r\n")
+				paths = append(paths, cand...)
+			}
+		} else if loc := searchInlineAttachRe.FindStringSubmatchIndex(s); loc != nil && len(loc) >= 4 {
+			var cand []string
+			for _, line := range strings.Split(s[loc[2]:loc[3]], "\n") {
+				clean := strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(line), "-• \t"))
+				if clean != "" && looksLikeSearchAttachPath(clean) {
+					cand = append(cand, clean)
+				}
+			}
+			if len(cand) > 0 {
+				body = strings.TrimRight(s[:loc[0]], " \t\r\n")
+				paths = append(paths, cand...)
+			}
+		}
+	}
+	if strings.Contains(strings.ToLower(body), "[image:") {
+		body = searchImageTokenRe.ReplaceAllStringFunc(body, func(tok string) string {
+			if m := searchImageTokenRe.FindStringSubmatch(tok); len(m) == 2 {
+				if p := strings.TrimSpace(m[1]); p != "" {
+					paths = append(paths, p)
+				}
+			}
+			return " "
+		})
+	}
+	return strings.TrimSpace(body), paths
+}
+
+// cleanSearchText turns raw Markdown entry text into clean single-line plain text
+// while stripping OS paperclip emojis, local .collie/uploads/ paths, hub pick
+// hints, and verbose machine trigger prefixes (when !includeURLs), while keeping
+// code bodies, numbers, filenames, and (when includeURLs is set) link URLs and
+// quick-reply options searchable.
+func cleanSearchText(e *Entry, includeURLs bool) string {
+	t := e.Text
+	hadImageTok := strings.Contains(strings.ToLower(t), "[image:")
+	if e.Role == "user" {
+		body, paths := extractSearchUserAttachments(t)
+		if body == "" && len(paths) == 0 && len(e.Files) > 0 {
+			paths = append(paths, e.Files...)
+		}
+		var attNames []string
+		seenAtt := map[string]bool{}
+		addAtt := func(name string) {
+			if name == "" || seenAtt[name] {
+				return
+			}
+			seenAtt[name] = true
+			attNames = append(attNames, name)
+		}
+		for _, p := range paths {
+			if includeURLs {
+				addAtt(cleanSearchAttachName(p, false))
+				addAtt(cleanSearchAttachName(p, true))
+			} else {
+				addAtt(cleanSearchAttachName(p, true))
+			}
+		}
+		body = scrubSearchUploadPaths(body, !includeURLs)
+		if !includeURLs {
+			body = stripSearchMetaPrefixes(body, len(attNames) > 0)
+		}
+		if len(attNames) > 0 {
+			attText := "附件：" + strings.Join(attNames, "、")
+			if body != "" {
+				t = strings.TrimSpace(body) + " " + attText
+			} else {
+				t = attText
+			}
+		} else {
+			t = body
+		}
+	} else {
+		t = scrubSearchUploadPaths(t, !includeURLs)
 	}
 	t = searchCodeFenceRe.ReplaceAllString(t, " $1 ")
 	if !includeURLs {
@@ -1102,9 +1317,12 @@ func cleanSearchText(e *Entry, includeURLs bool) string {
 			parts = append(parts, sl)
 		}
 	}
-	out := oneLine(strings.Join(parts, " "))
+	out := scrubSearchUploadPaths(oneLine(strings.Join(parts, " ")), !includeURLs)
 	if out == "" {
-		out = oneLine(e.Text)
+		if e.Role == "user" && hadImageTok {
+			return "图片消息"
+		}
+		out = scrubSearchUploadPaths(oneLine(t), !includeURLs)
 	}
 	return out
 }
