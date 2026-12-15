@@ -551,7 +551,7 @@ func TestSmartPendingSameTopicOptionIterationSupersedesOldOpt(t *testing.T) {
 		return out.Entry
 	}
 
-	t.Run("reworded_iteration_upgrades_receded_and_compresses_chain", func(t *testing.T) {
+	t.Run("overlapping_iteration_upgrades_and_compresses_chain", func(t *testing.T) {
 		t.Parallel()
 		sp, db, call := newPendingTestEnv(t)
 
@@ -579,12 +579,10 @@ func TestSmartPendingSameTopicOptionIterationSupersedesOldOpt(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		// Human sends an unquoted follow-up within 5m asking to reword and expand options.
-		// Inside ReplyWithTopic for v2, bindEntryTopicLocked(u1, "配色方案") runs first and
-		// marks v1 as receded; supersedeTopicProgressedOptionsLocked must then upgrade v1
-		// from receded -> superseded pointing at v2.
-		u1 := sayPost(t, call, map[string]any{"text": "再加个跟随系统，按钮文字精简一点"})
-		v2, _ := sp.ReplyWithTopic(mainThread, "配色方案第二版：按你的建议改成三选一。", u1, []string{"亮色", "暗色", "自动"}, false, nil, SourceMeta{}, false, "配色方案")
+		// Human sends an unquoted follow-up asking to expand the existing options (2 -> 3).
+		// Substantial option overlap (2/2 subset) + same-topic progression supersedes v1 -> v2.
+		u1 := sayPost(t, call, map[string]any{"text": "再加个跟随系统选项"})
+		v2, _ := sp.ReplyWithTopic(mainThread, "配色方案第二版：按你的建议改成三选一。", u1, []string{"浅色方案", "深色方案", "跟随系统"}, false, nil, SourceMeta{}, false, "配色方案")
 		if err := saveIntegrationMessage(db, IntegrationMessage{
 			EntryID:    v2.ID,
 			Kind:       feishuKind,
@@ -617,14 +615,15 @@ func TestSmartPendingSameTopicOptionIterationSupersedesOldOpt(t *testing.T) {
 			t.Fatal("timed out waiting for SyncResolved on v1")
 		}
 
-		// Interleave another topic + backdate v2 past 5m, then iterate to v3:
+		// Interleave another topic + backdate v2 past 35m (outside dup_opts 30m window),
+		// then iterate to v3 with narrowed overlapping options (3 -> 2):
 		// Signal (a) still supersedes v2 AND chain-compresses v1.Pick.By -> v3.ID!
 		sp.mu.Lock()
-		v2.At = time.Now().Add(-20 * time.Minute)
+		v2.At = time.Now().Add(-35 * time.Minute)
 		sp.mu.Unlock()
 		otherOpt, _ := sp.ReplyWithTopic(mainThread, "日志归档要保留 7 天吗？", "", []string{"保留 7 天", "保留 30 天"}, false, nil, SourceMeta{}, false, "日志归档")
 		u2 := sayPost(t, call, map[string]any{"text": "配色方案最后收成两套吧"})
-		v3, _ := sp.ReplyWithTopic(mainThread, "配色方案终版：收拢成经典和极简两套。", u2, []string{"经典款", "极简款"}, false, nil, SourceMeta{}, false, "配色方案")
+		v3, _ := sp.ReplyWithTopic(mainThread, "配色方案终版：收拢成浅色和深色两套。", u2, []string{"浅色方案", "深色方案"}, false, nil, SourceMeta{}, false, "配色方案")
 
 		if got := pendingIDs(t, call); !slices.Equal(got, []string{v3.ID, otherOpt.ID}) {
 			t.Fatalf("pending after v3 = %v, want [%s %s]", got, v3.ID, otherOpt.ID)
@@ -694,9 +693,9 @@ func TestSmartPendingSameTopicOptionIterationSupersedesOldOpt(t *testing.T) {
 			t.Fatalf("after plain reply: Pick=%+v Dismissed=%v, want receded & not dismissed", pMid, dMid)
 		}
 
-		// Subsequent human turn + new --opt card upgrades the previously receded card to superseded.
-		u2 := sayPost(t, call, map[string]any{"text": "出个新选项给我选吧"})
-		newOpt, _ := sp.ReplyWithTopic(mainThread, "新版保守部署选项：", u2, []string{"5% 起步", "1% 金丝雀", "暂缓"}, false, nil, SourceMeta{}, false, "部署节奏")
+		// Subsequent human turn + overlapping new --opt card (2 -> 3) upgrades the receded card to superseded.
+		u2 := sayPost(t, call, map[string]any{"text": "加上 1% 金丝雀选项给我选吧"})
+		newOpt, _ := sp.ReplyWithTopic(mainThread, "新版部署选项：", u2, []string{"1% 金丝雀", "灰度 10%", "直接全量"}, false, nil, SourceMeta{}, false, "部署节奏")
 
 		sp.mu.Lock()
 		pAfter := sp.findEntryLocked(oldOpt.ID).Pick
@@ -710,7 +709,7 @@ func TestSmartPendingSameTopicOptionIterationSupersedesOldOpt(t *testing.T) {
 		}
 	})
 
-	t.Run("e36076_burst_inversion_and_reworded_iteration", func(t *testing.T) {
+	t.Run("e36076_burst_inversion_with_overlapping_iteration", func(t *testing.T) {
 		t.Parallel()
 		sp, db, call := newPendingTestEnv(t)
 
@@ -730,11 +729,11 @@ func TestSmartPendingSameTopicOptionIterationSupersedesOldOpt(t *testing.T) {
 		//   2. Human bursts unquoted u2 (T0 + 30s) before Collie finishes replying to u1
 		//   3. Collie finishes u1 -> posts cand (--opt, re=u1, topic="卡片治理", T0 + 60s)
 		//      Order in timeline: idx(u1) < idx(u2) < idx(cand)!
-		//   4. Collie finishes u2 -> posts newE (--opt, re=u2, topic="卡片治理", reworded opts, T0 + 90s)
+		//   4. Collie finishes u2 -> posts newE (--opt, re=u2, topic="卡片治理", expanded opts, T0 + 90s)
 		//      Zero user messages exist in (idx(cand), idx(newE)).
 		base := time.Now().Add(-2 * time.Minute)
 		u1 := sayPost(t, call, map[string]any{"text": "旧决策卡片没自动划掉，给个修复方案"})
-		u2 := sayPost(t, call, map[string]any{"text": "顺便考虑下连发消息时序倒挂的情况"})
+		u2 := sayPost(t, call, map[string]any{"text": "顺便加上连带重构前端状态的选项"})
 		cand, _ := sp.ReplyWithTopic(mainThread, "第一版方案：按方案一或方案二推进？", u1, []string{"只做淡化", "仅保留最新"}, false, nil, SourceMeta{}, false, "卡片治理")
 		if err := saveIntegrationMessage(db, IntegrationMessage{
 			EntryID:    cand.ID,
@@ -755,8 +754,8 @@ func TestSmartPendingSameTopicOptionIterationSupersedesOldOpt(t *testing.T) {
 		otherTopicOpt, _ := sp.ReplyWithTopic(mainThread, "其他话题：要升级 Go 版本吗？", "", []string{"升级", "暂缓"}, false, nil, SourceMeta{}, false, "工具链升级")
 		sameTopicCheck, _ := sp.ReplyWithTopic(mainThread, "上线后请手工复核一次线上卡片折叠效果。", u1, nil, true, nil, SourceMeta{}, false, "卡片治理")
 
-		// Now Collie posts the revised --opt replying to burst message u2.
-		newE, _ := sp.ReplyWithTopic(mainThread, "综合连发时序倒挂后的修订方案：", u2, []string{"最小后端顶替方案", "连带重构前端状态"}, false, nil, SourceMeta{}, false, "卡片治理")
+		// Now Collie posts the revised --opt replying to burst message u2 (2 -> 3 expansion).
+		newE, _ := sp.ReplyWithTopic(mainThread, "综合连发时序倒挂后的修订方案：", u2, []string{"只做淡化", "仅保留最新", "连带重构前端状态"}, false, nil, SourceMeta{}, false, "卡片治理")
 
 		if got := pendingIDs(t, call); !slices.Equal(got, []string{newE.ID, otherTopicOpt.ID, sameTopicCheck.ID}) {
 			t.Fatalf("pending after burst inversion = %v, want [%s %s %s]", got, newE.ID, otherTopicOpt.ID, sameTopicCheck.ID)
@@ -815,7 +814,7 @@ func TestSmartPendingSameTopicOptionIterationSupersedesOldOpt(t *testing.T) {
 	t.Run("burst_inversion_over_5m_and_quoted_uNew_do_not_trigger", func(t *testing.T) {
 		t.Parallel()
 
-		// Case 1: user burst gap u2 - u1 > 5m (6m) -> must NOT supersede.
+		// Case 1: user burst gap u2 - u1 > 5m (6m) -> must NOT supersede even with overlapping options.
 		sp1, _, call1 := newPendingTestEnv(t)
 		now := time.Now()
 		u1a := sayPost(t, call1, map[string]any{"text": "先看下任务一"})
@@ -826,12 +825,12 @@ func TestSmartPendingSameTopicOptionIterationSupersedesOldOpt(t *testing.T) {
 		sp1.findEntryLocked(u2a).At = now.Add(-1 * time.Minute) // 6m after u1a (>5m)
 		candA.At = now.Add(-30 * time.Second)
 		sp1.mu.Unlock()
-		newA, _ := sp1.ReplyWithTopic(mainThread, "子任务方案：", u2a, []string{"立刻做", "排后"}, false, nil, SourceMeta{}, false, "长链路话题")
+		newA, _ := sp1.ReplyWithTopic(mainThread, "子任务方案：", u2a, []string{"方案一", "方案二", "排后"}, false, nil, SourceMeta{}, false, "长链路话题")
 		if got := pendingIDs(t, call1); !slices.Equal(got, []string{newA.ID, candA.ID}) {
 			t.Fatalf(">5m user gap must keep both pending, got %v", got)
 		}
 
-		// Case 2: inversion gap cand - u2 > 5m (6m) -> must NOT supersede.
+		// Case 2: inversion gap cand - u2 > 5m (6m) -> must NOT supersede even with overlapping options.
 		sp2, _, call2 := newPendingTestEnv(t)
 		u1b := sayPost(t, call2, map[string]any{"text": "任务二开始"})
 		u2b := sayPost(t, call2, map[string]any{"text": "三十秒后补一句"})
@@ -841,18 +840,18 @@ func TestSmartPendingSameTopicOptionIterationSupersedesOldOpt(t *testing.T) {
 		sp2.findEntryLocked(u2b).At = now.Add(-7 * time.Minute)
 		candB.At = now.Add(-1 * time.Minute) // 6m after u2b (>5m)
 		sp2.mu.Unlock()
-		newB, _ := sp2.ReplyWithTopic(mainThread, "补一句的方案：", u2b, []string{"加字段", "保持原样"}, false, nil, SourceMeta{}, false, "慢速任务")
+		newB, _ := sp2.ReplyWithTopic(mainThread, "补一句的方案：", u2b, []string{"接受", "驳回", "保持原样"}, false, nil, SourceMeta{}, false, "慢速任务")
 		if got := pendingIDs(t, call2); !slices.Equal(got, []string{newB.ID, candB.ID}) {
 			t.Fatalf(">5m inversion gap must keep both pending, got %v", got)
 		}
 
-		// Case 3: u2 is a QUOTED user message (u2.Re != nil) -> must NOT trigger Signal (b).
+		// Case 3: u2 is a QUOTED user message (u2.Re != nil) -> must NOT trigger Signal (b) even with overlapping options.
 		sp3, _, call3 := newPendingTestEnv(t)
 		sideNote, _ := sp3.ReplyWithTopic(mainThread, "前置背景说明。", "", nil, false, nil, SourceMeta{}, false, "引用隔离")
 		u1c := sayPost(t, call3, map[string]any{"text": "主线决策怎么走？"})
 		u2c := sayPost(t, call3, map[string]any{"text": "顺便针对背景说明追问一句", "re": sideNote.ID})
 		candC, _ := sp3.ReplyWithTopic(mainThread, "主线决策方案：", u1c, []string{"上线", "回滚"}, false, nil, SourceMeta{}, false, "引用隔离")
-		newC, _ := sp3.ReplyWithTopic(mainThread, "背景追问对应方案：", u2c, []string{"补文档", "暂不补"}, false, nil, SourceMeta{}, false, "引用隔离")
+		newC, _ := sp3.ReplyWithTopic(mainThread, "背景追问对应方案：", u2c, []string{"上线", "回滚", "先灰度"}, false, nil, SourceMeta{}, false, "引用隔离")
 		if got := pendingIDs(t, call3); !slices.Equal(got, []string{newC.ID, candC.ID}) {
 			t.Fatalf("quoted uNew must NOT trigger burst-inversion supersede, got %v", got)
 		}
@@ -885,7 +884,7 @@ func TestSmartPendingSameTopicOptionIterationSupersedesOldOpt(t *testing.T) {
 		if sibPickRec.Code != http.StatusOK {
 			t.Fatalf("pick sibA status = %d", sibPickRec.Code)
 		}
-		sibFollowOpt, _ := sp.ReplyWithTopic(mainThread, "PR 合完后要顺手打 tag 吗？", sibA.ID, []string{"打 tag", "先不打"}, false, nil, SourceMeta{}, false, "并行双卡")
+		sibFollowOpt, _ := sp.ReplyWithTopic(mainThread, "PR 合完后要顺手打 tag 吗？", sibA.ID, []string{"清理", "保留", "打 tag"}, false, nil, SourceMeta{}, false, "并行双卡")
 		sp.mu.Lock()
 		pSibB := sp.findEntryLocked(sibB.ID).Pick
 		sp.mu.Unlock()
@@ -895,12 +894,12 @@ func TestSmartPendingSameTopicOptionIterationSupersedesOldOpt(t *testing.T) {
 		_ = sibFollowOpt
 
 		// 2) #t26614 no downward cascade: quoting upstream ancestor + Collie replying with new --opt
-		//    must NOT supersede later descendant descOpt!
+		//    must NOT supersede later descendant descOpt (even when options overlap)!
 		ancRoot, _ := sp.ReplyWithTopic(mainThread, "前置背景分析。", "", nil, false, nil, SourceMeta{}, false, "上下游链路")
 		ancUser := sayPost(t, call, map[string]any{"text": "那下一步怎么走？", "re": ancRoot.ID})
 		descOpt, _ := sp.ReplyWithTopic(mainThread, "下游决策：开启全量回填吗？", ancUser, []string{"全量回填", "先抽样"}, false, nil, SourceMeta{}, false, "上下游链路")
 		sideQ := sayPost(t, call, map[string]any{"text": "刚才背景里的口径要调整吗？", "re": ancRoot.ID})
-		_, _ = sp.ReplyWithTopic(mainThread, "口径调整选哪种？", sideQ, []string{"按天汇总", "按小时汇总"}, false, nil, SourceMeta{}, false, "上下游链路")
+		_, _ = sp.ReplyWithTopic(mainThread, "口径调整选哪种？", sideQ, []string{"全量回填", "先抽样", "按天汇总"}, false, nil, SourceMeta{}, false, "上下游链路")
 		sp.mu.Lock()
 		pDesc := sp.findEntryLocked(descOpt.ID).Pick
 		sp.mu.Unlock()
@@ -912,7 +911,7 @@ func TestSmartPendingSameTopicOptionIterationSupersedesOldOpt(t *testing.T) {
 		uUntag1 := sayPost(t, call, map[string]any{"text": "无话题消息一"})
 		uUntag2 := sayPost(t, call, map[string]any{"text": "无话题消息二"})
 		untagCand, _ := sp.Reply(mainThread, "无话题选项一：", uUntag1, []string{"选项甲", "选项乙"})
-		_, _ = sp.Reply(mainThread, "无话题选项二：", uUntag2, []string{"选项丙", "选项丁"})
+		_, _ = sp.Reply(mainThread, "无话题选项二：", uUntag2, []string{"选项甲", "选项乙", "选项丙"})
 		sp.mu.Lock()
 		pUntag := sp.findEntryLocked(untagCand.ID).Pick
 		sp.mu.Unlock()
@@ -923,7 +922,7 @@ func TestSmartPendingSameTopicOptionIterationSupersedesOldOpt(t *testing.T) {
 		// 4) Cross-thread isolation: identical topic name in another thread stays untouched.
 		otherThOpt, _ := sp.ReplyWithTopic("github:org/repo#99", "外部线程决策：", "", []string{"合并", "关闭"}, false, nil, SourceMeta{}, false, "跨线程同名")
 		uMainTh := sayPost(t, call, map[string]any{"text": "主线程推进同名话题"})
-		_, _ = sp.ReplyWithTopic(mainThread, "主线程新版决策：", uMainTh, []string{"发布", "等待"}, false, nil, SourceMeta{}, false, "跨线程同名")
+		_, _ = sp.ReplyWithTopic(mainThread, "主线程新版决策：", uMainTh, []string{"合并", "关闭", "等待"}, false, nil, SourceMeta{}, false, "跨线程同名")
 		sp.mu.Lock()
 		pOtherTh := sp.findEntryLocked(otherThOpt.ID).Pick
 		sp.mu.Unlock()
@@ -938,14 +937,14 @@ func TestSmartPendingSameTopicOptionIterationSupersedesOldOpt(t *testing.T) {
 		sp.bindEntryTopicLocked(uGuard, "特殊卡片保护")
 		// Reset guardOpt.Pick to nil so we isolate SwitchOptions/peer-note checks directly.
 		guardOpt.Pick = nil
-		switchE := sp.addEntryReplyLocked("collie", mainThread, "额度耗尽，切模型吗？", routerName, "quota-switch", nil, []string{"切模型 A", "切模型 B"}, false)
+		switchE := sp.addEntryReplyLocked("collie", mainThread, "额度耗尽，切模型吗？", routerName, "quota-switch", nil, []string{"继续", "停止", "切模型"}, false)
 		switchE.Topic = "特殊卡片保护"
-		switchE.SwitchOptions = []RouterSwitchOption{{Label: "切模型 A", Kind: "claude", Model: "sonnet"}}
+		switchE.SwitchOptions = []RouterSwitchOption{{Label: "切模型", Kind: "claude", Model: "sonnet"}}
 		if got := sp.supersedeTopicProgressedOptionsLocked(switchE, time.Now()); len(got) != 0 {
 			sp.mu.Unlock()
 			t.Fatalf("SwitchOptions card must never supersede topic options, got %v", got)
 		}
-		peerNoteE := sp.addEntryReplyLocked("collie", mainThread, "转述一条外部消息", "", "peer-note", nil, []string{"同意", "拒绝"}, false)
+		peerNoteE := sp.addEntryReplyLocked("collie", mainThread, "转述一条外部消息", "", "peer-note", nil, []string{"继续", "停止", "转发"}, false)
 		peerNoteE.Topic = "特殊卡片保护"
 		if got := sp.supersedeTopicProgressedOptionsLocked(peerNoteE, time.Now()); len(got) != 0 {
 			sp.mu.Unlock()
@@ -957,6 +956,289 @@ func TestSmartPendingSameTopicOptionIterationSupersedesOldOpt(t *testing.T) {
 		}
 		sp.mu.Unlock()
 	})
+
+	t.Run("external_forwarded_message_never_recedes_or_supersedes_same_topic_opt", func(t *testing.T) {
+		t.Parallel()
+		sp, db, call := newPendingTestEnv(t)
+		sec, err := openSecretStore(sp.dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mgr := newIntegrationManager(sp, db, sec)
+		sink := &managerSink{mgr: mgr, kind: feishuKind}
+
+		// Reproduces e58963 badcase:
+		//   1. Card A is emitted in topic "产品设计".
+		//   2. 23s later, an unrelated Feishu group message arrives (unquoted) and is
+		//      backbound into the same topic "产品设计" by Collie's plain reply.
+		//   3. 10m later, an unrelated Card B (0% option overlap, no ref to Card A)
+		//      is emitted in "产品设计".
+		// Card A must stay completely open (neither receded nor superseded).
+		base := time.Now().Add(-12 * time.Minute)
+		cardA, _ := sp.ReplyWithTopic(mainThread, "未读回执实验要合入 main 吗？", "", []string{"合入 main", "继续完善"}, false, nil, SourceMeta{}, false, "产品设计")
+		sp.mu.Lock()
+		cardA.At = base
+		sp.mu.Unlock()
+
+		var groupEntryID string
+		if err := sink.EmitHuman(context.Background(), HumanEvent{
+			Source:   feishuKind,
+			DedupKey: "evt_ext_group_unrelated",
+			Thread:   mainThread,
+			From:     feishuKind,
+			Text:     "群里顺便问下另一个架构方案怎么看？",
+			ChatID:   "oc_group_design",
+			ChatType: "group",
+			OnEntry:  func(id string) { groupEntryID = id },
+		}); err != nil {
+			t.Fatalf("EmitHuman group: %v", err)
+		}
+		if groupEntryID == "" {
+			t.Fatal("group EmitHuman did not record entry ID")
+		}
+		sp.mu.Lock()
+		sp.findEntryLocked(groupEntryID).At = base.Add(23 * time.Second)
+		sp.mu.Unlock()
+
+		// Collie replies to the group message under the SAME topic ("产品设计"),
+		// triggering bindEntryTopicLocked + recedeTopicProgressedOptionsLocked.
+		sp.ReplyWithTopic(mainThread, "收到，我先整理下这个架构方案的背景。", groupEntryID, nil, false, nil, SourceMeta{}, false, "产品设计")
+
+		sp.mu.Lock()
+		pickAfterPlain := sp.findEntryLocked(cardA.ID).Pick
+		sp.mu.Unlock()
+		if pickAfterPlain != nil {
+			t.Fatalf("external group message + same-topic plain reply must NOT recede cardA, got Pick=%+v", pickAfterPlain)
+		}
+
+		// Also inject a bridged /api/super/say external forward (source_label + external quote)
+		// and a Feishu P2P unquoted message in the same topic.
+		bridgeID := sayPost(t, call, map[string]any{
+			"text":           "外部群转入的一条提问",
+			"source_label":   "飞书 · 产品群",
+			"source_channel": "feishu",
+			"quote": map[string]any{
+				"who":          "同事 A",
+				"text":         "原群消息",
+				"source_label": "飞书 · 产品群",
+			},
+		})
+		sp.ReplyWithTopic(mainThread, "已记录外部群提问。", bridgeID, nil, false, nil, SourceMeta{}, false, "产品设计")
+
+		var p2pEntryID string
+		if err := sink.EmitHuman(context.Background(), HumanEvent{
+			Source:   feishuKind,
+			DedupKey: "evt_ext_p2p_unrelated",
+			Thread:   mainThread,
+			From:     feishuKind,
+			Text:     "私聊问一件同话题别的事",
+			ChatID:   "oc_p2p_owner",
+			ChatType: "p2p",
+			OnEntry:  func(id string) { p2pEntryID = id },
+		}); err != nil {
+			t.Fatalf("EmitHuman p2p: %v", err)
+		}
+		sp.ReplyWithTopic(mainThread, "好，私聊这边先回复你。", p2pEntryID, nil, false, nil, SourceMeta{}, false, "产品设计")
+
+		// Now emit an unrelated Card B in the same topic (even with overlapping options via
+		// external-only progression, or 0% overlap): cardA must remain completely open!
+		cardB, _ := sp.ReplyWithTopic(mainThread, "外部新方案要立项调研吗？", groupEntryID, []string{"启动调研", "暂不跟进"}, false, nil, SourceMeta{}, false, "产品设计")
+
+		sp.mu.Lock()
+		eCardA := sp.findEntryLocked(cardA.ID)
+		aDismissed := sp.st.Dismissed[cardA.ID]
+		sp.mu.Unlock()
+		if eCardA.Pick != nil || aDismissed {
+			t.Fatalf("cardA must stay open after external forwards + unrelated cardB, got Pick=%+v dismissed=%v", eCardA.Pick, aDismissed)
+		}
+		if got := pendingIDs(t, call); !slices.Equal(got, []string{cardB.ID, cardA.ID}) {
+			t.Fatalf("pending = %v, want [%s %s]", got, cardB.ID, cardA.ID)
+		}
+
+		// Even an overlapping card emitted strictly after external-only messages (>30m gap so
+		// dup_opts write window does not apply) must NOT treat external forwards as progression.
+		sp.mu.Lock()
+		cardA.At = time.Now().Add(-45 * time.Minute)
+		sp.mu.Unlock()
+		cardOverlapAfterExt, _ := sp.ReplyWithTopic(mainThread, "补充卡（仅外部无引用推进）", bridgeID, []string{"合入 main", "继续完善", "先观察"}, false, nil, SourceMeta{}, false, "产品设计")
+		sp.mu.Lock()
+		pAfterOverlapExt := sp.findEntryLocked(cardA.ID).Pick
+		sp.mu.Unlock()
+		if pAfterOverlapExt != nil {
+			t.Fatalf("external-only unquoted forward must NOT drive supersedeTopicProgressedOptionsLocked, got Pick=%+v (new=%s)", pAfterOverlapExt, cardOverlapAfterExt.ID)
+		}
+	})
+
+	t.Run("unreferenced_freeform_say_with_zero_overlap_opt_keeps_old_card_open", func(t *testing.T) {
+		t.Parallel()
+		sp, _, call := newPendingTestEnv(t)
+
+		// Case 1: Web UI unquoted freeform message within <5m + 0% option overlap new card.
+		cardNear, _ := sp.ReplyWithTopic(mainThread, "未读回执实验现在合入 main 吗？", "", []string{"合入 main", "暂缓"}, false, nil, SourceMeta{}, false, "产品设计")
+		uNear := sayPost(t, call, map[string]any{"text": "帮我看下另一个架构设计怎么落地"})
+		newNear, _ := sp.ReplyWithTopic(mainThread, "新架构调研要现在开跑吗？", uNear, []string{"立刻调研", "放进待办"}, false, nil, SourceMeta{}, false, "产品设计")
+
+		sp.mu.Lock()
+		pNear := sp.findEntryLocked(cardNear.ID).Pick
+		dNear := sp.st.Dismissed[cardNear.ID]
+		sp.mu.Unlock()
+		if pNear != nil || dNear {
+			t.Fatalf("<5m unquoted freeform + 0%% overlap must keep cardNear open, got Pick=%+v dismissed=%v", pNear, dNear)
+		}
+		if got := pendingIDs(t, call); !slices.Equal(got, []string{newNear.ID, cardNear.ID}) {
+			t.Fatalf("pending = %v, want [%s %s]", got, newNear.ID, cardNear.ID)
+		}
+
+		// Case 2: >5m unquoted freeform message + new card sharing ONLY 1 generic label ("暂缓").
+		sp.mu.Lock()
+		cardNear.At = time.Now().Add(-15 * time.Minute)
+		sp.mu.Unlock()
+		uFar := sayPost(t, call, map[string]any{"text": "顺便再评估一下性能监控方案"})
+		newOneShared, _ := sp.ReplyWithTopic(mainThread, "性能监控要加采样吗？", uFar, []string{"开启采样", "暂缓"}, false, nil, SourceMeta{}, false, "产品设计")
+
+		sp.mu.Lock()
+		pNearAfter := sp.findEntryLocked(cardNear.ID).Pick
+		pNewNearAfter := sp.findEntryLocked(newNear.ID).Pick
+		sp.mu.Unlock()
+		if pNearAfter != nil || pNewNearAfter != nil {
+			t.Fatalf("single generic shared label must NOT supersede independent cards: near=%+v newNear=%+v", pNearAfter, pNewNearAfter)
+		}
+		if got := pendingIDs(t, call); !slices.Equal(got, []string{newOneShared.ID, newNear.ID, cardNear.ID}) {
+			t.Fatalf("pending = %v, want all three independent cards", got)
+		}
+	})
+
+	t.Run("explicit_reference_iteration_supersedes_even_with_zero_overlap", func(t *testing.T) {
+		t.Parallel()
+		sp, db, call := newPendingTestEnv(t)
+
+		sec, err := openSecretStore(sp.dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mgr := newIntegrationManager(sp, db, sec)
+		adapter := &fakeSyncResolvedAdapter{kind: feishuKind, ch: make(chan fakeSyncResolvedCall, 4)}
+		mgr.Register(adapter)
+		sp.mu.Lock()
+		sp.integrations = mgr
+		sp.mu.Unlock()
+
+		// Independent sibling card in the same topic that must NEVER be touched.
+		sibling, _ := sp.ReplyWithTopic(mainThread, "独立事项：文档要同步翻译英文版吗？", "", []string{"同步翻译", "先只写中文"}, false, nil, SourceMeta{}, false, "产品设计")
+		oldV1, _ := sp.ReplyWithTopic(mainThread, "旧版拍板：交互样式选卡片还是列表？", "", []string{"大卡片", "紧凑列表"}, false, nil, SourceMeta{}, false, "产品设计")
+		if err := saveIntegrationMessage(db, IntegrationMessage{
+			EntryID:    oldV1.ID,
+			Kind:       feishuKind,
+			ChatID:     "oc_explicit",
+			ExternalID: "om_old_v1",
+			CreatedAt:  time.Now().Unix(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		// 1) Collie directly quotes oldV1 (--re oldV1.ID) with completely reworded 0%-overlap options:
+		//    must supersede oldV1 while leaving unrelated sibling open.
+		newV2, _ := sp.ReplyWithTopic(mainThread, "改版拍板：换成更清晰的三种形态。", oldV1.ID, []string{"1px 竖线", "柔和胶囊", "极简纯文字"}, false, nil, SourceMeta{}, false, "产品设计")
+
+		sp.mu.Lock()
+		pOldV1 := sp.findEntryLocked(oldV1.ID).Pick
+		pSib := sp.findEntryLocked(sibling.ID).Pick
+		sp.mu.Unlock()
+		if pOldV1 == nil || pOldV1.State != PickStateSuperseded || pOldV1.By != newV2.ID {
+			t.Fatalf("direct --re iteration must supersede oldV1, got Pick=%+v", pOldV1)
+		}
+		if pSib != nil {
+			t.Fatalf("unrelated sibling must remain open, got Pick=%+v", pSib)
+		}
+		select {
+		case gotSync := <-adapter.ch:
+			if gotSync.receipt.ExternalID != "om_old_v1" {
+				t.Fatalf("SyncResolved external ID = %q, want om_old_v1", gotSync.receipt.ExternalID)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for SyncResolved on oldV1")
+		}
+
+		// 2) External user message explicitly quoting newV2 (u.Re.Entry == newV2.ID) closes ONLY
+		//    newV2, and a reworded follow-up card newV3 replying to u leaves sibling untouched.
+		uExtQuote := sayPost(t, call, map[string]any{
+			"text":           "把按钮再精简成两个",
+			"re":             newV2.ID,
+			"source_label":   "飞书 · 产品群",
+			"source_channel": "feishu",
+		})
+		newV3, _ := sp.ReplyWithTopic(mainThread, "终版拍板：精简成两个方向。", uExtQuote, []string{"方案甲", "方案乙"}, false, nil, SourceMeta{}, false, "产品设计")
+
+		sp.mu.Lock()
+		pV2After := sp.findEntryLocked(newV2.ID).Pick
+		pSibAfter := sp.findEntryLocked(sibling.ID).Pick
+		sp.mu.Unlock()
+		if pV2After == nil || pV2After.State != "custom" {
+			t.Fatalf("quoted newV2 should be settled as custom, got Pick=%+v", pV2After)
+		}
+		if pSibAfter != nil {
+			t.Fatalf("sibling must remain open after external quoted reply to newV2, got Pick=%+v", pSibAfter)
+		}
+		if got := pendingIDs(t, call); !slices.Equal(got, []string{newV3.ID, sibling.ID}) {
+			t.Fatalf("pending = %v, want [%s %s]", got, newV3.ID, sibling.ID)
+		}
+
+		// 3) Direct unit check: an open card referenced via user.Re.Entry == cand.ID (even
+		//    external) or via descendant chain cand -> note -> u -> newE supersedes cand cleanly
+		//    with 0% overlap and compresses chain without touching sibling.
+		sp.mu.Lock()
+		openCand := sp.addEntryReplyLocked("collie", mainThread, "链路旧卡", "", "", nil, []string{"旧一", "旧二"}, false)
+		openCand.Topic = "产品设计"
+		note := sp.addEntryReplyLocked("collie", mainThread, "补充说明", "", "", &Quote{Entry: openCand.ID, Who: "Collie", Text: openCand.Text}, nil, false)
+		note.Topic = "产品设计"
+		uChain := sp.addEntryReLocked("user", mainThread, "按补充说明重出选项", "", "", &Quote{Entry: note.ID, Who: "Collie", Text: note.Text})
+		uChain.Topic = "产品设计"
+		newChain := sp.addEntryReplyLocked("collie", mainThread, "链路新卡", "", "", &Quote{Entry: uChain.ID, Who: "你", Text: uChain.Text}, []string{"新一", "新二"}, false)
+		newChain.Topic = "产品设计"
+		closed := sp.supersedeTopicProgressedOptionsLocked(newChain, time.Now())
+		pOpenCand := openCand.Pick
+		pSibFinal := sp.findEntryLocked(sibling.ID).Pick
+		sp.mu.Unlock()
+		if !slices.Equal(closed, []string{openCand.ID}) {
+			t.Fatalf("descendant-chain explicit iteration closed = %v, want [%s]", closed, openCand.ID)
+		}
+		if pOpenCand == nil || pOpenCand.State != PickStateSuperseded || pOpenCand.By != newChain.ID {
+			t.Fatalf("openCand.Pick = %+v, want superseded by %s", pOpenCand, newChain.ID)
+		}
+		if pSibFinal != nil {
+			t.Fatalf("sibling must still stay open, got Pick=%+v", pSibFinal)
+		}
+	})
+}
+
+func TestOptionSetsSubstantiallyOverlap(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		a, b []string
+		want bool
+	}{
+		{"identical", []string{"合入 main", "继续完善"}, []string{"继续完善", "合入 main"}, true},
+		{"expand_2_to_3", []string{"浅色方案", "深色方案"}, []string{"浅色方案", "深色方案", "跟随系统"}, true},
+		{"narrow_3_to_2", []string{"1% 金丝雀", "灰度 10%", "直接全量"}, []string{"灰度 10%", "直接全量"}, true},
+		{"fuzzy_3_of_4", []string{"A", "B", "C"}, []string{"A", "B", "C", "D"}, true},
+		{"zero_overlap", []string{"合入 main", "继续完善"}, []string{"启动调研", "暂不跟进"}, false},
+		{"single_generic_shared", []string{"合入 main", "暂缓"}, []string{"启动调研", "暂缓"}, false},
+		{"single_option_subset_not_enough", []string{"暂缓"}, []string{"启动调研", "暂缓"}, false},
+		{"two_shared_but_non_subset_below_jaccard", []string{"A", "B", "C"}, []string{"A", "B", "D"}, false},
+	}
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := optionSetsSubstantiallyOverlap(tc.a, tc.b); got != tc.want {
+				t.Fatalf("optionSetsSubstantiallyOverlap(%v, %v) = %v, want %v", tc.a, tc.b, got, tc.want)
+			}
+			if got := optionSetsSubstantiallyOverlap(tc.b, tc.a); got != tc.want {
+				t.Fatalf("reverse optionSetsSubstantiallyOverlap(%v, %v) = %v, want %v", tc.b, tc.a, got, tc.want)
+			}
+		})
+	}
 }
 
 func TestSmartPendingRule3DismissAllBatchIdempotentAndPersisted(t *testing.T) {

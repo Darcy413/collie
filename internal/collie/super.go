@@ -1892,7 +1892,10 @@ func (sp *Super) postReplyWithGrounding(thread, text, reID, worker string, opts 
 			}
 		}
 		if backbindID != "" {
-			sp.bindEntryTopicLocked(backbindID, tp)
+			// When this reply itself carries --opt, defer option-card closure to
+			// supersedeDuplicatesOnWriteLocked / supersedeTopicProgressedOptionsLocked
+			// so an unrelated same-topic card is not prematurely receded via Rule 2.
+			sp.bindEntryTopicWithRecedeLocked(backbindID, tp, len(opts) == 0)
 		}
 	}
 	effectiveTopic := tp

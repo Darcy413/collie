@@ -454,6 +454,40 @@ func (sp *Super) resolveQuotedPendingLocked(target *Entry, thread, text string, 
 	return true
 }
 
+// isExternalUserFollow reports whether a user entry originated from an external
+// channel, bridge, or forwarded message (Feishu, SourceLabel/SourceURL, or an
+// external structured quote). External messages without an explicit reference
+// to an older decision card (Re.Entry != old.ID) must never act as same-topic
+// progression signals for existing cards.
+func isExternalUserFollow(e *Entry) bool {
+	if e == nil {
+		return false
+	}
+	return isExternalEntry(e) || isExternalQuote(e.Re)
+}
+
+// optionSetsSubstantiallyOverlap reports whether two option sets share
+// substantial decision intent: either optionSetsDuplicate holds, or one set
+// completely contains the other with at least dupOptMinShared (2) identical
+// labels (covering 2->3 option expansion or 3->2 narrowing without matching
+// unrelated cards that merely share a single generic label like "暂缓").
+func optionSetsSubstantiallyOverlap(a, b []string) bool {
+	if optionSetsDuplicate(a, b) {
+		return true
+	}
+	sa, sb := optLabelSet(a), optLabelSet(b)
+	if len(sa) < dupOptMinShared || len(sb) < dupOptMinShared {
+		return false
+	}
+	shared := 0
+	for k := range sa {
+		if _, ok := sb[k]; ok {
+			shared++
+		}
+	}
+	return shared >= dupOptMinShared && (shared == len(sa) || shared == len(sb))
+}
+
 // recedeAdjacentOptionLocked implements Rule 2: when the human sends an
 // unquoted plain-text message in thread, inspect ONLY the immediately
 // preceding same-topic chat message (user or collie; system/worker events —
@@ -483,6 +517,16 @@ func (sp *Super) recedeAdjacentOptionLocked(thread string, beforeIdx int, userEn
 		}
 	}
 	uTopic := effectiveEntryTopicInMap(userEntry, byID, sp.st.Workers)
+	// External forwards/channel messages must never auto-recede a named-topic
+	// card (including via topic backbind); bridged messages carrying external
+	// source badges/URLs/quotes never auto-recede even untagged cards. Direct
+	// unquoted Feishu P2P replies without external badges still keep Rule 2 for
+	// untagged chat:main cards.
+	if userEntry != nil && isExternalUserFollow(userEntry) {
+		if uTopic != "" || cleanSourceLabel(userEntry.SourceLabel) != "" || cleanSourceURL(userEntry.SourceURL) != "" || isExternalQuote(userEntry.Re) {
+			return ""
+		}
+	}
 	var prev *Entry
 	var prevTopic string
 	for i := beforeIdx - 1; i >= 0; i-- {
@@ -554,18 +598,21 @@ func (sp *Super) recedeAdjacentOptionForEntryLocked(eid string) string {
 }
 
 type topicUserFollow struct {
-	idx     int
-	reID    string
-	reIdx   int
-	reIsDec bool
-	reKnown bool
+	idx      int
+	reID     string
+	reIdx    int
+	reIsDec  bool
+	reKnown  bool
+	external bool
 }
 
-// collectTopicUserFollowsLocked gathers all user messages before beforeIdx in
-// the same thread and canonical topic, along with metadata about any entry they
-// quote, so both recedeTopicProgressedOptionsLocked and
+// collectTopicUserFollowsLocked gathers all qualifying user messages before
+// beforeIdx in the same thread and canonical topic, along with metadata about
+// any entry they quote, so both recedeTopicProgressedOptionsLocked and
 // supersedeTopicProgressedOptionsLocked share the exact same Signal (a)
-// progression predicate. Caller holds sp.mu.
+// progression predicate. External channel/bridge messages that do not
+// explicitly quote an internal entry are excluded so forwarded chats never
+// recede or supersede unrelated same-topic decision cards. Caller holds sp.mu.
 func (sp *Super) collectTopicUserFollowsLocked(th, rTopic string, beforeIdx int, byID map[string]*Entry, idxByID map[string]int) []topicUserFollow {
 	var userFollows []topicUserFollow
 	for j := 0; j < beforeIdx; j++ {
@@ -576,7 +623,11 @@ func (sp *Super) collectTopicUserFollowsLocked(th, rTopic string, beforeIdx int,
 		if effectiveEntryTopicInMap(u, byID, sp.st.Workers) != rTopic {
 			continue
 		}
-		uf := topicUserFollow{idx: j, reIdx: -1}
+		ext := isExternalUserFollow(u)
+		if ext && (u.Re == nil || u.Re.Entry == "") {
+			continue
+		}
+		uf := topicUserFollow{idx: j, reIdx: -1, external: ext}
 		if u.Re != nil && u.Re.Entry != "" {
 			uf.reID = u.Re.Entry
 			if reEntry := byID[uf.reID]; reEntry != nil {
@@ -594,14 +645,43 @@ func (sp *Super) collectTopicUserFollowsLocked(th, rTopic string, beforeIdx int,
 // qualifying same-topic user message strictly after candIdx. A user message
 // quoting an earlier upstream entry (reIdx < candIdx) or a different decision
 // card is a side-branch / targeted reply and must never recede or supersede a
-// later open --opt card.
+// later open --opt card. External messages only qualify when they explicitly
+// quote candID itself.
 func hasTopicUserProgression(candID string, candIdx int, userFollows []topicUserFollow) bool {
 	for k := len(userFollows) - 1; k >= 0; k-- {
 		uf := userFollows[k]
 		if uf.idx <= candIdx {
 			break
 		}
+		if uf.external {
+			if uf.reID == candID {
+				return true
+			}
+			continue
+		}
 		if uf.reID == "" || uf.reID == candID || (uf.reKnown && !uf.reIsDec && uf.reIdx > candIdx) {
+			return true
+		}
+	}
+	return false
+}
+
+// hasExplicitCandUserFollow reports whether any same-topic user message strictly
+// after candIdx explicitly references candID (or, for non-external messages,
+// replies along candID's descendant chain).
+func hasExplicitCandUserFollow(candID string, candIdx int, userFollows []topicUserFollow, parentOf map[string]string) bool {
+	for k := len(userFollows) - 1; k >= 0; k-- {
+		uf := userFollows[k]
+		if uf.idx <= candIdx {
+			break
+		}
+		if uf.reID == "" {
+			continue
+		}
+		if uf.reID == candID {
+			return true
+		}
+		if !uf.external && inReplyChain(uf.reID, candID, parentOf) {
 			return true
 		}
 	}
@@ -707,24 +787,30 @@ func (sp *Super) recedeTopicProgressedOptionsLocked(collieReply *Entry, now time
 // supersedeTopicProgressedOptionsLocked upgrades earlier open or softly
 // receded --opt cards in the exact same thread and canonical named topic to
 // PickStateSuperseded (pointing at newE, with chain compression) when Collie
-// writes a newer --opt card backed by one of two human progression signals:
+// writes a newer --opt card strongly associated with cand:
 //
-//  1. Regular same-topic progression: a qualifying same-topic user message
-//     appeared in (idx(cand), idx(newE)), reusing hasTopicUserProgression so
-//     upstream quotes (#t26614) and sibling decision cards remain protected.
-//  2. Burst-inversion progression: cand replied to a user message candOrigin
-//     (originIdx < idx(cand)), while newE explicitly replies to an unquoted
-//     same-topic user message uNew (newE.Re.Entry == uNew.ID && uNew.Re == nil)
-//     that arrived in (originIdx, idx(cand)) within adjacentRecedeMaxAge (5m)
-//     of both candOrigin and cand.
+//  1. Explicit link: newE directly replies to cand (or continues cand's reply
+//     chain), or a same-topic user message strictly after cand explicitly
+//     references cand (or, for non-external user messages, cand's descendant
+//     chain).
+//  2. Substantial option overlap + human progression: newE and cand pass
+//     optionSetsSubstantiallyOverlap AND a qualifying non-external same-topic
+//     human progression signal exists — either Signal (a) in (idx(cand),
+//     idx(newE)) via hasTopicUserProgression, or Signal (b) <=5m
+//     burst-inversion where cand replied to non-external candOrigin and newE
+//     replied to unquoted non-external uNew in (originIdx, idx(cand)).
 //
 // Safety invariants:
 //   - Requires a non-empty canonical topic on newE (cross-topic and untagged
 //     cards are strictly isolated).
+//   - Never hard-supersedes an unrelated same-topic card that has neither an
+//     explicit reference/reply-chain link nor substantial option overlap.
+//   - External channel/bridge messages without an explicit reference to cand
+//     never act as progression signals.
 //   - Skips SwitchOptions and peer-note replies; never touches pure --check
 //     cards or SwitchOptions cards.
-//   - Protects parallel sibling --opt cards emitted without a qualifying human
-//     progression signal (including two cards replying to the same user turn).
+//   - Protects parallel sibling --opt cards emitted without a qualifying signal
+//     (including two cards replying to the same user turn).
 //
 // Caller holds sp.mu.
 func (sp *Super) supersedeTopicProgressedOptionsLocked(newE *Entry, now time.Time) []string {
@@ -750,10 +836,14 @@ func (sp *Super) supersedeTopicProgressedOptionsLocked(newE *Entry, now time.Tim
 	th := normalizeThreadID(newE.Thread)
 	byID := make(map[string]*Entry, len(sp.st.Entries))
 	idxByID := make(map[string]int, len(sp.st.Entries))
+	parentOf := make(map[string]string, len(sp.st.Entries))
 	for idx, x := range sp.st.Entries {
 		if x != nil && x.ID != "" {
 			byID[x.ID] = x
 			idxByID[x.ID] = idx
+			if x.Re != nil && x.Re.Entry != "" {
+				parentOf[x.ID] = x.Re.Entry
+			}
 		}
 	}
 	rTopic := effectiveEntryTopicInMap(newE, byID, sp.st.Workers)
@@ -763,12 +853,15 @@ func (sp *Super) supersedeTopicProgressedOptionsLocked(newE *Entry, now time.Tim
 
 	userFollows := sp.collectTopicUserFollowsLocked(th, rTopic, newIdx, byID, idxByID)
 
-	// Signal (b) pre-check: newE explicitly replies to an unquoted same-topic
-	// user message uNew in the same thread.
+	// Signal (b) pre-check: newE explicitly replies to an unquoted, non-external
+	// same-topic user message uNew in the same thread.
 	var uNew *Entry
 	uNewIdx := -1
+	newReID := ""
 	if newE.Re != nil && newE.Re.Entry != "" {
-		if u := byID[newE.Re.Entry]; u != nil && u.Role == "user" &&
+		newReID = newE.Re.Entry
+		if u := byID[newReID]; u != nil && u.Role == "user" &&
+			!isExternalUserFollow(u) &&
 			normalizeThreadID(u.Thread) == th && u.Re == nil &&
 			effectiveEntryTopicInMap(u, byID, sp.st.Workers) == rTopic {
 			if idx, ok := idxByID[u.ID]; ok && idx < newIdx {
@@ -777,7 +870,7 @@ func (sp *Super) supersedeTopicProgressedOptionsLocked(newE *Entry, now time.Tim
 			}
 		}
 	}
-	if len(userFollows) == 0 && uNew == nil {
+	if len(userFollows) == 0 && uNew == nil && newReID == "" {
 		return nil
 	}
 
@@ -795,10 +888,27 @@ func (sp *Super) supersedeTopicProgressedOptionsLocked(newE *Entry, now time.Tim
 			continue
 		}
 
+		explicitLink := newReID != "" && (newReID == cand.ID || inReplyChain(newReID, cand.ID, parentOf))
+		if !explicitLink {
+			explicitLink = hasExplicitCandUserFollow(cand.ID, i, userFollows, parentOf)
+		}
+		if explicitLink {
+			if sp.markSupersededLocked(cand, newE.ID, now) {
+				superseded = append(superseded, cand.ID)
+				supersededSet[cand.ID] = true
+			}
+			continue
+		}
+
+		if !optionSetsSubstantiallyOverlap(cand.Options, newE.Options) {
+			continue
+		}
+
 		progressed := hasTopicUserProgression(cand.ID, i, userFollows)
 		if !progressed && uNew != nil && uNewIdx < i && cand.Re != nil && cand.Re.Entry != "" {
 			if candOrigin := byID[cand.Re.Entry]; candOrigin != nil &&
-				candOrigin.Role == "user" && normalizeThreadID(candOrigin.Thread) == th &&
+				candOrigin.Role == "user" && !isExternalUserFollow(candOrigin) &&
+				normalizeThreadID(candOrigin.Thread) == th &&
 				!topicsConflict(effectiveEntryTopicInMap(candOrigin, byID, sp.st.Workers), rTopic) {
 				if originIdx, ok := idxByID[candOrigin.ID]; ok && originIdx < uNewIdx &&
 					withinBurstWindow(candOrigin.At, uNew.At, adjacentRecedeMaxAge) &&
