@@ -18303,6 +18303,9 @@ html.is-idle .np-skel-bar { animation: none; }
   .inplace-receipt > .ir-lbl:lang(zh) + .ir-val {
     margin-inline-start: -3px;
   }
+  .reply-receipt-reply {
+    padding-inline-start: 11px;
+  }
 }
 @media (prefers-reduced-motion: no-preference) {
   .inplace-receipt,
@@ -18338,8 +18341,8 @@ html.is-idle .np-skel-bar { animation: none; }
   max-width: 100%;
   margin: 4px 0 4px;
 }
-.reply-receipt-wrap:has(> .silent-ack-slot[data-msg-state="processing"]:not([data-msg-reason])):not(:has(> .reply-receipt[open])),
-.reply-receipt-wrap.has-reaction:not(.has-msg-state):not(:has(> .reply-receipt[open])) {
+.reply-receipt-wrap:has(> .silent-ack-slot[data-msg-state="processing"]:not([data-msg-reason])):not(.has-reply):not(:has(> .reply-receipt[open])),
+.reply-receipt-wrap.has-reaction:not(.has-msg-state):not(.has-reply):not(:has(> .reply-receipt[open])) {
   flex-wrap: nowrap;
 }
 .reply-receipt-wrap > .reply-receipt {
@@ -18348,11 +18351,41 @@ html.is-idle .np-skel-bar { animation: none; }
   min-width: 0;
   max-width: 100%;
 }
+.reply-receipt-wrap.has-reaction.has-reply:not(.has-msg-state):not(:has(> .reply-receipt[open])) > .reply-receipt {
+  max-width: calc(100% - 26px);
+}
+.reply-receipt-wrap.has-reaction.has-reply:not(.has-msg-state):not(:has(> .reply-receipt[open])):has(> .silent-ack-slot.has-multi-reaction) > .reply-receipt {
+  max-width: calc(100% - 44px);
+}
 .reply-receipt-wrap > .reply-receipt[open] {
   flex: 1 0 100%;
 }
 .reply-receipt-wrap > .reply-receipt[open] + .silent-ack-slot {
   margin-top: 4px;
+}
+.reply-receipt-reply {
+  position: relative;
+  flex: 1 0 100%;
+  display: flex;
+  align-items: flex-start;
+  min-width: 0;
+  max-width: 100%;
+  margin-top: 2px;
+  padding: 1px 0 1px 13px;
+}
+.reply-receipt-reply::before {
+  content: "";
+  position: absolute;
+  left: 3px;
+  top: 3px;
+  bottom: 3px;
+  width: 1px;
+  background: var(--line-2);
+  border-radius: 1px;
+  pointer-events: none;
+}
+.reply-receipt-wrap > .reply-receipt[open] ~ .reply-receipt-reply {
+  margin-top: 5px;
 }
 .silent-ack-slot {
   min-height: 18px;
@@ -19472,7 +19505,8 @@ html.is-idle .inplace-receipt .rr-ico {
   .reply-receipt > summary,
   .inplace-receipt,
   .inplace-reply { color: CanvasText; background: transparent; }
-  .inplace-receipts::before { background: CanvasText; forced-color-adjust: none; }
+  .inplace-receipts::before,
+  .reply-receipt-reply::before { background: CanvasText; forced-color-adjust: none; }
   .reply-receipt .rr-ico,
   .inplace-receipt .rr-ico { background: transparent; fill: CanvasText; stroke: none; opacity: 1; }
   .inplace-reply .ir-reply-ico { stroke: CanvasText; }

@@ -12484,6 +12484,42 @@
     if (oldNote && newNote && oldNote.textContent !== newNote.textContent) oldNote.textContent = newNote.textContent;
     return { layoutChanged: false };
   }
+  function patchInPlaceReplyLinkEl(hostEl, oRep, nRep) {
+    if (!hostEl) return false;
+    if (!oRep && nRep) {
+      hostEl.appendChild(nRep);
+      return true;
+    }
+    if (oRep && !nRep) {
+      if (oRep.parentNode === hostEl) hostEl.removeChild(oRep);
+      return true;
+    }
+    if (oRep && nRep) {
+      const oRt = oRep.querySelector?.(".ir-reply-time");
+      const nRt = nRep.querySelector?.(".ir-reply-time");
+      if (!!oRt !== !!nRt) {
+        hostEl.replaceChild(nRep, oRep);
+      } else {
+        for (const attr of ["href", "data-goto", "data-reply-for", "title", "aria-label"]) {
+          const nv = nRep.getAttribute?.(attr);
+          if (nv != null && nv !== "") oRep.setAttribute?.(attr, nv);
+          else oRep.removeAttribute?.(attr);
+        }
+        const oSum = oRep.querySelector?.(".ir-reply-sum");
+        const nSum = nRep.querySelector?.(".ir-reply-sum");
+        if (oSum && nSum && oSum.textContent !== nSum.textContent) oSum.textContent = nSum.textContent;
+        if (oRt && nRt && oRt.textContent !== nRt.textContent) oRt.textContent = nRt.textContent;
+      }
+    }
+    return false;
+  }
+  function renderInPlaceCollieReplyLinkHtml(colReply, replyFor = "") {
+    if (!colReply || !colReply.id || !colReply.summary) return "";
+    const repAtStr = colReply.at ? hhmm(colReply.at) : "";
+    const repTip = tx("collie.inPlaceReplyTitle", "查看 Collie 的回复：{snip}", { snip: colReply.summary });
+    const forAttr = replyFor ? ` data-reply-for="${esc(replyFor)}"` : "";
+    return `<a class="inplace-reply" href="#${esc(colReply.id)}" data-goto="${esc(colReply.id)}"${forAttr} title="${esc(repTip)}" aria-label="${esc(repTip)}">${ICON_INPLACE_REPLY}<span class="ir-reply-who">Collie</span><span class="ir-reply-sum">${esc(colReply.summary)}</span>${repAtStr ? `<span class="ir-reply-time">· ${esc(repAtStr)}</span>` : ""}<span class="ir-reply-chev" aria-hidden="true">${ICON_RE_CHEV}</span></a>`;
+  }
   function patchInPlaceReceiptsInPlace(oldWrap, newWrap) {
     if (!oldWrap || !newWrap) return null;
     const oKids = [...(oldWrap.children || [])];
@@ -12561,29 +12597,7 @@
         const oRep = getReply(ok);
         const nRep = getReply(nk);
         ok.classList?.toggle?.("has-reply", !!nRep);
-        if (!oRep && nRep) {
-          ok.appendChild(nRep);
-          layoutChanged = true;
-        } else if (oRep && !nRep && oRep.parentNode === ok) {
-          ok.removeChild(oRep);
-          layoutChanged = true;
-        } else if (oRep && nRep) {
-          const oRt = oRep.querySelector?.(".ir-reply-time");
-          const nRt = nRep.querySelector?.(".ir-reply-time");
-          if (!!oRt !== !!nRt) {
-            ok.replaceChild(nRep, oRep);
-          } else {
-            for (const attr of ["href", "data-goto", "data-reply-for", "title", "aria-label"]) {
-              const nv = nRep.getAttribute?.(attr);
-              if (nv != null && nv !== "") oRep.setAttribute?.(attr, nv);
-              else oRep.removeAttribute?.(attr);
-            }
-            const oSum = oRep.querySelector?.(".ir-reply-sum");
-            const nSum = nRep.querySelector?.(".ir-reply-sum");
-            if (oSum && nSum && oSum.textContent !== nSum.textContent) oSum.textContent = nSum.textContent;
-            if (oRt && nRt && oRt.textContent !== nRt.textContent) oRt.textContent = nRt.textContent;
-          }
-        }
+        if (patchInPlaceReplyLinkEl(ok, oRep, nRep)) layoutChanged = true;
       }
     }
     return { patched: true, layoutChanged };
@@ -12709,6 +12723,7 @@
       oldOpts.classList?.toggle?.("has-silent-ack", !!newOpts.classList?.contains?.("has-silent-ack"));
       oldOpts.classList?.toggle?.("has-reaction", !!newOpts.classList?.contains?.("has-reaction"));
       oldOpts.classList?.toggle?.("has-msg-state", !!newOpts.classList?.contains?.("has-msg-state"));
+      oldOpts.classList?.toggle?.("has-reply", !!newOpts.classList?.contains?.("has-reply"));
       let layoutChanged = !!innerRes.layoutChanged;
       const findDirectSlot = (parent, isReact) => {
         for (const ch of parent?.children || []) {
@@ -12717,12 +12732,22 @@
         }
         return null;
       };
+      const findDirectReply = (parent) => {
+        for (const ch of parent?.children || []) {
+          if (ch?.classList?.contains?.("reply-receipt-reply")) return ch;
+        }
+        return null;
+      };
       const oldReact = findDirectSlot(oldOpts, true);
       const newReact = findDirectSlot(newOpts, true);
       const oldState = findDirectSlot(oldOpts, false);
       const newState = findDirectSlot(newOpts, false);
+      const oldReply = findDirectReply(oldOpts);
+      const newReply = findDirectReply(newOpts);
       if (newReact && !oldReact) {
-        if (oldState && oldState.parentNode === oldOpts) oldOpts.insertBefore(newReact, oldState);
+        const beforeReact = (oldState && oldState.parentNode === oldOpts) ? oldState
+          : (oldReply && oldReply.parentNode === oldOpts) ? oldReply : null;
+        if (beforeReact) oldOpts.insertBefore(newReact, beforeReact);
         else oldOpts.appendChild(newReact);
         layoutChanged = true;
       } else if (!newReact && oldReact && oldReact.parentNode === oldOpts) {
@@ -12732,7 +12757,8 @@
         patchReceiptReactionSlotEl(oldOpts, oldReact, newReact);
       }
       if (newState && !oldState) {
-        oldOpts.appendChild(newState);
+        if (oldReply && oldReply.parentNode === oldOpts) oldOpts.insertBefore(newState, oldReply);
+        else oldOpts.appendChild(newState);
         layoutChanged = true;
       } else if (!newState && oldState && oldState.parentNode === oldOpts) {
         oldOpts.removeChild(oldState);
@@ -12757,10 +12783,32 @@
           oldOpts.replaceChild(newState, oldState);
         }
       }
+      if (newReply && !oldReply) {
+        oldOpts.appendChild(newReply);
+        layoutChanged = true;
+      } else if (!newReply && oldReply && oldReply.parentNode === oldOpts) {
+        oldOpts.removeChild(oldReply);
+        layoutChanged = true;
+      } else if (newReply && oldReply) {
+        const oLink = oldReply.querySelector?.(":scope > a.inplace-reply") || oldReply.querySelector?.("a.inplace-reply");
+        const nLink = newReply.querySelector?.(":scope > a.inplace-reply") || newReply.querySelector?.("a.inplace-reply");
+        if (oLink && nLink) {
+          if (patchInPlaceReplyLinkEl(oldReply, oLink, nLink)) layoutChanged = true;
+        } else if (oldReply.outerHTML !== newReply.outerHTML) {
+          oldOpts.replaceChild(newReply, oldReply);
+          layoutChanged = true;
+        }
+      }
       return { layoutChanged };
     }
     if (oldOpts?.classList?.contains?.("reply-receipt") && newOpts?.classList?.contains?.("reply-receipt-wrap")) {
       const newInner = newOpts.querySelector?.(":scope > .reply-receipt") || newOpts.querySelector?.(".reply-receipt");
+      if (newInner && oldOpts.parentNode && patchReplyReceiptInPlace(oldOpts, newInner)) {
+        const parent = oldOpts.parentNode;
+        parent.insertBefore(newOpts, oldOpts);
+        newOpts.replaceChild(oldOpts, newInner);
+        return { layoutChanged: true };
+      }
       if (newInner && oldOpts.open) {
         newInner.open = true;
         newInner.setAttribute?.("open", "");
@@ -12769,6 +12817,10 @@
     }
     if (oldOpts?.classList?.contains?.("reply-receipt-wrap") && newOpts?.classList?.contains?.("reply-receipt")) {
       const oldInner = oldOpts.querySelector?.(":scope > .reply-receipt") || oldOpts.querySelector?.(".reply-receipt");
+      if (oldInner && oldOpts.parentNode && patchReplyReceiptInPlace(oldInner, newOpts)) {
+        oldOpts.parentNode.replaceChild(oldInner, oldOpts);
+        return { layoutChanged: true };
+      }
       if (oldInner?.open) {
         newOpts.open = true;
         newOpts.setAttribute?.("open", "");
@@ -13180,23 +13232,112 @@
     const popHtml = `<span class="mine-ack-pop" role="${popRole}" aria-label="${esc(popAria)}"><span class="ack-reveal-txt">${esc(popText)}</span>${askHtml}</span>`;
     return `<div class="silent-ack-slot is-receipt-react has-reaction${multiCls}${hasAskReply ? " has-ask-reply" : ""}" data-msg-state="${hasAskReply ? "silent_ack" : "reaction"}" data-reaction="${esc(primary.kind)}">${btnsHtml}${popHtml}</div>`;
   }
+  function findDecisionInPlaceReply(e, res, allEntries, inPlaceReplies = null) {
+    if (!e || !e.id || !res || res.state !== "custom" || !res.inPlace) return null;
+    const pickNorm = receiptSummaryText(res.text || "");
+    const ipList = Array.isArray(inPlaceReplies) ? inPlaceReplies : null;
+    if (ipList && ipList.length) {
+      const hit = ipList.find((r) => r && (!pickNorm || receiptSummaryText(r.text) === pickNorm)) || null;
+      if (hit) return hit;
+    }
+    if (Array.isArray(allEntries)) {
+      const cand = getEntryGraph(allEntries).replyByTarget.get(e.id);
+      if (cand && cand.in_place && (!pickNorm || receiptSummaryText(cand.text) === pickNorm)) {
+        return cand;
+      }
+    }
+    return null;
+  }
+  function isPickQuoteWho(who) {
+    const w = String(who || "").trim();
+    return w === "你选择了" || w === "You picked";
+  }
+  function isAllowedDecisionReplyWho(who) {
+    const w = String(who || "").trim();
+    return !w || w === "你选择了" || w === "You picked" || w === "你" || w === "You" || w === "Collie";
+  }
+  function resolveDecisionReceiptCollieReply(e, res, allEntries, opts = null) {
+    if (!e || !e.id || !res || res.sending || opts?.inDrawer) return null;
+    if (res.state !== "picked" && !(res.state === "custom" && res.inPlace)) return null;
+    const replyMap = opts?.inPlaceCollieReplies;
+    if (!replyMap || typeof replyMap.get !== "function") return null;
+
+    const matchedReply = res.state === "custom" && res.inPlace
+      ? findDecisionInPlaceReply(e, res, allEntries, opts?.inPlaceReplies)
+      : null;
+
+    if (matchedReply?.id) {
+      const direct = replyMap.get(matchedReply.id);
+      if (direct && direct.id && direct.id !== e.id && direct.summary) {
+        return {
+          id: direct.id,
+          summary: direct.summary,
+          at: direct.at || "",
+          replyFor: matchedReply.id,
+        };
+      }
+    }
+
+    const bucket = replyMap.get(e.id);
+    const cands = Array.isArray(bucket?.all) ? bucket.all : (bucket?.id ? [bucket] : null);
+    if (!cands || !cands.length) return null;
+
+    const eNum = entryIdNum(e.id);
+    const pickAtMs = res.at ? (+new Date(res.at) || 0) : 0;
+
+    let cutoffNum = 0;
+    let cutoffAtMs = 0;
+    const considerUserCutoff = (u) => {
+      if (!u || u.role !== "user" || u.re?.entry !== e.id) return;
+      if (matchedReply && (u === matchedReply || (matchedReply.id && u.id === matchedReply.id))) return;
+      const uNum = entryIdNum(u.id);
+      const uAtMs = u.at ? (+new Date(u.at) || 0) : 0;
+      if (eNum > 0 && uNum > 0 && uNum <= eNum) return;
+      if (pickAtMs > 0 && uAtMs > 0 && uAtMs < pickAtMs) return;
+      if (uNum > 0 && (!cutoffNum || uNum < cutoffNum)) cutoffNum = uNum;
+      if (uAtMs > 0 && (!cutoffAtMs || uAtMs < cutoffAtMs)) cutoffAtMs = uAtMs;
+    };
+    if (Array.isArray(opts?.inPlaceReplies)) {
+      for (let i = 0; i < opts.inPlaceReplies.length; i++) considerUserCutoff(opts.inPlaceReplies[i]);
+    }
+    if (Array.isArray(allEntries)) {
+      for (let i = 0; i < allEntries.length; i++) considerUserCutoff(allEntries[i]);
+    }
+
+    let bestPickTier = null;
+    let bestGenericTier = null;
+    for (let i = 0; i < cands.length; i++) {
+      const cand = cands[i];
+      if (!cand || !cand.id || cand.id === e.id || !cand.summary) continue;
+      if (cand.excerpt) continue;
+      if (eNum > 0 && cand.num > 0 && cand.num <= eNum) continue;
+      if (isPickQuoteWho(cand.who)) {
+        bestPickTier = cand;
+        continue;
+      }
+      if (!isAllowedDecisionReplyWho(cand.who)) continue;
+      if (matchedReply?.id) continue;
+      if (pickAtMs > 0 && cand.atMs > 0 && cand.atMs < pickAtMs) continue;
+      if (cutoffNum > 0 && cand.num > 0 && cand.num > cutoffNum) continue;
+      if (!cutoffNum && cutoffAtMs > 0 && cand.atMs > 0 && cand.atMs >= cutoffAtMs) continue;
+      bestGenericTier = cand;
+    }
+
+    const chosen = bestPickTier || bestGenericTier;
+    if (!chosen) return null;
+    return {
+      id: chosen.id,
+      summary: chosen.summary,
+      at: chosen.at || "",
+      replyFor: matchedReply?.id || e.id,
+    };
+  }
   function resolveDecisionReceiptReactions(e, res, allEntries, opts = null) {
     if (!e || !e.id || !res) return null;
     if (res.state === "dismissed" || res.state === "superseded") return null;
-    let matchedReply = null;
-    if (res.state === "custom" && res.inPlace && !opts?.inDrawer) {
-      const pickNorm = receiptSummaryText(res.text || "");
-      const ipList = Array.isArray(opts?.inPlaceReplies) ? opts.inPlaceReplies : null;
-      if (ipList && ipList.length) {
-        matchedReply = ipList.find((r) => r && (!pickNorm || receiptSummaryText(r.text) === pickNorm)) || null;
-      }
-      if (!matchedReply && Array.isArray(allEntries)) {
-        const cand = getEntryGraph(allEntries).replyByTarget.get(e.id);
-        if (cand && cand.in_place && (!pickNorm || receiptSummaryText(cand.text) === pickNorm)) {
-          matchedReply = cand;
-        }
-      }
-    }
+    const matchedReply = !opts?.inDrawer
+      ? findDecisionInPlaceReply(e, res, allEntries, opts?.inPlaceReplies)
+      : null;
     const byMap = new Map();
     for (const r of normalizeEntryReactions(e)) byMap.set(r.by, r);
     if (matchedReply) {
@@ -13879,7 +14020,9 @@
         const slotSig = msgStateSlotSig(slotMs);
         const rxInfo = allowSlot ? resolveDecisionReceiptReactions(e, res, allEntries, opts) : null;
         const rxSig = rxInfo ? `${rxInfo.entryId}:${rxInfo.silentAck ? 1 : 0}:${rxInfo.busy ? 1 : 0}:${reactionsSig(rxInfo.reactions)}` : "";
-        return `rec|${curLang()}|${e.id}|${res.state}|${res.text || ""}|${atStr}|${res.sending ? 1 : 0}|${res.inPlace ? 1 : 0}|${e.pick?.by || ""}|ms:${slotSig}|rx:${rxSig}|${optList.join("\x1e")}`;
+        const colReply = allowSlot ? resolveDecisionReceiptCollieReply(e, res, allEntries, opts) : null;
+        const colReplySig = colReply ? `${colReply.id}:${colReply.replyFor || ""}:${colReply.at || ""}:${colReply.summary}` : "";
+        return `rec|${curLang()}|${e.id}|${res.state}|${res.text || ""}|${atStr}|${res.sending ? 1 : 0}|${res.inPlace ? 1 : 0}|${e.pick?.by || ""}|ms:${slotSig}|rx:${rxSig}|cr:${colReplySig}|${optList.join("\x1e")}`;
       }
       return "";
     }
@@ -13966,8 +14109,11 @@
         const rxInfo = allowSlot ? resolveDecisionReceiptReactions(e, res, allEntries, opts) : null;
         const reactSlotHtml = rxInfo ? renderReceiptReactionSlotHtml(rxInfo.entryId, rxInfo.reactions, { silentAck: rxInfo.silentAck, busy: rxInfo.busy }) : "";
         const actionSlotHtml = receiptHasActionSlot(slotMs) ? renderReceiptActionSlotHtml(slotMs) : "";
-        if (reactSlotHtml || actionSlotHtml) {
-          return `<div class="reply-receipt-wrap${reactSlotHtml ? " has-reaction" : ""}${actionSlotHtml ? " has-msg-state" : ""}" data-entry="${esc(e.id)}">${receiptHtml}${reactSlotHtml}${actionSlotHtml}</div>`;
+        const colReply = allowSlot ? resolveDecisionReceiptCollieReply(e, res, allEntries, opts) : null;
+        const colReplyLinkHtml = colReply ? renderInPlaceCollieReplyLinkHtml(colReply, colReply.replyFor || e.id) : "";
+        const colReplyHtml = colReplyLinkHtml ? `<div class="reply-receipt-reply">${colReplyLinkHtml}</div>` : "";
+        if (reactSlotHtml || actionSlotHtml || colReplyHtml) {
+          return `<div class="reply-receipt-wrap${reactSlotHtml ? " has-reaction" : ""}${actionSlotHtml ? " has-msg-state" : ""}${colReplyHtml ? " has-reply" : ""}" data-entry="${esc(e.id)}">${receiptHtml}${reactSlotHtml}${actionSlotHtml}${colReplyHtml}</div>`;
         }
         return receiptHtml;
       }
@@ -22374,34 +22520,58 @@
   }
 
   function indexInPlaceCollieReplies(allEntries, ...extraLists) {
-    const map = new Map();
+    const buckets = new Map();
     const seen = new Set();
+    let seq = 0;
     const scan = (list) => {
       if (!Array.isArray(list)) return;
       for (let i = 0; i < list.length; i++) {
         const c = list[i];
         if (!c || c.role !== "collie" || !c.id || isHiddenSuperEntry(c)) continue;
-        if (c.tone === "quota-switch") continue;
+        if (c.tone === "quota-switch" || c.tone === "peer-note") continue;
+        if (Array.isArray(c.switch_options) && c.switch_options.length > 0) continue;
+        if (typeof c.re?.worker === "string" && c.re.worker.trim()) continue;
         const targetId = typeof c.re?.entry === "string" ? c.re.entry.trim() : "";
-        if (!targetId) continue;
+        if (!targetId || targetId === c.id) continue;
         if (seen.has(c.id)) continue;
         seen.add(c.id);
-        const cNum = entryIdNum(c.id);
-        const prev = map.get(targetId);
-        if (!prev || (cNum > 0 && cNum >= prev.num)) {
-          const summary = inPlaceReplySummaryText(c);
-          if (!summary) continue;
-          map.set(targetId, {
-            id: c.id,
-            num: cNum,
-            summary,
-            at: c.at || "",
-          });
-        }
+        const summary = inPlaceReplySummaryText(c);
+        if (!summary) continue;
+        let arr = buckets.get(targetId);
+        if (!arr) { arr = []; buckets.set(targetId, arr); }
+        arr.push({
+          id: c.id,
+          num: entryIdNum(c.id),
+          summary,
+          at: c.at || "",
+          atMs: c.at ? (+new Date(c.at) || 0) : 0,
+          who: typeof c.re?.who === "string" ? c.re.who.trim() : "",
+          reText: typeof c.re?.text === "string" ? c.re.text.trim() : "",
+          excerpt: !!c.re?.excerpt,
+          ord: seq++,
+        });
       }
     };
     scan(allEntries);
     for (let i = 0; i < extraLists.length; i++) scan(extraLists[i]);
+    const map = new Map();
+    for (const [targetId, arr] of buckets.entries()) {
+      if (arr.length > 1) {
+        arr.sort((a, b) => {
+          if (a.num > 0 && b.num > 0 && a.num !== b.num) return a.num - b.num;
+          if (a.atMs > 0 && b.atMs > 0 && a.atMs !== b.atMs) return a.atMs - b.atMs;
+          return a.ord - b.ord;
+        });
+      }
+      const latest = arr[arr.length - 1];
+      map.set(targetId, {
+        id: latest.id,
+        num: latest.num,
+        summary: latest.summary,
+        at: latest.at,
+        all: arr,
+      });
+    }
     return map;
   }
 
@@ -22450,12 +22620,7 @@
         ? `<div class="inplace-receipt-row has-reaction" data-focus-msg="${esc(rk)}">${btnHtml}${renderReceiptReactionSlotHtml(r.id || rk, rxList, { silentAck: !!r.silent_ack, busy: msgActionInFlight.has("ask:" + (r.id || "")) })}</div>`
         : btnHtml;
       const colReply = r.id ? (inPlaceCollieReplies?.get?.(r.id) || null) : null;
-      let replyRowHtml = "";
-      if (colReply && colReply.id && colReply.summary) {
-        const repAtStr = colReply.at ? hhmm(colReply.at) : "";
-        const repTip = tx("collie.inPlaceReplyTitle", "查看 Collie 的回复：{snip}", { snip: colReply.summary });
-        replyRowHtml = `<a class="inplace-reply" href="#${esc(colReply.id)}" data-goto="${esc(colReply.id)}" data-reply-for="${esc(rk)}" title="${esc(repTip)}" aria-label="${esc(repTip)}">${ICON_INPLACE_REPLY}<span class="ir-reply-who">Collie</span><span class="ir-reply-sum">${esc(colReply.summary)}</span>${repAtStr ? `<span class="ir-reply-time">· ${esc(repAtStr)}</span>` : ""}<span class="ir-reply-chev" aria-hidden="true">${ICON_RE_CHEV}</span></a>`;
-      }
+      const replyRowHtml = colReply ? renderInPlaceCollieReplyLinkHtml(colReply, rk) : "";
       return `<div class="inplace-threadlet${replyRowHtml ? " has-reply" : ""}" data-focus-msg="${esc(rk)}">${mineRowHtml}${replyRowHtml}</div>`;
     }).join("")}</div>`;
   }
@@ -23102,7 +23267,9 @@
     const hasCoCheck = !!(copyOpenTarget && isPureCheckEntry(e));
     const actsCopyOpenTarget = hasCoCheck ? null : copyOpenTarget;
     const inPlaceReplies = e?.id ? (inPlaceByTarget.get(e.id) || null) : null;
-    const optsArg = hasCoCheck ? { copyOpenTarget, msgCtx, inPlaceReplies } : { msgCtx, inPlaceReplies };
+    const optsArg = hasCoCheck
+      ? { copyOpenTarget, msgCtx, inPlaceReplies, inPlaceCollieReplies: st.inPlaceCollieReplies }
+      : { msgCtx, inPlaceReplies, inPlaceCollieReplies: st.inPlaceCollieReplies };
     const optsSig = hasDecisionCard ? replyOptsSig(e, ei, allEntries, actionPendIds, optsArg) : "";
     const renderOpts = () => (hasDecisionCard ? replyOptsMarkup(e, ei, allEntries, actionPendIds, optsArg) : "");
     const attachedWorkers = resolveAttachedWorkerInfos(attachedSpawnsByCollie?.get(eKey), workerByNameMap);

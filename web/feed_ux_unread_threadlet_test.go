@@ -38,6 +38,10 @@ const cacheSrc = fs.readFileSync(path.join(process.cwd(), "cache.js"), "utf8");
   assert.ok(cssSrc.includes(".inplace-threadlet {"), "CSS must style .inplace-threadlet pair container");
   assert.ok(cssSrc.includes(".inplace-reply {"), "CSS must style compact Collie reply link row");
   assert.ok(cssSrc.includes(".inplace-reply .ir-reply-sum {"), "CSS must truncate Collie reply summary to one line");
+  assert.ok(cssSrc.includes(".reply-receipt-reply {"), "CSS must style .reply-receipt-reply wrapper below decision receipt");
+  assert.ok(cssSrc.includes(".reply-receipt-reply::before {"), "CSS must render 1px vertical hairline for .reply-receipt-reply");
+  assert.ok(cssSrc.includes(".reply-receipt-wrap.has-reaction.has-reply:not(.has-msg-state):not(:has(> .reply-receipt[open])) > .reply-receipt {"), "CSS must keep reaction stamp inline beside receipt when .has-reply wraps summary to next row");
+  assert.ok(cssSrc.includes(".inplace-receipts::before,\n  .reply-receipt-reply::before { background: CanvasText; forced-color-adjust: none; }"), "forced-colors mode must keep decision receipt 1px hairline crisp");
 }
 
 function createEnv(opts = {}) {
@@ -499,6 +503,7 @@ function createEnv(opts = {}) {
     "    setUnreadAnchorApplied: (v) => { unreadAnchorApplied = !!v; },",
     "    applyLiveSuper: (s, o) => applyLiveSuper(s, o),",
     "    renderSuper: (o) => renderSuper(o),",
+    "    openThreadDrawer: (rootId, focusId) => openThreadDrawer(rootId, focusId),",
     "    commitChatRead: (id, o) => commitChatRead(id, o),",
     "    getState: () => ({",
     "      readCursorId,",
@@ -727,6 +732,267 @@ function mkEntry(id, role, text, extra = {}) {
     assert.equal(msgE12.classList.contains("flash"), true, "target bottom reply e12 receives flash highlight");
     assert.ok(E.T.getState().jumpReturnOrigin, "clicking a.inplace-reply records jumpReturnOrigin");
     assert.equal(E.superJump.classList.contains("stage-return"), true, ".super-jump enters stage-return for one-tap return");
+  }
+
+  // ─── 4. Decision Card Receipts (Scenarios A / B / C, exclusions, live SSE in-place patch & anti-jump compensation) ───
+  {
+    const E = createEnv({ viewportHeight: 360, baseRowH: 110, replyExtraH: 30 });
+    const tBase = Date.parse("2026-12-15T11:00:00.000Z");
+    const iso = (sec) => new Date(tBase + sec * 1000).toISOString();
+
+    const decA = {
+      id: "e59643",
+      role: "collie",
+      text: "先补齐拍板卡就地回执摘要再发 v0.4.14 吗？",
+      options: ["先补再发", "直接发版"],
+      pick: { state: "picked", text: "先补再发", at: iso(60) },
+      at: iso(0),
+    };
+    const prePickSelfQuote = {
+      id: "e59644",
+      role: "collie",
+      text: "补充说明：这个改动仅限前端视图层。",
+      re: { entry: "e59643", who: "Collie", text: decA.text },
+      at: iso(20),
+    };
+    const decB = {
+      id: "e59647",
+      role: "collie",
+      text: "移动端窄屏的 1px 竖线缩进选哪种？",
+      options: ["保持 13px", "收紧到 11px"],
+      pick: { state: "custom", text: "移动端收紧到 11px 并和普通轻回执齐平", in_place: true, at: iso(120) },
+      at: iso(100),
+    };
+    const userBInPlace = {
+      id: "e59652",
+      role: "user",
+      text: "移动端收紧到 11px 并和普通轻回执齐平",
+      in_place: true,
+      re: { entry: "e59647", who: "Collie", text: decB.text },
+      at: iso(120),
+    };
+    const fillerEntries = [
+      { id: "e59653", role: "collie", text: "同步一下进度 1", at: iso(130) },
+      { id: "e59654", role: "collie", text: "同步一下进度 2", at: iso(140) },
+      { id: "e59655", role: "collie", text: "同步一下进度 3", at: iso(150) },
+      { id: "e59656", role: "collie", text: "同步一下进度 4", at: iso(160) },
+      { id: "e59657", role: "collie", text: "同步一下进度 5", at: iso(170) },
+    ];
+    // Noise replies that must NEVER bind to decA: quota-switch, peer-note, worker event quote
+    const noiseEntries = [
+      { id: "e59658", role: "collie", tone: "quota-switch", text: "已切换备用引擎", re: { entry: "e59643", who: "Collie" }, at: iso(180) },
+      { id: "e59659", role: "collie", tone: "peer-note", text: "狗友同步备注", re: { entry: "e59643", who: "Collie" }, at: iso(185) },
+    ];
+
+    const initialEntries = [decA, prePickSelfQuote, decB, userBInPlace, ...fillerEntries, ...noiseEntries];
+    E.T.applyLiveSuper({
+      router: { alive: true, status: "idle" },
+      last_read_entry_id: "e59659",
+      entries: initialEntries,
+      workers: [], pending: [], pinned: [],
+    });
+    E.flushRAF();
+
+    const msgA = E.superThread.querySelector('.msg.assistant[data-id="e59643"]');
+    const msgB = E.superThread.querySelector('.msg.assistant[data-id="e59647"]');
+    const rrA0 = msgA?.querySelector('details.reply-receipt[data-entry="e59643"]');
+    const rrB0 = msgB?.querySelector('details.reply-receipt[data-entry="e59647"]');
+    assert.ok(rrA0 && rrB0, "both settled decision cards render bare details.reply-receipt before Collie replies");
+    assert.equal(msgA.querySelector("a.inplace-reply"), null, "pre-pick self-quote / quota-switch / peer-note must NOT bind onto e59643");
+    assert.equal(msgB.querySelector("a.inplace-reply"), null, "before Collie replies to e59652, e59647 has no a.inplace-reply");
+    assert.equal(msgB.querySelector(".inplace-receipts"), null, "custom in-place e59652 is folded into details.reply-receipt with zero duplicate .inplace-receipts");
+
+    // Expand details on decA to verify live SSE wrapping preserves both exact <details> node AND open state!
+    rrA0.open = true;
+
+    // Scroll so e59643 and e59647 are strictly ABOVE the reading viewport (reading e59656)
+    E.advanceTime(2500);
+    const msgRead = E.superThread.querySelector('.msg.assistant[data-id="e59656"]');
+    const readDocTop = msgRead.getBoundingClientRect().top + E.scroller.scrollTop;
+    E.scroller.dispatchEvent({ type: "wheel", deltaY: -120 });
+    E.scroller.scrollTop = readDocTop - 48;
+    E.scroller.dispatchEvent({ type: "scroll" });
+    E.advanceTime(250);
+    const readScreenTopBefore = msgRead.getBoundingClientRect().top;
+    const scrollTopBefore = E.scroller.scrollTop;
+    assert.ok(msgA.getBoundingClientRect().bottom < 0 && msgB.getBoundingClientRect().bottom < 0, "both decision cards are strictly above the reading viewport");
+
+    // Scenario A + B: SSE appends Collie bottom reply e59660 (to pick e59643) AND e59661 (to custom in-place e59652)
+    const collieReplyA = {
+      id: "e59660",
+      role: "collie",
+      text: "### 已拍板\n\n收到，先补齐 **拍板卡回执** 再统一发 \x60v0.4.14\x60。",
+      re: { entry: "e59643", who: "你选择了", text: "「先补再发」" },
+      at: iso(190),
+    };
+    const collieReplyB = {
+      id: "e59661",
+      role: "collie",
+      text: "好的，已把窄屏缩进对齐到 **11px**，与 [轻回执](https://example.com) 保持同一条 1px 竖线。",
+      re: { entry: "e59652", who: "你", text: userBInPlace.text },
+      at: iso(195),
+    };
+    const step2Entries = [...initialEntries, collieReplyA, collieReplyB];
+    E.T.applyLiveSuper({
+      router: { alive: true, status: "idle" },
+      last_read_entry_id: "e59659",
+      entries: step2Entries,
+      workers: [], pending: [], pinned: [],
+    });
+    E.flushRAF();
+
+    // 4a) Exact <details> nodes and open state preserved across bare -> .reply-receipt-wrap.has-reply upgrade!
+    const wrapA = msgA.querySelector(".reply-receipt-wrap.has-reply");
+    const rrA1 = wrapA?.querySelector('details.reply-receipt[data-entry="e59643"]');
+    const linkA = wrapA?.querySelector('.reply-receipt-reply > a.inplace-reply[data-goto="e59660"]');
+    assert.equal(rrA1 === rrA0, true, "Scenario A: live SSE reply preserves exact <details.reply-receipt> DOM node");
+    assert.equal(rrA1.open, true, "Scenario A: live SSE reply preserves <details open> state");
+    assert.ok(linkA, "Scenario A: mounts a.inplace-reply pointing to e59660 inside .reply-receipt-reply");
+    assert.equal(linkA.dataset.replyFor, "e59643", "Scenario A: data-reply-for binds to card e59643");
+    const sumA = linkA.querySelector(".ir-reply-sum")?.textContent || "";
+    assert.ok(sumA.includes("已拍板") && sumA.includes("拍板卡回执") && sumA.includes("v0.4.14"), "Scenario A summary text: " + sumA);
+    assert.equal(/[#*\x60\[\]]/.test(sumA), false, "Scenario A summary strips Markdown noise: " + sumA);
+
+    const wrapB = msgB.querySelector(".reply-receipt-wrap.has-reply");
+    const rrB1 = wrapB?.querySelector('details.reply-receipt[data-entry="e59647"]');
+    const linkB = wrapB?.querySelector('.reply-receipt-reply > a.inplace-reply[data-goto="e59661"]');
+    assert.equal(rrB1 === rrB0, true, "Scenario B: live SSE reply preserves exact <details.reply-receipt> DOM node");
+    assert.ok(linkB, "Scenario B: mounts a.inplace-reply pointing to e59661 via deduplicated user entry e59652");
+    assert.equal(linkB.dataset.replyFor, "e59652", "Scenario B: data-reply-for records deduplicated user entry e59652");
+    const sumB = linkB.querySelector(".ir-reply-sum")?.textContent || "";
+    assert.ok(sumB.includes("11px") && sumB.includes("轻回执"), "Scenario B summary text: " + sumB);
+    assert.equal(/[#*\x60\[\]]/.test(sumB), false, "Scenario B summary strips Markdown noise: " + sumB);
+    assert.equal(msgB.querySelector(".inplace-receipts"), null, "Scenario B keeps zero duplicate .inplace-receipts");
+
+    // 4b) Anti-jump scroll compensation: 2 decision cards above viewport each grew by +30px = +60px!
+    assert.equal(E.scroller.scrollTop - scrollTopBefore, 60, "scrollTop compensated by exact +60px for two above-viewport decision receipt replies");
+    assert.equal(msgRead.getBoundingClientRect().top, readScreenTopBefore, "currently read message e59656 stayed pixel-pinned");
+
+    // 4c) Scenario C: user adds an independent in-place question e59662 on ALREADY-picked decA, and Collie replies e59663 + an unrelated generic self-quote e59664 arrives!
+    const followUpUserA = {
+      id: "e59662",
+      role: "user",
+      text: "顺手核对下手机端 390px 截断",
+      in_place: true,
+      re: { entry: "e59643", who: "Collie", text: decA.text },
+      at: iso(200),
+    };
+    const followUpCollieA = {
+      id: "e59663",
+      role: "collie",
+      text: "390px 与暗色主题均已核对无截断溢出。",
+      re: { entry: "e59662", who: "你", text: followUpUserA.text },
+      at: iso(210),
+    };
+    const unrelatedLaterQuoteA = {
+      id: "e59664",
+      role: "collie",
+      text: "顺带回顾一下之前的拍板卡上下文。",
+      re: { entry: "e59643", who: "Collie", text: decA.text },
+      at: iso(220),
+    };
+    // Also add an explicit reaction on decA + edit collieReplyA text to verify in-place coexistence patching!
+    const decAReacted = { ...decA, reactions: [{ kind: "approved", by: "collie", note: "已拍板执行" }] };
+    const collieReplyAUpdated = { ...collieReplyA, text: "### 已拍板\n\n收到，先补齐 **拍板卡回执** 并热替验绿。" };
+    E.T.applyLiveSuper({
+      router: { alive: true, status: "idle" },
+      last_read_entry_id: "e59659",
+      entries: [decAReacted, prePickSelfQuote, decB, userBInPlace, ...fillerEntries, ...noiseEntries, collieReplyAUpdated, collieReplyB, followUpUserA, followUpCollieA, unrelatedLaterQuoteA],
+      workers: [], pending: [], pinned: [],
+    });
+    E.flushRAF();
+
+    // Decision receipt on e59643 still binds strictly to e59660 (NOT e59663, NOT e59664), preserves exact <details> and <a> DOM nodes, AND coexists with reaction slot!
+    const wrapAC = msgA.querySelector(".reply-receipt-wrap.has-reaction.has-reply");
+    assert.ok(wrapAC, "Scenario C: decision wrap supports .has-reaction + .has-reply together");
+    assert.equal(wrapAC.querySelector('details.reply-receipt[data-entry="e59643"]') === rrA0, true, "Scenario C: exact <details> node preserved");
+    const linkAC = wrapAC.querySelector('.reply-receipt-reply > a.inplace-reply[data-goto="e59660"]');
+    assert.equal(linkAC === linkA, true, "Scenario C: summary edit updates exact a.inplace-reply DOM node in-place");
+    assert.ok((linkAC.querySelector(".ir-reply-sum")?.textContent || "").includes("热替验绿"), "Scenario C: updated summary text patched in-place");
+    // Reaction slot sits before .reply-receipt-reply so Row 1 stays [details, reaction] and Row 2 is [reply-receipt-reply]
+    const wrapACClasses = wrapAC.children.map((c) => c.className);
+    assert.ok(wrapACClasses[0].includes("reply-receipt") && wrapACClasses[1].includes("silent-ack-slot") && wrapACClasses[2].includes("reply-receipt-reply"),
+      "Scenario C: wrap child order must be [details.reply-receipt, .silent-ack-slot, .reply-receipt-reply], got: " + JSON.stringify(wrapACClasses));
+
+    // Independent threadlet below on e59643 binds strictly to e59662 -> e59663!
+    const threadletC = msgA.querySelector('.inplace-receipts .inplace-threadlet.has-reply[data-focus-msg="e59662"]');
+    assert.ok(threadletC, "Scenario C: independent in-place reply e59662 renders inside .inplace-receipts below decision receipt");
+    const linkC = threadletC.querySelector(':scope > a.inplace-reply[data-goto="e59663"]');
+    assert.ok(linkC, "Scenario C: independent threadlet mounts e59663 summary link");
+    assert.ok((linkC.querySelector(".ir-reply-sum")?.textContent || "").includes("390px"), "Scenario C: threadlet summary matches e59663");
+    assert.equal(msgA.querySelectorAll("a.inplace-reply").length, 2, "Scenario C: strictly 2 distinct a.inplace-reply links on e59643 (e59660 + e59663), zero duplication or cross-talk");
+
+    // 4d) Clicking a.inplace-reply on decision card jumps to target, flashes it, and arms .super-jump.stage-return
+    E.scroller.scrollTop = 0;
+    const evA = E.clickOn(linkAC);
+    await E.flushMicrotasks();
+    E.flushRAF();
+    await E.flushMicrotasks();
+    E.flushRAF();
+    assert.equal(evA.defaultPrevented, true, "clicking decision card a.inplace-reply prevents default navigation");
+    assert.equal(E.superThread.querySelector('.msg.assistant[data-id="e59660"]')?.classList.contains("flash"), true, "target Collie reply e59660 receives flash highlight");
+    assert.equal(E.superJump.classList.contains("stage-return"), true, ".super-jump enters stage-return after clicking decision card reply link");
+
+    // 4e) Generic Tier-2 fallback (who: "Collie" after pick) works when no later user reply intervenes, and is blocked when a later user reply precedes it; dismissed / superseded / non-in-place custom never bind; Thread Drawer omits .reply-receipt-reply
+    const E2 = createEnv({ viewportHeight: 360, baseRowH: 110, replyExtraH: 30 });
+    const decGenericOk = {
+      id: "e60001", role: "collie", text: "直接引用卡 ID 回复测试",
+      options: ["确定", "取消"], pick: { state: "picked", text: "确定", at: iso(300) }, at: iso(290),
+    };
+    const colGenericOk = {
+      id: "e60002", role: "collie", text: "收到，直接按确定推进。",
+      re: { entry: "e60001", who: "Collie", text: decGenericOk.text }, at: iso(310),
+    };
+    const decGenericBlocked = {
+      id: "e60010", role: "collie", text: "后续普通回复不串台测试",
+      options: ["A", "B"], pick: { state: "picked", text: "A", at: iso(320) }, at: iso(315),
+    };
+    const laterUserOnBlocked = {
+      id: "e60011", role: "user", text: "后来又单独问了一句",
+      re: { entry: "e60010", who: "Collie", text: decGenericBlocked.text }, at: iso(330),
+    };
+    const colAfterLaterUser = {
+      id: "e60012", role: "collie", text: "回答后面的普通追问",
+      re: { entry: "e60010", who: "Collie", text: decGenericBlocked.text }, at: iso(340),
+    };
+    const decDismissed = {
+      id: "e60020", role: "collie", text: "已划掉卡",
+      options: ["A", "B"], pick: { state: "dismissed", at: iso(350) }, at: iso(345),
+    };
+    const colOnDismissed = {
+      id: "e60021", role: "collie", text: "无关回复",
+      re: { entry: "e60020", who: "你选择了", text: "「A」" }, at: iso(360),
+    };
+    const decNonInPlaceCustom = {
+      id: "e60030", role: "collie", text: "底部非就地自定义回复卡",
+      options: ["A", "B"], pick: { state: "custom", text: "底部直接回的", in_place: false, at: iso(370) }, at: iso(365),
+    };
+    const userBottomCustom = {
+      id: "e60031", role: "user", text: "底部直接回的", in_place: false,
+      re: { entry: "e60030", who: "Collie", text: decNonInPlaceCustom.text }, at: iso(370),
+    };
+    const colBottomCustom = {
+      id: "e60032", role: "collie", text: "底部已收到",
+      re: { entry: "e60031", who: "你", text: userBottomCustom.text }, at: iso(380),
+    };
+
+    E2.T.applyLiveSuper({
+      router: { alive: true, status: "idle" },
+      last_read_entry_id: "e60032",
+      entries: [decGenericOk, colGenericOk, decGenericBlocked, laterUserOnBlocked, colAfterLaterUser, decDismissed, colOnDismissed, decNonInPlaceCustom, userBottomCustom, colBottomCustom],
+      workers: [], pending: [], pinned: [],
+    });
+    E2.flushRAF();
+
+    assert.ok(E2.superThread.querySelector('.msg.assistant[data-id="e60001"] .reply-receipt-reply > a.inplace-reply[data-goto="e60002"]'), "Tier-2 generic Collie reply after pick binds cleanly");
+    assert.equal(E2.superThread.querySelector('.msg.assistant[data-id="e60010"] .reply-receipt-reply'), null, "generic Collie reply after subsequent user turn must NOT hijack earlier pick receipt");
+    assert.equal(E2.superThread.querySelector('.msg.assistant[data-id="e60020"] .reply-receipt-reply'), null, "dismissed card must NOT mount .reply-receipt-reply");
+    assert.equal(E2.superThread.querySelector('.msg.assistant[data-id="e60030"] .reply-receipt-reply'), null, "non-in-place custom reply (already visible bottom bubble) must NOT duplicate .reply-receipt-reply on card");
+
+    // Thread Drawer omits .reply-receipt-reply because full thread replies are already rendered linearly
+    E2.T.openThreadDrawer("e60001", "e60001");
+    E2.flushRAF();
+    assert.equal(E2.document.querySelector("#td-list .reply-receipt-reply"), null, "Thread Drawer must NOT render duplicate .reply-receipt-reply");
   }
 
   console.log("ALL_FEED_UX_UNREAD_DOCK_AND_THREADLET_TESTS_OK");

@@ -309,34 +309,58 @@
   }
 
   function indexInPlaceCollieReplies(allEntries, ...extraLists) {
-    const map = new Map();
+    const buckets = new Map();
     const seen = new Set();
+    let seq = 0;
     const scan = (list) => {
       if (!Array.isArray(list)) return;
       for (let i = 0; i < list.length; i++) {
         const c = list[i];
         if (!c || c.role !== "collie" || !c.id || isHiddenSuperEntry(c)) continue;
-        if (c.tone === "quota-switch") continue;
+        if (c.tone === "quota-switch" || c.tone === "peer-note") continue;
+        if (Array.isArray(c.switch_options) && c.switch_options.length > 0) continue;
+        if (typeof c.re?.worker === "string" && c.re.worker.trim()) continue;
         const targetId = typeof c.re?.entry === "string" ? c.re.entry.trim() : "";
-        if (!targetId) continue;
+        if (!targetId || targetId === c.id) continue;
         if (seen.has(c.id)) continue;
         seen.add(c.id);
-        const cNum = entryIdNum(c.id);
-        const prev = map.get(targetId);
-        if (!prev || (cNum > 0 && cNum >= prev.num)) {
-          const summary = inPlaceReplySummaryText(c);
-          if (!summary) continue;
-          map.set(targetId, {
-            id: c.id,
-            num: cNum,
-            summary,
-            at: c.at || "",
-          });
-        }
+        const summary = inPlaceReplySummaryText(c);
+        if (!summary) continue;
+        let arr = buckets.get(targetId);
+        if (!arr) { arr = []; buckets.set(targetId, arr); }
+        arr.push({
+          id: c.id,
+          num: entryIdNum(c.id),
+          summary,
+          at: c.at || "",
+          atMs: c.at ? (+new Date(c.at) || 0) : 0,
+          who: typeof c.re?.who === "string" ? c.re.who.trim() : "",
+          reText: typeof c.re?.text === "string" ? c.re.text.trim() : "",
+          excerpt: !!c.re?.excerpt,
+          ord: seq++,
+        });
       }
     };
     scan(allEntries);
     for (let i = 0; i < extraLists.length; i++) scan(extraLists[i]);
+    const map = new Map();
+    for (const [targetId, arr] of buckets.entries()) {
+      if (arr.length > 1) {
+        arr.sort((a, b) => {
+          if (a.num > 0 && b.num > 0 && a.num !== b.num) return a.num - b.num;
+          if (a.atMs > 0 && b.atMs > 0 && a.atMs !== b.atMs) return a.atMs - b.atMs;
+          return a.ord - b.ord;
+        });
+      }
+      const latest = arr[arr.length - 1];
+      map.set(targetId, {
+        id: latest.id,
+        num: latest.num,
+        summary: latest.summary,
+        at: latest.at,
+        all: arr,
+      });
+    }
     return map;
   }
 
@@ -385,12 +409,7 @@
         ? `<div class="inplace-receipt-row has-reaction" data-focus-msg="${esc(rk)}">${btnHtml}${renderReceiptReactionSlotHtml(r.id || rk, rxList, { silentAck: !!r.silent_ack, busy: msgActionInFlight.has("ask:" + (r.id || "")) })}</div>`
         : btnHtml;
       const colReply = r.id ? (inPlaceCollieReplies?.get?.(r.id) || null) : null;
-      let replyRowHtml = "";
-      if (colReply && colReply.id && colReply.summary) {
-        const repAtStr = colReply.at ? hhmm(colReply.at) : "";
-        const repTip = tx("collie.inPlaceReplyTitle", "查看 Collie 的回复：{snip}", { snip: colReply.summary });
-        replyRowHtml = `<a class="inplace-reply" href="#${esc(colReply.id)}" data-goto="${esc(colReply.id)}" data-reply-for="${esc(rk)}" title="${esc(repTip)}" aria-label="${esc(repTip)}">${ICON_INPLACE_REPLY}<span class="ir-reply-who">Collie</span><span class="ir-reply-sum">${esc(colReply.summary)}</span>${repAtStr ? `<span class="ir-reply-time">· ${esc(repAtStr)}</span>` : ""}<span class="ir-reply-chev" aria-hidden="true">${ICON_RE_CHEV}</span></a>`;
-      }
+      const replyRowHtml = colReply ? renderInPlaceCollieReplyLinkHtml(colReply, rk) : "";
       return `<div class="inplace-threadlet${replyRowHtml ? " has-reply" : ""}" data-focus-msg="${esc(rk)}">${mineRowHtml}${replyRowHtml}</div>`;
     }).join("")}</div>`;
   }
@@ -1037,7 +1056,9 @@
     const hasCoCheck = !!(copyOpenTarget && isPureCheckEntry(e));
     const actsCopyOpenTarget = hasCoCheck ? null : copyOpenTarget;
     const inPlaceReplies = e?.id ? (inPlaceByTarget.get(e.id) || null) : null;
-    const optsArg = hasCoCheck ? { copyOpenTarget, msgCtx, inPlaceReplies } : { msgCtx, inPlaceReplies };
+    const optsArg = hasCoCheck
+      ? { copyOpenTarget, msgCtx, inPlaceReplies, inPlaceCollieReplies: st.inPlaceCollieReplies }
+      : { msgCtx, inPlaceReplies, inPlaceCollieReplies: st.inPlaceCollieReplies };
     const optsSig = hasDecisionCard ? replyOptsSig(e, ei, allEntries, actionPendIds, optsArg) : "";
     const renderOpts = () => (hasDecisionCard ? replyOptsMarkup(e, ei, allEntries, actionPendIds, optsArg) : "");
     const attachedWorkers = resolveAttachedWorkerInfos(attachedSpawnsByCollie?.get(eKey), workerByNameMap);
