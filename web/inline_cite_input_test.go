@@ -799,9 +799,16 @@ function createEnv(opts = {}) {
   const citeBtn203 = E.superThread.querySelector('.cite-act-btn[data-cite="e203"]');
   assert.equal(Boolean(citeBtn204), true, "Collie message renders .cite-act-btn");
   assert.equal(Boolean(citeBtn203), true, "user message renders .cite-act-btn");
-  assert.equal(citeBtn204.title, "插入引用");
-  assert.equal(citeBtn204.getAttribute("aria-label"), "插入引用");
-  assert.equal(Boolean(citeBtn204.querySelector("svg.ic-cite")), true, "cite button uses monochrome inline SVG");
+  assert.equal(citeBtn204.title, "插入 # 引用");
+  assert.equal(citeBtn204.getAttribute("aria-label"), "插入 # 引用");
+  assert.equal(citeBtn203.title, "插入 # 引用");
+  assert.equal(citeBtn203.getAttribute("aria-label"), "插入 # 引用");
+  const citeSvg204 = citeBtn204.querySelector("svg.ic-cite");
+  const citeSvg203 = citeBtn203.querySelector("svg.ic-cite");
+  assert.equal(Boolean(citeSvg204), true, "cite button uses monochrome inline SVG");
+  assert.equal(citeSvg204.querySelector("path")?.getAttribute("d"), "M5 9h14.5M4.5 15H19M10.5 4.5 8 19.5M16 4.5 13.5 19.5", "Collie cite button renders slanted # glyph");
+  assert.equal(citeSvg204.querySelector("rect"), null, "Collie cite button no longer renders old pill rect");
+  assert.equal(citeSvg203?.querySelector("path")?.getAttribute("d"), "M5 9h14.5M4.5 15H19M10.5 4.5 8 19.5M16 4.5 13.5 19.5", "user cite button renders slanted # glyph");
 
   // 5b. Click message cite buttons with existing draft & mid-text caret + consecutive multi-cite insertion
   E.superInput.value = "请结合这两条结论看看";
@@ -985,8 +992,11 @@ function createEnv(opts = {}) {
   T.setLang("en");
   E.flushRAF();
   const citeBtnEn = E.superThread.querySelector('.cite-act-btn[data-cite="e204"]');
-  assert.equal(citeBtnEn.title, "Cite in reply", "English switch updates .cite-act-btn tooltip in place");
-  assert.equal(citeBtnEn.getAttribute("aria-label"), "Cite in reply", "English switch updates .cite-act-btn aria-label in place");
+  const citeBtnEnUser = E.superThread.querySelector('.cite-act-btn[data-cite="e203"]');
+  assert.equal(citeBtnEn.title, "Cite with #", "English switch updates .cite-act-btn tooltip in place");
+  assert.equal(citeBtnEn.getAttribute("aria-label"), "Cite with #", "English switch updates .cite-act-btn aria-label in place");
+  assert.equal(citeBtnEnUser.title, "Cite with #", "English switch updates user .cite-act-btn tooltip in place");
+  assert.equal(citeBtnEnUser.getAttribute("aria-label"), "Cite with #", "English switch updates user .cite-act-btn aria-label in place");
   assert.equal(E.citeSuggest.getAttribute("aria-label"), "Cite earlier message", "English switch updates listbox aria-label");
 
   // Zero network requests triggered by any cite/autocomplete operation!

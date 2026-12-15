@@ -440,7 +440,7 @@
       if (oldShareBtn && oldShareBtn.parentNode === oldActs) oldActs.removeChild(oldShareBtn);
       const citeBtn = oldActs.querySelector?.(".cite-act-btn[data-cite]");
       if (citeBtn) {
-        const citeLbl = tx("collie.citeInsert", "插入引用");
+        const citeLbl = tx("collie.citeInsert", "插入 # 引用");
         if (citeBtn.getAttribute?.("title") !== citeLbl) {
           citeBtn.setAttribute?.("title", citeLbl);
           citeBtn.setAttribute?.("aria-label", citeLbl);
@@ -555,7 +555,7 @@
     }
     const citeBtn = actsEl.querySelector?.(".cite-act-btn[data-cite]");
     if (citeBtn && citeBtn.parentNode === actsEl) {
-      const citeLbl = tx("collie.citeInsert", "插入引用");
+      const citeLbl = tx("collie.citeInsert", "插入 # 引用");
       if (citeBtn.getAttribute?.("title") !== citeLbl) {
         citeBtn.setAttribute?.("title", citeLbl);
         citeBtn.setAttribute?.("aria-label", citeLbl);

@@ -18308,7 +18308,7 @@
       if (oldShareBtn && oldShareBtn.parentNode === oldActs) oldActs.removeChild(oldShareBtn);
       const citeBtn = oldActs.querySelector?.(".cite-act-btn[data-cite]");
       if (citeBtn) {
-        const citeLbl = tx("collie.citeInsert", "插入引用");
+        const citeLbl = tx("collie.citeInsert", "插入 # 引用");
         if (citeBtn.getAttribute?.("title") !== citeLbl) {
           citeBtn.setAttribute?.("title", citeLbl);
           citeBtn.setAttribute?.("aria-label", citeLbl);
@@ -18423,7 +18423,7 @@
     }
     const citeBtn = actsEl.querySelector?.(".cite-act-btn[data-cite]");
     if (citeBtn && citeBtn.parentNode === actsEl) {
-      const citeLbl = tx("collie.citeInsert", "插入引用");
+      const citeLbl = tx("collie.citeInsert", "插入 # 引用");
       if (citeBtn.getAttribute?.("title") !== citeLbl) {
         citeBtn.setAttribute?.("title", citeLbl);
         citeBtn.setAttribute?.("aria-label", citeLbl);
@@ -55622,10 +55622,10 @@
   const pinActBtn = (id, on) => `<button type="button" class="pin-btn${on ? " on" : ""}" data-pin="${esc(id)}" aria-pressed="${!!on}" title="${esc(on ? tx("collie.unpin", "取消书签") : tx("collie.pin", "加入书签"))}" aria-label="${esc(on ? tx("collie.unpin", "取消书签") : tx("collie.pin", "加入书签"))}">${ICON_PIN}</button>`;
   const shareActBtn = (id) => `<button type="button" class="share-btn" data-share="${esc(id)}" title="${esc(tx("share.btnTitle", "生成分享图"))}" aria-label="${esc(tx("share.btnTitle", "生成分享图"))}">${ICON_SHARE}</button>`;
   const focusActBtn = (id, rootId) => rootId ? `<button type="button" class="focus-btn" data-open-thread="${esc(rootId)}" data-focus-msg="${esc(id)}" aria-expanded="false" title="${esc(tx("collie.focusThread", "话题专注"))}" aria-label="${esc(tx("collie.focusThread", "话题专注"))}">${ICON_TOPIC}</button>` : "";
-  const ICON_CITE_INSERT = `<svg class="ic-cite" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4.5" width="18" height="15" rx="7.5"/><path d="M14.75 14.75 9.25 9.25"/><path d="M13.5 9.25H9.25v4.25"/></svg>`;
+  const ICON_CITE_INSERT = `<svg class="ic-cite" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 9h14.5M4.5 15H19M10.5 4.5 8 19.5M16 4.5 13.5 19.5"/></svg>`;
   const citeActBtn = (id) => {
     if (!id || !/^e\d+$/.test(String(id))) return "";
-    const lbl = esc(tx("collie.citeInsert", "插入引用"));
+    const lbl = esc(tx("collie.citeInsert", "插入 # 引用"));
     return `<button type="button" class="cite-act-btn" data-cite="${esc(id)}" title="${lbl}" aria-label="${lbl}">${ICON_CITE_INSERT}</button>`;
   };
   // A deleted message may still be in an earlier page, a quoted reply or a
