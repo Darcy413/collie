@@ -20430,14 +20430,19 @@
       cancelHover();
       const button = e.currentTarget;
       if (button === panel?.el || button === panel?.button) return;
+      const { top, left } = button.getBoundingClientRect();
       hoverButton = button;
       hoverTimer = setTimeout(() => {
         if (!button.isConnected || document.hidden || view !== "collie") return close();
+        // WebKit may scroll the button out from under a stationary pointer without a pointerleave.
+        const rect = button.getBoundingClientRect();
+        if (rect.top !== top || rect.left !== left || !button.matches?.(":hover")) return close();
         open(button, false);
-      }, 180);
+      }, 280);
     }
     function leave(e) {
       if (e.pointerType !== "mouse" || panel?.pinned) return;
+      if (e.currentTarget === panel?.el && e.buttons !== 0) return; // Dragging a selection past the edge.
       cancelHover();
       if (panel) hoverTimer = setTimeout(close, 220);
     }
@@ -20449,16 +20454,17 @@
       const { action } = button._messageAction;
       if (action.detail?.expires === Infinity) action.detail = null;
       events.abort();
-      button.setAttribute("aria-expanded", "false");
+      paint(button);
       el.remove();
       if (restore) button.focus({ preventScroll: true });
     }
     function anchor(button, pinned) {
       cancelHover();
       if (panel.button !== button) {
-        panel.button?.setAttribute("aria-expanded", "false");
+        const previous = panel.button;
         panel.button = button;
-        button.setAttribute("aria-expanded", "true");
+        if (previous) paint(previous);
+        paint(button);
       }
       panel.pinned = pinned;
       position();
@@ -20529,10 +20535,11 @@
       const badge = action.badges?.[target];
       const value = text(badge?.value, 40);
       const label = action.title + (value ? " · " + (text(badge.exact) || value) : "");
-      if (button.title !== label) {
-        button.title = label;
-        button.setAttribute("aria-label", label);
-      }
+      const expanded = panel?.button === button;
+      if (button.getAttribute("aria-expanded") !== String(expanded)) button.setAttribute("aria-expanded", String(expanded));
+      if (button.getAttribute("aria-label") !== label) button.setAttribute("aria-label", label);
+      if (expanded) button.removeAttribute("title");
+      else if (button.title !== label) button.title = label;
       if (button.lastElementChild.textContent !== value) button.lastElementChild.textContent = value;
     }
 
@@ -20598,7 +20605,6 @@
           b.type = "button";
           b._messageAction = { action, target };
           b.setAttribute("aria-haspopup", "dialog");
-          b.setAttribute("aria-expanded", "false");
           b.appendChild(parseSuperNode(pluginIconSVG(null, action.icon)));
           add(b, "span", "");
           paint(b);

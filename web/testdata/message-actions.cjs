@@ -17,8 +17,11 @@ class Element extends EventTarget {
   get offsetHeight() { return Math.min(200, parseFloat(this.style.maxHeight)); }
   contains(child) { return child === this || this.children.some(c => c.contains(child)); }
   closest(selector) { return selector === "." + this.className ? this : this.parentElement?.closest(selector); }
+  matches(selector) { return selector === ":hover" && this.hovered; }
   set innerHTML(_) { assert.fail("plugin data must never be parsed as HTML"); }
+  getAttribute(key) { return this[key] ?? null; }
   setAttribute(key, value) { this[key] = value; }
+  removeAttribute(key) { delete this[key]; }
   appendChild(child) { this.insertBefore(child, null); }
   insertBefore(child, ref) {
     child.parentElement = this;
@@ -116,8 +119,15 @@ const click = b => {
 };
 const esc = () => window.dispatchEvent(Object.assign(new Event("keydown"), { key: "Escape" }));
 const scroll = target => window.dispatchEvent(Object.defineProperty(new Event("scroll"), "target", { value: target }));
-const enter = (el, pointerType = "mouse") => el.dispatchEvent(Object.assign(new Event("pointerenter"), { pointerType }));
-const leave = (el, pointerType = "mouse") => el.dispatchEvent(Object.assign(new Event("pointerleave"), { pointerType }));
+const dwell = 280;
+function enter(el, pointerType = "mouse") {
+  el.hovered = pointerType === "mouse";
+  el.dispatchEvent(Object.assign(new Event("pointerenter"), { pointerType }));
+}
+function leave(el, pointerType = "mouse", buttons = 0) {
+  el.hovered = false;
+  el.dispatchEvent(Object.assign(new Event("pointerleave"), { pointerType, buttons }));
+}
 
 async function testPosition(button) {
   const panel = body.lastElementChild;
@@ -260,6 +270,7 @@ async function test() {
   assert.equal(pluginFetches, 1, "teardown does not fetch plugins");
   await testBadges();
   await testHover();
+  await testTopicHover();
 }
 
 async function testHover() {
@@ -283,16 +294,33 @@ async function testHover() {
   assert.equal(requests.length, 0, "focus, touch and pen do not preview");
   const input = new Element();
   input.focus();
+  // Scrolling can move the button or end :hover without firing pointerleave.
+  const rect = gauge.getBoundingClientRect();
+  for (const shift of [{ top: 240, bottom: 265 }, { left: 50, right: 74 }]) {
+    enter(gauge);
+    gauge.rect = { ...rect, ...shift };
+    await advance(dwell);
+    assert.equal(body.childElementCount, 0, "a moving button cannot open a preview");
+    gauge.rect = null;
+  }
+  enter(gauge);
+  gauge.hovered = false;
+  await advance(dwell);
+  assert.equal(body.childElementCount, 0, "the pointer must still be over the button");
+  assert.equal(requests.length, 0, "cancelled previews do not fetch details");
+
   enter(chart);
   await advance(120);
   leave(chart);
   enter(gauge);
-  await advance(179);
+  await advance(dwell - 1);
   assert.equal(body.childElementCount, 0);
   assert.equal(requests.length, 0);
   await advance(1);
   const preview = body.lastElementChild;
   assert.equal(gauge["aria-expanded"], "true");
+  assert.equal(gauge.getAttribute("title"), null);
+  assert.equal(gauge["aria-label"], "gauge");
   assert.equal(requests.length, 1);
   assert.equal(document.activeElement, input);
   leave(gauge);
@@ -302,22 +330,28 @@ async function testHover() {
   await advance(400);
   assert.equal(body.lastElementChild, preview);
   assert.equal(preview.lastElementChild.children[0].children[0].lastElementChild.title, "12,000");
+  leave(preview, "mouse", 1);
+  await advance(400);
+  assert.equal(body.lastElementChild, preview, "dragging a selection past the edge keeps the preview open");
+  enter(preview);
   leave(preview);
   await advance(219);
   assert.equal(body.lastElementChild, preview);
   await advance(1);
   assert.equal(body.childElementCount, 0);
   assert.equal(gauge["aria-expanded"], "false");
+  assert.equal(gauge.title, "gauge");
   assert.equal(document.activeElement, input);
 
   enter(gauge);
-  await advance(180);
+  await advance(dwell);
   esc();
   assert.equal(document.activeElement, input, "Escape on a preview leaves the composer focused");
   enter(gauge);
-  await advance(180);
+  await advance(dwell);
   const pinned = body.lastElementChild;
   click(gauge);
+  assert.equal(gauge.getAttribute("title"), null);
   assert.equal(document.activeElement, pinned.children[0].lastElementChild);
   leave(gauge);
   enter(chart);
@@ -339,7 +373,7 @@ async function testHover() {
   await advance(3000);
   reply = "pending";
   enter(gauge);
-  await advance(180);
+  await advance(dwell);
   const old = body.lastElementChild, signal = requests.at(-1).init.signal;
   leave(gauge);
   await advance(100);
@@ -347,7 +381,7 @@ async function testHover() {
   await advance(120);
   leave(chart);
   enter(activity);
-  await advance(179);
+  await advance(dwell - 1);
   assert.equal(body.lastElementChild, old, "keep the old preview while crossing buttons");
   reply = { title: "Activity" };
   await advance(1);
@@ -371,10 +405,63 @@ async function testHover() {
   assert.equal(requests.length, 4);
   assert.equal(pluginFetches, 0);
   enter(gauge);
+  first.querySelector("[data-copy]").dataset.copy = "e4";
+  actions.hydrate(box.children);
+  assert.equal(gauge.isConnected, false);
+  assert.equal(timers.size, 0, "hydrate cancels a pending hover as soon as its button is removed");
+  await advance(dwell);
+  assert.equal(requests.length, 4);
+  assert.equal(body.childElementCount, 0);
+  enter(first.querySelectorAll()[0]);
   actions.configure(null);
   assert.equal(timers.size, 0);
   for (const event of ["keydown", "resize", "scroll"]) assert.equal(getEventListeners(window, event).length, 0);
   assert.equal(getEventListeners(document, "pointerdown").length, 0);
+}
+
+async function testTopicHover() {
+  requests.length = 0;
+  box.children[0].dataset.threadRoot = "e1";
+  actions.configure({ plugins: [plugin] });
+  const [a] = first.querySelectorAll(), [b] = second.querySelectorAll();
+  reply = "pending";
+  enter(a);
+  await advance(dwell);
+  const preview = body.lastElementChild;
+  leave(a);
+  enter(b);
+  await advance(dwell - 1);
+  assert.equal(a["aria-expanded"], "true");
+  await advance(1);
+  assert.equal(body.lastElementChild, preview);
+  assert.equal(a["aria-expanded"], "false");
+  assert.equal(a.title, "Inspect");
+  assert.equal(b["aria-expanded"], "true");
+  assert.equal(b.getAttribute("title"), null);
+  assert.equal(requests.length, 1, "hovering between buttons for one topic shares the in-flight detail");
+  assert.equal(requests[0].init.signal.aborted, false);
+  reply = { note: "Shared" };
+  resume();
+  await tick();
+  assert.equal(preview.lastElementChild.children[0].textContent, "Shared");
+
+  reply = { badges: { e1: { value: "12K", exact: "12,000" } } };
+  intersect(observed);
+  await advance(150);
+  assert.equal(a.title, "Inspect · 12,000");
+  assert.equal(b["aria-label"], "Inspect · 12,000");
+  assert.equal(b.getAttribute("title"), null, "badge updates cannot restore a tooltip over the panel");
+  leave(b);
+  enter(a);
+  await advance(dwell);
+  assert.equal(body.lastElementChild, preview);
+  assert.equal(requests.length, 2, "returning to the first button reuses the loaded detail");
+  assert.equal(b.title, "Inspect · 12,000");
+  assert.equal(a.getAttribute("title"), null);
+  esc();
+  assert.equal(a.title, "Inspect · 12,000");
+  actions.configure(null);
+  assert.equal(timers.size, 0);
 }
 
 async function testBadges() {

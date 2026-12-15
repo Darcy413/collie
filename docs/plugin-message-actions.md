@@ -51,11 +51,12 @@ requires confirmation during a plugin update.
 
 ## Serve details on hover or activation
 
-Hovering over a button with a mouse for 180 ms opens a preview without moving
-keyboard focus. The preview stays open over the button or panel and closes
-220 ms after the mouse leaves both. Click the button to pin the panel, even
-while it is loading. A tap or keyboard activation also opens a pinned panel.
-Activate the button again to close it.
+Hovering over a button with a mouse for 280 ms opens a preview without moving
+keyboard focus. If the button moves during that time, the preview is cancelled.
+The preview stays open over the button or panel and closes 220 ms after the
+mouse leaves both. Dragging a text selection past the panel edge keeps it open.
+Click the button to pin the panel, even while it is loading. A tap or keyboard
+activation also opens a pinned panel. Activate the button again to close it.
 
 Implement a side-effect-free GET handler at the declared path. The browser uses
 the authenticated, same-origin plugin proxy. The example above sends this request.
