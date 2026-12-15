@@ -20293,7 +20293,7 @@
   var messageActions = (() => {
     let actions = [], signature = "", panel = null, badgeTimer;
     const visible = new Set();
-    let observer, lifecycle;
+    let observer, lifecycle, hoverTimer, hoverButton;
     const entryID = id => typeof id === "string" && /^e[0-9]{1,20}$/.test(id);
     const text = (s, max = 160) => typeof s === "string" ? s.trim().slice(0, max) : "";
     const list = (v, max) => Array.isArray(v) ? v.slice(0, max) : [];
@@ -20311,7 +20311,7 @@
           result.push({
             id: a.id, url: base + a.path.slice(1), scope: a.scope,
             title: (curLang() === "zh" && text(a.title_zh)) || text(a.title),
-            icon: ["cpu", "git", "chat", "terminal"].includes(a.icon) ? a.icon : "plug",
+            icon: ["cpu", "git", "chat", "terminal", "gauge", "chart", "activity"].includes(a.icon) ? a.icon : "plug",
             summary: a.scope === "topic" && a.summary === true,
           });
         }
@@ -20319,10 +20319,9 @@
       return result;
     }
 
-    async function request(action, ids, detail) {
+    async function request(action, ids, detail, owner = lifecycle.signal) {
       const controller = new AbortController();
       const abort = () => controller.abort();
-      const owner = lifecycle.signal;
       owner.addEventListener("abort", abort);
       const timer = setTimeout(abort, 10000);
       const signal = controller.signal;
@@ -20421,19 +20420,59 @@
       el.style.left = Math.max(left + pad, Math.min(r.left, right - pad - el.offsetWidth)) + "px";
       el.style.top = Math.max(top + pad, Math.min(y, bottom - pad - el.offsetHeight)) + "px";
     }
+    // One timer covers both the gap to the panel and travel between buttons.
+    function cancelHover() {
+      clearTimeout(hoverTimer);
+      hoverTimer = hoverButton = null;
+    }
+    function enter(e) {
+      if (e.pointerType !== "mouse" || panel?.pinned) return;
+      cancelHover();
+      const button = e.currentTarget;
+      if (button === panel?.el || button === panel?.button) return;
+      hoverButton = button;
+      hoverTimer = setTimeout(() => {
+        if (!button.isConnected || document.hidden || view !== "collie") return close();
+        open(button, false);
+      }, 180);
+    }
+    function leave(e) {
+      if (e.pointerType !== "mouse" || panel?.pinned) return;
+      cancelHover();
+      if (panel) hoverTimer = setTimeout(close, 220);
+    }
     function close(restore = false) {
+      cancelHover();
       if (!panel) return;
       const { button, el, events } = panel;
       panel = null;
+      const { action } = button._messageAction;
+      if (action.detail?.expires === Infinity) action.detail = null;
       events.abort();
       button.setAttribute("aria-expanded", "false");
       el.remove();
       if (restore) button.focus({ preventScroll: true });
     }
-    async function open(button) {
-      if (panel?.button === button) return close(true);
-      close();
+    function anchor(button, pinned) {
+      cancelHover();
+      if (panel.button !== button) {
+        panel.button?.setAttribute("aria-expanded", "false");
+        panel.button = button;
+        button.setAttribute("aria-expanded", "true");
+      }
+      panel.pinned = pinned;
+      position();
+      if (pinned) panel?.dismiss.focus({ preventScroll: true });
+    }
+    async function open(button, pinned) {
+      if (panel?.button === button && panel.pinned) return close(true);
       const { action, target } = button._messageAction;
+      // Pin in place, or move a shared topic panel without restarting its request.
+      if (panel?.button === button || (panel?.button._messageAction.action === action
+        && action.detail?.target === target && Date.now() < action.detail.expires)) {
+        return anchor(button, pinned);
+      }
+      close();
       const el = add(document.body, "section", "ma-panel");
       el.setAttribute("role", "dialog");
       el.setAttribute("aria-labelledby", "ma-title");
@@ -20449,30 +20488,32 @@
       body.setAttribute("aria-live", "polite");
       body.tabIndex = 0;
       const events = new AbortController(), opts = { capture: true, signal: events.signal };
-      panel = { button, el, events };
-      button.setAttribute("aria-expanded", "true");
+      panel = { el, events, dismiss };
+      el.addEventListener("pointerenter", enter, { signal: events.signal });
+      el.addEventListener("pointerleave", leave, { signal: events.signal });
       document.addEventListener("pointerdown", e => {
-        if (!el.contains(e.target) && !button.contains(e.target)) close();
+        // Let the next button's click reuse an in-flight topic detail.
+        if (!el.contains(e.target) && !e.target.closest?.(".ma-button")?._messageAction) close();
       }, opts);
       window.addEventListener("keydown", e => {
         if (e.key !== "Escape" || e.isComposing) return;
         e.preventDefault();
         e.stopPropagation();
-        close(true);
+        close(panel.pinned || el.contains(document.activeElement));
       }, opts);
       window.addEventListener("resize", position, opts);
       window.visualViewport?.addEventListener("resize", position, opts);
       window.visualViewport?.addEventListener("scroll", position, opts);
       window.addEventListener("scroll", e => {
+        const { button } = panel;
         if (!button.isConnected || e.target === document || e.target === window || e.target.contains?.(button)) position();
       }, opts);
       el.addEventListener("toggle", position, opts);
-      position();
+      anchor(button, pinned);
       if (!panel) return;
-      dismiss.focus({ preventScroll: true });
       // Retain just the latest detail per action. Shared topic buttons reuse the flight.
       if (action.detail?.target !== target || Date.now() >= action.detail.expires) {
-        const detail = { target, expires: Infinity, result: request(action, [target], true) };
+        const detail = { target, expires: Infinity, result: request(action, [target], true, events.signal) };
         action.detail = detail;
         detail.result.then(data => { detail.expires = data ? Date.now() + 3000 : 0; });
       }
@@ -20561,7 +20602,9 @@
           b.appendChild(parseSuperNode(pluginIconSVG(null, action.icon)));
           add(b, "span", "");
           paint(b);
-          b.onclick = e => { e.stopPropagation(); open(b); };
+          b.addEventListener("pointerenter", enter);
+          b.addEventListener("pointerleave", leave);
+          b.onclick = e => { e.stopPropagation(); open(b, true); };
           if (!slot) {
             slot = document.createElement("span");
             slot.className = "ma-slot";
@@ -20575,7 +20618,7 @@
         if (slot && !slot.childElementCount) slot.remove();
       }
       for (const b of visible) if (!b.isConnected) { observer.unobserve(b); visible.delete(b); }
-      if (panel && !panel.button.isConnected) close();
+      if ((panel && !panel.button.isConnected) || (hoverButton && !hoverButton.isConnected)) close();
     }
 
     function configure(payload) {
@@ -28305,6 +28348,9 @@
     chat: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2zM8 9h8M8 13h5"/></svg>`,
     cpu: `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"/></svg>`,
     terminal: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 17 6-6-6-6M12 19h8"/></svg>`,
+    gauge: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 14 4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/></svg>`,
+    chart: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3v18h18"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/></svg>`,
+    activity: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>`,
     plus: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>`,
     download: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0-4-4m4 4 4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>`,
     refresh: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>`,

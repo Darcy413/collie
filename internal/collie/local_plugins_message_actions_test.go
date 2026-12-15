@@ -88,10 +88,43 @@ func TestLocalPluginMessageActionsValidation(t *testing.T) {
 	}
 }
 
+func TestLocalPluginBuiltinIcons(t *testing.T) {
+	t.Parallel()
+	for _, icon := range []string{"gauge", "chart", "activity"} {
+		t.Run(icon, func(t *testing.T) {
+			dir := t.TempDir()
+			actions := fmt.Sprintf(`[{"id":"inspect","title":"Inspect","icon":%q,"scope":"topic","path":"/inspect"}]`, icon)
+			manifest := fmt.Sprintf(`{
+				"schema_version":2, "id":"icon-demo", "name":"Icon Demo", "description":"A sample plugin.",
+				"kind":"service", "version":"1.0.0", "min_collie_version":"0.1.0", "permissions":{"access":"read_only"},
+				"icon":%q, "sidebar":{"title":"Metrics","path":"/metrics","icon":%q}, "message_actions":%s
+			}`, icon, icon, actions)
+			path := filepath.Join(dir, "plugin.json")
+			if err := os.WriteFile(path, []byte(manifest), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			loaded, _, err := loadLocalPluginManifestFile(path, "icon-demo")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if loaded.Icon != icon || loaded.Sidebar == nil || loaded.Sidebar.Icon != icon || len(loaded.MessageActions) != 1 || loaded.MessageActions[0].Icon != icon {
+				t.Fatalf("built-in icon was not preserved: %+v", loaded)
+			}
+			if result := validateOnePluginDir(dir, filepath.Join(dir, ".collie"), dir, true); !result.Valid {
+				t.Fatalf("strict validation rejected built-in icon: %+v", result)
+			}
+			if got := sanitizeDynamicPluginMessageActions(json.RawMessage(actions)); len(got) != 1 || got[0].Icon != icon {
+				t.Fatalf("dynamic action lost built-in icon: %+v", got)
+			}
+		})
+	}
+}
+
 func TestLocalPluginMessageActionsDynamicSanitization(t *testing.T) {
 	t.Parallel()
 	for _, raw := range []string{
 		`[]`, `null`, `{}`, `true`, `"invalid"`, `[null]`, `[1]`,
+		`[{"id":"inspect","title":"Inspect","scope":"topic","path":"/api","icon":"unknown"}]`,
 		`[{"id":"inspect","title":"Inspect","scope":"topic","path":"/api","summary":"yes"}]`,
 		`[{"id":"inspect","title":"Inspect","scope":"topic","path":"//outside.example"}]`,
 	} {
@@ -138,6 +171,7 @@ func TestLocalPluginMessageActionsManifestLoading(t *testing.T) {
 	}{
 		{`[{"id":"inspect","title":"Inspect","scope":"topic","path":"/api/inspect"}]`, true, false},
 		{`[{"id":"inspect","title":"Inspect","scope":"topic","path":"/api/inspect","unknown":true}]`, true, true},
+		{`[{"id":"inspect","title":"Inspect","scope":"topic","path":"/api/inspect","icon":"unknown"}]`, false, false},
 		{`[{"id":"inspect","title":"Inspect","scope":"topic","path":"/api/../inspect"}]`, false, false},
 		{`[{"id":"inspect","title":"Inspect","scope":"topic","path":"/api/inspect","summary":"yes"}]`, false, false},
 		{`[{"id":"inspect","title":"Inspect","scope":5,"path":"/api/inspect","unknown":true}]`, false, true},

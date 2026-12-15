@@ -33,10 +33,14 @@ list order and then declaration order. Each plugin can declare up to four action
 | `id` | Required and unique within the plugin. Use `^[a-z][a-z0-9_-]{0,31}$`. |
 | `title` | Required accessible label and default panel title. Use a single line of up to 48 characters. |
 | `title_zh` | Optional Chinese label with the same constraints. Falls back to `title`. |
-| `icon` | Optional built-in `plug` (default), `chat`, `cpu`, `git` or `terminal`. |
+| `icon` | Optional. Choose `plug` (default), `chat`, `cpu`, `git`, `terminal`, `gauge`, `chart` or `activity`. |
 | `scope` | Required. Choose `message` for one entry or `topic` for a shared result keyed by the topic root. |
 | `path` | Required path inside the plugin proxy, up to 2,048 bytes. Each segment starts with a slash and contains only ASCII letters, digits, underscores or hyphens. |
 | `summary` | Optional boolean for topic actions. Enables periodic badge requests. Defaults to false. |
+
+The plugin's top-level `icon`, `sidebar.icon` and message actions share the same
+monochrome icons. Use `gauge` for a current reading, `chart` for comparisons or
+`activity` for a live signal.
 
 The JSON output of `status_cmd` may replace the full array with the same schema.
 Omitting the field keeps the manifest value. An empty array, `null` or an invalid
@@ -45,7 +49,13 @@ at runtime. `collie plugin validate` warns about unknown fields in the manifest
 and fails with `--strict`. Adding or changing an action declaration in a manifest
 requires confirmation during a plugin update.
 
-## Serve details on click
+## Serve details on hover or activation
+
+Hovering over a button with a mouse for 180 ms opens a preview without moving
+keyboard focus. The preview stays open over the button or panel and closes
+220 ms after the mouse leaves both. Click the button to pin the panel, even
+while it is loading. A tap or keyboard activation also opens a pinned panel.
+Activate the button again to close it.
 
 Implement a side-effect-free GET handler at the declared path. The browser uses
 the authenticated, same-origin plugin proxy. The example above sends this request.

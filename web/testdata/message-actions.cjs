@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("node:assert/strict");
+const { getEventListeners } = require("node:events");
 const fs = require("node:fs");
 const vm = require("node:vm");
 const path = require("node:path");
@@ -15,6 +16,7 @@ class Element extends EventTarget {
   get offsetWidth() { return Math.min(372, parseFloat(this.style.maxWidth)); }
   get offsetHeight() { return Math.min(200, parseFloat(this.style.maxHeight)); }
   contains(child) { return child === this || this.children.some(c => c.contains(child)); }
+  closest(selector) { return selector === "." + this.className ? this : this.parentElement?.closest(selector); }
   set innerHTML(_) { assert.fail("plugin data must never be parsed as HTML"); }
   setAttribute(key, value) { this[key] = value; }
   appendChild(child) { this.insertBefore(child, null); }
@@ -32,7 +34,7 @@ class Element extends EventTarget {
     return this.className === "ma-button" ? { left: 60, right: 84, top: 250, bottom: 275 }
       : { left: 0, right: 390, top: 0, bottom: 700 };
   }
-  focus() {}
+  focus() { document.activeElement = this; }
 }
 
 const viewer = new Element(), box = new Element();
@@ -82,11 +84,10 @@ const context = {
     return timer;
   },
   clearTimeout: timer => timers.delete(timer),
-  view: "collie", viewScroller: () => viewer, $: () => box, curLang: () => lang,
+  view: "collie", viewScroller: () => viewer, $: sel => sel === "#super-thread" ? box : null, curLang: () => lang,
   fetchAutoPlugins: () => { pluginFetches++; },
-  tx: key => key, pluginIconSVG: (_, icon) => icon,
-  parseSuperNode: icon => { assert.match(icon, /^(chat|plug)$/); return new Element(); },
-  parseSafePluginProxyUrl: s => /^\/plugins\/[a-z]+\/$/.test(s) ? s : "",
+  tx: key => key, guardPopoverClosePin() {},
+  parseSuperNode: svg => Object.assign(new Element(), { svg }),
   IntersectionObserver: class {
     constructor(cb) { intersect = cb; }
     observe(b) { observed.push({ target: b, isIntersecting: true }); }
@@ -100,7 +101,8 @@ const context = {
     return Response.json(reply);
   },
 };
-const src = fs.readFileSync(path.join(__dirname, "../js/05d-message-actions.js"), "utf8");
+const src = ["05d-message-actions.js", "07b-integrations.js", "07c-local-plugins.js"]
+  .map(file => fs.readFileSync(path.join(__dirname, "../js", file), "utf8")).join("\n");
 const actions = vm.runInNewContext(src + "\nmessageActions", context);
 const inspect = { id: "inspect", title: "Inspect", title_zh: "Localized", icon: "chat", scope: "topic",
   summary: true, path: "/checks" };
@@ -108,9 +110,14 @@ const plugin = { id: "demo", web_proxy_url: "/plugins/demo/", enabled: true, sta
 const other = { ...plugin, id: "other", web_proxy_url: "/plugins/other/", message_actions: [
   { id: "inspect", title: "Message", scope: "message", path: "/read" },
 ] };
-const click = b => b.onclick({ stopPropagation() {} });
+const click = b => {
+  document.dispatchEvent(Object.defineProperty(new Event("pointerdown"), "target", { value: b }));
+  b.onclick({ stopPropagation() {} });
+};
 const esc = () => window.dispatchEvent(Object.assign(new Event("keydown"), { key: "Escape" }));
 const scroll = target => window.dispatchEvent(Object.defineProperty(new Event("scroll"), "target", { value: target }));
+const enter = (el, pointerType = "mouse") => el.dispatchEvent(Object.assign(new Event("pointerenter"), { pointerType }));
+const leave = (el, pointerType = "mouse") => el.dispatchEvent(Object.assign(new Event("pointerleave"), { pointerType }));
 
 async function testPosition(button) {
   const panel = body.lastElementChild;
@@ -202,7 +209,7 @@ async function test() {
   assert.equal(requests.at(-1).url, "/plugins/demo/checks?view=detail&lang=en&topic_id=e1");
   assert.deepEqual({ ...requests.at(-1).init.headers }, { "X-Collie-Message-Action": "inspect" });
   click(topic);
-  assert.equal(requests.length, 2);
+  assert.equal(requests.length, 2, "switching buttons for the same topic shares the in-flight request");
   reply = { title: "<img>", metrics: [{ label: "Size", value: "12K", exact: "12,000" }],
     groups: [{ title: "<script>", collapsed: true, rows: [{ label: "Checks", value: "12" }] }] };
   resume();
@@ -252,6 +259,122 @@ async function test() {
 
   assert.equal(pluginFetches, 1, "teardown does not fetch plugins");
   await testBadges();
+  await testHover();
+}
+
+async function testHover() {
+  requests.length = pluginFetches = 0;
+  lang = "en";
+  const icons = ["gauge", "chart", "activity", "unknown"];
+  const message_actions = icons.map(icon => ({ id: icon, title: icon, icon, scope: "message", path: "/" + icon }));
+  actions.configure({ plugins: [{ ...plugin, message_actions }] });
+  const [gauge, chart, activity, fallback] = first.querySelectorAll();
+  for (const [button, path] of [[gauge, "m12 14 4-4"], [chart, "M3 3v18h18"], [activity, "M22 12h-4"], [fallback, "M12 22v-5"]]) {
+    const svg = button.children[0].svg;
+    assert.match(svg, /<svg viewBox="0 0 24 24" aria-hidden="true">/);
+    assert.ok(svg.includes(path), button.title);
+  }
+  reply = { metrics: [{ label: "Rate", value: "12K", exact: "12,000" }],
+    groups: [{ title: "Overview", collapsed: true }] };
+  gauge.focus();
+  enter(gauge, "touch");
+  enter(gauge, "pen");
+  await advance(300);
+  assert.equal(requests.length, 0, "focus, touch and pen do not preview");
+  const input = new Element();
+  input.focus();
+  enter(chart);
+  await advance(120);
+  leave(chart);
+  enter(gauge);
+  await advance(179);
+  assert.equal(body.childElementCount, 0);
+  assert.equal(requests.length, 0);
+  await advance(1);
+  const preview = body.lastElementChild;
+  assert.equal(gauge["aria-expanded"], "true");
+  assert.equal(requests.length, 1);
+  assert.equal(document.activeElement, input);
+  leave(gauge);
+  await advance(219);
+  enter(preview);
+  preview.dispatchEvent(new Event("toggle"));
+  await advance(400);
+  assert.equal(body.lastElementChild, preview);
+  assert.equal(preview.lastElementChild.children[0].children[0].lastElementChild.title, "12,000");
+  leave(preview);
+  await advance(219);
+  assert.equal(body.lastElementChild, preview);
+  await advance(1);
+  assert.equal(body.childElementCount, 0);
+  assert.equal(gauge["aria-expanded"], "false");
+  assert.equal(document.activeElement, input);
+
+  enter(gauge);
+  await advance(180);
+  esc();
+  assert.equal(document.activeElement, input, "Escape on a preview leaves the composer focused");
+  enter(gauge);
+  await advance(180);
+  const pinned = body.lastElementChild;
+  click(gauge);
+  assert.equal(document.activeElement, pinned.children[0].lastElementChild);
+  leave(gauge);
+  enter(chart);
+  await advance(400);
+  assert.equal(body.lastElementChild, pinned, "pinning keeps the same panel and ignores other hovers");
+  assert.equal(requests.length, 1, "preview and pin reuse the cached detail");
+  click(gauge);
+  assert.equal(document.activeElement, gauge);
+  assert.equal(body.childElementCount, 0);
+  enter(chart, "touch");
+  click(chart);
+  leave(chart, "touch");
+  await tick();
+  await advance(400);
+  assert.equal(chart["aria-expanded"], "true");
+  document.dispatchEvent(new Event("pointerdown"));
+  assert.equal(body.childElementCount, 0);
+
+  await advance(3000);
+  reply = "pending";
+  enter(gauge);
+  await advance(180);
+  const old = body.lastElementChild, signal = requests.at(-1).init.signal;
+  leave(gauge);
+  await advance(100);
+  enter(chart);
+  await advance(120);
+  leave(chart);
+  enter(activity);
+  await advance(179);
+  assert.equal(body.lastElementChild, old, "keep the old preview while crossing buttons");
+  reply = { title: "Activity" };
+  await advance(1);
+  assert.equal(requests.length, 4, "only the last hovered button fetches after the delay");
+  assert.equal(signal.aborted, true);
+  assert.equal(gauge["aria-expanded"], "false");
+  assert.equal(activity["aria-expanded"], "true");
+  assert.equal(getEventListeners(old, "pointerleave").length, 0);
+  reply = { title: "Stale" };
+  resume();
+  await tick();
+  assert.equal(body.childElementCount, 1);
+  assert.equal(body.lastElementChild.children[0].children[0].textContent, "Activity");
+  leave(activity);
+  enter(gauge);
+  context.view = "auto";
+  actions.syncView();
+  context.view = "collie";
+  await advance(400);
+  assert.equal(body.childElementCount, 0);
+  assert.equal(requests.length, 4);
+  assert.equal(pluginFetches, 0);
+  enter(gauge);
+  actions.configure(null);
+  assert.equal(timers.size, 0);
+  for (const event of ["keydown", "resize", "scroll"]) assert.equal(getEventListeners(window, event).length, 0);
+  assert.equal(getEventListeners(document, "pointerdown").length, 0);
 }
 
 async function testBadges() {
