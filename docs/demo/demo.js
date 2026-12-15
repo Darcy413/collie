@@ -1835,9 +1835,23 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     }
     if (p === "/api/super/search") {
       const rawQ = (q.get("q") || "").trim();
+      const roleFilter = (q.get("role") || "").trim().toLowerCase();
       const lim = Math.min(50, Math.max(1, parseInt(q.get("limit") || "30", 10) || 30));
-      if (!rawQ) return json({ query: "", results: [], total: 0, has_more: false });
-      const terms = [...new Set(rawQ.toLowerCase().split(/\s+/).filter(Boolean))];
+      const decodeCursor = (raw) => {
+        const s = String(raw || "").trim();
+        if (!s) return 0;
+        try {
+          const dec = atob(s.replace(/-/g, "+").replace(/_/g, "/"));
+          if (dec.startsWith("o:")) {
+            const n = parseInt(dec.slice(2), 10);
+            if (n > 0) return n;
+          }
+        } catch (_e) {}
+        const n = parseInt(s, 10);
+        return n > 0 ? n : 0;
+      };
+      const encodeCursor = (off) => (off > 0 ? btoa("o:" + off).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "") : "");
+      const off = decodeCursor(q.get("cursor") || q.get("offset") || "");
       const all = [...earlierEntries, ...entries].filter((e) => e.role === "user" || e.role === "collie");
       const cleanOne = (e, withLinks) => {
         let t = String(e.text || "").replace(/```[^\n`]*\n?([\s\S]*?)(?:```|$)/g, " $1 ");
@@ -1845,6 +1859,36 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
         else t = t.replace(/\[([^\]\n]+)\]\(([^)\n]+)\)/g, "$1 ($2)") + (e.options?.length ? " " + e.options.join(" / ") : "");
         return t.split("\n").map((l) => l.replace(/^\s*(?:[#>*•]+|-\s)\s*/, "").replace(/\*\*|__|`/g, "").trim()).filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
       };
+      if (!rawQ) {
+        if (roleFilter === "user") {
+          const mine = all.filter((e) => e.role === "user").sort((a, b) => idN(b.id) - idN(a.id));
+          const page = mine.slice(off, off + lim).map((e) => {
+            const topicStr = String(e.topic || "").trim();
+            const rawSnip = cleanOne(e, false) || String(e.text || "").trim();
+            const sn = rawSnip.length > 140 ? rawSnip.slice(0, 140).trimEnd() + "…" : rawSnip;
+            return {
+              id: e.id,
+              role: "user",
+              at: e.at,
+              snippet: sn,
+              kind: "entry",
+              ...(topicStr ? { topic: topicStr, title: topicStr } : {}),
+              ...(e.in_place && e.re?.entry ? { in_place: true, target_id: e.re.entry } : {}),
+            };
+          });
+          const hasMore = off + page.length < mine.length;
+          return json({
+            query: "",
+            scope: "chat",
+            results: page,
+            total: mine.length,
+            has_more: hasMore,
+            ...(hasMore ? { next_cursor: encodeCursor(off + page.length) } : {}),
+          });
+        }
+        return json({ query: "", results: [], total: 0, has_more: false });
+      }
+      const terms = [...new Set(rawQ.toLowerCase().split(/\s+/).filter(Boolean))];
       const snipOf = (text) => {
         const low = text.toLowerCase();
         for (const tm of terms) if (!low.includes(tm)) return null;
@@ -1917,12 +1961,30 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       }
       const hits = [];
       for (const e of all) {
+        if (roleFilter === "user" && e.role !== "user") continue;
         const topicStr = String(e.topic || "").trim();
         const sn = snipOf(cleanOne(e, false)) ?? snipOf(cleanOne(e, true)) ?? (topicStr && snipOf(topicStr) !== null ? (cleanOne(e, false) || topicStr) : null);
-        if (sn !== null) hits.push({ id: e.id, role: e.role, at: e.at, snippet: sn, ...(topicStr ? { topic: topicStr } : {}) });
+        if (sn !== null) {
+          hits.push({
+            id: e.id,
+            role: e.role,
+            at: e.at,
+            snippet: sn,
+            ...(topicStr ? { topic: topicStr } : {}),
+            ...(e.in_place && e.re?.entry ? { in_place: true, target_id: e.re.entry } : {}),
+          });
+        }
       }
-      hits.sort((a, b) => new Date(b.at) - new Date(a.at));
-      return json({ query: rawQ, results: hits.slice(0, lim), total: hits.length, has_more: hits.length > lim });
+      hits.sort((a, b) => idN(b.id) - idN(a.id) || new Date(b.at) - new Date(a.at));
+      const page = hits.slice(off, off + lim);
+      const hasMore = off + page.length < hits.length;
+      return json({
+        query: rawQ,
+        results: page,
+        total: hits.length,
+        has_more: hasMore,
+        ...(hasMore ? { next_cursor: encodeCursor(off + page.length) } : {}),
+      });
     }
     if (p === "/api/super/lark") return json({ ready: true, who: "Alex" });
     if (p === "/api/super/integrations") {

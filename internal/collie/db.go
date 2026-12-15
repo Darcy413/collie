@@ -37,6 +37,7 @@ CREATE TABLE IF NOT EXISTS entries  (id TEXT PRIMARY KEY, n INTEGER NOT NULL, at
 CREATE INDEX IF NOT EXISTS entries_thread ON entries(thread, n);
 CREATE INDEX IF NOT EXISTS entries_at ON entries(at);
 CREATE INDEX IF NOT EXISTS entries_n ON entries(n);
+CREATE INDEX IF NOT EXISTS entries_user_thread_n ON entries(thread, n DESC) WHERE json_valid(data) AND json_extract(data, '$.role') = 'user';
 CREATE TABLE IF NOT EXISTS timers   (id TEXT PRIMARY KEY, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS integrations (
     kind       TEXT PRIMARY KEY,
@@ -348,6 +349,7 @@ func migrateDB(db *sql.DB) error {
 		`CREATE INDEX IF NOT EXISTS triggers_n ON triggers(n)`,
 		`CREATE INDEX IF NOT EXISTS triggers_entry ON triggers(json_extract(data, '$.entry')) WHERE json_valid(data) AND json_extract(data, '$.entry') IS NOT NULL AND json_extract(data, '$.entry') != ''`,
 		`CREATE INDEX IF NOT EXISTS entries_n ON entries(n)`,
+		`CREATE INDEX IF NOT EXISTS entries_user_thread_n ON entries(thread, n DESC) WHERE json_valid(data) AND json_extract(data, '$.role') = 'user'`,
 	} {
 		if _, err := db.Exec(idxSQL); err != nil {
 			return err
@@ -2027,6 +2029,55 @@ func threadEntriesQuery(thread string) (string, []any) {
 			`ORDER BY n DESC`, []any{mainThread}
 	}
 	return `SELECT ` + entryHistoryCols + ` FROM entries WHERE thread = ? ORDER BY n DESC`, []any{thread}
+}
+
+func entryUserTimelineQuery(thread string, limit, offset int) (string, []any) {
+	if thread == mainThread {
+		return `SELECT ` + entryHistoryCols + ` FROM entries WHERE thread = ? AND json_valid(data) AND json_extract(data, '$.role') = 'user' ` +
+			`UNION ALL ` +
+			`SELECT ` + entryHistoryCols + ` FROM entries WHERE thread = '' AND json_valid(data) AND json_extract(data, '$.role') = 'user' ` +
+			`ORDER BY n DESC LIMIT ? OFFSET ?`, []any{mainThread, limit, offset}
+	}
+	return `SELECT ` + entryHistoryCols + ` FROM entries WHERE thread = ? AND json_valid(data) AND json_extract(data, '$.role') = 'user' ORDER BY n DESC LIMIT ? OFFSET ?`,
+		[]any{thread, limit, offset}
+}
+
+func entryUserTimelineCount(db *sql.DB, thread string) int {
+	if db == nil {
+		return 0
+	}
+	var n int
+	var err error
+	if thread == mainThread {
+		err = db.QueryRow(
+			`SELECT (SELECT COUNT(*) FROM entries WHERE thread = ? AND json_valid(data) AND json_extract(data, '$.role') = 'user') + `+
+				`(SELECT COUNT(*) FROM entries WHERE thread = '' AND json_valid(data) AND json_extract(data, '$.role') = 'user')`,
+			mainThread,
+		).Scan(&n)
+	} else {
+		err = db.QueryRow(
+			`SELECT COUNT(*) FROM entries WHERE thread = ? AND json_valid(data) AND json_extract(data, '$.role') = 'user'`,
+			thread,
+		).Scan(&n)
+	}
+	if err != nil {
+		log.Printf("search: user timeline count: %v", err)
+		return 0
+	}
+	return n
+}
+
+func entryUserTimelinePage(db *sql.DB, thread string, limit, offset int) []*Entry {
+	if db == nil || limit <= 0 {
+		return nil
+	}
+	var out []*Entry
+	q, args := entryUserTimelineQuery(thread, limit, offset)
+	if err := loadEntryRowsWithN(db, q, func(e *Entry) { out = append(out, e) }, args...); err != nil {
+		log.Printf("search: user timeline page: %v", err)
+		return nil
+	}
+	return out
 }
 
 // entryHistory reads a thread's chat from before entry number `before`,

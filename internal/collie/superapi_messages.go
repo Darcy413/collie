@@ -479,17 +479,23 @@ func (s *Server) superEarlier(w http.ResponseWriter, r *http.Request) {
 
 // superSearch searches the unified FTS5 index. scope defaults to chat for
 // backward compatibility; worker/topic/memory/file/all widen the dimension.
+// Optional role=user filters conversation search to user-authored messages and,
+// when q is empty, returns a newest-first paginated timeline of user messages.
 func (s *Server) superSearch(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	q := query.Get("q")
 	thread := query.Get("thread")
 	scope := query.Get("scope")
+	role := query.Get("role")
 	cursor := query.Get("cursor")
+	if strings.TrimSpace(cursor) == "" {
+		cursor = query.Get("offset")
+	}
 	limit := defaultSearchLimit
 	if raw := strings.TrimSpace(query.Get("limit")); raw != "" {
 		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
 			limit = n
 		}
 	}
-	writeJSON(w, 200, s.sup.SearchScoped(thread, q, limit, scope, cursor))
+	writeJSON(w, 200, s.sup.SearchScopedRole(thread, q, limit, scope, role, cursor))
 }

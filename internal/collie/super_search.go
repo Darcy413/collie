@@ -35,6 +35,13 @@ func normalizeSearchScope(raw string) string {
 	return searchScopeChat
 }
 
+func normalizeSearchRole(raw string) string {
+	if strings.EqualFold(strings.TrimSpace(raw), "user") {
+		return "user"
+	}
+	return ""
+}
+
 func encodeSearchCursor(offset int) string {
 	if offset <= 0 {
 		return ""
@@ -110,7 +117,19 @@ func (sp *Super) SearchScoped(thread, query string, limit int, scope, cursor str
 }
 
 func (sp *Super) searchScopedLimit(thread, query string, limit int, scope, cursor string, capLimit int) SearchResult {
+	return sp.searchScopedRoleLimit(thread, query, limit, scope, "", cursor, capLimit)
+}
+
+// SearchScopedRole extends SearchScoped with an optional role filter (e.g.
+// role=user). When query is empty and role=user, it returns a newest-first
+// (n DESC) paginated directory of the user's own messages in the thread.
+func (sp *Super) SearchScopedRole(thread, query string, limit int, scope, role, cursor string) SearchResult {
+	return sp.searchScopedRoleLimit(thread, query, limit, scope, role, cursor, maxSearchLimit)
+}
+
+func (sp *Super) searchScopedRoleLimit(thread, query string, limit int, scope, role, cursor string, capLimit int) SearchResult {
 	scope = normalizeSearchScope(scope)
+	role = normalizeSearchRole(role)
 	if thread = strings.TrimSpace(thread); thread == "" {
 		thread = mainThread
 	}
@@ -124,7 +143,13 @@ func (sp *Super) searchScopedLimit(thread, query string, limit int, scope, curso
 	}
 	q := strings.TrimSpace(query)
 	out := SearchResult{Query: q, Results: []SearchHit{}, Scope: scope}
-	if q == "" || sp == nil || sp.db == nil {
+	if sp == nil || sp.db == nil {
+		return out
+	}
+	if q == "" {
+		if role == "user" && (scope == searchScopeChat || scope == searchScopeAll) {
+			return sp.searchUserTimeline(thread, limit, cursor)
+		}
 		return out
 	}
 	match, groups := buildFTSQuery(q)
@@ -134,7 +159,7 @@ func (sp *Super) searchScopedLimit(thread, query string, limit int, scope, curso
 	terms := searchQueryTerms(q)
 	sp.waitForSearchBackfill()
 
-	if scope == searchScopeAll || scope == searchScopeMemory {
+	if role == "" && (scope == searchScopeAll || scope == searchScopeMemory) {
 		sp.syncMemorySearchDocs()
 	}
 	sp.syncPendingSearchDocs()
@@ -146,8 +171,19 @@ func (sp *Super) searchScopedLimit(thread, query string, limit int, scope, curso
 		where = append(where, "d.kind = 'entry'")
 		where = append(where, "d.chat_thread = ?")
 		filterArgs = append(filterArgs, thread)
+		if role != "" {
+			where = append(where, "json_extract(d.route_json, '$.role') = ?")
+			filterArgs = append(filterArgs, role)
+		}
 	case searchScopeAll:
-		where = append(where, "(d.kind != 'entry' OR d.chat_thread != '')")
+		if role != "" {
+			where = append(where, "d.kind = 'entry'")
+			where = append(where, "d.chat_thread != ''")
+			where = append(where, "json_extract(d.route_json, '$.role') = ?")
+			filterArgs = append(filterArgs, role)
+		} else {
+			where = append(where, "(d.kind != 'entry' OR d.chat_thread != '')")
+		}
 	case searchScopeWorker:
 		where = append(where, "d.kind = 'worker'")
 	case searchScopeTopic:
@@ -276,7 +312,7 @@ func (sp *Super) searchScopedLimit(thread, query string, limit int, scope, curso
 		if len(rows) == 0 {
 			break
 		}
-		batch, srcRows := sp.hydrateSearchRows(rows, scope, thread, terms, memByID)
+		batch, srcRows := sp.hydrateSearchRows(rows, scope, thread, role, terms, memByID)
 		if len(hits)+len(batch) > limit {
 			need := limit - len(hits)
 			if need > len(batch) {
@@ -305,6 +341,75 @@ func (sp *Super) searchScopedLimit(thread, query string, limit int, scope, curso
 	if scope == searchScopeWorker || scope == searchScopeAll {
 		sp.addWorkerSearchRouteDetails(hits)
 	}
+	out.Results = hits
+	out.Total = total
+	out.HasMore = hasMore
+	if hasMore {
+		out.NextCursor = encodeSearchCursor(offset + consumed)
+	}
+	return out
+}
+
+// searchUserTimeline returns a newest-first (n DESC) paginated list of the
+// user's own messages in `thread`, flushing dirty in-memory entries first so
+// brand-new messages appear immediately alongside full SQLite history.
+func (sp *Super) searchUserTimeline(thread string, limit int, cursor string) SearchResult {
+	out := SearchResult{Query: "", Results: []SearchHit{}, Scope: searchScopeChat}
+	if sp == nil || sp.db == nil {
+		return out
+	}
+	sp.flush()
+	count := entryUserTimelineCount(sp.db, thread)
+	if count == 0 {
+		return out
+	}
+	offset := decodeSearchCursor(cursor)
+	if offset >= count {
+		out.Total = count
+		return out
+	}
+	memByID := sp.searchMemEntries()
+	hits := make([]SearchHit, 0, limit)
+	consumed := 0
+	cur := offset
+	for round := 0; round < 8; round++ {
+		page := entryUserTimelinePage(sp.db, thread, limit, cur)
+		if len(page) == 0 {
+			break
+		}
+		for i, e := range page {
+			if e == nil || e.Role != "user" {
+				continue
+			}
+			routeBytes, _ := json.Marshal(map[string]any{
+				"scope":  "chat",
+				"thread": e.Thread,
+				"role":   e.Role,
+				"n":      idNum(e.ID),
+			})
+			hit, ok := sp.hydrateEntrySearchHit(e, searchScopeChat, thread, nil, string(routeBytes), 0, memByID)
+			if !ok {
+				continue
+			}
+			hits = append(hits, hit)
+			if len(hits) >= limit {
+				consumed += i + 1
+				cur += i + 1
+				goto done
+			}
+		}
+		consumed += len(page)
+		cur += len(page)
+		if len(page) < limit {
+			break
+		}
+	}
+done:
+	total := count
+	if offset == 0 && consumed >= count {
+		total = len(hits)
+	}
+	hasMore := offset+consumed < count
 	out.Results = hits
 	out.Total = total
 	out.HasMore = hasMore
@@ -436,17 +541,19 @@ func (sp *Super) searchResolveTarget(e *Entry, thread string, mem map[string]*En
 
 func entrySearchSnippet(e *Entry, terms [][]rune) string {
 	clean := cleanSearchText(e, false)
-	if snip, ok := matchTermsSnippet(clean, terms); ok {
-		return snip
-	}
-	full := cleanSearchText(e, true)
-	if full != clean {
-		if snip, ok := matchTermsSnippet(full, terms); ok {
+	if len(terms) > 0 {
+		if snip, ok := matchTermsSnippet(clean, terms); ok {
 			return snip
 		}
-	}
-	if snip, ok := matchTermsSnippet(oneLine(e.Text), terms); ok {
-		return snip
+		full := cleanSearchText(e, true)
+		if full != clean {
+			if snip, ok := matchTermsSnippet(full, terms); ok {
+				return snip
+			}
+		}
+		if snip, ok := matchTermsSnippet(oneLine(e.Text), terms); ok {
+			return snip
+		}
 	}
 	return clip(oneLine(clean), searchSnippetRunes)
 }
@@ -537,10 +644,54 @@ func bodySearchSnippet(body string, terms [][]rune) string {
 	return clip(clean, searchSnippetRunes)
 }
 
+func (sp *Super) hydrateEntrySearchHit(e *Entry, scope, thread string, terms [][]rune, routeJSON string, score float64, mem map[string]*Entry) (SearchHit, bool) {
+	if e == nil || e.ID == "" {
+		return SearchHit{}, false
+	}
+	resolveThread := thread
+	if scope == searchScopeAll {
+		resolveThread = e.Thread
+		if resolveThread == "" {
+			resolveThread = mainThread
+		}
+	}
+	target, ok := sp.searchResolveTarget(e, resolveThread, mem)
+	if !ok {
+		return SearchHit{}, false
+	}
+	topic := strings.TrimSpace(e.Topic)
+	if topic == "" && target != nil && target.ID != e.ID {
+		topic = strings.TrimSpace(target.Topic)
+	}
+	sm := cleanSourceMeta(SourceMeta{Label: e.SourceLabel, URL: e.SourceURL, Handoff: e.SourceHandoff})
+	hit := SearchHit{
+		ID:            e.ID,
+		Role:          e.Role,
+		At:            e.At,
+		Snippet:       entrySearchSnippet(e, terms),
+		Topic:         topic,
+		SourceLabel:   sm.Label,
+		SourceURL:     sm.URL,
+		SourceHandoff: sm.Handoff,
+		Kind:          searchKindEntry,
+		Title:         topic,
+		Thread:        e.Thread,
+		Score:         score,
+	}
+	if e.InPlace && target != nil && target.ID != e.ID {
+		hit.InPlace = true
+		hit.TargetID = target.ID
+	}
+	if routeJSON != "" && json.Valid([]byte(routeJSON)) {
+		hit.Route = json.RawMessage(routeJSON)
+	}
+	return hit, true
+}
+
 // hydrateSearchRows converts raw FTS rows into hits and reports, for each hit,
 // the index of the row it came from. Callers use that to advance NextCursor by
 // exactly the rows they consumed.
-func (sp *Super) hydrateSearchRows(rows []searchRawRow, scope, thread string, terms [][]rune, mem map[string]*Entry) ([]SearchHit, []int) {
+func (sp *Super) hydrateSearchRows(rows []searchRawRow, scope, thread, role string, terms [][]rune, mem map[string]*Entry) ([]SearchHit, []int) {
 	out := make([]SearchHit, 0, len(rows))
 	srcRows := make([]int, 0, len(rows))
 	// Quote-only hits (matched only through re.text) are dropped when the
@@ -559,43 +710,15 @@ func (sp *Super) hydrateSearchRows(rows []searchRawRow, scope, thread string, te
 			if e == nil {
 				continue
 			}
-			resolveThread := thread
-			if scope == searchScopeAll {
-				resolveThread = e.Thread
-				if resolveThread == "" {
-					resolveThread = mainThread
-				}
-			}
-			target, ok := sp.searchResolveTarget(e, resolveThread, mem)
-			if !ok {
+			if role != "" && e.Role != role {
 				continue
 			}
-			hitThread := e.Thread
-			topic := strings.TrimSpace(e.Topic)
-			if topic == "" && target != nil && target.ID != e.ID {
-				topic = strings.TrimSpace(target.Topic)
+			if role == "user" && len(terms) > 0 && e.Re != nil && strings.TrimSpace(e.Re.Text) != "" && !entrySelfMatches(e, terms) {
+				continue
 			}
-			sm := cleanSourceMeta(SourceMeta{Label: e.SourceLabel, URL: e.SourceURL, Handoff: e.SourceHandoff})
-			hit := SearchHit{
-				ID:            e.ID,
-				Role:          e.Role,
-				At:            e.At,
-				Snippet:       entrySearchSnippet(e, terms),
-				Topic:         topic,
-				SourceLabel:   sm.Label,
-				SourceURL:     sm.URL,
-				SourceHandoff: sm.Handoff,
-				Kind:          searchKindEntry,
-				Title:         strings.TrimSpace(e.Topic),
-				Thread:        hitThread,
-				Score:         r.rank + r.boost,
-			}
-			if e.InPlace && target != nil && target.ID != e.ID {
-				hit.InPlace = true
-				hit.TargetID = target.ID
-			}
-			if r.routeJSON != "" && json.Valid([]byte(r.routeJSON)) {
-				hit.Route = json.RawMessage(r.routeJSON)
+			hit, ok := sp.hydrateEntrySearchHit(e, scope, thread, terms, r.routeJSON, r.rank+r.boost, mem)
+			if !ok {
+				continue
 			}
 			if e.Re != nil && e.Re.Entry != "" && !entrySelfMatches(e, terms) {
 				quoteOnly[len(out)] = e.Re.Entry
