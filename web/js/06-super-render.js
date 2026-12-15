@@ -236,6 +236,7 @@
         const migrated = knownThreadInfo.allMsgToRoot.get(activeThreadAnchor);
         if (migrated && knownThreadInfo.allThreads.has(migrated)) {
           if (tdDraftRoot === activeThreadRoot) tdDraftRoot = migrated;
+          if (tdOpenFocus && tdOpenFocus.rootId === activeThreadRoot) tdOpenFocus.rootId = migrated;
           activeThreadRoot = migrated;
         }
       }
@@ -1389,7 +1390,11 @@
           if (hadLastAt) sepSinceTalk = true;
         }
         if (at) lastAt = at;
-        const eRoot = eKey ? (curThreadInfo.allMsgToRoot.get(eKey) || "") : "";
+        const curERoot = eKey ? (curThreadInfo.allMsgToRoot.get(eKey) || "") : "";
+        const knownERoot = eKey && knownThreadInfo !== curThreadInfo ? (knownThreadInfo.allMsgToRoot.get(eKey) || "") : "";
+        const eRoot = (knownERoot && (knownThreadInfo.allThreads.get(knownERoot)?.totalCount || 0) > (curThreadInfo.allThreads.get(curERoot)?.totalCount || 0))
+          ? knownERoot
+          : (curERoot || knownERoot);
         const eThreadRoot = eKey ? (curThreadInfo.msgToRoot.get(eKey) || "") : "";
         const qi = talk ? analyzeSuperQuote(e, ei, sepSinceTalk, st) : null;
         const hasDecisionCard = e.role === "collie" && ((Array.isArray(e.options) && e.options.length > 0) || !!e.check);

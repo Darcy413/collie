@@ -743,6 +743,50 @@
   }
   let tdHideTimer = 0, tdFocusTimer = 0, tdLoadingRoot = false, tdWorkersSig = "";
   let tdComposerCtrl = null, tdAutoStickUntil = 0, tdDraftRoot = null;
+  let tdColdSlice = null, tdProgScrollUntil = 0, tdLastProgTop = null, tdWasAtBottom = false;
+  const TD_OPEN_FOCUS_SETTLE_MS = 1200;
+  const TD_OPEN_FOCUS_POST_LOAD_MS = 600;
+
+  function markTdProgrammaticScroll(ms = 120, targetTop = null) {
+    markProgrammaticScroll(ms);
+    tdProgScrollUntil = Math.max(tdProgScrollUntil, performance.now() + ms);
+    tdLastProgTop = typeof targetTop === "number" ? targetTop : null;
+  }
+  function setTdScrollTop(top, ms = 120) {
+    if (!tdBodyEl) return;
+    markTdProgrammaticScroll(ms, top);
+    tdBodyEl.scrollTop = top;
+    tdLastProgTop = tdBodyEl.scrollTop;
+    syncTdBottomState();
+  }
+  function syncTdBottomState() {
+    if (!tdBodyEl || !(tdBodyEl.clientHeight > 0)) return;
+    tdWasAtBottom = (tdBodyEl.scrollHeight - tdBodyEl.scrollTop - tdBodyEl.clientHeight) <= 36;
+  }
+  function clearTdOpenFocus() {
+    tdOpenFocus = null;
+  }
+  function cancelTdColdSlice() {
+    clearTimeout(tdDrawer?._fullRenderTimer);
+    if (tdDrawer) {
+      tdDrawer._fullRenderTimer = 0;
+      tdDrawer._postBackfill = null;
+    }
+    tdColdSlice = null;
+  }
+  function activeTdOpenFocus(rootId = activeThreadRoot) {
+    if (!tdOpenFocus) return null;
+    if (tdOpenFocus.seq !== tdOpenSeq || !rootId || tdOpenFocus.rootId !== rootId) {
+      tdOpenFocus = null;
+      return null;
+    }
+    const coldActive = !!(tdColdSlice && tdColdSlice.seq === tdOpenFocus.seq);
+    if (tdOpenFocus.aligned && tdOpenFocus.pulsed && !coldActive && !tdOpenFocus.awaitingRootLoad && performance.now() >= tdOpenFocus.settleUntil) {
+      tdOpenFocus = null;
+      return null;
+    }
+    return tdOpenFocus;
+  }
 
   const escRegex = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   function threadWorkerRank(status, ended) {
@@ -908,10 +952,41 @@
       tdTargetReset.hidden = true;
     }
   }
+  function findThreadDrawerNode(msgId) {
+    if (!tdListEl || !msgId) return null;
+    const escId = CSS.escape(msgId);
+    const direct = tdListEl.querySelector?.(`.td-node[data-td-id="${escId}"]`)
+      || tdListEl.querySelector?.(`.td-node[data-entry-id="${escId}"]`);
+    if (direct) return direct;
+    if (promotedPendingKeys?.size) {
+      for (const [realId, localId] of promotedPendingKeys.entries()) {
+        if (localId !== msgId) continue;
+        const escReal = CSS.escape(realId);
+        const promoted = tdListEl.querySelector?.(`.td-node[data-td-id="${escReal}"]`)
+          || tdListEl.querySelector?.(`.td-node[data-entry-id="${escReal}"]`);
+        if (promoted) return promoted;
+      }
+    }
+    return null;
+  }
+  function computeDrawerFocusScrollTop(node) {
+    if (!tdBodyEl || !node) return null;
+    if (typeof tdBodyEl.getBoundingClientRect !== "function" || typeof node.getBoundingClientRect !== "function") return null;
+    const ch = tdBodyEl.clientHeight;
+    if (!(ch > 0)) return null;
+    const br = tdBodyEl.getBoundingClientRect();
+    const nr = node.getBoundingClientRect();
+    if (!br || !nr) return null;
+    const maxTop = Math.max(0, tdBodyEl.scrollHeight - ch);
+    return Math.max(0, Math.min(
+      maxTop,
+      tdBodyEl.scrollTop + (nr.top - br.top) - Math.max(16, (ch - nr.height) / 2),
+    ));
+  }
   function focusNodeInDrawer(msgId, opts = {}) {
-    if (!tdListEl || !msgId) return;
-    const node = tdListEl.querySelector?.(`.td-node[data-td-id="${CSS.escape(msgId)}"]`);
-    if (!node) return;
+    if (!tdListEl || !msgId) return false;
+    const node = findThreadDrawerNode(msgId);
+    if (!node) return false;
     const openSeq = tdOpenSeq;
     const openRoot = activeThreadRoot;
     const urgentTone = opts.urgentTone || "";
@@ -928,33 +1003,61 @@
         tdFocusTimer = 0;
         el.classList.remove("is-focused", "is-focus-attn", "is-focus-stuck");
       }, urgentTone ? 1400 : 1150);
+      const curFocus = activeTdOpenFocus(openRoot);
+      if (curFocus && curFocus.msgId === msgId) curFocus.pulsed = true;
     };
-    if (tdBodyEl && !opts.skipScroll && typeof tdBodyEl.getBoundingClientRect === "function" && typeof node.getBoundingClientRect === "function") {
-      const br = tdBodyEl.getBoundingClientRect();
-      const nr = node.getBoundingClientRect();
-      const maxTop = Math.max(0, tdBodyEl.scrollHeight - tdBodyEl.clientHeight);
-      const want = Math.max(0, Math.min(
-        maxTop,
-        tdBodyEl.scrollTop + (nr.top - br.top) - Math.max(16, (tdBodyEl.clientHeight - nr.height) / 2),
-      ));
+    const recordAligned = () => {
+      syncTdBottomState();
+      const curFocus = activeTdOpenFocus(openRoot);
+      if (curFocus && curFocus.msgId === msgId && tdBodyEl) {
+        curFocus.aligned = true;
+        curFocus.scrollHeight = tdBodyEl.scrollHeight;
+        curFocus.clientHeight = tdBodyEl.clientHeight;
+      }
+    };
+    if (!opts.skipScroll) {
+      if (!tdBodyEl || typeof tdBodyEl.getBoundingClientRect !== "function" || typeof node.getBoundingClientRect !== "function") {
+        if (!opts.scrollOnly) applyPulse(node);
+        return false;
+      }
+      const want = computeDrawerFocusScrollTop(node);
+      if (want === null) return false;
       if (opts.instant) {
-        markProgrammaticScroll(120);
-        tdBodyEl.scrollTop = want;
+        setTdScrollTop(want, 120);
+        recordAligned();
       } else {
         const seq = ++tdFocusSeq;
-        const p = smartScrollCollie(tdBodyEl, want, { markMs: 220 });
-        if (opts.scrollOnly) return;
+        const curFocus = activeTdOpenFocus(openRoot);
+        if (curFocus && curFocus.msgId === msgId) curFocus.scrolling = true;
+        markTdProgrammaticScroll(260, null);
+        const p = smartScrollCollie(tdBodyEl, want, {
+          markMs: 220,
+          isCanceled: () => seq !== tdFocusSeq || openSeq !== tdOpenSeq || activeThreadRoot !== openRoot,
+          remeasureTarget: () => {
+            const cur = findThreadDrawerNode(msgId);
+            return cur ? computeDrawerFocusScrollTop(cur) : null;
+          },
+        });
+        if (opts.scrollOnly) {
+          if (curFocus && curFocus.msgId === msgId) curFocus.scrolling = false;
+          recordAligned();
+          return true;
+        }
         if (p && typeof p.then === "function") {
           p.then((res) => {
+            if (curFocus && curFocus.msgId === msgId) curFocus.scrolling = false;
             if (seq !== tdFocusSeq || openSeq !== tdOpenSeq || activeThreadRoot !== openRoot || res === "canceled") return;
-            applyPulse(tdListEl.querySelector?.(`.td-node[data-td-id="${CSS.escape(msgId)}"]`) || node);
+            recordAligned();
+            applyPulse(findThreadDrawerNode(msgId) || node);
           });
-          return;
+          return true;
         }
+        if (curFocus && curFocus.msgId === msgId) curFocus.scrolling = false;
+        recordAligned();
       }
     }
-    if (opts.scrollOnly) return;
-    applyPulse(node);
+    if (!opts.scrollOnly) applyPulse(node);
+    return true;
   }
   function clearThreadDrawerDom() {
     clearTimeout(tdFocusTimer);
@@ -1021,10 +1124,24 @@
     const openSeq = tdOpenSeq;
     const reqAnchor = activeThreadAnchor || rootId;
     const silent = !!opts.silent;
+    const preserveFocusOnLoad = !!opts.preserveFocusOnLoad;
+    const openFocusOnStart = activeTdOpenFocus(rootId);
+    if (openFocusOnStart && openFocusOnStart.seq === openSeq) {
+      openFocusOnStart.awaitingRootLoad = true;
+    }
     if (!silent) {
       tdLoadingRoot = true;
       tdLoadingRootFor = rootId;
-      syncThreadDrawer();
+      if (opts.fromOpen) {
+        const cold = tdColdSlice && tdColdSlice.seq === openSeq ? tdColdSlice : null;
+        syncThreadDrawer({
+          deferFocus: true,
+          preserveAnchor: true,
+          ...(cold ? { sliceStart: cold.start, sliceEnd: cold.end } : {}),
+        });
+      } else {
+        syncThreadDrawer({ preserveAnchor: true });
+      }
     }
     try {
       await fetchThreadTopic("entry", reqAnchor, () => openSeq === tdOpenSeq && loadSeq === tdRootLoadSeq && activeThreadRoot === rootId);
@@ -1039,7 +1156,14 @@
           tdLoadingRoot = false;
           tdLoadingRootFor = "";
         }
-        if (openSeq === tdOpenSeq && activeThreadRoot === rootId) syncThreadDrawer();
+        if (openSeq === tdOpenSeq && activeThreadRoot === rootId) {
+          if (tdOpenFocus && tdOpenFocus.seq === openSeq) {
+            tdOpenFocus.awaitingRootLoad = false;
+            tdOpenFocus.settleUntil = Math.max(tdOpenFocus.settleUntil || 0, performance.now() + TD_OPEN_FOCUS_POST_LOAD_MS);
+          }
+          cancelTdColdSlice();
+          syncThreadDrawer({ fromRootLoad: true, preserveAnchor: manual || preserveFocusOnLoad });
+        }
       }
     }
   }
@@ -1339,6 +1463,7 @@
     const th = resolveThread(info, activeThreadRoot, activeThreadAnchor);
     if (th && th.rootId !== activeThreadRoot) {
       if (tdDraftRoot === activeThreadRoot) tdDraftRoot = th.rootId;
+      if (tdOpenFocus && tdOpenFocus.rootId === activeThreadRoot) tdOpenFocus.rootId = th.rootId;
       activeThreadRoot = th.rootId;
     }
     if (!th) {
@@ -1350,12 +1475,20 @@
     const sliceEnd = opts.sliceEnd != null
       ? Math.max(sliceStart, Math.min(th.list.length, Number(opts.sliceEnd)))
       : th.list.length;
+    if (sliceStart === 0 && sliceEnd === th.list.length && tdColdSlice && tdColdSlice.seq === tdOpenSeq) {
+      cancelTdColdSlice();
+    }
     const renderedCount = sliceEnd - sliceStart;
     const activeInlineDrawer = (() => {
       const f = getActiveInlineFocus();
       return f && f.inDrawer ? f : null;
     })();
-    const scrollBottom = !!opts.scrollBottom || tdForceScroll || (!activeInlineDrawer && prevCount > 0 && renderedCount > prevCount && !opts.preserveAnchor && (tdBodyEl ? (tdBodyEl.scrollHeight - tdBodyEl.scrollTop - tdBodyEl.clientHeight <= AT_BOTTOM_PX + 20) : true));
+    const openFocus = activeTdOpenFocus(th.rootId);
+    const holdOpenFocus = !!(openFocus && !opts.scrollBottom && !tdForceScroll && typeof opts.restoreScrollTop !== "number");
+    const scrollBottom = !!opts.scrollBottom || tdForceScroll || (
+      !holdOpenFocus && !activeInlineDrawer && prevCount > 0 && renderedCount > prevCount && !opts.preserveAnchor
+      && (tdBodyEl ? (tdBodyEl.scrollHeight - tdBodyEl.scrollTop - tdBodyEl.clientHeight <= AT_BOTTOM_PX + 20) : true)
+    );
     tdForceScroll = false;
 
     if (!opts.skipMeta) {
@@ -1429,7 +1562,9 @@
         return [k, m.id || "", m.role, m.text, m.source_label || "", m.source_url || "", m.source_handoff ? 1 : 0, m.no_copy_open ? 1 : 0, m.approval_action || "", coTarget ? `${coTarget.url}:${coTarget.handoff ? 1 : 0}:${coUsed ? 1 : 0}:${hasCoCheck ? 1 : 0}` : "", m.re?.entry || "", m.re?.excerpt ? `1:${m.re?.text || ""}` : (m.role === "user" && isStructuredExternalQuote(m.re) ? `ext:${m.re?.who || ""}:${m.re?.text || ""}` : ""), m.at || "", hasPendingOpts ? 1 : 0, picked ? `${picked.sending ? 1 : 0}:${picked.state || "picked"}:${picked.text}` : "", srvPick, m.id && m.id === openInlineDecisionId ? 1 : 0, filesSig, m.role === "collie" && m.id ? effectiveClaps(m.id, m) : 0, tdMsSig, tdWkSig, tdGrSig];
       }),
     ]);
+    let domChanged = false;
     if (sig !== tdLastSig || opts.force) {
+      domChanged = true;
       tdLastSig = sig;
       tdLastCount = renderedCount;
       const items = [];
@@ -1609,7 +1744,7 @@
             prepTop = inlineNode.getBoundingClientRect().top;
           }
         }
-        if (!prepAnchor && !scrollBottom && !opts.focusMsgId && typeof opts.restoreScrollTop !== "number"
+        if (!prepAnchor && !scrollBottom && !holdOpenFocus && !opts.focusMsgId && typeof opts.restoreScrollTop !== "number"
           && tdBodyEl && sameOrUpgradedRoot && prevCount > 0 && renderedCount > prevCount) {
           const curFirst = tdListEl.querySelector?.(".td-node[data-td-id]");
           const firstKey = curFirst?.dataset?.tdId || "";
@@ -1629,7 +1764,9 @@
         }
         if (prepAnchor && prepAnchor.isConnected && typeof prepAnchor.getBoundingClientRect === "function") {
           const delta = prepAnchor.getBoundingClientRect().top - prepTop;
-          if (Math.abs(delta) > 0.5) tdBodyEl.scrollTop += delta;
+          if (Math.abs(delta) > 0.5) {
+            setTdScrollTop(tdBodyEl.scrollTop + delta, 120);
+          }
         }
       } else {
         tdListEl.innerHTML = items.map((it) => it.render()).join("");
@@ -1653,13 +1790,13 @@
     }
 
     if (!opts.deferFocus) {
-      if (tdDrawer._scrollRAF && typeof cancelAnimationFrame === "function") {
-        cancelAnimationFrame(tdDrawer._scrollRAF);
-      }
-      tdDrawer._scrollRAF = 0;
       const runSeq = tdOpenSeq;
       const runRoot = th.rootId;
       const scheduleScroll = (fn) => {
+        if (tdDrawer._scrollRAF && typeof cancelAnimationFrame === "function") {
+          cancelAnimationFrame(tdDrawer._scrollRAF);
+        }
+        tdDrawer._scrollRAF = 0;
         const guarded = () => {
           tdDrawer._scrollRAF = 0;
           if (runSeq !== tdOpenSeq || activeThreadRoot !== runRoot || tdDrawer.hidden) return;
@@ -1673,10 +1810,40 @@
       };
       if (opts.focusMsgId) {
         scheduleScroll(() => focusNodeInDrawer(opts.focusMsgId, { instant: !!opts.instantFocus, urgentTone: opts.urgentTone || "" }));
+      } else if (holdOpenFocus && openFocus) {
+        const sizeShifted = !!(tdBodyEl && openFocus.aligned && (tdBodyEl.scrollHeight !== openFocus.scrollHeight || tdBodyEl.clientHeight !== openFocus.clientHeight));
+        const needRefocus = domChanged || !!opts.fromRootLoad || !!opts.instantRefocus || sizeShifted || (!openFocus.aligned && !openFocus.scrolling && !tdDrawer._scrollRAF);
+        if (needRefocus) {
+          const focusTargetId = openFocus.msgId;
+          const focusTone = openFocus.urgentTone || "";
+          const refocusNow = (forceScroll) => {
+            const curFocus = activeTdOpenFocus(runRoot);
+            if (!curFocus || curFocus.msgId !== focusTargetId) return;
+            const curShifted = !!(tdBodyEl && curFocus.aligned && (tdBodyEl.scrollHeight !== curFocus.scrollHeight || tdBodyEl.clientHeight !== curFocus.clientHeight));
+            const shouldScroll = forceScroll || !curFocus.aligned || curShifted;
+            const alreadyPulsed = !!curFocus.pulsed;
+            const scrollOnly = alreadyPulsed || isLayoutGliding();
+            if (!shouldScroll && scrollOnly) return;
+            if (shouldScroll) {
+              tdFocusSeq++;
+              curFocus.scrolling = false;
+            }
+            focusNodeInDrawer(focusTargetId, {
+              instant: true,
+              skipScroll: !shouldScroll,
+              scrollOnly,
+              urgentTone: focusTone,
+            });
+          };
+          if (opts.fromRootLoad || opts.instantRefocus || domChanged) {
+            refocusNow(true);
+          }
+          scheduleScroll(() => refocusNow(false));
+        }
       } else if (typeof opts.restoreScrollTop === "number" && tdBodyEl) {
-        scheduleScroll(() => { tdBodyEl.scrollTop = opts.restoreScrollTop; });
+        scheduleScroll(() => { setTdScrollTop(opts.restoreScrollTop, 120); });
       } else if (scrollBottom && tdBodyEl) {
-        scheduleScroll(() => { tdBodyEl.scrollTop = tdBodyEl.scrollHeight; });
+        scheduleScroll(() => { setTdScrollTop(tdBodyEl.scrollHeight, 120); });
       }
     }
     if (prevCount > 0 && th.latest?.id && !info.byId.has(th.latest.id)) {
@@ -1698,7 +1865,7 @@
     const focusRoot = info.allMsgToRoot.get(targetId);
     const focusThread = info.allThreads.get(focusRoot);
     const resolved = focusThread && !focusThread.localOnly ? focusThread : resolveThread(info, rootId, targetId);
-    const hasTarget = resolved?.list.some((m) => entryKey(m) === targetId);
+    const hasTarget = resolved?.list.some((m) => entryKey(m) === targetId || m.id === targetId);
     if (!opts._loaded && entryIdNum(targetId) > 0 && (!hasTarget ||
         (resolved.localOnly && sup.earlier && !sup.entries?.some((e) => e.id === targetId)))) {
       const canFallbackResolved = !!(resolved?.list.length && (hasTarget || !focusMsgId || focusMsgId === rootId));
@@ -1757,8 +1924,7 @@
       cancelAnimationFrame(tdDrawer._scrollRAF);
     }
     tdDrawer._scrollRAF = 0;
-    clearTimeout(tdDrawer._fullRenderTimer);
-    tdDrawer._fullRenderTimer = 0;
+    cancelTdColdSlice();
     if (tdDrawer._fullRenderRAF && typeof cancelAnimationFrame === "function") {
       cancelAnimationFrame(tdDrawer._fullRenderRAF);
     }
@@ -1778,12 +1944,27 @@
       tdLoadingRoot = false;
       tdLoadingRootFor = "";
     }
+    const hasRestore = typeof opts.restoreScrollTop === "number";
+    tdOpenFocus = (focusMsgId && !hasRestore)
+      ? {
+          seq: myOpenSeq,
+          rootId: realRoot,
+          msgId: focusMsgId,
+          urgentTone: opts.urgentTone || "",
+          aligned: false,
+          pulsed: false,
+          scrolling: false,
+          awaitingRootLoad: false,
+          scrollHeight: 0,
+          clientHeight: 0,
+          settleUntil: performance.now() + TD_OPEN_FOCUS_SETTLE_MS,
+        }
+      : null;
     applyThreadWidth(preSideW >= 0 ? preSideW : undefined);
     const nextW = _lastThreadW || _lastDrawerW || 432;
     const mobileSwap = !isDesktopDrawerViewport() && (!!opts.returnTo || !!opts.restoring || closingNotesOverlay || wasAnyDrawer);
     const reducedMotion = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
     const willDesktopGlide = desktopMode && !hadThread && !opts.immediate && !reducedMotion && typeof requestAnimationFrame === "function" && (!wasAnyDrawer || Math.abs(nextW - prevOpenW) > 1);
-    const hasRestore = typeof opts.restoreScrollTop === "number";
     const alreadyWarm = tdListEl?._tdRoot === realRoot && (tdListEl?.childElementCount || 0) >= resolved.list.length;
     let coldCap = 6;
     if (desktopMode && resolved.list.length > 4) {
@@ -1825,8 +2006,7 @@
       force: switched || !alreadyWarm,
     });
     if (switched && tdBodyEl && !hasRestore) {
-      markProgrammaticScroll(120);
-      tdBodyEl.scrollTop = 0;
+      setTdScrollTop(0, 120);
     }
     const wasClosingOverlay = !desktopMode && !hadThread && !!tdDrawer && !tdDrawer.hidden;
     resetDrawerMotion(tdDrawer, { keepWillChange: wasClosingOverlay });
@@ -1875,38 +2055,49 @@
     }
     if (tdWorkersEl && !tdWorkersEl.hidden) tdWorkersEl._syncScrollFade?.();
     const snapTopicScroll = switched || !hadThread || !desktopMode || willDesktopGlide || !!opts.immediate;
-    let desktopPostBackfill = null;
-    let pendingPostGlideFocus = (willDesktopGlide && focusMsgId) ? focusMsgId : "";
+    let pendingPostGlideFocus = (willDesktopGlide && focusMsgId && !hasRestore) ? focusMsgId : "";
     let focusAlreadyAligned = false;
     if (tdBodyEl) {
       if (hasRestore) {
-        markProgrammaticScroll(120);
-        tdBodyEl.scrollTop = opts.restoreScrollTop;
+        setTdScrollTop(opts.restoreScrollTop, 120);
       } else if (focusMsgId && snapTopicScroll) {
-        if (focusIdx >= 0 && focusIdx === initialSliceStart) {
-          markProgrammaticScroll(120);
-          tdBodyEl.scrollTop = 0;
+        if (focusIdx === 0 && !resolved.missingRoot && tdBodyEl.clientHeight > 0) {
+          setTdScrollTop(0, 120);
           focusAlreadyAligned = true;
+          if (tdOpenFocus && tdOpenFocus.seq === myOpenSeq) {
+            tdOpenFocus.aligned = true;
+            tdOpenFocus.scrollHeight = tdBodyEl.scrollHeight;
+            tdOpenFocus.clientHeight = tdBodyEl.clientHeight;
+          }
         } else {
-          focusNodeInDrawer(focusMsgId, { instant: true, scrollOnly: true });
-          focusAlreadyAligned = true;
+          focusAlreadyAligned = focusNodeInDrawer(focusMsgId, { instant: true, scrollOnly: true });
         }
       } else if (!focusMsgId) {
-        markProgrammaticScroll(120);
-        tdBodyEl.scrollTop = tdBodyEl.scrollHeight;
+        setTdScrollTop(tdBodyEl.scrollHeight, 120);
       }
     }
     let glided = false;
     const onOpenPostGlide = () => {
-      if (myOpenSeq === tdOpenSeq && activeThreadRoot === realRoot && !tdDrawer.hidden) {
+      if (myOpenSeq === tdOpenSeq && activeThreadRoot && !tdDrawer.hidden) {
         if (pendingPostGlideFocus) {
           const fid = pendingPostGlideFocus;
           pendingPostGlideFocus = "";
-          focusNodeInDrawer(fid, { instant: true, skipScroll: focusAlreadyAligned, urgentTone: opts.urgentTone || "" });
+          const curFocus = activeTdOpenFocus(activeThreadRoot);
+          if (curFocus && curFocus.msgId === fid) {
+            const sizeShifted = !!(tdBodyEl && curFocus.aligned && (tdBodyEl.scrollHeight !== curFocus.scrollHeight || tdBodyEl.clientHeight !== curFocus.clientHeight));
+            const needScroll = !focusAlreadyAligned || !curFocus.aligned || sizeShifted;
+            const ok = focusNodeInDrawer(fid, {
+              instant: true,
+              skipScroll: !needScroll,
+              scrollOnly: !!curFocus.pulsed,
+              urgentTone: curFocus.urgentTone || opts.urgentTone || "",
+            });
+            if (ok) focusAlreadyAligned = true;
+          }
         }
-        if (desktopPostBackfill) {
-          const fn = desktopPostBackfill;
-          desktopPostBackfill = null;
+        if (tdDrawer._postBackfill && tdColdSlice && tdColdSlice.seq === myOpenSeq) {
+          const fn = tdDrawer._postBackfill;
+          tdDrawer._postBackfill = null;
           fn();
         }
         if (thPopList) {
@@ -1969,19 +2160,31 @@
         force: false,
       });
       focusAlreadyAligned = false;
+      if (tdOpenFocus && tdOpenFocus.seq === myOpenSeq) {
+        tdOpenFocus.aligned = false;
+      }
     }
     if (!glided) {
       pendingPostGlideFocus = "";
       const runPostOpenFocus = () => {
         tdDrawer._scrollRAF = 0;
-        if (myOpenSeq !== tdOpenSeq || activeThreadRoot !== realRoot || tdDrawer.hidden) return;
-        if (focusMsgId) {
-          const skipScroll = focusAlreadyAligned && !(tdBodyEl && tdBodyEl.clientHeight <= 0);
-          focusNodeInDrawer(focusMsgId, { instant: snapTopicScroll, skipScroll, urgentTone: opts.urgentTone || "" });
+        if (myOpenSeq !== tdOpenSeq || !activeThreadRoot || tdDrawer.hidden) return;
+        if (focusMsgId && !hasRestore) {
+          const curFocus = activeTdOpenFocus(activeThreadRoot);
+          if (!curFocus || curFocus.msgId !== focusMsgId) return;
+          const sizeShifted = !!(tdBodyEl && curFocus.aligned && (tdBodyEl.scrollHeight !== curFocus.scrollHeight || tdBodyEl.clientHeight !== curFocus.clientHeight));
+          const needScroll = !snapTopicScroll || !focusAlreadyAligned || !curFocus.aligned || sizeShifted;
+          const ok = focusNodeInDrawer(focusMsgId, {
+            instant: snapTopicScroll,
+            skipScroll: !needScroll,
+            scrollOnly: !!curFocus.pulsed,
+            urgentTone: curFocus.urgentTone || opts.urgentTone || "",
+          });
+          if (ok) focusAlreadyAligned = true;
         } else if (hasRestore && tdBodyEl) {
-          tdBodyEl.scrollTop = opts.restoreScrollTop;
+          setTdScrollTop(opts.restoreScrollTop, 120);
         } else if (tdBodyEl) {
-          tdBodyEl.scrollTop = tdBodyEl.scrollHeight;
+          setTdScrollTop(tdBodyEl.scrollHeight, 120);
         }
       };
       if (typeof requestAnimationFrame === "function") {
@@ -1991,35 +2194,70 @@
       }
     }
     if (initialSliceStart > 0 || initialSliceEnd < resolved.list.length) {
-      let remStart = initialSliceStart;
-      let remEnd = initialSliceEnd;
+      tdColdSlice = { seq: myOpenSeq, start: initialSliceStart, end: initialSliceEnd, total: resolved.list.length };
       const mountNextChunk = () => {
         tdDrawer._fullRenderTimer = 0;
-        if (myOpenSeq !== tdOpenSeq || activeThreadRoot !== realRoot || tdDrawer.hidden) return;
+        if (!tdColdSlice || tdColdSlice.seq !== myOpenSeq || myOpenSeq !== tdOpenSeq || !activeThreadRoot || tdDrawer.hidden) return;
         if (isLayoutGliding()) {
           tdDrawer._fullRenderTimer = setTimeout(mountNextChunk, 48);
           return;
         }
-        const stepSz = 4;
-        if (remEnd < resolved.list.length) {
-          remEnd = Math.min(resolved.list.length, remEnd + stepSz);
-        } else if (remStart > 0) {
-          remStart = Math.max(0, remStart - stepSz);
+        const curEntries = allKnownEntries();
+        const curInfo = computeReplyThreads(curEntries);
+        const curTh = resolveThread(curInfo, activeThreadRoot, activeThreadAnchor);
+        if (!curTh) {
+          cancelTdColdSlice();
+          return;
         }
-        renderThreadDrawer({ sliceStart: remStart, sliceEnd: remEnd, preserveAnchor: true, skipMeta: true });
-        if (remStart > 0 || remEnd < resolved.list.length) {
+        if (curTh.list.length !== tdColdSlice.total) {
+          cancelTdColdSlice();
+          if (tdOpenFocus && tdOpenFocus.seq === myOpenSeq) {
+            tdOpenFocus.settleUntil = Math.max(tdOpenFocus.settleUntil || 0, performance.now() + TD_OPEN_FOCUS_POST_LOAD_MS);
+          }
+          renderThreadDrawer({ allEntries: curEntries, info: curInfo, preserveAnchor: true, skipMeta: true, instantRefocus: true });
+          return;
+        }
+        const stepSz = 4;
+        if (tdColdSlice.end < curTh.list.length) {
+          tdColdSlice.end = Math.min(curTh.list.length, tdColdSlice.end + stepSz);
+        } else if (tdColdSlice.start > 0) {
+          tdColdSlice.start = Math.max(0, tdColdSlice.start - stepSz);
+        }
+        const nextStart = tdColdSlice.start;
+        const nextEnd = tdColdSlice.end;
+        const finished = nextStart === 0 && nextEnd >= curTh.list.length;
+        if (finished) {
+          tdColdSlice = null;
+          if (tdOpenFocus && tdOpenFocus.seq === myOpenSeq) {
+            tdOpenFocus.settleUntil = Math.max(tdOpenFocus.settleUntil || 0, performance.now() + TD_OPEN_FOCUS_POST_LOAD_MS);
+          }
+        }
+        renderThreadDrawer({
+          allEntries: curEntries,
+          info: curInfo,
+          sliceStart: nextStart,
+          sliceEnd: nextEnd,
+          preserveAnchor: true,
+          skipMeta: true,
+          instantRefocus: true,
+        });
+        if (!finished && tdColdSlice && tdColdSlice.seq === myOpenSeq) {
           tdDrawer._fullRenderTimer = setTimeout(mountNextChunk, 48);
         }
       };
       if (desktopMode && glided) {
-        desktopPostBackfill = mountNextChunk;
+        tdDrawer._postBackfill = mountNextChunk;
       } else {
         tdDrawer._fullRenderTimer = setTimeout(mountNextChunk, 290);
       }
     }
     const missingEntries = !!(resolved.missingRoot || resolved.entryIDs?.some((id) => !info.byId.has(id) && !isPendingChatDelete(id)));
     if (!opts._loaded && (missingEntries || resolved.workerLinksTrimmed)) {
-      ensureThreadRootLoaded(activeThreadRoot, false, resolved.latest?.id, { silent: !missingEntries });
+      ensureThreadRootLoaded(activeThreadRoot, false, resolved.latest?.id, {
+        silent: !missingEntries,
+        fromOpen: true,
+        preserveFocusOnLoad: !!(focusMsgId && !hasRestore),
+      });
     }
   }
   function closeThreadDrawer(opts = {}) {
@@ -2061,8 +2299,9 @@
     }
     clearTimeout(tdDrawer._markTimer);
     tdDrawer._markTimer = 0;
-    clearTimeout(tdDrawer._fullRenderTimer);
-    tdDrawer._fullRenderTimer = 0;
+    cancelTdColdSlice();
+    clearTdOpenFocus();
+    tdWasAtBottom = false;
     if (tdDrawer._fullRenderRAF && typeof cancelAnimationFrame === "function") {
       cancelAnimationFrame(tdDrawer._fullRenderRAF);
     }
@@ -2308,6 +2547,7 @@
       const jumpBtn = e.target.closest("[data-jump-drawer]");
       if (jumpBtn) {
         e.preventDefault();
+        clearTdOpenFocus();
         focusNodeInDrawer(jumpBtn.dataset.jumpDrawer);
         return;
       }
@@ -2319,13 +2559,34 @@
     });
     tdListEl?.addEventListener("load", (e) => {
       if (e.target?.tagName !== "IMG" || !tdBodyEl) return;
-      if (performance.now() < tdAutoStickUntil) tdBodyEl.scrollTop = tdBodyEl.scrollHeight;
+      if (performance.now() < tdAutoStickUntil) {
+        setTdScrollTop(tdBodyEl.scrollHeight, 120);
+        return;
+      }
+      const openFocus = activeTdOpenFocus();
+      if (openFocus && (!openFocus.aligned || tdBodyEl.scrollHeight !== openFocus.scrollHeight)) {
+        focusNodeInDrawer(openFocus.msgId, {
+          instant: true,
+          scrollOnly: !!openFocus.pulsed || isLayoutGliding(),
+          urgentTone: openFocus.urgentTone || "",
+        });
+      }
     }, true);
     if (tdBodyEl) {
-      let tdWasAtBottom = true, tdPrevW = 0, tdPrevH = 0, tdGraceUntil = 0;
+      let tdPrevW = 0, tdPrevH = 0, tdGraceUntil = 0;
+      const onTdUserInteract = () => {
+        clearTdOpenFocus();
+        tdFocusSeq++;
+      };
+      tdBodyEl.addEventListener("wheel", onTdUserInteract, { passive: true });
+      tdBodyEl.addEventListener("touchstart", onTdUserInteract, { passive: true });
+      tdBodyEl.addEventListener("pointerdown", onTdUserInteract, { passive: true });
       tdBodyEl.addEventListener("scroll", () => {
-        if (performance.now() < tdGraceUntil) return;
-        tdWasAtBottom = (tdBodyEl.scrollHeight - tdBodyEl.scrollTop - tdBodyEl.clientHeight) <= 36;
+        const now = performance.now();
+        const isProg = now < tdGraceUntil || (now < tdProgScrollUntil && (tdLastProgTop === null || Math.abs((tdBodyEl.scrollTop || 0) - tdLastProgTop) <= 2));
+        if (!isProg) clearTdOpenFocus();
+        if (now < tdGraceUntil) return;
+        syncTdBottomState();
         if (tdWasAtBottom && activeThreadRoot && !document.hidden) {
           const curEntries = allKnownEntries();
           const curInfo = computeReplyThreads(curEntries);
@@ -2337,30 +2598,42 @@
         new ResizeObserver(() => {
           if (isLayoutGliding() || !activeThreadRoot || tdDrawer.hidden || tdBodyEl.clientHeight <= 0) return;
           const w = tdBodyEl.clientWidth, h = tdBodyEl.clientHeight;
-          if (tdPrevW === 0 && tdPrevH === 0) { tdPrevW = w; tdPrevH = h; return; }
-          if (w === tdPrevW && h === tdPrevH) return;
+          const firstMeasure = tdPrevW === 0 && tdPrevH === 0;
+          const dimsChanged = w !== tdPrevW || h !== tdPrevH;
           tdPrevW = w; tdPrevH = h;
           const inlineFocus = getActiveInlineFocus();
-          if (inlineFocus && inlineFocus.inDrawer && inlineFocus.scroller === tdBodyEl) {
+          if (!firstMeasure && dimsChanged && inlineFocus && inlineFocus.inDrawer && inlineFocus.scroller === tdBodyEl) {
             tdGraceUntil = performance.now() + 180;
             ensureInlineCardVisible(tdBodyEl, inlineFocus.entryId, { inDrawer: true, instant: true });
             return;
           }
+          const openFocus = activeTdOpenFocus();
+          if (openFocus && (!openFocus.aligned || (!firstMeasure && dimsChanged))) {
+            tdGraceUntil = performance.now() + 180;
+            focusNodeInDrawer(openFocus.msgId, {
+              instant: true,
+              scrollOnly: !!openFocus.pulsed,
+              urgentTone: openFocus.urgentTone || "",
+            });
+            return;
+          }
+          if (firstMeasure || !dimsChanged) return;
           if (tdWasAtBottom) {
             tdGraceUntil = performance.now() + 180;
-            tdBodyEl.scrollTop = tdBodyEl.scrollHeight;
+            setTdScrollTop(tdBodyEl.scrollHeight, 180);
           }
         }).observe(tdBodyEl);
       }
     }
     if (tdComposer && tdInput) {
       tdComposerCtrl = bindComposer(tdComposer, tdInput, async (text, ctx) => {
+        clearTdOpenFocus();
         tdForceScroll = true;
         tdAutoStickUntil = performance.now() + 1200;
         const mainSc = view === "collie" ? viewScroller("collie") : null;
         const commitRead = (!anchorWin && isCollieNearBottom(mainSc)) || computeUnreadInfo().count === 0;
         await sendSuper(text, ctx.targetRe, false, undefined, { scrollBottom: false, commitRead });
-        if (tdBodyEl) requestAnimationFrame(() => { tdBodyEl.scrollTop = tdBodyEl.scrollHeight; });
+        if (tdBodyEl) requestAnimationFrame(() => { setTdScrollTop(tdBodyEl.scrollHeight, 120); });
       }, () => targetNow().machine, {
         fallbackToHubOnOffline: true,
         routerTyping: true,
