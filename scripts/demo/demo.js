@@ -4,7 +4,6 @@
 (() => {
   "use strict";
   window.__collieDemo = true;
-  window.__collieDemoHtmlUrl = (p) => (/bench-pagination\.html$/i.test(p || "") ? "bench-pagination.html" : "");
   const now = Date.now();
   const ago = (min) => new Date(now - min * 60000).toISOString();
   const later = (min) => new Date(Date.now() + min * 60000).toISOString();
@@ -15,6 +14,7 @@
     if ((ql === "en" || ql === "zh") && window.CollieI18n?.setPref) window.CollieI18n.setPref(ql);
   } catch {}
   const isEn = () => { try { return window.CollieI18n?.getLang?.() === "en"; } catch { return false; } };
+  window.__collieDemoHtmlUrl = (p) => (/bench-pagination\.html$/i.test(p || "") ? (isEn() ? "bench-pagination.html?lang=en" : "bench-pagination.html") : "");
 
   // ───────────────────────────── the scene
   const machines = [
@@ -3007,7 +3007,8 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
         return new Response(b, { headers: { "X-File-Kind": dl ? "download" : "image", "X-File-Size": String(b.size), "X-File-Path": encodeURIComponent(fp), ...dlHead(fp.split("/").pop() || "image.png") } });
       }
       if (/bench-pagination\.html$/i.test(fp)) {
-        const html = await (await realFetch(new URL("bench-pagination.html", location.href))).text();
+        let html = await (await realFetch(new URL("bench-pagination.html", location.href))).text();
+        if (isEn()) html = html.replace(/<html\s+lang="zh-CN">/i, '<html lang="en">');
         const isHtml = !dl && q.get("as") === "html";
         return new Response(html, { headers: { "Content-Type": isHtml ? "text/html; charset=utf-8" : "application/octet-stream", "X-File-Kind": dl ? "download" : (isHtml ? "html" : "text"), "X-File-Size": String(new Blob([html]).size), "X-File-Path": encodeURIComponent("~/code/shop-api/bench-pagination.html"), ...dlHead("bench-pagination.html") } });
       }
@@ -3428,6 +3429,11 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       chats["w5:p1"] = zhSnapshot.chatW5.map((m) => ({ ...m }));
     }
     pushAll();
+    try {
+      document.querySelectorAll("iframe.rv-frame, iframe").forEach((f) => {
+        try { f.contentWindow?.postMessage({ type: "collie:demo-lang", lang: en ? "en" : "zh" }, "*"); } catch {}
+      });
+    } catch {}
   }
   if (isEn()) syncDemoLocale("en");
   try { window.CollieI18n?.onChange?.((lang) => syncDemoLocale(lang)); } catch {}
