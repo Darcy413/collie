@@ -150,7 +150,9 @@ const vm = require("node:vm");
 const assert = require("node:assert/strict");
 
 const root = process.argv[1];
-const appSrc = require(path.resolve(root, "scripts/web-bundle.cjs")).readWebAppJS(root);
+const bundle = require(path.resolve(root, "scripts/web-bundle.cjs"));
+const appSrc = bundle.readWebAppJS(root);
+const panelsSrc = bundle.readWebAppPanelsJS(root);
 
 function makeClassList() {
   const set = new Set();
@@ -222,9 +224,11 @@ ctx.globalThis = ctx;
 const marker = "  boot();\n})();";
 const instrumented = appSrc.replace(
   marker,
-  "  globalThis.__test = { memTitleFromText, memFirstLine, isRedundantMemTitle, stripLeadingMemHeading, resolveMemoryCardTitle, renderMemoryCardHTML, renderMemoryHTML, hydrateMemoryFold, setMemData: (d) => { memData = d; } };\n})();"
+  "  globalThis.__test = { setMemData: (d) => { memData = d; }, mountAppPanelsIfRegistered };\n})();"
 );
 vm.runInNewContext(instrumented, ctx, { filename: "web/app.js" });
+vm.runInNewContext(panelsSrc.replace("  return __panelsExport;\n};", "  Object.assign(globalThis.__test, { memTitleFromText, memFirstLine, isRedundantMemTitle, stripLeadingMemHeading, resolveMemoryCardTitle, renderMemoryCardHTML, renderMemoryHTML, hydrateMemoryFold });\n  return __panelsExport;\n};"), ctx, { filename: "web/app-panels.js" });
+ctx.__test.mountAppPanelsIfRegistered();
 const T = ctx.__test;
 
 // 1) Task starting with # Main Title + "- **已完成（2/3）**：" picks H1 title and deduplicates H1 in expanded body.

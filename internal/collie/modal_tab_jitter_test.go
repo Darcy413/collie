@@ -19,10 +19,13 @@ const vm = require("node:vm");
 const assert = require("node:assert/strict");
 process.on("unhandledRejection", () => {});
 
-const cssSrc = require("./scripts/web-bundle.cjs").readWebAppCSS();
-const appSrc = require("./scripts/web-bundle.cjs").readWebAppJS();
+const bundle = require("./scripts/web-bundle.cjs");
+const cssSrc = bundle.readWebAppCSS();
+const appSrc = bundle.readWebAppJS();
+const panelsSrc = bundle.readWebAppPanelsJS();
+const allAppSrc = bundle.readWebAllAppJS();
 const demoCssSrc = fs.readFileSync("docs/demo/app.css", "utf8");
-const demoAppSrc = fs.readFileSync("docs/demo/app.js", "utf8");
+const demoAppSrc = bundle.readDemoAllAppJS();
 
 // ─── 1. Static CSS contracts (web + docs/demo) ───
 const cssMarkers = [
@@ -68,7 +71,7 @@ const jsMarkers = [
   "runForgeProbe(item, { skipInitialRender: true })",
   "mc-code-placeholder",
 ];
-for (const [name, src] of [["web/app.js", appSrc], ["docs/demo/app.js", demoAppSrc]]) {
+for (const [name, src] of [["web/app*.js", allAppSrc], ["docs/demo/app*.js", demoAppSrc]]) {
   for (const m of jsMarkers) {
     assert.ok(src.includes(m), name + " missing modal stability JS marker: " + m);
   }
@@ -226,9 +229,11 @@ ctx.globalThis = ctx;
 const marker = "  boot();\n})();";
 const instrumented = appSrc.replace(
   marker,
-  "  globalThis.__test = { setIntPayload: (v) => { intPayload = v; }, setPluginsPayload: (v) => { pluginsPayload = v; }, openIntModal, openPluginModal, switchPluginTab, renderIntModal, setLaunchMode, getDraft: () => intModalDraft };\n})();"
+  "  globalThis.__test = { setIntPayload: (v) => { intPayload = v; }, setPluginsPayload: (v) => { pluginsPayload = v; }, openIntModal, openPluginModal, switchPluginTab, renderIntModal, setLaunchMode, getDraft: () => intModalDraft, mountAppPanelsIfRegistered };\n})();"
 );
 vm.runInNewContext(instrumented, ctx, { filename: "web/app.js" });
+vm.runInNewContext(panelsSrc, ctx, { filename: "web/app-panels.js" });
+ctx.__test.mountAppPanelsIfRegistered();
 const T = ctx.__test;
 
 (async () => {

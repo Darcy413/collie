@@ -19,7 +19,7 @@ func TestSubtleLayeredDatesUIAndBoundaries(t *testing.T) {
 		t.Fatalf("write app.css: %v", err)
 	}
 
-	// Guard served app.js gzip size budget (<= 960 KB) and log asset breakdown.
+	// Guard served first-screen gzip size budget (<= 960 KiB) and log asset breakdown.
 	servedAppJS, err := FS.ReadFile("app.js")
 	if err != nil {
 		t.Fatalf("FS.ReadFile(app.js): %v", err)
@@ -28,13 +28,29 @@ func TestSubtleLayeredDatesUIAndBoundaries(t *testing.T) {
 	if err != nil {
 		t.Fatalf("FS.ReadFile(app.css): %v", err)
 	}
+	servedPanelsJS, err := FS.ReadFile("app-panels.js")
+	if err != nil {
+		t.Fatalf("FS.ReadFile(app-panels.js): %v", err)
+	}
 	appJSGz := gzipLen(servedAppJS)
 	appCSSGz := gzipLen(servedAppCSS)
+	panelsJSGz := gzipLen(servedPanelsJS)
 	if appJSGz > 960*1024 {
 		t.Fatalf("served app.js gzip = %d B, exceeds 960 KB budget", appJSGz)
 	}
-	t.Logf("served gzip: app.js=%d B (%.1f KiB / 960 KiB), app.css=%d B (%.1f KiB)",
-		appJSGz, float64(appJSGz)/1024.0, appCSSGz, float64(appCSSGz)/1024.0)
+	firstScreen5Gz := 0
+	for _, name := range []string{"index.html", "i18n.js", "cache.js", "quota.js", "app.js"} {
+		b, rerr := FS.ReadFile(name)
+		if rerr != nil {
+			t.Fatalf("FS.ReadFile(%s): %v", name, rerr)
+		}
+		firstScreen5Gz += gzipLen(b)
+	}
+	if firstScreen5Gz > 960*1024 {
+		t.Fatalf("served first-screen 5-file gzip = %d B (%.2f KiB), exceeds 960 KiB budget", firstScreen5Gz, float64(firstScreen5Gz)/1024.0)
+	}
+	t.Logf("served gzip: app.js=%d B (%.2f KiB), app-panels.js=%d B (%.2f KiB), app.css=%d B (%.2f KiB), first5=%d B (%.2f / 960 KiB)",
+		appJSGz, float64(appJSGz)/1024.0, panelsJSGz, float64(panelsJSGz)/1024.0, appCSSGz, float64(appCSSGz)/1024.0, firstScreen5Gz, float64(firstScreen5Gz)/1024.0)
 
 	script := `
 const assert = require("node:assert/strict");

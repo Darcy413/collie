@@ -18,7 +18,7 @@
   let sidePanePref = normalizeSidePanePref(store.get("sidePane", "")) || (store.get("notesClosed", false) ? "none" : "threads");
   var sidePaneActiveMode = sidePanePref === "pins" ? "pins" : "threads";
   let notebookData = null, notebookFetching = false, notebookRefreshTimer = 0, notebookLastRefreshSig = "";
-  let _nbLoadSettled = false, _nbInitialLoadArmed = false, _nbFetchSeq = 0, _nbFetchPromise = null, _nbFetchStartedAt = 0;
+  let _nbLoadSettled = false, _nbInitialLoadArmed = false, _nbFetchSeq = 0, _nbFetchPromise = null, _nbFetchStartedAt = 0, _nbLastFetchedAt = 0;
   let threadsExpanded = false, _npHasExtraThreads = false, _npHasExtraPlans = false;
   var notesExpanded = false, _npHasExtraPins = false, _lastNotesDrawerMode = null;
   let _npRefExtras = { plans: 0, files: 0, timers: 0 }, _npPlansMoreDoneOnly = false, _lastCollieTopH = 0, _lastNotebookRenderKey = "", _lastNbTasksKey = "";
@@ -982,16 +982,23 @@
     notebookFetching = true;
     _nbInitialLoadArmed = false;
     _nbFetchStartedAt = performance.now();
+    if (!notebookData) apiEtags.delete("notebook");
     const pinSeqBefore = _topicPinSeq;
     const p = (async () => {
       try {
-        const r = await api("/api/super/notebook");
+        const r = await api("/api/super/notebook", { etagKey: "notebook" });
         if (mySeq !== _nbFetchSeq) return;
+        if (r?._notModified) {
+          _nbLastFetchedAt = performance.now();
+          _nbLoadSettled = true;
+          return;
+        }
         if (r && typeof r === "object") {
           const prevData = notebookData;
           const prevBodySig = prevData ? notebookBodyFingerprint(prevData) : "";
           const nextBodySig = notebookBodyFingerprint(r);
           notebookData = r;
+          _nbLastFetchedAt = performance.now();
           _nbLoadSettled = true;
           const bodyUnchanged = !!prevData && !wasColdLoading && !_lastNbColdLoading && nextBodySig === prevBodySig && !!_lastNotebookRenderKey;
           const canCheckPins = hasExplicitPinnedTopics(r) && _topicPinSeq === pinSeqBefore && !pinnedTopicsLocal.size && !_pinnedTopicsMigrating;
@@ -1059,12 +1066,25 @@
     _nbFetchPromise = p;
     return p;
   }
+  const NB_RECENT_FETCH_SKIP_MS = 3000;
+  function isNotebookRecentlyFetched() {
+    const lastAt = Math.max(_nbFetchStartedAt, _nbLastFetchedAt);
+    return !!(notebookData && lastAt > 0 && (performance.now() - lastAt) < NB_RECENT_FETCH_SKIP_MS);
+  }
   function scheduleNotebookRefresh(sig = "") {
     if (!notesOpen) return;
     if (sig && sig === notebookLastRefreshSig && notebookData) return;
+    const isInitialSig = !notebookLastRefreshSig;
+    const sigChanged = !isInitialSig && !!sig && sig !== notebookLastRefreshSig;
     if (sig) notebookLastRefreshSig = sig;
+    if (isInitialSig && (notebookFetching || isNotebookRecentlyFetched())) return;
     if (notebookRefreshTimer) return;
-    notebookRefreshTimer = setTimeout(() => { notebookRefreshTimer = 0; if (view === "collie" && notesOpen) loadNotebook(false); }, 2500);
+    notebookRefreshTimer = setTimeout(() => {
+      notebookRefreshTimer = 0;
+      if (view !== "collie" || !notesOpen) return;
+      if (!sigChanged && isNotebookRecentlyFetched()) return;
+      loadNotebook(false);
+    }, 2500);
   }
   function openFromNotebook(fn) {
     const ret = captureNotesReturnTo();

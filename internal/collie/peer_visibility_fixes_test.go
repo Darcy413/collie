@@ -186,14 +186,17 @@ const vm = require("vm");
 const assert = require("assert");
 process.on("unhandledRejection", () => {});
 
-const appSrc = require("./scripts/web-bundle.cjs").readWebAppJS();
-const cssSrc = require("./scripts/web-bundle.cjs").readWebAppCSS();
+const bundle = require("./scripts/web-bundle.cjs");
+const appSrc = bundle.readWebAppJS();
+const panelsSrc = bundle.readWebAppPanelsJS();
+const allAppSrc = bundle.readWebAllAppJS();
+const cssSrc = bundle.readWebAppCSS();
 const i18nSrc = fs.readFileSync("web/i18n.js", "utf8");
-const demoAppSrc = fs.readFileSync("docs/demo/app.js", "utf8");
+const demoAppSrc = bundle.readDemoAllAppJS();
 const demoCssSrc = fs.readFileSync("docs/demo/app.css", "utf8");
 
 // 1. P2-2: zero dangling #tm-modal / #tm-form selectors in web/ or docs/demo/
-for (const [label, src] of [["web/app.js", appSrc], ["docs/demo/app.js", demoAppSrc]]) {
+for (const [label, src] of [["web/app*.js", allAppSrc], ["docs/demo/app*.js", demoAppSrc]]) {
   assert.ok(!/#tm-modal(?![-\w])/.test(src), label + " must not contain dangling #tm-modal");
   assert.ok(!/#tm-form(?![-\w])/.test(src), label + " must not contain dangling #tm-form");
   assert.ok(src.includes('$("#timer-modal")'), label + " must reference #timer-modal");
@@ -333,9 +336,11 @@ vm.runInNewContext(i18nSrc, ctx, { filename: "web/i18n.js" });
 const marker = "  boot();\n})();";
 const instrumented = appSrc.replace(
   marker,
-  "  globalThis.__T = { openPeerModal, ensurePeerInvite, togglePeerEventBody, buildSuperEventItem, buildSuperThreadItems, latestSpawnKeyByRef, computeSuperAttachedSpawns, setSup: (s) => { sup = normSup(s); }, setState: (s) => { state = s; }, peerEventExpandedIds, peerEventBodyCache, getDraft: () => intModalDraft };\n})();"
+  "  globalThis.__T = { openPeerModal, togglePeerEventBody, buildSuperEventItem, buildSuperThreadItems, latestSpawnKeyByRef, computeSuperAttachedSpawns, setSup: (s) => { sup = normSup(s); }, setState: (s) => { state = s; }, peerEventExpandedIds, peerEventBodyCache, getDraft: () => intModalDraft, mountAppPanelsIfRegistered };\n})();"
 );
 vm.runInNewContext(instrumented, ctx, { filename: "web/app.js" });
+vm.runInNewContext(panelsSrc.replace("  return __panelsExport;\n};", "  Object.assign(globalThis.__T, { ensurePeerInvite });\n  return __panelsExport;\n};"), ctx, { filename: "web/app-panels.js" });
+ctx.__T.mountAppPanelsIfRegistered();
 const T = ctx.__T;
 
 (async () => {

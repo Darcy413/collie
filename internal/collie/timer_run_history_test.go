@@ -726,12 +726,14 @@ const path = require("path");
 const vm = require("vm");
 const assert = require("assert");
 const root = process.argv[1];
-const { readWebAppJS, readWebAppCSS } = require(path.join(root, "scripts/web-bundle.cjs"));
+const { readWebAppJS, readWebAppPanelsJS, readWebAppCSS } = require(path.join(root, "scripts/web-bundle.cjs"));
 
 const appSrc = readWebAppJS(root);
+const panelsSrc = readWebAppPanelsJS(root);
 const cssSrc = readWebAppCSS(root);
 const i18nSrc = fs.readFileSync(path.join(root, "web/i18n.js"), "utf8");
 const demoAppSrc = fs.readFileSync(path.join(root, "docs/demo/app.js"), "utf8");
+const demoPanelsSrc = fs.readFileSync(path.join(root, "docs/demo/app-panels.js"), "utf8");
 const demoCssSrc = fs.readFileSync(path.join(root, "docs/demo/app.css"), "utf8");
 const demoI18nSrc = fs.readFileSync(path.join(root, "docs/demo/i18n.js"), "utf8");
 
@@ -795,7 +797,7 @@ function makeEl(id, tag = "DIV") {
   return el;
 }
 
-function runSuite(label, src) {
+function runSuite(label, src, pSrc) {
   const bySel = new Map();
   const getEl = (sel) => {
     if (!bySel.has(sel)) {
@@ -877,8 +879,8 @@ function runSuite(label, src) {
       "  jumpToEntry = async (id) => { globalThis.__jumpedEntries.push(id); };",
       "  openWorkerDrawer = (opts) => { globalThis.__openedWorkers.push(opts); };",
       "  globalThis.__test = {",
-      "    timersHTML, recommendedRoutinesHTML, renderTimerRowHTML, renderTimerRunsHTML,",
-      "    openEntryFromAnywhere, route, computeTimersSig, timerRunsOpen,",
+      "    timersHTML, mountAppPanelsIfRegistered,",
+      "    route, computeTimersSig, timerRunsOpen,",
       "    getPendingJumpEntry: () => pendingJumpEntry,",
       "    setView: (v) => { view = v; }, getView: () => view,",
       "    getBody: () => $(\"#auto-body\"),",
@@ -889,6 +891,8 @@ function runSuite(label, src) {
   ctx.__jumpedEntries = jumpedEntries;
   ctx.__openedWorkers = openedWorkers;
   vm.runInNewContext(instrumented, ctx, { filename: label });
+  vm.runInNewContext(pSrc.replace("  return __panelsExport;\n};", "  Object.assign(globalThis.__test, { openEntryFromAnywhere, recommendedRoutinesHTML, renderTimerRowHTML, renderTimerRunsHTML });\n  return __panelsExport;\n};"), ctx, { filename: label.replace(/app\.js$/, "app-panels.js") });
+  ctx.__test.mountAppPanelsIfRegistered();
   const T = ctx.__test;
 
   const now = new Date();
@@ -1007,8 +1011,8 @@ function runSuite(label, src) {
   }
 }
 
-runSuite("web/app.js", appSrc);
-runSuite("docs/demo/app.js", demoAppSrc);
+runSuite("web/app.js", appSrc, panelsSrc);
+runSuite("docs/demo/app.js", demoAppSrc, demoPanelsSrc);
 `
 	out, err := nodetest.Run(t, nodetest.Options{}, "-e", script, root)
 	if err != nil {

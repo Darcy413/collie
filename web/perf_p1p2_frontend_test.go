@@ -64,11 +64,33 @@ func TestPerfP1P2FrontendContracts(t *testing.T) {
 	if strings.Contains(htmlStr, "share-card.js") || strings.Contains(htmlStr, "share-card.css") || strings.Contains(htmlStr, `id="share-card-modal"`) {
 		t.Fatalf("served index.html must not synchronously mount share-card.js, share-card.css, or #share-card-modal")
 	}
+	if strings.Contains(htmlStr, "app-panels.js") {
+		t.Fatalf("served index.html must not synchronously mount lazy app-panels.js")
+	}
+
+	// Verify P4-4 CLS thumbnail aspect-ratio placeholders stay locked in served app.css.
+	cssStr := string(AppCSS())
+	for _, needle := range []string{
+		".file-gallery.is-1 .gal-tile {",
+		".md-gallery.is-1 .gal-tile {",
+		"aspect-ratio: 16 / 10;",
+		".mine-media.is-single .thumb {",
+		"aspect-ratio: 4 / 3;",
+		".thumb:not(.gal-tile):has(img.is-img-loading:not([width]))",
+	} {
+		if !strings.Contains(cssStr, needle) {
+			t.Fatalf("served app.css missing P4-4 thumbnail CLS placeholder rule %q", needle)
+		}
+	}
 
 	tmpDir := t.TempDir()
 	appJSPath := filepath.Join(tmpDir, "app.js")
+	panelsJSPath := filepath.Join(tmpDir, "app-panels.js")
 	if err := os.WriteFile(appJSPath, AppJS(), 0o600); err != nil {
 		t.Fatalf("write app.js: %v", err)
+	}
+	if err := os.WriteFile(panelsJSPath, AppPanelsJS(), 0o600); err != nil {
+		t.Fatalf("write app-panels.js: %v", err)
 	}
 
 	script := `
@@ -78,6 +100,7 @@ const path = require("node:path");
 const vm = require("node:vm");
 
 const appSrc = fs.readFileSync(process.argv[1], "utf8");
+const panelsSrc = fs.readFileSync(process.argv[2], "utf8");
 const i18nSrc = fs.readFileSync(path.join(process.cwd(), "i18n.js"), "utf8");
 const cacheSrc = fs.readFileSync(path.join(process.cwd(), "cache.js"), "utf8");
 const marker = "  boot();\n})();";
@@ -329,8 +352,10 @@ function buildSandbox(opts = {}) {
     "    armNotebookColdLoad, isNotebookColdLoading, applySuperUnreadAnchorScroll, scheduleCollieLayoutBatch,",
     "    fetchSuperPeers, loadPeerAvatarMap, warmAutoIntegrations, ensureInboxPeersLoaded, loadAuto, openPeerModal, refreshPeerModalData,",
     "    modelsFor, resolveActiveQuotaContext, syncQuotaContext,",
-    "    buildCollieSessionFilter, collectSearchableTasks, currentMdWorkerState, resolveInlineWorker, getCrewIndex,",
+    "    buildCollieSessionFilter, collectSearchableTasks, currentMdWorkerState, resolveInlineWorker,",
     "    openDevices, loadDevices, ensureShareCardLoaded, openShareCardForEntry, shareCardAssetUrl,",
+    "    ensureAppPanelsLoaded, isAppPanelsLoaded, mountAppPanelsIfRegistered, loadNotebook, scheduleNotebookRefresh,",
+    "    openThreadDrawer, closeThreadDrawer, computeReplyThreads,",
     "    setView: (v) => { view = v; },",
     "    setAutoTab: (t) => { autoTab = t; },",
     "    setBooted: (v) => { booted = !!v; },",
@@ -352,6 +377,10 @@ function buildSandbox(opts = {}) {
   ].join("\n");
   ctx.__toastLog = toastLog;
   vm.runInContext(appSrc.replace(marker, expose), ctx, { filename: "app.js" });
+  if (!opts.skipPanelsMount) {
+    vm.runInContext(panelsSrc.replace("  return __panelsExport;\n};", "  Object.assign(globalThis.__T, { getCrewIndex });\n  return __panelsExport;\n};"), ctx, { filename: "app-panels.js" });
+    ctx.__T.mountAppPanelsIfRegistered();
+  }
 
   const flushMicrotasks = async (n = 8) => { for (let i = 0; i < n; i++) await Promise.resolve(); };
   const flushRAF = () => {
@@ -893,6 +922,169 @@ function buildSandbox(opts = {}) {
     assert.equal(env.T.getPeersPayload()?.peers?.[0]?.name, "PalOne", "P3-2: cached peer list retained across 304");
   }
 
+  // ─── P4-1: /app-panels.js lazy loading (promise dedupe, ?v= inheritance, error retry, zero boot load) ───
+  {
+    const env = buildSandbox({ skipPanelsMount: true, appJsSrc: "/app.js?v=cafe9999" });
+    assert.equal(env.T.isAppPanelsLoaded(), false, "P4-1: cold boot must not eagerly mount app-panels.js");
+    const p1 = env.T.ensureAppPanelsLoaded();
+    const p2 = env.T.ensureAppPanelsLoaded();
+    const panelScripts = env.createdNodes.filter((n) => n.tagName === "SCRIPT" && String(n.src || "").includes("app-panels.js"));
+    assert.equal(panelScripts.length, 1, "P4-1: concurrent ensureAppPanelsLoaded calls inject only 1 <script>");
+    assert.equal(panelScripts[0].src, "/app-panels.js?v=cafe9999", "P4-1: app-panels.js inherits ?v= build hash from app.js");
+    assert.equal(p1, p2, "P4-1: concurrent callers share the exact same promise");
+    // Simulate network failure -> must reject cleanly, remove script, and allow retry
+    panelScripts[0].dispatch("error");
+    let failed = false;
+    try { await p1; } catch { failed = true; }
+    assert.equal(failed, true, "P4-1: failed script load rejects cleanly");
+    assert.equal(env.T.isAppPanelsLoaded(), false, "P4-1: failed load keeps unloaded state");
+    // Retry via openPeerModal -> succeeds and mounts real app-panels.js
+    const modalEl = env.ctx.document.getElementById("int-modal");
+    modalEl.open = false;
+    modalEl.showModal = () => { modalEl.open = true; };
+    modalEl.close = () => { modalEl.open = false; };
+    const openP = env.T.openPeerModal("friends");
+    const retryScripts = env.createdNodes.filter((n) => n.tagName === "SCRIPT" && String(n.src || "").includes("app-panels.js"));
+    assert.equal(retryScripts.length, 2, "P4-1: retry after failure injects a fresh <script>");
+    vm.runInContext(panelsSrc, env.ctx, { filename: "app-panels.js" });
+    retryScripts[1].dispatch("load");
+    await openP;
+    await env.flushMicrotasks(10);
+    assert.equal(env.T.isAppPanelsLoaded(), true, "P4-1: app-panels.js mounts cleanly on load");
+    assert.equal(modalEl.open, true, "P4-1: openPeerModal opens #int-modal on first click after lazy load");
+  }
+
+  // ─── P4-2: /api/super/notebook ETag (304) + skip 2.5s timer within 3s of cold fetch ───
+  {
+    let nbCalls = 0, nb200 = 0, nb304 = 0, sawIfNoneMatch = "";
+    const env = buildSandbox({
+      fetch: (url, init) => {
+        if (url === "/api/super/notebook") {
+          nbCalls++;
+          const inm = init?.headers?.["If-None-Match"] || "";
+          if (inm) sawIfNoneMatch = inm;
+          if (inm === '"nb-v1"') {
+            nb304++;
+            return Promise.resolve({ ok: false, status: 304, headers: { get: () => '"nb-v1"' }, text: async () => "" });
+          }
+          nb200++;
+          const body = { date: "2026-12-15", tasks: [], plans: [], artifacts: [], timers: [], pinned_topics: [] };
+          return Promise.resolve({
+            ok: true, status: 200,
+            headers: { get: (k) => (String(k).toLowerCase() === "etag" ? '"nb-v1"' : "application/json") },
+            text: async () => JSON.stringify(body), json: async () => body,
+          });
+        }
+        return Promise.resolve({ ok: true, status: 200, headers: { get: () => "application/json" }, text: async () => "{}" });
+      },
+    });
+    env.T.setView("collie");
+    env.T.syncNotebookVisibility({ immediate: true });
+    // Cold boot initial fetch
+    await env.T.loadNotebook(false);
+    assert.equal(nbCalls, 1, "P4-2: cold boot triggers 1 /api/super/notebook GET");
+    assert.equal(nb200, 1, "P4-2: initial /api/super/notebook returns 200");
+    // Simulated first renderSuper() calling scheduleNotebookRefresh immediately after cold load
+    env.T.scheduleNotebookRefresh("sig-1");
+    env.advanceMs(2600);
+    await env.flushMicrotasks(8);
+    assert.equal(nbCalls, 1, "P4-2: 2.5s refresh within 3s of cold fetch is skipped (zero double fetch)");
+    // Even if sig changes within 3s, timer firing < 3s after fetch still skips
+    env.T.scheduleNotebookRefresh("sig-2");
+    env.advanceMs(200);
+    await env.flushMicrotasks(8);
+    assert.equal(nbCalls, 1, "P4-2: still 1 call inside 3s window");
+    // After 3s window passes, next refresh sends If-None-Match and handles 304 cleanly
+    env.advanceMs(3500);
+    env.T.scheduleNotebookRefresh("sig-3");
+    env.advanceMs(2600);
+    await env.flushMicrotasks(8);
+    assert.equal(nbCalls, 2, "P4-2: refresh after >3s runs normally");
+    assert.equal(sawIfNoneMatch, '"nb-v1"', "P4-2: subsequent /api/super/notebook sends If-None-Match ETag");
+    assert.equal(nb304, 1, "P4-2: unchanged notebook receives 304 Not Modified without extra 200 body");
+  }
+
+  // ─── P4-3: Topic Drawer silently hydrates trimmed ended worker_links on open & caches across reopen ───
+  {
+    let topicViewCalls = 0;
+    const names = Array.from({ length: 12 }, (_, i) => "hist-w" + (i + 1));
+    const mkWorkerLinks = (list) => Object.fromEntries(list.map((name, i) => [name, {
+      entry_id: "e1",
+      mention_at: "2026-12-15T10:" + String(i).padStart(2, "0") + ":00Z",
+      structured: true,
+      owns: true,
+    }]));
+    const fullLinks = mkWorkerLinks(names);
+    const trimmedNames = names.slice(-6);
+    const trimmedLinks = mkWorkerLinks(trimmedNames);
+    const env = buildSandbox({
+      fetch: (url) => {
+        if (url.startsWith("/api/super/topics/view?")) {
+          topicViewCalls++;
+          const body = {
+            topic: {
+              root_id: "e1",
+              latest_id: "e2",
+              entry_ids: ["e1", "e2"],
+              count: 2,
+              topic: "Ended History Topic",
+              workers: names,
+              worker_links: fullLinks,
+              worker_links_trimmed: false,
+            },
+            entries: [
+              { id: "e1", role: "user", text: "Root message", at: "2026-12-15T09:00:00Z" },
+              { id: "e2", role: "collie", text: "Reply message", reply_to: "e1", at: "2026-12-15T10:30:00Z" },
+            ],
+          };
+          return Promise.resolve({
+            ok: true, status: 200,
+            headers: { get: () => "application/json" },
+            text: async () => JSON.stringify(body),
+            json: async () => body,
+          });
+        }
+        return Promise.resolve({ ok: true, status: 200, headers: { get: () => "application/json" }, text: async () => "{}" });
+      },
+    });
+    env.T.setView("collie");
+    env.T.setBooted(true);
+    env.T.setSup({
+      chat_revision: 42,
+      router: { status: "idle", alive: true },
+      entries: [
+        { id: "e1", role: "user", text: "Root message", at: "2026-12-15T09:00:00Z" },
+        { id: "e2", role: "collie", text: "Reply message", reply_to: "e1", at: "2026-12-15T10:30:00Z" },
+      ],
+      topics: [{
+        root_id: "e1",
+        latest_id: "e2",
+        entry_ids: ["e1", "e2"],
+        count: 2,
+        topic: "Ended History Topic",
+        workers: trimmedNames,
+        worker_links: trimmedLinks,
+        worker_links_trimmed: true,
+      }],
+      workers: [], pending: [], pinned: [],
+    });
+    // Opening a trimmed topic fetches full worker_links silently in background and expands #td-workers
+    env.T.openThreadDrawer("e1", "e2", "e2");
+    await env.flushMicrotasks(12);
+    assert.equal(topicViewCalls, 1, "P4-3: opening trimmed topic triggers 1 background /api/super/topics/view fetch");
+    const tdWorkers = env.ctx.document.getElementById("td-workers");
+    assert.equal(tdWorkers.innerHTML.includes("hist-w1"), true, "P4-3: hydrated Topic Drawer displays earliest historical worker hist-w1");
+    assert.equal(tdWorkers.innerHTML.includes("hist-w12"), true, "P4-3: hydrated Topic Drawer displays latest worker hist-w12");
+    const thAfter = env.T.computeReplyThreads().allThreads.get("e1");
+    assert.equal(Object.keys(thAfter?.workerLinks || {}).length, 12, "P4-3: hydrated thread preserves all 12 worker_links");
+    assert.equal(thAfter?.workerLinksTrimmed, false, "P4-3: workerLinksTrimmed clears after hydration");
+    // Reopening the same topic in the same snapshot reuses hydrated links with zero redundant fetch
+    env.T.closeThreadDrawer({ immediate: true });
+    env.T.openThreadDrawer("e1", "e2", "e2");
+    await env.flushMicrotasks(10);
+    assert.equal(topicViewCalls, 1, "P4-3: reopening already-hydrated topic avoids redundant /api/super/topics/view fetch");
+  }
+
   console.log("OK_PERF_P1P2_FRONTEND");
 })().catch((err) => {
   console.error(err);
@@ -900,7 +1092,7 @@ function buildSandbox(opts = {}) {
 });
 `
 
-	out, err := runNodeScript(t, "", script, appJSPath)
+	out, err := runNodeScript(t, "", script, appJSPath, panelsJSPath)
 	if err != nil {
 		t.Fatalf("perf P1/P2 frontend node test failed: %v\n%s", err, string(out))
 	}

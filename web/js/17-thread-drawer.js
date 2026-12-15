@@ -998,19 +998,34 @@
     const result = await api(`/api/super/topics/view?${key}=${encodeURIComponent(value)}`);
     if (!stillCurrent() || revision !== (sup.chat_revision || 0) || !result?.topic?.root_id) return null;
     mergeTdEntries(result.entries);
+    const prevRoot = _threadTopicDetail?.topic?.root_id || "";
     _threadTopicDetail = { revision, topic: result.topic };
+    if (prevRoot && prevRoot !== result.topic.root_id) {
+      for (const k of [...tdRootFetchTried]) {
+        if (k.startsWith(prevRoot + "|")) tdRootFetchTried.delete(k);
+      }
+    }
+    const matchTopic = Array.isArray(sup?.topics) && sup.topics.find((t) => t && t.root_id === result.topic.root_id);
+    if (matchTopic && !result.topic.worker_links_trimmed) {
+      matchTopic.worker_links = result.topic.worker_links;
+      matchTopic.workers = result.topic.workers;
+      matchTopic.worker_links_trimmed = false;
+    }
     return result.topic;
   }
-  async function ensureThreadRootLoaded(rootId, manual = false, latestId = "") {
+  async function ensureThreadRootLoaded(rootId, manual = false, latestId = "", opts = {}) {
     const attempt = rootId + "|" + latestId + "|" + (sup.chat_revision || 0);
     if (!rootId || (tdLoadingRoot && tdLoadingRootFor === rootId) || (!manual && tdRootFetchTried.has(attempt))) return;
     tdRootFetchTried.add(attempt);
     const loadSeq = ++tdRootLoadSeq;
     const openSeq = tdOpenSeq;
     const reqAnchor = activeThreadAnchor || rootId;
-    tdLoadingRoot = true;
-    tdLoadingRootFor = rootId;
-    syncThreadDrawer();
+    const silent = !!opts.silent;
+    if (!silent) {
+      tdLoadingRoot = true;
+      tdLoadingRootFor = rootId;
+      syncThreadDrawer();
+    }
     try {
       await fetchThreadTopic("entry", reqAnchor, () => openSeq === tdOpenSeq && loadSeq === tdRootLoadSeq && activeThreadRoot === rootId);
     } catch (err) {
@@ -1020,8 +1035,10 @@
         tdRootFetchTried.delete(attempt);
       }
       if (loadSeq === tdRootLoadSeq) {
-        tdLoadingRoot = false;
-        tdLoadingRootFor = "";
+        if (!silent) {
+          tdLoadingRoot = false;
+          tdLoadingRootFor = "";
+        }
         if (openSeq === tdOpenSeq && activeThreadRoot === rootId) syncThreadDrawer();
       }
     }
@@ -2000,8 +2017,9 @@
         tdDrawer._fullRenderTimer = setTimeout(mountNextChunk, 290);
       }
     }
-    if (!opts._loaded && (resolved.missingRoot || resolved.entryIDs?.some((id) => !info.byId.has(id) && !isPendingChatDelete(id)))) {
-      ensureThreadRootLoaded(activeThreadRoot, false, resolved.latest?.id);
+    const missingEntries = !!(resolved.missingRoot || resolved.entryIDs?.some((id) => !info.byId.has(id) && !isPendingChatDelete(id)));
+    if (!opts._loaded && (missingEntries || resolved.workerLinksTrimmed)) {
+      ensureThreadRootLoaded(activeThreadRoot, false, resolved.latest?.id, { silent: !missingEntries });
     }
   }
   function closeThreadDrawer(opts = {}) {

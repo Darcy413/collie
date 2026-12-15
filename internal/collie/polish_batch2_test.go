@@ -787,7 +787,7 @@ func TestPolishBatch2Peer401DegradeAndMemoryBackup(t *testing.T) {
 	}
 
 	// 3d) Web UI static check: revoked peer displays "已失效 · 需重配" + inline one-click repair CTA.
-	appBytes, err := readWebBundleFile(filepath.Join("..", "..", "web", "app.js"))
+	appBytes, err := readWebAllAppJS(filepath.Join("..", "..", "web"))
 	if err != nil {
 		t.Fatal(err)
 	}

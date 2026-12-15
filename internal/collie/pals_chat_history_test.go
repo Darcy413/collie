@@ -339,12 +339,15 @@ const vm = require("vm");
 const assert = require("assert");
 process.on("unhandledRejection", () => {});
 
+const bundle = require("./scripts/web-bundle.cjs");
 const htmlSrc = fs.readFileSync("web/index.html", "utf8");
-const appSrc = require("./scripts/web-bundle.cjs").readWebAppJS();
-const cssSrc = require("./scripts/web-bundle.cjs").readWebAppCSS();
+const appSrc = bundle.readWebAppJS();
+const panelsSrc = bundle.readWebAppPanelsJS();
+const allAppSrc = bundle.readWebAllAppJS();
+const cssSrc = bundle.readWebAppCSS();
 const i18nSrc = fs.readFileSync("web/i18n.js", "utf8");
 const demoHtmlSrc = fs.readFileSync("docs/demo/index.html", "utf8");
-const demoAppSrc = fs.readFileSync("docs/demo/app.js", "utf8");
+const demoAppSrc = bundle.readDemoAllAppJS();
 const demoCssSrc = fs.readFileSync("docs/demo/app.css", "utf8");
 const demoI18nSrc = fs.readFileSync("docs/demo/i18n.js", "utf8");
 
@@ -360,7 +363,7 @@ for (const [name, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCs
     assert.ok(src.includes(kept), name + " missing Pals action / 1-on-1 chat CSS: " + kept);
   }
 }
-for (const [name, src] of [["web/app.js", appSrc], ["docs/demo/app.js", demoAppSrc]]) {
+for (const [name, src] of [["web/app.js", allAppSrc], ["docs/demo/app.js", demoAppSrc]]) {
   for (const retired of ["function groupPeerHistoryTopics(", "function renderPeerTimelineTurnHTML("]) {
     assert.ok(!src.includes(retired), name + " must not reintroduce union-find timeline bloat JS: " + retired);
   }
@@ -540,10 +543,17 @@ const searched = [];
 const instrumented = appSrc.replace(
   marker,
   "  openSuperSearchWithQueryFn = (q) => { globalThis.__searched.push(q); return true; };\n" +
-  "  globalThis.__test = { openPeerModal, openPeerHistoryModal, enterPeerHistory, exitPeerHistory, composeToPeer, searchPeerInChat, peerActionDisplayName, populatePeerActionPopover, parsePeerRef, extractPeerNameFromEventText };\n})();"
+  "  globalThis.__test = { openPeerModal, searchPeerInChat, parsePeerRef, extractPeerNameFromEventText, mountAppPanelsIfRegistered };\n})();"
 );
 ctx.__searched = searched;
 vm.runInNewContext(instrumented, ctx, { filename: "web/app.js" });
+const panelsMarker = "  return __panelsExport;\n};";
+vm.runInNewContext(
+  panelsSrc.replace(panelsMarker, "  Object.assign(globalThis.__test, { openPeerHistoryModal, enterPeerHistory, exitPeerHistory, composeToPeer, peerActionDisplayName, populatePeerActionPopover });\n" + panelsMarker),
+  ctx,
+  { filename: "web/app-panels.js" }
+);
+ctx.__test.mountAppPanelsIfRegistered();
 const T = ctx.__test;
 
 (async () => {

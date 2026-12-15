@@ -2094,16 +2094,14 @@ html.is-idle .inplace-receipt .rr-ico {
 .md-gallery .gal-tile:hover { border-color: var(--line-2); box-shadow: none; }
 .md-gallery .gal-tile:active { transform: scale(.99); }
 .md-gallery .gal-tile:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.md-gallery.is-1 .gal-tile { inline-size: fit-content; max-inline-size: 100%; max-block-size: 300px; }
+.md-gallery.is-1 .gal-tile { inline-size: 100%; block-size: auto; aspect-ratio: 16 / 10; max-inline-size: 100%; max-block-size: 300px; }
 .md-gallery.is-1 .gal-tile:has(img:not([src])):not(.broken),
-.md-gallery.is-1 .gal-tile:has(img.is-img-loading:not([width])):not(.broken) { inline-size: 100%; block-size: auto; aspect-ratio: 16 / 10; }
+.md-gallery.is-1 .gal-tile:has(img.is-img-loading:not([width])):not(.broken) { animation: none; }
 .md-gallery.is-2 .gal-tile { aspect-ratio: 4 / 3; }
 .md-gallery.is-3 .gal-tile { aspect-ratio: 1 / 1; }
 .md-gallery.is-4 .gal-tile { aspect-ratio: 16 / 10; }
 .md-gallery.is-many .gal-tile { aspect-ratio: 4 / 3; }
 .md-gallery:not(.is-1) .gal-tile:has(img:not([src])):not(.broken) { inline-size: 100%; block-size: auto; animation: none; }
-.md-gallery.is-1 .gal-tile:has(img:not([src])):not(.broken),
-.md-gallery.is-1 .gal-tile:has(img.is-img-loading:not([width])):not(.broken) { animation: none; }
 .md-gallery .gal-tile img {
   display: block; inline-size: 100%; block-size: 100%;
   max-inline-size: 100%; max-block-size: none; object-fit: cover;
@@ -2111,8 +2109,8 @@ html.is-idle .inplace-receipt .rr-ico {
 .md-gallery:not(.is-1) .gal-tile img { position: absolute; inset: 0; }
 .md-gallery .gal-tile img:not([src]) { display: none; }
 .md-gallery.is-1 .gal-tile img {
-  position: static;
-  inline-size: auto; block-size: auto; max-inline-size: 100%; max-block-size: 300px; object-fit: contain;
+  position: absolute; inset: 0;
+  inline-size: 100%; block-size: 100%; max-inline-size: 100%; max-block-size: 300px; object-fit: contain; object-position: center;
 }
 .gal-cap {
   position: absolute; left: 8px; bottom: 8px; max-width: calc(100% - 16px);
@@ -2175,15 +2173,14 @@ html.is-idle .inplace-receipt .rr-ico {
 .file-gallery .gal-tile:active { transform: scale(.99); }
 .file-gallery .gal-tile:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .file-gallery.is-1 .gal-tile {
-  inline-size: fit-content;
+  inline-size: min(480px, 100%);
+  block-size: auto;
+  aspect-ratio: 16 / 10;
   max-inline-size: 100%;
   max-block-size: var(--fg-single-max-h);
 }
 .file-gallery.is-1 .gal-tile:has(img:not([src])):not(.broken),
 .file-gallery.is-1 .gal-tile:has(img.is-img-loading:not([width])):not(.broken) {
-  inline-size: min(320px, 100%);
-  block-size: auto;
-  aspect-ratio: 16 / 10;
   animation: none;
 }
 .file-gallery:not(.is-1) .gal-tile {
@@ -2214,9 +2211,10 @@ html.is-idle .inplace-receipt .rr-ico {
 }
 .file-gallery .gal-tile img:not([src]) { display: none; }
 .file-gallery.is-1 .gal-tile img {
-  position: static;
-  inline-size: auto;
-  block-size: auto;
+  position: absolute;
+  inset: 0;
+  inline-size: 100%;
+  block-size: 100%;
   max-inline-size: 100%;
   max-block-size: calc(var(--fg-single-max-h) - 2px);
   object-fit: contain;

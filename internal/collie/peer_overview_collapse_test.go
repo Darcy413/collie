@@ -56,7 +56,9 @@ const fs = require("fs");
 const vm = require("vm");
 const assert = require("assert/strict");
 
-const appSrc = require("./scripts/web-bundle.cjs").readWebAppJS();
+const bundle = require("./scripts/web-bundle.cjs");
+const appSrc = bundle.readWebAppJS();
+const panelsSrc = bundle.readWebAppPanelsJS();
 const i18nSrc = fs.readFileSync("web/i18n.js", "utf8");
 const marker = "  boot();\n})();";
 assert.ok(appSrc.includes(marker), "app.js keeps boot tail marker");
@@ -160,8 +162,10 @@ const ctx = {
 ctx.window = ctx;
 ctx.globalThis = ctx;
 vm.runInNewContext(i18nSrc, ctx, { filename: "web/i18n.js" });
-const expose = "  globalThis.__T = { setPeers: (p) => { peersPayload = p; }, getExpanded: () => peerOvExpanded, setExpanded: (v) => { peerOvExpanded = !!v; }, peerOverviewState, integrationsHTML };\n})();";
+const expose = "  globalThis.__T = { setPeers: (p) => { peersPayload = p; }, integrationsHTML, mountAppPanelsIfRegistered };\n})();";
 vm.runInNewContext(appSrc.replace(marker, expose), ctx, { filename: "web/app.js" });
+vm.runInNewContext(panelsSrc.replace("  return __panelsExport;\n};", "  Object.assign(globalThis.__T, { getExpanded: () => peerOvExpanded, setExpanded: (v) => { peerOvExpanded = !!v; }, peerOverviewState });\n  return __panelsExport;\n};"), ctx, { filename: "web/app-panels.js" });
+ctx.__T.mountAppPanelsIfRegistered();
 const T = ctx.__T;
 
 const mkPeer = (i, status = "active") => ({

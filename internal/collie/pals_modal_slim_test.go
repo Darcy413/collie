@@ -17,10 +17,13 @@ const vm = require("vm");
 const assert = require("assert");
 process.on("unhandledRejection", () => {});
 
-const appSrc = require("./scripts/web-bundle.cjs").readWebAppJS();
-const cssSrc = require("./scripts/web-bundle.cjs").readWebAppCSS();
+const bundle = require("./scripts/web-bundle.cjs");
+const appSrc = bundle.readWebAppJS();
+const panelsSrc = bundle.readWebAppPanelsJS();
+const allAppSrc = bundle.readWebAllAppJS();
+const cssSrc = bundle.readWebAppCSS();
 const i18nSrc = fs.readFileSync("web/i18n.js", "utf8");
-const demoAppSrc = fs.readFileSync("docs/demo/app.js", "utf8");
+const demoAppSrc = bundle.readDemoAllAppJS();
 const demoCssSrc = fs.readFileSync("docs/demo/app.css", "utf8");
 const demoI18nSrc = fs.readFileSync("docs/demo/i18n.js", "utf8");
 
@@ -65,7 +68,7 @@ const jsMarkers = [
   'id="peer-tab-ink"',
   "async function togglePeerPause(pid, pause)",
 ];
-for (const [name, src] of [["web/app.js", appSrc], ["docs/demo/app.js", demoAppSrc]]) {
+for (const [name, src] of [["web/app*.js", allAppSrc], ["docs/demo/app*.js", demoAppSrc]]) {
   for (const marker of jsMarkers) {
     assert.ok(src.includes(marker), name + " missing slim JS marker: " + marker);
   }
@@ -259,9 +262,11 @@ ctx.globalThis = ctx;
 const marker = "  boot();\n})();";
 const instrumented = appSrc.replace(
   marker,
-  "  globalThis.__test = { openPeerModal, switchPeerTab, openPeerPopover, populatePeerActionPopover, togglePeerPause, stopPeerModalResources, pinPopoverForClose };\n})();"
+  "  globalThis.__test = { openPeerModal, mountAppPanelsIfRegistered };\n})();"
 );
 vm.runInNewContext(instrumented, ctx, { filename: "web/app.js" });
+vm.runInNewContext(panelsSrc.replace("  return __panelsExport;\n};", "  Object.assign(globalThis.__test, { switchPeerTab, openPeerPopover, populatePeerActionPopover, togglePeerPause, stopPeerModalResources, pinPopoverForClose });\n  return __panelsExport;\n};"), ctx, { filename: "web/app-panels.js" });
+ctx.__test.mountAppPanelsIfRegistered();
 const T = ctx.__test;
 
 (async () => {

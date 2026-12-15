@@ -49,6 +49,10 @@ case "${1:-}" in
     read_bundle_manifest AppJSFiles
     exit 0
     ;;
+  --list-panels-js)
+    read_bundle_manifest AppPanelsJSFiles
+    exit 0
+    ;;
   --list-css)
     read_bundle_manifest AppCSSFiles
     exit 0
@@ -56,7 +60,7 @@ case "${1:-}" in
   "")
     ;;
   *)
-    printf 'usage: sh scripts/demo.sh [--list-js|--list-css]\n' >&2
+    printf 'usage: sh scripts/demo.sh [--list-js|--list-panels-js|--list-css]\n' >&2
     exit 2
     ;;
 esac
@@ -78,6 +82,18 @@ sed -e 's#src="/icon.svg"#src="icon.svg"#g' \
     -e 's#"/icon.svg"#"icon.svg"#g' \
     -e 's#"/avatars/#"avatars/#g' -e 's#"/vendor/#"vendor/#g' -e 's#"/api/qr?text=#"demo-qr.png?text=#g' -e 's#`/api/qr?text=#`demo-qr.png?text=#g' "$out/.app.raw.js" > "$out/app.js"
 rm -f "$out/.app.raw.js"
+{
+  printf '%s\n' '/* Collie — lazy automation/peers/memory/settings panels. No build step, no framework. */'
+  printf '%s\n' 'window.__collieRegisterPanels = function(__H) {'
+  printf '%s\n' '  "use strict";'
+  cat_bundle_files AppPanelsJSFiles
+  printf '%s\n' '  return __panelsExport;'
+  printf '%s\n' '};'
+} > "$out/.app-panels.raw.js"
+sed -e 's#src="/icon.svg"#src="icon.svg"#g' \
+    -e 's#"/icon.svg"#"icon.svg"#g' \
+    -e 's#"/avatars/#"avatars/#g' -e 's#"/vendor/#"vendor/#g' -e 's#"/api/qr?text=#"demo-qr.png?text=#g' -e 's#`/api/qr?text=#`demo-qr.png?text=#g' "$out/.app-panels.raw.js" > "$out/app-panels.js"
+rm -f "$out/.app-panels.raw.js"
 sed -e 's#href="/#href="#g' -e 's#src="/#src="#g' \
     -e 's#<script src="app.js"></script>#<script src="demo.js"></script>\n<script src="app.js"></script>#' \
     -e 's#<title>Collie</title>#<title>Collie 演示</title>#' \

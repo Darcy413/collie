@@ -373,7 +373,7 @@ func TestHandoverCap250KAndCopyContract(t *testing.T) {
 			}
 		}
 	}
-	demoApp := read("docs/demo/app.js")
+	demoApp := read("docs/demo/app.js") + "\n" + read("docs/demo/app-panels.js")
 	for _, want := range []string{
 		`tx("collie.head.autoRotate", "自动交接 {pct}%（上限 250k）"`,
 		`tx("set.rotateHelp", "窗口大小按 agent 算，单次最多 250k")`,

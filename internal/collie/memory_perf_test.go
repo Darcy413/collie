@@ -473,8 +473,10 @@ const fs = require("node:fs");
 const vm = require("node:vm");
 const assert = require("node:assert/strict");
 
-const cssSrc = require("./scripts/web-bundle.cjs").readWebAppCSS();
-const appSrc = require("./scripts/web-bundle.cjs").readWebAppJS();
+const bundle = require("./scripts/web-bundle.cjs");
+const cssSrc = bundle.readWebAppCSS();
+const appSrc = bundle.readWebAppJS();
+const panelsSrc = bundle.readWebAppPanelsJS();
 
 // 1) CSS containment contracts: off-screen archive lists use content-visibility: auto with fallback
 assert.match(cssSrc, /\.mem-done-blist > \.mem-fold\s*\{[\s\S]*?content-visibility:\s*auto;[\s\S]*?contain-intrinsic-block-size:\s*auto\s+\d+px;/,
@@ -651,9 +653,11 @@ ctx.globalThis = ctx;
 const marker = "  boot();\n})();";
 const instrumented = appSrc.replace(
   marker,
-  "  globalThis.__test = { renderMemoryHTML, buildRemoteSearchMemoryView, renderMemCrewHTML, inboxHTML, timersHTML, recommendedRoutinesHTML, syncRecommendedSummaryMeta, syncInboxOverflow, setupInboxInfiniteScroll, selectInboxThread, openAuto, loadAuto, autoCache, getInboxLimit: () => inboxRenderLimit, getRecommendedFoldOpen: () => recommendedFoldOpen, setRecommendedFoldOpen: (v) => { recommendedFoldOpen = !!v; }, setSup: (s) => { sup = normSup(s); }, setView: (v) => { view = v; }, setAutoTab: (t) => { autoTab = t; }, getBody: () => $(\"#auto-body\") };\n})();"
+  "  globalThis.__test = { buildRemoteSearchMemoryView, inboxHTML, timersHTML, syncInboxOverflow, setupInboxInfiniteScroll, selectInboxThread, openAuto, loadAuto, autoCache, mountAppPanelsIfRegistered, getInboxLimit: () => inboxRenderLimit, getRecommendedFoldOpen: () => recommendedFoldOpen, setRecommendedFoldOpen: (v) => { recommendedFoldOpen = !!v; }, setSup: (s) => { sup = normSup(s); }, setView: (v) => { view = v; }, setAutoTab: (t) => { autoTab = t; }, getBody: () => $(\"#auto-body\") };\n})();"
 );
 vm.runInNewContext(instrumented, ctx, { filename: "web/app.js" });
+vm.runInNewContext(panelsSrc.replace("  return __panelsExport;\n};", "  Object.assign(globalThis.__test, { renderMemoryHTML, renderMemCrewHTML, recommendedRoutinesHTML, syncRecommendedSummaryMeta });\n  return __panelsExport;\n};"), ctx, { filename: "web/app-panels.js" });
+ctx.__test.mountAppPanelsIfRegistered();
 const T = ctx.__test;
 
 // 2) Memory page: 350 archived files x 400 workers renders lazily with 0 textareas in <50ms

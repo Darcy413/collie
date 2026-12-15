@@ -1004,7 +1004,7 @@ func TestFeishuOnboardPersonaJSContract(t *testing.T) {
 const fs = require("fs");
 const path = require("path");
 const root = process.argv[1];
-const appJs = require(path.resolve(root, "scripts/web-bundle.cjs")).readWebAppJS(root);
+const appJs = require(path.resolve(root, "scripts/web-bundle.cjs")).readWebAllAppJS(root);
 const appCss = require(path.resolve(root, "scripts/web-bundle.cjs")).readWebAppCSS(root);
 const demoJs = fs.readFileSync(path.join(root, "scripts/demo/demo.js"), "utf8");
 

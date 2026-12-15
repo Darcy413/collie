@@ -14,13 +14,16 @@ const vm = require("vm");
 const assert = require("assert");
 
 const htmlSrc = fs.readFileSync("web/index.html", "utf8");
-const cssSrc = require("./scripts/web-bundle.cjs").readWebAppCSS();
-const appSrc = require("./scripts/web-bundle.cjs").readWebAppJS();
+const bundle = require("./scripts/web-bundle.cjs");
+const cssSrc = bundle.readWebAppCSS();
+const appSrc = bundle.readWebAppJS();
+const panelsSrc = bundle.readWebAppPanelsJS();
+const allAppSrc = bundle.readWebAllAppJS();
 
 // 1) Static contract checks (opt-in #t-bar stays hidden by default; fallback lives in Settings)
 assert.ok(htmlSrc.includes('<div class="chips is-collapsed" id="t-bar" hidden>') && htmlSrc.includes('id="t-toggle"') && htmlSrc.includes('id="t-controls" hidden') && htmlSrc.includes('id="t-reset"') && htmlSrc.includes('id="t-quota"'), "index.html must keep opt-in dispatch capsule hidden by default with controls, reset, and quota %");
-assert.ok(appSrc.includes("不同任务想用不同模型？直接在对话里告诉 Collie，说一遍就能记住。"), "settings fallback card must carry the pale-gray chat hint");
-assert.ok(appSrc.includes('id="fs-swap-toggle-btn"') && appSrc.includes('id="fs-swap-panel"'), "Feishu configured modal must provide inline swap bot entry");
+assert.ok(allAppSrc.includes("不同任务想用不同模型？直接在对话里告诉 Collie，说一遍就能记住。"), "settings fallback card must carry the pale-gray chat hint");
+assert.ok(allAppSrc.includes('id="fs-swap-toggle-btn"') && allAppSrc.includes('id="fs-swap-panel"'), "Feishu configured modal must provide inline swap bot entry");
 assert.ok(cssSrc.includes(".dispatch-pill") && cssSrc.includes(".dispatch-reset") && cssSrc.includes(".int-sec-head") && cssSrc.includes(".int-set-note"), "app.css must style dispatch capsule, swap button header, and settings hint note");
 
 function makeClassList() {
@@ -152,9 +155,11 @@ ctx.globalThis = ctx;
 const marker = "  boot();\n})();";
 const instrumented = appSrc.replace(
   marker,
-  "  globalThis.__test = { setSup: (s) => { sup = normSup(s); }, setState: (st) => { localState = st; state = mergedState(); }, setView: (v) => { view = v; }, renderTarget, sendSuper, activePending, renderSuper, settingsHTML, entryPendingNow };\n})();"
+  "  globalThis.__test = { setSup: (s) => { sup = normSup(s); }, setState: (st) => { localState = st; state = mergedState(); }, setView: (v) => { view = v; }, renderTarget, sendSuper, activePending, renderSuper, settingsHTML, entryPendingNow, mountAppPanelsIfRegistered };\n})();"
 );
 vm.runInNewContext(instrumented, ctx, { filename: "web/app.js" });
+vm.runInNewContext(panelsSrc, ctx, { filename: "web/app-panels.js" });
+ctx.__test.mountAppPanelsIfRegistered();
 
 (async () => {
   const T = ctx.__test;

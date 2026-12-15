@@ -38,7 +38,8 @@ const bundle = require(path.resolve(rootDir, "scripts/web-bundle.cjs"));
 const cssSrc = bundle.readWebAppCSS(rootDir);
 const demoCssSrc = fs.readFileSync(path.join(rootDir, "docs", "demo", "app.css"), "utf8");
 const appSrc = bundle.readWebAppJS(rootDir);
-const demoAppSrc = fs.readFileSync(path.join(rootDir, "docs", "demo", "app.js"), "utf8");
+const panelsSrc = bundle.readWebAppPanelsJS(rootDir);
+const demoAppSrc = bundle.readDemoAllAppJS(rootDir);
 const shareCssSrc = fs.readFileSync(path.join(rootDir, "web", "share-card.css"), "utf8");
 const demoShareCssSrc = fs.readFileSync(path.join(rootDir, "docs", "demo", "share-card.css"), "utf8");
 const shareJsSrc = fs.readFileSync(path.join(rootDir, "web", "share-card.js"), "utf8");
@@ -268,7 +269,7 @@ const expose = [
   "    setNotebookData: (d) => { notebookData = d; _lastNotebookRenderKey = ''; },",
   "    renderNotebook, setSup: (s) => { sup = normSup(s); }, setHist: (h) => { hist = h || []; },",
   "    setState: (s) => { state = { ...state, ...s }; },",
-  "    collectArchivedWorkerTasks, archiveForWorker, peerOverviewRowsHTML, renderMemoryHTML,",
+  "    collectArchivedWorkerTasks, archiveForWorker, mountAppPanelsIfRegistered,",
   "    renderPrefs, setPrefsTab: (t) => { prefsTab = t; },",
   "    cleanModelOptionSubId,",
   "    runSearchRender: (q, hits, total, hasMore) => {",
@@ -280,6 +281,14 @@ const expose = [
   "  };",
 ].join("\n");
 vm.runInContext(appSrc.replace(bootMarker, expose + "\n})();"), ctx, { filename: "web/app.js" });
+const panelsMarker = "  return __panelsExport;\n};";
+assert.equal(panelsSrc.includes(panelsMarker), true, "panels export marker present in web/app-panels.js");
+vm.runInContext(
+  panelsSrc.replace(panelsMarker, "  Object.assign(window.__UX, { peerOverviewRowsHTML, renderMemoryHTML });\n" + panelsMarker),
+  ctx,
+  { filename: "web/app-panels.js" }
+);
+ctx.__UX.mountAppPanelsIfRegistered();
 const UX = ctx.__UX;
 
 // The last persisted dream outcome renders independently of the dream log.

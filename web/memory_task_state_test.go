@@ -18,9 +18,10 @@ const vm = require("node:vm");
 const root = process.cwd();
 const bundleHelper = require(path.resolve(root, "scripts/web-bundle.cjs"));
 const appSrc = bundleHelper.readWebAppJS(root);
+const panelsSrc = bundleHelper.readWebAppPanelsJS(root);
 const cssSrc = bundleHelper.readWebAppCSS(root);
 const demoCssSrc = fs.readFileSync(path.resolve(root, "docs/demo/app.css"), "utf8");
-const demoAppSrc = fs.readFileSync(path.resolve(root, "docs/demo/app.js"), "utf8");
+const demoPanelsSrc = fs.readFileSync(path.resolve(root, "docs/demo/app-panels.js"), "utf8");
 const notebookJsSrc = fs.readFileSync(path.resolve(root, "web/js/16-notebook.js"), "utf8");
 const i18nSrc = fs.readFileSync(path.resolve(root, "web/i18n.js"), "utf8");
 const demoMockSrc = fs.readFileSync(path.resolve(root, "scripts/demo/demo.js"), "utf8");
@@ -34,7 +35,7 @@ for (const [label, css] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoC
   assert.ok(css.includes(".mem-task-act:focus-visible"), label + " must style :focus-visible outline for .mem-task-act");
   assert.ok(css.includes(".mem-done-blist > .mem-task-row {"), label + " must apply content-visibility: auto to archived task rows");
 }
-assert.ok(demoAppSrc.includes("mem-task-state"), "docs/demo/app.js must be synced with memory task-state actions");
+assert.ok(demoPanelsSrc.includes("mem-task-state"), "docs/demo/app-panels.js must be synced with memory task-state actions");
 assert.ok(!notebookJsSrc.includes("mem-task-state") && !notebookJsSrc.includes("mem-task-act"), "floating notebook (16-notebook.js) must stay minimal without archive/restore buttons");
 
 // 2) Lightweight VM harness (Node v22 OOM-safe: scalar assertions only, never pass fake DomNodes to assert).
@@ -200,9 +201,12 @@ vm.runInNewContext(i18nSrc, ctx, { filename: "web/i18n.js" });
 const marker = "  boot();\n})();";
 const instrumented = appSrc.replace(
   marker,
-  "  globalThis.__T = { memoryTaskTargetState, renderMemoryCardHTML, renderMemoryHTML, hydrateMemoryFold, memDoneState, setView: (v) => { view = v; }, setAutoTab: (t) => { autoTab = t; }, setMemData: (d) => { memData = d; } };\n})();"
+  "  globalThis.__T = { memDoneState, mountAppPanelsIfRegistered, setView: (v) => { view = v; }, setAutoTab: (t) => { autoTab = t; }, setMemData: (d) => { memData = d; } };\n})();"
 );
 vm.runInNewContext(instrumented, ctx, { filename: "web/app.js" });
+const pMarker = "  return __panelsExport;\n};";
+vm.runInNewContext(panelsSrc.replace(pMarker, "  Object.assign(globalThis.__T, { memoryTaskTargetState, renderMemoryCardHTML, renderMemoryHTML, hydrateMemoryFold });\n  return __panelsExport;\n};"), ctx, { filename: "web/app-panels.js" });
+ctx.__T.mountAppPanelsIfRegistered();
 const T = ctx.__T;
 
 // 3) Pure target-state classifier excludes index.md, notes, instructions, okr, and nested paths.

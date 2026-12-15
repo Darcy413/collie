@@ -17,8 +17,10 @@ import (
 // single strict-mode IIFE closure so all hoisted functions and shared lexical
 // state keep their exact evaluation order without global pollution or TDZ bugs.
 const (
-	AppJSHeader = "/* Collie — web console + super-agent for herdr. No build step, no framework. */\n(() => {\n  \"use strict\";\n"
-	AppJSFooter = "})();\n"
+	AppJSHeader       = "/* Collie — web console + super-agent for herdr. No build step, no framework. */\n(() => {\n  \"use strict\";\n"
+	AppJSFooter       = "})();\n"
+	AppPanelsJSHeader = "/* Collie — lazy automation/peers/memory/settings panels. No build step, no framework. */\nwindow.__collieRegisterPanels = function(__H) {\n  \"use strict\";\n"
+	AppPanelsJSFooter = "  return __panelsExport;\n};\n"
 )
 
 // AppJSFiles is the deterministic load order for the modular browser runtime
@@ -43,11 +45,7 @@ var AppJSFiles = []string{
 	"js/06-collie-asks-compose.js",
 	"js/06a-pending-queue.js",
 	"js/07a-automation.js",
-	"js/07b-integrations.js",
 	"js/07c-local-plugins.js",
-	"js/08-peers.js",
-	"js/09-memory.js",
-	"js/10-inbox-timers-settings.js",
 	"js/11a-ext-history.js",
 	"js/11b-prefs-ui.js",
 	"js/11c-devices-updates.js",
@@ -65,6 +63,18 @@ var AppJSFiles = []string{
 	"js/19-markdown-visuals.js",
 	"js/19a-markdown-stream.js",
 	"js/20-input-menus-boot.js",
+}
+
+// AppPanelsJSFiles is the deterministic load order for the on-demand lazy
+// panels bundle assembled into /app-panels.js (automation tabs, peers modal,
+// memory editor, integrations & settings). Excluded from first-screen /app.js.
+var AppPanelsJSFiles = []string{
+	"js/07p-panels-bridge.js",
+	"js/07b-integrations.js",
+	"js/08-peers.js",
+	"js/09-memory.js",
+	"js/10-inbox-timers-settings.js",
+	"js/10p-panels-export.js",
 }
 
 // AppCSSFiles is the deterministic cascade order for the modular stylesheets
@@ -112,6 +122,38 @@ func AssembleServedAppJS(fsys fs.FS) ([]byte, error) {
 		buf.Write(stripJSCommentLines(part))
 	}
 	buf.WriteString(AppJSFooter)
+	return buf.Bytes(), nil
+}
+
+// AssembleAppPanelsJS concatenates AppPanelsJSFiles from fsys verbatim inside
+// AppPanelsJSHeader/AppPanelsJSFooter for source checks, tests, and demo builds.
+func AssembleAppPanelsJS(fsys fs.FS) ([]byte, error) {
+	var buf bytes.Buffer
+	buf.WriteString(AppPanelsJSHeader)
+	for _, name := range AppPanelsJSFiles {
+		part, err := fs.ReadFile(fsys, name)
+		if err != nil {
+			return nil, err
+		}
+		buf.Write(part)
+	}
+	buf.WriteString(AppPanelsJSFooter)
+	return buf.Bytes(), nil
+}
+
+// AssembleServedAppPanelsJS concatenates AppPanelsJSFiles while stripping
+// comments and redundant whitespace for HTTP serving at /app-panels.js.
+func AssembleServedAppPanelsJS(fsys fs.FS) ([]byte, error) {
+	var buf bytes.Buffer
+	buf.Write(stripJSCommentLines([]byte(AppPanelsJSHeader)))
+	for _, name := range AppPanelsJSFiles {
+		part, err := fs.ReadFile(fsys, name)
+		if err != nil {
+			return nil, err
+		}
+		buf.Write(stripJSCommentLines(part))
+	}
+	buf.WriteString(AppPanelsJSFooter)
 	return buf.Bytes(), nil
 }
 
@@ -925,6 +967,15 @@ func AppJS() []byte {
 	return b
 }
 
+// AppPanelsJS returns the assembled embedded /app-panels.js bytes.
+func AppPanelsJS() []byte {
+	b, err := AssembleAppPanelsJS(rawFS)
+	if err != nil {
+		panic("web: assemble embedded app-panels.js: " + err.Error())
+	}
+	return b
+}
+
 // AppCSS returns the assembled embedded /app.css bytes.
 func AppCSS() []byte {
 	b, err := AssembleAppCSS(rawFS)
@@ -948,6 +999,7 @@ var versionedIndexAssets = []string{
 	"cache.js",
 	"quota.js",
 	"share-card.js",
+	"app-panels.js",
 	"app.js",
 }
 
@@ -996,6 +1048,10 @@ type BundleFS struct {
 	jsOnce  sync.Once
 	jsBytes []byte
 	jsErr   error
+
+	panelsOnce  sync.Once
+	panelsBytes []byte
+	panelsErr   error
 
 	cssOnce  sync.Once
 	cssBytes []byte
@@ -1063,6 +1119,11 @@ func (b *BundleFS) loadVirtual(name string) ([]byte, bool, error) {
 			b.jsBytes, b.jsErr = AssembleServedAppJS(b.raw)
 		})
 		return b.jsBytes, true, b.jsErr
+	case "app-panels.js":
+		b.panelsOnce.Do(func() {
+			b.panelsBytes, b.panelsErr = AssembleServedAppPanelsJS(b.raw)
+		})
+		return b.panelsBytes, true, b.panelsErr
 	case "app.css":
 		b.cssOnce.Do(func() {
 			b.cssBytes, b.cssErr = AssembleServedAppCSS(b.raw)
@@ -1171,7 +1232,7 @@ func (b *BundleFS) ReadDir(name string) ([]fs.DirEntry, error) {
 		merged = append(merged, e)
 		has[e.Name()] = true
 	}
-	for _, virt := range []string{"app.css", "app.js"} {
+	for _, virt := range []string{"app.css", "app.js", "app-panels.js"} {
 		if has[virt] {
 			continue
 		}

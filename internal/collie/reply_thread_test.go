@@ -193,7 +193,9 @@ const vm = require("vm");
 const topicFixture = require(process.env.COLLIE_TOPIC_TEST_HELPER);
 const assert = require("assert/strict");
 
-const appSrc = require(path.resolve(process.argv[1], "scripts/web-bundle.cjs")).readWebAppJS(process.argv[1]);
+const bundle = require(path.resolve(process.argv[1], "scripts/web-bundle.cjs"));
+const appSrc = bundle.readWebAppJS(process.argv[1]);
+const panelsSrc = bundle.readWebAppPanelsJS(process.argv[1]);
 
 function makeClassList() {
   const set = new Set();
@@ -466,10 +468,12 @@ ctx.globalThis = ctx;
 const marker = "  boot();\n})();";
 assert.ok(appSrc.includes(marker), "expected boot() tail in web/app.js");
 const instrumented = appSrc.replace(marker,
-  "  globalThis.__test = { getSup: () => sup, setSup: (s) => { sup = normSup(s); }, resetChat: () => { older = []; tdEntries = []; tdRootFetchTried.clear(); invalidateEntryCaches(); pendingSays.length = 0; dismissedLocal.clear(); }, setState: (st) => { localState = st; state = mergedState(); }, setHist: (h) => { hist = h || []; }, setView: (v) => { view = v; }, setBooted: (b) => { booted = !!b; }, route, connect, renderSuper, renderSide, itemHTML, computeReplyThreads, computeWorkerThreadMap, extractGoalFromTask, agentTaskSummary, threadTitleFromText, renderCollieThreadsMenu, setThreadsExpanded, getThreadsExpanded: () => threadsExpanded, dismissPending, extractThreadWorkers, openThreadDrawer, openThreadFromAnywhere, closeThreadDrawer, getActiveThreadRoot: () => activeThreadRoot, settingsHTML, renderPrefs, notifyEnvState, syncCollieNotifyWatermark, sendTestNotification };\n})();"
+  "  globalThis.__test = { getSup: () => sup, setSup: (s) => { sup = normSup(s); }, resetChat: () => { older = []; tdEntries = []; tdRootFetchTried.clear(); invalidateEntryCaches(); pendingSays.length = 0; dismissedLocal.clear(); }, setState: (st) => { localState = st; state = mergedState(); }, setHist: (h) => { hist = h || []; }, setView: (v) => { view = v; }, setBooted: (b) => { booted = !!b; }, route, connect, renderSuper, renderSide, itemHTML, computeReplyThreads, computeWorkerThreadMap, extractGoalFromTask, agentTaskSummary, threadTitleFromText, renderCollieThreadsMenu, setThreadsExpanded, getThreadsExpanded: () => threadsExpanded, dismissPending, extractThreadWorkers, openThreadDrawer, openThreadFromAnywhere, closeThreadDrawer, getActiveThreadRoot: () => activeThreadRoot, settingsHTML, renderPrefs, notifyEnvState, syncCollieNotifyWatermark, sendTestNotification, mountAppPanelsIfRegistered };\n})();"
 );
 topicFixture.install(ctx);
 vm.runInNewContext(topicFixture.instrument(instrumented), ctx, { filename: "web/app.js" });
+vm.runInNewContext(panelsSrc, ctx, { filename: "web/app-panels.js" });
+ctx.__test.mountAppPanelsIfRegistered();
 
 const flush = () => new Promise((r) => setImmediate(r));
 const settle = async (n = 8) => { for (let i = 0; i < n; i++) await flush(); };

@@ -105,6 +105,24 @@
 .mine-media.is-single .thumb {
   --thumb-max-w: min(340px, 74vw);
   --thumb-max-h: 260px;
+  position: relative;
+  inline-size: var(--thumb-max-w);
+  block-size: auto;
+  aspect-ratio: 4 / 3;
+  max-block-size: var(--thumb-max-h);
+}
+.mine-media.is-single .thumb:has(img:not([src])):not(.broken),
+.mine-media.is-single .thumb:has(img.is-img-loading:not([width])):not(.broken) {
+  inline-size: var(--thumb-max-w);
+  block-size: auto;
+}
+.mine-media.is-single .thumb img {
+  position: absolute;
+  inset: 0;
+  inline-size: 100%;
+  block-size: 100%;
+  max-block-size: none;
+  object-fit: contain;
 }
 .mine-media.is-grid-2 .thumbs {
   display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));

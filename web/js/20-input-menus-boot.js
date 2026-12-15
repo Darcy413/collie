@@ -3779,13 +3779,7 @@
   var shareCardScriptPromise = null;
   var shareCardOpenSeq = 0;
   function shareCardAssetUrl(fileName, refSel, refFile) {
-    try {
-      const el = document.querySelector?.(refSel);
-      const raw = el?.getAttribute?.(refSel.startsWith("link") ? "href" : "src") || "";
-      const idx = raw.indexOf(refFile);
-      if (idx >= 0) return raw.slice(0, idx) + fileName + raw.slice(idx + refFile.length);
-    } catch {}
-    return "/" + fileName;
+    return lazyAssetUrl(fileName, refSel, refFile);
   }
   function isShareCardStyleReady() {
     const existing = document.querySelector?.('link[rel="stylesheet"][data-share-card-css], link[rel="stylesheet"][href*="share-card.css"]');
@@ -3880,6 +3874,128 @@
     }).catch(() => {
       if (seq === shareCardOpenSeq) {
         toast(tx("share.loadFailed", "分享卡组件加载失败，请重试"), "attn");
+      }
+      return false;
+    });
+  }
+
+  var _panelsApi = null;
+  var _panelsLoadPromise = null;
+  var _panelsActionSeq = 0;
+  function buildAppPanelsHost() {
+    return {
+      fn: {
+        $, $$, agyRejectsEffort, ago, allKnownWorkers, anchorPopover, api, archiveForWorker, authFetch,
+        autoCache, base, bindDrawerSheetDrag, builtinFileOverrideFor, cacheSettingsData, checkAllPluginUpdates,
+        chpCancelSettingsRefresh, chpHandleLiveRouter, chpSyncSettingsBase, clearPopoverAnchorStyles,
+        closeDirPick, closePick, collieAvatarImgHTML, computeSettingsPlgSig, computeSettingsSig, computeTimersSig,
+        copy, copyText, curLang, daySepLabel, defaultModelName, EFFORT_LABEL, effectiveAgentLastError,
+        effortsFor, ENGINE_OVERRIDE_ROWS, enhanceDirInput, esc, extractPeerInviteCode, extractPeerNameFromEventText,
+        fetchAutoPlugins, fetchSettingsCached, fetchSuperPeers, filteredInboxTriggers, flashCopyButtonOk,
+        friendlyCatalogModelName, friendlyModelDisplay, fullTime, getAgentByName, gmIn, gmKeyed, gmLive, gmSw,
+        grow, guardPopoverClosePin, hhmm, hydrateRichContent, identityDisplayName, inboxExpanded, inboxTextId,
+        INT_ICONS, intModal, isCanonicalPeerInvite, isIMEComposing, isPeerThreadId, isPopoverOpen,
+        isPostCompositionSafariEnter, jumpToEntry, kb, KIND_LABEL, loadAgentPlugins, loadAuto, loadLarkStatus,
+        loadNotebook, loadRecommendedRoutines, localDayKey, localPluginsSectionHTML, locInt, machineDisplay,
+        markProgrammaticScroll, md, memDoneState, memFileCache, memImportFile, modelInfoResolved, modelsFor,
+        narrow, normalizeAutoTab, normalizePeerInviteFrag, normalizeProactiveIntervalJS, normModelKind, normSup,
+        openAuto, openFile, openPluginBatchUpdateModal, openPluginInstallModal, openPluginModal,
+        openWorkerFromAnywhere, openWorkerFromLink, pad2, paneOf, parsePeerThreadId, parseSafePluginProxyUrl,
+        patchHubSettings, patchPeerCardAvatar, PEER_INVITE_V1_PREFIX, PEER_INVITE_V2_PREFIX, peerAvatarImgHTML,
+        peerEventKindBadge, PI_THINKING_SUFFIX_RE, ping, pinPopoverForClose, pluginCatalogByMachine,
+        pluginGlyphKey, pluginLabelOf, pluginStateLabel, pluginTopBarActionsHTML, prefersPeerReducedMotion,
+        prefersReducedMotion, RECOMMENDED_ROUTINE_DEFAULTS, RECOMMENDED_ROUTINE_TOTAL, recommendedBaseSnapshot,
+        recommendedRoutinesFrom, refreshInboxIfStale, releasePopoverClosePin, remote, renderCollieHead,
+        renderRouterPendingBars, renderSide, renderSuper, renderTarget, repaintPeerAvatarSurfaces, replaceHash,
+        route, ROUTER, runeCount, seedPeerAvatarData, selectInboxThread, setText, showLogin, SOURCE_LABEL,
+        SOURCE_ZH, standalonePluginsFor, STATUS_LABEL, stopPluginModalResources, store, stripThreadMarkdownLine,
+        supportsNativeAnchorPositioning, supportsTopLayerExit, syncPick, tilde, tildeForMachine, timerForm,
+        timerModal, timerRunsOpen, title, toast, toggleInboxRow, togglePluginCard, togglePluginSafeAutoUpdate,
+        trackIME, triggerBlobDownload, tx, when, workerDisplayName, workerLabelOf, workerStatus,
+      },
+      s: {
+        get view() { return view; }, set view(v) { view = v; },
+        get state() { return state; }, set state(v) { state = v; },
+        get sup() { return sup; }, set sup(v) { sup = v; },
+        get autoTab() { return autoTab; }, set autoTab(v) { autoTab = v; },
+        get intPayload() { return intPayload; }, set intPayload(v) { intPayload = v; },
+        get peersPayload() { return peersPayload; }, set peersPayload(v) { peersPayload = v; },
+        get pluginsPayload() { return pluginsPayload; }, set pluginsPayload(v) { pluginsPayload = v; },
+        get intModalKind() { return intModalKind; }, set intModalKind(v) { intModalKind = v; },
+        get intModalDraft() { return intModalDraft; }, set intModalDraft(v) { intModalDraft = v; },
+        get inboxThread() { return inboxThread; }, set inboxThread(v) { inboxThread = v; },
+        get inboxRoutesOpen() { return inboxRoutesOpen; }, set inboxRoutesOpen(v) { inboxRoutesOpen = v; },
+        get inboxPeerNames() { return inboxPeerNames; }, set inboxPeerNames(v) { inboxPeerNames = v; },
+        get inboxRenderLimit() { return inboxRenderLimit; }, set inboxRenderLimit(v) { inboxRenderLimit = v; },
+        get memEditing() { return memEditing; }, set memEditing(v) { memEditing = v; },
+        get memData() { return memData; }, set memData(v) { memData = v; },
+        get memQuery() { return memQuery; }, set memQuery(v) { memQuery = v; },
+        get memPreSearchOpen() { return memPreSearchOpen; }, set memPreSearchOpen(v) { memPreSearchOpen = v; },
+        get memSearchRemote() { return memSearchRemote; }, set memSearchRemote(v) { memSearchRemote = v; },
+        get pickOpen() { return pickOpen; },
+        get dirCtx() { return dirCtx; },
+        get superPeersCache() { return superPeersCache; }, set superPeersCache(v) { superPeersCache = v; },
+        get pendingJumpEntry() { return pendingJumpEntry; }, set pendingJumpEntry(v) { pendingJumpEntry = v; },
+        get chpEngines() { return chpEngines; }, set chpEngines(v) { chpEngines = v; },
+        get chpEnginesLoaded() { return chpEnginesLoaded; }, set chpEnginesLoaded(v) { chpEnginesLoaded = v; },
+        get chpPendingModelName() { return chpPendingModelName; }, set chpPendingModelName(v) { chpPendingModelName = v; },
+        get chpPopSig() { return chpPopSig; }, set chpPopSig(v) { chpPopSig = v; },
+        get recommendedBase() { return recommendedBase; }, set recommendedBase(v) { recommendedBase = v; },
+        get recommendedFoldOpen() { return recommendedFoldOpen; }, set recommendedFoldOpen(v) { recommendedFoldOpen = v; },
+        get latestSettingsBase() { return latestSettingsBase; }, set latestSettingsBase(v) { latestSettingsBase = v; },
+        get openSuperSearchWithQueryFn() { return openSuperSearchWithQueryFn; },
+      },
+    };
+  }
+  function mountAppPanelsIfRegistered() {
+    if (_panelsApi) return _panelsApi;
+    if (typeof window.__collieRegisterPanels === "function") {
+      _panelsApi = window.__collieRegisterPanels(buildAppPanelsHost());
+    }
+    return _panelsApi;
+  }
+  function isAppPanelsLoaded() {
+    return !!mountAppPanelsIfRegistered();
+  }
+  function ensureAppPanelsLoaded() {
+    if (mountAppPanelsIfRegistered()) return Promise.resolve(_panelsApi);
+    if (_panelsLoadPromise) return _panelsLoadPromise;
+    const jsUrl = lazyAssetUrl("app-panels.js", 'script[src*="app.js"]', "app.js");
+    const p = new Promise((resolve, reject) => {
+      const script = document.createElement("script");
+      script.src = jsUrl;
+      script.async = true;
+      script.addEventListener("load", () => {
+        const apiObj = mountAppPanelsIfRegistered();
+        if (apiObj) resolve(apiObj);
+        else {
+          try { script.remove?.(); } catch {}
+          reject(new Error("app-panels.js unavailable"));
+        }
+      }, { once: true });
+      script.addEventListener("error", () => {
+        try { script.remove?.(); } catch {}
+        reject(new Error("app-panels.js failed"));
+      }, { once: true });
+      (document.head || document.body || document.documentElement).appendChild(script);
+    }).finally(() => {
+      if (_panelsLoadPromise === p) _panelsLoadPromise = null;
+    });
+    _panelsLoadPromise = p;
+    return p;
+  }
+  function runLazyPanelAction(methodName, args, opts = {}) {
+    const apiObj = mountAppPanelsIfRegistered();
+    if (apiObj && typeof apiObj[methodName] === "function") {
+      return apiObj[methodName](...args);
+    }
+    const seq = ++_panelsActionSeq;
+    return ensureAppPanelsLoaded().then((loaded) => {
+      if (opts.guarded && seq !== _panelsActionSeq) return false;
+      return loaded?.[methodName]?.(...args);
+    }).catch(() => {
+      if (!opts.silent && (!opts.guarded || seq === _panelsActionSeq)) {
+        toast(tx("common.panelLoadFailed", "面板组件加载失败，请重试"), "attn");
       }
       return false;
     });

@@ -1418,7 +1418,9 @@ function makeEl(id = "", tagName = "DIV") {
 }
 
 async function runSuite(label, appRelPath) {
-  const source = require(path.resolve(rootDir, "scripts/web-bundle.cjs")).readWebAsset(path.join(rootDir, appRelPath));
+  const bundle = require(path.resolve(rootDir, "scripts/web-bundle.cjs"));
+  const source = bundle.readWebAsset(path.join(rootDir, appRelPath));
+  const panelsSource = bundle.readWebAsset(path.join(rootDir, appRelPath.replace(/app\.js$/, "app-panels.js")));
   const marker = "  boot();\n})();";
   assert.ok(source.includes(marker), label + ": boot marker not found");
 
@@ -1495,10 +1497,13 @@ async function runSuite(label, appRelPath) {
     "    setViewState: (v, tab, ip, pp, gp) => { view = v; autoTab = tab; intPayload = ip; peersPayload = pp; pluginsPayload = gp; },",
     "    getPluginsPayload: () => pluginsPayload,",
     "    getDraft: () => intModalDraft,",
+    "    mountAppPanelsIfRegistered,",
     "  };",
     "})();",
   ].join("\n");
   vm.runInNewContext(source.replace(marker, hook), ctx, { filename: label });
+  vm.runInNewContext(panelsSource, ctx, { filename: label.replace(/app\.js$/, "app-panels.js") });
+  ctx.__plg.mountAppPanelsIfRegistered();
 
   const H = ctx.__plg;
   assert.equal(typeof H.pluginCanOpenWeb, "function", label + ": pluginCanOpenWeb must exist");

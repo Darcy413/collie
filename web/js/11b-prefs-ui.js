@@ -672,6 +672,13 @@
       }).catch(() => {});
     }
     if (!uiPrefsSynced) loadUIPrefs();
+    if (!isAppPanelsLoaded()) {
+      ensureAppPanelsLoaded().then(() => {
+        if (seq !== prefsSettingsSeq || view !== "prefs") return;
+        if (body) body._prefsSig = "";
+        renderPrefs();
+      }).catch(() => {});
+    }
     fetchSettingsCached().then((r) => {
       if (seq !== prefsSettingsSeq || view !== "prefs" || !r?.settings) return;
       if (!uiPrefsSynced && (Object.prototype.hasOwnProperty.call(r.settings, "delegate_decision_enabled") || Object.prototype.hasOwnProperty.call(r.settings, "delegate_decision_label"))) {
@@ -708,7 +715,7 @@
       `dbar:${composerDispatchBarEnabled() ? 1 : 0}`,
       env.active ? 1 : 0, env.supported ? 1 : 0, env.warn ? 1 : 0, env.text, mac ? 1 : 0,
       `id:${identityProfile.rev}:${identityProfile.loaded ? 1 : 0}`,
-      `set:${setSig}`, `m:${machSig}`,
+      `set:${setSig}`, `m:${machSig}`, `pn:${isAppPanelsLoaded() ? 1 : 0}`,
     ].join("|");
   }
   function renderPrefs(restore = null) {
@@ -777,7 +784,7 @@
       ? `<div class="pref-ctls"><button type="button" class="btn small ghost pref-test-btn" data-act="test-notify">${esc(tx("prefs.testBtn", "测试"))}</button>${sw("notify", true)}</div>`
       : sw("notify", false, !env.supported);
     const s = setData?.settings || null;
-    const colliePanelHtml = setData
+    const colliePanelHtml = setData && isAppPanelsLoaded()
       ? settingsCollieHTML(setData)
       : `<div class="card set-sec"><p class="panel-intro">${esc(tx("common.loading", "读取中…"))}</p></div>`;
     const notifyLevelVal = s?.notify_level === "normal" ? "normal" : "quiet";
@@ -922,7 +929,10 @@
     const memBtn = e.target.closest('button[data-act="mem-export"], button[data-act="mem-import"]');
     if (memBtn) {
       if (memBtn.dataset.act === "mem-export") exportMemoryZipUI(memBtn);
-      else if (memBtn.dataset.act === "mem-import" && memImportFile) { memImportFile.value = ""; memImportFile.click(); }
+      else if (memBtn.dataset.act === "mem-import" && memImportFile) {
+        if (isAppPanelsLoaded()) { memImportFile.value = ""; memImportFile.click(); }
+        else ensureAppPanelsLoaded().then(() => { if (memImportFile) { memImportFile.value = ""; memImportFile.click(); } }).catch(() => toast(tx("common.panelLoadFailed", "面板组件加载失败，请重试"), "attn"));
+      }
       return;
     }
     const phraseAct = e.target.closest?.("button[data-phrase-act]");

@@ -9,16 +9,37 @@ import (
 )
 
 // readWebBundleFile reads a repository file for tests, assembling modular
-// web/js/*.js or web/css/*.css on demand whenever p targets web/app.js or
-// web/app.css.
+// web/js/*.js or web/css/*.css on demand whenever p targets web/app.js,
+// web/app-panels.js, or web/app.css.
 func readWebBundleFile(p string) ([]byte, error) {
 	norm := filepath.ToSlash(filepath.Clean(p))
 	switch {
 	case norm == "web/app.js" || strings.HasSuffix(norm, "/web/app.js"):
 		return web.AssembleAppJS(os.DirFS(filepath.Dir(p)))
+	case norm == "web/app-panels.js" || strings.HasSuffix(norm, "/web/app-panels.js"):
+		return web.AssembleAppPanelsJS(os.DirFS(filepath.Dir(p)))
 	case norm == "web/app.css" || strings.HasSuffix(norm, "/web/app.css"):
 		return web.AssembleAppCSS(os.DirFS(filepath.Dir(p)))
 	default:
 		return os.ReadFile(p)
 	}
+}
+
+// readWebAllAppJS reads both app.js and lazy app-panels.js from either web/ or
+// docs/demo/ so static source contract tests cover both chunks without forcing
+// panels back into the first-screen bundle.
+func readWebAllAppJS(dir string) ([]byte, error) {
+	core, err := readWebBundleFile(filepath.Join(dir, "app.js"))
+	if err != nil {
+		return nil, err
+	}
+	panels, err := readWebBundleFile(filepath.Join(dir, "app-panels.js"))
+	if err != nil {
+		return nil, err
+	}
+	out := make([]byte, 0, len(core)+1+len(panels))
+	out = append(out, core...)
+	out = append(out, '\n')
+	out = append(out, panels...)
+	return out, nil
 }

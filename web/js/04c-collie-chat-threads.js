@@ -601,6 +601,7 @@
       branchCount: topic.branch_count || 0,
       hasInPlace: !!topic.has_in_place,
       workerLinks: topic.worker_links || {},
+      workerLinksTrimmed: !!topic.worker_links_trimmed,
       workers: topic.workers || [],
     };
   }
@@ -635,7 +636,20 @@
     };
     for (const t of threads || []) add(t);
     for (const t of topics || []) add(t);
-    if (detail && !allMsgToRoot.has(detail.root_id) && !detail.entry_ids?.some((id) => allMsgToRoot.has(id))) add(detail);
+    if (detail) {
+      const existing = allThreads.get(detail.root_id);
+      if (existing) {
+        if (detail.worker_links && typeof detail.worker_links === "object") {
+          existing.workerLinks = detail.worker_links;
+        }
+        if (Array.isArray(detail.workers) && detail.workers.length) {
+          existing.workers = detail.workers;
+        }
+        existing.workerLinksTrimmed = false;
+      } else if (!allMsgToRoot.has(detail.root_id) && !detail.entry_ids?.some((id) => allMsgToRoot.has(id))) {
+        add(detail);
+      }
+    }
     for (const [id, entry] of byId) {
       if (entry.role !== "user" && entry.role !== "collie") continue;
       if (allMsgToRoot.has(id)) continue;

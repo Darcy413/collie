@@ -996,6 +996,7 @@ type SuperTopicView struct {
 	ParentIDs           map[string]string          `json:"parent_ids,omitempty"`
 	WorkerReports       map[string]string          `json:"worker_reports,omitempty"`
 	WorkerLinks         map[string]topicWorkerLink `json:"worker_links,omitempty"`
+	WorkerLinksTrimmed  bool                       `json:"worker_links_trimmed,omitempty"`
 	ActiveWorkers       []string                   `json:"active_workers,omitempty"`
 	Stuck               bool                       `json:"stuck,omitempty"`
 	FocusID             string                     `json:"focus_id,omitempty"`
@@ -1901,9 +1902,66 @@ func (sp *Super) topicTaskProgress(ctx context.Context, tasks []topicTaskRef, gr
 }
 
 const (
-	superTopicsMinTail = 200
-	superTopicsWindow  = 24 * time.Hour
+	superTopicsMinTail            = 200
+	superTopicsWindow             = 24 * time.Hour
+	superTopicEndedWorkerLinksCap = 6
 )
+
+// trimTopicWorkerLinks caps historical ended worker_links in /api/super
+// snapshots to the most recent `limit` links (always keeping ActiveWorkers
+// intact) without mutating the cached group map. Complete worker_links remain
+// available via /api/super/topics/view when opening the topic drawer.
+func trimTopicWorkerLinks(g SuperTopicView, limit int) SuperTopicView {
+	if limit <= 0 || len(g.WorkerLinks) == 0 {
+		return g
+	}
+	activeSet := make(map[string]struct{}, len(g.ActiveWorkers))
+	for _, name := range g.ActiveWorkers {
+		activeSet[name] = struct{}{}
+	}
+	if len(g.WorkerLinks) <= len(activeSet)+limit {
+		return g
+	}
+	type cand struct {
+		name string
+		link topicWorkerLink
+	}
+	ended := make([]cand, 0, len(g.WorkerLinks)-len(activeSet))
+	for name, link := range g.WorkerLinks {
+		if _, ok := activeSet[name]; ok {
+			continue
+		}
+		ended = append(ended, cand{name: name, link: link})
+	}
+	if len(ended) <= limit {
+		return g
+	}
+	sort.Slice(ended, func(i, j int) bool {
+		a, b := ended[i], ended[j]
+		if !a.link.MentionAt.Equal(b.link.MentionAt) {
+			return a.link.MentionAt.After(b.link.MentionAt)
+		}
+		if ia, ib := idNum(a.link.EntryID), idNum(b.link.EntryID); ia != ib {
+			return ia > ib
+		}
+		if a.link.Owns != b.link.Owns {
+			return a.link.Owns
+		}
+		return a.name < b.name
+	})
+	trimmed := make(map[string]topicWorkerLink, len(activeSet)+limit)
+	for name := range activeSet {
+		if link, ok := g.WorkerLinks[name]; ok {
+			trimmed[name] = link
+		}
+	}
+	for _, c := range ended[:limit] {
+		trimmed[c.name] = c.link
+	}
+	g.WorkerLinks = trimmed
+	g.WorkerLinksTrimmed = true
+	return g
+}
 
 func projectTopics(groups []SuperTopicView, now time.Time, st *State, pending []PendingItem, processing map[string]bool, activity map[string]string, progress map[string]*topicProgress) (topics, threads []SuperTopicView) {
 	pendingByID := make(map[string]PendingItem, len(pending))
@@ -1959,6 +2017,7 @@ func projectTopics(groups []SuperTopicView, now time.Time, st *State, pending []
 		g.Unread = g.LatestRole == "collie" && read > 0 && idNum(g.LatestID) > read
 		conversation := g.TotalCount > 1 || g.Topic != ""
 		active := g.Pinned || (g.RouterBusy && conversation) || g.HasWaitingTimer || len(g.ActiveWorkers) > 0 || g.PendingKind != "" || g.Progress != nil
+		g = trimTopicWorkerLinks(g, superTopicEndedWorkerLinksCap)
 		// Keep the historical 24h / recent 200 bounds for quiet notebook rows.
 		inWindow := g.fromTail <= superTopicsMinTail || (!g.LatestAt.IsZero() && now.Sub(g.LatestAt) <= superTopicsWindow)
 		visible := active || (inWindow && (g.TotalCount >= 3 || g.Topic != "" || g.LatestRole == "collie"))

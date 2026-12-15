@@ -116,14 +116,17 @@ const vm = require("node:vm");
 const assert = require("node:assert/strict");
 
 const root = process.argv[1];
+const bundle = require(path.resolve(root, "scripts/web-bundle.cjs"));
 const i18nSrc = fs.readFileSync(path.join(root, "web", "i18n.js"), "utf8");
-const appSrc = require(path.resolve(root, "scripts/web-bundle.cjs")).readWebAppJS(root);
+const appSrc = bundle.readWebAppJS(root);
+const panelsSrc = bundle.readWebAppPanelsJS(root);
+const allAppSrc = bundle.readWebAllAppJS(root);
 const demoI18nSrc = fs.readFileSync(path.join(root, "docs", "demo", "i18n.js"), "utf8");
-const demoAppSrc = fs.readFileSync(path.join(root, "docs", "demo", "app.js"), "utf8");
+const demoAppSrc = bundle.readDemoAllAppJS(root);
 
 // ─── 1. Sync & static contracts across web/ and docs/demo/ ───
 assert.equal(i18nSrc, demoI18nSrc, "docs/demo/i18n.js must stay byte-identical to web/i18n.js");
-for (const [label, src] of [["web/app.js", appSrc], ["docs/demo/app.js", demoAppSrc]]) {
+for (const [label, src] of [["web/app*.js", allAppSrc], ["docs/demo/app*.js", demoAppSrc]]) {
   assert.ok(src.includes("function formatThreadSourceLabel("), label + " must define formatThreadSourceLabel");
   assert.ok(src.includes("function formatThreadSourceInfo("), label + " must define formatThreadSourceInfo");
   assert.ok(src.includes("function formatEventSourceLabel("), label + " must define formatEventSourceLabel");
@@ -317,9 +320,11 @@ const marker = "  boot();\n})();";
 assert.ok(appSrc.includes(marker), "expected boot() tail in web/app.js");
 const instrumented = appSrc.replace(
   marker,
-  "  globalThis.__test = { formatThreadSourceLabel, formatThreadSourceInfo, formatEventSourceLabel, buildInboxThreadFormatCtx, inboxHTML, inboxRowHTML, selectInboxThread, loadAuto, syncPick, openPick, closePick, pickPop, autoCache, setView: (v) => { view = v; }, setAutoTab: (t) => { autoTab = t; }, setInboxThread: (t) => { inboxThread = t; }, getInboxThread: () => inboxThread, setPeersPayload: (p) => { peersPayload = p; }, setInboxPeerNames: (m) => { inboxPeerNames = m || {}; }, setIntPayload: (p) => { intPayload = p; }, getBody: () => $(\"#auto-body\") };\n})();"
+  "  globalThis.__test = { buildInboxThreadFormatCtx, inboxHTML, inboxRowHTML, selectInboxThread, loadAuto, syncPick, openPick, closePick, pickPop, autoCache, mountAppPanelsIfRegistered, setView: (v) => { view = v; }, setAutoTab: (t) => { autoTab = t; }, setInboxThread: (t) => { inboxThread = t; }, getInboxThread: () => inboxThread, setPeersPayload: (p) => { peersPayload = p; }, setInboxPeerNames: (m) => { inboxPeerNames = m || {}; }, setIntPayload: (p) => { intPayload = p; }, getBody: () => $(\"#auto-body\") };\n})();"
 );
 vm.runInNewContext(instrumented, ctx, { filename: "web/app.js" });
+vm.runInNewContext(panelsSrc.replace("  return __panelsExport;\n};", "  Object.assign(globalThis.__test, { formatThreadSourceLabel, formatThreadSourceInfo, formatEventSourceLabel });\n  return __panelsExport;\n};"), ctx, { filename: "web/app-panels.js" });
+ctx.__test.mountAppPanelsIfRegistered();
 const T = ctx.__test;
 
 (async () => {

@@ -15,6 +15,17 @@
   const shouldAutoFocusInput = () => !narrow() && !isCoarsePrimary();
   const AGENT_LABEL = { claude: "Claude Code", codex: "Codex", "windows-codex": "Windows Codex", agy: "Antigravity", doubao: "Doubao", cursor: "Cursor", pi: "Pi", omp: "Oh My Pi" };
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const kb = (n) => (n / 1024).toFixed(1) + " KB";
+  function runeCount(s) { return Array.from(String(s || "")).length; }
+  function lazyAssetUrl(fileName, refSel, refFile) {
+    try {
+      const el = document.querySelector?.(refSel);
+      const raw = el?.getAttribute?.(refSel.startsWith("link") ? "href" : "src") || "";
+      const idx = raw.indexOf(refFile);
+      if (idx >= 0) return raw.slice(0, idx) + fileName + raw.slice(idx + refFile.length);
+    } catch {}
+    return "/" + fileName;
+  }
   const tilde = (p) => (p || "").replace(/^\/Users\/[^/]+|^\/home\/[^/]+/, "~");
   const interp = (tpl, vars) => (!vars ? String(tpl ?? "") : String(tpl ?? "").replace(/\{([a-zA-Z0-9_]+)\}/g, (m, k) => (vars[k] !== undefined && vars[k] !== null ? String(vars[k]) : m)));
   const tx = (key, zh, vars) => (window.CollieI18n ? window.CollieI18n.t(key, vars, zh) : interp(zh, vars));
@@ -1661,6 +1672,10 @@
       return nativeHidePopover.apply(this, args);
     };
   }
+  guardPopoverClosePin($("#peer-mode-popover"));
+  guardPopoverClosePin($("#peer-action-popover"));
+  guardPopoverClosePin($("#wd-more-menu"));
+  guardPopoverClosePin($("#wd-topic-menu"));
   function syncOverlayLayer(pop, back, { showPop, showBack, host }) {
     const targetHost = host || document.body;
     if (showPop) {

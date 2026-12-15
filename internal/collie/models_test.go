@@ -1185,7 +1185,7 @@ const mockDefaultNoEffortsCatalog = {
   ],
 };
 
-async function runSuite(label, appSrc) {
+async function runSuite(label, appSrc, panelsSrc) {
   const bySel = new Map();
   function getEl(sel) {
     if (!bySel.has(sel)) {
@@ -1291,9 +1291,11 @@ async function runSuite(label, appSrc) {
   const marker = "  boot();\n})();";
   const instrumented = appSrc.replace(
     marker,
-    "  globalThis.__test = { effortsFor, formatRunModelDisplay, fillLaunchModels, fillLaunchEfforts, fillModels, renderModelChips, onbLaunchEngine, onbLaunchSettled, setTargetDefault: (d) => { targetDefault = d; target = null; } };\n})();",
+    "  globalThis.__test = { effortsFor, formatRunModelDisplay, fillLaunchModels, fillLaunchEfforts, renderModelChips, onbLaunchEngine, onbLaunchSettled, mountAppPanelsIfRegistered, setTargetDefault: (d) => { targetDefault = d; target = null; } };\n})();",
   );
   vm.runInNewContext(instrumented, ctx, { filename: label });
+  vm.runInNewContext(panelsSrc.replace("  return __panelsExport;\n};", "  Object.assign(globalThis.__test, { fillModels });\n  return __panelsExport;\n};"), ctx, { filename: label.replace(/app\.js$/, "app-panels.js") });
+  ctx.__test.mountAppPanelsIfRegistered();
   const T = ctx.__test;
 
   // ── 1) Direct unit tests for effortsFor ──
@@ -1446,10 +1448,13 @@ async function runSuite(label, appSrc) {
 }
 
 (async () => {
-  const webAppSrc = require("./scripts/web-bundle.cjs").readWebAppJS();
+  const bundle = require("./scripts/web-bundle.cjs");
+  const webAppSrc = bundle.readWebAppJS();
+  const webPanelsSrc = bundle.readWebAppPanelsJS();
   const demoAppSrc = fs.readFileSync("docs/demo/app.js", "utf8");
-  await runSuite("web/app.js", webAppSrc);
-  await runSuite("docs/demo/app.js", demoAppSrc);
+  const demoPanelsSrc = fs.readFileSync("docs/demo/app-panels.js", "utf8");
+  await runSuite("web/app.js", webAppSrc, webPanelsSrc);
+  await runSuite("docs/demo/app.js", demoAppSrc, demoPanelsSrc);
   console.log("web + demo effortsFor default model fallback ok");
 })();
 `

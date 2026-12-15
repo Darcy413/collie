@@ -21,9 +21,10 @@ const fs = require("fs");
 const vm = require("vm");
 const assert = require("assert");
 
-const app = require("./scripts/web-bundle.cjs").readWebAppJS();
-const css = require("./scripts/web-bundle.cjs").readWebAppCSS();
-const demoApp = fs.readFileSync("docs/demo/app.js", "utf8");
+const bundle = require("./scripts/web-bundle.cjs");
+const app = bundle.readWebAllAppJS();
+const css = bundle.readWebAppCSS();
+const demoApp = bundle.readDemoAllAppJS();
 const demoI18nSrc = fs.readFileSync("docs/demo/i18n.js", "utf8");
 const i18nSrc = fs.readFileSync("web/i18n.js", "utf8");
 const engGo = fs.readFileSync("internal/collie/engine_switch.go", "utf8");
@@ -409,7 +410,7 @@ assert.ok(app.includes('k === "claude" || k === "codex" || k === "antigravity" |
 assert.ok(demoApp.includes('cursor: "Cursor", pi: "Pi", omp: "Oh My Pi"') && demoApp.includes('["pi", "Pi", "pi"], ["omp", "Oh My Pi", "omp"]'), "docs/demo/app.js must stay synced with Pi and Oh My Pi router options");
 
 // Verify settings router kind options, oh-my-pi alias normalization, and fallback helpers at runtime.
-for (const [label, src] of [["web/app.js", app], ["docs/demo/app.js", demoApp]]) {
+for (const [label, src] of [["web/app-panels.js", bundle.readWebAppPanelsJS()], ["docs/demo/app-panels.js", fs.readFileSync("docs/demo/app-panels.js", "utf8")]]) {
   const fnStart = src.indexOf("function settingsRouterKindOptsHTML(");
   assert.ok(fnStart >= 0, label + " missing settingsRouterKindOptsHTML");
   const fnEnd = src.indexOf("function settingsWorkerKindOptsHTML(", fnStart);
@@ -423,6 +424,7 @@ for (const [label, src] of [["web/app.js", app], ["docs/demo/app.js", demoApp]])
     pluginGlyphKey: () => "plugin",
     pluginLabelOf: (k) => k,
     chpEngines: [],
+    __S: { chpEngines: [] },
     ROUTER_FALLBACK_SEP: "|",
   };
   vm.createContext(sb);

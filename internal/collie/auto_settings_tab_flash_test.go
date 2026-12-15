@@ -39,7 +39,7 @@ func TestAutoSettingsTabZeroFlashContracts(t *testing.T) {
 	autoJS := mustRead("web", "js", "07a-automation.js")
 	setJS := mustRead("web", "js", "10-inbox-timers-settings.js")
 	bootJS := mustRead("web", "js", "20-input-menus-boot.js")
-	demoJS := mustRead("docs", "demo", "app.js")
+	demoJS := mustRead("docs", "demo", "app.js") + "\n" + mustRead("docs", "demo", "app-panels.js")
 
 	for _, needle := range []string{
 		"function cacheSettingsData(",
@@ -76,8 +76,9 @@ func TestAutoSettingsTabZeroFlashContracts(t *testing.T) {
 	script := `
 const assert = require("node:assert/strict");
 const vm = require("node:vm");
-const { readWebAppJS } = require("./scripts/web-bundle.cjs");
+const { readWebAppJS, readWebAppPanelsJS } = require("./scripts/web-bundle.cjs");
 const appSrc = readWebAppJS(".");
+const panelsSrc = readWebAppPanelsJS(".");
 
 function makeClassList() {
   const s = new Set();
@@ -364,9 +365,11 @@ function makeHarness({
   const marker = "  boot();\n})();";
   const instrumented = appSrc.replace(
     marker,
-    "  globalThis.__T = { boot, openAuto, loadAuto, renderTarget, applyAutoBodyMode, cacheSettingsData, fetchSettingsCached, computeSettingsSig, autoCache, pluginCatalogByMachine, modelInfoResolved, setChpEngines: (list) => { chpEngines = list; chpEnginesLoaded = true; }, setView: (v) => { view = v; }, setAutoTab: (t) => { autoTab = t; }, setBooted: (b) => { booted = !!b; }, getBody: () => $(\"#auto-body\"), getForm: () => $(\"#settings-form\") };\n})();"
+    "  globalThis.__T = { boot, openAuto, loadAuto, renderTarget, applyAutoBodyMode, cacheSettingsData, fetchSettingsCached, computeSettingsSig, autoCache, pluginCatalogByMachine, modelInfoResolved, mountAppPanelsIfRegistered, setChpEngines: (list) => { chpEngines = list; chpEnginesLoaded = true; }, setView: (v) => { view = v; }, setAutoTab: (t) => { autoTab = t; }, setBooted: (b) => { booted = !!b; }, getBody: () => $(\"#auto-body\"), getForm: () => $(\"#settings-form\") };\n})();"
   );
   vm.runInNewContext(instrumented, ctx, { filename: "web/app.js" });
+  vm.runInNewContext(panelsSrc, ctx, { filename: "web/app-panels.js" });
+  ctx.__T.mountAppPanelsIfRegistered();
 
   const tick = async () => {
     for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r));

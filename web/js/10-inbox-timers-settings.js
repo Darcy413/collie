@@ -35,18 +35,6 @@
     const v = String(s || "").trim();
     return !v || OPAQUE_THREAD_TOKEN_RE.test(v);
   }
-  function isPeerThreadId(id) {
-    return /^peer:/i.test(String(id || "").trim());
-  }
-  function parsePeerThreadId(threadId) {
-    const raw = String(threadId || "").trim();
-    if (!/^peer:/i.test(raw)) return null;
-    const rest = raw.slice(5);
-    const colon = rest.indexOf(":");
-    const peerId = (colon >= 0 ? rest.slice(0, colon) : rest).trim();
-    const topicRaw = (colon >= 0 ? rest.slice(colon + 1) : "").trim();
-    return { peerId, topicRaw };
-  }
   function humanizeProviderName(kind, opts = {}) {
     const raw = String(kind || "").trim();
     if (!raw) return "";
@@ -58,7 +46,7 @@
     if (Object.prototype.hasOwnProperty.call(PROVIDER_DISPLAY_NAMES, k)) {
       return PROVIDER_DISPLAY_NAMES[k];
     }
-    const ints = opts.integrations || intPayload?.integrations || autoCache.integrations?.intData?.integrations;
+    const ints = opts.integrations || __S.intPayload?.integrations || autoCache.integrations?.intData?.integrations;
     if (Array.isArray(ints)) {
       const hit = ints.find((item) => String(item?.kind || "").toLowerCase() === k);
       if (hit?.name) return locInt(hit.name);
@@ -142,11 +130,11 @@
     const fromCtxMap = lookupPeerNameInMap(ctx.peerNames, pid, pidLower);
     if (fromCtxMap) return fromCtxMap;
     // 2. Live loaded peers state (reflects in-session renames immediately)
-    const livePeers = peersPayload?.peers || autoCache.integrations?.peersData?.peers;
+    const livePeers = __S.peersPayload?.peers || autoCache.integrations?.peersData?.peers;
     const fromLive = lookupPeerNameInList(livePeers, pidLower);
     if (fromLive) return fromLive;
     // 3. Server-returned peer_names map from /api/super/triggers
-    const fromInboxMap = lookupPeerNameInMap(inboxPeerNames, pid, pidLower)
+    const fromInboxMap = lookupPeerNameInMap(__S.inboxPeerNames, pid, pidLower)
       || lookupPeerNameInMap(autoCache.inbox?.peerNames, pid, pidLower);
     if (fromInboxMap) return fromInboxMap;
     // 4. Optional name field directly on thread object
@@ -448,18 +436,18 @@
 
   function inboxHTML(ts, ths = []) {
     const multiThread = ths.length > 1;
-    if (!multiThread || (inboxThread && !ths.some((th) => th.id === inboxThread))) {
-      inboxThread = "";
+    if (!multiThread || (__S.inboxThread && !ths.some((th) => th.id === __S.inboxThread))) {
+      __S.inboxThread = "";
     }
-    if (!multiThread) inboxRoutesOpen = false;
+    if (!multiThread) __S.inboxRoutesOpen = false;
     const shown = filteredInboxTriggers(ts);
-    const activeWorkers = (sup.workers || []).filter((w) => !w.ended).map((w) => w.name);
+    const activeWorkers = (__S.sup.workers || []).filter((w) => !w.ended).map((w) => w.name);
     const fmtCtx = buildInboxThreadFormatCtx(ts, ths);
     const threadLabelOf = (th) => formatThreadSourceInfo(th.id, { ...fmtCtx, thread: th }).label;
     const threadRouteOf = (th) => (th.subscribers?.length ? tx("inbox.subsLabel", "订阅：") + th.subscribers.join(", ") : "→ Collie");
     let threadBar = "";
     if (multiThread) {
-      const selTh = inboxThread ? ths.find((th) => th.id === inboxThread) : null;
+      const selTh = __S.inboxThread ? ths.find((th) => th.id === __S.inboxThread) : null;
       const subsChips = (th) => {
         if (!th) return "";
         if (th.id === "chat:main") return `<div class="inbox-subs"><span class="muted">→ Collie</span></div>`;
@@ -474,23 +462,23 @@
         return `<div class="inbox-subs"><span>${esc(tx("inbox.subsLabel", "订阅："))}</span>${pills}${adder}</div>`;
       };
       const routesToggle = !selTh
-        ? `<button type="button" class="inbox-routes-btn${inboxRoutesOpen ? " is-open" : ""}" data-act="inbox-routes-toggle" aria-expanded="${inboxRoutesOpen ? "true" : "false"}" aria-controls="inbox-routes-panel"><span>${esc(tx("inbox.routesBtn", "订阅路由"))}</span><svg class="inbox-routes-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.25 6.25L8 10l3.75-3.75"/></svg></button>`
+        ? `<button type="button" class="inbox-routes-btn${__S.inboxRoutesOpen ? " is-open" : ""}" data-act="inbox-routes-toggle" aria-expanded="${__S.inboxRoutesOpen ? "true" : "false"}" aria-controls="inbox-routes-panel"><span>${esc(tx("inbox.routesBtn", "订阅路由"))}</span><svg class="inbox-routes-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.25 6.25L8 10l3.75-3.75"/></svg></button>`
         : "";
       const routesPanel = !selTh
-        ? `<div class="inbox-routes-panel" id="inbox-routes-panel"${inboxRoutesOpen ? "" : " hidden"}><div class="card inbox-routes-card"><ul class="rows">${ths.map((th) => `<li class="row inbox-route-row">
+        ? `<div class="inbox-routes-panel" id="inbox-routes-panel"${__S.inboxRoutesOpen ? "" : " hidden"}><div class="card inbox-routes-card"><ul class="rows">${ths.map((th) => `<li class="row inbox-route-row">
           <span class="badge">${th.triggers?.length || 0}</span>
           <div class="inbox-route-main"><div class="meta"><button type="button" class="inbox-route-id" data-inbox-pick-thread="${esc(th.id)}" title="${esc(tx("inbox.filterSourceTitle", "筛选该来源"))}">${esc(threadLabelOf(th))}</button>${th.id === "chat:main" ? `<span class="muted">→ Collie</span>` : th.subscribers?.length ? `<span class="inbox-subs">${th.subscribers.map((w) => `<span class="sub-pill">${esc(w)}<button type="button" data-unsub-worker="${esc(w)}" data-unsub-thread="${esc(th.id)}" title="${esc(tx("inbox.unsubTitle", "取消订阅"))}" aria-label="${esc(tx("inbox.unsubAria", "取消 {worker} 订阅", { worker: w }))}">×</button></span>`).join("")}</span>` : `<span class="muted">→ Collie</span>`}</div></div>
           <span class="right">${when(th.last_at)}</span></li>`).join("")}</ul></div></div>`
         : "";
       threadBar = `<div class="inbox-bar">
         <label class="inbox-filter"><span class="inbox-filter-lbl">${esc(tx("inbox.filterLabel", "事件来源"))}</span><select id="inbox-thread-filter" data-pick="compact" data-title="${esc(tx("inbox.filterSelectTitle", "按事件来源筛选"))}">
-          <option value="" ${!inboxThread ? "selected" : ""}>${esc(tx("inbox.filterAll", "全部来源（{n}）", { n: ths.length }))}</option>
-          ${ths.map((th) => `<option value="${esc(th.id)}" data-sub="${esc(tx("inbox.filterSub", "{route} · {n} 条", { route: threadRouteOf(th), n: th.triggers?.length || 0 }))}" ${inboxThread === th.id ? "selected" : ""}>${esc(threadLabelOf(th))}</option>`).join("")}
+          <option value="" ${!__S.inboxThread ? "selected" : ""}>${esc(tx("inbox.filterAll", "全部来源（{n}）", { n: ths.length }))}</option>
+          ${ths.map((th) => `<option value="${esc(th.id)}" data-sub="${esc(tx("inbox.filterSub", "{route} · {n} 条", { route: threadRouteOf(th), n: th.triggers?.length || 0 }))}" ${__S.inboxThread === th.id ? "selected" : ""}>${esc(threadLabelOf(th))}</option>`).join("")}
         </select></label>
         ${selTh ? subsChips(selTh) : routesToggle}
       </div>${routesPanel}`;
     }
-    const visible = shown.slice(0, inboxRenderLimit);
+    const visible = shown.slice(0, __S.inboxRenderLimit);
     const hasMore = shown.length > visible.length || !!autoCache.inbox?.nextBefore;
     const feedFoot = hasMore
       ? `<div class="inbox-feed-foot" id="inbox-feed-foot" data-inbox-sentinel="more" role="status" aria-live="polite"><span class="inbox-feed-status">${esc(tx("inbox.loadingMore", "正在加载更多…"))}</span></div>`
@@ -498,7 +486,7 @@
         ? `<div class="inbox-feed-foot is-done" id="inbox-feed-foot"><span class="inbox-feed-status">${esc(tx("inbox.allShown", "已显示全部 {n} 条", { n: shown.length }))}</span></div>`
         : "";
     return `${threadBar}
-      <div class="card inbox-list-card"><ul class="rows" id="inbox-list">${visible.length ? visible.map((t) => inboxRowHTML(t, fmtCtx)).join("") : `<li class="empty-row">${esc(inboxThread ? tx("inbox.emptyThread", "该来源里还没有事件") : tx("inbox.emptyAll", "收件箱是空的"))}</li>`}</ul></div>${feedFoot}`;
+      <div class="card inbox-list-card"><ul class="rows" id="inbox-list">${visible.length ? visible.map((t) => inboxRowHTML(t, fmtCtx)).join("") : `<li class="empty-row">${esc(__S.inboxThread ? tx("inbox.emptyThread", "该来源里还没有事件") : tx("inbox.emptyAll", "收件箱是空的"))}</li>`}</ul></div>${feedFoot}`;
   }
 
   // ───────────────────────────── timers: picked, not typed
@@ -562,11 +550,9 @@
     sum.classList.toggle("err", !!r.err);
   }
 
-  const timerModal = $("#timer-modal");
-  const timerForm = $("#timer-form");
   async function closeTimerModal(reason = "cancel") {
     if (!timerModal?.open || timerModal.hasAttribute("data-closing")) return;
-    if (pickOpen && timerModal.contains(pickOpen)) closePick();
+    if (__S.pickOpen && timerModal.contains(__S.pickOpen)) closePick();
     if (!supportsTopLayerExit()) {
       timerModal.setAttribute("data-closing", "");
       const anims = timerModal.getAnimations({ subtree: true });
@@ -592,7 +578,7 @@
     timerForm.at.value = localStamp(soon);
     timerForm.text.value = "";
     timerForm.querySelectorAll(".tm-days button").forEach((b, i) => b.classList.toggle("on", i === 0));
-    const liveWorkers = (sup.workers || []).filter((w) => !w.ended);
+    const liveWorkers = (__S.sup.workers || []).filter((w) => !w.ended);
     timerForm.target.innerHTML = `<option value="" data-sub="${esc(tx("timer.targetCollieSub", "由它决定怎么处理"))}">Collie</option>`
       + liveWorkers.map((w) => {
         const lbl = workerLabelOf(w);
@@ -615,7 +601,7 @@
       timerModal,
       null,
       [timerModal.querySelector(".tm-sheet-head")],
-      () => !!timerModal.open && !timerModal.hasAttribute("data-closing") && !pickOpen && !dirCtx,
+      () => !!timerModal.open && !timerModal.hasAttribute("data-closing") && !__S.pickOpen && !__S.dirCtx,
       () => closeTimerModal("cancel"),
       {
         scrollAreas: [timerModal.querySelector(".tm-sheet-body")],
@@ -632,16 +618,16 @@
         const r = timerModal.getBoundingClientRect();
         return ev.clientX < r.left || ev.clientX > r.right || ev.clientY < r.top || ev.clientY > r.bottom;
       };
-      timerModal.addEventListener("pointerdown", (ev) => { pressedOutside = !pickOpen && !dirCtx && ev.target === timerModal && outside(ev); });
-      timerModal.addEventListener("pointerup", (ev) => { if (pressedOutside && !pickOpen && !dirCtx && outside(ev)) closeTimerModal("cancel"); pressedOutside = false; });
+      timerModal.addEventListener("pointerdown", (ev) => { pressedOutside = !__S.pickOpen && !__S.dirCtx && ev.target === timerModal && outside(ev); });
+      timerModal.addEventListener("pointerup", (ev) => { if (pressedOutside && !__S.pickOpen && !__S.dirCtx && outside(ev)) closeTimerModal("cancel"); pressedOutside = false; });
     }
     timerModal.addEventListener("cancel", (ev) => {
-      if (dirCtx && timerModal.contains(dirCtx.input)) {
+      if (__S.dirCtx && timerModal.contains(__S.dirCtx.input)) {
         ev.preventDefault();
         closeDirPick(!narrow());
         return;
       }
-      if (pickOpen && timerModal.contains(pickOpen)) {
+      if (__S.pickOpen && timerModal.contains(__S.pickOpen)) {
         ev.preventDefault();
         closePick(true);
         return;
@@ -652,8 +638,8 @@
       }
     });
     timerModal.addEventListener("close", () => {
-      if (pickOpen && timerModal.contains(pickOpen)) closePick();
-      if (dirCtx && timerModal.contains(dirCtx.input)) closeDirPick(false);
+      if (__S.pickOpen && timerModal.contains(__S.pickOpen)) closePick();
+      if (__S.dirCtx && timerModal.contains(__S.dirCtx.input)) closeDirPick(false);
       timerModal.returnValue = "";
       timerModal.removeAttribute("data-closing");
     });
@@ -764,16 +750,16 @@
   function openEntryFromAnywhere(entryId) {
     const eid = String(entryId || "").trim();
     if (!eid) return;
-    if (view === "collie") {
+    if (__S.view === "collie") {
       jumpToEntry(eid);
       return;
     }
-    pendingJumpEntry = eid;
+    __S.pendingJumpEntry = eid;
     if (location.hash === "#/collie") {
       route();
     } else {
       location.hash = "#/collie";
-      if (view !== "collie") route();
+      if (__S.view !== "collie") route();
     }
   }
   function renderTimerRowHTML(t) {
@@ -814,7 +800,7 @@
     const endedLazy = endedTotal > 0 && endedList.length === 0;
     const endedHasMore = opts.endedHasMore || endedTotal > endedList.length;
     const hasCustomTimers = active.length > 0;
-    const recOpen = typeof opts.recommendedOpen === "boolean" ? opts.recommendedOpen : recommendedFoldOpen;
+    const recOpen = typeof opts.recommendedOpen === "boolean" ? opts.recommendedOpen : __S.recommendedFoldOpen;
     const prevRenderRoutineRuns = activeRenderRoutineRuns;
     activeRenderRoutineRuns = (opts.routineRuns && typeof opts.routineRuns === "object")
       ? opts.routineRuns
@@ -864,7 +850,7 @@
       c.endedCount = Math.max(Number(res?.ended_count) || 0, c.endedList.length);
       c.endedHasMore = !!res?.ended_has_more;
       c.endedLoaded = true;
-      if (detailsEl?.isConnected && ul && view === "auto" && autoTab === "timers") {
+      if (detailsEl?.isConnected && ul && __S.view === "auto" && __S.autoTab === "timers") {
         detailsEl.removeAttribute("data-ended-lazy");
         ul.innerHTML = c.endedList.map(renderTimerRowHTML).join("") || `<li class="empty-row">${esc(tx("common.empty", "空"))}</li>`;
         gmIn(ul, "is-gm-swap");
@@ -899,12 +885,6 @@
     "proactive_checkin_start", "proactive_checkin_end", "proactive_checkin_prompt",
   ]);
   const PROACTIVE_INTERVAL_HOURS = [1, 2, 3, 4, 6];
-  const RECOMMENDED_ROUTINE_DEFAULTS = {
-    morning_brief: { enabled: false, at: "09:00" },
-    weekly_review: { enabled: false, day: "mon", at: "09:00" },
-    stale_follow: { enabled: false, at: "17:30" },
-    proactive_checkin: { enabled: false, start_at: "09:00", end_at: "22:00", interval_hours: 4, prompt: "" },
-  };
   const RECOMMENDED_TIME_FALLBACK = {
     morning_brief_at: "09:00",
     weekly_review_at: "09:00",
@@ -912,37 +892,13 @@
     proactive_checkin_start: "09:00",
     proactive_checkin_end: "22:00",
   };
-  const RECOMMENDED_ROUTINE_TOTAL = 4;
-  let recommendedFoldOpen = false;   // remembers user's session expand choice when custom timers exist
   let proactiveExtraOpen = false;    // remembers user's session expand choice for proactive window/prompt
-  let recommendedBase = null;        // last complete Settings struct from the server
   let recommendedDraft = {};        // pending writes keyed by routine
   let recommendedSaveTimer = null;
   let recommendedStateTimer = null;
   let recommendedSaving = false;
   let recommendedQueued = false;
 
-  function normalizeProactiveIntervalJS(raw) {
-    const n = Number(raw);
-    if (Number.isInteger(n) && n >= 1 && n <= 12) return n;
-    return RECOMMENDED_ROUTINE_DEFAULTS.proactive_checkin.interval_hours;
-  }
-  function recommendedRoutinesFrom(routines) {
-    const r = routines && typeof routines === "object" ? routines : {};
-    const pc = r.proactive_checkin && typeof r.proactive_checkin === "object" ? r.proactive_checkin : {};
-    return {
-      morning_brief: { ...RECOMMENDED_ROUTINE_DEFAULTS.morning_brief, ...(r.morning_brief || {}) },
-      weekly_review: { ...RECOMMENDED_ROUTINE_DEFAULTS.weekly_review, ...(r.weekly_review || {}) },
-      stale_follow: { ...RECOMMENDED_ROUTINE_DEFAULTS.stale_follow, ...(r.stale_follow || {}) },
-      proactive_checkin: {
-        enabled: !!pc.enabled,
-        start_at: pc.start_at || RECOMMENDED_ROUTINE_DEFAULTS.proactive_checkin.start_at,
-        end_at: pc.end_at || RECOMMENDED_ROUTINE_DEFAULTS.proactive_checkin.end_at,
-        interval_hours: normalizeProactiveIntervalJS(pc.interval_hours),
-        prompt: String(pc.prompt || ""),
-      },
-    };
-  }
   function recommendedEnabledCount(routines) {
     const r = recommendedRoutinesFrom(routines);
     return (r.morning_brief.enabled ? 1 : 0)
@@ -987,25 +943,6 @@
     const onCount = recommendedEnabledCount(recommendedReadDraft(root));
     metaEl.textContent = recommendedMetaText(onCount);
     metaEl.classList.toggle("is-active", onCount > 0);
-  }
-  function recommendedBaseSnapshot() {
-    if (recommendedBase && typeof recommendedBase === "object") return recommendedBase;
-    const cached = autoCache.settings?.data?.settings;
-    if (cached && typeof cached === "object") return cached;
-    if (latestSettingsBase && typeof latestSettingsBase === "object") return latestSettingsBase;
-    return { ...RECOMMENDED_ROUTINE_DEFAULTS };
-  }
-  // Load Settings envelope with timers (tolerate 304/failures).
-  async function loadRecommendedRoutines() {
-    try {
-      const resp = await fetchSettingsCached();
-      if (resp?.settings && typeof resp.settings === "object") {
-        return recommendedRoutinesFrom(resp.settings);
-      }
-    } catch (err) {
-      if (err?.aborted) throw err;
-    }
-    return recommendedRoutinesFrom(recommendedBaseSnapshot());
   }
   function recommendedReadDraft(root) {
     const val = (name) => root?.querySelector?.(`[name="${name}"]`)?.value ?? "";
@@ -1069,7 +1006,7 @@
     try {
       const res = await patchHubSettings(patch);
       if (res?.settings) {
-        recommendedBase = { ...res.settings };
+        __S.recommendedBase = { ...res.settings };
         cacheSettingsData(res, true);
         if (autoCache.timers) autoCache.timers.routines = recommendedRoutinesFrom(res.settings);
         const recRoot = document.getElementById("tm-recommended");
@@ -1258,7 +1195,7 @@
       effSel.hidden = hide;
       effSel.disabled = hide;
       if (effField) effField.hidden = hide;
-      if (hide && pickOpen === effSel) closePick();
+      if (hide && __S.pickOpen === effSel) closePick();
       syncPick(effSel);
     };
     fillEffort();
@@ -1300,7 +1237,7 @@
     const k = normRouterFallbackKind(kind);
     const map = { claude: "Claude", codex: "Codex", antigravity: "Antigravity", cursor: "Cursor", pi: "Pi", omp: "Oh My Pi" };
     if (map[k]) return map[k];
-    const eng = (chpEngines || []).find((e) => e && normRouterFallbackKind(e.kind) === k);
+    const eng = (__S.chpEngines || []).find((e) => e && normRouterFallbackKind(e.kind) === k);
     if (eng && eng.label) return eng.label;
     return pluginLabelOf(k) || k;
   }
@@ -1347,24 +1284,24 @@
     const seq = (fbSel._seq = (fbSel._seq || 0) + 1);
     const wantRaw = fbSel.dataset.value !== undefined ? fbSel.dataset.value : fbSel.value;
     const want = String(wantRaw || "");
-    const curKind = normRouterFallbackKind(form.router_kind ? form.router_kind.value : (latestSettingsBase?.router_kind || "claude"));
+    const curKind = normRouterFallbackKind(form.router_kind ? form.router_kind.value : (__S.latestSettingsBase?.router_kind || "claude"));
     const curModel = form.router_model && form.router_model.dataset.loading !== "1"
       ? (form.router_model.value === "__custom" ? "" : String(form.router_model.value || "").trim())
-      : String(form.router_model?.dataset.pendingValue ?? latestSettingsBase?.router_model ?? "").trim();
+      : String(form.router_model?.dataset.pendingValue ?? __S.latestSettingsBase?.router_model ?? "").trim();
 
     const curInfoCached = modelInfoResolved[normModelKind(curKind) + "@"];
     let enginesRes, curModelsInfo;
-    if (chpEnginesLoaded && Array.isArray(chpEngines) && curInfoCached) {
-      enginesRes = chpEngines;
+    if (__S.chpEnginesLoaded && Array.isArray(__S.chpEngines) && curInfoCached) {
+      enginesRes = __S.chpEngines;
       curModelsInfo = curInfoCached;
     } else {
       fbSel.dataset.loading = "1";
       fbSel.dataset.pendingValue = want;
       [enginesRes, curModelsInfo] = await Promise.all([
-        (chpEnginesLoaded && Array.isArray(chpEngines) ? Promise.resolve(chpEngines) : api("/api/super/engines").then((d) => {
-          if (d && Array.isArray(d.engines)) { chpEngines = d.engines; chpEnginesLoaded = true; }
-          return chpEngines || [];
-        }).catch(() => chpEngines || [])),
+        (__S.chpEnginesLoaded && Array.isArray(__S.chpEngines) ? Promise.resolve(__S.chpEngines) : api("/api/super/engines").then((d) => {
+          if (d && Array.isArray(d.engines)) { __S.chpEngines = d.engines; __S.chpEnginesLoaded = true; }
+          return __S.chpEngines || [];
+        }).catch(() => __S.chpEngines || [])),
         modelsFor(curKind, "").catch(() => ({ models: [] })),
       ]);
       if (seq !== fbSel._seq || !fbSel.isConnected) return;
@@ -1457,11 +1394,6 @@
       </div>
     </div>`;
   }
-  const ENGINE_OVERRIDE_ROWS = [
-    ["claude", "Claude Code", "claude"],
-    ["codex", "Codex", "codex"],
-    ["agy", "Antigravity", "agy"],
-  ];
   const ENGINE_CMD_TOKEN_RE = /^[A-Za-z0-9._/~+@:-]{1,240}$/;
   const ENGINE_ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
   function formatOverrideEnvLines(env) {
@@ -1588,15 +1520,6 @@
     return rowsHtml + errHtml;
   }
 
-  let latestSettingsBase = null;
-  function patchHubSettings(patch, uiPrefs = false) {
-    // The static demo's fetch mock merges the legacy settings envelope.
-    if (window.__collieDemo) {
-      if (uiPrefs) return api("/api/ui-prefs", { method: "PATCH", body: patch }).then((v) => ({ ui_prefs: v }));
-      return api("/api/super/settings", { body: { settings: patch } });
-    }
-    return api("/api/super/settings", { method: "PATCH", body: patch });
-  }
   function createSettingsAutoSaver(form, initial) {
     const base = initial || {};
     let saving = false, queued = false, debounceTimer = null, statusTimer = null;
@@ -1701,35 +1624,35 @@
         const res = await patchHubSettings(patch);
         lastSaved = draft;
         if (res?.settings) {
-          latestSettingsBase = res.settings;
+          __S.latestSettingsBase = res.settings;
           const merged = cacheSettingsData(res, true);
           const ab = $("#auto-body");
-          if (ab && view === "auto" && autoTab === "settings" && ab._renderedTab === "settings") {
+          if (ab && __S.view === "auto" && __S.autoTab === "settings" && ab._renderedTab === "settings") {
             ab._settingsSig = computeSettingsSig(merged);
           }
           const pb = $("#prefs-body");
-          if (pb && view === "prefs") {
+          if (pb && __S.view === "prefs") {
             pb._prefsSettingsSig = computeSettingsSig(merged);
           }
           chpCancelSettingsRefresh();
-          chpSyncSettingsBase(res.settings, sup.router);
-          chpPopSig = "";
+          chpSyncSettingsBase(res.settings, __S.sup.router);
+          __S.chpPopSig = "";
         }
-        chpEnginesLoaded = false;
-        chpPendingModelName = "";
+        __S.chpEnginesLoaded = false;
+        __S.chpPendingModelName = "";
         renderTarget(true);
         setStatus("saved", tx("common.savedCheck", "✓ 已保存"));
-        if (routerChanged && sup.router?.alive) {
+        if (routerChanged && __S.sup.router?.alive) {
           toast(tx("set.savedAutoHandover", "配置已保存，本轮空闲后自动无感生效"));
         }
         // Refresh router state immediately so subtle header status reflects pending auto-handover.
         api("/api/super").then((d) => {
-          sup = normSup(d);
-          chpHandleLiveRouter(sup.router);
+          __S.sup = normSup(d);
+          chpHandleLiveRouter(__S.sup.router);
           renderSide();
           renderCollieHead();
           renderRouterPendingBars();
-          if (view === "collie") renderSuper();
+          if (__S.view === "collie") renderSuper();
         }).catch(() => {});
       } catch (err) {
         setStatus("error", tx("set.saveErr", "保存失败：{msg}", { msg: err.message }));
@@ -1753,7 +1676,7 @@
   function bindSettings(form) {
     if (!form || form._bound || !form.router_kind || !form.worker_kind) return;
     form._bound = true;
-    const saver = (form._autoSave = createSettingsAutoSaver(form, latestSettingsBase));
+    const saver = (form._autoSave = createSettingsAutoSaver(form, __S.latestSettingsBase));
     renderRouterPendingBars();
     for (const who of ["router", "worker"]) {
       fillModels(form, who);
@@ -1777,7 +1700,7 @@
     });
     form.worker_machine?.addEventListener("change", () => {
       const nextMachine = form.worker_machine.value;
-      const oldInfo = (state.machines || []).find((m) => m.id === prevWorkerMachine);
+      const oldInfo = (__S.state.machines || []).find((m) => m.id === prevWorkerMachine);
       const curCwd = form.worker_cwd.value.trim();
       if (oldInfo?.home && curCwd.startsWith(oldInfo.home)) {
         form.worker_cwd.value = "~" + curCwd.slice(oldInfo.home.length);
@@ -1800,10 +1723,10 @@
     for (const name of ["rotate_pct", "dream_at", "notify_level", "default_web_plugin", "bypass", "paused"]) {
       form[name]?.addEventListener("change", () => saver.flush());
     }
-    if (form.default_web_plugin && !pluginsPayload && typeof fetchAutoPlugins === "function") {
+    if (form.default_web_plugin && !__S.pluginsPayload && typeof fetchAutoPlugins === "function") {
       fetchAutoPlugins().then((plg) => {
         if (!form.isConnected || !form.default_web_plugin || !Array.isArray(plg?.plugins)) return;
-        if (pickOpen === form.default_web_plugin) return;
+        if (__S.pickOpen === form.default_web_plugin) return;
         const cur = form.default_web_plugin.value;
         form.default_web_plugin.innerHTML = settingsDefaultWebPluginOptsHTML(cur);
         form.default_web_plugin.value = cur;
@@ -1876,7 +1799,7 @@
       btn.disabled = true;
       try {
         await loadAgentPlugins("", true);
-        chpEnginesLoaded = false;
+        __S.chpEnginesLoaded = false;
         const box = form.querySelector("#eng-plugins-box");
         if (box) box.innerHTML = localPluginsListHTML();
         if (form.router_kind) {
@@ -1917,7 +1840,7 @@
 
   function settingsDefaultWebPluginOptsHTML(curVal) {
     const cur = String(curVal || "").trim().toLowerCase();
-    const list = Array.isArray(pluginsPayload?.plugins) ? pluginsPayload.plugins.filter(isEligibleDefaultWebPlugin) : [];
+    const list = Array.isArray(__S.pluginsPayload?.plugins) ? __S.pluginsPayload.plugins.filter(isEligibleDefaultWebPlugin) : [];
     const opts = [`<option value="" ${!cur ? "selected" : ""}>${esc(tx("set.defaultWebPluginNative", "原生 Collie 界面（默认）"))}</option>`];
     let seenCur = !cur;
     for (const p of list) {
@@ -2024,7 +1947,7 @@
 
   function settingsCoreSectionsHTML(r) {
     const s = r.settings;
-    latestSettingsBase = s;
+    __S.latestSettingsBase = s;
     const routerKindOpts = (v) => settingsRouterKindOptsHTML(v);
     const workerKindOpts = (v) => settingsWorkerKindOptsHTML(v, s.worker_machine || "");
     const modelPick = (who, kind, model, effort) => {
@@ -2034,7 +1957,7 @@
           <label>${esc(tx("set.model", "模型"))}<select name="${who}_model" data-title="${esc(tx("set.model", "模型"))}" data-value="${esc(model || "")}"><option value="${esc(model || "")}" selected>${esc(model ? (friendlyModelDisplay(model, { kind, keepEffortInName: true }).name || model) : tx("common.default", "默认"))}</option></select></label>
           <label${hideEff ? " hidden" : ""}>${esc(tx("effort.title", "思考强度"))}<select name="${who}_effort" data-pick="compact" data-title="${esc(tx("effort.title", "思考强度"))}" data-value="${esc(eff)}"${hideEff ? " hidden disabled" : ""}><option value="${esc(eff)}" selected>${esc(EFFORT_LABEL[eff] || eff || tx("common.default", "默认"))}</option></select></label>`;
     };
-    const localMs = (state.machines || []).filter((m) => !m.hub);
+    const localMs = (__S.state.machines || []).filter((m) => !m.hub);
     const many = localMs.length > 1;
     const cwdDisp = tildeForMachine(s.worker_cwd, s.worker_machine || "");
     return {
@@ -2142,7 +2065,7 @@
     const d = e.target;
     if (!d || d.tagName !== "DETAILS") return;
     if (d.id === "tm-rec-fold") {
-      recommendedFoldOpen = !!d.open;
+      __S.recommendedFoldOpen = !!d.open;
       return;
     }
     if (d.id === "routine-proactive-extra") {
@@ -2184,7 +2107,7 @@
         const text = f.text.value;
         await api("/api/super/memory", { body: { path, text } });
         memFileCache.set(path, { text, size: new Blob([text]).size, mod: new Date().toISOString(), preview: memFirstLine(text, "") });
-        memEditing = false;
+        __S.memEditing = false;
         $("#auto-body")._memSig = "";
         toast(tx("common.saved", "已保存"));
         loadAuto();
@@ -2264,8 +2187,8 @@
     const t = e.target.closest("button");
     if (!t) return;
     if (t.dataset.goTab) {
-      autoTab = normalizeAutoTab(t.dataset.goTab);
-      store.set("autoTab", autoTab);
+      __S.autoTab = normalizeAutoTab(t.dataset.goTab);
+      store.set("autoTab", __S.autoTab);
       if (location.hash.startsWith("#/auto?")) replaceHash("#/auto");
       openAuto();
       // Expand and hydrate advanced notifications on Settings jump.
@@ -2314,14 +2237,14 @@
       return;
     }
     if (t.hasAttribute("data-copy-hook-ai")) {
-      const hookOrigin = resolveHookOrigin(intPayload || autoCache.integrations?.intData);
+      const hookOrigin = resolveHookOrigin(__S.intPayload || autoCache.integrations?.intData);
       const prompt = tx("int.advScriptPrompt", "帮我把本地脚本 / CI 事件接入 Collie Webhook（密钥通过环境变量 COLLIE_HOOK_KEY 注入）：POST {origin}/hooks/<source>?key=$COLLIE_HOOK_KEY", { origin: hookOrigin });
       const ok = await copyText(prompt);
       toast(ok ? tx("int.advScriptPromptCopied", "已复制 AI 接入提示词（密钥已用占位符保护）") : tx("common.copyFailed", "复制失败"), ok ? "" : "attn");
       return;
     }
     if (t.hasAttribute("data-peer-ov-toggle")) {
-      const pr = peersPayload || autoCache.integrations?.peersData;
+      const pr = __S.peersPayload || autoCache.integrations?.peersData;
       const list = Array.isArray(pr?.peers) ? pr.peers : [];
       peerOvExpanded = !peerOvExpanded;
       const ov = peerOverviewState(list);
@@ -2379,7 +2302,7 @@
     if (t.dataset.intToggle) {
       e.stopPropagation();
       const kind = t.dataset.intToggle;
-      const item = (intPayload?.integrations || []).find((x) => x.kind === kind);
+      const item = (__S.intPayload?.integrations || []).find((x) => x.kind === kind);
       if (!item) return;
       if (!item.enabled && !item.configured) {
         openIntModal(kind);
@@ -2475,8 +2398,8 @@
           }
           memDoneState.version = "";
         }
-        if (memSearchRemote && Array.isArray(memSearchRemote.files)) {
-          const hitFile = memSearchRemote.files.find((x) => x.name === path);
+        if (__S.memSearchRemote && Array.isArray(__S.memSearchRemote.files)) {
+          const hitFile = __S.memSearchRemote.files.find((x) => x.name === path);
           if (hitFile) {
             hitFile.name = nextPath;
             hitFile.mod = new Date().toISOString();
@@ -2508,11 +2431,11 @@
       return;
     }
     if (t.dataset.act === "inbox-routes-toggle") {
-      inboxRoutesOpen = !inboxRoutesOpen;
-      t.classList.toggle("is-open", inboxRoutesOpen);
-      t.setAttribute("aria-expanded", inboxRoutesOpen ? "true" : "false");
+      __S.inboxRoutesOpen = !__S.inboxRoutesOpen;
+      t.classList.toggle("is-open", __S.inboxRoutesOpen);
+      t.setAttribute("aria-expanded", __S.inboxRoutesOpen ? "true" : "false");
       const panel = $("#auto-body")?.querySelector?.("#inbox-routes-panel");
-      if (panel) { panel.hidden = !inboxRoutesOpen; if (inboxRoutesOpen) gmIn(panel); }
+      if (panel) { panel.hidden = !__S.inboxRoutesOpen; if (__S.inboxRoutesOpen) gmIn(panel); }
       return;
     }
     if (t.dataset.inboxPickThread) {
@@ -2529,7 +2452,7 @@
     }
     if (t.dataset.act === "dream-sum-toggle") {
       memDreamExpanded = !memDreamExpanded;
-      if (memData) renderMemoryView($("#auto-body"), memData, { preserveOpen: true });
+      if (__S.memData) renderMemoryView($("#auto-body"), __S.memData, { preserveOpen: true });
       return;
     }
     if (t.dataset.act === "mem-ins-edit") {
@@ -2539,7 +2462,7 @@
       const file = resolveCachedMemFile(path, "file");
       clearMemInsUndo();
       box.open = true;
-      memEditing = true;
+      __S.memEditing = true;
       const form = ensureMemoryEditForm(box, file?.text || "");
       if (form) { form.hidden = false; gmIn(form); }
       const viewEl = box.querySelector("[data-view]");
@@ -2563,7 +2486,7 @@
     if (t.dataset.act === "mem-ins-del") {
       const box = t.closest("[data-path]");
       const path = box?.dataset.path || "instructions.md";
-      const file = (memData?.files || []).find((x) => x.name === path);
+      const file = (__S.memData?.files || []).find((x) => x.name === path);
       if (!file) return;
       const sLine = Number(t.dataset.line);
       const eLine = Number(t.dataset.endLine ?? t.dataset.line);
@@ -2581,8 +2504,8 @@
           label,
           timer: setTimeout(() => {
             memInsUndo = null;
-            if (view === "auto" && autoTab === "memory" && !memEditing && memData) {
-              renderMemoryView($("#auto-body"), memData, { preserveOpen: true });
+            if (__S.view === "auto" && __S.autoTab === "memory" && !__S.memEditing && __S.memData) {
+              renderMemoryView($("#auto-body"), __S.memData, { preserveOpen: true });
             }
           }, 12000),
         };
@@ -2615,13 +2538,13 @@
     if (t.dataset.act === "mem-edit" || t.dataset.act === "mem-cancel") {
       const box = t.closest("[data-path]");
       if (!box) return;
-      memEditing = t.dataset.act === "mem-edit";
-      if (memEditing) {
+      __S.memEditing = t.dataset.act === "mem-edit";
+      if (__S.memEditing) {
         clearMemInsUndo();
         const path = box.dataset.path;
         let file = resolveCachedMemFile(path, "file");
         if (!file || file.summary_only) {
-          try { file = await ensureMemFileText(path, "file"); } catch (err) { memEditing = false; toast(err.message, "attn"); return; }
+          try { file = await ensureMemFileText(path, "file"); } catch (err) { __S.memEditing = false; toast(err.message, "attn"); return; }
         }
         const form = ensureMemoryEditForm(box, file?.text || "");
         if (form) { form.hidden = false; gmIn(form); }
@@ -2684,7 +2607,6 @@
   const MEM_IMPORT_MAX = 20 * (1 << 20);
   const memImportModal = $("#mem-import-modal");
   const memImportForm = $("#mem-import-form");
-  const memImportFile = $("#mem-import-file");
   let memImportPending = null;
   let memImportBusy = false;
 
@@ -2891,8 +2813,8 @@
         const peerSuffix = pn > 0 ? tx("mem.importPeersSuffix", "（含 {n} 位好狗友配对配置）", { n: pn }) : "";
         const bak = data.backup ? tx("mem.importBackupSuffix", "（原记忆已备份为 {backup}）", { backup: data.backup }) : "";
         toast(tx("mem.importSuccess", "已{mode} {n} 个记忆文件{backup}", { mode: modeLbl, n, backup: peerSuffix + bak }));
-        if (pn > 0) peersPayload = null;
-        if (view === "auto" && (autoTab === "memory" || autoTab === "integrations")) loadAuto();
+        if (pn > 0) __S.peersPayload = null;
+        if (__S.view === "auto" && (__S.autoTab === "memory" || __S.autoTab === "integrations")) loadAuto();
       } catch (err) {
         setMemImportError(err.message || tx("mem.importNetErr", "网络异常，请稍后重试"));
       } finally {

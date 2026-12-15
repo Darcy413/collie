@@ -893,10 +893,10 @@ exit 3
 func TestDefaultWebPluginWebUIAndI18nContracts(t *testing.T) {
 	t.Parallel()
 	root := filepath.Join("..", "..")
-	for _, rel := range []string{"web/app.js", "docs/demo/app.js"} {
-		b, err := readWebBundleFile(filepath.Join(root, rel))
+	for _, dir := range []string{"web", "docs/demo"} {
+		b, err := readWebAllAppJS(filepath.Join(root, dir))
 		if err != nil {
-			t.Fatalf("read %s: %v", rel, err)
+			t.Fatalf("read %s app bundle: %v", dir, err)
 		}
 		src := string(b)
 		for _, want := range []string{
@@ -911,7 +911,7 @@ func TestDefaultWebPluginWebUIAndI18nContracts(t *testing.T) {
 			`tx("plg.autoStartLabel"`,
 		} {
 			if !strings.Contains(src, want) {
-				t.Errorf("%s missing %q", rel, want)
+				t.Errorf("%s app bundle missing %q", dir, want)
 			}
 		}
 	}
@@ -923,7 +923,7 @@ func TestDefaultWebPluginWebUIAndI18nContracts(t *testing.T) {
 const assert = require("assert");
 const vm = require("vm");
 const fs = require("fs");
-const appSrc = require("./scripts/web-bundle.cjs").readWebAppJS();
+const appSrc = require("./scripts/web-bundle.cjs").readWebAllAppJS();
 const i18nSrc = fs.readFileSync("web/i18n.js", "utf8");
 
 // Verify bilingual keys exist in both zh & en.

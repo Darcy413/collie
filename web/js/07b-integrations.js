@@ -1,8 +1,6 @@
   // ───────────────────────────── integrations store & centered modal
   const PEER_OV_DEFAULT_MAX = 5;
   let peerOvExpanded = false;
-  let intModalKind = null;
-  let intModalDraft = null;
   let intPairTimer = null;
   let intOnboardPollTimer = null;
   let intOnboardTickTimer = null;
@@ -52,23 +50,6 @@
     disabled: "已暂停",
   };
   const INT_STATUS_TEXT = new Proxy(INT_STATUS_ZH, { get(t, p) { return typeof p === "string" && Object.prototype.hasOwnProperty.call(t, p) ? tx("int.st." + p, t[p]) : t[p]; } });
-  const INT_ICONS = {
-    feishu: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 17.5V6.8l7.2 4.2L19 5.5v10.2c0 1.4-.9 2.6-2.3 2.9L9.8 20c-2.6.5-4.8-1-4.8-2.5Z"/><path d="M12.2 11 19 15.2"/></svg>`,
-    github: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 19c-4.5 1.4-4.5-2.3-6.2-2.8m12.4 5.6v-3.5a3 3 0 0 0-.8-2.3c2.8-.3 5.8-1.4 5.8-6.3a4.9 4.9 0 0 0-1.3-3.4 4.6 4.6 0 0 0-.1-3.4s-1.1-.3-3.5 1.3a12.1 12.1 0 0 0-6.4 0C6.5 2.6 5.4 2.9 5.4 2.9a4.6 4.6 0 0 0-.1 3.4A4.9 4.9 0 0 0 4 9.7c0 4.9 3 6 5.8 6.3a3 3 0 0 0-.8 2.3v3.5"/></svg>`,
-    gitforge: `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6.5" cy="6.5" r="2.2"/><circle cx="6.5" cy="17.5" r="2.2"/><circle cx="17.5" cy="9.5" r="2.2"/><path d="M6.5 8.7v6.6M17.5 11.7c0 3.2-2.2 5.8-8.8 5.8"/></svg>`,
-    peers: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19.5V10.5L6.8 5.2L10.2 8.8H12.2L16.2 10.6C17 11 17 12.2 16.2 12.8L13.8 14.3C12.4 15.1 11.4 16.5 11.4 18.2V19.5"/><circle cx="10.4" cy="11.2" r="0.85" fill="currentColor" stroke="none"/><path d="M10.5 7.2L12.5 3.8L15.4 7H17.2L20.8 8.7C21.5 9.1 21.5 10.2 20.8 10.7L18.5 12.1"/></svg>`,
-    plug: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22v-5M9 8V2M15 8V2M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg>`,
-    chat: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2zM8 9h8M8 13h5"/></svg>`,
-    cpu: `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"/></svg>`,
-    terminal: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 17 6-6-6-6M12 19h8"/></svg>`,
-    gauge: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 14 4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/></svg>`,
-    chart: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3v18h18"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/></svg>`,
-    activity: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>`,
-    plus: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>`,
-    download: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0-4-4m4 4 4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>`,
-    refresh: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>`,
-    arrowUp: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5m0 0-5 5m5-5 5 5"/></svg>`,
-  };
   const getIntCliHintCard = () => ({
     kind: "gitforge-cli-hint",
     name: tx("int.customCliName", "自定义代码托管 CLI"),
@@ -95,14 +76,14 @@
     return tx("int.wsOnline", "长连接在线");
   }
   function peerCardSummary(pr) {
-    const enabled = pr ? pr.enabled !== false : (sup.peers_summary ? sup.peers_summary.enabled !== false : true);
+    const enabled = pr ? pr.enabled !== false : (__S.sup.peers_summary ? __S.sup.peers_summary.enabled !== false : true);
     const list = Array.isArray(pr?.peers) ? pr.peers : [];
-    const total = pr ? list.length : (sup.peers_summary?.total || 0);
-    const active = pr ? list.filter((x) => x.status === "active").length : (sup.peers_summary?.active || 0);
-    const paused = pr ? list.filter((x) => x.status === "paused").length : (sup.peers_summary?.paused || 0);
-    const revoked = pr ? list.filter((x) => x.status === "revoked_by_peer").length : (sup.peers_summary?.revoked || 0);
-    const pendingIn = pr ? list.filter((x) => x.status === "pending_incoming").length : (sup.peers_summary?.pending_incoming || 0);
-    const pendingOut = pr ? list.filter((x) => x.status === "pending_outgoing").length : (sup.peers_summary?.pending_outgoing || 0);
+    const total = pr ? list.length : (__S.sup.peers_summary?.total || 0);
+    const active = pr ? list.filter((x) => x.status === "active").length : (__S.sup.peers_summary?.active || 0);
+    const paused = pr ? list.filter((x) => x.status === "paused").length : (__S.sup.peers_summary?.paused || 0);
+    const revoked = pr ? list.filter((x) => x.status === "revoked_by_peer").length : (__S.sup.peers_summary?.revoked || 0);
+    const pendingIn = pr ? list.filter((x) => x.status === "pending_incoming").length : (__S.sup.peers_summary?.pending_incoming || 0);
+    const pendingOut = pr ? list.filter((x) => x.status === "pending_outgoing").length : (__S.sup.peers_summary?.pending_outgoing || 0);
     if (pendingIn > 0) {
       return {
         enabled, total, active, paused, revoked, pendingIn, pendingOut,
@@ -206,7 +187,7 @@
     }
     return base;
   }
-  function integrationsSummaryText(r, pr = peersPayload, plg = pluginsPayload, plgLoading = false) {
+  function integrationsSummaryText(r, pr = __S.peersPayload, plg = __S.pluginsPayload, plgLoading = false) {
     const live = Array.isArray(r?.integrations) ? r.integrations : [];
     const builtin = (plg || plgLoading) ? live.filter((x) => x.extra?.provider_type !== "cli") : live;
     const list = Array.isArray(plg?.plugins) ? plg.plugins : [];
@@ -214,12 +195,12 @@
     const ok = builtin.filter((x) => intEffectiveState(x) === "connected").length
       + (String(r?.notify?.notify_webhook || "").trim() ? 1 : 0)
       + (peerCardSummary(pr).state === "connected" ? 1 : 0)
-      + (plg ? list.filter((x) => x.state === "connected").length : (sup.plugins_summary?.running || 0));
+      + (plg ? list.filter((x) => x.state === "connected").length : (__S.sup.plugins_summary?.running || 0));
     const err = builtin.filter((x) => intEffectiveState(x) === "error").length
-      + (plg ? list.filter((x) => x.state === "error").length + errs.length : (sup.plugins_summary?.error || 0));
+      + (plg ? list.filter((x) => x.state === "error").length + errs.length : (__S.sup.plugins_summary?.error || 0));
     return err > 0 ? tx("int.summaryErr", "已连通 {ok} 项 · {err} 项需处理", { ok, err }) : tx("int.summaryOk", "已连通 {ok} 项 · 运行正常", { ok });
   }
-  function integrationsHTML(r, pr = peersPayload, plg = pluginsPayload, plgLoading = false) {
+  function integrationsHTML(r, pr = __S.peersPayload, plg = __S.pluginsPayload, plgLoading = false) {
     const live = Array.isArray(r?.integrations) ? r.integrations : [];
     const builtinLive = (plg || plgLoading) ? live.filter((x) => x.extra?.provider_type !== "cli") : live;
     const notify = r?.notify || {};
@@ -387,18 +368,18 @@
   }
 
   async function refreshFeishuModalHealth() {
-    if (!intModal?.open || intModalKind !== "feishu" || !intModalDraft) return;
+    if (!intModal?.open || __S.intModalKind !== "feishu" || !__S.intModalDraft) return;
     try {
       const r = await api("/api/super/integrations");
-      if (!intModal?.open || intModalKind !== "feishu" || !intModalDraft) return;
-      intPayload = r;
+      if (!intModal?.open || __S.intModalKind !== "feishu" || !__S.intModalDraft) return;
+      __S.intPayload = r;
       const item = (r.integrations || []).find((x) => x.kind === "feishu");
       if (!item) return;
-      intModalDraft.health = item.health || intModalDraft.health;
+      __S.intModalDraft.health = item.health || __S.intModalDraft.health;
       const st = intEffectiveState({
-        configured: !!intModalDraft.app_id && (intModalDraft.secret_set || !!intModalDraft.app_secret),
-        enabled: intModalDraft.enabled,
-        health: intModalDraft.health,
+        configured: !!__S.intModalDraft.app_id && (__S.intModalDraft.secret_set || !!__S.intModalDraft.app_secret),
+        enabled: __S.intModalDraft.enabled,
+        health: __S.intModalDraft.health,
       });
       const stEl = $("#int-modal-state");
       if (stEl) stEl.innerHTML = `<span class="sdot ${esc(st)}" aria-hidden="true"></span><span>${esc(INT_STATUS_TEXT[st] || st)}</span>`;
@@ -414,8 +395,8 @@
       try { peerScanStream.getTracks().forEach((tr) => tr.stop()); } catch {}
       peerScanStream = null;
     }
-    if (intModalKind === "peers" && intModalDraft) {
-      intModalDraft.scanning = false;
+    if (__S.intModalKind === "peers" && __S.intModalDraft) {
+      __S.intModalDraft.scanning = false;
     }
   }
   let peerCopyBtnTimer = 0;
@@ -462,10 +443,6 @@
     clearPeerPopAnchor();
     peerPopOpenMeta = { pop: null, trigger: null, fromPointer: false };
   }
-  guardPopoverClosePin($("#peer-mode-popover"));
-  guardPopoverClosePin($("#peer-action-popover"));
-  guardPopoverClosePin($("#wd-more-menu"));
-  guardPopoverClosePin($("#wd-topic-menu"));
   let peerPanelAnim = null;
   let peerTabResizeObserver = null;
   let peerTabInkRAF = 0;
@@ -488,7 +465,6 @@
     }
   }
 
-  const intModal = $("#int-modal");
   let intModalCloseTabsTimer = 0;
   function resetIntModalChrome() {
     clearTimeout(intModalCloseTabsTimer);
@@ -519,8 +495,8 @@
     stopOnboardTimers();
     stopPeerModalResources();
     stopPluginModalResources();
-    if (pickOpen && intModal.contains(pickOpen)) closePick();
-    if (dirCtx && intModal.contains(dirCtx.input)) closeDirPick(false);
+    if (__S.pickOpen && intModal.contains(__S.pickOpen)) closePick();
+    if (__S.dirCtx && intModal.contains(__S.dirCtx.input)) closeDirPick(false);
     if (!supportsTopLayerExit()) {
       intModal.setAttribute("data-closing", "");
       const anims = intModal.getAnimations({ subtree: true });
@@ -541,7 +517,7 @@
       intModal,
       null,
       [intModal.querySelector(".int-sheet-head")],
-      () => !!intModal.open && !intModal.hasAttribute("data-closing") && !anyPeerPopOpen() && !pickOpen && !dirCtx,
+      () => !!intModal.open && !intModal.hasAttribute("data-closing") && !anyPeerPopOpen() && !__S.pickOpen && !__S.dirCtx,
       () => closeIntModal("cancel"),
       {
         scrollAreas: [$("#int-modal-body")],
@@ -558,16 +534,16 @@
         const r = intModal.getBoundingClientRect();
         return ev.clientX < r.left || ev.clientX > r.right || ev.clientY < r.top || ev.clientY > r.bottom;
       };
-      intModal.addEventListener("pointerdown", (ev) => { pressedOutside = !anyPeerPopOpen() && !pickOpen && !dirCtx && ev.target === intModal && outside(ev); });
-      intModal.addEventListener("pointerup", (ev) => { if (pressedOutside && !anyPeerPopOpen() && !pickOpen && !dirCtx && outside(ev)) closeIntModal("cancel"); pressedOutside = false; });
+      intModal.addEventListener("pointerdown", (ev) => { pressedOutside = !anyPeerPopOpen() && !__S.pickOpen && !__S.dirCtx && ev.target === intModal && outside(ev); });
+      intModal.addEventListener("pointerup", (ev) => { if (pressedOutside && !anyPeerPopOpen() && !__S.pickOpen && !__S.dirCtx && outside(ev)) closeIntModal("cancel"); pressedOutside = false; });
     }
     intModal.addEventListener("cancel", (ev) => {
-      if (dirCtx && intModal.contains(dirCtx.input)) {
+      if (__S.dirCtx && intModal.contains(__S.dirCtx.input)) {
         ev.preventDefault();
         closeDirPick(!narrow());
         return;
       }
-      if (pickOpen && intModal.contains(pickOpen)) {
+      if (__S.pickOpen && intModal.contains(__S.pickOpen)) {
         ev.preventDefault();
         closePick(true);
         return;
@@ -577,7 +553,7 @@
         hidePeerPopovers();
         return;
       }
-      if (intModalKind === "peers" && intModalDraft?.historyPeerId) {
+      if (__S.intModalKind === "peers" && __S.intModalDraft?.historyPeerId) {
         ev.preventDefault();
         exitPeerHistory();
         return;
@@ -593,8 +569,8 @@
       stopOnboardTimers();
       stopPeerModalResources();
       stopPluginModalResources();
-      if (pickOpen && intModal.contains(pickOpen)) closePick();
-      if (dirCtx && intModal.contains(dirCtx.input)) closeDirPick(false);
+      if (__S.pickOpen && intModal.contains(__S.pickOpen)) closePick();
+      if (__S.dirCtx && intModal.contains(__S.dirCtx.input)) closeDirPick(false);
       const clearTabs = () => {
         intModalCloseTabsTimer = 0;
         if (intModal.open) return;
@@ -628,8 +604,8 @@
       }
       intModal.returnValue = "";
       intModal.removeAttribute("data-closing");
-      intModalKind = null;
-      intModalDraft = null;
+      __S.intModalKind = null;
+      __S.intModalDraft = null;
       refreshInboxIfStale();
     });
   }
@@ -670,22 +646,18 @@
     };
   }
 
-  function runeCount(s) {
-    return Array.from(String(s || "")).length;
-  }
-
   function openIntModal(kind) {
-    const item = (intPayload?.integrations || []).find((x) => x.kind === kind);
+    const item = (__S.intPayload?.integrations || []).find((x) => x.kind === kind);
     if (!item || !intModal) return;
     resetIntModalChrome();
     intModal.setAttribute("data-modal-kind", kind === "feishu" ? "feishu" : "gitforge");
     const tabsEl = $("#int-modal-tabs");
     if (tabsEl) { tabsEl.hidden = true; tabsEl.innerHTML = ""; }
-    intModalKind = kind;
+    __S.intModalKind = kind;
     const cfg = item.config || {};
     if (kind === "feishu") {
       const presets = getFeishuOnboardPresets(item);
-      intModalDraft = {
+      __S.intModalDraft = {
         kind,
         configured: !!item.configured,
         region: cfg.region || "cn",
@@ -725,7 +697,7 @@
       renderIntModal(item);
       if (!intModal.open) intModal.showModal();
       $("#int-modal-body").scrollTop = 0;
-      if (intModalDraft.pairing?.active) startPairPoll();
+      if (__S.intModalDraft.pairing?.active) startPairPoll();
       syncFeishuOnboardOnOpen(item);
       return;
     }
@@ -736,7 +708,7 @@
     const evs = cfg.events && Object.keys(cfg.events).length ? { ...defaultEvents, ...cfg.events } : defaultEvents;
     const authMode = cfg.auth_mode || (extra.supports_gh ? "gh" : "cli");
     const shouldAutoProbe = authMode !== "pat";
-    intModalDraft = {
+    __S.intModalDraft = {
       kind,
       engine: "gitforge",
       termPR,
@@ -767,25 +739,25 @@
   function startPairPoll() {
     clearInterval(intPairTimer);
     intPairTimer = setInterval(async () => {
-      if (!intModal?.open || intModalKind !== "feishu" || !intModalDraft) {
+      if (!intModal?.open || __S.intModalKind !== "feishu" || !__S.intModalDraft) {
         clearInterval(intPairTimer);
         intPairTimer = null;
         return;
       }
       try {
         const r = await api("/api/super/integrations");
-        intPayload = r;
+        __S.intPayload = r;
         const item = (r.integrations || []).find((x) => x.kind === "feishu");
         if (!item) return;
         const pairing = item.extra?.pairing || { active: false };
-        intModalDraft.pairing = pairing;
-        intModalDraft.health = item.health || intModalDraft.health;
+        __S.intModalDraft.pairing = pairing;
+        __S.intModalDraft.health = item.health || __S.intModalDraft.health;
         if (pairing.captured_open_id) {
-          intModalDraft.allow_open_id = item.config?.allow_open_id || pairing.captured_open_id;
+          __S.intModalDraft.allow_open_id = item.config?.allow_open_id || pairing.captured_open_id;
           clearInterval(intPairTimer);
           intPairTimer = null;
           toast(tx("fs.pairCaptured", "已自动捕获并锁定你的飞书 OpenID"));
-          if (view === "auto" && autoTab === "integrations") loadAuto();
+          if (__S.view === "auto" && __S.autoTab === "integrations") loadAuto();
         } else if (!pairing.active) {
           clearInterval(intPairTimer);
           intPairTimer = null;
@@ -796,8 +768,8 @@
   }
 
   async function runForgeProbe(item, { skipInitialRender = false } = {}) {
-    if (!intModalDraft || intModalKind !== item.kind) return;
-    const d = intModalDraft;
+    if (!__S.intModalDraft || __S.intModalKind !== item.kind) return;
+    const d = __S.intModalDraft;
     d.probeState = "probing";
     if (!skipInitialRender) renderIntModal(item);
     try {
@@ -806,12 +778,12 @@
       };
       if (d.pat.trim()) body.secrets = { pat: d.pat.trim() };
       const res = await api(`/api/super/integrations/${encodeURIComponent(item.kind)}/probe`, { body });
-      if (!intModal?.open || intModalKind !== item.kind || !intModalDraft) return;
+      if (!intModal?.open || __S.intModalKind !== item.kind || !__S.intModalDraft) return;
       d.probeState = res.ready ? "ok" : "err";
       d.probe = res;
       renderIntModal(item);
     } catch (err) {
-      if (!intModal?.open || intModalKind !== item.kind || !intModalDraft) return;
+      if (!intModal?.open || __S.intModalKind !== item.kind || !__S.intModalDraft) return;
       d.probeState = "err";
       d.probe = { ready: false, problem: err.message };
       renderIntModal(item);
@@ -878,16 +850,16 @@
     intModal.setAttribute("data-modal-kind", "cli-guide");
     const tabsEl = $("#int-modal-tabs");
     if (tabsEl) { tabsEl.hidden = true; tabsEl.innerHTML = ""; }
-    intModalKind = "cli-guide";
-    intModalDraft = { kind: "cli-guide", schemaOpen: false };
+    __S.intModalKind = "cli-guide";
+    __S.intModalDraft = { kind: "cli-guide", schemaOpen: false };
     renderCliGuideIntModal();
     if (!intModal.open) intModal.showModal();
     $("#int-modal-body").scrollTop = 0;
   }
 
   function renderCliGuideIntModal() {
-    if (!intModal || !intModalDraft || intModalKind !== "cli-guide") return;
-    const d = intModalDraft;
+    if (!intModal || !__S.intModalDraft || __S.intModalKind !== "cli-guide") return;
+    const d = __S.intModalDraft;
     const cliHintCard = getIntCliHintCard();
     $("#int-modal-icon").innerHTML = INT_ICONS.gitforge;
     $("#int-modal-title").textContent = cliHintCard.name;
@@ -943,10 +915,10 @@
     });
   }
   function renderIntModal(item) {
-    if (!intModal || !intModalDraft) return;
-    if (intModalDraft.kind === "cli-guide") {
+    if (!intModal || !__S.intModalDraft) return;
+    if (__S.intModalDraft.kind === "cli-guide") {
       renderCliGuideIntModal();
-    } else if (intModalDraft.kind === "feishu") {
+    } else if (__S.intModalDraft.kind === "feishu") {
       renderFeishuIntModal(item);
     } else {
       renderGitForgeIntModal(item);
@@ -956,25 +928,25 @@
   async function syncFeishuOnboardOnOpen(item) {
     try {
       const res = await api("/api/super/integrations/feishu/onboard");
-      if (!intModal?.open || intModalKind !== "feishu" || !intModalDraft) return;
+      if (!intModal?.open || __S.intModalKind !== "feishu" || !__S.intModalDraft) return;
       if (res && (res.state === "waiting" || res.state === "domain_switched")) {
-        intModalDraft.onboard = res;
-        intModalDraft.onboardDeadlineMs = Date.now() + Math.max(0, Number(res.remaining_sec) || 0) * 1000;
-        const isRepair = !!(intModalDraft.configured && res.mode === "existing" && res.client_id && res.client_id === intModalDraft.app_id);
-        if (intModalDraft.configured) {
-          intModalDraft.onboardSource = isRepair ? "repair" : "swap";
+        __S.intModalDraft.onboard = res;
+        __S.intModalDraft.onboardDeadlineMs = Date.now() + Math.max(0, Number(res.remaining_sec) || 0) * 1000;
+        const isRepair = !!(__S.intModalDraft.configured && res.mode === "existing" && res.client_id && res.client_id === __S.intModalDraft.app_id);
+        if (__S.intModalDraft.configured) {
+          __S.intModalDraft.onboardSource = isRepair ? "repair" : "swap";
           if (!isRepair) {
-            intModalDraft.swapOpen = true;
-            if (res.region) intModalDraft.swapRegion = res.region;
+            __S.intModalDraft.swapOpen = true;
+            if (res.region) __S.intModalDraft.swapRegion = res.region;
           }
         } else {
-          intModalDraft.onboardSource = "onboard";
-          if (res.region) intModalDraft.region = res.region;
+          __S.intModalDraft.onboardSource = "onboard";
+          if (res.region) __S.intModalDraft.region = res.region;
         }
-        if (res.mode === "existing" || res.mode === "create") intModalDraft.onboardMode = res.mode;
-        if (res.avatar) intModalDraft.onboardAvatar = res.avatar;
-        if (res.name && res.name !== intModalDraft.onboardPresets?.name_template) intModalDraft.onboardName = res.name;
-        if (res.desc) intModalDraft.onboardDesc = res.desc;
+        if (res.mode === "existing" || res.mode === "create") __S.intModalDraft.onboardMode = res.mode;
+        if (res.avatar) __S.intModalDraft.onboardAvatar = res.avatar;
+        if (res.name && res.name !== __S.intModalDraft.onboardPresets?.name_template) __S.intModalDraft.onboardName = res.name;
+        if (res.desc) __S.intModalDraft.onboardDesc = res.desc;
         renderIntModal(item);
         startOnboardPoll(item);
       }
@@ -984,22 +956,22 @@
   function startOnboardPoll(item) {
     stopOnboardTimers();
     intOnboardTickTimer = setInterval(() => {
-      if (!intModal?.open || intModalKind !== "feishu" || !intModalDraft) {
+      if (!intModal?.open || __S.intModalKind !== "feishu" || !__S.intModalDraft) {
         stopOnboardTimers();
         return;
       }
       const cd = $("#fs-ob-countdown");
-      if (cd) cd.textContent = formatOnboardRemaining(onboardRemainingSec(intModalDraft));
+      if (cd) cd.textContent = formatOnboardRemaining(onboardRemainingSec(__S.intModalDraft));
     }, 1000);
     intOnboardPollTimer = setInterval(async () => {
-      if (!intModal?.open || intModalKind !== "feishu" || !intModalDraft) {
+      if (!intModal?.open || __S.intModalKind !== "feishu" || !__S.intModalDraft) {
         stopOnboardTimers();
         return;
       }
-      const d = intModalDraft;
+      const d = __S.intModalDraft;
       try {
         const res = await api("/api/super/integrations/feishu/onboard");
-        if (!intModal?.open || intModalKind !== "feishu" || intModalDraft !== d) return;
+        if (!intModal?.open || __S.intModalKind !== "feishu" || __S.intModalDraft !== d) return;
         const st = res?.state || "idle";
         if (st === "waiting" || st === "domain_switched") {
           const prevSt = d.onboard?.state;
@@ -1038,7 +1010,7 @@
             : (wasExisting || d.configured ? tx("fs.doneRepairToast", "已补齐飞书应用权限并重载长连接") : tx("fs.doneCreateToast", "飞书机器人已自动配置并启动长连接"));
           try {
             const r = await api("/api/super/integrations");
-            intPayload = r;
+            __S.intPayload = r;
             const fresh = (r.integrations || []).find((x) => x.kind === "feishu") || item;
             const fc = fresh.config || {};
             d.configured = !!fresh.configured;
@@ -1057,7 +1029,7 @@
             renderIntModal(fresh);
             $("#int-modal-body").scrollTop = 0;
             toast(toastMsg);
-            if (view === "auto" && autoTab === "integrations") loadAuto();
+            if (__S.view === "auto" && __S.autoTab === "integrations") loadAuto();
           } catch {
             d.configured = true;
             d.secret_set = true;
@@ -1079,7 +1051,7 @@
   }
 
   function renderFeishuIntModal(item) {
-    const d = intModalDraft;
+    const d = __S.intModalDraft;
     const bodyEl = $("#int-modal-body");
     const keepScroll = intModal.open && bodyEl ? bodyEl.scrollTop : 0;
     const isConfigured = !!(d.configured || d.secret_set || item?.configured || item?.secret_set);
@@ -1542,7 +1514,7 @@
           if (d.onboardAvatar) payload.avatar = d.onboardAvatar;
         }
         const res = await api("/api/super/integrations/feishu/onboard", { body: payload });
-        if (!intModal?.open || intModalKind !== "feishu" || intModalDraft !== d) return;
+        if (!intModal?.open || __S.intModalKind !== "feishu" || __S.intModalDraft !== d) return;
         d.onboardStarting = false;
         d.onboard = res;
         d.onboardDeadlineMs = Date.now() + Math.max(0, Number(res.remaining_sec ?? res.expire_in) || 600) * 1000;
@@ -1554,7 +1526,7 @@
           $("#fs-swap-panel")?.scrollIntoView({ block: "nearest", behavior: "smooth" });
         }
       } catch (err) {
-        if (!intModal?.open || intModalKind !== "feishu" || intModalDraft !== d) return;
+        if (!intModal?.open || __S.intModalKind !== "feishu" || __S.intModalDraft !== d) return;
         d.onboardStarting = false;
         d.onboard = { state: "error", mode, client_id: clientID || "", error: err.message || tx("fs.obStartErr", "发起飞书一键开通失败") };
         d.onboardDeadlineMs = 0;
@@ -1567,7 +1539,7 @@
       try {
         await api("/api/super/integrations/feishu/onboard", { method: "DELETE" });
       } catch {}
-      if (!intModal?.open || intModalKind !== "feishu" || intModalDraft !== d) return;
+      if (!intModal?.open || __S.intModalKind !== "feishu" || __S.intModalDraft !== d) return;
       d.onboard = null;
       d.onboardDeadlineMs = 0;
       d.onboardSource = "";
@@ -1577,7 +1549,7 @@
       if (d.swapOpen) {
         if (d.onboardSource === "swap" && isObWaiting) {
           await cancelActiveOnboard();
-          if (!intModal?.open || intModalKind !== "feishu" || intModalDraft !== d) return;
+          if (!intModal?.open || __S.intModalKind !== "feishu" || __S.intModalDraft !== d) return;
         } else if (d.onboardSource === "swap" && isObTerminalErr) {
           d.onboard = null;
           d.onboardSource = "";
@@ -1716,7 +1688,7 @@
     });
     $("#fs-ob-cancel-btn")?.addEventListener("click", async () => {
       await cancelActiveOnboard();
-      if (!intModal?.open || intModalKind !== "feishu" || intModalDraft !== d) return;
+      if (!intModal?.open || __S.intModalKind !== "feishu" || __S.intModalDraft !== d) return;
       renderIntModal(item);
     });
     $("#fs-manual-fold")?.addEventListener("toggle", (ev) => {
@@ -1779,12 +1751,12 @@
         const res = await api("/api/super/integrations/feishu/test", {
           body: { config: draftConfigPayload(), secrets: draftSecretsPayload() },
         });
-        if (!intModal.open || intModalKind !== "feishu") return;
+        if (!intModal.open || __S.intModalKind !== "feishu") return;
         d.testState = res.ok ? "ok" : "err";
         d.testMsg = res.message || (res.ok ? tx("fs.testOk", "测试连通成功") : tx("fs.testFail", "测试失败"));
         renderIntModal(item);
       } catch (err) {
-        if (!intModal.open || intModalKind !== "feishu") return;
+        if (!intModal.open || __S.intModalKind !== "feishu") return;
         d.testState = "err";
         d.testMsg = err.message;
         renderIntModal(item);
@@ -1806,7 +1778,7 @@
         });
         toast(tx("fs.clearedToast", "已清空飞书本地配置与凭据"));
         await closeIntModal("reset");
-        if (view === "auto" && autoTab === "integrations") loadAuto();
+        if (__S.view === "auto" && __S.autoTab === "integrations") loadAuto();
       } catch (err) {
         d.saving = false;
         renderIntModal(item);
@@ -1828,7 +1800,7 @@
         });
         toast(hasCreds ? tx("fs.savedReloadToast", "飞书长连接配置已保存并热重载") : tx("fs.savedPendingToast", "配置已保存（补充凭据后自动启用）"));
         await closeIntModal("saved");
-        if (view === "auto" && autoTab === "integrations") loadAuto();
+        if (__S.view === "auto" && __S.autoTab === "integrations") loadAuto();
       } catch (err) {
         d.saving = false;
         renderIntModal(item);
@@ -1840,7 +1812,7 @@
   }
 
   function renderGitForgeIntModal(item) {
-    const d = intModalDraft;
+    const d = __S.intModalDraft;
     const bodyEl = $("#int-modal-body");
     const keepScroll = intModal.open && bodyEl ? bodyEl.scrollTop : 0;
     const extra = d.extra || {};
@@ -2106,7 +2078,7 @@
         const res = await api(`/api/super/integrations/${encodeURIComponent(item.kind)}/test`, {
           body: { config: draftConfigPayload(true), secrets: draftSecretsPayload() },
         });
-        if (!intModal.open || intModalKind !== item.kind) return;
+        if (!intModal.open || __S.intModalKind !== item.kind) return;
         d.testState = res.ok ? "ok" : "err";
         d.testMsg = res.message || (res.ok ? tx("gf.testOk", "试拉成功") : tx("gf.testFail", "试拉失败"));
         if (res.ok) {
@@ -2120,7 +2092,7 @@
         renderIntModal(item);
         if (res.ok) $("#gf-preview")?.scrollIntoView({ block: "nearest", behavior: "smooth" });
       } catch (err) {
-        if (!intModal.open || intModalKind !== item.kind) return;
+        if (!intModal.open || __S.intModalKind !== item.kind) return;
         d.testState = "err";
         d.testMsg = err.message;
         renderIntModal(item);
@@ -2141,7 +2113,7 @@
         });
         toast(tx("gf.clearedToast", "已清空 {name} 配置", { name: locInt(item.name) }));
         await closeIntModal("reset");
-        if (view === "auto" && autoTab === "integrations") loadAuto();
+        if (__S.view === "auto" && __S.autoTab === "integrations") loadAuto();
       } catch (err) {
         d.saving = false;
         renderIntModal(item);
@@ -2170,7 +2142,7 @@
         });
         toast(tx("gf.savedToast", "{name} 主动追踪配置已保存并热重载", { name: locInt(item.name) }));
         await closeIntModal("saved");
-        if (view === "auto" && autoTab === "integrations") loadAuto();
+        if (__S.view === "auto" && __S.autoTab === "integrations") loadAuto();
       } catch (err) {
         d.saving = false;
         renderIntModal(item);

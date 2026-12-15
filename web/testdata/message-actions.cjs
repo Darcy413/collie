@@ -104,8 +104,10 @@ const context = {
     return Response.json(reply);
   },
 };
-const src = ["05d-message-actions.js", "07b-integrations.js", "07c-local-plugins.js"]
-  .map(file => fs.readFileSync(path.join(__dirname, "../js", file), "utf8")).join("\n");
+const intIconsMatch = fs.readFileSync(path.join(__dirname, "../js/07a-automation.js"), "utf8").match(/const INT_ICONS = \{[\s\S]*?\n  \};/);
+const src = [intIconsMatch ? intIconsMatch[0] : "const INT_ICONS = {};",
+  ...["05d-message-actions.js", "07c-local-plugins.js"]
+    .map(file => fs.readFileSync(path.join(__dirname, "../js", file), "utf8"))].join("\n");
 const actions = vm.runInNewContext(src + "\nmessageActions", context);
 const inspect = { id: "inspect", title: "Inspect", title_zh: "Localized", icon: "chat", scope: "topic",
   summary: true, path: "/checks" };

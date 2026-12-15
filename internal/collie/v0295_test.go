@@ -220,8 +220,11 @@ const vm = require("vm");
 const assert = require("assert");
 
 const htmlSrc = fs.readFileSync("web/index.html", "utf8");
-const cssSrc = require("./scripts/web-bundle.cjs").readWebAppCSS();
-const appSrc = require("./scripts/web-bundle.cjs").readWebAppJS();
+const bundle = require("./scripts/web-bundle.cjs");
+const cssSrc = bundle.readWebAppCSS();
+const appSrc = bundle.readWebAppJS();
+const panelsSrc = bundle.readWebAppPanelsJS();
+const allAppSrc = bundle.readWebAllAppJS();
 const homeHtml = fs.readFileSync("docs/index.html", "utf8");
 const readmeEn = fs.readFileSync("README.md", "utf8");
 const readmeZh = fs.readFileSync("README.zh-CN.md", "utf8");
@@ -308,11 +311,11 @@ assert.ok(cssSrc.includes(".np-fold") && cssSrc.includes("grid-template-rows: 0f
 assert.ok(cssSrc.includes("#v-collie.is-parked") && cssSrc.includes("contain: strict"), "#v-collie must use parked layer with strict containment instead of display:none churn");
 assert.ok(cssSrc.includes(".pm-qr-plate") && cssSrc.includes("width: 124px") && cssSrc.includes("height: 124px"), "peer QR plate must keep stable slim 124px dimensions to prevent tab/mode flicker");
 assert.ok(cssSrc.includes('dialog.int-sheet[data-modal-kind="peers"]') && cssSrc.includes("height: min(544px, calc(var(--vh, 100dvh) - 40px))") && cssSrc.includes("max-height: min(544px, calc(var(--vh, 100dvh) - 40px))") && !cssSrc.includes("min-height: min(620px, calc(var(--vh) - 180px))"), "peer modal must enforce steady 544px height and flex scroll without jitter or clipping");
-assert.ok(!appSrc.includes("窄权令牌存 secrets.json"), "peer modal must never expose secrets.json engineering jargon");
-assert.ok(appSrc.includes("只读协查与知会") && appSrc.includes("只留便签，不唤醒 Collie") && appSrc.includes("协查并可提议执行"), "peer reception modes must use plain human language");
+assert.ok(!allAppSrc.includes("窄权令牌存 secrets.json"), "peer modal must never expose secrets.json engineering jargon");
+assert.ok(allAppSrc.includes("只读协查与知会") && allAppSrc.includes("只留便签，不唤醒 Collie") && allAppSrc.includes("协查并可提议执行"), "peer reception modes must use plain human language");
 assert.ok(cssSrc.includes(".app.has-thread #v-collie .viewer") && cssSrc.includes(".is-main-focused"), "desktop side-by-side thread drawer must gently dim left main stream and restore on hover/focus/click");
 assert.ok(cssSrc.includes(".mine-media") && cssSrc.includes(".msg.user.is-media-only"), "user image messages must render detached rounded media cards above compact text bubble or standalone without dark box");
-assert.ok(appSrc.includes("function syncPeerModalTabs") && appSrc.includes("function patchPeerQRCard") && appSrc.includes("invitesByMode"), "peer modal must mount once, cache invites, and patch in-place");
+assert.ok(allAppSrc.includes("function syncPeerModalTabs") && allAppSrc.includes("function patchPeerQRCard") && allAppSrc.includes("invitesByMode"), "peer modal must mount once, cache invites, and patch in-place");
 assert.ok(appSrc.includes("async function smartScrollCollie") && appSrc.includes("function syncSideActive") && appSrc.includes("function setCollieParked"), "smartScrollCollie, O(1) syncSideActive, and parked #v-collie must exist");
 
 // 1c) Homepage & README Gemini / Antigravity copy
@@ -452,9 +455,11 @@ ctx.globalThis = ctx;
 const marker = "  boot();\n})();";
 const instrumented = appSrc.replace(
   marker,
-  "  globalThis.__test = { setView: (v) => { view = v; }, setBooted: (b) => { booted = !!b; }, route, setSup: (s) => { sup = normSup(s); }, setState: (s) => { state = s; }, syncAnimPowerState, superThreadWorkerFingerprint, setNotesExpanded, getNotesExpanded: () => notesExpanded, syncNotebookVisibility, setNotebookData: (d) => { notebookData = d; }, renderCollieThreadsMenu, formatAutoNavSub, integrationsHTML, openThreadDrawer, getActiveThreadRoot: () => activeThreadRoot, replyOptsMarkup, bucketDoneMemoryItems, renderMemoryHTML, showFilePane, closeFilePane, cancelCollieLayoutLock, getCollieLayoutLock: () => collieLayoutLock, smartScrollCollie, renderPrefs, renderSuper, setCollieStickBottom: (v) => { collieStickBottom = !!v; }, getCollieStickBottom: () => collieStickBottom };\n})();"
+  "  globalThis.__test = { setView: (v) => { view = v; }, setBooted: (b) => { booted = !!b; }, route, setSup: (s) => { sup = normSup(s); }, setState: (s) => { state = s; }, syncAnimPowerState, superThreadWorkerFingerprint, setNotesExpanded, getNotesExpanded: () => notesExpanded, syncNotebookVisibility, setNotebookData: (d) => { notebookData = d; }, renderCollieThreadsMenu, formatAutoNavSub, integrationsHTML, openThreadDrawer, getActiveThreadRoot: () => activeThreadRoot, replyOptsMarkup, showFilePane, closeFilePane, cancelCollieLayoutLock, getCollieLayoutLock: () => collieLayoutLock, smartScrollCollie, renderPrefs, renderSuper, setCollieStickBottom: (v) => { collieStickBottom = !!v; }, getCollieStickBottom: () => collieStickBottom, mountAppPanelsIfRegistered };\n})();"
 );
 vm.runInNewContext(instrumented, ctx, { filename: "web/app.js" });
+vm.runInNewContext(panelsSrc.replace("  return __panelsExport;\n};", "  Object.assign(globalThis.__test, { bucketDoneMemoryItems, renderMemoryHTML });\n  return __panelsExport;\n};"), ctx, { filename: "web/app-panels.js" });
+ctx.__test.mountAppPanelsIfRegistered();
 const T = ctx.__test;
 
 // 2a) P2-2 power-saving states & superThreadWorkerFingerprint decoupling

@@ -24,7 +24,9 @@ const fs = require("fs");
 const vm = require("vm");
 const assert = require("assert");
 
-const appSrc = require("./scripts/web-bundle.cjs").readWebAppJS();
+const bundle = require("./scripts/web-bundle.cjs");
+const appSrc = bundle.readWebAppJS();
+const panelsSrc = bundle.readWebAppPanelsJS();
 
 function makeClassList() {
   const set = new Set();
@@ -204,9 +206,16 @@ ctx.globalThis = ctx;
 const marker = "  boot();\n})();";
 const instrumented = appSrc.replace(
   marker,
-  "  globalThis.__test = { openPeerModal, getDraft: () => intModalDraft, populatePeerModePopover, refreshPeerModalData };\n})();"
+  "  globalThis.__test = { openPeerModal, getDraft: () => intModalDraft, refreshPeerModalData, mountAppPanelsIfRegistered };\n})();"
 );
 vm.runInNewContext(instrumented, ctx, { filename: "web/app.js" });
+const panelsMarker = "  return __panelsExport;\n};";
+vm.runInNewContext(
+  panelsSrc.replace(panelsMarker, "  Object.assign(globalThis.__test, { populatePeerModePopover });\n" + panelsMarker),
+  ctx,
+  { filename: "web/app-panels.js" }
+);
+ctx.__test.mountAppPanelsIfRegistered();
 const T = ctx.__test;
 
 const tick = (ms = 25) => new Promise((r) => setTimeout(r, ms));

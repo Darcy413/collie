@@ -12,8 +12,11 @@ func TestWebMemoryUXContractsAndBehavior(t *testing.T) {
 const vm = require("vm");
 const assert = require("assert");
 
-const cssSrc = require("./scripts/web-bundle.cjs").readWebAppCSS();
-const appSrc = require("./scripts/web-bundle.cjs").readWebAppJS();
+const bundle = require("./scripts/web-bundle.cjs");
+const cssSrc = bundle.readWebAppCSS();
+const appSrc = bundle.readWebAppJS();
+const panelsSrc = bundle.readWebAppPanelsJS();
+const allAppSrc = bundle.readWebAllAppJS();
 
 // ─── 1. Static CSS contracts (770dbf2 monochrome hierarchy + highlight + plain MD okr.md fold) ───
 assert.ok(cssSrc.includes("::highlight(mem-search)"), "CSS must style ::highlight(mem-search)");
@@ -227,13 +230,15 @@ ctx.globalThis = ctx;
 
 const marker = "  boot();\n})();";
 assert.ok(appSrc.includes(marker), "expected boot() tail in web/app.js");
-assert.ok(!appSrc.includes("function parseOkrSummary("), "custom parseOkrSummary parser must be removed");
-assert.ok(!appSrc.includes("function okrPreviewHTML("), "custom okrPreviewHTML card shell must be removed");
+assert.ok(!allAppSrc.includes("function parseOkrSummary("), "custom parseOkrSummary parser must be removed");
+assert.ok(!allAppSrc.includes("function okrPreviewHTML("), "custom okrPreviewHTML card shell must be removed");
 const instrumented = appSrc.replace(
   marker,
-  "  globalThis.__test = { parseInstructions, removeInstructionLines, lineRangeOffsets, extractDreamSummary, formatDreamStamp, renderMemoryHTML, hydrateMemoryFold, buildMemorySnippet, setMemDreamExpanded: (v) => { memDreamExpanded = !!v; }, setMemData: (d) => { memData = d; }, setView: (v) => { view = v; }, setAutoTab: (t) => { autoTab = t; }, getMemInsUndo: () => memInsUndo };\n})();"
+  "  globalThis.__test = { setMemData: (d) => { memData = d; }, setView: (v) => { view = v; }, setAutoTab: (t) => { autoTab = t; }, mountAppPanelsIfRegistered };\n})();"
 );
 vm.runInNewContext(instrumented, ctx, { filename: "web/app.js" });
+vm.runInNewContext(panelsSrc.replace("  return __panelsExport;\n};", "  Object.assign(globalThis.__test, { parseInstructions, removeInstructionLines, lineRangeOffsets, extractDreamSummary, formatDreamStamp, renderMemoryHTML, hydrateMemoryFold, buildMemorySnippet, setMemDreamExpanded: (v) => { memDreamExpanded = !!v; }, getMemInsUndo: () => memInsUndo });\n  return __panelsExport;\n};"), ctx, { filename: "web/app-panels.js" });
+ctx.__test.mountAppPanelsIfRegistered();
 
 const T = ctx.__test;
 

@@ -1,16 +1,9 @@
   // ───────────────────────────── memory: what Collie keeps between sessions
-  let memEditing = false;
-  let memData = null;
-  let memQuery = "";
-  let memPreSearchOpen = null;
   let memDreamExpanded = false;
   let memInsUndo = null;
-  const memFileCache = new Map(); // path -> { text, size, mod, preview }
   const memFileInflight = new Map(); // path -> Promise<file>
-  const memDoneState = { files: [], total: 0, loaded: false, loading: false, hasMore: false, version: "" };
   let memSearchTimer = 0;
   let memSearchAbort = null;
-  let memSearchRemote = null; // { query, files, dreams, totalFiles, totalHits, truncated, loading }
   let memRenderGen = 0;
   let memRenderRAF = 0;
   const MEM_SEARCH_OPEN_CAP = 12;
@@ -31,7 +24,6 @@
       memSearchAbort = null;
     }
   }
-  const kb = (n) => (n / 1024).toFixed(1) + " KB";
   const kbNum = (n) => (n / 1024).toFixed(1);
   const kbCap = (n) => (n % 1024 === 0 ? String(n / 1024) : (n / 1024).toFixed(1)) + " KB";
   const dayTime = (t) => {
@@ -550,7 +542,7 @@
   let _crewIdxLen = -1;
   let _crewIdxCache = null;
   function getCrewIndex() {
-    const ws = typeof allKnownWorkers === "function" ? allKnownWorkers() : (sup.workers || []);
+    const ws = typeof allKnownWorkers === "function" ? allKnownWorkers() : (__S.sup.workers || []);
     if (_crewIdxWorkers === ws && _crewIdxLen === ws.length && _crewIdxCache) return _crewIdxCache;
     const latest = new Map();
     const latestTs = new Map();
@@ -648,14 +640,14 @@
     const key = kind === "dream" ? `dreams/${path}` : path;
     const cached = memFileCache.get(key);
     if (kind === "dream") {
-      const d = (memData?.dreams || []).find((x) => x.name === path)
-        || (memSearchRemote?.dreams || []).find((x) => x.name === path);
+      const d = (__S.memData?.dreams || []).find((x) => x.name === path)
+        || (__S.memSearchRemote?.dreams || []).find((x) => x.name === path);
       if (cached) return { ...(d || { name: path }), ...cached, name: path, summary_only: false };
       return d || null;
     }
-    const f = (memData?.files || []).find((x) => x.name === path)
+    const f = (__S.memData?.files || []).find((x) => x.name === path)
       || (memDoneState.files || []).find((x) => x.name === path)
-      || (memSearchRemote?.files || []).find((x) => x.name === path);
+      || (__S.memSearchRemote?.files || []).find((x) => x.name === path);
     if (cached) return { ...(f || { name: path }), ...cached, name: path, summary_only: false };
     return f || null;
   }
@@ -747,7 +739,7 @@
     if (wantEdit && !detailsEl.querySelector?.(".mem-tools")) {
       viewEl.insertAdjacentHTML?.("afterend", memToolsHTML(file, wantCrew));
     }
-    const terms = memQueryTerms(memQuery);
+    const terms = memQueryTerms(__S.memQuery);
     if (terms.length) applyMemoryHighlights($("#mem-content"), terms);
   }
 
@@ -790,8 +782,8 @@
       memDoneState.total = Math.max(Number(res?.total) || 0, memDoneState.files.length);
       memDoneState.hasMore = !!res?.has_more;
       memDoneState.loaded = true;
-      memDoneState.version = memData?.version || "";
-      if (detailsEl?.isConnected && container && view === "auto" && autoTab === "memory" && !memQuery.trim()) {
+      memDoneState.version = __S.memData?.version || "";
+      if (detailsEl?.isConnected && container && __S.view === "auto" && __S.autoTab === "memory" && !__S.memQuery.trim()) {
         detailsEl.removeAttribute("data-done-lazy");
         const prevOpen = snapshotOpenMemoryKeys(container);
         const firstLoad = reset && offset === 0 && !prevOpen.size;
@@ -1058,7 +1050,7 @@
     const tasks = by((f) => /^tasks\/[^/]+\.md$/.test(f.name) && f.name !== "tasks/index.md");
     const notes = by((f) => f.name.startsWith("notes/")).sort((a, b) => (a.name === "notes/index.md" ? -1 : b.name === "notes/index.md" ? 1 : a.name.localeCompare(b.name)));
     let done = by((f) => f.name.startsWith("tasks/done/")).sort((a, b) => new Date(b.mod) - new Date(a.mod));
-    const usingLazyDone = !searching && !done.length && r === memData && memDoneState.loaded && memDoneState.files.length > 0;
+    const usingLazyDone = !searching && !done.length && r === __S.memData && memDoneState.loaded && memDoneState.files.length > 0;
     if (usingLazyDone) {
       done = memDoneState.files;
     }
@@ -1322,9 +1314,9 @@
       body.innerHTML = `<div class="mem-search-wrap" role="search">
           <label for="mem-search-input" class="visually-hidden" data-i18n="mem.searchAria">${esc(tx("mem.searchAria", "搜索记忆"))}</label>
         <svg class="mem-search-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
-        <input id="mem-search-input" class="mem-search-input" type="search" data-i18n-placeholder="mem.searchPlaceholder" placeholder="${esc(tx("mem.searchPlaceholder", "搜索约定、任务、笔记、做梦日志…"))}" autocomplete="off" spellcheck="false" value="${esc(memQuery)}">
+        <input id="mem-search-input" class="mem-search-input" type="search" data-i18n-placeholder="mem.searchPlaceholder" placeholder="${esc(tx("mem.searchPlaceholder", "搜索约定、任务、笔记、做梦日志…"))}" autocomplete="off" spellcheck="false" value="${esc(__S.memQuery)}">
         <span id="mem-search-meta" class="mem-search-meta" aria-live="polite" hidden></span>
-        <button type="button" id="mem-search-clear" class="mem-search-clear" data-act="mem-search-clear" data-i18n-aria="mem.searchClear" data-i18n-title="mem.searchClear" aria-label="${esc(tx("mem.searchClear", "清空搜索"))}" title="${esc(tx("mem.searchClear", "清空搜索"))}"${memQuery ? "" : " hidden"}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg></button>
+        <button type="button" id="mem-search-clear" class="mem-search-clear" data-act="mem-search-clear" data-i18n-aria="mem.searchClear" data-i18n-title="mem.searchClear" aria-label="${esc(tx("mem.searchClear", "清空搜索"))}" title="${esc(tx("mem.searchClear", "清空搜索"))}"${__S.memQuery ? "" : " hidden"}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg></button>
         </div>
         <div id="mem-content"></div>`;
       wrap = body.querySelector?.(".mem-search-wrap");
@@ -1339,7 +1331,7 @@
             ev.preventDefault();
           } else if (ev.key === "Escape") {
             if (isIMEComposing(ev, ime)) return;
-            if (memQuery) {
+            if (__S.memQuery) {
               ev.preventDefault();
               setMemoryQuery("", { syncInput: true, focus: true });
             } else {
@@ -1358,11 +1350,11 @@
     if (!content) return;
     const soft = !!content.innerHTML && gmLive();
     const prevOpen = opts.preserveOpen ? snapshotOpenMemoryKeys(content) : null;
-    const useStaged = !memQuery.trim() && !pendingMemoryFocus && !soft && !opts.sync && !opts.preserveOpen && !opts.restorePreSearch
+    const useStaged = !__S.memQuery.trim() && !pendingMemoryFocus && !soft && !opts.sync && !opts.preserveOpen && !opts.restorePreSearch
       && !(opts.restore?.scrollTop > 0) && typeof requestAnimationFrame === "function"
       && typeof content.insertAdjacentHTML === "function";
-    const res = renderMemoryHTML(r, memQuery, { staged: useStaged });
-    gmKeyed(content, ".mem-ins-item", () => { content.innerHTML = res.html; }, soft && !memQuery && content.querySelector?.(".mem-ins-item"));
+    const res = renderMemoryHTML(r, __S.memQuery, { staged: useStaged });
+    gmKeyed(content, ".mem-ins-item", () => { content.innerHTML = res.html; }, soft && !__S.memQuery && content.querySelector?.(".mem-ins-item"));
     if (soft) gmIn(content.querySelector?.(".mem-ins-undo") || content, "is-gm-swap", 1);
     hydrateRichContent(content);
     const meta = wrap?.querySelector?.("#mem-search-meta");
@@ -1381,10 +1373,10 @@
       }
     }
     const clearBtn = wrap?.querySelector?.("#mem-search-clear");
-    if (clearBtn) clearBtn.hidden = !memQuery;
-    if (opts.restorePreSearch && memPreSearchOpen && !res.searching) {
-      restoreOpenMemoryKeys(content, memPreSearchOpen);
-      memPreSearchOpen = null;
+    if (clearBtn) clearBtn.hidden = !__S.memQuery;
+    if (opts.restorePreSearch && __S.memPreSearchOpen && !res.searching) {
+      restoreOpenMemoryKeys(content, __S.memPreSearchOpen);
+      __S.memPreSearchOpen = null;
     } else if (prevOpen && !res.searching) {
       restoreOpenMemoryKeys(content, prevOpen);
     }
@@ -1408,14 +1400,14 @@
         });
       }
     }
-    applyMemoryHighlights(content, memQueryTerms(memQuery));
+    applyMemoryHighlights(content, memQueryTerms(__S.memQuery));
     focusPendingMemoryCard(body);
     if (useStaged && Array.isArray(res.deferred) && res.deferred.length) {
       const queue = [...res.deferred];
       const gen = memRenderGen;
       const step = () => {
         memRenderRAF = 0;
-        if (gen !== memRenderGen || !content.isConnected || view !== "auto" || autoTab !== "memory" || memEditing || memQuery.trim()) return;
+        if (gen !== memRenderGen || !content.isConnected || __S.view !== "auto" || __S.autoTab !== "memory" || __S.memEditing || __S.memQuery.trim()) return;
         const job = queue.shift();
         if (!job) return;
         let html = "";
@@ -1459,32 +1451,32 @@
   function setMemoryQuery(q, { syncInput = false, focus = false } = {}) {
     const body = $("#auto-body");
     const content = body?.querySelector?.("#mem-content");
-    const wasSearching = !!memQuery.trim();
+    const wasSearching = !!__S.memQuery.trim();
     const next = String(q ?? "");
     const nowSearching = !!next.trim();
     cancelMemorySearch();
     if (!wasSearching && nowSearching && content) {
-      memPreSearchOpen = snapshotOpenMemoryKeys(content);
+      __S.memPreSearchOpen = snapshotOpenMemoryKeys(content);
     }
-    memQuery = next;
-    if (!nowSearching) memSearchRemote = null;
+    __S.memQuery = next;
+    if (!nowSearching) __S.memSearchRemote = null;
     const inp = body?.querySelector?.("#mem-search-input");
-    if (inp && syncInput && inp.value !== memQuery) inp.value = memQuery;
+    if (inp && syncInput && inp.value !== __S.memQuery) inp.value = __S.memQuery;
     if (inp && focus) inp.focus?.();
-    if (!memData || !body) return;
+    if (!__S.memData || !body) return;
 
-    if (nowSearching && needsRemoteMemorySearch(memData)) {
+    if (nowSearching && needsRemoteMemorySearch(__S.memData)) {
       const trimmed = next.trim();
-      renderMemoryView(body, memData, { remotePending: true });
+      renderMemoryView(body, __S.memData, { remotePending: true });
       memSearchTimer = setTimeout(async () => {
         memSearchTimer = 0;
-        if (memQuery.trim() !== trimmed || view !== "auto" || autoTab !== "memory") return;
+        if (__S.memQuery.trim() !== trimmed || __S.view !== "auto" || __S.autoTab !== "memory") return;
         const ac = typeof AbortController !== "undefined" ? new AbortController() : null;
         memSearchAbort = ac;
         try {
           const res = await api(`/api/super/memory/search?q=${encodeURIComponent(trimmed)}&limit=60`, { signal: ac?.signal });
-          if (memQuery.trim() !== trimmed || view !== "auto" || autoTab !== "memory") return;
-          memSearchRemote = {
+          if (__S.memQuery.trim() !== trimmed || __S.view !== "auto" || __S.autoTab !== "memory") return;
+          __S.memSearchRemote = {
             query: trimmed,
             files: res.files || [],
             dreams: res.dreams || [],
@@ -1492,20 +1484,20 @@
             totalHits: Number(res.total_hits) || 0,
             truncated: !!res.truncated,
           };
-          for (const f of memSearchRemote.files) {
+          for (const f of __S.memSearchRemote.files) {
             if (typeof f.text === "string" && !f.summary_only) {
               memFileCache.set(f.name, { text: f.text, size: f.size, mod: f.mod, title: f.title || memTitleFromText(f.text), preview: f.preview || memFirstLine(f.text, "") });
             }
           }
-          for (const d of memSearchRemote.dreams) {
+          for (const d of __S.memSearchRemote.dreams) {
             if (typeof d.text === "string" && !d.summary_only) {
               memFileCache.set("dreams/" + d.name, { text: d.text, size: d.size, mod: d.mod, title: d.title || memTitleFromText(d.text), preview: d.preview || memFirstLine(d.text, "") });
             }
           }
-          renderMemoryView(body, buildRemoteSearchMemoryView(memData, memSearchRemote));
+          renderMemoryView(body, buildRemoteSearchMemoryView(__S.memData, __S.memSearchRemote));
         } catch (err) {
           if (err?.aborted) return;
-          if (memQuery.trim() === trimmed) renderMemoryView(body, memData);
+          if (__S.memQuery.trim() === trimmed) renderMemoryView(body, __S.memData);
         } finally {
           if (memSearchAbort === ac) memSearchAbort = null;
         }
@@ -1513,7 +1505,7 @@
       return;
     }
 
-    renderMemoryView(body, memData, {
+    renderMemoryView(body, __S.memData, {
       preserveOpen: !wasSearching && !nowSearching,
       restorePreSearch: wasSearching && !nowSearching,
     });
@@ -1532,9 +1524,9 @@
       kind: isDream ? "dream" : "file",
       query: String(query || "").trim(),
     };
-    autoTab = "memory";
-    store.set("autoTab", autoTab);
-    if (view === "auto") {
+    __S.autoTab = "memory";
+    store.set("autoTab", __S.autoTab);
+    if (__S.view === "auto") {
       openAuto();
       focusPendingMemoryCard($("#auto-body"));
     } else {
@@ -1544,7 +1536,7 @@
   }
   function focusPendingMemoryCard(body) {
     const target = pendingMemoryFocus;
-    if (!target || !body || view !== "auto" || autoTab !== "memory") return false;
+    if (!target || !body || __S.view !== "auto" || __S.autoTab !== "memory") return false;
     const escKey = typeof CSS !== "undefined" && CSS.escape ? CSS.escape(target.key) : target.key.replace(/["\\]/g, "\\$&");
     const card = body.querySelector?.(`details[data-mem-key="${escKey}"]`);
     if (card) {
@@ -1555,7 +1547,7 @@
       card.scrollIntoView?.({ behavior: reduced ? "auto" : "smooth", block: "center" });
       return true;
     }
-    if (memData && !memQuery.trim() && (target.query || target.path)) {
+    if (__S.memData && !__S.memQuery.trim() && (target.query || target.path)) {
       setMemoryQuery(target.query || target.path, { syncInput: true });
       return true;
     }

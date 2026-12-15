@@ -106,7 +106,9 @@ const fs = require("fs");
 const vm = require("vm");
 const assert = require("assert/strict");
 
-const appSrc = require("./scripts/web-bundle.cjs").readWebAppJS();
+const bundle = require("./scripts/web-bundle.cjs");
+const appSrc = bundle.readWebAppJS();
+const panelsSrc = bundle.readWebAppPanelsJS();
 const i18nSrc = fs.readFileSync("web/i18n.js", "utf8");
 const marker = "  boot();\n})();";
 assert.ok(appSrc.includes(marker), "app.js keeps the boot tail marker");
@@ -320,8 +322,10 @@ function buildEnv() {
   ctx.window = ctx;
   ctx.globalThis = ctx;
   vm.runInNewContext(i18nSrc, ctx, { filename: "web/i18n.js" });
-  const expose = "  globalThis.__ts = { setState: (s) => { state = s; }, setSup: (s) => { sup = normSup(s); }, setExt: (e) => { ext = e; }, setHist: (h) => { hist = h || []; }, setView: (v) => { view = v; }, getView: () => view, renderSide, searchTasksLocal, collectArchivedWorkerTasks, archiveForWorker, getSearchIdx: () => searchIdx, getSearchFlat: () => searchFlat, getActiveWorker: () => ({ key: activeWorkerKey, name: wdWorkerName, paneId: wdPaneId, histId: wdHistId, archiveOnly: wdArchiveOnly }), closeWorkerDrawer, readKbFlipPlan };\n})();";
+  const expose = "  globalThis.__ts = { setState: (s) => { state = s; }, setSup: (s) => { sup = normSup(s); }, setExt: (e) => { ext = e; }, setHist: (h) => { hist = h || []; }, setView: (v) => { view = v; }, getView: () => view, renderSide, searchTasksLocal, collectArchivedWorkerTasks, archiveForWorker, getSearchIdx: () => searchIdx, getSearchFlat: () => searchFlat, getActiveWorker: () => ({ key: activeWorkerKey, name: wdWorkerName, paneId: wdPaneId, histId: wdHistId, archiveOnly: wdArchiveOnly }), closeWorkerDrawer, readKbFlipPlan, mountAppPanelsIfRegistered };\n})();";
   vm.runInNewContext(appSrc.replace(marker, expose), ctx, { filename: "web/app.js" });
+  vm.runInNewContext(panelsSrc, ctx, { filename: "web/app-panels.js" });
+  ctx.__ts.mountAppPanelsIfRegistered();
   return { ctx, doc, getEl, T: ctx.__ts, workerRequests, workerDetailRequests, transcriptRequests, setWorkerResults: (results) => { workerResults = results; }, setMemoryResults: (results) => { memoryResults = results; } };
 }
 

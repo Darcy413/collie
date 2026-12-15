@@ -17,8 +17,10 @@ const assert = require("node:assert/strict");
 
 const root = process.argv[1];
 const html = fs.readFileSync(path.join(root, "web", "index.html"), "utf8");
-const css = require(path.resolve(root, "scripts/web-bundle.cjs")).readWebAppCSS(root);
-const appSrc = require(path.resolve(root, "scripts/web-bundle.cjs")).readWebAppJS(root);
+const bundle = require(path.resolve(root, "scripts/web-bundle.cjs"));
+const css = bundle.readWebAppCSS(root);
+const appSrc = bundle.readWebAppJS(root);
+const panelsSrc = bundle.readWebAppPanelsJS(root);
 const demoSrc = fs.readFileSync(path.join(root, "scripts", "demo", "demo.js"), "utf8");
 
 // ─── 1. Static CSS & HTML contracts ───
@@ -307,9 +309,11 @@ ctx.globalThis = ctx;
 const marker = "  boot();\n})();";
 assert.ok(appSrc.includes(marker), "expected boot() tail in web/app.js");
 const instrumented = appSrc.replace(marker,
-  "  globalThis.__test = { inboxHTML, inboxExpanded, syncInboxRow, syncInboxOverflow, toggleInboxRow, loadAuto, loadMoreInboxRows, selectInboxThread, formatAutoNavSub, setView: (v) => { view = v; }, setAutoTab: (t) => { autoTab = t; }, getBody: () => $(\"#auto-body\") };\n})();"
+  "  globalThis.__test = { inboxHTML, inboxExpanded, syncInboxRow, syncInboxOverflow, toggleInboxRow, loadAuto, loadMoreInboxRows, selectInboxThread, formatAutoNavSub, mountAppPanelsIfRegistered, setView: (v) => { view = v; }, setAutoTab: (t) => { autoTab = t; }, getBody: () => $(\"#auto-body\") };\n})();"
 );
 vm.runInNewContext(instrumented, ctx, { filename: "web/app.js" });
+vm.runInNewContext(panelsSrc, ctx, { filename: "web/app-panels.js" });
+ctx.__test.mountAppPanelsIfRegistered();
 
 (async () => {
   const T = ctx.__test;

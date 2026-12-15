@@ -14,8 +14,11 @@ const topicFixture = require(process.env.COLLIE_TOPIC_TEST_HELPER);
 const assert = require("assert");
 
 const htmlSrc = fs.readFileSync("web/index.html", "utf8");
-const cssSrc = require("./scripts/web-bundle.cjs").readWebAppCSS();
-const appSrc = require("./scripts/web-bundle.cjs").readWebAppJS();
+const bundle = require("./scripts/web-bundle.cjs");
+const cssSrc = bundle.readWebAppCSS();
+const appSrc = bundle.readWebAppJS();
+const panelsSrc = bundle.readWebAppPanelsJS();
+const allAppSrc = bundle.readWebAllAppJS();
 const demoSrc = fs.readFileSync("scripts/demo/demo.js", "utf8");
 const demoCssSrc = fs.readFileSync("docs/demo/app.css", "utf8");
 
@@ -141,13 +144,13 @@ for (const [label, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoC
 }
 
 // Zero engineering clutter in peer modal header/copy and zero nested segmented sub-tabs
-assert.ok(!appSrc.includes("好友边牧 · 受控收件箱"), "peer modal title must be clean Collie 的好狗友 without engineering suffix");
-assert.ok(!appSrc.includes("Collie 的好狗友 · 受控收件箱"), "peer modal title must be clean Collie 的好狗友 without engineering suffix");
-assert.ok(!appSrc.includes("data-peer-add-sub"), "nested add-friend segmented sub-tabs must be removed in favor of single-level 3 tabs");
-assert.ok(appSrc.includes('id="peer-tab-friends"') && appSrc.includes('id="peer-tab-card"') && appSrc.includes('id="peer-tab-add"'), "single-level 3 tabs must exist");
-assert.ok(appSrc.includes('id="peer-adv-details"') && appSrc.includes("连接与高级详情"), "raw addrs/code/hub_id/reset must fold into 连接与高级详情");
-assert.ok(appSrc.includes('id="peer-paste-btn"') && appSrc.includes("navigator.clipboard?.readText"), "Add Friend input must include one-tap clipboard Paste button");
-assert.ok(appSrc.includes('id="peer-scan-capture"') && appSrc.includes('capture="environment"'), "Add Friend panel must include native camera capture input for mobile HTTP");
+assert.ok(!allAppSrc.includes("好友边牧 · 受控收件箱"), "peer modal title must be clean Collie 的好狗友 without engineering suffix");
+assert.ok(!allAppSrc.includes("Collie 的好狗友 · 受控收件箱"), "peer modal title must be clean Collie 的好狗友 without engineering suffix");
+assert.ok(!allAppSrc.includes("data-peer-add-sub"), "nested add-friend segmented sub-tabs must be removed in favor of single-level 3 tabs");
+assert.ok(allAppSrc.includes('id="peer-tab-friends"') && allAppSrc.includes('id="peer-tab-card"') && allAppSrc.includes('id="peer-tab-add"'), "single-level 3 tabs must exist");
+assert.ok(allAppSrc.includes('id="peer-adv-details"') && allAppSrc.includes("连接与高级详情"), "raw addrs/code/hub_id/reset must fold into 连接与高级详情");
+assert.ok(allAppSrc.includes('id="peer-paste-btn"') && allAppSrc.includes("navigator.clipboard?.readText"), "Add Friend input must include one-tap clipboard Paste button");
+assert.ok(allAppSrc.includes('id="peer-scan-capture"') && allAppSrc.includes('capture="environment"'), "Add Friend panel must include native camera capture input for mobile HTTP");
 assert.ok(cssSrc.includes(".pm-paste-box") && cssSrc.includes(".pm-paste-btn"), "peer paste box and button styles must be defined");
 assert.ok(demoSrc.includes("100.64.0.18:7788"), "demo.js peer mock should stay synced");
 
@@ -340,10 +343,12 @@ ctx.globalThis = ctx;
 const marker = "  boot();\n})();";
 const instrumented = appSrc.replace(
   marker,
-  "  globalThis.__test = { openPeerModal, switchPeerTab, getDraft: () => intModalDraft, isPeerTriggerFullWidth, openPeerPopover, positionPeerPopoverFallback, ensurePeerInvite, patchPeerHeaderAndList, patchPeerQRCard, patchPeerScanPanel, computeReplyThreads, extractWorkerTargetFromEl, isSubstantiveUnread, renderCollieBody };\n})();"
+  "  globalThis.__test = { openPeerModal, getDraft: () => intModalDraft, patchPeerHeaderAndList, computeReplyThreads, extractWorkerTargetFromEl, isSubstantiveUnread, renderCollieBody, mountAppPanelsIfRegistered };\n})();"
 );
 topicFixture.install(ctx);
 vm.runInNewContext(topicFixture.instrument(instrumented), ctx, { filename: "web/app.js" });
+vm.runInNewContext(panelsSrc.replace("  return __panelsExport;\n};", "  Object.assign(globalThis.__test, { switchPeerTab, isPeerTriggerFullWidth, openPeerPopover, positionPeerPopoverFallback, ensurePeerInvite, patchPeerQRCard, patchPeerScanPanel });\n  return __panelsExport;\n};"), ctx, { filename: "web/app-panels.js" });
+ctx.__test.mountAppPanelsIfRegistered();
 const T = ctx.__test;
 
 (async () => {

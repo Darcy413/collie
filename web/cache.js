@@ -497,7 +497,7 @@
       if (t.has_waiting_timer) item.has_waiting_timer = true;
       const wtNext = validWaitingTimerTime(t.waiting_timer_next_run);
       if (wtNext) item.waiting_timer_next_run = wtNext;
-      for (const key of ["pinned", "unread", "router_busy", "stuck", "has_in_place"]) {
+      for (const key of ["pinned", "unread", "router_busy", "stuck", "has_in_place", "worker_links_trimmed"]) {
         if (typeof t[key] === "boolean") item[key] = t[key];
       }
       for (const key of ["preview_role", "focus_id", "full_title", "branch_count", "progress", "active_workers", "worker_links"]) {

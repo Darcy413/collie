@@ -27,8 +27,10 @@ const fs = require("fs");
 const vm = require("vm");
 const assert = require("assert");
 
+const bundle = require("./scripts/web-bundle.cjs");
 const i18nSrc = fs.readFileSync("web/i18n.js", "utf8");
-const appSrc = require("./scripts/web-bundle.cjs").readWebAppJS();
+const appSrc = bundle.readWebAppJS();
+const panelsSrc = bundle.readWebAppPanelsJS();
 
 const unhandled = [];
 process.on("unhandledRejection", (err) => {
@@ -193,10 +195,12 @@ vm.runInNewContext(i18nSrc, ctx, { filename: "web/i18n.js" });
 const marker = "  boot();\n})();";
 const instrumented = appSrc.replace(
   marker,
-  "  globalThis.__prefsNotifyTest = { settingsCollieHTML, createSettingsAutoSaver };\n})();"
+  "  globalThis.__prefsNotifyTest = { settingsCollieHTML, mountAppPanelsIfRegistered };\n})();"
 );
 assert.ok(instrumented !== appSrc, "app.js tail boot marker must be present and instrumented");
 vm.runInNewContext(instrumented, ctx, { filename: "web/app.js" });
+vm.runInNewContext(panelsSrc.replace("  return __panelsExport;\n};", "  Object.assign(globalThis.__prefsNotifyTest, { createSettingsAutoSaver });\n  return __panelsExport;\n};"), ctx, { filename: "web/app-panels.js" });
+ctx.__prefsNotifyTest.mountAppPanelsIfRegistered();
 const T = ctx.__prefsNotifyTest;
 assert.ok(T && T.createSettingsAutoSaver && T.settingsCollieHTML, "instrumented exports missing");
 

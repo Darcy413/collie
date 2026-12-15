@@ -28,8 +28,16 @@ func TestAssistantIdentityFrontendContract(t *testing.T) {
 		return string(raw)
 	}
 
-	app := read("web/app.js")
-	demoApp := read("docs/demo/app.js")
+	appBytes, err := readWebAllAppJS(filepath.Join(root, "web"))
+	if err != nil {
+		t.Fatalf("read web app+panels: %v", err)
+	}
+	app := string(appBytes)
+	demoAppBytes, err := readWebAllAppJS(filepath.Join(root, "docs", "demo"))
+	if err != nil {
+		t.Fatalf("read demo app+panels: %v", err)
+	}
+	demoApp := string(demoAppBytes)
 	css := read("web/app.css")
 	demoCSS := read("docs/demo/app.css")
 	i18n := read("web/i18n.js")

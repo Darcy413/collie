@@ -202,10 +202,12 @@ const assert = require("assert/strict");
 
 const htmlSrc = fs.readFileSync("web/index.html", "utf8");
 const demoHtmlSrc = fs.readFileSync("docs/demo/index.html", "utf8");
-const cssSrc = require("./scripts/web-bundle.cjs").readWebAppCSS();
+const bundle = require("./scripts/web-bundle.cjs");
+const cssSrc = bundle.readWebAppCSS();
 const demoCssSrc = fs.readFileSync("docs/demo/app.css", "utf8");
-const appSrc = require("./scripts/web-bundle.cjs").readWebAppJS();
-const demoAppSrc = fs.readFileSync("docs/demo/app.js", "utf8");
+const appSrc = bundle.readWebAppJS();
+const panelsSrc = bundle.readWebAppPanelsJS();
+const demoAppSrc = bundle.readDemoAllAppJS();
 const i18nSrc = fs.readFileSync("web/i18n.js", "utf8");
 
 // ─── 1. Static HTML / CSS / Demo Sync Contracts for Items 1–6 + #t30682 ───
@@ -409,8 +411,10 @@ ctx.window = ctx; ctx.globalThis = ctx;
 vm.runInNewContext(i18nSrc, ctx, { filename: "web/i18n.js" });
 
 const marker = "  boot();\n})();";
-const hook = "  globalThis.__T = { setView: (v) => { view = v; }, setSup: (s) => { sup = normSup(s); }, setState: (s) => { state = s; }, setNotebookData: (d) => { notebookData = d; }, cacheSettingsData, renderSuper, renderSide, renderPrefs, renderCollieHeadPop, openWorkerDrawer, closeWorkerDrawer, syncWorkerTodoUI, syncNotebookVisibility, switchNotebookTab, isHiddenSuperEntry };\n})();";
+const hook = "  globalThis.__T = { setView: (v) => { view = v; }, setSup: (s) => { sup = normSup(s); }, setState: (s) => { state = s; }, setNotebookData: (d) => { notebookData = d; }, cacheSettingsData, renderSuper, renderSide, renderPrefs, renderCollieHeadPop, openWorkerDrawer, closeWorkerDrawer, syncWorkerTodoUI, syncNotebookVisibility, switchNotebookTab, isHiddenSuperEntry, mountAppPanelsIfRegistered };\n})();";
 vm.runInNewContext(appSrc.replace(marker, hook), ctx, { filename: "web/app.js" });
+vm.runInNewContext(panelsSrc, ctx, { filename: "web/app-panels.js" });
+ctx.__T.mountAppPanelsIfRegistered();
 const T = ctx.__T;
 
 // Item 1: Main chat hides raw worker report lines & internal maintenance, keeps dispatch bar, peer events, and Collie replies

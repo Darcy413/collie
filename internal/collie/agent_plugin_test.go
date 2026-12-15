@@ -831,7 +831,7 @@ func TestWebEnginePluginsContracts(t *testing.T) {
 const fs = require("fs");
 const assert = require("assert");
 
-const app = require("./scripts/web-bundle.cjs").readWebAppJS();
+const app = require("./scripts/web-bundle.cjs").readWebAllAppJS();
 const css = require("./scripts/web-bundle.cjs").readWebAppCSS();
 const i18n = fs.readFileSync("web/i18n.js", "utf8");
 const demo = fs.readFileSync("scripts/demo/demo.js", "utf8");

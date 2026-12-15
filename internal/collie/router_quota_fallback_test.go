@@ -794,10 +794,18 @@ func TestRouterQuotaFallbackFrontendI18nDemoAndCleanRoom(t *testing.T) {
 		return string(b)
 	}
 
-	appJS := read("web/app.js")
+	readAll := func(rel string) string {
+		b, err := readWebAllAppJS(filepath.Join(root, rel))
+		if err != nil {
+			t.Fatalf("read %s app bundle: %v", rel, err)
+		}
+		return string(b)
+	}
+
+	appJS := readAll("web")
 	appCSS := read("web/app.css")
 	i18nJS := read("web/i18n.js")
-	demoJS := read("docs/demo/app.js")
+	demoJS := readAll("docs/demo")
 	demoCSS := read("docs/demo/app.css")
 	demoI18n := read("docs/demo/i18n.js")
 	demoMock := read("docs/demo/demo.js")
@@ -887,8 +895,8 @@ assert.ok(stopEn.includes("Fallback model") && stopEn.includes("auto-switch paus
 assert.strictEqual(I.localizeEventText("切到 Codex", "en"), "Switch to Codex");
 assert.strictEqual(I.localizeEventText("切到 Claude 默认模型", "en"), "Switch to Claude default model");
 
-// Extract and verify fallback encoder/decoder + settings HTML contract from web/app.js.
-const appSrc = require(path.resolve(root, "scripts/web-bundle.cjs")).readWebAppJS(root);
+// Extract and verify fallback encoder/decoder + settings HTML contract from web/app.js + web/app-panels.js.
+const appSrc = require(path.resolve(root, "scripts/web-bundle.cjs")).readWebAllAppJS(root);
 const mStart = appSrc.indexOf('const ROUTER_FALLBACK_SEP = "|";');
 const mEnd = appSrc.indexOf("  function engineOverridesSectionHTML(", mStart);
 assert.ok(mStart > 0 && mEnd > mStart, "could not locate fallback helpers block in web/app.js");
@@ -899,7 +907,7 @@ const snippet = appSrc.slice(mStart, helperEnd) + "\n" + appSrc.slice(fieldStart
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const tx = (k, def, vars) => I.t(k, vars) || def;
 const fbCtx = {
-  esc, tx, chpEngines: [], standalonePluginsFor: () => [], pluginLabelOf: (k) => k, pluginGlyphKey: () => "plugin",
+  esc, tx, chpEngines: [], __S: { chpEngines: [] }, standalonePluginsFor: () => [], pluginLabelOf: (k) => k, pluginGlyphKey: () => "plugin",
 };
 const fb = vm.runInNewContext(snippet, fbCtx, { filename: "fallback-helpers.js" });
 
@@ -925,6 +933,11 @@ const fillEnv = {
   chpEngines: [{ kind: "antigravity", label: "Antigravity" }, { kind: "codex", label: "Codex" }],
   chpEnginesLoaded: true,
   latestSettingsBase: { router_kind: "antigravity", router_model: "gemini-4-neon-medium" },
+  __S: {
+    chpEngines: [{ kind: "antigravity", label: "Antigravity" }, { kind: "codex", label: "Codex" }],
+    chpEnginesLoaded: true,
+    latestSettingsBase: { router_kind: "antigravity", router_model: "gemini-4-neon-medium" },
+  },
   normModelKind: (k) => (k === "antigravity" ? "agy" : k),
   modelInfoResolved: {
     "agy@": {

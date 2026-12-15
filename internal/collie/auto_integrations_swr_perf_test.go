@@ -367,7 +367,7 @@ func TestAutoIntegrationsDecoupledRenderAndDemoSync(t *testing.T) {
 		mustRead("web", "js", "07c-local-plugins.js")
 	authJS := mustRead("web", "js", "01-auth-state-notify.js")
 	bootJS := mustRead("web", "js", "20-input-menus-boot.js")
-	demoJS := mustRead("docs", "demo", "app.js")
+	demoJS := mustRead("docs", "demo", "app.js") + "\n" + mustRead("docs", "demo", "app-panels.js")
 	superLoop := mustRead("internal", "collie", "super_loop.go")
 	if !strings.Contains(superLoop, "sp.plugins.StartWarmup(ctx)") {
 		t.Fatal("super_loop.go must asynchronously warm up sp.plugins on Super.Run")
@@ -417,8 +417,9 @@ func TestAutoIntegrationsDecoupledRenderAndDemoSync(t *testing.T) {
 	script := `
 const assert = require("node:assert/strict");
 const vm = require("node:vm");
-const { readWebAppJS } = require("./scripts/web-bundle.cjs");
+const { readWebAppJS, readWebAppPanelsJS } = require("./scripts/web-bundle.cjs");
 const appSrc = readWebAppJS(".");
+const panelsSrc = readWebAppPanelsJS(".");
 
 function makeHarness({ initialHash = "#/auto", initialAutoTab = "integrations", holdSuper = false } = {}) {
   const storage = new Map([["collie.autoTab", JSON.stringify(initialAutoTab)]]);
@@ -609,9 +610,11 @@ function makeHarness({ initialHash = "#/auto", initialAutoTab = "integrations", 
   const marker = "  boot();\n})();";
   const instrumented = appSrc.replace(
     marker,
-    "  globalThis.__T = { boot, openAuto, loadAuto, warmAutoIntegrations, fetchAutoPlugins, autoCache, setView: (v) => { view = v; }, setAutoTab: (t) => { autoTab = t; }, setSup: (s) => { sup = normSup(s); }, getBody: () => $(\"#auto-body\"), resetIntCache: () => { autoCache.integrations = null; intPayload = null; peersPayload = null; pluginsPayload = null; } };\n})();"
+    "  globalThis.__T = { boot, openAuto, loadAuto, warmAutoIntegrations, fetchAutoPlugins, autoCache, mountAppPanelsIfRegistered, setView: (v) => { view = v; }, setAutoTab: (t) => { autoTab = t; }, setSup: (s) => { sup = normSup(s); }, getBody: () => $(\"#auto-body\"), resetIntCache: () => { autoCache.integrations = null; intPayload = null; peersPayload = null; pluginsPayload = null; } };\n})();"
   );
   vm.runInNewContext(instrumented, ctx, { filename: "web/app.js" });
+  vm.runInNewContext(panelsSrc, ctx, { filename: "web/app-panels.js" });
+  ctx.__T.mountAppPanelsIfRegistered();
   const tick = async () => {
     for (let i = 0; i < 6; i++) await new Promise((r) => setImmediate(r));
   };

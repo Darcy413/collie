@@ -161,8 +161,10 @@ async function testMessageActionsRAFAndReadWrite() {
     fetch: async () => Response.json({ title: "Inspect", note: "OK" }),
   };
 
-  const src = ["05d-message-actions.js", "07b-integrations.js", "07c-local-plugins.js"]
-    .map((f) => fs.readFileSync(path.join(rootDir, "web/js", f), "utf8")).join("\n");
+  const intIconsMatch = fs.readFileSync(path.join(rootDir, "web/js/07a-automation.js"), "utf8").match(/const INT_ICONS = \{[\s\S]*?\n  \};/);
+  const src = [intIconsMatch ? intIconsMatch[0] : "const INT_ICONS = {};",
+    ...["05d-message-actions.js", "07c-local-plugins.js"]
+      .map((f) => fs.readFileSync(path.join(rootDir, "web/js", f), "utf8"))].join("\n");
   const actions = vm.runInNewContext(src + "\nmessageActions", context);
   actions.configure({
     plugins: [{

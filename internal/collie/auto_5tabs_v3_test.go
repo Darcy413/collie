@@ -41,7 +41,11 @@ func TestAuto5TabsV3StaticContracts(t *testing.T) {
 	for _, prefix := range []string{"web", filepath.Join("docs", "demo")} {
 		html := read(filepath.Join(prefix, "index.html"))
 		css := read(filepath.Join(prefix, "app.css"))
-		app := read(filepath.Join(prefix, "app.js"))
+		appBytes, err := readWebAllAppJS(filepath.Join(root, prefix))
+		if err != nil {
+			t.Fatalf("read %s app+panels: %v", prefix, err)
+		}
+		app := string(appBytes)
 
 		// 1. HTML shell: lightweight #auto-tabs directly under #v-auto with 4 tabs (memory · timers · inbox · integrations).
 		contains(html, `<div class="tabs" id="auto-tabs">`, prefix+" keeps lightweight #auto-tabs directly under #v-auto")

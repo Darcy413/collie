@@ -17,7 +17,7 @@ import (
 
 func TestBundleFSCompliance(t *testing.T) {
 	t.Parallel()
-	if err := fstest.TestFS(FS, "index.html", "app.js", "app.css", "i18n.js", "cache.js", "quota.js", "quota.css", "share-card.js", "share-card.css", AppJSFiles[0], AppCSSFiles[0]); err != nil {
+	if err := fstest.TestFS(FS, "index.html", "app.js", "app-panels.js", "app.css", "i18n.js", "cache.js", "quota.js", "quota.css", "share-card.js", "share-card.css", AppJSFiles[0], AppPanelsJSFiles[0], AppCSSFiles[0]); err != nil {
 		t.Fatalf("fstest.TestFS(web.FS): %v", err)
 	}
 }
@@ -44,11 +44,12 @@ func TestBundleManifestMatchesEmbeddedDirs(t *testing.T) {
 			t.Fatalf("%s manifest mismatch:\n  manifest=%v\n  embedded=%v", dir, manifest, disk)
 		}
 	}
-	checkDir("js", ".js", AppJSFiles)
+	allJSManifest := append(append([]string(nil), AppJSFiles...), AppPanelsJSFiles...)
+	checkDir("js", ".js", allJSManifest)
 	checkDir("css", ".css", AppCSSFiles)
 
 	// Guard against accidentally reintroducing monolith source files in web/.
-	for _, legacy := range []string{"app.js", "app.css"} {
+	for _, legacy := range []string{"app.js", "app-panels.js", "app.css"} {
 		if _, err := os.Stat(legacy); err == nil {
 			t.Fatalf("monolith web/%s must not exist on disk; edit web/js/*.js or web/css/*.css instead", legacy)
 		}
@@ -58,12 +59,12 @@ func TestBundleManifestMatchesEmbeddedDirs(t *testing.T) {
 func TestBundleModulesValidJSAndSyncWithNodeHelper(t *testing.T) {
 	t.Parallel()
 	// 1. Every individual web/js/*.js module must pass `node --check` and strict parse.
-	for _, rel := range AppJSFiles {
+	for _, rel := range append(append([]string(nil), AppJSFiles...), AppPanelsJSFiles...) {
 		if out, err := runNodeCheck(t, "", rel); err != nil {
 			t.Fatalf("node --check web/%s failed: %v\n%s", rel, err, string(out))
 		}
 	}
-	// 2. Assembled bundle must match scripts/web-bundle.cjs byte-for-byte.
+	// 2. Assembled bundles must match scripts/web-bundle.cjs byte-for-byte.
 	repoRoot := filepath.Join("..")
 	checkSync := func(fnName string, want []byte) {
 		t.Helper()
@@ -77,22 +78,31 @@ func TestBundleModulesValidJSAndSyncWithNodeHelper(t *testing.T) {
 		}
 	}
 	checkSync("readWebAppJS", AppJS())
+	checkSync("readWebAppPanelsJS", AppPanelsJS())
 	checkSync("readWebAppCSS", AppCSS())
 
-	// 3. Served virtual app.js (stripped) must be smaller than source AppJS() and pass `node --check`.
-	servedJS, err := FS.ReadFile("app.js")
-	if err != nil {
-		t.Fatalf("FS.ReadFile(app.js): %v", err)
-	}
-	if len(servedJS) >= len(AppJS()) {
-		t.Fatalf("served app.js (%d B) should be smaller than source AppJS() (%d B)", len(servedJS), len(AppJS()))
-	}
-	tmpJS := filepath.Join(t.TempDir(), "served-app.js")
-	if err := os.WriteFile(tmpJS, servedJS, 0o600); err != nil {
-		t.Fatalf("write served-app.js: %v", err)
-	}
-	if out, err := runNodeCheck(t, "", tmpJS); err != nil {
-		t.Fatalf("node --check served app.js failed: %v\n%s", err, string(out))
+	// 3. Served virtual app.js and app-panels.js (stripped) must be smaller than source and pass `node --check`.
+	for _, tc := range []struct {
+		name string
+		raw  []byte
+	}{
+		{"app.js", AppJS()},
+		{"app-panels.js", AppPanelsJS()},
+	} {
+		servedJS, err := FS.ReadFile(tc.name)
+		if err != nil {
+			t.Fatalf("FS.ReadFile(%s): %v", tc.name, err)
+		}
+		if len(servedJS) >= len(tc.raw) {
+			t.Fatalf("served %s (%d B) should be smaller than source (%d B)", tc.name, len(servedJS), len(tc.raw))
+		}
+		tmpJS := filepath.Join(t.TempDir(), "served-"+tc.name)
+		if err := os.WriteFile(tmpJS, servedJS, 0o600); err != nil {
+			t.Fatalf("write served-%s: %v", tc.name, err)
+		}
+		if out, err := runNodeCheck(t, "", tmpJS); err != nil {
+			t.Fatalf("node --check served %s failed: %v\n%s", tc.name, err, string(out))
+		}
 	}
 
 	// 4. Served virtual app.css (stripped) must be smaller than source AppCSS() while keeping AppCSS() verbatim.
@@ -430,12 +440,13 @@ func TestDemoScriptSingleSourceOfTruthAndSync(t *testing.T) {
 		return out
 	}
 
-	// 2. scripts/demo.sh manifest resolution must match AppJSFiles / AppCSSFiles exactly.
+	// 2. scripts/demo.sh manifest resolution must match AppJSFiles / AppPanelsJSFiles / AppCSSFiles exactly.
 	for _, tc := range []struct {
 		flag string
 		want []string
 	}{
 		{"--list-js", AppJSFiles},
+		{"--list-panels-js", AppPanelsJSFiles},
 		{"--list-css", AppCSSFiles},
 	} {
 		cmd := exec.Command(shBin, demoScriptPath, tc.flag)
@@ -496,7 +507,7 @@ var AppCSSFiles = []string{
 		t.Fatalf("DEMO_OUT_DIR=%s sh scripts/demo.sh failed: %v\n%s", tmpOut, err, string(out))
 	}
 
-	for _, rel := range []string{"app.js", "app.css"} {
+	for _, rel := range []string{"app.js", "app-panels.js", "app.css"} {
 		built, err := os.ReadFile(filepath.Join(tmpOut, rel))
 		if err != nil {
 			t.Fatalf("read built %s: %v", rel, err)
@@ -518,24 +529,35 @@ var AppCSSFiles = []string{
 		t.Fatalf("demo app.css does not start with web.AppCSS() byte-for-byte")
 	}
 
-	// Verify demo app.js matches web.AppJS() after the documented relative-path rewrites.
-	wantDemoJS := AppJS()
-	for _, repl := range [][2]string{
-		{`src="/icon.svg"`, `src="icon.svg"`},
-		{`"/icon.svg"`, `"icon.svg"`},
-		{`"/avatars/`, `"avatars/`},
-		{`"/vendor/`, `"vendor/`},
-		{`"/api/qr?text=`, `"demo-qr.png?text=`},
-		{"`/api/qr?text=", "`demo-qr.png?text="},
+	// Verify demo app.js and app-panels.js match web.AppJS() / web.AppPanelsJS() after the documented relative-path rewrites.
+	applyDemoRewrites := func(in []byte) []byte {
+		out := append([]byte(nil), in...)
+		for _, repl := range [][2]string{
+			{`src="/icon.svg"`, `src="icon.svg"`},
+			{`"/icon.svg"`, `"icon.svg"`},
+			{`"/avatars/`, `"avatars/`},
+			{`"/vendor/`, `"vendor/`},
+			{`"/api/qr?text=`, `"demo-qr.png?text=`},
+			{"`/api/qr?text=", "`demo-qr.png?text="},
+		} {
+			out = bytes.ReplaceAll(out, []byte(repl[0]), []byte(repl[1]))
+		}
+		return out
+	}
+	for _, tc := range []struct {
+		rel  string
+		want []byte
+	}{
+		{"app.js", applyDemoRewrites(AppJS())},
+		{"app-panels.js", applyDemoRewrites(AppPanelsJS())},
 	} {
-		wantDemoJS = bytes.ReplaceAll(wantDemoJS, []byte(repl[0]), []byte(repl[1]))
-	}
-	builtJS, err := os.ReadFile(filepath.Join(tmpOut, "app.js"))
-	if err != nil {
-		t.Fatalf("read built app.js: %v", err)
-	}
-	if !bytes.Equal(builtJS, wantDemoJS) {
-		t.Fatalf("demo app.js does not match web.AppJS() + demo path rewrites (%d vs %d bytes)", len(builtJS), len(wantDemoJS))
+		builtJS, err := os.ReadFile(filepath.Join(tmpOut, tc.rel))
+		if err != nil {
+			t.Fatalf("read built %s: %v", tc.rel, err)
+		}
+		if !bytes.Equal(builtJS, tc.want) {
+			t.Fatalf("demo %s does not match embedded bundle + demo path rewrites (%d vs %d bytes)", tc.rel, len(builtJS), len(tc.want))
+		}
 	}
 }
 

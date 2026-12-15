@@ -13,9 +13,11 @@ const fs = require("fs");
 const vm = require("vm");
 const assert = require("assert");
 
+const bundle = require("./scripts/web-bundle.cjs");
 const joinHtml = fs.readFileSync("docs/join/index.html", "utf8");
-const appSrc = require("./scripts/web-bundle.cjs").readWebAppJS();
-const cssSrc = require("./scripts/web-bundle.cjs").readWebAppCSS();
+const appSrc = bundle.readWebAppJS();
+const panelsSrc = bundle.readWebAppPanelsJS();
+const cssSrc = bundle.readWebAppCSS();
 const idxHtml = fs.readFileSync("web/index.html", "utf8");
 
 // 1) Static /join/ landing page static invariants: zero third-party network calls, no-referrer, hash-only parsing
@@ -164,9 +166,16 @@ ctx.globalThis = ctx;
 const marker = "  boot();\n})();";
 const instrumented = appSrc.replace(
   marker,
-  "  globalThis.__test = { extractPeerInviteCode, parsePeerInviteClient, peerInviteJoinURL, peerShareText, capturePeerInviteFromURL, peerCardSummary, renderRouterPendingBars, setSup: (s) => { sup = normSup(s); }, getPendingInvite: () => pendingPeerInvite };\n})();"
+  "  globalThis.__test = { extractPeerInviteCode, capturePeerInviteFromURL, renderRouterPendingBars, setSup: (s) => { sup = normSup(s); }, getPendingInvite: () => pendingPeerInvite, mountAppPanelsIfRegistered };\n})();"
 );
 vm.runInNewContext(instrumented, ctx, { filename: "web/app.js" });
+const panelsMarker = "  return __panelsExport;\n};";
+vm.runInNewContext(
+  panelsSrc.replace(panelsMarker, "  Object.assign(globalThis.__test, { parsePeerInviteClient, peerInviteJoinURL, peerShareText, peerCardSummary });\n" + panelsMarker),
+  ctx,
+  { filename: "web/app-panels.js" }
+);
+ctx.__test.mountAppPanelsIfRegistered();
 const T = ctx.__test;
 
 // Extract & parse all supported formats: v1 legacy + v2 compact (including dual-stack IPv6 literals) + web+collie:// PWA protocol handler

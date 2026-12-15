@@ -81,7 +81,7 @@ func TestV0324PeerRenameBackendContracts(t *testing.T) {
 		}
 	}
 
-	demoApp := read("docs/demo/app.js")
+	demoApp := read("docs/demo/app.js") + "\n" + read("docs/demo/app-panels.js")
 	if c := strings.Count(demoApp, "guardPopoverClosePin"); c < 4 {
 		t.Errorf("docs/demo/app.js guard markers count=%d, want >= 4 (definition + 3 popovers)", c)
 	}
@@ -116,10 +116,13 @@ const vm = require("vm");
 const assert = require("assert");
 process.on("unhandledRejection", () => {});
 
-const appSrc = require("./scripts/web-bundle.cjs").readWebAppJS();
-const cssSrc = require("./scripts/web-bundle.cjs").readWebAppCSS();
+const bundle = require("./scripts/web-bundle.cjs");
+const appSrc = bundle.readWebAppJS();
+const panelsSrc = bundle.readWebAppPanelsJS();
+const allAppSrc = bundle.readWebAllAppJS();
+const cssSrc = bundle.readWebAppCSS();
 const i18nSrc = fs.readFileSync("web/i18n.js", "utf8");
-const demoAppSrc = fs.readFileSync("docs/demo/app.js", "utf8");
+const demoAppSrc = bundle.readDemoAllAppJS();
 const demoCssSrc = fs.readFileSync("docs/demo/app.css", "utf8");
 const demoI18nSrc = fs.readFileSync("docs/demo/i18n.js", "utf8");
 
@@ -147,7 +150,7 @@ const jsMarkers = [
   "startPeerRename(p.id)",
   "dispatched async",
 ];
-for (const [name, src] of [["web/app.js", appSrc], ["docs/demo/app.js", demoAppSrc]]) {
+for (const [name, src] of [["web/app.js", allAppSrc], ["docs/demo/app.js", demoAppSrc]]) {
   for (const marker of jsMarkers) {
     assert.ok(src.includes(marker), name + " missing JS marker: " + marker);
   }
@@ -371,9 +374,16 @@ ctx.globalThis = ctx;
 const marker = "  boot();\n})();";
 const instrumented = appSrc.replace(
   marker,
-  "  globalThis.__test = { openPeerModal, startPeerRename, commitPeerRename, populatePeerActionPopover, patchPeerHeaderAndList, guardPopoverClosePin, getDraft: () => intModalDraft };\n})();"
+  "  globalThis.__test = { openPeerModal, patchPeerHeaderAndList, guardPopoverClosePin, getDraft: () => intModalDraft, mountAppPanelsIfRegistered };\n})();"
 );
 vm.runInNewContext(instrumented, ctx, { filename: "web/app.js" });
+const panelsMarker = "  return __panelsExport;\n};";
+vm.runInNewContext(
+  panelsSrc.replace(panelsMarker, "  Object.assign(globalThis.__test, { startPeerRename, commitPeerRename, populatePeerActionPopover });\n" + panelsMarker),
+  ctx,
+  { filename: "web/app-panels.js" }
+);
+ctx.__test.mountAppPanelsIfRegistered();
 const T = ctx.__test;
 assert.ok(T, "app must export the v0324 test hooks");
 

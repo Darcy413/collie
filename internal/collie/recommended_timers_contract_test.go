@@ -27,10 +27,10 @@ func TestRecommendedTimersMoveContracts(t *testing.T) {
 		}
 		return string(b)
 	}
-	app := read(filepath.Join("web", "app.js"))
+	app := read(filepath.Join("web", "app.js")) + "\n" + read(filepath.Join("web", "app-panels.js"))
 	css := read(filepath.Join("web", "app.css"))
 	i18n := read(filepath.Join("web", "i18n.js"))
-	demoApp := read(filepath.Join("docs", "demo", "app.js"))
+	demoApp := read(filepath.Join("docs", "demo", "app.js")) + "\n" + read(filepath.Join("docs", "demo", "app-panels.js"))
 	demoI18n := read(filepath.Join("docs", "demo", "i18n.js"))
 
 	contains := func(haystack, needle, msg string) {

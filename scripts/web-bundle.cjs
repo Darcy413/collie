@@ -9,6 +9,9 @@ const path = require("path");
 const APP_JS_HEADER =
   "/* Collie — web console + super-agent for herdr. No build step, no framework. */\n(() => {\n  \"use strict\";\n";
 const APP_JS_FOOTER = "})();\n";
+const APP_PANELS_JS_HEADER =
+  "/* Collie — lazy automation/peers/memory/settings panels. No build step, no framework. */\nwindow.__collieRegisterPanels = function(__H) {\n  \"use strict\";\n";
+const APP_PANELS_JS_FOOTER = "  return __panelsExport;\n};\n";
 
 function readBundleManifest(rootDir, varName) {
   const bundlePath = path.join(rootDir, "web", "bundle.go");
@@ -37,6 +40,25 @@ function readWebAppJS(rootDir = ".") {
   return APP_JS_HEADER + parts.join("") + APP_JS_FOOTER;
 }
 
+function readWebAppPanelsJS(rootDir = ".") {
+  const parts = readBundleManifest(rootDir, "AppPanelsJSFiles").map((rel) =>
+    fs.readFileSync(path.join(rootDir, "web", rel), "utf8")
+  );
+  return APP_PANELS_JS_HEADER + parts.join("") + APP_PANELS_JS_FOOTER;
+}
+
+function readWebAllAppJS(rootDir = ".") {
+  return readWebAppJS(rootDir) + "\n" + readWebAppPanelsJS(rootDir);
+}
+
+function readDemoAllAppJS(rootDir = ".") {
+  return (
+    fs.readFileSync(path.join(rootDir, "docs", "demo", "app.js"), "utf8") +
+    "\n" +
+    fs.readFileSync(path.join(rootDir, "docs", "demo", "app-panels.js"), "utf8")
+  );
+}
+
 function readWebAppCSS(rootDir = ".") {
   return readBundleManifest(rootDir, "AppCSSFiles")
     .map((rel) => fs.readFileSync(path.join(rootDir, "web", rel), "utf8"))
@@ -48,6 +70,9 @@ function readWebAsset(filePath) {
   if (norm === "web/app.js" || norm.endsWith("/web/app.js")) {
     return readWebAppJS(path.resolve(path.dirname(filePath), ".."));
   }
+  if (norm === "web/app-panels.js" || norm.endsWith("/web/app-panels.js")) {
+    return readWebAppPanelsJS(path.resolve(path.dirname(filePath), ".."));
+  }
   if (norm === "web/app.css" || norm.endsWith("/web/app.css")) {
     return readWebAppCSS(path.resolve(path.dirname(filePath), ".."));
   }
@@ -57,8 +82,13 @@ function readWebAsset(filePath) {
 module.exports = {
   APP_JS_HEADER,
   APP_JS_FOOTER,
+  APP_PANELS_JS_HEADER,
+  APP_PANELS_JS_FOOTER,
   readBundleManifest,
   readWebAppJS,
+  readWebAppPanelsJS,
+  readWebAllAppJS,
+  readDemoAllAppJS,
   readWebAppCSS,
   readWebAsset,
 };

@@ -438,7 +438,7 @@ const vm = require("node:vm");
 const root = process.argv[1];
 const html = fs.readFileSync(path.join(root, "web/index.html"), "utf8");
 const css = require(path.resolve(root, "scripts/web-bundle.cjs")).readWebAppCSS(root);
-const appJs = require(path.resolve(root, "scripts/web-bundle.cjs")).readWebAppJS(root);
+const appJs = require(path.resolve(root, "scripts/web-bundle.cjs")).readWebAllAppJS(root);
 
 // 1. HTML structure contracts:
 assert.doesNotMatch(html, /id="collie-pending-bar"/, "main chat must not render persistent amber #collie-pending-bar (seamless handover)");

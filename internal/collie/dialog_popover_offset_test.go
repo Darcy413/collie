@@ -13,10 +13,12 @@ const fs = require("node:fs");
 const vm = require("node:vm");
 const assert = require("node:assert/strict");
 
-const cssSrc = require("./scripts/web-bundle.cjs").readWebAppCSS();
-const appSrc = require("./scripts/web-bundle.cjs").readWebAppJS();
+const bundle = require("./scripts/web-bundle.cjs");
+const cssSrc = bundle.readWebAppCSS();
+const appSrc = bundle.readWebAppJS();
+const allAppSrc = bundle.readWebAllAppJS();
 const demoCssSrc = fs.readFileSync("docs/demo/app.css", "utf8");
-const demoAppSrc = fs.readFileSync("docs/demo/app.js", "utf8");
+const demoAppSrc = bundle.readDemoAllAppJS();
 
 // ─── 1. Static CSS contracts (web + docs/demo) ───
 for (const [name, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCssSrc]]) {
@@ -84,7 +86,7 @@ for (const [name, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCs
 }
 
 // ─── 2. Static JS contracts (web + docs/demo) ───
-for (const [name, src] of [["web/app.js", appSrc], ["docs/demo/app.js", demoAppSrc]]) {
+for (const [name, src] of [["web/app*.js", allAppSrc], ["docs/demo/app*.js", demoAppSrc]]) {
   for (const sym of [
     "function initManualPopover(",
     "function syncOverlayLayer(",
@@ -96,8 +98,8 @@ for (const [name, src] of [["web/app.js", appSrc], ["docs/demo/app.js", demoAppS
     assert.ok(src.includes(sym), name + " missing " + sym);
   }
   assert.ok(src.includes('sheet.addEventListener("cancel"'), name + " must guard Escape/cancel on #launch when a picker is open");
-  assert.ok(src.includes('if (dirCtx && intModal.contains(dirCtx.input))'), name + " must guard #int-modal against open dir/pick popovers");
-  assert.ok(src.includes('if (dirCtx && timerModal.contains(dirCtx.input))'), name + " must guard #timer-modal against open dir/pick popovers");
+  assert.ok(src.includes('if (__S.dirCtx && intModal.contains(__S.dirCtx.input))'), name + " must guard #int-modal against open dir/pick popovers");
+  assert.ok(src.includes('if (__S.dirCtx && timerModal.contains(__S.dirCtx.input))'), name + " must guard #timer-modal against open dir/pick popovers");
   assert.ok(
     src.includes("pickPop.scrollTop = selected ? Math.max(0, selected.offsetTop + selected.offsetHeight - pickPop.clientHeight) : 0;"),
     name + " openPick must set pickPop.scrollTop directly instead of calling scrollIntoView on the selected option",

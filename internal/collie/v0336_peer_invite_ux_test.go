@@ -405,10 +405,13 @@ const fs = require("fs");
 const vm = require("vm");
 const assert = require("assert/strict");
 
-const appSrc = require("./scripts/web-bundle.cjs").readWebAppJS();
-const cssSrc = require("./scripts/web-bundle.cjs").readWebAppCSS();
+const bundle = require("./scripts/web-bundle.cjs");
+const appSrc = bundle.readWebAppJS();
+const panelsSrc = bundle.readWebAppPanelsJS();
+const allAppSrc = bundle.readWebAllAppJS();
+const cssSrc = bundle.readWebAppCSS();
 const i18nSrc = fs.readFileSync("web/i18n.js", "utf8");
-const demoAppSrc = fs.readFileSync("docs/demo/app.js", "utf8");
+const demoAppSrc = bundle.readDemoAllAppJS();
 const demoCssSrc = fs.readFileSync("docs/demo/app.css", "utf8");
 const demoI18nSrc = fs.readFileSync("docs/demo/i18n.js", "utf8");
 
@@ -429,7 +432,7 @@ for (const k of [
   assert.equal(i18nSrc.split('"' + k + '":').length - 1, 2, "key must exist in both zh & en: " + k);
 }
 for (const marker of ["data-peer-ov-repair-cmd", "peer-adv-copy-cmd", "copy-repair-cmd", "open-card-reset"]) {
-  assert.ok(appSrc.includes(marker) && demoAppSrc.includes(marker), "web/demo app.js missing " + marker);
+  assert.ok(allAppSrc.includes(marker) && demoAppSrc.includes(marker), "web/demo app.js missing " + marker);
 }
 
 function makeClassList() {
@@ -617,9 +620,16 @@ vm.runInNewContext(i18nSrc, ctx, { filename: "web/i18n.js" });
 const marker = "  boot();\n})();";
 const instrumented = appSrc.replace(
   marker,
-  "  globalThis.__T = { setPeers: (p) => { peersPayload = p; }, peerCommandText, extractPeerInviteCode, parsePeerInviteClient, integrationsHTML, copyMyPeerInviteForRepair, openPeerModal, populatePeerActionPopover, getDraft: () => intModalDraft, openPeerCardForRepair, peerErrorText, peerAddrsLoopbackOnly };\n})();"
+  "  globalThis.__T = { setPeers: (p) => { peersPayload = p; }, extractPeerInviteCode, integrationsHTML, openPeerModal, getDraft: () => intModalDraft, mountAppPanelsIfRegistered };\n})();"
 );
 vm.runInNewContext(instrumented, ctx, { filename: "web/app.js" });
+const panelsMarker = "  return __panelsExport;\n};";
+vm.runInNewContext(
+  panelsSrc.replace(panelsMarker, "  Object.assign(globalThis.__T, { peerCommandText, parsePeerInviteClient, copyMyPeerInviteForRepair, populatePeerActionPopover, openPeerCardForRepair, peerErrorText, peerAddrsLoopbackOnly });\n" + panelsMarker),
+  ctx,
+  { filename: "web/app-panels.js" }
+);
+ctx.__T.mountAppPanelsIfRegistered();
 const T = ctx.__T;
 T.setPeers(mockPeers);
 

@@ -5,7 +5,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -186,13 +185,13 @@ func TestHookBaseURLFrontendContract(t *testing.T) {
 	requireNode(t)
 
 	root := filepath.Join("..", "..")
-	webApp, err := readWebBundleFile(filepath.Join(root, "web", "app.js"))
+	webApp, err := readWebAllAppJS(filepath.Join(root, "web"))
 	if err != nil {
-		t.Fatalf("read web/app.js: %v", err)
+		t.Fatalf("read web app bundle: %v", err)
 	}
-	demoApp, err := os.ReadFile(filepath.Join(root, "docs", "demo", "app.js"))
+	demoApp, err := readWebAllAppJS(filepath.Join(root, "docs", "demo"))
 	if err != nil {
-		t.Fatalf("read docs/demo/app.js: %v", err)
+		t.Fatalf("read docs/demo app bundle: %v", err)
 	}
 	for _, needle := range []string{"function isLoopbackOrigin(", "function resolveHookOrigin("} {
 		if !strings.Contains(string(webApp), needle) {
@@ -208,7 +207,9 @@ const fs = require("fs");
 const vm = require("vm");
 const assert = require("assert/strict");
 
-const appSrc = require("./scripts/web-bundle.cjs").readWebAppJS();
+const bundle = require("./scripts/web-bundle.cjs");
+const appSrc = bundle.readWebAppJS();
+const panelsSrc = bundle.readWebAppPanelsJS();
 const i18nSrc = fs.readFileSync("web/i18n.js", "utf8");
 const marker = "  boot();\n})();";
 assert.ok(appSrc.includes(marker), "app.js keeps boot tail marker");
@@ -312,8 +313,10 @@ const ctx = {
 ctx.window = ctx;
 ctx.globalThis = ctx;
 vm.runInNewContext(i18nSrc, ctx, { filename: "web/i18n.js" });
-const expose = "  globalThis.__T = { setInt: (v) => { intPayload = v; }, isLoopbackOrigin, resolveHookOrigin, integrationsHTML };\n})();";
+const expose = "  globalThis.__T = { setInt: (v) => { intPayload = v; }, integrationsHTML, mountAppPanelsIfRegistered };\n})();";
 vm.runInNewContext(appSrc.replace(marker, expose), ctx, { filename: "web/app.js" });
+vm.runInNewContext(panelsSrc.replace("  return __panelsExport;\n};", "  Object.assign(globalThis.__T, { isLoopbackOrigin, resolveHookOrigin });\n  return __panelsExport;\n};"), ctx, { filename: "web/app-panels.js" });
+ctx.__T.mountAppPanelsIfRegistered();
 const T = ctx.__T;
 
 async function clickCopyAI(payload) {

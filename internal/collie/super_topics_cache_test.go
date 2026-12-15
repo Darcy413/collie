@@ -2,6 +2,8 @@ package collie
 
 import (
 	"bufio"
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -415,6 +417,161 @@ func TestSuperTopicTaskProgressFollowsExactWorkerAndFileEdits(t *testing.T) {
 	expect(1, 2)
 	writeTask("- [x] 完成准备\n- [x] 验证结果\n- [ ] 记录结果\n")
 	expect(2, 3)
+}
+
+func TestSuperTopicWorkerLinksTrimmingAndDrawerHydration(t *testing.T) {
+	t.Parallel()
+	env := newTopicPinTestEnv(t)
+	st := env.sp.st
+	now := time.Now().UTC().Truncate(time.Second)
+
+	// Seed 4 ended topics with 24 ended workers each + 1 active topic with 2 active + 18 ended workers.
+	var endedRootID string
+	for ti := 0; ti < 4; ti++ {
+		tp := fmt.Sprintf("归档专题-%d", ti)
+		root := &Entry{ID: st.nextID("e"), Thread: mainThread, Role: "user", Text: "启动专题 " + tp, Topic: tp, At: now.Add(-time.Duration(100+ti) * time.Minute)}
+		st.Entries = append(st.Entries, root)
+		if ti == 0 {
+			endedRootID = root.ID
+		}
+		for wi := 0; wi < 24; wi++ {
+			wName := fmt.Sprintf("wk-arch-%d-%02d", ti, wi)
+			at := now.Add(-time.Duration(90-wi) * time.Minute)
+			st.Workers[wName] = &Worker{
+				Name:        wName,
+				Label:       fmt.Sprintf("归档步骤 %02d", wi),
+				Topic:       tp,
+				OriginEntry: root.ID,
+				Status:      workerStatusDone,
+				Ended:       true,
+				CreatedAt:   at.Add(-time.Minute),
+			}
+			st.Entries = append(st.Entries, &Entry{
+				ID: st.nextID("e"), Thread: mainThread, Role: "collie",
+				Text: fmt.Sprintf("已完成 %s", wName), Topic: tp, At: at,
+				Re: &Quote{Entry: root.ID, Worker: wName},
+			})
+		}
+	}
+
+	activeTopic := "活跃专题"
+	activeRoot := &Entry{ID: st.nextID("e"), Thread: mainThread, Role: "user", Text: "继续跟进", Topic: activeTopic, At: now.Add(-40 * time.Minute)}
+	st.Entries = append(st.Entries, activeRoot)
+	for wi := 0; wi < 18; wi++ {
+		wName := fmt.Sprintf("wk-act-ended-%02d", wi)
+		at := now.Add(-time.Duration(35-wi) * time.Minute)
+		st.Workers[wName] = &Worker{
+			Name: wName, Topic: activeTopic, OriginEntry: activeRoot.ID,
+			Status: workerStatusDone, Ended: true, CreatedAt: at.Add(-time.Minute),
+		}
+		st.Entries = append(st.Entries, &Entry{
+			ID: st.nextID("e"), Thread: mainThread, Role: "collie",
+			Text: "记录 " + wName, Topic: activeTopic, At: at,
+			Re: &Quote{Entry: activeRoot.ID, Worker: wName},
+		})
+	}
+	for wi := 0; wi < 2; wi++ {
+		wName := fmt.Sprintf("wk-act-live-%02d", wi)
+		at := now.Add(-time.Duration(2-wi) * time.Minute)
+		st.Workers[wName] = &Worker{
+			Name: wName, Topic: activeTopic, OriginEntry: activeRoot.ID,
+			Status: workerStatusWorking, Ended: false, CreatedAt: at.Add(-time.Minute),
+		}
+		st.Entries = append(st.Entries, &Entry{
+			ID: st.nextID("e"), Thread: mainThread, Role: "collie",
+			Text: "运行中 " + wName, Topic: activeTopic, At: at,
+			Re: &Quote{Entry: activeRoot.ID, Worker: wName},
+		})
+	}
+
+	// 1. /api/super trims historical ended worker_links to superTopicEndedWorkerLinksCap while keeping all active workers.
+	rec := env.call(http.MethodGet, "/api/super", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/super status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var snap superView
+	if err := json.Unmarshal(rec.Body.Bytes(), &snap); err != nil {
+		t.Fatalf("decode /api/super: %v", err)
+	}
+	var gotEnded, gotActive *SuperTopicView
+	for i := range snap.Topics {
+		switch snap.Topics[i].Topic {
+		case "归档专题-0":
+			gotEnded = &snap.Topics[i]
+		case activeTopic:
+			gotActive = &snap.Topics[i]
+		}
+	}
+	if gotEnded == nil || gotActive == nil {
+		t.Fatalf("expected both ended and active topics in /api/super, got %d topics", len(snap.Topics))
+	}
+	if len(gotEnded.WorkerLinks) != superTopicEndedWorkerLinksCap || !gotEnded.WorkerLinksTrimmed {
+		t.Fatalf("ended topic worker_links=%d trimmed=%v, want %d/true", len(gotEnded.WorkerLinks), gotEnded.WorkerLinksTrimmed, superTopicEndedWorkerLinksCap)
+	}
+	if _, ok := gotEnded.WorkerLinks["wk-arch-0-23"]; !ok {
+		t.Fatalf("ended topic trimmed worker_links should keep most recent worker wk-arch-0-23, got %v", gotEnded.WorkerLinks)
+	}
+	if _, ok := gotEnded.WorkerLinks["wk-arch-0-00"]; ok {
+		t.Fatalf("ended topic trimmed worker_links should drop oldest worker wk-arch-0-00")
+	}
+	if len(gotActive.WorkerLinks) != 2+superTopicEndedWorkerLinksCap || !gotActive.WorkerLinksTrimmed {
+		t.Fatalf("active topic worker_links=%d trimmed=%v, want %d/true", len(gotActive.WorkerLinks), gotActive.WorkerLinksTrimmed, 2+superTopicEndedWorkerLinksCap)
+	}
+	for _, live := range []string{"wk-act-live-00", "wk-act-live-01"} {
+		if _, ok := gotActive.WorkerLinks[live]; !ok {
+			t.Fatalf("active topic must keep live worker %s in worker_links", live)
+		}
+	}
+
+	// 2. /api/super/topics/view returns the COMPLETE untrimmed worker_links without cache corruption.
+	viewRec := env.call(http.MethodGet, "/api/super/topics/view?entry="+endedRootID, nil)
+	if viewRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/super/topics/view status=%d body=%s", viewRec.Code, viewRec.Body.String())
+	}
+	var detail struct {
+		Topic   SuperTopicView `json:"topic"`
+		Entries []*Entry       `json:"entries"`
+	}
+	if err := json.Unmarshal(viewRec.Body.Bytes(), &detail); err != nil {
+		t.Fatalf("decode topics/view: %v", err)
+	}
+	if len(detail.Topic.WorkerLinks) != 24 || detail.Topic.WorkerLinksTrimmed {
+		t.Fatalf("topics/view worker_links=%d trimmed=%v, want 24/false", len(detail.Topic.WorkerLinks), detail.Topic.WorkerLinksTrimmed)
+	}
+	if _, ok := detail.Topic.WorkerLinks["wk-arch-0-00"]; !ok {
+		t.Fatalf("topics/view must preserve oldest worker wk-arch-0-00")
+	}
+
+	// 3. Quantify gzip reduction vs untrimmed snapshot.
+	gzSize := func(b []byte) int {
+		var buf bytes.Buffer
+		zw := gzip.NewWriter(&buf)
+		_, _ = zw.Write(b)
+		_ = zw.Close()
+		return buf.Len()
+	}
+	trimmedGz := gzSize(rec.Body.Bytes())
+	untrimmedSnap := snap
+	untrimmedSnap.Topics = append([]SuperTopicView(nil), snap.Topics...)
+	groups := env.sp.topicGroups(context.Background(), env.sp.st, env.sp.topicRevisionLocked(), indexHistory(env.sp.st, nil))
+	byRoot := map[string]SuperTopicView{}
+	for _, g := range groups {
+		byRoot[g.RootID] = g
+	}
+	for i := range untrimmedSnap.Topics {
+		if full, ok := byRoot[untrimmedSnap.Topics[i].RootID]; ok {
+			untrimmedSnap.Topics[i].WorkerLinks = full.WorkerLinks
+			untrimmedSnap.Topics[i].WorkerLinksTrimmed = false
+		}
+	}
+	untrimmedBytes, _ := json.Marshal(untrimmedSnap)
+	untrimmedGz := gzSize(untrimmedBytes)
+	savedPct := float64(untrimmedGz-trimmedGz) * 100 / float64(untrimmedGz)
+	t.Logf("/api/super worker_links trim: raw %d B -> %d B | gz %d B -> %d B (-%.1f%%)",
+		len(untrimmedBytes), rec.Body.Len(), untrimmedGz, trimmedGz, savedPct)
+	if trimmedGz >= untrimmedGz {
+		t.Fatalf("expected trimmed /api/super gzip (%d B) < untrimmed (%d B)", trimmedGz, untrimmedGz)
+	}
 }
 
 func BenchmarkSuperTopicsLocked(b *testing.B) {

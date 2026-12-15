@@ -41,6 +41,203 @@
   let intPayload = null;
   let peersPayload = null;
   let pluginsPayload = null;
+  var intModal = $("#int-modal");
+  var intModalKind = null;
+  var intModalDraft = null;
+  const timerModal = $("#timer-modal");
+  const timerForm = $("#timer-form");
+  const memImportFile = $("#mem-import-file");
+  let memEditing = false;
+  let memData = null;
+  let memQuery = "";
+  let memPreSearchOpen = null;
+  let memSearchRemote = null;
+  const memFileCache = new Map();
+  const memDoneState = { files: [], total: 0, loaded: false, loading: false, hasMore: false, version: "" };
+  const INT_ICONS = {
+    feishu: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 17.5V6.8l7.2 4.2L19 5.5v10.2c0 1.4-.9 2.6-2.3 2.9L9.8 20c-2.6.5-4.8-1-4.8-2.5Z"/><path d="M12.2 11 19 15.2"/></svg>`,
+    github: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 19c-4.5 1.4-4.5-2.3-6.2-2.8m12.4 5.6v-3.5a3 3 0 0 0-.8-2.3c2.8-.3 5.8-1.4 5.8-6.3a4.9 4.9 0 0 0-1.3-3.4 4.6 4.6 0 0 0-.1-3.4s-1.1-.3-3.5 1.3a12.1 12.1 0 0 0-6.4 0C6.5 2.6 5.4 2.9 5.4 2.9a4.6 4.6 0 0 0-.1 3.4A4.9 4.9 0 0 0 4 9.7c0 4.9 3 6 5.8 6.3a3 3 0 0 0-.8 2.3v3.5"/></svg>`,
+    gitforge: `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6.5" cy="6.5" r="2.2"/><circle cx="6.5" cy="17.5" r="2.2"/><circle cx="17.5" cy="9.5" r="2.2"/><path d="M6.5 8.7v6.6M17.5 11.7c0 3.2-2.2 5.8-8.8 5.8"/></svg>`,
+    peers: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19.5V10.5L6.8 5.2L10.2 8.8H12.2L16.2 10.6C17 11 17 12.2 16.2 12.8L13.8 14.3C12.4 15.1 11.4 16.5 11.4 18.2V19.5"/><circle cx="10.4" cy="11.2" r="0.85" fill="currentColor" stroke="none"/><path d="M10.5 7.2L12.5 3.8L15.4 7H17.2L20.8 8.7C21.5 9.1 21.5 10.2 20.8 10.7L18.5 12.1"/></svg>`,
+    plug: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22v-5M9 8V2M15 8V2M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg>`,
+    chat: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2zM8 9h8M8 13h5"/></svg>`,
+    cpu: `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"/></svg>`,
+    terminal: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 17 6-6-6-6M12 19h8"/></svg>`,
+    gauge: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 14 4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/></svg>`,
+    chart: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3v18h18"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/></svg>`,
+    activity: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>`,
+    plus: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>`,
+    download: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0-4-4m4 4 4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>`,
+    refresh: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>`,
+    arrowUp: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5m0 0-5 5m5-5 5 5"/></svg>`,
+  };
+  const PEER_INVITE_V1_PREFIX = "collie-peer://v1/";
+  const PEER_INVITE_V2_PREFIX = "collie-peer://v2/";
+  const isCanonicalPeerInvite = (s) => typeof s === "string" && (s.startsWith(PEER_INVITE_V2_PREFIX) || s.startsWith(PEER_INVITE_V1_PREFIX));
+  function normalizePeerInviteFrag(frag) {
+    let f = String(frag || "").trim();
+    if (!f) return "";
+    try { f = decodeURIComponent(f).trim(); } catch {}
+    f = f.replace(/^[#/]+/, "").replace(/[.,;!?)"'】》」]+$/, "");
+    const direct = f.match(/collie-peer:\/\/(v[12])\/([A-Za-z0-9_-]{16,}=*)/);
+    if (direct) return (direct[1] === "v2" ? PEER_INVITE_V2_PREFIX : PEER_INVITE_V1_PREFIX) + direct[2];
+    const v2m = f.match(/^2\.([A-Za-z0-9_-]{16,}=*)$/);
+    if (v2m) return PEER_INVITE_V2_PREFIX + v2m[1];
+    if (/^[A-Za-z0-9_-]{16,}=*$/.test(f)) return PEER_INVITE_V1_PREFIX + f;
+    return "";
+  }
+  function extractPeerInviteCode(raw) {
+    const s = String(raw || "").trim();
+    if (!s) return "";
+    const paramMatch = s.match(/[?&#]peer_invite=([^&\s]+)/i);
+    if (paramMatch) {
+      let val = paramMatch[1];
+      try { val = decodeURIComponent(val); } catch {}
+      val = val.trim();
+      if (val && val !== s) {
+        const inner = extractPeerInviteCode(val);
+        if (isCanonicalPeerInvite(inner)) return inner;
+      }
+    }
+    const protoMatch = s.match(/web\+collie:\/\/(?:join\/)?([^\s]+)/i);
+    if (protoMatch) {
+      const norm = normalizePeerInviteFrag(protoMatch[1]);
+      if (norm) return norm;
+    }
+    const direct = s.match(/collie-peer:\/\/(v[12])\/([A-Za-z0-9_-]{16,}=*)/);
+    if (direct) return (direct[1] === "v2" ? PEER_INVITE_V2_PREFIX : PEER_INVITE_V1_PREFIX) + direct[2];
+    const joinMatch = s.match(/\/join\/?#([^\s]+)/i);
+    if (joinMatch) {
+      const norm = normalizePeerInviteFrag(joinMatch[1]);
+      if (norm) return norm;
+    }
+    const v2Frag = s.match(/^2\.([A-Za-z0-9_-]{16,}=*)$/);
+    if (v2Frag) return PEER_INVITE_V2_PREFIX + v2Frag[1];
+    return s;
+  }
+  function prefersPeerReducedMotion() {
+    try { return !!window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches; } catch { return false; }
+  }
+  const ENGINE_OVERRIDE_ROWS = [
+    ["claude", "Claude Code", "claude"],
+    ["codex", "Codex", "codex"],
+    ["agy", "Antigravity", "agy"],
+  ];
+  const RECOMMENDED_ROUTINE_DEFAULTS = {
+    morning_brief: { enabled: false, at: "09:00" },
+    weekly_review: { enabled: false, day: "mon", at: "09:00" },
+    stale_follow: { enabled: false, at: "17:30" },
+    proactive_checkin: { enabled: false, start_at: "09:00", end_at: "22:00", interval_hours: 4, prompt: "" },
+  };
+  const RECOMMENDED_ROUTINE_TOTAL = 4;
+  let recommendedFoldOpen = false;
+  var recommendedBase = null;
+  let latestSettingsBase = null;
+  function normalizeProactiveIntervalJS(raw) {
+    const n = Number(raw);
+    if (Number.isInteger(n) && n >= 1 && n <= 12) return n;
+    return RECOMMENDED_ROUTINE_DEFAULTS.proactive_checkin.interval_hours;
+  }
+  function recommendedRoutinesFrom(routines) {
+    const r = routines && typeof routines === "object" ? routines : {};
+    const pc = r.proactive_checkin && typeof r.proactive_checkin === "object" ? r.proactive_checkin : {};
+    return {
+      morning_brief: { ...RECOMMENDED_ROUTINE_DEFAULTS.morning_brief, ...(r.morning_brief || {}) },
+      weekly_review: { ...RECOMMENDED_ROUTINE_DEFAULTS.weekly_review, ...(r.weekly_review || {}) },
+      stale_follow: { ...RECOMMENDED_ROUTINE_DEFAULTS.stale_follow, ...(r.stale_follow || {}) },
+      proactive_checkin: {
+        enabled: !!pc.enabled,
+        start_at: pc.start_at || RECOMMENDED_ROUTINE_DEFAULTS.proactive_checkin.start_at,
+        end_at: pc.end_at || RECOMMENDED_ROUTINE_DEFAULTS.proactive_checkin.end_at,
+        interval_hours: normalizeProactiveIntervalJS(pc.interval_hours),
+        prompt: String(pc.prompt || ""),
+      },
+    };
+  }
+  function recommendedBaseSnapshot() {
+    if (recommendedBase && typeof recommendedBase === "object") return recommendedBase;
+    const cached = autoCache.settings?.data?.settings;
+    if (cached && typeof cached === "object") return cached;
+    if (latestSettingsBase && typeof latestSettingsBase === "object") return latestSettingsBase;
+    return { ...RECOMMENDED_ROUTINE_DEFAULTS };
+  }
+  async function loadRecommendedRoutines() {
+    try {
+      const resp = await fetchSettingsCached();
+      if (resp?.settings && typeof resp.settings === "object") {
+        return recommendedRoutinesFrom(resp.settings);
+      }
+    } catch (err) {
+      if (err?.aborted) throw err;
+    }
+    return recommendedRoutinesFrom(recommendedBaseSnapshot());
+  }
+  function patchHubSettings(patch, uiPrefs = false) {
+    if (window.__collieDemo) {
+      if (uiPrefs) return api("/api/ui-prefs", { method: "PATCH", body: patch }).then((v) => ({ ui_prefs: v }));
+      return api("/api/super/settings", { body: { settings: patch } });
+    }
+    return api("/api/super/settings", { method: "PATCH", body: patch });
+  }
+  function isPeerThreadId(id) {
+    return /^peer:/i.test(String(id || "").trim());
+  }
+  function parsePeerThreadId(threadId) {
+    const raw = String(threadId || "").trim();
+    if (!/^peer:/i.test(raw)) return null;
+    const rest = raw.slice(5);
+    const colon = rest.indexOf(":");
+    const peerId = (colon >= 0 ? rest.slice(0, colon) : rest).trim();
+    const topicRaw = (colon >= 0 ? rest.slice(colon + 1) : "").trim();
+    return { peerId, topicRaw };
+  }
+
+  // ───────────────────────────── Lazy panels delegating stubs (host & loader live in 20-input-menus-boot.js)
+  function openPeerModal(tab = "auto", opts = {}) { return runLazyPanelAction("openPeerModal", [tab, opts], { guarded: true }); }
+  function openIntModal(kind) { return runLazyPanelAction("openIntModal", [kind], { guarded: true }); }
+  function openCliGuideModal() { return runLazyPanelAction("openCliGuideModal", [], { guarded: true }); }
+  function openMemoryFromSearch(m, q) { return runLazyPanelAction("openMemoryFromSearch", [m, q], { guarded: true }); }
+  function searchPeerInChat(peerId, opts) { return runLazyPanelAction("searchPeerInChat", [peerId, opts], { guarded: true }); }
+  function exportMemoryZipUI(btn) { return runLazyPanelAction("exportMemoryZipUI", [btn]); }
+  function closeIntModal(reason = "cancel") {
+    const apiObj = mountAppPanelsIfRegistered();
+    if (apiObj?.closeIntModal) return apiObj.closeIntModal(reason);
+    if (intModal?.open) intModal.close(reason);
+    return Promise.resolve();
+  }
+  function resetIntModalChrome() {
+    const apiObj = mountAppPanelsIfRegistered();
+    if (apiObj?.resetIntModalChrome) return apiObj.resetIntModalChrome();
+    if (typeof stopPluginModalResources === "function") stopPluginModalResources();
+    intModal?.removeAttribute?.("data-peer-view");
+  }
+  function integrationsHTML(...args) { return mountAppPanelsIfRegistered()?.integrationsHTML?.(...args) || ""; }
+  function integrationsSummaryText(...args) { return mountAppPanelsIfRegistered()?.integrationsSummaryText?.(...args) || ""; }
+  function renderMemoryView(...args) { return mountAppPanelsIfRegistered()?.renderMemoryView?.(...args); }
+  function buildRemoteSearchMemoryView(...args) { return mountAppPanelsIfRegistered()?.buildRemoteSearchMemoryView?.(...args) || args[0]; }
+  function loadMoreDoneMemory(...args) { return mountAppPanelsIfRegistered()?.loadMoreDoneMemory?.(...args); }
+  function focusPendingMemoryCard(...args) { return mountAppPanelsIfRegistered()?.focusPendingMemoryCard?.(...args) || false; }
+  function inboxHTML(...args) { return mountAppPanelsIfRegistered()?.inboxHTML?.(...args) || ""; }
+  function inboxRowHTML(...args) { return mountAppPanelsIfRegistered()?.inboxRowHTML?.(...args) || ""; }
+  function buildInboxThreadFormatCtx(...args) { return mountAppPanelsIfRegistered()?.buildInboxThreadFormatCtx?.(...args) || {}; }
+  function resolvePeerDisplayName(...args) { return mountAppPanelsIfRegistered()?.resolvePeerDisplayName?.(...args) || ""; }
+  function timersHTML(...args) { return mountAppPanelsIfRegistered()?.timersHTML?.(...args) || ""; }
+  function settingsHTML(...args) { return mountAppPanelsIfRegistered()?.settingsHTML?.(...args) || ""; }
+  function settingsCollieHTML(...args) { return mountAppPanelsIfRegistered()?.settingsCollieHTML?.(...args) || ""; }
+  function settingsRouterKindOptsHTML(...args) { return mountAppPanelsIfRegistered()?.settingsRouterKindOptsHTML?.(...args) || ""; }
+  function settingsWorkerKindOptsHTML(...args) { return mountAppPanelsIfRegistered()?.settingsWorkerKindOptsHTML?.(...args) || ""; }
+  function localPluginsListHTML(...args) { return mountAppPanelsIfRegistered()?.localPluginsListHTML?.(...args) || ""; }
+  function bindSettings(...args) { return mountAppPanelsIfRegistered()?.bindSettings?.(...args); }
+  function patchPeerHeaderAndList(...args) { return _panelsApi?.patchPeerHeaderAndList?.(...args); }
+  function refreshPeerModalData(...args) { return _panelsApi?.refreshPeerModalData?.(...args); }
+  function refreshFeishuModalHealth(...args) { return _panelsApi?.refreshFeishuModalHealth?.(...args); }
+  function renderPeerModal(...args) { return _panelsApi?.renderPeerModal?.(...args); }
+  function renderIntModal(...args) { return _panelsApi?.renderIntModal?.(...args); }
+  function syncTimerForm(...args) { return _panelsApi?.syncTimerForm?.(...args); }
+  function clearMemoryHighlights(...args) { return _panelsApi?.clearMemoryHighlights?.(...args); }
+  function cancelMemoryDeferredRender(...args) { return _panelsApi?.cancelMemoryDeferredRender?.(...args); }
+  function cancelMemorySearch(...args) { return _panelsApi?.cancelMemorySearch?.(...args); }
+  function clearMemInsUndo(...args) { return _panelsApi?.clearMemInsUndo?.(...args); }
   function syncAutoTabsUI(activeTab) {
     const btns = $$("#auto-tabs button");
     for (const b of btns) {
@@ -303,7 +500,7 @@
   }
 
   function renderAutoTabFromCache(body, tab, restore = null) {
-    if (!body) return false;
+    if (!body || !isAppPanelsLoaded()) return false;
     if (tab === "memory" && autoCache.memory) {
       const r = autoCache.memory;
       memData = r;
@@ -798,7 +995,7 @@
   }
   function refreshInboxIfStale() {
     const body = $("#auto-body");
-    if (!body || view !== "auto" || autoTab !== "inbox" || !autoCache.inbox) return;
+    if (!body || !isAppPanelsLoaded() || view !== "auto" || autoTab !== "inbox" || !autoCache.inbox) return;
     if (pickOpen && body.contains(pickOpen)) return;
     const { triggers, threads } = autoCache.inbox;
     const sig = computeInboxSig(triggers, threads);
@@ -885,6 +1082,7 @@
     bindSettings($("#settings-form"));
   }
   function patchSettingsPluginsInPlace(body, nextSet) {
+    if (!isAppPanelsLoaded()) return false;
     const isPrefs = view === "prefs";
     const form = isPrefs ? $("#prefs-settings-form") : $("#settings-form");
     if (!body || !form || !form.isConnected) return false;
@@ -942,13 +1140,14 @@
       else if (keepTop && !keepTop.atBottom) { markProgrammaticScroll(); body.scrollTop = keepTop.scrollTop; }
     };
     try {
+      const panelsP = isAppPanelsLoaded() ? null : ensureAppPanelsLoaded();
       if (targetTab === "inbox") {
         // Avoid tearing down the inbox DOM while the user is interacting with its dropdown.
         if (pickOpen && body.contains(pickOpen)) return;
         const iSeq = ++inboxLoadSeq;
         const current = () => seq === autoLoadSeq && iSeq === inboxLoadSeq && view === "auto" && autoTab === "inbox"
           && !(pickOpen && body.contains(pickOpen));
-        const r = await api("/api/super/triggers", { etagKey: "inbox" });
+        const [r] = await Promise.all([api("/api/super/triggers", { etagKey: "inbox" }), panelsP]);
         // A partial response's ETag says nothing about older pages.
         if (r?.next_before) apiEtags.delete("inbox");
         if (!current() || !r) return;
@@ -1007,7 +1206,7 @@
         }
         return;
       } else if (targetTab === "memory") {
-        const r = await api("/api/super/memory?summary=1&include_done=0", { etagKey: "memory" });
+        const [r] = await Promise.all([api("/api/super/memory?summary=1&include_done=0", { etagKey: "memory" }), panelsP]);
         if (seq !== autoLoadSeq || view !== "auto" || autoTab !== "memory" || memEditing) return;
         let nextData = r;
         if (r?._notModified) {
@@ -1049,6 +1248,7 @@
         const [r, routines] = await Promise.all([
           api("/api/super/timers?ended_limit=0", { etagKey: "timers" }),
           loadRecommendedRoutines().catch(() => null),
+          panelsP,
         ]);
         if (seq !== autoLoadSeq || view !== "auto" || autoTab !== "timers") return;
         let cacheObj = autoCache.timers;
@@ -1111,12 +1311,15 @@
         focusPendingTimerRow(body);
       } else if (targetTab === "integrations") {
         fetchAutoPlugins();
-        const [r, pr] = intWarmPromise
-          ? await intWarmPromise.then((c) => [c?.intData || API_NOT_MODIFIED, c?.peersData || superPeersCache || API_NOT_MODIFIED])
-          : await Promise.all([
-              api("/api/super/integrations", { etagKey: "integrations" }),
-              fetchSuperPeers({ maxAgeMs: 5000 }).catch(() => null),
-            ]);
+        const [[r, pr]] = await Promise.all([
+          intWarmPromise
+            ? intWarmPromise.then((c) => [c?.intData || API_NOT_MODIFIED, c?.peersData || superPeersCache || API_NOT_MODIFIED])
+            : Promise.all([
+                api("/api/super/integrations", { etagKey: "integrations" }),
+                fetchSuperPeers({ maxAgeMs: 5000 }).catch(() => null),
+              ]),
+          panelsP,
+        ]);
         if (seq !== autoLoadSeq || view !== "auto" || autoTab !== "integrations") return;
         const nextInt = r?._notModified ? (autoCache.integrations?.intData || intPayload) : r;
         const nextPeers = pr?._notModified
@@ -1159,7 +1362,7 @@
         }
       } else {
         const localPlgP = loadAgentPlugins("", false);
-        const nextSet = await fetchSettingsCached();
+        const [nextSet] = await Promise.all([fetchSettingsCached(), panelsP]);
         if (seq !== autoLoadSeq || view !== "auto" || autoTab !== "settings") return;
         if (!nextSet) return;
         const wm = nextSet.settings?.worker_machine || "";

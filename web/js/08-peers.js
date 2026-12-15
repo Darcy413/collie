@@ -1,53 +1,4 @@
   // ───────────────────────────── Peer Hub controlled inbox modal (permanent QR card, /join/# & approval flow)
-  const PEER_INVITE_V1_PREFIX = "collie-peer://v1/";
-  const PEER_INVITE_V2_PREFIX = "collie-peer://v2/";
-  const isCanonicalPeerInvite = (s) => typeof s === "string" && (s.startsWith(PEER_INVITE_V2_PREFIX) || s.startsWith(PEER_INVITE_V1_PREFIX));
-  function normalizePeerInviteFrag(frag) {
-    let f = String(frag || "").trim();
-    if (!f) return "";
-    try { f = decodeURIComponent(f).trim(); } catch {}
-    f = f.replace(/^[#/]+/, "").replace(/[.,;!?)"'】》」]+$/, "");
-    const direct = f.match(/collie-peer:\/\/(v[12])\/([A-Za-z0-9_-]{16,}=*)/);
-    if (direct) return (direct[1] === "v2" ? PEER_INVITE_V2_PREFIX : PEER_INVITE_V1_PREFIX) + direct[2];
-    const v2m = f.match(/^2\.([A-Za-z0-9_-]{16,}=*)$/);
-    if (v2m) return PEER_INVITE_V2_PREFIX + v2m[1];
-    if (/^[A-Za-z0-9_-]{16,}=*$/.test(f)) return PEER_INVITE_V1_PREFIX + f;
-    return "";
-  }
-  function extractPeerInviteCode(raw) {
-    const s = String(raw || "").trim();
-    if (!s) return "";
-    // 1. ?peer_invite=... (including URL-encoded web+collie://join/... from PWA protocol_handlers)
-    const paramMatch = s.match(/[?&#]peer_invite=([^&\s]+)/i);
-    if (paramMatch) {
-      let val = paramMatch[1];
-      try { val = decodeURIComponent(val); } catch {}
-      val = val.trim();
-      if (val && val !== s) {
-        const inner = extractPeerInviteCode(val);
-        if (isCanonicalPeerInvite(inner)) return inner;
-      }
-    }
-    // 2. web+collie://join/<payload> or web+collie://<payload>
-    const protoMatch = s.match(/web\+collie:\/\/(?:join\/)?([^\s]+)/i);
-    if (protoMatch) {
-      const norm = normalizePeerInviteFrag(protoMatch[1]);
-      if (norm) return norm;
-    }
-    // 3. Direct collie-peer://v2/... or collie-peer://v1/...
-    const direct = s.match(/collie-peer:\/\/(v[12])\/([A-Za-z0-9_-]{16,}=*)/);
-    if (direct) return (direct[1] === "v2" ? PEER_INVITE_V2_PREFIX : PEER_INVITE_V1_PREFIX) + direct[2];
-    // 4. /join/#2.<v2b64>, /join/#<v1b64>, /join/#collie-peer://v[12]/<b64>
-    const joinMatch = s.match(/\/join\/?#([^\s]+)/i);
-    if (joinMatch) {
-      const norm = normalizePeerInviteFrag(joinMatch[1]);
-      if (norm) return norm;
-    }
-    // 5. Bare 2.<v2b64> fragment
-    const v2Frag = s.match(/^2\.([A-Za-z0-9_-]{16,}=*)$/);
-    if (v2Frag) return PEER_INVITE_V2_PREFIX + v2Frag[1];
-    return s;
-  }
 
   function peerInviteJoinURL(inv) {
     if (!inv) return "";
@@ -84,7 +35,7 @@
       const det = $("#peer-adv-details");
       if (det) det.open = true;
     };
-    if (draft && intModal?.open && intModalKind === "peers" && intModalDraft === draft) {
+    if (draft && intModal?.open && __S.intModalKind === "peers" && __S.intModalDraft === draft) {
       switchPeerTab("card");
       revealAdv();
       return;
@@ -176,15 +127,15 @@
   }
 
   async function refreshPeerModalData(opts = {}) {
-    if (!intModal?.open || intModalKind !== "peers" || !intModalDraft) return;
-    const d = intModalDraft;
+    if (!intModal?.open || __S.intModalKind !== "peers" || !__S.intModalDraft) return;
+    const d = __S.intModalDraft;
     try {
       const pr = await fetchSuperPeers(opts);
       if (!pr || pr._notModified) return;
-      if (!intModal?.open || intModalKind !== "peers" || intModalDraft !== d) return;
+      if (!intModal?.open || __S.intModalKind !== "peers" || __S.intModalDraft !== d) return;
       const prevSig = d._dataSig || "";
       const nextSig = peerDataSig(pr);
-      peersPayload = pr;
+      __S.peersPayload = pr;
       d.data = pr;
       d._dataSig = nextSig;
       if (seedPeerAvatarData(pr)) repaintPeerAvatarSurfaces();
@@ -213,8 +164,8 @@
   }
 
   async function ensurePeerInvite(reset = false) {
-    if (!intModal?.open || intModalKind !== "peers" || !intModalDraft) return false;
-    const d = intModalDraft;
+    if (!intModal?.open || __S.intModalKind !== "peers" || !__S.intModalDraft) return false;
+    const d = __S.intModalDraft;
     if (!reset && peerAddrsLoopbackOnly(d.data?.addrs)) {
       d.inviteSeq++;
       d.invite = null;
@@ -245,11 +196,11 @@
     patchPeerQRCard();
     try {
       const inv = await api("/api/super/peers/invite", { body: { reset: !!reset } });
-      if (!intModal?.open || intModalKind !== "peers" || intModalDraft !== d || seq !== d.inviteSeq) return false;
+      if (!intModal?.open || __S.intModalKind !== "peers" || __S.intModalDraft !== d || seq !== d.inviteSeq) return false;
       const qrTarget = peerInviteJoinURL(inv) || inv?.invite_code || "";
       const qrSrc = qrTarget ? `/api/qr?text=${encodeURIComponent(qrTarget)}` : "";
       if (qrSrc) await preloadPeerQRImage(qrSrc);
-      if (!intModal?.open || intModalKind !== "peers" || intModalDraft !== d || seq !== d.inviteSeq) return false;
+      if (!intModal?.open || __S.intModalKind !== "peers" || __S.intModalDraft !== d || seq !== d.inviteSeq) return false;
       if (reset) {
         d.invitesByMode = {};
         d.resetConfirm = false;
@@ -265,7 +216,7 @@
       if (reset) toast(tx("peer.resetToast", "已重置名片密钥，旧链接已失效"));
       return true;
     } catch (err) {
-      if (!intModal?.open || intModalKind !== "peers" || intModalDraft !== d || seq !== d.inviteSeq) return false;
+      if (!intModal?.open || __S.intModalKind !== "peers" || __S.intModalDraft !== d || seq !== d.inviteSeq) return false;
       d.inviteLoading = false;
       // Drop any stale card so a rejected loopback-only generation can never
       // leave an old unshareable QR/link on screen.
@@ -286,7 +237,7 @@
       if (sp) setText(sp, txt);
       else setText(btnEl, txt);
     };
-    const data = draft?.data || peersPayload;
+    const data = draft?.data || __S.peersPayload;
     if (data?.name_auto === true) {
       if (draft) {
         if (typeof draft.switchTab === "function") draft.switchTab("card");
@@ -351,7 +302,7 @@
 
   function peerActionDisplayName(peerId, fallbackText = "") {
     const pid = String(peerId || "").trim();
-    const list = (intModalDraft?.data?.peers) || (peersPayload?.peers) || (superPeersCache?.peers) || [];
+    const list = (__S.intModalDraft?.data?.peers) || (__S.peersPayload?.peers) || (__S.superPeersCache?.peers) || [];
     const hit = pid ? list.find((x) => x.id === pid) : null;
     if (hit?.name) return String(hit.name).trim();
     const extracted = extractPeerNameFromEventText(fallbackText || "");
@@ -362,7 +313,7 @@
     if (intModal?.open) {
       try { await closeIntModal("cancel"); } catch {}
     }
-    if (view !== "collie") {
+    if (__S.view !== "collie") {
       if (location.hash !== "#/collie") location.hash = "#/collie";
       try { route(); } catch {}
     }
@@ -394,8 +345,8 @@
     const query = peerActionDisplayName(peerId, opts.fallbackName || opts.fallbackText || "");
     if (!query) return false;
     await ensureMainCollieView();
-    if (typeof openSuperSearchWithQueryFn === "function") {
-      return !!openSuperSearchWithQueryFn(query);
+    if (typeof __S.openSuperSearchWithQueryFn === "function") {
+      return !!__S.openSuperSearchWithQueryFn(query);
     }
     return false;
   }
@@ -443,8 +394,8 @@
   }
 
   function syncPeerHistoryHeader() {
-    const d = intModalDraft;
-    if (!d || intModalKind !== "peers" || !intModal) return;
+    const d = __S.intModalDraft;
+    if (!d || __S.intModalKind !== "peers" || !intModal) return;
     const inHist = !!d.historyPeerId;
     const backBtn = $("#peer-hist-back");
     const iconEl = $("#int-modal-icon");
@@ -499,8 +450,8 @@
   }
 
   function renderPeerHistory(opts = {}) {
-    const d = intModalDraft;
-    if (!d || intModalKind !== "peers" || !d.historyPeerId) return;
+    const d = __S.intModalDraft;
+    if (!d || __S.intModalKind !== "peers" || !d.historyPeerId) return;
     const slot = $("#peer-history-slot");
     if (!slot) return;
     const bodyEl = $("#int-modal-body");
@@ -623,7 +574,7 @@
         renderPeerHistory({ scrollMode: "preserve" });
         toast(tx("peer.historyCopied", "已复制"));
         setTimeout(() => {
-          if (intModalDraft === d && d.historyCopiedId === mid) {
+          if (__S.intModalDraft === d && d.historyCopiedId === mid) {
             d.historyCopiedId = "";
             renderPeerHistory({ scrollMode: "preserve" });
           }
@@ -652,8 +603,8 @@
   }
 
   async function loadPeerHistory(peerId, opts = {}) {
-    const d = intModalDraft;
-    if (!d || intModalKind !== "peers" || d.historyPeerId !== peerId) return;
+    const d = __S.intModalDraft;
+    if (!d || __S.intModalKind !== "peers" || d.historyPeerId !== peerId) return;
     const isMore = !!opts.before;
     const seq = ++d.historySeq;
     if (isMore) {
@@ -669,7 +620,7 @@
       if (opts.before) qs.set("before", opts.before);
       if (!isMore && opts.entryId) qs.set("entry_id", opts.entryId);
       const res = await api(`/api/super/peers/${encodeURIComponent(peerId)}/messages?${qs.toString()}`);
-      if (!intModal?.open || intModalKind !== "peers" || intModalDraft !== d || d.historySeq !== seq || d.historyPeerId !== peerId) return;
+      if (!intModal?.open || __S.intModalKind !== "peers" || __S.intModalDraft !== d || d.historySeq !== seq || d.historyPeerId !== peerId) return;
       if (res?.peer) d.historyPeer = res.peer;
       const incoming = Array.isArray(res?.messages) ? res.messages : [];
       if (isMore) {
@@ -693,7 +644,7 @@
       syncPeerHistoryHeader();
       renderPeerHistory({ scrollMode: isMore ? "prepend" : "bottom" });
     } catch (err) {
-      if (!intModal?.open || intModalKind !== "peers" || intModalDraft !== d || d.historySeq !== seq || d.historyPeerId !== peerId) return;
+      if (!intModal?.open || __S.intModalKind !== "peers" || __S.intModalDraft !== d || d.historySeq !== seq || d.historyPeerId !== peerId) return;
       d.historyLoading = false;
       d.historyLoadingMore = false;
       if (!isMore) d.historyErr = err?.message || tx("peer.historyLoadErr", "暂时无法加载往来记录");
@@ -704,8 +655,8 @@
   }
 
   function enterPeerHistory(peerId, opts = {}) {
-    const d = intModalDraft;
-    if (!d || intModalKind !== "peers" || !peerId) return;
+    const d = __S.intModalDraft;
+    if (!d || __S.intModalKind !== "peers" || !peerId) return;
     hidePeerPopovers({ instant: true });
     stopPeerCameraScan();
     if (peerPanelAnim) {
@@ -750,8 +701,8 @@
   }
 
   function exitPeerHistory() {
-    const d = intModalDraft;
-    if (!d || intModalKind !== "peers" || !d.historyPeerId) return;
+    const d = __S.intModalDraft;
+    if (!d || __S.intModalKind !== "peers" || !d.historyPeerId) return;
     if (peerPanelAnim) {
       try { peerPanelAnim.cancel(); } catch {}
       peerPanelAnim = null;
@@ -805,17 +756,17 @@
     if (!intModal) return;
     resetIntModalChrome();
     stopPeerModalResources();
-    let data = peersPayload || superPeersCache;
+    let data = __S.peersPayload || __S.superPeersCache;
     if (!data || opts.refresh) {
       try {
         const fetched = await fetchSuperPeers({ force: !!opts.refresh, maxAgeMs: opts.refresh ? 0 : 5000 });
         if (fetched && !fetched._notModified) {
           data = fetched;
-          peersPayload = fetched;
+          __S.peersPayload = fetched;
         }
       } catch (err) { toast(err.message, "attn"); return; }
-    } else if (!peersPayload && data) {
-      peersPayload = data;
+    } else if (!__S.peersPayload && data) {
+      __S.peersPayload = data;
     }
     if (!data) {
       data = { hub_id: "", hub_name: tx("peer.myCollie", "我的 Collie"), enabled: true, addrs: [], peers: [], blocklist: [] };
@@ -843,7 +794,7 @@
       }
     }
     intModal.setAttribute("data-modal-kind", "peers");
-    intModalKind = "peers";
+    __S.intModalKind = "peers";
     const d = {
       kind: "peers",
       data,
@@ -913,7 +864,7 @@
       historyCopiedId: "",
       historyExpandedIds: new Set(),
     };
-    intModalDraft = d;
+    __S.intModalDraft = d;
     renderPeerModal();
     if (!wasOpen) intModal.showModal();
     if (opts.historyPeerId) {
@@ -931,7 +882,7 @@
     refreshPeerModalData({ maxAgeMs: 5000 });
     if (d.focusNameOnce) {
       requestAnimationFrame(() => requestAnimationFrame(() => {
-        if (intModal?.open && intModalKind === "peers" && intModalDraft === d) {
+        if (intModal?.open && __S.intModalKind === "peers" && __S.intModalDraft === d) {
           $("#peer-name-display-btn")?.click();
         }
       }));
@@ -959,8 +910,8 @@
   }
 
   async function startPeerCameraScan() {
-    const d = intModalDraft;
-    if (!d || intModalKind !== "peers") return;
+    const d = __S.intModalDraft;
+    if (!d || __S.intModalKind !== "peers") return;
     stopPeerCameraScan();
     if (!isPeerSecureContext()) {
       if (isPeerMobileClient()) {
@@ -1001,7 +952,7 @@
         video: { facingMode: { ideal: "environment" } },
         audio: false,
       });
-      if (!intModal?.open || intModalKind !== "peers" || intModalDraft !== d) {
+      if (!intModal?.open || __S.intModalKind !== "peers" || __S.intModalDraft !== d) {
         stream.getTracks().forEach((tr) => tr.stop());
         return;
       }
@@ -1015,7 +966,7 @@
       await video.play().catch(() => {});
       let lastTick = 0;
       const loop = async (ts) => {
-        if (!peerScanStream || !intModal?.open || intModalKind !== "peers" || intModalDraft !== d) return;
+        if (!peerScanStream || !intModal?.open || __S.intModalKind !== "peers" || __S.intModalDraft !== d) return;
         if (ts - lastTick >= 180 && video.readyState >= 2) {
           lastTick = ts;
           try {
@@ -1057,8 +1008,8 @@
   }
 
   async function decodePeerQRImage(file) {
-    const d = intModalDraft;
-    if (!d || intModalKind !== "peers" || !file) return;
+    const d = __S.intModalDraft;
+    if (!d || __S.intModalKind !== "peers" || !file) return;
     if (typeof window.BarcodeDetector !== "function") {
       d.scanNote = tx("peer.imgNoDetector", "当前浏览器不支持本地二维码图像识别（BarcodeDetector），请直接复制并粘贴邀请链接或邀请码。");
       patchPeerScanPanel();
@@ -1213,7 +1164,7 @@
         const fromPointer = meta.fromPointer;
         clearPeerPopAnchor();
         peerPopOpenMeta = { pop: null, trigger: null, fromPointer: false };
-        if (trig && trig.isConnected && intModal?.open && intModalKind === "peers") {
+        if (trig && trig.isConnected && intModal?.open && __S.intModalKind === "peers") {
           const focusInside = pop.contains(document.activeElement);
           if (focusInside || !fromPointer) {
             try { trig.focus(fromPointer ? { preventScroll: true, focusVisible: false } : { preventScroll: true }); }
@@ -1253,7 +1204,7 @@
   }
 
   function populatePeerModePopover(tgt) {
-    const d = intModalDraft;
+    const d = __S.intModalDraft;
     const pop = $("#peer-mode-popover");
     if (!d || !pop || !tgt) return;
     let cur = d.genMode || "advise";
@@ -1285,7 +1236,7 @@
         const fromPointer = item._ptr || false;
         peerPopOpenMeta.fromPointer = fromPointer;
         try { pop.hidePopover(); } catch {}
-        if (!intModal?.open || intModalKind !== "peers" || intModalDraft !== d) return;
+        if (!intModal?.open || __S.intModalKind !== "peers" || __S.intModalDraft !== d) return;
 
         if (tgt.kind === "default") {
           if (d.genMode === next || d.defaultModeSaving) return;
@@ -1301,21 +1252,21 @@
             d.genMode = savedMode;
             if (d.data) d.data.default_mode = savedMode;
             const pr = await fetchSuperPeers({ force: true }).catch(() => null);
-            if (pr && intModal?.open && intModalKind === "peers" && intModalDraft === d) {
-              peersPayload = pr;
+            if (pr && intModal?.open && __S.intModalKind === "peers" && __S.intModalDraft === d) {
+              __S.peersPayload = pr;
               d.data = pr;
               d.genMode = peerModeInfo(pr?.default_mode || savedMode).id;
             }
             d._dataSig = peerDataSig(d.data);
             const cardOk = await ensurePeerInvite(false);
-            if (!intModal?.open || intModalKind !== "peers" || intModalDraft !== d) return;
+            if (!intModal?.open || __S.intModalKind !== "peers" || __S.intModalDraft !== d) return;
             if (!cardOk) {
               toast(tx("peer.defaultModeCardRefreshFailed", "默认模式已保存，但名片刷新失败，请点名片上的重试"), "attn");
             } else {
               toast(tx("peer.defaultModeSaved", "默认接待方式已设为「{mode}」", { mode: peerModeInfo(d.genMode).short }));
             }
           } catch (err) {
-            if (intModalDraft === d) {
+            if (__S.intModalDraft === d) {
               d.genMode = prevMode;
               if (d.data) d.data.default_mode = prevMode;
               d._dataSig = peerDataSig(d.data);
@@ -1339,16 +1290,16 @@
           try {
             await api(`/api/super/peers/${encodeURIComponent(p.id)}`, { method: "PATCH", body: { mode: next } });
             const pr = await fetchSuperPeers({ force: true });
-            peersPayload = pr;
-            if (!intModal?.open || intModalKind !== "peers" || intModalDraft !== d) return;
+            __S.peersPayload = pr;
+            if (!intModal?.open || __S.intModalKind !== "peers" || __S.intModalDraft !== d) return;
             d.data = pr;
             d._dataSig = peerDataSig(pr);
             d.busyPeerId = "";
             patchPeerHeaderAndList();
             toast(tx("peer.peerModeSaved", "已调整「{name}」为{mode}", { name: p.name, mode: peerModeInfo(next).short }));
-            if (view === "auto" && autoTab === "integrations") loadAuto();
+            if (__S.view === "auto" && __S.autoTab === "integrations") loadAuto();
           } catch (err) {
-            if (intModalDraft === d) {
+            if (__S.intModalDraft === d) {
               d.busyPeerId = "";
               patchPeerHeaderAndList();
             }
@@ -1361,30 +1312,30 @@
   }
 
   async function togglePeerPause(pid, pause) {
-    const d = intModalDraft;
-    if (!d || intModalKind !== "peers" || intModalDraft !== d) return;
+    const d = __S.intModalDraft;
+    if (!d || __S.intModalKind !== "peers" || __S.intModalDraft !== d) return;
     const nextStatus = pause ? "paused" : "active";
     d.busyPeerId = pid;
     patchPeerHeaderAndList();
     try {
       await api(`/api/super/peers/${encodeURIComponent(pid)}`, { method: "PATCH", body: { status: nextStatus } });
       const pr = await fetchSuperPeers({ force: true });
-      peersPayload = pr;
-      if (intModalDraft !== d) return;
+      __S.peersPayload = pr;
+      if (__S.intModalDraft !== d) return;
       d.data = pr;
       d._dataSig = peerDataSig(pr);
       d.busyPeerId = "";
       patchPeerHeaderAndList();
       toast(nextStatus === "paused" ? tx("peer.pausedPeerToast", "已暂停接收该狗友来信") : tx("peer.resumedPeerToast", "已恢复接收该狗友来信"));
-      if (view === "auto" && autoTab === "integrations") loadAuto();
+      if (__S.view === "auto" && __S.autoTab === "integrations") loadAuto();
     } catch (err) {
-      if (intModalDraft === d) { d.busyPeerId = ""; patchPeerHeaderAndList(); }
+      if (__S.intModalDraft === d) { d.busyPeerId = ""; patchPeerHeaderAndList(); }
       toast(err.message, "attn");
     }
   }
 
   function populatePeerActionPopover(peerId) {
-    const d = intModalDraft;
+    const d = __S.intModalDraft;
     const pop = $("#peer-action-popover");
     const p = (d?.data?.peers || []).find((x) => x.id === peerId);
     if (!d || !pop || !p) return;
@@ -1450,7 +1401,7 @@
         const act = btn.dataset.pmAct;
         peerPopOpenMeta.fromPointer = !!btn._ptr;
         try { pop.hidePopover(); } catch {}
-        if (!intModal?.open || intModalKind !== "peers" || intModalDraft !== d) return;
+        if (!intModal?.open || __S.intModalKind !== "peers" || __S.intModalDraft !== d) return;
         if (act === "history") {
           enterPeerHistory(p.id, { fallbackName: p.name });
           return;
@@ -1487,12 +1438,12 @@
               : { busy: false, ok: false, msg: res.error || tx("peer.pingFailed", "连接失败") };
             if (res.ok || res.link_mode === "pull_server" || res.degraded || res.status === "revoked_by_peer") {
               const pr = await fetchSuperPeers({ force: true }).catch(() => null);
-              if (pr && intModalDraft === d) { peersPayload = pr; d.data = pr; d._dataSig = peerDataSig(pr); }
-              if (view === "auto" && autoTab === "integrations") loadAuto();
+              if (pr && __S.intModalDraft === d) { __S.peersPayload = pr; d.data = pr; d._dataSig = peerDataSig(pr); }
+              if (__S.view === "auto" && __S.autoTab === "integrations") loadAuto();
             }
-            if (intModalDraft === d) patchPeerHeaderAndList();
+            if (__S.intModalDraft === d) patchPeerHeaderAndList();
           } catch (err) {
-            if (intModalDraft === d) {
+            if (__S.intModalDraft === d) {
               d.pingState[p.id] = { busy: false, ok: false, msg: err.message };
               patchPeerHeaderAndList();
             }
@@ -1546,12 +1497,9 @@
   }
 
   const PEER_TAB_ORDER = ["friends", "card", "add"];
-  function prefersPeerReducedMotion() {
-    try { return !!window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches; } catch { return false; }
-  }
   function syncPeerTabInk({ animate = false } = {}) {
-    const d = intModalDraft;
-    if (!d || intModalKind !== "peers" || !intModal || !intModal.open) return;
+    const d = __S.intModalDraft;
+    if (!d || __S.intModalKind !== "peers" || !intModal || !intModal.open) return;
     const tabsEl = $("#int-modal-tabs");
     const inkEl = $("#peer-tab-ink");
     const activeBtn = $(`#peer-tab-${d.tab}`);
@@ -1575,8 +1523,8 @@
     inkEl.style.transform = `translate3d(${x}px, 0, 0) scaleX(${w})`;
   }
   function schedulePeerTabInk({ animate = false, preferObserver = false } = {}) {
-    const d = intModalDraft;
-    if (!d || intModalKind !== "peers" || !intModal || !intModal.open) return;
+    const d = __S.intModalDraft;
+    if (!d || __S.intModalKind !== "peers" || !intModal || !intModal.open) return;
     const req = (d._tabInkReqSeq = (d._tabInkReqSeq || 0) + 1);
     if (peerTabInkRAF && typeof cancelAnimationFrame === "function") {
       cancelAnimationFrame(peerTabInkRAF);
@@ -1584,7 +1532,7 @@
     }
     const commit = () => {
       peerTabInkRAF = 0;
-      if (!intModal?.open || intModalKind !== "peers" || intModalDraft !== d) return;
+      if (!intModal?.open || __S.intModalKind !== "peers" || __S.intModalDraft !== d) return;
       if (d._tabInkSyncedSeq === req) return;
       syncPeerTabInk({ animate });
     };
@@ -1595,7 +1543,7 @@
     if (preferObserver) {
       peerTabInkRAF = requestAnimationFrame(() => {
         peerTabInkRAF = 0;
-        if (!intModal?.open || intModalKind !== "peers" || intModalDraft !== d) return;
+        if (!intModal?.open || __S.intModalKind !== "peers" || __S.intModalDraft !== d) return;
         if (d._tabInkSyncedSeq === req) return;
         peerTabInkRAF = requestAnimationFrame(commit);
       });
@@ -1605,8 +1553,8 @@
   }
 
   function syncPeerModalTabs() {
-    const d = intModalDraft;
-    if (!d || intModalKind !== "peers" || !intModal) return;
+    const d = __S.intModalDraft;
+    if (!d || __S.intModalKind !== "peers" || !intModal) return;
     const inHist = !!d.historyPeerId;
     const tabsEl = $("#int-modal-tabs");
     if (tabsEl) tabsEl.hidden = inHist;
@@ -1666,8 +1614,8 @@
   }
 
   function patchPeerQRCard() {
-    const d = intModalDraft;
-    if (!d || intModalKind !== "peers" || !intModal) return;
+    const d = __S.intModalDraft;
+    if (!d || __S.intModalKind !== "peers" || !intModal) return;
     const data = d.data || { hub_id: "", hub_name: tx("peer.myCollie", "我的 Collie"), addrs: [] };
     // Treat a cached loopback-only card as no card at all: it can never pair
     // across devices, so never render its QR/link.
@@ -1767,8 +1715,8 @@
   }
 
   function patchPeerScanPanel() {
-    const d = intModalDraft;
-    if (!d || intModalKind !== "peers" || !intModal) return;
+    const d = __S.intModalDraft;
+    if (!d || __S.intModalKind !== "peers" || !intModal) return;
     const data = d.data || { hub_id: "" };
     const secureCtx = isPeerSecureContext();
     const mobileClient = isPeerMobileClient();
@@ -1904,7 +1852,7 @@
   }
 
   function pendingStage(p) {
-    const d = intModalDraft;
+    const d = __S.intModalDraft;
     if (!d.pendingDraft[p.id]) d.pendingDraft[p.id] = { name: p.name || "", note: p.note || "" };
     return d.pendingDraft[p.id];
   }
@@ -1947,8 +1895,8 @@
   }
 
   function patchPeerHeaderAndList() {
-    const d = intModalDraft;
-    if (!d || intModalKind !== "peers" || !intModal) return;
+    const d = __S.intModalDraft;
+    if (!d || __S.intModalKind !== "peers" || !intModal) return;
     const data = d.data || { hub_id: "", hub_name: tx("peer.myCollie", "我的 Collie"), enabled: true, addrs: [], peers: [], blocklist: [] };
     const peers = Array.isArray(data.peers) ? data.peers : [];
     const incoming = peers.filter((p) => p.status === "pending_incoming");
@@ -2137,8 +2085,8 @@
 
   // ── Inline note rename for added pals (name cell trigger + ⋯ menu) ──
   async function startPeerRename(pid) {
-    const d = intModalDraft;
-    if (!d || intModalKind !== "peers" || !intModal?.open) return;
+    const d = __S.intModalDraft;
+    if (!d || __S.intModalKind !== "peers" || !intModal?.open) return;
     const p = (d.data?.peers || []).find((x) => x.id === pid);
     if (!p) return;
     if (d.noteEditingId === pid) {
@@ -2160,8 +2108,8 @@
   }
 
   async function commitPeerRename(pid, save) {
-    const d = intModalDraft;
-    if (!d || intModalKind !== "peers" || intModalDraft !== d) return;
+    const d = __S.intModalDraft;
+    if (!d || __S.intModalKind !== "peers" || __S.intModalDraft !== d) return;
     if (d.renamingPeerId !== pid || d.renameBusyId === pid) return;
     clearTimeout(d.renameBlurTimer);
     d.renameBlurTimer = 0;
@@ -2191,8 +2139,8 @@
         body: { name: next },
       });
       const pr = await fetchSuperPeers({ force: true });
-      peersPayload = pr;
-      if (!intModal?.open || intModalKind !== "peers" || intModalDraft !== d) return;
+      __S.peersPayload = pr;
+      if (!intModal?.open || __S.intModalKind !== "peers" || __S.intModalDraft !== d) return;
       d.data = pr;
       d._dataSig = peerDataSig(pr);
       if (d.renamingPeerId === pid) {
@@ -2202,9 +2150,9 @@
       d.renameBusyId = "";
       patchPeerHeaderAndList();
       toast(tx("peer.renamedToast", "已更新「{name}」的备注名", { name: res?.peer?.name || next }));
-      if (view === "auto" && autoTab === "integrations") loadAuto();
+      if (__S.view === "auto" && __S.autoTab === "integrations") loadAuto();
     } catch (err) {
-      if (intModalDraft !== d) return;
+      if (__S.intModalDraft !== d) return;
       d.renameBusyId = "";
       if (d.renamingPeerId === pid) {
         // Keep the editor mounted with the attempted value for retry / Esc.
@@ -2224,8 +2172,8 @@
 
   // ── Inline one-line note for added pals (faint subtext cell) ──
   async function startPeerNote(pid) {
-    const d = intModalDraft;
-    if (!d || intModalKind !== "peers" || !intModal?.open) return;
+    const d = __S.intModalDraft;
+    if (!d || __S.intModalKind !== "peers" || !intModal?.open) return;
     const p = (d.data?.peers || []).find((x) => x.id === pid);
     if (!p) return;
     if (d.renamingPeerId === pid) {
@@ -2243,8 +2191,8 @@
   }
 
   async function commitPeerNote(pid, save) {
-    const d = intModalDraft;
-    if (!d || intModalKind !== "peers" || intModalDraft !== d) return;
+    const d = __S.intModalDraft;
+    if (!d || __S.intModalKind !== "peers" || __S.intModalDraft !== d) return;
     if (d.noteEditingId !== pid || d.noteBusyId === pid) return;
     clearTimeout(d.noteBlurTimer);
     d.noteBlurTimer = 0;
@@ -2272,8 +2220,8 @@
         body: { note: next },
       });
       const pr = await fetchSuperPeers({ force: true });
-      peersPayload = pr;
-      if (!intModal?.open || intModalKind !== "peers" || intModalDraft !== d) return;
+      __S.peersPayload = pr;
+      if (!intModal?.open || __S.intModalKind !== "peers" || __S.intModalDraft !== d) return;
       d.data = pr;
       d._dataSig = peerDataSig(pr);
       if (d.noteEditingId === pid) {
@@ -2286,9 +2234,9 @@
       toast(next
         ? tx("peer.noteSavedToast", "已更新「{name}」的备注", { name })
         : tx("peer.noteClearedToast", "已清除「{name}」的备注", { name }));
-      if (view === "auto" && autoTab === "integrations") loadAuto();
+      if (__S.view === "auto" && __S.autoTab === "integrations") loadAuto();
     } catch (err) {
-      if (intModalDraft !== d) return;
+      if (__S.intModalDraft !== d) return;
       d.noteBusyId = "";
       if (d.noteEditingId === pid) {
         // Keep the editor mounted with the attempted value for retry / Esc.
@@ -2307,7 +2255,7 @@
   }
 
   function flushPendingStageInputs(pid) {
-    const d = intModalDraft;
+    const d = __S.intModalDraft;
     const p = (d.data?.peers || []).find((x) => x.id === pid);
     const stage = d.pendingDraft[pid] || { name: p?.name || "", note: p?.note || "" };
     const slot = $("#peer-list-slot");
@@ -2328,8 +2276,8 @@
   }
 
   function startPendingNameEdit(pid) {
-    const d = intModalDraft;
-    if (!d || intModalKind !== "peers" || !intModal?.open) return;
+    const d = __S.intModalDraft;
+    if (!d || __S.intModalKind !== "peers" || !intModal?.open) return;
     const p = (d.data?.peers || []).find((x) => x.id === pid);
     if (!p || p.status !== "pending_incoming") return;
     if (d.pendingNoteEditingId === pid) {
@@ -2347,8 +2295,8 @@
   }
 
   function commitPendingNameEdit(pid, save) {
-    const d = intModalDraft;
-    if (!d || intModalKind !== "peers" || intModalDraft !== d) return;
+    const d = __S.intModalDraft;
+    if (!d || __S.intModalKind !== "peers" || __S.intModalDraft !== d) return;
     if (d.pendingNameEditingId !== pid) return;
     clearTimeout(d.pendingNameBlurTimer);
     d.pendingNameBlurTimer = 0;
@@ -2371,8 +2319,8 @@
   }
 
   function startPendingNoteEdit(pid) {
-    const d = intModalDraft;
-    if (!d || intModalKind !== "peers" || !intModal?.open) return;
+    const d = __S.intModalDraft;
+    if (!d || __S.intModalKind !== "peers" || !intModal?.open) return;
     const p = (d.data?.peers || []).find((x) => x.id === pid);
     if (!p || p.status !== "pending_incoming") return;
     if (d.pendingNameEditingId === pid) {
@@ -2390,8 +2338,8 @@
   }
 
   function commitPendingNoteEdit(pid, save) {
-    const d = intModalDraft;
-    if (!d || intModalKind !== "peers" || intModalDraft !== d) return;
+    const d = __S.intModalDraft;
+    if (!d || __S.intModalKind !== "peers" || __S.intModalDraft !== d) return;
     if (d.pendingNoteEditingId !== pid) return;
     clearTimeout(d.pendingNoteBlurTimer);
     d.pendingNoteBlurTimer = 0;
@@ -2409,7 +2357,7 @@
   }
 
   function collectPendingStage(pid) {
-    const d = intModalDraft;
+    const d = __S.intModalDraft;
     const stage = flushPendingStageInputs(pid);
     d.pendingNameEditingId = "";
     d.pendingNameDraft = "";
@@ -2419,8 +2367,8 @@
   }
 
   async function runPeerApprove(pid) {
-    const d = intModalDraft;
-    if (!d || intModalKind !== "peers" || intModalDraft !== d) return;
+    const d = __S.intModalDraft;
+    if (!d || __S.intModalKind !== "peers" || __S.intModalDraft !== d) return;
     const p = (d.data?.peers || []).find((x) => x.id === pid);
     if (!p || p.status !== "pending_incoming") return;
     const stage = collectPendingStage(pid);
@@ -2435,8 +2383,8 @@
         body,
       });
       const pr = await fetchSuperPeers({ force: true });
-      peersPayload = pr;
-      if (intModalDraft !== d) return;
+      __S.peersPayload = pr;
+      if (__S.intModalDraft !== d) return;
       d.data = pr;
       d._dataSig = peerDataSig(pr);
       delete d.approveModes[pid];
@@ -2448,9 +2396,9 @@
       d.busyPeerId = "";
       patchPeerHeaderAndList();
       toast(tx("peer.approvedToast", "已通过「{name}」的狗友申请", { name: res.peer?.name || stage.name || tx("peer.short", "狗友") }));
-      if (view === "auto" && autoTab === "integrations") loadAuto();
+      if (__S.view === "auto" && __S.autoTab === "integrations") loadAuto();
     } catch (err) {
-      if (intModalDraft === d) { d.busyPeerId = ""; patchPeerHeaderAndList(); }
+      if (__S.intModalDraft === d) { d.busyPeerId = ""; patchPeerHeaderAndList(); }
       toast(err.message, "attn");
     }
   }
@@ -2465,8 +2413,8 @@
   }
 
   function startPeerBioEdit() {
-    const d = intModalDraft;
-    if (!d || intModalKind !== "peers" || !intModal?.open) return;
+    const d = __S.intModalDraft;
+    if (!d || __S.intModalKind !== "peers" || !intModal?.open) return;
     clearTimeout(d.bioBlurTimer);
     d.bioBlurTimer = 0;
     d.editingHubBio = true;
@@ -2483,8 +2431,8 @@
   }
 
   async function commitPeerBio(save) {
-    const d = intModalDraft;
-    if (!d || intModalKind !== "peers" || intModalDraft !== d) return;
+    const d = __S.intModalDraft;
+    if (!d || __S.intModalKind !== "peers" || __S.intModalDraft !== d) return;
     if (!d.editingHubBio || d.savingHubBio) return;
     clearTimeout(d.bioBlurTimer);
     d.bioBlurTimer = 0;
@@ -2507,8 +2455,8 @@
     try {
       await api("/api/super/peers/settings", { body: { bio: next } });
       const pr = await fetchSuperPeers({ force: true });
-      peersPayload = pr;
-      if (!intModal?.open || intModalKind !== "peers" || intModalDraft !== d) return;
+      __S.peersPayload = pr;
+      if (!intModal?.open || __S.intModalKind !== "peers" || __S.intModalDraft !== d) return;
       d.data = pr;
       d._dataSig = peerDataSig(pr);
       d.hubBioInput = pr.hub_bio || next;
@@ -2521,7 +2469,7 @@
         ? tx("peer.bioUpdatedToast", "名片简介已更新，新的狗友申请会看到它")
         : tx("peer.bioClearedToast", "已清除名片简介"));
     } catch (err) {
-      if (intModalDraft !== d) return;
+      if (__S.intModalDraft !== d) return;
       d.savingHubBio = false;
       d.hubBioInput = curBio;
       syncPeerBioDisplay(curBio);
@@ -2530,8 +2478,8 @@
   }
 
   function switchPeerTab(next) {
-    const d = intModalDraft;
-    if (!d || intModalKind !== "peers") return;
+    const d = __S.intModalDraft;
+    if (!d || __S.intModalKind !== "peers") return;
     if (next !== "friends" && next !== "card" && next !== "add") return;
     const prev = d.tab;
     const prevIdx = PEER_TAB_ORDER.indexOf(prev);
@@ -2589,8 +2537,8 @@
   }
 
   function renderPeerModal() {
-    const d = intModalDraft;
-    if (!d || intModalKind !== "peers" || !intModal) return;
+    const d = __S.intModalDraft;
+    if (!d || __S.intModalKind !== "peers" || !intModal) return;
     const data = d.data || { hub_id: "", hub_name: tx("peer.myCollie", "我的 Collie"), enabled: true, addrs: [], peers: [], blocklist: [] };
     const peers = Array.isArray(data.peers) ? data.peers : [];
     const pendingInCnt = peers.filter((x) => x.status === "pending_incoming").length;
@@ -2636,10 +2584,10 @@
         }
         if (document.fonts?.ready) {
           const bindFontsReady = () => {
-            if (!intModal?.open || intModalKind !== "peers" || intModalDraft !== d) return;
+            if (!intModal?.open || __S.intModalKind !== "peers" || __S.intModalDraft !== d) return;
             try {
               document.fonts.ready.then(() => {
-                if (intModal?.open && intModalKind === "peers" && intModalDraft === d) {
+                if (intModal?.open && __S.intModalKind === "peers" && __S.intModalDraft === d) {
                   syncPeerTabInk({ animate: false });
                 }
               }).catch(() => {});
@@ -2837,8 +2785,8 @@
   }
 
   function patchPeerNameGuidance() {
-    const d = intModalDraft;
-    if (!d || intModalKind !== "peers") return;
+    const d = __S.intModalDraft;
+    if (!d || __S.intModalKind !== "peers") return;
     const auto = d.data?.name_auto === true;
     const hint = $("#peer-name-hint");
     if (hint) hint.hidden = !auto;
@@ -2855,8 +2803,8 @@
   }
 
   function bindPeerModalStaticEvents() {
-    const d = intModalDraft;
-    if (!d || intModalKind !== "peers") return;
+    const d = __S.intModalDraft;
+    if (!d || __S.intModalKind !== "peers") return;
 
     // Single-level 3-tab switching + keyboard arrows
     const tabs = [...intModal.querySelectorAll("[data-peer-tab]")];
@@ -2927,8 +2875,8 @@
       try {
         await api("/api/super/peers/settings", { body: { hub_name: next } });
         const pr = await fetchSuperPeers({ force: true });
-        peersPayload = pr;
-        if (!intModal?.open || intModalKind !== "peers" || intModalDraft !== d) return;
+        __S.peersPayload = pr;
+        if (!intModal?.open || __S.intModalKind !== "peers" || __S.intModalDraft !== d) return;
         d.data = pr;
         d._dataSig = peerDataSig(pr);
         d.hubNameInput = pr.hub_name || next;
@@ -2940,7 +2888,7 @@
         toast(tx("peer.nameUpdatedToast", "已更新名片昵称并刷新二维码"));
       } catch (err) {
         d.savingHubName = false;
-        if (intModalDraft === d) patchPeerQRCard();
+        if (__S.intModalDraft === d) patchPeerQRCard();
         toast(err.message, "attn");
       }
     };
@@ -3034,7 +2982,7 @@
       if (ico) ico.innerHTML = `<path d="M5 13l4 4L19 7"/>`;
       clearTimeout(peerCopyBtnTimer);
       peerCopyBtnTimer = setTimeout(() => {
-        if (!intModal?.open || intModalKind !== "peers") return;
+        if (!intModal?.open || __S.intModalKind !== "peers") return;
         const l = $("#peer-copy-invite-lbl");
         const i = $("#peer-copy-invite-ico");
         if (l) setText(l, tx("peer.copyInviteBtn", "复制邀请链接"));
@@ -3100,7 +3048,7 @@
 
     // Add Friend scan / image decode / paste / submit
     $("#peer-scan-toggle")?.addEventListener("click", () => {
-      if (!intModal?.open || intModalKind !== "peers" || intModalDraft !== d) return;
+      if (!intModal?.open || __S.intModalKind !== "peers" || __S.intModalDraft !== d) return;
       if (!isPeerSecureContext()) {
         if (isPeerMobileClient()) {
           d.scanNote = "";
@@ -3126,7 +3074,7 @@
     $("#peer-scan-capture")?.addEventListener("change", onPeerScanFileChange);
 
     const applyPeerPasteRaw = (raw) => {
-      if (!intModal?.open || intModalKind !== "peers" || intModalDraft !== d) return null;
+      if (!intModal?.open || __S.intModalKind !== "peers" || __S.intModalDraft !== d) return null;
       d.pasteRaw = String(raw ?? "");
       d.pairErr = "";
       d.scanNote = "";
@@ -3139,7 +3087,7 @@
     };
 
     const pastePeerFromClipboard = async () => {
-      if (!intModal?.open || intModalKind !== "peers" || intModalDraft !== d) return;
+      if (!intModal?.open || __S.intModalKind !== "peers" || __S.intModalDraft !== d) return;
       const focusFallback = (note, toastMsg) => {
         d.scanNote = note;
         patchPeerScanPanel();
@@ -3156,7 +3104,7 @@
       }
       try {
         const raw = await navigator.clipboard.readText();
-        if (!intModal?.open || intModalKind !== "peers" || intModalDraft !== d) return;
+        if (!intModal?.open || __S.intModalKind !== "peers" || __S.intModalDraft !== d) return;
         const text = String(raw || "").trim();
         if (!text) {
           focusFallback(tx("peer.pasteEmptyNote", "剪贴板为空，请先复制狗友的邀请链接或邀请码"), tx("peer.pasteEmptyToast", "剪贴板为空，请先复制邀请码"));
@@ -3169,7 +3117,7 @@
           $("#peer-paste-input")?.focus();
         }
       } catch {
-        if (!intModal?.open || intModalKind !== "peers" || intModalDraft !== d) return;
+        if (!intModal?.open || __S.intModalKind !== "peers" || __S.intModalDraft !== d) return;
         focusFallback(tx("peer.pasteDeniedNote", "未获取剪贴板权限，请长按下方输入框粘贴"), tx("peer.pasteUnsupportedToast", "请长按输入框粘贴邀请码"));
       }
     };
@@ -3197,8 +3145,8 @@
           body: { invite_code: parsed.inviteCode || d.pasteRaw.trim(), name: d.pairName.trim(), mode: d.pairMode },
         });
         const pr = await fetchSuperPeers({ force: true });
-        peersPayload = pr;
-        if (!intModal?.open || intModalKind !== "peers" || intModalDraft !== d) return;
+        __S.peersPayload = pr;
+        if (!intModal?.open || __S.intModalKind !== "peers" || __S.intModalDraft !== d) return;
         d.data = pr;
         d._dataSig = peerDataSig(pr);
         d.pairing = false;
@@ -3210,9 +3158,9 @@
         toast(res.pending
           ? tx("peer.sentReqToast", "已向「{name}」发送狗友申请", { name: res.peer?.name || tx("peer.short", "狗友") })
           : tx("peer.pairedToast", "已与「{name}」完成双向直连配对", { name: res.peer?.name || tx("peer.short", "狗友") }));
-        if (view === "auto" && autoTab === "integrations") loadAuto();
+        if (__S.view === "auto" && __S.autoTab === "integrations") loadAuto();
       } catch (err) {
-        if (!intModal?.open || intModalKind !== "peers" || intModalDraft !== d) return;
+        if (!intModal?.open || __S.intModalKind !== "peers" || __S.intModalDraft !== d) return;
         d.pairing = false;
         d.pairErr = peerErrorText(err) || err.message;
         patchPeerScanPanel();
@@ -3241,8 +3189,8 @@
   }
 
   function bindPeerListEvents(slot) {
-    const d = intModalDraft;
-    if (!d || intModalKind !== "peers" || !slot) return;
+    const d = __S.intModalDraft;
+    if (!d || __S.intModalKind !== "peers" || !slot) return;
 
     slot.querySelectorAll("[data-peer-jump-tab]").forEach((btn) => {
       btn.addEventListener("click", () => switchPeerTab(btn.dataset.peerJumpTab));
@@ -3360,17 +3308,17 @@
           body: { block: !!block },
         });
         const pr = await fetchSuperPeers({ force: true });
-        peersPayload = pr;
-        if (intModalDraft !== d) return;
+        __S.peersPayload = pr;
+        if (__S.intModalDraft !== d) return;
         d.data = pr;
         d._dataSig = peerDataSig(pr);
         delete d.approveModes[pid];
         d.busyPeerId = "";
         patchPeerHeaderAndList();
         toast(block ? tx("peer.rejectedBlockToast", "已拒绝申请并拉黑该狗友") : tx("peer.rejectedToast", "已拒绝该狗友申请"));
-        if (view === "auto" && autoTab === "integrations") loadAuto();
+        if (__S.view === "auto" && __S.autoTab === "integrations") loadAuto();
       } catch (err) {
-        if (intModalDraft === d) { d.busyPeerId = ""; patchPeerHeaderAndList(); }
+        if (__S.intModalDraft === d) { d.busyPeerId = ""; patchPeerHeaderAndList(); }
         toast(err.message, "attn");
       }
     };
@@ -3385,16 +3333,16 @@
         try {
           await api(`/api/super/peers/${encodeURIComponent(pid)}`, { method: "DELETE" });
           const pr = await fetchSuperPeers({ force: true });
-          peersPayload = pr;
-          if (intModalDraft !== d) return;
+          __S.peersPayload = pr;
+          if (__S.intModalDraft !== d) return;
           d.data = pr;
           d._dataSig = peerDataSig(pr);
           d.busyPeerId = "";
           patchPeerHeaderAndList();
           toast(tx("peer.withdrawnToast", "已撤回狗友申请"));
-          if (view === "auto" && autoTab === "integrations") loadAuto();
+          if (__S.view === "auto" && __S.autoTab === "integrations") loadAuto();
         } catch (err) {
-          if (intModalDraft === d) { d.busyPeerId = ""; patchPeerHeaderAndList(); }
+          if (__S.intModalDraft === d) { d.busyPeerId = ""; patchPeerHeaderAndList(); }
           toast(err.message, "attn");
         }
       });
@@ -3419,17 +3367,17 @@
       try {
         await api(`/api/super/peers/${encodeURIComponent(pid)}${block ? "?block=1" : ""}`, { method: "DELETE" });
         const pr = await fetchSuperPeers({ force: true });
-        peersPayload = pr;
-        if (intModalDraft !== d) return;
+        __S.peersPayload = pr;
+        if (__S.intModalDraft !== d) return;
         d.data = pr;
         d._dataSig = peerDataSig(pr);
         d.confirmRevokeId = "";
         d.busyPeerId = "";
         patchPeerHeaderAndList();
         toast(block ? tx("peer.removedBlockToast", "已移除并拉黑该狗友") : tx("peer.removedToast", "已移除该狗友"));
-        if (view === "auto" && autoTab === "integrations") loadAuto();
+        if (__S.view === "auto" && __S.autoTab === "integrations") loadAuto();
       } catch (err) {
-        if (intModalDraft === d) { d.busyPeerId = ""; patchPeerHeaderAndList(); }
+        if (__S.intModalDraft === d) { d.busyPeerId = ""; patchPeerHeaderAndList(); }
         toast(err.message, "attn");
       }
     };
@@ -3442,8 +3390,8 @@
         try {
           await api(`/api/super/peers/blocklist/${encodeURIComponent(hid)}`, { method: "DELETE" });
           const pr = await fetchSuperPeers({ force: true });
-          peersPayload = pr;
-          if (intModalDraft !== d) return;
+          __S.peersPayload = pr;
+          if (__S.intModalDraft !== d) return;
           d.data = pr;
           d._dataSig = peerDataSig(pr);
           patchPeerHeaderAndList();

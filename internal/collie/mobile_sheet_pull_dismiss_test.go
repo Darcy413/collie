@@ -13,12 +13,15 @@ const fs = require("fs");
 const vm = require("vm");
 const assert = require("assert/strict");
 
-const cssSrc = require("./scripts/web-bundle.cjs").readWebAppCSS();
-const appSrc = require("./scripts/web-bundle.cjs").readWebAppJS();
+const bundle = require("./scripts/web-bundle.cjs");
+const cssSrc = bundle.readWebAppCSS();
+const appSrc = bundle.readWebAppJS();
+const panelsSrc = bundle.readWebAppPanelsJS();
+const allAppSrc = bundle.readWebAllAppJS();
 const quotaCssSrc = fs.readFileSync("web/quota.css", "utf8");
 const quotaJsSrc = fs.readFileSync("web/quota.js", "utf8");
 const demoCssSrc = fs.readFileSync("docs/demo/app.css", "utf8");
-const demoAppSrc = fs.readFileSync("docs/demo/app.js", "utf8");
+const demoAppSrc = bundle.readDemoAllAppJS();
 const demoQuotaCssSrc = fs.readFileSync("docs/demo/quota.css", "utf8");
 const demoQuotaJsSrc = fs.readFileSync("docs/demo/quota.js", "utf8");
 
@@ -35,7 +38,7 @@ for (const [name, src] of [["web/quota.css", quotaCssSrc], ["docs/demo/quota.css
   assert.ok(src.includes("#quota-popover.is-sheet.is-sheet-spring"), name + " must define spring-back rule");
   assert.ok(src.includes("#quota-popover.is-sheet.is-drag-dismissed"), name + " must slide offscreen when drag-dismissed");
 }
-for (const [name, src] of [["web/app.js", appSrc], ["docs/demo/app.js", demoAppSrc]]) {
+for (const [name, src] of [["web/app*.js", allAppSrc], ["docs/demo/app*.js", demoAppSrc]]) {
   for (const needle of [
     "scrollAreas: [$(\"#fv-body\")]",
     "scrollAreas: [$(\"#np-body\")]",
@@ -398,9 +401,11 @@ ctx.globalThis = ctx;
 const marker = "  boot();\n})();";
 const instrumented = appSrc.replace(
   marker,
-  "  globalThis.__pullTest = { route, setSup: (s) => { sup = normSup(s); }, setState: (s) => { state = s; }, getNotesOpen: () => notesOpen, setSidePaneOverlay: (v) => { sidePaneOverlay = v; }, syncNotebookVisibility, showFilePane, openFile, closeFilePane, openThreadDrawer, closeThreadDrawer, openWorkerDrawer, closeWorkerDrawer, getActiveThreadRoot: () => activeThreadRoot, getActiveWorkerKey: () => activeWorkerKey, getReturnStack: () => drawerReturnStack.map((x) => ({ ...x })), getFileNavStack: () => fileNavStack.map((x) => ({ ...x })), getFvCur: () => fvCur, setWdMode: (m) => { wdMode = m; wdPeekMode = m === 'screen' ? 'screen' : 'chat'; if (wdViewerEl) wdViewerEl.dataset.mode = m; }, setWdTodos: (items) => { wdTodosState = { items }; setWdTodoOpen(true); }, setMemBusy: (v) => { memImportBusy = !!v; }, pickPop, pickBack, dirPop, dirBack, setPickOpen: (s) => { pickOpen = s; }, setDirCtx: (c) => { dirCtx = c; }, pushNotesReturn: () => { pushDrawerReturn({ kind: 'notes', tab: 'notes', scrollTop: 96 }); syncDrawerBackButtons(); }, pushThreadReturn: () => { pushDrawerReturn({ kind: 'thread', entryId: 'e1', anchorId: 'e2', scrollTop: 80 }); syncDrawerBackButtons(); }, pushWorkerReturn: () => { pushDrawerReturn({ kind: 'worker', key: 'pull-worker', worker: 'pull-worker', paneId: 'p1', scrollTop: 64 }); syncDrawerBackButtons(); }, pushFileNav: (p = '/tmp/pull/a.md') => { fileNavStack.push({ path: p, reqPath: p, name: p.split('/').pop(), scrollTop: 40, scrollLeft: 0 }); pushDrawerHistoryDepth(totalDrawerReturnDepth()); syncDrawerBackButtons(); } };\n})();",
+  "  globalThis.__pullTest = { route, setSup: (s) => { sup = normSup(s); }, setState: (s) => { state = s; }, getNotesOpen: () => notesOpen, setSidePaneOverlay: (v) => { sidePaneOverlay = v; }, syncNotebookVisibility, showFilePane, openFile, closeFilePane, openThreadDrawer, closeThreadDrawer, openWorkerDrawer, closeWorkerDrawer, getActiveThreadRoot: () => activeThreadRoot, getActiveWorkerKey: () => activeWorkerKey, getReturnStack: () => drawerReturnStack.map((x) => ({ ...x })), getFileNavStack: () => fileNavStack.map((x) => ({ ...x })), getFvCur: () => fvCur, setWdMode: (m) => { wdMode = m; wdPeekMode = m === 'screen' ? 'screen' : 'chat'; if (wdViewerEl) wdViewerEl.dataset.mode = m; }, setWdTodos: (items) => { wdTodosState = { items }; setWdTodoOpen(true); }, mountAppPanelsIfRegistered, pickPop, pickBack, dirPop, dirBack, setPickOpen: (s) => { pickOpen = s; }, setDirCtx: (c) => { dirCtx = c; }, pushNotesReturn: () => { pushDrawerReturn({ kind: 'notes', tab: 'notes', scrollTop: 96 }); syncDrawerBackButtons(); }, pushThreadReturn: () => { pushDrawerReturn({ kind: 'thread', entryId: 'e1', anchorId: 'e2', scrollTop: 80 }); syncDrawerBackButtons(); }, pushWorkerReturn: () => { pushDrawerReturn({ kind: 'worker', key: 'pull-worker', worker: 'pull-worker', paneId: 'p1', scrollTop: 64 }); syncDrawerBackButtons(); }, pushFileNav: (p = '/tmp/pull/a.md') => { fileNavStack.push({ path: p, reqPath: p, name: p.split('/').pop(), scrollTop: 40, scrollLeft: 0 }); pushDrawerHistoryDepth(totalDrawerReturnDepth()); syncDrawerBackButtons(); } };\n})();",
 );
 vm.runInNewContext(instrumented, ctx, { filename: "web/app.js" });
+vm.runInNewContext(panelsSrc.replace("  return __panelsExport;\n};", "  globalThis.__pullTest.setMemBusy = (v) => { memImportBusy = !!v; };\n  return __panelsExport;\n};"), ctx, { filename: "web/app-panels.js" });
+ctx.__pullTest.mountAppPanelsIfRegistered();
 const T = ctx.__pullTest;
 
 T.setState({

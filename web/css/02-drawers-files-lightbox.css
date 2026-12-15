@@ -2352,7 +2352,8 @@ body.reading-file .main { grid-column: 1 !important; grid-row: 1 !important; dis
   .thumb img.is-img-loading, .md-img-btn img.is-img-loading { transform: none; }
 }
 /* Still on its way: a theme-adaptive quiet card, never a bright white flash or browser broken-image box. */
-.thumb:has(img:not([src])):not(.broken) { inline-size: 144px; block-size: 108px; background: var(--img-skel); }
+.thumb:not(.gal-tile):has(img:not([src])):not(.broken),
+.thumb:not(.gal-tile):has(img.is-img-loading:not([width])):not(.broken) { inline-size: 144px; block-size: 108px; background: var(--img-skel); }
 .thumb:has(img.is-img-loading):not(.broken) { background: var(--img-bg); }
 .thumb img:not([src]) { display: none; }
 .thumb.broken { background: var(--img-skel); }
