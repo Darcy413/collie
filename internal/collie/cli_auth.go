@@ -65,6 +65,34 @@ func cliAuthSpecFor(kind string) cliAuthSpec {
 			Bin:         "omp",
 			LoginCmd:    "omp",
 		}
+	case "gemini":
+		return cliAuthSpec{
+			WebKind:     "gemini",
+			DisplayName: "Gemini CLI",
+			Bin:         "gemini",
+			LoginCmd:    "gemini",
+		}
+	case "opencode":
+		return cliAuthSpec{
+			WebKind:     "opencode",
+			DisplayName: "OpenCode",
+			Bin:         "opencode",
+			LoginCmd:    "opencode auth login",
+		}
+	case "doubao":
+		return cliAuthSpec{
+			WebKind:     "doubao",
+			DisplayName: "Doubao",
+			Bin:         "doubao",
+			LoginCmd:    "doubao",
+		}
+	case windowsCodexKind:
+		return cliAuthSpec{
+			WebKind:     windowsCodexKind,
+			DisplayName: "Windows Codex",
+			Bin:         "codex.exe",
+			LoginCmd:    "codex.exe login",
+		}
 	default:
 		canon := kinds[k]
 		if canon == "" {
@@ -143,50 +171,54 @@ var (
 	// approval prompts or normal assistant replies.
 	cliAuthBannerRe = regexp.MustCompile(`(?i)^(?:` +
 		`welcome\s+to\s+the\s+antigravity\s+cli\.?\s+you\s+are\s+currently\s+not\s+signed\s+in|` +
-		`you\s+are\s+currently\s+not\s+signed\s+in|` +
-		`please\s+sign\s+in\s+to\s+(?:view|continue|use)|` +
+		`you\s+are\s+(?:currently\s+)?not\s+(?:signed|logged)\s+in|` +
+		`please\s+(?:sign|log)\s*in\s+to\s+(?:view|continue|use)|` +
 		`launch\s+the\s+cli\s+without\s+arguments\s+to\s+sign\s+in|` +
-		`authentication\s+required\.?\s+please\s+visit\s+the\s+url\s+to\s+log\s*in|` +
+		`(?:(?:cursor|codex|claude|gemini|opencode|pi|omp)\s+)?authentication\s+required\.?\s*[:：]?\s*(?:please\s+)?(?:visit\s+the\s+url\s+to\s+log\s*in|run\s+['"]?(?:claude\s+auth\s+login|codex\s+login|(?:cursor-)?agent\s+login|pi\s+auth\s+login|opencode\s+auth\s+login|gemini\s+auth\s+login)['"]?)|` +
+		`omp\s+authentication\s+or\s+model\s+error\b.*(?:no\s+api\s+key|login\s+state)|` +
 		`login\s+(?:reached\s+its\s+time\s+limit|timed?\s*out|expired)\b|` +
 		`(?:your\s+)?(?:login|session|oauth\s+token)\s+(?:has\s+)?(?:expired|timed?\s*out|reached\s+its\s+time\s+limit)\b|` +
-		`not\s+(?:logged|signed)\s+in\s*[·.:]\s*(?:please\s+)?(?:run|type|use)\s+(?:/login\b|['"]?(?:claude\s+auth\s+login|codex\s+login|(?:cursor-)?agent\s+login|pi\s+auth\s+login)\b)|` +
+		`(?:not\s+(?:logged|signed)\s+in|invalid\s+api\s+key)\s*[·.:]\s*(?:please\s+)?(?:run|type|use)\s+(?:/login\b|['"]?(?:claude\s+auth\s+login|codex\s+login|(?:cursor-)?agent\s+login|pi\s+auth\s+login|opencode\s+auth\s+login)['"]?)|` +
 		`(?:please\s+)?(?:run|type|use)\s+/login\b|` +
-		`run\s+['"]?(?:claude\s+auth\s+login|codex\s+login|(?:cursor-)?agent\s+login|pi\s+auth\s+login)['"]?|` +
+		`run\s+['"]?(?:claude\s+auth\s+login|codex\s+login|(?:cursor-)?agent\s+login|pi\s+auth\s+login|opencode\s+auth\s+login)['"]?|` +
+		`no\s+providers?\s+(?:is\s+)?configured\b.*(?:opencode\s+auth\s+login|/login)|` +
 		`no\s+api\s+key(?:\s+(?:found|configured|for|set))\b|` +
-		`登录(?:超时|已?过期|已?失效|态已?(?:失效|过期)|状态已?(?:失效|过期))|请重新登录` +
+		`登录(?:超时|已?过期|已?失效|态已?(?:失效|过期)|状态已?(?:失效|过期)|二维码已?过期)|请(?:重新|先|扫码)登录|未登录[，,。.：:\s]+请(?:运行|执行|先|重新|扫码)?登录` +
 		`)`)
 
 	cliAuthDiagnosticPrefixRe = regexp.MustCompile(`(?i)^(?:(?:api\s+)?error\s*[:：]\s*|(?:rpc|grpc)\s+error\s+-?\d+\s*[:：]\s*)+`)
 
-	// Paired cues for TUI login-method selectors (Antigravity, Claude Code, Codex, Cursor, Gemini, Pi, Oh My Pi).
-	cliAuthSelectHeaderRe = regexp.MustCompile(`(?i)^(?:select\s+(?:login|auth)\s+method|choose\s+(?:a\s+)?(?:login|auth)\s+method|choose\s+how\s+to\s+sign\s+in|how\s+would\s+you\s+like\s+to\s+sign\s+in|sign\s+in\s+to\s+(?:antigravity|claude|codex|cursor|gemini|pi|oh\s+my\s+pi|omp))\b`)
-	cliAuthChoicePrefixRe = regexp.MustCompile(`^(?:[❯›>]\s*)?\d+[.)]\s+`)
-	cliAuthSelectOptionRe = regexp.MustCompile(`(?i)^(?:google\s+oauth|use\s+a\s+google\s+cloud\s+project|use\s+gemini\s+api\s+key|claude\s+account(?:\s+with\s+subscription)?|anthropic\s+console\s+account|sign\s+in\s+with\s+chatgpt|sign\s+in\s+with\s+api\s+key|use\s+(?:an?\s+)?api\s+key|device\s+code|login\s+with\s+google)\b`)
+	// Paired cues for TUI login-method selectors (Antigravity, Claude Code, Codex, Cursor, Gemini, OpenCode, Pi, Oh My Pi).
+	cliAuthSelectHeaderRe = regexp.MustCompile(`(?i)^(?:select\s+(?:a\s+)?(?:login|auth(?:entication)?)\s+method|choose\s+(?:a\s+)?(?:login|auth(?:entication)?)\s+method|choose\s+how\s+(?:you(?:'d|\s+would)?\s+(?:want|like)\s+to|to)\s+(?:sign\s+in|log\s*in|authenticate|use\s+(?:codex|claude|gemini|cursor|antigravity|opencode|pi|oh\s+my\s+pi|omp))|how\s+would\s+you\s+like\s+to\s+(?:sign\s+in|log\s*in|authenticate)|(?:sign|log)\s*in\s+to\s+(?:antigravity|claude|codex|cursor|gemini|opencode|pi|oh\s+my\s+pi|omp)|connect\s+a\s+provider|select\s+(?:a\s+)?provider\s+to\s+(?:log\s*in|sign\s+in|authenticate|connect))\b`)
+	cliAuthChoicePrefixRe = regexp.MustCompile(`^(?:[❯›▸>●◉○◯]\s*\d+[.)]\s+|[❯›▸>●◉○◯]\s+|\d+[.)]\s+)`)
+	cliAuthCursorPrefixRe = regexp.MustCompile(`^[❯›▸>●◉○◯]\s+`)
+	cliAuthSelectOptionRe = regexp.MustCompile(`(?i)^(?:google\s+oauth|use\s+a\s+google\s+cloud\s+project|use\s+gemini\s+api\s+key|claude\s+account(?:\s+with\s+subscription)?|claude\s+pro(?:/max)?|anthropic\s+console\s+account|sign\s+in\s+with\s+(?:chatgpt|api\s+key|device\s+code|google|oauth|browser|claude|anthropic|openai|github|cursor)|log\s*in\s+with\s+(?:google|chatgpt|oauth|browser|api\s+key|device\s+code)|use\s+(?:an?\s+)?(?:gemini\s+)?api\s+key|(?:manually\s+)?enter\s+(?:an?\s+|your\s+)?api\s+key|create\s+an?\s+api\s+key|provide\s+your\s+own\s+api\s+key|device\s+code|(?:use\s+)?vertex\s+ai)\b`)
 
-	// Paired cues for Codex / Claude welcome sign-in screens without a "Select login method" title.
-	cliAuthWelcomeSignInRe = regexp.MustCompile(`(?i)^sign\s+in\s+with\s+chatgpt\b`)
-	cliAuthAPIKeyOptionRe  = regexp.MustCompile(`(?i)^(?:sign\s+in\s+with\s+api\s+key|use\s+api\s+key|provide\s+your\s+own\s+api\s+key)\b`)
+	// Paired cues for Codex / Claude / Gemini welcome sign-in screens without a "Select login method" title.
+	cliAuthWelcomeSignInRe = regexp.MustCompile(`(?i)^(?:sign\s+in\s+with\s+(?:chatgpt|google|oauth|browser)|log\s*in\s+with\s+google|claude\s+account(?:\s+with\s+subscription)?)\b`)
+	cliAuthAPIKeyOptionRe  = regexp.MustCompile(`(?i)^(?:sign\s+in\s+with\s+(?:an?\s+)?api\s+key|sign\s+in\s+with\s+device\s+code|use\s+(?:an?\s+)?(?:gemini\s+)?api\s+key|(?:manually\s+)?enter\s+(?:an?\s+|your\s+)?api\s+key|create\s+an?\s+api\s+key|provide\s+your\s+own\s+api\s+key|device\s+code|anthropic\s+console\s+account)\b`)
 
-	// Paired cues for an interactive OAuth browser-wait screen ("Signing in...
+	// Paired cues for an interactive OAuth / device-code browser-wait screen ("Signing in...
 	// Your browser should open automatically. If not: https://.../oauth2/auth?...").
-	cliAuthWaitingHeaderRe = regexp.MustCompile(`(?i)^(?:signing\s+in\b|opening\s+(?:your\s+)?browser\s+to\s+(?:sign|log)\s*in|waiting\s+for\s+(?:browser\s+)?(?:authentication|sign[- ]?in|login)|browser\s+didn'?t\s+open|your\s+browser\s+should\s+open\s+automatically)`)
-	cliAuthOAuthURLRe      = regexp.MustCompile(`(?i)(?:https?://[^\s]*(?:/o/oauth2/auth|/oauth/authorize|/oauth2/auth|/device|accounts\.google\.com/o/oauth|claude\.ai/oauth|auth\.openai\.com)|your\s+browser\s+should\s+open\s+automatically)`)
+	cliAuthWaitingHeaderRe = regexp.MustCompile(`(?i)^(?:signing\s+in\b|opening\s+(?:your\s+)?browser\s+to\s+(?:sign|log)\s*in|opening\s+(?:the\s+)?(?:authentication|auth|sign[- ]?in|login)\s+page|waiting\s+for\s+(?:browser\s+)?(?:authentication|authorization|sign[- ]?in|login)|browser\s+didn'?t\s+open|your\s+browser\s+should\s+open\s+automatically|follow\s+these\s+steps\s+to\s+(?:sign|log)\s*in|open\s+this\s+link\s+in\s+your\s+browser|finish\s+signing\s+in\s+via\s+your\s+browser)`)
+	cliAuthURLPrefixRe     = regexp.MustCompile(`(?i)^(?:https?://|(?:url|link|go\s+to|visit|open)\s*[:：]\s*https?://)`)
+	cliAuthOAuthURLRe      = regexp.MustCompile(`(?i)(?:https?://[^\s]*(?:/o/oauth2/auth|/oauth/authorize|/oauth2/auth|/device|accounts\.google\.com/o/oauth|claude\.ai/oauth|auth\.openai\.com|cursor\.com/login|authenticator\.cursor\.sh)|your\s+browser\s+should\s+open\s+automatically)`)
 
 	// Standalone "Not logged in" / "Not signed in" paired with a CLI login hint.
 	cliAuthNotLoggedRe = regexp.MustCompile(`(?i)^not\s+(?:logged|signed)\s+in[.:·]?$`)
-	cliAuthLoginCueRe  = regexp.MustCompile(`(?i)^(?:(?:please\s+)?(?:(?:run|type|use)\s+['"]?)?(?:/login\b|claude\s+auth\s+login\b|codex\s+login\b|(?:cursor-)?agent\s+login\b|pi\s+auth\s+login\b)|(?:please\s+)?(?:sign\s+in|log\s*in)\s+to\s+continue\b)`)
+	cliAuthLoginCueRe  = regexp.MustCompile(`(?i)^(?:(?:please\s+)?(?:(?:run|type|use)\s+['"]?)?(?:/login\b|claude\s+auth\s+login\b|codex\s+login\b|(?:cursor-)?agent\s+login\b|pi\s+auth\s+login\b|opencode\s+auth\s+login\b|doubao\s+login\b)|(?:please\s+)?(?:sign\s+in|log\s*in)\s+to\s+continue\b)`)
 
 	// Timeout/expiry qualifier for mapping banner hits to login_timeout vs login_banner.
-	cliAuthTimeoutRuleRe = regexp.MustCompile(`(?i)(?:time\s+limit|timed?\s*out|expired|登录(?:超时|已?过期|已?失效|态已?(?:失效|过期)|状态已?(?:失效|过期)))`)
+	cliAuthTimeoutRuleRe = regexp.MustCompile(`(?i)(?:time\s+limit|timed?\s*out|expired|登录(?:超时|已?过期|已?失效|态已?(?:失效|过期)|状态已?(?:失效|过期)|二维码已?过期))`)
 
 	// Used to classify whether an auth RouterErrorView specifically represents
 	// "underlying CLI not signed in yet" versus an expired token / 401.
-	cliAuthNotSignedInRe = regexp.MustCompile(`(?i)(?:not\s+signed\s+in|not\s+logged\s+in|select\s+login\s+method|signing\s+in\.\.\.|your\s+browser\s+should\s+open\s+automatically|launch\s+the\s+cli\s+without\s+arguments\s+to\s+sign\s+in|authentication\s+required\.?\s+please\s+visit|please\s+sign\s+in|(?:please\s+)?(?:run|type|use)\s+/login\b|pi\s+auth\s+login\b|no\s+api\s+key(?:\s+(?:found|configured|for|set))\b|login\s+(?:reached\s+its\s+time\s+limit|timed?\s*out|expired)\b|尚未登录|未登录|登录(?:超时|已?过期|已?失效)|请重新登录)`)
+	cliAuthNotSignedInRe = regexp.MustCompile(`(?i)(?:not\s+signed\s+in|not\s+logged\s+in|select\s+(?:a\s+)?(?:login|auth(?:entication)?)\s+method|choose\s+how\s+you\s+want\s+to\s+use|how\s+would\s+you\s+like\s+to\s+(?:sign\s+in|log\s*in|authenticate)|sign\s+in\s+with\s+chatgpt|connect\s+a\s+provider|signing\s+in\.\.\.|your\s+browser\s+should\s+open\s+automatically|launch\s+the\s+cli\s+without\s+arguments\s+to\s+sign\s+in|authentication\s+required\.?\s*(?:[:：]\s*)?(?:please\s+)?(?:visit|run)|please\s+(?:sign|log)\s*in|(?:please\s+)?(?:run|type|use)\s+/login\b|(?:pi|opencode)\s+auth\s+login\b|(?:cursor-)?agent\s+login\b|no\s+api\s+key(?:\s+(?:found|configured|for|set))\b|login\s+(?:reached\s+its\s+time\s+limit|timed?\s*out|expired)\b|尚未登录|未登录|登录(?:超时|已?过期|已?失效|二维码已?过期)|请(?:重新|先|扫码)登录)`)
 )
 
 var (
 	cliAuthCodeLineRe   = regexp.MustCompile(`^(?://|/\*|\*\s|\+|-\s|\d+\s*[:│|-]\s|["'\x60])`)
-	cliAuthMenuChoiceRe = regexp.MustCompile(`^[❯›>]\s*\d+[.)]\s`)
+	cliAuthMenuChoiceRe = regexp.MustCompile(`^[❯›▸>●◉○◯]\s*\d+[.)]\s`)
 	// Matches detector/test source code lines, regex literals with metacharacters,
 	// grep/ripgrep file:line: output, and multi-alternation search patterns.
 	cliAuthRegexSourceRe          = regexp.MustCompile(`(?:regexp\.MustCompile\(|\\s[+*?]|\\S[+*?]|\\b|\\d[+*?]|\\w[+*?]|\(\?[imsU-]*:|\(\?i\)|[^\s|]+\|[^\s|]+\|[^\s|]+)`)
@@ -200,7 +232,7 @@ var (
 	cliAuthLegacyReplyFootStartRe = regexp.MustCompile(`(?i)^reply\s+with\b`)
 	cliAuthLegacyFootTailRe       = regexp.MustCompile(`(?i)^\(usually\s*[≤<=]\s*\d+\s*chars?\s+for\s+plain\s+updates\)\.?$`)
 	topLevelCollieBatchHdrRe      = regexp.MustCompile(`^\[collie\]\s+\d+\s+new\s+events?\b`)
-	cliAuthUnindentedLeadRe       = regexp.MustCompile(`(?i)^(?:signing\s+in\.{0,3}|opening\s+(?:your\s+)?browser\s+to\s+(?:sign|log)\s*in|waiting\s+for\s+(?:browser\s+)?(?:authentication|sign[- ]?in|login)|choose\s+(?:a\s+)?(?:login|auth)\s+method|choose\s+how\s+to\s+sign\s+in|how\s+would\s+you\s+like\s+to\s+sign\s+in|sign\s+in\s+to\s+(?:antigravity|claude|codex|cursor|gemini|pi|oh\s+my\s+pi|omp)|sign\s+in\s+with\s+chatgpt)\b`)
+	cliAuthUnindentedLeadRe       = regexp.MustCompile(`(?i)^(?:signing\s+in\.{0,3}|opening\s+(?:your\s+)?browser\s+to\s+(?:sign|log)\s*in|opening\s+(?:the\s+)?(?:authentication|auth|sign[- ]?in|login)\s+page|waiting\s+for\s+(?:browser\s+)?(?:authentication|authorization|sign[- ]?in|login)|follow\s+these\s+steps\s+to\s+(?:sign|log)\s*in|open\s+this\s+link\s+in\s+your\s+browser|choose\s+(?:a\s+)?(?:login|auth(?:entication)?)\s+method|choose\s+how\s+(?:you(?:'d|\s+would)?\s+(?:want|like)\s+to|to)\s+(?:sign\s+in|log\s*in|authenticate|use\s+(?:codex|claude|gemini|cursor|antigravity|opencode|pi|oh\s+my\s+pi|omp))|how\s+would\s+you\s+like\s+to\s+(?:sign\s+in|log\s*in|authenticate)|(?:sign|log)\s*in\s+to\s+(?:antigravity|claude|codex|cursor|gemini|opencode|pi|oh\s+my\s+pi|omp)|connect\s+a\s+provider|sign\s+in\s+with\s+chatgpt)\b`)
 	cliAuthUnindentedErrCodeRe    = regexp.MustCompile(`(?i)^(?:400|401|403|429|500|502|503|504|529)\s+(?:resource_exhausted|rate[\s_-]*limit(?:ed|_error|exceeded)?|too\s+many\s+requests|overloaded(?:_error)?|unauthori[sz]ed|unauthenticated|forbidden|permission_denied|failed_precondition|bad[\s_-]+gateway|service[\s_-]+unavailable|gateway[\s_-]+timeout|internal[\s_-]+server[\s_-]+error|unavailable)\b`)
 	cliAuthNotLoggedLeadRe        = regexp.MustCompile(`(?i)^(?:not\s+logged\s+in|not\s+signed\s+in|please\s+sign\s+in|authentication\s+required)\b`)
 	cliAuthStatusFooterRe         = regexp.MustCompile(`(?i)^\s*(?:\?\s*for shortcuts\b|.*%\s+left\b|.*shift\+tab\s+to\s+cycle\b|.*ask\s+codex\s+to\s+do\s+anything\b)`)
@@ -372,12 +404,55 @@ func isUnindentedEnvelopeBoundaryLine(trimmed string) bool {
 		isUnindentedCLIErrorOrAuthStart(trimmed)
 }
 
+// isCLIAuthMenuChoiceLine reports whether a trimmed TUI line is a numbered menu
+// item (`❯ 1. ...`, `● 1. ...`) or an unnumbered cursor-highlighted auth option
+// (`› Sign in with ChatGPT`, `▸ Use an API key`, `● Login with Google`), so
+// interactive sign-in selectors are never mistaken for echoed user input or
+// assistant reply bullets.
+func isCLIAuthMenuChoiceLine(trimmed string) bool {
+	if trimmed == "" {
+		return false
+	}
+	if cliAuthMenuChoiceRe.MatchString(trimmed) {
+		return true
+	}
+	if !cliAuthCursorPrefixRe.MatchString(trimmed) {
+		return false
+	}
+	body := cliAuthCursorPrefixRe.ReplaceAllString(trimmed, "")
+	return cliAuthSelectOptionRe.MatchString(body) ||
+		cliAuthWelcomeSignInRe.MatchString(body) ||
+		cliAuthAPIKeyOptionRe.MatchString(body)
+}
+
+// unwrapTUIBoxLine strips a single-column closed TUI border (`│ ... │` or
+// `┃ ... ┃`) without matching multi-column tables (`│ col1 │ col2 │`) or
+// left-only tool-tree prefixes (`│ stdout`).
+func unwrapTUIBoxLine(trimmed string) (string, bool) {
+	if len(trimmed) < 2 {
+		return "", false
+	}
+	first, firstSize := utf8.DecodeRuneInString(trimmed)
+	if first != '│' && first != '┃' {
+		return "", false
+	}
+	last, lastSize := utf8.DecodeLastRuneInString(trimmed)
+	if last != first || firstSize+lastSize > len(trimmed) {
+		return "", false
+	}
+	mid := trimmed[firstSize : len(trimmed)-lastSize]
+	if strings.ContainsRune(mid, '│') || strings.ContainsRune(mid, '┃') {
+		return "", false
+	}
+	return strings.TrimSpace(mid), true
+}
+
 func isUserPromptInputLine(s string) bool {
 	t := strings.TrimSpace(s)
 	if t == "" {
 		return false
 	}
-	if cliAuthMenuChoiceRe.MatchString(t) {
+	if isCLIAuthMenuChoiceLine(t) {
 		return false
 	}
 	return strings.HasPrefix(t, "❯ ") || strings.HasPrefix(t, "› ") || strings.HasPrefix(t, "> ") || t == "❯" || t == "›" || t == ">"
@@ -1183,8 +1258,10 @@ func analyzeCollieInputBoundary(rawLines []string, opts cliAuthDetectOptions) co
 		}
 
 		// Start tool blocks outside input envelopes, where tool-like lines are
-		// quoted prompt text.
-		if ts.tryStart(raw, trimmed) {
+		// quoted prompt text. Single-column closed TUI frames (`│ ... │`) are
+		// panels rather than left-only tool-tree stdout and must not open a
+		// synthetic tool block on their own.
+		if _, inBox := unwrapTUIBoxLine(trimmed); !inBox && ts.tryStart(raw, trimmed) {
 			toolLines[i] = true
 			hadBlank = false
 			continue
@@ -1253,19 +1330,21 @@ func classifyCLIAuthRule(reasonOrRule string) string {
 	if s == "" {
 		return cliAuthRuleGeneric
 	}
+	cue, _, _ := stripLeadingSpinnerRune(s)
+	cue = cliAuthChoicePrefixRe.ReplaceAllString(cue, "")
 	low := strings.ToLower(s)
 	switch {
-	case cliAuthWaitingHeaderRe.MatchString(s) || cliAuthOAuthURLRe.MatchString(s) || strings.Contains(low, "visit the url to log in"):
+	case cliAuthWaitingHeaderRe.MatchString(cue) || cliAuthOAuthURLRe.MatchString(cue) || strings.Contains(low, "visit the url to log in"):
 		return cliAuthRuleOAuthWait
 	case cliAuthTimeoutRuleRe.MatchString(s):
 		return cliAuthRuleLoginTimeout
-	case cliAuthSelectHeaderRe.MatchString(s):
+	case cliAuthSelectHeaderRe.MatchString(cue):
 		return cliAuthRuleLoginSelector
-	case cliAuthWelcomeSignInRe.MatchString(s):
+	case cliAuthWelcomeSignInRe.MatchString(cue):
 		return cliAuthRuleSignInChooser
-	case cliAuthBannerRe.MatchString(s):
+	case matchCLIAuthBannerLine(s) != "":
 		return cliAuthRuleLoginBanner
-	case cliAuthNotLoggedRe.MatchString(s):
+	case cliAuthNotLoggedRe.MatchString(cue):
 		return cliAuthRuleNotLoggedIn
 	default:
 		return cliAuthRuleGeneric
@@ -1327,6 +1406,14 @@ func detectCLIAuthWallWithBoundary(lines []string, boundary collieInputBoundary,
 			}
 			continue
 		}
+		if !inAssistantReply {
+			if inner, ok := unwrapTUIBoxLine(t); ok {
+				if inner == "" {
+					continue
+				}
+				t = inner
+			}
+		}
 		if isCollieRelayOrMetaLine(t) || isToolOutputLine(t) || looksLikeToolJSONLine(t) || isCodeOrDiffLine(t) || isDetectorSourceOrGrepLine(t) {
 			continue
 		}
@@ -1334,7 +1421,7 @@ func detectCLIAuthWallWithBoundary(lines []string, boundary collieInputBoundary,
 			inAssistantReply = false
 			continue
 		}
-		if hasRouterAssistantBullet(t) || strings.HasPrefix(t, "⎿") {
+		if (!isCLIAuthMenuChoiceLine(t) && hasRouterAssistantBullet(t)) || strings.HasPrefix(t, "⎿") {
 			if matchCLIAuthBannerLine(t) != "" {
 				inAssistantReply = false
 				if i >= candidateStart {
@@ -1362,7 +1449,7 @@ func detectCLIAuthWallWithBoundary(lines []string, boundary collieInputBoundary,
 		if cliAuthWaitingHeaderRe.MatchString(cue) {
 			waiting = firstNonEmpty(waiting, line)
 			oauthCue = oauthCue || cliAuthOAuthURLRe.MatchString(cue)
-		} else if strings.HasPrefix(cue, "https://") || strings.HasPrefix(cue, "http://") {
+		} else if cliAuthURLPrefixRe.MatchString(cue) {
 			oauthCue = oauthCue || cliAuthOAuthURLRe.MatchString(cue)
 		}
 		if m := matchCLIAuthBannerLine(line); m != "" {

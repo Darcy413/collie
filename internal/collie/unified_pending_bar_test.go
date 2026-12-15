@@ -375,3 +375,411 @@ async function runSuite(label, appSrc) {
 	}
 	t.Logf("%s", string(out))
 }
+
+// TestPendingQueueRouterLoginToggleAndDetailPeekJS verifies P1 fixes across
+// both web/app.js and docs/demo/app.js:
+//  1. Multi-CLI LOGIN_AUTH_CARD_RE + isRouterLogin propagation from
+//     blockedAskPendingItems into #pending-bar and #pending-list (label
+//     switches from 终端审批 to 底层引擎待登录 / CLI sign-in needed, expanded
+//     body renders .ask-login-hint + login-retry + terminal entry button,
+//     and loading -> login transition bypasses stale head/list caches).
+//  2. Clicking [data-toggle-pending] calls stopPropagation() so document
+//     outside-click listeners never collapse it on the same tick, and both
+//     .pending-main and .pending-more buttons keep accurate aria-expanded &
+//     aria-controls="pending-list".
+//  3. In non-devMode, opening a blocked router pane from the pending bar (or
+//     navigating directly to #/p/<routerPane>) enters detailPeekMode="screen"
+//     so #mode-seg (chat/screen tabs, log hidden) and /stream?mode=screen are
+//     immediately usable without locking the user in chat mode.
+func TestPendingQueueRouterLoginToggleAndDetailPeekJS(t *testing.T) {
+	t.Parallel()
+	requireNode(t)
+	script := `
+const fs = require("fs");
+const vm = require("vm");
+const assert = require("assert/strict");
+
+const i18nSrc = fs.readFileSync("web/i18n.js", "utf8");
+const webAppSrc = require("./scripts/web-bundle.cjs").readWebAppJS();
+const demoAppSrc = fs.readFileSync("docs/demo/app.js", "utf8");
+
+async function runSuite(label, appSrc) {
+  function makeClassList() {
+    const set = new Set();
+    return {
+      add: (...cs) => cs.forEach((c) => c && set.add(c)),
+      remove: (...cs) => cs.forEach((c) => set.delete(c)),
+      toggle: (c, f) => { const on = f === undefined ? !set.has(c) : !!f; if (on) set.add(c); else set.delete(c); return on; },
+      contains: (c) => set.has(c),
+      toString: () => [...set].join(" "),
+    };
+  }
+  const docListeners = new Map();
+  const winListeners = new Map();
+  const openedES = [];
+
+  function makeEl(id = "", tagName = "DIV") {
+    const attrs = new Map();
+    const listeners = new Map();
+    const el = {
+      id, tagName, hidden: false, disabled: false, open: false,
+      value: "", textContent: "", _innerHTML: "", className: "", title: "",
+      style: { setProperty() {}, removeProperty() {}, getPropertyValue: () => "" }, dataset: {},
+      classList: makeClassList(), children: [], selectedOptions: [], options: [],
+      parentElement: null, parentNode: null,
+      scrollTop: 0, scrollLeft: 0, scrollHeight: 800, clientHeight: 500,
+      offsetWidth: 400, offsetHeight: 40, offsetParent: {}, isConnected: true,
+      get innerHTML() { return el._innerHTML; },
+      set innerHTML(v) { el._innerHTML = String(v ?? ""); },
+      setAttribute(k, v) { attrs.set(k, String(v)); if (k === "title") el.title = String(v); },
+      getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+      removeAttribute(k) { attrs.delete(k); },
+      hasAttribute(k) { return attrs.has(k); },
+      addEventListener(t, fn) { if (!listeners.has(t)) listeners.set(t, []); listeners.get(t).push(fn); },
+      removeEventListener() {},
+      append(...ns) { for (const n of ns) if (n && typeof n === "object") { n.parentNode = n.parentElement = el; el.children.push(n); } },
+      appendChild(n) { el.append(n); return n; },
+      prepend(...ns) { for (const n of ns) if (n && typeof n === "object") { n.parentNode = n.parentElement = el; el.children.unshift(n); } },
+      removeChild(n) { const i = el.children.indexOf(n); if (i >= 0) el.children.splice(i, 1); return n; },
+      remove() {},
+      replaceChildren(...ns) { el.children = []; el.append(...ns); },
+      dispatch(t, ev = {}) {
+        let def = false, stop = false;
+        const e = Object.assign({
+          type: t, target: el,
+          preventDefault() { def = true; },
+          stopPropagation() { stop = true; },
+          composedPath: () => [el],
+          get defaultPrevented() { return def; },
+          get stopped() { return stop; },
+        }, ev);
+        for (const fn of listeners.get(t) || []) fn(e);
+        if (!stop) {
+          for (const fn of docListeners.get(t) || []) fn(e);
+        }
+        return e;
+      },
+      focus() { sandbox.document.activeElement = el; },
+      blur() {},
+      closest() { return null; },
+      matches() { return false; },
+      contains(x) { return x === el; },
+      _qs: Object.create(null),
+      _qsa: Object.create(null),
+      querySelector(sel) {
+        if (!sel || sel === "dialog[open]") return null;
+        if (el._qs[sel]) return el._qs[sel];
+        if (sel.startsWith("#")) return getEl(sel);
+        const c = makeEl(id + ":" + sel);
+        el._qs[sel] = c;
+        return c;
+      },
+      querySelectorAll(sel) { return el._qsa[sel] || []; },
+      getBoundingClientRect: () => ({ top: 600, bottom: 640, left: 0, right: 400, width: 400, height: 40 }),
+      scrollTo(o) { if (o && typeof o.top === "number") el.scrollTop = o.top; },
+    };
+    for (const _k of ["parentNode", "parentElement"]) Object.defineProperty(el, _k, Object.prototype.hasOwnProperty.call(el, _k) ? { enumerable: false } : { value: null, writable: true, enumerable: false, configurable: true });
+    Object.defineProperty(el, Symbol.for("nodejs.util.inspect.custom"), { value: () => "<DomNode " + (el.tagName || "") + (el.id ? "#" + el.id : "") + ">", enumerable: false, configurable: true });
+    return el;
+  }
+
+  const els = new Map();
+  const getEl = (sel) => {
+    if (!els.has(sel)) {
+      const e = makeEl(sel.replace(/^#/, ""));
+      e.parentElement = makeEl("parent");
+      els.set(sel, e);
+    }
+    return els.get(sel);
+  };
+  for (const [formSel, inputSel] of [["#super-composer", "#super-input"], ["#composer", "#input"], ["#x-composer", "#x-input"], ["#td-composer", "#td-input"]]) {
+    const f = getEl(formSel);
+    const origQs = f.querySelector;
+    f.querySelector = (s) => {
+      if (s === "textarea") return getEl(inputSel);
+      if (s === ".send" || s === ".files" || s === ".attach" || s === 'input[type="file"]') return getEl(formSel + " " + s);
+      return origQs(s);
+    };
+  }
+
+  // Wire #mode-seg buttons (chat / screen / log) so applyMode updates them directly.
+  const modeChatBtn = makeEl("mode-chat", "BUTTON"); modeChatBtn.dataset.mode = "chat";
+  const modeScreenBtn = makeEl("mode-screen", "BUTTON"); modeScreenBtn.dataset.mode = "screen";
+  const modeLogBtn = makeEl("mode-log", "BUTTON"); modeLogBtn.dataset.mode = "log";
+  const modeSegButtons = [modeChatBtn, modeScreenBtn, modeLogBtn];
+
+  // Wire #pending-bar to expose both toggle buttons through querySelectorAll("[data-toggle-pending]").
+  const barEl = getEl("#pending-bar");
+  const toggleMainBtn = makeEl("pq-main-btn", "BUTTON");
+  const toggleMoreBtn = makeEl("pq-more-btn", "BUTTON");
+  barEl._qsa["[data-toggle-pending]"] = [toggleMainBtn, toggleMoreBtn];
+  barEl._qs["[data-toggle-pending]"] = toggleMainBtn;
+
+  class FakeEventSource {
+    constructor(url) {
+      this.url = String(url);
+      this.closed = false;
+      this._listeners = new Map();
+      openedES.push(this);
+    }
+    addEventListener(type, fn) {
+      if (!this._listeners.has(type)) this._listeners.set(type, []);
+      this._listeners.get(type).push(fn);
+    }
+    close() { this.closed = true; }
+  }
+
+  const storage = new Map();
+  const localStorage = {
+    getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+    setItem: (k, v) => storage.set(k, String(v)),
+    removeItem: (k) => storage.delete(k),
+  };
+
+  let curHash = "#/collie";
+  const locationObj = {
+    get hash() { return curHash; },
+    set hash(v) {
+      const next = String(v || "");
+      if (next === curHash) return;
+      curHash = next;
+      locationObj.href = "http://127.0.0.1:7788/" + next;
+      for (const fn of winListeners.get("hashchange") || []) fn({ type: "hashchange" });
+    },
+    origin: "http://127.0.0.1:7788",
+    href: "http://127.0.0.1:7788/#/collie",
+    pathname: "/", search: "", protocol: "http:", host: "127.0.0.1:7788",
+  };
+
+  const sandbox = {
+    console,
+    setTimeout: () => 1, clearTimeout() {}, setInterval: () => 1, clearInterval() {}, queueMicrotask,
+    requestAnimationFrame: (fn) => { fn(Date.now()); return 1; }, cancelAnimationFrame() {},
+    Promise, Map, Set, WeakMap, Array, Object, Number, String, Boolean, JSON, Math, Date, RegExp, Error, TypeError, Uint8Array, Intl, URLSearchParams, URL,
+    TextEncoder, TextDecoder, AbortController, encodeURIComponent, decodeURIComponent,
+    Event: typeof Event !== "undefined" ? Event : class { constructor(t) { this.type = t; } },
+    CustomEvent: typeof CustomEvent !== "undefined" ? CustomEvent : class { constructor(t, o) { this.type = t; this.detail = o?.detail; } },
+    getComputedStyle: () => ({ getPropertyValue: () => "" }),
+    ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
+    IntersectionObserver: class { observe() {} unobserve() {} disconnect() {} },
+    MutationObserver: class { observe() {} disconnect() {} },
+    HTMLDialogElement: { prototype: {} },
+    performance: { now: () => Date.now() },
+    CSS: { escape: (s) => String(s || ""), supports: () => true },
+    location: locationObj,
+    history: { state: { collieIdx: 0 }, replaceState() {}, pushState() {} },
+    navigator: {
+      language: "zh-CN",
+      userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15",
+      clipboard: { writeText: async () => {} },
+    },
+    localStorage,
+    sessionStorage: localStorage,
+    matchMedia: () => ({ matches: false, addEventListener() {} }),
+    fetch: async () => {
+      const obj = { ok: true, agents: [], shells: [], machines: [], router: { status: "idle", alive: true }, workers: [], entries: [], pending: [] };
+      return { ok: true, status: 200, headers: { get: () => "application/json" }, json: async () => obj, text: async () => JSON.stringify(obj) };
+    },
+    EventSource: FakeEventSource,
+    document: {
+      documentElement: makeEl("html"),
+      body: makeEl("body"),
+      hidden: false,
+      title: "Collie",
+      activeElement: null,
+      head: makeEl("head"),
+      hasFocus: () => true,
+      querySelector: (sel) => (sel === "dialog[open]" ? null : getEl(sel)),
+      querySelectorAll: (sel) => (sel === "#mode-seg button" ? modeSegButtons : []),
+      getElementById: (id) => getEl("#" + id),
+      createElement: (tag) => makeEl(tag, tag.toUpperCase()),
+      createDocumentFragment: () => makeEl("frag"),
+      addEventListener(t, fn) { if (!docListeners.has(t)) docListeners.set(t, []); docListeners.get(t).push(fn); },
+      removeEventListener() {},
+    },
+    addEventListener(t, fn) { if (!winListeners.has(t)) winListeners.set(t, []); winListeners.get(t).push(fn); },
+    removeEventListener() {},
+    dispatchEvent() { return true; },
+    innerWidth: 1280, innerHeight: 860,
+  };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+
+  const hook = [
+    "globalThis.__p1Test = {",
+    "  setSup: (s) => { sup = normSup(s); },",
+    "  setState: (st) => { localState = st; state = mergedState(); },",
+    "  setView: (v) => { view = v; },",
+    "  getView: () => view,",
+    "  getCurrent: () => current,",
+    "  getPendingOpen: () => pendingOpen,",
+    "  setPendingOpen: (v) => { pendingOpen = !!v; renderPendingBar(); },",
+    "  setAsk: (pane, a, loading = false) => { superAsks.set(pane, { at: Date.now(), a, asking: a ? true : null, loading }); superAsksGen++; },",
+    "  blockedAskPendingItems, renderPendingBar, openPendingAskContext,",
+    "  loginAuthCardMatches, curMode, setMode, route, prefs, store,",
+    "  getDetailPeekMode: () => detailPeekMode,",
+    "};",
+  ].join("\n");
+  const marker = "  boot();\n})();";
+  const instrumented = appSrc.replace(marker, hook + "\n})();");
+  assert.notEqual(instrumented, appSrc, label + ": boot() tail marker must be present");
+  const ctx = vm.createContext(sandbox);
+  vm.runInContext(i18nSrc, ctx);
+  vm.runInContext(instrumented, ctx, { filename: label });
+  const T = sandbox.__p1Test;
+
+  // ── 1. Multi-CLI LOGIN_AUTH_CARD_RE positive & negative coverage ──
+  const authScreens = [
+    "Choose how you want to use Codex.\n› Sign in with ChatGPT\n  Sign in with Device Code\n  Use an API key",
+    "Choose how you want to use Codex.\n  Use an API key",
+    "Select login method:\n❯ Claude account with subscription\n  Anthropic Console account",
+    "Welcome to the Antigravity CLI. You are currently not signed in.\nSelect login method:",
+    "How would you like to authenticate for this project?\n● 1. Login with Google\n  2. Use Gemini API Key",
+    "cursor authentication required: run 'cursor-agent login'",
+    "No API key found for \"anthropic\"",
+    "Connect a provider\n▸ Claude Pro/Max\n  Manually enter API Key",
+    "登录二维码已过期，请重新扫码",
+  ];
+  for (const s of authScreens) {
+    assert.equal(T.loginAuthCardMatches(s), true, label + ": LOGIN_AUTH_CARD_RE must match " + JSON.stringify(s));
+  }
+  for (const s of [
+    "Run deployment dry-run command?\n1. Allow once\n2. Deny",
+    "Do you want to trust this workspace folder?",
+    "Choose a model for this session",
+  ]) {
+    assert.equal(T.loginAuthCardMatches(s), false, label + ": LOGIN_AUTH_CARD_RE must not match " + JSON.stringify(s));
+  }
+
+  // ── 2. isRouterLogin propagation, cache invalidation (loading -> login), ZH/EN copy ──
+  sandbox.CollieI18n.setLang("zh");
+  T.store.set("devMode", false);
+  T.setView("collie");
+  const ts = new Date().toISOString();
+  T.setState({
+    ok: true,
+    agents: [
+      { pane_id: "w1:p1", name: "collie", kind: "codex", status: "blocked", is_agent: true, cwd: "/repo", created_at: ts },
+      { pane_id: "w2:p1", name: "wk-normal", kind: "claude", status: "working", is_agent: true, cwd: "/repo", created_at: ts },
+    ],
+    shells: [],
+    machines: [],
+  });
+  T.setSup({ router: { alive: true, status: "blocked", kind: "codex" }, entries: [], pending: [], pinned: [], workers: [] });
+
+  // First render while /ask is still loading (not yet classified as login).
+  T.setAsk("w1:p1", null, true);
+  T.renderPendingBar();
+  assert.ok(barEl.innerHTML.includes("终端审批"), label + ": loading router ask initially renders fallback 终端审批");
+
+  // Once Codex first-run login screen arrives, bar and expanded list must immediately switch to router-login presentation.
+  T.setAsk("w1:p1", {
+    question: "Choose how you want to use Codex.",
+    screen: "Choose how you want to use Codex.\n› Sign in with ChatGPT\n  Sign in with Device Code\n  Use an API key",
+    choices: [
+      { text: "1", label: "Sign in with ChatGPT", current: true, keys: ["enter"] },
+      { text: "2", label: "Use an API key", keys: ["down", "enter"] },
+    ],
+  }, false);
+  const items = T.blockedAskPendingItems();
+  assert.equal(items.length, 1, label + ": one blocked router ask item");
+  assert.equal(items[0].isRouterLogin, true, label + ": isRouterLogin must be propagated on pending ask item");
+  assert.equal(items[0].who, "Codex CLI", label + ": router login item uses Codex CLI title");
+  assert.ok(items[0].loginHint.includes("ask-login-hint") && items[0].loginHint.includes('data-act="login-retry"'), label + ": loginHint HTML propagated");
+
+  T.renderPendingBar();
+  assert.ok(barEl.innerHTML.includes("Codex CLI") && barEl.innerHTML.includes("底层引擎待登录"), label + ": collapsed bar switches from 终端审批 to 底层引擎待登录");
+  assert.ok(!barEl.innerHTML.includes("终端审批"), label + ": collapsed bar must not hardcode 终端审批 for router login");
+  assert.ok(
+    barEl.innerHTML.includes('class="pending-main" data-toggle-pending data-pq-ask-pane="w1:p1" aria-expanded="false" aria-controls="pending-list"'),
+    label + ": ask .pending-main carries aria-expanded and aria-controls",
+  );
+  assert.ok(
+    barEl.innerHTML.includes('class="pending-more" data-toggle-pending aria-expanded="false" aria-controls="pending-list"'),
+    label + ": .pending-more carries aria-expanded and aria-controls",
+  );
+
+  // ── 3. Clicking [data-toggle-pending] stops propagation & keeps both aria-expanded in sync ──
+  // Simulate a detached/outside target so document click listener WOULD collapse if stopPropagation() were missing.
+  const toggleClickTarget = makeEl("detached-toggle", "BUTTON");
+  toggleClickTarget.closest = (sel) => (sel === "[data-toggle-pending]" ? toggleClickTarget : null);
+  const evOpen = getEl("#pending-wrap").dispatch("click", { target: toggleClickTarget, composedPath: () => [toggleClickTarget] });
+  assert.equal(evOpen.defaultPrevented, true, label + ": toggle click calls preventDefault()");
+  assert.equal(evOpen.stopped, true, label + ": toggle click calls stopPropagation()");
+  assert.equal(T.getPendingOpen(), true, label + ": pending list stays open (not collapsed by document outside-click)");
+  assert.equal(toggleMainBtn.getAttribute("aria-expanded"), "true", label + ": .pending-main aria-expanded syncs to true");
+  assert.equal(toggleMoreBtn.getAttribute("aria-expanded"), "true", label + ": .pending-more aria-expanded syncs to true");
+
+  const listHtml = getEl("#pending-list").innerHTML;
+  assert.ok(listHtml.includes("Codex CLI") && listHtml.includes("底层引擎待登录"), label + ": expanded row shows Codex CLI + 底层引擎待登录");
+  assert.ok(!listHtml.includes("终端审批"), label + ": expanded row must not hardcode 终端审批 for router login");
+  assert.ok(listHtml.includes('class="ask-login-hint"') && listHtml.includes("collie service sync-env"), label + ": expanded body renders login guidance hint");
+  assert.ok(listHtml.includes('data-act="login-retry"') && listHtml.includes("我已登录，重试"), label + ": expanded body renders login-retry button");
+  assert.ok(listHtml.includes('data-pq-open-worker="w1:p1"') && listHtml.includes("查看终端"), label + ": expanded body includes terminal entry button");
+
+  // EN parity check while expanded.
+  sandbox.CollieI18n.setLang("en");
+  T.renderPendingBar();
+  assert.ok(barEl.innerHTML.includes("CLI sign-in needed"), label + ": EN bar shows CLI sign-in needed");
+  assert.ok(getEl("#pending-list").innerHTML.includes("Signed in — Retry") && getEl("#pending-list").innerHTML.includes("View terminal"), label + ": EN expanded list shows retry + View terminal");
+  sandbox.CollieI18n.setLang("zh");
+  T.renderPendingBar();
+
+  // Second click collapses and resets both aria-expanded attributes to "false".
+  const evClose = getEl("#pending-wrap").dispatch("click", { target: toggleClickTarget, composedPath: () => [toggleClickTarget] });
+  assert.equal(evClose.stopped, true, label + ": collapse click also calls stopPropagation()");
+  assert.equal(T.getPendingOpen(), false, label + ": second click collapses pending list");
+  assert.equal(toggleMainBtn.getAttribute("aria-expanded"), "false", label + ": .pending-main aria-expanded resets to false");
+  assert.equal(toggleMoreBtn.getAttribute("aria-expanded"), "false", label + ": .pending-more aria-expanded resets to false");
+
+  // ── 4. Non-devMode blocked router detail opens in detailPeekMode="screen" ──
+  assert.equal(T.prefs.devMode(), false, label + ": devMode is OFF");
+  openedES.length = 0;
+  T.openPendingAskContext("w1:p1");
+  assert.equal(locationObj.hash, "#/p/w1%3Ap1", label + ": navigates to router pane hash");
+  assert.equal(T.getView(), "pane", label + ": enters pane view");
+  assert.equal(T.getCurrent(), "w1:p1", label + ": current pane is router pane");
+  assert.equal(T.getDetailPeekMode(), "screen", label + ": detailPeekMode enters screen peek");
+  assert.equal(T.curMode(), "screen", label + ": curMode resolves to screen without devMode");
+  assert.equal(getEl("#viewer").dataset.mode, "screen", label + ": #viewer switches to screen mode");
+  assert.equal(getEl("#mode-seg").hidden, false, label + ": #mode-seg is visible so user is not locked out of switching");
+  assert.equal(modeChatBtn.hidden, false, label + ": chat tab stays available");
+  assert.equal(modeLogBtn.hidden, true, label + ": log tab stays hidden when devMode is OFF");
+  assert.ok(openedES.some((es) => es.url.includes("/api/panes/w1%3Ap1/stream?mode=screen")), label + ": opens live /stream?mode=screen");
+
+  // User can switch back to chat cleanly via setMode("chat").
+  T.setMode("chat");
+  assert.equal(T.curMode(), "chat", label + ": switching to chat exits screen peek");
+  assert.equal(T.getDetailPeekMode(), "", label + ": detailPeekMode clears on chat switch");
+  assert.equal(getEl("#mode-seg").hidden, true, label + ": #mode-seg hides again in chat mode when devMode is OFF");
+
+  // Navigating away clears peek state; direct navigation to blocked router pane also peeks screen.
+  locationObj.hash = "#/collie";
+  assert.equal(T.getView(), "collie", label + ": returned to collie view");
+  assert.equal(T.getDetailPeekMode(), "", label + ": leaving pane clears detailPeekMode");
+  locationObj.hash = "#/p/w1%3Ap1";
+  assert.equal(T.curMode(), "screen", label + ": direct #/p/<routerPane> while blocked enters screen peek in non-devMode");
+  assert.equal(getEl("#mode-seg").hidden, false, label + ": direct blocked router entry reveals #mode-seg");
+
+  // Navigating to a normal non-blocked worker pane keeps default chat mode.
+  locationObj.hash = "#/p/w2%3Ap1";
+  assert.equal(T.getDetailPeekMode(), "", label + ": normal working pane does not inherit screen peek");
+  assert.equal(T.curMode(), "chat", label + ": normal working pane stays in chat mode when devMode is OFF");
+  assert.equal(getEl("#mode-seg").hidden, true, label + ": normal working pane keeps #mode-seg hidden");
+}
+
+(async () => {
+  await runSuite("web/app.js", webAppSrc);
+  await runSuite("docs/demo/app.js", demoAppSrc);
+  console.log("ALL P1 PENDING ROUTER LOGIN & DETAIL PEEK TESTS PASSED");
+})().catch((err) => { console.error(err); process.exit(1); });
+`
+	out, err := runNodeTest(t, filepath.Join("..", ".."), script)
+	if err != nil {
+		t.Fatalf("pending queue P1 test failed: %v\n%s", err, string(out))
+	}
+	if !strings.Contains(string(out), "ALL P1 PENDING ROUTER LOGIN & DETAIL PEEK TESTS PASSED") {
+		t.Fatalf("pending queue P1 test exited without completion marker:\n%s", string(out))
+	}
+	t.Logf("%s", string(out))
+}

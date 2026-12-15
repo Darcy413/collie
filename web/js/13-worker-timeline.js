@@ -2003,7 +2003,7 @@
     return { q: blocks[last].text, blocks: blocks.filter((_, k) => k !== last) };
   }
 
-  const LOGIN_AUTH_CARD_RE = /(not\s+(?:signed|logged)\s+in|signed\s*out|logged\s*out|please\s+(?:sign|log)\s*in|\bsign[-\s]?in(?:\b|$)|\blog[-\s]?in(?:\b|$)|login\s+required|login\s+method|select\s+login|choose\s+(?:a\s+)?login|oauth|unauthori[sz]ed|authentication\s+required|session\s+(?:has\s+)?expired|token\s+expired|invalid\s+(?:api[ -]?key|credentials?|token)|登录|登陆|未登录|请登录|重新登录|登录(?:已)?(?:过期|失效|超时)|选择登录|登录方式|扫码登录|授权登录|鉴权|身份认证|认证(?:失败|过期|失效))/i;
+  const LOGIN_AUTH_CARD_RE = /(not\s+(?:signed|logged)\s+in|signed\s*out|logged\s*out|please\s+(?:sign|log)\s*in|\bsign[-\s]?in(?:\b|$)|\blog[-\s]?in(?:\b|$)|login\s+required|(?:login|auth(?:entication)?)\s+method|select\s+(?:a\s+)?(?:login|auth)|choose\s+(?:a\s+)?login|choose\s+how\s+you\s+want\s+to\s+use\s+(?:codex|claude|gemini|cursor|antigravity|opencode|pi|oh\s+my\s+pi|omp)|how\s+would\s+you\s+like\s+to\s+(?:sign\s+in|log\s*in|authenticate)|connect\s+a\s+provider|device\s+code|use\s+(?:an?\s+)?(?:gemini\s+)?api\s+key|(?:manually\s+)?enter\s+(?:an?\s+|your\s+)?api\s+key|no\s+api\s+key(?:\s+(?:found|configured|for|set))?\b|oauth|unauthori[sz]ed|authentication\s+required|session\s+(?:has\s+)?expired|token\s+expired|invalid\s+(?:api[ -]?key|credentials?|token)|登录|登陆|未登录|请登录|重新登录|登录(?:已)?(?:过期|失效|超时)|选择登录|登录方式|扫码登录|授权登录|鉴权|身份认证|认证(?:失败|过期|失效))/i;
   function loginAuthCardMatches(text) {
     return !!text && LOGIN_AUTH_CARD_RE.test(String(text));
   }

@@ -175,6 +175,39 @@
   const isShell = () => { const v = find(current); return !!v && !isKnownAgentPane(current, v); };
   let shellMode = null; // a shell's own pick; never overwrites the agent default
   let detailPeekMode = "";
+  var pendingDetailPeekPane = "";
+  function openDetailScreenPeek(paneId) {
+    if (!paneId) return;
+    if (!prefs.devMode()) pendingDetailPeekPane = paneId;
+    const hash = "#/p/" + encodeURIComponent(paneId);
+    if (view === "pane" && current === paneId) {
+      pendingDetailPeekPane = "";
+      if (!prefs.devMode() && detailPeekMode !== "screen") {
+        detailPeekMode = "screen";
+        applyMode();
+        closeStream();
+        resetChat();
+        resetScreen();
+        openStream();
+      }
+      return;
+    }
+    if (location.hash === hash) route();
+    else location.hash = hash;
+  }
+  function syncDetailEntryPeek(paneId) {
+    const requested = !!paneId && pendingDetailPeekPane === paneId;
+    pendingDetailPeekPane = "";
+    if (prefs.devMode() || isShell() || detailPeekMode === "screen") return;
+    if (requested) {
+      detailPeekMode = "screen";
+      return;
+    }
+    const v = find(paneId);
+    if (v && v.name === ROUTER && isAgentAskVisible(v)) {
+      detailPeekMode = "screen";
+    }
+  }
   const curMode = () => {
     if (isShell()) return prefs.devMode() ? (shellMode || (mode === "chat" ? "screen" : mode)) : "screen";
     if (prefs.devMode()) return mode;

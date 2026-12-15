@@ -2236,6 +2236,7 @@
         const paneChanged = lastRenderedPaneId !== id;
         lastRenderedPaneId = id;
         if (paneChanged) clearDetailModel(true);
+        syncDetailEntryPeek(id);
         applyMode();
         renderHead();
         const m = curMode();

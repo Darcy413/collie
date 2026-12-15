@@ -8925,6 +8925,7 @@
         const paneChanged = lastRenderedPaneId !== id;
         lastRenderedPaneId = id;
         if (paneChanged) clearDetailModel(true);
+        syncDetailEntryPeek(id);
         applyMode();
         renderHead();
         const m = curMode();
@@ -26706,13 +26707,16 @@
       const choices = Array.isArray(askObj?.choices) ? askObj.choices : [];
       const dlg = askObj ? readDialog(askObj.question) : null;
       const cardText = askObj ? [askObj.question || "", askObj.screen || "", ...choices.map((c) => [c.text, c.label, c.desc].filter(Boolean).join(" "))].join("\n") : "";
-      const isRouterLogin = a.name === ROUTER && !!cardText && !!loginAuthHintHTML(cardText);
+      const loginHint = cardText ? loginAuthHintHTML(cardText) : "";
+      const isRouterLogin = a.name === ROUTER && !!loginHint;
       const who = isRouterLogin ? `${cliAuthMeta(a.kind).engine} CLI` : title(a);
       const topic = cleanTopicText(w?.topic || a.topic);
       const askBadge = a.name === ROUTER ? null : renderEngineModelBadge({ kind: w?.kind || a.kind || "", run: resolveWorkerRunTuple(a, w, null), machine: a.machine ?? w?.machine ?? "", omitIcon: true });
-      const fallbackSub = a.name === ROUTER
-        ? tx("collie.blockedRouterSub", "它停在一个对话框上，处理后才能继续")
-        : [askBadge?.text || askBadge?.engineName || "", a.cwd ? tilde(a.cwd) : ""].filter(Boolean).join(" · ");
+      const fallbackSub = isRouterLogin
+        ? tx("collie.askRouterCliSignIn", "底层引擎待登录（非 Collie 本身）")
+        : a.name === ROUTER
+          ? tx("collie.blockedRouterSub", "它停在一个对话框上，处理后才能继续")
+          : [askBadge?.text || askBadge?.engineName || "", a.cwd ? tilde(a.cwd) : ""].filter(Boolean).join(" · ");
       out.push({
         id: "ask:" + paneId,
         kind: "ask",
@@ -26725,6 +26729,8 @@
         at: a.created_at || w?.created_at || "",
         asking: askObj,
         choices,
+        isRouterLogin,
+        loginHint,
         sending: !!got?.sending,
         loading: !askObj && !!got?.loading,
       });
@@ -26808,7 +26814,13 @@
   function pendingItemMeta(p, entries = null, threadInfo = null, byId = null) {
     if (!p) return { topic: "", kind: "check", actionLabel: tx("collie.todoCue", "待处理") };
     if (pendingKindOf(p) === "ask") {
-      return { topic: p.who || p.topic || "", kind: "ask", actionLabel: tx("collie.pendingAskTag", "终端审批") };
+      return {
+        topic: p.who || p.topic || "",
+        kind: "ask",
+        actionLabel: p.isRouterLogin
+          ? tx("collie.head.cliAuthNeeded", "底层引擎待登录")
+          : tx("collie.pendingAskTag", "终端审批"),
+      };
     }
     const e = p.id ? (byId ? (byId.get(p.id) || null) : ((entries || []).find((x) => x?.id === p.id) || null)) : null;
     let topic = cleanTopicText(e?.topic || p.topic);
@@ -26873,17 +26885,32 @@
     });
   }
 
+  function syncPendingToggleExpanded(bar, expanded) {
+    if (!bar) return;
+    const val = String(!!expanded);
+    const toggles = typeof bar.querySelectorAll === "function" ? bar.querySelectorAll("[data-toggle-pending]") : null;
+    if (toggles && toggles.length) {
+      for (let i = 0; i < toggles.length; i++) toggles[i].setAttribute("aria-expanded", val);
+      return;
+    }
+    bar.querySelector?.("[data-toggle-pending]")?.setAttribute?.("aria-expanded", val);
+  }
+
   function renderPendingAskActions(p) {
     const pane = esc(p.paneId), dis = p.sending ? " disabled" : "";
     const qHtml = p.summary && p.summary !== p.who ? `<div class="pq-ask-q">${esc(p.summary)}</div>` : "";
+    const loginHintHtml = p.loginHint || "";
+    const openTermBtn = (p.isRouterLogin || loginHintHtml)
+      ? `<button type="button" class="pq-opt is-ghost" data-pq-open-worker="${pane}">${esc(tx("collie.askViewTerm", "查看终端"))}</button>`
+      : "";
     if (p.choices.length) {
       const btns = p.choices.map((c, idx) => `<button type="button" class="pq-opt${(c.current || idx === 0) ? " is-primary" : ""}" data-pq-ask-pane="${pane}" data-pq-ask-choice="${idx}"${dis}>${esc(c.label || c.text || String(idx + 1))}</button>`).join("");
-      return `<div class="pq-row-body">${qHtml}<div class="pq-opts">${btns}<button type="button" class="pq-opt is-ghost" data-pq-ask-pane="${pane}" data-pq-ask-key="esc"${dis}>${esc(tx("collie.askEscCancel", "Esc 取消"))}</button></div></div>`;
+      return `<div class="pq-row-body">${qHtml}<div class="pq-opts">${btns}<button type="button" class="pq-opt is-ghost" data-pq-ask-pane="${pane}" data-pq-ask-key="esc"${dis}>${esc(tx("collie.askEscCancel", "Esc 取消"))}</button>${openTermBtn}</div>${loginHintHtml}</div>`;
     }
     if (p.asking) {
-      return `<div class="pq-row-body">${qHtml}<div class="pq-opts"><button type="button" class="pq-opt is-primary" data-pq-ask-pane="${pane}" data-pq-ask-key="enter"${dis}>${esc(tx("collie.askConfirm", "确认 ↵"))}</button><button type="button" class="pq-opt is-ghost" data-pq-ask-pane="${pane}" data-pq-ask-key="esc"${dis}>Esc</button><button type="button" class="pq-opt is-ghost" data-pq-open-worker="${pane}">${esc(tx("collie.askOpen", "打开 →"))}</button></div></div>`;
+      return `<div class="pq-row-body">${qHtml}<div class="pq-opts"><button type="button" class="pq-opt is-primary" data-pq-ask-pane="${pane}" data-pq-ask-key="enter"${dis}>${esc(tx("collie.askConfirm", "确认 ↵"))}</button><button type="button" class="pq-opt is-ghost" data-pq-ask-pane="${pane}" data-pq-ask-key="esc"${dis}>Esc</button><button type="button" class="pq-opt is-ghost" data-pq-open-worker="${pane}">${esc(tx("collie.askOpen", "打开 →"))}</button></div>${loginHintHtml}</div>`;
     }
-    return `<div class="pq-row-body">${qHtml}<div class="pq-opts"><span class="pq-loading">${esc(tx("collie.askLoading", "读取确认项…"))}</span><button type="button" class="pq-opt is-ghost" data-pq-open-worker="${pane}">${esc(tx("collie.askOpen", "打开 →"))}</button></div></div>`;
+    return `<div class="pq-row-body">${qHtml}<div class="pq-opts"><span class="pq-loading">${esc(tx("collie.askLoading", "读取确认项…"))}</span><button type="button" class="pq-opt is-ghost" data-pq-open-worker="${pane}">${esc(tx("collie.askOpen", "打开 →"))}</button></div>${loginHintHtml}</div>`;
   }
 
   function renderPendingBar(opts = {}) {
@@ -26910,9 +26937,9 @@
     wrap.classList.toggle("open", pendingOpen);
 
     // Fast path when collapsed and bar inputs haven't changed (zero Map/threadInfo allocations).
-    const fastHeadKey = `${curLang()}:${total}:${canExpand ? 1 : 0}:${activeItem.id}:${activeItem.topic || ""}:${pendingKindOf(activeItem)}:${activeItem.summary || ""}`;
+    const fastHeadKey = `${curLang()}:${total}:${canExpand ? 1 : 0}:${activeItem.id}:${activeItem.who || ""}:${activeItem.topic || ""}:${pendingKindOf(activeItem)}:${activeItem.isRouterLogin ? 1 : 0}:${activeItem.summary || ""}`;
     if (!pendingOpen && pendingBarSig && pendingBarSig.startsWith(fastHeadKey + "|")) {
-      bar.querySelector("[data-toggle-pending]")?.setAttribute("aria-expanded", "false");
+      syncPendingToggleExpanded(bar, false);
       closePendingMoreMenu();
       listEl.hidden = true;
       if (pendingListSig !== "") { listEl.innerHTML = ""; pendingListSig = ""; }
@@ -26928,7 +26955,7 @@
     const threadInfo = opts.threadInfo || computeReplyThreads(entries);
     const activeMeta = pendingItemMeta(activeItem, entries, threadInfo, byId);
     const sum = activeItem.summary || "";
-    const barSig = `${fastHeadKey}|${activeMeta.topic}:${activeMeta.kind}`;
+    const barSig = `${fastHeadKey}|${activeMeta.topic}:${activeMeta.kind}:${activeMeta.actionLabel}`;
     if (barSig !== pendingBarSig) {
       pendingBarSig = barSig;
       let mainInner = "", mainTitle = sum;
@@ -26943,7 +26970,7 @@
         mainInner = `<span class="${dotCls}" aria-hidden="true"></span><span class="pending-label">${esc(activeMeta.actionLabel)}</span><span class="pending-sep" aria-hidden="true">·</span><span class="pending-sum">${esc(sum)}</span>`;
       }
       const mainBtn = activeMeta.kind === "ask"
-        ? `<button type="button" class="pending-main" data-toggle-pending data-pq-ask-pane="${esc(activeItem.paneId)}" title="${esc(mainTitle)}">${mainInner}</button>`
+        ? `<button type="button" class="pending-main" data-toggle-pending data-pq-ask-pane="${esc(activeItem.paneId)}" aria-expanded="${pendingOpen}" aria-controls="pending-list" title="${esc(mainTitle)}">${mainInner}</button>`
         : `<button type="button" class="pending-main" data-goto-pending="${esc(activeItem.id)}" title="${esc(mainTitle)}">${mainInner}</button>`;
       if (!canExpand) {
         const doneBtn = `<button type="button" class="pending-done" data-dismiss="${esc(activeItem.id)}" title="${esc(tx("collie.markHandled", "标为已处理"))}" aria-label="${esc(tx("collie.markHandled", "标为已处理"))}">${ICON_CHECK_BOX}</button>`;
@@ -26954,7 +26981,7 @@
         bar.innerHTML = `${mainBtn}<button type="button" class="pending-more" data-toggle-pending aria-expanded="${pendingOpen}" aria-controls="pending-list" title="${esc(moreTitle)}" aria-label="${esc(moreAria)}"><span class="pending-count">${total}</span><svg class="pending-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 14l5-5 5 5"/></svg></button>`;
       }
     } else {
-      bar.querySelector("[data-toggle-pending]")?.setAttribute("aria-expanded", String(pendingOpen));
+      syncPendingToggleExpanded(bar, pendingOpen);
     }
 
     if (canExpand && pendingOpen) {
@@ -26963,7 +26990,8 @@
       const listSig = JSON.stringify([
         curLang(), dismissableCount,
         pend.map((p, i) => [
-          p.id, p.summary, p.at, pendMetaList[i].topic, pendMetaList[i].kind,
+          p.id, p.summary, p.at, pendMetaList[i].topic, pendMetaList[i].kind, pendMetaList[i].actionLabel,
+          p.isRouterLogin ? 1 : 0, p.loginHint ? 1 : 0,
           p.sending ? 1 : 0, p.loading ? 1 : 0,
           p.kind === "ask" ? (p.choices || []).map((c) => `${c.label || ""}:${c.current ? 1 : 0}`) : 0,
         ]),
@@ -27095,6 +27123,10 @@
       openWorkerDrawer({ worker: ag.name, paneId: ag.pane_id || paneId });
       return;
     }
+    if (typeof openDetailScreenPeek === "function") {
+      openDetailScreenPeek(paneId);
+      return;
+    }
     location.hash = "#/p/" + encodeURIComponent(paneId);
   }
 
@@ -27119,16 +27151,18 @@
     if (askOpt) { ev.preventDefault(); ev.stopPropagation(); answerPendingAsk(askOpt.dataset.pqAskPane, askOpt.dataset.pqAskChoice ?? null, askOpt.dataset.pqAskKey || ""); return; }
     if (ev.target.closest("[data-toggle-pending]")) {
       ev.preventDefault();
+      ev.stopPropagation();
       pendingOpen = !pendingOpen;
       if (pendingOpen && typeof closeSuperCiteSuggest === "function") closeSuperCiteSuggest();
       renderPendingBar();
       return;
     }
     const openW = ev.target.closest("[data-pq-open-worker]");
-    if (openW) { ev.preventDefault(); openPendingAskContext(openW.dataset.pqOpenWorker); return; }
+    if (openW) { ev.preventDefault(); ev.stopPropagation(); openPendingAskContext(openW.dataset.pqOpenWorker); return; }
     const go = ev.target.closest("[data-goto-pending]");
     if (go) {
       ev.preventDefault();
+      ev.stopPropagation();
       if (pendingOpen) { pendingOpen = false; renderPendingBar({ skipJump: true }); }
       jumpToEntry(go.dataset.gotoPending);
     }
@@ -45021,6 +45055,39 @@
   const isShell = () => { const v = find(current); return !!v && !isKnownAgentPane(current, v); };
   let shellMode = null; // a shell's own pick; never overwrites the agent default
   let detailPeekMode = "";
+  var pendingDetailPeekPane = "";
+  function openDetailScreenPeek(paneId) {
+    if (!paneId) return;
+    if (!prefs.devMode()) pendingDetailPeekPane = paneId;
+    const hash = "#/p/" + encodeURIComponent(paneId);
+    if (view === "pane" && current === paneId) {
+      pendingDetailPeekPane = "";
+      if (!prefs.devMode() && detailPeekMode !== "screen") {
+        detailPeekMode = "screen";
+        applyMode();
+        closeStream();
+        resetChat();
+        resetScreen();
+        openStream();
+      }
+      return;
+    }
+    if (location.hash === hash) route();
+    else location.hash = hash;
+  }
+  function syncDetailEntryPeek(paneId) {
+    const requested = !!paneId && pendingDetailPeekPane === paneId;
+    pendingDetailPeekPane = "";
+    if (prefs.devMode() || isShell() || detailPeekMode === "screen") return;
+    if (requested) {
+      detailPeekMode = "screen";
+      return;
+    }
+    const v = find(paneId);
+    if (v && v.name === ROUTER && isAgentAskVisible(v)) {
+      detailPeekMode = "screen";
+    }
+  }
   const curMode = () => {
     if (isShell()) return prefs.devMode() ? (shellMode || (mode === "chat" ? "screen" : mode)) : "screen";
     if (prefs.devMode()) return mode;
@@ -53550,7 +53617,7 @@
     return { q: blocks[last].text, blocks: blocks.filter((_, k) => k !== last) };
   }
 
-  const LOGIN_AUTH_CARD_RE = /(not\s+(?:signed|logged)\s+in|signed\s*out|logged\s*out|please\s+(?:sign|log)\s*in|\bsign[-\s]?in(?:\b|$)|\blog[-\s]?in(?:\b|$)|login\s+required|login\s+method|select\s+login|choose\s+(?:a\s+)?login|oauth|unauthori[sz]ed|authentication\s+required|session\s+(?:has\s+)?expired|token\s+expired|invalid\s+(?:api[ -]?key|credentials?|token)|登录|登陆|未登录|请登录|重新登录|登录(?:已)?(?:过期|失效|超时)|选择登录|登录方式|扫码登录|授权登录|鉴权|身份认证|认证(?:失败|过期|失效))/i;
+  const LOGIN_AUTH_CARD_RE = /(not\s+(?:signed|logged)\s+in|signed\s*out|logged\s*out|please\s+(?:sign|log)\s*in|\bsign[-\s]?in(?:\b|$)|\blog[-\s]?in(?:\b|$)|login\s+required|(?:login|auth(?:entication)?)\s+method|select\s+(?:a\s+)?(?:login|auth)|choose\s+(?:a\s+)?login|choose\s+how\s+you\s+want\s+to\s+use\s+(?:codex|claude|gemini|cursor|antigravity|opencode|pi|oh\s+my\s+pi|omp)|how\s+would\s+you\s+like\s+to\s+(?:sign\s+in|log\s*in|authenticate)|connect\s+a\s+provider|device\s+code|use\s+(?:an?\s+)?(?:gemini\s+)?api\s+key|(?:manually\s+)?enter\s+(?:an?\s+|your\s+)?api\s+key|no\s+api\s+key(?:\s+(?:found|configured|for|set))?\b|oauth|unauthori[sz]ed|authentication\s+required|session\s+(?:has\s+)?expired|token\s+expired|invalid\s+(?:api[ -]?key|credentials?|token)|登录|登陆|未登录|请登录|重新登录|登录(?:已)?(?:过期|失效|超时)|选择登录|登录方式|扫码登录|授权登录|鉴权|身份认证|认证(?:失败|过期|失效))/i;
   function loginAuthCardMatches(text) {
     return !!text && LOGIN_AUTH_CARD_RE.test(String(text));
   }

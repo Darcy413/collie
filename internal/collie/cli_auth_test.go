@@ -1975,3 +1975,361 @@ func TestCLIAuthPiAndOmpSpecClassificationAndBridgeAnchor(t *testing.T) {
 		t.Fatalf("fresh post-prompt pi auth error missed: ok=%v wall=%+v", ok, wall)
 	}
 }
+
+func TestDetectCLIAuthWallMultiCLIMatrix(t *testing.T) {
+	t.Parallel()
+
+	positives := []struct {
+		name        string
+		screen      string
+		opts        cliAuthDetectOptions
+		wantRule    string
+		wantWaiting bool
+	}{
+		{
+			name: "codex first-run banner box with unnumbered cursor and api key/device code",
+			screen: strings.Join([]string{
+				"╭─────────────────────────────────────────────────────────╮",
+				"│ >_ OpenAI Codex (v0.45.0)                               │",
+				"╰─────────────────────────────────────────────────────────╯",
+				"",
+				"Choose how you want to use Codex.",
+				"",
+				"› Sign in with ChatGPT",
+				"  Sign in with Device Code",
+				"  Use an API key",
+				"",
+				"Press Enter to continue",
+			}, "\n"),
+			wantRule: cliAuthRuleLoginSelector,
+		},
+		{
+			name: "codex first-run inside closed unicode box frame",
+			screen: strings.Join([]string{
+				"╭─────────────────────────────────────────────────────────╮",
+				"│ Choose how you want to use Codex.                       │",
+				"│                                                         │",
+				"│ › Sign in with ChatGPT                                  │",
+				"│   Use an API key                                        │",
+				"╰─────────────────────────────────────────────────────────╯",
+			}, "\n"),
+			wantRule: cliAuthRuleLoginSelector,
+		},
+		{
+			name: "codex unnumbered cursor chooser without title (Use an API key)",
+			screen: strings.Join([]string{
+				"› Sign in with ChatGPT",
+				"  Use an API key",
+			}, "\n"),
+			wantRule: cliAuthRuleSignInChooser,
+		},
+		{
+			name: "codex unnumbered cursor chooser without title (Device code)",
+			screen: strings.Join([]string{
+				"› Sign in with ChatGPT",
+				"  Sign in with Device Code",
+			}, "\n"),
+			wantRule: cliAuthRuleSignInChooser,
+		},
+		{
+			name: "codex device code OAuth wait screen",
+			screen: strings.Join([]string{
+				"Follow these steps to sign in with ChatGPT using device code:",
+				"1. Open this link in your browser",
+				"   https://auth.openai.com/codex/device",
+				"2. Enter this one-time code",
+				"   ABCD-1234",
+			}, "\n"),
+			wantRule:    cliAuthRuleOAuthWait,
+			wantWaiting: true,
+		},
+		{
+			name: "claude unnumbered cursor login selector",
+			screen: strings.Join([]string{
+				"Select login method:",
+				"❯ Claude account with subscription",
+				"  Anthropic Console account",
+			}, "\n"),
+			wantRule: cliAuthRuleLoginSelector,
+		},
+		{
+			name: "claude unnumbered chooser without title",
+			screen: strings.Join([]string{
+				"❯ Claude account with subscription",
+				"  Anthropic Console account",
+			}, "\n"),
+			wantRule: cliAuthRuleSignInChooser,
+		},
+		{
+			name:     "claude invalid api key with slash login hint",
+			screen:   "Invalid API key · Please run /login\n❯ ",
+			wantRule: cliAuthRuleLoginBanner,
+		},
+		{
+			name: "antigravity boxed unnumbered cursor login selector",
+			screen: strings.Join([]string{
+				"╭───────────────────────────────────────────────╮",
+				"│ Select login method:                          │",
+				"│ › Google OAuth                                │",
+				"│   Use a Google Cloud project                  │",
+				"╰───────────────────────────────────────────────╯",
+			}, "\n"),
+			wantRule: cliAuthRuleLoginSelector,
+		},
+		{
+			name: "gemini boxed first-run authenticate selector with bullet cursor",
+			screen: strings.Join([]string{
+				"╭──────────────────────────────────────────────────────────────╮",
+				"│ Get started                                                  │",
+				"│                                                              │",
+				"│ How would you like to authenticate for this project?         │",
+				"│                                                              │",
+				"│ ● 1. Login with Google                                       │",
+				"│   2. Use Gemini API Key                                      │",
+				"│   3. Vertex AI                                               │",
+				"│                                                              │",
+				"│ (Use Enter to select)                                        │",
+				"╰──────────────────────────────────────────────────────────────╯",
+			}, "\n"),
+			wantRule: cliAuthRuleLoginSelector,
+		},
+		{
+			name: "gemini unnumbered bullet chooser without title",
+			screen: strings.Join([]string{
+				"● Login with Google",
+				"  Use Gemini API Key",
+			}, "\n"),
+			wantRule: cliAuthRuleSignInChooser,
+		},
+		{
+			name: "gemini OAuth browser wait screen",
+			screen: strings.Join([]string{
+				"Opening authentication page in your browser.",
+				"URL: https://accounts.google.com/o/oauth2/auth?client_id=example",
+			}, "\n"),
+			wantRule:    cliAuthRuleOAuthWait,
+			wantWaiting: true,
+		},
+		{
+			name:     "cursor bridge wrapped authentication required error",
+			screen:   "⚠ Error: cursor authentication required: run 'cursor-agent login' (or 'NO_OPEN_BROWSER=1 cursor-agent login' on headless Linux) or set CURSOR_API_KEY (rpc error -32000)",
+			wantRule: cliAuthRuleLoginBanner,
+		},
+		{
+			name:     "cursor native authentication required error",
+			screen:   "Authentication required. Please run 'agent login' first, then call authenticate() with methodId 'cursor_login'.",
+			wantRule: cliAuthRuleLoginBanner,
+		},
+		{
+			name: "cursor OAuth waiting screen",
+			screen: strings.Join([]string{
+				"Waiting for login...",
+				"Go to: https://cursor.com/loginDeepControl?challenge=example",
+			}, "\n"),
+			wantRule:    cliAuthRuleOAuthWait,
+			wantWaiting: true,
+		},
+		{
+			name:     "omp bridge wrapped auth error",
+			screen:   "⚠ Error: omp authentication or model error (check ~/.omp login state or provider API key): rpc error -32000: No API key configured\n❯ ",
+			wantRule: cliAuthRuleLoginBanner,
+		},
+		{
+			name: "pi unnumbered cursor provider sign-in selector",
+			screen: strings.Join([]string{
+				"Sign in to Pi",
+				"▸ Use an API key",
+				"  Sign in with OAuth",
+			}, "\n"),
+			wantRule: cliAuthRuleLoginSelector,
+		},
+		{
+			name: "opencode boxed connect a provider selector with triangle cursor",
+			screen: strings.Join([]string{
+				"╭──────────────────────────────────────────╮",
+				"│ Connect a provider                       │",
+				"│                                          │",
+				"│ ▸ Claude Pro/Max                         │",
+				"│   Manually enter API Key                 │",
+				"╰──────────────────────────────────────────╯",
+			}, "\n"),
+			wantRule: cliAuthRuleLoginSelector,
+		},
+		{
+			name:     "opencode no providers configured banner",
+			screen:   "No providers configured. Run 'opencode auth login' to connect a provider.",
+			wantRule: cliAuthRuleLoginBanner,
+		},
+		{
+			name:     "doubao expired qr login banner",
+			screen:   "登录二维码已过期，请重新扫码",
+			wantRule: cliAuthRuleLoginTimeout,
+		},
+		{
+			name:     "doubao chinese not logged in banner",
+			screen:   "未登录，请扫码登录",
+			wantRule: cliAuthRuleLoginBanner,
+		},
+		{
+			name: "codex first-run screen after router prompt anchor",
+			screen: strings.Join([]string{
+				"[collie] 1 new event",
+				"#t101 · chat:main · chat · 10:00",
+				"  hello codex",
+				"Use `collie reply` only when the human needs a response.",
+				"Choose how you want to use Codex.",
+				"› Sign in with ChatGPT",
+				"  Use an API key",
+			}, "\n"),
+			opts:     cliAuthDetectOptions{AnchorAfterRouterPrompt: true},
+			wantRule: cliAuthRuleLoginSelector,
+		},
+	}
+
+	for _, tc := range positives {
+		tc := tc
+		t.Run("positive/"+tc.name, func(t *testing.T) {
+			t.Parallel()
+			wall, ok := detectCLIAuthWallEx(tc.screen, tc.opts)
+			if !ok {
+				t.Fatalf("detectCLIAuthWallEx(%q) = false, want true (rule=%s)", tc.name, tc.wantRule)
+			}
+			if wall.Rule != tc.wantRule {
+				t.Fatalf("detectCLIAuthWallEx(%q) rule=%q, want %q (reason=%q)", tc.name, wall.Rule, tc.wantRule, wall.Reason)
+			}
+			if wall.Waiting != tc.wantWaiting {
+				t.Fatalf("detectCLIAuthWallEx(%q) waiting=%v, want %v (reason=%q)", tc.name, wall.Waiting, tc.wantWaiting, wall.Reason)
+			}
+			if gotClass := classifyCLIAuthRule(wall.Reason); gotClass == cliAuthRuleGeneric {
+				t.Fatalf("classifyCLIAuthRule(%q) fell back to generic for %s", wall.Reason, tc.name)
+			}
+		})
+	}
+
+	negatives := []struct {
+		name   string
+		screen string
+	}{
+		{
+			name: "ordinary boxed tool approval with unnumbered cursor",
+			screen: strings.Join([]string{
+				"╭──────────────────────────────────────────────────────╮",
+				"│ Would you like to run the following command?         │",
+				"│                                                      │",
+				"│ $ go test ./...                                      │",
+				"│                                                      │",
+				"│ › Yes, proceed                                       │",
+				"│   No, and tell Codex what to do differently          │",
+				"╰──────────────────────────────────────────────────────╯",
+			}, "\n"),
+		},
+		{
+			name: "ordinary gemini tool approval with bullet cursor",
+			screen: strings.Join([]string{
+				"╭──────────────────────────────────────────────────────╮",
+				"│ Allow execution of: 'git status'?                    │",
+				"│ ● 1. Yes, allow once                                 │",
+				"│   2. Yes, allow always                               │",
+				"│   3. No (esc)                                        │",
+				"╰──────────────────────────────────────────────────────╯",
+			}, "\n"),
+		},
+		{
+			name: "multi-column markdown table outside assistant bullet containing auth banner",
+			screen: strings.Join([]string{
+				"│ CLI   │ Sample prompt                                                  │",
+				"├───────┼────────────────────────────────────────────────────────────────┤",
+				"│ codex │ Choose how you want to use Codex.                              │",
+				"│ agy   │ Welcome to the Antigravity CLI. You are currently not signed in│",
+				"└───────┴────────────────────────────────────────────────────────────────┘",
+			}, "\n"),
+		},
+		{
+			name: "echoed user prompt asking about codex first-run login wall",
+			screen: strings.Join([]string{
+				"❯ Please sign in to continue when Choose how you want to use Codex appears",
+				"✻ Thinking…",
+			}, "\n"),
+		},
+		{
+			name: "left-only tool diff output inside codex ran block",
+			screen: strings.Join([]string{
+				"• Ran git diff internal/collie/cli_auth.go",
+				"  │ +Choose how you want to use Codex.",
+				"  │ +› Sign in with ChatGPT",
+				"  │ +  Use an API key",
+				"  └ exit 0",
+				"❯ ",
+			}, "\n"),
+		},
+		{
+			name: "single standalone option without header or paired key option",
+			screen: strings.Join([]string{
+				"Choose a model for this session:",
+				"› Use an API key",
+				"  Cancel",
+			}, "\n"),
+		},
+		{
+			name: "assistant bullet prose discussing gemini and opencode login",
+			screen: strings.Join([]string{
+				"● Checked all CLI sign-in screens:",
+				"  How would you like to authenticate for this project?",
+				"  ● 1. Login with Google",
+				"  Connect a provider",
+				"  Run 'opencode auth login'",
+			}, "\n"),
+		},
+	}
+
+	for _, tc := range negatives {
+		tc := tc
+		t.Run("negative/"+tc.name, func(t *testing.T) {
+			t.Parallel()
+			if wall, ok := detectCLIAuthWallEx(tc.screen, cliAuthDetectOptions{}); ok {
+				t.Fatalf("detectCLIAuthWallEx(%q) false-positived: %+v", tc.name, wall)
+			}
+		})
+	}
+
+	// Verify explicit specs for newly covered CLIs without altering existing ones.
+	if spec := cliAuthSpecFor("gemini"); spec.WebKind != "gemini" || spec.DisplayName != "Gemini CLI" || spec.Bin != "gemini" || spec.LoginCmd != "gemini" {
+		t.Fatalf("cliAuthSpecFor(gemini) = %+v", spec)
+	}
+	if spec := cliAuthSpecFor("opencode"); spec.WebKind != "opencode" || spec.DisplayName != "OpenCode" || spec.Bin != "opencode" || spec.LoginCmd != "opencode auth login" {
+		t.Fatalf("cliAuthSpecFor(opencode) = %+v", spec)
+	}
+	if spec := cliAuthSpecFor(windowsCodexKind); spec.Bin != "codex.exe" || spec.LoginCmd != "codex.exe login" {
+		t.Fatalf("cliAuthSpecFor(windows-codex) = %+v", spec)
+	}
+}
+
+func TestRouterCodexFirstRunAuthWallEntersAuthCard(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	mock := newCLIAuthMockHerdr()
+	mock.startMode = "block"
+	mock.startScreen = strings.Join([]string{
+		"╭─────────────────────────────────────────────────────────╮",
+		"│ >_ OpenAI Codex (v0.45.0)                               │",
+		"╰─────────────────────────────────────────────────────────╯",
+		"",
+		"Choose how you want to use Codex.",
+		"",
+		"› Sign in with ChatGPT",
+		"  Sign in with Device Code",
+		"  Use an API key",
+	}, "\n")
+	_, sp := newCLIAuthTestSuper(t, mock, "codex")
+	sp.Ingest("chat", mainThread, "you", "hello codex", "", "", "e1")
+
+	sp.tick(ctx)
+	waitRouterLaunchSettled(t, sp)
+
+	sp.mu.Lock()
+	rErr := sp.routerErr
+	sp.mu.Unlock()
+	if rErr == nil || rErr.Code != "auth" || rErr.Reason != "not_signed_in" || rErr.Kind != "codex" || rErr.LoginCmd != "codex login" {
+		t.Fatalf("codex first-run routerErr = %+v, want code=auth reason=not_signed_in kind=codex login_cmd='codex login'", rErr)
+	}
+}
