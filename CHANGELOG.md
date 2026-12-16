@@ -4,6 +4,74 @@ All notable changes to Collie are documented in this file. Each release includes
 
 ---
 
+## v0.4.14 (2026-12-16)
+
+### Highlights
+
+- **Personal Timeline Search & 3-State Scope Filter (`web/js/{05a-collie-search-timeline.js,05a-collie-search.js}`, `internal/collie/{super_search.go,db.go}`, `docs/demo/`)**:
+  - Added a restrained monochrome 3-state scope tablist (All / Mine / Topics): empty search opens directly into a paginated "My recent messages" personal timeline (1-line summary, optional topic tag, timestamp, click/scroll/keyboard paging and return-to-spot jump), while the All tab shows a compact overview (My recent messages → Recent topics → Archived tasks with View all shortcuts) and infinite paging is limited to the Mine tab.
+  - Added optional `role=user` filtering to `GET /api/super/search` (keyword search limited to user-authored messages; empty query returns a newest-first user timeline using cursor pagination), sanitized snippet attachments/paths/auto-trigger prefixes, removed the redundant scope chip capsule, and split the search module into timeline and UI files.
+- **Custom Assistant Identity Across Sidebar, Drawer, Search & Quotes (`#41 by @DzAvril`, `web/js/{00-core-api-pickers.js,02-sidebar-routing.js,04-collie-chat.js,04c-collie-chat-threads.js,05a-collie-search.js,06-collie-asks-compose.js,06-super-render.js,14-files-lightbox.js,17-thread-drawer.js}`)**:
+  - The sidebar main chat entry, assistant speaker labels, quote strips, composer labels, transcript search hits, delete previews, and refresh hooks now follow the configured custom assistant nickname (`identityDisplayName()` / `quoteWhoLabel()`), with cache invalidation on identity revision changes.
+- **1px Reply Summary Threadlets, External Quote Strips & Unread Dock (`web/js/{04-collie-chat.js,06-super-render.js,14-files-lightbox.js,17-thread-drawer.js}`, `web/css/*`, `docs/demo/`)**:
+  - Decision card receipts now mount a borderless 1px-hairline Collie reply summary link (pick-bound replies and folded custom replies resolve to the matching Collie reply without cross-talk), inline reply threadlets mount a compact Markdown-cleaned summary once Collie replies, and external quote strips wrap long unspaced tokens inline while deduplicating the 1:1 DM author label.
+  - The unread dock only arms when returning with 2 or more unread messages, using a restrained 1px fading hairline with a live count; unread separator text is left-aligned with a right-extending hairline.
+- **Move-to-Hover Plugin Message Action Previews & New Monochrome Icons (`#40 by @DzAvril`, `internal/collie/local_plugins.go`, `web/js/05d-message-actions.js`, `docs/{plugin-message-actions.md,agent-plugins.md}`)**:
+  - Added `gauge`, `chart`, and `activity` icon tokens across plugin manifests, sidebar entries, and message actions, plus 280 ms stationary hover previews that do not steal focus, pin-on-activation, shared in-flight topic requests, cancellation of obsolete detail loads, and 220 ms panel leave delay with selection-drag persistence.
+- **Storefront, Live Demo & Retina Media Refresh (`docs/index.html`, `scripts/demo/demo.js`, `docs/img/*`, `README.md`, `README.zh-CN.md`, `docs/llms.txt`)**:
+  - Revamped the landing page in a monochrome 1px light/dark aesthetic with EN/ZH toggle, refreshed the bilingual synthetic live demo (floating Notebook + Thread Drawer, slanted `#` inline cites, reply threadlets, external quote strips, personal timeline search, Pals 1-on-1 view, plugin message actions, quick Hub switcher), retook 20 2x Retina screenshots plus `hero-demo.mp4` / `demo.gif`, and redrew the architecture SVGs.
+
+### Features
+
+- **Search Palette Upgrade**: 3-state All / Mine / Topics scope tabs, empty-query personal timeline directory, overview caps with accessible View all actions, unified cursor-only pagination, and backend snippet/path sanitization (`983afb5`, `fd43e4b`, `dcb5b21`).
+- **Assistant Nickname Propagation**: sidebar entry, thread drawer, search results, quotes, composer, and delete previews all reflect the custom assistant display name; open search results and reply drafts refresh immediately after identity changes (`#41 by @DzAvril`, `50c8319`, `6224ddb`).
+- **Inline Reply Summary Threadlets**: 1px vertical hairline summary links under decision card receipts and inline in-place replies with jump/flash/return-stage behavior and reading-anchor scroll compensation (`58ebfdc`, `53a8c8c`).
+- **Unread Dock Threshold**: unread separator arms only at 2 or more unread messages (`53a8c8c`).
+- **Slanted `#` Inline Cite Icon**: replaced the insert-cite icon with a slanted 4-stroke `#` glyph and updated bilingual labels/tooltips (`afd2b4f`).
+- **Router Prompt Guidance**: tightened ROUTER.md short-anchor and inline-cite rules and expanded actionable next-step `--opt` guidance within the prompt byte budget (`a6aa1bd`, `904304b`).
+- **Plugin Message Actions UX**: `gauge` / `chart` / `activity` icons, hover previews, pinned activation, and stale-preview guards (`#40 by @DzAvril`, `f53f2eb`, `03dc23e`).
+
+### Bug Fixes
+
+- **Multi-CLI First-Run Login Walls & Pending Approval Bar**: unwrapped single-column TUI frames and recognized cursor-highlighted auth menu items for Codex and other supported CLIs, surfaced CLI sign-in hints with retry/terminal actions in the pending bar, and opened blocked router panes in live screen peek (`6935617`).
+- **Feishu Token Cache Eviction & Card Image Upload**: evicted rejected cached tenant access tokens on invalid-token retry codes so the SDK's retry refreshes cleanly, and replayed multipart card image uploads from a rewindable reader (`37fcd23`).
+- **Pending Decision Card Guards**: isolated external forwards and unrelated cards from same-topic supersede/recede decisions, requiring explicit references or substantial option overlap (`4d5c4cd`).
+- **Scroll, Drawer & Unread Regressions**: restored auto-scroll catch-up, drawer-open follow, active-turn unread suppression, left-aligned unread separator, and cross-async thread-drawer target focus preservation (`acdadad`, `e72a613`).
+- **iOS PWA & Mobile Polish**: fixed theme-color meta sync, naturally shrink-wrapped loaded portrait single thumbnails, guarded touch selection-quote taps, and stacked paired peers rows on narrow containers (`e5669f0`, `3395edd`).
+- **Peer Chat Event Quotes**: redesigned expanded peer chat events as frameless 1px hairline quotes with trimmed repeated headers, removed noisy meta rows, and polished card layout and search entry (`2091c6c`, `8d7401d`).
+- **Gallery Thumbnail Reliability**: routed thumbnail hit-testing to the outer button and moved Lightbox click delegation to the document capture phase so browser extensions or stopPropagation listeners cannot hijack thumbnail clicks (`c846703`).
+- **v0.4.14 P0/P1 Regressions & Nightly Dream Retry**: merged live SSE workers over cached topic details, fixed search auto-paging, lightbox pointer leaks, dynamic `--vh` consumers, notebook dedupe window, thread drawer attach/click handling, narrow table overflow, iPad keyboard detection, popover dismissal, iOS safe-area insets, and added one bounded automatic nightly dream retry after Hub restart (`f4dbdf9`).
+- **External Quote Wrapping & Author Dedup**: broke long unspaced tokens inline in collapsed quote strips and omitted duplicate DM author labels (`005e102`).
+- **Prose / Receipt Spacing**: restored outer-loose, inner-tight spacing between prose and stacked receipt blocks with a single margin source of truth (`21101a3`).
+- **Ended-Worker Cutoff**: `List()` now uses `Super.now()` for its 24-hour ended-worker cutoff (`93af636`).
+
+### Performance & Refactors
+
+- **Lazy Panels Chunk & Topic Payload Trim**: lazy-loaded the panels bundle chunk, capped historical ended `worker_links` in cached topic projections (with `worker_links_trimmed` flag; full links remain on `/api/super/topics/view`), deduplicated notebook boot work, and locked thumbnail aspect ratios (`fd997b5`).
+- **Web Layout & Viewport Batching**: batched layout reads/writes, skipped the `#wd-screen` observer, and synced `#hub-switch-pop` viewport height (`2dd09b6`).
+- **Worker GC/Display Lock Trimming**: reduced lock work in worker GC and display paths and isolated the grounding baseline slot (`e95616b`).
+- **Module Splits**: split `11-sessions-prefs-devices.js` into `11a-ext-history.js`, `11b-prefs-ui.js`, and `11c-devices-updates.js` with byte-identical bundle output (`2c4c56f`); split `05a-collie-search.js` into `05a-collie-search-timeline.js` and `05a-collie-search.js` (`dcb5b21`).
+
+### Docs & Website
+
+- **Storefront & Media Revamp**: bilingual live demo fixtures, monochrome 1px light/dark landing page, refreshed 20 Retina screenshots, compact H.264 hero video and GIF, redrawn architecture SVGs, and aligned READMEs / `docs/llms.txt` (`d363823`, `f215eca`, `dcba2a8`).
+- **Plugin Documentation**: documented mouse hover previews, focus/pin behavior, and the `gauge` / `chart` / `activity` icon tokens in `docs/plugin-message-actions.md` and `docs/agent-plugins.md` (`#40 by @DzAvril`).
+- **Static Demo Sync**: rebuilt `docs/demo/` from the latest `web/` bundle and revamped showcase data (`5226a84`).
+
+### Client / API Changes
+
+- **User Timeline Search (`GET /api/super/search`) — additive, backward compatible**:
+  - Added optional `role=user` query parameter. With `q` empty it returns a newest-first paginated directory of user-authored messages; with `q` non-empty it limits FTS/fallback hits to user-authored messages. Pagination uses the existing `cursor` parameter exclusively; response schema is unchanged.
+- **Topic Projection Trim Flag (`GET /api/super`, SSE `super`, `GET /api/super/topics/view`) — additive, backward compatible**:
+  - `SuperTopicView` adds optional `worker_links_trimmed` (`bool`, omitted unless historical ended `worker_links` were capped in the cached list projection); `GET /api/super/topics/view` still returns the full links.
+- **Local Plugin Icons (`plugin.json`, `status_cmd`, `GET /api/super/plugins`) — additive, backward compatible (`#40 by @DzAvril`)**:
+  - Plugin top-level `icon`, `sidebar.icon`, and `message_actions[].icon` now also accept `gauge`, `chart`, and `activity` in addition to the existing tokens.
+- **SQLite Storage Migration (internal, transparent to API clients)**:
+  - Startup adds partial index `entries_user_thread_n` on `entries(thread, n DESC) WHERE json_extract(data, '$.role') = 'user'` for the user timeline.
+- **Breaking changes**: None.
+
+---
+
 ## v0.4.13 (2026-12-15)
 
 ### Highlights
