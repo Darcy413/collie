@@ -351,6 +351,23 @@
     if (!box) return;
     box.innerHTML = collieAvatarImgHTML();
   }
+  function sideChatCollieLabel() {
+    return tx("side.chatCollieName", "和 {name} 对话", { name: identityDisplayName() });
+  }
+  function syncNavCollieLabel() {
+    const label = sideChatCollieLabel();
+    try {
+      const navName = $("#nav-collie .name");
+      if (navName && navName.textContent !== label) navName.textContent = label;
+    } catch {}
+    try {
+      const rail = $("#rail-collie");
+      if (rail) {
+        if (rail.title !== label) rail.title = label;
+        if (rail.getAttribute("aria-label") !== label) rail.setAttribute("aria-label", label);
+      }
+    } catch {}
+  }
   // Invalidate caches and repaint all identity surfaces.
   function applyIdentityToChrome() {
     try {
@@ -365,6 +382,7 @@
       const navIco = $("#nav-collie .nav-ico");
       if (navIco) navIco.innerHTML = collieAvatarImgHTML();
     } catch {}
+    syncNavCollieLabel();
     for (const sel of ["#super-thread", "#td-list"]) {
       const el = $(sel);
       if (el) { el._html = ""; el._sig = ""; }
@@ -7349,6 +7367,7 @@
     const navStText = r.turn_kind === "background" && (r.status === "working" || r.status === "waiting" || r.status === "starting")
       ? tx("collie.head.background", "后台处理中")
       : collieStatus(r.status);
+    syncNavCollieLabel();
     setText($("#nav-collie-sub"), navStText + (running ? tx("side.runningTasks", " · {n} 个任务在跑", { n: running }) : active.length ? tx("side.dispatchedTasks", " · 派出 {n} 个", { n: active.length }) : ""));
     const intErr = Math.max(0, Number(sup.integrations_summary?.error) || 0) + Math.max(0, Number(sup.plugins_summary?.error) || 0);
     const autoSub = formatAutoNavSub(sup);

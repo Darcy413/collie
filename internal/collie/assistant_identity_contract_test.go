@@ -83,6 +83,12 @@ func TestAssistantIdentityFrontendContract(t *testing.T) {
 		// must repaint with the custom identity; the top brand marks stay fixed.
 		`$("#nav-collie .nav-ico")`,
 		`navIco.innerHTML = collieAvatarImgHTML()`,
+		`function sideChatCollieLabel()`,
+		`function syncNavCollieLabel()`,
+		`$("#nav-collie .name")`,
+		`$("#rail-collie")`,
+		`side.chatCollieName`,
+		`syncNavCollieLabel();`,
 		// Pals modal keeps quiet personalization jump entry while omitting
 		// bulky per-row avatar chrome; chat rows still show synced pal avatars.
 		`pm-link-quiet`,
@@ -136,6 +142,7 @@ func TestAssistantIdentityFrontendContract(t *testing.T) {
 		`"identity.nameSavedToast"`,
 		`"identity.avatarSavedToast"`,
 		`"collie.banner.workingName"`,
+		`"side.chatCollieName"`,
 		`"peer.cardCustomize"`,
 		`"peer.cardCustomizeSub"`,
 		`"peer.cardAvatarAria"`,
@@ -234,5 +241,197 @@ func TestAssistantIdentityFrontendContract(t *testing.T) {
 				t.Errorf("identity.go must keep the SVG rejection contract marker %q", want)
 			}
 		}
+	}
+}
+
+// TestAssistantIdentitySidebarChatTitle verifies at runtime (Node + vm) that
+// the top-left main chat entry (#nav-collie .name) and collapsed rail entry
+// (#rail-collie title / aria-label) follow the customized assistant nickname,
+// fall back to default "Collie" when cleared/reset, stay consistent across
+// zh/en language switches, and never write nicknames through innerHTML.
+func TestAssistantIdentitySidebarChatTitle(t *testing.T) {
+	t.Parallel()
+	root, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatalf("abs root: %v", err)
+	}
+	script := `
+const assert = require("assert");
+const fs = require("fs");
+const path = require("path");
+const vm = require("vm");
+const { readWebAppJS } = require(path.join(process.cwd(), "scripts/web-bundle.cjs"));
+
+const i18nSrc = fs.readFileSync(path.join(process.cwd(), "web/i18n.js"), "utf8");
+const appSrc = readWebAppJS(process.cwd());
+
+function makeEl(attrs = {}) {
+  const map = new Map(Object.entries(attrs));
+  let _innerHTML = "";
+  let _innerHTMLWrites = 0;
+  return {
+    textContent: "",
+    title: "",
+    dataset: {},
+    get innerHTML() { return _innerHTML; },
+    set innerHTML(v) { _innerHTML = String(v); _innerHTMLWrites++; },
+    get innerHTMLWrites() { return _innerHTMLWrites; },
+    getAttribute(k) { return map.has(k) ? map.get(k) : null; },
+    setAttribute(k, v) { map.set(k, String(v)); },
+  };
+}
+
+const navName = makeEl({ "data-i18n": "side.chatCollie" });
+const navIco = makeEl();
+const planTitle = makeEl();
+const railCollie = makeEl({ "data-i18n-title": "side.chatCollie", "data-i18n-aria": "side.chatCollie" });
+
+const bySelector = {
+  "#nav-collie .name": navName,
+  "#nav-collie .nav-ico": navIco,
+  ".plan-title": planTitle,
+  "#rail-collie": railCollie,
+};
+
+const doc = {
+  documentElement: { lang: "zh-CN", dataset: {} },
+  body: {},
+  title: "Collie",
+  querySelector(sel) { return bySelector[sel] || null; },
+  querySelectorAll(sel) {
+    if (sel === "[data-i18n]") return [navName];
+    if (sel === "[data-i18n-title]") return [railCollie];
+    if (sel === "[data-i18n-aria]") return [railCollie];
+    return [];
+  },
+};
+
+const win = {
+  document: doc,
+  navigator: { language: "zh-CN" },
+  localStorage: { getItem: () => null, setItem: () => {} },
+  addEventListener: () => {},
+};
+win.window = win;
+win.globalThis = win;
+
+vm.runInNewContext(i18nSrc, win, { filename: "web/i18n.js" });
+const I = win.CollieI18n;
+assert.ok(I, "CollieI18n should be loaded");
+
+// Extract the real identity helpers from bundled web/app.js so this test
+// exercises the exact production implementation.
+function extractRange(src, startMarker, endMarker) {
+  const s = src.indexOf(startMarker);
+  const e = src.indexOf(endMarker, s);
+  assert.ok(s >= 0 && e > s, "failed to locate " + startMarker + " .. " + endMarker);
+  return src.slice(s, e);
+}
+
+const identityCore = extractRange(
+  appSrc,
+  "const COLLIE_DEFAULT_ICON_HTML =",
+  "async function processAvatarFile("
+);
+const identityChrome = extractRange(
+  appSrc,
+  "function sideChatCollieLabel()",
+  "let _dayBoundsAt = 0"
+);
+
+let postRes = { name: "Collie", assistant_name: "", assistant_avatar: "", default_name: "Collie", max_name_runes: 32, max_avatar_bytes: 65536 };
+const appCtx = {
+  window: win,
+  document: doc,
+  $: (sel) => bySelector[sel] || null,
+  esc: (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[c])),
+  tx: (k, zh, vars) => I.t(k, vars, zh),
+  api: async (url, opts) => {
+    if (url === "/api/identity" && opts && opts.method === "POST") {
+      const body = opts.body || {};
+      if (body.reset) {
+        postRes = { ...postRes, name: "Collie", assistant_name: "", assistant_avatar: "" };
+      } else if (typeof body.assistant_name === "string") {
+        const trimmed = body.assistant_name.trim();
+        postRes = { ...postRes, assistant_name: trimmed, name: trimmed || "Collie" };
+      }
+      return { ...postRes };
+    }
+    return { ...postRes };
+  },
+  loadPeerAvatarMap: async () => {},
+  renderSide: () => { appCtx.syncNavCollieLabel(); },
+  renderSuper: () => {},
+  renderThreadDrawer: () => {},
+  renderPrefs: () => {},
+  intModal: null,
+  intModalKind: "",
+};
+const probeCode = identityCore + "\n" + identityChrome + "\n" +
+  "globalThis.applyIdentityView = applyIdentityView;\n" +
+  "globalThis.applyIdentityToChrome = applyIdentityToChrome;\n" +
+  "globalThis.saveIdentityPatch = saveIdentityPatch;\n" +
+  "globalThis.syncNavCollieLabel = syncNavCollieLabel;\n" +
+  "globalThis.sideChatCollieLabel = sideChatCollieLabel;\n";
+appCtx.globalThis = appCtx;
+vm.runInNewContext(probeCode, appCtx, { filename: "identity-sidebar-probe.js" });
+
+I.onChange(() => { appCtx.renderSide(); });
+
+(async () => {
+  // 1) Default zh & en fallback when nickname is empty.
+  I.setLang("zh", { persist: false, notify: true });
+  assert.equal(navName.textContent, "和 Collie 对话");
+  assert.equal(railCollie.title, "和 Collie 对话");
+  assert.equal(railCollie.getAttribute("aria-label"), "和 Collie 对话");
+
+  I.setLang("en", { persist: false, notify: true });
+  assert.equal(navName.textContent, "Chat with Collie");
+  assert.equal(railCollie.title, "Chat with Collie");
+  assert.equal(railCollie.getAttribute("aria-label"), "Chat with Collie");
+
+  // 2) Saving custom nickname "Nexus" immediately updates sidebar + rail in both locales.
+  I.setLang("zh", { persist: false, notify: true });
+  await appCtx.saveIdentityPatch({ assistant_name: "Nexus" });
+  assert.equal(navName.textContent, "和 Nexus 对话");
+  assert.equal(railCollie.title, "和 Nexus 对话");
+  assert.equal(railCollie.getAttribute("aria-label"), "和 Nexus 对话");
+  assert.equal(planTitle.textContent, "Nexus");
+
+  // 3) Switching language while custom nickname is active preserves nickname (applyDOM must not leave hardcoded Collie).
+  I.setLang("en", { persist: false, notify: true });
+  assert.equal(navName.textContent, "Chat with Nexus");
+  assert.equal(railCollie.title, "Chat with Nexus");
+  assert.equal(railCollie.getAttribute("aria-label"), "Chat with Nexus");
+
+  I.setLang("zh", { persist: false, notify: true });
+  assert.equal(navName.textContent, "和 Nexus 对话");
+
+  // 4) Clearing nickname (empty string) immediately reverts to default "Collie".
+  await appCtx.saveIdentityPatch({ assistant_name: "" });
+  assert.equal(navName.textContent, "和 Collie 对话");
+  assert.equal(railCollie.title, "和 Collie 对话");
+  assert.equal(railCollie.getAttribute("aria-label"), "和 Collie 对话");
+
+  // 5) Restoring default ({ reset: true }) immediately reverts to default "Collie".
+  await appCtx.saveIdentityPatch({ assistant_name: "阿牧" });
+  assert.equal(navName.textContent, "和 阿牧 对话");
+  await appCtx.saveIdentityPatch({ reset: true });
+  assert.equal(navName.textContent, "和 Collie 对话");
+
+  // 6) XSS safety: HTML-like nickname is written via textContent/title/aria-label only, never innerHTML.
+  const payload = '<img src=x onerror="alert(1)">';
+  await appCtx.saveIdentityPatch({ assistant_name: payload });
+  assert.equal(navName.textContent, "和 " + payload + " 对话");
+  assert.equal(navName.innerHTMLWrites, 0, "#nav-collie .name must never use innerHTML");
+  assert.equal(railCollie.innerHTMLWrites, 0, "#rail-collie must never use innerHTML");
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+`
+	out, err := runNodeTest(t, root, script)
+	if err != nil {
+		t.Fatalf("sidebar chat title runtime test failed: %v\n%s", err, out)
 	}
 }

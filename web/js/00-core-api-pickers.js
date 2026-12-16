@@ -348,6 +348,23 @@
     if (!box) return;
     box.innerHTML = collieAvatarImgHTML();
   }
+  function sideChatCollieLabel() {
+    return tx("side.chatCollieName", "和 {name} 对话", { name: identityDisplayName() });
+  }
+  function syncNavCollieLabel() {
+    const label = sideChatCollieLabel();
+    try {
+      const navName = $("#nav-collie .name");
+      if (navName && navName.textContent !== label) navName.textContent = label;
+    } catch {}
+    try {
+      const rail = $("#rail-collie");
+      if (rail) {
+        if (rail.title !== label) rail.title = label;
+        if (rail.getAttribute("aria-label") !== label) rail.setAttribute("aria-label", label);
+      }
+    } catch {}
+  }
   // Invalidate caches and repaint all identity surfaces.
   function applyIdentityToChrome() {
     try {
@@ -362,6 +379,7 @@
       const navIco = $("#nav-collie .nav-ico");
       if (navIco) navIco.innerHTML = collieAvatarImgHTML();
     } catch {}
+    syncNavCollieLabel();
     for (const sel of ["#super-thread", "#td-list"]) {
       const el = $(sel);
       if (el) { el._html = ""; el._sig = ""; }
