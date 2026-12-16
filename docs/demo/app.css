@@ -8511,9 +8511,48 @@ a.td-worker.is-ended:hover { color: var(--fg-2); }
   transition: background-color 180ms ease, border-color 180ms ease, color 180ms ease;
 }
 .im-bubble.is-compact {
+  position: relative;
   display: inline-flex; align-items: center; justify-content: center;
   min-height: 28px; padding: 7px 12px;
   border-radius: 14px 14px 14px 5px;
+  cursor: default;
+}
+.im-bubble.is-compact:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--fg) 36%, transparent);
+  outline-offset: 2px;
+}
+.im-bubble.is-compact[data-tip]::after {
+  content: attr(data-tip);
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 6px);
+  z-index: 6;
+  width: max-content;
+  max-width: min(280px, calc(100vw - 96px));
+  padding: 5px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--bg-2);
+  color: var(--fg);
+  box-shadow: var(--shadow);
+  font-size: 11.5px;
+  font-weight: 450;
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(3px);
+  transition: opacity 150ms ease, transform 150ms ease, visibility 0s linear 150ms;
+}
+.im-bubble.is-compact[data-tip]:is(:hover, :focus-visible)::after {
+  opacity: 1;
+  visibility: visible;
+  transform: translateY(0);
+  transition: opacity 150ms ease, transform 150ms ease, visibility 0s linear 0s;
 }
 .im-bubble.is-slow {
   background: var(--attn-soft);
@@ -8609,10 +8648,12 @@ a.td-worker.is-ended:hover { color: var(--fg-2); }
 }
 @media (prefers-reduced-motion: reduce) {
   .im-bubble { transition: none; }
+  .im-bubble.is-compact[data-tip]::after { transition: none; transform: none; }
   .im-dots span { animation: none; }
 }
 @media (forced-colors: active) {
   .im-bubble { border: 1px solid CanvasText; background: Canvas; color: CanvasText; }
+  .im-bubble.is-compact[data-tip]::after { border: 1px solid CanvasText; background: Canvas; color: CanvasText; box-shadow: none; }
   .im-bubble.is-slow, .im-bubble.is-stuck { border-color: Highlight; }
   .im-dots span, .im-static-dot { background: CanvasText; forced-color-adjust: none; }
   .im-alert-ico { background: Highlight; color: HighlightText; forced-color-adjust: none; }

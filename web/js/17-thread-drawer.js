@@ -1604,9 +1604,10 @@
       }
       return false;
     }
-    const elapsedBucket = state.elapsedMs >= 1000 ? formatCompactDuration(state.elapsedMs) : "";
-    const silentBucket = state.silentMs >= 60000 ? formatCompactDuration(state.silentMs, { short: true }) : "";
-    const sig = [
+    // Structural signature intentionally excludes elapsed/silent buckets so live
+    // timer ticks patch data-tip/aria-label/meta in place without rebuilding DOM
+    // nodes (preserving hover tooltip state and 3-dot CSS animations).
+    const structSig = [
       curLang(),
       identityProfile.rev,
       state.phase,
@@ -1617,13 +1618,11 @@
       state.isRetrying ? 1 : 0,
       state.nudged ? 1 : 0,
       state.paneId || "",
-      state.busyTopicCount || 0,
+      state.busyTopicCount > 1 ? state.busyTopicCount : 0,
       routerNudgeInFlight ? 1 : 0,
-      elapsedBucket,
-      silentBucket,
     ].join("|");
-    if (sig !== tdWorkingEl._tdWkSig || wasHidden) {
-      tdWorkingEl._tdWkSig = sig;
+    if (structSig !== tdWorkingEl._tdWkSig || wasHidden) {
+      tdWorkingEl._tdWkSig = structSig;
       const who = identityDisplayName();
       const avHtml = `<span class="td-av collie" aria-hidden="true">${collieAvatarImgHTML()}</span>`;
       const bubbleHtml = renderRouterTypingBubbleHTML(state);
@@ -1633,15 +1632,29 @@
       tdWorkingEl.innerHTML = compact
         ? `<div class="td-rail">${avHtml}</div><div class="td-content">${bubbleHtml}</div>`
         : `<div class="td-rail">${avHtml}</div><div class="td-content"><div class="td-node-top td-wk-top"><span class="td-who">${esc(who)}</span></div>${bubbleHtml}</div>`;
+      if (compact) {
+        const bubbleEl = tdWorkingEl.querySelector?.(".im-bubble.is-compact");
+        if (bubbleEl) bubbleEl._imLastTip = formatCompactTypingTip(state);
+      }
       tdWorkingEl.hidden = false;
       if (opts?.allowAutoScroll && wasAtBottom && tdBodyEl) {
         setTdScrollTop(tdBodyEl.scrollHeight, 120);
       }
+    } else {
+      patchRouterTypingBubbleInPlace(tdWorkingEl, state);
     }
     if (!state.offline && (state.phase === "working" || state.phase === "queued" || state.phase === "waking")) {
       scheduleRouterHealthTick();
     }
     return true;
+  }
+  function refreshThreadWorkingLive() {
+    if (!activeThreadRoot || !tdWorkingEl || tdWorkingEl.hidden) return false;
+    const allEntries = allKnownEntries();
+    const info = computeReplyThreads(allEntries);
+    const th = resolveThread(info, activeThreadRoot, activeThreadAnchor);
+    if (!th) return false;
+    return syncThreadWorkingRow(th, { allowAutoScroll: false });
   }
 
   function renderThreadDrawer(opts = {}) {

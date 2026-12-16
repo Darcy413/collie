@@ -41,6 +41,7 @@ func TestRouterTypingHealthUIAndNicknameBinding(t *testing.T) {
 		"html.is-bg .im-dots span",
 		"html.is-idle .im-dots span",
 		".td-working",
+		".im-bubble.is-compact[data-tip]::after",
 		".im-bubble.is-slow",
 		".im-bubble.is-stuck",
 		".im-bubble.is-offline",
@@ -113,7 +114,19 @@ function makeEl(id = "", tag = "DIV") {
     get className() { return this._className; },
     set className(v) { this.classList._setFromString(v); },
     get innerHTML() { return this._html; },
-    set innerHTML(v) { this._html = String(v || ""); },
+    set innerHTML(v) {
+      this._html = String(v || "");
+      this._innerHTMLSets = (this._innerHTMLSets || 0) + 1;
+      subBySel.clear();
+      const dtMatch = this._html.match(/data-tip="([^"]*)"/);
+      const arMatch = this._html.match(/aria-label="([^"]*)"/);
+      if (this._html.includes("im-bubble") && this._html.includes("is-compact")) {
+        const b = makeEl("", "DIV");
+        if (dtMatch) b.setAttribute("data-tip", dtMatch[1]);
+        if (arMatch) b.setAttribute("aria-label", arMatch[1]);
+        subBySel.set(".im-bubble.is-compact", b);
+      }
+    },
   };
   el.classList = makeClassList(el);
   return el;
@@ -129,10 +142,10 @@ tdWorkingEl.hidden = true;
 const tdBodyEl = getEl("td-body");
 const thPopList = getEl("collie-threads-list");
 
-const fixedNow = Date.parse("2026-12-16T14:30:00.000Z");
+let currentNow = Date.parse("2026-12-16T14:30:00.000Z");
 class FixedDate extends Date {
-  constructor(...a) { super(...(a.length ? a : [fixedNow])); }
-  static now() { return fixedNow; }
+  constructor(...a) { super(...(a.length ? a : [currentNow])); }
+  static now() { return currentNow; }
 }
 const store = new Map();
 const doc = {
@@ -248,9 +261,29 @@ assert.ok(tdWorkingEl.innerHTML.includes("im-dots"), "active stage must render i
 assert.equal(tdWorkingEl.innerHTML.includes("im-text"), false, "active stage must omit visible text label");
 assert.equal(tdWorkingEl.innerHTML.includes("im-badge"), false, "active stage must omit green active badge");
 assert.equal(tdWorkingEl.innerHTML.includes("td-wk-top"), false, "active stage must omit redundant sender name row");
-assert.ok(tdWorkingEl.innerHTML.includes('title="Collie 正在处理… · 24s"'), "active stage title must carry dynamic nickname + elapsed, got: " + tdWorkingEl.innerHTML);
+assert.equal(tdWorkingEl.innerHTML.includes('title="'), false, "compact pill must not emit native title attribute (avoid double tooltip)");
+assert.ok(tdWorkingEl.innerHTML.includes('data-tip="Collie 正在处理… · 24s"'), "active stage data-tip must carry dynamic nickname + elapsed, got: " + tdWorkingEl.innerHTML);
 assert.ok(tdWorkingEl.innerHTML.includes('aria-label="Collie 正在处理… · 24s"'), "active stage aria-label must carry dynamic nickname + elapsed, got: " + tdWorkingEl.innerHTML);
 assert.equal(tdWorkingEl.innerHTML.includes("主 Agent"), false);
+
+// 1b) Consecutive live 1s ticks MUST NOT rewrite innerHTML or replace the bubble DOM node;
+//     data-tip and aria-label update in place so instant CSS hover tooltip & 3-dot animation never flicker!
+const setsBeforeTicks = tdWorkingEl._innerHTMLSets;
+const bubbleRefBefore = tdWorkingEl.querySelector(".im-bubble.is-compact");
+assert.ok(bubbleRefBefore, "compact bubble element must exist");
+currentNow += 1000;
+H.syncDrawerWorking(thA, { allowAutoScroll: false });
+assert.equal(tdWorkingEl._innerHTMLSets, setsBeforeTicks, "1s tick must NOT rewrite innerHTML");
+assert.equal(tdWorkingEl.querySelector(".im-bubble.is-compact"), bubbleRefBefore, "1s tick must keep exact bubble DOM node reference");
+assert.equal(bubbleRefBefore.getAttribute("data-tip"), "Collie 正在处理… · 25s", "1s tick must update data-tip in place");
+assert.equal(bubbleRefBefore.getAttribute("aria-label"), "Collie 正在处理… · 25s", "1s tick must update aria-label in place");
+currentNow += 2000;
+H.syncDrawerWorking(thA, { allowAutoScroll: false });
+assert.equal(tdWorkingEl._innerHTMLSets, setsBeforeTicks, "subsequent ticks must keep zero innerHTML rebuilds");
+assert.equal(tdWorkingEl.querySelector(".im-bubble.is-compact"), bubbleRefBefore, "bubble DOM node must stay stable across ticks");
+assert.equal(bubbleRefBefore.getAttribute("data-tip"), "Collie 正在处理… · 27s");
+assert.equal(bubbleRefBefore.getAttribute("aria-label"), "Collie 正在处理… · 27s");
+currentNow = Date.parse("2026-12-16T14:30:00.000Z");
 
 // Waiting-timer topic without router_busy must NOT show #td-working
 assert.equal(H.syncDrawerWorking(thTimer, { allowAutoScroll: true }), false);
@@ -262,10 +295,10 @@ assert.ok(thPopList.innerHTML.includes("is-collie-busy"), "topic list must mark 
 assert.ok(thPopList.innerHTML.includes("Collie 处理中，"), "topic list must include accessible Collie prefix, got: " + thPopList.innerHTML);
 assert.ok(thPopList.innerHTML.includes("is-waiting"), "waiting timer topic must remain distinct");
 
-// 2) Custom nickname ("小牧") dynamically propagates across drawer title/aria-label, main timeline, and topic list!
+// 2) Custom nickname ("小牧") dynamically propagates across drawer data-tip/aria-label, main timeline, and topic list!
 H.setNickname("小牧");
 H.syncDrawerWorking(thA, { allowAutoScroll: true });
-assert.ok(tdWorkingEl.innerHTML.includes('title="小牧 正在处理… · 24s"'), "custom nickname must update compact #td-working title: " + tdWorkingEl.innerHTML);
+assert.ok(tdWorkingEl.innerHTML.includes('data-tip="小牧 正在处理… · 24s"'), "custom nickname must update compact #td-working data-tip: " + tdWorkingEl.innerHTML);
 assert.ok(tdWorkingEl.innerHTML.includes('aria-label="小牧 正在处理… · 24s"'), "custom nickname must update compact #td-working aria-label: " + tdWorkingEl.innerHTML);
 assert.equal(tdWorkingEl.innerHTML.includes("Collie 正在处理"), false);
 H.renderMenu();
@@ -343,7 +376,7 @@ H.setSup({
   threads: [],
 });
 H.syncDrawerWorking(H.threads(baseEntries).allThreads.get("e1"), { allowAutoScroll: true });
-assert.ok(tdWorkingEl.innerHTML.includes('title="Nova 正在整理后台汇报… · 15s"'), "worker trigger compact pill must keep worker-report copy in title: " + tdWorkingEl.innerHTML);
+assert.ok(tdWorkingEl.innerHTML.includes('data-tip="Nova 正在整理后台汇报… · 15s"'), "worker trigger compact pill must keep worker-report copy in data-tip: " + tdWorkingEl.innerHTML);
 assert.ok(tdWorkingEl.innerHTML.includes('aria-label="Nova 正在整理后台汇报… · 15s"'), "worker trigger compact pill must keep worker-report copy in aria-label: " + tdWorkingEl.innerHTML);
 assert.equal(tdWorkingEl.innerHTML.includes("im-text"), false, "worker active stage must stay compact 3-dot pill");
 

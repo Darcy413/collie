@@ -1193,19 +1193,24 @@
       routerHealthTickTimer = 0;
     }
   }
+  var routerHealthTickStep = 0;
   function scheduleRouterHealthTick() {
     if (routerHealthTickTimer || document.hidden || view !== "collie" || isHubDisconnected()) return;
+    const tdWk = $("#td-working");
+    const hasTd = !!(activeThreadRoot && tdWk && !tdWk.hidden);
+    const delayMs = hasTd ? 1000 : 5000;
     routerHealthTickTimer = setTimeout(() => {
       routerHealthTickTimer = 0;
       if (document.hidden || view !== "collie" || isHubDisconnected()) return;
-      const tdWk = $("#td-working");
-      const supWk = $("#super-working");
-      const needTd = !!(activeThreadRoot && tdWk && !tdWk.hidden);
-      const needSup = !!(supWk && !supWk.hidden && (superBusyShown?.health === "slow" || superBusyShown?.health === "stuck"));
-      if (needTd && typeof syncThreadDrawer === "function") syncThreadDrawer({ skipMeta: true });
-      if (needSup) renderSuper({ busyTimer: true });
+      const curTdWk = $("#td-working");
+      const curSupWk = $("#super-working");
+      const needTd = !!(activeThreadRoot && curTdWk && !curTdWk.hidden);
+      const needSup = !!(curSupWk && !curSupWk.hidden && (superBusyShown?.health === "slow" || superBusyShown?.health === "stuck"));
+      routerHealthTickStep = (routerHealthTickStep + 1) % 5;
+      if (needTd && typeof refreshThreadWorkingLive === "function") refreshThreadWorkingLive();
+      if (needSup && (!needTd || routerHealthTickStep === 0)) renderSuper({ busyTimer: true });
       if (needTd || needSup) scheduleRouterHealthTick();
-    }, 5000);
+    }, delayMs);
   }
   async function triggerRouterNudge() {
     if (routerNudgeInFlight) return;
@@ -1240,6 +1245,71 @@
       || (info.phase === "working" && info.health !== "slow" && info.health !== "stuck")
     ));
   }
+  function formatCompactTypingTip(info) {
+    const name = identityDisplayName();
+    if (info.phase === "waking" || info.phase === "queued") {
+      const base = info.phase === "waking"
+        ? tx("collie.typing.waking", "{name} 正在醒来…", { name })
+        : tx("collie.typing.queued", "排队等待 {name} 接手…", { name });
+      return info.elapsedMs >= 1000 ? `${base} · ${formatCompactDuration(info.elapsedMs)}` : base;
+    }
+    const base = info.source === "worker"
+      ? tx("collie.typing.workerReport", "{name} 正在整理后台汇报…", { name })
+      : info.source === "timer"
+        ? tx("collie.typing.timer", "{name} 正在处理定时任务…", { name })
+        : tx("collie.typing.processing", "{name} 正在处理…", { name });
+    const parts = [base];
+    if (info.elapsedMs >= 1000) parts.push(formatCompactDuration(info.elapsedMs));
+    if (info.busyTopicCount > 1) parts.push(tx("collie.typing.multiTopic", "正并行处理 {n} 个话题", { n: info.busyTopicCount }));
+    return parts.join(" · ");
+  }
+  function formatSlowTypingMeta(info) {
+    if (!info.hasRecentProgress && info.silentMs >= 60000) {
+      return tx("collie.typing.slowMeta", "已 {elapsed} · 静默 {silent}", {
+        elapsed: formatCompactDuration(info.elapsedMs),
+        silent: formatCompactDuration(info.silentMs, { short: true }),
+      });
+    }
+    if (info.elapsedMs >= 1000) {
+      return tx("collie.typing.elapsedMeta", "已 {elapsed}", { elapsed: formatCompactDuration(info.elapsedMs) });
+    }
+    return "";
+  }
+  function formatStuckTypingText(info) {
+    const name = identityDisplayName();
+    if (info.nudged) {
+      return tx("collie.typing.stuckNudged", "{name} 疑似卡住 · 自动续跑后仍无新输出", { name });
+    }
+    const silentStr = formatCompactDuration(Math.max(info.silentMs, 60000), { short: true });
+    return tx("collie.typing.stuck", "{name} 疑似卡住 · {silent} 无新输出", { name, silent: silentStr });
+  }
+  function patchRouterTypingBubbleInPlace(hostEl, info) {
+    if (!hostEl || !info || info.offline) return;
+    if (isCompactTypingState(info)) {
+      const bubble = hostEl.querySelector?.(".im-bubble.is-compact");
+      if (!bubble) return;
+      const tip = formatCompactTypingTip(info);
+      if (bubble._imLastTip === tip) return;
+      bubble._imLastTip = tip;
+      bubble.setAttribute?.("data-tip", tip);
+      bubble.setAttribute?.("aria-label", tip);
+      return;
+    }
+    if (info.health === "slow") {
+      const metaEl = hostEl.querySelector?.(".im-meta-tag.is-slow");
+      if (!metaEl) return;
+      const nextMeta = formatSlowTypingMeta(info);
+      metaEl.hidden = !nextMeta;
+      if (metaEl.textContent !== nextMeta) metaEl.textContent = nextMeta;
+      return;
+    }
+    if (info.health === "stuck") {
+      const txtEl = hostEl.querySelector?.(".im-text");
+      if (!txtEl) return;
+      const nextTxt = formatStuckTypingText(info);
+      if (txtEl.textContent !== nextTxt) txtEl.textContent = nextTxt;
+    }
+  }
   function renderRouterTypingBubbleHTML(info) {
     const name = identityDisplayName();
     if (info.offline) {
@@ -1247,17 +1317,11 @@
       return `<div class="im-bubble is-offline"><div class="im-main"><span class="im-static-dot" aria-hidden="true"></span><span class="im-text">${esc(txt)}</span></div></div>`;
     }
     if (info.phase === "waking" || info.phase === "queued") {
-      const base = info.phase === "waking"
-        ? tx("collie.typing.waking", "{name} 正在醒来…", { name })
-        : tx("collie.typing.queued", "排队等待 {name} 接手…", { name });
-      const tip = info.elapsedMs >= 1000 ? `${base} · ${formatCompactDuration(info.elapsedMs)}` : base;
-      return `<div class="im-bubble is-queued is-compact" title="${esc(tip)}" aria-label="${esc(tip)}"><span class="im-dots is-queued" aria-hidden="true"><span></span><span></span><span></span></span></div>`;
+      const tip = formatCompactTypingTip(info);
+      return `<div class="im-bubble is-queued is-compact" tabindex="0" data-tip="${esc(tip)}" aria-label="${esc(tip)}"><span class="im-dots is-queued" aria-hidden="true"><span></span><span></span><span></span></span></div>`;
     }
     if (info.health === "stuck") {
-      const silentStr = formatCompactDuration(Math.max(info.silentMs, 60000), { short: true });
-      const txt = info.nudged
-        ? tx("collie.typing.stuckNudged", "{name} 疑似卡住 · 自动续跑后仍无新输出", { name })
-        : tx("collie.typing.stuck", "{name} 疑似卡住 · {silent} 无新输出", { name, silent: silentStr });
+      const txt = formatStuckTypingText(info);
       const pausedLbl = tx("collie.typing.stuckStopped", "动效已暂停");
       const actionsHtml = renderRouterStuckActionsHTML(info.paneId);
       return `<div class="im-bubble is-stuck"><div class="im-main"><span class="im-alert-ico" aria-hidden="true">!</span><span class="im-text">${esc(txt)}</span><span class="im-meta-tag is-stuck">${esc(pausedLbl)}</span></div>${actionsHtml}</div>`;
@@ -1268,30 +1332,15 @@
         : info.hasRecentProgress
           ? tx("collie.typing.slowActive", "{name} 仍在执行 · 终端有活动", { name })
           : tx("collie.typing.slowSilent", "{name} 处理较久 · 暂无新输出", { name });
-      const meta = (!info.hasRecentProgress && info.silentMs >= 60000)
-        ? tx("collie.typing.slowMeta", "已 {elapsed} · 静默 {silent}", {
-            elapsed: formatCompactDuration(info.elapsedMs),
-            silent: formatCompactDuration(info.silentMs, { short: true }),
-          })
-        : (info.elapsedMs >= 1000
-          ? tx("collie.typing.elapsedMeta", "已 {elapsed}", { elapsed: formatCompactDuration(info.elapsedMs) })
-          : "");
-      const metaHtml = meta ? `<span class="im-meta-tag is-slow">${esc(meta)}</span>` : "";
+      const meta = formatSlowTypingMeta(info);
+      const metaHtml = `<span class="im-meta-tag is-slow"${meta ? "" : " hidden"}>${esc(meta)}</span>`;
       const noteHtml = info.busyTopicCount > 1
         ? `<div class="td-wk-note">${esc(tx("collie.typing.multiTopic", "正并行处理 {n} 个话题", { n: info.busyTopicCount }))}</div>`
         : "";
       return `<div class="im-bubble is-slow"><div class="im-main"><span class="im-dots is-slow" aria-hidden="true"><span></span><span></span><span></span></span><span class="im-text">${esc(txt)}</span>${metaHtml}</div></div>${noteHtml}`;
     }
-    const base = info.source === "worker"
-      ? tx("collie.typing.workerReport", "{name} 正在整理后台汇报…", { name })
-      : info.source === "timer"
-        ? tx("collie.typing.timer", "{name} 正在处理定时任务…", { name })
-        : tx("collie.typing.processing", "{name} 正在处理…", { name });
-    const parts = [base];
-    if (info.elapsedMs >= 1000) parts.push(formatCompactDuration(info.elapsedMs));
-    if (info.busyTopicCount > 1) parts.push(tx("collie.typing.multiTopic", "正并行处理 {n} 个话题", { n: info.busyTopicCount }));
-    const tip = parts.join(" · ");
-    return `<div class="im-bubble is-active is-compact" title="${esc(tip)}" aria-label="${esc(tip)}"><span class="im-dots" aria-hidden="true"><span></span><span></span><span></span></span></div>`;
+    const tip = formatCompactTypingTip(info);
+    return `<div class="im-bubble is-active is-compact" tabindex="0" data-tip="${esc(tip)}" aria-label="${esc(tip)}"><span class="im-dots" aria-hidden="true"><span></span><span></span><span></span></span></div>`;
   }
   function isSuperWorkingRetrying(r) {
     return !!(r && r.turn_kind === "chat" && !r.replied && !r.dreaming && !r.handover && r.activity === "retrying");
