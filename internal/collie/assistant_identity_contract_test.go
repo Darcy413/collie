@@ -89,6 +89,15 @@ func TestAssistantIdentityFrontendContract(t *testing.T) {
 		`$("#rail-collie")`,
 		`side.chatCollieName`,
 		`syncNavCollieLabel();`,
+		// Thread drawer, topic previews, global search hits, quote labels and
+		// delete preview must follow the custom nickname with HTML escaping.
+		`const threadWhoLabel = (e) => (e?.role === "user" ? tx("common.you", "你") : identityDisplayName());`,
+		`const quoteWhoLabel = (who) => {`,
+		`const who = h.role === "user" ? tx("common.you", "你") : h.role === "event" ? tx("peer.searchHitWho", "狗友") : identityDisplayName();`,
+		`<span class="ss-who ${h.role === "user" ? "user" : h.role === "event" ? "task" : "collie"}">${esc(who)}</span>`,
+		`window.__collieRefreshSearchResults?.();`,
+		`function syncReplyDraftWho()`,
+		`const who = item.role === "user" ? tx("common.you", "你") : item.role === "event" ? tx("collie.taskCard", "任务动态") : identityDisplayName();`,
 		// Pals modal keeps quiet personalization jump entry while omitting
 		// bulky per-row avatar chrome; chat rows still show synced pal avatars.
 		`pm-link-quiet`,
@@ -433,5 +442,358 @@ I.onChange(() => { appCtx.renderSide(); });
 	out, err := runNodeTest(t, root, script)
 	if err != nil {
 		t.Fatalf("sidebar chat title runtime test failed: %v\n%s", err, out)
+	}
+}
+
+// TestAssistantIdentityThreadDrawerAndSearchLiveSync exercises the full bundled
+// web/app.js in Node + vm to verify that custom assistant nicknames apply across
+// thread drawer rows/branch refs/target banners/quotes, topic previews, global
+// search chat hits, composer quote drafts, and delete-message previews; refresh
+// immediately on save/clear/reset while drawer & search remain open; survive
+// zh/en language switches; and HTML-escape nicknames everywhere.
+func TestAssistantIdentityThreadDrawerAndSearchLiveSync(t *testing.T) {
+	t.Parallel()
+	root, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatalf("abs root: %v", err)
+	}
+	script := `
+const assert = require("assert");
+const fs = require("fs");
+const path = require("path");
+const vm = require("vm");
+const { readWebAppJS } = require(path.join(process.cwd(), "scripts/web-bundle.cjs"));
+
+const i18nSrc = fs.readFileSync(path.join(process.cwd(), "web/i18n.js"), "utf8");
+const appSrc = readWebAppJS(process.cwd());
+
+function makeClassList() {
+  const s = new Set();
+  return {
+    add: (...xs) => xs.forEach((x) => s.add(x)),
+    remove: (...xs) => xs.forEach((x) => s.delete(x)),
+    toggle: (x, f) => { const on = f === undefined ? !s.has(x) : !!f; on ? s.add(x) : s.delete(x); return on; },
+    contains: (x) => s.has(x),
+  };
+}
+
+const els = new Map();
+function makeEl(id = "", tag = "DIV") {
+  const attrs = new Map(), listeners = new Map();
+  let _html = "", _txt = "";
+  const el = {
+    id, tagName: tag, localName: tag.toLowerCase(), nodeType: 1,
+    hidden: false, disabled: false, open: false, checked: false, value: "", title: "", tabIndex: 0,
+    scrollLeft: 0, scrollTop: 0, scrollWidth: 0, clientWidth: 0, scrollHeight: 0, clientHeight: 0,
+    style: { setProperty() {}, removeProperty() {}, getPropertyValue: () => "" },
+    dataset: {}, classList: makeClassList(), children: [],
+    get innerHTML() { return _html; }, set innerHTML(v) { _html = String(v ?? ""); },
+    get textContent() { return _txt; }, set textContent(v) { _txt = String(v ?? ""); },
+    setAttribute(k, v) { attrs.set(k, String(v)); },
+    getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+    removeAttribute(k) { attrs.delete(k); },
+    hasAttribute(k) { return attrs.has(k); },
+    addEventListener(t, fn) { if (!listeners.has(t)) listeners.set(t, []); listeners.get(t).push(fn); },
+    removeEventListener() {},
+    querySelector(sel) {
+      if (sel.startsWith("#")) return getEl(sel);
+      return getEl((el.id || "el") + "::" + sel);
+    },
+    querySelectorAll: () => [],
+    closest: () => null,
+    contains: () => false,
+    focus() {}, blur() {}, scrollIntoView() {}, setSelectionRange() {}, remove() {},
+    showModal() { el.open = true; },
+    close() { el.open = false; },
+    append(...cs) { el.children.push(...cs); },
+    prepend(...cs) { el.children.unshift(...cs); },
+    appendChild(c) { el.children.push(c); return c; },
+    insertBefore(c) { el.children.push(c); return c; },
+    replaceChildren(...cs) { el.children = cs; },
+    after() {}, before() {},
+    animate: () => ({ finished: Promise.resolve(), cancel() {}, onfinish: null }),
+    getBoundingClientRect: () => ({ top: 0, left: 0, right: 400, bottom: 300, width: 400, height: 300 }),
+  };
+  return el;
+}
+function getEl(sel) {
+  if (!els.has(sel)) els.set(sel, makeEl(sel.startsWith("#") ? sel.slice(1) : sel));
+  return els.get(sel);
+}
+
+let identityState = {
+  name: "Collie", assistant_name: "", assistant_avatar: "",
+  default_name: "Collie", max_name_runes: 32, max_avatar_bytes: 65536,
+};
+const deletePreviewPayload = {
+  ids: ["e1", "e2"],
+  items: [
+    { id: "e1", role: "user", text: "Check latency" },
+    { id: "e2", role: "collie", text: "Latency is healthy" },
+  ],
+  queued_ids: [],
+};
+
+const storage = new Map();
+const ctx = vm.createContext({
+  console, Math, Date, JSON, RegExp, Set, Map, Array, Object, String, Number, Boolean, Error, Promise, URL, URLSearchParams,
+  encodeURIComponent, decodeURIComponent, parseInt, parseFloat, isNaN, isFinite,
+  setTimeout: () => 1, clearTimeout() {}, setInterval: () => 1, clearInterval() {},
+  requestAnimationFrame: (fn) => { fn(0); return 1; }, cancelAnimationFrame() {},
+  queueMicrotask: (fn) => Promise.resolve().then(fn),
+  performance: { now: () => 1000 },
+  innerWidth: 1440, innerHeight: 900, devicePixelRatio: 2,
+  visualViewport: { width: 1440, height: 900, offsetTop: 0, scale: 1, addEventListener() {}, removeEventListener() {} },
+  scrollTo() {}, open() {}, getSelection: () => ({ isCollapsed: true, toString: () => "" }),
+  navigator: { platform: "MacIntel", language: "zh-CN", languages: ["zh-CN"], userAgent: "Test", clipboard: { writeText: async () => {} } },
+  location: { origin: "http://127.0.0.1:7788", href: "http://127.0.0.1:7788/#/collie", hash: "#/collie", pathname: "/", search: "" },
+  history: { replaceState() {}, pushState() {} },
+  localStorage: { getItem: (k) => (storage.has(k) ? storage.get(k) : null), setItem: (k, v) => storage.set(k, String(v)), removeItem: (k) => storage.delete(k) },
+  sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+  matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+  getComputedStyle: () => ({ getPropertyValue: () => "", paddingLeft: "14px", paddingRight: "14px", paddingTop: "12px", paddingBottom: "12px" }),
+  addEventListener() {}, removeEventListener() {}, dispatchEvent() {},
+  fetch: async (url, opts = {}) => {
+    const u = String(url || "");
+    const method = String(opts.method || "GET").toUpperCase();
+    const body = opts.body ? JSON.parse(opts.body) : {};
+    if (u.endsWith("/api/identity") && method === "POST") {
+      if (body.reset) {
+        identityState = { ...identityState, name: "Collie", assistant_name: "", assistant_avatar: "" };
+      } else if (typeof body.assistant_name === "string") {
+        const trimmed = body.assistant_name.trim();
+        identityState = { ...identityState, assistant_name: trimmed, name: trimmed || "Collie" };
+      }
+      return { ok: true, status: 200, headers: { get: () => "" }, json: async () => ({ ...identityState }), text: async () => JSON.stringify(identityState) };
+    }
+    if (u.endsWith("/api/identity")) {
+      return { ok: true, status: 200, headers: { get: () => "" }, json: async () => ({ ...identityState }), text: async () => JSON.stringify(identityState) };
+    }
+    if (u.endsWith("/api/chat/delete")) {
+      return { ok: true, status: 200, headers: { get: () => "" }, json: async () => deletePreviewPayload, text: async () => JSON.stringify(deletePreviewPayload) };
+    }
+    return { ok: true, status: 200, headers: { get: () => "" }, json: async () => ({}), text: async () => "{}" };
+  },
+  EventSource: function () { this.close = () => {}; this.addEventListener = () => {}; },
+  AbortController: function () { this.signal = {}; this.abort = () => {}; },
+  MutationObserver: function () { this.observe = () => {}; this.disconnect = () => {}; },
+  ResizeObserver: function () { this.observe = () => {}; this.disconnect = () => {}; },
+  IntersectionObserver: function () { this.observe = () => {}; this.disconnect = () => {}; },
+  CustomEvent: function (t, o) { this.type = t; this.detail = o?.detail; },
+  Event: function (t) { this.type = t; },
+  HTMLElement: function () {},
+  HTMLDialogElement: function () {},
+  Element: function () {},
+  Node: { ELEMENT_NODE: 1, TEXT_NODE: 3 },
+  CSS: { escape: (s) => String(s), supports: () => false },
+  document: {
+    hidden: false, visibilityState: "visible", activeElement: null,
+    documentElement: {
+      lang: "zh-CN", dataset: {}, classList: makeClassList(),
+      style: { setProperty() {}, removeProperty() {} },
+      getAttribute: () => "light", setAttribute() {}, removeAttribute() {},
+    },
+    body: makeEl("body", "BODY"),
+    head: makeEl("head", "HEAD"),
+    querySelector: (sel) => (sel === ".chat-delete" ? null : getEl(sel)),
+    querySelectorAll: () => [],
+    getElementById: (id) => getEl("#" + id),
+    createElement: (tag) => {
+      const el = makeEl("", tag.toUpperCase());
+      if (tag.toLowerCase() === "dialog") {
+        const turn = makeEl("del-turn", "INPUT");
+        turn.checked = true;
+        turn.parentElement = makeEl("del-turn-wrap", "LABEL");
+        turn.nextElementSibling = makeEl("del-turn-lbl", "SPAN");
+        const list = makeEl("del-list", "UL");
+        const cancelBtn = makeEl("del-cancel", "BUTTON");
+        const confirmBtn = makeEl("del-confirm", "BUTTON");
+        el._delList = list;
+        el.querySelector = (s) => {
+          if (s === '[value="turn"]') return turn;
+          if (s === "ul") return list;
+          if (s === ".confirm") return confirmBtn;
+          if (s === "footer button") return cancelBtn;
+          return makeEl("", "DIV");
+        };
+      }
+      return el;
+    },
+    createTextNode: (t) => ({ nodeType: 3, textContent: String(t) }),
+    addEventListener() {}, removeEventListener() {},
+  },
+});
+ctx.window = ctx;
+ctx.globalThis = ctx;
+
+vm.runInContext(i18nSrc, ctx, { filename: "web/i18n.js" });
+const bootMarker = "  boot();\n})();";
+assert.equal(appSrc.includes(bootMarker), true, "boot marker present in web/app.js");
+
+const expose = [
+  "  window.__ID_TEST = {",
+  "    saveIdentityPatch, applyIdentityView, applyIdentityToChrome, identityDisplayName,",
+  "    threadWhoLabel, quoteWhoLabel, computeReplyThreads, setReply,",
+  "    renderThreadDrawer, renderSuperQuoteHtml, buildSuperQuoteInfo, confirmChatDelete,",
+  "    setSup: (s) => { sup = normSup(s); },",
+  "    openDrawerOn: (rootId) => { activeThreadRoot = rootId; activeThreadAnchor = rootId; $('#thread-drawer').hidden = false; renderThreadDrawer(); },",
+  "    openSearchWithHits: (q, hits) => {",
+  "      $('#super-search-input').value = q;",
+  "      searchQuery = q; searchHits = hits; searchTotal = hits.length; searchHasMore = false;",
+  "      superSearchOpen = true; window.__collieRefreshSearchResults();",
+  "    },",
+  "  };",
+].join("\n");
+vm.runInContext(appSrc.replace(bootMarker, expose + "\n})();"), ctx, { filename: "web/app.js" });
+const T = ctx.__ID_TEST;
+const I = ctx.CollieI18n;
+
+// Seed a thread with an assistant reply, a branched reply referencing an assistant
+// parent, a root quote with canonical server who="Collie", and a missing older root.
+const now = Date.now();
+const entries = [
+  { id: "e1", role: "user", text: "Check cache hit rate", at: new Date(now - 120000).toISOString(), topic: "Cache audit", re: { entry: "e0", who: "Collie", text: "Previous audit note", excerpt: true } },
+  { id: "e2", role: "collie", text: "Hit rate is 96.4%", at: new Date(now - 90000).toISOString(), topic: "Cache audit", re: { entry: "e1", who: "你", text: "Check cache hit rate" } },
+  { id: "e3", role: "user", text: "What about p99?", at: new Date(now - 60000).toISOString(), topic: "Cache audit", re: { entry: "e2", who: "Collie", text: "Hit rate is 96.4%" } },
+  { id: "e4", role: "collie", text: "p99 is 14ms", at: new Date(now - 30000).toISOString(), topic: "Cache audit", re: { entry: "e2", who: "Collie", text: "Hit rate is 96.4%" } },
+];
+const topics = [{
+  root_id: "e0",
+  latest_id: "e4",
+  latest_role: "collie",
+  latest_at: entries[3].at,
+  entry_ids: ["e1", "e2", "e3", "e4"],
+  parent_ids: { e2: "e1", e3: "e2", e4: "e2" },
+  total_count: 5,
+  reply_count: 4,
+  branch_count: 1,
+  topic: "Cache audit",
+  title: "Cache audit",
+  preview: "p99 is 14ms",
+  preview_role: "collie",
+  missing_root: { id: "e0", who: "Collie", text: "Older root summary" },
+}];
+T.setSup({
+  router: { status: "idle", alive: true },
+  entries,
+  topics,
+  threads: [],
+  workers: [],
+  pending: [],
+  pinned: [],
+});
+
+const searchHits = [
+  { id: "e1", role: "user", at: entries[0].at, snippet: "Check cache hit rate" },
+  { id: "e2", role: "collie", at: entries[1].at, snippet: "Hit rate is 96.4%" },
+  { id: "e9", role: "event", at: entries[2].at, snippet: "Pal pinged" },
+];
+
+(async () => {
+  I.setLang("zh", { persist: false, notify: false });
+
+  // 1) Open thread drawer, search panel, and composer quote draft under default identity.
+  T.openDrawerOn("e0");
+  T.openSearchWithHits("cache", searchHits);
+  T.setReply(entries[1], { focus: false });
+
+  const tdList = getEl("#td-list");
+  const tdTargetText = getEl("#td-target-text");
+  const ssList = getEl("#super-search-list");
+  const reDraftWho = getEl("#re-draft").querySelector(".re-who");
+
+  assert.ok(tdList.innerHTML.includes('<span class="td-who">Collie</span>'), "drawer shows default Collie");
+  assert.ok(tdList.innerHTML.includes("<b>Collie</b>Older root summary"), "missing root quote shows default Collie");
+  assert.ok(tdList.innerHTML.includes('<span class="re-who">Collie</span>'), "root quote shows default Collie");
+  assert.ok(tdTargetText.innerHTML.includes("Collie"), "drawer target banner shows default Collie");
+  assert.equal(T.computeReplyThreads(entries).allThreads.get("e0").preview, "Collie：p99 is 14ms");
+  assert.ok(ssList.innerHTML.includes('<span class="ss-who collie">Collie</span>'), "search hit shows default Collie");
+  assert.ok(ssList.innerHTML.includes('<span class="ss-who user">你</span>'), "search user hit shows 你");
+  assert.ok(ssList.innerHTML.includes('<span class="ss-who task">狗友</span>'), "search event hit shows 狗友");
+  assert.equal(reDraftWho.textContent, "Collie", "composer quote draft shows default Collie");
+
+  // 2) Save custom nickname "Nexus" while thread drawer, search panel, and quote draft are OPEN.
+  await T.saveIdentityPatch({ assistant_name: "Nexus" });
+
+  assert.ok(tdList.innerHTML.includes('<span class="td-who">Nexus</span>'), "open thread drawer immediately updates .td-who to Nexus");
+  assert.ok(!tdList.innerHTML.includes('<span class="td-who">Collie</span>'), "open thread drawer drops stale Collie .td-who");
+  assert.ok(tdList.innerHTML.includes("Nexus「Hit rate is 96.4%」"), "open thread drawer updates branch ref parent label to Nexus");
+  assert.ok(tdList.innerHTML.includes("<b>Nexus</b>Older root summary"), "open thread drawer updates missing root quote label to Nexus");
+  assert.ok(tdList.innerHTML.includes('<span class="re-who">Nexus</span>'), "open thread drawer updates root quote label to Nexus");
+  assert.ok(tdTargetText.innerHTML.includes("Nexus"), "open thread drawer target banner updates to Nexus");
+  assert.equal(T.computeReplyThreads(entries).allThreads.get("e0").preview, "Nexus：p99 is 14ms", "topic preview cache invalidates and updates to Nexus");
+
+  assert.ok(ssList.innerHTML.includes('<span class="ss-who collie">Nexus</span>'), "open search panel immediately updates assistant hit to Nexus");
+  assert.ok(!ssList.innerHTML.includes('<span class="ss-who collie">Collie</span>'), "open search panel drops stale Collie hit label");
+  assert.ok(ssList.innerHTML.includes('<span class="ss-who user">你</span>'), "search user hit remains 你");
+  assert.ok(ssList.innerHTML.includes('<span class="ss-who task">狗友</span>'), "search event hit remains 狗友");
+  assert.equal(reDraftWho.textContent, "Nexus", "open composer quote draft updates to Nexus");
+
+  // Main chat quote rendering: internal canonical "Collie" maps to Nexus; external author "Collie" & pick "你选择了" stay verbatim.
+  const thInfo = T.computeReplyThreads(entries);
+  const byId = thInfo.byId;
+  const intQi = T.buildSuperQuoteInfo({ entry: "e2", who: "Collie", text: "Hit rate is 96.4%" }, "e3", 2, "", null, entries, thInfo, thInfo, { isUserEntry: true });
+  const intQuoteHtml = T.renderSuperQuoteHtml(intQi, entries[2], byId, thInfo, thInfo);
+  assert.ok(intQuoteHtml.includes('<span class="re-who">Nexus</span>'), "internal assistant quote renders custom nickname");
+
+  const extQi = T.buildSuperQuoteInfo({ who: "Collie", text: "Quoted external message" }, "e_ext", 0, "", null, entries, thInfo, thInfo, { isUserEntry: true });
+  const extQuoteHtml = T.renderSuperQuoteHtml(extQi, { id: "e_ext", role: "user", text: "hi" }, byId, thInfo, thInfo);
+  assert.ok(extQuoteHtml.includes('<span class="re-who">Collie</span>'), "external quote author named Collie must stay verbatim");
+
+  const pickQi = T.buildSuperQuoteInfo({ entry: "e2", who: "你选择了", text: "「继续」" }, "e_pick", 0, "", null, entries, thInfo, thInfo, { isUserEntry: true });
+  const pickQuoteHtml = T.renderSuperQuoteHtml(pickQi, { id: "e_pick", role: "user", text: "继续" }, byId, thInfo, thInfo);
+  assert.ok(pickQuoteHtml.includes('<span class="re-who">你选择了</span>'), "decision pick quote who must stay verbatim");
+
+  // Delete-message preview dialog reflects custom nickname via textContent.
+  ctx.document.body.children = [];
+  await T.confirmChatDelete("e2");
+  const delDialog = ctx.document.body.children.find((c) => c && c.tagName === "DIALOG");
+  assert.ok(delDialog, "confirmChatDelete mounts a dialog");
+  assert.equal(delDialog._delList.children.length, 2);
+  assert.equal(delDialog._delList.children[0].textContent, "你 · Check latency");
+  assert.equal(delDialog._delList.children[1].textContent, "Nexus · Latency is healthy");
+
+  // 3) Switching language while custom nickname is active keeps Nexus and translates user/pal labels.
+  I.setLang("en", { persist: false, notify: false });
+  ctx.window.__collieRefreshSearchLang();
+  T.renderThreadDrawer();
+  assert.ok(ssList.innerHTML.includes('<span class="ss-who collie">Nexus</span>'), "en search keeps Nexus");
+  assert.ok(ssList.innerHTML.includes('<span class="ss-who user">You</span>'), "en search translates user to You");
+  assert.ok(ssList.innerHTML.includes('<span class="ss-who task">Pal</span>'), "en search translates event to Pal");
+  assert.ok(tdList.innerHTML.includes('<span class="td-who">Nexus</span>'), "en drawer keeps Nexus");
+  assert.ok(tdList.innerHTML.includes('<span class="td-who">You</span>'), "en drawer translates user to You");
+
+  I.setLang("zh", { persist: false, notify: false });
+
+  // 4) XSS safety: HTML-like nickname is strictly escaped in search hits, drawer rows, and banner.
+  const payload = '<img src=x onerror="alert(1)">';
+  const escaped = '&lt;img src=x onerror=&quot;alert(1)&quot;&gt;';
+  await T.saveIdentityPatch({ assistant_name: payload });
+  assert.ok(ssList.innerHTML.includes('<span class="ss-who collie">' + escaped + '</span>'), "search hit HTML-escapes custom nickname");
+  assert.ok(!ssList.innerHTML.includes(payload), "search hit must never contain unescaped HTML payload");
+  assert.ok(tdList.innerHTML.includes('<span class="td-who">' + escaped + '</span>'), "drawer row HTML-escapes custom nickname");
+  assert.ok(!tdList.innerHTML.includes(payload), "drawer must never contain unescaped HTML payload");
+  assert.ok(tdTargetText.innerHTML.includes(escaped) && !tdTargetText.innerHTML.includes(payload), "drawer target banner HTML-escapes custom nickname");
+
+  // 5) Clearing and resetting custom nickname immediately revert all open surfaces to "Collie".
+  await T.saveIdentityPatch({ assistant_name: "" });
+  assert.ok(tdList.innerHTML.includes('<span class="td-who">Collie</span>'), "clearing nickname reverts open drawer to Collie");
+  assert.ok(ssList.innerHTML.includes('<span class="ss-who collie">Collie</span>'), "clearing nickname reverts open search to Collie");
+  assert.equal(reDraftWho.textContent, "Collie", "clearing nickname reverts open quote draft to Collie");
+
+  await T.saveIdentityPatch({ assistant_name: "阿牧" });
+  assert.ok(ssList.innerHTML.includes('<span class="ss-who collie">阿牧</span>'));
+  await T.saveIdentityPatch({ reset: true });
+  assert.ok(tdList.innerHTML.includes('<span class="td-who">Collie</span>'), "resetting identity reverts open drawer to Collie");
+  assert.ok(ssList.innerHTML.includes('<span class="ss-who collie">Collie</span>'), "resetting identity reverts open search to Collie");
+  assert.equal(T.computeReplyThreads(entries).allThreads.get("e0").preview, "Collie：p99 is 14ms");
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+`
+	out, err := runNodeTest(t, root, script)
+	if err != nil {
+		t.Fatalf("thread drawer & search live-sync runtime test failed: %v\n%s", err, out)
 	}
 }

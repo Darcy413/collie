@@ -387,6 +387,8 @@
     try { renderSide(); } catch {}
     try { renderSuper({ force: true }); } catch {}
     try { renderThreadDrawer(); } catch {}
+    try { window.__collieRefreshSearchResults?.(); } catch {}
+    try { syncReplyDraftWho(); } catch {}
     try { if (typeof view !== "undefined" && view === "prefs") renderPrefs(); } catch {}
     try {
       if (intModal?.open && intModalKind === "peers") {

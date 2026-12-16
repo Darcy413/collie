@@ -607,9 +607,9 @@
   function computeReplyThreads(allEntries) {
     const entries = allEntries || [];
     const topics = sup?.topics, threads = sup?.threads;
-    const detail = activeThreadTopic(), lang = curLang();
+    const detail = activeThreadTopic(), lang = curLang(), idRev = identityProfile.rev;
     const cached = _topicInfoCache;
-    if (cached?.entries === entries && cached.topics === topics && cached.threads === threads && cached.detail === detail && cached.lang === lang) {
+    if (cached?.entries === entries && cached.topics === topics && cached.threads === threads && cached.detail === detail && cached.lang === lang && cached.idRev === idRev) {
       return cached.info;
     }
     const byId = new Map(), allThreads = new Map(), allMsgToRoot = new Map();
@@ -656,6 +656,6 @@
     }
     const info = { byId, allThreads, allMsgToRoot, threads: grouped, msgToRoot, workerReportOf,
       parentOf: (e) => parents.get(entryKey(e)) || "" };
-    _topicInfoCache = { entries, topics, threads, detail, lang, info };
+    _topicInfoCache = { entries, topics, threads, detail, lang, idRev, info };
     return info;
   }

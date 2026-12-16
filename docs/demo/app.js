@@ -390,6 +390,8 @@
     try { renderSide(); } catch {}
     try { renderSuper({ force: true }); } catch {}
     try { renderThreadDrawer(); } catch {}
+    try { window.__collieRefreshSearchResults?.(); } catch {}
+    try { syncReplyDraftWho(); } catch {}
     try { if (typeof view !== "undefined" && view === "prefs") renderPrefs(); } catch {}
     try {
       if (intModal?.open && intModalKind === "peers") {
@@ -11928,7 +11930,11 @@
     const body = plain.replace(/[ \t]*—[ \t]*Collie$/, "").trimEnd();
     return body ? `${body}\n\n— Collie` : "— Collie";
   }
-  const threadWhoLabel = (e) => (e?.role === "user" ? tx("common.you", "你") : "Collie");
+  const threadWhoLabel = (e) => (e?.role === "user" ? tx("common.you", "你") : identityDisplayName());
+  const quoteWhoLabel = (who) => {
+    const s = String(who || "").trim();
+    return s === "Collie" ? identityDisplayName() : s;
+  };
   const isWorkerActiveStatus = (w) => !!w && !w.ended && ["working", "starting", "waiting", "blocked", "retrying"].includes(workerStatus(w));
   const META_PAREN_TOKEN_RE = /^(?:claude|codex|agy|antigravity|doubao|cursor|pi|omp|oh-my-pi|shell|hub|local|mac|macbook|devbox|linux|darwin|amd64|arm64|worker|agent|main|worktree|v?\d+(?:\.\d+)*|#t\d+|t\d+)$/i;
   function isMetaParen(inner) {
@@ -14945,9 +14951,9 @@
   function computeReplyThreads(allEntries) {
     const entries = allEntries || [];
     const topics = sup?.topics, threads = sup?.threads;
-    const detail = activeThreadTopic(), lang = curLang();
+    const detail = activeThreadTopic(), lang = curLang(), idRev = identityProfile.rev;
     const cached = _topicInfoCache;
-    if (cached?.entries === entries && cached.topics === topics && cached.threads === threads && cached.detail === detail && cached.lang === lang) {
+    if (cached?.entries === entries && cached.topics === topics && cached.threads === threads && cached.detail === detail && cached.lang === lang && cached.idRev === idRev) {
       return cached.info;
     }
     const byId = new Map(), allThreads = new Map(), allMsgToRoot = new Map();
@@ -14994,7 +15000,7 @@
     }
     const info = { byId, allThreads, allMsgToRoot, threads: grouped, msgToRoot, workerReportOf,
       parentOf: (e) => parents.get(entryKey(e)) || "" };
-    _topicInfoCache = { entries, topics, threads, detail, lang, info };
+    _topicInfoCache = { entries, topics, threads, detail, lang, idRev, info };
     return info;
   }
   const dismissedLocal = new Set();
@@ -17283,13 +17289,13 @@
         activeHits.forEach((h) => {
           const idx = optIdx++;
           searchFlat.push({ kind: "hit", key: "h:" + (h.id || idx), hit: h });
-          const who = h.role === "user" ? tx("common.you", "你") : h.role === "event" ? tx("peer.searchHitWho", "狗友") : "Collie";
+          const who = h.role === "user" ? tx("common.you", "你") : h.role === "event" ? tx("peer.searchHitWho", "狗友") : identityDisplayName();
           const at = +new Date(h.at) || 0;
           const srcLbl = cleanSourceBadgeLabel(h.source_label);
           const srcHtml = srcLbl ? `<span class="ss-src" title="${esc(srcLbl)}">${esc(srcLbl)}</span>` : "";
           const targetAttr = h.target_id ? ` data-target-id="${esc(h.target_id)}"` : "";
           parts.push(`<button type="button" class="ss-item" id="ss-opt-${idx}" role="option" aria-selected="false" data-hit-id="${esc(h.id)}"${targetAttr}>
-          <div class="ss-top"><span class="ss-who ${h.role === "user" ? "user" : h.role === "event" ? "task" : "collie"}">${who}</span>${srcHtml}<span class="ss-when"${at ? ` title="${esc(fullTime(at))}"` : ""}>${esc(at ? sepTime(at) : "")}</span></div>
+          <div class="ss-top"><span class="ss-who ${h.role === "user" ? "user" : h.role === "event" ? "task" : "collie"}">${esc(who)}</span>${srcHtml}<span class="ss-when"${at ? ` title="${esc(fullTime(at))}"` : ""}>${esc(at ? sepTime(at) : "")}</span></div>
           <div class="ss-snip">${highlightSnippet(h.snippet, q)}</div>
         </button>`);
         });
@@ -22228,6 +22234,7 @@
     const totalCount = openRoot ? trTh.totalCount : 0;
     const hasExplicitTopic = !!(hasNamedTopic && topicTitle);
     const workerLabel = isWorkerQuote ? quoteWorkerLabel(q, workerByNameMap) : "";
+    const dispWho = isWorkerQuote ? (workerLabel || (q.who || "").trim()) : quoteWhoLabel(q.who);
     const isExcerpt = !!q.excerpt;
     return {
       q,
@@ -22242,7 +22249,7 @@
       hasExplicitTopic,
       workerLabel,
       fullTitle: openRoot ? (trTh.fullTitle || "") : "",
-      sig: `${effectiveTargetId}|${openRoot}|${topicTitle}|${totalCount}|${hasExplicitTopic ? 1 : 0}|${isExcerpt ? 1 : 0}|${workerLabel}|${q.who || ""}|${q.worker || ""}|${q.text || ""}`,
+      sig: `${effectiveTargetId}|${openRoot}|${topicTitle}|${totalCount}|${hasExplicitTopic ? 1 : 0}|${isExcerpt ? 1 : 0}|${workerLabel}|${dispWho}|${q.worker || ""}|${q.text || ""}`,
     };
   }
 
@@ -22259,7 +22266,7 @@
     const useKnown = !!(knownTh && knownTh.totalCount > (trTh?.totalCount || 0));
     const effectiveTr = useKnown ? knownTr : tr;
     const effectiveTh = useKnown ? knownTh : trTh;
-    const quoteEntrySig = `${e.role || ""}|${e.at || ""}|${e.re?.entry || ""}|${e.re?.worker || ""}|${e.re?.who || ""}|${e.re?.excerpt ? 1 : 0}|${e.re?.text || ""}|${e.topic || ""}`;
+    const quoteEntrySig = `${e.role || ""}|${e.at || ""}|${e.re?.entry || ""}|${e.re?.worker || ""}|${quoteWhoLabel(e.re?.who)}|${e.re?.excerpt ? 1 : 0}|${e.re?.text || ""}|${e.topic || ""}`;
     const retainSticky = () => {
       const sticky = k ? stickyRenderedQuotes.get(k) : null;
       if (!sticky || sticky.entrySig !== quoteEntrySig || !sticky.qi) return null;
@@ -22399,7 +22406,7 @@
     const snipHtml = rawSnipHtml || (isWorkerQuote ? esc(workerLabel || "") : "");
     const reCls = isExcerpt ? "re is-excerpt" : "re";
     if (isExcerpt && targetId) {
-      const who = isWorkerQuote ? (workerLabel || (q.who || "").trim()) : (q.who || "").trim();
+      const who = isWorkerQuote ? (workerLabel || (q.who || "").trim()) : quoteWhoLabel(q.who);
       const hasTopicBar = !!(hasExplicitTopic && topicTitle);
       if (!hasTopicBar && !who && !rawSnip) return "";
       const body = hasTopicBar && rawSnip
@@ -22413,7 +22420,7 @@
       return `<a class="${reCls}" href="#" data-goto="${esc(targetId)}" title="${esc(tip)}">${body}</a>`;
     }
     if (openRoot) {
-      const title = topicTitle || (q.who || "").trim();
+      const title = topicTitle || quoteWhoLabel(q.who);
       if (!title && !snip) return "";
       const redundant = !isExcerpt && !!(title && snip && (
         isThreadPreviewRedundant(snip, title, fullTitle) ||
@@ -22428,7 +22435,7 @@
       const gotoAttr = targetId ? ` data-goto="${esc(targetId)}"` : "";
       return `<button type="button" class="${reCls}" data-open-thread="${esc(openRoot)}" data-focus-msg="${esc(eKey)}"${gotoAttr} aria-expanded="false" title="${esc(tip)}">${body}${tail}</button>`;
     }
-    const who = isWorkerQuote ? (workerLabel || (q.who || "").trim()) : (q.who || "").trim();
+    const who = isWorkerQuote ? (workerLabel || (q.who || "").trim()) : quoteWhoLabel(q.who);
     const hasTopicBar = !!(hasExplicitTopic && topicTitle);
     if (!hasTopicBar && !who && !rawSnip) return "";
     const topicRedundant = !isExcerpt && !!(hasTopicBar && snip && isThreadPreviewRedundant(snip, topicTitle, fullTitle));
@@ -25125,7 +25132,8 @@
       : "";
     replyTo = e ? {
       entry: e.id,
-      who: e.role === "user" ? tx("common.you", "你") : "Collie",
+      role: e.role || "",
+      who: e.role === "user" ? tx("common.you", "你") : identityDisplayName(),
       text: excerptText || e.text,
       ...(excerptText ? { excerpt: true } : {}),
       ...(resolvedTopic ? { topic: resolvedTopic } : {}),
@@ -25166,6 +25174,14 @@
       if (opts.focus !== false) $("#super-input")?.focus?.({ preventScroll: true });
     }
   };
+  function syncReplyDraftWho() {
+    if (!replyTo || replyTo.role === "user") return;
+    replyTo.who = identityDisplayName();
+    const box = $("#re-draft");
+    if (!box || box.hidden) return;
+    const whoEl = $(".re-who", box);
+    if (whoEl && replyTo.mode !== "supplement") whoEl.textContent = replyTo.who;
+  }
   function cancelComposerReplyTarget() {
     if (!replyTo) return;
     const prev = replyTo;
@@ -25536,7 +25552,7 @@
     const normRe = re?.entry
       ? {
         entry: String(re.entry),
-        who: re.who || "Collie",
+        who: re.who || identityDisplayName(),
         text: excerptText || re.text || "",
         ...(excerptText ? { excerpt: true } : {}),
       }
@@ -25825,7 +25841,7 @@
     try {
       await sendSuper(
         text,
-        e ? { entry: e.id, who: "Collie", text: e.text } : { entry: id, who: "Collie", text: "" },
+        e ? { entry: e.id, who: identityDisplayName(), text: e.text } : { entry: id, who: identityDisplayName(), text: "" },
         false,
         undefined,
         {
@@ -26073,7 +26089,7 @@
     try {
       await sendSuper(
         text,
-        e ? { entry: e.id, who: "Collie", text: e.text } : { entry: id, who: "Collie", text: "" },
+        e ? { entry: e.id, who: identityDisplayName(), text: e.text } : { entry: id, who: identityDisplayName(), text: "" },
         false,
         undefined,
         {
@@ -55575,7 +55591,7 @@
         for (const item of items) {
           if (!turn.checked && item.id !== id) continue;
           const li = document.createElement("li");
-          const who = item.role === "user" ? tx("common.you", "你") : item.role === "event" ? tx("collie.taskCard", "任务动态") : "Collie";
+          const who = item.role === "user" ? tx("common.you", "你") : item.role === "event" ? tx("collie.taskCard", "任务动态") : identityDisplayName();
           li.textContent = who + " · " + (item.text || item.id);
           list.append(li);
         }
@@ -56281,7 +56297,7 @@
     const inDrawer = !!triggerEl.closest?.("#thread-drawer");
     const promptText = tx("grounding.verifyPrompt", "请调工具核对一下上面这条回复里的关键信息，与实况一致就确认，有出入再说明");
     const entryTopic = resolveEntryTopicForVerify(entry);
-    const reObj = { entry: entry.id, who: "Collie", text: entry.text || "" };
+    const reObj = { entry: entry.id, who: identityDisplayName(), text: entry.text || "" };
     const mainSc = view === "collie" ? viewScroller("collie") : null;
     const commitRead = (!anchorWin && isCollieNearBottom(mainSc)) || computeUnreadInfo().count === 0;
     groundingVerifyState.set(entryId, "sending");
@@ -64544,6 +64560,8 @@
       sliceEnd,
       curDayStamp,
       curLang(),
+      identityProfile.rev,
+      peerAvatarVersion,
       tdMsgCtx.sig,
       th.missingRoot?.id || "",
       tdLoadingRoot ? 1 : 0,
@@ -64577,7 +64595,7 @@
           : tx("drawer.threadOlderOutWindow", "起点消息已超出当前历史窗口");
         const canLoad = !tdLoadingRoot && canLoadOlder();
         const mrId = th.missingRoot.id || "";
-        const mrWho = th.missingRoot.who || "";
+        const mrWho = quoteWhoLabel(th.missingRoot.who);
         const mrText = th.missingRoot.text || "";
         items.push({
           key: "__td_older__",
@@ -64615,7 +64633,8 @@
         const srvPickSig = m.pick ? `${m.pick.state || ""}:${m.pick.text || ""}` : "";
         const filesSig = Array.isArray(m.files) && m.files.length ? m.files.join(",") : "";
         const branchSig = isBranch && parent ? `${entryKey(parent)}|${parent.at || ""}|${threadWhoLabel(parent)}|${parent.text || ""}` : "";
-        const rootQuoteSig = hasRootQuote ? `${m.re.excerpt ? 1 : 0}|${m.re.entry || ""}|${m.re.who || ""}|${m.re.text}` : "";
+        const rootQuoteWho = hasRootQuote ? (hasExternalQuote ? (m.re.who || "") : quoteWhoLabel(m.re.who)) : "";
+        const rootQuoteSig = hasRootQuote ? `${m.re.excerpt ? 1 : 0}|${m.re.entry || ""}|${rootQuoteWho}|${m.re.text}` : "";
         const copyOpenTarget = m.role === "collie" ? resolveCopyOpenTarget(m, info.byId) : null;
         const copyOpenUsed = !!(copyOpenTarget && isCopyOpenUsed(m.id));
         const hasCoCheck = !!(copyOpenTarget && isPureCheckEntry(m));
@@ -64686,7 +64705,7 @@
                 : formatQuoteSnippet(m.re.text || "", m.re.entry ? (info.byId.get(m.re.entry) || null) : null))
               : null;
             const rootQuoteInner = hasRootQuote && !hasExternalQuote
-              ? `<span class="re-who">${esc(m.re.who || "")}</span><span class="re-snip">${rootQuoteFmt.html}</span>`
+              ? `<span class="re-who">${esc(rootQuoteWho)}</span><span class="re-snip">${rootQuoteFmt.html}</span>`
               : "";
             const rootQuoteHtml = !hasRootQuote
               ? ""
