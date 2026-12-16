@@ -22,7 +22,7 @@
     prefersReducedMotion, RECOMMENDED_ROUTINE_DEFAULTS, RECOMMENDED_ROUTINE_TOTAL, recommendedBaseSnapshot,
     recommendedRoutinesFrom, refreshInboxIfStale, releasePopoverClosePin, remote, renderCollieHead,
     renderRouterPendingBars, renderSide, renderSuper, renderTarget, repaintPeerAvatarSurfaces, replaceHash,
-    route, ROUTER, runeCount, seedPeerAvatarData, selectInboxThread, setText, showLogin, SOURCE_LABEL,
+    route, ROUTER, runeCount, seedPeerAvatarData, selectInboxThread, setText, shouldShowPeerSubject, showLogin, SOURCE_LABEL,
     SOURCE_ZH, standalonePluginsFor, STATUS_LABEL, stopPluginModalResources, store, stripThreadMarkdownLine,
     supportsNativeAnchorPositioning, supportsTopLayerExit, syncPick, tilde, tildeForMachine, timerForm,
     timerModal, timerRunsOpen, title, toast, toggleInboxRow, togglePluginCard, togglePluginSafeAutoUpdate,

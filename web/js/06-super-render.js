@@ -1238,12 +1238,15 @@
               if (topicSlug) metaParts.push(`#${topicSlug}`);
               if (msg?.created_at) metaParts.push(fullTime(msg.created_at));
               const metaText = metaParts.join(" · ");
-              const showSubj = rawTitle && rawBody && !rawBody.startsWith(rawTitle);
+              const showSubj = shouldShowPeerSubject(rawTitle, rawBody);
               return `<div class="ev-peer-detail-meta"><span class="ev-peer-detail-info">${esc(metaText)}</span><button type="button" class="ev-peer-detail-act" data-peer-ev-search="${esc(peerEvInfo.peerId)}" title="${esc(searchTitle)}">${ICON_PEER_EV_SEARCH}<span>${esc(tx("collie.evPeerSearchShort", "搜往来"))}</span></button></div>${showSubj ? `<div class="ev-peer-detail-subj">${esc(rawTitle)}</div>` : ""}<div class="ev-peer-detail-body">${esc(bodyText)}</div>`;
             })();
             detailHtml = `<div class="ev-peer-detail"${detailId ? ` id="${esc(detailId)}"` : ""}>${inner}</div>`;
           }
-          return `<div class="${peerCls}"${idAttr}${refAttr}><div class="ev-peer-head"><button type="button" class="ev-peer-toggle" aria-expanded="${expanded ? "true" : "false"}"${controlsAttr} title="${esc(toggleTitle)}"><span class="dot ${tone}"></span><span class="when">${whenStr}</span><span class="ev-text">${esc(evDisplayText)}</span><span class="ev-chev" aria-hidden="true">›</span></button><button type="button" class="ev-peer-search-btn" data-peer-ev-search="${esc(peerEvInfo.peerId)}" title="${esc(searchTitle)}" aria-label="${esc(searchTitle)}">${ICON_PEER_EV_SEARCH}</button></div>${detailHtml}</div>`;
+          const headSearchBtn = expanded
+            ? ""
+            : `<button type="button" class="ev-peer-search-btn" data-peer-ev-search="${esc(peerEvInfo.peerId)}" title="${esc(searchTitle)}" aria-label="${esc(searchTitle)}">${ICON_PEER_EV_SEARCH}</button>`;
+          return `<div class="${peerCls}"${idAttr}${refAttr}><div class="ev-peer-head"><button type="button" class="ev-peer-toggle" aria-expanded="${expanded ? "true" : "false"}"${controlsAttr} title="${esc(toggleTitle)}"><span class="dot ${tone}"></span><span class="when">${whenStr}</span><span class="ev-text">${esc(evDisplayText)}</span><span class="ev-chev" aria-hidden="true">›</span></button>${headSearchBtn}</div>${detailHtml}</div>`;
         },
       };
     }

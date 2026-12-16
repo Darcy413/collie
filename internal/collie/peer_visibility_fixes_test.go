@@ -209,9 +209,11 @@ assert.ok(!appSrc.includes("(unread && !isStub)"), "row class must not demote un
 
 // 3. Cut 2 + #t52134 + #t52139 CSS parity (light/dark tokens, softened notebook transitions, tightened working-row clearance)
 for (const [label, css] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCssSrc]]) {
-  for (const sel of [".ev-peer-toggle", ".ev-peer-detail", ".ev-peer-detail-body", ".ev-peer-search-btn"]) {
+  for (const sel of [".ev-peer-toggle", ".ev-peer-detail", ".ev-peer-detail-body", ".ev-peer-search-btn", ".event.is-peer-chat.is-expanded"]) {
     assert.ok(css.includes(sel), label + " missing Cut 2 selector " + sel);
   }
+  assert.ok(css.includes(".event.is-peer-chat.is-expanded .ev-peer-search-btn { display: none; }"), label + " must hide header search icon when expanded");
+  assert.ok(!css.includes("margin: 5px 8px 4px calc(var(--say-av"), label + " must not keep detached left-indented .ev-peer-detail card");
   assert.ok(css.includes("--np-ease: cubic-bezier(.22, 1, .36, 1);"), label + " missing softened --np-ease curve (#t52134)");
   assert.ok(css.includes("transform 360ms var(--np-ease)"), label + " missing softened 360ms desktop .notepane expand (#t52134)");
   assert.ok(css.includes("transform 350ms var(--np-ease)"), label + " missing softened 350ms drawer/mobile .notepane expand (#t52134)");
@@ -336,7 +338,7 @@ vm.runInNewContext(i18nSrc, ctx, { filename: "web/i18n.js" });
 const marker = "  boot();\n})();";
 const instrumented = appSrc.replace(
   marker,
-  "  globalThis.__T = { openPeerModal, togglePeerEventBody, buildSuperEventItem, buildSuperThreadItems, latestSpawnKeyByRef, computeSuperAttachedSpawns, setSup: (s) => { sup = normSup(s); }, setState: (s) => { state = s; }, peerEventExpandedIds, peerEventBodyCache, getDraft: () => intModalDraft, mountAppPanelsIfRegistered };\n})();"
+  "  globalThis.__T = { openPeerModal, togglePeerEventBody, shouldShowPeerSubject, buildSuperEventItem, buildSuperThreadItems, latestSpawnKeyByRef, computeSuperAttachedSpawns, setSup: (s) => { sup = normSup(s); }, setState: (s) => { state = s; }, peerEventExpandedIds, peerEventBodyCache, getDraft: () => intModalDraft, mountAppPanelsIfRegistered };\n})();"
 );
 vm.runInNewContext(instrumented, ctx, { filename: "web/app.js" });
 vm.runInNewContext(panelsSrc.replace("  return __panelsExport;\n};", "  Object.assign(globalThis.__T, { ensurePeerInvite });\n  return __panelsExport;\n};"), ctx, { filename: "web/app-panels.js" });
@@ -360,6 +362,7 @@ const T = ctx.__T;
   assert.ok(collapsedHtml.includes('class="event is-peer-chat has-chev"'), "collapsed gray bar keeps .event.is-peer-chat");
   assert.ok(collapsedHtml.includes('aria-expanded="false"'), "collapsed toggle exposes aria-expanded=false");
   assert.ok(collapsedHtml.includes('data-peer-ev-search="alice"'), "collapsed row exposes quiet search-in-chat button");
+  assert.equal((collapsedHtml.match(/data-peer-ev-search=/g) || []).length, 1, "collapsed row renders exactly 1 search entry");
   assert.ok(!collapsedHtml.includes("ev-peer-detail"), "collapsed row omits detail panel");
 
   const fakeEvEl = { dataset: { id: "e77", ref: "peer:alice:release-sync" }, querySelector: () => ({ textContent: evEntry.text }) };
@@ -368,10 +371,39 @@ const T = ctx.__T;
   assert.ok(fetchCalls.some((c) => c.url.includes("/api/super/peers/alice/messages") && c.url.includes("entry_id=e77")), "Cut 2: fetches /api/super/peers/alice/messages?entry_id=e77");
   const expandedHtml = T.buildSuperEventItem(evEntry, "e77", evEntry.at, new Map()).render();
   assert.ok(expandedHtml.includes('aria-expanded="true"'), "expanded toggle exposes aria-expanded=true");
+  assert.ok(expandedHtml.includes("ev-peer-detail-subj"), "expanded row renders .ev-peer-detail-subj when subject differs from body start");
   assert.ok(expandedHtml.includes("ev-peer-detail-body"), "expanded row renders .ev-peer-detail-body");
   assert.ok(expandedHtml.includes("&lt;script&gt;alert(1)&lt;/script&gt;"), "expanded body strictly HTML-escapes untrusted peer text");
   assert.ok(expandedHtml.includes("字段已切到 work_id"), "expanded body displays full pm_* message body");
   assert.ok(expandedHtml.includes("搜往来"), "expanded detail panel keeps search-correspondence entry");
+  assert.ok(!expandedHtml.includes("ev-peer-search-btn"), "expanded row omits duplicate header .ev-peer-search-btn");
+  assert.equal((expandedHtml.match(/data-peer-ev-search=/g) || []).length, 1, "expanded row renders exactly 1 search entry");
+
+  // B2) shouldShowPeerSubject: auto-truncated first-sentence titles (... / … / normalized whitespace) never duplicate above body.
+  assert.equal(T.shouldShowPeerSubject("这边在普通云开发机（Debian 10）装 ...", "这边在普通云开发机（Debian 10）装好了 CLI 工具和插件"), false, "trailing ' ...' truncated prefix must not render duplicate subject");
+  assert.equal(T.shouldShowPeerSubject("这边在普通云开发机…", "这边在普通云开发机装好了 CLI 工具和插件"), false, "trailing Unicode ellipsis truncated prefix must not render duplicate subject");
+  assert.equal(T.shouldShowPeerSubject("第一行 第二行 ……", "第一行\n  第二行\n第三行"), false, "whitespace-normalized truncated prefix must not render duplicate subject");
+  assert.equal(T.shouldShowPeerSubject("   ...  ", "任意正文"), false, "ellipsis-only subject must not render");
+  assert.equal(T.shouldShowPeerSubject("核对字段", ""), false, "empty body falls back to title so subject must not duplicate");
+  assert.equal(T.shouldShowPeerSubject("核对字段", "请确认完整原文第二行"), true, "distinct subject must render");
+  assert.equal(T.shouldShowPeerSubject("关于下周排期...", "我们先对齐一下发版窗口和回归清单"), true, "distinct subject ending with ellipsis must still render");
+
+  const truncEntry = { id: "e78", role: "event", ref: "peer:bob:topic-3e6e6e57", tone: "info", text: "Bob 的 Collie 发来协查：这边在普通云开发机（Debian 10）装 ...", at: "2026-12-16T07:44:00Z" };
+  T.peerEventExpandedIds.add("e78");
+  T.peerEventBodyCache.set("e78", {
+    state: "ready", seq: 99, err: "",
+    msg: {
+      msg_id: "pm_trunc_1", peer_id: "bob", topic_id: "topic-3e6e6e57", direction: "in", kind: "ask",
+      title: "这边在普通云开发机（Debian 10）装 ...",
+      body: "这边在普通云开发机（Debian 10）装好了 CLI 工具和插件。",
+      created_at: "2026-12-16T07:44:00Z",
+    },
+  });
+  const truncExpandedHtml = T.buildSuperEventItem(truncEntry, "e78", truncEntry.at, new Map()).render();
+  assert.ok(!truncExpandedHtml.includes("ev-peer-detail-subj"), "expanded row omits .ev-peer-detail-subj when title is auto-truncated body prefix");
+  assert.ok(truncExpandedHtml.includes("装好了 CLI 工具和插件"), "expanded row still renders full body");
+  assert.equal((truncExpandedHtml.match(/data-peer-ev-search=/g) || []).length, 1, "truncated-title expanded row has exactly 1 search entry");
+  T.peerEventExpandedIds.delete("e78");
 
   // Second click collapses cleanly without re-fetching.
   const callsBeforeCollapse = fetchCalls.length;

@@ -22,6 +22,18 @@
     if (k === "ack") return tx("peer.kindAck", "回执");
     return tx("peer.kindAsk", "协查");
   }
+  function shouldShowPeerSubject(rawTitle, rawBody) {
+    const title = String(rawTitle || "").trim();
+    const body = String(rawBody || "").trim();
+    if (!title || !body) return false;
+    const normTitle = title
+      .replace(/\s+/g, " ")
+      .replace(/(?:\s*(?:\.{2,}|…+))+\s*$/, "")
+      .trim();
+    if (!normTitle) return false;
+    const normBody = body.replace(/\s+/g, " ").trim();
+    return !normBody.startsWith(normTitle);
+  }
   async function togglePeerEventBody(evEl, opts = {}) {
     if (!evEl) return false;
     const entryId = String(evEl.dataset?.id || "").trim();

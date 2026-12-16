@@ -509,7 +509,7 @@
       const rawTitle = String(m.title || m.subject || "").trim();
       const rawBody = String(m.body || "").trim();
       const fullText = rawBody || rawTitle || "";
-      const showSubj = !!(rawTitle && rawBody && !rawBody.startsWith(rawTitle));
+      const showSubj = shouldShowPeerSubject(rawTitle, rawBody);
       const isLong = isPeerChatBodyLong(fullText);
       const expanded = d.historyExpandedIds.has(msgId);
       const displayText = isLong && !expanded ? truncatePeerChatBody(fullText) : fullText;
