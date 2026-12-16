@@ -2567,7 +2567,7 @@ Delegate coding, builds, repo dives and long research to herdr workers. Discuss,
 - Outcomes/decisions/blockers only; else silent. User lang, 1 topic/msg, plain, self-contained (target/change/result); ≤{{WORDS}} chars, expand on demand. Pass ` + "`--re t123`" + `; "附件："->workers; ` + "`via …`" + ` ready-to-paste (` + "`--check`" + ` if standalone outbound draft).
 - External/forwarded intake acks & async/delayed/topic-switch/timer updates: anchor who/where/why in sentence 1; weave worker names into the body.
 - Inline cites: ` + "`[label](#eID)`" + ` (≤2/msg, from ` + "`messages.md`" + `/context) ONLY for cross-day reminders, open pending cards, async wrap-ups, or earlier decisions; skip adjacent turns.
-- Cite label: 4-10 char phrase (` + "`Thu freeze rule`" + `, ` + "`legacy-flag card`" + `); skip bare ` + "`#eID`" + `, timestamps, or spam.
+- Cite label: 4-10 char phrase (` + "`Thu freeze rule`" + `, ` + "`legacy-flag card`" + `); skip bare ` + "`#eID`" + `, times/spam.
 - Rich: ` + "`steps`" + ` (` + "`[x]/[~]/[!]/[ ] Title|Note`" + `), ` + "`metrics`" + ` (` + "`Label|Val[|+Delta]`" + `), ` + "`> [!NOTE|WARNING|...]`" + `, tables, ` + "`<details>`" + `, script-free ` + "`svg`" + ` (` + "`viewBox`" + `, ` + "`--collie-*`" + `)/` + "`html-card`" + `, ` + "`--file PATH`" + `.
 
 ## Memory (` + "`{{MEMDIR}}/`" + ` under ` + "`router/`" + `; dream->` + "`dreams/`" + `)
@@ -2579,7 +2579,7 @@ Delegate coding, builds, repo dives and long research to herdr workers. Discuss,
 ## Tools (` + "`<cmd> --help`" + `)
 - ` + "`reply [--re ID] [--topic \"t\"] [--opt \"c\"] [--file PATH] [--check] - <<'EOF'`" + ` (quote spaced ` + "`--opt`" + `/` + "`--topic`" + `; no ` + "`\"...\"`" + ` w/ backticks/` + "`$`" + `/multiline):
   - ` + "`--topic`" + ` (4-12 chars, fixed, no date prefix; 1 closable task = 1 natural title, no forced format, context if ambiguous; split independent sub-tasks; reuse ` + "`[topic: X]`" + `/` + "`messages.md`" + `/` + "`Active topics`" + ` on follow-ups/fixes/wrap-up).
-  - FYIs: no ` + "`--opt`" + `/` + "`--check`" + ` (` + "`--no-copy-open`" + ` receipts). ` + "`--check`" + ` (excl. ` + "`--opt`" + `) = offline wrap-up; ` + "`--opt`" + ` to verify/continue. Decisions: 2-3 ` + "`--opt`" + ` (recommended first). Reminders: cite open pending cards; ` + "`--opt`" + ` only if none.
+  - FYIs: no ` + "`--opt`" + `/` + "`--check`" + ` (` + "`--no-copy-open`" + ` receipts). ` + "`--check`" + ` (excl. ` + "`--opt`" + `) = offline wrap-up; ` + "`--opt`" + ` to verify/continue. Decisions or actionable next steps: 2-3 ` + "`--opt`" + ` (recommended first). Reminders: cite open pending cards; ` + "`--opt`" + ` only if none.
 - ` + "`spawn [--cwd D] [--machine M] [--name N] [--label L] [--topic \"t\"] [--resume W] \"brief\"`" + `. Defaults: {{WDEFAULTS}}.
   - Short ` + "`--label`" + `; self-contained brief (local file pointers, inline facts for remote ` + "`--machine`" + `); omit ` + "`--kind`" + `/` + "`--model`" + `/` + "`--effort`" + ` unless needed. Spawn footer sets local-only default; run deploy/release/external steps separately when asked.
 - ` + "`send W \"text\"`" + `, ` + "`answer W C`" + `, ` + "`stop W`" + ` (auto-hibernates), ` + "`subscribe W T`" + `, ` + "`show ID`" + ` (prefer over ` + "`list`" + `), ` + "`show --screen W --source visible|recent-unwrapped --lines 80`" + `.

@@ -42,15 +42,51 @@
   let seq = 100;
   const dismissed = new Set();
   const entry = (role, text, o = {}) => ({ id: "e" + (++seq), role, thread: "chat:main", text, at: o.at || new Date().toISOString(), ...o });
+  const earlierTimelineSeed = [
+    ["检查 checkout 接口重试幂等键有没有覆盖超时分支。", "接口幂等排查"],
+    ["把 shop-web 构建缓存切到 pnpm store，顺便量一下 CI 耗时。", "CI 构建提速"],
+    ["核对一下 Redis 连接池在晚高峰的等待队列长度。", "缓存连接池"],
+    ["把灰度发布脚本的回滚阈值改成 5xx 超过 0.5% 自动止损。", "发布灰度方案"],
+    ["整理一份本周慢查询 Top 5，先挑扫描行数最多的两条看。", "慢查询治理"],
+    ["确认移动端抽屉关闭后焦点有没有回到触发按钮。", "无障碍与焦点"],
+    ["把 staging 环境的 Webhook 测试回调改成只读沙箱地址。", "测试环境整理"],
+    ["核实一下静态资源的 Cache-Control 头部是不是带了 immutable。", "首页首屏性能"],
+    ["帮我比对 v1.3 和 main 的环境变量清单，别漏新必填项。", "v1.4 发布说明"],
+    ["查一下后台任务超时后的清理日志，确认没有残留锁文件。", "后台任务巡检"],
+    ["把订单导出接口的批次大小调到 500 行，再测一次内存峰值。", "订单分页测试"],
+    ["确认暗色主题下分割线和次级文字的对比度都够清晰。", "暗色模式验收"],
+    ["帮我列一下数据库迁移前需要提前通知的下游服务。", "旧回滚脚本处理"],
+    ["核对证书自动续签任务的上一次执行记录和告警邮箱。", "测试环境证书续签"],
+    ["看一下最近三天客户端 499 比例有没有跟 CDN 节点切换重合。", "接口监控告警"],
+    ["把集成测试里的固定端口改成随机可用端口，避免并发撞车。", "测试稳定性"],
+    ["顺手查一下依赖锁文件里有没有重复打包的 markdown 解析器。", "首页首屏性能"],
+    ["整理一份新成员本地启动 devbox 的三步速查清单。", "开发文档整理"],
+    ["验证一下游标分页在首条记录被删除时是否会漏下一行。", "游标排序评审"],
+    ["把夜间定时巡检的结果汇总改成只报异常项，正常保持静默。", "发布清单提醒"],
+    ["确认对象存储生命周期规则只清理 30 天前的临时导出包。", "存储成本巡检"],
+    ["帮我复核一下登录令牌刷新窗口，避免手机休眠唤醒后掉线。", "鉴权稳定性"],
+    ["查一下构建产物 gzip 体积变化，确认首屏脚本没超预算。", "首页首屏性能"],
+    ["把周报里的关键里程碑按已上线和待验收两栏归拢一下。", "发布清单提醒"],
+    ["复查一下订单取消状态在列表统计里是否需要单独标注。", "订单分页测试"],
+    ["把压测报告里的 P50/P95/P99 表格补上样本量和机器规格。", "慢查询治理"],
+  ].map(([text, topic], i) => ({
+    id: "e" + (10 + i * 2),
+    role: "user",
+    thread: "chat:main",
+    topic,
+    text,
+    at: ago(60 * (120 - i * 2.4)),
+  }));
   const earlierEntries = [
-    { id: "e62", role: "user", thread: "chat:main", text: "帮我查一下 shop-api 里优惠券接口 SCHEMA_AND_ID 校验报错的栈，看看是不是上周迁移改出来的。", at: ago(60 * 52) },
+    ...earlierTimelineSeed,
+    { id: "e62", role: "user", thread: "chat:main", topic: "优惠券空值校验", text: "帮我查一下 shop-api 里优惠券接口 SCHEMA_AND_ID 校验报错的栈，看看是不是上周迁移改出来的。", at: ago(60 * 52) },
     { id: "e63", role: "collie", thread: "chat:main", text: "查到了：`coupon_validator.go` 在空购物车时跳过了 `SCHEMA_AND_ID` 默认值填充，导致老客户端传空串时返回 400。已经在 `~/code/shop-api/internal/coupons/validator.go` 补上兜底并加了单测。", at: ago(60 * 51.8) },
     { id: "e64", role: "event", thread: "chat:main", tone: "done", ref: "coupon-fix", text: "coupon-fix 回报：已修复 SCHEMA_AND_ID 空值校验并补单测。", at: ago(60 * 51.5) },
-    { id: "e68", role: "user", thread: "chat:main", text: "结算页的缓存过期配置是不是要改名？顺便把压测基线跑一下。", at: ago(60 * 38) },
+    { id: "e68", role: "user", thread: "chat:main", topic: "结算页压测", text: "结算页的缓存过期配置是不是要改名？顺便把压测基线跑一下。", at: ago(60 * 38) },
     { id: "e69", role: "collie", thread: "chat:main", text: "对，`cart.ttl` 统一改成 `cart.expire_after`（兼容旧字段一个版本）。1020 并发压测跑完了，P99 从 142ms 降到 89ms，报告在 [压测看板](https://metrics.example.com/shop-api/run-1020) 可以直接看。", at: ago(60 * 37.5) },
-    { id: "e74", role: "user", thread: "chat:main", text: "商品图片首屏加载有点慢，让 macbook 上的 Claude 改成懒加载试试。", at: ago(60 * 26) },
+    { id: "e74", role: "user", thread: "chat:main", topic: "首页首屏性能", text: "商品图片首屏加载有点慢，让 macbook 上的 Claude 改成懒加载试试。", at: ago(60 * 26) },
     { id: "e75", role: "collie", thread: "chat:main", text: "已经改好合入了：首屏大图保留高优先级，折叠区下方的商品卡片全部加上 `loading=\"lazy\"`，首屏体积少了约 30%。", at: ago(60 * 25.4) },
-    { id: "e80", role: "user", thread: "chat:main", text: "明天早上提醒我看一下 v1.4 的发布清单。", at: ago(60 * 18) },
+    { id: "e80", role: "user", thread: "chat:main", topic: "发布清单提醒", text: "明天早上提醒我看一下 v1.4 的发布清单。", at: ago(60 * 18) },
     { id: "e81", role: "collie", thread: "chat:main", text: "好，明早 09:00 提醒你。", at: ago(60 * 18) },
   ];
   const entries = [
@@ -160,6 +196,15 @@
       title: "游标排序评审", workers: ["review-auth"] },
     { ids: ["e80", "e81"], title: "发布清单提醒" },
   ];
+  {
+    const byId = new Map([...earlierEntries, ...entries].map((e) => [e.id, e]));
+    for (const seed of demoTopicSeeds) {
+      for (const id of seed.ids) {
+        const msg = byId.get(id);
+        if (msg && msg.role === "user" && !msg.topic) msg.topic = seed.title;
+      }
+    }
+  }
   function demoTopics(pending) {
     const messages = new Map([...earlierEntries, ...entries].filter((e) => e.role !== "event").map((e) => [e.id, e]));
     return demoTopicSeeds.flatMap(({ ids, title, workers: names = [], progress }) => {
@@ -770,6 +815,11 @@
     { id: "h6", kind: "codex", cwd: "/home/alex/code/shop-api", name: "codex-7", session: "s8", ended: ago(60 * 120), topic: "优惠券兜底单测补全" },
     { id: "h7", kind: "claude", cwd: "/Users/alex/code/shop-web", name: "claude-8", session: "s9", ended: ago(60 * 150), topic: "暗色模式对比度验收", machine: "macbook" },
     { id: "h8", kind: "codex", cwd: "/home/alex/code/shop-api", name: "codex-9", session: "s10", ended: ago(60 * 200), topic: "压测基线脚本固化" },
+    // Archived Collie-dispatched workers: hidden from Strays, surfaced in empty "All" search overview.
+    { id: "h-arch-1", kind: "codex", cwd: "/home/alex/code/shop-api", name: "coupon-fix", label: "优惠券空值校验修复", created_by: "collie", session: "s-arch-1", ended: ago(60 * 4), topic: "补齐空购物车 SCHEMA_AND_ID 默认值并过单测" },
+    { id: "h-arch-2", kind: "claude", cwd: "/Users/alex/code/shop-web", name: "img-lazy-load", label: "商品首屏图片懒加载", created_by: "collie", session: "s-arch-2", ended: ago(60 * 26), topic: "折叠区图片统一加 loading=lazy，首屏体积下降 30%", machine: "macbook" },
+    { id: "h-arch-3", kind: "codex", cwd: "/home/alex/code/shop-api", name: "cart-bench", label: "结算页压测基线对比", created_by: "collie", session: "s-arch-3", ended: ago(60 * 38), topic: "1020 并发 P99 由 142ms 降至 89ms" },
+    { id: "h-arch-4", kind: "agy", cwd: "/home/alex/code/shop-api", name: "migrations-audit", label: "旧迁移脚本盘点", created_by: "collie", session: "s-arch-4", ended: ago(60 * 64), topic: "梳理 41→33 个迁移文件并标出 3 个废弃回滚脚本" },
   ];
   const extChats = {
     x1: [{ kind: "user", text: "根据这周的 commit 帮我写周报，分成已完成、进行中、下周计划。" }, { kind: "assistant", text: "**已完成**\n- 订单列表分页修复\n- 迁移脚本整理（41 → 33）\n\n**进行中**\n- 首页暗色模式\n\n**下周计划**\n- v1.4 发布" }],
@@ -1834,6 +1884,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       return json({ more: start > 0, has_older: start > 0, entries: slice, oldest_id: slice[0]?.id || "", newest_id: slice[slice.length - 1]?.id || "" });
     }
     if (p === "/api/super/search") {
+      const idN = (id) => parseInt(String(id || "").replace(/^[a-z]+/i, ""), 10) || 0;
       const rawQ = (q.get("q") || "").trim();
       const roleFilter = (q.get("role") || "").trim().toLowerCase();
       const lim = Math.min(50, Math.max(1, parseInt(q.get("limit") || "30", 10) || 30));

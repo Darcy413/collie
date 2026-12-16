@@ -3163,7 +3163,8 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
 }
 .ss-group-head + .ss-day-head { padding-top: 2px; }
 .ss-group-more {
-  flex: none; border: 0; background: transparent; padding: 2px 6px; border-radius: 6px;
+  flex: none; display: inline-flex; align-items: center; min-block-size: 24px;
+  border: 0; background: transparent; padding: 2px 6px; border-radius: 6px;
   font-size: 11px; font-weight: 500; letter-spacing: 0; text-transform: none;
   color: var(--fg-2); cursor: pointer; transition: background .12s, color .12s;
 }
@@ -3282,6 +3283,7 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
   .ss-item { padding: 10px 12px; }
   .ss-item.is-timeline { padding: 10px 12px; }
   .ss-load-more { min-block-size: 38px; font-size: 12.5px; }
+  .ss-group-more { min-block-size: 32px; padding: 4px 8px; font-size: 12px; }
   .ss-foot-keys { display: none; }
 }
 @media (min-width: 761px) {
@@ -3306,6 +3308,7 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
   .ss-scope-tab[aria-selected="true"] { color: Highlight; }
   .ss-scope-tab[aria-selected="true"]::after { border-block-end-color: Highlight; }
   .ss-scope-tab:focus-visible,
+  .ss-group-more:focus-visible,
   .ss-load-more:focus-visible,
   .ss-item:focus-visible { outline: 2px solid Highlight; }
   .ss-item.active { outline: 1px solid Highlight; outline-offset: -1px; }

@@ -1,6 +1,7 @@
   // ───────────────────────────── Collie search timeline, hygiene & rendering
   const SEARCH_TASK_COLLAPSED_N = 3;
   const SEARCH_TOPIC_COLLAPSED_N = 3;
+  const SEARCH_OVERVIEW_MINE_N = 5;
   const SEARCH_UPLOAD_PATH_RE = /(?:~\/|[a-z]:\\|\/)[^\s"'`<>\]\)]*?[\\/]\.collie[\\/](?:uploads|images)[\\/][^\s"'`<>\]\)]+/gi;
   const SEARCH_UPLOAD_HASH_RE = /^[0-9a-f]{6}-(.+)$/i;
   const SEARCH_IMAGE_TOKEN_RE = /\[image:([^\]]+)\]/gi;
@@ -297,8 +298,8 @@
 
   function buildSearchListParts(vm) {
     const {
-      q, isTopicMode, isMineMode, isEmptyQuery,
-      timelineHits, timelineHasMore, moreLoading,
+      q, isTopicMode, isMineMode, isEmptyQuery, isOverview,
+      timelineHits, timelineHasMore, mineOverviewHasMore, moreLoading,
       shownTopics, totalTopics, topicHasMore, topicsExpanded,
       activeHits, hitsHasMore, hitsNextCursor,
       shownTasks, totalTasks, workerHasMore, tasksExpanded,
@@ -309,7 +310,10 @@
     let optIdx = 0;
 
     if (timelineHits.length) {
-      parts.push(`<div class="ss-group-head" role="presentation"><span>${esc(tx("search.groupMyRecent", "我最近发过的"))}</span></div>`);
+      const mineMoreBtn = mineOverviewHasMore
+        ? `<button type="button" class="ss-group-more" data-act="ss-switch-scope" data-scope="mine" aria-label="${esc(tx("search.viewAllMineAria", "查看全部我最近发过的"))}">${esc(tx("search.viewAll", "查看全部"))}</button>`
+        : "";
+      parts.push(`<div class="ss-group-head" role="presentation"><span>${esc(tx("search.groupMyRecent", "我最近发过的"))}</span>${mineMoreBtn}</div>`);
       timelineHits.forEach((h) => {
         const idx = optIdx++;
         flat.push({ kind: "hit", key: "h:" + (h.id || idx), hit: h });
@@ -324,25 +328,29 @@
           <div class="ss-tl-row"><span class="ss-tl-text">${esc(summary)}</span>${topicHtml}<span class="ss-when"${whenTip ? ` title="${esc(whenTip)}"` : ""}>${esc(whenStr)}</span></div>
         </button>`);
       });
-      if (timelineHasMore || moreLoading) {
+      if (!isOverview && (timelineHasMore || moreLoading)) {
         const moreLbl = moreLoading ? tx("search.loadingOlder", "正在加载…") : tx("search.loadOlder", "加载更早");
         parts.push(`<button type="button" class="ss-load-more" data-act="ss-load-more"${moreLoading ? ` disabled aria-busy="true"` : ""}>${esc(moreLbl)}</button>`);
       }
     }
 
     if (shownTopics.length) {
-      const topicExpandLabel = topicHasMore
-        ? tx("search.topicsExpandShown", "展开 {n} 个", { n: totalTopics })
-        : tx("search.tasksExpandAll", "展开全部 {n} 个", { n: totalTopics });
-      const topicMoreBtn = !isTopicMode && totalTopics > SEARCH_TOPIC_COLLAPSED_N
-        ? `<button type="button" class="ss-group-more" data-act="ss-topics-toggle" aria-expanded="${topicsExpanded}">${esc(topicsExpanded ? tx("search.tasksCollapse", "收起") : topicExpandLabel)}</button>`
-        : "";
-      parts.push(`<div class="ss-group-head${timelineHits.length ? " has-sep" : ""}" role="presentation"><span>${esc(tx("search.groupTopics", "话题"))}</span>${topicMoreBtn}</div>`);
+      let topicMoreBtn = "";
+      if (isOverview && totalTopics > SEARCH_TOPIC_COLLAPSED_N) {
+        topicMoreBtn = `<button type="button" class="ss-group-more" data-act="ss-switch-scope" data-scope="topic" aria-label="${esc(tx("search.viewAllTopicsAria", "查看全部最近话题"))}">${esc(tx("search.viewAll", "查看全部"))}</button>`;
+      } else if (!isTopicMode && !isOverview && totalTopics > SEARCH_TOPIC_COLLAPSED_N) {
+        const topicExpandLabel = topicHasMore
+          ? tx("search.topicsExpandShown", "展开 {n} 个", { n: totalTopics })
+          : tx("search.tasksExpandAll", "展开全部 {n} 个", { n: totalTopics });
+        topicMoreBtn = `<button type="button" class="ss-group-more" data-act="ss-topics-toggle" aria-expanded="${topicsExpanded}">${esc(topicsExpanded ? tx("search.tasksCollapse", "收起") : topicExpandLabel)}</button>`;
+      }
+      const topicGroupTitle = isOverview ? tx("search.groupRecentTopics", "最近话题") : tx("search.groupTopics", "话题");
+      parts.push(`<div class="ss-group-head${timelineHits.length ? " has-sep" : ""}" role="presentation"><span>${esc(topicGroupTitle)}</span>${topicMoreBtn}</div>`);
       shownTopics.forEach((tp, ti) => {
         const idx = optIdx++;
         flat.push({ kind: "topic", key: tp.key, topic: tp });
         const titleHtml = q ? highlightTermsHTML(tp.title, q) : esc(tp.title);
-        const whenStr = tp.atMs ? (isTopicMode ? formatCalendarTimeCompact(tp.atMs) : sepTime(tp.atMs)) : "";
+        const whenStr = tp.atMs ? ((isTopicMode || isOverview) ? formatCalendarTimeCompact(tp.atMs) : sepTime(tp.atMs)) : "";
         const whenTip = tp.atMs ? fullTime(tp.atMs) : "";
         const cntHtml = tp.totalCount > 0 ? `<span class="ss-state-txt">${esc(tx("search.topicMsgCount", "{n} 条", { n: tp.totalCount }))}</span>` : "";
         const pinHtml = tp.pinned ? `<span class="ss-topic-pin" aria-hidden="true">${ICON_TOPIC_PIN_FILLED}</span>` : "";
@@ -461,7 +469,7 @@
     return { hint, html, meta: tx("search.countTotal", "{total} 条", { total: 0 }) };
   }
 
-  function buildSearchHintText({ isTopicMode, isMineMode, isEmptyQuery, showMyTimeline, hasTimelineHits, workerHasMore, partial, totalCount, shownCount }) {
+  function buildSearchHintText({ isTopicMode, isMineMode, isEmptyQuery, isOverview, hasTimelineHits, hasOverviewTopics, workerHasMore, partial, totalCount, shownCount }) {
     if (isTopicMode) {
       return isEmptyQuery
         ? tx("search.hintTopicBrowse", "输入关键词搜索全部历史话题 · 回车打开话题抽屉")
@@ -469,9 +477,12 @@
           ? tx("search.hintMore", "共 {total} 条命中，当前展示 {shown} 条", { total: totalCount, shown: shownCount })
           : tx("search.hintTopicJump", "回车或点击打开话题抽屉");
     }
-    if (showMyTimeline) {
-      return hasTimelineHits
-        ? tx("search.hintMyRecent", "回车或点击定位到主对话 · 向下滚动加载更早")
+    if (isEmptyQuery && isMineMode) {
+      return tx("search.hintMyRecent", "回车或点击定位到主对话 · 向下滚动加载更早");
+    }
+    if (isOverview) {
+      return (hasTimelineHits || hasOverviewTopics)
+        ? tx("search.hintOverview", "输入关键词搜全库 · 回车定位或打开")
         : tx("search.hintArchived", "输入关键词搜索对话或任务 · 回车打开只读归档");
     }
     if (isMineMode) {
