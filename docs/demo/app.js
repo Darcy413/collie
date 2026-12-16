@@ -14377,7 +14377,7 @@
     const aria = moreHtml
       ? esc(tx("file.galMoreAria", "查看大图 {name}，共 {total} 张（还有 {more} 张）", { name: it.name, total, more: overflow }))
       : esc(tx("file.viewImgTip", "查看大图 {name}", { name: it.name }));
-    return `<button type="button" class="gal-tile thumb file-gal-tile" data-img="${ep}" data-img-alt="${en}" data-file-gal-item="1" data-file-name="${en}" data-file-ext="${esc(it.ext)}" title="${ep}" aria-label="${aria}"><img alt="${en}" loading="lazy" decoding="async"${thumbImgAttrs(it.path, "file-gal-img")}>${moreHtml}</button>`;
+    return `<button type="button" class="gal-tile thumb file-gal-tile" data-img="${ep}" data-img-alt="${en}" data-file-gal-item="1" data-file-name="${en}" data-file-ext="${esc(it.ext)}" title="${ep}" aria-label="${aria}"><img alt="${en}" loading="lazy" decoding="async" draggable="false"${thumbImgAttrs(it.path, "file-gal-img")}>${moreHtml}</button>`;
   }
   function renderFileImageGallery(imgItems) {
     if (!imgItems?.length) return "";
@@ -14422,6 +14422,7 @@
     img.alt = name;
     img.setAttribute("loading", "lazy");
     img.setAttribute("decoding", "async");
+    img.setAttribute("draggable", "false");
     const cachedSrc = thumbs.get(path);
     const dim = thumbDims.get(path);
     if (cachedSrc) {
@@ -46556,7 +46557,7 @@
     if (!dim || !(dim.w > 0) || !(dim.h > 0)) return "";
     return ` style="--thumb-ar:${Number((dim.w / dim.h).toFixed(6))};--thumb-nat-w:${dim.w}px"`;
   };
-  const thumbBtn = (p) => `<button type="button" class="thumb" data-img="${esc(p)}" aria-label="${esc(tx("file.viewImgTip", "查看大图 {name}", { name: p.split("/").pop() || tx("lb.image", "图片") }))}"${thumbSingleArAttr(p)}><img alt="" decoding="async"${thumbImgAttrs(p)}></button>`;
+  const thumbBtn = (p) => `<button type="button" class="thumb" data-img="${esc(p)}" aria-label="${esc(tx("file.viewImgTip", "查看大图 {name}", { name: p.split("/").pop() || tx("lb.image", "图片") }))}"${thumbSingleArAttr(p)}><img alt="" decoding="async" draggable="false"${thumbImgAttrs(p)}></button>`;
   async function loadThumb(img) {
     const p = img?.parentElement?.dataset?.img;
     if (!p) return;
@@ -49129,21 +49130,28 @@
     }
     return Object.keys(extra).length ? extra : undefined;
   }
+  // Open Lightbox on the capture phase for inline thumbnail buttons so third-party
+  // browser extensions calling stopPropagation()/preventDefault() on child <img>
+  // nodes or ancestors during bubbling cannot swallow thumbnail clicks.
   document.addEventListener("click", (e) => {
-    const t = e.target.closest(".thumb[data-img]");
+    if (typeof e.button === "number" && e.button !== 0) return;
+    const t = e.target?.closest?.(".thumb[data-img]");
     if (t) {
       e.preventDefault();
       const { items, index } = collectGallery(t, { path: t.dataset.img, alt: t.dataset.imgAlt || "" });
       openLightbox(items, index);
       return;
     }
-    const mb = e.target.closest(".md-img-btn[data-img-url]");
+    const mb = e.target?.closest?.(".md-img-btn[data-img-url]");
     if (mb) {
       e.preventDefault();
       const { items, index } = collectGallery(mb, { url: mb.dataset.imgUrl, alt: mb.dataset.imgAlt || "" });
       openLightbox(items, index);
       return;
     }
+  }, true);
+  document.addEventListener("click", (e) => {
+    if (e.target?.closest?.(".thumb[data-img], .md-img-btn[data-img-url]")) return;
     const openBtn = !e.defaultPrevented ? e.target.closest("[data-open-file]") : null;
     if (openBtn) {
       e.preventDefault();
@@ -49215,7 +49223,7 @@
       return;
     }
     const rawImg = e.target.closest(".msg img, .td-text img, .mem-body img, .fv-md img, .rv-md img");
-    if (rawImg && !rawImg.closest(".avatar, .td-av, a[href]")) {
+    if (rawImg && !rawImg.closest(".thumb, .md-img-btn, .avatar, .td-av, a[href]")) {
       const u = rawImg.currentSrc || rawImg.getAttribute("src") || "";
       if (u) {
         e.preventDefault();
@@ -64170,12 +64178,12 @@
         const aria = esc(capText ? tx("file.viewImgColon", "查看大图：{cap}", { cap: capText }) : tx("file.viewImgTip", "查看大图 {name}", { name: it.path.split("/").pop() || tx("lb.image", "图片") }));
         const dim = n === 1 ? thumbDims.get(it.path) : null;
         const arStyle = dim && dim.w > 0 && dim.h > 0 ? ` style="aspect-ratio:${dim.w}/${dim.h}"` : "";
-        return `<button type="button" class="gal-tile thumb md-thumb" data-img="${ep}" data-img-alt="${ea}" aria-label="${aria}"${arStyle}><img alt="${ea}" decoding="async"${thumbImgAttrs(it.path, "md-img")}>${capHtml}${moreHtml}</button>`;
+        return `<button type="button" class="gal-tile thumb md-thumb" data-img="${ep}" data-img-alt="${ea}" aria-label="${aria}"${arStyle}><img alt="${ea}" decoding="async" draggable="false"${thumbImgAttrs(it.path, "md-img")}>${capHtml}${moreHtml}</button>`;
       }
       const eu = esc(it.url), ea = esc(capText);
       const loadCls = decodedThumbs.has(it.url) ? "" : " is-img-loading";
       const aria = esc(capText ? tx("file.viewImgColon", "查看大图：{cap}", { cap: capText }) : tx("file.viewImg", "查看大图"));
-      return `<button type="button" class="gal-tile md-img-btn" data-img-url="${eu}" data-img-alt="${ea}" aria-label="${aria}"><img class="md-img${loadCls}" src="${eu}" alt="${ea}" loading="lazy" decoding="async">${capHtml}${moreHtml}</button>`;
+      return `<button type="button" class="gal-tile md-img-btn" data-img-url="${eu}" data-img-alt="${ea}" aria-label="${aria}"><img class="md-img${loadCls}" src="${eu}" alt="${ea}" loading="lazy" decoding="async" draggable="false">${capHtml}${moreHtml}</button>`;
     }).join("");
     const hiddenHtml = overflow > 0
       ? list.slice(6).map((it) => it.path
@@ -64371,7 +64379,7 @@
         .replace(/!\[([^\]\n]*)\]\((https?:\/\/(?:[^()\s"]|\([^()\s"]*\))+)\)/g, (_, alt, u) => {
           const rawU = unesc(u), eu = esc(rawU);
           const loadCls = decodedThumbs.has(rawU) ? "" : " is-img-loading";
-          return keep(`<button type="button" class="md-img-btn" data-img-url="${eu}" data-img-alt="${alt}" aria-label="${alt || esc(tx("file.viewImg", "查看大图"))}"><img class="md-img${loadCls}" src="${eu}" alt="${alt}" loading="lazy" decoding="async"></button>`);
+          return keep(`<button type="button" class="md-img-btn" data-img-url="${eu}" data-img-alt="${alt}" aria-label="${alt || esc(tx("file.viewImg", "查看大图"))}"><img class="md-img${loadCls}" src="${eu}" alt="${alt}" loading="lazy" decoding="async" draggable="false"></button>`);
         })
         .replace(/!\[([^\]\n]*)\]\((&lt;(?:(?!&gt;)[^\n])+&gt;|(?:[^()\s]|\([^()\s]*\))+)(?:\s+(?:&quot;(?:(?!&quot;)[^\n])*&quot;|&#39;(?:(?!&#39;)[^\n])*&#39;))?\)/g, (full, alt, rawTargetEsc) => {
           const parsed = parseLocalLinkTarget(unesc(rawTargetEsc), { allowRelative: !!basePath });
@@ -64382,7 +64390,7 @@
           const rawAttr = !parsed.isAbs ? ` data-raw-path="${esc(parsed.path)}"` : "";
           if (!IMG_EXT.test(resolved)) return keep(alt ? `<a ${fileLinkAttrs(resolved, ep, ep)}${rawAttr}>${alt}</a>` : renderInlineFilePathLink(resolved, ep, false, rawAttr, !parsed.isAbs ? parsed.path : ""));
           mdImgPaths.add(resolved);
-          return keep(`<button type="button" class="thumb md-thumb" data-img="${ep}" data-img-alt="${alt}" aria-label="${alt || esc(tx("file.viewImgTip", "查看大图 {name}", { name: resolved.split("/").pop() || tx("lb.image", "图片") }))}"><img alt="${alt}" decoding="async"${thumbImgAttrs(resolved, "md-img")}></button>`);
+          return keep(`<button type="button" class="thumb md-thumb" data-img="${ep}" data-img-alt="${alt}" aria-label="${alt || esc(tx("file.viewImgTip", "查看大图 {name}", { name: resolved.split("/").pop() || tx("lb.image", "图片") }))}"><img alt="${alt}" decoding="async" draggable="false"${thumbImgAttrs(resolved, "md-img")}></button>`);
         })
         .replace(/\[([^\]\n]+)\]\((https?:\/\/(?:[^()\s"]|\([^()\s"]*\))+)\)/g, (_, l, u) => {
           const rawU = unesc(u);

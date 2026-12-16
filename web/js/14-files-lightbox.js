@@ -1892,7 +1892,7 @@
     if (!dim || !(dim.w > 0) || !(dim.h > 0)) return "";
     return ` style="--thumb-ar:${Number((dim.w / dim.h).toFixed(6))};--thumb-nat-w:${dim.w}px"`;
   };
-  const thumbBtn = (p) => `<button type="button" class="thumb" data-img="${esc(p)}" aria-label="${esc(tx("file.viewImgTip", "查看大图 {name}", { name: p.split("/").pop() || tx("lb.image", "图片") }))}"${thumbSingleArAttr(p)}><img alt="" decoding="async"${thumbImgAttrs(p)}></button>`;
+  const thumbBtn = (p) => `<button type="button" class="thumb" data-img="${esc(p)}" aria-label="${esc(tx("file.viewImgTip", "查看大图 {name}", { name: p.split("/").pop() || tx("lb.image", "图片") }))}"${thumbSingleArAttr(p)}><img alt="" decoding="async" draggable="false"${thumbImgAttrs(p)}></button>`;
   async function loadThumb(img) {
     const p = img?.parentElement?.dataset?.img;
     if (!p) return;
@@ -4465,21 +4465,28 @@
     }
     return Object.keys(extra).length ? extra : undefined;
   }
+  // Open Lightbox on the capture phase for inline thumbnail buttons so third-party
+  // browser extensions calling stopPropagation()/preventDefault() on child <img>
+  // nodes or ancestors during bubbling cannot swallow thumbnail clicks.
   document.addEventListener("click", (e) => {
-    const t = e.target.closest(".thumb[data-img]");
+    if (typeof e.button === "number" && e.button !== 0) return;
+    const t = e.target?.closest?.(".thumb[data-img]");
     if (t) {
       e.preventDefault();
       const { items, index } = collectGallery(t, { path: t.dataset.img, alt: t.dataset.imgAlt || "" });
       openLightbox(items, index);
       return;
     }
-    const mb = e.target.closest(".md-img-btn[data-img-url]");
+    const mb = e.target?.closest?.(".md-img-btn[data-img-url]");
     if (mb) {
       e.preventDefault();
       const { items, index } = collectGallery(mb, { url: mb.dataset.imgUrl, alt: mb.dataset.imgAlt || "" });
       openLightbox(items, index);
       return;
     }
+  }, true);
+  document.addEventListener("click", (e) => {
+    if (e.target?.closest?.(".thumb[data-img], .md-img-btn[data-img-url]")) return;
     const openBtn = !e.defaultPrevented ? e.target.closest("[data-open-file]") : null;
     if (openBtn) {
       e.preventDefault();
@@ -4551,7 +4558,7 @@
       return;
     }
     const rawImg = e.target.closest(".msg img, .td-text img, .mem-body img, .fv-md img, .rv-md img");
-    if (rawImg && !rawImg.closest(".avatar, .td-av, a[href]")) {
+    if (rawImg && !rawImg.closest(".thumb, .md-img-btn, .avatar, .td-av, a[href]")) {
       const u = rawImg.currentSrc || rawImg.getAttribute("src") || "";
       if (u) {
         e.preventDefault();

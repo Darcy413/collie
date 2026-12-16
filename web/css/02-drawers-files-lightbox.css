@@ -2335,6 +2335,16 @@ body.reading-file .main { grid-column: 1 !important; grid-row: 1 !important; dis
   object-fit: contain; background: var(--img-bg);
   opacity: 1;
 }
+/* Route pointer/hover hit-testing to the outer thumbnail button so third-party
+   browser extensions targeting <img> cannot hijack hover tooltips or clicks.
+   Full-size Lightbox media (.lb-img) stays interactive for right-click save/copy. */
+.thumb img,
+.md-img-btn img {
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-user-drag: none;
+}
 .thumb img.is-img-loading,
 .md-img-btn img.is-img-loading,
 .fv-img img.is-img-loading,

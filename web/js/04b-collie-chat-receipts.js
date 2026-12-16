@@ -1977,7 +1977,7 @@
     const aria = moreHtml
       ? esc(tx("file.galMoreAria", "查看大图 {name}，共 {total} 张（还有 {more} 张）", { name: it.name, total, more: overflow }))
       : esc(tx("file.viewImgTip", "查看大图 {name}", { name: it.name }));
-    return `<button type="button" class="gal-tile thumb file-gal-tile" data-img="${ep}" data-img-alt="${en}" data-file-gal-item="1" data-file-name="${en}" data-file-ext="${esc(it.ext)}" title="${ep}" aria-label="${aria}"><img alt="${en}" loading="lazy" decoding="async"${thumbImgAttrs(it.path, "file-gal-img")}>${moreHtml}</button>`;
+    return `<button type="button" class="gal-tile thumb file-gal-tile" data-img="${ep}" data-img-alt="${en}" data-file-gal-item="1" data-file-name="${en}" data-file-ext="${esc(it.ext)}" title="${ep}" aria-label="${aria}"><img alt="${en}" loading="lazy" decoding="async" draggable="false"${thumbImgAttrs(it.path, "file-gal-img")}>${moreHtml}</button>`;
   }
   function renderFileImageGallery(imgItems) {
     if (!imgItems?.length) return "";
@@ -2022,6 +2022,7 @@
     img.alt = name;
     img.setAttribute("loading", "lazy");
     img.setAttribute("decoding", "async");
+    img.setAttribute("draggable", "false");
     const cachedSrc = thumbs.get(path);
     const dim = thumbDims.get(path);
     if (cachedSrc) {
