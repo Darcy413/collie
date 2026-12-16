@@ -372,7 +372,7 @@ body.dragging :is(.sd-grip, .fv-grip, .td-grip, .wd-grip)::after {
 }
 .sd-head, .fv-head, .td-head, .wd-head {
   display: flex; align-items: center; gap: 10px;
-  padding: 0 12px 0 18px; height: var(--head-h); min-height: var(--head-h); flex: none;
+  padding: 0 12px 0 18px; height: auto; min-height: calc(var(--head-h) + env(safe-area-inset-top)); flex: none;
   min-width: 0; background: var(--bg);
   padding-top: env(safe-area-inset-top);
 }
@@ -2424,6 +2424,18 @@ a:is(.fpath, .url, .worker-link):active > code.code-link {
 .md-table td a.worker-link > code.code-link {
   padding: .09em .42em;
   white-space: nowrap;
+}
+.md-table th a.worker-link,
+.md-table td a.worker-link {
+  max-inline-size: 100%;
+}
+.md-table th a.worker-link > code.code-link,
+.md-table td a.worker-link > code.code-link {
+  display: inline-block;
+  max-inline-size: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: bottom;
 }
 :is(.msg, .td-text, .mem-body, .fv-md, .rv-md) a.worker-link > code.code-link::before {
   content: "";

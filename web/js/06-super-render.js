@@ -236,7 +236,10 @@
         const migrated = knownThreadInfo.allMsgToRoot.get(activeThreadAnchor);
         if (migrated && knownThreadInfo.allThreads.has(migrated)) {
           if (tdDraftRoot === activeThreadRoot) tdDraftRoot = migrated;
-          if (tdOpenFocus && tdOpenFocus.rootId === activeThreadRoot) tdOpenFocus.rootId = migrated;
+          if (tdOpenFocus && tdOpenFocus.rootId === activeThreadRoot) {
+            tdOpenFocus.rootId = migrated;
+            tdOpenFocus.awaitingRootLoad = false;
+          }
           activeThreadRoot = migrated;
         }
       }

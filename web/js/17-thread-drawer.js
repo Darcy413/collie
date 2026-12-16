@@ -743,7 +743,7 @@
   }
   let tdHideTimer = 0, tdFocusTimer = 0, tdLoadingRoot = false, tdWorkersSig = "";
   let tdComposerCtrl = null, tdAutoStickUntil = 0, tdDraftRoot = null;
-  let tdColdSlice = null, tdProgScrollUntil = 0, tdLastProgTop = null, tdWasAtBottom = false;
+  let tdColdSlice = null, tdProgScrollUntil = 0, tdLastProgTop = null, tdWasAtBottom = false, tdSmoothScrolling = false;
   const TD_OPEN_FOCUS_SETTLE_MS = 1200;
   const TD_OPEN_FOCUS_POST_LOAD_MS = 600;
 
@@ -1029,6 +1029,7 @@
         const seq = ++tdFocusSeq;
         const curFocus = activeTdOpenFocus(openRoot);
         if (curFocus && curFocus.msgId === msgId) curFocus.scrolling = true;
+        tdSmoothScrolling = true;
         markTdProgrammaticScroll(260, null);
         const p = smartScrollCollie(tdBodyEl, want, {
           markMs: 220,
@@ -1038,20 +1039,18 @@
             return cur ? computeDrawerFocusScrollTop(cur) : null;
           },
         });
-        if (opts.scrollOnly) {
-          if (curFocus && curFocus.msgId === msgId) curFocus.scrolling = false;
-          recordAligned();
-          return true;
-        }
         if (p && typeof p.then === "function") {
           p.then((res) => {
+            if (seq === tdFocusSeq) tdSmoothScrolling = false;
             if (curFocus && curFocus.msgId === msgId) curFocus.scrolling = false;
             if (seq !== tdFocusSeq || openSeq !== tdOpenSeq || activeThreadRoot !== openRoot || res === "canceled") return;
+            markTdProgrammaticScroll(120, tdBodyEl?.scrollTop ?? null);
             recordAligned();
-            applyPulse(findThreadDrawerNode(msgId) || node);
+            if (!opts.scrollOnly) applyPulse(findThreadDrawerNode(msgId) || node);
           });
           return true;
         }
+        tdSmoothScrolling = false;
         if (curFocus && curFocus.msgId === msgId) curFocus.scrolling = false;
         recordAligned();
       }
@@ -1063,6 +1062,7 @@
     clearTimeout(tdFocusTimer);
     tdFocusTimer = 0;
     tdFocusSeq++;
+    tdSmoothScrolling = false;
     if (tdDrawer?._scrollRAF && typeof cancelAnimationFrame === "function") {
       cancelAnimationFrame(tdDrawer._scrollRAF);
     }
@@ -1110,8 +1110,12 @@
     }
     const matchTopic = Array.isArray(sup?.topics) && sup.topics.find((t) => t && t.root_id === result.topic.root_id);
     if (matchTopic && !result.topic.worker_links_trimmed) {
-      matchTopic.worker_links = result.topic.worker_links;
-      matchTopic.workers = result.topic.workers;
+      if (result.topic.worker_links && typeof result.topic.worker_links === "object") {
+        matchTopic.worker_links = { ...result.topic.worker_links, ...(matchTopic.worker_links || {}) };
+      }
+      if (Array.isArray(result.topic.workers) && result.topic.workers.length) {
+        matchTopic.workers = Array.from(new Set([...result.topic.workers, ...(matchTopic.workers || [])]));
+      }
       matchTopic.worker_links_trimmed = false;
     }
     return result.topic;
@@ -1143,12 +1147,14 @@
         syncThreadDrawer({ preserveAnchor: true });
       }
     }
+    let fetched = null;
     try {
-      await fetchThreadTopic("entry", reqAnchor, () => openSeq === tdOpenSeq && loadSeq === tdRootLoadSeq && activeThreadRoot === rootId);
+      fetched = await fetchThreadTopic("entry", reqAnchor, () => openSeq === tdOpenSeq && loadSeq === tdRootLoadSeq && activeThreadRoot === rootId);
     } catch (err) {
+      tdRootFetchTried.delete(attempt);
       if (manual && err?.status !== 404 && openSeq === tdOpenSeq && loadSeq === tdRootLoadSeq) toast(err.message, "attn");
     } finally {
-      if (openSeq !== tdOpenSeq || loadSeq !== tdRootLoadSeq) {
+      if (!fetched || openSeq !== tdOpenSeq || loadSeq !== tdRootLoadSeq) {
         tdRootFetchTried.delete(attempt);
       }
       if (loadSeq === tdRootLoadSeq) {
@@ -1156,11 +1162,11 @@
           tdLoadingRoot = false;
           tdLoadingRootFor = "";
         }
+        if (openSeq === tdOpenSeq && tdOpenFocus && tdOpenFocus.seq === openSeq) {
+          tdOpenFocus.awaitingRootLoad = false;
+          tdOpenFocus.settleUntil = Math.max(tdOpenFocus.settleUntil || 0, performance.now() + TD_OPEN_FOCUS_POST_LOAD_MS);
+        }
         if (openSeq === tdOpenSeq && activeThreadRoot === rootId) {
-          if (tdOpenFocus && tdOpenFocus.seq === openSeq) {
-            tdOpenFocus.awaitingRootLoad = false;
-            tdOpenFocus.settleUntil = Math.max(tdOpenFocus.settleUntil || 0, performance.now() + TD_OPEN_FOCUS_POST_LOAD_MS);
-          }
           cancelTdColdSlice();
           syncThreadDrawer({ fromRootLoad: true, preserveAnchor: manual || preserveFocusOnLoad });
         }
@@ -1846,7 +1852,7 @@
         scheduleScroll(() => { setTdScrollTop(tdBodyEl.scrollHeight, 120); });
       }
     }
-    if (prevCount > 0 && th.latest?.id && !info.byId.has(th.latest.id)) {
+    if (!opts.fromRootLoad && prevCount > 0 && th.latest?.id && !info.byId.has(th.latest.id)) {
       ensureThreadRootLoaded(th.rootId, false, th.latest.id);
     }
   }
@@ -2313,8 +2319,10 @@
     clearTimeout(tdFocusTimer);
     tdFocusTimer = 0;
     tdFocusSeq++;
+    tdSmoothScrolling = false;
     activeThreadRoot = null;
     activeThreadAnchor = "";
+    _threadTopicDetail = null;
     drawerReplyTarget = null;
     drawerReplyExcerpt = "";
     tdLastSig = "";
@@ -2514,7 +2522,7 @@
     tdListEl?.addEventListener("click", (e) => {
       const tdDis = e.target.closest("[data-dismiss]");
       if (tdDis) { e.preventDefault(); e.stopPropagation(); dismissPending(tdDis.dataset.dismiss); return; }
-      if (e.target.closest(".reply-ack[data-ack], .reply-ack-inline[data-ack], .reply-opt[data-opt], [data-toggle-inline], [data-inline-send], [data-inline-cancel], [data-open-file], [data-superseded-goto]")) {
+      if (e.target.closest(".reply-ack[data-ack], .reply-ack-inline[data-ack], .reply-opt[data-opt], [data-toggle-inline], [data-inline-send], [data-inline-cancel], [data-inline-attach], [data-inline-file-rm], [data-open-file], [data-superseded-goto]")) {
         handleQuickOptionClick(e, { scrollBottom: false, inDrawer: true });
         return;
       }
@@ -2551,7 +2559,7 @@
         focusNodeInDrawer(jumpBtn.dataset.jumpDrawer);
         return;
       }
-      if (e.target.closest("a, button, input, textarea, select, label, form, .src-badge, .reply-inline, .decision-wrap, details, summary, .thumb, img, pre, code")) return;
+      if (e.target.closest("a, button, input, textarea, select, label, form, .src-badge, .reply-inline, .decision-wrap, details, summary, .thumb, img, video, .att-video-card, .rv-card, .md-table-card, .mine-ack-pop, pre, code")) return;
       if (window.getSelection?.()?.toString()) return;
       const node = e.target.closest(".td-node[data-entry-id]");
       const eid = node?.dataset.entryId || "";
@@ -2575,6 +2583,7 @@
     if (tdBodyEl) {
       let tdPrevW = 0, tdPrevH = 0, tdGraceUntil = 0;
       const onTdUserInteract = () => {
+        tdSmoothScrolling = false;
         clearTdOpenFocus();
         tdFocusSeq++;
       };
@@ -2583,7 +2592,11 @@
       tdBodyEl.addEventListener("pointerdown", onTdUserInteract, { passive: true });
       tdBodyEl.addEventListener("scroll", () => {
         const now = performance.now();
-        const isProg = now < tdGraceUntil || (now < tdProgScrollUntil && (tdLastProgTop === null || Math.abs((tdBodyEl.scrollTop || 0) - tdLastProgTop) <= 2));
+        if (tdSmoothScrolling || tdOpenFocus?.scrolling) {
+          markTdProgrammaticScroll(220, null);
+        }
+        const isProg = now < tdGraceUntil || tdSmoothScrolling || !!tdOpenFocus?.scrolling
+          || (now < tdProgScrollUntil && (tdLastProgTop === null || Math.abs((tdBodyEl.scrollTop || 0) - tdLastProgTop) <= 2));
         if (!isProg) clearTdOpenFocus();
         if (now < tdGraceUntil) return;
         syncTdBottomState();

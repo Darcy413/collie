@@ -23,10 +23,13 @@ import (
 // session.
 
 const (
-	dreamName             = "collie-dream"
-	dreamLabel            = "collie · dream"
-	activeDreamKVKey      = "active_dream"
-	lastDreamOutcomeKVKey = "last_dream_outcome"
+	dreamName                      = "collie-dream"
+	dreamLabel                     = "collie · dream"
+	activeDreamKVKey               = "active_dream"
+	lastDreamOutcomeKVKey          = "last_dream_outcome"
+	dreamRecoveryRetryKVKey        = "dream_recovery_retry"
+	dreamNightlyWindow             = 3 * time.Hour
+	dreamNightlyMaxRecoveryRetries = 1
 )
 
 var (
@@ -376,6 +379,11 @@ type activeDreamMarker struct {
 	Reason string    `json:"reason,omitempty"`
 }
 
+type dreamRecoveryRetry struct {
+	Day   string `json:"day"`
+	Count int    `json:"count"`
+}
+
 type dreamRun struct {
 	at        time.Time
 	started   bool // the dream session is up and has its prompt
@@ -452,9 +460,44 @@ func (sp *Super) loadActiveDream() (activeDreamMarker, bool) {
 	return m, true
 }
 
+func (sp *Super) loadDreamRecoveryRetries(day string) int {
+	if sp.db == nil || day == "" {
+		return 0
+	}
+	var raw string
+	if sp.db.QueryRow(`SELECT v FROM kv WHERE k=?`, dreamRecoveryRetryKVKey).Scan(&raw) != nil || strings.TrimSpace(raw) == "" {
+		return 0
+	}
+	var rec dreamRecoveryRetry
+	if err := json.Unmarshal([]byte(raw), &rec); err != nil || rec.Day != day || rec.Count < 0 {
+		return 0
+	}
+	return rec.Count
+}
+
+func (sp *Super) saveDreamRecoveryRetries(day string, count int) {
+	if sp.db == nil || day == "" {
+		return
+	}
+	b, err := json.Marshal(dreamRecoveryRetry{Day: day, Count: count})
+	if err != nil {
+		return
+	}
+	sp.db.Exec(`INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, dreamRecoveryRetryKVKey, string(b))
+}
+
+func (sp *Super) clearDreamRecoveryRetries() {
+	if sp.db == nil {
+		return
+	}
+	sp.db.Exec(`DELETE FROM kv WHERE k=?`, dreamRecoveryRetryKVKey)
+}
+
 // recoverActiveDream cleans up any orphan dream workspace left behind if the
-// hub restarted mid-dream, clears the SQLite active_dream marker, and advances
-// the nightly watermark so a crashed nightly run cannot spin in a loop.
+// hub restarted mid-dream and clears the SQLite active_dream marker. If a
+// nightly dream is interrupted within its 3-hour window, it allows at most one
+// persisted automatic retry for the day before advancing the nightly watermark
+// to stop crash loops.
 func (sp *Super) recoverActiveDream(ctx context.Context) {
 	if sp.WorkerRecoveryBlocked() {
 		sp.mu.Lock()
@@ -502,26 +545,53 @@ func (sp *Super) recoverActiveDream(ctx context.Context) {
 		return
 	}
 
+	now := sp.now()
 	sp.clearActiveDream()
+	retryingNightly := false
 	if marker.Reason == "nightly" {
-		wm := time.Now()
-		if !marker.At.IsZero() && time.Since(marker.At) > 3*time.Hour {
-			wm = marker.At
+		sp.mu.Lock()
+		h, m, enabled := sp.dreamAtLocked()
+		sp.mu.Unlock()
+		inWindow := false
+		day := ""
+		if enabled && !marker.At.IsZero() {
+			winStart := time.Date(now.Year(), now.Month(), now.Day(), h, m, 0, 0, now.Location())
+			winEnd := winStart.Add(dreamNightlyWindow)
+			if !now.Before(winStart) && !now.After(winEnd) && !marker.At.Before(winStart) && now.Sub(marker.At) <= dreamNightlyWindow {
+				inWindow = true
+				day = winStart.Format("2006-01-02")
+			}
 		}
-		if sp.lastDream().Before(wm) {
-			sp.setLastDream(wm)
+		if inWindow {
+			if retries := sp.loadDreamRecoveryRetries(day); retries < dreamNightlyMaxRecoveryRetries {
+				sp.saveDreamRecoveryRetries(day, retries+1)
+				retryingNightly = true
+			}
+		}
+		if !retryingNightly {
+			wm := now
+			if !marker.At.IsZero() && now.Sub(marker.At) > dreamNightlyWindow {
+				wm = marker.At
+			}
+			if sp.lastDream().Before(wm) {
+				sp.setLastDream(wm)
+			}
 		}
 	}
 	sp.setLastDreamOutcome("recovered")
-	sp.recordDreamRun(time.Now(), "recovered", "")
+	sp.recordDreamRun(now, "recovered", "")
 	sp.mu.Lock()
 	sp.activeDreamPending = false
 	if closed > 0 {
 		sp.routerLaunchAt = time.Time{}
-		sp.addSilentEntryLocked("event", mainThread, "Hub 重启后已自动清理上次未完成的整理记忆工作区", "", "info")
+		msg := "Hub 重启后已自动清理上次未完成的整理记忆工作区"
+		if retryingNightly {
+			msg = "Hub 重启后已自动清理上次未完成的整理记忆工作区，窗口内将自动补跑一次"
+		}
+		sp.addSilentEntryLocked("event", mainThread, msg, "", "info")
 	}
 	sp.mu.Unlock()
-	log.Printf("dream: recovered active_dream marker after hub restart (closed=%d, reason=%s)", closed, marker.Reason)
+	log.Printf("dream: recovered active_dream marker after hub restart (closed=%d, reason=%s, retry=%v)", closed, marker.Reason, retryingNightly)
 }
 
 // dreamAtLocked parses the nightly time ("04:00" by default; "off" disables).
@@ -548,7 +618,7 @@ func (sp *Super) nextDream(now time.Time) time.Time {
 		return time.Time{}
 	}
 	t := time.Date(now.Year(), now.Month(), now.Day(), h, m, 0, 0, now.Location())
-	if !sp.lastDream().Before(t) || now.After(t.Add(3*time.Hour)) {
+	if !sp.lastDream().Before(t) || now.After(t.Add(dreamNightlyWindow)) {
 		t = t.AddDate(0, 0, 1)
 	}
 	return t
@@ -576,7 +646,7 @@ func (sp *Super) nightlyDreamWindowEndLocked(now time.Time) time.Time {
 		return time.Time{}
 	}
 	t := time.Date(now.Year(), now.Month(), now.Day(), h, m, 0, 0, now.Location())
-	return t.Add(3 * time.Hour)
+	return t.Add(dreamNightlyWindow)
 }
 
 // checkDream runs every tick: drives a dream in progress, or starts the nightly one.
@@ -596,9 +666,9 @@ func (sp *Super) checkDream(ctx context.Context, live map[string]liveAgent, queu
 		sp.driveDream(ctx, d, live)
 		return
 	}
-	now := time.Now()
+	now := sp.now()
 	next := sp.nextDream(now)
-	if next.IsZero() || now.Before(next) || now.After(next.Add(3*time.Hour)) {
+	if next.IsZero() || now.Before(next) || now.After(next.Add(dreamNightlyWindow)) {
 		return
 	}
 	a, alive := live[routerName]
@@ -985,8 +1055,9 @@ func (sp *Super) finishDream(ctx context.Context, d *dreamRun, ok bool) {
 	log.Printf("dream memory audit (ok=%v): %s", ok, statsLine)
 	summary := ""
 	if ok {
-		doneAt := time.Now()
+		doneAt := sp.now()
 		sp.setLastDream(doneAt)
+		sp.clearDreamRecoveryRetries()
 		sp.setLastDreamOutcome("ok")
 		journal := filepath.Join(sp.routerDir(), "dreams", journalName(d.at)+".md")
 		summary = dreamSummary(journal)

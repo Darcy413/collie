@@ -655,10 +655,10 @@
       const existing = allThreads.get(detail.root_id);
       if (existing) {
         if (detail.worker_links && typeof detail.worker_links === "object") {
-          existing.workerLinks = detail.worker_links;
+          existing.workerLinks = { ...detail.worker_links, ...(existing.workerLinks || {}) };
         }
         if (Array.isArray(detail.workers) && detail.workers.length) {
-          existing.workers = detail.workers;
+          existing.workers = Array.from(new Set([...detail.workers, ...(existing.workers || [])]));
         }
         existing.workerLinksTrimmed = false;
       } else if (!allMsgToRoot.has(detail.root_id) && !detail.entry_ids?.some((id) => allMsgToRoot.has(id))) {

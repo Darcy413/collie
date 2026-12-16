@@ -2658,6 +2658,7 @@ dialog.int-sheet[data-modal-kind="peers"] .pm-line1 .pm-note-input {
     width: min(504px, calc(100vw - 20px));
     max-width: calc(100vw - 20px);
     margin: auto;
+    inset-block-start: var(--vtop, 0px);
     inset-block-end: var(--kb-bottom, 0px);
     border: 1px solid var(--pm-line-2);
     border-radius: 16px;
@@ -2672,6 +2673,7 @@ dialog.int-sheet[data-modal-kind="peers"] .pm-line1 .pm-note-input {
     height: min(528px, calc(100dvh - 32px), calc(var(--vh, 100dvh) - 24px));
     max-height: min(528px, calc(100dvh - 32px), calc(var(--vh, 100dvh) - 24px));
     margin: auto;
+    inset-block-start: var(--vtop, 0px);
     inset-block-end: var(--kb-bottom, 0px);
     border-radius: 16px;
     border: 1px solid var(--pm-line-2);

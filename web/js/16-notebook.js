@@ -18,6 +18,7 @@
   let sidePanePref = normalizeSidePanePref(store.get("sidePane", "")) || (store.get("notesClosed", false) ? "none" : "threads");
   var sidePaneActiveMode = sidePanePref === "pins" ? "pins" : "threads";
   let notebookData = null, notebookFetching = false, notebookRefreshTimer = 0, notebookLastRefreshSig = "";
+  let notebookRefreshPendingSigChanged = false;
   let _nbLoadSettled = false, _nbInitialLoadArmed = false, _nbFetchSeq = 0, _nbFetchPromise = null, _nbFetchStartedAt = 0, _nbLastFetchedAt = 0;
   let threadsExpanded = false, _npHasExtraThreads = false, _npHasExtraPlans = false;
   var notesExpanded = false, _npHasExtraPins = false, _lastNotesDrawerMode = null;
@@ -1071,6 +1072,26 @@
     const lastAt = Math.max(_nbFetchStartedAt, _nbLastFetchedAt);
     return !!(notebookData && lastAt > 0 && (performance.now() - lastAt) < NB_RECENT_FETCH_SKIP_MS);
   }
+  function resetNotebookCacheState() {
+    if (notebookRefreshTimer) { clearTimeout(notebookRefreshTimer); notebookRefreshTimer = 0; }
+    if (_notesDeferredRenderTimer) { clearTimeout(_notesDeferredRenderTimer); _notesDeferredRenderTimer = 0; }
+    if (_notesIdlePreRenderTimer) { clearTimeout(_notesIdlePreRenderTimer); _notesIdlePreRenderTimer = 0; }
+    if (_notesIdlePreRenderIdle && typeof cancelIdleCallback === "function") {
+      try { cancelIdleCallback(_notesIdlePreRenderIdle); } catch {}
+    }
+    _notesIdlePreRenderIdle = 0;
+    _nbFetchSeq++;
+    notebookData = null;
+    notebookFetching = false;
+    notebookLastRefreshSig = "";
+    notebookRefreshPendingSigChanged = false;
+    _nbLoadSettled = false;
+    _nbInitialLoadArmed = false;
+    _nbFetchPromise = null;
+    _nbFetchStartedAt = 0;
+    _nbLastFetchedAt = 0;
+    apiEtags.delete("notebook");
+  }
   function scheduleNotebookRefresh(sig = "") {
     if (!notesOpen) return;
     if (sig && sig === notebookLastRefreshSig && notebookData) return;
@@ -1078,11 +1099,14 @@
     const sigChanged = !isInitialSig && !!sig && sig !== notebookLastRefreshSig;
     if (sig) notebookLastRefreshSig = sig;
     if (isInitialSig && (notebookFetching || isNotebookRecentlyFetched())) return;
+    if (sigChanged) notebookRefreshPendingSigChanged = true;
     if (notebookRefreshTimer) return;
     notebookRefreshTimer = setTimeout(() => {
       notebookRefreshTimer = 0;
+      const hadSigChanged = notebookRefreshPendingSigChanged;
+      notebookRefreshPendingSigChanged = false;
       if (view !== "collie" || !notesOpen) return;
-      if (!sigChanged && isNotebookRecentlyFetched()) return;
+      if (!hadSigChanged && isNotebookRecentlyFetched()) return;
       loadNotebook(false);
     }, 2500);
   }

@@ -2582,6 +2582,10 @@ html.is-idle .inplace-receipt .rr-ico {
     min-width: 0; max-width: none; padding: 8px 6px;
     overflow-wrap: anywhere; word-break: break-word;
   }
+  .md-table-card:is([data-cols="1"], [data-cols="2"], [data-cols="3"]) th.is-num,
+  .md-table-card:is([data-cols="1"], [data-cols="2"], [data-cols="3"]) td.is-num {
+    white-space: normal;
+  }
   .md-table-card:is([data-cols="1"], [data-cols="2"], [data-cols="3"]) th:first-child,
   .md-table-card:is([data-cols="1"], [data-cols="2"], [data-cols="3"]) td:first-child {
     min-width: 0; padding-left: 0; position: static; background: transparent; box-shadow: none;
@@ -2646,6 +2650,10 @@ html.is-idle .inplace-receipt .rr-ico {
     .md-table-card:is([data-cols="1"], [data-cols="2"], [data-cols="3"]) td {
       min-width: 0; max-width: none; padding: 8px 6px;
       overflow-wrap: anywhere; word-break: break-word;
+    }
+    .md-table-card:is([data-cols="1"], [data-cols="2"], [data-cols="3"]) th.is-num,
+    .md-table-card:is([data-cols="1"], [data-cols="2"], [data-cols="3"]) td.is-num {
+      white-space: normal;
     }
     .md-table-card:is([data-cols="1"], [data-cols="2"], [data-cols="3"]) th:first-child,
     .md-table-card:is([data-cols="1"], [data-cols="2"], [data-cols="3"]) td:first-child {

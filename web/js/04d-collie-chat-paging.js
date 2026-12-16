@@ -1471,8 +1471,12 @@
     let targetId = resolveVisibleEntryId(opts?.targetId || rawId, allKnownEntries());
     if (!targetId) return;
     const originSc = $("#super-thread")?.parentElement;
+    let originEntryId = typeof opts?.recordReturn === "string" ? opts.recordReturn : (opts?.originEntryId || "");
+    if (opts?.recordReturn && !jumpReturnOrigin && originSc && view === "collie" && anchorWin && !originEntryId && typeof captureCollieAnchor === "function") {
+      originEntryId = captureCollieAnchor(originSc)?.id || "";
+    }
     const candidateOrigin = (opts?.recordReturn && !jumpReturnOrigin && originSc && view === "collie") ? {
-      entryId: typeof opts.recordReturn === "string" ? opts.recordReturn : (opts.originEntryId || ""),
+      entryId: originEntryId,
       scrollTop: originSc.scrollTop,
       fromBottom: !anchorWin && (originSc.scrollHeight - originSc.scrollTop - originSc.clientHeight) <= 42,
       fromAnchorWin: !!anchorWin,

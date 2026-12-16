@@ -422,12 +422,13 @@ func TestRecoverActiveDreamClosesOrphanWorkspaceOnHubRestart(t *testing.T) {
 
 	herdr := newHerdr(sockPath, "hub", dir)
 	srv := &Server{herdr: herdr, home: dir}
-	sp := &Super{s: srv, db: db, dir: dir, st: st, subs: map[chan struct{}]bool{}, dreamHandover: dreamHandover{activeDreamPending: true}}
+	now := time.Date(2026, 12, 16, 10, 30, 0, 0, time.UTC) // outside default 04:00-07:00 window
+	sp := &Super{s: srv, db: db, dir: dir, st: st, subs: map[chan struct{}]bool{}, nowFn: func() time.Time { return now }, dreamHandover: dreamHandover{activeDreamPending: true}}
 	srv.sup = sp
 
-	startedAt := time.Now().Add(-10 * time.Minute)
+	startedAt := now.Add(-10 * time.Minute)
 	sp.setActiveDream(startedAt, "nightly")
-	sp.setLastDream(time.Now().AddDate(0, 0, -1))
+	sp.setLastDream(now.AddDate(0, 0, -1))
 
 	sp.recoverActiveDream(context.Background())
 
@@ -444,8 +445,154 @@ func TestRecoverActiveDreamClosesOrphanWorkspaceOnHubRestart(t *testing.T) {
 		t.Fatal("activeDreamPending should be false after recovery")
 	}
 	if sp.lastDream().Before(startedAt) {
-		t.Fatalf("nightly recovery should advance last_dream past %v, got %v", startedAt, sp.lastDream())
+		t.Fatalf("out-of-window nightly recovery should advance last_dream past %v, got %v", startedAt, sp.lastDream())
 	}
+}
+
+func TestRecoverActiveDreamNightlyRetryWindow(t *testing.T) {
+	newEnv := func(now time.Time) (*Super, func(time.Time)) {
+		sp, _, _ := newPendingTestEnv(t)
+		cur := now
+		sp.nowFn = func() time.Time { return cur }
+		sp.mu.Lock()
+		sp.st.Settings.DreamAt = "04:00"
+		sp.st.Entries = append(sp.st.Entries, &Entry{
+			ID:   "e1",
+			Role: "user",
+			Text: "hello before nightly dream",
+			At:   now.Add(-2 * time.Hour),
+		})
+		sp.activeDreamPending = true
+		sp.mu.Unlock()
+		return sp, func(next time.Time) { cur = next }
+	}
+
+	t.Run("first_interruption_within_3h_window_retries_once", func(t *testing.T) {
+		winStart := time.Date(2026, 12, 16, 4, 0, 0, 0, time.UTC)
+		startedAt := winStart.Add(5 * time.Minute)
+		recoverAt := winStart.Add(20 * time.Minute)
+		yesterday := winStart.AddDate(0, 0, -1)
+
+		sp, _ := newEnv(recoverAt)
+		sp.setLastDream(yesterday)
+		sp.setActiveDream(startedAt, "nightly")
+
+		sp.recoverActiveDream(context.Background())
+
+		if _, active := sp.loadActiveDream(); active {
+			t.Fatal("active_dream marker should be cleared after recovery")
+		}
+		if got := sp.loadDreamRecoveryRetries("2026-12-16"); got != 1 {
+			t.Fatalf("recovery retry count = %d, want 1", got)
+		}
+		if got := sp.lastDream(); !got.Equal(yesterday) {
+			t.Fatalf("first in-window recovery should not advance last_dream: got %v, want %v", got, yesterday)
+		}
+		if next := sp.nextDream(recoverAt); !next.Equal(winStart) {
+			t.Fatalf("nextDream(%v) = %v, want today's window start %v for auto-retry", recoverAt, next, winStart)
+		}
+
+		// Verify checkDream triggers automatic retry in the same 3-hour window.
+		sp.mu.Lock()
+		sp.st.Settings.Paused = false
+		sp.mu.Unlock()
+		sp.checkDream(context.Background(), map[string]liveAgent{}, false, false)
+		deadline := time.Now().Add(2 * time.Second)
+		retried := false
+		for time.Now().Before(deadline) {
+			if sp.dreaming() {
+				retried = true
+				break
+			}
+			if _, active := sp.loadActiveDream(); active {
+				retried = true
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if !retried {
+			t.Fatal("expected checkDream to auto-retry interrupted nightly dream within 3h window")
+		}
+		// Wait for background StartDream launcher to exit (s.herdr is nil so fail() runs quickly).
+		for time.Now().Before(deadline) && sp.dreaming() {
+			time.Sleep(10 * time.Millisecond)
+		}
+	})
+
+	t.Run("interruption_after_3h_window_does_not_retry", func(t *testing.T) {
+		winStart := time.Date(2026, 12, 16, 4, 0, 0, 0, time.UTC)
+		startedAt := winStart.Add(5 * time.Minute)
+		recoverAt := winStart.Add(3*time.Hour + 10*time.Minute) // 07:10 (> 3h window)
+		yesterday := winStart.AddDate(0, 0, -1)
+
+		sp, _ := newEnv(recoverAt)
+		sp.setLastDream(yesterday)
+		sp.setActiveDream(startedAt, "nightly")
+
+		sp.recoverActiveDream(context.Background())
+
+		if got := sp.loadDreamRecoveryRetries("2026-12-16"); got != 0 {
+			t.Fatalf("out-of-window recovery should not consume retry count: got %d, want 0", got)
+		}
+		if got := sp.lastDream(); !got.Equal(startedAt) {
+			t.Fatalf("out-of-window recovery should advance last_dream to marker.At (%v), got %v", startedAt, got)
+		}
+		wantTomorrow := winStart.AddDate(0, 0, 1)
+		if next := sp.nextDream(recoverAt); !next.Equal(wantTomorrow) {
+			t.Fatalf("nextDream(%v) = %v, want tomorrow %v", recoverAt, next, wantTomorrow)
+		}
+		sp.checkDream(context.Background(), map[string]liveAgent{}, false, false)
+		if sp.dreaming() {
+			t.Fatal("checkDream must not auto-retry after 3h window")
+		}
+	})
+
+	t.Run("second_interruption_after_retry_stops_loss_without_loop", func(t *testing.T) {
+		winStart := time.Date(2026, 12, 16, 4, 0, 0, 0, time.UTC)
+		firstStart := winStart.Add(5 * time.Minute)
+		firstRecover := winStart.Add(20 * time.Minute)
+		secondStart := winStart.Add(21 * time.Minute)
+		secondRecover := winStart.Add(35 * time.Minute)
+		yesterday := winStart.AddDate(0, 0, -1)
+
+		sp1, _ := newEnv(firstRecover)
+		sp1.setLastDream(yesterday)
+		sp1.setActiveDream(firstStart, "nightly")
+
+		// Restart #1: consumes the 1 allowed retry, leaves last_dream unchanged.
+		sp1.recoverActiveDream(context.Background())
+		if got := sp1.loadDreamRecoveryRetries("2026-12-16"); got != 1 {
+			t.Fatalf("retry count after 1st restart = %d, want 1", got)
+		}
+		if got := sp1.lastDream(); !got.Equal(yesterday) {
+			t.Fatalf("last_dream after 1st restart = %v, want %v", got, yesterday)
+		}
+
+		// Simulate retry dream starting and crashing again, recovered by a fresh Super instance using the same DB.
+		sp1.setActiveDream(secondStart, "nightly")
+		sp2 := &Super{
+			s:             sp1.s,
+			db:            sp1.db,
+			dir:           sp1.dir,
+			st:            sp1.st,
+			subs:          map[chan struct{}]bool{},
+			nowFn:         func() time.Time { return secondRecover },
+			dreamHandover: dreamHandover{activeDreamPending: true},
+		}
+		sp2.recoverActiveDream(context.Background())
+
+		if got := sp2.lastDream(); !got.Equal(secondRecover) {
+			t.Fatalf("2nd in-window interruption must stop-loss and advance last_dream to %v, got %v", secondRecover, got)
+		}
+		wantTomorrow := winStart.AddDate(0, 0, 1)
+		if next := sp2.nextDream(secondRecover); !next.Equal(wantTomorrow) {
+			t.Fatalf("nextDream(%v) after stop-loss = %v, want tomorrow %v", secondRecover, next, wantTomorrow)
+		}
+		sp2.checkDream(context.Background(), map[string]liveAgent{}, false, false)
+		if sp2.dreaming() {
+			t.Fatal("checkDream must not loop after stop-loss")
+		}
+	})
 }
 
 func TestDreamPromptEnvironmentHygieneContractAndNoInternalTerms(t *testing.T) {

@@ -179,6 +179,8 @@
     if (typeof resetUIPrefsSyncState === "function") resetUIPrefsSyncState();
     if (typeof clearSideHydrating === "function") clearSideHydrating();
     if (typeof clearNotebookColdHydrating === "function") clearNotebookColdHydrating(false);
+    if (typeof resetNotebookCacheState === "function") resetNotebookCacheState();
+    else apiEtags.delete("notebook");
     liveSuperSynced = false;
     if (msgStateRevealTimer) { clearTimeout(msgStateRevealTimer); msgStateRevealTimer = 0; }
     msgStateFirstQueued.clear();

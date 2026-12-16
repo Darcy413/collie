@@ -3126,6 +3126,7 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
 .ss-panel[hidden] { display: none; }
 .ss-head { display: none; }
 .ss-list {
+  position: relative;
   flex: 1 1 auto; min-height: 0; overflow-x: hidden; overflow-y: auto;
   overscroll-behavior: contain; overscroll-behavior-y: contain;
   touch-action: pan-y; -webkit-overflow-scrolling: touch;
@@ -3723,7 +3724,7 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
 .pending-list {
   position: absolute; left: 0; right: 0; bottom: calc(100% + 6px); z-index: var(--z-pending-list);
   display: flex; flex-direction: column;
-  max-height: min(340px, 46vh); max-height: min(340px, 46dvh); overflow: hidden;
+  max-height: min(340px, 46vh); max-height: min(340px, calc(var(--vh, 100dvh) * 0.46)); overflow: hidden;
   contain: layout style;
   background: var(--pin-list-bg); border: 1px solid var(--pin-list-line); border-radius: 12px;
   box-shadow: var(--pin-list-shadow); padding: 0;
@@ -3859,7 +3860,7 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
   .pending-more { min-height: 32px; padding: 0 8px 0 9px; border-radius: 7px; font-size: 12.5px; }
   .pending-done { min-width: 36px; min-height: 36px; width: 36px; height: 36px; border-radius: 8px; }
   .pending-done svg { width: 17px; height: 17px; }
-  .pending-list { max-height: min(380px, 48vh); max-height: min(380px, 48dvh); }
+  .pending-list { max-height: min(380px, 48vh); max-height: min(380px, calc(var(--vh, 100dvh) * 0.48)); }
   .pending-overflow-btn { width: 34px; height: 34px; }
   .pending-jump { padding: 9px 6px 9px 10px; font-size: 13px; }
   .pending-item .pending-done { min-width: 40px; min-height: 40px; width: 40px; height: 40px; border-radius: 8px; }
@@ -3885,7 +3886,7 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
   flex-direction: column;
   gap: 1px;
   max-height: min(292px, 42vh);
-  max-height: min(292px, 42dvh);
+  max-height: min(292px, calc(var(--vh, 100dvh) * 0.42));
   min-width: 0;
   max-width: 100%;
   box-sizing: border-box;
@@ -4011,7 +4012,7 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
     bottom: 6px;
     border-radius: 11px;
     max-height: min(332px, 46vh);
-    max-height: min(332px, 46dvh);
+    max-height: min(332px, calc(var(--vh, 100dvh) * 0.46));
   }
   .cite-suggest-item {
     min-height: 44px;

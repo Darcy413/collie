@@ -665,8 +665,11 @@
       if (!superSearchOpen || !listEl || panel?.hidden || searchMoreLoading) return;
       const moreEl = listEl.querySelector?.("[data-act=ss-load-more]");
       if (!moreEl) return;
-      const nearBottom = moreEl.offsetTop > 0
-        ? (moreEl.offsetTop <= (listEl.scrollTop || 0) + (listEl.clientHeight || 0) + 120)
+      const relTop = moreEl.offsetParent === listEl
+        ? moreEl.offsetTop
+        : (moreEl.offsetTop - (listEl.offsetTop || 0));
+      const nearBottom = relTop > 0
+        ? (relTop <= (listEl.scrollTop || 0) + (listEl.clientHeight || 0) + 120)
         : ((listEl.scrollHeight || 0) - (listEl.scrollTop || 0) - (listEl.clientHeight || 0) <= 140);
       if (nearBottom) loadMoreSearchResults();
     }, { passive: true });

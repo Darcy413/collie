@@ -709,6 +709,7 @@
       btns[next].click?.();
     });
   }
+  let prefsPanelsLoadErr = "";
   function openPrefs(restore = null) {
     prefsTab = normalizePrefsTab(prefsTab);
     syncPrefsTabsUI(prefsTab);
@@ -723,11 +724,20 @@
     }
     if (!uiPrefsSynced) loadUIPrefs();
     if (!isAppPanelsLoaded()) {
+      prefsPanelsLoadErr = "";
       ensureAppPanelsLoaded().then(() => {
         if (seq !== prefsSettingsSeq || view !== "prefs") return;
+        prefsPanelsLoadErr = "";
         if (body) body._prefsSig = "";
         renderPrefs();
-      }).catch(() => {});
+      }).catch((err) => {
+        if (seq !== prefsSettingsSeq || view !== "prefs") return;
+        const msg = err?.message || tx("common.panelLoadFailed", "面板组件加载失败，请重试");
+        prefsPanelsLoadErr = msg;
+        toast(msg, "attn");
+        if (body) body._prefsSig = "";
+        renderPrefs();
+      });
     }
     fetchSettingsCached().then((r) => {
       if (seq !== prefsSettingsSeq || view !== "prefs" || !r?.settings) return;
@@ -765,7 +775,7 @@
       `dbar:${composerDispatchBarEnabled() ? 1 : 0}`,
       env.active ? 1 : 0, env.supported ? 1 : 0, env.warn ? 1 : 0, env.text, mac ? 1 : 0,
       `id:${identityProfile.rev}:${identityProfile.loaded ? 1 : 0}`,
-      `set:${setSig}`, `m:${machSig}`, `pn:${isAppPanelsLoaded() ? 1 : 0}`,
+      `set:${setSig}`, `m:${machSig}`, `pn:${isAppPanelsLoaded() ? 1 : 0}`, `pe:${prefsPanelsLoadErr ? 1 : 0}`,
     ].join("|");
   }
   function renderPrefs(restore = null) {
@@ -836,7 +846,9 @@
     const s = setData?.settings || null;
     const colliePanelHtml = setData && isAppPanelsLoaded()
       ? settingsCollieHTML(setData)
-      : `<div class="card set-sec"><p class="panel-intro">${esc(tx("common.loading", "读取中…"))}</p></div>`;
+      : (prefsPanelsLoadErr
+        ? `<div class="card set-sec"><p class="panel-intro">${esc(prefsPanelsLoadErr)}</p><button type="button" class="btn small" data-act="retry-prefs-panels">${esc(tx("common.retry", "重试"))}</button></div>`
+        : `<div class="card set-sec"><p class="panel-intro">${esc(tx("common.loading", "读取中…"))}</p></div>`);
     const notifyLevelVal = s?.notify_level === "normal" ? "normal" : "quiet";
     const notifyChanParts = [];
     if (s?.notify_lark) notifyChanParts.push("lark-cli");
@@ -957,6 +969,13 @@
     }
   });
   $("#prefs-body").addEventListener("click", async (e) => {
+    if (e.target.closest('button[data-act="retry-prefs-panels"]')) {
+      prefsPanelsLoadErr = "";
+      const b = $("#prefs-body");
+      if (b) b._prefsSig = "";
+      openPrefs();
+      return;
+    }
     const goTabBtn = e.target.closest("button[data-go-tab]");
     if (goTabBtn) {
       autoTab = normalizeAutoTab(goTabBtn.dataset.goTab);

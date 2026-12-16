@@ -414,20 +414,26 @@
     if (!pop?.style) return;
     const s = pop.style;
     s.top = s.bottom = s.left = s.right = s.width = s.maxHeight = "";
-    const vw = innerWidth > 0 ? innerWidth : 1280, vh = innerHeight > 0 ? innerHeight : 800;
+    const vv = window.visualViewport;
+    const vw = vv?.width > 0 ? vv.width : (innerWidth > 0 ? innerWidth : 1280);
+    const vh = vv?.height > 0 ? vv.height : (innerHeight > 0 ? innerHeight : 800);
+    const vtop = vv?.offsetTop > 0 ? vv.offsetTop : 0;
+    const vbot = vtop + vh;
+    const layH = innerHeight > 0 ? innerHeight : vbot;
     const r = trig?.getBoundingClientRect?.(), hasRect = !!(r && (r.width > 0 || r.height > 0));
-    const clampH = (a) => `${Math.max(140, Math.min(380, Math.round(a)))}px`;
+    const clampH = (a) => `${Math.max(120, Math.min(380, Math.round(a)))}px`;
     if (narrow()) {
       s.left = "12px";
       s.width = `${Math.round(Math.max(200, vw - 24))}px`;
-      const above = hasRect && vh - r.bottom - 14 < 160 && r.top >= vh * 0.55;
-      const top = hasRect ? Math.max(10, Math.round(r.bottom + 6)) : 56;
-      if (above) { s.bottom = `${Math.max(12, Math.round(vh - r.top + 6))}px`; s.maxHeight = clampH(r.top - 16); }
-      else { s.top = `${top}px`; s.maxHeight = clampH(vh - top - 12); }
+      const availAbove = hasRect ? (r.top - vtop) : 56;
+      const above = hasRect && (vbot - r.bottom - 14 < 160) && availAbove >= vh * 0.55;
+      const top = hasRect ? Math.max(Math.round(vtop + 10), Math.round(r.bottom + 6)) : Math.round(vtop + 56);
+      if (above) { s.bottom = `${Math.max(12, Math.round(layH - r.top + 6))}px`; s.maxHeight = clampH(availAbove - 16); }
+      else { s.top = `${top}px`; s.maxHeight = clampH(vbot - top - 12); }
       return;
     }
     const popW = Math.min(256, vw - 24);
-    let left = 12, top = 52;
+    let left = 12, top = Math.round(vtop + 52);
     if (hasRect) {
       const isRail = trig?.id === "rail-hub-btn";
       const rail = isRail ? trig.closest?.(".side-rail, .side")?.getBoundingClientRect?.() : null;
@@ -435,9 +441,9 @@
       left = isRail && anchorR + 8 + popW <= vw - 12
         ? Math.round(anchorR + 8)
         : Math.max(10, Math.min(vw - popW - 10, Math.round(isRail ? r.left : r.right - popW)));
-      top = Math.max(10, Math.min(vh - 148, Math.round(isRail ? r.top - 4 : r.bottom + 6)));
+      top = Math.max(Math.round(vtop + 10), Math.min(Math.round(vbot - 148), Math.round(isRail ? r.top - 4 : r.bottom + 6)));
     }
-    s.width = `${Math.round(popW)}px`; s.left = `${left}px`; s.top = `${top}px`; s.maxHeight = clampH(vh - top - 12);
+    s.width = `${Math.round(popW)}px`; s.left = `${left}px`; s.top = `${top}px`; s.maxHeight = clampH(vbot - top - 12);
   }
   function navHub(win, url, replace = false) {
     const loc = (win || window).location;
@@ -560,11 +566,14 @@
         closeHubSwitchPop();
       });
     }
-    window.addEventListener("resize", () => {
+    const repositionHubSwitch = () => {
       if (!isHubSwitchPopOpen(pop)) return;
       const trig = _hubSwitchPopTrigger, r = trig?.getBoundingClientRect?.();
       if (!trig?.isConnected || !r || !(r.width > 0 || r.height > 0)) closeHubSwitchPop(); else positionHubSwitchPop(pop, trig);
-    });
+    };
+    window.addEventListener("resize", repositionHubSwitch);
+    window.visualViewport?.addEventListener("resize", repositionHubSwitch);
+    window.visualViewport?.addEventListener("scroll", repositionHubSwitch);
   }
   function openHubSwitchPop(triggerEl, { fromPointer = false } = {}) {
     if (!hubs.length) { closeHubSwitchPop(); return; }

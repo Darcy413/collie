@@ -2060,9 +2060,9 @@
       thresholdMax: 92,
     },
   );
-  document.addEventListener("mousedown", (e) => {
+  document.addEventListener("pointerdown", (e) => {
     if (pickOpen && !pickPop.contains(e.target) && !pickOpen._pick.contains(e.target)) closePick();
-  });
+  }, true);
   addEventListener("resize", () => positionPick());
   window.visualViewport?.addEventListener("resize", () => positionPick());
   window.visualViewport?.addEventListener("scroll", () => positionPick());
@@ -2502,9 +2502,9 @@
       closePick(true);
     }
   }, true);
-  document.addEventListener("mousedown", (e) => {
+  document.addEventListener("pointerdown", (e) => {
     if (dirCtx && !dirPop.contains(e.target) && !dirCtx.wrap.contains(e.target)) closeDirPick(false);
-  });
+  }, true);
   addEventListener("resize", () => positionDirPop());
   window.visualViewport?.addEventListener("resize", () => positionDirPop());
   window.visualViewport?.addEventListener("scroll", () => positionDirPop());

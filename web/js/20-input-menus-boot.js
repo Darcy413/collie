@@ -2459,7 +2459,8 @@
     const mt = 1 - t;
     return 3 * mt * mt * t * 0.72 + 3 * mt * t * t * 1 + t * t * t;
   }
-  let lastVH = "", lastVWNum = 0, lastVTop = "", setVHRAF = 0, setVHPinRAF = 0;
+  var lastVH = "";
+  let lastVWNum = 0, lastVTop = "", setVHRAF = 0, setVHPinRAF = 0;
   let lastNarrow = null, lastBaseH = 0, lastSideLockH = "";
   var lastVHNum = 0, lastFH = 0, narrowBaseH = 0;
   var lastKI = -1, lastKT = -1, lastKbBottom = "", lastIsKbOpen = false;
@@ -2897,7 +2898,13 @@
     }
     const kbTargets = [dirPop, pickPop, $("#quota-popover")];
     if (typeof document?.querySelectorAll === "function") {
-      for (const dlg of document.querySelectorAll("dialog")) kbTargets.push(dlg);
+      for (const dlg of document.querySelectorAll("dialog")) {
+        kbTargets.push(dlg);
+        const dst = dlg?.style;
+        if (typeof dst?.setProperty === "function" && dst.getPropertyValue?.("--vtop") !== vtop) {
+          dst.setProperty("--vtop", vtop);
+        }
+      }
     }
     for (const el of kbTargets) {
       const st = el?.style;
@@ -2917,17 +2924,21 @@
       }
     }
   }
-  const setVHProp = (el, v) => {
+  function setVHProp(el, v) {
     const st = el?.style;
     if (typeof st?.setProperty === "function" && st.getPropertyValue?.("--vh") !== v) st.setProperty("--vh", v);
-  };
+  }
+  function syncElVH(el, v = lastVH) {
+    const val = v || (typeof window !== "undefined" && window.innerHeight > 0 ? window.innerHeight + "px" : "");
+    if (el && val) setVHProp(el, val);
+  }
   function syncVHConsumers(v) {
     if (!v) return;
     for (const sel of [
       "#super-input", "#input", "#x-input", "#wd-input", "#td-input",
       "#file-view", "#thread-drawer", "#worker-drawer", "#notes-pane",
       "#super-search", "#super-search-card", "#super-search-list",
-      "#login", "#quota-popover", "#collie-head-pop", "#side-plugins-pop", "#hub-switch-pop", "#pending-list",
+      "#login", "#quota-popover", "#collie-head-pop", "#side-plugins-pop", "#hub-switch-pop", "#pending-list", "#cite-suggest",
       "#wd-topic-menu", "#wd-more-menu",
     ]) setVHProp($(sel), v);
     setVHProp(pickPop, v);
@@ -2943,6 +2954,7 @@
     }
     if ($("#file-view") && !$("#file-view").hidden) {
       setVHProp($("#file-view")?.querySelector?.(".att-video-el"), v);
+      setVHProp($("#file-view")?.querySelector?.(".fv-html-sandbox"), v);
     }
     if ($("#worker-drawer") && !$("#worker-drawer").hidden) {
       syncStartupBriefVH($("#wd-thread"), lastVH || v);
@@ -2953,6 +2965,7 @@
     if (document.body?.classList?.contains("reading-file")) {
       setVHProp($(".rv-video .att-video-el"), v);
       setVHProp($(".rv-container.is-csv .csv-stage"), v);
+      setVHProp($("#rv-body .fv-html-sandbox"), v);
     }
   }
   const setRootVH = (v, opts = {}) => {
@@ -3124,7 +3137,7 @@
     const nextKbBottom = kbBottomNum + "px";
     const nextIsKbOpen = !zoomed && (isN
       ? (fh - visH > 100 || (nextNarrowBaseH > 0 && nextNarrowBaseH - visH > 100))
-      : (ki > 40 || (nextBaseH > 0 && appH < nextBaseH - 80)));
+      : (ki > 40 || kt > 40 || (nextBaseH > 0 && appH < nextBaseH - 80)));
     narrowBaseH = nextNarrowBaseH;
     const nextVH = visH + "px";
     let nextVTop = effVTopNum + "px";
@@ -5056,10 +5069,11 @@
     return wasOpen;
   }
 
-  function updateCiteSuggestActiveDOM() {
+  function updateCiteSuggestActiveDOM(opts = null) {
     const pop = $("#cite-suggest");
     const inp = $("#super-input");
     if (!pop || !citeSuggestState.open) return;
+    const shouldScroll = !!opts?.scroll;
     const btns = pop.querySelectorAll?.(".cite-suggest-item") || [];
     let activeId = "";
     for (let i = 0; i < btns.length; i++) {
@@ -5068,7 +5082,7 @@
       btns[i].setAttribute?.("aria-selected", on ? "true" : "false");
       if (on) {
         activeId = btns[i].id || "";
-        btns[i].scrollIntoView?.({ block: "nearest" });
+        if (shouldScroll) btns[i].scrollIntoView?.({ block: "nearest" });
       }
     }
     if (inp) {
@@ -5096,6 +5110,7 @@
       return `<button type="button" role="option" id="${optId}" class="cite-suggest-item${on ? " is-active" : ""}" data-cite-idx="${i}" data-cite-id="${esc(item.id)}" aria-selected="${on ? "true" : "false"}" tabindex="-1">${ICON_CITE_SUGGEST_ARROW}<span class="cs-lbl">${esc(item.label)}</span>${dot}${sum}${when}</button>`;
     }).join("");
     pop.innerHTML = html;
+    syncElVH(pop);
     pop.hidden = false;
     if (inp) {
       inp.setAttribute?.("aria-controls", "cite-suggest");
@@ -5234,14 +5249,14 @@
       e.preventDefault();
       e.stopPropagation();
       citeSuggestState.activeIdx = (citeSuggestState.activeIdx + 1) % citeSuggestState.items.length;
-      updateCiteSuggestActiveDOM();
+      updateCiteSuggestActiveDOM({ scroll: true });
       return true;
     }
     if (key === "ArrowUp") {
       e.preventDefault();
       e.stopPropagation();
       citeSuggestState.activeIdx = (citeSuggestState.activeIdx - 1 + citeSuggestState.items.length) % citeSuggestState.items.length;
-      updateCiteSuggestActiveDOM();
+      updateCiteSuggestActiveDOM({ scroll: true });
       return true;
     }
     if ((key === "Enter" && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) || (key === "Tab" && !e.metaKey && !e.ctrlKey && !e.altKey)) {
@@ -5316,12 +5331,13 @@
       if (Number.isInteger(idx) && idx >= 0) pickSuperCiteSuggestItem(idx);
     });
     pop.addEventListener("pointermove", (ev) => {
+      if (ev?.pointerType === "touch") return;
       const btn = ev.target?.closest?.(".cite-suggest-item[data-cite-idx]");
       if (!btn) return;
       const idx = Number(btn.dataset.citeIdx);
       if (Number.isInteger(idx) && idx >= 0 && idx < citeSuggestState.items.length && idx !== citeSuggestState.activeIdx) {
         citeSuggestState.activeIdx = idx;
-        updateCiteSuggestActiveDOM();
+        updateCiteSuggestActiveDOM({ scroll: false });
       }
     });
 

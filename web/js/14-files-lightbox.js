@@ -1256,6 +1256,7 @@
       : "";
     if (!totalCols) {
       body.innerHTML = `<div class="csv-stage"><div class="csv-meta-bar"><span class="csv-meta-info">${esc(metaInfo)}</span></div><div class="csv-empty">${esc(tx("file.csvEmpty", "表格为空"))}</div>${cut}</div>`;
+      syncElVH(body.querySelector?.(".csv-stage"));
       return;
     }
     const thHtml = `<th class="csv-rn" scope="col">#</th>` + parsed.headers.map((h) => `<th scope="col" title="${esc(h)}">${esc(h)}</th>`).join("");
@@ -1272,6 +1273,7 @@
         }).join("")
       : `<tr><td colspan="${totalCols + 1}" class="csv-empty">${esc(tx("file.csvHeadersOnly", "仅有表头，暂无数据行"))}</td></tr>`;
     body.innerHTML = `<div class="csv-stage"><div class="csv-meta-bar"><span class="csv-meta-info" title="${esc(metaInfo)}">${esc(metaInfo)}</span>${pagerHtml}</div><div class="csv-wrap" tabindex="0" role="region" aria-label="${esc(tx("file.csvRegionAria", "{name} 表格预览", { name: baseFileName(cur.path || cur.reqPath) }))}"><table class="csv-table"><thead><tr>${thHtml}</tr></thead><tbody>${trHtml}</tbody></table></div>${cut}</div>`;
+    syncElVH(body.querySelector?.(".csv-stage"));
   }
   function renderCodeBody(body, path, text, cut, srcId, wrapCard = false) {
     const lang = detectCodeLang(path, true);
@@ -1376,6 +1378,7 @@
       body.innerHTML = `<div class="fv-video"><video class="att-video-el" controls playsinline webkit-playsinline preload="metadata" width="640" height="360" aria-label="${esc(tx("file.videoAria", "视频 {name}", { name: cleanAttachName(usedPath) }))}"></video></div>`;
       const vid = body.querySelector("video");
       if (vid) {
+        syncElVH(vid);
         const showErr = () => {
           if (seq !== fileSeq) return;
           body.innerHTML = `<p class="fv-note">${esc(tx("file.videoCantPlay", "这段视频暂时无法在浏览器直接播放（可点右上角下载原件）。"))}</p>`;
@@ -1406,6 +1409,7 @@
       body.innerHTML = `<iframe class="fv-html-sandbox" sandbox="${HTML_SANDBOX_ATTR}" referrerpolicy="no-referrer" title="${esc(baseFileName(hf.path))}"></iframe>`;
       const frame = body.querySelector("iframe");
       if (frame) {
+        syncElVH(frame);
         const t = currentVisualTheme();
         if (frame.style) frame.style.colorScheme = t;
         frame.srcdoc = buildSandboxedCardSrcdoc(hf.htmlText, { frameId: "", token: "", isFragment: false, isDark: t === "dark", measure: false });
@@ -1524,6 +1528,7 @@
       body.innerHTML = `<div class="rv-video"><video class="att-video-el" controls playsinline webkit-playsinline preload="metadata" width="640" height="360" aria-label="${esc(tx("file.videoAria", "视频 {name}", { name: cleanAttachName(usedPath) }))}"></video></div>`;
       const vid = body.querySelector("video");
       if (vid) {
+        syncElVH(vid);
         const showErr = () => {
           if (seq !== wideSeq || view !== "file") return;
           body.innerHTML = `<p class="fv-note">${esc(tx("file.videoCantPlay", "这段视频暂时无法在浏览器直接播放（可点右上角下载原件）。"))}</p>`;
@@ -1551,6 +1556,7 @@
       body.innerHTML = `<iframe class="fv-html-sandbox" style="min-height:calc(var(--vh) - 120px);border:1px solid var(--line);border-radius:12px;" sandbox="${HTML_SANDBOX_ATTR}" referrerpolicy="no-referrer" title="${esc(name)}"></iframe>`;
       const frame = body.querySelector("iframe");
       if (frame) {
+        syncElVH(frame);
         const t = currentVisualTheme();
         if (frame.style) frame.style.colorScheme = t;
         frame.srcdoc = buildSandboxedCardSrcdoc(hf.htmlText, { frameId: "", token: "", isFragment: false, isDark: t === "dark", measure: false });
@@ -4133,8 +4139,13 @@
     }
     showUrl(blobUrl, { size: f.size, machine: f.machine });
   }
+  const ptrs = new Map();
+  let gesture = null;
   function openLightbox(items, index = 0) {
     if (!lightbox || !items?.length) return;
+    ptrs.clear();
+    gesture = null;
+    lightbox.classList.remove("is-dragging");
     const sc = viewScroller(view);
     lbSavedScroll = sc ? { sc, top: sc.scrollTop } : null;
     lbItems = items;
@@ -4185,6 +4196,8 @@
       }
     });
     lightbox.addEventListener("close", () => {
+      ptrs.clear();
+      gesture = null;
       lightbox.returnValue = "";
       lightbox.removeAttribute("data-closing");
       lightbox.classList.remove("is-zoomed", "is-dragging", "no-anim");
@@ -4233,10 +4246,9 @@
     }, { passive: false });
 
     // Pointer gestures on stage: backdrop light-dismiss, click-to-zoom, 1-finger pan, 2-finger pinch & 1x swipe.
-    const ptrs = new Map();
-    let gesture = null;
     const hitLbMedia = (target) => !!(target && (target === lbImg || (lbSvg && !lbSvg.hidden && (target === lbSvg || lbSvg.contains(target)))));
     lbStage.addEventListener("pointerdown", (ev) => {
+      if (!lightbox.open || lightbox.hasAttribute("data-closing")) return;
       if (ev.button !== 0 && ev.pointerType === "mouse") return;
       ptrs.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
       if (ptrs.size === 2) {
@@ -4253,6 +4265,7 @@
         lightbox.classList.add("is-dragging");
         return;
       }
+      if (ptrs.size > 2) return;
       gesture = {
         kind: "single", pointerId: ev.pointerId,
         startX: ev.clientX, startY: ev.clientY,
@@ -4299,6 +4312,9 @@
       }
     });
     const endPtr = (ev, cancelled = false) => {
+      const tracked = ptrs.has(ev.pointerId) || (gesture?.kind === "single" && gesture.pointerId === ev.pointerId);
+      if (!tracked) return;
+      const wasPinch = gesture?.kind === "pinch";
       ptrs.delete(ev.pointerId);
       if (ptrs.size === 0) lightbox.classList.remove("is-dragging");
       if (!gesture || cancelled) {
@@ -4306,7 +4322,14 @@
           const media = lbActiveMedia();
           if (media) media.style.transform = "";
         }
-        if (!ptrs.size) gesture = null;
+        if (!ptrs.size || wasPinch) gesture = null;
+        return;
+      }
+      if (wasPinch) {
+        if (ptrs.size < 2) {
+          gesture = null;
+          lightbox.classList.remove("is-dragging");
+        }
         return;
       }
       if (gesture.kind === "single" && gesture.pointerId === ev.pointerId) {
@@ -4331,6 +4354,8 @@
     };
     lbStage.addEventListener("pointerup", (ev) => endPtr(ev, false));
     lbStage.addEventListener("pointercancel", (ev) => endPtr(ev, true));
+    window.addEventListener("pointerup", (ev) => endPtr(ev, false));
+    window.addEventListener("pointercancel", (ev) => endPtr(ev, true));
   }
 
   async function openSandboxedHtmlRemote(path, win) {
@@ -4370,6 +4395,7 @@
       body.innerHTML = `<iframe class="fv-html-sandbox" sandbox="${sb}"></iframe>`;
       const fvFrame = body.querySelector("iframe");
       if (fvFrame) {
+        syncElVH(fvFrame);
         const t = currentVisualTheme();
         if (fvFrame.style) fvFrame.style.colorScheme = t;
         fvFrame.srcdoc = buildSandboxedCardSrcdoc(htmlText, { frameId: "", token: "", isFragment: false, isDark: t === "dark", measure: false });

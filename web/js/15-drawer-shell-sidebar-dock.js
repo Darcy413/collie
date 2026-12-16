@@ -3525,6 +3525,9 @@
       if (activeThreadRoot && !isDesktopDrawerViewport() && typeof closeThreadDrawer === "function") {
         closeThreadDrawer({ dismissAll: true, immediate: true });
       }
+      if (!isDesktopDrawerViewport() && ($("#app")?.classList?.contains("has-file") || (!!$("#file-view") && !$("#file-view").hidden)) && typeof closeFilePane === "function") {
+        closeFilePane({ immediate: true });
+      }
       if (notesOpen) {
         this.clearNotesOverlay({ sync: true });
       }

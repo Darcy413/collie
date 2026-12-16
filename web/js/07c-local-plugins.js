@@ -237,8 +237,12 @@
     pop.style.right = "";
     pop.style.width = "";
     pop.style.maxHeight = "";
-    const vw = typeof innerWidth === "number" && innerWidth > 0 ? innerWidth : 1280;
-    const vh = typeof innerHeight === "number" && innerHeight > 0 ? innerHeight : 800;
+    const vv = window.visualViewport;
+    const vw = vv?.width > 0 ? vv.width : (typeof innerWidth === "number" && innerWidth > 0 ? innerWidth : 1280);
+    const vh = vv?.height > 0 ? vv.height : (typeof innerHeight === "number" && innerHeight > 0 ? innerHeight : 800);
+    const vtop = vv?.offsetTop > 0 ? vv.offsetTop : 0;
+    const vbot = vtop + vh;
+    const layH = typeof innerHeight === "number" && innerHeight > 0 ? innerHeight : vbot;
     const r = triggerEl?.getBoundingClientRect?.();
     const hasRect = !!(r && (r.width > 0 || r.height > 0));
     if (narrow()) {
@@ -246,19 +250,20 @@
       pop.style.left = "12px";
       pop.style.width = `${Math.round(w)}px`;
       if (hasRect) {
-        const spaceBelow = vh - r.bottom - 14;
-        if (spaceBelow >= 156 || r.top < vh * 0.55) {
-          const top = Math.max(10, Math.round(r.bottom + 6));
+        const spaceBelow = vbot - r.bottom - 14;
+        const spaceAbove = r.top - vtop;
+        if (spaceBelow >= 156 || spaceAbove < vh * 0.55) {
+          const top = Math.max(Math.round(vtop + 10), Math.round(r.bottom + 6));
           pop.style.top = `${top}px`;
-          pop.style.maxHeight = `${Math.max(120, Math.min(360, vh - top - 12))}px`;
+          pop.style.maxHeight = `${Math.max(120, Math.min(360, Math.round(vbot - top - 12)))}px`;
         } else {
-          const bottom = Math.max(12, Math.round(vh - r.top + 6));
+          const bottom = Math.max(12, Math.round(layH - r.top + 6));
           pop.style.bottom = `${bottom}px`;
-          pop.style.maxHeight = `${Math.max(120, Math.min(360, Math.round(r.top - 16)))}px`;
+          pop.style.maxHeight = `${Math.max(120, Math.min(360, Math.round(spaceAbove - 16)))}px`;
         }
       } else {
-        pop.style.top = "96px";
-        pop.style.maxHeight = `${Math.max(120, Math.min(360, vh - 112))}px`;
+        pop.style.top = `${Math.round(vtop + 96)}px`;
+        pop.style.maxHeight = `${Math.max(120, Math.min(360, Math.round(vh - 112)))}px`;
       }
       return;
     }
@@ -267,34 +272,36 @@
     if (hasRect) {
       const sideRect = triggerEl?.closest?.(".side-full")?.getBoundingClientRect?.() || triggerEl?.closest?.(".side")?.getBoundingClientRect?.();
       const anchorRight = sideRect && sideRect.width > 0 && sideRect.right >= r.right ? sideRect.right : r.right;
+      const spaceAboveBottom = r.bottom - vtop;
+      const spaceAboveTop = r.top - vtop;
       if (anchorRight + 8 + popW <= vw - 12) {
         pop.style.left = `${Math.round(anchorRight + 8)}px`;
-        if (r.bottom > vh * 0.5) {
-          const bottom = Math.max(12, Math.round(vh - r.bottom));
+        if (spaceAboveBottom > vh * 0.5) {
+          const bottom = Math.max(12, Math.round(layH - r.bottom));
           pop.style.bottom = `${bottom}px`;
-          pop.style.maxHeight = `${Math.max(140, Math.min(360, Math.round(r.bottom - 12)))}px`;
+          pop.style.maxHeight = `${Math.max(120, Math.min(360, Math.round(spaceAboveBottom - 12)))}px`;
         } else {
-          const top = Math.max(10, Math.min(vh - 128, Math.round(r.top - 4)));
+          const top = Math.max(Math.round(vtop + 10), Math.min(Math.round(vbot - 128), Math.round(r.top - 4)));
           pop.style.top = `${top}px`;
-          pop.style.maxHeight = `${Math.max(140, Math.min(360, vh - top - 12))}px`;
+          pop.style.maxHeight = `${Math.max(120, Math.min(360, Math.round(vbot - top - 12)))}px`;
         }
       } else {
         const left = Math.max(10, Math.min(vw - popW - 10, Math.round(r.left)));
         pop.style.left = `${left}px`;
-        if (r.bottom > vh * 0.5) {
-          const bottom = Math.max(12, Math.round(vh - r.top + 6));
+        if (spaceAboveBottom > vh * 0.5) {
+          const bottom = Math.max(12, Math.round(layH - r.top + 6));
           pop.style.bottom = `${bottom}px`;
-          pop.style.maxHeight = `${Math.max(140, Math.min(360, Math.round(r.top - 16)))}px`;
+          pop.style.maxHeight = `${Math.max(120, Math.min(360, Math.round(spaceAboveTop - 16)))}px`;
         } else {
-          const top = Math.max(10, Math.min(vh - 128, Math.round(r.bottom + 6)));
+          const top = Math.max(Math.round(vtop + 10), Math.min(Math.round(vbot - 128), Math.round(r.bottom + 6)));
           pop.style.top = `${top}px`;
-          pop.style.maxHeight = `${Math.max(140, Math.min(360, vh - top - 12))}px`;
+          pop.style.maxHeight = `${Math.max(120, Math.min(360, Math.round(vbot - top - 12)))}px`;
         }
       }
     } else {
       pop.style.left = "12px";
-      pop.style.top = "96px";
-      pop.style.maxHeight = `${Math.max(140, Math.min(360, vh - 112))}px`;
+      pop.style.top = `${Math.round(vtop + 96)}px`;
+      pop.style.maxHeight = `${Math.max(120, Math.min(360, Math.round(vh - 112)))}px`;
     }
   }
   function navigateToPluginIntegrations(e) {
@@ -379,7 +386,7 @@
         closeSidePluginsPop();
       }
     });
-    window.addEventListener("resize", () => {
+    const repositionSidePlugins = () => {
       if (!isSidePluginsPopOpen(pop)) return;
       const trig = _sidePluginsPopTrigger;
       const r = trig?.getBoundingClientRect?.();
@@ -388,7 +395,10 @@
         return;
       }
       positionSidePluginsPop(pop, trig);
-    });
+    };
+    window.addEventListener("resize", repositionSidePlugins);
+    window.visualViewport?.addEventListener("resize", repositionSidePlugins);
+    window.visualViewport?.addEventListener("scroll", repositionSidePlugins);
   }
   function openSidePluginsPop(triggerEl, { fromPointer = false } = {}) {
     const items = sidebarWebPlugins();

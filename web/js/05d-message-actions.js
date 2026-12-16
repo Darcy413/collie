@@ -191,7 +191,19 @@
     }
     function leave(e) {
       if (e.pointerType !== "mouse" || panel?.pinned) return;
-      if (e.currentTarget === panel?.el && e.buttons !== 0) return; // Dragging a selection past the edge.
+      if (e.currentTarget === panel?.el && e.buttons !== 0) {
+        const activePanel = panel;
+        window.addEventListener("pointerup", (up) => {
+          if (panel !== activePanel || panel.pinned) return;
+          const overPanel = activePanel.el.contains?.(up.target) || activePanel.el.matches?.(":hover");
+          const overBtn = activePanel.button?.contains?.(up.target) || activePanel.button?.matches?.(":hover");
+          if (!overPanel && !overBtn) {
+            cancelHover();
+            hoverTimer = setTimeout(close, 220);
+          }
+        }, { once: true, signal: activePanel.events.signal });
+        return;
+      }
       cancelHover();
       if (panel) hoverTimer = setTimeout(close, 220);
     }

@@ -829,8 +829,9 @@ html.is-idle .np-skel-bar { animation: none; }
   .notepane:not(.is-hidden) .np-body { opacity: 1; transition: opacity 280ms var(--np-ease); }
   .notepane.is-dragging .np-body { opacity: 1; transition: none !important; }
   .notepane .np-head {
-    height: var(--head-h);
-    padding: 0 max(10px, env(safe-area-inset-right, 0px)) 0 16px;
+    height: auto;
+    min-height: calc(var(--head-h) + env(safe-area-inset-top));
+    padding: env(safe-area-inset-top) max(10px, env(safe-area-inset-right, 0px)) 0 16px;
     border-bottom: 1px solid var(--line);
   }
   .notepane .np-title { font-size: 14px; }
