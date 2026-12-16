@@ -56,7 +56,8 @@ for (const rel of ["web/js/05a-collie-search-timeline.js", "web/js/05a-collie-se
 
 for (const key of [
   "search.scopesAria", "search.scopeAll", "search.scopeMine", "search.scopeTopic", "search.attachName",
-  "search.placeholderMine", "search.groupMyRecent", "search.loadOlder", "search.loadingOlder",
+  "search.placeholderMine", "search.groupMyRecent", "search.groupRecentTopics", "search.viewAll",
+  "search.viewAllMineAria", "search.viewAllTopicsAria", "search.hintOverview", "search.loadOlder", "search.loadingOlder",
   "search.emptyMine", "search.emptyMineTimeline", "search.hintMyRecent", "search.hintMineJump", "search.hintMineEmpty",
 ]) {
   const count = (i18nSrc.match(new RegExp('"' + key.replace(/\./g, "\\.") + '":', "g")) || []).length;
@@ -68,6 +69,42 @@ assert.ok(searchHandlerIdx > 0, "docs/demo/demo.js must define /api/super/search
 const searchHandlerSlice = demoMockJS.slice(searchHandlerIdx, searchHandlerIdx + 4500);
 assert.ok(searchHandlerSlice.includes('roleFilter === "user"') && searchHandlerSlice.includes("next_cursor") && !searchHandlerSlice.includes('q.get("offset")'),
   "docs/demo/demo.js /api/super/search must support cursor-only role=user pagination without legacy offset fallback");
+
+// ─── 1b. Execute docs/demo/demo.js /api/super/search runtime contract ───
+async function runDemoMockSearchCheck() {
+  const demoStore = new Map();
+  const demoCtx = {
+    console, Date, Math, JSON, Map, Set, Array, Object, Number, String, Boolean, RegExp, Error, Promise, URL, URLSearchParams,
+    atob, btoa, encodeURIComponent, decodeURIComponent, setTimeout: (fn, ms) => { if ((Number(ms) || 0) <= 100) queueMicrotask(fn); return 0; }, clearTimeout() {}, setInterval: () => 0, clearInterval() {},
+    addEventListener() {}, removeEventListener() {},
+    location: { search: "", origin: "http://127.0.0.1:18943", href: "http://127.0.0.1:18943/", pathname: "/", hash: "" },
+    localStorage: {
+      getItem: (k) => (demoStore.has(k) ? demoStore.get(k) : null),
+      setItem: (k, v) => demoStore.set(k, String(v)),
+      removeItem: (k) => demoStore.delete(k),
+    },
+    document: { documentElement: { dataset: {} }, body: { append() {} }, createElement: () => ({}), title: "" },
+    Response: class { constructor(body, init) { this.body = body; this.status = init?.status || 200; this.ok = this.status < 400; } async json() { return JSON.parse(this.body); } },
+    Headers: class { constructor() {} get() { return ""; } },
+    XMLHttpRequest: class {},
+    fetch: async () => ({ ok: true, status: 200, json: async () => ({}) }),
+  };
+  demoCtx.window = demoCtx;
+  demoCtx.self = demoCtx;
+  demoCtx.globalThis = demoCtx;
+  vm.runInNewContext(demoMockJS, demoCtx, { filename: "docs/demo/demo.js" });
+  const r1 = await demoCtx.fetch("/api/super/search?limit=30&role=user");
+  const d1 = await r1.json();
+  assert.equal(d1.results.length, 30, "demo.js role=user page 1 returns 30 items");
+  assert.equal(d1.has_more, true, "demo.js role=user page 1 has_more=true");
+  assert.ok(d1.next_cursor, "demo.js role=user page 1 emits opaque next_cursor");
+  const r2 = await demoCtx.fetch("/api/super/search?limit=30&role=user&cursor=" + encodeURIComponent(d1.next_cursor));
+  const d2 = await r2.json();
+  assert.ok(d2.results.length > 0 && d2.has_more === false, "demo.js role=user page 2 returns remainder with has_more=false");
+  const rk = await demoCtx.fetch("/api/super/search?q=" + encodeURIComponent("分页") + "&limit=30&role=user");
+  const dk = await rk.json();
+  assert.ok(dk.results.length > 0 && dk.results.every((x) => x.role === "user"), "demo.js keyword role=user search executes cleanly");
+}
 
 // ─── 2. Runtime VM Suite (run on both web/app.js and docs/demo/app.js) ───
 async function runSuite(label, appSrc) {
@@ -191,6 +228,7 @@ async function runSuite(label, appSrc) {
   const searchInput = getEl("#super-search-input");
   const searchBtn = getEl("#super-search-btn");
   const searchMeta = getEl("#super-search-meta");
+  const searchHint = getEl("#super-search-hint");
   searchWrap.append(searchCard);
   searchCard.append(searchPanel);
   searchPanel.append(searchList);
@@ -383,6 +421,10 @@ async function runSuite(label, appSrc) {
     ],
     topics: [
       { root_id: "e85", latest_id: "e90", topic: "专题-45", title: "专题-45", latest_at: iso(5), total_count: 2 },
+      { root_id: "e75", latest_id: "e76", topic: "专题-40", title: "专题-40", latest_at: iso(25), total_count: 3 },
+      { root_id: "e65", latest_id: "e66", topic: "专题-35", title: "专题-35", latest_at: iso(45), total_count: 2 },
+      { root_id: "e55", latest_id: "e56", topic: "专题-30", title: "专题-30", latest_at: iso(65), total_count: 4 },
+      { root_id: "e45", latest_id: "e46", topic: "专题-25", title: "专题-25", latest_at: iso(85), total_count: 2 },
     ],
     workers: [],
     pending: [],
@@ -392,16 +434,26 @@ async function runSuite(label, appSrc) {
   });
   MT.setPendingDelete(["e88"]);
   MT.setHist([
-    { id: "h-arch-1", name: "old-worker", label: "归档任务甲", created_by: "collie", kind: "codex", session: "s1", ended: iso(120) },
+    { id: "h-arch-1", name: "old-worker-1", label: "归档任务甲", created_by: "collie", kind: "codex", session: "s1", ended: iso(120) },
+    { id: "h-arch-2", name: "old-worker-2", label: "归档任务乙", created_by: "collie", kind: "claude", session: "s2", ended: iso(140) },
+    { id: "h-arch-3", name: "old-worker-3", label: "归档任务丙", created_by: "collie", kind: "codex", session: "s3", ended: iso(160) },
+    { id: "h-arch-4", name: "old-worker-4", label: "归档任务丁", created_by: "collie", kind: "claude", session: "s4", ended: iso(180) },
   ]);
 
-  // ── 2a. Open empty search in "all" mode: 0ms local render (no Collie, no pending-delete, includes in-place + topic) ──
+  // ── 2a. Open empty search in "all" mode: overview order (① My recent <=5 -> ② Recent topics <=3 -> ③ Archived <=3), zero load-more ──
   searchBtn.dispatch("click");
   assert.equal(searchWrap.hidden, false, label + ": search opens");
   assert.equal(searchPanel.hidden, false, label + ": empty search opens panel immediately at 0ms");
   assert.equal(MT.getScope(), "all");
   const zeroMsHtml = searchList.innerHTML;
   assert.ok(zeroMsHtml.includes("我最近发过的"), label + ": 0ms renders My recent messages group heading");
+  assert.ok(zeroMsHtml.includes("最近话题"), label + ": 0ms renders Recent topics group heading");
+  assert.ok(zeroMsHtml.includes("已归档任务"), label + ": 0ms renders Archived tasks group heading");
+  const idxMine0 = zeroMsHtml.indexOf(">我最近发过的<");
+  const idxTopic0 = zeroMsHtml.indexOf(">最近话题<");
+  const idxArch0 = zeroMsHtml.indexOf(">已归档任务<");
+  assert.ok(idxMine0 >= 0 && idxTopic0 > idxMine0 && idxArch0 > idxTopic0,
+    label + ": overview group order must be My recent -> Recent topics -> Archived tasks");
   assert.ok(zeroMsHtml.includes("【调研】架构评审：搜索空态直出个人时间线目录"), label + ": 0ms preserves legitimate human bracket tag");
   assert.ok(zeroMsHtml.includes("附件：demo_clip.mp4") && !zeroMsHtml.includes("📎") && !zeroMsHtml.includes("/home/alex/.collie/uploads"),
     label + ": 0ms strips paperclip emoji and local upload path cleanly");
@@ -411,41 +463,81 @@ async function runSuite(label, appSrc) {
     label + ": 0ms includes in-place user reply with resolved target-id and inherited topic tag");
   assert.ok(!zeroMsHtml.includes("Collie 的长回复"), label + ": 0ms excludes Collie messages");
   assert.ok(!zeroMsHtml.includes("这条正在撤回删除"), label + ": 0ms excludes pending-delete user messages");
-  assert.ok(zeroMsHtml.includes("已归档任务"), label + ": all-mode empty search keeps archived tasks separated below timeline");
+  assert.ok(!zeroMsHtml.includes('data-act="ss-load-more"'), label + ": overview never renders load-older button");
+  assert.ok(!zeroMsHtml.includes('data-act="ss-topics-toggle"'), label + ": overview uses View all scope switch instead of in-place topic expand");
+  assert.ok(zeroMsHtml.includes('data-act="ss-switch-scope" data-scope="mine"'), label + ": overview My recent renders View all -> mine action");
+  assert.ok(zeroMsHtml.includes('data-act="ss-switch-scope" data-scope="topic"'), label + ": overview Recent topics renders View all -> topic action");
+  assert.ok(zeroMsHtml.includes('aria-label="查看全部我最近发过的"') && zeroMsHtml.includes('aria-label="查看全部最近话题"'),
+    label + ": duplicate View all buttons carry disambiguated accessible names");
+  assert.equal(searchMeta.hidden, true, label + ": overview hides engineering counter badge");
+  assert.equal(searchHint.textContent, "输入关键词搜全库 · 回车定位或打开", label + ": overview footer hint reflects overview semantics");
   assert.equal(fetchCalls.length, 1, label + ": kicks off single role=user timeline fetch");
   assert.equal(fetchCalls[0].role, "user");
   assert.equal(fetchCalls[0].q, "");
   assert.ok(!fetchCalls[0].url.includes("offset="), label + ": must never send legacy offset= param");
 
-  // ── 2b. Resolve page 1 while user scrolled -> preserves scrollTop, renders load-older, ZERO 30/45 counter ──
+  // ── 2b. Resolve page 1 in overview -> preserves scrollTop, caps My recent at 5 + Topics at 3 + Archived at 3, NEVER shows load-older or infinite scroll ──
   searchList.scrollTop = 180;
   page1Hold();
   await new Promise((r) => setImmediate(r));
   await new Promise((r) => setImmediate(r));
   assert.equal(searchList.scrollTop, 180, label + ": page 1 sync must preserve scrollTop");
-  assert.ok(searchList.innerHTML.includes('data-act="ss-load-more"'), label + ": renders unified load-older button when has_more=true");
-  assert.ok(!searchList.innerHTML.includes("30/45") && !searchList.innerHTML.includes("ss-group-cnt"),
-    label + ": personal timeline header must omit engineering loaded/total counter");
+  const overviewHtml = searchList.innerHTML;
+  const overviewFlat = MT.getFlat();
+  assert.equal(overviewFlat.filter((x) => x.kind === "hit").length, 5, label + ": overview caps My recent messages to 5 items");
+  assert.equal(overviewFlat.filter((x) => x.kind === "topic").length, 3, label + ": overview caps Recent topics to 3 items");
+  assert.equal(overviewFlat.filter((x) => x.kind === "task").length, 3, label + ": overview caps Archived tasks to 3 items");
+  assert.ok(!overviewHtml.includes('data-act="ss-load-more"'), label + ": overview omits load-older even when server has_more=true");
+  assert.ok(!overviewHtml.includes("5/45") && !overviewHtml.includes("30/45") && !overviewHtml.includes("ss-group-cnt"),
+    label + ": overview header omits engineering loaded/total counters");
+  assert.ok(overviewHtml.includes('data-act="ss-tasks-toggle"'), label + ": overview keeps archived tasks expand toggle when >3 archived");
+  // Scrolling or ArrowDown near end of overview must NOT trigger page 2 fetch
+  searchList.scrollTop = 1500;
+  searchList.dispatch("scroll");
+  for (let k = 0; k < 5; k++) searchInput.dispatch("keydown", { key: "ArrowDown" });
+  assert.equal(fetchCalls.length, 1, label + ": overview never triggers scroll or keyboard infinite pagination");
 
-  // ── 2c. Click Load older -> fetches cursor=p2 (no offset=), appends older SQLite history beyond initial sup.entries ──
+  // ── 2c. Click "查看全部" on Recent topics -> switches to "话题" tab with all 5 topics; switch back and click "查看全部" on My recent -> "我发的" tab ──
+  const viewAllTopicsBtn = { dataset: { scope: "topic" }, closest: (sel) => (sel === "[data-act=ss-switch-scope]" ? viewAllTopicsBtn : null) };
+  searchList.dispatch("click", { target: viewAllTopicsBtn });
+  assert.equal(MT.getScope(), "topic", label + ": clicking Recent topics View all switches to topic tab");
+  assert.equal(tabTopic.getAttribute("aria-selected"), "true");
+  assert.equal(MT.getFlat().filter((x) => x.kind === "topic").length, 5, label + ": topic tab renders all 5 local topics");
+  assert.ok(!searchList.innerHTML.includes("我最近发过的") && !searchList.innerHTML.includes("已归档任务"),
+    label + ": topic tab renders topics only");
+
+  // Back to "all" overview -> click "查看全部" on My recent -> switches directly to "我发的" tab (30-item pure timeline + load-older)
+  scopesWrap.dispatch("click", { target: tabAll });
+  assert.equal(MT.getScope(), "all");
+  const viewAllMineBtn = { dataset: { scope: "mine" }, closest: (sel) => (sel === "[data-act=ss-switch-scope]" ? viewAllMineBtn : null) };
+  searchList.dispatch("click", { target: viewAllMineBtn });
+  assert.equal(MT.getScope(), "mine", label + ": clicking My recent View all switches to mine tab");
+  assert.equal(tabMine.getAttribute("aria-selected"), "true");
+  assert.equal(tabAll.getAttribute("aria-selected"), "false");
+  const mineHtml = searchList.innerHTML;
+  assert.ok(mineHtml.includes("我最近发过的") && !mineHtml.includes("最近话题") && !mineHtml.includes("已归档任务"),
+    label + ": mine empty state shows pure personal timeline without topics or archived tasks");
+  assert.ok(!mineHtml.includes('data-act="ss-switch-scope"'), label + ": mine tab omits overview View all action");
+  assert.equal(MT.getFlat().length, 29, label + ": mine empty state renders full 30-item page 1 minus 1 pending-delete (e88)");
+  assert.ok(mineHtml.includes('data-act="ss-load-more"'), label + ": mine empty state renders unified load-older button when has_more=true");
+  assert.ok(!mineHtml.includes("30/45") && !mineHtml.includes("ss-group-cnt"),
+    label + ": mine timeline header omits engineering loaded/total counter");
+  assert.equal(searchMeta.hidden, true, label + ": mine empty state hides engineering counter badge");
+  assert.equal(searchHint.textContent, "回车或点击定位到主对话 · 向下滚动加载更早", label + ": mine empty state hint advertises scroll-for-older");
+
+  // ── 2d. Click Load older in "我发的" -> fetches cursor=p2 (no offset=), appends older SQLite history beyond initial sup.entries ──
+  searchList.scrollTop = 180;
   const loadMoreTarget = { closest: (sel) => (sel === "[data-act=ss-load-more]" ? loadMoreTarget : null) };
   searchList.dispatch("click", { target: loadMoreTarget });
   await new Promise((r) => setImmediate(r));
   await new Promise((r) => setImmediate(r));
-  assert.equal(fetchCalls.length, 2, label + ": clicking load-more triggers page 2 fetch");
+  assert.equal(fetchCalls.length, 2, label + ": clicking load-more in mine tab triggers page 2 fetch");
   assert.equal(fetchCalls[1].cursor, "p2");
   assert.ok(!fetchCalls[1].url.includes("offset="), label + ": page 2 uses cursor only");
+  assert.equal(MT.getFlat().length, 44, label + ": mine tab appends all 45 historical user entries minus 1 pending-delete (e88)");
   assert.ok(searchList.innerHTML.includes('data-hit-id="e20"'), label + ": older historical user entry e20 appears after pagination");
   assert.ok(!searchList.innerHTML.includes('data-act="ss-load-more"'), label + ": load-older button hides once all pages loaded");
   assert.equal(searchList.scrollTop, 180, label + ": loading page 2 preserves scrollTop");
-
-  // ── 2d. Switch to "我发的" tab -> pure personal timeline (no archived tasks), aria-selected synced ──
-  scopesWrap.dispatch("click", { target: tabMine });
-  assert.equal(MT.getScope(), "mine");
-  assert.equal(tabMine.getAttribute("aria-selected"), "true");
-  assert.equal(tabAll.getAttribute("aria-selected"), "false");
-  assert.ok(searchList.innerHTML.includes("我最近发过的") && !searchList.innerHTML.includes("已归档任务"),
-    label + ": mine empty state shows pure personal timeline without archived tasks");
 
   // ── 2e. Keyword search in "我发的" -> ONLY role=user request, zero topic/worker/memory noise, supports unified cursor pagination ──
   fetchCalls.length = 0;
@@ -491,14 +583,21 @@ async function runSuite(label, appSrc) {
   assert.equal(tabTopic.getAttribute("aria-selected"), "true", label + ": topic tab is active without redundant chip");
   assert.ok(searchList.innerHTML.includes("专题-45"), label + ": topic scope preserves empty-input topic browse");
 
-  // ── 2g. Live EN switch updates scope tabs & timeline labels ──
-  scopesWrap.dispatch("click", { target: tabMine });
+  // ── 2g. Live EN switch updates scope tabs, overview labels & timeline labels ──
+  scopesWrap.dispatch("click", { target: tabAll });
   sandbox.CollieI18n.setLang("en", { notify: false, persist: false });
   sandbox.window.__collieRefreshSearchLang();
   assert.equal(tabAll.textContent, "All");
   assert.equal(tabMine.textContent, "Mine");
   assert.equal(tabTopic.textContent, "Topics");
-  assert.ok(searchList.innerHTML.includes("My recent messages"), label + ": EN locale renders My recent messages");
+  const enOverviewHtml = searchList.innerHTML;
+  assert.ok(enOverviewHtml.includes(">My recent messages<") && enOverviewHtml.includes(">Recent topics<") && enOverviewHtml.includes(">Archived tasks<"),
+    label + ": EN overview renders localized headings");
+  assert.ok(enOverviewHtml.includes(">View all<") && enOverviewHtml.includes('aria-label="View all my recent messages"') && enOverviewHtml.includes('aria-label="View all recent topics"'),
+    label + ": EN overview renders localized View all buttons with distinct aria-labels");
+  scopesWrap.dispatch("click", { target: tabMine });
+  assert.ok(searchList.innerHTML.includes("My recent messages") && !searchList.innerHTML.includes("Recent topics"),
+    label + ": EN mine tab renders pure My recent messages");
 
   // ── 2h. Clicking older timeline item jumps with recordReturn: true (arming .super-jump.stage-return) ──
   const oldHitEl = {
@@ -529,9 +628,43 @@ async function runSuite(label, appSrc) {
     label + ": reopening search with residual query after closing from mine scope must re-fetch in all scope");
   assert.ok(searchList.innerHTML.includes("Collie 回复里才有"),
     label + ": reopened all-scope search replaces stale mine-only hits");
+
+  // ── 2j. Empty-group omission: when topics=0 & archived=0, overview renders My recent only; when all empty, panel hides ──
+  MT.closeSearch();
+  sandbox.CollieI18n.setLang("zh", { notify: false, persist: false });
+  sandbox.window.__collieRefreshSearchLang();
+  searchInput.value = "";
+  MT.setSup({
+    entries: [{ id: "e90", role: "user", at: iso(5), text: "只有一条消息" }],
+    topics: [],
+    workers: [],
+    pending: [],
+    pinned: [],
+    earlier: false,
+    router: { status: "idle", alive: true },
+  });
+  MT.setHist([]);
+  allServerMine.length = 1;
+  searchBtn.dispatch("click");
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  assert.equal(searchPanel.hidden, false, label + ": overview stays open with only My recent");
+  assert.ok(searchList.innerHTML.includes(">我最近发过的<") && !searchList.innerHTML.includes(">最近话题<") && !searchList.innerHTML.includes(">已归档任务<"),
+    label + ": overview omits empty Recent topics and Archived tasks groups");
+  assert.ok(!searchList.innerHTML.includes('data-act="ss-switch-scope"'),
+    label + ": overview omits View all when <=5 messages and has_more=false");
+
+  MT.closeSearch();
+  MT.setSup({ entries: [], topics: [], workers: [], pending: [], pinned: [], earlier: false, router: { status: "idle", alive: true } });
+  allServerMine.length = 0;
+  searchBtn.dispatch("click");
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  assert.equal(searchPanel.hidden, true, label + ": overview hides panel when all groups are empty");
 }
 
 (async () => {
+  await runDemoMockSearchCheck();
   await runSuite("web/app.js", webAppJS);
   await runSuite("docs/demo/app.js", demoAppJS);
   console.log("SEARCH_MY_TIMELINE_ALL_OK");

@@ -123,10 +123,13 @@
       const isTopicMode = searchScopeMode === "topic";
       const isMineMode = searchScopeMode === "mine";
       const isEmptyQuery = !q;
+      const isOverview = isEmptyQuery && !isTopicMode && !isMineMode;
       const showMyTimeline = isEmptyQuery && !isTopicMode;
-      const timelineHits = showMyTimeline ? activeTimelineHits() : [];
+      const allTimelineHits = showMyTimeline ? activeTimelineHits() : [];
+      const timelineHits = isOverview ? allTimelineHits.slice(0, SEARCH_OVERVIEW_MINE_N) : allTimelineHits;
+      const mineOverviewHasMore = isOverview && (allTimelineHits.length > SEARCH_OVERVIEW_MINE_N || (timeline.loaded && timeline.hasMore) || (!timeline.loaded && !!sup?.earlier));
       const parsedGlobal = (!isTopicMode && !isMineMode && !isEmptyQuery) ? parseTaskStatusPrefix(q) : { statusFilter: "", textQuery: "" };
-      const skipGlobalTopics = !isTopicMode && (isMineMode || isEmptyQuery || !!parsedGlobal.statusFilter);
+      const skipGlobalTopics = !isTopicMode && (isMineMode || !!parsedGlobal.statusFilter);
       const workerHasMore = !isTopicMode && !isMineMode && !!searchWorkers?.has_more;
       const memResults = !isTopicMode && !isMineMode && !isEmptyQuery && Array.isArray(searchMemories?.results) ? searchMemories.results : [];
       const memTotal = !isTopicMode && !isMineMode && !isEmptyQuery ? (Number(searchMemories?.total) || memResults.length) : 0;
@@ -135,7 +138,9 @@
       searchTasks = (isTopicMode || isMineMode) ? [] : (isEmptyQuery ? collectArchivedWorkerTasks() : searchTasksLocal(q, searchWorkers?.results));
       searchTopics = isTopicMode
         ? (isEmptyQuery ? collectLocalTopics() : mergeTopicSearchResults(q, searchTopicsLocal(q), searchRemoteTopics))
-        : (skipGlobalTopics ? [] : mergeTopicSearchResults(q, searchTopicsLocal(q), searchRemoteTopics));
+        : isOverview
+          ? collectLocalTopics()
+          : (skipGlobalTopics ? [] : mergeTopicSearchResults(q, searchTopicsLocal(q), searchRemoteTopics));
       const topicHasMore = !isEmptyQuery && !skipGlobalTopics && !!searchRemoteTopics?.has_more;
       if (headEl) headEl.hidden = true;
       if (showMyTimeline && isMineMode && !timelineHits.length && timeline.loaded) {
@@ -157,7 +162,7 @@
         window.__collieHideSearchPanel();
         return;
       }
-      const shownTopics = (isTopicMode || searchTopicsExpanded) ? searchTopics : searchTopics.slice(0, SEARCH_TOPIC_COLLAPSED_N);
+      const shownTopics = (isTopicMode || (!isOverview && searchTopicsExpanded)) ? searchTopics : searchTopics.slice(0, SEARCH_TOPIC_COLLAPSED_N);
       const shownTasks = searchTasksExpanded ? searchTasks : searchTasks.slice(0, SEARCH_TASK_COLLAPSED_N);
       const chatTotal = (isTopicMode || showMyTimeline) ? 0 : (searchTotal || activeHits.length);
       const topicTotal = isTopicMode && !isEmptyQuery && !searchPending ? Math.max(searchTopics.length, Number(searchRemoteTopics?.total) || 0) : searchTopics.length;
@@ -186,14 +191,15 @@
       }
       if (hintEl) {
         hintEl.textContent = buildSearchHintText({
-          isTopicMode, isMineMode, isEmptyQuery, showMyTimeline,
-          hasTimelineHits: timelineHits.length > 0, workerHasMore, partial, totalCount, shownCount,
+          isTopicMode, isMineMode, isEmptyQuery, isOverview,
+          hasTimelineHits: timelineHits.length > 0, hasOverviewTopics: isOverview && shownTopics.length > 0,
+          workerHasMore, partial, totalCount, shownCount,
         });
       }
       const built = buildSearchListParts({
-        q, isTopicMode, isMineMode, isEmptyQuery,
-        timelineHits, timelineHasMore: showMyTimeline && timeline.loaded && timeline.hasMore,
-        moreLoading: searchMoreLoading,
+        q, isTopicMode, isMineMode, isEmptyQuery, isOverview,
+        timelineHits, timelineHasMore: isEmptyQuery && isMineMode && timeline.loaded && timeline.hasMore,
+        mineOverviewHasMore, moreLoading: isOverview ? false : searchMoreLoading,
         shownTopics, totalTopics: searchTopics.length, topicHasMore, topicsExpanded: searchTopicsExpanded,
         activeHits, hitsHasMore: searchHasMore, hitsNextCursor: searchNextCursor,
         shownTasks, totalTasks: searchTasks.length, workerHasMore, tasksExpanded: searchTasksExpanded,
@@ -237,7 +243,7 @@
 
     const loadMoreSearchResults = async () => {
       if (searchMoreLoading || !superSearchOpen) return;
-      const isTl = !searchQuery && searchScopeMode !== "topic";
+      const isTl = !searchQuery && searchScopeMode === "mine";
       const isMineKw = !!searchQuery && searchScopeMode === "mine";
       const cursor = isTl ? timeline.cursor : isMineKw ? searchNextCursor : "";
       const canMore = isTl ? (timeline.loaded && timeline.hasMore && !!cursor) : isMineKw ? (searchHasMore && !!cursor) : false;
@@ -260,7 +266,7 @@
           for (const h of incoming) if (!seen.has(h.id)) { seen.add(h.id); timeline.items.push(h); }
           timeline.cursor = nextCur;
           timeline.hasMore = hasMore;
-          if (searchScopeMode !== "topic") renderSearchResults("", [], 0, false);
+          if (searchScopeMode === "mine") renderSearchResults("", [], 0, false);
         } else {
           const merged = searchHits.slice();
           const seen = new Set(merged.map((x) => x.id));
@@ -611,7 +617,7 @@
         searchIdx = (searchIdx + 1) % searchFlat.length;
         syncSearchActive(true);
         if (!searchMoreLoading) {
-          if (!searchQuery && searchScopeMode !== "topic" && timeline.loaded && timeline.hasMore) {
+          if (!searchQuery && searchScopeMode === "mine" && timeline.loaded && timeline.hasMore) {
             let lastHitIdx = -1;
             for (let i = searchFlat.length - 1; i >= 0; i--) if (searchFlat[i]?.kind === "hit") { lastHitIdx = i; break; }
             if (lastHitIdx >= 0 && searchIdx >= Math.max(0, lastHitIdx - 2) && searchIdx <= lastHitIdx) loadMoreSearchResults();
@@ -667,12 +673,14 @@
     listEl?.addEventListener("click", (e) => {
       if (e.target.closest("[data-act=ss-load-more]")) { e.preventDefault(); loadMoreSearchResults(); input?.focus({ preventScroll: true }); return; }
       if (e.target.closest("[data-act=ss-widen-all]")) { e.preventDefault(); setSearchScope("all", { focusInput: true }); return; }
+      const switchBtn = e.target.closest("[data-act=ss-switch-scope]");
+      if (switchBtn) { e.preventDefault(); setSearchScope(switchBtn.dataset?.scope || switchBtn.getAttribute?.("data-scope") || "all", { focusInput: true }); return; }
       if (e.target.closest("[data-act=ss-topics-toggle]")) { e.preventDefault(); searchTopicsExpanded = !searchTopicsExpanded; refreshSearchResults(); input?.focus({ preventScroll: true }); return; }
       if (e.target.closest("[data-act=ss-tasks-toggle]")) { e.preventDefault(); searchTasksExpanded = !searchTasksExpanded; refreshSearchResults(); input?.focus({ preventScroll: true }); return; }
       const topicItem = e.target.closest(".ss-item[data-topic-idx]");
       if (topicItem) {
         const ti = Number(topicItem.dataset.topicIdx);
-        const shown = (searchScopeMode === "topic" || searchTopicsExpanded) ? searchTopics : searchTopics.slice(0, SEARCH_TOPIC_COLLAPSED_N);
+        const shown = (searchScopeMode === "topic" || (!!searchQuery && searchTopicsExpanded)) ? searchTopics : searchTopics.slice(0, SEARCH_TOPIC_COLLAPSED_N);
         if (Number.isInteger(ti) && shown[ti]) { e.preventDefault(); selectSearchTopic(shown[ti]); return; }
       }
       const taskItem = e.target.closest(".ss-item[data-task-idx]");

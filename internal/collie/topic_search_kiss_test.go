@@ -51,7 +51,7 @@ func TestTopicSearchKissContract(t *testing.T) {
 	mustContain(appCSS, `.np-th-search-more`, "notebook history footer search trigger CSS")
 
 	keys := []string{
-		"search.groupTopics", "search.placeholderTopic", "search.scopeTopic",
+		"search.groupTopics", "search.groupRecentTopics", "search.viewAll", "search.placeholderTopic", "search.scopeTopic",
 		"search.emptyTopic", "search.widenAll", "search.hintTopicBrowse",
 		"search.hintTopicInput", "search.hintTopicJump", "search.hintTopicEmpty",
 		"search.topicsExpandShown", "search.topicMsgCount", "search.topicNotFound",
@@ -467,7 +467,9 @@ async function flush180() {
   assert.equal(sInp.value, "冷门词xyz", "widen preserves current query without retyping");
   assert.equal(T.getSearchFlat().length, 1, "widened search surfaces chat body hit");
 
-  // Clicking "全部" tab exits topic scope cleanly (no redundant chip / backspace hijack)
+  // Clicking "全部" tab exits topic scope cleanly to overview (5 my-recent + 3 recent topics + View all -> topic)
+  sInp.value = "";
+  sInp.dispatch("input");
   T.openSuperSearchForTopics();
   assert.equal(T.getSearchScope(), "topic");
   assert.equal(scopeTabs[2].getAttribute("aria-selected"), "true");
@@ -475,6 +477,19 @@ async function flush180() {
   assert.equal(T.getSearchScope(), "all", "clicking all tab exits topic scope");
   assert.equal(scopeTabs[0].getAttribute("aria-selected"), "true");
   assert.equal(scopeTabs[2].getAttribute("aria-selected"), "false");
+  const ovHtml = ssList.innerHTML;
+  assert.ok(ovHtml.includes(">我最近发过的<") && ovHtml.includes(">最近话题<") && ovHtml.indexOf(">我最近发过的<") < ovHtml.indexOf(">最近话题<"),
+    "empty all overview orders My recent above Recent topics");
+  assert.equal(T.getSearchFlat().filter((x) => x.kind === "hit").length, 5, "empty all overview caps My recent to 5");
+  assert.equal(T.getSearchFlat().filter((x) => x.kind === "topic").length, 3, "empty all overview caps Recent topics to 3");
+  assert.ok(ovHtml.includes('data-act="ss-switch-scope" data-scope="topic"'), "empty all overview renders View all -> topic");
+  const ovTopicAll = makeEl("ov-topic-all");
+  ovTopicAll.dataset.scope = "topic";
+  ovTopicAll.closest = (sel) => (sel === "[data-act=ss-switch-scope]" ? ovTopicAll : null);
+  ssList.dispatch("click", { target: ovTopicAll });
+  assert.equal(T.getSearchScope(), "topic", "clicking overview Recent topics View all switches to topic tab");
+  assert.equal(T.getSearchFlat().length, 38, "switched topic tab lists all 38 topics");
+  getEl("#super-search-scopes").dispatch("click", { target: scopeTabs[0] });
 
   // ── 7. Global Cmd+K: Topics group (top 3 + expand) above Chats, and invariance when 0 topics match ──
   mockTopicRes = { results: [], total: 0, has_more: false };
