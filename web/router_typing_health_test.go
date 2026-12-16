@@ -258,6 +258,7 @@ vm.runInContext(patched, ctx);
 
 const H = win.__testHook;
 H.setState({ machines: [], agents: [] });
+H.setView("collie");
 
 const baseEntries = [
   { id: "e1", role: "user", thread: "chat:main", topic: "Order Pagination", text: "check pagination", at: "2026-12-16T14:25:00Z" },
@@ -279,7 +280,7 @@ H.setSup({
   pending: [], pinned: [], workers: [],
   msg_states: { e3: { state: "processing", since: "2026-12-16T14:29:36Z" } },
   topics: [
-    { root_id: "e1", latest_id: "e3", latest_role: "user", latest_at: "2026-12-16T14:29:36Z", topic: "Order Pagination", total_count: 3, entry_ids: ["e1", "e2", "e3"], router_busy: true, router_busy_source: "chat", router_busy_since: "2026-12-16T14:29:36Z" },
+    { root_id: "e1", latest_id: "e3", latest_role: "user", latest_at: "2026-12-16T14:29:36Z", topic: "Order Pagination", total_count: 3, entry_ids: ["e1", "e2", "e3"], router_busy: true, router_busy_since: "2026-12-16T14:29:36Z" },
     { root_id: "e4", latest_id: "e5", latest_role: "collie", latest_at: "2026-12-16T14:21:00Z", topic: "Deploy Watch", total_count: 2, entry_ids: ["e4", "e5"], router_busy: false, has_waiting_timer: true, waiting_timer_next_run: "2026-12-16T15:00:00Z" },
   ],
   threads: [],
@@ -426,7 +427,6 @@ H.renderMenu();
 assert.ok(thPopList.innerHTML.includes("Nova stuck"), "topic list must show en stuck cue with custom nickname");
 
 // 4b) visibilitychange pauses routerHealthTickTimer when hidden and resumes on foreground return
-H.setView("collie");
 assert.ok(H.healthTimerId() > 0, "health tick timer should be armed while drawer is open and visible");
 doc.hidden = true;
 doc.dispatchEvent({ type: "visibilitychange" });
@@ -475,5 +475,11 @@ assert.equal(tdWorkingEl.innerHTML.includes("im-dots"), false, "offline state mu
 console.log("router typing health UI & nickname tests passed!");
 `
 
-	runNodeScript(t, script, appJSPath)
+	out, err := runNodeScript(t, ".", script, appJSPath)
+	if err != nil {
+		t.Fatalf("router typing health UI test failed: %v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "router typing health UI & nickname tests passed!") {
+		t.Fatalf("expected Node VM completion marker in output, got:\n%s", out)
+	}
 }
