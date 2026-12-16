@@ -2057,7 +2057,7 @@
         for (const item of items) {
           if (!turn.checked && item.id !== id) continue;
           const li = document.createElement("li");
-          const who = item.role === "user" ? tx("common.you", "你") : item.role === "event" ? tx("collie.taskCard", "任务动态") : "Collie";
+          const who = item.role === "user" ? tx("common.you", "你") : item.role === "event" ? tx("collie.taskCard", "任务动态") : identityDisplayName();
           li.textContent = who + " · " + (item.text || item.id);
           list.append(li);
         }
@@ -2763,7 +2763,7 @@
     const inDrawer = !!triggerEl.closest?.("#thread-drawer");
     const promptText = tx("grounding.verifyPrompt", "请调工具核对一下上面这条回复里的关键信息，与实况一致就确认，有出入再说明");
     const entryTopic = resolveEntryTopicForVerify(entry);
-    const reObj = { entry: entry.id, who: "Collie", text: entry.text || "" };
+    const reObj = { entry: entry.id, who: identityDisplayName(), text: entry.text || "" };
     const mainSc = view === "collie" ? viewScroller("collie") : null;
     const commitRead = (!anchorWin && isCollieNearBottom(mainSc)) || computeUnreadInfo().count === 0;
     groundingVerifyState.set(entryId, "sending");

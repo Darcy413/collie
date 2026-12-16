@@ -474,6 +474,7 @@
     const totalCount = openRoot ? trTh.totalCount : 0;
     const hasExplicitTopic = !!(hasNamedTopic && topicTitle);
     const workerLabel = isWorkerQuote ? quoteWorkerLabel(q, workerByNameMap) : "";
+    const dispWho = isWorkerQuote ? (workerLabel || (q.who || "").trim()) : quoteWhoLabel(q.who);
     const isExcerpt = !!q.excerpt;
     return {
       q,
@@ -488,7 +489,7 @@
       hasExplicitTopic,
       workerLabel,
       fullTitle: openRoot ? (trTh.fullTitle || "") : "",
-      sig: `${effectiveTargetId}|${openRoot}|${topicTitle}|${totalCount}|${hasExplicitTopic ? 1 : 0}|${isExcerpt ? 1 : 0}|${workerLabel}|${q.who || ""}|${q.worker || ""}|${q.text || ""}`,
+      sig: `${effectiveTargetId}|${openRoot}|${topicTitle}|${totalCount}|${hasExplicitTopic ? 1 : 0}|${isExcerpt ? 1 : 0}|${workerLabel}|${dispWho}|${q.worker || ""}|${q.text || ""}`,
     };
   }
 
@@ -505,7 +506,7 @@
     const useKnown = !!(knownTh && knownTh.totalCount > (trTh?.totalCount || 0));
     const effectiveTr = useKnown ? knownTr : tr;
     const effectiveTh = useKnown ? knownTh : trTh;
-    const quoteEntrySig = `${e.role || ""}|${e.at || ""}|${e.re?.entry || ""}|${e.re?.worker || ""}|${e.re?.who || ""}|${e.re?.excerpt ? 1 : 0}|${e.re?.text || ""}|${e.topic || ""}`;
+    const quoteEntrySig = `${e.role || ""}|${e.at || ""}|${e.re?.entry || ""}|${e.re?.worker || ""}|${quoteWhoLabel(e.re?.who)}|${e.re?.excerpt ? 1 : 0}|${e.re?.text || ""}|${e.topic || ""}`;
     const retainSticky = () => {
       const sticky = k ? stickyRenderedQuotes.get(k) : null;
       if (!sticky || sticky.entrySig !== quoteEntrySig || !sticky.qi) return null;
@@ -645,7 +646,7 @@
     const snipHtml = rawSnipHtml || (isWorkerQuote ? esc(workerLabel || "") : "");
     const reCls = isExcerpt ? "re is-excerpt" : "re";
     if (isExcerpt && targetId) {
-      const who = isWorkerQuote ? (workerLabel || (q.who || "").trim()) : (q.who || "").trim();
+      const who = isWorkerQuote ? (workerLabel || (q.who || "").trim()) : quoteWhoLabel(q.who);
       const hasTopicBar = !!(hasExplicitTopic && topicTitle);
       if (!hasTopicBar && !who && !rawSnip) return "";
       const body = hasTopicBar && rawSnip
@@ -659,7 +660,7 @@
       return `<a class="${reCls}" href="#" data-goto="${esc(targetId)}" title="${esc(tip)}">${body}</a>`;
     }
     if (openRoot) {
-      const title = topicTitle || (q.who || "").trim();
+      const title = topicTitle || quoteWhoLabel(q.who);
       if (!title && !snip) return "";
       const redundant = !isExcerpt && !!(title && snip && (
         isThreadPreviewRedundant(snip, title, fullTitle) ||
@@ -674,7 +675,7 @@
       const gotoAttr = targetId ? ` data-goto="${esc(targetId)}"` : "";
       return `<button type="button" class="${reCls}" data-open-thread="${esc(openRoot)}" data-focus-msg="${esc(eKey)}"${gotoAttr} aria-expanded="false" title="${esc(tip)}">${body}${tail}</button>`;
     }
-    const who = isWorkerQuote ? (workerLabel || (q.who || "").trim()) : (q.who || "").trim();
+    const who = isWorkerQuote ? (workerLabel || (q.who || "").trim()) : quoteWhoLabel(q.who);
     const hasTopicBar = !!(hasExplicitTopic && topicTitle);
     if (!hasTopicBar && !who && !rawSnip) return "";
     const topicRedundant = !isExcerpt && !!(hasTopicBar && snip && isThreadPreviewRedundant(snip, topicTitle, fullTitle));

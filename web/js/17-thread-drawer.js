@@ -1547,6 +1547,8 @@
       sliceEnd,
       curDayStamp,
       curLang(),
+      identityProfile.rev,
+      peerAvatarVersion,
       tdMsgCtx.sig,
       th.missingRoot?.id || "",
       tdLoadingRoot ? 1 : 0,
@@ -1582,7 +1584,7 @@
           : tx("drawer.threadOlderOutWindow", "起点消息已超出当前历史窗口");
         const canLoad = !tdLoadingRoot && canLoadOlder();
         const mrId = th.missingRoot.id || "";
-        const mrWho = th.missingRoot.who || "";
+        const mrWho = quoteWhoLabel(th.missingRoot.who);
         const mrText = th.missingRoot.text || "";
         items.push({
           key: "__td_older__",
@@ -1620,7 +1622,8 @@
         const srvPickSig = m.pick ? `${m.pick.state || ""}:${m.pick.text || ""}` : "";
         const filesSig = Array.isArray(m.files) && m.files.length ? m.files.join(",") : "";
         const branchSig = isBranch && parent ? `${entryKey(parent)}|${parent.at || ""}|${threadWhoLabel(parent)}|${parent.text || ""}` : "";
-        const rootQuoteSig = hasRootQuote ? `${m.re.excerpt ? 1 : 0}|${m.re.entry || ""}|${m.re.who || ""}|${m.re.text}` : "";
+        const rootQuoteWho = hasRootQuote ? (hasExternalQuote ? (m.re.who || "") : quoteWhoLabel(m.re.who)) : "";
+        const rootQuoteSig = hasRootQuote ? `${m.re.excerpt ? 1 : 0}|${m.re.entry || ""}|${rootQuoteWho}|${m.re.text}` : "";
         const copyOpenTarget = m.role === "collie" ? resolveCopyOpenTarget(m, info.byId) : null;
         const copyOpenUsed = !!(copyOpenTarget && isCopyOpenUsed(m.id));
         const hasCoCheck = !!(copyOpenTarget && isPureCheckEntry(m));
@@ -1691,7 +1694,7 @@
                 : formatQuoteSnippet(m.re.text || "", m.re.entry ? (info.byId.get(m.re.entry) || null) : null))
               : null;
             const rootQuoteInner = hasRootQuote && !hasExternalQuote
-              ? `<span class="re-who">${esc(m.re.who || "")}</span><span class="re-snip">${rootQuoteFmt.html}</span>`
+              ? `<span class="re-who">${esc(rootQuoteWho)}</span><span class="re-snip">${rootQuoteFmt.html}</span>`
               : "";
             const rootQuoteHtml = !hasRootQuote
               ? ""

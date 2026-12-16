@@ -369,7 +369,7 @@
       activeHits.forEach((h) => {
         const idx = optIdx++;
         flat.push({ kind: "hit", key: "h:" + (h.id || idx), hit: h });
-        const who = h.role === "user" ? tx("common.you", "你") : h.role === "event" ? tx("peer.searchHitWho", "狗友") : "Collie";
+        const who = h.role === "user" ? tx("common.you", "你") : h.role === "event" ? tx("peer.searchHitWho", "狗友") : identityDisplayName();
         const at = +new Date(h.at) || 0;
         const srcLbl = cleanSourceBadgeLabel(h.source_label);
         const srcHtml = srcLbl ? `<span class="ss-src" title="${esc(srcLbl)}">${esc(srcLbl)}</span>` : "";
@@ -378,7 +378,7 @@
         const targetAttr = h.target_id ? ` data-target-id="${esc(h.target_id)}"` : "";
         const cleanSnip = cleanSearchHitSnippet(h.snippet);
         parts.push(`<button type="button" class="ss-item" id="ss-opt-${idx}" role="option" aria-selected="false" data-ss-idx="${idx}" data-hit-id="${esc(h.id)}"${targetAttr}>
-          <div class="ss-top"><span class="ss-who ${h.role === "user" ? "user" : h.role === "event" ? "task" : "collie"}">${who}</span>${topicHtml}${srcHtml}<span class="ss-when"${at ? ` title="${esc(fullTime(at))}"` : ""}>${esc(at ? sepTime(at) : "")}</span></div>
+          <div class="ss-top"><span class="ss-who ${h.role === "user" ? "user" : h.role === "event" ? "task" : "collie"}">${esc(who)}</span>${topicHtml}${srcHtml}<span class="ss-when"${at ? ` title="${esc(fullTime(at))}"` : ""}>${esc(at ? sepTime(at) : "")}</span></div>
           <div class="ss-snip">${highlightTermsHTML(cleanSnip, q)}</div>
         </button>`);
       });

@@ -729,7 +729,8 @@
       : "";
     replyTo = e ? {
       entry: e.id,
-      who: e.role === "user" ? tx("common.you", "你") : "Collie",
+      role: e.role || "",
+      who: e.role === "user" ? tx("common.you", "你") : identityDisplayName(),
       text: excerptText || e.text,
       ...(excerptText ? { excerpt: true } : {}),
       ...(resolvedTopic ? { topic: resolvedTopic } : {}),
@@ -770,6 +771,14 @@
       if (opts.focus !== false) $("#super-input")?.focus?.({ preventScroll: true });
     }
   };
+  function syncReplyDraftWho() {
+    if (!replyTo || replyTo.role === "user") return;
+    replyTo.who = identityDisplayName();
+    const box = $("#re-draft");
+    if (!box || box.hidden) return;
+    const whoEl = $(".re-who", box);
+    if (whoEl && replyTo.mode !== "supplement") whoEl.textContent = replyTo.who;
+  }
   function cancelComposerReplyTarget() {
     if (!replyTo) return;
     const prev = replyTo;
@@ -1140,7 +1149,7 @@
     const normRe = re?.entry
       ? {
         entry: String(re.entry),
-        who: re.who || "Collie",
+        who: re.who || identityDisplayName(),
         text: excerptText || re.text || "",
         ...(excerptText ? { excerpt: true } : {}),
       }
@@ -1430,7 +1439,7 @@
     try {
       await sendSuper(
         text,
-        e ? { entry: e.id, who: "Collie", text: e.text } : { entry: id, who: "Collie", text: "" },
+        e ? { entry: e.id, who: identityDisplayName(), text: e.text } : { entry: id, who: identityDisplayName(), text: "" },
         false,
         undefined,
         {
@@ -1678,7 +1687,7 @@
     try {
       await sendSuper(
         text,
-        e ? { entry: e.id, who: "Collie", text: e.text } : { entry: id, who: "Collie", text: "" },
+        e ? { entry: e.id, who: identityDisplayName(), text: e.text } : { entry: id, who: identityDisplayName(), text: "" },
         false,
         undefined,
         {
