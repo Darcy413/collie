@@ -23,7 +23,7 @@ func TestAttentionB1RouterPromptContract(t *testing.T) {
 	}
 	doc := string(b)
 	for _, want := range []string{
-		"Decisions: 2-3 `--opt` (recommended first)",
+		"Decisions or actionable next steps: 2-3 `--opt` (recommended first)",
 		"Ask first (`--opt`, recommended first)",
 		"FYIs: no `--opt`/`--check`",
 	} {
