@@ -265,6 +265,7 @@ func (sp *Super) resetRouterTurnStateLocked() {
 	sp.routerBypassSession = ""
 	delete(sp.authWallPending, routerName)
 	delete(sp.lastScreen, routerName)
+	sp.routerScreenSamples = 0
 }
 
 const routerCanonicalKVKey = "router_canonical"

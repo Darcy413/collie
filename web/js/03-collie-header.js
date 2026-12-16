@@ -288,6 +288,12 @@
     }
     const st = (r && r.status) || "idle";
     if (st === "working" || st === "waiting") {
+      if (r && r.health === "stuck") {
+        return { dot: "failed", human: tx("collie.head.stuck", "疑似卡住"), active: true, warn: false, health: "stuck", pct, handover: false };
+      }
+      if (r && r.health === "slow") {
+        return { dot: "warn", human: tx("collie.head.slow", "处理较久"), active: true, warn: false, health: "slow", pct, handover: false };
+      }
       if (r && r.turn_kind === "background") {
         return { dot: "working", human: tx("collie.head.background", "后台处理中"), active: false, warn: false, pct, handover: false };
       }

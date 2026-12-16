@@ -30,9 +30,14 @@ type superLiveDigest struct {
 	routerStatus  string
 	routerKind    string
 	routerSession string
+	routerHealth  string
 }
 
 func computeSuperLiveDigest(live map[string]liveAgent) superLiveDigest {
+	return computeSuperLiveDigestWithHealth(live, "")
+}
+
+func computeSuperLiveDigestWithHealth(live map[string]liveAgent, routerHealth string) superLiveDigest {
 	lr, ok := live[routerName]
 	if !ok {
 		return superLiveDigest{}
@@ -43,6 +48,7 @@ func computeSuperLiveDigest(live map[string]liveAgent) superLiveDigest {
 		routerStatus:  lr.Status,
 		routerKind:    lr.Kind,
 		routerSession: lr.Session,
+		routerHealth:  routerHealth,
 	}
 }
 
@@ -317,7 +323,8 @@ func (b *stateBroadcaster) refresh(ctx context.Context, s *Server, runGen uint64
 		if kind == refreshTick {
 			workers = s.workerStateSnapshot(workerLive, now)
 		}
-		curDigest := computeSuperLiveDigest(rs.lastLive)
+		routerHealth := s.sup.routerHealthDigest(rs.lastLive, now)
+		curDigest := computeSuperLiveDigestWithHealth(rs.lastLive, routerHealth)
 		curTasksSig := memoryTasksDirSig(s.sup.memDir())
 		rebuildSuper := kind != refreshTick || !rs.lastSuperBuilt || rs.lastSuperHasTTL ||
 			workers.generation != rs.lastSuperGen || curDigest != rs.lastSuperLive || curTasksSig != rs.lastTasksSig ||

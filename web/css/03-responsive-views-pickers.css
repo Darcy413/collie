@@ -2662,8 +2662,15 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
 .working-row.say { display: grid; gap: var(--say-gap, 12px); align-items: center; }
 #v-collie .working-row.say { margin-top: 0; padding-bottom: 6px; }
 #v-collie .working-row.say > .avatar { margin-top: 0; }
-.working-row.say .wk-wrap { display: inline-block; justify-self: start; width: fit-content; white-space: nowrap; transition: opacity 160ms ease; }
+.working-row.say .wk-wrap { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; justify-self: start; width: fit-content; max-width: 100%; transition: opacity 160ms ease; }
 .working-row.say .wk-t { display: inline-block; justify-self: start; width: fit-content; }
+.working-row.say.is-health-slow .wk-t { color: var(--attn); background: none; -webkit-background-clip: border-box; background-clip: border-box; animation: none; font-weight: 500; }
+.working-row.say.is-health-stuck .wk-t { color: var(--danger); background: none; -webkit-background-clip: border-box; background-clip: border-box; animation: none; font-weight: 550; }
+.working-row.say.is-offline .wk-t { color: var(--fg-3); background: none; -webkit-background-clip: border-box; background-clip: border-box; animation: none; }
+.working-row.say .wk-health-extra { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.working-row.say .wk-health-meta { font-size: 11.5px; font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.working-row.say .wk-health-meta.is-slow { color: var(--attn); opacity: .88; }
+.working-row.say .wk-health-meta.is-stuck { color: var(--danger); opacity: .85; }
 .working-row.say.working .wk-wrap.is-swap-out { opacity: 0; }
 @media (prefers-reduced-motion: no-preference) {
   .working-row.working { animation: workpulse 1.6s ease-in-out infinite; }
@@ -3569,6 +3576,18 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
   background: var(--fg-2);
   opacity: .78;
 }
+.th-pop-dot.is-collie-slow {
+  width: 5.5px; height: 5.5px;
+  background: var(--attn);
+  opacity: .92;
+  box-shadow: 0 0 0 1.5px color-mix(in oklab, var(--attn) 14%, transparent);
+}
+.th-pop-dot.is-collie-stuck {
+  width: 5.5px; height: 5.5px;
+  background: var(--danger);
+  opacity: 1;
+  box-shadow: 0 0 0 1.5px color-mix(in oklab, var(--danger) 16%, transparent);
+}
 .th-pop-dot.is-worker {
   position: relative; width: 10px; height: 10px;
   background: transparent; opacity: 1;
@@ -3600,12 +3619,15 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
   animation: none;
 }
 @media (prefers-reduced-motion: no-preference) {
-  .th-pop-dot.is-collie-busy {
+  .th-pop-dot.is-collie-busy,
+  .th-pop-dot.is-collie-slow {
     animation: auto-queue-breathe 2.4s ease-in-out infinite;
   }
 }
 html.is-bg .th-pop-dot.is-collie-busy,
 html.is-idle .th-pop-dot.is-collie-busy,
+html.is-bg .th-pop-dot.is-collie-slow,
+html.is-idle .th-pop-dot.is-collie-slow,
 html.is-bg .th-pop-dot.is-worker::after,
 html.is-idle .th-pop-dot.is-worker::after {
   animation: none;
@@ -3646,6 +3668,8 @@ html.is-idle .th-pop-dot.is-worker::after {
 }
 .th-pop-cue.is-stuck { color: var(--danger); }
 .th-pop-cue.is-opt { color: var(--attn); }
+.th-pop-cue.is-collie-slow { color: var(--attn); font-weight: 500; }
+.th-pop-cue.is-collie-stuck { color: var(--danger); font-weight: 550; }
 .th-pop-cue.is-check { color: var(--fg-3); font-weight: 450; }
 .th-pop-cue.is-unread { color: var(--fg-3); color: color-mix(in oklab, var(--fg-2) 48%, var(--fg-3)); font-weight: 450; }
 .th-pop-cue.is-waiting { color: var(--fg-3); font-weight: 450; font-variant-numeric: tabular-nums; }
@@ -3757,7 +3781,7 @@ html.is-idle .th-pop-dot.is-worker::after {
   }
 }
 @media (forced-colors: active) {
-  .th-pop-dot.is-stuck, .th-pop-item.is-pending-opt .th-pop-dot.is-attn, .np-dot.is-stuck, .np-dot.is-attn, .th-head-dot, .np-tab-dot { background: Highlight; opacity: 1; box-shadow: none; forced-color-adjust: none; }
+  .th-pop-dot.is-stuck, .th-pop-dot.is-collie-stuck, .th-pop-dot.is-collie-slow, .th-pop-item.is-pending-opt .th-pop-dot.is-attn, .np-dot.is-stuck, .np-dot.is-attn, .th-head-dot, .np-tab-dot { background: Highlight; opacity: 1; box-shadow: none; forced-color-adjust: none; }
   .th-pop-dot.is-unread, .th-pop-dot.is-collie-busy, .th-pop-item.is-pending-check .th-pop-dot.is-attn, .th-head-dot.is-unread-only, .np-tab-dot.is-unread-only { background: CanvasText; opacity: 1; box-shadow: none; forced-color-adjust: none; }
   .th-pop-dot.is-worker:not(.is-stuck) { background: transparent; border: 1.35px solid GrayText; box-shadow: none; forced-color-adjust: none; }
   .th-pop-dot.is-worker:not(.is-stuck)::after { border-top-color: CanvasText; border-right-color: CanvasText; }
@@ -3776,7 +3800,7 @@ html.is-idle .th-pop-dot.is-worker::after {
   .th-pin-btn.is-pinned, .th-pin-mark { color: Highlight; }
   .np-pin-row.is-cur::before { background: Highlight; forced-color-adjust: none; }
   .th-pop-cue, .th-pop-date, .np-item-cue, .np-item-stat { border: 0; color: CanvasText; background: transparent; }
-  .th-pop-cue.is-stuck, .th-pop-cue.is-opt, .np-item-cue.is-stuck, .np-item-cue.is-opt, .np-adhoc-link.is-stuck { color: Highlight; }
+  .th-pop-cue.is-stuck, .th-pop-cue.is-opt, .th-pop-cue.is-collie-stuck, .th-pop-cue.is-collie-slow, .np-item-cue.is-stuck, .np-item-cue.is-opt, .np-adhoc-link.is-stuck { color: Highlight; }
   .td-node.is-focused:is(.is-focus-attn, .is-focus-stuck)::after { border-left: 2px solid Highlight; box-shadow: none; background: transparent; }
   .np-slash-tab[aria-selected="true"] { text-decoration: underline; text-underline-offset: 3px; }
 }
@@ -3784,7 +3808,7 @@ html.is-idle .th-pop-dot.is-worker::after {
   .head-text-btn, .notes-head-btn, .item-th-btn, .item-close-btn,
   .np-th-chev, .np-th-inactive-body-inner { transition: none; }
   .th-row-wrap, .th-pin-btn, .th-pin-mark, .th-tail, .th-pop-cue, .th-pop-date, .th-pop-dot, .th-pop-main > .np-task-ring, .th-wk-sub { transition: none; }
-  .th-pop-dot.is-collie-busy, .th-pop-dot.is-worker::after { animation: none; }
+  .th-pop-dot.is-collie-busy, .th-pop-dot.is-collie-slow, .th-pop-dot.is-worker::after { animation: none; }
   .notes-head-btn.is-card-open { transform: none; }
   .item-th-btn:active, .item-close-btn:active { transform: none; }
 }

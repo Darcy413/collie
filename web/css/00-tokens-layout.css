@@ -1903,7 +1903,11 @@ html.is-idle .dot,
 html.is-idle .dot::after,
 html.is-idle .tl-node-live::after,
 html.is-idle .working-row,
-html.is-idle .working-row .wk-t {
+html.is-idle .working-row .wk-t,
+html.is-bg .im-dots span,
+html.is-idle .im-dots span,
+html.is-bg .im-badge-dot,
+html.is-idle .im-badge-dot {
   animation-play-state: paused !important;
 }
 .status { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--fg-2); white-space: nowrap; flex: none; }

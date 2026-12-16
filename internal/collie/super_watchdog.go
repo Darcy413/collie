@@ -839,9 +839,11 @@ func (sp *Super) watchRouter(ctx context.Context, live map[string]liveAgent, sta
 		}
 		sp.routerNudgeInFlight = nil
 		delete(sp.lastScreen, routerName)
+		sp.routerScreenSamples = 0
 	}
 	if !ok || a.Pane == "" || a.Status != "working" || routerStale {
 		delete(sp.lastScreen, routerName)
+		sp.routerScreenSamples = 0
 		if !ok || (a.Status != "working" && a.Status != "blocked") {
 			delete(sp.authWallPending, routerName)
 		}
@@ -867,18 +869,19 @@ func (sp *Super) watchRouter(ctx context.Context, live map[string]liveAgent, sta
 		return
 	}
 	sp.clearAuthWallPending(routerName)
-	if stall <= 0 {
-		return
-	}
 	h := progressHash(res.Text)
 	sp.mu.Lock()
+	if sp.lastScreen == nil {
+		sp.lastScreen = map[string]screenMark{}
+	}
 	m := sp.lastScreen[routerName]
+	sp.routerScreenSamples++
 	if m.since.IsZero() || m.hash != h {
 		sp.lastScreen[routerName] = screenMark{hash: h, since: now}
 		sp.mu.Unlock()
 		return
 	}
-	if m.flag || sp.routerNudgeInFlight != nil || sp.hubUpdating || now.Sub(m.since) < stall {
+	if stall <= 0 || m.flag || sp.routerNudgeInFlight != nil || sp.hubUpdating || now.Sub(m.since) < stall {
 		sp.mu.Unlock()
 		return
 	}
@@ -897,6 +900,14 @@ func (sp *Super) watchRouter(ctx context.Context, live map[string]liveAgent, sta
 }
 
 func (sp *Super) nudgeStalledRouter(attempt *liveAgent, mins int) {
+	sp.runRouterNudge(attempt, mins, false)
+}
+
+func (sp *Super) nudgeStalledRouterManual(attempt *liveAgent, mins int) {
+	sp.runRouterNudge(attempt, mins, true)
+}
+
+func (sp *Super) runRouterNudge(attempt *liveAgent, mins int, manual bool) {
 	defer sp.finishHubDelivery()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -910,7 +921,11 @@ func (sp *Super) nudgeStalledRouter(attempt *liveAgent, mins int) {
 		if !current {
 			return
 		}
-		nudgePrompt = fmt.Sprintf("%s: screen unchanged for %dm; interrupted. Resume your pending events.", routerRetryMark, mins)
+		if manual {
+			nudgePrompt = fmt.Sprintf("%s: interrupted by human after %dm without progress. Resume your pending events.", routerRetryMark, mins)
+		} else {
+			nudgePrompt = fmt.Sprintf("%s: screen unchanged for %dm; interrupted. Resume your pending events.", routerRetryMark, mins)
+		}
 		err = sp.s.herdr.Prompt(ctx, attempt.Pane, nudgePrompt)
 	}
 	sp.mu.Lock()
@@ -921,23 +936,35 @@ func (sp *Super) nudgeStalledRouter(attempt *liveAgent, mins int) {
 	sp.routerNudgeInFlight = nil
 	if err != nil {
 		log.Printf("router nudge: %v", err)
-		sp.addEntryLocked("event", mainThread, fmt.Sprintf("Collie 卡住了 %d 分钟没有动静，自动续跑未成功；可以在终端里看看它，或在 自动化 → 设置 里给 Collie 换一个 agent", mins), routerName, "error")
+		if !manual {
+			sp.addEntryLocked("event", mainThread, fmt.Sprintf("Collie 卡住了 %d 分钟没有动静，自动续跑未成功；可以在终端里看看它，或在 自动化 → 设置 里给 Collie 换一个 agent", mins), routerName, "error")
+		}
+		sp.changedLocked()
 		return
 	}
 	sp.recordRouterPromptLocked(nudgePrompt)
 	now := sp.now()
 	sp.routerNudged = true
+	if sp.lastScreen == nil {
+		sp.lastScreen = map[string]screenMark{}
+	}
 	m := sp.lastScreen[routerName]
 	m.flag = false
 	m.since = now
 	sp.lastScreen[routerName] = m
+	sp.routerScreenSamples = 1
 	// Refresh routerAskedAt to grant a 4s settle grace window while herdr
 	// transitions from the brief post-Escape idle back to working.
 	sp.routerAskedAt = now
 	if len(sp.routerTurnTriggers) > 0 {
 		sp.saveActiveTurnCheckpointLocked()
 	}
-	sp.addSilentEntryLocked("event", mainThread, fmt.Sprintf("Collie 卡住了 %d 分钟没有动静，已自动打断让它继续", mins), "", "info")
+	if manual {
+		sp.addSilentEntryLocked("event", mainThread, "已按你的要求打断并让它继续处理待办事件", "", "info")
+	} else {
+		sp.addSilentEntryLocked("event", mainThread, fmt.Sprintf("Collie 卡住了 %d 分钟没有动静，已自动打断让它继续", mins), "", "info")
+	}
+	sp.changedLocked()
 }
 
 // routerNudgeGraceActiveLocked reports whether the router just received a
