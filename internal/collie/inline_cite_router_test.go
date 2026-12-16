@@ -34,18 +34,17 @@ func TestRouterDocInlineCiteGuidanceContract(t *testing.T) {
 	}
 
 	for _, want := range []string{
+		"briefly anchor who/where/why in sentence 1 + cite for context",
 		"Inline cites: `[label](#eID)`",
 		"≤2/msg",
 		"`messages.md`/context",
-		"cross-day reminders",
+		"ONLY for non-adjacent/above",
+		"reminders",
 		"open pending cards",
-		"async wrap-ups",
 		"earlier decisions",
-		"skip adjacent turns",
-		"Cite label: 4-10 char phrase",
-		"`Thu freeze rule`",
-		"`legacy-flag card`",
-		"skip bare `#eID`",
+		"adjacent: skip recap/cites, lead with conclusion",
+		"4-10 char (`Thu freeze rule`)",
+		"skip bare `#eID`/times/spam",
 	} {
 		if !strings.Contains(turnSec, want) {
 			t.Fatalf("ROUTER.md Turn & Reply missing inline-cite rule %q:\n%s", want, turnSec)
