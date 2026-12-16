@@ -13,7 +13,7 @@ window.__collieRegisterPanels = function(__H) {
     friendlyCatalogModelName, friendlyModelDisplay, fullTime, getAgentByName, gmIn, gmKeyed, gmLive, gmSw,
     grow, guardPopoverClosePin, hhmm, hydrateRichContent, identityDisplayName, inboxExpanded, inboxTextId,
     INT_ICONS, intModal, isCanonicalPeerInvite, isIMEComposing, isPeerThreadId, isPopoverOpen,
-    isPostCompositionSafariEnter, jumpToEntry, kb, KIND_LABEL, loadAgentPlugins, loadAuto, loadLarkStatus,
+    isPostCompositionSafariEnter, isWorkerAborted, jumpToEntry, kb, KIND_LABEL, loadAgentPlugins, loadAuto, loadLarkStatus,
     loadNotebook, loadRecommendedRoutines, localDayKey, localPluginsSectionHTML, locInt, machineDisplay,
     markProgrammaticScroll, md, memDoneState, memFileCache, memImportFile, modelInfoResolved, modelsFor,
     narrow, normalizeAutoTab, normalizePeerInviteFrag, normalizeProactiveIntervalJS, normModelKind, normSup,
@@ -6193,7 +6193,8 @@ window.__collieRegisterPanels = function(__H) {
       const st = workerStatus(w);
       const disp = workerDisplayName(w);
       const lastErr = (st === "error" || st === "retrying") ? effectiveAgentLastError(getAgentByName().get(w.name), w) : "";
-      const tip = [w.name, KIND_LABEL[w.kind] || w.kind, STATUS_LABEL[st] || st, lastErr].filter(Boolean).join(" · ");
+      const stLabel = (st !== "error" && st !== "failed" && isWorkerAborted(w, past)) ? tx("dispatch.stopped", "已中止") : (STATUS_LABEL[st] || st);
+      const tip = [w.name, KIND_LABEL[w.kind] || w.kind, stLabel, lastErr].filter(Boolean).join(" · ");
       return `<a href="${href}" data-open-worker="${esc(w.name)}"${pane ? ` data-pane-id="${esc(pane)}"` : ""}${past ? ` data-hist-id="${esc(past.id)}"` : ""} title="${esc(tip)}"><span class="dot ${esc(st)}"></span>${esc(disp)}</a>`;
     }).join("")}</span>`;
   }

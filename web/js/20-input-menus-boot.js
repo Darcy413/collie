@@ -1937,7 +1937,10 @@
         const nextWorkers = sup.workers.map((x) => {
           if (x && x.name === workerName && !x.ended) {
             changedSup = true;
-            return { ...x, ended: true, stopped: true, status: "gone", pane_id: "", workspace_id: "" };
+            const stX = workerStatus(x);
+            const aborted = !x.report_at || isBlockedReportText(x.last_report)
+              || ["starting", "blocked", "waiting", "retrying", "error", "failed"].includes(stX);
+            return { ...x, ended: true, stopped: true, ...(aborted ? { aborted: true } : {}), status: "gone", pane_id: "", workspace_id: "" };
           }
           return x;
         });
@@ -3912,7 +3915,7 @@
         friendlyCatalogModelName, friendlyModelDisplay, fullTime, getAgentByName, gmIn, gmKeyed, gmLive, gmSw,
         grow, guardPopoverClosePin, hhmm, hydrateRichContent, identityDisplayName, inboxExpanded, inboxTextId,
         INT_ICONS, intModal, isCanonicalPeerInvite, isIMEComposing, isPeerThreadId, isPopoverOpen,
-        isPostCompositionSafariEnter, jumpToEntry, kb, KIND_LABEL, loadAgentPlugins, loadAuto, loadLarkStatus,
+        isPostCompositionSafariEnter, isWorkerAborted, jumpToEntry, kb, KIND_LABEL, loadAgentPlugins, loadAuto, loadLarkStatus,
         loadNotebook, loadRecommendedRoutines, localDayKey, localPluginsSectionHTML, locInt, machineDisplay,
         markProgrammaticScroll, md, memDoneState, memFileCache, memImportFile, modelInfoResolved, modelsFor,
         narrow, normalizeAutoTab, normalizePeerInviteFrag, normalizeProactiveIntervalJS, normModelKind, normSup,

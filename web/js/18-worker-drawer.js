@@ -1468,7 +1468,7 @@
     wdPendingLive = null;
     if (activeWorkerKey && wdPaneId && curWdMode() === "chat") drawWdLive(next);
   }
-  function handleWdLiveEnded(fallbackTitle = "", endedStatus = "") {
+  function handleWdLiveEnded(fallbackTitle = "", endedStatus = "", aborted = false) {
     if (!activeWorkerKey) return false;
     const endedPane = wdPaneId || wdLastLivePaneId;
     if (!wdWasLive) {
@@ -1485,6 +1485,8 @@
     closeWorkerDrawer({ dismissAll: true });
     if (endedStatus === "error" || endedStatus === "failed") {
       toast(tx("worker.errorToast", "{title} 已出错", { title: doneTitle }));
+    } else if (aborted) {
+      toast(tx("worker.abortedToast", "{title} 已中止", { title: doneTitle }));
     } else {
       toast(tx("worker.doneToast", "{title} 已完成", { title: doneTitle }));
     }
@@ -1671,7 +1673,7 @@
     if (wdSummaryEl && !wdSummaryEl.hidden) wdSummaryEl.hidden = true;
     wdDrawer?.querySelector?.(".wd-top")?.classList?.remove("has-summary");
   }
-  function formatWorkerRetryStatusLabel(status, retryCount, isLive, archived = false) {
+  function formatWorkerRetryStatusLabel(status, retryCount, isLive, archived = false, aborted = false) {
     const n = Number(retryCount) || 0;
     if (status === "retrying") {
       return n > 0
@@ -1689,6 +1691,7 @@
     return isLive
       ? (STATUS_LABEL[status] || status)
       : (status === "failed" ? tx("st.execFailed", "执行失败")
+        : aborted ? tx("dispatch.stopped", "已中止")
         : archived ? tx("st.archived", "已归档")
         : tx("st.ended", "已结束"));
   }
@@ -1738,7 +1741,7 @@
     const wantCls = "status " + status;
     if (wdStatusEl.className !== wantCls) wdStatusEl.className = wantCls;
     const stLabel = isLive && status === "blocked" ? blockedWorkerLabel(ctx.activePane)
-      : formatWorkerRetryStatusLabel(status, retryCount, isLive, !!ctx.archived);
+      : formatWorkerRetryStatusLabel(status, retryCount, isLive, !!ctx.archived, !!ctx.aborted);
     const showErr = !(isLive && status === "working") && !!lastErr;
     const badge = renderEngineModelBadge({
       kind,
@@ -1776,6 +1779,7 @@
     const lastErr = (status === "error" || status === "retrying") ? effectiveAgentLastError(activePane, supW) : "";
     const retryCount = (status === "error" || status === "retrying") ? effectiveAgentRetryCount(activePane, supW) : 0;
     const workerEnded = !!(supW?.ended || status === "gone" || status === "stopped" || status === "failed");
+    const aborted = workerEnded && status !== "failed" && status !== "error" && isWorkerAborted(supW, past);
     const isLive = !!activePane;
     if (workerEnded) {
       clearWdLive(wdPaneId || wdLastLivePaneId);
@@ -1805,7 +1809,7 @@
       if (curWdMode() === "chat") syncStartupTask(wdThreadEl, supW?.task);
     } else {
       if (wdWasLive) {
-        handleWdLiveEnded(dispTitle, status);
+        handleWdLiveEnded(dispTitle, status, aborted);
         return;
       }
       clearWdLive(wdPaneId || wdLastLivePaneId);
@@ -1835,7 +1839,7 @@
     if (wdRoleEl) {
       if (wdRoleEl.hidden !== !showRole) wdRoleEl.hidden = !showRole;
     }
-    wdLastStatusCtx = { status, isLive, activePane, lastErr, retryCount, kind, archived: !!(wdArchiveOnly && !supW) };
+    wdLastStatusCtx = { status, isLive, activePane, lastErr, retryCount, kind, archived: !!(wdArchiveOnly && !supW), aborted };
     syncWdStatusLine(wdLastStatusCtx);
     renderWdPeekNote();
     const rawCwd = activePane?.cwd || supW?.cwd || past?.cwd || "";

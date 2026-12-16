@@ -6320,6 +6320,17 @@
   }
   const workerStatus = (w) => resolveEffectiveWorkerStatus(w, (!w?.ended && w?.name) ? getAgentByName().get(w.name) : null);
   const workerBusy = (w) => !w.ended && ["working", "starting", "waiting", "retrying"].includes(workerStatus(w));
+  const isBlockedReportText = (raw) => /^BLOCKED:/i.test(String(raw || "").trim());
+  function isWorkerAborted(w, past = null) {
+    if (w) {
+      if (w.aborted) return true;
+      if (w._indexOnly) return false;
+      if (w.stopped && !w.report_at && !String(w.last_report || "").trim()) return true;
+      if (w.stopped && isBlockedReportText(w.last_report)) return true;
+      return false;
+    }
+    return !!(past && past.reason === "aborted");
+  }
   const find = (id) => state.agents.find((a) => a.pane_id === id) || state.shells.find((a) => a.pane_id === id);
   // Auto-generated agent handles (fall back to cwd until titled).
   const autoName = (n) => {
@@ -15071,7 +15082,8 @@
       if (!w) continue;
       const stW = workerStatus(w);
       const endedErr = !!(w.ended && (w.status === "error" || w.status === "failed"));
-      const flags = (workerBusy(w) ? 1 : 0) | (!w.ended && stW === "blocked" ? 2 : 0) | (w.ended ? 4 : 0) | (!w.ended && stW === "error" ? 8 : 0) | (!w.ended && stW === "retrying" ? 16 : 0) | (endedErr ? 32 : 0);
+      const endedStopped = !!(w.ended && !endedErr && isWorkerAborted(w));
+      const flags = (workerBusy(w) ? 1 : 0) | (!w.ended && stW === "blocked" ? 2 : 0) | (w.ended ? 4 : 0) | (!w.ended && stW === "error" ? 8 : 0) | (!w.ended && stW === "retrying" ? 16 : 0) | (endedErr ? 32 : 0) | (endedStopped ? 64 : 0);
       h = fnvHashStr(h, w.name || "");
       h = fnvHashStr(h, w.label || "");
       h = fnvHashStr(h, w.pane_id || "");
@@ -15085,7 +15097,7 @@
       h = fnvHashStr(h, a.pane_id || "");
       h = Math.imul(h ^ (a.status === "blocked" ? (a.ask_silenced ? 5 : 3) : 1), 16777619);
     }
-    const lastH = hs.length ? (hs[0]?.id || hs[hs.length - 1]?.id || "") : "";
+    const lastH = hs.length ? `${hs[0]?.id || hs[hs.length - 1]?.id || ""}:${hs[0]?.reason || ""}` : "";
     h = fnvHashStr(h, lastH);
     const fp = `${workers.length}:${agents.length}:${hs.length}:${h >>> 0}`;
     _stWfpCache = { wRef: workers, wLen: workers.length, aRef: agents, aLen: agents.length, hRef: hs, hLen: hs.length, fp };
@@ -23372,24 +23384,27 @@
     const erroredW = w && !w.ended && wSt === "error";
     const retryingW = w && !w.ended && wSt === "retrying";
     const endedErr = !!(w && w.ended && (w.status === "error" || w.status === "failed"));
+    const endedStopped = !!(!erroredW && !endedErr && ((w && w.ended && isWorkerAborted(w, resolvedPast)) || (!w && !pane && isWorkerAborted(null, resolvedPast))));
     const spawnAgeMs = e.at ? (Date.now() - (+new Date(e.at) || 0)) : Infinity;
     const justSpawned = Number.isFinite(spawnAgeMs) && spawnAgeMs >= -5000 && spawnAgeMs < 15000;
     const liveStarting = !!(
       (!w && justSpawned && !past) ||
       (w && !w.ended && (wSt === "unknown" || wSt === "shell" || wSt === "" || (justSpawned && wSt !== "done" && wSt !== "gone")))
     );
-    const dState = retryingW ? "retrying" : busyW ? "running" : stuck ? "blocked" : (erroredW || endedErr) ? "error" : liveStarting ? "running" : "done";
+    const dState = retryingW ? "retrying" : busyW ? "running" : stuck ? "blocked" : (erroredW || endedErr) ? "error" : liveStarting ? "running" : endedStopped ? "stopped" : "done";
     const dlIndHtml = (dState === "running" || dState === "retrying")
       ? `<span class="dl-spin${dState === "retrying" ? " is-attn" : ""}" aria-hidden="true"></span>`
-      : `<span class="dl-dot${dState === "blocked" ? " is-attn" : dState === "error" ? " is-danger" : " is-done"}" aria-hidden="true"></span>`;
+      : `<span class="dl-dot${dState === "blocked" ? " is-attn" : dState === "error" ? " is-danger" : dState === "stopped" ? " is-stopped" : " is-done"}" aria-hidden="true"></span>`;
     const dlStateText = dState === "running" ? tx("dispatch.running", "进行中")
       : dState === "retrying" ? tx("dispatch.retrying", "重试中")
       : dState === "blocked" ? blockedWorkerLabel(liveA, tx("dispatch.blocked", "等你确认"))
       : dState === "error" ? tx("dispatch.error", "出错")
+      : dState === "stopped" ? tx("dispatch.stopped", "已中止")
       : tx("dispatch.done", "已完成");
     const dlStateCls = dState === "running" ? " is-running"
       : (dState === "blocked" || dState === "retrying") ? " is-attn"
       : dState === "error" ? " is-danger"
+      : dState === "stopped" ? " is-stopped"
       : "";
     const rawLbl = (w?.label || "").trim()
       || (past?.label || "").trim()
@@ -31398,7 +31413,7 @@
   const TASK_STATUS_PREFIX_MAP = new Map([
     ["等我", "blocked"], ["等我处理", "blocked"], ["待确认", "blocked"], ["blocked", "blocked"], ["status:blocked", "blocked"],
     ["进行中", "active"], ["在跑", "active"], ["active", "active"], ["running", "active"], ["status:active", "active"],
-    ["已结束", "ended"], ["已完成", "ended"], ["ended", "ended"], ["done", "ended"], ["status:ended", "ended"],
+    ["已结束", "ended"], ["已完成", "ended"], ["已中止", "ended"], ["ended", "ended"], ["done", "ended"], ["stopped", "ended"], ["status:ended", "ended"],
     ["已归档", "archived"], ["归档", "archived"], ["archived", "archived"], ["status:archived", "archived"],
   ]);
   function parseTaskStatusPrefix(raw) {
@@ -31539,11 +31554,14 @@
       const wBadge = renderEngineModelBadge({ kind, run: resolveWorkerRunTuple(null, w, h), machine, omitIcon: true });
       const subFallback = [wBadge.text || wBadge.engineName || "", many && machine ? machineName(machine) : ""].filter(Boolean).join(" · ");
       const rawSearchBrief = [briefText, w.task || "", w.note || "", w.last_report || "", h?.title || "", subFallback].filter(Boolean).join(" ");
+      const isAborted = w.status !== "failed" && w.status !== "error" && isWorkerAborted(w, h);
       const stateLabel = w.status === "failed"
         ? tx("st.execFailed", "执行失败")
         : w.status === "error"
           ? tx("st.error", "出错")
-          : tx("search.taskStatusEnded", "已结束");
+          : isAborted
+            ? tx("dispatch.stopped", "已中止")
+            : tx("search.taskStatusEnded", "已结束");
       const entry = {
         key: "w:" + wKey,
         source: "ended-worker",
@@ -31650,7 +31668,7 @@
           stateBucket: "ended",
           dotCls: "archived",
           effStatus: "gone",
-          stateLabel: tx("search.taskStatusArchived", "已归档"),
+          stateLabel: h.reason === "aborted" ? tx("dispatch.stopped", "已中止") : tx("search.taskStatusArchived", "已归档"),
           isAttn: false,
           timeMs,
           kind,
@@ -31757,8 +31775,10 @@
       const status = route.status;
       const ended = route.ended ?? ["gone", "stopped", "failed"].includes(status);
       const stateBucket = ended || status === "done" ? "ended" : status === "blocked" ? "blocked" : "active";
+      const isAborted = status !== "failed" && status !== "error" && (!!route.aborted || isWorkerAborted(null, archive));
       const stateLabel = status === "failed" ? tx("st.execFailed", "执行失败")
         : status === "error" ? tx("st.error", "出错")
+        : isAborted ? tx("dispatch.stopped", "已中止")
         : ended ? tx("search.taskStatusArchived", "已归档")
         : status === "done" ? tx("st.done", "已完成")
         : status === "blocked" ? blockedWorkerLabel(getAgentByName().get(worker), tx("search.taskStatusBlocked", "等我处理"))
@@ -55278,8 +55298,9 @@
       const pane = ended ? "" : (live?.pane_id || w?.pane_id || "");
       const past = !pane ? (w ? archiveForWorker(w) : workerHist(name, 0)) : null;
       const href = pane ? `#/p/${encodeURIComponent(pane)}` : past ? `#/h/${encodeURIComponent(past.id)}` : "";
+      const aborted = ended && status !== "failed" && status !== "error" && isWorkerAborted(w, past);
       out.push({
-        name, ended, status, pane, href, isHist: !pane && !!past,
+        name, ended, aborted, status, pane, href, isHist: !pane && !!past,
         blockedLabel: status === "blocked" ? blockedWorkerLabel(live) : "",
         label: cleanLabel(w?.label || live?.label || ""),
         task: w?.task || "",
@@ -55334,7 +55355,7 @@
       tdHeadEl?.classList?.toggle("has-workers", false);
       return;
     }
-    const sig = JSON.stringify(list.map((w) => [w.name, w.label || "", w.status, w.blockedLabel, w.last_error || "", w.ended ? 1 : 0, w.href, w.kind]));
+    const sig = JSON.stringify(list.map((w) => [w.name, w.label || "", w.status, w.blockedLabel, w.last_error || "", w.ended ? 1 : 0, w.aborted ? 1 : 0, w.href, w.kind]));
     if (!force && sig === tdWorkersSig && !tdWorkersEl.hidden) {
       tdHeadEl?.classList?.toggle("has-workers", true);
       return;
@@ -55344,7 +55365,7 @@
     tdHeadEl?.classList?.toggle("has-workers", true);
     tdWorkersEl.innerHTML = list.map((w) => {
       const disp = w.label || w.name;
-      const stLabel = w.blockedLabel || STATUS_LABEL[w.status] || (w.ended ? tx("st.stopped", "已停止") : w.status);
+      const stLabel = w.blockedLabel || STATUS_LABEL[w.status] || (w.aborted ? tx("dispatch.stopped", "已中止") : w.ended ? tx("st.stopped", "已停止") : w.status);
       const wRec = getWorkerLookup().byName.get(w.name);
       const liveA = w.pane ? find(w.pane) : null;
       const badge = renderEngineModelBadge({ kind: wRec?.kind || w.kind, run: resolveWorkerRunTuple(liveA, wRec, null), machine: liveA?.machine ?? wRec?.machine ?? "" });
@@ -58694,7 +58715,7 @@
     wdPendingLive = null;
     if (activeWorkerKey && wdPaneId && curWdMode() === "chat") drawWdLive(next);
   }
-  function handleWdLiveEnded(fallbackTitle = "", endedStatus = "") {
+  function handleWdLiveEnded(fallbackTitle = "", endedStatus = "", aborted = false) {
     if (!activeWorkerKey) return false;
     const endedPane = wdPaneId || wdLastLivePaneId;
     if (!wdWasLive) {
@@ -58711,6 +58732,8 @@
     closeWorkerDrawer({ dismissAll: true });
     if (endedStatus === "error" || endedStatus === "failed") {
       toast(tx("worker.errorToast", "{title} 已出错", { title: doneTitle }));
+    } else if (aborted) {
+      toast(tx("worker.abortedToast", "{title} 已中止", { title: doneTitle }));
     } else {
       toast(tx("worker.doneToast", "{title} 已完成", { title: doneTitle }));
     }
@@ -58897,7 +58920,7 @@
     if (wdSummaryEl && !wdSummaryEl.hidden) wdSummaryEl.hidden = true;
     wdDrawer?.querySelector?.(".wd-top")?.classList?.remove("has-summary");
   }
-  function formatWorkerRetryStatusLabel(status, retryCount, isLive, archived = false) {
+  function formatWorkerRetryStatusLabel(status, retryCount, isLive, archived = false, aborted = false) {
     const n = Number(retryCount) || 0;
     if (status === "retrying") {
       return n > 0
@@ -58915,6 +58938,7 @@
     return isLive
       ? (STATUS_LABEL[status] || status)
       : (status === "failed" ? tx("st.execFailed", "执行失败")
+        : aborted ? tx("dispatch.stopped", "已中止")
         : archived ? tx("st.archived", "已归档")
         : tx("st.ended", "已结束"));
   }
@@ -58964,7 +58988,7 @@
     const wantCls = "status " + status;
     if (wdStatusEl.className !== wantCls) wdStatusEl.className = wantCls;
     const stLabel = isLive && status === "blocked" ? blockedWorkerLabel(ctx.activePane)
-      : formatWorkerRetryStatusLabel(status, retryCount, isLive, !!ctx.archived);
+      : formatWorkerRetryStatusLabel(status, retryCount, isLive, !!ctx.archived, !!ctx.aborted);
     const showErr = !(isLive && status === "working") && !!lastErr;
     const badge = renderEngineModelBadge({
       kind,
@@ -59002,6 +59026,7 @@
     const lastErr = (status === "error" || status === "retrying") ? effectiveAgentLastError(activePane, supW) : "";
     const retryCount = (status === "error" || status === "retrying") ? effectiveAgentRetryCount(activePane, supW) : 0;
     const workerEnded = !!(supW?.ended || status === "gone" || status === "stopped" || status === "failed");
+    const aborted = workerEnded && status !== "failed" && status !== "error" && isWorkerAborted(supW, past);
     const isLive = !!activePane;
     if (workerEnded) {
       clearWdLive(wdPaneId || wdLastLivePaneId);
@@ -59031,7 +59056,7 @@
       if (curWdMode() === "chat") syncStartupTask(wdThreadEl, supW?.task);
     } else {
       if (wdWasLive) {
-        handleWdLiveEnded(dispTitle, status);
+        handleWdLiveEnded(dispTitle, status, aborted);
         return;
       }
       clearWdLive(wdPaneId || wdLastLivePaneId);
@@ -59061,7 +59086,7 @@
     if (wdRoleEl) {
       if (wdRoleEl.hidden !== !showRole) wdRoleEl.hidden = !showRole;
     }
-    wdLastStatusCtx = { status, isLive, activePane, lastErr, retryCount, kind, archived: !!(wdArchiveOnly && !supW) };
+    wdLastStatusCtx = { status, isLive, activePane, lastErr, retryCount, kind, archived: !!(wdArchiveOnly && !supW), aborted };
     syncWdStatusLine(wdLastStatusCtx);
     renderWdPeekNote();
     const rawCwd = activePane?.cwd || supW?.cwd || past?.cwd || "";
@@ -67312,7 +67337,10 @@
         const nextWorkers = sup.workers.map((x) => {
           if (x && x.name === workerName && !x.ended) {
             changedSup = true;
-            return { ...x, ended: true, stopped: true, status: "gone", pane_id: "", workspace_id: "" };
+            const stX = workerStatus(x);
+            const aborted = !x.report_at || isBlockedReportText(x.last_report)
+              || ["starting", "blocked", "waiting", "retrying", "error", "failed"].includes(stX);
+            return { ...x, ended: true, stopped: true, ...(aborted ? { aborted: true } : {}), status: "gone", pane_id: "", workspace_id: "" };
           }
           return x;
         });
@@ -69287,7 +69315,7 @@
         friendlyCatalogModelName, friendlyModelDisplay, fullTime, getAgentByName, gmIn, gmKeyed, gmLive, gmSw,
         grow, guardPopoverClosePin, hhmm, hydrateRichContent, identityDisplayName, inboxExpanded, inboxTextId,
         INT_ICONS, intModal, isCanonicalPeerInvite, isIMEComposing, isPeerThreadId, isPopoverOpen,
-        isPostCompositionSafariEnter, jumpToEntry, kb, KIND_LABEL, loadAgentPlugins, loadAuto, loadLarkStatus,
+        isPostCompositionSafariEnter, isWorkerAborted, jumpToEntry, kb, KIND_LABEL, loadAgentPlugins, loadAuto, loadLarkStatus,
         loadNotebook, loadRecommendedRoutines, localDayKey, localPluginsSectionHTML, locInt, machineDisplay,
         markProgrammaticScroll, md, memDoneState, memFileCache, memImportFile, modelInfoResolved, modelsFor,
         narrow, normalizeAutoTab, normalizePeerInviteFrag, normalizeProactiveIntervalJS, normModelKind, normSup,

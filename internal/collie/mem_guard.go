@@ -1451,6 +1451,10 @@ func (sp *Super) stopRunawayWorker(ctx context.Context, ws workerRSSStat, now ti
 		sp.mu.Unlock()
 		return false, false
 	}
+	archiveReason := "stopped"
+	if isWorkerAborted(sp.workerForGenerationLocked(stop.ref)) {
+		archiveReason = "aborted"
+	}
 	sp.recordRecentlyClosedPaneLocked(ws.PaneID, now)
 	sp.changedLocked()
 	sp.finishWorkerStopAttemptLocked(stop, http.StatusOK, map[string]any{"ok": true})
@@ -1458,7 +1462,7 @@ func (sp *Super) stopRunawayWorker(ctx context.Context, ws workerRSSStat, now ti
 	sp.s.herdr.ForgetPane(ws.PaneID)
 
 	if strings.TrimSpace(wkCopy.Session) != "" {
-		sp.archiveWorkerSession(&wkCopy, subs, "stopped", now)
+		sp.archiveWorkerSession(&wkCopy, subs, archiveReason, now)
 		archived = true
 	}
 	if hasDB {

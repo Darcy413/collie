@@ -358,6 +358,53 @@ func (sp *Super) endWorkerLocked(w *Worker, reason, pane, workspace string, hist
 	return sp.commitWorkerTransitionLocked(w, next, status, reason)
 }
 
+func isBlockedWorkerReport(text string) bool {
+	return strings.HasPrefix(strings.ToUpper(strings.TrimSpace(text)), "BLOCKED:")
+}
+
+// isWorkerAborted reports whether a stopped worker was terminated before
+// finishing normally. Newly stopped workers stamp Aborted at stop time; legacy
+// stopped rows fall back to missing or BLOCKED completion reports.
+func isWorkerAborted(w *Worker) bool {
+	if w == nil || !w.Stopped {
+		return false
+	}
+	if w.Aborted {
+		return true
+	}
+	return w.ReportAt.IsZero() || isBlockedWorkerReport(w.LastReport)
+}
+
+// workerStopIsAbortedLocked determines at `collie stop` time whether stopping w
+// interrupts unfinished work rather than retiring a normally completed worker.
+func (sp *Super) workerStopIsAbortedLocked(w *Worker) bool {
+	if w == nil {
+		return false
+	}
+	if w.Stopped {
+		return isWorkerAborted(w)
+	}
+	if w.ReportAt.IsZero() || isBlockedWorkerReport(w.LastReport) {
+		return true
+	}
+	switch w.Status {
+	case workerStatusStarting, workerStatusBlocked, workerStatusWaiting, workerStatusRetrying, workerStatusError, workerStatusFailed:
+		return true
+	}
+	if sp != nil {
+		if sp.workerTurnAt[w.Name].After(w.ReportAt) ||
+			sp.workerPromptAt[w.Name].After(w.ReportAt) ||
+			hasTriggerForWorkerAfterLocked(sp.st.Triggers, w.Name, w.ReportAt) {
+			return true
+		}
+		if rt, ok := sp.workerReportState[w.Name]; ok && rt.reportAt.Equal(w.ReportAt) &&
+			(rt.lifecycleWorked || rt.screenWorked) {
+			return true
+		}
+	}
+	return false
+}
+
 func (sp *Super) beginWorkerStopLocked(w *Worker, now time.Time) *workerStop {
 	if !sp.ownsWorkerLocked(w) || sp.workerStopLocked(w) != nil {
 		return nil
@@ -366,6 +413,7 @@ func (sp *Super) beginWorkerStopLocked(w *Worker, now time.Time) *workerStop {
 	next := *w
 	next.stopEpoch++
 	next.Stopped = true
+	next.Aborted = sp.workerStopIsAbortedLocked(w)
 	next.markEnded(now)
 	next.Hibernating, next.StartupFailed, next.IdleSince = false, false, nil
 	if !sp.commitWorkerTransitionLocked(w, next, workerStatusGone, workerTransitionStopRequested) {
@@ -384,7 +432,7 @@ func (sp *Super) beginWorkerStopLocked(w *Worker, now time.Time) *workerStop {
 // during close.
 func workerStopRollback(w *Worker, before Worker) Worker {
 	next := *w
-	next.Stopped, next.Ended, next.EndedAt = before.Stopped, before.Ended, before.EndedAt
+	next.Stopped, next.Aborted, next.Ended, next.EndedAt = before.Stopped, before.Aborted, before.Ended, before.EndedAt
 	next.Hibernating, next.StartupFailed, next.IdleSince = before.Hibernating, before.StartupFailed, before.IdleSince
 	return next
 }
@@ -428,6 +476,11 @@ func (sp *Super) completeWorkerStopLocked(stop *workerStop, session string, fail
 	next := *w
 	next.Session = session
 	next.PaneID, next.WorkspaceID, next.WorkspaceHistory = "", "", slices.Clone(failed)
+	// If a normal completion report landed during the stop drain before
+	// workspace close finished, clear the provisional Aborted flag.
+	if next.Aborted && !next.ReportAt.IsZero() && next.ReportAt.After(stop.before.ReportAt) && !isBlockedWorkerReport(next.LastReport) {
+		next.Aborted = false
+	}
 	if !sp.commitWorkerTransitionLocked(w, next, workerStatusGone, workerTransitionStopCompleted) {
 		return false
 	}

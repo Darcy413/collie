@@ -161,6 +161,7 @@ func (f *flushSigHasher) worker(w *Worker) flushSig {
 	f.writeBool(w.Ended)
 	f.writeTime(w.EndedAt)
 	f.writeBool(w.Stopped)
+	f.writeBool(w.Aborted)
 	f.writeTimePtr(w.IdleSince)
 	f.writeBool(w.Hibernating)
 	f.writeBool(w.StartupFailed)

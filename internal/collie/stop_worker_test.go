@@ -459,3 +459,182 @@ func TestSuperStopCloseErrorAllowsGCFallback(t *testing.T) {
 		t.Fatalf("after GC fallback hibernation: worker = %+v", wk)
 	}
 }
+
+func TestStopWorkerDistinguishesAbortedVsCompleted(t *testing.T) {
+	resetHistoryForTest(t)
+
+	node := &gcMockNode{
+		panes: []gcMockPane{
+			{name: "wk-reported-done", paneID: "w30:p1", wsID: "w30", kind: "codex", status: "done", cwd: "/tmp/r1"},
+			{name: "wk-reported-draining", paneID: "w31:p1", wsID: "w31", kind: "codex", status: "working", cwd: "/tmp/r2"},
+			{name: "wk-working-aborted", paneID: "w32:p1", wsID: "w32", kind: "codex", status: "working", cwd: "/tmp/r3"},
+			{name: "wk-retrying-aborted", paneID: "w33:p1", wsID: "w33", kind: "codex", status: "retrying", cwd: "/tmp/r4"},
+			{name: "wk-blocked-report", paneID: "w34:p1", wsID: "w34", kind: "codex", status: "idle", cwd: "/tmp/r5"},
+			{name: "wk-followup-aborted", paneID: "w35:p1", wsID: "w35", kind: "codex", status: "working", cwd: "/tmp/r6"},
+		},
+	}
+	srv, sp := newWorkerGCTestEnv(t, node, nil)
+	stopDrainTimingsMu.Lock()
+	stopDrainTimingsOverride[sp] = stopDrainTimings{
+		freshWindow: 90 * time.Second,
+		maxWait:     10 * time.Millisecond,
+		poll:        5 * time.Millisecond,
+		idleSettle:  5 * time.Millisecond,
+		escSettle:   0,
+	}
+	stopDrainTimingsMu.Unlock()
+	t.Cleanup(func() {
+		stopDrainTimingsMu.Lock()
+		delete(stopDrainTimingsOverride, sp)
+		stopDrainTimingsMu.Unlock()
+	})
+
+	now := time.Now()
+	created := now.Add(-10 * time.Minute)
+	reportedAt := now.Add(-2 * time.Second)
+
+	sp.mu.Lock()
+	sp.st.Settings.Paused = true
+	sp.st.Workers["wk-reported-done"] = &Worker{
+		Name: "wk-reported-done", Kind: "codex", Cwd: "/tmp/r1", Thread: mainThread,
+		PaneID: "w30:p1", WorkspaceID: "w30", Session: "sess-done-1",
+		CreatedBy: routerName, CreatedAt: created, Status: workerStatusDone,
+		LastReport: "All checks passed.", ReportAt: reportedAt,
+	}
+	sp.st.Workers["wk-reported-draining"] = &Worker{
+		Name: "wk-reported-draining", Kind: "codex", Cwd: "/tmp/r2", Thread: mainThread,
+		PaneID: "w31:p1", WorkspaceID: "w31", Session: "sess-done-2",
+		CreatedBy: routerName, CreatedAt: created, Status: workerStatusWorking,
+		LastReport: "Finished implementation and verified tests.", ReportAt: reportedAt,
+	}
+	sp.st.Workers["wk-working-aborted"] = &Worker{
+		Name: "wk-working-aborted", Kind: "codex", Cwd: "/tmp/r3", Thread: mainThread,
+		PaneID: "w32:p1", WorkspaceID: "w32", Session: "sess-abort-1",
+		CreatedBy: routerName, CreatedAt: created, Status: workerStatusWorking,
+	}
+	sp.st.Workers["wk-retrying-aborted"] = &Worker{
+		Name: "wk-retrying-aborted", Kind: "codex", Cwd: "/tmp/r4", Thread: mainThread,
+		PaneID: "w33:p1", WorkspaceID: "w33", Session: "sess-abort-2",
+		CreatedBy: routerName, CreatedAt: created, Status: workerStatusRetrying,
+		LastError: "rate limit exceeded",
+	}
+	sp.st.Workers["wk-blocked-report"] = &Worker{
+		Name: "wk-blocked-report", Kind: "codex", Cwd: "/tmp/r5", Thread: mainThread,
+		PaneID: "w34:p1", WorkspaceID: "w34", Session: "sess-abort-3",
+		CreatedBy: routerName, CreatedAt: created, Status: workerStatusIdle,
+		LastReport: "BLOCKED: awaiting user approval", ReportAt: reportedAt,
+	}
+	sp.st.Workers["wk-followup-aborted"] = &Worker{
+		Name: "wk-followup-aborted", Kind: "codex", Cwd: "/tmp/r6", Thread: mainThread,
+		PaneID: "w35:p1", WorkspaceID: "w35", Session: "sess-abort-4",
+		CreatedBy: routerName, CreatedAt: created, Status: workerStatusWorking,
+		LastReport: "Phase 1 complete.", ReportAt: now.Add(-3 * time.Minute),
+	}
+	sp.st.Triggers = append(sp.st.Triggers, &Trigger{
+		ID:      "t-followup",
+		Source:  "router",
+		Thread:  mainThread,
+		At:      now.Add(-1 * time.Minute),
+		Text:    "Now run phase 2",
+		Status:  "delivered",
+		Targets: []string{"wk-followup-aborted"},
+	})
+	// Failed worker (never stopped): must stay error/failed and NOT aborted.
+	sp.st.Workers["wk-failed-unstopped"] = &Worker{
+		Name: "wk-failed-unstopped", Kind: "codex", Cwd: "/tmp/r7", Thread: mainThread,
+		CreatedBy: routerName, CreatedAt: created, Status: workerStatusFailed,
+		Ended: true, EndedAt: now.Add(-1 * time.Minute), LastError: "launch failed",
+	}
+	// Legacy stopped rows (pre-Aborted field) for backward compatibility.
+	sp.st.Workers["wk-legacy-aborted"] = &Worker{
+		Name: "wk-legacy-aborted", Kind: "codex", Cwd: "/tmp/r8", Thread: mainThread,
+		CreatedBy: routerName, CreatedAt: created, Status: workerStatusGone,
+		Ended: true, EndedAt: now.Add(-1 * time.Minute), Stopped: true,
+	}
+	sp.st.Workers["wk-legacy-done"] = &Worker{
+		Name: "wk-legacy-done", Kind: "codex", Cwd: "/tmp/r9", Thread: mainThread,
+		CreatedBy: routerName, CreatedAt: created, Status: workerStatusGone,
+		Ended: true, EndedAt: now.Add(-1 * time.Minute), Stopped: true,
+		LastReport: "Done cleanly.", ReportAt: reportedAt,
+	}
+	sp.mu.Unlock()
+
+	for _, name := range []string{
+		"wk-reported-done",
+		"wk-reported-draining",
+		"wk-working-aborted",
+		"wk-retrying-aborted",
+		"wk-blocked-report",
+		"wk-followup-aborted",
+	} {
+		if rec := callSuperStop(t, srv, name); rec.Code != http.StatusOK {
+			t.Fatalf("stop %s: status=%d body=%s", name, rec.Code, rec.Body.String())
+		}
+	}
+
+	// Verify stored fields, archive reasons, CLI display text, snapshot & index views.
+	cases := []struct {
+		name        string
+		wantAborted bool
+		wantReason  string
+		wantText    string
+		wantStatus  string
+	}{
+		{"wk-reported-done", false, "stopped", workerStatusGone, workerStatusGone},
+		{"wk-reported-draining", false, "stopped", workerStatusGone, workerStatusGone},
+		{"wk-working-aborted", true, "aborted", "stopped", workerStatusGone},
+		{"wk-retrying-aborted", true, "aborted", "stopped", workerStatusGone},
+		{"wk-blocked-report", true, "aborted", "stopped", workerStatusGone},
+		{"wk-followup-aborted", true, "aborted", "stopped", workerStatusGone},
+		{"wk-failed-unstopped", false, "", workerStatusFailed, workerStatusFailed},
+		{"wk-legacy-aborted", true, "", "stopped", workerStatusGone},
+		{"wk-legacy-done", false, "", workerStatusGone, workerStatusGone},
+	}
+
+	view := srv.superStateWithOpts(context.Background(), superStateOpts{allWorkers: true})
+	viewByName := make(map[string]*Worker, len(view.Workers))
+	for _, w := range view.Workers {
+		viewByName[w.Name] = w
+	}
+
+	for _, tc := range cases {
+		sp.mu.Lock()
+		w := sp.st.Workers[tc.name]
+		gotAborted := isWorkerAborted(w)
+		gotText := workerDisplayStatusText(w)
+		idx := endedWorkerIndexEntry(w)
+		sp.mu.Unlock()
+
+		if gotAborted != tc.wantAborted {
+			t.Errorf("%s: isWorkerAborted = %v, want %v (stopped=%v aborted=%v status=%q reportAt=%v)",
+				tc.name, gotAborted, tc.wantAborted, w.Stopped, w.Aborted, w.Status, w.ReportAt)
+		}
+		if gotText != tc.wantText {
+			t.Errorf("%s: workerDisplayStatusText = %q, want %q", tc.name, gotText, tc.wantText)
+		}
+		if idx.Aborted != tc.wantAborted {
+			t.Errorf("%s: endedWorkerIndexEntry.Aborted = %v, want %v", tc.name, idx.Aborted, tc.wantAborted)
+		}
+		vw := viewByName[tc.name]
+		if vw == nil {
+			t.Fatalf("%s missing from superView.Workers", tc.name)
+		}
+		if vw.Status != tc.wantStatus || vw.Aborted != tc.wantAborted {
+			t.Errorf("%s: superView worker = (status=%q aborted=%v), want (status=%q aborted=%v)",
+				tc.name, vw.Status, vw.Aborted, tc.wantStatus, tc.wantAborted)
+		}
+		if tc.wantReason != "" {
+			arch := srv.findEndedByName(tc.name)
+			if arch == nil {
+				t.Errorf("%s: expected archived session, got nil", tc.name)
+			} else if arch.Reason != tc.wantReason {
+				t.Errorf("%s: archived Reason = %q, want %q", tc.name, arch.Reason, tc.wantReason)
+			}
+		}
+	}
+
+	// Verify FSM invariant rejects Aborted=true without Stopped=true.
+	if errs := workerFieldViolations(&Worker{Name: "bad", Status: workerStatusGone, Ended: true, EndedAt: now, Stopped: false, Aborted: true}, ""); len(errs) == 0 {
+		t.Fatal("workerFieldViolations must reject Aborted=true with Stopped=false")
+	}
+}

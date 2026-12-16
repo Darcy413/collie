@@ -3491,6 +3491,17 @@
   }
   const workerStatus = (w) => resolveEffectiveWorkerStatus(w, (!w?.ended && w?.name) ? getAgentByName().get(w.name) : null);
   const workerBusy = (w) => !w.ended && ["working", "starting", "waiting", "retrying"].includes(workerStatus(w));
+  const isBlockedReportText = (raw) => /^BLOCKED:/i.test(String(raw || "").trim());
+  function isWorkerAborted(w, past = null) {
+    if (w) {
+      if (w.aborted) return true;
+      if (w._indexOnly) return false;
+      if (w.stopped && !w.report_at && !String(w.last_report || "").trim()) return true;
+      if (w.stopped && isBlockedReportText(w.last_report)) return true;
+      return false;
+    }
+    return !!(past && past.reason === "aborted");
+  }
   const find = (id) => state.agents.find((a) => a.pane_id === id) || state.shells.find((a) => a.pane_id === id);
   // Auto-generated agent handles (fall back to cwd until titled).
   const autoName = (n) => {

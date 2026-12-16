@@ -442,7 +442,8 @@
       if (!w) continue;
       const stW = workerStatus(w);
       const endedErr = !!(w.ended && (w.status === "error" || w.status === "failed"));
-      const flags = (workerBusy(w) ? 1 : 0) | (!w.ended && stW === "blocked" ? 2 : 0) | (w.ended ? 4 : 0) | (!w.ended && stW === "error" ? 8 : 0) | (!w.ended && stW === "retrying" ? 16 : 0) | (endedErr ? 32 : 0);
+      const endedStopped = !!(w.ended && !endedErr && isWorkerAborted(w));
+      const flags = (workerBusy(w) ? 1 : 0) | (!w.ended && stW === "blocked" ? 2 : 0) | (w.ended ? 4 : 0) | (!w.ended && stW === "error" ? 8 : 0) | (!w.ended && stW === "retrying" ? 16 : 0) | (endedErr ? 32 : 0) | (endedStopped ? 64 : 0);
       h = fnvHashStr(h, w.name || "");
       h = fnvHashStr(h, w.label || "");
       h = fnvHashStr(h, w.pane_id || "");
@@ -456,7 +457,7 @@
       h = fnvHashStr(h, a.pane_id || "");
       h = Math.imul(h ^ (a.status === "blocked" ? (a.ask_silenced ? 5 : 3) : 1), 16777619);
     }
-    const lastH = hs.length ? (hs[0]?.id || hs[hs.length - 1]?.id || "") : "";
+    const lastH = hs.length ? `${hs[0]?.id || hs[hs.length - 1]?.id || ""}:${hs[0]?.reason || ""}` : "";
     h = fnvHashStr(h, lastH);
     const fp = `${workers.length}:${agents.length}:${hs.length}:${h >>> 0}`;
     _stWfpCache = { wRef: workers, wLen: workers.length, aRef: agents, aLen: agents.length, hRef: hs, hLen: hs.length, fp };

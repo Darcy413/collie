@@ -761,6 +761,14 @@ button.event.is-dispatch:hover {
   opacity: .72;
   flex: none;
 }
+.dl-dot.is-stopped {
+  width: 6px;
+  height: 6px;
+  box-sizing: border-box;
+  background: transparent;
+  border: 1.25px solid var(--fg-3);
+  opacity: .78;
+}
 .dl-dot.is-attn {
   width: 6px;
   height: 6px;
@@ -807,6 +815,17 @@ button.event.is-dispatch:hover .dl-label {
 .dl-state.is-running { color: var(--fg-2); }
 .dl-state.is-attn { color: var(--attn); font-weight: 500; }
 .dl-state.is-danger { color: var(--danger); font-weight: 500; }
+.dl-state.is-stopped { color: var(--fg-3); opacity: .88; }
+.event.is-dispatch.state-stopped:not(:hover) .dl-label,
+.msg-worker-row.state-stopped:not(:hover) .dl-label {
+  color: var(--fg-3);
+}
+@media (forced-colors: active) {
+  .dl-dot.is-stopped {
+    border-color: GrayText;
+    opacity: 1;
+  }
+}
 .dl-chev {
   width: 12px;
   height: 12px;

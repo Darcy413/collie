@@ -865,3 +865,532 @@ console.log("OK: Scheme A inline worker rows (pairing, stacking, silent fallback
 	}
 	t.Logf("%s", string(out))
 }
+
+func TestWorkerStoppedVsDoneAndErrorStatus(t *testing.T) {
+	t.Parallel()
+
+	tmpDir := t.TempDir()
+	appJSPath := filepath.Join(tmpDir, "app.js")
+	if err := os.WriteFile(appJSPath, AppJS(), 0o600); err != nil {
+		t.Fatalf("write app.js: %v", err)
+	}
+	appCSSPath := filepath.Join(tmpDir, "app.css")
+	if err := os.WriteFile(appCSSPath, AppCSS(), 0o600); err != nil {
+		t.Fatalf("write app.css: %v", err)
+	}
+	demoJSPath := filepath.Join("..", "docs", "demo", "app.js")
+	demoCSSPath := filepath.Join("..", "docs", "demo", "app.css")
+
+	script := `
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+
+const webAppSrc = fs.readFileSync(process.argv[1], "utf8");
+const webCssSrc = fs.readFileSync(process.argv[2], "utf8");
+const demoAppSrc = fs.readFileSync(process.argv[3], "utf8");
+const demoCssSrc = fs.readFileSync(process.argv[4], "utf8");
+const i18nSrc = fs.readFileSync(path.join(process.cwd(), "i18n.js"), "utf8");
+const demoI18nSrc = fs.readFileSync(path.join(process.cwd(), "..", "docs", "demo", "i18n.js"), "utf8");
+const cacheSrc = fs.readFileSync(path.join(process.cwd(), "cache.js"), "utf8");
+
+// 1. Static CSS & i18n contracts across web/ and docs/demo/: monochrome 1px hollow ring, zero shadow, zero danger red.
+assert.equal(i18nSrc, demoI18nSrc, "docs/demo/i18n.js must stay in sync with web/i18n.js");
+for (const [label, css] of [["web/app.css", webCssSrc], ["docs/demo/app.css", demoCssSrc]]) {
+  const mDot = css.match(/\.dl-dot\.is-stopped\s*\{([^}]*)\}/);
+  assert.ok(mDot, label + ": defines .dl-dot.is-stopped");
+  assert.ok(mDot[1].includes("background: transparent") && mDot[1].includes("border:") && mDot[1].includes("var(--fg-3)"), label + ": .dl-dot.is-stopped is a monochrome hollow ring");
+  assert.ok(!mDot[1].includes("box-shadow") && !mDot[1].includes("--danger"), label + ": .dl-dot.is-stopped has zero shadow and never uses danger red");
+  const mState = css.match(/\.dl-state\.is-stopped\s*\{([^}]*)\}/);
+  assert.ok(mState && mState[1].includes("var(--fg-3)") && !mState[1].includes("--danger"), label + ": .dl-state.is-stopped uses muted grey, never danger red");
+}
+
+function runSuite(bundleLabel, appSrc) {
+  function escAttr(s) {
+    return String(s || "").replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  }
+  function decodeAttr(s) {
+    return String(s || "").replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+  }
+  function makeClassList(el) {
+    const set = new Set();
+    const sync = () => { el._className = [...set].join(" "); };
+    return {
+      _setFromString(s) { set.clear(); for (const c of String(s || "").trim().split(/\s+/)) if (c) set.add(c); sync(); },
+      add: (...cs) => { for (const c of cs) if (c) set.add(c); sync(); },
+      remove: (...cs) => { for (const c of cs) if (c) set.delete(c); sync(); },
+      toggle: (c, f) => { const on = f === undefined ? !set.has(c) : !!f; if (on) set.add(c); else set.delete(c); sync(); return on; },
+      contains: (c) => set.has(c),
+      [Symbol.iterator]: () => set.values(),
+      toString: () => [...set].join(" "),
+    };
+  }
+  function parseHtmlInto(parent, html) {
+    parent.children = [];
+    parent._textOnly = "";
+    const src = String(html || "");
+    const tokRe = /(<\/?[a-zA-Z][a-zA-Z0-9-]*(?:[^>"']|"[^"]*"|'[^']*')*\/?>)|([^<]+)/g;
+    const stack = [parent];
+    let m;
+    while ((m = tokRe.exec(src))) {
+      if (m[2] !== undefined) {
+        const cur = stack[stack.length - 1];
+        if (cur && cur.children.length === 0) cur._textOnly = (cur._textOnly || "") + m[2];
+        continue;
+      }
+      const full = m[1];
+      const hm = full.match(/^<(\/?)([a-zA-Z][a-zA-Z0-9-]*)([\s\S]*?)(\/?)>$/);
+      if (!hm) continue;
+      const isClose = hm[1] === "/";
+      const tag = hm[2].toUpperCase();
+      const attrStr = hm[3] || "";
+      const isSelfClose = hm[4] === "/" || tag === "IMG" || tag === "INPUT" || tag === "BR" || tag === "HR" || tag === "PATH" || tag === "ELLIPSE" || tag === "CIRCLE";
+      if (isClose) {
+        if (stack.length > 1) stack.pop();
+        continue;
+      }
+      const node = makeEl("", tag);
+      const attrRe = /([a-zA-Z0-9:-]+)(?:="([^"]*)")?/g;
+      let am;
+      while ((am = attrRe.exec(attrStr))) {
+        node.setAttribute(am[1], am[2] !== undefined ? decodeAttr(am[2]) : "");
+      }
+      stack[stack.length - 1].appendChild(node);
+      if (!isSelfClose) stack.push(node);
+    }
+  }
+  function matchesSimple(node, sel, scopeRoot = null) {
+    if (!node || !sel) return false;
+    for (const rawPart of sel.split(",")) {
+      const part = rawPart.trim();
+      if (!part || part.includes(":hover")) continue;
+      if (part.startsWith(":scope >")) {
+        if (node.parentElement === scopeRoot && matchesSimple(node, part.slice(8).trim(), scopeRoot)) return true;
+        continue;
+      }
+      if (part.includes(">")) {
+        const parts = part.split(">").map((s) => s.trim()).filter(Boolean);
+        if (parts.length === 2) {
+          if (matchesSimple(node, parts[1], scopeRoot) && node.parentElement && matchesSimple(node.parentElement, parts[0], scopeRoot)) return true;
+          continue;
+        }
+      }
+      if (part.includes(" ")) {
+        const tokens = part.split(/\s+/).filter(Boolean);
+        if (!matchesSimple(node, tokens[tokens.length - 1], scopeRoot)) continue;
+        let cur = node.parentElement, ti = tokens.length - 2;
+        while (cur && ti >= 0) { if (matchesSimple(cur, tokens[ti], scopeRoot)) ti--; cur = cur.parentElement; }
+        if (ti < 0) return true;
+        continue;
+      }
+      let ok = true, rest = part;
+      const attrs = [];
+      rest = rest.replace(/\[([^\]]+)\]/g, (_, inner) => { attrs.push(inner); return ""; });
+      const idM = rest.match(/#([a-zA-Z0-9_-]+)/);
+      if (idM) { if (node.id !== idM[1]) ok = false; rest = rest.replace(idM[0], ""); }
+      const clss = rest.match(/\.[a-zA-Z0-9_-]+/g) || [];
+      for (const cm of clss) { if (!node.classList?.contains(cm.slice(1))) ok = false; rest = rest.replace(cm, ""); }
+      if (rest && rest !== "*" && node.tagName !== rest.toUpperCase()) ok = false;
+      for (const am of attrs) {
+        const eq = am.indexOf("=");
+        if (eq >= 0) {
+          const k = am.slice(0, eq).trim();
+          const v = am.slice(eq + 1).trim().replace(/^["']|["']$/g, "");
+          if (node.getAttribute(k) !== v) ok = false;
+        } else if (!node.hasAttribute(am.trim())) ok = false;
+      }
+      if (ok) return true;
+    }
+    return false;
+  }
+  function walk(root, pred) {
+    for (const ch of root.children || []) {
+      if (pred(ch)) return ch;
+      const hit = walk(ch, pred);
+      if (hit) return hit;
+    }
+    return null;
+  }
+  function collect(root, pred, out = []) {
+    for (const ch of root.children || []) {
+      if (pred(ch)) out.push(ch);
+      collect(ch, pred, out);
+    }
+    return out;
+  }
+  function setParent(child, parent) {
+    Object.defineProperty(child, "parentElement", { value: parent, writable: true, configurable: true, enumerable: false });
+    Object.defineProperty(child, "parentNode", { value: parent, writable: true, configurable: true, enumerable: false });
+  }
+  function makeEl(id = "", tagName = "DIV") {
+    const attrs = new Map(), styles = new Map();
+    const el = {
+      id, tagName, nodeType: 1, _className: "", _textOnly: "",
+      value: "", hidden: false, disabled: false, title: "", href: "",
+      dataset: {}, children: [],
+      scrollTop: 0, clientHeight: 760, scrollWidth: 600, clientWidth: 600, offsetWidth: 600,
+      style: {
+        transform: "", opacity: "", transition: "", overflowAnchor: "", willChange: "", width: "", height: "",
+        setProperty(k, v) { styles.set(k, String(v)); },
+        getPropertyValue(k) { return styles.get(k) || ""; },
+        removeProperty(k) { styles.delete(k); },
+      },
+      get childNodes() { return el.children; },
+      get childElementCount() { return el.children.length; },
+      get offsetHeight() { return 40; },
+      get scrollHeight() { return Math.max(el.clientHeight, (el.children.length || 1) * 160); },
+      get isConnected() { return true; },
+      get firstElementChild() { return el.children[0] || null; },
+      get firstChild() { return el.children[0] || null; },
+      get lastElementChild() { return el.children[el.children.length - 1] || null; },
+      get nextSibling() { const p = el.parentElement; if (!p) return null; const i = p.children.indexOf(el); return i >= 0 ? (p.children[i + 1] || null) : null; },
+      get nextElementSibling() { return el.nextSibling; },
+      get className() { return el._className; },
+      set className(v) { el.classList._setFromString(v); },
+      get textContent() { return el.children.length ? el.children.map((c) => c.textContent).join("") : (el._textOnly || ""); },
+      set textContent(v) { el.children = []; el._textOnly = String(v ?? ""); },
+      get innerHTML() { return el.children.length ? el.children.map((c) => c.outerHTML).join("") : (el._textOnly || ""); },
+      set innerHTML(v) { parseHtmlInto(el, v); },
+      get outerHTML() {
+        const tag = el.tagName.toLowerCase();
+        const parts = [];
+        if (el.id) parts.push('id="' + escAttr(el.id) + '"');
+        if (el._className) parts.push('class="' + escAttr(el._className) + '"');
+        for (const [k, v] of attrs.entries()) {
+          if (k === "id" || k === "class") continue;
+          parts.push(k + '="' + escAttr(v) + '"');
+        }
+        return (parts.length ? "<" + tag + " " + parts.join(" ") + ">" : "<" + tag + ">") + el.innerHTML + "</" + tag + ">";
+      },
+      get content() { return el.tagName === "TEMPLATE" ? { children: el.children, childNodes: el.children, get firstElementChild() { return el.children[0] || null; } } : (el._metaContent || ""); },
+      set content(v) { el._metaContent = String(v ?? ""); },
+      appendChild(child) {
+        if (!child) return child;
+        if (child.tagName === "FRAGMENT") { for (const sub of [...child.children]) el.appendChild(sub); return child; }
+        if (child.parentElement) child.parentElement.removeChild(child);
+        setParent(child, el);
+        el.children.push(child);
+        return child;
+      },
+      append(...nodes) {
+        for (const n of nodes) if (n && typeof n === "object") el.appendChild(n);
+      },
+      prepend(...nodes) {
+        for (let i = nodes.length - 1; i >= 0; i--) {
+          const n = nodes[i];
+          if (n && typeof n === "object") el.insertBefore(n, el.firstChild);
+        }
+      },
+      insertBefore(child, ref) {
+        if (!child) return child;
+        if (child.tagName === "FRAGMENT") { for (const sub of [...child.children]) el.insertBefore(sub, ref); return child; }
+        if (child.parentElement) child.parentElement.removeChild(child);
+        setParent(child, el);
+        const idx = ref ? el.children.indexOf(ref) : -1;
+        if (idx >= 0) el.children.splice(idx, 0, child);
+        else el.children.push(child);
+        return child;
+      },
+      removeChild(child) { const idx = el.children.indexOf(child); if (idx >= 0) { el.children.splice(idx, 1); setParent(child, null); } return child; },
+      replaceChild(next, old) {
+        const idx = el.children.indexOf(old);
+        if (idx < 0) return old;
+        if (next.parentElement) next.parentElement.removeChild(next);
+        setParent(next, el);
+        setParent(old, null);
+        el.children[idx] = next;
+        return old;
+      },
+      remove() { if (el.parentElement) el.parentElement.removeChild(el); },
+      setAttribute(k, v) {
+        const val = String(v ?? "");
+        attrs.set(k, val);
+        if (k === "id") el.id = val;
+        if (k === "class") el.className = val;
+        if (k === "title") el.title = val;
+        if (k === "href") el.href = val;
+        if (k === "hidden") el.hidden = true;
+        if (k.startsWith("data-")) el.dataset[k.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase())] = val;
+      },
+      getAttribute(k) {
+        if (k === "class") return el._className;
+        if (k === "id") return el.id || null;
+        if (k.startsWith("data-")) {
+          const dk = k.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+          if (el.dataset[dk] !== undefined) return String(el.dataset[dk]);
+        }
+        return attrs.has(k) ? attrs.get(k) : null;
+      },
+      hasAttribute(k) {
+        if (k.startsWith("data-")) {
+          const dk = k.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+          if (el.dataset[dk] !== undefined) return true;
+        }
+        return attrs.has(k);
+      },
+      removeAttribute(k) {
+        attrs.delete(k);
+        if (k === "hidden") el.hidden = false;
+        if (k === "title") el.title = "";
+        if (k === "href") el.href = "";
+        if (k.startsWith("data-")) delete el.dataset[k.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase())];
+      },
+      addEventListener() {},
+      removeEventListener() {},
+      querySelector(s) { return walk(el, (n) => matchesSimple(n, s, el)); },
+      querySelectorAll(s) { return collect(el, (n) => matchesSimple(n, s, el)); },
+      closest(s) { let cur = el; while (cur) { if (matchesSimple(cur, s)) return cur; cur = cur.parentElement; } return null; },
+      matches(s) { return matchesSimple(el, s); },
+      contains(other) { let cur = other; while (cur) { if (cur === el) return true; cur = cur.parentElement; } return false; },
+      focus() {}, blur() {}, scrollTo() {}, scrollIntoView() {},
+      getBoundingClientRect() { return { top: 100, bottom: 200, left: 0, right: 600, width: 600, height: 100 }; },
+      getAnimations() { return []; },
+    };
+    setParent(el, null);
+    el.classList = makeClassList(el);
+    return el;
+  }
+
+  const els = new Map();
+  const root = makeEl("root", "HTML");
+  const body = makeEl("body", "BODY");
+  root.appendChild(body);
+  const getEl = (sel) => {
+    const key = String(sel || "").trim();
+    const m = /^#([a-zA-Z0-9_-]+)$/.exec(key);
+    if (m) {
+      if (!els.has(m[1])) {
+        const e = makeEl(m[1], m[1].includes("input") ? "TEXTAREA" : m[1].includes("btn") ? "BUTTON" : "DIV");
+        els.set(m[1], e);
+        body.appendChild(e);
+      }
+      return els.get(m[1]);
+    }
+    const found = body.querySelector(key);
+    if (found) return found;
+    if (!els.has(key)) els.set(key, makeEl("", "DIV"));
+    return els.get(key);
+  };
+
+  const vCollie = getEl("#v-collie");
+  const scroller = makeEl("super-scroller", "DIV");
+  scroller.className = "viewer chatbg";
+  vCollie.appendChild(scroller);
+  const superThread = makeEl("super-thread", "DIV");
+  superThread.className = "thread";
+  els.set("super-thread", superThread);
+  scroller.appendChild(superThread);
+  const superWorking = makeEl("super-working", "DIV");
+  superWorking.hidden = true;
+  els.set("super-working", superWorking);
+  scroller.appendChild(superWorking);
+
+  const tdDrawer = getEl("#thread-drawer");
+  tdDrawer.hidden = true;
+  const tdList = getEl("#td-list");
+  tdDrawer.appendChild(getEl("#td-body"));
+  getEl("#td-body").appendChild(tdList);
+
+  const ls = new Map();
+  const doc = {
+    documentElement: root,
+    body,
+    head: makeEl("head", "HEAD"),
+    hidden: false,
+    activeElement: null,
+    title: "Collie",
+    querySelector: (s) => getEl(s),
+    querySelectorAll: (s) => body.querySelectorAll(s),
+    getElementById: (id) => getEl("#" + id),
+    createElement: (tag) => makeEl("", String(tag || "DIV").toUpperCase()),
+    createDocumentFragment: () => makeEl("", "FRAGMENT"),
+    createTextNode: (t) => { const n = makeEl("", "#TEXT"); n.nodeType = 3; n._textOnly = String(t ?? ""); return n; },
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  const ctx = {
+    console, Math, Date, JSON, RegExp, Error, TypeError, Set, Map, WeakMap, WeakSet, Array, Object, String, Number, Boolean, Promise, Symbol,
+    URL, URLSearchParams, encodeURIComponent, decodeURIComponent, parseInt, parseFloat, isNaN, isFinite,
+    navigator: { userAgent: "Mozilla/5.0", platform: "MacIntel", language: "zh-CN", languages: ["zh-CN"], clipboard: { writeText: async () => {} } },
+    location: { hash: "#/collie", origin: "http://127.0.0.1:7788", pathname: "/", search: "", href: "http://127.0.0.1:7788/#/collie" },
+    history: { replaceState() {}, pushState() {}, state: null },
+    document: doc,
+    CSS: { escape: (s) => String(s).replace(/([^a-zA-Z0-9_-])/g, "\\$1"), supports: () => true },
+    innerWidth: 1440, innerHeight: 900, devicePixelRatio: 2,
+    localStorage: { getItem: (k) => (ls.has(k) ? ls.get(k) : null), setItem: (k, v) => ls.set(k, String(v)), removeItem: (k) => ls.delete(k) },
+    sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+    performance: { now: () => 1000 },
+    setTimeout: () => 1, clearTimeout: () => {}, setInterval: () => 0, clearInterval: () => {},
+    requestAnimationFrame: () => 1, cancelAnimationFrame: () => {},
+    ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
+    IntersectionObserver: class { observe() {} unobserve() {} disconnect() {} },
+    MutationObserver: class { observe() {} disconnect() {} },
+    EventSource: class { close() {} addEventListener() {} },
+    Event: class Event { constructor(t) { this.type = t; } },
+    CustomEvent: class CustomEvent { constructor(t, o) { this.type = t; this.detail = o?.detail; } },
+    HTMLDialogElement: { prototype: {} },
+    HTMLElement: function() {},
+    Node: { ELEMENT_NODE: 1, TEXT_NODE: 3 },
+    getComputedStyle: () => ({ getPropertyValue: () => "", overflowY: "auto", fontSize: "15px", lineHeight: "26px" }),
+    getSelection: () => ({ isCollapsed: true, toString: () => "" }),
+    addEventListener() {}, removeEventListener() {}, dispatchEvent() {},
+    fetch: async () => ({ ok: true, status: 200, json: async () => ({ ok: true, entries: [], workers: [], sessions: [] }) }),
+  };
+  ctx.window = ctx;
+  ctx.globalThis = ctx;
+
+  vm.runInNewContext(i18nSrc, ctx, { filename: "web/i18n.js" });
+  vm.runInNewContext(cacheSrc, ctx, { filename: "web/cache.js" });
+
+  const marker = "  boot();\n})();";
+  const hook = [
+    "  globalThis.__T = {",
+    "    setLang: (l) => CollieI18n.setLang(l),",
+    "    setView: (v) => { view = v; },",
+    "    setSup: (s) => { sup = normSup(s); },",
+    "    setState: (s) => { state = { agents: [], shells: [], machines: [], ...s }; },",
+    "    setHist: (h) => { hist = h || []; },",
+    "    renderSuper: (o) => renderSuper(o),",
+    "    openThreadDrawer: (r, f, a, o) => openThreadDrawer(r, f, a, o),",
+    "    collectSearchableTasks: () => collectSearchableTasks(),",
+    "    parseTaskStatusPrefix: (q) => parseTaskStatusPrefix(q),",
+    "    formatWorkerRetryStatusLabel: (...a) => formatWorkerRetryStatusLabel(...a),",
+    "  };",
+    "})();",
+  ].join("\n");
+  vm.runInNewContext(appSrc.replace(marker, hook), ctx, { filename: bundleLabel });
+
+  const T = ctx.__T;
+  T.setView("collie");
+  T.setState({ agents: [] });
+  T.setHist([
+    { id: "h-aborted-aged", name: "wk-hist-aborted", kind: "codex", label: "超窗已中止", reason: "aborted", created_by: "collie", ended: "2026-12-07T06:00:00Z" },
+    { id: "h-done-aged", name: "wk-hist-done", kind: "codex", label: "超窗正常完结", reason: "stopped", created_by: "collie", ended: "2026-12-07T06:01:00Z" },
+  ]);
+
+  const entries = [
+    { id: "u1", role: "user", text: "切引擎重派修复", topic: "引擎切换", at: "2026-12-07T07:50:00Z" },
+    { id: "sp-abort", role: "event", tone: "spawn", ref: "wk-aborted", topic: "引擎切换", text: "派出 wk-aborted", at: "2026-12-07T07:50:01Z" },
+    { id: "sp-done", role: "event", tone: "spawn", ref: "wk-done", topic: "引擎切换", text: "派出 wk-done", at: "2026-12-07T07:50:02Z" },
+    { id: "sp-err", role: "event", tone: "spawn", ref: "wk-err", topic: "引擎切换", text: "派出 wk-err", at: "2026-12-07T07:50:03Z" },
+    { id: "c1", role: "collie", text: "已安排引擎切换处理。", topic: "引擎切换", re: { entry: "u1", who: "你", text: "切引擎重派修复" }, at: "2026-12-07T07:50:04Z" },
+    // Standalone dispatch events (different topics / old gaps) covering legacy stopped, index-only, and aged hist.
+    { id: "sp-legacy", role: "event", tone: "spawn", ref: "wk-legacy-stop", topic: "旧停单", text: "派出 wk-legacy-stop", at: "2026-12-07T07:00:00Z" },
+    { id: "sp-idx-ab", role: "event", tone: "spawn", ref: "wk-idx-aborted", topic: "索引中止", text: "派出 wk-idx-aborted", at: "2026-12-07T07:05:00Z" },
+    { id: "sp-idx-ok", role: "event", tone: "spawn", ref: "wk-idx-done", topic: "索引完成", text: "派出 wk-idx-done", at: "2026-12-07T07:10:00Z" },
+    { id: "sp-h-ab", role: "event", tone: "spawn", ref: "wk-hist-aborted", topic: "历史中止", text: "派出 wk-hist-aborted", at: "2026-12-07T05:55:00Z" },
+    { id: "sp-h-ok", role: "event", tone: "spawn", ref: "wk-hist-done", topic: "历史完成", text: "派出 wk-hist-done", at: "2026-12-07T05:56:00Z" },
+  ];
+  const baseSup = {
+    router: { status: "idle", alive: true },
+    workers: [
+      { name: "wk-aborted", label: "限流切引擎原单", kind: "claude", status: "gone", ended: true, stopped: true, aborted: true, topic: "引擎切换", origin_entry: "u1" },
+      { name: "wk-done", label: "新引擎正常完结", kind: "codex", status: "gone", ended: true, stopped: true, report_at: "2026-12-07T07:52:00Z", last_report: "已完成验证", topic: "引擎切换", origin_entry: "u1" },
+      { name: "wk-err", label: "启动失败任务", kind: "codex", status: "failed", ended: true, topic: "引擎切换", origin_entry: "u1" },
+      { name: "wk-legacy-stop", label: "存量未回报停止", kind: "claude", status: "gone", ended: true, stopped: true, topic: "旧停单" },
+    ],
+    ended_worker_index: [
+      { name: "wk-idx-aborted", label: "索引中止单", kind: "claude", status: "gone", ended: true, stopped: true, aborted: true },
+      { name: "wk-idx-done", label: "索引完成单", kind: "codex", status: "gone", ended: true, stopped: true },
+    ],
+    topics: [{ root_id: "u1", latest_id: "c1", topic: "引擎切换", total_count: 2, entry_ids: ["u1", "c1"], parent_ids: { c1: "u1" } }],
+    entries,
+  };
+  T.setSup(baseSup);
+  T.renderSuper({ force: true });
+
+  // 2. Attached .msg-worker-row distinguishes stopped vs done vs error in ZH.
+  const msgC1 = superThread.querySelector('.msg.assistant[data-id="c1"]');
+  const rows = msgC1.querySelectorAll(".msg-workers > .msg-worker-row");
+  assert.equal(rows.length, 3, bundleLabel + ": 3 attached rows");
+  assert.equal(rows[0].classList.contains("state-stopped"), true, bundleLabel + ": aborted row has state-stopped");
+  assert.ok(rows[0].querySelector(".dl-dot.is-stopped"), bundleLabel + ": aborted row uses hollow .dl-dot.is-stopped");
+  assert.equal(rows[0].querySelector(".dl-state").classList.contains("is-stopped"), true, bundleLabel + ": aborted state has .is-stopped");
+  assert.equal(rows[0].querySelector(".dl-state").textContent, "已中止", bundleLabel + ": aborted row ZH copy");
+
+  assert.equal(rows[1].classList.contains("state-done"), true, bundleLabel + ": completed row has state-done");
+  assert.ok(rows[1].querySelector(".dl-dot.is-done"), bundleLabel + ": completed row uses solid .dl-dot.is-done");
+  assert.equal(rows[1].querySelector(".dl-state").textContent, "已完成", bundleLabel + ": completed row ZH copy");
+
+  assert.equal(rows[2].classList.contains("state-error"), true, bundleLabel + ": failed row has state-error");
+  assert.ok(rows[2].querySelector(".dl-dot.is-danger"), bundleLabel + ": failed row uses danger dot");
+  assert.equal(rows[2].querySelector(".dl-state").textContent, "出错", bundleLabel + ": failed row ZH copy");
+
+  // 3. Standalone .event.is-dispatch covers legacy stopped, ended_worker_index (with _indexOnly guard!), and aged hist.
+  const evById = new Map(superThread.querySelectorAll(".event.is-dispatch").map((el) => [el.dataset.id, el]));
+  assert.equal(evById.get("sp-legacy").classList.contains("state-stopped"), true, bundleLabel + ": legacy stopped without report_at -> state-stopped");
+  assert.equal(evById.get("sp-legacy").querySelector(".dl-state").textContent, "已中止");
+  assert.equal(evById.get("sp-idx-ab").classList.contains("state-stopped"), true, bundleLabel + ": index-only aborted -> state-stopped");
+  assert.equal(evById.get("sp-idx-ok").classList.contains("state-done"), true, bundleLabel + ": index-only completed with stopped:true -> state-done");
+  assert.equal(evById.get("sp-h-ab").classList.contains("state-stopped"), true, bundleLabel + ": aged hist reason=aborted -> state-stopped");
+  assert.equal(evById.get("sp-h-ok").classList.contains("state-done"), true, bundleLabel + ": aged hist reason=stopped -> state-done");
+
+  // 4. Thread Drawer parity.
+  T.openThreadDrawer("u1", "c1", "c1", { immediate: true });
+  const tdRows = tdList.querySelectorAll('.td-node[data-entry-id="c1"] .msg-worker-row');
+  assert.equal(tdRows.length, 3, bundleLabel + ": thread drawer renders 3 rows");
+  assert.equal(tdRows[0].classList.contains("state-stopped"), true);
+  assert.equal(tdRows[0].querySelector(".dl-state").textContent, "已中止");
+  assert.equal(tdRows[1].classList.contains("state-done"), true);
+  assert.equal(tdRows[2].classList.contains("state-error"), true);
+
+  // 5. Task search records + Worker Drawer status label distinguish aborted vs done vs failed.
+  const tasks = T.collectSearchableTasks();
+  const bySlug = new Map(tasks.map((x) => [x.matchSlug, x]));
+  assert.equal(bySlug.get("wk-aborted")?.stateLabel, "已中止", bundleLabel + ": ended worker search record shows 已中止");
+  assert.equal(bySlug.get("wk-done")?.stateLabel, "已结束", bundleLabel + ": completed worker search record shows 已结束");
+  assert.equal(bySlug.get("wk-err")?.stateLabel, "执行失败", bundleLabel + ": failed worker search record shows 执行失败");
+  assert.equal(bySlug.get("wk-hist-aborted")?.stateLabel, "已中止", bundleLabel + ": archived reason=aborted shows 已中止");
+  assert.equal(bySlug.get("wk-hist-done")?.stateLabel, "已归档", bundleLabel + ": archived reason=stopped shows 已归档");
+  assert.equal(T.parseTaskStatusPrefix("已中止 限流").statusFilter, "ended", bundleLabel + ": 已中止 filter maps to ended");
+  assert.equal(T.parseTaskStatusPrefix("stopped limit").statusFilter, "ended", bundleLabel + ": stopped filter maps to ended");
+  assert.equal(T.formatWorkerRetryStatusLabel("gone", 0, false, false, true), "已中止", bundleLabel + ": drawer header label ZH");
+  assert.equal(T.formatWorkerRetryStatusLabel("gone", 0, false, false, false), "已结束", bundleLabel + ": drawer header ended ZH");
+
+  // 6. Live in-place transition: running -> stopped updates existing DOM row without rebuilding.
+  T.setState({ agents: [{ pane_id: "w9:p1", name: "wk-aborted", kind: "claude", status: "working", is_agent: true }] });
+  T.setSup({
+    ...baseSup,
+    workers: [
+      { name: "wk-aborted", label: "限流切引擎原单", kind: "claude", status: "working", pane_id: "w9:p1", topic: "引擎切换", origin_entry: "u1" },
+      baseSup.workers[1],
+      baseSup.workers[2],
+      baseSup.workers[3],
+    ],
+  });
+  T.renderSuper();
+  const liveRow = superThread.querySelector('.msg.assistant[data-id="c1"] .msg-worker-row[data-ref="wk-aborted"]');
+  assert.equal(liveRow.classList.contains("state-running"), true, bundleLabel + ": running before stop");
+  assert.ok(liveRow.querySelector(".dl-spin"), bundleLabel + ": running shows spinner");
+  T.setState({ agents: [] });
+  T.setSup(baseSup);
+  T.renderSuper();
+  const afterStopRow = superThread.querySelector('.msg.assistant[data-id="c1"] .msg-worker-row[data-ref="wk-aborted"]');
+  assert.equal(afterStopRow === liveRow, true, bundleLabel + ": running -> stopped patches row in place");
+  assert.equal(afterStopRow.classList.contains("state-stopped"), true, bundleLabel + ": patched class to state-stopped");
+  assert.ok(afterStopRow.querySelector(".dl-dot.is-stopped"), bundleLabel + ": patched indicator to hollow ring");
+  assert.equal(afterStopRow.querySelector(".dl-state").textContent, "已中止");
+
+  // 7. English i18n parity ("Stopped" vs "Done" vs "Error").
+  T.setLang("en");
+  T.renderSuper({ force: true });
+  const enRows = superThread.querySelectorAll('.msg.assistant[data-id="c1"] .msg-worker-row');
+  assert.equal(enRows[0].querySelector(".dl-state").textContent, "Stopped", bundleLabel + ": EN stopped copy");
+  assert.equal(enRows[1].querySelector(".dl-state").textContent, "Done", bundleLabel + ": EN done copy");
+  assert.equal(enRows[2].querySelector(".dl-state").textContent, "Error", bundleLabel + ": EN error copy");
+  assert.equal(T.formatWorkerRetryStatusLabel("gone", 0, false, false, true), "Stopped", bundleLabel + ": drawer header label EN");
+}
+
+runSuite("web/app.js", webAppSrc);
+runSuite("docs/demo/app.js", demoAppSrc);
+console.log("OK: stopped vs done vs error status distinction verified across web/ and docs/demo/ (ZH + EN)");
+`
+
+	out, err := runNodeScript(t, ".", script, appJSPath, appCSSPath, demoJSPath, demoCSSPath)
+	if err != nil {
+		t.Fatalf("stopped vs done worker status test failed: %v\n%s", err, string(out))
+	}
+	t.Logf("%s", string(out))
+}

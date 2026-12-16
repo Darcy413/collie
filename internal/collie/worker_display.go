@@ -126,6 +126,7 @@ func cloneWorkerForDisplay(w *Worker, display workerDisplayStatus) *Worker {
 	cp := cloneWorker(w)
 	normalizeWorkerViewMeta(cp)
 	cp.Status, cp.AskSilenced = display.status, display.askSilenced
+	cp.Aborted = isWorkerAborted(w)
 	return cp
 }
 

@@ -445,6 +445,12 @@ func (sp *Super) addWorkerSearchRouteDetails(hits []SearchHit) {
 		}
 		route["status"] = w.Status
 		route["ended"] = isEndedWorkerView(w)
+		if w.Stopped {
+			route["stopped"] = true
+		}
+		if isWorkerAborted(w) {
+			route["aborted"] = true
+		}
 		route["session"] = w.Session
 		route["machine"] = workerMachineID(w)
 		route["created_at"] = w.CreatedAt

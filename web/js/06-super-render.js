@@ -792,24 +792,27 @@
     const erroredW = w && !w.ended && wSt === "error";
     const retryingW = w && !w.ended && wSt === "retrying";
     const endedErr = !!(w && w.ended && (w.status === "error" || w.status === "failed"));
+    const endedStopped = !!(!erroredW && !endedErr && ((w && w.ended && isWorkerAborted(w, resolvedPast)) || (!w && !pane && isWorkerAborted(null, resolvedPast))));
     const spawnAgeMs = e.at ? (Date.now() - (+new Date(e.at) || 0)) : Infinity;
     const justSpawned = Number.isFinite(spawnAgeMs) && spawnAgeMs >= -5000 && spawnAgeMs < 15000;
     const liveStarting = !!(
       (!w && justSpawned && !past) ||
       (w && !w.ended && (wSt === "unknown" || wSt === "shell" || wSt === "" || (justSpawned && wSt !== "done" && wSt !== "gone")))
     );
-    const dState = retryingW ? "retrying" : busyW ? "running" : stuck ? "blocked" : (erroredW || endedErr) ? "error" : liveStarting ? "running" : "done";
+    const dState = retryingW ? "retrying" : busyW ? "running" : stuck ? "blocked" : (erroredW || endedErr) ? "error" : liveStarting ? "running" : endedStopped ? "stopped" : "done";
     const dlIndHtml = (dState === "running" || dState === "retrying")
       ? `<span class="dl-spin${dState === "retrying" ? " is-attn" : ""}" aria-hidden="true"></span>`
-      : `<span class="dl-dot${dState === "blocked" ? " is-attn" : dState === "error" ? " is-danger" : " is-done"}" aria-hidden="true"></span>`;
+      : `<span class="dl-dot${dState === "blocked" ? " is-attn" : dState === "error" ? " is-danger" : dState === "stopped" ? " is-stopped" : " is-done"}" aria-hidden="true"></span>`;
     const dlStateText = dState === "running" ? tx("dispatch.running", "进行中")
       : dState === "retrying" ? tx("dispatch.retrying", "重试中")
       : dState === "blocked" ? blockedWorkerLabel(liveA, tx("dispatch.blocked", "等你确认"))
       : dState === "error" ? tx("dispatch.error", "出错")
+      : dState === "stopped" ? tx("dispatch.stopped", "已中止")
       : tx("dispatch.done", "已完成");
     const dlStateCls = dState === "running" ? " is-running"
       : (dState === "blocked" || dState === "retrying") ? " is-attn"
       : dState === "error" ? " is-danger"
+      : dState === "stopped" ? " is-stopped"
       : "";
     const rawLbl = (w?.label || "").trim()
       || (past?.label || "").trim()

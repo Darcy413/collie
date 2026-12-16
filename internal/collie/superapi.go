@@ -306,6 +306,8 @@ type EndedWorkerIndexEntry struct {
 	Machine    string    `json:"machine,omitempty"`
 	Status     string    `json:"status"`
 	Ended      bool      `json:"ended"`
+	Stopped    bool      `json:"stopped,omitempty"`
+	Aborted    bool      `json:"aborted,omitempty"`
 	Session    string    `json:"session,omitempty"`
 	SessionKey string    `json:"session_key,omitempty"`
 	CreatedBy  string    `json:"created_by,omitempty"`
@@ -330,6 +332,8 @@ func endedWorkerIndexEntry(cp *Worker) EndedWorkerIndexEntry {
 		Machine:    cp.Machine,
 		Status:     cp.Status,
 		Ended:      true,
+		Stopped:    cp.Stopped,
+		Aborted:    isWorkerAborted(cp),
 		Session:    cp.Session,
 		SessionKey: workerSessionKey(cp.Machine, cp.Session),
 		CreatedBy:  cp.CreatedBy,

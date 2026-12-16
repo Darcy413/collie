@@ -313,7 +313,7 @@ func (sp *Super) commitWorkerTransitionLocked(w *Worker, candidate Worker, next,
 		w.bindingAt = sp.now()
 	}
 	w.Status = candidate.Status
-	w.Ended, w.EndedAt, w.Stopped = candidate.Ended, candidate.EndedAt, candidate.Stopped
+	w.Ended, w.EndedAt, w.Stopped, w.Aborted = candidate.Ended, candidate.EndedAt, candidate.Stopped, candidate.Aborted
 	w.Hibernating, w.StartupFailed, w.IdleSince = candidate.Hibernating, candidate.StartupFailed, candidate.IdleSince
 	w.PaneID, w.WorkspaceID, w.WorkspaceHistory = candidate.PaneID, candidate.WorkspaceID, candidate.WorkspaceHistory
 	if w.Machine != candidate.Machine {
@@ -368,6 +368,9 @@ func workerFieldViolations(w *Worker, reason string) []string {
 		return []string{fmt.Sprintf("invalid status %q", w.Status)}
 	}
 
+	if w.Aborted && !w.Stopped {
+		errs = append(errs, "Aborted=true requires Stopped=true")
+	}
 	if w.Stopped {
 		if !w.Ended {
 			errs = append(errs, "Stopped=true requires Ended=true")

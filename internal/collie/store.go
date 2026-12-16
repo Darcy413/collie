@@ -101,6 +101,10 @@ type Worker struct {
 	// Stopped records an explicit `collie stop` so herdr pane-recovery polling
 	// never resurrects the worker or fires follow-up failure alerts.
 	Stopped bool `json:"stopped,omitempty"`
+	// Aborted marks an explicit stop that interrupted unfinished work (no normal
+	// completion report for the latest turn, or stopped while starting/working/
+	// blocked/waiting/retrying/error/failed).
+	Aborted bool `json:"aborted,omitempty"`
 	// IdleSince tracks when the worker entered continuous idle/done state for
 	// lossless hibernation GC; persisted so Hub restarts don't reset the clock.
 	IdleSince *time.Time `json:"idle_since,omitempty"`

@@ -362,7 +362,7 @@
   const TASK_STATUS_PREFIX_MAP = new Map([
     ["等我", "blocked"], ["等我处理", "blocked"], ["待确认", "blocked"], ["blocked", "blocked"], ["status:blocked", "blocked"],
     ["进行中", "active"], ["在跑", "active"], ["active", "active"], ["running", "active"], ["status:active", "active"],
-    ["已结束", "ended"], ["已完成", "ended"], ["ended", "ended"], ["done", "ended"], ["status:ended", "ended"],
+    ["已结束", "ended"], ["已完成", "ended"], ["已中止", "ended"], ["ended", "ended"], ["done", "ended"], ["stopped", "ended"], ["status:ended", "ended"],
     ["已归档", "archived"], ["归档", "archived"], ["archived", "archived"], ["status:archived", "archived"],
   ]);
   function parseTaskStatusPrefix(raw) {
@@ -503,11 +503,14 @@
       const wBadge = renderEngineModelBadge({ kind, run: resolveWorkerRunTuple(null, w, h), machine, omitIcon: true });
       const subFallback = [wBadge.text || wBadge.engineName || "", many && machine ? machineName(machine) : ""].filter(Boolean).join(" · ");
       const rawSearchBrief = [briefText, w.task || "", w.note || "", w.last_report || "", h?.title || "", subFallback].filter(Boolean).join(" ");
+      const isAborted = w.status !== "failed" && w.status !== "error" && isWorkerAborted(w, h);
       const stateLabel = w.status === "failed"
         ? tx("st.execFailed", "执行失败")
         : w.status === "error"
           ? tx("st.error", "出错")
-          : tx("search.taskStatusEnded", "已结束");
+          : isAborted
+            ? tx("dispatch.stopped", "已中止")
+            : tx("search.taskStatusEnded", "已结束");
       const entry = {
         key: "w:" + wKey,
         source: "ended-worker",
@@ -614,7 +617,7 @@
           stateBucket: "ended",
           dotCls: "archived",
           effStatus: "gone",
-          stateLabel: tx("search.taskStatusArchived", "已归档"),
+          stateLabel: h.reason === "aborted" ? tx("dispatch.stopped", "已中止") : tx("search.taskStatusArchived", "已归档"),
           isAttn: false,
           timeMs,
           kind,
@@ -721,8 +724,10 @@
       const status = route.status;
       const ended = route.ended ?? ["gone", "stopped", "failed"].includes(status);
       const stateBucket = ended || status === "done" ? "ended" : status === "blocked" ? "blocked" : "active";
+      const isAborted = status !== "failed" && status !== "error" && (!!route.aborted || isWorkerAborted(null, archive));
       const stateLabel = status === "failed" ? tx("st.execFailed", "执行失败")
         : status === "error" ? tx("st.error", "出错")
+        : isAborted ? tx("dispatch.stopped", "已中止")
         : ended ? tx("search.taskStatusArchived", "已归档")
         : status === "done" ? tx("st.done", "已完成")
         : status === "blocked" ? blockedWorkerLabel(getAgentByName().get(worker), tx("search.taskStatusBlocked", "等我处理"))

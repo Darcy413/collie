@@ -591,6 +591,10 @@ func (s *Server) stopWorkerGuarded(ctx context.Context, workerName string, force
 		sp.mu.Unlock()
 		return 200, map[string]any{"ok": true, "superseded": true}
 	}
+	archiveReason := "stopped"
+	if isWorkerAborted(cur) {
+		archiveReason = "aborted"
+	}
 	if !(prevStopped && prevEnded && prevStatus == "gone") {
 		sp.addEntryLocked("event", cur.Thread, cur.Name+" 已停止", cur.Name, "info")
 	} else {
@@ -602,7 +606,7 @@ func (s *Server) stopWorkerGuarded(ctx context.Context, workerName string, force
 		s.herdr.forgetWorkerName(wkCopy.Name, wkCopy.PaneID)
 	}
 	if wkCopy.Session != "" && !prevStopped {
-		sp.archiveWorkerSession(&wkCopy, subs, "stopped", closeAt)
+		sp.archiveWorkerSession(&wkCopy, subs, archiveReason, closeAt)
 	}
 	if len(failedCloseWS) > 0 {
 		return code, result

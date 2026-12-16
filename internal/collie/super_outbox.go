@@ -1462,6 +1462,9 @@ func workerDisplayStatusText(w *Worker) string {
 	if w.Ended && !w.Stopped && (w.Status == workerStatusIdle || w.Status == workerStatusDone) {
 		return w.Status + " (hibernated)"
 	}
+	if w.Status == workerStatusGone && isWorkerAborted(w) {
+		return "stopped"
+	}
 	return w.Status
 }
 
