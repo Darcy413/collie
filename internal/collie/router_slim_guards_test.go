@@ -458,7 +458,7 @@ func TestRouterDocAsyncContextLeadGuidance(t *testing.T) {
 	for _, want := range []string{
 		"External/forwarded intake acks",
 		"async/delayed/topic-switch/timer updates",
-		"anchor who/where/why in sentence 1",
+		"briefly anchor who/where/why in sentence 1 + cite for context",
 		"weave worker names into the body",
 	} {
 		if !strings.Contains(turnSec, want) {
