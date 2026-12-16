@@ -551,7 +551,8 @@
     if (!targetDefault || fresh) {
       _renderTargetSig = "";
       try {
-        const s = ((await fetchSettingsCached()) || {}).settings || {};
+        const fetchOpts = fresh === "force" ? undefined : { maxAgeMs: 5000 };
+        const s = ((await fetchSettingsCached(fetchOpts)) || {}).settings || {};
         targetDefault = { machine: s.worker_machine || "", kind: s.worker_kind === "antigravity" ? "agy" : s.worker_kind === "oh-my-pi" ? "omp" : s.worker_kind || "claude", model: s.worker_model || "", effort: s.worker_effort || "" };
       } catch { targetDefault ||= { machine: "", kind: "claude", model: "", effort: "" }; }
     }

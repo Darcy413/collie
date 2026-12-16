@@ -976,8 +976,28 @@ func TestP2bMemory584FilesPayloadReductionAndNotebookETag(t *testing.T) {
 	if defRec.Body.Len()*10 >= fullRec.Body.Len() {
 		t.Fatalf("expected >=90%% reduction on default /api/super/memory: full=%dB default=%dB", fullRec.Body.Len(), defRec.Body.Len())
 	}
-	if metaRec.Body.Len() >= defRec.Body.Len() {
-		t.Fatalf("expected ?meta=1 (%dB) smaller than default (%dB)", metaRec.Body.Len(), defRec.Body.Len())
+	if gzDef := gzipByteLen(defRec.Body.Bytes()); gzDef >= 8<<10 {
+		t.Fatalf("expected default /api/super/memory gzip (%dB) < 8 KiB", gzDef)
+	}
+	var defSnap struct {
+		Files  []memFile `json:"files"`
+		Dreams []memFile `json:"dreams"`
+	}
+	if err := json.Unmarshal(defRec.Body.Bytes(), &defSnap); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range defSnap.Files {
+		if !f.SummaryOnly || f.Text != "" {
+			t.Fatalf("default /api/super/memory must omit body for %s: %+v", f.Name, f)
+		}
+	}
+	for _, d := range defSnap.Dreams {
+		if !d.SummaryOnly || d.Text != "" {
+			t.Fatalf("default /api/super/memory must omit dream body for %s: %+v", d.Name, d)
+		}
+	}
+	if metaRec.Body.Len() > defRec.Body.Len()+64 {
+		t.Fatalf("expected ?meta=1 (%dB) parity with default summary (%dB)", metaRec.Body.Len(), defRec.Body.Len())
 	}
 
 	t.Logf("P2b /api/super/memory (584 files): ?full=1 %dB (gz %dB, %s) -> default %dB (gz %dB, %s, -%.1f%%) -> ?meta=1 %dB (gz %dB, %s, -%.1f%%)",

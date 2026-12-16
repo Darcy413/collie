@@ -67,6 +67,7 @@ func TestMemoryTitleAndPreviewExtraction(t *testing.T) {
 	}
 	writeFile("tasks/overnight-rollout.md", taskDoc)
 	writeFile("notes/deploy-guide.md", "# Deployment Runbook\n- **Prerequisites**：\n  - Run smoke checks first.\n")
+	writeFile("notes/plain-note.md", "- Plain note without leading heading.\n")
 	writeFile("tasks/done/2026-11-done-job.md", "# Archive Compaction Fix\n- **Thread**: chat:main (#t101)\n")
 
 	sumRec := call("GET", "/api/super/memory?summary=1&include_done=0", nil)
@@ -83,11 +84,15 @@ func TestMemoryTitleAndPreviewExtraction(t *testing.T) {
 	for _, f := range sumOut.Files {
 		byName[f.Name] = f
 	}
-	if tk := byName["tasks/overnight-rollout.md"]; tk.Title != "Release Rollout Plan (topic: release-v2)" {
-		t.Fatalf("active task Title = %q, want heading", tk.Title)
+	if tk := byName["tasks/overnight-rollout.md"]; !tk.SummaryOnly || tk.Text != "" || tk.Title != "Release Rollout Plan (topic: release-v2)" {
+		t.Fatalf("active task summary unexpected meta: %+v", tk)
 	}
-	if nt := byName["notes/deploy-guide.md"]; !nt.SummaryOnly || nt.Title != "Deployment Runbook" || nt.Preview != "Run smoke checks first." {
+	// Non-redundant Title omits unused Preview in summary mode; headingless files keep Preview.
+	if nt := byName["notes/deploy-guide.md"]; !nt.SummaryOnly || nt.Text != "" || nt.Title != "Deployment Runbook" || nt.Preview != "" {
 		t.Fatalf("summary note unexpected meta: %+v", nt)
+	}
+	if pn := byName["notes/plain-note.md"]; !pn.SummaryOnly || pn.Text != "" || pn.Preview != "Plain note without leading heading." {
+		t.Fatalf("headingless summary note must keep preview: %+v", pn)
 	}
 
 	doneRec := call("GET", "/api/super/memory/done?offset=0&limit=10", nil)

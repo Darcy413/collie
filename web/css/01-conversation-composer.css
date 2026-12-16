@@ -110,7 +110,8 @@
   max-inline-size: min(var(--thumb-max-w), 100%);
   block-size: auto;
 }
-.mine-media.is-single .thumb[style*="--thumb-ar"] {
+.mine-media.is-single .thumb[style*="--thumb-ar"],
+.mine-media.is-single .thumb[style*="--thumb-ar"]:has(img:not([src])):not(.broken) {
   inline-size: min(
     calc(var(--thumb-nat-w, 9999px) + 2px),
     var(--thumb-max-w),
@@ -126,9 +127,16 @@
 }
 .mine-media.is-single .thumb[style*="--thumb-ar"]:has(img:not([src])):not(.broken) {
   block-size: auto;
-  aspect-ratio: var(--thumb-ar);
   max-block-size: calc(var(--thumb-max-h) + 2px);
   background: var(--img-skel);
+}
+.mine-media.is-single .thumb[style*="--thumb-ar"]:has(img:not([src])):not(.broken)::before {
+  content: "";
+  display: block;
+  flex: 1 0 100%;
+  inline-size: 100%;
+  aspect-ratio: var(--thumb-ar);
+  max-block-size: var(--thumb-max-h);
 }
 .mine-media.is-single .thumb img {
   position: static;

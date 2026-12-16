@@ -286,6 +286,7 @@
   let devAutoUpdateSaving = false;
   let versionRetryT = null, versionRetries = 0;
   let versionCheckInFlight = null;
+  let lastVersionCheckAt = 0;
   let queuedUpdatePollT = null;
   let hubRestartWaitInFlight = false;
   let lastNotifiedUpdateErrAt = "";
@@ -856,7 +857,11 @@
   }
   for (const b of updatePillButtons()) b.addEventListener("click", runUpdateAll);
 
-  function checkUpdates() {
+  function checkUpdates(opts) {
+    const minAgeMs = opts && typeof opts === "object" ? (Number(opts.minAgeMs) || 0) : 0;
+    if (minAgeMs > 0 && !versionCheckInFlight && lastVersionCheckAt > 0 && versionInfo.version && (Date.now() - lastVersionCheckAt) < minAgeMs) {
+      return Promise.resolve();
+    }
     if (!versionCheckInFlight) {
       versionCheckInFlight = refreshUpdateVersion().finally(() => { versionCheckInFlight = null; });
     }
@@ -867,6 +872,7 @@
     if (isLoginVisible()) return;
     try {
       const { data: r, build } = await readHubVersion(2500);
+      lastVersionCheckAt = Date.now();
       if (typeof r.auto_update === "boolean") devAutoUpdate = r.auto_update;
       versionInfo = {
         version: r.version || "",
@@ -1230,6 +1236,7 @@
       try {
         const r = await api("/api/version" + qs, { timeout: 10000 });
         if (seq !== devVerCheck.reqSeq) return;
+        lastVersionCheckAt = Date.now();
         const nextLatest = r.latest || versionInfo.latest || "";
         if (typeof r.auto_update === "boolean") devAutoUpdate = r.auto_update;
         versionInfo = {

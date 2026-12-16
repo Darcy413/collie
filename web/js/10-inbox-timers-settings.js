@@ -2106,7 +2106,8 @@
         const path = f.closest("[data-path]").dataset.path;
         const text = f.text.value;
         await api("/api/super/memory", { body: { path, text } });
-        memFileCache.set(path, { text, size: new Blob([text]).size, mod: new Date().toISOString(), preview: memFirstLine(text, "") });
+        const byteSize = typeof Blob === "function" ? new Blob([text]).size : text.length;
+        memFileCache.set(path, { text, size: byteSize, mod: new Date().toISOString(), title: memTitleFromText(text), preview: memFirstLine(text, "") });
         __S.memEditing = false;
         $("#auto-body")._memSig = "";
         toast(tx("common.saved", "已保存"));
@@ -2459,7 +2460,10 @@
       const box = t.closest("[data-path]");
       if (!box) return;
       const path = box.dataset.path || "instructions.md";
-      const file = resolveCachedMemFile(path, "file");
+      let file = resolveCachedMemFile(path, "file");
+      if (!file || file.summary_only) {
+        try { file = await ensureMemFileText(path, "file"); } catch (err) { toast(err.message, "attn"); return; }
+      }
       clearMemInsUndo();
       box.open = true;
       __S.memEditing = true;
@@ -2486,7 +2490,10 @@
     if (t.dataset.act === "mem-ins-del") {
       const box = t.closest("[data-path]");
       const path = box?.dataset.path || "instructions.md";
-      const file = (__S.memData?.files || []).find((x) => x.name === path);
+      let file = resolveCachedMemFile(path, "file");
+      if (!file || file.summary_only) {
+        try { file = await ensureMemFileText(path, "file"); } catch (err) { toast(err.message, "attn"); return; }
+      }
       if (!file) return;
       const sLine = Number(t.dataset.line);
       const eLine = Number(t.dataset.endLine ?? t.dataset.line);
@@ -2509,6 +2516,10 @@
             }
           }, 12000),
         };
+        const nextBytes = typeof Blob === "function" ? new Blob([nextText]).size : nextText.length;
+        memFileCache.set(path, { text: nextText, size: nextBytes, mod: new Date().toISOString(), title: memTitleFromText(nextText), preview: memFirstLine(nextText, "") });
+        const rawEntry = (__S.memData?.files || []).find((x) => x.name === path);
+        if (rawEntry) { rawEntry.text = nextText; rawEntry.summary_only = false; }
         file.text = nextText;
         $("#auto-body")._memSig = "";
         toast(tx("common.deletedAndSaved", "已删掉并保存"));
@@ -2525,6 +2536,8 @@
       t.disabled = true;
       try {
         await api("/api/super/memory", { body: { path: "instructions.md", text: prevText } });
+        const prevBytes = typeof Blob === "function" ? new Blob([prevText]).size : prevText.length;
+        memFileCache.set("instructions.md", { text: prevText, size: prevBytes, mod: new Date().toISOString(), title: memTitleFromText(prevText), preview: memFirstLine(prevText, "") });
         clearMemInsUndo();
         $("#auto-body")._memSig = "";
         toast(tx("common.restored", "已恢复"));

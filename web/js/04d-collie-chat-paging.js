@@ -549,6 +549,7 @@
   }
   function mergeTdEntries(batch) {
     if (!Array.isArray(batch) || !batch.length) return false;
+    ingestEntryFileMeta(batch);
     const byId = new Map();
     for (let i = 0; i < tdEntries.length; i++) if (tdEntries[i]?.id) byId.set(tdEntries[i].id, tdEntries[i]);
     for (let i = 0; i < batch.length; i++) if (batch[i]?.id) byId.set(batch[i].id, batch[i]);
@@ -965,6 +966,7 @@
       const revision = sup.chat_revision;
       const r = await api(url);
       batch = r.entries || [];
+      ingestEntryFileMeta(batch);
       hasMoreOlder = batch.length ? !!(r.has_older ?? r.more) : false;
       fetched = revision === sup.chat_revision && !isCanceled?.();
     } catch (e) { if (!isCanceled?.()) toast(e.message, "attn"); }
@@ -1016,6 +1018,7 @@
       const r = await api(`/api/super/earlier?after=${encodeURIComponent(last.id)}&limit=${ANCHOR_WIN_PAGE}`);
       if (revision === sup.chat_revision && anchorWin) {
         const batch = r.entries || [];
+        ingestEntryFileMeta(batch);
         const hasMoreNewer = batch.length ? !!(r.has_newer ?? r.more) : false;
         if (keepPos && scroller) {
           const anc = captureCollieAnchor(scroller);
@@ -1080,6 +1083,8 @@
       if (revision !== sup.chat_revision || isCanceled?.()) return false;
       const batch = r.entries || [];
       const inPlaceEntries = Array.isArray(r.inplace_entries) ? r.inplace_entries : [];
+      ingestEntryFileMeta(batch);
+      ingestEntryFileMeta(inPlaceEntries);
       if (batch.length && batch.some((x) => x?.id === targetId)) {
         const hasOlder = !!(r.has_older ?? r.more);
         const hasNewer = !!r.has_newer;

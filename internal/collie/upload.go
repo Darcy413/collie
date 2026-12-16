@@ -58,5 +58,10 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	writeJSON(w, 200, map[string]any{"path": path, "name": name, "size": n})
+	resp := map[string]any{"path": path, "name": name, "size": n}
+	if w, h, ok := s.imgDims.probe(path); ok {
+		resp["w"] = w
+		resp["h"] = h
+	}
+	writeJSON(w, 200, resp)
 }

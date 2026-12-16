@@ -400,6 +400,8 @@ func (s *Server) superEarlier(w http.ResponseWriter, r *http.Request) {
 		if inPlace == nil {
 			inPlace = []*Entry{}
 		}
+		s.attachEntriesFileMeta(es)
+		s.attachEntriesFileMeta(inPlace)
 		oldestID, newestID := "", ""
 		if len(es) > 0 {
 			oldestID, newestID = es[0].ID, es[len(es)-1].ID
@@ -427,6 +429,7 @@ func (s *Server) superEarlier(w http.ResponseWriter, r *http.Request) {
 		if es == nil {
 			es = []*Entry{}
 		}
+		s.attachEntriesFileMeta(es)
 		oldestID, newestID := "", ""
 		if len(es) > 0 {
 			oldestID, newestID = es[0].ID, es[len(es)-1].ID
@@ -464,6 +467,7 @@ func (s *Server) superEarlier(w http.ResponseWriter, r *http.Request) {
 	for i, j := 0, len(es)-1; i < j; i, j = i+1, j-1 {
 		es[i], es[j] = es[j], es[i]
 	}
+	s.attachEntriesFileMeta(es)
 	oldestID, newestID := "", ""
 	if len(es) > 0 {
 		oldestID, newestID = es[0].ID, es[len(es)-1].ID

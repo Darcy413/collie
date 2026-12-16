@@ -1251,6 +1251,9 @@
           f.pct = 100;
           f.phase = "done";
           if (typeof d.size === "number" && d.size > 0) f.size = d.size;
+          if (f.path && Number(d.w) > 0 && Number(d.h) > 0 && !thumbDims.has(f.path)) {
+            thumbDims.set(f.path, { w: Number(d.w), h: Number(d.h) });
+          }
           if (f.isImage && f.path && f.blob && !thumbs.get(f.path)) {
             try {
               thumbs.set(f.path, URL.createObjectURL(f.blob));
@@ -1632,10 +1635,11 @@
   }
   function renderUserMedia(imgs) {
     if (!imgs.length) return "";
-    const gridCls = imgs.length === 1 ? "is-single"
+    const isSingle = imgs.length === 1;
+    const gridCls = isSingle ? "is-single"
       : (imgs.length === 2 || imgs.length === 4) ? "is-grid-2"
       : "is-grid-3";
-    return `<div class="mine-media ${gridCls}" data-count="${imgs.length}"><span class="thumbs">${imgs.map(thumbBtn).join("")}</span></div>`;
+    return `<div class="mine-media ${gridCls}" data-count="${imgs.length}"><span class="thumbs">${imgs.map((p) => thumbBtn(p, { single: isSingle })).join("")}</span></div>`;
   }
   function renderUserAttachments(parts) {
     if (!parts) return "";

@@ -213,24 +213,29 @@ func TestMemorySummaryDoneFileSearchAndETag(t *testing.T) {
 		}
 		byName[f.Name] = f
 	}
-	if byName["instructions.md"].SummaryOnly || !strings.Contains(byName["instructions.md"].Text, "Keep responses crisp") {
-		t.Fatalf("instructions.md must include full text in summary mode: %+v", byName["instructions.md"])
+	for _, f := range sumOut.Files {
+		if !f.SummaryOnly || f.Text != "" {
+			t.Fatalf("summary mode must omit full text for %s: %+v", f.Name, f)
+		}
 	}
-	if byName["notes/index.md"].SummaryOnly || !strings.Contains(byName["notes/index.md"].Text, "architecture overview") {
-		t.Fatalf("notes/index.md must include full text in summary mode: %+v", byName["notes/index.md"])
+	if byName["instructions.md"].Size <= 0 || byName["notes/index.md"].Size <= 0 || byName["tasks/active-one.md"].Size <= 0 {
+		t.Fatalf("up-front files must retain metadata in summary mode: ins=%+v idx=%+v task=%+v",
+			byName["instructions.md"], byName["notes/index.md"], byName["tasks/active-one.md"])
 	}
-	if byName["tasks/active-one.md"].SummaryOnly || !strings.Contains(byName["tasks/active-one.md"].Text, "Working on latency") {
-		t.Fatalf("active task must include full text in summary mode: %+v", byName["tasks/active-one.md"])
+	if byName["tasks/active-one.md"].Title == "" {
+		t.Fatalf("active task must preserve Title in summary mode: %+v", byName["tasks/active-one.md"])
 	}
 	n1 := byName["notes/note-01.md"]
 	if !n1.SummaryOnly || n1.Text != "" || !strings.Contains(n1.Preview, "Summary line for note 01") {
-		t.Fatalf("non-index note must be summary_only with preview: %+v", n1)
+		t.Fatalf("non-index note with redundant title must keep preview: %+v", n1)
 	}
-	if len(sumOut.Dreams) != 4 || sumOut.Dreams[0].SummaryOnly || sumOut.Dreams[0].Text == "" {
-		t.Fatalf("latest dream must include full text in summary mode: %+v", sumOut.Dreams)
+	if len(sumOut.Dreams) != 4 {
+		t.Fatalf("expected 4 dreams in summary mode, got %d", len(sumOut.Dreams))
 	}
-	if !sumOut.Dreams[1].SummaryOnly || sumOut.Dreams[1].Text != "" || sumOut.Dreams[1].Preview == "" {
-		t.Fatalf("older dream must be summary_only with preview: %+v", sumOut.Dreams[1])
+	for i, d := range sumOut.Dreams {
+		if !d.SummaryOnly || d.Text != "" || d.Preview == "" {
+			t.Fatalf("dream[%d] must be summary_only with preview and empty text: %+v", i, d)
+		}
 	}
 
 	// 3) Conditional ETag returns 304 Not Modified, and saving memory invalidates it.

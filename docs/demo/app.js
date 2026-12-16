@@ -3674,6 +3674,7 @@
     const hadSyncedBefore = liveSuperSynced;
     const prevNotifyConn = hasAnyNotifyChannelConnected();
     const nextRawEntries = Array.isArray(rawSup?.entries) ? rawSup.entries : [];
+    ingestEntryFileMeta(nextRawEntries);
     const firstPrevId = sup.entries?.[0]?.id || "";
     const maybeSpilled = !anchorWin && !!sup.entries?.length && (!firstPrevId || nextRawEntries[0]?.id !== firstPrevId);
     const needScrollProbe = view === "collie" && (fromCacheReconcile || fromResume || maybeSpilled);
@@ -3843,7 +3844,7 @@
     })();
     return resumeRevalidateInFlight;
   }
-  var lastSSEActivityAt = 0, lastFocusProbeAt = 0, sseWatchdogTimer = 0;
+  var lastSSEActivityAt = 0, lastFocusProbeAt = 0, sseWatchdogTimer = 0, sseEverOpened = false;
   const SSE_ZOMBIE_MS = 35000;
   const SSE_FOCUS_THROTTLE_MS = 3000;
   function ensureSSEWatchdog() {
@@ -3871,7 +3872,7 @@
     if (stEtag && localState?.ok) sseParams.set("state_etag", stEtag);
     const sseQS = sseParams.toString();
     const ev = new EventSource(sseQS ? `/api/events?${sseQS}` : "/api/events");
-    let lastSuperRaw = "", lastStateRaw = "";
+    let lastSuperRaw = "", lastStateRaw = "", evHadError = false;
     const touchSSE = () => {
       if (liveEv === ev) lastSSEActivityAt = Date.now();
     };
@@ -3948,15 +3949,22 @@
     });
     ev.onopen = () => {
       if (liveEv !== ev) return;
+      const wasReconnect = evHadError || sseEverOpened;
+      evHadError = false;
+      sseEverOpened = true;
       liveEvRetryAttempt = 0;
       lastSSEActivityAt = Date.now();
       clearTimeout(liveEvOfflineTimer);
       liveEvOfflineTimer = 0;
       setConnDotState(true);
-      if (!window.__collieDemo) void checkUpdates();
+      if (!window.__collieDemo) {
+        const activeUpd = typeof hubUpdatePhase === "function" && (hubUpdatePhase() === "queued" || hubUpdatePhase() === "restarting");
+        void checkUpdates(wasReconnect || activeUpd ? undefined : { minAgeMs: 5000 });
+      }
     };
     ev.onerror = async () => {
       if (liveEv !== ev) return;
+      evHadError = true;
       if (!liveEvOfflineTimer) {
         liveEvOfflineTimer = setTimeout(() => {
           liveEvOfflineTimer = 0;
@@ -15860,6 +15868,7 @@
   }
   function mergeTdEntries(batch) {
     if (!Array.isArray(batch) || !batch.length) return false;
+    ingestEntryFileMeta(batch);
     const byId = new Map();
     for (let i = 0; i < tdEntries.length; i++) if (tdEntries[i]?.id) byId.set(tdEntries[i].id, tdEntries[i]);
     for (let i = 0; i < batch.length; i++) if (batch[i]?.id) byId.set(batch[i].id, batch[i]);
@@ -16276,6 +16285,7 @@
       const revision = sup.chat_revision;
       const r = await api(url);
       batch = r.entries || [];
+      ingestEntryFileMeta(batch);
       hasMoreOlder = batch.length ? !!(r.has_older ?? r.more) : false;
       fetched = revision === sup.chat_revision && !isCanceled?.();
     } catch (e) { if (!isCanceled?.()) toast(e.message, "attn"); }
@@ -16327,6 +16337,7 @@
       const r = await api(`/api/super/earlier?after=${encodeURIComponent(last.id)}&limit=${ANCHOR_WIN_PAGE}`);
       if (revision === sup.chat_revision && anchorWin) {
         const batch = r.entries || [];
+        ingestEntryFileMeta(batch);
         const hasMoreNewer = batch.length ? !!(r.has_newer ?? r.more) : false;
         if (keepPos && scroller) {
           const anc = captureCollieAnchor(scroller);
@@ -16391,6 +16402,8 @@
       if (revision !== sup.chat_revision || isCanceled?.()) return false;
       const batch = r.entries || [];
       const inPlaceEntries = Array.isArray(r.inplace_entries) ? r.inplace_entries : [];
+      ingestEntryFileMeta(batch);
+      ingestEntryFileMeta(inPlaceEntries);
       if (batch.length && batch.some((x) => x?.id === targetId)) {
         const hasOlder = !!(r.has_older ?? r.more);
         const hasNewer = !!r.has_newer;
@@ -24362,6 +24375,7 @@
   }
 
   function renderSuper(opts) {
+    ingestEntryFileMeta(sup?.entries);
     const force = opts === true || !!opts?.force;
     const forceBottom = !!opts?.scrollBottom;
     if (forceBottom && opts?.scrollSeq !== ScrollController.progSeq) {
@@ -25799,7 +25813,8 @@
     if (!targetDefault || fresh) {
       _renderTargetSig = "";
       try {
-        const s = ((await fetchSettingsCached()) || {}).settings || {};
+        const fetchOpts = fresh === "force" ? undefined : { maxAgeMs: 5000 };
+        const s = ((await fetchSettingsCached(fetchOpts)) || {}).settings || {};
         targetDefault = { machine: s.worker_machine || "", kind: s.worker_kind === "antigravity" ? "agy" : s.worker_kind === "oh-my-pi" ? "omp" : s.worker_kind || "claude", model: s.worker_model || "", effort: s.worker_effort || "" };
       } catch { targetDefault ||= { machine: "", kind: "claude", model: "", effort: "" }; }
     }
@@ -28335,6 +28350,7 @@
   let intWarmPromise = null;
   let settingsWarmPromise = null;
   let settingsCacheGen = 0;
+  let settingsFetchedAt = 0;
   let pluginsFetchPromise = null;
   let pluginsFetchGen = 0;
 
@@ -28418,15 +28434,24 @@
       ? { ...prev, ...resp, settings: { ...resp.settings } }
       : { ...resp, settings: { ...resp.settings } };
     autoCache.settings = { data: merged };
+    settingsFetchedAt = Date.now();
     return merged;
   }
 
   function fetchSettingsCached() {
+    const opts = arguments[0];
+    const maxAgeMs = opts && typeof opts === "object" ? (Number(opts.maxAgeMs) || 0) : 0;
     if (settingsWarmPromise) return settingsWarmPromise;
+    if (maxAgeMs > 0 && autoCache.settings?.data && settingsFetchedAt > 0 && (Date.now() - settingsFetchedAt) < maxAgeMs) {
+      return Promise.resolve(autoCache.settings.data);
+    }
     if (!autoCache.settings?.data) apiEtags.delete("settings");
     const gen = settingsCacheGen;
     const p = api("/api/super/settings", { etagKey: "settings" }).then((r) => {
-      if (r?._notModified || gen !== settingsCacheGen) return autoCache.settings?.data || null;
+      if (r?._notModified || gen !== settingsCacheGen) {
+        if (r?._notModified && autoCache.settings?.data) settingsFetchedAt = Date.now();
+        return autoCache.settings?.data || null;
+      }
       const merged = cacheSettingsData(r);
       if (merged?.settings) recommendedBase = { ...(recommendedBase || {}), ...merged.settings };
       return merged;
@@ -34351,6 +34376,7 @@
   let devAutoUpdateSaving = false;
   let versionRetryT = null, versionRetries = 0;
   let versionCheckInFlight = null;
+  let lastVersionCheckAt = 0;
   let queuedUpdatePollT = null;
   let hubRestartWaitInFlight = false;
   let lastNotifiedUpdateErrAt = "";
@@ -34921,7 +34947,11 @@
   }
   for (const b of updatePillButtons()) b.addEventListener("click", runUpdateAll);
 
-  function checkUpdates() {
+  function checkUpdates(opts) {
+    const minAgeMs = opts && typeof opts === "object" ? (Number(opts.minAgeMs) || 0) : 0;
+    if (minAgeMs > 0 && !versionCheckInFlight && lastVersionCheckAt > 0 && versionInfo.version && (Date.now() - lastVersionCheckAt) < minAgeMs) {
+      return Promise.resolve();
+    }
     if (!versionCheckInFlight) {
       versionCheckInFlight = refreshUpdateVersion().finally(() => { versionCheckInFlight = null; });
     }
@@ -34932,6 +34962,7 @@
     if (isLoginVisible()) return;
     try {
       const { data: r, build } = await readHubVersion(2500);
+      lastVersionCheckAt = Date.now();
       if (typeof r.auto_update === "boolean") devAutoUpdate = r.auto_update;
       versionInfo = {
         version: r.version || "",
@@ -35295,6 +35326,7 @@
       try {
         const r = await api("/api/version" + qs, { timeout: 10000 });
         if (seq !== devVerCheck.reqSeq) return;
+        lastVersionCheckAt = Date.now();
         const nextLatest = r.latest || versionInfo.latest || "";
         if (typeof r.auto_update === "boolean") devAutoUpdate = r.auto_update;
         versionInfo = {
@@ -46447,6 +46479,19 @@
   const thumbMeta = new Map(); // path -> { size, machine, path }
   const thumbDims = new Map(); // path -> { w, h } natural dimensions to keep 0px layout stability on redraws
   const decodedThumbs = new Set(); // path or URL already decoded -> zero fade delay on redraws
+  function ingestEntryFileMeta(entries) {
+    if (!Array.isArray(entries)) return;
+    for (const e of entries) {
+      const list = e?.file_meta;
+      if (!Array.isArray(list)) continue;
+      for (const m of list) {
+        const w = Number(m?.w), h = Number(m?.h);
+        if (m?.path && w > 0 && h > 0 && !thumbDims.has(m.path)) {
+          thumbDims.set(m.path, { w, h });
+        }
+      }
+    }
+  }
   function syncThumbAspect(img, w, h) {
     if (!img || !(w > 0) || !(h > 0)) return;
     const btn = img.parentElement;
@@ -46592,7 +46637,7 @@
     if (!dim || !(dim.w > 0) || !(dim.h > 0)) return "";
     return ` style="--thumb-ar:${Number((dim.w / dim.h).toFixed(6))};--thumb-nat-w:${dim.w}px"`;
   };
-  const thumbBtn = (p) => `<button type="button" class="thumb" data-img="${esc(p)}" aria-label="${esc(tx("file.viewImgTip", "查看大图 {name}", { name: p.split("/").pop() || tx("lb.image", "图片") }))}"${thumbSingleArAttr(p)}><img alt="" decoding="async" draggable="false"${thumbImgAttrs(p)}></button>`;
+  const thumbBtn = (p, opts) => `<button type="button" class="thumb" data-img="${esc(p)}" aria-label="${esc(tx("file.viewImgTip", "查看大图 {name}", { name: p.split("/").pop() || tx("lb.image", "图片") }))}"${opts?.single === false ? "" : thumbSingleArAttr(p)}><img alt="" decoding="async" draggable="false"${thumbImgAttrs(p)}></button>`;
   async function loadThumb(img) {
     const p = img?.parentElement?.dataset?.img;
     if (!p) return;
@@ -66581,6 +66626,9 @@
           f.pct = 100;
           f.phase = "done";
           if (typeof d.size === "number" && d.size > 0) f.size = d.size;
+          if (f.path && Number(d.w) > 0 && Number(d.h) > 0 && !thumbDims.has(f.path)) {
+            thumbDims.set(f.path, { w: Number(d.w), h: Number(d.h) });
+          }
           if (f.isImage && f.path && f.blob && !thumbs.get(f.path)) {
             try {
               thumbs.set(f.path, URL.createObjectURL(f.blob));
@@ -66962,10 +67010,11 @@
   }
   function renderUserMedia(imgs) {
     if (!imgs.length) return "";
-    const gridCls = imgs.length === 1 ? "is-single"
+    const isSingle = imgs.length === 1;
+    const gridCls = isSingle ? "is-single"
       : (imgs.length === 2 || imgs.length === 4) ? "is-grid-2"
       : "is-grid-3";
-    return `<div class="mine-media ${gridCls}" data-count="${imgs.length}"><span class="thumbs">${imgs.map(thumbBtn).join("")}</span></div>`;
+    return `<div class="mine-media ${gridCls}" data-count="${imgs.length}"><span class="thumbs">${imgs.map((p) => thumbBtn(p, { single: isSingle })).join("")}</span></div>`;
   }
   function renderUserAttachments(parts) {
     if (!parts) return "";

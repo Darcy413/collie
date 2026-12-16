@@ -845,6 +845,7 @@
     const hadSyncedBefore = liveSuperSynced;
     const prevNotifyConn = hasAnyNotifyChannelConnected();
     const nextRawEntries = Array.isArray(rawSup?.entries) ? rawSup.entries : [];
+    ingestEntryFileMeta(nextRawEntries);
     const firstPrevId = sup.entries?.[0]?.id || "";
     const maybeSpilled = !anchorWin && !!sup.entries?.length && (!firstPrevId || nextRawEntries[0]?.id !== firstPrevId);
     const needScrollProbe = view === "collie" && (fromCacheReconcile || fromResume || maybeSpilled);
@@ -1014,7 +1015,7 @@
     })();
     return resumeRevalidateInFlight;
   }
-  var lastSSEActivityAt = 0, lastFocusProbeAt = 0, sseWatchdogTimer = 0;
+  var lastSSEActivityAt = 0, lastFocusProbeAt = 0, sseWatchdogTimer = 0, sseEverOpened = false;
   const SSE_ZOMBIE_MS = 35000;
   const SSE_FOCUS_THROTTLE_MS = 3000;
   function ensureSSEWatchdog() {
@@ -1042,7 +1043,7 @@
     if (stEtag && localState?.ok) sseParams.set("state_etag", stEtag);
     const sseQS = sseParams.toString();
     const ev = new EventSource(sseQS ? `/api/events?${sseQS}` : "/api/events");
-    let lastSuperRaw = "", lastStateRaw = "";
+    let lastSuperRaw = "", lastStateRaw = "", evHadError = false;
     const touchSSE = () => {
       if (liveEv === ev) lastSSEActivityAt = Date.now();
     };
@@ -1119,15 +1120,22 @@
     });
     ev.onopen = () => {
       if (liveEv !== ev) return;
+      const wasReconnect = evHadError || sseEverOpened;
+      evHadError = false;
+      sseEverOpened = true;
       liveEvRetryAttempt = 0;
       lastSSEActivityAt = Date.now();
       clearTimeout(liveEvOfflineTimer);
       liveEvOfflineTimer = 0;
       setConnDotState(true);
-      if (!window.__collieDemo) void checkUpdates();
+      if (!window.__collieDemo) {
+        const activeUpd = typeof hubUpdatePhase === "function" && (hubUpdatePhase() === "queued" || hubUpdatePhase() === "restarting");
+        void checkUpdates(wasReconnect || activeUpd ? undefined : { minAgeMs: 5000 });
+      }
     };
     ev.onerror = async () => {
       if (liveEv !== ev) return;
+      evHadError = true;
       if (!liveEvOfflineTimer) {
         liveEvOfflineTimer = setTimeout(() => {
           liveEvOfflineTimer = 0;

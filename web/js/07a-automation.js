@@ -319,6 +319,7 @@
   let intWarmPromise = null;
   let settingsWarmPromise = null;
   let settingsCacheGen = 0;
+  let settingsFetchedAt = 0;
   let pluginsFetchPromise = null;
   let pluginsFetchGen = 0;
 
@@ -402,15 +403,24 @@
       ? { ...prev, ...resp, settings: { ...resp.settings } }
       : { ...resp, settings: { ...resp.settings } };
     autoCache.settings = { data: merged };
+    settingsFetchedAt = Date.now();
     return merged;
   }
 
   function fetchSettingsCached() {
+    const opts = arguments[0];
+    const maxAgeMs = opts && typeof opts === "object" ? (Number(opts.maxAgeMs) || 0) : 0;
     if (settingsWarmPromise) return settingsWarmPromise;
+    if (maxAgeMs > 0 && autoCache.settings?.data && settingsFetchedAt > 0 && (Date.now() - settingsFetchedAt) < maxAgeMs) {
+      return Promise.resolve(autoCache.settings.data);
+    }
     if (!autoCache.settings?.data) apiEtags.delete("settings");
     const gen = settingsCacheGen;
     const p = api("/api/super/settings", { etagKey: "settings" }).then((r) => {
-      if (r?._notModified || gen !== settingsCacheGen) return autoCache.settings?.data || null;
+      if (r?._notModified || gen !== settingsCacheGen) {
+        if (r?._notModified && autoCache.settings?.data) settingsFetchedAt = Date.now();
+        return autoCache.settings?.data || null;
+      }
       const merged = cacheSettingsData(r);
       if (merged?.settings) recommendedBase = { ...(recommendedBase || {}), ...merged.settings };
       return merged;

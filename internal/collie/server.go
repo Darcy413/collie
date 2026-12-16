@@ -62,6 +62,7 @@ type Server struct {
 
 	agyResuming    sync.Map // CLI history IDs currently starting in herdr
 	cursorResuming sync.Map // Cursor CLI history IDs currently starting in herdr
+	imgDims        imageDimCache
 
 	quotaOnce sync.Once
 	quota     *quotaManager

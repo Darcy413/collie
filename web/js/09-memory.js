@@ -652,9 +652,14 @@
     return f || null;
   }
 
+  function memFileHasBody(f) {
+    if (!f || f.summary_only) return false;
+    return typeof f.text === "string" ? (f.text.length > 0 || f.size === 0) : f.size === 0;
+  }
+
   async function ensureMemFileText(path, kind = "file") {
     const existing = resolveCachedMemFile(path, kind);
-    if (existing && !existing.summary_only && typeof existing.text === "string" && (existing.text.length > 0 || existing.size === 0)) {
+    if (memFileHasBody(existing)) {
       return existing;
     }
     const reqPath = kind === "dream" ? `dreams/${path}` : path;
@@ -715,9 +720,10 @@
     const wantCrew = viewEl.dataset?.memCrew === "1";
     const wantEdit = viewEl.dataset?.memEdit === "1";
     const stripH1 = viewEl.dataset?.memStripH1 === "1";
+    const customKind = viewEl.dataset?.memCustom || "";
     if (viewEl.dataset.memLoading === "1") return;
     const cached = resolveCachedMemFile(path, kind);
-    const hasBody = cached && !cached.summary_only && (typeof cached.text === "string") && (cached.text.length > 0 || cached.size === 0);
+    const hasBody = memFileHasBody(cached);
     if (!hasBody) {
       viewEl.dataset.memLoading = "1";
       viewEl.innerHTML = `<div class="mem-lazy-hint muted">${esc(tx("mem.loadingBody", "加载正文…"))}</div>`;
@@ -733,13 +739,17 @@
     delete viewEl.dataset.memLoading;
     if (!detailsEl.isConnected || !file) return;
     viewEl.removeAttribute("data-mem-lazy");
-    viewEl.innerHTML = md(stripH1 ? stripLeadingMemHeading(file.text || "") : (file.text || ""));
+    const terms = memQueryTerms(__S.memQuery);
+    if (customKind === "instructions") {
+      viewEl.innerHTML = instructionsPreviewHTML(file, terms);
+    } else {
+      viewEl.innerHTML = md(stripH1 ? stripLeadingMemHeading(file.text || "") : (file.text || ""));
+    }
     hydrateRichContent(viewEl);
     gmIn(viewEl, "is-gm-swap");
     if (wantEdit && !detailsEl.querySelector?.(".mem-tools")) {
       viewEl.insertAdjacentHTML?.("afterend", memToolsHTML(file, wantCrew));
     }
-    const terms = memQueryTerms(__S.memQuery);
     if (terms.length) applyMemoryHighlights($("#mem-content"), terms);
   }
 
@@ -918,7 +928,7 @@
     const label = o.label || f.name;
     const resolved = memFileCache.get(f.name);
     const fUse = resolved ? { ...f, ...resolved, name: f.name, summary_only: false } : f;
-    const hasBody = !fUse.summary_only && typeof fUse.text === "string" && (fUse.text.length > 0 || fUse.size === 0);
+    const hasBody = memFileHasBody(fUse);
     const { subText, usedHeadingTitle } = resolveMemoryCardTitle(fUse, label, o);
     const titleMatches = !!(searching && subText && findTermRanges(subText, terms).length);
     const snipFallback = fUse.snippet || fUse.preview || "";
@@ -934,18 +944,22 @@
     const stripH1 = !o.customBody && usedHeadingTitle && !snipHtml;
     const isLabelOnly = !subHtml;
     const wantOpen = ctx.forceOpen !== undefined ? !!ctx.forceOpen : (searching ? true : !!o.open);
-    const isOpen = wantOpen && (hasBody || !!o.customBody);
     const foldCls = `mem-fold${isLabelOnly ? " is-label-only" : ""}${o.plain ? " is-plain" : ""}`;
     const summaryHtml = `<summary><span class="grow mem-sub${snipHtml ? " is-snip" : ""}">${subHtml}</span><span class="mem-name" title="${esc(fUse.name)}">${labelHtml}</span><span class="mem-meta-r">${hitBadge}<span class="muted mem-size">${kb(fUse.size)}</span>${modHtml}${chevHtml}</span></summary>`;
     const taskTargetState = !f.legacy ? memoryTaskTargetState(fUse.name) : "";
     const rowActionHtml = taskTargetState ? renderMemTaskStateBtnHTML(fUse.name, taskTargetState, subText || label, "mem-task-row-act") : "";
-    const detailsHtml = isOpen
+    const customAttr = o.customKind ? ` data-mem-custom="${esc(o.customKind)}"` : "";
+    const detailsHtml = wantOpen && hasBody
       ? `<details class="${foldCls}" open data-path="${esc(fUse.name)}" data-mem-key="file:${esc(fUse.name)}">${summaryHtml}
         <div class="mem-body msg assistant" data-view>${o.customBody ? o.customBody(fUse) : md(stripH1 ? stripLeadingMemHeading(fUse.text || "") : (fUse.text || ""))}</div>
         ${edit ? memToolsHTML(fUse, !!o.crew) : ""}
       </details>`
+      : wantOpen
+      ? `<details class="${foldCls}" open data-path="${esc(fUse.name)}" data-mem-key="file:${esc(fUse.name)}">${summaryHtml}
+      <div class="mem-body msg assistant" data-view data-mem-lazy="1" data-mem-crew="${o.crew ? "1" : ""}" data-mem-edit="${edit ? "1" : ""}" data-mem-strip-h1="${stripH1 ? "1" : ""}"${customAttr} data-mem-kind="file"><div class="mem-lazy-hint muted">${esc(tx("mem.loadingBody", "加载正文…"))}</div></div>
+    </details>`
       : `<details class="${foldCls}" data-path="${esc(fUse.name)}" data-mem-key="file:${esc(fUse.name)}">${summaryHtml}
-      <div class="mem-body msg assistant" data-view data-mem-lazy="1" data-mem-crew="${o.crew ? "1" : ""}" data-mem-edit="${edit ? "1" : ""}" data-mem-strip-h1="${stripH1 ? "1" : ""}" data-mem-kind="file"></div>
+      <div class="mem-body msg assistant" data-view data-mem-lazy="1" data-mem-crew="${o.crew ? "1" : ""}" data-mem-edit="${edit ? "1" : ""}" data-mem-strip-h1="${stripH1 ? "1" : ""}"${customAttr} data-mem-kind="file"></div>
     </details>`;
     return rowActionHtml ? `<div class="mem-task-row">${detailsHtml}${rowActionHtml}</div>` : detailsHtml;
   }
@@ -987,7 +1001,7 @@
       if (searching) {
         const resolved = memFileCache.get(f.name);
         const fEff = resolved ? { ...f, ...resolved, summary_only: false } : f;
-        const hasBody = !fEff.summary_only && typeof fEff.text === "string" && (fEff.text.length > 0 || fEff.size === 0);
+        const hasBody = memFileHasBody(fEff);
         if (hasBody && searchOpenRemaining > 0) {
           searchOpenRemaining--;
           forceOpen = true;
@@ -1068,7 +1082,7 @@
       const latestDreamRaw = dreams[0] || null;
       const latestDream = latestDreamRaw ? (resolveCachedMemFile(latestDreamRaw.name, "dream") || latestDreamRaw) : null;
       const latestSum = latestDream ? extractDreamSummary(latestDream) : null;
-      const latestDreamHasBody = !!(latestDream && !latestDream.summary_only && typeof latestDream.text === "string" && (latestDream.text.length > 0 || latestDream.size === 0));
+      const latestDreamHasBody = memFileHasBody(latestDream);
       const dreamSumHtml = latestSum ? `<div class="mem-dream-sum" data-dream-name="${esc(latestDream.name)}">
           <button type="button" class="mem-dream-row" data-act="dream-sum-toggle" aria-expanded="${memDreamExpanded ? "true" : "false"}" aria-controls="mem-dream-full">
             <span class="mem-dream-sum-title">${esc(tx("mem.dreamSummaryTitle", "最近做梦摘要"))}<span class="mem-dream-sum-stamp">${esc(latestSum.stamp)}</span></span>
@@ -1131,7 +1145,7 @@
           const subHtml = snipHtml || (searching ? highlightEscapedText(subText, terms) : esc(subText));
           const nameHtml = searching ? highlightEscapedText(title, terms) : esc(title);
           const hitBadge = searching && hit ? `<span class="mem-hit-cnt">${esc(tx("mem.hitSpots", "{n} 处", { n: hit.hits }))}</span>` : "";
-          const hasBody = !d.summary_only && typeof d.text === "string" && (d.text.length > 0 || d.size === 0);
+          const hasBody = memFileHasBody(d);
           const openDream = searching && hasBody && searchOpenRemaining > 0;
           const dreamSummary = `<summary><span class="grow mem-sub${snipHtml ? " is-snip" : ""}">${subHtml}</span><span class="muted mem-name">${nameHtml}</span>${hitBadge ? `<span class="mem-meta-r">${hitBadge}</span>` : ""}</summary>`;
           if (openDream) {
@@ -1190,12 +1204,25 @@
       }
       let insHeadHtml = "";
       if (ins.length === 1) {
+        const insResolved = memFileCache.get(ins[0].name);
+        const insEff = insResolved ? { ...ins[0], ...insResolved, name: ins[0].name, summary_only: false } : ins[0];
+        const insHasBody = memFileHasBody(insEff);
         const insInitCap = tasksInit.length <= 6 ? 10 : 14;
         const buildInsSection = () => {
-          const parts = instructionsPreviewParts(ins[0], terms, insInitCap);
+          if (!insHasBody) {
+            return {
+              html: group(tx("mem.insTitle", "你的约定"), tx("mem.insNote", "每次都读 · 长期要求和偏好"), ins, {
+                card: { open: true, label: "instructions.md", sub: "", customKind: "instructions", customBody: (f) => instructionsPreviewHTML(f, terms) },
+                always: true,
+                empty: tx("mem.insEmpty", "还没有"),
+              }),
+              tail: [],
+            };
+          }
+          const parts = instructionsPreviewParts(insEff, terms, insInitCap);
           return {
             html: group(tx("mem.insTitle", "你的约定"), tx("mem.insNote", "每次都读 · 长期要求和偏好"), ins, {
-              card: { open: true, label: "instructions.md", sub: "", customBody: () => parts.html },
+              card: { open: true, label: "instructions.md", sub: "", customKind: "instructions", customBody: () => parts.html },
               always: true,
               empty: tx("mem.insEmpty", "还没有"),
             }),
@@ -1217,7 +1244,7 @@
         }
       } else {
         const insEmptyHtml = group(tx("mem.insTitle", "你的约定"), tx("mem.insNote", "每次都读 · 长期要求和偏好"), ins, {
-          card: { open: true, label: "instructions.md", sub: "", customBody: (f) => instructionsPreviewHTML(f, terms) },
+          card: { open: true, label: "instructions.md", sub: "", customKind: "instructions", customBody: (f) => instructionsPreviewHTML(f, terms) },
           always: true,
           empty: tx("mem.insEmpty", "还没有"),
         });
@@ -1263,6 +1290,7 @@
           open: true,
           label: "instructions.md",
           sub: "",
+          customKind: "instructions",
           customBody: (f) => instructionsPreviewHTML(f, terms),
         },
         always: !searching,
@@ -1429,6 +1457,9 @@
               for (let i = beforeLen; i < host.children.length; i++) {
                 hydrateRichContent(host.children[i]);
               }
+            }
+            for (const openFold of host.querySelectorAll?.('details.mem-fold[open]:has([data-view][data-mem-lazy="1"])') || host.querySelectorAll?.("details.mem-fold[open]") || []) {
+              if (openFold.querySelector?.('[data-view][data-mem-lazy="1"]')) hydrateMemoryFold(openFold);
             }
           }
         }

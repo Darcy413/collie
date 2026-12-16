@@ -285,6 +285,9 @@ type Entry struct {
 	InPlace bool `json:"in_place,omitempty"`
 	// Structured deliverable paths attached via `collie reply --file`.
 	Files []string `json:"files,omitempty"`
+	// FileMeta carries ephemeral read-time attachment metadata (e.g. natural
+	// image width/height) populated only on API snapshots, never persisted.
+	FileMeta []FileMeta `json:"file_meta,omitempty"`
 	// Marked by Collie (--check) when a reply without options still awaits the human's review or action.
 	Check bool `json:"check,omitempty"`
 	// ApprovalAction records an explicit external-write approval scope bound via

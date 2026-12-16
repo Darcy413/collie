@@ -23,7 +23,7 @@ import (
 
 type memFile struct {
 	Name        string    `json:"name"`
-	Text        string    `json:"text"`
+	Text        string    `json:"text,omitempty"`
 	Title       string    `json:"title,omitempty"`
 	Preview     string    `json:"preview,omitempty"`
 	Snippet     string    `json:"snippet,omitempty"`
@@ -49,7 +49,46 @@ var (
 	memRuleOnlyRe   = regexp.MustCompile(`^[-*_]{3,}$`)
 	memCloseHashRe  = regexp.MustCompile(`\s+#+\s*$`)
 	memLeadingH12Re = regexp.MustCompile(`^#{1,2}[ \t]+(.+)$`)
+	memNormKeyRe    = regexp.MustCompile(`[\s\-_./:：()（）\[\]【】]+`)
 )
+
+const summaryPreviewMaxRunes = 80
+
+func memNormKey(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	s = strings.TrimSuffix(s, ".md")
+	return memNormKeyRe.ReplaceAllString(s, "")
+}
+
+// isRedundantMemTitle mirrors web/js/09-memory.js isRedundantMemTitle() so
+// summary listings omit redundant previews whenever the UI renders Title directly.
+func isRedundantMemTitle(title, rel string) bool {
+	t := strings.TrimSpace(title)
+	if t == "" {
+		return true
+	}
+	low := strings.ToLower(t)
+	if strings.HasPrefix(low, "instructions from the human") ||
+		strings.HasPrefix(low, "what collie recently told the human") {
+		return true
+	}
+	tKey := memNormKey(t)
+	if tKey == "" {
+		return true
+	}
+	stem := strings.TrimSuffix(filepath.Base(rel), ".md")
+	return stem != "" && tKey == memNormKey(stem)
+}
+
+func summaryMemPreview(rel, title, preview string) string {
+	if rel == "instructions.md" || rel == "okr.md" {
+		return ""
+	}
+	if rel != "messages.md" && title != "" && !isRedundantMemTitle(title, rel) {
+		return ""
+	}
+	return clip(preview, summaryPreviewMaxRunes)
+}
 
 func cleanMemInlineText(s string) string {
 	s = memMdLinkRe.ReplaceAllString(s, "$1")
@@ -185,19 +224,6 @@ func (sp *Super) bumpMemoryVersion(clearCache bool) {
 	}
 }
 
-// isUpFrontMemPath reports whether rel (slash-separated under memory/) is
-// shown eagerly on the memory page and should carry full text in summary mode.
-func isUpFrontMemPath(rel string) bool {
-	if rel == "instructions.md" || rel == "notes/index.md" || rel == "messages.md" {
-		return true
-	}
-	if strings.HasPrefix(rel, "tasks/") && !strings.HasPrefix(rel, "tasks/done/") {
-		rest := strings.TrimPrefix(rel, "tasks/")
-		return !strings.Contains(rest, "/")
-	}
-	return false
-}
-
 func (sp *Super) listDreamPaths() []string {
 	m, _ := filepath.Glob(filepath.Join(sp.routerDir(), "dreams", "*.md"))
 	if len(m) == 0 {
@@ -235,12 +261,14 @@ func (sp *Super) countDoneMemFiles() (count int, dirMod int64, namesHash string)
 }
 
 func (sp *Super) memSummaryFiles(includeDone bool) (files []*memFile, doneCount int, doneSig string) {
-	return sp.memSummaryFilesWithMode(includeDone, false)
+	files, doneCount, doneSig, _ = sp.memSummaryFilesWithSig(includeDone)
+	return files, doneCount, doneSig
 }
 
-func (sp *Super) memSummaryFilesWithMode(includeDone, metaOnly bool) (files []*memFile, doneCount int, doneSig string) {
+func (sp *Super) memSummaryFilesWithSig(includeDone bool) (files []*memFile, doneCount int, doneSig string, filesSig string) {
 	root := sp.memDir()
 	files = []*memFile{}
+	fh := sha256.New()
 	filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil
@@ -269,51 +297,39 @@ func (sp *Super) memSummaryFilesWithMode(includeDone, metaOnly bool) (files []*m
 		if strings.HasPrefix(rel, "tasks/done/") {
 			doneCount++
 		}
-		if !metaOnly && isUpFrontMemPath(rel) {
-			if f := readMemFile(p); f != nil {
-				f.Name = rel
-				files = append(files, f)
-			}
-			return nil
-		}
 		fi, err := d.Info()
 		if err != nil {
 			return nil
 		}
+		fmt.Fprintf(fh, "f|%s|%d|%d\n", rel, fi.Size(), fi.ModTime().UnixNano())
 		title, preview := sp.memMetaFor(p, fi)
 		files = append(files, &memFile{
 			Name:        rel,
 			Title:       title,
-			Preview:     preview,
+			Preview:     summaryMemPreview(rel, title, preview),
 			SummaryOnly: true,
 			Size:        fi.Size(),
-			Mod:         fi.ModTime(),
+			Mod:         fi.ModTime().Truncate(time.Second),
 		})
 		return nil
 	})
 	for _, name := range []string{"memory.md", "memory-archive.md"} {
 		p := filepath.Join(sp.routerDir(), name)
-		if metaOnly {
-			if fi, err := os.Stat(p); err == nil && !fi.IsDir() {
-				title, preview := sp.memMetaFor(p, fi)
-				files = append(files, &memFile{
-					Name:        name,
-					Title:       title,
-					Preview:     preview,
-					SummaryOnly: true,
-					Size:        fi.Size(),
-					Mod:         fi.ModTime(),
-					Legacy:      true,
-				})
-			}
-			continue
-		}
-		if f := readMemFile(p); f != nil {
-			f.Name, f.Legacy = name, true
-			files = append(files, f)
+		if fi, err := os.Stat(p); err == nil && !fi.IsDir() {
+			fmt.Fprintf(fh, "l|%s|%d|%d\n", name, fi.Size(), fi.ModTime().UnixNano())
+			title, preview := sp.memMetaFor(p, fi)
+			files = append(files, &memFile{
+				Name:        name,
+				Title:       title,
+				Preview:     summaryMemPreview(name, title, preview),
+				SummaryOnly: true,
+				Size:        fi.Size(),
+				Mod:         fi.ModTime().Truncate(time.Second),
+				Legacy:      true,
+			})
 		}
 	}
-	return files, doneCount, doneSig
+	return files, doneCount, doneSig, hex.EncodeToString(fh.Sum(nil)[:12])
 }
 
 func etagMatches(r *http.Request, etag string) bool {
@@ -360,8 +376,9 @@ func (s *Server) superMemory(w http.ResponseWriter, r *http.Request) {
 	var files []*memFile
 	var doneCount int
 	var doneSig string
+	var filesSig string
 	if summaryMode {
-		files, doneCount, doneSig = sp.memSummaryFilesWithMode(includeDone, metaMode)
+		files, doneCount, doneSig, filesSig = sp.memSummaryFilesWithSig(includeDone)
 	} else {
 		files = sp.memFiles()
 		if files == nil {
@@ -376,11 +393,13 @@ func (s *Server) superMemory(w http.ResponseWriter, r *http.Request) {
 
 	// Build a fast deterministic version tag before reading deferred dream bodies.
 	h := sha256.New()
-	fmt.Fprintf(h, "v4|s=%v|meta=%v|d=%v|g=%d|u=%d|m=%d|dr=%v|ld=%d|lo=%s|nd=%d|dc=%d|ds=%s\n",
+	fmt.Fprintf(h, "v5|s=%v|meta=%v|d=%v|g=%d|u=%d|m=%d|dr=%v|ld=%d|lo=%s|nd=%d|dc=%d|ds=%s|fs=%s\n",
 		summaryMode, metaMode, includeDone, sp.memoryGeneration(), upFront, msgs, dreaming,
-		lastDream.UnixNano(), lastDreamOutcome, nextDream.UnixNano(), doneCount, doneSig)
-	for _, f := range files {
-		fmt.Fprintf(h, "f|%s|%d|%d|%v\n", f.Name, f.Size, f.Mod.UnixNano(), f.SummaryOnly)
+		lastDream.UnixNano(), lastDreamOutcome, nextDream.UnixNano(), doneCount, doneSig, filesSig)
+	if !summaryMode {
+		for _, f := range files {
+			fmt.Fprintf(h, "f|%s|%d|%d|%v\n", f.Name, f.Size, f.Mod.UnixNano(), f.SummaryOnly)
+		}
 	}
 	dreamInfos := make([]os.FileInfo, len(dreamPaths))
 	for i, p := range dreamPaths {
@@ -404,15 +423,15 @@ func (s *Server) superMemory(w http.ResponseWriter, r *http.Request) {
 		if fi == nil {
 			continue
 		}
-		if metaMode || (summaryMode && i > 0) {
+		if summaryMode {
 			title, preview := sp.memMetaFor(p, fi)
 			dreams = append(dreams, &memFile{
 				Name:        filepath.Base(p),
 				Title:       title,
-				Preview:     preview,
+				Preview:     clip(preview, summaryPreviewMaxRunes),
 				SummaryOnly: true,
 				Size:        fi.Size(),
-				Mod:         fi.ModTime(),
+				Mod:         fi.ModTime().Truncate(time.Second),
 			})
 		} else if f := readMemFile(p); f != nil {
 			dreams = append(dreams, f)

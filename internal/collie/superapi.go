@@ -661,6 +661,7 @@ func (s *Server) superStateFromLive(ctx context.Context, live map[string]liveAge
 			v.Entries = append(v.Entries, e)
 		}
 	}
+	s.attachEntriesFileMeta(v.Entries)
 
 	h := indexHistory(messageState, cachedEntries)
 	// History only enriches this view. A read failure leaves the captured

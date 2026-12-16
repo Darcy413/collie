@@ -1795,6 +1795,7 @@
   }
 
   function renderSuper(opts) {
+    ingestEntryFileMeta(sup?.entries);
     const force = opts === true || !!opts?.force;
     const forceBottom = !!opts?.scrollBottom;
     if (forceBottom && opts?.scrollSeq !== ScrollController.progSeq) {

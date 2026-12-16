@@ -1747,6 +1747,19 @@
   const thumbMeta = new Map(); // path -> { size, machine, path }
   const thumbDims = new Map(); // path -> { w, h } natural dimensions to keep 0px layout stability on redraws
   const decodedThumbs = new Set(); // path or URL already decoded -> zero fade delay on redraws
+  function ingestEntryFileMeta(entries) {
+    if (!Array.isArray(entries)) return;
+    for (const e of entries) {
+      const list = e?.file_meta;
+      if (!Array.isArray(list)) continue;
+      for (const m of list) {
+        const w = Number(m?.w), h = Number(m?.h);
+        if (m?.path && w > 0 && h > 0 && !thumbDims.has(m.path)) {
+          thumbDims.set(m.path, { w, h });
+        }
+      }
+    }
+  }
   function syncThumbAspect(img, w, h) {
     if (!img || !(w > 0) || !(h > 0)) return;
     const btn = img.parentElement;
@@ -1892,7 +1905,7 @@
     if (!dim || !(dim.w > 0) || !(dim.h > 0)) return "";
     return ` style="--thumb-ar:${Number((dim.w / dim.h).toFixed(6))};--thumb-nat-w:${dim.w}px"`;
   };
-  const thumbBtn = (p) => `<button type="button" class="thumb" data-img="${esc(p)}" aria-label="${esc(tx("file.viewImgTip", "查看大图 {name}", { name: p.split("/").pop() || tx("lb.image", "图片") }))}"${thumbSingleArAttr(p)}><img alt="" decoding="async" draggable="false"${thumbImgAttrs(p)}></button>`;
+  const thumbBtn = (p, opts) => `<button type="button" class="thumb" data-img="${esc(p)}" aria-label="${esc(tx("file.viewImgTip", "查看大图 {name}", { name: p.split("/").pop() || tx("lb.image", "图片") }))}"${opts?.single === false ? "" : thumbSingleArAttr(p)}><img alt="" decoding="async" draggable="false"${thumbImgAttrs(p)}></button>`;
   async function loadThumb(img) {
     const p = img?.parentElement?.dataset?.img;
     if (!p) return;

@@ -2136,6 +2136,7 @@ func (s *Server) superTopicView(w http.ResponseWriter, r *http.Request) {
 			entries = append(entries, e)
 		}
 	}
+	s.attachEntriesFileMeta(entries)
 	writeJSONETag(w, r, struct {
 		Topic   *SuperTopicView `json:"topic"`
 		Entries []*Entry        `json:"entries"`
