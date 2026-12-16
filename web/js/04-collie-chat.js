@@ -870,7 +870,11 @@
     const body = plain.replace(/[ \t]*—[ \t]*Collie$/, "").trimEnd();
     return body ? `${body}\n\n— Collie` : "— Collie";
   }
-  const threadWhoLabel = (e) => (e?.role === "user" ? tx("common.you", "你") : "Collie");
+  const threadWhoLabel = (e) => (e?.role === "user" ? tx("common.you", "你") : identityDisplayName());
+  const quoteWhoLabel = (who) => {
+    const s = String(who || "").trim();
+    return s === "Collie" ? identityDisplayName() : s;
+  };
   const isWorkerActiveStatus = (w) => !!w && !w.ended && ["working", "starting", "waiting", "blocked", "retrying"].includes(workerStatus(w));
   const META_PAREN_TOKEN_RE = /^(?:claude|codex|agy|antigravity|doubao|cursor|pi|omp|oh-my-pi|shell|hub|local|mac|macbook|devbox|linux|darwin|amd64|arm64|worker|agent|main|worktree|v?\d+(?:\.\d+)*|#t\d+|t\d+)$/i;
   function isMetaParen(inner) {
