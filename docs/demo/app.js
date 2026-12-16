@@ -11109,6 +11109,14 @@
     const normBody = body.replace(/\s+/g, " ").trim();
     return !normBody.startsWith(normTitle);
   }
+  const PEER_EV_HEAD_ZH_RE = /^([^：\n]+?(?:发来(?:协查|协助|交接|知会|回信|回执)(?:（仅留便签）)?|回执)|(?:已发协查给|已发协助给|已发知会给|已回信给|已发回执给|已发回给|已发给)\s*[^：\n]+?(?:（已暂存，待上线送达）)?)[：:]\s*[\s\S]*$/;
+  const PEER_EV_HEAD_EN_RE = /^((?:(?!:\s).)+?\s+sent\s+(?:an\s+ask|an\s+assist\s+request|an\s+FYI|a\s+reply|an\s+ack|a\s+message)(?:\s*\(note only\))?|(?:Sent\s+(?:ask|assist|FYI|ack)\s+to|Replied\s+to|Sent\s+to)\s+(?:(?!:\s).)+?(?:\s*\(queued until online\))?):\s*[\s\S]*$/;
+  function peerEventExpandedLabel(displayText) {
+    const s = String(displayText || "").trim();
+    if (!s) return "";
+    const m = s.match(PEER_EV_HEAD_ZH_RE) || s.match(PEER_EV_HEAD_EN_RE);
+    return m ? m[1].trim() : s;
+  }
   async function togglePeerEventBody(evEl, opts = {}) {
     if (!evEl) return false;
     const entryId = String(evEl.dataset?.id || "").trim();
@@ -23752,6 +23760,10 @@
           const idAttr = e.id ? ` data-id="${esc(e.id)}"` : "";
           const refAttr = e.ref ? ` data-ref="${esc(e.ref)}"` : "";
           const controlsAttr = detailId ? ` aria-controls="${esc(detailId)}"` : "";
+          const hasDetailBody = !!(cache && cache.state === "ready" && (String(cache.msg?.body || "").trim() || String(cache.msg?.title || cache.msg?.subject || "").trim()));
+          const headText = expanded && (!cache || cache.state === "loading" || hasDetailBody)
+            ? peerEventExpandedLabel(evDisplayText)
+            : evDisplayText;
           let detailHtml = "";
           if (expanded) {
             const inner = (() => {
@@ -23765,21 +23777,15 @@
               const rawBody = String(msg?.body || "").trim();
               const rawTitle = String(msg?.title || msg?.subject || "").trim();
               const bodyText = rawBody || rawTitle || tx("collie.evPeerBodyEmpty", "这条来信没有附带更多正文");
-              const metaParts = [];
-              if (msg?.kind) metaParts.push(peerEventKindBadge(msg.kind));
-              const topicSlug = String(msg?.topic_id || peerEvInfo.topicId || "").trim();
-              if (topicSlug) metaParts.push(`#${topicSlug}`);
-              if (msg?.created_at) metaParts.push(fullTime(msg.created_at));
-              const metaText = metaParts.join(" · ");
               const showSubj = shouldShowPeerSubject(rawTitle, rawBody);
-              return `<div class="ev-peer-detail-meta"><span class="ev-peer-detail-info">${esc(metaText)}</span><button type="button" class="ev-peer-detail-act" data-peer-ev-search="${esc(peerEvInfo.peerId)}" title="${esc(searchTitle)}">${ICON_PEER_EV_SEARCH}<span>${esc(tx("collie.evPeerSearchShort", "搜往来"))}</span></button></div>${showSubj ? `<div class="ev-peer-detail-subj">${esc(rawTitle)}</div>` : ""}<div class="ev-peer-detail-body">${esc(bodyText)}</div>`;
+              return `${showSubj ? `<div class="ev-peer-detail-subj">${esc(rawTitle)}</div>` : ""}<div class="ev-peer-detail-body">${esc(bodyText)}</div>`;
             })();
             detailHtml = `<div class="ev-peer-detail"${detailId ? ` id="${esc(detailId)}"` : ""}>${inner}</div>`;
           }
           const headSearchBtn = expanded
-            ? ""
+            ? `<button type="button" class="ev-peer-head-act" data-peer-ev-search="${esc(peerEvInfo.peerId)}" title="${esc(searchTitle)}">${ICON_PEER_EV_SEARCH}<span>${esc(tx("collie.evPeerSearchShort", "搜往来"))}</span></button>`
             : `<button type="button" class="ev-peer-search-btn" data-peer-ev-search="${esc(peerEvInfo.peerId)}" title="${esc(searchTitle)}" aria-label="${esc(searchTitle)}">${ICON_PEER_EV_SEARCH}</button>`;
-          return `<div class="${peerCls}"${idAttr}${refAttr}><div class="ev-peer-head"><button type="button" class="ev-peer-toggle" aria-expanded="${expanded ? "true" : "false"}"${controlsAttr} title="${esc(toggleTitle)}"><span class="dot ${tone}"></span><span class="when">${whenStr}</span><span class="ev-text">${esc(evDisplayText)}</span><span class="ev-chev" aria-hidden="true">›</span></button>${headSearchBtn}</div>${detailHtml}</div>`;
+          return `<div class="${peerCls}"${idAttr}${refAttr}><div class="ev-peer-head"><button type="button" class="ev-peer-toggle" aria-expanded="${expanded ? "true" : "false"}"${controlsAttr} title="${esc(toggleTitle)}"><span class="dot ${tone}"></span><span class="when">${whenStr}</span><span class="ev-text">${esc(headText)}</span><span class="ev-chev" aria-hidden="true">›</span></button>${headSearchBtn}</div>${detailHtml}</div>`;
         },
       };
     }

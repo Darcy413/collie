@@ -207,13 +207,15 @@ assert.ok(appSrc.includes("const isActive = (r) => r.isPinned || r.inProgress ||
 assert.ok(!appSrc.includes("(r.unread && !r.isStub)"), "isActive must not exclude unread stubs");
 assert.ok(!appSrc.includes("(unread && !isStub)"), "row class must not demote unread stubs to is-inactive");
 
-// 3. Cut 2 + #t52134 + #t52139 CSS parity (light/dark tokens, softened notebook transitions, tightened working-row clearance)
+// 3. Cut 2 + #t52134 + #t52139 CSS parity (frameless 1px hairline quote peer event, softened notebook transitions, tightened working-row clearance)
 for (const [label, css] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCssSrc]]) {
-  for (const sel of [".ev-peer-toggle", ".ev-peer-detail", ".ev-peer-detail-body", ".ev-peer-search-btn", ".event.is-peer-chat.is-expanded"]) {
+  for (const sel of [".ev-peer-toggle", ".ev-peer-head-act", ".ev-peer-detail", ".ev-peer-detail-body", ".ev-peer-search-btn", ".event.is-peer-chat.is-expanded"]) {
     assert.ok(css.includes(sel), label + " missing Cut 2 selector " + sel);
   }
-  assert.ok(css.includes(".event.is-peer-chat.is-expanded .ev-peer-search-btn { display: none; }"), label + " must hide header search icon when expanded");
-  assert.ok(!css.includes("margin: 5px 8px 4px calc(var(--say-av"), label + " must not keep detached left-indented .ev-peer-detail card");
+  assert.ok(css.includes("border-left: 1px solid var(--line-2);"), label + " .ev-peer-detail must use quiet 1px left hairline");
+  assert.ok(css.includes("margin: 3px 8px 4px calc(var(--say-av, 26px) + var(--say-gap, 12px) + 8px);"), label + " .ev-peer-detail hairline must align strictly with text left edge");
+  assert.ok(!css.includes(".event.is-peer-chat.is-expanded .ev-peer-head"), label + " expanded peer event must not style boxed header strip");
+  assert.ok(!css.includes(".ev-peer-detail-meta"), label + " must not keep redundant .ev-peer-detail-meta noise bar");
   assert.ok(css.includes("--np-ease: cubic-bezier(.22, 1, .36, 1);"), label + " missing softened --np-ease curve (#t52134)");
   assert.ok(css.includes("transform 360ms var(--np-ease)"), label + " missing softened 360ms desktop .notepane expand (#t52134)");
   assert.ok(css.includes("transform 350ms var(--np-ease)"), label + " missing softened 350ms drawer/mobile .notepane expand (#t52134)");
@@ -338,7 +340,7 @@ vm.runInNewContext(i18nSrc, ctx, { filename: "web/i18n.js" });
 const marker = "  boot();\n})();";
 const instrumented = appSrc.replace(
   marker,
-  "  globalThis.__T = { openPeerModal, togglePeerEventBody, shouldShowPeerSubject, buildSuperEventItem, buildSuperThreadItems, latestSpawnKeyByRef, computeSuperAttachedSpawns, setSup: (s) => { sup = normSup(s); }, setState: (s) => { state = s; }, peerEventExpandedIds, peerEventBodyCache, getDraft: () => intModalDraft, mountAppPanelsIfRegistered };\n})();"
+  "  globalThis.__T = { openPeerModal, togglePeerEventBody, shouldShowPeerSubject, peerEventExpandedLabel, buildSuperEventItem, buildSuperThreadItems, latestSpawnKeyByRef, computeSuperAttachedSpawns, setSup: (s) => { sup = normSup(s); }, setState: (s) => { state = s; }, peerEventExpandedIds, peerEventBodyCache, getDraft: () => intModalDraft, mountAppPanelsIfRegistered };\n})();"
 );
 vm.runInNewContext(instrumented, ctx, { filename: "web/app.js" });
 vm.runInNewContext(panelsSrc.replace("  return __panelsExport;\n};", "  Object.assign(globalThis.__T, { ensurePeerInvite });\n  return __panelsExport;\n};"), ctx, { filename: "web/app-panels.js" });
@@ -355,13 +357,15 @@ const T = ctx.__T;
   assert.equal(fetchCalls.some((c) => c.url.includes("/api/super/peers/invite")), false, "P2-1: zero /api/super/peers/invite calls on loopback-only Hub");
   assert.equal(T.getDraft().inviteErrCode, "peer_loopback_only_generate");
 
-  // B) Cut 2: clicking peer gray bar fetches pm_* body, renders escaped inline detail + search button, and collapses on second click.
+  // B) Cut 2: clicking peer gray bar fetches pm_* body, renders frameless 1px hairline quote + clean header meta + single quiet search entry, and collapses on second click.
   const evEntry = { id: "e77", role: "event", ref: "peer:alice:release-sync", tone: "info", text: "Alice 发来协查：核对字段", at: "2026-12-12T10:00:00Z" };
   const collapsedItem = T.buildSuperEventItem(evEntry, "e77", evEntry.at, new Map());
   const collapsedHtml = collapsedItem.render();
   assert.ok(collapsedHtml.includes('class="event is-peer-chat has-chev"'), "collapsed gray bar keeps .event.is-peer-chat");
   assert.ok(collapsedHtml.includes('aria-expanded="false"'), "collapsed toggle exposes aria-expanded=false");
+  assert.ok(collapsedHtml.includes('<span class="ev-text">Alice 发来协查：核对字段</span>'), "collapsed row keeps full summary preview");
   assert.ok(collapsedHtml.includes('data-peer-ev-search="alice"'), "collapsed row exposes quiet search-in-chat button");
+  assert.ok(!collapsedHtml.includes("ev-peer-head-act"), "collapsed row uses icon-only search button, not text act");
   assert.equal((collapsedHtml.match(/data-peer-ev-search=/g) || []).length, 1, "collapsed row renders exactly 1 search entry");
   assert.ok(!collapsedHtml.includes("ev-peer-detail"), "collapsed row omits detail panel");
 
@@ -371,15 +375,19 @@ const T = ctx.__T;
   assert.ok(fetchCalls.some((c) => c.url.includes("/api/super/peers/alice/messages") && c.url.includes("entry_id=e77")), "Cut 2: fetches /api/super/peers/alice/messages?entry_id=e77");
   const expandedHtml = T.buildSuperEventItem(evEntry, "e77", evEntry.at, new Map()).render();
   assert.ok(expandedHtml.includes('aria-expanded="true"'), "expanded toggle exposes aria-expanded=true");
+  assert.ok(expandedHtml.includes('<span class="ev-text">Alice 发来协查</span>'), "expanded top row trims redundant summary to clean meta only");
+  assert.ok(expandedHtml.includes("ev-peer-head-act"), "expanded top row renders quiet right-aligned search action");
+  assert.ok(!expandedHtml.includes("ev-peer-detail-meta"), "expanded detail omits redundant meta/topic-hash noise bar");
+  assert.ok(!expandedHtml.includes("#release-sync"), "expanded detail must not leak #topic-slug noise");
   assert.ok(expandedHtml.includes("ev-peer-detail-subj"), "expanded row renders .ev-peer-detail-subj when subject differs from body start");
   assert.ok(expandedHtml.includes("ev-peer-detail-body"), "expanded row renders .ev-peer-detail-body");
   assert.ok(expandedHtml.includes("&lt;script&gt;alert(1)&lt;/script&gt;"), "expanded body strictly HTML-escapes untrusted peer text");
   assert.ok(expandedHtml.includes("字段已切到 work_id"), "expanded body displays full pm_* message body");
-  assert.ok(expandedHtml.includes("搜往来"), "expanded detail panel keeps search-correspondence entry");
+  assert.ok(expandedHtml.includes("搜往来"), "expanded top row keeps quiet search-correspondence entry");
   assert.ok(!expandedHtml.includes("ev-peer-search-btn"), "expanded row omits duplicate header .ev-peer-search-btn");
   assert.equal((expandedHtml.match(/data-peer-ev-search=/g) || []).length, 1, "expanded row renders exactly 1 search entry");
 
-  // B2) shouldShowPeerSubject: auto-truncated first-sentence titles (... / … / normalized whitespace) never duplicate above body.
+  // B2) shouldShowPeerSubject & peerEventExpandedLabel contracts (ZH + EN + nested colons + fallbacks).
   assert.equal(T.shouldShowPeerSubject("这边在普通云开发机（Debian 10）装 ...", "这边在普通云开发机（Debian 10）装好了 CLI 工具和插件"), false, "trailing ' ...' truncated prefix must not render duplicate subject");
   assert.equal(T.shouldShowPeerSubject("这边在普通云开发机…", "这边在普通云开发机装好了 CLI 工具和插件"), false, "trailing Unicode ellipsis truncated prefix must not render duplicate subject");
   assert.equal(T.shouldShowPeerSubject("第一行 第二行 ……", "第一行\n  第二行\n第三行"), false, "whitespace-normalized truncated prefix must not render duplicate subject");
@@ -387,6 +395,17 @@ const T = ctx.__T;
   assert.equal(T.shouldShowPeerSubject("核对字段", ""), false, "empty body falls back to title so subject must not duplicate");
   assert.equal(T.shouldShowPeerSubject("核对字段", "请确认完整原文第二行"), true, "distinct subject must render");
   assert.equal(T.shouldShowPeerSubject("关于下周排期...", "我们先对齐一下发版窗口和回归清单"), true, "distinct subject ending with ellipsis must still render");
+
+  assert.equal(T.peerEventExpandedLabel("Bob 的 Collie 发来协查：这边在普通云开发机（Debian 10）装 ..."), "Bob 的 Collie 发来协查");
+  assert.equal(T.peerEventExpandedLabel("林晓的 Collie 发来知会（仅留便签）：今日同步已完成"), "林晓的 Collie 发来知会（仅留便签）");
+  assert.equal(T.peerEventExpandedLabel("Alice 发来协查：对方发来知会：请核对"), "Alice 发来协查");
+  assert.equal(T.peerEventExpandedLabel("Alice 回执：已收到"), "Alice 回执");
+  assert.equal(T.peerEventExpandedLabel("已发协查给 Alice：Bob 发来知会：请核对"), "已发协查给 Alice");
+  assert.equal(T.peerEventExpandedLabel("已发知会给林晓的 Collie（已暂存，待上线送达）：字段切换"), "已发知会给林晓的 Collie（已暂存，待上线送达）");
+  assert.equal(T.peerEventExpandedLabel("Bob's Collie sent an ask: Could you share the gateway config?"), "Bob's Collie sent an ask");
+  assert.equal(T.peerEventExpandedLabel("Alice's Collie sent an FYI (note only): Release window at 23:00"), "Alice's Collie sent an FYI (note only)");
+  assert.equal(T.peerEventExpandedLabel("Sent ask to Alice: Bob sent an FYI: check schema"), "Sent ask to Alice");
+  assert.equal(T.peerEventExpandedLabel("已通过 Alice 的狗友申请，双方已直连"), "已通过 Alice 的狗友申请，双方已直连");
 
   const truncEntry = { id: "e78", role: "event", ref: "peer:bob:topic-3e6e6e57", tone: "info", text: "Bob 的 Collie 发来协查：这边在普通云开发机（Debian 10）装 ...", at: "2026-12-16T07:44:00Z" };
   T.peerEventExpandedIds.add("e78");
@@ -400,9 +419,20 @@ const T = ctx.__T;
     },
   });
   const truncExpandedHtml = T.buildSuperEventItem(truncEntry, "e78", truncEntry.at, new Map()).render();
+  assert.ok(truncExpandedHtml.includes('<span class="ev-text">Bob 的 Collie 发来协查</span>'), "truncated-title expanded row trims first sentence from top row");
   assert.ok(!truncExpandedHtml.includes("ev-peer-detail-subj"), "expanded row omits .ev-peer-detail-subj when title is auto-truncated body prefix");
+  assert.ok(!truncExpandedHtml.includes("#topic-3e6e6e57"), "expanded row must not render internal #topic-xxxx hash");
+  assert.ok(!truncExpandedHtml.includes("ev-peer-detail-meta"), "expanded row omits redundant meta strip");
   assert.ok(truncExpandedHtml.includes("装好了 CLI 工具和插件"), "expanded row still renders full body");
   assert.equal((truncExpandedHtml.match(/data-peer-ev-search=/g) || []).length, 1, "truncated-title expanded row has exactly 1 search entry");
+
+  // English expanded check.
+  ctx.CollieI18n.setLang("en");
+  const enExpandedHtml = T.buildSuperEventItem(truncEntry, "e78", truncEntry.at, new Map()).render();
+  assert.ok(enExpandedHtml.includes('<span class="ev-text">Bob 的 Collie sent an ask</span>'), "English expanded top row strips body summary cleanly");
+  assert.ok(enExpandedHtml.includes("<span>Search</span>"), "English expanded row uses concise Search action");
+  assert.equal((enExpandedHtml.match(/data-peer-ev-search=/g) || []).length, 1, "English expanded row renders exactly 1 search entry");
+  ctx.CollieI18n.setLang("zh");
   T.peerEventExpandedIds.delete("e78");
 
   // Second click collapses cleanly without re-fetching.
