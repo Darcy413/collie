@@ -463,14 +463,21 @@ func (f *FeishuAdapter) StopPairing() {
 }
 
 func (f *FeishuAdapter) newSDKClient(appID, appSecret, region string) *larksdk.Client {
+	tokenCache := ensureFeishuSDKTokenCache()
+	baseHTTP := f.httpClient
+	if baseHTTP == nil {
+		baseHTTP = &http.Client{Timeout: feishuSDKReqTimeout}
+	}
 	opts := []larksdk.ClientOptionFunc{
 		larksdk.WithOpenBaseUrl(feishuBaseURL(region, f.baseURLOverride)),
 		larksdk.WithLogger(f.newLogger()),
 		larksdk.WithLogLevel(larkcore.LogLevelWarn),
-		larksdk.WithReqTimeout(15 * time.Second),
-	}
-	if f.httpClient != nil {
-		opts = append(opts, larksdk.WithHttpClient(f.httpClient))
+		larksdk.WithReqTimeout(feishuSDKReqTimeout),
+		larksdk.WithHttpClient(&feishuTokenHTTPClient{
+			base:  baseHTTP,
+			cache: tokenCache,
+			appID: appID,
+		}),
 	}
 	return larksdk.NewClient(appID, appSecret, opts...)
 }

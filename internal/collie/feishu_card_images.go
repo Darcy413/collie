@@ -1,9 +1,9 @@
 package collie
 
 import (
-	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"log"
 	"net/http"
@@ -132,6 +132,20 @@ func (f *FeishuAdapter) uploadCardImages(ctx context.Context, client *larksdk.Cl
 	return keys
 }
 
+// rewindOnEOFSectionReader rewinds to the beginning on EOF so an SDK retry
+// (e.g. after evicting an expired access token) re-uploads the full image.
+type rewindOnEOFSectionReader struct {
+	r *io.SectionReader
+}
+
+func (s *rewindOnEOFSectionReader) Read(p []byte) (int, error) {
+	n, err := s.r.Read(p)
+	if err == io.EOF {
+		_, _ = s.r.Seek(0, io.SeekStart)
+	}
+	return n, err
+}
+
 func uploadFeishuCardImage(ctx context.Context, client *larksdk.Client, path string) string {
 	file, err := os.Open(path)
 	if err != nil {
@@ -145,11 +159,15 @@ func uploadFeishuCardImage(ctx context.Context, client *larksdk.Client, path str
 
 	// Check the content too, so a renamed text file is not uploaded. Go's
 	// DetectContentType does not recognize TIFF or HEIC.
-	reader := bufio.NewReader(io.LimitReader(file, info.Size()))
-	header, _ := reader.Peek(512)
-	if !isFeishuCardImage(header) {
+	var header [512]byte
+	n, err := file.ReadAt(header[:], 0)
+	if err != nil && !errors.Is(err, io.EOF) {
 		return ""
 	}
+	if !isFeishuCardImage(header[:n]) {
+		return ""
+	}
+	reader := &rewindOnEOFSectionReader{r: io.NewSectionReader(file, 0, info.Size())}
 	req := larkim.NewCreateImageReqBuilder().Body(larkim.NewCreateImageReqBodyBuilder().
 		ImageType(larkim.CreateImageImageTypeMessage).Image(reader).Build()).Build()
 	resp, err := client.Im.V1.Image.Create(ctx, req)
