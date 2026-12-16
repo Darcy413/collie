@@ -8500,7 +8500,6 @@ a.td-worker.is-ended:hover { color: var(--fg-2); }
 }
 .td-working.is-compact { align-items: center; padding: 8px 8px 4px; }
 .td-working.is-compact .td-content { display: flex; align-items: center; }
-.td-working[hidden] { display: none; }
 .td-wk-top { min-height: 22px; margin-bottom: 5px; }
 .im-bubble {
   display: inline-flex; flex-direction: column; gap: 8px;

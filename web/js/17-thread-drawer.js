@@ -1553,7 +1553,6 @@
         phase: "offline",
         offline: true,
         health: "",
-        source: hasProcessing ? "chat" : (th.routerBusySource || "chat"),
         elapsedMs: 0,
         silentMs: 0,
         busyTopicCount,
@@ -1566,7 +1565,6 @@
       return {
         phase: "working",
         offline: false,
-        source: hasProcessing ? "chat" : (th.routerBusySource || "chat"),
         busyTopicCount,
         ...hInfo,
       };
@@ -1578,10 +1576,8 @@
       phase: waking ? "waking" : "queued",
       offline: false,
       health: "active",
-      source: "chat",
       elapsedMs: startMs > 0 ? Math.max(0, now - startMs) : 0,
       silentMs: 0,
-      hasRecentProgress: false,
       isRetrying: false,
       nudged: false,
       paneId: String(r.pane_id || "").trim(),
@@ -1602,19 +1598,20 @@
         tdWorkingEl._tdWkSig = "";
         tdWorkingEl.className = "td-working";
       }
+      if (!(superBusyShown?.health === "slow" || superBusyShown?.health === "stuck")) {
+        stopRouterHealthTick();
+      }
       return false;
     }
     // Structural signature intentionally excludes elapsed/silent buckets so live
     // timer ticks patch data-tip/aria-label/meta in place without rebuilding DOM
-    // nodes (preserving hover tooltip state and 3-dot CSS animations).
+    // nodes (preserving hover tooltip state, action buttons, and 3-dot animations).
     const structSig = [
       curLang(),
       identityProfile.rev,
       state.phase,
       state.offline ? 1 : 0,
       state.health || "",
-      state.source || "",
-      state.hasRecentProgress ? 1 : 0,
       state.isRetrying ? 1 : 0,
       state.nudged ? 1 : 0,
       state.paneId || "",
@@ -2523,6 +2520,10 @@
     tdSmoothScrolling = false;
     activeThreadRoot = null;
     activeThreadAnchor = "";
+    stopRouterHealthTick();
+    if (view === "collie" && !document.hidden && (superBusyShown?.health === "slow" || superBusyShown?.health === "stuck")) {
+      scheduleRouterHealthTick();
+    }
     _threadTopicDetail = null;
     drawerReplyTarget = null;
     drawerReplyExcerpt = "";

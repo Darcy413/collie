@@ -1168,7 +1168,6 @@
     const lastProgMs = toValidTs(r?.last_progress_at) || startedMs;
     const elapsedMs = startedMs > 0 ? Math.max(0, now - startedMs) : 0;
     const silentMs = lastProgMs > 0 ? Math.max(0, now - lastProgMs) : 0;
-    const hasRecentProgress = lastProgMs > 0 && silentMs < 60000;
     const isRetrying = !!(r && r.activity === "retrying") || !!opts?.retrying;
     const rawHealth = String(r?.health || "").trim().toLowerCase();
     const health = (rawHealth === "stuck" || rawHealth === "slow" || rawHealth === "active")
@@ -1180,7 +1179,6 @@
       lastProgMs,
       elapsedMs,
       silentMs,
-      hasRecentProgress,
       isRetrying,
       nudged: !!r?.nudged,
       stallMinutes: Number(r?.stall_minutes) || 0,
@@ -1194,6 +1192,17 @@
     }
   }
   var routerHealthTickStep = 0;
+  function resumeRouterHealthTickIfActive() {
+    if (document.hidden || view !== "collie" || isHubDisconnected()) return;
+    const tdWk = $("#td-working");
+    if (activeThreadRoot && tdWk && !tdWk.hidden) {
+      refreshThreadWorkingLive?.();
+      return;
+    }
+    if (superBusyShown?.health === "slow" || superBusyShown?.health === "stuck") {
+      scheduleRouterHealthTick();
+    }
+  }
   function scheduleRouterHealthTick() {
     if (routerHealthTickTimer || document.hidden || view !== "collie" || isHubDisconnected()) return;
     const tdWk = $("#td-working");
@@ -1253,18 +1262,14 @@
         : tx("collie.typing.queued", "排队等待 {name} 接手…", { name });
       return info.elapsedMs >= 1000 ? `${base} · ${formatCompactDuration(info.elapsedMs)}` : base;
     }
-    const base = info.source === "worker"
-      ? tx("collie.typing.workerReport", "{name} 正在整理后台汇报…", { name })
-      : info.source === "timer"
-        ? tx("collie.typing.timer", "{name} 正在处理定时任务…", { name })
-        : tx("collie.typing.processing", "{name} 正在处理…", { name });
+    const base = tx("collie.typing.processing", "{name} 正在处理…", { name });
     const parts = [base];
     if (info.elapsedMs >= 1000) parts.push(formatCompactDuration(info.elapsedMs));
     if (info.busyTopicCount > 1) parts.push(tx("collie.typing.multiTopic", "正并行处理 {n} 个话题", { n: info.busyTopicCount }));
     return parts.join(" · ");
   }
   function formatSlowTypingMeta(info) {
-    if (!info.hasRecentProgress && info.silentMs >= 60000) {
+    if (!info.isRetrying && info.silentMs >= 60000) {
       return tx("collie.typing.slowMeta", "已 {elapsed} · 静默 {silent}", {
         elapsed: formatCompactDuration(info.elapsedMs),
         silent: formatCompactDuration(info.silentMs, { short: true }),
@@ -1278,7 +1283,7 @@
   function formatStuckTypingText(info) {
     const name = identityDisplayName();
     if (info.nudged) {
-      return tx("collie.typing.stuckNudged", "{name} 疑似卡住 · 自动续跑后仍无新输出", { name });
+      return tx("collie.typing.stuckNudged", "{name} 疑似卡住 · 续跑后仍无新输出", { name });
     }
     const silentStr = formatCompactDuration(Math.max(info.silentMs, 60000), { short: true });
     return tx("collie.typing.stuck", "{name} 疑似卡住 · {silent} 无新输出", { name, silent: silentStr });
@@ -1329,9 +1334,7 @@
     if (info.health === "slow") {
       const txt = info.isRetrying
         ? tx("collie.typing.retrying", "{name} 正在自动重试…", { name })
-        : info.hasRecentProgress
-          ? tx("collie.typing.slowActive", "{name} 仍在执行 · 终端有活动", { name })
-          : tx("collie.typing.slowSilent", "{name} 处理较久 · 暂无新输出", { name });
+        : tx("collie.typing.slowSilent", "{name} 处理较久 · 暂无新输出", { name });
       const meta = formatSlowTypingMeta(info);
       const metaHtml = `<span class="im-meta-tag is-slow"${meta ? "" : " hidden"}>${esc(meta)}</span>`;
       const noteHtml = info.busyTopicCount > 1
@@ -1433,10 +1436,7 @@
         } else if (hInfo.health === "stuck") {
           superWorkingTurnActive = false;
           stopSuperWorkingRotate();
-          const silentStr = formatCompactDuration(Math.max(hInfo.silentMs, 60000), { short: true });
-          const text = hInfo.nudged
-            ? tx("collie.typing.stuckNudged", "{name} 疑似卡住 · 自动续跑后仍无新输出", { name })
-            : tx("collie.typing.stuck", "{name} 疑似卡住 · {silent} 无新输出", { name, silent: silentStr });
+          const text = formatStuckTypingText(hInfo);
           superBusyShown = {
             text,
             cls: "working-row say is-health-stuck",
@@ -1448,12 +1448,10 @@
         } else if (hInfo.health === "slow" && !retrying) {
           superWorkingTurnActive = false;
           stopSuperWorkingRotate();
-          const text = hInfo.hasRecentProgress
-            ? tx("collie.typing.slowActive", "{name} 仍在执行 · 终端有活动", { name })
-            : tx("collie.typing.slowSilent", "{name} 处理较久 · 暂无新输出", { name });
+          const text = tx("collie.typing.slowSilent", "{name} 处理较久 · 暂无新输出", { name });
           superBusyShown = {
             text,
-            cls: "working-row say working is-health-slow",
+            cls: "working-row say is-health-slow",
             rotating: false,
             phase: "working",
             health: "slow",

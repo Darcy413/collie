@@ -55,6 +55,9 @@ func TestRouterTypingHealthUIAndNicknameBinding(t *testing.T) {
 			t.Fatalf("AppCSS missing expected router typing/health rule %q", cssMarker)
 		}
 	}
+	if strings.Contains(appCSS, ".td-working[hidden]") {
+		t.Fatal("AppCSS should rely on global [hidden] rule instead of redundant .td-working[hidden]")
+	}
 
 	tmpDir := t.TempDir()
 	appJSPath := filepath.Join(tmpDir, "app.js")
@@ -126,6 +129,27 @@ function makeEl(id = "", tag = "DIV") {
         if (arMatch) b.setAttribute("aria-label", arMatch[1]);
         subBySel.set(".im-bubble.is-compact", b);
       }
+      if (this._html.includes("im-dots")) {
+        subBySel.set(".im-dots", makeEl("", "SPAN"));
+      }
+      if (this._html.includes("im-meta-tag is-slow")) {
+        const m = makeEl("", "SPAN");
+        const mm = this._html.match(/im-meta-tag is-slow"[^>]*>([^<]*)</);
+        if (mm) m.textContent = mm[1];
+        subBySel.set(".im-meta-tag.is-slow", m);
+      }
+      if (this._html.includes('class="im-text"')) {
+        const t = makeEl("", "SPAN");
+        const tm = this._html.match(/class="im-text">([^<]*)</);
+        if (tm) t.textContent = tm[1];
+        subBySel.set(".im-text", t);
+      }
+      if (this._html.includes("data-router-term")) {
+        subBySel.set("[data-router-term]", makeEl("", "A"));
+      }
+      if (this._html.includes("data-router-nudge")) {
+        subBySel.set("[data-router-nudge]", makeEl("", "BUTTON"));
+      }
     },
   };
   el.classList = makeClassList(el);
@@ -148,19 +172,28 @@ class FixedDate extends Date {
   static now() { return currentNow; }
 }
 const store = new Map();
+const docListeners = new Map();
+let activeTimers = new Map();
+let nextTimerId = 1;
 const doc = {
   documentElement: makeEl("html", "HTML"),
   body: makeEl("body", "BODY"),
   hidden: false,
   visibilityState: "visible",
   title: "Collie",
-  hasFocus: () => true,
+  hasFocus: () => !doc.hidden,
   getElementById: (id) => getEl(id),
   querySelector: (sel) => (sel && sel.startsWith("#") ? getEl(sel.slice(1)) : null),
   querySelectorAll: () => [],
-  addEventListener() {}, removeEventListener() {}, dispatchEvent() {},
-  Event: class { constructor(t) { this.type = t; } },
-  CustomEvent: class { constructor(t, o) { this.type = t; this.detail = o?.detail; } },
+  addEventListener(t, fn) {
+    if (!docListeners.has(t)) docListeners.set(t, []);
+    docListeners.get(t).push(fn);
+  },
+  removeEventListener() {},
+  dispatchEvent(ev) {
+    const list = docListeners.get(ev?.type) || [];
+    for (const fn of list) fn(ev);
+  },
   createElement: (tag) => makeEl("", String(tag || "DIV").toUpperCase()),
   createDocumentFragment: () => makeEl("", "#FRAG"),
 };
@@ -179,7 +212,8 @@ const win = {
   addEventListener() {}, removeEventListener() {}, dispatchEvent() {},
   Event: class { constructor(t) { this.type = t; } },
   CustomEvent: class { constructor(t, o) { this.type = t; this.detail = o?.detail; } },
-  setTimeout: () => 1, clearTimeout() {},
+  setTimeout: (fn, ms) => { const id = nextTimerId++; activeTimers.set(id, { fn, ms }); return id; },
+  clearTimeout: (id) => { activeTimers.delete(id); },
   setInterval: () => 1, clearInterval() {},
   requestAnimationFrame: () => 1, cancelAnimationFrame() {},
   ResizeObserver: class { observe() {} disconnect() {} },
@@ -215,6 +249,8 @@ const hookCode = "\n  window.__testHook = {\n" +
   "    headState(r) { return chpHeadState(r); },\n" +
   "    resolveSuper(r, es) { return resolveSuperBusy(r, es, { immediate: true }); },\n" +
   "    threads(es) { return computeReplyThreads(es); },\n" +
+  "    healthTimerId() { return routerHealthTickTimer; },\n" +
+  "    setView(v) { view = v; },\n" +
   "  };\n})();";
 const patched = appSrc.replace(/\}\)\(\);\s*$/, hookCode);
 assert.ok(patched.includes("__testHook"), "failed to inject test hook");
@@ -304,18 +340,19 @@ assert.equal(tdWorkingEl.innerHTML.includes("Collie 正在处理"), false);
 H.renderMenu();
 assert.ok(thPopList.innerHTML.includes("小牧 处理中，"), "custom nickname must update topic list prefix: " + thPopList.innerHTML);
 
-// 3) Stage 2 slow progressively expands with amber bubble + concise nickname copy + topbar state
+// 3) Stage 2 slow progressively expands with amber bubble + concise nickname copy + in-place meta tick (zero innerHTML rebuild)
+const slowRouter = {
+  alive: true, status: "working", pane_id: "w1:p1", turn_kind: "chat",
+  health: "slow", stall_minutes: 12,
+  turn_started_at: "2026-12-16T14:26:00Z",
+  last_progress_at: "2026-12-16T14:26:20Z",
+};
 H.setSup({
-  router: {
-    alive: true, status: "working", pane_id: "w1:p1", turn_kind: "chat",
-    health: "slow", stall_minutes: 12,
-    turn_started_at: "2026-12-16T14:26:00Z",
-    last_progress_at: "2026-12-16T14:26:20Z",
-  },
+  router: slowRouter,
   entries: baseEntries, pending: [], pinned: [], workers: [],
   msg_states: { e3: { state: "processing", since: "2026-12-16T14:26:00Z" } },
   topics: [
-    { root_id: "e1", latest_id: "e3", latest_role: "user", latest_at: "2026-12-16T14:29:36Z", topic: "Order Pagination", total_count: 3, entry_ids: ["e1", "e2", "e3"], router_busy: true, router_busy_source: "chat", router_busy_since: "2026-12-16T14:26:00Z" },
+    { root_id: "e1", latest_id: "e3", latest_role: "user", latest_at: "2026-12-16T14:29:36Z", topic: "Order Pagination", total_count: 3, entry_ids: ["e1", "e2", "e3"], router_busy: true, router_busy_since: "2026-12-16T14:26:00Z" },
   ],
   threads: [],
 });
@@ -324,11 +361,26 @@ assert.equal(tdWorkingEl.className.includes("is-compact"), false, "slow stage mu
 assert.ok(tdWorkingEl.innerHTML.includes("is-slow"), "slow stage must render amber is-slow bubble");
 assert.ok(tdWorkingEl.innerHTML.includes("im-text"), "slow stage must reveal visible text");
 assert.ok(tdWorkingEl.innerHTML.includes("小牧 处理较久 · 暂无新输出"), "slow silent copy must use custom nickname: " + tdWorkingEl.innerHTML);
-assert.equal(H.headState(win.__testHook ? { status: "working", health: "slow" } : {}).dot, "warn");
+// Main timeline slow state must NOT carry .working class (which would trigger shimmer color:transparent override)
+const supSlow = H.resolveSuper(slowRouter, baseEntries);
+assert.equal(supSlow.health, "slow");
+assert.equal(supSlow.cls, "working-row say is-health-slow", "main timeline slow must omit .working class so amber color renders cleanly");
+// Slow live tick updates .im-meta-tag in place without rebuilding innerHTML or .im-dots
+const slowSets = tdWorkingEl._innerHTMLSets;
+const slowDotsRef = tdWorkingEl.querySelector(".im-dots");
+const slowMetaRef = tdWorkingEl.querySelector(".im-meta-tag.is-slow");
+currentNow += 5000;
+H.syncDrawerWorking(H.threads(baseEntries).allThreads.get("e1"), { allowAutoScroll: false });
+assert.equal(tdWorkingEl._innerHTMLSets, slowSets, "slow tick must NOT rewrite innerHTML");
+assert.equal(tdWorkingEl.querySelector(".im-dots"), slowDotsRef, "slow tick must preserve .im-dots DOM node");
+assert.equal(slowMetaRef.textContent, "已 4m 5s · 静默 3m", "slow tick must update elapsed meta in place: " + slowMetaRef.textContent);
+currentNow = Date.parse("2026-12-16T14:30:00.000Z");
+
+assert.equal(H.headState({ status: "working", health: "slow" }).dot, "warn");
 H.renderMenu();
 assert.ok(thPopList.innerHTML.includes("小牧 耗时较久"), "topic list must show slow cue with custom nickname");
 
-// 4) Stage 3 stuck -> progressively expands brick-red bubble with View Terminal & Interrupt/Resume buttons + English nickname ("Nova")
+// 4) Stage 3 stuck -> progressively expands brick-red bubble, preserves action button DOM refs across ticks, uses dot="error", neutral nudged copy
 win.CollieI18n.setLang("en", { persist: false, notify: false });
 H.setNickname("Nova");
 const stuckRouter = {
@@ -342,7 +394,7 @@ H.setSup({
   entries: baseEntries, pending: [], pinned: [], workers: [],
   msg_states: { e3: { state: "processing", since: "2026-12-16T14:22:00Z" } },
   topics: [
-    { root_id: "e1", latest_id: "e3", latest_role: "user", latest_at: "2026-12-16T14:29:36Z", topic: "Order Pagination", total_count: 3, entry_ids: ["e1", "e2", "e3"], router_busy: true, router_busy_source: "chat", router_busy_since: "2026-12-16T14:22:00Z" },
+    { root_id: "e1", latest_id: "e3", latest_role: "user", latest_at: "2026-12-16T14:29:36Z", topic: "Order Pagination", total_count: 3, entry_ids: ["e1", "e2", "e3"], router_busy: true, router_busy_since: "2026-12-16T14:22:00Z" },
   ],
   threads: [],
 });
@@ -352,14 +404,38 @@ assert.ok(tdWorkingEl.innerHTML.includes("is-stuck"), "stuck stage must render i
 assert.ok(tdWorkingEl.innerHTML.includes("Nova may be stuck"), "en stuck copy must use custom nickname: " + tdWorkingEl.innerHTML);
 assert.ok(tdWorkingEl.innerHTML.includes("#/p/w1%3Ap9"), "stuck stage must link to router pane terminal");
 assert.ok(tdWorkingEl.innerHTML.includes('data-router-nudge="1"'), "stuck stage must include interrupt & resume button");
-const supStuck = H.resolveSuper(stuckRouter, baseEntries);
-assert.equal(supStuck.health, "stuck");
-assert.ok(supStuck.text.includes("Nova may be stuck"), "main timeline #super-working must reflect stuck + nickname: " + supStuck.text);
-assert.equal(H.headState(stuckRouter).dot, "failed");
+// Stuck live ticks MUST NOT rebuild innerHTML or replace View terminal / Interrupt & resume button DOM nodes
+const stuckSets = tdWorkingEl._innerHTMLSets;
+const termBtnRef = tdWorkingEl.querySelector("[data-router-term]");
+const nudgeBtnRef = tdWorkingEl.querySelector("[data-router-nudge]");
+const stuckTxtRef = tdWorkingEl.querySelector(".im-text");
+currentNow += 60000;
+H.syncDrawerWorking(H.threads(baseEntries).allThreads.get("e1"), { allowAutoScroll: false });
+assert.equal(tdWorkingEl._innerHTMLSets, stuckSets, "stuck tick must NOT rewrite innerHTML");
+assert.equal(tdWorkingEl.querySelector("[data-router-term]"), termBtnRef, "stuck tick must preserve View terminal link DOM ref");
+assert.equal(tdWorkingEl.querySelector("[data-router-nudge]"), nudgeBtnRef, "stuck tick must preserve Interrupt & resume button DOM ref");
+assert.ok(stuckTxtRef.textContent.includes("8m without output"), "stuck tick must update silent minutes in place: " + stuckTxtRef.textContent);
+currentNow = Date.parse("2026-12-16T14:30:00.000Z");
+
+// Neutral nudged wording (does not say "auto-resumed" after a manual nudge)
+const nudgedRouter = { ...stuckRouter, nudged: true };
+const supNudged = H.resolveSuper(nudgedRouter, baseEntries);
+assert.ok(supNudged.text.includes("still no output after resume"), "neutral en nudged copy expected: " + supNudged.text);
+assert.equal(H.headState(stuckRouter).dot, "error", "topbar stuck dot must use error (--danger red), not gray failed");
 H.renderMenu();
 assert.ok(thPopList.innerHTML.includes("Nova stuck"), "topic list must show en stuck cue with custom nickname");
 
-// 5) Non-chat worker source copy (compact pill keeps worker-report copy in title & aria-label)
+// 4b) visibilitychange pauses routerHealthTickTimer when hidden and resumes on foreground return
+H.setView("collie");
+assert.ok(H.healthTimerId() > 0, "health tick timer should be armed while drawer is open and visible");
+doc.hidden = true;
+doc.dispatchEvent({ type: "visibilitychange" });
+assert.equal(H.healthTimerId(), 0, "visibilitychange(hidden) must stop routerHealthTickTimer");
+doc.hidden = false;
+doc.dispatchEvent({ type: "visibilitychange" });
+assert.ok(H.healthTimerId() > 0, "visibilitychange(visible) must resume routerHealthTickTimer while active");
+
+// 5) Background worker turn on topic keeps clean compact 3-dot pill with dynamic nickname (KISS, no router_busy_source)
 win.CollieI18n.setLang("zh", { persist: false, notify: false });
 H.setSup({
   router: {
@@ -371,14 +447,14 @@ H.setSup({
   entries: baseEntries, pending: [], pinned: [], workers: [],
   msg_states: {},
   topics: [
-    { root_id: "e1", latest_id: "e3", latest_role: "user", latest_at: "2026-12-16T14:29:36Z", topic: "Order Pagination", total_count: 3, entry_ids: ["e1", "e2", "e3"], router_busy: true, router_busy_source: "worker", router_busy_since: "2026-12-16T14:29:45Z" },
+    { root_id: "e1", latest_id: "e3", latest_role: "user", latest_at: "2026-12-16T14:29:36Z", topic: "Order Pagination", total_count: 3, entry_ids: ["e1", "e2", "e3"], router_busy: true, router_busy_since: "2026-12-16T14:29:45Z" },
   ],
   threads: [],
 });
 H.syncDrawerWorking(H.threads(baseEntries).allThreads.get("e1"), { allowAutoScroll: true });
-assert.ok(tdWorkingEl.innerHTML.includes('data-tip="Nova 正在整理后台汇报… · 15s"'), "worker trigger compact pill must keep worker-report copy in data-tip: " + tdWorkingEl.innerHTML);
-assert.ok(tdWorkingEl.innerHTML.includes('aria-label="Nova 正在整理后台汇报… · 15s"'), "worker trigger compact pill must keep worker-report copy in aria-label: " + tdWorkingEl.innerHTML);
-assert.equal(tdWorkingEl.innerHTML.includes("im-text"), false, "worker active stage must stay compact 3-dot pill");
+assert.ok(tdWorkingEl.innerHTML.includes('data-tip="Nova 正在处理… · 15s"'), "background topic turn compact pill keeps clean nickname + elapsed in data-tip: " + tdWorkingEl.innerHTML);
+assert.ok(tdWorkingEl.innerHTML.includes('aria-label="Nova 正在处理… · 15s"'), "background topic turn compact pill keeps clean nickname + elapsed in aria-label: " + tdWorkingEl.innerHTML);
+assert.equal(tdWorkingEl.innerHTML.includes("im-text"), false, "background active stage must stay compact 3-dot pill");
 
 // 6) atBottom scroll guard: when user scrolled up reading history, mounting #td-working must NOT hijack scrollTop
 tdWorkingEl.hidden = true;

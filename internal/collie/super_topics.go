@@ -992,7 +992,6 @@ type SuperTopicView struct {
 	Workers             []string                   `json:"workers,omitempty"`
 	HasInPlace          bool                       `json:"has_in_place,omitempty"`
 	RouterBusy          bool                       `json:"router_busy,omitempty"`
-	RouterBusySource    string                     `json:"router_busy_source,omitempty"` // "chat" | "worker" | "timer"
 	RouterBusySince     *time.Time                 `json:"router_busy_since,omitempty"`
 	HasWaitingTimer     bool                       `json:"has_waiting_timer,omitempty"`
 	WaitingTimerNextRun *time.Time                 `json:"waiting_timer_next_run,omitempty"`
@@ -1970,10 +1969,10 @@ func trimTopicWorkerLinks(g SuperTopicView, limit int) SuperTopicView {
 }
 
 func projectTopics(groups []SuperTopicView, now time.Time, st *State, pending []PendingItem, processing map[string]bool, activity map[string]string, progress map[string]*topicProgress) (topics, threads []SuperTopicView) {
-	return projectTopicsWithBusy(groups, now, st, pending, topicRouterBusyFromProcessing(processing), activity, progress)
+	return projectTopicsWithBusy(groups, now, st, pending, topicBusyFromProcessing(processing), activity, progress)
 }
 
-func projectTopicsWithBusy(groups []SuperTopicView, now time.Time, st *State, pending []PendingItem, busy topicRouterBusyInfo, activity map[string]string, progress map[string]*topicProgress) (topics, threads []SuperTopicView) {
+func projectTopicsWithBusy(groups []SuperTopicView, now time.Time, st *State, pending []PendingItem, busy topicBusyMap, activity map[string]string, progress map[string]*topicProgress) (topics, threads []SuperTopicView) {
 	pendingByID := make(map[string]PendingItem, len(pending))
 	for _, p := range pending {
 		pendingByID[p.ID] = p
@@ -1991,14 +1990,20 @@ func projectTopicsWithBusy(groups []SuperTopicView, now time.Time, st *State, pe
 			g.HasWaitingTimer = true
 			g.WaitingTimerNextRun = &timer.NextRun
 		}
-		var busyMark routerBusyMark
-		if m, ok := busy.byEntry[g.RootID]; ok {
-			busyMark = mergeRouterBusyMark(busyMark, m)
+		var busySince time.Time
+		noteBusy := func(at time.Time) {
+			g.RouterBusy = true
+			if !at.IsZero() && (busySince.IsZero() || at.Before(busySince)) {
+				busySince = at
+			}
+		}
+		if at, ok := busy.byEntry[g.RootID]; ok {
+			noteBusy(at)
 		}
 		g.FocusID = g.LatestID
 		for _, id := range g.EntryIDs {
-			if m, ok := busy.byEntry[id]; ok {
-				busyMark = mergeRouterBusyMark(busyMark, m)
+			if at, ok := busy.byEntry[id]; ok {
+				noteBusy(at)
 			}
 			if p, ok := pendingByID[id]; ok {
 				g.PendingIDs = append(g.PendingIDs, id)
@@ -2012,8 +2017,8 @@ func projectTopicsWithBusy(groups []SuperTopicView, now time.Time, st *State, pe
 			}
 		}
 		if tk != "" {
-			if m, ok := busy.byTopic[tk]; ok {
-				busyMark = mergeRouterBusyMark(busyMark, m)
+			if at, ok := busy.byTopic[tk]; ok {
+				noteBusy(at)
 			}
 		}
 		if g.PendingKind != "" && g.FocusID != g.LatestID {
@@ -2024,8 +2029,8 @@ func projectTopicsWithBusy(groups []SuperTopicView, now time.Time, st *State, pe
 			if !link.Owns {
 				continue
 			}
-			if m, ok := busy.byWorker[name]; ok {
-				busyMark = mergeRouterBusyMark(busyMark, m)
+			if at, ok := busy.byWorker[name]; ok {
+				noteBusy(at)
 			}
 			switch activity[name] {
 			case workerStatusBlocked, workerStatusError:
@@ -2037,13 +2042,9 @@ func projectTopicsWithBusy(groups []SuperTopicView, now time.Time, st *State, pe
 				g.ActiveWorkers = append(g.ActiveWorkers, name)
 			}
 		}
-		if busyMark.source != "" {
-			g.RouterBusy = true
-			g.RouterBusySource = busyMark.source
-			if !busyMark.since.IsZero() {
-				sinceCopy := busyMark.since
-				g.RouterBusySince = &sinceCopy
-			}
+		if g.RouterBusy && !busySince.IsZero() {
+			sinceCopy := busySince
+			g.RouterBusySince = &sinceCopy
 		}
 		g.Unread = g.LatestRole == "collie" && read > 0 && idNum(g.LatestID) > read
 		conversation := g.TotalCount > 1 || g.Topic != ""

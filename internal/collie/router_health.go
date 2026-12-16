@@ -12,12 +12,8 @@ const (
 	routerHealthSlow   = "slow"
 	routerHealthStuck  = "stuck"
 
-	// routerSlowTurnThreshold marks a long-running active turn as "slow" even
-	// while terminal output keeps advancing (the UI distinguishes active output
-	// from silent stalls using last_progress_at).
-	routerSlowTurnThreshold = 2 * time.Minute
-	routerSlowSilencePct    = 30
-	routerStuckSilencePct   = 60
+	routerSlowSilencePct  = 30
+	routerStuckSilencePct = 60
 	// routerMinScreenSamples requires at least two progressHash samples before
 	// escalating screen silence to slow/stuck, preventing false positives right
 	// after a Hub restart or fresh turn start.
@@ -51,8 +47,10 @@ func maxTime(a, b time.Time) time.Time {
 
 // computeRouterHealth derives the discrete 3-tier health state ("active" | "slow" | "stuck")
 // from the router's turn start time and watchRouter's progressHash screen heartbeat.
-// After a Hub restart, screen silence is bounded by max(hubStartAt, turnStart) and
-// requires >= routerMinScreenSamples before escalating to silence-based slow/stuck.
+// Healthy turns whose terminal keeps advancing remain calm monochrome "active";
+// only genuine silence (>= 30% / >= 60% of StallMinutes) or retrying escalates.
+// After a Hub restart, silence is bounded by max(hubStartAt, turnStart) and
+// requires >= routerMinScreenSamples before escalating.
 func computeRouterHealth(
 	status string,
 	alive, dreaming, handover, retrying, staleWorking, nudged, stallFlag bool,
@@ -98,10 +96,6 @@ func computeRouterHealth(
 	if !silentBase.IsZero() && now.After(silentBase) {
 		silent = now.Sub(silentBase)
 	}
-	var elapsed time.Duration
-	if !turnStart.IsZero() && now.After(turnStart) {
-		elapsed = now.Sub(turnStart)
-	}
 
 	stall := time.Duration(stallMinutes) * time.Minute
 	slowSilent := stall * routerSlowSilencePct / 100
@@ -111,7 +105,7 @@ func computeRouterHealth(
 	switch {
 	case stallFlag || (sampled && stall > 0 && silent >= stuckSilent) || (nudged && sampled && stall > 0 && silent >= slowSilent):
 		out.Health = routerHealthStuck
-	case retrying || (sampled && stall > 0 && silent >= slowSilent) || elapsed >= routerSlowTurnThreshold:
+	case retrying || (sampled && stall > 0 && silent >= slowSilent):
 		out.Health = routerHealthSlow
 	default:
 		out.Health = routerHealthActive
@@ -179,8 +173,9 @@ func (sp *Super) routerHealthDigest(live map[string]liveAgent, now time.Time) st
 	return sp.routerHealthLocked(alive, status, retrying, now).Health
 }
 
-// NudgeRouter manually interrupts a live working router pane with Esc and sends
-// a resume prompt, reusing watchRouter's single-flight nudge mechanism.
+// NudgeRouter manually interrupts a live working router pane (or resumes a
+// retrying turn after cancelling its backoff timer) and synchronously surfaces
+// any herdr send/prompt error to the HTTP caller.
 func (sp *Super) NudgeRouter(ctx context.Context) error {
 	if sp == nil || sp.s == nil || sp.s.herdr == nil {
 		return errRouterNotLive
@@ -203,9 +198,17 @@ func (sp *Super) NudgeRouter(ctx context.Context) error {
 		sp.mu.Unlock()
 		return errRouterNudgeBusy
 	}
+	if sp.routerStaleWorking {
+		sp.mu.Unlock()
+		return errRouterNotWorking
+	}
 	if a.Status != "working" && !sp.routerRetrying {
 		sp.mu.Unlock()
 		return errRouterNotWorking
+	}
+	if sp.routerRetrying {
+		// Cancel any pending silent-retry timer so manual resume never double-prompts.
+		sp.cancelRouterRetryLocked()
 	}
 	now := sp.now()
 	mins := 0
@@ -217,119 +220,63 @@ func (sp *Super) NudgeRouter(ctx context.Context) error {
 	if mins < 1 {
 		mins = 1
 	}
+	sendEsc := a.Status == "working"
 	attempt := a
 	sp.routerNudgeInFlight = &attempt
 	sp.hubDeliveries++
 	sp.changedLocked()
 	sp.mu.Unlock()
 
-	go sp.nudgeStalledRouterManual(&attempt, mins)
-	return nil
+	return sp.runRouterNudge(ctx, &attempt, mins, true, sendEsc)
 }
 
-// ---------------------------------------------------------------- per-topic router busy attribution
+// ---------------------------------------------------------------- lightweight per-topic busy timing
 
-type routerBusyMark struct {
-	source string // "chat" | "worker" | "timer"
-	since  time.Time
+type topicBusyMap struct {
+	byEntry  map[string]time.Time
+	byTopic  map[string]time.Time
+	byWorker map[string]time.Time
 }
 
-func routerBusySourcePrio(src string) int {
-	switch src {
-	case "chat":
-		return 3
-	case "worker":
-		return 2
-	case "timer":
-		return 1
-	default:
-		return 0
+func putEarlierTime(m *map[string]time.Time, key string, at time.Time) {
+	if key == "" {
+		return
+	}
+	if *m == nil {
+		*m = map[string]time.Time{}
+	}
+	if prev, ok := (*m)[key]; !ok || (!at.IsZero() && (prev.IsZero() || at.Before(prev))) {
+		(*m)[key] = at
 	}
 }
 
-func mergeRouterBusyMark(cur, next routerBusyMark) routerBusyMark {
-	if next.source == "" {
-		return cur
-	}
-	if cur.source == "" {
-		return next
-	}
-	cp, np := routerBusySourcePrio(cur.source), routerBusySourcePrio(next.source)
-	if np > cp {
-		return next
-	}
-	if np < cp {
-		return cur
-	}
-	if !next.since.IsZero() && (cur.since.IsZero() || next.since.Before(cur.since)) {
-		cur.since = next.since
-	}
-	return cur
-}
-
-type topicRouterBusyInfo struct {
-	byEntry  map[string]routerBusyMark
-	byTopic  map[string]routerBusyMark
-	byWorker map[string]routerBusyMark
-}
-
-func topicRouterBusyFromProcessing(processing map[string]bool) topicRouterBusyInfo {
+func topicBusyFromProcessing(processing map[string]bool) topicBusyMap {
 	if len(processing) == 0 {
-		return topicRouterBusyInfo{}
+		return topicBusyMap{}
 	}
-	byEntry := make(map[string]routerBusyMark, len(processing))
+	out := topicBusyMap{byEntry: make(map[string]time.Time, len(processing))}
 	for id, ok := range processing {
 		if ok && id != "" {
-			byEntry[id] = routerBusyMark{source: "chat"}
+			out.byEntry[id] = time.Time{}
 		}
 	}
-	return topicRouterBusyInfo{byEntry: byEntry}
+	return out
 }
 
-func (b *topicRouterBusyInfo) addEntry(id string, mark routerBusyMark) {
-	if id == "" || mark.source == "" {
-		return
-	}
-	if b.byEntry == nil {
-		b.byEntry = map[string]routerBusyMark{}
-	}
-	b.byEntry[id] = mergeRouterBusyMark(b.byEntry[id], mark)
-}
-
-func (b *topicRouterBusyInfo) addTopic(topicKey string, mark routerBusyMark) {
-	if topicKey == "" || mark.source == "" {
-		return
-	}
-	if b.byTopic == nil {
-		b.byTopic = map[string]routerBusyMark{}
-	}
-	b.byTopic[topicKey] = mergeRouterBusyMark(b.byTopic[topicKey], mark)
-}
-
-func (b *topicRouterBusyInfo) addWorker(name string, mark routerBusyMark) {
-	if name == "" || mark.source == "" {
-		return
-	}
-	if b.byWorker == nil {
-		b.byWorker = map[string]routerBusyMark{}
-	}
-	b.byWorker[name] = mergeRouterBusyMark(b.byWorker[name], mark)
-}
-
-// topicRouterBusy maps active router turn triggers onto topics so SuperTopicView
-// reflects both human chat turns and explicitly-attributed worker/timer triggers
-// without leaking unattributed global system events across topics.
+// topicRouterBusy collects busy timestamps for active human chat entries plus
+// explicitly-attributed worker/topic-timer triggers in the active turn, without
+// leaking global unattributed triggers across topics.
 func (m routerMessageView) topicRouterBusy(
 	st *State,
 	history messageHistory,
 	router routerView,
 	msgStates map[string]MsgStateView,
 	retrying bool,
-) topicRouterBusyInfo {
-	var out topicRouterBusyInfo
+) topicBusyMap {
+	var out topicBusyMap
 	for eid, ms := range msgStates {
 		if ms.State == "processing" && eid != "" {
-			out.addEntry(eid, routerBusyMark{source: "chat", since: ms.Since})
+			putEarlierTime(&out.byEntry, eid, ms.Since)
 		}
 	}
 
@@ -340,8 +287,8 @@ func (m routerMessageView) topicRouterBusy(
 		return out
 	}
 
-	var activeIDs []string
 	seen := map[string]bool{}
+	var activeIDs []string
 	addID := func(id string) {
 		id = strings.TrimSpace(id)
 		if id != "" && !seen[id] {
@@ -358,9 +305,6 @@ func (m routerMessageView) topicRouterBusy(
 	for _, id := range m.turnTriggers {
 		addID(id)
 	}
-	if len(activeIDs) == 0 {
-		return out
-	}
 
 	hasTurnReplyFor := func(afterNum int64, tk, origID, wName string) bool {
 		for i := len(st.Entries) - 1; i >= 0; i-- {
@@ -368,12 +312,13 @@ func (m routerMessageView) topicRouterBusy(
 			if e == nil {
 				continue
 			}
+			// Prefer the monotonic delivery watermark when available so a
+			// mid-turn nudge refreshing m.askedAt never hides an earlier reply.
 			if afterNum > 0 {
 				if en := idNum(e.ID); en > 0 && en <= afterNum {
 					break
 				}
-			}
-			if !m.askedAt.IsZero() && !e.At.IsZero() && e.At.Before(m.askedAt) {
+			} else if !m.askedAt.IsZero() && !e.At.IsZero() && e.At.Before(m.askedAt) {
 				break
 			}
 			if !isCollieChatReplyEntry(e) || normalizeThreadID(e.Thread) != mainThread {
@@ -428,33 +373,22 @@ func (m routerMessageView) topicRouterBusy(
 				}
 			}
 			tk := normalizeTopicKey(tp)
-			if tk == "" && origID == "" && wName == "" {
+			if (tk == "" && origID == "" && wName == "") || hasTurnReplyFor(afterNum, tk, origID, wName) {
 				continue
 			}
-			if hasTurnReplyFor(afterNum, tk, origID, wName) {
-				continue
-			}
-			mark := routerBusyMark{source: "worker", since: since}
 			if tk != "" {
-				out.addTopic(tk, mark)
+				putEarlierTime(&out.byTopic, tk, since)
 			} else if origID != "" {
-				out.addEntry(origID, mark)
+				putEarlierTime(&out.byEntry, origID, since)
 			} else if wName != "" {
-				out.addWorker(wName, mark)
+				putEarlierTime(&out.byWorker, wName, since)
 			}
-
 		case t.Source == "timer":
-			tp := cleanTopic(t.Topic)
-			tk := normalizeTopicKey(tp)
-			// Global timers without an explicit topic must stay global-only and
-			// never attach to an arbitrary topic conversation.
-			if tk == "" {
+			tk := normalizeTopicKey(cleanTopic(t.Topic))
+			if tk == "" || hasTurnReplyFor(afterNum, tk, "", "") {
 				continue
 			}
-			if hasTurnReplyFor(afterNum, tk, "", "") {
-				continue
-			}
-			out.addTopic(tk, routerBusyMark{source: "timer", since: since})
+			putEarlierTime(&out.byTopic, tk, since)
 		}
 	}
 	return out

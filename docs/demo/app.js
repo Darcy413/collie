@@ -4014,6 +4014,7 @@
       stopTlLiveTicker(wdTh);
       stopTlLiveTicker(mainTh);
       stopSuperWorkingRotate();
+      stopRouterHealthTick();
       stopPhrasePreview();
       lastHiddenAt = Date.now();
       flushSnapCacheWrite();
@@ -4022,6 +4023,7 @@
     if (wdTh?._hasRunningStep && !$("#worker-drawer")?.hidden) syncTlLiveTicker(wdTh);
     if (mainTh?._hasRunningStep && view === "pane") syncTlLiveTicker(mainTh);
     if (superWorkingTurnActive && view === "collie") scheduleSuperWorkingRotate();
+    resumeRouterHealthTickIfActive();
     syncPhrasePreviewForVisibility();
     if (isLoginVisible()) {
       trySelfHealFromLogin();
@@ -8857,6 +8859,7 @@
       else hideSearchPanel();
       closeCollieMenus();
       closeCollieThreadsPop({ sync: false });
+      stopRouterHealthTick();
       drawerShell().closeAllForRouteLeave();
     }
     if (next !== "pane" || id !== current) disarmInterrupt("detail");
@@ -9327,7 +9330,7 @@
     const st = (r && r.status) || "idle";
     if (st === "working" || st === "waiting") {
       if (r && r.health === "stuck") {
-        return { dot: "failed", human: tx("collie.head.stuck", "疑似卡住"), active: true, warn: false, health: "stuck", pct, handover: false };
+        return { dot: "error", human: tx("collie.head.stuck", "疑似卡住"), active: true, warn: false, health: "stuck", pct, handover: false };
       }
       if (r && r.health === "slow") {
         return { dot: "warn", human: tx("collie.head.slow", "处理较久"), active: true, warn: false, health: "slow", pct, handover: false };
@@ -15262,7 +15265,6 @@
       branchCount: topic.branch_count || 0,
       hasInPlace: !!topic.has_in_place,
       routerBusy: !!topic.router_busy,
-      routerBusySource: topic.router_busy_source || "",
       routerBusySince: topic.router_busy_since || "",
       workerLinks: topic.worker_links || {},
       workerLinksTrimmed: !!topic.worker_links_trimmed,
@@ -20820,7 +20822,6 @@
     const lastProgMs = toValidTs(r?.last_progress_at) || startedMs;
     const elapsedMs = startedMs > 0 ? Math.max(0, now - startedMs) : 0;
     const silentMs = lastProgMs > 0 ? Math.max(0, now - lastProgMs) : 0;
-    const hasRecentProgress = lastProgMs > 0 && silentMs < 60000;
     const isRetrying = !!(r && r.activity === "retrying") || !!opts?.retrying;
     const rawHealth = String(r?.health || "").trim().toLowerCase();
     const health = (rawHealth === "stuck" || rawHealth === "slow" || rawHealth === "active")
@@ -20832,7 +20833,6 @@
       lastProgMs,
       elapsedMs,
       silentMs,
-      hasRecentProgress,
       isRetrying,
       nudged: !!r?.nudged,
       stallMinutes: Number(r?.stall_minutes) || 0,
@@ -20846,6 +20846,17 @@
     }
   }
   var routerHealthTickStep = 0;
+  function resumeRouterHealthTickIfActive() {
+    if (document.hidden || view !== "collie" || isHubDisconnected()) return;
+    const tdWk = $("#td-working");
+    if (activeThreadRoot && tdWk && !tdWk.hidden) {
+      refreshThreadWorkingLive?.();
+      return;
+    }
+    if (superBusyShown?.health === "slow" || superBusyShown?.health === "stuck") {
+      scheduleRouterHealthTick();
+    }
+  }
   function scheduleRouterHealthTick() {
     if (routerHealthTickTimer || document.hidden || view !== "collie" || isHubDisconnected()) return;
     const tdWk = $("#td-working");
@@ -20905,18 +20916,14 @@
         : tx("collie.typing.queued", "排队等待 {name} 接手…", { name });
       return info.elapsedMs >= 1000 ? `${base} · ${formatCompactDuration(info.elapsedMs)}` : base;
     }
-    const base = info.source === "worker"
-      ? tx("collie.typing.workerReport", "{name} 正在整理后台汇报…", { name })
-      : info.source === "timer"
-        ? tx("collie.typing.timer", "{name} 正在处理定时任务…", { name })
-        : tx("collie.typing.processing", "{name} 正在处理…", { name });
+    const base = tx("collie.typing.processing", "{name} 正在处理…", { name });
     const parts = [base];
     if (info.elapsedMs >= 1000) parts.push(formatCompactDuration(info.elapsedMs));
     if (info.busyTopicCount > 1) parts.push(tx("collie.typing.multiTopic", "正并行处理 {n} 个话题", { n: info.busyTopicCount }));
     return parts.join(" · ");
   }
   function formatSlowTypingMeta(info) {
-    if (!info.hasRecentProgress && info.silentMs >= 60000) {
+    if (!info.isRetrying && info.silentMs >= 60000) {
       return tx("collie.typing.slowMeta", "已 {elapsed} · 静默 {silent}", {
         elapsed: formatCompactDuration(info.elapsedMs),
         silent: formatCompactDuration(info.silentMs, { short: true }),
@@ -20930,7 +20937,7 @@
   function formatStuckTypingText(info) {
     const name = identityDisplayName();
     if (info.nudged) {
-      return tx("collie.typing.stuckNudged", "{name} 疑似卡住 · 自动续跑后仍无新输出", { name });
+      return tx("collie.typing.stuckNudged", "{name} 疑似卡住 · 续跑后仍无新输出", { name });
     }
     const silentStr = formatCompactDuration(Math.max(info.silentMs, 60000), { short: true });
     return tx("collie.typing.stuck", "{name} 疑似卡住 · {silent} 无新输出", { name, silent: silentStr });
@@ -20981,9 +20988,7 @@
     if (info.health === "slow") {
       const txt = info.isRetrying
         ? tx("collie.typing.retrying", "{name} 正在自动重试…", { name })
-        : info.hasRecentProgress
-          ? tx("collie.typing.slowActive", "{name} 仍在执行 · 终端有活动", { name })
-          : tx("collie.typing.slowSilent", "{name} 处理较久 · 暂无新输出", { name });
+        : tx("collie.typing.slowSilent", "{name} 处理较久 · 暂无新输出", { name });
       const meta = formatSlowTypingMeta(info);
       const metaHtml = `<span class="im-meta-tag is-slow"${meta ? "" : " hidden"}>${esc(meta)}</span>`;
       const noteHtml = info.busyTopicCount > 1
@@ -21085,10 +21090,7 @@
         } else if (hInfo.health === "stuck") {
           superWorkingTurnActive = false;
           stopSuperWorkingRotate();
-          const silentStr = formatCompactDuration(Math.max(hInfo.silentMs, 60000), { short: true });
-          const text = hInfo.nudged
-            ? tx("collie.typing.stuckNudged", "{name} 疑似卡住 · 自动续跑后仍无新输出", { name })
-            : tx("collie.typing.stuck", "{name} 疑似卡住 · {silent} 无新输出", { name, silent: silentStr });
+          const text = formatStuckTypingText(hInfo);
           superBusyShown = {
             text,
             cls: "working-row say is-health-stuck",
@@ -21100,12 +21102,10 @@
         } else if (hInfo.health === "slow" && !retrying) {
           superWorkingTurnActive = false;
           stopSuperWorkingRotate();
-          const text = hInfo.hasRecentProgress
-            ? tx("collie.typing.slowActive", "{name} 仍在执行 · 终端有活动", { name })
-            : tx("collie.typing.slowSilent", "{name} 处理较久 · 暂无新输出", { name });
+          const text = tx("collie.typing.slowSilent", "{name} 处理较久 · 暂无新输出", { name });
           superBusyShown = {
             text,
-            cls: "working-row say working is-health-slow",
+            cls: "working-row say is-health-slow",
             rotating: false,
             phase: "working",
             health: "slow",
@@ -22874,14 +22874,7 @@
           const pausedLbl = tx("collie.typing.stuckStopped", "动效已暂停");
           extraHtml = `<span class="wk-health-meta is-stuck">${esc(pausedLbl)}</span>${renderRouterStuckActionsHTML(hi.paneId || "")}`;
         } else {
-          const meta = (!hi.hasRecentProgress && hi.silentMs >= 60000)
-            ? tx("collie.typing.slowMeta", "已 {elapsed} · 静默 {silent}", {
-                elapsed: formatCompactDuration(hi.elapsedMs),
-                silent: formatCompactDuration(hi.silentMs, { short: true }),
-              })
-            : (hi.elapsedMs >= 1000
-              ? tx("collie.typing.elapsedMeta", "已 {elapsed}", { elapsed: formatCompactDuration(hi.elapsedMs) })
-              : "");
+          const meta = formatSlowTypingMeta(hi);
           if (meta) extraHtml = `<span class="wk-health-meta is-slow">${esc(meta)}</span>`;
         }
       }
@@ -23023,6 +23016,7 @@
       else stopSuperWorkingRotate();
     } else {
       stopSuperWorkingRotate();
+      if (!activeThreadRoot || $("#td-working")?.hidden) stopRouterHealthTick();
       syncWorkingHealthExtra(wk.querySelector?.(".wk-wrap"));
       if (wk._enterTimer) { clearTimeout(wk._enterTimer); wk._enterTimer = 0; }
       wk._enterDelayUntil = 0;
@@ -56312,7 +56306,6 @@
         phase: "offline",
         offline: true,
         health: "",
-        source: hasProcessing ? "chat" : (th.routerBusySource || "chat"),
         elapsedMs: 0,
         silentMs: 0,
         busyTopicCount,
@@ -56325,7 +56318,6 @@
       return {
         phase: "working",
         offline: false,
-        source: hasProcessing ? "chat" : (th.routerBusySource || "chat"),
         busyTopicCount,
         ...hInfo,
       };
@@ -56337,10 +56329,8 @@
       phase: waking ? "waking" : "queued",
       offline: false,
       health: "active",
-      source: "chat",
       elapsedMs: startMs > 0 ? Math.max(0, now - startMs) : 0,
       silentMs: 0,
-      hasRecentProgress: false,
       isRetrying: false,
       nudged: false,
       paneId: String(r.pane_id || "").trim(),
@@ -56361,19 +56351,20 @@
         tdWorkingEl._tdWkSig = "";
         tdWorkingEl.className = "td-working";
       }
+      if (!(superBusyShown?.health === "slow" || superBusyShown?.health === "stuck")) {
+        stopRouterHealthTick();
+      }
       return false;
     }
     // Structural signature intentionally excludes elapsed/silent buckets so live
     // timer ticks patch data-tip/aria-label/meta in place without rebuilding DOM
-    // nodes (preserving hover tooltip state and 3-dot CSS animations).
+    // nodes (preserving hover tooltip state, action buttons, and 3-dot animations).
     const structSig = [
       curLang(),
       identityProfile.rev,
       state.phase,
       state.offline ? 1 : 0,
       state.health || "",
-      state.source || "",
-      state.hasRecentProgress ? 1 : 0,
       state.isRetrying ? 1 : 0,
       state.nudged ? 1 : 0,
       state.paneId || "",
@@ -57282,6 +57273,10 @@
     tdSmoothScrolling = false;
     activeThreadRoot = null;
     activeThreadAnchor = "";
+    stopRouterHealthTick();
+    if (view === "collie" && !document.hidden && (superBusyShown?.health === "slow" || superBusyShown?.health === "stuck")) {
+      scheduleRouterHealthTick();
+    }
     _threadTopicDetail = null;
     drawerReplyTarget = null;
     drawerReplyExcerpt = "";

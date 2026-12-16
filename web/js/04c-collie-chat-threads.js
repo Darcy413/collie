@@ -616,7 +616,6 @@
       branchCount: topic.branch_count || 0,
       hasInPlace: !!topic.has_in_place,
       routerBusy: !!topic.router_busy,
-      routerBusySource: topic.router_busy_source || "",
       routerBusySince: topic.router_busy_since || "",
       workerLinks: topic.worker_links || {},
       workerLinksTrimmed: !!topic.worker_links_trimmed,

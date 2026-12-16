@@ -28,14 +28,7 @@
           const pausedLbl = tx("collie.typing.stuckStopped", "动效已暂停");
           extraHtml = `<span class="wk-health-meta is-stuck">${esc(pausedLbl)}</span>${renderRouterStuckActionsHTML(hi.paneId || "")}`;
         } else {
-          const meta = (!hi.hasRecentProgress && hi.silentMs >= 60000)
-            ? tx("collie.typing.slowMeta", "已 {elapsed} · 静默 {silent}", {
-                elapsed: formatCompactDuration(hi.elapsedMs),
-                silent: formatCompactDuration(hi.silentMs, { short: true }),
-              })
-            : (hi.elapsedMs >= 1000
-              ? tx("collie.typing.elapsedMeta", "已 {elapsed}", { elapsed: formatCompactDuration(hi.elapsedMs) })
-              : "");
+          const meta = formatSlowTypingMeta(hi);
           if (meta) extraHtml = `<span class="wk-health-meta is-slow">${esc(meta)}</span>`;
         }
       }
@@ -177,6 +170,7 @@
       else stopSuperWorkingRotate();
     } else {
       stopSuperWorkingRotate();
+      if (!activeThreadRoot || $("#td-working")?.hidden) stopRouterHealthTick();
       syncWorkingHealthExtra(wk.querySelector?.(".wk-wrap"));
       if (wk._enterTimer) { clearTimeout(wk._enterTimer); wk._enterTimer = 0; }
       wk._enterDelayUntil = 0;

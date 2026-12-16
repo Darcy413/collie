@@ -900,26 +900,36 @@ func (sp *Super) watchRouter(ctx context.Context, live map[string]liveAgent, sta
 }
 
 func (sp *Super) nudgeStalledRouter(attempt *liveAgent, mins int) {
-	sp.runRouterNudge(attempt, mins, false)
+	_ = sp.runRouterNudge(context.Background(), attempt, mins, false, true)
 }
 
-func (sp *Super) nudgeStalledRouterManual(attempt *liveAgent, mins int) {
-	sp.runRouterNudge(attempt, mins, true)
-}
-
-func (sp *Super) runRouterNudge(attempt *liveAgent, mins int, manual bool) {
+func (sp *Super) runRouterNudge(parent context.Context, attempt *liveAgent, mins int, manual, sendEsc bool) error {
 	defer sp.finishHubDelivery()
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
 	defer cancel()
 	nudgePrompt := ""
-	err := sp.s.herdr.Call(ctx, "pane.send_keys", map[string]any{"pane_id": attempt.Pane, "keys": []string{"esc"}}, nil)
+	var err error
+	if sendEsc {
+		err = sp.s.herdr.Call(ctx, "pane.send_keys", map[string]any{"pane_id": attempt.Pane, "keys": []string{"esc"}}, nil)
+		if err == nil {
+			timer := time.NewTimer(2 * time.Second)
+			select {
+			case <-timer.C:
+			case <-ctx.Done():
+				timer.Stop()
+				err = ctx.Err()
+			}
+		}
+	}
 	if err == nil {
-		time.Sleep(2 * time.Second)
 		sp.mu.Lock()
 		current := sp.routerNudgeInFlight == attempt
 		sp.mu.Unlock()
 		if !current {
-			return
+			return nil
 		}
 		if manual {
 			nudgePrompt = fmt.Sprintf("%s: interrupted by human after %dm without progress. Resume your pending events.", routerRetryMark, mins)
@@ -931,7 +941,7 @@ func (sp *Super) runRouterNudge(attempt *liveAgent, mins int, manual bool) {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	if sp.routerNudgeInFlight != attempt {
-		return
+		return err
 	}
 	sp.routerNudgeInFlight = nil
 	if err != nil {
@@ -940,7 +950,7 @@ func (sp *Super) runRouterNudge(attempt *liveAgent, mins int, manual bool) {
 			sp.addEntryLocked("event", mainThread, fmt.Sprintf("Collie 卡住了 %d 分钟没有动静，自动续跑未成功；可以在终端里看看它，或在 自动化 → 设置 里给 Collie 换一个 agent", mins), routerName, "error")
 		}
 		sp.changedLocked()
-		return
+		return err
 	}
 	sp.recordRouterPromptLocked(nudgePrompt)
 	now := sp.now()
@@ -965,6 +975,7 @@ func (sp *Super) runRouterNudge(attempt *liveAgent, mins int, manual bool) {
 		sp.addSilentEntryLocked("event", mainThread, fmt.Sprintf("Collie 卡住了 %d 分钟没有动静，已自动打断让它继续", mins), "", "info")
 	}
 	sp.changedLocked()
+	return nil
 }
 
 // routerNudgeGraceActiveLocked reports whether the router just received a

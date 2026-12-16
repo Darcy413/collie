@@ -860,11 +860,15 @@ type restartRouterRequest struct {
 
 func (s *Server) superNudgeRouter(w http.ResponseWriter, r *http.Request) {
 	if err := s.sup.NudgeRouter(r.Context()); err != nil {
-		code := http.StatusConflict
+		code := http.StatusBadGateway
+		if errors.Is(err, errRouterNotLive) || errors.Is(err, errRouterNotWorking) ||
+			errors.Is(err, errRouterNudgeBusy) || errors.Is(err, errRouterNudgeBlocked) {
+			code = http.StatusConflict
+		}
 		writeJSON(w, code, map[string]any{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusAccepted, map[string]any{"ok": true, "mode": "nudge"})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "mode": "nudge"})
 }
 
 func (s *Server) superRestartRouter(w http.ResponseWriter, r *http.Request) {
