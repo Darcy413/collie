@@ -4217,10 +4217,37 @@
     ].join(", ");
 
     let activeTarget = null;
+    let pendingTarget = null;
+    let pendingTargetUntil = 0;
+    let lastOutsidePressAt = 0;
+    let lastAppliedAt = 0;
+    let lastAppliedKey = "";
+    let touchCollapseTimer = 0;
     let dismissedKey = "";
     let isPointerDown = false;
     let touchTimer = 0;
     let evalRAF = 0;
+    const nowTs = () => (typeof performance !== "undefined" && typeof performance.now === "function" ? performance.now() : Date.now());
+    const clearTouchCollapseTimer = () => {
+      if (touchCollapseTimer) { clearTimeout(touchCollapseTimer); touchCollapseTimer = 0; }
+    };
+    const clearPendingTarget = () => {
+      pendingTarget = null;
+      pendingTargetUntil = 0;
+    };
+    const getLockedTarget = () => {
+      if (activeTarget) return activeTarget;
+      if (pendingTarget && nowTs() <= pendingTargetUntil) return pendingTarget;
+      return resolveSelectionTarget();
+    };
+    const lockPendingTarget = (ttlMs = 800) => {
+      const t = getLockedTarget();
+      if (t) {
+        pendingTarget = t;
+        pendingTargetUntil = nowTs() + ttlMs;
+      }
+      return t;
+    };
 
     const isTouchMode = () => {
       if (typeof window.matchMedia !== "function") return false;
@@ -4251,6 +4278,7 @@
       setOpenState(tdBar, tdBarBtn, false);
     };
     const hideAll = () => {
+      clearTouchCollapseTimer();
       activeTarget = null;
       hideDesktopPop();
       hideTouchBars();
@@ -4405,6 +4433,11 @@
         hideAll();
         return;
       }
+      clearTouchCollapseTimer();
+      clearPendingTarget();
+      lastOutsidePressAt = 0;
+      lastAppliedAt = 0;
+      lastAppliedKey = "";
       activeTarget = target;
       if (isTouchMode()) {
         hideDesktopPop();
@@ -4479,12 +4512,22 @@
       }
     };
 
-    const applySelectionQuote = (target) => {
-      const t = target || activeTarget || resolveSelectionTarget();
+    const applySelectionQuote = (target, opts = {}) => {
+      const now = nowTs();
+      const t = target || getLockedTarget();
+      if (opts.dedupe && lastAppliedAt && now - lastAppliedAt < 450 && (!t || !lastAppliedKey || t.key === lastAppliedKey)) {
+        return false;
+      }
+      clearTimeout(touchTimer);
+      touchTimer = 0;
+      clearTouchCollapseTimer();
       dismissedKey = "";
+      clearPendingTarget();
       hideAll();
       try { window.getSelection?.()?.removeAllRanges?.(); } catch {}
-      if (!t || !t.entry) return;
+      if (!t || !t.entry) return false;
+      lastAppliedAt = now;
+      lastAppliedKey = t.key || "";
       if (t.scope === "drawer" && activeThreadRoot && tdDrawer && !tdDrawer.hidden) {
         drawerReplyTarget = t.entry.id;
         drawerReplyExcerpt = t.excerpt;
@@ -4492,7 +4535,7 @@
         const th = resolveThread(info, activeThreadRoot, activeThreadAnchor);
         if (th) updateThreadTargetBanner(th, info.byId);
         $("#td-input")?.focus?.({ preventScroll: true });
-        return;
+        return true;
       }
       if (replyTo?.mode === "supplement" && replyTo.entry !== t.entry.id) {
         const inp = $("#super-input");
@@ -4503,32 +4546,85 @@
         }
       }
       setReply(t.entry, { mode: "quote", excerptText: t.excerpt, topic: t.topic, focus: true });
+      return true;
     };
 
-    const bindActionBtn = (btn) => {
+    const bindActionBtn = (btn, opts = {}) => {
       if (!btn) return;
-      const keepSelection = (ev) => {
-        ev.preventDefault();
-        ev.stopPropagation();
+      const ignoreBtnChild = (ev) => !!(opts.barOnly && ev?.target && (ev.target === opts.btn || ev.target.closest?.("button") === opts.btn));
+      let lockedTarget = null;
+      let touchStartPt = null;
+      const capturePress = (ev, prevent = true) => {
+        if (ignoreBtnChild(ev)) return null;
+        if (prevent) ev.preventDefault?.();
+        ev.stopPropagation?.();
+        clearTouchCollapseTimer();
+        const t = lockPendingTarget(800);
+        if (t) lockedTarget = t;
+        return t;
       };
-      btn.addEventListener("pointerdown", keepSelection);
-      btn.addEventListener("mousedown", keepSelection);
+      btn.addEventListener("touchstart", (ev) => {
+        if (ignoreBtnChild(ev)) return;
+        const pt = ev.touches?.[0] || ev.changedTouches?.[0] || null;
+        touchStartPt = pt ? { x: pt.clientX, y: pt.clientY } : null;
+        capturePress(ev, true);
+      }, { passive: false });
+      btn.addEventListener("touchend", (ev) => {
+        if (ignoreBtnChild(ev)) return;
+        ev.preventDefault?.();
+        ev.stopPropagation?.();
+        const endPt = ev.changedTouches?.[0] || ev.touches?.[0] || null;
+        const startPt = touchStartPt;
+        touchStartPt = null;
+        if (startPt && endPt && Math.hypot(endPt.clientX - startPt.clientX, endPt.clientY - startPt.clientY) > 28) {
+          lockedTarget = null;
+          return;
+        }
+        const t = lockedTarget || getLockedTarget();
+        lockedTarget = null;
+        if (t) applySelectionQuote(t, { dedupe: true });
+      }, { passive: false });
+      btn.addEventListener("touchcancel", () => {
+        touchStartPt = null;
+        lockedTarget = null;
+      }, { passive: true });
+      btn.addEventListener("pointerdown", (ev) => {
+        capturePress(ev, true);
+      });
+      btn.addEventListener("mousedown", (ev) => {
+        capturePress(ev, true);
+      });
       btn.addEventListener("click", (ev) => {
-        ev.preventDefault();
-        ev.stopPropagation();
-        applySelectionQuote(activeTarget);
+        if (ignoreBtnChild(ev)) return;
+        ev.preventDefault?.();
+        ev.stopPropagation?.();
+        const t = lockedTarget || getLockedTarget();
+        lockedTarget = null;
+        applySelectionQuote(t, { dedupe: true });
       });
     };
     bindActionBtn(popBtn);
     bindActionBtn(mainBarBtn);
     bindActionBtn(tdBarBtn);
+    bindActionBtn(mainBar, { barOnly: true, btn: mainBarBtn });
+    bindActionBtn(tdBar, { barOnly: true, btn: tdBarBtn });
 
-    document.addEventListener("pointerdown", (ev) => {
-      if (ev.target?.closest?.(".sel-quote-pop, .sel-quote-bar")) return;
-      isPointerDown = true;
-      dismissedKey = "";
-      if (!isTouchMode()) hideDesktopPop();
-    }, { capture: true });
+    const onDocPressStart = (ev) => {
+      if (ev.target?.closest?.(".sel-quote-pop, .sel-quote-bar")) {
+        clearTouchCollapseTimer();
+        lockPendingTarget(800);
+        return;
+      }
+      lastOutsidePressAt = nowTs();
+      clearPendingTarget();
+      if (ev.type === "pointerdown") {
+        isPointerDown = true;
+        dismissedKey = "";
+        if (!isTouchMode()) hideDesktopPop();
+      }
+    };
+    document.addEventListener("touchstart", onDocPressStart, { capture: true, passive: true });
+    document.addEventListener("pointerdown", onDocPressStart, { capture: true });
     document.addEventListener("pointerup", (ev) => {
       if (ev.target?.closest?.(".sel-quote-pop, .sel-quote-bar")) return;
       isPointerDown = false;
@@ -4552,20 +4648,44 @@
     document.addEventListener("keydown", (ev) => {
       if (!ev || ev.key !== "Escape" || ev.isComposing || ev.keyCode === 229) return;
       if (!isAnyOpen()) return;
-      dismissedKey = activeTarget?.key || "";
+      dismissedKey = activeTarget?.key || pendingTarget?.key || "";
+      clearPendingTarget();
       hideAll();
       ev.preventDefault();
     });
     document.addEventListener("selectionchange", () => {
       if (isTouchMode()) {
         clearTimeout(touchTimer);
+        touchTimer = 0;
         const sel = window.getSelection?.();
         if (!sel || sel.isCollapsed) {
           dismissedKey = "";
+          const now = nowTs();
+          if (pendingTarget && now <= pendingTargetUntil) {
+            activeTarget = null;
+            return;
+          }
+          if (activeTarget && isAnyOpen() && (!lastOutsidePressAt || now - lastOutsidePressAt > 400)) {
+            pendingTarget = activeTarget;
+            pendingTargetUntil = now + 350;
+            activeTarget = null;
+            clearTouchCollapseTimer();
+            touchCollapseTimer = setTimeout(() => {
+              touchCollapseTimer = 0;
+              if (!activeTarget) {
+                clearPendingTarget();
+                hideTouchBars();
+              }
+            }, 220);
+            return;
+          }
+          clearTouchCollapseTimer();
+          clearPendingTarget();
           hideTouchBars();
           activeTarget = null;
           return;
         }
+        clearTouchCollapseTimer();
         touchTimer = setTimeout(() => {
           touchTimer = 0;
           evaluateNow();
@@ -4587,7 +4707,10 @@
         activeTarget = null;
       }
     }, { passive: true });
-    window.addEventListener("hashchange", () => hideAll());
+    window.addEventListener("hashchange", () => {
+      clearPendingTarget();
+      hideAll();
+    });
   }
 
   // ───────────────────────────── Inline cite input & # quick autocomplete

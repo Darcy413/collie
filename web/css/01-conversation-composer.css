@@ -104,25 +104,52 @@
 }
 .mine-media.is-single .thumb {
   --thumb-max-w: min(340px, 74vw);
-  --thumb-max-h: 260px;
+  --thumb-max-h: 300px;
   position: relative;
+  inline-size: fit-content;
+  max-inline-size: min(var(--thumb-max-w), 100%);
+  block-size: auto;
+}
+.mine-media.is-single .thumb[style*="--thumb-ar"] {
+  inline-size: min(
+    calc(var(--thumb-nat-w, 9999px) + 2px),
+    var(--thumb-max-w),
+    calc(var(--thumb-max-h) * var(--thumb-ar) + 2px)
+  );
+}
+.mine-media.is-single .thumb:not([style*="--thumb-ar"]):has(img:not([src])):not(.broken),
+.mine-media.is-single .thumb:not([style*="--thumb-ar"]):has(img.is-img-loading:not([width])):not(.broken) {
   inline-size: var(--thumb-max-w);
   block-size: auto;
   aspect-ratio: 4 / 3;
   max-block-size: var(--thumb-max-h);
 }
-.mine-media.is-single .thumb:has(img:not([src])):not(.broken),
-.mine-media.is-single .thumb:has(img.is-img-loading:not([width])):not(.broken) {
-  inline-size: var(--thumb-max-w);
+.mine-media.is-single .thumb[style*="--thumb-ar"]:has(img:not([src])):not(.broken) {
   block-size: auto;
+  aspect-ratio: var(--thumb-ar);
+  max-block-size: calc(var(--thumb-max-h) + 2px);
+  background: var(--img-skel);
 }
 .mine-media.is-single .thumb img {
+  position: static;
+  display: block;
+  inline-size: auto;
+  block-size: auto;
+  max-inline-size: 100%;
+  max-block-size: var(--thumb-max-h);
+  object-fit: contain;
+}
+.mine-media.is-single .thumb[style*="--thumb-ar"] img {
+  inline-size: 100%;
+  block-size: auto;
+}
+.mine-media.is-single .thumb:not([style*="--thumb-ar"]):has(img:not([src])):not(.broken) img,
+.mine-media.is-single .thumb:not([style*="--thumb-ar"]):has(img.is-img-loading:not([width])):not(.broken) img {
   position: absolute;
   inset: 0;
   inline-size: 100%;
   block-size: 100%;
   max-block-size: none;
-  object-fit: contain;
 }
 .mine-media.is-grid-2 .thumbs {
   display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -145,7 +172,7 @@
 @media (max-width: 760px) {
   .mine-media { max-width: min(86%, 300px); }
   .msg.user.is-media-only { max-width: min(88%, 340px); }
-  .mine-media.is-single .thumb { --thumb-max-w: min(280px, 78vw); --thumb-max-h: 240px; }
+  .mine-media.is-single .thumb { --thumb-max-w: min(280px, 78vw); --thumb-max-h: 280px; }
   .mine-media.is-grid-2 .thumbs { width: min(280px, 78vw); }
   .mine-media.is-grid-3 .thumbs { width: min(296px, 80vw); }
 }

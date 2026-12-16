@@ -453,7 +453,11 @@ function createHarness({ withKatex = false, mobile = false } = {}) {
   // Plain text triggers 0 xterm / katex injections
   const plainHtml = T.md("这是一段普通纯文本消息，包含 **粗体** 和 *斜体*。");
   assert.ok(plainHtml.includes("<em>斜体</em>"), "italic renders in plain text");
-  assert.equal(headAdded.length, 0, "plain text must trigger 0 lazy script/css injections");
+  assert.equal(
+    headAdded.filter((n) => n.tagName === "SCRIPT" || n.tagName === "LINK").length,
+    0,
+    "plain text must trigger 0 lazy script/css injections",
+  );
 
   // Pending math triggers ensureKaTeX singleton once and updates mdCache on load
   const mathSrc = "行内公式 $E = mc^2$";

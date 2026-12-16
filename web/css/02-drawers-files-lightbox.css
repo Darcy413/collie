@@ -2318,7 +2318,7 @@ body.reading-file .main { grid-column: 1 !important; grid-row: 1 !important; dis
   object-fit: contain; background: var(--img-bg);
   opacity: 1;
 }
-.msg.user .thumbs > .thumb:only-child { --thumb-max-w: 100%; --thumb-max-h: 260px; }
+.msg.user:not(.is-media-only) .thumbs > .thumb:only-child { --thumb-max-w: 100%; --thumb-max-h: 260px; }
 .thumb.md-thumb, .md-img-btn {
   --thumb-max-w: 440px;
   --thumb-max-h: 260px;

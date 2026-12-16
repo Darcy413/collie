@@ -41,12 +41,53 @@
     composerDispatchBarEnabled: () => composerDispatchBarEnabled(),
   };
   const darkMQ = matchMedia("(prefers-color-scheme: dark)");
+  function makeThemeColorMeta(content, media = "", kind = "") {
+    const m = document.createElement("meta");
+    m.setAttribute?.("name", "theme-color");
+    m.name = "theme-color";
+    m.setAttribute?.("content", content);
+    m.content = content;
+    if (media) {
+      m.setAttribute?.("media", media);
+      m.media = media;
+    }
+    if (kind) {
+      if (m.dataset) m.dataset.themeColor = kind;
+      m.setAttribute?.("data-theme-color", kind);
+    }
+    return m;
+  }
   function syncThemeColor(t, dark, coatId = prefs.coat()) {
     const coat = COAT_BY_ID.get(coatId) || COATS[0];
     const lightBg = coat.bgLight;
     const darkBg = coat.bgDark;
     const color = dark ? darkBg : lightBg;
+    const scheme = t === "light" || t === "dark" ? t : "light dark";
+    const root = document.documentElement;
+    if (root?.style) {
+      root.style.colorScheme = scheme;
+      root.style.backgroundColor = color;
+    }
+    if (document.body?.style) {
+      document.body.style.backgroundColor = color;
+    }
     const metas = $$('meta[name="theme-color"]');
+    const head = document.head || metas[0]?.parentNode || null;
+    if (head && typeof document.createElement === "function" && typeof head.appendChild === "function") {
+      // iOS standalone PWA caches in-place <meta name="theme-color"> mutations;
+      // remove old nodes and append fresh one(s) so WebKit resamples the status bar.
+      for (const m of metas) {
+        if (typeof m.remove === "function") m.remove();
+        else m.parentNode?.removeChild?.(m);
+      }
+      if (t === "system") {
+        head.appendChild(makeThemeColorMeta(lightBg, "(prefers-color-scheme: light)", "light"));
+        head.appendChild(makeThemeColorMeta(darkBg, "(prefers-color-scheme: dark)", "dark"));
+      } else {
+        head.appendChild(makeThemeColorMeta(color));
+      }
+      return color;
+    }
     if (!metas.length) return color;
     if (t === "system" && metas.length >= 2) {
       const lightMeta = metas.find((m) => m.dataset?.themeColor === "light") || metas[0];
@@ -57,8 +98,11 @@
       darkMeta.content = darkBg;
       for (const m of metas) {
         if (m !== lightMeta && m !== darkMeta) {
-          m.setAttribute("media", "not all");
-          m.content = color;
+          if (typeof m.remove === "function") m.remove();
+          else {
+            m.setAttribute("media", "not all");
+            m.content = color;
+          }
         }
       }
       return color;
@@ -67,6 +111,8 @@
       if (i === 0) {
         m.removeAttribute("media");
         m.content = color;
+      } else if (typeof m.remove === "function") {
+        m.remove();
       } else {
         m.setAttribute("media", "not all");
         m.content = color;
@@ -82,8 +128,12 @@
     if (f === "sans") delete root.dataset.font; else root.dataset.font = f;
     delete root.dataset.accent;
     if (x === "normal") delete root.dataset.text; else root.dataset.text = x;
+    const scheme = t === "light" || t === "dark" ? t : "light dark";
     const cs = $('meta[name="color-scheme"]');
-    if (cs) cs.content = t === "light" || t === "dark" ? t : "light dark";
+    if (cs) {
+      cs.content = scheme;
+      cs.setAttribute?.("content", scheme);
+    }
     const dark = t === "dark" || (t === "system" && darkMQ.matches);
     syncThemeColor(t, dark, c);
     dispatchEvent(new Event("collie:theme"));

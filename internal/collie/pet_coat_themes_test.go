@@ -194,16 +194,39 @@ assert.equal(firstStylePos > 0 && coatScriptPos > 0 && coatScriptPos < firstStyl
 const headScripts = [...headHtml.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
 function makeMeta(name, content, media = "", themeColorKind = "") {
   const attrs = new Map();
+  if (name) attrs.set("name", String(name));
+  if (content !== undefined) attrs.set("content", String(content));
   if (media) attrs.set("media", media);
-  return {
+  const el = {
+    tagName: "META",
     name,
     content,
+    media,
     dataset: themeColorKind ? { themeColor: themeColorKind } : {},
-    setAttribute(k, v) { attrs.set(k, String(v)); },
+    parentNode: null,
+    setAttribute(k, v) {
+      const s = String(v);
+      attrs.set(k, s);
+      if (k === "name") el.name = s;
+      else if (k === "content") el.content = s;
+      else if (k === "media") el.media = s;
+      else if (k === "data-theme-color") el.dataset.themeColor = s;
+    },
     getAttribute(k) { return attrs.get(k) ?? null; },
-    removeAttribute(k) { attrs.delete(k); },
+    removeAttribute(k) {
+      attrs.delete(k);
+      if (k === "media") el.media = "";
+    },
     hasAttribute(k) { return attrs.has(k); },
+    remove() {
+      if (el.parentNode && Array.isArray(el.parentNode.children)) {
+        const idx = el.parentNode.children.indexOf(el);
+        if (idx >= 0) el.parentNode.children.splice(idx, 1);
+      }
+      el.parentNode = null;
+    },
   };
+  return el;
 }
 function runPrePaint(storedTheme, storedCoat, storedAccent = null) {
   const cs = makeMeta("color-scheme", "light dark");
@@ -352,6 +375,13 @@ getEl("#re-draft")._qs["button"] = makeEl("#re-draft button");
 const metaCS = makeMeta("color-scheme", "light dark");
 const metaLight = makeMeta("theme-color", "#ffffff", "(prefers-color-scheme: light)", "light");
 const metaDark = makeMeta("theme-color", "#111113", "(prefers-color-scheme: dark)", "dark");
+const headEl = makeEl("head");
+headEl.tagName = "HEAD";
+headEl.appendChild = (c) => { c.parentNode = headEl; headEl.children.push(c); return c; };
+headEl.removeChild = (c) => { const i = headEl.children.indexOf(c); if (i >= 0) headEl.children.splice(i, 1); c.parentNode = null; return c; };
+headEl.appendChild(metaCS);
+headEl.appendChild(metaLight);
+headEl.appendChild(metaDark);
 const storage = new Map();
 const winListeners = new Map();
 let darkMatches = false;
@@ -360,12 +390,15 @@ let themeEvents = 0;
 const doc = {
   documentElement: makeEl("html"),
   body: makeEl("body"),
+  head: headEl,
   hidden: false,
   hasFocus: () => true,
-  createElement: (tag) => makeEl(tag),
+  createElement: (tag) => (String(tag || "").toLowerCase() === "meta" ? makeMeta("", "") : makeEl(tag)),
   getElementById: (id) => getEl("#" + id),
   querySelector: (sel) => (sel === 'meta[name="color-scheme"]' ? metaCS : sel === "dialog[open]" ? null : getEl(sel)),
-  querySelectorAll: (sel) => (sel === 'meta[name="theme-color"]' ? [metaLight, metaDark] : []),
+  querySelectorAll: (sel) => (sel === 'meta[name="theme-color"]'
+    ? headEl.children.filter((n) => n && n.tagName === "META" && (n.name === "theme-color" || n.getAttribute?.("name") === "theme-color"))
+    : []),
   addEventListener() {},
   removeEventListener() {},
 };
@@ -422,11 +455,14 @@ const T = ctx.__test;
 const htmlEl = doc.documentElement;
 const prefsBody = getEl("#prefs-body");
 
+const themeMetas = () => doc.querySelectorAll('meta[name="theme-color"]');
+
 // 4a) Default state
 assert.equal(T.prefs.coat(), "border-collie");
 assert.equal(htmlEl.dataset.coat, undefined, "default border-collie must omit data-coat");
-assert.equal(metaLight.content, "#ffffff");
-assert.equal(metaDark.content, "#111113");
+assert.equal(themeMetas().length, 2);
+assert.equal(themeMetas()[0].content, "#ffffff");
+assert.equal(themeMetas()[1].content, "#111113");
 
 // 4b) Render appearance panel in Chinese: 3+3 groups, dual dots, order lang -> theme -> coat -> text (no accent row)
 T.setView("prefs");
@@ -463,11 +499,16 @@ function clickCoat(id) {
 
 for (const c of OFFICIAL_COATS) {
   const beforeEv = themeEvents;
+  const prevMetas = themeMetas();
   clickCoat(c.id);
+  const curMetas = themeMetas();
   assert.equal(storage.get("collie.coat"), JSON.stringify(c.id));
   assert.equal(htmlEl.dataset.coat, c.isDefault ? undefined : c.id);
-  assert.equal(metaLight.content, c.bgLight, "system light meta synced for " + c.id);
-  assert.equal(metaDark.content, c.bgDark, "system dark meta synced for " + c.id);
+  assert.equal(curMetas.length, 2, "system mode keeps 2 fresh theme-color metas for " + c.id);
+  assert.notEqual(curMetas[0], prevMetas[0], "system light meta rebuilt for " + c.id);
+  assert.notEqual(curMetas[1], prevMetas[1], "system dark meta rebuilt for " + c.id);
+  assert.equal(curMetas[0].content, c.bgLight, "system light meta synced for " + c.id);
+  assert.equal(curMetas[1].content, c.bgDark, "system dark meta synced for " + c.id);
   assert.equal(themeEvents > beforeEv, true, "collie:theme event dispatched for " + c.id);
   assert.equal(
     prefsBody.innerHTML.includes('class="coat-opt on" role="radio" aria-checked="true" tabindex="0" data-v="' + c.id + '"'),
@@ -476,22 +517,27 @@ for (const c of OFFICIAL_COATS) {
   );
 }
 
-// Explicit dark + coat updates pinned theme-color meta cleanly
+// Explicit dark + coat updates pinned theme-color meta cleanly (1 fresh node, zero media="not all")
 clickCoat("shiba");
 storage.set("collie.theme", JSON.stringify("dark"));
 T.applyLook();
 assert.equal(htmlEl.dataset.theme, "dark");
 assert.equal(htmlEl.dataset.coat, "shiba");
-assert.equal(metaLight.hasAttribute("media"), false);
-assert.equal(metaLight.content, "#1c1713");
+assert.equal(themeMetas().length, 1);
+assert.equal(themeMetas()[0].hasAttribute("media"), false);
+assert.equal(themeMetas()[0].content, "#1c1713");
 storage.set("collie.theme", JSON.stringify("light"));
 T.applyLook();
-assert.equal(metaLight.content, "#faf4e8");
+assert.equal(themeMetas().length, 1);
+assert.equal(themeMetas()[0].hasAttribute("media"), false);
+assert.equal(themeMetas()[0].content, "#faf4e8");
 storage.set("collie.theme", JSON.stringify("system"));
 T.applyLook();
-assert.equal(metaLight.getAttribute("media"), "(prefers-color-scheme: light)");
-assert.equal(metaLight.content, "#faf4e8");
-assert.equal(metaDark.content, "#1c1713");
+assert.equal(themeMetas().length, 2);
+assert.equal(themeMetas()[0].getAttribute("media"), "(prefers-color-scheme: light)");
+assert.equal(themeMetas()[0].content, "#faf4e8");
+assert.equal(themeMetas()[1].getAttribute("media"), "(prefers-color-scheme: dark)");
+assert.equal(themeMetas()[1].content, "#1c1713");
 
 // 4d) Keyboard navigation across all 6 radios (ArrowRight, ArrowLeft, End, Home)
 const fakeCoatGroup = makeEl("coat-rg");

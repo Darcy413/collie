@@ -108,21 +108,25 @@
       if (e.target?.tagName !== "IMG") return;
       const p = e.target.parentElement?.dataset?.img;
       const inFixedGrid = !!e.target.closest?.(".file-gallery:not(.is-1), .md-gallery:not(.is-1)");
-      if (p && e.target.naturalWidth > 0 && e.target.naturalHeight > 0 && !thumbDims.has(p)) {
+      if (p && e.target.naturalWidth > 0 && e.target.naturalHeight > 0) {
         const w = e.target.naturalWidth, h = e.target.naturalHeight;
-        thumbDims.set(p, { w, h });
-        invalidateMdCacheForImage(p);
+        const isNew = !thumbDims.has(p);
+        if (isNew) {
+          thumbDims.set(p, { w, h });
+          invalidateMdCacheForImage(p);
+        }
         const stampDims = () => {
           for (const el of document.querySelectorAll(".thumb[data-img] img")) {
-            if (el.parentElement?.dataset?.img === p && !el.getAttribute("width")
+            if (el.parentElement?.dataset?.img === p
               && !el.closest?.(".file-gallery:not(.is-1), .md-gallery:not(.is-1)")) {
-              el.width = w;
-              el.height = h;
+              syncThumbAspect(el, w, h);
             }
           }
         };
-        if (inFixedGrid || collieInitialAnchor || activeJump) stampDims();
-        else withCollieStreamScrollAnchor(box, stampDims);
+        if (isNew || !e.target.getAttribute?.("width")) {
+          if (inFixedGrid || collieInitialAnchor || activeJump) stampDims();
+          else withCollieStreamScrollAnchor(box, stampDims);
+        }
       }
       if (collieInitialAnchor) applyInitialAnchor();
       else if (!inFixedGrid) reconcileCollieGeometry();

@@ -24560,21 +24560,25 @@
       if (e.target?.tagName !== "IMG") return;
       const p = e.target.parentElement?.dataset?.img;
       const inFixedGrid = !!e.target.closest?.(".file-gallery:not(.is-1), .md-gallery:not(.is-1)");
-      if (p && e.target.naturalWidth > 0 && e.target.naturalHeight > 0 && !thumbDims.has(p)) {
+      if (p && e.target.naturalWidth > 0 && e.target.naturalHeight > 0) {
         const w = e.target.naturalWidth, h = e.target.naturalHeight;
-        thumbDims.set(p, { w, h });
-        invalidateMdCacheForImage(p);
+        const isNew = !thumbDims.has(p);
+        if (isNew) {
+          thumbDims.set(p, { w, h });
+          invalidateMdCacheForImage(p);
+        }
         const stampDims = () => {
           for (const el of document.querySelectorAll(".thumb[data-img] img")) {
-            if (el.parentElement?.dataset?.img === p && !el.getAttribute("width")
+            if (el.parentElement?.dataset?.img === p
               && !el.closest?.(".file-gallery:not(.is-1), .md-gallery:not(.is-1)")) {
-              el.width = w;
-              el.height = h;
+              syncThumbAspect(el, w, h);
             }
           }
         };
-        if (inFixedGrid || collieInitialAnchor || activeJump) stampDims();
-        else withCollieStreamScrollAnchor(box, stampDims);
+        if (isNew || !e.target.getAttribute?.("width")) {
+          if (inFixedGrid || collieInitialAnchor || activeJump) stampDims();
+          else withCollieStreamScrollAnchor(box, stampDims);
+        }
       }
       if (collieInitialAnchor) applyInitialAnchor();
       else if (!inFixedGrid) reconcileCollieGeometry();
@@ -32654,12 +32658,53 @@
     composerDispatchBarEnabled: () => composerDispatchBarEnabled(),
   };
   const darkMQ = matchMedia("(prefers-color-scheme: dark)");
+  function makeThemeColorMeta(content, media = "", kind = "") {
+    const m = document.createElement("meta");
+    m.setAttribute?.("name", "theme-color");
+    m.name = "theme-color";
+    m.setAttribute?.("content", content);
+    m.content = content;
+    if (media) {
+      m.setAttribute?.("media", media);
+      m.media = media;
+    }
+    if (kind) {
+      if (m.dataset) m.dataset.themeColor = kind;
+      m.setAttribute?.("data-theme-color", kind);
+    }
+    return m;
+  }
   function syncThemeColor(t, dark, coatId = prefs.coat()) {
     const coat = COAT_BY_ID.get(coatId) || COATS[0];
     const lightBg = coat.bgLight;
     const darkBg = coat.bgDark;
     const color = dark ? darkBg : lightBg;
+    const scheme = t === "light" || t === "dark" ? t : "light dark";
+    const root = document.documentElement;
+    if (root?.style) {
+      root.style.colorScheme = scheme;
+      root.style.backgroundColor = color;
+    }
+    if (document.body?.style) {
+      document.body.style.backgroundColor = color;
+    }
     const metas = $$('meta[name="theme-color"]');
+    const head = document.head || metas[0]?.parentNode || null;
+    if (head && typeof document.createElement === "function" && typeof head.appendChild === "function") {
+      // iOS standalone PWA caches in-place <meta name="theme-color"> mutations;
+      // remove old nodes and append fresh one(s) so WebKit resamples the status bar.
+      for (const m of metas) {
+        if (typeof m.remove === "function") m.remove();
+        else m.parentNode?.removeChild?.(m);
+      }
+      if (t === "system") {
+        head.appendChild(makeThemeColorMeta(lightBg, "(prefers-color-scheme: light)", "light"));
+        head.appendChild(makeThemeColorMeta(darkBg, "(prefers-color-scheme: dark)", "dark"));
+      } else {
+        head.appendChild(makeThemeColorMeta(color));
+      }
+      return color;
+    }
     if (!metas.length) return color;
     if (t === "system" && metas.length >= 2) {
       const lightMeta = metas.find((m) => m.dataset?.themeColor === "light") || metas[0];
@@ -32670,8 +32715,11 @@
       darkMeta.content = darkBg;
       for (const m of metas) {
         if (m !== lightMeta && m !== darkMeta) {
-          m.setAttribute("media", "not all");
-          m.content = color;
+          if (typeof m.remove === "function") m.remove();
+          else {
+            m.setAttribute("media", "not all");
+            m.content = color;
+          }
         }
       }
       return color;
@@ -32680,6 +32728,8 @@
       if (i === 0) {
         m.removeAttribute("media");
         m.content = color;
+      } else if (typeof m.remove === "function") {
+        m.remove();
       } else {
         m.setAttribute("media", "not all");
         m.content = color;
@@ -32695,8 +32745,12 @@
     if (f === "sans") delete root.dataset.font; else root.dataset.font = f;
     delete root.dataset.accent;
     if (x === "normal") delete root.dataset.text; else root.dataset.text = x;
+    const scheme = t === "light" || t === "dark" ? t : "light dark";
     const cs = $('meta[name="color-scheme"]');
-    if (cs) cs.content = t === "light" || t === "dark" ? t : "light dark";
+    if (cs) {
+      cs.content = scheme;
+      cs.setAttribute?.("content", scheme);
+    }
     const dark = t === "dark" || (t === "system" && darkMQ.matches);
     syncThemeColor(t, dark, c);
     dispatchEvent(new Event("collie:theme"));
@@ -46249,8 +46303,36 @@
   const thumbMeta = new Map(); // path -> { size, machine, path }
   const thumbDims = new Map(); // path -> { w, h } natural dimensions to keep 0px layout stability on redraws
   const decodedThumbs = new Set(); // path or URL already decoded -> zero fade delay on redraws
+  function syncThumbAspect(img, w, h) {
+    if (!img || !(w > 0) || !(h > 0)) return;
+    const btn = img.parentElement;
+    if (!btn?.classList?.contains?.("thumb")) return;
+    if (img.closest?.(".mine-media.is-grid-2, .mine-media.is-grid-3, .file-gallery:not(.is-1), .md-gallery:not(.is-1)")) return;
+    if (!img.getAttribute?.("width")) {
+      img.width = w;
+      img.height = h;
+      img.setAttribute?.("width", String(w));
+      img.setAttribute?.("height", String(h));
+    }
+    if (btn.style && typeof btn.style.setProperty === "function") {
+      btn.style.setProperty("--thumb-ar", String(Number((w / h).toFixed(6))));
+      btn.style.setProperty("--thumb-nat-w", `${w}px`);
+    }
+  }
   function revealDecodedImg(img, key = "") {
     if (!img) return;
+    const p = img.parentElement?.dataset?.img || "";
+    const nw = img.naturalWidth || 0, nh = img.naturalHeight || 0;
+    if (nw > 0 && nh > 0) {
+      if (p && !thumbDims.has(p)) {
+        thumbDims.set(p, { w: nw, h: nh });
+        invalidateMdCacheForImage(p);
+      }
+      syncThumbAspect(img, nw, nh);
+    } else if (p) {
+      const dim = thumbDims.get(p);
+      if (dim) syncThumbAspect(img, dim.w, dim.h);
+    }
     if (key) decodedThumbs.add(key);
     img.classList?.remove("is-img-loading");
     if (img.closest?.("#super-thread")) compensateCollieAsyncAnchor(img);
@@ -46361,7 +46443,12 @@
     const cls = clsParts.length ? ` class="${clsParts.join(" ")}"` : "";
     return cls + (src ? ` src="${src}"` : "") + (dim ? ` width="${dim.w}" height="${dim.h}"` : "");
   };
-  const thumbBtn = (p) => `<button type="button" class="thumb" data-img="${esc(p)}" aria-label="${esc(tx("file.viewImgTip", "查看大图 {name}", { name: p.split("/").pop() || tx("lb.image", "图片") }))}"><img alt="" decoding="async"${thumbImgAttrs(p)}></button>`;
+  const thumbSingleArAttr = (p) => {
+    const dim = thumbDims.get(p);
+    if (!dim || !(dim.w > 0) || !(dim.h > 0)) return "";
+    return ` style="--thumb-ar:${Number((dim.w / dim.h).toFixed(6))};--thumb-nat-w:${dim.w}px"`;
+  };
+  const thumbBtn = (p) => `<button type="button" class="thumb" data-img="${esc(p)}" aria-label="${esc(tx("file.viewImgTip", "查看大图 {name}", { name: p.split("/").pop() || tx("lb.image", "图片") }))}"${thumbSingleArAttr(p)}><img alt="" decoding="async"${thumbImgAttrs(p)}></button>`;
   async function loadThumb(img) {
     const p = img?.parentElement?.dataset?.img;
     if (!p) return;
@@ -46370,7 +46457,7 @@
       withCollieStreamScrollAnchor(img, () => {
         applyThumbSrc(img, thumbs.get(p), p);
         const dim = thumbDims.get(p);
-        if (dim) { img.width = dim.w; img.height = dim.h; }
+        if (dim) syncThumbAspect(img, dim.w, dim.h);
       });
       return;
     }
@@ -47354,7 +47441,7 @@
       withCollieStreamScrollAnchor(img, () => {
         applyThumbSrc(img, thumbs.get(p), p);
         const dim = thumbDims.get(p);
-        if (dim) { img.width = dim.w; img.height = dim.h; }
+        if (dim) syncThumbAspect(img, dim.w, dim.h);
       });
       return;
     }
@@ -47397,8 +47484,21 @@
     const img = e.target;
     if (img?.tagName !== "IMG") return;
     const p = img.parentElement?.dataset?.img || "";
-    if (p && img.naturalWidth > 0 && img.naturalHeight > 0 && !thumbDims.has(p)) {
-      thumbDims.set(p, { w: img.naturalWidth, h: img.naturalHeight });
+    const nw = img.naturalWidth || 0, nh = img.naturalHeight || 0;
+    if (nw > 0 && nh > 0) {
+      const isNew = !!(p && !thumbDims.has(p));
+      if (isNew) {
+        thumbDims.set(p, { w: nw, h: nh });
+        invalidateMdCacheForImage(p);
+      }
+      syncThumbAspect(img, nw, nh);
+      if (isNew && typeof document.querySelectorAll === "function") {
+        for (const el of document.querySelectorAll(".thumb[data-img] img")) {
+          if (el !== img && el.parentElement?.dataset?.img === p) {
+            syncThumbAspect(el, nw, nh);
+          }
+        }
+      }
     }
     if (img.classList?.contains("is-img-loading")) {
       revealDecodedImg(img, p || img.getAttribute("src") || "");
@@ -69233,10 +69333,37 @@
     ].join(", ");
 
     let activeTarget = null;
+    let pendingTarget = null;
+    let pendingTargetUntil = 0;
+    let lastOutsidePressAt = 0;
+    let lastAppliedAt = 0;
+    let lastAppliedKey = "";
+    let touchCollapseTimer = 0;
     let dismissedKey = "";
     let isPointerDown = false;
     let touchTimer = 0;
     let evalRAF = 0;
+    const nowTs = () => (typeof performance !== "undefined" && typeof performance.now === "function" ? performance.now() : Date.now());
+    const clearTouchCollapseTimer = () => {
+      if (touchCollapseTimer) { clearTimeout(touchCollapseTimer); touchCollapseTimer = 0; }
+    };
+    const clearPendingTarget = () => {
+      pendingTarget = null;
+      pendingTargetUntil = 0;
+    };
+    const getLockedTarget = () => {
+      if (activeTarget) return activeTarget;
+      if (pendingTarget && nowTs() <= pendingTargetUntil) return pendingTarget;
+      return resolveSelectionTarget();
+    };
+    const lockPendingTarget = (ttlMs = 800) => {
+      const t = getLockedTarget();
+      if (t) {
+        pendingTarget = t;
+        pendingTargetUntil = nowTs() + ttlMs;
+      }
+      return t;
+    };
 
     const isTouchMode = () => {
       if (typeof window.matchMedia !== "function") return false;
@@ -69267,6 +69394,7 @@
       setOpenState(tdBar, tdBarBtn, false);
     };
     const hideAll = () => {
+      clearTouchCollapseTimer();
       activeTarget = null;
       hideDesktopPop();
       hideTouchBars();
@@ -69421,6 +69549,11 @@
         hideAll();
         return;
       }
+      clearTouchCollapseTimer();
+      clearPendingTarget();
+      lastOutsidePressAt = 0;
+      lastAppliedAt = 0;
+      lastAppliedKey = "";
       activeTarget = target;
       if (isTouchMode()) {
         hideDesktopPop();
@@ -69495,12 +69628,22 @@
       }
     };
 
-    const applySelectionQuote = (target) => {
-      const t = target || activeTarget || resolveSelectionTarget();
+    const applySelectionQuote = (target, opts = {}) => {
+      const now = nowTs();
+      const t = target || getLockedTarget();
+      if (opts.dedupe && lastAppliedAt && now - lastAppliedAt < 450 && (!t || !lastAppliedKey || t.key === lastAppliedKey)) {
+        return false;
+      }
+      clearTimeout(touchTimer);
+      touchTimer = 0;
+      clearTouchCollapseTimer();
       dismissedKey = "";
+      clearPendingTarget();
       hideAll();
       try { window.getSelection?.()?.removeAllRanges?.(); } catch {}
-      if (!t || !t.entry) return;
+      if (!t || !t.entry) return false;
+      lastAppliedAt = now;
+      lastAppliedKey = t.key || "";
       if (t.scope === "drawer" && activeThreadRoot && tdDrawer && !tdDrawer.hidden) {
         drawerReplyTarget = t.entry.id;
         drawerReplyExcerpt = t.excerpt;
@@ -69508,7 +69651,7 @@
         const th = resolveThread(info, activeThreadRoot, activeThreadAnchor);
         if (th) updateThreadTargetBanner(th, info.byId);
         $("#td-input")?.focus?.({ preventScroll: true });
-        return;
+        return true;
       }
       if (replyTo?.mode === "supplement" && replyTo.entry !== t.entry.id) {
         const inp = $("#super-input");
@@ -69519,32 +69662,85 @@
         }
       }
       setReply(t.entry, { mode: "quote", excerptText: t.excerpt, topic: t.topic, focus: true });
+      return true;
     };
 
-    const bindActionBtn = (btn) => {
+    const bindActionBtn = (btn, opts = {}) => {
       if (!btn) return;
-      const keepSelection = (ev) => {
-        ev.preventDefault();
-        ev.stopPropagation();
+      const ignoreBtnChild = (ev) => !!(opts.barOnly && ev?.target && (ev.target === opts.btn || ev.target.closest?.("button") === opts.btn));
+      let lockedTarget = null;
+      let touchStartPt = null;
+      const capturePress = (ev, prevent = true) => {
+        if (ignoreBtnChild(ev)) return null;
+        if (prevent) ev.preventDefault?.();
+        ev.stopPropagation?.();
+        clearTouchCollapseTimer();
+        const t = lockPendingTarget(800);
+        if (t) lockedTarget = t;
+        return t;
       };
-      btn.addEventListener("pointerdown", keepSelection);
-      btn.addEventListener("mousedown", keepSelection);
+      btn.addEventListener("touchstart", (ev) => {
+        if (ignoreBtnChild(ev)) return;
+        const pt = ev.touches?.[0] || ev.changedTouches?.[0] || null;
+        touchStartPt = pt ? { x: pt.clientX, y: pt.clientY } : null;
+        capturePress(ev, true);
+      }, { passive: false });
+      btn.addEventListener("touchend", (ev) => {
+        if (ignoreBtnChild(ev)) return;
+        ev.preventDefault?.();
+        ev.stopPropagation?.();
+        const endPt = ev.changedTouches?.[0] || ev.touches?.[0] || null;
+        const startPt = touchStartPt;
+        touchStartPt = null;
+        if (startPt && endPt && Math.hypot(endPt.clientX - startPt.clientX, endPt.clientY - startPt.clientY) > 28) {
+          lockedTarget = null;
+          return;
+        }
+        const t = lockedTarget || getLockedTarget();
+        lockedTarget = null;
+        if (t) applySelectionQuote(t, { dedupe: true });
+      }, { passive: false });
+      btn.addEventListener("touchcancel", () => {
+        touchStartPt = null;
+        lockedTarget = null;
+      }, { passive: true });
+      btn.addEventListener("pointerdown", (ev) => {
+        capturePress(ev, true);
+      });
+      btn.addEventListener("mousedown", (ev) => {
+        capturePress(ev, true);
+      });
       btn.addEventListener("click", (ev) => {
-        ev.preventDefault();
-        ev.stopPropagation();
-        applySelectionQuote(activeTarget);
+        if (ignoreBtnChild(ev)) return;
+        ev.preventDefault?.();
+        ev.stopPropagation?.();
+        const t = lockedTarget || getLockedTarget();
+        lockedTarget = null;
+        applySelectionQuote(t, { dedupe: true });
       });
     };
     bindActionBtn(popBtn);
     bindActionBtn(mainBarBtn);
     bindActionBtn(tdBarBtn);
+    bindActionBtn(mainBar, { barOnly: true, btn: mainBarBtn });
+    bindActionBtn(tdBar, { barOnly: true, btn: tdBarBtn });
 
-    document.addEventListener("pointerdown", (ev) => {
-      if (ev.target?.closest?.(".sel-quote-pop, .sel-quote-bar")) return;
-      isPointerDown = true;
-      dismissedKey = "";
-      if (!isTouchMode()) hideDesktopPop();
-    }, { capture: true });
+    const onDocPressStart = (ev) => {
+      if (ev.target?.closest?.(".sel-quote-pop, .sel-quote-bar")) {
+        clearTouchCollapseTimer();
+        lockPendingTarget(800);
+        return;
+      }
+      lastOutsidePressAt = nowTs();
+      clearPendingTarget();
+      if (ev.type === "pointerdown") {
+        isPointerDown = true;
+        dismissedKey = "";
+        if (!isTouchMode()) hideDesktopPop();
+      }
+    };
+    document.addEventListener("touchstart", onDocPressStart, { capture: true, passive: true });
+    document.addEventListener("pointerdown", onDocPressStart, { capture: true });
     document.addEventListener("pointerup", (ev) => {
       if (ev.target?.closest?.(".sel-quote-pop, .sel-quote-bar")) return;
       isPointerDown = false;
@@ -69568,20 +69764,44 @@
     document.addEventListener("keydown", (ev) => {
       if (!ev || ev.key !== "Escape" || ev.isComposing || ev.keyCode === 229) return;
       if (!isAnyOpen()) return;
-      dismissedKey = activeTarget?.key || "";
+      dismissedKey = activeTarget?.key || pendingTarget?.key || "";
+      clearPendingTarget();
       hideAll();
       ev.preventDefault();
     });
     document.addEventListener("selectionchange", () => {
       if (isTouchMode()) {
         clearTimeout(touchTimer);
+        touchTimer = 0;
         const sel = window.getSelection?.();
         if (!sel || sel.isCollapsed) {
           dismissedKey = "";
+          const now = nowTs();
+          if (pendingTarget && now <= pendingTargetUntil) {
+            activeTarget = null;
+            return;
+          }
+          if (activeTarget && isAnyOpen() && (!lastOutsidePressAt || now - lastOutsidePressAt > 400)) {
+            pendingTarget = activeTarget;
+            pendingTargetUntil = now + 350;
+            activeTarget = null;
+            clearTouchCollapseTimer();
+            touchCollapseTimer = setTimeout(() => {
+              touchCollapseTimer = 0;
+              if (!activeTarget) {
+                clearPendingTarget();
+                hideTouchBars();
+              }
+            }, 220);
+            return;
+          }
+          clearTouchCollapseTimer();
+          clearPendingTarget();
           hideTouchBars();
           activeTarget = null;
           return;
         }
+        clearTouchCollapseTimer();
         touchTimer = setTimeout(() => {
           touchTimer = 0;
           evaluateNow();
@@ -69603,7 +69823,10 @@
         activeTarget = null;
       }
     }, { passive: true });
-    window.addEventListener("hashchange", () => hideAll());
+    window.addEventListener("hashchange", () => {
+      clearPendingTarget();
+      hideAll();
+    });
   }
 
   // ───────────────────────────── Inline cite input & # quick autocomplete

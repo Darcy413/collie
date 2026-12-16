@@ -98,15 +98,37 @@ const headScripts = [...headHtml.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(
 assert.ok(headScripts.length > 0, "expected pre-paint inline script in <head>");
 function makeMeta(name, content, media = "", themeColorKind = "") {
   const attrs = new Map();
+  if (name) attrs.set("name", String(name));
+  if (content !== undefined) attrs.set("content", String(content));
   if (media) attrs.set("media", media);
   const el = {
+    tagName: "META",
     name,
     content,
+    media,
     dataset: themeColorKind ? { themeColor: themeColorKind } : {},
-    setAttribute(k, v) { attrs.set(k, String(v)); },
+    parentNode: null,
+    setAttribute(k, v) {
+      const s = String(v);
+      attrs.set(k, s);
+      if (k === "name") el.name = s;
+      else if (k === "content") el.content = s;
+      else if (k === "media") el.media = s;
+      else if (k === "data-theme-color") el.dataset.themeColor = s;
+    },
     getAttribute(k) { return attrs.get(k) ?? null; },
-    removeAttribute(k) { attrs.delete(k); },
+    removeAttribute(k) {
+      attrs.delete(k);
+      if (k === "media") el.media = "";
+    },
     hasAttribute(k) { return attrs.has(k); },
+    remove() {
+      if (el.parentNode && Array.isArray(el.parentNode.children)) {
+        const idx = el.parentNode.children.indexOf(el);
+        if (idx >= 0) el.parentNode.children.splice(idx, 1);
+      }
+      el.parentNode = null;
+    },
   };
   return el;
 }
@@ -225,6 +247,21 @@ getEl("#re-draft")._qs["button"] = makeEl("#re-draft button");
 const metaCS = makeMeta("color-scheme", "light dark");
 const metaLight = makeMeta("theme-color", "#ffffff", "(prefers-color-scheme: light)", "light");
 const metaDark = makeMeta("theme-color", "#111113", "(prefers-color-scheme: dark)", "dark");
+const headEl = makeEl("head", "HEAD");
+headEl.appendChild = (c) => {
+  c.parentNode = headEl;
+  headEl.children.push(c);
+  return c;
+};
+headEl.removeChild = (c) => {
+  const i = headEl.children.indexOf(c);
+  if (i >= 0) headEl.children.splice(i, 1);
+  c.parentNode = null;
+  return c;
+};
+headEl.appendChild(metaCS);
+headEl.appendChild(metaLight);
+headEl.appendChild(metaDark);
 let osDark = false;
 const mqListeners = [];
 const winListeners = new Map();
@@ -233,15 +270,17 @@ const storage = new Map();
 const doc = {
   documentElement: makeEl("html"),
   body: makeEl("body"),
-  head: makeEl("head"),
+  head: headEl,
   activeElement: null,
   hidden: false,
   hasFocus: () => true,
-  createElement: (tag) => makeEl(tag, tag.toUpperCase()),
+  createElement: (tag) => (String(tag || "").toLowerCase() === "meta" ? makeMeta("", "") : makeEl(tag, tag.toUpperCase())),
   createDocumentFragment: () => makeEl("frag", "FRAGMENT"),
   getElementById: (id) => getEl("#" + id),
   querySelector: (sel) => (sel === 'meta[name="color-scheme"]' ? metaCS : sel === "dialog[open]" ? null : getEl(sel)),
-  querySelectorAll: (sel) => (sel === 'meta[name="theme-color"]' ? [metaLight, metaDark] : []),
+  querySelectorAll: (sel) => (sel === 'meta[name="theme-color"]'
+    ? headEl.children.filter((n) => n && n.tagName === "META" && (n.name === "theme-color" || n.getAttribute?.("name") === "theme-color"))
+    : []),
   addEventListener() {}, removeEventListener() {},
 };
 doc.activeElement = doc.body;
@@ -290,47 +329,74 @@ const instrumented = appSrc.replace(
 vm.runInNewContext(instrumented, ctx, { filename: "web/app.js" });
 const T = ctx.__test;
 
-// 4a) System mode restores clean media-scoped pair with zero duplicate un-media'd tags
-assert.equal(metaCS.content, "light dark");
-assert.equal(metaLight.getAttribute("media"), "(prefers-color-scheme: light)");
-assert.equal(metaLight.content, "#ffffff");
-assert.equal(metaDark.getAttribute("media"), "(prefers-color-scheme: dark)");
-assert.equal(metaDark.content, "#111113");
+const themeMetas = () => doc.querySelectorAll('meta[name="theme-color"]');
 
-// 4b) Manual dark pins exactly one active #111113 theme-color and silences the duplicate
+// 4a) System mode replaces initial nodes with a clean media-scoped pair and syncs root scheme/bg
+const bootMetas = themeMetas();
+assert.equal(metaCS.content, "light dark");
+assert.equal(doc.documentElement.style.colorScheme, "light dark");
+assert.equal(doc.documentElement.style.backgroundColor, "#ffffff");
+assert.equal(doc.body.style.backgroundColor, "#ffffff");
+assert.equal(bootMetas.length, 2);
+assert.notEqual(bootMetas[0], metaLight, "syncThemeColor must replace initial light meta with a fresh node");
+assert.notEqual(bootMetas[1], metaDark, "syncThemeColor must replace initial dark meta with a fresh node");
+assert.equal(bootMetas[0].getAttribute("media"), "(prefers-color-scheme: light)");
+assert.equal(bootMetas[0].content, "#ffffff");
+assert.equal(bootMetas[1].getAttribute("media"), "(prefers-color-scheme: dark)");
+assert.equal(bootMetas[1].content, "#111113");
+
+// 4b) Manual dark replaces old nodes with exactly one media-less #111113 tag (zero media="not all")
 storage.set("collie.theme", JSON.stringify("dark"));
 T.applyLook();
+const darkMetas = themeMetas();
 assert.equal(doc.documentElement.dataset.theme, "dark");
 assert.equal(metaCS.content, "dark");
-assert.equal(metaLight.hasAttribute("media"), false);
-assert.equal(metaLight.content, "#111113");
-assert.equal(metaDark.getAttribute("media"), "not all");
+assert.equal(doc.documentElement.style.colorScheme, "dark");
+assert.equal(doc.documentElement.style.backgroundColor, "#111113");
+assert.equal(doc.body.style.backgroundColor, "#111113");
+assert.equal(darkMetas.length, 1);
+assert.notEqual(darkMetas[0], bootMetas[0]);
+assert.equal(darkMetas[0].hasAttribute("media"), false);
+assert.equal(darkMetas[0].content, "#111113");
+assert.equal(darkMetas.some((m) => m.getAttribute("media") === "not all"), false);
 
-// 4c) Manual light pins exactly one active #ffffff theme-color even when OS is dark
+// 4c) Manual light replaces with one fresh media-less #ffffff tag even when OS is dark
 osDark = true;
 storage.set("collie.theme", JSON.stringify("light"));
 T.applyLook();
+const lightMetas = themeMetas();
 assert.equal(doc.documentElement.dataset.theme, "light");
 assert.equal(metaCS.content, "light");
-assert.equal(metaLight.hasAttribute("media"), false);
-assert.equal(metaLight.content, "#ffffff");
-assert.equal(metaDark.getAttribute("media"), "not all");
+assert.equal(doc.documentElement.style.colorScheme, "light");
+assert.equal(doc.documentElement.style.backgroundColor, "#ffffff");
+assert.equal(doc.body.style.backgroundColor, "#ffffff");
+assert.equal(lightMetas.length, 1);
+assert.notEqual(lightMetas[0], darkMetas[0]);
+assert.equal(lightMetas[0].hasAttribute("media"), false);
+assert.equal(lightMetas[0].content, "#ffffff");
 
-// 4d) Returning to system restores both media-scoped tags and follows OS changes
+// 4d) Returning to system replaces with two fresh media-scoped tags and follows OS changes
 storage.set("collie.theme", JSON.stringify("system"));
 T.applyLook();
+const sysMetas = themeMetas();
 assert.equal(doc.documentElement.dataset.theme, undefined);
 assert.equal(metaCS.content, "light dark");
-assert.equal(metaLight.getAttribute("media"), "(prefers-color-scheme: light)");
-assert.equal(metaLight.content, "#ffffff");
-assert.equal(metaDark.getAttribute("media"), "(prefers-color-scheme: dark)");
-assert.equal(metaDark.content, "#111113");
+assert.equal(doc.documentElement.style.colorScheme, "light dark");
+assert.equal(doc.documentElement.style.backgroundColor, "#111113");
+assert.equal(doc.body.style.backgroundColor, "#111113");
+assert.equal(sysMetas.length, 2);
+assert.equal(sysMetas[0].getAttribute("media"), "(prefers-color-scheme: light)");
+assert.equal(sysMetas[0].content, "#ffffff");
+assert.equal(sysMetas[1].getAttribute("media"), "(prefers-color-scheme: dark)");
+assert.equal(sysMetas[1].content, "#111113");
 
-// 4e) Cross-tab storage event updates theme-color dynamically
+// 4e) Cross-tab storage event updates theme-color dynamically with fresh node
 storage.set("collie.theme", JSON.stringify("dark"));
 ctx.dispatchEvent({ type: "storage", key: "collie.theme" });
-assert.equal(metaLight.hasAttribute("media"), false);
-assert.equal(metaLight.content, "#111113");
+const storageMetas = themeMetas();
+assert.equal(storageMetas.length, 1);
+assert.equal(storageMetas[0].hasAttribute("media"), false);
+assert.equal(storageMetas[0].content, "#111113");
 
 console.log("top immersive & notes label contracts ok");
 `

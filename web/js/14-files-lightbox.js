@@ -1741,8 +1741,36 @@
   const thumbMeta = new Map(); // path -> { size, machine, path }
   const thumbDims = new Map(); // path -> { w, h } natural dimensions to keep 0px layout stability on redraws
   const decodedThumbs = new Set(); // path or URL already decoded -> zero fade delay on redraws
+  function syncThumbAspect(img, w, h) {
+    if (!img || !(w > 0) || !(h > 0)) return;
+    const btn = img.parentElement;
+    if (!btn?.classList?.contains?.("thumb")) return;
+    if (img.closest?.(".mine-media.is-grid-2, .mine-media.is-grid-3, .file-gallery:not(.is-1), .md-gallery:not(.is-1)")) return;
+    if (!img.getAttribute?.("width")) {
+      img.width = w;
+      img.height = h;
+      img.setAttribute?.("width", String(w));
+      img.setAttribute?.("height", String(h));
+    }
+    if (btn.style && typeof btn.style.setProperty === "function") {
+      btn.style.setProperty("--thumb-ar", String(Number((w / h).toFixed(6))));
+      btn.style.setProperty("--thumb-nat-w", `${w}px`);
+    }
+  }
   function revealDecodedImg(img, key = "") {
     if (!img) return;
+    const p = img.parentElement?.dataset?.img || "";
+    const nw = img.naturalWidth || 0, nh = img.naturalHeight || 0;
+    if (nw > 0 && nh > 0) {
+      if (p && !thumbDims.has(p)) {
+        thumbDims.set(p, { w: nw, h: nh });
+        invalidateMdCacheForImage(p);
+      }
+      syncThumbAspect(img, nw, nh);
+    } else if (p) {
+      const dim = thumbDims.get(p);
+      if (dim) syncThumbAspect(img, dim.w, dim.h);
+    }
     if (key) decodedThumbs.add(key);
     img.classList?.remove("is-img-loading");
     if (img.closest?.("#super-thread")) compensateCollieAsyncAnchor(img);
@@ -1853,7 +1881,12 @@
     const cls = clsParts.length ? ` class="${clsParts.join(" ")}"` : "";
     return cls + (src ? ` src="${src}"` : "") + (dim ? ` width="${dim.w}" height="${dim.h}"` : "");
   };
-  const thumbBtn = (p) => `<button type="button" class="thumb" data-img="${esc(p)}" aria-label="${esc(tx("file.viewImgTip", "查看大图 {name}", { name: p.split("/").pop() || tx("lb.image", "图片") }))}"><img alt="" decoding="async"${thumbImgAttrs(p)}></button>`;
+  const thumbSingleArAttr = (p) => {
+    const dim = thumbDims.get(p);
+    if (!dim || !(dim.w > 0) || !(dim.h > 0)) return "";
+    return ` style="--thumb-ar:${Number((dim.w / dim.h).toFixed(6))};--thumb-nat-w:${dim.w}px"`;
+  };
+  const thumbBtn = (p) => `<button type="button" class="thumb" data-img="${esc(p)}" aria-label="${esc(tx("file.viewImgTip", "查看大图 {name}", { name: p.split("/").pop() || tx("lb.image", "图片") }))}"${thumbSingleArAttr(p)}><img alt="" decoding="async"${thumbImgAttrs(p)}></button>`;
   async function loadThumb(img) {
     const p = img?.parentElement?.dataset?.img;
     if (!p) return;
@@ -1862,7 +1895,7 @@
       withCollieStreamScrollAnchor(img, () => {
         applyThumbSrc(img, thumbs.get(p), p);
         const dim = thumbDims.get(p);
-        if (dim) { img.width = dim.w; img.height = dim.h; }
+        if (dim) syncThumbAspect(img, dim.w, dim.h);
       });
       return;
     }
@@ -2846,7 +2879,7 @@
       withCollieStreamScrollAnchor(img, () => {
         applyThumbSrc(img, thumbs.get(p), p);
         const dim = thumbDims.get(p);
-        if (dim) { img.width = dim.w; img.height = dim.h; }
+        if (dim) syncThumbAspect(img, dim.w, dim.h);
       });
       return;
     }
@@ -2889,8 +2922,21 @@
     const img = e.target;
     if (img?.tagName !== "IMG") return;
     const p = img.parentElement?.dataset?.img || "";
-    if (p && img.naturalWidth > 0 && img.naturalHeight > 0 && !thumbDims.has(p)) {
-      thumbDims.set(p, { w: img.naturalWidth, h: img.naturalHeight });
+    const nw = img.naturalWidth || 0, nh = img.naturalHeight || 0;
+    if (nw > 0 && nh > 0) {
+      const isNew = !!(p && !thumbDims.has(p));
+      if (isNew) {
+        thumbDims.set(p, { w: nw, h: nh });
+        invalidateMdCacheForImage(p);
+      }
+      syncThumbAspect(img, nw, nh);
+      if (isNew && typeof document.querySelectorAll === "function") {
+        for (const el of document.querySelectorAll(".thumb[data-img] img")) {
+          if (el !== img && el.parentElement?.dataset?.img === p) {
+            syncThumbAspect(el, nw, nh);
+          }
+        }
+      }
     }
     if (img.classList?.contains("is-img-loading")) {
       revealDecodedImg(img, p || img.getAttribute("src") || "");
