@@ -1233,6 +1233,13 @@
       : "";
     return `<div class="im-actions">${termHtml}<button type="button" class="im-act is-nudge" data-router-nudge="1"${routerNudgeInFlight ? " disabled" : ""}>${esc(nudgeLbl)}</button></div>`;
   }
+  function isCompactTypingState(info) {
+    return !!(info && !info.offline && (
+      info.phase === "queued"
+      || info.phase === "waking"
+      || (info.phase === "working" && info.health !== "slow" && info.health !== "stuck")
+    ));
+  }
   function renderRouterTypingBubbleHTML(info) {
     const name = identityDisplayName();
     if (info.offline) {
@@ -1240,11 +1247,11 @@
       return `<div class="im-bubble is-offline"><div class="im-main"><span class="im-static-dot" aria-hidden="true"></span><span class="im-text">${esc(txt)}</span></div></div>`;
     }
     if (info.phase === "waking" || info.phase === "queued") {
-      const txt = info.phase === "waking"
+      const base = info.phase === "waking"
         ? tx("collie.typing.waking", "{name} 正在醒来…", { name })
         : tx("collie.typing.queued", "排队等待 {name} 接手…", { name });
-      const elap = info.elapsedMs >= 1000 ? `<span class="im-elapsed">${esc(formatCompactDuration(info.elapsedMs))}</span>` : "";
-      return `<div class="im-bubble is-queued"><div class="im-main"><span class="im-queue-dot" aria-hidden="true"></span><span class="im-text">${esc(txt)}</span>${elap}</div></div>`;
+      const tip = info.elapsedMs >= 1000 ? `${base} · ${formatCompactDuration(info.elapsedMs)}` : base;
+      return `<div class="im-bubble is-queued is-compact" title="${esc(tip)}" aria-label="${esc(tip)}"><span class="im-dots is-queued" aria-hidden="true"><span></span><span></span><span></span></span></div>`;
     }
     if (info.health === "stuck") {
       const silentStr = formatCompactDuration(Math.max(info.silentMs, 60000), { short: true });
@@ -1275,18 +1282,16 @@
         : "";
       return `<div class="im-bubble is-slow"><div class="im-main"><span class="im-dots is-slow" aria-hidden="true"><span></span><span></span><span></span></span><span class="im-text">${esc(txt)}</span>${metaHtml}</div></div>${noteHtml}`;
     }
-    const txt = info.source === "worker"
+    const base = info.source === "worker"
       ? tx("collie.typing.workerReport", "{name} 正在整理后台汇报…", { name })
       : info.source === "timer"
         ? tx("collie.typing.timer", "{name} 正在处理定时任务…", { name })
         : tx("collie.typing.processing", "{name} 正在处理…", { name });
-    const badgeHtml = info.hasRecentProgress && info.elapsedMs >= 1000
-      ? `<span class="im-badge is-active"><span class="im-badge-dot" aria-hidden="true"></span>${esc(tx("collie.typing.activeBadge", "活跃 · {elapsed}", { elapsed: formatCompactDuration(info.elapsedMs) }))}</span>`
-      : (info.elapsedMs >= 1000 ? `<span class="im-elapsed">${esc(formatCompactDuration(info.elapsedMs))}</span>` : "");
-    const noteHtml = info.busyTopicCount > 1
-      ? `<div class="td-wk-note">${esc(tx("collie.typing.multiTopic", "正并行处理 {n} 个话题", { n: info.busyTopicCount }))}</div>`
-      : "";
-    return `<div class="im-bubble is-active"><div class="im-main"><span class="im-dots" aria-hidden="true"><span></span><span></span><span></span></span><span class="im-text">${esc(txt)}</span>${badgeHtml}</div></div>${noteHtml}`;
+    const parts = [base];
+    if (info.elapsedMs >= 1000) parts.push(formatCompactDuration(info.elapsedMs));
+    if (info.busyTopicCount > 1) parts.push(tx("collie.typing.multiTopic", "正并行处理 {n} 个话题", { n: info.busyTopicCount }));
+    const tip = parts.join(" · ");
+    return `<div class="im-bubble is-active is-compact" title="${esc(tip)}" aria-label="${esc(tip)}"><span class="im-dots" aria-hidden="true"><span></span><span></span><span></span></span></div>`;
   }
   function isSuperWorkingRetrying(r) {
     return !!(r && r.turn_kind === "chat" && !r.replied && !r.dreaming && !r.handover && r.activity === "retrying");

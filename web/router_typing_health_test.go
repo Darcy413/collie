@@ -242,9 +242,14 @@ const thTimer = info1.allThreads.get("e4");
 
 assert.equal(H.syncDrawerWorking(thA, { allowAutoScroll: true }), true);
 assert.equal(tdWorkingEl.hidden, false);
+assert.ok(tdWorkingEl.className.includes("is-compact"), "active stage must use compact progressive-disclosure layout");
+assert.ok(tdWorkingEl.innerHTML.includes("im-bubble is-active is-compact"), "active stage must render compact 3-dot pill");
 assert.ok(tdWorkingEl.innerHTML.includes("im-dots"), "active stage must render iMessage 3-dot wave");
-assert.ok(tdWorkingEl.innerHTML.includes("Collie 正在处理…"), "default nickname must be Collie, got: " + tdWorkingEl.innerHTML);
-assert.ok(tdWorkingEl.innerHTML.includes("活跃 · 24s"), "active stage with fresh progress must show green active badge, got: " + tdWorkingEl.innerHTML);
+assert.equal(tdWorkingEl.innerHTML.includes("im-text"), false, "active stage must omit visible text label");
+assert.equal(tdWorkingEl.innerHTML.includes("im-badge"), false, "active stage must omit green active badge");
+assert.equal(tdWorkingEl.innerHTML.includes("td-wk-top"), false, "active stage must omit redundant sender name row");
+assert.ok(tdWorkingEl.innerHTML.includes('title="Collie 正在处理… · 24s"'), "active stage title must carry dynamic nickname + elapsed, got: " + tdWorkingEl.innerHTML);
+assert.ok(tdWorkingEl.innerHTML.includes('aria-label="Collie 正在处理… · 24s"'), "active stage aria-label must carry dynamic nickname + elapsed, got: " + tdWorkingEl.innerHTML);
 assert.equal(tdWorkingEl.innerHTML.includes("主 Agent"), false);
 
 // Waiting-timer topic without router_busy must NOT show #td-working
@@ -257,15 +262,16 @@ assert.ok(thPopList.innerHTML.includes("is-collie-busy"), "topic list must mark 
 assert.ok(thPopList.innerHTML.includes("Collie 处理中，"), "topic list must include accessible Collie prefix, got: " + thPopList.innerHTML);
 assert.ok(thPopList.innerHTML.includes("is-waiting"), "waiting timer topic must remain distinct");
 
-// 2) Custom nickname ("小牧") dynamically propagates across drawer, main timeline, and topic list!
+// 2) Custom nickname ("小牧") dynamically propagates across drawer title/aria-label, main timeline, and topic list!
 H.setNickname("小牧");
 H.syncDrawerWorking(thA, { allowAutoScroll: true });
-assert.ok(tdWorkingEl.innerHTML.includes("小牧 正在处理…"), "custom nickname must update #td-working: " + tdWorkingEl.innerHTML);
+assert.ok(tdWorkingEl.innerHTML.includes('title="小牧 正在处理… · 24s"'), "custom nickname must update compact #td-working title: " + tdWorkingEl.innerHTML);
+assert.ok(tdWorkingEl.innerHTML.includes('aria-label="小牧 正在处理… · 24s"'), "custom nickname must update compact #td-working aria-label: " + tdWorkingEl.innerHTML);
 assert.equal(tdWorkingEl.innerHTML.includes("Collie 正在处理"), false);
 H.renderMenu();
 assert.ok(thPopList.innerHTML.includes("小牧 处理中，"), "custom nickname must update topic list prefix: " + thPopList.innerHTML);
 
-// 3) Stage 2 slow (silent vs active output) + topbar state
+// 3) Stage 2 slow progressively expands with amber bubble + concise nickname copy + topbar state
 H.setSup({
   router: {
     alive: true, status: "working", pane_id: "w1:p1", turn_kind: "chat",
@@ -281,13 +287,15 @@ H.setSup({
   threads: [],
 });
 H.syncDrawerWorking(H.threads(baseEntries).allThreads.get("e1"), { allowAutoScroll: true });
+assert.equal(tdWorkingEl.className.includes("is-compact"), false, "slow stage must progressively expand out of compact mode");
 assert.ok(tdWorkingEl.innerHTML.includes("is-slow"), "slow stage must render amber is-slow bubble");
+assert.ok(tdWorkingEl.innerHTML.includes("im-text"), "slow stage must reveal visible text");
 assert.ok(tdWorkingEl.innerHTML.includes("小牧 处理较久 · 暂无新输出"), "slow silent copy must use custom nickname: " + tdWorkingEl.innerHTML);
 assert.equal(H.headState(win.__testHook ? { status: "working", health: "slow" } : {}).dot, "warn");
 H.renderMenu();
 assert.ok(thPopList.innerHTML.includes("小牧 耗时较久"), "topic list must show slow cue with custom nickname");
 
-// 4) Stage 3 stuck -> brick-red bubble with View Terminal & Interrupt/Resume buttons + English nickname ("Nova")
+// 4) Stage 3 stuck -> progressively expands brick-red bubble with View Terminal & Interrupt/Resume buttons + English nickname ("Nova")
 win.CollieI18n.setLang("en", { persist: false, notify: false });
 H.setNickname("Nova");
 const stuckRouter = {
@@ -306,6 +314,7 @@ H.setSup({
   threads: [],
 });
 H.syncDrawerWorking(H.threads(baseEntries).allThreads.get("e1"), { allowAutoScroll: true });
+assert.equal(tdWorkingEl.className.includes("is-compact"), false, "stuck stage must progressively expand out of compact mode");
 assert.ok(tdWorkingEl.innerHTML.includes("is-stuck"), "stuck stage must render is-stuck bubble");
 assert.ok(tdWorkingEl.innerHTML.includes("Nova may be stuck"), "en stuck copy must use custom nickname: " + tdWorkingEl.innerHTML);
 assert.ok(tdWorkingEl.innerHTML.includes("#/p/w1%3Ap9"), "stuck stage must link to router pane terminal");
@@ -317,7 +326,7 @@ assert.equal(H.headState(stuckRouter).dot, "failed");
 H.renderMenu();
 assert.ok(thPopList.innerHTML.includes("Nova stuck"), "topic list must show en stuck cue with custom nickname");
 
-// 5) Non-chat worker source copy
+// 5) Non-chat worker source copy (compact pill keeps worker-report copy in title & aria-label)
 win.CollieI18n.setLang("zh", { persist: false, notify: false });
 H.setSup({
   router: {
@@ -334,7 +343,9 @@ H.setSup({
   threads: [],
 });
 H.syncDrawerWorking(H.threads(baseEntries).allThreads.get("e1"), { allowAutoScroll: true });
-assert.ok(tdWorkingEl.innerHTML.includes("Nova 正在整理后台汇报…"), "worker trigger must show worker-report copy: " + tdWorkingEl.innerHTML);
+assert.ok(tdWorkingEl.innerHTML.includes('title="Nova 正在整理后台汇报… · 15s"'), "worker trigger compact pill must keep worker-report copy in title: " + tdWorkingEl.innerHTML);
+assert.ok(tdWorkingEl.innerHTML.includes('aria-label="Nova 正在整理后台汇报… · 15s"'), "worker trigger compact pill must keep worker-report copy in aria-label: " + tdWorkingEl.innerHTML);
+assert.equal(tdWorkingEl.innerHTML.includes("im-text"), false, "worker active stage must stay compact 3-dot pill");
 
 // 6) atBottom scroll guard: when user scrolled up reading history, mounting #td-working must NOT hijack scrollTop
 tdWorkingEl.hidden = true;

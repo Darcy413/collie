@@ -1627,8 +1627,12 @@
       const who = identityDisplayName();
       const avHtml = `<span class="td-av collie" aria-hidden="true">${collieAvatarImgHTML()}</span>`;
       const bubbleHtml = renderRouterTypingBubbleHTML(state);
-      tdWorkingEl.className = `td-working is-${state.offline ? "offline" : (state.phase === "working" ? (state.health || "active") : state.phase)}`;
-      tdWorkingEl.innerHTML = `<div class="td-rail">${avHtml}</div><div class="td-content"><div class="td-node-top td-wk-top"><span class="td-who">${esc(who)}</span></div>${bubbleHtml}</div>`;
+      const compact = isCompactTypingState(state);
+      const toneCls = state.offline ? "offline" : (state.phase === "working" ? (state.health || "active") : state.phase);
+      tdWorkingEl.className = `td-working is-${toneCls}${compact ? " is-compact" : ""}`;
+      tdWorkingEl.innerHTML = compact
+        ? `<div class="td-rail">${avHtml}</div><div class="td-content">${bubbleHtml}</div>`
+        : `<div class="td-rail">${avHtml}</div><div class="td-content"><div class="td-node-top td-wk-top"><span class="td-who">${esc(who)}</span></div>${bubbleHtml}</div>`;
       tdWorkingEl.hidden = false;
       if (opts?.allowAutoScroll && wasAtBottom && tdBodyEl) {
         setTdScrollTop(tdBodyEl.scrollHeight, 120);
