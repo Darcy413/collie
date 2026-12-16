@@ -2243,7 +2243,7 @@ html.is-idle .working-row .wk-t {
 .msg.assistant > :first-child { margin-top: 0; }
 .msg.assistant > :last-child:not(.msg-acts),
 .msg.assistant > :has(+ .msg-acts) { margin-bottom: 0; }
-.msg.assistant > :has(+ :is(.reply-receipt, .reply-receipt-wrap, .inplace-receipts)) { margin-bottom: 6px; }
+.msg.assistant > :not(.grounding-meta):has(+ :is(.reply-receipt, .reply-receipt-wrap, .inplace-receipts)) { margin-bottom: 0; }
 .msg.assistant p { margin: 0 0 1em; }
 .msg hr { border: 0; border-top: 1px solid var(--line); margin: 1.2em 0; }
 .msg.assistant h2, .msg.assistant h3, .msg.assistant h4 { font-size: 15.5px; font-weight: 600; margin: 1.5em 0 .5em; letter-spacing: -.01em; }
@@ -8527,7 +8527,7 @@ a.td-worker.is-ended:hover { color: var(--fg-2); }
 .td-text.td-user-text { white-space: pre-wrap; }
 .td-text > :first-child { margin-top: 0; }
 .td-text > :last-child { margin-bottom: 0; }
-.td-text > :has(+ :is(.reply-receipt, .reply-receipt-wrap)) { margin-bottom: 5px; }
+.td-text > :not(.grounding-meta):has(+ :is(.reply-receipt, .reply-receipt-wrap, .inplace-receipts)) { margin-bottom: 0; }
 .td-text p { margin: 0 0 .65em; }
 .td-text ul, .td-text ol { margin: .3em 0 .6em; padding-left: 1.25em; }
 .td-text li { margin: .26em 0; }
@@ -18132,7 +18132,7 @@ html.is-idle .np-skel-bar { animation: none; }
 .inplace-receipts {
   position: relative;
   display: flex; flex-direction: column; align-items: stretch; gap: 6px;
-  margin: 8px 0 4px;
+  margin: 10px 0 4px;
   padding: 2px 0 2px 13px;
   max-width: 100%; min-width: 0;
 }
@@ -18148,6 +18148,7 @@ html.is-idle .np-skel-bar { animation: none; }
   align-self: flex-end;
   align-items: flex-start;
   max-width: min(84%, 600px);
+  margin-top: 8px;
 }
 #v-collie .mine:has(> .mine-bubble-row > .silent-ack-slot.is-corner-paw:not([data-closing])) > .inplace-receipts {
   margin-top: 26px;
@@ -18374,7 +18375,7 @@ html.is-idle .np-skel-bar { animation: none; }
 
 .reply-receipt {
   display: block; max-width: 100%;
-  margin: 4px 0 4px;
+  margin: 11px 0 4px;
   transition: opacity .15s;
 }
 .reply-receipt-wrap {
@@ -18385,7 +18386,10 @@ html.is-idle .np-skel-bar { animation: none; }
   column-gap: 6px;
   row-gap: 2px;
   max-width: 100%;
-  margin: 4px 0 4px;
+  margin: 11px 0 4px;
+}
+:is(.reply-receipt, .reply-receipt-wrap) + .inplace-receipts {
+  margin-top: 4px;
 }
 .reply-receipt-wrap:has(> .silent-ack-slot[data-msg-state="processing"]:not([data-msg-reason])):not(.has-reply):not(:has(> .reply-receipt[open])),
 .reply-receipt-wrap.has-reaction:not(.has-msg-state):not(.has-reply):not(:has(> .reply-receipt[open])) {

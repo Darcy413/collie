@@ -35,6 +35,7 @@ assert.ok(appCss.includes(".msg-workers") && appCss.includes(".msg-worker-row"),
 assert.ok(/\.msg-worker-row\s*\{[^}]*border:\s*0;[^}]*background:\s*transparent;[^}]*box-shadow:\s*none;/m.test(appCss), "Scheme A row is frameless with zero background and zero shadow");
 assert.ok(/\.msg-worker-row\s+\.wk-ind\s*\{[^}]*contain:\s*layout style paint;/m.test(appCss), ".msg-worker-row .wk-ind isolates spinner paint");
 assert.ok(appCss.includes(".msg-workers + :is(.decision-wrap, .reply-opts)"), "spacing between .msg-workers and decision options present");
+assert.ok(appCss.includes(".msg-workers + :is(.reply-receipt, .reply-receipt-wrap, .inplace-receipts)"), "spacing between .msg-workers and receipt blocks present");
 
 function createEnv() {
   let fakeNow = Date.parse("2026-12-07T08:00:00.000Z");

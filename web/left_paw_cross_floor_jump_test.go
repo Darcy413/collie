@@ -170,7 +170,61 @@ const cacheSrc = fs.readFileSync(path.join(process.cwd(), "cache.js"), "utf8");
   const irLineIdx = cssSrc.indexOf(".inplace-receipts::before {");
   assert.ok(irLineIdx >= 0, "CSS must draw 1px vertical hairline on .inplace-receipts::before");
   const irLineBlk = cssSrc.slice(irLineIdx, cssSrc.indexOf("}", irLineIdx) + 1);
-  assert.ok(irLineBlk.includes("width: 1px;") && irLineBlk.includes("background: var(--line-2);"), ".inplace-receipts::before must render restrained 1px vertical hairline");
+  assert.ok(
+    irLineBlk.includes("left: 3px;") && irLineBlk.includes("top: 3px;") && irLineBlk.includes("bottom: 4px;") && irLineBlk.includes("width: 1px;") && irLineBlk.includes("background: var(--line-2);"),
+    ".inplace-receipts::before must render aligned 1px vertical hairline",
+  );
+  // Outer-loose, inner-tight receipt spacing invariants (prose -> receipt block > stacked receipt-to-receipt gap)
+  assert.ok(
+    cssSrc.includes(".msg.assistant > :not(.grounding-meta):has(+ :is(.reply-receipt, .reply-receipt-wrap, .inplace-receipts)) { margin-bottom: 0; }"),
+    "assistant prose before receipts must zero margin-bottom without disturbing .grounding-meta",
+  );
+  assert.ok(
+    cssSrc.includes(".td-text > :not(.grounding-meta):has(+ :is(.reply-receipt, .reply-receipt-wrap, .inplace-receipts)) { margin-bottom: 0; }"),
+    "thread drawer prose before receipts must zero margin-bottom without disturbing .grounding-meta",
+  );
+  const extractPx = (blk, prop) => {
+    const m = blk.match(new RegExp(prop + ":\\s*(\\d+(?:\\.\\d+)?)px"));
+    return m ? Number(m[1]) : NaN;
+  };
+  const rrBoxIdx = cssSrc.indexOf("\n.reply-receipt {\n");
+  assert.ok(rrBoxIdx >= 0, "CSS must define base .reply-receipt box block");
+  const rrBoxBlk = cssSrc.slice(rrBoxIdx, cssSrc.indexOf("}", rrBoxIdx) + 1);
+  const rrWrapBoxIdx = cssSrc.indexOf("\n.reply-receipt-wrap {\n");
+  assert.ok(rrWrapBoxIdx >= 0, "CSS must define .reply-receipt-wrap");
+  const rrWrapBoxBlk = cssSrc.slice(rrWrapBoxIdx, cssSrc.indexOf("}", rrWrapBoxIdx) + 1);
+  const adjRecSel = ":is(.reply-receipt, .reply-receipt-wrap) + .inplace-receipts {";
+  const adjRecIdx = cssSrc.indexOf(adjRecSel);
+  assert.ok(adjRecIdx >= 0, "CSS must define adjacent stacked receipt rule :is(.reply-receipt, .reply-receipt-wrap) + .inplace-receipts");
+  const adjRecBlk = cssSrc.slice(adjRecIdx, cssSrc.indexOf("}", adjRecIdx) + 1);
+  const rrTop = extractPx(rrBoxBlk, "margin");
+  const rrWrapTop = extractPx(rrWrapBoxBlk, "margin");
+  const irTop = extractPx(irWrapBlk, "margin");
+  const irPadTop = extractPx(irWrapBlk, "padding");
+  const adjTop = extractPx(adjRecBlk, "margin-top");
+  assert.ok(rrTop >= 10 && rrTop <= 12, ".reply-receipt outer margin-top must be 10-12px, got " + rrTop);
+  assert.ok(rrWrapTop >= 10 && rrWrapTop <= 12, ".reply-receipt-wrap outer margin-top must be 10-12px, got " + rrWrapTop);
+  assert.ok(irTop >= 10 && irTop <= 12, "standalone .inplace-receipts outer margin-top must be 10-12px, got " + irTop);
+  assert.ok(adjTop >= 4 && adjTop <= 6, "stacked receipt-to-receipt margin-top must be 4-6px, got " + adjTop);
+  assert.ok(adjTop + irPadTop <= 6, "stacked receipt visual gap (margin-top + padding-top) must stay <= 6px, got " + (adjTop + irPadTop));
+  assert.ok(rrWrapTop > adjTop + irPadTop && rrTop > adjTop + irPadTop && irTop > adjTop, "outer prose-to-receipt gap must strictly exceed inner stacked receipt gap");
+  assert.ok(
+    cssSrc.includes(".reply-receipt-wrap > .reply-receipt {\n  margin: 0;"),
+    "inner .reply-receipt inside .reply-receipt-wrap must keep margin: 0",
+  );
+  const mineIrIdx = cssSrc.indexOf(".mine > .inplace-receipts {");
+  assert.ok(mineIrIdx >= 0, "CSS must define .mine > .inplace-receipts");
+  const mineIrBlk = cssSrc.slice(mineIrIdx, cssSrc.indexOf("}", mineIrIdx) + 1);
+  assert.ok(mineIrBlk.includes("margin-top: 8px;"), ".mine > .inplace-receipts must preserve 8px spacing below user bubble");
+  assert.ok(
+    cssSrc.includes("#v-collie .mine:has(> .mine-bubble-row > .silent-ack-slot.is-corner-paw:not([data-closing])) > .inplace-receipts {\n  margin-top: 26px;\n}"),
+    "corner-paw .mine > .inplace-receipts must preserve 26px clearance",
+  );
+  const wkRecIdx = cssSrc.indexOf(".msg-workers + :is(.reply-receipt, .reply-receipt-wrap, .inplace-receipts) {");
+  assert.ok(wkRecIdx >= 0, "CSS must define .msg-workers + receipt spacing");
+  const wkRecBlk = cssSrc.slice(wkRecIdx, cssSrc.indexOf("}", wkRecIdx) + 1);
+  const wkRecTop = extractPx(wkRecBlk, "margin-top");
+  assert.ok(wkRecTop >= 8 && wkRecTop > adjTop, ".msg-workers to receipt spacing must stay >= 8px and exceed inner stacked receipt gap, got " + wkRecTop);
   const irBaseIdx = cssSrc.indexOf(".inplace-receipt {");
   assert.ok(irBaseIdx >= 0, "CSS must define .inplace-receipt");
   const irBaseBlk = cssSrc.slice(irBaseIdx, cssSrc.indexOf("}", irBaseIdx) + 1);

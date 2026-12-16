@@ -56,8 +56,18 @@ assert.ok(appSrc.indexOf("<img src=\"/icon.svg\" alt=\"\">") !== -1, "avatar img
 //    The hairline anchors at 0% using diluted var(--line) (no --line-2) and
 //    fades cleanly to transparent by 45-50% width.
 assert.ok(
-  cssSrc.indexOf(".msg.assistant > :has(+ :is(.reply-receipt, .reply-receipt-wrap, .inplace-receipts)) { margin-bottom: 6px; }") !== -1,
-  "intra-message prose→receipt margin must tighten to 6px so receipt groups closely with its message",
+  cssSrc.indexOf(".msg.assistant > :not(.grounding-meta):has(+ :is(.reply-receipt, .reply-receipt-wrap, .inplace-receipts)) { margin-bottom: 0; }") !== -1,
+  "intra-message prose before receipts must zero margin-bottom so receipt outer margin-top governs spacing cleanly",
+);
+const rrWrapMarginM = cssSrc.match(/\n\.reply-receipt-wrap \{\s*[^}]*margin:\s*(\d+)px\s+0\s+\d+px;/);
+const stackedRecMarginM = cssSrc.match(/:is\(\.reply-receipt,\s*\.reply-receipt-wrap\)\s*\+\s*\.inplace-receipts\s*\{\s*margin-top:\s*(\d+)px;/);
+assert.ok(
+  rrWrapMarginM && Number(rrWrapMarginM[1]) >= 10 && Number(rrWrapMarginM[1]) <= 12,
+  "intra-message prose→receipt outer margin-top must stay in 10-12px so receipt breathes cleanly yet groups much closer than inter-message gaps",
+);
+assert.ok(
+  stackedRecMarginM && Number(stackedRecMarginM[1]) >= 4 && Number(stackedRecMarginM[1]) <= 6,
+  "adjacent stacked receipt margin-top must tighten to 4-6px",
 );
 const contDesktopMatch = cssSrc.match(
   /#v-collie \.thread > \.say:not\(\.working-row\) \+ \.say\.cont \{\s*--say-cont-pt:\s*(\d+)px;\s*--say-cont-line-a:\s*(\d+)%;\s*--say-cont-line-m:\s*(\d+)%;\s*margin-top:\s*calc\((\d+)px - var\(--thread-gap\)\);\s*padding-top:\s*var\(--say-cont-pt\);\s*\}/,
