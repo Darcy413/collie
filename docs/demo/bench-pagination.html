@@ -26,7 +26,7 @@
     * { box-sizing: border-box; }
     body {
       margin: 0; padding: 32px 20px 48px; background: var(--bg); color: var(--fg);
-      font: 14px/1.6 -apple-system, BlinkMacSystemFont, "Inter", "PingFang SC", sans-serif;
+      font: 14px/1.6 -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", "Helvetica Neue", Arial, "PingFang SC", "Noto Sans CJK SC", sans-serif;
     }
     .wrap { max-width: 760px; margin: 0 auto; }
     .eyebrow { font-size: 12px; color: var(--muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
@@ -56,28 +56,84 @@
 <body>
   <div class="wrap">
     <div class="eyebrow">shop-api · benchmark · sandboxed html report</div>
-    <h1>/orders 分页稳定性与延迟分布报告</h1>
-    <p class="lead">对比修复前（仅 <code>ORDER BY created_at DESC</code>）与修复后（<code>ORDER BY created_at DESC, id DESC</code>）在 200 轮并发翻页下的表现。</p>
+    <h1 id="lbl-title">/orders 分页稳定性与延迟分布报告</h1>
+    <p class="lead" id="lbl-lead">对比修复前（仅 <code>ORDER BY created_at DESC</code>）与修复后（<code>ORDER BY created_at DESC, id DESC</code>）在 200 轮并发翻页下的表现。</p>
 
     <div class="kpis">
-      <div class="kpi"><div class="k">跨页重复率</div><div class="v ok" id="kpi-dup">0.0%</div></div>
-      <div class="kpi"><div class="k">200 轮回归通过</div><div class="v ok" id="kpi-pass">200 / 200</div></div>
-      <div class="kpi"><div class="k">P95 查询耗时</div><div class="v" id="kpi-p95">4.8 ms</div></div>
+      <div class="kpi"><div class="k" id="lbl-dup">跨页重复率</div><div class="v ok" id="kpi-dup">0.0%</div></div>
+      <div class="kpi"><div class="k" id="lbl-pass">200 轮回归通过</div><div class="v ok" id="kpi-pass">200 / 200</div></div>
+      <div class="kpi"><div class="k" id="lbl-p95">P95 查询耗时</div><div class="v" id="kpi-p95">4.8 ms</div></div>
     </div>
 
     <div class="card">
       <div class="toolbar">
-        <strong>各页查询耗时（ms）</strong>
+        <strong id="lbl-chart-title">各页查询耗时（ms）</strong>
         <div class="seg" id="metric-seg">
-          <button type="button" data-m="p95" class="on">P95 延迟</button>
-          <button type="button" data-m="p50">P50 延迟</button>
+          <button type="button" data-m="p95" class="on" id="btn-p95">P95 延迟</button>
+          <button type="button" data-m="p50" id="btn-p50">P50 延迟</button>
         </div>
       </div>
       <svg viewBox="0 0 640 210" role="img" aria-label="各页延迟柱状对比图" id="chart"></svg>
-      <div class="note">绿柱：修复后复合索引 <code>(user_id, created_at DESC, id DESC)</code>；橙柱：修复前单列排序。</div>
+      <div class="note" id="lbl-note">绿柱：修复后复合索引 <code>(user_id, created_at DESC, id DESC)</code>；橙柱：修复前单列排序。</div>
     </div>
   </div>
   <script>
+    const COPY = {
+      zh: {
+        docTitle: "shop-api · /orders 分页稳定性与延迟压测报告",
+        title: "/orders 分页稳定性与延迟分布报告",
+        lead: "对比修复前（仅 <code>ORDER BY created_at DESC</code>）与修复后（<code>ORDER BY created_at DESC, id DESC</code>）在 200 轮并发翻页下的表现。",
+        dup: "跨页重复率",
+        pass: "200 轮回归通过",
+        p95Kpi: "P95 查询耗时",
+        p50Kpi: "P50 查询耗时",
+        chartTitle: "各页查询耗时（ms）",
+        btnP95: "P95 延迟",
+        btnP50: "P50 延迟",
+        chartAria: "各页延迟柱状对比图",
+        note: "绿柱：修复后复合索引 <code>(user_id, created_at DESC, id DESC)</code>；橙柱：修复前单列排序。",
+      },
+      en: {
+        docTitle: "shop-api · /orders Pagination Stability & Latency Benchmark",
+        title: "/orders Pagination Stability & Latency Report",
+        lead: "Comparing before (<code>ORDER BY created_at DESC</code>) vs. after (<code>ORDER BY created_at DESC, id DESC</code>) across 200 concurrent pagination runs.",
+        dup: "Cross-page dupes",
+        pass: "200-run regression",
+        p95Kpi: "P95 latency",
+        p50Kpi: "P50 latency",
+        chartTitle: "Query latency by page (ms)",
+        btnP95: "P95 latency",
+        btnP50: "P50 latency",
+        chartAria: "Bar chart comparing query latency by page",
+        note: "Green bars: composite index <code>(user_id, created_at DESC, id DESC)</code>; amber bars: previous single-column sort.",
+      },
+    };
+    let curMode = "p95";
+    let curLang = "zh";
+    function detectLang() {
+      try {
+        const ql = new URLSearchParams(location.search || "").get("lang");
+        if (ql && /^en\b/i.test(ql)) return "en";
+        if (ql && /^zh\b/i.test(ql)) return "zh";
+      } catch {}
+      return /^en\b/i.test(document.documentElement.lang || "") ? "en" : "zh";
+    }
+    function applyLang(lang) {
+      curLang = /^en\b/i.test(lang || "") ? "en" : "zh";
+      const c = COPY[curLang];
+      document.documentElement.lang = curLang === "en" ? "en" : "zh-CN";
+      document.title = c.docTitle;
+      document.getElementById("lbl-title").textContent = c.title;
+      document.getElementById("lbl-lead").innerHTML = c.lead;
+      document.getElementById("lbl-dup").textContent = c.dup;
+      document.getElementById("lbl-pass").textContent = c.pass;
+      document.getElementById("lbl-p95").textContent = curMode === "p95" ? c.p95Kpi : c.p50Kpi;
+      document.getElementById("lbl-chart-title").textContent = c.chartTitle;
+      document.getElementById("btn-p95").textContent = c.btnP95;
+      document.getElementById("btn-p50").textContent = c.btnP50;
+      document.getElementById("chart").setAttribute("aria-label", c.chartAria);
+      document.getElementById("lbl-note").innerHTML = c.note;
+    }
     const DATA = {
       p95: [
         ["Page 1", 4.4, 4.1], ["Page 2", 4.9, 4.3], ["Page 5", 5.8, 4.5],
@@ -90,7 +146,8 @@
     };
     const chart = document.getElementById("chart");
     function draw(mode) {
-      const rows = DATA[mode], max = 11;
+      curMode = mode === "p50" ? "p50" : "p95";
+      const rows = DATA[curMode], max = 11;
       let s = `<line class="axis" x1="48" y1="172" x2="616" y2="172"/>`;
       rows.forEach(([label, before, after], i) => {
         const x = 82 + i * 108;
@@ -101,7 +158,9 @@
         s += `<text class="lbl" x="${x + 26}" y="192" text-anchor="middle">${label}</text>`;
       });
       chart.innerHTML = s;
-      document.getElementById("kpi-p95").textContent = mode === "p95" ? "4.8 ms" : "2.2 ms";
+      const c = COPY[curLang];
+      document.getElementById("lbl-p95").textContent = curMode === "p95" ? c.p95Kpi : c.p50Kpi;
+      document.getElementById("kpi-p95").textContent = curMode === "p95" ? "4.8 ms" : "2.2 ms";
     }
     document.getElementById("metric-seg").addEventListener("click", (e) => {
       const b = e.target.closest("button[data-m]");
@@ -109,6 +168,13 @@
       document.querySelectorAll("#metric-seg button").forEach((x) => x.classList.toggle("on", x === b));
       draw(b.dataset.m);
     });
+    window.addEventListener("message", (ev) => {
+      const d = ev && ev.data;
+      if (d && d.type === "collie:demo-lang" && (d.lang === "en" || d.lang === "zh")) {
+        applyLang(d.lang);
+      }
+    });
+    applyLang(detectLang());
     draw("p95");
   </script>
 </body>

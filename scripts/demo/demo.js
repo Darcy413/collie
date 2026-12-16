@@ -4,15 +4,28 @@
 (() => {
   "use strict";
   window.__collieDemo = true;
-  window.__collieDemoHtmlUrl = (p) => (/bench-pagination\.html$/i.test(p || "") ? "bench-pagination.html" : "");
   const now = Date.now();
   const ago = (min) => new Date(now - min * 60000).toISOString();
   const later = (min) => new Date(Date.now() + min * 60000).toISOString();
+  const idN = (id) => parseInt(String(id || "").replace(/^[a-z]+/i, ""), 10) || 0;
+  try {
+    const qp = new URLSearchParams(location.search || "");
+    const ql = qp.get("lang");
+    if ((ql === "en" || ql === "zh") && window.CollieI18n?.setPref) window.CollieI18n.setPref(ql);
+  } catch {}
+  const isEn = () => { try { return window.CollieI18n?.getLang?.() === "en"; } catch { return false; } };
+  window.__collieDemoHtmlUrl = (p) => (/bench-pagination\.html$/i.test(p || "") ? (isEn() ? "bench-pagination.html?lang=en" : "bench-pagination.html") : "");
 
   // ───────────────────────────── the scene
   const machines = [
-    { id: "", name: "devbox", os: "linux/amd64", home: "/home/alex", local: true, online: true, version: "v0.3.11", agents: ["claude", "codex", "agy", "doubao", "cursor", "pi", "omp"] },
-    { id: "macbook", name: "macbook", os: "darwin/arm64", home: "/Users/alex", online: true, version: "v0.3.11", agents: ["claude", "codex"] },
+    { id: "", name: "devbox", os: "linux/amd64", home: "/home/alex", local: true, online: true, version: "v0.4.14", agents: ["claude", "codex", "agy", "doubao", "cursor", "pi", "omp"] },
+    { id: "macbook", name: "macbook", os: "darwin/arm64", home: "/Users/alex", online: true, version: "v0.4.14", agents: ["claude", "codex"] },
+  ];
+  let demoHubs = [
+    { key: "h_home", name: "Home Mac mini", url: "https://home-mac.example.com", token: "demo-remote-hub-token" },
+  ];
+  const remoteHomeAgents = [
+    { pane_id: "w1:p1", workspace_id: "w1", workspace_label: "home-docs", name: "home-docs", title: "", is_agent: true, machine: "", kind: "claude", status: "idle", cwd: "/Users/alex/code/personal-notes", topic: "整理周末阅读笔记", created_at: ago(60 * 3), run: ["sonnet", "medium"] },
   ];
   const agent = (o) => ({ workspace_label: o.name, title: "", is_agent: true, machine: o.pane_id.includes("@") ? o.pane_id.split("@")[1] : "", ...o });
   const agents = [
@@ -80,55 +93,47 @@
   const earlierEntries = [
     ...earlierTimelineSeed,
     { id: "e62", role: "user", thread: "chat:main", topic: "优惠券空值校验", text: "帮我查一下 shop-api 里优惠券接口 SCHEMA_AND_ID 校验报错的栈，看看是不是上周迁移改出来的。", at: ago(60 * 52) },
-    { id: "e63", role: "collie", thread: "chat:main", text: "查到了：`coupon_validator.go` 在空购物车时跳过了 `SCHEMA_AND_ID` 默认值填充，导致老客户端传空串时返回 400。已经在 `~/code/shop-api/internal/coupons/validator.go` 补上兜底并加了单测。", at: ago(60 * 51.8) },
+    { id: "e63", role: "collie", thread: "chat:main", topic: "优惠券空值校验", text: "查到了：`coupon_validator.go` 在空购物车时跳过了 `SCHEMA_AND_ID` 默认值填充，导致老客户端传空串时返回 400。已经在 `~/code/shop-api/internal/coupons/validator.go` 补上兜底并加了单测。", at: ago(60 * 51.8) },
     { id: "e64", role: "event", thread: "chat:main", tone: "done", ref: "coupon-fix", text: "coupon-fix 回报：已修复 SCHEMA_AND_ID 空值校验并补单测。", at: ago(60 * 51.5) },
-    { id: "e68", role: "user", thread: "chat:main", topic: "结算页压测", text: "结算页的缓存过期配置是不是要改名？顺便把压测基线跑一下。", at: ago(60 * 38) },
-    { id: "e69", role: "collie", thread: "chat:main", text: "对，`cart.ttl` 统一改成 `cart.expire_after`（兼容旧字段一个版本）。1020 并发压测跑完了，P99 从 142ms 降到 89ms，报告在 [压测看板](https://metrics.example.com/shop-api/run-1020) 可以直接看。", at: ago(60 * 37.5) },
+    { id: "e68", role: "user", thread: "chat:main", topic: "订单分页测试", text: "结算页的缓存过期配置是不是要改名？顺便把压测基线跑一下。", at: ago(60 * 38) },
+    { id: "e69", role: "collie", thread: "chat:main", topic: "订单分页测试", text: "对，`cart.ttl` 统一改成 `cart.expire_after`（兼容旧字段一个版本）。1020 并发压测跑完了，P99 从 142ms 降到 89ms，报告在 [压测看板](https://metrics.example.com/shop-api/run-1020) 可以直接看。", at: ago(60 * 37.5) },
     { id: "e74", role: "user", thread: "chat:main", topic: "首页首屏性能", text: "商品图片首屏加载有点慢，让 macbook 上的 Claude 改成懒加载试试。", at: ago(60 * 26) },
-    { id: "e75", role: "collie", thread: "chat:main", text: "已经改好合入了：首屏大图保留高优先级，折叠区下方的商品卡片全部加上 `loading=\"lazy\"`，首屏体积少了约 30%。", at: ago(60 * 25.4) },
+    { id: "e75", role: "collie", thread: "chat:main", topic: "首页首屏性能", text: "已经改好合入了：首屏大图保留高优先级，折叠区下方的商品卡片全部加上 `loading=\"lazy\"`，首屏体积少了约 30%。", at: ago(60 * 25.4) },
     { id: "e80", role: "user", thread: "chat:main", topic: "发布清单提醒", text: "明天早上提醒我看一下 v1.4 的发布清单。", at: ago(60 * 18) },
-    { id: "e81", role: "collie", thread: "chat:main", text: "好，明早 09:00 提醒你。", at: ago(60 * 18) },
+    { id: "e81", role: "collie", thread: "chat:main", topic: "发布清单提醒", text: "好，明早 09:00 提醒你。", at: ago(60 * 18) },
   ];
-  const entries = [
-    entry("user", "订单接口的分页测试偶尔会挂，帮我查一下。顺便把 v1.4 的发布说明写了。\n\n附件：\n/home/alex/.collie/uploads/20261119/a1b2c3-ci-failure.png\n/home/alex/.collie/uploads/20261119/d4e5f6-query-plan.png", { at: ago(15) }),
-    entry("collie", "好，分两路并行：\n\n- **fix-flaky-test**（Codex · devbox）查 `TestOrdersPagination` 为什么偶发失败\n- **release-notes**（Claude · macbook）按 v1.3 以来的提交写发布说明\n\n有结果我再告诉你。", { at: ago(14.5), claps: 2 }),
-    entry("event", "派出 fix-flaky-test（codex · devbox）", { tone: "spawn", ref: "fix-flaky-test", at: ago(14) }),
-    entry("event", "派出 release-notes（claude · macbook）", { tone: "spawn", ref: "release-notes", at: ago(14) }),
-    entry("user", "另外首页首屏好像有点慢，有空看看。", { at: ago(7.2) }),
-    entry("collie", "顺便问一下，`shop-api/migrations` 整理完了（41 → 33 个文件），那 3 个从没在生产跑过的旧回滚脚本怎么处理？", { at: ago(6.5), options: ["移到 archive 留档", "直接删掉"] }),
-    entry("event", "release-notes 回报：CHANGELOG 已更新：6 条改动，2 条需要注意的升级事项。", { tone: "done", ref: "release-notes", at: ago(6) }),
-    entry("event", "fix-flaky-test 回报：已定位 TestOrdersPagination 偶发失败根因并补齐第二排序键与压测。", { tone: "done", ref: "fix-flaky-test", at: ago(5.8) }),
-    entry("collie", "发布说明写好了：6 条改动，其中 **配置项改名** 和 **Node 22 起步** 需要在升级说明里提醒。要我直接开 PR 吗？升级指南放在团队文档（https://docs.example.com/shop-web/upgrade-guide-v1-4#node-22，第 2 节）。详见 ~/code/shop-web/CHANGELOG.md\n\n顺带附上首页明暗主题验收宽截图与架构图：~/code/shop-web/docs/preview-dark.png 、~/code/shop-web/docs/preview-light.png 、~/code/shop-web/docs/architecture.svg\n\n分页测试那边还在跑，初步看是按 `created_at` 排序时同一秒内的订单顺序不稳定。首屏慢的事等它跑完我再派人看。", { at: ago(5.5), re: { worker: "release-notes", who: "release-notes", text: "CHANGELOG 已更新：6 条改动，2 条需要注意的升级事项。" }, options: ["直接开 PR", "我先看一眼改动", "先不用"] }),
-    entry("collie", "**fix-flaky-test** 找到根因了：同一秒创建的订单只按 `created_at` 排序，顺序不稳定。已在 `~/code/shop-api/internal/orders/list.go:362-385` 补上 `id DESC` 作为第二排序键：\n\n```go\nconst listSQL = `\n\tSELECT id, user_id, status, total_cents, created_at\n\tFROM orders\n\tWHERE user_id = $1\n\tORDER BY created_at DESC, id DESC\n\tLIMIT $2 OFFSET $3`\n```\n\n200 轮压测对比图表：`~/code/shop-api/bench-pagination.html`，原始分位明细表：`~/code/shop-api/docs/orders-benchmark.csv`，全接口压测与索引复盘长报告已整理到 `~/code/shop-api/docs/perf-audit-v1.4.md`（含 8 列宽表，支持顶栏下载、复制原文或新标签宽屏阅读），压测看板见 `https://metrics.example.com/shop-api/run-1020`，暗色首屏基准图见 `~/code/shop-web/docs/preview-dark.png`。\n\n另外冷备归档路径 `hdfs://cluster-east/warehouse/shop_orders/dt=2026-11-20`、`/api/orders` 路由签名与本地复现命令 `go test -count=1 ./...` 均保持不变；顺带扫到已取消（`cancelled`）的订单目前仍计入列表页眉的 `total_count`，不确定前端是不是故意这样展示的，你空了看一眼。", { at: ago(2.5), files: ["~/code/shop-api/bench-pagination.html", "~/code/shop-api/docs/orders-benchmark.csv"], claps: 5 }),
-    entry("user", "先把 `orders` 复合索引的上线窗口排到今晚 23:00，用 `CONCURRENTLY` 建索引避免锁表。", { at: ago(2.0) }),
-    entry("collie", "明白，已经按 `CREATE INDEX CONCURRENTLY` 整理进今晚 23:00 的变更单，建完自动跑一遍 200 轮翻页回归。", { at: ago(1.8) }),
-    entry("user", "另外把旧的单列索引先留 3 天观察慢查询，确认 P99 稳在 30ms 内再下线。", { at: ago(1.4) }),
-    entry("collie", "收到，首页首屏慢的事先记下了；等分页变更落完，我会先量手机端 LCP 和资源瀑布图，再拆具体优化项。", { at: ago(1.1) }),
-    entry("user", "好，优先排查手机端首屏，桌面端目前体感还可以。", { at: ago(0.8) }),
-    entry("collie", "另外巡检扫到 1 项需你线下处理的待办：测试环境证书明天到期，空了在控制台点一下续签即可（办完直接点「已处理」，不用回复我）。", { at: ago(0.4), check: true }),
-  ];
-  entries[8].re.entry = entries[6].id;
-  entries[9].re = { entry: entries[1].id, who: "Collie", text: "好，分两路并行：fix-flaky-test 查 TestOrdersPagination 为什么偶发失败" };
-  entries[10].re = { entry: entries[9].id, who: "Collie", text: "fix-flaky-test 找到根因了：同一秒创建的订单只按 created_at 排序，顺序不稳定。" };
-  entries[11].re = { entry: entries[10].id, who: "你", text: "先把 orders 复合索引的上线窗口排到今晚 23:00，用 CONCURRENTLY 建索引避免锁表。" };
-  entries[12].re = { entry: entries[9].id, who: "Collie", text: "fix-flaky-test 找到根因了：同一秒创建的订单只按 created_at 排序，顺序不稳定。" };
-  entries[13].re = { entry: entries[4].id, who: "你", text: "另外首页首屏好像有点慢，有空看看。" };
-  entries[14].re = { entry: entries[13].id, who: "Collie", text: "收到，首页首屏慢的事先记下了；等分页变更落完，我会先量手机端 LCP 和资源瀑布图，再拆具体优化项。" };
-  // Plan A (#t16992) herd beat: the newest unresolved item is the blocked
-  // review-auth confirmation (pinned amber row); ux-polish just finished and
-  // lands as the fresh 刚完工未读 row. Pushed after the index rewrites above so
-  // the curated re-link indices stay stable.
+  const eOrderAsk = entry("user", "订单接口的分页测试偶尔会挂，帮我查一下。顺便把 v1.4 的发布说明写了。\n\n附件：\n/home/alex/.collie/uploads/20261215/a1b2c3-ci-failure.png\n/home/alex/.collie/uploads/20261215/d4e5f6-query-plan.png", { at: ago(15), topic: "订单分页测试" });
+  const eParallelReply = entry("collie", "好，分两路并行：\n\n- **fix-flaky-test**（Codex · devbox）查 `TestOrdersPagination` 为什么偶发失败\n- **release-notes**（Claude · macbook）按 v1.3 以来的提交写发布说明\n\n有结果我再告诉你。", { at: ago(14.5), topic: "订单分页测试", claps: 2 });
+  const eSpawnFix = entry("event", "派出 fix-flaky-test（codex · devbox）", { tone: "spawn", ref: "fix-flaky-test", at: ago(14) });
+  const eSpawnRel = entry("event", "派出 release-notes（claude · macbook）", { tone: "spawn", ref: "release-notes", at: ago(14) });
+  const eHomeAsk = entry("user", "另外首页首屏好像有点慢，有空看看。", { at: ago(7.2), topic: "首页首屏性能" });
+  const eMigOpt = entry("collie", "顺便问一下，`shop-api/migrations` 整理完了（41 → 33 个文件），那 3 个从没在生产跑过的旧回滚脚本怎么处理？", { at: ago(6.5), topic: "旧回滚脚本处理", options: ["移到 archive 留档", "直接删掉"], pick: { state: "picked", text: "移到 archive 留档", at: ago(6.2) } });
+  const eMigDone = entry("collie", "已将 3 个未上线回滚脚本移入 `migrations/archive/`，并验证空库一路升到最新 33 个脚本全绿。", { at: ago(6.1), topic: "旧回滚脚本处理", re: { entry: eMigOpt.id, who: "你选择了", text: "「移到 archive 留档」" } });
+  const eRelEv = entry("event", "release-notes 回报：CHANGELOG 已更新：6 条改动，2 条需要注意的升级事项。", { tone: "done", ref: "release-notes", at: ago(6) });
+  const eFixEv = entry("event", "fix-flaky-test 回报：已定位 TestOrdersPagination 偶发失败根因并补齐第二排序键与压测。", { tone: "done", ref: "fix-flaky-test", at: ago(5.8) });
+  const eRelOpt = entry("collie", "发布说明写好了：6 条改动，其中 **配置项改名** 和 **Node 22 起步** 需要在升级说明里提醒。要我直接开 PR 吗？升级指南放在团队文档（https://docs.example.com/shop-web/upgrade-guide-v1-4#node-22，第 2 节）。详见 ~/code/shop-web/CHANGELOG.md\n\n顺带附上首页明暗主题验收宽截图与架构图：~/code/shop-web/docs/preview-dark.png 、~/code/shop-web/docs/preview-light.png 、~/code/shop-web/docs/architecture.svg\n\n分页测试那边还在跑，初步看是按 `created_at` 排序时同一秒内的订单顺序不稳定。首屏慢的事等它跑完我再派人看。", { at: ago(5.5), topic: "v1.4 发布说明", re: { entry: eRelEv.id, worker: "release-notes", who: "release-notes", text: "CHANGELOG 已更新：6 条改动，2 条需要注意的升级事项。" }, options: ["直接开 PR", "我先看一眼改动", "先不用"] });
+  const eFixReport = entry("collie", "**fix-flaky-test** 找到根因了：同一秒创建的订单只按 `created_at` 排序，顺序不稳定。已在 `~/code/shop-api/internal/orders/list.go:362-385` 补上 `id DESC` 作为第二排序键，对比上次 [压测基线](#e69) 后 P99 从 142ms 降至 28.5ms：\n\n```go\nconst listSQL = `\n\tSELECT id, user_id, status, total_cents, created_at\n\tFROM orders\n\tWHERE user_id = $1\n\tORDER BY created_at DESC, id DESC\n\tLIMIT $2 OFFSET $3`\n```\n\n200 轮压测对比图表：`~/code/shop-api/bench-pagination.html`，原始分位明细表：`~/code/shop-api/docs/orders-benchmark.csv`，全接口压测与索引复盘长报告已整理到 `~/code/shop-api/docs/perf-audit-v1.4.md`（含 8 列宽表，支持顶栏下载、复制原文或新标签宽屏阅读），压测看板见 `https://metrics.example.com/shop-api/run-1020`，暗色首屏基准图见 `~/code/shop-web/docs/preview-dark.png`。\n\n另外冷备归档路径 `hdfs://cluster-east/warehouse/shop_orders/dt=2026-12-15`、`/api/orders` 路由签名与本地复现命令 `go test -count=1 ./...` 均保持不变；顺带扫到已取消（`cancelled`）的订单目前仍计入列表页眉的 `total_count`，不确定前端是不是故意这样展示的，你空了看一眼。", { at: ago(2.5), topic: "订单分页测试", re: { entry: eParallelReply.id, who: "Collie", text: "好，分两路并行：fix-flaky-test 查 TestOrdersPagination 为什么偶发失败" }, files: ["~/code/shop-api/bench-pagination.html", "~/code/shop-api/docs/orders-benchmark.csv"], claps: 5 });
+  const eIdxWindow = entry("user", "先把 `orders` 复合索引的上线窗口排到今晚 23:00，用 `CONCURRENTLY` 建索引避免锁表。", { at: ago(2.0), topic: "订单分页测试", re: { entry: eFixReport.id, who: "Collie", text: "fix-flaky-test 找到根因了：同一秒创建的订单只按 created_at 排序，顺序不稳定。" } });
+  const eIdxReply = entry("collie", "明白，已经按 `CREATE INDEX CONCURRENTLY` 整理进今晚 23:00 的变更单，建完自动跑一遍 200 轮翻页回归。", { at: ago(1.8), topic: "订单分页测试", re: { entry: eIdxWindow.id, who: "你", text: "先把 orders 复合索引的上线窗口排到今晚 23:00，用 CONCURRENTLY 建索引避免锁表。" } });
+  const eKeepOldIdx = entry("user", "另外把旧的单列索引先留 3 天观察慢查询，确认 P99 稳在 30ms 内再下线。", { at: ago(1.4), topic: "订单分页测试", re: { entry: eFixReport.id, who: "Collie", text: "fix-flaky-test 找到根因了：同一秒创建的订单只按 created_at 排序，顺序不稳定。" } });
+  const eHomeReply = entry("collie", `收到，[首屏反馈](#${eHomeAsk.id}) 先记下了；等分页变更落完，我会先量手机端 LCP 和资源瀑布图，再拆具体优化项。`, { at: ago(1.1), topic: "首页首屏性能", re: { entry: eHomeAsk.id, who: "你", text: "另外首页首屏好像有点慢，有空看看。" } });
+  const eHomeConfirm = entry("user", "好，优先排查手机端首屏，桌面端目前体感还可以。", { at: ago(0.8), topic: "首页首屏性能", re: { entry: eHomeReply.id, who: "Collie", text: "收到，首页首屏慢的事先记下了；等分页变更落完，我会先量手机端 LCP 和资源瀑布图，再拆具体优化项。" } });
+  const eCertCheck = entry("collie", "另外巡检扫到 1 项需你线下处理的待办：测试环境证书明天到期，空了在控制台点一下续签即可（办完直接点「已处理」，不用回复我）。", { at: ago(0.65), topic: "测试环境证书续签", check: true });
+  const eExtReviewAsk = entry("user", "帮我看下这条评审建议，是不是和刚修的分页排序可以合并推进？", { at: ago(0.58), topic: "游标排序评审", source_label: "飞书 · 后端评审群", re: { who: "Maya", text: "shop-api #58 建议把分页游标从 created_at 换成 (created_at, id) 复合键并补边界页单测，避免并发写入漏页。" } });
+  const eSpawnReview = entry("event", "派出 review-auth（codex · devbox）", { tone: "spawn", ref: "review-auth", at: ago(0.55) });
+  const eReviewOpt = entry("collie", `shop-api #58 的游标排序评审需要你拍板：沿用 [分页根因修复](#${eFixReport.id}) 的 \`(created_at, id)\` 复合键并补边界页单测，我倾向直接按建议改。要怎么处理？`, { at: ago(0.45), topic: "游标排序评审", options: ["按建议改", "保持现状"] });
+  const eSpawnUx = entry("event", "派出 ux-polish（claude · macbook）", { tone: "spawn", ref: "ux-polish", at: ago(0.3) });
   const demoPeerOutEv = entry("event", "已发知会给 Sam 的 Collie：订单分页复合索引已排在今晚 23:00 上线窗口", { tone: "done", ref: "peer:sam:orders-index-window", at: ago(0.22) });
   const demoPeerAckEv = entry("event", "Sam 的 Collie 回执：收到，今晚发布前我会同步切到新索引监控看板", { tone: "info", ref: "peer:sam:orders-index-window", at: ago(0.18) });
-  entries.push(
-    entry("event", "派出 review-auth（codex · devbox）", { tone: "spawn", ref: "review-auth", at: ago(0.6) }),
-    entry("collie", "shop-api #58 的游标排序评审需要你拍板：评审建议把分页游标从 created_at 换成 (created_at, id) 复合键并补边界页单测，我倾向直接按建议改。要怎么处理？", { at: ago(0.5), options: ["按建议改", "保持现状"] }),
-    entry("event", "派出 ux-polish（claude · macbook）", { tone: "spawn", ref: "ux-polish", at: ago(0.3) }),
-    demoPeerOutEv,
-    demoPeerAckEv,
-    entry("event", "ux-polish 回报：胶囊三短语已改为极淡描边居中样式，明暗与 390/1440 截图全绿。", { tone: "done", ref: "ux-polish", at: ago(0.15) }),
-  );
-  const pinnedIds = [entries[1].id, entries[4].id, entries[9].id, entries[10].id, entries[11].id, entries[14].id];
+  const eUxEv = entry("event", "ux-polish 回报：胶囊三短语已改为极淡描边居中样式，明暗与 390/1440 截图全绿。", { tone: "done", ref: "ux-polish", at: ago(0.15) });
+  const entries = [
+    eOrderAsk, eParallelReply, eSpawnFix, eSpawnRel, eHomeAsk,
+    eMigOpt, eMigDone, eRelEv, eFixEv, eRelOpt, eFixReport,
+    eIdxWindow, eIdxReply, eKeepOldIdx, eHomeReply, eHomeConfirm,
+    eCertCheck, eExtReviewAsk, eSpawnReview, eReviewOpt, eSpawnUx,
+    demoPeerOutEv, demoPeerAckEv, eUxEv,
+  ];
+  const pinnedIds = [eParallelReply.id, eHomeAsk.id, eFixReport.id, eIdxWindow.id, eIdxReply.id, eHomeConfirm.id];
   const pinnedTopics = [];
   const pendingSummary = (t) => String(t || "").replace(/```[\s\S]*?```/g, " ").replace(/\[image:[^\]]+\]/g, " ")
     .replace(/\[([^\]\n]+)\]\([^)\n]+\)/g, "$1").split("\n")
@@ -186,13 +191,13 @@
     return cur.kind !== routerRun.kind || cur.model !== routerRun.model || cur.effort !== routerRun.effort || cur.args !== routerRun.args || cur.ask_permissions !== routerRun.ask_permissions;
   };
   const demoTopicSeeds = [
-    { ids: [entries[0].id, entries[1].id, ...entries.slice(9, 13).map((e) => e.id)],
+    { ids: [eOrderAsk.id, eParallelReply.id, eFixReport.id, eIdxWindow.id, eIdxReply.id, eKeepOldIdx.id],
       title: "订单分页测试", workers: ["fix-flaky-test"], progress: { task_id: "v1.4-release", done: 2, doing: 1, total: 4 } },
-    { ids: [entries[4].id, entries[13].id, entries[14].id], title: "首页首屏性能" },
-    { ids: [entries[8].id], title: "v1.4 发布说明", workers: ["release-notes"] },
-    { ids: [entries[5].id], title: "旧回滚脚本处理" },
-    { ids: [entries[15].id], title: "测试环境证书续签" },
-    { ids: [entries.find((e) => e.role === "collie" && e.text.startsWith("shop-api #58")).id],
+    { ids: [eHomeAsk.id, eHomeReply.id, eHomeConfirm.id], title: "首页首屏性能" },
+    { ids: [eRelOpt.id], title: "v1.4 发布说明", workers: ["release-notes"] },
+    { ids: [eMigOpt.id, eMigDone.id], title: "旧回滚脚本处理" },
+    { ids: [eCertCheck.id], title: "测试环境证书续签" },
+    { ids: [eExtReviewAsk.id, eReviewOpt.id],
       title: "游标排序评审", workers: ["review-auth"] },
     { ids: ["e80", "e81"], title: "发布清单提醒" },
   ];
@@ -243,7 +248,7 @@
     entries, pending, topics: demoTopics(pending), pinned: computePinned(), pinned_topics: [...pinnedTopics], ...(lastReadEntryId ? { last_read_entry_id: lastReadEntryId } : {}), workers, queued: 0, queued_router: 0, paused: !!settings.settings.paused, earlier: true,
     delegate_decision: { enabled: settings.settings.delegate_decision_enabled !== false, ...(settings.settings.delegate_decision_label ? { label: settings.settings.delegate_decision_label } : {}) },
     ui_prefs: demoUIPrefsView(),
-    follow: { next: new Date(new Date().setHours(33, 0, 0, 0)).toISOString(), next_text: "复查首页暗色模式的回归测试" }, // a check-again tomorrow 09:00
+    follow: { next: new Date(new Date().setHours(33, 0, 0, 0)).toISOString(), next_text: isEn() ? "Re-check dark mode regression tests on homepage" : "复查首页暗色模式的回归测试" }, // a check-again tomorrow 09:00
     timers_count: timers.filter((t) => t.enabled).length,
     integrations_summary: {
       connected: [demoFeishu, demoGitHub, demoGitCLI].filter((x) => x.enabled && x.health.state === "connected").length,
@@ -650,6 +655,18 @@
       manager: "CLIProvider (provider.json)",
       config_path: "~/.collie/plugins/self-hosted-git/config.json",
       log_source: "~/.collie/plugins/self-hosted-git/sync.log",
+      web_proxy_url: "/plugins/self-hosted-git/",
+      message_actions: [
+        {
+          id: "checks",
+          title: "Review checks",
+          title_zh: "评审检查",
+          icon: "git",
+          scope: "topic",
+          path: "/checks",
+          summary: true,
+        },
+      ],
       capabilities: { start: false, stop: false, restart: false, check: true, logs: true, config: true, update: true, uninstall: true, toggle: true },
       config_schema: [
         { key: "repos", label: "关注仓库", type: "string_list", default: ["team/backend-core", "team/web-console"] },
@@ -870,8 +887,8 @@
   const memFile = (name, text, min, size) => ({ name, text, size: size ?? text.length * 2, mod: ago(min) });
   const memory = {
     dir: "~/.collie", up_front: 5734, messages: 2867, loaded: 8601, budget: 10240, dreaming: false, last_dream: ago(60 * 9), last_dream_outcome: "ok", next_dream: later(60 * 15), dreams: [
-      { name: "2026-11-18-0400.md", text: "从 fix-flaky-test 里记下了分页测试的坑，写进 shop-api.md；合并了两条重复的笔记，并沉淀出两条跨会话习惯\n\n- shop-api.md：同一秒内的订单按 created_at 排序不稳定，要加 id 兜底\n- agents.md：Codex 在 devbox 上跑 shop-api 的测试更稳\n- instructions.md：补充 2 条从近期对话识别的偏好（标记为 `(inferred)`），方便在记忆页随时核对或删掉\n- 归档已完成任务：dark-mode-fix.md 已移入 tasks/done/" },
-      { name: "2026-11-16-0400.md", text: "归档了 CI 缓存提速任务，精简了 notes/machines.md 里过期的版本号\n\n- tasks/done/ci-cache.md：记录构建耗时从 9 分钟降到 4 分钟\n- notes/machines.md：更新 devbox 与 macbook 的可用工具清单" },
+      { name: "2026-12-15-0400.md", text: "从 fix-flaky-test 里记下了分页测试的坑，写进 shop-api.md；合并了两条重复的笔记，并沉淀出两条跨会话习惯\n\n- shop-api.md：同一秒内的订单按 created_at 排序不稳定，要加 id 兜底\n- agents.md：Codex 在 devbox 上跑 shop-api 的测试更稳\n- instructions.md：补充 2 条从近期对话识别的偏好（标记为 `(inferred)`），方便在记忆页随时核对或删掉\n- 归档已完成任务：dark-mode-fix.md 已移入 tasks/done/" },
+      { name: "2026-12-13-0400.md", text: "归档了 CI 缓存提速任务，精简了 notes/machines.md 里过期的版本号\n\n- tasks/done/ci-cache.md：记录构建耗时从 9 分钟降到 4 分钟\n- notes/machines.md：更新 devbox 与 macbook 的可用工具清单" },
     ],
     files: [
       memFile("okr.md", "# 活跃目标\n\n## 发布 shop-api 与 shop-web v1.4 稳定版\n- [x] 整理 v1.3 以来 27 个提交，生成中文发布说明与配置迁移提醒\n- [ ] 修复 /orders 游标分页同一秒内排序偶发失败并通过压力回归\n- [ ] 合并数据库迁移清理分支，完成双仓打标\n\n## 移动端首屏加载与明暗体验达标\n- [x] 校准首页暗色模式对比度与焦点环\n- [ ] 将手机端 390×844 弱网首屏 LCP 压到 1.5s 以内", 60 * 4, 620),
@@ -1101,8 +1118,13 @@
     close() { this.readyState = 2; streams.delete(this); }
     emit(t, data) { if (this.readyState !== 1) return; const e = { type: t, data: JSON.stringify(data) }; (this.ls[t] || []).forEach((f) => f(e)); }
     get path() { return new URL(this.url, location.href).pathname.replace(/^.*?\/api\//, "/api/"); }
+    get isRemoteHome() { try { return new URL(this.url, location.href).hostname === "home-mac.example.com"; } catch { return false; } }
     prime() {
       const p = this.path, m = /^\/api\/(panes|external)\/([^/]+)\/(chat|stream)$/.exec(p);
+      if (this.isRemoteHome && p === "/api/events") {
+        this.emit("state", { ok: true, agents: remoteHomeAgents, shells: [], machines: [{ id: "", name: "home-mac", os: "darwin/arm64", local: true, online: true, version: "v0.4.14", agents: ["claude", "codex"] }] });
+        return;
+      }
       if (p === "/api/events") { this.emit("state", state()); this.emit("super", sup()); return; }
       if (!m) return;
       const id = decodeURIComponent(m[2]);
@@ -1120,6 +1142,7 @@
   };
   const pushAll = () => {
     for (const s of streams) {
+      if (s.isRemoteHome) continue;
       if (s.path === "/api/events") { s.emit("state", state()); s.emit("super", sup()); }
       const m = /^\/api\/panes\/([^/]+)\/chat$/.exec(s.path);
       if (m) { const id = decodeURIComponent(m[1]); s.emit("patch", { base: 0, from: 0, msgs: chats[id] || [] }); s.emit("live", liveOf(id)); }
@@ -1173,8 +1196,12 @@
   }
   async function colliePickAnswer(choice, targetEntry) {
     await wait(900);
-    const reply = entry("collie", `收到，已按「${choice}」推进处理；有新进展我会第一时间同步给你。`, {
-      re: { entry: targetEntry.id, who: "你选择了", text: `「${choice}」` },
+    const en = isEn();
+    const reply = entry("collie", en
+      ? `Got it — moving ahead with "${choice}". I'll follow up once the next step settles.`
+      : `收到，已按「${choice}」推进处理；有新进展我会第一时间同步给你。`, {
+      ...(targetEntry.topic ? { topic: targetEntry.topic } : {}),
+      re: { entry: targetEntry.id, who: en ? "You picked" : "你选择了", text: en ? `"${choice}"` : `「${choice}」` },
     });
     entries.push(reply);
     addDemoTopicEntry(reply, targetEntry.id);
@@ -1183,9 +1210,13 @@
   }
   async function collieAnswer(text, fromEntry) {
     await wait(1400);
+    const en = isEn();
     const name = "task-" + ["deps", "tests", "docs", "perf"][demoN++ % 4];
-    const dispatch = entry("collie", `收到。这件事我交给 **${name}**（Codex · devbox）去做，它会在 \`~/code/shop-api\` 里动手；有结果或需要你拍板时我再说。`, {
-      re: { entry: fromEntry.id, who: "你", text: fromEntry.text },
+    const dispatch = entry("collie", en
+      ? `On it. Handed this to **${name}** (Codex · devbox) in \`~/code/shop-api\`; I'll bring back a concise brief once it wraps up.`
+      : `收到。这件事我交给 **${name}**（Codex · devbox）去做，它会在 \`~/code/shop-api\` 里动手；有结果或需要你拍板时我再说。`, {
+      ...(fromEntry.topic ? { topic: fromEntry.topic } : {}),
+      re: { entry: fromEntry.id, who: en ? "You" : "你", text: fromEntry.text },
     });
     entries.push(dispatch);
     addDemoTopicEntry(dispatch, fromEntry.id, name);
@@ -1195,17 +1226,20 @@
     workers.push({ name, kind: "codex", cwd: "/home/alex/code/shop-api", task: text, thread: "chat:main", pane_id: pane, workspace_id: pane.split(":")[0], machine: "", created_by: "collie", created_at: spawnedAt, status: "working", run: ["gpt-6.1-sol", "medium"] });
     chats[pane] = [{ kind: "user", text: "[collie] " + text }, tool("Bash", "rg -n TODO --stats", "37 matches in 12 files")];
     lives[pane] = { status: "working", tail: "Reading the code", meta: "12s" };
-    entries.push(entry("event", `派出 ${name}（codex · devbox）`, { tone: "spawn", ref: name }));
+    entries.push(entry("event", en ? `Spawned ${name} (codex · devbox)` : `派出 ${name}（codex · devbox）`, { tone: "spawn", ref: name }));
     routerStatus = "idle"; pushAll();
     await wait(5000);
-    chats[pane].push({ kind: "assistant", text: "看完了，结论和改动已经写进报告。" });
+    chats[pane].push({ kind: "assistant", text: en ? "Done — findings and patch are written to the report." : "看完了，结论和改动已经写进报告。" });
     setStatus(pane, "done");
-    workers.find((w) => w.name === name).last_report = "完成：发现 2 处问题，已修复并补了测试。";
-    entries.push(entry("event", `${name} 回报：完成：发现 2 处问题，已修复并补了测试。`, { tone: "done", ref: name }));
+    workers.find((w) => w.name === name).last_report = en ? "Done: fixed 2 edge cases and added unit tests." : "完成：发现 2 处问题，已修复并补了测试。";
+    entries.push(entry("event", en ? `${name} reported: fixed 2 edge cases and added unit tests.` : `${name} 回报：完成：发现 2 处问题，已修复并补了测试。`, { tone: "done", ref: name }));
     routerStatus = "working"; pushAll();
     await wait(1200);
-    const result = entry("collie", `${name} 做完了：发现 2 处问题，都已修复并补了测试，改动在 \`shop-api\` 的工作区里。要我开 PR 吗？`, {
-      options: ["开 PR", "先不用"],
+    const result = entry("collie", en
+      ? `**${name}** finished: fixed 2 edge cases and added regression tests in \`shop-api\`. Ready for me to open a PR?`
+      : `${name} 做完了：发现 2 处问题，都已修复并补了测试，改动在 \`shop-api\` 的工作区里。要我开 PR 吗？`, {
+      ...(dispatch.topic ? { topic: dispatch.topic } : {}),
+      options: en ? ["Open PR", "Review diff first", "Skip"] : ["开 PR", "先不用"],
       re: { entry: dispatch.id, who: "Collie", text: dispatch.text },
     });
     entries.push(result);
@@ -1354,15 +1388,24 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
 
   const demoNotebook = () => {
     const today = new Date().toISOString().slice(0, 10);
+    const en = isEn();
     const okrFile = "~/.collie/router/memory/okr.md";
     const okrDoneFile = "~/.collie/router/memory/okr-done.md";
-    const o1Items = [
+    const o1Items = en ? [
+      { id: "okr-1", objective: "O1 · Stability & first paint", title: "v1.4 release & pagination fix", detail: "Composite cursor identified; ready to open PR and run regressions.", status: "doing", state: "doing", line: 6, file_path: okrFile },
+      { id: "okr-2", objective: "O1 · Stability & first paint", title: "Add Safari keyboard regression suite", detail: "Trigger = Ready (viewport height patch merged to main).", trigger: "Ready", trigger_detail: "Ready (viewport height patch merged to main)", status: "todo", state: "ready", line: 7, file_path: okrFile },
+      { id: "okr-3", objective: "O1 · Stability & first paint", title: "Split frontend script bundles", detail: "Trigger = After 24h v1.4 soak.", trigger: "After 24h v1.4 soak", trigger_detail: "After 24h v1.4 soak", status: "todo", state: "waiting", line: 8, file_path: okrFile },
+      { id: "okr-4", objective: "O1 · Stability & first paint", title: "200-run orders benchmark baseline (12-12)", detail: "P99 dropped from 142ms to 28.5ms.", status: "done", state: "done", line: 9, file_path: okrFile },
+    ] : [
       { id: "okr-1", objective: "O1 · 稳定性与首屏体验", title: "v1.4 发布与分页修复", detail: "游标复合键已定位，待开 PR 并跑通回归。", status: "doing", state: "doing", line: 6, file_path: okrFile },
       { id: "okr-2", objective: "O1 · 稳定性与首屏体验", title: "补齐 Safari 键盘回归测试", detail: "触发＝条件已就绪（视口高度补丁已合入 main）。", trigger: "条件已就绪", trigger_detail: "条件已就绪（视口高度补丁已合入 main）", status: "todo", state: "ready", line: 7, file_path: okrFile },
       { id: "okr-3", objective: "O1 · 稳定性与首屏体验", title: "前端脚本模块化拆分", detail: "触发＝v1.4 稳定观察 24h 后启动。", trigger: "v1.4 稳定观察 24h 后启动", trigger_detail: "v1.4 稳定观察 24h 后启动", status: "todo", state: "waiting", line: 8, file_path: okrFile },
-      { id: "okr-4", objective: "O1 · 稳定性与首屏体验", title: "订单接口 200 轮压测基线（11-28）", detail: "P99 从 142ms 降至 89ms。", status: "done", state: "done", line: 9, file_path: okrFile },
+      { id: "okr-4", objective: "O1 · 稳定性与首屏体验", title: "订单接口 200 轮压测基线（12-12）", detail: "P99 从 142ms 降至 28.5ms。", status: "done", state: "done", line: 9, file_path: okrFile },
     ];
-    const o2Items = [
+    const o2Items = en ? [
+      { id: "okr-5", objective: "O2 · Ops & automation", title: "Clean orphaned preview processes", detail: "Trigger = Confirm whether to keep crash log dirs.", trigger: "Confirm keeping crash logs", trigger_detail: "Confirm whether to keep crash log dirs", status: "todo", state: "confirm", line: 12, file_path: okrFile },
+      { id: "okr-6", objective: "O2 · Ops & automation", title: "Cold-start cache benchmark", detail: "Trigger = After sharded IndexedDB write lands.", trigger: "After IndexedDB patch", trigger_detail: "After sharded IndexedDB write lands", status: "todo", state: "waiting", line: 13, file_path: okrFile },
+    ] : [
       { id: "okr-5", objective: "O2 · 工程运维与自动化", title: "清理孤立临时预览进程", detail: "触发＝待确认是否保留异常退出日志目录。", trigger: "待确认是否保留异常退出日志目录", trigger_detail: "待确认是否保留异常退出日志目录", status: "todo", state: "confirm", line: 12, file_path: okrFile },
       { id: "okr-6", objective: "O2 · 工程运维与自动化", title: "补充离线缓存冷启动基准", detail: "触发＝IndexedDB 分片写入合入后。", trigger: "IndexedDB 分片写入合入后", trigger_detail: "IndexedDB 分片写入合入后", status: "todo", state: "waiting", line: 13, file_path: okrFile },
     ];
@@ -1373,12 +1416,16 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
         {
           id: "v1.4-release",
           kind: "task",
-          title: "v1.4 发布与 /orders 分页修复",
-          note: "fix-flaky-test 已定位，待开 PR",
+          title: en ? "v1.4 release & /orders pagination fix" : "v1.4 发布与 /orders 分页修复",
+          note: en ? "fix-flaky-test landed patch; ready for PR" : "fix-flaky-test 已定位，待开 PR",
           tone: "active",
           worker: "fix-flaky-test",
-          workers: [{ name: "fix-flaky-test", label: "分页修复", status: "working" }],
-          phases: [
+          workers: [{ name: "fix-flaky-test", label: en ? "orders-flaky" : "分页修复", status: "working" }],
+          phases: en ? [
+            { text: "Reproduce same-second cursor flake", status: "done" },
+            { text: "Add composite sort key & index", status: "done" },
+            { text: "Run 200-iter concurrent stress test", status: "doing" },
+          ] : [
             { text: "复现同秒订单游标抖动", status: "done" },
             { text: "补齐复合排序键与索引", status: "done" },
             { text: "跑通 200 轮并发压测回归", status: "doing" },
@@ -1391,31 +1438,40 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
           updated_at: ago(14),
         },
         {
-          id: "migrations-cleanup",
+          id: "cursor-sort-review",
           kind: "task",
-          title: "旧回滚脚本处理待拍板",
-          note: "等待你确认归档或删除",
+          title: en ? "shop-api #58 cursor sort decision" : "游标排序评审待拍板",
+          note: en ? "Waiting for your go-ahead to apply composite cursor" : "等待你确认按评审建议切换复合游标",
           tone: "attn",
-          entry_id: entries[5]?.id || "",
-          phases: [
-            { text: "核对 v1.3 遗留迁移脚本清单", status: "doing" },
-            { text: "归档或清理过期回滚文件", status: "todo" },
-            { text: "复跑空库初始化检查", status: "todo" },
+          entry_id: eReviewOpt?.id || "",
+          phases: en ? [
+            { text: "Audit review comment & tie-break impact", status: "done" },
+            { text: "Confirm applying composite cursor patch", status: "doing" },
+            { text: "Run boundary-page unit tests", status: "todo" },
+          ] : [
+            { text: "核对评审建议与同秒排序影响", status: "done" },
+            { text: "确认按建议切换复合游标键", status: "doing" },
+            { text: "补齐边界页单测并回复评审", status: "todo" },
           ],
-          progress_done: 0,
+          progress_done: 1,
           progress_in_progress: 1,
           progress_total: 3,
-          path: "tasks/migrations-cleanup.md",
-          file_path: "~/.collie/router/memory/tasks/migrations-cleanup.md",
-          updated_at: ago(60 * 26),
+          path: "tasks/cursor-sort-review.md",
+          file_path: "~/.collie/router/memory/tasks/cursor-sort-review.md",
+          updated_at: ago(6),
         },
         {
           id: "mobile-lcp",
           kind: "task",
-          title: "手机端首屏 LCP 与资源瀑布图",
-          note: "排在分页索引上线后启动",
+          title: en ? "Mobile homepage LCP & waterfall" : "手机端首屏 LCP 与资源瀑布图",
+          note: en ? "Queued right after pagination index rollout" : "排在分页索引上线后启动",
           tone: "idle",
-          phases: [
+          phases: en ? [
+            { text: "Capture critical-path request waterfall", status: "done" },
+            { text: "Lazy-load below-the-fold product cards", status: "todo" },
+            { text: "Re-test 390px throttled first paint", status: "todo" },
+            { text: "Publish before/after comparison", status: "todo" },
+          ] : [
             { text: "采集首屏关键资源瀑布图", status: "done" },
             { text: "折叠区图片统一延迟加载", status: "todo" },
             { text: "复测 390px 弱网首屏耗时", status: "todo" },
@@ -1431,11 +1487,11 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
           id: "w:claude-1",
           kind: "ad_hoc",
           ad_hoc: true,
-          title: "首页暗色模式切换与移动端顶部安全区适配排查",
-          note: "claude-1 在 macbook 编写 Header 切换",
+          title: en ? "Homepage dark mode & mobile safe-area alignment" : "首页暗色模式切换与移动端顶部安全区适配排查",
+          note: en ? "claude-1 editing Header toggle on macbook" : "claude-1 在 macbook 编写 Header 切换",
           tone: "active",
           worker: "claude-1",
-          workers: [{ name: "claude-1", label: "首页暗色模式适配", status: "working" }],
+          workers: [{ name: "claude-1", label: en ? "dark-mode" : "首页暗色模式适配", status: "working" }],
           updated_at: ago(38),
         },
       ],
@@ -1447,17 +1503,17 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
         done_exists: true,
         done_path: "okr-done.md",
         done_file_path: okrDoneFile,
-        title: "OKR — 活跃目标与关键推进项",
+        title: en ? "OKR — Active objectives & milestones" : "OKR — 活跃目标与关键推进项",
         objectives: [
-          { id: "obj-1", title: "O1 · 稳定性与首屏体验", line: 5, items: o1Items },
-          { id: "obj-2", title: "O2 · 工程运维与自动化", line: 11, items: o2Items },
+          { id: "obj-1", title: en ? "O1 · Stability & first paint" : "O1 · 稳定性与首屏体验", line: 5, items: o1Items },
+          { id: "obj-2", title: en ? "O2 · Ops & automation" : "O2 · 工程运维与自动化", line: 11, items: o2Items },
         ],
         counts: { todo: 4, doing: 1, done: 1, ready: 1, total: 6 },
       },
       artifacts: [
-        { path: "~/code/shop-api/bench-pagination.html", name: "bench-pagination.html", title: "200 轮分页压测对比", ext: "html", at: ago(2.5) },
+        { path: "~/code/shop-api/bench-pagination.html", name: "bench-pagination.html", title: en ? "200-run pagination benchmark" : "200 轮分页压测对比", ext: "html", at: ago(2.5) },
         { path: "~/code/shop-api/docs/orders-benchmark.csv", name: "orders-benchmark.csv", title: "orders-benchmark.csv", ext: "csv", at: ago(2.5) },
-        { path: "~/code/shop-api/docs/perf-audit-v1.4.md", name: "perf-audit-v1.4.md", title: "v1.4 压测与索引复盘", ext: "md", at: ago(2.5) },
+        { path: "~/code/shop-api/docs/perf-audit-v1.4.md", name: "perf-audit-v1.4.md", title: en ? "v1.4 latency & index audit" : "v1.4 压测与索引复盘", ext: "md", at: ago(2.5) },
       ],
       timers: timers.filter((t) => t.enabled).slice().sort((a, b) => new Date(a.next_run) - new Date(b.next_run)).map((t) => ({
         id: t.id, spec: t.spec, text: t.text, next_run: t.next_run,
@@ -1559,13 +1615,72 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
   const realFetch = window.fetch.bind(window);
   window.fetch = async (input, init = {}) => {
     const u = new URL(typeof input === "string" ? input : input.url, location.href);
+    const pi = u.pathname.indexOf("/plugins/");
+    if (pi >= 0 && u.pathname.slice(pi) === "/plugins/self-hosted-git/checks") {
+      const pq = u.searchParams;
+      const viewMode = pq.get("view") || "detail";
+      const enLang = pq.get("lang") === "en" || isEn();
+      if (viewMode === "summary") {
+        return json({
+          badges: {
+            [eOrderAsk.id]: { value: "12/12", exact: enLang ? "All 12 checks passed" : "全部 12 项检查通过" },
+            [eExtReviewAsk.id]: { value: "PR #58", exact: enLang ? "1 review comment awaiting decision" : "1 条评审建议待确认" },
+          },
+        });
+      }
+      return json(enLang ? {
+        title: "Review checks",
+        metrics: [
+          { label: "CI checks", value: "12 of 12", exact: "12 passed, 0 failed" },
+          { label: "Race stress", value: "200 runs", exact: "go test -race -count=200" },
+        ],
+        groups: [
+          {
+            title: "shop-api #58",
+            subtitle: "Cursor tie-break & boundary tests",
+            collapsed: false,
+            rows: [
+              { label: "Unit & race tests", value: "PASS (1.24s)" },
+              { label: "P99 latency", value: "28.5 ms", exact: "Down from 142.0 ms baseline" },
+            ],
+          },
+        ],
+        note: "Read-only declarative summary from self-hosted-git plugin (ID-only request).",
+      } : {
+        title: "评审检查",
+        metrics: [
+          { label: "CI 检查", value: "12 / 12", exact: "12 项通过，0 失败" },
+          { label: "并发压测", value: "200 轮", exact: "go test -race -count=200" },
+        ],
+        groups: [
+          {
+            title: "shop-api #58",
+            subtitle: "复合游标排序与边界页单测",
+            collapsed: false,
+            rows: [
+              { label: "单测与竞态检测", value: "通过 (1.24s)" },
+              { label: "P99 延迟", value: "28.5 ms", exact: "较 142.0 ms 基线下降 80%" },
+            ],
+          },
+        ],
+        note: "来自 self-hosted-git 本地插件的只读声明式摘要（仅按消息/话题 ID 查询，不透传正文）。",
+      });
+    }
     const i = u.pathname.indexOf("/api/");
     if (i < 0) return realFetch(input, init);
+    const isRemoteHome = u.hostname === "home-mac.example.com";
     const p = u.pathname.slice(i), q = u.searchParams, method = (init.method || "GET").toUpperCase();
     let body = {};
     try { body = init.body ? JSON.parse(init.body) : {}; } catch {}
     await wait(60);
     let m;
+    if (isRemoteHome) {
+      if (p === "/api/state") return json({ ok: true, agents: remoteHomeAgents, shells: [], machines: [{ id: "", name: "home-mac", os: "darwin/arm64", local: true, online: true, version: "v0.4.14", agents: ["claude", "codex"] }] });
+      if (p === "/api/external" || p === "/api/history") return json({ sessions: [] });
+      if (p === "/api/pair/new") return json({ code: "DEMO2026HOME", expires: new Date(Date.now() + 600000).toISOString(), kind: "browser" });
+      if (p === "/api/hubs/register" && method === "POST") return json({ ok: true, existed: true, hub: { key: "h_devbox", name: body.name || "devbox", url: body.url || "" } });
+      return json({ ok: true });
+    }
     if (p === "/api/session") return json({ ok: true });
     if (p === "/api/state") return json(state());
     if (p === "/api/super") return json(sup());
@@ -1656,7 +1771,6 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     if (p === "/api/super/seen") return json({ ok: true });
     if (p === "/api/super/typing") return json({ ok: true });
     if (p === "/api/chat/read" && method === "POST") {
-      const idN = (id) => parseInt(String(id || "").replace(/^[a-z]+/i, ""), 10) || 0;
       const cand = String(body.entry_id || body.last_read_entry_id || "").trim();
       if (!/^e[0-9]+$/.test(cand) || idN(cand) <= 0) return json({ error: "invalid entry_id" }, 400);
       const changed = idN(cand) > idN(lastReadEntryId);
@@ -1829,7 +1943,6 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       return json({ topic, entries: topic.entry_ids.map((key) => messages.get(key)).filter(Boolean) });
     }
     if (p === "/api/super/earlier") { // earlier history pages, anchor window, after pagination, + legacy `until`
-      const idN = (id) => parseInt(String(id || "").replace(/^[a-z]+/i, ""), 10) || 0;
       const allPool = [...earlierEntries, ...entries];
       if (q.has("anchor")) {
         const anchorN = idN(q.get("anchor"));
@@ -2635,7 +2748,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     if (peerPingM && method === "POST") {
       const pid = decodeURIComponent(peerPingM[1]);
       const target = demoPeers.find((x) => x.id === pid);
-      return json({ ok: true, peer_id: pid, addr: target?.primary_addr || "http://192.168.1.42:7788", latency_ms: 12, remote_name: target?.name || "Sam 的 Collie", remote_version: "v0.3.11", protocol_ver: 1 });
+      return json({ ok: true, peer_id: pid, addr: target?.primary_addr || "http://192.168.1.42:7788", latency_ms: 12, remote_name: target?.name || "Sam 的 Collie", remote_version: "v0.4.14", protocol_ver: 2 });
     }
     const peerBlockDelM = /^\/api\/super\/peers\/blocklist\/([^/]+)$/.exec(p);
     if (peerBlockDelM && method === "DELETE") {
@@ -2871,7 +2984,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     }
     if (p === "/api/super/ask-reply" && method === "POST") {
       const id = String(body.entry_id || "");
-      const ent = superEntries.find((e) => e && e.id === id);
+      const ent = entries.find((e) => e && e.id === id);
       if (ent && ent.silent_ack) ent.silent_ack = false;
       return json({ ok: true, entry_id: id, state: "queued" });
     }
@@ -2884,9 +2997,18 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     }
     if (p === "/api/external") return json({ sessions: external });
     if (p === "/api/history") return json({ sessions: history });
-    if (p === "/api/hubs") return json({ hubs: [] });
+    if (p === "/api/hubs") {
+      if (method === "POST" && Array.isArray(body.hubs)) demoHubs = body.hubs;
+      return json({ hubs: demoHubs });
+    }
+    if (p === "/api/hubs/register" && method === "POST") {
+      const h = { key: body.key || ("h_" + Math.random().toString(36).slice(2, 6)), name: body.name || "Remote Hub", url: body.url || "", token: body.token || "" };
+      if (h.url && !demoHubs.some((x) => x.url === h.url)) demoHubs.push(h);
+      return json({ ok: true, existed: false, hub: { key: h.key, name: h.name, url: h.url } });
+    }
     if (p === "/api/version") return json({
-      version: "v0.3.11", latest: "v0.3.11", outdated: null,
+      version: "v0.4.14", latest: "v0.4.14", outdated: null,
+      capabilities: ["external_quote"],
       auto_update: settings.settings.auto_update !== false,
       machines: machines.map((x) => ({ id: x.id, name: x.name, version: x.version, local: !!x.local, online: !!x.online, outdated: false })),
       ...(q.get("refresh") === "1" ? { check_status: "ok" } : {}),
@@ -2923,11 +3045,11 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       }
       const demoImgs = [
         [/a1b2c3-ci-failure\.png$/i, "../img/screen.png", ""],
-        [/d4e5f6-query-plan\.png$/i, "../img/agent.png", ""],
+        [/d4e5f6-query-plan\.png$/i, "../img/agent-light.png", ""],
         [/images\/0d3a9e5c71b2f4e8a6c1\.png$/i, "../img/hero-dark.png", "macbook"],
         [/preview-dark\.png$/i, "../img/hero-dark.png", "macbook"],
         [/preview-light\.png$/i, "../img/hero-light.png", "macbook"],
-        [/architecture\.svg$/i, "../img/architecture-light.svg", "macbook"],
+        [/architecture\.svg$/i, isEn() ? "../img/architecture-en-light.svg" : "../img/architecture-light.svg", "macbook"],
         [/uploads\/.*\.png$/i, "../img/hero-dark.png", ""],
       ];
       const hitImg = demoImgs.find(([re, , wantM]) => re.test(fp) && (!wantM || mach === wantM));
@@ -2936,7 +3058,8 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
         return new Response(b, { headers: { "X-File-Kind": dl ? "download" : "image", "X-File-Size": String(b.size), "X-File-Path": encodeURIComponent(fp), ...dlHead(fp.split("/").pop() || "image.png") } });
       }
       if (/bench-pagination\.html$/i.test(fp)) {
-        const html = await (await realFetch(new URL("bench-pagination.html", location.href))).text();
+        let html = await (await realFetch(new URL("bench-pagination.html", location.href))).text();
+        if (isEn()) html = html.replace(/<html\s+lang="zh-CN">/i, '<html lang="en">');
         const isHtml = !dl && q.get("as") === "html";
         return new Response(html, { headers: { "Content-Type": isHtml ? "text/html; charset=utf-8" : "application/octet-stream", "X-File-Kind": dl ? "download" : (isHtml ? "html" : "text"), "X-File-Size": String(new Blob([html]).size), "X-File-Path": encodeURIComponent("~/code/shop-api/bench-pagination.html"), ...dlHead("bench-pagination.html") } });
       }
@@ -3043,11 +3166,11 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     }
     if (p === "/api/devices") return json({
       devices: [
-        { id: "macbook", kind: "machine", name: "macbook", alias: deviceAliases.macbook || "", os: "darwin/arm64", online: true, home: "/Users/alex", version: "v0.3.11", agents: ["claude", "codex"], created_at: ago(60 * 24 * 3), last_seen: ago(0) },
+        { id: "macbook", kind: "machine", name: "macbook", alias: deviceAliases.macbook || "", os: "darwin/arm64", online: true, home: "/Users/alex", version: "v0.4.14", agents: ["claude", "codex"], created_at: ago(60 * 24 * 3), last_seen: ago(0) },
         { id: "iphone", kind: "browser", name: "iPhone · Safari", alias: deviceAliases.iphone || "", current: false, created_at: ago(60 * 24 * 3), last_seen: ago(12) },
         { id: "chrome", kind: "browser", name: "Mac · Chrome", alias: deviceAliases.chrome || "", current: true, created_at: ago(60 * 24 * 2), last_seen: ago(0) },
       ],
-      hub: { name: "devbox", alias: deviceAliases[""] || "", home: "/home/alex", herdr: true, version: "v0.3.11", agents: ["claude", "codex", "agy"] }, addresses: ["http://192.168.1.20:7788"], latest: "v0.3.11",
+      hub: { name: "devbox", alias: deviceAliases[""] || "", home: "/home/alex", herdr: true, version: "v0.4.14", agents: ["claude", "codex", "agy"] }, addresses: ["http://192.168.1.20:7788"], latest: "v0.4.14",
       auto_update: settings.settings.auto_update !== false,
     });
     if (p === "/api/machine/rename" && method === "POST") {
@@ -3111,8 +3234,286 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     return json({});
   };
 
-  // The demo opens light unless this visitor picked a theme in 偏好设置.
-  try { if (localStorage.getItem("collie.theme") === null) { localStorage.setItem("collie.theme", JSON.stringify("light")); document.documentElement.dataset.theme = "light"; } } catch {}
+  // ───────────────────────────── bilingual demo overlay (en / zh)
+  const zhSnapshot = {
+    entries: entries.map((e) => ({ ...e, re: e.re ? { ...e.re } : undefined, options: e.options ? [...e.options] : undefined, pick: e.pick ? { ...e.pick } : undefined })),
+    earlierEntries: earlierEntries.map((e) => ({ ...e })),
+    demoTopicSeeds: demoTopicSeeds.map((t) => ({ ...t })),
+    agents: agents.map((a) => ({ label: a.label, topic: a.topic })),
+    workers: workers.map((w) => ({ label: w.label, task: w.task, last_report: w.last_report })),
+    demoPeers: demoPeers.map((p) => ({ name: p.name, note: p.note })),
+    demoPeerMessages: JSON.parse(JSON.stringify(demoPeerMessages)),
+    demoPeerHubName,
+    demoPeerHubBio,
+    demoIdentityName: demoIdentity.name,
+    demoIdentityAssistant: demoIdentity.assistant_name,
+    demoFeishu: { name: demoFeishu.name, subtitle: demoFeishu.subtitle, description: demoFeishu.description, detail: demoFeishu.health.detail },
+    demoGitHub: { subtitle: demoGitHub.subtitle, description: demoGitHub.description, detail: demoGitHub.health.detail },
+    demoGitCLI: { name: demoGitCLI.name, subtitle: demoGitCLI.subtitle, description: demoGitCLI.description },
+    demoPlugins: demoPlugins.map((p) => ({ subtitle: p.subtitle, description: p.description, summary: p.summary })),
+    external: external.map((x) => ({ app: x.app, title: x.title })),
+    history: history.map((h) => ({ topic: h.topic })),
+    timers: timers.map((t) => ({ text: t.text })),
+    memoryDreams: memory.dreams.map((d) => ({ text: d.text })),
+    memoryFiles: memory.files.map((f) => ({ text: f.text })),
+    chatW2: chats["w2:p1@macbook"].map((m) => ({ ...m })),
+    chatW5: chats["w5:p1"].map((m) => ({ ...m })),
+  };
+  const enTopicMap = {
+    "优惠券空值校验": "Coupon validation",
+    "订单分页测试": "Orders pagination",
+    "首页首屏性能": "Homepage LCP",
+    "v1.4 发布说明": "v1.4 release notes",
+    "旧回滚脚本处理": "Legacy migrations",
+    "测试环境证书续签": "Staging cert renewal",
+    "游标排序评审": "Cursor sort PR #58",
+    "发布清单提醒": "Release checklist",
+  };
+  const enEarlierText = {
+    e62: "Check the stack trace for SCHEMA_AND_ID validation errors on the coupon endpoint in shop-api — did last week's migration break it?",
+    e63: "Found it: `coupon_validator.go` skipped the default `SCHEMA_AND_ID` fallback on empty carts, returning 400 for older clients. Added the fallback and unit tests in `~/code/shop-api/internal/coupons/validator.go`.",
+    e64: "coupon-fix reported: fixed SCHEMA_AND_ID empty-cart fallback and added unit tests.",
+    e68: "Should we rename the checkout cache TTL config? Also run a load-test baseline while you're there.",
+    e69: "Yes — renamed `cart.ttl` to `cart.expire_after` (keeping the old key for one release). The 1,020-concurrency benchmark finished: P99 dropped from 142ms to 89ms. Full charts on [Metrics Dashboard](https://metrics.example.com/shop-api/run-1020).",
+    e74: "Product thumbnails above the fold feel slow — have Claude on macbook switch below-the-fold cards to lazy loading.",
+    e75: "Merged: kept high fetch priority on the hero banner and added `loading=\"lazy\"` to below-the-fold cards, cutting initial payload by ~30%.",
+    e80: "Remind me tomorrow morning to review the v1.4 release checklist.",
+    e81: "Got it — I'll ping you at 09:00 tomorrow.",
+  };
+  const enEntryOverlay = new Map([
+    [eOrderAsk.id, { text: "The orders pagination test is flaking again — please investigate. Also draft the v1.4 release notes.\n\nAttachments:\n/home/alex/.collie/uploads/20261215/a1b2c3-ci-failure.png\n/home/alex/.collie/uploads/20261215/d4e5f6-query-plan.png" }],
+    [eParallelReply.id, { text: "On it, running two tracks in parallel:\n\n- **fix-flaky-test** (Codex · devbox) — diagnose flaky `TestOrdersPagination`\n- **release-notes** (Claude · macbook) — summarize commits since v1.3\n\nI'll report back as each finishes." }],
+    [eSpawnFix.id, { text: "Spawned fix-flaky-test (codex · devbox)" }],
+    [eSpawnRel.id, { text: "Spawned release-notes (claude · macbook)" }],
+    [eHomeAsk.id, { text: "Also the mobile homepage first paint feels sluggish — check it when pagination wraps up." }],
+    [eMigOpt.id, { text: "Quick call: `shop-api/migrations` is tidied (41 → 33 files). What should I do with the 3 legacy rollback scripts that never ran in prod?", options: ["Move to archive", "Delete them"], pick: { state: "picked", text: "Move to archive", at: eMigOpt.pick.at } }],
+    [eMigDone.id, { text: "Moved the 3 unused rollback scripts into `migrations/archive/` and verified clean migration from an empty DB (all 33 files green).", re: { entry: eMigOpt.id, who: "You picked", text: "\"Move to archive\"" } }],
+    [eRelEv.id, { text: "release-notes reported: CHANGELOG updated — 6 changes, 2 upgrade notes." }],
+    [eFixEv.id, { text: "fix-flaky-test reported: fixed TestOrdersPagination tie-break ordering and ran 200-iter stress test." }],
+    [eRelOpt.id, { text: "Release notes are ready: 6 changes, flagging **config rename** and **Node 22 minimum**. Want me to open the PR? Upgrade guide lives at https://docs.example.com/shop-web/upgrade-guide-v1-4#node-22 (section 2). File: ~/code/shop-web/CHANGELOG.md\n\nAttached light/dark theme checks and diagram: ~/code/shop-web/docs/preview-dark.png , ~/code/shop-web/docs/preview-light.png , ~/code/shop-web/docs/architecture.svg\n\nPagination stress tests are finishing up; homepage LCP is queued next.", re: { entry: eRelEv.id, worker: "release-notes", who: "release-notes", text: "CHANGELOG updated — 6 changes, 2 upgrade notes." }, options: ["Open PR", "Review diff first", "Skip"] }],
+    [eFixReport.id, { text: "**fix-flaky-test** found the root cause: same-second orders sorted only by `created_at` had unstable tie ordering. Added `id DESC` in `~/code/shop-api/internal/orders/list.go:362-385` — compared to [bench baseline](#e69), P99 dropped from 142ms to 28.5ms:\n\n```go\nconst listSQL = `\n\tSELECT id, user_id, status, total_cents, created_at\n\tFROM orders\n\tWHERE user_id = $1\n\tORDER BY created_at DESC, id DESC\n\tLIMIT $2 OFFSET $3`\n```\n\n200-run benchmark chart: `~/code/shop-api/bench-pagination.html`, raw percentiles CSV: `~/code/shop-api/docs/orders-benchmark.csv`, full audit: `~/code/shop-api/docs/perf-audit-v1.4.md`, live metrics: `https://metrics.example.com/shop-api/run-1020`.", re: { entry: eParallelReply.id, who: "Collie", text: "On it, running two tracks in parallel: fix-flaky-test & release-notes" } }],
+    [eIdxWindow.id, { text: "Schedule the composite `orders` index for tonight at 23:00 using `CREATE INDEX CONCURRENTLY` so we don't lock writes.", re: { entry: eFixReport.id, who: "Collie", text: "fix-flaky-test found the root cause: same-second orders sorted only by created_at." } }],
+    [eIdxReply.id, { text: "Scheduled for 23:00 tonight with `CREATE INDEX CONCURRENTLY`, followed by an automated 200-run pagination regression check.", re: { entry: eIdxWindow.id, who: "You", text: "Schedule the composite orders index for tonight at 23:00 using CONCURRENTLY." } }],
+    [eKeepOldIdx.id, { text: "Keep the old single-column index for 3 days to watch slow queries; drop it once P99 holds under 30ms.", re: { entry: eFixReport.id, who: "Collie", text: "fix-flaky-test found the root cause: same-second orders sorted only by created_at." } }],
+    [eHomeReply.id, { text: `Noted [homepage feedback](#${eHomeAsk.id}) — right after the index rollout, I'll capture mobile LCP and waterfall traces before splitting fixes.`, re: { entry: eHomeAsk.id, who: "You", text: "Also the mobile homepage first paint feels sluggish — check it when pagination wraps up." } }],
+    [eHomeConfirm.id, { text: "Sounds good — prioritize mobile first paint; desktop feels fine already.", re: { entry: eHomeReply.id, who: "Collie", text: "Noted homepage feedback — I'll capture mobile LCP and waterfall traces first." } }],
+    [eCertCheck.id, { text: "Patrol flagged 1 offline todo: the staging TLS certificate expires tomorrow. Renew it in the console when you have a minute (tap Done here — no reply needed)." }],
+    [eExtReviewAsk.id, { text: "Check if this review comment aligns with our pagination fix so we can ship both together.", source_label: "Lark · Backend Reviews", re: { who: "Maya", text: "On shop-api #58, switching the cursor key from created_at to composite (created_at, id) with boundary-page tests avoids skips under concurrent writes." } }],
+    [eSpawnReview.id, { text: "Spawned review-auth (codex · devbox)" }],
+    [eReviewOpt.id, { text: `Decision needed on **shop-api #58** cursor review: reusing the \`(created_at, id)\` tie-break from [pagination root cause](#${eFixReport.id}) plus boundary tests looks clean. How should we proceed?`, options: ["Apply suggestion", "Keep as is"] }],
+    [eSpawnUx.id, { text: "Spawned ux-polish (claude · macbook)" }],
+    [demoPeerOutEv.id, { text: "Notified Sam's Collie: composite orders index scheduled for tonight's 23:00 window" }],
+    [demoPeerAckEv.id, { text: "Sam's Collie ack: got it, I'll switch checkout alerts to the new index panel before deploy" }],
+    [eUxEv.id, { text: "ux-polish reported: onboarding chips aligned with hairline borders; light/dark 390 & 1440 checks green." }],
+  ]);
+  const enAgents = [
+    {},
+    { topic: "Add dark mode to homepage" },
+    { topic: "Fix /orders pagination edge case" },
+    { topic: "Tidy SQL migration scripts" },
+    { label: "orders-flaky" },
+    { label: "v1.4-notes" },
+    { label: "pr-58-review", topic: "Review composite cursor sort on #58" },
+    { label: "ux-polish", topic: "Align mobile onboarding pills" },
+  ];
+  const enWorkers = [
+    { label: "orders-flaky", task: "Diagnose and fix flaky TestOrdersPagination" },
+    { label: "v1.4-notes", task: "Draft v1.4 release notes from v1.3..main", last_report: "CHANGELOG updated: 6 changes, 2 upgrade notes." },
+    { label: "pr-58-review", task: "Review shop-api #58 composite cursor ordering suggestion" },
+    { label: "ux-polish", task: "Polish mobile onboarding pills across light/dark themes", last_report: "Hairline centered pills verified across light/dark 390 & 1440." },
+  ];
+  const enPeers = [
+    { name: "Sam's Collie", note: "Clear summaries first · Checkout & backend services" },
+    { name: "Lin's Collie", note: "Frontend performance & design systems" },
+    { name: "Zhou's Collie", note: "On-call debugging · Go / Distributed / Observability" },
+  ];
+  const enPeerMessages = {
+    sam: [
+      { ...demoPeerMessages.sam[0], subject: "Got it — switching checkout alerts to the new index panel tonight", title: "Got it — switching checkout alerts to the new index panel tonight", body: "Got it — switching checkout alerts to the new index panel before the 23:00 rollout." },
+      { ...demoPeerMessages.sam[1], subject: "Composite orders index scheduled for tonight 23:00", title: "Composite orders index scheduled for tonight 23:00", body: "The shop-api (created_at, id) composite index is scheduled for 23:00 using CONCURRENTLY; old single-column index stays 3 days for observation. No API changes." },
+      { ...demoPeerMessages.sam[2], subject: "Confirmed downstream billing depends on stable cursor order", title: "Confirmed downstream billing depends on stable cursor order", body: "Checked the nightly billing job: it reads pages strictly by cursor without re-deduping. Adding id DESC eliminates cross-page duplicates cleanly." },
+      { ...demoPeerMessages.sam[3], subject: "Does billing rely on same-second ordering on /api/orders?", title: "Does billing rely on same-second ordering on /api/orders?", body: "We're adding id DESC as a tie-breaker to /api/orders — does downstream billing assume a single-column cursor?" },
+      { ...demoPeerMessages.sam[4], subject: "Added Node 22 requirement to the v1.4 upgrade guide", title: "Added Node 22 requirement to the v1.4 upgrade guide", body: "Updated section 2 of the team upgrade doc with the Node 22 floor and config rename." },
+    ],
+    lin: [
+      { ...demoPeerMessages.lin[0], subject: "Below-the-fold homepage images now lazy-loaded", title: "Below-the-fold homepage images now lazy-loaded", body: "Canary rollout shaved ~280ms off mobile LCP; I'll share the before/after breakdown after tonight's release." },
+    ],
+  };
+  let appliedLang = "zh";
+  function syncDemoLocale(lang) {
+    const next = lang === "en" ? "en" : "zh";
+    if (next === appliedLang) return;
+    appliedLang = next;
+    if (next === "en") {
+      earlierEntries.forEach((e) => {
+        if (enEarlierText[e.id]) e.text = enEarlierText[e.id];
+        if (e.topic && enTopicMap[e.topic]) e.topic = enTopicMap[e.topic];
+      });
+      entries.forEach((e) => {
+        const ov = enEntryOverlay.get(e.id);
+        if (ov) Object.assign(e, ov);
+        if (e.topic && enTopicMap[e.topic]) e.topic = enTopicMap[e.topic];
+      });
+      demoTopicSeeds.forEach((t, idx) => {
+        const zhTitle = zhSnapshot.demoTopicSeeds[idx]?.title || t.title;
+        if (enTopicMap[zhTitle]) t.title = enTopicMap[zhTitle];
+      });
+      agents.forEach((a, idx) => {
+        if (enAgents[idx]?.label !== undefined) a.label = enAgents[idx].label;
+        if (enAgents[idx]?.topic !== undefined) a.topic = enAgents[idx].topic;
+      });
+      workers.forEach((w, idx) => {
+        if (enWorkers[idx]?.label !== undefined) w.label = enWorkers[idx].label;
+        if (enWorkers[idx]?.task !== undefined) w.task = enWorkers[idx].task;
+        if (enWorkers[idx]?.last_report !== undefined) w.last_report = enWorkers[idx].last_report;
+      });
+      demoPeers.forEach((p, idx) => { if (enPeers[idx]) { p.name = enPeers[idx].name; p.note = enPeers[idx].note; } });
+      demoPeerMessages.sam = enPeerMessages.sam;
+      demoPeerMessages.lin = enPeerMessages.lin;
+      demoPeerHubName = "Alex's Collie";
+      demoPeerHubBio = "Border collie herding parallel coding agents · 3-line briefs & one-tap decisions";
+      demoIdentity.name = "Collie";
+      demoIdentity.assistant_name = "Collie";
+      demoFeishu.name = "Feishu / Lark";
+      demoFeishu.subtitle = "Zero-public-IP WebSocket · Two-way cards";
+      demoFeishu.description = "Delegate in DMs or @Collie in group chats with synced one-tap decision cards.";
+      demoFeishu.health.detail = "WebSocket connected";
+      demoGitHub.subtitle = "PRs · Issues · CI auto-tracking";
+      demoGitHub.description = "Zero-public-IP incremental polling for watched repos and @mentions — notify, advise, or dispatch workers.";
+      demoGitHub.health.detail = "Connected · @alex";
+      demoGitCLI.name = "Custom Git CLI";
+      demoGitCLI.subtitle = "MR reviews · @mentions · CI status";
+      demoGitCLI.description = "Declarative ~/.collie/providers/*.json CLI adapter reusing local auth with zero public webhooks.";
+      demoPlugins[0].subtitle = "Read-only bridge · Forwards to main chat";
+      demoPlugins[0].description = "Polls external channels via local session and forwards prefix commands with structured quotes.";
+      demoPlugins[0].summary = "PID 41820 · up 3d";
+      demoPlugins[1].subtitle = "PR reviews · @mentions · Message actions";
+      demoPlugins[1].description = "Reuses local CLI auth to track reviews and expose read-only review-check badges right on chat messages.";
+      demoPlugins[1].summary = "Polled 1m ago · 2 repos";
+      remoteHomeAgents[0].topic = "Tidy weekend reading notes";
+      const enExt = [
+        { app: "iTerm", title: "Weekly status draft" },
+        { app: "Claude Desktop", title: "Consolidate cart store" },
+      ];
+      external.forEach((x, idx) => { if (enExt[idx]) Object.assign(x, enExt[idx]); });
+      const enHist = [
+        "Upgrade Go to 1.25",
+        "Lazy-load product thumbnails",
+        "Stream CSV order exports",
+        "Align checkout skeleton cards",
+        "Dry-run migration rollbacks",
+        "Coupon fallback unit tests",
+        "Dark mode contrast check",
+        "Pin benchmark baseline script",
+      ];
+      history.forEach((h, idx) => { if (enHist[idx]) h.topic = enHist[idx]; });
+      const enTimers = [
+        "Check active task progress; flag any blockers",
+        "Check if fix-flaky-test finished stress run",
+        "Patrol open branch tests and stalls",
+        "Summarize completed agent tasks for the day",
+      ];
+      timers.forEach((t, idx) => { if (enTimers[idx]) t.text = enTimers[idx]; });
+      const enDreams = [
+        "Captured pagination tie-break pitfall from fix-flaky-test into shop-api.md; merged two duplicate notes and noted two recurring habits\n\n- shop-api.md: same-second orders need id DESC tie-breaker\n- agents.md: Codex on devbox runs shop-api tests more reliably\n- instructions.md: added 2 inferred habits (marked `(inferred)`) for quick review\n- Archived completed task: moved dark-mode-fix.md to tasks/done/",
+        "Archived CI cache speedup task and trimmed stale versions from notes/machines.md\n\n- tasks/done/ci-cache.md: build time cut from 9m to 4m\n- notes/machines.md: updated tool inventory on devbox & macbook",
+      ];
+      memory.dreams.forEach((d, idx) => { if (enDreams[idx]) d.text = enDreams[idx]; });
+      const enMemByName = {
+        "okr.md": "# Active Objectives\n\n## Ship shop-api & shop-web v1.4 stable\n- [x] Summarize 27 commits since v1.3 into release notes and migration callouts\n- [ ] Fix flaky same-second ordering on /orders cursor pagination and pass 200-run stress test\n- [ ] Merge migration cleanup branch and tag both repos\n\n## Mobile first-paint & light/dark polish\n- [x] Verify homepage dark-mode contrast and focus rings\n- [ ] Bring mobile 390×844 throttled LCP under 1.5s",
+        "instructions.md": "# Your Rules\n- Keep release notes concise, one sentence per item\n- Run backend tests on devbox; UI tasks on macbook\n- Always ask before touching production databases\n- (inferred) Lead API debugging replies with root cause and repro command\n- (inferred) Verify unit tests plus light/dark screenshots before opening PRs",
+        "tasks/v1.4-release.md": "# v1.4 Release\nGoal: Draft release notes across 27 commits (calling out config rename and Node 22 floor), fix flaky same-second ordering on /orders (fix-flaky-test), and open PRs once green.\n- [x] Release notes (release-notes)\n- [ ] Pagination flake fix (fix-flaky-test)\n- [ ] Open PRs",
+        "tasks/mobile-lcp.md": "# Mobile homepage LCP & waterfall\n- **Status**: Queued behind `/orders` composite index rollout\n- **Goal**: Trim critical request chain on 390×844 mobile below 1.5s LCP\n- [ ] Capture throttled 390×844 waterfall\n- [ ] Audit render-blocking fonts and scripts\n- [ ] Publish before/after comparison",
+        "notes/index.md": "# Notes Index\n- shop-api.md: orders service, test commands, pagination tie-break\n- shop-web.md: frontend dev server & changelog structure\n- agents.md: which engine works best on which machine\n- machines.md: devbox and macbook installed tooling",
+        "notes/shop-api.md": "# shop-api\n- Repo ~/code/shop-api (devbox), Go 1.25, run `make test`\n- Pagination flake: same-second rows need `id DESC` tie-breaker\n- Local DB via docker: `make db` / `make db-down`",
+      };
+      memory.files.forEach((f) => { if (enMemByName[f.name]) f.text = enMemByName[f.name]; });
+      chats["w2:p1@macbook"] = [
+        { kind: "user", text: "[image:~/.collie/images/0d3a9e5c71b2f4e8a6c1.png]\nAdd dark mode to the homepage: follow system preference, add a top-right toggle, and persist user choice. Match this palette." },
+        { kind: "assistant", text: "Let me inspect how the current styles are structured." },
+        tool("Read", "src/styles/theme.css", "48 lines"),
+        tool("Grep", "color: #", "src/components/Header.tsx:12\nsrc/components/Card.tsx:31\nsrc/pages/Home.tsx:77"),
+        tool("Read", "src/components/Header.tsx", "64 lines"),
+        { kind: "assistant", text: "Most colors already use CSS variables — only three hardcoded literals remain. Plan:\n\n1. Add `[data-theme=dark]` tokens in `theme.css` backed by `prefers-color-scheme: dark`\n2. Swap the three hardcoded colors to semantic tokens\n3. Add a monochrome toggle button in Header persisted to `localStorage`" },
+        tool("Edit", "src/styles/theme.css", "+31 −2"),
+        tool("Edit", "src/components/Card.tsx", "+1 −1"),
+        tool("Edit", "src/pages/Home.tsx", "+2 −2"),
+      ];
+      chats["w5:p1"][0] = { ...chats["w5:p1"][0], text: "[collie] Diagnose and fix flaky TestOrdersPagination. Run collie report when done." };
+      chats["w5:p1"][1] = { ...chats["w5:p1"][1], summary: "Reproduce flake with -count=50 and check sort tie-breaker", text: "Run TestOrdersPagination with -count=50 to reproduce the intermittent failure and inspect ordering keys in internal/orders/list.go." };
+      chats["w5:p1"][4] = { ...chats["w5:p1"][4], summary: "Root cause: sorting only by created_at drops tie order", text: "Failed 3/50 runs: rows inserted within the same second have non-deterministic order under ORDER BY created_at DESC. Adding id DESC fixes pagination determinism." };
+      chats["w5:p1"][5] = { ...chats["w5:p1"][5], text: "Failed 3 out of 50 runs. Orders inserted within the same second aren't deterministically ordered by `created_at` alone — adding `id DESC` as a secondary sort key." };
+      chats["w5:p1"][8] = { ...chats["w5:p1"][8], text: "Fixed `TestOrdersPagination` flake:\n\n- **Root cause**: same-second orders sorted only by `created_at DESC` drifted across page boundaries\n- **Fix**: added `id DESC` tie-breaker in `internal/orders/list.go`\n- **Verified**: `go test -run TestOrdersPagination -count=100` passed 100/100" };
+      chats["w5:p1"][9] = { ...chats["w5:p1"][9], text: "Add a `-race` concurrent pagination stress test and run 200 iterations across `internal/orders`." };
+      chats["w5:p1"][10] = { ...chats["w5:p1"][10], summary: "Inspect PageCache concurrent read/evict paths", text: "Check internal/orders/cache.go and design a 16-goroutine concurrent read/write pagination test." };
+      chats["w5:p1"][13] = { ...chats["w5:p1"][13], summary: "Caught slice data race in PageCache.Get; return defensive copy", text: "`-race` caught PageCache.Get returning the shared backing slice. Cloning before unlocking resolves the race cleanly." };
+    } else {
+      earlierEntries.forEach((e, idx) => Object.assign(e, zhSnapshot.earlierEntries[idx]));
+      entries.forEach((e, idx) => { if (zhSnapshot.entries[idx]) Object.assign(e, zhSnapshot.entries[idx]); });
+      demoTopicSeeds.forEach((t, idx) => { if (zhSnapshot.demoTopicSeeds[idx]) t.title = zhSnapshot.demoTopicSeeds[idx].title; });
+      agents.forEach((a, idx) => { if (zhSnapshot.agents[idx]) { a.label = zhSnapshot.agents[idx].label; a.topic = zhSnapshot.agents[idx].topic; } });
+      workers.forEach((w, idx) => { if (zhSnapshot.workers[idx]) Object.assign(w, zhSnapshot.workers[idx]); });
+      demoPeers.forEach((p, idx) => { if (zhSnapshot.demoPeers[idx]) Object.assign(p, zhSnapshot.demoPeers[idx]); });
+      Object.assign(demoPeerMessages, JSON.parse(JSON.stringify(zhSnapshot.demoPeerMessages)));
+      demoPeerHubName = zhSnapshot.demoPeerHubName;
+      demoPeerHubBio = zhSnapshot.demoPeerHubBio;
+      demoIdentity.name = zhSnapshot.demoIdentityName;
+      demoIdentity.assistant_name = zhSnapshot.demoIdentityAssistant;
+      demoFeishu.name = zhSnapshot.demoFeishu.name;
+      demoFeishu.subtitle = zhSnapshot.demoFeishu.subtitle;
+      demoFeishu.description = zhSnapshot.demoFeishu.description;
+      demoFeishu.health.detail = zhSnapshot.demoFeishu.detail;
+      demoGitHub.subtitle = zhSnapshot.demoGitHub.subtitle;
+      demoGitHub.description = zhSnapshot.demoGitHub.description;
+      demoGitHub.health.detail = zhSnapshot.demoGitHub.detail;
+      demoGitCLI.name = zhSnapshot.demoGitCLI.name;
+      demoGitCLI.subtitle = zhSnapshot.demoGitCLI.subtitle;
+      demoGitCLI.description = zhSnapshot.demoGitCLI.description;
+      demoPlugins.forEach((p, idx) => { if (zhSnapshot.demoPlugins[idx]) Object.assign(p, zhSnapshot.demoPlugins[idx]); });
+      remoteHomeAgents[0].topic = "整理周末阅读笔记";
+      external.forEach((x, idx) => { if (zhSnapshot.external[idx]) Object.assign(x, zhSnapshot.external[idx]); });
+      history.forEach((h, idx) => { if (zhSnapshot.history[idx]) h.topic = zhSnapshot.history[idx].topic; });
+      timers.forEach((t, idx) => { if (zhSnapshot.timers[idx]) t.text = zhSnapshot.timers[idx].text; });
+      memory.dreams.forEach((d, idx) => { if (zhSnapshot.memoryDreams[idx]) d.text = zhSnapshot.memoryDreams[idx].text; });
+      memory.files.forEach((f, idx) => { if (zhSnapshot.memoryFiles[idx]) f.text = zhSnapshot.memoryFiles[idx].text; });
+      chats["w2:p1@macbook"] = zhSnapshot.chatW2.map((m) => ({ ...m }));
+      chats["w5:p1"] = zhSnapshot.chatW5.map((m) => ({ ...m }));
+    }
+    pushAll();
+    try {
+      document.querySelectorAll("iframe.rv-frame, iframe").forEach((f) => {
+        try { f.contentWindow?.postMessage({ type: "collie:demo-lang", lang: en ? "en" : "zh" }, "*"); } catch {}
+      });
+    } catch {}
+  }
+  if (isEn()) syncDemoLocale("en");
+  try { window.CollieI18n?.onChange?.((lang) => syncDemoLocale(lang)); } catch {}
+
+  // The demo opens light unless this visitor picked a theme in 偏好设置 or ?theme=.
+  try {
+    const qt = new URLSearchParams(location.search || "").get("theme");
+    if (qt === "light" || qt === "dark") {
+      localStorage.setItem("collie.theme", JSON.stringify(qt));
+      document.documentElement.dataset.theme = qt;
+    } else if (localStorage.getItem("collie.theme") === null) {
+      localStorage.setItem("collie.theme", JSON.stringify("light"));
+      document.documentElement.dataset.theme = "light";
+    }
+  } catch {}
+
+  // Keep demo visitors inside the sandbox if they click a simulated remote Hub.
+  try {
+    addEventListener("DOMContentLoaded", () => {
+      document.addEventListener("click", (ev) => {
+        const link = ev.target?.closest?.("#hub-switch-pop a[data-hub-switch]");
+        if (!link) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        const pop = document.getElementById("hub-switch-pop");
+        if (pop) { try { pop.hidePopover?.(); } catch {} pop.classList.remove("is-open"); pop.hidden = true; }
+      }, true);
+    });
+  } catch {}
 
   // A demo has nothing to notify about: never ask for the permission.
   try { if (window.Notification) Object.defineProperty(Notification, "permission", { get: () => "denied" }); Notification.requestPermission = async () => "denied"; } catch {}
