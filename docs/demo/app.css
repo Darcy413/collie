@@ -8920,18 +8920,74 @@ a.td-worker.is-ended:hover { color: var(--fg-2); }
   contain: layout style;
 }
 .td-list { display: flex; flex-direction: column; }
-.td-older {
-  margin: 0 0 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px;
-  background: var(--bg-2); display: grid; gap: 6px; font-size: 12.5px; color: var(--fg-2);
+.td-page-status {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-block-size: 28px;
+  margin: 2px 0 8px;
+  padding: 4px 0;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--fg-3);
+  letter-spacing: .01em;
+  user-select: none;
+  -webkit-user-select: none;
+  overflow-anchor: none;
+  contain: layout style;
 }
-.td-older-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--fg-3); }
-.td-older-quote {
-  padding-left: 8px; border-left: 2px solid var(--line-2); color: var(--fg-2);
-  font-size: 12.5px; line-height: 1.5; overflow-wrap: anywhere;
+.td-page-status.is-loading {
+  opacity: .78;
+  pointer-events: none;
 }
-.td-older-quote b { font-weight: 500; color: var(--fg); margin-right: 5px; }
-.td-older-btn { justify-self: start; height: 28px; padding: 0 10px; font-size: 12px; }
-.td-page { align-self: center; margin: 6px 0 12px; }
+.td-page-status.is-after {
+  margin: 8px 0 2px;
+}
+.td-page-status.td-older {
+  flex-direction: column;
+  gap: 2px;
+  text-align: center;
+}
+.td-older-snip {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  color: var(--fg-3);
+  opacity: .88;
+}
+.td-older-snip b {
+  font-weight: 500;
+  color: var(--fg-2);
+  margin-right: 4px;
+}
+.td-page-retry {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-block-size: 28px;
+  padding: 4px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--fg-3);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.4;
+  letter-spacing: .01em;
+  cursor: pointer;
+  transition: color .14s ease;
+}
+.td-page-retry:hover { color: var(--fg); }
+.td-page-retry:active { opacity: .75; }
+.td-page-retry:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--fg) 38%, transparent);
+  outline-offset: 2px;
+}
+@media (pointer: coarse) {
+  .td-page-retry { min-block-size: 32px; }
+}
 .td-node {
   position: relative; display: grid; grid-template-columns: 24px minmax(0, 1fr);
   gap: 0 11px; padding: 10px 8px 14px; margin: 0 -8px;

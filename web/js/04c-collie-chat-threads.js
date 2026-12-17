@@ -592,7 +592,7 @@
   function topicThread(topic, byId) {
     const rootId = topic.root_id;
     const latest = byId.get(topic.latest_id) || {
-      id: topic.latest_id, role: topic.latest_role, at: topic.latest_at,
+      id: topic.latest_id, role: topic.latest_role, at: topic.latest_at, text: topic.preview || "",
     };
     const root = byId.get(rootId) || null;
     const ids = topic.entry_ids || [rootId, topic.latest_id];

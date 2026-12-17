@@ -1112,7 +1112,11 @@ function assertFvBackToWorker() {
     assert.equal(T.getReturnStack()[0].kind, "notes");
     assert.equal(histIdx, startDepth + 1);
     assert.equal(calls, anchored ? 2 : 1, "reuse an intact page or refresh the local fallback");
-    if (!anchored) assert.ok(getEl("#td-list").innerHTML.includes('data-td-page="before"'));
+    if (!anchored) {
+      const listHtml = getEl("#td-list").innerHTML;
+      assert.ok(!listHtml.includes("td-page"), "normal paged topic drawer must not render manual .td-page buttons");
+      assert.ok(listHtml.includes('data-td-id="e6"') && !listHtml.includes('data-td-id="e1"'), "restored paged slice preserves the 60-message tail window");
+    }
     tdBack.dispatch("click");
     if (finish) finish(navJsonResponse(200, page));
     await new Promise(setImmediate);

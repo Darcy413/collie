@@ -1213,6 +1213,11 @@
         _threadTopicDetail = null;
         tdPageBusy = "";
         tdPageError = "";
+        tdPageNoProgress = "";
+        tdManualInitialLoad = false;
+        tdPageLastTriggerAt = 0;
+        tdPageAutoFillCount = 0;
+        cancelTdAutoPageTimers();
         tdRootFetchTried.clear();
         tdLastSig = "";
         tdWorkersSig = "";
@@ -1274,6 +1279,11 @@
     _threadTopicDetail = null;
     tdPageBusy = "";
     tdPageError = "";
+    tdPageNoProgress = "";
+    tdManualInitialLoad = false;
+    tdPageLastTriggerAt = 0;
+    tdPageAutoFillCount = 0;
+    cancelTdAutoPageTimers();
     tdRootFetchTried.clear();
     tdLastSig = "";
     tdWorkersSig = "";
@@ -1390,6 +1400,7 @@
   let tdHideTimer = 0, tdFocusTimer = 0, tdLoadingRoot = false, tdWorkersSig = "";
   let tdComposerCtrl = null, tdAutoStickUntil = 0, tdDraftRoot = null;
   let tdColdSlice = null, tdProgScrollUntil = 0, tdLastProgTop = null, tdWasAtBottom = false, tdSmoothScrolling = false;
+  let tdLastScrollTop = 0, tdScrollDir = 0;
   const TD_OPEN_FOCUS_SETTLE_MS = 1200;
   const TD_OPEN_FOCUS_POST_LOAD_MS = 600;
 
@@ -1403,6 +1414,7 @@
     markTdProgrammaticScroll(ms, top);
     tdBodyEl.scrollTop = top;
     tdLastProgTop = tdBodyEl.scrollTop;
+    tdLastScrollTop = tdBodyEl.scrollTop;
     syncTdBottomState();
   }
   function syncTdBottomState() {
@@ -1616,7 +1628,8 @@
   }
   function updateThreadTargetBanner(th, byId) {
     if (!tdTargetText || !tdTargetReset) return;
-    const latest = th.hasNewer ? th.list.at(-1) || th.latest : th.latest;
+    const latest = (th.latest?.id && byId.get(th.latest.id)) || th.latest || th.list.at(-1);
+    if (!latest) return;
     const excerptTarget = drawerReplyExcerpt
       ? ((drawerReplyTarget && byId.get(drawerReplyTarget)) || latest)
       : null;
@@ -1642,8 +1655,7 @@
       drawerReplyTarget = null;
       drawerReplyExcerpt = "";
       const at = +new Date(latest.at) || 0;
-      const prefix = th.hasNewer ? tx("drawer.threadFollowPage", "接续已加载的最后一条")
-        : th.totalCount <= 1 ? tx("drawer.threadAutoQuote", "自动引用此消息") : tx("drawer.threadAutoFollow", "自动接续最新");
+      const prefix = th.totalCount <= 1 ? tx("drawer.threadAutoQuote", "自动引用此消息") : tx("drawer.threadAutoFollow", "自动接续最新");
       tdTargetText.innerHTML = `${prefix} · <b>${esc(at ? sepTime(at) + " " : "")}${esc(threadWhoLabel(latest))}</b>`;
       tdTargetReset.hidden = true;
     }
@@ -1795,7 +1807,25 @@
     if (tdBodyEl) tdBodyEl.scrollTop = 0;
   }
   var _threadTopicDetail;
-  let tdPageBusy = "", tdPageError = "";
+  const TD_PAGE_EDGE_PX = 240;
+  const TD_AUTO_PAGE_COOLDOWN_MS = 120;
+  const TD_AUTO_FILL_MAX = 2;
+  let tdPageBusy = "", tdPageError = "", tdPageNoProgress = "", tdManualInitialLoad = false;
+  let tdPageLastTriggerAt = 0, tdPageAutoFillCount = 0, tdPageScrollRAF = 0, tdPageShortTimer = 0;
+  function cancelTdAutoPageTimers() {
+    if (tdPageScrollRAF && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(tdPageScrollRAF);
+    }
+    tdPageScrollRAF = 0;
+    if (tdPageShortTimer) {
+      clearTimeout(tdPageShortTimer);
+      tdPageShortTimer = 0;
+    }
+  }
+  function tdAutoPageEdgePx(maxRange) {
+    if (!(maxRange > 0)) return TD_PAGE_EDGE_PX;
+    return Math.min(TD_PAGE_EDGE_PX, Math.max(40, Math.floor(maxRange * 0.45)));
+  }
   function activeThreadTopic() {
     return (_threadTopicDetail?.revision === (sup?.chat_revision || 0)) ? _threadTopicDetail.topic : null;
   }
@@ -1843,6 +1873,7 @@
     if (!live || entryIdNum(live.latest_id) <= last) return;
     const next = {
       ...topic, latest_id: live.latest_id, latest_at: live.latest_at, latest_role: live.latest_role,
+      ...(live.preview ? { preview: live.preview } : {}),
       has_newer: true,
     };
     // The snapshot can include a cold quoted root outside the live window.
@@ -1869,23 +1900,34 @@
   }
   function threadCountText(th) {
     const n = th.list.length;
-    if (th.paged && !th.totalUnknown && (th.hasOlder || th.hasNewer || n < th.totalCount)) {
-      return tx("drawer.threadPageCount", "已加载 {n} 条，共 {total} 条消息", { n, total: th.totalCount });
-    }
-    if (th.totalUnknown || th.missingRoot || tdLoadingRoot || tdPageError === "initial") {
+    if (th.totalUnknown || (!th.paged && (th.missingRoot || tdLoadingRoot || tdPageError === "initial")) || !(th.totalCount > 0)) {
       return tx("drawer.threadLoadedCount", "已加载 {n} 条", { n });
     }
     return tx("drawer.threadTotalCount", "共 {n} 条消息", { n: th.totalCount });
   }
-  function threadPageButton(direction) {
-    const label = tdPageBusy === direction ? tx("common.loading", "加载中…")
-      : tdPageError === direction ? tx("common.loadFailed", "加载失败") + " · " + tx("common.retry", "重试")
-      : direction === "before" ? tx("drawer.threadEarlier", "加载更早") : tx("drawer.threadLater", "加载更晚");
-    return {
-      key: "__td_" + direction + "__",
-      sig: [label, tdPageBusy].join("|"),
-      render: () => `<button type="button" class="btn small td-page" data-td-page="${direction}"${tdPageBusy ? " disabled" : ""}>${esc(label)}</button>`,
-    };
+  function threadPageStatus(direction) {
+    const isBusy = tdPageBusy === direction || (direction === "initial" && tdLoadingRoot && tdManualInitialLoad);
+    if (isBusy) {
+      const label = direction === "before"
+        ? tx("drawer.threadLoadingEarlier", "加载更早消息…")
+        : direction === "after"
+          ? tx("drawer.threadLoadingLater", "加载更晚消息…")
+          : tx("common.loading", "加载中…");
+      return {
+        key: "__td_" + direction + "__",
+        sig: ["busy", direction, label].join("|"),
+        render: () => `<div class="td-page-status is-loading${direction === "after" ? " is-after" : ""}" data-td-page-status="${direction}" aria-busy="true"><span>${esc(label)}</span></div>`,
+      };
+    }
+    if (tdPageError === direction) {
+      const label = tx("common.loadFailed", "加载失败") + " · " + tx("common.retry", "重试");
+      return {
+        key: "__td_" + direction + "__",
+        sig: ["error", direction, label].join("|"),
+        render: () => `<div class="td-page-status is-error${direction === "after" ? " is-after" : ""}" data-td-page-status="${direction}" role="status" aria-live="polite"><button type="button" class="td-page-retry" data-td-page="${direction}">${esc(label)}</button></div>`,
+      };
+    }
+    return null;
   }
   async function fetchThreadTopic(key, value, stillCurrent, direction = "") {
     if (!value) return null;
@@ -1917,30 +1959,127 @@
     syncThreadTopicTail();
     return activeThreadTopic();
   }
-  async function loadThreadPage(direction) {
+  async function loadThreadPage(direction, opts = {}) {
     const topic = activeThreadTopic();
-    if (tdPageBusy || !topic || !(direction === "before" ? topic.has_older : topic.has_newer)) return;
+    if (tdPageBusy || !topic || !(direction === "before" ? topic.has_older : topic.has_newer)) return false;
+    if (opts.auto && (tdPageError === direction || tdPageNoProgress === direction)) return false;
     const seq = tdOpenSeq;
     const current = () => seq === tdOpenSeq && !!activeThreadRoot;
+    const prevIdsLen = Array.isArray(topic.entry_ids) ? topic.entry_ids.length : 0;
+    const prevEdgeId = direction === "before" ? topic.entry_ids?.[0] : topic.entry_ids?.at(-1);
+    if (opts.auto) {
+      tdPageLastTriggerAt = performance.now();
+    } else {
+      tdPageAutoFillCount = 0;
+      if (tdPageNoProgress === direction) tdPageNoProgress = "";
+    }
     clearTdOpenFocus();
     cancelTdColdSlice();
     tdPageBusy = direction;
-    tdPageError = "";
+    if (tdPageError === direction) tdPageError = "";
     syncThreadDrawer({ preserveAnchor: true });
+    let grew = false;
     try {
       const anchor = topic.entry_ids.includes(activeThreadAnchor) ? activeThreadAnchor : topic.entry_ids[0];
       const result = await fetchThreadTopic("entry", anchor, current, direction);
-      if (!current()) return;
-      if (!result) tdPageError = direction;
+      if (!current()) return false;
+      if (!result) {
+        tdPageError = direction;
+      } else {
+        const nextIdsLen = Array.isArray(result.entry_ids) ? result.entry_ids.length : 0;
+        const nextEdgeId = direction === "before" ? result.entry_ids?.[0] : result.entry_ids?.at(-1);
+        grew = nextIdsLen > prevIdsLen || nextEdgeId !== prevEdgeId;
+        if (!grew && (direction === "before" ? result.has_older : result.has_newer)) {
+          tdPageNoProgress = direction;
+        } else if (tdPageNoProgress === direction) {
+          tdPageNoProgress = "";
+        }
+      }
     } catch {
       if (current()) tdPageError = direction;
     } finally {
       if (current()) {
         tdPageBusy = "";
         tdAutoStickUntil = 0;
+        if (opts.auto) tdPageLastTriggerAt = performance.now();
         syncThreadDrawer({ preserveAnchor: true, prepend: direction === "before" && !tdPageError });
+        if (!tdPageError && grew) scheduleTdAutoFillCheck(80);
       }
     }
+    return grew;
+  }
+  function maybeAutoLoadThreadPage(opts = {}) {
+    if (!activeThreadRoot || !tdBodyEl || !tdDrawer || tdDrawer.hidden) return false;
+    if (tdPageBusy || tdLoadingRoot || tdColdSlice) return false;
+    if (typeof isLayoutGliding === "function" && isLayoutGliding()) return false;
+    const ch = tdBodyEl.clientHeight || 0;
+    if (!(ch > 0)) return false;
+    const topic = activeThreadTopic();
+    if (!topic || topic.has_older == null) return false;
+    const now = performance.now();
+    if (!opts.ignoreCooldown && tdPageLastTriggerAt && (now - tdPageLastTriggerAt) < TD_AUTO_PAGE_COOLDOWN_MS) {
+      return false;
+    }
+    const sh = tdBodyEl.scrollHeight || 0;
+    const maxRange = Math.max(0, sh - ch);
+    const curTop = Math.max(0, tdBodyEl.scrollTop || 0);
+    const distBottom = Math.max(0, maxRange - curTop);
+    const edgePx = tdAutoPageEdgePx(maxRange);
+    const canDir = (dir) => !!(
+      (dir === "before" ? topic.has_older : topic.has_newer)
+      && tdPageError !== dir
+      && tdPageNoProgress !== dir
+    );
+    if (opts.shortFill) {
+      if (maxRange > 24 || tdPageAutoFillCount >= TD_AUTO_FILL_MAX) return false;
+      const dir = canDir("before") ? "before" : (canDir("after") ? "after" : "");
+      if (!dir) return false;
+      tdPageAutoFillCount++;
+      loadThreadPage(dir, { auto: true });
+      return true;
+    }
+    if (opts.direction === "before" || opts.direction === "after") {
+      const dir = opts.direction;
+      if (!canDir(dir)) return false;
+      const near = dir === "before" ? curTop <= edgePx : distBottom <= edgePx;
+      if (!near && maxRange > 24) return false;
+      loadThreadPage(dir, { auto: true });
+      return true;
+    }
+    const nearTop = curTop <= edgePx;
+    const nearBottom = distBottom <= edgePx;
+    if (!nearTop && !nearBottom) return false;
+    const dir = opts.scrollDir != null ? opts.scrollDir : tdScrollDir;
+    const wantBefore = nearTop && canDir("before") && (dir <= 0 || maxRange <= 24);
+    const wantAfter = nearBottom && canDir("after") && (dir >= 0 || maxRange <= 24);
+    if (wantBefore && wantAfter) {
+      const pick = dir < 0 ? "before" : (dir > 0 ? "after" : (curTop <= distBottom ? "before" : "after"));
+      loadThreadPage(pick, { auto: true });
+      return true;
+    }
+    if (wantBefore) {
+      loadThreadPage("before", { auto: true });
+      return true;
+    }
+    if (wantAfter) {
+      loadThreadPage("after", { auto: true });
+      return true;
+    }
+    return false;
+  }
+  function scheduleTdAutoFillCheck(delayMs = 80) {
+    if (tdPageShortTimer) clearTimeout(tdPageShortTimer);
+    tdPageShortTimer = 0;
+    if (!activeThreadRoot || !tdBodyEl || !tdDrawer || tdDrawer.hidden) return;
+    const topic = activeThreadTopic();
+    if (!topic || topic.has_older == null || (!topic.has_older && !topic.has_newer)) return;
+    if (tdPageAutoFillCount >= TD_AUTO_FILL_MAX) return;
+    const seq = tdOpenSeq;
+    tdPageShortTimer = setTimeout(() => {
+      tdPageShortTimer = 0;
+      if (seq !== tdOpenSeq || !activeThreadRoot || !tdDrawer || tdDrawer.hidden) return;
+      maybeAutoLoadThreadPage({ shortFill: true });
+    }, delayMs);
   }
   async function ensureThreadRootLoaded(rootId, manual = false, latestId = "", opts = {}) {
     const attempt = rootId + "|" + latestId + "|" + (sup.chat_revision || 0);
@@ -1959,6 +2098,7 @@
     if (!silent) {
       tdLoadingRoot = true;
       tdLoadingRootFor = rootId;
+      tdManualInitialLoad = !!manual;
       tdPageError = "";
       if (opts.fromOpen) {
         const cold = tdColdSlice && tdColdSlice.seq === openSeq ? tdColdSlice : null;
@@ -1985,6 +2125,7 @@
         if (!silent) {
           tdLoadingRoot = false;
           tdLoadingRootFor = "";
+          tdManualInitialLoad = false;
         }
         if (openSeq === tdOpenSeq && tdOpenFocus && tdOpenFocus.seq === openSeq) {
           tdOpenFocus.awaitingRootLoad = false;
@@ -1993,6 +2134,7 @@
         if (openSeq === tdOpenSeq && activeThreadRoot === rootId) {
           cancelTdColdSlice();
           syncThreadDrawer({ fromRootLoad: true, preserveAnchor: manual || preserveFocusOnLoad });
+          scheduleTdAutoFillCheck(80);
         }
       }
     }
@@ -2556,6 +2698,7 @@
       th.missingRoot?.id || "",
       th.hasOlder, th.hasNewer, tdPageBusy, tdPageError,
       tdLoadingRoot ? 1 : 0,
+      tdManualInitialLoad ? 1 : 0,
       canLoadOlder() ? 1 : 0,
       tdSlice.map((m) => {
         const k = entryKey(m);
@@ -2580,9 +2723,14 @@
       tdLastSig = sig;
       tdLastCount = renderedCount;
       const items = [];
-      if (sliceStart === 0 && (th.hasOlder || tdPageError === "initial")) {
-        items.push(threadPageButton(tdPageError === "initial" ? "initial" : "before"));
-      } else if (sliceStart === 0 && th.missingRoot) {
+      const topPageStatus = sliceStart === 0
+        ? ((tdPageError === "initial" || (tdLoadingRoot && tdManualInitialLoad && !th.missingRoot))
+          ? threadPageStatus("initial")
+          : th.hasOlder ? threadPageStatus("before") : null)
+        : null;
+      if (topPageStatus) {
+        items.push(topPageStatus);
+      } else if (sliceStart === 0 && !th.hasOlder && th.missingRoot) {
         const statusText = tdLoadingRoot
           ? tx("drawer.threadLoadingOlder", "正在拉取更早的话题起点…")
         : canLoadOlder()
@@ -2594,15 +2742,19 @@
         const mrText = th.missingRoot.text || "";
         items.push({
           key: "__td_older__",
-          sig: `${mrId}|${mrWho}|${mrText}|${tdLoadingRoot ? 1 : 0}|${canLoad ? 1 : 0}`,
+          sig: `${mrId}|${mrWho}|${mrText}|${statusText}|${tdLoadingRoot ? 1 : 0}|${canLoad ? 1 : 0}`,
           render: () => {
-            const loadBtn = canLoad
-              ? `<button type="button" class="btn small td-older-btn" data-td-load-older>${esc(tx("drawer.threadLoadOlder", "加载更早起点"))}</button>`
+            const qHtml = mrText
+              ? `<span class="td-older-snip"><b>${esc(mrWho || tx("collie.historyMsg", "历史消息"))}</b>${esc(plainLine(mrText))}</span>`
               : "";
-            const qPreview = mrText
-              ? `<div class="td-older-quote"><b>${esc(mrWho || tx("collie.historyMsg", "历史消息"))}</b>${esc(plainLine(mrText))}</div>`
-              : "";
-            return `<div class="td-older"><div class="td-older-top"><span>${esc(statusText)}</span></div>${qPreview}${loadBtn}</div>`;
+            if (tdLoadingRoot) {
+              return `<div class="td-page-status td-older is-loading" aria-busy="true"><span>${esc(statusText)}</span>${qHtml}</div>`;
+            }
+            if (canLoad) {
+              const label = statusText + " · " + tx("drawer.threadLoadOlder", "加载更早起点");
+              return `<div class="td-page-status td-older is-action"><button type="button" class="td-page-retry td-older-btn" data-td-load-older>${esc(label)}</button>${qHtml}</div>`;
+            }
+            return `<div class="td-page-status td-older"><span>${esc(statusText)}</span>${qHtml}</div>`;
           },
         });
       }
@@ -2755,14 +2907,30 @@
           },
         });
       }
-      if (sliceEnd === th.list.length && th.hasNewer) items.push(threadPageButton("after"));
+      const botPageStatus = sliceEnd === th.list.length && th.hasNewer ? threadPageStatus("after") : null;
+      if (botPageStatus) items.push(botPageStatus);
       const beforeHeight = opts.prepend && tdBodyEl ? tdBodyEl.scrollHeight : 0;
       const beforeTop = beforeHeight ? tdBodyEl.scrollTop : 0;
       const savedDrawerInlineFocus = captureInlineInputFocus(tdListEl);
       let tdChangedNodes = null;
       let prepAnchor = null, prepTop = 0;
+      const pickTdAnchorNode = () => {
+        const nodes = tdListEl.querySelectorAll?.(".td-node[data-td-id]");
+        if (nodes && nodes.length && tdBodyEl && typeof tdBodyEl.getBoundingClientRect === "function") {
+          const br = tdBodyEl.getBoundingClientRect();
+          if (br && br.height > 0) {
+            for (const n of nodes) {
+              if (typeof n.getBoundingClientRect !== "function") continue;
+              const nr = n.getBoundingClientRect();
+              if (nr.bottom > br.top + 4) return n;
+            }
+          }
+          return nodes[0];
+        }
+        return tdListEl.querySelector?.(".td-node[data-td-id]") || null;
+      };
       if (canPatchSuperDom(tdListEl)) {
-        // Preserve reading scroll position if older messages were prepended while scrolled up.
+        // Preserve reading scroll position if older messages were prepended or top status toggled while scrolled down.
         const prevTdRoot = tdListEl._tdRoot || "";
         const sameOrUpgradedRoot = prevTdRoot === th.rootId || (!!prevTdRoot && !!tdListEl._tdNodes?.has(prevTdRoot) && items.some((it) => it.key === prevTdRoot));
         if (activeInlineDrawer?.entryId && tdBodyEl && sameOrUpgradedRoot) {
@@ -2773,14 +2941,20 @@
           }
         }
         if (!prepAnchor && !scrollBottom && !holdOpenFocus && !opts.focusMsgId && typeof opts.restoreScrollTop !== "number"
-          && tdBodyEl && sameOrUpgradedRoot && prevCount > 0 && renderedCount > prevCount) {
+          && tdBodyEl && sameOrUpgradedRoot && prevCount > 0) {
           const curFirst = tdListEl.querySelector?.(".td-node[data-td-id]");
           const firstKey = curFirst?.dataset?.tdId || "";
           const nextFirstNodeItem = items.find((it) => it.entryId);
-          if (curFirst && firstKey && nextFirstNodeItem && nextFirstNodeItem.key !== firstKey
-            && typeof curFirst.getBoundingClientRect === "function") {
-            prepAnchor = curFirst;
-            prepTop = curFirst.getBoundingClientRect().top;
+          const prependingMsgs = renderedCount > prevCount && !!curFirst && !!firstKey && !!nextFirstNodeItem && nextFirstNodeItem.key !== firstKey;
+          const hadTopStatus = !!tdListEl.firstElementChild?.classList?.contains?.("td-page-status");
+          const willHaveTopStatus = items[0]?.key === "__td_before__" || items[0]?.key === "__td_initial__" || items[0]?.key === "__td_older__";
+          const topStatusShifted = renderedCount === prevCount && hadTopStatus !== willHaveTopStatus && (tdBodyEl.scrollTop || 0) > 2;
+          if (prependingMsgs || topStatusShifted) {
+            const anchorNode = pickTdAnchorNode() || curFirst;
+            if (anchorNode && typeof anchorNode.getBoundingClientRect === "function") {
+              prepAnchor = anchorNode;
+              prepTop = anchorNode.getBoundingClientRect().top;
+            }
           }
         }
         const tdPatch = patchThreadDrawerList(tdListEl, th.rootId, items);
@@ -2804,7 +2978,17 @@
       }
       if (prepAnchor?.isConnected && typeof prepAnchor.getBoundingClientRect === "function") {
         const delta = prepAnchor.getBoundingClientRect().top - prepTop;
-        if (Math.abs(delta) > 0.5) setTdScrollTop(tdBodyEl.scrollTop + delta, 120);
+        if (Math.abs(delta) > 0.5) {
+          setTdScrollTop(tdBodyEl.scrollTop + delta, 120);
+        } else if (beforeHeight && !activeInlineDrawer) {
+          if (Math.abs(tdBodyEl.scrollTop - beforeTop) > 0.5) {
+            markTdProgrammaticScroll(120, tdBodyEl.scrollTop);
+            tdLastScrollTop = tdBodyEl.scrollTop;
+            syncTdBottomState();
+          } else if (tdBodyEl.scrollHeight > beforeHeight) {
+            setTdScrollTop(beforeTop + tdBodyEl.scrollHeight - beforeHeight, 120);
+          }
+        }
       } else if (beforeHeight && !activeInlineDrawer) {
         setTdScrollTop(beforeTop + tdBodyEl.scrollHeight - beforeHeight, 120);
       }
@@ -2891,7 +3075,13 @@
     tdRootLoadSeq++;
     tdLoadingRoot = false;
     tdLoadingRootFor = "";
-    tdPageBusy = tdPageError = "";
+    tdManualInitialLoad = false;
+    tdPageBusy = tdPageError = tdPageNoProgress = "";
+    tdPageLastTriggerAt = 0;
+    tdPageAutoFillCount = 0;
+    tdLastScrollTop = 0;
+    tdScrollDir = 0;
+    cancelTdAutoPageTimers();
     tdAutoStickUntil = 0;
     tdRootFetchTried.clear();
     _threadTopicDetail = null;
@@ -3183,6 +3373,7 @@
           const curEntries = allKnownEntries();
           renderCollieThreadsMenu(computeReplyThreads(curEntries), curEntries);
         }
+        scheduleTdAutoFillCheck(80);
       }
     };
     if (mobileSwap && !hadThread && !opts.immediate) {
@@ -3265,6 +3456,7 @@
         } else if (tdBodyEl) {
           setTdScrollTop(tdBodyEl.scrollHeight, 120);
         }
+        scheduleTdAutoFillCheck(80);
       };
       if (typeof requestAnimationFrame === "function") {
         tdDrawer._scrollRAF = requestAnimationFrame(runPostOpenFocus);
@@ -3323,6 +3515,8 @@
         });
         if (!finished && tdColdSlice && tdColdSlice.seq === myOpenSeq) {
           tdDrawer._fullRenderTimer = setTimeout(mountNextChunk, 48);
+        } else if (finished) {
+          scheduleTdAutoFillCheck(80);
         }
       };
       if (desktopMode && glided) {
@@ -3693,7 +3887,8 @@
       drawerReplyTarget = null;
       drawerReplyExcerpt = "";
       const info = computeReplyThreads(allKnownEntries());
-      const th = resolveThread(info, activeThreadRoot, activeThreadAnchor);
+      const page = activeThreadTopic();
+      const th = (page?.has_older != null && info.allThreads.get(page.root_id)) || resolveThread(info, activeThreadRoot, activeThreadAnchor);
       if (th) updateThreadTargetBanner(th, info.byId);
       tdInput?.focus({ preventScroll: true });
     });
@@ -3736,7 +3931,8 @@
       if (replyBtn) {
         e.preventDefault();
         const info = computeReplyThreads(allKnownEntries());
-        const th = resolveThread(info, activeThreadRoot, activeThreadAnchor);
+        const page = activeThreadTopic();
+        const th = (page?.has_older != null && info.allThreads.get(page.root_id)) || resolveThread(info, activeThreadRoot, activeThreadAnchor);
         if (!th) return;
         drawerReplyTarget = replyBtn.dataset.tdReply;
         drawerReplyExcerpt = "";
@@ -3779,15 +3975,41 @@
       }
     }, true);
     if (tdBodyEl) {
-      let tdPrevW = 0, tdPrevH = 0, tdGraceUntil = 0;
+      let tdPrevW = 0, tdPrevH = 0, tdGraceUntil = 0, tdTouchStartY = 0;
       const onTdUserInteract = () => {
         tdSmoothScrolling = false;
         clearTdOpenFocus();
         tdFocusSeq++;
+        tdPageAutoFillCount = 0;
       };
-      tdBodyEl.addEventListener("wheel", onTdUserInteract, { passive: true });
-      tdBodyEl.addEventListener("touchstart", onTdUserInteract, { passive: true });
+      tdBodyEl.addEventListener("wheel", (e) => {
+        onTdUserInteract();
+        if (e.deltaY < 0) maybeAutoLoadThreadPage({ direction: "before" });
+        else if (e.deltaY > 0) maybeAutoLoadThreadPage({ direction: "after" });
+      }, { passive: true });
+      tdBodyEl.addEventListener("touchstart", (e) => {
+        tdTouchStartY = e.touches?.[0]?.clientY || 0;
+        onTdUserInteract();
+      }, { passive: true });
+      tdBodyEl.addEventListener("touchmove", (e) => {
+        const y = e.touches?.[0]?.clientY || 0;
+        if (!tdTouchStartY || !y) return;
+        if (y > tdTouchStartY + 12) maybeAutoLoadThreadPage({ direction: "before" });
+        else if (y < tdTouchStartY - 12) maybeAutoLoadThreadPage({ direction: "after" });
+      }, { passive: true });
       tdBodyEl.addEventListener("pointerdown", onTdUserInteract, { passive: true });
+      tdBodyEl.addEventListener("keydown", (e) => {
+        if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
+        const tag = e.target?.tagName;
+        if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || e.target?.isContentEditable) return;
+        if (e.key === "ArrowUp" || e.key === "PageUp" || e.key === "Home") {
+          onTdUserInteract();
+          maybeAutoLoadThreadPage({ direction: "before" });
+        } else if (e.key === "ArrowDown" || e.key === "PageDown" || e.key === "End") {
+          onTdUserInteract();
+          maybeAutoLoadThreadPage({ direction: "after" });
+        }
+      });
       tdBodyEl.addEventListener("scroll", () => {
         const now = performance.now();
         if (tdSmoothScrolling || tdOpenFocus?.scrolling) {
@@ -3797,6 +4019,28 @@
           || (now < tdProgScrollUntil && (tdLastProgTop === null || Math.abs((tdBodyEl.scrollTop || 0) - tdLastProgTop) <= 2));
         if (!isProg) clearTdOpenFocus();
         if (now < tdGraceUntil) return;
+        const curTop = Math.max(0, tdBodyEl.scrollTop || 0);
+        if (isProg) {
+          tdLastScrollTop = curTop;
+        } else {
+          if (curTop < tdLastScrollTop - 1) tdScrollDir = -1;
+          else if (curTop > tdLastScrollTop + 1) tdScrollDir = 1;
+          tdLastScrollTop = curTop;
+          tdPageAutoFillCount = 0;
+          if (!tdPageScrollRAF) {
+            const runAutoPage = () => {
+              tdPageScrollRAF = 0;
+              maybeAutoLoadThreadPage();
+            };
+            if (typeof requestAnimationFrame === "function") {
+              let ranSync = false;
+              const id = requestAnimationFrame(() => { ranSync = true; runAutoPage(); });
+              if (!ranSync) tdPageScrollRAF = id;
+            } else {
+              runAutoPage();
+            }
+          }
+        }
         syncTdBottomState();
         if (tdWasAtBottom && activeThreadRoot && !document.hidden) {
           const curEntries = allKnownEntries();
@@ -3805,6 +4049,12 @@
           if (curTh && isTopicUnread(curTh)) markTopicRead(curTh, null, { entries: curEntries, threadInfo: curInfo });
         }
       }, { passive: true });
+      if (typeof window !== "undefined" && "onscrollend" in window) {
+        tdBodyEl.addEventListener("scrollend", () => {
+          if (performance.now() < tdGraceUntil || tdSmoothScrolling || tdOpenFocus?.scrolling) return;
+          maybeAutoLoadThreadPage();
+        }, { passive: true });
+      }
       if (typeof ResizeObserver === "function") {
         new ResizeObserver(() => {
           if (isLayoutGliding() || !activeThreadRoot || tdDrawer.hidden || tdBodyEl.clientHeight <= 0) return;
@@ -3864,9 +4114,11 @@
         beforeSend: () => {
           if (!activeThreadRoot) return false;
           const info = computeReplyThreads(allKnownEntries());
-          const th = resolveThread(info, activeThreadRoot, activeThreadAnchor);
+          const page = activeThreadTopic();
+          const th = page?.has_older != null ? info.allThreads.get(page.root_id) : resolveThread(info, activeThreadRoot, activeThreadAnchor);
           if (!th) return false;
-          const fallbackLatest = [...th.list].reverse().find((x) => x.id) || th.latest;
+          const realLatest = (th.latest?.id && info.byId.get(th.latest.id)) || (th.latest?.id ? th.latest : null);
+          const fallbackLatest = realLatest || [...th.list].reverse().find((x) => x.id);
           const targetMsg = (drawerReplyTarget && info.byId.get(drawerReplyTarget)?.id)
             ? info.byId.get(drawerReplyTarget)
             : fallbackLatest;
