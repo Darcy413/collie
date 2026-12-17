@@ -617,6 +617,7 @@
         if (it.optsSig !== undefined) el._collieOptsSig = it.optsSig;
         if (it.groundingMetaSig !== undefined) el._collieGroundingMetaSig = it.groundingMetaSig;
         if (it.inPlaceHtml !== undefined) el._collieInPlaceHtml = it.inPlaceHtml;
+        if (it.cmtSig !== undefined) el._collieCmtSig = it.cmtSig;
         if (it.entryId !== undefined) el._collieEntryId = it.entryId;
         markSuperAnimatedKey(it.key);
         if (it.entryId) markSuperAnimatedKey(it.entryId);
@@ -706,6 +707,7 @@
         if (it.optsSig !== undefined) el._collieOptsSig = it.optsSig;
         if (it.groundingMetaSig !== undefined) el._collieGroundingMetaSig = it.groundingMetaSig;
         if (it.inPlaceHtml !== undefined) el._collieInPlaceHtml = it.inPlaceHtml;
+        if (it.cmtSig !== undefined) el._collieCmtSig = it.cmtSig;
         if (it.entryId !== undefined) el._collieEntryId = it.entryId;
         nodeMap.set(it.key, el);
         frag.appendChild(el);
@@ -807,6 +809,7 @@
             if (it.optsSig !== undefined) fresh._collieOptsSig = it.optsSig;
             if (it.groundingMetaSig !== undefined) fresh._collieGroundingMetaSig = it.groundingMetaSig;
             if (it.inPlaceHtml !== undefined) fresh._collieInPlaceHtml = it.inPlaceHtml;
+            if (it.cmtSig !== undefined) fresh._collieCmtSig = it.cmtSig;
             if (it.entryId !== undefined) fresh._collieEntryId = it.entryId;
             carryRichVisualState(el, fresh);
             disposeHtmlCardsIn(el);

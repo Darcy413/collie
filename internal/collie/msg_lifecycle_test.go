@@ -1642,9 +1642,11 @@ function createEnv() {
   // 8h) In-place receipt (.inplace-receipt) also breathes its own bare left green paw while processing and settles in-place without stacking a separate paw
   const plainMsg = { id: "c10", role: "collie", text: "这是一条普通汇报。", at: E.isoNow() };
   const ipUser = { id: "u10", role: "user", text: "顺手补充一句备注", in_place: true, re: { entry: "c10", who: "Collie", text: plainMsg.text }, at: E.isoNow() };
+  // A separating row keeps u10 a non-adjacent in-place reply (adjacent ones read as plain bubbles).
+  const sepMsg = { id: "c10s", role: "collie", text: "中间插一条进度。", at: E.isoNow() };
   E.T.applyLiveSuper({
     router: { alive: true, status: "working", turn_kind: "chat" },
-    entries: [plainMsg, ipUser],
+    entries: [plainMsg, sepMsg, ipUser],
     msg_states: { u10: { state: "processing", since: E.isoNow() } },
     workers: [], pending: [], pinned: [],
   });
@@ -1655,7 +1657,7 @@ function createEnv() {
 
   E.T.applyLiveSuper({
     router: { alive: true, status: "idle" },
-    entries: [plainMsg, ipUser],
+    entries: [plainMsg, sepMsg, ipUser],
     msg_states: {},
     workers: [], pending: [], pinned: [],
   });

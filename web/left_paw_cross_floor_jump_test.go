@@ -1305,6 +1305,8 @@ function createEnv(opts = {}) {
     at: t0,
   };
   const userAnchor = { id: "uA", role: "user", text: "这是一条被原地回复的用户消息", at: t0 };
+  // A separator keeps ip2 non-adjacent to its target uA (an adjacent in-place reply reads as a plain bubble).
+  const sepB = { id: "sepB", role: "collie", text: "另一条进度同步。", at: t0 };
   const userInPlaceNoTime = {
     id: "ip2",
     role: "user",
@@ -1316,7 +1318,7 @@ function createEnv(opts = {}) {
   // Step 7.1: Stacked .reply-receipt ("已选：") + processing .inplace-receipt ("已回复：") on same decision card
   E.T.applyLiveSuper({
     router: { alive: true, status: "working", turn_kind: "chat" },
-    entries: [decMsg, followUpInPlace, userAnchor, userInPlaceNoTime],
+    entries: [decMsg, followUpInPlace, userAnchor, sepB, userInPlaceNoTime],
     msg_states: { ip1: { state: "processing", since: t0 } },
     workers: [], pending: [], pinned: [],
   });
@@ -1350,7 +1352,7 @@ function createEnv(opts = {}) {
   // Step 7.2: Settling processing -> idle patches exact DOM node in-place without replay
   E.T.applyLiveSuper({
     router: { alive: true, status: "idle" },
-    entries: [decMsg, followUpInPlace, userAnchor, userInPlaceNoTime],
+    entries: [decMsg, followUpInPlace, userAnchor, sepB, userInPlaceNoTime],
     msg_states: {},
     workers: [], pending: [], pinned: [],
   });

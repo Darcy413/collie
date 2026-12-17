@@ -13002,6 +13002,21 @@
     }
   }
   const getInlineDraft = (id) => (id ? (inlineDecisionDrafts.get(id) || "") : "");
+  const ICON_CLIP_MINI = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>`;
+  // Unified in-place comment primitive for ordinary Collie cards: the same
+  // form.reply-inline[data-inline-box] contract as the decision card custom
+  // reply (paste / attach / Enter / Esc / thumbnails all reuse its handlers),
+  // rendered borderless with a 1px underline below the card's action bar.
+  function renderInlineCommentFormHtml(id) {
+    if (!id) return "";
+    const draft = getInlineDraft(id);
+    const files = getInlineFiles(id);
+    const taId = "ric-" + id;
+    const canSend = !!(draft.trim() || files.length);
+    const ph = tx("collie.commentPlaceholder", "评论一句，支持贴图…");
+    const attachTip = tx("collie.commentAttachTip", "添加图片或文件，也可直接粘贴或拖入");
+    return `<form class="reply-inline is-comment${files.length ? " has-files" : ""}" data-inline-box="${esc(id)}" data-inline-comment="1" autocomplete="off"><label for="${esc(taId)}" class="visually-hidden">${esc(tx("collie.comment", "评论"))}</label><div class="ri-files"${files.length ? "" : " hidden"}>${renderInlineFilesHtml(id)}</div><div class="ri-row"><div class="ri-ta-wrap" data-replicated-value="${esc(draft)}"><textarea id="${esc(taId)}" class="ri-ta" data-inline-input="${esc(id)}" rows="1" placeholder="${esc(ph)}" enterkeyhint="send">${esc(draft)}</textarea></div><div class="ri-acts"><button type="button" class="reply-inline-attach" data-inline-attach="${esc(id)}" title="${esc(attachTip)}" aria-label="${esc(attachTip)}">${ICON_CLIP_MINI}</button><button type="submit" class="reply-inline-send" data-inline-send="${esc(id)}" title="${esc(tx("common.sendEnter", "发送 (Enter)"))}" aria-label="${esc(tx("common.send", "发送"))}"${canSend ? "" : " disabled"}>${ICON_SEND_UP}</button></div></div></form>`;
+  }
   const setInlineDraft = (id, val) => {
     if (!id) return;
     const s = String(val || "");
@@ -13009,11 +13024,14 @@
     else inlineDecisionDrafts.delete(id);
   };
   const inlineDraftDotsFingerprint = () => {
-    if (!inlineDecisionDrafts.size) return "";
+    if (!inlineDecisionDrafts.size && !inlineDecisionFiles.size) return "";
     const supp = replyTo?.mode === "supplement" ? (replyTo.entry || "") : "";
     const ids = [];
     for (const [k, v] of inlineDecisionDrafts) {
       if (v && v.trim() && k !== openInlineDecisionId && k !== supp) ids.push(k);
+    }
+    for (const [k, v] of inlineDecisionFiles) {
+      if (Array.isArray(v) && v.length && k !== openInlineDecisionId && k !== supp && !inlineDecisionDrafts.get(k)?.trim()) ids.push(k + ":f");
     }
     return ids.sort().join(",");
   };
@@ -19041,6 +19059,68 @@
     const found = msgEl.querySelector?.(":scope > .msg-acts") || null;
     return found && found.parentNode === msgEl ? found : null;
   }
+  // The in-place comment rail (1px threadlets + inline comment input) lives
+  // after .msg-acts so the action bar stays right under the body text.
+  const isCollieTailEl = (n) => !!(n && (n.classList?.contains?.("inplace-receipts")
+    || (n.classList?.contains?.("reply-inline") && n.classList?.contains?.("is-comment"))));
+  function collieTailOnly(foot) {
+    for (let n = foot?.nextElementSibling; n; n = n.nextElementSibling) {
+      if (!isCollieTailEl(n)) return false;
+    }
+    return true;
+  }
+  function patchCollieTailInPlace(el, msgEl, foot, item) {
+    let layoutChanged = false;
+    const findForm = () => {
+      const f = msgEl.querySelector?.(":scope > form.reply-inline.is-comment") || null;
+      return f && f.parentNode === msgEl ? f : null;
+    };
+    if (item.inPlaceHtml !== undefined && el._collieInPlaceHtml !== item.inPlaceHtml) {
+      const oldInPlace = msgEl.querySelector?.(":scope > .inplace-receipts");
+      if (item.inPlaceHtml) {
+        const newInPlace = parseSuperNode(item.inPlaceHtml);
+        if (newInPlace) {
+          if (oldInPlace && oldInPlace.parentNode === msgEl) {
+            const ipPatch = patchInPlaceReceiptsInPlace(oldInPlace, newInPlace);
+            if (!ipPatch) {
+              msgEl.replaceChild(newInPlace, oldInPlace);
+              if (typeof observeThumbs === "function") observeThumbs(newInPlace);
+              layoutChanged = true;
+            } else if (ipPatch.layoutChanged) {
+              layoutChanged = true;
+            }
+          } else {
+            const ref = findForm() || (foot && foot.parentNode === msgEl ? foot.nextElementSibling : null);
+            if (ref) msgEl.insertBefore(newInPlace, ref);
+            else msgEl.appendChild(newInPlace);
+            if (typeof observeThumbs === "function") observeThumbs(newInPlace);
+            layoutChanged = true;
+          }
+        }
+      } else if (oldInPlace && oldInPlace.parentNode === msgEl) {
+        msgEl.removeChild(oldInPlace);
+        layoutChanged = true;
+      }
+      el._collieInPlaceHtml = item.inPlaceHtml;
+    }
+    if (item.cmtSig !== undefined && el._collieCmtSig !== item.cmtSig) {
+      const oldForm = findForm();
+      const wantForm = !!item.cmt?.open;
+      if (oldForm && !wantForm) {
+        msgEl.removeChild(oldForm);
+        layoutChanged = true;
+      } else if (wantForm && !oldForm) {
+        const html = typeof item.renderCmt === "function" ? item.renderCmt() : "";
+        const newForm = html ? parseSuperNode(html) : null;
+        if (newForm) {
+          msgEl.appendChild(newForm);
+          layoutChanged = true;
+        }
+      }
+      el._collieCmtSig = item.cmtSig;
+    }
+    return layoutChanged;
+  }
   function patchCollieActsInPlace(actsEl, item) {
     if (!actsEl || !item?.entryId) return false;
     const reBtn = actsEl.querySelector?.(".re-btn[data-re]");
@@ -19106,11 +19186,12 @@
       copyBtn.setAttribute?.("title", copyLbl);
       copyBtn.setAttribute?.("aria-label", copyLbl);
     }
-    const reLbl = tx("collie.quoteReply", "引用回复");
+    const reLbl = tx("collie.comment", "评论");
     if (reBtn.getAttribute?.("title") !== reLbl) {
       reBtn.setAttribute?.("title", reLbl);
       reBtn.setAttribute?.("aria-label", reLbl);
     }
+    if (typeof applyCommentBtnState === "function") applyCommentBtnState(reBtn, item.cmt || null);
     const citeBtn = actsEl.querySelector?.(".cite-act-btn[data-cite]");
     if (citeBtn && citeBtn.parentNode === actsEl) {
       const citeLbl = tx("collie.citeInsert", "插入 # 引用");
@@ -19188,7 +19269,12 @@
       const newFoot = parseSuperNode(footHtml);
       if (newFoot) {
         if (oldFoot && oldFoot.parentNode === msgEl) msgEl.replaceChild(newFoot, oldFoot);
-        else msgEl.appendChild(newFoot);
+        else {
+          let firstTail = null;
+          for (const ch of msgEl.children || []) { if (isCollieTailEl(ch)) { firstTail = ch; break; } }
+          if (firstTail) msgEl.insertBefore(newFoot, firstTail);
+          else msgEl.appendChild(newFoot);
+        }
       }
       return { layoutChanged: !oldFoot || oldFoot.className !== newFoot?.className };
     }
@@ -19203,14 +19289,14 @@
     const msgEl = el.querySelector?.(".msg.assistant");
     if (!msgEl || msgEl.parentNode !== el) return null;
     const oldFoot = findCollieFootEl(msgEl);
-    if (!oldFoot || oldFoot.parentNode !== msgEl || oldFoot.nextElementSibling) return null;
+    if (!oldFoot || oldFoot.parentNode !== msgEl || !collieTailOnly(oldFoot)) return null;
 
     const fresh = parseSuperNode(item.render());
     if (!fresh) return null;
     const freshMsg = fresh.querySelector?.(".msg.assistant");
     if (!freshMsg || freshMsg.parentNode !== fresh || !freshMsg.firstChild) return null;
     const freshFoot = findCollieFootEl(freshMsg);
-    if (freshFoot && freshFoot.nextElementSibling) return null;
+    if (freshFoot && !collieTailOnly(freshFoot)) return null;
 
     if (typeof onBeforeMutate === "function") onBeforeMutate();
     if (typeof el._finishEnter === "function") el._finishEnter();
@@ -19342,6 +19428,7 @@
     }
 
     patchCollieFootInPlace(msgEl, oldFoot, item);
+    patchCollieTailInPlace(el, msgEl, findCollieFootEl(msgEl), item);
 
     el._collieKey = item.key;
     el._collieSig = item.sig;
@@ -19353,6 +19440,7 @@
     if (item.optsSig !== undefined) el._collieOptsSig = item.optsSig;
     if (item.groundingMetaSig !== undefined) el._collieGroundingMetaSig = item.groundingMetaSig;
     if (item.inPlaceHtml !== undefined) el._collieInPlaceHtml = item.inPlaceHtml;
+    if (item.cmtSig !== undefined) el._collieCmtSig = item.cmtSig;
     if (item.entryId !== undefined) el._collieEntryId = item.entryId;
     return { layoutChanged: true };
   }
@@ -19460,6 +19548,7 @@
       || prevHasCopyOpen !== !!item.copyOpenUrl || prevHasCoCheck !== !!item.hasCoCheck
       || workersCountChanged || groundingMetaPresenceChanged
       || (item.inPlaceHtml !== undefined && el._collieInPlaceHtml !== item.inPlaceHtml)
+      || (item.cmtSig !== undefined && el._collieCmtSig !== item.cmtSig)
       || (item.optsSig !== undefined ? el._collieOptsSig !== item.optsSig : (item.optsHtml !== undefined && el._collieOptsHtml !== item.optsHtml));
     if (mayLayoutMutate && typeof onBeforeMutate === "function") onBeforeMutate();
     const nextCls = `say${item.cont ? " cont" : ""}${item.hasQuote ? " has-quote" : ""}${item.pinned ? " is-pinned" : ""}${item.claps > 0 ? " has-claps" : ""}${item.downvoted ? " has-downvote" : ""}${item.copyOpenUrl ? " has-copy-open" : ""}${item.hasCoCheck ? " has-co-check" : ""}${item.hasGrounding ? " has-grounding" : ""}`;
@@ -19494,7 +19583,7 @@
     }
     const oldFoot = findCollieFootEl(msgEl);
     if (workersChanged) {
-      const beforeWorkersEl = msgEl.querySelector?.(":scope > .grounding-meta, :scope > .decision-wrap, :scope > .reply-opts, :scope > .reply-receipt, :scope > .reply-receipt-wrap, :scope > .inplace-receipts") || oldFoot;
+      const beforeWorkersEl = msgEl.querySelector?.(":scope > .grounding-meta, :scope > .decision-wrap, :scope > .reply-opts, :scope > .reply-receipt, :scope > .reply-receipt-wrap") || oldFoot;
       const wkRes = patchMsgWorkersInPlace(msgEl, item.attachedWorkers, beforeWorkersEl);
       if (wkRes.layoutChanged) layoutChanged = true;
       el._collieWorkersSig = item.workersSig;
@@ -19522,7 +19611,7 @@
             if (oldMeta && oldMeta.parentNode === msgEl) {
               msgEl.replaceChild(nextMetaEl, oldMeta);
             } else {
-              const beforeMetaEl = msgEl.querySelector?.(":scope > .decision-wrap, :scope > .reply-opts, :scope > .reply-receipt, :scope > .reply-receipt-wrap, :scope > .inplace-receipts") || oldFoot;
+              const beforeMetaEl = msgEl.querySelector?.(":scope > .decision-wrap, :scope > .reply-opts, :scope > .reply-receipt, :scope > .reply-receipt-wrap") || oldFoot;
               if (beforeMetaEl && beforeMetaEl.parentNode === msgEl) msgEl.insertBefore(nextMetaEl, beforeMetaEl);
               else msgEl.appendChild(nextMetaEl);
               layoutChanged = true;
@@ -19541,7 +19630,7 @@
     if (optsChanged) {
       const nextOptsHtml = typeof item.renderOpts === "function" ? item.renderOpts() : item.optsHtml;
       const oldOpts = msgEl.querySelector?.(":scope > .decision-wrap, :scope > .reply-opts, :scope > .reply-receipt, :scope > .reply-receipt-wrap");
-      const beforeEl = msgEl.querySelector?.(":scope > .inplace-receipts") || oldFoot;
+      const beforeEl = oldFoot;
       if (nextOptsHtml) {
         const newOpts = parseSuperNode(nextOptsHtml);
         if (newOpts) {
@@ -19567,35 +19656,9 @@
       if (item.optsSig !== undefined) el._collieOptsSig = item.optsSig;
       if (nextOptsHtml !== undefined) el._collieOptsHtml = nextOptsHtml;
     }
-    if (item.inPlaceHtml !== undefined && el._collieInPlaceHtml !== item.inPlaceHtml) {
-      const oldInPlace = msgEl.querySelector?.(":scope > .inplace-receipts");
-      if (item.inPlaceHtml) {
-        const newInPlace = parseSuperNode(item.inPlaceHtml);
-        if (newInPlace) {
-          if (oldInPlace && oldInPlace.parentNode === msgEl) {
-            const ipPatch = patchInPlaceReceiptsInPlace(oldInPlace, newInPlace);
-            if (!ipPatch) {
-              msgEl.replaceChild(newInPlace, oldInPlace);
-              layoutChanged = true;
-            } else if (ipPatch.layoutChanged) {
-              layoutChanged = true;
-            }
-          } else if (oldFoot && oldFoot.parentNode === msgEl) {
-            msgEl.insertBefore(newInPlace, oldFoot);
-            layoutChanged = true;
-          } else {
-            msgEl.appendChild(newInPlace);
-            layoutChanged = true;
-          }
-        }
-      } else if (oldInPlace && oldInPlace.parentNode === msgEl) {
-        msgEl.removeChild(oldInPlace);
-        layoutChanged = true;
-      }
-      el._collieInPlaceHtml = item.inPlaceHtml;
-    }
     const footRes = patchCollieFootInPlace(msgEl, oldFoot, item);
     if (footRes.layoutChanged) layoutChanged = true;
+    if (patchCollieTailInPlace(el, msgEl, findCollieFootEl(msgEl), item)) layoutChanged = true;
     el._collieSig = item.sig;
     el._collieKey = item.key;
     if (item.entryId !== undefined) el._collieEntryId = item.entryId;
@@ -20276,6 +20339,7 @@
         if (it.optsSig !== undefined) el._collieOptsSig = it.optsSig;
         if (it.groundingMetaSig !== undefined) el._collieGroundingMetaSig = it.groundingMetaSig;
         if (it.inPlaceHtml !== undefined) el._collieInPlaceHtml = it.inPlaceHtml;
+        if (it.cmtSig !== undefined) el._collieCmtSig = it.cmtSig;
         if (it.entryId !== undefined) el._collieEntryId = it.entryId;
         markSuperAnimatedKey(it.key);
         if (it.entryId) markSuperAnimatedKey(it.entryId);
@@ -20365,6 +20429,7 @@
         if (it.optsSig !== undefined) el._collieOptsSig = it.optsSig;
         if (it.groundingMetaSig !== undefined) el._collieGroundingMetaSig = it.groundingMetaSig;
         if (it.inPlaceHtml !== undefined) el._collieInPlaceHtml = it.inPlaceHtml;
+        if (it.cmtSig !== undefined) el._collieCmtSig = it.cmtSig;
         if (it.entryId !== undefined) el._collieEntryId = it.entryId;
         nodeMap.set(it.key, el);
         frag.appendChild(el);
@@ -20466,6 +20531,7 @@
             if (it.optsSig !== undefined) fresh._collieOptsSig = it.optsSig;
             if (it.groundingMetaSig !== undefined) fresh._collieGroundingMetaSig = it.groundingMetaSig;
             if (it.inPlaceHtml !== undefined) fresh._collieInPlaceHtml = it.inPlaceHtml;
+            if (it.cmtSig !== undefined) fresh._collieCmtSig = it.cmtSig;
             if (it.entryId !== undefined) fresh._collieEntryId = it.entryId;
             carryRichVisualState(el, fresh);
             disposeHtmlCardsIn(el);
@@ -22885,7 +22951,37 @@
     ].join("|");
   }
 
-  function indexSuperInPlaceReceipts(allEntries, ...extraLists) {
+  // In-place comments whose original card is the immediately preceding visible
+  // row (nothing else in between) already read as a continuous conversation:
+  // render them as ordinary bubbles instead of projecting a duplicate 1px
+  // threadlet under the card.
+  function computeAdjacentInPlaceKeys(allEntries) {
+    const out = new Set();
+    if (!Array.isArray(allEntries) || !allEntries.length) return out;
+    let prev = null;
+    for (let i = 0; i < allEntries.length; i++) {
+      const x = allEntries[i];
+      if (!x) continue;
+      if (x.role === "user" && x.in_place && x.re?.entry) {
+        if (x.id && isPendingChatDelete(x.id)) continue;
+        const k = x.id || x._localId || "";
+        // Decision cards fold their in-place replies into the receipt / rail.
+        const isDecision = !!(prev && Array.isArray(prev.options) && prev.options.length);
+        if (k && prev && prev.id === x.re.entry && !isDecision) {
+          out.add(k);
+          prev = x;
+        }
+        continue;
+      }
+      if (x.role === "event" && x.tone === "spawn") continue;
+      if (isHiddenSuperEntry(x)) continue;
+      prev = x;
+    }
+    return out;
+  }
+  const isAdjacentInPlaceEntry = (x, adjacentKeys) => !!(adjacentKeys?.size && x && (adjacentKeys.has(x.id) || (x._localId && adjacentKeys.has(x._localId))));
+
+  function indexSuperInPlaceReceipts(allEntries, extraLists = [], adjacentKeys = null) {
     const map = new Map();
     const seen = new Set();
     const scan = (list) => {
@@ -22893,6 +22989,7 @@
       for (let ii = 0; ii < list.length; ii++) {
         const x = list[ii];
         if (!x || x.role !== "user" || !x.in_place || !x.re?.entry) continue;
+        if (isAdjacentInPlaceEntry(x, adjacentKeys)) continue;
         const dedupKey = x.id || x._localId || "";
         if (dedupKey) {
           if (seen.has(dedupKey)) continue;
@@ -22989,7 +23086,7 @@
     if (!shown.length) return "";
     const lbl = tx("collie.receiptInPlace", "已回复：");
     const groupAria = tx("collie.inPlaceThreadletAria", "就地留评微回执");
-    return `<div class="inplace-receipts" role="group" aria-label="${esc(groupAria)}">${shown.map((r) => {
+    const threadletHtml = (r) => {
       const rk = entryKey(r);
       const replyRoot = (rk && (knownThreadInfo?.allMsgToRoot?.get(rk) || threadInfo.allMsgToRoot.get(rk)))
         || knownThreadInfo?.allMsgToRoot?.get(eKey)
@@ -23015,10 +23112,53 @@
         : btnHtml;
       const colReply = r.id ? (inPlaceCollieReplies?.get?.(r.id) || null) : null;
       const replyRowHtml = colReply ? renderInPlaceCollieReplyLinkHtml(colReply, rk) : "";
-      return `<div class="inplace-threadlet${replyRowHtml ? " has-reply" : ""}" data-focus-msg="${esc(rk)}">${mineRowHtml}${replyRowHtml}</div>`;
-    }).join("")}</div>`;
+      const mediaHtml = renderInPlaceCommentMediaHtml(r);
+      return `<div class="inplace-threadlet${replyRowHtml ? " has-reply" : ""}${mediaHtml ? " has-media" : ""}" data-focus-msg="${esc(rk)}">${mineRowHtml}${mediaHtml}${replyRowHtml}</div>`;
+    };
+    // Multi-round follow-ups fold inside the same 1px rail: only the latest
+    // threadlet stays visible; earlier ones collapse behind one quiet row.
+    if (shown.length >= 2 && e.role === "collie") {
+      const older = shown.slice(0, -1);
+      const latest = shown[shown.length - 1];
+      const expanded = !!(e.id && expandedInPlaceFolds.has(e.id));
+      const moreLbl = inPlaceFoldLabel(older.length, expanded);
+      return `<div class="inplace-receipts has-older${expanded ? " is-expanded" : ""}" role="group" aria-label="${esc(groupAria)}"><button type="button" class="ip-more" data-ip-more="${esc(e.id)}" data-ip-count="${older.length}" aria-expanded="${expanded ? "true" : "false"}">${ICON_IP_MORE_CHEV}<span class="ip-more-txt">${esc(moreLbl)}</span></button><div class="ip-older"${expanded ? "" : " inert"}><div class="ip-older-inner">${older.map(threadletHtml).join("")}</div></div>${threadletHtml(latest)}</div>`;
+    }
+    return `<div class="inplace-receipts" role="group" aria-label="${esc(groupAria)}">${shown.map(threadletHtml).join("")}</div>`;
   }
-
+  const expandedInPlaceFolds = new Set();
+  const ICON_IP_MORE_CHEV = `<svg class="ip-more-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>`;
+  function inPlaceFoldLabel(n, expanded) {
+    if (n === 1) {
+      return expanded
+        ? tx("collie.commentsHideEarlierOne", "收起前 1 条评论")
+        : tx("collie.commentsShowEarlierOne", "展开前 1 条评论");
+    }
+    return expanded
+      ? tx("collie.commentsHideEarlier", "收起前 {n} 条评论", { n })
+      : tx("collie.commentsShowEarlier", "展开前 {n} 条评论", { n });
+  }
+  // Toggle the fold directly on the live DOM so the grid-rows transition plays
+  // smoothly; the Set keeps later re-renders in the same state.
+  function toggleInPlaceFold(btn) {
+    const id = btn?.dataset?.ipMore || "";
+    const wrap = btn?.closest?.(".inplace-receipts");
+    if (!id || !wrap) return false;
+    const expanded = !expandedInPlaceFolds.has(id);
+    if (expanded) expandedInPlaceFolds.add(id);
+    else expandedInPlaceFolds.delete(id);
+    wrap.classList?.toggle?.("is-expanded", expanded);
+    btn.setAttribute?.("aria-expanded", expanded ? "true" : "false");
+    const older = wrap.querySelector?.(":scope > .ip-older");
+    if (older) {
+      if (expanded) older.removeAttribute?.("inert");
+      else older.setAttribute?.("inert", "");
+      older.inert = !expanded;
+    }
+    const txt = btn.querySelector?.(".ip-more-txt");
+    if (txt) txt.textContent = inPlaceFoldLabel(Number(btn.dataset?.ipCount) || 0, expanded);
+    return true;
+  }
   function findWorkerEventBeforeEntry(allEntries, worker, idx) {
     if (!worker) return "";
     for (let j = idx - 1; j >= 0; j--) {
@@ -23684,9 +23824,15 @@
     const hasGroundingInActs = hasGrounding && !groundingInMeta;
     const groundingMetaSig = groundingInMeta ? groundingSig : "";
     const msgSig = `c|${curLang()}|${e.id || ""}|${at}|${srcSig}|${artifactsSig}|${e.text || ""}`;
-    const sig = `${msgSig}|q:${qSig}|${curDayStamp}|${cont ? 1 : 0}|wk:${workersSig}|${optsSig}|${inPlaceHtml}|p:${isPinned ? 1 : 0}|${eRoot}|cl:${claps}|dv:${downvoted ? 1 : 0}:${dvNote ? 1 : 0}|co:${copyOpenUrl}:${copyOpenHandoff ? 1 : 0}:${copyOpenUsed ? 1 : 0}:${hasCoCheck ? 1 : 0}|gr:${groundingSig}:${groundingInMeta ? 1 : 0}|av:${identityProfile.rev}:${peerAvatarVersion}`;
+    const cmtAllowed = !!e.id && !String(optsSig || "").startsWith("dec|");
+    const cmtOpen = cmtAllowed && openInlineDecisionId === e.id;
+    const cmtHasDraft = cmtAllowed && !cmtOpen && !!(getInlineDraft(e.id).trim() || getInlineFiles(e.id).length);
+    const cmt = cmtAllowed ? { open: cmtOpen, hasDraft: cmtHasDraft } : null;
+    const cmtSig = cmtAllowed ? `${cmtOpen ? 1 : 0}${cmtHasDraft ? 1 : 0}|${curLang()}` : "";
+    const renderCmt = () => (cmtOpen ? renderInlineCommentFormHtml(e.id) : "");
+    const sig = `${msgSig}|q:${qSig}|${curDayStamp}|${cont ? 1 : 0}|wk:${workersSig}|${optsSig}|${inPlaceHtml}|cm:${cmtSig}|p:${isPinned ? 1 : 0}|${eRoot}|cl:${claps}|dv:${downvoted ? 1 : 0}:${dvNote ? 1 : 0}|co:${copyOpenUrl}:${copyOpenHandoff ? 1 : 0}:${copyOpenUsed ? 1 : 0}:${hasCoCheck ? 1 : 0}|gr:${groundingSig}:${groundingInMeta ? 1 : 0}|av:${identityProfile.rev}:${peerAvatarVersion}`;
     const renderQuote = () => renderSuperQuoteHtml(qi, e, entryById, threadInfo, knownThreadInfo);
-    const renderFoot = () => msgActs(e, at, isPinned, eRoot, claps, actsCopyOpenTarget, downvoted, dvNote, hasGroundingInActs);
+    const renderFoot = () => msgActs(e, at, isPinned, eRoot, claps, actsCopyOpenTarget, downvoted, dvNote, hasGroundingInActs, cmt);
     return {
       key: eKey,
       role: "collie",
@@ -23700,6 +23846,9 @@
       optsSig,
       renderOpts,
       inPlaceHtml,
+      cmt,
+      cmtSig,
+      renderCmt,
       canPromoteCollieInPlace: true,
       entryId: e.id || "",
       at,
@@ -23730,7 +23879,7 @@
         const groundingMetaHtml = groundingInMeta ? renderGroundingMetaHtml(e) : "";
         const optsHtml = renderOpts();
         const bodyText = e.tone === "quota-switch" && curLang() === "en" ? locEv(e.text) : e.text;
-        return `<div class="say${cont ? " cont" : ""}${quoteHtml ? " has-quote" : ""}${isPinned ? " is-pinned" : ""}${claps > 0 ? " has-claps" : ""}${downvoted ? " has-downvote" : ""}${copyOpenTarget ? " has-copy-open" : ""}${hasCoCheck ? " has-co-check" : ""}${hasGroundingInActs ? " has-grounding" : ""}"${rootAttr}>${pinBadge}<span class="avatar">${cont ? "" : collieRowAvatarHTML(e)}</span><div class="msg assistant${e.tone === "quota-switch" ? " is-quota-switch" : ""}" data-id="${esc(e.id)}"${at ? ` title="${esc(fullTime(at))}"` : ""}>${srcBadgeHtml}${quoteHtml}${renderCollieBody(bodyText, e.files, e.tone === "peer-note")}${artifactsHtml}${attachedWorkersHtml}${groundingMetaHtml}${optsHtml}${inPlaceHtml}${renderFoot()}</div></div>`;
+        return `<div class="say${cont ? " cont" : ""}${quoteHtml ? " has-quote" : ""}${isPinned ? " is-pinned" : ""}${claps > 0 ? " has-claps" : ""}${downvoted ? " has-downvote" : ""}${copyOpenTarget ? " has-copy-open" : ""}${hasCoCheck ? " has-co-check" : ""}${hasGroundingInActs ? " has-grounding" : ""}"${rootAttr}>${pinBadge}<span class="avatar">${cont ? "" : collieRowAvatarHTML(e)}</span><div class="msg assistant${e.tone === "quota-switch" ? " is-quota-switch" : ""}" data-id="${esc(e.id)}"${at ? ` title="${esc(fullTime(at))}"` : ""}>${srcBadgeHtml}${quoteHtml}${renderCollieBody(bodyText, e.files, e.tone === "peer-note")}${artifactsHtml}${attachedWorkersHtml}${groundingMetaHtml}${optsHtml}${renderFoot()}${inPlaceHtml}${renderCmt()}</div></div>`;
       },
     };
   }
@@ -23937,12 +24086,14 @@
       for (let i = 0; i < allEntries.length; i++) {
         if (allEntries[i]?.id) entryById.set(allEntries[i].id, allEntries[i]);
       }
+      const adjacentInPlaceKeys = computeAdjacentInPlaceKeys(allEntries);
       const st = {
         allEntries,
+        adjacentInPlaceKeys,
         threadInfo: curThreadInfo,
         knownThreadInfo,
         entryById,
-        inPlaceByTarget: indexSuperInPlaceReceipts(allEntries, knownEntries, anchorWin?.inPlaceEntries),
+        inPlaceByTarget: indexSuperInPlaceReceipts(allEntries, [knownEntries, anchorWin?.inPlaceEntries], adjacentInPlaceKeys),
         inPlaceCollieReplies: indexInPlaceCollieReplies(allEntries, knownEntries),
         crossFloorReplies: computeCrossFloorReplyMap(allEntries, knownEntries || allEntries),
         actionPendIds: new Set(pendList.map((p) => p.id)),
@@ -23972,7 +24123,7 @@
 
       for (let ei = 0; ei < allEntries.length; ei++) {
         const e = allEntries[ei];
-        if (isHiddenSuperEntry(e)) continue;
+        if (isHiddenSuperEntry(e) && !isAdjacentInPlaceEntry(e, adjacentInPlaceKeys)) continue;
         const eKey = entryKey(e) || ("__idx:" + ei);
         if (e.role === "event" && e.tone === "spawn") {
           const spRef = String(e.ref || "").trim();
@@ -26300,6 +26451,11 @@
     ev.stopPropagation();
     const e = findChatEntryById(b.dataset.re);
     if (e) {
+      if (canOpenInlineComment(e, b)) {
+        toggleInlineComment(e.id, b);
+        return;
+      }
+      if (openInlineDecisionId && openInlineDecisionId === e.id) openInlineDecisionId = null;
       if (replyTo?.mode === "supplement" && replyTo.entry !== e.id) {
         const inp = $("#super-input");
         if (inp) {
@@ -26662,7 +26818,8 @@
   function closeInlineDecision(id, opts = {}) {
     if (!id || openInlineDecisionId !== id) return;
     const sc = !opts.inDrawer && view === "collie" ? viewScroller("collie") : null;
-    const keepSnap = sc && !isCollieNearBottom(sc)
+    const isComment = !opts.inDrawer && !!$("#super-thread")?.querySelector?.(`form.reply-inline.is-comment[data-inline-box="${CSS.escape(id)}"]`);
+    const keepSnap = sc && (isComment || !isCollieNearBottom(sc))
       ? (captureEntryAnchor(sc, id) || captureColliePos(sc))
       : null;
     if (keepSnap) keepSnap.atBottom = false;
@@ -26672,9 +26829,102 @@
     if (activeThreadRoot) syncThreadDrawer();
     if (opts.restoreFocus) {
       const scope = opts.inDrawer ? $("#td-list") : $("#super-thread");
-      scope?.querySelector?.(`[data-toggle-inline="${CSS.escape(id)}"]`)?.focus?.({ preventScroll: true });
+      (scope?.querySelector?.(`[data-toggle-inline="${CSS.escape(id)}"]`)
+        || scope?.querySelector?.(`.re-btn[data-re="${CSS.escape(id)}"]`))?.focus?.({ preventScroll: true });
     }
   }
+  // The latest bottom-most visible row sits right above the main composer: an
+  // extra in-place input there would stack two inputs, so it keeps the
+  // composer quote flow instead.
+  function isBottomMostFeedEntry(id) {
+    if (!id) return false;
+    const list = liveChatEntries();
+    const adjacent = computeAdjacentInPlaceKeys(list);
+    for (let i = list.length - 1; i >= 0; i--) {
+      const x = list[i];
+      if (!x) continue;
+      if (x.role === "event" && x.tone === "spawn") continue;
+      if (isHiddenSuperEntry(x) && !isAdjacentInPlaceEntry(x, adjacent)) continue;
+      return x.id === id;
+    }
+    return false;
+  }
+  function canOpenInlineComment(e, btn) {
+    if (!e?.id || e.role !== "collie") return false;
+    if (!btn?.closest?.("#super-thread")) return false;
+    if (btn.closest?.(".msg.assistant")?.querySelector?.(":scope > .decision-wrap")) return false;
+    if (openInlineDecisionId === e.id) return true;
+    // A stale row whose entry already slid out of the rendered window cannot
+    // host an input after the next render: keep the composer quote flow.
+    if (!chatEntries().some((x) => x?.id === e.id)) return false;
+    return !isBottomMostFeedEntry(e.id);
+  }
+  function toggleInlineComment(id, btn = null) {
+    if (!id) return;
+    const sc = view === "collie" ? viewScroller("collie") : null;
+    if (replyTo?.mode === "supplement") {
+      const inp = $("#super-input");
+      if (inp) {
+        setInlineDraft(replyTo.entry, inp.value);
+        inp.value = "";
+        grow(inp);
+      }
+      setReply(null);
+    }
+    const opening = openInlineDecisionId !== id;
+    // Lock the reading position on the card itself: opening or closing the
+    // input never chases the bottom and never moves the comment button.
+    const keepSnap = sc ? (captureEntryAnchor(sc, id) || captureColliePos(sc)) : null;
+    if (keepSnap) keepSnap.atBottom = false;
+    if (opening) ScrollController.releaseBottomStick();
+    openInlineDecisionId = opening ? id : null;
+    lastInlineFocusMeta = null;
+    renderSuper(keepSnap ? { restore: keepSnap, once: true } : undefined);
+    if (!opening) {
+      btn?.focus?.({ preventScroll: true });
+      return;
+    }
+    focusInlineDecisionInput(id, { inDrawer: false });
+    const post = () => {
+      if (openInlineDecisionId !== id) return;
+      if (!isInlineInputEl(document.activeElement) && isVoidInlineFocus(document.activeElement, sc)) {
+        focusInlineDecisionInput(id, { inDrawer: false });
+      }
+      if (sc) ensureInlineCardVisible(sc, id, { inDrawer: false });
+    };
+    if (typeof requestAnimationFrame === "function") requestAnimationFrame(post);
+    else post();
+  }
+  function commentDropForm(ev) {
+    const say = ev?.target?.closest?.("#super-thread .say");
+    const form = say?.querySelector?.("form.reply-inline.is-comment[data-inline-box]");
+    return form && form.closest?.(".say") === say ? form : null;
+  }
+  document.addEventListener("dragover", (ev) => {
+    if (![...(ev.dataTransfer?.types || [])].includes("Files")) return;
+    const form = commentDropForm(ev);
+    if (!form) return;
+    ev.preventDefault();
+    form.classList?.add?.("is-drop");
+  });
+  document.addEventListener("dragleave", (ev) => {
+    const form = commentDropForm(ev);
+    if (!form) return;
+    const say = form.closest?.(".say");
+    if (!ev.relatedTarget || !say?.contains?.(ev.relatedTarget)) form.classList?.remove?.("is-drop");
+  });
+  document.addEventListener("drop", (ev) => {
+    const form = commentDropForm(ev);
+    if (!form) return;
+    form.classList?.remove?.("is-drop");
+    const dt = ev.dataTransfer;
+    const rawFiles = collectTransferFiles(dt);
+    const htmlImgs = extractHtmlDataImages(dt?.getData?.("text/html") || "");
+    if (!rawFiles.length && !htmlImgs.length) return;
+    ev.preventDefault();
+    const id = form.dataset?.inlineBox || "";
+    if (id) addInlineFileEntries(id, buildTransferEntries(rawFiles, htmlImgs, "drop"), "drop");
+  });
 
   const busyReplyOpts = new Set();
   async function submitInlineDecision(id, rawText, opts = {}) {
@@ -26690,6 +26940,7 @@
       return;
     }
     busyReplyOpts.add(id);
+    const isComment = !opts.inDrawer && !!$("#super-thread")?.querySelector?.(`form.reply-inline.is-comment[data-inline-box="${CSS.escape(id)}"]`);
     const takenFiles = curFiles.slice();
     inlineDecisionFiles.delete(id);
     let text = rawTrim;
@@ -26715,14 +26966,18 @@
     const e = findChatEntryById(id);
     const sc = viewScroller("collie");
     const nearBot = !anchorWin && isCollieNearBottom(sc);
-    const isInPlace = !nearBot;
+    // An in-place comment always stays on its card (never dragged to the
+    // bottom); the bottom .super-jump pill announces Collie's reply.
+    const isInPlace = isComment || !nearBot;
     const shouldCommitRead = nearBot || (!!opts.inDrawer && computeUnreadInfo().count === 0);
     let keepSnap = null;
-    if (!opts.inDrawer && !nearBot) {
+    if (!opts.inDrawer && (isComment || !nearBot)) {
       keepSnap = ScrollController.captureInPlaceSnap(sc, id);
     }
-    pickedReplyOpts.set(id, { state: "custom", text, at: new Date().toISOString(), sending: true, inPlace: isInPlace });
-    markDecisionJustSettled(id);
+    if (!isComment) {
+      pickedReplyOpts.set(id, { state: "custom", text, at: new Date().toISOString(), sending: true, inPlace: isInPlace });
+      markDecisionJustSettled(id);
+    }
     markTopicReadByEntryId(id, allKnownEntries(), { skipRender: true, skipWatermarkAdvance: !shouldCommitRead });
     try {
       await sendSuper(
@@ -26732,7 +26987,7 @@
         undefined,
         {
           inPlace: isInPlace,
-          scrollBottom: nearBot && !opts.inDrawer,
+          scrollBottom: !isComment && nearBot && !opts.inDrawer,
           commitRead: shouldCommitRead,
           restore: keepSnap,
           onRollback: () => {
@@ -26772,6 +27027,12 @@
       return true;
     }
     const openFileBtn = ev.target.closest("[data-open-file]");
+    const ipMore = !opts.inDrawer ? ev.target.closest("button.ip-more[data-ip-more]") : null;
+    if (ipMore) {
+      ev.preventDefault();
+      toggleInPlaceFold(ipMore);
+      return true;
+    }
     if (openFileBtn) {
       ev.preventDefault();
       const fromThread = (opts.inDrawer || !!openFileBtn.closest?.("#thread-drawer")) && !!activeThreadRoot;
@@ -46668,6 +46929,19 @@
     return ` style="--thumb-ar:${Number((dim.w / dim.h).toFixed(6))};--thumb-nat-w:${dim.w}px"`;
   }
   const thumbBtn = (p, opts) => `<button type="button" class="thumb" data-img="${esc(p)}" aria-label="${esc(tx("file.viewImgTip", "查看大图 {name}", { name: p.split("/").pop() || tx("lb.image", "图片") }))}"${opts?.single === false ? "" : thumbSingleArAttr(p)}><img alt="" decoding="async" draggable="false"${thumbImgAttrs(p)}></button>`;
+  // Compact thumbnails / file chips for a 1px in-place comment threadlet.
+  function renderInPlaceCommentMediaHtml(r) {
+    if (!r?.text || typeof parseUserParts !== "function") return "";
+    const parts = parseUserParts(r.text);
+    if (!parts.hasAttachments) return "";
+    const imgs = parts.imgs.slice(0, 6).map((p) => thumbBtn(p, { single: false })).join("");
+    const others = [...parts.videos, ...parts.files].slice(0, 4).map((p) => {
+      const name = String(p).split("/").pop() || String(p);
+      return `<span class="ip-file" title="${esc(name)}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg><span class="ip-file-nm">${esc(name)}</span></span>`;
+    }).join("");
+    if (!imgs && !others) return "";
+    return `<div class="ip-media">${imgs ? `<span class="thumbs">${imgs}</span>` : ""}${others}</div>`;
+  }
   async function loadThumb(img) {
     const p = img?.parentElement?.dataset?.img;
     if (!p) return;
@@ -46724,7 +46998,6 @@
   const ICON_CLAP = `<svg class="clap-ico" viewBox="0 0 24 24" aria-hidden="true"><path class="clap-body" d="M15 5.88 14 10h5.83a2 2 0 0 1 1.92 2.56l-2.33 8A2 2 0 0 1 17.5 22H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h2.76a2 2 0 0 0 1.79-1.11L12 2a3.13 3.13 0 0 1 3 3.88Z"/><path class="clap-seam" d="M7 10v12"/></svg>`;
   const ICON_COPY = `<svg class="ic-copy" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>`;
   const ICON_COPY_OK = `<svg class="ic-ok" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>`;
-  const ICON_QUOTE = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v2a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z"/><path d="M5 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v2a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z"/></svg>`;
   const ICON_DOWNVOTE = `<svg class="dv-ico" viewBox="0 0 24 24" aria-hidden="true"><path class="dv-body" d="M15 18.12 14 14h5.83a2 2 0 0 0 1.92-2.56l-2.33-8A2 2 0 0 0 17.5 2H4a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2.76a2 2 0 0 1 1.79 1.11L12 22a3.13 3.13 0 0 0 3-3.88Z"/><path class="dv-seam" d="M7 14V2"/></svg>`;
   const clapActBtn = (id, claps = 0, extraCls = "") => {
     const n = clampClaps(claps);
@@ -47092,7 +47365,29 @@
     hideChatUndoBar();
     return commitChatDeleteItem(item, { keepalive: !!opts.keepalive });
   }
-  const msgActs = (e, at, pinned = false, focusRoot = "", claps = 0, copyOpenTarget = null, downvoted = false, dvNote = false, includeGrounding = false) => e.id ? `<div class="msg-acts">
+  // 1px single speech-bubble line icon (same 24 viewBox / stroke as copy and #).
+  const ICON_COMMENT = `<svg class="ic-comment" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 14.5a2 2 0 0 1-2 2h-10L4 20.5v-15a2 2 0 0 1 2-2h12.5a2 2 0 0 1 2 2z"/></svg>`;
+  const commentActBtn = (id, cmt = null) => {
+    const open = !!cmt?.open;
+    const draft = !open && !!cmt?.hasDraft;
+    const lbl = esc(tx("collie.comment", "评论"));
+    return `<button type="button" class="re-btn${open ? " is-active" : ""}${draft ? " has-draft" : ""}" data-re="${esc(id)}" aria-expanded="${open ? "true" : "false"}" title="${lbl}" aria-label="${lbl}">${ICON_COMMENT}</button>`;
+  };
+  function applyCommentBtnState(btn, cmt = null) {
+    if (!btn) return;
+    const open = !!cmt?.open;
+    const draft = !open && !!cmt?.hasDraft;
+    btn.classList?.toggle?.("is-active", open);
+    btn.classList?.toggle?.("has-draft", draft);
+    const exp = open ? "true" : "false";
+    if (btn.getAttribute?.("aria-expanded") !== exp) btn.setAttribute?.("aria-expanded", exp);
+    const lbl = tx("collie.comment", "评论");
+    if (btn.getAttribute?.("title") !== lbl) {
+      btn.setAttribute?.("title", lbl);
+      btn.setAttribute?.("aria-label", lbl);
+    }
+  }
+  const msgActs = (e, at, pinned = false, focusRoot = "", claps = 0, copyOpenTarget = null, downvoted = false, dvNote = false, includeGrounding = false, cmt = null) => e.id ? `<div class="msg-acts">
       ${includeGrounding && typeof renderGroundingHintBtnHtml === "function" ? renderGroundingHintBtnHtml(e, "main") : ""}
       ${copyOpenTarget ? renderCopyOpenBtnHtml(e.id, copyOpenTarget, "main") : ""}
       ${clapActBtn(e.id, claps)}
@@ -47100,7 +47395,7 @@
       ${downvoteNoteBtn(e.id, downvoted && dvNote)}
       <span class="act-sep" aria-hidden="true"></span>
       <button type="button" class="copy-btn" data-copy="${esc(e.id)}" title="${esc(tx("common.copy", "复制"))}" aria-label="${esc(tx("common.copy", "复制"))}">${ICON_COPY}${ICON_COPY_OK}</button>
-      <button type="button" class="re-btn" data-re="${esc(e.id)}" title="${esc(tx("collie.quoteReply", "引用回复"))}" aria-label="${esc(tx("collie.quoteReply", "引用回复"))}">${ICON_QUOTE}</button>
+      ${commentActBtn(e.id, cmt)}
       ${citeActBtn(e.id)}
       ${shareActBtn(e.id)}
       ${focusActBtn(e.id, focusRoot)}

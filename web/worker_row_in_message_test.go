@@ -600,7 +600,7 @@ function createEnv() {
   assert.equal(c2RowsNow[1].dataset.ref, "wk-after-2");
 }
 
-// ─── Test 2: Single reply dispatching 3 workers + mixed layout order (prose -> .msg-workers -> decision options -> in-place receipts -> .msg-acts) ───
+// ─── Test 2: Single reply dispatching 3 workers + mixed layout order (prose -> .msg-workers -> decision options -> .msg-acts -> in-place comment rail) ───
 {
   const E = createEnv();
   E.T.setView("collie");
@@ -663,7 +663,7 @@ function createEnv() {
   assert.equal(rows[2].classList.contains("state-blocked"), true);
   assert.equal(rows[2].querySelector(".dl-state").textContent, "等你确认");
 
-  // Verify strict vertical order inside .msg.assistant: <p> -> .msg-workers -> decision/options -> .inplace-receipts -> .msg-acts
+  // Verify strict vertical order inside .msg.assistant: <p> -> .msg-workers -> decision/options -> .msg-acts -> .inplace-receipts (comment rail sits below the action bar)
   const kids = msgC10.children;
   const idxP = kids.findIndex((el) => el.tagName === "P");
   const idxWk = kids.findIndex((el) => el.classList.contains("msg-workers"));
@@ -674,6 +674,8 @@ function createEnv() {
   assert.equal(idxDec > idxWk, true, "decision options come below .msg-workers");
   assert.equal(idxInPlace > idxWk, true, "in-place receipts come below .msg-workers");
   assert.equal(idxActs > idxWk, true, ".msg-acts comes below .msg-workers");
+  assert.equal(idxActs > idxDec, true, ".msg-acts comes below decision options");
+  assert.equal(idxInPlace > idxActs, true, "in-place comment rail comes below .msg-acts");
 }
 
 // ─── Test 3: Silent dispatch fallbacks (timer, different topic, user boundary, >60s gap, worker-report reply, answered decision card, quota-switch) ───

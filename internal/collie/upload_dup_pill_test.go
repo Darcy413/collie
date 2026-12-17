@@ -227,7 +227,9 @@ T.setSup({
   router: { status: "idle", alive: true },
   entries: [
     mk("e400", "collie", "这是一条普通汇报消息"),
-    mk("e401", "user", nonOptImg, {
+    // A separating row keeps the in-place reply non-adjacent (adjacent ones read as plain bubbles).
+    mk("e401", "collie", "中间插了一条进度同步"),
+    mk("e402", "user", nonOptImg, {
       in_place: true,
       re: { entry: "e400", role: "collie", text: "这是一条普通汇报消息" },
     }),
@@ -241,7 +243,10 @@ html = threadBox.innerHTML;
 assert.equal(countMatches(html, /class="reply-receipt\b/g), 0, "non-option: 0 .reply-receipt");
 assert.equal(countMatches(html, /class="inplace-receipt\b/g), 1, "non-option: 1 .inplace-receipt");
 assert.ok(html.includes('<span class="ir-val">补一张图给你</span>'), "non-option receipt uses clean plain text");
-assert.ok(!html.includes("/home/example/"), "non-option receipt does not leak path");
+// The compact thumbnail row keeps the upload path only as the lightbox data-img key; visible text never shows it.
+assert.ok(html.includes('class="ip-media"') && html.includes('data-img="/home/example/.collie/uploads/20261205/b2.png"'), "non-option threadlet renders a compact thumbnail for the image");
+const htmlNoMedia = html.replace(/<div class="ip-media">[\s\S]*?<\/div>/g, "");
+assert.ok(!htmlNoMedia.includes("/home/example/"), "non-option receipt does not leak path");
 
 // 5) Optimistic send frame (pickedReplyOpts + pendingSays before server echo):
 //    still exactly 1 .reply-receipt with clean title and 0 .inplace-receipt.

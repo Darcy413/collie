@@ -515,6 +515,144 @@
   .inplace-receipt:active .ir-chev { transform: none; }
 }
 
+/* ── In-place comments on ordinary cards ──
+   The action bar stays right under the body text; the 1px comment rail and the
+   borderless single-line input unfold BELOW it. When a rail exists the floating
+   bar turns in-flow at the exact same offset, so the comment button never moves. */
+#v-collie .say:is(:not(.has-copy-open), .has-co-check) .msg.assistant:has(> .msg-acts + :is(.inplace-receipts, .reply-inline.is-comment)) > .msg-acts {
+  position: relative; left: auto; top: auto; margin: 0 0 0 -6px;
+}
+#v-collie .say .msg.assistant:has(> .reply-inline.is-comment) > .msg-acts,
+#v-collie .say .msg.assistant:has(> .msg-acts .re-btn.has-draft) > .msg-acts {
+  opacity: 1; visibility: visible; pointer-events: auto;
+}
+#v-collie .say .msg.assistant:has(> .reply-inline.is-comment) > .msg-acts > * { opacity: 1; pointer-events: auto; }
+#v-collie .say:not(:hover) .msg.assistant:not(.show-time):not(:has(> .reply-inline.is-comment)):has(> .msg-acts .re-btn.has-draft) > .msg-acts:not(:focus-within) > :not(.re-btn) {
+  opacity: 0; pointer-events: none;
+}
+.msg-acts button.re-btn { position: relative; }
+.msg-acts button.re-btn.is-active { background: var(--st-tint); color: var(--fg); }
+.msg-acts button.re-btn.has-draft::before {
+  content: ""; position: absolute; top: 2px; right: 2px;
+  width: 5px; height: 5px; border-radius: 50%;
+  background: var(--attn, currentColor); pointer-events: none;
+}
+.msg.assistant > .msg-acts + .inplace-receipts,
+.msg.assistant > .msg-acts + .reply-inline.is-comment { margin-top: 4px; }
+
+/* Unified input primitive: form.reply-inline language, borderless with a 1px underline */
+.reply-inline.is-comment {
+  position: relative;
+  width: min(100%, 520px); flex: none; max-width: 100%;
+  min-block-size: 0;
+  margin: 6px 0 2px; padding: 0 0 0 13px; gap: 6px;
+  border: 0; border-radius: 0; background: transparent; box-shadow: none;
+}
+.reply-inline.is-comment::before {
+  content: ""; position: absolute; left: 3px; top: 3px; bottom: 4px;
+  width: 1px; background: var(--line-2); border-radius: 1px; pointer-events: none;
+}
+.reply-inline.is-comment.is-multiline,
+.reply-inline.is-comment.has-files { border-radius: 0; }
+.reply-inline.is-comment:focus-within { border-color: transparent; }
+.inplace-receipts:has(+ .reply-inline.is-comment) { margin-bottom: 0; }
+.inplace-receipts:has(+ .reply-inline.is-comment)::before { bottom: 0; }
+.inplace-receipts + .reply-inline.is-comment { margin-top: 0; padding-top: 8px; }
+.inplace-receipts + .reply-inline.is-comment::before { top: 0; }
+.reply-inline.is-comment .ri-row {
+  align-items: flex-end; padding: 1px 0 4px;
+  border-bottom: 1px solid var(--line-2);
+  transition: border-color .15s ease;
+}
+.reply-inline.is-comment:focus-within .ri-row { border-bottom-color: color-mix(in srgb, var(--fg-3) 72%, var(--line-2)); }
+.reply-inline.is-comment.is-drop .ri-row { border-bottom-style: dashed; border-bottom-color: var(--fg-2); }
+.reply-inline.is-comment .reply-inline-attach { width: 24px; height: 24px; }
+.reply-inline.is-comment .reply-inline-attach svg { width: 14px; height: 14px; stroke-width: 1.6; }
+.reply-inline.is-comment .ri-files { gap: 6px; padding: 0; }
+.reply-inline.is-comment .ri-file-chip { height: 44px; max-width: 200px; padding: 0 6px 0 10px; border-radius: 8px; background: transparent; }
+.reply-inline.is-comment .ri-file-chip:has(> img) { width: 44px; padding: 0; justify-content: center; overflow: hidden; }
+.reply-inline.is-comment .ri-file-chip > img { width: 100%; height: 100%; border-radius: 0; }
+.reply-inline.is-comment .ri-file-chip:has(> img) > .ri-file-name {
+  position: absolute; left: 0; right: 0; bottom: 0; padding: 1px 0;
+  font-size: 10px; line-height: 1.3; text-align: center; color: var(--fg-2);
+  background: color-mix(in srgb, var(--bg) 82%, transparent);
+}
+.reply-inline.is-comment .ri-file-chip:has(> img) > .ri-file-rm {
+  position: absolute; top: 2px; right: 2px; width: 16px; height: 16px;
+  border: 1px solid var(--line); font-size: 11px; line-height: 1; color: var(--fg-2);
+  background: color-mix(in srgb, var(--bg) 90%, transparent);
+}
+.reply-inline.is-comment .ri-file-chip.err { border-color: color-mix(in srgb, var(--danger) 45%, var(--line)); }
+
+/* Compact media row inside a 1px comment threadlet */
+.inplace-threadlet .ip-media { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: 1px 0 2px; max-width: 100%; }
+.inplace-threadlet .ip-media .thumbs { display: flex; flex-wrap: wrap; gap: 4px; margin: 0; }
+.inplace-threadlet .ip-media .thumb,
+.inplace-threadlet .ip-media .thumb:not(.gal-tile):not(.broken) {
+  --thumb-max-w: 36px; --thumb-max-h: 36px;
+  inline-size: 36px; block-size: 36px; max-inline-size: 36px;
+  border: 1px solid var(--line); border-radius: 6px; box-shadow: none;
+}
+.inplace-threadlet .ip-media .thumb:hover { box-shadow: none; border-color: var(--line-2); }
+.inplace-threadlet .ip-media .thumb:not(.gal-tile) img { inline-size: 100%; block-size: 100%; max-block-size: none; object-fit: cover; }
+.ip-file {
+  display: inline-flex; align-items: center; gap: 4px; height: 24px; max-width: 160px;
+  padding: 0 8px 0 6px; border: 1px solid var(--line); border-radius: 6px;
+  font-size: 11.5px; color: var(--fg-2);
+}
+.ip-file svg { width: 11px; height: 11px; flex: none; fill: none; stroke: var(--fg-3); stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+.ip-file-nm { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+:root[data-theme="dark"] .inplace-threadlet .ip-media .thumb,
+:root[data-theme="dark"] .reply-inline.is-comment .ri-file-chip { border-color: rgba(255, 255, 255, .10); }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .inplace-threadlet .ip-media .thumb,
+  :root:not([data-theme="light"]) .reply-inline.is-comment .ri-file-chip { border-color: rgba(255, 255, 255, .10); }
+}
+
+/* Multi-round follow-ups fold inside the same 1px rail (no nested floors) */
+.ip-more {
+  align-self: flex-start; display: inline-flex; align-items: center; gap: 4px;
+  min-height: 22px; padding: 1px 7px 1px 5px; margin-inline-start: -5px;
+  border: 0; border-radius: 7px; background: none; box-shadow: none;
+  color: var(--fg-3); font: inherit; font-size: 12px; line-height: 1.45; cursor: pointer;
+  transition: background-color .14s ease, color .14s ease;
+}
+.ip-more:hover { color: var(--fg-2); background: color-mix(in oklab, var(--fg) 5.5%, transparent); }
+.ip-more:focus-visible { outline: 2px solid color-mix(in oklab, var(--fg) 30%, transparent); outline-offset: 1px; }
+.ip-more-chev { width: 11px; height: 11px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; transition: transform .22s var(--ease-out-expo, ease-out); }
+.inplace-receipts.is-expanded > .ip-more .ip-more-chev { transform: rotate(180deg); }
+.ip-older {
+  display: grid; grid-template-rows: 0fr; opacity: 0; min-width: 0;
+  transition: grid-template-rows .3s var(--ease-out-expo, ease-out), opacity .22s ease;
+}
+.inplace-receipts.has-older:not(.is-expanded) > .ip-older { margin-top: -6px; }
+.inplace-receipts.is-expanded > .ip-older { grid-template-rows: 1fr; opacity: 1; }
+.ip-older-inner { min-height: 0; overflow: hidden; display: flex; flex-direction: column; gap: 6px; }
+.inplace-receipts.is-expanded > .ip-older + .inplace-threadlet {
+  padding-top: 6px; border-top: 1px solid color-mix(in srgb, var(--line) 72%, transparent);
+}
+@media (max-width: 760px) {
+  .reply-inline.is-comment { width: 100%; padding-inline-start: 11px; }
+}
+@media (pointer: coarse) {
+  .reply-inline.is-comment { min-block-size: 0; border-radius: 0; }
+  .reply-inline.is-comment .ri-ta { font-size: 16px; min-block-size: 28px; padding: 3px 0; }
+  .reply-inline.is-comment .reply-inline-attach,
+  .reply-inline.is-comment .reply-inline-send { width: 32px; height: 32px; }
+}
+/* Touch: keep the Collie action bar quietly present at ~0.45 (lighter than the
+   timestamp) so the comment bubble is one tap away; tapping the message or
+   opening the inline input still brings it to full strength. */
+@media (hover: none) and (pointer: coarse) {
+  #v-collie .say:is(:not(.has-claps, .has-downvote, .has-copy-open), .has-co-check) .msg.assistant:not(.show-time):not(:has(> .reply-inline.is-comment)) > .msg-acts:not(:has(:focus-visible)) {
+    opacity: .45; visibility: visible; pointer-events: auto; transform: none;
+  }
+  #v-collie .say .msg.assistant:has(> .reply-inline.is-comment) > .msg-acts { opacity: 1; visibility: visible; pointer-events: auto; transform: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ip-older, .ip-more-chev, .reply-inline.is-comment .ri-row { transition: none; }
+}
+
 .reply-receipt {
   display: block; max-width: 100%;
   margin: 11px 0 4px;

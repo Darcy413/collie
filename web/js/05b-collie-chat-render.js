@@ -511,6 +511,68 @@
     const found = msgEl.querySelector?.(":scope > .msg-acts") || null;
     return found && found.parentNode === msgEl ? found : null;
   }
+  // The in-place comment rail (1px threadlets + inline comment input) lives
+  // after .msg-acts so the action bar stays right under the body text.
+  const isCollieTailEl = (n) => !!(n && (n.classList?.contains?.("inplace-receipts")
+    || (n.classList?.contains?.("reply-inline") && n.classList?.contains?.("is-comment"))));
+  function collieTailOnly(foot) {
+    for (let n = foot?.nextElementSibling; n; n = n.nextElementSibling) {
+      if (!isCollieTailEl(n)) return false;
+    }
+    return true;
+  }
+  function patchCollieTailInPlace(el, msgEl, foot, item) {
+    let layoutChanged = false;
+    const findForm = () => {
+      const f = msgEl.querySelector?.(":scope > form.reply-inline.is-comment") || null;
+      return f && f.parentNode === msgEl ? f : null;
+    };
+    if (item.inPlaceHtml !== undefined && el._collieInPlaceHtml !== item.inPlaceHtml) {
+      const oldInPlace = msgEl.querySelector?.(":scope > .inplace-receipts");
+      if (item.inPlaceHtml) {
+        const newInPlace = parseSuperNode(item.inPlaceHtml);
+        if (newInPlace) {
+          if (oldInPlace && oldInPlace.parentNode === msgEl) {
+            const ipPatch = patchInPlaceReceiptsInPlace(oldInPlace, newInPlace);
+            if (!ipPatch) {
+              msgEl.replaceChild(newInPlace, oldInPlace);
+              if (typeof observeThumbs === "function") observeThumbs(newInPlace);
+              layoutChanged = true;
+            } else if (ipPatch.layoutChanged) {
+              layoutChanged = true;
+            }
+          } else {
+            const ref = findForm() || (foot && foot.parentNode === msgEl ? foot.nextElementSibling : null);
+            if (ref) msgEl.insertBefore(newInPlace, ref);
+            else msgEl.appendChild(newInPlace);
+            if (typeof observeThumbs === "function") observeThumbs(newInPlace);
+            layoutChanged = true;
+          }
+        }
+      } else if (oldInPlace && oldInPlace.parentNode === msgEl) {
+        msgEl.removeChild(oldInPlace);
+        layoutChanged = true;
+      }
+      el._collieInPlaceHtml = item.inPlaceHtml;
+    }
+    if (item.cmtSig !== undefined && el._collieCmtSig !== item.cmtSig) {
+      const oldForm = findForm();
+      const wantForm = !!item.cmt?.open;
+      if (oldForm && !wantForm) {
+        msgEl.removeChild(oldForm);
+        layoutChanged = true;
+      } else if (wantForm && !oldForm) {
+        const html = typeof item.renderCmt === "function" ? item.renderCmt() : "";
+        const newForm = html ? parseSuperNode(html) : null;
+        if (newForm) {
+          msgEl.appendChild(newForm);
+          layoutChanged = true;
+        }
+      }
+      el._collieCmtSig = item.cmtSig;
+    }
+    return layoutChanged;
+  }
   function patchCollieActsInPlace(actsEl, item) {
     if (!actsEl || !item?.entryId) return false;
     const reBtn = actsEl.querySelector?.(".re-btn[data-re]");
@@ -576,11 +638,12 @@
       copyBtn.setAttribute?.("title", copyLbl);
       copyBtn.setAttribute?.("aria-label", copyLbl);
     }
-    const reLbl = tx("collie.quoteReply", "引用回复");
+    const reLbl = tx("collie.comment", "评论");
     if (reBtn.getAttribute?.("title") !== reLbl) {
       reBtn.setAttribute?.("title", reLbl);
       reBtn.setAttribute?.("aria-label", reLbl);
     }
+    if (typeof applyCommentBtnState === "function") applyCommentBtnState(reBtn, item.cmt || null);
     const citeBtn = actsEl.querySelector?.(".cite-act-btn[data-cite]");
     if (citeBtn && citeBtn.parentNode === actsEl) {
       const citeLbl = tx("collie.citeInsert", "插入 # 引用");
@@ -658,7 +721,12 @@
       const newFoot = parseSuperNode(footHtml);
       if (newFoot) {
         if (oldFoot && oldFoot.parentNode === msgEl) msgEl.replaceChild(newFoot, oldFoot);
-        else msgEl.appendChild(newFoot);
+        else {
+          let firstTail = null;
+          for (const ch of msgEl.children || []) { if (isCollieTailEl(ch)) { firstTail = ch; break; } }
+          if (firstTail) msgEl.insertBefore(newFoot, firstTail);
+          else msgEl.appendChild(newFoot);
+        }
       }
       return { layoutChanged: !oldFoot || oldFoot.className !== newFoot?.className };
     }
@@ -673,14 +741,14 @@
     const msgEl = el.querySelector?.(".msg.assistant");
     if (!msgEl || msgEl.parentNode !== el) return null;
     const oldFoot = findCollieFootEl(msgEl);
-    if (!oldFoot || oldFoot.parentNode !== msgEl || oldFoot.nextElementSibling) return null;
+    if (!oldFoot || oldFoot.parentNode !== msgEl || !collieTailOnly(oldFoot)) return null;
 
     const fresh = parseSuperNode(item.render());
     if (!fresh) return null;
     const freshMsg = fresh.querySelector?.(".msg.assistant");
     if (!freshMsg || freshMsg.parentNode !== fresh || !freshMsg.firstChild) return null;
     const freshFoot = findCollieFootEl(freshMsg);
-    if (freshFoot && freshFoot.nextElementSibling) return null;
+    if (freshFoot && !collieTailOnly(freshFoot)) return null;
 
     if (typeof onBeforeMutate === "function") onBeforeMutate();
     if (typeof el._finishEnter === "function") el._finishEnter();
@@ -812,6 +880,7 @@
     }
 
     patchCollieFootInPlace(msgEl, oldFoot, item);
+    patchCollieTailInPlace(el, msgEl, findCollieFootEl(msgEl), item);
 
     el._collieKey = item.key;
     el._collieSig = item.sig;
@@ -823,6 +892,7 @@
     if (item.optsSig !== undefined) el._collieOptsSig = item.optsSig;
     if (item.groundingMetaSig !== undefined) el._collieGroundingMetaSig = item.groundingMetaSig;
     if (item.inPlaceHtml !== undefined) el._collieInPlaceHtml = item.inPlaceHtml;
+    if (item.cmtSig !== undefined) el._collieCmtSig = item.cmtSig;
     if (item.entryId !== undefined) el._collieEntryId = item.entryId;
     return { layoutChanged: true };
   }
@@ -930,6 +1000,7 @@
       || prevHasCopyOpen !== !!item.copyOpenUrl || prevHasCoCheck !== !!item.hasCoCheck
       || workersCountChanged || groundingMetaPresenceChanged
       || (item.inPlaceHtml !== undefined && el._collieInPlaceHtml !== item.inPlaceHtml)
+      || (item.cmtSig !== undefined && el._collieCmtSig !== item.cmtSig)
       || (item.optsSig !== undefined ? el._collieOptsSig !== item.optsSig : (item.optsHtml !== undefined && el._collieOptsHtml !== item.optsHtml));
     if (mayLayoutMutate && typeof onBeforeMutate === "function") onBeforeMutate();
     const nextCls = `say${item.cont ? " cont" : ""}${item.hasQuote ? " has-quote" : ""}${item.pinned ? " is-pinned" : ""}${item.claps > 0 ? " has-claps" : ""}${item.downvoted ? " has-downvote" : ""}${item.copyOpenUrl ? " has-copy-open" : ""}${item.hasCoCheck ? " has-co-check" : ""}${item.hasGrounding ? " has-grounding" : ""}`;
@@ -964,7 +1035,7 @@
     }
     const oldFoot = findCollieFootEl(msgEl);
     if (workersChanged) {
-      const beforeWorkersEl = msgEl.querySelector?.(":scope > .grounding-meta, :scope > .decision-wrap, :scope > .reply-opts, :scope > .reply-receipt, :scope > .reply-receipt-wrap, :scope > .inplace-receipts") || oldFoot;
+      const beforeWorkersEl = msgEl.querySelector?.(":scope > .grounding-meta, :scope > .decision-wrap, :scope > .reply-opts, :scope > .reply-receipt, :scope > .reply-receipt-wrap") || oldFoot;
       const wkRes = patchMsgWorkersInPlace(msgEl, item.attachedWorkers, beforeWorkersEl);
       if (wkRes.layoutChanged) layoutChanged = true;
       el._collieWorkersSig = item.workersSig;
@@ -992,7 +1063,7 @@
             if (oldMeta && oldMeta.parentNode === msgEl) {
               msgEl.replaceChild(nextMetaEl, oldMeta);
             } else {
-              const beforeMetaEl = msgEl.querySelector?.(":scope > .decision-wrap, :scope > .reply-opts, :scope > .reply-receipt, :scope > .reply-receipt-wrap, :scope > .inplace-receipts") || oldFoot;
+              const beforeMetaEl = msgEl.querySelector?.(":scope > .decision-wrap, :scope > .reply-opts, :scope > .reply-receipt, :scope > .reply-receipt-wrap") || oldFoot;
               if (beforeMetaEl && beforeMetaEl.parentNode === msgEl) msgEl.insertBefore(nextMetaEl, beforeMetaEl);
               else msgEl.appendChild(nextMetaEl);
               layoutChanged = true;
@@ -1011,7 +1082,7 @@
     if (optsChanged) {
       const nextOptsHtml = typeof item.renderOpts === "function" ? item.renderOpts() : item.optsHtml;
       const oldOpts = msgEl.querySelector?.(":scope > .decision-wrap, :scope > .reply-opts, :scope > .reply-receipt, :scope > .reply-receipt-wrap");
-      const beforeEl = msgEl.querySelector?.(":scope > .inplace-receipts") || oldFoot;
+      const beforeEl = oldFoot;
       if (nextOptsHtml) {
         const newOpts = parseSuperNode(nextOptsHtml);
         if (newOpts) {
@@ -1037,35 +1108,9 @@
       if (item.optsSig !== undefined) el._collieOptsSig = item.optsSig;
       if (nextOptsHtml !== undefined) el._collieOptsHtml = nextOptsHtml;
     }
-    if (item.inPlaceHtml !== undefined && el._collieInPlaceHtml !== item.inPlaceHtml) {
-      const oldInPlace = msgEl.querySelector?.(":scope > .inplace-receipts");
-      if (item.inPlaceHtml) {
-        const newInPlace = parseSuperNode(item.inPlaceHtml);
-        if (newInPlace) {
-          if (oldInPlace && oldInPlace.parentNode === msgEl) {
-            const ipPatch = patchInPlaceReceiptsInPlace(oldInPlace, newInPlace);
-            if (!ipPatch) {
-              msgEl.replaceChild(newInPlace, oldInPlace);
-              layoutChanged = true;
-            } else if (ipPatch.layoutChanged) {
-              layoutChanged = true;
-            }
-          } else if (oldFoot && oldFoot.parentNode === msgEl) {
-            msgEl.insertBefore(newInPlace, oldFoot);
-            layoutChanged = true;
-          } else {
-            msgEl.appendChild(newInPlace);
-            layoutChanged = true;
-          }
-        }
-      } else if (oldInPlace && oldInPlace.parentNode === msgEl) {
-        msgEl.removeChild(oldInPlace);
-        layoutChanged = true;
-      }
-      el._collieInPlaceHtml = item.inPlaceHtml;
-    }
     const footRes = patchCollieFootInPlace(msgEl, oldFoot, item);
     if (footRes.layoutChanged) layoutChanged = true;
+    if (patchCollieTailInPlace(el, msgEl, findCollieFootEl(msgEl), item)) layoutChanged = true;
     el._collieSig = item.sig;
     el._collieKey = item.key;
     if (item.entryId !== undefined) el._collieEntryId = item.entryId;

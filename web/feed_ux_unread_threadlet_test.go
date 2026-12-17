@@ -676,6 +676,10 @@ function mkEntry(id, role, text, extra = {}) {
     const btnBefore = msgE2?.querySelector('button.inplace-receipt[data-focus-msg="e11"]');
     assert.ok(btnBefore, "e2 renders Row 1 button.inplace-receipt for in-place comment e11");
     assert.equal(msgE2.querySelector("a.inplace-reply"), null, "before Collie replies, no Row 2 a.inplace-reply exists");
+    const e2Kids = msgE2.children;
+    const e2Acts = e2Kids.findIndex((c) => c.classList.contains("msg-acts"));
+    const e2Rail = e2Kids.findIndex((c) => c.classList.contains("inplace-receipts"));
+    assert.ok(e2Acts >= 0 && e2Rail > e2Acts, "1px threadlet rail unfolds below the action bar (bar stays right under the body)");
 
     // Advance past initial boot anchor window, then user scrolls up to middle reading e6 (so e2 is ABOVE viewport!)
     E.advanceTime(2500);

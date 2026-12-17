@@ -1279,6 +1279,9 @@ function createEnv() {
   const plainUser = {
     id: "u1", role: "user", text: "主会话里我的消息", at: "2026-12-08T00:27:00Z",
   };
+  // Separating rows keep both in-place replies non-adjacent (adjacent ones read as plain bubbles).
+  const sepC = { id: "c1s", role: "collie", text: "中间插一条进度。", at: "2026-12-08T00:26:40Z" };
+  const sepU = { id: "c2s", role: "collie", text: "再插一条进度。", at: "2026-12-08T00:27:05Z" };
   const inPlaceOnUser = {
     id: "u_u1", role: "user", text: "顺手补一条",
     in_place: true,
@@ -1289,7 +1292,7 @@ function createEnv() {
 
   E.T.applyLiveSuper({
     router: { alive: true, status: "idle" },
-    entries: [decPicked, decCustom, decCustomReply, plainCollie, inPlaceQuoted, plainUser, inPlaceOnUser],
+    entries: [decPicked, decCustom, decCustomReply, plainCollie, sepC, inPlaceQuoted, plainUser, sepU, inPlaceOnUser],
     workers: [], pending: [], pinned: [],
   });
 
@@ -1344,9 +1347,9 @@ function createEnv() {
     router: { alive: true, status: "idle" },
     entries: [
       { ...decPicked, reactions: [{ kind: "watching", by: "collie", note: "跟进中" }] },
-      decCustom, decCustomReply, plainCollie,
+      decCustom, decCustomReply, plainCollie, sepC,
       { ...inPlaceQuoted, reactions: [{ kind: "approved", by: "collie", note: "已搞定" }] },
-      plainUser, inPlaceOnUser,
+      plainUser, sepU, inPlaceOnUser,
     ],
     workers: [], pending: [], pinned: [],
   });
@@ -1365,9 +1368,9 @@ function createEnv() {
     router: { alive: true, status: "idle" },
     entries: [
       { ...decPicked, reactions: [] },
-      decCustom, decCustomReply, plainCollie,
+      decCustom, decCustomReply, plainCollie, sepC,
       { ...inPlaceQuoted, reactions: [] },
-      plainUser, inPlaceOnUser,
+      plainUser, sepU, inPlaceOnUser,
     ],
     workers: [], pending: [], pinned: [],
   });

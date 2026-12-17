@@ -1906,6 +1906,19 @@
     return ` style="--thumb-ar:${Number((dim.w / dim.h).toFixed(6))};--thumb-nat-w:${dim.w}px"`;
   }
   const thumbBtn = (p, opts) => `<button type="button" class="thumb" data-img="${esc(p)}" aria-label="${esc(tx("file.viewImgTip", "查看大图 {name}", { name: p.split("/").pop() || tx("lb.image", "图片") }))}"${opts?.single === false ? "" : thumbSingleArAttr(p)}><img alt="" decoding="async" draggable="false"${thumbImgAttrs(p)}></button>`;
+  // Compact thumbnails / file chips for a 1px in-place comment threadlet.
+  function renderInPlaceCommentMediaHtml(r) {
+    if (!r?.text || typeof parseUserParts !== "function") return "";
+    const parts = parseUserParts(r.text);
+    if (!parts.hasAttachments) return "";
+    const imgs = parts.imgs.slice(0, 6).map((p) => thumbBtn(p, { single: false })).join("");
+    const others = [...parts.videos, ...parts.files].slice(0, 4).map((p) => {
+      const name = String(p).split("/").pop() || String(p);
+      return `<span class="ip-file" title="${esc(name)}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg><span class="ip-file-nm">${esc(name)}</span></span>`;
+    }).join("");
+    if (!imgs && !others) return "";
+    return `<div class="ip-media">${imgs ? `<span class="thumbs">${imgs}</span>` : ""}${others}</div>`;
+  }
   async function loadThumb(img) {
     const p = img?.parentElement?.dataset?.img;
     if (!p) return;
@@ -1962,7 +1975,6 @@
   const ICON_CLAP = `<svg class="clap-ico" viewBox="0 0 24 24" aria-hidden="true"><path class="clap-body" d="M15 5.88 14 10h5.83a2 2 0 0 1 1.92 2.56l-2.33 8A2 2 0 0 1 17.5 22H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h2.76a2 2 0 0 0 1.79-1.11L12 2a3.13 3.13 0 0 1 3 3.88Z"/><path class="clap-seam" d="M7 10v12"/></svg>`;
   const ICON_COPY = `<svg class="ic-copy" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>`;
   const ICON_COPY_OK = `<svg class="ic-ok" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>`;
-  const ICON_QUOTE = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v2a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z"/><path d="M5 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v2a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z"/></svg>`;
   const ICON_DOWNVOTE = `<svg class="dv-ico" viewBox="0 0 24 24" aria-hidden="true"><path class="dv-body" d="M15 18.12 14 14h5.83a2 2 0 0 0 1.92-2.56l-2.33-8A2 2 0 0 0 17.5 2H4a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2.76a2 2 0 0 1 1.79 1.11L12 22a3.13 3.13 0 0 0 3-3.88Z"/><path class="dv-seam" d="M7 14V2"/></svg>`;
   const clapActBtn = (id, claps = 0, extraCls = "") => {
     const n = clampClaps(claps);
@@ -2330,7 +2342,29 @@
     hideChatUndoBar();
     return commitChatDeleteItem(item, { keepalive: !!opts.keepalive });
   }
-  const msgActs = (e, at, pinned = false, focusRoot = "", claps = 0, copyOpenTarget = null, downvoted = false, dvNote = false, includeGrounding = false) => e.id ? `<div class="msg-acts">
+  // 1px single speech-bubble line icon (same 24 viewBox / stroke as copy and #).
+  const ICON_COMMENT = `<svg class="ic-comment" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 14.5a2 2 0 0 1-2 2h-10L4 20.5v-15a2 2 0 0 1 2-2h12.5a2 2 0 0 1 2 2z"/></svg>`;
+  const commentActBtn = (id, cmt = null) => {
+    const open = !!cmt?.open;
+    const draft = !open && !!cmt?.hasDraft;
+    const lbl = esc(tx("collie.comment", "评论"));
+    return `<button type="button" class="re-btn${open ? " is-active" : ""}${draft ? " has-draft" : ""}" data-re="${esc(id)}" aria-expanded="${open ? "true" : "false"}" title="${lbl}" aria-label="${lbl}">${ICON_COMMENT}</button>`;
+  };
+  function applyCommentBtnState(btn, cmt = null) {
+    if (!btn) return;
+    const open = !!cmt?.open;
+    const draft = !open && !!cmt?.hasDraft;
+    btn.classList?.toggle?.("is-active", open);
+    btn.classList?.toggle?.("has-draft", draft);
+    const exp = open ? "true" : "false";
+    if (btn.getAttribute?.("aria-expanded") !== exp) btn.setAttribute?.("aria-expanded", exp);
+    const lbl = tx("collie.comment", "评论");
+    if (btn.getAttribute?.("title") !== lbl) {
+      btn.setAttribute?.("title", lbl);
+      btn.setAttribute?.("aria-label", lbl);
+    }
+  }
+  const msgActs = (e, at, pinned = false, focusRoot = "", claps = 0, copyOpenTarget = null, downvoted = false, dvNote = false, includeGrounding = false, cmt = null) => e.id ? `<div class="msg-acts">
       ${includeGrounding && typeof renderGroundingHintBtnHtml === "function" ? renderGroundingHintBtnHtml(e, "main") : ""}
       ${copyOpenTarget ? renderCopyOpenBtnHtml(e.id, copyOpenTarget, "main") : ""}
       ${clapActBtn(e.id, claps)}
@@ -2338,7 +2372,7 @@
       ${downvoteNoteBtn(e.id, downvoted && dvNote)}
       <span class="act-sep" aria-hidden="true"></span>
       <button type="button" class="copy-btn" data-copy="${esc(e.id)}" title="${esc(tx("common.copy", "复制"))}" aria-label="${esc(tx("common.copy", "复制"))}">${ICON_COPY}${ICON_COPY_OK}</button>
-      <button type="button" class="re-btn" data-re="${esc(e.id)}" title="${esc(tx("collie.quoteReply", "引用回复"))}" aria-label="${esc(tx("collie.quoteReply", "引用回复"))}">${ICON_QUOTE}</button>
+      ${commentActBtn(e.id, cmt)}
       ${citeActBtn(e.id)}
       ${shareActBtn(e.id)}
       ${focusActBtn(e.id, focusRoot)}

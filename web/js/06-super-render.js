@@ -283,7 +283,37 @@
     ].join("|");
   }
 
-  function indexSuperInPlaceReceipts(allEntries, ...extraLists) {
+  // In-place comments whose original card is the immediately preceding visible
+  // row (nothing else in between) already read as a continuous conversation:
+  // render them as ordinary bubbles instead of projecting a duplicate 1px
+  // threadlet under the card.
+  function computeAdjacentInPlaceKeys(allEntries) {
+    const out = new Set();
+    if (!Array.isArray(allEntries) || !allEntries.length) return out;
+    let prev = null;
+    for (let i = 0; i < allEntries.length; i++) {
+      const x = allEntries[i];
+      if (!x) continue;
+      if (x.role === "user" && x.in_place && x.re?.entry) {
+        if (x.id && isPendingChatDelete(x.id)) continue;
+        const k = x.id || x._localId || "";
+        // Decision cards fold their in-place replies into the receipt / rail.
+        const isDecision = !!(prev && Array.isArray(prev.options) && prev.options.length);
+        if (k && prev && prev.id === x.re.entry && !isDecision) {
+          out.add(k);
+          prev = x;
+        }
+        continue;
+      }
+      if (x.role === "event" && x.tone === "spawn") continue;
+      if (isHiddenSuperEntry(x)) continue;
+      prev = x;
+    }
+    return out;
+  }
+  const isAdjacentInPlaceEntry = (x, adjacentKeys) => !!(adjacentKeys?.size && x && (adjacentKeys.has(x.id) || (x._localId && adjacentKeys.has(x._localId))));
+
+  function indexSuperInPlaceReceipts(allEntries, extraLists = [], adjacentKeys = null) {
     const map = new Map();
     const seen = new Set();
     const scan = (list) => {
@@ -291,6 +321,7 @@
       for (let ii = 0; ii < list.length; ii++) {
         const x = list[ii];
         if (!x || x.role !== "user" || !x.in_place || !x.re?.entry) continue;
+        if (isAdjacentInPlaceEntry(x, adjacentKeys)) continue;
         const dedupKey = x.id || x._localId || "";
         if (dedupKey) {
           if (seen.has(dedupKey)) continue;
@@ -387,7 +418,7 @@
     if (!shown.length) return "";
     const lbl = tx("collie.receiptInPlace", "已回复：");
     const groupAria = tx("collie.inPlaceThreadletAria", "就地留评微回执");
-    return `<div class="inplace-receipts" role="group" aria-label="${esc(groupAria)}">${shown.map((r) => {
+    const threadletHtml = (r) => {
       const rk = entryKey(r);
       const replyRoot = (rk && (knownThreadInfo?.allMsgToRoot?.get(rk) || threadInfo.allMsgToRoot.get(rk)))
         || knownThreadInfo?.allMsgToRoot?.get(eKey)
@@ -413,10 +444,53 @@
         : btnHtml;
       const colReply = r.id ? (inPlaceCollieReplies?.get?.(r.id) || null) : null;
       const replyRowHtml = colReply ? renderInPlaceCollieReplyLinkHtml(colReply, rk) : "";
-      return `<div class="inplace-threadlet${replyRowHtml ? " has-reply" : ""}" data-focus-msg="${esc(rk)}">${mineRowHtml}${replyRowHtml}</div>`;
-    }).join("")}</div>`;
+      const mediaHtml = renderInPlaceCommentMediaHtml(r);
+      return `<div class="inplace-threadlet${replyRowHtml ? " has-reply" : ""}${mediaHtml ? " has-media" : ""}" data-focus-msg="${esc(rk)}">${mineRowHtml}${mediaHtml}${replyRowHtml}</div>`;
+    };
+    // Multi-round follow-ups fold inside the same 1px rail: only the latest
+    // threadlet stays visible; earlier ones collapse behind one quiet row.
+    if (shown.length >= 2 && e.role === "collie") {
+      const older = shown.slice(0, -1);
+      const latest = shown[shown.length - 1];
+      const expanded = !!(e.id && expandedInPlaceFolds.has(e.id));
+      const moreLbl = inPlaceFoldLabel(older.length, expanded);
+      return `<div class="inplace-receipts has-older${expanded ? " is-expanded" : ""}" role="group" aria-label="${esc(groupAria)}"><button type="button" class="ip-more" data-ip-more="${esc(e.id)}" data-ip-count="${older.length}" aria-expanded="${expanded ? "true" : "false"}">${ICON_IP_MORE_CHEV}<span class="ip-more-txt">${esc(moreLbl)}</span></button><div class="ip-older"${expanded ? "" : " inert"}><div class="ip-older-inner">${older.map(threadletHtml).join("")}</div></div>${threadletHtml(latest)}</div>`;
+    }
+    return `<div class="inplace-receipts" role="group" aria-label="${esc(groupAria)}">${shown.map(threadletHtml).join("")}</div>`;
   }
-
+  const expandedInPlaceFolds = new Set();
+  const ICON_IP_MORE_CHEV = `<svg class="ip-more-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>`;
+  function inPlaceFoldLabel(n, expanded) {
+    if (n === 1) {
+      return expanded
+        ? tx("collie.commentsHideEarlierOne", "收起前 1 条评论")
+        : tx("collie.commentsShowEarlierOne", "展开前 1 条评论");
+    }
+    return expanded
+      ? tx("collie.commentsHideEarlier", "收起前 {n} 条评论", { n })
+      : tx("collie.commentsShowEarlier", "展开前 {n} 条评论", { n });
+  }
+  // Toggle the fold directly on the live DOM so the grid-rows transition plays
+  // smoothly; the Set keeps later re-renders in the same state.
+  function toggleInPlaceFold(btn) {
+    const id = btn?.dataset?.ipMore || "";
+    const wrap = btn?.closest?.(".inplace-receipts");
+    if (!id || !wrap) return false;
+    const expanded = !expandedInPlaceFolds.has(id);
+    if (expanded) expandedInPlaceFolds.add(id);
+    else expandedInPlaceFolds.delete(id);
+    wrap.classList?.toggle?.("is-expanded", expanded);
+    btn.setAttribute?.("aria-expanded", expanded ? "true" : "false");
+    const older = wrap.querySelector?.(":scope > .ip-older");
+    if (older) {
+      if (expanded) older.removeAttribute?.("inert");
+      else older.setAttribute?.("inert", "");
+      older.inert = !expanded;
+    }
+    const txt = btn.querySelector?.(".ip-more-txt");
+    if (txt) txt.textContent = inPlaceFoldLabel(Number(btn.dataset?.ipCount) || 0, expanded);
+    return true;
+  }
   function findWorkerEventBeforeEntry(allEntries, worker, idx) {
     if (!worker) return "";
     for (let j = idx - 1; j >= 0; j--) {
@@ -1082,9 +1156,15 @@
     const hasGroundingInActs = hasGrounding && !groundingInMeta;
     const groundingMetaSig = groundingInMeta ? groundingSig : "";
     const msgSig = `c|${curLang()}|${e.id || ""}|${at}|${srcSig}|${artifactsSig}|${e.text || ""}`;
-    const sig = `${msgSig}|q:${qSig}|${curDayStamp}|${cont ? 1 : 0}|wk:${workersSig}|${optsSig}|${inPlaceHtml}|p:${isPinned ? 1 : 0}|${eRoot}|cl:${claps}|dv:${downvoted ? 1 : 0}:${dvNote ? 1 : 0}|co:${copyOpenUrl}:${copyOpenHandoff ? 1 : 0}:${copyOpenUsed ? 1 : 0}:${hasCoCheck ? 1 : 0}|gr:${groundingSig}:${groundingInMeta ? 1 : 0}|av:${identityProfile.rev}:${peerAvatarVersion}`;
+    const cmtAllowed = !!e.id && !String(optsSig || "").startsWith("dec|");
+    const cmtOpen = cmtAllowed && openInlineDecisionId === e.id;
+    const cmtHasDraft = cmtAllowed && !cmtOpen && !!(getInlineDraft(e.id).trim() || getInlineFiles(e.id).length);
+    const cmt = cmtAllowed ? { open: cmtOpen, hasDraft: cmtHasDraft } : null;
+    const cmtSig = cmtAllowed ? `${cmtOpen ? 1 : 0}${cmtHasDraft ? 1 : 0}|${curLang()}` : "";
+    const renderCmt = () => (cmtOpen ? renderInlineCommentFormHtml(e.id) : "");
+    const sig = `${msgSig}|q:${qSig}|${curDayStamp}|${cont ? 1 : 0}|wk:${workersSig}|${optsSig}|${inPlaceHtml}|cm:${cmtSig}|p:${isPinned ? 1 : 0}|${eRoot}|cl:${claps}|dv:${downvoted ? 1 : 0}:${dvNote ? 1 : 0}|co:${copyOpenUrl}:${copyOpenHandoff ? 1 : 0}:${copyOpenUsed ? 1 : 0}:${hasCoCheck ? 1 : 0}|gr:${groundingSig}:${groundingInMeta ? 1 : 0}|av:${identityProfile.rev}:${peerAvatarVersion}`;
     const renderQuote = () => renderSuperQuoteHtml(qi, e, entryById, threadInfo, knownThreadInfo);
-    const renderFoot = () => msgActs(e, at, isPinned, eRoot, claps, actsCopyOpenTarget, downvoted, dvNote, hasGroundingInActs);
+    const renderFoot = () => msgActs(e, at, isPinned, eRoot, claps, actsCopyOpenTarget, downvoted, dvNote, hasGroundingInActs, cmt);
     return {
       key: eKey,
       role: "collie",
@@ -1098,6 +1178,9 @@
       optsSig,
       renderOpts,
       inPlaceHtml,
+      cmt,
+      cmtSig,
+      renderCmt,
       canPromoteCollieInPlace: true,
       entryId: e.id || "",
       at,
@@ -1128,7 +1211,7 @@
         const groundingMetaHtml = groundingInMeta ? renderGroundingMetaHtml(e) : "";
         const optsHtml = renderOpts();
         const bodyText = e.tone === "quota-switch" && curLang() === "en" ? locEv(e.text) : e.text;
-        return `<div class="say${cont ? " cont" : ""}${quoteHtml ? " has-quote" : ""}${isPinned ? " is-pinned" : ""}${claps > 0 ? " has-claps" : ""}${downvoted ? " has-downvote" : ""}${copyOpenTarget ? " has-copy-open" : ""}${hasCoCheck ? " has-co-check" : ""}${hasGroundingInActs ? " has-grounding" : ""}"${rootAttr}>${pinBadge}<span class="avatar">${cont ? "" : collieRowAvatarHTML(e)}</span><div class="msg assistant${e.tone === "quota-switch" ? " is-quota-switch" : ""}" data-id="${esc(e.id)}"${at ? ` title="${esc(fullTime(at))}"` : ""}>${srcBadgeHtml}${quoteHtml}${renderCollieBody(bodyText, e.files, e.tone === "peer-note")}${artifactsHtml}${attachedWorkersHtml}${groundingMetaHtml}${optsHtml}${inPlaceHtml}${renderFoot()}</div></div>`;
+        return `<div class="say${cont ? " cont" : ""}${quoteHtml ? " has-quote" : ""}${isPinned ? " is-pinned" : ""}${claps > 0 ? " has-claps" : ""}${downvoted ? " has-downvote" : ""}${copyOpenTarget ? " has-copy-open" : ""}${hasCoCheck ? " has-co-check" : ""}${hasGroundingInActs ? " has-grounding" : ""}"${rootAttr}>${pinBadge}<span class="avatar">${cont ? "" : collieRowAvatarHTML(e)}</span><div class="msg assistant${e.tone === "quota-switch" ? " is-quota-switch" : ""}" data-id="${esc(e.id)}"${at ? ` title="${esc(fullTime(at))}"` : ""}>${srcBadgeHtml}${quoteHtml}${renderCollieBody(bodyText, e.files, e.tone === "peer-note")}${artifactsHtml}${attachedWorkersHtml}${groundingMetaHtml}${optsHtml}${renderFoot()}${inPlaceHtml}${renderCmt()}</div></div>`;
       },
     };
   }
@@ -1335,12 +1418,14 @@
       for (let i = 0; i < allEntries.length; i++) {
         if (allEntries[i]?.id) entryById.set(allEntries[i].id, allEntries[i]);
       }
+      const adjacentInPlaceKeys = computeAdjacentInPlaceKeys(allEntries);
       const st = {
         allEntries,
+        adjacentInPlaceKeys,
         threadInfo: curThreadInfo,
         knownThreadInfo,
         entryById,
-        inPlaceByTarget: indexSuperInPlaceReceipts(allEntries, knownEntries, anchorWin?.inPlaceEntries),
+        inPlaceByTarget: indexSuperInPlaceReceipts(allEntries, [knownEntries, anchorWin?.inPlaceEntries], adjacentInPlaceKeys),
         inPlaceCollieReplies: indexInPlaceCollieReplies(allEntries, knownEntries),
         crossFloorReplies: computeCrossFloorReplyMap(allEntries, knownEntries || allEntries),
         actionPendIds: new Set(pendList.map((p) => p.id)),
@@ -1370,7 +1455,7 @@
 
       for (let ei = 0; ei < allEntries.length; ei++) {
         const e = allEntries[ei];
-        if (isHiddenSuperEntry(e)) continue;
+        if (isHiddenSuperEntry(e) && !isAdjacentInPlaceEntry(e, adjacentInPlaceKeys)) continue;
         const eKey = entryKey(e) || ("__idx:" + ei);
         if (e.role === "event" && e.tone === "spawn") {
           const spRef = String(e.ref || "").trim();

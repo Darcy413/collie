@@ -558,6 +558,21 @@
     }
   }
   const getInlineDraft = (id) => (id ? (inlineDecisionDrafts.get(id) || "") : "");
+  const ICON_CLIP_MINI = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>`;
+  // Unified in-place comment primitive for ordinary Collie cards: the same
+  // form.reply-inline[data-inline-box] contract as the decision card custom
+  // reply (paste / attach / Enter / Esc / thumbnails all reuse its handlers),
+  // rendered borderless with a 1px underline below the card's action bar.
+  function renderInlineCommentFormHtml(id) {
+    if (!id) return "";
+    const draft = getInlineDraft(id);
+    const files = getInlineFiles(id);
+    const taId = "ric-" + id;
+    const canSend = !!(draft.trim() || files.length);
+    const ph = tx("collie.commentPlaceholder", "评论一句，支持贴图…");
+    const attachTip = tx("collie.commentAttachTip", "添加图片或文件，也可直接粘贴或拖入");
+    return `<form class="reply-inline is-comment${files.length ? " has-files" : ""}" data-inline-box="${esc(id)}" data-inline-comment="1" autocomplete="off"><label for="${esc(taId)}" class="visually-hidden">${esc(tx("collie.comment", "评论"))}</label><div class="ri-files"${files.length ? "" : " hidden"}>${renderInlineFilesHtml(id)}</div><div class="ri-row"><div class="ri-ta-wrap" data-replicated-value="${esc(draft)}"><textarea id="${esc(taId)}" class="ri-ta" data-inline-input="${esc(id)}" rows="1" placeholder="${esc(ph)}" enterkeyhint="send">${esc(draft)}</textarea></div><div class="ri-acts"><button type="button" class="reply-inline-attach" data-inline-attach="${esc(id)}" title="${esc(attachTip)}" aria-label="${esc(attachTip)}">${ICON_CLIP_MINI}</button><button type="submit" class="reply-inline-send" data-inline-send="${esc(id)}" title="${esc(tx("common.sendEnter", "发送 (Enter)"))}" aria-label="${esc(tx("common.send", "发送"))}"${canSend ? "" : " disabled"}>${ICON_SEND_UP}</button></div></div></form>`;
+  }
   const setInlineDraft = (id, val) => {
     if (!id) return;
     const s = String(val || "");
@@ -565,11 +580,14 @@
     else inlineDecisionDrafts.delete(id);
   };
   const inlineDraftDotsFingerprint = () => {
-    if (!inlineDecisionDrafts.size) return "";
+    if (!inlineDecisionDrafts.size && !inlineDecisionFiles.size) return "";
     const supp = replyTo?.mode === "supplement" ? (replyTo.entry || "") : "";
     const ids = [];
     for (const [k, v] of inlineDecisionDrafts) {
       if (v && v.trim() && k !== openInlineDecisionId && k !== supp) ids.push(k);
+    }
+    for (const [k, v] of inlineDecisionFiles) {
+      if (Array.isArray(v) && v.length && k !== openInlineDecisionId && k !== supp && !inlineDecisionDrafts.get(k)?.trim()) ids.push(k + ":f");
     }
     return ids.sort().join(",");
   };

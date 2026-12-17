@@ -1013,6 +1013,11 @@
     ev.stopPropagation();
     const e = findChatEntryById(b.dataset.re);
     if (e) {
+      if (canOpenInlineComment(e, b)) {
+        toggleInlineComment(e.id, b);
+        return;
+      }
+      if (openInlineDecisionId && openInlineDecisionId === e.id) openInlineDecisionId = null;
       if (replyTo?.mode === "supplement" && replyTo.entry !== e.id) {
         const inp = $("#super-input");
         if (inp) {
@@ -1375,7 +1380,8 @@
   function closeInlineDecision(id, opts = {}) {
     if (!id || openInlineDecisionId !== id) return;
     const sc = !opts.inDrawer && view === "collie" ? viewScroller("collie") : null;
-    const keepSnap = sc && !isCollieNearBottom(sc)
+    const isComment = !opts.inDrawer && !!$("#super-thread")?.querySelector?.(`form.reply-inline.is-comment[data-inline-box="${CSS.escape(id)}"]`);
+    const keepSnap = sc && (isComment || !isCollieNearBottom(sc))
       ? (captureEntryAnchor(sc, id) || captureColliePos(sc))
       : null;
     if (keepSnap) keepSnap.atBottom = false;
@@ -1385,9 +1391,102 @@
     if (activeThreadRoot) syncThreadDrawer();
     if (opts.restoreFocus) {
       const scope = opts.inDrawer ? $("#td-list") : $("#super-thread");
-      scope?.querySelector?.(`[data-toggle-inline="${CSS.escape(id)}"]`)?.focus?.({ preventScroll: true });
+      (scope?.querySelector?.(`[data-toggle-inline="${CSS.escape(id)}"]`)
+        || scope?.querySelector?.(`.re-btn[data-re="${CSS.escape(id)}"]`))?.focus?.({ preventScroll: true });
     }
   }
+  // The latest bottom-most visible row sits right above the main composer: an
+  // extra in-place input there would stack two inputs, so it keeps the
+  // composer quote flow instead.
+  function isBottomMostFeedEntry(id) {
+    if (!id) return false;
+    const list = liveChatEntries();
+    const adjacent = computeAdjacentInPlaceKeys(list);
+    for (let i = list.length - 1; i >= 0; i--) {
+      const x = list[i];
+      if (!x) continue;
+      if (x.role === "event" && x.tone === "spawn") continue;
+      if (isHiddenSuperEntry(x) && !isAdjacentInPlaceEntry(x, adjacent)) continue;
+      return x.id === id;
+    }
+    return false;
+  }
+  function canOpenInlineComment(e, btn) {
+    if (!e?.id || e.role !== "collie") return false;
+    if (!btn?.closest?.("#super-thread")) return false;
+    if (btn.closest?.(".msg.assistant")?.querySelector?.(":scope > .decision-wrap")) return false;
+    if (openInlineDecisionId === e.id) return true;
+    // A stale row whose entry already slid out of the rendered window cannot
+    // host an input after the next render: keep the composer quote flow.
+    if (!chatEntries().some((x) => x?.id === e.id)) return false;
+    return !isBottomMostFeedEntry(e.id);
+  }
+  function toggleInlineComment(id, btn = null) {
+    if (!id) return;
+    const sc = view === "collie" ? viewScroller("collie") : null;
+    if (replyTo?.mode === "supplement") {
+      const inp = $("#super-input");
+      if (inp) {
+        setInlineDraft(replyTo.entry, inp.value);
+        inp.value = "";
+        grow(inp);
+      }
+      setReply(null);
+    }
+    const opening = openInlineDecisionId !== id;
+    // Lock the reading position on the card itself: opening or closing the
+    // input never chases the bottom and never moves the comment button.
+    const keepSnap = sc ? (captureEntryAnchor(sc, id) || captureColliePos(sc)) : null;
+    if (keepSnap) keepSnap.atBottom = false;
+    if (opening) ScrollController.releaseBottomStick();
+    openInlineDecisionId = opening ? id : null;
+    lastInlineFocusMeta = null;
+    renderSuper(keepSnap ? { restore: keepSnap, once: true } : undefined);
+    if (!opening) {
+      btn?.focus?.({ preventScroll: true });
+      return;
+    }
+    focusInlineDecisionInput(id, { inDrawer: false });
+    const post = () => {
+      if (openInlineDecisionId !== id) return;
+      if (!isInlineInputEl(document.activeElement) && isVoidInlineFocus(document.activeElement, sc)) {
+        focusInlineDecisionInput(id, { inDrawer: false });
+      }
+      if (sc) ensureInlineCardVisible(sc, id, { inDrawer: false });
+    };
+    if (typeof requestAnimationFrame === "function") requestAnimationFrame(post);
+    else post();
+  }
+  function commentDropForm(ev) {
+    const say = ev?.target?.closest?.("#super-thread .say");
+    const form = say?.querySelector?.("form.reply-inline.is-comment[data-inline-box]");
+    return form && form.closest?.(".say") === say ? form : null;
+  }
+  document.addEventListener("dragover", (ev) => {
+    if (![...(ev.dataTransfer?.types || [])].includes("Files")) return;
+    const form = commentDropForm(ev);
+    if (!form) return;
+    ev.preventDefault();
+    form.classList?.add?.("is-drop");
+  });
+  document.addEventListener("dragleave", (ev) => {
+    const form = commentDropForm(ev);
+    if (!form) return;
+    const say = form.closest?.(".say");
+    if (!ev.relatedTarget || !say?.contains?.(ev.relatedTarget)) form.classList?.remove?.("is-drop");
+  });
+  document.addEventListener("drop", (ev) => {
+    const form = commentDropForm(ev);
+    if (!form) return;
+    form.classList?.remove?.("is-drop");
+    const dt = ev.dataTransfer;
+    const rawFiles = collectTransferFiles(dt);
+    const htmlImgs = extractHtmlDataImages(dt?.getData?.("text/html") || "");
+    if (!rawFiles.length && !htmlImgs.length) return;
+    ev.preventDefault();
+    const id = form.dataset?.inlineBox || "";
+    if (id) addInlineFileEntries(id, buildTransferEntries(rawFiles, htmlImgs, "drop"), "drop");
+  });
 
   const busyReplyOpts = new Set();
   async function submitInlineDecision(id, rawText, opts = {}) {
@@ -1403,6 +1502,7 @@
       return;
     }
     busyReplyOpts.add(id);
+    const isComment = !opts.inDrawer && !!$("#super-thread")?.querySelector?.(`form.reply-inline.is-comment[data-inline-box="${CSS.escape(id)}"]`);
     const takenFiles = curFiles.slice();
     inlineDecisionFiles.delete(id);
     let text = rawTrim;
@@ -1428,14 +1528,18 @@
     const e = findChatEntryById(id);
     const sc = viewScroller("collie");
     const nearBot = !anchorWin && isCollieNearBottom(sc);
-    const isInPlace = !nearBot;
+    // An in-place comment always stays on its card (never dragged to the
+    // bottom); the bottom .super-jump pill announces Collie's reply.
+    const isInPlace = isComment || !nearBot;
     const shouldCommitRead = nearBot || (!!opts.inDrawer && computeUnreadInfo().count === 0);
     let keepSnap = null;
-    if (!opts.inDrawer && !nearBot) {
+    if (!opts.inDrawer && (isComment || !nearBot)) {
       keepSnap = ScrollController.captureInPlaceSnap(sc, id);
     }
-    pickedReplyOpts.set(id, { state: "custom", text, at: new Date().toISOString(), sending: true, inPlace: isInPlace });
-    markDecisionJustSettled(id);
+    if (!isComment) {
+      pickedReplyOpts.set(id, { state: "custom", text, at: new Date().toISOString(), sending: true, inPlace: isInPlace });
+      markDecisionJustSettled(id);
+    }
     markTopicReadByEntryId(id, allKnownEntries(), { skipRender: true, skipWatermarkAdvance: !shouldCommitRead });
     try {
       await sendSuper(
@@ -1445,7 +1549,7 @@
         undefined,
         {
           inPlace: isInPlace,
-          scrollBottom: nearBot && !opts.inDrawer,
+          scrollBottom: !isComment && nearBot && !opts.inDrawer,
           commitRead: shouldCommitRead,
           restore: keepSnap,
           onRollback: () => {
@@ -1485,6 +1589,12 @@
       return true;
     }
     const openFileBtn = ev.target.closest("[data-open-file]");
+    const ipMore = !opts.inDrawer ? ev.target.closest("button.ip-more[data-ip-more]") : null;
+    if (ipMore) {
+      ev.preventDefault();
+      toggleInPlaceFold(ipMore);
+      return true;
+    }
     if (openFileBtn) {
       ev.preventDefault();
       const fromThread = (opts.inDrawer || !!openFileBtn.closest?.("#thread-drawer")) && !!activeThreadRoot;
