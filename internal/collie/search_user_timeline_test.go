@@ -409,3 +409,204 @@ func TestSuperSearchSnippetHygieneNoEmojiNoLocalPathsNoTriggerNoise(t *testing.T
 		t.Fatalf("keyword search snippet leaked emoji or local path: %q", kw.Results[0].Snippet)
 	}
 }
+
+func TestSuperSearchUserTimelineReplySnippetMatchingAndHygiene(t *testing.T) {
+	t.Parallel()
+	sp, db, call := newPendingTestEnv(t)
+
+	base := time.Date(2026, 12, 10, 10, 0, 0, 0, time.Local)
+	addEntry := func(e *Entry) *Entry {
+		sp.mu.Lock()
+		defer sp.mu.Unlock()
+		e.ID = sp.st.nextID("e")
+		sp.st.Entries = append(sp.st.Entries, e)
+		sp.changedLocked()
+		return e
+	}
+
+	// 1. Direct re.entry match with multiple replies -> picks the LATEST direct reply,
+	//    and cleans Markdown heading/bold/link/metrics/callout/routing/local path noise.
+	uDirect := addEntry(&Entry{
+		Role: "user", Thread: mainThread, Topic: "性能压测",
+		Text: "跑完回归后给我看延迟和通过率", At: base.Add(1 * time.Minute),
+	})
+	addEntry(&Entry{
+		Role: "collie", Thread: mainThread, Topic: "性能压测",
+		Re:   &Quote{Entry: uDirect.ID, Who: "你"},
+		Text: "收到，正在拉起压测脚本。", At: base.Add(2 * time.Minute),
+	})
+	addEntry(&Entry{
+		Role: "collie", Thread: mainThread, Topic: "性能压测",
+		Re: &Quote{Entry: uDirect.ID, Who: "你"},
+		Text: "【受控回群指引】\n### 压测结论\n已完成 **全量回归**，见 [压测报告](https://example.com/r) 及 /Users/alex/work/perf_report.md：\n\n```metrics\nP99 延迟 | 28ms | -14ms\n通过率 | 100% | 24/24\n```\n\n```svg\n<svg viewBox=\"0 0 100 100\"><rect width=\"100\" height=\"100\"/></svg>\n```",
+		At: base.Add(3 * time.Minute),
+	})
+
+	// 2. Direct turn_origin match (unquoted reply) with metrics-only body & topic inheritance.
+	uOrigin := addEntry(&Entry{
+		Role: "user", Thread: mainThread,
+		Text: "对比下优化前后的 RSS", At: base.Add(4 * time.Minute),
+	})
+	addEntry(&Entry{
+		Role: "collie", Thread: mainThread, Topic: "内存排查",
+		TurnOrigin: uOrigin.ID,
+		Text:       "```metrics\n常驻内存 | 42MB | -18%\n堆分配 | 12MB | 稳定\n```",
+		At:         base.Add(5 * time.Minute),
+	})
+
+	// 3. Sequential main-timeline match: skips event noise, peer-note, quota-switch,
+	//    and worker/timer quotes, then picks first real Collie reply.
+	uSeq := addEntry(&Entry{
+		Role: "user", Thread: mainThread, Topic: "搜索体验",
+		Text: "Cmd+K 打开后空态能直接看到最近提问吗？", At: base.Add(6 * time.Minute),
+	})
+	addEntry(&Entry{
+		Role: "event", Thread: mainThread, Tone: "done", Ref: "wk-1",
+		Text: "worker-1 finished unrelated build", At: base.Add(7 * time.Minute),
+	})
+	addEntry(&Entry{
+		Role: "collie", Thread: mainThread, Tone: "peer-note",
+		Text: "好友来信通知不应混入回复摘要", At: base.Add(8 * time.Minute),
+	})
+	addEntry(&Entry{
+		Role: "collie", Thread: mainThread, Tone: "quota-switch",
+		SwitchOptions: []RouterSwitchOption{{Label: "切换模型"}},
+		Text:          "额度已用尽，请切换模型", At: base.Add(9 * time.Minute),
+	})
+	addEntry(&Entry{
+		Role: "collie", Thread: mainThread,
+		Re:   &Quote{Worker: "wk-1", Who: "wk-1"},
+		Text: "Worker 汇报不应串台", At: base.Add(10 * time.Minute),
+	})
+	addEntry(&Entry{
+		Role: "collie", Thread: mainThread, Topic: "搜索体验",
+		Text: "> [!NOTE]\n可以，已把 **最近提问** 放在空态首组，并附上单行摘要。\n\n```go\nfmt.Println(\"hidden code body\")\n```",
+		At:   base.Add(11 * time.Minute),
+	})
+
+	// 4. Cross-topic guard: next Collie reply belongs to a different topic -> must NOT match.
+	uCrossTopic := addEntry(&Entry{
+		Role: "user", Thread: mainThread, Topic: "发布流程",
+		Text: "发版脚本今天先别动", At: base.Add(12 * time.Minute),
+	})
+	addEntry(&Entry{
+		Role: "collie", Thread: mainThread, Topic: "数据库迁移",
+		Text: "数据库索引重建已经完成", At: base.Add(13 * time.Minute),
+	})
+
+	// 5. Silent-ack prompt followed by proactive Collie message -> must NOT match.
+	uSilent := addEntry(&Entry{
+		Role: "user", Thread: mainThread, SilentAck: true,
+		Text: "收到，辛苦", At: base.Add(14 * time.Minute),
+	})
+	addEntry(&Entry{
+		Role: "collie", Thread: mainThread,
+		Text: "顺便提醒一下明天的例行巡检", At: base.Add(15 * time.Minute),
+	})
+
+	// 6. Unanswered latest prompt -> must have empty reply_snippet (omitted in JSON).
+	uUnanswered := addEntry(&Entry{
+		Role: "user", Thread: mainThread, Topic: "新需求",
+		Text: "帮我看看下周排期", At: base.Add(16 * time.Minute),
+	})
+
+	sp.flush()
+
+	// Verify SQLite query planner uses entries_collie_thread_n partial index (zero full-table scan).
+	cqSQL, cqArgs := entryCollieRangeQuery(mainThread, 1, 100, 64)
+	planRows, err := db.Query("EXPLAIN QUERY PLAN "+cqSQL, cqArgs...)
+	if err != nil {
+		t.Fatalf("EXPLAIN QUERY PLAN collie range: %v", err)
+	}
+	var planLines []string
+	for planRows.Next() {
+		var id, parent, notused int
+		var detail string
+		if err := planRows.Scan(&id, &parent, &notused, &detail); err != nil {
+			planRows.Close()
+			t.Fatalf("scan collie plan: %v", err)
+		}
+		planLines = append(planLines, detail)
+	}
+	planRows.Close()
+	planText := strings.Join(planLines, "\n")
+	if !strings.Contains(planText, "entries_collie_thread_n") {
+		t.Fatalf("expected EXPLAIN QUERY PLAN to use entries_collie_thread_n, got:\n%s", planText)
+	}
+
+	rec := call("GET", "/api/super/search?role=user&limit=20", nil)
+	if rec.Code != 200 {
+		t.Fatalf("GET /api/super/search?role=user = %d: %s", rec.Code, rec.Body.String())
+	}
+	var res SearchResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	byID := map[string]SearchHit{}
+	for _, h := range res.Results {
+		byID[h.ID] = h
+	}
+
+	gotDirect := byID[uDirect.ID].ReplySnippet
+	if !strings.Contains(gotDirect, "压测结论") || !strings.Contains(gotDirect, "P99 延迟 28ms") || !strings.Contains(gotDirect, "通过率 100%") || !strings.Contains(gotDirect, "perf_report.md") {
+		t.Fatalf("direct re.entry reply_snippet unexpected: %q", gotDirect)
+	}
+	if strings.Contains(gotDirect, " …") {
+		t.Fatalf("CJK reply_snippet under 120 runes must not be prematurely byte-clipped: %q", gotDirect)
+	}
+	for _, bad := range []string{"正在拉起", "受控回群", "###", "**", "```", "https://example.com", "/Users/alex/", "<svg"} {
+		if strings.Contains(gotDirect, bad) {
+			t.Fatalf("direct reply_snippet leaked %q: %q", bad, gotDirect)
+		}
+	}
+
+	gotOrigin := byID[uOrigin.ID].ReplySnippet
+	if gotOrigin != "常驻内存 42MB · 堆分配 12MB" {
+		t.Fatalf("turn_origin metrics-only reply_snippet = %q, want %q", gotOrigin, "常驻内存 42MB · 堆分配 12MB")
+	}
+	if byID[uOrigin.ID].Topic != "内存排查" {
+		t.Fatalf("user prompt without explicit topic should inherit matched reply topic, got %q", byID[uOrigin.ID].Topic)
+	}
+
+	gotSeq := byID[uSeq.ID].ReplySnippet
+	if !strings.Contains(gotSeq, "可以，已把 最近提问 放在空态首组") {
+		t.Fatalf("sequential reply_snippet unexpected: %q", gotSeq)
+	}
+	for _, bad := range []string{"[!NOTE]", "**", "```", "hidden code body", "好友来信", "额度已用尽", "Worker 汇报"} {
+		if strings.Contains(gotSeq, bad) {
+			t.Fatalf("sequential reply_snippet leaked %q: %q", bad, gotSeq)
+		}
+	}
+
+	if got := byID[uCrossTopic.ID].ReplySnippet; got != "" {
+		t.Fatalf("cross-topic prompt must not attach another topic's reply, got %q", got)
+	}
+	if got := byID[uSilent.ID].ReplySnippet; got != "" {
+		t.Fatalf("silent-ack prompt must not attach unrelated reply, got %q", got)
+	}
+	if got := byID[uUnanswered.ID].ReplySnippet; got != "" {
+		t.Fatalf("unanswered prompt must have empty reply_snippet, got %q", got)
+	}
+
+	// Verify pagination boundary: page 2 (limit=2, cursor from page 1) keeps exact reply matching
+	// and never leaks page 1's reply onto page 2's top prompt (uCrossTopic).
+	recP1 := call("GET", "/api/super/search?role=user&limit=2", nil)
+	var p1 SearchResult
+	if err := json.Unmarshal(recP1.Body.Bytes(), &p1); err != nil || !p1.HasMore || p1.NextCursor == "" {
+		t.Fatalf("page 1 pagination failed: %+v err=%v", p1, err)
+	}
+	recP2 := call("GET", "/api/super/search?role=user&limit=2&cursor="+url.QueryEscape(p1.NextCursor), nil)
+	var p2 SearchResult
+	if err := json.Unmarshal(recP2.Body.Bytes(), &p2); err != nil {
+		t.Fatalf("decode page 2: %v", err)
+	}
+	if len(p2.Results) != 2 || p2.Results[0].ID != uCrossTopic.ID || p2.Results[1].ID != uSeq.ID {
+		t.Fatalf("unexpected page 2 order: %+v", p2.Results)
+	}
+	if p2.Results[0].ReplySnippet != "" {
+		t.Fatalf("page 2 cross-topic item leaked reply_snippet: %q", p2.Results[0].ReplySnippet)
+	}
+	if !strings.Contains(p2.Results[1].ReplySnippet, "可以，已把 最近提问 放在空态首组") {
+		t.Fatalf("page 2 sequential item lost reply_snippet: %q", p2.Results[1].ReplySnippet)
+	}
+}

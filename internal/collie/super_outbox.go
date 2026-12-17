@@ -974,10 +974,11 @@ func humanText(t string) string {
 }
 
 const (
-	defaultSearchLimit = 30
-	maxSearchLimit     = 50
-	searchSnippetRunes = 140
-	searchLeadRunes    = 36
+	defaultSearchLimit      = 30
+	maxSearchLimit          = 50
+	searchSnippetRunes      = 140
+	searchReplySnippetRunes = 120
+	searchLeadRunes         = 36
 )
 
 var (
@@ -985,6 +986,19 @@ var (
 	searchLinkKeepURLRe      = regexp.MustCompile(`\[([^\]\n]+)\]\(([^)\n]+)\)`)
 	searchQuoteLeadRe        = regexp.MustCompile(`^\s*[#>*•]+\s+`)
 	searchBulletRe           = regexp.MustCompile(`^\s*-\s+`)
+	searchReplyLocalPathRe   = regexp.MustCompile(`(?i)(^|[\s(（\[【:：'"` + "`" + `])((?:~/|[a-z]:\\|/(?:users|home|data\d*|tmp|var|opt|etc|mnt|volumes|private|root)/)[^\s"'` + "`" + `<>()（）\]】，。！？、；;]+)`)
+	searchReplyCalloutRe     = regexp.MustCompile(`(?i)^\s*(?:>\s*)?\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*`)
+	searchReplyHTMLTagRe     = regexp.MustCompile(`(?i)</?(?:details|summary|br|hr|font|span|div|b|i|em|strong|code|sub|sup|p|a)(?:\s[^>]*)?>`)
+	searchReplyMdImgRe       = regexp.MustCompile(`!\[[^\]]*\]\([^)\n]+\)`)
+	searchReplyFenceOpenRe   = regexp.MustCompile("^[ \\t]{0,3}(`{3,}|~{3,})(.*)$")
+	searchReplyStepLeadRe    = regexp.MustCompile(`^\s*\[(?:x|X|~|!|\s)\]\s*`)
+	searchReplyTaskListRe    = regexp.MustCompile(`^\s*(?:[-*+•]\s+)?\[(?:x|X|\s)\]\s+`)
+	searchReplyListLeadRe    = regexp.MustCompile(`^\s*(?:[#>*•\-+]+|\d+[.)])\s+`)
+	searchReplyHRRe          = regexp.MustCompile(`^\s*(?:[-*_]\s*){3,}$`)
+	searchReplyTableSepRe    = regexp.MustCompile(`^\s*\|?(?:\s*:?-{1,}:?\s*\|)+\s*:?-{1,}:?\s*\|?\s*$`)
+	searchReplyEscPunctRe    = regexp.MustCompile(`\\([!"#$%&'()*+,\-./:;<=>?@\[\]^_` + "`" + `{|}~])`)
+	searchReplyItalicStarRe  = regexp.MustCompile(`(^|[\s(（\[【「『])\*([^\s*][^*]*?[^\s*]|[^\s*])\*($|[\s，。！？、：；.,!?)）\]】」』])`)
+	searchReplyStripMarks    = strings.NewReplacer("**", "", "__", "", "~~", "", "`", "")
 	searchWorkerChatterRe    = regexp.MustCompile(`\s(完成了一轮|等你确认|已停止|已退出|回来了（herdr 恢复了它的窗格）)$`)
 	searchUploadPathRe       = regexp.MustCompile(`(?i)(?:~/|[a-z]:\\|/)[^\s"'` + "`" + `<>\]\)]*?[\\/]\.collie[\\/](?:uploads|images)[\\/][^\s"'` + "`" + `<>\]\)]+`)
 	searchUploadHashPrefixRe = regexp.MustCompile(`^[0-9a-fA-F]{6}-(.+)$`)
@@ -1325,6 +1339,230 @@ func cleanSearchText(e *Entry, includeURLs bool) string {
 		out = scrubSearchUploadPaths(oneLine(t), !includeURLs)
 	}
 	return out
+}
+
+func scrubSearchReplyPaths(s string) string {
+	s = scrubSearchUploadPaths(s, true)
+	if s == "" {
+		return ""
+	}
+	return searchReplyLocalPathRe.ReplaceAllStringFunc(s, func(match string) string {
+		m := searchReplyLocalPathRe.FindStringSubmatch(match)
+		if len(m) != 3 {
+			return match
+		}
+		if name := cleanSearchAttachName(m[2], true); name != "" {
+			return m[1] + name
+		}
+		return m[1]
+	})
+}
+
+func cleanSearchReplyInline(raw string) string {
+	s := searchReplyHTMLTagRe.ReplaceAllString(raw, " ")
+	s = searchReplyMdImgRe.ReplaceAllString(s, " ")
+	s = searchImageTokenRe.ReplaceAllString(s, " ")
+	s = pendingLinkRe.ReplaceAllString(s, "$1")
+	s = searchReplyStripMarks.Replace(s)
+	for pass := 0; pass < 2; pass++ {
+		next := searchReplyItalicStarRe.ReplaceAllString(s, "$1$2$3")
+		if next == s {
+			break
+		}
+		s = next
+	}
+	s = searchReplyEscPunctRe.ReplaceAllString(s, "$1")
+	s = scrubSearchReplyPaths(s)
+	return oneLine(s)
+}
+
+func formatSearchReplyMetricsBlock(bodyLines []string) string {
+	var items []string
+	for _, rawLine := range bodyLines {
+		line := strings.TrimSpace(rawLine)
+		line = feishuMetricsBulletRe.ReplaceAllString(line, "")
+		if line == "" || feishuMetricsSepRe.MatchString(line) {
+			continue
+		}
+		var label, val string
+		if strings.Contains(line, "|") {
+			trimmed := strings.TrimPrefix(strings.TrimSuffix(line, "|"), "|")
+			parts := splitUnescapedPipes(trimmed)
+			if len(parts) < 2 {
+				continue
+			}
+			label = strings.TrimRight(cleanSearchReplyInline(parts[0]), ":：")
+			val = cleanSearchReplyInline(parts[1])
+		} else if cm := feishuMetricsColonRe.FindStringSubmatch(line); cm != nil {
+			label = strings.TrimRight(cleanSearchReplyInline(cm[1]), ":：")
+			val = cleanSearchReplyInline(cm[2])
+		} else {
+			continue
+		}
+		if label != "" && val != "" {
+			items = append(items, label+" "+val)
+		}
+		if len(items) >= 4 {
+			break
+		}
+	}
+	return strings.Join(items, " · ")
+}
+
+func formatSearchReplyStepsBlock(bodyLines []string) string {
+	var items []string
+	for _, rawLine := range bodyLines {
+		line := strings.TrimSpace(rawLine)
+		if line == "" || searchReplyHRRe.MatchString(line) {
+			continue
+		}
+		line = searchReplyStepLeadRe.ReplaceAllString(line, "")
+		var cells []string
+		for _, p := range splitUnescapedPipes(line) {
+			if c := cleanSearchReplyInline(p); c != "" {
+				cells = append(cells, c)
+			}
+		}
+		if len(cells) > 0 {
+			items = append(items, strings.Join(cells, " "))
+		}
+		if len(items) >= 3 {
+			break
+		}
+	}
+	return strings.Join(items, " · ")
+}
+
+// cleanSearchReplySnippet builds a compact 1-line plain-text summary of a
+// Collie reply for Cmd+K recent-prompt rows, stripping Markdown/metrics/code
+// fence noise, internal routing tags, and local filesystem paths.
+func cleanSearchReplySnippet(e *Entry) string {
+	if e == nil {
+		return ""
+	}
+	t := strings.ReplaceAll(e.Text, "\r\n", "\n")
+	if i := strings.Index(t, "\n\n[The human picked"); i >= 0 {
+		t = t[:i]
+	}
+	t = strings.TrimSpace(t)
+	lines := strings.Split(t, "\n")
+	var proseParts []string
+	var codeFallback []string
+	for i := 0; i < len(lines); i++ {
+		line := lines[i]
+		if m := searchReplyFenceOpenRe.FindStringSubmatch(line); len(m) == 3 {
+			fenceCh := m[1][0]
+			fenceLen := len(m[1])
+			info := strings.TrimSpace(m[2])
+			if !(fenceCh == '`' && strings.Contains(info, "`")) {
+				var body []string
+				j := i + 1
+				for ; j < len(lines); j++ {
+					trimmed := strings.TrimLeft(lines[j], " ")
+					if len(lines[j])-len(trimmed) <= 3 {
+						run := 0
+						for run < len(trimmed) && trimmed[run] == fenceCh {
+							run++
+						}
+						if run >= fenceLen && strings.TrimSpace(trimmed[run:]) == "" {
+							break
+						}
+					}
+					body = append(body, lines[j])
+				}
+				i = j
+				tag, _ := parseFenceInfoTokens(info)
+				switch tag {
+				case "metrics":
+					if s := formatSearchReplyMetricsBlock(body); s != "" {
+						proseParts = append(proseParts, s)
+					}
+				case "steps":
+					if s := formatSearchReplyStepsBlock(body); s != "" {
+						proseParts = append(proseParts, s)
+					}
+				case "svg", "mermaid", "html-card", "html":
+					// Skip raw markup/diagram source in single-line previews.
+				default:
+					if len(codeFallback) < 2 {
+						for _, bl := range body {
+							if c := cleanSearchReplyInline(bl); c != "" {
+								codeFallback = append(codeFallback, c)
+								if len(codeFallback) >= 2 {
+									break
+								}
+							}
+						}
+					}
+				}
+				continue
+			}
+		}
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || searchReplyHRRe.MatchString(trimmed) || searchReplyTableSepRe.MatchString(trimmed) {
+			continue
+		}
+		trimmed = searchReplyCalloutRe.ReplaceAllString(trimmed, "")
+		if len(proseParts) == 0 {
+			trimmed = stripSearchMetaPrefixes(trimmed, true)
+		}
+		if strings.HasPrefix(trimmed, "|") || strings.Count(trimmed, "|") >= 2 {
+			inner := strings.TrimPrefix(strings.TrimSuffix(trimmed, "|"), "|")
+			var cells []string
+			for _, p := range splitUnescapedPipes(inner) {
+				if c := cleanSearchReplyInline(p); c != "" {
+					cells = append(cells, c)
+				}
+			}
+			if len(cells) > 0 {
+				proseParts = append(proseParts, strings.Join(cells, " · "))
+			}
+			continue
+		}
+		trimmed = searchReplyTaskListRe.ReplaceAllString(trimmed, "")
+		trimmed = searchReplyListLeadRe.ReplaceAllString(trimmed, "")
+		if c := cleanSearchReplyInline(trimmed); c != "" {
+			if len(proseParts) == 0 {
+				c = stripSearchMetaPrefixes(c, true)
+			}
+			if c != "" {
+				proseParts = append(proseParts, c)
+			}
+		}
+	}
+	parts := proseParts
+	if len(parts) == 0 {
+		parts = codeFallback
+	}
+	out := oneLine(stripSearchMetaPrefixes(scrubSearchReplyPaths(strings.Join(parts, " ")), true))
+	if out == "" && len(e.Files) > 0 {
+		var names []string
+		seen := map[string]bool{}
+		for _, fp := range e.Files {
+			if name := cleanSearchAttachName(fp, true); name != "" && !seen[name] {
+				seen[name] = true
+				names = append(names, name)
+			}
+		}
+		if len(names) > 0 {
+			out = "附件：" + strings.Join(names, "、")
+		}
+	}
+	if out == "" {
+		return ""
+	}
+	return clipSearchReplyRunes(out, searchReplySnippetRunes)
+}
+
+func clipSearchReplyRunes(s string, maxRunes int) string {
+	if maxRunes <= 0 || len(s) <= maxRunes {
+		return s
+	}
+	rs := []rune(s)
+	if len(rs) <= maxRunes {
+		return s
+	}
+	return strings.TrimRight(string(rs[:maxRunes]), " \t") + "…"
 }
 
 func matchTermsSnippet(text string, terms [][]rune) (string, bool) {

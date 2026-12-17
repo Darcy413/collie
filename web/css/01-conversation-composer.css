@@ -2997,6 +2997,52 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
   from { --fade-end: var(--fade-size); }
 }
 
+.icon-btn.super-search-trig {
+  width: auto;
+  height: auto;
+  min-inline-size: 32px;
+  min-block-size: 30px;
+  padding: 0 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5.5px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--fg-2);
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+.icon-btn.super-search-trig svg {
+  width: 15px;
+  height: 15px;
+  flex: none;
+}
+.icon-btn.super-search-trig:hover,
+.icon-btn.super-search-trig.on,
+.icon-btn.super-search-trig.active {
+  background: var(--bg-2);
+  border-color: var(--line-2);
+  color: var(--fg);
+}
+.ss-trig-kbd {
+  display: inline-flex;
+  align-items: center;
+  font: 500 11px/1 var(--sans);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: .01em;
+  color: var(--fg-3);
+  white-space: nowrap;
+  user-select: none;
+  pointer-events: none;
+  transition: color 120ms ease;
+}
+.icon-btn.super-search-trig:hover .ss-trig-kbd,
+.icon-btn.super-search-trig.on .ss-trig-kbd,
+.icon-btn.super-search-trig.active .ss-trig-kbd {
+  color: var(--fg-2);
+}
+
 .super-search {
   position: fixed; inset: 0; z-index: var(--z-modal);
   display: flex; align-items: flex-start; justify-content: center;
@@ -3181,13 +3227,31 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
 }
 .ss-group-more:hover { background: var(--bg-3); color: var(--fg); }
 .ss-group-more:focus-visible { outline: 2px solid color-mix(in srgb, var(--fg) 26%, transparent); outline-offset: 1px; }
-.ss-item.is-timeline { padding: 8px 12px; }
-.ss-tl-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.ss-item.is-timeline { padding: 7.5px 12px; }
+.ss-tl-row { display: flex; align-items: center; gap: 8px; min-inline-size: 0; }
 .ss-tl-text {
-  flex: 1 1 0%; min-width: 0;
+  flex: 1 1 0%; min-inline-size: 0;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  font-size: 13px; line-height: 1.45; color: var(--fg);
+  font-size: 13px; font-weight: 500; line-height: 1.4; color: var(--fg);
 }
+.ss-tl-reply {
+  display: flex; align-items: center; gap: 5px;
+  margin-top: 2px; min-inline-size: 0;
+  color: var(--fg-3);
+}
+.ss-tl-reply-ico {
+  width: 11px; height: 11px; flex: none;
+  fill: none; stroke: currentColor; stroke-width: 1.45;
+  stroke-linecap: round; stroke-linejoin: round;
+  opacity: .72;
+}
+.ss-tl-reply-text {
+  flex: 1 1 0%; min-inline-size: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 12px; font-weight: 400; line-height: 1.38;
+}
+.ss-item.active .ss-tl-reply { color: var(--fg-2); }
+.ss-item.active .ss-tl-reply-ico { opacity: .88; }
 .ss-topic-tag {
   flex: 0 0 auto; min-width: 0; max-width: 32%;
   padding: 0 6px; border-radius: 999px; border: 1px solid var(--line);
@@ -3275,6 +3339,15 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
   font: 500 10.5px/1 var(--sans); color: var(--fg-2);
 }
 @media (max-width: 760px) {
+  .icon-btn.super-search-trig {
+    width: 32px; height: 32px; min-block-size: 32px;
+    padding: 0; gap: 0; border-color: transparent;
+  }
+  .icon-btn.super-search-trig:hover,
+  .icon-btn.super-search-trig.on,
+  .icon-btn.super-search-trig.active { border-color: transparent; }
+  .icon-btn.super-search-trig svg { width: 18px; height: 18px; }
+  .ss-trig-kbd { display: none; }
   .super-search {
     padding: max(10px, env(safe-area-inset-top, 0px)) max(10px, env(safe-area-inset-right, 0px)) 10px max(10px, env(safe-area-inset-left, 0px));
   }
@@ -3286,6 +3359,15 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
   .ss-foot { display: none; }
 }
 @media (pointer: coarse) {
+  .icon-btn.super-search-trig {
+    width: 32px; height: 32px; min-block-size: 32px;
+    padding: 0; gap: 0; border-color: transparent;
+  }
+  .icon-btn.super-search-trig:hover,
+  .icon-btn.super-search-trig.on,
+  .icon-btn.super-search-trig.active { border-color: transparent; }
+  .icon-btn.super-search-trig svg { width: 18px; height: 18px; }
+  .ss-trig-kbd { display: none; }
   .ss-field input { font-size: 16px; }
   .ss-scopes { height: 36px; }
   .ss-scope-tab { min-block-size: 36px; padding: 0 11px; font-size: 12.5px; }
@@ -3296,6 +3378,10 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
   .ss-load-more { min-block-size: 38px; font-size: 12.5px; }
   .ss-group-more { min-block-size: 32px; padding: 4px 8px; font-size: 12px; }
   .ss-foot-keys { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .icon-btn.super-search-trig,
+  .ss-trig-kbd { transition: none; }
 }
 @media (min-width: 761px) {
   #app.is-kb-open ~ .super-search {
@@ -3316,6 +3402,8 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
   #app.is-kb-open ~ .super-search .ss-foot { display: none; }
 }
 @media (forced-colors: active) {
+  .icon-btn.super-search-trig { border-color: ButtonBorder; }
+  .icon-btn.super-search-trig:focus-visible { outline: 2px solid Highlight; outline-offset: 1px; }
   .ss-scope-tab[aria-selected="true"] { color: Highlight; }
   .ss-scope-tab[aria-selected="true"]::after { border-block-end-color: Highlight; }
   .ss-scope-tab:focus-visible,
@@ -3324,6 +3412,19 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
   .ss-item:focus-visible { outline: 2px solid Highlight; }
   .ss-item.active { outline: 1px solid Highlight; outline-offset: -1px; }
   .ss-topic-tag { border-color: ButtonBorder; color: CanvasText; }
+  .ss-tl-reply { color: GrayText; }
+  .ss-item.active .ss-tl-reply { color: CanvasText; }
+}
+@container collie-top (inline-size < 460px) {
+  .icon-btn.super-search-trig {
+    width: 32px; height: 32px; min-block-size: 32px;
+    padding: 0; gap: 0; border-color: transparent;
+  }
+  .icon-btn.super-search-trig:hover,
+  .icon-btn.super-search-trig.on,
+  .icon-btn.super-search-trig.active { border-color: transparent; }
+  .icon-btn.super-search-trig svg { width: 18px; height: 18px; }
+  .ss-trig-kbd { display: none; }
 }
 @container collie-top (inline-size < 740px) {
   .head-text-btn { padding: 0 7px; gap: 3.5px; }

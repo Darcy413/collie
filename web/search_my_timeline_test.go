@@ -28,6 +28,8 @@ const i18nSrc = fs.readFileSync(path.join(rootDir, "web", "i18n.js"), "utf8");
 
 // ─── 1. Static HTML, CSS, i18n, Split-Budget, and Demo Mock Contracts ───
 for (const [label, html] of [["web/index.html", webHTML], ["docs/demo/index.html", demoHTML]]) {
+  assert.ok(html.includes('id="super-search-btn"') && html.includes('class="icon-btn super-search-trig"') && html.includes('aria-keyshortcuts="Meta+k Control+k"') && html.includes('id="super-search-kbd"'),
+    label + ": #super-search-btn must render refined shortcut hint capsule with accessible keyshortcuts");
   assert.ok(html.includes('id="super-search-scopes"'), label + ": missing 3-state #super-search-scopes tablist");
   assert.ok(html.includes('data-ss-scope="all"') && html.includes('data-ss-scope="mine"') && html.includes('data-ss-scope="topic"'),
     label + ": #super-search-scopes must render all/mine/topic tabs");
@@ -41,12 +43,20 @@ for (const [label, css] of [["web/app.css", webCSS], ["docs/demo/app.css", demoC
   assert.ok(!css.includes(".ss-group-cnt"), label + ": engineering-style .ss-group-cnt counter CSS must be removed");
   assert.ok(css.includes('.ss-scope-tab[aria-selected="true"]::after'), label + ": active tab indicator uses border pseudo-element");
   assert.ok(css.includes("border-block-end: 1.5px solid var(--fg);"), label + ": active tab indicator uses 1.5px monochrome hairline");
+  assert.ok(css.includes(".icon-btn.super-search-trig") && css.includes(".ss-trig-kbd"), label + ": missing desktop Cmd+K trigger capsule styles");
+  assert.ok(/@media\s*\(max-width:\s*760px\)\s*\{[\s\S]*?\.ss-trig-kbd\s*\{\s*display:\s*none;\s*\}/.test(css),
+    label + ": narrow screens <=760px must collapse Cmd+K trigger back to pure icon button");
+  assert.ok(/@media\s*\(pointer:\s*coarse\)\s*\{[\s\S]*?\.ss-trig-kbd\s*\{\s*display:\s*none;\s*\}/.test(css),
+    label + ": coarse touch pointers must collapse Cmd+K trigger back to pure icon button");
+  assert.ok(/@container\s+collie-top\s*\(inline-size\s*<\s*460px\)\s*\{[\s\S]*?\.ss-trig-kbd\s*\{\s*display:\s*none;\s*\}/.test(css),
+    label + ": narrow split-pane collie-top container must collapse Cmd+K trigger back to pure icon button");
   assert.ok(css.includes(".ss-item.is-timeline"), label + ": missing compact timeline item style");
   assert.ok(css.includes(".ss-tl-text") && css.includes("text-overflow: ellipsis; white-space: nowrap;"), label + ": timeline text must truncate cleanly on 1 line");
+  assert.ok(css.includes(".ss-tl-reply") && css.includes(".ss-tl-reply-text") && css.includes(".ss-tl-reply-ico"), label + ": missing 1-line reply summary styles");
   assert.ok(css.includes(".ss-topic-tag"), label + ": missing quiet 1px topic badge");
   assert.ok(css.includes(".ss-load-more"), label + ": missing load-older button style");
-  assert.ok(/@media\s*\(forced-colors:\s*active\)\s*\{[\s\S]*?\.ss-scope-tab\[aria-selected="true"\]::after[\s\S]*?border-block-end-color:\s*Highlight;[\s\S]*?\.ss-topic-tag/.test(css),
-    label + ": forced-colors must cover active scope tab underline, active item, and topic tag");
+  assert.ok(/@media\s*\(forced-colors:\s*active\)\s*\{[\s\S]*?\.icon-btn\.super-search-trig[\s\S]*?\.ss-scope-tab\[aria-selected="true"\]::after[\s\S]*?border-block-end-color:\s*Highlight;[\s\S]*?\.ss-topic-tag[\s\S]*?\.ss-tl-reply/.test(css),
+    label + ": forced-colors must cover search trigger, active scope tab underline, active item, topic tag, and reply snippet");
 }
 
 for (const rel of ["web/js/05a-collie-search-timeline.js", "web/js/05a-collie-search.js"]) {
@@ -56,7 +66,7 @@ for (const rel of ["web/js/05a-collie-search-timeline.js", "web/js/05a-collie-se
 
 for (const key of [
   "search.scopesAria", "search.scopeAll", "search.scopeMine", "search.scopeTopic", "search.attachName",
-  "search.placeholderMine", "search.groupMyRecent", "search.groupRecentTopics", "search.viewAll",
+  "search.placeholderMine", "search.groupMyRecent", "search.replyPrefixAria", "search.groupRecentTopics", "search.viewAll",
   "search.viewAllMineAria", "search.viewAllTopicsAria", "search.hintOverview", "search.loadOlder", "search.loadingOlder",
   "search.emptyMine", "search.emptyMineTimeline", "search.hintMyRecent", "search.hintMineJump", "search.hintMineEmpty",
 ]) {
@@ -66,9 +76,9 @@ for (const key of [
 
 const searchHandlerIdx = demoMockJS.indexOf('if (p === "/api/super/search")');
 assert.ok(searchHandlerIdx > 0, "docs/demo/demo.js must define /api/super/search handler");
-const searchHandlerSlice = demoMockJS.slice(searchHandlerIdx, searchHandlerIdx + 4500);
-assert.ok(searchHandlerSlice.includes('roleFilter === "user"') && searchHandlerSlice.includes("next_cursor") && !searchHandlerSlice.includes('q.get("offset")'),
-  "docs/demo/demo.js /api/super/search must support cursor-only role=user pagination without legacy offset fallback");
+const searchHandlerSlice = demoMockJS.slice(searchHandlerIdx, searchHandlerIdx + 7000);
+assert.ok(searchHandlerSlice.includes('roleFilter === "user"') && searchHandlerSlice.includes("next_cursor") && searchHandlerSlice.includes("reply_snippet") && !searchHandlerSlice.includes('q.get("offset")'),
+  "docs/demo/demo.js /api/super/search must support cursor-only role=user pagination with reply_snippet and without legacy offset fallback");
 
 // ─── 1b. Execute docs/demo/demo.js /api/super/search runtime contract ───
 async function runDemoMockSearchCheck() {
@@ -98,6 +108,8 @@ async function runDemoMockSearchCheck() {
   assert.equal(d1.results.length, 30, "demo.js role=user page 1 returns 30 items");
   assert.equal(d1.has_more, true, "demo.js role=user page 1 has_more=true");
   assert.ok(d1.next_cursor, "demo.js role=user page 1 emits opaque next_cursor");
+  assert.ok(d1.results.some((x) => typeof x.reply_snippet === "string" && x.reply_snippet.length > 0),
+    "demo.js role=user timeline attaches clean reply_snippet for answered prompts");
   const r2 = await demoCtx.fetch("/api/super/search?limit=30&role=user&cursor=" + encodeURIComponent(d1.next_cursor));
   const d2 = await r2.json();
   assert.ok(d2.results.length > 0 && d2.has_more === false, "demo.js role=user page 2 returns remainder with has_more=false");
@@ -227,6 +239,8 @@ async function runSuite(label, appSrc) {
   const searchList = getEl("#super-search-list");
   const searchInput = getEl("#super-search-input");
   const searchBtn = getEl("#super-search-btn");
+  const searchKbd = getEl("#super-search-kbd");
+  searchBtn.append(searchKbd);
   const searchMeta = getEl("#super-search-meta");
   const searchHint = getEl("#super-search-hint");
   searchWrap.append(searchCard);
@@ -661,6 +675,78 @@ async function runSuite(label, appSrc) {
   await new Promise((r) => setImmediate(r));
   await new Promise((r) => setImmediate(r));
   assert.equal(searchPanel.hidden, true, label + ": overview hides panel when all groups are empty");
+
+  // ── 2k. Desktop shortcut kbd text + 1-line reply summary matching, hygiene, i18n & server hydration ──
+  assert.equal(searchKbd.textContent, "⌘K", label + ": MacIntel sets #super-search-kbd to ⌘K");
+  assert.ok(searchBtn.title.includes("⌘K"), label + ": fine pointer sets search button tooltip shortcut");
+
+  MT.closeSearch();
+  MT.setSup({
+    entries: [
+      { id: "e101", role: "user", at: iso(20), topic: "性能压测", text: "压测指标怎么样？" },
+      { id: "e102", role: "collie", at: iso(19), topic: "性能压测", re: { entry: "e101" }, text: "旧回复：正在跑" },
+      { id: "e103", role: "collie", at: iso(18), topic: "性能压测", in_reply_to: "e101", text: "【受控回群指引】\n### 压测结论\n已通过 **全部检查**，见 [报告](https://example.com/r) 和 /Users/alex/work/perf.md\n\x60\x60\x60metrics\nP99 延迟 | 28ms | -14ms\n通过率 | 100% | 24/24\n\x60\x60\x60" },
+      { id: "e104", role: "user", at: iso(17), topic: "搜索体验", text: "顺序回复能避开事件噪声吗？" },
+      { id: "e105", role: "event", at: iso(16), tone: "done", text: "worker finished" },
+      { id: "e106", role: "collie", at: iso(15), tone: "peer-note", text: "好友知会不应串台" },
+      { id: "e107", role: "collie", at: iso(14), topic: "搜索体验", text: "> [!NOTE]\n已过滤 **系统事件** 并跳过无关卡片。\n\x60\x60\x60go\nreturn nil\n\x60\x60\x60" },
+      { id: "e108", role: "user", at: iso(13), topic: "发布流程", text: "不同话题不要串台" },
+      { id: "e109", role: "collie", at: iso(12), topic: "数据库迁移", text: "数据库迁移完成" },
+      { id: "e110", role: "user", at: iso(11), text: "刚发出还没回复的提问" },
+    ],
+    topics: [],
+    workers: [],
+    pending: [],
+    pinned: [],
+    earlier: false,
+    router: { status: "idle", alive: true },
+  });
+  holdNextTimeline = true;
+  allServerMine.push(
+    { id: "e110", role: "user", at: iso(11), snippet: "刚发出还没回复的提问" },
+    { id: "e108", role: "user", at: iso(13), snippet: "不同话题不要串台", topic: "发布流程" },
+    { id: "e104", role: "user", at: iso(17), snippet: "顺序回复能避开事件噪声吗？", topic: "搜索体验", reply_snippet: "已过滤 系统事件 并跳过无关卡片。" },
+    { id: "e101", role: "user", at: iso(20), snippet: "压测指标怎么样？", topic: "性能压测", reply_snippet: "压测结论 已通过 全部检查，见 报告 和 perf.md P99 延迟 28ms · 通过率 100%" },
+    { id: "e50", role: "user", at: iso(60), snippet: "历史远古提问", topic: "归档专题", reply_snippet: "### 历史结论\n已修复 **游标偏移** [详情](https://example.com/old)" },
+  );
+  searchBtn.dispatch("click");
+  const localReplyHtml = searchList.innerHTML;
+  const itemBlock = (html, id) => {
+    const start = html.indexOf('data-hit-id="' + id + '"');
+    assert.ok(start >= 0, label + ": expected item " + id);
+    const end = html.indexOf("</button>", start);
+    return html.slice(start, end);
+  };
+  const blk101 = itemBlock(localReplyHtml, "e101");
+  assert.ok(blk101.includes('class="ss-tl-reply"') && blk101.includes("压测结论") && blk101.includes("P99 延迟 28ms") && blk101.includes("perf.md"),
+    label + ": 0ms direct reply picks latest in_reply_to/re.entry and renders cleaned 1-line summary");
+  assert.ok(!blk101.includes("旧回复") && !blk101.includes("受控回群") && !blk101.includes("###") && !blk101.includes("**") && !blk101.includes("\x60\x60\x60") && !blk101.includes("https://example.com") && !blk101.includes("/Users/alex/"),
+    label + ": 0ms reply snippet strips Markdown, metrics fences, links, routing tags, and local paths");
+  const blk104 = itemBlock(localReplyHtml, "e104");
+  assert.ok(blk104.includes("已过滤 系统事件 并跳过无关卡片。") && !blk104.includes("好友知会") && !blk104.includes("[!NOTE]") && !blk104.includes("return nil"),
+    label + ": 0ms sequential reply skips event/peer-note and strips callout & code fence");
+  const blk108 = itemBlock(localReplyHtml, "e108");
+  assert.ok(!blk108.includes("ss-tl-reply") && !blk108.includes("数据库迁移完成"),
+    label + ": 0ms cross-topic Collie message does not attach to different-topic prompt");
+  const blk110 = itemBlock(localReplyHtml, "e110");
+  assert.ok(!blk110.includes("ss-tl-reply"),
+    label + ": 0ms unanswered prompt omits empty reply placeholder");
+
+  // Resolve server timeline -> historical e50 renders sanitized server reply_snippet cleanly.
+  page1Hold();
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  const srvReplyHtml = searchList.innerHTML;
+  const blk50 = itemBlock(srvReplyHtml, "e50");
+  assert.ok(blk50.includes('class="ss-tl-reply"') && blk50.includes("历史结论 已修复 游标偏移 详情") && !blk50.includes("###") && !blk50.includes("**") && !blk50.includes("https://example.com"),
+    label + ": server timeline item renders cleaned 1-line reply_snippet");
+  assert.ok(blk50.includes("Collie 回复："), label + ": ZH screen-reader reply prefix localized");
+  sandbox.CollieI18n.setLang("en", { notify: false, persist: false });
+  sandbox.window.__collieRefreshSearchLang();
+  assert.ok(itemBlock(searchList.innerHTML, "e50").includes("Collie replied: "),
+    label + ": EN screen-reader reply prefix updates live");
+  assert.ok(!itemBlock(searchList.innerHTML, "e110").includes("ss-tl-reply"),
+    label + ": server unanswered prompt still omits empty reply row");
 }
 
 (async () => {

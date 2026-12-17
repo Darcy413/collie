@@ -38,6 +38,7 @@ CREATE INDEX IF NOT EXISTS entries_thread ON entries(thread, n);
 CREATE INDEX IF NOT EXISTS entries_at ON entries(at);
 CREATE INDEX IF NOT EXISTS entries_n ON entries(n);
 CREATE INDEX IF NOT EXISTS entries_user_thread_n ON entries(thread, n DESC) WHERE json_valid(data) AND json_extract(data, '$.role') = 'user';
+CREATE INDEX IF NOT EXISTS entries_collie_thread_n ON entries(thread, n) WHERE json_valid(data) AND json_extract(data, '$.role') = 'collie';
 CREATE TABLE IF NOT EXISTS timers   (id TEXT PRIMARY KEY, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS integrations (
     kind       TEXT PRIMARY KEY,
@@ -350,6 +351,7 @@ func migrateDB(db *sql.DB) error {
 		`CREATE INDEX IF NOT EXISTS triggers_entry ON triggers(json_extract(data, '$.entry')) WHERE json_valid(data) AND json_extract(data, '$.entry') IS NOT NULL AND json_extract(data, '$.entry') != ''`,
 		`CREATE INDEX IF NOT EXISTS entries_n ON entries(n)`,
 		`CREATE INDEX IF NOT EXISTS entries_user_thread_n ON entries(thread, n DESC) WHERE json_valid(data) AND json_extract(data, '$.role') = 'user'`,
+		`CREATE INDEX IF NOT EXISTS entries_collie_thread_n ON entries(thread, n) WHERE json_valid(data) AND json_extract(data, '$.role') = 'collie'`,
 	} {
 		if _, err := db.Exec(idxSQL); err != nil {
 			return err
@@ -2051,6 +2053,43 @@ func entryUserTimelinePage(db *sql.DB, thread string, limit, offset int) []*Entr
 	if err := loadEntryRowsWithN(db, q, func(e *Entry) { out = append(out, e) }, args...); err != nil {
 		log.Printf("search: user timeline page: %v", err)
 		return nil
+	}
+	return out
+}
+
+func entryCollieRangeQuery(thread string, afterN, beforeN int64, limit int) (string, []any) {
+	if beforeN > 0 {
+		if thread == mainThread {
+			return `SELECT ` + entryHistoryCols + ` FROM entries WHERE thread = ? AND n > ? AND n < ? AND json_valid(data) AND json_extract(data, '$.role') = 'collie' ` +
+				`UNION ALL ` +
+				`SELECT ` + entryHistoryCols + ` FROM entries WHERE thread = '' AND n > ? AND n < ? AND json_valid(data) AND json_extract(data, '$.role') = 'collie' ` +
+				`ORDER BY n DESC LIMIT ?`, []any{mainThread, afterN, beforeN, afterN, beforeN, limit}
+		}
+		return `SELECT ` + entryHistoryCols + ` FROM entries WHERE thread = ? AND n > ? AND n < ? AND json_valid(data) AND json_extract(data, '$.role') = 'collie' ORDER BY n DESC LIMIT ?`,
+			[]any{thread, afterN, beforeN, limit}
+	}
+	if thread == mainThread {
+		return `SELECT ` + entryHistoryCols + ` FROM entries WHERE thread = ? AND n > ? AND json_valid(data) AND json_extract(data, '$.role') = 'collie' ` +
+			`UNION ALL ` +
+			`SELECT ` + entryHistoryCols + ` FROM entries WHERE thread = '' AND n > ? AND json_valid(data) AND json_extract(data, '$.role') = 'collie' ` +
+			`ORDER BY n DESC LIMIT ?`, []any{mainThread, afterN, afterN, limit}
+	}
+	return `SELECT ` + entryHistoryCols + ` FROM entries WHERE thread = ? AND n > ? AND json_valid(data) AND json_extract(data, '$.role') = 'collie' ORDER BY n DESC LIMIT ?`,
+		[]any{thread, afterN, limit}
+}
+
+func entryCollieRange(db *sql.DB, thread string, afterN, beforeN int64, limit int) []*Entry {
+	if db == nil || limit <= 0 {
+		return nil
+	}
+	var out []*Entry
+	q, args := entryCollieRangeQuery(thread, afterN, beforeN, limit)
+	if err := loadEntryRowsWithN(db, q, func(e *Entry) { out = append(out, e) }, args...); err != nil {
+		log.Printf("search: collie range: %v", err)
+		return nil
+	}
+	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
+		out[i], out[j] = out[j], out[i]
 	}
 	return out
 }
