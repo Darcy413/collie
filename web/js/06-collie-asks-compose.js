@@ -1359,7 +1359,7 @@
     if (!card || card.hidden || typeof card.getBoundingClientRect !== "function" || typeof sc.getBoundingClientRect !== "function") return;
     const sr = sc.getBoundingClientRect(), cr = card.getBoundingClientRect();
     if (sr.height <= 0) return;
-    let bottomPad = 18;
+    let bottomPad = (!inDrawer && narrow()) ? 24 : 18;
     if (!inDrawer) {
       const jump = $("#super-jump");
       if (jump && !jump.hidden && typeof jump.getBoundingClientRect === "function") {
@@ -1389,9 +1389,11 @@
       : null;
     if (keepSnap) keepSnap.atBottom = false;
     if (!getInlineDraft(id).trim() && !getInlineFiles(id).length) clearInlineCommentQuote(id);
+    clearCollieInlineFocusHold();
     openInlineDecisionId = null;
     lastInlineFocusMeta = null;
     renderSuper(keepSnap ? { restore: keepSnap, once: true } : undefined);
+    if (!opts.inDrawer) syncCollieInlineFocus({ forceClear: true });
     if (activeThreadRoot) syncThreadDrawer();
     if (opts.restoreFocus) {
       const scope = opts.inDrawer ? $("#td-list") : $("#super-thread");
@@ -1482,10 +1484,12 @@
     if (keepSnap) keepSnap.atBottom = false;
     if (opening) ScrollController.releaseBottomStick();
     if (!opening && !getInlineDraft(id).trim() && !getInlineFiles(id).length) clearInlineCommentQuote(id);
+    if (!opening) clearCollieInlineFocusHold();
     openInlineDecisionId = opening ? id : null;
     lastInlineFocusMeta = null;
     renderSuper(keepSnap ? { restore: keepSnap, once: true } : undefined);
     if (!opening) {
+      syncCollieInlineFocus({ forceClear: true });
       btn?.focus?.({ preventScroll: true });
       return;
     }
@@ -1567,8 +1571,10 @@
     const prevQuote = getInlineCommentQuote(id);
     inlineDecisionDrafts.delete(id);
     clearInlineCommentQuote(id);
+    clearCollieInlineFocusHold();
     if (openInlineDecisionId === id) openInlineDecisionId = null;
     if (lastInlineFocusMeta?.id === id) lastInlineFocusMeta = null;
+    if (!opts.inDrawer) syncCollieInlineFocus({ forceClear: true });
     if (replyTo?.mode === "supplement" && (replyTo.entry === id || isSuperComposerEmpty())) setReply(null);
     const e = findChatEntryById(id);
     const sc = viewScroller("collie");
@@ -1770,6 +1776,11 @@
         }
         if (!list.length) inlineDecisionFiles.delete(entryId);
         syncInlineFilesDom(entryId);
+        if (!opts.inDrawer && isCollieInlineFocusHeld() && !isMainInlineFocused()) {
+          focusInlineDecisionInput(entryId, { inDrawer: false });
+        }
+        clearCollieInlineFocusHold();
+        if (!opts.inDrawer) syncCollieInlineFocus();
       }
       return true;
     }
@@ -1787,6 +1798,10 @@
       const box = sendBtn.closest("[data-inline-box]");
       const inp = box?.querySelector?.("[data-inline-input]");
       if (inp?.value?.trim() || getInlineFiles(id).length) await submitInlineDecision(id, inp?.value || "", opts);
+      else if (!opts.inDrawer) {
+        clearCollieInlineFocusHold();
+        syncCollieInlineFocus();
+      }
       return true;
     }
     const b = ev.target.closest(".reply-opt[data-opt]");
@@ -1920,10 +1935,14 @@
         inlineFilePickerEl.value = "";
         if (document.activeElement === inlineFilePickerEl) inlineFilePickerEl.blur?.();
         if (tid && picked.length) addInlineFileEntries(tid, picked.map((file) => ({ candidates: [{ file }] })), "pick");
+        clearCollieInlineFocusHold();
+        syncCollieInlineFocus();
         reconcileMobileViewportAfterReturn({ afterExternalReturn: true });
       });
       inlineFilePickerEl.addEventListener("cancel", () => {
         if (document.activeElement === inlineFilePickerEl) inlineFilePickerEl.blur?.();
+        clearCollieInlineFocusHold();
+        syncCollieInlineFocus();
         reconcileMobileViewportAfterReturn({ afterExternalReturn: true });
       });
       document.body?.appendChild?.(inlineFilePickerEl);
@@ -2129,17 +2148,63 @@
       const box = t.closest?.("[data-inline-box]");
       if (box && !box._riLastH && typeof t.offsetHeight === "number" && t.offsetHeight > 0) box._riLastH = t.offsetHeight;
       lastInlineFocusMeta = { id: t.dataset.inlineInput, inDrawer: !!t.closest?.("#thread-drawer"), at: performance.now() };
+      clearCollieInlineFocusHold();
     } else if (lastInlineFocusMeta && !isVoidInlineFocus(t, viewScroller("collie")) && t !== $("#td-body")) {
       lastInlineFocusMeta = null;
     }
+    if (!findVisibleMainInlineBox(t)) clearCollieInlineFocusHold();
+    syncCollieInlineFocus({ targetEl: t });
+  }, true);
+  document.addEventListener("focusout", (ev) => {
+    if (_inRenderSuper) return;
+    const t = ev.target;
+    if (!t?.closest?.("form.reply-inline[data-inline-box]") && !$("#v-collie")?.classList?.contains?.("is-inline-focus")) return;
+    const next = ev.relatedTarget || null;
+    if (findVisibleMainInlineBox(next)) {
+      syncCollieInlineFocus({ targetEl: next });
+      return;
+    }
+    if (isCollieInlineFocusHeld()) return;
+    syncCollieInlineFocus({ targetEl: next, ignoreHold: true });
   }, true);
   document.addEventListener("pointerdown", (ev) => {
+    const inlineBox = findVisibleMainInlineBox(ev.target);
+    if (inlineBox) {
+      if ($("#v-collie")?.classList?.contains?.("is-inline-focus") || isMainInlineFocused()) {
+        collieInlinePointerDown = true;
+        holdCollieInlineFocus(INLINE_POINTER_HOLD_MAX_MS);
+      }
+    } else {
+      clearCollieInlineFocusHold();
+    }
     if (lastInlineFocusMeta && !ev.target?.closest?.("[data-inline-box], [data-toggle-inline]")) lastInlineFocusMeta = null;
+  }, { capture: true, passive: true });
+  document.addEventListener("pointerup", () => {
+    if (collieInlinePointerDown) {
+      collieInlinePointerDown = false;
+      holdCollieInlineFocus(INLINE_FOCUS_HOLD_MS);
+    }
+  }, { capture: true, passive: true });
+  document.addEventListener("pointercancel", () => {
+    if (collieInlinePointerDown || collieInlineFocusHoldUntil) {
+      clearCollieInlineFocusHold();
+      syncCollieInlineFocus();
+    }
   }, { capture: true, passive: true });
   document.addEventListener("mousedown", (ev) => {
     const box = ev.target?.closest?.("form.reply-inline[data-inline-box]");
     if (!box) {
+      clearCollieInlineFocusHold();
       if (lastInlineFocusMeta && !ev.target?.closest?.("[data-toggle-inline]")) lastInlineFocusMeta = null;
+      return;
+    }
+    const inlineBtn = ev.target.closest?.("button[data-inline-send], button[data-inline-attach], button[data-inline-quote-clear], button[data-inline-file-rm], button[data-inline-cancel]");
+    if (inlineBtn) {
+      if (findVisibleMainInlineBox(box) && ($("#v-collie")?.classList?.contains?.("is-inline-focus") || isMainInlineFocused())) {
+        holdCollieInlineFocus();
+      }
+      // Keep inline textarea focus intact across mousedown -> click so inline buttons never blur/shift before click fires.
+      ev.preventDefault();
       return;
     }
     if (ev.target.closest?.("textarea, button")) return;

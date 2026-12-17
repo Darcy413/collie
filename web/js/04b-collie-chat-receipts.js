@@ -27,6 +27,65 @@
     const inDrawer = !!inp.closest?.("#thread-drawer");
     return { inp, entryId: inp.dataset.inlineInput, inDrawer, scroller: inlineScroller(inDrawer) };
   }
+  const INLINE_FOCUS_HOLD_MS = 450;
+  const INLINE_POINTER_HOLD_MAX_MS = 2000;
+  let collieInlineFocusHoldUntil = 0;
+  let collieInlineFocusHoldTimer = 0;
+  let collieInlinePointerDown = false;
+  function findVisibleMainInlineBox(el) {
+    if (!el || typeof el.closest !== "function") return null;
+    const box = el.closest("form.reply-inline[data-inline-box]");
+    if (!box || box.hidden || box.isConnected === false) return null;
+    if (box.closest?.("#thread-drawer")) return null;
+    if (!box.closest?.("#super-thread")) return null;
+    return box;
+  }
+  function isMainInlineFocused(targetEl) {
+    const el = targetEl !== undefined ? targetEl : document.activeElement;
+    return !!findVisibleMainInlineBox(el);
+  }
+  function clearCollieInlineFocusHold() {
+    collieInlinePointerDown = false;
+    collieInlineFocusHoldUntil = 0;
+    if (collieInlineFocusHoldTimer) {
+      clearTimeout(collieInlineFocusHoldTimer);
+      collieInlineFocusHoldTimer = 0;
+    }
+  }
+  function isCollieInlineFocusHeld() {
+    return collieInlineFocusHoldUntil > performance.now() && !!openInlineDecisionId;
+  }
+  function holdCollieInlineFocus(ms = INLINE_FOCUS_HOLD_MS) {
+    collieInlineFocusHoldUntil = performance.now() + ms;
+    if (collieInlineFocusHoldTimer) clearTimeout(collieInlineFocusHoldTimer);
+    collieInlineFocusHoldTimer = setTimeout(() => {
+      collieInlineFocusHoldTimer = 0;
+      collieInlineFocusHoldUntil = 0;
+      collieInlinePointerDown = false;
+      syncCollieInlineFocus();
+    }, ms + 16);
+  }
+  function syncCollieInlineFocus(opts = {}) {
+    const vc = $("#v-collie");
+    if (!vc || !vc.classList) return false;
+    const active = !opts.forceClear
+      && view === "collie"
+      && !vc.hidden
+      && !vc.classList.contains("is-parked")
+      && (isMainInlineFocused(opts.targetEl) || (!opts.ignoreHold && isCollieInlineFocusHeld()));
+    const prev = vc.classList.contains("is-inline-focus");
+    if (prev !== active) {
+      vc.classList.toggle("is-inline-focus", active);
+      if (!active && view === "collie" && typeof updateSuperJump === "function") {
+        if (typeof requestAnimationFrame === "function") {
+          requestAnimationFrame(() => { if (view === "collie") updateSuperJump(); });
+        } else {
+          updateSuperJump();
+        }
+      }
+    }
+    return active;
+  }
   function focusInlineDecisionInput(id, opts = {}) {
     if (!id) return null;
     const inDrawer = !!opts.inDrawer;
@@ -49,6 +108,7 @@
     const box = inp.closest?.("[data-inline-box]");
     if (box && typeof inp.offsetHeight === "number" && inp.offsetHeight > 0) box._riLastH = inp.offsetHeight;
     lastInlineFocusMeta = { id, inDrawer, at: performance.now() };
+    if (!inDrawer) syncCollieInlineFocus({ targetEl: inp });
     return inp;
   }
   function captureInlineInputFocus(scope) {

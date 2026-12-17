@@ -2145,6 +2145,7 @@
         playWorkingEnterFlip(box, scroller, wk, wkEnterSnap);
       }
       _inRenderSuper = prevInRenderSuper;
+      if (!prevInRenderSuper) syncCollieInlineFocus();
       if (!isEmptyChat && !(shouldApplyUnreadAnchor && !unreadAnchorApplied)) {
         syncTopicReadFromMainViewport({ threadInfo: knownThreadInfo, entries: knownEntries, allowDwellArm: true, skipRender: true });
       }
