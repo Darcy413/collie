@@ -1148,6 +1148,203 @@
       renderSuper({ busyTimer: true, wkRotate: true });
     }, delayMs);
   }
+  var routerNudgeInFlight = false;
+  var routerHealthTickTimer = 0;
+  function isHubDisconnected() {
+    return typeof sseStreamOffline === "boolean" && sseStreamOffline;
+  }
+  function formatCompactDuration(ms, opts = null) {
+    const secs = Math.max(1, Math.floor((Number(ms) || 0) / 1000));
+    if (secs < 60) return `${secs}s`;
+    const mins = Math.floor(secs / 60);
+    const rem = secs % 60;
+    if (opts?.short || mins >= 10 || rem === 0) return `${mins}m`;
+    return `${mins}m ${rem}s`;
+  }
+  function resolveRouterHealthInfo(r, opts = null) {
+    const now = typeof opts?.now === "number" ? opts.now : Date.now();
+    const fallbackStartMs = toValidTs(opts?.fallbackSince);
+    const startedMs = toValidTs(r?.turn_started_at) || fallbackStartMs;
+    const lastProgMs = toValidTs(r?.last_progress_at) || startedMs;
+    const elapsedMs = startedMs > 0 ? Math.max(0, now - startedMs) : 0;
+    const silentMs = lastProgMs > 0 ? Math.max(0, now - lastProgMs) : 0;
+    const isRetrying = !!(r && r.activity === "retrying") || !!opts?.retrying;
+    const rawHealth = String(r?.health || "").trim().toLowerCase();
+    const health = (rawHealth === "stuck" || rawHealth === "slow" || rawHealth === "active")
+      ? rawHealth
+      : (isRetrying ? "slow" : "active");
+    return {
+      health,
+      startedMs,
+      lastProgMs,
+      elapsedMs,
+      silentMs,
+      isRetrying,
+      nudged: !!r?.nudged,
+      stallMinutes: Number(r?.stall_minutes) || 0,
+      paneId: String(r?.pane_id || "").trim(),
+    };
+  }
+  function stopRouterHealthTick() {
+    if (routerHealthTickTimer) {
+      clearTimeout(routerHealthTickTimer);
+      routerHealthTickTimer = 0;
+    }
+  }
+  var routerHealthTickStep = 0;
+  function resumeRouterHealthTickIfActive() {
+    if (document.hidden || view !== "collie" || isHubDisconnected()) return;
+    const tdWk = $("#td-working");
+    if (activeThreadRoot && tdWk && !tdWk.hidden) {
+      refreshThreadWorkingLive?.();
+      return;
+    }
+    if (superBusyShown?.health === "slow" || superBusyShown?.health === "stuck") {
+      scheduleRouterHealthTick();
+    }
+  }
+  function scheduleRouterHealthTick() {
+    if (routerHealthTickTimer || document.hidden || view !== "collie" || isHubDisconnected()) return;
+    const tdWk = $("#td-working");
+    const hasTd = !!(activeThreadRoot && tdWk && !tdWk.hidden);
+    const delayMs = hasTd ? 1000 : 5000;
+    routerHealthTickTimer = setTimeout(() => {
+      routerHealthTickTimer = 0;
+      if (document.hidden || view !== "collie" || isHubDisconnected()) return;
+      const curTdWk = $("#td-working");
+      const curSupWk = $("#super-working");
+      const needTd = !!(activeThreadRoot && curTdWk && !curTdWk.hidden);
+      const needSup = !!(curSupWk && !curSupWk.hidden && (superBusyShown?.health === "slow" || superBusyShown?.health === "stuck"));
+      routerHealthTickStep = (routerHealthTickStep + 1) % 5;
+      if (needTd && typeof refreshThreadWorkingLive === "function") refreshThreadWorkingLive();
+      if (needSup && (!needTd || routerHealthTickStep === 0)) renderSuper({ busyTimer: true });
+      if (needTd || needSup) scheduleRouterHealthTick();
+    }, delayMs);
+  }
+  async function triggerRouterNudge() {
+    if (routerNudgeInFlight) return;
+    routerNudgeInFlight = true;
+    try { if (view === "collie") renderSuper({ busyTimer: true }); } catch {}
+    try { if (activeThreadRoot && typeof syncThreadDrawer === "function") syncThreadDrawer({ skipMeta: true }); } catch {}
+    try {
+      await api("/api/super/router/nudge", { method: "POST", body: {} });
+      toast(tx("collie.typing.nudgeSent", "已向 {name} 发送打断并续跑指令", { name: identityDisplayName() }));
+    } catch (err) {
+      if (err?.message) toast(err.message, "attn");
+    } finally {
+      routerNudgeInFlight = false;
+      try { if (view === "collie") renderSuper({ busyTimer: true }); } catch {}
+      try { if (activeThreadRoot && typeof syncThreadDrawer === "function") syncThreadDrawer({ skipMeta: true }); } catch {}
+    }
+  }
+  function renderRouterStuckActionsHTML(paneId) {
+    const viewLbl = tx("collie.typing.viewTerminal", "查看终端");
+    const nudgeLbl = routerNudgeInFlight
+      ? tx("collie.typing.nudging", "正在续跑…")
+      : tx("collie.typing.nudge", "打断并续跑");
+    const termHtml = paneId
+      ? `<a class="im-act is-term" href="#/p/${esc(encodeURIComponent(paneId))}" data-router-term="${esc(paneId)}">${esc(viewLbl)}</a>`
+      : "";
+    return `<div class="im-actions">${termHtml}<button type="button" class="im-act is-nudge" data-router-nudge="1"${routerNudgeInFlight ? " disabled" : ""}>${esc(nudgeLbl)}</button></div>`;
+  }
+  function isCompactTypingState(info) {
+    return !!(info && !info.offline && (
+      info.phase === "queued"
+      || info.phase === "waking"
+      || (info.phase === "working" && info.health !== "slow" && info.health !== "stuck")
+    ));
+  }
+  function formatCompactTypingTip(info) {
+    const name = identityDisplayName();
+    if (info.phase === "waking" || info.phase === "queued") {
+      const base = info.phase === "waking"
+        ? tx("collie.typing.waking", "{name} 正在醒来…", { name })
+        : tx("collie.typing.queued", "排队等待 {name} 接手…", { name });
+      return info.elapsedMs >= 1000 ? `${base} · ${formatCompactDuration(info.elapsedMs)}` : base;
+    }
+    const base = tx("collie.typing.processing", "{name} 正在处理…", { name });
+    const parts = [base];
+    if (info.elapsedMs >= 1000) parts.push(formatCompactDuration(info.elapsedMs));
+    if (info.busyTopicCount > 1) parts.push(tx("collie.typing.multiTopic", "正并行处理 {n} 个话题", { n: info.busyTopicCount }));
+    return parts.join(" · ");
+  }
+  function formatSlowTypingMeta(info) {
+    if (!info.isRetrying && info.silentMs >= 60000) {
+      return tx("collie.typing.slowMeta", "已 {elapsed} · 静默 {silent}", {
+        elapsed: formatCompactDuration(info.elapsedMs),
+        silent: formatCompactDuration(info.silentMs, { short: true }),
+      });
+    }
+    if (info.elapsedMs >= 1000) {
+      return tx("collie.typing.elapsedMeta", "已 {elapsed}", { elapsed: formatCompactDuration(info.elapsedMs) });
+    }
+    return "";
+  }
+  function formatStuckTypingText(info) {
+    const name = identityDisplayName();
+    if (info.nudged) {
+      return tx("collie.typing.stuckNudged", "{name} 疑似卡住 · 续跑后仍无新输出", { name });
+    }
+    const silentStr = formatCompactDuration(Math.max(info.silentMs, 60000), { short: true });
+    return tx("collie.typing.stuck", "{name} 疑似卡住 · {silent} 无新输出", { name, silent: silentStr });
+  }
+  function patchRouterTypingBubbleInPlace(hostEl, info) {
+    if (!hostEl || !info || info.offline) return;
+    if (isCompactTypingState(info)) {
+      const bubble = hostEl.querySelector?.(".im-bubble.is-compact");
+      if (!bubble) return;
+      const tip = formatCompactTypingTip(info);
+      if (bubble._imLastTip === tip) return;
+      bubble._imLastTip = tip;
+      bubble.setAttribute?.("data-tip", tip);
+      bubble.setAttribute?.("aria-label", tip);
+      return;
+    }
+    if (info.health === "slow") {
+      const metaEl = hostEl.querySelector?.(".im-meta-tag.is-slow");
+      if (!metaEl) return;
+      const nextMeta = formatSlowTypingMeta(info);
+      metaEl.hidden = !nextMeta;
+      if (metaEl.textContent !== nextMeta) metaEl.textContent = nextMeta;
+      return;
+    }
+    if (info.health === "stuck") {
+      const txtEl = hostEl.querySelector?.(".im-text");
+      if (!txtEl) return;
+      const nextTxt = formatStuckTypingText(info);
+      if (txtEl.textContent !== nextTxt) txtEl.textContent = nextTxt;
+    }
+  }
+  function renderRouterTypingBubbleHTML(info) {
+    const name = identityDisplayName();
+    if (info.offline) {
+      const txt = tx("collie.typing.offline", "连接已断开，重连后同步 {name} 状态", { name });
+      return `<div class="im-bubble is-offline"><div class="im-main"><span class="im-static-dot" aria-hidden="true"></span><span class="im-text">${esc(txt)}</span></div></div>`;
+    }
+    if (info.phase === "waking" || info.phase === "queued") {
+      const tip = formatCompactTypingTip(info);
+      return `<div class="im-bubble is-queued is-compact" tabindex="0" data-tip="${esc(tip)}" aria-label="${esc(tip)}"><span class="im-dots is-queued" aria-hidden="true"><span></span><span></span><span></span></span></div>`;
+    }
+    if (info.health === "stuck") {
+      const txt = formatStuckTypingText(info);
+      const pausedLbl = tx("collie.typing.stuckStopped", "动效已暂停");
+      const actionsHtml = renderRouterStuckActionsHTML(info.paneId);
+      return `<div class="im-bubble is-stuck"><div class="im-main"><span class="im-alert-ico" aria-hidden="true">!</span><span class="im-text">${esc(txt)}</span><span class="im-meta-tag is-stuck">${esc(pausedLbl)}</span></div>${actionsHtml}</div>`;
+    }
+    if (info.health === "slow") {
+      const txt = info.isRetrying
+        ? tx("collie.typing.retrying", "{name} 正在自动重试…", { name })
+        : tx("collie.typing.slowSilent", "{name} 处理较久 · 暂无新输出", { name });
+      const meta = formatSlowTypingMeta(info);
+      const metaHtml = `<span class="im-meta-tag is-slow"${meta ? "" : " hidden"}>${esc(meta)}</span>`;
+      const noteHtml = info.busyTopicCount > 1
+        ? `<div class="td-wk-note">${esc(tx("collie.typing.multiTopic", "正并行处理 {n} 个话题", { n: info.busyTopicCount }))}</div>`
+        : "";
+      return `<div class="im-bubble is-slow"><div class="im-main"><span class="im-dots is-slow" aria-hidden="true"><span></span><span></span><span></span></span><span class="im-text">${esc(txt)}</span>${metaHtml}</div></div>${noteHtml}`;
+    }
+    const tip = formatCompactTypingTip(info);
+    return `<div class="im-bubble is-active is-compact" tabindex="0" data-tip="${esc(tip)}" aria-label="${esc(tip)}"><span class="im-dots" aria-hidden="true"><span></span><span></span><span></span></span></div>`;
+  }
   function isSuperWorkingRetrying(r) {
     return !!(r && r.turn_kind === "chat" && !r.replied && !r.dreaming && !r.handover && r.activity === "retrying");
   }
@@ -1208,9 +1405,10 @@
       if (superBusyShowTimer) { clearTimeout(superBusyShowTimer); superBusyShowTimer = 0; }
       superWorkingTurnActive = false;
       stopSuperWorkingRotate();
+      const name = identityDisplayName();
       const text = r.status === "blocked"
-        ? tx("collie.banner.blocked", "Collie 在等你在电脑上确认")
-        : tx("collie.banner.dreaming", "Collie 在做梦，整理完记忆会自己醒来");
+        ? tx("collie.banner.blocked", "{name} 在等你在电脑上确认", { name })
+        : tx("collie.banner.dreaming", "{name} 在做梦，整理完记忆会自己醒来", { name });
       superBusyShown = { text, cls: "working-row say " + collieDot(r.status), rotating: false, phase: r.status };
       return superBusyShown;
     }
@@ -1219,15 +1417,55 @@
       clearSuperSilentAck();
       if (superBusyHideTimer) { clearTimeout(superBusyHideTimer); superBusyHideTimer = 0; }
       const alreadyWorkingPhase = superBusyShown?.phase === "working";
-      if (opts.immediate || opts.busyTimer || alreadyWorkingPhase || retrying) {
+      const offline = isHubDisconnected();
+      const hInfo = resolveRouterHealthInfo(r, { retrying });
+      const nonNormalHealth = offline || hInfo.health === "stuck" || (hInfo.health === "slow" && !retrying);
+      if (opts.immediate || opts.busyTimer || alreadyWorkingPhase || retrying || nonNormalHealth) {
         if (superBusyShowTimer) { clearTimeout(superBusyShowTimer); superBusyShowTimer = 0; }
-        const rotating = !retrying;
-        if (rotating && !superWorkingTurnActive) {
-          superWorkingQuipIdx = pickNextSuperWorkingIdx(superWorkingQuipIdx);
+        const name = identityDisplayName();
+        if (offline) {
+          superWorkingTurnActive = false;
+          stopSuperWorkingRotate();
+          superBusyShown = {
+            text: tx("collie.typing.offline", "连接已断开，重连后同步 {name} 状态", { name }),
+            cls: "working-row say is-offline",
+            rotating: false,
+            phase: "working",
+            health: "offline",
+          };
+        } else if (hInfo.health === "stuck") {
+          superWorkingTurnActive = false;
+          stopSuperWorkingRotate();
+          const text = formatStuckTypingText(hInfo);
+          superBusyShown = {
+            text,
+            cls: "working-row say is-health-stuck",
+            rotating: false,
+            phase: "working",
+            health: "stuck",
+            healthInfo: hInfo,
+          };
+        } else if (hInfo.health === "slow" && !retrying) {
+          superWorkingTurnActive = false;
+          stopSuperWorkingRotate();
+          const text = tx("collie.typing.slowSilent", "{name} 处理较久 · 暂无新输出", { name });
+          superBusyShown = {
+            text,
+            cls: "working-row say is-health-slow",
+            rotating: false,
+            phase: "working",
+            health: "slow",
+            healthInfo: hInfo,
+          };
+        } else {
+          const rotating = !retrying;
+          if (rotating && !superWorkingTurnActive) {
+            superWorkingQuipIdx = pickNextSuperWorkingIdx(superWorkingQuipIdx);
+          }
+          superWorkingTurnActive = rotating;
+          const text = resolveSuperWorkingText(r);
+          superBusyShown = { text, cls: "working-row say working", rotating, phase: "working", health: "active" };
         }
-        superWorkingTurnActive = rotating;
-        const text = resolveSuperWorkingText(r);
-        superBusyShown = { text, cls: "working-row say working", rotating, phase: "working" };
       } else if (!superBusyShowTimer) {
         superBusyShowTimer = setTimeout(() => {
           superBusyShowTimer = 0;
@@ -1251,9 +1489,20 @@
       if (superBusyShowTimer) { clearTimeout(superBusyShowTimer); superBusyShowTimer = 0; }
       superWorkingTurnActive = false;
       stopSuperWorkingRotate();
+      const name = identityDisplayName();
+      if (isHubDisconnected()) {
+        superBusyShown = {
+          text: tx("collie.typing.offline", "连接已断开，重连后同步 {name} 状态", { name }),
+          cls: "working-row say is-offline",
+          rotating: false,
+          phase: "queued",
+          health: "offline",
+        };
+        return superBusyShown;
+      }
       const waking = !r.alive || r.status === "starting";
       const text = waking
-        ? tx("collie.banner.starting", "Collie 正在醒来…")
+        ? tx("collie.banner.starting", "{name} 正在醒来…", { name })
         : tx("collie.banner.received", "已收到，马上看…");
       superBusyShown = {
         text,

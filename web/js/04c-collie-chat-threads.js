@@ -615,6 +615,8 @@
       replyCount: topic.reply_count ?? Math.max(0, topic.total_count - 1),
       branchCount: topic.branch_count || 0,
       hasInPlace: !!topic.has_in_place,
+      routerBusy: !!topic.router_busy,
+      routerBusySince: topic.router_busy_since || "",
       workerLinks: topic.worker_links || {},
       workerLinksTrimmed: !!topic.worker_links_trimmed,
       workers: topic.workers || [],

@@ -267,8 +267,9 @@
       const a = agentByName.get(n);
       return `${n}:${w?.label || a?.label || ""}:${a ? effectiveAgentStatus(a) : (w ? workerStatus(w) : "")}`;
     }).join(",")).join(";");
+    const routerHealthKey = isHubDisconnected() ? "offline" : String(sup.router?.health || "");
     const rowsKey = [topicRenderKey(), pendingKey, activeWorkersKey, pendingChatDeleteSig(), pinnedTopicsFingerprint(),
-      readCursorId, serverReadCursorId, _sessionReadGen, activeThreadRoot, curLang()].join("|");
+      readCursorId, serverReadCursorId, _sessionReadGen, activeThreadRoot, curLang(), identityProfile.rev, routerHealthKey].join("|");
     if (_nextTopicRecentExpireAt && now > _nextTopicRecentExpireAt) invalidateCollieThreadsMenu({ keepDomSig: true });
     const nbColdLoading = isNotebookColdLoading();
     const input = rowsKey + "|" + dayBounds() + "|" + nbColdLoading + "|" + (sup.earlier ? 1 : 0);
@@ -357,6 +358,8 @@
     // Stable DOM signature: intentionally excludes notesExpanded so CSS 0fr -> 1fr runs without DOM rebuild.
     const sig = JSON.stringify([
       curLang(),
+      identityProfile.rev,
+      routerHealthKey,
       dayBounds(),
       activeThreadRoot || "",
       allRows.length,
@@ -391,10 +394,23 @@
       const isAct = !!th.rootId && activeThreadRoot === th.rootId, stuck = !!hasBlockedWorker;
       const waitingNextText = hasWaitingTimer && waitingTimerNextRun ? when(waitingTimerNextRun) : "";
       const waitingCueActive = !!hasWaitingTimer && !stuck && !pending && !hasCollieBusy && !hasActiveWorker;
-      const dotCls = stuck ? "is-stuck" : pending ? "is-attn" : hasCollieBusy ? "is-collie-busy" : hasActiveWorker ? "is-worker" : unread ? "is-unread" : hasWaitingTimer ? "is-waiting" : inProgress ? "" : "is-idle";
+      const collieBusyTone = hasCollieBusy
+        ? (routerHealthKey === "stuck" ? "stuck" : routerHealthKey === "slow" ? "slow" : "busy")
+        : "";
+      const dotCls = stuck ? "is-stuck" : pending ? "is-attn"
+        : hasCollieBusy ? (collieBusyTone === "stuck" ? "is-collie-stuck" : collieBusyTone === "slow" ? "is-collie-slow" : "is-collie-busy")
+        : hasActiveWorker ? "is-worker" : unread ? "is-unread" : hasWaitingTimer ? "is-waiting" : inProgress ? "" : "is-idle";
       const urgentCue = notebookUrgentCue(stuck, pendingKind);
+      const idName = identityDisplayName();
+      const collieBusyCue = (hasCollieBusy && !urgentCue)
+        ? (collieBusyTone === "stuck"
+          ? { kind: "collie-stuck", label: tx("notes.collieStuckCue", "{name} 疑似卡住", { name: idName }) }
+          : collieBusyTone === "slow"
+            ? { kind: "collie-slow", label: tx("notes.collieSlowCue", "{name} 耗时较久", { name: idName }) }
+            : null)
+        : null;
       const unreadCueActive = !!(unread && !inProgress && !pending && !stuck && !hasCollieBusy);
-      const cue = urgentCue || (unreadCueActive
+      const cue = urgentCue || collieBusyCue || (unreadCueActive
         ? { kind: "unread", label: tx("notes.unreadCue", "未读") }
         : (waitingCueActive
           ? {
@@ -407,7 +423,11 @@
       const srPrefix = urgentCue
         ? urgentCue.prefix
         : hasCollieBusy
-          ? tx("notes.collieBusyPrefix", "Collie 处理中，")
+          ? (collieBusyTone === "stuck"
+            ? tx("notes.collieStuckPrefix", "{name} 疑似卡住，", { name: idName })
+            : collieBusyTone === "slow"
+              ? tx("notes.collieSlowPrefix", "{name} 耗时较久，", { name: idName })
+              : tx("notes.collieBusyPrefix", "{name} 处理中，", { name: idName }))
           : unreadCueActive
             ? tx("notes.unreadPrefix", "未读，")
             : waitingCueActive
@@ -417,7 +437,7 @@
               : "";
       const hasProgress = !!(progress && progress.total > 0);
       const taskRingState = (hasActiveWorker || hasCollieBusy || (progress?.doing || 0) > 0) ? "active" : "idle";
-      const showProgressRing = !!(hasProgress && !stuck && !pending && !unreadCueActive);
+      const showProgressRing = !!(hasProgress && !stuck && !pending && !unreadCueActive && collieBusyTone !== "stuck");
       const leadHtml = showProgressRing
         ? `<span class="th-pop-dot np-task-compact-dot${dotCls ? " " + dotCls : ""}" aria-hidden="true"></span>${taskRingSVG(progress.done || 0, progress.doing || 0, progress.total, taskRingState, hasActiveWorker)}${srPrefix ? `<span class="visually-hidden">${esc(srPrefix)}</span>` : ""}`
         : `<span class="th-pop-dot${dotCls ? " " + dotCls : ""}" aria-hidden="true"></span>${srPrefix ? `<span class="visually-hidden">${esc(srPrefix)}</span>` : ""}`;
@@ -670,6 +690,7 @@
   const tdWorkersEl = $("#td-workers");
   const tdBodyEl = $("#td-body");
   const tdListEl = $("#td-list");
+  const tdWorkingEl = $("#td-working");
   const tdComposer = $("#td-composer");
   const tdInput = $("#td-input");
   const tdSendBtn = $("#td-send");
@@ -1081,6 +1102,11 @@
       tdListEl._tdRoot = "";
       tdListEl._tdNodes = null;
     }
+    if (tdWorkingEl) {
+      tdWorkingEl.hidden = true;
+      tdWorkingEl.innerHTML = "";
+      tdWorkingEl._tdWkSig = "";
+    }
     if (tdTitleEl) {
       tdTitleEl.textContent = "";
       tdTitleEl.title = "";
@@ -1462,6 +1488,172 @@
     return { mutated: added + updated + removed + moved > 0, added, updated, removed, reused, fullRebuild: false, changedNodes };
   }
 
+  function resolveThreadWorkingState(th) {
+    if (!th || !th.rootId) return null;
+    if (hydratedFromCache && !liveSuperSynced) return null;
+    if (sup.paused) return null;
+    const r = sup.router || {};
+    const authBlocked = !!(!r.alive && r.status !== "starting" && r.error?.code === "auth");
+    const regionBlocked = !!(r.status !== "starting" && r.status !== "working" && r.error?.code === "region");
+    if (authBlocked || regionBlocked || r.status === "dreaming" || r.status === "blocked") return null;
+
+    const idSet = new Set();
+    if (th.rootId) idSet.add(th.rootId);
+    for (const id of th.entryIDs || []) { if (id) idSet.add(id); }
+    for (const m of th.list || []) { if (m?.id) idSet.add(m.id); }
+
+    const msMap = sup.msg_states && typeof sup.msg_states === "object" ? sup.msg_states : {};
+    let hasProcessing = false;
+    let procRetrying = false;
+    let procSince = "";
+    let hasQueued = false;
+    let queuedSince = "";
+    for (const id of idSet) {
+      const ms = msMap[id];
+      if (!ms || !ms.state) continue;
+      if (ms.state === "processing") {
+        hasProcessing = true;
+        if (ms.reason === "retrying") procRetrying = true;
+        if (ms.since && (!procSince || toValidTs(ms.since) < toValidTs(procSince))) procSince = ms.since;
+      } else if (ms.state === "queued" && ms.reason !== "paused" && ms.reason !== "auth") {
+        hasQueued = true;
+        if (ms.since && (!queuedSince || toValidTs(ms.since) < toValidTs(queuedSince))) queuedSince = ms.since;
+      }
+    }
+
+    let hasLocalSend = false;
+    let localSendAt = "";
+    for (const p of pendingSays || []) {
+      if (!p) continue;
+      const reId = p.re?.entry || "";
+      const sameEntry = !!(reId && idSet.has(reId));
+      const sameTopic = !!(th.topicKey && p.topic && normalizeTopicKey(p.topic) === th.topicKey);
+      if (sameEntry || sameTopic) {
+        hasLocalSend = true;
+        if (p.at && (!localSendAt || toValidTs(p.at) < toValidTs(localSendAt))) localSendAt = p.at;
+      }
+    }
+
+    const topicBusy = !!th.routerBusy;
+    if (!hasProcessing && !topicBusy && !hasQueued && !hasLocalSend) return null;
+
+    let busyTopicCount = 0;
+    const seenBusyRoots = new Set();
+    for (const t of [...(sup.topics || []), ...(sup.threads || [])]) {
+      if (t?.root_id && t.router_busy && !seenBusyRoots.has(t.root_id)) {
+        seenBusyRoots.add(t.root_id);
+        busyTopicCount++;
+      }
+    }
+    if ((hasProcessing || topicBusy) && !seenBusyRoots.has(th.rootId)) busyTopicCount++;
+
+    const now = Date.now();
+    if (isHubDisconnected()) {
+      return {
+        phase: "offline",
+        offline: true,
+        health: "",
+        elapsedMs: 0,
+        silentMs: 0,
+        busyTopicCount,
+      };
+    }
+
+    if (hasProcessing || topicBusy) {
+      const fallbackSince = procSince || th.routerBusySince || "";
+      const hInfo = resolveRouterHealthInfo(r, { now, fallbackSince, retrying: procRetrying });
+      return {
+        phase: "working",
+        offline: false,
+        busyTopicCount,
+        ...hInfo,
+      };
+    }
+
+    const waking = !r.alive || r.status === "starting";
+    const startMs = toValidTs(queuedSince || localSendAt);
+    return {
+      phase: waking ? "waking" : "queued",
+      offline: false,
+      health: "active",
+      elapsedMs: startMs > 0 ? Math.max(0, now - startMs) : 0,
+      silentMs: 0,
+      isRetrying: false,
+      nudged: false,
+      paneId: String(r.pane_id || "").trim(),
+      busyTopicCount,
+    };
+  }
+  function syncThreadWorkingRow(th, opts = null) {
+    if (!tdWorkingEl) return false;
+    const state = resolveThreadWorkingState(th);
+    const wasHidden = !!tdWorkingEl.hidden;
+    const wasAtBottom = !tdBodyEl
+      || tdBodyEl.clientHeight <= 0
+      || (tdBodyEl.scrollHeight - tdBodyEl.scrollTop - tdBodyEl.clientHeight <= AT_BOTTOM_PX + 24);
+    if (!state) {
+      if (!wasHidden || tdWorkingEl._tdWkSig) {
+        tdWorkingEl.hidden = true;
+        tdWorkingEl.innerHTML = "";
+        tdWorkingEl._tdWkSig = "";
+        tdWorkingEl.className = "td-working";
+      }
+      if (!(superBusyShown?.health === "slow" || superBusyShown?.health === "stuck")) {
+        stopRouterHealthTick();
+      }
+      return false;
+    }
+    // Structural signature intentionally excludes elapsed/silent buckets so live
+    // timer ticks patch data-tip/aria-label/meta in place without rebuilding DOM
+    // nodes (preserving hover tooltip state, action buttons, and 3-dot animations).
+    const structSig = [
+      curLang(),
+      identityProfile.rev,
+      state.phase,
+      state.offline ? 1 : 0,
+      state.health || "",
+      state.isRetrying ? 1 : 0,
+      state.nudged ? 1 : 0,
+      state.paneId || "",
+      state.busyTopicCount > 1 ? state.busyTopicCount : 0,
+      routerNudgeInFlight ? 1 : 0,
+    ].join("|");
+    if (structSig !== tdWorkingEl._tdWkSig || wasHidden) {
+      tdWorkingEl._tdWkSig = structSig;
+      const who = identityDisplayName();
+      const avHtml = `<span class="td-av collie" aria-hidden="true">${collieAvatarImgHTML()}</span>`;
+      const bubbleHtml = renderRouterTypingBubbleHTML(state);
+      const compact = isCompactTypingState(state);
+      const toneCls = state.offline ? "offline" : (state.phase === "working" ? (state.health || "active") : state.phase);
+      tdWorkingEl.className = `td-working is-${toneCls}${compact ? " is-compact" : ""}`;
+      tdWorkingEl.innerHTML = compact
+        ? `<div class="td-rail">${avHtml}</div><div class="td-content">${bubbleHtml}</div>`
+        : `<div class="td-rail">${avHtml}</div><div class="td-content"><div class="td-node-top td-wk-top"><span class="td-who">${esc(who)}</span></div>${bubbleHtml}</div>`;
+      if (compact) {
+        const bubbleEl = tdWorkingEl.querySelector?.(".im-bubble.is-compact");
+        if (bubbleEl) bubbleEl._imLastTip = formatCompactTypingTip(state);
+      }
+      tdWorkingEl.hidden = false;
+      if (opts?.allowAutoScroll && wasAtBottom && tdBodyEl) {
+        setTdScrollTop(tdBodyEl.scrollHeight, 120);
+      }
+    } else {
+      patchRouterTypingBubbleInPlace(tdWorkingEl, state);
+    }
+    if (!state.offline && (state.phase === "working" || state.phase === "queued" || state.phase === "waking")) {
+      scheduleRouterHealthTick();
+    }
+    return true;
+  }
+  function refreshThreadWorkingLive() {
+    if (!activeThreadRoot || !tdWorkingEl || tdWorkingEl.hidden) return false;
+    const allEntries = allKnownEntries();
+    const info = computeReplyThreads(allEntries);
+    const th = resolveThread(info, activeThreadRoot, activeThreadAnchor);
+    if (!th) return false;
+    return syncThreadWorkingRow(th, { allowAutoScroll: false });
+  }
+
   function renderThreadDrawer(opts = {}) {
     if (!tdDrawer || !tdListEl) return;
     const allEntries = opts.allEntries || allKnownEntries();
@@ -1790,6 +1982,9 @@
         hydrateRichNodes(tdListEl, tdChangedNodes);
       }
     }
+    syncThreadWorkingRow(th, {
+      allowAutoScroll: !holdOpenFocus && !opts.focusMsgId && typeof opts.restoreScrollTop !== "number",
+    });
     updateThreadTargetBanner(th, info.byId);
     syncThreadComposerHint();
     syncThreadSendBtn();
@@ -2325,6 +2520,10 @@
     tdSmoothScrolling = false;
     activeThreadRoot = null;
     activeThreadAnchor = "";
+    stopRouterHealthTick();
+    if (view === "collie" && !document.hidden && (superBusyShown?.health === "slow" || superBusyShown?.health === "stuck")) {
+      scheduleRouterHealthTick();
+    }
     _threadTopicDetail = null;
     drawerReplyTarget = null;
     drawerReplyExcerpt = "";
@@ -2521,6 +2720,19 @@
       const th = resolveThread(info, activeThreadRoot, activeThreadAnchor);
       if (th) updateThreadTargetBanner(th, info.byId);
       tdInput?.focus({ preventScroll: true });
+    });
+    tdWorkingEl?.addEventListener("click", (e) => {
+      const nudgeBtn = e.target?.closest?.("[data-router-nudge]");
+      if (nudgeBtn) {
+        e.preventDefault();
+        e.stopPropagation();
+        triggerRouterNudge();
+        return;
+      }
+      const termLink = e.target?.closest?.("a[data-router-term]");
+      if (termLink && !isDesktopDrawerViewport()) {
+        closeThreadDrawer({ immediate: true, skipReturnPop: true });
+      }
     });
     tdListEl?.addEventListener("click", (e) => {
       const tdDis = e.target.closest("[data-dismiss]");

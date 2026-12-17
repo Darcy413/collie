@@ -1525,9 +1525,176 @@ a.td-worker.is-ended:hover { color: var(--fg-2); }
 .td-av.collie img { width: 18px; height: 18px; display: block; }
 .td-av.user { background: var(--human-bg); border: 1px solid var(--human-bg); color: var(--human-line); }
 .td-av.user svg { width: 21px; height: 21px; display: block; }
-.td-node:not(:last-child):not(:has(+ .td-node.is-branch)) .td-rail::after {
+.td-node:not(:last-child):not(:has(+ .td-node.is-branch)) .td-rail::after,
+#td-list:has(+ #td-working:not([hidden])) > .td-node:last-child .td-rail::after {
   content: ""; position: absolute; top: 28px; bottom: -14px; left: 50%;
   width: 0; border-left: 1px solid var(--line); transform: translateX(-.5px);
+}
+/* ── Thread drawer iMessage-style router typing & 3-tier health indicator (#td-working) ── */
+.td-working {
+  position: relative; display: grid; grid-template-columns: 24px minmax(0, 1fr);
+  gap: 0 11px; padding: 10px 8px 6px; margin: 0 -8px;
+  contain: layout style;
+}
+.td-working.is-compact { align-items: center; padding: 8px 8px 4px; }
+.td-working.is-compact .td-content { display: flex; align-items: center; }
+.td-wk-top { min-height: 22px; margin-bottom: 5px; }
+.im-bubble {
+  display: inline-flex; flex-direction: column; gap: 8px;
+  max-width: 100%; width: fit-content;
+  padding: 9px 13px; border-radius: 15px 15px 15px 5px;
+  border: 1px solid var(--line); background: var(--bg-2); color: var(--fg);
+  font-size: 13px; line-height: 1.45;
+  transition: background-color 180ms ease, border-color 180ms ease, color 180ms ease;
+}
+.im-bubble.is-compact {
+  position: relative;
+  display: inline-flex; align-items: center; justify-content: center;
+  min-height: 28px; padding: 7px 12px;
+  border-radius: 14px 14px 14px 5px;
+  cursor: default;
+}
+.im-bubble.is-compact:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--fg) 36%, transparent);
+  outline-offset: 2px;
+}
+.im-bubble.is-compact[data-tip]::after {
+  content: attr(data-tip);
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 6px);
+  z-index: 6;
+  width: max-content;
+  max-width: min(280px, calc(100vw - 96px));
+  padding: 5px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--bg-2);
+  color: var(--fg);
+  box-shadow: var(--shadow);
+  font-size: 11.5px;
+  font-weight: 450;
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(3px);
+  transition: opacity 150ms ease, transform 150ms ease, visibility 0s linear 150ms;
+}
+.im-bubble.is-compact[data-tip]:is(:hover, :focus-visible)::after {
+  opacity: 1;
+  visibility: visible;
+  transform: translateY(0);
+  transition: opacity 150ms ease, transform 150ms ease, visibility 0s linear 0s;
+}
+.im-bubble.is-slow {
+  background: var(--attn-soft);
+  border-color: var(--attn-line);
+  color: var(--attn);
+}
+.im-bubble.is-stuck {
+  background: var(--danger-soft);
+  border-color: color-mix(in oklab, var(--danger) 36%, var(--line));
+  color: var(--danger);
+  width: 100%;
+}
+.im-bubble.is-offline {
+  background: var(--bg-2);
+  border-color: var(--line);
+  color: var(--fg-3);
+}
+.im-main {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0;
+}
+.im-text {
+  font-weight: 500; min-width: 0; overflow-wrap: anywhere;
+}
+.im-bubble.is-offline .im-text { font-weight: 450; color: var(--fg-2); }
+.im-dots {
+  display: inline-flex; align-items: center; gap: 4.5px; flex: none;
+  height: 14px; padding-inline: 1px;
+}
+.im-dots span {
+  width: 5.5px; height: 5.5px; border-radius: 50%;
+  background: var(--fg-2); opacity: .72;
+}
+.im-dots.is-queued span { background: var(--fg-3); opacity: .62; }
+.im-dots.is-slow span { background: var(--attn); opacity: .78; }
+@media (prefers-reduced-motion: no-preference) {
+  .im-dots:not(.is-slow):not(.is-queued) span {
+    animation: im-dot-bounce 1.28s cubic-bezier(.38, .08, .28, 1) infinite;
+  }
+  .im-dots:not(.is-slow):not(.is-queued) span:nth-child(2) { animation-delay: 160ms; }
+  .im-dots:not(.is-slow):not(.is-queued) span:nth-child(3) { animation-delay: 320ms; }
+  .im-dots:is(.is-slow, .is-queued) span {
+    animation: im-dot-breathe 2.4s ease-in-out infinite;
+  }
+  .im-dots:is(.is-slow, .is-queued) span:nth-child(2) { animation-delay: 280ms; }
+  .im-dots:is(.is-slow, .is-queued) span:nth-child(3) { animation-delay: 560ms; }
+}
+@keyframes im-dot-bounce {
+  0%, 58%, 100% { transform: translateY(0); opacity: .45; }
+  26% { transform: translateY(-3.5px); opacity: 1; }
+}
+@keyframes im-dot-breathe {
+  0%, 100% { opacity: .38; }
+  50% { opacity: 1; }
+}
+.im-static-dot {
+  width: 7px; height: 7px; border-radius: 50%; flex: none;
+  background: var(--fg-3); opacity: .55;
+}
+.im-alert-ico {
+  width: 15px; height: 15px; border-radius: 50%; flex: none;
+  display: inline-grid; place-items: center;
+  background: var(--danger); color: var(--on-attn);
+  font-size: 10.5px; font-weight: 700; line-height: 1;
+}
+.im-meta-tag {
+  flex: none; margin-left: auto; font-size: 11px; font-weight: 500;
+  font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.im-meta-tag.is-slow { color: var(--attn); opacity: .88; }
+.im-meta-tag.is-stuck { color: var(--danger); opacity: .82; }
+.im-actions {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+}
+.im-act {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-block-size: 28px; padding: 0 11px; border-radius: 999px;
+  font-family: var(--sans); font-size: 12px; font-weight: 550; line-height: 1;
+  text-decoration: none; cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, opacity 120ms ease;
+}
+.im-act.is-term {
+  background: var(--bg); color: var(--fg); border: 1px solid var(--line-2);
+}
+.im-act.is-term:hover { background: var(--bg-2); border-color: var(--fg-3); }
+.im-act.is-nudge {
+  background: var(--danger-solid-bg); color: var(--danger-solid-fg); border: 1px solid var(--danger-solid-bg);
+}
+.im-act.is-nudge:hover:not(:disabled) { background: var(--danger-solid-bg-hover); border-color: var(--danger-solid-bg-hover); }
+.im-act:disabled { opacity: .62; cursor: default; }
+.im-act:focus-visible { outline: 2px solid color-mix(in srgb, var(--fg) 42%, transparent); outline-offset: 2px; }
+.td-wk-note {
+  margin-top: 4px; font-size: 11px; color: var(--fg-3); line-height: 1.35;
+}
+@media (prefers-reduced-motion: reduce) {
+  .im-bubble { transition: none; }
+  .im-bubble.is-compact[data-tip]::after { transition: none; transform: none; }
+  .im-dots span { animation: none; }
+}
+@media (forced-colors: active) {
+  .im-bubble { border: 1px solid CanvasText; background: Canvas; color: CanvasText; }
+  .im-bubble.is-compact[data-tip]::after { border: 1px solid CanvasText; background: Canvas; color: CanvasText; box-shadow: none; }
+  .im-bubble.is-slow, .im-bubble.is-stuck { border-color: Highlight; }
+  .im-dots span, .im-static-dot { background: CanvasText; forced-color-adjust: none; }
+  .im-alert-ico { background: Highlight; color: HighlightText; forced-color-adjust: none; }
+  .im-act { border: 1px solid ButtonText; forced-color-adjust: none; }
 }
 .td-node.is-branch {
   --td-break-h: 22px;
@@ -2147,7 +2314,11 @@ a.td-worker.is-ended:hover { color: var(--fg-2); }
   .wd-live.is-working { padding: 0 16px; }
   .wd-thread .msg.user.is-task-brief { max-width: min(92%, 620px); }
   .td-node { padding: 9px 6px 12px; margin: 0 -6px; }
-  .td-node:not(:last-child):not(:has(+ .td-node.is-branch)) .td-rail::after { bottom: -12px; }
+  .td-node:not(:last-child):not(:has(+ .td-node.is-branch)) .td-rail::after,
+  #td-list:has(+ #td-working:not([hidden])) > .td-node:last-child .td-rail::after { bottom: -12px; }
+  .td-working { padding: 8px 6px 4px; margin: 0 -6px; }
+  .im-bubble { padding: 8px 11px; font-size: 12.5px; }
+  .im-act { min-block-size: 32px; padding: 0 12px; }
   .td-node.is-branch { --td-break-h: 20px; margin-top: 4px; padding-top: calc(var(--td-break-h) + 9px); }
   .td-node.is-branch:first-child { margin-top: 0; }
   .td-branch-break { left: 6px; right: 6px; height: calc(var(--td-break-h) + 5px); }

@@ -1,5 +1,16 @@
   // ───────────────────────────── Super-Chat Render Sub-Renderers (hoisted functions, zero TDZ)
   function syncSuperWorkingRow(wk, st, r, allEntries, opts, ctx) {
+    if (wk && !wk._routerHealthBound && typeof wk.addEventListener === "function") {
+      wk._routerHealthBound = true;
+      wk.addEventListener("click", (e) => {
+        const nudgeBtn = e.target?.closest?.("[data-router-nudge]");
+        if (nudgeBtn) {
+          e.preventDefault();
+          e.stopPropagation();
+          triggerRouterNudge();
+        }
+      });
+    }
     const rawBusyInfo = resolveSuperBusy(r, allEntries, opts || {});
     const busyInfo = anchorWin ? null : rawBusyInfo;
     const busy = busyInfo?.text || null;
@@ -7,6 +18,34 @@
     if (busyChanged) ctx.ensureLiveAnchor();
     st.hidden = !!busy;
     let keepWkLeaving = false;
+    const syncWorkingHealthExtra = (wrapEl) => {
+      if (!wrapEl) return;
+      const h = busyInfo?.health || "";
+      const hi = busyInfo?.healthInfo || null;
+      let extraHtml = "";
+      if (busy && (h === "slow" || h === "stuck") && hi) {
+        if (h === "stuck") {
+          const pausedLbl = tx("collie.typing.stuckStopped", "动效已暂停");
+          extraHtml = `<span class="wk-health-meta is-stuck">${esc(pausedLbl)}</span>${renderRouterStuckActionsHTML(hi.paneId || "")}`;
+        } else {
+          const meta = formatSlowTypingMeta(hi);
+          if (meta) extraHtml = `<span class="wk-health-meta is-slow">${esc(meta)}</span>`;
+        }
+      }
+      const curExtra = wrapEl.querySelector?.(":scope > .wk-health-extra") || wrapEl.querySelector?.(".wk-health-extra");
+      if (!extraHtml) {
+        if (curExtra && curExtra.parentNode === wrapEl) wrapEl.removeChild(curExtra);
+        wk._healthExtraSig = "";
+        return;
+      }
+      const sig = `${h}|${routerNudgeInFlight ? 1 : 0}|${extraHtml}`;
+      if (curExtra && wk._healthExtraSig === sig) return;
+      wk._healthExtraSig = sig;
+      const nextExtra = parseSuperNode(`<span class="wk-health-extra">${extraHtml}</span>`);
+      if (!nextExtra) return;
+      if (curExtra && curExtra.parentNode === wrapEl) wrapEl.replaceChild(nextExtra, curExtra);
+      else wrapEl.appendChild(nextExtra);
+    };
     if (busy) {
       if (superSilentAckLeaveTimer) { clearTimeout(superSilentAckLeaveTimer); superSilentAckLeaveTimer = 0; }
       cancelSuperSilentAckCollapse(wk);
@@ -42,6 +81,11 @@
       if (curTextEl) {
         const swapTarget = curTextEl.parentElement?.classList?.contains?.("wk-wrap") ? curTextEl.parentElement : curTextEl;
         syncSilentAckPaw(swapTarget);
+        if (wk._avatarRev !== identityProfile.rev) {
+          const avEl = wk.querySelector?.(":scope > .avatar") || wk.querySelector?.(".avatar");
+          if (avEl) avEl.innerHTML = collieAvatarImgHTML();
+          wk._avatarRev = identityProfile.rev;
+        }
       }
       if (busy !== effectivePrev) {
         if (curTextEl) {
@@ -88,10 +132,14 @@
           }
         } else {
           wk._swapTargetText = "";
+          wk._avatarRev = identityProfile.rev;
           const flashIconHtml = isSilentAckFlash ? (busyInfo.iconHtml || ICON_SILENT_PAW) : "";
           wk.innerHTML = `<span class="avatar">${collieAvatarImgHTML()}</span><span class="wk-wrap">${flashIconHtml}<span class="wk-t">${esc(busy)}</span></span>`;
         }
       }
+      const wrapAfter = wk.querySelector?.(".wk-wrap");
+      if (wrapAfter) syncWorkingHealthExtra(wrapAfter);
+      if (busyInfo.health === "slow" || busyInfo.health === "stuck") scheduleRouterHealthTick();
       if (!ctx.wasWorking) {
         if (view === "collie" && !ctx.drawerSideBySide && !document.hidden && !prefersReducedMotion()) {
           const enterDelay = busyInfo.enterDelay || "";
@@ -122,6 +170,8 @@
       else stopSuperWorkingRotate();
     } else {
       stopSuperWorkingRotate();
+      if (!activeThreadRoot || $("#td-working")?.hidden) stopRouterHealthTick();
+      syncWorkingHealthExtra(wk.querySelector?.(".wk-wrap"));
       if (wk._enterTimer) { clearTimeout(wk._enterTimer); wk._enterTimer = 0; }
       wk._enterDelayUntil = 0;
       if (wk._swapTimer) { clearTimeout(wk._swapTimer); wk._swapTimer = 0; }
@@ -1855,7 +1905,7 @@
         ? (superBusyShown.phase === "working" || superBusyShown.phase === "queued" || superBusyShown.phase === "waking")
         : (!wk.classList?.contains?.("blocked") && !wk.classList?.contains?.("dreaming"))
     );
-    const prevBusy = wasWorking ? wk.textContent : "";
+    const prevBusy = wasWorking ? (wk.querySelector?.(".wk-t")?.textContent ?? wk.textContent) : "";
     const r = sup.router || {};
     const allEntries = chatEntries();
     reconcileStaleReplyTo(allEntries);

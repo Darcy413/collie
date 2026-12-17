@@ -400,6 +400,7 @@
     }
     try { renderSide(); } catch {}
     try { renderSuper({ force: true }); } catch {}
+    try { invalidateCollieThreadsMenu?.(); renderCollieThreadsMenu?.(); } catch {}
     try { renderThreadDrawer(); } catch {}
     try { window.__collieRefreshSearchResults?.(); } catch {}
     try { syncReplyDraftWho(); } catch {}
@@ -3604,6 +3605,17 @@
   bindCompositionGuard($("#super-input"));
   bindCompositionGuard($("#td-input"));
 
+  var sseStreamOffline = false;
+  function setSseStreamOffline(offline) {
+    const next = !!offline;
+    if (sseStreamOffline === next) return;
+    sseStreamOffline = next;
+    if (booted && !cachePreAuth) {
+      try { if (view === "collie") renderSuper({ busyTimer: true }); } catch {}
+      try { if (activeThreadRoot) syncThreadDrawer(); } catch {}
+      try { renderCollieThreadsMenu?.(); } catch {}
+    }
+  }
   function setConnDotState(online) {
     const isOn = !!online;
     for (const el of [$("#conn"), $("#rail-conn")]) {
@@ -3873,7 +3885,10 @@
     const ev = new EventSource(sseQS ? `/api/events?${sseQS}` : "/api/events");
     let lastSuperRaw = "", lastStateRaw = "";
     const touchSSE = () => {
-      if (liveEv === ev) lastSSEActivityAt = Date.now();
+      if (liveEv === ev) {
+        lastSSEActivityAt = Date.now();
+        setSseStreamOffline(false);
+      }
     };
     ev.addEventListener("ping", touchSSE);
     ev.addEventListener("super", (e) => {
@@ -3953,6 +3968,7 @@
       clearTimeout(liveEvOfflineTimer);
       liveEvOfflineTimer = 0;
       setConnDotState(true);
+      setSseStreamOffline(false);
       if (!window.__collieDemo) void checkUpdates();
     };
     ev.onerror = async () => {
@@ -3960,7 +3976,10 @@
       if (!liveEvOfflineTimer) {
         liveEvOfflineTimer = setTimeout(() => {
           liveEvOfflineTimer = 0;
-          if (!isLoginVisible() && liveEv?.readyState !== esOpenState()) setConnDotState(false);
+          if (!isLoginVisible() && liveEv?.readyState !== esOpenState()) {
+            setConnDotState(false);
+            setSseStreamOffline(true);
+          }
         }, 2000);
       }
       // Arm resume anchor even during CONNECTING auto-reconnect so unread arriving
@@ -3995,6 +4014,7 @@
       stopTlLiveTicker(wdTh);
       stopTlLiveTicker(mainTh);
       stopSuperWorkingRotate();
+      stopRouterHealthTick();
       stopPhrasePreview();
       lastHiddenAt = Date.now();
       flushSnapCacheWrite();
@@ -4003,6 +4023,7 @@
     if (wdTh?._hasRunningStep && !$("#worker-drawer")?.hidden) syncTlLiveTicker(wdTh);
     if (mainTh?._hasRunningStep && view === "pane") syncTlLiveTicker(mainTh);
     if (superWorkingTurnActive && view === "collie") scheduleSuperWorkingRotate();
+    resumeRouterHealthTickIfActive();
     syncPhrasePreviewForVisibility();
     if (isLoginVisible()) {
       trySelfHealFromLogin();
@@ -8838,6 +8859,7 @@
       else hideSearchPanel();
       closeCollieMenus();
       closeCollieThreadsPop({ sync: false });
+      stopRouterHealthTick();
       drawerShell().closeAllForRouteLeave();
     }
     if (next !== "pane" || id !== current) disarmInterrupt("detail");
@@ -9307,6 +9329,12 @@
     }
     const st = (r && r.status) || "idle";
     if (st === "working" || st === "waiting") {
+      if (r && r.health === "stuck") {
+        return { dot: "error", human: tx("collie.head.stuck", "疑似卡住"), active: true, warn: false, health: "stuck", pct, handover: false };
+      }
+      if (r && r.health === "slow") {
+        return { dot: "warn", human: tx("collie.head.slow", "处理较久"), active: true, warn: false, health: "slow", pct, handover: false };
+      }
       if (r && r.turn_kind === "background") {
         return { dot: "working", human: tx("collie.head.background", "后台处理中"), active: false, warn: false, pct, handover: false };
       }
@@ -15236,6 +15264,8 @@
       replyCount: topic.reply_count ?? Math.max(0, topic.total_count - 1),
       branchCount: topic.branch_count || 0,
       hasInPlace: !!topic.has_in_place,
+      routerBusy: !!topic.router_busy,
+      routerBusySince: topic.router_busy_since || "",
       workerLinks: topic.worker_links || {},
       workerLinksTrimmed: !!topic.worker_links_trimmed,
       workers: topic.workers || [],
@@ -20772,6 +20802,203 @@
       renderSuper({ busyTimer: true, wkRotate: true });
     }, delayMs);
   }
+  var routerNudgeInFlight = false;
+  var routerHealthTickTimer = 0;
+  function isHubDisconnected() {
+    return typeof sseStreamOffline === "boolean" && sseStreamOffline;
+  }
+  function formatCompactDuration(ms, opts = null) {
+    const secs = Math.max(1, Math.floor((Number(ms) || 0) / 1000));
+    if (secs < 60) return `${secs}s`;
+    const mins = Math.floor(secs / 60);
+    const rem = secs % 60;
+    if (opts?.short || mins >= 10 || rem === 0) return `${mins}m`;
+    return `${mins}m ${rem}s`;
+  }
+  function resolveRouterHealthInfo(r, opts = null) {
+    const now = typeof opts?.now === "number" ? opts.now : Date.now();
+    const fallbackStartMs = toValidTs(opts?.fallbackSince);
+    const startedMs = toValidTs(r?.turn_started_at) || fallbackStartMs;
+    const lastProgMs = toValidTs(r?.last_progress_at) || startedMs;
+    const elapsedMs = startedMs > 0 ? Math.max(0, now - startedMs) : 0;
+    const silentMs = lastProgMs > 0 ? Math.max(0, now - lastProgMs) : 0;
+    const isRetrying = !!(r && r.activity === "retrying") || !!opts?.retrying;
+    const rawHealth = String(r?.health || "").trim().toLowerCase();
+    const health = (rawHealth === "stuck" || rawHealth === "slow" || rawHealth === "active")
+      ? rawHealth
+      : (isRetrying ? "slow" : "active");
+    return {
+      health,
+      startedMs,
+      lastProgMs,
+      elapsedMs,
+      silentMs,
+      isRetrying,
+      nudged: !!r?.nudged,
+      stallMinutes: Number(r?.stall_minutes) || 0,
+      paneId: String(r?.pane_id || "").trim(),
+    };
+  }
+  function stopRouterHealthTick() {
+    if (routerHealthTickTimer) {
+      clearTimeout(routerHealthTickTimer);
+      routerHealthTickTimer = 0;
+    }
+  }
+  var routerHealthTickStep = 0;
+  function resumeRouterHealthTickIfActive() {
+    if (document.hidden || view !== "collie" || isHubDisconnected()) return;
+    const tdWk = $("#td-working");
+    if (activeThreadRoot && tdWk && !tdWk.hidden) {
+      refreshThreadWorkingLive?.();
+      return;
+    }
+    if (superBusyShown?.health === "slow" || superBusyShown?.health === "stuck") {
+      scheduleRouterHealthTick();
+    }
+  }
+  function scheduleRouterHealthTick() {
+    if (routerHealthTickTimer || document.hidden || view !== "collie" || isHubDisconnected()) return;
+    const tdWk = $("#td-working");
+    const hasTd = !!(activeThreadRoot && tdWk && !tdWk.hidden);
+    const delayMs = hasTd ? 1000 : 5000;
+    routerHealthTickTimer = setTimeout(() => {
+      routerHealthTickTimer = 0;
+      if (document.hidden || view !== "collie" || isHubDisconnected()) return;
+      const curTdWk = $("#td-working");
+      const curSupWk = $("#super-working");
+      const needTd = !!(activeThreadRoot && curTdWk && !curTdWk.hidden);
+      const needSup = !!(curSupWk && !curSupWk.hidden && (superBusyShown?.health === "slow" || superBusyShown?.health === "stuck"));
+      routerHealthTickStep = (routerHealthTickStep + 1) % 5;
+      if (needTd && typeof refreshThreadWorkingLive === "function") refreshThreadWorkingLive();
+      if (needSup && (!needTd || routerHealthTickStep === 0)) renderSuper({ busyTimer: true });
+      if (needTd || needSup) scheduleRouterHealthTick();
+    }, delayMs);
+  }
+  async function triggerRouterNudge() {
+    if (routerNudgeInFlight) return;
+    routerNudgeInFlight = true;
+    try { if (view === "collie") renderSuper({ busyTimer: true }); } catch {}
+    try { if (activeThreadRoot && typeof syncThreadDrawer === "function") syncThreadDrawer({ skipMeta: true }); } catch {}
+    try {
+      await api("/api/super/router/nudge", { method: "POST", body: {} });
+      toast(tx("collie.typing.nudgeSent", "已向 {name} 发送打断并续跑指令", { name: identityDisplayName() }));
+    } catch (err) {
+      if (err?.message) toast(err.message, "attn");
+    } finally {
+      routerNudgeInFlight = false;
+      try { if (view === "collie") renderSuper({ busyTimer: true }); } catch {}
+      try { if (activeThreadRoot && typeof syncThreadDrawer === "function") syncThreadDrawer({ skipMeta: true }); } catch {}
+    }
+  }
+  function renderRouterStuckActionsHTML(paneId) {
+    const viewLbl = tx("collie.typing.viewTerminal", "查看终端");
+    const nudgeLbl = routerNudgeInFlight
+      ? tx("collie.typing.nudging", "正在续跑…")
+      : tx("collie.typing.nudge", "打断并续跑");
+    const termHtml = paneId
+      ? `<a class="im-act is-term" href="#/p/${esc(encodeURIComponent(paneId))}" data-router-term="${esc(paneId)}">${esc(viewLbl)}</a>`
+      : "";
+    return `<div class="im-actions">${termHtml}<button type="button" class="im-act is-nudge" data-router-nudge="1"${routerNudgeInFlight ? " disabled" : ""}>${esc(nudgeLbl)}</button></div>`;
+  }
+  function isCompactTypingState(info) {
+    return !!(info && !info.offline && (
+      info.phase === "queued"
+      || info.phase === "waking"
+      || (info.phase === "working" && info.health !== "slow" && info.health !== "stuck")
+    ));
+  }
+  function formatCompactTypingTip(info) {
+    const name = identityDisplayName();
+    if (info.phase === "waking" || info.phase === "queued") {
+      const base = info.phase === "waking"
+        ? tx("collie.typing.waking", "{name} 正在醒来…", { name })
+        : tx("collie.typing.queued", "排队等待 {name} 接手…", { name });
+      return info.elapsedMs >= 1000 ? `${base} · ${formatCompactDuration(info.elapsedMs)}` : base;
+    }
+    const base = tx("collie.typing.processing", "{name} 正在处理…", { name });
+    const parts = [base];
+    if (info.elapsedMs >= 1000) parts.push(formatCompactDuration(info.elapsedMs));
+    if (info.busyTopicCount > 1) parts.push(tx("collie.typing.multiTopic", "正并行处理 {n} 个话题", { n: info.busyTopicCount }));
+    return parts.join(" · ");
+  }
+  function formatSlowTypingMeta(info) {
+    if (!info.isRetrying && info.silentMs >= 60000) {
+      return tx("collie.typing.slowMeta", "已 {elapsed} · 静默 {silent}", {
+        elapsed: formatCompactDuration(info.elapsedMs),
+        silent: formatCompactDuration(info.silentMs, { short: true }),
+      });
+    }
+    if (info.elapsedMs >= 1000) {
+      return tx("collie.typing.elapsedMeta", "已 {elapsed}", { elapsed: formatCompactDuration(info.elapsedMs) });
+    }
+    return "";
+  }
+  function formatStuckTypingText(info) {
+    const name = identityDisplayName();
+    if (info.nudged) {
+      return tx("collie.typing.stuckNudged", "{name} 疑似卡住 · 续跑后仍无新输出", { name });
+    }
+    const silentStr = formatCompactDuration(Math.max(info.silentMs, 60000), { short: true });
+    return tx("collie.typing.stuck", "{name} 疑似卡住 · {silent} 无新输出", { name, silent: silentStr });
+  }
+  function patchRouterTypingBubbleInPlace(hostEl, info) {
+    if (!hostEl || !info || info.offline) return;
+    if (isCompactTypingState(info)) {
+      const bubble = hostEl.querySelector?.(".im-bubble.is-compact");
+      if (!bubble) return;
+      const tip = formatCompactTypingTip(info);
+      if (bubble._imLastTip === tip) return;
+      bubble._imLastTip = tip;
+      bubble.setAttribute?.("data-tip", tip);
+      bubble.setAttribute?.("aria-label", tip);
+      return;
+    }
+    if (info.health === "slow") {
+      const metaEl = hostEl.querySelector?.(".im-meta-tag.is-slow");
+      if (!metaEl) return;
+      const nextMeta = formatSlowTypingMeta(info);
+      metaEl.hidden = !nextMeta;
+      if (metaEl.textContent !== nextMeta) metaEl.textContent = nextMeta;
+      return;
+    }
+    if (info.health === "stuck") {
+      const txtEl = hostEl.querySelector?.(".im-text");
+      if (!txtEl) return;
+      const nextTxt = formatStuckTypingText(info);
+      if (txtEl.textContent !== nextTxt) txtEl.textContent = nextTxt;
+    }
+  }
+  function renderRouterTypingBubbleHTML(info) {
+    const name = identityDisplayName();
+    if (info.offline) {
+      const txt = tx("collie.typing.offline", "连接已断开，重连后同步 {name} 状态", { name });
+      return `<div class="im-bubble is-offline"><div class="im-main"><span class="im-static-dot" aria-hidden="true"></span><span class="im-text">${esc(txt)}</span></div></div>`;
+    }
+    if (info.phase === "waking" || info.phase === "queued") {
+      const tip = formatCompactTypingTip(info);
+      return `<div class="im-bubble is-queued is-compact" tabindex="0" data-tip="${esc(tip)}" aria-label="${esc(tip)}"><span class="im-dots is-queued" aria-hidden="true"><span></span><span></span><span></span></span></div>`;
+    }
+    if (info.health === "stuck") {
+      const txt = formatStuckTypingText(info);
+      const pausedLbl = tx("collie.typing.stuckStopped", "动效已暂停");
+      const actionsHtml = renderRouterStuckActionsHTML(info.paneId);
+      return `<div class="im-bubble is-stuck"><div class="im-main"><span class="im-alert-ico" aria-hidden="true">!</span><span class="im-text">${esc(txt)}</span><span class="im-meta-tag is-stuck">${esc(pausedLbl)}</span></div>${actionsHtml}</div>`;
+    }
+    if (info.health === "slow") {
+      const txt = info.isRetrying
+        ? tx("collie.typing.retrying", "{name} 正在自动重试…", { name })
+        : tx("collie.typing.slowSilent", "{name} 处理较久 · 暂无新输出", { name });
+      const meta = formatSlowTypingMeta(info);
+      const metaHtml = `<span class="im-meta-tag is-slow"${meta ? "" : " hidden"}>${esc(meta)}</span>`;
+      const noteHtml = info.busyTopicCount > 1
+        ? `<div class="td-wk-note">${esc(tx("collie.typing.multiTopic", "正并行处理 {n} 个话题", { n: info.busyTopicCount }))}</div>`
+        : "";
+      return `<div class="im-bubble is-slow"><div class="im-main"><span class="im-dots is-slow" aria-hidden="true"><span></span><span></span><span></span></span><span class="im-text">${esc(txt)}</span>${metaHtml}</div></div>${noteHtml}`;
+    }
+    const tip = formatCompactTypingTip(info);
+    return `<div class="im-bubble is-active is-compact" tabindex="0" data-tip="${esc(tip)}" aria-label="${esc(tip)}"><span class="im-dots" aria-hidden="true"><span></span><span></span><span></span></span></div>`;
+  }
   function isSuperWorkingRetrying(r) {
     return !!(r && r.turn_kind === "chat" && !r.replied && !r.dreaming && !r.handover && r.activity === "retrying");
   }
@@ -20832,9 +21059,10 @@
       if (superBusyShowTimer) { clearTimeout(superBusyShowTimer); superBusyShowTimer = 0; }
       superWorkingTurnActive = false;
       stopSuperWorkingRotate();
+      const name = identityDisplayName();
       const text = r.status === "blocked"
-        ? tx("collie.banner.blocked", "Collie 在等你在电脑上确认")
-        : tx("collie.banner.dreaming", "Collie 在做梦，整理完记忆会自己醒来");
+        ? tx("collie.banner.blocked", "{name} 在等你在电脑上确认", { name })
+        : tx("collie.banner.dreaming", "{name} 在做梦，整理完记忆会自己醒来", { name });
       superBusyShown = { text, cls: "working-row say " + collieDot(r.status), rotating: false, phase: r.status };
       return superBusyShown;
     }
@@ -20843,15 +21071,55 @@
       clearSuperSilentAck();
       if (superBusyHideTimer) { clearTimeout(superBusyHideTimer); superBusyHideTimer = 0; }
       const alreadyWorkingPhase = superBusyShown?.phase === "working";
-      if (opts.immediate || opts.busyTimer || alreadyWorkingPhase || retrying) {
+      const offline = isHubDisconnected();
+      const hInfo = resolveRouterHealthInfo(r, { retrying });
+      const nonNormalHealth = offline || hInfo.health === "stuck" || (hInfo.health === "slow" && !retrying);
+      if (opts.immediate || opts.busyTimer || alreadyWorkingPhase || retrying || nonNormalHealth) {
         if (superBusyShowTimer) { clearTimeout(superBusyShowTimer); superBusyShowTimer = 0; }
-        const rotating = !retrying;
-        if (rotating && !superWorkingTurnActive) {
-          superWorkingQuipIdx = pickNextSuperWorkingIdx(superWorkingQuipIdx);
+        const name = identityDisplayName();
+        if (offline) {
+          superWorkingTurnActive = false;
+          stopSuperWorkingRotate();
+          superBusyShown = {
+            text: tx("collie.typing.offline", "连接已断开，重连后同步 {name} 状态", { name }),
+            cls: "working-row say is-offline",
+            rotating: false,
+            phase: "working",
+            health: "offline",
+          };
+        } else if (hInfo.health === "stuck") {
+          superWorkingTurnActive = false;
+          stopSuperWorkingRotate();
+          const text = formatStuckTypingText(hInfo);
+          superBusyShown = {
+            text,
+            cls: "working-row say is-health-stuck",
+            rotating: false,
+            phase: "working",
+            health: "stuck",
+            healthInfo: hInfo,
+          };
+        } else if (hInfo.health === "slow" && !retrying) {
+          superWorkingTurnActive = false;
+          stopSuperWorkingRotate();
+          const text = tx("collie.typing.slowSilent", "{name} 处理较久 · 暂无新输出", { name });
+          superBusyShown = {
+            text,
+            cls: "working-row say is-health-slow",
+            rotating: false,
+            phase: "working",
+            health: "slow",
+            healthInfo: hInfo,
+          };
+        } else {
+          const rotating = !retrying;
+          if (rotating && !superWorkingTurnActive) {
+            superWorkingQuipIdx = pickNextSuperWorkingIdx(superWorkingQuipIdx);
+          }
+          superWorkingTurnActive = rotating;
+          const text = resolveSuperWorkingText(r);
+          superBusyShown = { text, cls: "working-row say working", rotating, phase: "working", health: "active" };
         }
-        superWorkingTurnActive = rotating;
-        const text = resolveSuperWorkingText(r);
-        superBusyShown = { text, cls: "working-row say working", rotating, phase: "working" };
       } else if (!superBusyShowTimer) {
         superBusyShowTimer = setTimeout(() => {
           superBusyShowTimer = 0;
@@ -20875,9 +21143,20 @@
       if (superBusyShowTimer) { clearTimeout(superBusyShowTimer); superBusyShowTimer = 0; }
       superWorkingTurnActive = false;
       stopSuperWorkingRotate();
+      const name = identityDisplayName();
+      if (isHubDisconnected()) {
+        superBusyShown = {
+          text: tx("collie.typing.offline", "连接已断开，重连后同步 {name} 状态", { name }),
+          cls: "working-row say is-offline",
+          rotating: false,
+          phase: "queued",
+          health: "offline",
+        };
+        return superBusyShown;
+      }
       const waking = !r.alive || r.status === "starting";
       const text = waking
-        ? tx("collie.banner.starting", "Collie 正在醒来…")
+        ? tx("collie.banner.starting", "{name} 正在醒来…", { name })
         : tx("collie.banner.received", "已收到，马上看…");
       superBusyShown = {
         text,
@@ -22567,6 +22846,17 @@
 
   // ───────────────────────────── Super-Chat Render Sub-Renderers (hoisted functions, zero TDZ)
   function syncSuperWorkingRow(wk, st, r, allEntries, opts, ctx) {
+    if (wk && !wk._routerHealthBound && typeof wk.addEventListener === "function") {
+      wk._routerHealthBound = true;
+      wk.addEventListener("click", (e) => {
+        const nudgeBtn = e.target?.closest?.("[data-router-nudge]");
+        if (nudgeBtn) {
+          e.preventDefault();
+          e.stopPropagation();
+          triggerRouterNudge();
+        }
+      });
+    }
     const rawBusyInfo = resolveSuperBusy(r, allEntries, opts || {});
     const busyInfo = anchorWin ? null : rawBusyInfo;
     const busy = busyInfo?.text || null;
@@ -22574,6 +22864,34 @@
     if (busyChanged) ctx.ensureLiveAnchor();
     st.hidden = !!busy;
     let keepWkLeaving = false;
+    const syncWorkingHealthExtra = (wrapEl) => {
+      if (!wrapEl) return;
+      const h = busyInfo?.health || "";
+      const hi = busyInfo?.healthInfo || null;
+      let extraHtml = "";
+      if (busy && (h === "slow" || h === "stuck") && hi) {
+        if (h === "stuck") {
+          const pausedLbl = tx("collie.typing.stuckStopped", "动效已暂停");
+          extraHtml = `<span class="wk-health-meta is-stuck">${esc(pausedLbl)}</span>${renderRouterStuckActionsHTML(hi.paneId || "")}`;
+        } else {
+          const meta = formatSlowTypingMeta(hi);
+          if (meta) extraHtml = `<span class="wk-health-meta is-slow">${esc(meta)}</span>`;
+        }
+      }
+      const curExtra = wrapEl.querySelector?.(":scope > .wk-health-extra") || wrapEl.querySelector?.(".wk-health-extra");
+      if (!extraHtml) {
+        if (curExtra && curExtra.parentNode === wrapEl) wrapEl.removeChild(curExtra);
+        wk._healthExtraSig = "";
+        return;
+      }
+      const sig = `${h}|${routerNudgeInFlight ? 1 : 0}|${extraHtml}`;
+      if (curExtra && wk._healthExtraSig === sig) return;
+      wk._healthExtraSig = sig;
+      const nextExtra = parseSuperNode(`<span class="wk-health-extra">${extraHtml}</span>`);
+      if (!nextExtra) return;
+      if (curExtra && curExtra.parentNode === wrapEl) wrapEl.replaceChild(nextExtra, curExtra);
+      else wrapEl.appendChild(nextExtra);
+    };
     if (busy) {
       if (superSilentAckLeaveTimer) { clearTimeout(superSilentAckLeaveTimer); superSilentAckLeaveTimer = 0; }
       cancelSuperSilentAckCollapse(wk);
@@ -22609,6 +22927,11 @@
       if (curTextEl) {
         const swapTarget = curTextEl.parentElement?.classList?.contains?.("wk-wrap") ? curTextEl.parentElement : curTextEl;
         syncSilentAckPaw(swapTarget);
+        if (wk._avatarRev !== identityProfile.rev) {
+          const avEl = wk.querySelector?.(":scope > .avatar") || wk.querySelector?.(".avatar");
+          if (avEl) avEl.innerHTML = collieAvatarImgHTML();
+          wk._avatarRev = identityProfile.rev;
+        }
       }
       if (busy !== effectivePrev) {
         if (curTextEl) {
@@ -22655,10 +22978,14 @@
           }
         } else {
           wk._swapTargetText = "";
+          wk._avatarRev = identityProfile.rev;
           const flashIconHtml = isSilentAckFlash ? (busyInfo.iconHtml || ICON_SILENT_PAW) : "";
           wk.innerHTML = `<span class="avatar">${collieAvatarImgHTML()}</span><span class="wk-wrap">${flashIconHtml}<span class="wk-t">${esc(busy)}</span></span>`;
         }
       }
+      const wrapAfter = wk.querySelector?.(".wk-wrap");
+      if (wrapAfter) syncWorkingHealthExtra(wrapAfter);
+      if (busyInfo.health === "slow" || busyInfo.health === "stuck") scheduleRouterHealthTick();
       if (!ctx.wasWorking) {
         if (view === "collie" && !ctx.drawerSideBySide && !document.hidden && !prefersReducedMotion()) {
           const enterDelay = busyInfo.enterDelay || "";
@@ -22689,6 +23016,8 @@
       else stopSuperWorkingRotate();
     } else {
       stopSuperWorkingRotate();
+      if (!activeThreadRoot || $("#td-working")?.hidden) stopRouterHealthTick();
+      syncWorkingHealthExtra(wk.querySelector?.(".wk-wrap"));
       if (wk._enterTimer) { clearTimeout(wk._enterTimer); wk._enterTimer = 0; }
       wk._enterDelayUntil = 0;
       if (wk._swapTimer) { clearTimeout(wk._swapTimer); wk._swapTimer = 0; }
@@ -24422,7 +24751,7 @@
         ? (superBusyShown.phase === "working" || superBusyShown.phase === "queued" || superBusyShown.phase === "waking")
         : (!wk.classList?.contains?.("blocked") && !wk.classList?.contains?.("dreaming"))
     );
-    const prevBusy = wasWorking ? wk.textContent : "";
+    const prevBusy = wasWorking ? (wk.querySelector?.(".wk-t")?.textContent ?? wk.textContent) : "";
     const r = sup.router || {};
     const allEntries = chatEntries();
     reconcileStaleReplyTo(allEntries);
@@ -54691,8 +55020,9 @@
       const a = agentByName.get(n);
       return `${n}:${w?.label || a?.label || ""}:${a ? effectiveAgentStatus(a) : (w ? workerStatus(w) : "")}`;
     }).join(",")).join(";");
+    const routerHealthKey = isHubDisconnected() ? "offline" : String(sup.router?.health || "");
     const rowsKey = [topicRenderKey(), pendingKey, activeWorkersKey, pendingChatDeleteSig(), pinnedTopicsFingerprint(),
-      readCursorId, serverReadCursorId, _sessionReadGen, activeThreadRoot, curLang()].join("|");
+      readCursorId, serverReadCursorId, _sessionReadGen, activeThreadRoot, curLang(), identityProfile.rev, routerHealthKey].join("|");
     if (_nextTopicRecentExpireAt && now > _nextTopicRecentExpireAt) invalidateCollieThreadsMenu({ keepDomSig: true });
     const nbColdLoading = isNotebookColdLoading();
     const input = rowsKey + "|" + dayBounds() + "|" + nbColdLoading + "|" + (sup.earlier ? 1 : 0);
@@ -54781,6 +55111,8 @@
     // Stable DOM signature: intentionally excludes notesExpanded so CSS 0fr -> 1fr runs without DOM rebuild.
     const sig = JSON.stringify([
       curLang(),
+      identityProfile.rev,
+      routerHealthKey,
       dayBounds(),
       activeThreadRoot || "",
       allRows.length,
@@ -54815,10 +55147,23 @@
       const isAct = !!th.rootId && activeThreadRoot === th.rootId, stuck = !!hasBlockedWorker;
       const waitingNextText = hasWaitingTimer && waitingTimerNextRun ? when(waitingTimerNextRun) : "";
       const waitingCueActive = !!hasWaitingTimer && !stuck && !pending && !hasCollieBusy && !hasActiveWorker;
-      const dotCls = stuck ? "is-stuck" : pending ? "is-attn" : hasCollieBusy ? "is-collie-busy" : hasActiveWorker ? "is-worker" : unread ? "is-unread" : hasWaitingTimer ? "is-waiting" : inProgress ? "" : "is-idle";
+      const collieBusyTone = hasCollieBusy
+        ? (routerHealthKey === "stuck" ? "stuck" : routerHealthKey === "slow" ? "slow" : "busy")
+        : "";
+      const dotCls = stuck ? "is-stuck" : pending ? "is-attn"
+        : hasCollieBusy ? (collieBusyTone === "stuck" ? "is-collie-stuck" : collieBusyTone === "slow" ? "is-collie-slow" : "is-collie-busy")
+        : hasActiveWorker ? "is-worker" : unread ? "is-unread" : hasWaitingTimer ? "is-waiting" : inProgress ? "" : "is-idle";
       const urgentCue = notebookUrgentCue(stuck, pendingKind);
+      const idName = identityDisplayName();
+      const collieBusyCue = (hasCollieBusy && !urgentCue)
+        ? (collieBusyTone === "stuck"
+          ? { kind: "collie-stuck", label: tx("notes.collieStuckCue", "{name} 疑似卡住", { name: idName }) }
+          : collieBusyTone === "slow"
+            ? { kind: "collie-slow", label: tx("notes.collieSlowCue", "{name} 耗时较久", { name: idName }) }
+            : null)
+        : null;
       const unreadCueActive = !!(unread && !inProgress && !pending && !stuck && !hasCollieBusy);
-      const cue = urgentCue || (unreadCueActive
+      const cue = urgentCue || collieBusyCue || (unreadCueActive
         ? { kind: "unread", label: tx("notes.unreadCue", "未读") }
         : (waitingCueActive
           ? {
@@ -54831,7 +55176,11 @@
       const srPrefix = urgentCue
         ? urgentCue.prefix
         : hasCollieBusy
-          ? tx("notes.collieBusyPrefix", "Collie 处理中，")
+          ? (collieBusyTone === "stuck"
+            ? tx("notes.collieStuckPrefix", "{name} 疑似卡住，", { name: idName })
+            : collieBusyTone === "slow"
+              ? tx("notes.collieSlowPrefix", "{name} 耗时较久，", { name: idName })
+              : tx("notes.collieBusyPrefix", "{name} 处理中，", { name: idName }))
           : unreadCueActive
             ? tx("notes.unreadPrefix", "未读，")
             : waitingCueActive
@@ -54841,7 +55190,7 @@
               : "";
       const hasProgress = !!(progress && progress.total > 0);
       const taskRingState = (hasActiveWorker || hasCollieBusy || (progress?.doing || 0) > 0) ? "active" : "idle";
-      const showProgressRing = !!(hasProgress && !stuck && !pending && !unreadCueActive);
+      const showProgressRing = !!(hasProgress && !stuck && !pending && !unreadCueActive && collieBusyTone !== "stuck");
       const leadHtml = showProgressRing
         ? `<span class="th-pop-dot np-task-compact-dot${dotCls ? " " + dotCls : ""}" aria-hidden="true"></span>${taskRingSVG(progress.done || 0, progress.doing || 0, progress.total, taskRingState, hasActiveWorker)}${srPrefix ? `<span class="visually-hidden">${esc(srPrefix)}</span>` : ""}`
         : `<span class="th-pop-dot${dotCls ? " " + dotCls : ""}" aria-hidden="true"></span>${srPrefix ? `<span class="visually-hidden">${esc(srPrefix)}</span>` : ""}`;
@@ -55094,6 +55443,7 @@
   const tdWorkersEl = $("#td-workers");
   const tdBodyEl = $("#td-body");
   const tdListEl = $("#td-list");
+  const tdWorkingEl = $("#td-working");
   const tdComposer = $("#td-composer");
   const tdInput = $("#td-input");
   const tdSendBtn = $("#td-send");
@@ -55505,6 +55855,11 @@
       tdListEl._tdRoot = "";
       tdListEl._tdNodes = null;
     }
+    if (tdWorkingEl) {
+      tdWorkingEl.hidden = true;
+      tdWorkingEl.innerHTML = "";
+      tdWorkingEl._tdWkSig = "";
+    }
     if (tdTitleEl) {
       tdTitleEl.textContent = "";
       tdTitleEl.title = "";
@@ -55886,6 +56241,172 @@
     return { mutated: added + updated + removed + moved > 0, added, updated, removed, reused, fullRebuild: false, changedNodes };
   }
 
+  function resolveThreadWorkingState(th) {
+    if (!th || !th.rootId) return null;
+    if (hydratedFromCache && !liveSuperSynced) return null;
+    if (sup.paused) return null;
+    const r = sup.router || {};
+    const authBlocked = !!(!r.alive && r.status !== "starting" && r.error?.code === "auth");
+    const regionBlocked = !!(r.status !== "starting" && r.status !== "working" && r.error?.code === "region");
+    if (authBlocked || regionBlocked || r.status === "dreaming" || r.status === "blocked") return null;
+
+    const idSet = new Set();
+    if (th.rootId) idSet.add(th.rootId);
+    for (const id of th.entryIDs || []) { if (id) idSet.add(id); }
+    for (const m of th.list || []) { if (m?.id) idSet.add(m.id); }
+
+    const msMap = sup.msg_states && typeof sup.msg_states === "object" ? sup.msg_states : {};
+    let hasProcessing = false;
+    let procRetrying = false;
+    let procSince = "";
+    let hasQueued = false;
+    let queuedSince = "";
+    for (const id of idSet) {
+      const ms = msMap[id];
+      if (!ms || !ms.state) continue;
+      if (ms.state === "processing") {
+        hasProcessing = true;
+        if (ms.reason === "retrying") procRetrying = true;
+        if (ms.since && (!procSince || toValidTs(ms.since) < toValidTs(procSince))) procSince = ms.since;
+      } else if (ms.state === "queued" && ms.reason !== "paused" && ms.reason !== "auth") {
+        hasQueued = true;
+        if (ms.since && (!queuedSince || toValidTs(ms.since) < toValidTs(queuedSince))) queuedSince = ms.since;
+      }
+    }
+
+    let hasLocalSend = false;
+    let localSendAt = "";
+    for (const p of pendingSays || []) {
+      if (!p) continue;
+      const reId = p.re?.entry || "";
+      const sameEntry = !!(reId && idSet.has(reId));
+      const sameTopic = !!(th.topicKey && p.topic && normalizeTopicKey(p.topic) === th.topicKey);
+      if (sameEntry || sameTopic) {
+        hasLocalSend = true;
+        if (p.at && (!localSendAt || toValidTs(p.at) < toValidTs(localSendAt))) localSendAt = p.at;
+      }
+    }
+
+    const topicBusy = !!th.routerBusy;
+    if (!hasProcessing && !topicBusy && !hasQueued && !hasLocalSend) return null;
+
+    let busyTopicCount = 0;
+    const seenBusyRoots = new Set();
+    for (const t of [...(sup.topics || []), ...(sup.threads || [])]) {
+      if (t?.root_id && t.router_busy && !seenBusyRoots.has(t.root_id)) {
+        seenBusyRoots.add(t.root_id);
+        busyTopicCount++;
+      }
+    }
+    if ((hasProcessing || topicBusy) && !seenBusyRoots.has(th.rootId)) busyTopicCount++;
+
+    const now = Date.now();
+    if (isHubDisconnected()) {
+      return {
+        phase: "offline",
+        offline: true,
+        health: "",
+        elapsedMs: 0,
+        silentMs: 0,
+        busyTopicCount,
+      };
+    }
+
+    if (hasProcessing || topicBusy) {
+      const fallbackSince = procSince || th.routerBusySince || "";
+      const hInfo = resolveRouterHealthInfo(r, { now, fallbackSince, retrying: procRetrying });
+      return {
+        phase: "working",
+        offline: false,
+        busyTopicCount,
+        ...hInfo,
+      };
+    }
+
+    const waking = !r.alive || r.status === "starting";
+    const startMs = toValidTs(queuedSince || localSendAt);
+    return {
+      phase: waking ? "waking" : "queued",
+      offline: false,
+      health: "active",
+      elapsedMs: startMs > 0 ? Math.max(0, now - startMs) : 0,
+      silentMs: 0,
+      isRetrying: false,
+      nudged: false,
+      paneId: String(r.pane_id || "").trim(),
+      busyTopicCount,
+    };
+  }
+  function syncThreadWorkingRow(th, opts = null) {
+    if (!tdWorkingEl) return false;
+    const state = resolveThreadWorkingState(th);
+    const wasHidden = !!tdWorkingEl.hidden;
+    const wasAtBottom = !tdBodyEl
+      || tdBodyEl.clientHeight <= 0
+      || (tdBodyEl.scrollHeight - tdBodyEl.scrollTop - tdBodyEl.clientHeight <= AT_BOTTOM_PX + 24);
+    if (!state) {
+      if (!wasHidden || tdWorkingEl._tdWkSig) {
+        tdWorkingEl.hidden = true;
+        tdWorkingEl.innerHTML = "";
+        tdWorkingEl._tdWkSig = "";
+        tdWorkingEl.className = "td-working";
+      }
+      if (!(superBusyShown?.health === "slow" || superBusyShown?.health === "stuck")) {
+        stopRouterHealthTick();
+      }
+      return false;
+    }
+    // Structural signature intentionally excludes elapsed/silent buckets so live
+    // timer ticks patch data-tip/aria-label/meta in place without rebuilding DOM
+    // nodes (preserving hover tooltip state, action buttons, and 3-dot animations).
+    const structSig = [
+      curLang(),
+      identityProfile.rev,
+      state.phase,
+      state.offline ? 1 : 0,
+      state.health || "",
+      state.isRetrying ? 1 : 0,
+      state.nudged ? 1 : 0,
+      state.paneId || "",
+      state.busyTopicCount > 1 ? state.busyTopicCount : 0,
+      routerNudgeInFlight ? 1 : 0,
+    ].join("|");
+    if (structSig !== tdWorkingEl._tdWkSig || wasHidden) {
+      tdWorkingEl._tdWkSig = structSig;
+      const who = identityDisplayName();
+      const avHtml = `<span class="td-av collie" aria-hidden="true">${collieAvatarImgHTML()}</span>`;
+      const bubbleHtml = renderRouterTypingBubbleHTML(state);
+      const compact = isCompactTypingState(state);
+      const toneCls = state.offline ? "offline" : (state.phase === "working" ? (state.health || "active") : state.phase);
+      tdWorkingEl.className = `td-working is-${toneCls}${compact ? " is-compact" : ""}`;
+      tdWorkingEl.innerHTML = compact
+        ? `<div class="td-rail">${avHtml}</div><div class="td-content">${bubbleHtml}</div>`
+        : `<div class="td-rail">${avHtml}</div><div class="td-content"><div class="td-node-top td-wk-top"><span class="td-who">${esc(who)}</span></div>${bubbleHtml}</div>`;
+      if (compact) {
+        const bubbleEl = tdWorkingEl.querySelector?.(".im-bubble.is-compact");
+        if (bubbleEl) bubbleEl._imLastTip = formatCompactTypingTip(state);
+      }
+      tdWorkingEl.hidden = false;
+      if (opts?.allowAutoScroll && wasAtBottom && tdBodyEl) {
+        setTdScrollTop(tdBodyEl.scrollHeight, 120);
+      }
+    } else {
+      patchRouterTypingBubbleInPlace(tdWorkingEl, state);
+    }
+    if (!state.offline && (state.phase === "working" || state.phase === "queued" || state.phase === "waking")) {
+      scheduleRouterHealthTick();
+    }
+    return true;
+  }
+  function refreshThreadWorkingLive() {
+    if (!activeThreadRoot || !tdWorkingEl || tdWorkingEl.hidden) return false;
+    const allEntries = allKnownEntries();
+    const info = computeReplyThreads(allEntries);
+    const th = resolveThread(info, activeThreadRoot, activeThreadAnchor);
+    if (!th) return false;
+    return syncThreadWorkingRow(th, { allowAutoScroll: false });
+  }
+
   function renderThreadDrawer(opts = {}) {
     if (!tdDrawer || !tdListEl) return;
     const allEntries = opts.allEntries || allKnownEntries();
@@ -56214,6 +56735,9 @@
         hydrateRichNodes(tdListEl, tdChangedNodes);
       }
     }
+    syncThreadWorkingRow(th, {
+      allowAutoScroll: !holdOpenFocus && !opts.focusMsgId && typeof opts.restoreScrollTop !== "number",
+    });
     updateThreadTargetBanner(th, info.byId);
     syncThreadComposerHint();
     syncThreadSendBtn();
@@ -56749,6 +57273,10 @@
     tdSmoothScrolling = false;
     activeThreadRoot = null;
     activeThreadAnchor = "";
+    stopRouterHealthTick();
+    if (view === "collie" && !document.hidden && (superBusyShown?.health === "slow" || superBusyShown?.health === "stuck")) {
+      scheduleRouterHealthTick();
+    }
     _threadTopicDetail = null;
     drawerReplyTarget = null;
     drawerReplyExcerpt = "";
@@ -56945,6 +57473,19 @@
       const th = resolveThread(info, activeThreadRoot, activeThreadAnchor);
       if (th) updateThreadTargetBanner(th, info.byId);
       tdInput?.focus({ preventScroll: true });
+    });
+    tdWorkingEl?.addEventListener("click", (e) => {
+      const nudgeBtn = e.target?.closest?.("[data-router-nudge]");
+      if (nudgeBtn) {
+        e.preventDefault();
+        e.stopPropagation();
+        triggerRouterNudge();
+        return;
+      }
+      const termLink = e.target?.closest?.("a[data-router-term]");
+      if (termLink && !isDesktopDrawerViewport()) {
+        closeThreadDrawer({ immediate: true, skipReturnPop: true });
+      }
     });
     tdListEl?.addEventListener("click", (e) => {
       const tdDis = e.target.closest("[data-dismiss]");

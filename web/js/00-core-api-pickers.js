@@ -397,6 +397,7 @@
     }
     try { renderSide(); } catch {}
     try { renderSuper({ force: true }); } catch {}
+    try { invalidateCollieThreadsMenu?.(); renderCollieThreadsMenu?.(); } catch {}
     try { renderThreadDrawer(); } catch {}
     try { window.__collieRefreshSearchResults?.(); } catch {}
     try { syncReplyDraftWho(); } catch {}
