@@ -802,39 +802,42 @@
       return res;
     };
 
+    let listContentIndent = 0;
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i];
 
-      const fm = line.match(/^( {0,3})(\x60{3,}|~{3,})(.*)$/);
+      const fm = line.match(/^([ \t]*)(\x60{3,}|~{3,})(.*)$/);
       if (fm && !(fm[2][0] === "\x60" && fm[3].includes("\x60"))) {
-        const fenceIndent = fm[1].length;
-        const fenceCh = fm[2][0];
-        const fenceLen = fm[2].length;
-        const fenceTag = String(fm[3] || "").trim().split(/[\s:{}]/)[0].toLowerCase().replace(/^language-/, "");
-        const closeRe = new RegExp(`^ {0,3}${fenceCh}{${fenceLen},}[ \\t]*$`);
-        const bodyLines = [];
-        let j = i + 1;
-        while (j < lines.length && !closeRe.test(lines[j])) {
-          let cl = lines[j];
-          if (fenceIndent > 0) {
-            let strip = 0;
-            while (strip < fenceIndent && strip < cl.length && cl[strip] === " ") strip++;
-            cl = cl.slice(strip);
+        const fenceIndent = measureMdIndent(fm[1]);
+        const allowedIndent = listContentIndent > 0 ? listContentIndent + 3 : 3;
+        if (fenceIndent <= allowedIndent) {
+          const fenceCh = fm[2][0];
+          const fenceLen = fm[2].length;
+          const fenceTag = String(fm[3] || "").trim().split(/[\s:{}]/)[0].toLowerCase().replace(/^language-/, "");
+          const maxCloseIndent = Math.max(3, fenceIndent);
+          const bodyLines = [];
+          let j = i + 1;
+          while (j < lines.length) {
+            const cm = lines[j].match(/^([ \t]*)(\x60{3,}|~{3,})[ \t]*$/);
+            if (cm && cm[2][0] === fenceCh && cm[2].length >= fenceLen && measureMdIndent(cm[1]) <= maxCloseIndent) break;
+            bodyLines.push(stripMdIndent(lines[j], fenceIndent));
+            j++;
           }
-          bodyLines.push(cl);
-          j++;
+          let special = null;
+          if (fenceTag === "metrics") special = formatMetricsFence(bodyLines);
+          else if (fenceTag === "steps") special = formatStepsFence(bodyLines);
+          if (special) {
+            for (const fl of special) out.push(fl);
+          } else {
+            for (const bl of bodyLines) out.push(bl.replace(/[ \t]+$/, ""));
+          }
+          i = j;
+          continue;
         }
-        let special = null;
-        if (fenceTag === "metrics") special = formatMetricsFence(bodyLines);
-        else if (fenceTag === "steps") special = formatStepsFence(bodyLines);
-        if (special) {
-          for (const fl of special) out.push(fl);
-        } else {
-          for (const bl of bodyLines) out.push(bl.replace(/[ \t]+$/, ""));
-        }
-        i = j;
-        continue;
       }
+      const liCol = listItemContentIndent(line);
+      if (liCol > 0) listContentIndent = liCol;
+      else if (line.trim() && measureMdIndent((line.match(/^[ \t]*/) || [""])[0]) === 0) listContentIndent = 0;
 
       if (/^\s*(?:[-*_](?:\s*[-*_]){2,}|={3,})\s*$/.test(line)) {
         out.push("");

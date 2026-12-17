@@ -632,7 +632,7 @@
           const inner = trimmed.slice(2, -2);
           if (inner.trim() && !hasUnescapedToken(inner, "$$")) {
             blocks.push(renderMath(inner, true));
-            outLines.push(`\u0000${blocks.length - 1}\u0000`);
+            outLines.push(`${line.match(/^[ \t]*/)[0]}\u0000${blocks.length - 1}\u0000`);
             continue;
           }
         }
@@ -649,7 +649,7 @@
                 const expr = [afterOpen, ...rawLines.slice(i + 1, j), beforeClose].join("\n").trim();
                 if (expr) {
                   blocks.push(renderMath(expr, true));
-                  outLines.push(`\u0000${blocks.length - 1}\u0000`);
+                  outLines.push(`${line.match(/^[ \t]*/)[0]}\u0000${blocks.length - 1}\u0000`);
                   i = j;
                   matched = true;
                 }
@@ -665,7 +665,7 @@
           const inner = trimmed.slice(2, -2);
           if (!hasUnescapedToken(inner, "\\]") && looksLikeLatexMath(inner)) {
             blocks.push(renderMath(inner, true));
-            outLines.push(`\u0000${blocks.length - 1}\u0000`);
+            outLines.push(`${line.match(/^[ \t]*/)[0]}\u0000${blocks.length - 1}\u0000`);
             continue;
           }
         }
@@ -682,7 +682,7 @@
                 const expr = [afterOpen, ...rawLines.slice(i + 1, j), beforeClose].join("\n").trim();
                 if (looksLikeLatexMath(expr)) {
                   blocks.push(renderMath(expr, true));
-                  outLines.push(`\u0000${blocks.length - 1}\u0000`);
+                  outLines.push(`${line.match(/^[ \t]*/)[0]}\u0000${blocks.length - 1}\u0000`);
                   i = j;
                   matched = true;
                 }
@@ -755,25 +755,65 @@
     }
     return h1.toString(16).padStart(8, "0") + h2.toString(16).padStart(8, "0");
   }
+  function measureMdIndent(str) {
+    let w = 0;
+    for (let i = 0; i < str.length; i++) {
+      w += str[i] === "\t" ? (4 - (w % 4)) : 1;
+    }
+    return w;
+  }
+  function stripMdIndent(line, cols) {
+    if (cols <= 0) return line;
+    let w = 0, idx = 0;
+    while (idx < line.length && w < cols) {
+      const ch = line[idx];
+      if (ch === " ") { w += 1; idx++; }
+      else if (ch === "\t") { w += (4 - (w % 4)); idx++; }
+      else break;
+    }
+    return line.slice(idx);
+  }
+  function listItemContentIndent(line) {
+    const m = line.match(/^([ \t]*)(?:[-*+•]|\d+[.)])([ \t]+)/);
+    if (!m) return -1;
+    const base = measureMdIndent(m[1]);
+    const markerStart = m[1].length;
+    const contentStart = m[0].length;
+    let w = base;
+    for (let i = markerStart; i < contentStart; i++) {
+      w += line[i] === "\t" ? (4 - (w % 4)) : 1;
+    }
+    return w;
+  }
   function stripFencedBlocks(src, replacement = " ") {
     const lines = String(src || "").replace(/\r\n?/g, "\n").split("\n");
     const out = [];
+    let listContentIndent = 0;
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i];
-      const m = line.match(/^( {0,3})(`{3,}|~{3,})(.*)$/);
+      const m = line.match(/^([ \t]*)(`{3,}|~{3,})(.*)$/);
       if (m) {
+        const indent = measureMdIndent(m[1]);
         const fenceCh = m[2][0];
         const fenceLen = m[2].length;
         const info = m[3];
-        if (!(fenceCh === "`" && info.includes("`"))) {
-          const closeRe = new RegExp(`^ {0,3}${fenceCh}{${fenceLen},}[ \\t]*$`);
+        const allowedIndent = listContentIndent > 0 ? listContentIndent + 3 : 3;
+        if (indent <= allowedIndent && !(fenceCh === "`" && info.includes("`"))) {
+          const maxCloseIndent = Math.max(3, indent);
           let j = i + 1;
-          while (j < lines.length && !closeRe.test(lines[j])) j++;
+          while (j < lines.length) {
+            const cm = lines[j].match(/^([ \t]*)(`{3,}|~{3,})[ \t]*$/);
+            if (cm && cm[2][0] === fenceCh && cm[2].length >= fenceLen && measureMdIndent(cm[1]) <= maxCloseIndent) break;
+            j++;
+          }
           if (replacement) out.push(replacement);
           i = j;
           continue;
         }
       }
+      const liCol = listItemContentIndent(line);
+      if (liCol > 0) listContentIndent = liCol;
+      else if (line.trim() && measureMdIndent((line.match(/^[ \t]*/) || [""])[0]) === 0) listContentIndent = 0;
       out.push(line);
     }
     return out.join("\n");
@@ -947,35 +987,36 @@
   function extractFencedBlocks(text, blocks, inlineFn = null, opts = null) {
     const lines = String(text || "").split("\n");
     const out = [];
+    let listContentIndent = 0;
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i];
-      const m = line.match(/^( {0,3})(`{3,}|~{3,})(.*)$/);
+      const m = line.match(/^([ \t]*)(`{3,}|~{3,})(.*)$/);
       if (m) {
-        const indent = m[1].length;
+        const indentStr = m[1];
+        const indent = measureMdIndent(indentStr);
         const fenceCh = m[2][0];
         const fenceLen = m[2].length;
         const info = m[3];
-        if (!(fenceCh === "`" && info.includes("`"))) {
-          const closeRe = new RegExp(`^ {0,3}${fenceCh}{${fenceLen},}[ \\t]*$`);
+        const allowedIndent = listContentIndent > 0 ? listContentIndent + 3 : 3;
+        if (indent <= allowedIndent && !(fenceCh === "`" && info.includes("`"))) {
+          const maxCloseIndent = Math.max(3, indent);
           const bodyLines = [];
           let j = i + 1;
           for (; j < lines.length; j++) {
-            if (closeRe.test(lines[j])) break;
-            let cl = lines[j];
-            if (indent > 0) {
-              let strip = 0;
-              while (strip < indent && strip < cl.length && cl[strip] === " ") strip++;
-              cl = cl.slice(strip);
-            }
-            bodyLines.push(cl);
+            const cm = lines[j].match(/^([ \t]*)(`{3,}|~{3,})[ \t]*$/);
+            if (cm && cm[2][0] === fenceCh && cm[2].length >= fenceLen && measureMdIndent(cm[1]) <= maxCloseIndent) break;
+            bodyLines.push(stripMdIndent(lines[j], indent));
           }
           const isOpenFence = j >= lines.length;
           blocks.push(renderFencedBlock(info, bodyLines.join("\n"), inlineFn, opts?.streaming && isOpenFence ? { streamingOpen: true } : null));
-          out.push(`\u0000${blocks.length - 1}\u0000`);
+          out.push(`${indentStr}\u0000${blocks.length - 1}\u0000`);
           i = j;
           continue;
         }
       }
+      const liCol = listItemContentIndent(line);
+      if (liCol > 0) listContentIndent = liCol;
+      else if (line.trim() && measureMdIndent((line.match(/^[ \t]*/) || [""])[0]) === 0) listContentIndent = 0;
       out.push(line);
     }
     return out.join("\n");
@@ -3211,8 +3252,7 @@
       : "";
     const openFenceAttr = streamingOpen ? ' data-stream-open-fence="1"' : "";
     return `<div class="md-code${isDiff ? " is-diff" : ""}${cornerTagInner ? " has-tag" : ""}${collapsible ? " is-collapsed" : ""}" data-code-block${openFenceAttr}${collapsible ? ` data-foldable="1" data-total-lines="${totalLines}" data-head-lines="${CODE_FOLD_HEAD}"` : ""}>` +
-      codeBarHtml +
-      `<div class="md-code-surface"><div class="md-code-body"><pre><code${lang ? ` data-lang="${lang.id}"` : ""}>${bodyCodeHtml}</code></pre></div>${foldBtnHtml}</div></div>`;
+      `<div class="md-code-surface">${codeBarHtml}<div class="md-code-body"><pre><code${lang ? ` data-lang="${lang.id}"` : ""}>${bodyCodeHtml}</code></pre></div>${foldBtnHtml}</div></div>`;
   }
   function renderMdGallery(rawItems) {
     if (!rawItems?.length) return "";
@@ -3559,7 +3599,50 @@
     };
     const parseBlockLines = (lines, depth = 0, trailingImgs = null) => {
       const out = [];
+      const MAX_LIST_DEPTH = 4;
       let list = null, para = [], galleryBuf = [];
+      const matchTaskItem = (ln) => ln.match(/^([ \t]*)[-*+•]\s+\[([ xX])\]\s+(.*)$/);
+      const matchListItem = (ln) => {
+        const um = ln.match(/^([ \t]*)[-*•]\s+(.*)$/);
+        if (um) return { tag: "ul", indent: measureMdIndent(um[1]), start: 1, text: um[2] };
+        const om = ln.match(/^([ \t]*)(\d+)[.)]\s+(.*)$/);
+        if (om) return { tag: "ol", indent: measureMdIndent(om[1]), start: parseInt(om[2], 10) || 1, text: om[3] };
+        return null;
+      };
+      const matchPlaceholder = (ln) => ln.match(/^([ \t]*)(\u0000\d+\u0000)[ \t]*$/);
+      const nextNonBlankIndex = (fromIdx) => {
+        for (let k = fromIdx; k < lines.length; k++) {
+          if (lines[k].trim()) return k;
+        }
+        return -1;
+      };
+      const renderTaskList = (items) =>
+        `<ul class="md-task-list">${items.map((it) => `<li class="md-task-item${it.done ? " is-done" : ""}"${it.depth ? ` data-depth="${it.depth}"` : ""}><span class="md-task-box" role="img" aria-label="${esc(it.done ? tx("md.taskDone", "已完成") : tx("md.taskTodo", "未完成"))}">${it.done ? ICON_TASK_BOX_DONE : ICON_TASK_BOX_TODO}</span><span class="md-task-text">${inline(it.text)}</span></li>`).join("")}</ul>`;
+      const renderListFrame = (frame) => {
+        const startAttr = frame.tag === "ol" && frame.start > 1
+          ? ` start="${frame.start}" style="--ol-start:${frame.start - 1}"`
+          : "";
+        const body = frame.items.map((it) => {
+          let inner = inline(it.text);
+          if (it.cont && it.cont.length) inner += "<br>" + it.cont.map(inline).join("<br>");
+          if (it.children && it.children.length) {
+            for (const ch of it.children) {
+              if (ch.type === "list") inner += renderListFrame(ch.frame);
+              else if (ch.type === "task") inner += renderTaskList(ch.items);
+              else if (ch.type === "raw") inner += ch.html;
+            }
+          }
+          return `<li>${inner}</li>`;
+        }).join("");
+        return `<${frame.tag}${startAttr}>${body}</${frame.tag}>`;
+      };
+      const makeListFrame = (tag, indent, start, firstText) => ({
+        tag,
+        indent,
+        start,
+        hasAttachedZeroBlock: false,
+        items: [{ text: firstText, cont: [], children: [] }],
+      });
       const flushPara = () => { if (para.length) { out.push(`<p>${para.map(inline).join("<br>")}</p>`); para = []; } };
       const flushGallery = () => {
         if (galleryBuf.length) {
@@ -3570,9 +3653,9 @@
       const flushList = () => {
         if (!list) return;
         if (list.kind === "task") {
-          out.push(`<ul class="md-task-list">${list.items.map((it) => `<li class="md-task-item${it.done ? " is-done" : ""}"${it.depth ? ` data-depth="${it.depth}"` : ""}><span class="md-task-box" role="img" aria-label="${esc(it.done ? tx("md.taskDone", "已完成") : tx("md.taskTodo", "未完成"))}">${it.done ? ICON_TASK_BOX_DONE : ICON_TASK_BOX_TODO}</span><span class="md-task-text">${inline(it.text)}</span></li>`).join("")}</ul>`);
+          out.push(renderTaskList(list.items));
         } else {
-          out.push(`<${list.tag}${list.start > 1 ? ` start="${list.start}" style="--ol-start:${list.start - 1}"` : ""}>${list.items.map((x) => `<li>${inline(x)}</li>`).join("")}</${list.tag}>`);
+          out.push(renderListFrame(list.root));
         }
         list = null;
       };
@@ -3691,21 +3774,98 @@
           out.push(`<div class="md-table-card${lastNumCls}" data-table-card data-cols="${colCount}"><div class="md-float-acts md-table-acts"><button type="button" class="mini-btn" data-copy-table="tsv" aria-label="${esc(tx("md.copyTableTsvAria", "复制表格（TSV）"))}">${ICON_MD_COPY}<span class="md-copy-lbl">${esc(tx("md.copyTableBtn", "复制表格"))}</span></button><button type="button" class="mini-btn" data-copy-table="md" aria-label="${esc(tx("md.copyTableMdAria", "复制 Markdown 表格"))}"><span class="md-copy-lbl">MD</span></button></div><div class="md-table-vp" data-table-vp><div class="md-table" tabindex="0" role="region" aria-label="${esc(tx("md.tableAria", "数据表格（{rows} 行 × {cols} 列）", { rows: rowCount, cols: colCount }))}"><table><thead><tr>${headHtml}</tr></thead><tbody>${bodyHtml}</tbody></table></div></div></div>`);
           continue;
         }
-        if (/^\u0000\d+\u0000$/.test(line.trim())) { flushPara(); flushList(); out.push(line.trim()); continue; }
-        if (/^\s{0,3}([-*_])(\s*\1){2,}\s*$/.test(line)) { flushPara(); flushList(); out.push("<hr>"); continue; }
-        if ((m = line.match(/^(#{1,4})\s+(.*)$/))) { flushPara(); flushList(); const h = Math.min(m[1].length + 1, 4); out.push(`<h${h}>${inline(m[2])}</h${h}>`); continue; }
-        if ((m = line.match(/^(\s*)[-*+•]\s+\[([ xX])\]\s+(.*)$/))) {
+        if ((m = matchPlaceholder(line))) {
           flushPara();
-          if (!list || list.kind !== "task") { flushList(); list = { kind: "task", tag: "ul", items: [], start: 1 }; }
-          const indentLen = (m[1] || "").replace(/\t/g, "  ").length;
-          list.items.push({ done: m[2] !== " ", text: m[3], depth: Math.min(2, Math.floor(indentLen / 2)) });
+          const blockIndent = measureMdIndent(m[1]);
+          const token = m[2];
+          if (list && list.kind === "tree") {
+            const hadBlankBefore = li > 0 && !lines[li - 1].trim();
+            if (blockIndent >= 2) {
+              while (list.stack.length > 1 && blockIndent < list.stack[list.stack.length - 1].indent) {
+                list.stack.pop();
+              }
+              const top = list.stack[list.stack.length - 1];
+              top.items[top.items.length - 1].children.push({ type: "raw", html: token });
+              continue;
+            }
+            if (list.stack.length > 1) {
+              const nextIdx = nextNonBlankIndex(li + 1);
+              const nextItem = nextIdx >= 0 ? matchListItem(lines[nextIdx]) : null;
+              const nextContinuesNested = !!(nextItem && nextItem.indent >= list.stack[0].indent + 2);
+              const top = list.stack[list.stack.length - 1];
+              if (!hadBlankBefore || nextContinuesNested || top.hasAttachedZeroBlock) {
+                top.items[top.items.length - 1].children.push({ type: "raw", html: token });
+                top.hasAttachedZeroBlock = true;
+                continue;
+              }
+            }
+          }
+          flushList();
+          out.push(token);
           continue;
         }
-        if ((m = line.match(/^\s*[-*•]\s+(.*)$/)) || (m = line.match(/^\s*\d+[.)]\s+(.*)$/))) {
-          const tag = /^\s*\d/.test(line) ? "ol" : "ul";
+        if (/^\s{0,3}([-*_])(\s*\1){2,}\s*$/.test(line)) { flushPara(); flushList(); out.push("<hr>"); continue; }
+        if ((m = line.match(/^(#{1,4})\s+(.*)$/))) { flushPara(); flushList(); const h = Math.min(m[1].length + 1, 4); out.push(`<h${h}>${inline(m[2])}</h${h}>`); continue; }
+        if ((m = matchTaskItem(line))) {
           flushPara();
-          if (!list || list.kind !== tag) { flushList(); list = { kind: tag, tag, items: [], start: parseInt(line) || 1 }; }
-          list.items.push(m[1]);
+          const indent = measureMdIndent(m[1]);
+          const done = m[2] !== " ";
+          const itemText = m[3];
+          if (list && list.kind === "tree") {
+            while (list.stack.length > 1 && indent < list.stack[list.stack.length - 2].indent + 2) {
+              list.stack.pop();
+            }
+            const top = list.stack[list.stack.length - 1];
+            if (indent >= top.indent + 2 && top.items.length > 0) {
+              const parentItem = top.items[top.items.length - 1];
+              const lastChild = parentItem.children[parentItem.children.length - 1];
+              if (lastChild && lastChild.type === "task") {
+                const relDepth = Math.min(2, Math.floor(Math.max(0, indent - lastChild.baseIndent) / 2));
+                lastChild.items.push({ done, text: itemText, depth: relDepth });
+              } else {
+                parentItem.children.push({ type: "task", baseIndent: indent, items: [{ done, text: itemText, depth: 0 }] });
+              }
+              continue;
+            }
+          }
+          if (!list || list.kind !== "task") { flushList(); list = { kind: "task", tag: "ul", items: [], start: 1 }; }
+          const indentLen = (m[1] || "").replace(/\t/g, "  ").length;
+          list.items.push({ done, text: itemText, depth: Math.min(2, Math.floor(indentLen / 2)) });
+          continue;
+        }
+        const listItem = matchListItem(line);
+        if (listItem) {
+          flushPara();
+          if (!list || list.kind !== "tree") {
+            flushList();
+            const root = makeListFrame(listItem.tag, listItem.indent, listItem.start, listItem.text);
+            list = { kind: "tree", root, stack: [root] };
+            continue;
+          }
+          let top = list.stack[list.stack.length - 1];
+          if (listItem.indent >= top.indent + 2 && top.items.length > 0 && list.stack.length - 1 < MAX_LIST_DEPTH) {
+            const child = makeListFrame(listItem.tag, listItem.indent, listItem.start, listItem.text);
+            top.items[top.items.length - 1].children.push({ type: "list", frame: child });
+            list.stack.push(child);
+            continue;
+          }
+          while (list.stack.length > 1 && listItem.indent < list.stack[list.stack.length - 2].indent + 2) {
+            list.stack.pop();
+          }
+          top = list.stack[list.stack.length - 1];
+          if (top.tag === listItem.tag) {
+            top.items.push({ text: listItem.text, cont: [], children: [] });
+          } else if (list.stack.length === 1) {
+            flushList();
+            const root = makeListFrame(listItem.tag, listItem.indent, listItem.start, listItem.text);
+            list = { kind: "tree", root, stack: [root] };
+          } else {
+            list.stack.pop();
+            const parent = list.stack[list.stack.length - 1];
+            const sibling = makeListFrame(listItem.tag, listItem.indent, listItem.start, listItem.text);
+            parent.items[parent.items.length - 1].children.push({ type: "list", frame: sibling });
+            list.stack.push(sibling);
+          }
           continue;
         }
         if ((m = line.match(/^ {0,3}&gt;\s?(.*)$/))) {
@@ -3718,7 +3878,46 @@
           out.push(renderQuoteBlock(qLines, depth));
           continue;
         }
-        if (!line.trim()) { flushPara(); flushList(); continue; }
+        if (!line.trim()) {
+          flushPara();
+          if (list && list.kind === "tree") {
+            const nextIdx = nextNonBlankIndex(li + 1);
+            if (nextIdx >= 0) {
+              const nextLn = lines[nextIdx];
+              const nextItem = matchListItem(nextLn);
+              if (nextItem && (nextItem.indent >= list.stack[0].indent + 2 || (nextItem.indent === list.root.indent && nextItem.tag === list.root.tag))) {
+                continue;
+              }
+              const nextTask = matchTaskItem(nextLn);
+              if (nextTask && measureMdIndent(nextTask[1]) >= list.stack[0].indent + 2) {
+                continue;
+              }
+              const nextPh = matchPlaceholder(nextLn);
+              if (nextPh) {
+                const phIndent = measureMdIndent(nextPh[1]);
+                if (phIndent >= 2) continue;
+                if (list.stack.length > 1) {
+                  const afterPhIdx = nextNonBlankIndex(nextIdx + 1);
+                  const afterPhItem = afterPhIdx >= 0 ? matchListItem(lines[afterPhIdx]) : null;
+                  const top = list.stack[list.stack.length - 1];
+                  if ((afterPhItem && afterPhItem.indent >= list.stack[0].indent + 2) || top.hasAttachedZeroBlock) {
+                    continue;
+                  }
+                }
+              }
+            }
+          }
+          flushList();
+          continue;
+        }
+        if (list && list.kind === "tree" && !para.length && !(li > 0 && !lines[li - 1].trim())) {
+          const lineIndent = measureMdIndent((line.match(/^[ \t]*/) || [""])[0]);
+          const top = list.stack[list.stack.length - 1];
+          if (lineIndent >= top.indent + 2 && top.items.length > 0) {
+            top.items[top.items.length - 1].cont.push(line.trim());
+            continue;
+          }
+        }
         flushList();
         para.push(line);
       }

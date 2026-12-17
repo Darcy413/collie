@@ -2292,7 +2292,16 @@ html.is-idle .working-row .wk-t {
   padding-left: 0;
 }
 .msg.assistant :is(ul, ol):not([class]) :is(ul, ol):not([class]) {
-  margin: .32em 0 .2em;
+  margin: .26em 0 .18em;
+}
+.msg.assistant :is(ul, ol):not([class]) :is(ul, ol):not([class]) > li {
+  margin: .26em 0;
+}
+.msg.assistant :is(ul, ol):not([class]) > li > :is(ul, ol):not([class]):last-child {
+  margin-bottom: 0;
+}
+.msg.assistant li > ul.md-task-list {
+  margin: .28em 0 .18em;
 }
 .msg.assistant ul:not([class]) > li {
   position: relative;
@@ -2321,6 +2330,7 @@ html.is-idle .working-row .wk-t {
   height: 4.5px;
 }
 .msg.assistant ol:not([class]) {
+  --ol-start: 0;
   counter-reset: cm-ol var(--ol-start, 0);
 }
 .msg.assistant ol:not([class]) > li {
@@ -8618,6 +8628,7 @@ a.td-worker.is-ended:hover { color: var(--fg-2); }
 .td-text > :not(.grounding-meta):has(+ :is(.reply-receipt, .reply-receipt-wrap, .inplace-receipts)) { margin-bottom: 0; }
 .td-text p { margin: 0 0 .65em; }
 .td-text ul, .td-text ol { margin: .3em 0 .6em; padding-left: 1.25em; }
+.td-text :is(ul, ol) :is(ul, ol) { margin: .22em 0 .14em; }
 .td-text li { margin: .26em 0; }
 .td-text pre { margin: .3em 0 .75em; padding: 10px 12px; font-size: 12px; }
 .td-text .md-table { margin: 10px 0; }
@@ -20360,7 +20371,7 @@ html.is-idle .inplace-receipt .rr-ico {
 
 .md-code {
   position: relative;
-  margin: 12px 0 16px;
+  margin: 8px 0 12px;
   display: flex;
   flex-direction: column;
   border: 0;
@@ -20371,21 +20382,37 @@ html.is-idle .inplace-receipt .rr-ico {
   max-width: 100%;
   contain: layout style;
 }
+.msg.assistant > :is(p, ul, ol) + .md-code {
+  margin-top: -.45em;
+}
+:is(.msg, .td-text, .mem-body, .fv-md, .rv-md) li > .md-code {
+  margin: 5px 0 8px;
+}
+:is(.msg, .td-text, .mem-body, .fv-md, .rv-md) li > .md-code:last-child {
+  margin-bottom: 3px;
+}
+.md-callout-body .md-code,
+.md-fold-body .md-code {
+  margin: 6px 0 8px;
+}
+.td-text .md-code {
+  margin: 6px 0 10px;
+}
 .md-code-bar {
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  gap: 6px;
-  align-self: flex-end;
-  height: 22px;
-  margin: 0 2px 4px 0;
-  padding: 0;
+  justify-content: flex-end;
+  gap: 5px;
+  min-height: 18px;
+  margin: 0;
+  padding: 4px 7px 0 14px;
   border: 0;
   background: transparent;
 }
 .md-code-lang {
   font: 500 11px/1 var(--sans);
   color: var(--fg-3);
-  opacity: .56;
+  opacity: .72;
   white-space: nowrap;
   flex: none;
   user-select: none;
@@ -20411,12 +20438,12 @@ html.is-idle .inplace-receipt .rr-ico {
   flex: none;
 }
 .md-code-bar .md-copy-btn {
-  height: 22px;
-  padding: 0 6px;
+  height: 18px;
+  padding: 0 5px;
   border: 0;
   font-size: 11px;
   color: var(--fg-3);
-  opacity: .44;
+  opacity: .6;
   transition: opacity .15s ease, background .12s ease, color .12s ease;
 }
 .md-code:hover .md-code-bar .md-copy-btn,
@@ -20439,17 +20466,17 @@ html.is-idle .inplace-receipt .rr-ico {
   font-weight: 550;
 }
 @media (hover: none), (pointer: coarse) {
-  .md-code-bar { gap: 6px; }
+  .md-code-bar { gap: 5px; padding: 3px 6px 0 12px; }
   .md-code-bar .md-copy-btn {
     opacity: .82;
     position: relative;
-    height: 26px;
-    padding: 0 8px;
+    height: 20px;
+    padding: 0 6px;
   }
   .md-code-bar .md-copy-btn::after {
     content: "";
     position: absolute;
-    inset: -6px -4px -2px -4px;
+    inset: -6px -4px -5px -4px;
   }
 }
 .md-code-surface {
@@ -20465,7 +20492,7 @@ html.is-idle .inplace-receipt .rr-ico {
 .md-code pre,
 .msg .md-code pre,
 .td-text .md-code pre {
-  margin: 0; padding: 13px 15px; overflow-x: hidden; overflow-y: hidden; tab-size: 4;
+  margin: 0; padding: 1px 15px 10px; overflow-x: hidden; overflow-y: hidden; tab-size: 4;
   background: transparent; color: var(--code-fg);
   border: 0; border-radius: 0;
   font: 12.5px/1.6 var(--mono);
@@ -20479,7 +20506,7 @@ html.is-idle .inplace-receipt .rr-ico {
 }
 .md-code.is-diff pre,
 .msg .md-code.is-diff pre,
-.td-text .md-code.is-diff pre { padding: 9px 0; }
+.td-text .md-code.is-diff pre { padding: 3px 0 8px; }
 .diff-line {
   display: block; padding: 1.5px 15px 1.5px 12px;
   border-left: 2px solid transparent;
@@ -20498,15 +20525,16 @@ html.is-idle .inplace-receipt .rr-ico {
 .diff-line.is-add .diff-sig { color: var(--hl-add); font-weight: 600; }
 .diff-line.is-del .diff-sig { color: var(--hl-del); font-weight: 600; }
 @media (max-width: 760px) {
-  .md-code { margin: 10px 0 14px; }
+  .md-code { margin: 7px 0 10px; }
+  .md-code-bar { padding: 3px 6px 0 12px; }
   .md-code pre,
   .msg .md-code pre,
   .td-text .md-code pre {
-    padding: 11px 12px; font-size: 12px; line-height: 1.58;
+    padding: 1px 12px 9px; font-size: 12px; line-height: 1.58;
   }
   .md-code.is-diff pre,
   .msg .md-code.is-diff pre,
-  .td-text .md-code.is-diff pre { padding: 9px 0; }
+  .td-text .md-code.is-diff pre { padding: 3px 0 8px; }
   .diff-line { padding: 2px 12px; }
   .md-code.is-diff .diff-line.has-sig {
     padding-left: calc(11px + 1.35em);

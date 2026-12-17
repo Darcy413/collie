@@ -8,9 +8,14 @@
   const STREAM_IMG_ONLY_RE = /^\s*(?:!\[[^\]\n]*\]\((?:<[^>\n]+>|(?:[^()\s"]|\([^()\s"]*\))+)(?:\s+(?:"[^"\n]*"|'[^'\n]*'))?\)\s*)+$/;
   const STREAM_CODE_HL_THROTTLE_MS = 320;
 
-  function isFenceClosingLine(line, ch, len) {
+  function isFenceClosingLine(line, ch, len, maxIndent = 3) {
     let i = 0;
-    while (i < 3 && line[i] === " ") i++;
+    let cols = 0;
+    while (i < line.length && (line[i] === " " || line[i] === "\t")) {
+      cols += line[i] === "\t" ? (4 - (cols % 4)) : 1;
+      if (cols > maxIndent) return false;
+      i++;
+    }
     let n = 0;
     while (line[i + n] === ch) n++;
     if (n < len) return false;
@@ -33,6 +38,7 @@
     let mathDelim = null;
     let detailsDepth = 0;
     let inTable = false;
+    let listContentIndent = 0;
     let prevBlockImageOnly = false;
     let seenNonBlank = false;
     let lastSafeSplit = 0;
@@ -44,7 +50,7 @@
       const trimmed = line.trim();
 
       if (fence) {
-        if (isFenceClosingLine(line, fence.ch, fence.len)) {
+        if (isFenceClosingLine(line, fence.ch, fence.len, Math.max(3, fence.indent))) {
           fence = null;
           prevBlockImageOnly = false;
           seenNonBlank = true;
@@ -67,28 +73,41 @@
       if (!trimmed) {
         inTable = false;
         if (detailsDepth === 0 && seenNonBlank && !prevBlockImageOnly && i < lines.length - 1) {
-          lastSafeSplit = nextPos;
+          let nextNonBlank = "";
+          for (let k = i + 1; k < lines.length; k++) {
+            if (lines[k].trim()) { nextNonBlank = lines[k]; break; }
+          }
+          if (!/^[ \t]+(?:[-*+•]\s+|\d+[.)]\s+|`{3,}|~{3,})/.test(nextNonBlank)) {
+            lastSafeSplit = nextPos;
+          }
         }
         pos = nextPos;
         continue;
       }
 
-      const fm = line.match(/^( {0,3})(`{3,}|~{3,})(.*)$/);
+      const fm = line.match(/^([ \t]*)(`{3,}|~{3,})(.*)$/);
       if (fm && !(fm[2][0] === "`" && fm[3].includes("`"))) {
-        fence = {
-          ch: fm[2][0],
-          len: fm[2].length,
-          indent: fm[1].length,
-          info: fm[3],
-          openLineOffset: pos,
-          bodyStartOffset: nextPos,
-        };
-        inTable = false;
-        prevBlockImageOnly = false;
-        seenNonBlank = true;
-        pos = nextPos;
-        continue;
+        const fCols = measureMdIndent(fm[1]);
+        const allowedIndent = listContentIndent > 0 ? listContentIndent + 3 : 3;
+        if (fCols <= allowedIndent) {
+          fence = {
+            ch: fm[2][0],
+            len: fm[2].length,
+            indent: fCols,
+            info: fm[3],
+            openLineOffset: pos,
+            bodyStartOffset: nextPos,
+          };
+          inTable = false;
+          prevBlockImageOnly = false;
+          seenNonBlank = true;
+          pos = nextPos;
+          continue;
+        }
       }
+      const liCol = listItemContentIndent(line);
+      if (liCol > 0) listContentIndent = liCol;
+      else if (measureMdIndent((line.match(/^[ \t]*/) || [""])[0]) === 0) listContentIndent = 0;
 
       if (trimmed.startsWith("$$")) {
         const singleClosed = trimmed.length > 4 && trimmed.endsWith("$$") && !isEscapedAt(trimmed, trimmed.length - 2);
