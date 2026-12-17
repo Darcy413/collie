@@ -25,6 +25,12 @@ func TestRouterTypingHealthUIAndNicknameBinding(t *testing.T) {
 	}
 	htmlSrc := string(htmlBytes)
 
+	demoCSSBytes, err := os.ReadFile(filepath.Join("..", "docs", "demo", "app.css"))
+	if err != nil {
+		t.Fatalf("read docs/demo/app.css: %v", err)
+	}
+	demoCSS := string(demoCSSBytes)
+
 	for name, body := range map[string]string{
 		"web/i18n.js":    i18nSrc,
 		"web/index.html": htmlSrc,
@@ -37,26 +43,48 @@ func TestRouterTypingHealthUIAndNicknameBinding(t *testing.T) {
 	if !strings.Contains(htmlSrc, `id="td-working" role="status" aria-live="polite" aria-atomic="true" hidden`) {
 		t.Fatal("web/index.html must mount #td-working with role=status and aria-live=polite inside #td-body")
 	}
-	for _, cssMarker := range []string{
-		"html.is-bg .im-dots span",
-		"html.is-idle .im-dots span",
-		".td-working",
-		".im-bubble.is-compact[data-tip]::after",
-		".im-bubble.is-slow",
-		".im-bubble.is-stuck",
-		".im-bubble.is-offline",
-		"@keyframes im-dot-bounce",
-		"@media (prefers-reduced-motion: reduce)",
-		"@media (forced-colors: active)",
-		".th-pop-cue.is-collie-slow",
-		".th-pop-cue.is-collie-stuck",
+	for _, cssTarget := range []struct {
+		name string
+		body string
+	}{
+		{"web/app.css", appCSS},
+		{"docs/demo/app.css", demoCSS},
 	} {
-		if !strings.Contains(appCSS, cssMarker) {
-			t.Fatalf("AppCSS missing expected router typing/health rule %q", cssMarker)
+		for _, cssMarker := range []string{
+			"html.is-bg .td-wk-paw",
+			"html.is-idle .td-wk-paw",
+			"html.is-bg .td-wk-phrase",
+			"html.is-idle .td-wk-phrase",
+			".td-working.is-inline",
+			".td-wk-inline[data-tip]::after",
+			".td-wk-paw.is-active",
+			"@keyframes td-wk-paw-step",
+			"@keyframes td-wk-paw-breathe",
+			"@keyframes td-wk-phrase-breathe",
+			".td-wk-bar.is-slow",
+			".td-wk-bar.is-stuck",
+			".td-wk-bar.is-offline",
+			"@media (prefers-reduced-motion: reduce)",
+			"@media (forced-colors: active)",
+			".th-pop-cue.is-collie-slow",
+			".th-pop-cue.is-collie-stuck",
+		} {
+			if !strings.Contains(cssTarget.body, cssMarker) {
+				t.Fatalf("%s missing expected frameless paw / health rule %q", cssTarget.name, cssMarker)
+			}
 		}
-	}
-	if strings.Contains(appCSS, ".td-working[hidden]") {
-		t.Fatal("AppCSS should rely on global [hidden] rule instead of redundant .td-working[hidden]")
+		for _, forbidden := range []string{
+			".im-bubble",
+			".im-dots",
+			"@keyframes im-dot-bounce",
+			"border-radius: 15px 15px 15px 5px",
+			"border-radius: 14px 14px 14px 5px",
+			".td-working[hidden]",
+		} {
+			if strings.Contains(cssTarget.body, forbidden) {
+				t.Fatalf("%s must not retain legacy iMessage bubble or redundant rule %q", cssTarget.name, forbidden)
+			}
+		}
 	}
 
 	tmpDir := t.TempDir()
@@ -123,26 +151,31 @@ function makeEl(id = "", tag = "DIV") {
       subBySel.clear();
       const dtMatch = this._html.match(/data-tip="([^"]*)"/);
       const arMatch = this._html.match(/aria-label="([^"]*)"/);
-      if (this._html.includes("im-bubble") && this._html.includes("is-compact")) {
-        const b = makeEl("", "DIV");
-        if (dtMatch) b.setAttribute("data-tip", dtMatch[1]);
-        if (arMatch) b.setAttribute("aria-label", arMatch[1]);
-        subBySel.set(".im-bubble.is-compact", b);
+      if (this._html.includes("td-wk-inline")) {
+        const inlineEl = makeEl("", "DIV");
+        if (dtMatch) inlineEl.setAttribute("data-tip", dtMatch[1]);
+        if (arMatch) inlineEl.setAttribute("aria-label", arMatch[1]);
+        const pm = this._html.match(/class="td-wk-phrase">([^<]*)</);
+        const phraseEl = makeEl("", "SPAN");
+        if (pm) phraseEl.textContent = pm[1];
+        subBySel.set(".td-wk-phrase", phraseEl);
+        inlineEl.querySelector = (s) => (s === ".td-wk-phrase" ? phraseEl : makeEl("", "DIV"));
+        subBySel.set(".td-wk-inline", inlineEl);
       }
-      if (this._html.includes("im-dots")) {
-        subBySel.set(".im-dots", makeEl("", "SPAN"));
+      if (this._html.includes("td-wk-paw")) {
+        subBySel.set(".td-wk-paw", makeEl("", "SVG"));
       }
-      if (this._html.includes("im-meta-tag is-slow")) {
+      if (this._html.includes("td-wk-meta is-slow")) {
         const m = makeEl("", "SPAN");
-        const mm = this._html.match(/im-meta-tag is-slow"[^>]*>([^<]*)</);
+        const mm = this._html.match(/td-wk-meta is-slow"[^>]*>([^<]*)</);
         if (mm) m.textContent = mm[1];
-        subBySel.set(".im-meta-tag.is-slow", m);
+        subBySel.set(".td-wk-meta.is-slow", m);
       }
-      if (this._html.includes('class="im-text"')) {
+      if (this._html.includes('class="td-wk-text"')) {
         const t = makeEl("", "SPAN");
-        const tm = this._html.match(/class="im-text">([^<]*)</);
+        const tm = this._html.match(/class="td-wk-text">([^<]*)</);
         if (tm) t.textContent = tm[1];
-        subBySel.set(".im-text", t);
+        subBySel.set(".td-wk-text", t);
       }
       if (this._html.includes("data-router-term")) {
         subBySel.set("[data-router-term]", makeEl("", "A"));
@@ -248,6 +281,7 @@ const hookCode = "\n  window.__testHook = {\n" +
   "    syncDrawerWorking(th, opts) { return syncThreadWorkingRow(th, opts); },\n" +
   "    headState(r) { return chpHeadState(r); },\n" +
   "    resolveSuper(r, es) { return resolveSuperBusy(r, es, { immediate: true }); },\n" +
+  "    currentThinkingPhrase() { return resolveCurrentThinkingPhrase(); },\n" +
   "    threads(es) { return computeReplyThreads(es); },\n" +
   "    healthTimerId() { return routerHealthTickTimer; },\n" +
   "    setView(v) { view = v; },\n" +
@@ -292,35 +326,89 @@ const thTimer = info1.allThreads.get("e4");
 
 assert.equal(H.syncDrawerWorking(thA, { allowAutoScroll: true }), true);
 assert.equal(tdWorkingEl.hidden, false);
-assert.ok(tdWorkingEl.className.includes("is-compact"), "active stage must use compact progressive-disclosure layout");
-assert.ok(tdWorkingEl.innerHTML.includes("im-bubble is-active is-compact"), "active stage must render compact 3-dot pill");
-assert.ok(tdWorkingEl.innerHTML.includes("im-dots"), "active stage must render iMessage 3-dot wave");
-assert.equal(tdWorkingEl.innerHTML.includes("im-text"), false, "active stage must omit visible text label");
-assert.equal(tdWorkingEl.innerHTML.includes("im-badge"), false, "active stage must omit green active badge");
+assert.ok(tdWorkingEl.className.includes("is-inline"), "active stage must use frameless inline layout");
+assert.ok(tdWorkingEl.innerHTML.includes("td-wk-inline is-active"), "active stage must render frameless inline paw row");
+assert.ok(tdWorkingEl.innerHTML.includes('<svg class="td-wk-paw is-active" viewBox="0 0 24 24" aria-hidden="true">'), "active stage must render monochrome SVG paw");
+const expectedPhrase = H.currentThinkingPhrase();
+assert.ok(expectedPhrase && tdWorkingEl.innerHTML.includes('<span class="td-wk-phrase">' + expectedPhrase + "</span>"), "active stage must render thinking phrase aligned with #super-working, got: " + tdWorkingEl.innerHTML);
+assert.equal(tdWorkingEl.innerHTML.includes("im-bubble"), false, "active stage must NOT render iMessage bubble");
+assert.equal(tdWorkingEl.innerHTML.includes("im-dots"), false, "active stage must NOT render iMessage 3 dots");
+assert.equal(tdWorkingEl.innerHTML.includes("🐾"), false, "active stage must NOT use native color emoji");
 assert.equal(tdWorkingEl.innerHTML.includes("td-wk-top"), false, "active stage must omit redundant sender name row");
-assert.equal(tdWorkingEl.innerHTML.includes('title="'), false, "compact pill must not emit native title attribute (avoid double tooltip)");
+assert.equal(tdWorkingEl.innerHTML.includes('title="'), false, "frameless row must not emit native title attribute (avoid double tooltip)");
 assert.ok(tdWorkingEl.innerHTML.includes('data-tip="Collie 正在处理… · 24s"'), "active stage data-tip must carry dynamic nickname + elapsed, got: " + tdWorkingEl.innerHTML);
 assert.ok(tdWorkingEl.innerHTML.includes('aria-label="Collie 正在处理… · 24s"'), "active stage aria-label must carry dynamic nickname + elapsed, got: " + tdWorkingEl.innerHTML);
 assert.equal(tdWorkingEl.innerHTML.includes("主 Agent"), false);
 
-// 1b) Consecutive live 1s ticks MUST NOT rewrite innerHTML or replace the bubble DOM node;
-//     data-tip and aria-label update in place so instant CSS hover tooltip & 3-dot animation never flicker!
+// 1b) Consecutive live 1s ticks MUST NOT rewrite innerHTML or replace the inline DOM nodes;
+//     data-tip and aria-label update in place so instant CSS hover tooltip & paw animation never flicker!
 const setsBeforeTicks = tdWorkingEl._innerHTMLSets;
-const bubbleRefBefore = tdWorkingEl.querySelector(".im-bubble.is-compact");
-assert.ok(bubbleRefBefore, "compact bubble element must exist");
+const inlineRefBefore = tdWorkingEl.querySelector(".td-wk-inline");
+const pawRefBefore = tdWorkingEl.querySelector(".td-wk-paw");
+const phraseRefBefore = tdWorkingEl.querySelector(".td-wk-phrase");
+assert.ok(inlineRefBefore, "frameless inline element must exist");
+assert.ok(pawRefBefore, "monochrome paw element must exist");
+assert.ok(phraseRefBefore, "thinking phrase element must exist");
 currentNow += 1000;
 H.syncDrawerWorking(thA, { allowAutoScroll: false });
 assert.equal(tdWorkingEl._innerHTMLSets, setsBeforeTicks, "1s tick must NOT rewrite innerHTML");
-assert.equal(tdWorkingEl.querySelector(".im-bubble.is-compact"), bubbleRefBefore, "1s tick must keep exact bubble DOM node reference");
-assert.equal(bubbleRefBefore.getAttribute("data-tip"), "Collie 正在处理… · 25s", "1s tick must update data-tip in place");
-assert.equal(bubbleRefBefore.getAttribute("aria-label"), "Collie 正在处理… · 25s", "1s tick must update aria-label in place");
+assert.equal(tdWorkingEl.querySelector(".td-wk-inline"), inlineRefBefore, "1s tick must keep exact inline DOM node reference");
+assert.equal(tdWorkingEl.querySelector(".td-wk-paw"), pawRefBefore, "1s tick must keep exact paw DOM node reference");
+assert.equal(tdWorkingEl.querySelector(".td-wk-phrase"), phraseRefBefore, "1s tick must keep exact phrase DOM node reference");
+assert.equal(inlineRefBefore.getAttribute("data-tip"), "Collie 正在处理… · 25s", "1s tick must update data-tip in place");
+assert.equal(inlineRefBefore.getAttribute("aria-label"), "Collie 正在处理… · 25s", "1s tick must update aria-label in place");
 currentNow += 2000;
 H.syncDrawerWorking(thA, { allowAutoScroll: false });
 assert.equal(tdWorkingEl._innerHTMLSets, setsBeforeTicks, "subsequent ticks must keep zero innerHTML rebuilds");
-assert.equal(tdWorkingEl.querySelector(".im-bubble.is-compact"), bubbleRefBefore, "bubble DOM node must stay stable across ticks");
-assert.equal(bubbleRefBefore.getAttribute("data-tip"), "Collie 正在处理… · 27s");
-assert.equal(bubbleRefBefore.getAttribute("aria-label"), "Collie 正在处理… · 27s");
+assert.equal(tdWorkingEl.querySelector(".td-wk-inline"), inlineRefBefore, "inline DOM node must stay stable across ticks");
+assert.equal(inlineRefBefore.getAttribute("data-tip"), "Collie 正在处理… · 27s");
+assert.equal(inlineRefBefore.getAttribute("aria-label"), "Collie 正在处理… · 27s");
 currentNow = Date.parse("2026-12-16T14:30:00.000Z");
+
+// 1c) Queued state renders frameless paw + queued status phrase (zero bubble/dots) and patches live ticks in place
+H.setSup({
+  router: { alive: true, status: "working", pane_id: "w1:p1", turn_kind: "chat", health: "active" },
+  entries: baseEntries, pending: [], pinned: [], workers: [],
+  msg_states: { e3: { state: "queued", since: "2026-12-16T14:29:48Z" } },
+  topics: [
+    { root_id: "e1", latest_id: "e3", latest_role: "user", latest_at: "2026-12-16T14:29:36Z", topic: "Order Pagination", total_count: 3, entry_ids: ["e1", "e2", "e3"], router_busy: false },
+  ],
+  threads: [],
+});
+const thQueued = H.threads(baseEntries).allThreads.get("e1");
+H.syncDrawerWorking(thQueued, { allowAutoScroll: false });
+assert.ok(tdWorkingEl.className.includes("is-inline"), "queued stage must use frameless inline layout");
+assert.ok(tdWorkingEl.innerHTML.includes("td-wk-inline is-queued"), "queued stage must render frameless queued row");
+assert.ok(tdWorkingEl.innerHTML.includes("td-wk-paw is-queued"), "queued stage must render monochrome queued paw");
+assert.ok(tdWorkingEl.innerHTML.includes('<span class="td-wk-phrase">排队等待 Collie 接手…</span>'), "queued stage must display queued phrase: " + tdWorkingEl.innerHTML);
+assert.ok(tdWorkingEl.innerHTML.includes('data-tip="排队等待 Collie 接手… · 12s"'), "queued data-tip must carry elapsed: " + tdWorkingEl.innerHTML);
+assert.equal(tdWorkingEl.innerHTML.includes("im-bubble"), false, "queued stage must NOT render iMessage bubble");
+assert.equal(tdWorkingEl.innerHTML.includes("im-dots"), false, "queued stage must NOT render iMessage 3 dots");
+const queuedSets = tdWorkingEl._innerHTMLSets;
+const queuedRef = tdWorkingEl.querySelector(".td-wk-inline");
+currentNow += 2000;
+H.syncDrawerWorking(thQueued, { allowAutoScroll: false });
+assert.equal(tdWorkingEl._innerHTMLSets, queuedSets, "queued tick must NOT rewrite innerHTML");
+assert.equal(queuedRef.getAttribute("data-tip"), "排队等待 Collie 接手… · 14s");
+currentNow = Date.parse("2026-12-16T14:30:00.000Z");
+
+// Restore active state for subsequent checks
+H.setSup({
+  router: {
+    alive: true, status: "working", pane_id: "w1:p1", turn_kind: "chat",
+    health: "active", stall_minutes: 12,
+    turn_started_at: "2026-12-16T14:29:36Z",
+    last_progress_at: "2026-12-16T14:29:50Z",
+  },
+  entries: baseEntries, pending: [], pinned: [], workers: [],
+  msg_states: { e3: { state: "processing", since: "2026-12-16T14:29:36Z" } },
+  topics: [
+    { root_id: "e1", latest_id: "e3", latest_role: "user", latest_at: "2026-12-16T14:29:36Z", topic: "Order Pagination", total_count: 3, entry_ids: ["e1", "e2", "e3"], router_busy: true, router_busy_since: "2026-12-16T14:29:36Z" },
+    { root_id: "e4", latest_id: "e5", latest_role: "collie", latest_at: "2026-12-16T14:21:00Z", topic: "Deploy Watch", total_count: 2, entry_ids: ["e4", "e5"], router_busy: false, has_waiting_timer: true, waiting_timer_next_run: "2026-12-16T15:00:00Z" },
+  ],
+  threads: [],
+});
+H.syncDrawerWorking(thA, { allowAutoScroll: false });
 
 // Waiting-timer topic without router_busy must NOT show #td-working
 assert.equal(H.syncDrawerWorking(thTimer, { allowAutoScroll: true }), false);
@@ -341,7 +429,7 @@ assert.equal(tdWorkingEl.innerHTML.includes("Collie 正在处理"), false);
 H.renderMenu();
 assert.ok(thPopList.innerHTML.includes("小牧 处理中，"), "custom nickname must update topic list prefix: " + thPopList.innerHTML);
 
-// 3) Stage 2 slow progressively expands with amber bubble + concise nickname copy + in-place meta tick (zero innerHTML rebuild)
+// 3) Stage 2 slow progressively expands into 1px zero-shadow status bar + breathing amber paw + in-place meta tick
 const slowRouter = {
   alive: true, status: "working", pane_id: "w1:p1", turn_kind: "chat",
   health: "slow", stall_minutes: 12,
@@ -358,22 +446,25 @@ H.setSup({
   threads: [],
 });
 H.syncDrawerWorking(H.threads(baseEntries).allThreads.get("e1"), { allowAutoScroll: true });
-assert.equal(tdWorkingEl.className.includes("is-compact"), false, "slow stage must progressively expand out of compact mode");
-assert.ok(tdWorkingEl.innerHTML.includes("is-slow"), "slow stage must render amber is-slow bubble");
-assert.ok(tdWorkingEl.innerHTML.includes("im-text"), "slow stage must reveal visible text");
+assert.equal(tdWorkingEl.className.includes("is-inline"), false, "slow stage must expand out of frameless inline mode");
+assert.ok(tdWorkingEl.innerHTML.includes("td-wk-bar is-slow"), "slow stage must render lightweight is-slow status bar");
+assert.ok(tdWorkingEl.innerHTML.includes("td-wk-paw is-slow"), "slow stage must render monochrome slow paw");
+assert.equal(tdWorkingEl.innerHTML.includes("im-dots"), false, "slow stage must NOT render iMessage 3 dots");
+assert.equal(tdWorkingEl.innerHTML.includes("td-wk-top"), false, "slow stage must omit redundant sender name row");
+assert.ok(tdWorkingEl.innerHTML.includes("td-wk-text"), "slow stage must reveal visible text");
 assert.ok(tdWorkingEl.innerHTML.includes("小牧 处理较久 · 暂无新输出"), "slow silent copy must use custom nickname: " + tdWorkingEl.innerHTML);
 // Main timeline slow state must NOT carry .working class (which would trigger shimmer color:transparent override)
 const supSlow = H.resolveSuper(slowRouter, baseEntries);
 assert.equal(supSlow.health, "slow");
 assert.equal(supSlow.cls, "working-row say is-health-slow", "main timeline slow must omit .working class so amber color renders cleanly");
-// Slow live tick updates .im-meta-tag in place without rebuilding innerHTML or .im-dots
+// Slow live tick updates .td-wk-meta in place without rebuilding innerHTML or .td-wk-paw
 const slowSets = tdWorkingEl._innerHTMLSets;
-const slowDotsRef = tdWorkingEl.querySelector(".im-dots");
-const slowMetaRef = tdWorkingEl.querySelector(".im-meta-tag.is-slow");
+const slowPawRef = tdWorkingEl.querySelector(".td-wk-paw");
+const slowMetaRef = tdWorkingEl.querySelector(".td-wk-meta.is-slow");
 currentNow += 5000;
 H.syncDrawerWorking(H.threads(baseEntries).allThreads.get("e1"), { allowAutoScroll: false });
 assert.equal(tdWorkingEl._innerHTMLSets, slowSets, "slow tick must NOT rewrite innerHTML");
-assert.equal(tdWorkingEl.querySelector(".im-dots"), slowDotsRef, "slow tick must preserve .im-dots DOM node");
+assert.equal(tdWorkingEl.querySelector(".td-wk-paw"), slowPawRef, "slow tick must preserve .td-wk-paw DOM node");
 assert.equal(slowMetaRef.textContent, "已 4m 5s · 静默 3m", "slow tick must update elapsed meta in place: " + slowMetaRef.textContent);
 currentNow = Date.parse("2026-12-16T14:30:00.000Z");
 
@@ -381,7 +472,7 @@ assert.equal(H.headState({ status: "working", health: "slow" }).dot, "warn");
 H.renderMenu();
 assert.ok(thPopList.innerHTML.includes("小牧 耗时较久"), "topic list must show slow cue with custom nickname");
 
-// 4) Stage 3 stuck -> progressively expands brick-red bubble, preserves action button DOM refs across ticks, uses dot="error", neutral nudged copy
+// 4) Stage 3 stuck -> expands lightweight 1px status bar with SVG alert icon, preserves action button DOM refs across ticks, uses dot="error", neutral nudged copy
 win.CollieI18n.setLang("en", { persist: false, notify: false });
 H.setNickname("Nova");
 const stuckRouter = {
@@ -400,8 +491,9 @@ H.setSup({
   threads: [],
 });
 H.syncDrawerWorking(H.threads(baseEntries).allThreads.get("e1"), { allowAutoScroll: true });
-assert.equal(tdWorkingEl.className.includes("is-compact"), false, "stuck stage must progressively expand out of compact mode");
-assert.ok(tdWorkingEl.innerHTML.includes("is-stuck"), "stuck stage must render is-stuck bubble");
+assert.equal(tdWorkingEl.className.includes("is-inline"), false, "stuck stage must expand out of frameless inline mode");
+assert.ok(tdWorkingEl.innerHTML.includes("td-wk-bar is-stuck"), "stuck stage must render lightweight is-stuck status bar");
+assert.ok(tdWorkingEl.innerHTML.includes("td-wk-alert-ico"), "stuck stage must render monochrome SVG alert icon");
 assert.ok(tdWorkingEl.innerHTML.includes("Nova may be stuck"), "en stuck copy must use custom nickname: " + tdWorkingEl.innerHTML);
 assert.ok(tdWorkingEl.innerHTML.includes("#/p/w1%3Ap9"), "stuck stage must link to router pane terminal");
 assert.ok(tdWorkingEl.innerHTML.includes('data-router-nudge="1"'), "stuck stage must include interrupt & resume button");
@@ -409,7 +501,7 @@ assert.ok(tdWorkingEl.innerHTML.includes('data-router-nudge="1"'), "stuck stage 
 const stuckSets = tdWorkingEl._innerHTMLSets;
 const termBtnRef = tdWorkingEl.querySelector("[data-router-term]");
 const nudgeBtnRef = tdWorkingEl.querySelector("[data-router-nudge]");
-const stuckTxtRef = tdWorkingEl.querySelector(".im-text");
+const stuckTxtRef = tdWorkingEl.querySelector(".td-wk-text");
 currentNow += 60000;
 H.syncDrawerWorking(H.threads(baseEntries).allThreads.get("e1"), { allowAutoScroll: false });
 assert.equal(tdWorkingEl._innerHTMLSets, stuckSets, "stuck tick must NOT rewrite innerHTML");
@@ -435,7 +527,7 @@ doc.hidden = false;
 doc.dispatchEvent({ type: "visibilitychange" });
 assert.ok(H.healthTimerId() > 0, "visibilitychange(visible) must resume routerHealthTickTimer while active");
 
-// 5) Background worker turn on topic keeps clean compact 3-dot pill with dynamic nickname (KISS, no router_busy_source)
+// 5) Background worker turn on topic keeps frameless paw + thinking phrase with dynamic nickname in data-tip
 win.CollieI18n.setLang("zh", { persist: false, notify: false });
 H.setSup({
   router: {
@@ -452,9 +544,10 @@ H.setSup({
   threads: [],
 });
 H.syncDrawerWorking(H.threads(baseEntries).allThreads.get("e1"), { allowAutoScroll: true });
-assert.ok(tdWorkingEl.innerHTML.includes('data-tip="Nova 正在处理… · 15s"'), "background topic turn compact pill keeps clean nickname + elapsed in data-tip: " + tdWorkingEl.innerHTML);
-assert.ok(tdWorkingEl.innerHTML.includes('aria-label="Nova 正在处理… · 15s"'), "background topic turn compact pill keeps clean nickname + elapsed in aria-label: " + tdWorkingEl.innerHTML);
-assert.equal(tdWorkingEl.innerHTML.includes("im-text"), false, "background active stage must stay compact 3-dot pill");
+assert.ok(tdWorkingEl.innerHTML.includes('data-tip="Nova 正在处理… · 15s"'), "background topic turn frameless row keeps clean nickname + elapsed in data-tip: " + tdWorkingEl.innerHTML);
+assert.ok(tdWorkingEl.innerHTML.includes('aria-label="Nova 正在处理… · 15s"'), "background topic turn frameless row keeps clean nickname + elapsed in aria-label: " + tdWorkingEl.innerHTML);
+assert.ok(tdWorkingEl.innerHTML.includes("td-wk-inline is-active"), "background active stage must use frameless paw row");
+assert.equal(tdWorkingEl.innerHTML.includes("td-wk-bar"), false, "background active stage must stay frameless (no alert bar)");
 
 // 6) atBottom scroll guard: when user scrolled up reading history, mounting #td-working must NOT hijack scrollTop
 tdWorkingEl.hidden = true;
@@ -465,12 +558,13 @@ tdBodyEl.scrollTop = 100; // far above bottom!
 H.syncDrawerWorking(H.threads(baseEntries).allThreads.get("e1"), { allowAutoScroll: true });
 assert.equal(tdBodyEl.scrollTop, 100, "mounting #td-working while scrolled up must NOT hijack scrollTop");
 
-// 7) SSE disconnect freezes bubble into calm static gray offline state (zero bouncing im-dots)
+// 7) SSE disconnect freezes into calm static gray offline status bar (zero animated paw or dots)
 H.setOffline(true);
 H.syncDrawerWorking(H.threads(baseEntries).allThreads.get("e1"), { allowAutoScroll: false });
-assert.ok(tdWorkingEl.innerHTML.includes("is-offline"), "SSE disconnect must render static offline bubble");
+assert.ok(tdWorkingEl.innerHTML.includes("td-wk-bar is-offline"), "SSE disconnect must render lightweight offline status bar");
 assert.ok(tdWorkingEl.innerHTML.includes("连接已断开，重连后同步 Nova 状态"), "offline copy must use custom nickname");
-assert.equal(tdWorkingEl.innerHTML.includes("im-dots"), false, "offline state must freeze/hide bouncing dots");
+assert.equal(tdWorkingEl.innerHTML.includes("td-wk-paw"), false, "offline state must hide animated paw");
+assert.equal(tdWorkingEl.innerHTML.includes("im-dots"), false, "offline state must have zero IM dots");
 
 console.log("router typing health UI & nickname tests passed!");
 `

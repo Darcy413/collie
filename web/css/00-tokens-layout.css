@@ -1905,8 +1905,10 @@ html.is-idle .dot::after,
 html.is-idle .tl-node-live::after,
 html.is-idle .working-row,
 html.is-idle .working-row .wk-t,
-html.is-bg .im-dots span,
-html.is-idle .im-dots span {
+html.is-bg .td-wk-paw,
+html.is-idle .td-wk-paw,
+html.is-bg .td-wk-phrase,
+html.is-idle .td-wk-phrase {
   animation-play-state: paused !important;
 }
 .status { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--fg-2); white-space: nowrap; flex: none; }

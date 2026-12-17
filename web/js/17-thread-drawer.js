@@ -1778,9 +1778,11 @@
       tdListEl._tdNodes = null;
     }
     if (tdWorkingEl) {
+      clearThreadWorkingPhraseSwap(tdWorkingEl);
       tdWorkingEl.hidden = true;
       tdWorkingEl.innerHTML = "";
       tdWorkingEl._tdWkSig = "";
+      tdWorkingEl.className = "td-working";
     }
     if (tdTitleEl) {
       tdTitleEl.textContent = "";
@@ -2389,6 +2391,7 @@
       || (tdBodyEl.scrollHeight - tdBodyEl.scrollTop - tdBodyEl.clientHeight <= AT_BOTTOM_PX + 24);
     if (!state) {
       if (!wasHidden || tdWorkingEl._tdWkSig) {
+        clearThreadWorkingPhraseSwap(tdWorkingEl);
         tdWorkingEl.hidden = true;
         tdWorkingEl.innerHTML = "";
         tdWorkingEl._tdWkSig = "";
@@ -2399,12 +2402,14 @@
       }
       return false;
     }
-    // Structural signature intentionally excludes elapsed/silent buckets so live
-    // timer ticks patch data-tip/aria-label/meta in place without rebuilding DOM
-    // nodes (preserving hover tooltip state, action buttons, and 3-dot animations).
+    // Structural signature intentionally excludes elapsed/silent buckets and
+    // rotating quip index so live timer ticks patch data-tip/aria-label/phrase/meta
+    // in place without rebuilding DOM nodes (preserving hover tooltip state, action
+    // buttons, and GPU paw animations).
     const structSig = [
       curLang(),
       identityProfile.rev,
+      thinkingPhrasePrefSig(),
       state.phase,
       state.offline ? 1 : 0,
       state.health || "",
@@ -2415,39 +2420,37 @@
       routerNudgeInFlight ? 1 : 0,
     ].join("|");
     if (structSig !== tdWorkingEl._tdWkSig || wasHidden) {
+      clearThreadWorkingPhraseSwap(tdWorkingEl);
       tdWorkingEl._tdWkSig = structSig;
-      const who = identityDisplayName();
       const avHtml = `<span class="td-av collie" aria-hidden="true">${collieAvatarImgHTML()}</span>`;
-      const bubbleHtml = renderRouterTypingBubbleHTML(state);
-      const compact = isCompactTypingState(state);
+      const indicatorHtml = renderThreadWorkingIndicatorHTML(state);
+      const inline = isInlineWorkingState(state);
       const toneCls = state.offline ? "offline" : (state.phase === "working" ? (state.health || "active") : state.phase);
-      tdWorkingEl.className = `td-working is-${toneCls}${compact ? " is-compact" : ""}`;
-      tdWorkingEl.innerHTML = compact
-        ? `<div class="td-rail">${avHtml}</div><div class="td-content">${bubbleHtml}</div>`
-        : `<div class="td-rail">${avHtml}</div><div class="td-content"><div class="td-node-top td-wk-top"><span class="td-who">${esc(who)}</span></div>${bubbleHtml}</div>`;
-      if (compact) {
-        const bubbleEl = tdWorkingEl.querySelector?.(".im-bubble.is-compact");
-        if (bubbleEl) bubbleEl._imLastTip = formatCompactTypingTip(state);
+      tdWorkingEl.className = `td-working is-${toneCls}${inline ? " is-inline" : ""}`;
+      tdWorkingEl.innerHTML = `<div class="td-rail">${avHtml}</div><div class="td-content">${indicatorHtml}</div>`;
+      if (inline) {
+        const inlineEl = tdWorkingEl.querySelector?.(".td-wk-inline");
+        if (inlineEl) inlineEl._wkLastTip = formatCompactTypingTip(state);
       }
       tdWorkingEl.hidden = false;
       if (opts?.allowAutoScroll && wasAtBottom && tdBodyEl) {
         setTdScrollTop(tdBodyEl.scrollHeight, 120);
       }
     } else {
-      patchRouterTypingBubbleInPlace(tdWorkingEl, state);
+      patchThreadWorkingIndicatorInPlace(tdWorkingEl, state, opts);
     }
     if (!state.offline && (state.phase === "working" || state.phase === "queued" || state.phase === "waking")) {
       scheduleRouterHealthTick();
     }
     return true;
   }
-  function refreshThreadWorkingLive() {
+  function refreshThreadWorkingLive(opts = null) {
     if (!activeThreadRoot || !tdWorkingEl || tdWorkingEl.hidden) return false;
     const allEntries = allKnownEntries();
     const info = computeReplyThreads(allEntries);
     const th = resolveThread(info, activeThreadRoot, activeThreadAnchor);
     if (!th) return false;
-    return syncThreadWorkingRow(th, { allowAutoScroll: false });
+    return syncThreadWorkingRow(th, { allowAutoScroll: false, ...(opts || {}) });
   }
 
   function renderThreadDrawer(opts = {}) {
@@ -3706,6 +3709,21 @@
       if (termLink && !isDesktopDrawerViewport()) {
         closeThreadDrawer({ immediate: true, skipReturnPop: true });
       }
+    });
+    tdWorkingEl?.addEventListener("keydown", (e) => {
+      if (e.key !== "Escape") return;
+      const inlineEl = e.target?.closest?.(".td-wk-inline[data-tip]");
+      if (inlineEl && !inlineEl.hasAttribute("data-tip-dismissed")) {
+        inlineEl.setAttribute("data-tip-dismissed", "1");
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    });
+    tdWorkingEl?.addEventListener("focusout", (e) => {
+      e.target?.closest?.(".td-wk-inline[data-tip-dismissed]")?.removeAttribute("data-tip-dismissed");
+    });
+    tdWorkingEl?.addEventListener("pointerleave", () => {
+      tdWorkingEl.querySelector?.(".td-wk-inline[data-tip-dismissed]")?.removeAttribute("data-tip-dismissed");
     });
     tdListEl?.addEventListener("click", (e) => {
       const tdDis = e.target.closest("[data-dismiss]");
