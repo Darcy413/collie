@@ -4633,27 +4633,22 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
 #v-collie .thread > .mine + .say:not(.working-row) { margin-top: calc(34px - var(--thread-gap)); }
 #v-collie .thread > .say:not(.working-row) + .say:not(.cont):not(.working-row),
 #v-collie .thread > .say:not(.working-row) + .mine { margin-top: calc(40px - var(--thread-gap)); }
-/* Same-topic consecutive Collie messages: omit duplicate top bar & hairline, tighten to ~12px */
+/* Same-topic consecutive Collie messages: omit duplicate top bar & hairline while
+   reserving static clearance (26px plain / 28px after closed .inplace-receipts)
+   for the 21-22px floating .msg-acts bar so hover and grounding never overlap text. */
 #v-collie .thread > .say:not(.working-row) + .say.cont.is-same-topic {
   --say-cont-pt: 0px;
-  margin-top: calc(12px - var(--thread-gap));
+  margin-top: calc(26px - var(--thread-gap));
   padding-top: 0;
+}
+#v-collie .thread > .say:not(.working-row):has(> .msg.assistant > .msg-acts + .inplace-receipts):not(:has(> .msg.assistant > .reply-inline.is-comment)) + .say.cont.is-same-topic {
+  margin-top: calc(28px - var(--thread-gap));
 }
 #v-collie .thread > .say:not(.working-row) + .say.cont.is-same-topic::after {
   content: none;
 }
 #v-collie .thread > .say:not(.working-row) + .say.cont.is-same-topic.in-active-thread::before {
   top: 4px;
-}
-@media (hover: hover) {
-  #v-collie .thread > .say:has(+ .say.is-same-topic) > .msg.assistant:not(:has(> .msg-acts + :is(.inplace-receipts, .reply-inline.is-comment))) > .msg-acts {
-    top: calc(100% - 3px);
-    padding: 0 6px 0 2px;
-    border: 1px solid var(--line);
-    border-radius: 7px;
-    background: var(--bg);
-    box-shadow: none;
-  }
 }
 @media (hover: none) and (pointer: coarse) {
   #v-collie .thread > .say:has(+ .say.cont.is-same-topic) > .msg.assistant > .msg-acts {
@@ -11758,7 +11753,7 @@ a.foot-status:focus-visible { outline: none; box-shadow: 0 0 0 2.5px color-mix(i
   }
   #v-collie .thread > .say:not(.working-row) + .say.cont.is-same-topic {
     --say-cont-pt: 0px;
-    margin-top: calc(12px - var(--thread-gap));
+    margin-top: calc(26px - var(--thread-gap));
   }
   #v-collie .thread > :is(.mine, .say:not(.working-row)) + .say.is-topic-switch:not(.cont) {
     --say-cont-pt: 22px;
@@ -18983,8 +18978,7 @@ html.is-idle .np-skel-bar { animation: none; }
    When only receipts exist (comment input closed), keep .msg-acts out of flow
    so receipts tuck cleanly 7px under the body with zero ghost gap; on desktop
    hover/focus-within it floats frameless and transparent below the receipt rail
-   without shifting layout, and adds a crisp zero-shadow backing only when
-   tightened directly above a same-topic follow-up (.say:has(+ .say.is-same-topic)). */
+   without shifting layout or overlapping the next turn. */
 #v-collie .say:is(:not(.has-copy-open), .has-co-check) .msg.assistant:has(> .reply-inline.is-comment) > .msg-acts {
   position: relative; left: auto; top: auto; margin: 0 0 0 -6px;
 }
@@ -19033,18 +19027,6 @@ html.is-idle .np-skel-bar { animation: none; }
     opacity: 1;
     visibility: visible;
     pointer-events: auto;
-  }
-  #v-collie .thread > .say:is(:not(.has-copy-open), .has-copy-open.has-co-check):has(+ .say.is-same-topic) > .msg.assistant:has(> .msg-acts + .inplace-receipts):not(:has(> .reply-inline.is-comment)) > .msg-acts {
-    padding: 0 6px 0 2px;
-    border: 1px solid transparent;
-    border-radius: 7px;
-  }
-  #v-collie .viewer.chatbg:not(.is-scrolling) .thread > .say:is(:not(.has-copy-open), .has-copy-open.has-co-check):has(+ .say.is-same-topic):hover > .msg.assistant:has(> .msg-acts + .inplace-receipts):not(:has(> .reply-inline.is-comment)) > .msg-acts,
-  #v-collie .thread > .say:is(:not(.has-copy-open), .has-copy-open.has-co-check):has(+ .say.is-same-topic) > .msg.assistant.show-time:has(> .msg-acts + .inplace-receipts):not(:has(> .reply-inline.is-comment)) > .msg-acts,
-  #v-collie .thread > .say:is(:not(.has-copy-open), .has-copy-open.has-co-check):has(+ .say.is-same-topic) > .msg.assistant:has(> .msg-acts + .inplace-receipts):not(:has(> .reply-inline.is-comment)):has(:focus-visible) > .msg-acts,
-  #v-collie .thread > .say:is(:not(.has-copy-open), .has-copy-open.has-co-check):has(+ .say.is-same-topic) > .msg.assistant:has(> .msg-acts + .inplace-receipts):not(:has(> .reply-inline.is-comment)) > .msg-acts:focus-within {
-    border-color: var(--line);
-    background: var(--bg);
   }
 }
 
@@ -19205,6 +19187,10 @@ html.is-idle .np-skel-bar { animation: none; }
    timestamp) so the comment bubble is one tap away; tapping the message or
    opening the inline input still brings it to full strength. */
 @media (hover: none) and (pointer: coarse) {
+  #v-collie .thread > .say:not(.working-row) + .say.cont.is-same-topic,
+  #v-collie .thread > .say:not(.working-row):has(> .msg.assistant > .msg-acts + .inplace-receipts):not(:has(> .msg.assistant > .reply-inline.is-comment)) + .say.cont.is-same-topic {
+    margin-top: calc(12px - var(--thread-gap));
+  }
   #v-collie .thread > .say:has(+ .say.cont.is-same-topic) > .msg.assistant:has(> .msg-acts + .inplace-receipts):not(:has(> .reply-inline.is-comment)) {
     padding-bottom: 24px;
   }

@@ -542,8 +542,7 @@
    When only receipts exist (comment input closed), keep .msg-acts out of flow
    so receipts tuck cleanly 7px under the body with zero ghost gap; on desktop
    hover/focus-within it floats frameless and transparent below the receipt rail
-   without shifting layout, and adds a crisp zero-shadow backing only when
-   tightened directly above a same-topic follow-up (.say:has(+ .say.is-same-topic)). */
+   without shifting layout or overlapping the next turn. */
 #v-collie .say:is(:not(.has-copy-open), .has-co-check) .msg.assistant:has(> .reply-inline.is-comment) > .msg-acts {
   position: relative; left: auto; top: auto; margin: 0 0 0 -6px;
 }
@@ -592,18 +591,6 @@
     opacity: 1;
     visibility: visible;
     pointer-events: auto;
-  }
-  #v-collie .thread > .say:is(:not(.has-copy-open), .has-copy-open.has-co-check):has(+ .say.is-same-topic) > .msg.assistant:has(> .msg-acts + .inplace-receipts):not(:has(> .reply-inline.is-comment)) > .msg-acts {
-    padding: 0 6px 0 2px;
-    border: 1px solid transparent;
-    border-radius: 7px;
-  }
-  #v-collie .viewer.chatbg:not(.is-scrolling) .thread > .say:is(:not(.has-copy-open), .has-copy-open.has-co-check):has(+ .say.is-same-topic):hover > .msg.assistant:has(> .msg-acts + .inplace-receipts):not(:has(> .reply-inline.is-comment)) > .msg-acts,
-  #v-collie .thread > .say:is(:not(.has-copy-open), .has-copy-open.has-co-check):has(+ .say.is-same-topic) > .msg.assistant.show-time:has(> .msg-acts + .inplace-receipts):not(:has(> .reply-inline.is-comment)) > .msg-acts,
-  #v-collie .thread > .say:is(:not(.has-copy-open), .has-copy-open.has-co-check):has(+ .say.is-same-topic) > .msg.assistant:has(> .msg-acts + .inplace-receipts):not(:has(> .reply-inline.is-comment)):has(:focus-visible) > .msg-acts,
-  #v-collie .thread > .say:is(:not(.has-copy-open), .has-copy-open.has-co-check):has(+ .say.is-same-topic) > .msg.assistant:has(> .msg-acts + .inplace-receipts):not(:has(> .reply-inline.is-comment)) > .msg-acts:focus-within {
-    border-color: var(--line);
-    background: var(--bg);
   }
 }
 
@@ -764,6 +751,10 @@
    timestamp) so the comment bubble is one tap away; tapping the message or
    opening the inline input still brings it to full strength. */
 @media (hover: none) and (pointer: coarse) {
+  #v-collie .thread > .say:not(.working-row) + .say.cont.is-same-topic,
+  #v-collie .thread > .say:not(.working-row):has(> .msg.assistant > .msg-acts + .inplace-receipts):not(:has(> .msg.assistant > .reply-inline.is-comment)) + .say.cont.is-same-topic {
+    margin-top: calc(12px - var(--thread-gap));
+  }
   #v-collie .thread > .say:has(+ .say.cont.is-same-topic) > .msg.assistant:has(> .msg-acts + .inplace-receipts):not(:has(> .reply-inline.is-comment)) {
     padding-bottom: 24px;
   }

@@ -631,15 +631,17 @@ function readAt(E, id, pad = 40) {
     assert.equal(
       cssSrc.includes("#v-collie .viewer.chatbg:not(.is-scrolling) .thread > .say:is(:not(.has-copy-open), .has-copy-open.has-co-check):hover > .msg.assistant:has(> .msg-acts + .inplace-receipts)"),
       false,
-      "non-same-topic receipt card hover must not paint a grey border box around .msg-acts",
+      "receipt card hover must not paint a grey border box around .msg-acts",
+    );
+    assert.equal(
+      cssSrc.includes("#v-collie .viewer.chatbg:not(.is-scrolling) .thread > .say:is(:not(.has-copy-open), .has-copy-open.has-co-check):has(+ .say.is-same-topic):hover > .msg.assistant:has(> .msg-acts + .inplace-receipts)"),
+      false,
+      "same-topic receipt card hover also stays frameless because 28px gap clears .msg-acts cleanly without overlap",
     );
     assert.ok(
-      cssSrc.includes("#v-collie .thread > .say:is(:not(.has-copy-open), .has-copy-open.has-co-check):has(+ .say.is-same-topic) > .msg.assistant:has(> .msg-acts + .inplace-receipts):not(:has(> .reply-inline.is-comment)) > .msg-acts {\n    padding: 0 6px 0 2px;\n    border: 1px solid transparent;\n    border-radius: 7px;\n  }")
-        && cssSrc.includes("#v-collie .viewer.chatbg:not(.is-scrolling) .thread > .say:is(:not(.has-copy-open), .has-copy-open.has-co-check):has(+ .say.is-same-topic):hover > .msg.assistant:has(> .msg-acts + .inplace-receipts):not(:has(> .reply-inline.is-comment)) > .msg-acts,")
-        && cssSrc.includes("border-color: var(--line);\n    background: var(--bg);")
-        && cssSrc.includes(":has(> .msg-acts + .inplace-receipts):not(:has(> .reply-inline.is-comment)):has(:focus-visible) > .msg-acts {")
+      cssSrc.includes(":has(> .msg-acts + .inplace-receipts):not(:has(> .reply-inline.is-comment)):has(:focus-visible) > .msg-acts {")
         && cssSrc.includes("#v-collie .say .msg.assistant:has(> .msg-acts + .inplace-receipts):not(:has(> .reply-inline.is-comment)) > .msg-acts button::after {\n    inset: -2px -2px -7px;"),
-      "desktop reveals crisp zero-shadow backing only before a same-topic follow-up and coarse pointer trims top hit-area to avoid receipt tap collision",
+      "desktop keyboard focus reveals frameless .msg-acts and coarse pointer trims top hit-area to avoid receipt tap collision",
     );
     assert.ok(
       appSrc.includes('const ICON_PLUS_MINI =') && appSrc.includes('<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>')
