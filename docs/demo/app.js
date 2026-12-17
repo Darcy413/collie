@@ -47079,11 +47079,9 @@
       }
     }
     if (!contiguous) {
-      older = [];
       tdEntries = [];
       exitAnchorWindowToTail();
       olderMore = null;
-      invalidateEntryCaches();
     } else {
       const clean = entries => (entries || []).filter(e => !gone.has(e.id)).map(e =>
         gone.has(e.re?.entry) ? { ...e, re: null, in_place: false } : e);
@@ -47136,7 +47134,7 @@
         if (nextRoot) {
           if (typeof pendingTopicRenameAnchor !== "undefined") pendingTopicRenameAnchor = null;
           if (typeof reconcileThreadDrawerAfterTopicRevision === "function") {
-            reconcileThreadDrawerAfterTopicRevision(nextRoot, "");
+            reconcileThreadDrawerAfterTopicRevision(nextRoot, "", s.chat_revision || 0);
           } else {
             activeThreadRoot = nextRoot;
           }
@@ -47145,7 +47143,7 @@
           const reloadRoot = renameHint.newRootId || activeThreadRoot;
           if (typeof pendingTopicRenameAnchor !== "undefined") pendingTopicRenameAnchor = null;
           if (typeof reconcileThreadDrawerAfterTopicRevision === "function") {
-            reconcileThreadDrawerAfterTopicRevision(reloadRoot, reloadTopic);
+            reconcileThreadDrawerAfterTopicRevision(reloadRoot, reloadTopic, s.chat_revision || 0);
           } else {
             activeThreadRoot = reloadRoot;
           }
@@ -54276,6 +54274,10 @@
       return;
     }
     _lastNotesDrawerMode = drawerMode;
+    if (!wantOpen) {
+      if (typeof cancelNotesTopicRename === "function") cancelNotesTopicRename({ skipRender: true });
+      if (typeof hideTopicMergeBar === "function") hideTopicMergeBar("notes");
+    }
     if (!wantOpen || immediate || drawerChanged) stopNotebookTransition();
     const suppressAnim = immediate && (!stateUnchanged || drawerChanged);
     if (suppressAnim) {
@@ -54421,6 +54423,8 @@
     if (sidePaneActiveMode === mode && notesOpen) return;
     const shouldTransition = notesOpen && !notesPane?.classList?.contains("is-hidden");
     const run = () => {
+      if (typeof cancelNotesTopicRename === "function") cancelNotesTopicRename({ skipRender: mode === "threads" });
+      if (typeof hideTopicMergeBar === "function") hideTopicMergeBar("notes");
       sidePaneActiveMode = mode;
       if (isWideNotesViewport()) persistSidePanePref(mode);
       else sidePaneOverlay = mode;
@@ -54657,10 +54661,10 @@
     if (next) { ev.preventDefault(); next.focus?.(); }
   });
   notesPane?.addEventListener("click", (ev) => {
-    if (ev.target.closest("#np-close, #np-handle, #np-exp-btn, .np-pin-grp, [data-unpin], [data-goto-pin]")) return;
+    if (ev.target.closest("#np-close, #np-handle, #np-exp-btn, #np-merge-bar, .topic-merge-bar, .th-inline-form, .np-pin-grp, [data-unpin], [data-goto-pin]")) return;
     const tabBtn = ev.target.closest("[data-np-tab]");
     if (tabBtn) { ev.preventDefault(); ev.stopPropagation(); switchNotebookTab(tabBtn.dataset.npTab); return; }
-    if (ev.target.closest("#np-tabs, [data-th-pick], [data-th-pin], [data-th-continue], [data-th-worker], [data-th-standalone-worker], [data-th-inactive-toggle], [data-th-search]")) return;
+    if (ev.target.closest("#np-tabs, [data-th-pick], [data-th-rename], [data-th-pin], [data-th-continue], [data-th-worker], [data-th-standalone-worker], [data-th-inactive-toggle], [data-th-search]")) return;
     const foldBtn = ev.target.closest("[data-np-fold]");
     if (foldBtn) { ev.preventDefault(); ev.stopPropagation(); toggleNotebookRefFold(foldBtn.dataset.npFold); return; }
     const refMoreBtn = ev.target.closest("[data-np-ref-more]");
@@ -54723,7 +54727,9 @@
     setNotesExpanded(!notesExpanded);
   });
   document.addEventListener("keydown", (ev) => {
-    if (ev.key !== "Escape" || ev.defaultPrevented || !notesOpen || superSearchOpen || document.querySelector("dialog[open]")) return;
+    if (ev.key !== "Escape" || ev.defaultPrevented || ev.isComposing || ev.keyCode === 229) return;
+    if (!notesOpen || superSearchOpen || document.querySelector("dialog[open]")) return;
+    if (typeof isTopicRenameOrMergeActive === "function" && isTopicRenameOrMergeActive()) return;
     if (!isWideNotesViewport()) { sidePaneOverlay = ""; syncNotebookVisibility(); }
     else if (notesExpanded) setNotesExpanded(false);
   });
@@ -55622,53 +55628,12 @@
   var topicMergePending = null; // { surface: "drawer"|"notes", ctx, rawInput, to, data }
   var topicRenameBusy = false;
 
-  const TOPIC_DATE_PREFIX_RE = /^(?:(?:20\d{2}[-/.](?:1[0-2]|0?[1-9])[-/.](?:3[01]|[12]\d|0?[1-9])|20\d{2}(?:1[0-2]|0[1-9])(?:3[01]|[12]\d|0?[1-9])|20\d{2}-?[Ww](?:5[0-3]|[1-4]\d|0?[1-9])|(?:1[0-2]|0?[1-9])[-/](?:3[01]|[12]\d|0?[1-9])(?:[-/]20\d{2})?|(?:20\d{2}年)?(?:1[0-2]|0?[1-9])月(?:3[01]|[12]\d|0?[1-9])[日号]|(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?\s+(?:3[01]|[12]\d|0?[1-9])(?:st|nd|rd|th)?(?:,\s*20\d{2})?)(?:\s+(?:2[0-3]|1\d|0?\d):[0-5]\d(?::[0-5]\d)?(?:\s*[AaPp][Mm])?)?|(?:2[0-3]|1\d|0?\d):[0-5]\d(?::[0-5]\d)?(?:\s*[AaPp][Mm])?)/i;
-  const TOPIC_PREFIX_SEP_RE = /^[ \t\-–—:：·|/_、，,]+/;
-  const TOPIC_RESERVED_PREFIX_RE = /^(?:topic|t|r|root|task|worker|thread):/i;
-
   function cleanTopicSpacesJS(raw) {
     return String(raw || "")
       .replace(/[\r\n\t]+/g, " ")
       .replace(/[\u0000-\u001F\u007F-\u009F]/g, "")
       .replace(/\s+/g, " ")
       .trim();
-  }
-  function isTopicPrefixBoundaryJS(rest) {
-    if (!rest) return true;
-    const ch = Array.from(rest)[0] || "";
-    if (!ch) return true;
-    if (/^[ \t\-–—:：·|/_、，,]$/.test(ch)) return true;
-    return ch.codePointAt(0) >= 0x80 && !/\d/.test(ch);
-  }
-  function stripLeadingTopicDateTimeJS(raw) {
-    let cur = String(raw || "").trim();
-    let stripped = false;
-    for (let pass = 0; pass < 3 && cur; pass++) {
-      let closeCh = "";
-      if (cur.startsWith("[")) closeCh = "]";
-      else if (cur.startsWith("(")) closeCh = ")";
-      else if (cur.startsWith("【")) closeCh = "】";
-      else if (cur.startsWith("（")) closeCh = "）";
-      if (closeCh) {
-        const idx = cur.indexOf(closeCh, 1);
-        if (idx > 1) {
-          const inner = cur.slice(1, idx).trim();
-          const m = TOPIC_DATE_PREFIX_RE.exec(inner);
-          if (m && m[0].length === inner.length) {
-            cur = cur.slice(idx + 1).replace(TOPIC_PREFIX_SEP_RE, "").trim();
-            stripped = true;
-            continue;
-          }
-        }
-      }
-      const m = TOPIC_DATE_PREFIX_RE.exec(cur);
-      if (!m) break;
-      const rest = cur.slice(m[0].length);
-      if (!isTopicPrefixBoundaryJS(rest)) break;
-      cur = rest.replace(TOPIC_PREFIX_SEP_RE, "").trim();
-      stripped = true;
-    }
-    return { cleaned: cur, stripped };
   }
   function findExistingTopicCollision(candidate, fromTopic = "") {
     const key = normalizeTopicKey(candidate);
@@ -55692,16 +55657,12 @@
   }
   function validateTopicRenameValue(raw, fromTopic = "") {
     const rawTrim = String(raw || "").trim();
-    const orig = cleanTopicSpacesJS(raw);
-    if (!orig) {
+    const cleaned = cleanTopicSpacesJS(raw);
+    if (!cleaned) {
       return { ok: false, noop: false, value: "", count: 0, reason: "empty", message: tx("topic.errEmpty", "话题名不能为空") };
     }
-    if (fromTopic && rawTrim === fromTopic) {
+    if (fromTopic && (rawTrim === fromTopic || cleaned === fromTopic)) {
       return { ok: true, noop: true, value: fromTopic, count: Array.from(fromTopic).length, reason: "", message: "" };
-    }
-    const { cleaned, stripped } = stripLeadingTopicDateTimeJS(orig);
-    if (stripped && !cleaned) {
-      return { ok: false, noop: false, value: "", count: 0, reason: "date_only", message: tx("topic.errDateOnly", "不能仅包含日期或时间，请填写简短标题") };
     }
     const count = Array.from(cleaned).length;
     if (count > TOPIC_RENAME_MAX_RUNES) {
@@ -55710,13 +55671,10 @@
         message: tx("topic.errTooLong", "最多 {max} 个字符（当前 {n}）", { max: TOPIC_RENAME_MAX_RUNES, n: count }),
       };
     }
-    if (TOPIC_RESERVED_PREFIX_RE.test(cleaned)) {
-      return { ok: false, noop: false, value: cleaned, count, reason: "reserved", message: tx("topic.errReserved", "不能使用系统保留前缀（如 topic:、worker:）") };
-    }
     const localConflict = findExistingTopicCollision(cleaned, fromTopic);
     return {
       ok: true, noop: false, value: cleaned, count, reason: "", message: "",
-      dateStripped: stripped, warnLong: count > TOPIC_RENAME_IDEAL_MAX, localConflict,
+      warnLong: count > TOPIC_RENAME_IDEAL_MAX, localConflict,
     };
   }
   function canRenameThreadObj(th) {
@@ -55727,6 +55685,9 @@
   }
   function isThreadTitleEditing() {
     return !!tdRenameState;
+  }
+  function isTopicRenameOrMergeActive() {
+    return !!(topicMergePending || tdRenameState || nbRenameState);
   }
   function formatTopicMergeCopy(data, fallbackTo) {
     const target = cleanTopicText(data?.merge_target || data?.to || fallbackTo || "");
@@ -55761,7 +55722,7 @@
   }
   function showTopicMergeBar(surface, ctx, rawInput, data) {
     hideTopicMergeBar("all");
-    const to = cleanTopicText(data?.to || rawInput || "");
+    const to = cleanTopicText(data?.merge_target || data?.to || rawInput || "");
     const { title, desc } = formatTopicMergeCopy(data, to);
     topicMergePending = { surface, ctx, rawInput, to, data };
     if (surface === "drawer" && tdMergeBar) {
@@ -55848,33 +55809,6 @@
     if (typeof syncReplyDraftTopic === "function") syncReplyDraftTopic(sup);
     invalidateCollieThreadsMenu();
   }
-  async function collectUnnamedThreadTargets(rootId) {
-    const entries = allKnownEntries();
-    let info = computeReplyThreads(entries);
-    let th = resolveThread(info, rootId, rootId);
-    if (th && (th.missingRoot || !Array.isArray(th.entryIDs) || !th.entryIDs.length) && /^e\d+$/.test(rootId || "")) {
-      try {
-        const fetched = await fetchThreadTopic("entry", rootId, () => true);
-        if (fetched) {
-          info = computeReplyThreads(allKnownEntries());
-          th = resolveThread(info, fetched.root_id || rootId, rootId);
-        }
-      } catch {}
-    }
-    const idSet = new Set();
-    for (const id of th?.entryIDs || []) {
-      if (/^e\d+$/.test(id || "")) idSet.add(id);
-    }
-    for (const m of th?.list || []) {
-      if (/^e\d+$/.test(m?.id || "")) idSet.add(m.id);
-    }
-    if (!idSet.size && /^e\d+$/.test(rootId || "")) idSet.add(rootId);
-    const workerSet = new Set();
-    for (const [name, link] of Object.entries(th?.workerLinks || {})) {
-      if (name && link?.owns) workerSet.add(name);
-    }
-    return { entryIDs: [...idSet], workers: [...workerSet] };
-  }
   function updateDrawerRenameFeedback(v, serverErr = "") {
     if (!tdMetaEl || !tdRenameState) return;
     if (tdRenameCount) {
@@ -55898,11 +55832,6 @@
     }
     if (v.localConflict) {
       tdMetaEl.textContent = tx("topic.mergeHintLive", "已有话题「{target}」，保存后将询问合并", { target: v.localConflict });
-      tdMetaEl.classList?.add?.("is-rename-warn");
-      return;
-    }
-    if (v.dateStripped) {
-      tdMetaEl.textContent = tx("topic.dateStrippedHint", "将自动去掉日期前缀，存为「{to}」", { to: v.value });
       tdMetaEl.classList?.add?.("is-rename-warn");
       return;
     }
@@ -55999,7 +55928,7 @@
       if (st.form && st.form.parentNode === st.wrap) st.wrap.removeChild(st.form);
     }
     invalidateCollieThreadsMenu();
-    renderCollieThreadsMenu();
+    if (!opts.skipRender) renderCollieThreadsMenu();
     if (opts.restoreFocus && st.rootId && thPopList) {
       const btn = thPopList.querySelector?.(`[data-th-rename][data-th-rename-root="${CSS.escape(st.rootId)}"]`);
       btn?.focus?.({ preventScroll: true });
@@ -56049,8 +55978,8 @@
       setTimeout(() => {
         if (!nbRenameState || nbRenameState.input !== input || topicRenameBusy) return;
         if (topicMergePending?.surface === "notes") return;
-        const curTrim = String(input.value || "").trim();
-        if (!curTrim || (fromTopic && curTrim === fromTopic)) {
+        const curClean = cleanTopicSpacesJS(input.value);
+        if (!curClean || (fromTopic && curClean === fromTopic)) {
           cancelNotesTopicRename();
         }
       }, 0);
@@ -56086,54 +56015,90 @@
     if (npMergeConfirm) npMergeConfirm.disabled = true;
     try {
       let body;
-      let modeBTargets = null;
+      let localEntryIDs = [];
+      let localWorkers = [];
       if (fromTopic) {
         body = { from: fromTopic, to: v.value };
       } else {
-        modeBTargets = await collectUnnamedThreadTargets(ctx.rootId);
-        if (!modeBTargets.entryIDs.length) {
+        const rootId = String(ctx?.rootId || "").trim();
+        if (!/^e\d+$/.test(rootId)) {
           lastServerErr = tx("topic.errNoPersistedEntries", "消息尚未落盘，请稍后再命名");
           if (surface === "drawer") updateDrawerRenameFeedback(v, lastServerErr);
           else if (typeof toast === "function") toast(lastServerErr, "attn");
           return false;
         }
-        body = {
-          to: v.value,
-          entries: modeBTargets.entryIDs,
-          ...(modeBTargets.workers.length ? { workers: modeBTargets.workers } : {}),
-        };
+        const curInfo = computeReplyThreads(allKnownEntries());
+        const curTh = resolveThread(curInfo, rootId, rootId);
+        localEntryIDs = Array.isArray(curTh?.entryIDs) ? curTh.entryIDs.filter((id) => /^e\d+$/.test(id || "")) : [rootId];
+        localWorkers = Object.entries(curTh?.workerLinks || {}).filter(([n, l]) => n && l?.owns).map(([n]) => n);
+        body = { thread_root: rootId, to: v.value };
       }
       if (!opts.allowMerge) body.reject_merge = true;
+
+      // Capture whether the currently open drawer matches this topic BEFORE any
+      // SSE or optimistic patch rewrites sup.entries / sup.topics, and arm the
+      // rename anchor before issuing the request so an SSE tick arriving ahead
+      // of HTTP 200 preserves a cold topic drawer instead of closing it.
+      const preOpenThread = activeThreadRoot
+        ? resolveThread(computeReplyThreads(allKnownEntries()), activeThreadRoot, activeThreadAnchor)
+        : null;
+      const openDrawerMatched = !!(activeThreadRoot && (
+        (ctx.rootId && activeThreadRoot === ctx.rootId) ||
+        (fromTopic && preOpenThread?.topic === fromTopic)
+      ));
+      const inFlightAnchor = {
+        oldRootId: ctx.rootId || activeThreadRoot || "",
+        to: v.value,
+        newRootId: "",
+        at: Date.now(),
+      };
+      pendingTopicRenameAnchor = inFlightAnchor;
 
       const res = await api("/api/super/topics/organize", { body });
       const finalTo = cleanTopicText(res?.to || v.value);
       const nextRoot = String(res?.root_id || ctx.rootId || "").trim();
-      pendingTopicRenameAnchor = {
-        oldRootId: ctx.rootId || "",
-        to: finalTo,
-        newRootId: nextRoot,
-        at: Date.now(),
-      };
+      if (pendingTopicRenameAnchor === inFlightAnchor) {
+        pendingTopicRenameAnchor = {
+          oldRootId: ctx.rootId || "",
+          to: finalTo,
+          newRootId: nextRoot,
+          at: Date.now(),
+        };
+      }
       hideTopicMergeBar("all");
       if (surface === "drawer") cancelThreadTitleRename({ skipSync: true });
       else cancelNotesTopicRename();
 
       applyOptimisticTopicRenameLocal(
-        { ...ctx, fromTopic, entryIDs: modeBTargets?.entryIDs || [], workers: modeBTargets?.workers || [] },
+        { ...ctx, fromTopic, entryIDs: localEntryIDs, workers: localWorkers },
         finalTo,
         res,
       );
-      if (activeThreadRoot && (activeThreadRoot === ctx.rootId || (fromTopic && resolveThread(computeReplyThreads(allKnownEntries()), activeThreadRoot, activeThreadAnchor)?.topic === fromTopic))) {
-        if (nextRoot && nextRoot !== activeThreadRoot) activeThreadRoot = nextRoot;
+      let needColdDrawerReload = false;
+      if (openDrawerMatched && activeThreadRoot) {
+        if (nextRoot && nextRoot !== activeThreadRoot) {
+          activeThreadRoot = nextRoot;
+          activeThreadAnchor = nextRoot;
+        }
         _threadTopicDetail = null;
+        tdPageBusy = "";
+        tdPageError = "";
         tdRootFetchTried.clear();
         tdLastSig = "";
         tdWorkersSig = "";
         _lastMarkedRoot = null;
+        const postInfo = computeReplyThreads(allKnownEntries());
+        needColdDrawerReload = !resolveThread(postInfo, activeThreadRoot, activeThreadAnchor);
       }
       renderCollieThreadsMenu();
       if (view === "collie" && typeof rerenderSuperKeepPos === "function") rerenderSuperKeepPos();
-      if (activeThreadRoot) syncThreadDrawer({ force: true, preserveAnchor: true });
+      if (activeThreadRoot) {
+        if (needColdDrawerReload) {
+          reconcileThreadDrawerAfterTopicRevision(activeThreadRoot, finalTo);
+        } else {
+          syncThreadDrawer({ force: true, preserveAnchor: true });
+        }
+      }
       if (typeof loadSuper === "function") loadSuper().catch?.(() => {});
 
       if (typeof toast === "function") {
@@ -56147,6 +56112,7 @@
       }
       return true;
     } catch (err) {
+      pendingTopicRenameAnchor = null;
       if (err && err.status === 409 && err.code === "merge_conflict" && err.data) {
         showTopicMergeBar(surface, { ...ctx, fromTopic }, rawInput, err.data);
         return false;
@@ -56164,8 +56130,11 @@
       }
     }
   }
-  function reconcileThreadDrawerAfterTopicRevision(nextRoot, reloadTopic = "") {
-    if (nextRoot) activeThreadRoot = nextRoot;
+  function reconcileThreadDrawerAfterTopicRevision(nextRoot, reloadTopic = "", expectedRev = 0) {
+    if (nextRoot) {
+      activeThreadRoot = nextRoot;
+      activeThreadAnchor = nextRoot;
+    }
     _threadTopicDetail = null;
     tdPageBusy = "";
     tdPageError = "";
@@ -56176,13 +56145,21 @@
     if (reloadTopic) {
       const seq = tdOpenSeq;
       const targetRoot = activeThreadRoot;
-      fetchThreadTopic("topic", reloadTopic, () => seq === tdOpenSeq && activeThreadRoot === targetRoot)
-        .then((fetched) => {
-          if (seq !== tdOpenSeq || !activeThreadRoot) return;
-          if (fetched?.root_id) activeThreadRoot = fetched.root_id;
-          syncThreadDrawer({ force: true, preserveAnchor: true });
-        })
-        .catch(() => {});
+      // Defer until normSup(s) finishes assigning `sup = s` so fetchThreadTopic
+      // captures the new chat_revision rather than discarding its own response.
+      const runReload = () => {
+        if (seq !== tdOpenSeq || !activeThreadRoot || activeThreadRoot !== targetRoot) return;
+        if (expectedRev && (sup?.chat_revision || 0) !== expectedRev) return;
+        fetchThreadTopic("topic", reloadTopic, () => seq === tdOpenSeq && activeThreadRoot === targetRoot)
+          .then((fetched) => {
+            if (seq !== tdOpenSeq || !activeThreadRoot) return;
+            if (fetched?.root_id) activeThreadRoot = fetched.root_id;
+            syncThreadDrawer({ force: true, preserveAnchor: true });
+          })
+          .catch(() => {});
+      };
+      if (typeof queueMicrotask === "function") queueMicrotask(runReload);
+      else setTimeout(runReload, 0);
     }
   }
   let _lastThreadW = 0;
@@ -58381,9 +58358,9 @@
           if (topicMergePending?.surface === "drawer") return;
           const ae = document.activeElement;
           if (ae && (tdRenameForm.contains?.(ae) || tdMergeBar?.contains?.(ae))) return;
-          const curTrim = String(tdTitleInput.value || "").trim();
+          const curClean = cleanTopicSpacesJS(tdTitleInput.value);
           const from = tdRenameState.fromTopic || "";
-          if ((!from && !curTrim) || (from && curTrim === from)) {
+          if ((!from && !curClean) || (from && curClean === from)) {
             cancelThreadTitleRename();
           }
         }, 0);
@@ -58406,7 +58383,8 @@
         e.stopPropagation();
         const pend = topicMergePending;
         if (!pend || pend.surface !== surface) return;
-        submitTopicRename(surface, pend.ctx, pend.to || pend.rawInput, { allowMerge: true });
+        const canonicalTarget = pend.data?.merge_target || pend.to || pend.rawInput;
+        submitTopicRename(surface, pend.ctx, canonicalTarget, { allowMerge: true });
       });
       editBtn?.addEventListener("click", (e) => {
         e.preventDefault();
@@ -58711,6 +58689,10 @@
       if (e.key !== "Escape" || e.defaultPrevented) return;
       if (e.isComposing || e.keyCode === 229) return;
       if (superSearchOpen || document.querySelector("dialog[open]") || pickOpen || dirCtx) return;
+      // Yield Escape to topmost sibling drawers (worker terminal or file preview).
+      const workerOpen = !!(typeof activeWorkerKey !== "undefined" && activeWorkerKey && !$("#worker-drawer")?.hidden);
+      const fileOpen = !!$("#app")?.classList?.contains?.("has-file");
+      if (workerOpen || fileOpen) return;
       if (topicMergePending) {
         e.preventDefault();
         dismissTopicMergeBar({ restoreFocus: true });

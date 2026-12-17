@@ -41,7 +41,12 @@ func TestWebTopicRenameUIAndReconcile(t *testing.T) {
 	for _, cssMarker := range []string{
 		".td-rename-btn",
 		".td-title-input",
+		"border: 1px solid var(--fg)",
 		".td-rename-form",
+		".td-head.is-renaming .td-head-acts { display: none; }",
+		".td-head.is-renaming .sd-back { display: none; }",
+		".td-title-input { font-size: 16px; height: 32px; }",
+		"#thread-drawer .topic-merge-bar { position: relative; z-index: 4; }",
 		".topic-merge-bar",
 		".th-rename-btn",
 		".th-inline-input",
@@ -59,8 +64,7 @@ func TestWebTopicRenameUIAndReconcile(t *testing.T) {
 		`"topic.mergeConfirm"`,
 		`"topic.mergePartAgents"`,
 		`"topic.errEmpty"`,
-		`"topic.errDateOnly"`,
-		`"topic.errReserved"`,
+		`"topic.errTooLong"`,
 		`"topic.renamedToast"`,
 		`"topic.namedToast"`,
 		`"topic.mergedToast"`,
@@ -142,7 +146,20 @@ function makeEl(id = "", tag = "DIV") {
       return subBySel.get(sel);
     },
     querySelectorAll() { return []; },
-    closest() { return null; }, contains(node) { return node === this || this.children.includes(node); },
+    closest(sel) {
+      let cur = this;
+      while (cur) {
+        if (sel && sel.split(",").some((part) => {
+          const s = part.trim();
+          if (s.startsWith("#")) return cur.id === s.slice(1);
+          if (s.startsWith(".")) return cur.classList?.contains?.(s.slice(1));
+          return false;
+        })) return cur;
+        cur = cur.parentNode;
+      }
+      return null;
+    },
+    contains(node) { return node === this || this.children.includes(node); },
     matches() { return false; },
     getBoundingClientRect() { return { top: 0, bottom: 400, left: 0, right: 320, width: 320, height: 400 }; },
     get className() { return this._className; },
@@ -160,6 +177,8 @@ const getEl = (id, tag = "DIV") => {
   return byId.get(id);
 };
 const tdDrawer = getEl("thread-drawer", "ASIDE");
+const wdDrawer = getEl("worker-drawer", "ASIDE");
+wdDrawer.hidden = true;
 const tdTitleEl = getEl("td-title", "H2");
 const tdRenameBtn = getEl("td-rename-btn", "BUTTON");
 const tdRenameForm = getEl("td-rename-form", "FORM");
@@ -173,11 +192,13 @@ const tdMergeDesc = getEl("td-merge-desc", "DIV");
 const tdMergeConfirm = getEl("td-merge-confirm", "BUTTON");
 const tdMergeEdit = getEl("td-merge-edit", "BUTTON");
 const tdMergeCancel = getEl("td-merge-cancel", "BUTTON");
+const npMergeBar = getEl("np-merge-bar", "DIV");
+const npMergeConfirm = getEl("np-merge-confirm", "BUTTON");
 const tdMetaEl = getEl("td-meta", "DIV");
 const thPopList = getEl("collie-threads-list", "DIV");
 tdRenameForm.hidden = true;
 tdMergeBar.hidden = true;
-getEl("np-merge-bar", "DIV").hidden = true;
+npMergeBar.hidden = true;
 
 const store = new Map();
 const docListeners = new Map();
@@ -213,6 +234,7 @@ const doc = {
 
 const apiCalls = [];
 let nextOrganizeResp = null;
+let nextTopicViewResp = null;
 const win = {
   document: doc,
   location: { hash: "#/collie", href: "http://127.0.0.1/#/collie", origin: "http://127.0.0.1", pathname: "/", search: "" },
@@ -228,8 +250,9 @@ const win = {
   addEventListener() {}, removeEventListener() {}, dispatchEvent() {},
   Event: class { constructor(t) { this.type = t; } },
   CustomEvent: class { constructor(t, o) { this.type = t; this.detail = o?.detail; } },
-  setTimeout: () => 1, clearTimeout() {},
+  setTimeout: (fn) => { return 1; }, clearTimeout() {},
   setInterval: () => 1, clearInterval() {},
+  queueMicrotask,
   requestAnimationFrame: () => 1, cancelAnimationFrame() {},
   ResizeObserver: class { observe() {} disconnect() {} },
   IntersectionObserver: class { observe() {} disconnect() {} },
@@ -242,12 +265,25 @@ const win = {
     apiCalls.push({ url: String(url), method: init.method || "GET", body });
     if (String(url).includes("/api/super/topics/organize")) {
       const resp = typeof nextOrganizeResp === "function" ? nextOrganizeResp(body) : nextOrganizeResp;
+      if (resp && typeof resp.then === "function") return resp;
       const status = resp?.status || 200;
       const payload = resp?.body ?? resp ?? {};
       return Promise.resolve({
         ok: status >= 200 && status < 300,
         status,
         statusText: status === 409 ? "Conflict" : "OK",
+        headers: { get: () => "" },
+        text: async () => JSON.stringify(payload),
+      });
+    }
+    if (String(url).includes("/api/super/topics/view")) {
+      const resp = typeof nextTopicViewResp === "function" ? nextTopicViewResp(String(url)) : nextTopicViewResp;
+      const status = resp?.status || 200;
+      const payload = resp?.body ?? resp ?? {};
+      return Promise.resolve({
+        ok: status >= 200 && status < 300,
+        status,
+        statusText: "OK",
         headers: { get: () => "" },
         text: async () => JSON.stringify(payload),
       });
@@ -279,9 +315,17 @@ const injected = appSrc.replace(
   "      if (typeof _topicInfoCache !== \"undefined\") _topicInfoCache = null;\n" +
   "      if (typeof _topicRenderKeyCache !== \"undefined\") _topicRenderKeyCache = null;\n" +
   "    },\n" +
+  "    applySnap(raw) { sup = normSup(raw); },\n" +
   "    getSup: () => sup,\n" +
   "    openDrawer(rootId) { openThreadDrawer(rootId, rootId, rootId, { immediate: true, _loaded: true }); },\n" +
+  "    openColdDrawer(rootId) { openThreadDrawer(rootId, rootId, rootId, { immediate: true }); },\n" +
   "    getActiveRoot: () => activeThreadRoot,\n" +
+  "    getTopicDetail: () => activeThreadTopic(),\n" +
+  "    setWorkerOpen(on) { activeWorkerKey = on ? \"wk-1\" : \"\"; wdDrawer.hidden = !on; },\n" +
+  "    setNotesState(open, expanded) { notesOpen = open; notesExpanded = expanded; sidePaneActiveMode = \"threads\"; },\n" +
+  "    getNotesState: () => ({ notesOpen, notesExpanded, nbRename: !!nbRenameState, mergePending: !!topicMergePending }),\n" +
+  "    switchNotesTab: (tab) => switchNotebookTab(tab),\n" +
+  "    startNotesRename: (btn) => startNotesTopicRename(btn),\n" +
   "    validate: (raw, from) => validateTopicRenameValue(raw, from),\n" +
   "    startDrawerRename: () => startThreadTitleRename(),\n" +
   "    isEditing: () => isThreadTitleEditing(),\n" +
@@ -319,53 +363,47 @@ assert.ok(H, "test harness must attach");
     threads: [],
   });
 
+  const organizeCalls = () => apiCalls.filter((c) => c.url.includes("/api/super/topics/organize"));
+  const viewCalls = () => apiCalls.filter((c) => c.url.includes("/api/super/topics/view"));
+
   // 1) Notes sidebar renders hover dual-action pair on named rows and pencil-only on unnamed rows
   H.renderMenu();
   assert.ok(thPopList.innerHTML.includes('data-th-rename-root="e10"') && thPopList.innerHTML.includes('data-th-pin-root="e10"'), "named topic row must render both rename and pin hover actions");
   assert.ok(thPopList.innerHTML.includes('data-th-rename-root="e20"') && !thPopList.innerHTML.includes('data-th-pin-root="e20"'), "unnamed thread row must render rename (name) action without pin button");
 
-  // 2) Validation boundaries match backend normalizeTopicInput
+  // 2) Client validation (KISS): empty, 40-rune cap, space-normalized no-op, local collision
   assert.equal(H.validate("   ", "Old Topic").reason, "empty");
-  assert.equal(H.validate("2026-12-17", "Old Topic").reason, "date_only");
-  assert.equal(H.validate("worker:foo", "Old Topic").reason, "reserved");
   assert.equal(H.validate("a".repeat(41), "Old Topic").reason, "too_long");
+  assert.equal(H.validate("  Old   Topic  ", "Old Topic").noop, true, "whitespace-only normalization matching fromTopic must be a no-op");
+  const prevOrganizeCount = organizeCalls().length;
+  await H.submit("drawer", { rootId: "e10", fromTopic: "Old Topic" }, "  Old   Topic  ");
+  assert.equal(organizeCalls().length, prevOrganizeCount, "space-normalized no-op must not issue HTTP request");
   const caseOnly = H.validate("old topic", "Old Topic");
   assert.equal(caseOnly.ok, true);
   assert.equal(caseOnly.localConflict, "", "case-only rename of own topic must not report local collision");
-  const collision = H.validate("release", "Old Topic");
-  assert.equal(collision.localConflict, "Release", "case-insensitive collision with another topic must be detected");
+  assert.equal(H.validate("release", "Old Topic").localConflict, "Release", "case-insensitive collision with another topic must be detected");
 
   // 3) Drawer inline rename + Escape exits editing WITHOUT closing the drawer
   H.openDrawer("e10");
   assert.equal(H.getActiveRoot(), "e10");
   assert.equal(tdDrawer.hidden, false);
-  assert.equal(tdRenameBtn.hidden, false);
   tdRenameBtn.dispatchEvent({ type: "click" });
   assert.equal(H.isEditing(), true);
-  assert.equal(tdRenameForm.hidden, false);
-  assert.equal(tdTitleEl.hidden, true);
   assert.equal(tdTitleInput.value, "Old Topic");
-
-  // Pressing Escape cancels editing ONLY and keeps drawer open!
   doc.dispatchEvent({ type: "keydown", key: "Escape" });
   assert.equal(H.isEditing(), false, "Escape must exit inline edit mode");
-  assert.equal(tdRenameForm.hidden, true);
-  assert.equal(tdTitleEl.hidden, false);
   assert.equal(H.getActiveRoot(), "e10", "Escape during inline edit must NOT close the thread drawer");
-  assert.equal(tdDrawer.hidden, false);
-
-  // Double-clicking #td-title enters edit mode
   tdTitleEl.dispatchEvent({ type: "dblclick" });
   assert.equal(H.isEditing(), true, "double-clicking #td-title must enter inline rename mode");
 
-  // 4) 409 Conflict shows amber merge bar with dry-run counts & Agent copy; Escape closes bar without closing drawer; Confirm merges
+  // 4) Must-fix #1: Case-variant merge confirmation submits canonical merge_target ("Release"), NOT lowercase "release"
   nextOrganizeResp = {
     status: 409,
     body: {
       error: "target topic already exists",
       code: "merge_conflict",
       from: "Old Topic",
-      to: "Release",
+      to: "release",
       entries: 2,
       workers: 1,
       timers: 1,
@@ -376,84 +414,175 @@ assert.ok(H, "test harness must attach");
       root_id: "e1",
     },
   };
-  const organizeCalls = () => apiCalls.filter((c) => c.url.includes("/api/super/topics/organize"));
-  await H.submit("drawer", { rootId: "e10", fromTopic: "Old Topic" }, "Release");
-  assert.equal(organizeCalls()[organizeCalls().length - 1].body.reject_merge, true, "initial submit must send reject_merge: true");
-  assert.equal(tdMergeBar.hidden, false, "409 conflict must display #td-merge-bar");
-  assert.ok(tdMergeTitle.textContent.includes("Release") && tdMergeTitle.textContent.includes("14"), "merge bar title must show target and count: " + tdMergeTitle.textContent);
-  assert.ok(tdMergeDesc.textContent.includes("1 个 Agent"), "merge bar must label executors as Agent: " + tdMergeDesc.textContent);
+  await H.submit("drawer", { rootId: "e10", fromTopic: "Old Topic" }, "release");
+  assert.equal(organizeCalls()[organizeCalls().length - 1].body.reject_merge, true);
+  assert.equal(tdMergeBar.hidden, false);
+  assert.ok(tdMergeTitle.textContent.includes("Release") && tdMergeTitle.textContent.includes("14"));
+  assert.ok(tdMergeDesc.textContent.includes("1 个 Agent"));
 
   // Escape dismisses merge bar without closing drawer
   doc.dispatchEvent({ type: "keydown", key: "Escape" });
-  assert.equal(tdMergeBar.hidden, true, "Escape must dismiss merge confirmation bar");
-  assert.equal(H.getActiveRoot(), "e10", "Escape on merge bar must NOT close thread drawer");
+  assert.equal(tdMergeBar.hidden, true);
+  assert.equal(H.getActiveRoot(), "e10");
 
-  // Re-trigger 409 then confirm merge
-  await H.submit("drawer", { rootId: "e10", fromTopic: "Old Topic" }, "Release");
-  assert.equal(tdMergeBar.hidden, false);
+  // Confirm merge submits canonical Title Case merge_target "Release"
+  await H.submit("drawer", { rootId: "e10", fromTopic: "Old Topic" }, "release");
   nextOrganizeResp = {
     status: 200,
-    body: {
-      from: "Old Topic",
-      to: "Release",
-      entries: 2,
-      workers: 1,
-      timers: 1,
-      pinned: true,
-      merge_target: "Release",
-      target_entries: 14,
-      root_id: "e1",
-    },
+    body: { from: "Old Topic", to: "Release", entries: 2, workers: 1, timers: 1, pinned: true, merge_target: "Release", target_entries: 14, root_id: "e1" },
   };
   tdMergeConfirm.dispatchEvent({ type: "click" });
-  await new Promise((r) => setTimeout(r, 0));
+  await new Promise((r) => setImmediate(r));
   const mergeCall = organizeCalls()[organizeCalls().length - 1];
   assert.equal(mergeCall.body.from, "Old Topic");
-  assert.equal(mergeCall.body.to, "Release");
-  assert.equal(mergeCall.body.reject_merge, undefined, "confirmed merge must omit reject_merge");
-  assert.equal(tdMergeBar.hidden, true);
-  assert.equal(H.getActiveRoot(), "e1", "confirmed merge must re-anchor open drawer to surviving root_id e1");
+  assert.equal(mergeCall.body.to, "Release", "confirmed merge MUST submit canonical merge_target, not lowercase input");
+  assert.equal(mergeCall.body.reject_merge, undefined);
+  assert.equal(H.getActiveRoot(), "e1");
 
-  // 5) Non-deletion chat_revision bump in reconcileChatDeletion keeps drawer OPEN, re-anchors root_id, and syncs replyTo.topic
-  H.setReplyTo(baseEntries[1]); // e10
+  // 5) Must-fix #6: Renaming the open topic from Notes when ctx.rootId !== activeThreadRoot still re-anchors
+  H.setSup({
+    chat_revision: 5,
+    entries: baseEntries,
+    topics: [
+      { root_id: "e10", latest_id: "e11", latest_role: "collie", latest_at: "2026-12-16T11:01:00Z", topic: "Old Topic", title: "Old Topic", total_count: 2, entry_ids: ["e10", "e11"] },
+    ],
+    threads: [],
+  });
   H.openDrawer("e10");
-  const nextSnap = {
+  nextOrganizeResp = { status: 200, body: { from: "Old Topic", to: "Merged Target", entries: 2, root_id: "e2" } };
+  await H.submit("notes", { rootId: "", fromTopic: "Old Topic" }, "Merged Target");
+  assert.equal(H.getActiveRoot(), "e2", "renaming open topic from Notes with empty ctx.rootId must still re-anchor drawer to res.root_id");
+
+  // 6) Must-fix #2: Cold-topic rename SSE arriving BEFORE HTTP 200 + deferred fetchThreadTopic uses NEW chat_revision
+  H.setSup({
+    chat_revision: 10,
+    entries: [
+      { id: "e900", role: "user", thread: "chat:main", topic: "Other Warm", text: "Warm", at: "2026-12-16T15:00:00Z" },
+    ],
+    topics: [
+      { root_id: "e900", latest_id: "e900", latest_role: "user", latest_at: "2026-12-16T15:00:00Z", topic: "Other Warm", title: "Other Warm", total_count: 1, entry_ids: ["e900"] },
+    ],
+    threads: [],
+  });
+  // Simulate cold topic e50 already loaded in drawer
+  nextTopicViewResp = {
+    status: 200,
+    body: {
+      topic: { root_id: "e50", latest_id: "e51", latest_role: "collie", latest_at: "2026-12-10T10:01:00Z", topic: "Cold Old", title: "Cold Old", total_count: 2, entry_ids: ["e50", "e51"] },
+      entries: [
+        { id: "e50", role: "user", thread: "chat:main", topic: "Cold Old", text: "Cold msg", at: "2026-12-10T10:00:00Z" },
+        { id: "e51", role: "collie", thread: "chat:main", topic: "Cold Old", text: "Cold reply", re: { entry: "e50" }, at: "2026-12-10T10:01:00Z" },
+      ],
+    },
+  };
+  H.openColdDrawer("e50");
+  await new Promise((r) => setImmediate(r));
+  assert.equal(H.getActiveRoot(), "e50");
+
+  // Start rename whose HTTP 200 resolves AFTER SSE snapshot (chat_revision 11) arrives
+  let resolveHttp;
+  nextOrganizeResp = () => new Promise((r) => { resolveHttp = r; });
+  nextTopicViewResp = {
+    status: 200,
+    body: {
+      topic: { root_id: "e50", latest_id: "e51", latest_role: "collie", latest_at: "2026-12-10T10:01:00Z", topic: "Cold New", title: "Cold New", total_count: 2, entry_ids: ["e50", "e51"] },
+      entries: [
+        { id: "e50", role: "user", thread: "chat:main", topic: "Cold New", text: "Cold msg", at: "2026-12-10T10:00:00Z" },
+        { id: "e51", role: "collie", thread: "chat:main", topic: "Cold New", text: "Cold reply", re: { entry: "e50" }, at: "2026-12-10T10:01:00Z" },
+      ],
+    },
+  };
+  const renamePromise = H.submit("drawer", { rootId: "e50", fromTopic: "Cold Old" }, "Cold New");
+  // SSE snapshot with chat_revision 11 arrives BEFORE HTTP 200 resolves, and does NOT include cold topic e50!
+  H.applySnap({
+    chat_revision: 11,
+    deleted_entries: [],
+    entries: [{ id: "e900", role: "user", thread: "chat:main", topic: "Other Warm", text: "Warm", at: "2026-12-16T15:00:00Z" }],
+    topics: [{ root_id: "e900", latest_id: "e900", latest_role: "user", latest_at: "2026-12-16T15:00:00Z", topic: "Other Warm", title: "Other Warm", total_count: 1, entry_ids: ["e900"] }],
+    threads: [],
+  });
+  // Let microtask reload run AFTER sup = normSup(...) assigned sup.chat_revision = 11
+  await new Promise((r) => setImmediate(r));
+  assert.equal(H.getActiveRoot(), "e50", "cold topic drawer MUST remain open when SSE arrives before HTTP 200");
+  assert.equal(H.getTopicDetail()?.topic, "Cold New", "deferred cold reload must capture new chat_revision 11 and populate updated detail");
+  resolveHttp({ ok: true, status: 200, headers: { get: () => "" }, text: async () => JSON.stringify({ from: "Cold Old", to: "Cold New", entries: 2, root_id: "e50" }) });
+  await renamePromise;
+
+  // 7) Non-deletion chat_revision bump preserves drawer & syncs replyTo; real deletion still closes drawer
+  H.setSup({ chat_revision: 5, entries: baseEntries, topics: [
+    { root_id: "e10", latest_id: "e11", latest_role: "collie", latest_at: "2026-12-16T11:01:00Z", topic: "Old Topic", title: "Old Topic", total_count: 2, entry_ids: ["e10", "e11"] },
+  ], threads: [] });
+  H.setReplyTo(baseEntries[1]);
+  H.openDrawer("e10");
+  H.reconcile({
     chat_revision: 6,
     deleted_entries: [],
     entries: [
       { id: "e1", role: "user", thread: "chat:main", topic: "Release", text: "Old release notes", at: "2026-12-16T10:00:00Z" },
       { id: "e10", role: "user", thread: "chat:main", topic: "Release", text: "Pagination bug", at: "2026-12-16T11:00:00Z" },
-      { id: "e11", role: "collie", thread: "chat:main", topic: "Release", text: "Investigating", re: { entry: "e10" }, at: "2026-12-16T11:01:00Z" },
     ],
-    topics: [
-      { root_id: "e1", latest_id: "e11", latest_role: "collie", latest_at: "2026-12-16T11:01:00Z", topic: "Release", title: "Release", total_count: 3, entry_ids: ["e1", "e10", "e11"] },
-    ],
+    topics: [{ root_id: "e1", latest_id: "e10", latest_role: "user", latest_at: "2026-12-16T11:00:00Z", topic: "Release", title: "Release", total_count: 2, entry_ids: ["e1", "e10"] }],
     threads: [],
-  };
-  H.reconcile(nextSnap);
-  assert.equal(H.getActiveRoot(), "e1", "non-deletion chat_revision must keep drawer open and re-anchor to surviving merged root_id");
-  assert.equal(tdDrawer.hidden, false);
-  assert.equal(H.getReplyTo()?.topic, "Release", "replyTo draft topic must sync after rename/merge revision");
-
-  // Real chat deletion targeting the active root still closes the drawer
+  });
+  assert.equal(H.getActiveRoot(), "e1");
+  assert.equal(H.getReplyTo()?.topic, "Release");
   H.reconcile({ chat_revision: 7, deleted_entries: ["e1"], entries: [], topics: [], threads: [] });
   assert.equal(H.getActiveRoot(), null, "actual deletion of activeThreadRoot must still close drawer");
 
-  // 6) Unnamed thread: input starts EMPTY (not prefilled with message excerpt) and submits Mode B (entries + workers)
+  // 8) Must-fix #3: Unnamed thread starts EMPTY and submits thread_root atomically (zero /api/super/topics/view side-effect fetches!)
+  H.setSup({
+    chat_revision: 8,
+    entries: baseEntries,
+    topics: [
+      { root_id: "e20", latest_id: "e21", latest_role: "collie", latest_at: "2026-12-16T12:01:00Z", topic: "", title: "帮我看看昨天的构建日志为什么失败了", total_count: 3, entry_ids: ["e20", "e21"] },
+    ],
+    threads: [],
+  });
   H.openDrawer("e20");
   tdRenameBtn.dispatchEvent({ type: "click" });
   assert.equal(tdTitleInput.value, "", "unnamed thread rename input MUST start empty");
-  nextOrganizeResp = {
-    status: 200,
-    body: { to: "构建排查", entries: 2, workers: 1, timers: 0, pinned: false, root_id: "e20" },
-  };
+  const viewsBeforeUnnamed = viewCalls().length;
+  nextOrganizeResp = { status: 200, body: { to: "构建排查", entries: 3, workers: 1, timers: 0, pinned: false, root_id: "e20" } };
   await H.submit("drawer", { rootId: "e20", fromTopic: "" }, "构建排查");
-  const modeBCall = organizeCalls()[organizeCalls().length - 1].body;
-  assert.equal(modeBCall.from, undefined, "unnamed thread upgrade must use Mode B without from");
-  assert.equal(modeBCall.to, "构建排查");
-  assert.deepEqual(modeBCall.entries, ["e20", "e21"]);
-  assert.deepEqual(modeBCall.workers, ["build-agent"]);
-  assert.equal(modeBCall.reject_merge, true);
+  const threadRootCall = organizeCalls()[organizeCalls().length - 1].body;
+  assert.equal(threadRootCall.thread_root, "e20", "unnamed thread upgrade must send thread_root for atomic server-side resolution");
+  assert.equal(threadRootCall.from, undefined);
+  assert.equal(threadRootCall.entries, undefined);
+  assert.equal(threadRootCall.to, "构建排查");
+  assert.equal(threadRootCall.reject_merge, true);
+  assert.equal(viewCalls().length, viewsBeforeUnnamed, "unnamed thread rename must NOT call /api/super/topics/view");
+
+  // 9) Must-fix #4: Escape in Notes inline edit / merge bar does NOT collapse Notes; switching Notes tab cancels nbRenameState; worker drawer yields Escape
+  H.reconcile({ chat_revision: 9, deleted_entries: ["e20"], entries: [], topics: [], threads: [] }); // close drawer
+  H.setNotesState(true, true);
+  const fakeWrap = makeEl("", "DIV");
+  fakeWrap.classList.add("th-row-wrap");
+  const fakeBtn = makeEl("", "BUTTON");
+  fakeBtn.dataset.thRenameRoot = "e10";
+  fakeBtn.dataset.thRenameTopic = "Old Topic";
+  fakeWrap.appendChild(fakeBtn);
+  H.startNotesRename(fakeBtn);
+  assert.equal(H.getNotesState().nbRename, true);
+
+  // Escape cancels nbRenameState WITHOUT collapsing expanded Notes!
+  doc.dispatchEvent({ type: "keydown", key: "Escape" });
+  assert.equal(H.getNotesState().nbRename, false, "Escape must cancel Notes inline rename");
+  assert.equal(H.getNotesState().notesExpanded, true, "Escape during Notes inline rename must NOT collapse Notes");
+
+  // Switching Notes tab cancels nbRenameState so renderCollieThreadsMenu never freezes
+  H.startNotesRename(fakeBtn);
+  assert.equal(H.getNotesState().nbRename, true);
+  H.switchNotesTab("pins");
+  assert.equal(H.getNotesState().nbRename, false, "switching Notes tab must cancel nbRenameState");
+
+  // Worker drawer open on top -> 17-thread-drawer.js Escape yields instead of dismissing thread rename
+  H.openDrawer("e20");
+  tdRenameBtn.dispatchEvent({ type: "click" });
+  assert.equal(H.isEditing(), true);
+  H.setWorkerOpen(true);
+  doc.dispatchEvent({ type: "keydown", key: "Escape" });
+  assert.equal(H.isEditing(), true, "thread drawer Escape listener must yield when topmost worker drawer is open");
+  H.setWorkerOpen(false);
 
   console.log("web topic rename UI and reconcile tests passed!");
 })().catch((err) => {

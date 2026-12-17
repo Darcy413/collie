@@ -39,6 +39,7 @@ type topicListResult struct {
 
 type topicOrganizeRequest struct {
 	From        string   `json:"from,omitempty"`
+	ThreadRoot  string   `json:"thread_root,omitempty"`
 	To          string   `json:"to"`
 	Entries     []string `json:"entries,omitempty"`
 	Workers     []string `json:"workers,omitempty"`
@@ -65,11 +66,27 @@ type topicOrganizeResult struct {
 
 func (req *topicOrganizeRequest) validate() error {
 	hasIDs := len(req.Entries)+len(req.Workers)+len(req.Timers) > 0
-	if (req.From != "") == hasIDs {
-		return errors.New("specify either from or one or more entry, worker, or timer IDs")
+	modes := 0
+	if req.From != "" {
+		modes++
+	}
+	if req.ThreadRoot != "" {
+		modes++
+	}
+	if hasIDs {
+		modes++
+	}
+	if modes != 1 {
+		return errors.New("specify exactly one of from, thread_root, or one or more entry, worker, or timer IDs")
 	}
 	if req.From != "" && strings.TrimSpace(req.From) == "" {
 		return errors.New("from must be a non-empty topic")
+	}
+	if req.ThreadRoot != "" {
+		req.ThreadRoot = strings.TrimSpace(req.ThreadRoot)
+		if !isValidEntryID(req.ThreadRoot) {
+			return errors.New("thread_root must be a valid entry ID")
+		}
 	}
 	rawTo := strings.TrimSpace(req.To)
 	to, err := normalizeTopicInput(rawTo)
@@ -167,20 +184,37 @@ func (s *Server) superTopicOrganize(w http.ResponseWriter, r *http.Request) {
 }
 
 type topicItem struct {
-	id, topic, thread, role string
-	at                      time.Time
+	id, topic, thread, role, target string
+	at                              time.Time
 }
 
 type topicInventory struct {
 	entries, workers, timers []topicItem
 	pins                     []string
+	liveEntries              []*Entry
+	liveWorkers              map[string]*Worker
 }
 
 func (sp *Super) topicInventoryLocked(forSearch bool) topicInventory {
-	inv := topicInventory{pins: slices.Clone(sp.st.PinnedTopics)}
+	inv := topicInventory{
+		pins:        slices.Clone(sp.st.PinnedTopics),
+		liveEntries: make([]*Entry, 0, len(sp.st.Entries)),
+		liveWorkers: make(map[string]*Worker, len(sp.st.Workers)),
+	}
 	for _, e := range sp.st.Entries {
 		if e != nil {
 			inv.entries = append(inv.entries, topicItem{id: e.ID, topic: e.Topic, thread: e.Thread, role: e.Role, at: e.At})
+			if entryInThread(e, mainThread) {
+				cp := Entry{
+					ID: e.ID, Topic: e.Topic, Role: e.Role, Thread: e.Thread,
+					At: e.At, Ref: e.Ref, InPlace: e.InPlace,
+				}
+				if e.Re != nil {
+					q := *e.Re
+					cp.Re = &q
+				}
+				inv.liveEntries = append(inv.liveEntries, &cp)
+			}
 		}
 	}
 	// The state loads all workers and timers, including ended ones.
@@ -191,6 +225,11 @@ func (sp *Super) topicInventoryLocked(forSearch bool) topicInventory {
 				at = endedWorkerRefTime(w)
 			}
 			inv.workers = append(inv.workers, topicItem{id: w.Name, topic: w.Topic, thread: w.Thread, at: at})
+			inv.liveWorkers[w.Name] = &Worker{
+				Name: w.Name, Topic: w.Topic, Thread: w.Thread,
+				OriginEntry: w.OriginEntry, CreatedAt: w.CreatedAt,
+				Ended: w.Ended, Stopped: w.Stopped,
+			}
 		}
 	}
 	for _, timer := range sp.st.Timers {
@@ -201,7 +240,7 @@ func (sp *Super) topicInventoryLocked(forSearch bool) topicInventory {
 		if timer.LastRun != nil {
 			at = *timer.LastRun
 		}
-		inv.timers = append(inv.timers, topicItem{id: timer.ID, topic: timer.Topic, thread: timer.Thread, at: at})
+		inv.timers = append(inv.timers, topicItem{id: timer.ID, topic: timer.Topic, thread: timer.Thread, target: timer.Target, at: at})
 	}
 	return inv
 }
@@ -650,7 +689,105 @@ func isEarlierTopicRoot(candID string, candAt time.Time, curID string, curAt tim
 	return candID < curID
 }
 
+func (inv topicInventory) resolveThreadRoot(req topicOrganizeRequest, query topicQuery) (topicOrganizeRequest, error) {
+	if req.ThreadRoot == "" {
+		return req, nil
+	}
+	liveByID := make(map[string]*Entry, len(inv.liveEntries))
+	childrenByParent := map[string][]string{}
+	for _, e := range inv.liveEntries {
+		liveByID[e.ID] = e
+		if e.Re != nil && e.Re.Entry != "" {
+			childrenByParent[e.Re.Entry] = append(childrenByParent[e.Re.Entry], e.ID)
+		}
+	}
+	// Seed SQLite recursive walk with the anchor plus any connected live
+	// ancestors/descendants (covering unflushed replies atop a cold root).
+	seedSeen := map[string]bool{req.ThreadRoot: true}
+	seeds := []string{req.ThreadRoot}
+	for head := 0; head < len(seeds); head++ {
+		cur := seeds[head]
+		if e := liveByID[cur]; e != nil && e.Re != nil && e.Re.Entry != "" && !seedSeen[e.Re.Entry] {
+			seedSeen[e.Re.Entry] = true
+			seeds = append(seeds, e.Re.Entry)
+		}
+		for _, child := range childrenByParent[cur] {
+			if !seedSeen[child] {
+				seedSeen[child] = true
+				seeds = append(seeds, child)
+			}
+		}
+	}
+	members := make([]*Entry, 0, len(inv.liveEntries)+len(seeds))
+	if query != nil {
+		rawRoots, _ := json.Marshal(seeds)
+		rows, err := query(topicMembersQuery, "[]", string(rawRoots))
+		if err != nil {
+			return req, err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var e Entry
+			var q Quote
+			var at string
+			if err := rows.Scan(&e.ID, &e.Topic, &e.Role, &at, &e.Ref, &q.Entry, &q.Worker, &q.Who, &q.WorkerID, &e.InPlace); err != nil {
+				return req, err
+			}
+			if liveByID[e.ID] != nil {
+				continue
+			}
+			e.At, _ = time.Parse(time.RFC3339Nano, at)
+			if q.Entry != "" || q.Worker != "" || q.Who != "" {
+				e.Re = &q
+			}
+			members = append(members, &e)
+		}
+		if err := rows.Err(); err != nil {
+			return req, err
+		}
+	}
+	members = append(members, inv.liveEntries...)
+	sort.Slice(members, func(i, j int) bool { return idNum(members[i].ID) < idNum(members[j].ID) })
+	groups := buildTopicGroups(members, inv.liveWorkers)
+	idx := slices.IndexFunc(groups, func(g SuperTopicView) bool {
+		return g.RootID == req.ThreadRoot || slices.Contains(g.EntryIDs, req.ThreadRoot)
+	})
+	if idx < 0 || len(groups[idx].EntryIDs) == 0 {
+		return req, fmt.Errorf("%w: entry %q", errTopicTargetNotFound, req.ThreadRoot)
+	}
+	g := groups[idx]
+	resolved := req
+	resolved.ThreadRoot = ""
+	if g.Topic != "" {
+		resolved.From = g.Topic
+		return resolved, nil
+	}
+	resolved.Entries = slices.Clone(g.EntryIDs)
+	owned := map[string]bool{}
+	for name, link := range g.WorkerLinks {
+		if link.Owns && name != "" {
+			owned[name] = true
+			resolved.Workers = append(resolved.Workers, name)
+		}
+	}
+	slices.Sort(resolved.Workers)
+	for _, tm := range inv.timers {
+		if tm.topic == "" && tm.target != "" && owned[tm.target] {
+			resolved.Timers = append(resolved.Timers, tm.id)
+		}
+	}
+	return resolved, nil
+}
+
 func (inv topicInventory) plan(req topicOrganizeRequest, query topicQuery) (topicChanges, error) {
+	resolved, err := inv.resolveThreadRoot(req, query)
+	if err != nil {
+		return topicChanges{}, err
+	}
+	req = resolved
+	if req.From != "" && req.From == req.To {
+		return topicChanges{}, nil
+	}
 	toKey := normalizeTopicKey(req.To)
 	p := topicChanges{
 		entries: map[string]bool{}, workers: map[string]bool{}, timers: map[string]bool{},

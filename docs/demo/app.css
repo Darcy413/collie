@@ -1428,6 +1428,7 @@ input[type=time]:hover::-webkit-calendar-picker-indicator, input[type=datetime-l
   #v-collie .composer, #v-ext .composer, #v-ext .ext-bar { background: var(--bg); z-index: 4; }
   #v-ext .d-head { position: relative; z-index: 6; }
   #thread-drawer .td-handle, #thread-drawer .td-head, #thread-drawer .td-workers { position: relative; z-index: 4; background: var(--bg); }
+  #thread-drawer .topic-merge-bar { position: relative; z-index: 4; }
   #thread-drawer .td-foot { position: relative; z-index: 4; }
   .app.kb-flip-open .main { overflow: visible; clip-path: inset(0 0 -100vh 0); }
   .app.kb-flip-open .threadpane { clip-path: inset(0 0 -100vh 0 round 20px 20px 0 0); }
@@ -7452,7 +7453,7 @@ body.dragging :is(.sd-grip, .fv-grip, .td-grip, .wd-grip)::after {
 .td-title-input {
   width: 100%; min-width: 0; height: 28px;
   padding: 0 38px 0 8px;
-  border: 1.5px solid var(--fg); border-radius: 6px;
+  border: 1px solid var(--fg); border-radius: 6px;
   background: var(--bg); color: var(--fg);
   font: 600 13.5px/1.2 var(--sans); letter-spacing: -.01em;
   outline: none;
@@ -7477,8 +7478,17 @@ body.dragging :is(.sd-grip, .fv-grip, .td-grip, .wd-grip)::after {
 .td-rename-cancel:hover { background: var(--bg-3); color: var(--fg); }
 .td-meta.is-rename-err { color: var(--danger); }
 .td-meta.is-rename-warn { color: var(--attn); }
-.td-head.is-renaming .td-head-acts .sd-act-btn { opacity: .55; }
-.td-head.is-renaming .td-head-acts .sd-act-btn:hover { opacity: 1; }
+.td-head.is-renaming .td-head-acts { display: none; }
+@media (hover: none), (pointer: coarse) {
+  .td-rename-save, .td-rename-cancel {
+    width: 32px; height: 32px; min-inline-size: 32px; min-block-size: 32px;
+    border-radius: 7px;
+  }
+}
+@media (max-width: 760px) {
+  .td-head.is-renaming .sd-back { display: none; }
+  .td-title-input { font-size: 16px; height: 32px; }
+}
 .topic-merge-bar {
   display: flex; flex-direction: column; gap: 8px;
   padding: 10px 14px;
@@ -14319,7 +14329,7 @@ html.is-idle .th-pop-dot.is-worker::after {
 }
 .th-inline-input {
   width: 100%; min-width: 0; height: 24px;
-  padding: 0 7px; border: 1.5px solid var(--fg); border-radius: 5px;
+  padding: 0 7px; border: 1px solid var(--fg); border-radius: 5px;
   background: var(--bg); color: var(--fg);
   font: 500 12px/1.2 var(--sans); outline: none;
 }

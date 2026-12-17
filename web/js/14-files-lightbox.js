@@ -1992,11 +1992,9 @@
       }
     }
     if (!contiguous) {
-      older = [];
       tdEntries = [];
       exitAnchorWindowToTail();
       olderMore = null;
-      invalidateEntryCaches();
     } else {
       const clean = entries => (entries || []).filter(e => !gone.has(e.id)).map(e =>
         gone.has(e.re?.entry) ? { ...e, re: null, in_place: false } : e);
@@ -2049,7 +2047,7 @@
         if (nextRoot) {
           if (typeof pendingTopicRenameAnchor !== "undefined") pendingTopicRenameAnchor = null;
           if (typeof reconcileThreadDrawerAfterTopicRevision === "function") {
-            reconcileThreadDrawerAfterTopicRevision(nextRoot, "");
+            reconcileThreadDrawerAfterTopicRevision(nextRoot, "", s.chat_revision || 0);
           } else {
             activeThreadRoot = nextRoot;
           }
@@ -2058,7 +2056,7 @@
           const reloadRoot = renameHint.newRootId || activeThreadRoot;
           if (typeof pendingTopicRenameAnchor !== "undefined") pendingTopicRenameAnchor = null;
           if (typeof reconcileThreadDrawerAfterTopicRevision === "function") {
-            reconcileThreadDrawerAfterTopicRevision(reloadRoot, reloadTopic);
+            reconcileThreadDrawerAfterTopicRevision(reloadRoot, reloadTopic, s.chat_revision || 0);
           } else {
             activeThreadRoot = reloadRoot;
           }
