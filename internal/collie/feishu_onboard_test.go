@@ -653,6 +653,199 @@ func TestFeishuOnboardCrossBrandSwitchToLark(t *testing.T) {
 	}
 }
 
+func TestFeishuOnboardOmittedRegionAndBidirectionalSwitch(t *testing.T) {
+	t.Parallel()
+
+	t.Run("omitted_region_auto_switches_to_lark", func(t *testing.T) {
+		var cnBegin, cnPolls, larkPolls atomic.Int32
+		var sawSwitched atomic.Bool
+
+		s, sp, mux := setupOnboardHarness(t,
+			func(w http.ResponseWriter, r *http.Request) {
+				_ = r.ParseForm()
+				w.Header().Set("Content-Type", "application/json")
+				if r.Form.Get("action") == "begin" {
+					cnBegin.Add(1)
+					_, _ = w.Write([]byte(`{
+						"device_code": "dev_omit_lark",
+						"user_code": "AUTO-0001",
+						"verification_uri_complete": "https://open.feishu.cn/page/launcher?user_code=AUTO-0001",
+						"expires_in": 600,
+						"interval": 1
+					}`))
+					return
+				}
+				cnPolls.Add(1)
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":"authorization_pending","user_info":{"tenant_brand":"lark"}}`))
+			},
+			func(w http.ResponseWriter, r *http.Request) {
+				_ = r.ParseForm()
+				n := larkPolls.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				if n == 1 {
+					w.WriteHeader(http.StatusBadRequest)
+					_, _ = w.Write([]byte(`{"error":"authorization_pending"}`))
+					return
+				}
+				_, _ = w.Write([]byte(`{
+					"client_id": "cli_auto_lark_01",
+					"client_secret": "sec_auto_lark_secret_01",
+					"user_info": {"open_id": "ou_auto_lark_01", "tenant_brand": "lark"}
+				}`))
+			},
+		)
+
+		origWait := sp.feishuOnboard.waitFn
+		sp.feishuOnboard.waitFn = func(ctx context.Context, d time.Duration) error {
+			st := sp.feishuOnboard.Status()
+			if st.State == feishuOnboardStateDomainSwitched && st.Region == "intl" {
+				sawSwitched.Store(true)
+			}
+			return origWait(ctx, d)
+		}
+
+		// Omit "region" completely: backend defaults to CN domain and auto-switches to Lark.
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, authedReq(http.MethodPost, "/api/super/integrations/feishu/onboard", `{"mode":"create"}`, s.token))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("POST onboard (omitted region): %d %s", rec.Code, rec.Body.String())
+		}
+		var startView FeishuOnboardView
+		if err := json.Unmarshal(rec.Body.Bytes(), &startView); err != nil {
+			t.Fatalf("decode startView: %v", err)
+		}
+		if startView.Region != "cn" || cnBegin.Load() != 1 {
+			t.Fatalf("expected omitted region to start on cn: view=%+v cnBegin=%d", startView, cnBegin.Load())
+		}
+
+		done := waitOnboardState(t, sp.feishuOnboard, feishuOnboardStateCompleted)
+		if !sawSwitched.Load() {
+			t.Fatalf("expected domain_switched(intl) observation when omitted region resolves to Lark")
+		}
+		if cnPolls.Load() != 1 || larkPolls.Load() < 2 {
+			t.Fatalf("unexpected poll counts: cn=%d lark=%d", cnPolls.Load(), larkPolls.Load())
+		}
+		if done.Region != "intl" || done.AppID != "cli_auto_lark_01" {
+			t.Fatalf("unexpected final view: %+v", done)
+		}
+		if fc := parseFeishuConfig(sp.integrations.ConfigSnapshot(feishuKind).Config); fc.Region != "intl" {
+			t.Fatalf("saved region=%q, want intl", fc.Region)
+		}
+	})
+
+	t.Run("intl_start_switches_back_to_cn", func(t *testing.T) {
+		var larkBegin, larkPolls, cnPolls atomic.Int32
+		var sawSwitched atomic.Bool
+
+		s, sp, mux := setupOnboardHarness(t,
+			func(w http.ResponseWriter, r *http.Request) {
+				_ = r.ParseForm()
+				n := cnPolls.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				if n == 1 {
+					w.WriteHeader(http.StatusBadRequest)
+					_, _ = w.Write([]byte(`{"error":"authorization_pending"}`))
+					return
+				}
+				_, _ = w.Write([]byte(`{
+					"client_id": "cli_cn_repaired_02",
+					"client_secret": "sec_cn_repaired_secret_02",
+					"user_info": {"open_id": "ou_cn_repaired_02", "tenant_brand": "feishu"}
+				}`))
+			},
+			func(w http.ResponseWriter, r *http.Request) {
+				_ = r.ParseForm()
+				w.Header().Set("Content-Type", "application/json")
+				if r.Form.Get("action") == "begin" {
+					larkBegin.Add(1)
+					_, _ = w.Write([]byte(`{
+						"device_code": "dev_rev_cn",
+						"user_code": "REV-0002",
+						"verification_uri_complete": "https://open.larksuite.com/page/launcher?user_code=REV-0002",
+						"expires_in": 600,
+						"interval": 1
+					}`))
+					return
+				}
+				larkPolls.Add(1)
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":"authorization_pending","user_info":{"tenant_brand":"feishu"}}`))
+			},
+		)
+
+		origWait := sp.feishuOnboard.waitFn
+		sp.feishuOnboard.waitFn = func(ctx context.Context, d time.Duration) error {
+			st := sp.feishuOnboard.Status()
+			if st.State == feishuOnboardStateDomainSwitched && st.Region == "cn" {
+				sawSwitched.Store(true)
+			}
+			return origWait(ctx, d)
+		}
+
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, authedReq(http.MethodPost, "/api/super/integrations/feishu/onboard", `{"region":"intl","mode":"existing","client_id":"cli_cn_repaired_02"}`, s.token))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("POST onboard (intl->cn): %d %s", rec.Code, rec.Body.String())
+		}
+		if larkBegin.Load() != 1 {
+			t.Fatalf("expected begin on lark domain, got %d", larkBegin.Load())
+		}
+
+		done := waitOnboardState(t, sp.feishuOnboard, feishuOnboardStateCompleted)
+		if !sawSwitched.Load() {
+			t.Fatalf("expected domain_switched(cn) observation on reverse switch")
+		}
+		if larkPolls.Load() != 1 || cnPolls.Load() < 2 {
+			t.Fatalf("unexpected poll counts: lark=%d cn=%d", larkPolls.Load(), cnPolls.Load())
+		}
+		if done.Region != "cn" || done.AppID != "cli_cn_repaired_02" {
+			t.Fatalf("unexpected final view: %+v", done)
+		}
+		if fc := parseFeishuConfig(sp.integrations.ConfigSnapshot(feishuKind).Config); fc.Region != "cn" {
+			t.Fatalf("saved region=%q, want cn", fc.Region)
+		}
+	})
+
+	t.Run("omitted_region_enforces_cn_safe_persona_limits", func(t *testing.T) {
+		s, _, mux := setupOnboardHarness(t,
+			func(w http.ResponseWriter, r *http.Request) {
+				_ = r.ParseForm()
+				w.Header().Set("Content-Type", "application/json")
+				if r.Form.Get("action") == "begin" {
+					_, _ = w.Write([]byte(`{
+						"device_code": "dev_limits",
+						"user_code": "LIM-0001",
+						"verification_uri_complete": "https://open.feishu.cn/page/launcher?user_code=LIM-0001",
+						"expires_in": 600,
+						"interval": 5
+					}`))
+					return
+				}
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":"authorization_pending"}`))
+			},
+			nil,
+		)
+
+		for _, tc := range []struct {
+			label string
+			body  string
+			want  int
+		}{
+			{"name_33_rejected", `{"mode":"create","name":"` + strings.Repeat("牧", 33) + `"}`, http.StatusBadRequest},
+			{"desc_121_rejected", `{"mode":"create","desc":"` + strings.Repeat("简", 121) + `"}`, http.StatusBadRequest},
+			{"name_32_desc_120_ok", `{"mode":"create","name":"` + strings.Repeat("牧", 32) + `","desc":"` + strings.Repeat("简", 120) + `"}`, http.StatusOK},
+		} {
+			rec := httptest.NewRecorder()
+			mux.ServeHTTP(rec, authedReq(http.MethodPost, "/api/super/integrations/feishu/onboard", tc.body, s.token))
+			if rec.Code != tc.want {
+				t.Fatalf("%s: status=%d, want %d (body=%s)", tc.label, rec.Code, tc.want, rec.Body.String())
+			}
+		}
+	})
+}
+
 func TestFeishuOnboardSlowDownAndNetworkRetry(t *testing.T) {
 	t.Parallel()
 	var pollStep atomic.Int32

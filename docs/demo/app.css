@@ -14568,7 +14568,7 @@ dialog.int-sheet .seg button {
 .int-swap-card { margin-top: 2px; }
 .int-field { display: grid; gap: 4px; min-width: 0; }
 .int-field textarea { min-height: 54px; }
-.int-field-label { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12.5px; font-weight: 500; color: var(--fg); }
+.int-field-label { display: flex; align-items: center; justify-content: space-between; gap: 2px 8px; flex-wrap: wrap; font-size: 12.5px; font-weight: 500; color: var(--fg); }
 .int-field-label .opt { font-weight: 400; color: var(--fg-3); font-size: 12px; }
 .int-field-help { margin: 0; font-size: 11.5px; color: var(--fg-3); line-height: 1.45; }
 .int-field-help code { font: 11px var(--mono); background: var(--bg-2); padding: 1px 4px; border-radius: 4px; color: var(--fg-2); }
@@ -14806,7 +14806,6 @@ a.int-forge-title:hover { text-decoration: underline; text-underline-offset: 2px
 }
 .int-onboard-desc { margin: 0; font-size: 12.5px; color: var(--fg-2); line-height: 1.55; }
 .int-onboard-opts { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; min-width: 0; }
-.int-onboard-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; min-width: 0; }
 .int-onboard-cta { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding-top: 2px; }
 .int-onboard-hint { font-size: 12px; color: var(--fg-3); line-height: 1.45; }
 .int-onboard-inline {
@@ -14879,7 +14878,7 @@ a.int-forge-title:hover { text-decoration: underline; text-underline-offset: 2px
 
 /* Manual fallback <details> (accordion guide) */
 .int-manual-fold {
-  border: 1px solid var(--line); border-radius: 12px; background: var(--bg); overflow: hidden;
+  border: 1px solid var(--line); border-radius: 12px; background: var(--bg); overflow: clip;
 }
 .int-manual-fold > summary {
   list-style: none; display: flex; align-items: center; gap: 8px;
@@ -14917,7 +14916,6 @@ a.int-forge-title:hover { text-decoration: underline; text-underline-offset: 2px
 }
 
 @media (max-width: 560px) {
-  .int-onboard-row { grid-template-columns: minmax(0, 1fr); }
   .int-onboard-qr-row { flex-direction: column; align-items: stretch; }
   .int-qr-frame { align-self: center; }
   .int-qr-frame img { width: 156px; height: 156px; }

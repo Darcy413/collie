@@ -721,7 +721,6 @@ window.__collieRegisterPanels = function(__H) {
         onboardDoneMsg: "",
         onboardSource: "",
         swapOpen: false,
-        swapRegion: cfg.region || "cn",
         manualOpen: false,
         testState: null,
         testMsg: "",
@@ -970,11 +969,9 @@ window.__collieRegisterPanels = function(__H) {
           __S.intModalDraft.onboardSource = isRepair ? "repair" : "swap";
           if (!isRepair) {
             __S.intModalDraft.swapOpen = true;
-            if (res.region) __S.intModalDraft.swapRegion = res.region;
           }
         } else {
           __S.intModalDraft.onboardSource = "onboard";
-          if (res.region) __S.intModalDraft.region = res.region;
         }
         if (res.mode === "existing" || res.mode === "create") __S.intModalDraft.onboardMode = res.mode;
         if (res.avatar) __S.intModalDraft.onboardAvatar = res.avatar;
@@ -1011,10 +1008,6 @@ window.__collieRegisterPanels = function(__H) {
           const prevRegion = d.onboard?.region;
           d.onboard = res;
           d.onboardDeadlineMs = Date.now() + Math.max(0, Number(res.remaining_sec) || 0) * 1000;
-          if (res.region) {
-            if (d.onboardSource === "swap") d.swapRegion = res.region;
-            else if (!d.configured) d.region = res.region;
-          }
           if (st !== prevSt || res.region !== prevRegion) {
             renderIntModal(item);
           } else {
@@ -1050,7 +1043,6 @@ window.__collieRegisterPanels = function(__H) {
             d.secret_set = !!fresh.secret_set;
             d.enabled = !!fresh.enabled;
             d.region = fc.region || res.region || d.region;
-            d.swapRegion = d.region;
             d.app_id = fc.app_id || res.app_id || d.app_id;
             d.app_secret = "";
             d.allow_open_id = fc.allow_open_id || (Array.isArray(fc.allow_open_ids) ? fc.allow_open_ids.join(", ") : (res.open_id || d.allow_open_id));
@@ -1068,7 +1060,7 @@ window.__collieRegisterPanels = function(__H) {
             d.secret_set = true;
             d.enabled = true;
             if (res.app_id) d.app_id = res.app_id;
-            if (res.region) { d.region = res.region; d.swapRegion = res.region; }
+            if (res.region) d.region = res.region;
             if (res.open_id && !d.allow_open_id) d.allow_open_id = res.open_id;
             d.onboardDoneTitle = doneTitle;
             d.onboardDoneMsg = doneMsg;
@@ -1120,8 +1112,7 @@ window.__collieRegisterPanels = function(__H) {
     const presets = d.onboardPresets || getFeishuOnboardPresets(item);
     const avatars = presets.avatars || FEISHU_ONBOARD_FALLBACK_PRESETS.avatars;
     const activeAvatar = avatars.find((a) => a.id === d.onboardAvatar) || avatars[0];
-    const wizardRegion = isConfigured ? (d.swapRegion || d.region || "cn") : (d.region || "cn");
-    const limits = (wizardRegion === "intl" ? presets.limits?.intl : presets.limits?.cn) || { name_min: 2, name_max: 32, desc_max: 120 };
+    const limits = presets.limits?.cn || { name_min: 2, name_max: 32, desc_max: 120 };
     const safeAvatarSrc = (av) => {
       const src = String(av?.preview || av?.url || "");
       return /^(?:\/?avatars\/[a-z0-9_-]+\.png|https:\/\/lihuanyu0w0\.github\.io\/collie\/avatars\/[a-z0-9_-]+\.png)$/i.test(src) ? src : "";
@@ -1203,7 +1194,7 @@ window.__collieRegisterPanels = function(__H) {
                 <textarea id="fs-ob-desc" name="feishu_bot_desc" rows="2" maxlength="${limits.desc_max}" placeholder="${esc(presets.default_desc)}" aria-describedby="fs-ob-desc-help${d.onboardDescErr ? " fs-ob-desc-err" : ""}" ${d.onboardDescErr ? `aria-invalid="true"` : ""}>${esc(descVal)}</textarea>
                 ${d.onboardDescErr ? `<p class="int-field-err" id="fs-ob-desc-err" role="alert">${esc(d.onboardDescErr)}</p>` : ""}
                 <div class="int-persona-edit-foot">
-                  <p class="int-field-help" id="fs-ob-desc-help">${esc(wizardRegion === "intl" ? tx("fs.botDescHelpIntl", "默认附带 Collie 主页链接，海外 Lark 上限 240 字。") : tx("fs.botDescHelpCn", "默认附带 Collie 主页链接，国内飞书上限 120 字。"))}</p>
+                  <p class="int-field-help" id="fs-ob-desc-help">${esc(tx("fs.botDescHelp", "默认附带 Collie 主页链接，上限 120 字（飞书 / Lark 通用）。"))}</p>
                   <button type="button" class="btn ghost small" id="fs-ob-persona-reset">${esc(tx("common.resetDefault", "恢复默认"))}</button>
                 </div>
               </div>
@@ -1273,15 +1264,14 @@ window.__collieRegisterPanels = function(__H) {
         </div>`;
     };
 
-    const credentialsFieldsHTML = (includeRegion = true) => `
-      ${includeRegion ? `
+    const credentialsFieldsHTML = () => `
         <div class="int-field">
           <span class="int-field-label">${esc(tx("fs.regionLabel", "平台区域"))}</span>
-        <div class="seg" role="group" aria-label="${esc(tx("fs.regionLabel", "平台区域"))}">
-          <button type="button" class="${d.region === "cn" ? "on" : ""}" data-fs-region="cn">${esc(tx("fs.regionCn", "国内飞书"))}</button>
-          <button type="button" class="${d.region === "intl" ? "on" : ""}" data-fs-region="intl">${esc(tx("fs.regionIntl", "海外 Lark"))}</button>
+          <div class="seg" role="group" aria-label="${esc(tx("fs.regionLabel", "平台区域"))}">
+            <button type="button" class="${d.region === "cn" ? "on" : ""}" aria-pressed="${d.region === "cn" ? "true" : "false"}" data-fs-region="cn">${esc(tx("fs.regionCn", "国内飞书"))}</button>
+            <button type="button" class="${d.region === "intl" ? "on" : ""}" aria-pressed="${d.region === "intl" ? "true" : "false"}" data-fs-region="intl">${esc(tx("fs.regionIntl", "海外 Lark"))}</button>
           </div>
-        </div>` : ""}
+        </div>
       <div class="int-field">
         <label class="int-field-label" for="fs-app-id">App ID</label>
         <input id="fs-app-id" value="${esc(d.app_id)}" placeholder="cli_xxxxxxxxxxxx" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false">
@@ -1335,8 +1325,6 @@ window.__collieRegisterPanels = function(__H) {
     const renderOnboardWizard = (isSwap = false) => {
       const showWait = isObWaiting && (!isSwap || isSwapObActive);
       const showTerm = isObTerminalErr && (!isSwap || isSwapObActive);
-      const regAttr = isSwap ? "data-fs-swap-region" : "data-fs-region";
-      const curReg = isSwap ? wizardRegion : d.region;
       return `
         <section class="int-onboard-card${isSwap ? " int-swap-card" : ""}" ${isSwap ? `id="fs-swap-panel" ` : ""}aria-label="${esc(isSwap ? tx("fs.swapAria", "更换飞书机器人向导") : tx("fs.obAria", "飞书一键开通向导"))}">
           <div class="int-onboard-head">
@@ -1351,20 +1339,14 @@ window.__collieRegisterPanels = function(__H) {
 
           ${showWait ? renderOnboardWaiting() : `
             <div class="int-onboard-opts">
-              <div class="int-onboard-row">
-                <div class="int-field">
-                  <span class="int-field-label">${esc(tx("fs.regionLabel", "平台区域"))}</span>
-                  <div class="seg" role="group" aria-label="${esc(tx("fs.regionLabel", "平台区域"))}">
-                    <button type="button" class="${curReg === "cn" ? "on" : ""}" ${regAttr}="cn">${esc(tx("fs.regionCn", "国内飞书"))}</button>
-                    <button type="button" class="${curReg === "intl" ? "on" : ""}" ${regAttr}="intl">${esc(tx("fs.regionIntl", "海外 Lark"))}</button>
-                  </div>
-                </div>
-                <div class="int-field">
-                  <span class="int-field-label">${esc(isSwap ? tx("fs.swapModeLabel", "换绑方式") : tx("fs.obModeLabel", "开通方式"))}</span>
-                  <div class="seg" role="group" aria-label="${esc(isSwap ? tx("fs.swapModeAria", "飞书换绑方式") : tx("fs.obModeAria", "飞书开通方式"))}">
-                    <button type="button" class="${d.onboardMode === "create" ? "on" : ""}" data-fs-ob-mode="create">${esc(tx("fs.modeCreate", "新建应用"))}</button>
-                    <button type="button" class="${d.onboardMode === "existing" ? "on" : ""}" data-fs-ob-mode="existing">${esc(tx("fs.modeExisting", "绑定已有应用"))}</button>
-                  </div>
+              <div class="int-field">
+                <span class="int-field-label">
+                  <span>${esc(isSwap ? tx("fs.swapModeLabel", "换绑方式") : tx("fs.obModeLabel", "开通方式"))}</span>
+                  <span class="opt">${esc(tx("fs.regionAutoNote", "自动识别飞书 / Lark 账号域"))}</span>
+                </span>
+                <div class="seg" role="group" aria-label="${esc(isSwap ? tx("fs.swapModeAria", "飞书换绑方式") : tx("fs.obModeAria", "飞书开通方式"))}">
+                  <button type="button" class="${d.onboardMode === "create" ? "on" : ""}" aria-pressed="${d.onboardMode === "create" ? "true" : "false"}" data-fs-ob-mode="create">${esc(tx("fs.modeCreate", "新建应用"))}</button>
+                  <button type="button" class="${d.onboardMode === "existing" ? "on" : ""}" aria-pressed="${d.onboardMode === "existing" ? "true" : "false"}" data-fs-ob-mode="existing">${esc(tx("fs.modeExisting", "绑定已有应用"))}</button>
                 </div>
               </div>
               ${d.onboardMode === "existing" ? `
@@ -1402,7 +1384,7 @@ window.__collieRegisterPanels = function(__H) {
           </summary>
           <div class="int-manual-body">
             <div class="int-sec">
-              ${credentialsFieldsHTML(false)}
+              ${credentialsFieldsHTML()}
             </div>
             <div class="int-sec">
               <div class="int-sec-title">${esc(tx("fs.secSecurity", "安全白名单与对话方式"))}</div>
@@ -1445,7 +1427,7 @@ window.__collieRegisterPanels = function(__H) {
             </button>
           </div>
           ${d.swapOpen ? renderOnboardWizard(true) : ""}
-          ${credentialsFieldsHTML(true)}
+          ${credentialsFieldsHTML()}
         </section>
 
         <section class="int-sec">
@@ -1537,7 +1519,7 @@ window.__collieRegisterPanels = function(__H) {
       d.manualOpen = false;
       renderIntModal(item);
       try {
-        const targetRegion = source === "swap" ? (d.swapRegion || d.region || "cn") : (d.region || "cn");
+        const targetRegion = source === "repair" ? (d.region || "cn") : "cn";
         const payload = { region: targetRegion, mode, client_id: clientID || "" };
         if (mode === "create") {
           const trimmedName = String(d.onboardName || "").trim();
@@ -1591,7 +1573,6 @@ window.__collieRegisterPanels = function(__H) {
         renderIntModal(item);
       } else {
         d.swapOpen = true;
-        d.swapRegion = d.region || "cn";
         d.onboardDoneMsg = "";
         d.onboardDoneTitle = "";
         d.onboardNameErr = "";
@@ -1604,16 +1585,6 @@ window.__collieRegisterPanels = function(__H) {
       b.addEventListener("click", () => {
         if ($("#fs-manual-fold")) d.manualOpen = !!$("#fs-manual-fold").open;
         d.region = b.dataset.fsRegion;
-        d.onboardNameErr = "";
-        d.onboardDescErr = "";
-        renderIntModal(item);
-      });
-    });
-    intModal.querySelectorAll("[data-fs-swap-region]").forEach((b) => {
-      b.addEventListener("click", () => {
-        d.swapRegion = b.dataset.fsSwapRegion;
-        d.onboardNameErr = "";
-        d.onboardDescErr = "";
         renderIntModal(item);
       });
     });
