@@ -121,6 +121,7 @@ func (s *Server) superTopicView(w http.ResponseWriter, r *http.Request) {
 // Start with the snapshot's worker and peer links, then extend membership
 // across the database even when the anchor is still in the working set.
 func (sp *Super) drawerTopic(ctx context.Context, st *State, h historySnapshot, groups []SuperTopicView, entryID, topic string) (SuperTopicView, error) {
+	var seed SuperTopicView
 	find := func(groups []SuperTopicView) int {
 		byTitle := -1
 		for i, g := range groups {
@@ -130,14 +131,16 @@ func (sp *Super) drawerTopic(ctx context.Context, st *State, h historySnapshot, 
 				}
 			} else if normalizeTopicKey(g.Topic) == topic {
 				return i
-			} else if byTitle < 0 && g.Topic == "" && normalizeTopicKey(g.Title) == topic {
-				// A pinned unnamed chain can use its title as a fallback.
+			} else if byTitle < 0 && g.Topic == "" &&
+				(normalizeTopicKey(g.Title) == topic ||
+					(seed.Topic == "" && seed.LatestID != "" && slices.Contains(g.EntryIDs, seed.LatestID))) {
+				// A pinned unnamed chain can use its title as a fallback; with a warm
+				// cache, projected history rows omit Text so match via seed.LatestID.
 				byTitle = i
 			}
 		}
 		return byTitle
 	}
-	var seed SuperTopicView
 	if i := find(groups); i >= 0 {
 		seed = groups[i]
 	}

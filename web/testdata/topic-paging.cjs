@@ -194,5 +194,25 @@ async function run() {
   resume(page(["e20"], true, true));
   await stale;
   assert.deepEqual(loaded(), ["e30"]);
+
+  // A paged detail preserves live typing health and worker metadata from the snapshot.
+  ctx.sup = {
+    chat_revision: 1,
+    entries: messages(["e30"]),
+    topics: [{
+      ...page(["e30"], false, false, "e30", 1).topic,
+      root_id: "e30",
+      router_busy: true,
+      router_busy_since: "2026-12-17T00:00:00Z",
+      worker_links: { liveWk: { entry_id: "e30", owns: true } },
+      workers: ["liveWk"],
+      worker_links_trimmed: true,
+    }],
+  };
+  const liveMerged = thread();
+  assert.equal(liveMerged.routerBusy, true);
+  assert.equal(liveMerged.routerBusySince, "2026-12-17T00:00:00Z");
+  assert.ok(liveMerged.workerLinks.liveWk);
+  assert.equal(liveMerged.workerLinksTrimmed, false);
 }
 run().catch(err => { console.error(err); process.exitCode = 1; });

@@ -330,3 +330,116 @@ func TestSuperTopicPagingLimitsAndLiveOverlay(t *testing.T) {
 		}
 	}
 }
+
+func TestSuperTopicPagingWarmCacheUnnamedColdRootHotReply(t *testing.T) {
+	t.Parallel()
+	t.Run("unnamed cold root with hot reply", func(t *testing.T) {
+		t.Parallel()
+		env := newTopicPinTestEnv(t)
+		st := env.sp.st
+		const title = "Cold root warm reply"
+		ids := []string{addTopicPagingEntry(st, "", mainThread, "")}
+		st.Entries[len(st.Entries)-1].Text = title
+		for i := 0; i < 3; i++ {
+			ids = append(ids, addTopicPagingEntry(st, "", mainThread, ids[len(ids)-1]))
+		}
+		for i := 0; i < 650; i++ {
+			addTopicPagingEntry(st, "Other work", mainThread, "")
+		}
+		for i := 0; i < 2; i++ {
+			ids = append(ids, addTopicPagingEntry(st, "", mainThread, ids[len(ids)-1]))
+		}
+		env.sp.dirty = true
+		if err := env.sp.flushErr(); err != nil {
+			t.Fatal(err)
+		}
+		if slices.ContainsFunc(st.Entries, func(e *Entry) bool { return e.ID == ids[0] }) ||
+			!slices.ContainsFunc(st.Entries, func(e *Entry) bool { return e.ID == ids[len(ids)-1] }) {
+			t.Fatal("fixture must have a cold root outside the working set and a hot reply inside it")
+		}
+		// Warm topicsCache via /api/super before querying /api/super/topics/view.
+		if rec := env.call(http.MethodGet, "/api/super", nil); rec.Code != http.StatusOK {
+			t.Fatalf("warm /api/super: status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		env.sp.topicsMu.Lock()
+		builds := env.sp.topicsCache.builds
+		env.sp.topicsMu.Unlock()
+		if builds != 1 {
+			t.Fatalf("topicsCache should be warm after /api/super: builds=%d", builds)
+		}
+
+		query := "topic=" + url.QueryEscape(title) + "&limit=3"
+		for _, tc := range []struct {
+			name, cursor string
+			start, end   int
+			older, newer bool
+		}{
+			{"first warm request", "", 3, 6, true, false},
+			{"repeated warm request", "", 3, 6, true, false},
+			{"page before to cold root", "&before=" + ids[3], 0, 3, false, true},
+			{"page after to hot tail", "&after=" + ids[2], 3, 6, true, false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				got := readTopicPaging(t, env, query+tc.cursor, ids[tc.start:tc.end], len(ids), tc.older, tc.newer)
+				if got.Topic.Topic != "" || got.Topic.Title != title || got.Topic.RootID != ids[0] ||
+					got.Topic.LatestID != ids[len(ids)-1] || got.Topic.ReplyCount != len(ids)-1 {
+					t.Fatalf("wrong warm-cache unnamed chain summary: %+v", got.Topic)
+				}
+				for i := max(1, tc.start); i < tc.end; i++ {
+					if got.Topic.ParentIDs[ids[i]] != ids[i-1] {
+						t.Fatalf("missing reply parent for %s: %+v", ids[i], got.Topic.ParentIDs)
+					}
+				}
+			})
+		}
+		env.sp.topicsMu.Lock()
+		afterBuilds := env.sp.topicsCache.builds
+		env.sp.topicsMu.Unlock()
+		if afterBuilds != builds {
+			t.Fatalf("topicsCache should have stayed warm: builds %d -> %d", builds, afterBuilds)
+		}
+	})
+
+	for _, namedHot := range []bool{false, true} {
+		t.Run(fmt.Sprintf("explicit named topic priority/namedHot=%t", namedHot), func(t *testing.T) {
+			t.Parallel()
+			env := newTopicPinTestEnv(t)
+			st := env.sp.st
+			const title = "Shared title priority"
+			var namedIDs []string
+			for i := 0; i < 4; i++ {
+				namedIDs = append(namedIDs, addTopicPagingEntry(st, title, mainThread, ""))
+			}
+			unnamedRoot := addTopicPagingEntry(st, "", mainThread, "")
+			st.Entries[len(st.Entries)-1].Text = title
+			unnamedMid := addTopicPagingEntry(st, "", mainThread, unnamedRoot)
+			for i := 0; i < 650; i++ {
+				addTopicPagingEntry(st, "Other work", mainThread, "")
+			}
+			addTopicPagingEntry(st, "", mainThread, unnamedMid)
+			if namedHot {
+				namedIDs = append(namedIDs, addTopicPagingEntry(st, title, mainThread, ""))
+			}
+			env.sp.dirty = true
+			if err := env.sp.flushErr(); err != nil {
+				t.Fatal(err)
+			}
+			if rec := env.call(http.MethodGet, "/api/super", nil); rec.Code != http.StatusOK {
+				t.Fatalf("warm /api/super: status=%d body=%s", rec.Code, rec.Body.String())
+			}
+			query := "topic=" + url.QueryEscape(title) + "&limit=2"
+			tailStart := len(namedIDs) - 2
+			for i := 0; i < 2; i++ {
+				got := readTopicPaging(t, env, query, namedIDs[tailStart:], len(namedIDs), true, false)
+				if got.Topic.Topic != title || got.Topic.RootID != namedIDs[0] {
+					t.Fatalf("pass %d: expected explicit named topic, got %+v", i+1, got.Topic)
+				}
+			}
+			prevStart := max(0, tailStart-2)
+			got := readTopicPaging(t, env, query+"&before="+namedIDs[tailStart], namedIDs[prevStart:tailStart], len(namedIDs), prevStart > 0, true)
+			if got.Topic.Topic != title || got.Topic.RootID != namedIDs[0] {
+				t.Fatalf("before page: expected explicit named topic, got %+v", got.Topic)
+			}
+		})
+	}
+}
