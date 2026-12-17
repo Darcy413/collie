@@ -202,7 +202,25 @@
   padding-left: 0;
 }
 .msg.assistant :is(ul, ol):not([class]) :is(ul, ol):not([class]) {
-  margin: .32em 0 .2em;
+  margin: .26em 0 .18em;
+}
+.msg.assistant :is(ul, ol):not([class]) :is(ul, ol):not([class]) > li {
+  margin: .26em 0;
+}
+.msg.assistant :is(ul, ol):not([class]) > li > :is(ul, ol):not([class]):last-child {
+  margin-bottom: 0;
+}
+.msg.assistant li > p {
+  margin: .34em 0;
+}
+.msg.assistant li > p:first-child {
+  margin-top: 0;
+}
+.msg.assistant li > p:last-child {
+  margin-bottom: 0;
+}
+.msg.assistant li > ul.md-task-list {
+  margin: .28em 0 .18em;
 }
 .msg.assistant ul:not([class]) > li {
   position: relative;
@@ -231,6 +249,7 @@
   height: 4.5px;
 }
 .msg.assistant ol:not([class]) {
+  --ol-start: 0;
   counter-reset: cm-ol var(--ol-start, 0);
 }
 .msg.assistant ol:not([class]) > li {
@@ -250,7 +269,16 @@
   pointer-events: none;
 }
 .msg.assistant a { text-underline-offset: 3px; }
-.msg code { font: .86em var(--mono); background: color-mix(in srgb, var(--bg-3) 55%, transparent); padding: .08em .3em; border-radius: 4px; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
+.msg code {
+  font-family: var(--mono);
+  font-size: .85em;
+  line-height: inherit;
+  background: color-mix(in srgb, var(--bg-3) 55%, transparent);
+  padding: .04em .3em;
+  border-radius: 4px;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
 .msg.user code { background: color-mix(in srgb, var(--user-bubble-fg, var(--human-line)) 14%, transparent); }
 .msg.user.is-md { white-space: normal; }
 .msg.user.is-md > :first-child,
@@ -265,6 +293,9 @@
 .msg.user.is-md ul,
 .msg.user.is-md ol { margin: .25em 0 .55em; padding-left: 1.25em; }
 .msg.user.is-md li { margin: .22em 0; }
+.msg.user.is-md li > p { margin: .26em 0; }
+.msg.user.is-md li > p:first-child { margin-top: 0; }
+.msg.user.is-md li > p:last-child { margin-bottom: 0; }
 .msg.user.is-md li::marker { color: color-mix(in srgb, var(--user-bubble-fg, var(--human-line)) 52%, transparent); }
 .msg.user.is-md strong { font-weight: 650; }
 .msg.user.is-md a { color: inherit; text-underline-offset: 2.5px; }
