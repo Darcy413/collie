@@ -19,12 +19,10 @@ import (
 // open tasks, and what it recently said. Individual notes and task files are
 // read on demand.
 
-const memoryLayout = `router/memory/ (pointers, not copies):
-  instructions.md: rules/prefs
-  notes/index.md: active notes; notes/<topic>.md <=8KB -> notes/archive/<topic>-history.md
-  tasks/index.md: open tasks (hub); tasks/<slug>.md <=1KB ` + "`[x]/[~]/[ ]`" + ` -> tasks/done/
-  okr.md: goals (` + "`[x]`/`[~]`/`[ ]`" + ` -> okr-done.md, on demand)
-  messages.md: recent turns (hub)`
+const memoryLayout = `router/memory/: instructions.md rules/prefs, messages.md recent
+notes/index.md; notes/<topic>.md <=8KB->notes/archive/<topic>-history.md
+tasks/index.md; tasks/<slug>.md <=1KB ` + "`[x]/[~]/[ ]`" + `->tasks/done/
+okr.md ` + "`[x]`/`[~]`/`[ ]`" + `->okr-done.md (on demand)`
 
 const (
 	tasksIndexFile      = "index.md"
