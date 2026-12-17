@@ -540,8 +540,9 @@
    directly under the body so the rail and borderless input unfold below it.
    When only receipts exist (comment input closed), keep .msg-acts out of flow
    so receipts tuck cleanly 7px under the body with zero ghost gap; on desktop
-   hover/focus-within it floats cleanly below the receipt rail as a crisp
-   zero-shadow overlay without shifting layout or occluding body/receipt text. */
+   hover/focus-within it floats frameless and transparent below the receipt rail
+   without shifting layout, and adds a crisp zero-shadow backing only when
+   tightened directly above a same-topic follow-up (.say:has(+ .say.is-same-topic)). */
 #v-collie .say:is(:not(.has-copy-open), .has-co-check) .msg.assistant:has(> .reply-inline.is-comment) > .msg-acts {
   position: relative; left: auto; top: auto; margin: 0 0 0 -6px;
 }
@@ -571,10 +572,10 @@
     left: -6px;
     top: calc(100% + 1px);
     height: 22px;
-    padding: 0 7px 0 2px;
+    padding: 0;
     margin: 0;
-    border: 1px solid transparent;
-    border-radius: 7px;
+    border: 0;
+    border-radius: 0;
     background: transparent;
     box-shadow: none;
   }
@@ -591,10 +592,15 @@
     visibility: visible;
     pointer-events: auto;
   }
-  #v-collie .viewer.chatbg:not(.is-scrolling) .thread > .say:is(:not(.has-copy-open), .has-copy-open.has-co-check):hover > .msg.assistant:has(> .msg-acts + .inplace-receipts):not(:has(> .reply-inline.is-comment)) > .msg-acts,
-  #v-collie .thread > .say:is(:not(.has-copy-open), .has-copy-open.has-co-check) > .msg.assistant.show-time:has(> .msg-acts + .inplace-receipts):not(:has(> .reply-inline.is-comment)) > .msg-acts,
-  #v-collie .thread > .say:is(:not(.has-copy-open), .has-copy-open.has-co-check) > .msg.assistant:has(> .msg-acts + .inplace-receipts):not(:has(> .reply-inline.is-comment)):has(:focus-visible) > .msg-acts,
-  #v-collie .thread > .say:is(:not(.has-copy-open), .has-copy-open.has-co-check) > .msg.assistant:has(> .msg-acts + .inplace-receipts):not(:has(> .reply-inline.is-comment)) > .msg-acts:focus-within {
+  #v-collie .thread > .say:is(:not(.has-copy-open), .has-copy-open.has-co-check):has(+ .say.is-same-topic) > .msg.assistant:has(> .msg-acts + .inplace-receipts):not(:has(> .reply-inline.is-comment)) > .msg-acts {
+    padding: 0 6px 0 2px;
+    border: 1px solid transparent;
+    border-radius: 7px;
+  }
+  #v-collie .viewer.chatbg:not(.is-scrolling) .thread > .say:is(:not(.has-copy-open), .has-copy-open.has-co-check):has(+ .say.is-same-topic):hover > .msg.assistant:has(> .msg-acts + .inplace-receipts):not(:has(> .reply-inline.is-comment)) > .msg-acts,
+  #v-collie .thread > .say:is(:not(.has-copy-open), .has-copy-open.has-co-check):has(+ .say.is-same-topic) > .msg.assistant.show-time:has(> .msg-acts + .inplace-receipts):not(:has(> .reply-inline.is-comment)) > .msg-acts,
+  #v-collie .thread > .say:is(:not(.has-copy-open), .has-copy-open.has-co-check):has(+ .say.is-same-topic) > .msg.assistant:has(> .msg-acts + .inplace-receipts):not(:has(> .reply-inline.is-comment)):has(:focus-visible) > .msg-acts,
+  #v-collie .thread > .say:is(:not(.has-copy-open), .has-copy-open.has-co-check):has(+ .say.is-same-topic) > .msg.assistant:has(> .msg-acts + .inplace-receipts):not(:has(> .reply-inline.is-comment)) > .msg-acts:focus-within {
     border-color: var(--line);
     background: var(--bg);
   }

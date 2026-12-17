@@ -625,14 +625,21 @@ function readAt(E, id, pad = 40) {
     const snugRail = cssBlock("#v-collie .say:is(:not(.has-copy-open), .has-co-check) .msg.assistant:not(:has(> .reply-inline.is-comment)) > .msg-acts + .inplace-receipts");
     assert.ok(snugRail.includes("margin-top: 7px"), "closed receipt rail tucks 7px directly below body text");
     assert.ok(
-      cssSrc.includes("#v-collie .thread > .say:is(:not(.has-copy-open), .has-copy-open.has-co-check) > .msg.assistant:has(> .msg-acts + .inplace-receipts):not(:has(> .reply-inline.is-comment)) > .msg-acts {\n    position: absolute;\n    left: -6px;\n    top: calc(100% + 1px);"),
-      "desktop hover/focus keeps receipt-card action bar floating below receipts with zero layout shift",
+      cssSrc.includes("#v-collie .thread > .say:is(:not(.has-copy-open), .has-copy-open.has-co-check) > .msg.assistant:has(> .msg-acts + .inplace-receipts):not(:has(> .reply-inline.is-comment)) > .msg-acts {\n    position: absolute;\n    left: -6px;\n    top: calc(100% + 1px);\n    height: 22px;\n    padding: 0;\n    margin: 0;\n    border: 0;\n    border-radius: 0;\n    background: transparent;\n    box-shadow: none;"),
+      "desktop hover/focus keeps ordinary receipt-card action bar frameless and transparent below receipts with zero layout shift",
+    );
+    assert.equal(
+      cssSrc.includes("#v-collie .viewer.chatbg:not(.is-scrolling) .thread > .say:is(:not(.has-copy-open), .has-copy-open.has-co-check):hover > .msg.assistant:has(> .msg-acts + .inplace-receipts)"),
+      false,
+      "non-same-topic receipt card hover must not paint a grey border box around .msg-acts",
     );
     assert.ok(
-      cssSrc.includes("border-color: var(--line);\n    background: var(--bg);")
+      cssSrc.includes("#v-collie .thread > .say:is(:not(.has-copy-open), .has-copy-open.has-co-check):has(+ .say.is-same-topic) > .msg.assistant:has(> .msg-acts + .inplace-receipts):not(:has(> .reply-inline.is-comment)) > .msg-acts {\n    padding: 0 6px 0 2px;\n    border: 1px solid transparent;\n    border-radius: 7px;\n  }")
+        && cssSrc.includes("#v-collie .viewer.chatbg:not(.is-scrolling) .thread > .say:is(:not(.has-copy-open), .has-copy-open.has-co-check):has(+ .say.is-same-topic):hover > .msg.assistant:has(> .msg-acts + .inplace-receipts):not(:has(> .reply-inline.is-comment)) > .msg-acts,")
+        && cssSrc.includes("border-color: var(--line);\n    background: var(--bg);")
         && cssSrc.includes(":has(> .msg-acts + .inplace-receipts):not(:has(> .reply-inline.is-comment)):has(:focus-visible) > .msg-acts {")
         && cssSrc.includes("#v-collie .say .msg.assistant:has(> .msg-acts + .inplace-receipts):not(:has(> .reply-inline.is-comment)) > .msg-acts button::after {\n    inset: -2px -2px -7px;"),
-      "desktop reveals crisp zero-shadow floating pill on hover/keyboard focus-visible and coarse pointer trims top hit-area to avoid receipt tap collision",
+      "desktop reveals crisp zero-shadow backing only before a same-topic follow-up and coarse pointer trims top hit-area to avoid receipt tap collision",
     );
     assert.ok(
       appSrc.includes('const ICON_PLUS_MINI =') && appSrc.includes('<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>')

@@ -120,9 +120,11 @@ function cssBlock(sel) {
     "gem 1 polish: closed receipt rail tucks 7px under body without a 30px hidden .msg-acts ghost gap",
   );
   assert.ok(
-    cssSrc.includes("#v-collie .thread > .say:is(:not(.has-copy-open), .has-copy-open.has-co-check) > .msg.assistant:has(> .msg-acts + .inplace-receipts):not(:has(> .reply-inline.is-comment)) > .msg-acts {")
+    cssSrc.includes("#v-collie .thread > .say:is(:not(.has-copy-open), .has-copy-open.has-co-check) > .msg.assistant:has(> .msg-acts + .inplace-receipts):not(:has(> .reply-inline.is-comment)) > .msg-acts {\n    position: absolute;\n    left: -6px;\n    top: calc(100% + 1px);\n    height: 22px;\n    padding: 0;\n    margin: 0;\n    border: 0;\n    border-radius: 0;\n    background: transparent;\n    box-shadow: none;")
+      && cssSrc.includes("#v-collie .viewer.chatbg:not(.is-scrolling) .thread > .say:is(:not(.has-copy-open), .has-copy-open.has-co-check):has(+ .say.is-same-topic):hover > .msg.assistant:has(> .msg-acts + .inplace-receipts):not(:has(> .reply-inline.is-comment)) > .msg-acts,")
+      && !cssSrc.includes("#v-collie .viewer.chatbg:not(.is-scrolling) .thread > .say:is(:not(.has-copy-open), .has-copy-open.has-co-check):hover > .msg.assistant:has(> .msg-acts + .inplace-receipts)")
       && cssSrc.includes("#v-collie .thread > .say:has(+ .say.cont.is-same-topic) > .msg.assistant:has(> .msg-acts + .inplace-receipts):not(:has(> .reply-inline.is-comment)) {\n    padding-bottom: 24px;\n  }"),
-    "gem 1 polish: desktop floats .msg-acts cleanly below receipts on hover/focus-within and touch reserves bottom clearance on same-topic turns",
+    "gem 1 polish: desktop floats frameless transparent .msg-acts below receipts (backing only before same-topic follow-ups) and touch reserves bottom clearance on same-topic turns",
   );
   assert.ok(
     appSrc.includes('const ICON_PLUS_MINI =') && appSrc.includes('<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>')
