@@ -214,20 +214,22 @@
     return active.length;
   }
   function captureOptCollapseFlip(box, scroller, rowEl, oldOptsEl, newOptsEl) {
-    if (!box || !scroller || !rowEl || !oldOptsEl || !newOptsEl) return null;
+    if (!box || !scroller || !rowEl || !oldOptsEl) return null;
     if (prefersReducedMotion() || document.hidden) return null;
     if (rowEl.parentNode !== box) return null;
+    const isCommentFormClose = !!(oldOptsEl.classList?.contains("reply-inline") && oldOptsEl.classList?.contains("is-comment"));
     const isOptToReceipt = !!(
-      (oldOptsEl.classList?.contains("decision-wrap") || oldOptsEl.classList?.contains("reply-opts"))
+      newOptsEl
+      && (oldOptsEl.classList?.contains("decision-wrap") || oldOptsEl.classList?.contains("reply-opts"))
       && (newOptsEl.classList?.contains("reply-receipt") || newOptsEl.classList?.contains("reply-receipt-wrap") || newOptsEl.classList?.contains("inplace-receipts"))
     );
-    if (!isOptToReceipt) return null;
+    if (!isOptToReceipt && !isCommentFormClose) return null;
     if (typeof scroller.getBoundingClientRect !== "function" || typeof oldOptsEl.getBoundingClientRect !== "function") return null;
     const sr = scroller.getBoundingClientRect();
     if (!sr || sr.height <= 0) return null;
     const oldRect = oldOptsEl.getBoundingClientRect();
     const oldHeight = (oldRect && oldRect.height > 0) ? oldRect.height : (oldOptsEl.offsetHeight || 0);
-    if (oldHeight < 20) return null;
+    if (oldHeight < (isCommentFormClose ? 16 : 20)) return null;
     const rowRect = typeof rowEl.getBoundingClientRect === "function" ? rowEl.getBoundingClientRect() : null;
     const beforeRowH = (rowRect && rowRect.height > 0) ? rowRect.height : (rowEl.offsetHeight || 0);
     const beforeClientH = typeof scroller.clientHeight === "number" && scroller.clientHeight > 0 ? scroller.clientHeight : sr.height;
@@ -272,7 +274,7 @@
     for (let i = 0; i < followers.length; i++) {
       if (typeof followers[i].el._cmFlipCleanup === "function") followers[i].el._cmFlipCleanup();
     }
-    return { rowEl, newOptsEl, oldHeight, beforeRowH, beforeClientH, isBottomRow, followers };
+    return { rowEl, newOptsEl: newOptsEl || null, isCommentFormClose, oldHeight, beforeRowH, beforeClientH, isBottomRow, followers };
   }
   function playOptCollapseFlips(box, scroller, flips, opts = {}) {
     if (!box || !scroller || !flips || !flips.length) return 0;
@@ -289,22 +291,31 @@
     let bottomRowEl = null;
     for (let i = 0; i < flips.length; i++) {
       const f = flips[i];
-      if (!f || !f.rowEl || f.rowEl.parentNode !== box || !f.newOptsEl) continue;
-      const targetRectEl = f.newOptsEl.classList?.contains?.("inplace-receipts")
-        ? (f.newOptsEl.querySelector?.(".reply-receipt") || f.newOptsEl)
-        : f.newOptsEl;
-      const newRect = typeof targetRectEl.getBoundingClientRect === "function" ? targetRectEl.getBoundingClientRect() : null;
-      const newHeight = (newRect && newRect.height > 0) ? newRect.height : (targetRectEl.offsetHeight || 0);
-      const heightDrop = Math.max(0, f.oldHeight - newHeight);
+      if (!f || !f.rowEl || f.rowEl.parentNode !== box) continue;
+      if (!f.isCommentFormClose && !f.newOptsEl) continue;
       const afterRowRect = typeof f.rowEl.getBoundingClientRect === "function" ? f.rowEl.getBoundingClientRect() : null;
       const afterRowH = (afterRowRect && afterRowRect.height > 0) ? afterRowRect.height : (f.rowEl.offsetHeight || 0);
-      const rowHeightDrop = f.beforeRowH > 0 ? Math.max(0, f.beforeRowH - afterRowH) : 0;
       const clientHGrow = f.beforeClientH > 0 ? Math.max(0, afterClientH - f.beforeClientH) : 0;
-      const effectiveDrop = f.isBottomRow
-        ? (Math.max(heightDrop, rowHeightDrop) + clientHGrow)
-        : Math.max(heightDrop, rowHeightDrop);
-      const effectiveUp = f.isBottomRow ? wkGrow : 0;
-      if (effectiveDrop < 2 && effectiveUp < 2) continue;
+      let effectiveDrop = 0;
+      let effectiveGrow = 0;
+      let effectiveUp = f.isBottomRow ? wkGrow : 0;
+      if (f.isCommentFormClose) {
+        const rowDelta = f.beforeRowH > 0 ? (f.beforeRowH - afterRowH) : 0;
+        effectiveDrop = f.isBottomRow ? (Math.max(0, rowDelta) + clientHGrow) : Math.max(0, rowDelta);
+        effectiveGrow = f.isBottomRow ? 0 : Math.max(0, -rowDelta);
+      } else {
+        const targetRectEl = f.newOptsEl.classList?.contains?.("inplace-receipts")
+          ? (f.newOptsEl.querySelector?.(".reply-receipt") || f.newOptsEl)
+          : f.newOptsEl;
+        const newRect = typeof targetRectEl.getBoundingClientRect === "function" ? targetRectEl.getBoundingClientRect() : null;
+        const newHeight = (newRect && newRect.height > 0) ? newRect.height : (targetRectEl.offsetHeight || 0);
+        const heightDrop = Math.max(0, f.oldHeight - newHeight);
+        const rowHeightDrop = f.beforeRowH > 0 ? Math.max(0, f.beforeRowH - afterRowH) : 0;
+        effectiveDrop = f.isBottomRow
+          ? (Math.max(heightDrop, rowHeightDrop) + clientHGrow)
+          : Math.max(heightDrop, rowHeightDrop);
+      }
+      if (effectiveDrop < 2 && effectiveGrow < 2 && effectiveUp < 2) continue;
       if (f.isBottomRow) bottomRowEl = f.rowEl;
       for (let j = 0; j < f.followers.length; j++) {
         const item = f.followers[j];
@@ -318,6 +329,7 @@
           entry.maxUp += effectiveUp;
         } else {
           entry.maxUp += effectiveDrop;
+          entry.maxDown += effectiveGrow;
         }
       }
     }
@@ -787,7 +799,7 @@
             promoted = { layoutChanged: false };
           }
         } else if (it.canPromoteInPlace && el._collieMsgSig && el._collieMsgSig === it.msgSig) {
-          promoted = promoteUserNodeInPlace(el, it, noteLayoutMutate);
+          promoted = promoteUserNodeInPlace(el, it, noteLayoutMutate, onCaptureFlip);
         } else if (it.canPromoteCollieInPlace && el._collieMsgSig && el._collieMsgSig === it.msgSig) {
           promoted = promoteCollieNodeInPlace(el, it, noteLayoutMutate, onCaptureFlip);
         } else if (it.canPromoteEventInPlace && el._collieMsgSig && el._collieMsgSig === it.msgSig) {

@@ -205,6 +205,7 @@
     }
     promotedPendingKeys.set(realId, localId);
     if (superAnimatedKeys.has(localId)) markSuperAnimatedKey(realId);
+    promoteInPlaceJustSent(realId, localId);
     if (stickyRenderedQuotes.has(localId)) {
       const rec = stickyRenderedQuotes.get(localId);
       stickyRenderedQuotes.delete(localId);

@@ -348,7 +348,7 @@
     else hostEl.insertBefore(freshRe, hostEl.firstChild);
     return { layoutChanged: true };
   }
-  function promoteUserNodeInPlace(el, item, onBeforeMutate) {
+  function promoteUserNodeInPlace(el, item, onBeforeMutate, onCaptureFlip) {
     const bubbleRow = el.querySelector?.(":scope > .mine-bubble-row") || null;
     const msgEl = bubbleRow ? bubbleRow.querySelector?.(".msg.user") : el.querySelector?.(".msg.user");
     if (!msgEl) return null;
@@ -425,6 +425,10 @@
     const jumpRes = patchUserReplyRowInPlace(el, curReplyRow, item.replyJump || null, wantReplyJump ? ms : null, jumpRefEl);
     if (jumpRes.layoutChanged) layoutChanged = true;
     const oldActs = el.querySelector?.(":scope > .msg-acts") || null;
+    const closingCmtForm = !item.cmt?.open ? (el.querySelector?.(":scope > form.reply-inline.is-comment") || null) : null;
+    if (closingCmtForm && closingCmtForm.parentNode === el && typeof onCaptureFlip === "function") {
+      onCaptureFlip(el, closingCmtForm, null);
+    }
     if (inPlaceChanged) {
       const oldInPlace = el.querySelector?.(":scope > .inplace-receipts");
       if (item.inPlaceHtml) {
@@ -1198,6 +1202,10 @@
     }
     const footRes = patchCollieFootInPlace(msgEl, oldFoot, item);
     if (footRes.layoutChanged) layoutChanged = true;
+    const closingCmtForm = !item.cmt?.open ? (msgEl.querySelector?.(":scope > form.reply-inline.is-comment") || null) : null;
+    if (closingCmtForm && closingCmtForm.parentNode === msgEl && typeof onCaptureFlip === "function") {
+      onCaptureFlip(el, closingCmtForm, null);
+    }
     if (patchCollieTailInPlace(el, msgEl, findCollieFootEl(msgEl), item, onCaptureFlip, removedOptsForFlip)) layoutChanged = true;
     el._collieSig = item.sig;
     el._collieKey = item.key;

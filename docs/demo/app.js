@@ -4147,6 +4147,19 @@
     lastFocusProbeAt = now;
     if (!isMainSSEHealthy(now)) resumeStream("focus");
   });
+  const inPlaceAnimSeen = new Set();
+  const justSentInPlace = new Set();
+  const justSentInPlaceTimers = new Map();
+  const justSentInPlaceAliases = new Map();
+  const pendingSayTimers = new Map();
+  function clearPendingSayTimer(localId) {
+    if (!localId) return;
+    const tid = pendingSayTimers.get(localId);
+    if (tid) {
+      clearTimeout(tid);
+      pendingSayTimers.delete(localId);
+    }
+  }
   syncAnimPowerState();
 
   // Mark finished or errored pane seen across devices via server /api/seen.
@@ -4902,6 +4915,58 @@
       }
     }
     receiptAnimSeen.add(k);
+  }
+  function markInPlaceAnimSeen(k) {
+    if (!k) return;
+    if (inPlaceAnimSeen.size >= SUPER_ANIM_MAX_KEYS) {
+      let drop = 200;
+      for (const old of inPlaceAnimSeen) {
+        inPlaceAnimSeen.delete(old);
+        if (--drop <= 0) break;
+      }
+    }
+    inPlaceAnimSeen.add(k);
+  }
+  function clearInPlaceJustSent(k) {
+    if (!k) return;
+    justSentInPlace.delete(k);
+    inPlaceAnimSeen.delete(k);
+    justSentInPlaceAliases.delete(k);
+    const tid = justSentInPlaceTimers.get(k);
+    if (tid) {
+      clearTimeout(tid);
+      justSentInPlaceTimers.delete(k);
+    }
+  }
+  function promoteInPlaceJustSent(realId, localId) {
+    if (!realId || !localId) return;
+    if (inPlaceAnimSeen.has(localId)) markInPlaceAnimSeen(realId);
+    if (justSentInPlace.has(localId)) {
+      justSentInPlace.delete(localId);
+      justSentInPlaceAliases.set(localId, realId);
+    }
+  }
+  function markInPlaceJustSent(k) {
+    if (!k) return;
+    justSentInPlace.add(k);
+    const prevTimer = justSentInPlaceTimers.get(k);
+    if (prevTimer) clearTimeout(prevTimer);
+    const tid = setTimeout(() => {
+      justSentInPlaceTimers.delete(k);
+      justSentInPlace.delete(k);
+      const promoted = justSentInPlaceAliases.get(k) || "";
+      justSentInPlaceAliases.delete(k);
+      if (typeof document?.querySelectorAll === "function") {
+        const targets = promoted ? [k, promoted] : [k];
+        for (let i = 0; i < targets.length; i++) {
+          const sel = `.inplace-receipt[data-focus-msg="${CSS.escape(targets[i])}"]`;
+          for (const el of document.querySelectorAll(sel)) {
+            el.removeAttribute?.("data-just-sent");
+          }
+        }
+      }
+    }, 260);
+    justSentInPlaceTimers.set(k, tid);
   }
   function rollCounterSlot(el, nextText, animate = false) {
     if (!el) return;
@@ -11503,6 +11568,7 @@
     }
     promotedPendingKeys.set(realId, localId);
     if (superAnimatedKeys.has(localId)) markSuperAnimatedKey(realId);
+    promoteInPlaceJustSent(realId, localId);
     if (stickyRenderedQuotes.has(localId)) {
       const rec = stickyRenderedQuotes.get(localId);
       stickyRenderedQuotes.delete(localId);
@@ -12916,6 +12982,113 @@
     const forAttr = replyFor ? ` data-reply-for="${esc(replyFor)}"` : "";
     return `<a class="inplace-reply" href="#${esc(colReply.id)}" data-goto="${esc(colReply.id)}"${forAttr} title="${esc(repTip)}" aria-label="${esc(repTip)}">${ICON_INPLACE_REPLY}<span class="ir-reply-who">Collie</span><span class="ir-reply-sum">${esc(colReply.summary)}</span>${repAtStr ? `<span class="ir-reply-time">· ${esc(repAtStr)}</span>` : ""}<span class="ir-reply-chev" aria-hidden="true">${ICON_RE_CHEV}</span></a>`;
   }
+  function sameInPlaceReceiptKey(oKey, nKey) {
+    if (!oKey || !nKey) return oKey === nKey;
+    if (oKey === nKey) return true;
+    return promotedPendingKeys.get(nKey) === oKey;
+  }
+  function getInPlaceReceiptRow(pair) {
+    if (!pair) return null;
+    if (pair.classList?.contains?.("inplace-threadlet")) {
+      return pair.querySelector?.(":scope > .inplace-receipt-row") || null;
+    }
+    return pair.classList?.contains?.("inplace-receipt-row") ? pair : null;
+  }
+  function getInPlaceReceiptBtn(pair) {
+    if (!pair) return null;
+    if (pair.classList?.contains?.("inplace-receipt")) return pair;
+    return pair.querySelector?.(":scope > .inplace-receipt")
+      || pair.querySelector?.(":scope > .inplace-receipt-row > .inplace-receipt")
+      || pair.querySelector?.("button.inplace-receipt")
+      || null;
+  }
+  function canPatchInPlaceItem(ok, nk) {
+    if (!ok || !nk) return false;
+    const oIsPair = !!ok.classList?.contains?.("inplace-threadlet");
+    const nIsPair = !!nk.classList?.contains?.("inplace-threadlet");
+    if (oIsPair !== nIsPair) return false;
+    const oRow = getInPlaceReceiptRow(ok);
+    const nRow = getInPlaceReceiptRow(nk);
+    if (!oIsPair && !!oRow !== !!nRow) return false;
+    const ob = getInPlaceReceiptBtn(ok), nb = getInPlaceReceiptBtn(nk);
+    if (!ob || !nb) return false;
+    if (!sameInPlaceReceiptKey(ob.dataset?.focusMsg || "", nb.dataset?.focusMsg || "")) return false;
+    if ((ob.querySelector?.(".ir-val")?.textContent || "") !== (nb.querySelector?.(".ir-val")?.textContent || "")) return false;
+    if ((ob.querySelector?.(".ir-quote")?.textContent || "") !== (nb.querySelector?.(".ir-quote")?.textContent || "")) return false;
+    if (!!ob.querySelector?.(".ir-lbl") !== !!nb.querySelector?.(".ir-lbl")) return false;
+    if (!!ob.querySelector?.(".ir-time") !== !!nb.querySelector?.(".ir-time")) return false;
+    if (!!ob.querySelector?.(".ir-chev") !== !!nb.querySelector?.(".ir-chev")) return false;
+    if (oIsPair) {
+      const oMed = ok.querySelector?.(":scope > .ip-media") || null;
+      const nMed = nk.querySelector?.(":scope > .ip-media") || null;
+      if (!!oMed !== !!nMed) return false;
+      if (oMed && nMed && oMed.innerHTML !== nMed.innerHTML) return false;
+    }
+    return true;
+  }
+  function applyInPlaceItemPatch(ok, nk) {
+    let layoutChanged = false;
+    const oIsPair = !!ok.classList?.contains?.("inplace-threadlet");
+    const ob = getInPlaceReceiptBtn(ok), nb = getInPlaceReceiptBtn(nk);
+    const nextFocus = nb.getAttribute?.("data-focus-msg") || nb.dataset?.focusMsg || "";
+    if (nextFocus) {
+      if ((ob.getAttribute?.("data-focus-msg") || ob.dataset?.focusMsg || "") !== nextFocus) {
+        ob.setAttribute?.("data-focus-msg", nextFocus);
+      }
+      if (oIsPair && (ok.getAttribute?.("data-focus-msg") || ok.dataset?.focusMsg || "") !== nextFocus) {
+        ok.setAttribute?.("data-focus-msg", nextFocus);
+      }
+    }
+    for (const cls of ["is-sending", "is-processing", "is-retrying", "is-queued"]) {
+      ob.classList?.toggle?.(cls, !!nb.classList?.contains?.(cls));
+    }
+    for (const attr of ["data-open-thread", "data-msg-state", "data-msg-reason", "title"]) {
+      const nv = nb.getAttribute?.(attr);
+      if (nv != null && nv !== "") ob.setAttribute?.(attr, nv);
+      else ob.removeAttribute?.(attr);
+    }
+    const ol = ob.querySelector?.(".ir-lbl"), nl = nb.querySelector?.(".ir-lbl");
+    if (ol && nl && ol.textContent !== nl.textContent) ol.textContent = nl.textContent;
+    const ot = ob.querySelector?.(".ir-time"), nt = nb.querySelector?.(".ir-time");
+    if (ot && nt && ot.textContent !== nt.textContent) ot.textContent = nt.textContent;
+    const oRow = getInPlaceReceiptRow(ok);
+    const nRow = getInPlaceReceiptRow(nk);
+    if (oRow && nRow) {
+      if (nextFocus && (oRow.getAttribute?.("data-focus-msg") || oRow.dataset?.focusMsg || "") !== nextFocus) {
+        oRow.setAttribute?.("data-focus-msg", nextFocus);
+      }
+      const oSlot = oRow.querySelector?.(":scope > .silent-ack-slot");
+      const nSlot = nRow.querySelector?.(":scope > .silent-ack-slot");
+      if (oSlot && nSlot) {
+        patchReceiptReactionSlotEl(oRow, oSlot, nSlot);
+      } else if (nSlot && !oSlot) {
+        oRow.appendChild(nSlot);
+        layoutChanged = true;
+      } else if (oSlot && !nSlot && oSlot.parentNode === oRow) {
+        oRow.removeChild(oSlot);
+        layoutChanged = true;
+      }
+    } else if (oIsPair && !oRow && nRow && ob.parentNode === ok) {
+      // Reaction arrived: wrap the live receipt node in-place without replaying its entrance fade.
+      ob.removeAttribute?.("data-just-sent");
+      ok.insertBefore(nRow, ob);
+      nRow.replaceChild(ob, nb);
+      layoutChanged = true;
+    } else if (oIsPair && oRow && !nRow && oRow.parentNode === ok) {
+      // Reaction cleared: unwrap the live receipt node in-place without replaying its entrance fade.
+      ob.removeAttribute?.("data-just-sent");
+      ok.insertBefore(ob, oRow);
+      ok.removeChild(oRow);
+      layoutChanged = true;
+    }
+    if (oIsPair) {
+      const oRep = ok.querySelector?.(":scope > a.inplace-reply") || null;
+      const nRep = nk.querySelector?.(":scope > a.inplace-reply") || null;
+      ok.classList?.toggle?.("has-reply", !!nRep);
+      if (patchInPlaceReplyLinkEl(ok, oRep, nRep)) layoutChanged = true;
+    }
+    return layoutChanged;
+  }
   function patchInPlaceReceiptsInPlace(oldWrap, newWrap) {
     if (!oldWrap || !newWrap) return null;
     const isDecNode = (el) => !!(el && (el.classList?.contains?.("reply-receipt") || el.classList?.contains?.("reply-receipt-wrap")));
@@ -12936,48 +13109,10 @@
         else oldWrap.removeAttribute?.(attr);
       }
     };
-    const getRow = (pair) => pair?.querySelector?.(":scope > .inplace-receipt-row") || null;
-    const getBtn = (pair) => {
-      if (!pair) return null;
-      if (pair.classList?.contains?.("inplace-receipt")) return pair;
-      return pair.querySelector?.(":scope > .inplace-receipt")
-        || pair.querySelector?.(":scope > .inplace-receipt-row > .inplace-receipt")
-        || pair.querySelector?.("button.inplace-receipt")
-        || null;
-    };
-    const getReply = (pair) => pair?.querySelector?.(":scope > a.inplace-reply") || null;
-    let canPatchTail = oKids.length === nKids.length;
-    if (canPatchTail) {
-      for (let i = startIdx; i < oKids.length; i++) {
-        const ok = oKids[i], nk = nKids[i];
-        const oIsPair = !!ok?.classList?.contains?.("inplace-threadlet");
-        const nIsPair = !!nk?.classList?.contains?.("inplace-threadlet");
-        if (oIsPair !== nIsPair) { canPatchTail = false; break; }
-        const oRow = oIsPair ? getRow(ok) : (ok?.classList?.contains?.("inplace-receipt-row") ? ok : null);
-        const nRow = nIsPair ? getRow(nk) : (nk?.classList?.contains?.("inplace-receipt-row") ? nk : null);
-        if (!!oRow !== !!nRow) { canPatchTail = false; break; }
-        const ob = getBtn(ok), nb = getBtn(nk);
-        if (!ob || !nb) { canPatchTail = false; break; }
-        if ((ob.dataset?.focusMsg || "") !== (nb.dataset?.focusMsg || "")) { canPatchTail = false; break; }
-        if ((ob.querySelector?.(".ir-val")?.textContent || "") !== (nb.querySelector?.(".ir-val")?.textContent || "")) { canPatchTail = false; break; }
-        if ((ob.querySelector?.(".ir-quote")?.textContent || "") !== (nb.querySelector?.(".ir-quote")?.textContent || "")) { canPatchTail = false; break; }
-        const ol = ob.querySelector?.(".ir-lbl"), nl = nb.querySelector?.(".ir-lbl");
-        if (!!ol !== !!nl) { canPatchTail = false; break; }
-        const ot = ob.querySelector?.(".ir-time"), nt = nb.querySelector?.(".ir-time");
-        if (!!ot !== !!nt) { canPatchTail = false; break; }
-        const oc = ob.querySelector?.(".ir-chev"), nc = nb.querySelector?.(".ir-chev");
-        if (!!oc !== !!nc) { canPatchTail = false; break; }
-      }
-    }
-    if (!canPatchTail && !oHasDec) return null;
-    let layoutChanged = false;
-    if (oHasDec) {
+    const replaceTailPreservingDec = () => {
       const decRes = patchDecisionWrapInPlace(oKids[0], nKids[0]);
       if (!decRes) return null;
-      if (decRes.layoutChanged) layoutChanged = true;
-    }
-    syncWrapMeta();
-    if (!canPatchTail) {
+      syncWrapMeta();
       for (let i = startIdx; i < oKids.length; i++) {
         if (oKids[i] && oKids[i].parentNode === oldWrap) oldWrap.removeChild(oKids[i]);
       }
@@ -12988,47 +13123,82 @@
         }
       }
       return { patched: true, layoutChanged: true };
+    };
+    const oHasOlder = !!oldWrap.classList?.contains?.("has-older");
+    const nHasOlder = !!newWrap.classList?.contains?.("has-older");
+    if (oHasOlder !== nHasOlder) {
+      return oHasDec ? replaceTailPreservingDec() : null;
     }
-    for (let i = startIdx; i < oKids.length; i++) {
-      const ok = oKids[i], nk = nKids[i];
-      const ob = getBtn(ok), nb = getBtn(nk);
-      for (const cls of ["is-sending", "is-processing", "is-retrying", "is-queued"]) {
-        ob.classList?.toggle?.(cls, !!nb.classList?.contains?.(cls));
-      }
-      for (const attr of ["data-open-thread", "data-msg-state", "data-msg-reason", "title"]) {
-        const nv = nb.getAttribute?.(attr);
-        if (nv != null && nv !== "") ob.setAttribute?.(attr, nv);
-        else ob.removeAttribute?.(attr);
-      }
-      const ol = ob.querySelector?.(".ir-lbl"), nl = nb.querySelector?.(".ir-lbl");
-      if (ol && nl && ol.textContent !== nl.textContent) ol.textContent = nl.textContent;
-      const ot = ob.querySelector?.(".ir-time"), nt = nb.querySelector?.(".ir-time");
-      if (ot && nt && ot.textContent !== nt.textContent) ot.textContent = nt.textContent;
-      const oRow = ok.classList?.contains?.("inplace-threadlet")
-        ? getRow(ok)
-        : (ok.classList?.contains?.("inplace-receipt-row") ? ok : null);
-      const nRow = nk.classList?.contains?.("inplace-threadlet")
-        ? getRow(nk)
-        : (nk.classList?.contains?.("inplace-receipt-row") ? nk : null);
-      if (oRow && nRow) {
-        const oSlot = oRow.querySelector?.(":scope > .silent-ack-slot");
-        const nSlot = nRow.querySelector?.(":scope > .silent-ack-slot");
-        if (oSlot && nSlot) {
-          patchReceiptReactionSlotEl(oRow, oSlot, nSlot);
-        } else if (nSlot && !oSlot) {
-          oRow.appendChild(nSlot);
-          layoutChanged = true;
-        } else if (oSlot && !nSlot && oSlot.parentNode === oRow) {
-          oRow.removeChild(oSlot);
-          layoutChanged = true;
+    if (oHasOlder) {
+      const oMore = oldWrap.querySelector?.(":scope > button.ip-more") || null;
+      const nMore = newWrap.querySelector?.(":scope > button.ip-more") || null;
+      const oOlder = oldWrap.querySelector?.(":scope > .ip-older") || null;
+      const nOlder = newWrap.querySelector?.(":scope > .ip-older") || null;
+      const oOlderInner = oOlder?.querySelector?.(":scope > .ip-older-inner") || null;
+      const nOlderInner = nOlder?.querySelector?.(":scope > .ip-older-inner") || null;
+      const oLatest = oldWrap.querySelector?.(":scope > .inplace-threadlet") || null;
+      const nLatest = newWrap.querySelector?.(":scope > .inplace-threadlet") || null;
+      let canPatchFolded = !!(oMore && nMore && oOlder && nOlder && oOlderInner && nOlderInner && oLatest && nLatest);
+      const oOldKids = canPatchFolded ? [...(oOlderInner.children || [])] : [];
+      const nOldKids = canPatchFolded ? [...(nOlderInner.children || [])] : [];
+      if (canPatchFolded && oOldKids.length !== nOldKids.length) canPatchFolded = false;
+      if (canPatchFolded) {
+        for (let i = 0; i < oOldKids.length; i++) {
+          if (!canPatchInPlaceItem(oOldKids[i], nOldKids[i])) { canPatchFolded = false; break; }
         }
       }
-      if (ok.classList?.contains?.("inplace-threadlet")) {
-        const oRep = getReply(ok);
-        const nRep = getReply(nk);
-        ok.classList?.toggle?.("has-reply", !!nRep);
-        if (patchInPlaceReplyLinkEl(ok, oRep, nRep)) layoutChanged = true;
+      if (canPatchFolded && !canPatchInPlaceItem(oLatest, nLatest)) canPatchFolded = false;
+      if (!canPatchFolded) {
+        return oHasDec ? replaceTailPreservingDec() : null;
       }
+      let layoutChanged = false;
+      if (oHasDec) {
+        const decRes = patchDecisionWrapInPlace(oKids[0], nKids[0]);
+        if (!decRes) return null;
+        if (decRes.layoutChanged) layoutChanged = true;
+      }
+      const wantExpanded = !!newWrap.classList?.contains?.("is-expanded");
+      if (!!oldWrap.classList?.contains?.("is-expanded") !== wantExpanded) layoutChanged = true;
+      syncWrapMeta();
+      const nextCount = nMore.getAttribute?.("data-ip-count");
+      if (nextCount != null && oMore.getAttribute?.("data-ip-count") !== nextCount) {
+        oMore.setAttribute?.("data-ip-count", nextCount);
+      }
+      const wantExpAttr = nMore.getAttribute?.("aria-expanded") || (wantExpanded ? "true" : "false");
+      if (oMore.getAttribute?.("aria-expanded") !== wantExpAttr) oMore.setAttribute?.("aria-expanded", wantExpAttr);
+      const oMoreTxt = oMore.querySelector?.(".ip-more-txt"), nMoreTxt = nMore.querySelector?.(".ip-more-txt");
+      if (oMoreTxt && nMoreTxt && oMoreTxt.textContent !== nMoreTxt.textContent) oMoreTxt.textContent = nMoreTxt.textContent;
+      if (wantExpanded) {
+        oOlder.removeAttribute?.("inert");
+        oOlder.inert = false;
+      } else {
+        oOlder.setAttribute?.("inert", "");
+        oOlder.inert = true;
+      }
+      for (let i = 0; i < oOldKids.length; i++) {
+        if (applyInPlaceItemPatch(oOldKids[i], nOldKids[i])) layoutChanged = true;
+      }
+      if (applyInPlaceItemPatch(oLatest, nLatest)) layoutChanged = true;
+      return { patched: true, layoutChanged };
+    }
+    let canPatchTail = oKids.length === nKids.length;
+    if (canPatchTail) {
+      for (let i = startIdx; i < oKids.length; i++) {
+        if (!canPatchInPlaceItem(oKids[i], nKids[i])) { canPatchTail = false; break; }
+      }
+    }
+    if (!canPatchTail) {
+      return oHasDec ? replaceTailPreservingDec() : null;
+    }
+    let layoutChanged = false;
+    if (oHasDec) {
+      const decRes = patchDecisionWrapInPlace(oKids[0], nKids[0]);
+      if (!decRes) return null;
+      if (decRes.layoutChanged) layoutChanged = true;
+    }
+    syncWrapMeta();
+    for (let i = startIdx; i < oKids.length; i++) {
+      if (applyInPlaceItemPatch(oKids[i], nKids[i])) layoutChanged = true;
     }
     return { patched: true, layoutChanged };
   }
@@ -13234,6 +13404,9 @@
     if (oldOpts?.classList?.contains?.("reply-receipt") && newOpts?.classList?.contains?.("reply-receipt-wrap")) {
       const newInner = newOpts.querySelector?.(":scope > .reply-receipt") || newOpts.querySelector?.(".reply-receipt");
       if (newInner && oldOpts.parentNode && patchReplyReceiptInPlace(oldOpts, newInner)) {
+        // Re-parenting an already-mounted receipt disconnects/reconnects it;
+        // clear data-just-settled so cm-receipt-in never replays to opacity:0.
+        oldOpts.removeAttribute?.("data-just-settled");
         const parent = oldOpts.parentNode;
         parent.insertBefore(newOpts, oldOpts);
         newOpts.replaceChild(oldOpts, newInner);
@@ -13248,6 +13421,7 @@
     if (oldOpts?.classList?.contains?.("reply-receipt-wrap") && newOpts?.classList?.contains?.("reply-receipt")) {
       const oldInner = oldOpts.querySelector?.(":scope > .reply-receipt") || oldOpts.querySelector?.(".reply-receipt");
       if (oldInner && oldOpts.parentNode && patchReplyReceiptInPlace(oldInner, newOpts)) {
+        oldInner.removeAttribute?.("data-just-settled");
         oldOpts.parentNode.replaceChild(oldInner, oldOpts);
         return { layoutChanged: true };
       }
@@ -16359,6 +16533,7 @@
         const m = pendingSays[i];
         if (m.id && have.has(m.id)) {
           claimed.add(m.id);
+          clearPendingSayTimer(m._localId);
           rememberPromotedPending(m.id, m._localId);
           pendingSays.splice(i, 1);
           continue;
@@ -16367,6 +16542,7 @@
           const realId = byClientId.get(m.client_msg_id);
           m.id = realId;
           claimed.add(realId);
+          clearPendingSayTimer(m._localId);
           rememberPromotedPending(realId, m._localId);
           pendingSays.splice(i, 1);
           continue;
@@ -16392,6 +16568,7 @@
           if (hitId) {
             m.id = hitId;
             claimed.add(hitId);
+            clearPendingSayTimer(m._localId);
             rememberPromotedPending(hitId, m._localId);
             pendingSays.splice(i, 1);
             i--;
@@ -19639,7 +19816,7 @@
     else hostEl.insertBefore(freshRe, hostEl.firstChild);
     return { layoutChanged: true };
   }
-  function promoteUserNodeInPlace(el, item, onBeforeMutate) {
+  function promoteUserNodeInPlace(el, item, onBeforeMutate, onCaptureFlip) {
     const bubbleRow = el.querySelector?.(":scope > .mine-bubble-row") || null;
     const msgEl = bubbleRow ? bubbleRow.querySelector?.(".msg.user") : el.querySelector?.(".msg.user");
     if (!msgEl) return null;
@@ -19716,6 +19893,10 @@
     const jumpRes = patchUserReplyRowInPlace(el, curReplyRow, item.replyJump || null, wantReplyJump ? ms : null, jumpRefEl);
     if (jumpRes.layoutChanged) layoutChanged = true;
     const oldActs = el.querySelector?.(":scope > .msg-acts") || null;
+    const closingCmtForm = !item.cmt?.open ? (el.querySelector?.(":scope > form.reply-inline.is-comment") || null) : null;
+    if (closingCmtForm && closingCmtForm.parentNode === el && typeof onCaptureFlip === "function") {
+      onCaptureFlip(el, closingCmtForm, null);
+    }
     if (inPlaceChanged) {
       const oldInPlace = el.querySelector?.(":scope > .inplace-receipts");
       if (item.inPlaceHtml) {
@@ -20489,6 +20670,10 @@
     }
     const footRes = patchCollieFootInPlace(msgEl, oldFoot, item);
     if (footRes.layoutChanged) layoutChanged = true;
+    const closingCmtForm = !item.cmt?.open ? (msgEl.querySelector?.(":scope > form.reply-inline.is-comment") || null) : null;
+    if (closingCmtForm && closingCmtForm.parentNode === msgEl && typeof onCaptureFlip === "function") {
+      onCaptureFlip(el, closingCmtForm, null);
+    }
     if (patchCollieTailInPlace(el, msgEl, findCollieFootEl(msgEl), item, onCaptureFlip, removedOptsForFlip)) layoutChanged = true;
     el._collieSig = item.sig;
     el._collieKey = item.key;
@@ -20767,20 +20952,22 @@
     return active.length;
   }
   function captureOptCollapseFlip(box, scroller, rowEl, oldOptsEl, newOptsEl) {
-    if (!box || !scroller || !rowEl || !oldOptsEl || !newOptsEl) return null;
+    if (!box || !scroller || !rowEl || !oldOptsEl) return null;
     if (prefersReducedMotion() || document.hidden) return null;
     if (rowEl.parentNode !== box) return null;
+    const isCommentFormClose = !!(oldOptsEl.classList?.contains("reply-inline") && oldOptsEl.classList?.contains("is-comment"));
     const isOptToReceipt = !!(
-      (oldOptsEl.classList?.contains("decision-wrap") || oldOptsEl.classList?.contains("reply-opts"))
+      newOptsEl
+      && (oldOptsEl.classList?.contains("decision-wrap") || oldOptsEl.classList?.contains("reply-opts"))
       && (newOptsEl.classList?.contains("reply-receipt") || newOptsEl.classList?.contains("reply-receipt-wrap") || newOptsEl.classList?.contains("inplace-receipts"))
     );
-    if (!isOptToReceipt) return null;
+    if (!isOptToReceipt && !isCommentFormClose) return null;
     if (typeof scroller.getBoundingClientRect !== "function" || typeof oldOptsEl.getBoundingClientRect !== "function") return null;
     const sr = scroller.getBoundingClientRect();
     if (!sr || sr.height <= 0) return null;
     const oldRect = oldOptsEl.getBoundingClientRect();
     const oldHeight = (oldRect && oldRect.height > 0) ? oldRect.height : (oldOptsEl.offsetHeight || 0);
-    if (oldHeight < 20) return null;
+    if (oldHeight < (isCommentFormClose ? 16 : 20)) return null;
     const rowRect = typeof rowEl.getBoundingClientRect === "function" ? rowEl.getBoundingClientRect() : null;
     const beforeRowH = (rowRect && rowRect.height > 0) ? rowRect.height : (rowEl.offsetHeight || 0);
     const beforeClientH = typeof scroller.clientHeight === "number" && scroller.clientHeight > 0 ? scroller.clientHeight : sr.height;
@@ -20825,7 +21012,7 @@
     for (let i = 0; i < followers.length; i++) {
       if (typeof followers[i].el._cmFlipCleanup === "function") followers[i].el._cmFlipCleanup();
     }
-    return { rowEl, newOptsEl, oldHeight, beforeRowH, beforeClientH, isBottomRow, followers };
+    return { rowEl, newOptsEl: newOptsEl || null, isCommentFormClose, oldHeight, beforeRowH, beforeClientH, isBottomRow, followers };
   }
   function playOptCollapseFlips(box, scroller, flips, opts = {}) {
     if (!box || !scroller || !flips || !flips.length) return 0;
@@ -20842,22 +21029,31 @@
     let bottomRowEl = null;
     for (let i = 0; i < flips.length; i++) {
       const f = flips[i];
-      if (!f || !f.rowEl || f.rowEl.parentNode !== box || !f.newOptsEl) continue;
-      const targetRectEl = f.newOptsEl.classList?.contains?.("inplace-receipts")
-        ? (f.newOptsEl.querySelector?.(".reply-receipt") || f.newOptsEl)
-        : f.newOptsEl;
-      const newRect = typeof targetRectEl.getBoundingClientRect === "function" ? targetRectEl.getBoundingClientRect() : null;
-      const newHeight = (newRect && newRect.height > 0) ? newRect.height : (targetRectEl.offsetHeight || 0);
-      const heightDrop = Math.max(0, f.oldHeight - newHeight);
+      if (!f || !f.rowEl || f.rowEl.parentNode !== box) continue;
+      if (!f.isCommentFormClose && !f.newOptsEl) continue;
       const afterRowRect = typeof f.rowEl.getBoundingClientRect === "function" ? f.rowEl.getBoundingClientRect() : null;
       const afterRowH = (afterRowRect && afterRowRect.height > 0) ? afterRowRect.height : (f.rowEl.offsetHeight || 0);
-      const rowHeightDrop = f.beforeRowH > 0 ? Math.max(0, f.beforeRowH - afterRowH) : 0;
       const clientHGrow = f.beforeClientH > 0 ? Math.max(0, afterClientH - f.beforeClientH) : 0;
-      const effectiveDrop = f.isBottomRow
-        ? (Math.max(heightDrop, rowHeightDrop) + clientHGrow)
-        : Math.max(heightDrop, rowHeightDrop);
-      const effectiveUp = f.isBottomRow ? wkGrow : 0;
-      if (effectiveDrop < 2 && effectiveUp < 2) continue;
+      let effectiveDrop = 0;
+      let effectiveGrow = 0;
+      let effectiveUp = f.isBottomRow ? wkGrow : 0;
+      if (f.isCommentFormClose) {
+        const rowDelta = f.beforeRowH > 0 ? (f.beforeRowH - afterRowH) : 0;
+        effectiveDrop = f.isBottomRow ? (Math.max(0, rowDelta) + clientHGrow) : Math.max(0, rowDelta);
+        effectiveGrow = f.isBottomRow ? 0 : Math.max(0, -rowDelta);
+      } else {
+        const targetRectEl = f.newOptsEl.classList?.contains?.("inplace-receipts")
+          ? (f.newOptsEl.querySelector?.(".reply-receipt") || f.newOptsEl)
+          : f.newOptsEl;
+        const newRect = typeof targetRectEl.getBoundingClientRect === "function" ? targetRectEl.getBoundingClientRect() : null;
+        const newHeight = (newRect && newRect.height > 0) ? newRect.height : (targetRectEl.offsetHeight || 0);
+        const heightDrop = Math.max(0, f.oldHeight - newHeight);
+        const rowHeightDrop = f.beforeRowH > 0 ? Math.max(0, f.beforeRowH - afterRowH) : 0;
+        effectiveDrop = f.isBottomRow
+          ? (Math.max(heightDrop, rowHeightDrop) + clientHGrow)
+          : Math.max(heightDrop, rowHeightDrop);
+      }
+      if (effectiveDrop < 2 && effectiveGrow < 2 && effectiveUp < 2) continue;
       if (f.isBottomRow) bottomRowEl = f.rowEl;
       for (let j = 0; j < f.followers.length; j++) {
         const item = f.followers[j];
@@ -20871,6 +21067,7 @@
           entry.maxUp += effectiveUp;
         } else {
           entry.maxUp += effectiveDrop;
+          entry.maxDown += effectiveGrow;
         }
       }
     }
@@ -21340,7 +21537,7 @@
             promoted = { layoutChanged: false };
           }
         } else if (it.canPromoteInPlace && el._collieMsgSig && el._collieMsgSig === it.msgSig) {
-          promoted = promoteUserNodeInPlace(el, it, noteLayoutMutate);
+          promoted = promoteUserNodeInPlace(el, it, noteLayoutMutate, onCaptureFlip);
         } else if (it.canPromoteCollieInPlace && el._collieMsgSig && el._collieMsgSig === it.msgSig) {
           promoted = promoteCollieNodeInPlace(el, it, noteLayoutMutate, onCaptureFlip);
         } else if (it.canPromoteEventInPlace && el._collieMsgSig && el._collieMsgSig === it.msgSig) {
@@ -23959,7 +24156,10 @@
       const rStateAttr = (rState === "processing" || rState === "queued")
         ? ` data-msg-state="${esc(rState)}"${rReason ? ` data-msg-reason="${esc(rReason)}"` : ""}`
         : "";
-      const btnHtml = `<button type="button" class="inplace-receipt${r.pending ? " is-sending" : ""}${rProcCls}"${rStateAttr} data-open-thread="${esc(replyRoot)}" data-focus-msg="${esc(rk)}" title="${esc(tipFull)}">${ICON_RECEIPT_PAW}<span class="ir-lbl">${esc(lbl)}</span>${exHtml}<span class="ir-val">${esc(sum)}</span>${atStr ? `<span class="ir-time">· ${esc(atStr)}</span>` : ""}<span class="ir-chev" aria-hidden="true">${ICON_RE_CHEV}</span></button>`;
+      const justSent = !!(rk && justSentInPlace.has(rk) && !inPlaceAnimSeen.has(rk));
+      if (justSent) markInPlaceAnimSeen(rk);
+      const sentAttr = justSent ? ' data-just-sent="1"' : "";
+      const btnHtml = `<button type="button" class="inplace-receipt${r.pending ? " is-sending" : ""}${rProcCls}"${rStateAttr}${sentAttr} data-open-thread="${esc(replyRoot)}" data-focus-msg="${esc(rk)}" title="${esc(tipFull)}">${ICON_RECEIPT_PAW}<span class="ir-lbl">${esc(lbl)}</span>${exHtml}<span class="ir-val">${esc(sum)}</span>${atStr ? `<span class="ir-time">· ${esc(atStr)}</span>` : ""}<span class="ir-chev" aria-hidden="true">${ICON_RE_CHEV}</span></button>`;
       const rxList = normalizeEntryReactions(r);
       const mineRowHtml = rxList.length > 0
         ? `<div class="inplace-receipt-row has-reaction" data-focus-msg="${esc(rk)}">${btnHtml}${renderReceiptReactionSlotHtml(r.id || rk, rxList, { silentAck: !!r.silent_ack, busy: msgActionInFlight.has("ask:" + (r.id || "")) })}</div>`
@@ -27855,6 +28055,7 @@
         re: normRe,
       };
       pendingSays.push(mine);
+      if (isInPlace) markInPlaceJustSent(mine._localId);
     }
     noteUserActive();
     const localSendTok = beginSuperLocalSend({ isPick });
@@ -27933,6 +28134,8 @@
     } catch (err) {
       cancelSuperLocalSend(localSendTok);
       if (mine) {
+        clearPendingSayTimer(mine._localId);
+        if (isInPlace) clearInPlaceJustSent(mine._localId);
         const idx = pendingSays.indexOf(mine);
         if (idx >= 0) pendingSays.splice(idx, 1);
       }
@@ -27960,10 +28163,12 @@
     if (mine) {
       mine.id = r?.entry || mine.id || "";
       if (mine.id) rememberPromotedPending(mine.id, mine._localId);
-      mine.pending = false;
-      if (mine.id && shouldCommitRead) commitChatRead(mine.id, { immediate: true });
       const idx = pendingSays.indexOf(mine);
-      if (idx >= 0 && (!mine.id || sup.entries.some((e) => e.id === mine.id))) {
+      const inSup = !mine.id || sup.entries.some((e) => e.id === mine.id);
+      if (idx >= 0 && inSup) {
+        mine.pending = false;
+        clearPendingSayTimer(mine._localId);
+        if (mine.id && shouldCommitRead) commitChatRead(mine.id, { immediate: true });
         pendingSays.splice(idx, 1);
         renderSuper();
         if (narrow() && view === "collie" && !!document.body?.classList?.contains("show-main")) {
@@ -27972,7 +28177,25 @@
           renderSide();
         }
       } else if (isInPlace) {
+        // Keep mine.pending active across the brief HTTP->SSE handoff so the
+        // breathing green paw transitions seamlessly into is-processing / is-queued
+        // without an intermediate blink; clear automatically if SSE lags.
+        if (mine.id && shouldCommitRead) commitChatRead(mine.id, { immediate: true });
+        clearPendingSayTimer(mine._localId);
+        const lk = mine._localId;
+        if (lk) {
+          pendingSayTimers.set(lk, setTimeout(() => {
+            pendingSayTimers.delete(lk);
+            if (mine.pending && pendingSays.includes(mine)) {
+              mine.pending = false;
+              renderSuper({ force: true });
+            }
+          }, 1500));
+        }
         renderSuper();
+      } else {
+        mine.pending = false;
+        if (mine.id && shouldCommitRead) commitChatRead(mine.id, { immediate: true });
       }
     } else if (r?.entry && shouldCommitRead) {
       commitChatRead(r.entry, { immediate: true });
