@@ -908,6 +908,50 @@
     const hasFiles = !!(tdComposer?._files?.length);
     tdSendBtn.disabled = !!sending || (!hasText && !hasFiles);
   }
+  var _threadDraftsMap;
+  function getThreadDraftMap() {
+    if (!_threadDraftsMap) _threadDraftsMap = readDraftMapFromStore("draft.threads");
+    return _threadDraftsMap;
+  }
+  function getThreadDraft(rootId) {
+    if (!rootId) return "";
+    return getThreadDraftMap().get(rootId) || "";
+  }
+  function setThreadDraft(rootId, val) {
+    if (!rootId) return;
+    const map = getThreadDraftMap();
+    const s = String(val || "");
+    if (s.trim()) {
+      map.delete(rootId);
+      map.set(rootId, s.slice(0, 32768));
+    } else {
+      map.delete(rootId);
+    }
+    writeDraftMapToStore("draft.threads", map);
+  }
+  function clearThreadDraft(rootId) {
+    if (!rootId) return;
+    const map = getThreadDraftMap();
+    if (map.delete(rootId)) writeDraftMapToStore("draft.threads", map);
+  }
+  function migrateThreadDraft(oldRootId, newRootId) {
+    if (!oldRootId || !newRootId || oldRootId === newRootId) return;
+    const map = getThreadDraftMap();
+    const val = map.get(oldRootId);
+    if (val === undefined) return;
+    map.delete(oldRootId);
+    if (!map.has(newRootId) && String(val).trim()) map.set(newRootId, val);
+    writeDraftMapToStore("draft.threads", map);
+  }
+  function focusThreadDrawerInput() {
+    if (!tdInput || !tdDrawer || tdDrawer.hidden || tdDrawer.inert || tdInput.disabled || tdInput.readOnly) return false;
+    trackIME(tdInput);
+    bindCompositionGuard(tdInput);
+    tdInput.focus?.({ preventScroll: true });
+    const end = String(tdInput.value || "").length;
+    try { tdInput.setSelectionRange?.(end, end); } catch {}
+    return true;
+  }
   function growThreadInput() {
     if (!tdInput) return;
     if (window.CSS?.supports?.("field-sizing", "content")) {
@@ -918,7 +962,11 @@
       if (tdInput.style.height) tdInput.style.height = "";
       return;
     }
-    applyNoCollapseTextareaHeight(tdInput, 160);
+    const kbOpen = !!$("#app")?.classList?.contains?.("is-kb-open");
+    const maxH = kbOpen && typeof innerHeight === "number" && innerHeight > 0
+      ? Math.min(160, Math.max(56, Math.round(innerHeight * 0.26)))
+      : 160;
+    applyNoCollapseTextareaHeight(tdInput, maxH);
   }
   function updateThreadTargetBanner(th, byId) {
     if (!tdTargetText || !tdTargetReset) return;
@@ -1469,7 +1517,10 @@
     const info = opts.info || computeReplyThreads(allEntries);
     const th = resolveThread(info, activeThreadRoot, activeThreadAnchor);
     if (th && th.rootId !== activeThreadRoot) {
-      if (tdDraftRoot === activeThreadRoot) tdDraftRoot = th.rootId;
+      if (tdDraftRoot === activeThreadRoot) {
+        migrateThreadDraft(activeThreadRoot, th.rootId);
+        tdDraftRoot = th.rootId;
+      }
       if (tdOpenFocus && tdOpenFocus.rootId === activeThreadRoot) tdOpenFocus.rootId = th.rootId;
       activeThreadRoot = th.rootId;
     }
@@ -1950,8 +2001,24 @@
     }
     tdDrawer._fullRenderRAF = 0;
     const switched = activeThreadRoot !== realRoot;
-    if (tdDraftRoot && tdDraftRoot !== realRoot) tdComposer?._clearFiles?.();
+    const prevDraftRoot = tdDraftRoot;
+    if (prevDraftRoot && prevDraftRoot !== realRoot) {
+      if (tdInput) setThreadDraft(prevDraftRoot, tdInput.value);
+      tdComposer?._clearFiles?.();
+    }
     tdDraftRoot = realRoot;
+    if (tdInput) {
+      const savedTdDraft = getThreadDraft(realRoot);
+      if (prevDraftRoot && prevDraftRoot !== realRoot) {
+        tdInput.value = savedTdDraft;
+        growThreadInput();
+        syncThreadSendBtn();
+      } else if (!tdInput.value && savedTdDraft) {
+        tdInput.value = savedTdDraft;
+        growThreadInput();
+        syncThreadSendBtn();
+      }
+    }
     activeThreadRoot = realRoot;
     activeThreadAnchor = anchorId || focusMsgId || realRoot;
     if (switched) {
@@ -2069,6 +2136,9 @@
     appEl.classList.add("has-thread");
     syncThreadWideUI();
     syncDrawerBackButtons();
+    if (opts.focusInput !== false && !opts.restoring) {
+      focusThreadDrawerInput();
+    }
     const closingWideNotes = desktopMode && notesOpen && isWideNotesViewport();
     if (!closingNotesOverlay) {
       syncNotebookVisibility({ immediate: wasAnyDrawer || !!opts.immediate || closingWideNotes, deferShift: !hadThread && !opts.immediate && desktopMode, sideW: preSideW });
@@ -2668,6 +2738,10 @@
         grow: growThreadInput,
         trim: true,
         syncSendBtn: syncThreadSendBtn,
+        onDraftChange: (val) => {
+          const draftKey = activeThreadRoot || tdDraftRoot;
+          if (draftKey) setThreadDraft(draftKey, val);
+        },
         onFilesChange: () => {
           if (tdBodyEl && tdBodyEl.scrollHeight - tdBodyEl.scrollTop - tdBodyEl.clientHeight <= AT_BOTTOM_PX + 24) {
             requestAnimationFrame(() => { tdBodyEl.scrollTop = tdBodyEl.scrollHeight; });

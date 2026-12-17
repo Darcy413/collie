@@ -16,6 +16,57 @@
     if (!id) return;
     inlineCommentQuotes.delete(id);
   }
+  function readDraftMapFromStore(key) {
+    const out = new Map();
+    const raw = typeof store !== "undefined" ? store.get(key, null) : null;
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+    for (const [k, v] of Object.entries(raw)) {
+      if (!k || typeof v !== "string" || !v.trim()) continue;
+      out.set(k, v.slice(0, 32768));
+      if (out.size >= 24) break;
+    }
+    return out;
+  }
+  function writeDraftMapToStore(key, map) {
+    if (typeof store === "undefined" || !map) return;
+    while (map.size > 24) {
+      const oldest = map.keys().next().value;
+      if (oldest === undefined) break;
+      map.delete(oldest);
+    }
+    const obj = {};
+    let count = 0;
+    for (const [k, v] of map.entries()) {
+      if (!k || typeof v !== "string" || !v.trim()) continue;
+      obj[k] = v.slice(0, 32768);
+      count++;
+    }
+    if (count > 0) store.set(key, obj);
+    else store.del(key);
+  }
+  function hydrateInlineDraftsFromStore() {
+    const saved = readDraftMapFromStore("draft.inline");
+    for (const [k, v] of saved.entries()) inlineDecisionDrafts.set(k, v);
+  }
+  function persistInlineDrafts() {
+    writeDraftMapToStore("draft.inline", inlineDecisionDrafts);
+  }
+  function clearInlineDraft(id) {
+    if (!id) return;
+    if (inlineDecisionDrafts.delete(id)) persistInlineDrafts();
+  }
+  function getMainComposerDraft() {
+    if (typeof store === "undefined") return "";
+    const raw = store.get("draft.main", "");
+    return typeof raw === "string" && raw.trim() ? raw.slice(0, 32768) : "";
+  }
+  function setMainComposerDraft(val) {
+    if (typeof store === "undefined") return;
+    const s = String(val || "");
+    if (s.trim()) store.set("draft.main", s.slice(0, 32768));
+    else store.del("draft.main");
+  }
+  hydrateInlineDraftsFromStore();
   const isInlineInputEl = (el) => !!(el?.dataset?.inlineInput);
   const inlineScope = (d) => d ? $("#td-list") : $("#super-thread");
   const inlineScroller = (d) => d ? $("#td-body") : ($("#super-thread")?.parentElement || null);
@@ -653,6 +704,7 @@
     const draft = getInlineDraft(id);
     const files = getInlineFiles(id);
     const quote = getInlineCommentQuote(id);
+    const pill = inlinePillLayout(draft);
     const taId = "ric-" + id;
     const canSend = !!(draft.trim() || files.length);
     const ph = tx("collie.commentPlaceholder", "评论一句，支持贴图…");
@@ -661,14 +713,19 @@
     const quoteHtml = quote
       ? `<div class="ri-quote"><span class="ri-quote-txt" title="${esc(quote)}">${esc(formatExcerptQuotes(quote))}</span><button type="button" class="ri-quote-x" data-inline-quote-clear="${esc(id)}" title="${esc(clearTip)}" aria-label="${esc(clearTip)}">×</button></div>`
       : "";
-    return `<form class="reply-inline is-comment${quote ? " has-quote" : ""}${files.length ? " has-files" : ""}" data-inline-box="${esc(id)}" data-inline-comment="1" autocomplete="off"><label for="${esc(taId)}" class="visually-hidden">${esc(tx("collie.comment", "评论"))}</label>${quoteHtml}<div class="ri-files"${files.length ? "" : " hidden"}>${renderInlineFilesHtml(id)}</div><div class="ri-row"><div class="ri-ta-wrap" data-replicated-value="${esc(draft)}"><textarea id="${esc(taId)}" class="ri-ta" data-inline-input="${esc(id)}" rows="1" placeholder="${esc(ph)}" enterkeyhint="send">${esc(draft)}</textarea></div><div class="ri-acts"><button type="button" class="reply-inline-attach" data-inline-attach="${esc(id)}" title="${esc(attachTip)}" aria-label="${esc(attachTip)}">${ICON_CLIP_MINI}</button><button type="submit" class="reply-inline-send" data-inline-send="${esc(id)}" title="${esc(tx("common.sendEnter", "发送 (Enter)"))}" aria-label="${esc(tx("common.send", "发送"))}"${canSend ? "" : " disabled"}>${ICON_SEND_UP}</button></div></div></form>`;
+    return `<form class="reply-inline is-comment${pill.multi ? " is-multiline" : ""}${quote ? " has-quote" : ""}${files.length ? " has-files" : ""}" data-inline-box="${esc(id)}" data-inline-comment="1" autocomplete="off"><label for="${esc(taId)}" class="visually-hidden">${esc(tx("collie.comment", "评论"))}</label>${quoteHtml}<div class="ri-files"${files.length ? "" : " hidden"}>${renderInlineFilesHtml(id)}</div><div class="ri-row"><div class="ri-ta-wrap" data-replicated-value="${esc(draft)}"><textarea id="${esc(taId)}" class="ri-ta" data-inline-input="${esc(id)}" rows="1" placeholder="${esc(ph)}" enterkeyhint="send">${esc(draft)}</textarea></div><div class="ri-acts"><button type="button" class="reply-inline-attach" data-inline-attach="${esc(id)}" title="${esc(attachTip)}" aria-label="${esc(attachTip)}">${ICON_CLIP_MINI}</button><button type="submit" class="reply-inline-send" data-inline-send="${esc(id)}" title="${esc(tx("common.sendEnter", "发送 (Enter)"))}" aria-label="${esc(tx("common.send", "发送"))}"${canSend ? "" : " disabled"}>${ICON_SEND_UP}</button></div></div></form>`;
   }
-  const setInlineDraft = (id, val) => {
+  function setInlineDraft(id, val) {
     if (!id) return;
     const s = String(val || "");
-    if (s.trim()) inlineDecisionDrafts.set(id, s);
-    else inlineDecisionDrafts.delete(id);
-  };
+    if (s.trim()) {
+      inlineDecisionDrafts.delete(id);
+      inlineDecisionDrafts.set(id, s.slice(0, 32768));
+    } else {
+      inlineDecisionDrafts.delete(id);
+    }
+    persistInlineDrafts();
+  }
   const inlineDraftDotsFingerprint = () => {
     if (!inlineDecisionDrafts.size && !inlineDecisionFiles.size) return "";
     const supp = replyTo?.mode === "supplement" ? (replyTo.entry || "") : "";

@@ -8980,6 +8980,7 @@
         openThreadDrawer(savedThread.rootId, "", savedThread.anchorId || savedThread.rootId, {
           restoreScrollTop: savedThread.scrollTop,
           immediate: true,
+          focusInput: false,
         });
       }
       if (shouldAutoFocusInput() && ($("#super-search")?.hidden ?? true) && !activeThreadRoot && !activeWorkerKey && !openInlineDecisionId && !wantEntry) {
@@ -12460,6 +12461,57 @@
     if (!id) return;
     inlineCommentQuotes.delete(id);
   }
+  function readDraftMapFromStore(key) {
+    const out = new Map();
+    const raw = typeof store !== "undefined" ? store.get(key, null) : null;
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+    for (const [k, v] of Object.entries(raw)) {
+      if (!k || typeof v !== "string" || !v.trim()) continue;
+      out.set(k, v.slice(0, 32768));
+      if (out.size >= 24) break;
+    }
+    return out;
+  }
+  function writeDraftMapToStore(key, map) {
+    if (typeof store === "undefined" || !map) return;
+    while (map.size > 24) {
+      const oldest = map.keys().next().value;
+      if (oldest === undefined) break;
+      map.delete(oldest);
+    }
+    const obj = {};
+    let count = 0;
+    for (const [k, v] of map.entries()) {
+      if (!k || typeof v !== "string" || !v.trim()) continue;
+      obj[k] = v.slice(0, 32768);
+      count++;
+    }
+    if (count > 0) store.set(key, obj);
+    else store.del(key);
+  }
+  function hydrateInlineDraftsFromStore() {
+    const saved = readDraftMapFromStore("draft.inline");
+    for (const [k, v] of saved.entries()) inlineDecisionDrafts.set(k, v);
+  }
+  function persistInlineDrafts() {
+    writeDraftMapToStore("draft.inline", inlineDecisionDrafts);
+  }
+  function clearInlineDraft(id) {
+    if (!id) return;
+    if (inlineDecisionDrafts.delete(id)) persistInlineDrafts();
+  }
+  function getMainComposerDraft() {
+    if (typeof store === "undefined") return "";
+    const raw = store.get("draft.main", "");
+    return typeof raw === "string" && raw.trim() ? raw.slice(0, 32768) : "";
+  }
+  function setMainComposerDraft(val) {
+    if (typeof store === "undefined") return;
+    const s = String(val || "");
+    if (s.trim()) store.set("draft.main", s.slice(0, 32768));
+    else store.del("draft.main");
+  }
+  hydrateInlineDraftsFromStore();
   const isInlineInputEl = (el) => !!(el?.dataset?.inlineInput);
   const inlineScope = (d) => d ? $("#td-list") : $("#super-thread");
   const inlineScroller = (d) => d ? $("#td-body") : ($("#super-thread")?.parentElement || null);
@@ -13097,6 +13149,7 @@
     const draft = getInlineDraft(id);
     const files = getInlineFiles(id);
     const quote = getInlineCommentQuote(id);
+    const pill = inlinePillLayout(draft);
     const taId = "ric-" + id;
     const canSend = !!(draft.trim() || files.length);
     const ph = tx("collie.commentPlaceholder", "评论一句，支持贴图…");
@@ -13105,14 +13158,19 @@
     const quoteHtml = quote
       ? `<div class="ri-quote"><span class="ri-quote-txt" title="${esc(quote)}">${esc(formatExcerptQuotes(quote))}</span><button type="button" class="ri-quote-x" data-inline-quote-clear="${esc(id)}" title="${esc(clearTip)}" aria-label="${esc(clearTip)}">×</button></div>`
       : "";
-    return `<form class="reply-inline is-comment${quote ? " has-quote" : ""}${files.length ? " has-files" : ""}" data-inline-box="${esc(id)}" data-inline-comment="1" autocomplete="off"><label for="${esc(taId)}" class="visually-hidden">${esc(tx("collie.comment", "评论"))}</label>${quoteHtml}<div class="ri-files"${files.length ? "" : " hidden"}>${renderInlineFilesHtml(id)}</div><div class="ri-row"><div class="ri-ta-wrap" data-replicated-value="${esc(draft)}"><textarea id="${esc(taId)}" class="ri-ta" data-inline-input="${esc(id)}" rows="1" placeholder="${esc(ph)}" enterkeyhint="send">${esc(draft)}</textarea></div><div class="ri-acts"><button type="button" class="reply-inline-attach" data-inline-attach="${esc(id)}" title="${esc(attachTip)}" aria-label="${esc(attachTip)}">${ICON_CLIP_MINI}</button><button type="submit" class="reply-inline-send" data-inline-send="${esc(id)}" title="${esc(tx("common.sendEnter", "发送 (Enter)"))}" aria-label="${esc(tx("common.send", "发送"))}"${canSend ? "" : " disabled"}>${ICON_SEND_UP}</button></div></div></form>`;
+    return `<form class="reply-inline is-comment${pill.multi ? " is-multiline" : ""}${quote ? " has-quote" : ""}${files.length ? " has-files" : ""}" data-inline-box="${esc(id)}" data-inline-comment="1" autocomplete="off"><label for="${esc(taId)}" class="visually-hidden">${esc(tx("collie.comment", "评论"))}</label>${quoteHtml}<div class="ri-files"${files.length ? "" : " hidden"}>${renderInlineFilesHtml(id)}</div><div class="ri-row"><div class="ri-ta-wrap" data-replicated-value="${esc(draft)}"><textarea id="${esc(taId)}" class="ri-ta" data-inline-input="${esc(id)}" rows="1" placeholder="${esc(ph)}" enterkeyhint="send">${esc(draft)}</textarea></div><div class="ri-acts"><button type="button" class="reply-inline-attach" data-inline-attach="${esc(id)}" title="${esc(attachTip)}" aria-label="${esc(attachTip)}">${ICON_CLIP_MINI}</button><button type="submit" class="reply-inline-send" data-inline-send="${esc(id)}" title="${esc(tx("common.sendEnter", "发送 (Enter)"))}" aria-label="${esc(tx("common.send", "发送"))}"${canSend ? "" : " disabled"}>${ICON_SEND_UP}</button></div></div></form>`;
   }
-  const setInlineDraft = (id, val) => {
+  function setInlineDraft(id, val) {
     if (!id) return;
     const s = String(val || "");
-    if (s.trim()) inlineDecisionDrafts.set(id, s);
-    else inlineDecisionDrafts.delete(id);
-  };
+    if (s.trim()) {
+      inlineDecisionDrafts.delete(id);
+      inlineDecisionDrafts.set(id, s.slice(0, 32768));
+    } else {
+      inlineDecisionDrafts.delete(id);
+    }
+    persistInlineDrafts();
+  }
   const inlineDraftDotsFingerprint = () => {
     if (!inlineDecisionDrafts.size && !inlineDecisionFiles.size) return "";
     const supp = replyTo?.mode === "supplement" ? (replyTo.entry || "") : "";
@@ -23049,7 +23107,10 @@
       if (activeThreadRoot && !knownThreadInfo.allThreads.has(activeThreadRoot) && activeThreadAnchor) {
         const migrated = knownThreadInfo.allMsgToRoot.get(activeThreadAnchor);
         if (migrated && knownThreadInfo.allThreads.has(migrated)) {
-          if (tdDraftRoot === activeThreadRoot) tdDraftRoot = migrated;
+          if (tdDraftRoot === activeThreadRoot) {
+            migrateThreadDraft(activeThreadRoot, migrated);
+            tdDraftRoot = migrated;
+          }
           if (tdOpenFocus && tdOpenFocus.rootId === activeThreadRoot) {
             tdOpenFocus.rootId = migrated;
             tdOpenFocus.awaitingRootLoad = false;
@@ -25813,7 +25874,16 @@
     const wkLink = e.target.closest('a[data-open-worker], a.event[href], a.need[href], .ask-head a[href], a[href^="#/w/"], a[href^="#/p/"], a[href^="#/h/"]');
     if (wkLink && openWorkerFromLink(wkLink, e, "")) return;
     const idea = e.target.closest("[data-idea]")?.dataset.idea;
-    if (idea) { $("#super-input").value = idea; grow($("#super-input")); $("#super-input").focus(); }
+    if (idea) {
+      const superInp = $("#super-input");
+      if (superInp) {
+        superInp.value = idea;
+        grow(superInp);
+        setMainComposerDraft(idea);
+        $("#super-composer")?._syncComposerUI?.();
+        superInp.focus();
+      }
+    }
   });
 
   const AGY_EFFORT_RE = /-(low|medium|high|xhigh|max)$/i;
@@ -26490,11 +26560,6 @@
   }
   const reLine = (t) => plainLine(t);
   $("#re-draft button").addEventListener("click", () => cancelComposerReplyTarget());
-  $("#super-input")?.addEventListener("input", () => {
-    if (replyTo?.mode === "supplement" && replyTo.entry) {
-      setInlineDraft(replyTo.entry, $("#super-input").value);
-    }
-  });
   $("#super-input")?.addEventListener("keydown", (ev) => {
     if (ev.defaultPrevented) return;
     if (ev.key === "Escape" && replyTo && !ev.isComposing && ev.keyCode !== 229) {
@@ -27157,11 +27222,17 @@
       btn?.focus?.({ preventScroll: true });
       return;
     }
-    focusInlineDecisionInput(id, { inDrawer: false });
+    const focusedInp = focusInlineDecisionInput(id, { inDrawer: false });
+    if (focusedInp && focusedInp.value) {
+      syncInlineInputState(focusedInp, { saveDraft: false, skipTyping: true });
+    }
     const post = () => {
       if (openInlineDecisionId !== id) return;
       if (!isInlineInputEl(document.activeElement) && isVoidInlineFocus(document.activeElement, sc)) {
-        focusInlineDecisionInput(id, { inDrawer: false });
+        const focusedInp = focusInlineDecisionInput(id, { inDrawer: false });
+    if (focusedInp && focusedInp.value) {
+      syncInlineInputState(focusedInp, { saveDraft: false, skipTyping: true });
+    }
       }
       if (sc) ensureInlineCardVisible(sc, id, { inDrawer: false });
     };
@@ -27233,7 +27304,7 @@
     }
     const prevDraft = getInlineDraft(id);
     const prevQuote = getInlineCommentQuote(id);
-    inlineDecisionDrafts.delete(id);
+    clearInlineDraft(id);
     clearInlineCommentQuote(id);
     clearCollieInlineFocusHold();
     if (openInlineDecisionId === id) openInlineDecisionId = null;
@@ -27477,7 +27548,7 @@
     grp.dataset.busy = "1";
     grp.querySelectorAll("button").forEach((x) => { x.disabled = true; });
     const text = b.dataset.opt;
-    inlineDecisionDrafts.delete(id);
+    clearInlineDraft(id);
     if (openInlineDecisionId === id) openInlineDecisionId = null;
     if (lastInlineFocusMeta?.id === id) lastInlineFocusMeta = null;
     if (replyTo?.mode === "supplement" && (replyTo.entry === id || isSuperComposerEmpty())) setReply(null);
@@ -27733,6 +27804,36 @@
     syncInlineFilesDom(entryId);
     pulseSuperTyping({ uploading: true });
   }
+  function syncInlineInputState(inp, opts = {}) {
+    if (!inp) return;
+    const id = inp.dataset?.inlineInput;
+    if (!id) return;
+    if (opts.saveDraft !== false) setInlineDraft(id, inp.value);
+    if (!window.CSS?.supports?.("field-sizing", "content") && inp.parentElement?.dataset) {
+      inp.parentElement.dataset.replicatedValue = inp.value;
+    }
+    const box = inp.closest?.("[data-inline-box]");
+    if (box) {
+      const prevH = typeof box._riLastH === "number" ? box._riLastH : 0;
+      const curH = (typeof inp.offsetHeight === "number" && inp.offsetHeight > 0) ? inp.offsetHeight : (inp.scrollHeight || 0);
+      const pill = inlinePillLayout(inp.value);
+      const canSoftWrap = inp.value.length > 10 || (typeof inp.clientWidth === "number" && inp.clientWidth > 0 && inp.clientWidth < 180);
+      const isMulti = pill.multi || (canSoftWrap && curH > 34);
+      if (box.classList?.contains?.("is-multiline") !== isMulti) {
+        box.classList?.toggle?.("is-multiline", isMulti);
+      }
+      if (curH > 0) box._riLastH = curH;
+      const grew = (prevH > 0 && curH > prevH + 1) || (prevH === 0 && isMulti);
+      if ((isMulti && grew) || opts.scrollIntoView) {
+        const inDrawer = !!box.closest?.("#thread-drawer");
+        const sc = inDrawer ? $("#td-body") : (view === "collie" ? viewScroller("collie") : null);
+        if (sc) ensureInlineCardVisible(sc, id, { inDrawer, instant: true });
+      }
+    }
+    const btn = box?.querySelector?.("[data-inline-send]");
+    if (btn) btn.disabled = !String(inp.value || "").trim() && !getInlineFiles(id).length;
+    if (!opts.skipTyping) pulseSuperTyping({ hasDraft: !!String(inp.value || "").trim() });
+  }
   document.addEventListener("paste", (ev) => {
     const inp = ev.target?.closest?.("[data-inline-input]");
     if (!inp) return;
@@ -27764,6 +27865,11 @@
     const richText = extractPastedRichLinks(html, plain);
     if (richText !== null && insertPastedText(inp, richText)) {
       ev.preventDefault();
+      syncInlineInputState(inp);
+      return;
+    }
+    if (plain.trim()) {
+      Promise.resolve().then(() => { if (inp.isConnected) syncInlineInputState(inp); });
     }
   });
   document.addEventListener("submit", (ev) => {
@@ -27777,32 +27883,25 @@
   document.addEventListener("input", (ev) => {
     const inp = ev.target?.closest?.("[data-inline-input]");
     if (!inp) return;
-    const id = inp.dataset.inlineInput;
-    setInlineDraft(id, inp.value);
-    if (!window.CSS?.supports?.("field-sizing", "content") && inp.parentElement) {
-      inp.parentElement.dataset.replicatedValue = inp.value;
-    }
-    const box = inp.closest("[data-inline-box]");
-    if (box) {
-      const prevH = typeof box._riLastH === "number" ? box._riLastH : 0;
-      const curH = (typeof inp.offsetHeight === "number" && inp.offsetHeight > 0) ? inp.offsetHeight : (inp.scrollHeight || 0);
-      const pill = inlinePillLayout(inp.value);
-      const canSoftWrap = inp.value.length > 10 || (typeof inp.clientWidth === "number" && inp.clientWidth > 0 && inp.clientWidth < 180);
-      const isMulti = pill.multi || (canSoftWrap && curH > 34);
-      if (box.classList?.contains?.("is-multiline") !== isMulti) {
-        box.classList?.toggle?.("is-multiline", isMulti);
-      }
-      if (curH > 0) box._riLastH = curH;
-      const grew = (prevH > 0 && curH > prevH + 1) || (prevH === 0 && isMulti);
-      if (isMulti && grew) {
-        const inDrawer = !!box.closest?.("#thread-drawer");
-        const sc = inDrawer ? $("#td-body") : (view === "collie" ? viewScroller("collie") : null);
-        if (sc) ensureInlineCardVisible(sc, id, { inDrawer, instant: true });
-      }
-    }
-    const btn = box?.querySelector?.("[data-inline-send]");
-    if (btn) btn.disabled = !String(inp.value || "").trim() && !getInlineFiles(id).length;
-    pulseSuperTyping({ hasDraft: !!String(inp.value || "").trim() });
+    syncInlineInputState(inp);
+  });
+  document.addEventListener("compositionstart", (ev) => {
+    const inp = ev.target?.closest?.("[data-inline-input]");
+    if (!inp) return;
+    bindCompositionGuard(inp);
+    noteIMECompositionStart(inp);
+  });
+  document.addEventListener("compositionupdate", (ev) => {
+    const inp = ev.target?.closest?.("[data-inline-input]");
+    if (!inp) return;
+    bindCompositionGuard(inp);
+    noteIMECompositionUpdate(inp);
+  });
+  document.addEventListener("compositionend", (ev) => {
+    const inp = ev.target?.closest?.("[data-inline-input]");
+    if (!inp) return;
+    noteIMECompositionEnd(inp, ev);
+    syncInlineInputState(inp);
   });
   document.addEventListener("focusin", (ev) => {
     const t = ev.target;
@@ -27938,6 +28037,10 @@
   }, () => targetNow().machine, {
     fallbackToHubOnOffline: true,
     routerTyping: true,
+    onDraftChange: (val) => {
+      if (replyTo?.mode === "supplement" && replyTo.entry) setInlineDraft(replyTo.entry, val);
+      else setMainComposerDraft(val);
+    },
     beforeSend: () => {
       if (typeof closeSuperCiteSuggest === "function") closeSuperCiteSuggest();
       const re = replyTo;
@@ -27945,7 +28048,7 @@
       const nearBot = !re?.entry || (!anchorWin && isCollieNearBottom(sc));
       let keepSnap = null;
       if (re?.entry) {
-        inlineDecisionDrafts.delete(re.entry);
+        clearInlineDraft(re.entry);
         if (!nearBot && sc) {
           keepSnap = ScrollController.captureInPlaceSnap(sc, re.entry);
         }
@@ -56080,6 +56183,50 @@
     const hasFiles = !!(tdComposer?._files?.length);
     tdSendBtn.disabled = !!sending || (!hasText && !hasFiles);
   }
+  var _threadDraftsMap;
+  function getThreadDraftMap() {
+    if (!_threadDraftsMap) _threadDraftsMap = readDraftMapFromStore("draft.threads");
+    return _threadDraftsMap;
+  }
+  function getThreadDraft(rootId) {
+    if (!rootId) return "";
+    return getThreadDraftMap().get(rootId) || "";
+  }
+  function setThreadDraft(rootId, val) {
+    if (!rootId) return;
+    const map = getThreadDraftMap();
+    const s = String(val || "");
+    if (s.trim()) {
+      map.delete(rootId);
+      map.set(rootId, s.slice(0, 32768));
+    } else {
+      map.delete(rootId);
+    }
+    writeDraftMapToStore("draft.threads", map);
+  }
+  function clearThreadDraft(rootId) {
+    if (!rootId) return;
+    const map = getThreadDraftMap();
+    if (map.delete(rootId)) writeDraftMapToStore("draft.threads", map);
+  }
+  function migrateThreadDraft(oldRootId, newRootId) {
+    if (!oldRootId || !newRootId || oldRootId === newRootId) return;
+    const map = getThreadDraftMap();
+    const val = map.get(oldRootId);
+    if (val === undefined) return;
+    map.delete(oldRootId);
+    if (!map.has(newRootId) && String(val).trim()) map.set(newRootId, val);
+    writeDraftMapToStore("draft.threads", map);
+  }
+  function focusThreadDrawerInput() {
+    if (!tdInput || !tdDrawer || tdDrawer.hidden || tdDrawer.inert || tdInput.disabled || tdInput.readOnly) return false;
+    trackIME(tdInput);
+    bindCompositionGuard(tdInput);
+    tdInput.focus?.({ preventScroll: true });
+    const end = String(tdInput.value || "").length;
+    try { tdInput.setSelectionRange?.(end, end); } catch {}
+    return true;
+  }
   function growThreadInput() {
     if (!tdInput) return;
     if (window.CSS?.supports?.("field-sizing", "content")) {
@@ -56090,7 +56237,11 @@
       if (tdInput.style.height) tdInput.style.height = "";
       return;
     }
-    applyNoCollapseTextareaHeight(tdInput, 160);
+    const kbOpen = !!$("#app")?.classList?.contains?.("is-kb-open");
+    const maxH = kbOpen && typeof innerHeight === "number" && innerHeight > 0
+      ? Math.min(160, Math.max(56, Math.round(innerHeight * 0.26)))
+      : 160;
+    applyNoCollapseTextareaHeight(tdInput, maxH);
   }
   function updateThreadTargetBanner(th, byId) {
     if (!tdTargetText || !tdTargetReset) return;
@@ -56641,7 +56792,10 @@
     const info = opts.info || computeReplyThreads(allEntries);
     const th = resolveThread(info, activeThreadRoot, activeThreadAnchor);
     if (th && th.rootId !== activeThreadRoot) {
-      if (tdDraftRoot === activeThreadRoot) tdDraftRoot = th.rootId;
+      if (tdDraftRoot === activeThreadRoot) {
+        migrateThreadDraft(activeThreadRoot, th.rootId);
+        tdDraftRoot = th.rootId;
+      }
       if (tdOpenFocus && tdOpenFocus.rootId === activeThreadRoot) tdOpenFocus.rootId = th.rootId;
       activeThreadRoot = th.rootId;
     }
@@ -57122,8 +57276,24 @@
     }
     tdDrawer._fullRenderRAF = 0;
     const switched = activeThreadRoot !== realRoot;
-    if (tdDraftRoot && tdDraftRoot !== realRoot) tdComposer?._clearFiles?.();
+    const prevDraftRoot = tdDraftRoot;
+    if (prevDraftRoot && prevDraftRoot !== realRoot) {
+      if (tdInput) setThreadDraft(prevDraftRoot, tdInput.value);
+      tdComposer?._clearFiles?.();
+    }
     tdDraftRoot = realRoot;
+    if (tdInput) {
+      const savedTdDraft = getThreadDraft(realRoot);
+      if (prevDraftRoot && prevDraftRoot !== realRoot) {
+        tdInput.value = savedTdDraft;
+        growThreadInput();
+        syncThreadSendBtn();
+      } else if (!tdInput.value && savedTdDraft) {
+        tdInput.value = savedTdDraft;
+        growThreadInput();
+        syncThreadSendBtn();
+      }
+    }
     activeThreadRoot = realRoot;
     activeThreadAnchor = anchorId || focusMsgId || realRoot;
     if (switched) {
@@ -57241,6 +57411,9 @@
     appEl.classList.add("has-thread");
     syncThreadWideUI();
     syncDrawerBackButtons();
+    if (opts.focusInput !== false && !opts.restoring) {
+      focusThreadDrawerInput();
+    }
     const closingWideNotes = desktopMode && notesOpen && isWideNotesViewport();
     if (!closingNotesOverlay) {
       syncNotebookVisibility({ immediate: wasAnyDrawer || !!opts.immediate || closingWideNotes, deferShift: !hadThread && !opts.immediate && desktopMode, sideW: preSideW });
@@ -57840,6 +58013,10 @@
         grow: growThreadInput,
         trim: true,
         syncSendBtn: syncThreadSendBtn,
+        onDraftChange: (val) => {
+          const draftKey = activeThreadRoot || tdDraftRoot;
+          if (draftKey) setThreadDraft(draftKey, val);
+        },
         onFilesChange: () => {
           if (tdBodyEl && tdBodyEl.scrollHeight - tdBodyEl.scrollTop - tdBodyEl.clientHeight <= AT_BOTTOM_PX + 24) {
             requestAnimationFrame(() => { tdBodyEl.scrollTop = tdBodyEl.scrollHeight; });
@@ -66230,8 +66407,10 @@
         ? (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.borderBottomWidth) || 0)
         : 0;
       const minH = parseFloat(cs.minHeight) || 0;
+      const cssMaxH = parseFloat(cs.maxHeight);
+      const effMaxH = (Number.isFinite(cssMaxH) && cssMaxH > 0) ? Math.min(maxH, cssMaxH) : maxH;
       const measured = Math.ceil(_taMeasureMirror.scrollHeight + borderExtra);
-      const target = Math.max(minH, Math.min(measured, maxH));
+      const target = Math.max(minH, Math.min(measured, effMaxH));
       const next = target + "px";
       if (el.style.height !== next) el.style.height = next;
       return;
@@ -66249,7 +66428,11 @@
       if (el.style.height) el.style.height = "";
       return;
     }
-    applyNoCollapseTextareaHeight(el, innerHeight * 0.4);
+    const kbOpen = !!$("#app")?.classList?.contains?.("is-kb-open");
+    const maxH = kbOpen && typeof innerHeight === "number" && innerHeight > 0
+      ? Math.min(120, Math.max(56, Math.round(innerHeight * 0.26)))
+      : innerHeight * 0.4;
+    applyNoCollapseTextareaHeight(el, maxH);
   }
   // Upload files to target machine; paths travel in the message.
   const fmtSize = (n) => n < 1024 ? n + " B" : n < 1 << 20 ? Math.round(n / 1024) + " KB" : (n / 1048576).toFixed(1) + " MB";
@@ -67557,6 +67740,11 @@
       const richText = extractPastedRichLinks(html, plain);
       if (richText !== null && insertPastedText(ta, richText)) {
         e.preventDefault();
+        form._syncComposerUI?.();
+        return;
+      }
+      if (plain.trim()) {
+        Promise.resolve().then(() => { if (ta && ta.isConnected !== false) form._syncComposerUI?.(); });
       }
     };
     form._handlePaste = handlePaste;
@@ -67767,29 +67955,54 @@
     return (parts.textHtml || "") + imgsHtml + (parts.videoHtml || "") + (parts.attHtml || "");
   }
 
+  function noteIMECompositionStart(el) {
+    const tracker = trackIME(el);
+    if (tracker) tracker.composing = true;
+    return tracker;
+  }
+  function noteIMECompositionUpdate(el) {
+    const tracker = trackIME(el);
+    if (tracker) tracker.composing = true;
+    return tracker;
+  }
+  function noteIMECompositionEnd(el, ev) {
+    const tracker = trackIME(el);
+    if (!tracker) return null;
+    tracker.composing = false;
+    tracker.lastCompositionEndAt = Date.now();
+    tracker.lastCompositionEndTs = (typeof ev?.timeStamp === "number" && ev.timeStamp > 0) ? ev.timeStamp : null;
+    return tracker;
+  }
   function trackIME(el) {
     if (!el) return null;
     if (el._imeTracker) return el._imeTracker;
-    const tracker = { composing: false, lastCompositionEndAt: null };
+    const tracker = { composing: false, lastCompositionEndAt: 0, lastCompositionEndTs: null };
     el._imeTracker = tracker;
     el.addEventListener("compositionstart", () => { tracker.composing = true; });
+    el.addEventListener("compositionupdate", () => { tracker.composing = true; });
     el.addEventListener("compositionend", (ev) => {
       tracker.composing = false;
-      tracker.lastCompositionEndAt = (typeof ev?.timeStamp === "number" && ev.timeStamp > 0)
-        ? ev.timeStamp
-        : performance.now();
+      tracker.lastCompositionEndAt = Date.now();
+      tracker.lastCompositionEndTs = (typeof ev?.timeStamp === "number" && ev.timeStamp > 0) ? ev.timeStamp : null;
     });
     el.addEventListener("blur", () => { tracker.composing = false; });
     return tracker;
   }
   function isIMEComposing(e, tracker) {
-    return !!(e?.isComposing || e?.key === "Process" || e?.keyCode === 229 || tracker?.composing);
+    return !!(e?.isComposing || e?.key === "Process" || e?.keyCode === 229 || e?.which === 229 || tracker?.composing);
   }
   function isPostCompositionSafariEnter(e, tracker) {
-    if (!tracker || tracker.lastCompositionEndAt === null) return false;
+    if (!tracker) return false;
     if (e?.key !== "Enter" || e.shiftKey || e.metaKey || e.ctrlKey || e.altKey) return false;
-    const ts = (typeof e.timeStamp === "number" && e.timeStamp > 0) ? e.timeStamp : performance.now();
-    return Math.abs(ts - tracker.lastCompositionEndAt) < 50;
+    const windowMs = 80;
+    if (tracker.lastCompositionEndTs !== null && typeof e?.timeStamp === "number" && e.timeStamp > 0) {
+      return Math.abs(e.timeStamp - tracker.lastCompositionEndTs) < windowMs;
+    }
+    if (tracker.lastCompositionEndAt > 0) {
+      const delta = Date.now() - tracker.lastCompositionEndAt;
+      return delta >= -10 && delta < windowMs;
+    }
+    return false;
   }
 
   function bindComposer(form, input, send, machine, opts = {}) {
@@ -67800,9 +68013,16 @@
     const hasUploading = () => !!(form._files || []).some((f) => f.uploading || (!f.path && !f.err));
     const syncBtn = () => {
       if (opts.syncSendBtn) opts.syncSendBtn(sending);
-      else if (btn) btn.disabled = sending;
+      else if (btn) btn.disabled = sending || btn.dataset?.onbGated === "1" || input.dataset?.onbGated === "1";
       if (btn) btn.classList?.toggle?.("is-wait-upload", !sending && !String(input.value || "").trim() && hasUploading());
     };
+    const syncAfterTextChange = () => {
+      growFn(input);
+      syncBtn();
+      opts.onDraftChange?.(input.value);
+      if (opts.routerTyping) pulseSuperTyping({ hasDraft: !!String(input.value || "").trim(), uploading: hasUploading() });
+    };
+    form._syncComposerUI = syncAfterTextChange;
     if (machine) {
       bindFiles(form, machine, {
         input,
@@ -67856,10 +68076,8 @@
         else form.dispatchEvent(new Event("submit", { cancelable: true }));
       }, { passive: false });
     }
-    input.addEventListener("input", () => {
-      growFn(input); syncBtn();
-      if (opts.routerTyping) pulseSuperTyping({ hasDraft: !!String(input.value || "").trim(), uploading: hasUploading() });
-    });
+    input.addEventListener("input", syncAfterTextChange);
+    input.addEventListener("compositionend", syncAfterTextChange);
     if (opts.routerTyping) {
       input.addEventListener("blur", () => {
         if (!String(input.value || "").trim() && !hasUploading()) pulseSuperTyping({ hasDraft: false, uploading: false });
@@ -67908,6 +68126,7 @@
       if (input.id === "super-input" || input.id === "td-input" || input.id === "wd-input") resetCompositionGuard();
       input.value = "";
       growFn(input);
+      opts.onDraftChange?.("");
       try {
         const text = !files.length
           ? (opts.trim ? draft.trim() : draft)
@@ -67921,6 +68140,7 @@
         if (draft) {
           input.value = input.value ? draft + "\n" + input.value : draft;
           growFn(input);
+          opts.onDraftChange?.(input.value);
         }
         form._restoreFiles?.(files);
         opts.onError?.(ctx);
@@ -71503,6 +71723,154 @@
     };
   }
 
+  function isEditablePasteTarget(el) {
+    if (!el || el === document.body || el === document.documentElement) return false;
+    const node = el.nodeType === 1 ? el : el.parentElement;
+    if (!node) return false;
+    if (node.isContentEditable) return true;
+    const tag = String(node.tagName || "").toUpperCase();
+    if (tag === "INPUT" || tag === "TEXTAREA") return true;
+    const ce = node.getAttribute?.("contenteditable");
+    if (ce === "" || ce === "true" || ce === "plaintext-only") return true;
+    if (node.closest?.('input, textarea, [contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"], [data-inline-input]')) return true;
+    return false;
+  }
+
+  function hasBlockingModalForGlobalPaste() {
+    if (isLoginVisible() || $("#app")?.hidden) return true;
+    if (superSearchOpen || ($("#super-search") && !$("#super-search").hidden)) return true;
+    if (pickOpen || dirCtx) return true;
+    if ($("#lightbox")?.open) return true;
+    if (document.querySelector?.("dialog[open]")) return true;
+    for (const d of document.querySelectorAll?.("dialog") || []) {
+      if (d?.open) return true;
+    }
+    for (const sel of ["#launch", "#int-modal", "#timer-modal", "#mem-import-modal", "#mobile-connect-sheet"]) {
+      if ($(sel)?.open) return true;
+    }
+    for (const m of document.querySelectorAll?.('[aria-modal="true"]') || []) {
+      if (m && !m.hidden && m.getAttribute?.("aria-hidden") !== "true") return true;
+    }
+    for (const ren of document.querySelectorAll?.(".pm-rename-input, .dev-rename-input, [data-rename-input], [data-topic-rename-input]") || []) {
+      if (ren && !ren.hidden && !ren.closest?.("[hidden]")) return true;
+    }
+    if (typeof devRename !== "undefined" && devRename?.key) return true;
+    if (activeWorkerKey && $("#worker-drawer") && !$("#worker-drawer").hidden) return true;
+    if ($("#file-view") && !$("#file-view").hidden) return true;
+    if (notesOpen && typeof isWideNotesViewport === "function" && !isWideNotesViewport()) return true;
+    return false;
+  }
+
+  function findOpenInlineInputForGlobalPaste() {
+    const isUsableInline = (inp) => {
+      if (!inp || inp.disabled || inp.readOnly || inp.isConnected === false) return false;
+      const box = inp.closest?.("[data-inline-box]");
+      if (box?.hidden) return false;
+      return true;
+    };
+    const drawerEl = $("#thread-drawer");
+    const drawerOpen = !!(activeThreadRoot && drawerEl && !drawerEl.hidden && !drawerEl.inert);
+    if (openInlineDecisionId) {
+      const escId = typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape(openInlineDecisionId) : openInlineDecisionId;
+      if (drawerOpen) {
+        const dInp = $("#td-list")?.querySelector?.(`[data-inline-input="${escId}"]`);
+        if (isUsableInline(dInp)) return { kind: "inline", el: dInp, id: openInlineDecisionId, inDrawer: true };
+      }
+      const mInp = $("#super-thread")?.querySelector?.(`[data-inline-input="${escId}"]`);
+      if (isUsableInline(mInp)) return { kind: "inline", el: mInp, id: openInlineDecisionId, inDrawer: false };
+    }
+    const scopes = drawerOpen ? [$("#td-list"), $("#super-thread")] : [$("#super-thread")];
+    for (const sc of scopes) {
+      const boxes = sc?.querySelectorAll?.("form.reply-inline[data-inline-box]") || [];
+      for (const box of boxes) {
+        if (box.hidden) continue;
+        const inp = box.querySelector?.("[data-inline-input]");
+        if (isUsableInline(inp)) {
+          return { kind: "inline", el: inp, id: inp.dataset?.inlineInput || box.dataset?.inlineBox || "", inDrawer: sc === $("#td-list") };
+        }
+      }
+    }
+    return null;
+  }
+
+  function resolveGlobalPasteTarget() {
+    if (view !== "collie") return null;
+    if (hasBlockingModalForGlobalPaste()) return null;
+
+    const inlineHit = findOpenInlineInputForGlobalPaste();
+    if (inlineHit) return inlineHit;
+
+    const drawerEl = $("#thread-drawer");
+    const tdInp = $("#td-input");
+    if (activeThreadRoot && drawerEl && !drawerEl.hidden && !drawerEl.inert && tdInp && !tdInp.disabled && !tdInp.readOnly) {
+      return { kind: "thread", el: tdInp, form: $("#td-composer") };
+    }
+
+    const vCollie = $("#v-collie");
+    const superInp = $("#super-input");
+    if (superInp && !superInp.disabled && !superInp.readOnly && !vCollie?.hidden && !vCollie?.classList?.contains?.("is-parked")) {
+      return { kind: "main", el: superInp, form: $("#super-composer") };
+    }
+    return null;
+  }
+
+  function handleGlobalUnfocusedPaste(ev) {
+    if (!ev || ev.defaultPrevented) return;
+    if (isEditablePasteTarget(document.activeElement) || isEditablePasteTarget(ev.target)) return;
+    const dt = ev.clipboardData;
+    if (!dt) return;
+    const rawFiles = collectTransferFiles(dt);
+    if (rawFiles.length) return;
+    const plain = dt.getData?.("text/plain") || "";
+    const html = dt.getData?.("text/html") || "";
+    if (!plain.trim()) return;
+    const hit = resolveGlobalPasteTarget();
+    if (!hit || !hit.el) return;
+
+    const richText = extractPastedRichLinks(html, plain);
+    const textToInsert = richText !== null ? richText : plain;
+    ev.preventDefault();
+
+    const ta = hit.el;
+    if (hit.kind === "inline" && hit.id) {
+      focusInlineDecisionInput(hit.id, { inDrawer: hit.inDrawer });
+    } else {
+      trackIME(ta);
+      bindCompositionGuard(ta);
+      ta.focus?.({ preventScroll: true });
+      const valLen = String(ta.value || "").length;
+      if (valLen > 0 && (typeof ta.selectionStart !== "number" || (ta.selectionStart === 0 && ta.selectionEnd === 0))) {
+        try { ta.setSelectionRange?.(valLen, valLen); } catch {}
+      }
+    }
+
+    if (!insertPastedText(ta, textToInsert)) return;
+
+    if (hit.kind === "inline") {
+      syncInlineInputState(ta, { scrollIntoView: true });
+    } else if (hit.form?._syncComposerUI) {
+      hit.form._syncComposerUI();
+    } else if (hit.kind === "thread") {
+      growThreadInput();
+      syncThreadSendBtn();
+      if (activeThreadRoot) setThreadDraft(activeThreadRoot, ta.value);
+    } else {
+      grow(ta);
+      if (replyTo?.mode === "supplement" && replyTo.entry) setInlineDraft(replyTo.entry, ta.value);
+      else setMainComposerDraft(ta.value);
+    }
+  }
+
+  function hydrateMainComposerDraft() {
+    const saved = getMainComposerDraft();
+    const superInp = $("#super-input");
+    if (!superInp || superInp.value || !saved) return;
+    superInp.value = saved;
+    $("#super-composer")?._syncComposerUI?.();
+  }
+
+  document.addEventListener("paste", handleGlobalUnfocusedPaste);
+  hydrateMainComposerDraft();
   initSuperCiteSuggest();
   initSelectionQuoteReply();
   window.CollieI18n?.onChange?.(() => refreshAllForLang());

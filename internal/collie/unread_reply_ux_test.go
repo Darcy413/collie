@@ -678,15 +678,15 @@ const mkEntry = (num, role, text, extra = {}) => ({
   assert.equal(evIme.defaultPrevented, false);
   assert.equal(formSubmitted, 0);
 
-  // Safari WebKit bug 165004: Enter within 30ms of compositionend -> prevented, must NOT submit
+  // Safari WebKit bug 165004 & desktop voice IME: Enter within 80ms of compositionend -> prevented, must NOT submit
   riTa.dispatch("compositionstart", { timeStamp: 2020 });
   riTa.dispatch("compositionend", { timeStamp: 2050 });
   const evSafari = doc.dispatchDoc("keydown", { target: riTa, key: "Enter", shiftKey: false, isComposing: false, keyCode: 13, timeStamp: 2056 });
   assert.equal(evSafari.defaultPrevented, true, "Safari post-IME Enter prevents stray newline");
   assert.equal(formSubmitted, 0, "Safari post-IME Enter must NOT submit");
 
-  // Real Enter (>30ms after compositionend) -> submits!
-  const evEnter = doc.dispatchDoc("keydown", { target: riTa, key: "Enter", shiftKey: false, isComposing: false, keyCode: 13, timeStamp: 2120 });
+  // Real Enter (>=80ms after compositionend) -> submits!
+  const evEnter = doc.dispatchDoc("keydown", { target: riTa, key: "Enter", shiftKey: false, isComposing: false, keyCode: 13, timeStamp: 2140 });
   assert.equal(evEnter.defaultPrevented, true);
   assert.equal(formSubmitted, 1, "plain Enter submits Plan A card");
 

@@ -149,7 +149,16 @@
     const wkLink = e.target.closest('a[data-open-worker], a.event[href], a.need[href], .ask-head a[href], a[href^="#/w/"], a[href^="#/p/"], a[href^="#/h/"]');
     if (wkLink && openWorkerFromLink(wkLink, e, "")) return;
     const idea = e.target.closest("[data-idea]")?.dataset.idea;
-    if (idea) { $("#super-input").value = idea; grow($("#super-input")); $("#super-input").focus(); }
+    if (idea) {
+      const superInp = $("#super-input");
+      if (superInp) {
+        superInp.value = idea;
+        grow(superInp);
+        setMainComposerDraft(idea);
+        $("#super-composer")?._syncComposerUI?.();
+        superInp.focus();
+      }
+    }
   });
 
   const AGY_EFFORT_RE = /-(low|medium|high|xhigh|max)$/i;
@@ -826,11 +835,6 @@
   }
   const reLine = (t) => plainLine(t);
   $("#re-draft button").addEventListener("click", () => cancelComposerReplyTarget());
-  $("#super-input")?.addEventListener("input", () => {
-    if (replyTo?.mode === "supplement" && replyTo.entry) {
-      setInlineDraft(replyTo.entry, $("#super-input").value);
-    }
-  });
   $("#super-input")?.addEventListener("keydown", (ev) => {
     if (ev.defaultPrevented) return;
     if (ev.key === "Escape" && replyTo && !ev.isComposing && ev.keyCode !== 229) {
@@ -1493,11 +1497,17 @@
       btn?.focus?.({ preventScroll: true });
       return;
     }
-    focusInlineDecisionInput(id, { inDrawer: false });
+    const focusedInp = focusInlineDecisionInput(id, { inDrawer: false });
+    if (focusedInp && focusedInp.value) {
+      syncInlineInputState(focusedInp, { saveDraft: false, skipTyping: true });
+    }
     const post = () => {
       if (openInlineDecisionId !== id) return;
       if (!isInlineInputEl(document.activeElement) && isVoidInlineFocus(document.activeElement, sc)) {
-        focusInlineDecisionInput(id, { inDrawer: false });
+        const focusedInp = focusInlineDecisionInput(id, { inDrawer: false });
+    if (focusedInp && focusedInp.value) {
+      syncInlineInputState(focusedInp, { saveDraft: false, skipTyping: true });
+    }
       }
       if (sc) ensureInlineCardVisible(sc, id, { inDrawer: false });
     };
@@ -1569,7 +1579,7 @@
     }
     const prevDraft = getInlineDraft(id);
     const prevQuote = getInlineCommentQuote(id);
-    inlineDecisionDrafts.delete(id);
+    clearInlineDraft(id);
     clearInlineCommentQuote(id);
     clearCollieInlineFocusHold();
     if (openInlineDecisionId === id) openInlineDecisionId = null;
@@ -1813,7 +1823,7 @@
     grp.dataset.busy = "1";
     grp.querySelectorAll("button").forEach((x) => { x.disabled = true; });
     const text = b.dataset.opt;
-    inlineDecisionDrafts.delete(id);
+    clearInlineDraft(id);
     if (openInlineDecisionId === id) openInlineDecisionId = null;
     if (lastInlineFocusMeta?.id === id) lastInlineFocusMeta = null;
     if (replyTo?.mode === "supplement" && (replyTo.entry === id || isSuperComposerEmpty())) setReply(null);
@@ -2069,6 +2079,36 @@
     syncInlineFilesDom(entryId);
     pulseSuperTyping({ uploading: true });
   }
+  function syncInlineInputState(inp, opts = {}) {
+    if (!inp) return;
+    const id = inp.dataset?.inlineInput;
+    if (!id) return;
+    if (opts.saveDraft !== false) setInlineDraft(id, inp.value);
+    if (!window.CSS?.supports?.("field-sizing", "content") && inp.parentElement?.dataset) {
+      inp.parentElement.dataset.replicatedValue = inp.value;
+    }
+    const box = inp.closest?.("[data-inline-box]");
+    if (box) {
+      const prevH = typeof box._riLastH === "number" ? box._riLastH : 0;
+      const curH = (typeof inp.offsetHeight === "number" && inp.offsetHeight > 0) ? inp.offsetHeight : (inp.scrollHeight || 0);
+      const pill = inlinePillLayout(inp.value);
+      const canSoftWrap = inp.value.length > 10 || (typeof inp.clientWidth === "number" && inp.clientWidth > 0 && inp.clientWidth < 180);
+      const isMulti = pill.multi || (canSoftWrap && curH > 34);
+      if (box.classList?.contains?.("is-multiline") !== isMulti) {
+        box.classList?.toggle?.("is-multiline", isMulti);
+      }
+      if (curH > 0) box._riLastH = curH;
+      const grew = (prevH > 0 && curH > prevH + 1) || (prevH === 0 && isMulti);
+      if ((isMulti && grew) || opts.scrollIntoView) {
+        const inDrawer = !!box.closest?.("#thread-drawer");
+        const sc = inDrawer ? $("#td-body") : (view === "collie" ? viewScroller("collie") : null);
+        if (sc) ensureInlineCardVisible(sc, id, { inDrawer, instant: true });
+      }
+    }
+    const btn = box?.querySelector?.("[data-inline-send]");
+    if (btn) btn.disabled = !String(inp.value || "").trim() && !getInlineFiles(id).length;
+    if (!opts.skipTyping) pulseSuperTyping({ hasDraft: !!String(inp.value || "").trim() });
+  }
   document.addEventListener("paste", (ev) => {
     const inp = ev.target?.closest?.("[data-inline-input]");
     if (!inp) return;
@@ -2100,6 +2140,11 @@
     const richText = extractPastedRichLinks(html, plain);
     if (richText !== null && insertPastedText(inp, richText)) {
       ev.preventDefault();
+      syncInlineInputState(inp);
+      return;
+    }
+    if (plain.trim()) {
+      Promise.resolve().then(() => { if (inp.isConnected) syncInlineInputState(inp); });
     }
   });
   document.addEventListener("submit", (ev) => {
@@ -2113,32 +2158,25 @@
   document.addEventListener("input", (ev) => {
     const inp = ev.target?.closest?.("[data-inline-input]");
     if (!inp) return;
-    const id = inp.dataset.inlineInput;
-    setInlineDraft(id, inp.value);
-    if (!window.CSS?.supports?.("field-sizing", "content") && inp.parentElement) {
-      inp.parentElement.dataset.replicatedValue = inp.value;
-    }
-    const box = inp.closest("[data-inline-box]");
-    if (box) {
-      const prevH = typeof box._riLastH === "number" ? box._riLastH : 0;
-      const curH = (typeof inp.offsetHeight === "number" && inp.offsetHeight > 0) ? inp.offsetHeight : (inp.scrollHeight || 0);
-      const pill = inlinePillLayout(inp.value);
-      const canSoftWrap = inp.value.length > 10 || (typeof inp.clientWidth === "number" && inp.clientWidth > 0 && inp.clientWidth < 180);
-      const isMulti = pill.multi || (canSoftWrap && curH > 34);
-      if (box.classList?.contains?.("is-multiline") !== isMulti) {
-        box.classList?.toggle?.("is-multiline", isMulti);
-      }
-      if (curH > 0) box._riLastH = curH;
-      const grew = (prevH > 0 && curH > prevH + 1) || (prevH === 0 && isMulti);
-      if (isMulti && grew) {
-        const inDrawer = !!box.closest?.("#thread-drawer");
-        const sc = inDrawer ? $("#td-body") : (view === "collie" ? viewScroller("collie") : null);
-        if (sc) ensureInlineCardVisible(sc, id, { inDrawer, instant: true });
-      }
-    }
-    const btn = box?.querySelector?.("[data-inline-send]");
-    if (btn) btn.disabled = !String(inp.value || "").trim() && !getInlineFiles(id).length;
-    pulseSuperTyping({ hasDraft: !!String(inp.value || "").trim() });
+    syncInlineInputState(inp);
+  });
+  document.addEventListener("compositionstart", (ev) => {
+    const inp = ev.target?.closest?.("[data-inline-input]");
+    if (!inp) return;
+    bindCompositionGuard(inp);
+    noteIMECompositionStart(inp);
+  });
+  document.addEventListener("compositionupdate", (ev) => {
+    const inp = ev.target?.closest?.("[data-inline-input]");
+    if (!inp) return;
+    bindCompositionGuard(inp);
+    noteIMECompositionUpdate(inp);
+  });
+  document.addEventListener("compositionend", (ev) => {
+    const inp = ev.target?.closest?.("[data-inline-input]");
+    if (!inp) return;
+    noteIMECompositionEnd(inp, ev);
+    syncInlineInputState(inp);
   });
   document.addEventListener("focusin", (ev) => {
     const t = ev.target;
@@ -2274,6 +2312,10 @@
   }, () => targetNow().machine, {
     fallbackToHubOnOffline: true,
     routerTyping: true,
+    onDraftChange: (val) => {
+      if (replyTo?.mode === "supplement" && replyTo.entry) setInlineDraft(replyTo.entry, val);
+      else setMainComposerDraft(val);
+    },
     beforeSend: () => {
       if (typeof closeSuperCiteSuggest === "function") closeSuperCiteSuggest();
       const re = replyTo;
@@ -2281,7 +2323,7 @@
       const nearBot = !re?.entry || (!anchorWin && isCollieNearBottom(sc));
       let keepSnap = null;
       if (re?.entry) {
-        inlineDecisionDrafts.delete(re.entry);
+        clearInlineDraft(re.entry);
         if (!nearBot && sc) {
           keepSnap = ScrollController.captureInPlaceSnap(sc, re.entry);
         }

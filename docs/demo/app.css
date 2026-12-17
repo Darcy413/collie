@@ -26701,6 +26701,9 @@ dialog::backdrop {
     padding: 7px 14px 2px;
     line-height: 1.4;
   }
+  .app.is-kb-open .td-ta {
+    max-block-size: min(120px, calc(var(--vh, 100dvh) * .26));
+  }
   .app.is-kb-open .composer .cbar {
     padding: 2px 8px 4px;
   }
@@ -26753,6 +26756,7 @@ dialog::backdrop {
   .app.is-kb-open #super-composer .cbox > .cbar > .attach {
     order: 1;
     flex: none;
+    align-self: flex-end;
     width: 34px;
     height: 34px;
     border-radius: 50%;
@@ -26791,9 +26795,11 @@ dialog::backdrop {
   .app.is-kb-open #super-composer .cbox > .cbar > .send {
     order: 5;
     flex: none;
+    align-self: flex-end;
     width: 34px;
     height: 34px;
   }
+  .app.is-kb-open .td-ta { max-block-size: min(104px, 24dvh); }
   .app.is-kb-open .detail:not(.chat-mode) .composer textarea { min-height: 36px; padding: 7px 12px; }
   .app.is-kb-open .detail:not(.chat-mode) .composer .cbar { padding: 0 5px 0 0; }
   .app.is-kb-open .pending-bar { padding: 5px 12px; }
@@ -26869,6 +26875,7 @@ dialog::backdrop {
   .app.is-kb-open #super-composer .cbox > .cbar > .attach {
     order: 1;
     flex: none;
+    align-self: flex-end;
     width: 32px;
     height: 32px;
   }
@@ -26902,9 +26909,11 @@ dialog::backdrop {
   .app.is-kb-open #super-composer .cbox > .cbar > .send {
     order: 5;
     flex: none;
+    align-self: flex-end;
     width: 32px;
     height: 32px;
   }
+  .app.is-kb-open .td-ta { max-block-size: min(56px, 22dvh); }
   .app.is-kb-open .td-foot,
   .app.is-kb-open .wd-foot {
     padding-top: 3px;

@@ -114,8 +114,10 @@
         ? (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.borderBottomWidth) || 0)
         : 0;
       const minH = parseFloat(cs.minHeight) || 0;
+      const cssMaxH = parseFloat(cs.maxHeight);
+      const effMaxH = (Number.isFinite(cssMaxH) && cssMaxH > 0) ? Math.min(maxH, cssMaxH) : maxH;
       const measured = Math.ceil(_taMeasureMirror.scrollHeight + borderExtra);
-      const target = Math.max(minH, Math.min(measured, maxH));
+      const target = Math.max(minH, Math.min(measured, effMaxH));
       const next = target + "px";
       if (el.style.height !== next) el.style.height = next;
       return;
@@ -133,7 +135,11 @@
       if (el.style.height) el.style.height = "";
       return;
     }
-    applyNoCollapseTextareaHeight(el, innerHeight * 0.4);
+    const kbOpen = !!$("#app")?.classList?.contains?.("is-kb-open");
+    const maxH = kbOpen && typeof innerHeight === "number" && innerHeight > 0
+      ? Math.min(120, Math.max(56, Math.round(innerHeight * 0.26)))
+      : innerHeight * 0.4;
+    applyNoCollapseTextareaHeight(el, maxH);
   }
   // Upload files to target machine; paths travel in the message.
   const fmtSize = (n) => n < 1024 ? n + " B" : n < 1 << 20 ? Math.round(n / 1024) + " KB" : (n / 1048576).toFixed(1) + " MB";
@@ -1441,6 +1447,11 @@
       const richText = extractPastedRichLinks(html, plain);
       if (richText !== null && insertPastedText(ta, richText)) {
         e.preventDefault();
+        form._syncComposerUI?.();
+        return;
+      }
+      if (plain.trim()) {
+        Promise.resolve().then(() => { if (ta && ta.isConnected !== false) form._syncComposerUI?.(); });
       }
     };
     form._handlePaste = handlePaste;
@@ -1651,29 +1662,54 @@
     return (parts.textHtml || "") + imgsHtml + (parts.videoHtml || "") + (parts.attHtml || "");
   }
 
+  function noteIMECompositionStart(el) {
+    const tracker = trackIME(el);
+    if (tracker) tracker.composing = true;
+    return tracker;
+  }
+  function noteIMECompositionUpdate(el) {
+    const tracker = trackIME(el);
+    if (tracker) tracker.composing = true;
+    return tracker;
+  }
+  function noteIMECompositionEnd(el, ev) {
+    const tracker = trackIME(el);
+    if (!tracker) return null;
+    tracker.composing = false;
+    tracker.lastCompositionEndAt = Date.now();
+    tracker.lastCompositionEndTs = (typeof ev?.timeStamp === "number" && ev.timeStamp > 0) ? ev.timeStamp : null;
+    return tracker;
+  }
   function trackIME(el) {
     if (!el) return null;
     if (el._imeTracker) return el._imeTracker;
-    const tracker = { composing: false, lastCompositionEndAt: null };
+    const tracker = { composing: false, lastCompositionEndAt: 0, lastCompositionEndTs: null };
     el._imeTracker = tracker;
     el.addEventListener("compositionstart", () => { tracker.composing = true; });
+    el.addEventListener("compositionupdate", () => { tracker.composing = true; });
     el.addEventListener("compositionend", (ev) => {
       tracker.composing = false;
-      tracker.lastCompositionEndAt = (typeof ev?.timeStamp === "number" && ev.timeStamp > 0)
-        ? ev.timeStamp
-        : performance.now();
+      tracker.lastCompositionEndAt = Date.now();
+      tracker.lastCompositionEndTs = (typeof ev?.timeStamp === "number" && ev.timeStamp > 0) ? ev.timeStamp : null;
     });
     el.addEventListener("blur", () => { tracker.composing = false; });
     return tracker;
   }
   function isIMEComposing(e, tracker) {
-    return !!(e?.isComposing || e?.key === "Process" || e?.keyCode === 229 || tracker?.composing);
+    return !!(e?.isComposing || e?.key === "Process" || e?.keyCode === 229 || e?.which === 229 || tracker?.composing);
   }
   function isPostCompositionSafariEnter(e, tracker) {
-    if (!tracker || tracker.lastCompositionEndAt === null) return false;
+    if (!tracker) return false;
     if (e?.key !== "Enter" || e.shiftKey || e.metaKey || e.ctrlKey || e.altKey) return false;
-    const ts = (typeof e.timeStamp === "number" && e.timeStamp > 0) ? e.timeStamp : performance.now();
-    return Math.abs(ts - tracker.lastCompositionEndAt) < 50;
+    const windowMs = 80;
+    if (tracker.lastCompositionEndTs !== null && typeof e?.timeStamp === "number" && e.timeStamp > 0) {
+      return Math.abs(e.timeStamp - tracker.lastCompositionEndTs) < windowMs;
+    }
+    if (tracker.lastCompositionEndAt > 0) {
+      const delta = Date.now() - tracker.lastCompositionEndAt;
+      return delta >= -10 && delta < windowMs;
+    }
+    return false;
   }
 
   function bindComposer(form, input, send, machine, opts = {}) {
@@ -1684,9 +1720,16 @@
     const hasUploading = () => !!(form._files || []).some((f) => f.uploading || (!f.path && !f.err));
     const syncBtn = () => {
       if (opts.syncSendBtn) opts.syncSendBtn(sending);
-      else if (btn) btn.disabled = sending;
+      else if (btn) btn.disabled = sending || btn.dataset?.onbGated === "1" || input.dataset?.onbGated === "1";
       if (btn) btn.classList?.toggle?.("is-wait-upload", !sending && !String(input.value || "").trim() && hasUploading());
     };
+    const syncAfterTextChange = () => {
+      growFn(input);
+      syncBtn();
+      opts.onDraftChange?.(input.value);
+      if (opts.routerTyping) pulseSuperTyping({ hasDraft: !!String(input.value || "").trim(), uploading: hasUploading() });
+    };
+    form._syncComposerUI = syncAfterTextChange;
     if (machine) {
       bindFiles(form, machine, {
         input,
@@ -1740,10 +1783,8 @@
         else form.dispatchEvent(new Event("submit", { cancelable: true }));
       }, { passive: false });
     }
-    input.addEventListener("input", () => {
-      growFn(input); syncBtn();
-      if (opts.routerTyping) pulseSuperTyping({ hasDraft: !!String(input.value || "").trim(), uploading: hasUploading() });
-    });
+    input.addEventListener("input", syncAfterTextChange);
+    input.addEventListener("compositionend", syncAfterTextChange);
     if (opts.routerTyping) {
       input.addEventListener("blur", () => {
         if (!String(input.value || "").trim() && !hasUploading()) pulseSuperTyping({ hasDraft: false, uploading: false });
@@ -1792,6 +1833,7 @@
       if (input.id === "super-input" || input.id === "td-input" || input.id === "wd-input") resetCompositionGuard();
       input.value = "";
       growFn(input);
+      opts.onDraftChange?.("");
       try {
         const text = !files.length
           ? (opts.trim ? draft.trim() : draft)
@@ -1805,6 +1847,7 @@
         if (draft) {
           input.value = input.value ? draft + "\n" + input.value : draft;
           growFn(input);
+          opts.onDraftChange?.(input.value);
         }
         form._restoreFiles?.(files);
         opts.onError?.(ctx);
@@ -5387,6 +5430,154 @@
     };
   }
 
+  function isEditablePasteTarget(el) {
+    if (!el || el === document.body || el === document.documentElement) return false;
+    const node = el.nodeType === 1 ? el : el.parentElement;
+    if (!node) return false;
+    if (node.isContentEditable) return true;
+    const tag = String(node.tagName || "").toUpperCase();
+    if (tag === "INPUT" || tag === "TEXTAREA") return true;
+    const ce = node.getAttribute?.("contenteditable");
+    if (ce === "" || ce === "true" || ce === "plaintext-only") return true;
+    if (node.closest?.('input, textarea, [contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"], [data-inline-input]')) return true;
+    return false;
+  }
+
+  function hasBlockingModalForGlobalPaste() {
+    if (isLoginVisible() || $("#app")?.hidden) return true;
+    if (superSearchOpen || ($("#super-search") && !$("#super-search").hidden)) return true;
+    if (pickOpen || dirCtx) return true;
+    if ($("#lightbox")?.open) return true;
+    if (document.querySelector?.("dialog[open]")) return true;
+    for (const d of document.querySelectorAll?.("dialog") || []) {
+      if (d?.open) return true;
+    }
+    for (const sel of ["#launch", "#int-modal", "#timer-modal", "#mem-import-modal", "#mobile-connect-sheet"]) {
+      if ($(sel)?.open) return true;
+    }
+    for (const m of document.querySelectorAll?.('[aria-modal="true"]') || []) {
+      if (m && !m.hidden && m.getAttribute?.("aria-hidden") !== "true") return true;
+    }
+    for (const ren of document.querySelectorAll?.(".pm-rename-input, .dev-rename-input, [data-rename-input], [data-topic-rename-input]") || []) {
+      if (ren && !ren.hidden && !ren.closest?.("[hidden]")) return true;
+    }
+    if (typeof devRename !== "undefined" && devRename?.key) return true;
+    if (activeWorkerKey && $("#worker-drawer") && !$("#worker-drawer").hidden) return true;
+    if ($("#file-view") && !$("#file-view").hidden) return true;
+    if (notesOpen && typeof isWideNotesViewport === "function" && !isWideNotesViewport()) return true;
+    return false;
+  }
+
+  function findOpenInlineInputForGlobalPaste() {
+    const isUsableInline = (inp) => {
+      if (!inp || inp.disabled || inp.readOnly || inp.isConnected === false) return false;
+      const box = inp.closest?.("[data-inline-box]");
+      if (box?.hidden) return false;
+      return true;
+    };
+    const drawerEl = $("#thread-drawer");
+    const drawerOpen = !!(activeThreadRoot && drawerEl && !drawerEl.hidden && !drawerEl.inert);
+    if (openInlineDecisionId) {
+      const escId = typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape(openInlineDecisionId) : openInlineDecisionId;
+      if (drawerOpen) {
+        const dInp = $("#td-list")?.querySelector?.(`[data-inline-input="${escId}"]`);
+        if (isUsableInline(dInp)) return { kind: "inline", el: dInp, id: openInlineDecisionId, inDrawer: true };
+      }
+      const mInp = $("#super-thread")?.querySelector?.(`[data-inline-input="${escId}"]`);
+      if (isUsableInline(mInp)) return { kind: "inline", el: mInp, id: openInlineDecisionId, inDrawer: false };
+    }
+    const scopes = drawerOpen ? [$("#td-list"), $("#super-thread")] : [$("#super-thread")];
+    for (const sc of scopes) {
+      const boxes = sc?.querySelectorAll?.("form.reply-inline[data-inline-box]") || [];
+      for (const box of boxes) {
+        if (box.hidden) continue;
+        const inp = box.querySelector?.("[data-inline-input]");
+        if (isUsableInline(inp)) {
+          return { kind: "inline", el: inp, id: inp.dataset?.inlineInput || box.dataset?.inlineBox || "", inDrawer: sc === $("#td-list") };
+        }
+      }
+    }
+    return null;
+  }
+
+  function resolveGlobalPasteTarget() {
+    if (view !== "collie") return null;
+    if (hasBlockingModalForGlobalPaste()) return null;
+
+    const inlineHit = findOpenInlineInputForGlobalPaste();
+    if (inlineHit) return inlineHit;
+
+    const drawerEl = $("#thread-drawer");
+    const tdInp = $("#td-input");
+    if (activeThreadRoot && drawerEl && !drawerEl.hidden && !drawerEl.inert && tdInp && !tdInp.disabled && !tdInp.readOnly) {
+      return { kind: "thread", el: tdInp, form: $("#td-composer") };
+    }
+
+    const vCollie = $("#v-collie");
+    const superInp = $("#super-input");
+    if (superInp && !superInp.disabled && !superInp.readOnly && !vCollie?.hidden && !vCollie?.classList?.contains?.("is-parked")) {
+      return { kind: "main", el: superInp, form: $("#super-composer") };
+    }
+    return null;
+  }
+
+  function handleGlobalUnfocusedPaste(ev) {
+    if (!ev || ev.defaultPrevented) return;
+    if (isEditablePasteTarget(document.activeElement) || isEditablePasteTarget(ev.target)) return;
+    const dt = ev.clipboardData;
+    if (!dt) return;
+    const rawFiles = collectTransferFiles(dt);
+    if (rawFiles.length) return;
+    const plain = dt.getData?.("text/plain") || "";
+    const html = dt.getData?.("text/html") || "";
+    if (!plain.trim()) return;
+    const hit = resolveGlobalPasteTarget();
+    if (!hit || !hit.el) return;
+
+    const richText = extractPastedRichLinks(html, plain);
+    const textToInsert = richText !== null ? richText : plain;
+    ev.preventDefault();
+
+    const ta = hit.el;
+    if (hit.kind === "inline" && hit.id) {
+      focusInlineDecisionInput(hit.id, { inDrawer: hit.inDrawer });
+    } else {
+      trackIME(ta);
+      bindCompositionGuard(ta);
+      ta.focus?.({ preventScroll: true });
+      const valLen = String(ta.value || "").length;
+      if (valLen > 0 && (typeof ta.selectionStart !== "number" || (ta.selectionStart === 0 && ta.selectionEnd === 0))) {
+        try { ta.setSelectionRange?.(valLen, valLen); } catch {}
+      }
+    }
+
+    if (!insertPastedText(ta, textToInsert)) return;
+
+    if (hit.kind === "inline") {
+      syncInlineInputState(ta, { scrollIntoView: true });
+    } else if (hit.form?._syncComposerUI) {
+      hit.form._syncComposerUI();
+    } else if (hit.kind === "thread") {
+      growThreadInput();
+      syncThreadSendBtn();
+      if (activeThreadRoot) setThreadDraft(activeThreadRoot, ta.value);
+    } else {
+      grow(ta);
+      if (replyTo?.mode === "supplement" && replyTo.entry) setInlineDraft(replyTo.entry, ta.value);
+      else setMainComposerDraft(ta.value);
+    }
+  }
+
+  function hydrateMainComposerDraft() {
+    const saved = getMainComposerDraft();
+    const superInp = $("#super-input");
+    if (!superInp || superInp.value || !saved) return;
+    superInp.value = saved;
+    $("#super-composer")?._syncComposerUI?.();
+  }
+
+  document.addEventListener("paste", handleGlobalUnfocusedPaste);
+  hydrateMainComposerDraft();
   initSuperCiteSuggest();
   initSelectionQuoteReply();
   window.CollieI18n?.onChange?.(() => refreshAllForLang());

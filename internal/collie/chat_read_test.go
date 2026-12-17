@@ -1499,7 +1499,7 @@ const mkEntry = (n, role, text, extra = {}) => ({
   assert.equal(serverLastRead, "e10", "flipped unread region must cancel pending deferred read and keep serverLastRead at e10");
   assert.equal(T.getReadState().readCursorId, "e10", "readCursorId must remain e10 after flip");
 
-  // 21) Wave 1: Safari 30ms post-IME Enter guard prevents premature submit on confirming Enter.
+  // 21) Wave 1 & voice IME: 80ms post-IME Enter guard prevents premature submit on confirming Enter.
   fetchCalls.length = 0;
   const superIn = getEl("#super-input");
   const superForm = getEl("#super-composer");
@@ -1510,20 +1510,20 @@ const mkEntry = (n, role, text, extra = {}) => ({
   superIn.dispatch("compositionstart", { timeStamp: 900 });
   superIn.dispatch("compositionend", { timeStamp: 1000 });
   const evPostIme = superIn.dispatch("keydown", { key: "Enter", shiftKey: false, isComposing: false, keyCode: 13, timeStamp: 1005 });
-  assert.equal(evPostIme.defaultPrevented, true, "Safari post-IME Enter within 30ms must call preventDefault()");
-  assert.equal(superSubmits, 0, "Safari post-IME Enter within 30ms must NOT submit form");
+  assert.equal(evPostIme.defaultPrevented, true, "Safari post-IME Enter within 80ms must call preventDefault()");
+  assert.equal(superSubmits, 0, "Safari post-IME Enter within 80ms must NOT submit form");
   // 21b) Safari inverted timestamp (keydown timeStamp slightly earlier than compositionend, delta -4ms) is also swallowed.
   const evInverted = superIn.dispatch("keydown", { key: "Enter", shiftKey: false, isComposing: false, keyCode: 13, timeStamp: 996 });
-  assert.equal(evInverted.defaultPrevented, true, "Safari inverted timestamp within 30ms must call preventDefault()");
-  assert.equal(superSubmits, 0, "Safari inverted timestamp within 30ms must NOT submit form");
+  assert.equal(evInverted.defaultPrevented, true, "Safari inverted timestamp within 80ms must call preventDefault()");
+  assert.equal(superSubmits, 0, "Safari inverted timestamp within 80ms must NOT submit form");
   // 21c) Active IME composition (isComposing=true) is ignored without preventDefault().
   const evActive = superIn.dispatch("keydown", { key: "Enter", shiftKey: false, isComposing: true, keyCode: 229, timeStamp: 1080 });
   assert.equal(evActive.defaultPrevented, false, "active IME Enter must not preventDefault()");
   assert.equal(superSubmits, 0, "active IME Enter must NOT submit");
-  // 21d) Real Enter >30ms after compositionend submits normally.
-  const evReal = superIn.dispatch("keydown", { key: "Enter", shiftKey: false, isComposing: false, keyCode: 13, timeStamp: 1050 });
+  // 21d) Real Enter >=80ms after compositionend submits normally.
+  const evReal = superIn.dispatch("keydown", { key: "Enter", shiftKey: false, isComposing: false, keyCode: 13, timeStamp: 1090 });
   assert.equal(evReal.defaultPrevented, true, "normal Enter prevents newline");
-  assert.equal(superSubmits, 1, "normal Enter >30ms after compositionend submits form");
+  assert.equal(superSubmits, 1, "normal Enter >=80ms after compositionend submits form");
   await wait(40);
 
   // 22) Unread-send-return zero-race state machine & full regression matrix.
