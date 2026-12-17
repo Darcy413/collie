@@ -495,11 +495,13 @@
     olderMore = true;
     olderCommitChainLatch = false;
     cancelOlderRecheckRAF();
-    tdEntries = [];
+    if (!activeThreadRoot) {
+      tdEntries = [];
+      tdRootFetchTried.clear();
+    }
     _chatEntriesCache = null;
     _knownEntriesCache = null;
     _lastRenderedSuperEntries = null;
-    tdRootFetchTried.clear();
     if (distBefore <= 1) {
       renderSuper({ noEnterAnim: true });
     } else {
@@ -547,7 +549,7 @@
     tdEntries = patchArr(tdEntries);
     if (changed) invalidateEntryCaches();
   }
-  function mergeTdEntries(batch) {
+  function mergeTdEntries(batch, pageIds = []) {
     if (!Array.isArray(batch) || !batch.length) return false;
     const byId = new Map();
     for (let i = 0; i < tdEntries.length; i++) if (tdEntries[i]?.id) byId.set(tdEntries[i].id, tdEntries[i]);
@@ -555,6 +557,7 @@
     const merged = [...byId.values()].sort((a, b) => entryIdNum(a.id) - entryIdNum(b.id));
     if (merged.length > TD_CACHE_MAX) {
       const keepIds = new Set(batch.map((e) => e?.id).filter(Boolean));
+      for (const id of pageIds) keepIds.add(id);
       // Pin the current fetch within the drawer cache, including long topics.
       let drop = merged.length - Math.max(TD_CACHE_MAX, keepIds.size);
       tdEntries = merged.filter((entry) => {
@@ -575,8 +578,10 @@
     anchorWin = null;
     older = [];
     olderMore = hadHist ? true : (sup.earlier ? true : null);
-    tdEntries = [];
-    tdRootFetchTried.clear();
+    if (!activeThreadRoot) {
+      tdEntries = [];
+      tdRootFetchTried.clear();
+    }
     invalidateEntryCaches();
     _lastRenderedSuperEntries = null;
   }

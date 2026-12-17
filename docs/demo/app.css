@@ -8447,6 +8447,7 @@ a.td-worker.is-ended:hover { color: var(--fg-2); }
 }
 .td-older-quote b { font-weight: 500; color: var(--fg); margin-right: 5px; }
 .td-older-btn { justify-self: start; height: 28px; padding: 0 10px; font-size: 12px; }
+.td-page { align-self: center; margin: 6px 0 12px; }
 .td-node {
   position: relative; display: grid; grid-template-columns: 24px minmax(0, 1fr);
   gap: 0 11px; padding: 10px 8px 14px; margin: 0 -8px;
