@@ -6309,7 +6309,12 @@
     } else {
       delete s.pinned_topics;
     }
-    s.entries ||= []; s.workers ||= []; s.ended_worker_index = Array.isArray(s.ended_worker_index) ? s.ended_worker_index : []; s.pending ||= []; s.pinned = Array.isArray(s.pinned) ? s.pinned : []; s.topics = Array.isArray(s.topics) ? s.topics : []; s.router ||= { status: "asleep" };
+    s.entries ||= []; s.workers ||= [];
+    if (!Array.isArray(s.ended_worker_index)) {
+      s.ended_worker_index = (s.ended_worker_index_unchanged && Array.isArray(sup?.ended_worker_index)) ? sup.ended_worker_index : [];
+    }
+    delete s.ended_worker_index_unchanged;
+    s.pending ||= []; s.pinned = Array.isArray(s.pinned) ? s.pinned : []; s.topics = Array.isArray(s.topics) ? s.topics : []; s.router ||= { status: "asleep" };
     s.msg_states = (s.msg_states && typeof s.msg_states === "object" && !Array.isArray(s.msg_states)) ? s.msg_states : {};
     // Migrate legacy kind="later" pending items into pinned.
     if (s.pending.some((p) => p?.kind === "later")) {

@@ -316,7 +316,7 @@ func (sp *Super) reconcileRouterPresence(ctx context.Context, live map[string]li
 	sp.mu.Unlock()
 
 	known := indexHistory(st, cached)
-	if err := known.loadTurnHistory(ctx, sp.db, st, ids); err != nil {
+	if err := known.loadTurnHistory(ctx, sp.readDB(), st, ids); err != nil {
 		return
 	}
 

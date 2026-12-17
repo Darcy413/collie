@@ -1086,7 +1086,8 @@ func (sp *Super) topicGroups(ctx context.Context, st *State, revision topicRevis
 // Ordinary snapshots only walk references out of the working set.
 func (sp *Super) topicWindowEntries(ctx context.Context, st *State, h historySnapshot) ([]*Entry, error) {
 	entries := st.Entries
-	if sp.db == nil {
+	rdb := sp.readDB()
+	if rdb == nil {
 		return entries, nil
 	}
 	roots := slices.Clone(st.PendingIDs)
@@ -1120,7 +1121,7 @@ func (sp *Super) topicWindowEntries(ctx context.Context, st *State, h historySna
 	}
 	var cold []*Entry
 	for depth := 0; len(roots) > 0 && depth < 64; depth++ {
-		if err := h.loadEntries(ctx, sp.db, roots, st.offWindowAcks); err != nil {
+		if err := h.loadEntries(ctx, rdb, roots, st.offWindowAcks); err != nil {
 			return entries, err
 		}
 		var next []string
@@ -1865,7 +1866,7 @@ func (sp *Super) topicTaskProgress(ctx context.Context, tasks []topicTaskRef, gr
 	for _, task := range tasks {
 		triggerIDs = append(triggerIDs, task.triggers...)
 	}
-	_ = h.loadTriggers(ctx, sp.db, triggerIDs)
+	_ = h.loadTriggers(ctx, sp.readDB(), triggerIDs)
 	progress := map[string]*topicProgress{}
 	for _, task := range tasks {
 		root := byTopic[task.topic]
@@ -2074,17 +2075,18 @@ func (s *Server) superTopicView(w http.ResponseWriter, r *http.Request) {
 	if i := slices.IndexFunc(groups, match); i >= 0 {
 		found = &groups[i]
 	}
-	if found == nil && sp.db != nil {
+	rdb := sp.readDB()
+	if found == nil && rdb != nil {
 		if entryID == "" {
 			// Fast path: probe the materialized entries_topic_at index first
 			// so exact-case cold topic lookups avoid scanning full JSON rows.
-			err := sp.db.QueryRowContext(r.Context(), `SELECT id FROM entries
+			err := rdb.QueryRowContext(r.Context(), `SELECT id FROM entries
 				WHERE topic IS NOT NULL AND topic = ? AND thread IN ('', ?) AND json_valid(data)
 				AND json_extract(data,'$.role') IN ('user','collie')
 				ORDER BY at DESC, n DESC LIMIT 1`, rawTopic, mainThread).Scan(&entryID)
 			if err == sql.ErrNoRows {
 				// Fallback for case-folded queries or unmaterialized legacy rows.
-				err = sp.db.QueryRowContext(r.Context(), `SELECT id FROM entries
+				err = rdb.QueryRowContext(r.Context(), `SELECT id FROM entries
 					WHERE thread IN ('', ?) AND json_valid(data)
 					AND json_extract(data,'$.role') IN ('user','collie')
 					AND lower(trim(json_extract(data,'$.topic'))) = ?
@@ -2103,7 +2105,7 @@ func (s *Server) superTopicView(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if entryID != "" {
-			es, _, _ := entryHistoryWindow(sp.db, mainThread, idNum(entryID), 200)
+			es, _, _ := entryHistoryWindow(rdb, mainThread, idNum(entryID), 200)
 			for i, e := range es {
 				if live := h.entries[e.ID]; live != nil {
 					es[i] = live
@@ -2126,7 +2128,7 @@ func (s *Server) superTopicView(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "topic not found"})
 		return
 	}
-	if err := h.loadEntries(r.Context(), sp.db, found.EntryIDs, st.offWindowAcks); err != nil {
+	if err := h.loadEntries(r.Context(), rdb, found.EntryIDs, st.offWindowAcks); err != nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "could not read topic messages"})
 		return
 	}

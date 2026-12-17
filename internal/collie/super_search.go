@@ -381,13 +381,13 @@ func (sp *Super) searchUserTimeline(thread string, limit int, cursor string) Sea
 	for round := 0; round < 2; round++ {
 		var page []*Entry
 		if round == 0 && offset > 0 {
-			raw := entryUserTimelinePage(sp.db, thread, fetchN+1, cur-1)
+			raw := entryUserTimelinePage(sp.readDB(), thread, fetchN+1, cur-1)
 			if len(raw) > 0 {
 				upperBoundUserN = idNum(raw[0].ID)
 				page = raw[1:]
 			}
 		} else {
-			page = entryUserTimelinePage(sp.db, thread, fetchN, cur)
+			page = entryUserTimelinePage(sp.readDB(), thread, fetchN, cur)
 		}
 		if len(page) == 0 {
 			break
@@ -466,7 +466,7 @@ func (sp *Super) attachUserTimelineReplySnippets(thread string, hits []SearchHit
 	if scanLimit > 1000 {
 		scanLimit = 1000
 	}
-	dbReplies := entryCollieRange(sp.db, thread, minHitN, beforeN, scanLimit)
+	dbReplies := entryCollieRange(sp.readDB(), thread, minHitN, beforeN, scanLimit)
 
 	// Merge SQLite results with in-memory entries (covers unflushed tails and
 	// preserves chronological n ASC order without duplicate rows).
@@ -662,7 +662,7 @@ func (sp *Super) addWorkerSearchRouteDetails(hits []SearchHit) {
 
 func (sp *Super) searchCount(query string, args []any) int {
 	var n int
-	if err := sp.db.QueryRow(query, args...).Scan(&n); err != nil {
+	if err := sp.readDB().QueryRow(query, args...).Scan(&n); err != nil {
 		log.Printf("search: count: %v", err)
 		return 0
 	}
@@ -670,7 +670,7 @@ func (sp *Super) searchCount(query string, args []any) int {
 }
 
 func (sp *Super) searchRowsWithTotal(query string, args []any) ([]searchRawRow, int, error) {
-	rows, err := sp.db.Query(query, args...)
+	rows, err := sp.readDB().Query(query, args...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -716,7 +716,7 @@ func (sp *Super) searchLoadEntry(id string, mem map[string]*Entry) *Entry {
 	if e := mem[id]; e != nil {
 		return e
 	}
-	return loadEntryByID(sp.db, id)
+	return loadEntryByID(sp.readDB(), id)
 }
 
 // searchResolveTarget mirrors resolveSearchTarget but can walk parents that

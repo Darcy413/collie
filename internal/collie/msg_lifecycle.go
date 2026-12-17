@@ -457,7 +457,7 @@ func (sp *Super) recoverRouterDelivery(ctx context.Context, live liveAgent, aliv
 	revision := sp.st.ChatRevision
 	sp.mu.Unlock()
 	cold := indexHistory(st, cached)
-	if err := cold.loadTurnHistory(ctx, sp.db, st, delivery.Triggers); err != nil {
+	if err := cold.loadTurnHistory(ctx, sp.readDB(), st, delivery.Triggers); err != nil {
 		return
 	}
 	sp.mu.Lock()

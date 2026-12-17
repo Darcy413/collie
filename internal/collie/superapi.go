@@ -246,12 +246,11 @@ type superView struct {
 	// for unclosed active human chat:main messages. Replied messages are omitted.
 	MsgStates map[string]MsgStateView `json:"msg_states,omitempty"`
 	// LastReadEntryID: persisted main-chat read watermark shared across devices.
-	LastReadEntryID     string                  `json:"last_read_entry_id,omitempty"`
-	Workers             []*Worker               `json:"workers"`
-	EndedWorkerIndex    []EndedWorkerIndexEntry `json:"ended_worker_index,omitempty"`
-	EndedWorkersTotal   int                     `json:"ended_workers_total,omitempty"`
-	EndedWorkersOmitted int                     `json:"ended_workers_omitted,omitempty"`
-	Queued              int                     `json:"queued"`
+	LastReadEntryID     string    `json:"last_read_entry_id,omitempty"`
+	Workers             []*Worker `json:"workers"`
+	EndedWorkersTotal   int       `json:"ended_workers_total,omitempty"`
+	EndedWorkersOmitted int       `json:"ended_workers_omitted,omitempty"`
+	Queued              int       `json:"queued"`
 	// QueuedRouter: those waiting for Collie itself, not for a worker.
 	QueuedRouter int  `json:"queued_router"`
 	Paused       bool `json:"paused"`
@@ -282,6 +281,11 @@ type superView struct {
 	// UIPrefs carries Hub-synced whitelisted appearance & copy preferences
 	// (coat palette, thinking phrase style/custom list, delegate button copy).
 	UIPrefs *UIPrefsView `json:"ui_prefs,omitempty"`
+	// Kept at the end of superView so the SSE broadcaster can splice or omit the
+	// rarely-changing archive index in O(1) without a second json.Marshal pass
+	// while keeping fullJSON byte-for-byte identical to json.Marshal(sv).
+	EndedWorkerIndex          []EndedWorkerIndexEntry `json:"ended_worker_index,omitempty"`
+	EndedWorkerIndexUnchanged bool                    `json:"ended_worker_index_unchanged,omitempty"`
 }
 
 type DelegateDecisionPrefView struct {
@@ -670,7 +674,7 @@ func (s *Server) superStateFromLive(ctx context.Context, live map[string]liveAge
 	h := indexHistory(messageState, cachedEntries)
 	// History only enriches this view. A read failure leaves the captured
 	// working set available and the next refresh can fill in the missing rows.
-	_ = routerMessages.loadHistory(ctx, sp.db, messageState, h)
+	_ = routerMessages.loadHistory(ctx, sp.readDB(), messageState, h)
 	history := h.reader(messageState.Workers)
 	var entryIdx superEntryIndex
 	v.Pending, entryIdx = pendingForThread(messageState, mainThread, now, pendingMaxAge, history.entry)
@@ -726,9 +730,270 @@ func (s *Server) superStateFromLive(ctx context.Context, live map[string]liveAge
 	return v
 }
 
+const (
+	superETagCacheMaxAge = 30 * time.Second
+	superLiveFastMaxAge  = 3 * time.Second
+)
+
+type superStateRev struct {
+	allWorkers           bool
+	sseGen               uint64
+	dirtyGen             uint64
+	dirty                bool
+	chatRev              int
+	seq                  int
+	topicsRev            topicRevision
+	workerGen            uint64
+	lastReadEntryID      string
+	entriesLen           int
+	firstEntryID         string
+	lastEntryID          string
+	triggersLen          int
+	workersLen           int
+	timersLen            int
+	pinnedLen            int
+	pinnedTopicsLen      int
+	dismissedLen         int
+	pendingIDsLen        int
+	paused               bool
+	notifyConfigured     bool
+	handover             bool
+	dream                bool
+	routerLaunching      bool
+	routerRetrying       bool
+	routerUsage          ctxUsage
+	routerErrPtr         *RouterErrorView
+	silentAckSeq         uint64
+	pendingSwitchSeq     uint64
+	pendingUpdateState   string
+	pendingUpdateDLState string
+	pendingUpdateVersion string
+	hasUpdateErr         bool
+	hasDeleteHold        bool
+	integrations         IntegrationsSummary
+	hasIntegrations      bool
+	peers                PeersSummary
+	hasPeers             bool
+	plugins              LocalPluginsSummary
+	hasPlugins           bool
+	pairedBrowsers       int
+	tasksSig             string
+	liveDigest           [16]byte
+}
+
+type superHTTPCacheSlot struct {
+	valid    bool
+	rev      superStateRev
+	etag     string
+	cachedAt time.Time
+	hasTTL   bool
+}
+
+func superCacheIndex(allWorkers bool) int {
+	if allWorkers {
+		return 1
+	}
+	return 0
+}
+
+func superViewHasVolatileTTL(v *superView) bool {
+	return superViewHasEphemeralTTL(v) || (v != nil && len(v.DeletedEntries) > 0)
+}
+
+func (s *Server) computeSuperStateRev(allWorkers bool, tasksSig string, liveDigest [16]byte, now time.Time) superStateRev {
+	rev := superStateRev{
+		allWorkers: allWorkers,
+		tasksSig:   tasksSig,
+		liveDigest: liveDigest,
+	}
+	sp := s.sup
+	if sp == nil {
+		return rev
+	}
+	if sp.plugins != nil {
+		rev.plugins = sp.plugins.Summary()
+		rev.hasPlugins = true
+	}
+	if sp.peers != nil {
+		rev.peers = sp.peers.Summary()
+		rev.hasPeers = true
+	}
+	if sp.integrations != nil {
+		rev.integrations = sp.integrations.Summary()
+		rev.hasIntegrations = true
+	}
+	if s.auths != nil {
+		for _, d := range s.auths.list() {
+			if d.Kind != "machine" {
+				rev.pairedBrowsers++
+			}
+		}
+	}
+	sp.mu.Lock()
+	rev.sseGen = sp.sseGeneration()
+	rev.dirtyGen = sp.dirtyGen
+	rev.dirty = sp.dirty
+	rev.workerGen = sp.workerGeneration
+	rev.handover = sp.handover != nil
+	rev.dream = sp.dream != nil
+	rev.routerLaunching = sp.routerLaunching
+	rev.routerRetrying = sp.routerRetrying
+	rev.routerUsage = sp.routerUsage
+	rev.routerErrPtr = sp.routerErr
+	rev.silentAckSeq = sp.routerSilentAckSeq
+	rev.pendingSwitchSeq = sp.pendingEngineSwitchSeq
+	if sp.pendingUpdate != nil {
+		rev.pendingUpdateState = sp.pendingUpdate.state
+		rev.pendingUpdateDLState = sp.pendingUpdate.dlState
+		rev.pendingUpdateVersion = sp.pendingUpdate.version
+	}
+	rev.hasUpdateErr = sp.lastUpdateErrorViewLocked(now) != nil
+	rev.hasDeleteHold = now.Before(sp.lastChatDeleteUntil)
+	if sp.st != nil {
+		rev.chatRev = sp.st.ChatRevision
+		rev.seq = sp.st.Seq
+		rev.topicsRev = sp.topicRevisionLocked()
+		rev.lastReadEntryID = sp.st.LastReadEntryID
+		rev.entriesLen = len(sp.st.Entries)
+		if rev.entriesLen > 0 {
+			if e := sp.st.Entries[0]; e != nil {
+				rev.firstEntryID = e.ID
+			}
+			if e := sp.st.Entries[rev.entriesLen-1]; e != nil {
+				rev.lastEntryID = e.ID
+			}
+		}
+		rev.triggersLen = len(sp.st.Triggers)
+		rev.workersLen = len(sp.st.Workers)
+		rev.timersLen = len(sp.st.Timers)
+		rev.pinnedLen = len(sp.st.Pinned)
+		rev.pinnedTopicsLen = len(sp.st.PinnedTopics)
+		rev.dismissedLen = len(sp.st.Dismissed)
+		rev.pendingIDsLen = len(sp.st.PendingIDs)
+		rev.paused = sp.st.Settings.Paused
+		rev.notifyConfigured = sp.st.Settings.NotifyLark || strings.TrimSpace(sp.st.Settings.NotifyWebhook) != ""
+	}
+	sp.mu.Unlock()
+	return rev
+}
+
+func (s *Server) matchSuperETagCache(allWorkers bool, rev superStateRev, inm string, now time.Time) (string, bool) {
+	if s == nil || inm == "" {
+		return "", false
+	}
+	idx := superCacheIndex(allWorkers)
+	s.superCacheMu.Lock()
+	slot := s.superCache[idx]
+	s.superCacheMu.Unlock()
+	if !slot.valid || slot.hasTTL || slot.etag == "" {
+		return "", false
+	}
+	if now.Sub(slot.cachedAt) >= superETagCacheMaxAge || now.Before(slot.cachedAt) {
+		return "", false
+	}
+	if slot.rev != rev {
+		return "", false
+	}
+	if !matchesIfNoneMatch(inm, slot.etag) {
+		return "", false
+	}
+	return slot.etag, true
+}
+
+func (s *Server) storeSuperETagCache(allWorkers bool, rev superStateRev, etag string, hasTTL bool, now time.Time) {
+	if s == nil || etag == "" {
+		return
+	}
+	idx := superCacheIndex(allWorkers)
+	s.superCacheMu.Lock()
+	if hasTTL {
+		s.superCache[idx] = superHTTPCacheSlot{}
+	} else {
+		s.superCache[idx] = superHTTPCacheSlot{
+			valid:    true,
+			rev:      rev,
+			etag:     etag,
+			cachedAt: now,
+			hasTTL:   false,
+		}
+	}
+	s.superCacheMu.Unlock()
+}
+
+func writePrecheckedJSONETag(w http.ResponseWriter, r *http.Request, b []byte, etag string) {
+	w.Header().Set("ETag", etag)
+	w.Header().Set("Cache-Control", "no-cache")
+	if etagMatches(r, etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	w.Write(b)
+	w.Write([]byte{'\n'})
+}
+
 func (s *Server) superSnapshot(w http.ResponseWriter, r *http.Request) {
 	allWorkers := strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("workers")), "all")
-	writeJSONETag(w, r, s.superStateWithOpts(r.Context(), superStateOpts{allWorkers: allWorkers}))
+	sp := s.sup
+	now := sp.now()
+	tasksSig := memoryTasksDirSig(sp.memDir())
+	inm := strings.TrimSpace(r.Header.Get("If-None-Match"))
+
+	// Fast ETag pre-check: when If-None-Match matches the cached content ETag
+	// and our lightweight in-memory state revision + live agent digest are
+	// unchanged, return 304 immediately without building superView or marshaling
+	// ~260 KiB of JSON.
+	if inm != "" {
+		var (
+			liveDigest [16]byte
+			liveFresh  bool
+		)
+		if s.herdr == nil {
+			liveFresh = true
+		} else if sp.liveLoopRunning.Load() || s.broadcasterRunning() {
+			liveDigest, liveFresh = sp.freshLiveDigest(now, superLiveFastMaxAge)
+		}
+		if liveFresh {
+			rev := s.computeSuperStateRev(allWorkers, tasksSig, liveDigest, now)
+			if etag, ok := s.matchSuperETagCache(allWorkers, rev, inm, now); ok {
+				w.Header().Set("ETag", etag)
+				w.Header().Set("Cache-Control", "no-cache")
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+		}
+	}
+
+	ctx := r.Context()
+	live, byPane, _, _ := sp.liveSnapshot(ctx)
+	liveDigest := computeAllLiveDigest(live, byPane)
+	revBefore := s.computeSuperStateRev(allWorkers, tasksSig, liveDigest, now)
+	if inm != "" {
+		if etag, ok := s.matchSuperETagCache(allWorkers, revBefore, inm, now); ok {
+			w.Header().Set("ETag", etag)
+			w.Header().Set("Cache-Control", "no-cache")
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+	}
+
+	sv := s.superStateFromLive(ctx, live, workerLiveSnapshot{at: now, byPane: byPane}, superStateOpts{
+		allWorkers:  allWorkers,
+		hasTasksSig: true,
+		tasksSig:    tasksSig,
+	}, nil)
+	b, err := json.Marshal(sv)
+	if err != nil {
+		writeJSON(w, http.StatusOK, sv)
+		return
+	}
+	etag := jsonContentETag(b)
+	revAfter := s.computeSuperStateRev(allWorkers, tasksSig, liveDigest, now)
+	if revAfter == revBefore {
+		s.storeSuperETagCache(allWorkers, revAfter, etag, superViewHasVolatileTTL(&sv), now)
+	}
+	writePrecheckedJSONETag(w, r, b, etag)
 }
 
 func (s *Server) superEvents(w http.ResponseWriter, r *http.Request) {
@@ -741,7 +1006,8 @@ func (s *Server) superEvents(w http.ResponseWriter, r *http.Request) {
 	defer unsub()
 
 	skipSuperETag := strings.TrimSpace(r.URL.Query().Get("super_etag"))
-	var lastSuperETag string
+	var lastSuperETag, lastEndedIdxHash string
+	var hasSentSuper bool
 	var lastSeq uint64
 	beat := time.NewTicker(15 * time.Second)
 	defer beat.Stop()
@@ -752,11 +1018,16 @@ func (s *Server) superEvents(w http.ResponseWriter, r *http.Request) {
 			if snap.hasSuper && snap.superETag != lastSuperETag {
 				if skipSuperETag != "" && matchesIfNoneMatch(skipSuperETag, snap.superETag) {
 					lastSuperETag = snap.superETag
+					lastEndedIdxHash = snap.endedWorkerIndexHash
+					hasSentSuper = true
 					skipSuperETag = ""
 				} else {
 					skipSuperETag = ""
+					payload := selectSSESuperPayload(snap, hasSentSuper, lastEndedIdxHash)
 					lastSuperETag = snap.superETag
-					if sse.sendWithID(snap.superETag, "super", snap.superJSON) != nil {
+					lastEndedIdxHash = snap.endedWorkerIndexHash
+					hasSentSuper = true
+					if sse.sendWithID(snap.superETag, "super", payload) != nil {
 						return
 					}
 				}

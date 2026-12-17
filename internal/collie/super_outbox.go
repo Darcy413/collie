@@ -3,6 +3,7 @@ package collie
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -466,8 +467,8 @@ func (sp *Super) entryByIDCachedLocked(id string) *Entry {
 	if e, ok := sp.entryCache[id]; ok {
 		return e
 	}
-	if sp.db != nil {
-		if e := loadEntryByID(sp.db, id); e != nil {
+	if rdb := sp.readDB(); rdb != nil {
+		if e := loadEntryByID(rdb, id); e != nil {
 			sp.applyPendingSilentAckLocked(e)
 			if sp.entryCache == nil {
 				sp.entryCache = map[string]*Entry{}
@@ -742,6 +743,27 @@ func isValidEntryID(id string) bool {
 		}
 	}
 	return idNum(id) > 0
+}
+
+// isValidTriggerID reports whether id has the canonical trigger form "t<positive-int>".
+func isValidTriggerID(id string) bool {
+	if len(id) < 2 || len(id) > 32 || id[0] != 't' {
+		return false
+	}
+	for i := 1; i < len(id); i++ {
+		if id[i] < '0' || id[i] > '9' {
+			return false
+		}
+	}
+	return idNum(id) > 0
+}
+
+// isSQLiteTriggerLookupID reports whether id should fall back to the SQLite
+// triggers table after in-memory Workers/Threads/Triggers misses. It matches
+// canonical "t<positive-int>" trigger IDs plus legacy underscore-prefixed
+// "t_<suffix>" trigger rows without ever probing triggers for worker slugs.
+func isSQLiteTriggerLookupID(id string) bool {
+	return isValidTriggerID(id) || (len(id) > 2 && len(id) <= 64 && strings.HasPrefix(id, "t_"))
 }
 
 // LastReadEntryID returns the persisted chat:main read cursor, or "" if unset.
@@ -1713,22 +1735,110 @@ func (sp *Super) Show(id string) (string, bool) {
 	return sp.show(id, true)
 }
 
+func (sp *Super) workerTopicForTrigger(t *Trigger) string {
+	if sp == nil || t == nil {
+		return ""
+	}
+	if !(t.Source == "worker" || (t.Source == "system" && t.From == "watchdog")) {
+		return ""
+	}
+	name := strings.TrimSpace(workerTriggerName(t))
+	if name == "" {
+		return ""
+	}
+	sp.mu.Lock()
+	var (
+		hasWorker bool
+		wc        Worker
+		orig      *Entry
+	)
+	if sp.st != nil {
+		if w := sp.st.Workers[name]; w != nil {
+			hasWorker = true
+			wc = Worker{
+				ID:          w.ID,
+				Name:        w.Name,
+				Topic:       w.Topic,
+				CreatedAt:   w.CreatedAt,
+				OriginEntry: w.OriginEntry,
+			}
+			if wc.OriginEntry != "" {
+				if e := sp.findEntryInMemLocked(wc.OriginEntry); e != nil {
+					orig = cloneEntry(e)
+				}
+			}
+		}
+	}
+	sp.mu.Unlock()
+	if !hasWorker {
+		return ""
+	}
+	if wc.OriginEntry != "" && orig == nil {
+		orig = loadEntryByID(sp.readDB(), wc.OriginEntry)
+	}
+	entryLookup := func(id string) *Entry {
+		if id == wc.OriginEntry {
+			return orig
+		}
+		return nil
+	}
+	if !workerMatchesEvent(&wc, t.Meta[triggerMetaWorkerID], t.At, entryLookup) {
+		return ""
+	}
+	if tp := cleanTopic(wc.Topic); tp != "" {
+		return tp
+	}
+	if orig != nil {
+		return cleanTopic(orig.Topic)
+	}
+	return ""
+}
+
+func (sp *Super) snapshotEntryMetaLocked(entryID string) (workers []string, memMatch, memOther map[string]bool) {
+	if sp == nil || sp.st == nil || entryID == "" {
+		return nil, nil, nil
+	}
+	for _, w := range sp.st.Workers {
+		if w != nil && w.OriginEntry == entryID {
+			workers = append(workers, w.Name)
+		}
+	}
+	if len(workers) > 0 {
+		sort.Strings(workers)
+	}
+	if len(sp.st.Triggers) > 0 {
+		memMatch = make(map[string]bool)
+		memOther = make(map[string]bool)
+		for _, t := range sp.st.Triggers {
+			if t == nil {
+				continue
+			}
+			if t.Entry == entryID {
+				memMatch[t.ID] = true
+			} else {
+				memOther[t.ID] = true
+			}
+		}
+	}
+	return workers, memMatch, memOther
+}
+
 func (sp *Super) show(id string, includeApprovalToken bool) (string, bool) {
 	rawID := strings.TrimSpace(id)
 	cleanID := strings.TrimPrefix(rawID, "#")
 	if rawID == "" {
 		return "", false
 	}
-	sp.mu.Lock()
-	var b strings.Builder
+
 	formatTrigger := func(t *Trigger) string {
+		var b strings.Builder
 		fmt.Fprintf(&b, "trigger %s\nsource: %s  thread: %s  from: %s  at: %s  status: %s  action: %s\n", t.ID, t.Source, t.Thread, t.From, t.At.Format(time.RFC3339), t.Status, t.Action)
 		if lbl := cleanSourceLabel(t.SourceLabel); lbl != "" {
 			fmt.Fprintf(&b, "via: %s\n", lbl)
 		}
 		tp := cleanTopic(t.Topic)
 		if tp == "" {
-			tp = sp.workerTopicForTriggerLocked(t)
+			tp = sp.workerTopicForTrigger(t)
 		}
 		if tp != "" {
 			fmt.Fprintf(&b, "topic: %s\n", tp)
@@ -1753,177 +1863,249 @@ func (sp *Super) show(id string, includeApprovalToken bool) (string, bool) {
 		}
 		return b.String()
 	}
-	// Check in-memory triggers first; for valid entry IDs ("e<digits>"), look up
-	// the entry before hitting SQLite triggers so `collie show eXXXX` avoids a
-	// pointless triggers table miss.
-	if t := sp.st.trigger(cleanID); t != nil {
-		out := formatTrigger(t)
-		sp.mu.Unlock()
-		return out, true
-	}
-	if !isValidEntryID(cleanID) {
-		if t := sp.findTriggerLocked(cleanID); t != nil {
-			out := formatTrigger(t)
-			sp.mu.Unlock()
-			return out, true
+
+	formatEntry := func(e *Entry, workers []string, memMatch, memOther map[string]bool) string {
+		var b strings.Builder
+		fmt.Fprintf(&b, "entry %s\nrole: %s  thread: %s  at: %s", e.ID, e.Role, orStr(e.Thread, mainThread), e.At.Format(time.RFC3339))
+		if e.Channel != "" {
+			fmt.Fprintf(&b, "  channel: %s", e.Channel)
 		}
-	}
-	if isValidEntryID(cleanID) {
-		if e := sp.findEntryLocked(cleanID); e != nil {
-			fmt.Fprintf(&b, "entry %s\nrole: %s  thread: %s  at: %s", e.ID, e.Role, orStr(e.Thread, mainThread), e.At.Format(time.RFC3339))
-			if e.Channel != "" {
-				fmt.Fprintf(&b, "  channel: %s", e.Channel)
-			}
-			if e.Tone != "" {
-				fmt.Fprintf(&b, "  tone: %s", e.Tone)
-			}
-			b.WriteString("\n")
-			if lbl := cleanSourceLabel(e.SourceLabel); lbl != "" {
-				fmt.Fprintf(&b, "via: %s\n", lbl)
-			}
-			if tp := cleanTopic(e.Topic); tp != "" {
-				fmt.Fprintf(&b, "topic: %s\n", tp)
-			}
-			if e.Ref != "" {
-				fmt.Fprintf(&b, "ref: %s\n", e.Ref)
-			}
-			triggers := sp.entryTriggerRefsLocked(e.ID)
-			if len(triggers) > 0 {
-				fmt.Fprintf(&b, "triggers: %s\n", strings.Join(triggers, ", "))
-			}
-			var workers []string
-			for _, w := range sp.st.Workers {
-				if w != nil && w.OriginEntry == e.ID {
-					workers = append(workers, w.Name)
-				}
-			}
-			if len(workers) > 0 {
-				sort.Strings(workers)
-				fmt.Fprintf(&b, "workers: %s\n", strings.Join(workers, ", "))
-			}
-			if e.Re != nil && (e.Re.Entry != "" || e.Re.Text != "") {
-				if e.Role == "user" && isExternalStructuredQuote(e.Re) {
-					if who := cleanExternalQuoteWho(e.Re.Who); who != "" {
-						fmt.Fprintf(&b, "quoted_message (%s):\n%s\n", who, e.Re.Text)
-					} else {
-						fmt.Fprintf(&b, "quoted_message:\n%s\n", e.Re.Text)
-					}
+		if e.Tone != "" {
+			fmt.Fprintf(&b, "  tone: %s", e.Tone)
+		}
+		b.WriteString("\n")
+		if lbl := cleanSourceLabel(e.SourceLabel); lbl != "" {
+			fmt.Fprintf(&b, "via: %s\n", lbl)
+		}
+		if tp := cleanTopic(e.Topic); tp != "" {
+			fmt.Fprintf(&b, "topic: %s\n", tp)
+		}
+		if e.Ref != "" {
+			fmt.Fprintf(&b, "ref: %s\n", e.Ref)
+		}
+		triggers := entryTriggerRefsFromDB(sp.readDB(), e.ID, memMatch, memOther)
+		if len(triggers) > 0 {
+			fmt.Fprintf(&b, "triggers: %s\n", strings.Join(triggers, ", "))
+		}
+		if len(workers) > 0 {
+			fmt.Fprintf(&b, "workers: %s\n", strings.Join(workers, ", "))
+		}
+		if e.Re != nil && (e.Re.Entry != "" || e.Re.Text != "") {
+			if e.Role == "user" && isExternalStructuredQuote(e.Re) {
+				if who := cleanExternalQuoteWho(e.Re.Who); who != "" {
+					fmt.Fprintf(&b, "quoted_message (%s):\n%s\n", who, e.Re.Text)
 				} else {
-					fmt.Fprintf(&b, "in_reply_to: %s (%s): %s\n", e.Re.Entry, e.Re.Who, oneLine(e.Re.Text))
+					fmt.Fprintf(&b, "quoted_message:\n%s\n", e.Re.Text)
 				}
+			} else {
+				fmt.Fprintf(&b, "in_reply_to: %s (%s): %s\n", e.Re.Entry, e.Re.Who, oneLine(e.Re.Text))
 			}
-			if len(e.Files) > 0 {
-				fmt.Fprintf(&b, "files: %s\n", strings.Join(e.Files, ", "))
-			}
-			if len(e.Options) > 0 {
-				fmt.Fprintf(&b, "options: %s\n", strings.Join(e.Options, " | "))
-			}
-			if e.Pick != nil {
-				fmt.Fprintf(&b, "pick: %s (%s)\n", e.Pick.State, oneLine(e.Pick.Text))
-			}
-			fmt.Fprintf(&b, "\n%s\n", e.Text)
-			sp.mu.Unlock()
-			return b.String(), true
 		}
-		if t := sp.findTriggerLocked(cleanID); t != nil {
-			out := formatTrigger(t)
-			sp.mu.Unlock()
-			return out, true
+		if len(e.Files) > 0 {
+			fmt.Fprintf(&b, "files: %s\n", strings.Join(e.Files, ", "))
 		}
+		if len(e.Options) > 0 {
+			fmt.Fprintf(&b, "options: %s\n", strings.Join(e.Options, " | "))
+		}
+		if e.Pick != nil {
+			fmt.Fprintf(&b, "pick: %s (%s)\n", e.Pick.State, oneLine(e.Pick.Text))
+		}
+		fmt.Fprintf(&b, "\n%s\n", e.Text)
+		return b.String()
 	}
-	if th := sp.st.Threads[rawID]; th != nil {
-		fmt.Fprintf(&b, "thread %s\nsubscribers: %s\nrecent triggers:\n", th.ID, strings.Join(th.Subscribers, ", "))
+
+	// Fast pure-memory lookup under sp.mu: check Workers, Threads, in-memory
+	// Triggers, and in-memory Entries first, and NEVER execute SQLite queries
+	// while holding sp.mu (prevents DB fsync / lock convoy cascades).
+	type threadTrigSnap struct {
+		id        string
+		at        time.Time
+		source    string
+		text      string
+		quoteText string
+	}
+	var (
+		hitWorker     bool
+		wc            Worker
+		workerNow     time.Time
+		workerMachine string
+		workerLocal   bool
+		workerActive  time.Time
+
+		hitThread   bool
+		threadID    string
+		threadSubs  []string
+		threadIDs   []string
+		threadTrigs map[string]threadTrigSnap
+
+		memTrig *Trigger
+
+		memEntry      *Entry
+		entryWorkers  []string
+		entryMemMatch map[string]bool
+		entryMemOther map[string]bool
+	)
+
+	sp.mu.Lock()
+	if w := sp.st.Workers[rawID]; w != nil {
+		hitWorker = true
+		wc = *w
+		workerNow = sp.now()
+		workerMachine = workerMachineID(w)
+		workerLocal = sp.isLocalMachine(workerMachine)
+		workerActive = w.CreatedAt
+		for _, ts := range []time.Time{
+			w.ReportAt,
+			sp.gc.activity[w.Name],
+			sp.workerTurnAt[w.Name],
+			sp.workerPromptAt[w.Name],
+			sp.lastScreen[w.Name].since,
+		} {
+			if ts.After(workerActive) {
+				workerActive = ts
+			}
+		}
+		if w.IdleSince != nil && w.IdleSince.After(workerActive) {
+			workerActive = *w.IdleSince
+		}
+	} else if th := sp.st.Threads[rawID]; th != nil {
+		hitThread = true
+		threadID = th.ID
+		threadSubs = slices.Clone(th.Subscribers)
 		ids := th.Triggers
 		if len(ids) > 15 {
 			ids = ids[len(ids)-15:]
 		}
-		for _, tid := range ids {
-			if t := sp.findTriggerLocked(tid); t != nil {
-				line := firstLine(t.Text)
-				if line == "" && len(t.Meta) > 0 {
-					line = firstLine(t.Meta[triggerMetaQuoteText])
+		threadIDs = slices.Clone(ids)
+		threadTrigs = make(map[string]threadTrigSnap, len(threadIDs))
+		for _, tid := range threadIDs {
+			if t := sp.st.trigger(tid); t != nil {
+				threadTrigs[tid] = threadTrigSnap{
+					id:        t.ID,
+					at:        t.At,
+					source:    t.Source,
+					text:      t.Text,
+					quoteText: t.Meta[triggerMetaQuoteText],
 				}
-				fmt.Fprintf(&b, "  #%s %s %s: %s\n", t.ID, t.At.Format("01-02 15:04"), t.Source, clip(line, 90))
 			}
 		}
-		sp.mu.Unlock()
-		return b.String(), true
-	}
-	w := sp.st.Workers[rawID]
-	if w == nil {
-		sp.mu.Unlock()
-		return "", false
-	}
-	wc := *w
-	now := sp.now()
-	machine := workerMachineID(w)
-	isLocal := sp.isLocalMachine(machine)
-	lastActive := w.CreatedAt
-	for _, ts := range []time.Time{
-		w.ReportAt,
-		sp.gc.activity[w.Name],
-		sp.workerTurnAt[w.Name],
-		sp.workerPromptAt[w.Name],
-		sp.lastScreen[w.Name].since,
-	} {
-		if ts.After(lastActive) {
-			lastActive = ts
+	} else if t := sp.st.trigger(cleanID); t != nil {
+		memTrig = cloneTrigger(t)
+	} else if isValidEntryID(cleanID) {
+		if e := sp.findEntryInMemLocked(cleanID); e != nil {
+			memEntry = cloneEntry(e)
+			entryWorkers, entryMemMatch, entryMemOther = sp.snapshotEntryMetaLocked(memEntry.ID)
 		}
-	}
-	if w.IdleSince != nil && w.IdleSince.After(lastActive) {
-		lastActive = *w.IdleSince
 	}
 	sp.mu.Unlock()
 
-	lastActive, todo := sp.workerShowSignals(&wc, isLocal, lastActive)
+	if hitWorker {
+		lastActive, todo := sp.workerShowSignals(&wc, workerLocal, workerActive)
+		var b strings.Builder
+		fmt.Fprintf(&b, "worker %s (%s)\n", wc.Name, wc.Kind)
+		if wc.Label != "" {
+			fmt.Fprintf(&b, "label: %s\n", wc.Label)
+		}
+		if wc.Topic != "" {
+			fmt.Fprintf(&b, "topic: %s\n", wc.Topic)
+		}
+		if wc.OriginEntry != "" {
+			fmt.Fprintf(&b, "origin: %s\n", wc.OriginEntry)
+		}
+		machine := orStr(workerMachine, "hub")
+		if !workerLocal {
+			machine += " (remote worker)"
+		}
+		fmt.Fprintf(&b, "machine: %s  session: %s\n", machine, orStr(wc.Session, "-"))
+		fmt.Fprintf(&b, "status: %s  thread: %s  pane: %s  cwd: %s\ncreated: %s by %s\n", workerDisplayStatusText(&wc), wc.Thread, wc.PaneID, wc.Cwd, wc.CreatedAt.Format("01-02 15:04"), wc.CreatedBy)
+		if !lastActive.IsZero() {
+			fmt.Fprintf(&b, "last active: %s (%s)\n", lastActive.Format("01-02 15:04"), formatShowAgo(workerNow.Sub(lastActive)))
+		}
+		if prog := formatShowProgress(todo); prog != "" {
+			fmt.Fprintf(&b, "progress: %s\n", prog)
+		}
+		fmt.Fprintf(&b, "\ntask:\n%s\n", wc.Task)
+		if wc.LastError != "" {
+			fmt.Fprintf(&b, "\nlast error: %s\n", wc.LastError)
+		}
+		if wc.LastReport != "" {
+			fmt.Fprintf(&b, "\nlast report (%s):\n%s\n", wc.ReportAt.Format("01-02 15:04"), wc.LastReport)
+		}
+		if wc.Note != "" {
+			fmt.Fprintf(&b, "\nnote: %s\n", wc.Note)
+		}
+		src := "recent-unwrapped"
+		if wc.Status == "working" || wc.Status == "starting" {
+			src = "visible"
+		}
+		fmt.Fprintf(&b, "\nterminal: %s show --screen %s --source %s --lines 80\n", sp.cliBin(), wc.Name, src)
+		return b.String(), true
+	}
 
-	fmt.Fprintf(&b, "worker %s (%s)\n", wc.Name, wc.Kind)
-	if wc.Label != "" {
-		fmt.Fprintf(&b, "label: %s\n", wc.Label)
+	if hitThread {
+		var b strings.Builder
+		fmt.Fprintf(&b, "thread %s\nsubscribers: %s\nrecent triggers:\n", threadID, strings.Join(threadSubs, ", "))
+		rdb := sp.readDB()
+		for _, tid := range threadIDs {
+			snap, ok := threadTrigs[tid]
+			if !ok {
+				if t := loadTriggerFromDB(rdb, tid); t != nil {
+					snap = threadTrigSnap{
+						id:        t.ID,
+						at:        t.At,
+						source:    t.Source,
+						text:      t.Text,
+						quoteText: t.Meta[triggerMetaQuoteText],
+					}
+					ok = true
+				}
+			}
+			if ok {
+				line := firstLine(snap.text)
+				if line == "" && snap.quoteText != "" {
+					line = firstLine(snap.quoteText)
+				}
+				fmt.Fprintf(&b, "  #%s %s %s: %s\n", snap.id, snap.at.Format("01-02 15:04"), snap.source, clip(line, 90))
+			}
+		}
+		return b.String(), true
 	}
-	if wc.Topic != "" {
-		fmt.Fprintf(&b, "topic: %s\n", wc.Topic)
+
+	if memTrig != nil {
+		return formatTrigger(memTrig), true
 	}
-	if wc.OriginEntry != "" {
-		fmt.Fprintf(&b, "origin: %s\n", wc.OriginEntry)
+
+	if memEntry != nil {
+		return formatEntry(memEntry, entryWorkers, entryMemMatch, entryMemOther), true
 	}
-	machine = orStr(machine, "hub")
-	if !isLocal {
-		machine += " (remote worker)"
+
+	// SQLite fallback paths run strictly AFTER sp.mu.Unlock() on the read-only pool.
+	if isValidEntryID(cleanID) {
+		if e := loadEntryByID(sp.readDB(), cleanID); e != nil {
+			sp.mu.Lock()
+			sp.applyPendingSilentAckLocked(e)
+			workers, memMatch, memOther := sp.snapshotEntryMetaLocked(e.ID)
+			sp.mu.Unlock()
+			return formatEntry(e, workers, memMatch, memOther), true
+		}
+		return "", false
 	}
-	fmt.Fprintf(&b, "machine: %s  session: %s\n", machine, orStr(wc.Session, "-"))
-	fmt.Fprintf(&b, "status: %s  thread: %s  pane: %s  cwd: %s\ncreated: %s by %s\n", workerDisplayStatusText(&wc), wc.Thread, wc.PaneID, wc.Cwd, wc.CreatedAt.Format("01-02 15:04"), wc.CreatedBy)
-	if !lastActive.IsZero() {
-		fmt.Fprintf(&b, "last active: %s (%s)\n", lastActive.Format("01-02 15:04"), formatShowAgo(now.Sub(lastActive)))
+
+	if isSQLiteTriggerLookupID(cleanID) {
+		if t := loadTriggerFromDB(sp.readDB(), cleanID); t != nil {
+			return formatTrigger(t), true
+		}
 	}
-	if prog := formatShowProgress(todo); prog != "" {
-		fmt.Fprintf(&b, "progress: %s\n", prog)
-	}
-	fmt.Fprintf(&b, "\ntask:\n%s\n", wc.Task)
-	if wc.LastError != "" {
-		fmt.Fprintf(&b, "\nlast error: %s\n", wc.LastError)
-	}
-	if wc.LastReport != "" {
-		fmt.Fprintf(&b, "\nlast report (%s):\n%s\n", wc.ReportAt.Format("01-02 15:04"), wc.LastReport)
-	}
-	if wc.Note != "" {
-		fmt.Fprintf(&b, "\nnote: %s\n", wc.Note)
-	}
-	src := "recent-unwrapped"
-	if wc.Status == "working" || wc.Status == "starting" {
-		src = "visible"
-	}
-	fmt.Fprintf(&b, "\nterminal: %s show --screen %s --source %s --lines 80\n", sp.cliBin(), wc.Name, src)
-	return b.String(), true
+	return "", false
 }
 
-func (sp *Super) entryTriggerRefsLocked(entryID string) []string {
+func entryTriggerRefsFromDB(db *sql.DB, entryID string, memMatch, memOther map[string]bool) []string {
 	if entryID == "" {
 		return nil
 	}
 	ids := map[string]bool{}
-	if sp.db != nil {
-		rows, err := sp.db.Query(
+	if db != nil {
+		rows, err := db.Query(
 			`SELECT id FROM triggers WHERE json_valid(data) AND json_extract(data, '$.entry') IS NOT NULL AND json_extract(data, '$.entry') != '' AND json_extract(data, '$.entry') = ?`,
 			entryID,
 		)
@@ -1944,15 +2126,11 @@ func (sp *Super) entryTriggerRefsLocked(entryID string) []string {
 			log.Printf("show entry triggers: %v", err)
 		}
 	}
-	for _, t := range sp.st.Triggers {
-		if t == nil {
-			continue
-		}
-		if t.Entry == entryID {
-			ids[t.ID] = true
-		} else {
-			delete(ids, t.ID)
-		}
+	for id := range memMatch {
+		ids[id] = true
+	}
+	for id := range memOther {
+		delete(ids, id)
 	}
 	out := make([]string, 0, len(ids))
 	for id := range ids {

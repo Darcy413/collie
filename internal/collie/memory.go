@@ -210,9 +210,9 @@ func (sp *Super) recentActiveTopicsLocked(now time.Time) []string {
 		}
 		record(e.Topic, e.At, i, e.Role == "user" || e.Role == "collie", false)
 	}
-	if sp.db != nil && len(sp.st.Entries) >= 600 {
+	if rdb := sp.readDB(); rdb != nil && len(sp.st.Entries) >= 600 {
 		if oldest := sp.st.Entries[0]; oldest != nil && !oldest.At.IsZero() && !oldest.At.Before(cutoff) {
-			rows, err := sp.db.Query(`SELECT data FROM entries WHERE at >= ? ORDER BY n DESC LIMIT 2000`, cutoff.Unix())
+			rows, err := rdb.Query(`SELECT data FROM entries WHERE at >= ? ORDER BY n DESC LIMIT 2000`, cutoff.Unix())
 			if err == nil {
 				defer rows.Close()
 				dbSeq := -1
@@ -494,8 +494,8 @@ func (sp *Super) recentConversationEntriesLocked(maxTurns int, excludeEntryIDs m
 	for i := len(sp.st.Entries) - 1; i >= 0 && !stop; i-- {
 		stop = consider(sp.st.Entries[i])
 	}
-	if !stop && sp.db != nil && (turns < maxTurns || (canAttachUser && attachedUsers < recentMessageMaxAttachedUsers)) {
-		rows, err := sp.db.Query(`SELECT data FROM entries ORDER BY n DESC LIMIT 200`)
+	if rdb := sp.readDB(); !stop && rdb != nil && (turns < maxTurns || (canAttachUser && attachedUsers < recentMessageMaxAttachedUsers)) {
+		rows, err := rdb.Query(`SELECT data FROM entries ORDER BY n DESC LIMIT 200`)
 		if err == nil {
 			defer rows.Close()
 			for rows.Next() && !stop {

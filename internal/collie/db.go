@@ -197,6 +197,12 @@ CREATE TABLE IF NOT EXISTS search_files (
 );
 `
 
+const (
+	sqliteReadPoolMaxConns    = 4
+	sqliteReadPoolMaxIdle     = 2
+	sqliteReadPoolMaxIdleTime = 30 * time.Second
+)
+
 func openDB(path string) (*sql.DB, error) {
 	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)")
 	if err != nil {
@@ -216,6 +222,28 @@ func openDB(path string) (*sql.DB, error) {
 	}
 	if err := migrateDB(db); err != nil {
 		db.Close()
+		return nil, err
+	}
+	return db, nil
+}
+
+// openReadOnlyDB opens a dedicated read-only SQLite connection pool against an
+// existing WAL-mode database file so hot-path read queries are physically
+// isolated from the single-connection write and checkpoint handle.
+func openReadOnlyDB(path string) (*sql.DB, error) {
+	path = strings.TrimSpace(path)
+	if path == "" || strings.HasPrefix(path, ":memory:") {
+		return nil, fmt.Errorf("read-only pool requires a file-backed database path")
+	}
+	db, err := sql.Open("sqlite", "file:"+path+"?mode=ro&_pragma=busy_timeout(5000)&_pragma=query_only(1)")
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(sqliteReadPoolMaxConns)
+	db.SetMaxIdleConns(sqliteReadPoolMaxIdle)
+	db.SetConnMaxIdleTime(sqliteReadPoolMaxIdleTime)
+	if err := db.Ping(); err != nil {
+		_ = db.Close()
 		return nil, err
 	}
 	return db, nil

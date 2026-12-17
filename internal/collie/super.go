@@ -33,13 +33,19 @@ import (
 //   - deliveryQueue: router delivery/debounce/ack queue, say-dedup, approval tokens, outbox, and presence
 //   - searchSync:    memory I/O locks, metadata cache, FTS5 search backfill/sync, and WAL checkpointing
 type Super struct {
-	s   *Server
-	db  *sql.DB
-	bin string
-	dir string // ~/.config/collie
+	s    *Server
+	db   *sql.DB
+	roDB *sql.DB // dedicated read-only WAL connection pool; nil falls back to db
+	bin  string
+	dir  string // ~/.config/collie
 
 	mu                        sync.Mutex
 	flushMu                   sync.Mutex // orders SQLite state commits
+	liveMu                    sync.Mutex // guards lastLiveDigest/lastLiveAt/hasLastLive
+	lastLiveDigest            [16]byte
+	lastLiveAt                time.Time
+	hasLastLive               bool
+	liveLoopRunning           atomic.Bool
 	st                        *State
 	saved                     *flushCache
 	topicsMu                  sync.Mutex
@@ -729,12 +735,14 @@ func newSuper(s *Server, dir string) (*Super, error) {
 	if len(sp.autoApprove.feishuChats) > 0 || len(sp.autoApprove.peers) > 0 {
 		log.Printf("collie: unattended approval allowlist enabled (feishu_chats=%d, peers=%d)", len(sp.autoApprove.feishuChats), len(sp.autoApprove.peers))
 	}
-	db, err := openDB(filepath.Join(dir, "herd.db")) // ~/.collie/collie.db belongs to another app
+	dbPath := filepath.Join(dir, "herd.db") // ~/.collie/collie.db belongs to another app
+	db, err := openDB(dbPath)
 	if err != nil {
 		return nil, err
 	}
 	sp.db = db
 	if sp.st, err = initState(db, s.home, func(home string) Settings { return detectInitialSettingsFn(s, home) }); err != nil {
+		_ = db.Close()
 		return nil, err
 	}
 	var bindSock string
@@ -757,6 +765,11 @@ func newSuper(s *Server, dir string) (*Super, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	if roDB, roErr := openReadOnlyDB(dbPath); roErr == nil {
+		sp.roDB = roDB
+	} else {
+		log.Printf("db: open read-only pool (%s): %v (falling back to primary handle)", dbPath, roErr)
+	}
 	sp.applyHubBindingDecision(bindDec)
 	sp.loadLastDBMaint()
 	if !sp.workerRecoveryBlocked {
@@ -774,6 +787,8 @@ func newSuper(s *Server, dir string) (*Super, error) {
 	}
 	sec, err := openSecretStore(dir)
 	if err != nil {
+		sp.closeReadDB()
+		_ = db.Close()
 		return nil, err
 	}
 	sp.secrets = sec
@@ -2183,10 +2198,10 @@ func (sp *Super) peerReplyMetaLocked(reID string, re *Quote) (peerRef string, su
 					return peerRef, suppressMention
 				}
 			}
-			if sp.db != nil {
+			if rdb := sp.readDB(); rdb != nil {
 				peerID, _, _ := strings.Cut(strings.TrimPrefix(peerRef, "peer:"), ":")
 				var kind string
-				if sp.db.QueryRow("SELECT kind FROM peer_messages WHERE peer_id=? AND entry_id=? AND direction='in'", peerID, refEntry.ID).Scan(&kind) == nil {
+				if rdb.QueryRow("SELECT kind FROM peer_messages WHERE peer_id=? AND entry_id=? AND direction='in'", peerID, refEntry.ID).Scan(&kind) == nil {
 					return peerRef, kind == "fyi"
 				}
 			}
@@ -2287,8 +2302,8 @@ func contains(list []string, v string) bool {
 	return false
 }
 
-func (sp *Super) findEntryLocked(eid string) *Entry {
-	if eid == "" {
+func (sp *Super) findEntryInMemLocked(eid string) *Entry {
+	if eid == "" || sp == nil || sp.st == nil {
 		return nil
 	}
 	for i := len(sp.st.Entries) - 1; i >= 0; i-- {
@@ -2304,10 +2319,43 @@ func (sp *Super) findEntryLocked(eid string) *Entry {
 			return e
 		}
 	}
-	if sp.db != nil {
+	return nil
+}
+
+func loadTriggerFromDB(db *sql.DB, tid string) *Trigger {
+	if db == nil || tid == "" {
+		return nil
+	}
+	var raw string
+	var t Trigger
+	if db.QueryRow(`SELECT data FROM triggers WHERE id = ?`, tid).Scan(&raw) == nil &&
+		json.Unmarshal([]byte(raw), &t) == nil {
+		return &t
+	}
+	return nil
+}
+
+func cloneTrigger(t *Trigger) *Trigger {
+	if t == nil {
+		return nil
+	}
+	tc := *t
+	tc.Targets = slices.Clone(t.Targets)
+	tc.Meta = maps.Clone(t.Meta)
+	return &tc
+}
+
+func (sp *Super) findEntryLocked(eid string) *Entry {
+	if eid == "" {
+		return nil
+	}
+	if e := sp.findEntryInMemLocked(eid); e != nil {
+		return e
+	}
+	if rdb := sp.readDB(); rdb != nil {
 		var raw string
 		var e Entry
-		if sp.db.QueryRow(`SELECT data FROM entries WHERE id = ?`, eid).Scan(&raw) == nil &&
+		if rdb.QueryRow(`SELECT data FROM entries WHERE id = ?`, eid).Scan(&raw) == nil &&
 			json.Unmarshal([]byte(raw), &e) == nil {
 			sp.applyPendingSilentAckLocked(&e)
 			return &e
@@ -2323,15 +2371,7 @@ func (sp *Super) findTriggerLocked(tid string) *Trigger {
 	if t := sp.st.trigger(tid); t != nil {
 		return t
 	}
-	if sp.db != nil {
-		var raw string
-		var t Trigger
-		if sp.db.QueryRow(`SELECT data FROM triggers WHERE id = ?`, tid).Scan(&raw) == nil &&
-			json.Unmarshal([]byte(raw), &t) == nil {
-			return &t
-		}
-	}
-	return nil
+	return loadTriggerFromDB(sp.readDB(), tid)
 }
 
 func (sp *Super) cliBin() string {
@@ -2421,16 +2461,33 @@ func (sp *Super) executableBin() string {
 	return sp.bin
 }
 
+func (sp *Super) readDB() *sql.DB {
+	if sp == nil {
+		return nil
+	}
+	if sp.roDB != nil {
+		return sp.roDB
+	}
+	return sp.db
+}
+
+func (sp *Super) closeReadDB() {
+	if sp != nil && sp.roDB != nil {
+		_ = sp.roDB.Close()
+	}
+}
+
 func (sp *Super) hasDB() bool {
 	return sp != nil && sp.db != nil
 }
 
 func (sp *Super) loadKV(key string) (string, bool) {
-	if sp == nil || sp.db == nil || key == "" {
+	rdb := sp.readDB()
+	if rdb == nil || key == "" {
 		return "", false
 	}
 	var raw string
-	if err := sp.db.QueryRow(`SELECT v FROM kv WHERE k = ?`, key).Scan(&raw); err != nil {
+	if err := rdb.QueryRow(`SELECT v FROM kv WHERE k = ?`, key).Scan(&raw); err != nil {
 		return "", false
 	}
 	return raw, true
@@ -2659,7 +2716,7 @@ func (sp *Super) notebookSnapshot(ctx context.Context, now time.Time, extraEntry
 
 	h := indexHistory(st, cached)
 	if len(extraTriggerIDs) > 0 {
-		_ = h.loadTriggers(ctx, sp.db, extraTriggerIDs)
+		_ = h.loadTriggers(ctx, sp.readDB(), extraTriggerIDs)
 	}
 	roots := pendingHistoryRoots(st)
 	if len(extraEntryIDs) > 0 {
@@ -2675,7 +2732,7 @@ func (sp *Super) notebookSnapshot(ctx context.Context, now time.Time, extraEntry
 			roots = append(roots, strings.TrimSpace(wk.OriginEntry))
 		}
 	}
-	_ = h.loadEntryLinks(ctx, sp.db, st, roots)
+	_ = h.loadEntryLinks(ctx, sp.readDB(), st, roots)
 	hr := h.reader(st.Workers)
 	pending, _ = pendingForThread(st, mainThread, now, pendingMaxAge, hr.entry)
 	return st.Entries, pending, workers, sortedTimers(timers), pinnedTopics, sp.memDir(), hr

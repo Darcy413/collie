@@ -1303,11 +1303,12 @@ func (sp *Super) ownedWorkerSessions() (workerNames map[string]bool, sessions ma
 }
 
 func (sp *Super) storedWorkerLabel(name string) (string, bool) {
-	if sp == nil || sp.db == nil || name == "" {
+	rdb := sp.readDB()
+	if rdb == nil || name == "" {
 		return "", false
 	}
 	var wLabel string
-	if err := sp.db.QueryRow(`SELECT label FROM workers WHERE name=?`, name).Scan(&wLabel); err != nil {
+	if err := rdb.QueryRow(`SELECT label FROM workers WHERE name=?`, name).Scan(&wLabel); err != nil {
 		return "", false
 	}
 	return wLabel, true
