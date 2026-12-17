@@ -18248,9 +18248,26 @@
   const SEARCH_TASK_COLLAPSED_N = 3;
   const SEARCH_TOPIC_COLLAPSED_N = 3;
   const SEARCH_OVERVIEW_MINE_N = 5;
+  const SEARCH_REPLY_SNIPPET_MAX = 120;
   const SEARCH_UPLOAD_PATH_RE = /(?:~\/|[a-z]:\\|\/)[^\s"'`<>\]\)]*?[\\/]\.collie[\\/](?:uploads|images)[\\/][^\s"'`<>\]\)]+/gi;
+  const SEARCH_REPLY_LOCAL_PATH_RE = /(^|[\s(（\[【:：'"`])((?:~\/|[a-z]:\\|\/(?:users|home|data\d*|tmp|var|opt|etc|mnt|volumes|private|root)\/)[^\s"'`<>()（）\]】，。！？、；;]+)/gi;
   const SEARCH_UPLOAD_HASH_RE = /^[0-9a-f]{6}-(.+)$/i;
   const SEARCH_IMAGE_TOKEN_RE = /\[image:([^\]]+)\]/gi;
+  const SEARCH_REPLY_CALLOUT_RE = /^\s*(?:>\s*)?\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*/i;
+  const SEARCH_CALLOUT_INLINE_RE = /(^|\s)(?:>\s*)?\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?=\s|$)/gi;
+  const SEARCH_REPLY_HTML_TAG_RE = /<\/?(?:details|summary|br|hr|font|span|div|b|i|em|strong|code|sub|sup|p|a)(?:\s[^>]*)?>/gi;
+  const SEARCH_REPLY_MD_IMG_RE = /!\[[^\]]*\]\([^)\n]+\)/g;
+  const SEARCH_REPLY_FENCE_OPEN_RE = /^( {0,3})(`{3,}|~{3,})(.*)$/;
+  const SEARCH_REPLY_METRICS_BULLET_RE = /^\s*(?:[-*+•]\s+)/;
+  const SEARCH_REPLY_METRICS_SEP_RE = /^[\s|:\-—–]+$/;
+  const SEARCH_REPLY_METRICS_COLON_RE = /^([^:：]+)[：:]\s*(.+)$/;
+  const SEARCH_REPLY_STEP_LEAD_RE = /^\s*\[(?:x|X|~|!|\s)\]\s*/;
+  const SEARCH_REPLY_TASK_LEAD_RE = /^\s*(?:[-*+•]\s+)?\[(?:x|X|\s)\]\s+/;
+  const SEARCH_REPLY_LIST_LEAD_RE = /^\s*(?:[#>*•\-+]+|\d+[.)])\s+/;
+  const SEARCH_REPLY_HR_RE = /^\s*(?:[-*_]\s*){3,}$/;
+  const SEARCH_REPLY_TABLE_SEP_RE = /^\s*\|?(?:\s*:?-{1,}:?\s*\|)+\s*:?-{1,}:?\s*\|?\s*$/;
+  const SEARCH_REPLY_ESC_PUNCT_RE = /\\([!"#$%&'()*+,\-.\/:;<=>?@\[\\\]^_`{|}~])/g;
+  const SEARCH_REPLY_ITALIC_STAR_RE = /(^|[\s(（\[【「『])\*([^\s*][^*]*?[^\s*]|[^\s*])\*(?=$|[\s，。！？、：；.,!?)）\]】」』])/g;
   const SEARCH_EXT_ROUTING_TAG_RE = /^(?:\[|【)\s*(?:群只读反馈|受控回群(?:指引)?|(?:好?狗友|好友[^\s\]】]{1,4})来信|模式[:：]\s*(?:无在线订阅\s*Agent[，,]?\s*降级为)?只读调研建议|(?:(?:collie\s+|friend\s+collie\s+)?pal|peer)\s+mail|(?:(?:feishu|lark)\s+)?(?:read[- ]?only\s+)?group\s+(?:read[- ]?only\s+)?feedback|(?:feishu|lark)\s+read[- ]?only\s+feedback|read[- ]?only\s+feedback|controlled\s+group\s+reply|mode[:：]\s*read[- ]?only\s+advise)(?:\s*[\]】]|[\s·:：\-—–|/….,][^\r\n\]】]*[\]】])$/i;
   const SEARCH_AUTO_META_INNER_RE = /(?:^(?:经|由|来自)[^】\]]{0,48}(?:触发|转发|同步|推送|转入|静默标记|自动标记|唤醒)|(?:静默|自动|定时|外部|标记|反应|表情|webhook|flag|reaction|bot|bridge|relay|cron|schedule)\s*(?:标记)?\s*(?:触发|转发|同步|推送|转入|唤醒)|^(?:自动触发|定时触发|外部触发|静默触发|自动转发|自动同步|消息转发|跨群转发|来源[：:]|渠道[：:]|触发[：:])|^(?:auto[- ]?(?:triggered?|forwarded?|synced?|relayed?)|triggered?\s+(?:via|by|from)|forwarded?\s+(?:via|by|from)|silent(?:ly)?\s+(?:flagged|triggered?)|via\s+(?:feishu|lark|slack|webhook|flag|bridge|relay)\b))/i;
 
@@ -18315,6 +18332,7 @@
 
   function cleanSearchHitSnippet(raw) {
     let s = scrubSearchPathsAndEmoji(raw);
+    if (s.includes("[!")) s = s.replace(SEARCH_CALLOUT_INLINE_RE, "$1");
     if (s.toLowerCase().includes("[image:")) {
       const imgs = [];
       s = s.replace(SEARCH_IMAGE_TOKEN_RE, (_, p) => {
@@ -18382,6 +18400,259 @@
     return clip(compact(raw));
   }
 
+  function scrubSearchReplyPaths(raw) {
+    let s = scrubSearchPathsAndEmoji(raw);
+    if (!s) return "";
+    return s.replace(SEARCH_REPLY_LOCAL_PATH_RE, (m, pre, p) => {
+      const name = cleanSearchAttachFilename(p);
+      return pre + (name || "");
+    });
+  }
+
+  function splitUnescapedSearchPipes(raw) {
+    const out = [];
+    let cur = "";
+    const s = String(raw || "");
+    for (let i = 0; i < s.length; i++) {
+      if (s[i] === "\\" && i + 1 < s.length && s[i + 1] === "|") {
+        cur += "|";
+        i++;
+      } else if (s[i] === "|") {
+        out.push(cur.trim());
+        cur = "";
+      } else {
+        cur += s[i];
+      }
+    }
+    out.push(cur.trim());
+    return out;
+  }
+
+  function cleanSearchReplyInline(raw) {
+    let s = String(raw || "")
+      .replace(SEARCH_REPLY_HTML_TAG_RE, " ")
+      .replace(SEARCH_REPLY_MD_IMG_RE, " ")
+      .replace(SEARCH_IMAGE_TOKEN_RE, " ")
+      .replace(/\[([^\]\n]+)\]\([^)\n]+\)/g, "$1")
+      .replace(/\*\*|__|~~|`/g, "")
+      .replace(SEARCH_REPLY_ITALIC_STAR_RE, "$1$2")
+      .replace(SEARCH_REPLY_ESC_PUNCT_RE, "$1");
+    return scrubSearchReplyPaths(s).replace(/\s+/g, " ").trim();
+  }
+
+  function formatSearchReplyMetricsLines(bodyLines) {
+    const items = [];
+    for (const rawLine of bodyLines || []) {
+      const line = String(rawLine || "").trim().replace(SEARCH_REPLY_METRICS_BULLET_RE, "");
+      if (!line || SEARCH_REPLY_METRICS_SEP_RE.test(line)) continue;
+      let label = "", val = "";
+      if (line.includes("|")) {
+        const inner = line.replace(/^\|/, "").replace(/\|$/, "");
+        const parts = splitUnescapedSearchPipes(inner);
+        if (parts.length < 2) continue;
+        label = cleanSearchReplyInline(parts[0]).replace(/[:：]+$/, "").trim();
+        val = cleanSearchReplyInline(parts[1]);
+      } else {
+        const cm = line.match(SEARCH_REPLY_METRICS_COLON_RE);
+        if (!cm) continue;
+        label = cleanSearchReplyInline(cm[1]).replace(/[:：]+$/, "").trim();
+        val = cleanSearchReplyInline(cm[2]);
+      }
+      if (label && val) items.push(`${label} ${val}`);
+      if (items.length >= 4) break;
+    }
+    return items.join(" · ");
+  }
+
+  function formatSearchReplyStepsLines(bodyLines) {
+    const items = [];
+    for (const rawLine of bodyLines || []) {
+      const line = String(rawLine || "").trim();
+      if (!line || SEARCH_REPLY_HR_RE.test(line)) continue;
+      const stripped = line.replace(SEARCH_REPLY_STEP_LEAD_RE, "");
+      const cells = splitUnescapedSearchPipes(stripped).map((p) => cleanSearchReplyInline(p)).filter(Boolean);
+      if (cells.length) items.push(cells.join(" "));
+      if (items.length >= 3) break;
+    }
+    return items.join(" · ");
+  }
+
+  function formatTimelineReplySnippet(eOrText) {
+    const isObj = eOrText && typeof eOrText === "object";
+    let raw = String(isObj ? (eOrText.text || "") : (eOrText || "")).replace(/\r\n?/g, "\n");
+    const pickCut = raw.indexOf("\n\n[The human picked");
+    if (pickCut >= 0) raw = raw.slice(0, pickCut);
+    const lines = raw.trim().split("\n");
+    const proseParts = [];
+    const codeFallback = [];
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      const fm = line.match(SEARCH_REPLY_FENCE_OPEN_RE);
+      if (fm) {
+        const fenceCh = fm[2][0];
+        const fenceLen = fm[2].length;
+        const info = fm[3].trim();
+        if (!(fenceCh === "`" && info.includes("`"))) {
+          const closeRe = new RegExp(`^ {0,3}${fenceCh}{${fenceLen},}[ \\t]*$`);
+          const body = [];
+          let j = i + 1;
+          while (j < lines.length && !closeRe.test(lines[j])) {
+            body.push(lines[j]);
+            j++;
+          }
+          i = j;
+          const tag = (info.split(/\s+/)[0] || "").toLowerCase();
+          if (tag === "metrics") {
+            const s = formatSearchReplyMetricsLines(body);
+            if (s) proseParts.push(s);
+          } else if (tag === "steps") {
+            const s = formatSearchReplyStepsLines(body);
+            if (s) proseParts.push(s);
+          } else if (tag === "svg" || tag === "mermaid" || tag === "html-card" || tag === "html") {
+            // Skip raw markup/diagram code in 1-line summary.
+          } else if (codeFallback.length < 2) {
+            for (const bl of body) {
+              const c = cleanSearchReplyInline(bl);
+              if (c) {
+                codeFallback.push(c);
+                if (codeFallback.length >= 2) break;
+              }
+            }
+          }
+          continue;
+        }
+      }
+      let trimmed = line.trim();
+      if (!trimmed || SEARCH_REPLY_HR_RE.test(trimmed) || SEARCH_REPLY_TABLE_SEP_RE.test(trimmed)) continue;
+      trimmed = trimmed.replace(SEARCH_REPLY_CALLOUT_RE, "");
+      if (!proseParts.length) trimmed = stripSearchMetaPrefixes(trimmed, true);
+      if (!trimmed) continue;
+      if (trimmed.startsWith("|") || (trimmed.match(/\|/g) || []).length >= 2) {
+        const inner = trimmed.replace(/^\|/, "").replace(/\|$/, "");
+        const cells = splitUnescapedSearchPipes(inner).map((p) => cleanSearchReplyInline(p)).filter(Boolean);
+        if (cells.length) proseParts.push(cells.join(" · "));
+        continue;
+      }
+      trimmed = trimmed.replace(SEARCH_REPLY_TASK_LEAD_RE, "").replace(SEARCH_REPLY_LIST_LEAD_RE, "");
+      let c = cleanSearchReplyInline(trimmed);
+      if (c && !proseParts.length) c = stripSearchMetaPrefixes(c, true);
+      if (c) proseParts.push(c);
+    }
+    const chosen = proseParts.length ? proseParts : codeFallback;
+    let out = stripSearchMetaPrefixes(scrubSearchReplyPaths(chosen.join(" ")), true).replace(/\s+/g, " ").trim();
+    if (!out && isObj && Array.isArray(eOrText.files) && eOrText.files.length) {
+      out = formatSearchAttachLabel(eOrText.files);
+    }
+    if (!out) return "";
+    return out.length > SEARCH_REPLY_SNIPPET_MAX ? out.slice(0, SEARCH_REPLY_SNIPPET_MAX).trimEnd() + "…" : out;
+  }
+
+  function normSearchThread(th) {
+    const s = String(th || "").trim();
+    return s || "chat:main";
+  }
+
+  function matchLocalCollieReplyMap(entries) {
+    const map = new Map();
+    const raw = Array.isArray(entries) ? entries : [];
+    if (!raw.length) return map;
+    const ordered = [];
+    const byId = new Map();
+    for (let idx = 0; idx < raw.length; idx++) {
+      const e = raw[idx];
+      if (!e || !e.id) continue;
+      if (typeof isPendingChatDelete === "function" && isPendingChatDelete(e.id)) continue;
+      if (byId.has(e.id)) continue;
+      byId.set(e.id, e);
+      ordered.push({ e, ts: toValidTs(e.at), n: entryIdNum(e.id), idx });
+    }
+    ordered.sort((a, b) => {
+      if (a.ts && b.ts && a.ts !== b.ts) return a.ts - b.ts;
+      if (a.n && b.n && a.n !== b.n) return a.n - b.n;
+      return a.idx - b.idx;
+    });
+
+    const directRe = new Map();
+    const directOrigin = new Map();
+    const collieAt = new Map();
+    for (let i = 0; i < ordered.length; i++) {
+      const { e, ts } = ordered[i];
+      if (e.role !== "collie") continue;
+      if (e.tone === "peer-note" || e.tone === "quota-switch") continue;
+      if (Array.isArray(e.switch_options) && e.switch_options.length) continue;
+      const snip = formatTimelineReplySnippet(e);
+      if (!snip) continue;
+      const refId = String(e.in_reply_to || e.re?.entry || "").trim();
+      const originId = !refId ? String(e.turn_origin || "").trim() : "";
+      const seqBlocked = !!(
+        refId || originId || String(e.ref || "").trim()
+        || String(e.re?.worker || "").trim()
+        || String(e.re?.who || "").trim() === "定时"
+      );
+      const info = {
+        idx: i,
+        e,
+        ts,
+        thread: normSearchThread(e.thread),
+        topic: cleanTopicText(e.topic || ""),
+        topicKey: normalizeTopicKey(cleanTopicText(e.topic || "")),
+        snippet: snip,
+        seqBlocked,
+      };
+      collieAt.set(i, info);
+      if (refId) directRe.set(refId, info);
+      else if (originId) directOrigin.set(originId, info);
+    }
+    if (!collieAt.size) return map;
+
+    for (let i = 0; i < ordered.length; i++) {
+      const { e: u, ts: uTs } = ordered[i];
+      if (u.role !== "user") continue;
+      const uThread = normSearchThread(u.thread);
+      let uTopicRaw = cleanTopicText(u.topic || "");
+      if (!uTopicRaw && u.in_place && u.re?.entry) {
+        const parent = byId.get(u.re.entry);
+        if (parent?.topic) uTopicRaw = cleanTopicText(parent.topic);
+      }
+      const uTopicKey = normalizeTopicKey(uTopicRaw);
+      const validDirect = (cand) => !!(
+        cand && cand.idx > i && cand.thread === uThread
+        && (!uTs || !cand.ts || cand.ts >= uTs)
+      );
+      let chosen = null;
+      const dRe = directRe.get(u.id);
+      const dOr = directOrigin.get(u.id);
+      if (validDirect(dRe)) {
+        chosen = dRe;
+      } else if (validDirect(dOr)) {
+        chosen = dOr;
+      } else if (!u.silent_ack) {
+        for (let j = i + 1; j < ordered.length; j++) {
+          const next = ordered[j].e;
+          if (normSearchThread(next.thread) !== uThread) continue;
+          if (next.role === "user") {
+            if (u.in_place || !next.in_place) break;
+            continue;
+          }
+          if (next.role !== "collie") continue;
+          const cand = collieAt.get(j);
+          if (!cand || cand.seqBlocked) continue;
+          if (uTs && cand.ts && cand.ts < uTs) continue;
+          if (uTopicKey && cand.topicKey && uTopicKey !== cand.topicKey) continue;
+          chosen = cand;
+          break;
+        }
+      }
+      if (chosen) map.set(u.id, { snippet: chosen.snippet, topic: chosen.topic });
+    }
+    return map;
+  }
+
+  function resolveLocalReplySnippetMap() {
+    const known = typeof allKnownEntries === "function" ? allKnownEntries() : (Array.isArray(sup?.entries) ? sup.entries : []);
+    return matchLocalCollieReplyMap(known);
+  }
+
   function collectLocalUserTimelineSeed() {
     const src = Array.isArray(sup?.entries) ? sup.entries : [];
     if (!src.length) return [];
@@ -18390,6 +18661,7 @@
     for (const k of known) {
       if (k?.id) byId.set(k.id, k);
     }
+    const replyMap = matchLocalCollieReplyMap(known);
     const out = [];
     const seen = new Set();
     for (let i = src.length - 1; i >= 0; i--) {
@@ -18403,15 +18675,20 @@
         if (!tid || tid === e.id) tid = e.re.entry;
         if (tid && tid !== e.id) targetId = tid;
       }
+      const matched = replyMap.get(e.id) || null;
       let topic = cleanTopicText(e.topic || "");
       if (!topic && targetId && byId.get(targetId)?.topic) {
         topic = cleanTopicText(byId.get(targetId).topic);
+      }
+      if (!topic && matched?.topic) {
+        topic = matched.topic;
       }
       out.push({
         id: e.id,
         role: "user",
         at: e.at,
         snippet: formatUserTimelineSnippet(e),
+        reply_snippet: matched?.snippet || "",
         topic,
         in_place: !!e.in_place,
         target_id: targetId,
@@ -18569,9 +18846,14 @@
         const topicLbl = h.topic ? cleanSearchTopicTitle(h.topic) : "";
         const topicHtml = topicLbl ? `<span class="ss-topic-tag" title="${esc(topicLbl)}">${esc(topicLbl)}</span>` : "";
         const summary = formatUserTimelineSnippet(String(h.snippet || ""));
+        const replySummary = h.reply_snippet ? formatTimelineReplySnippet(String(h.reply_snippet)) : "";
+        const replyAria = replySummary ? tx("search.replyPrefixAria", "{name} 回复：", { name: identityDisplayName() }) : "";
+        const replyHtml = replySummary
+          ? `<div class="ss-tl-reply"><span class="visually-hidden">${esc(replyAria)}</span><span class="ss-tl-reply-text">${esc(replySummary)}</span></div>`
+          : "";
         const targetAttr = h.target_id ? ` data-target-id="${esc(h.target_id)}"` : "";
         parts.push(`<button type="button" class="ss-item is-timeline" id="ss-opt-${idx}" role="option" aria-selected="false" data-ss-idx="${idx}" data-hit-id="${esc(h.id)}"${targetAttr}>
-          <div class="ss-tl-row"><span class="ss-tl-text">${esc(summary)}</span>${topicHtml}<span class="ss-when"${whenTip ? ` title="${esc(whenTip)}"` : ""}>${esc(whenStr)}</span></div>
+          <div class="ss-tl-row"><span class="ss-tl-text">${esc(summary)}</span>${topicHtml}<span class="ss-when"${whenTip ? ` title="${esc(whenTip)}"` : ""}>${esc(whenStr)}</span></div>${replyHtml}
         </button>`);
       });
       if (!isOverview && (timelineHasMore || moreLoading)) {
@@ -18601,7 +18883,7 @@
         const cntHtml = tp.totalCount > 0 ? `<span class="ss-state-txt">${esc(tx("search.topicMsgCount", "{n} 条", { n: tp.totalCount }))}</span>` : "";
         const pinHtml = tp.pinned ? `<span class="ss-topic-pin" aria-hidden="true">${ICON_TOPIC_PIN_FILLED}</span>` : "";
         const snipHtml = tp.preview ? `<div class="ss-snip">${q ? highlightTermsHTML(tp.preview, q) : esc(tp.preview)}</div>` : "";
-        parts.push(`<button type="button" class="ss-item" id="ss-opt-${idx}" role="option" aria-selected="false" data-ss-idx="${idx}" data-topic-idx="${ti}">
+        parts.push(`<button type="button" class="ss-item${isOverview ? " is-topic-compact" : ""}" id="ss-opt-${idx}" role="option" aria-selected="false" data-ss-idx="${idx}" data-topic-idx="${ti}">
           <div class="ss-top"><span class="ss-topic-ico" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M2.5 3.5h11a1 1 0 0 1 1 1v6.2a1 1 0 0 1-1 1H6.3l-2.8 2.1v-2.1h-1a1 1 0 0 1-1-1V4.5a1 1 0 0 1 1-1Z"/></svg></span><span class="ss-who task">${titleHtml}</span>${pinHtml}${cntHtml}<span class="ss-when"${whenTip ? ` title="${esc(whenTip)}"` : ""}>${esc(whenStr)}</span></div>
           ${snipHtml}
         </button>`);
@@ -18763,7 +19045,7 @@
     let searchWorkers = null, searchMemories = null, searchRemoteTopics = null, searchPending = false, searchLastScope = "all";
     let searchNextCursor = "", searchMoreLoading = false, searchMoreAbort = null;
     let timeline = { items: [], cursor: "", hasMore: false, loaded: false };
-    const btn = $("#super-search-btn"), wrap = $("#super-search"), card = $("#super-search-card"), input = $("#super-search-input");
+    const btn = $("#super-search-btn"), kbdEl = $("#super-search-kbd"), wrap = $("#super-search"), card = $("#super-search-card"), input = $("#super-search-input");
     const scopeTabsWrap = $("#super-search-scopes");
     const getScopeTabs = () => Array.from(scopeTabsWrap?.querySelectorAll?.("[data-ss-scope]") || []);
     const clearBtn = $("#super-search-clear"), closeBtn = $("#super-search-close");
@@ -18772,6 +19054,7 @@
     const isMac = /Mac|iPhone|iPad/.test(navigator.platform || "");
 
     const syncSearchBtnTitle = () => {
+      if (kbdEl) kbdEl.textContent = isMac ? "⌘K" : "Ctrl K";
       if (btn && matchMedia("(pointer: fine)").matches) {
         btn.title = tx("collie.searchShortcut", "搜索对话 ({key})", { key: isMac ? "⌘K" : "Ctrl+K" });
       }
@@ -18805,9 +19088,24 @@
     syncSearchScopeUI();
 
     const activeTimelineHits = () => {
-      const src = timeline.loaded ? timeline.items : collectLocalUserTimelineSeed();
-      if (typeof isPendingChatDelete !== "function") return src;
-      return src.filter((h) => h && h.id && !isPendingChatDelete(h.id));
+      let src = timeline.loaded ? timeline.items : collectLocalUserTimelineSeed();
+      if (typeof isPendingChatDelete === "function") {
+        src = src.filter((h) => h && h.id && !isPendingChatDelete(h.id));
+      }
+      if (timeline.loaded && src.length && typeof resolveLocalReplySnippetMap === "function") {
+        let localReplies = null;
+        src = src.map((h) => {
+          if (h.reply_snippet && h.topic) return h;
+          if (!localReplies) localReplies = resolveLocalReplySnippetMap();
+          const matched = localReplies.get(h.id);
+          if (!matched) return h;
+          const nextReply = h.reply_snippet || matched.snippet || "";
+          const nextTopic = h.topic || matched.topic || "";
+          if (nextReply === (h.reply_snippet || "") && nextTopic === (h.topic || "")) return h;
+          return { ...h, reply_snippet: nextReply, ...(nextTopic ? { topic: nextTopic } : {}) };
+        });
+      }
+      return src;
     };
     const resetPagination = ({ clearTimeline = false } = {}) => {
       searchMoreAbort?.abort();
@@ -19393,7 +19691,7 @@
     listEl?.addEventListener("pointerover", (e) => {
       if (e.pointerType === "touch") return;
       if (Number.isFinite(e.clientX) && Number.isFinite(e.clientY)) {
-        if (e.clientX === lastSearchHoverX && e.clientY === lastSearchHoverY && (performance.now() - searchKeyNavAt) < 160) return;
+        if (e.clientX === lastSearchHoverX && e.clientY === lastSearchHoverY && (performance.now() - searchKeyNavAt) < 220) return;
         lastSearchHoverX = e.clientX; lastSearchHoverY = e.clientY;
       }
       const item = e.target?.closest?.(".ss-item");

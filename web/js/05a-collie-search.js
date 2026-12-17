@@ -19,7 +19,7 @@
     let searchWorkers = null, searchMemories = null, searchRemoteTopics = null, searchPending = false, searchLastScope = "all";
     let searchNextCursor = "", searchMoreLoading = false, searchMoreAbort = null;
     let timeline = { items: [], cursor: "", hasMore: false, loaded: false };
-    const btn = $("#super-search-btn"), wrap = $("#super-search"), card = $("#super-search-card"), input = $("#super-search-input");
+    const btn = $("#super-search-btn"), kbdEl = $("#super-search-kbd"), wrap = $("#super-search"), card = $("#super-search-card"), input = $("#super-search-input");
     const scopeTabsWrap = $("#super-search-scopes");
     const getScopeTabs = () => Array.from(scopeTabsWrap?.querySelectorAll?.("[data-ss-scope]") || []);
     const clearBtn = $("#super-search-clear"), closeBtn = $("#super-search-close");
@@ -28,6 +28,7 @@
     const isMac = /Mac|iPhone|iPad/.test(navigator.platform || "");
 
     const syncSearchBtnTitle = () => {
+      if (kbdEl) kbdEl.textContent = isMac ? "⌘K" : "Ctrl K";
       if (btn && matchMedia("(pointer: fine)").matches) {
         btn.title = tx("collie.searchShortcut", "搜索对话 ({key})", { key: isMac ? "⌘K" : "Ctrl+K" });
       }
@@ -61,9 +62,24 @@
     syncSearchScopeUI();
 
     const activeTimelineHits = () => {
-      const src = timeline.loaded ? timeline.items : collectLocalUserTimelineSeed();
-      if (typeof isPendingChatDelete !== "function") return src;
-      return src.filter((h) => h && h.id && !isPendingChatDelete(h.id));
+      let src = timeline.loaded ? timeline.items : collectLocalUserTimelineSeed();
+      if (typeof isPendingChatDelete === "function") {
+        src = src.filter((h) => h && h.id && !isPendingChatDelete(h.id));
+      }
+      if (timeline.loaded && src.length && typeof resolveLocalReplySnippetMap === "function") {
+        let localReplies = null;
+        src = src.map((h) => {
+          if (h.reply_snippet && h.topic) return h;
+          if (!localReplies) localReplies = resolveLocalReplySnippetMap();
+          const matched = localReplies.get(h.id);
+          if (!matched) return h;
+          const nextReply = h.reply_snippet || matched.snippet || "";
+          const nextTopic = h.topic || matched.topic || "";
+          if (nextReply === (h.reply_snippet || "") && nextTopic === (h.topic || "")) return h;
+          return { ...h, reply_snippet: nextReply, ...(nextTopic ? { topic: nextTopic } : {}) };
+        });
+      }
+      return src;
     };
     const resetPagination = ({ clearTimeline = false } = {}) => {
       searchMoreAbort?.abort();
@@ -649,7 +665,7 @@
     listEl?.addEventListener("pointerover", (e) => {
       if (e.pointerType === "touch") return;
       if (Number.isFinite(e.clientX) && Number.isFinite(e.clientY)) {
-        if (e.clientX === lastSearchHoverX && e.clientY === lastSearchHoverY && (performance.now() - searchKeyNavAt) < 160) return;
+        if (e.clientX === lastSearchHoverX && e.clientY === lastSearchHoverY && (performance.now() - searchKeyNavAt) < 220) return;
         lastSearchHoverX = e.clientX; lastSearchHoverY = e.clientY;
       }
       const item = e.target?.closest?.(".ss-item");

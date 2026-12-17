@@ -137,7 +137,7 @@
   const pinnedTopics = [];
   const pendingSummary = (t) => String(t || "").replace(/```[\s\S]*?```/g, " ").replace(/\[image:[^\]]+\]/g, " ")
     .replace(/\[([^\]\n]+)\]\([^)\n]+\)/g, "$1").split("\n")
-    .map((l) => l.replace(/^\s*(?:[#>*•\-]+|\d+[.)])\s+/, "").replace(/\*\*|__|`/g, "").trim())
+    .map((l) => l.replace(/^\s*(?:>\s*)?\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*/i, "").replace(/^\s*(?:[#>*•\-]+|\d+[.)])\s+/, "").replace(/^\s*\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*/i, "").replace(/\*\*|__|`/g, "").trim())
     .filter(Boolean).join(" ").slice(0, 120);
   function computePending() {
     const all = [...earlierEntries, ...entries];
@@ -2051,16 +2051,66 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       };
       if (!rawQ) {
         if (roleFilter === "user") {
+          const ordered = all.slice().sort((a, b) => idN(a.id) - idN(b.id));
+          const directRe = new Map();
+          const directOrigin = new Map();
+          const collieAt = new Map();
+          const normTopic = (s) => String(s || "").trim().toLowerCase();
+          const cleanReply = (c) => {
+            const raw = cleanOne(c, false);
+            return raw.length > 120 ? raw.slice(0, 120).trimEnd() + "…" : raw;
+          };
+          ordered.forEach((entry, idx) => {
+            if (entry.role !== "collie" || entry.tone === "peer-note" || entry.tone === "quota-switch" || entry.switch_options?.length) return;
+            const snip = cleanReply(entry);
+            if (!snip) return;
+            const refId = String(entry.in_reply_to || entry.re?.entry || "").trim();
+            const originId = !refId ? String(entry.turn_origin || "").trim() : "";
+            const seqBlocked = !!(refId || originId || String(entry.ref || "").trim() || String(entry.re?.worker || "").trim() || String(entry.re?.who || "").trim() === "定时");
+            const info = { idx, rawTopic: String(entry.topic || "").trim(), topic: normTopic(entry.topic), snippet: snip, seqBlocked };
+            collieAt.set(idx, info);
+            if (refId) directRe.set(refId, info);
+            else if (originId) directOrigin.set(originId, info);
+          });
+          const replyByUserId = new Map();
+          ordered.forEach((u, idx) => {
+            if (u.role !== "user") return;
+            const uTopic = normTopic(u.topic);
+            let chosen = null;
+            const dRe = directRe.get(u.id);
+            const dOr = directOrigin.get(u.id);
+            if (dRe && dRe.idx > idx) chosen = dRe;
+            else if (dOr && dOr.idx > idx) chosen = dOr;
+            else if (!u.silent_ack) {
+              for (let j = idx + 1; j < ordered.length; j++) {
+                const next = ordered[j];
+                if (next.role === "user") {
+                  if (u.in_place || !next.in_place) break;
+                  continue;
+                }
+                if (next.role !== "collie") continue;
+                const cand = collieAt.get(j);
+                if (!cand || cand.seqBlocked) continue;
+                if (uTopic && cand.topic && uTopic !== cand.topic) continue;
+                chosen = cand;
+                break;
+              }
+            }
+            if (chosen) replyByUserId.set(u.id, { snippet: chosen.snippet, topic: chosen.rawTopic });
+          });
           const mine = all.filter((e) => e.role === "user").sort((a, b) => idN(b.id) - idN(a.id));
           const page = mine.slice(off, off + lim).map((e) => {
-            const topicStr = String(e.topic || "").trim();
+            const matched = replyByUserId.get(e.id) || null;
+            const topicStr = String(e.topic || "").trim() || matched?.topic || "";
             const rawSnip = cleanOne(e, false) || String(e.text || "").trim();
             const sn = rawSnip.length > 140 ? rawSnip.slice(0, 140).trimEnd() + "…" : rawSnip;
+            const replySnip = matched?.snippet || "";
             return {
               id: e.id,
               role: "user",
               at: e.at,
               snippet: sn,
+              ...(replySnip ? { reply_snippet: replySnip } : {}),
               kind: "entry",
               ...(topicStr ? { topic: topicStr, title: topicStr } : {}),
               ...(e.in_place && e.re?.entry ? { in_place: true, target_id: e.re.entry } : {}),

@@ -573,6 +573,7 @@ type SearchHit struct {
 	Role          string          `json:"role"`
 	At            time.Time       `json:"at"`
 	Snippet       string          `json:"snippet"`
+	ReplySnippet  string          `json:"reply_snippet,omitempty"`
 	Topic         string          `json:"topic,omitempty"`
 	InPlace       bool            `json:"in_place,omitempty"`
 	TargetID      string          `json:"target_id,omitempty"`

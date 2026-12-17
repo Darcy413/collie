@@ -370,14 +370,25 @@ func (sp *Super) searchUserTimeline(thread string, limit int, cursor string) Sea
 	if offset == 0 && sp.hasDirtyState() {
 		sp.flush()
 	}
-	memByID := sp.searchMemEntries()
+	memByID, memList := sp.searchMemEntriesWithList()
 	hits := make([]SearchHit, 0, limit)
+	hitEntries := make([]*Entry, 0, limit)
 	consumed := 0
 	cur := offset
 	hasMore := false
 	fetchN := limit + 1
+	var upperBoundUserN int64
 	for round := 0; round < 2; round++ {
-		page := entryUserTimelinePage(sp.db, thread, fetchN, cur)
+		var page []*Entry
+		if round == 0 && offset > 0 {
+			raw := entryUserTimelinePage(sp.db, thread, fetchN+1, cur-1)
+			if len(raw) > 0 {
+				upperBoundUserN = idNum(raw[0].ID)
+				page = raw[1:]
+			}
+		} else {
+			page = entryUserTimelinePage(sp.db, thread, fetchN, cur)
+		}
 		if len(page) == 0 {
 			break
 		}
@@ -400,6 +411,7 @@ func (sp *Super) searchUserTimeline(thread string, limit int, cursor string) Sea
 				break
 			}
 			hits = append(hits, hit)
+			hitEntries = append(hitEntries, e)
 			consumed = (cur - offset) + i + 1
 		}
 		if hasMore {
@@ -413,6 +425,7 @@ func (sp *Super) searchUserTimeline(thread string, limit int, cursor string) Sea
 			hasMore = true
 		}
 	}
+	sp.attachUserTimelineReplySnippets(thread, hits, hitEntries, upperBoundUserN, memList)
 	out.Results = hits
 	out.Total = len(hits)
 	out.HasMore = hasMore
@@ -420,6 +433,192 @@ func (sp *Super) searchUserTimeline(thread string, limit int, cursor string) Sea
 		out.NextCursor = encodeSearchCursor(offset + consumed)
 	}
 	return out
+}
+
+func isValidTimelineReplyCandidate(c *Entry, thread string) bool {
+	if !isCollieChatReplyEntry(c) || c.Tone == "quota-switch" {
+		return false
+	}
+	return entryInThread(c, thread)
+}
+
+func (sp *Super) attachUserTimelineReplySnippets(thread string, hits []SearchHit, hitEntries []*Entry, upperBoundUserN int64, memList []*Entry) {
+	if len(hits) == 0 || len(hits) != len(hitEntries) {
+		return
+	}
+	var minHitN int64
+	for _, e := range hitEntries {
+		if n := idNum(e.ID); n > 0 && (minHitN == 0 || n < minHitN) {
+			minHitN = n
+		}
+	}
+	if minHitN <= 0 {
+		return
+	}
+	var beforeN int64
+	if upperBoundUserN > 0 {
+		beforeN = upperBoundUserN + 64
+	}
+	scanLimit := len(hits) * 16
+	if scanLimit < 256 {
+		scanLimit = 256
+	}
+	if scanLimit > 1000 {
+		scanLimit = 1000
+	}
+	dbReplies := entryCollieRange(sp.db, thread, minHitN, beforeN, scanLimit)
+
+	// Merge SQLite results with in-memory entries (covers unflushed tails and
+	// preserves chronological n ASC order without duplicate rows).
+	byID := make(map[string]*Entry, len(dbReplies)+32)
+	var candidates []*Entry
+	for _, c := range dbReplies {
+		if c == nil || c.ID == "" || !isValidTimelineReplyCandidate(c, thread) {
+			continue
+		}
+		if _, dup := byID[c.ID]; dup {
+			continue
+		}
+		byID[c.ID] = c
+		candidates = append(candidates, c)
+	}
+	for _, c := range memList {
+		if c == nil || c.ID == "" || !isValidTimelineReplyCandidate(c, thread) {
+			continue
+		}
+		cn := idNum(c.ID)
+		if cn <= minHitN {
+			continue
+		}
+		if beforeN > 0 && cn >= beforeN {
+			continue
+		}
+		if _, dup := byID[c.ID]; dup {
+			continue
+		}
+		byID[c.ID] = c
+		candidates = append(candidates, c)
+	}
+	if len(candidates) == 0 {
+		return
+	}
+	// Ensure chronological n ASC order after merging in-memory tail.
+	for i := 1; i < len(candidates); i++ {
+		if idNum(candidates[i].ID) < idNum(candidates[i-1].ID) {
+			for j := i; j > 0 && idNum(candidates[j].ID) < idNum(candidates[j-1].ID); j-- {
+				candidates[j], candidates[j-1] = candidates[j-1], candidates[j]
+			}
+		}
+	}
+
+	type candInfo struct {
+		entry      *Entry
+		n          int64
+		snippet    string
+		reEntry    string
+		turnOrigin string
+		topic      string
+		seqBlocked bool
+	}
+	directRe := make(map[string]candInfo)
+	directOrigin := make(map[string]candInfo)
+	valid := make([]candInfo, 0, len(candidates))
+	for _, c := range candidates {
+		snip := cleanSearchReplySnippet(c)
+		if snip == "" {
+			continue
+		}
+		reEntry := ""
+		seqBlocked := strings.TrimSpace(c.Ref) != ""
+		if c.Re != nil {
+			reEntry = strings.TrimSpace(c.Re.Entry)
+			if reEntry != "" || strings.TrimSpace(c.Re.Worker) != "" || strings.TrimSpace(c.Re.Who) == "定时" {
+				seqBlocked = true
+			}
+		}
+		origin := strings.TrimSpace(c.TurnOrigin)
+		if origin != "" {
+			seqBlocked = true
+		}
+		ci := candInfo{
+			entry:      c,
+			n:          idNum(c.ID),
+			snippet:    snip,
+			reEntry:    reEntry,
+			turnOrigin: origin,
+			topic:      strings.TrimSpace(c.Topic),
+			seqBlocked: seqBlocked,
+		}
+		valid = append(valid, ci)
+		if reEntry != "" {
+			// Chronological order -> overwriting keeps the latest direct reply.
+			directRe[reEntry] = ci
+		} else if origin != "" {
+			directOrigin[origin] = ci
+		}
+	}
+	if len(valid) == 0 {
+		return
+	}
+
+	// hits is ordered newest-first (n DESC). Track the nearest newer user entry
+	// for sequential fallback bounds: non-in-place user messages bound normal
+	// prompts, while any newer user message bounds an in-place prompt.
+	nextMainUserN := upperBoundUserN
+	nextAnyUserN := upperBoundUserN
+	for i := 0; i < len(hits); i++ {
+		u := hitEntries[i]
+		uN := idNum(u.ID)
+		uTopic := strings.TrimSpace(hits[i].Topic)
+		if uTopic == "" {
+			uTopic = strings.TrimSpace(u.Topic)
+		}
+		var chosen, chosenTopic string
+		if ci, ok := directRe[u.ID]; ok && ci.n > uN && (u.At.IsZero() || ci.entry.At.IsZero() || !ci.entry.At.Before(u.At)) {
+			chosen, chosenTopic = ci.snippet, ci.topic
+		} else if ci, ok := directOrigin[u.ID]; ok && ci.n > uN && (u.At.IsZero() || ci.entry.At.IsZero() || !ci.entry.At.Before(u.At)) {
+			chosen, chosenTopic = ci.snippet, ci.topic
+		} else if !u.SilentAck {
+			boundN := nextMainUserN
+			if u.InPlace {
+				boundN = nextAnyUserN
+			}
+			for _, ci := range valid {
+				if ci.n <= uN {
+					continue
+				}
+				if boundN > 0 && ci.n >= boundN {
+					break
+				}
+				if ci.seqBlocked {
+					continue
+				}
+				if !u.At.IsZero() && !ci.entry.At.IsZero() && ci.entry.At.Before(u.At) {
+					continue
+				}
+				if uTopic != "" && ci.topic != "" && !strings.EqualFold(uTopic, ci.topic) {
+					continue
+				}
+				chosen, chosenTopic = ci.snippet, ci.topic
+				break
+			}
+		}
+		if chosen != "" {
+			hits[i].ReplySnippet = chosen
+			if hits[i].Topic == "" && chosenTopic != "" {
+				hits[i].Topic = chosenTopic
+				if hits[i].Title == "" {
+					hits[i].Title = chosenTopic
+				}
+			}
+		}
+		if uN > 0 {
+			nextAnyUserN = uN
+			if !u.InPlace {
+				nextMainUserN = uN
+			}
+		}
+	}
 }
 
 // Add routing details from the current worker so existing FTS rows can be
@@ -489,20 +688,27 @@ func (sp *Super) searchRowsWithTotal(query string, args []any) ([]searchRawRow, 
 }
 
 func (sp *Super) searchMemEntries() map[string]*Entry {
+	byID, _ := sp.searchMemEntriesWithList()
+	return byID
+}
+
+func (sp *Super) searchMemEntriesWithList() (map[string]*Entry, []*Entry) {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	if sp.st == nil {
-		return map[string]*Entry{}
+		return map[string]*Entry{}, nil
 	}
 	out := make(map[string]*Entry, len(sp.st.Entries))
+	list := make([]*Entry, 0, len(sp.st.Entries))
 	for _, e := range sp.st.Entries {
 		if e == nil || e.ID == "" {
 			continue
 		}
 		cp := *e
 		out[e.ID] = &cp
+		list = append(list, &cp)
 	}
-	return out
+	return out, list
 }
 
 // searchLoadEntry finds an entry in the in-memory window first, then SQLite.
