@@ -896,7 +896,7 @@
     const rjSig = replyJumpSig(replyJump);
     const cmtQuote = e.id ? getInlineCommentQuote(e.id) : "";
     const cmtHasBody = !!(e.id && (getInlineDraft(e.id).trim() || getInlineFiles(e.id).length));
-    const cmtOpen = !!(e.id && openInlineDecisionId === e.id && (cmtQuote || cmtHasBody));
+    const cmtOpen = !!(e.id && !narrow() && openInlineDecisionId === e.id && (cmtQuote || cmtHasBody));
     const cmt = cmtOpen ? { open: true, hasDraft: false } : null;
     const cmtSig = cmtOpen ? `1|${cmtQuote}|${curLang()}` : "";
     const renderCmt = () => (cmtOpen ? renderInlineCommentFormHtml(e.id) : "");
@@ -1276,7 +1276,7 @@
     const msgSig = `c|${curLang()}|${e.id || ""}|${at}|${srcSig}|${artifactsSig}|${e.text || ""}`;
     const cmtQuote = e.id ? getInlineCommentQuote(e.id) : "";
     const cmtAllowed = !!e.id && (!isPendingDec || !!cmtQuote);
-    const cmtOpen = cmtAllowed && openInlineDecisionId === e.id;
+    const cmtOpen = cmtAllowed && !narrow() && openInlineDecisionId === e.id;
     const cmtHasDraft = cmtAllowed && !cmtOpen && !!(getInlineDraft(e.id).trim() || getInlineFiles(e.id).length);
     const cmt = cmtAllowed ? { open: cmtOpen, hasDraft: cmtHasDraft } : null;
     const cmtSig = cmtAllowed ? `${cmtOpen ? 1 : 0}${cmtHasDraft ? 1 : 0}|${cmtOpen ? cmtQuote : ""}|${curLang()}` : "";

@@ -654,7 +654,7 @@ function mkEntry(id, role, text, extra = {}) {
     mkEntry("e5", "collie", "最底末条消息，确保历史卡片可打开原地评论框。"),
   ];
 
-  const E = createEnv({ innerWidth: 390, innerHeight: 844 });
+  const E = createEnv({ innerWidth: 1024, innerHeight: 844 });
   E.T.applyLiveSuper({
     router: { alive: true, status: "idle" },
     last_read_entry_id: "e5",
@@ -754,6 +754,26 @@ function mkEntry(id, role, text, extra = {}) {
   const drawerTa = E.tdList.querySelector('textarea[data-inline-input="e4"]');
   drawerTa.focus();
   assert.equal(E.vCollie.classList.contains("is-inline-focus"), false, "thread-drawer inline input never hides main #v-collie chrome");
+
+  // 2f) Narrow phone (<=760px) routes reply/quote directly to bottom #re-draft without opening mid-stream inline box or .is-inline-focus
+  const M = createEnv({ innerWidth: 390, innerHeight: 844 });
+  M.T.applyLiveSuper({
+    router: { alive: true, status: "idle" },
+    last_read_entry_id: "e5",
+    entries,
+    workers: [],
+    pending: [{ id: "e4", options: ["今晚发版", "明早发版"] }],
+    pinned: [],
+  });
+  M.flushRAF();
+  const mReBtn = M.superThread.querySelector('.msg.assistant[data-id="e2"] .re-btn[data-re="e2"]');
+  M.clickOn(mReBtn);
+  M.flushRAF();
+  assert.equal(M.T.getInline().openId, "", "mobile <=760px never opens mid-stream inline comment box");
+  assert.equal(M.vCollie.classList.contains("is-inline-focus"), false, "mobile <=760px never hides #super-composer via .is-inline-focus");
+  assert.equal(M.document.querySelector("#re-draft").hidden, false, "mobile <=760px shows bottom #re-draft quote bar");
+  assert.equal(M.document.activeElement, M.document.querySelector("#super-input"), "mobile <=760px focuses bottom #super-input");
+  assert.equal(M.T.openInlineQuoteComment(entries[1], "带已回复记录与评论按钮"), false, "mobile <=760px refuses mid-stream inline quote box");
 
   console.log("ALL_INLINE_FOCUS_OVERLAP_FIX_TESTS_OK");
 })().catch((err) => { console.error(err); process.exit(1); });

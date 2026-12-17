@@ -1836,10 +1836,16 @@
         return;
       }
       if (!opts.allowEmpty && !draft.trim() && !curFiles.length) return;
+      const keepFocusOnSend = !!opts.keepFocusOnSend && (
+        document.activeElement === input || (!!btn && document.activeElement === btn)
+      );
       let ctx;
       if (opts.beforeSend) {
         ctx = opts.beforeSend();
         if (ctx === false) return;
+      }
+      if (keepFocusOnSend && document.activeElement !== input) {
+        input.focus?.({ preventScroll: true });
       }
       sending = true;
       syncBtn();
@@ -1849,6 +1855,9 @@
       input.value = "";
       growFn(input);
       opts.onDraftChange?.("");
+      if (keepFocusOnSend && document.activeElement !== input) {
+        input.focus?.({ preventScroll: true });
+      }
       try {
         const text = !files.length
           ? (opts.trim ? draft.trim() : draft)
@@ -4621,6 +4630,12 @@
       }
       if (typeof canOpenInlineQuoteComment === "function" && canOpenInlineQuoteComment(t.entry)) {
         return openInlineQuoteComment(t.entry, t.excerpt, { topic: t.topic });
+      }
+      if (narrow() && openInlineDecisionId) {
+        openInlineDecisionId = null;
+        lastInlineFocusMeta = null;
+        clearCollieInlineFocusHold();
+        syncCollieInlineFocus({ forceClear: true });
       }
       if (replyTo?.mode === "supplement" && replyTo.entry !== t.entry.id) {
         const inp = $("#super-input");

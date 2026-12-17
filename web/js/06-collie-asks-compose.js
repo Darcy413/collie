@@ -868,7 +868,7 @@
     const whoEl = $(".re-who", box);
     if (whoEl && replyTo.mode !== "supplement") whoEl.textContent = replyTo.who;
   }
-  function cancelComposerReplyTarget() {
+  function cancelComposerReplyTarget(opts = {}) {
     if (!replyTo) return;
     const prev = replyTo;
     const inp = $("#super-input");
@@ -883,6 +883,9 @@
       : null;
     if (keepSnap) keepSnap.atBottom = false;
     setReply(null);
+    if (opts.fromBtn && narrow() && inp && document.activeElement === inp && isSuperComposerEmpty()) {
+      inp.blur?.();
+    }
     if (prev.mode === "supplement" && view === "collie") {
       renderSuper(keepSnap ? { restore: keepSnap, once: true } : undefined);
     }
@@ -913,7 +916,7 @@
     }
   }
   const reLine = (t) => plainLine(t);
-  $("#re-draft button").addEventListener("click", () => cancelComposerReplyTarget());
+  $("#re-draft button").addEventListener("click", () => cancelComposerReplyTarget({ fromBtn: true }));
   $("#super-input")?.addEventListener("keydown", (ev) => {
     if (ev.defaultPrevented) return;
     if (ev.key === "Escape" && replyTo && !ev.isComposing && ev.keyCode !== 229) {
@@ -1100,7 +1103,12 @@
         toggleInlineComment(e.id, b);
         return;
       }
-      if (openInlineDecisionId && openInlineDecisionId === e.id) openInlineDecisionId = null;
+      if (openInlineDecisionId && (openInlineDecisionId === e.id || narrow())) {
+        openInlineDecisionId = null;
+        lastInlineFocusMeta = null;
+        clearCollieInlineFocusHold();
+        syncCollieInlineFocus({ forceClear: true });
+      }
       if (replyTo?.mode === "supplement" && replyTo.entry !== e.id) {
         const inp = $("#super-input");
         if (inp) {
@@ -1528,6 +1536,7 @@
     return false;
   }
   function canOpenInlineComment(e, btn) {
+    if (narrow()) return false;
     if (!e?.id || e.role !== "collie") return false;
     if (!btn?.closest?.("#super-thread")) return false;
     if (btn.closest?.(".msg.assistant")?.querySelector?.(":scope > .decision-wrap")) return false;
@@ -1538,6 +1547,7 @@
     return !isBottomMostFeedEntry(e.id);
   }
   function canOpenInlineQuoteComment(e) {
+    if (narrow()) return false;
     if (!e?.id || (e.role !== "collie" && e.role !== "user")) return false;
     if (!chatEntries().some((x) => x?.id === e.id)) return false;
     return !isBottomMostFeedEntry(e.id);
@@ -1578,6 +1588,26 @@
   }
   function toggleInlineComment(id, btn = null) {
     if (!id) return;
+    if (narrow()) {
+      const target = findChatEntryById(id);
+      if (!target) return;
+      if (openInlineDecisionId) {
+        openInlineDecisionId = null;
+        lastInlineFocusMeta = null;
+        clearCollieInlineFocusHold();
+        syncCollieInlineFocus({ forceClear: true });
+      }
+      if (replyTo?.mode === "supplement" && replyTo.entry !== target.id) {
+        const inp = $("#super-input");
+        if (inp) {
+          setInlineDraft(replyTo.entry, inp.value);
+          inp.value = "";
+          grow(inp);
+        }
+      }
+      setReply(target, { mode: "quote" });
+      return;
+    }
     const sc = view === "collie" ? viewScroller("collie") : null;
     if (replyTo?.mode === "supplement") {
       const inp = $("#super-input");
@@ -2428,6 +2458,7 @@
   }, () => targetNow().machine, {
     fallbackToHubOnOffline: true,
     routerTyping: true,
+    keepFocusOnSend: true,
     onDraftChange: (val) => {
       if (replyTo?.mode === "supplement" && replyTo.entry) setInlineDraft(replyTo.entry, val);
       else setMainComposerDraft(val);
