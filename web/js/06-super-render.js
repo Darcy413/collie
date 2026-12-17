@@ -444,7 +444,10 @@
       const rStateAttr = (rState === "processing" || rState === "queued")
         ? ` data-msg-state="${esc(rState)}"${rReason ? ` data-msg-reason="${esc(rReason)}"` : ""}`
         : "";
-      const btnHtml = `<button type="button" class="inplace-receipt${r.pending ? " is-sending" : ""}${rProcCls}"${rStateAttr} data-open-thread="${esc(replyRoot)}" data-focus-msg="${esc(rk)}" title="${esc(tipFull)}">${ICON_RECEIPT_PAW}<span class="ir-lbl">${esc(lbl)}</span>${exHtml}<span class="ir-val">${esc(sum)}</span>${atStr ? `<span class="ir-time">· ${esc(atStr)}</span>` : ""}<span class="ir-chev" aria-hidden="true">${ICON_RE_CHEV}</span></button>`;
+      const justSent = !!(rk && justSentInPlace.has(rk) && !inPlaceAnimSeen.has(rk));
+      if (justSent) markInPlaceAnimSeen(rk);
+      const sentAttr = justSent ? ' data-just-sent="1"' : "";
+      const btnHtml = `<button type="button" class="inplace-receipt${r.pending ? " is-sending" : ""}${rProcCls}"${rStateAttr}${sentAttr} data-open-thread="${esc(replyRoot)}" data-focus-msg="${esc(rk)}" title="${esc(tipFull)}">${ICON_RECEIPT_PAW}<span class="ir-lbl">${esc(lbl)}</span>${exHtml}<span class="ir-val">${esc(sum)}</span>${atStr ? `<span class="ir-time">· ${esc(atStr)}</span>` : ""}<span class="ir-chev" aria-hidden="true">${ICON_RE_CHEV}</span></button>`;
       const rxList = normalizeEntryReactions(r);
       const mineRowHtml = rxList.length > 0
         ? `<div class="inplace-receipt-row has-reaction" data-focus-msg="${esc(rk)}">${btnHtml}${renderReceiptReactionSlotHtml(r.id || rk, rxList, { silentAck: !!r.silent_ack, busy: msgActionInFlight.has("ask:" + (r.id || "")) })}</div>`

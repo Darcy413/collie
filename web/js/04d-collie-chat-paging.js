@@ -618,6 +618,7 @@
         const m = pendingSays[i];
         if (m.id && have.has(m.id)) {
           claimed.add(m.id);
+          clearPendingSayTimer(m._localId);
           rememberPromotedPending(m.id, m._localId);
           pendingSays.splice(i, 1);
           continue;
@@ -626,6 +627,7 @@
           const realId = byClientId.get(m.client_msg_id);
           m.id = realId;
           claimed.add(realId);
+          clearPendingSayTimer(m._localId);
           rememberPromotedPending(realId, m._localId);
           pendingSays.splice(i, 1);
           continue;
@@ -651,6 +653,7 @@
           if (hitId) {
             m.id = hitId;
             claimed.add(hitId);
+            clearPendingSayTimer(m._localId);
             rememberPromotedPending(hitId, m._localId);
             pendingSays.splice(i, 1);
             i--;

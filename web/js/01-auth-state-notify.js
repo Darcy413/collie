@@ -1238,6 +1238,19 @@
     lastFocusProbeAt = now;
     if (!isMainSSEHealthy(now)) resumeStream("focus");
   });
+  const inPlaceAnimSeen = new Set();
+  const justSentInPlace = new Set();
+  const justSentInPlaceTimers = new Map();
+  const justSentInPlaceAliases = new Map();
+  const pendingSayTimers = new Map();
+  function clearPendingSayTimer(localId) {
+    if (!localId) return;
+    const tid = pendingSayTimers.get(localId);
+    if (tid) {
+      clearTimeout(tid);
+      pendingSayTimers.delete(localId);
+    }
+  }
   syncAnimPowerState();
 
   // Mark finished or errored pane seen across devices via server /api/seen.
@@ -1993,6 +2006,58 @@
       }
     }
     receiptAnimSeen.add(k);
+  }
+  function markInPlaceAnimSeen(k) {
+    if (!k) return;
+    if (inPlaceAnimSeen.size >= SUPER_ANIM_MAX_KEYS) {
+      let drop = 200;
+      for (const old of inPlaceAnimSeen) {
+        inPlaceAnimSeen.delete(old);
+        if (--drop <= 0) break;
+      }
+    }
+    inPlaceAnimSeen.add(k);
+  }
+  function clearInPlaceJustSent(k) {
+    if (!k) return;
+    justSentInPlace.delete(k);
+    inPlaceAnimSeen.delete(k);
+    justSentInPlaceAliases.delete(k);
+    const tid = justSentInPlaceTimers.get(k);
+    if (tid) {
+      clearTimeout(tid);
+      justSentInPlaceTimers.delete(k);
+    }
+  }
+  function promoteInPlaceJustSent(realId, localId) {
+    if (!realId || !localId) return;
+    if (inPlaceAnimSeen.has(localId)) markInPlaceAnimSeen(realId);
+    if (justSentInPlace.has(localId)) {
+      justSentInPlace.delete(localId);
+      justSentInPlaceAliases.set(localId, realId);
+    }
+  }
+  function markInPlaceJustSent(k) {
+    if (!k) return;
+    justSentInPlace.add(k);
+    const prevTimer = justSentInPlaceTimers.get(k);
+    if (prevTimer) clearTimeout(prevTimer);
+    const tid = setTimeout(() => {
+      justSentInPlaceTimers.delete(k);
+      justSentInPlace.delete(k);
+      const promoted = justSentInPlaceAliases.get(k) || "";
+      justSentInPlaceAliases.delete(k);
+      if (typeof document?.querySelectorAll === "function") {
+        const targets = promoted ? [k, promoted] : [k];
+        for (let i = 0; i < targets.length; i++) {
+          const sel = `.inplace-receipt[data-focus-msg="${CSS.escape(targets[i])}"]`;
+          for (const el of document.querySelectorAll(sel)) {
+            el.removeAttribute?.("data-just-sent");
+          }
+        }
+      }
+    }, 260);
+    justSentInPlaceTimers.set(k, tid);
   }
   function rollCounterSlot(el, nextText, animate = false) {
     if (!el) return;

@@ -18626,8 +18626,9 @@ html.is-idle .np-skel-bar { animation: none; }
   }
 }
 @media (prefers-reduced-motion: no-preference) {
-  .inplace-receipt,
+  .inplace-receipt[data-just-sent="1"] { animation: cm-inplace-settle 140ms var(--ease-out-expo, ease-out); }
   .inplace-reply { animation: reply-picked-in .16s ease-out; }
+  .inplace-receipts.has-older > .ip-older .inplace-reply { animation: none; }
   @media (hover: hover) {
     .inplace-receipt:hover .ir-chev,
     .inplace-reply:hover .ir-reply-chev { transform: translateX(1.5px); }
@@ -22463,6 +22464,10 @@ a.cite-pill:is(:hover, :focus-visible) .cite-ico { color: var(--fg); }
 }
 @keyframes cm-receipt-in {
   from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes cm-inplace-settle {
+  from { opacity: .45; }
   to { opacity: 1; }
 }
 @keyframes cm-paw-settle {

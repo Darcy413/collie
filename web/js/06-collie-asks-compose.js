@@ -1227,6 +1227,7 @@
         re: normRe,
       };
       pendingSays.push(mine);
+      if (isInPlace) markInPlaceJustSent(mine._localId);
     }
     noteUserActive();
     const localSendTok = beginSuperLocalSend({ isPick });
@@ -1304,6 +1305,8 @@
     } catch (err) {
       cancelSuperLocalSend(localSendTok);
       if (mine) {
+        clearPendingSayTimer(mine._localId);
+        if (isInPlace) clearInPlaceJustSent(mine._localId);
         const idx = pendingSays.indexOf(mine);
         if (idx >= 0) pendingSays.splice(idx, 1);
       }
@@ -1331,10 +1334,12 @@
     if (mine) {
       mine.id = r?.entry || mine.id || "";
       if (mine.id) rememberPromotedPending(mine.id, mine._localId);
-      mine.pending = false;
-      if (mine.id && shouldCommitRead) commitChatRead(mine.id, { immediate: true });
       const idx = pendingSays.indexOf(mine);
-      if (idx >= 0 && (!mine.id || sup.entries.some((e) => e.id === mine.id))) {
+      const inSup = !mine.id || sup.entries.some((e) => e.id === mine.id);
+      if (idx >= 0 && inSup) {
+        mine.pending = false;
+        clearPendingSayTimer(mine._localId);
+        if (mine.id && shouldCommitRead) commitChatRead(mine.id, { immediate: true });
         pendingSays.splice(idx, 1);
         renderSuper();
         if (narrow() && view === "collie" && !!document.body?.classList?.contains("show-main")) {
@@ -1343,7 +1348,25 @@
           renderSide();
         }
       } else if (isInPlace) {
+        // Keep mine.pending active across the brief HTTP->SSE handoff so the
+        // breathing green paw transitions seamlessly into is-processing / is-queued
+        // without an intermediate blink; clear automatically if SSE lags.
+        if (mine.id && shouldCommitRead) commitChatRead(mine.id, { immediate: true });
+        clearPendingSayTimer(mine._localId);
+        const lk = mine._localId;
+        if (lk) {
+          pendingSayTimers.set(lk, setTimeout(() => {
+            pendingSayTimers.delete(lk);
+            if (mine.pending && pendingSays.includes(mine)) {
+              mine.pending = false;
+              renderSuper({ force: true });
+            }
+          }, 1500));
+        }
         renderSuper();
+      } else {
+        mine.pending = false;
+        if (mine.id && shouldCommitRead) commitChatRead(mine.id, { immediate: true });
       }
     } else if (r?.entry && shouldCommitRead) {
       commitChatRead(r.entry, { immediate: true });
