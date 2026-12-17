@@ -716,6 +716,9 @@ func codexModelList(ctx context.Context, bin string) []ModelOpt {
 
 func codexModelListWithEnv(ctx context.Context, bin string, env []string) []ModelOpt {
 	cmd := exec.CommandContext(ctx, bin, "app-server")
+	if d := darwinSafeSubprocessDir(""); d != "" {
+		cmd.Dir = d
+	}
 	cmd.Env = env
 	in, _ := cmd.StdinPipe()
 	out, _ := cmd.StdoutPipe()
@@ -931,6 +934,9 @@ func fetchAgyModels(ctx context.Context, bin string) ([]ModelOpt, error) {
 		return nil, nil
 	}
 	cmd := exec.CommandContext(ctx, bin, "models")
+	if d := darwinSafeSubprocessDir(""); d != "" {
+		cmd.Dir = d
+	}
 	cmd.WaitDelay = 500 * time.Millisecond
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
@@ -1073,6 +1079,9 @@ func (s *Server) doubaoModels(ctx context.Context, info *ModelInfo) {
 	dctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(dctx, bin, "model", "list", "--json")
+	if d := darwinSafeSubprocessDir(""); d != "" {
+		cmd.Dir = d
+	}
 	cmd.Env = doubaoEnv(os.Environ())
 	cmd.WaitDelay = 500 * time.Millisecond
 	// Read stdout only: `doubao model list --json` prints progress/telemetry on stderr.
@@ -1223,6 +1232,9 @@ func (s *Server) cursorModels(ctx context.Context, info *ModelInfo) {
 	cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(cctx, bin, "--list-models")
+	if d := darwinSafeSubprocessDir(""); d != "" {
+		cmd.Dir = d
+	}
 	cmd.Env = append(cursorEnv(os.Environ()), "NO_COLOR=1")
 	cmd.WaitDelay = 500 * time.Millisecond
 	out, err := cmd.Output()
@@ -1326,6 +1338,9 @@ func (s *Server) piModels(ctx context.Context, info *ModelInfo) {
 	pctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(pctx, bin, "--list-models", "--offline")
+	if d := darwinSafeSubprocessDir(""); d != "" {
+		cmd.Dir = d
+	}
 	cmd.Env = append(piEnv(os.Environ()), "NO_COLOR=1")
 	cmd.WaitDelay = 500 * time.Millisecond
 	out, err := cmd.Output()
@@ -1532,6 +1547,9 @@ func (s *Server) ompModels(ctx context.Context, info *ModelInfo) {
 	octx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(octx, bin, "models", "--json")
+	if d := darwinSafeSubprocessDir(""); d != "" {
+		cmd.Dir = d
+	}
 	cmd.Env = append(ompEnv(os.Environ()), "NO_COLOR=1")
 	cmd.WaitDelay = 500 * time.Millisecond
 	out, err := cmd.Output()
@@ -1616,7 +1634,11 @@ func findBin(name, home string) string {
 			sh = "/bin/bash"
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-		out, _ := exec.CommandContext(ctx, sh, "-lic", "command -v "+name).Output()
+		cmd := exec.CommandContext(ctx, sh, "-lic", "command -v "+name)
+		if d := darwinSafeSubprocessDir(home); d != "" {
+			cmd.Dir = d
+		}
+		out, _ := cmd.Output()
 		cancel()
 		for _, l := range strings.Split(string(out), "\n") {
 			if l = strings.TrimSpace(l); filepath.IsAbs(l) && isFile(l) {

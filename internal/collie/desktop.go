@@ -158,7 +158,7 @@ func (s *Server) desktopSessions(regs map[int]*claudeReg, listed map[string]bool
 		case "agy":
 			if d.app == appAgyCLI {
 				switch {
-				case !filepath.IsAbs(d.cwd) || shouldSkipMacOSBackgroundPath(s.home, d.cwd) || !tccPermGuard.isDir(d.cwd):
+				case !backgroundWorkdirAvailable(s.home, d.cwd):
 					e.ReadOnly = "原工作目录不可用，可以在这里查看历史记录"
 				case !s.agyCLIResumeData(d.session):
 					e.ReadOnly = "只找到了聊天记录，缺少恢复会话所需的数据"
@@ -185,7 +185,7 @@ func (s *Server) desktopSessions(regs map[int]*claudeReg, listed map[string]bool
 		case "cursor":
 			if d.app == appCursorCLI {
 				switch {
-				case !filepath.IsAbs(d.cwd) || shouldSkipMacOSBackgroundPath(s.home, d.cwd) || !tccPermGuard.isDir(d.cwd):
+				case !backgroundWorkdirAvailable(s.home, d.cwd):
 					e.ReadOnly = "原工作目录不可用，可以在这里查看历史记录"
 				case !s.cursorCLIResumeData(d.session, d.cwd, d.path):
 					e.ReadOnly = "只找到了聊天记录，缺少恢复会话所需的数据"

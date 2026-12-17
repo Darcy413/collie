@@ -398,6 +398,7 @@ func restartDarwinServices(ctx context.Context, exe string, out io.Writer) ([]st
 
 		plist := filepath.Join(home, "Library", "LaunchAgents", label+".plist")
 		hasPlist := false
+		plistUpdated := false
 		if _, serr := updateStat(plist); serr == nil {
 			hasPlist = true
 			if pb, rerr := updateReadFile(plist); rerr == nil {
@@ -407,25 +408,48 @@ func restartDarwinServices(ctx context.Context, exe string, out io.Writer) ([]st
 					}
 					continue
 				}
+				if targetDir := filepath.Join(home, ".collie"); home != "" {
+					if updated, changed := narrowDarwinPlistWorkingDirectory(string(pb), home, targetDir); changed {
+						if mkErr := os.MkdirAll(targetDir, 0o700); mkErr != nil {
+							if out != nil {
+								fmt.Fprintf(out, "• Warning: could not create %s to narrow %s WorkingDirectory: %v\n", targetDir, label, mkErr)
+							}
+						} else if wErr := writeFileAtomic(plist, []byte(updated), filePermOr(plist, 0o644)); wErr != nil {
+							if out != nil {
+								fmt.Fprintf(out, "• Warning: could not update %s WorkingDirectory (%s): %v\n", label, plist, wErr)
+							}
+						} else {
+							plistUpdated = true
+							if out != nil {
+								fmt.Fprintf(out, "✓ Narrowed WorkingDirectory in %s → %s\n", plist, targetDir)
+							}
+						}
+					}
+				}
 			}
 		}
 
-		kCtx, kCancel := context.WithTimeout(ctx, 15*time.Second)
-		kOut, kErr := updateRunCmd(kCtx, "launchctl", "kickstart", "-k", target)
-		kCancel()
-		if kErr == nil {
-			restarted = append(restarted, label)
-			fmt.Fprintf(out, "✓ Restarted service %s (launchd)\n", label)
-			continue
-		}
-
-		if !hasPlist {
-			detail := strings.TrimSpace(string(kOut))
-			if detail == "" {
-				detail = kErr.Error()
+		// When the plist itself was updated (e.g. legacy WorkingDirectory=$HOME
+		// narrowed to ~/.collie), kickstart -k would keep launchd's cached job
+		// definition; go straight to bootout + bootstrap so the new plist takes
+		// effect immediately.
+		if !plistUpdated {
+			kCtx, kCancel := context.WithTimeout(ctx, 15*time.Second)
+			kOut, kErr := updateRunCmd(kCtx, "launchctl", "kickstart", "-k", target)
+			kCancel()
+			if kErr == nil {
+				restarted = append(restarted, label)
+				fmt.Fprintf(out, "✓ Restarted service %s (launchd)\n", label)
+				continue
 			}
-			errs = append(errs, fmt.Sprintf("重启服务 %s 失败（%s），且未找到 %s", label, detail, plist))
-			continue
+			if !hasPlist {
+				detail := strings.TrimSpace(string(kOut))
+				if detail == "" {
+					detail = kErr.Error()
+				}
+				errs = append(errs, fmt.Sprintf("重启服务 %s 失败（%s），且未找到 %s", label, detail, plist))
+				continue
+			}
 		}
 
 		// macOS LaunchConstraints (LWCR / EX_CONFIG 78) fallback: bootout + wait + bootstrap.
@@ -470,7 +494,11 @@ func restartDarwinServices(ctx context.Context, exe string, out io.Writer) ([]st
 			if detail == "" {
 				detail = bootErr.Error()
 			}
-			errs = append(errs, fmt.Sprintf("重启服务 %s 失败（kickstart 失败后 bootout+bootstrap 仍失败：%s）；请手动运行：launchctl bootout %s ; launchctl bootstrap %s %s", label, detail, target, domain, plist))
+			cause := "kickstart 失败后 bootout+bootstrap 仍失败"
+			if plistUpdated {
+				cause = "更新 plist 后 bootout+bootstrap 失败"
+			}
+			errs = append(errs, fmt.Sprintf("重启服务 %s 失败（%s：%s）；请手动运行：launchctl bootout %s ; launchctl bootstrap %s %s", label, cause, detail, target, domain, plist))
 			continue
 		}
 		restarted = append(restarted, label)

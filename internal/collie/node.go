@@ -81,6 +81,7 @@ func runNode(args []string) {
 		*sock = filepath.Join(dir, "herdr.sock")
 	}
 	os.MkdirAll(dir, 0o700)
+	ensureDarwinDaemonWorkdir(home, dir, "com.collie.node", *isolated)
 
 	cfg, ok := loadNodeConfig()
 	if *code != "" {

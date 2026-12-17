@@ -157,6 +157,9 @@ func execGHToken(ctx context.Context, bin string, timeout time.Duration) (string
 	cctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(cctx, bin, "auth", "token")
+	if d := darwinSafeSubprocessDir(""); d != "" {
+		cmd.Dir = d
+	}
 	configureCLIProcGroup(cmd)
 	cmd.WaitDelay = time.Second
 	var outBuf, errBuf bytes.Buffer

@@ -451,13 +451,13 @@ func (s *Server) locateExternal(e *External, p *proc) {
 		if e.Cwd == "" {
 			return
 		}
-		wantCwd := normPath(e.Cwd)
+		wantCwd := normPathForHome(s.home, e.Cwd)
 		index := agyWorkspaces(filepath.Dir(brain))
 		var bestAt time.Time
 		for id, wss := range index {
 			match := false
 			for _, w := range wss {
-				if normPath(w) == wantCwd {
+				if normPathForHome(s.home, w) == wantCwd {
 					match = true
 					break
 				}

@@ -1936,8 +1936,14 @@ func (sp *Super) isRouterOwnDir(dir string) bool {
 		return true
 	}
 	if rr := sp.resolvedRouterDir(); rr != "" {
-		if resolved, err := filepath.EvalSymlinks(cleanDir); err == nil && filepath.Clean(resolved) == rr {
-			return true
+		home := ""
+		if sp.s != nil {
+			home = sp.s.home
+		}
+		if !shouldSkipMacOSBackgroundPath(home, cleanDir) {
+			if resolved, err := filepath.EvalSymlinks(cleanDir); err == nil && filepath.Clean(resolved) == rr {
+				return true
+			}
 		}
 	}
 	return false
@@ -2129,8 +2135,10 @@ func trustDialogFor(screen, dir, tilde string) bool {
 	if tilde != "" && tilde != "~" {
 		addCand(tilde)
 	}
-	if resolved, err := filepath.EvalSymlinks(cleanDir); err == nil && resolved != "" {
-		addCand(filepath.Clean(resolved))
+	if !shouldSkipMacOSBackgroundPath("", cleanDir) {
+		if resolved, err := filepath.EvalSymlinks(cleanDir); err == nil && resolved != "" {
+			addCand(filepath.Clean(resolved))
+		}
 	}
 	for _, cand := range exactCands {
 		if containsTrustPath(screen, cand, false) {

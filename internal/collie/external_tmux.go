@@ -105,7 +105,7 @@ func (s *Server) locateTmuxCodex(e *External, p *proc, title string, names map[s
 		path, format := s.findTranscript("codex", "id", id, "", "")
 		if path != "" {
 			metaID, cwd := codexMeta(path)
-			if metaID == id && sameDir(cwd, e.Cwd) {
+			if metaID == id && sameDirForHome(s.home, cwd, e.Cwd) {
 				e.Session, e.path, e.format, e.Title = id, path, format, title
 				return true
 			}

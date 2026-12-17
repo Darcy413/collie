@@ -22,6 +22,10 @@ import (
 // multiple panes in the same directory never cross-talk.
 
 func sameDir(a, b string) bool {
+	return sameDirForHome("", a, b)
+}
+
+func sameDirForHome(home, a, b string) bool {
 	if a == "" || b == "" {
 		return false
 	}
@@ -30,7 +34,7 @@ func sameDir(a, b string) bool {
 	if a == b {
 		return true
 	}
-	if shouldSkipMacOSBackgroundPath("", a) || shouldSkipMacOSBackgroundPath("", b) {
+	if shouldSkipMacOSBackgroundPath(home, a) || shouldSkipMacOSBackgroundPath(home, b) {
 		return false
 	}
 	ra, err1 := tccPermGuard.evalSymlinks(a)
@@ -469,7 +473,7 @@ func (s *Server) canBindCodexTitleSession(pane, cwd, id string) (string, bool) {
 	if meta.subagent {
 		return "", false
 	}
-	if cwd != "" && meta.cwd != "" && !sameDir(meta.cwd, cwd) {
+	if cwd != "" && meta.cwd != "" && !sameDirForHome(s.home, meta.cwd, cwd) {
 		return "", false
 	}
 	if since, known := s.startedAt(pane); known && s.boundSessionFor("codex", pane) == "" {
@@ -554,7 +558,7 @@ func (s *Server) guessCodex(root, pane, cwd string) string {
 		if meta.id != "" && excluded[meta.id] {
 			return true
 		}
-		if !sameDir(meta.cwd, cwd) {
+		if !sameDirForHome(s.home, meta.cwd, cwd) {
 			return true
 		}
 		if known {

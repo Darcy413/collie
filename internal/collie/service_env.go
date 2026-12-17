@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -198,10 +199,140 @@ func xmlEscapePlist(s string) string {
 }
 
 var (
-	plistEnvKeyRe    = regexp.MustCompile(`<key>\s*EnvironmentVariables\s*</key>`)
-	plistDictTokenRe = regexp.MustCompile(`<dict>|</dict>`)
-	plistPairRe      = regexp.MustCompile(`<key>([^<]+)</key>\s*<string>(.*?)</string>`)
+	plistEnvKeyRe        = regexp.MustCompile(`<key>\s*EnvironmentVariables\s*</key>`)
+	plistDictTokenRe     = regexp.MustCompile(`<dict>|</dict>`)
+	plistPairRe          = regexp.MustCompile(`<key>([^<]+)</key>\s*<string>(.*?)</string>`)
+	plistWorkingDirKeyRe = regexp.MustCompile(`(?s)(<key>\s*WorkingDirectory\s*</key>\s*<string>)(.*?)(</string>)`)
 )
+
+func unescapePlistXML(s string) string {
+	r := strings.NewReplacer("&amp;", "&", "&lt;", "<", "&gt;", ">", "&quot;", `"`, "&apos;", "'")
+	return r.Replace(strings.TrimSpace(s))
+}
+
+// sameDarwinHomePath reports whether raw refers to home (including "~",
+// trailing slashes, or symlink-resolved home such as /var vs /private/var).
+func sameDarwinHomePath(raw, home string) bool {
+	home = strings.TrimSpace(home)
+	if home == "" {
+		return false
+	}
+	raw = strings.TrimSpace(raw)
+	if raw == "~" || raw == "~/" {
+		return true
+	}
+	if raw == "" {
+		return false
+	}
+	cleanRaw := filepath.Clean(raw)
+	cleanHome := filepath.Clean(home)
+	if cleanRaw == cleanHome {
+		return true
+	}
+	if rh, err := filepath.EvalSymlinks(cleanHome); err == nil && rh != "" {
+		if cleanRaw == filepath.Clean(rh) {
+			return true
+		}
+	}
+	if rr, err := filepath.EvalSymlinks(cleanRaw); err == nil && rr != "" {
+		cleanRR := filepath.Clean(rr)
+		if cleanRR == cleanHome {
+			return true
+		}
+		if rh, err := filepath.EvalSymlinks(cleanHome); err == nil && rh != "" && cleanRR == filepath.Clean(rh) {
+			return true
+		}
+	}
+	return false
+}
+
+// narrowDarwinPlistWorkingDirectory surgically rewrites a legacy launchd
+// plist's <key>WorkingDirectory</key><string>...</string> from $HOME (or "~")
+// to targetWorkDir (typically $HOME/.collie). Every other key, custom
+// WorkingDirectory, and surrounding XML formatting remain untouched.
+func narrowDarwinPlistWorkingDirectory(plist, home, targetWorkDir string) (string, bool) {
+	home = strings.TrimSpace(home)
+	targetWorkDir = strings.TrimSpace(targetWorkDir)
+	if home == "" || targetWorkDir == "" || sameDarwinHomePath(targetWorkDir, home) {
+		return plist, false
+	}
+	targetClean := filepath.Clean(targetWorkDir)
+	m := plistWorkingDirKeyRe.FindStringSubmatchIndex(plist)
+	if m == nil {
+		return plist, false
+	}
+	cur := unescapePlistXML(plist[m[4]:m[5]])
+	if !sameDarwinHomePath(cur, home) {
+		return plist, false
+	}
+	updated := plist[:m[4]] + xmlEscapePlist(targetClean) + plist[m[5]:]
+	return updated, updated != plist
+}
+
+// migrateDarwinPlistWorkingDirectoryFile checks plistPath on disk and, when
+// its ProgramArguments[0] matches exe (if exe != "") and its WorkingDirectory
+// is still $HOME, creates targetWorkDir and atomically rewrites the plist to
+// use targetWorkDir.
+func migrateDarwinPlistWorkingDirectoryFile(plistPath, exe, home, targetWorkDir string) (bool, error) {
+	raw, err := os.ReadFile(plistPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		return false, err
+	}
+	if exe != "" {
+		if svcBin := parsePlistProgram(raw); svcBin != "" && !sameExecutablePath(svcBin, exe) {
+			return false, nil
+		}
+	}
+	updated, changed := narrowDarwinPlistWorkingDirectory(string(raw), home, targetWorkDir)
+	if !changed {
+		return false, nil
+	}
+	if err := os.MkdirAll(targetWorkDir, 0o700); err != nil {
+		return false, err
+	}
+	if err := writeFileAtomic(plistPath, []byte(updated), filePermOr(plistPath, 0o644)); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// ensureDarwinDaemonWorkdir protects macOS background daemons (including
+// existing installs upgraded in-place via syscall.Exec) from running in $HOME:
+//  1. If the process's current working directory is $HOME, chdir into dir
+//     (~/.collie) immediately so every child subprocess inherits ~/.collie.
+//  2. When running with the standard ~/.collie data dir (non-isolated), repair
+//     any legacy WorkingDirectory=$HOME in ~/Library/LaunchAgents/<label>.plist
+//     matching the current executable so future launchd restarts stay narrowed.
+func ensureDarwinDaemonWorkdir(home, dir, label string, isolated bool) {
+	if updateGOOS() != "darwin" || strings.TrimSpace(home) == "" || strings.TrimSpace(dir) == "" {
+		return
+	}
+	if wd, err := os.Getwd(); err == nil && sameDarwinHomePath(wd, home) && !sameDarwinHomePath(dir, home) {
+		if err := os.Chdir(dir); err == nil {
+			log.Printf("narrowed macOS daemon working directory from %s to %s", wd, dir)
+		}
+	}
+	if isolated || label == "" {
+		return
+	}
+	defaultDir := filepath.Join(filepath.Clean(home), ".collie")
+	if filepath.Clean(dir) != defaultDir {
+		return
+	}
+	exe, err := executablePath()
+	if err != nil || strings.TrimSpace(exe) == "" {
+		return
+	}
+	plistPath := filepath.Join(home, "Library", "LaunchAgents", label+".plist")
+	if migrated, merr := migrateDarwinPlistWorkingDirectoryFile(plistPath, exe, home, defaultDir); merr != nil {
+		log.Printf("narrow launchd WorkingDirectory in %s: %v", plistPath, merr)
+	} else if migrated {
+		log.Printf("narrowed launchd WorkingDirectory in %s to %s", plistPath, defaultDir)
+	}
+}
 
 // matchPlistDictEnd returns the [start,end) byte range of the closing
 // </dict> that matches the <dict> opening at openStart (depth-scanned so
@@ -557,17 +688,39 @@ func syncDarwinTarget(t serviceTarget, kvs []envKV, opts serviceSyncOptions, out
 	if err != nil {
 		return fmt.Errorf("merge proxy environment into %s: %w", t.PlistFile, err)
 	}
+	home, _ := serviceHomeDir()
+	narrowedWorkDir := false
+	targetWorkDir := ""
+	if home != "" {
+		targetWorkDir = filepath.Join(home, ".collie")
+		if narrowed, changed := narrowDarwinPlistWorkingDirectory(merged, home, targetWorkDir); changed {
+			merged = narrowed
+			narrowedWorkDir = true
+		}
+	}
 	if opts.DryRun {
 		fmt.Fprintf(out, "[dry-run] 将更新 %s 的 EnvironmentVariables：\n", t.PlistFile)
 		for _, kv := range kvs {
 			fmt.Fprintf(out, "  %s=%s\n", kv.Key, kv.Value)
 		}
+		if narrowedWorkDir {
+			fmt.Fprintf(out, "[dry-run] 同时收窄 WorkingDirectory → %s\n", targetWorkDir)
+		}
 		return nil
+	}
+	if narrowedWorkDir {
+		if err := os.MkdirAll(targetWorkDir, 0o700); err != nil {
+			return fmt.Errorf("create working directory %s: %w", targetWorkDir, err)
+		}
 	}
 	if err := writeFileAtomic(t.PlistFile, []byte(merged), filePermOr(t.PlistFile, 0o644)); err != nil {
 		return fmt.Errorf("write plist %s: %w", t.PlistFile, err)
 	}
-	fmt.Fprintf(out, "✓ 已更新 launchd plist：%s（EnvironmentVariables 已合并，其余配置保留）\n", t.PlistFile)
+	if narrowedWorkDir {
+		fmt.Fprintf(out, "✓ 已更新 launchd plist：%s（EnvironmentVariables 已合并，WorkingDirectory 已收窄至 %s，其余配置保留）\n", t.PlistFile, targetWorkDir)
+	} else {
+		fmt.Fprintf(out, "✓ 已更新 launchd plist：%s（EnvironmentVariables 已合并，其余配置保留）\n", t.PlistFile)
+	}
 	if opts.NoRestart {
 		fmt.Fprintln(out, "  （--no-restart 未重载；重新运行本命令或 bootout/bootstrap 后生效）")
 		return nil

@@ -645,3 +645,60 @@ func TestCLIServiceCommandDispatch(t *testing.T) {
 		t.Error("cliCommands must register \"service\"")
 	}
 }
+
+func TestCLIServiceSyncEnvDarwinNarrowsLegacyWorkingDirectory(t *testing.T) {
+	oldGOOS := serviceGOOS
+	serviceGOOS = "darwin"
+	t.Cleanup(func() { serviceGOOS = oldGOOS })
+
+	tmp := t.TempDir()
+	home := filepath.Join(tmp, "home")
+	agentDir := filepath.Join(home, "Library", "LaunchAgents")
+	if err := os.MkdirAll(agentDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	plistPath := filepath.Join(agentDir, "com.collie.hub.plist")
+	legacy := `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.collie.hub</string>
+  <key>EnvironmentVariables</key>
+  <dict><key>PATH</key><string>/usr/local/bin:/usr/bin:/bin</string></dict>
+  <key>WorkingDirectory</key><string>` + home + `</string>
+</dict>
+</plist>`
+	if err := os.WriteFile(plistPath, []byte(legacy), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	env := []string{"http_proxy=http://proxy.example.com:3128"}
+
+	// Dry-run reports narrowing without writing plist or creating ~/.collie.
+	dry := &strings.Builder{}
+	if err := runServiceSyncEnv(serviceSyncOptions{Target: "hub", DryRun: true}, env, dry); err != nil {
+		t.Fatalf("dry-run failed: %v", err)
+	}
+	if !strings.Contains(dry.String(), "收窄 WorkingDirectory") {
+		t.Fatalf("dry-run output missing WorkingDirectory note:\n%s", dry.String())
+	}
+	if raw, _ := os.ReadFile(plistPath); string(raw) != legacy {
+		t.Fatalf("dry-run modified plist:\n%s", string(raw))
+	}
+
+	// Real sync (--no-restart) narrows WorkingDirectory and creates ~/.collie.
+	out := &strings.Builder{}
+	if err := runServiceSyncEnv(serviceSyncOptions{Target: "hub", NoRestart: true}, env, out); err != nil {
+		t.Fatalf("sync failed: %v", err)
+	}
+	wantDir := filepath.Join(home, ".collie")
+	gotBytes, err := os.ReadFile(plistPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(gotBytes), "<key>WorkingDirectory</key><string>"+wantDir+"</string>") {
+		t.Fatalf("expected WorkingDirectory narrowed to %s:\n%s", wantDir, string(gotBytes))
+	}
+	if fi, err := os.Stat(wantDir); err != nil || !fi.IsDir() {
+		t.Fatalf("expected %s to exist, err=%v", wantDir, err)
+	}
+}

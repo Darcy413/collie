@@ -231,14 +231,23 @@ func agySessionForPane(pane string) string {
 }
 
 // normPath canonicalizes a filesystem path, resolving symlinks when possible
-// so e.g. /home/<user>/... and /data00/home/<user>/... compare equal.
+// so e.g. /home/<user>/... and /data00/home/<user>/... compare equal. On macOS
+// without Full Disk Access, TCC-protected paths (such as ~/Documents, ~/Desktop,
+// ~/Downloads, ~/Library/Containers) stay lexically normalized so background
+// matching never triggers a TCC prompt via EvalSymlinks.
 func normPath(p string) string {
+	return normPathForHome("", p)
+}
+
+func normPathForHome(home, p string) string {
 	if p == "" {
 		return ""
 	}
 	p = filepath.Clean(p)
-	if r, err := filepath.EvalSymlinks(p); err == nil {
-		p = r
+	if !shouldSkipMacOSBackgroundPath(home, p) {
+		if r, err := tccPermGuard.evalSymlinks(p); err == nil && r != "" {
+			p = r
+		}
 	}
 	return strings.TrimSuffix(p, string(filepath.Separator))
 }
@@ -488,7 +497,7 @@ func (s *Server) guessAgy(brain, pane, cwd string) string {
 	if !tccPermGuard.isDir(brain) {
 		return ""
 	}
-	cwd = normPath(cwd)
+	cwd = normPathForHome(s.home, cwd)
 	cutoff6h := time.Now().Add(-6 * time.Hour)
 	modFloor := cutoff6h
 	if known {
@@ -510,7 +519,7 @@ func (s *Server) guessAgy(brain, pane, cwd string) string {
 		}
 		match := false
 		for _, w := range wss {
-			if normPath(w) == cwd {
+			if normPathForHome(s.home, w) == cwd {
 				match = true
 				break
 			}

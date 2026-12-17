@@ -52,6 +52,10 @@ func claudeProjectSlug(cwd string) string {
 }
 
 func claudeProjectDirs(root, cwd string) []string {
+	return claudeProjectDirsForHome("", root, cwd)
+}
+
+func claudeProjectDirsForHome(home, root, cwd string) []string {
 	if root == "" || cwd == "" {
 		return nil
 	}
@@ -70,7 +74,7 @@ func claudeProjectDirs(root, cwd string) []string {
 		dirs = append(dirs, d)
 	}
 	add(cwd)
-	if !shouldSkipMacOSBackgroundPath("", cwd) {
+	if !shouldSkipMacOSBackgroundPath(home, cwd) {
 		if real, err := tccPermGuard.evalSymlinks(cwd); err == nil && real != "" {
 			add(real)
 		}
@@ -309,6 +313,10 @@ func claudeProjectSubdirsSorted(projectsRoot string, minMod time.Time) []project
 // cache (O(1) isFile check on hit), then direct cwd project directories, and
 // finally mtime-sorted project subdirectories.
 func findClaudeSessionByID(root, id, cwd string) string {
+	return findClaudeSessionByIDForHome("", root, id, cwd)
+}
+
+func findClaudeSessionByIDForHome(home, root, id, cwd string) string {
 	if root == "" || id == "" || strings.ContainsAny(id, "/*?[\\") {
 		return ""
 	}
@@ -339,7 +347,7 @@ func findClaudeSessionByID(root, id, cwd string) string {
 
 	checked := map[string]bool{}
 	if cwd != "" {
-		for _, dir := range claudeProjectDirs(root, cwd) {
+		for _, dir := range claudeProjectDirsForHome(home, root, cwd) {
 			checked[dir] = true
 			p := filepath.Join(dir, id+".jsonl")
 			if tccPermGuard.isFile(p) {
@@ -368,7 +376,7 @@ func findClaudeSessionByID(root, id, cwd string) string {
 func (s *Server) guessClaude(root, pane, cwd string) string {
 	if sess := s.boundSessionFor("claude", pane); sess != "" {
 		if root != "" {
-			if p := findClaudeSessionByID(root, sess, cwd); p != "" {
+			if p := findClaudeSessionByIDForHome(s.home, root, sess, cwd); p != "" {
 				claimTranscript(p, pane)
 				return p
 			}
@@ -432,7 +440,7 @@ func (s *Server) guessClaude(root, pane, cwd string) string {
 			return
 		}
 		if meta.cwd != "" {
-			if !sameDir(meta.cwd, cwd) {
+			if !sameDirForHome(s.home, meta.cwd, cwd) {
 				return
 			}
 		} else if requireMetaCwd {
@@ -473,7 +481,7 @@ func (s *Server) guessClaude(root, pane, cwd string) string {
 	// Fast path: check project directories derived directly from cwd (and its
 	// resolved symlink target).
 	checkedDirs := map[string]bool{}
-	for _, dir := range claudeProjectDirs(root, cwd) {
+	for _, dir := range claudeProjectDirsForHome(s.home, root, cwd) {
 		checkedDirs[dir] = true
 		entries, err := tccPermGuard.readDir(dir)
 		if err != nil {

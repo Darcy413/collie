@@ -40,10 +40,12 @@ func trustAgyFolder(home, dir string) error {
 		return fmt.Errorf("not an absolute folder: %q", dir)
 	}
 	want := []string{filepath.Clean(dir)}
-	if r, err := filepath.EvalSymlinks(dir); err == nil && r != "" {
-		r = filepath.Clean(r)
-		if !slices.Contains(want, r) {
-			want = append(want, r)
+	if !shouldSkipMacOSBackgroundPath(home, dir) {
+		if r, err := filepath.EvalSymlinks(dir); err == nil && r != "" {
+			r = filepath.Clean(r)
+			if !slices.Contains(want, r) {
+				want = append(want, r)
+			}
 		}
 	}
 	trustFileMu.Lock()
@@ -92,10 +94,12 @@ func trustClaudeFolder(home, dir string) error {
 		return fmt.Errorf("not an absolute folder: %q", dir)
 	}
 	want := []string{filepath.Clean(dir)}
-	if r, err := filepath.EvalSymlinks(dir); err == nil && r != "" {
-		r = filepath.Clean(r)
-		if !slices.Contains(want, r) {
-			want = append(want, r)
+	if !shouldSkipMacOSBackgroundPath(home, dir) {
+		if r, err := filepath.EvalSymlinks(dir); err == nil && r != "" {
+			r = filepath.Clean(r)
+			if !slices.Contains(want, r) {
+				want = append(want, r)
+			}
 		}
 	}
 	trustFileMu.Lock()

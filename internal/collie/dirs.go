@@ -244,7 +244,7 @@ func (s *Server) readLocalDirs(ctx context.Context, rawPath string, showHidden b
 	resp.Prefix = prefix
 	resp.Hidden = wantHidden
 
-	dirs, truncated, note := scanSubdirs(ctx, browseDir, prefix, wantHidden)
+	dirs, truncated, note := scanSubdirs(ctx, home, browseDir, prefix, wantHidden)
 	resp.Dirs = dirs
 	resp.Truncated = truncated
 	if note != "" {
@@ -257,7 +257,7 @@ func (s *Server) readLocalDirs(ctx context.Context, rawPath string, showHidden b
 	return resp
 }
 
-func scanSubdirs(ctx context.Context, dir, prefix string, showHidden bool) ([]string, bool, string) {
+func scanSubdirs(ctx context.Context, home, dir, prefix string, showHidden bool) ([]string, bool, string) {
 	f, err := os.Open(dir)
 	if err != nil {
 		if os.IsPermission(err) {
@@ -273,6 +273,7 @@ func scanSubdirs(ctx context.Context, dir, prefix string, showHidden bool) ([]st
 	scanned := 0
 	truncated := false
 	timedOut := false
+	dirProtected := isMacOSTCCProtectedPath(home, dir)
 
 	for {
 		if ctx.Err() != nil || time.Now().After(deadline) {
@@ -301,7 +302,19 @@ func scanSubdirs(ctx context.Context, dir, prefix string, showHidden bool) ([]st
 					truncated = true
 					break
 				}
-				if isDir(filepath.Join(dir, name)) {
+				linkPath := filepath.Join(dir, name)
+				if !dirProtected {
+					if target, rerr := os.Readlink(linkPath); rerr == nil && target != "" {
+						resolved := target
+						if !filepath.IsAbs(resolved) {
+							resolved = filepath.Join(dir, resolved)
+						}
+						if shouldSkipMacOSBackgroundPath(home, resolved) {
+							continue
+						}
+					}
+				}
+				if isDir(linkPath) {
 					found = append(found, name)
 				}
 			}

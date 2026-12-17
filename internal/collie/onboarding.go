@@ -192,6 +192,9 @@ func onbVersionProbe(path string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, path, "--version")
+	if d := darwinSafeSubprocessDir(""); d != "" {
+		cmd.Dir = d
+	}
 	out, err := cmd.Output()
 	if err != nil {
 		if ee, ok := err.(*exec.ExitError); ok && len(ee.Stderr) > 0 {

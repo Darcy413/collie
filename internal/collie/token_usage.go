@@ -573,7 +573,7 @@ func collectRecentTokenFiles(ctx context.Context, roots tokenUsageRoots, cutoff 
 			if ctx.Err() != nil || tccPermGuard.isDenied(dir) {
 				return
 			}
-			entries, err := os.ReadDir(dir)
+			entries, err := tccPermGuard.readDir(dir)
 			if err != nil {
 				return
 			}

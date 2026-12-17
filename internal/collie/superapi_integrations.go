@@ -193,7 +193,11 @@ func probeLocalLarkOpenID() (openID, who, problem string) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, bin, "auth", "status").Output()
+	cmd := exec.CommandContext(ctx, bin, "auth", "status")
+	if d := darwinSafeSubprocessDir(home); d != "" {
+		cmd.Dir = d
+	}
+	out, err := cmd.Output()
 	var st struct {
 		Identities struct {
 			User struct {

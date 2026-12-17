@@ -935,6 +935,9 @@ func (s *Server) pluginModels(ctx context.Context, info *ModelInfo, spec *AgentP
 		if bin != "" {
 			pctx, cancel := context.WithTimeout(ctx, pluginModelsProbeTTL)
 			cmd := exec.CommandContext(pctx, bin, args...)
+			if d := darwinSafeSubprocessDir(""); d != "" {
+				cmd.Dir = d
+			}
 			cmd.Env = mergePluginEnv(sanitizePluginBaseEnv(os.Environ()), spec.Env)
 			out, err := cmd.Output()
 			cancel()

@@ -855,3 +855,201 @@ func TestCLIUpdateAllHandles202QueuedHub(t *testing.T) {
 		}
 	}
 }
+
+func TestDarwinPlistWorkingDirectoryMigration(t *testing.T) {
+	t.Run("narrowDarwinPlistWorkingDirectory rewrites only $HOME and preserves everything else", func(t *testing.T) {
+		home := "/Users/alice"
+		target := "/Users/alice/.collie"
+
+		legacy := `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.collie.hub</string>
+  <key>WorkingDirectory</key><string>/Users/alice</string>
+  <key>KeepAlive</key><true/>
+</dict>
+</plist>`
+		got, changed := narrowDarwinPlistWorkingDirectory(legacy, home, target)
+		if !changed {
+			t.Fatal("expected legacy $HOME WorkingDirectory to be narrowed")
+		}
+		if !strings.Contains(got, `<key>WorkingDirectory</key><string>/Users/alice/.collie</string>`) {
+			t.Fatalf("unexpected narrowed plist:\n%s", got)
+		}
+		if !strings.Contains(got, `<key>KeepAlive</key><true/>`) || !strings.Contains(got, `<key>Label</key><string>com.collie.hub</string>`) {
+			t.Fatalf("other keys were altered:\n%s", got)
+		}
+
+		// Re-running on already narrowed plist is a strict no-op.
+		got2, changed2 := narrowDarwinPlistWorkingDirectory(got, home, target)
+		if changed2 || got2 != got {
+			t.Fatalf("expected idempotent no-op, changed=%v", changed2)
+		}
+
+		// Trailing slash or "~" is also narrowed.
+		tildePlist := strings.Replace(legacy, "/Users/alice", "~", 1)
+		if outT, ch := narrowDarwinPlistWorkingDirectory(tildePlist, home, target); !ch || !strings.Contains(outT, target) {
+			t.Fatalf("expected tilde WorkingDirectory to narrow, changed=%v\n%s", ch, outT)
+		}
+
+		// Custom WorkingDirectory must NOT be overwritten.
+		custom := strings.Replace(legacy, "/Users/alice", "/Users/alice/custom-collie", 1)
+		if outC, ch := narrowDarwinPlistWorkingDirectory(custom, home, target); ch || outC != custom {
+			t.Fatalf("custom WorkingDirectory must be preserved, changed=%v\n%s", ch, outC)
+		}
+
+		// Missing WorkingDirectory key stays untouched.
+		noWD := `<plist><dict><key>Label</key><string>com.collie.hub</string></dict></plist>`
+		if outN, ch := narrowDarwinPlistWorkingDirectory(noWD, home, target); ch || outN != noWD {
+			t.Fatalf("plist without WorkingDirectory must be untouched, changed=%v", ch)
+		}
+	})
+
+	t.Run("restartDarwinServices migrates legacy $HOME plist and reloads via bootout+bootstrap", func(t *testing.T) {
+		saveUpdateCLIHooks(t)
+		updateGOOS = func() string { return "darwin" }
+		home := t.TempDir()
+		updateHomeDir = func() (string, error) { return home, nil }
+		updateUID = func() string { return "501" }
+
+		exe := filepath.Join(home, ".local", "bin", "collie")
+		plistDir := filepath.Join(home, "Library", "LaunchAgents")
+		if err := os.MkdirAll(plistDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		plist := filepath.Join(plistDir, "com.collie.hub.plist")
+		legacy := "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>\n" +
+			"  <key>Label</key><string>com.collie.hub</string>\n" +
+			"  <key>ProgramArguments</key><array><string>" + exe + "</string></array>\n" +
+			"  <key>WorkingDirectory</key><string>" + home + "</string>\n" +
+			"</dict></plist>\n"
+		if err := os.WriteFile(plist, []byte(legacy), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		bootedOut := false
+		var calls []string
+		updateRunCmd = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+			cmd := name + " " + strings.Join(args, " ")
+			calls = append(calls, cmd)
+			switch cmd {
+			case "launchctl print gui/501/com.collie.node":
+				return []byte("Could not find service"), errors.New("exit status 113")
+			case "launchctl print gui/501/com.collie.hub":
+				if bootedOut {
+					return []byte("Could not find service"), errors.New("exit status 113")
+				}
+				return []byte("state = running"), nil
+			case "launchctl bootout gui/501/com.collie.hub":
+				bootedOut = true
+				return nil, nil
+			case "launchctl bootstrap gui/501 " + plist:
+				return nil, nil
+			default:
+				return nil, fmt.Errorf("unexpected cmd: %s", cmd)
+			}
+		}
+
+		var out bytes.Buffer
+		restarted, err := restartLocalServices(context.Background(), exe, &out)
+		if err != nil {
+			t.Fatalf("restartLocalServices failed: %v", err)
+		}
+		if len(restarted) != 1 || restarted[0] != "com.collie.hub" {
+			t.Fatalf("restarted = %v, want [com.collie.hub]", restarted)
+		}
+		rawAfter, err := os.ReadFile(plist)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantWorkDir := filepath.Join(home, ".collie")
+		if !strings.Contains(string(rawAfter), "<key>WorkingDirectory</key><string>"+wantWorkDir+"</string>") {
+			t.Fatalf("plist WorkingDirectory not migrated:\n%s", string(rawAfter))
+		}
+		if fi, err := os.Stat(wantWorkDir); err != nil || !fi.IsDir() {
+			t.Fatalf("expected target dir %s to be created, err=%v", wantWorkDir, err)
+		}
+		joined := strings.Join(calls, "\n")
+		if strings.Contains(joined, "kickstart") {
+			t.Fatalf("must skip kickstart -k and use bootout+bootstrap when plist changed; calls:\n%s", joined)
+		}
+		for _, want := range []string{
+			"launchctl bootout gui/501/com.collie.hub",
+			"launchctl bootstrap gui/501 " + plist,
+		} {
+			if !strings.Contains(joined, want) {
+				t.Fatalf("missing call %q in:\n%s", want, joined)
+			}
+		}
+		if !strings.Contains(out.String(), "Narrowed WorkingDirectory") {
+			t.Fatalf("expected narrowing message in output:\n%s", out.String())
+		}
+	})
+
+	t.Run("ensureDarwinDaemonWorkdir chdirs off $HOME and heals matching plist on in-place exec", func(t *testing.T) {
+		saveUpdateCLIHooks(t)
+		updateGOOS = func() string { return "darwin" }
+
+		origWD, err := os.Getwd()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chdir(origWD) })
+
+		home := t.TempDir()
+		collieData := filepath.Join(home, ".collie")
+		exe := filepath.Join(home, ".local", "bin", "collie")
+		if err := os.MkdirAll(collieData, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Dir(exe), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(exe, []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		executablePath = func() (string, error) { return exe, nil }
+
+		plistDir := filepath.Join(home, "Library", "LaunchAgents")
+		if err := os.MkdirAll(plistDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		plist := filepath.Join(plistDir, "com.collie.hub.plist")
+		legacy := "<plist><dict><key>ProgramArguments</key><array><string>" + exe + "</string></array>" +
+			"<key>WorkingDirectory</key><string>" + home + "</string></dict></plist>"
+		if err := os.WriteFile(plist, []byte(legacy), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		// Simulate daemon inherited cwd=$HOME across syscall.Exec.
+		if err := os.Chdir(home); err != nil {
+			t.Fatal(err)
+		}
+		ensureDarwinDaemonWorkdir(home, collieData, "com.collie.hub", false)
+
+		gotWD, err := os.Getwd()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if normPath(gotWD) != normPath(collieData) {
+			t.Fatalf("process cwd = %q, want %q", gotWD, collieData)
+		}
+		after, err := os.ReadFile(plist)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(after), "<key>WorkingDirectory</key><string>"+collieData+"</string>") {
+			t.Fatalf("expected daemon startup to heal legacy plist WorkingDirectory:\n%s", string(after))
+		}
+
+		// Isolated mode must never touch the global LaunchAgent plist.
+		if err := os.WriteFile(plist, []byte(legacy), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		ensureDarwinDaemonWorkdir(home, collieData, "com.collie.hub", true)
+		afterIso, _ := os.ReadFile(plist)
+		if string(afterIso) != legacy {
+			t.Fatalf("isolated mode must not modify LaunchAgent plist:\n%s", string(afterIso))
+		}
+	})
+}

@@ -373,7 +373,11 @@ func (sp *Super) locateClaudeWorkerSessionJSONL(localPane, sess, cwd, workerName
 	var bestMod time.Time
 	bestExact := false
 	recentCutoff := time.Now().Add(-claudeFallbackRecentModWindow)
-	for _, dir := range claudeProjectDirs(root, cwd) {
+	home := ""
+	if sp != nil && sp.s != nil {
+		home = sp.s.home
+	}
+	for _, dir := range claudeProjectDirsForHome(home, root, cwd) {
 		entries, err := tccPermGuard.readDir(dir)
 		if err != nil {
 			continue
@@ -400,7 +404,7 @@ func (sp *Super) locateClaudeWorkerSessionJSONL(localPane, sess, cwd, workerName
 			if meta.workerName != "" && workerName != "" && meta.workerName != workerName {
 				continue
 			}
-			if meta.cwd != "" && !sameDir(meta.cwd, cwd) {
+			if meta.cwd != "" && !sameDirForHome(home, meta.cwd, cwd) {
 				continue
 			}
 			exact := workerName != "" && meta.workerName == workerName

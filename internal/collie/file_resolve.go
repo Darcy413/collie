@@ -89,6 +89,7 @@ func (s *Server) resolveFileSubdirFallback(r *http.Request) (resolved string, ca
 	}
 	hits := make([]string, 0, 2)
 	scanned := 0
+	cwdProtected := isMacOSTCCProtectedPath(s.home, cwdAbs)
 	for _, ent := range entries {
 		if scanned >= fileSubdirScanMax {
 			break
@@ -102,8 +103,15 @@ func (s *Server) resolveFileSubdirFallback(r *http.Request) (resolved string, ca
 		if !ent.IsDir() {
 			continue
 		}
+		subdir := filepath.Join(cwdAbs, name)
+		// Never speculatively cross from an unprotected root (such as $HOME)
+		// into macOS TCC-gated folders (~/Documents, ~/Desktop, ~/Downloads,
+		// ~/Library/Containers, etc.) when Full Disk Access is not granted.
+		if !cwdProtected && shouldSkipMacOSBackgroundPath(s.home, subdir) {
+			continue
+		}
 		scanned++
-		hit := filepath.Join(cwdAbs, name, rel)
+		hit := filepath.Join(subdir, rel)
 		fi, err := os.Stat(hit)
 		if err != nil || fi.IsDir() {
 			continue

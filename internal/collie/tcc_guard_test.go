@@ -1,8 +1,12 @@
 package collie
 
 import (
+	"context"
+	"database/sql"
 	"errors"
 	"io/fs"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -593,4 +597,287 @@ func TestTCCProbeMacOSFullDiskAccessSilent(t *testing.T) {
 			t.Fatal("expected chmod 0000 TCC.db to report FDA absent")
 		}
 	})
+}
+
+func TestTCCMacOSProtectedUserFoldersBackgroundSkip(t *testing.T) {
+	setupTCCGuardTest(t)
+	home := t.TempDir()
+	desktopGOOS = "darwin"
+	macOSFDAProbeFn = func(string) bool { return false }
+	t.Setenv("HOME", home)
+
+	protected := []string{
+		filepath.Join(home, "Documents"),
+		filepath.Join(home, "Documents", "project"),
+		filepath.Join(home, "documents", "case-insensitive"),
+		filepath.Join(home, "Desktop", "notes"),
+		filepath.Join(home, "Downloads", "archive"),
+		filepath.Join(home, "Library", "Mobile Documents", "com~apple~CloudDocs", "doc"),
+		"~/Documents/tilde-path",
+	}
+	for _, p := range protected {
+		if !isMacOSTCCProtectedUserFolder(home, p) {
+			t.Fatalf("isMacOSTCCProtectedUserFolder(%q) = false, want true", p)
+		}
+		if !shouldSkipMacOSBackgroundPath(home, p) {
+			t.Fatalf("shouldSkipMacOSBackgroundPath(%q) = false, want true without FDA", p)
+		}
+	}
+
+	allowed := []string{
+		home,
+		filepath.Join(home, "Documents2", "project"),
+		filepath.Join(home, "DesktopApp"),
+		filepath.Join(home, "Downloads-backup"),
+		filepath.Join(home, "workspace", "Documents"),
+		filepath.Join(home, "code", "repo"),
+		"/tmp/Documents",
+	}
+	for _, p := range allowed {
+		if isMacOSTCCProtectedUserFolder(home, p) {
+			t.Fatalf("isMacOSTCCProtectedUserFolder(%q) = true, want false", p)
+		}
+		if shouldSkipMacOSBackgroundPath(home, p) {
+			t.Fatalf("shouldSkipMacOSBackgroundPath(%q) = true, want false", p)
+		}
+	}
+
+	// Verify normPath / sameDir / claudeProjectDirs / cursorWorkspaceHashes /
+	// trustAgyFolder / trustClaudeFolder / isRouterOwnDir / trustDialogFor
+	// perform ZERO evalSymlinks/stat probes on ~/Documents without FDA while
+	// keeping lexical matching and hashing intact.
+	docProj := filepath.Join(home, "Documents", "my-project")
+	otherProj := filepath.Join(home, "code", "other")
+	mu, counts, onProbe := newProbeCounter()
+	tccPermGuard.mu.Lock()
+	tccPermGuard.onProbe = onProbe
+	tccPermGuard.mu.Unlock()
+
+	if got := normPathForHome(home, docProj); got != filepath.Clean(docProj) {
+		t.Fatalf("normPathForHome(%q) = %q, want %q", docProj, got, filepath.Clean(docProj))
+	}
+	if !sameDirForHome(home, docProj, docProj+"/") {
+		t.Fatal("sameDirForHome must still match identical protected paths lexically")
+	}
+	if sameDirForHome(home, docProj, otherProj) {
+		t.Fatal("sameDirForHome must not match unrelated paths")
+	}
+	if hashes := cursorWorkspaceHashesForHome(home, docProj); len(hashes) != 1 || hashes[0] != cursorWorkspaceHash(docProj) {
+		t.Fatalf("cursorWorkspaceHashesForHome = %v, want single primary hash", hashes)
+	}
+	_ = claudeProjectDirsForHome(home, filepath.Join(home, ".claude"), docProj)
+	if err := trustAgyFolder(home, docProj); err != nil {
+		t.Fatalf("trustAgyFolder failed: %v", err)
+	}
+	if err := trustClaudeFolder(home, docProj); err != nil {
+		t.Fatalf("trustClaudeFolder failed: %v", err)
+	}
+	sp := &Super{dir: filepath.Join(home, ".collie"), s: &Server{home: home}}
+	if sp.isRouterOwnDir(docProj) {
+		t.Fatal("isRouterOwnDir must be false for ~/Documents/my-project")
+	}
+	if !trustDialogFor("Do you trust "+docProj+"?", docProj, "~/Documents/my-project") {
+		t.Fatal("trustDialogFor must still match protected folder lexically")
+	}
+	if got := probeCount(mu, counts, docProj); got != 0 {
+		t.Fatalf("protected ~/Documents path was probed %d times without FDA, want 0", got)
+	}
+
+	// Non-macOS and macOS-with-FDA keep full behavior with zero regression.
+	desktopGOOS = "linux"
+	if shouldSkipMacOSBackgroundPath(home, docProj) {
+		t.Fatal("non-macOS must never skip ~/Documents")
+	}
+	desktopGOOS = "darwin"
+	resetMacOSFDACache()
+	macOSFDAProbeFn = func(string) bool { return true }
+	if shouldSkipMacOSBackgroundPath(home, docProj) {
+		t.Fatal("macOS with FDA granted must not skip ~/Documents")
+	}
+}
+
+func TestTCCDesktopSessionsDoNotStatMacOSDocumentsCwd(t *testing.T) {
+	setupTCCGuardTest(t)
+	home := t.TempDir()
+	desktopGOOS = "darwin"
+	macOSFDAProbeFn = func(string) bool { return false }
+	t.Setenv("HOME", home)
+
+	docCwd := filepath.Join(home, "Documents", "secret-repo")
+	containerCwd := filepath.Join(home, "Library", "Containers", "com.example.app", "Data")
+	missingCwd := filepath.Join(home, "code", "removed-repo")
+	// Note: deliberately do NOT create docCwd or containerCwd on disk (or create
+	// docCwd with 0000); backgroundWorkdirAvailable must skip stat completely.
+	if err := os.MkdirAll(docCwd, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Seed Antigravity CLI resting sessions for docCwd, containerCwd, missingCwd.
+	agyRoot := filepath.Join(home, ".gemini", "antigravity-cli")
+	const idDoc = "11111111-1111-1111-1111-111111111111"
+	const idCont = "22222222-2222-2222-2222-222222222222"
+	const idMiss = "33333333-3333-3333-3333-333333333333"
+	initAgySummaryDB(t, agyRoot, []struct {
+		id, title, uri, status string
+		notIdle                int
+	}{
+		{idDoc, "Docs Repo", "file://" + docCwd, "", 0},
+		{idCont, "Container Repo", "file://" + containerCwd, "", 0},
+		{idMiss, "Missing Repo", "file://" + missingCwd, "", 0},
+	})
+	if err := os.MkdirAll(filepath.Join(agyRoot, "conversations"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{idDoc, idCont, idMiss} {
+		trPath := filepath.Join(agyRoot, "brain", id, ".system_generated", "logs", "transcript.jsonl")
+		if err := os.MkdirAll(filepath.Dir(trPath), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(trPath, []byte(`{"type":"USER_INPUT","content":"hello"}`+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(agyRoot, "conversations", id+".db"), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 2. Seed Cursor CLI resting session whose cwd is ~/Documents/secret-repo.
+	const idCursor = "44444444-4444-4444-4444-444444444444"
+	cursorDir := filepath.Join(home, ".cursor", "acp-sessions", idCursor)
+	if err := os.MkdirAll(cursorDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	storePath := filepath.Join(cursorDir, "store.db")
+	cdb, err := sql.Open("sqlite", storePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cdb.Exec(`CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT); CREATE TABLE blobs (id TEXT PRIMARY KEY, data BLOB);`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cdb.Exec(`INSERT INTO meta (key, value) VALUES ('0', ?)`, `{"agentId":"`+idCursor+`","name":"Cursor Docs","createdAt":`+strconvFormatInt(time.Now().UnixMilli())+`}`); err != nil {
+		t.Fatal(err)
+	}
+	cdb.Close()
+	if err := os.WriteFile(filepath.Join(cursorDir, "meta.json"), []byte(`{"schemaVersion":1,"title":"Cursor Docs","cwd":"`+docCwd+`","hasConversation":true,"updatedAtMs":`+strconvFormatInt(time.Now().UnixMilli())+`}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	mu, counts, onProbe := newProbeCounter()
+	tccPermGuard.mu.Lock()
+	tccPermGuard.onProbe = onProbe
+	tccPermGuard.mu.Unlock()
+
+	forgetCursorCaches()
+	t.Cleanup(forgetCursorCaches)
+
+	s := &Server{home: home}
+	rows := s.desktopSessions(nil, map[string]bool{}, time.Now())
+	bySess := map[string]*External{}
+	for _, r := range rows {
+		bySess[r.Session] = r
+	}
+
+	if got := probeCount(mu, counts, docCwd); got != 0 {
+		t.Fatalf("desktopSessions probed ~/Documents cwd %d times without FDA, want 0", got)
+	}
+	if got := probeCount(mu, counts, containerCwd); got != 0 {
+		t.Fatalf("desktopSessions probed ~/Library/Containers cwd %d times without FDA, want 0", got)
+	}
+	if r := bySess[idDoc]; r == nil || !r.CanTakeOver {
+		t.Fatalf("Agy CLI session in ~/Documents should stay discoverable & takeoverable without stat: %+v", r)
+	}
+	if r := bySess[idCursor]; r == nil || !r.CanTakeOver {
+		t.Fatalf("Cursor CLI session in ~/Documents should stay discoverable & takeoverable without stat: %+v", r)
+	}
+	if r := bySess[idCont]; r == nil || r.CanTakeOver {
+		t.Fatalf("app-container session must remain read-only: %+v", r)
+	}
+	if r := bySess[idMiss]; r == nil || r.CanTakeOver || !strings.Contains(r.ReadOnly, "工作目录") {
+		t.Fatalf("removed non-protected cwd must still be detected as unavailable: %+v", r)
+	}
+}
+
+func TestTCCFileResolveAndDirScanSkipMacOSProtectedFolders(t *testing.T) {
+	setupTCCGuardTest(t)
+	home := t.TempDir()
+	desktopGOOS = "darwin"
+	macOSFDAProbeFn = func(string) bool { return false }
+	t.Setenv("HOME", home)
+
+	// Put matching relative files in Documents/Desktop/Downloads AND in ~/collie.
+	// With cwd=$HOME, speculative one-level resolution must skip the macOS
+	// protected user folders and uniquely resolve ~/collie/web/app.js.
+	for _, dir := range []string{"Documents", "Desktop", "Downloads"} {
+		writeFixture(t, filepath.Join(home, dir, "web", "app.js"), "// protected "+dir+"\n")
+	}
+	wantFile := filepath.Join(home, "collie", "web", "app.js")
+	writeFixture(t, wantFile, "// collie repo\n")
+
+	srv := &Server{home: home}
+	rec := httptest.NewRecorder()
+	srv.readFile(rec, fileRequest(filepath.Join(home, "web", "app.js"), "~", "web/app.js"))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected unique hit in ~/collie (skipping Documents/Desktop/Downloads), got %d: %s", rec.Code, rec.Body.String())
+	}
+	if got := decodeResolvedHeader(t, rec); got != wantFile {
+		t.Fatalf("X-Collie-Resolved-Path = %q, want %q", got, wantFile)
+	}
+
+	// Explicit worker rooted inside ~/Documents/monorepo still resolves its own subdirs.
+	monoFile := filepath.Join(home, "Documents", "monorepo", "svc-a", "README.md")
+	writeFixture(t, monoFile, "# svc-a\n")
+	rec2 := httptest.NewRecorder()
+	srv.readFile(rec2, fileRequest(filepath.Join(home, "Documents", "monorepo", "README.md"), "~/Documents/monorepo", "README.md"))
+	if rec2.Code != http.StatusOK || decodeResolvedHeader(t, rec2) != monoFile {
+		t.Fatalf("explicit ~/Documents/monorepo fallback failed: status=%d resolved=%q", rec2.Code, decodeResolvedHeader(t, rec2))
+	}
+
+	// scanSubdirs at $HOME must not follow a symlink pointing into ~/Documents.
+	if err := os.Symlink(filepath.Join(home, "Documents"), filepath.Join(home, "docs-link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(home, "collie"), filepath.Join(home, "collie-link")); err != nil {
+		t.Fatal(err)
+	}
+	dirs, _, _ := scanSubdirs(context.Background(), home, home, "", false)
+	hasCollieLink := false
+	for _, d := range dirs {
+		if d == "docs-link" {
+			t.Fatalf("scanSubdirs at $HOME must skip symlink pointing into ~/Documents, got %v", dirs)
+		}
+		if d == "collie-link" {
+			hasCollieLink = true
+		}
+	}
+	if !hasCollieLink {
+		t.Fatalf("scanSubdirs should still include safe symlink collie-link, got %v", dirs)
+	}
+}
+
+func TestTCCDarwinSafeSubprocessDirAndHerdrCmdDir(t *testing.T) {
+	setupTCCGuardTest(t)
+	origHerdrGOOS := herdrGOOS
+	t.Cleanup(func() { herdrGOOS = origHerdrGOOS })
+
+	home := t.TempDir()
+	desktopGOOS = "linux"
+	if got := darwinSafeSubprocessDir(home); got != "" {
+		t.Fatalf("darwinSafeSubprocessDir on linux = %q, want empty", got)
+	}
+
+	desktopGOOS = "darwin"
+	want := filepath.Join(home, ".collie")
+	if got := darwinSafeSubprocessDir(home); got != want {
+		t.Fatalf("darwinSafeSubprocessDir on darwin = %q, want %q", got, want)
+	}
+	if fi, err := os.Stat(want); err != nil || !fi.IsDir() {
+		t.Fatalf("expected %s to exist as directory, err=%v", want, err)
+	}
+
+	herdrGOOS = "darwin"
+	cmd := buildHerdrServerCmd("/usr/local/bin/herdr", home, "")
+	if cmd.Dir != want {
+		t.Fatalf("buildHerdrServerCmd on darwin Dir = %q, want %q", cmd.Dir, want)
+	}
 }

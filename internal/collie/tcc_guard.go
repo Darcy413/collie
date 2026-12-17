@@ -642,6 +642,9 @@ func hasMacOSFullDiskAccess(home string) bool {
 	if desktopGOOS != "darwin" {
 		return true
 	}
+	if strings.TrimSpace(home) == "" {
+		home, _ = os.UserHomeDir()
+	}
 	key := filepath.Clean(home)
 	macOSFDACache.Lock()
 	if macOSFDACache.m != nil {
@@ -747,33 +750,90 @@ func cursorIDEScanAllowed(home string) bool {
 	return false
 }
 
-// isMacOSTCCAppContainer reports whether p points into macOS sandboxed app
-// container directories (~/Library/Containers or ~/Library/Group Containers)
-// that trigger kTCCServiceSystemPolicyAppData when accessed without FDA.
-func isMacOSTCCAppContainer(home, p string) bool {
-	if desktopGOOS != "darwin" || p == "" {
-		return false
-	}
-	if home == "" {
+func resolveMacOSHomeCandidates(home string) []string {
+	if strings.TrimSpace(home) == "" {
 		home, _ = os.UserHomeDir()
 	}
-	if home == "" {
+	if strings.TrimSpace(home) == "" {
+		return nil
+	}
+	cleanHome := filepath.Clean(home)
+	out := []string{cleanHome}
+	if resolved, err := filepath.EvalSymlinks(cleanHome); err == nil && resolved != "" {
+		if cleanRes := filepath.Clean(resolved); cleanRes != cleanHome {
+			out = append(out, cleanRes)
+		}
+	}
+	return out
+}
+
+func pathWithinHomeSubdirCaseInsensitive(home, p string, relParts ...string) bool {
+	if desktopGOOS != "darwin" || strings.TrimSpace(p) == "" || len(relParts) == 0 {
 		return false
 	}
-	clean := filepath.Clean(p)
-	lib := filepath.Join(filepath.Clean(home), "Library")
-	for _, sub := range []string{"Containers", "Group Containers"} {
-		root := filepath.Join(lib, sub)
-		if clean == root || strings.HasPrefix(clean, root+string(filepath.Separator)) {
+	homes := resolveMacOSHomeCandidates(home)
+	if len(homes) == 0 {
+		return false
+	}
+	raw := strings.TrimSpace(p)
+	if strings.HasPrefix(raw, "~/") {
+		raw = filepath.Join(homes[0], raw[2:])
+	}
+	clean := filepath.Clean(raw)
+	for _, h := range homes {
+		rel, err := filepath.Rel(h, clean)
+		if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			continue
+		}
+		segs := strings.Split(filepath.ToSlash(rel), "/")
+		if len(segs) < len(relParts) {
+			continue
+		}
+		match := true
+		for i, want := range relParts {
+			if !strings.EqualFold(segs[i], want) {
+				match = false
+				break
+			}
+		}
+		if match {
 			return true
 		}
 	}
 	return false
 }
 
+// isMacOSTCCAppContainer reports whether p points into macOS sandboxed app
+// container directories (~/Library/Containers or ~/Library/Group Containers)
+// that trigger kTCCServiceSystemPolicyAppData when accessed without FDA.
+func isMacOSTCCAppContainer(home, p string) bool {
+	return pathWithinHomeSubdirCaseInsensitive(home, p, "Library", "Containers") ||
+		pathWithinHomeSubdirCaseInsensitive(home, p, "Library", "Group Containers")
+}
+
+// isMacOSTCCProtectedUserFolder reports whether p points into macOS TCC-gated
+// user folders (~/Documents, ~/Desktop, ~/Downloads, or iCloud Drive under
+// ~/Library/Mobile Documents). Background stat/lstat/EvalSymlinks/ReadDir
+// calls inside these folders without Full Disk Access trigger system TCC
+// prompts attributing the access to collie (and re-prompt whenever an ad-hoc
+// signed binary's CDHash changes across updates).
+func isMacOSTCCProtectedUserFolder(home, p string) bool {
+	return pathWithinHomeSubdirCaseInsensitive(home, p, "Documents") ||
+		pathWithinHomeSubdirCaseInsensitive(home, p, "Desktop") ||
+		pathWithinHomeSubdirCaseInsensitive(home, p, "Downloads") ||
+		pathWithinHomeSubdirCaseInsensitive(home, p, "Library", "Mobile Documents")
+}
+
+// isMacOSTCCProtectedPath reports whether p points into any macOS TCC-gated
+// app-container or user-folder tree.
+func isMacOSTCCProtectedPath(home, p string) bool {
+	return isMacOSTCCAppContainer(home, p) || isMacOSTCCProtectedUserFolder(home, p)
+}
+
 // shouldSkipMacOSBackgroundPath reports whether a background poller should skip
 // probing p either because p was previously permission-denied or because p
-// points into a TCC-protected macOS app container while FDA is not granted.
+// points into a TCC-protected macOS app container or user folder (~/Documents,
+// ~/Desktop, ~/Downloads, ~/Library/Mobile Documents) while FDA is not granted.
 func shouldSkipMacOSBackgroundPath(home, p string) bool {
 	if p == "" {
 		return false
@@ -781,8 +841,55 @@ func shouldSkipMacOSBackgroundPath(home, p string) bool {
 	if tccPermGuard.isDenied(p) {
 		return true
 	}
-	if isMacOSTCCAppContainer(home, p) && !hasMacOSFullDiskAccess(home) {
+	if strings.TrimSpace(home) == "" {
+		home, _ = os.UserHomeDir()
+	}
+	if isMacOSTCCProtectedPath(home, p) && !hasMacOSFullDiskAccess(home) {
 		return true
 	}
 	return false
+}
+
+// backgroundWorkdirAvailable checks whether an external resting CLI session's
+// working directory can be probed during background discovery. On macOS without
+// Full Disk Access, protected user folders (~/Documents, ~/Desktop,
+// ~/Downloads, ~/Library/Mobile Documents) are treated as available without
+// issuing a stat syscall so background discovery never triggers a TCC dialog
+// and never falsely labels a real user project as unavailable; app containers
+// and already permission-denied paths remain unavailable.
+func backgroundWorkdirAvailable(home, dir string) bool {
+	if !filepath.IsAbs(dir) || tccPermGuard.isDenied(dir) {
+		return false
+	}
+	if strings.TrimSpace(home) == "" {
+		home, _ = os.UserHomeDir()
+	}
+	if isMacOSTCCAppContainer(home, dir) && !hasMacOSFullDiskAccess(home) {
+		return false
+	}
+	if isMacOSTCCProtectedUserFolder(home, dir) && !hasMacOSFullDiskAccess(home) {
+		return true
+	}
+	return tccPermGuard.isDir(dir)
+}
+
+// darwinSafeSubprocessDir returns ~/.collie on macOS (creating it if needed)
+// so background and on-demand CLI probes never inherit $HOME as their working
+// directory and accidentally scan ~/Documents under collie's macOS TCC
+// responsible-process chain. Returns "" on non-macOS platforms.
+func darwinSafeSubprocessDir(home string) string {
+	if desktopGOOS != "darwin" {
+		return ""
+	}
+	if strings.TrimSpace(home) == "" {
+		home, _ = os.UserHomeDir()
+	}
+	if strings.TrimSpace(home) == "" {
+		return ""
+	}
+	dir := filepath.Join(filepath.Clean(home), ".collie")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return ""
+	}
+	return dir
 }

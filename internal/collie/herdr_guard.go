@@ -577,6 +577,13 @@ func startManagedIsolatedHerdr(bin, home, socket string, extraArgs []string, tra
 	}
 	cleanupSock := socket != "" && !sameBindingPath(socket, defaultHerdrSocket(home))
 
+	workDir := home
+	if herdrGOOS == "darwin" && strings.TrimSpace(home) != "" {
+		safeDir := filepath.Join(filepath.Clean(home), ".collie")
+		if os.MkdirAll(safeDir, 0o700) == nil {
+			workDir = safeDir
+		}
+	}
 	guardExe := resolveGuardExecutable()
 	startFn := herdrStartCmd
 	waitFn := herdrWaitCmd
@@ -587,7 +594,7 @@ func startManagedIsolatedHerdr(bin, home, socket string, extraArgs []string, tra
 				"_herdr-guard",
 				"--parent-pid", strconv.Itoa(os.Getpid()),
 				"--pipe-fd", "3",
-				"--dir", home,
+				"--dir", workDir,
 			}
 			if socket != "" {
 				args = append(args, "--socket", socket)
@@ -602,7 +609,7 @@ func startManagedIsolatedHerdr(bin, home, socket string, extraArgs []string, tra
 			args = append(args, childArgs...)
 
 			cmd := exec.Command(guardExe, args...)
-			cmd.Dir = home
+			cmd.Dir = workDir
 			cmd.Env = buildIsolatedHerdrChildEnv(home, socket, cfgPath)
 			cmd.ExtraFiles = []*os.File{rPipe}
 			configureHerdrGuardSysProcAttr(cmd)
@@ -644,7 +651,7 @@ func startManagedIsolatedHerdr(bin, home, socket string, extraArgs []string, tra
 	// in its own process group (never systemd-run/Setsid) and register with
 	// tracker for deterministic Close() cleanup.
 	cmd := exec.Command(bin, childArgs...)
-	cmd.Dir = home
+	cmd.Dir = workDir
 	cmd.Env = buildIsolatedHerdrChildEnv(home, socket, cfgPath)
 	configureHerdrChildSysProcAttr(cmd, false)
 	if err := startFn(cmd); err != nil {

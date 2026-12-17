@@ -1694,6 +1694,9 @@ func (qm *quotaManager) collectAgy(ctx context.Context) AgentQuota {
 	cctx, cancel := context.WithTimeout(ctx, qm.getAgyTimeout())
 	defer cancel()
 	cmd := exec.CommandContext(cctx, bin, "-p", "/usage", "--output-format", "json")
+	if d := darwinSafeSubprocessDir(qm.home); d != "" {
+		cmd.Dir = d
+	}
 	cmd.WaitDelay = 500 * time.Millisecond
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
@@ -2316,6 +2319,9 @@ func unquoteTOMLValue(raw string) string {
 // for `account/rateLimits/read` (with excludeResetCreditDetails: true).
 func fetchCodexAppServerRateLimits(ctx context.Context, bin string) (json.RawMessage, error) {
 	cmd := exec.CommandContext(ctx, bin, "app-server", "--listen", "stdio://")
+	if d := darwinSafeSubprocessDir(""); d != "" {
+		cmd.Dir = d
+	}
 	cmd.WaitDelay = 500 * time.Millisecond
 	in, err := cmd.StdinPipe()
 	if err != nil {
@@ -2642,6 +2648,9 @@ func (qm *quotaManager) collectClaude(ctx context.Context) AgentQuota {
 	cctx, cancel := context.WithTimeout(ctx, quotaStatusTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(cctx, bin, "auth", "status")
+	if d := darwinSafeSubprocessDir(qm.home); d != "" {
+		cmd.Dir = d
+	}
 	cmd.WaitDelay = 500 * time.Millisecond
 	out, err := cmd.Output()
 	hasCustomAPI := claudeUsesCustomAPISettings(qm.claudeConfigDir)
@@ -2985,6 +2994,9 @@ func (qm *quotaManager) collectCursor(ctx context.Context) AgentQuota {
 	cctx, cancel := context.WithTimeout(ctx, quotaCursorTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(cctx, bin, "status")
+	if d := darwinSafeSubprocessDir(qm.home); d != "" {
+		cmd.Dir = d
+	}
 	cmd.Env = append(cursorEnv(os.Environ()), "NO_COLOR=1")
 	cmd.WaitDelay = 500 * time.Millisecond
 	out, err := cmd.CombinedOutput()

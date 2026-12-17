@@ -152,12 +152,16 @@ func cursorWorkspaceHash(cwd string) string {
 }
 
 func cursorWorkspaceHashes(cwd string) []string {
+	return cursorWorkspaceHashesForHome("", cwd)
+}
+
+func cursorWorkspaceHashesForHome(home, cwd string) []string {
 	if cwd == "" {
 		return nil
 	}
 	h1 := cursorWorkspaceHash(cwd)
 	out := []string{h1}
-	if norm := normPath(cwd); norm != "" && norm != filepath.Clean(cwd) {
+	if norm := normPathForHome(home, cwd); norm != "" && norm != filepath.Clean(cwd) {
 		if h2 := cursorWorkspaceHash(norm); h2 != "" && h2 != h1 {
 			out = append(out, h2)
 		}
@@ -1267,7 +1271,7 @@ func (s *Server) locateExternalCursor(e *External, p *proc, since time.Time) {
 	}
 	var bestID, bestPath string
 	var bestAt time.Time
-	for _, wsHash := range cursorWorkspaceHashes(e.Cwd) {
+	for _, wsHash := range cursorWorkspaceHashesForHome(s.home, e.Cwd) {
 		wsDir := filepath.Join(cfgDir, "chats", wsHash)
 		entries, err := tccPermGuard.readDir(wsDir)
 		if err != nil {
@@ -1302,7 +1306,7 @@ func (s *Server) findCursorChatStoreByID(cfgDir, id, cwd string) string {
 	if !conversationRe.MatchString(id) {
 		return ""
 	}
-	for _, wsHash := range cursorWorkspaceHashes(cwd) {
+	for _, wsHash := range cursorWorkspaceHashesForHome(s.home, cwd) {
 		if p := filepath.Join(cfgDir, "chats", wsHash, id, "store.db"); tccPermGuard.isFile(p) {
 			return p
 		}

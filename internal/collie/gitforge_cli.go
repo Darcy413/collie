@@ -343,6 +343,9 @@ func (p *CLIProvider) runCmdWithInput(ctx context.Context, argv []string, stdin 
 	defer cancel()
 
 	cmd := exec.CommandContext(cctx, argv[0], argv[1:]...)
+	if d := darwinSafeSubprocessDir(""); d != "" {
+		cmd.Dir = d
+	}
 	configureCLIProcGroup(cmd)
 	cmd.WaitDelay = time.Second
 	cmd.Env = mergePluginEnv(sanitizePluginBaseEnv(os.Environ()), p.spec.Env)

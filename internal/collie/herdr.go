@@ -748,6 +748,12 @@ func buildHerdrServerCmd(bin, home, systemdRun string) *exec.Cmd {
 		cmd = exec.Command(bin, "server")
 	}
 	cmd.Dir = home
+	if herdrGOOS == "darwin" && strings.TrimSpace(home) != "" {
+		safeDir := filepath.Join(filepath.Clean(home), ".collie")
+		if os.MkdirAll(safeDir, 0o700) == nil {
+			cmd.Dir = safeDir
+		}
+	}
 	// herdr starts agents by name in a shell that inherits its PATH.
 	if codex := desktopCodex(home); codex != "" {
 		dirs := append(filepath.SplitList(os.Getenv("PATH")), filepath.Dir(codex))
