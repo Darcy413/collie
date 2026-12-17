@@ -854,7 +854,13 @@ html.is-idle .np-skel-bar { animation: none; }
     top: 15px; right: 6px;
     width: 24px; height: 24px; border-radius: 6px;
   }
-  .notepane .th-pin-btn svg { width: 12px; height: 12px; stroke-width: 1.75; }
+  .notepane .th-rename-btn {
+    top: 15px; right: 32px;
+    width: 24px; height: 24px; border-radius: 6px;
+  }
+  .notepane .th-row-wrap.no-pin .th-rename-btn { right: 6px; }
+  .notepane .th-pin-btn svg,
+  .notepane .th-rename-btn svg { width: 12px; height: 12px; stroke-width: 1.75; }
   .notepane .th-wk-sub { padding-left: 25px; font-size: 12px; }
   .notepane .th-wk-sub-more { font-size: 10.5px; }
   .notepane .np-th-calm-sep { margin: 8px 4px; }
@@ -923,8 +929,9 @@ html.is-idle .np-skel-bar { animation: none; }
   .notepane.is-expanded .np-fold > .np-fold-inner { display: block; opacity: 1; transform: none; transition: none !important; }
 }
 @media (hover: none), (pointer: coarse) {
-  /* Touch / non-hover devices: never line up hollow pin icons on unpinned rows;
-     keep only pinned rows' solid pin interactive at trailing right. */
+  /* Touch / non-hover devices: never line up hollow pin or rename icons on narrow rows;
+     keep only pinned rows' solid pin interactive at trailing right (rename lives in drawer header). */
+  .notepane .th-rename-btn { display: none; }
   .notepane .th-row-wrap.is-pinned > .th-pop-item { padding: 6px 4px 6px 8px; }
   .notepane .th-pin-btn.is-pinned {
     position: static; top: auto; left: auto; right: auto; transform: none; flex: none;

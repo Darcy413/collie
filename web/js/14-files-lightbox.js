@@ -1974,11 +1974,15 @@
   };
   // A deleted message may still be in an earlier page, a quoted reply or a
   // pending touch-scroll batch. Never spill it back into the new live window.
+  // Non-deletion chat_revision bumps (e.g. topic rename / merge) keep the open
+  // thread drawer alive and re-anchor to the surviving root_id when merged.
+  var pendingTopicRenameAnchor = null;
   function reconcileChatDeletion(s) {
     pendingOlderCommit = null;
     stickyRenderedQuotes.clear();
     _lastRenderedSuperEntries = null;
-    const contiguous = (sup.chat_revision || 0) + 1 === s.chat_revision && s.deleted_entries?.length;
+    const hasDeletes = Array.isArray(s.deleted_entries) && s.deleted_entries.length > 0;
+    const contiguous = (sup.chat_revision || 0) + 1 === s.chat_revision && hasDeletes;
     const gone = new Set(s.deleted_entries || []);
     if (typeof committingChatDeleteIds !== "undefined" && committingChatDeleteIds?.size) {
       if (contiguous) {
@@ -1988,9 +1992,11 @@
       }
     }
     if (!contiguous) {
+      older = [];
       tdEntries = [];
       exitAnchorWindowToTail();
       olderMore = null;
+      invalidateEntryCaches();
     } else {
       const clean = entries => (entries || []).filter(e => !gone.has(e.id)).map(e =>
         gone.has(e.re?.entry) ? { ...e, re: null, in_place: false } : e);
@@ -2004,8 +2010,65 @@
       invalidateEntryCaches();
     }
     const replySurvived = !!(replyTo && !gone.has(replyTo.entry) && Array.isArray(s.entries) && s.entries.some((e) => e && e.id === replyTo.entry));
-    if (replyTo && (gone.has(replyTo.entry) || (!contiguous && !replySurvived))) setReply(null);
-    if (activeThreadRoot && (!contiguous || gone.has(activeThreadRoot))) closeThreadDrawer({ dismissAll: true });
+    if (replyTo && (gone.has(replyTo.entry) || (!contiguous && !replySurvived))) {
+      setReply(null);
+    } else if (replyTo && !hasDeletes && typeof syncReplyDraftTopic === "function") {
+      syncReplyDraftTopic(s);
+    }
+    const rawHint = typeof pendingTopicRenameAnchor !== "undefined" ? pendingTopicRenameAnchor : null;
+    const renameHint = rawHint && (Date.now() - (rawHint.at || 0) < 15000) ? rawHint : null;
+    if (activeThreadRoot) {
+      if (hasDeletes) {
+        if (!contiguous || gone.has(activeThreadRoot)) closeThreadDrawer({ dismissAll: true });
+      } else {
+        const groups = [...(Array.isArray(s.topics) ? s.topics : []), ...(Array.isArray(s.threads) ? s.threads : [])];
+        const normKey = (v) => (typeof normalizeTopicKey === "function" ? normalizeTopicKey(v) : String(v || "").trim().toLowerCase());
+        const hintRoot = renameHint?.newRootId || "";
+        const hintTopicKey = renameHint?.to ? normKey(renameHint.to) : "";
+        const curAnchor = typeof activeThreadAnchor !== "undefined" ? activeThreadAnchor : "";
+        let nextRoot = "";
+        if (hintRoot) {
+          const hit = groups.find((g) => g && g.root_id === hintRoot);
+          if (hit?.root_id) nextRoot = hit.root_id;
+        }
+        if (!nextRoot && hintTopicKey) {
+          const hit = groups.find((g) => g && normKey(g.topic || "") === hintTopicKey);
+          if (hit?.root_id) nextRoot = hit.root_id;
+        }
+        if (!nextRoot && activeThreadRoot) {
+          const hit = groups.find((g) => g && (g.root_id === activeThreadRoot || (Array.isArray(g.entry_ids) && g.entry_ids.includes(activeThreadRoot))));
+          if (hit?.root_id) nextRoot = hit.root_id;
+        }
+        if (!nextRoot && curAnchor) {
+          const hit = groups.find((g) => g && (g.root_id === curAnchor || (Array.isArray(g.entry_ids) && g.entry_ids.includes(curAnchor))));
+          if (hit?.root_id) nextRoot = hit.root_id;
+        }
+        if (!nextRoot && Array.isArray(s.entries) && s.entries.some((e) => e && e.id === activeThreadRoot)) {
+          nextRoot = activeThreadRoot;
+        }
+        if (nextRoot) {
+          if (typeof pendingTopicRenameAnchor !== "undefined") pendingTopicRenameAnchor = null;
+          if (typeof reconcileThreadDrawerAfterTopicRevision === "function") {
+            reconcileThreadDrawerAfterTopicRevision(nextRoot, "");
+          } else {
+            activeThreadRoot = nextRoot;
+          }
+        } else if (renameHint && (renameHint.newRootId || renameHint.to)) {
+          const reloadTopic = renameHint.to || "";
+          const reloadRoot = renameHint.newRootId || activeThreadRoot;
+          if (typeof pendingTopicRenameAnchor !== "undefined") pendingTopicRenameAnchor = null;
+          if (typeof reconcileThreadDrawerAfterTopicRevision === "function") {
+            reconcileThreadDrawerAfterTopicRevision(reloadRoot, reloadTopic);
+          } else {
+            activeThreadRoot = reloadRoot;
+          }
+        } else {
+          closeThreadDrawer({ dismissAll: true });
+        }
+      }
+    } else if (renameHint && typeof pendingTopicRenameAnchor !== "undefined") {
+      pendingTopicRenameAnchor = null;
+    }
     closeSuperSearchFn?.(false);
     hideSearchPanel();
     searchQuery = "";

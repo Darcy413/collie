@@ -38,23 +38,29 @@ type topicListResult struct {
 }
 
 type topicOrganizeRequest struct {
-	From    string   `json:"from,omitempty"`
-	To      string   `json:"to"`
-	Entries []string `json:"entries,omitempty"`
-	Workers []string `json:"workers,omitempty"`
-	Timers  []string `json:"timers,omitempty"`
-	DryRun  bool     `json:"dry_run,omitempty"`
+	From        string   `json:"from,omitempty"`
+	To          string   `json:"to"`
+	Entries     []string `json:"entries,omitempty"`
+	Workers     []string `json:"workers,omitempty"`
+	Timers      []string `json:"timers,omitempty"`
+	DryRun      bool     `json:"dry_run,omitempty"`
+	RejectMerge bool     `json:"reject_merge,omitempty"`
 }
 
 type topicOrganizeResult struct {
-	From    string `json:"from,omitempty"`
-	To      string `json:"to"`
-	Entries int    `json:"entries"`
-	Workers int    `json:"workers"`
-	Timers  int    `json:"timers"`
-	Pinned  bool   `json:"pinned"`
-	DryRun  bool   `json:"dry_run"`
-	Warning string `json:"warning,omitempty"`
+	From          string `json:"from,omitempty"`
+	To            string `json:"to"`
+	Entries       int    `json:"entries"`
+	Workers       int    `json:"workers"`
+	Timers        int    `json:"timers"`
+	Pinned        bool   `json:"pinned"`
+	DryRun        bool   `json:"dry_run"`
+	MergeTarget   string `json:"merge_target,omitempty"`
+	TargetEntries int    `json:"target_entries,omitempty"`
+	TargetWorkers int    `json:"target_workers,omitempty"`
+	TargetTimers  int    `json:"target_timers,omitempty"`
+	RootID        string `json:"root_id,omitempty"`
+	Warning       string `json:"warning,omitempty"`
 }
 
 func (req *topicOrganizeRequest) validate() error {
@@ -112,7 +118,10 @@ func (s *Server) superTopicList(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, topicListResult{Topics: topics})
 }
 
-var errTopicTargetNotFound = errors.New("topic target not found")
+var (
+	errTopicTargetNotFound = errors.New("topic target not found")
+	errTopicMergeConflict  = errors.New("target topic already exists")
+)
 
 func (s *Server) superTopicOrganize(w http.ResponseWriter, r *http.Request) {
 	var req topicOrganizeRequest
@@ -130,6 +139,23 @@ func (s *Server) superTopicOrganize(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case errors.Is(err, errTopicTargetNotFound):
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+	case errors.Is(err, errTopicMergeConflict):
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error":          err.Error(),
+			"code":           "merge_conflict",
+			"from":           result.From,
+			"to":             result.To,
+			"entries":        result.Entries,
+			"workers":        result.Workers,
+			"timers":         result.Timers,
+			"pinned":         result.Pinned,
+			"dry_run":        true,
+			"merge_target":   result.MergeTarget,
+			"target_entries": result.TargetEntries,
+			"target_workers": result.TargetWorkers,
+			"target_timers":  result.TargetTimers,
+			"root_id":        result.RootID,
+		})
 	case errors.Is(err, context.DeadlineExceeded):
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "topic organization timed out"})
 	case err != nil:
@@ -141,8 +167,8 @@ func (s *Server) superTopicOrganize(w http.ResponseWriter, r *http.Request) {
 }
 
 type topicItem struct {
-	id, topic, thread string
-	at                time.Time
+	id, topic, thread, role string
+	at                      time.Time
 }
 
 type topicInventory struct {
@@ -154,7 +180,7 @@ func (sp *Super) topicInventoryLocked(forSearch bool) topicInventory {
 	inv := topicInventory{pins: slices.Clone(sp.st.PinnedTopics)}
 	for _, e := range sp.st.Entries {
 		if e != nil {
-			inv.entries = append(inv.entries, topicItem{e.ID, e.Topic, e.Thread, e.At})
+			inv.entries = append(inv.entries, topicItem{id: e.ID, topic: e.Topic, thread: e.Thread, role: e.Role, at: e.At})
 		}
 	}
 	// The state loads all workers and timers, including ended ones.
@@ -164,7 +190,7 @@ func (sp *Super) topicInventoryLocked(forSearch bool) topicInventory {
 			if !forSearch {
 				at = endedWorkerRefTime(w)
 			}
-			inv.workers = append(inv.workers, topicItem{w.Name, w.Topic, w.Thread, at})
+			inv.workers = append(inv.workers, topicItem{id: w.Name, topic: w.Topic, thread: w.Thread, at: at})
 		}
 	}
 	for _, timer := range sp.st.Timers {
@@ -175,7 +201,7 @@ func (sp *Super) topicInventoryLocked(forSearch bool) topicInventory {
 		if timer.LastRun != nil {
 			at = *timer.LastRun
 		}
-		inv.timers = append(inv.timers, topicItem{timer.ID, timer.Topic, timer.Thread, at})
+		inv.timers = append(inv.timers, topicItem{id: timer.ID, topic: timer.Topic, thread: timer.Thread, at: at})
 	}
 	return inv
 }
@@ -196,7 +222,7 @@ func (inv topicInventory) walkEntries(query topicQuery, visit func(topicItem)) e
 		live[item.id] = item
 	}
 	rows, err := query(`SELECT id, COALESCE(json_extract(data,'$.topic'),''), thread, at,
-		COALESCE(json_extract(data,'$.at'),'') FROM entries WHERE json_valid(data)`)
+		COALESCE(json_extract(data,'$.at'),''), COALESCE(json_extract(data,'$.role'),'') FROM entries WHERE json_valid(data)`)
 	if err != nil {
 		return err
 	}
@@ -205,7 +231,7 @@ func (inv topicInventory) walkEntries(query topicQuery, visit func(topicItem)) e
 		var item topicItem
 		var seconds int64
 		var rawAt string
-		if err := rows.Scan(&item.id, &item.topic, &item.thread, &seconds, &rawAt); err != nil {
+		if err := rows.Scan(&item.id, &item.topic, &item.thread, &seconds, &rawAt, &item.role); err != nil {
 			return err
 		}
 		if current, ok := live[item.id]; ok {
@@ -569,15 +595,37 @@ type topicChanges struct {
 	pins                     []string
 	affected                 map[string]bool
 	aggs                     map[string]*topicAgg
+	mergeTarget              string
+	targetEntries            int
+	targetWorkers            int
+	targetTimers             int
+	rootID                   string
+	rootAt                   time.Time
 }
 
 func (p topicChanges) any() bool {
 	return len(p.entries)+len(p.workers)+len(p.timers) > 0 || p.pins != nil
 }
 
+func (p topicChanges) hasMergeTarget() bool {
+	return p.mergeTarget != ""
+}
+
 func (p topicChanges) result(req topicOrganizeRequest) topicOrganizeResult {
-	return topicOrganizeResult{From: req.From, To: req.To, DryRun: req.DryRun,
-		Entries: len(p.entries), Workers: len(p.workers), Timers: len(p.timers), Pinned: p.pins != nil}
+	return topicOrganizeResult{
+		From:          req.From,
+		To:            req.To,
+		DryRun:        req.DryRun,
+		Entries:       len(p.entries),
+		Workers:       len(p.workers),
+		Timers:        len(p.timers),
+		Pinned:        p.pins != nil,
+		MergeTarget:   p.mergeTarget,
+		TargetEntries: p.targetEntries,
+		TargetWorkers: p.targetWorkers,
+		TargetTimers:  p.targetTimers,
+		RootID:        p.rootID,
+	}
 }
 
 func topicIDSet(ids []string) map[string]bool {
@@ -588,24 +636,59 @@ func topicIDSet(ids []string) map[string]bool {
 	return set
 }
 
+func isEarlierTopicRoot(candID string, candAt time.Time, curID string, curAt time.Time) bool {
+	if curID == "" {
+		return true
+	}
+	cn, kn := idNum(candID), idNum(curID)
+	if cn > 0 && kn > 0 && cn != kn {
+		return cn < kn
+	}
+	if !candAt.IsZero() && !curAt.IsZero() && !candAt.Equal(curAt) {
+		return candAt.Before(curAt)
+	}
+	return candID < curID
+}
+
 func (inv topicInventory) plan(req topicOrganizeRequest, query topicQuery) (topicChanges, error) {
+	toKey := normalizeTopicKey(req.To)
 	p := topicChanges{
 		entries: map[string]bool{}, workers: map[string]bool{}, timers: map[string]bool{},
-		affected: map[string]bool{normalizeTopicKey(req.To): true}, aggs: map[string]*topicAgg{},
+		affected: map[string]bool{toKey: true}, aggs: map[string]*topicAgg{},
 	}
 	entries, workers, timers := topicIDSet(req.Entries), topicIDSet(req.Workers), topicIDSet(req.Timers)
-	move := func(it topicItem, missing, changes map[string]bool) string {
+	recordMergeTarget := func(label string) {
+		label = cleanTopic(label)
+		if label == "" {
+			return
+		}
+		if p.mergeTarget == "" || (p.mergeTarget != req.To && label == req.To) {
+			p.mergeTarget = label
+		}
+	}
+	move := func(it topicItem, missing, changes map[string]bool) (string, bool) {
 		match := missing[it.id] || (req.From != "" && it.topic == req.From)
 		delete(missing, it.id)
 		if match && it.topic != req.To {
 			changes[it.id] = true
 			p.affected[normalizeTopicKey(it.topic)] = true
-			return req.To
+			return req.To, true
 		}
-		return it.topic
+		return it.topic, match
 	}
 	if err := inv.walkEntries(query, func(it topicItem) {
-		topic := move(it, entries, p.entries)
+		topic, matched := move(it, entries, p.entries)
+		if !matched && toKey != "" && normalizeTopicKey(it.topic) == toKey {
+			p.targetEntries++
+			recordMergeTarget(it.topic)
+		}
+		if toKey != "" && normalizeTopicKey(topic) == toKey &&
+			(it.thread == "" || it.thread == mainThread) &&
+			(it.role == "user" || it.role == "collie") &&
+			isEarlierTopicRoot(it.id, it.at, p.rootID, p.rootAt) {
+			p.rootID = it.id
+			p.rootAt = it.at
+		}
 		if !req.DryRun {
 			addTopicAgg(p.aggs, topic, it.at, it.thread, it.id)
 		}
@@ -613,13 +696,21 @@ func (inv topicInventory) plan(req topicOrganizeRequest, query topicQuery) (topi
 		return p, err
 	}
 	for _, it := range inv.workers {
-		topic := move(it, workers, p.workers)
+		topic, matched := move(it, workers, p.workers)
+		if !matched && toKey != "" && normalizeTopicKey(it.topic) == toKey {
+			p.targetWorkers++
+			recordMergeTarget(it.topic)
+		}
 		if !req.DryRun {
 			addTopicAgg(p.aggs, topic, it.at, it.thread, it.id)
 		}
 	}
 	for _, it := range inv.timers {
-		move(it, timers, p.timers)
+		_, matched := move(it, timers, p.timers)
+		if !matched && toKey != "" && normalizeTopicKey(it.topic) == toKey {
+			p.targetTimers++
+			recordMergeTarget(it.topic)
+		}
 	}
 	var absent []string
 	for _, group := range []struct {
@@ -637,6 +728,14 @@ func (inv topicInventory) plan(req topicOrganizeRequest, query topicQuery) (topi
 	}
 	if len(absent) > 0 {
 		return p, fmt.Errorf("%w: %s", errTopicTargetNotFound, strings.Join(absent, ", "))
+	}
+	for _, pin := range inv.pins {
+		if req.From != "" && pinnedTopicEqual(pin, req.From) {
+			continue
+		}
+		if pinnedTopicEqual(pin, req.To) {
+			recordMergeTarget(pin)
+		}
 	}
 	if req.From != "" {
 		next := slices.Clone(inv.pins)
@@ -718,6 +817,11 @@ func (sp *Super) commitTopicChanges(ctx context.Context, req topicOrganizeReques
 	if !stale && (planErr != nil || !plan.any()) {
 		return plan.result(req), planErr
 	}
+	if !stale && req.RejectMerge && plan.hasMergeTarget() {
+		res := plan.result(req)
+		res.DryRun = true
+		return res, errTopicMergeConflict
+	}
 	searchDelta := map[string]string{}
 	revision := sp.st.ChatRevision + 1
 	applied, err := withSQLiteWrite(ctx, sp.db, topicOrganizeTimeout, func(tx sqlExecer) (bool, error) {
@@ -725,6 +829,9 @@ func (sp *Super) commitTopicChanges(ctx context.Context, req topicOrganizeReques
 			plan, planErr = sp.topicInventoryLocked(true).plan(req, tx.Query)
 			if planErr != nil || !plan.any() {
 				return false, planErr
+			}
+			if req.RejectMerge && plan.hasMergeTarget() {
+				return false, errTopicMergeConflict
 			}
 		}
 		return true, sp.writeTopicChangesLocked(tx, req.To, plan, revision, searchDelta)
@@ -735,7 +842,11 @@ func (sp *Super) commitTopicChanges(ctx context.Context, req topicOrganizeReques
 	if err != nil && ctx.Err() != nil {
 		err = ctx.Err()
 	}
-	return plan.result(req), err
+	res := plan.result(req)
+	if errors.Is(err, errTopicMergeConflict) {
+		res.DryRun = true
+	}
+	return res, err
 }
 
 // Patch existing JSON in place so unknown fields and the separate columns for

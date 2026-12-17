@@ -3697,14 +3697,47 @@ html.is-idle .th-pop-dot.is-worker::after {
 .th-row-wrap.is-active:hover .th-pin-btn { background: var(--bg-3); }
 .th-row-wrap.is-active:hover .th-pin-btn:hover { background: color-mix(in srgb, var(--fg) 10%, transparent); }
 .th-pin-btn:focus-visible { opacity: 1; pointer-events: auto; outline: 1.5px solid color-mix(in srgb, var(--fg) 40%, transparent); outline-offset: -1px; color: var(--fg); }
+.th-rename-btn {
+  position: absolute; top: 12px; right: 26px; left: auto; transform: translateY(-50%); z-index: 2;
+  width: 20px; height: 20px; padding: 0; border: 0; border-radius: 5px;
+  background: var(--bg-2); color: var(--fg-3);
+  display: grid; place-items: center; cursor: pointer;
+  opacity: 0; pointer-events: none;
+  transition: opacity 120ms ease, background-color 120ms ease, color 120ms ease;
+}
+.th-row-wrap.no-pin .th-rename-btn { right: 4px; }
+.th-rename-btn svg { width: 11px; height: 11px; stroke-width: 1.75; }
+.th-rename-btn:hover { background: var(--bg-3); color: var(--fg); }
+.th-row-wrap.is-active .th-rename-btn { background: var(--bg-2); }
+.th-row-wrap.is-active:hover .th-rename-btn { background: var(--bg-3); }
+.th-row-wrap.is-active:hover .th-rename-btn:hover { background: color-mix(in srgb, var(--fg) 10%, transparent); }
+.th-rename-btn:focus-visible { opacity: 1; pointer-events: auto; outline: 1.5px solid color-mix(in srgb, var(--fg) 40%, transparent); outline-offset: -1px; color: var(--fg); }
 @media (hover: hover) and (pointer: fine) {
   .th-row-wrap:not(.no-pin):hover .th-pin-btn,
   .th-row-wrap:not(.no-pin):focus-within .th-pin-btn { opacity: 1; pointer-events: auto; }
+  .th-row-wrap.has-rename:hover .th-rename-btn,
+  .th-row-wrap.has-rename:focus-within .th-rename-btn { opacity: 1; pointer-events: auto; }
   .th-row-wrap:not(.no-pin):hover .th-pop-main > :is(.th-tail, .th-pop-cue, .th-pop-date),
   .th-row-wrap:not(.no-pin):focus-within .th-pop-main > :is(.th-tail, .th-pop-cue, .th-pop-date),
+  .th-row-wrap.has-rename:hover .th-pop-main > :is(.th-tail, .th-pop-cue, .th-pop-date),
+  .th-row-wrap.has-rename:focus-within .th-pop-main > :is(.th-tail, .th-pop-cue, .th-pop-date),
   .th-row-wrap:not(.no-pin):hover .th-pin-mark,
   .th-row-wrap:not(.no-pin):focus-within .th-pin-mark { opacity: 0; }
 }
+.th-row-wrap.is-renaming > .th-pop-item,
+.th-row-wrap.is-renaming > .th-rename-btn,
+.th-row-wrap.is-renaming > .th-pin-btn { display: none; }
+.th-inline-form {
+  display: flex; align-items: center; flex: 1; min-width: 0;
+  padding: 2px 4px;
+}
+.th-inline-input {
+  width: 100%; min-width: 0; height: 24px;
+  padding: 0 7px; border: 1.5px solid var(--fg); border-radius: 5px;
+  background: var(--bg); color: var(--fg);
+  font: 500 12px/1.2 var(--sans); outline: none;
+}
+.th-inline-input::placeholder { font-weight: 400; color: var(--fg-3); }
 .np-th-calm-sep {
   height: 1px;
   margin: 6px 2px;
@@ -3807,7 +3840,7 @@ html.is-idle .th-pop-dot.is-worker::after {
 @media (prefers-reduced-motion: reduce) {
   .head-text-btn, .notes-head-btn, .item-th-btn, .item-close-btn,
   .np-th-chev, .np-th-inactive-body-inner { transition: none; }
-  .th-row-wrap, .th-pin-btn, .th-pin-mark, .th-tail, .th-pop-cue, .th-pop-date, .th-pop-dot, .th-pop-main > .np-task-ring, .th-wk-sub { transition: none; }
+  .th-row-wrap, .th-pin-btn, .th-rename-btn, .th-pin-mark, .th-tail, .th-pop-cue, .th-pop-date, .th-pop-dot, .th-pop-main > .np-task-ring, .th-wk-sub { transition: none; }
   .th-pop-dot.is-collie-busy, .th-pop-dot.is-collie-slow, .th-pop-dot.is-worker::after { animation: none; }
   .notes-head-btn.is-card-open { transform: none; }
   .item-th-btn:active, .item-close-btn:active { transform: none; }
