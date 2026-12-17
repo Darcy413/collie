@@ -461,7 +461,7 @@
 .mem-crew + .grow::before { content: "·"; margin-right: 8px; }
 #v-collie .re {
   position: relative; display: flex; align-items: center;
-  width: fit-content; max-width: 100%; height: 18px; margin: 0 0 6px; padding: 0 0 0 8px;
+  width: fit-content; max-width: 100%; min-width: 0; height: 18px; margin: 0 0 6px; padding: 0 0 0 8px;
   border: 0; border-left: 2px solid var(--line-2); background: none;
   font: inherit; font-size: 12px; line-height: 18px; color: var(--fg-3);
   text-align: left; text-decoration: none; white-space: nowrap;
@@ -489,7 +489,7 @@
 #v-collie .mine > .re.is-excerpt { border-left-color: transparent; border-right-color: color-mix(in srgb, var(--fg-3) 72%, var(--line-2)); }
 #v-collie .re-tail {
   flex: none; display: inline-flex; align-items: center; gap: 1px; margin-left: 6px;
-  color: var(--fg-3); font-variant-numeric: tabular-nums; opacity: 0; pointer-events: none;
+  white-space: nowrap; color: var(--fg-3); font-variant-numeric: tabular-nums; opacity: 0; pointer-events: none;
 }
 #v-collie .re-tail svg {
   width: 11px; height: 11px; flex: none; fill: none; stroke: currentColor;
@@ -523,6 +523,7 @@
 }
 @media (max-width: 760px) {
   #v-collie .re { height: 22px; line-height: 22px; margin-bottom: 5px; }
+  #v-collie :is(.re-topic, .re-who):has(+ .re-snip) { max-width: min(10em, 42%); }
   #v-collie .say .msg.assistant > .re:first-child { margin-top: 0; }
   #v-collie .mine > .re { max-width: min(calc(100% - 46px), 320px); }
 }

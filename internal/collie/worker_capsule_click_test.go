@@ -456,13 +456,13 @@ assert.equal(doneDom.cap.classList.contains("is-expanded"), false, "clicking fin
   docObj.dispatch("scroll", { target: viewer });
   assert.equal(viewer.classList.contains("is-scrolling"), false, "programmatic scroll guard suppresses .is-scrolling");
 
-  // 3) Real user wheel + scroll after guard expires reveals .is-scrolling, then clears after 780ms idle
+  // 3) Real user wheel + scroll after guard expires reveals .is-scrolling, then clears after 240ms idle
   runTimers(300);
   docObj.dispatch("wheel", { target: viewer });
   docObj.dispatch("scroll", { target: viewer });
   assert.equal(viewer.classList.contains("is-scrolling"), true, "real user wheel scroll adds .is-scrolling");
-  runTimers(800);
-  assert.equal(viewer.classList.contains("is-scrolling"), false, ".is-scrolling clears back to silent transparent after 780ms idle");
+  runTimers(260);
+  assert.equal(viewer.classList.contains("is-scrolling"), false, ".is-scrolling clears back to silent transparent after 240ms idle");
 }
 
 console.log("OK: worker capsule clicks (running/done/SSE-reset/in-place-patch) and quiet user-intent scrollbars passed");

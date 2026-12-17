@@ -622,8 +622,17 @@ function readAt(E, id, pad = 40) {
     const acts = cssBlock("#v-collie .say:is(:not(.has-copy-open), .has-co-check) .msg.assistant:has(> .msg-acts + :is(.inplace-receipts, .reply-inline.is-comment)) > .msg-acts");
     assert.ok(acts.includes("position: relative") && acts.includes("top: auto"), "action bar turns in-flow right under the body when a comment rail exists");
     assert.ok(cssSrc.includes(".msg.assistant:not(.show-time):not(:has(> .reply-inline.is-comment)) > .msg-acts:not(:has(:focus-visible)) {\n    opacity: .45; visibility: visible;"), "touch action bar stays visible at ~0.45 opacity");
+    assert.ok(cssSrc.includes("@media (hover: none) and (pointer: coarse) and (prefers-reduced-motion: no-preference) {") && cssSrc.includes("transition: opacity 150ms ease-out;"), "touch action bar smoothly fades opacity between 0.45 rest and 1.0 active");
+    assert.ok(appSrc.includes('el.classList.remove("is-scrolling");\n      }, 240));'), ".is-scrolling cooldown tightened to 240ms");
     assert.ok(cssSrc.includes(":root[data-theme=\"dark\"] .inplace-threadlet .ip-media .thumb,") && cssSrc.includes("border-color: rgba(255, 255, 255, .10)"), "dark mode adds a faint 1px border to comment thumbnails");
     assert.ok(cssBlock(".inplace-receipts.is-expanded > .ip-older").includes("grid-template-rows: 1fr"), "fold expands smoothly via grid rows");
+    assert.ok(cssBlock(".ip-older").includes("grid-template-columns: minmax(0, 1fr)"), "folded rail grid constrains inline width so timestamps never clip");
+    assert.ok(cssBlock(".ip-older-inner").includes("min-width: 0"), "folded rail inner container shrinks cleanly on narrow mobile viewports");
+    assert.ok(cssBlock("#v-collie .re-tail").includes("flex: none") && cssBlock("#v-collie .re-tail").includes("white-space: nowrap"), "quote tail stays non-shrinking and single-line");
+    assert.ok(cssSrc.includes("#v-collie :is(.re-topic, .re-who):has(+ .re-snip) { max-width: min(10em, 42%); }"), "mobile quote header caps left label so snippet truncates instead of crowding tail");
+    assert.ok(cssSrc.includes(".reply-inline.is-comment .ri-file-chip { height: 36px; max-width: 180px; border-radius: 6px; }") && cssSrc.includes(".reply-inline.is-comment .ri-file-chip:has(> img) { width: 36px; }"), "mobile inline comment input shrinks attachment thumbnails to 36x36");
+    assert.ok(cssSrc.includes("top: 1px; right: 1px; width: 14px; height: 14px; font-size: 10px;"), "mobile inline comment thumbnail remove button scales proportionally");
+    assert.ok(cssSrc.includes(".reply-inline.is-comment .ri-file-chip:has(> img) > .ri-file-rm::after {"), "coarse pointer extends remove hit area inside compact thumbnail");
     const region = cssSrc.slice(cssSrc.indexOf("/* ── In-place comments on ordinary cards"), cssSrc.indexOf(".reply-receipt {", cssSrc.indexOf("/* ── In-place comments on ordinary cards")));
     for (const m of region.matchAll(/box-shadow:\s*([^;]+);/g)) assert.equal(m[1].trim(), "none", "comment UI stays zero-shadow");
     assert.ok(i18nSrc.includes('"collie.commentPlaceholder": "评论一句，支持贴图…"') && i18nSrc.includes('"collie.commentPlaceholder": "Add a comment, paste images…"'), "short ZH/EN placeholders");

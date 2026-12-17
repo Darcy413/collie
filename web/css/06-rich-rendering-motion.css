@@ -622,23 +622,32 @@
 .ip-more-chev { width: 11px; height: 11px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; transition: transform .22s var(--ease-out-expo, ease-out); }
 .inplace-receipts.is-expanded > .ip-more .ip-more-chev { transform: rotate(180deg); }
 .ip-older {
-  display: grid; grid-template-rows: 0fr; opacity: 0; min-width: 0;
+  display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: 0fr; opacity: 0; min-width: 0;
   transition: grid-template-rows .3s var(--ease-out-expo, ease-out), opacity .22s ease;
 }
 .inplace-receipts.has-older:not(.is-expanded) > .ip-older { margin-top: -6px; }
 .inplace-receipts.is-expanded > .ip-older { grid-template-rows: 1fr; opacity: 1; }
-.ip-older-inner { min-height: 0; overflow: hidden; display: flex; flex-direction: column; gap: 6px; }
+.ip-older-inner { min-width: 0; min-height: 0; overflow: hidden; display: flex; flex-direction: column; gap: 6px; }
 .inplace-receipts.is-expanded > .ip-older + .inplace-threadlet {
   padding-top: 6px; border-top: 1px solid color-mix(in srgb, var(--line) 72%, transparent);
 }
 @media (max-width: 760px) {
-  .reply-inline.is-comment { width: 100%; padding-inline-start: 11px; }
+  .reply-inline.is-comment { width: 100%; padding-inline-start: 11px; gap: 5px; }
+  .reply-inline.is-comment .ri-files { gap: 5px; }
+  .reply-inline.is-comment .ri-file-chip { height: 36px; max-width: 180px; border-radius: 6px; }
+  .reply-inline.is-comment .ri-file-chip:has(> img) { width: 36px; }
+  .reply-inline.is-comment .ri-file-chip:has(> img) > .ri-file-rm {
+    top: 1px; right: 1px; width: 14px; height: 14px; font-size: 10px;
+  }
 }
 @media (pointer: coarse) {
   .reply-inline.is-comment { min-block-size: 0; border-radius: 0; }
   .reply-inline.is-comment .ri-ta { font-size: 16px; min-block-size: 28px; padding: 3px 0; }
   .reply-inline.is-comment .reply-inline-attach,
   .reply-inline.is-comment .reply-inline-send { width: 32px; height: 32px; }
+  .reply-inline.is-comment .ri-file-chip:has(> img) > .ri-file-rm::after {
+    content: ""; position: absolute; inset: -6px;
+  }
 }
 /* Touch: keep the Collie action bar quietly present at ~0.45 (lighter than the
    timestamp) so the comment bubble is one tap away; tapping the message or
@@ -648,6 +657,13 @@
     opacity: .45; visibility: visible; pointer-events: auto; transform: none;
   }
   #v-collie .say .msg.assistant:has(> .reply-inline.is-comment) > .msg-acts { opacity: 1; visibility: visible; pointer-events: auto; transform: none; }
+}
+@media (hover: none) and (pointer: coarse) and (prefers-reduced-motion: no-preference) {
+  #v-collie .say:is(:not(.has-claps, .has-downvote, .has-copy-open), .has-co-check) .msg.assistant:not(.show-time):not(:has(> .reply-inline.is-comment)) > .msg-acts:not(:has(:focus-visible)),
+  #v-collie .say:is(:not(.has-claps, .has-downvote, .has-copy-open), .has-co-check) .msg.assistant:is(.show-time, :has(> .reply-inline.is-comment)) > .msg-acts,
+  #v-collie .say .msg.assistant:has(> .reply-inline.is-comment) > .msg-acts {
+    transition: opacity 150ms ease-out;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   .ip-older, .ip-more-chev, .reply-inline.is-comment .ri-row { transition: none; }

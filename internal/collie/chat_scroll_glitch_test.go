@@ -825,12 +825,12 @@ msgChildEl.parentElement = viewerEl;
 // 3a) Wheel directly pre-arms .is-scrolling on #v-collie .viewer.chatbg BEFORE any scroll event fires.
 doc.dispatchEvent({ type: "wheel", target: msgChildEl });
 assert.equal(viewerEl.classList.contains("is-scrolling"), true, "wheel over #v-collie .viewer.chatbg descendant pre-arms .is-scrolling before scroll fires");
-advanceTimers(400);
+advanceTimers(140);
 assert.equal(viewerEl.classList.contains("is-scrolling"), true, "pre-armed .is-scrolling remains active during coast");
 doc.dispatchEvent({ type: "scroll", target: viewerEl });
-advanceTimers(400);
+advanceTimers(160);
 assert.equal(viewerEl.classList.contains("is-scrolling"), true, "scroll extends .is-scrolling settle timer");
-advanceTimers(500);
+advanceTimers(100);
 assert.equal(viewerEl.classList.contains("is-scrolling"), false, ".is-scrolling clears cleanly once scroll settles");
 
 // 3b) Programmatic scroll (e.g. clicking unread jump) inside programmaticScrollUntil STILL freezes hover on #v-collie .viewer.chatbg.
@@ -838,7 +838,7 @@ advanceTimers(2000);
 T.markProgrammaticScroll(300);
 doc.dispatchEvent({ type: "scroll", target: viewerEl });
 assert.equal(viewerEl.classList.contains("is-scrolling"), true, "programmatic scroll on #v-collie .viewer.chatbg still adds .is-scrolling to freeze hover");
-advanceTimers(800);
+advanceTimers(300);
 assert.equal(viewerEl.classList.contains("is-scrolling"), false, "programmatic .is-scrolling clears cleanly after settle");
 
 // 3c) Non-Collie scroller (e.g. #v-ext .viewer.chatbg) keeps quiet-scrollbar programmatic suppression and does not pre-arm on wheel.

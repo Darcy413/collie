@@ -4166,7 +4166,7 @@
       _scrollRevealTimers.set(el, setTimeout(() => {
         _scrollRevealTimers.delete(el);
         el.classList.remove("is-scrolling");
-      }, 780));
+      }, 240));
     };
     const _resolveCollieViewer = (target) => {
       const node = target && target.nodeType === 1 ? target : target?.parentElement;

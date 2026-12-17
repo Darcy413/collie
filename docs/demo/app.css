@@ -2551,7 +2551,7 @@ html.is-idle .working-row .wk-t {
 .mem-crew + .grow::before { content: "·"; margin-right: 8px; }
 #v-collie .re {
   position: relative; display: flex; align-items: center;
-  width: fit-content; max-width: 100%; height: 18px; margin: 0 0 6px; padding: 0 0 0 8px;
+  width: fit-content; max-width: 100%; min-width: 0; height: 18px; margin: 0 0 6px; padding: 0 0 0 8px;
   border: 0; border-left: 2px solid var(--line-2); background: none;
   font: inherit; font-size: 12px; line-height: 18px; color: var(--fg-3);
   text-align: left; text-decoration: none; white-space: nowrap;
@@ -2579,7 +2579,7 @@ html.is-idle .working-row .wk-t {
 #v-collie .mine > .re.is-excerpt { border-left-color: transparent; border-right-color: color-mix(in srgb, var(--fg-3) 72%, var(--line-2)); }
 #v-collie .re-tail {
   flex: none; display: inline-flex; align-items: center; gap: 1px; margin-left: 6px;
-  color: var(--fg-3); font-variant-numeric: tabular-nums; opacity: 0; pointer-events: none;
+  white-space: nowrap; color: var(--fg-3); font-variant-numeric: tabular-nums; opacity: 0; pointer-events: none;
 }
 #v-collie .re-tail svg {
   width: 11px; height: 11px; flex: none; fill: none; stroke: currentColor;
@@ -2613,6 +2613,7 @@ html.is-idle .working-row .wk-t {
 }
 @media (max-width: 760px) {
   #v-collie .re { height: 22px; line-height: 22px; margin-bottom: 5px; }
+  #v-collie :is(.re-topic, .re-who):has(+ .re-snip) { max-width: min(10em, 42%); }
   #v-collie .say .msg.assistant > .re:first-child { margin-top: 0; }
   #v-collie .mine > .re { max-width: min(calc(100% - 46px), 320px); }
 }
@@ -18685,23 +18686,32 @@ html.is-idle .np-skel-bar { animation: none; }
 .ip-more-chev { width: 11px; height: 11px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; transition: transform .22s var(--ease-out-expo, ease-out); }
 .inplace-receipts.is-expanded > .ip-more .ip-more-chev { transform: rotate(180deg); }
 .ip-older {
-  display: grid; grid-template-rows: 0fr; opacity: 0; min-width: 0;
+  display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: 0fr; opacity: 0; min-width: 0;
   transition: grid-template-rows .3s var(--ease-out-expo, ease-out), opacity .22s ease;
 }
 .inplace-receipts.has-older:not(.is-expanded) > .ip-older { margin-top: -6px; }
 .inplace-receipts.is-expanded > .ip-older { grid-template-rows: 1fr; opacity: 1; }
-.ip-older-inner { min-height: 0; overflow: hidden; display: flex; flex-direction: column; gap: 6px; }
+.ip-older-inner { min-width: 0; min-height: 0; overflow: hidden; display: flex; flex-direction: column; gap: 6px; }
 .inplace-receipts.is-expanded > .ip-older + .inplace-threadlet {
   padding-top: 6px; border-top: 1px solid color-mix(in srgb, var(--line) 72%, transparent);
 }
 @media (max-width: 760px) {
-  .reply-inline.is-comment { width: 100%; padding-inline-start: 11px; }
+  .reply-inline.is-comment { width: 100%; padding-inline-start: 11px; gap: 5px; }
+  .reply-inline.is-comment .ri-files { gap: 5px; }
+  .reply-inline.is-comment .ri-file-chip { height: 36px; max-width: 180px; border-radius: 6px; }
+  .reply-inline.is-comment .ri-file-chip:has(> img) { width: 36px; }
+  .reply-inline.is-comment .ri-file-chip:has(> img) > .ri-file-rm {
+    top: 1px; right: 1px; width: 14px; height: 14px; font-size: 10px;
+  }
 }
 @media (pointer: coarse) {
   .reply-inline.is-comment { min-block-size: 0; border-radius: 0; }
   .reply-inline.is-comment .ri-ta { font-size: 16px; min-block-size: 28px; padding: 3px 0; }
   .reply-inline.is-comment .reply-inline-attach,
   .reply-inline.is-comment .reply-inline-send { width: 32px; height: 32px; }
+  .reply-inline.is-comment .ri-file-chip:has(> img) > .ri-file-rm::after {
+    content: ""; position: absolute; inset: -6px;
+  }
 }
 /* Touch: keep the Collie action bar quietly present at ~0.45 (lighter than the
    timestamp) so the comment bubble is one tap away; tapping the message or
@@ -18711,6 +18721,13 @@ html.is-idle .np-skel-bar { animation: none; }
     opacity: .45; visibility: visible; pointer-events: auto; transform: none;
   }
   #v-collie .say .msg.assistant:has(> .reply-inline.is-comment) > .msg-acts { opacity: 1; visibility: visible; pointer-events: auto; transform: none; }
+}
+@media (hover: none) and (pointer: coarse) and (prefers-reduced-motion: no-preference) {
+  #v-collie .say:is(:not(.has-claps, .has-downvote, .has-copy-open), .has-co-check) .msg.assistant:not(.show-time):not(:has(> .reply-inline.is-comment)) > .msg-acts:not(:has(:focus-visible)),
+  #v-collie .say:is(:not(.has-claps, .has-downvote, .has-copy-open), .has-co-check) .msg.assistant:is(.show-time, :has(> .reply-inline.is-comment)) > .msg-acts,
+  #v-collie .say .msg.assistant:has(> .reply-inline.is-comment) > .msg-acts {
+    transition: opacity 150ms ease-out;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   .ip-older, .ip-more-chev, .reply-inline.is-comment .ri-row { transition: none; }
