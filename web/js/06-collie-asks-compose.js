@@ -779,6 +779,34 @@
     const whoEl = $(".re-who", box);
     if (whoEl && replyTo.mode !== "supplement") whoEl.textContent = replyTo.who;
   }
+  function syncReplyDraftTopic(nextSup = sup) {
+    if (!replyTo?.entry) return;
+    const targetId = replyTo.entry;
+    let nextTopic = "";
+    const entries = Array.isArray(nextSup?.entries) ? nextSup.entries : [];
+    const hitEntry = entries.find((x) => x && x.id === targetId);
+    if (hitEntry && hitEntry.topic) {
+      nextTopic = cleanTopicText(hitEntry.topic);
+    }
+    if (!nextTopic) {
+      for (const grp of [...(nextSup?.topics || []), ...(nextSup?.threads || [])]) {
+        if (!grp) continue;
+        if (grp.root_id === targetId || (Array.isArray(grp.entry_ids) && grp.entry_ids.includes(targetId))) {
+          nextTopic = cleanTopicText(grp.topic || "");
+          break;
+        }
+      }
+    }
+    if (nextTopic) replyTo.topic = nextTopic;
+    else delete replyTo.topic;
+    const box = $("#re-draft");
+    if (!box || box.hidden) return;
+    const topicEl = $(".re-topic", box);
+    if (topicEl) {
+      topicEl.textContent = nextTopic;
+      topicEl.hidden = !nextTopic;
+    }
+  }
   function cancelComposerReplyTarget() {
     if (!replyTo) return;
     const prev = replyTo;

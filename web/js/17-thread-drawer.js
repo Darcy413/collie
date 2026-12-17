@@ -193,7 +193,7 @@
     const ms = Date.parse(s);
     return Number.isFinite(ms) && ms > 0 ? s : "";
   }
-  var _nbTopicStuckRows = 0, _nbTopicPendingRows = 0, _nbTopicUnreadRows = 0, tdFocusSeq = 0, tdOpenSeq = 0, tdRootLoadSeq = 0, tdLoadingRootFor = "";
+  var _nbTopicStuckRows = 0, _nbTopicPendingRows = 0, _nbTopicUnreadRows = 0, tdFocusSeq = 0, tdOpenSeq = 0, tdRootLoadSeq = 0, tdLoadingRootFor = "", tdTopicRevisionReload = null, tdTopicRevisionReloadGen = 0;
   function syncNotebookPendingIndicators(unifiedTotalOverride = null, blockedCountOverride = null) {
     const total = unifiedTotalOverride === null ? unifiedPendingCount() : Math.max(0, Number(unifiedTotalOverride) || 0);
     const stuckAgents = blockedCountOverride === null
@@ -373,6 +373,10 @@
       syncNotebookExpanded();
       return;
     }
+    if (nbRenameState) {
+      syncNotebookExpanded();
+      return;
+    }
     const done = thPopSig && sidePaneActiveMode === "threads" && gmNotes();
     thPopSig = sig;
     if (!allRows.length) {
@@ -482,6 +486,11 @@
       const pinBtnHtml = canPin
         ? `<button type="button" class="th-pin-btn${isPinned ? " is-pinned" : ""}" data-th-pin="${esc(pinKey)}" data-th-pin-root="${esc(th.rootId || "")}" data-th-pin-topic="${esc(cleanRowTopic)}" data-th-pin-title="${esc(dispTitle)}" aria-pressed="${isPinned ? "true" : "false"}" title="${esc(pinTip)}" aria-label="${esc(pinAria)}">${isPinned ? ICON_TOPIC_PIN_FILLED : ICON_TOPIC_PIN}</button>`
         : "";
+      const canRename = !globalThis.__collieDemo && (!!cleanRowTopic || /^e\d+$/.test(th.rootId || ""));
+      const renameLbl = cleanRowTopic ? tx("topic.renameTitle", "重命名话题") : tx("topic.nameTitle", "命名此话题");
+      const renameBtnHtml = canRename
+        ? `<button type="button" class="th-rename-btn" data-th-rename="1" data-th-rename-root="${esc(th.rootId || "")}" data-th-rename-topic="${esc(cleanRowTopic)}" data-th-rename-title="${esc(dispTitle)}" title="${esc(renameLbl)}" aria-label="${esc(renameLbl)}">${ICON_EDIT_MINI}</button>`
+        : "";
       // Alignment polish: place subtle pinned thumbtack AFTER the title so ALL topic titles align on the exact same left edge.
       const pinMarkHtml = isPinned ? `<span class="th-pin-mark" aria-hidden="true">${ICON_TOPIC_PIN_FILLED}</span>` : "";
 
@@ -494,11 +503,12 @@
       const rowTitleTip = crossDayDate && fullDateTip ? `${baseRowTitleTip} · ${fullDateTip}` : baseRowTitleTip;
 
       return `<div class="th-card${progress ? " has-task" : ""}${isPinned ? " is-pinned" : ""}${workerSubHtml ? " has-worker-sub" : ""}" role="listitem">
-        <div class="th-row-wrap${isAct ? " is-active" : ""}${isPinned ? " is-pinned" : ""}${!canPin ? " no-pin" : ""}">
+        <div class="th-row-wrap${isAct ? " is-active" : ""}${isPinned ? " is-pinned" : ""}${!canPin ? " no-pin" : ""}${canRename ? " has-rename" : ""}">
           <button type="button" class="${cls}" ${rowAttrs}${rowMetaAttrs} title="${esc(rowTitleTip)}">
             <div class="th-pop-main${cueHtml ? " has-cue" : ""}">${leadHtml}<div class="th-title-box"><div class="th-pop-title">${esc(dispTitle)}</div>${pinMarkHtml}</div>${cueHtml}</div>
             ${previewHtml}
           </button>
+          ${renameBtnHtml}
           ${pinBtnHtml}
         </div>
         ${workerSubHtml}
@@ -568,6 +578,8 @@
     const topic = cleanTopicText(typeof extractPinnedTopicDisplay === "function" ? extractPinnedTopicDisplay(rawTopic) : rawTopic);
     if (!topic) return;
     const seq = ++tdOpenSeq;
+    tdTopicRevisionReload = null;
+    if (typeof pendingTopicRenameAnchor !== "undefined") pendingTopicRenameAnchor = null;
     resetThreadPaging();
     const stillCurrent = () => seq === tdOpenSeq;
     const ret = opts.fromSearch ? null : captureNotesReturnTo();
@@ -613,11 +625,19 @@
     }
   }
   thPopList?.addEventListener("click", (e) => {
+    if (e.target.closest(".th-inline-form")) return;
     const searchHistBtn = e.target.closest("[data-th-search]");
     if (searchHistBtn) {
       e.preventDefault();
       e.stopPropagation();
       if (typeof openSuperSearchForTopics === "function") openSuperSearchForTopics();
+      return;
+    }
+    const renameBtn = e.target.closest("[data-th-rename]");
+    if (renameBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      startNotesTopicRename(renameBtn);
       return;
     }
     const pinBtn = e.target.closest("[data-th-pin]");
@@ -687,6 +707,24 @@
   const tdDrawer = $("#thread-drawer");
   const tdScrim = $("#thread-scrim");
   const tdTitleEl = $("#td-title");
+  const tdRenameBtn = $("#td-rename-btn");
+  const tdRenameForm = $("#td-rename-form");
+  const tdTitleInput = $("#td-title-input");
+  const tdRenameCount = $("#td-rename-count");
+  const tdRenameSave = $("#td-rename-save");
+  const tdRenameCancel = $("#td-rename-cancel");
+  const tdMergeBar = $("#td-merge-bar");
+  const tdMergeTitle = $("#td-merge-title");
+  const tdMergeDesc = $("#td-merge-desc");
+  const tdMergeConfirm = $("#td-merge-confirm");
+  const tdMergeEdit = $("#td-merge-edit");
+  const tdMergeCancel = $("#td-merge-cancel");
+  const npMergeBar = $("#np-merge-bar");
+  const npMergeTitle = $("#np-merge-title");
+  const npMergeDesc = $("#np-merge-desc");
+  const npMergeConfirm = $("#np-merge-confirm");
+  const npMergeEdit = $("#np-merge-edit");
+  const npMergeCancel = $("#np-merge-cancel");
   const tdMetaEl = $("#td-meta");
   const tdWorkersEl = $("#td-workers");
   const tdBodyEl = $("#td-body");
@@ -702,6 +740,580 @@
   const tdWidenBtn = $("#td-widen");
   const tdCloseBtn = $("#td-close");
   const tdGripEl = $("#td-grip");
+
+  // ───────────────────────────── Topic inline rename & 409 merge confirmation
+  var TOPIC_RENAME_MAX_RUNES = 40;
+  var TOPIC_RENAME_IDEAL_MAX = 12;
+  var tdRenameState = null; // { rootId, fromTopic, defaultMetaText }
+  var nbRenameState = null; // { rootId, fromTopic, wrap, form, input, restoreBtn }
+  var topicMergePending = null; // { surface: "drawer"|"notes", ctx, rawInput, to, data }
+  var topicRenameBusy = false;
+
+  function cleanTopicSpacesJS(raw) {
+    return String(raw || "")
+      .replace(/[\r\n\t]+/g, " ")
+      .replace(/[\u0000-\u001F\u007F-\u009F]/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+  function findExistingTopicCollision(candidate, fromTopic = "") {
+    const key = normalizeTopicKey(candidate);
+    if (!key) return "";
+    const exactFrom = String(fromTopic || "");
+    const seenLabels = [];
+    for (const grp of [...(sup?.topics || []), ...(sup?.threads || [])]) {
+      const tp = cleanTopicText(grp?.topic || "");
+      if (!tp) continue;
+      if (exactFrom && tp === exactFrom) continue;
+      if (normalizeTopicKey(tp) === key) seenLabels.push(tp);
+    }
+    for (const pin of (Array.isArray(sup?.pinned_topics) ? sup.pinned_topics : [])) {
+      const tp = cleanTopicText(typeof extractPinnedTopicDisplay === "function" ? extractPinnedTopicDisplay(pin) : pin);
+      if (!tp) continue;
+      if (exactFrom && normalizeTopicKey(tp) === normalizeTopicKey(exactFrom)) continue;
+      if (normalizeTopicKey(tp) === key) seenLabels.push(tp);
+    }
+    if (!seenLabels.length) return "";
+    return seenLabels.find((l) => l === candidate) || seenLabels[0];
+  }
+  function validateTopicRenameValue(raw, fromTopic = "") {
+    const rawTrim = String(raw || "").trim();
+    const cleaned = cleanTopicSpacesJS(raw);
+    if (!cleaned) {
+      return { ok: false, noop: false, value: "", count: 0, reason: "empty", message: tx("topic.errEmpty", "话题名不能为空") };
+    }
+    if (fromTopic && (rawTrim === fromTopic || cleaned === fromTopic)) {
+      return { ok: true, noop: true, value: fromTopic, count: Array.from(fromTopic).length, reason: "", message: "" };
+    }
+    const count = Array.from(cleaned).length;
+    if (count > TOPIC_RENAME_MAX_RUNES) {
+      return {
+        ok: false, noop: false, value: cleaned, count, reason: "too_long",
+        message: tx("topic.errTooLong", "最多 {max} 个字符（当前 {n}）", { max: TOPIC_RENAME_MAX_RUNES, n: count }),
+      };
+    }
+    const localConflict = findExistingTopicCollision(cleaned, fromTopic);
+    return {
+      ok: true, noop: false, value: cleaned, count, reason: "", message: "",
+      warnLong: count > TOPIC_RENAME_IDEAL_MAX, localConflict,
+    };
+  }
+  function canRenameThreadObj(th) {
+    if (globalThis.__collieDemo || !th) return false;
+    if (cleanTopicText(th.topic || "")) return true;
+    if (/^e\d+$/.test(th.rootId || "")) return true;
+    return Array.isArray(th.list) && th.list.some((m) => /^e\d+$/.test(m?.id || ""));
+  }
+  function isThreadTitleEditing() {
+    return !!tdRenameState;
+  }
+  function isTopicRenameOrMergeActive() {
+    return !!(topicMergePending || tdRenameState || nbRenameState);
+  }
+  function formatTopicMergeCopy(data, fallbackTo) {
+    const target = cleanTopicText(data?.merge_target || data?.to || fallbackTo || "");
+    const targetEntries = Math.max(0, Number(data?.target_entries) || 0);
+    const title = targetEntries > 0
+      ? tx("topic.mergeTitleWithCount", "话题「{target}」已存在（现有 {n} 条消息）", { target, n: targetEntries })
+      : tx("topic.mergeTitle", "话题「{target}」已存在", { target });
+    const parts = [];
+    const eCount = Math.max(0, Number(data?.entries) || 0);
+    const wCount = Math.max(0, Number(data?.workers) || 0);
+    const tCount = Math.max(0, Number(data?.timers) || 0);
+    if (eCount > 0) parts.push(tx("topic.mergePartEntries", "{n} 条消息", { n: eCount }));
+    if (wCount > 0) parts.push(tx("topic.mergePartAgents", "{n} 个 Agent", { n: wCount }));
+    if (tCount > 0) parts.push(tx("topic.mergePartTimers", "{n} 条定时任务", { n: tCount }));
+    const moveSummary = parts.length
+      ? tx("topic.mergeMoveList", "合并后将迁入当前 {items}", { items: parts.join("、") })
+      : tx("topic.mergeMoveDefault", "合并后将并入已有话题");
+    const pinNote = data?.pinned ? tx("topic.mergeKeepPin", "，置顶状态将保留") : "";
+    const irreversible = tx("topic.mergeIrreversible", "，且不可自动撤销。");
+    return { title, desc: `${moveSummary}${pinNote}${irreversible}` };
+  }
+  function hideTopicMergeBar(surface = "all") {
+    if (surface === "all" || surface === "drawer") {
+      if (tdMergeBar) tdMergeBar.hidden = true;
+    }
+    if (surface === "all" || surface === "notes") {
+      if (npMergeBar) npMergeBar.hidden = true;
+    }
+    if (surface === "all" || topicMergePending?.surface === surface) {
+      topicMergePending = null;
+    }
+  }
+  function showTopicMergeBar(surface, ctx, rawInput, data) {
+    hideTopicMergeBar("all");
+    const to = cleanTopicText(data?.merge_target || data?.to || rawInput || "");
+    const { title, desc } = formatTopicMergeCopy(data, to);
+    topicMergePending = { surface, ctx, rawInput, to, data };
+    if (surface === "drawer" && tdMergeBar) {
+      if (tdMergeTitle) tdMergeTitle.textContent = title;
+      if (tdMergeDesc) tdMergeDesc.textContent = desc;
+      tdMergeBar.hidden = false;
+      if (tdMergeConfirm) { tdMergeConfirm.disabled = false; tdMergeConfirm.focus?.({ preventScroll: true }); }
+    } else if (npMergeBar) {
+      if (npMergeTitle) npMergeTitle.textContent = title;
+      if (npMergeDesc) npMergeDesc.textContent = desc;
+      npMergeBar.hidden = false;
+      if (npMergeConfirm) { npMergeConfirm.disabled = false; npMergeConfirm.focus?.({ preventScroll: true }); }
+    }
+  }
+  function dismissTopicMergeBar(opts = {}) {
+    const prev = topicMergePending;
+    hideTopicMergeBar("all");
+    if (!opts.restoreFocus || !prev) return;
+    if (prev.surface === "drawer") {
+      if (tdRenameState && tdTitleInput) tdTitleInput.focus?.({ preventScroll: true });
+      else tdRenameBtn?.focus?.({ preventScroll: true });
+    } else if (prev.surface === "notes" && nbRenameState?.input) {
+      nbRenameState.input.focus?.({ preventScroll: true });
+    }
+  }
+  function applyOptimisticTopicRenameLocal(ctx, nextTopic, res) {
+    const from = String(ctx.fromTopic || "");
+    const to = cleanTopicText(res?.to || nextTopic || "");
+    if (!to) return;
+    const entrySet = new Set(Array.isArray(ctx.entryIDs) ? ctx.entryIDs : []);
+    const workerSet = new Set(Array.isArray(ctx.workers) ? ctx.workers : []);
+    const matchesItem = (tp, id, idSet) => (from ? tp === from : idSet.has(id));
+    if (Array.isArray(sup?.entries)) {
+      for (let i = 0; i < sup.entries.length; i++) {
+        const e = sup.entries[i];
+        if (!e) continue;
+        if (matchesItem(e.topic || "", e.id || "", entrySet)) {
+          sup.entries[i] = { ...e, topic: to };
+        }
+      }
+    }
+    if (Array.isArray(sup?.workers)) {
+      for (let i = 0; i < sup.workers.length; i++) {
+        const w = sup.workers[i];
+        if (!w) continue;
+        if (matchesItem(w.topic || "", w.name || "", workerSet)) {
+          sup.workers[i] = { ...w, topic: to };
+        }
+      }
+    }
+    const patchTopicArr = (arr) => {
+      if (!Array.isArray(arr)) return;
+      for (let i = 0; i < arr.length; i++) {
+        const t = arr[i];
+        if (!t) continue;
+        const hit = from
+          ? (t.topic === from)
+          : (t.root_id === ctx.rootId || (Array.isArray(t.entry_ids) && t.entry_ids.some((id) => entrySet.has(id))));
+        if (hit) {
+          arr[i] = { ...t, topic: to, title: to, full_title: to };
+        }
+      }
+    };
+    patchTopicArr(sup?.topics);
+    patchTopicArr(sup?.threads);
+    if (from && Array.isArray(sup?.pinned_topics)) {
+      const seen = new Set();
+      const nextPins = [];
+      for (const rawPin of sup.pinned_topics) {
+        const disp = cleanTopicText(typeof extractPinnedTopicDisplay === "function" ? extractPinnedTopicDisplay(rawPin) : rawPin);
+        const mapped = (disp && normalizeTopicKey(disp) === normalizeTopicKey(from)) ? to : disp;
+        const k = normalizeTopicKey(mapped);
+        if (!k || seen.has(k)) continue;
+        seen.add(k);
+        nextPins.push(mapped);
+      }
+      sup.pinned_topics = nextPins;
+      if (typeof syncPinnedTopicsFallbackFromState === "function") syncPinnedTopicsFallbackFromState();
+    }
+    if (typeof stickyRenderedQuotes !== "undefined") stickyRenderedQuotes.clear();
+    if (typeof invalidateEntryCaches === "function") invalidateEntryCaches();
+    if (typeof _topicInfoCache !== "undefined") _topicInfoCache = null;
+    if (typeof _topicRenderKeyCache !== "undefined") _topicRenderKeyCache = null;
+    if (typeof syncReplyDraftTopic === "function") syncReplyDraftTopic(sup);
+    invalidateCollieThreadsMenu();
+  }
+  function updateDrawerRenameFeedback(v, serverErr = "") {
+    if (!tdMetaEl || !tdRenameState) return;
+    if (tdRenameCount) {
+      tdRenameCount.textContent = `${v.count}/${TOPIC_RENAME_MAX_RUNES}`;
+      tdRenameCount.classList?.toggle?.("is-warn", v.count > TOPIC_RENAME_IDEAL_MAX && v.count <= TOPIC_RENAME_MAX_RUNES);
+      tdRenameCount.classList?.toggle?.("is-err", v.count > TOPIC_RENAME_MAX_RUNES);
+    }
+    if (tdRenameSave) {
+      tdRenameSave.disabled = topicRenameBusy || (!v.ok && !v.noop);
+    }
+    tdMetaEl.classList?.remove?.("is-rename-err", "is-rename-warn");
+    if (serverErr) {
+      tdMetaEl.textContent = serverErr;
+      tdMetaEl.classList?.add?.("is-rename-err");
+      return;
+    }
+    if (!v.ok) {
+      tdMetaEl.textContent = v.message;
+      tdMetaEl.classList?.add?.("is-rename-err");
+      return;
+    }
+    if (v.localConflict) {
+      tdMetaEl.textContent = tx("topic.mergeHintLive", "已有话题「{target}」，保存后将询问合并", { target: v.localConflict });
+      tdMetaEl.classList?.add?.("is-rename-warn");
+      return;
+    }
+    if (v.warnLong) {
+      tdMetaEl.textContent = tx("topic.lengthHintWarn", "建议精简到 4–12 字 · Enter 保存 · Esc 取消");
+      return;
+    }
+    tdMetaEl.textContent = tx("topic.renameHint", "建议 4–12 字 · Enter 保存 · Esc 取消");
+  }
+  function syncDrawerRenameHeaderUI(th) {
+    const editing = !!tdRenameState;
+    const headEl = tdDrawer?.querySelector?.(".td-head");
+    headEl?.classList?.toggle?.("is-renaming", editing);
+    if (tdTitleEl) tdTitleEl.hidden = editing;
+    if (tdRenameForm) tdRenameForm.hidden = !editing;
+    if (tdRenameBtn) {
+      const can = !editing && canRenameThreadObj(th);
+      tdRenameBtn.hidden = !can;
+      if (can) {
+        const isNamed = !!cleanTopicText(th?.topic || "");
+        const tip = isNamed
+          ? tx("topic.renameDblTitle", "重命名话题（也可双击标题）")
+          : tx("topic.nameDblTitle", "命名此话题（也可双击标题）");
+        const aria = isNamed
+          ? tx("topic.renameAria", "重命名话题")
+          : tx("topic.nameAria", "命名此话题");
+        tdRenameBtn.title = tip;
+        tdRenameBtn.setAttribute("aria-label", aria);
+      }
+    }
+    if (tdTitleEl && !editing) {
+      const can = canRenameThreadObj(th);
+      tdTitleEl.classList?.toggle?.("is-renameable", can);
+    }
+  }
+  function startThreadTitleRename(opts = {}) {
+    if (!activeThreadRoot || !tdRenameForm || !tdTitleInput) return;
+    const info = computeReplyThreads(allKnownEntries());
+    const th = resolveThread(info, activeThreadRoot, activeThreadAnchor);
+    if (!canRenameThreadObj(th)) return;
+    if (nbRenameState) cancelNotesTopicRename();
+    hideTopicMergeBar("all");
+    const fromTopic = cleanTopicText(th.topic || "");
+    const initialVal = typeof opts.initialValue === "string" ? opts.initialValue : fromTopic;
+    tdRenameState = {
+      rootId: th.rootId,
+      fromTopic,
+      defaultMetaText: tdMetaEl?.textContent || "",
+    };
+    tdTitleInput.value = initialVal;
+    tdTitleInput.placeholder = fromTopic
+      ? tx("topic.renamePlaceholder", "输入新话题名（4–12 字）")
+      : tx("topic.unnamedPlaceholder", "输入话题名（4–12 字，为此对话链命名）");
+    syncDrawerRenameHeaderUI(th);
+    updateDrawerRenameFeedback(validateTopicRenameValue(tdTitleInput.value, fromTopic));
+    tdTitleInput.focus?.({ preventScroll: true });
+    if (initialVal) {
+      try { tdTitleInput.select?.(); } catch {}
+    }
+  }
+  function cancelThreadTitleRename(opts = {}) {
+    const wasEditing = !!tdRenameState;
+    const prevMeta = tdRenameState?.defaultMetaText || "";
+    tdRenameState = null;
+    if (!opts.keepMergeBar) hideTopicMergeBar("drawer");
+    if (tdMetaEl) {
+      tdMetaEl.classList?.remove?.("is-rename-err", "is-rename-warn");
+      if (wasEditing && prevMeta) tdMetaEl.textContent = prevMeta;
+    }
+    const info = activeThreadRoot ? computeReplyThreads(allKnownEntries()) : null;
+    const th = info ? resolveThread(info, activeThreadRoot, activeThreadAnchor) : null;
+    syncDrawerRenameHeaderUI(th);
+    if (th && !opts.skipSync) {
+      if (tdTitleEl) {
+        tdTitleEl.textContent = th.title;
+        tdTitleEl.title = th.fullTitle || th.title;
+      }
+      if (tdMetaEl) {
+        const parts = [threadCountText(th)];
+        if (th.missingRoot) parts.push(tx("drawer.threadHasEarlierRoot", "含更早起点"));
+        if (th.branchCount > 0) parts.push(tx("drawer.threadBranches", "含 {n} 处分支", { n: th.branchCount }));
+        tdMetaEl.textContent = parts.join(" · ");
+      }
+    }
+    if (opts.restoreFocus) tdRenameBtn?.focus?.({ preventScroll: true });
+  }
+  function cancelNotesTopicRename(opts = {}) {
+    const st = nbRenameState;
+    if (!st) return;
+    nbRenameState = null;
+    if (!opts.keepMergeBar) hideTopicMergeBar("notes");
+    if (st.wrap) {
+      st.wrap.classList?.remove?.("is-renaming");
+      if (st.form && st.form.parentNode === st.wrap) st.wrap.removeChild(st.form);
+    }
+    invalidateCollieThreadsMenu();
+    if (!opts.skipRender) renderCollieThreadsMenu();
+    if (opts.restoreFocus && st.rootId && thPopList) {
+      const btn = thPopList.querySelector?.(`[data-th-rename][data-th-rename-root="${CSS.escape(st.rootId)}"]`);
+      btn?.focus?.({ preventScroll: true });
+    }
+  }
+  function startNotesTopicRename(triggerBtn, opts = {}) {
+    if (!triggerBtn || globalThis.__collieDemo) return;
+    if (tdRenameState) cancelThreadTitleRename();
+    if (nbRenameState) cancelNotesTopicRename();
+    hideTopicMergeBar("all");
+    const wrap = triggerBtn.closest?.(".th-row-wrap");
+    if (!wrap) return;
+    const rootId = String(triggerBtn.dataset.thRenameRoot || "").trim();
+    const fromTopic = cleanTopicText(triggerBtn.dataset.thRenameTopic || "");
+    const initialVal = typeof opts.initialValue === "string" ? opts.initialValue : fromTopic;
+    const form = document.createElement("form");
+    form.className = "th-inline-form";
+    const input = document.createElement("input");
+    input.type = "text";
+    input.className = "th-inline-input";
+    input.maxLength = TOPIC_RENAME_MAX_RUNES;
+    input.autocomplete = "off";
+    input.spellcheck = false;
+    input.enterKeyHint = "done";
+    input.value = initialVal;
+    input.placeholder = fromTopic
+      ? tx("topic.renamePlaceholderShort", "新话题名…")
+      : tx("topic.unnamedPlaceholderShort", "输入话题名…");
+    input.setAttribute("aria-label", fromTopic ? tx("topic.renameInputAria", "话题名称") : tx("topic.nameAria", "命名此话题"));
+    form.appendChild(input);
+    wrap.classList.add("is-renaming");
+    wrap.appendChild(form);
+    nbRenameState = { rootId, fromTopic, wrap, form, input };
+
+    let composing = false;
+    input.addEventListener("compositionstart", () => { composing = true; });
+    input.addEventListener("compositionend", () => { composing = false; });
+    input.addEventListener("keydown", (ev) => {
+      if (composing || ev.isComposing || ev.keyCode === 229) return;
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        cancelNotesTopicRename({ restoreFocus: true });
+      }
+    });
+    input.addEventListener("blur", () => {
+      setTimeout(() => {
+        if (!nbRenameState || nbRenameState.input !== input || topicRenameBusy) return;
+        if (topicMergePending?.surface === "notes") return;
+        const curClean = cleanTopicSpacesJS(input.value);
+        if (!curClean || (fromTopic && curClean === fromTopic)) {
+          cancelNotesTopicRename();
+        }
+      }, 0);
+    });
+    form.addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      submitTopicRename("notes", { rootId, fromTopic }, input.value);
+    });
+    input.focus?.({ preventScroll: true });
+    if (initialVal) {
+      try { input.select?.(); } catch {}
+    }
+  }
+  async function submitTopicRename(surface, ctx, rawInput, opts = {}) {
+    if (topicRenameBusy) return false;
+    const fromTopic = cleanTopicText(ctx?.fromTopic || "");
+    const v = validateTopicRenameValue(rawInput, fromTopic);
+    if (v.noop) {
+      if (surface === "drawer") cancelThreadTitleRename({ restoreFocus: true });
+      else cancelNotesTopicRename({ restoreFocus: true });
+      return true;
+    }
+    if (!v.ok) {
+      if (surface === "drawer") updateDrawerRenameFeedback(v);
+      else if (typeof toast === "function") toast(v.message, "attn");
+      return false;
+    }
+    topicRenameBusy = true;
+    let lastServerErr = "";
+    let inFlightAnchor = null;
+    if (surface === "drawer") updateDrawerRenameFeedback(v);
+    if (tdMergeConfirm) tdMergeConfirm.disabled = true;
+    if (npMergeConfirm) npMergeConfirm.disabled = true;
+    try {
+      let body;
+      let localEntryIDs = [];
+      let localWorkers = [];
+      if (fromTopic) {
+        body = { from: fromTopic, to: v.value };
+      } else {
+        const rootId = String(ctx?.rootId || "").trim();
+        if (!/^e\d+$/.test(rootId)) {
+          lastServerErr = tx("topic.errNoPersistedEntries", "消息尚未落盘，请稍后再命名");
+          if (surface === "drawer") updateDrawerRenameFeedback(v, lastServerErr);
+          else if (typeof toast === "function") toast(lastServerErr, "attn");
+          return false;
+        }
+        const curInfo = computeReplyThreads(allKnownEntries());
+        const curTh = resolveThread(curInfo, rootId, rootId);
+        localEntryIDs = Array.isArray(curTh?.entryIDs) ? curTh.entryIDs.filter((id) => /^e\d+$/.test(id || "")) : [rootId];
+        localWorkers = Object.entries(curTh?.workerLinks || {}).filter(([n, l]) => n && l?.owns).map(([n]) => n);
+        body = { thread_root: rootId, to: v.value };
+      }
+      if (!opts.allowMerge) body.reject_merge = true;
+
+      // Capture whether the currently open drawer matches this topic BEFORE any
+      // SSE or optimistic patch rewrites sup.entries / sup.topics, and only arm
+      // the rename anchor when the open drawer actually matches so renaming an
+      // unrelated topic in Notes can never hijack another drawer.
+      const preOpenThread = activeThreadRoot
+        ? resolveThread(computeReplyThreads(allKnownEntries()), activeThreadRoot, activeThreadAnchor)
+        : null;
+      const openDrawerMatched = !!(activeThreadRoot && (
+        (ctx.rootId && activeThreadRoot === ctx.rootId) ||
+        (fromTopic && preOpenThread?.topic === fromTopic)
+      ));
+      const preOpenRoot = openDrawerMatched ? activeThreadRoot : "";
+      const preOpenSeq = tdOpenSeq;
+      if (openDrawerMatched) {
+        inFlightAnchor = {
+          oldRootId: preOpenRoot || ctx.rootId || "",
+          to: v.value,
+          newRootId: "",
+          at: Date.now(),
+        };
+        pendingTopicRenameAnchor = inFlightAnchor;
+      }
+
+      const res = await api("/api/super/topics/organize", { body });
+      const finalTo = cleanTopicText(res?.to || v.value);
+      const nextRoot = String(res?.root_id || ctx.rootId || "").trim();
+      if (inFlightAnchor && pendingTopicRenameAnchor === inFlightAnchor) {
+        pendingTopicRenameAnchor = {
+          oldRootId: preOpenRoot || ctx.rootId || "",
+          to: finalTo,
+          newRootId: nextRoot,
+          at: Date.now(),
+        };
+      }
+      hideTopicMergeBar("all");
+      if (surface === "drawer") cancelThreadTitleRename({ skipSync: true });
+      else cancelNotesTopicRename();
+
+      applyOptimisticTopicRenameLocal(
+        { ...ctx, fromTopic, entryIDs: localEntryIDs, workers: localWorkers },
+        finalTo,
+        res,
+      );
+      let needColdDrawerReload = false;
+      if (openDrawerMatched && activeThreadRoot && preOpenSeq === tdOpenSeq) {
+        if (nextRoot && nextRoot !== activeThreadRoot) {
+          activeThreadRoot = nextRoot;
+          activeThreadAnchor = nextRoot;
+        }
+        _threadTopicDetail = null;
+        tdPageBusy = "";
+        tdPageError = "";
+        tdRootFetchTried.clear();
+        tdLastSig = "";
+        tdWorkersSig = "";
+        _lastMarkedRoot = null;
+        const postInfo = computeReplyThreads(allKnownEntries());
+        needColdDrawerReload = !resolveThread(postInfo, activeThreadRoot, activeThreadAnchor);
+      }
+      renderCollieThreadsMenu();
+      if (activeThreadRoot && needColdDrawerReload) {
+        reconcileThreadDrawerAfterTopicRevision(activeThreadRoot, finalTo);
+      }
+      if (view === "collie" && typeof rerenderSuperKeepPos === "function") rerenderSuperKeepPos();
+      if (activeThreadRoot && !needColdDrawerReload) {
+        syncThreadDrawer({ force: true, preserveAnchor: true });
+      }
+      if (typeof loadSuper === "function") loadSuper().catch?.(() => {});
+
+      if (typeof toast === "function") {
+        if (opts.allowMerge || res?.merge_target) {
+          toast(tx("topic.mergedToast", "已合并到「{to}」", { to: finalTo }));
+        } else if (!fromTopic) {
+          toast(tx("topic.namedToast", "已命名为「{to}」", { to: finalTo }));
+        } else {
+          toast(tx("topic.renamedToast", "已重命名为「{to}」", { to: finalTo }));
+        }
+      }
+      return true;
+    } catch (err) {
+      if (inFlightAnchor && pendingTopicRenameAnchor === inFlightAnchor) {
+        pendingTopicRenameAnchor = null;
+      }
+      if (err && err.status === 409 && err.code === "merge_conflict" && err.data) {
+        showTopicMergeBar(surface, { ...ctx, fromTopic }, rawInput, err.data);
+        return false;
+      }
+      lastServerErr = err?.message || tx("topic.renameFailed", "重命名失败，请重试");
+      if (surface === "drawer") updateDrawerRenameFeedback(v, lastServerErr);
+      else if (typeof toast === "function") toast(lastServerErr, "attn");
+      return false;
+    } finally {
+      topicRenameBusy = false;
+      if (tdMergeConfirm) tdMergeConfirm.disabled = false;
+      if (npMergeConfirm) npMergeConfirm.disabled = false;
+      if (surface === "drawer" && tdRenameState && tdTitleInput) {
+        updateDrawerRenameFeedback(validateTopicRenameValue(tdTitleInput.value, tdRenameState.fromTopic), lastServerErr);
+      }
+    }
+  }
+  function reconcileThreadDrawerAfterTopicRevision(nextRoot, reloadTopic = "", expectedRev = 0) {
+    tdTopicRevisionReload = null;
+    if (nextRoot) {
+      activeThreadRoot = nextRoot;
+      activeThreadAnchor = nextRoot;
+    }
+    _threadTopicDetail = null;
+    tdPageBusy = "";
+    tdPageError = "";
+    tdRootFetchTried.clear();
+    tdLastSig = "";
+    tdWorkersSig = "";
+    _lastMarkedRoot = null;
+    if (reloadTopic) {
+      const seq = tdOpenSeq;
+      const gen = ++tdTopicRevisionReloadGen;
+      const targetRoot = activeThreadRoot;
+      tdTopicRevisionReload = { openSeq: seq, gen };
+      const isCurrentReload = () => !!(
+        tdTopicRevisionReload &&
+        tdTopicRevisionReload.openSeq === seq &&
+        tdTopicRevisionReload.gen === gen &&
+        seq === tdOpenSeq &&
+        activeThreadRoot === targetRoot
+      );
+      // Defer until normSup(s) finishes assigning `sup = s` so fetchThreadTopic
+      // captures the new chat_revision rather than discarding its own response.
+      const runReload = () => {
+        if (!isCurrentReload()) return;
+        if (expectedRev && (sup?.chat_revision || 0) !== expectedRev) {
+          tdTopicRevisionReload = null;
+          return;
+        }
+        fetchThreadTopic("topic", reloadTopic, isCurrentReload)
+          .then((fetched) => {
+            if (!isCurrentReload()) return;
+            tdTopicRevisionReload = null;
+            if (!fetched) {
+              closeThreadDrawer({ rerender: false });
+              return;
+            }
+            if (fetched.root_id && fetched.root_id !== activeThreadRoot) {
+              activeThreadRoot = fetched.root_id;
+              activeThreadAnchor = fetched.root_id;
+            }
+            syncThreadDrawer({ force: true, preserveAnchor: true });
+          })
+          .catch(() => {
+            if (!isCurrentReload()) return;
+            tdTopicRevisionReload = null;
+            closeThreadDrawer({ rerender: false });
+          });
+      };
+      if (typeof queueMicrotask === "function") queueMicrotask(runReload);
+      else setTimeout(runReload, 0);
+    }
+  }
   let _lastThreadW = 0;
   const setThreadW = (w) => {
     const px = Math.round(w);
@@ -1789,6 +2401,7 @@
       activeThreadRoot = th.rootId;
     }
     if (!th) {
+      if (tdTopicRevisionReload && tdTopicRevisionReload.openSeq === tdOpenSeq) return;
       closeThreadDrawer({ rerender: false });
       return;
     }
@@ -1814,17 +2427,25 @@
     tdForceScroll = false;
 
     if (!opts.skipMeta) {
-      if (tdTitleEl) {
-        if (tdTitleEl.textContent !== th.title) tdTitleEl.textContent = th.title;
-        const nextFull = th.fullTitle || th.title;
-        if (tdTitleEl.title !== nextFull) tdTitleEl.title = nextFull;
+      const editingThisThread = !!(tdRenameState && tdRenameState.rootId === th.rootId);
+      if (tdRenameState && !editingThisThread) {
+        cancelThreadTitleRename({ skipSync: true });
       }
-      if (tdMetaEl) {
-        const parts = [threadCountText(th)];
-        if (th.missingRoot) parts.push(tx("drawer.threadHasEarlierRoot", "含更早起点"));
-        if (th.branchCount > 0) parts.push(tx("drawer.threadBranches", "含 {n} 处分支", { n: th.branchCount }));
-        tdMetaEl.textContent = parts.join(" · ");
+      if (!editingThisThread) {
+        if (tdTitleEl) {
+          if (tdTitleEl.textContent !== th.title) tdTitleEl.textContent = th.title;
+          const nextFull = th.fullTitle || th.title;
+          if (tdTitleEl.title !== nextFull) tdTitleEl.title = nextFull;
+        }
+        if (tdMetaEl) {
+          const parts = [threadCountText(th)];
+          if (th.missingRoot) parts.push(tx("drawer.threadHasEarlierRoot", "含更早起点"));
+          if (th.branchCount > 0) parts.push(tx("drawer.threadBranches", "含 {n} 处分支", { n: th.branchCount }));
+          tdMetaEl.classList?.remove?.("is-rename-err", "is-rename-warn");
+          tdMetaEl.textContent = parts.join(" · ");
+        }
       }
+      syncDrawerRenameHeaderUI(th);
       if (tdLocateRootBtn) {
         tdLocateRootBtn.hidden = !th.root?.id && !th.list[0]?.id;
       }
@@ -2189,6 +2810,7 @@
     renderThreadDrawer(opts);
   }
   function resetThreadPaging() {
+    tdTopicRevisionReload = null;
     tdRootLoadSeq++;
     tdLoadingRoot = false;
     tdLoadingRootFor = "";
@@ -2201,6 +2823,8 @@
   function openThreadDrawer(rootId, focusMsgId = "", anchorId = "", opts = {}) {
     if (!tdDrawer || !rootId) return;
     const myOpenSeq = ++tdOpenSeq;
+    tdTopicRevisionReload = null;
+    if (typeof pendingTopicRenameAnchor !== "undefined") pendingTopicRenameAnchor = null;
     if (!opts._loaded) resetThreadPaging();
     if (replyTo?.mode === "supplement" && isSuperComposerEmpty()) setReply(null);
     cancelInitialAnchor();
@@ -2292,6 +2916,8 @@
     activeThreadRoot = realRoot;
     activeThreadAnchor = anchorId || targetId;
     if (switched) {
+      if (tdRenameState) cancelThreadTitleRename({ skipSync: true });
+      hideTopicMergeBar("drawer");
       drawerReplyTarget = null;
       drawerReplyExcerpt = "";
       tdLastSig = "";
@@ -2621,6 +3247,8 @@
   function closeThreadDrawer(opts = {}) {
     if (!tdDrawer) return;
     tdOpenSeq++;
+    tdTopicRevisionReload = null;
+    if (typeof pendingTopicRenameAnchor !== "undefined") pendingTopicRenameAnchor = null;
     const appEl = $("#app");
     const wasOpen = !!activeThreadRoot || !tdDrawer.hidden;
     const hadThread = appEl.classList.contains("has-thread");
@@ -2672,6 +3300,8 @@
     tdFocusTimer = 0;
     tdFocusSeq++;
     tdSmoothScrolling = false;
+    if (tdRenameState) cancelThreadTitleRename({ skipSync: true });
+    hideTopicMergeBar("drawer");
     activeThreadRoot = null;
     activeThreadAnchor = "";
     stopRouterHealthTick();
@@ -2843,13 +3473,109 @@
       tdDrawer,
       tdScrim,
       [tdHandleBtn, tdHeadEl],
-      () => !!activeThreadRoot,
+      () => !!activeThreadRoot && !isThreadTitleEditing(),
       () => {
         DrawerShell.clearNotesOverlay();
         closeThreadDrawer({ dismissAll: true });
       },
       { scrollAreas: [tdBodyEl] },
     );
+    tdRenameBtn?.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      startThreadTitleRename();
+    });
+    tdTitleEl?.addEventListener("dblclick", (e) => {
+      if (isThreadTitleEditing()) return;
+      e.preventDefault();
+      startThreadTitleRename();
+    });
+    if (tdRenameForm && tdTitleInput) {
+      let tdComposing = false;
+      tdTitleInput.addEventListener("compositionstart", () => { tdComposing = true; });
+      tdTitleInput.addEventListener("compositionend", () => {
+        tdComposing = false;
+        if (tdRenameState) updateDrawerRenameFeedback(validateTopicRenameValue(tdTitleInput.value, tdRenameState.fromTopic));
+      });
+      tdTitleInput.addEventListener("input", () => {
+        if (!tdRenameState) return;
+        if (topicMergePending?.surface === "drawer") hideTopicMergeBar("drawer");
+        updateDrawerRenameFeedback(validateTopicRenameValue(tdTitleInput.value, tdRenameState.fromTopic));
+      });
+      tdTitleInput.addEventListener("keydown", (e) => {
+        if (tdComposing || e.isComposing || e.keyCode === 229) return;
+        if (e.key === "Escape") {
+          e.preventDefault();
+          e.stopPropagation();
+          cancelThreadTitleRename({ restoreFocus: true });
+        }
+      });
+      tdTitleInput.addEventListener("blur", () => {
+        setTimeout(() => {
+          if (!tdRenameState || topicRenameBusy) return;
+          if (topicMergePending?.surface === "drawer") return;
+          const ae = document.activeElement;
+          if (ae && (tdRenameForm.contains?.(ae) || tdMergeBar?.contains?.(ae))) return;
+          const curClean = cleanTopicSpacesJS(tdTitleInput.value);
+          const from = tdRenameState.fromTopic || "";
+          if ((!from && !curClean) || (from && curClean === from)) {
+            cancelThreadTitleRename();
+          }
+        }, 0);
+      });
+      tdRenameForm.addEventListener("submit", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!tdRenameState) return;
+        submitTopicRename("drawer", { rootId: tdRenameState.rootId, fromTopic: tdRenameState.fromTopic }, tdTitleInput.value);
+      });
+    }
+    tdRenameCancel?.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      cancelThreadTitleRename({ restoreFocus: true });
+    });
+    const bindMergeBarButtons = (surface, confirmBtn, editBtn, cancelBtn) => {
+      confirmBtn?.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const pend = topicMergePending;
+        if (!pend || pend.surface !== surface) return;
+        const canonicalTarget = pend.data?.merge_target || pend.to || pend.rawInput;
+        submitTopicRename(surface, pend.ctx, canonicalTarget, { allowMerge: true });
+      });
+      editBtn?.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const pend = topicMergePending;
+        hideTopicMergeBar(surface);
+        if (!pend) return;
+        if (surface === "drawer") {
+          if (tdRenameState && tdTitleInput) {
+            tdTitleInput.focus?.({ preventScroll: true });
+            try { tdTitleInput.select?.(); } catch {}
+          } else {
+            startThreadTitleRename({ initialValue: pend.rawInput });
+          }
+        } else if (surface === "notes") {
+          if (nbRenameState?.input) {
+            nbRenameState.input.focus?.({ preventScroll: true });
+            try { nbRenameState.input.select?.(); } catch {}
+          } else if (thPopList && pend.ctx?.rootId) {
+            const btn = thPopList.querySelector?.(`[data-th-rename][data-th-rename-root="${CSS.escape(pend.ctx.rootId)}"]`);
+            if (btn) startNotesTopicRename(btn, { initialValue: pend.rawInput });
+          }
+        }
+      });
+      cancelBtn?.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (surface === "drawer") cancelThreadTitleRename({ restoreFocus: true });
+        else cancelNotesTopicRename({ restoreFocus: true });
+      });
+    };
+    bindMergeBarButtons("drawer", tdMergeConfirm, tdMergeEdit, tdMergeCancel);
+    bindMergeBarButtons("notes", npMergeConfirm, npMergeEdit, npMergeCancel);
     tdWorkersEl?.addEventListener("click", (e) => {
       const a = e.target.closest("a.td-worker[data-td-worker]");
       if (!a || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
@@ -3118,9 +3844,29 @@
       grip.addEventListener("lostpointercapture", up, { once: true });
     });
     document.addEventListener("keydown", (e) => {
-      if (e.key !== "Escape" || e.defaultPrevented || !activeThreadRoot || tdDrawer.hidden) return;
+      if (e.key !== "Escape" || e.defaultPrevented) return;
       if (e.isComposing || e.keyCode === 229) return;
       if (superSearchOpen || document.querySelector("dialog[open]") || pickOpen || dirCtx) return;
+      // Yield Escape to topmost sibling drawers (worker terminal or file preview).
+      const workerOpen = !!(typeof activeWorkerKey !== "undefined" && activeWorkerKey && !$("#worker-drawer")?.hidden);
+      const fileOpen = !!$("#app")?.classList?.contains?.("has-file");
+      if (workerOpen || fileOpen) return;
+      if (topicMergePending) {
+        e.preventDefault();
+        dismissTopicMergeBar({ restoreFocus: true });
+        return;
+      }
+      if (isThreadTitleEditing()) {
+        e.preventDefault();
+        cancelThreadTitleRename({ restoreFocus: true });
+        return;
+      }
+      if (nbRenameState) {
+        e.preventDefault();
+        cancelNotesTopicRename({ restoreFocus: true });
+        return;
+      }
+      if (!activeThreadRoot || tdDrawer.hidden) return;
       e.preventDefault();
       closeThreadDrawer({ dismissAll: true });
     });

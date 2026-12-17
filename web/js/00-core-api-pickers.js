@@ -1554,6 +1554,7 @@
       const err = new Error(data.error || fallback || res.statusText || `HTTP ${res.status}`);
       err.status = res.status;
       if (data && typeof data.code === "string") err.code = data.code;
+      if (data && typeof data === "object") err.data = data;
       throw err;
     }
     if (snapTicket) {
