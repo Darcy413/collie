@@ -18446,6 +18446,17 @@ html.is-idle .np-skel-bar { animation: none; }
   flex: none;
   white-space: nowrap;
 }
+.inplace-receipt .ir-quote {
+  color: var(--fg-3);
+  font-size: 12px;
+  font-weight: 400;
+  flex: 0 1 auto;
+  max-width: 38%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .inplace-receipt .ir-val {
   color: color-mix(in oklab, var(--fg) 76%, var(--fg-2));
   font-weight: 500; flex: 0 1 auto; min-width: 0;
@@ -18453,6 +18464,9 @@ html.is-idle .np-skel-bar { animation: none; }
   transition: color .14s ease;
 }
 .inplace-receipt > .ir-lbl:lang(zh) + .ir-val {
+  margin-inline-start: -4px;
+}
+.inplace-receipt > .ir-lbl:lang(zh) + .ir-quote {
   margin-inline-start: -4px;
 }
 .inplace-receipt:hover .ir-val,
@@ -18556,6 +18570,12 @@ html.is-idle .np-skel-bar { animation: none; }
   .inplace-receipt > .ir-lbl:lang(zh) + .ir-val {
     margin-inline-start: -3px;
   }
+  .inplace-receipt > .ir-lbl:lang(zh) + .ir-quote {
+    margin-inline-start: -3px;
+  }
+  .inplace-receipt .ir-quote {
+    max-width: 34%;
+  }
   .reply-receipt-reply {
     padding-inline-start: 11px;
   }
@@ -18616,13 +18636,47 @@ html.is-idle .np-skel-bar { animation: none; }
   content: ""; position: absolute; left: 3px; top: 3px; bottom: 4px;
   width: 1px; background: var(--line-2); border-radius: 1px; pointer-events: none;
 }
+.mine > .reply-inline.is-comment {
+  align-self: flex-end;
+  width: min(100%, 440px);
+  margin-top: 8px;
+}
+#v-collie .mine:has(> .mine-bubble-row > .silent-ack-slot.is-corner-paw:not([data-closing])):not(:has(> .inplace-receipts)) > .reply-inline.is-comment {
+  margin-top: 26px;
+}
 .reply-inline.is-comment.is-multiline,
 .reply-inline.is-comment.has-files { border-radius: 0; }
 .reply-inline.is-comment:focus-within { border-color: transparent; }
-.inplace-receipts:has(+ .reply-inline.is-comment) { margin-bottom: 0; }
-.inplace-receipts:has(+ .reply-inline.is-comment)::before { bottom: 0; }
-.inplace-receipts + .reply-inline.is-comment { margin-top: 0; padding-top: 8px; }
-.inplace-receipts + .reply-inline.is-comment::before { top: 0; }
+.inplace-receipts:has(+ .reply-inline.is-comment),
+.mine > .inplace-receipts:has(~ .reply-inline.is-comment) { margin-bottom: 0; }
+.inplace-receipts:has(+ .reply-inline.is-comment)::before,
+.mine > .inplace-receipts:has(~ .reply-inline.is-comment)::before { bottom: 0; }
+.inplace-receipts + .reply-inline.is-comment,
+.mine > .inplace-receipts ~ .reply-inline.is-comment { margin-top: 0; padding-top: 8px; }
+.inplace-receipts + .reply-inline.is-comment::before,
+.mine > .inplace-receipts ~ .reply-inline.is-comment::before { top: 0; }
+.reply-inline.is-comment .ri-quote {
+  display: flex; align-items: center; gap: 6px;
+  min-width: 0; width: 100%;
+  padding: 0;
+  border: 0;
+}
+.reply-inline.is-comment .ri-quote-txt {
+  flex: 1 1 auto; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 12px; line-height: 1.4; color: var(--fg-3);
+}
+.reply-inline.is-comment .ri-quote-x {
+  position: relative; flex: none;
+  width: 20px; height: 20px; padding: 0; border: 0; border-radius: 5px;
+  background: transparent; color: var(--fg-3);
+  display: inline-grid; place-items: center;
+  font-size: 15px; line-height: 1; cursor: pointer;
+  -webkit-appearance: none; appearance: none; touch-action: manipulation;
+  transition: background-color .12s ease, color .12s ease;
+}
+.reply-inline.is-comment .ri-quote-x:hover { background: var(--bg-2); color: var(--fg); }
+.reply-inline.is-comment .ri-quote-x:focus-visible { outline: 2px solid color-mix(in oklab, var(--fg) 30%, transparent); outline-offset: 1px; }
 .reply-inline.is-comment .ri-row {
   align-items: flex-end; padding: 1px 0 4px;
   border-bottom: 1px solid var(--line-2);
@@ -18696,7 +18750,11 @@ html.is-idle .np-skel-bar { animation: none; }
   padding-top: 6px; border-top: 1px solid color-mix(in srgb, var(--line) 72%, transparent);
 }
 @media (max-width: 760px) {
+  #v-collie .re.is-timer-quote :is(.re-topic, .re-who):has(+ .re-snip) {
+    max-width: 10em;
+  }
   .reply-inline.is-comment { width: 100%; padding-inline-start: 11px; gap: 5px; }
+  .mine > .reply-inline.is-comment { width: 100%; }
   .reply-inline.is-comment .ri-files { gap: 5px; }
   .reply-inline.is-comment .ri-file-chip { height: 36px; max-width: 180px; border-radius: 6px; }
   .reply-inline.is-comment .ri-file-chip:has(> img) { width: 36px; }
@@ -18707,6 +18765,8 @@ html.is-idle .np-skel-bar { animation: none; }
 @media (pointer: coarse) {
   .reply-inline.is-comment { min-block-size: 0; border-radius: 0; }
   .reply-inline.is-comment .ri-ta { font-size: 16px; min-block-size: 28px; padding: 3px 0; }
+  .reply-inline.is-comment .ri-quote-x { width: 24px; height: 24px; }
+  .reply-inline.is-comment .ri-quote-x::after { content: ""; position: absolute; inset: -6px; }
   .reply-inline.is-comment .reply-inline-attach,
   .reply-inline.is-comment .reply-inline-send { width: 32px; height: 32px; }
   .reply-inline.is-comment .ri-file-chip:has(> img) > .ri-file-rm::after {
@@ -21714,6 +21774,17 @@ details.md-fold[open] > summary::before { transform: rotate(90deg); }
   word-break: normal;
   text-wrap: pretty;
 }
+.md-metric-val.is-val-md {
+  font-size: 16.5px;
+  line-height: 1.32;
+  letter-spacing: -.01em;
+}
+.md-metric-val.is-val-lg {
+  font-size: 14px;
+  font-weight: 550;
+  line-height: 1.42;
+  letter-spacing: 0;
+}
 .md-metric-delta {
   margin: 1px 0 0;
   font-size: 12px;
@@ -21753,6 +21824,8 @@ details.md-fold[open] > summary::before { transform: rotate(90deg); }
     border-top: 1px solid color-mix(in oklab, var(--line) 72%, transparent);
   }
   .md-metric-val { font-size: 20px; }
+  .md-metric-val.is-val-md { font-size: 15.5px; line-height: 1.34; }
+  .md-metric-val.is-val-lg { font-size: 13.5px; line-height: 1.42; }
 }
 @supports (container-type: inline-size) {
   @container (max-width: 640px) {
@@ -21807,6 +21880,16 @@ details.md-fold[open] > summary::before { transform: rotate(90deg); }
     .md-metric-val {
       font-size: 20px;
       font-size: clamp(1rem, 5cqi, 1.25rem);
+    }
+    .md-metric-val.is-val-md {
+      font-size: 15.5px;
+      font-size: clamp(.9375rem, 3.8cqi, 1.03125rem);
+      line-height: 1.34;
+    }
+    .md-metric-val.is-val-lg {
+      font-size: 13.5px;
+      font-size: clamp(.8125rem, 3.3cqi, .875rem);
+      line-height: 1.42;
     }
   }
   @container (max-width: 300px) {

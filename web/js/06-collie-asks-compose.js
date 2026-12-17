@@ -1352,7 +1352,10 @@
   function ensureInlineCardVisible(sc, entryId, opts = {}) {
     if (!sc || !entryId || sc.clientHeight <= 0) return;
     const inDrawer = !!opts.inDrawer;
-    const card = inlineScope(inDrawer)?.querySelector?.(`[data-inline-box="${CSS.escape(entryId)}"]`);
+    const escId = CSS.escape(entryId);
+    const scope = inlineScope(inDrawer);
+    const boxes = [...(scope?.querySelectorAll?.(`[data-inline-box="${escId}"]`) || [])];
+    const card = boxes.find((b) => b && !b.hidden) || scope?.querySelector?.(`[data-inline-box="${escId}"]`);
     if (!card || card.hidden || typeof card.getBoundingClientRect !== "function" || typeof sc.getBoundingClientRect !== "function") return;
     const sr = sc.getBoundingClientRect(), cr = card.getBoundingClientRect();
     if (sr.height <= 0) return;
@@ -1385,6 +1388,7 @@
       ? (captureEntryAnchor(sc, id) || captureColliePos(sc))
       : null;
     if (keepSnap) keepSnap.atBottom = false;
+    if (!getInlineDraft(id).trim() && !getInlineFiles(id).length) clearInlineCommentQuote(id);
     openInlineDecisionId = null;
     lastInlineFocusMeta = null;
     renderSuper(keepSnap ? { restore: keepSnap, once: true } : undefined);
@@ -1421,6 +1425,44 @@
     if (!chatEntries().some((x) => x?.id === e.id)) return false;
     return !isBottomMostFeedEntry(e.id);
   }
+  function canOpenInlineQuoteComment(e) {
+    if (!e?.id || (e.role !== "collie" && e.role !== "user")) return false;
+    if (!chatEntries().some((x) => x?.id === e.id)) return false;
+    return !isBottomMostFeedEntry(e.id);
+  }
+  function openInlineQuoteComment(entry, excerpt, opts = {}) {
+    const id = entry?.id || "";
+    const cleanQuote = typeof cleanSelectionQuoteText === "function" ? cleanSelectionQuoteText(excerpt) : String(excerpt || "").trim();
+    if (!id || !cleanQuote || !canOpenInlineQuoteComment(entry)) return false;
+    const sc = view === "collie" ? viewScroller("collie") : null;
+    if (replyTo?.mode === "supplement") {
+      const inp = $("#super-input");
+      if (inp) {
+        setInlineDraft(replyTo.entry, inp.value);
+        inp.value = "";
+        grow(inp);
+      }
+      setReply(null);
+    }
+    const keepSnap = sc ? (captureEntryAnchor(sc, id) || captureColliePos(sc)) : null;
+    if (keepSnap) keepSnap.atBottom = false;
+    ScrollController.releaseBottomStick();
+    setInlineCommentQuote(id, cleanQuote);
+    openInlineDecisionId = id;
+    lastInlineFocusMeta = null;
+    renderSuper(keepSnap ? { restore: keepSnap, once: true } : undefined);
+    focusInlineDecisionInput(id, { inDrawer: false });
+    const post = () => {
+      if (openInlineDecisionId !== id) return;
+      if (!isInlineInputEl(document.activeElement) && isVoidInlineFocus(document.activeElement, sc)) {
+        focusInlineDecisionInput(id, { inDrawer: false });
+      }
+      if (sc) ensureInlineCardVisible(sc, id, { inDrawer: false });
+    };
+    if (typeof requestAnimationFrame === "function") requestAnimationFrame(post);
+    else post();
+    return true;
+  }
   function toggleInlineComment(id, btn = null) {
     if (!id) return;
     const sc = view === "collie" ? viewScroller("collie") : null;
@@ -1439,6 +1481,7 @@
     const keepSnap = sc ? (captureEntryAnchor(sc, id) || captureColliePos(sc)) : null;
     if (keepSnap) keepSnap.atBottom = false;
     if (opening) ScrollController.releaseBottomStick();
+    if (!opening && !getInlineDraft(id).trim() && !getInlineFiles(id).length) clearInlineCommentQuote(id);
     openInlineDecisionId = opening ? id : null;
     lastInlineFocusMeta = null;
     renderSuper(keepSnap ? { restore: keepSnap, once: true } : undefined);
@@ -1458,9 +1501,9 @@
     else post();
   }
   function commentDropForm(ev) {
-    const say = ev?.target?.closest?.("#super-thread .say");
-    const form = say?.querySelector?.("form.reply-inline.is-comment[data-inline-box]");
-    return form && form.closest?.(".say") === say ? form : null;
+    const row = ev?.target?.closest?.("#super-thread .say, #super-thread .mine");
+    const form = row?.querySelector?.("form.reply-inline.is-comment[data-inline-box]");
+    return form && form.closest?.(".say, .mine") === row ? form : null;
   }
   document.addEventListener("dragover", (ev) => {
     if (![...(ev.dataTransfer?.types || [])].includes("Files")) return;
@@ -1472,8 +1515,8 @@
   document.addEventListener("dragleave", (ev) => {
     const form = commentDropForm(ev);
     if (!form) return;
-    const say = form.closest?.(".say");
-    if (!ev.relatedTarget || !say?.contains?.(ev.relatedTarget)) form.classList?.remove?.("is-drop");
+    const row = form.closest?.(".say, .mine");
+    if (!ev.relatedTarget || !row?.contains?.(ev.relatedTarget)) form.classList?.remove?.("is-drop");
   });
   document.addEventListener("drop", (ev) => {
     const form = commentDropForm(ev);
@@ -1521,7 +1564,9 @@
       }
     }
     const prevDraft = getInlineDraft(id);
+    const prevQuote = getInlineCommentQuote(id);
     inlineDecisionDrafts.delete(id);
+    clearInlineCommentQuote(id);
     if (openInlineDecisionId === id) openInlineDecisionId = null;
     if (lastInlineFocusMeta?.id === id) lastInlineFocusMeta = null;
     if (replyTo?.mode === "supplement" && (replyTo.entry === id || isSuperComposerEmpty())) setReply(null);
@@ -1541,10 +1586,14 @@
       markDecisionJustSettled(id);
     }
     markTopicReadByEntryId(id, allKnownEntries(), { skipRender: true, skipWatermarkAdvance: !shouldCommitRead });
+    const reWho = e?.role === "user" ? tx("common.you", "你") : identityDisplayName();
+    const reObj = prevQuote
+      ? { entry: e ? e.id : id, who: reWho, text: prevQuote, excerpt: true }
+      : (e ? { entry: e.id, who: reWho, text: e.text } : { entry: id, who: reWho, text: "" });
     try {
       await sendSuper(
         text,
-        e ? { entry: e.id, who: identityDisplayName(), text: e.text } : { entry: id, who: identityDisplayName(), text: "" },
+        reObj,
         false,
         undefined,
         {
@@ -1557,6 +1606,7 @@
             justSettledDecisions.delete(id);
             receiptAnimSeen.delete(id);
             setInlineDraft(id, prevDraft || rawTrim);
+            if (prevQuote) setInlineCommentQuote(id, prevQuote);
             if (takenFiles.length) inlineDecisionFiles.set(id, takenFiles);
           },
         },
@@ -1571,6 +1621,7 @@
       receiptAnimSeen.delete(id);
       justSettledDecisions.delete(id);
       setInlineDraft(id, prevDraft || rawTrim);
+      if (prevQuote) setInlineCommentQuote(id, prevQuote);
       if (takenFiles.length) {
         inlineDecisionFiles.set(id, takenFiles);
         syncInlineFilesDom(id);
@@ -1658,6 +1709,7 @@
         }
         setReply(null);
       }
+      clearInlineCommentQuote(id);
       openInlineDecisionId = openInlineDecisionId === id ? null : id;
       if (!openInlineDecisionId) lastInlineFocusMeta = null;
       renderSuper(keepSnap ? { restore: keepSnap, once: true } : undefined);
@@ -1674,6 +1726,25 @@
         };
         if (typeof requestAnimationFrame === "function") requestAnimationFrame(post);
         else post();
+      }
+      return true;
+    }
+    const clearQuoteBtn = ev.target.closest("[data-inline-quote-clear]");
+    if (clearQuoteBtn) {
+      ev.preventDefault();
+      const entryId = clearQuoteBtn.dataset.inlineQuoteClear || clearQuoteBtn.closest?.("[data-inline-box]")?.dataset?.inlineBox || "";
+      if (entryId) {
+        clearInlineCommentQuote(entryId);
+        const hasBody = !!(getInlineDraft(entryId).trim() || getInlineFiles(entryId).length);
+        if (!hasBody) {
+          closeInlineDecision(entryId, { inDrawer: !!opts.inDrawer, restoreFocus: false });
+        } else {
+          const sc = !opts.inDrawer && view === "collie" ? viewScroller("collie") : null;
+          const keepSnap = sc ? (captureEntryAnchor(sc, entryId) || captureColliePos(sc)) : null;
+          if (keepSnap) keepSnap.atBottom = false;
+          renderSuper(keepSnap ? { restore: keepSnap, once: true } : undefined);
+          focusInlineDecisionInput(entryId, { inDrawer: !!opts.inDrawer });
+        }
       }
       return true;
     }

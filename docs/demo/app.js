@@ -12445,6 +12445,21 @@
   let openInlineDecisionId = null;
   let lastInlineFocusMeta = null;
   const inlineDecisionDrafts = new Map();
+  const inlineCommentQuotes = new Map();
+  function getInlineCommentQuote(id) {
+    return id ? (inlineCommentQuotes.get(id) || "") : "";
+  }
+  function setInlineCommentQuote(id, raw) {
+    if (!id) return "";
+    const cleaned = typeof cleanSelectionQuoteText === "function" ? cleanSelectionQuoteText(raw) : String(raw || "").trim();
+    if (cleaned) inlineCommentQuotes.set(id, cleaned);
+    else inlineCommentQuotes.delete(id);
+    return cleaned;
+  }
+  function clearInlineCommentQuote(id) {
+    if (!id) return;
+    inlineCommentQuotes.delete(id);
+  }
   const isInlineInputEl = (el) => !!(el?.dataset?.inlineInput);
   const inlineScope = (d) => d ? $("#td-list") : $("#super-thread");
   const inlineScroller = (d) => d ? $("#td-body") : ($("#super-thread")?.parentElement || null);
@@ -12459,7 +12474,12 @@
   function focusInlineDecisionInput(id, opts = {}) {
     if (!id) return null;
     const inDrawer = !!opts.inDrawer;
-    const inp = inlineScope(inDrawer)?.querySelector?.(`[data-inline-input="${CSS.escape(id)}"]`);
+    const scEl = inlineScope(inDrawer);
+    const escId = CSS.escape(id);
+    const boxes = [...(scEl?.querySelectorAll?.(`form.reply-inline[data-inline-box="${escId}"]`) || [])];
+    const visBox = boxes.find((b) => b && !b.hidden) || null;
+    const inp = visBox?.querySelector?.(`[data-inline-input="${escId}"]`)
+      || scEl?.querySelector?.(`[data-inline-input="${escId}"]`);
     if (!inp || inp.closest?.("[data-inline-box]")?.hidden) return null;
     trackIME(inp);
     bindCompositionGuard(inp);
@@ -12489,7 +12509,11 @@
   function restoreInlineInputFocus(scope, snap) {
     if (!snap || !scope || openInlineDecisionId !== snap.id) return false;
     if (snap.el?.isConnected && document.activeElement === snap.el) return true;
-    const inp = scope.querySelector?.(`[data-inline-input="${CSS.escape(snap.id)}"]`);
+    const escId = CSS.escape(snap.id);
+    const boxes = [...(scope.querySelectorAll?.(`form.reply-inline[data-inline-box="${escId}"]`) || [])];
+    const visBox = boxes.find((b) => b && !b.hidden) || null;
+    const inp = visBox?.querySelector?.(`[data-inline-input="${escId}"]`)
+      || scope.querySelector?.(`[data-inline-input="${escId}"]`);
     const box = inp?.closest?.("[data-inline-box]");
     if (!inp || box?.hidden) return false;
     if (inp.value !== snap.value) {
@@ -12622,6 +12646,7 @@
       if (!ob || !nb) return null;
       if ((ob.dataset?.focusMsg || "") !== (nb.dataset?.focusMsg || "")) return null;
       if ((ob.querySelector?.(".ir-val")?.textContent || "") !== (nb.querySelector?.(".ir-val")?.textContent || "")) return null;
+      if ((ob.querySelector?.(".ir-quote")?.textContent || "") !== (nb.querySelector?.(".ir-quote")?.textContent || "")) return null;
       const ol = ob.querySelector?.(".ir-lbl"), nl = nb.querySelector?.(".ir-lbl");
       if (!!ol !== !!nl) return null;
       const ot = ob.querySelector?.(".ir-time"), nt = nb.querySelector?.(".ir-time");
@@ -13011,11 +13036,16 @@
     if (!id) return "";
     const draft = getInlineDraft(id);
     const files = getInlineFiles(id);
+    const quote = getInlineCommentQuote(id);
     const taId = "ric-" + id;
     const canSend = !!(draft.trim() || files.length);
     const ph = tx("collie.commentPlaceholder", "评论一句，支持贴图…");
     const attachTip = tx("collie.commentAttachTip", "添加图片或文件，也可直接粘贴或拖入");
-    return `<form class="reply-inline is-comment${files.length ? " has-files" : ""}" data-inline-box="${esc(id)}" data-inline-comment="1" autocomplete="off"><label for="${esc(taId)}" class="visually-hidden">${esc(tx("collie.comment", "评论"))}</label><div class="ri-files"${files.length ? "" : " hidden"}>${renderInlineFilesHtml(id)}</div><div class="ri-row"><div class="ri-ta-wrap" data-replicated-value="${esc(draft)}"><textarea id="${esc(taId)}" class="ri-ta" data-inline-input="${esc(id)}" rows="1" placeholder="${esc(ph)}" enterkeyhint="send">${esc(draft)}</textarea></div><div class="ri-acts"><button type="button" class="reply-inline-attach" data-inline-attach="${esc(id)}" title="${esc(attachTip)}" aria-label="${esc(attachTip)}">${ICON_CLIP_MINI}</button><button type="submit" class="reply-inline-send" data-inline-send="${esc(id)}" title="${esc(tx("common.sendEnter", "发送 (Enter)"))}" aria-label="${esc(tx("common.send", "发送"))}"${canSend ? "" : " disabled"}>${ICON_SEND_UP}</button></div></div></form>`;
+    const clearTip = tx("collie.commentQuoteClear", "取消引用摘录");
+    const quoteHtml = quote
+      ? `<div class="ri-quote"><span class="ri-quote-txt" title="${esc(quote)}">${esc(formatExcerptQuotes(quote))}</span><button type="button" class="ri-quote-x" data-inline-quote-clear="${esc(id)}" title="${esc(clearTip)}" aria-label="${esc(clearTip)}">×</button></div>`
+      : "";
+    return `<form class="reply-inline is-comment${quote ? " has-quote" : ""}${files.length ? " has-files" : ""}" data-inline-box="${esc(id)}" data-inline-comment="1" autocomplete="off"><label for="${esc(taId)}" class="visually-hidden">${esc(tx("collie.comment", "评论"))}</label>${quoteHtml}<div class="ri-files"${files.length ? "" : " hidden"}>${renderInlineFilesHtml(id)}</div><div class="ri-row"><div class="ri-ta-wrap" data-replicated-value="${esc(draft)}"><textarea id="${esc(taId)}" class="ri-ta" data-inline-input="${esc(id)}" rows="1" placeholder="${esc(ph)}" enterkeyhint="send">${esc(draft)}</textarea></div><div class="ri-acts"><button type="button" class="reply-inline-attach" data-inline-attach="${esc(id)}" title="${esc(attachTip)}" aria-label="${esc(attachTip)}">${ICON_CLIP_MINI}</button><button type="submit" class="reply-inline-send" data-inline-send="${esc(id)}" title="${esc(tx("common.sendEnter", "发送 (Enter)"))}" aria-label="${esc(tx("common.send", "发送"))}"${canSend ? "" : " disabled"}>${ICON_SEND_UP}</button></div></div></form>`;
   }
   const setInlineDraft = (id, val) => {
     if (!id) return;
@@ -14096,7 +14126,7 @@
         const showDelegate = !isSwitchCard && shouldShowDelegateDecisionBtn(e, optList, allEntries);
         const inDrawer = !!opts?.inDrawer;
         const isMobileTarget = !inDrawer && replyTo?.entry === e.id && replyTo?.mode === "supplement";
-        const inlineOpen = !isSwitchCard && openInlineDecisionId === e.id && (inDrawer || !narrow());
+        const inlineOpen = !isSwitchCard && openInlineDecisionId === e.id && !getInlineCommentQuote(e.id) && (inDrawer || !narrow());
         const savedDraft = getInlineDraft(e.id);
         const savedFiles = getInlineFiles(e.id);
         const hasDraft = !isSwitchCard && !inlineOpen && !isMobileTarget && (savedDraft.trim().length > 0 || savedFiles.length > 0);
@@ -14139,7 +14169,7 @@
         }
         const inDrawer = !!opts?.inDrawer;
         const isMobileTarget = !inDrawer && replyTo?.entry === e.id && replyTo?.mode === "supplement";
-        const inlineOpen = openInlineDecisionId === e.id && (inDrawer || !narrow());
+        const inlineOpen = openInlineDecisionId === e.id && !getInlineCommentQuote(e.id) && (inDrawer || !narrow());
         const savedDraft = getInlineDraft(e.id);
         const savedFiles = getInlineFiles(e.id);
         const hasDraft = !inlineOpen && !isMobileTarget && (savedDraft.trim().length > 0 || savedFiles.length > 0);
@@ -18916,7 +18946,8 @@
     const isQuoteOnly = el.classList?.contains("is-quote-only");
     const quoteChanged = item.quoteSig !== undefined && el._collieQuoteSig !== item.quoteSig;
     const inPlaceChanged = item.inPlaceHtml !== undefined && el._collieInPlaceHtml !== item.inPlaceHtml;
-    const structuralLayoutDelta = prevPinned !== !!item.pinned || prevHasQuote !== hasQuote || prevBelowBar !== wantBelowBar || prevReplyJump !== wantReplyJump;
+    const cmtChanged = item.cmtSig !== undefined && el._collieCmtSig !== item.cmtSig;
+    const structuralLayoutDelta = prevPinned !== !!item.pinned || prevHasQuote !== hasQuote || prevBelowBar !== wantBelowBar || prevReplyJump !== wantReplyJump || cmtChanged;
     if ((structuralLayoutDelta || inPlaceChanged) && typeof onBeforeMutate === "function") onBeforeMutate();
     const nextCls = `mine${hasMedia ? " has-media" : ""}${hasQuote ? " has-quote" : ""}${isMediaOnly ? " is-media-only" : ""}${isQuoteOnly ? " is-quote-only" : ""}${item.pinned ? " is-pinned" : ""}${wantSilentAck ? " has-silent-ack" : ""}${wantReaction ? " has-reaction" : ""}${wantMsgState ? " has-msg-state" : ""}`;
     if (el.className !== nextCls) el.className = nextCls;
@@ -19039,7 +19070,11 @@
         const newFoot = parseSuperNode(footHtml);
         if (newFoot) {
           if (oldActs && oldActs.parentNode === el) el.replaceChild(newFoot, oldActs);
-          else el.appendChild(newFoot);
+          else {
+            const cmtForm = el.querySelector?.(":scope > form.reply-inline.is-comment") || null;
+            if (cmtForm && cmtForm.parentNode === el) el.insertBefore(newFoot, cmtForm);
+            else el.appendChild(newFoot);
+          }
         }
         if (!oldActs || oldActs.className !== newFoot?.className) layoutChanged = true;
       } else if (oldActs && oldActs.parentNode === el) {
@@ -19047,6 +19082,7 @@
         layoutChanged = true;
       }
     }
+    if (typeof patchInlineCommentFormInPlace === "function" && patchInlineCommentFormInPlace(el, el, item)) layoutChanged = true;
     el._collieSig = item.sig;
     el._collieKey = item.key;
     el._collieEntryId = item.entryId || "";
@@ -19068,6 +19104,71 @@
       if (!isCollieTailEl(n)) return false;
     }
     return true;
+  }
+  function patchInlineCommentFormInPlace(el, hostEl, item) {
+    if (!hostEl || !item || item.cmtSig === undefined || el._collieCmtSig === item.cmtSig) return false;
+    let layoutChanged = false;
+    const oldForm = hostEl.querySelector?.(":scope > form.reply-inline.is-comment") || null;
+    const hasOld = !!(oldForm && oldForm.parentNode === hostEl);
+    const wantForm = !!item.cmt?.open;
+    if (hasOld && !wantForm) {
+      hostEl.removeChild(oldForm);
+      layoutChanged = true;
+    } else if (wantForm && !hasOld) {
+      const html = typeof item.renderCmt === "function" ? item.renderCmt() : "";
+      const newForm = html ? parseSuperNode(html) : null;
+      if (newForm) {
+        hostEl.appendChild(newForm);
+        layoutChanged = true;
+      }
+    } else if (wantForm && hasOld) {
+      const html = typeof item.renderCmt === "function" ? item.renderCmt() : "";
+      const freshForm = html ? parseSuperNode(html) : null;
+      if (freshForm) {
+        const oldQ = oldForm.querySelector?.(":scope > .ri-quote") || null;
+        const freshQ = freshForm.querySelector?.(":scope > .ri-quote") || null;
+        oldForm.classList?.toggle?.("has-quote", !!freshQ);
+        if (freshQ && !oldQ) {
+          const ref = oldForm.querySelector?.(":scope > .ri-files, :scope > .ri-row") || null;
+          if (ref && ref.parentNode === oldForm) oldForm.insertBefore(freshQ, ref);
+          else oldForm.insertBefore(freshQ, oldForm.firstElementChild || null);
+          layoutChanged = true;
+        } else if (!freshQ && oldQ && oldQ.parentNode === oldForm) {
+          oldForm.removeChild(oldQ);
+          layoutChanged = true;
+        } else if (freshQ && oldQ) {
+          const ot = oldQ.querySelector?.(".ri-quote-txt"), nt = freshQ.querySelector?.(".ri-quote-txt");
+          if (ot && nt) {
+            if (ot.textContent !== nt.textContent) ot.textContent = nt.textContent;
+            const nTitle = nt.getAttribute?.("title") || "";
+            if (ot.getAttribute?.("title") !== nTitle) ot.setAttribute?.("title", nTitle);
+          }
+          const ox = oldQ.querySelector?.(".ri-quote-x"), nx = freshQ.querySelector?.(".ri-quote-x");
+          if (ox && nx) {
+            const xTitle = nx.getAttribute?.("title") || "";
+            if (ox.getAttribute?.("title") !== xTitle) {
+              ox.setAttribute?.("title", xTitle);
+              ox.setAttribute?.("aria-label", xTitle);
+            }
+          }
+        }
+        const oTa = oldForm.querySelector?.("[data-inline-input]"), nTa = freshForm.querySelector?.("[data-inline-input]");
+        if (oTa && nTa) {
+          const ph = nTa.getAttribute?.("placeholder");
+          if (ph != null && oTa.getAttribute?.("placeholder") !== ph) oTa.setAttribute?.("placeholder", ph);
+        }
+        for (const sel of ["[data-inline-attach]", "[data-inline-send]"]) {
+          const oa = oldForm.querySelector?.(sel), na = freshForm.querySelector?.(sel);
+          if (oa && na) {
+            if (oa.title !== na.title) oa.title = na.title;
+            const ar = na.getAttribute?.("aria-label");
+            if (ar != null && oa.getAttribute?.("aria-label") !== ar) oa.setAttribute?.("aria-label", ar);
+          }
+        }
+      }
+    }
+    el._collieCmtSig = item.cmtSig;
+    return layoutChanged;
   }
   function patchCollieTailInPlace(el, msgEl, foot, item) {
     let layoutChanged = false;
@@ -19103,22 +19204,7 @@
       }
       el._collieInPlaceHtml = item.inPlaceHtml;
     }
-    if (item.cmtSig !== undefined && el._collieCmtSig !== item.cmtSig) {
-      const oldForm = findForm();
-      const wantForm = !!item.cmt?.open;
-      if (oldForm && !wantForm) {
-        msgEl.removeChild(oldForm);
-        layoutChanged = true;
-      } else if (wantForm && !oldForm) {
-        const html = typeof item.renderCmt === "function" ? item.renderCmt() : "";
-        const newForm = html ? parseSuperNode(html) : null;
-        if (newForm) {
-          msgEl.appendChild(newForm);
-          layoutChanged = true;
-        }
-      }
-      el._collieCmtSig = item.cmtSig;
-    }
+    if (patchInlineCommentFormInPlace(el, msgEl, item)) layoutChanged = true;
     return layoutChanged;
   }
   function patchCollieActsInPlace(actsEl, item) {
@@ -22934,6 +23020,7 @@
       dismissedLocal.size ? [...dismissedLocal].join(",") : "",
       pickedReplyOpts.size ? [...pickedReplyOpts.entries()].map(([k, v]) => `${k}:${v.sending ? 1 : 0}:${v.state || "picked"}:${v.inPlace ? 1 : 0}:${v.text}`).join(",") : "",
       openInlineDecisionId || "",
+      openInlineDecisionId ? getInlineCommentQuote(openInlineDecisionId) : "",
       replyTo?.mode === "supplement" ? (replyTo.entry || "") : "",
       inlineDraftDotsFingerprint(),
       clapLocalFingerprint(),
@@ -23095,6 +23182,9 @@
         || e.id;
       const full = threadEntryPlainText(r).trim() || plainLine(r.text || "");
       const sum = plainLine(full);
+      const exTxt = r.re?.excerpt && r.re?.text ? cleanSelectionQuoteText(r.re.text) : "";
+      const exHtml = exTxt ? `<span class="ir-quote">${esc(formatExcerptQuotes(exTxt))}</span>` : "";
+      const tipFull = exTxt ? `${formatExcerptQuotes(exTxt)} ${full}` : full;
       const atStr = r.at ? hhmm(r.at) : "";
       const rMs = r.id ? (sup.msg_states?.[r.id] || null) : null;
       const rState = rMs?.state || "";
@@ -23105,7 +23195,7 @@
       const rStateAttr = (rState === "processing" || rState === "queued")
         ? ` data-msg-state="${esc(rState)}"${rReason ? ` data-msg-reason="${esc(rReason)}"` : ""}`
         : "";
-      const btnHtml = `<button type="button" class="inplace-receipt${r.pending ? " is-sending" : ""}${rProcCls}"${rStateAttr} data-open-thread="${esc(replyRoot)}" data-focus-msg="${esc(rk)}" title="${esc(full)}">${ICON_RECEIPT_PAW}<span class="ir-lbl">${esc(lbl)}</span><span class="ir-val">${esc(sum)}</span>${atStr ? `<span class="ir-time">· ${esc(atStr)}</span>` : ""}<span class="ir-chev" aria-hidden="true">${ICON_RE_CHEV}</span></button>`;
+      const btnHtml = `<button type="button" class="inplace-receipt${r.pending ? " is-sending" : ""}${rProcCls}"${rStateAttr} data-open-thread="${esc(replyRoot)}" data-focus-msg="${esc(rk)}" title="${esc(tipFull)}">${ICON_RECEIPT_PAW}<span class="ir-lbl">${esc(lbl)}</span>${exHtml}<span class="ir-val">${esc(sum)}</span>${atStr ? `<span class="ir-time">· ${esc(atStr)}</span>` : ""}<span class="ir-chev" aria-hidden="true">${ICON_RE_CHEV}</span></button>`;
       const rxList = normalizeEntryReactions(r);
       const mineRowHtml = rxList.length > 0
         ? `<div class="inplace-receipt-row has-reaction" data-focus-msg="${esc(rk)}">${btnHtml}${renderReceiptReactionSlotHtml(r.id || rk, rxList, { silentAck: !!r.silent_ack, busy: msgActionInFlight.has("ask:" + (r.id || "")) })}</div>`
@@ -23369,12 +23459,76 @@
     return { html: esc(text), plain: text };
   }
 
+  const TIMER_QUOTE_WHO_RE = /^(?:定时|定时巡检|定时任务|timer|scheduled|routine)$/i;
+  const TIMER_PROMPT_CMD_RE = /^(?:(?:请|先|帮我|自动|定时|每隔?\s*\d+\s*(?:分钟|小时|天|秒)|每天|每日|每周)\s*)*(?:(?:检查|查看|巡检|排查|执行|运行|拉取|同步|监控|汇总|复核|核查|扫描|轮询|跟进|查询|读取|打开|发送|推送|触发)|(?:please\s+)?(?:check|inspect|run|exec|execute|poll|fetch|sync|watch|monitor|summarize|verify|scan|audit|query|read|open|send|trigger)\b|worker:|collie\s|\/[a-z0-9._-]+\/|--[a-z])/i;
+  const TIMER_INTERNAL_NOISE_RE = /\bworker:[a-z0-9._:-]+|\bcollie\s+(?:reply|spawn|status|timer|peek|send|report)\b|--[a-z0-9-]+(?:=\S+)?/gi;
+  function isTimerQuote(q) {
+    if (!q || q.entry || q.worker || q.excerpt) return false;
+    return TIMER_QUOTE_WHO_RE.test(String(q.who || "").trim());
+  }
+  function clipTimerQuoteLabel(raw, maxUnits = 1800) {
+    const cleaned = String(raw || "")
+      .replace(TIMER_INTERNAL_NOISE_RE, " ")
+      .replace(/\s+/g, " ")
+      .replace(/^[\s·•:：\-—–,，、;；]+|[\s·•:：\-—–,，、;；.。!！?？…]+$/g, "")
+      .trim();
+    if (!cleaned) return "";
+    return typeof clipThreadTitle === "function" ? clipThreadTitle(cleaned, maxUnits) : (cleaned.length > 22 ? cleaned.slice(0, 21) + "…" : cleaned);
+  }
+  function cleanTimerQuotePreview(rawText) {
+    const raw = plainLine(rawText || "").trim();
+    if (!raw) return "";
+    // 1. Prefer an explicit leading bracket title like 【夜间构建批次】 or [Nightly Check].
+    const brk = raw.match(/^(?:【([^】\n]{1,60})】|\[([^\]\n]{1,60})\])/);
+    if (brk) {
+      const inner = clipTimerQuoteLabel(brk[1] || brk[2] || "");
+      if (inner && !TIMER_PROMPT_CMD_RE.test(inner) && !TIMER_QUOTE_WHO_RE.test(inner)) return inner;
+    }
+    // 2. If the prompt starts with a short title before a colon or dash (e.g. "晚间巡检：检查 worker:..."), keep only the title.
+    const headSep = raw.match(/^([^\n]{2,26}?)\s*(?:：|:(?=\s|$)|\s+[-—–]\s+)\s*(.+)$/);
+    if (headSep) {
+      const head = clipTimerQuoteLabel(headSep[1]);
+      if (head && !TIMER_PROMPT_CMD_RE.test(head) && !TIMER_QUOTE_WHO_RE.test(head) && !/\bworker:/i.test(head)) {
+        return head;
+      }
+    }
+    // 3. Reject raw internal execution/command prompts so they collapse cleanly to the quiet timer tag.
+    if (TIMER_PROMPT_CMD_RE.test(raw) || /\bworker:[a-z0-9._:-]+/i.test(raw) || /\bcollie\s+(?:reply|spawn|status|timer|peek|send|report)\b/i.test(raw)) {
+      return "";
+    }
+    // 4. Otherwise extract a crisp first clause, clipped cleanly.
+    const clause = raw.split(/[。！？!?\n;；]/)[0] || raw;
+    const clipped = clipTimerQuoteLabel(clause, 1800);
+    if (!clipped || TIMER_PROMPT_CMD_RE.test(clipped) || TIMER_QUOTE_WHO_RE.test(clipped)) return "";
+    return clipped;
+  }
+
   function renderSuperQuoteHtml(qi, e, entryById, threadInfo, knownThreadInfo) {
     if (!qi) return "";
-    const { q, targetId, isWorkerQuote, isExcerpt, isExternalQuote, openRoot, topicTitle, totalCount, hasExplicitTopic, workerLabel, fullTitle } = qi;
+    const { q, targetId, isWorkerQuote, isExcerpt, isExternalQuote, synthesizedTopic, openRoot, topicTitle, totalCount, hasExplicitTopic, workerLabel, fullTitle } = qi;
     const eKey = entryKey(e);
     if (isExternalQuote) {
       return renderExternalQuoteHtml(q, eKey ? `main:${eKey}` : "", e?.source_label || e?.via || "");
+    }
+    const timerOrigin = !synthesizedTopic && isTimerQuote(q);
+    if (timerOrigin) {
+      const timerTag = tx("collie.timerTag", "定时巡检");
+      const timerLabel = cleanTimerQuotePreview(q.text || "");
+      const hasTopic = !!(hasExplicitTopic && topicTitle);
+      const timerRedundant = !!(hasTopic && timerLabel && isThreadPreviewRedundant(timerLabel, topicTitle, fullTitle));
+      const subLabel = hasTopic ? (timerLabel && !timerRedundant ? timerLabel : timerTag) : timerLabel;
+      const body = hasTopic
+        ? `<span class="re-topic">${esc(topicTitle)}</span><span class="re-snip">${esc(subLabel)}</span>`
+        : (subLabel
+          ? `<span class="re-who">${esc(timerTag)}</span><span class="re-snip">${esc(subLabel)}</span>`
+          : `<span class="re-who">${esc(timerTag)}</span>`);
+      const tip = hasTopic ? `${topicTitle} · ${subLabel}` : (subLabel ? `${timerTag} · ${subLabel}` : timerTag);
+      const timerCls = "re is-timer-quote";
+      if (openRoot) {
+        const tail = totalCount >= 2 ? `<span class="re-tail" aria-hidden="true">${totalCount}${ICON_RE_CHEV}</span>` : "";
+        return `<button type="button" class="${timerCls}" data-open-thread="${esc(openRoot)}" data-focus-msg="${esc(eKey)}" aria-expanded="false" title="${esc(tip)}">${body}${tail}</button>`;
+      }
+      return `<div class="${timerCls}" title="${esc(tip)}">${body}</div>`;
     }
     const targetEnt = targetId
       ? (entryById.get(targetId) || threadInfo.byId.get(targetId) || knownThreadInfo.byId.get(targetId) || null)
@@ -23460,8 +23614,14 @@
     const isMsgState = !!ms && ms.kind !== "silent_ack" && ms.kind !== "reaction";
     const replyJump = (!ms || ms.kind === "reaction") && e.id && st.crossFloorReplies ? (st.crossFloorReplies.get(e.id) || null) : null;
     const rjSig = replyJumpSig(replyJump);
+    const cmtQuote = e.id ? getInlineCommentQuote(e.id) : "";
+    const cmtHasBody = !!(e.id && (getInlineDraft(e.id).trim() || getInlineFiles(e.id).length));
+    const cmtOpen = !!(e.id && openInlineDecisionId === e.id && (cmtQuote || cmtHasBody));
+    const cmt = cmtOpen ? { open: true, hasDraft: false } : null;
+    const cmtSig = cmtOpen ? `1|${cmtQuote}|${curLang()}` : "";
+    const renderCmt = () => (cmtOpen ? renderInlineCommentFormHtml(e.id) : "");
     const msgSig = `u:${curLang()}:${srcSig}${vidVerSig}|${e.text || ""}`;
-    const sig = `u|${e.id || ""}|${at}|${isPinned ? 1 : 0}|ms:${msSig}|rj:${rjSig}|ip:${inPlaceHtml}|${eRoot}|${st.curDayStamp}|q:${qSig}|${msgSig}`;
+    const sig = `u|${e.id || ""}|${at}|${isPinned ? 1 : 0}|ms:${msSig}|rj:${rjSig}|ip:${inPlaceHtml}|cm:${cmtSig}|${eRoot}|${st.curDayStamp}|q:${qSig}|${msgSig}`;
     const renderQuote = () => renderSuperQuoteHtml(qi, e, st.entryById, st.threadInfo, st.knownThreadInfo);
     const renderFoot = () => mineActs(e, at, isPinned, eRoot);
     return {
@@ -23473,6 +23633,9 @@
       hasQuote: !!qi,
       renderQuote,
       inPlaceHtml,
+      cmt,
+      cmtSig,
+      renderCmt,
       canPromoteInPlace: true,
       entryId: e.id || "",
       pinned: isPinned,
@@ -23501,13 +23664,14 @@
         const cornerPawHtml = cornerMs ? renderUserLeftPawSlotHtml(cornerMs, { entering: (isSilentAck || hasReaction) && isSilentAckEntering(e.id || "") }) : "";
         const belowBarHtml = ms ? renderUserBelowStateBarHtml(ms) : "";
         const replyRowHtml = hasReplyJump ? renderUserReplyRowHtml(replyJump, ms, { entering: hasReaction && isSilentAckEntering(e.id || "") }) : "";
+        const cmtHtml = renderCmt();
         if (mediaHtml && !parts.hasBubbleContent) {
-          return `<div class="mine is-media-only${quoteCls}${pinCls}${ackCls}${reactCls}${msCls}"${rootAttr}>${pinBadge}${srcBadgeHtml}${quoteHtml}<div class="mine-bubble-row"><div class="msg user is-media-only" ${idTitleAttrs}>${mediaHtml}</div>${cornerPawHtml}</div>${belowBarHtml}${replyRowHtml}${inPlaceHtml}${renderFoot()}</div>`;
+          return `<div class="mine is-media-only${quoteCls}${pinCls}${ackCls}${reactCls}${msCls}"${rootAttr}>${pinBadge}${srcBadgeHtml}${quoteHtml}<div class="mine-bubble-row"><div class="msg user is-media-only" ${idTitleAttrs}>${mediaHtml}</div>${cornerPawHtml}</div>${belowBarHtml}${replyRowHtml}${inPlaceHtml}${renderFoot()}${cmtHtml}</div>`;
         }
         if (!mediaHtml && !parts.hasBubbleContent && qi?.isExternalQuote) {
-          return `<div class="mine is-quote-only${quoteCls}${pinCls}${ackCls}${reactCls}${msCls}"${rootAttr}>${pinBadge}${srcBadgeHtml}${quoteHtml}<div class="mine-bubble-row"><div class="msg user is-quote-only" ${idTitleAttrs}>${esc(tx("quote.onlyPlaceholder", "引用了以上消息"))}</div>${cornerPawHtml}</div>${belowBarHtml}${replyRowHtml}${inPlaceHtml}${renderFoot()}</div>`;
+          return `<div class="mine is-quote-only${quoteCls}${pinCls}${ackCls}${reactCls}${msCls}"${rootAttr}>${pinBadge}${srcBadgeHtml}${quoteHtml}<div class="mine-bubble-row"><div class="msg user is-quote-only" ${idTitleAttrs}>${esc(tx("quote.onlyPlaceholder", "引用了以上消息"))}</div>${cornerPawHtml}</div>${belowBarHtml}${replyRowHtml}${inPlaceHtml}${renderFoot()}${cmtHtml}</div>`;
         }
-        return `<div class="mine${mediaHtml ? " has-media" : ""}${quoteCls}${pinCls}${ackCls}${reactCls}${msCls}"${rootAttr}>${pinBadge}${srcBadgeHtml}${quoteHtml}${mediaHtml}<div class="mine-bubble-row">${renderUserMsgBubbleHtml(parts, idTitleAttrs, e.id || eKey)}${cornerPawHtml}</div>${belowBarHtml}${replyRowHtml}${inPlaceHtml}${renderFoot()}</div>`;
+        return `<div class="mine${mediaHtml ? " has-media" : ""}${quoteCls}${pinCls}${ackCls}${reactCls}${msCls}"${rootAttr}>${pinBadge}${srcBadgeHtml}${quoteHtml}${mediaHtml}<div class="mine-bubble-row">${renderUserMsgBubbleHtml(parts, idTitleAttrs, e.id || eKey)}${cornerPawHtml}</div>${belowBarHtml}${replyRowHtml}${inPlaceHtml}${renderFoot()}${cmtHtml}</div>`;
       },
     };
   }
@@ -23824,11 +23988,12 @@
     const hasGroundingInActs = hasGrounding && !groundingInMeta;
     const groundingMetaSig = groundingInMeta ? groundingSig : "";
     const msgSig = `c|${curLang()}|${e.id || ""}|${at}|${srcSig}|${artifactsSig}|${e.text || ""}`;
-    const cmtAllowed = !!e.id && !String(optsSig || "").startsWith("dec|");
+    const cmtQuote = e.id ? getInlineCommentQuote(e.id) : "";
+    const cmtAllowed = !!e.id && (!String(optsSig || "").startsWith("dec|") || !!cmtQuote);
     const cmtOpen = cmtAllowed && openInlineDecisionId === e.id;
     const cmtHasDraft = cmtAllowed && !cmtOpen && !!(getInlineDraft(e.id).trim() || getInlineFiles(e.id).length);
     const cmt = cmtAllowed ? { open: cmtOpen, hasDraft: cmtHasDraft } : null;
-    const cmtSig = cmtAllowed ? `${cmtOpen ? 1 : 0}${cmtHasDraft ? 1 : 0}|${curLang()}` : "";
+    const cmtSig = cmtAllowed ? `${cmtOpen ? 1 : 0}${cmtHasDraft ? 1 : 0}|${cmtOpen ? cmtQuote : ""}|${curLang()}` : "";
     const renderCmt = () => (cmtOpen ? renderInlineCommentFormHtml(e.id) : "");
     const sig = `${msgSig}|q:${qSig}|${curDayStamp}|${cont ? 1 : 0}|wk:${workersSig}|${optsSig}|${inPlaceHtml}|cm:${cmtSig}|p:${isPinned ? 1 : 0}|${eRoot}|cl:${claps}|dv:${downvoted ? 1 : 0}:${dvNote ? 1 : 0}|co:${copyOpenUrl}:${copyOpenHandoff ? 1 : 0}:${copyOpenUsed ? 1 : 0}:${hasCoCheck ? 1 : 0}|gr:${groundingSig}:${groundingInMeta ? 1 : 0}|av:${identityProfile.rev}:${peerAvatarVersion}`;
     const renderQuote = () => renderSuperQuoteHtml(qi, e, entryById, threadInfo, knownThreadInfo);
@@ -26790,7 +26955,10 @@
   function ensureInlineCardVisible(sc, entryId, opts = {}) {
     if (!sc || !entryId || sc.clientHeight <= 0) return;
     const inDrawer = !!opts.inDrawer;
-    const card = inlineScope(inDrawer)?.querySelector?.(`[data-inline-box="${CSS.escape(entryId)}"]`);
+    const escId = CSS.escape(entryId);
+    const scope = inlineScope(inDrawer);
+    const boxes = [...(scope?.querySelectorAll?.(`[data-inline-box="${escId}"]`) || [])];
+    const card = boxes.find((b) => b && !b.hidden) || scope?.querySelector?.(`[data-inline-box="${escId}"]`);
     if (!card || card.hidden || typeof card.getBoundingClientRect !== "function" || typeof sc.getBoundingClientRect !== "function") return;
     const sr = sc.getBoundingClientRect(), cr = card.getBoundingClientRect();
     if (sr.height <= 0) return;
@@ -26823,6 +26991,7 @@
       ? (captureEntryAnchor(sc, id) || captureColliePos(sc))
       : null;
     if (keepSnap) keepSnap.atBottom = false;
+    if (!getInlineDraft(id).trim() && !getInlineFiles(id).length) clearInlineCommentQuote(id);
     openInlineDecisionId = null;
     lastInlineFocusMeta = null;
     renderSuper(keepSnap ? { restore: keepSnap, once: true } : undefined);
@@ -26859,6 +27028,44 @@
     if (!chatEntries().some((x) => x?.id === e.id)) return false;
     return !isBottomMostFeedEntry(e.id);
   }
+  function canOpenInlineQuoteComment(e) {
+    if (!e?.id || (e.role !== "collie" && e.role !== "user")) return false;
+    if (!chatEntries().some((x) => x?.id === e.id)) return false;
+    return !isBottomMostFeedEntry(e.id);
+  }
+  function openInlineQuoteComment(entry, excerpt, opts = {}) {
+    const id = entry?.id || "";
+    const cleanQuote = typeof cleanSelectionQuoteText === "function" ? cleanSelectionQuoteText(excerpt) : String(excerpt || "").trim();
+    if (!id || !cleanQuote || !canOpenInlineQuoteComment(entry)) return false;
+    const sc = view === "collie" ? viewScroller("collie") : null;
+    if (replyTo?.mode === "supplement") {
+      const inp = $("#super-input");
+      if (inp) {
+        setInlineDraft(replyTo.entry, inp.value);
+        inp.value = "";
+        grow(inp);
+      }
+      setReply(null);
+    }
+    const keepSnap = sc ? (captureEntryAnchor(sc, id) || captureColliePos(sc)) : null;
+    if (keepSnap) keepSnap.atBottom = false;
+    ScrollController.releaseBottomStick();
+    setInlineCommentQuote(id, cleanQuote);
+    openInlineDecisionId = id;
+    lastInlineFocusMeta = null;
+    renderSuper(keepSnap ? { restore: keepSnap, once: true } : undefined);
+    focusInlineDecisionInput(id, { inDrawer: false });
+    const post = () => {
+      if (openInlineDecisionId !== id) return;
+      if (!isInlineInputEl(document.activeElement) && isVoidInlineFocus(document.activeElement, sc)) {
+        focusInlineDecisionInput(id, { inDrawer: false });
+      }
+      if (sc) ensureInlineCardVisible(sc, id, { inDrawer: false });
+    };
+    if (typeof requestAnimationFrame === "function") requestAnimationFrame(post);
+    else post();
+    return true;
+  }
   function toggleInlineComment(id, btn = null) {
     if (!id) return;
     const sc = view === "collie" ? viewScroller("collie") : null;
@@ -26877,6 +27084,7 @@
     const keepSnap = sc ? (captureEntryAnchor(sc, id) || captureColliePos(sc)) : null;
     if (keepSnap) keepSnap.atBottom = false;
     if (opening) ScrollController.releaseBottomStick();
+    if (!opening && !getInlineDraft(id).trim() && !getInlineFiles(id).length) clearInlineCommentQuote(id);
     openInlineDecisionId = opening ? id : null;
     lastInlineFocusMeta = null;
     renderSuper(keepSnap ? { restore: keepSnap, once: true } : undefined);
@@ -26896,9 +27104,9 @@
     else post();
   }
   function commentDropForm(ev) {
-    const say = ev?.target?.closest?.("#super-thread .say");
-    const form = say?.querySelector?.("form.reply-inline.is-comment[data-inline-box]");
-    return form && form.closest?.(".say") === say ? form : null;
+    const row = ev?.target?.closest?.("#super-thread .say, #super-thread .mine");
+    const form = row?.querySelector?.("form.reply-inline.is-comment[data-inline-box]");
+    return form && form.closest?.(".say, .mine") === row ? form : null;
   }
   document.addEventListener("dragover", (ev) => {
     if (![...(ev.dataTransfer?.types || [])].includes("Files")) return;
@@ -26910,8 +27118,8 @@
   document.addEventListener("dragleave", (ev) => {
     const form = commentDropForm(ev);
     if (!form) return;
-    const say = form.closest?.(".say");
-    if (!ev.relatedTarget || !say?.contains?.(ev.relatedTarget)) form.classList?.remove?.("is-drop");
+    const row = form.closest?.(".say, .mine");
+    if (!ev.relatedTarget || !row?.contains?.(ev.relatedTarget)) form.classList?.remove?.("is-drop");
   });
   document.addEventListener("drop", (ev) => {
     const form = commentDropForm(ev);
@@ -26959,7 +27167,9 @@
       }
     }
     const prevDraft = getInlineDraft(id);
+    const prevQuote = getInlineCommentQuote(id);
     inlineDecisionDrafts.delete(id);
+    clearInlineCommentQuote(id);
     if (openInlineDecisionId === id) openInlineDecisionId = null;
     if (lastInlineFocusMeta?.id === id) lastInlineFocusMeta = null;
     if (replyTo?.mode === "supplement" && (replyTo.entry === id || isSuperComposerEmpty())) setReply(null);
@@ -26979,10 +27189,14 @@
       markDecisionJustSettled(id);
     }
     markTopicReadByEntryId(id, allKnownEntries(), { skipRender: true, skipWatermarkAdvance: !shouldCommitRead });
+    const reWho = e?.role === "user" ? tx("common.you", "你") : identityDisplayName();
+    const reObj = prevQuote
+      ? { entry: e ? e.id : id, who: reWho, text: prevQuote, excerpt: true }
+      : (e ? { entry: e.id, who: reWho, text: e.text } : { entry: id, who: reWho, text: "" });
     try {
       await sendSuper(
         text,
-        e ? { entry: e.id, who: identityDisplayName(), text: e.text } : { entry: id, who: identityDisplayName(), text: "" },
+        reObj,
         false,
         undefined,
         {
@@ -26995,6 +27209,7 @@
             justSettledDecisions.delete(id);
             receiptAnimSeen.delete(id);
             setInlineDraft(id, prevDraft || rawTrim);
+            if (prevQuote) setInlineCommentQuote(id, prevQuote);
             if (takenFiles.length) inlineDecisionFiles.set(id, takenFiles);
           },
         },
@@ -27009,6 +27224,7 @@
       receiptAnimSeen.delete(id);
       justSettledDecisions.delete(id);
       setInlineDraft(id, prevDraft || rawTrim);
+      if (prevQuote) setInlineCommentQuote(id, prevQuote);
       if (takenFiles.length) {
         inlineDecisionFiles.set(id, takenFiles);
         syncInlineFilesDom(id);
@@ -27096,6 +27312,7 @@
         }
         setReply(null);
       }
+      clearInlineCommentQuote(id);
       openInlineDecisionId = openInlineDecisionId === id ? null : id;
       if (!openInlineDecisionId) lastInlineFocusMeta = null;
       renderSuper(keepSnap ? { restore: keepSnap, once: true } : undefined);
@@ -27112,6 +27329,25 @@
         };
         if (typeof requestAnimationFrame === "function") requestAnimationFrame(post);
         else post();
+      }
+      return true;
+    }
+    const clearQuoteBtn = ev.target.closest("[data-inline-quote-clear]");
+    if (clearQuoteBtn) {
+      ev.preventDefault();
+      const entryId = clearQuoteBtn.dataset.inlineQuoteClear || clearQuoteBtn.closest?.("[data-inline-box]")?.dataset?.inlineBox || "";
+      if (entryId) {
+        clearInlineCommentQuote(entryId);
+        const hasBody = !!(getInlineDraft(entryId).trim() || getInlineFiles(entryId).length);
+        if (!hasBody) {
+          closeInlineDecision(entryId, { inDrawer: !!opts.inDrawer, restoreFocus: false });
+        } else {
+          const sc = !opts.inDrawer && view === "collie" ? viewScroller("collie") : null;
+          const keepSnap = sc ? (captureEntryAnchor(sc, entryId) || captureColliePos(sc)) : null;
+          if (keepSnap) keepSnap.atBottom = false;
+          renderSuper(keepSnap ? { restore: keepSnap, once: true } : undefined);
+          focusInlineDecisionInput(entryId, { inDrawer: !!opts.inDrawer });
+        }
       }
       return true;
     }
@@ -56499,23 +56735,33 @@
               ? `<button type="button" class="td-branch-ref" data-jump-drawer="${esc(entryKey(parent))}" title="${esc(tx("drawer.threadBranchJumpTitle", "跳到分支来源消息"))}">` +
           `<span>${esc(tx("drawer.threadBranchRef", "↳ 回复 {at}{who}「{snip}」", { at: +new Date(parent.at) ? sepTime(+new Date(parent.at)) + " " : "", who: threadWhoLabel(parent), snip: threadSnippet(threadCleanText(parent), 24) }))}</span></button>`
               : "";
+            const isRootTimerQuote = hasRootQuote && !hasExternalQuote && !hasExcerptQuote && typeof isTimerQuote === "function" && isTimerQuote(m.re);
+            const rootTimerLabel = isRootTimerQuote && typeof cleanTimerQuotePreview === "function" ? cleanTimerQuotePreview(m.re.text || "") : "";
+            const rootTimerTag = isRootTimerQuote ? tx("collie.timerTag", "定时巡检") : "";
             const rootQuoteFmt = hasRootQuote && !hasExternalQuote
-              ? (hasExcerptQuote
-                ? { plain: formatExcerptQuotes(cleanSelectionQuoteText(m.re.text || "")), html: esc(formatExcerptQuotes(cleanSelectionQuoteText(m.re.text || ""))) }
-                : formatQuoteSnippet(m.re.text || "", m.re.entry ? (info.byId.get(m.re.entry) || null) : null))
+              ? (isRootTimerQuote
+                ? { plain: rootTimerLabel, html: esc(rootTimerLabel) }
+                : hasExcerptQuote
+                  ? { plain: formatExcerptQuotes(cleanSelectionQuoteText(m.re.text || "")), html: esc(formatExcerptQuotes(cleanSelectionQuoteText(m.re.text || ""))) }
+                  : formatQuoteSnippet(m.re.text || "", m.re.entry ? (info.byId.get(m.re.entry) || null) : null))
               : null;
             const rootQuoteInner = hasRootQuote && !hasExternalQuote
-              ? `<span class="re-who">${esc(rootQuoteWho)}</span><span class="re-snip">${rootQuoteFmt.html}</span>`
+              ? (isRootTimerQuote
+                ? (rootTimerLabel ? `<span class="re-who">${esc(rootTimerTag)}</span><span class="re-snip">${esc(rootTimerLabel)}</span>` : `<span class="re-who">${esc(rootTimerTag)}</span>`)
+                : `<span class="re-who">${esc(rootQuoteWho)}</span><span class="re-snip">${rootQuoteFmt.html}</span>`)
               : "";
+            const rootQuoteTip = isRootTimerQuote
+              ? (rootTimerLabel ? `${rootTimerTag} · ${rootTimerLabel}` : rootTimerTag)
+              : (rootQuoteFmt?.plain || m.re?.text || "");
             const rootQuoteHtml = !hasRootQuote
               ? ""
               : hasExternalQuote
                 ? renderExternalQuoteHtml(m.re, k ? `td:${k}` : "", m?.source_label || m?.via || "")
                 : (hasExcerptQuote && m.re.entry
                   ? (info.byId.has(m.re.entry)
-                    ? `<button type="button" class="re is-excerpt" data-jump-drawer="${esc(m.re.entry)}" title="${esc(rootQuoteFmt.plain || m.re.text || "")}">${rootQuoteInner}</button>`
-                    : `<a class="re is-excerpt" href="#" data-goto="${esc(m.re.entry)}" title="${esc(rootQuoteFmt.plain || m.re.text || "")}">${rootQuoteInner}</a>`)
-                  : `<div class="re${hasExcerptQuote ? " is-excerpt" : ""}" title="${esc(rootQuoteFmt.plain || m.re.text || "")}">${rootQuoteInner}</div>`);
+                    ? `<button type="button" class="re is-excerpt" data-jump-drawer="${esc(m.re.entry)}" title="${esc(rootQuoteTip)}">${rootQuoteInner}</button>`
+                    : `<a class="re is-excerpt" href="#" data-goto="${esc(m.re.entry)}" title="${esc(rootQuoteTip)}">${rootQuoteInner}</a>`)
+                  : `<div class="re${hasExcerptQuote ? " is-excerpt" : ""}${isRootTimerQuote ? " is-timer-quote" : ""}" title="${esc(rootQuoteTip)}">${rootQuoteInner}</div>`);
             const artifactsHtml = renderEntryArtifacts(m);
             const srcBadgeHtml = renderSourceBadgeHtml(m, "td-src-badge");
             const attachedWorkersHtml = m.role === "collie" ? renderAttachedWorkersHtml(attachedWorkers) : "";
@@ -62226,6 +62472,24 @@
     if (/^(?:[-−↓▼↘])/.test(d)) return "is-neg";
     return "";
   }
+  function metricValVisualUnits(raw) {
+    let units = 0;
+    for (const ch of String(raw || "").trim()) {
+      units += ch.charCodeAt(0) > 0x7f ? 1.85 : 1;
+    }
+    return units;
+  }
+  function metricValSizeClass(value, cols = 3) {
+    const s = String(value || "").trim();
+    if (!s) return "";
+    const units = metricValVisualUnits(s);
+    const hasParenNote = /[（(][^）)]{3,}[）)]/.test(s);
+    const mdCut = cols >= 4 ? 10 : (cols === 3 ? 12 : 16);
+    const lgCut = cols >= 4 ? 18 : (cols === 3 ? 21 : 28);
+    if (units > lgCut || (hasParenNote && units > mdCut + 4)) return "is-val-lg";
+    if (units > mdCut || hasParenNote) return "is-val-md";
+    return "";
+  }
   function renderMetricsBlock(raw) {
     const items = parseMetricsBlock(raw);
     if (!items) return "";
@@ -62233,10 +62497,11 @@
     const cols = n <= 4 ? n : (n <= 6 ? 3 : 4);
     const body = items.map((it) => {
       const tone = classifyMetricDelta(it.delta);
+      const valCls = metricValSizeClass(it.value, cols);
       const deltaHtml = it.delta
         ? `<dd class="md-metric-delta${tone ? " " + tone : ""}">${esc(it.delta)}</dd>`
         : "";
-      return `<div class="md-metric"><dt class="md-metric-label">${esc(it.label)}</dt><dd class="md-metric-val">${esc(it.value)}</dd>${deltaHtml}</div>`;
+      return `<div class="md-metric"><dt class="md-metric-label">${esc(it.label)}</dt><dd class="md-metric-val${valCls ? " " + valCls : ""}">${esc(it.value)}</dd>${deltaHtml}</div>`;
     }).join("");
     return `<div class="md-metrics" role="region" aria-label="${esc(tx("md.metricsAria", "核心指标"))}" data-cols="${cols}" data-count="${n}"><dl class="md-metrics-grid">${body}</dl></div>`;
   }
@@ -69957,7 +70222,7 @@
       ".decision-wrap", ".reply-opts", ".reply-receipt", ".reply-receipt-wrap", ".reply-inline",
       ".inplace-receipts", ".mine-state-bar", ".mine-reply-row", ".silent-ack-slot",
       ".td-node-top", ".td-node-acts", ".td-branch-ref", ".td-branch-break", ".td-rail", ".td-older",
-      ".md-code-bar", ".md-code-fold-btn", ".md-float-acts", ".md-table-acts", ".rv-head", ".rv-foot", ".uf-toggle",
+      ".md-code-bar", ".md-code-fold-btn", ".md-float-acts", ".md-table-acts", ".rv-head", ".rv-foot", ".uf-toggle", ".ri-quote",
       ".att", ".thumbs", ".mine-media", ".mine-videos",
     ].join(", ");
 
@@ -70281,6 +70546,9 @@
         if (th) updateThreadTargetBanner(th, info.byId);
         $("#td-input")?.focus?.({ preventScroll: true });
         return true;
+      }
+      if (typeof canOpenInlineQuoteComment === "function" && canOpenInlineQuoteComment(t.entry)) {
+        return openInlineQuoteComment(t.entry, t.excerpt, { topic: t.topic });
       }
       if (replyTo?.mode === "supplement" && replyTo.entry !== t.entry.id) {
         const inp = $("#super-input");

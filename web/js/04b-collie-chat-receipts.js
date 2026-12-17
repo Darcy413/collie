@@ -1,6 +1,21 @@
   let openInlineDecisionId = null;
   let lastInlineFocusMeta = null;
   const inlineDecisionDrafts = new Map();
+  const inlineCommentQuotes = new Map();
+  function getInlineCommentQuote(id) {
+    return id ? (inlineCommentQuotes.get(id) || "") : "";
+  }
+  function setInlineCommentQuote(id, raw) {
+    if (!id) return "";
+    const cleaned = typeof cleanSelectionQuoteText === "function" ? cleanSelectionQuoteText(raw) : String(raw || "").trim();
+    if (cleaned) inlineCommentQuotes.set(id, cleaned);
+    else inlineCommentQuotes.delete(id);
+    return cleaned;
+  }
+  function clearInlineCommentQuote(id) {
+    if (!id) return;
+    inlineCommentQuotes.delete(id);
+  }
   const isInlineInputEl = (el) => !!(el?.dataset?.inlineInput);
   const inlineScope = (d) => d ? $("#td-list") : $("#super-thread");
   const inlineScroller = (d) => d ? $("#td-body") : ($("#super-thread")?.parentElement || null);
@@ -15,7 +30,12 @@
   function focusInlineDecisionInput(id, opts = {}) {
     if (!id) return null;
     const inDrawer = !!opts.inDrawer;
-    const inp = inlineScope(inDrawer)?.querySelector?.(`[data-inline-input="${CSS.escape(id)}"]`);
+    const scEl = inlineScope(inDrawer);
+    const escId = CSS.escape(id);
+    const boxes = [...(scEl?.querySelectorAll?.(`form.reply-inline[data-inline-box="${escId}"]`) || [])];
+    const visBox = boxes.find((b) => b && !b.hidden) || null;
+    const inp = visBox?.querySelector?.(`[data-inline-input="${escId}"]`)
+      || scEl?.querySelector?.(`[data-inline-input="${escId}"]`);
     if (!inp || inp.closest?.("[data-inline-box]")?.hidden) return null;
     trackIME(inp);
     bindCompositionGuard(inp);
@@ -45,7 +65,11 @@
   function restoreInlineInputFocus(scope, snap) {
     if (!snap || !scope || openInlineDecisionId !== snap.id) return false;
     if (snap.el?.isConnected && document.activeElement === snap.el) return true;
-    const inp = scope.querySelector?.(`[data-inline-input="${CSS.escape(snap.id)}"]`);
+    const escId = CSS.escape(snap.id);
+    const boxes = [...(scope.querySelectorAll?.(`form.reply-inline[data-inline-box="${escId}"]`) || [])];
+    const visBox = boxes.find((b) => b && !b.hidden) || null;
+    const inp = visBox?.querySelector?.(`[data-inline-input="${escId}"]`)
+      || scope.querySelector?.(`[data-inline-input="${escId}"]`);
     const box = inp?.closest?.("[data-inline-box]");
     if (!inp || box?.hidden) return false;
     if (inp.value !== snap.value) {
@@ -178,6 +202,7 @@
       if (!ob || !nb) return null;
       if ((ob.dataset?.focusMsg || "") !== (nb.dataset?.focusMsg || "")) return null;
       if ((ob.querySelector?.(".ir-val")?.textContent || "") !== (nb.querySelector?.(".ir-val")?.textContent || "")) return null;
+      if ((ob.querySelector?.(".ir-quote")?.textContent || "") !== (nb.querySelector?.(".ir-quote")?.textContent || "")) return null;
       const ol = ob.querySelector?.(".ir-lbl"), nl = nb.querySelector?.(".ir-lbl");
       if (!!ol !== !!nl) return null;
       const ot = ob.querySelector?.(".ir-time"), nt = nb.querySelector?.(".ir-time");
@@ -567,11 +592,16 @@
     if (!id) return "";
     const draft = getInlineDraft(id);
     const files = getInlineFiles(id);
+    const quote = getInlineCommentQuote(id);
     const taId = "ric-" + id;
     const canSend = !!(draft.trim() || files.length);
     const ph = tx("collie.commentPlaceholder", "评论一句，支持贴图…");
     const attachTip = tx("collie.commentAttachTip", "添加图片或文件，也可直接粘贴或拖入");
-    return `<form class="reply-inline is-comment${files.length ? " has-files" : ""}" data-inline-box="${esc(id)}" data-inline-comment="1" autocomplete="off"><label for="${esc(taId)}" class="visually-hidden">${esc(tx("collie.comment", "评论"))}</label><div class="ri-files"${files.length ? "" : " hidden"}>${renderInlineFilesHtml(id)}</div><div class="ri-row"><div class="ri-ta-wrap" data-replicated-value="${esc(draft)}"><textarea id="${esc(taId)}" class="ri-ta" data-inline-input="${esc(id)}" rows="1" placeholder="${esc(ph)}" enterkeyhint="send">${esc(draft)}</textarea></div><div class="ri-acts"><button type="button" class="reply-inline-attach" data-inline-attach="${esc(id)}" title="${esc(attachTip)}" aria-label="${esc(attachTip)}">${ICON_CLIP_MINI}</button><button type="submit" class="reply-inline-send" data-inline-send="${esc(id)}" title="${esc(tx("common.sendEnter", "发送 (Enter)"))}" aria-label="${esc(tx("common.send", "发送"))}"${canSend ? "" : " disabled"}>${ICON_SEND_UP}</button></div></div></form>`;
+    const clearTip = tx("collie.commentQuoteClear", "取消引用摘录");
+    const quoteHtml = quote
+      ? `<div class="ri-quote"><span class="ri-quote-txt" title="${esc(quote)}">${esc(formatExcerptQuotes(quote))}</span><button type="button" class="ri-quote-x" data-inline-quote-clear="${esc(id)}" title="${esc(clearTip)}" aria-label="${esc(clearTip)}">×</button></div>`
+      : "";
+    return `<form class="reply-inline is-comment${quote ? " has-quote" : ""}${files.length ? " has-files" : ""}" data-inline-box="${esc(id)}" data-inline-comment="1" autocomplete="off"><label for="${esc(taId)}" class="visually-hidden">${esc(tx("collie.comment", "评论"))}</label>${quoteHtml}<div class="ri-files"${files.length ? "" : " hidden"}>${renderInlineFilesHtml(id)}</div><div class="ri-row"><div class="ri-ta-wrap" data-replicated-value="${esc(draft)}"><textarea id="${esc(taId)}" class="ri-ta" data-inline-input="${esc(id)}" rows="1" placeholder="${esc(ph)}" enterkeyhint="send">${esc(draft)}</textarea></div><div class="ri-acts"><button type="button" class="reply-inline-attach" data-inline-attach="${esc(id)}" title="${esc(attachTip)}" aria-label="${esc(attachTip)}">${ICON_CLIP_MINI}</button><button type="submit" class="reply-inline-send" data-inline-send="${esc(id)}" title="${esc(tx("common.sendEnter", "发送 (Enter)"))}" aria-label="${esc(tx("common.send", "发送"))}"${canSend ? "" : " disabled"}>${ICON_SEND_UP}</button></div></div></form>`;
   }
   const setInlineDraft = (id, val) => {
     if (!id) return;
@@ -1652,7 +1682,7 @@
         const showDelegate = !isSwitchCard && shouldShowDelegateDecisionBtn(e, optList, allEntries);
         const inDrawer = !!opts?.inDrawer;
         const isMobileTarget = !inDrawer && replyTo?.entry === e.id && replyTo?.mode === "supplement";
-        const inlineOpen = !isSwitchCard && openInlineDecisionId === e.id && (inDrawer || !narrow());
+        const inlineOpen = !isSwitchCard && openInlineDecisionId === e.id && !getInlineCommentQuote(e.id) && (inDrawer || !narrow());
         const savedDraft = getInlineDraft(e.id);
         const savedFiles = getInlineFiles(e.id);
         const hasDraft = !isSwitchCard && !inlineOpen && !isMobileTarget && (savedDraft.trim().length > 0 || savedFiles.length > 0);
@@ -1695,7 +1725,7 @@
         }
         const inDrawer = !!opts?.inDrawer;
         const isMobileTarget = !inDrawer && replyTo?.entry === e.id && replyTo?.mode === "supplement";
-        const inlineOpen = openInlineDecisionId === e.id && (inDrawer || !narrow());
+        const inlineOpen = openInlineDecisionId === e.id && !getInlineCommentQuote(e.id) && (inDrawer || !narrow());
         const savedDraft = getInlineDraft(e.id);
         const savedFiles = getInlineFiles(e.id);
         const hasDraft = !inlineOpen && !isMobileTarget && (savedDraft.trim().length > 0 || savedFiles.length > 0);

@@ -1689,23 +1689,33 @@
               ? `<button type="button" class="td-branch-ref" data-jump-drawer="${esc(entryKey(parent))}" title="${esc(tx("drawer.threadBranchJumpTitle", "跳到分支来源消息"))}">` +
           `<span>${esc(tx("drawer.threadBranchRef", "↳ 回复 {at}{who}「{snip}」", { at: +new Date(parent.at) ? sepTime(+new Date(parent.at)) + " " : "", who: threadWhoLabel(parent), snip: threadSnippet(threadCleanText(parent), 24) }))}</span></button>`
               : "";
+            const isRootTimerQuote = hasRootQuote && !hasExternalQuote && !hasExcerptQuote && typeof isTimerQuote === "function" && isTimerQuote(m.re);
+            const rootTimerLabel = isRootTimerQuote && typeof cleanTimerQuotePreview === "function" ? cleanTimerQuotePreview(m.re.text || "") : "";
+            const rootTimerTag = isRootTimerQuote ? tx("collie.timerTag", "定时巡检") : "";
             const rootQuoteFmt = hasRootQuote && !hasExternalQuote
-              ? (hasExcerptQuote
-                ? { plain: formatExcerptQuotes(cleanSelectionQuoteText(m.re.text || "")), html: esc(formatExcerptQuotes(cleanSelectionQuoteText(m.re.text || ""))) }
-                : formatQuoteSnippet(m.re.text || "", m.re.entry ? (info.byId.get(m.re.entry) || null) : null))
+              ? (isRootTimerQuote
+                ? { plain: rootTimerLabel, html: esc(rootTimerLabel) }
+                : hasExcerptQuote
+                  ? { plain: formatExcerptQuotes(cleanSelectionQuoteText(m.re.text || "")), html: esc(formatExcerptQuotes(cleanSelectionQuoteText(m.re.text || ""))) }
+                  : formatQuoteSnippet(m.re.text || "", m.re.entry ? (info.byId.get(m.re.entry) || null) : null))
               : null;
             const rootQuoteInner = hasRootQuote && !hasExternalQuote
-              ? `<span class="re-who">${esc(rootQuoteWho)}</span><span class="re-snip">${rootQuoteFmt.html}</span>`
+              ? (isRootTimerQuote
+                ? (rootTimerLabel ? `<span class="re-who">${esc(rootTimerTag)}</span><span class="re-snip">${esc(rootTimerLabel)}</span>` : `<span class="re-who">${esc(rootTimerTag)}</span>`)
+                : `<span class="re-who">${esc(rootQuoteWho)}</span><span class="re-snip">${rootQuoteFmt.html}</span>`)
               : "";
+            const rootQuoteTip = isRootTimerQuote
+              ? (rootTimerLabel ? `${rootTimerTag} · ${rootTimerLabel}` : rootTimerTag)
+              : (rootQuoteFmt?.plain || m.re?.text || "");
             const rootQuoteHtml = !hasRootQuote
               ? ""
               : hasExternalQuote
                 ? renderExternalQuoteHtml(m.re, k ? `td:${k}` : "", m?.source_label || m?.via || "")
                 : (hasExcerptQuote && m.re.entry
                   ? (info.byId.has(m.re.entry)
-                    ? `<button type="button" class="re is-excerpt" data-jump-drawer="${esc(m.re.entry)}" title="${esc(rootQuoteFmt.plain || m.re.text || "")}">${rootQuoteInner}</button>`
-                    : `<a class="re is-excerpt" href="#" data-goto="${esc(m.re.entry)}" title="${esc(rootQuoteFmt.plain || m.re.text || "")}">${rootQuoteInner}</a>`)
-                  : `<div class="re${hasExcerptQuote ? " is-excerpt" : ""}" title="${esc(rootQuoteFmt.plain || m.re.text || "")}">${rootQuoteInner}</div>`);
+                    ? `<button type="button" class="re is-excerpt" data-jump-drawer="${esc(m.re.entry)}" title="${esc(rootQuoteTip)}">${rootQuoteInner}</button>`
+                    : `<a class="re is-excerpt" href="#" data-goto="${esc(m.re.entry)}" title="${esc(rootQuoteTip)}">${rootQuoteInner}</a>`)
+                  : `<div class="re${hasExcerptQuote ? " is-excerpt" : ""}${isRootTimerQuote ? " is-timer-quote" : ""}" title="${esc(rootQuoteTip)}">${rootQuoteInner}</div>`);
             const artifactsHtml = renderEntryArtifacts(m);
             const srcBadgeHtml = renderSourceBadgeHtml(m, "td-src-badge");
             const attachedWorkersHtml = m.role === "collie" ? renderAttachedWorkersHtml(attachedWorkers) : "";

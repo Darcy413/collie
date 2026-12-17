@@ -368,7 +368,8 @@
     const isQuoteOnly = el.classList?.contains("is-quote-only");
     const quoteChanged = item.quoteSig !== undefined && el._collieQuoteSig !== item.quoteSig;
     const inPlaceChanged = item.inPlaceHtml !== undefined && el._collieInPlaceHtml !== item.inPlaceHtml;
-    const structuralLayoutDelta = prevPinned !== !!item.pinned || prevHasQuote !== hasQuote || prevBelowBar !== wantBelowBar || prevReplyJump !== wantReplyJump;
+    const cmtChanged = item.cmtSig !== undefined && el._collieCmtSig !== item.cmtSig;
+    const structuralLayoutDelta = prevPinned !== !!item.pinned || prevHasQuote !== hasQuote || prevBelowBar !== wantBelowBar || prevReplyJump !== wantReplyJump || cmtChanged;
     if ((structuralLayoutDelta || inPlaceChanged) && typeof onBeforeMutate === "function") onBeforeMutate();
     const nextCls = `mine${hasMedia ? " has-media" : ""}${hasQuote ? " has-quote" : ""}${isMediaOnly ? " is-media-only" : ""}${isQuoteOnly ? " is-quote-only" : ""}${item.pinned ? " is-pinned" : ""}${wantSilentAck ? " has-silent-ack" : ""}${wantReaction ? " has-reaction" : ""}${wantMsgState ? " has-msg-state" : ""}`;
     if (el.className !== nextCls) el.className = nextCls;
@@ -491,7 +492,11 @@
         const newFoot = parseSuperNode(footHtml);
         if (newFoot) {
           if (oldActs && oldActs.parentNode === el) el.replaceChild(newFoot, oldActs);
-          else el.appendChild(newFoot);
+          else {
+            const cmtForm = el.querySelector?.(":scope > form.reply-inline.is-comment") || null;
+            if (cmtForm && cmtForm.parentNode === el) el.insertBefore(newFoot, cmtForm);
+            else el.appendChild(newFoot);
+          }
         }
         if (!oldActs || oldActs.className !== newFoot?.className) layoutChanged = true;
       } else if (oldActs && oldActs.parentNode === el) {
@@ -499,6 +504,7 @@
         layoutChanged = true;
       }
     }
+    if (typeof patchInlineCommentFormInPlace === "function" && patchInlineCommentFormInPlace(el, el, item)) layoutChanged = true;
     el._collieSig = item.sig;
     el._collieKey = item.key;
     el._collieEntryId = item.entryId || "";
@@ -520,6 +526,71 @@
       if (!isCollieTailEl(n)) return false;
     }
     return true;
+  }
+  function patchInlineCommentFormInPlace(el, hostEl, item) {
+    if (!hostEl || !item || item.cmtSig === undefined || el._collieCmtSig === item.cmtSig) return false;
+    let layoutChanged = false;
+    const oldForm = hostEl.querySelector?.(":scope > form.reply-inline.is-comment") || null;
+    const hasOld = !!(oldForm && oldForm.parentNode === hostEl);
+    const wantForm = !!item.cmt?.open;
+    if (hasOld && !wantForm) {
+      hostEl.removeChild(oldForm);
+      layoutChanged = true;
+    } else if (wantForm && !hasOld) {
+      const html = typeof item.renderCmt === "function" ? item.renderCmt() : "";
+      const newForm = html ? parseSuperNode(html) : null;
+      if (newForm) {
+        hostEl.appendChild(newForm);
+        layoutChanged = true;
+      }
+    } else if (wantForm && hasOld) {
+      const html = typeof item.renderCmt === "function" ? item.renderCmt() : "";
+      const freshForm = html ? parseSuperNode(html) : null;
+      if (freshForm) {
+        const oldQ = oldForm.querySelector?.(":scope > .ri-quote") || null;
+        const freshQ = freshForm.querySelector?.(":scope > .ri-quote") || null;
+        oldForm.classList?.toggle?.("has-quote", !!freshQ);
+        if (freshQ && !oldQ) {
+          const ref = oldForm.querySelector?.(":scope > .ri-files, :scope > .ri-row") || null;
+          if (ref && ref.parentNode === oldForm) oldForm.insertBefore(freshQ, ref);
+          else oldForm.insertBefore(freshQ, oldForm.firstElementChild || null);
+          layoutChanged = true;
+        } else if (!freshQ && oldQ && oldQ.parentNode === oldForm) {
+          oldForm.removeChild(oldQ);
+          layoutChanged = true;
+        } else if (freshQ && oldQ) {
+          const ot = oldQ.querySelector?.(".ri-quote-txt"), nt = freshQ.querySelector?.(".ri-quote-txt");
+          if (ot && nt) {
+            if (ot.textContent !== nt.textContent) ot.textContent = nt.textContent;
+            const nTitle = nt.getAttribute?.("title") || "";
+            if (ot.getAttribute?.("title") !== nTitle) ot.setAttribute?.("title", nTitle);
+          }
+          const ox = oldQ.querySelector?.(".ri-quote-x"), nx = freshQ.querySelector?.(".ri-quote-x");
+          if (ox && nx) {
+            const xTitle = nx.getAttribute?.("title") || "";
+            if (ox.getAttribute?.("title") !== xTitle) {
+              ox.setAttribute?.("title", xTitle);
+              ox.setAttribute?.("aria-label", xTitle);
+            }
+          }
+        }
+        const oTa = oldForm.querySelector?.("[data-inline-input]"), nTa = freshForm.querySelector?.("[data-inline-input]");
+        if (oTa && nTa) {
+          const ph = nTa.getAttribute?.("placeholder");
+          if (ph != null && oTa.getAttribute?.("placeholder") !== ph) oTa.setAttribute?.("placeholder", ph);
+        }
+        for (const sel of ["[data-inline-attach]", "[data-inline-send]"]) {
+          const oa = oldForm.querySelector?.(sel), na = freshForm.querySelector?.(sel);
+          if (oa && na) {
+            if (oa.title !== na.title) oa.title = na.title;
+            const ar = na.getAttribute?.("aria-label");
+            if (ar != null && oa.getAttribute?.("aria-label") !== ar) oa.setAttribute?.("aria-label", ar);
+          }
+        }
+      }
+    }
+    el._collieCmtSig = item.cmtSig;
+    return layoutChanged;
   }
   function patchCollieTailInPlace(el, msgEl, foot, item) {
     let layoutChanged = false;
@@ -555,22 +626,7 @@
       }
       el._collieInPlaceHtml = item.inPlaceHtml;
     }
-    if (item.cmtSig !== undefined && el._collieCmtSig !== item.cmtSig) {
-      const oldForm = findForm();
-      const wantForm = !!item.cmt?.open;
-      if (oldForm && !wantForm) {
-        msgEl.removeChild(oldForm);
-        layoutChanged = true;
-      } else if (wantForm && !oldForm) {
-        const html = typeof item.renderCmt === "function" ? item.renderCmt() : "";
-        const newForm = html ? parseSuperNode(html) : null;
-        if (newForm) {
-          msgEl.appendChild(newForm);
-          layoutChanged = true;
-        }
-      }
-      el._collieCmtSig = item.cmtSig;
-    }
+    if (patchInlineCommentFormInPlace(el, msgEl, item)) layoutChanged = true;
     return layoutChanged;
   }
   function patchCollieActsInPlace(actsEl, item) {

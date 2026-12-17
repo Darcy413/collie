@@ -451,8 +451,11 @@ function buildEnv(opts = {}) {
       marker,
       [
         "  let __setReplyCalls = [];",
+        "  let __inlineQuoteCalls = [];",
         "  const __origSetReply = setReply;",
         "  setReply = function(entry, opts) { __setReplyCalls.push({ entryId: entry?.id || '', mode: opts?.mode || '', excerptText: opts?.excerptText || '', focus: !!opts?.focus }); return __origSetReply(entry, opts); };",
+        "  const __origOpenInlineQuote = openInlineQuoteComment;",
+        "  openInlineQuoteComment = function(entry, excerptText) { __inlineQuoteCalls.push({ entryId: entry?.id || '', excerptText: excerptText || '' }); return __origOpenInlineQuote(entry, excerptText); };",
         "  globalThis.__test = {",
         "    applyLook, syncThemeColor, thumbBtn, thumbDims, syncThumbAspect, revealDecodedImg,",
         "    setSup: (s) => { sup = normSup(s); },",
@@ -461,6 +464,8 @@ function buildEnv(opts = {}) {
         "    getReplyTo: () => replyTo,",
         "    getSetReplyCalls: () => __setReplyCalls,",
         "    clearSetReplyCalls: () => { __setReplyCalls = []; },",
+        "    getInlineQuoteCalls: () => __inlineQuoteCalls,",
+        "    clearInlineQuoteCalls: () => { __inlineQuoteCalls = []; },",
         "    getDrawerReply: () => ({ target: drawerReplyTarget, excerpt: drawerReplyExcerpt }),",
         "    resetDrawerReply: () => { drawerReplyTarget = ''; drawerReplyExcerpt = ''; },",
         "  };",
@@ -653,10 +658,10 @@ function buildEnv(opts = {}) {
     workers: [], pending: [], pinned: [],
   });
 
-  function makeMainSelection(text) {
-    const msgEl = E.makeEl("msg-e1", "DIV");
-    msgEl.dataset.id = "e1";
-    const spanEl = E.makeEl("msg-e1-span", "SPAN");
+  function makeMainSelection(text, entryId = "e2") {
+    const msgEl = E.makeEl("msg-" + entryId, "DIV");
+    msgEl.dataset.id = entryId;
+    const spanEl = E.makeEl("msg-" + entryId + "-span", "SPAN");
     spanEl._closest = (sel) => {
       if (sel.includes("#super-thread .msg[data-id]")) return msgEl;
       return null;
@@ -737,11 +742,33 @@ function buildEnv(opts = {}) {
   // Synthetic click right after touchend must be deduped
   mainBarBtn.dispatch("click");
   const callsA = E.T.getSetReplyCalls();
-  assert.equal(callsA.length, 1, "3a: quote applies exactly once (never swallowed, never double-fired)");
-  assert.equal(callsA[0].entryId, "e1");
+  assert.equal(callsA.length, 1, "3a: bottom-most quote applies to main composer exactly once (never swallowed, never double-fired)");
+  assert.equal(callsA[0].entryId, "e2");
   assert.equal(callsA[0].mode, "quote");
   assert.equal(callsA[0].excerptText, "优先处理 iOS 状态栏同步");
   assert.equal(mainBar.classList.contains("is-open"), false, "3a: bar closes after quote applies");
+
+  // 3a2) iOS touch on historical (non-bottom-most) message routes to in-place quote comment exactly once
+  E.T.clearSetReplyCalls();
+  E.T.clearInlineQuoteCalls();
+  E.advanceTimers(600);
+  const selHist = makeMainSelection("第一段重点结论", "e1");
+  E.setSelection(selHist);
+  E.doc.dispatch("selectionchange");
+  E.advanceTimers(120);
+  assert.equal(mainBar.classList.contains("is-open"), true, "3a2: touch selection on historical entry opens #sel-quote-bar");
+  E.doc.dispatch("touchstart", { target: mainBarBtn });
+  mainBarBtn.dispatch("touchstart", { touches: [{ clientX: 320, clientY: 700 }] });
+  selHist.isCollapsed = true;
+  selHist.rangeCount = 0;
+  E.doc.dispatch("selectionchange");
+  mainBarBtn.dispatch("touchend", { changedTouches: [{ clientX: 321, clientY: 701 }] });
+  mainBarBtn.dispatch("click");
+  assert.equal(E.T.getSetReplyCalls().length, 0, "3a2: historical selection does not hijack bottom composer");
+  const iqCalls = E.T.getInlineQuoteCalls();
+  assert.equal(iqCalls.length, 1, "3a2: historical selection routes to openInlineQuoteComment exactly once");
+  assert.equal(iqCalls[0].entryId, "e1");
+  assert.equal(iqCalls[0].excerptText, "第一段重点结论");
 
   // 3b) iOS touch: selectionchange(isCollapsed) fires right BEFORE touchstart/click
   E.T.clearSetReplyCalls();

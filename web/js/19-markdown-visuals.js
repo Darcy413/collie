@@ -838,6 +838,24 @@
     if (/^(?:[-−↓▼↘])/.test(d)) return "is-neg";
     return "";
   }
+  function metricValVisualUnits(raw) {
+    let units = 0;
+    for (const ch of String(raw || "").trim()) {
+      units += ch.charCodeAt(0) > 0x7f ? 1.85 : 1;
+    }
+    return units;
+  }
+  function metricValSizeClass(value, cols = 3) {
+    const s = String(value || "").trim();
+    if (!s) return "";
+    const units = metricValVisualUnits(s);
+    const hasParenNote = /[（(][^）)]{3,}[）)]/.test(s);
+    const mdCut = cols >= 4 ? 10 : (cols === 3 ? 12 : 16);
+    const lgCut = cols >= 4 ? 18 : (cols === 3 ? 21 : 28);
+    if (units > lgCut || (hasParenNote && units > mdCut + 4)) return "is-val-lg";
+    if (units > mdCut || hasParenNote) return "is-val-md";
+    return "";
+  }
   function renderMetricsBlock(raw) {
     const items = parseMetricsBlock(raw);
     if (!items) return "";
@@ -845,10 +863,11 @@
     const cols = n <= 4 ? n : (n <= 6 ? 3 : 4);
     const body = items.map((it) => {
       const tone = classifyMetricDelta(it.delta);
+      const valCls = metricValSizeClass(it.value, cols);
       const deltaHtml = it.delta
         ? `<dd class="md-metric-delta${tone ? " " + tone : ""}">${esc(it.delta)}</dd>`
         : "";
-      return `<div class="md-metric"><dt class="md-metric-label">${esc(it.label)}</dt><dd class="md-metric-val">${esc(it.value)}</dd>${deltaHtml}</div>`;
+      return `<div class="md-metric"><dt class="md-metric-label">${esc(it.label)}</dt><dd class="md-metric-val${valCls ? " " + valCls : ""}">${esc(it.value)}</dd>${deltaHtml}</div>`;
     }).join("");
     return `<div class="md-metrics" role="region" aria-label="${esc(tx("md.metricsAria", "核心指标"))}" data-cols="${cols}" data-count="${n}"><dl class="md-metrics-grid">${body}</dl></div>`;
   }

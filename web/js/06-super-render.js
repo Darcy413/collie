@@ -266,6 +266,7 @@
       dismissedLocal.size ? [...dismissedLocal].join(",") : "",
       pickedReplyOpts.size ? [...pickedReplyOpts.entries()].map(([k, v]) => `${k}:${v.sending ? 1 : 0}:${v.state || "picked"}:${v.inPlace ? 1 : 0}:${v.text}`).join(",") : "",
       openInlineDecisionId || "",
+      openInlineDecisionId ? getInlineCommentQuote(openInlineDecisionId) : "",
       replyTo?.mode === "supplement" ? (replyTo.entry || "") : "",
       inlineDraftDotsFingerprint(),
       clapLocalFingerprint(),
@@ -427,6 +428,9 @@
         || e.id;
       const full = threadEntryPlainText(r).trim() || plainLine(r.text || "");
       const sum = plainLine(full);
+      const exTxt = r.re?.excerpt && r.re?.text ? cleanSelectionQuoteText(r.re.text) : "";
+      const exHtml = exTxt ? `<span class="ir-quote">${esc(formatExcerptQuotes(exTxt))}</span>` : "";
+      const tipFull = exTxt ? `${formatExcerptQuotes(exTxt)} ${full}` : full;
       const atStr = r.at ? hhmm(r.at) : "";
       const rMs = r.id ? (sup.msg_states?.[r.id] || null) : null;
       const rState = rMs?.state || "";
@@ -437,7 +441,7 @@
       const rStateAttr = (rState === "processing" || rState === "queued")
         ? ` data-msg-state="${esc(rState)}"${rReason ? ` data-msg-reason="${esc(rReason)}"` : ""}`
         : "";
-      const btnHtml = `<button type="button" class="inplace-receipt${r.pending ? " is-sending" : ""}${rProcCls}"${rStateAttr} data-open-thread="${esc(replyRoot)}" data-focus-msg="${esc(rk)}" title="${esc(full)}">${ICON_RECEIPT_PAW}<span class="ir-lbl">${esc(lbl)}</span><span class="ir-val">${esc(sum)}</span>${atStr ? `<span class="ir-time">· ${esc(atStr)}</span>` : ""}<span class="ir-chev" aria-hidden="true">${ICON_RE_CHEV}</span></button>`;
+      const btnHtml = `<button type="button" class="inplace-receipt${r.pending ? " is-sending" : ""}${rProcCls}"${rStateAttr} data-open-thread="${esc(replyRoot)}" data-focus-msg="${esc(rk)}" title="${esc(tipFull)}">${ICON_RECEIPT_PAW}<span class="ir-lbl">${esc(lbl)}</span>${exHtml}<span class="ir-val">${esc(sum)}</span>${atStr ? `<span class="ir-time">· ${esc(atStr)}</span>` : ""}<span class="ir-chev" aria-hidden="true">${ICON_RE_CHEV}</span></button>`;
       const rxList = normalizeEntryReactions(r);
       const mineRowHtml = rxList.length > 0
         ? `<div class="inplace-receipt-row has-reaction" data-focus-msg="${esc(rk)}">${btnHtml}${renderReceiptReactionSlotHtml(r.id || rk, rxList, { silentAck: !!r.silent_ack, busy: msgActionInFlight.has("ask:" + (r.id || "")) })}</div>`
@@ -701,12 +705,76 @@
     return { html: esc(text), plain: text };
   }
 
+  const TIMER_QUOTE_WHO_RE = /^(?:定时|定时巡检|定时任务|timer|scheduled|routine)$/i;
+  const TIMER_PROMPT_CMD_RE = /^(?:(?:请|先|帮我|自动|定时|每隔?\s*\d+\s*(?:分钟|小时|天|秒)|每天|每日|每周)\s*)*(?:(?:检查|查看|巡检|排查|执行|运行|拉取|同步|监控|汇总|复核|核查|扫描|轮询|跟进|查询|读取|打开|发送|推送|触发)|(?:please\s+)?(?:check|inspect|run|exec|execute|poll|fetch|sync|watch|monitor|summarize|verify|scan|audit|query|read|open|send|trigger)\b|worker:|collie\s|\/[a-z0-9._-]+\/|--[a-z])/i;
+  const TIMER_INTERNAL_NOISE_RE = /\bworker:[a-z0-9._:-]+|\bcollie\s+(?:reply|spawn|status|timer|peek|send|report)\b|--[a-z0-9-]+(?:=\S+)?/gi;
+  function isTimerQuote(q) {
+    if (!q || q.entry || q.worker || q.excerpt) return false;
+    return TIMER_QUOTE_WHO_RE.test(String(q.who || "").trim());
+  }
+  function clipTimerQuoteLabel(raw, maxUnits = 1800) {
+    const cleaned = String(raw || "")
+      .replace(TIMER_INTERNAL_NOISE_RE, " ")
+      .replace(/\s+/g, " ")
+      .replace(/^[\s·•:：\-—–,，、;；]+|[\s·•:：\-—–,，、;；.。!！?？…]+$/g, "")
+      .trim();
+    if (!cleaned) return "";
+    return typeof clipThreadTitle === "function" ? clipThreadTitle(cleaned, maxUnits) : (cleaned.length > 22 ? cleaned.slice(0, 21) + "…" : cleaned);
+  }
+  function cleanTimerQuotePreview(rawText) {
+    const raw = plainLine(rawText || "").trim();
+    if (!raw) return "";
+    // 1. Prefer an explicit leading bracket title like 【夜间构建批次】 or [Nightly Check].
+    const brk = raw.match(/^(?:【([^】\n]{1,60})】|\[([^\]\n]{1,60})\])/);
+    if (brk) {
+      const inner = clipTimerQuoteLabel(brk[1] || brk[2] || "");
+      if (inner && !TIMER_PROMPT_CMD_RE.test(inner) && !TIMER_QUOTE_WHO_RE.test(inner)) return inner;
+    }
+    // 2. If the prompt starts with a short title before a colon or dash (e.g. "晚间巡检：检查 worker:..."), keep only the title.
+    const headSep = raw.match(/^([^\n]{2,26}?)\s*(?:：|:(?=\s|$)|\s+[-—–]\s+)\s*(.+)$/);
+    if (headSep) {
+      const head = clipTimerQuoteLabel(headSep[1]);
+      if (head && !TIMER_PROMPT_CMD_RE.test(head) && !TIMER_QUOTE_WHO_RE.test(head) && !/\bworker:/i.test(head)) {
+        return head;
+      }
+    }
+    // 3. Reject raw internal execution/command prompts so they collapse cleanly to the quiet timer tag.
+    if (TIMER_PROMPT_CMD_RE.test(raw) || /\bworker:[a-z0-9._:-]+/i.test(raw) || /\bcollie\s+(?:reply|spawn|status|timer|peek|send|report)\b/i.test(raw)) {
+      return "";
+    }
+    // 4. Otherwise extract a crisp first clause, clipped cleanly.
+    const clause = raw.split(/[。！？!?\n;；]/)[0] || raw;
+    const clipped = clipTimerQuoteLabel(clause, 1800);
+    if (!clipped || TIMER_PROMPT_CMD_RE.test(clipped) || TIMER_QUOTE_WHO_RE.test(clipped)) return "";
+    return clipped;
+  }
+
   function renderSuperQuoteHtml(qi, e, entryById, threadInfo, knownThreadInfo) {
     if (!qi) return "";
-    const { q, targetId, isWorkerQuote, isExcerpt, isExternalQuote, openRoot, topicTitle, totalCount, hasExplicitTopic, workerLabel, fullTitle } = qi;
+    const { q, targetId, isWorkerQuote, isExcerpt, isExternalQuote, synthesizedTopic, openRoot, topicTitle, totalCount, hasExplicitTopic, workerLabel, fullTitle } = qi;
     const eKey = entryKey(e);
     if (isExternalQuote) {
       return renderExternalQuoteHtml(q, eKey ? `main:${eKey}` : "", e?.source_label || e?.via || "");
+    }
+    const timerOrigin = !synthesizedTopic && isTimerQuote(q);
+    if (timerOrigin) {
+      const timerTag = tx("collie.timerTag", "定时巡检");
+      const timerLabel = cleanTimerQuotePreview(q.text || "");
+      const hasTopic = !!(hasExplicitTopic && topicTitle);
+      const timerRedundant = !!(hasTopic && timerLabel && isThreadPreviewRedundant(timerLabel, topicTitle, fullTitle));
+      const subLabel = hasTopic ? (timerLabel && !timerRedundant ? timerLabel : timerTag) : timerLabel;
+      const body = hasTopic
+        ? `<span class="re-topic">${esc(topicTitle)}</span><span class="re-snip">${esc(subLabel)}</span>`
+        : (subLabel
+          ? `<span class="re-who">${esc(timerTag)}</span><span class="re-snip">${esc(subLabel)}</span>`
+          : `<span class="re-who">${esc(timerTag)}</span>`);
+      const tip = hasTopic ? `${topicTitle} · ${subLabel}` : (subLabel ? `${timerTag} · ${subLabel}` : timerTag);
+      const timerCls = "re is-timer-quote";
+      if (openRoot) {
+        const tail = totalCount >= 2 ? `<span class="re-tail" aria-hidden="true">${totalCount}${ICON_RE_CHEV}</span>` : "";
+        return `<button type="button" class="${timerCls}" data-open-thread="${esc(openRoot)}" data-focus-msg="${esc(eKey)}" aria-expanded="false" title="${esc(tip)}">${body}${tail}</button>`;
+      }
+      return `<div class="${timerCls}" title="${esc(tip)}">${body}</div>`;
     }
     const targetEnt = targetId
       ? (entryById.get(targetId) || threadInfo.byId.get(targetId) || knownThreadInfo.byId.get(targetId) || null)
@@ -792,8 +860,14 @@
     const isMsgState = !!ms && ms.kind !== "silent_ack" && ms.kind !== "reaction";
     const replyJump = (!ms || ms.kind === "reaction") && e.id && st.crossFloorReplies ? (st.crossFloorReplies.get(e.id) || null) : null;
     const rjSig = replyJumpSig(replyJump);
+    const cmtQuote = e.id ? getInlineCommentQuote(e.id) : "";
+    const cmtHasBody = !!(e.id && (getInlineDraft(e.id).trim() || getInlineFiles(e.id).length));
+    const cmtOpen = !!(e.id && openInlineDecisionId === e.id && (cmtQuote || cmtHasBody));
+    const cmt = cmtOpen ? { open: true, hasDraft: false } : null;
+    const cmtSig = cmtOpen ? `1|${cmtQuote}|${curLang()}` : "";
+    const renderCmt = () => (cmtOpen ? renderInlineCommentFormHtml(e.id) : "");
     const msgSig = `u:${curLang()}:${srcSig}${vidVerSig}|${e.text || ""}`;
-    const sig = `u|${e.id || ""}|${at}|${isPinned ? 1 : 0}|ms:${msSig}|rj:${rjSig}|ip:${inPlaceHtml}|${eRoot}|${st.curDayStamp}|q:${qSig}|${msgSig}`;
+    const sig = `u|${e.id || ""}|${at}|${isPinned ? 1 : 0}|ms:${msSig}|rj:${rjSig}|ip:${inPlaceHtml}|cm:${cmtSig}|${eRoot}|${st.curDayStamp}|q:${qSig}|${msgSig}`;
     const renderQuote = () => renderSuperQuoteHtml(qi, e, st.entryById, st.threadInfo, st.knownThreadInfo);
     const renderFoot = () => mineActs(e, at, isPinned, eRoot);
     return {
@@ -805,6 +879,9 @@
       hasQuote: !!qi,
       renderQuote,
       inPlaceHtml,
+      cmt,
+      cmtSig,
+      renderCmt,
       canPromoteInPlace: true,
       entryId: e.id || "",
       pinned: isPinned,
@@ -833,13 +910,14 @@
         const cornerPawHtml = cornerMs ? renderUserLeftPawSlotHtml(cornerMs, { entering: (isSilentAck || hasReaction) && isSilentAckEntering(e.id || "") }) : "";
         const belowBarHtml = ms ? renderUserBelowStateBarHtml(ms) : "";
         const replyRowHtml = hasReplyJump ? renderUserReplyRowHtml(replyJump, ms, { entering: hasReaction && isSilentAckEntering(e.id || "") }) : "";
+        const cmtHtml = renderCmt();
         if (mediaHtml && !parts.hasBubbleContent) {
-          return `<div class="mine is-media-only${quoteCls}${pinCls}${ackCls}${reactCls}${msCls}"${rootAttr}>${pinBadge}${srcBadgeHtml}${quoteHtml}<div class="mine-bubble-row"><div class="msg user is-media-only" ${idTitleAttrs}>${mediaHtml}</div>${cornerPawHtml}</div>${belowBarHtml}${replyRowHtml}${inPlaceHtml}${renderFoot()}</div>`;
+          return `<div class="mine is-media-only${quoteCls}${pinCls}${ackCls}${reactCls}${msCls}"${rootAttr}>${pinBadge}${srcBadgeHtml}${quoteHtml}<div class="mine-bubble-row"><div class="msg user is-media-only" ${idTitleAttrs}>${mediaHtml}</div>${cornerPawHtml}</div>${belowBarHtml}${replyRowHtml}${inPlaceHtml}${renderFoot()}${cmtHtml}</div>`;
         }
         if (!mediaHtml && !parts.hasBubbleContent && qi?.isExternalQuote) {
-          return `<div class="mine is-quote-only${quoteCls}${pinCls}${ackCls}${reactCls}${msCls}"${rootAttr}>${pinBadge}${srcBadgeHtml}${quoteHtml}<div class="mine-bubble-row"><div class="msg user is-quote-only" ${idTitleAttrs}>${esc(tx("quote.onlyPlaceholder", "引用了以上消息"))}</div>${cornerPawHtml}</div>${belowBarHtml}${replyRowHtml}${inPlaceHtml}${renderFoot()}</div>`;
+          return `<div class="mine is-quote-only${quoteCls}${pinCls}${ackCls}${reactCls}${msCls}"${rootAttr}>${pinBadge}${srcBadgeHtml}${quoteHtml}<div class="mine-bubble-row"><div class="msg user is-quote-only" ${idTitleAttrs}>${esc(tx("quote.onlyPlaceholder", "引用了以上消息"))}</div>${cornerPawHtml}</div>${belowBarHtml}${replyRowHtml}${inPlaceHtml}${renderFoot()}${cmtHtml}</div>`;
         }
-        return `<div class="mine${mediaHtml ? " has-media" : ""}${quoteCls}${pinCls}${ackCls}${reactCls}${msCls}"${rootAttr}>${pinBadge}${srcBadgeHtml}${quoteHtml}${mediaHtml}<div class="mine-bubble-row">${renderUserMsgBubbleHtml(parts, idTitleAttrs, e.id || eKey)}${cornerPawHtml}</div>${belowBarHtml}${replyRowHtml}${inPlaceHtml}${renderFoot()}</div>`;
+        return `<div class="mine${mediaHtml ? " has-media" : ""}${quoteCls}${pinCls}${ackCls}${reactCls}${msCls}"${rootAttr}>${pinBadge}${srcBadgeHtml}${quoteHtml}${mediaHtml}<div class="mine-bubble-row">${renderUserMsgBubbleHtml(parts, idTitleAttrs, e.id || eKey)}${cornerPawHtml}</div>${belowBarHtml}${replyRowHtml}${inPlaceHtml}${renderFoot()}${cmtHtml}</div>`;
       },
     };
   }
@@ -1156,11 +1234,12 @@
     const hasGroundingInActs = hasGrounding && !groundingInMeta;
     const groundingMetaSig = groundingInMeta ? groundingSig : "";
     const msgSig = `c|${curLang()}|${e.id || ""}|${at}|${srcSig}|${artifactsSig}|${e.text || ""}`;
-    const cmtAllowed = !!e.id && !String(optsSig || "").startsWith("dec|");
+    const cmtQuote = e.id ? getInlineCommentQuote(e.id) : "";
+    const cmtAllowed = !!e.id && (!String(optsSig || "").startsWith("dec|") || !!cmtQuote);
     const cmtOpen = cmtAllowed && openInlineDecisionId === e.id;
     const cmtHasDraft = cmtAllowed && !cmtOpen && !!(getInlineDraft(e.id).trim() || getInlineFiles(e.id).length);
     const cmt = cmtAllowed ? { open: cmtOpen, hasDraft: cmtHasDraft } : null;
-    const cmtSig = cmtAllowed ? `${cmtOpen ? 1 : 0}${cmtHasDraft ? 1 : 0}|${curLang()}` : "";
+    const cmtSig = cmtAllowed ? `${cmtOpen ? 1 : 0}${cmtHasDraft ? 1 : 0}|${cmtOpen ? cmtQuote : ""}|${curLang()}` : "";
     const renderCmt = () => (cmtOpen ? renderInlineCommentFormHtml(e.id) : "");
     const sig = `${msgSig}|q:${qSig}|${curDayStamp}|${cont ? 1 : 0}|wk:${workersSig}|${optsSig}|${inPlaceHtml}|cm:${cmtSig}|p:${isPinned ? 1 : 0}|${eRoot}|cl:${claps}|dv:${downvoted ? 1 : 0}:${dvNote ? 1 : 0}|co:${copyOpenUrl}:${copyOpenHandoff ? 1 : 0}:${copyOpenUsed ? 1 : 0}:${hasCoCheck ? 1 : 0}|gr:${groundingSig}:${groundingInMeta ? 1 : 0}|av:${identityProfile.rev}:${peerAvatarVersion}`;
     const renderQuote = () => renderSuperQuoteHtml(qi, e, entryById, threadInfo, knownThreadInfo);
