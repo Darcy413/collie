@@ -18836,10 +18836,13 @@ html.is-idle .np-skel-bar { animation: none; }
 }
 
 /* ── In-place comments on ordinary cards ──
-   The action bar stays right under the body text; the 1px comment rail and the
-   borderless single-line input unfold BELOW it. When a rail exists the floating
-   bar turns in-flow at the exact same offset, so the comment button never moves. */
-#v-collie .say:is(:not(.has-copy-open), .has-co-check) .msg.assistant:has(> .msg-acts + :is(.inplace-receipts, .reply-inline.is-comment)) > .msg-acts {
+   When the inline comment input is open, the visible action bar turns in-flow
+   directly under the body so the rail and borderless input unfold below it.
+   When only receipts exist (comment input closed), keep .msg-acts out of flow
+   so receipts tuck cleanly 7px under the body with zero ghost gap; on desktop
+   hover/focus-within it floats cleanly below the receipt rail as a crisp
+   zero-shadow overlay without shifting layout or occluding body/receipt text. */
+#v-collie .say:is(:not(.has-copy-open), .has-co-check) .msg.assistant:has(> .reply-inline.is-comment) > .msg-acts {
   position: relative; left: auto; top: auto; margin: 0 0 0 -6px;
 }
 #v-collie .say .msg.assistant:has(> .reply-inline.is-comment) > .msg-acts,
@@ -18859,6 +18862,43 @@ html.is-idle .np-skel-bar { animation: none; }
 }
 .msg.assistant > .msg-acts + .inplace-receipts,
 .msg.assistant > .msg-acts + .reply-inline.is-comment { margin-top: 4px; }
+#v-collie .say:is(:not(.has-copy-open), .has-co-check) .msg.assistant:not(:has(> .reply-inline.is-comment)) > .msg-acts + .inplace-receipts {
+  margin-top: 7px;
+}
+@media (hover: hover) {
+  #v-collie .thread > .say:is(:not(.has-copy-open), .has-copy-open.has-co-check) > .msg.assistant:has(> .msg-acts + .inplace-receipts):not(:has(> .reply-inline.is-comment)) > .msg-acts {
+    position: absolute;
+    left: -6px;
+    top: calc(100% + 1px);
+    height: 22px;
+    padding: 0 7px 0 2px;
+    margin: 0;
+    border: 1px solid transparent;
+    border-radius: 7px;
+    background: transparent;
+    box-shadow: none;
+  }
+  #v-collie .thread > .say:is(:not(.has-copy-open), .has-copy-open.has-co-check) > .msg.assistant:has(> .msg-acts + .inplace-receipts):not(:has(> .reply-inline.is-comment)) > .msg-acts::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: -4px;
+    height: 4px;
+  }
+  #v-collie .thread > .say:is(:not(.has-copy-open), .has-copy-open.has-co-check) > .msg.assistant:has(> .msg-acts + .inplace-receipts):not(:has(> .reply-inline.is-comment)):has(:focus-visible) > .msg-acts {
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+  }
+  #v-collie .viewer.chatbg:not(.is-scrolling) .thread > .say:is(:not(.has-copy-open), .has-copy-open.has-co-check):hover > .msg.assistant:has(> .msg-acts + .inplace-receipts):not(:has(> .reply-inline.is-comment)) > .msg-acts,
+  #v-collie .thread > .say:is(:not(.has-copy-open), .has-copy-open.has-co-check) > .msg.assistant.show-time:has(> .msg-acts + .inplace-receipts):not(:has(> .reply-inline.is-comment)) > .msg-acts,
+  #v-collie .thread > .say:is(:not(.has-copy-open), .has-copy-open.has-co-check) > .msg.assistant:has(> .msg-acts + .inplace-receipts):not(:has(> .reply-inline.is-comment)):has(:focus-visible) > .msg-acts,
+  #v-collie .thread > .say:is(:not(.has-copy-open), .has-copy-open.has-co-check) > .msg.assistant:has(> .msg-acts + .inplace-receipts):not(:has(> .reply-inline.is-comment)) > .msg-acts:focus-within {
+    border-color: var(--line);
+    background: var(--bg);
+  }
+}
 
 /* Unified input primitive: form.reply-inline language, borderless with a 1px underline */
 .reply-inline.is-comment {
@@ -18921,7 +18961,7 @@ html.is-idle .np-skel-bar { animation: none; }
 .reply-inline.is-comment:focus-within .ri-row { border-bottom-color: color-mix(in srgb, var(--fg-3) 72%, var(--line-2)); }
 .reply-inline.is-comment.is-drop .ri-row { border-bottom-style: dashed; border-bottom-color: var(--fg-2); }
 .reply-inline.is-comment .reply-inline-attach { width: 24px; height: 24px; }
-.reply-inline.is-comment .reply-inline-attach svg { width: 14px; height: 14px; stroke-width: 1.6; }
+.reply-inline.is-comment .reply-inline-attach svg { width: 15px; height: 15px; stroke-width: 1.6; }
 .reply-inline.is-comment .ri-files { gap: 6px; padding: 0; }
 .reply-inline.is-comment .ri-file-chip { height: 44px; max-width: 200px; padding: 0 6px 0 10px; border-radius: 8px; background: transparent; }
 .reply-inline.is-comment .ri-file-chip:has(> img) { width: 44px; padding: 0; justify-content: center; overflow: hidden; }
@@ -19005,14 +19045,28 @@ html.is-idle .np-skel-bar { animation: none; }
   .reply-inline.is-comment .ri-quote-x::after { content: ""; position: absolute; inset: -6px; }
   .reply-inline.is-comment .reply-inline-attach,
   .reply-inline.is-comment .reply-inline-send { width: 32px; height: 32px; }
+  .reply-inline.is-comment .reply-inline-attach svg { width: 16px; height: 16px; }
   .reply-inline.is-comment .ri-file-chip:has(> img) > .ri-file-rm::after {
     content: ""; position: absolute; inset: -6px;
+  }
+  #v-collie .say .msg.assistant:has(> .msg-acts + .inplace-receipts):not(:has(> .reply-inline.is-comment)) > .msg-acts button::after {
+    inset: -2px -2px -7px;
   }
 }
 /* Touch: keep the Collie action bar quietly present at ~0.45 (lighter than the
    timestamp) so the comment bubble is one tap away; tapping the message or
    opening the inline input still brings it to full strength. */
 @media (hover: none) and (pointer: coarse) {
+  #v-collie .thread > .say:has(+ .say.cont.is-same-topic) > .msg.assistant:has(> .msg-acts + .inplace-receipts):not(:has(> .reply-inline.is-comment)) {
+    padding-bottom: 24px;
+  }
+  #v-collie .thread > .say:has(+ .say.cont.is-same-topic) > .msg.assistant:has(> .msg-acts + .inplace-receipts):not(:has(> .reply-inline.is-comment)) > .msg-acts {
+    position: absolute;
+    left: -6px;
+    top: auto;
+    bottom: 0;
+    margin: 0;
+  }
   #v-collie .say:is(:not(.has-claps, .has-downvote, .has-copy-open), .has-co-check) .msg.assistant:not(.show-time):not(:has(> .reply-inline.is-comment)) > .msg-acts:not(:has(:focus-visible)) {
     opacity: .45; visibility: visible; pointer-events: auto; transform: none;
   }

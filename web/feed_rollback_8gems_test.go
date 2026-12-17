@@ -115,6 +115,21 @@ function cssBlock(sel) {
   const openDecToThreadlet = cssBlock(".inplace-receipts > :is(.reply-receipt[open], .reply-receipt-wrap:has(> .reply-receipt[open])) + .inplace-threadlet,\n.inplace-receipts > :is(.reply-receipt[open], .reply-receipt-wrap:has(> .reply-receipt[open])) + .ip-more");
   assert.ok(openDecToThreadlet.includes("margin-top: 2px;"),
     "gem 1 polish: expanded decision options body breathes gently above subsequent in-place receipts");
+  assert.ok(
+    cssBlock("#v-collie .say:is(:not(.has-copy-open), .has-co-check) .msg.assistant:not(:has(> .reply-inline.is-comment)) > .msg-acts + .inplace-receipts").includes("margin-top: 7px"),
+    "gem 1 polish: closed receipt rail tucks 7px under body without a 30px hidden .msg-acts ghost gap",
+  );
+  assert.ok(
+    cssSrc.includes("#v-collie .thread > .say:is(:not(.has-copy-open), .has-copy-open.has-co-check) > .msg.assistant:has(> .msg-acts + .inplace-receipts):not(:has(> .reply-inline.is-comment)) > .msg-acts {")
+      && cssSrc.includes("#v-collie .thread > .say:has(+ .say.cont.is-same-topic) > .msg.assistant:has(> .msg-acts + .inplace-receipts):not(:has(> .reply-inline.is-comment)) {\n    padding-bottom: 24px;\n  }"),
+    "gem 1 polish: desktop floats .msg-acts cleanly below receipts on hover/focus-within and touch reserves bottom clearance on same-topic turns",
+  );
+  assert.ok(
+    appSrc.includes('const ICON_PLUS_MINI =') && appSrc.includes('<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>')
+      && !appSrc.includes("ICON_CLIP_MINI") && !appSrc.includes("m21.44 11.05")
+      && cssBlock(".reply-inline.is-comment .reply-inline-attach svg").includes("stroke-width: 1.6"),
+    "gem 1 polish: inline comment attach button uses unified minimal + SVG matching bottom main composer",
+  );
 
   // Gem 2: historical Collie long-text fold CSS + selection exclusion
   const cfBody = cssBlock("#v-collie .msg.assistant.is-collie-fold:not(.is-expanded) > .cf-body");

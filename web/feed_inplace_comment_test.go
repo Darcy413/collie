@@ -619,8 +619,28 @@ function readAt(E, id, pad = 40) {
     assert.ok(form.includes("border: 0") && form.includes("background: transparent") && form.includes("box-shadow: none"), "comment input is borderless, transparent, shadowless");
     const row = cssBlock(".reply-inline.is-comment .ri-row");
     assert.ok(row.includes("border-bottom: 1px solid var(--line-2)"), "comment input keeps a single 1px underline");
-    const acts = cssBlock("#v-collie .say:is(:not(.has-copy-open), .has-co-check) .msg.assistant:has(> .msg-acts + :is(.inplace-receipts, .reply-inline.is-comment)) > .msg-acts");
-    assert.ok(acts.includes("position: relative") && acts.includes("top: auto"), "action bar turns in-flow right under the body when a comment rail exists");
+    const acts = cssBlock("#v-collie .say:is(:not(.has-copy-open), .has-co-check) .msg.assistant:has(> .reply-inline.is-comment) > .msg-acts");
+    assert.ok(acts.includes("position: relative") && acts.includes("top: auto"), "action bar turns in-flow right under the body when the inline comment input is open");
+    assert.equal(cssSrc.includes(":has(> .msg-acts + :is(.inplace-receipts, .reply-inline.is-comment)) > .msg-acts {\n  position: relative;"), false, "closed receipt-only card never reserves an invisible in-flow .msg-acts ghost gap");
+    const snugRail = cssBlock("#v-collie .say:is(:not(.has-copy-open), .has-co-check) .msg.assistant:not(:has(> .reply-inline.is-comment)) > .msg-acts + .inplace-receipts");
+    assert.ok(snugRail.includes("margin-top: 7px"), "closed receipt rail tucks 7px directly below body text");
+    assert.ok(
+      cssSrc.includes("#v-collie .thread > .say:is(:not(.has-copy-open), .has-copy-open.has-co-check) > .msg.assistant:has(> .msg-acts + .inplace-receipts):not(:has(> .reply-inline.is-comment)) > .msg-acts {\n    position: absolute;\n    left: -6px;\n    top: calc(100% + 1px);"),
+      "desktop hover/focus keeps receipt-card action bar floating below receipts with zero layout shift",
+    );
+    assert.ok(
+      cssSrc.includes("border-color: var(--line);\n    background: var(--bg);")
+        && cssSrc.includes(":has(> .msg-acts + .inplace-receipts):not(:has(> .reply-inline.is-comment)):has(:focus-visible) > .msg-acts {")
+        && cssSrc.includes("#v-collie .say .msg.assistant:has(> .msg-acts + .inplace-receipts):not(:has(> .reply-inline.is-comment)) > .msg-acts button::after {\n    inset: -2px -2px -7px;"),
+      "desktop reveals crisp zero-shadow floating pill on hover/keyboard focus-visible and coarse pointer trims top hit-area to avoid receipt tap collision",
+    );
+    assert.ok(
+      appSrc.includes('const ICON_PLUS_MINI =') && appSrc.includes('<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>')
+        && !appSrc.includes("ICON_CLIP_MINI") && !appSrc.includes("m21.44 11.05"),
+      "inline comment attach button unifies on the main composer minimal + SVG (paperclip removed)",
+    );
+    const attachSvg = cssBlock(".reply-inline.is-comment .reply-inline-attach svg");
+    assert.ok(attachSvg.includes("stroke-width: 1.6") && attachSvg.includes("width: 15px; height: 15px;"), "inline comment + SVG matches main composer 1.6 stroke-width and visual weight");
     assert.ok(cssSrc.includes(".msg.assistant:not(.show-time):not(:has(> .reply-inline.is-comment)) > .msg-acts:not(:has(:focus-visible)) {\n    opacity: .45; visibility: visible;"), "touch action bar stays visible at ~0.45 opacity");
     assert.ok(cssSrc.includes("@media (hover: none) and (pointer: coarse) and (prefers-reduced-motion: no-preference) {") && cssSrc.includes("transition: opacity 150ms ease-out;"), "touch action bar smoothly fades opacity between 0.45 rest and 1.0 active");
     assert.ok(appSrc.includes('el.classList.remove("is-scrolling");\n      }, 240));'), ".is-scrolling cooldown tightened to 240ms");
@@ -670,7 +690,9 @@ function readAt(E, id, pad = 40) {
     assert.equal(kids[kids.length - 1], form, "input row is the last block of the card");
     const ta = form.querySelector('textarea[data-inline-input="e4"]');
     assert.equal(ta.getAttribute("placeholder"), "评论一句，支持贴图…", "short placeholder, no hint bar");
-    assert.ok((form.querySelector("[data-inline-attach]")?.getAttribute("title") || "").includes("粘贴"), "paperclip carries a light tooltip");
+    const attachBtn = form.querySelector("[data-inline-attach]");
+    assert.ok((attachBtn?.getAttribute("title") || "").includes("粘贴"), "plus attach button carries a light tooltip");
+    assert.equal(attachBtn?.querySelector("svg path")?.getAttribute("d"), "M12 5v14M5 12h14", "inline comment attach button renders the unified minimal + glyph");
     assert.equal(form.querySelector("[data-inline-cancel]"), null, "no extra cancel chrome (Esc collapses)");
     const reOpen = msg4.querySelector('.msg-acts > .re-btn[data-re="e4"]');
     assert.equal(reOpen.getAttribute("aria-expanded"), "true", "active comment button exposes aria-expanded");
