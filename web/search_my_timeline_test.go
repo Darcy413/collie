@@ -29,7 +29,7 @@ const i18nSrc = fs.readFileSync(path.join(rootDir, "web", "i18n.js"), "utf8");
 // ─── 1. Static HTML, CSS, i18n, Split-Budget, and Demo Mock Contracts ───
 for (const [label, html] of [["web/index.html", webHTML], ["docs/demo/index.html", demoHTML]]) {
   assert.ok(html.includes('id="super-search-btn"') && html.includes('class="icon-btn super-search-trig"') && html.includes('aria-keyshortcuts="Meta+k Control+k"') && html.includes('id="super-search-kbd"'),
-    label + ": #super-search-btn must render refined shortcut hint capsule with accessible keyshortcuts");
+    label + ": #super-search-btn must render borderless shortcut hint with accessible keyshortcuts");
   assert.ok(html.includes('id="super-search-scopes"'), label + ": missing 3-state #super-search-scopes tablist");
   assert.ok(html.includes('data-ss-scope="all"') && html.includes('data-ss-scope="mine"') && html.includes('data-ss-scope="topic"'),
     label + ": #super-search-scopes must render all/mine/topic tabs");
@@ -43,20 +43,31 @@ for (const [label, css] of [["web/app.css", webCSS], ["docs/demo/app.css", demoC
   assert.ok(!css.includes(".ss-group-cnt"), label + ": engineering-style .ss-group-cnt counter CSS must be removed");
   assert.ok(css.includes('.ss-scope-tab[aria-selected="true"]::after'), label + ": active tab indicator uses border pseudo-element");
   assert.ok(css.includes("border-block-end: 1.5px solid var(--fg);"), label + ": active tab indicator uses 1.5px monochrome hairline");
-  assert.ok(css.includes(".icon-btn.super-search-trig") && css.includes(".ss-trig-kbd"), label + ": missing desktop Cmd+K trigger capsule styles");
+  const trigRule = css.match(/\.icon-btn\.super-search-trig\s*\{[^}]*\}/);
+  assert.ok(trigRule && !/\bborder\s*:/.test(trigRule[0]) && css.includes(".ss-trig-kbd"),
+    label + ": desktop Cmd+K trigger must stay borderless with quiet shortcut hint");
   assert.ok(/@media\s*\(max-width:\s*760px\)\s*\{[\s\S]*?\.ss-trig-kbd\s*\{\s*display:\s*none;\s*\}/.test(css),
     label + ": narrow screens <=760px must collapse Cmd+K trigger back to pure icon button");
   assert.ok(/@media\s*\(pointer:\s*coarse\)\s*\{[\s\S]*?\.ss-trig-kbd\s*\{\s*display:\s*none;\s*\}/.test(css),
     label + ": coarse touch pointers must collapse Cmd+K trigger back to pure icon button");
   assert.ok(/@container\s+collie-top\s*\(inline-size\s*<\s*460px\)\s*\{[\s\S]*?\.ss-trig-kbd\s*\{\s*display:\s*none;\s*\}/.test(css),
     label + ": narrow split-pane collie-top container must collapse Cmd+K trigger back to pure icon button");
-  assert.ok(css.includes(".ss-item.is-timeline"), label + ": missing compact timeline item style");
-  assert.ok(css.includes(".ss-tl-text") && css.includes("text-overflow: ellipsis; white-space: nowrap;"), label + ": timeline text must truncate cleanly on 1 line");
-  assert.ok(css.includes(".ss-tl-reply") && css.includes(".ss-tl-reply-text") && css.includes(".ss-tl-reply-ico"), label + ": missing 1-line reply summary styles");
-  assert.ok(css.includes(".ss-topic-tag"), label + ": missing quiet 1px topic badge");
+  assert.ok(css.includes(".ss-item.is-timeline") && css.includes("interpolate-size: allow-keywords;"),
+    label + ": timeline items must opt into intrinsic-size transitions");
+  assert.ok(css.includes(".ss-tl-text") && css.includes("text-overflow: ellipsis; white-space: nowrap;"),
+    label + ": timeline text must truncate cleanly on 1 line");
+  assert.ok(css.includes(".ss-tl-reply") && css.includes("block-size: 0;") && css.includes(".ss-item.is-timeline.active .ss-tl-reply") && css.includes("block-size: auto;"),
+    label + ": reply preview must stay collapsed on resting rows and softly reveal on the active row");
+  assert.ok(!css.includes(".ss-tl-reply-ico"), label + ": heavy return-arrow reply icon must be removed");
+  const tagRule = css.match(/\.ss-topic-tag\s*\{[^}]*\}/);
+  assert.ok(tagRule && !/\bborder\s*:/.test(tagRule[0]) && !/border-radius\s*:/.test(tagRule[0]),
+    label + ": topic metadata must be borderless plain text without capsule pill");
+  assert.ok(css.includes(".ss-item.is-topic-compact"), label + ": overview topics must use compact 1-line preview style");
   assert.ok(css.includes(".ss-load-more"), label + ": missing load-older button style");
-  assert.ok(/@media\s*\(forced-colors:\s*active\)\s*\{[\s\S]*?\.icon-btn\.super-search-trig[\s\S]*?\.ss-scope-tab\[aria-selected="true"\]::after[\s\S]*?border-block-end-color:\s*Highlight;[\s\S]*?\.ss-topic-tag[\s\S]*?\.ss-tl-reply/.test(css),
-    label + ": forced-colors must cover search trigger, active scope tab underline, active item, topic tag, and reply snippet");
+  assert.ok(/@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[\s\S]*?\.ss-tl-reply[\s\S]*?transition:\s*none;/.test(css),
+    label + ": reduced-motion must disable reply reveal transition");
+  assert.ok(/@media\s*\(forced-colors:\s*active\)\s*\{[\s\S]*?\.icon-btn\.super-search-trig:focus-visible[\s\S]*?\.ss-scope-tab\[aria-selected="true"\]::after[\s\S]*?border-block-end-color:\s*Highlight;[\s\S]*?\.ss-topic-tag[\s\S]*?\.ss-tl-reply/.test(css),
+    label + ": forced-colors must cover search trigger focus, active scope tab underline, active item, topic label, and reply snippet");
 }
 
 for (const rel of ["web/js/05a-collie-search-timeline.js", "web/js/05a-collie-search.js"]) {
@@ -434,8 +445,8 @@ async function runSuite(label, appSrc) {
       { id: "e90", role: "user", at: iso(5), topic: "专题-45", text: "【调研】架构评审：搜索空态直出个人时间线目录" },
     ],
     topics: [
-      { root_id: "e85", latest_id: "e90", topic: "专题-45", title: "专题-45", latest_at: iso(5), total_count: 2 },
-      { root_id: "e75", latest_id: "e76", topic: "专题-40", title: "专题-40", latest_at: iso(25), total_count: 3 },
+      { root_id: "e85", latest_id: "e90", topic: "专题-45", title: "专题-45", preview: "[!NOTE] 已收敛为纯 GPU 合成层动画", latest_at: iso(5), total_count: 2 },
+      { root_id: "e75", latest_id: "e76", topic: "专题-40", title: "专题-40", preview: "> [!WARNING] 切换阈值前请核对", latest_at: iso(25), total_count: 3 },
       { root_id: "e65", latest_id: "e66", topic: "专题-35", title: "专题-35", latest_at: iso(45), total_count: 2 },
       { root_id: "e55", latest_id: "e56", topic: "专题-30", title: "专题-30", latest_at: iso(65), total_count: 4 },
       { root_id: "e45", latest_id: "e46", topic: "专题-25", title: "专题-25", latest_at: iso(85), total_count: 2 },
@@ -483,6 +494,10 @@ async function runSuite(label, appSrc) {
   assert.ok(zeroMsHtml.includes('data-act="ss-switch-scope" data-scope="topic"'), label + ": overview Recent topics renders View all -> topic action");
   assert.ok(zeroMsHtml.includes('aria-label="查看全部我最近发过的"') && zeroMsHtml.includes('aria-label="查看全部最近话题"'),
     label + ": duplicate View all buttons carry disambiguated accessible names");
+  assert.ok(zeroMsHtml.includes('class="ss-item is-topic-compact"'), label + ": overview topics render compact 1-line preview rows");
+  assert.ok(zeroMsHtml.includes("已收敛为纯 GPU 合成层动画") && zeroMsHtml.includes("切换阈值前请核对") && !zeroMsHtml.includes("[!NOTE]") && !zeroMsHtml.includes("[!WARNING]"),
+    label + ": overview topic previews scrub Markdown callout markers cleanly");
+  assert.ok(!zeroMsHtml.includes("ss-tl-reply-ico"), label + ": timeline reply rows omit rigid return-arrow icon");
   assert.equal(searchMeta.hidden, true, label + ": overview hides engineering counter badge");
   assert.equal(searchHint.textContent, "输入关键词搜全库 · 回车定位或打开", label + ": overview footer hint reflects overview semantics");
   assert.equal(fetchCalls.length, 1, label + ": kicks off single role=user timeline fetch");

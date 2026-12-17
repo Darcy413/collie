@@ -17482,6 +17482,7 @@
   const SEARCH_UPLOAD_HASH_RE = /^[0-9a-f]{6}-(.+)$/i;
   const SEARCH_IMAGE_TOKEN_RE = /\[image:([^\]]+)\]/gi;
   const SEARCH_REPLY_CALLOUT_RE = /^\s*(?:>\s*)?\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*/i;
+  const SEARCH_CALLOUT_INLINE_RE = /(^|\s)(?:>\s*)?\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?=\s|$)/gi;
   const SEARCH_REPLY_HTML_TAG_RE = /<\/?(?:details|summary|br|hr|font|span|div|b|i|em|strong|code|sub|sup|p|a)(?:\s[^>]*)?>/gi;
   const SEARCH_REPLY_MD_IMG_RE = /!\[[^\]]*\]\([^)\n]+\)/g;
   const SEARCH_REPLY_FENCE_OPEN_RE = /^( {0,3})(`{3,}|~{3,})(.*)$/;
@@ -17559,6 +17560,7 @@
 
   function cleanSearchHitSnippet(raw) {
     let s = scrubSearchPathsAndEmoji(raw);
+    if (s.includes("[!")) s = s.replace(SEARCH_CALLOUT_INLINE_RE, "$1");
     if (s.toLowerCase().includes("[image:")) {
       const imgs = [];
       s = s.replace(SEARCH_IMAGE_TOKEN_RE, (_, p) => {
@@ -18075,10 +18077,10 @@
         const replySummary = h.reply_snippet ? formatTimelineReplySnippet(String(h.reply_snippet)) : "";
         const replyAria = replySummary ? tx("search.replyPrefixAria", "{name} 回复：", { name: identityDisplayName() }) : "";
         const replyHtml = replySummary
-          ? `<div class="ss-tl-reply"><svg class="ss-tl-reply-ico" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.75 2.25v4a1.75 1.75 0 0 0 1.75 1.75h4.75M7.25 5.85 9.4 8 7.25 10.15"/></svg><span class="visually-hidden">${esc(replyAria)}</span><span class="ss-tl-reply-text">${esc(replySummary)}</span></div>`
+          ? `<div class="ss-tl-reply"><span class="visually-hidden">${esc(replyAria)}</span><span class="ss-tl-reply-text">${esc(replySummary)}</span></div>`
           : "";
         const targetAttr = h.target_id ? ` data-target-id="${esc(h.target_id)}"` : "";
-        parts.push(`<button type="button" class="ss-item is-timeline${replySummary ? " has-reply" : ""}" id="ss-opt-${idx}" role="option" aria-selected="false" data-ss-idx="${idx}" data-hit-id="${esc(h.id)}"${targetAttr}>
+        parts.push(`<button type="button" class="ss-item is-timeline" id="ss-opt-${idx}" role="option" aria-selected="false" data-ss-idx="${idx}" data-hit-id="${esc(h.id)}"${targetAttr}>
           <div class="ss-tl-row"><span class="ss-tl-text">${esc(summary)}</span>${topicHtml}<span class="ss-when"${whenTip ? ` title="${esc(whenTip)}"` : ""}>${esc(whenStr)}</span></div>${replyHtml}
         </button>`);
       });
@@ -18109,7 +18111,7 @@
         const cntHtml = tp.totalCount > 0 ? `<span class="ss-state-txt">${esc(tx("search.topicMsgCount", "{n} 条", { n: tp.totalCount }))}</span>` : "";
         const pinHtml = tp.pinned ? `<span class="ss-topic-pin" aria-hidden="true">${ICON_TOPIC_PIN_FILLED}</span>` : "";
         const snipHtml = tp.preview ? `<div class="ss-snip">${q ? highlightTermsHTML(tp.preview, q) : esc(tp.preview)}</div>` : "";
-        parts.push(`<button type="button" class="ss-item" id="ss-opt-${idx}" role="option" aria-selected="false" data-ss-idx="${idx}" data-topic-idx="${ti}">
+        parts.push(`<button type="button" class="ss-item${isOverview ? " is-topic-compact" : ""}" id="ss-opt-${idx}" role="option" aria-selected="false" data-ss-idx="${idx}" data-topic-idx="${ti}">
           <div class="ss-top"><span class="ss-topic-ico" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M2.5 3.5h11a1 1 0 0 1 1 1v6.2a1 1 0 0 1-1 1H6.3l-2.8 2.1v-2.1h-1a1 1 0 0 1-1-1V4.5a1 1 0 0 1 1-1Z"/></svg></span><span class="ss-who task">${titleHtml}</span>${pinHtml}${cntHtml}<span class="ss-when"${whenTip ? ` title="${esc(whenTip)}"` : ""}>${esc(whenStr)}</span></div>
           ${snipHtml}
         </button>`);
@@ -18917,7 +18919,7 @@
     listEl?.addEventListener("pointerover", (e) => {
       if (e.pointerType === "touch") return;
       if (Number.isFinite(e.clientX) && Number.isFinite(e.clientY)) {
-        if (e.clientX === lastSearchHoverX && e.clientY === lastSearchHoverY && (performance.now() - searchKeyNavAt) < 160) return;
+        if (e.clientX === lastSearchHoverX && e.clientY === lastSearchHoverY && (performance.now() - searchKeyNavAt) < 220) return;
         lastSearchHoverX = e.clientX; lastSearchHoverY = e.clientY;
       }
       const item = e.target?.closest?.(".ss-item");

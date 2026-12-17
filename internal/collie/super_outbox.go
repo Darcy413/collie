@@ -945,7 +945,9 @@ func pendingSummary(text string, opts []string) string {
 	s = pendingLinkRe.ReplaceAllString(s, "$1")
 	var parts []string
 	for _, l := range strings.Split(s, "\n") {
+		l = strings.TrimSpace(searchReplyCalloutRe.ReplaceAllString(l, ""))
 		l = strings.TrimSpace(pendingListRe.ReplaceAllString(l, ""))
+		l = strings.TrimSpace(searchReplyCalloutRe.ReplaceAllString(l, ""))
 		l = strings.TrimSpace(mdMarks.Replace(l))
 		if l != "" {
 			parts = append(parts, l)

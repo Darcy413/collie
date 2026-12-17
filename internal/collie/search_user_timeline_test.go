@@ -610,3 +610,39 @@ func TestSuperSearchUserTimelineReplySnippetMatchingAndHygiene(t *testing.T) {
 		t.Fatalf("page 2 sequential item lost reply_snippet: %q", p2.Results[1].ReplySnippet)
 	}
 }
+
+func TestPendingAndTopicSummaryStripsCalloutMarkers(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{
+			name: "note callout on own line",
+			in:   "> [!NOTE]\n已收敛为纯 GPU **transform / opacity** 合成层动画，消除了布局抖动。",
+			want: "已收敛为纯 GPU transform / opacity 合成层动画，消除了布局抖动。",
+		},
+		{
+			name: "warning callout with inline heading",
+			in:   "> [!WARNING] 切换前核对连接上限\n保持超时配置不变。",
+			want: "切换前核对连接上限 保持超时配置不变。",
+		},
+		{
+			name: "bare callout tag",
+			in:   "[!TIP] 快捷定位可直接按 Cmd+K",
+			want: "快捷定位可直接按 Cmd+K",
+		},
+	}
+	for _, tc := range cases {
+		got := pendingSummary(tc.in, nil)
+		if got != tc.want {
+			t.Fatalf("%s: pendingSummary() = %q, want %q", tc.name, got, tc.want)
+		}
+		latest := &Entry{ID: "e2", Role: "collie", Text: tc.in}
+		_, _, preview := topicSummaries("渲染优化", latest, nil, latest, latest)
+		if preview != tc.want {
+			t.Fatalf("%s: topicSummaries preview = %q, want %q", tc.name, preview, tc.want)
+		}
+	}
+}

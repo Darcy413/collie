@@ -665,7 +665,7 @@
     listEl?.addEventListener("pointerover", (e) => {
       if (e.pointerType === "touch") return;
       if (Number.isFinite(e.clientX) && Number.isFinite(e.clientY)) {
-        if (e.clientX === lastSearchHoverX && e.clientY === lastSearchHoverY && (performance.now() - searchKeyNavAt) < 160) return;
+        if (e.clientX === lastSearchHoverX && e.clientY === lastSearchHoverY && (performance.now() - searchKeyNavAt) < 220) return;
         lastSearchHoverX = e.clientX; lastSearchHoverY = e.clientY;
       }
       const item = e.target?.closest?.(".ss-item");

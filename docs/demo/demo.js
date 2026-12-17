@@ -137,7 +137,7 @@
   const pinnedTopics = [];
   const pendingSummary = (t) => String(t || "").replace(/```[\s\S]*?```/g, " ").replace(/\[image:[^\]]+\]/g, " ")
     .replace(/\[([^\]\n]+)\]\([^)\n]+\)/g, "$1").split("\n")
-    .map((l) => l.replace(/^\s*(?:[#>*•\-]+|\d+[.)])\s+/, "").replace(/\*\*|__|`/g, "").trim())
+    .map((l) => l.replace(/^\s*(?:>\s*)?\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*/i, "").replace(/^\s*(?:[#>*•\-]+|\d+[.)])\s+/, "").replace(/^\s*\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*/i, "").replace(/\*\*|__|`/g, "").trim())
     .filter(Boolean).join(" ").slice(0, 120);
   function computePending() {
     const all = [...earlierEntries, ...entries];
