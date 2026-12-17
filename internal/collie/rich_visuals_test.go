@@ -1248,6 +1248,13 @@ func TestRouterDocIncludesRichReplyGuidance(t *testing.T) {
 	talkingSection := routerStr[start:end]
 	normalizedTalking := strings.Join(strings.Fields(talkingSection), " ")
 	for _, want := range []string{
+		"use over bullet walls:",
+		"stats=`metrics`",
+		"progress=`steps`",
+		"alerts=`> [!NOTE|WARNING|...]`",
+		"vs=tables",
+		"long=`<details>`",
+		"diagrams=script-free `svg`",
 		"`steps`",
 		"`metrics`",
 		"`> [!NOTE|WARNING|...]`",
@@ -1262,6 +1269,9 @@ func TestRouterDocIncludesRichReplyGuidance(t *testing.T) {
 		if !strings.Contains(normalizedTalking, want) {
 			t.Fatalf("ROUTER.md Talking to the human section missing %q:\n%s", want, talkingSection)
 		}
+	}
+	if len(routerBytes) > 4608 {
+		t.Fatalf("ROUTER.md exceeded 4608 byte budget: %d", len(routerBytes))
 	}
 	if strings.Contains(strings.ToLower(routerStr), "mermaid") {
 		t.Fatalf("ROUTER.md must no longer recommend mermaid (prefer svg or html-card while frontend keeps legacy mermaid rendering):\n%s", routerStr)
