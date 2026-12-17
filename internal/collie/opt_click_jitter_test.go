@@ -52,8 +52,9 @@ assert.ok(optTapKf.includes("opacity: 1; transform: scale(.98);") && optTapKf.in
 const receiptInKf = cssSrc.match(/@keyframes cm-receipt-in\s*\{[\s\S]*?\n\}/)?.[0] || "";
 assert.ok(receiptInKf.includes("opacity: 0") && receiptInKf.includes("opacity: 1") && !receiptInKf.includes("transform"),
   "cm-receipt-in must use pure opacity fade without vertical lift/scale bounce");
-const receiptSummaryBlock = cssSrc.match(/\.reply-receipt:not\(\.is-dismissed\):not\(\.is-superseded\)\s*>\s*summary\s*\{[\s\S]*?\}/)?.[0] || "";
-assert.ok(receiptSummaryBlock.includes("min-block-size: 28px;"), "static .reply-receipt > summary min-block-size must stay 28px untouched");
+const receiptSummaryBlock = cssSrc.match(/\n\.reply-receipt\s*>\s*summary\s*\{[\s\S]*?\}/)?.[0] || "";
+assert.ok(receiptSummaryBlock.includes("min-block-size: 24px;") && receiptSummaryBlock.includes("background: transparent;") && !receiptSummaryBlock.includes("999px"),
+  "static .reply-receipt > summary must stay unified 24px frameless transparent row");
 // B2: the option row wraps whole capsules (flex-wrap) with center alignment;
 // long option labels wrap naturally inside .reply-opt / .reply-opt-txt (never
 // truncated with ellipsis on narrow phones) with 18px soft pill radius and

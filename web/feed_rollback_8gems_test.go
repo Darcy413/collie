@@ -80,11 +80,41 @@ function cssBlock(sel) {
   assert.ok(cssSrc.includes("#v-collie .mine:has(> .mine-bubble-row > .silent-ack-slot.is-corner-paw:not([data-closing])):not(:has(> .inplace-receipts)) > .reply-inline.is-comment"),
     "main preservation: corner paw clearance intact");
 
-  // Gem 1: anti-double-rail inside .inplace-receipts
+  // Gem 1: anti-double-rail + unified frameless receipt rows + no full-width divider between 已选 and 已回复
   assert.ok(cssBlock(".inplace-receipts .reply-receipt-reply").includes("padding-inline-start: 0"),
     "gem 1: reply-receipt-reply inside .inplace-receipts removes nested indent");
   assert.ok(cssBlock(".inplace-receipts .reply-receipt-reply::before").includes("content: none"),
     "gem 1: reply-receipt-reply inside .inplace-receipts suppresses duplicate 1px rail");
+  const rrSum = cssBlock(".reply-receipt > summary");
+  const irBtn = cssBlock(".inplace-receipt");
+  assert.ok(
+    rrSum.includes("background: transparent;") && rrSum.includes("border: 0; border-radius: 7px;")
+      && rrSum.includes("min-block-size: 24px;") && rrSum.includes("padding: 2px 7px 2px 5px;")
+      && rrSum.includes("margin-inline-start: -5px;") && rrSum.includes("font-size: 12.5px; line-height: 1.45;")
+      && !rrSum.includes("999px"),
+    "gem 1 polish: decision receipt summary matches .inplace-receipt transparent frameless geometry and left alignment",
+  );
+  assert.equal(cssSrc.includes(".reply-receipt:not(.is-dismissed):not(.is-superseded) > summary {"), false,
+    "gem 1 polish: grey capsule override on active decision receipt summary is removed");
+  assert.ok(
+    irBtn.includes("min-block-size: 24px; padding: 2px 7px 2px 5px;") && irBtn.includes("margin-inline-start: -5px;")
+      && irBtn.includes("font-size: 12.5px; line-height: 1.45;"),
+    "gem 1 polish: .inplace-receipt shares identical row geometry with .reply-receipt > summary",
+  );
+  assert.ok(
+    cssBlock(".reply-receipt > summary:focus-visible").includes("outline: 2px solid")
+      && cssBlock(".reply-receipt:not(.is-dismissed):not(.is-superseded) > summary:hover").includes("var(--rr-wash-hover)"),
+    "gem 1 polish: transparent decision receipt keeps crisp hover and focus-visible feedback",
+  );
+  const decToThreadlet = cssBlock(".inplace-receipts > :is(.reply-receipt, .reply-receipt-wrap) + .inplace-threadlet,\n.inplace-receipts > :is(.reply-receipt, .reply-receipt-wrap) + .ip-more");
+  assert.ok(
+    decToThreadlet.includes("border-top: 0;") && decToThreadlet.includes("padding-top: 0;") && decToThreadlet.includes("margin-top: -3px;")
+      && !decToThreadlet.includes("border-top: 1px"),
+    "gem 1 polish: removes full-width horizontal divider between 已选 and 已回复 in favor of compact vertical rhythm",
+  );
+  const openDecToThreadlet = cssBlock(".inplace-receipts > :is(.reply-receipt[open], .reply-receipt-wrap:has(> .reply-receipt[open])) + .inplace-threadlet,\n.inplace-receipts > :is(.reply-receipt[open], .reply-receipt-wrap:has(> .reply-receipt[open])) + .ip-more");
+  assert.ok(openDecToThreadlet.includes("margin-top: 2px;"),
+    "gem 1 polish: expanded decision options body breathes gently above subsequent in-place receipts");
 
   // Gem 2: historical Collie long-text fold CSS + selection exclusion
   const cfBody = cssBlock("#v-collie .msg.assistant.is-collie-fold:not(.is-expanded) > .cf-body");

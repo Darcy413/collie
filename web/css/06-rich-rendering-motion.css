@@ -730,7 +730,7 @@
 }
 
 .reply-receipt {
-  display: block; max-width: 100%;
+  display: block; max-width: 100%; min-width: 0;
   margin: 11px 0 4px;
   transition: opacity .15s;
 }
@@ -741,7 +741,7 @@
   justify-content: flex-start;
   column-gap: 6px;
   row-gap: 2px;
-  max-width: 100%;
+  max-width: 100%; min-width: 0;
   margin: 11px 0 4px;
 }
 :is(.reply-receipt, .reply-receipt-wrap) + .inplace-receipts {
@@ -753,8 +753,13 @@
 }
 .inplace-receipts > :is(.reply-receipt, .reply-receipt-wrap) + .inplace-threadlet,
 .inplace-receipts > :is(.reply-receipt, .reply-receipt-wrap) + .ip-more {
-  padding-top: 6px;
-  border-top: 1px solid color-mix(in srgb, var(--line) 72%, transparent);
+  margin-top: -3px;
+  padding-top: 0;
+  border-top: 0;
+}
+.inplace-receipts > :is(.reply-receipt[open], .reply-receipt-wrap:has(> .reply-receipt[open])) + .inplace-threadlet,
+.inplace-receipts > :is(.reply-receipt[open], .reply-receipt-wrap:has(> .reply-receipt[open])) + .ip-more {
+  margin-top: 2px;
 }
 .inplace-receipts .reply-receipt-reply {
   padding-inline-start: 0;
@@ -1700,49 +1705,37 @@ html.is-idle .inplace-receipt .rr-ico {
   }
 }
 .reply-receipt {
-  --rr-wash: 4.5%;
-  --rr-wash-hover: 7.5%;
-  --rr-wash-active: 10.5%;
-  --rr-wash-open: 6.5%;
+  --rr-wash-hover: 5.5%;
+  --rr-wash-active: 9%;
+  --rr-wash-open: 4.5%;
 }
 :root[data-theme="dark"] .reply-receipt {
-  --rr-wash: 6.5%;
-  --rr-wash-hover: 10%;
-  --rr-wash-active: 13%;
-  --rr-wash-open: 8.5%;
+  --rr-wash-hover: 8%;
+  --rr-wash-active: 12%;
+  --rr-wash-open: 6.5%;
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) .reply-receipt {
-    --rr-wash: 6.5%;
-    --rr-wash-hover: 10%;
-    --rr-wash-active: 13%;
-    --rr-wash-open: 8.5%;
+    --rr-wash-hover: 8%;
+    --rr-wash-active: 12%;
+    --rr-wash-open: 6.5%;
   }
 }
 .reply-receipt > summary {
   list-style: none; cursor: pointer; user-select: none;
   position: relative;
-  display: inline-flex; align-items: center; gap: 5.5px; max-width: calc(100% + 6px);
-  min-block-size: 27px;
-  padding: 3.5px 9px 3.5px 6px;
-  margin-inline-start: -6px;
-  border: 0; border-radius: 8px;
+  display: inline-flex; align-items: center; flex-wrap: nowrap; vertical-align: top; gap: 6px; max-width: calc(100% + 5px);
+  min-block-size: 24px;
+  padding: 2px 7px 2px 5px;
+  margin-inline-start: -5px;
+  border: 0; border-radius: 7px; box-shadow: none;
+  touch-action: manipulation;
   background: transparent;
-  font-size: 12.5px; line-height: 1.4; color: var(--fg-2); min-width: 0;
+  font-size: 12.5px; line-height: 1.45; color: var(--fg-2); min-width: 0;
   transition: background-color .14s ease, color .14s ease;
 }
-.reply-receipt:not(.is-dismissed):not(.is-superseded) > summary {
-  gap: 6px;
-  max-width: 100%;
-  min-block-size: 28px;
-  padding: 4px 11px 4px 9px;
-  margin-inline-start: 0;
-  border: 0;
-  border-radius: 999px;
-  background: color-mix(in oklab, var(--fg) var(--rr-wash), transparent);
-}
 .reply-receipt > summary:hover {
-  background: color-mix(in oklab, var(--fg) 6%, transparent);
+  background: color-mix(in oklab, var(--fg) var(--rr-wash-hover), transparent);
   color: var(--fg-2);
 }
 .reply-receipt:not(.is-dismissed):not(.is-superseded) > summary:hover {
@@ -1750,25 +1743,22 @@ html.is-idle .inplace-receipt .rr-ico {
   color: var(--fg);
 }
 .reply-receipt > summary:active {
-  background: color-mix(in oklab, var(--fg) 9%, transparent);
-}
-.reply-receipt:not(.is-dismissed):not(.is-superseded) > summary:active {
   background: color-mix(in oklab, var(--fg) var(--rr-wash-active), transparent);
 }
 .reply-receipt > summary:focus-visible {
-  outline: 2px solid color-mix(in oklab, var(--fg) 26%, transparent);
+  outline: 2px solid color-mix(in oklab, var(--fg) 30%, transparent);
   outline-offset: 1px;
 }
-.reply-receipt:not(.is-dismissed):not(.is-superseded) > summary:focus-visible {
-  outline-color: color-mix(in oklab, var(--fg) 30%, transparent);
-}
 .reply-receipt[open] > summary {
-  background: color-mix(in oklab, var(--fg) 5%, transparent);
+  background: color-mix(in oklab, var(--fg) var(--rr-wash-open), transparent);
   color: var(--fg-2);
 }
 .reply-receipt:not(.is-dismissed):not(.is-superseded)[open] > summary {
   background: color-mix(in oklab, var(--fg) var(--rr-wash-open), transparent);
   color: var(--fg);
+}
+.reply-receipt[open] > summary:hover {
+  background: color-mix(in oklab, var(--fg) var(--rr-wash-hover), transparent);
 }
 .reply-receipt > summary::-webkit-details-marker { display: none; }
 .reply-receipt > summary::after {
@@ -1851,6 +1841,7 @@ html.is-idle .inplace-receipt .rr-ico {
   color: color-mix(in oklab, var(--fg-2) 80%, var(--fg-3));
   font-weight: 450;
   flex: none;
+  white-space: nowrap;
 }
 .reply-receipt:is(.is-dismissed, .is-superseded) .rr-lbl {
   color: var(--fg-3);
@@ -1870,7 +1861,16 @@ html.is-idle .inplace-receipt .rr-ico {
 }
 .reply-receipt > summary:hover .rr-val,
 .reply-receipt[open] > summary .rr-val { color: var(--fg); }
-.reply-receipt .rr-time { color: var(--fg-3); font-size: 11.5px; font-variant-numeric: tabular-nums; flex: none; opacity: .9; }
+.reply-receipt .rr-time { color: var(--fg-3); font-size: 11.5px; font-variant-numeric: tabular-nums; flex: none; white-space: nowrap; opacity: .86; }
+@media (max-width: 760px) {
+  .reply-receipt > summary {
+    gap: 5px;
+    padding-inline: 5px 6px;
+  }
+  .reply-receipt:not(.is-dismissed):not(.is-superseded):not(.is-replied) > summary > .rr-lbl:lang(zh) + .rr-val {
+    margin-inline-start: -3px;
+  }
+}
 .rr-body {
   margin-top: 6px;
   border: 1px solid var(--line); border-radius: 12px; background: var(--bg-2);
@@ -1902,7 +1902,6 @@ html.is-idle .inplace-receipt .rr-ico {
 }
 @media (pointer: coarse) {
   .reply-receipt > summary,
-  .reply-receipt:not(.is-dismissed):not(.is-superseded) > summary,
   .inplace-receipt,
   .inplace-reply {
     min-block-size: 32px;
@@ -1917,6 +1916,7 @@ html.is-idle .inplace-receipt .rr-ico {
   }
 }
 @media (prefers-reduced-motion: reduce) {
+  .reply-receipt > summary,
   .reply-receipt > summary::after,
   .inplace-receipt,
   .inplace-receipt .ir-chev,

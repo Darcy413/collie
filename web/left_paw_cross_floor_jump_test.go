@@ -151,17 +151,24 @@ const cacheSrc = fs.readFileSync(path.join(process.cwd(), "cache.js"), "utf8");
       && cssSrc.includes("@media (prefers-color-scheme: dark)"),
     "silent-ack floating popover must style dark mode cleanly",
   );
-  // Restrained neutral gray settled decision receipt capsule + bare 13px green paw accent
-  const rrActIdx = cssSrc.indexOf(".reply-receipt:not(.is-dismissed):not(.is-superseded) > summary {");
-  assert.ok(rrActIdx >= 0, "CSS must style active settled decision receipt summary");
-  const rrActBlk = cssSrc.slice(rrActIdx, cssSrc.indexOf("}", rrActIdx) + 1);
+  // Unified frameless transparent settled decision receipt aligned with .inplace-receipt + bare 13px green paw accent
+  const rrSumIdx = cssSrc.indexOf("\n.reply-receipt > summary {");
+  assert.ok(rrSumIdx >= 0, "CSS must style settled decision receipt summary");
+  const rrSumBlk = cssSrc.slice(rrSumIdx, cssSrc.indexOf("}", rrSumIdx) + 1);
   assert.ok(
-    rrActBlk.includes("border: 0;") && rrActBlk.includes("border-radius: 999px;") && rrActBlk.includes("background: color-mix(in oklab, var(--fg) var(--rr-wash), transparent);") && !rrActBlk.includes("var(--ok)"),
-    "active settled decision receipt must use borderless neutral light gray capsule (no green wash)",
+    rrSumBlk.includes("border: 0;") && rrSumBlk.includes("border-radius: 7px;") && rrSumBlk.includes("background: transparent;")
+      && rrSumBlk.includes("min-block-size: 24px;") && rrSumBlk.includes("padding: 2px 7px 2px 5px;") && rrSumBlk.includes("margin-inline-start: -5px;")
+      && !rrSumBlk.includes("999px") && !rrSumBlk.includes("var(--ok)"),
+    "settled decision receipt summary must match frameless transparent .inplace-receipt geometry without capsule pill",
+  );
+  assert.equal(
+    cssSrc.includes(".reply-receipt:not(.is-dismissed):not(.is-superseded) > summary {"),
+    false,
+    "active settled decision receipt must not re-add grey 999px capsule override",
   );
   assert.ok(
-    cssSrc.includes("@media (pointer: coarse) {\n  .reply-receipt > summary,\n  .reply-receipt:not(.is-dismissed):not(.is-superseded) > summary,\n  .inplace-receipt,\n  .inplace-reply {\n    min-block-size: 32px;\n    padding-block: 5px;\n  }"),
-    "coarse pointer receipt rule must match active .reply-receipt:not(.is-dismissed):not(.is-superseded) > summary specificity and include .inplace-reply for 32px touch target",
+    cssSrc.includes("@media (pointer: coarse) {\n  .reply-receipt > summary,\n  .inplace-receipt,\n  .inplace-reply {\n    min-block-size: 32px;\n    padding-block: 5px;\n  }"),
+    "coarse pointer receipt rule must cover .reply-receipt > summary, .inplace-receipt, and .inplace-reply for 32px touch target",
   );
   const irWrapIdx = cssSrc.indexOf(".inplace-receipts {");
   assert.ok(irWrapIdx >= 0, "CSS must define .inplace-receipts");
