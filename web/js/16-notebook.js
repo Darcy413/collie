@@ -1182,7 +1182,7 @@
     if (next) { ev.preventDefault(); next.focus?.(); }
   });
   notesPane?.addEventListener("click", (ev) => {
-    if (ev.target.closest("#np-close, #np-handle, #np-exp-btn, #np-merge-bar, .topic-merge-bar, .th-inline-form, .np-pin-grp, [data-unpin], [data-goto-pin]")) return;
+    if (ev.target.closest("#np-close, #np-handle, #np-exp-btn, .topic-merge-hint, .th-inline-form, .np-pin-grp, [data-unpin], [data-goto-pin]")) return;
     const tabBtn = ev.target.closest("[data-np-tab]");
     if (tabBtn) { ev.preventDefault(); ev.stopPropagation(); switchNotebookTab(tabBtn.dataset.npTab); return; }
     if (ev.target.closest("#np-tabs, [data-th-pick], [data-th-rename], [data-th-pin], [data-th-continue], [data-th-worker], [data-th-standalone-worker], [data-th-inactive-toggle], [data-th-search]")) return;

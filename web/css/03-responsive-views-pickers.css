@@ -2675,10 +2675,9 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
 .working-row.say.is-health-slow .wk-t { color: var(--attn); background: none; -webkit-background-clip: border-box; background-clip: border-box; animation: none; font-weight: 500; }
 .working-row.say.is-health-stuck .wk-t { color: var(--danger); background: none; -webkit-background-clip: border-box; background-clip: border-box; animation: none; font-weight: 550; }
 .working-row.say.is-offline .wk-t { color: var(--fg-3); background: none; -webkit-background-clip: border-box; background-clip: border-box; animation: none; }
-.working-row.say .wk-health-extra { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
-.working-row.say .wk-health-meta { font-size: 11.5px; font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.working-row.say .wk-health-meta.is-slow { color: var(--attn); opacity: .88; }
-.working-row.say .wk-health-meta.is-stuck { color: var(--danger); opacity: .85; }
+.working-row.say .wk-health-extra { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
+.working-row.say .wk-health-meta { font-size: 11.5px; font-weight: 450; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.working-row.say .wk-health-meta.is-slow { color: var(--attn); opacity: .78; }
 .working-row.say.working .wk-wrap.is-swap-out { opacity: 0; }
 @media (prefers-reduced-motion: no-preference) {
   .working-row.working { animation: workpulse 1.6s ease-in-out infinite; }
@@ -3693,32 +3692,26 @@ html.is-idle .th-pop-dot.is-worker::after {
 .th-pin-btn {
   position: absolute; top: 12px; right: 4px; left: auto; transform: translateY(-50%); z-index: 2;
   width: 20px; height: 20px; padding: 0; border: 0; border-radius: 5px;
-  background: var(--bg-2); color: var(--fg-3);
+  background: transparent; color: var(--fg-3);
   display: grid; place-items: center; cursor: pointer;
   opacity: 0; pointer-events: none;
   transition: opacity 120ms ease, background-color 120ms ease, color 120ms ease;
 }
 .th-pin-btn svg { width: 11px; height: 11px; stroke-width: 1.75; }
 .th-pin-btn.is-pinned { color: var(--fg); }
-.th-pin-btn:hover { background: var(--bg-3); color: var(--fg); }
-.th-row-wrap.is-active .th-pin-btn { background: var(--bg-2); }
-.th-row-wrap.is-active:hover .th-pin-btn { background: var(--bg-3); }
-.th-row-wrap.is-active:hover .th-pin-btn:hover { background: color-mix(in srgb, var(--fg) 10%, transparent); }
+.th-pin-btn:hover { background: color-mix(in srgb, var(--fg) 7%, transparent); color: var(--fg); }
 .th-pin-btn:focus-visible { opacity: 1; pointer-events: auto; outline: 1.5px solid color-mix(in srgb, var(--fg) 40%, transparent); outline-offset: -1px; color: var(--fg); }
 .th-rename-btn {
-  position: absolute; top: 12px; right: 26px; left: auto; transform: translateY(-50%); z-index: 2;
+  position: absolute; top: 12px; right: 24px; left: auto; transform: translateY(-50%); z-index: 2;
   width: 20px; height: 20px; padding: 0; border: 0; border-radius: 5px;
-  background: var(--bg-2); color: var(--fg-3);
+  background: transparent; color: var(--fg-3);
   display: grid; place-items: center; cursor: pointer;
   opacity: 0; pointer-events: none;
   transition: opacity 120ms ease, background-color 120ms ease, color 120ms ease;
 }
 .th-row-wrap.no-pin .th-rename-btn { right: 4px; }
 .th-rename-btn svg { width: 11px; height: 11px; stroke-width: 1.75; }
-.th-rename-btn:hover { background: var(--bg-3); color: var(--fg); }
-.th-row-wrap.is-active .th-rename-btn { background: var(--bg-2); }
-.th-row-wrap.is-active:hover .th-rename-btn { background: var(--bg-3); }
-.th-row-wrap.is-active:hover .th-rename-btn:hover { background: color-mix(in srgb, var(--fg) 10%, transparent); }
+.th-rename-btn:hover { background: color-mix(in srgb, var(--fg) 7%, transparent); color: var(--fg); }
 .th-rename-btn:focus-visible { opacity: 1; pointer-events: auto; outline: 1.5px solid color-mix(in srgb, var(--fg) 40%, transparent); outline-offset: -1px; color: var(--fg); }
 @media (hover: hover) and (pointer: fine) {
   .th-row-wrap:not(.no-pin):hover .th-pin-btn,
@@ -3730,22 +3723,35 @@ html.is-idle .th-pop-dot.is-worker::after {
   .th-row-wrap.has-rename:hover .th-pop-main > :is(.th-tail, .th-pop-cue, .th-pop-date),
   .th-row-wrap.has-rename:focus-within .th-pop-main > :is(.th-tail, .th-pop-cue, .th-pop-date),
   .th-row-wrap:not(.no-pin):hover .th-pin-mark,
-  .th-row-wrap:not(.no-pin):focus-within .th-pin-mark { opacity: 0; }
+  .th-row-wrap:not(.no-pin):focus-within .th-pin-mark { display: none; }
+  .th-row-wrap.has-rename:not(.no-pin):hover .th-pop-main,
+  .th-row-wrap.has-rename:not(.no-pin):focus-within .th-pop-main { padding-right: 40px; }
+  .th-row-wrap.has-rename.no-pin:hover .th-pop-main,
+  .th-row-wrap.has-rename.no-pin:focus-within .th-pop-main,
+  .th-row-wrap:not(.has-rename):not(.no-pin):hover .th-pop-main,
+  .th-row-wrap:not(.has-rename):not(.no-pin):focus-within .th-pop-main { padding-right: 20px; }
 }
-.th-row-wrap.is-renaming > .th-pop-item,
 .th-row-wrap.is-renaming > .th-rename-btn,
 .th-row-wrap.is-renaming > .th-pin-btn { display: none; }
+.th-row-wrap.is-renaming > .th-pop-item { pointer-events: none; }
+.th-row-wrap.is-renaming .th-pop-main { padding-right: 0; }
+.th-row-wrap.is-renaming .th-title-box,
+.th-row-wrap.is-renaming .th-pop-main > :is(.th-tail, .th-pop-cue, .th-pop-date) { visibility: hidden; }
 .th-inline-form {
-  display: flex; align-items: center; flex: 1; min-width: 0;
-  padding: 2px 4px;
+  position: absolute; top: 4px; left: 23px; right: 6px; z-index: 3;
+  display: flex; align-items: center; min-width: 0;
 }
-.th-inline-input {
-  width: 100%; min-width: 0; height: 24px;
-  padding: 0 7px; border: 1px solid var(--fg); border-radius: 5px;
-  background: var(--bg); color: var(--fg);
-  font: 500 12px/1.2 var(--sans); outline: none;
+.th-inline-form .th-inline-input {
+  width: 100%; min-width: 0; height: auto;
+  margin: 0; padding: 0;
+  border: 0; border-bottom: 1px solid color-mix(in srgb, var(--fg) 36%, transparent); border-radius: 0;
+  background: transparent; color: var(--fg); box-shadow: none;
+  font: 500 12px/1.42 var(--sans); outline: none;
+  transition: border-color 120ms ease;
 }
-.th-inline-input::placeholder { font-weight: 400; color: var(--fg-3); }
+.th-inline-form .th-inline-input:hover { border-bottom-color: var(--fg-2); box-shadow: none; }
+.th-inline-form .th-inline-input:focus { border-bottom-color: var(--fg); box-shadow: none; }
+.th-inline-form .th-inline-input::placeholder { font-weight: 400; color: var(--fg-3); }
 .np-th-calm-sep {
   height: 1px;
   margin: 6px 2px;
@@ -3839,6 +3845,7 @@ html.is-idle .th-pop-dot.is-worker::after {
   .th-pop-item.is-pending-opt .np-task-ring .np-ring-fl,
   .th-pop-item.is-attn:not(.is-pending-check) .np-task-ring .np-ring-fl { stroke: Highlight; forced-color-adjust: none; }
   .th-pin-btn.is-pinned, .th-pin-mark { color: Highlight; }
+  .th-inline-input { border-bottom-color: Highlight; }
   .np-pin-row.is-cur::before { background: Highlight; forced-color-adjust: none; }
   .th-pop-cue, .th-pop-date, .np-item-cue, .np-item-stat { border: 0; color: CanvasText; background: transparent; }
   .th-pop-cue.is-stuck, .th-pop-cue.is-opt, .th-pop-cue.is-collie-stuck, .th-pop-cue.is-collie-slow, .np-item-cue.is-stuck, .np-item-cue.is-opt, .np-adhoc-link.is-stuck { color: Highlight; }
@@ -3848,7 +3855,7 @@ html.is-idle .th-pop-dot.is-worker::after {
 @media (prefers-reduced-motion: reduce) {
   .head-text-btn, .notes-head-btn, .item-th-btn, .item-close-btn,
   .np-th-chev, .np-th-inactive-body-inner { transition: none; }
-  .th-row-wrap, .th-pin-btn, .th-rename-btn, .th-pin-mark, .th-tail, .th-pop-cue, .th-pop-date, .th-pop-dot, .th-pop-main > .np-task-ring, .th-wk-sub { transition: none; }
+  .th-row-wrap, .th-pin-btn, .th-rename-btn, .th-inline-input, .th-pin-mark, .th-tail, .th-pop-cue, .th-pop-date, .th-pop-dot, .th-pop-main > .np-task-ring, .th-wk-sub { transition: none; }
   .th-pop-dot.is-collie-busy, .th-pop-dot.is-collie-slow, .th-pop-dot.is-worker::after { animation: none; }
   .notes-head-btn.is-card-open { transform: none; }
   .item-th-btn:active, .item-close-btn:active { transform: none; }

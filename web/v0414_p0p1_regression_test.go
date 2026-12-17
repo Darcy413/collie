@@ -97,10 +97,10 @@ for (const [label, src] of [["web/app.js", webAppJS], ["docs/demo/app.js", demoA
   // P1-9: anchorWin return origin backfill
   assert.ok(src.includes("originEntryId = captureCollieAnchor(originSc)?.id || \"\";"), label + ": P1-9 must backfill originEntryId from captureCollieAnchor");
 
-  // P1-10: non-desktop file drawer dismiss + message-actions drag-leave pointerup cleanup
+  // P1-10: non-desktop file drawer dismiss + message-actions click-only (no 280ms hover auto-popup)
   assert.ok(src.includes("closeFilePane({ immediate: true });"), label + ": P1-10 must close file drawer on non-desktop jump");
-  assert.ok(src.includes('window.addEventListener("pointerup", (up) => {') && src.includes("signal: activePanel.events.signal"),
-    label + ": P1-10 message-actions leave must schedule close on window pointerup");
+  assert.equal(src.includes('b.addEventListener("pointerenter", enter)'), false,
+    label + ": P1-10 message-actions must stay click-only without hover auto-popup");
 }
 
 // ─── 3. Behavioral Node VM Regression Tests (P0-1, P0-2, P0-3, P0-4, P1-1, P1-3) ───

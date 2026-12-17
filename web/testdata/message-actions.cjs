@@ -271,11 +271,10 @@ async function test() {
 
   assert.equal(pluginFetches, 1, "teardown does not fetch plugins");
   await testBadges();
-  await testHover();
-  await testTopicHover();
+  await testIconsAndClickOnly();
 }
 
-async function testHover() {
+async function testIconsAndClickOnly() {
   requests.length = pluginFetches = 0;
   lang = "en";
   const icons = ["gauge", "chart", "activity", "unknown"];
@@ -289,181 +288,89 @@ async function testHover() {
   }
   reply = { metrics: [{ label: "Rate", value: "12K", exact: "12,000" }],
     groups: [{ title: "Overview", collapsed: true }] };
-  gauge.focus();
-  enter(gauge, "touch");
-  enter(gauge, "pen");
-  await advance(300);
-  assert.equal(requests.length, 0, "focus, touch and pen do not preview");
-  const input = new Element();
-  input.focus();
-  // Scrolling can move the button or end :hover without firing pointerleave.
-  const rect = gauge.getBoundingClientRect();
-  for (const shift of [{ top: 240, bottom: 265 }, { left: 50, right: 74 }]) {
-    enter(gauge);
-    gauge.rect = { ...rect, ...shift };
-    await advance(dwell);
-    assert.equal(body.childElementCount, 0, "a moving button cannot open a preview");
-    gauge.rect = null;
+  // Hovering over a button with mouse, touch, or pen must NEVER auto-popup a dialog or fire detail requests.
+  for (const pointerType of ["mouse", "touch", "pen"]) {
+    enter(gauge, pointerType);
+    await advance(600);
+    assert.equal(body.childElementCount, 0, `${pointerType} hover must not auto-open message action dialog`);
+    assert.equal(requests.length, 0, `${pointerType} hover must not trigger detail requests`);
+    leave(gauge, pointerType);
   }
-  enter(gauge);
-  gauge.hovered = false;
-  await advance(dwell);
-  assert.equal(body.childElementCount, 0, "the pointer must still be over the button");
-  assert.equal(requests.length, 0, "cancelled previews do not fetch details");
+  assert.equal(getEventListeners(gauge, "pointerenter").length, 0, "message action buttons must not bind hover-preview listeners");
+  assert.equal(getEventListeners(gauge, "pointerleave").length, 0, "message action buttons must not bind hover-leave listeners");
 
-  enter(chart);
-  await advance(120);
-  leave(chart);
-  enter(gauge);
-  await advance(dwell - 1);
-  assert.equal(body.childElementCount, 0);
-  assert.equal(requests.length, 0);
-  await advance(1);
-  const preview = body.lastElementChild;
+  // Explicit click opens dialog, suppresses native title while expanded, focuses dismiss, and toggles closed.
+  click(gauge);
+  await tick();
+  const panel = body.lastElementChild;
+  assert.ok(panel);
   assert.equal(gauge["aria-expanded"], "true");
   assert.equal(gauge.getAttribute("title"), null);
   assert.equal(gauge["aria-label"], "gauge");
+  assert.equal(document.activeElement, panel.children[0].lastElementChild);
   assert.equal(requests.length, 1);
-  assert.equal(document.activeElement, input);
-  leave(gauge);
-  await advance(219);
-  enter(preview);
-  preview.dispatchEvent(new Event("toggle"));
-  await advance(400);
-  assert.equal(body.lastElementChild, preview);
-  assert.equal(preview.lastElementChild.children[0].children[0].lastElementChild.title, "12,000");
-  leave(preview, "mouse", 1);
-  await advance(400);
-  assert.equal(body.lastElementChild, preview, "dragging a selection past the edge keeps the preview open");
-  enter(preview);
-  leave(preview);
-  await advance(219);
-  assert.equal(body.lastElementChild, preview);
-  await advance(1);
+  // Hovering another button while open does NOT hijack the panel.
+  enter(chart);
+  await advance(500);
+  assert.equal(body.lastElementChild, panel);
+  assert.equal(requests.length, 1);
+  // Clicking the same button closes and restores focus + title.
+  click(gauge);
   assert.equal(body.childElementCount, 0);
   assert.equal(gauge["aria-expanded"], "false");
   assert.equal(gauge.title, "gauge");
-  assert.equal(document.activeElement, input);
-
-  enter(gauge);
-  await advance(dwell);
-  esc();
-  assert.equal(document.activeElement, input, "Escape on a preview leaves the composer focused");
-  enter(gauge);
-  await advance(dwell);
-  const pinned = body.lastElementChild;
-  click(gauge);
-  assert.equal(gauge.getAttribute("title"), null);
-  assert.equal(document.activeElement, pinned.children[0].lastElementChild);
-  leave(gauge);
-  enter(chart);
-  await advance(400);
-  assert.equal(body.lastElementChild, pinned, "pinning keeps the same panel and ignores other hovers");
-  assert.equal(requests.length, 1, "preview and pin reuse the cached detail");
-  click(gauge);
   assert.equal(document.activeElement, gauge);
-  assert.equal(body.childElementCount, 0);
-  enter(chart, "touch");
+
+  // Clicking outside closes the panel; leaving chat closes the panel; Escape restores focus.
   click(chart);
-  leave(chart, "touch");
   await tick();
-  await advance(400);
   assert.equal(chart["aria-expanded"], "true");
+  esc();
+  assert.equal(body.childElementCount, 0);
+  assert.equal(document.activeElement, chart);
+
+  click(activity);
+  await tick();
   document.dispatchEvent(new Event("pointerdown"));
   assert.equal(body.childElementCount, 0);
 
-  await advance(3000);
-  reply = "pending";
-  enter(gauge);
-  await advance(dwell);
-  const old = body.lastElementChild, signal = requests.at(-1).init.signal;
-  leave(gauge);
-  await advance(100);
-  enter(chart);
-  await advance(120);
-  leave(chart);
-  enter(activity);
-  await advance(dwell - 1);
-  assert.equal(body.lastElementChild, old, "keep the old preview while crossing buttons");
-  reply = { title: "Activity" };
-  await advance(1);
-  assert.equal(requests.length, 4, "only the last hovered button fetches after the delay");
-  assert.equal(signal.aborted, true);
-  assert.equal(gauge["aria-expanded"], "false");
-  assert.equal(activity["aria-expanded"], "true");
-  assert.equal(getEventListeners(old, "pointerleave").length, 0);
-  reply = { title: "Stale" };
-  resume();
-  await tick();
-  assert.equal(body.childElementCount, 1);
-  assert.equal(body.lastElementChild.children[0].children[0].textContent, "Activity");
-  leave(activity);
-  enter(gauge);
-  context.view = "auto";
-  actions.syncView();
-  context.view = "collie";
-  await advance(400);
-  assert.equal(body.childElementCount, 0);
-  assert.equal(requests.length, 4);
-  assert.equal(pluginFetches, 0);
-  enter(gauge);
-  first.querySelector("[data-copy]").dataset.copy = "e4";
-  actions.hydrate(box.children);
-  assert.equal(gauge.isConnected, false);
-  assert.equal(timers.size, 0, "hydrate cancels a pending hover as soon as its button is removed");
-  await advance(dwell);
-  assert.equal(requests.length, 4);
-  assert.equal(body.childElementCount, 0);
-  enter(first.querySelectorAll()[0]);
-  actions.configure(null);
-  assert.equal(timers.size, 0);
-  for (const event of ["keydown", "resize", "scroll"]) assert.equal(getEventListeners(window, event).length, 0);
-  assert.equal(getEventListeners(document, "pointerdown").length, 0);
-}
-
-async function testTopicHover() {
+  // Shared topic buttons reuse in-flight and cached detail on explicit click.
   requests.length = 0;
   box.children[0].dataset.threadRoot = "e1";
   actions.configure({ plugins: [plugin] });
   const [a] = first.querySelectorAll(), [b] = second.querySelectorAll();
   reply = "pending";
-  enter(a);
-  await advance(dwell);
-  const preview = body.lastElementChild;
-  leave(a);
-  enter(b);
-  await advance(dwell - 1);
-  assert.equal(a["aria-expanded"], "true");
-  await advance(1);
-  assert.equal(body.lastElementChild, preview);
+  click(a);
+  const topicPanel = body.lastElementChild;
+  assert.equal(requests.length, 1);
+  click(b);
+  assert.equal(body.lastElementChild, topicPanel);
   assert.equal(a["aria-expanded"], "false");
   assert.equal(a.title, "Inspect");
   assert.equal(b["aria-expanded"], "true");
   assert.equal(b.getAttribute("title"), null);
-  assert.equal(requests.length, 1, "hovering between buttons for one topic shares the in-flight detail");
-  assert.equal(requests[0].init.signal.aborted, false);
+  assert.equal(requests.length, 1, "switching clicked buttons for one topic shares the in-flight detail");
   reply = { note: "Shared" };
   resume();
   await tick();
-  assert.equal(preview.lastElementChild.children[0].textContent, "Shared");
+  assert.equal(topicPanel.lastElementChild.children[0].textContent, "Shared");
 
   reply = { badges: { e1: { value: "12K", exact: "12,000" } } };
   intersect(observed);
   await advance(150);
   assert.equal(a.title, "Inspect · 12,000");
   assert.equal(b["aria-label"], "Inspect · 12,000");
-  assert.equal(b.getAttribute("title"), null, "badge updates cannot restore a tooltip over the panel");
-  leave(b);
-  enter(a);
-  await advance(dwell);
-  assert.equal(body.lastElementChild, preview);
-  assert.equal(requests.length, 2, "returning to the first button reuses the loaded detail");
-  assert.equal(b.title, "Inspect · 12,000");
-  assert.equal(a.getAttribute("title"), null);
+  assert.equal(b.getAttribute("title"), null, "badge updates cannot restore a tooltip over the open panel");
+  click(a);
+  assert.equal(body.lastElementChild, topicPanel);
+  assert.equal(requests.length, 2, "switching back reuses cached detail");
   esc();
   assert.equal(a.title, "Inspect · 12,000");
+
   actions.configure(null);
   assert.equal(timers.size, 0);
+  for (const event of ["keydown", "resize", "scroll"]) assert.equal(getEventListeners(window, event).length, 0);
+  assert.equal(getEventListeners(document, "pointerdown").length, 0);
 }
 
 async function testBadges() {

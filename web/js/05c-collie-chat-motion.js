@@ -1173,6 +1173,7 @@
   }
   var routerNudgeInFlight = false;
   var routerHealthTickTimer = 0;
+  var routerHealthTickDelayMs = 0;
   function isHubDisconnected() {
     return typeof sseStreamOffline === "boolean" && sseStreamOffline;
   }
@@ -1213,10 +1214,8 @@
       clearTimeout(routerHealthTickTimer);
       routerHealthTickTimer = 0;
     }
-    tdWorkingPhraseTickStep = 0;
+    routerHealthTickDelayMs = 0;
   }
-  var routerHealthTickStep = 0;
-  var tdWorkingPhraseTickStep = 0;
   function resumeRouterHealthTickIfActive() {
     if (document.hidden || view !== "collie" || isHubDisconnected()) return;
     const tdWk = $("#td-working");
@@ -1228,15 +1227,9 @@
       scheduleRouterHealthTick();
     }
   }
-  function advanceDrawerThinkingPhraseIfDue(curTdWk) {
-    if (!curTdWk || !curTdWk.classList?.contains?.("is-inline") || !curTdWk.classList?.contains?.("is-active")) {
-      tdWorkingPhraseTickStep = 0;
-      return false;
-    }
+  function advanceDrawerThinkingPhrase(curTdWk) {
+    if (!curTdWk || !curTdWk.classList?.contains?.("is-active")) return false;
     if (superWorkingRotateTimer || prefersReducedMotion()) return false;
-    tdWorkingPhraseTickStep++;
-    if (tdWorkingPhraseTickStep < 4) return false;
-    tdWorkingPhraseTickStep = 0;
     const pool = syncSuperWorkingDeckForPool(resolveThinkingPhrasePool());
     if (!hasDistinctThinkingPhrases(pool.items)) return false;
     const prevText = pool.items[superWorkingQuipIdx];
@@ -1251,22 +1244,43 @@
     return true;
   }
   function scheduleRouterHealthTick() {
-    if (routerHealthTickTimer || document.hidden || view !== "collie" || isHubDisconnected()) return;
+    if (document.hidden || view !== "collie" || isHubDisconnected()) return;
     const tdWk = $("#td-working");
     const hasTd = !!(activeThreadRoot && tdWk && !tdWk.hidden);
-    const delayMs = hasTd ? 1000 : 5000;
+    const tdRotate = hasTd && tdWk.classList?.contains?.("is-active")
+      && !superWorkingRotateTimer && !prefersReducedMotion()
+      && hasDistinctThinkingPhrases(resolveThinkingPhrasePool().items);
+    const tdHealth = hasTd && (tdWk.classList?.contains?.("is-slow") || tdWk.classList?.contains?.("is-stuck"));
+    const supHealth = !!(superBusyShown?.health === "slow" || superBusyShown?.health === "stuck");
+    if (!tdRotate && !tdHealth && !supHealth) {
+      stopRouterHealthTick();
+      return;
+    }
+    const delayMs = tdRotate ? SUPER_WK_ROTATE_MS : 5000;
+    if (routerHealthTickTimer) {
+      if (routerHealthTickDelayMs === delayMs) return;
+      clearTimeout(routerHealthTickTimer);
+      routerHealthTickTimer = 0;
+    }
+    routerHealthTickDelayMs = delayMs;
     routerHealthTickTimer = setTimeout(() => {
       routerHealthTickTimer = 0;
+      routerHealthTickDelayMs = 0;
       if (document.hidden || view !== "collie" || isHubDisconnected()) return;
       const curTdWk = $("#td-working");
       const curSupWk = $("#super-working");
-      const needTd = !!(activeThreadRoot && curTdWk && !curTdWk.hidden);
-      const needSup = !!(curSupWk && !curSupWk.hidden && (superBusyShown?.health === "slow" || superBusyShown?.health === "stuck"));
-      routerHealthTickStep = (routerHealthTickStep + 1) % 5;
-      const rotated = needTd ? advanceDrawerThinkingPhraseIfDue(curTdWk) : false;
-      if (needTd && typeof refreshThreadWorkingLive === "function") refreshThreadWorkingLive(rotated ? { fadePhrase: true } : null);
-      if (needSup && (!needTd || routerHealthTickStep === 0)) renderSuper({ busyTimer: true });
-      if (needTd || needSup) scheduleRouterHealthTick();
+      const curHasTd = !!(activeThreadRoot && curTdWk && !curTdWk.hidden);
+      const curTdRotate = curHasTd && curTdWk.classList?.contains?.("is-active")
+        && !superWorkingRotateTimer && !prefersReducedMotion()
+        && hasDistinctThinkingPhrases(resolveThinkingPhrasePool().items);
+      const curTdHealth = curHasTd && (curTdWk.classList?.contains?.("is-slow") || curTdWk.classList?.contains?.("is-stuck"));
+      const curSupHealth = !!(curSupWk && !curSupWk.hidden && (superBusyShown?.health === "slow" || superBusyShown?.health === "stuck"));
+      const rotated = curTdRotate ? advanceDrawerThinkingPhrase(curTdWk) : false;
+      if ((curTdRotate || curTdHealth) && typeof refreshThreadWorkingLive === "function") {
+        refreshThreadWorkingLive(rotated ? { fadePhrase: true } : null);
+      }
+      if (curSupHealth) renderSuper({ busyTimer: true });
+      if (curTdRotate || curTdHealth || curSupHealth) scheduleRouterHealthTick();
     }, delayMs);
   }
   async function triggerRouterNudge() {
@@ -1285,7 +1299,6 @@
       try { if (activeThreadRoot && typeof syncThreadDrawer === "function") syncThreadDrawer({ skipMeta: true }); } catch {}
     }
   }
-  const ICON_TD_WK_ALERT = `<svg class="td-wk-alert-ico" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.25"/><path d="M8 4.8v3.6M8 11.15h.01"/></svg>`;
   function tdWorkingPawSvg(cls = "") {
     const extra = cls ? ` ${cls}` : "";
     return `<svg class="td-wk-paw${extra}" viewBox="0 0 24 24" aria-hidden="true">${PAW_SVG_INNER}</svg>`;
@@ -1296,9 +1309,9 @@
       ? tx("collie.typing.nudging", "正在续跑…")
       : tx("collie.typing.nudge", "打断并续跑");
     const termHtml = paneId
-      ? `<a class="wk-act is-term" href="#/p/${esc(encodeURIComponent(paneId))}" data-router-term="${esc(paneId)}">${esc(viewLbl)}</a>`
+      ? `<a class="wk-act is-term" href="#/p/${esc(encodeURIComponent(paneId))}" data-router-term="${esc(paneId)}">${esc(viewLbl)}<span class="wk-act-chev" aria-hidden="true">›</span></a><span class="wk-act-sep" aria-hidden="true">·</span>`
       : "";
-    return `<div class="wk-actions">${termHtml}<button type="button" class="wk-act is-nudge" data-router-nudge="1"${routerNudgeInFlight ? " disabled" : ""}>${esc(nudgeLbl)}</button></div>`;
+    return `<span class="wk-actions">${termHtml}<button type="button" class="wk-act is-nudge" data-router-nudge="1"${routerNudgeInFlight ? " disabled" : ""}>${esc(nudgeLbl)}</button></span>`;
   }
   function isInlineWorkingState(info) {
     return !!(info && !info.offline && (
@@ -1309,17 +1322,17 @@
   }
   function formatCompactTypingTip(info) {
     const name = identityDisplayName();
-    if (info.phase === "waking" || info.phase === "queued") {
-      const base = info.phase === "waking"
-        ? tx("collie.typing.waking", "{name} 正在醒来…", { name })
-        : tx("collie.typing.queued", "排队等待 {name} 接手…", { name });
-      return info.elapsedMs >= 1000 ? `${base} · ${formatCompactDuration(info.elapsedMs)}` : base;
+    if (info.phase === "waking") {
+      return tx("collie.typing.waking", "{name} 正在醒来…", { name });
+    }
+    if (info.phase === "queued") {
+      return tx("collie.typing.queued", "排队等待 {name} 接手…", { name });
     }
     const base = tx("collie.typing.processing", "{name} 正在处理…", { name });
-    const parts = [base];
-    if (info.elapsedMs >= 1000) parts.push(formatCompactDuration(info.elapsedMs));
-    if (info.busyTopicCount > 1) parts.push(tx("collie.typing.multiTopic", "正并行处理 {n} 个话题", { n: info.busyTopicCount }));
-    return parts.join(" · ");
+    if (info.busyTopicCount > 1) {
+      return `${base} · ${tx("collie.typing.multiTopic", "正并行处理 {n} 个话题", { n: info.busyTopicCount })}`;
+    }
+    return base;
   }
   function formatInlineWorkingPhrase(info) {
     const name = identityDisplayName();
@@ -1332,14 +1345,10 @@
     return resolveCurrentThinkingPhrase();
   }
   function formatSlowTypingMeta(info) {
-    if (!info.isRetrying && info.silentMs >= 60000) {
-      return tx("collie.typing.slowMeta", "已 {elapsed} · 静默 {silent}", {
-        elapsed: formatCompactDuration(info.elapsedMs),
-        silent: formatCompactDuration(info.silentMs, { short: true }),
-      });
-    }
     if (info.elapsedMs >= 1000) {
-      return tx("collie.typing.elapsedMeta", "已 {elapsed}", { elapsed: formatCompactDuration(info.elapsedMs) });
+      return tx("collie.typing.elapsedMeta", "已 {elapsed}", {
+        elapsed: formatCompactDuration(info.elapsedMs, { short: true }),
+      });
     }
     return "";
   }
@@ -1360,15 +1369,7 @@
   function patchThreadWorkingIndicatorInPlace(hostEl, info, opts = null) {
     if (!hostEl || !info || info.offline) return;
     if (isInlineWorkingState(info)) {
-      const inlineEl = hostEl.querySelector?.(".td-wk-inline");
-      if (!inlineEl) return;
-      const tip = formatCompactTypingTip(info);
-      if (inlineEl._wkLastTip !== tip) {
-        inlineEl._wkLastTip = tip;
-        inlineEl.setAttribute?.("title", tip);
-        inlineEl.setAttribute?.("aria-label", tip);
-      }
-      const phraseEl = inlineEl.querySelector?.(".td-wk-phrase") || hostEl.querySelector?.(".td-wk-phrase");
+      const phraseEl = hostEl.querySelector?.(".td-wk-phrase");
       if (phraseEl) {
         const nextPhrase = formatInlineWorkingPhrase(info);
         const curTarget = phraseEl._wkSwapTarget || phraseEl.textContent;
@@ -1412,7 +1413,7 @@
     const name = identityDisplayName();
     if (info.offline) {
       const txt = tx("collie.typing.offline", "连接已断开，重连后同步 {name} 状态", { name });
-      return `<div class="td-wk-bar is-offline"><div class="td-wk-bar-main"><span class="td-wk-static-dot" aria-hidden="true"></span><span class="td-wk-text">${esc(txt)}</span></div></div>`;
+      return `<div class="td-wk-inline is-offline" role="note">${tdWorkingPawSvg("is-offline")}<span class="td-wk-text">${esc(txt)}</span></div>`;
     }
     if (info.phase === "waking" || info.phase === "queued") {
       const tip = formatCompactTypingTip(info);
@@ -1421,9 +1422,8 @@
     }
     if (info.health === "stuck") {
       const txt = formatStuckTypingText(info);
-      const pausedLbl = tx("collie.typing.stuckStopped", "动效已暂停");
       const actionsHtml = renderRouterStuckActionsHTML(info.paneId);
-      return `<div class="td-wk-bar is-stuck"><div class="td-wk-bar-main">${ICON_TD_WK_ALERT}<span class="td-wk-text">${esc(txt)}</span><span class="td-wk-meta is-stuck">${esc(pausedLbl)}</span></div>${actionsHtml}</div>`;
+      return `<div class="td-wk-inline is-stuck" role="note"><span class="td-wk-main">${tdWorkingPawSvg("is-stuck")}<span class="td-wk-text">${esc(txt)}</span></span>${actionsHtml}</div>`;
     }
     if (info.health === "slow") {
       const txt = info.isRetrying
@@ -1431,10 +1431,7 @@
         : tx("collie.typing.slowSilent", "{name} 处理较久 · 暂无新输出", { name });
       const meta = formatSlowTypingMeta(info);
       const metaHtml = `<span class="td-wk-meta is-slow"${meta ? "" : " hidden"}>${esc(meta)}</span>`;
-      const noteHtml = info.busyTopicCount > 1
-        ? `<div class="td-wk-note">${esc(tx("collie.typing.multiTopic", "正并行处理 {n} 个话题", { n: info.busyTopicCount }))}</div>`
-        : "";
-      return `<div class="td-wk-bar is-slow"><div class="td-wk-bar-main">${tdWorkingPawSvg("is-slow")}<span class="td-wk-text">${esc(txt)}</span>${metaHtml}</div></div>${noteHtml}`;
+      return `<div class="td-wk-inline is-slow" role="note"><span class="td-wk-main">${tdWorkingPawSvg("is-slow")}<span class="td-wk-text">${esc(txt)}</span></span>${metaHtml}</div>`;
     }
     const tip = formatCompactTypingTip(info);
     const phrase = formatInlineWorkingPhrase(info);

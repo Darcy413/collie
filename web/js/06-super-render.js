@@ -25,8 +25,7 @@
       let extraHtml = "";
       if (busy && (h === "slow" || h === "stuck") && hi) {
         if (h === "stuck") {
-          const pausedLbl = tx("collie.typing.stuckStopped", "动效已暂停");
-          extraHtml = `<span class="wk-health-meta is-stuck">${esc(pausedLbl)}</span>${renderRouterStuckActionsHTML(hi.paneId || "")}`;
+          extraHtml = renderRouterStuckActionsHTML(hi.paneId || "");
         } else {
           const meta = formatSlowTypingMeta(hi);
           if (meta) extraHtml = `<span class="wk-health-meta is-slow">${esc(meta)}</span>`;

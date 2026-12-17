@@ -2,7 +2,7 @@
   var messageActions = (() => {
     let actions = [], signature = "", panel = null, badgeTimer;
     const visible = new Set();
-    let observer, lifecycle, hoverTimer, hoverButton, positionRAF = 0;
+    let observer, lifecycle, positionRAF = 0;
     const entryID = id => typeof id === "string" && /^e[0-9]{1,20}$/.test(id);
     const text = (s, max = 160) => typeof s === "string" ? s.trim().slice(0, max) : "";
     const list = (v, max) => Array.isArray(v) ? v.slice(0, max) : [];
@@ -169,46 +169,7 @@
       if (el.style.left !== nextLeft) el.style.left = nextLeft;
       if (el.style.top !== nextTop) el.style.top = nextTop;
     }
-    // One timer covers both the gap to the panel and travel between buttons.
-    function cancelHover() {
-      clearTimeout(hoverTimer);
-      hoverTimer = hoverButton = null;
-    }
-    function enter(e) {
-      if (e.pointerType !== "mouse" || panel?.pinned) return;
-      cancelHover();
-      const button = e.currentTarget;
-      if (button === panel?.el || button === panel?.button) return;
-      const { top, left } = button.getBoundingClientRect();
-      hoverButton = button;
-      hoverTimer = setTimeout(() => {
-        if (!button.isConnected || document.hidden || view !== "collie") return close();
-        // WebKit may scroll the button out from under a stationary pointer without a pointerleave.
-        const rect = button.getBoundingClientRect();
-        if (rect.top !== top || rect.left !== left || !button.matches?.(":hover")) return close();
-        open(button, false);
-      }, 280);
-    }
-    function leave(e) {
-      if (e.pointerType !== "mouse" || panel?.pinned) return;
-      if (e.currentTarget === panel?.el && e.buttons !== 0) {
-        const activePanel = panel;
-        window.addEventListener("pointerup", (up) => {
-          if (panel !== activePanel || panel.pinned) return;
-          const overPanel = activePanel.el.contains?.(up.target) || activePanel.el.matches?.(":hover");
-          const overBtn = activePanel.button?.contains?.(up.target) || activePanel.button?.matches?.(":hover");
-          if (!overPanel && !overBtn) {
-            cancelHover();
-            hoverTimer = setTimeout(close, 220);
-          }
-        }, { once: true, signal: activePanel.events.signal });
-        return;
-      }
-      cancelHover();
-      if (panel) hoverTimer = setTimeout(close, 220);
-    }
     function close(restore = false) {
-      cancelHover();
       cancelPosition();
       if (!panel) return;
       const { button, el, events } = panel;
@@ -220,25 +181,23 @@
       el.remove();
       if (restore) button.focus({ preventScroll: true });
     }
-    function anchor(button, pinned) {
-      cancelHover();
+    function anchor(button) {
       if (panel.button !== button) {
         const previous = panel.button;
         panel.button = button;
         if (previous) paint(previous);
         paint(button);
       }
-      panel.pinned = pinned;
       position();
-      if (pinned) panel?.dismiss.focus({ preventScroll: true });
+      panel?.dismiss.focus({ preventScroll: true });
     }
-    async function open(button, pinned) {
-      if (panel?.button === button && panel.pinned) return close(true);
+    async function open(button) {
+      if (panel?.button === button) return close(true);
       const { action, target } = button._messageAction;
-      // Pin in place, or move a shared topic panel without restarting its request.
-      if (panel?.button === button || (panel?.button._messageAction.action === action
-        && action.detail?.target === target && Date.now() < action.detail.expires)) {
-        return anchor(button, pinned);
+      // Move a shared topic panel without restarting its request.
+      if (panel?.button._messageAction.action === action
+        && action.detail?.target === target && Date.now() < action.detail.expires) {
+        return anchor(button);
       }
       close();
       const el = add(document.body, "section", "ma-panel");
@@ -258,8 +217,6 @@
       const events = new AbortController(), opts = { capture: true, signal: events.signal };
       const passiveOpts = { capture: true, passive: true, signal: events.signal };
       panel = { el, body, events, dismiss };
-      el.addEventListener("pointerenter", enter, { signal: events.signal });
-      el.addEventListener("pointerleave", leave, { signal: events.signal });
       document.addEventListener("pointerdown", e => {
         // Let the next button's click reuse an in-flight topic detail.
         if (!el.contains(e.target) && !e.target.closest?.(".ma-button")?._messageAction) close();
@@ -268,7 +225,7 @@
         if (e.key !== "Escape" || e.isComposing) return;
         e.preventDefault();
         e.stopPropagation();
-        close(panel.pinned || el.contains(document.activeElement));
+        close(true);
       }, opts);
       window.addEventListener("resize", schedulePosition, passiveOpts);
       window.visualViewport?.addEventListener("resize", schedulePosition, passiveOpts);
@@ -280,7 +237,7 @@
         if (e.target === document || e.target === window || e.target.contains?.(button)) schedulePosition();
       }, passiveOpts);
       el.addEventListener("toggle", schedulePosition, opts);
-      anchor(button, pinned);
+      anchor(button);
       if (!panel) return;
       // Retain just the latest detail per action. Shared topic buttons reuse the flight.
       if (action.detail?.target !== target || Date.now() >= action.detail.expires) {
@@ -373,9 +330,7 @@
           b.appendChild(parseSuperNode(pluginIconSVG(null, action.icon)));
           add(b, "span", "");
           paint(b);
-          b.addEventListener("pointerenter", enter);
-          b.addEventListener("pointerleave", leave);
-          b.onclick = e => { e.stopPropagation(); open(b, true); };
+          b.onclick = e => { e.stopPropagation(); open(b); };
           if (!slot) {
             slot = document.createElement("span");
             slot.className = "ma-slot";
@@ -389,7 +344,7 @@
         if (slot && !slot.childElementCount) slot.remove();
       }
       for (const b of visible) if (!b.isConnected) { observer.unobserve(b); visible.delete(b); }
-      if ((panel && !panel.button.isConnected) || (hoverButton && !hoverButton.isConnected)) close();
+      if (panel && !panel.button.isConnected) close();
     }
 
     function configure(payload) {

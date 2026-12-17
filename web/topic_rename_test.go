@@ -28,8 +28,6 @@ func TestWebTopicRenameUIAndReconcile(t *testing.T) {
 		`id="td-rename-btn"`,
 		`id="td-rename-form"`,
 		`id="td-title-input"`,
-		`id="td-merge-bar"`,
-		`id="np-merge-bar"`,
 		`id="td-locate-root"`,
 		`id="td-widen"`,
 		`id="td-close"`,
@@ -38,16 +36,27 @@ func TestWebTopicRenameUIAndReconcile(t *testing.T) {
 			t.Fatalf("web/index.html missing expected marker %q", marker)
 		}
 	}
+	for _, forbiddenHTML := range []string{
+		`id="td-rename-count"`,
+		`id="td-rename-save"`,
+		`id="td-rename-cancel"`,
+		`id="td-merge-bar"`,
+		`id="np-merge-bar"`,
+		`class="topic-merge-bar`,
+	} {
+		if strings.Contains(htmlSrc, forbiddenHTML) {
+			t.Fatalf("web/index.html must not retain removed heavy rename/merge markup %q", forbiddenHTML)
+		}
+	}
 	for _, cssMarker := range []string{
 		".td-rename-btn",
 		".td-title-input",
-		"border: 1px solid var(--fg)",
+		"border-bottom: 1px solid var(--line-2)",
 		".td-rename-form",
-		".td-head.is-renaming .td-head-acts { display: none; }",
-		".td-head.is-renaming .sd-back { display: none; }",
-		".td-title-input { font-size: 16px; height: 32px; }",
-		"#thread-drawer .topic-merge-bar { position: relative; z-index: 4; }",
-		".topic-merge-bar",
+		"#thread-drawer .topic-merge-hint { position: relative; z-index: 4; background: var(--bg); }",
+		".topic-merge-hint",
+		".tmh-act.is-confirm",
+		".tmh-act.is-cancel",
 		".th-rename-btn",
 		".th-inline-input",
 		"@media (hover: none), (pointer: coarse)",
@@ -58,11 +67,26 @@ func TestWebTopicRenameUIAndReconcile(t *testing.T) {
 			t.Fatalf("AppCSS missing expected topic rename rule %q", cssMarker)
 		}
 	}
+	for _, forbiddenCSS := range []string{
+		".td-rename-count",
+		".td-rename-save",
+		".td-rename-cancel",
+		".td-head.is-renaming .td-head-acts",
+		".td-head.is-renaming .sd-back",
+		".topic-merge-bar",
+		".tmb-btn",
+		".th-row-wrap.is-renaming > .th-pop-item,",
+		"border: 1px solid var(--fg)",
+	} {
+		if strings.Contains(appCSS, forbiddenCSS) {
+			t.Fatalf("AppCSS must not retain removed heavy rename/merge rule %q", forbiddenCSS)
+		}
+	}
 	for _, key := range []string{
 		`"topic.renameAria"`,
 		`"topic.nameAria"`,
+		`"topic.mergeHintInline"`,
 		`"topic.mergeConfirm"`,
-		`"topic.mergePartAgents"`,
 		`"topic.errEmpty"`,
 		`"topic.errTooLong"`,
 		`"topic.renamedToast"`,
@@ -71,6 +95,16 @@ func TestWebTopicRenameUIAndReconcile(t *testing.T) {
 	} {
 		if strings.Count(i18nSrc, key) < 2 {
 			t.Fatalf("web/i18n.js must define zh and en translations for %s", key)
+		}
+	}
+	for _, forbiddenKey := range []string{
+		`"topic.renameHint"`,
+		`"topic.lengthHintWarn"`,
+		`"topic.mergeEdit"`,
+		`"topic.mergeIrreversible"`,
+	} {
+		if strings.Contains(i18nSrc, forbiddenKey) {
+			t.Fatalf("web/i18n.js must not retain removed preachy/verbose rename key %s", forbiddenKey)
 		}
 	}
 	if strings.Contains(i18nSrc, "主 Agent") || strings.Contains(appJS, "主 Agent") {
@@ -136,12 +170,30 @@ function makeEl(id = "", tag = "DIV") {
     prepend() {},
     appendChild(c) { if (c && typeof c === "object") { c.parentNode = this; this.children.push(c); } return c; },
     removeChild(c) { const i = this.children.indexOf(c); if (i >= 0) this.children.splice(i, 1); if (c) c.parentNode = null; return c; },
-    insertBefore(c) { return this.appendChild(c); },
+    insertBefore(c, ref) {
+      if (!c || typeof c !== "object") return c;
+      c.parentNode = this;
+      const idx = ref ? this.children.indexOf(ref) : -1;
+      if (idx >= 0) this.children.splice(idx, 0, c);
+      else this.children.push(c);
+      return c;
+    },
+    get nextSibling() {
+      const p = this.parentNode;
+      if (!p || !Array.isArray(p.children)) return null;
+      const i = p.children.indexOf(this);
+      return i >= 0 && i + 1 < p.children.length ? p.children[i + 1] : null;
+    },
     remove() { this.parentNode?.removeChild?.(this); },
     replaceWith() {}, replaceChildren() { this.children = []; },
     focus() { doc.activeElement = this; }, blur() {}, select() {}, scrollTo() {}, scrollIntoView() {},
     querySelector(sel) {
       if (sel && sel.startsWith("#")) return getEl(sel.slice(1));
+      if (sel && sel.startsWith(".")) {
+        const cls = sel.slice(1);
+        const found = this.children.find((c) => c.classList?.contains?.(cls));
+        if (found) return found;
+      }
       if (!subBySel.has(sel)) subBySel.set(sel, makeEl("", "DIV"));
       return subBySel.get(sel);
     },
@@ -187,24 +239,12 @@ const tdTitleEl = getEl("td-title", "H2");
 const tdRenameBtn = getEl("td-rename-btn", "BUTTON");
 const tdRenameForm = getEl("td-rename-form", "FORM");
 const tdTitleInput = getEl("td-title-input", "INPUT");
-const tdRenameCount = getEl("td-rename-count", "SPAN");
-const tdRenameSave = getEl("td-rename-save", "BUTTON");
-const tdRenameCancel = getEl("td-rename-cancel", "BUTTON");
-const tdMergeBar = getEl("td-merge-bar", "DIV");
-const tdMergeTitle = getEl("td-merge-title", "DIV");
-const tdMergeDesc = getEl("td-merge-desc", "DIV");
-const tdMergeConfirm = getEl("td-merge-confirm", "BUTTON");
-const tdMergeEdit = getEl("td-merge-edit", "BUTTON");
-const tdMergeCancel = getEl("td-merge-cancel", "BUTTON");
-const npMergeBar = getEl("np-merge-bar", "DIV");
-const npMergeConfirm = getEl("np-merge-confirm", "BUTTON");
 const tdMetaEl = getEl("td-meta", "DIV");
 const thPopList = getEl("collie-threads-list", "DIV");
 const superScroller = makeEl("super-scroller", "DIV");
 superScroller.appendChild(getEl("super-thread", "DIV"));
 tdRenameForm.hidden = true;
-tdMergeBar.hidden = true;
-npMergeBar.hidden = true;
+const pendingTimers = [];
 
 const store = new Map();
 const docListeners = new Map();
@@ -256,7 +296,8 @@ const win = {
   addEventListener() {}, removeEventListener() {}, dispatchEvent() {},
   Event: class { constructor(t) { this.type = t; } },
   CustomEvent: class { constructor(t, o) { this.type = t; this.detail = o?.detail; } },
-  setTimeout: (fn) => { return 1; }, clearTimeout() {},
+  setTimeout: (fn, ms) => { const entry = { fn, ms: Number(ms) || 0, active: true }; pendingTimers.push(entry); return entry; },
+  clearTimeout: (entry) => { if (entry && typeof entry === "object") entry.active = false; },
   setInterval: () => 1, clearInterval() {},
   queueMicrotask,
   requestAnimationFrame: () => 1, cancelAnimationFrame() {},
@@ -336,7 +377,8 @@ const injected = appSrc.replace(
   "    renderSuper: () => renderSuper(),\n" +
   "    setWorkerOpen(on) { activeWorkerKey = on ? \"wk-1\" : \"\"; wdDrawer.hidden = !on; },\n" +
   "    setNotesState(open, expanded) { notesOpen = open; notesExpanded = expanded; sidePaneActiveMode = \"threads\"; },\n" +
-  "    getNotesState: () => ({ notesOpen, notesExpanded, nbRename: !!nbRenameState, mergePending: !!topicMergePending }),\n" +
+  "    getNotesState: () => ({ notesOpen, notesExpanded, nbRename: !!nbRenameState, mergePending: !!topicMergePending, mergeHint: topicMergeHintEl, mergeState: topicMergePending }),\n" +
+  "    getNbRename: () => nbRenameState,\n" +
   "    switchNotesTab: (tab) => switchNotebookTab(tab),\n" +
   "    startNotesRename: (btn) => startNotesTopicRename(btn),\n" +
   "    validate: (raw, from) => validateTopicRenameValue(raw, from),\n" +
@@ -396,20 +438,86 @@ assert.ok(H, "test harness must attach");
   assert.equal(caseOnly.localConflict, "", "case-only rename of own topic must not report local collision");
   assert.equal(H.validate("release", "Old Topic").localConflict, "Release", "case-insensitive collision with another topic must be detected");
 
-  // 3) Drawer inline rename + Escape exits editing WITHOUT closing the drawer
+  // 3) Drawer inline rename: single-click #td-title works directly, #td-meta is NOT hijacked with preachy hints, and Escape exits without closing drawer
   H.openDrawer("e10");
   assert.equal(H.getActiveRoot(), "e10");
   assert.equal(tdDrawer.hidden, false);
-  tdRenameBtn.dispatchEvent({ type: "click" });
-  assert.equal(H.isEditing(), true);
+  const origMeta = tdMetaEl.textContent;
+  assert.ok(origMeta.length > 0, "drawer meta must show message count before editing");
+  tdTitleEl.dispatchEvent({ type: "click" });
+  assert.equal(H.isEditing(), true, "single-clicking renameable #td-title must enter inline rename mode");
   assert.equal(tdTitleInput.value, "Old Topic");
+  assert.equal(tdMetaEl.textContent, origMeta, "entering rename must NOT hijack #td-meta with preachy guidance text");
+  // Typing a 15-char title or locally colliding title must stay calm (zero #td-meta warning/hijack)
+  tdTitleInput.value = "一个比较长但完全合法的话题标题";
+  tdTitleInput.dispatchEvent({ type: "input" });
+  assert.equal(tdMetaEl.textContent, origMeta, "normal/long valid edit must keep #td-meta untouched");
+  assert.equal(tdMetaEl.classList.contains("is-rename-err"), false);
+  // Real error (>40 runes) lights up #td-meta.is-rename-err and restores origMeta when fixed
+  tdTitleInput.value = "a".repeat(41);
+  tdTitleInput.dispatchEvent({ type: "input" });
+  assert.equal(tdMetaEl.classList.contains("is-rename-err"), true, "over-limit error must show light error in #td-meta");
+  tdTitleInput.value = "Old Topic";
+  tdTitleInput.dispatchEvent({ type: "input" });
+  assert.equal(tdMetaEl.classList.contains("is-rename-err"), false);
+  assert.equal(tdMetaEl.textContent, origMeta, "valid input must restore original #td-meta");
+  // IME Enter must NOT prematurely submit
+  const callsBeforeIME = organizeCalls().length;
+  tdTitleInput.value = "新名字";
+  tdTitleInput.dispatchEvent({ type: "keydown", key: "Enter", isComposing: true });
+  tdTitleInput.dispatchEvent({ type: "keydown", key: "Enter", keyCode: 229 });
+  assert.equal(organizeCalls().length, callsBeforeIME, "IME confirming Enter must NOT trigger rename submission");
   doc.dispatchEvent({ type: "keydown", key: "Escape" });
   assert.equal(H.isEditing(), false, "Escape must exit inline edit mode");
   assert.equal(H.getActiveRoot(), "e10", "Escape during inline edit must NOT close the thread drawer");
   tdTitleEl.dispatchEvent({ type: "dblclick" });
-  assert.equal(H.isEditing(), true, "double-clicking #td-title must enter inline rename mode");
+  assert.equal(H.isEditing(), true, "double-clicking #td-title still enters inline rename mode");
 
-  // 4) Must-fix #1: Case-variant merge confirmation submits canonical merge_target ("Release"), NOT lowercase "release"
+  // 3b) Drawer blur auto-save & silent exit (no deadlock!)
+  const flushZeroTimers = async () => {
+    const batch = pendingTimers.splice(0, pendingTimers.length);
+    for (const t of batch) {
+      if (t.active && t.ms === 0) t.fn();
+    }
+    await new Promise((r) => setImmediate(r));
+  };
+  // Blur with unchanged text -> silently exits without HTTP call
+  doc.activeElement = doc.body;
+  tdTitleInput.value = "Old Topic";
+  const callsBeforeNoopBlur = organizeCalls().length;
+  tdTitleInput.dispatchEvent({ type: "blur" });
+  await flushZeroTimers();
+  assert.equal(H.isEditing(), false, "blur with unchanged title must silently exit");
+  assert.equal(organizeCalls().length, callsBeforeNoopBlur);
+  // Blur with empty text -> silently exits without HTTP call
+  tdTitleEl.dispatchEvent({ type: "click" });
+  tdTitleInput.value = "   ";
+  tdTitleInput.dispatchEvent({ type: "blur" });
+  await flushZeroTimers();
+  assert.equal(H.isEditing(), false, "blur with empty title must silently exit");
+  assert.equal(organizeCalls().length, callsBeforeNoopBlur);
+  // Blur with edited text -> auto-saves instead of getting stuck!
+  tdTitleEl.dispatchEvent({ type: "click" });
+  tdTitleInput.value = "Renamed On Blur";
+  nextOrganizeResp = { status: 200, body: { from: "Old Topic", to: "Renamed On Blur", entries: 2, root_id: "e10" } };
+  tdTitleInput.dispatchEvent({ type: "blur" });
+  await flushZeroTimers();
+  assert.equal(H.isEditing(), false, "blur with edited title must auto-save and exit edit mode");
+  assert.equal(organizeCalls()[organizeCalls().length - 1].body.to, "Renamed On Blur");
+  // Restore "Old Topic" state for subsequent tests
+  H.setSup({
+    chat_revision: 5,
+    entries: baseEntries,
+    pinned_topics: ["Old Topic"],
+    topics: [
+      { root_id: "e1", latest_id: "e1", latest_role: "user", latest_at: "2026-12-16T10:00:00Z", topic: "Release", title: "Release", total_count: 1, entry_ids: ["e1"] },
+      { root_id: "e10", latest_id: "e11", latest_role: "collie", latest_at: "2026-12-16T11:01:00Z", topic: "Old Topic", title: "Old Topic", total_count: 2, entry_ids: ["e10", "e11"], pinned: true },
+    ],
+    threads: [],
+  });
+  H.openDrawer("e10");
+
+  // 4) Must-fix #1: Case-variant 409 merge shows single-line dynamic .topic-merge-hint (2 frameless links) and submits canonical merge_target ("Release")
   nextOrganizeResp = {
     status: 409,
     body: {
@@ -429,13 +537,17 @@ assert.ok(H, "test harness must attach");
   };
   await H.submit("drawer", { rootId: "e10", fromTopic: "Old Topic" }, "release");
   assert.equal(organizeCalls()[organizeCalls().length - 1].body.reject_merge, true);
-  assert.equal(tdMergeBar.hidden, false);
-  assert.ok(tdMergeTitle.textContent.includes("Release") && tdMergeTitle.textContent.includes("14"));
-  assert.ok(tdMergeDesc.textContent.includes("1 个 Agent"));
+  const hint1 = H.getNotesState().mergeHint;
+  assert.ok(hint1, "409 merge conflict must mount lightweight dynamic .topic-merge-hint");
+  assert.equal(hint1.classList.contains("topic-merge-hint"), true);
+  assert.ok(hint1.children[0].textContent.includes("Release"), "merge hint must display canonical target name");
+  assert.equal(hint1.children[0].textContent.includes("1 个 Agent"), false, "merge hint must drop verbose migration ledger copy");
+  assert.ok(H.getNotesState().mergeState.confirmBtn && H.getNotesState().mergeState.cancelBtn, "merge hint must expose confirm and cancel links only");
 
-  // Escape dismisses merge bar without closing drawer
+  // Escape dismisses merge hint without closing drawer
   doc.dispatchEvent({ type: "keydown", key: "Escape" });
-  assert.equal(tdMergeBar.hidden, true);
+  assert.equal(H.getNotesState().mergePending, false);
+  assert.equal(H.getNotesState().mergeHint, null);
   assert.equal(H.getActiveRoot(), "e10");
 
   // Confirm merge submits canonical Title Case merge_target "Release"
@@ -444,7 +556,7 @@ assert.ok(H, "test harness must attach");
     status: 200,
     body: { from: "Old Topic", to: "Release", entries: 2, workers: 1, timers: 1, pinned: true, merge_target: "Release", target_entries: 14, root_id: "e1" },
   };
-  tdMergeConfirm.dispatchEvent({ type: "click" });
+  H.getNotesState().mergeState.confirmBtn.dispatchEvent({ type: "click" });
   await new Promise((r) => setImmediate(r));
   const mergeCall = organizeCalls()[organizeCalls().length - 1];
   assert.equal(mergeCall.body.from, "Old Topic");
@@ -565,22 +677,69 @@ assert.ok(H, "test harness must attach");
   assert.equal(threadRootCall.reject_merge, true);
   assert.equal(viewCalls().length, viewsBeforeUnnamed, "unnamed thread rename must NOT call /api/super/topics/view");
 
-  // 9) Must-fix #4: Escape in Notes inline edit / merge bar does NOT collapse Notes; switching Notes tab cancels nbRenameState; worker drawer yields Escape
+  // 9) Must-fix #4: Escape in Notes inline edit does NOT collapse Notes; switching Notes tab cancels nbRenameState;
+  //    Notes blur auto-saves & unblocks SSE; Notes 409 mounts hint next to edited row and outside pointerdown dismisses;
+  //    worker drawer yields Escape.
   H.reconcile({ chat_revision: 9, deleted_entries: ["e20"], entries: [], topics: [], threads: [] }); // close drawer
   H.setNotesState(true, true);
+  const fakeCard = makeEl("", "DIV");
+  fakeCard.classList.add("th-card");
   const fakeWrap = makeEl("", "DIV");
   fakeWrap.classList.add("th-row-wrap");
+  const fakeItem = makeEl("", "BUTTON");
+  fakeItem.classList.add("th-pop-item");
   const fakeBtn = makeEl("", "BUTTON");
   fakeBtn.dataset.thRenameRoot = "e10";
   fakeBtn.dataset.thRenameTopic = "Old Topic";
+  fakeWrap.appendChild(fakeItem);
   fakeWrap.appendChild(fakeBtn);
+  fakeCard.appendChild(fakeWrap);
   H.startNotesRename(fakeBtn);
   assert.equal(H.getNotesState().nbRename, true);
+  assert.equal(fakeItem.getAttribute("tabindex"), "-1", "Notes inline rename must keep .th-pop-item in layout (no height collapse) while neutralizing keyboard tab");
+  assert.equal(fakeItem.getAttribute("aria-hidden"), "true");
 
-  // Escape cancels nbRenameState WITHOUT collapsing expanded Notes!
+  // Escape cancels nbRenameState WITHOUT collapsing expanded Notes, and restores item attributes!
   doc.dispatchEvent({ type: "keydown", key: "Escape" });
   assert.equal(H.getNotesState().nbRename, false, "Escape must cancel Notes inline rename");
   assert.equal(H.getNotesState().notesExpanded, true, "Escape during Notes inline rename must NOT collapse Notes");
+  assert.equal(fakeItem.getAttribute("tabindex"), null);
+  assert.equal(fakeItem.getAttribute("aria-hidden"), null);
+
+  // Notes blur after editing auto-saves and NEVER freezes SSE menu updates!
+  H.setSup({
+    chat_revision: 12,
+    entries: baseEntries,
+    topics: [
+      { root_id: "e1", latest_id: "e1", latest_role: "user", latest_at: "2026-12-16T10:00:00Z", topic: "Release", title: "Release", total_count: 1, entry_ids: ["e1"] },
+      { root_id: "e10", latest_id: "e11", latest_role: "collie", latest_at: "2026-12-16T11:01:00Z", topic: "Old Topic", title: "Old Topic", total_count: 2, entry_ids: ["e10", "e11"] },
+    ],
+    threads: [],
+  });
+  H.startNotesRename(fakeBtn);
+  const nbInput1 = H.getNbRename().input;
+  nbInput1.value = "Blur Saved Topic";
+  doc.activeElement = doc.body;
+  nextOrganizeResp = { status: 200, body: { from: "Old Topic", to: "Blur Saved Topic", entries: 2, root_id: "e10" } };
+  nbInput1.dispatchEvent({ type: "blur" });
+  await flushZeroTimers();
+  assert.equal(H.getNotesState().nbRename, false, "Notes blur after editing must auto-save and exit rename so SSE never freezes");
+  assert.ok(thPopList.innerHTML.includes("Blur Saved Topic"), "Notes menu must re-render immediately after blur auto-save");
+
+  // Notes blur hitting 409 mounts .topic-merge-hint.is-notes right inside .th-card next to .th-row-wrap; outside pointerdown cancels cleanly
+  H.startNotesRename(fakeBtn);
+  const nbInput2 = H.getNbRename().input;
+  nbInput2.value = "release";
+  doc.activeElement = doc.body;
+  nextOrganizeResp = { status: 409, body: { code: "merge_conflict", from: "Old Topic", to: "release", merge_target: "Release", root_id: "e1" } };
+  nbInput2.dispatchEvent({ type: "blur" });
+  await flushZeroTimers();
+  const notesHint = H.getNotesState().mergeHint;
+  assert.ok(notesHint && notesHint.classList.contains("is-notes"), "Notes 409 conflict must mount .topic-merge-hint.is-notes");
+  assert.equal(notesHint.parentNode, fakeCard, "Notes 409 hint must mount right next to the edited row inside .th-card");
+  doc.dispatchEvent({ type: "pointerdown", target: doc.body });
+  assert.equal(H.getNotesState().mergePending, false, "outside pointerdown must dismiss Notes merge hint");
+  assert.equal(H.getNotesState().nbRename, false, "outside pointerdown must exit Notes rename and unblock SSE");
 
   // Switching Notes tab cancels nbRenameState so renderCollieThreadsMenu never freezes
   H.startNotesRename(fakeBtn);

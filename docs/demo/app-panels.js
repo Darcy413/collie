@@ -1308,7 +1308,7 @@ window.__collieRegisterPanels = function(__H) {
       <div class="int-toggle-row">
         <div class="tl">
           <b>${esc(tx("fs.feedbackThreadFollowUpTitle", "反馈群已参与话题免 @ 跟进"))}</b>
-          <small>${tx("fs.feedbackThreadFollowUpDescHtml", "默认关闭，仅作用于上方显式配置的只读反馈监听群。开启后，在反馈群内被 @Collie 触发或受控回群回复过的话题中，24 小时内同一话题下非白名单成员后续未 @Collie 的跟进消息也会以只读反馈送入主会话（需应用已开通 <code>im:message.group_msg</code> 权限；白名单本人仍需显式 @Collie 才会触发执行，自动忽略机器人自身消息）。")}</small>
+          <small>${tx("fs.feedbackThreadFollowUpDescHtml", "开启后，反馈群内 Collie 参与过的话题 24 小时内免 @ 跟进也会按只读反馈送入主会话（需 <code>im:message.group_msg</code> 权限；白名单执行仍需 @Collie）。")}</small>
         </div>
         <button type="button" class="switch" id="fs-feedback-thread-followup-sw" role="switch" aria-checked="${d.feedback_thread_follow_up ? "true" : "false"}" aria-label="${esc(tx("fs.feedbackThreadFollowUpTitle", "反馈群已参与话题免 @ 跟进"))}"></button>
       </div>

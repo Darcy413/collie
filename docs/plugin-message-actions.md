@@ -49,14 +49,10 @@ at runtime. `collie plugin validate` warns about unknown fields in the manifest
 and fails with `--strict`. Adding or changing an action declaration in a manifest
 requires confirmation during a plugin update.
 
-## Serve details on hover or activation
+## Serve details on activation
 
-Hovering over a button with a mouse for 280 ms opens a preview without moving
-keyboard focus. If the button moves during that time, the preview is cancelled.
-The preview stays open over the button or panel and closes 220 ms after the
-mouse leaves both. Dragging a text selection past the panel edge keeps it open.
-Click the button to pin the panel, even while it is loading. A tap or keyboard
-activation also opens a pinned panel. Activate the button again to close it.
+Click, tap, or keyboard-activate a message action button to open its details panel.
+Activate the button again to close it.
 
 Implement a side-effect-free GET handler at the declared path. The browser uses
 the authenticated, same-origin plugin proxy. The example above sends this request.

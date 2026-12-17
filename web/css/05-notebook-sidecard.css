@@ -855,12 +855,22 @@ html.is-idle .np-skel-bar { animation: none; }
     width: 24px; height: 24px; border-radius: 6px;
   }
   .notepane .th-rename-btn {
-    top: 15px; right: 32px;
+    top: 15px; right: 30px;
     width: 24px; height: 24px; border-radius: 6px;
   }
   .notepane .th-row-wrap.no-pin .th-rename-btn { right: 6px; }
   .notepane .th-pin-btn svg,
   .notepane .th-rename-btn svg { width: 12px; height: 12px; stroke-width: 1.75; }
+  @media (hover: hover) and (pointer: fine) {
+    .notepane .th-row-wrap:not(.is-renaming).has-rename:not(.no-pin):hover .th-pop-main,
+    .notepane .th-row-wrap:not(.is-renaming).has-rename:not(.no-pin):focus-within .th-pop-main { padding-right: 48px; }
+    .notepane .th-row-wrap:not(.is-renaming).has-rename.no-pin:hover .th-pop-main,
+    .notepane .th-row-wrap:not(.is-renaming).has-rename.no-pin:focus-within .th-pop-main,
+    .notepane .th-row-wrap:not(.is-renaming):not(.has-rename):not(.no-pin):hover .th-pop-main,
+    .notepane .th-row-wrap:not(.is-renaming):not(.has-rename):not(.no-pin):focus-within .th-pop-main { padding-right: 24px; }
+  }
+  .notepane .th-inline-form { top: 6px; left: 25px; right: 8px; }
+  .notepane .th-inline-form .th-inline-input { font-size: 13px; line-height: 1.45; }
   .notepane .th-wk-sub { padding-left: 25px; font-size: 12px; }
   .notepane .th-wk-sub-more { font-size: 10.5px; }
   .notepane .np-th-calm-sep { margin: 8px 4px; }

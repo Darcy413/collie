@@ -1428,7 +1428,7 @@ input[type=time]:hover::-webkit-calendar-picker-indicator, input[type=datetime-l
   #v-collie .composer, #v-ext .composer, #v-ext .ext-bar { background: var(--bg); z-index: 4; }
   #v-ext .d-head { position: relative; z-index: 6; }
   #thread-drawer .td-handle, #thread-drawer .td-head, #thread-drawer .td-workers { position: relative; z-index: 4; background: var(--bg); }
-  #thread-drawer .topic-merge-bar { position: relative; z-index: 4; }
+  #thread-drawer .topic-merge-hint { position: relative; z-index: 4; background: var(--bg); }
   #thread-drawer .td-foot { position: relative; z-index: 4; }
   .app.kb-flip-open .main { overflow: visible; clip-path: inset(0 0 -100vh 0); }
   .app.kb-flip-open .threadpane { clip-path: inset(0 0 -100vh 0 round 20px 20px 0 0); }
