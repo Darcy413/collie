@@ -108,7 +108,7 @@ func TestTopicOrganizeRenamesColdHistoryAndSearch(t *testing.T) {
 	}
 	result := topicTestDecode[topicOrganizeResult](t, env.call(http.MethodPost, topicOrganizePath,
 		topicOrganizeRequest{From: from, To: "  " + to + "  "}))
-	if want := (topicOrganizeResult{From: from, To: to, Entries: 3, Workers: 1, Timers: 1, Pinned: true}); result != want {
+	if want := (topicOrganizeResult{From: from, To: to, Entries: 3, Workers: 1, Timers: 1, Pinned: true, RootID: cold.ID}); result != want {
 		t.Fatalf("organization result = %+v, want %+v", result, want)
 	}
 	for i, q := range protected {
@@ -544,5 +544,227 @@ func TestTopicCLI(t *testing.T) {
 	}
 	if err := run("ls", "--limit=0"); err == nil {
 		t.Fatal("invalid limit was accepted")
+	}
+}
+
+func TestTopicOrganizeRejectMergeConflictAndColdHistory(t *testing.T) {
+	t.Parallel()
+	env := newTopicPinTestEnv(t)
+	sp := env.sp
+	now := time.Now().UTC().Truncate(time.Second)
+
+	// Put target topic "Release" into cold SQLite history outside the 600-entry window.
+	coldTarget := &Entry{ID: "e1", Role: "user", Thread: mainThread, Topic: "Release", Text: "Old release notes", At: now.Add(-2 * time.Hour)}
+	sp.st.Entries = append(sp.st.Entries, coldTarget)
+	for i := 2; i <= 602; i++ {
+		sp.st.Entries = append(sp.st.Entries, &Entry{ID: fmt.Sprintf("e%d", i), Role: "event", Thread: mainThread, At: now.Add(-time.Hour)})
+	}
+	srcEntry := &Entry{ID: "e603", Role: "user", Thread: mainThread, Topic: "Draft Notes", Text: "Current draft", At: now}
+	sp.st.Entries = append(sp.st.Entries, srcEntry)
+	sp.st.Seq = 605
+	sp.st.PinnedTopics = []string{"Draft Notes"}
+	sp.st.Workers["draft-agent"] = &Worker{Name: "draft-agent", Thread: mainThread, Topic: "Draft Notes", CreatedAt: now}
+	sp.st.Workers["rel-agent"] = &Worker{Name: "rel-agent", Thread: mainThread, Topic: "Release", CreatedAt: now.Add(-2 * time.Hour)}
+	sp.st.Timers = []*Timer{
+		{ID: "m604", Thread: mainThread, Topic: "Draft Notes", Spec: "in 1h", NextRun: now.Add(time.Hour), Enabled: true},
+		{ID: "m605", Thread: mainThread, Topic: "Release", Spec: "in 2h", NextRun: now.Add(2 * time.Hour), Enabled: true},
+	}
+	sp.markDirtyLocked()
+	if err := sp.flushErr(); err != nil {
+		t.Fatal(err)
+	}
+	if slices.ContainsFunc(sp.st.Entries, func(e *Entry) bool { return e.ID == coldTarget.ID }) {
+		t.Fatal("target entry must be evicted to cold history")
+	}
+
+	// Case-insensitive match against cold history returns 409 Conflict with full preview counts.
+	revBefore := sp.st.ChatRevision
+	genBefore := sp.sseGeneration()
+	rec := env.call(http.MethodPost, topicOrganizePath, topicOrganizeRequest{
+		From: "Draft Notes", To: "release", RejectMerge: true,
+	})
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("cold merge conflict status = %d, body = %s", rec.Code, rec.Body)
+	}
+	var conflict struct {
+		Error         string `json:"error"`
+		Code          string `json:"code"`
+		From          string `json:"from"`
+		To            string `json:"to"`
+		Entries       int    `json:"entries"`
+		Workers       int    `json:"workers"`
+		Timers        int    `json:"timers"`
+		Pinned        bool   `json:"pinned"`
+		DryRun        bool   `json:"dry_run"`
+		MergeTarget   string `json:"merge_target"`
+		TargetEntries int    `json:"target_entries"`
+		TargetWorkers int    `json:"target_workers"`
+		TargetTimers  int    `json:"target_timers"`
+		RootID        string `json:"root_id"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &conflict); err != nil {
+		t.Fatal(err)
+	}
+	if conflict.Code != "merge_conflict" || !conflict.DryRun || conflict.MergeTarget != "Release" ||
+		conflict.Entries != 1 || conflict.Workers != 1 || conflict.Timers != 1 || !conflict.Pinned ||
+		conflict.TargetEntries != 1 || conflict.TargetWorkers != 1 || conflict.TargetTimers != 1 ||
+		conflict.RootID != coldTarget.ID {
+		t.Fatalf("unexpected 409 conflict payload: %+v", conflict)
+	}
+	if sp.st.ChatRevision != revBefore || sp.sseGeneration() != genBefore || loadEntryByID(env.db, srcEntry.ID).Topic != "Draft Notes" {
+		t.Fatal("409 merge conflict mutated state or broadcast SSE")
+	}
+
+	// Confirming merge without RejectMerge commits cleanly and returns earlier merged root_id.
+	merged := topicTestDecode[topicOrganizeResult](t, env.call(http.MethodPost, topicOrganizePath, topicOrganizeRequest{
+		From: "Draft Notes", To: "Release",
+	}))
+	if merged.Entries != 1 || merged.Workers != 1 || merged.Timers != 1 || !merged.Pinned ||
+		merged.MergeTarget != "Release" || merged.TargetEntries != 1 || merged.RootID != coldTarget.ID {
+		t.Fatalf("confirmed merge result = %+v", merged)
+	}
+	if loadEntryByID(env.db, srcEntry.ID).Topic != "Release" {
+		t.Fatal("confirmed merge did not update source entry")
+	}
+}
+
+func TestTopicOrganizeCaseOnlyRenameAndUnnamedModeB(t *testing.T) {
+	t.Parallel()
+	env := newTopicPinTestEnv(t)
+	sp := env.sp
+	now := time.Now().UTC().Truncate(time.Second)
+
+	sp.st.Entries = []*Entry{
+		{ID: "e1", Role: "user", Thread: mainThread, Topic: "api", Text: "API design", At: now},
+		{ID: "e2", Role: "user", Thread: mainThread, Topic: "Draft", Text: "Upper", At: now.Add(time.Second)},
+		{ID: "e3", Role: "user", Thread: mainThread, Topic: "draft", Text: "Lower", At: now.Add(2 * time.Second)},
+		{ID: "e4", Role: "user", Thread: mainThread, Text: "Unnamed root", At: now.Add(3 * time.Second)},
+		{ID: "e5", Role: "collie", Thread: mainThread, Text: "Unnamed reply", Re: &Quote{Entry: "e4"}, At: now.Add(4 * time.Second)},
+	}
+	sp.st.Workers["unnamed-agent"] = &Worker{Name: "unnamed-agent", Thread: mainThread, OriginEntry: "e4", CreatedAt: now.Add(3 * time.Second)}
+	sp.st.PinnedTopics = []string{"api", "PinOnly"}
+	sp.st.Seq = 5
+	sp.markDirtyLocked()
+
+	// Pure case-only rename ("api" -> "API") has no other target items, so RejectMerge succeeds.
+	caseRes := topicTestDecode[topicOrganizeResult](t, env.call(http.MethodPost, topicOrganizePath, topicOrganizeRequest{
+		From: "api", To: "API", RejectMerge: true,
+	}))
+	if caseRes.Entries != 1 || caseRes.MergeTarget != "" || caseRes.TargetEntries != 0 || caseRes.RootID != "e1" || !caseRes.Pinned {
+		t.Fatalf("case-only rename = %+v", caseRes)
+	}
+
+	// Renaming "Draft" -> "draft" when a distinct "draft" entry already exists MUST trigger 409.
+	dupRec := env.call(http.MethodPost, topicOrganizePath, topicOrganizeRequest{
+		From: "Draft", To: "draft", RejectMerge: true,
+	})
+	if dupRec.Code != http.StatusConflict {
+		t.Fatalf("distinct case-variant merge expected 409, got %d: %s", dupRec.Code, dupRec.Body)
+	}
+
+	// Mode B naming an unnamed thread against an existing topic triggers 409.
+	modeBConflict := env.call(http.MethodPost, topicOrganizePath, topicOrganizeRequest{
+		To: "API", Entries: []string{"e4", "e5"}, Workers: []string{"unnamed-agent"}, RejectMerge: true,
+	})
+	if modeBConflict.Code != http.StatusConflict {
+		t.Fatalf("Mode B merge conflict expected 409, got %d: %s", modeBConflict.Code, modeBConflict.Body)
+	}
+
+	// Mode B naming an unnamed thread against a pin-only existing topic also triggers 409.
+	pinConflict := env.call(http.MethodPost, topicOrganizePath, topicOrganizeRequest{
+		To: "PinOnly", Entries: []string{"e4", "e5"}, RejectMerge: true,
+	})
+	if pinConflict.Code != http.StatusConflict {
+		t.Fatalf("pin-only target conflict expected 409, got %d: %s", pinConflict.Code, pinConflict.Body)
+	}
+
+	// Mode B naming an unnamed thread to a fresh topic name commits cleanly with RejectMerge.
+	named := topicTestDecode[topicOrganizeResult](t, env.call(http.MethodPost, topicOrganizePath, topicOrganizeRequest{
+		To: "Build Logs", Entries: []string{"e4", "e5"}, Workers: []string{"unnamed-agent"}, RejectMerge: true,
+	}))
+	if named.Entries != 2 || named.Workers != 1 || named.MergeTarget != "" || named.RootID != "e4" {
+		t.Fatalf("Mode B unnamed upgrade = %+v", named)
+	}
+	if loadEntryByID(env.db, "e4").Topic != "Build Logs" || loadEntryByID(env.db, "e5").Topic != "Build Logs" ||
+		sp.st.Workers["unnamed-agent"].Topic != "Build Logs" {
+		t.Fatal("Mode B unnamed upgrade did not persist topic on entries and worker")
+	}
+}
+
+func TestTopicOrganizeThreadRootResolvesColdChainAndWorkersAtomically(t *testing.T) {
+	t.Parallel()
+	env := newTopicPinTestEnv(t)
+	sp := env.sp
+	now := time.Now().UTC().Truncate(time.Second)
+
+	// Unnamed chain spanning cold SQLite history (e1 root + e2 cold reply) and
+	// live working set (e603 reply), plus an owned worker and untagged worker timer.
+	coldRoot := &Entry{ID: "e1", Role: "user", Thread: mainThread, Text: "Why did build fail?", At: now.Add(-2 * time.Hour)}
+	coldReply := &Entry{ID: "e2", Role: "collie", Thread: mainThread, Text: "Dispatching agent", Re: &Quote{Entry: "e1"}, At: now.Add(-119 * time.Minute)}
+	existingTarget := &Entry{ID: "e3", Role: "user", Thread: mainThread, Topic: "Release", Text: "Existing target", At: now.Add(-118 * time.Minute)}
+	sp.st.Entries = append(sp.st.Entries, coldRoot, coldReply, existingTarget)
+	for i := 4; i <= 602; i++ {
+		sp.st.Entries = append(sp.st.Entries, &Entry{ID: fmt.Sprintf("e%d", i), Role: "event", Thread: mainThread, At: now.Add(-time.Hour)})
+	}
+	warmReply := &Entry{ID: "e603", Role: "user", Thread: mainThread, Text: "Any update?", Re: &Quote{Entry: "e2"}, At: now}
+	sp.st.Entries = append(sp.st.Entries, warmReply)
+	sp.st.Seq = 605
+	sp.st.Workers["chain-agent"] = &Worker{Name: "chain-agent", Thread: mainThread, OriginEntry: "e1", CreatedAt: now.Add(-119 * time.Minute)}
+	sp.st.Timers = []*Timer{
+		{ID: "m604", Thread: mainThread, Target: "chain-agent", Spec: "in 1h", NextRun: now.Add(time.Hour), Enabled: true},
+	}
+	sp.markDirtyLocked()
+	if err := sp.flushErr(); err != nil {
+		t.Fatal(err)
+	}
+	if slices.ContainsFunc(sp.st.Entries, func(e *Entry) bool { return e.ID == coldRoot.ID || e.ID == coldReply.ID }) {
+		t.Fatal("cold chain root/reply must be outside the live working set")
+	}
+
+	// Validation: invalid thread_root or mixed modes -> 400; missing entry -> 404.
+	for _, bad := range []topicOrganizeRequest{
+		{ThreadRoot: "not-an-entry", To: "Build"},
+		{From: "Release", ThreadRoot: "e1", To: "Build"},
+		{ThreadRoot: "e1", Entries: []string{"e1"}, To: "Build"},
+	} {
+		if rec := env.call(http.MethodPost, topicOrganizePath, bad); rec.Code != http.StatusBadRequest {
+			t.Fatalf("invalid thread_root request %+v returned %d: %s", bad, rec.Code, rec.Body)
+		}
+	}
+	if rec := env.call(http.MethodPost, topicOrganizePath, topicOrganizeRequest{ThreadRoot: "e9999", To: "Build"}); rec.Code != http.StatusNotFound {
+		t.Fatalf("missing thread_root returned %d: %s", rec.Code, rec.Body)
+	}
+
+	// RejectMerge against existing cold topic "Release" returns 409 with full chain counts (3 entries, 1 worker, 1 timer).
+	conflictRec := env.call(http.MethodPost, topicOrganizePath, topicOrganizeRequest{
+		ThreadRoot: "e603", To: "release", RejectMerge: true,
+	})
+	if conflictRec.Code != http.StatusConflict {
+		t.Fatalf("thread_root merge conflict status = %d, body = %s", conflictRec.Code, conflictRec.Body)
+	}
+	var conflict map[string]any
+	if err := json.Unmarshal(conflictRec.Body.Bytes(), &conflict); err != nil {
+		t.Fatal(err)
+	}
+	if conflict["code"] != "merge_conflict" || conflict["merge_target"] != "Release" ||
+		int(conflict["entries"].(float64)) != 3 || int(conflict["workers"].(float64)) != 1 || int(conflict["timers"].(float64)) != 1 ||
+		int(conflict["target_entries"].(float64)) != 1 {
+		t.Fatalf("unexpected thread_root 409 payload: %+v", conflict)
+	}
+
+	// Naming the unnamed chain via tail seed e603 atomically tags e1, e2 (cold), e603 (warm), chain-agent, and m604.
+	named := topicTestDecode[topicOrganizeResult](t, env.call(http.MethodPost, topicOrganizePath, topicOrganizeRequest{
+		ThreadRoot: "e603", To: "Build Triage", RejectMerge: true,
+	}))
+	if named.Entries != 3 || named.Workers != 1 || named.Timers != 1 || named.RootID != "e1" || named.MergeTarget != "" {
+		t.Fatalf("thread_root organize result = %+v", named)
+	}
+	for _, id := range []string{"e1", "e2", "e603"} {
+		if row := loadEntryByID(env.db, id); row == nil || row.Topic != "Build Triage" {
+			t.Fatalf("entry %s topic not updated: %+v", id, row)
+		}
+	}
+	if sp.st.Workers["chain-agent"].Topic != "Build Triage" || sp.st.Timers[0].Topic != "Build Triage" {
+		t.Fatalf("worker/timer topic not updated: worker=%q timer=%q", sp.st.Workers["chain-agent"].Topic, sp.st.Timers[0].Topic)
 	}
 }

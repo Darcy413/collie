@@ -782,6 +782,17 @@
   bindCompositionGuard($("#super-input"));
   bindCompositionGuard($("#td-input"));
 
+  var sseStreamOffline = false;
+  function setSseStreamOffline(offline) {
+    const next = !!offline;
+    if (sseStreamOffline === next) return;
+    sseStreamOffline = next;
+    if (booted && !cachePreAuth) {
+      try { if (view === "collie") renderSuper({ busyTimer: true }); } catch {}
+      try { if (activeThreadRoot) syncThreadDrawer(); } catch {}
+      try { renderCollieThreadsMenu?.(); } catch {}
+    }
+  }
   function setConnDotState(online) {
     const isOn = !!online;
     for (const el of [$("#conn"), $("#rail-conn")]) {
@@ -1052,7 +1063,10 @@
     const ev = new EventSource(sseQS ? `/api/events?${sseQS}` : "/api/events");
     let lastSuperRaw = "", lastStateRaw = "", evHadError = false;
     const touchSSE = () => {
-      if (liveEv === ev) lastSSEActivityAt = Date.now();
+      if (liveEv === ev) {
+        lastSSEActivityAt = Date.now();
+        setSseStreamOffline(false);
+      }
     };
     ev.addEventListener("ping", touchSSE);
     ev.addEventListener("super", (e) => {
@@ -1135,6 +1149,7 @@
       clearTimeout(liveEvOfflineTimer);
       liveEvOfflineTimer = 0;
       setConnDotState(true);
+      setSseStreamOffline(false);
       if (!window.__collieDemo) {
         const activeUpd = typeof hubUpdatePhase === "function" && (hubUpdatePhase() === "queued" || hubUpdatePhase() === "restarting");
         void checkUpdates(wasReconnect || activeUpd ? undefined : { minAgeMs: 5000 });
@@ -1146,7 +1161,10 @@
       if (!liveEvOfflineTimer) {
         liveEvOfflineTimer = setTimeout(() => {
           liveEvOfflineTimer = 0;
-          if (!isLoginVisible() && liveEv?.readyState !== esOpenState()) setConnDotState(false);
+          if (!isLoginVisible() && liveEv?.readyState !== esOpenState()) {
+            setConnDotState(false);
+            setSseStreamOffline(true);
+          }
         }, 2000);
       }
       // Arm resume anchor even during CONNECTING auto-reconnect so unread arriving
@@ -1181,6 +1199,7 @@
       stopTlLiveTicker(wdTh);
       stopTlLiveTicker(mainTh);
       stopSuperWorkingRotate();
+      stopRouterHealthTick();
       stopPhrasePreview();
       lastHiddenAt = Date.now();
       flushSnapCacheWrite();
@@ -1189,6 +1208,7 @@
     if (wdTh?._hasRunningStep && !$("#worker-drawer")?.hidden) syncTlLiveTicker(wdTh);
     if (mainTh?._hasRunningStep && view === "pane") syncTlLiveTicker(mainTh);
     if (superWorkingTurnActive && view === "collie") scheduleSuperWorkingRotate();
+    resumeRouterHealthTickIfActive();
     syncPhrasePreviewForVisibility();
     if (isLoginVisible()) {
       trySelfHealFromLogin();

@@ -400,6 +400,7 @@
     }
     try { renderSide(); } catch {}
     try { renderSuper({ force: true }); } catch {}
+    try { invalidateCollieThreadsMenu?.(); renderCollieThreadsMenu?.(); } catch {}
     try { renderThreadDrawer(); } catch {}
     try { window.__collieRefreshSearchResults?.(); } catch {}
     try { syncReplyDraftWho(); } catch {}
@@ -1636,6 +1637,7 @@
       const err = new Error(data.error || fallback || res.statusText || `HTTP ${res.status}`);
       err.status = res.status;
       if (data && typeof data.code === "string") err.code = data.code;
+      if (data && typeof data === "object") err.data = data;
       throw err;
     }
     if (snapTicket) {
@@ -3691,6 +3693,17 @@
   bindCompositionGuard($("#super-input"));
   bindCompositionGuard($("#td-input"));
 
+  var sseStreamOffline = false;
+  function setSseStreamOffline(offline) {
+    const next = !!offline;
+    if (sseStreamOffline === next) return;
+    sseStreamOffline = next;
+    if (booted && !cachePreAuth) {
+      try { if (view === "collie") renderSuper({ busyTimer: true }); } catch {}
+      try { if (activeThreadRoot) syncThreadDrawer(); } catch {}
+      try { renderCollieThreadsMenu?.(); } catch {}
+    }
+  }
   function setConnDotState(online) {
     const isOn = !!online;
     for (const el of [$("#conn"), $("#rail-conn")]) {
@@ -3961,7 +3974,10 @@
     const ev = new EventSource(sseQS ? `/api/events?${sseQS}` : "/api/events");
     let lastSuperRaw = "", lastStateRaw = "", evHadError = false;
     const touchSSE = () => {
-      if (liveEv === ev) lastSSEActivityAt = Date.now();
+      if (liveEv === ev) {
+        lastSSEActivityAt = Date.now();
+        setSseStreamOffline(false);
+      }
     };
     ev.addEventListener("ping", touchSSE);
     ev.addEventListener("super", (e) => {
@@ -4044,6 +4060,7 @@
       clearTimeout(liveEvOfflineTimer);
       liveEvOfflineTimer = 0;
       setConnDotState(true);
+      setSseStreamOffline(false);
       if (!window.__collieDemo) {
         const activeUpd = typeof hubUpdatePhase === "function" && (hubUpdatePhase() === "queued" || hubUpdatePhase() === "restarting");
         void checkUpdates(wasReconnect || activeUpd ? undefined : { minAgeMs: 5000 });
@@ -4055,7 +4072,10 @@
       if (!liveEvOfflineTimer) {
         liveEvOfflineTimer = setTimeout(() => {
           liveEvOfflineTimer = 0;
-          if (!isLoginVisible() && liveEv?.readyState !== esOpenState()) setConnDotState(false);
+          if (!isLoginVisible() && liveEv?.readyState !== esOpenState()) {
+            setConnDotState(false);
+            setSseStreamOffline(true);
+          }
         }, 2000);
       }
       // Arm resume anchor even during CONNECTING auto-reconnect so unread arriving
@@ -4090,6 +4110,7 @@
       stopTlLiveTicker(wdTh);
       stopTlLiveTicker(mainTh);
       stopSuperWorkingRotate();
+      stopRouterHealthTick();
       stopPhrasePreview();
       lastHiddenAt = Date.now();
       flushSnapCacheWrite();
@@ -4098,6 +4119,7 @@
     if (wdTh?._hasRunningStep && !$("#worker-drawer")?.hidden) syncTlLiveTicker(wdTh);
     if (mainTh?._hasRunningStep && view === "pane") syncTlLiveTicker(mainTh);
     if (superWorkingTurnActive && view === "collie") scheduleSuperWorkingRotate();
+    resumeRouterHealthTickIfActive();
     syncPhrasePreviewForVisibility();
     if (isLoginVisible()) {
       trySelfHealFromLogin();
@@ -9109,6 +9131,7 @@
       else hideSearchPanel();
       closeCollieMenus();
       closeCollieThreadsPop({ sync: false });
+      stopRouterHealthTick();
       drawerShell().closeAllForRouteLeave();
     }
     if (next !== "pane" || id !== current) disarmInterrupt("detail");
@@ -9579,6 +9602,12 @@
     }
     const st = (r && r.status) || "idle";
     if (st === "working" || st === "waiting") {
+      if (r && r.health === "stuck") {
+        return { dot: "error", human: tx("collie.head.stuck", "疑似卡住"), active: true, warn: false, health: "stuck", pct, handover: false };
+      }
+      if (r && r.health === "slow") {
+        return { dot: "warn", human: tx("collie.head.slow", "处理较久"), active: true, warn: false, health: "slow", pct, handover: false };
+      }
       if (r && r.turn_kind === "background") {
         return { dot: "working", human: tx("collie.head.background", "后台处理中"), active: false, warn: false, pct, handover: false };
       }
@@ -15817,7 +15846,11 @@
     const title = topic.title || topic.topic || tx("drawer.threadTitle", "话题线");
     return {
       rootId, root, latest, list, entryIDs: ids,
-      missingRoot: !root && topic.total_count > 1 ? { ...topic.missing_root, id: rootId } : null,
+      missingRoot: !root && !topic.has_older && (topic.missing_root || (topic.has_older == null && topic.total_count > 1))
+        ? { ...topic.missing_root, id: rootId } : null,
+      paged: topic.has_older != null,
+      hasOlder: !!topic.has_older,
+      hasNewer: !!topic.has_newer,
       topic: topic.topic || "",
       topicKey: normalizeTopicKey(topic.topic),
       _pinKey: !topic.topic && topic.pinned ? normalizePinnedTopicKey(title) : "",
@@ -15825,10 +15858,13 @@
       fullTitle: topic.full_title || title,
       preview: topic.preview ? threadWhoLabel({ role: topic.preview_role || latest.role }) + "：" + topic.preview : "",
       totalCount: topic.total_count,
+      totalUnknown: !!topic.totalUnknown,
       localOnly: !!topic.localOnly,
       replyCount: topic.reply_count ?? Math.max(0, topic.total_count - 1),
       branchCount: topic.branch_count || 0,
       hasInPlace: !!topic.has_in_place,
+      routerBusy: !!topic.router_busy,
+      routerBusySince: topic.router_busy_since || "",
       workerLinks: topic.worker_links || {},
       workerLinksTrimmed: !!topic.worker_links_trimmed,
       workers: topic.workers || [],
@@ -15865,9 +15901,28 @@
     };
     for (const t of threads || []) add(t);
     for (const t of topics || []) add(t);
+    // A drawer page may overlap the tail snapshot or have an older root.
     if (detail) {
-      const existing = allThreads.get(detail.root_id);
-      if (existing) {
+      const existing = allThreads.get(detail.root_id)
+        || (detail.entry_ids?.reduce((found, id) => found || allThreads.get(allMsgToRoot.get(id)), null))
+        || (detail.topic ? [...allThreads.values()].find((th) => th.topicKey && th.topicKey === normalizeTopicKey(detail.topic)) : null);
+      if (detail.has_older != null) {
+        add(detail);
+        const paged = allThreads.get(detail.root_id);
+        if (paged && existing) {
+          if (existing.routerBusy) paged.routerBusy = true;
+          if (existing.routerBusySince && (!paged.routerBusySince || existing.routerBusySince < paged.routerBusySince)) {
+            paged.routerBusySince = existing.routerBusySince;
+          }
+          if (existing.workerLinks && typeof existing.workerLinks === "object") {
+            paged.workerLinks = { ...(paged.workerLinks || {}), ...existing.workerLinks };
+          }
+          if (Array.isArray(existing.workers) && existing.workers.length) {
+            paged.workers = Array.from(new Set([...(paged.workers || []), ...existing.workers]));
+          }
+          paged.workerLinksTrimmed = false;
+        }
+      } else if (existing) {
         if (detail.worker_links && typeof detail.worker_links === "object") {
           existing.workerLinks = { ...detail.worker_links, ...(existing.workerLinks || {}) };
         }
@@ -15884,7 +15939,7 @@
       if (allMsgToRoot.has(id)) continue;
       const target = entry._localId && entry.re?.entry;
       const th = target ? allThreads.get(allMsgToRoot.get(target)) : null;
-      if (th && !topicsConflict(entry.topic, th.topic)) {
+      if (th && !th.hasNewer && !topicsConflict(entry.topic, th.topic)) {
         th.list.push(entry);
         th.hasInPlace ||= !!entry.in_place;
         th.totalCount++;
@@ -16415,11 +16470,13 @@
     olderMore = true;
     olderCommitChainLatch = false;
     cancelOlderRecheckRAF();
-    tdEntries = [];
+    if (!activeThreadRoot) {
+      tdEntries = [];
+      tdRootFetchTried.clear();
+    }
     _chatEntriesCache = null;
     _knownEntriesCache = null;
     _lastRenderedSuperEntries = null;
-    tdRootFetchTried.clear();
     if (distBefore <= 1) {
       renderSuper({ noEnterAnim: true });
     } else {
@@ -16467,15 +16524,16 @@
     tdEntries = patchArr(tdEntries);
     if (changed) invalidateEntryCaches();
   }
-  function mergeTdEntries(batch) {
+  function mergeTdEntries(batch, pageIds = []) {
     if (!Array.isArray(batch) || !batch.length) return false;
-    ingestEntryFileMeta(batch);
+    if (typeof ingestEntryFileMeta === "function") ingestEntryFileMeta(batch);
     const byId = new Map();
     for (let i = 0; i < tdEntries.length; i++) if (tdEntries[i]?.id) byId.set(tdEntries[i].id, tdEntries[i]);
     for (let i = 0; i < batch.length; i++) if (batch[i]?.id) byId.set(batch[i].id, batch[i]);
     const merged = [...byId.values()].sort((a, b) => entryIdNum(a.id) - entryIdNum(b.id));
     if (merged.length > TD_CACHE_MAX) {
       const keepIds = new Set(batch.map((e) => e?.id).filter(Boolean));
+      for (const id of pageIds) keepIds.add(id);
       // Pin the current fetch within the drawer cache, including long topics.
       let drop = merged.length - Math.max(TD_CACHE_MAX, keepIds.size);
       tdEntries = merged.filter((entry) => {
@@ -16496,8 +16554,10 @@
     anchorWin = null;
     older = [];
     olderMore = hadHist ? true : (sup.earlier ? true : null);
-    tdEntries = [];
-    tdRootFetchTried.clear();
+    if (!activeThreadRoot) {
+      tdEntries = [];
+      tdRootFetchTried.clear();
+    }
     invalidateEntryCaches();
     _lastRenderedSuperEntries = null;
   }
@@ -16889,7 +16949,7 @@
       const revision = sup.chat_revision;
       const r = await api(url);
       batch = r.entries || [];
-      ingestEntryFileMeta(batch);
+      if (typeof ingestEntryFileMeta === "function") ingestEntryFileMeta(batch);
       hasMoreOlder = batch.length ? !!(r.has_older ?? r.more) : false;
       fetched = revision === sup.chat_revision && !isCanceled?.();
     } catch (e) { if (!isCanceled?.()) toast(e.message, "attn"); }
@@ -16941,7 +17001,7 @@
       const r = await api(`/api/super/earlier?after=${encodeURIComponent(last.id)}&limit=${ANCHOR_WIN_PAGE}`);
       if (revision === sup.chat_revision && anchorWin) {
         const batch = r.entries || [];
-        ingestEntryFileMeta(batch);
+        if (typeof ingestEntryFileMeta === "function") ingestEntryFileMeta(batch);
         const hasMoreNewer = batch.length ? !!(r.has_newer ?? r.more) : false;
         if (keepPos && scroller) {
           const anc = captureCollieAnchor(scroller);
@@ -17006,8 +17066,10 @@
       if (revision !== sup.chat_revision || isCanceled?.()) return false;
       const batch = r.entries || [];
       const inPlaceEntries = Array.isArray(r.inplace_entries) ? r.inplace_entries : [];
-      ingestEntryFileMeta(batch);
-      ingestEntryFileMeta(inPlaceEntries);
+      if (typeof ingestEntryFileMeta === "function") {
+        ingestEntryFileMeta(batch);
+        ingestEntryFileMeta(inPlaceEntries);
+      }
       if (batch.length && batch.some((x) => x?.id === targetId)) {
         const hasOlder = !!(r.has_older ?? r.more);
         const hasNewer = !!r.has_newer;
@@ -22212,6 +22274,203 @@
       renderSuper({ busyTimer: true, wkRotate: true });
     }, delayMs);
   }
+  var routerNudgeInFlight = false;
+  var routerHealthTickTimer = 0;
+  function isHubDisconnected() {
+    return typeof sseStreamOffline === "boolean" && sseStreamOffline;
+  }
+  function formatCompactDuration(ms, opts = null) {
+    const secs = Math.max(1, Math.floor((Number(ms) || 0) / 1000));
+    if (secs < 60) return `${secs}s`;
+    const mins = Math.floor(secs / 60);
+    const rem = secs % 60;
+    if (opts?.short || mins >= 10 || rem === 0) return `${mins}m`;
+    return `${mins}m ${rem}s`;
+  }
+  function resolveRouterHealthInfo(r, opts = null) {
+    const now = typeof opts?.now === "number" ? opts.now : Date.now();
+    const fallbackStartMs = toValidTs(opts?.fallbackSince);
+    const startedMs = toValidTs(r?.turn_started_at) || fallbackStartMs;
+    const lastProgMs = toValidTs(r?.last_progress_at) || startedMs;
+    const elapsedMs = startedMs > 0 ? Math.max(0, now - startedMs) : 0;
+    const silentMs = lastProgMs > 0 ? Math.max(0, now - lastProgMs) : 0;
+    const isRetrying = !!(r && r.activity === "retrying") || !!opts?.retrying;
+    const rawHealth = String(r?.health || "").trim().toLowerCase();
+    const health = (rawHealth === "stuck" || rawHealth === "slow" || rawHealth === "active")
+      ? rawHealth
+      : (isRetrying ? "slow" : "active");
+    return {
+      health,
+      startedMs,
+      lastProgMs,
+      elapsedMs,
+      silentMs,
+      isRetrying,
+      nudged: !!r?.nudged,
+      stallMinutes: Number(r?.stall_minutes) || 0,
+      paneId: String(r?.pane_id || "").trim(),
+    };
+  }
+  function stopRouterHealthTick() {
+    if (routerHealthTickTimer) {
+      clearTimeout(routerHealthTickTimer);
+      routerHealthTickTimer = 0;
+    }
+  }
+  var routerHealthTickStep = 0;
+  function resumeRouterHealthTickIfActive() {
+    if (document.hidden || view !== "collie" || isHubDisconnected()) return;
+    const tdWk = $("#td-working");
+    if (activeThreadRoot && tdWk && !tdWk.hidden) {
+      refreshThreadWorkingLive?.();
+      return;
+    }
+    if (superBusyShown?.health === "slow" || superBusyShown?.health === "stuck") {
+      scheduleRouterHealthTick();
+    }
+  }
+  function scheduleRouterHealthTick() {
+    if (routerHealthTickTimer || document.hidden || view !== "collie" || isHubDisconnected()) return;
+    const tdWk = $("#td-working");
+    const hasTd = !!(activeThreadRoot && tdWk && !tdWk.hidden);
+    const delayMs = hasTd ? 1000 : 5000;
+    routerHealthTickTimer = setTimeout(() => {
+      routerHealthTickTimer = 0;
+      if (document.hidden || view !== "collie" || isHubDisconnected()) return;
+      const curTdWk = $("#td-working");
+      const curSupWk = $("#super-working");
+      const needTd = !!(activeThreadRoot && curTdWk && !curTdWk.hidden);
+      const needSup = !!(curSupWk && !curSupWk.hidden && (superBusyShown?.health === "slow" || superBusyShown?.health === "stuck"));
+      routerHealthTickStep = (routerHealthTickStep + 1) % 5;
+      if (needTd && typeof refreshThreadWorkingLive === "function") refreshThreadWorkingLive();
+      if (needSup && (!needTd || routerHealthTickStep === 0)) renderSuper({ busyTimer: true });
+      if (needTd || needSup) scheduleRouterHealthTick();
+    }, delayMs);
+  }
+  async function triggerRouterNudge() {
+    if (routerNudgeInFlight) return;
+    routerNudgeInFlight = true;
+    try { if (view === "collie") renderSuper({ busyTimer: true }); } catch {}
+    try { if (activeThreadRoot && typeof syncThreadDrawer === "function") syncThreadDrawer({ skipMeta: true }); } catch {}
+    try {
+      await api("/api/super/router/nudge", { method: "POST", body: {} });
+      toast(tx("collie.typing.nudgeSent", "已向 {name} 发送打断并续跑指令", { name: identityDisplayName() }));
+    } catch (err) {
+      if (err?.message) toast(err.message, "attn");
+    } finally {
+      routerNudgeInFlight = false;
+      try { if (view === "collie") renderSuper({ busyTimer: true }); } catch {}
+      try { if (activeThreadRoot && typeof syncThreadDrawer === "function") syncThreadDrawer({ skipMeta: true }); } catch {}
+    }
+  }
+  function renderRouterStuckActionsHTML(paneId) {
+    const viewLbl = tx("collie.typing.viewTerminal", "查看终端");
+    const nudgeLbl = routerNudgeInFlight
+      ? tx("collie.typing.nudging", "正在续跑…")
+      : tx("collie.typing.nudge", "打断并续跑");
+    const termHtml = paneId
+      ? `<a class="im-act is-term" href="#/p/${esc(encodeURIComponent(paneId))}" data-router-term="${esc(paneId)}">${esc(viewLbl)}</a>`
+      : "";
+    return `<div class="im-actions">${termHtml}<button type="button" class="im-act is-nudge" data-router-nudge="1"${routerNudgeInFlight ? " disabled" : ""}>${esc(nudgeLbl)}</button></div>`;
+  }
+  function isCompactTypingState(info) {
+    return !!(info && !info.offline && (
+      info.phase === "queued"
+      || info.phase === "waking"
+      || (info.phase === "working" && info.health !== "slow" && info.health !== "stuck")
+    ));
+  }
+  function formatCompactTypingTip(info) {
+    const name = identityDisplayName();
+    if (info.phase === "waking" || info.phase === "queued") {
+      const base = info.phase === "waking"
+        ? tx("collie.typing.waking", "{name} 正在醒来…", { name })
+        : tx("collie.typing.queued", "排队等待 {name} 接手…", { name });
+      return info.elapsedMs >= 1000 ? `${base} · ${formatCompactDuration(info.elapsedMs)}` : base;
+    }
+    const base = tx("collie.typing.processing", "{name} 正在处理…", { name });
+    const parts = [base];
+    if (info.elapsedMs >= 1000) parts.push(formatCompactDuration(info.elapsedMs));
+    if (info.busyTopicCount > 1) parts.push(tx("collie.typing.multiTopic", "正并行处理 {n} 个话题", { n: info.busyTopicCount }));
+    return parts.join(" · ");
+  }
+  function formatSlowTypingMeta(info) {
+    if (!info.isRetrying && info.silentMs >= 60000) {
+      return tx("collie.typing.slowMeta", "已 {elapsed} · 静默 {silent}", {
+        elapsed: formatCompactDuration(info.elapsedMs),
+        silent: formatCompactDuration(info.silentMs, { short: true }),
+      });
+    }
+    if (info.elapsedMs >= 1000) {
+      return tx("collie.typing.elapsedMeta", "已 {elapsed}", { elapsed: formatCompactDuration(info.elapsedMs) });
+    }
+    return "";
+  }
+  function formatStuckTypingText(info) {
+    const name = identityDisplayName();
+    if (info.nudged) {
+      return tx("collie.typing.stuckNudged", "{name} 疑似卡住 · 续跑后仍无新输出", { name });
+    }
+    const silentStr = formatCompactDuration(Math.max(info.silentMs, 60000), { short: true });
+    return tx("collie.typing.stuck", "{name} 疑似卡住 · {silent} 无新输出", { name, silent: silentStr });
+  }
+  function patchRouterTypingBubbleInPlace(hostEl, info) {
+    if (!hostEl || !info || info.offline) return;
+    if (isCompactTypingState(info)) {
+      const bubble = hostEl.querySelector?.(".im-bubble.is-compact");
+      if (!bubble) return;
+      const tip = formatCompactTypingTip(info);
+      if (bubble._imLastTip === tip) return;
+      bubble._imLastTip = tip;
+      bubble.setAttribute?.("data-tip", tip);
+      bubble.setAttribute?.("aria-label", tip);
+      return;
+    }
+    if (info.health === "slow") {
+      const metaEl = hostEl.querySelector?.(".im-meta-tag.is-slow");
+      if (!metaEl) return;
+      const nextMeta = formatSlowTypingMeta(info);
+      metaEl.hidden = !nextMeta;
+      if (metaEl.textContent !== nextMeta) metaEl.textContent = nextMeta;
+      return;
+    }
+    if (info.health === "stuck") {
+      const txtEl = hostEl.querySelector?.(".im-text");
+      if (!txtEl) return;
+      const nextTxt = formatStuckTypingText(info);
+      if (txtEl.textContent !== nextTxt) txtEl.textContent = nextTxt;
+    }
+  }
+  function renderRouterTypingBubbleHTML(info) {
+    const name = identityDisplayName();
+    if (info.offline) {
+      const txt = tx("collie.typing.offline", "连接已断开，重连后同步 {name} 状态", { name });
+      return `<div class="im-bubble is-offline"><div class="im-main"><span class="im-static-dot" aria-hidden="true"></span><span class="im-text">${esc(txt)}</span></div></div>`;
+    }
+    if (info.phase === "waking" || info.phase === "queued") {
+      const tip = formatCompactTypingTip(info);
+      return `<div class="im-bubble is-queued is-compact" tabindex="0" data-tip="${esc(tip)}" aria-label="${esc(tip)}"><span class="im-dots is-queued" aria-hidden="true"><span></span><span></span><span></span></span></div>`;
+    }
+    if (info.health === "stuck") {
+      const txt = formatStuckTypingText(info);
+      const pausedLbl = tx("collie.typing.stuckStopped", "动效已暂停");
+      const actionsHtml = renderRouterStuckActionsHTML(info.paneId);
+      return `<div class="im-bubble is-stuck"><div class="im-main"><span class="im-alert-ico" aria-hidden="true">!</span><span class="im-text">${esc(txt)}</span><span class="im-meta-tag is-stuck">${esc(pausedLbl)}</span></div>${actionsHtml}</div>`;
+    }
+    if (info.health === "slow") {
+      const txt = info.isRetrying
+        ? tx("collie.typing.retrying", "{name} 正在自动重试…", { name })
+        : tx("collie.typing.slowSilent", "{name} 处理较久 · 暂无新输出", { name });
+      const meta = formatSlowTypingMeta(info);
+      const metaHtml = `<span class="im-meta-tag is-slow"${meta ? "" : " hidden"}>${esc(meta)}</span>`;
+      const noteHtml = info.busyTopicCount > 1
+        ? `<div class="td-wk-note">${esc(tx("collie.typing.multiTopic", "正并行处理 {n} 个话题", { n: info.busyTopicCount }))}</div>`
+        : "";
+      return `<div class="im-bubble is-slow"><div class="im-main"><span class="im-dots is-slow" aria-hidden="true"><span></span><span></span><span></span></span><span class="im-text">${esc(txt)}</span>${metaHtml}</div></div>${noteHtml}`;
+    }
+    const tip = formatCompactTypingTip(info);
+    return `<div class="im-bubble is-active is-compact" tabindex="0" data-tip="${esc(tip)}" aria-label="${esc(tip)}"><span class="im-dots" aria-hidden="true"><span></span><span></span><span></span></span></div>`;
+  }
   function isSuperWorkingRetrying(r) {
     return !!(r && r.turn_kind === "chat" && !r.replied && !r.dreaming && !r.handover && r.activity === "retrying");
   }
@@ -22272,9 +22531,10 @@
       if (superBusyShowTimer) { clearTimeout(superBusyShowTimer); superBusyShowTimer = 0; }
       superWorkingTurnActive = false;
       stopSuperWorkingRotate();
+      const name = identityDisplayName();
       const text = r.status === "blocked"
-        ? tx("collie.banner.blocked", "Collie 在等你在电脑上确认")
-        : tx("collie.banner.dreaming", "Collie 在做梦，整理完记忆会自己醒来");
+        ? tx("collie.banner.blocked", "{name} 在等你在电脑上确认", { name })
+        : tx("collie.banner.dreaming", "{name} 在做梦，整理完记忆会自己醒来", { name });
       superBusyShown = { text, cls: "working-row say " + collieDot(r.status), rotating: false, phase: r.status };
       return superBusyShown;
     }
@@ -22283,15 +22543,55 @@
       clearSuperSilentAck();
       if (superBusyHideTimer) { clearTimeout(superBusyHideTimer); superBusyHideTimer = 0; }
       const alreadyWorkingPhase = superBusyShown?.phase === "working";
-      if (opts.immediate || opts.busyTimer || alreadyWorkingPhase || retrying) {
+      const offline = isHubDisconnected();
+      const hInfo = resolveRouterHealthInfo(r, { retrying });
+      const nonNormalHealth = offline || hInfo.health === "stuck" || (hInfo.health === "slow" && !retrying);
+      if (opts.immediate || opts.busyTimer || alreadyWorkingPhase || retrying || nonNormalHealth) {
         if (superBusyShowTimer) { clearTimeout(superBusyShowTimer); superBusyShowTimer = 0; }
-        const rotating = !retrying;
-        if (rotating && !superWorkingTurnActive) {
-          superWorkingQuipIdx = pickNextSuperWorkingIdx(superWorkingQuipIdx);
+        const name = identityDisplayName();
+        if (offline) {
+          superWorkingTurnActive = false;
+          stopSuperWorkingRotate();
+          superBusyShown = {
+            text: tx("collie.typing.offline", "连接已断开，重连后同步 {name} 状态", { name }),
+            cls: "working-row say is-offline",
+            rotating: false,
+            phase: "working",
+            health: "offline",
+          };
+        } else if (hInfo.health === "stuck") {
+          superWorkingTurnActive = false;
+          stopSuperWorkingRotate();
+          const text = formatStuckTypingText(hInfo);
+          superBusyShown = {
+            text,
+            cls: "working-row say is-health-stuck",
+            rotating: false,
+            phase: "working",
+            health: "stuck",
+            healthInfo: hInfo,
+          };
+        } else if (hInfo.health === "slow" && !retrying) {
+          superWorkingTurnActive = false;
+          stopSuperWorkingRotate();
+          const text = tx("collie.typing.slowSilent", "{name} 处理较久 · 暂无新输出", { name });
+          superBusyShown = {
+            text,
+            cls: "working-row say is-health-slow",
+            rotating: false,
+            phase: "working",
+            health: "slow",
+            healthInfo: hInfo,
+          };
+        } else {
+          const rotating = !retrying;
+          if (rotating && !superWorkingTurnActive) {
+            superWorkingQuipIdx = pickNextSuperWorkingIdx(superWorkingQuipIdx);
+          }
+          superWorkingTurnActive = rotating;
+          const text = resolveSuperWorkingText(r);
+          superBusyShown = { text, cls: "working-row say working", rotating, phase: "working", health: "active" };
         }
-        superWorkingTurnActive = rotating;
-        const text = resolveSuperWorkingText(r);
-        superBusyShown = { text, cls: "working-row say working", rotating, phase: "working" };
       } else if (!superBusyShowTimer) {
         superBusyShowTimer = setTimeout(() => {
           superBusyShowTimer = 0;
@@ -22315,9 +22615,20 @@
       if (superBusyShowTimer) { clearTimeout(superBusyShowTimer); superBusyShowTimer = 0; }
       superWorkingTurnActive = false;
       stopSuperWorkingRotate();
+      const name = identityDisplayName();
+      if (isHubDisconnected()) {
+        superBusyShown = {
+          text: tx("collie.typing.offline", "连接已断开，重连后同步 {name} 状态", { name }),
+          cls: "working-row say is-offline",
+          rotating: false,
+          phase: "queued",
+          health: "offline",
+        };
+        return superBusyShown;
+      }
       const waking = !r.alive || r.status === "starting";
       const text = waking
-        ? tx("collie.banner.starting", "Collie 正在醒来…")
+        ? tx("collie.banner.starting", "{name} 正在醒来…", { name })
         : tx("collie.banner.received", "已收到，马上看…");
       superBusyShown = {
         text,
@@ -24008,6 +24319,17 @@
 
   // ───────────────────────────── Super-Chat Render Sub-Renderers (hoisted functions, zero TDZ)
   function syncSuperWorkingRow(wk, st, r, allEntries, opts, ctx) {
+    if (wk && !wk._routerHealthBound && typeof wk.addEventListener === "function") {
+      wk._routerHealthBound = true;
+      wk.addEventListener("click", (e) => {
+        const nudgeBtn = e.target?.closest?.("[data-router-nudge]");
+        if (nudgeBtn) {
+          e.preventDefault();
+          e.stopPropagation();
+          triggerRouterNudge();
+        }
+      });
+    }
     const rawBusyInfo = resolveSuperBusy(r, allEntries, opts || {});
     const busyInfo = anchorWin ? null : rawBusyInfo;
     const busy = busyInfo?.text || null;
@@ -24015,6 +24337,34 @@
     if (busyChanged) ctx.ensureLiveAnchor();
     st.hidden = !!busy;
     let keepWkLeaving = false;
+    const syncWorkingHealthExtra = (wrapEl) => {
+      if (!wrapEl) return;
+      const h = busyInfo?.health || "";
+      const hi = busyInfo?.healthInfo || null;
+      let extraHtml = "";
+      if (busy && (h === "slow" || h === "stuck") && hi) {
+        if (h === "stuck") {
+          const pausedLbl = tx("collie.typing.stuckStopped", "动效已暂停");
+          extraHtml = `<span class="wk-health-meta is-stuck">${esc(pausedLbl)}</span>${renderRouterStuckActionsHTML(hi.paneId || "")}`;
+        } else {
+          const meta = formatSlowTypingMeta(hi);
+          if (meta) extraHtml = `<span class="wk-health-meta is-slow">${esc(meta)}</span>`;
+        }
+      }
+      const curExtra = wrapEl.querySelector?.(":scope > .wk-health-extra") || wrapEl.querySelector?.(".wk-health-extra");
+      if (!extraHtml) {
+        if (curExtra && curExtra.parentNode === wrapEl) wrapEl.removeChild(curExtra);
+        wk._healthExtraSig = "";
+        return;
+      }
+      const sig = `${h}|${routerNudgeInFlight ? 1 : 0}|${extraHtml}`;
+      if (curExtra && wk._healthExtraSig === sig) return;
+      wk._healthExtraSig = sig;
+      const nextExtra = parseSuperNode(`<span class="wk-health-extra">${extraHtml}</span>`);
+      if (!nextExtra) return;
+      if (curExtra && curExtra.parentNode === wrapEl) wrapEl.replaceChild(nextExtra, curExtra);
+      else wrapEl.appendChild(nextExtra);
+    };
     if (busy) {
       if (superSilentAckLeaveTimer) { clearTimeout(superSilentAckLeaveTimer); superSilentAckLeaveTimer = 0; }
       cancelSuperSilentAckCollapse(wk);
@@ -24050,6 +24400,11 @@
       if (curTextEl) {
         const swapTarget = curTextEl.parentElement?.classList?.contains?.("wk-wrap") ? curTextEl.parentElement : curTextEl;
         syncSilentAckPaw(swapTarget);
+        if (wk._avatarRev !== identityProfile.rev) {
+          const avEl = wk.querySelector?.(":scope > .avatar") || wk.querySelector?.(".avatar");
+          if (avEl) avEl.innerHTML = collieAvatarImgHTML();
+          wk._avatarRev = identityProfile.rev;
+        }
       }
       if (busy !== effectivePrev) {
         if (curTextEl) {
@@ -24096,10 +24451,14 @@
           }
         } else {
           wk._swapTargetText = "";
+          wk._avatarRev = identityProfile.rev;
           const flashIconHtml = isSilentAckFlash ? (busyInfo.iconHtml || ICON_SILENT_PAW) : "";
           wk.innerHTML = `<span class="avatar">${collieAvatarImgHTML()}</span><span class="wk-wrap">${flashIconHtml}<span class="wk-t">${esc(busy)}</span></span>`;
         }
       }
+      const wrapAfter = wk.querySelector?.(".wk-wrap");
+      if (wrapAfter) syncWorkingHealthExtra(wrapAfter);
+      if (busyInfo.health === "slow" || busyInfo.health === "stuck") scheduleRouterHealthTick();
       if (!ctx.wasWorking) {
         if (view === "collie" && !ctx.drawerSideBySide && !document.hidden && !prefersReducedMotion()) {
           const enterDelay = busyInfo.enterDelay || "";
@@ -24130,6 +24489,8 @@
       else stopSuperWorkingRotate();
     } else {
       stopSuperWorkingRotate();
+      if (!activeThreadRoot || $("#td-working")?.hidden) stopRouterHealthTick();
+      syncWorkingHealthExtra(wk.querySelector?.(".wk-wrap"));
       if (wk._enterTimer) { clearTimeout(wk._enterTimer); wk._enterTimer = 0; }
       wk._enterDelayUntil = 0;
       if (wk._swapTimer) { clearTimeout(wk._swapTimer); wk._swapTimer = 0; }
@@ -26187,7 +26548,7 @@
         ? (superBusyShown.phase === "working" || superBusyShown.phase === "queued" || superBusyShown.phase === "waking")
         : (!wk.classList?.contains?.("blocked") && !wk.classList?.contains?.("dreaming"))
     );
-    const prevBusy = wasWorking ? wk.textContent : "";
+    const prevBusy = wasWorking ? (wk.querySelector?.(".wk-t")?.textContent ?? wk.textContent) : "";
     const r = sup.router || {};
     const allEntries = chatEntries();
     reconcileStaleReplyTo(allEntries);
@@ -27949,6 +28310,34 @@
     if (!box || box.hidden) return;
     const whoEl = $(".re-who", box);
     if (whoEl && replyTo.mode !== "supplement") whoEl.textContent = replyTo.who;
+  }
+  function syncReplyDraftTopic(nextSup = sup) {
+    if (!replyTo?.entry) return;
+    const targetId = replyTo.entry;
+    let nextTopic = "";
+    const entries = Array.isArray(nextSup?.entries) ? nextSup.entries : [];
+    const hitEntry = entries.find((x) => x && x.id === targetId);
+    if (hitEntry && hitEntry.topic) {
+      nextTopic = cleanTopicText(hitEntry.topic);
+    }
+    if (!nextTopic) {
+      for (const grp of [...(nextSup?.topics || []), ...(nextSup?.threads || [])]) {
+        if (!grp) continue;
+        if (grp.root_id === targetId || (Array.isArray(grp.entry_ids) && grp.entry_ids.includes(targetId))) {
+          nextTopic = cleanTopicText(grp.topic || "");
+          break;
+        }
+      }
+    }
+    if (nextTopic) replyTo.topic = nextTopic;
+    else delete replyTo.topic;
+    const box = $("#re-draft");
+    if (!box || box.hidden) return;
+    const topicEl = $(".re-topic", box);
+    if (topicEl) {
+      topicEl.textContent = nextTopic;
+      topicEl.hidden = !nextTopic;
+    }
   }
   function cancelComposerReplyTarget(opts = {}) {
     if (!replyTo) return;
@@ -49001,11 +49390,15 @@
   };
   // A deleted message may still be in an earlier page, a quoted reply or a
   // pending touch-scroll batch. Never spill it back into the new live window.
+  // Non-deletion chat_revision bumps (e.g. topic rename / merge) keep the open
+  // thread drawer alive and re-anchor to the surviving root_id when merged.
+  var pendingTopicRenameAnchor = null;
   function reconcileChatDeletion(s) {
     pendingOlderCommit = null;
     stickyRenderedQuotes.clear();
     _lastRenderedSuperEntries = null;
-    const contiguous = (sup.chat_revision || 0) + 1 === s.chat_revision && s.deleted_entries?.length;
+    const hasDeletes = Array.isArray(s.deleted_entries) && s.deleted_entries.length > 0;
+    const contiguous = (sup.chat_revision || 0) + 1 === s.chat_revision && hasDeletes;
     const gone = new Set(s.deleted_entries || []);
     if (typeof committingChatDeleteIds !== "undefined" && committingChatDeleteIds?.size) {
       if (contiguous) {
@@ -49015,6 +49408,7 @@
       }
     }
     if (!contiguous) {
+      tdEntries = [];
       exitAnchorWindowToTail();
       olderMore = null;
     } else {
@@ -49030,8 +49424,75 @@
       invalidateEntryCaches();
     }
     const replySurvived = !!(replyTo && !gone.has(replyTo.entry) && Array.isArray(s.entries) && s.entries.some((e) => e && e.id === replyTo.entry));
-    if (replyTo && (gone.has(replyTo.entry) || (!contiguous && !replySurvived))) setReply(null);
-    if (activeThreadRoot && (!contiguous || gone.has(activeThreadRoot))) closeThreadDrawer({ dismissAll: true });
+    if (replyTo && (gone.has(replyTo.entry) || (!contiguous && !replySurvived))) {
+      setReply(null);
+    } else if (replyTo && !hasDeletes && typeof syncReplyDraftTopic === "function") {
+      syncReplyDraftTopic(s);
+    }
+    const rawHint = typeof pendingTopicRenameAnchor !== "undefined" ? pendingTopicRenameAnchor : null;
+    const renameHint = rawHint && (Date.now() - (rawHint.at || 0) < 15000) ? rawHint : null;
+    if (rawHint && !renameHint && typeof pendingTopicRenameAnchor !== "undefined") {
+      pendingTopicRenameAnchor = null;
+    }
+    if (activeThreadRoot) {
+      if (hasDeletes) {
+        if (!contiguous || gone.has(activeThreadRoot)) closeThreadDrawer({ dismissAll: true });
+      } else {
+        const groups = [...(Array.isArray(s.topics) ? s.topics : []), ...(Array.isArray(s.threads) ? s.threads : [])];
+        const normKey = (v) => (typeof normalizeTopicKey === "function" ? normalizeTopicKey(v) : String(v || "").trim().toLowerCase());
+        const curAnchor = typeof activeThreadAnchor !== "undefined" ? activeThreadAnchor : "";
+        const hintMatchesActive = !!(renameHint && (
+          !renameHint.oldRootId ||
+          renameHint.oldRootId === activeThreadRoot ||
+          renameHint.oldRootId === curAnchor ||
+          (renameHint.newRootId && renameHint.newRootId === activeThreadRoot)
+        ));
+        const activeRenameHint = hintMatchesActive ? renameHint : null;
+        const hintRoot = activeRenameHint?.newRootId || "";
+        const hintTopicKey = activeRenameHint?.to ? normKey(activeRenameHint.to) : "";
+        let nextRoot = "";
+        if (hintRoot) {
+          const hit = groups.find((g) => g && g.root_id === hintRoot);
+          if (hit?.root_id) nextRoot = hit.root_id;
+        }
+        if (!nextRoot && hintTopicKey) {
+          const hit = groups.find((g) => g && normKey(g.topic || "") === hintTopicKey);
+          if (hit?.root_id) nextRoot = hit.root_id;
+        }
+        if (!nextRoot && activeThreadRoot) {
+          const hit = groups.find((g) => g && (g.root_id === activeThreadRoot || (Array.isArray(g.entry_ids) && g.entry_ids.includes(activeThreadRoot))));
+          if (hit?.root_id) nextRoot = hit.root_id;
+        }
+        if (!nextRoot && curAnchor) {
+          const hit = groups.find((g) => g && (g.root_id === curAnchor || (Array.isArray(g.entry_ids) && g.entry_ids.includes(curAnchor))));
+          if (hit?.root_id) nextRoot = hit.root_id;
+        }
+        if (!nextRoot && Array.isArray(s.entries) && s.entries.some((e) => e && e.id === activeThreadRoot)) {
+          nextRoot = activeThreadRoot;
+        }
+        if (nextRoot) {
+          if (activeRenameHint && typeof pendingTopicRenameAnchor !== "undefined") pendingTopicRenameAnchor = null;
+          if (typeof reconcileThreadDrawerAfterTopicRevision === "function") {
+            reconcileThreadDrawerAfterTopicRevision(nextRoot, "", s.chat_revision || 0);
+          } else {
+            activeThreadRoot = nextRoot;
+          }
+        } else if (activeRenameHint && (activeRenameHint.newRootId || activeRenameHint.to)) {
+          const reloadTopic = activeRenameHint.to || "";
+          const reloadRoot = activeRenameHint.newRootId || activeThreadRoot;
+          if (typeof pendingTopicRenameAnchor !== "undefined") pendingTopicRenameAnchor = null;
+          if (typeof reconcileThreadDrawerAfterTopicRevision === "function") {
+            reconcileThreadDrawerAfterTopicRevision(reloadRoot, reloadTopic, s.chat_revision || 0);
+          } else {
+            activeThreadRoot = reloadRoot;
+          }
+        } else {
+          closeThreadDrawer({ dismissAll: true });
+        }
+      }
+    } else if (rawHint && typeof pendingTopicRenameAnchor !== "undefined") {
+      pendingTopicRenameAnchor = null;
+    }
     closeSuperSearchFn?.(false);
     hideSearchPanel();
     searchQuery = "";
@@ -52909,6 +53370,7 @@
   function captureThreadReturnTo() {
     if (!activeThreadRoot) return null;
     const anchorId = activeThreadAnchor || activeThreadRoot;
+    const page = captureThreadPage();
     let title = resolveReturnThreadTitle({ kind: "thread", entryId: activeThreadRoot, anchorId });
     if (!title) {
       const domTitle = cleanTopicText($("#td-title")?.textContent);
@@ -52918,6 +53380,7 @@
       kind: "thread",
       entryId: activeThreadRoot,
       anchorId,
+      ...(page ? { page } : {}),
       scrollTop: tdBodyEl ? Math.max(0, Math.round(tdBodyEl.scrollTop || 0)) : 0,
       ...(title ? { title } : {}),
     };
@@ -53140,11 +53603,9 @@
       return true;
     }
     if (entry.kind === "thread" && entry.entryId) {
-      const info = computeReplyThreads(allKnownEntries());
-      const resolved = resolveThread(info, entry.entryId, entry.anchorId || entry.entryId);
-      if (!resolved) return false;
-      openThreadDrawer(resolved.rootId, "", entry.anchorId || resolved.rootId, {
+      openThreadDrawer(entry.entryId, "", entry.anchorId || entry.entryId, {
         restoring: true,
+        restorePage: entry.page,
         restoreScrollTop: Math.max(0, Number(entry.scrollTop) || 0),
       });
       return !!activeThreadRoot;
@@ -56193,6 +56654,10 @@
       return;
     }
     _lastNotesDrawerMode = drawerMode;
+    if (!wantOpen) {
+      if (typeof cancelNotesTopicRename === "function") cancelNotesTopicRename({ skipRender: true });
+      if (typeof hideTopicMergeBar === "function") hideTopicMergeBar("notes");
+    }
     if (!wantOpen || immediate || drawerChanged) stopNotebookTransition();
     const suppressAnim = immediate && (!stateUnchanged || drawerChanged);
     if (suppressAnim) {
@@ -56338,6 +56803,8 @@
     if (sidePaneActiveMode === mode && notesOpen) return;
     const shouldTransition = notesOpen && !notesPane?.classList?.contains("is-hidden");
     const run = () => {
+      if (typeof cancelNotesTopicRename === "function") cancelNotesTopicRename({ skipRender: mode === "threads" });
+      if (typeof hideTopicMergeBar === "function") hideTopicMergeBar("notes");
       sidePaneActiveMode = mode;
       if (isWideNotesViewport()) persistSidePanePref(mode);
       else sidePaneOverlay = mode;
@@ -56574,10 +57041,10 @@
     if (next) { ev.preventDefault(); next.focus?.(); }
   });
   notesPane?.addEventListener("click", (ev) => {
-    if (ev.target.closest("#np-close, #np-handle, #np-exp-btn, .np-pin-grp, [data-unpin], [data-goto-pin]")) return;
+    if (ev.target.closest("#np-close, #np-handle, #np-exp-btn, #np-merge-bar, .topic-merge-bar, .th-inline-form, .np-pin-grp, [data-unpin], [data-goto-pin]")) return;
     const tabBtn = ev.target.closest("[data-np-tab]");
     if (tabBtn) { ev.preventDefault(); ev.stopPropagation(); switchNotebookTab(tabBtn.dataset.npTab); return; }
-    if (ev.target.closest("#np-tabs, [data-th-pick], [data-th-pin], [data-th-continue], [data-th-worker], [data-th-standalone-worker], [data-th-inactive-toggle], [data-th-search]")) return;
+    if (ev.target.closest("#np-tabs, [data-th-pick], [data-th-rename], [data-th-pin], [data-th-continue], [data-th-worker], [data-th-standalone-worker], [data-th-inactive-toggle], [data-th-search]")) return;
     const foldBtn = ev.target.closest("[data-np-fold]");
     if (foldBtn) { ev.preventDefault(); ev.stopPropagation(); toggleNotebookRefFold(foldBtn.dataset.npFold); return; }
     const refMoreBtn = ev.target.closest("[data-np-ref-more]");
@@ -56640,7 +57107,9 @@
     setNotesExpanded(!notesExpanded);
   });
   document.addEventListener("keydown", (ev) => {
-    if (ev.key !== "Escape" || ev.defaultPrevented || !notesOpen || superSearchOpen || document.querySelector("dialog[open]")) return;
+    if (ev.key !== "Escape" || ev.defaultPrevented || ev.isComposing || ev.keyCode === 229) return;
+    if (!notesOpen || superSearchOpen || document.querySelector("dialog[open]")) return;
+    if (typeof isTopicRenameOrMergeActive === "function" && isTopicRenameOrMergeActive()) return;
     if (!isWideNotesViewport()) { sidePaneOverlay = ""; syncNotebookVisibility(); }
     else if (notesExpanded) setNotesExpanded(false);
   });
@@ -56985,7 +57454,7 @@
     const ms = Date.parse(s);
     return Number.isFinite(ms) && ms > 0 ? s : "";
   }
-  var _nbTopicStuckRows = 0, _nbTopicPendingRows = 0, _nbTopicUnreadRows = 0, tdFocusSeq = 0, tdOpenSeq = 0, tdRootLoadSeq = 0, tdLoadingRootFor = "";
+  var _nbTopicStuckRows = 0, _nbTopicPendingRows = 0, _nbTopicUnreadRows = 0, tdFocusSeq = 0, tdOpenSeq = 0, tdRootLoadSeq = 0, tdLoadingRootFor = "", tdTopicRevisionReload = null, tdTopicRevisionReloadGen = 0;
   function syncNotebookPendingIndicators(unifiedTotalOverride = null, blockedCountOverride = null) {
     const total = unifiedTotalOverride === null ? unifiedPendingCount() : Math.max(0, Number(unifiedTotalOverride) || 0);
     const stuckAgents = blockedCountOverride === null
@@ -57059,8 +57528,9 @@
       const a = agentByName.get(n);
       return `${n}:${w?.label || a?.label || ""}:${a ? effectiveAgentStatus(a) : (w ? workerStatus(w) : "")}`;
     }).join(",")).join(";");
+    const routerHealthKey = isHubDisconnected() ? "offline" : String(sup.router?.health || "");
     const rowsKey = [topicRenderKey(), pendingKey, activeWorkersKey, pendingChatDeleteSig(), pinnedTopicsFingerprint(),
-      readCursorId, serverReadCursorId, _sessionReadGen, activeThreadRoot, curLang()].join("|");
+      readCursorId, serverReadCursorId, _sessionReadGen, activeThreadRoot, curLang(), identityProfile.rev, routerHealthKey].join("|");
     if (_nextTopicRecentExpireAt && now > _nextTopicRecentExpireAt) invalidateCollieThreadsMenu({ keepDomSig: true });
     const nbColdLoading = isNotebookColdLoading();
     const input = rowsKey + "|" + dayBounds() + "|" + nbColdLoading + "|" + (sup.earlier ? 1 : 0);
@@ -57149,6 +57619,8 @@
     // Stable DOM signature: intentionally excludes notesExpanded so CSS 0fr -> 1fr runs without DOM rebuild.
     const sig = JSON.stringify([
       curLang(),
+      identityProfile.rev,
+      routerHealthKey,
       dayBounds(),
       activeThreadRoot || "",
       allRows.length,
@@ -57159,6 +57631,10 @@
       shownInactive.map(rowSigOf),
     ]);
     if (sig === thPopSig) {
+      syncNotebookExpanded();
+      return;
+    }
+    if (nbRenameState) {
       syncNotebookExpanded();
       return;
     }
@@ -57183,10 +57659,23 @@
       const isAct = !!th.rootId && activeThreadRoot === th.rootId, stuck = !!hasBlockedWorker;
       const waitingNextText = hasWaitingTimer && waitingTimerNextRun ? when(waitingTimerNextRun) : "";
       const waitingCueActive = !!hasWaitingTimer && !stuck && !pending && !hasCollieBusy && !hasActiveWorker;
-      const dotCls = stuck ? "is-stuck" : pending ? "is-attn" : hasCollieBusy ? "is-collie-busy" : hasActiveWorker ? "is-worker" : unread ? "is-unread" : hasWaitingTimer ? "is-waiting" : inProgress ? "" : "is-idle";
+      const collieBusyTone = hasCollieBusy
+        ? (routerHealthKey === "stuck" ? "stuck" : routerHealthKey === "slow" ? "slow" : "busy")
+        : "";
+      const dotCls = stuck ? "is-stuck" : pending ? "is-attn"
+        : hasCollieBusy ? (collieBusyTone === "stuck" ? "is-collie-stuck" : collieBusyTone === "slow" ? "is-collie-slow" : "is-collie-busy")
+        : hasActiveWorker ? "is-worker" : unread ? "is-unread" : hasWaitingTimer ? "is-waiting" : inProgress ? "" : "is-idle";
       const urgentCue = notebookUrgentCue(stuck, pendingKind);
+      const idName = identityDisplayName();
+      const collieBusyCue = (hasCollieBusy && !urgentCue)
+        ? (collieBusyTone === "stuck"
+          ? { kind: "collie-stuck", label: tx("notes.collieStuckCue", "{name} 疑似卡住", { name: idName }) }
+          : collieBusyTone === "slow"
+            ? { kind: "collie-slow", label: tx("notes.collieSlowCue", "{name} 耗时较久", { name: idName }) }
+            : null)
+        : null;
       const unreadCueActive = !!(unread && !inProgress && !pending && !stuck && !hasCollieBusy);
-      const cue = urgentCue || (unreadCueActive
+      const cue = urgentCue || collieBusyCue || (unreadCueActive
         ? { kind: "unread", label: tx("notes.unreadCue", "未读") }
         : (waitingCueActive
           ? {
@@ -57199,7 +57688,11 @@
       const srPrefix = urgentCue
         ? urgentCue.prefix
         : hasCollieBusy
-          ? tx("notes.collieBusyPrefix", "Collie 处理中，")
+          ? (collieBusyTone === "stuck"
+            ? tx("notes.collieStuckPrefix", "{name} 疑似卡住，", { name: idName })
+            : collieBusyTone === "slow"
+              ? tx("notes.collieSlowPrefix", "{name} 耗时较久，", { name: idName })
+              : tx("notes.collieBusyPrefix", "{name} 处理中，", { name: idName }))
           : unreadCueActive
             ? tx("notes.unreadPrefix", "未读，")
             : waitingCueActive
@@ -57209,7 +57702,7 @@
               : "";
       const hasProgress = !!(progress && progress.total > 0);
       const taskRingState = (hasActiveWorker || hasCollieBusy || (progress?.doing || 0) > 0) ? "active" : "idle";
-      const showProgressRing = !!(hasProgress && !stuck && !pending && !unreadCueActive);
+      const showProgressRing = !!(hasProgress && !stuck && !pending && !unreadCueActive && collieBusyTone !== "stuck");
       const leadHtml = showProgressRing
         ? `<span class="th-pop-dot np-task-compact-dot${dotCls ? " " + dotCls : ""}" aria-hidden="true"></span>${taskRingSVG(progress.done || 0, progress.doing || 0, progress.total, taskRingState, hasActiveWorker)}${srPrefix ? `<span class="visually-hidden">${esc(srPrefix)}</span>` : ""}`
         : `<span class="th-pop-dot${dotCls ? " " + dotCls : ""}" aria-hidden="true"></span>${srPrefix ? `<span class="visually-hidden">${esc(srPrefix)}</span>` : ""}`;
@@ -57254,6 +57747,11 @@
       const pinBtnHtml = canPin
         ? `<button type="button" class="th-pin-btn${isPinned ? " is-pinned" : ""}" data-th-pin="${esc(pinKey)}" data-th-pin-root="${esc(th.rootId || "")}" data-th-pin-topic="${esc(cleanRowTopic)}" data-th-pin-title="${esc(dispTitle)}" aria-pressed="${isPinned ? "true" : "false"}" title="${esc(pinTip)}" aria-label="${esc(pinAria)}">${isPinned ? ICON_TOPIC_PIN_FILLED : ICON_TOPIC_PIN}</button>`
         : "";
+      const canRename = !globalThis.__collieDemo && (!!cleanRowTopic || /^e\d+$/.test(th.rootId || ""));
+      const renameLbl = cleanRowTopic ? tx("topic.renameTitle", "重命名话题") : tx("topic.nameTitle", "命名此话题");
+      const renameBtnHtml = canRename
+        ? `<button type="button" class="th-rename-btn" data-th-rename="1" data-th-rename-root="${esc(th.rootId || "")}" data-th-rename-topic="${esc(cleanRowTopic)}" data-th-rename-title="${esc(dispTitle)}" title="${esc(renameLbl)}" aria-label="${esc(renameLbl)}">${ICON_EDIT_MINI}</button>`
+        : "";
       // Alignment polish: place subtle pinned thumbtack AFTER the title so ALL topic titles align on the exact same left edge.
       const pinMarkHtml = isPinned ? `<span class="th-pin-mark" aria-hidden="true">${ICON_TOPIC_PIN_FILLED}</span>` : "";
 
@@ -57266,11 +57764,12 @@
       const rowTitleTip = crossDayDate && fullDateTip ? `${baseRowTitleTip} · ${fullDateTip}` : baseRowTitleTip;
 
       return `<div class="th-card${progress ? " has-task" : ""}${isPinned ? " is-pinned" : ""}${workerSubHtml ? " has-worker-sub" : ""}" role="listitem">
-        <div class="th-row-wrap${isAct ? " is-active" : ""}${isPinned ? " is-pinned" : ""}${!canPin ? " no-pin" : ""}">
+        <div class="th-row-wrap${isAct ? " is-active" : ""}${isPinned ? " is-pinned" : ""}${!canPin ? " no-pin" : ""}${canRename ? " has-rename" : ""}">
           <button type="button" class="${cls}" ${rowAttrs}${rowMetaAttrs} title="${esc(rowTitleTip)}">
             <div class="th-pop-main${cueHtml ? " has-cue" : ""}">${leadHtml}<div class="th-title-box"><div class="th-pop-title">${esc(dispTitle)}</div>${pinMarkHtml}</div>${cueHtml}</div>
             ${previewHtml}
           </button>
+          ${renameBtnHtml}
           ${pinBtnHtml}
         </div>
         ${workerSubHtml}
@@ -57340,6 +57839,9 @@
     const topic = cleanTopicText(typeof extractPinnedTopicDisplay === "function" ? extractPinnedTopicDisplay(rawTopic) : rawTopic);
     if (!topic) return;
     const seq = ++tdOpenSeq;
+    tdTopicRevisionReload = null;
+    if (typeof pendingTopicRenameAnchor !== "undefined") pendingTopicRenameAnchor = null;
+    resetThreadPaging();
     const stillCurrent = () => seq === tdOpenSeq;
     const ret = opts.fromSearch ? null : captureNotesReturnTo();
     try {
@@ -57384,11 +57886,19 @@
     }
   }
   thPopList?.addEventListener("click", (e) => {
+    if (e.target.closest(".th-inline-form")) return;
     const searchHistBtn = e.target.closest("[data-th-search]");
     if (searchHistBtn) {
       e.preventDefault();
       e.stopPropagation();
       if (typeof openSuperSearchForTopics === "function") openSuperSearchForTopics();
+      return;
+    }
+    const renameBtn = e.target.closest("[data-th-rename]");
+    if (renameBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      startNotesTopicRename(renameBtn);
       return;
     }
     const pinBtn = e.target.closest("[data-th-pin]");
@@ -57458,10 +57968,29 @@
   const tdDrawer = $("#thread-drawer");
   const tdScrim = $("#thread-scrim");
   const tdTitleEl = $("#td-title");
+  const tdRenameBtn = $("#td-rename-btn");
+  const tdRenameForm = $("#td-rename-form");
+  const tdTitleInput = $("#td-title-input");
+  const tdRenameCount = $("#td-rename-count");
+  const tdRenameSave = $("#td-rename-save");
+  const tdRenameCancel = $("#td-rename-cancel");
+  const tdMergeBar = $("#td-merge-bar");
+  const tdMergeTitle = $("#td-merge-title");
+  const tdMergeDesc = $("#td-merge-desc");
+  const tdMergeConfirm = $("#td-merge-confirm");
+  const tdMergeEdit = $("#td-merge-edit");
+  const tdMergeCancel = $("#td-merge-cancel");
+  const npMergeBar = $("#np-merge-bar");
+  const npMergeTitle = $("#np-merge-title");
+  const npMergeDesc = $("#np-merge-desc");
+  const npMergeConfirm = $("#np-merge-confirm");
+  const npMergeEdit = $("#np-merge-edit");
+  const npMergeCancel = $("#np-merge-cancel");
   const tdMetaEl = $("#td-meta");
   const tdWorkersEl = $("#td-workers");
   const tdBodyEl = $("#td-body");
   const tdListEl = $("#td-list");
+  const tdWorkingEl = $("#td-working");
   const tdComposer = $("#td-composer");
   const tdInput = $("#td-input");
   const tdSendBtn = $("#td-send");
@@ -57472,6 +58001,592 @@
   const tdWidenBtn = $("#td-widen");
   const tdCloseBtn = $("#td-close");
   const tdGripEl = $("#td-grip");
+
+  // ───────────────────────────── Topic inline rename & 409 merge confirmation
+  var TOPIC_RENAME_MAX_RUNES = 40;
+  var TOPIC_RENAME_IDEAL_MAX = 12;
+  var tdRenameState = null; // { rootId, fromTopic, defaultMetaText }
+  var nbRenameState = null; // { rootId, fromTopic, wrap, form, input, restoreBtn }
+  var topicMergePending = null; // { surface: "drawer"|"notes", ctx, rawInput, to, data }
+  var topicRenameBusy = false;
+
+  function cleanTopicSpacesJS(raw) {
+    return String(raw || "")
+      .replace(/[\r\n\t]+/g, " ")
+      .replace(/[\u0000-\u001F\u007F-\u009F]/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+  function findExistingTopicCollision(candidate, fromTopic = "") {
+    const key = normalizeTopicKey(candidate);
+    if (!key) return "";
+    const exactFrom = String(fromTopic || "");
+    const seenLabels = [];
+    for (const grp of [...(sup?.topics || []), ...(sup?.threads || [])]) {
+      const tp = cleanTopicText(grp?.topic || "");
+      if (!tp) continue;
+      if (exactFrom && tp === exactFrom) continue;
+      if (normalizeTopicKey(tp) === key) seenLabels.push(tp);
+    }
+    for (const pin of (Array.isArray(sup?.pinned_topics) ? sup.pinned_topics : [])) {
+      const tp = cleanTopicText(typeof extractPinnedTopicDisplay === "function" ? extractPinnedTopicDisplay(pin) : pin);
+      if (!tp) continue;
+      if (exactFrom && normalizeTopicKey(tp) === normalizeTopicKey(exactFrom)) continue;
+      if (normalizeTopicKey(tp) === key) seenLabels.push(tp);
+    }
+    if (!seenLabels.length) return "";
+    return seenLabels.find((l) => l === candidate) || seenLabels[0];
+  }
+  function validateTopicRenameValue(raw, fromTopic = "") {
+    const rawTrim = String(raw || "").trim();
+    const cleaned = cleanTopicSpacesJS(raw);
+    if (!cleaned) {
+      return { ok: false, noop: false, value: "", count: 0, reason: "empty", message: tx("topic.errEmpty", "话题名不能为空") };
+    }
+    if (fromTopic && (rawTrim === fromTopic || cleaned === fromTopic)) {
+      return { ok: true, noop: true, value: fromTopic, count: Array.from(fromTopic).length, reason: "", message: "" };
+    }
+    const count = Array.from(cleaned).length;
+    if (count > TOPIC_RENAME_MAX_RUNES) {
+      return {
+        ok: false, noop: false, value: cleaned, count, reason: "too_long",
+        message: tx("topic.errTooLong", "最多 {max} 个字符（当前 {n}）", { max: TOPIC_RENAME_MAX_RUNES, n: count }),
+      };
+    }
+    const localConflict = findExistingTopicCollision(cleaned, fromTopic);
+    return {
+      ok: true, noop: false, value: cleaned, count, reason: "", message: "",
+      warnLong: count > TOPIC_RENAME_IDEAL_MAX, localConflict,
+    };
+  }
+  function canRenameThreadObj(th) {
+    if (globalThis.__collieDemo || !th) return false;
+    if (cleanTopicText(th.topic || "")) return true;
+    if (/^e\d+$/.test(th.rootId || "")) return true;
+    return Array.isArray(th.list) && th.list.some((m) => /^e\d+$/.test(m?.id || ""));
+  }
+  function isThreadTitleEditing() {
+    return !!tdRenameState;
+  }
+  function isTopicRenameOrMergeActive() {
+    return !!(topicMergePending || tdRenameState || nbRenameState);
+  }
+  function formatTopicMergeCopy(data, fallbackTo) {
+    const target = cleanTopicText(data?.merge_target || data?.to || fallbackTo || "");
+    const targetEntries = Math.max(0, Number(data?.target_entries) || 0);
+    const title = targetEntries > 0
+      ? tx("topic.mergeTitleWithCount", "话题「{target}」已存在（现有 {n} 条消息）", { target, n: targetEntries })
+      : tx("topic.mergeTitle", "话题「{target}」已存在", { target });
+    const parts = [];
+    const eCount = Math.max(0, Number(data?.entries) || 0);
+    const wCount = Math.max(0, Number(data?.workers) || 0);
+    const tCount = Math.max(0, Number(data?.timers) || 0);
+    if (eCount > 0) parts.push(tx("topic.mergePartEntries", "{n} 条消息", { n: eCount }));
+    if (wCount > 0) parts.push(tx("topic.mergePartAgents", "{n} 个 Agent", { n: wCount }));
+    if (tCount > 0) parts.push(tx("topic.mergePartTimers", "{n} 条定时任务", { n: tCount }));
+    const moveSummary = parts.length
+      ? tx("topic.mergeMoveList", "合并后将迁入当前 {items}", { items: parts.join("、") })
+      : tx("topic.mergeMoveDefault", "合并后将并入已有话题");
+    const pinNote = data?.pinned ? tx("topic.mergeKeepPin", "，置顶状态将保留") : "";
+    const irreversible = tx("topic.mergeIrreversible", "，且不可自动撤销。");
+    return { title, desc: `${moveSummary}${pinNote}${irreversible}` };
+  }
+  function hideTopicMergeBar(surface = "all") {
+    if (surface === "all" || surface === "drawer") {
+      if (tdMergeBar) tdMergeBar.hidden = true;
+    }
+    if (surface === "all" || surface === "notes") {
+      if (npMergeBar) npMergeBar.hidden = true;
+    }
+    if (surface === "all" || topicMergePending?.surface === surface) {
+      topicMergePending = null;
+    }
+  }
+  function showTopicMergeBar(surface, ctx, rawInput, data) {
+    hideTopicMergeBar("all");
+    const to = cleanTopicText(data?.merge_target || data?.to || rawInput || "");
+    const { title, desc } = formatTopicMergeCopy(data, to);
+    topicMergePending = { surface, ctx, rawInput, to, data };
+    if (surface === "drawer" && tdMergeBar) {
+      if (tdMergeTitle) tdMergeTitle.textContent = title;
+      if (tdMergeDesc) tdMergeDesc.textContent = desc;
+      tdMergeBar.hidden = false;
+      if (tdMergeConfirm) { tdMergeConfirm.disabled = false; tdMergeConfirm.focus?.({ preventScroll: true }); }
+    } else if (npMergeBar) {
+      if (npMergeTitle) npMergeTitle.textContent = title;
+      if (npMergeDesc) npMergeDesc.textContent = desc;
+      npMergeBar.hidden = false;
+      if (npMergeConfirm) { npMergeConfirm.disabled = false; npMergeConfirm.focus?.({ preventScroll: true }); }
+    }
+  }
+  function dismissTopicMergeBar(opts = {}) {
+    const prev = topicMergePending;
+    hideTopicMergeBar("all");
+    if (!opts.restoreFocus || !prev) return;
+    if (prev.surface === "drawer") {
+      if (tdRenameState && tdTitleInput) tdTitleInput.focus?.({ preventScroll: true });
+      else tdRenameBtn?.focus?.({ preventScroll: true });
+    } else if (prev.surface === "notes" && nbRenameState?.input) {
+      nbRenameState.input.focus?.({ preventScroll: true });
+    }
+  }
+  function applyOptimisticTopicRenameLocal(ctx, nextTopic, res) {
+    const from = String(ctx.fromTopic || "");
+    const to = cleanTopicText(res?.to || nextTopic || "");
+    if (!to) return;
+    const entrySet = new Set(Array.isArray(ctx.entryIDs) ? ctx.entryIDs : []);
+    const workerSet = new Set(Array.isArray(ctx.workers) ? ctx.workers : []);
+    const matchesItem = (tp, id, idSet) => (from ? tp === from : idSet.has(id));
+    if (Array.isArray(sup?.entries)) {
+      for (let i = 0; i < sup.entries.length; i++) {
+        const e = sup.entries[i];
+        if (!e) continue;
+        if (matchesItem(e.topic || "", e.id || "", entrySet)) {
+          sup.entries[i] = { ...e, topic: to };
+        }
+      }
+    }
+    if (Array.isArray(sup?.workers)) {
+      for (let i = 0; i < sup.workers.length; i++) {
+        const w = sup.workers[i];
+        if (!w) continue;
+        if (matchesItem(w.topic || "", w.name || "", workerSet)) {
+          sup.workers[i] = { ...w, topic: to };
+        }
+      }
+    }
+    const patchTopicArr = (arr) => {
+      if (!Array.isArray(arr)) return;
+      for (let i = 0; i < arr.length; i++) {
+        const t = arr[i];
+        if (!t) continue;
+        const hit = from
+          ? (t.topic === from)
+          : (t.root_id === ctx.rootId || (Array.isArray(t.entry_ids) && t.entry_ids.some((id) => entrySet.has(id))));
+        if (hit) {
+          arr[i] = { ...t, topic: to, title: to, full_title: to };
+        }
+      }
+    };
+    patchTopicArr(sup?.topics);
+    patchTopicArr(sup?.threads);
+    if (from && Array.isArray(sup?.pinned_topics)) {
+      const seen = new Set();
+      const nextPins = [];
+      for (const rawPin of sup.pinned_topics) {
+        const disp = cleanTopicText(typeof extractPinnedTopicDisplay === "function" ? extractPinnedTopicDisplay(rawPin) : rawPin);
+        const mapped = (disp && normalizeTopicKey(disp) === normalizeTopicKey(from)) ? to : disp;
+        const k = normalizeTopicKey(mapped);
+        if (!k || seen.has(k)) continue;
+        seen.add(k);
+        nextPins.push(mapped);
+      }
+      sup.pinned_topics = nextPins;
+      if (typeof syncPinnedTopicsFallbackFromState === "function") syncPinnedTopicsFallbackFromState();
+    }
+    if (typeof stickyRenderedQuotes !== "undefined") stickyRenderedQuotes.clear();
+    if (typeof invalidateEntryCaches === "function") invalidateEntryCaches();
+    if (typeof _topicInfoCache !== "undefined") _topicInfoCache = null;
+    if (typeof _topicRenderKeyCache !== "undefined") _topicRenderKeyCache = null;
+    if (typeof syncReplyDraftTopic === "function") syncReplyDraftTopic(sup);
+    invalidateCollieThreadsMenu();
+  }
+  function updateDrawerRenameFeedback(v, serverErr = "") {
+    if (!tdMetaEl || !tdRenameState) return;
+    if (tdRenameCount) {
+      tdRenameCount.textContent = `${v.count}/${TOPIC_RENAME_MAX_RUNES}`;
+      tdRenameCount.classList?.toggle?.("is-warn", v.count > TOPIC_RENAME_IDEAL_MAX && v.count <= TOPIC_RENAME_MAX_RUNES);
+      tdRenameCount.classList?.toggle?.("is-err", v.count > TOPIC_RENAME_MAX_RUNES);
+    }
+    if (tdRenameSave) {
+      tdRenameSave.disabled = topicRenameBusy || (!v.ok && !v.noop);
+    }
+    tdMetaEl.classList?.remove?.("is-rename-err", "is-rename-warn");
+    if (serverErr) {
+      tdMetaEl.textContent = serverErr;
+      tdMetaEl.classList?.add?.("is-rename-err");
+      return;
+    }
+    if (!v.ok) {
+      tdMetaEl.textContent = v.message;
+      tdMetaEl.classList?.add?.("is-rename-err");
+      return;
+    }
+    if (v.localConflict) {
+      tdMetaEl.textContent = tx("topic.mergeHintLive", "已有话题「{target}」，保存后将询问合并", { target: v.localConflict });
+      tdMetaEl.classList?.add?.("is-rename-warn");
+      return;
+    }
+    if (v.warnLong) {
+      tdMetaEl.textContent = tx("topic.lengthHintWarn", "建议精简到 4–12 字 · Enter 保存 · Esc 取消");
+      return;
+    }
+    tdMetaEl.textContent = tx("topic.renameHint", "建议 4–12 字 · Enter 保存 · Esc 取消");
+  }
+  function syncDrawerRenameHeaderUI(th) {
+    const editing = !!tdRenameState;
+    const headEl = tdDrawer?.querySelector?.(".td-head");
+    headEl?.classList?.toggle?.("is-renaming", editing);
+    if (tdTitleEl) tdTitleEl.hidden = editing;
+    if (tdRenameForm) tdRenameForm.hidden = !editing;
+    if (tdRenameBtn) {
+      const can = !editing && canRenameThreadObj(th);
+      tdRenameBtn.hidden = !can;
+      if (can) {
+        const isNamed = !!cleanTopicText(th?.topic || "");
+        const tip = isNamed
+          ? tx("topic.renameDblTitle", "重命名话题（也可双击标题）")
+          : tx("topic.nameDblTitle", "命名此话题（也可双击标题）");
+        const aria = isNamed
+          ? tx("topic.renameAria", "重命名话题")
+          : tx("topic.nameAria", "命名此话题");
+        tdRenameBtn.title = tip;
+        tdRenameBtn.setAttribute("aria-label", aria);
+      }
+    }
+    if (tdTitleEl && !editing) {
+      const can = canRenameThreadObj(th);
+      tdTitleEl.classList?.toggle?.("is-renameable", can);
+    }
+  }
+  function startThreadTitleRename(opts = {}) {
+    if (!activeThreadRoot || !tdRenameForm || !tdTitleInput) return;
+    const info = computeReplyThreads(allKnownEntries());
+    const th = resolveThread(info, activeThreadRoot, activeThreadAnchor);
+    if (!canRenameThreadObj(th)) return;
+    if (nbRenameState) cancelNotesTopicRename();
+    hideTopicMergeBar("all");
+    const fromTopic = cleanTopicText(th.topic || "");
+    const initialVal = typeof opts.initialValue === "string" ? opts.initialValue : fromTopic;
+    tdRenameState = {
+      rootId: th.rootId,
+      fromTopic,
+      defaultMetaText: tdMetaEl?.textContent || "",
+    };
+    tdTitleInput.value = initialVal;
+    tdTitleInput.placeholder = fromTopic
+      ? tx("topic.renamePlaceholder", "输入新话题名（4–12 字）")
+      : tx("topic.unnamedPlaceholder", "输入话题名（4–12 字，为此对话链命名）");
+    syncDrawerRenameHeaderUI(th);
+    updateDrawerRenameFeedback(validateTopicRenameValue(tdTitleInput.value, fromTopic));
+    tdTitleInput.focus?.({ preventScroll: true });
+    if (initialVal) {
+      try { tdTitleInput.select?.(); } catch {}
+    }
+  }
+  function cancelThreadTitleRename(opts = {}) {
+    const wasEditing = !!tdRenameState;
+    const prevMeta = tdRenameState?.defaultMetaText || "";
+    tdRenameState = null;
+    if (!opts.keepMergeBar) hideTopicMergeBar("drawer");
+    if (tdMetaEl) {
+      tdMetaEl.classList?.remove?.("is-rename-err", "is-rename-warn");
+      if (wasEditing && prevMeta) tdMetaEl.textContent = prevMeta;
+    }
+    const info = activeThreadRoot ? computeReplyThreads(allKnownEntries()) : null;
+    const th = info ? resolveThread(info, activeThreadRoot, activeThreadAnchor) : null;
+    syncDrawerRenameHeaderUI(th);
+    if (th && !opts.skipSync) {
+      if (tdTitleEl) {
+        tdTitleEl.textContent = th.title;
+        tdTitleEl.title = th.fullTitle || th.title;
+      }
+      if (tdMetaEl) {
+        const parts = [threadCountText(th)];
+        if (th.missingRoot) parts.push(tx("drawer.threadHasEarlierRoot", "含更早起点"));
+        if (th.branchCount > 0) parts.push(tx("drawer.threadBranches", "含 {n} 处分支", { n: th.branchCount }));
+        tdMetaEl.textContent = parts.join(" · ");
+      }
+    }
+    if (opts.restoreFocus) tdRenameBtn?.focus?.({ preventScroll: true });
+  }
+  function cancelNotesTopicRename(opts = {}) {
+    const st = nbRenameState;
+    if (!st) return;
+    nbRenameState = null;
+    if (!opts.keepMergeBar) hideTopicMergeBar("notes");
+    if (st.wrap) {
+      st.wrap.classList?.remove?.("is-renaming");
+      if (st.form && st.form.parentNode === st.wrap) st.wrap.removeChild(st.form);
+    }
+    invalidateCollieThreadsMenu();
+    if (!opts.skipRender) renderCollieThreadsMenu();
+    if (opts.restoreFocus && st.rootId && thPopList) {
+      const btn = thPopList.querySelector?.(`[data-th-rename][data-th-rename-root="${CSS.escape(st.rootId)}"]`);
+      btn?.focus?.({ preventScroll: true });
+    }
+  }
+  function startNotesTopicRename(triggerBtn, opts = {}) {
+    if (!triggerBtn || globalThis.__collieDemo) return;
+    if (tdRenameState) cancelThreadTitleRename();
+    if (nbRenameState) cancelNotesTopicRename();
+    hideTopicMergeBar("all");
+    const wrap = triggerBtn.closest?.(".th-row-wrap");
+    if (!wrap) return;
+    const rootId = String(triggerBtn.dataset.thRenameRoot || "").trim();
+    const fromTopic = cleanTopicText(triggerBtn.dataset.thRenameTopic || "");
+    const initialVal = typeof opts.initialValue === "string" ? opts.initialValue : fromTopic;
+    const form = document.createElement("form");
+    form.className = "th-inline-form";
+    const input = document.createElement("input");
+    input.type = "text";
+    input.className = "th-inline-input";
+    input.maxLength = TOPIC_RENAME_MAX_RUNES;
+    input.autocomplete = "off";
+    input.spellcheck = false;
+    input.enterKeyHint = "done";
+    input.value = initialVal;
+    input.placeholder = fromTopic
+      ? tx("topic.renamePlaceholderShort", "新话题名…")
+      : tx("topic.unnamedPlaceholderShort", "输入话题名…");
+    input.setAttribute("aria-label", fromTopic ? tx("topic.renameInputAria", "话题名称") : tx("topic.nameAria", "命名此话题"));
+    form.appendChild(input);
+    wrap.classList.add("is-renaming");
+    wrap.appendChild(form);
+    nbRenameState = { rootId, fromTopic, wrap, form, input };
+
+    let composing = false;
+    input.addEventListener("compositionstart", () => { composing = true; });
+    input.addEventListener("compositionend", () => { composing = false; });
+    input.addEventListener("keydown", (ev) => {
+      if (composing || ev.isComposing || ev.keyCode === 229) return;
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        cancelNotesTopicRename({ restoreFocus: true });
+      }
+    });
+    input.addEventListener("blur", () => {
+      setTimeout(() => {
+        if (!nbRenameState || nbRenameState.input !== input || topicRenameBusy) return;
+        if (topicMergePending?.surface === "notes") return;
+        const curClean = cleanTopicSpacesJS(input.value);
+        if (!curClean || (fromTopic && curClean === fromTopic)) {
+          cancelNotesTopicRename();
+        }
+      }, 0);
+    });
+    form.addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      submitTopicRename("notes", { rootId, fromTopic }, input.value);
+    });
+    input.focus?.({ preventScroll: true });
+    if (initialVal) {
+      try { input.select?.(); } catch {}
+    }
+  }
+  async function submitTopicRename(surface, ctx, rawInput, opts = {}) {
+    if (topicRenameBusy) return false;
+    const fromTopic = cleanTopicText(ctx?.fromTopic || "");
+    const v = validateTopicRenameValue(rawInput, fromTopic);
+    if (v.noop) {
+      if (surface === "drawer") cancelThreadTitleRename({ restoreFocus: true });
+      else cancelNotesTopicRename({ restoreFocus: true });
+      return true;
+    }
+    if (!v.ok) {
+      if (surface === "drawer") updateDrawerRenameFeedback(v);
+      else if (typeof toast === "function") toast(v.message, "attn");
+      return false;
+    }
+    topicRenameBusy = true;
+    let lastServerErr = "";
+    let inFlightAnchor = null;
+    if (surface === "drawer") updateDrawerRenameFeedback(v);
+    if (tdMergeConfirm) tdMergeConfirm.disabled = true;
+    if (npMergeConfirm) npMergeConfirm.disabled = true;
+    try {
+      let body;
+      let localEntryIDs = [];
+      let localWorkers = [];
+      if (fromTopic) {
+        body = { from: fromTopic, to: v.value };
+      } else {
+        const rootId = String(ctx?.rootId || "").trim();
+        if (!/^e\d+$/.test(rootId)) {
+          lastServerErr = tx("topic.errNoPersistedEntries", "消息尚未落盘，请稍后再命名");
+          if (surface === "drawer") updateDrawerRenameFeedback(v, lastServerErr);
+          else if (typeof toast === "function") toast(lastServerErr, "attn");
+          return false;
+        }
+        const curInfo = computeReplyThreads(allKnownEntries());
+        const curTh = resolveThread(curInfo, rootId, rootId);
+        localEntryIDs = Array.isArray(curTh?.entryIDs) ? curTh.entryIDs.filter((id) => /^e\d+$/.test(id || "")) : [rootId];
+        localWorkers = Object.entries(curTh?.workerLinks || {}).filter(([n, l]) => n && l?.owns).map(([n]) => n);
+        body = { thread_root: rootId, to: v.value };
+      }
+      if (!opts.allowMerge) body.reject_merge = true;
+
+      // Capture whether the currently open drawer matches this topic BEFORE any
+      // SSE or optimistic patch rewrites sup.entries / sup.topics, and only arm
+      // the rename anchor when the open drawer actually matches so renaming an
+      // unrelated topic in Notes can never hijack another drawer.
+      const preOpenThread = activeThreadRoot
+        ? resolveThread(computeReplyThreads(allKnownEntries()), activeThreadRoot, activeThreadAnchor)
+        : null;
+      const openDrawerMatched = !!(activeThreadRoot && (
+        (ctx.rootId && activeThreadRoot === ctx.rootId) ||
+        (fromTopic && preOpenThread?.topic === fromTopic)
+      ));
+      const preOpenRoot = openDrawerMatched ? activeThreadRoot : "";
+      const preOpenSeq = tdOpenSeq;
+      if (openDrawerMatched) {
+        inFlightAnchor = {
+          oldRootId: preOpenRoot || ctx.rootId || "",
+          to: v.value,
+          newRootId: "",
+          at: Date.now(),
+        };
+        pendingTopicRenameAnchor = inFlightAnchor;
+      }
+
+      const res = await api("/api/super/topics/organize", { body });
+      const finalTo = cleanTopicText(res?.to || v.value);
+      const nextRoot = String(res?.root_id || ctx.rootId || "").trim();
+      if (inFlightAnchor && pendingTopicRenameAnchor === inFlightAnchor) {
+        pendingTopicRenameAnchor = {
+          oldRootId: preOpenRoot || ctx.rootId || "",
+          to: finalTo,
+          newRootId: nextRoot,
+          at: Date.now(),
+        };
+      }
+      hideTopicMergeBar("all");
+      if (surface === "drawer") cancelThreadTitleRename({ skipSync: true });
+      else cancelNotesTopicRename();
+
+      applyOptimisticTopicRenameLocal(
+        { ...ctx, fromTopic, entryIDs: localEntryIDs, workers: localWorkers },
+        finalTo,
+        res,
+      );
+      let needColdDrawerReload = false;
+      if (openDrawerMatched && activeThreadRoot && preOpenSeq === tdOpenSeq) {
+        if (nextRoot && nextRoot !== activeThreadRoot) {
+          if (tdDraftRoot === activeThreadRoot) {
+            migrateThreadDraft(activeThreadRoot, nextRoot);
+            tdDraftRoot = nextRoot;
+          }
+          activeThreadRoot = nextRoot;
+          activeThreadAnchor = nextRoot;
+        }
+        _threadTopicDetail = null;
+        tdPageBusy = "";
+        tdPageError = "";
+        tdRootFetchTried.clear();
+        tdLastSig = "";
+        tdWorkersSig = "";
+        _lastMarkedRoot = null;
+        const postInfo = computeReplyThreads(allKnownEntries());
+        needColdDrawerReload = !resolveThread(postInfo, activeThreadRoot, activeThreadAnchor);
+      }
+      renderCollieThreadsMenu();
+      if (activeThreadRoot && needColdDrawerReload) {
+        reconcileThreadDrawerAfterTopicRevision(activeThreadRoot, finalTo);
+      }
+      if (view === "collie" && typeof rerenderSuperKeepPos === "function") rerenderSuperKeepPos();
+      if (activeThreadRoot && !needColdDrawerReload) {
+        syncThreadDrawer({ force: true, preserveAnchor: true });
+      }
+      if (typeof loadSuper === "function") loadSuper().catch?.(() => {});
+
+      if (typeof toast === "function") {
+        if (opts.allowMerge || res?.merge_target) {
+          toast(tx("topic.mergedToast", "已合并到「{to}」", { to: finalTo }));
+        } else if (!fromTopic) {
+          toast(tx("topic.namedToast", "已命名为「{to}」", { to: finalTo }));
+        } else {
+          toast(tx("topic.renamedToast", "已重命名为「{to}」", { to: finalTo }));
+        }
+      }
+      return true;
+    } catch (err) {
+      if (inFlightAnchor && pendingTopicRenameAnchor === inFlightAnchor) {
+        pendingTopicRenameAnchor = null;
+      }
+      if (err && err.status === 409 && err.code === "merge_conflict" && err.data) {
+        showTopicMergeBar(surface, { ...ctx, fromTopic }, rawInput, err.data);
+        return false;
+      }
+      lastServerErr = err?.message || tx("topic.renameFailed", "重命名失败，请重试");
+      if (surface === "drawer") updateDrawerRenameFeedback(v, lastServerErr);
+      else if (typeof toast === "function") toast(lastServerErr, "attn");
+      return false;
+    } finally {
+      topicRenameBusy = false;
+      if (tdMergeConfirm) tdMergeConfirm.disabled = false;
+      if (npMergeConfirm) npMergeConfirm.disabled = false;
+      if (surface === "drawer" && tdRenameState && tdTitleInput) {
+        updateDrawerRenameFeedback(validateTopicRenameValue(tdTitleInput.value, tdRenameState.fromTopic), lastServerErr);
+      }
+    }
+  }
+  function reconcileThreadDrawerAfterTopicRevision(nextRoot, reloadTopic = "", expectedRev = 0) {
+    tdTopicRevisionReload = null;
+    if (nextRoot) {
+      if (tdDraftRoot && activeThreadRoot && tdDraftRoot === activeThreadRoot && nextRoot !== activeThreadRoot) {
+        migrateThreadDraft(activeThreadRoot, nextRoot);
+        tdDraftRoot = nextRoot;
+      }
+      activeThreadRoot = nextRoot;
+      activeThreadAnchor = nextRoot;
+    }
+    _threadTopicDetail = null;
+    tdPageBusy = "";
+    tdPageError = "";
+    tdRootFetchTried.clear();
+    tdLastSig = "";
+    tdWorkersSig = "";
+    _lastMarkedRoot = null;
+    if (reloadTopic) {
+      const seq = tdOpenSeq;
+      const gen = ++tdTopicRevisionReloadGen;
+      const targetRoot = activeThreadRoot;
+      tdTopicRevisionReload = { openSeq: seq, gen };
+      const isCurrentReload = () => !!(
+        tdTopicRevisionReload &&
+        tdTopicRevisionReload.openSeq === seq &&
+        tdTopicRevisionReload.gen === gen &&
+        seq === tdOpenSeq &&
+        activeThreadRoot === targetRoot
+      );
+      // Defer until normSup(s) finishes assigning `sup = s` so fetchThreadTopic
+      // captures the new chat_revision rather than discarding its own response.
+      const runReload = () => {
+        if (!isCurrentReload()) return;
+        if (expectedRev && (sup?.chat_revision || 0) !== expectedRev) {
+          tdTopicRevisionReload = null;
+          return;
+        }
+        fetchThreadTopic("topic", reloadTopic, isCurrentReload)
+          .then((fetched) => {
+            if (!isCurrentReload()) return;
+            tdTopicRevisionReload = null;
+            if (!fetched) {
+              closeThreadDrawer({ rerender: false });
+              return;
+            }
+            if (fetched.root_id && fetched.root_id !== activeThreadRoot) {
+              if (tdDraftRoot === activeThreadRoot) {
+                migrateThreadDraft(activeThreadRoot, fetched.root_id);
+                tdDraftRoot = fetched.root_id;
+              }
+              activeThreadRoot = fetched.root_id;
+              activeThreadAnchor = fetched.root_id;
+            }
+            syncThreadDrawer({ force: true, preserveAnchor: true });
+          })
+          .catch(() => {
+            if (!isCurrentReload()) return;
+            tdTopicRevisionReload = null;
+            closeThreadDrawer({ rerender: false });
+          });
+      };
+      if (typeof queueMicrotask === "function") queueMicrotask(runReload);
+      else setTimeout(runReload, 0);
+    }
+  }
   let _lastThreadW = 0;
   const setThreadW = (w) => {
     const px = Math.round(w);
@@ -57762,7 +58877,7 @@
   }
   function updateThreadTargetBanner(th, byId) {
     if (!tdTargetText || !tdTargetReset) return;
-    const latest = th.latest;
+    const latest = th.hasNewer ? th.list.at(-1) || th.latest : th.latest;
     const excerptTarget = drawerReplyExcerpt
       ? ((drawerReplyTarget && byId.get(drawerReplyTarget)) || latest)
       : null;
@@ -57788,7 +58903,8 @@
       drawerReplyTarget = null;
       drawerReplyExcerpt = "";
       const at = +new Date(latest.at) || 0;
-      const prefix = th.totalCount <= 1 ? tx("drawer.threadAutoQuote", "自动引用此消息") : tx("drawer.threadAutoFollow", "自动接续最新");
+      const prefix = th.hasNewer ? tx("drawer.threadFollowPage", "接续已加载的最后一条")
+        : th.totalCount <= 1 ? tx("drawer.threadAutoQuote", "自动引用此消息") : tx("drawer.threadAutoFollow", "自动接续最新");
       tdTargetText.innerHTML = `${prefix} · <b>${esc(at ? sepTime(at) + " " : "")}${esc(threadWhoLabel(latest))}</b>`;
       tdTargetReset.hidden = true;
     }
@@ -57922,6 +59038,11 @@
       tdListEl._tdRoot = "";
       tdListEl._tdNodes = null;
     }
+    if (tdWorkingEl) {
+      tdWorkingEl.hidden = true;
+      tdWorkingEl.innerHTML = "";
+      tdWorkingEl._tdWkSig = "";
+    }
     if (tdTitleEl) {
       tdTitleEl.textContent = "";
       tdTitleEl.title = "";
@@ -57933,33 +59054,152 @@
     if (tdBodyEl) tdBodyEl.scrollTop = 0;
   }
   var _threadTopicDetail;
+  let tdPageBusy = "", tdPageError = "";
   function activeThreadTopic() {
     return (_threadTopicDetail?.revision === (sup?.chat_revision || 0)) ? _threadTopicDetail.topic : null;
   }
-  async function fetchThreadTopic(key, value, stillCurrent = () => true) {
+  // Closing the drawer trims the shared cache. Keep only this page's rows
+  // on the return stack so even a long, fully historical topic can reopen.
+  function captureThreadPage() {
+    const topic = activeThreadTopic();
+    if (topic?.has_older == null || topic.root_id !== activeThreadRoot) return null;
+    const ids = new Set(topic.entry_ids);
+    const entries = allKnownEntries().filter(e => ids.has(e.id));
+    if (entries.length !== ids.size) return null;
+    return { topic, entries, revision: _threadTopicDetail.revision };
+  }
+  function restoreThreadPage(saved) {
+    if (saved?.revision !== (sup.chat_revision || 0) || saved.entries.some(e => isPendingChatDelete(e.id))) return;
+    const cached = new Set(tdEntries.map(e => e.id));
+    mergeTdEntries(saved.entries.filter(e => !cached.has(e.id)), saved.topic.entry_ids);
+    _threadTopicDetail = { revision: saved.revision, topic: saved.topic };
+    syncThreadTopicTail();
+  }
+  function mergeThreadPage(previous, result, direction) {
+    const topic = result.topic;
+    if (result.has_older == null) return topic;
+    const ids = [...new Set([...(previous?.entry_ids || []), ...(topic.entry_ids || [])])];
+    ids.sort((a, b) => entryIdNum(a) - entryIdNum(b));
+    // An SSE update may have overtaken the HTTP response.
+    const newer = entryIdNum(previous?.latest_id) > entryIdNum(topic.latest_id) ? previous : topic;
+    return {
+      ...newer,
+      entry_ids: ids,
+      parent_ids: { ...previous?.parent_ids, ...topic.parent_ids },
+      worker_reports: { ...previous?.worker_reports, ...topic.worker_reports },
+      has_older: direction === "after" ? previous.has_older : result.has_older,
+      has_newer: (direction === "before" ? previous.has_newer : result.has_newer) || ids.at(-1) !== newer.latest_id,
+    };
+  }
+  function syncThreadTopicTail() {
+    const topic = activeThreadTopic();
+    if (topic?.has_newer == null) return;
+    const key = normalizeTopicKey(topic.topic);
+    const matches = t => key && t.topic ? normalizeTopicKey(t.topic) === key
+      : t.root_id === topic.root_id || t.entry_ids?.includes(topic.latest_id);
+    const live = sup.topics?.find(matches) || sup.threads?.find(matches);
+    const last = entryIdNum(topic.latest_id);
+    if (!live || entryIdNum(live.latest_id) <= last) return;
+    const next = {
+      ...topic, latest_id: live.latest_id, latest_at: live.latest_at, latest_role: live.latest_role,
+      has_newer: true,
+    };
+    // The snapshot can include a cold quoted root outside the live window.
+    // Require overlap in both the topic and the contiguous chat tail.
+    const byId = new Map((sup.entries || []).map(e => [e.id, e]));
+    const overlaps = live.entry_ids?.includes(topic.latest_id) && live.entry_ids.includes(live.latest_id)
+      && (!sup.earlier || byId.has(topic.latest_id));
+    if (topic.totalUnknown || !overlaps) {
+      _threadTopicDetail.topic = { ...next, totalUnknown: true };
+      return;
+    }
+    const ids = [...new Set(live.entry_ids)].filter(id => entryIdNum(id) > last);
+    ids.sort((a, b) => entryIdNum(a) - entryIdNum(b));
+    next.total_count += ids.length;
+    next.reply_count = next.total_count - 1;
+    if (!topic.has_newer && ids.every(id => byId.has(id))) {
+      next.has_newer = false;
+      next.entry_ids = topic.entry_ids.concat(ids);
+      next.parent_ids = { ...topic.parent_ids, ...live.parent_ids };
+      next.worker_reports = { ...topic.worker_reports, ...live.worker_reports };
+      mergeTdEntries(ids.map(id => byId.get(id)), next.entry_ids);
+    }
+    _threadTopicDetail.topic = next;
+  }
+  function threadCountText(th) {
+    const n = th.list.length;
+    if (th.paged && !th.totalUnknown && (th.hasOlder || th.hasNewer || n < th.totalCount)) {
+      return tx("drawer.threadPageCount", "已加载 {n} 条，共 {total} 条消息", { n, total: th.totalCount });
+    }
+    if (th.totalUnknown || th.missingRoot || tdLoadingRoot || tdPageError === "initial") {
+      return tx("drawer.threadLoadedCount", "已加载 {n} 条", { n });
+    }
+    return tx("drawer.threadTotalCount", "共 {n} 条消息", { n: th.totalCount });
+  }
+  function threadPageButton(direction) {
+    const label = tdPageBusy === direction ? tx("common.loading", "加载中…")
+      : tdPageError === direction ? tx("common.loadFailed", "加载失败") + " · " + tx("common.retry", "重试")
+      : direction === "before" ? tx("drawer.threadEarlier", "加载更早") : tx("drawer.threadLater", "加载更晚");
+    return {
+      key: "__td_" + direction + "__",
+      sig: [label, tdPageBusy].join("|"),
+      render: () => `<button type="button" class="btn small td-page" data-td-page="${direction}"${tdPageBusy ? " disabled" : ""}>${esc(label)}</button>`,
+    };
+  }
+  async function fetchThreadTopic(key, value, stillCurrent, direction = "") {
     if (!value) return null;
     const revision = sup.chat_revision || 0;
-    const result = await api(`/api/super/topics/view?${key}=${encodeURIComponent(value)}`);
+    const ids = activeThreadTopic()?.entry_ids;
+    const cursor = direction === "before" ? ids?.[0] : ids?.at(-1);
+    const page = direction ? `&${direction}=${encodeURIComponent(cursor)}` : "";
+    const result = await api(`/api/super/topics/view?${key}=${encodeURIComponent(value)}${page}`);
     if (!stillCurrent() || revision !== (sup.chat_revision || 0) || !result?.topic?.root_id) return null;
-    mergeTdEntries(result.entries);
     const prevRoot = _threadTopicDetail?.topic?.root_id || "";
-    _threadTopicDetail = { revision, topic: result.topic };
-    if (prevRoot && prevRoot !== result.topic.root_id) {
+    const topic = mergeThreadPage(direction ? activeThreadTopic() : null, result, direction);
+    mergeTdEntries(result.entries, topic.entry_ids);
+    _threadTopicDetail = { revision, topic };
+    if (prevRoot && prevRoot !== topic.root_id) {
       for (const k of [...tdRootFetchTried]) {
         if (k.startsWith(prevRoot + "|")) tdRootFetchTried.delete(k);
       }
     }
-    const matchTopic = Array.isArray(sup?.topics) && sup.topics.find((t) => t && t.root_id === result.topic.root_id);
-    if (matchTopic && !result.topic.worker_links_trimmed) {
-      if (result.topic.worker_links && typeof result.topic.worker_links === "object") {
-        matchTopic.worker_links = { ...result.topic.worker_links, ...(matchTopic.worker_links || {}) };
+    const matchTopic = Array.isArray(sup?.topics) && sup.topics.find((t) => t && t.root_id === topic.root_id);
+    if (matchTopic && !topic.worker_links_trimmed) {
+      if (topic.worker_links && typeof topic.worker_links === "object") {
+        matchTopic.worker_links = { ...topic.worker_links, ...(matchTopic.worker_links || {}) };
       }
-      if (Array.isArray(result.topic.workers) && result.topic.workers.length) {
-        matchTopic.workers = Array.from(new Set([...result.topic.workers, ...(matchTopic.workers || [])]));
+      if (Array.isArray(topic.workers) && topic.workers.length) {
+        matchTopic.workers = Array.from(new Set([...topic.workers, ...(matchTopic.workers || [])]));
       }
       matchTopic.worker_links_trimmed = false;
     }
-    return result.topic;
+    syncThreadTopicTail();
+    return activeThreadTopic();
+  }
+  async function loadThreadPage(direction) {
+    const topic = activeThreadTopic();
+    if (tdPageBusy || !topic || !(direction === "before" ? topic.has_older : topic.has_newer)) return;
+    const seq = tdOpenSeq;
+    const current = () => seq === tdOpenSeq && !!activeThreadRoot;
+    clearTdOpenFocus();
+    cancelTdColdSlice();
+    tdPageBusy = direction;
+    tdPageError = "";
+    syncThreadDrawer({ preserveAnchor: true });
+    try {
+      const anchor = topic.entry_ids.includes(activeThreadAnchor) ? activeThreadAnchor : topic.entry_ids[0];
+      const result = await fetchThreadTopic("entry", anchor, current, direction);
+      if (!current()) return;
+      if (!result) tdPageError = direction;
+    } catch {
+      if (current()) tdPageError = direction;
+    } finally {
+      if (current()) {
+        tdPageBusy = "";
+        tdAutoStickUntil = 0;
+        syncThreadDrawer({ preserveAnchor: true, prepend: direction === "before" && !tdPageError });
+      }
+    }
   }
   async function ensureThreadRootLoaded(rootId, manual = false, latestId = "", opts = {}) {
     const attempt = rootId + "|" + latestId + "|" + (sup.chat_revision || 0);
@@ -57970,6 +59210,7 @@
     const reqAnchor = activeThreadAnchor || rootId;
     const silent = !!opts.silent;
     const preserveFocusOnLoad = !!opts.preserveFocusOnLoad;
+    const current = () => openSeq === tdOpenSeq && loadSeq === tdRootLoadSeq && activeThreadRoot === rootId;
     const openFocusOnStart = activeTdOpenFocus(rootId);
     if (openFocusOnStart && openFocusOnStart.seq === openSeq) {
       openFocusOnStart.awaitingRootLoad = true;
@@ -57977,6 +59218,7 @@
     if (!silent) {
       tdLoadingRoot = true;
       tdLoadingRootFor = rootId;
+      tdPageError = "";
       if (opts.fromOpen) {
         const cold = tdColdSlice && tdColdSlice.seq === openSeq ? tdColdSlice : null;
         syncThreadDrawer({
@@ -57990,10 +59232,10 @@
     }
     let fetched = null;
     try {
-      fetched = await fetchThreadTopic("entry", reqAnchor, () => openSeq === tdOpenSeq && loadSeq === tdRootLoadSeq && activeThreadRoot === rootId);
+      fetched = await fetchThreadTopic("entry", reqAnchor, current);
     } catch (err) {
       tdRootFetchTried.delete(attempt);
-      if (manual && err?.status !== 404 && openSeq === tdOpenSeq && loadSeq === tdRootLoadSeq) toast(err.message, "attn");
+      if (!silent && current() && err?.status !== 404) tdPageError = "initial";
     } finally {
       if (!fetched || openSeq !== tdOpenSeq || loadSeq !== tdRootLoadSeq) {
         tdRootFetchTried.delete(attempt);
@@ -58303,11 +59545,178 @@
     return { mutated: added + updated + removed + moved > 0, added, updated, removed, reused, fullRebuild: false, changedNodes };
   }
 
+  function resolveThreadWorkingState(th) {
+    if (!th || !th.rootId) return null;
+    if (hydratedFromCache && !liveSuperSynced) return null;
+    if (sup.paused) return null;
+    const r = sup.router || {};
+    const authBlocked = !!(!r.alive && r.status !== "starting" && r.error?.code === "auth");
+    const regionBlocked = !!(r.status !== "starting" && r.status !== "working" && r.error?.code === "region");
+    if (authBlocked || regionBlocked || r.status === "dreaming" || r.status === "blocked") return null;
+
+    const idSet = new Set();
+    if (th.rootId) idSet.add(th.rootId);
+    for (const id of th.entryIDs || []) { if (id) idSet.add(id); }
+    for (const m of th.list || []) { if (m?.id) idSet.add(m.id); }
+
+    const msMap = sup.msg_states && typeof sup.msg_states === "object" ? sup.msg_states : {};
+    let hasProcessing = false;
+    let procRetrying = false;
+    let procSince = "";
+    let hasQueued = false;
+    let queuedSince = "";
+    for (const id of idSet) {
+      const ms = msMap[id];
+      if (!ms || !ms.state) continue;
+      if (ms.state === "processing") {
+        hasProcessing = true;
+        if (ms.reason === "retrying") procRetrying = true;
+        if (ms.since && (!procSince || toValidTs(ms.since) < toValidTs(procSince))) procSince = ms.since;
+      } else if (ms.state === "queued" && ms.reason !== "paused" && ms.reason !== "auth") {
+        hasQueued = true;
+        if (ms.since && (!queuedSince || toValidTs(ms.since) < toValidTs(queuedSince))) queuedSince = ms.since;
+      }
+    }
+
+    let hasLocalSend = false;
+    let localSendAt = "";
+    for (const p of pendingSays || []) {
+      if (!p) continue;
+      const reId = p.re?.entry || "";
+      const sameEntry = !!(reId && idSet.has(reId));
+      const sameTopic = !!(th.topicKey && p.topic && normalizeTopicKey(p.topic) === th.topicKey);
+      if (sameEntry || sameTopic) {
+        hasLocalSend = true;
+        if (p.at && (!localSendAt || toValidTs(p.at) < toValidTs(localSendAt))) localSendAt = p.at;
+      }
+    }
+
+    const topicBusy = !!th.routerBusy;
+    if (!hasProcessing && !topicBusy && !hasQueued && !hasLocalSend) return null;
+
+    let busyTopicCount = 0;
+    const seenBusyRoots = new Set();
+    for (const t of [...(sup.topics || []), ...(sup.threads || [])]) {
+      if (t?.root_id && t.router_busy && !seenBusyRoots.has(t.root_id)) {
+        seenBusyRoots.add(t.root_id);
+        busyTopicCount++;
+      }
+    }
+    if ((hasProcessing || topicBusy) && !seenBusyRoots.has(th.rootId)) busyTopicCount++;
+
+    const now = Date.now();
+    if (isHubDisconnected()) {
+      return {
+        phase: "offline",
+        offline: true,
+        health: "",
+        elapsedMs: 0,
+        silentMs: 0,
+        busyTopicCount,
+      };
+    }
+
+    if (hasProcessing || topicBusy) {
+      const fallbackSince = procSince || th.routerBusySince || "";
+      const hInfo = resolveRouterHealthInfo(r, { now, fallbackSince, retrying: procRetrying });
+      return {
+        phase: "working",
+        offline: false,
+        busyTopicCount,
+        ...hInfo,
+      };
+    }
+
+    const waking = !r.alive || r.status === "starting";
+    const startMs = toValidTs(queuedSince || localSendAt);
+    return {
+      phase: waking ? "waking" : "queued",
+      offline: false,
+      health: "active",
+      elapsedMs: startMs > 0 ? Math.max(0, now - startMs) : 0,
+      silentMs: 0,
+      isRetrying: false,
+      nudged: false,
+      paneId: String(r.pane_id || "").trim(),
+      busyTopicCount,
+    };
+  }
+  function syncThreadWorkingRow(th, opts = null) {
+    if (!tdWorkingEl) return false;
+    const state = resolveThreadWorkingState(th);
+    const wasHidden = !!tdWorkingEl.hidden;
+    const wasAtBottom = !tdBodyEl
+      || tdBodyEl.clientHeight <= 0
+      || (tdBodyEl.scrollHeight - tdBodyEl.scrollTop - tdBodyEl.clientHeight <= AT_BOTTOM_PX + 24);
+    if (!state) {
+      if (!wasHidden || tdWorkingEl._tdWkSig) {
+        tdWorkingEl.hidden = true;
+        tdWorkingEl.innerHTML = "";
+        tdWorkingEl._tdWkSig = "";
+        tdWorkingEl.className = "td-working";
+      }
+      if (!(superBusyShown?.health === "slow" || superBusyShown?.health === "stuck")) {
+        stopRouterHealthTick();
+      }
+      return false;
+    }
+    // Structural signature intentionally excludes elapsed/silent buckets so live
+    // timer ticks patch data-tip/aria-label/meta in place without rebuilding DOM
+    // nodes (preserving hover tooltip state, action buttons, and 3-dot animations).
+    const structSig = [
+      curLang(),
+      identityProfile.rev,
+      state.phase,
+      state.offline ? 1 : 0,
+      state.health || "",
+      state.isRetrying ? 1 : 0,
+      state.nudged ? 1 : 0,
+      state.paneId || "",
+      state.busyTopicCount > 1 ? state.busyTopicCount : 0,
+      routerNudgeInFlight ? 1 : 0,
+    ].join("|");
+    if (structSig !== tdWorkingEl._tdWkSig || wasHidden) {
+      tdWorkingEl._tdWkSig = structSig;
+      const who = identityDisplayName();
+      const avHtml = `<span class="td-av collie" aria-hidden="true">${collieAvatarImgHTML()}</span>`;
+      const bubbleHtml = renderRouterTypingBubbleHTML(state);
+      const compact = isCompactTypingState(state);
+      const toneCls = state.offline ? "offline" : (state.phase === "working" ? (state.health || "active") : state.phase);
+      tdWorkingEl.className = `td-working is-${toneCls}${compact ? " is-compact" : ""}`;
+      tdWorkingEl.innerHTML = compact
+        ? `<div class="td-rail">${avHtml}</div><div class="td-content">${bubbleHtml}</div>`
+        : `<div class="td-rail">${avHtml}</div><div class="td-content"><div class="td-node-top td-wk-top"><span class="td-who">${esc(who)}</span></div>${bubbleHtml}</div>`;
+      if (compact) {
+        const bubbleEl = tdWorkingEl.querySelector?.(".im-bubble.is-compact");
+        if (bubbleEl) bubbleEl._imLastTip = formatCompactTypingTip(state);
+      }
+      tdWorkingEl.hidden = false;
+      if (opts?.allowAutoScroll && wasAtBottom && tdBodyEl) {
+        setTdScrollTop(tdBodyEl.scrollHeight, 120);
+      }
+    } else {
+      patchRouterTypingBubbleInPlace(tdWorkingEl, state);
+    }
+    if (!state.offline && (state.phase === "working" || state.phase === "queued" || state.phase === "waking")) {
+      scheduleRouterHealthTick();
+    }
+    return true;
+  }
+  function refreshThreadWorkingLive() {
+    if (!activeThreadRoot || !tdWorkingEl || tdWorkingEl.hidden) return false;
+    const allEntries = allKnownEntries();
+    const info = computeReplyThreads(allEntries);
+    const th = resolveThread(info, activeThreadRoot, activeThreadAnchor);
+    if (!th) return false;
+    return syncThreadWorkingRow(th, { allowAutoScroll: false });
+  }
+
   function renderThreadDrawer(opts = {}) {
     if (!tdDrawer || !tdListEl) return;
     const allEntries = opts.allEntries || allKnownEntries();
     const info = opts.info || computeReplyThreads(allEntries);
-    const th = resolveThread(info, activeThreadRoot, activeThreadAnchor);
+    const page = activeThreadTopic();
+    const th = page?.has_older != null ? info.allThreads.get(page.root_id) : resolveThread(info, activeThreadRoot, activeThreadAnchor);
     if (th && th.rootId !== activeThreadRoot) {
       if (tdDraftRoot === activeThreadRoot) {
         migrateThreadDraft(activeThreadRoot, th.rootId);
@@ -58317,6 +59726,7 @@
       activeThreadRoot = th.rootId;
     }
     if (!th) {
+      if (tdTopicRevisionReload && tdTopicRevisionReload.openSeq === tdOpenSeq) return;
       closeThreadDrawer({ rerender: false });
       return;
     }
@@ -58342,18 +59752,25 @@
     tdForceScroll = false;
 
     if (!opts.skipMeta) {
-      if (tdTitleEl) {
-        if (tdTitleEl.textContent !== th.title) tdTitleEl.textContent = th.title;
-        const nextFull = th.fullTitle || th.title;
-        if (tdTitleEl.title !== nextFull) tdTitleEl.title = nextFull;
+      const editingThisThread = !!(tdRenameState && tdRenameState.rootId === th.rootId);
+      if (tdRenameState && !editingThisThread) {
+        cancelThreadTitleRename({ skipSync: true });
       }
-      if (tdMetaEl) {
-        const parts = th.missingRoot
-          ? [tx("drawer.threadLoadedCount", "已加载 {n} 条", { n: th.list.length }), tx("drawer.threadHasEarlierRoot", "含更早起点")]
-        : [tx("drawer.threadTotalCount", "共 {n} 条消息", { n: th.totalCount })];
-      if (th.branchCount > 0) parts.push(tx("drawer.threadBranches", "含 {n} 处分支", { n: th.branchCount }));
-        tdMetaEl.textContent = parts.join(" · ");
+      if (!editingThisThread) {
+        if (tdTitleEl) {
+          if (tdTitleEl.textContent !== th.title) tdTitleEl.textContent = th.title;
+          const nextFull = th.fullTitle || th.title;
+          if (tdTitleEl.title !== nextFull) tdTitleEl.title = nextFull;
+        }
+        if (tdMetaEl) {
+          const parts = [threadCountText(th)];
+          if (th.missingRoot) parts.push(tx("drawer.threadHasEarlierRoot", "含更早起点"));
+          if (th.branchCount > 0) parts.push(tx("drawer.threadBranches", "含 {n} 处分支", { n: th.branchCount }));
+          tdMetaEl.classList?.remove?.("is-rename-err", "is-rename-warn");
+          tdMetaEl.textContent = parts.join(" · ");
+        }
       }
+      syncDrawerRenameHeaderUI(th);
       if (tdLocateRootBtn) {
         tdLocateRootBtn.hidden = !th.root?.id && !th.list[0]?.id;
       }
@@ -58395,6 +59812,7 @@
       peerAvatarVersion,
       tdMsgCtx.sig,
       th.missingRoot?.id || "",
+      th.hasOlder, th.hasNewer, tdPageBusy, tdPageError,
       tdLoadingRoot ? 1 : 0,
       canLoadOlder() ? 1 : 0,
       tdSlice.map((m) => {
@@ -58420,7 +59838,9 @@
       tdLastSig = sig;
       tdLastCount = renderedCount;
       const items = [];
-      if (sliceStart === 0 && th.missingRoot) {
+      if (sliceStart === 0 && (th.hasOlder || tdPageError === "initial")) {
+        items.push(threadPageButton(tdPageError === "initial" ? "initial" : "before"));
+      } else if (sliceStart === 0 && th.missingRoot) {
         const statusText = tdLoadingRoot
           ? tx("drawer.threadLoadingOlder", "正在拉取更早的话题起点…")
         : canLoadOlder()
@@ -58447,7 +59867,7 @@
       for (let i = sliceStart; i < sliceEnd; i++) {
         const m = th.list[i];
         const k = entryKey(m);
-        const isRoot = !th.missingRoot && i === 0;
+        const isRoot = !th.missingRoot && !th.hasOlder && i === 0;
         const prevInThread = i > 0 ? th.list[i - 1] : null;
         const pid = info.parentOf(m);
         const isBranch = !isRoot && !!pid && !!prevInThread && pid !== entryKey(prevInThread);
@@ -58593,11 +60013,14 @@
           },
         });
       }
+      if (sliceEnd === th.list.length && th.hasNewer) items.push(threadPageButton("after"));
+      const beforeHeight = opts.prepend && tdBodyEl ? tdBodyEl.scrollHeight : 0;
+      const beforeTop = beforeHeight ? tdBodyEl.scrollTop : 0;
       const savedDrawerInlineFocus = captureInlineInputFocus(tdListEl);
       let tdChangedNodes = null;
+      let prepAnchor = null, prepTop = 0;
       if (canPatchSuperDom(tdListEl)) {
         // Preserve reading scroll position if older messages were prepended while scrolled up.
-        let prepAnchor = null, prepTop = 0;
         const prevTdRoot = tdListEl._tdRoot || "";
         const sameOrUpgradedRoot = prevTdRoot === th.rootId || (!!prevTdRoot && !!tdListEl._tdNodes?.has(prevTdRoot) && items.some((it) => it.key === prevTdRoot));
         if (activeInlineDrawer?.entryId && tdBodyEl && sameOrUpgradedRoot) {
@@ -58611,7 +60034,7 @@
           && tdBodyEl && sameOrUpgradedRoot && prevCount > 0 && renderedCount > prevCount) {
           const curFirst = tdListEl.querySelector?.(".td-node[data-td-id]");
           const firstKey = curFirst?.dataset?.tdId || "";
-          const nextFirstNodeItem = items.find((it) => it.key !== "__td_older__");
+          const nextFirstNodeItem = items.find((it) => it.entryId);
           if (curFirst && firstKey && nextFirstNodeItem && nextFirstNodeItem.key !== firstKey
             && typeof curFirst.getBoundingClientRect === "function") {
             prepAnchor = curFirst;
@@ -58625,12 +60048,6 @@
         } else {
           observeRichVisuals(tdListEl);
         }
-        if (prepAnchor && prepAnchor.isConnected && typeof prepAnchor.getBoundingClientRect === "function") {
-          const delta = prepAnchor.getBoundingClientRect().top - prepTop;
-          if (Math.abs(delta) > 0.5) {
-            setTdScrollTop(tdBodyEl.scrollTop + delta, 120);
-          }
-        }
       } else {
         tdListEl.innerHTML = items.map((it) => it.render()).join("");
         observeRichVisuals(tdListEl);
@@ -58643,7 +60060,16 @@
       } else {
         hydrateRichNodes(tdListEl, tdChangedNodes);
       }
+      if (prepAnchor?.isConnected && typeof prepAnchor.getBoundingClientRect === "function") {
+        const delta = prepAnchor.getBoundingClientRect().top - prepTop;
+        if (Math.abs(delta) > 0.5) setTdScrollTop(tdBodyEl.scrollTop + delta, 120);
+      } else if (beforeHeight && !activeInlineDrawer) {
+        setTdScrollTop(beforeTop + tdBodyEl.scrollHeight - beforeHeight, 120);
+      }
     }
+    syncThreadWorkingRow(th, {
+      allowAutoScroll: !holdOpenFocus && !opts.focusMsgId && typeof opts.restoreScrollTop !== "number",
+    });
     updateThreadTargetBanner(th, info.byId);
     syncThreadComposerHint();
     syncThreadSendBtn();
@@ -58709,38 +60135,65 @@
         scheduleScroll(() => { setTdScrollTop(tdBodyEl.scrollHeight, 120); });
       }
     }
-    if (!opts.fromRootLoad && prevCount > 0 && th.latest?.id && !info.byId.has(th.latest.id)) {
+    if (!opts.fromRootLoad && !th.paged && prevCount > 0 && th.latest?.id && !info.byId.has(th.latest.id)) {
       ensureThreadRootLoaded(th.rootId, false, th.latest.id);
     }
   }
   function syncThreadDrawer(opts = {}) {
     if (!activeThreadRoot) return;
+    syncThreadTopicTail();
     renderThreadDrawer(opts);
+  }
+  function resetThreadPaging() {
+    tdTopicRevisionReload = null;
+    tdRootLoadSeq++;
+    tdLoadingRoot = false;
+    tdLoadingRootFor = "";
+    tdPageBusy = tdPageError = "";
+    tdAutoStickUntil = 0;
+    tdRootFetchTried.clear();
+    _threadTopicDetail = null;
+    if (tdEntries.length > TD_CACHE_MAX) tdEntries = tdEntries.slice(-TD_CACHE_MAX);
   }
   function openThreadDrawer(rootId, focusMsgId = "", anchorId = "", opts = {}) {
     if (!tdDrawer || !rootId) return;
     const myOpenSeq = ++tdOpenSeq;
+    tdTopicRevisionReload = null;
+    if (typeof pendingTopicRenameAnchor !== "undefined") pendingTopicRenameAnchor = null;
+    if (!opts._loaded) resetThreadPaging();
     if (replyTo?.mode === "supplement" && isSuperComposerEmpty()) setReply(null);
     cancelInitialAnchor();
+    if (opts.restorePage) restoreThreadPage(opts.restorePage);
     const allEntries = allKnownEntries();
     const info = computeReplyThreads(allEntries);
-    const targetId = focusMsgId || anchorId || rootId;
+    const targetId = focusMsgId || anchorId || (info.byId.has(rootId) && info.allThreads.get(rootId)?.latest.id) || rootId;
     const focusRoot = info.allMsgToRoot.get(targetId);
     const focusThread = info.allThreads.get(focusRoot);
     const resolved = focusThread && !focusThread.localOnly ? focusThread : resolveThread(info, rootId, targetId);
     const hasTarget = resolved?.list.some((m) => entryKey(m) === targetId || m.id === targetId);
-    if (!opts._loaded && entryIdNum(targetId) > 0 && (!hasTarget ||
-        (resolved.localOnly && sup.earlier && !sup.entries?.some((e) => e.id === targetId)))) {
+    // Keep complete reply chains and short, already visible topics synchronous.
+    const needsPage = entryIdNum(targetId) > 0 && (!hasTarget || anchorWin || (resolved.totalCount > 60 && (resolved.topic || sup.earlier))
+      || (resolved.localOnly && sup.earlier && !sup.entries?.some((e) => e.id === targetId)));
+    // Back navigation must resolve synchronously. Refresh partial local data
+    // after opening so a late response cannot pop or reopen another drawer.
+    if (!opts._loaded && !opts.restoring && needsPage) {
       const canFallbackResolved = !!(resolved?.list.length && (hasTarget || !focusMsgId || focusMsgId === rootId));
       fetchThreadTopic("entry", targetId, () => myOpenSeq === tdOpenSeq).then((result) => {
         if (myOpenSeq !== tdOpenSeq) return;
-        if (result) openThreadDrawer(result.root_id, focusMsgId || result.latest_id, anchorId || targetId, { ...opts, _loaded: true });
-        else if (canFallbackResolved) openThreadDrawer(rootId, focusMsgId, anchorId, { ...opts, _loaded: true });
-        else if (opts.fallbackTopic) openTopicByTitle(opts.fallbackTopic, { fromSearch: !!opts.fromSearch });
+        if (result) {
+          const focus = focusMsgId || anchorId || (result.has_newer ? targetId : result.latest_id);
+          openThreadDrawer(result.root_id, focus, targetId, { ...opts, _loaded: true });
+        } else if (canFallbackResolved) {
+          openThreadDrawer(rootId, focusMsgId, anchorId, { ...opts, _loaded: true });
+        } else if (opts.fallbackTopic) {
+          openTopicByTitle(opts.fallbackTopic, { fromSearch: !!opts.fromSearch });
+        }
       }).catch((err) => {
         if (myOpenSeq !== tdOpenSeq) return;
-        if (canFallbackResolved) openThreadDrawer(rootId, focusMsgId, anchorId, { ...opts, _loaded: true });
-        else if (opts.fallbackTopic) openTopicByTitle(opts.fallbackTopic, { fromSearch: !!opts.fromSearch });
+        if (canFallbackResolved) {
+          if (err?.status !== 404) tdPageError = "initial";
+          openThreadDrawer(rootId, focusMsgId, anchorId, { ...opts, _loaded: true });
+        } else if (opts.fallbackTopic) openTopicByTitle(opts.fallbackTopic, { fromSearch: !!opts.fromSearch });
         else if (err?.status !== 404) toast(err.message, "attn");
       });
       return;
@@ -58792,7 +60245,7 @@
       cancelAnimationFrame(tdDrawer._fullRenderRAF);
     }
     tdDrawer._fullRenderRAF = 0;
-    const switched = activeThreadRoot !== realRoot;
+    const switched = activeThreadRoot !== realRoot || activeThreadAnchor !== targetId;
     const prevDraftRoot = tdDraftRoot;
     if (prevDraftRoot && prevDraftRoot !== realRoot) {
       if (tdInput) setThreadDraft(prevDraftRoot, tdInput.value);
@@ -58812,8 +60265,10 @@
       }
     }
     activeThreadRoot = realRoot;
-    activeThreadAnchor = anchorId || focusMsgId || realRoot;
+    activeThreadAnchor = anchorId || targetId;
     if (switched) {
+      if (tdRenameState) cancelThreadTitleRename({ skipSync: true });
+      hideTopicMergeBar("drawer");
       drawerReplyTarget = null;
       drawerReplyExcerpt = "";
       tdLastSig = "";
@@ -59079,14 +60534,15 @@
       tdColdSlice = { seq: myOpenSeq, start: initialSliceStart, end: initialSliceEnd, total: resolved.list.length };
       const mountNextChunk = () => {
         tdDrawer._fullRenderTimer = 0;
-        if (!tdColdSlice || tdColdSlice.seq !== myOpenSeq || myOpenSeq !== tdOpenSeq || !activeThreadRoot || tdDrawer.hidden) return;
+        if (!tdColdSlice || tdColdSlice.seq !== myOpenSeq || myOpenSeq !== tdOpenSeq || !activeThreadRoot || tdDrawer.hidden || tdPageBusy) return;
         if (isLayoutGliding()) {
           tdDrawer._fullRenderTimer = setTimeout(mountNextChunk, 48);
           return;
         }
         const curEntries = allKnownEntries();
         const curInfo = computeReplyThreads(curEntries);
-        const curTh = resolveThread(curInfo, activeThreadRoot, activeThreadAnchor);
+        const curPage = activeThreadTopic();
+        const curTh = curPage?.has_older != null ? curInfo.allThreads.get(curPage.root_id) : resolveThread(curInfo, activeThreadRoot, activeThreadAnchor);
         if (!curTh) {
           cancelTdColdSlice();
           return;
@@ -59133,8 +60589,8 @@
         tdDrawer._fullRenderTimer = setTimeout(mountNextChunk, 290);
       }
     }
-    const missingEntries = !!(resolved.missingRoot || resolved.entryIDs?.some((id) => !info.byId.has(id) && !isPendingChatDelete(id)));
-    if (!opts._loaded && (missingEntries || resolved.workerLinksTrimmed)) {
+    const missingEntries = !!(needsPage || (sup.earlier && entryIdNum(targetId) > 0) || resolved.missingRoot || resolved.entryIDs?.some((id) => !info.byId.has(id) && !isPendingChatDelete(id)));
+    if (!opts._loaded && !resolved.paged && (missingEntries || resolved.workerLinksTrimmed)) {
       ensureThreadRootLoaded(activeThreadRoot, false, resolved.latest?.id, {
         silent: !missingEntries,
         fromOpen: true,
@@ -59145,6 +60601,8 @@
   function closeThreadDrawer(opts = {}) {
     if (!tdDrawer) return;
     tdOpenSeq++;
+    tdTopicRevisionReload = null;
+    if (typeof pendingTopicRenameAnchor !== "undefined") pendingTopicRenameAnchor = null;
     const appEl = $("#app");
     const wasOpen = !!activeThreadRoot || !tdDrawer.hidden;
     const hadThread = appEl.classList.contains("has-thread");
@@ -59196,9 +60654,15 @@
     tdFocusTimer = 0;
     tdFocusSeq++;
     tdSmoothScrolling = false;
+    if (tdRenameState) cancelThreadTitleRename({ skipSync: true });
+    hideTopicMergeBar("drawer");
     activeThreadRoot = null;
     activeThreadAnchor = "";
-    _threadTopicDetail = null;
+    stopRouterHealthTick();
+    if (view === "collie" && !document.hidden && (superBusyShown?.health === "slow" || superBusyShown?.health === "stuck")) {
+      scheduleRouterHealthTick();
+    }
+    resetThreadPaging();
     drawerReplyTarget = null;
     drawerReplyExcerpt = "";
     tdLastSig = "";
@@ -59363,13 +60827,109 @@
       tdDrawer,
       tdScrim,
       [tdHandleBtn, tdHeadEl],
-      () => !!activeThreadRoot,
+      () => !!activeThreadRoot && !isThreadTitleEditing(),
       () => {
         DrawerShell.clearNotesOverlay();
         closeThreadDrawer({ dismissAll: true });
       },
       { scrollAreas: [tdBodyEl] },
     );
+    tdRenameBtn?.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      startThreadTitleRename();
+    });
+    tdTitleEl?.addEventListener("dblclick", (e) => {
+      if (isThreadTitleEditing()) return;
+      e.preventDefault();
+      startThreadTitleRename();
+    });
+    if (tdRenameForm && tdTitleInput) {
+      let tdComposing = false;
+      tdTitleInput.addEventListener("compositionstart", () => { tdComposing = true; });
+      tdTitleInput.addEventListener("compositionend", () => {
+        tdComposing = false;
+        if (tdRenameState) updateDrawerRenameFeedback(validateTopicRenameValue(tdTitleInput.value, tdRenameState.fromTopic));
+      });
+      tdTitleInput.addEventListener("input", () => {
+        if (!tdRenameState) return;
+        if (topicMergePending?.surface === "drawer") hideTopicMergeBar("drawer");
+        updateDrawerRenameFeedback(validateTopicRenameValue(tdTitleInput.value, tdRenameState.fromTopic));
+      });
+      tdTitleInput.addEventListener("keydown", (e) => {
+        if (tdComposing || e.isComposing || e.keyCode === 229) return;
+        if (e.key === "Escape") {
+          e.preventDefault();
+          e.stopPropagation();
+          cancelThreadTitleRename({ restoreFocus: true });
+        }
+      });
+      tdTitleInput.addEventListener("blur", () => {
+        setTimeout(() => {
+          if (!tdRenameState || topicRenameBusy) return;
+          if (topicMergePending?.surface === "drawer") return;
+          const ae = document.activeElement;
+          if (ae && (tdRenameForm.contains?.(ae) || tdMergeBar?.contains?.(ae))) return;
+          const curClean = cleanTopicSpacesJS(tdTitleInput.value);
+          const from = tdRenameState.fromTopic || "";
+          if ((!from && !curClean) || (from && curClean === from)) {
+            cancelThreadTitleRename();
+          }
+        }, 0);
+      });
+      tdRenameForm.addEventListener("submit", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!tdRenameState) return;
+        submitTopicRename("drawer", { rootId: tdRenameState.rootId, fromTopic: tdRenameState.fromTopic }, tdTitleInput.value);
+      });
+    }
+    tdRenameCancel?.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      cancelThreadTitleRename({ restoreFocus: true });
+    });
+    const bindMergeBarButtons = (surface, confirmBtn, editBtn, cancelBtn) => {
+      confirmBtn?.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const pend = topicMergePending;
+        if (!pend || pend.surface !== surface) return;
+        const canonicalTarget = pend.data?.merge_target || pend.to || pend.rawInput;
+        submitTopicRename(surface, pend.ctx, canonicalTarget, { allowMerge: true });
+      });
+      editBtn?.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const pend = topicMergePending;
+        hideTopicMergeBar(surface);
+        if (!pend) return;
+        if (surface === "drawer") {
+          if (tdRenameState && tdTitleInput) {
+            tdTitleInput.focus?.({ preventScroll: true });
+            try { tdTitleInput.select?.(); } catch {}
+          } else {
+            startThreadTitleRename({ initialValue: pend.rawInput });
+          }
+        } else if (surface === "notes") {
+          if (nbRenameState?.input) {
+            nbRenameState.input.focus?.({ preventScroll: true });
+            try { nbRenameState.input.select?.(); } catch {}
+          } else if (thPopList && pend.ctx?.rootId) {
+            const btn = thPopList.querySelector?.(`[data-th-rename][data-th-rename-root="${CSS.escape(pend.ctx.rootId)}"]`);
+            if (btn) startNotesTopicRename(btn, { initialValue: pend.rawInput });
+          }
+        }
+      });
+      cancelBtn?.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (surface === "drawer") cancelThreadTitleRename({ restoreFocus: true });
+        else cancelNotesTopicRename({ restoreFocus: true });
+      });
+    };
+    bindMergeBarButtons("drawer", tdMergeConfirm, tdMergeEdit, tdMergeCancel);
+    bindMergeBarButtons("notes", npMergeConfirm, npMergeEdit, npMergeCancel);
     tdWorkersEl?.addEventListener("click", (e) => {
       const a = e.target.closest("a.td-worker[data-td-worker]");
       if (!a || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
@@ -59395,6 +60955,19 @@
       if (th) updateThreadTargetBanner(th, info.byId);
       tdInput?.focus({ preventScroll: true });
     });
+    tdWorkingEl?.addEventListener("click", (e) => {
+      const nudgeBtn = e.target?.closest?.("[data-router-nudge]");
+      if (nudgeBtn) {
+        e.preventDefault();
+        e.stopPropagation();
+        triggerRouterNudge();
+        return;
+      }
+      const termLink = e.target?.closest?.("a[data-router-term]");
+      if (termLink && !isDesktopDrawerViewport()) {
+        closeThreadDrawer({ immediate: true, skipReturnPop: true });
+      }
+    });
     tdListEl?.addEventListener("click", (e) => {
       const tdDis = e.target.closest("[data-dismiss]");
       if (tdDis) { e.preventDefault(); e.stopPropagation(); dismissPending(tdDis.dataset.dismiss); return; }
@@ -59404,6 +60977,13 @@
       }
       const wkLink = e.target.closest('a[data-open-worker], a[href^="#/w/"], a[href^="#/p/"], a[href^="#/h/"]');
       if (wkLink && openWorkerFromLink(wkLink, e, activeThreadRoot || "")) return;
+      const pageBtn = e.target.closest("[data-td-page]");
+      if (pageBtn) {
+        e.preventDefault();
+        if (pageBtn.dataset.tdPage === "initial") ensureThreadRootLoaded(activeThreadRoot, true);
+        else loadThreadPage(pageBtn.dataset.tdPage);
+        return;
+      }
       const loadBtn = e.target.closest("[data-td-load-older]");
       if (loadBtn) {
         e.preventDefault();
@@ -59622,9 +61202,29 @@
       grip.addEventListener("lostpointercapture", up, { once: true });
     });
     document.addEventListener("keydown", (e) => {
-      if (e.key !== "Escape" || e.defaultPrevented || !activeThreadRoot || tdDrawer.hidden) return;
+      if (e.key !== "Escape" || e.defaultPrevented) return;
       if (e.isComposing || e.keyCode === 229) return;
       if (superSearchOpen || document.querySelector("dialog[open]") || pickOpen || dirCtx) return;
+      // Yield Escape to topmost sibling drawers (worker terminal or file preview).
+      const workerOpen = !!(typeof activeWorkerKey !== "undefined" && activeWorkerKey && !$("#worker-drawer")?.hidden);
+      const fileOpen = !!$("#app")?.classList?.contains?.("has-file");
+      if (workerOpen || fileOpen) return;
+      if (topicMergePending) {
+        e.preventDefault();
+        dismissTopicMergeBar({ restoreFocus: true });
+        return;
+      }
+      if (isThreadTitleEditing()) {
+        e.preventDefault();
+        cancelThreadTitleRename({ restoreFocus: true });
+        return;
+      }
+      if (nbRenameState) {
+        e.preventDefault();
+        cancelNotesTopicRename({ restoreFocus: true });
+        return;
+      }
+      if (!activeThreadRoot || tdDrawer.hidden) return;
       e.preventDefault();
       closeThreadDrawer({ dismissAll: true });
     });

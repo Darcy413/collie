@@ -2,8 +2,6 @@ package collie
 
 import (
 	"context"
-	"database/sql"
-	"net/http"
 	"regexp"
 	"slices"
 	"sort"
@@ -992,6 +990,7 @@ type SuperTopicView struct {
 	Workers             []string                   `json:"workers,omitempty"`
 	HasInPlace          bool                       `json:"has_in_place,omitempty"`
 	RouterBusy          bool                       `json:"router_busy,omitempty"`
+	RouterBusySince     *time.Time                 `json:"router_busy_since,omitempty"`
 	HasWaitingTimer     bool                       `json:"has_waiting_timer,omitempty"`
 	WaitingTimerNextRun *time.Time                 `json:"waiting_timer_next_run,omitempty"`
 	Pinned              bool                       `json:"pinned"`
@@ -1474,11 +1473,11 @@ func buildTopicGroups(es []*Entry, workers map[string]*Worker) []SuperTopicView 
 	for _, baseRootID := range baseOrder {
 		list := baseGroups[baseRootID]
 		chainFirstTopic := ""
-		type directHit struct {
+		type topicHit struct {
 			tp       string
 			isDirect bool
 		}
-		directByID := map[string]directHit{}
+		topicByID := make(map[string]topicHit, len(list))
 		listIDSet := make(map[string]bool, len(list))
 		for _, m := range list {
 			listIDSet[m.ID] = true
@@ -1488,7 +1487,7 @@ func buildTopicGroups(es []*Entry, workers map[string]*Worker) []SuperTopicView 
 				tp = explicitTopicOf(m)
 			}
 			if tp != "" {
-				directByID[m.ID] = directHit{tp: tp, isDirect: rawDirect != ""}
+				topicByID[m.ID] = topicHit{tp: tp, isDirect: rawDirect != ""}
 				if chainFirstTopic == "" {
 					chainFirstTopic = tp
 				}
@@ -1524,7 +1523,7 @@ func buildTopicGroups(es []*Entry, workers map[string]*Worker) []SuperTopicView 
 		partOrder := []string{}
 		partsByTk := map[string]*partGroup{}
 		for _, m := range list {
-			chosen, ok := directByID[m.ID]
+			chosen, ok := topicByID[m.ID]
 			if !ok {
 				cur := m
 				seen := map[string]bool{m.ID: true}
@@ -1534,20 +1533,21 @@ func buildTopicGroups(es []*Entry, workers map[string]*Worker) []SuperTopicView 
 						break
 					}
 					seen[pid] = true
-					if hit, hok := directByID[pid]; hok {
+					if hit, hok := topicByID[pid]; hok {
 						chosen = hit
 						ok = true
 						break
 					}
 					cur = byID[pid]
 				}
+				// Descendants can reuse this result instead of walking the
+				// entire chain back to the first tagged ancestor each time.
+				if !ok {
+					chosen.tp = chainFirstTopic
+				}
+				topicByID[m.ID] = chosen
 			}
-			tp := chainFirstTopic
-			isDirect := false
-			if ok {
-				tp = chosen.tp
-				isDirect = chosen.isDirect
-			}
+			tp, isDirect := chosen.tp, chosen.isDirect
 			tk := normalizeTopicKey(tp)
 			part, pok := partsByTk[tk]
 			if !pok {
@@ -1588,17 +1588,18 @@ func buildTopicGroups(es []*Entry, workers map[string]*Worker) []SuperTopicView 
 						tg.hasDirectTopic = true
 					}
 				}
-				if len(tg.list) > 1 {
-					sort.Slice(tg.list, func(i, j int) bool {
-						return idxByID[tg.list[i].ID] < idxByID[tg.list[j].ID]
-					})
-				}
 			}
 		}
 	}
 
 	groups := make([]SuperTopicView, 0, len(finalGroups))
 	for _, g := range finalGroups {
+		// Interleaved chains need one sort after all same-name merges.
+		if g.topicKey != "" && len(g.list) > 1 {
+			sort.Slice(g.list, func(i, j int) bool {
+				return idxByID[g.list[i].ID] < idxByID[g.list[j].ID]
+			})
+		}
 		latest := g.list[len(g.list)-1]
 		root := byID[g.rootID]
 		total := len(g.list)
@@ -1969,6 +1970,10 @@ func trimTopicWorkerLinks(g SuperTopicView, limit int) SuperTopicView {
 }
 
 func projectTopics(groups []SuperTopicView, now time.Time, st *State, pending []PendingItem, processing map[string]bool, activity map[string]string, progress map[string]*topicProgress) (topics, threads []SuperTopicView) {
+	return projectTopicsWithBusy(groups, now, st, pending, topicBusyFromProcessing(processing), activity, progress)
+}
+
+func projectTopicsWithBusy(groups []SuperTopicView, now time.Time, st *State, pending []PendingItem, busy topicBusyMap, activity map[string]string, progress map[string]*topicProgress) (topics, threads []SuperTopicView) {
 	pendingByID := make(map[string]PendingItem, len(pending))
 	for _, p := range pending {
 		pendingByID[p.ID] = p
@@ -1986,10 +1991,21 @@ func projectTopics(groups []SuperTopicView, now time.Time, st *State, pending []
 			g.HasWaitingTimer = true
 			g.WaitingTimerNextRun = &timer.NextRun
 		}
-		g.RouterBusy = processing[g.RootID]
+		var busySince time.Time
+		noteBusy := func(at time.Time) {
+			g.RouterBusy = true
+			if !at.IsZero() && (busySince.IsZero() || at.Before(busySince)) {
+				busySince = at
+			}
+		}
+		if at, ok := busy.byEntry[g.RootID]; ok {
+			noteBusy(at)
+		}
 		g.FocusID = g.LatestID
 		for _, id := range g.EntryIDs {
-			g.RouterBusy = g.RouterBusy || processing[id]
+			if at, ok := busy.byEntry[id]; ok {
+				noteBusy(at)
+			}
 			if p, ok := pendingByID[id]; ok {
 				g.PendingIDs = append(g.PendingIDs, id)
 				kind := "check"
@@ -2001,6 +2017,11 @@ func projectTopics(groups []SuperTopicView, now time.Time, st *State, pending []
 				}
 			}
 		}
+		if tk != "" {
+			if at, ok := busy.byTopic[tk]; ok {
+				noteBusy(at)
+			}
+		}
 		if g.PendingKind != "" && g.FocusID != g.LatestID {
 			g.Preview, g.PreviewRole = clip(pendingByID[g.FocusID].Summary, 100), "collie"
 		}
@@ -2008,6 +2029,9 @@ func projectTopics(groups []SuperTopicView, now time.Time, st *State, pending []
 			link := g.WorkerLinks[name]
 			if !link.Owns {
 				continue
+			}
+			if at, ok := busy.byWorker[name]; ok {
+				noteBusy(at)
 			}
 			switch activity[name] {
 			case workerStatusBlocked, workerStatusError:
@@ -2018,6 +2042,10 @@ func projectTopics(groups []SuperTopicView, now time.Time, st *State, pending []
 			case workerStatusWorking, workerStatusStarting, workerStatusWaiting, workerStatusRetrying:
 				g.ActiveWorkers = append(g.ActiveWorkers, name)
 			}
+		}
+		if g.RouterBusy && !busySince.IsZero() {
+			sinceCopy := busySince
+			g.RouterBusySince = &sinceCopy
 		}
 		g.Unread = g.LatestRole == "collie" && read > 0 && idNum(g.LatestID) > read
 		conversation := g.TotalCount > 1 || g.Topic != ""
@@ -2045,102 +2073,4 @@ func projectTopics(groups []SuperTopicView, now time.Time, st *State, pending []
 		return idNum(a.LatestID) > idNum(b.LatestID)
 	})
 	return topics, threads
-}
-
-// superTopicView opens a conversation outside the snapshot window. It uses the
-// same grouping rules over the bounded SQLite history around the entry.
-func (s *Server) superTopicView(w http.ResponseWriter, r *http.Request) {
-	entryID := strings.TrimSpace(r.URL.Query().Get("entry"))
-	rawTopic := cleanTopic(r.URL.Query().Get("topic"))
-	topic := normalizeTopicKey(rawTopic)
-	if (entryID != "" && !isValidEntryID(entryID)) || (entryID == "" && topic == "") {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "entry or topic is required"})
-		return
-	}
-	sp := s.sup
-	sp.mu.Lock()
-	st, cached := sp.snapshotMessagesLocked()
-	revision := sp.topicRevisionLocked()
-	sp.mu.Unlock()
-
-	h := indexHistory(st, cached)
-	groups := sp.topicGroups(r.Context(), st, revision, h)
-	match := func(g SuperTopicView) bool {
-		if entryID != "" {
-			return g.RootID == entryID || slices.Contains(g.EntryIDs, entryID)
-		}
-		return normalizeTopicKey(firstNonEmpty(g.Topic, g.Title)) == topic
-	}
-	var found *SuperTopicView
-	if i := slices.IndexFunc(groups, match); i >= 0 {
-		found = &groups[i]
-	}
-	rdb := sp.readDB()
-	if found == nil && rdb != nil {
-		if entryID == "" {
-			// Fast path: probe the materialized entries_topic_at index first
-			// so exact-case cold topic lookups avoid scanning full JSON rows.
-			err := rdb.QueryRowContext(r.Context(), `SELECT id FROM entries
-				WHERE topic IS NOT NULL AND topic = ? AND thread IN ('', ?) AND json_valid(data)
-				AND json_extract(data,'$.role') IN ('user','collie')
-				ORDER BY at DESC, n DESC LIMIT 1`, rawTopic, mainThread).Scan(&entryID)
-			if err == sql.ErrNoRows {
-				// Fallback for case-folded queries or unmaterialized legacy rows.
-				err = rdb.QueryRowContext(r.Context(), `SELECT id FROM entries
-					WHERE thread IN ('', ?) AND json_valid(data)
-					AND json_extract(data,'$.role') IN ('user','collie')
-					AND lower(trim(json_extract(data,'$.topic'))) = ?
-					ORDER BY n DESC LIMIT 1`, mainThread, topic).Scan(&entryID)
-			}
-			if err == sql.ErrNoRows {
-				for _, hit := range sp.Search(mainThread, topic, 20).Results {
-					if normalizeTopicKey(firstNonEmpty(hit.Topic, hit.Title)) == topic {
-						entryID = firstNonEmpty(hit.TargetID, hit.ID)
-						break
-					}
-				}
-			} else if err != nil {
-				writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "could not read topic history"})
-				return
-			}
-		}
-		if entryID != "" {
-			es, _, _ := entryHistoryWindow(rdb, mainThread, idNum(entryID), 200)
-			for i, e := range es {
-				if live := h.entries[e.ID]; live != nil {
-					es[i] = live
-				} else {
-					h.entries[e.ID] = e
-				}
-			}
-			history, err := sp.topicWindowEntries(r.Context(), &State{Entries: es, Workers: st.Workers, offWindowAcks: st.offWindowAcks}, h)
-			if err != nil {
-				writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "could not read topic history"})
-				return
-			}
-			groups = buildTopicGroups(history, st.Workers)
-			if i := slices.IndexFunc(groups, match); i >= 0 {
-				found = &groups[i]
-			}
-		}
-	}
-	if found == nil {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "topic not found"})
-		return
-	}
-	if err := h.loadEntries(r.Context(), rdb, found.EntryIDs, st.offWindowAcks); err != nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "could not read topic messages"})
-		return
-	}
-	entries := make([]*Entry, 0, len(found.EntryIDs))
-	for _, id := range found.EntryIDs {
-		if e := h.entries[id]; e != nil {
-			entries = append(entries, e)
-		}
-	}
-	s.attachEntriesFileMeta(entries)
-	writeJSONETag(w, r, struct {
-		Topic   *SuperTopicView `json:"topic"`
-		Entries []*Entry        `json:"entries"`
-	}{found, entries})
 }

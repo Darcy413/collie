@@ -511,11 +511,13 @@
     olderMore = true;
     olderCommitChainLatch = false;
     cancelOlderRecheckRAF();
-    tdEntries = [];
+    if (!activeThreadRoot) {
+      tdEntries = [];
+      tdRootFetchTried.clear();
+    }
     _chatEntriesCache = null;
     _knownEntriesCache = null;
     _lastRenderedSuperEntries = null;
-    tdRootFetchTried.clear();
     if (distBefore <= 1) {
       renderSuper({ noEnterAnim: true });
     } else {
@@ -563,15 +565,16 @@
     tdEntries = patchArr(tdEntries);
     if (changed) invalidateEntryCaches();
   }
-  function mergeTdEntries(batch) {
+  function mergeTdEntries(batch, pageIds = []) {
     if (!Array.isArray(batch) || !batch.length) return false;
-    ingestEntryFileMeta(batch);
+    if (typeof ingestEntryFileMeta === "function") ingestEntryFileMeta(batch);
     const byId = new Map();
     for (let i = 0; i < tdEntries.length; i++) if (tdEntries[i]?.id) byId.set(tdEntries[i].id, tdEntries[i]);
     for (let i = 0; i < batch.length; i++) if (batch[i]?.id) byId.set(batch[i].id, batch[i]);
     const merged = [...byId.values()].sort((a, b) => entryIdNum(a.id) - entryIdNum(b.id));
     if (merged.length > TD_CACHE_MAX) {
       const keepIds = new Set(batch.map((e) => e?.id).filter(Boolean));
+      for (const id of pageIds) keepIds.add(id);
       // Pin the current fetch within the drawer cache, including long topics.
       let drop = merged.length - Math.max(TD_CACHE_MAX, keepIds.size);
       tdEntries = merged.filter((entry) => {
@@ -592,8 +595,10 @@
     anchorWin = null;
     older = [];
     olderMore = hadHist ? true : (sup.earlier ? true : null);
-    tdEntries = [];
-    tdRootFetchTried.clear();
+    if (!activeThreadRoot) {
+      tdEntries = [];
+      tdRootFetchTried.clear();
+    }
     invalidateEntryCaches();
     _lastRenderedSuperEntries = null;
   }
@@ -985,7 +990,7 @@
       const revision = sup.chat_revision;
       const r = await api(url);
       batch = r.entries || [];
-      ingestEntryFileMeta(batch);
+      if (typeof ingestEntryFileMeta === "function") ingestEntryFileMeta(batch);
       hasMoreOlder = batch.length ? !!(r.has_older ?? r.more) : false;
       fetched = revision === sup.chat_revision && !isCanceled?.();
     } catch (e) { if (!isCanceled?.()) toast(e.message, "attn"); }
@@ -1037,7 +1042,7 @@
       const r = await api(`/api/super/earlier?after=${encodeURIComponent(last.id)}&limit=${ANCHOR_WIN_PAGE}`);
       if (revision === sup.chat_revision && anchorWin) {
         const batch = r.entries || [];
-        ingestEntryFileMeta(batch);
+        if (typeof ingestEntryFileMeta === "function") ingestEntryFileMeta(batch);
         const hasMoreNewer = batch.length ? !!(r.has_newer ?? r.more) : false;
         if (keepPos && scroller) {
           const anc = captureCollieAnchor(scroller);
@@ -1102,8 +1107,10 @@
       if (revision !== sup.chat_revision || isCanceled?.()) return false;
       const batch = r.entries || [];
       const inPlaceEntries = Array.isArray(r.inplace_entries) ? r.inplace_entries : [];
-      ingestEntryFileMeta(batch);
-      ingestEntryFileMeta(inPlaceEntries);
+      if (typeof ingestEntryFileMeta === "function") {
+        ingestEntryFileMeta(batch);
+        ingestEntryFileMeta(inPlaceEntries);
+      }
       if (batch.length && batch.some((x) => x?.id === targetId)) {
         const hasOlder = !!(r.has_older ?? r.more);
         const hasNewer = !!r.has_newer;

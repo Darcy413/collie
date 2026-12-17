@@ -41,8 +41,10 @@ type Super struct {
 
 	mu                        sync.Mutex
 	flushMu                   sync.Mutex // orders SQLite state commits
-	liveMu                    sync.Mutex // guards lastLiveDigest/lastLiveAt/hasLastLive
+	liveMu                    sync.Mutex // guards lastLiveDigest/lastLiveAt/hasLastLive/lastRouter*
 	lastLiveDigest            [16]byte
+	lastRouterAlive           bool
+	lastRouterStatus          string
 	lastLiveAt                time.Time
 	hasLastLive               bool
 	liveLoopRunning           atomic.Bool
@@ -56,6 +58,7 @@ type Super struct {
 	deletedTimers             []string
 	subs                      map[chan struct{}]bool
 	nowFn                     func() time.Time                                                                                  // optional deterministic test clock (defaults to time.Now)
+	hubStartAt                time.Time                                                                                         // process startup time; bounds post-restart screen-silence detection
 	flushSaveFn               func(db *sql.DB, st *State, deletedTimers []string, cache *flushCache) (map[string]string, error) // optional test hook; defaults to saveStateCachedWithSearchDelta
 	herdrWasDown              bool                                                                                              // local herdr was unreachable on a prior tick
 	hubBinding                hubDBBinding
@@ -139,6 +142,7 @@ type routerRuntime struct {
 	routerIdleScreen          screenMark           // static idle-looking screen observed while router reports "working"
 	routerIdleCheckedAt       time.Time            // throttle pane.read checks during stale-working detection
 	routerStaleWorking        bool                 // router is verified idle despite herdr reporting "working"
+	routerScreenSamples       int                  // watchRouter progressHash samples collected in the current working turn
 	routerIdleSince           time.Time            // when alive router entered continuous idle/done state (long-absence idle rotation)
 	routerBaselineTokens      int                  // first non-zero context usage observed in a freshly started router session (0 when adopted/unsampled)
 	routerBaselineKey         string               // session or pane identity bound to routerBaselineTokens
@@ -701,7 +705,8 @@ func newSuper(s *Server, dir string) (*Super, error) {
 	bin = stableBin(bin, dir)
 	sp := &Super{
 		s: s, dir: dir, bin: bin,
-		subs: map[chan struct{}]bool{},
+		subs:       map[chan struct{}]bool{},
+		hubStartAt: time.Now(),
 		workerRuntime: workerRuntime{
 			lastScreen:            map[string]screenMark{},
 			workerWatchdog:        map[string]workerWatchdogState{},

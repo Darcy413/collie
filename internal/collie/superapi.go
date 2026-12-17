@@ -70,6 +70,7 @@ func (s *Server) superRoutes(mux *http.ServeMux) {
 	api("POST /api/super/dream", s.superDream)
 	api("POST /api/super/handover", s.superHandover)
 	api("POST /api/super/router/restart", s.superRestartRouter)
+	api("POST /api/super/router/nudge", s.superNudgeRouter)
 	api("GET /api/super/engines", s.superRouterEngines)
 	api("POST /api/super/router/engine", s.superSwitchRouterEngine)
 	api("POST /api/super/router/engine/cancel", s.superCancelSwitchRouterEngine)
@@ -191,6 +192,14 @@ type routerView struct {
 	// human chat turn; normal thinking copy rotates client-side. Never persisted
 	// to Entries or pushed to Feishu.
 	Activity string `json:"activity,omitempty"`
+	// TurnStartedAt and LastProgressAt expose the active router turn start and
+	// watchRouter's latest progressHash screen-change timestamp; Health classifies
+	// the active turn into "active" | "slow" | "stuck" using StallMinutes.
+	TurnStartedAt  *time.Time `json:"turn_started_at,omitempty"`
+	LastProgressAt *time.Time `json:"last_progress_at,omitempty"`
+	StallMinutes   int        `json:"stall_minutes,omitempty"`
+	Health         string     `json:"health,omitempty"`
+	Nudged         bool       `json:"nudged,omitempty"`
 	// SilentAck is an ephemeral signal broadcast for ~15s after a human chat
 	// turn settles cleanly without a Collie reply, letting live clients play
 	// the brief in-place "Noted" transition.
@@ -526,6 +535,11 @@ func (s *Server) superStateFromLive(ctx context.Context, live map[string]liveAge
 	topicsRevision := sp.topicRevisionLocked()
 	routerMessages := sp.routerMessageViewLocked()
 	retrying := sp.routerRetrying && v.Router.Alive && !v.Router.Dreaming && !v.Router.Handover && (v.Router.Status == "idle" || v.Router.Status == "done")
+	effectiveRouterStatus := v.Router.Status
+	if retrying {
+		effectiveRouterStatus = "working"
+	}
+	routerHealth := sp.routerHealthLocked(v.Router.Alive, effectiveRouterStatus, retrying, now)
 	v.PinnedTopics = sp.pinnedTopicsLocked()
 	v.LastReadEntryID = sp.st.LastReadEntryID
 	v.ChatRevision = sp.st.ChatRevision
@@ -701,6 +715,11 @@ func (s *Server) superStateFromLive(ctx context.Context, live map[string]liveAge
 	if retrying {
 		v.Router.Status = "working"
 	}
+	v.Router.TurnStartedAt = routerHealth.TurnStartedAt
+	v.Router.LastProgressAt = routerHealth.LastProgressAt
+	v.Router.StallMinutes = routerHealth.StallMinutes
+	v.Router.Health = routerHealth.Health
+	v.Router.Nudged = routerHealth.Nudged
 	replied, turnKind, pendingAckChat := routerMessages.turnState(messageState, history, v.Router.Status, retrying, hasQueuedChat, queuedChatEntries)
 	v.Router.Replied = replied
 	v.Router.TurnKind = turnKind
@@ -711,8 +730,8 @@ func (s *Server) superStateFromLive(ctx context.Context, live map[string]liveAge
 	if silentAck != nil && now.Sub(silentAck.At) <= routerSilentAckTTL && !v.Router.QueuedChat && v.Router.TurnKind != "chat" && !v.Router.Dreaming && !v.Router.Handover {
 		v.Router.SilentAck = silentAck
 	}
-	var processingEntries map[string]bool
-	v.MsgStates, processingEntries = routerMessages.msgStates(messageState, history, v.Router, retrying, now)
+	v.MsgStates, _ = routerMessages.msgStates(messageState, history, v.Router, retrying, now)
+	topicBusy := routerMessages.topicRouterBusy(messageState, history, v.Router, v.MsgStates, retrying)
 	if opts.hasTasksSig {
 		v.TasksSig = opts.tasksSig
 	} else {
@@ -720,7 +739,7 @@ func (s *Server) superStateFromLive(ctx context.Context, live map[string]liveAge
 	}
 	groups := sp.topicGroups(ctx, messageState, topicsRevision, h)
 	progress := sp.topicTaskProgress(ctx, sp.topicTaskRefs(v.TasksSig), groups, h)
-	v.Topics, v.Threads = projectTopics(groups, now, messageState, v.Pending, processingEntries, activity, progress)
+	v.Topics, v.Threads = projectTopicsWithBusy(groups, now, messageState, v.Pending, topicBusy, activity, progress)
 	v.Router.QuotaKind = s.resolveRouterQuotaKind(activeRouterKind, effEngineOverrides)
 	if v.Router.ContextWindow <= 0 {
 		if cfgWin := s.resolveConfiguredRouterWindow(activeRouterKind, v.Router.Model, effEngineOverrides, effAskPermissions).effectiveWindow(); cfgWin > 0 {
@@ -761,6 +780,15 @@ type superStateRev struct {
 	dream                bool
 	routerLaunching      bool
 	routerRetrying       bool
+	routerHealth         string
+	routerNudged         bool
+	routerStaleWorking   bool
+	routerAskedAt        time.Time
+	routerWorkingSince   time.Time
+	routerScreenSince    time.Time
+	routerScreenFlag     bool
+	routerScreenSamples  int
+	stallMinutes         int
 	routerUsage          ctxUsage
 	routerErrPtr         *RouterErrorView
 	silentAckSeq         uint64
@@ -800,7 +828,7 @@ func superViewHasVolatileTTL(v *superView) bool {
 	return superViewHasEphemeralTTL(v) || (v != nil && len(v.DeletedEntries) > 0)
 }
 
-func (s *Server) computeSuperStateRev(allWorkers bool, tasksSig string, liveDigest [16]byte, now time.Time) superStateRev {
+func (s *Server) computeSuperStateRev(allWorkers bool, tasksSig string, liveDigest [16]byte, routerAlive bool, routerStatus string, now time.Time) superStateRev {
 	rev := superStateRev{
 		allWorkers: allWorkers,
 		tasksSig:   tasksSig,
@@ -838,6 +866,31 @@ func (s *Server) computeSuperStateRev(allWorkers bool, tasksSig string, liveDige
 	rev.dream = sp.dream != nil
 	rev.routerLaunching = sp.routerLaunching
 	rev.routerRetrying = sp.routerRetrying
+	rev.routerNudged = sp.routerNudged
+	rev.routerStaleWorking = sp.routerStaleWorking
+	rev.routerAskedAt = sp.routerAskedAt
+	rev.routerWorkingSince = sp.routerWorkingSince
+	rev.routerScreenSamples = sp.routerScreenSamples
+	if sp.lastScreen != nil {
+		if m, ok := sp.lastScreen[routerName]; ok {
+			rev.routerScreenSince = m.since
+			rev.routerScreenFlag = m.flag
+		}
+	}
+	effStatus := "asleep"
+	if routerAlive {
+		effStatus = routerStatus
+	} else if sp.routerLaunching {
+		effStatus = "starting"
+	}
+	if sp.dream != nil {
+		effStatus = "dreaming"
+	}
+	retrying := sp.routerRetrying && routerAlive && sp.dream == nil && sp.handover == nil && (effStatus == "idle" || effStatus == "done")
+	if retrying {
+		effStatus = "working"
+	}
+	rev.routerHealth = sp.routerHealthLocked(routerAlive, effStatus, retrying, now).Health
 	rev.routerUsage = sp.routerUsage
 	rev.routerErrPtr = sp.routerErr
 	rev.silentAckSeq = sp.routerSilentAckSeq
@@ -871,6 +924,7 @@ func (s *Server) computeSuperStateRev(allWorkers bool, tasksSig string, liveDige
 		rev.dismissedLen = len(sp.st.Dismissed)
 		rev.pendingIDsLen = len(sp.st.PendingIDs)
 		rev.paused = sp.st.Settings.Paused
+		rev.stallMinutes = sp.st.Settings.StallMinutes
 		rev.notifyConfigured = sp.st.Settings.NotifyLark || strings.TrimSpace(sp.st.Settings.NotifyWebhook) != ""
 	}
 	sp.mu.Unlock()
@@ -946,16 +1000,18 @@ func (s *Server) superSnapshot(w http.ResponseWriter, r *http.Request) {
 	// ~260 KiB of JSON.
 	if inm != "" {
 		var (
-			liveDigest [16]byte
-			liveFresh  bool
+			liveDigest   [16]byte
+			routerAlive  bool
+			routerStatus string
+			liveFresh    bool
 		)
 		if s.herdr == nil {
 			liveFresh = true
 		} else if sp.liveLoopRunning.Load() || s.broadcasterRunning() {
-			liveDigest, liveFresh = sp.freshLiveDigest(now, superLiveFastMaxAge)
+			liveDigest, routerAlive, routerStatus, liveFresh = sp.freshLiveDigestWithRouter(now, superLiveFastMaxAge)
 		}
 		if liveFresh {
-			rev := s.computeSuperStateRev(allWorkers, tasksSig, liveDigest, now)
+			rev := s.computeSuperStateRev(allWorkers, tasksSig, liveDigest, routerAlive, routerStatus, now)
 			if etag, ok := s.matchSuperETagCache(allWorkers, rev, inm, now); ok {
 				w.Header().Set("ETag", etag)
 				w.Header().Set("Cache-Control", "no-cache")
@@ -968,7 +1024,8 @@ func (s *Server) superSnapshot(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	live, byPane, _, _ := sp.liveSnapshot(ctx)
 	liveDigest := computeAllLiveDigest(live, byPane)
-	revBefore := s.computeSuperStateRev(allWorkers, tasksSig, liveDigest, now)
+	lr, routerAlive := live[routerName]
+	revBefore := s.computeSuperStateRev(allWorkers, tasksSig, liveDigest, routerAlive, lr.Status, now)
 	if inm != "" {
 		if etag, ok := s.matchSuperETagCache(allWorkers, revBefore, inm, now); ok {
 			w.Header().Set("ETag", etag)
@@ -989,7 +1046,7 @@ func (s *Server) superSnapshot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	etag := jsonContentETag(b)
-	revAfter := s.computeSuperStateRev(allWorkers, tasksSig, liveDigest, now)
+	revAfter := s.computeSuperStateRev(allWorkers, tasksSig, liveDigest, routerAlive, lr.Status, now)
 	if revAfter == revBefore {
 		s.storeSuperETagCache(allWorkers, revAfter, etag, superViewHasVolatileTTL(&sv), now)
 	}
@@ -1113,6 +1170,19 @@ func (s *Server) superRecoverRouter(w http.ResponseWriter, r *http.Request) {
 
 type restartRouterRequest struct {
 	Handover bool `json:"handover,omitempty"`
+}
+
+func (s *Server) superNudgeRouter(w http.ResponseWriter, r *http.Request) {
+	if err := s.sup.NudgeRouter(r.Context()); err != nil {
+		code := http.StatusBadGateway
+		if errors.Is(err, errRouterNotLive) || errors.Is(err, errRouterNotWorking) ||
+			errors.Is(err, errRouterNudgeBusy) || errors.Is(err, errRouterNudgeBlocked) {
+			code = http.StatusConflict
+		}
+		writeJSON(w, code, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "mode": "nudge"})
 }
 
 func (s *Server) superRestartRouter(w http.ResponseWriter, r *http.Request) {

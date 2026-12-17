@@ -34,9 +34,14 @@ type superLiveDigest struct {
 	routerStatus  string
 	routerKind    string
 	routerSession string
+	routerHealth  string
 }
 
 func computeSuperLiveDigest(live map[string]liveAgent) superLiveDigest {
+	return computeSuperLiveDigestWithHealth(live, "")
+}
+
+func computeSuperLiveDigestWithHealth(live map[string]liveAgent, routerHealth string) superLiveDigest {
 	lr, ok := live[routerName]
 	if !ok {
 		return superLiveDigest{}
@@ -47,6 +52,7 @@ func computeSuperLiveDigest(live map[string]liveAgent) superLiveDigest {
 		routerStatus:  lr.Status,
 		routerKind:    lr.Kind,
 		routerSession: lr.Session,
+		routerHealth:  routerHealth,
 	}
 }
 
@@ -84,6 +90,7 @@ type superUrgentDigest struct {
 	dream                bool
 	routerLaunching      bool
 	routerRetrying       bool
+	routerNudged         bool
 	pendingUpdateState   string
 	pendingUpdateDLState string
 	pendingUpdateVersion string
@@ -106,6 +113,7 @@ func (s *Server) computeSuperUrgentDigest(now time.Time) superUrgentDigest {
 	d.dream = sp.dream != nil
 	d.routerLaunching = sp.routerLaunching
 	d.routerRetrying = sp.routerRetrying
+	d.routerNudged = sp.routerNudged
 	if sp.pendingUpdate != nil {
 		d.pendingUpdateState = sp.pendingUpdate.state
 		d.pendingUpdateDLState = sp.pendingUpdate.dlState
@@ -618,7 +626,8 @@ func (b *stateBroadcaster) refresh(
 		if kind == refreshTick {
 			workers = s.workerStateSnapshot(workerLive, now)
 		}
-		curDigest := computeSuperLiveDigest(rs.lastLive)
+		routerHealth := s.sup.routerHealthDigest(rs.lastLive, now)
+		curDigest := computeSuperLiveDigestWithHealth(rs.lastLive, routerHealth)
 		curTasksSig := memoryTasksDirSig(s.sup.memDir())
 		curUrgent := s.computeSuperUrgentDigest(now)
 
@@ -649,7 +658,8 @@ func (b *stateBroadcaster) refresh(
 		if rebuildSuper {
 			stopCoalesce()
 			liveDigest := computeAllLiveDigest(rs.lastLive, rs.lastLiveByPane)
-			revBefore := s.computeSuperStateRev(false, curTasksSig, liveDigest, now)
+			lr, routerAlive := rs.lastLive[routerName]
+			revBefore := s.computeSuperStateRev(false, curTasksSig, liveDigest, routerAlive, lr.Status, now)
 			sv := s.superStateFromLive(qctx, rs.lastLive, workerLive, superStateOpts{
 				hasTasksSig: true,
 				tasksSig:    curTasksSig,
@@ -665,7 +675,7 @@ func (b *stateBroadcaster) refresh(
 				rs.lastEndedIdx = nextIdx
 				rs.lastEndedIdxJSON = nextIdxJSON
 				rs.lastEndedIdxHash = endedIdxHash
-				revAfter := s.computeSuperStateRev(false, curTasksSig, liveDigest, now)
+				revAfter := s.computeSuperStateRev(false, curTasksSig, liveDigest, routerAlive, lr.Status, now)
 				if revAfter == revBefore {
 					s.storeSuperETagCache(false, revAfter, jsonContentETag(superJSON), superViewHasVolatileTTL(&sv), now)
 				}

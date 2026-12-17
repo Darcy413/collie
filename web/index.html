@@ -347,6 +347,20 @@
                 </div>
               </div>
               <div class="np-sec-panel" id="np-panel-threads" role="tabpanel" aria-labelledby="np-tab-threads">
+                <div class="topic-merge-bar is-compact" id="np-merge-bar" role="alertdialog" aria-live="polite" hidden>
+                  <div class="tmb-body">
+                    <svg class="tmb-ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16.5h.01"/></svg>
+                    <div class="tmb-copy">
+                      <div class="tmb-title" id="np-merge-title"></div>
+                      <div class="tmb-desc" id="np-merge-desc"></div>
+                    </div>
+                  </div>
+                  <div class="tmb-acts">
+                    <button type="button" class="tmb-btn is-confirm" id="np-merge-confirm" data-i18n="topic.mergeConfirm">确认合并</button>
+                    <button type="button" class="tmb-btn is-edit" id="np-merge-edit" data-i18n="topic.mergeEdit">继续修改</button>
+                    <button type="button" class="tmb-btn is-cancel" id="np-merge-cancel" data-i18n="common.cancel">取消</button>
+                  </div>
+                </div>
                 <div class="np-th-list th-pop-list" id="collie-threads-list" role="list"></div>
               </div>
               <div class="np-sec-panel" id="np-panel-pins" role="tabpanel" aria-labelledby="np-tab-pins" hidden>
@@ -703,8 +717,23 @@
             <span class="sd-back-label" id="td-return-label" data-i18n="drawer.returnNotes">小本本</span>
           </button>
           <div class="td-title-wrap sd-title-wrap">
-            <div class="sd-title-row">
+            <div class="sd-title-row" id="td-title-row">
               <h2 class="td-title sd-title" id="td-title" data-i18n="drawer.threadTitle">话题线</h2>
+              <button type="button" class="icon-btn td-rename-btn" id="td-rename-btn" data-no-sheet-pull data-i18n-aria="topic.renameAria" data-i18n-title="topic.renameTitle" aria-label="重命名话题" title="重命名话题" hidden>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+              </button>
+              <form class="td-rename-form" id="td-rename-form" data-no-sheet-pull hidden>
+                <div class="td-rename-field">
+                  <input type="text" class="td-title-input" id="td-title-input" maxlength="40" autocomplete="off" spellcheck="false" enterkeyhint="done" data-i18n-aria="topic.renameInputAria" aria-label="话题名称">
+                  <span class="td-rename-count" id="td-rename-count" aria-hidden="true"></span>
+                </div>
+                <button type="submit" class="icon-btn td-rename-save" id="td-rename-save" data-i18n-aria="common.save" data-i18n-title="topic.renameSaveTitle" aria-label="保存" title="保存 (Enter)">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>
+                </button>
+                <button type="button" class="icon-btn td-rename-cancel" id="td-rename-cancel" data-i18n-aria="common.cancel" data-i18n-title="common.cancelEsc" aria-label="取消" title="取消 (Esc)">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+                </button>
+              </form>
             </div>
             <div class="td-meta sd-meta" id="td-meta"></div>
           </div>
@@ -721,10 +750,25 @@
             </button>
           </div>
         </header>
+        <div class="topic-merge-bar" id="td-merge-bar" role="alertdialog" aria-live="polite" data-no-sheet-pull hidden>
+          <div class="tmb-body">
+            <svg class="tmb-ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16.5h.01"/></svg>
+            <div class="tmb-copy">
+              <div class="tmb-title" id="td-merge-title"></div>
+              <div class="tmb-desc" id="td-merge-desc"></div>
+            </div>
+          </div>
+          <div class="tmb-acts">
+            <button type="button" class="tmb-btn is-confirm" id="td-merge-confirm" data-i18n="topic.mergeConfirm">确认合并</button>
+            <button type="button" class="tmb-btn is-edit" id="td-merge-edit" data-i18n="topic.mergeEdit">继续修改</button>
+            <button type="button" class="tmb-btn is-cancel" id="td-merge-cancel" data-i18n="common.cancel">取消</button>
+          </div>
+        </div>
         <nav class="td-workers" id="td-workers" data-i18n-aria="drawer.threadWorkersAria" aria-label="话题关联的 Agent" hidden></nav>
       </div>
       <div class="td-body" id="td-body" tabindex="-1">
         <div class="td-list" id="td-list"></div>
+        <div class="td-working" id="td-working" role="status" aria-live="polite" aria-atomic="true" hidden></div>
       </div>
       <form class="td-foot" id="td-composer">
         <div class="sel-quote-bar" id="td-sel-quote-bar" role="region" data-i18n-aria="collie.selQuoteBarAria" aria-label="选区引用操作" aria-hidden="true">

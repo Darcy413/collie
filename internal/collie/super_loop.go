@@ -303,9 +303,12 @@ func (sp *Super) recordLiveDigest(live, byPane map[string]liveAgent) [16]byte {
 	if sp == nil {
 		return digest
 	}
+	lr, alive := live[routerName]
 	now := sp.now()
 	sp.liveMu.Lock()
 	sp.lastLiveDigest = digest
+	sp.lastRouterAlive = alive
+	sp.lastRouterStatus = lr.Status
 	sp.lastLiveAt = now
 	sp.hasLastLive = true
 	sp.liveMu.Unlock()
@@ -313,18 +316,23 @@ func (sp *Super) recordLiveDigest(live, byPane map[string]liveAgent) [16]byte {
 }
 
 func (sp *Super) freshLiveDigest(now time.Time, maxAge time.Duration) ([16]byte, bool) {
+	digest, _, _, ok := sp.freshLiveDigestWithRouter(now, maxAge)
+	return digest, ok
+}
+
+func (sp *Super) freshLiveDigestWithRouter(now time.Time, maxAge time.Duration) ([16]byte, bool, string, bool) {
 	if sp == nil {
-		return [16]byte{}, false
+		return [16]byte{}, false, "", false
 	}
 	sp.liveMu.Lock()
 	defer sp.liveMu.Unlock()
 	if !sp.hasLastLive {
-		return [16]byte{}, false
+		return [16]byte{}, false, "", false
 	}
 	if maxAge > 0 && (now.Sub(sp.lastLiveAt) >= maxAge || now.Before(sp.lastLiveAt)) {
-		return [16]byte{}, false
+		return [16]byte{}, false, "", false
 	}
-	return sp.lastLiveDigest, true
+	return sp.lastLiveDigest, sp.lastRouterAlive, sp.lastRouterStatus, true
 }
 
 func indexLiveAgents(list []Agent, resolve func(liveAgent) liveAgent) (map[string]liveAgent, map[string]liveAgent, []liveAgent) {
