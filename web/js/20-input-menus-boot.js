@@ -1647,7 +1647,7 @@
   }
   function userText(t) {
     const parts = parseUserParts(t);
-    const imgsHtml = parts.imgs.length ? `<span class="thumbs">${parts.imgs.map(thumbBtn).join("")}</span>` : "";
+    const imgsHtml = parts.imgs.length ? `<span class="thumbs">${parts.imgs.map((p) => thumbBtn(p)).join("")}</span>` : "";
     return (parts.textHtml || "") + imgsHtml + (parts.videoHtml || "") + (parts.attHtml || "");
   }
 

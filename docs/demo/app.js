@@ -14421,7 +14421,8 @@
     const aria = moreHtml
       ? esc(tx("file.galMoreAria", "查看大图 {name}，共 {total} 张（还有 {more} 张）", { name: it.name, total, more: overflow }))
       : esc(tx("file.viewImgTip", "查看大图 {name}", { name: it.name }));
-    return `<button type="button" class="gal-tile thumb file-gal-tile" data-img="${ep}" data-img-alt="${en}" data-file-gal-item="1" data-file-name="${en}" data-file-ext="${esc(it.ext)}" title="${ep}" aria-label="${aria}"><img alt="${en}" loading="lazy" decoding="async" draggable="false"${thumbImgAttrs(it.path, "file-gal-img")}>${moreHtml}</button>`;
+    const arStyle = total === 1 ? thumbSingleArAttr(it.path) : "";
+    return `<button type="button" class="gal-tile thumb file-gal-tile" data-img="${ep}" data-img-alt="${en}" data-file-gal-item="1" data-file-name="${en}" data-file-ext="${esc(it.ext)}" title="${ep}" aria-label="${aria}"${arStyle}><img alt="${en}" loading="lazy" decoding="async" draggable="false"${thumbImgAttrs(it.path, "file-gal-img")}>${moreHtml}</button>`;
   }
   function renderFileImageGallery(imgItems) {
     if (!imgItems?.length) return "";
@@ -14548,6 +14549,13 @@
         gal.setAttribute?.("aria-label", tx("md.galleryAria", "图片画廊（{n} 张）", { n: total }));
         gal.classList?.remove("is-1", "is-2", "is-3", "is-4", "is-many");
         gal.classList?.add(fileGallerySizeClass(total));
+        if (total === 1 && tiles.length === 1) {
+          const soleImg = tiles[0].querySelector?.("img");
+          const sp = tiles[0].dataset?.img || "";
+          const sw = soleImg?.naturalWidth || thumbDims.get(sp)?.w || 0;
+          const sh = soleImg?.naturalHeight || thumbDims.get(sp)?.h || 0;
+          if (soleImg && sw > 0 && sh > 0) syncThumbAspect(soleImg, sw, sh);
+        }
         if (hidden.length > 0 && typeof document !== "undefined" && typeof document.createElement === "function") {
           const lastTile = tiles[tiles.length - 1];
           const more = document.createElement("span");
@@ -14576,8 +14584,11 @@
     const activeMatch = openPath && items.some((it) => it.path === openPath) ? openPath : "";
     const hasExplicit = Array.isArray(e.files) && e.files.length > 0;
     const lang = curLang();
+    const inlineImgItems = items.filter((it) => it.isImg && it.explicit);
+    const singleImgDim = inlineImgItems.length === 1 ? thumbDims.get(inlineImgItems[0].path) : null;
+    const singleDimSig = singleImgDim ? `${singleImgDim.w}x${singleImgDim.h}` : "";
     const cached = _artifactRenderCache.get(e);
-    if (cached && cached.items === items && cached.activeMatch === activeMatch && cached.hasExplicit === hasExplicit && cached.failVer === failedFileGalleryVer && cached.vidFailVer === failedMediaVideosVer && cached.lang === lang) {
+    if (cached && cached.items === items && cached.activeMatch === activeMatch && cached.hasExplicit === hasExplicit && cached.failVer === failedFileGalleryVer && cached.vidFailVer === failedMediaVideosVer && cached.lang === lang && cached.singleDimSig === singleDimSig) {
       return cached.html;
     }
     const renderChip = (it) => renderArtifactChipHtml(it, activeMatch);
@@ -14590,7 +14601,6 @@
         return `<section class="snap-card rv-card rv-html-card is-pending" data-rv-kind="html-file" data-rv-path="${esc(it.path)}" data-rv-hash="${hash}" aria-label="${esc(it.name)}"><div class="rv-float-acts" role="toolbar" aria-label="${esc(tx("file.snapOpsAria", "{name} 操作", { name: it.name }))}"><button type="button" class="rv-ico" data-open-file="${esc(it.path)}" title="${esc(tx("file.snapOpenDrawer", "在抽屉打开"))}" aria-label="${esc(tx("file.snapOpenDrawerName", "在抽屉打开 {name}", { name: it.name }))}">${ICON_RV_DRAWER}</button><button type="button" class="rv-ico" data-rv-open-win="${esc(it.path)}" title="${esc(tx("file.snapOpenNewWin", "在新窗口打开"))}" aria-label="${esc(tx("file.snapOpenNewWinName", "在新窗口打开 {name}", { name: it.name }))}">${ICON_RV_NEWWIN}</button></div><div class="rv-html-stage" data-rv-stage><div class="rv-html-skeleton" aria-hidden="true"><span>${esc(tx("file.snapLoading", "加载预览中…"))}</span></div></div><div class="rv-html-foot"><button type="button" class="snap-head${act ? " is-active" : ""}" data-open-file="${esc(it.path)}" title="${esc(it.path)}" aria-label="${esc(act ? tx("file.snapPreviewing", "正在预览 {name}", { name: it.name }) : tx("file.snapOpenDrawerName", "在抽屉打开 {name}", { name: it.name }))}"><span class="rv-foot-name">${esc(it.name)}</span><span class="rv-foot-sep" aria-hidden="true">·</span><span class="rv-foot-act">${esc(tx("file.snapOpenDrawer", "在抽屉打开"))}</span><span class="snap-chev" aria-hidden="true">${act ? `<span class="snap-act-dot"></span>` : ""}${ARTIFACT_CHEV_SVG}</span></button></div>${chipsHere}</section>`;
       }).join("");
     };
-    const inlineImgItems = items.filter((it) => it.isImg && it.explicit);
     const inlineVideoItems = items.filter((it) => it.isVideo && it.explicit);
     const inlineHtmlItems = items.filter((it) => it.isHtml && it.explicit).slice(0, MAX_INLINE_HTML_CARDS);
     let html;
@@ -14635,7 +14645,7 @@
         html = `<div class="msg-files">${items.map(renderChip).join("")}</div>`;
       }
     }
-    _artifactRenderCache.set(e, { items, activeMatch, hasExplicit, failVer: failedFileGalleryVer, vidFailVer: failedMediaVideosVer, lang, html });
+    _artifactRenderCache.set(e, { items, activeMatch, hasExplicit, failVer: failedFileGalleryVer, vidFailVer: failedMediaVideosVer, lang, singleDimSig, html });
     return html;
   }
   function threadEntryPlainText(e) {
@@ -46515,7 +46525,7 @@
   function syncThumbAspect(img, w, h) {
     if (!img || !(w > 0) || !(h > 0)) return;
     const btn = img.parentElement;
-    if (!btn?.classList?.contains?.("thumb")) return;
+    if (!btn?.classList?.contains?.("thumb") && !btn?.classList?.contains?.("md-img-btn")) return;
     if (img.closest?.(".mine-media.is-grid-2, .mine-media.is-grid-3, .file-gallery:not(.is-1), .md-gallery:not(.is-1)")) return;
     if (!img.getAttribute?.("width")) {
       img.width = w;
@@ -46530,7 +46540,7 @@
   }
   function revealDecodedImg(img, key = "") {
     if (!img) return;
-    const p = img.parentElement?.dataset?.img || "";
+    const p = img.parentElement?.dataset?.img || img.parentElement?.dataset?.imgUrl || "";
     const nw = img.naturalWidth || 0, nh = img.naturalHeight || 0;
     if (nw > 0 && nh > 0) {
       if (p && !thumbDims.has(p)) {
@@ -46652,11 +46662,11 @@
     const cls = clsParts.length ? ` class="${clsParts.join(" ")}"` : "";
     return cls + (src ? ` src="${src}"` : "") + (dim ? ` width="${dim.w}" height="${dim.h}"` : "");
   };
-  const thumbSingleArAttr = (p) => {
+  function thumbSingleArAttr(p) {
     const dim = thumbDims.get(p);
     if (!dim || !(dim.w > 0) || !(dim.h > 0)) return "";
     return ` style="--thumb-ar:${Number((dim.w / dim.h).toFixed(6))};--thumb-nat-w:${dim.w}px"`;
-  };
+  }
   const thumbBtn = (p, opts) => `<button type="button" class="thumb" data-img="${esc(p)}" aria-label="${esc(tx("file.viewImgTip", "查看大图 {name}", { name: p.split("/").pop() || tx("lb.image", "图片") }))}"${opts?.single === false ? "" : thumbSingleArAttr(p)}><img alt="" decoding="async" draggable="false"${thumbImgAttrs(p)}></button>`;
   async function loadThumb(img) {
     const p = img?.parentElement?.dataset?.img;
@@ -47642,6 +47652,8 @@
     if (!p) return;
     if (img.getAttribute("src")) {
       touchThumbLRU(p);
+      const dim = thumbDims.get(p);
+      if (dim) syncThumbAspect(img, dim.w, dim.h);
       if (img.classList?.contains("is-img-loading")) watchImgDecode(img, p);
       return;
     }
@@ -47685,14 +47697,27 @@
     for (const img of root.querySelectorAll?.(".thumb img") || []) {
       observeThumbImg(img);
     }
+    for (const img of root.querySelectorAll?.(".md-img-btn img[src]") || []) {
+      const u = img.parentElement?.dataset?.imgUrl || "";
+      if (img.complete && img.naturalWidth > 0 && img.naturalHeight > 0) {
+        if (u && !thumbDims.has(u)) {
+          thumbDims.set(u, { w: img.naturalWidth, h: img.naturalHeight });
+          invalidateMdCacheForImage(u);
+        }
+        syncThumbAspect(img, img.naturalWidth, img.naturalHeight);
+      } else if (u) {
+        const dim = thumbDims.get(u);
+        if (dim) syncThumbAspect(img, dim.w, dim.h);
+      }
+    }
     for (const img of root.querySelectorAll?.("img.is-img-loading[src]") || []) {
-      watchImgDecode(img, img.parentElement?.dataset?.img || img.getAttribute("src") || "");
+      watchImgDecode(img, img.parentElement?.dataset?.img || img.parentElement?.dataset?.imgUrl || img.getAttribute("src") || "");
     }
   }
   document.addEventListener("load", (e) => {
     const img = e.target;
     if (img?.tagName !== "IMG") return;
-    const p = img.parentElement?.dataset?.img || "";
+    const p = img.parentElement?.dataset?.img || img.parentElement?.dataset?.imgUrl || "";
     const nw = img.naturalWidth || 0, nh = img.naturalHeight || 0;
     if (nw > 0 && nh > 0) {
       const isNew = !!(p && !thumbDims.has(p));
@@ -47702,8 +47727,9 @@
       }
       syncThumbAspect(img, nw, nh);
       if (isNew && typeof document.querySelectorAll === "function") {
-        for (const el of document.querySelectorAll(".thumb[data-img] img")) {
-          if (el !== img && el.parentElement?.dataset?.img === p) {
+        for (const el of document.querySelectorAll(".thumb[data-img] img, .md-img-btn[data-img-url] img")) {
+          const ep = el.parentElement?.dataset?.img || el.parentElement?.dataset?.imgUrl || "";
+          if (el !== img && ep === p) {
             syncThumbAspect(el, nw, nh);
           }
         }
@@ -61299,7 +61325,7 @@
         mdCacheWorkerKeys.delete(oldest);
       }
       mdCache.set(key, out);
-      if (out.includes("md-thumb")) mdCacheImgKeys.add(key);
+      if (out.includes("md-thumb") || out.includes("md-img-btn")) mdCacheImgKeys.add(key);
       if (out.includes("md-math-pending")) mdCacheMathKeys.add(key);
       if (out.includes("cite-pill")) {
         mdCacheCiteKeys.add(key);
@@ -61337,7 +61363,7 @@
           _mdCurWorkerCandidates = prevCands;
         }
         mdCache.set(cacheKey, freshHtml);
-        if (freshHtml.includes("md-thumb")) mdCacheImgKeys.add(cacheKey);
+        if (freshHtml.includes("md-thumb") || freshHtml.includes("md-img-btn")) mdCacheImgKeys.add(cacheKey);
         if (cands.size) mdCacheWorkerKeys.set(cacheKey, cands);
       }
       const docNodes = (typeof document !== "undefined" && typeof document.querySelectorAll === "function")
@@ -64284,14 +64310,16 @@
       if (it.path) {
         const ep = esc(it.path), ea = esc(capText);
         const aria = esc(capText ? tx("file.viewImgColon", "查看大图：{cap}", { cap: capText }) : tx("file.viewImgTip", "查看大图 {name}", { name: it.path.split("/").pop() || tx("lb.image", "图片") }));
-        const dim = n === 1 ? thumbDims.get(it.path) : null;
-        const arStyle = dim && dim.w > 0 && dim.h > 0 ? ` style="aspect-ratio:${dim.w}/${dim.h}"` : "";
+        const arStyle = n === 1 ? thumbSingleArAttr(it.path) : "";
         return `<button type="button" class="gal-tile thumb md-thumb" data-img="${ep}" data-img-alt="${ea}" aria-label="${aria}"${arStyle}><img alt="${ea}" decoding="async" draggable="false"${thumbImgAttrs(it.path, "md-img")}>${capHtml}${moreHtml}</button>`;
       }
       const eu = esc(it.url), ea = esc(capText);
       const loadCls = decodedThumbs.has(it.url) ? "" : " is-img-loading";
       const aria = esc(capText ? tx("file.viewImgColon", "查看大图：{cap}", { cap: capText }) : tx("file.viewImg", "查看大图"));
-      return `<button type="button" class="gal-tile md-img-btn" data-img-url="${eu}" data-img-alt="${ea}" aria-label="${aria}"><img class="md-img${loadCls}" src="${eu}" alt="${ea}" loading="lazy" decoding="async" draggable="false">${capHtml}${moreHtml}</button>`;
+      const arStyle = n === 1 ? thumbSingleArAttr(it.url) : "";
+      const dim = n === 1 ? thumbDims.get(it.url) : null;
+      const dimAttr = dim ? ` width="${dim.w}" height="${dim.h}"` : "";
+      return `<button type="button" class="gal-tile md-img-btn" data-img-url="${eu}" data-img-alt="${ea}" aria-label="${aria}"${arStyle}><img class="md-img${loadCls}" src="${eu}" alt="${ea}" loading="lazy" decoding="async" draggable="false"${dimAttr}>${capHtml}${moreHtml}</button>`;
     }).join("");
     const hiddenHtml = overflow > 0
       ? list.slice(6).map((it) => it.path
@@ -64487,7 +64515,9 @@
         .replace(/!\[([^\]\n]*)\]\((https?:\/\/(?:[^()\s"]|\([^()\s"]*\))+)\)/g, (_, alt, u) => {
           const rawU = unesc(u), eu = esc(rawU);
           const loadCls = decodedThumbs.has(rawU) ? "" : " is-img-loading";
-          return keep(`<button type="button" class="md-img-btn" data-img-url="${eu}" data-img-alt="${alt}" aria-label="${alt || esc(tx("file.viewImg", "查看大图"))}"><img class="md-img${loadCls}" src="${eu}" alt="${alt}" loading="lazy" decoding="async" draggable="false"></button>`);
+          const dim = thumbDims.get(rawU);
+          const dimAttr = dim ? ` width="${dim.w}" height="${dim.h}"` : "";
+          return keep(`<button type="button" class="md-img-btn" data-img-url="${eu}" data-img-alt="${alt}" aria-label="${alt || esc(tx("file.viewImg", "查看大图"))}"${thumbSingleArAttr(rawU)}><img class="md-img${loadCls}" src="${eu}" alt="${alt}" loading="lazy" decoding="async" draggable="false"${dimAttr}></button>`);
         })
         .replace(/!\[([^\]\n]*)\]\((&lt;(?:(?!&gt;)[^\n])+&gt;|(?:[^()\s]|\([^()\s]*\))+)(?:\s+(?:&quot;(?:(?!&quot;)[^\n])*&quot;|&#39;(?:(?!&#39;)[^\n])*&#39;))?\)/g, (full, alt, rawTargetEsc) => {
           const parsed = parseLocalLinkTarget(unesc(rawTargetEsc), { allowRelative: !!basePath });
@@ -64498,7 +64528,7 @@
           const rawAttr = !parsed.isAbs ? ` data-raw-path="${esc(parsed.path)}"` : "";
           if (!IMG_EXT.test(resolved)) return keep(alt ? `<a ${fileLinkAttrs(resolved, ep, ep)}${rawAttr}>${alt}</a>` : renderInlineFilePathLink(resolved, ep, false, rawAttr, !parsed.isAbs ? parsed.path : ""));
           mdImgPaths.add(resolved);
-          return keep(`<button type="button" class="thumb md-thumb" data-img="${ep}" data-img-alt="${alt}" aria-label="${alt || esc(tx("file.viewImgTip", "查看大图 {name}", { name: resolved.split("/").pop() || tx("lb.image", "图片") }))}"><img alt="${alt}" decoding="async" draggable="false"${thumbImgAttrs(resolved, "md-img")}></button>`);
+          return keep(`<button type="button" class="thumb md-thumb" data-img="${ep}" data-img-alt="${alt}" aria-label="${alt || esc(tx("file.viewImgTip", "查看大图 {name}", { name: resolved.split("/").pop() || tx("lb.image", "图片") }))}"${thumbSingleArAttr(resolved)}><img alt="${alt}" decoding="async" draggable="false"${thumbImgAttrs(resolved, "md-img")}></button>`);
         })
         .replace(/\[([^\]\n]+)\]\((https?:\/\/(?:[^()\s"]|\([^()\s"]*\))+)\)/g, (_, l, u) => {
           const rawU = unesc(u);
@@ -67047,7 +67077,7 @@
   }
   function userText(t) {
     const parts = parseUserParts(t);
-    const imgsHtml = parts.imgs.length ? `<span class="thumbs">${parts.imgs.map(thumbBtn).join("")}</span>` : "";
+    const imgsHtml = parts.imgs.length ? `<span class="thumbs">${parts.imgs.map((p) => thumbBtn(p)).join("")}</span>` : "";
     return (parts.textHtml || "") + imgsHtml + (parts.videoHtml || "") + (parts.attHtml || "");
   }
 

@@ -2228,7 +2228,7 @@ html.is-idle .inplace-receipt .rr-ico {
 .md-gallery .gal-tile:hover { border-color: var(--line-2); box-shadow: none; }
 .md-gallery .gal-tile:active { transform: scale(.99); }
 .md-gallery .gal-tile:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.md-gallery.is-1 .gal-tile { inline-size: 100%; block-size: auto; aspect-ratio: 16 / 10; max-inline-size: 100%; max-block-size: 300px; }
+.md-gallery.is-1 .gal-tile { --gal-max-w: 460px; --gal-max-h: 300px; inline-size: 100%; block-size: auto; aspect-ratio: 16 / 10; max-inline-size: 100%; max-block-size: 300px; }
 .md-gallery.is-1 .gal-tile:has(img:not([src])):not(.broken),
 .md-gallery.is-1 .gal-tile:has(img.is-img-loading:not([width])):not(.broken) { animation: none; }
 .md-gallery.is-2 .gal-tile { aspect-ratio: 4 / 3; }
@@ -2307,6 +2307,8 @@ html.is-idle .inplace-receipt .rr-ico {
 .file-gallery .gal-tile:active { transform: scale(.99); }
 .file-gallery .gal-tile:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .file-gallery.is-1 .gal-tile {
+  --gal-max-w: 480px;
+  --gal-max-h: var(--fg-single-max-h);
   inline-size: min(480px, 100%);
   block-size: auto;
   aspect-ratio: 16 / 10;
@@ -2353,6 +2355,36 @@ html.is-idle .inplace-receipt .rr-ico {
   max-block-size: calc(var(--fg-single-max-h) - 2px);
   object-fit: contain;
   object-position: center;
+}
+/* Single-image gallery tiles shrink-wrap the image's exact natural aspect ratio
+   once dimensions are known (pre-seeded via file_meta or stamped on load),
+   eliminating gray pillarbox/letterbox gaps while keeping 16:10 placeholder
+   until dimensions arrive and leaving multi-image grids untouched. */
+:is(.md-gallery.is-1, .file-gallery.is-1) .gal-tile[style*="--thumb-ar"]:not(.broken) {
+  inline-size: min(
+    calc(var(--thumb-nat-w, 9999px) + 2px),
+    calc(var(--gal-max-h) * var(--thumb-ar) + 2px)
+  );
+  max-inline-size: min(var(--gal-max-w), 100%);
+  block-size: auto;
+  aspect-ratio: auto;
+  max-block-size: calc(var(--gal-max-h) + 2px);
+  justify-self: start;
+}
+:is(.md-gallery.is-1, .file-gallery.is-1) .gal-tile[style*="--thumb-ar"]:has(img:not([src])):not(.broken)::before {
+  content: "";
+  display: block;
+  inline-size: 100%;
+  aspect-ratio: var(--thumb-ar);
+  max-block-size: var(--gal-max-h);
+}
+:is(.md-gallery.is-1, .file-gallery.is-1) .gal-tile[style*="--thumb-ar"]:not(.broken) img {
+  position: static;
+  inset: auto;
+  inline-size: 100%;
+  block-size: auto;
+  max-inline-size: 100%;
+  max-block-size: var(--gal-max-h);
 }
 @media (prefers-reduced-motion: no-preference) {
   .md-gallery .gal-tile img,

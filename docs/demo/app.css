@@ -2165,6 +2165,7 @@ html.is-idle .working-row .wk-t {
   margin: 0; justify-content: flex-end; gap: 6px;
 }
 .mine-media .thumb {
+  --thumb-bx: 2px;
   border-radius: 14px;
   border: 1px solid rgba(17, 17, 17, .10);
   background: var(--img-bg);
@@ -8640,7 +8641,7 @@ a.td-worker.is-ended:hover { color: var(--fg-2); }
 .td-quote-only { display: block; font-size: 12px; line-height: 1.4; color: var(--fg-3); }
 .td-text .thumbs { margin: 5px 0 2px; }
 .td-text .reply-opts { margin: 8px 0 2px; }
-.td-text .thumb { --thumb-max-w: 176px; --thumb-max-h: 148px; border: 1px solid var(--line); }
+.td-text .thumb { --thumb-max-w: 176px; --thumb-max-h: 148px; --thumb-bx: 2px; border: 1px solid var(--line); }
 .td-text.td-user-text .thumbs > .thumb:only-child { --thumb-max-w: 320px; --thumb-max-h: 240px; }
 .td-text .att { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 6px; max-width: 100%; }
 .td-text .att:first-child { margin-top: 2px; }
@@ -9270,6 +9271,7 @@ body.reading-file .main { grid-column: 1 !important; grid-row: 1 !important; dis
 .thumb {
   --thumb-max-w: min(240px, 60vw);
   --thumb-max-h: 180px;
+  --thumb-bx: 0px;
   display: inline-flex; align-items: center; justify-content: center;
   flex: 0 0 auto; inline-size: fit-content; max-inline-size: min(var(--thumb-max-w), 100%);
   padding: 0; border: 0; border-radius: 10px; overflow: clip;
@@ -9290,6 +9292,7 @@ body.reading-file .main { grid-column: 1 !important; grid-row: 1 !important; dis
 .thumb.md-thumb, .md-img-btn {
   --thumb-max-w: 440px;
   --thumb-max-h: 260px;
+  --thumb-bx: 2px;
   display: inline-flex; align-items: center; justify-content: center; vertical-align: middle;
   inline-size: fit-content; max-inline-size: min(var(--thumb-max-w), 100%);
   margin: 4px 0; padding: 0;
@@ -9334,6 +9337,32 @@ body.reading-file .main { grid-column: 1 !important; grid-row: 1 !important; dis
 .thumb:not(.gal-tile):has(img:not([src])):not(.broken),
 .thumb:not(.gal-tile):has(img.is-img-loading:not([width])):not(.broken) { inline-size: 144px; block-size: 108px; background: var(--img-skel); }
 .thumb:has(img.is-img-loading):not(.broken) { background: var(--img-bg); }
+/* Tight aspect-ratio framing for all non-gallery thumbnails (inline Markdown,
+   drawer & standalone thumbs): avoids WebKit/Safari fit-content gray pillarboxes
+   when height hits --thumb-max-h, while preserving exact pre-load geometry. */
+:is(.thumb, .md-img-btn):not(.gal-tile)[style*="--thumb-ar"]:not(.broken),
+:is(.thumb, .md-img-btn):not(.gal-tile)[style*="--thumb-ar"]:has(img:not([src])):not(.broken) {
+  inline-size: min(
+    calc(var(--thumb-nat-w, 9999px) + var(--thumb-bx, 0px)),
+    calc(var(--thumb-max-h) * var(--thumb-ar) + var(--thumb-bx, 0px))
+  );
+  block-size: auto;
+}
+:is(.thumb, .md-img-btn):not(.gal-tile)[style*="--thumb-ar"]:has(img:not([src])):not(.broken) {
+  background: var(--img-skel);
+}
+:is(.thumb, .md-img-btn):not(.gal-tile)[style*="--thumb-ar"]:has(img:not([src])):not(.broken)::before {
+  content: "";
+  display: block;
+  flex: 1 0 100%;
+  inline-size: 100%;
+  aspect-ratio: var(--thumb-ar);
+  max-block-size: var(--thumb-max-h);
+}
+:is(.thumb, .md-img-btn):not(.gal-tile)[style*="--thumb-ar"]:not(.broken) img {
+  inline-size: 100%;
+  block-size: auto;
+}
 .thumb img:not([src]) { display: none; }
 .thumb.broken { background: var(--img-skel); }
 .thumb.broken::after { content: "图片读不到"; display: block; padding: 14px 16px; font-size: 12px; opacity: .7; }
@@ -20262,7 +20291,7 @@ html.is-idle .inplace-receipt .rr-ico {
 .md-gallery .gal-tile:hover { border-color: var(--line-2); box-shadow: none; }
 .md-gallery .gal-tile:active { transform: scale(.99); }
 .md-gallery .gal-tile:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.md-gallery.is-1 .gal-tile { inline-size: 100%; block-size: auto; aspect-ratio: 16 / 10; max-inline-size: 100%; max-block-size: 300px; }
+.md-gallery.is-1 .gal-tile { --gal-max-w: 460px; --gal-max-h: 300px; inline-size: 100%; block-size: auto; aspect-ratio: 16 / 10; max-inline-size: 100%; max-block-size: 300px; }
 .md-gallery.is-1 .gal-tile:has(img:not([src])):not(.broken),
 .md-gallery.is-1 .gal-tile:has(img.is-img-loading:not([width])):not(.broken) { animation: none; }
 .md-gallery.is-2 .gal-tile { aspect-ratio: 4 / 3; }
@@ -20341,6 +20370,8 @@ html.is-idle .inplace-receipt .rr-ico {
 .file-gallery .gal-tile:active { transform: scale(.99); }
 .file-gallery .gal-tile:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .file-gallery.is-1 .gal-tile {
+  --gal-max-w: 480px;
+  --gal-max-h: var(--fg-single-max-h);
   inline-size: min(480px, 100%);
   block-size: auto;
   aspect-ratio: 16 / 10;
@@ -20387,6 +20418,36 @@ html.is-idle .inplace-receipt .rr-ico {
   max-block-size: calc(var(--fg-single-max-h) - 2px);
   object-fit: contain;
   object-position: center;
+}
+/* Single-image gallery tiles shrink-wrap the image's exact natural aspect ratio
+   once dimensions are known (pre-seeded via file_meta or stamped on load),
+   eliminating gray pillarbox/letterbox gaps while keeping 16:10 placeholder
+   until dimensions arrive and leaving multi-image grids untouched. */
+:is(.md-gallery.is-1, .file-gallery.is-1) .gal-tile[style*="--thumb-ar"]:not(.broken) {
+  inline-size: min(
+    calc(var(--thumb-nat-w, 9999px) + 2px),
+    calc(var(--gal-max-h) * var(--thumb-ar) + 2px)
+  );
+  max-inline-size: min(var(--gal-max-w), 100%);
+  block-size: auto;
+  aspect-ratio: auto;
+  max-block-size: calc(var(--gal-max-h) + 2px);
+  justify-self: start;
+}
+:is(.md-gallery.is-1, .file-gallery.is-1) .gal-tile[style*="--thumb-ar"]:has(img:not([src])):not(.broken)::before {
+  content: "";
+  display: block;
+  inline-size: 100%;
+  aspect-ratio: var(--thumb-ar);
+  max-block-size: var(--gal-max-h);
+}
+:is(.md-gallery.is-1, .file-gallery.is-1) .gal-tile[style*="--thumb-ar"]:not(.broken) img {
+  position: static;
+  inset: auto;
+  inline-size: 100%;
+  block-size: auto;
+  max-inline-size: 100%;
+  max-block-size: var(--gal-max-h);
 }
 @media (prefers-reduced-motion: no-preference) {
   .md-gallery .gal-tile img,
