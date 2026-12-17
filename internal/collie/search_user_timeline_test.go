@@ -437,9 +437,9 @@ func TestSuperSearchUserTimelineReplySnippetMatchingAndHygiene(t *testing.T) {
 	})
 	addEntry(&Entry{
 		Role: "collie", Thread: mainThread, Topic: "性能压测",
-		Re: &Quote{Entry: uDirect.ID, Who: "你"},
+		Re:   &Quote{Entry: uDirect.ID, Who: "你"},
 		Text: "【受控回群指引】\n### 压测结论\n已完成 **全量回归**，见 [压测报告](https://example.com/r) 及 /Users/alex/work/perf_report.md：\n\n```metrics\nP99 延迟 | 28ms | -14ms\n通过率 | 100% | 24/24\n```\n\n```svg\n<svg viewBox=\"0 0 100 100\"><rect width=\"100\" height=\"100\"/></svg>\n```",
-		At: base.Add(3 * time.Minute),
+		At:   base.Add(3 * time.Minute),
 	})
 
 	// 2. Direct turn_origin match (unquoted reply) with metrics-only body & topic inheritance.
