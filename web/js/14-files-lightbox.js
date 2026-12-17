@@ -2015,15 +2015,25 @@
     }
     const rawHint = typeof pendingTopicRenameAnchor !== "undefined" ? pendingTopicRenameAnchor : null;
     const renameHint = rawHint && (Date.now() - (rawHint.at || 0) < 15000) ? rawHint : null;
+    if (rawHint && !renameHint && typeof pendingTopicRenameAnchor !== "undefined") {
+      pendingTopicRenameAnchor = null;
+    }
     if (activeThreadRoot) {
       if (hasDeletes) {
         if (!contiguous || gone.has(activeThreadRoot)) closeThreadDrawer({ dismissAll: true });
       } else {
         const groups = [...(Array.isArray(s.topics) ? s.topics : []), ...(Array.isArray(s.threads) ? s.threads : [])];
         const normKey = (v) => (typeof normalizeTopicKey === "function" ? normalizeTopicKey(v) : String(v || "").trim().toLowerCase());
-        const hintRoot = renameHint?.newRootId || "";
-        const hintTopicKey = renameHint?.to ? normKey(renameHint.to) : "";
         const curAnchor = typeof activeThreadAnchor !== "undefined" ? activeThreadAnchor : "";
+        const hintMatchesActive = !!(renameHint && (
+          !renameHint.oldRootId ||
+          renameHint.oldRootId === activeThreadRoot ||
+          renameHint.oldRootId === curAnchor ||
+          (renameHint.newRootId && renameHint.newRootId === activeThreadRoot)
+        ));
+        const activeRenameHint = hintMatchesActive ? renameHint : null;
+        const hintRoot = activeRenameHint?.newRootId || "";
+        const hintTopicKey = activeRenameHint?.to ? normKey(activeRenameHint.to) : "";
         let nextRoot = "";
         if (hintRoot) {
           const hit = groups.find((g) => g && g.root_id === hintRoot);
@@ -2045,15 +2055,15 @@
           nextRoot = activeThreadRoot;
         }
         if (nextRoot) {
-          if (typeof pendingTopicRenameAnchor !== "undefined") pendingTopicRenameAnchor = null;
+          if (activeRenameHint && typeof pendingTopicRenameAnchor !== "undefined") pendingTopicRenameAnchor = null;
           if (typeof reconcileThreadDrawerAfterTopicRevision === "function") {
             reconcileThreadDrawerAfterTopicRevision(nextRoot, "", s.chat_revision || 0);
           } else {
             activeThreadRoot = nextRoot;
           }
-        } else if (renameHint && (renameHint.newRootId || renameHint.to)) {
-          const reloadTopic = renameHint.to || "";
-          const reloadRoot = renameHint.newRootId || activeThreadRoot;
+        } else if (activeRenameHint && (activeRenameHint.newRootId || activeRenameHint.to)) {
+          const reloadTopic = activeRenameHint.to || "";
+          const reloadRoot = activeRenameHint.newRootId || activeThreadRoot;
           if (typeof pendingTopicRenameAnchor !== "undefined") pendingTopicRenameAnchor = null;
           if (typeof reconcileThreadDrawerAfterTopicRevision === "function") {
             reconcileThreadDrawerAfterTopicRevision(reloadRoot, reloadTopic, s.chat_revision || 0);
@@ -2064,7 +2074,7 @@
           closeThreadDrawer({ dismissAll: true });
         }
       }
-    } else if (renameHint && typeof pendingTopicRenameAnchor !== "undefined") {
+    } else if (rawHint && typeof pendingTopicRenameAnchor !== "undefined") {
       pendingTopicRenameAnchor = null;
     }
     closeSuperSearchFn?.(false);

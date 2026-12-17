@@ -193,7 +193,7 @@
     const ms = Date.parse(s);
     return Number.isFinite(ms) && ms > 0 ? s : "";
   }
-  var _nbTopicStuckRows = 0, _nbTopicPendingRows = 0, _nbTopicUnreadRows = 0, tdFocusSeq = 0, tdOpenSeq = 0, tdRootLoadSeq = 0, tdLoadingRootFor = "";
+  var _nbTopicStuckRows = 0, _nbTopicPendingRows = 0, _nbTopicUnreadRows = 0, tdFocusSeq = 0, tdOpenSeq = 0, tdRootLoadSeq = 0, tdLoadingRootFor = "", tdTopicRevisionReload = null, tdTopicRevisionReloadGen = 0;
   function syncNotebookPendingIndicators(unifiedTotalOverride = null, blockedCountOverride = null) {
     const total = unifiedTotalOverride === null ? unifiedPendingCount() : Math.max(0, Number(unifiedTotalOverride) || 0);
     const stuckAgents = blockedCountOverride === null
@@ -578,6 +578,8 @@
     const topic = cleanTopicText(typeof extractPinnedTopicDisplay === "function" ? extractPinnedTopicDisplay(rawTopic) : rawTopic);
     if (!topic) return;
     const seq = ++tdOpenSeq;
+    tdTopicRevisionReload = null;
+    if (typeof pendingTopicRenameAnchor !== "undefined") pendingTopicRenameAnchor = null;
     resetThreadPaging();
     const stillCurrent = () => seq === tdOpenSeq;
     const ret = opts.fromSearch ? null : captureNotesReturnTo();
@@ -1129,6 +1131,7 @@
     }
     topicRenameBusy = true;
     let lastServerErr = "";
+    let inFlightAnchor = null;
     if (surface === "drawer") updateDrawerRenameFeedback(v);
     if (tdMergeConfirm) tdMergeConfirm.disabled = true;
     if (npMergeConfirm) npMergeConfirm.disabled = true;
@@ -1155,9 +1158,9 @@
       if (!opts.allowMerge) body.reject_merge = true;
 
       // Capture whether the currently open drawer matches this topic BEFORE any
-      // SSE or optimistic patch rewrites sup.entries / sup.topics, and arm the
-      // rename anchor before issuing the request so an SSE tick arriving ahead
-      // of HTTP 200 preserves a cold topic drawer instead of closing it.
+      // SSE or optimistic patch rewrites sup.entries / sup.topics, and only arm
+      // the rename anchor when the open drawer actually matches so renaming an
+      // unrelated topic in Notes can never hijack another drawer.
       const preOpenThread = activeThreadRoot
         ? resolveThread(computeReplyThreads(allKnownEntries()), activeThreadRoot, activeThreadAnchor)
         : null;
@@ -1165,20 +1168,24 @@
         (ctx.rootId && activeThreadRoot === ctx.rootId) ||
         (fromTopic && preOpenThread?.topic === fromTopic)
       ));
-      const inFlightAnchor = {
-        oldRootId: ctx.rootId || activeThreadRoot || "",
-        to: v.value,
-        newRootId: "",
-        at: Date.now(),
-      };
-      pendingTopicRenameAnchor = inFlightAnchor;
+      const preOpenRoot = openDrawerMatched ? activeThreadRoot : "";
+      const preOpenSeq = tdOpenSeq;
+      if (openDrawerMatched) {
+        inFlightAnchor = {
+          oldRootId: preOpenRoot || ctx.rootId || "",
+          to: v.value,
+          newRootId: "",
+          at: Date.now(),
+        };
+        pendingTopicRenameAnchor = inFlightAnchor;
+      }
 
       const res = await api("/api/super/topics/organize", { body });
       const finalTo = cleanTopicText(res?.to || v.value);
       const nextRoot = String(res?.root_id || ctx.rootId || "").trim();
-      if (pendingTopicRenameAnchor === inFlightAnchor) {
+      if (inFlightAnchor && pendingTopicRenameAnchor === inFlightAnchor) {
         pendingTopicRenameAnchor = {
-          oldRootId: ctx.rootId || "",
+          oldRootId: preOpenRoot || ctx.rootId || "",
           to: finalTo,
           newRootId: nextRoot,
           at: Date.now(),
@@ -1194,7 +1201,7 @@
         res,
       );
       let needColdDrawerReload = false;
-      if (openDrawerMatched && activeThreadRoot) {
+      if (openDrawerMatched && activeThreadRoot && preOpenSeq === tdOpenSeq) {
         if (nextRoot && nextRoot !== activeThreadRoot) {
           activeThreadRoot = nextRoot;
           activeThreadAnchor = nextRoot;
@@ -1210,13 +1217,12 @@
         needColdDrawerReload = !resolveThread(postInfo, activeThreadRoot, activeThreadAnchor);
       }
       renderCollieThreadsMenu();
+      if (activeThreadRoot && needColdDrawerReload) {
+        reconcileThreadDrawerAfterTopicRevision(activeThreadRoot, finalTo);
+      }
       if (view === "collie" && typeof rerenderSuperKeepPos === "function") rerenderSuperKeepPos();
-      if (activeThreadRoot) {
-        if (needColdDrawerReload) {
-          reconcileThreadDrawerAfterTopicRevision(activeThreadRoot, finalTo);
-        } else {
-          syncThreadDrawer({ force: true, preserveAnchor: true });
-        }
+      if (activeThreadRoot && !needColdDrawerReload) {
+        syncThreadDrawer({ force: true, preserveAnchor: true });
       }
       if (typeof loadSuper === "function") loadSuper().catch?.(() => {});
 
@@ -1231,7 +1237,9 @@
       }
       return true;
     } catch (err) {
-      pendingTopicRenameAnchor = null;
+      if (inFlightAnchor && pendingTopicRenameAnchor === inFlightAnchor) {
+        pendingTopicRenameAnchor = null;
+      }
       if (err && err.status === 409 && err.code === "merge_conflict" && err.data) {
         showTopicMergeBar(surface, { ...ctx, fromTopic }, rawInput, err.data);
         return false;
@@ -1250,6 +1258,7 @@
     }
   }
   function reconcileThreadDrawerAfterTopicRevision(nextRoot, reloadTopic = "", expectedRev = 0) {
+    tdTopicRevisionReload = null;
     if (nextRoot) {
       activeThreadRoot = nextRoot;
       activeThreadAnchor = nextRoot;
@@ -1263,19 +1272,43 @@
     _lastMarkedRoot = null;
     if (reloadTopic) {
       const seq = tdOpenSeq;
+      const gen = ++tdTopicRevisionReloadGen;
       const targetRoot = activeThreadRoot;
+      tdTopicRevisionReload = { openSeq: seq, gen };
+      const isCurrentReload = () => !!(
+        tdTopicRevisionReload &&
+        tdTopicRevisionReload.openSeq === seq &&
+        tdTopicRevisionReload.gen === gen &&
+        seq === tdOpenSeq &&
+        activeThreadRoot === targetRoot
+      );
       // Defer until normSup(s) finishes assigning `sup = s` so fetchThreadTopic
       // captures the new chat_revision rather than discarding its own response.
       const runReload = () => {
-        if (seq !== tdOpenSeq || !activeThreadRoot || activeThreadRoot !== targetRoot) return;
-        if (expectedRev && (sup?.chat_revision || 0) !== expectedRev) return;
-        fetchThreadTopic("topic", reloadTopic, () => seq === tdOpenSeq && activeThreadRoot === targetRoot)
+        if (!isCurrentReload()) return;
+        if (expectedRev && (sup?.chat_revision || 0) !== expectedRev) {
+          tdTopicRevisionReload = null;
+          return;
+        }
+        fetchThreadTopic("topic", reloadTopic, isCurrentReload)
           .then((fetched) => {
-            if (seq !== tdOpenSeq || !activeThreadRoot) return;
-            if (fetched?.root_id) activeThreadRoot = fetched.root_id;
+            if (!isCurrentReload()) return;
+            tdTopicRevisionReload = null;
+            if (!fetched) {
+              closeThreadDrawer({ rerender: false });
+              return;
+            }
+            if (fetched.root_id && fetched.root_id !== activeThreadRoot) {
+              activeThreadRoot = fetched.root_id;
+              activeThreadAnchor = fetched.root_id;
+            }
             syncThreadDrawer({ force: true, preserveAnchor: true });
           })
-          .catch(() => {});
+          .catch(() => {
+            if (!isCurrentReload()) return;
+            tdTopicRevisionReload = null;
+            closeThreadDrawer({ rerender: false });
+          });
       };
       if (typeof queueMicrotask === "function") queueMicrotask(runReload);
       else setTimeout(runReload, 0);
@@ -2368,6 +2401,7 @@
       activeThreadRoot = th.rootId;
     }
     if (!th) {
+      if (tdTopicRevisionReload && tdTopicRevisionReload.openSeq === tdOpenSeq) return;
       closeThreadDrawer({ rerender: false });
       return;
     }
@@ -2776,6 +2810,7 @@
     renderThreadDrawer(opts);
   }
   function resetThreadPaging() {
+    tdTopicRevisionReload = null;
     tdRootLoadSeq++;
     tdLoadingRoot = false;
     tdLoadingRootFor = "";
@@ -2788,6 +2823,8 @@
   function openThreadDrawer(rootId, focusMsgId = "", anchorId = "", opts = {}) {
     if (!tdDrawer || !rootId) return;
     const myOpenSeq = ++tdOpenSeq;
+    tdTopicRevisionReload = null;
+    if (typeof pendingTopicRenameAnchor !== "undefined") pendingTopicRenameAnchor = null;
     if (!opts._loaded) resetThreadPaging();
     if (replyTo?.mode === "supplement" && isSuperComposerEmpty()) setReply(null);
     cancelInitialAnchor();
@@ -3210,6 +3247,8 @@
   function closeThreadDrawer(opts = {}) {
     if (!tdDrawer) return;
     tdOpenSeq++;
+    tdTopicRevisionReload = null;
+    if (typeof pendingTopicRenameAnchor !== "undefined") pendingTopicRenameAnchor = null;
     const appEl = $("#app");
     const wasOpen = !!activeThreadRoot || !tdDrawer.hidden;
     const hadThread = appEl.classList.contains("has-thread");

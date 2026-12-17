@@ -166,6 +166,10 @@ function makeEl(id = "", tag = "DIV") {
     set className(v) { this.classList._setFromString(v); },
     get innerHTML() { return this._html; },
     set innerHTML(v) { this._html = String(v || ""); },
+    get parentElement() { return this.parentNode; },
+    get firstChild() { return this.children[0] || null; },
+    get firstElementChild() { return this.children[0] || null; },
+    get lastChild() { return this.children[this.children.length - 1] || null; },
   };
   el.classList = makeClassList(el);
   return el;
@@ -196,6 +200,8 @@ const npMergeBar = getEl("np-merge-bar", "DIV");
 const npMergeConfirm = getEl("np-merge-confirm", "BUTTON");
 const tdMetaEl = getEl("td-meta", "DIV");
 const thPopList = getEl("collie-threads-list", "DIV");
+const superScroller = makeEl("super-scroller", "DIV");
+superScroller.appendChild(getEl("super-thread", "DIV"));
 tdRenameForm.hidden = true;
 tdMergeBar.hidden = true;
 npMergeBar.hidden = true;
@@ -278,12 +284,13 @@ const win = {
     }
     if (String(url).includes("/api/super/topics/view")) {
       const resp = typeof nextTopicViewResp === "function" ? nextTopicViewResp(String(url)) : nextTopicViewResp;
+      if (resp && typeof resp.then === "function") return resp;
       const status = resp?.status || 200;
       const payload = resp?.body ?? resp ?? {};
       return Promise.resolve({
         ok: status >= 200 && status < 300,
         status,
-        statusText: "OK",
+        statusText: status >= 400 ? "Error" : "OK",
         headers: { get: () => "" },
         text: async () => JSON.stringify(payload),
       });
@@ -319,8 +326,14 @@ const injected = appSrc.replace(
   "    getSup: () => sup,\n" +
   "    openDrawer(rootId) { openThreadDrawer(rootId, rootId, rootId, { immediate: true, _loaded: true }); },\n" +
   "    openColdDrawer(rootId) { openThreadDrawer(rootId, rootId, rootId, { immediate: true }); },\n" +
+  "    closeDrawer() { closeThreadDrawer({ immediate: true, dismissAll: true }); },\n" +
   "    getActiveRoot: () => activeThreadRoot,\n" +
   "    getTopicDetail: () => activeThreadTopic(),\n" +
+  "    getPendingAnchor: () => pendingTopicRenameAnchor,\n" +
+  "    setPendingAnchor(v) { pendingTopicRenameAnchor = v; },\n" +
+  "    syncDrawer: () => syncThreadDrawer(),\n" +
+  "    renderDrawer: () => renderThreadDrawer(),\n" +
+  "    renderSuper: () => renderSuper(),\n" +
   "    setWorkerOpen(on) { activeWorkerKey = on ? \"wk-1\" : \"\"; wdDrawer.hidden = !on; },\n" +
   "    setNotesState(open, expanded) { notesOpen = open; notesExpanded = expanded; sidePaneActiveMode = \"threads\"; },\n" +
   "    getNotesState: () => ({ notesOpen, notesExpanded, nbRename: !!nbRenameState, mergePending: !!topicMergePending }),\n" +
@@ -583,6 +596,225 @@ assert.ok(H, "test harness must attach");
   doc.dispatchEvent({ type: "keydown", key: "Escape" });
   assert.equal(H.isEditing(), true, "thread drawer Escape listener must yield when topmost worker drawer is open");
   H.setWorkerOpen(false);
+  H.closeDrawer();
+
+  // 10) Race #1: Cold-topic reload survives renderSuper()/syncThreadDrawer()/renderThreadDrawer() while fetchThreadTopic is in flight,
+  //     and submitTopicRename starts reconcileThreadDrawerAfterTopicRevision BEFORE rerenderSuperKeepPos() when needColdDrawerReload is true
+  const flushAsync = () => new Promise((r) => setImmediate(r));
+  H.setSup({
+    chat_revision: 20,
+    entries: [
+      { id: "e900", role: "user", thread: "chat:main", topic: "Other Warm", text: "Warm", at: "2026-12-16T15:00:00Z" },
+    ],
+    topics: [
+      { root_id: "e900", latest_id: "e900", latest_role: "user", latest_at: "2026-12-16T15:00:00Z", topic: "Other Warm", title: "Other Warm", total_count: 1, entry_ids: ["e900"] },
+    ],
+    threads: [],
+  });
+  nextTopicViewResp = {
+    status: 200,
+    body: {
+      topic: { root_id: "e50", latest_id: "e51", latest_role: "collie", latest_at: "2026-12-10T10:01:00Z", topic: "Cold Old", title: "Cold Old", total_count: 2, entry_ids: ["e50", "e51"] },
+      entries: [
+        { id: "e50", role: "user", thread: "chat:main", topic: "Cold Old", text: "Cold msg", at: "2026-12-10T10:00:00Z" },
+        { id: "e51", role: "collie", thread: "chat:main", topic: "Cold Old", text: "Cold reply", re: { entry: "e50" }, at: "2026-12-10T10:01:00Z" },
+      ],
+    },
+  };
+  H.openColdDrawer("e50");
+  await flushAsync();
+  assert.equal(H.getActiveRoot(), "e50");
+
+  // 10a: SSE arrives while fetchThreadTopic is in flight, and renderSuper/syncThreadDrawer/renderThreadDrawer fire mid-flight
+  let resolveSlowHttp;
+  nextOrganizeResp = () => new Promise((r) => { resolveSlowHttp = r; });
+  let resolveInFlightView;
+  nextTopicViewResp = () => new Promise((r) => { resolveInFlightView = r; });
+  const coldRenameP = H.submit("drawer", { rootId: "e50", fromTopic: "Cold Old" }, "Cold InFlight");
+  H.applySnap({
+    chat_revision: 21,
+    deleted_entries: [],
+    entries: [{ id: "e900", role: "user", thread: "chat:main", topic: "Other Warm", text: "Warm", at: "2026-12-16T15:00:00Z" }],
+    topics: [{ root_id: "e900", latest_id: "e900", latest_role: "user", latest_at: "2026-12-16T15:00:00Z", topic: "Other Warm", title: "Other Warm", total_count: 1, entry_ids: ["e900"] }],
+    threads: [],
+  });
+  // Fire render immediately after applySnap (before microtask) AND again once fetchThreadTopic is in flight
+  H.renderSuper();
+  H.syncDrawer();
+  H.renderDrawer();
+  assert.equal(H.getActiveRoot(), "e50", "drawer must NOT close when render fires before cold reload microtask starts");
+  assert.equal(tdDrawer.hidden, false);
+  await flushAsync();
+  assert.equal(typeof resolveInFlightView, "function", "fetchThreadTopic must now be in flight");
+  H.renderSuper();
+  H.syncDrawer();
+  H.renderDrawer();
+  assert.equal(H.getActiveRoot(), "e50", "drawer must NOT close when render fires while fetchThreadTopic is in flight");
+  assert.equal(tdDrawer.hidden, false);
+  resolveInFlightView({
+    ok: true,
+    status: 200,
+    headers: { get: () => "" },
+    text: async () => JSON.stringify({
+      topic: { root_id: "e50", latest_id: "e51", latest_role: "collie", latest_at: "2026-12-10T10:01:00Z", topic: "Cold InFlight", title: "Cold InFlight", total_count: 2, entry_ids: ["e50", "e51"] },
+      entries: [
+        { id: "e50", role: "user", thread: "chat:main", topic: "Cold InFlight", text: "Cold msg", at: "2026-12-10T10:00:00Z" },
+        { id: "e51", role: "collie", thread: "chat:main", topic: "Cold InFlight", text: "Cold reply", re: { entry: "e50" }, at: "2026-12-10T10:01:00Z" },
+      ],
+    }),
+  });
+  await flushAsync();
+  assert.equal(H.getActiveRoot(), "e50");
+  assert.equal(H.getTopicDetail()?.topic, "Cold InFlight", "in-flight cold reload must complete and populate drawer");
+  resolveSlowHttp({ ok: true, status: 200, headers: { get: () => "" }, text: async () => JSON.stringify({ from: "Cold Old", to: "Cold InFlight", entries: 2, root_id: "e50" }) });
+  await coldRenameP;
+
+  // 10b: submitTopicRename with needColdDrawerReload=true merges into cold root e60 while rerenderSuperKeepPos() runs synchronously
+  let resolveColdMergeView;
+  nextTopicViewResp = () => new Promise((r) => { resolveColdMergeView = r; });
+  nextOrganizeResp = { status: 200, body: { from: "Cold InFlight", to: "Cold Merged", entries: 2, merge_target: "Cold Merged", root_id: "e60" } };
+  await H.submit("drawer", { rootId: "e50", fromTopic: "Cold InFlight" }, "Cold Merged", { allowMerge: true });
+  // At this point rerenderSuperKeepPos() already ran inside submitTopicRename while fetchThreadTopic is still pending!
+  assert.equal(H.getActiveRoot(), "e60", "needColdDrawerReload must start reconcileThreadDrawerAfterTopicRevision BEFORE rerenderSuperKeepPos()");
+  assert.equal(tdDrawer.hidden, false);
+  await flushAsync();
+  assert.equal(typeof resolveColdMergeView, "function", "cold merge reload must be in flight");
+  H.renderSuper();
+  assert.equal(H.getActiveRoot(), "e60", "renderSuper while cold merge reload is in flight must keep drawer open");
+  resolveColdMergeView({
+    ok: true,
+    status: 200,
+    headers: { get: () => "" },
+    text: async () => JSON.stringify({
+      topic: { root_id: "e60", latest_id: "e61", latest_role: "collie", latest_at: "2026-12-10T11:01:00Z", topic: "Cold Merged", title: "Cold Merged", total_count: 2, entry_ids: ["e60", "e61"] },
+      entries: [
+        { id: "e60", role: "user", thread: "chat:main", topic: "Cold Merged", text: "Merged root", at: "2026-12-10T11:00:00Z" },
+        { id: "e61", role: "collie", thread: "chat:main", topic: "Cold Merged", text: "Merged reply", re: { entry: "e60" }, at: "2026-12-10T11:01:00Z" },
+      ],
+    }),
+  });
+  await flushAsync();
+  assert.equal(H.getActiveRoot(), "e60");
+  assert.equal(H.getTopicDetail()?.topic, "Cold Merged");
+
+  // 10c: When cold reload returns null (missing root_id) or errors, drawer MUST close cleanly
+  nextTopicViewResp = { status: 200, body: {} };
+  nextOrganizeResp = { status: 200, body: { from: "Cold Merged", to: "Cold Vanished", entries: 2, root_id: "e62" } };
+  await H.submit("drawer", { rootId: "e60", fromTopic: "Cold Merged" }, "Cold Vanished");
+  await flushAsync();
+  assert.equal(H.getActiveRoot(), null, "drawer must close when cold reload returns null");
+
+  nextTopicViewResp = {
+    status: 200,
+    body: {
+      topic: { root_id: "e50", latest_id: "e51", latest_role: "collie", latest_at: "2026-12-10T10:01:00Z", topic: "Cold ErrSrc", title: "Cold ErrSrc", total_count: 2, entry_ids: ["e50", "e51"] },
+      entries: [
+        { id: "e50", role: "user", thread: "chat:main", topic: "Cold ErrSrc", text: "Cold msg", at: "2026-12-10T10:00:00Z" },
+      ],
+    },
+  };
+  H.openColdDrawer("e50");
+  await flushAsync();
+  assert.equal(H.getActiveRoot(), "e50");
+  nextTopicViewResp = { status: 500, body: { error: "boom" } };
+  nextOrganizeResp = { status: 200, body: { from: "Cold ErrSrc", to: "Cold ErrDst", entries: 1, root_id: "e63" } };
+  await H.submit("drawer", { rootId: "e50", fromTopic: "Cold ErrSrc" }, "Cold ErrDst");
+  await flushAsync();
+  assert.equal(H.getActiveRoot(), null, "drawer must close when cold reload errors");
+
+  // 11) Race #2: Unscoped pendingTopicRenameAnchor must NEVER hijack an unrelated open drawer
+  H.setSup({
+    chat_revision: 30,
+    entries: [
+      { id: "e1", role: "user", thread: "chat:main", topic: "Topic A", text: "Msg A", at: "2026-12-16T10:00:00Z" },
+      { id: "e10", role: "user", thread: "chat:main", topic: "Topic B", text: "Msg B", at: "2026-12-16T11:00:00Z" },
+    ],
+    topics: [
+      { root_id: "e1", latest_id: "e1", latest_role: "user", latest_at: "2026-12-16T10:00:00Z", topic: "Topic A", title: "Topic A", total_count: 1, entry_ids: ["e1"] },
+      { root_id: "e10", latest_id: "e10", latest_role: "user", latest_at: "2026-12-16T11:00:00Z", topic: "Topic B", title: "Topic B", total_count: 1, entry_ids: ["e10"] },
+    ],
+    threads: [],
+  });
+
+  // 11a: Rename Topic B from Notes with NO drawer open, then open Topic A before SSE arrives
+  H.closeDrawer();
+  nextOrganizeResp = { status: 200, body: { from: "Topic B", to: "Topic B2", entries: 1, root_id: "e10" } };
+  await H.submit("notes", { rootId: "e10", fromTopic: "Topic B" }, "Topic B2");
+  assert.equal(H.getPendingAnchor(), null, "renaming in Notes when no drawer matches must NOT arm pendingTopicRenameAnchor");
+  H.openDrawer("e1");
+  assert.equal(H.getActiveRoot(), "e1");
+  H.applySnap({
+    chat_revision: 31,
+    deleted_entries: [],
+    entries: [
+      { id: "e1", role: "user", thread: "chat:main", topic: "Topic A", text: "Msg A", at: "2026-12-16T10:00:00Z" },
+      { id: "e10", role: "user", thread: "chat:main", topic: "Topic B2", text: "Msg B", at: "2026-12-16T11:00:00Z" },
+    ],
+    topics: [
+      { root_id: "e1", latest_id: "e1", latest_role: "user", latest_at: "2026-12-16T10:00:00Z", topic: "Topic A", title: "Topic A", total_count: 1, entry_ids: ["e1"] },
+      { root_id: "e10", latest_id: "e10", latest_role: "user", latest_at: "2026-12-16T11:00:00Z", topic: "Topic B2", title: "Topic B2", total_count: 1, entry_ids: ["e10"] },
+    ],
+    threads: [],
+  });
+  assert.equal(H.getActiveRoot(), "e1", "opening Topic A after renaming Topic B in Notes must NOT be hijacked to Topic B2");
+
+  // 11b: Rename Topic B from Notes WHILE unrelated Topic A is open
+  nextOrganizeResp = { status: 200, body: { from: "Topic B2", to: "Topic B3", entries: 1, root_id: "e10" } };
+  await H.submit("notes", { rootId: "e10", fromTopic: "Topic B2" }, "Topic B3");
+  assert.equal(H.getPendingAnchor(), null, "renaming unrelated Topic B while Topic A is open must NOT arm pendingTopicRenameAnchor");
+  H.applySnap({
+    chat_revision: 32,
+    deleted_entries: [],
+    entries: [
+      { id: "e1", role: "user", thread: "chat:main", topic: "Topic A", text: "Msg A", at: "2026-12-16T10:00:00Z" },
+      { id: "e10", role: "user", thread: "chat:main", topic: "Topic B3", text: "Msg B", at: "2026-12-16T11:00:00Z" },
+    ],
+    topics: [
+      { root_id: "e1", latest_id: "e1", latest_role: "user", latest_at: "2026-12-16T10:00:00Z", topic: "Topic A", title: "Topic A", total_count: 1, entry_ids: ["e1"] },
+      { root_id: "e10", latest_id: "e10", latest_role: "user", latest_at: "2026-12-16T11:00:00Z", topic: "Topic B3", title: "Topic B3", total_count: 1, entry_ids: ["e10"] },
+    ],
+    threads: [],
+  });
+  assert.equal(H.getActiveRoot(), "e1", "SSE after renaming unrelated Topic B must keep Topic A open");
+
+  // 11c: Rename Topic A in drawer, close Topic A and open Topic B within 15s before SSE arrives
+  nextOrganizeResp = { status: 200, body: { from: "Topic A", to: "Topic A2", entries: 1, root_id: "e1" } };
+  await H.submit("drawer", { rootId: "e1", fromTopic: "Topic A" }, "Topic A2");
+  assert.ok(H.getPendingAnchor(), "renaming the active drawer topic arms pendingTopicRenameAnchor");
+  H.closeDrawer();
+  assert.equal(H.getPendingAnchor(), null, "closeThreadDrawer must clear pendingTopicRenameAnchor");
+  H.openDrawer("e10");
+  H.applySnap({
+    chat_revision: 33,
+    deleted_entries: [],
+    entries: [
+      { id: "e1", role: "user", thread: "chat:main", topic: "Topic A2", text: "Msg A", at: "2026-12-16T10:00:00Z" },
+      { id: "e10", role: "user", thread: "chat:main", topic: "Topic B3", text: "Msg B", at: "2026-12-16T11:00:00Z" },
+    ],
+    topics: [
+      { root_id: "e1", latest_id: "e1", latest_role: "user", latest_at: "2026-12-16T10:00:00Z", topic: "Topic A2", title: "Topic A2", total_count: 1, entry_ids: ["e1"] },
+      { root_id: "e10", latest_id: "e10", latest_role: "user", latest_at: "2026-12-16T11:00:00Z", topic: "Topic B3", title: "Topic B3", total_count: 1, entry_ids: ["e10"] },
+    ],
+    threads: [],
+  });
+  assert.equal(H.getActiveRoot(), "e10", "switching to Topic B after closing renamed Topic A must NOT jump back to Topic A2");
+
+  // 11d: Defense-in-depth in reconcileChatDeletion: mismatched oldRootId must NOT hijack active drawer
+  H.setPendingAnchor({ oldRootId: "e1", to: "Topic A2", newRootId: "e1", at: Date.now() });
+  H.applySnap({
+    chat_revision: 34,
+    deleted_entries: [],
+    entries: [
+      { id: "e1", role: "user", thread: "chat:main", topic: "Topic A2", text: "Msg A", at: "2026-12-16T10:00:00Z" },
+      { id: "e10", role: "user", thread: "chat:main", topic: "Topic B3", text: "Msg B", at: "2026-12-16T11:00:00Z" },
+    ],
+    topics: [
+      { root_id: "e1", latest_id: "e1", latest_role: "user", latest_at: "2026-12-16T10:00:00Z", topic: "Topic A2", title: "Topic A2", total_count: 1, entry_ids: ["e1"] },
+      { root_id: "e10", latest_id: "e10", latest_role: "user", latest_at: "2026-12-16T11:00:00Z", topic: "Topic B3", title: "Topic B3", total_count: 1, entry_ids: ["e10"] },
+    ],
+    threads: [],
+  });
+  assert.equal(H.getActiveRoot(), "e10", "reconcileChatDeletion must ignore renameHint whose oldRootId/newRootId does not match activeThreadRoot");
 
   console.log("web topic rename UI and reconcile tests passed!");
 })().catch((err) => {
