@@ -226,7 +226,9 @@ func (s *Server) cutOverHub(staged, exe, target string, acknowledge func()) (ret
 		return err
 	}
 	if s.auths != nil {
-		s.auths.save()
+		if err := s.auths.save(); err != nil {
+			return fmt.Errorf("保存设备表失败：%w", err)
+		}
 	}
 
 	sp.flushMu.Lock()

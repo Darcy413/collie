@@ -131,12 +131,14 @@ func (p *localUIProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (p *localUIProxy) handleLocalRestore(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if !isLoopbackHost(r.Host) {
+		w.Header().Set("X-Collie-Auth", "forbidden")
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "loopback required"})
 		return
 	}
 	if orig := strings.TrimSpace(r.Header.Get("Origin")); orig != "" {
 		u, err := url.Parse(orig)
 		if err != nil || !isLoopbackHost(u.Host) {
+			w.Header().Set("X-Collie-Auth", "forbidden")
 			writeJSON(w, http.StatusForbidden, map[string]any{"error": "loopback origin required"})
 			return
 		}
@@ -144,6 +146,7 @@ func (p *localUIProxy) handleLocalRestore(w http.ResponseWriter, r *http.Request
 	tok, err := p.exchangeUIToken(r.Context())
 	if err != nil {
 		if errors.Is(err, errLocalUINodeUnauthorized) {
+			w.Header().Set("X-Collie-Auth", "revoked")
 			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": err.Error()})
 			return
 		}
@@ -219,16 +222,21 @@ func (p *localUIProxy) exchangeUIToken(ctx context.Context) (string, error) {
 		Error      string `json:"error"`
 	}
 	if json.Unmarshal(raw, &out) != nil {
-		if resp.StatusCode == http.StatusUnauthorized {
+		if resp.StatusCode == http.StatusUnauthorized && strings.TrimSpace(resp.Header.Get("X-Collie-Auth")) != "" {
 			return "", fmt.Errorf("%w: hub returned 401", errLocalUINodeUnauthorized)
 		}
 		return "", fmt.Errorf("hub returned %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
 	}
 	if resp.StatusCode == http.StatusUnauthorized {
-		if out.Error != "" {
-			return "", fmt.Errorf("%w: %s", errLocalUINodeUnauthorized, out.Error)
+		hdr := strings.TrimSpace(resp.Header.Get("X-Collie-Auth"))
+		errLow := strings.ToLower(strings.TrimSpace(out.Error))
+		if hdr != "" || errLow == "node identity required" || errLow == "unauthorized" {
+			if out.Error != "" {
+				return "", fmt.Errorf("%w: %s", errLocalUINodeUnauthorized, out.Error)
+			}
+			return "", errLocalUINodeUnauthorized
 		}
-		return "", errLocalUINodeUnauthorized
+		return "", fmt.Errorf("hub gateway returned 401: %s", strings.TrimSpace(out.Error))
 	}
 	if resp.StatusCode != http.StatusOK || out.Token == "" {
 		if out.Error != "" {

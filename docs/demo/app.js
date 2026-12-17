@@ -1242,58 +1242,115 @@
     try { renderPendingBar({ skipJump: true }); } catch {}
   }
   let restoreInFlight = null;
+  let restoreInFlightTok = "";
+  function resetSessionRestoreInFlight() {
+    restoreInFlight = null;
+    restoreInFlightTok = "";
+  }
   const isPageLoopback = () => ["127.0.0.1", "localhost", "::1", "[::1]"].includes(String(location.hostname || "").toLowerCase());
+  async function readRespJSONSafe(res) {
+    if (!res) return {};
+    try {
+      const target = typeof res.clone === "function" ? res.clone() : res;
+      if (typeof target.text === "function") {
+        const raw = await target.text();
+        if (raw) { try { return JSON.parse(raw); } catch { return {}; } }
+        return {};
+      }
+      if (typeof target.json === "function") {
+        return (await target.json()) || {};
+      }
+    } catch {}
+    return {};
+  }
   function isLocalAuth401(res, data) {
     if (!res || res.status !== 401) return false;
-    const hdr = res.headers?.get?.("X-Collie-Auth");
-    if (hdr) return hdr === "required";
-    // Back-compat with older hubs or unit-test mocks without X-Collie-Auth header.
+    const hdr = String(res.headers?.get?.("X-Collie-Auth") || "").trim().toLowerCase();
+    if (hdr) return hdr === "required" || hdr === "revoked";
+    const ct = String(res.headers?.get?.("Content-Type") || "").toLowerCase();
+    if (ct && !ct.includes("json")) return false;
+    // Back-compat with older hubs or unit-test mocks without X-Collie-Auth header:
+    // require explicit Collie JSON error body; never misclassify HTML/empty proxy 401.
     const errStr = typeof data?.error === "string" ? data.error.trim().toLowerCase() : "";
-    return !errStr || errStr === "unauthorized";
+    return errStr === "unauthorized";
+  }
+  function isCollieLoginRevoked401(res, data) {
+    if (!res || res.status !== 401) return false;
+    const hdr = String(res.headers?.get?.("X-Collie-Auth") || "").trim().toLowerCase();
+    if (hdr) return hdr === "revoked" || hdr === "required" || hdr === "invalid";
+    const ct = String(res.headers?.get?.("Content-Type") || "").toLowerCase();
+    if (ct && !ct.includes("json")) return false;
+    // Back-compat with older hubs or mocks without X-Collie-Auth header.
+    const errStr = typeof data?.error === "string" ? data.error.trim().toLowerCase() : "";
+    return errStr === "invalid token" || errStr === "unauthorized";
+  }
+  function isLocalAuth403(res, data) {
+    if (!res || res.status !== 403) return false;
+    const hdr = String(res.headers?.get?.("X-Collie-Auth") || "").trim().toLowerCase();
+    if (hdr) return hdr === "owner_required" || hdr === "forbidden" || hdr === "required" || hdr === "revoked";
+    const ct = String(res.headers?.get?.("Content-Type") || "").toLowerCase();
+    if (ct && !ct.includes("json")) return false;
+    return data?.code === "owner_required";
   }
   async function restoreSessionState() {
     if (window.__collieDemo) return "revoked";
     const tok = authBackup.get();
     if (!tok && !isPageLoopback()) return "revoked";
-    if (restoreInFlight) return restoreInFlight;
+    if (restoreInFlight && restoreInFlightTok === tok) return restoreInFlight;
     const p = (async () => {
       const t = timeoutSignal(tok ? 10000 : 8000);
       try {
-        const res = tok
-          ? await fetch("/api/login", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              credentials: "same-origin",
-              body: JSON.stringify({ token: tok }),
-              signal: t.signal,
-            })
-          : await fetch("/api/local-ui/restore", {
-              method: "POST",
-              credentials: "same-origin",
-              signal: t.signal,
-            });
-        if (res.ok) return "ok";
+        let tryLoopbackRestore = !tok && isPageLoopback();
         if (tok) {
-          if (res.status === 401) {
+          const res = await fetch("/api/login", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            credentials: "same-origin",
+            body: JSON.stringify({ token: tok }),
+            signal: t.signal,
+          });
+          if (res.ok) return "ok";
+          const data = await readRespJSONSafe(res);
+          if (isCollieLoginRevoked401(res, data)) {
             if (authBackup.get() === tok) authBackup.clear();
+            if (!isPageLoopback()) return "revoked";
+            // Under loopback localUIProxy, stale localStorage authBackup must still
+            // fall back to /api/local-ui/restore rather than kicking to the pair gate.
+            tryLoopbackRestore = true;
+          } else {
+            // Non-Collie 401/403 (upstream proxy/SSO/WAF) or 5xx/429:
+            // transient outage — preserve authBackup.
+            return "transient";
+          }
+        }
+        if (tryLoopbackRestore) {
+          const res = await fetch("/api/local-ui/restore", {
+            method: "POST",
+            credentials: "same-origin",
+            signal: t.signal,
+          });
+          if (res.ok) return "ok";
+          if (res.status === 404 || res.status === 405) return "revoked";
+          const data = await readRespJSONSafe(res);
+          if (isCollieLoginRevoked401(res, data) || isLocalAuth403(res, data)) {
             return "revoked";
           }
-          // 502/503/504/500/429 etc.: transient outage — preserve authBackup.
           return "transient";
         }
-        if (res.status === 401 || res.status === 403 || res.status === 404 || res.status === 405) {
-          return "revoked";
-        }
-        return "transient";
+        return "revoked";
       } catch {
         // Network error / timeout / hub restart — preserve authBackup.
         return "transient";
       } finally {
         t.clear();
-        if (restoreInFlight === p) restoreInFlight = null;
+        if (restoreInFlight === p) {
+          restoreInFlight = null;
+          restoreInFlightTok = "";
+        }
       }
     })();
     restoreInFlight = p;
+    restoreInFlightTok = tok;
     return p;
   }
   async function restoreSession() {
@@ -1302,9 +1359,27 @@
   async function authFetch(url, init, isRemoteHub = false) {
     let res = await fetch(url, init);
     if (!isRemoteHub && res.status === 401) {
+      const data = await readRespJSONSafe(res);
+      if (!isLocalAuth401(res, data)) {
+        const err = new Error(data.error || tx("common.networkLost", "网络连接中断，请检查服务是否在线后重试"));
+        err.status = 401;
+        err.transient = true;
+        err.nonLocalAuth = true;
+        throw err;
+      }
       const st = await restoreSessionState();
       if (st === "ok") {
         res = await fetch(url, init);
+        if (res.status === 401) {
+          const retryData = await readRespJSONSafe(res);
+          if (!isLocalAuth401(res, retryData)) {
+            const err = new Error(retryData.error || tx("common.networkLost", "网络连接中断，请检查服务是否在线后重试"));
+            err.status = 401;
+            err.transient = true;
+            err.nonLocalAuth = true;
+            throw err;
+          }
+        }
       } else if (st === "transient") {
         setConnDotState(false);
         scheduleSessionAutoRecover();
@@ -1314,8 +1389,13 @@
         throw err;
       }
     }
-    if (!isRemoteHub && (res.status === 401 || res.status === 403)) {
-      clearSnapCache();
+    if (!isRemoteHub) {
+      if (res.status === 401) {
+        clearSnapCache();
+      } else if (res.status === 403) {
+        const data = await readRespJSONSafe(res);
+        if (isLocalAuth403(res, data)) clearSnapCache();
+      }
     }
     return res;
   }
@@ -1544,7 +1624,7 @@
         throw err;
       }
     }
-    if (res.status === 403 && !r.hub) {
+    if (res.status === 403 && !r.hub && isLocalAuth403(res, data)) {
       clearSnapCache();
       if (cachePreAuth || path === "/api/session" || (hydratedFromCache && !liveSuperSynced && (path === "/api/super" || path === "/api/state"))) {
         showLogin();
@@ -3055,6 +3135,9 @@
     const data = await res.json().catch(() => ({}));
     if (prevTok !== tok) clearSnapCache();
     authBackup.set(tok);
+    resetSessionRestoreInFlight();
+    cancelSessionAutoRecover();
+    cancelBootRetry();
     return data?.redirect || "";
   }
   // A name the hub shows in its device list, e.g. "iPhone · Safari".
@@ -3078,6 +3161,9 @@
     if (data.token) {
       if (prevTok !== String(data.token).trim()) clearSnapCache();
       authBackup.set(data.token);
+      resetSessionRestoreInFlight();
+      cancelSessionAutoRecover();
+      cancelBootRetry();
       store.set("nudge.phonePaired", true);
     }
     return data?.redirect || "";
@@ -3117,6 +3203,7 @@
     if (!confirm(tx("login.logoutConfirm", "确定退出当前浏览器的登录状态吗？"))) return;
     clearSnapCache();
     authBackup.clear();
+    resetSessionRestoreInFlight();
     try { await fetch("/api/logout", { method: "POST", credentials: "same-origin" }); } catch {}
     location.reload();
   }
@@ -47408,6 +47495,7 @@
     return `<div class="ip-media">${imgs ? `<span class="thumbs">${imgs}</span>` : ""}${others}</div>`;
   }
   async function loadThumb(img) {
+    if (cachePreAuth) return;
     const p = img?.parentElement?.dataset?.img;
     if (!p) return;
     if (thumbs.get(p)) {
@@ -48376,6 +48464,7 @@
     const onEntries = (entries, io) => {
       for (const entry of entries) {
         if (!entry.isIntersecting) continue;
+        if (cachePreAuth) continue;
         const target = entry.target;
         io.unobserve(target);
         observedThumbImgs.delete(target);
@@ -48407,6 +48496,7 @@
   }
   function observeThumbImg(img) {
     if (!img || img.tagName !== "IMG") return;
+    if (cachePreAuth) return;
     const btn = img.parentElement;
     const p = btn?.dataset?.img || "";
     if (!p) return;
@@ -48549,6 +48639,7 @@
     const onEntries = (entries, io) => {
       for (const entry of entries) {
         if (!entry.isIntersecting) continue;
+        if (cachePreAuth) continue;
         const target = entry.target;
         io.unobserve(target);
         observedVideos.delete(target);
@@ -48572,7 +48663,7 @@
     return io;
   }
   function observeVideos(root) {
-    if (!root || root.nodeType !== 1) return;
+    if (!root || root.nodeType !== 1 || cachePreAuth) return;
     const vids = root.tagName === "VIDEO" && root.classList?.contains("att-video-el")
       ? [root]
       : [...(root.querySelectorAll?.("video.att-video-el[data-video-path]") || [])];
@@ -66924,6 +67015,7 @@
           ok: status >= 200 && status < 300,
           status,
           statusText: xhr.statusText || "",
+          headers: { get: (k) => (typeof xhr.getResponseHeader === "function" ? xhr.getResponseHeader(k) : null) },
           data,
         });
       };
@@ -66967,10 +67059,24 @@
     }
     let res = await xhrUploadOnce(up.url, blob, { ...opts, hub: up.hub });
     if (!up.hub && res.status === 401 && !opts.isAborted?.()) {
+      if (!isLocalAuth401(res, res.data)) {
+        const err = new Error(res.data?.error || tx("common.networkLost", "网络连接中断，请检查服务是否在线后重试"));
+        err.status = 401;
+        err.transient = true;
+        err.nonLocalAuth = true;
+        throw err;
+      }
       const st = await restoreSessionState();
       if (st === "ok") {
         opts.onReset?.();
         res = await xhrUploadOnce(up.url, blob, { ...opts, hub: up.hub });
+        if (res.status === 401 && !isLocalAuth401(res, res.data)) {
+          const err = new Error(res.data?.error || tx("common.networkLost", "网络连接中断，请检查服务是否在线后重试"));
+          err.status = 401;
+          err.transient = true;
+          err.nonLocalAuth = true;
+          throw err;
+        }
       } else if (st === "transient") {
         setConnDotState(false);
         scheduleSessionAutoRecover();
@@ -66980,7 +67086,7 @@
         throw err;
       }
     }
-    if (!up.hub && (res.status === 401 || res.status === 403)) {
+    if (!up.hub && ((res.status === 401 && isLocalAuth401(res, res.data)) || (res.status === 403 && isLocalAuth403(res, res.data)))) {
       clearSnapCache();
     }
     return res;
@@ -69980,6 +70086,10 @@
     cancelSessionAutoRecover();
     hideBootOfflineOverlay();
     cachePreAuth = false;
+    if (paintedFromCache) {
+      try { if (typeof observeThumbs === "function") observeThumbs($("#super-thread")); } catch {}
+      try { if (typeof observeVideos === "function") observeVideos($("#super-thread")); } catch {}
+    }
     offlineBootPending = false;
     loginPairFailed = false;
     $("#login-error").textContent = "";

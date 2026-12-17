@@ -512,6 +512,7 @@ func (s *Server) isOwnerInteraction(r *http.Request) bool {
 }
 
 func writeOwnerInteractionRequired(w http.ResponseWriter) {
+	w.Header().Set("X-Collie-Auth", "owner_required")
 	writeJSON(w, http.StatusForbidden, map[string]any{
 		"code": "owner_required", "error": "sign in with the Hub owner token or a paired browser",
 	})
@@ -569,7 +570,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 				ok = true
 			} else if d != nil && d.Kind == "browser" {
 				ok = true
-				go s.auths.save()
+				go func() { _ = s.auths.save() }()
 			}
 		} else {
 			a, b := sha256.Sum256([]byte(tok)), sha256.Sum256([]byte(s.token))
@@ -580,6 +581,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		if authFailDelay > 0 {
 			time.Sleep(authFailDelay)
 		}
+		w.Header().Set("X-Collie-Auth", "revoked")
 		writeJSON(w, 401, map[string]any{"error": "invalid token"})
 		return
 	}
@@ -593,10 +595,11 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 	cn := s.cookieName()
+	secure := s.requestIsHTTPS(r)
 	clearCookie := func(name string) {
 		http.SetCookie(w, &http.Cookie{
 			Name: name, Value: "", Path: "/", HttpOnly: true,
-			SameSite: http.SameSiteLaxMode, MaxAge: -1, Expires: time.Unix(0, 0), Secure: r.TLS != nil,
+			SameSite: http.SameSiteLaxMode, MaxAge: -1, Expires: time.Unix(0, 0), Secure: secure,
 		})
 	}
 	clearCookie(cn)
@@ -2279,7 +2282,7 @@ func cors(h http.Handler) http.Handler {
 			hd := w.Header()
 			hd.Set("Access-Control-Allow-Origin", r.Header.Get("Origin"))
 			hd.Add("Vary", "Origin")
-			hd.Set("Access-Control-Expose-Headers", "X-Collie-Web, X-File-Kind, X-File-Size, X-File-Path, X-Collie-Resolved-Path, Content-Disposition, Content-Range, Accept-Ranges")
+			hd.Set("Access-Control-Expose-Headers", "X-Collie-Web, X-Collie-Auth, X-File-Kind, X-File-Size, X-File-Path, X-Collie-Resolved-Path, Content-Disposition, Content-Range, Accept-Ranges")
 			if r.Method == http.MethodOptions {
 				hd.Set("Access-Control-Allow-Methods", "GET, HEAD, POST, PATCH, DELETE")
 				hd.Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Range")

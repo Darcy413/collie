@@ -226,6 +226,9 @@
     const data = await res.json().catch(() => ({}));
     if (prevTok !== tok) clearSnapCache();
     authBackup.set(tok);
+    resetSessionRestoreInFlight();
+    cancelSessionAutoRecover();
+    cancelBootRetry();
     return data?.redirect || "";
   }
   // A name the hub shows in its device list, e.g. "iPhone · Safari".
@@ -249,6 +252,9 @@
     if (data.token) {
       if (prevTok !== String(data.token).trim()) clearSnapCache();
       authBackup.set(data.token);
+      resetSessionRestoreInFlight();
+      cancelSessionAutoRecover();
+      cancelBootRetry();
       store.set("nudge.phonePaired", true);
     }
     return data?.redirect || "";
@@ -288,6 +294,7 @@
     if (!confirm(tx("login.logoutConfirm", "确定退出当前浏览器的登录状态吗？"))) return;
     clearSnapCache();
     authBackup.clear();
+    resetSessionRestoreInFlight();
     try { await fetch("/api/logout", { method: "POST", credentials: "same-origin" }); } catch {}
     location.reload();
   }

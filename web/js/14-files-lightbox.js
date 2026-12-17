@@ -1920,6 +1920,7 @@
     return `<div class="ip-media">${imgs ? `<span class="thumbs">${imgs}</span>` : ""}${others}</div>`;
   }
   async function loadThumb(img) {
+    if (cachePreAuth) return;
     const p = img?.parentElement?.dataset?.img;
     if (!p) return;
     if (thumbs.get(p)) {
@@ -2888,6 +2889,7 @@
     const onEntries = (entries, io) => {
       for (const entry of entries) {
         if (!entry.isIntersecting) continue;
+        if (cachePreAuth) continue;
         const target = entry.target;
         io.unobserve(target);
         observedThumbImgs.delete(target);
@@ -2919,6 +2921,7 @@
   }
   function observeThumbImg(img) {
     if (!img || img.tagName !== "IMG") return;
+    if (cachePreAuth) return;
     const btn = img.parentElement;
     const p = btn?.dataset?.img || "";
     if (!p) return;
@@ -3061,6 +3064,7 @@
     const onEntries = (entries, io) => {
       for (const entry of entries) {
         if (!entry.isIntersecting) continue;
+        if (cachePreAuth) continue;
         const target = entry.target;
         io.unobserve(target);
         observedVideos.delete(target);
@@ -3084,7 +3088,7 @@
     return io;
   }
   function observeVideos(root) {
-    if (!root || root.nodeType !== 1) return;
+    if (!root || root.nodeType !== 1 || cachePreAuth) return;
     const vids = root.tagName === "VIDEO" && root.classList?.contains("att-video-el")
       ? [root]
       : [...(root.querySelectorAll?.("video.att-video-el[data-video-path]") || [])];

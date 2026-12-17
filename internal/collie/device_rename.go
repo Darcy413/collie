@@ -61,8 +61,28 @@ func (s *Server) renameDevice(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"ok": true, "id": id, "kind": d.Kind, "alias": alias})
 		return
 	}
+	s.auths.saveMu.Lock()
+	prev := s.auths.get(id)
+	if prev == nil {
+		s.auths.saveMu.Unlock()
+		writeJSON(w, 404, map[string]any{"error": "not found"})
+		return
+	}
 	updated := s.auths.rename(id, alias)
-	s.auths.save()
+	if updated == nil {
+		s.auths.saveMu.Unlock()
+		writeJSON(w, 404, map[string]any{"error": "not found"})
+		return
+	}
+	err := s.auths.saveLocked()
+	if err != nil {
+		s.auths.restoreAlias(id, prev.Alias)
+	}
+	s.auths.saveMu.Unlock()
+	if err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "failed to persist device rename"})
+		return
+	}
 	writeJSON(w, 200, map[string]any{"ok": true, "id": updated.ID, "kind": updated.Kind, "alias": updated.Alias})
 }
 

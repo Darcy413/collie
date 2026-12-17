@@ -1058,7 +1058,10 @@ const ctx = {
     }
     if (u === "/api/login") {
       if (mockBehavior.loginThrow) throw new TypeError("Failed to fetch");
-      return mkResp(mockBehavior.loginStatus, mockBehavior.loginStatus === 200 ? { ok: true } : { error: "bad" }, mockBehavior.loginHeaders);
+      const hdrs = mockBehavior.loginStatus === 401 && Object.keys(mockBehavior.loginHeaders || {}).length === 0
+        ? { "X-Collie-Auth": "revoked" }
+        : mockBehavior.loginHeaders;
+      return mkResp(mockBehavior.loginStatus, mockBehavior.loginStatus === 200 ? { ok: true } : { error: "invalid token" }, hdrs);
     }
     if (u === "/api/session") {
       return mkResp(mockBehavior.sessionStatus, mockBehavior.sessionStatus === 200 ? { ok: true } : { error: "unauthorized" }, mockBehavior.sessionHeaders);

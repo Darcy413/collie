@@ -132,6 +132,9 @@ func serve() {
 	}
 	srv.sup = sup
 	srv.auths = newAuth(sup.db, *token)
+	if srv.auths.loadErr != nil {
+		log.Fatalf("load auth devices: %v", srv.auths.loadErr)
+	}
 	srv.herdr.onChange = sup.markChanged
 	if !sup.WorkerRecoveryBlocked() {
 		loadAgentNames(sup.db, srv.herdr)
@@ -171,7 +174,7 @@ func serve() {
 	hs := &http.Server{Handler: srv.Routes(), ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		<-ctx.Done()
-		srv.auths.save()
+		_ = srv.auths.save()
 		sc, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
 		hs.Shutdown(sc)

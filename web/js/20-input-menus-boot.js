@@ -631,6 +631,7 @@
           ok: status >= 200 && status < 300,
           status,
           statusText: xhr.statusText || "",
+          headers: { get: (k) => (typeof xhr.getResponseHeader === "function" ? xhr.getResponseHeader(k) : null) },
           data,
         });
       };
@@ -674,10 +675,24 @@
     }
     let res = await xhrUploadOnce(up.url, blob, { ...opts, hub: up.hub });
     if (!up.hub && res.status === 401 && !opts.isAborted?.()) {
+      if (!isLocalAuth401(res, res.data)) {
+        const err = new Error(res.data?.error || tx("common.networkLost", "网络连接中断，请检查服务是否在线后重试"));
+        err.status = 401;
+        err.transient = true;
+        err.nonLocalAuth = true;
+        throw err;
+      }
       const st = await restoreSessionState();
       if (st === "ok") {
         opts.onReset?.();
         res = await xhrUploadOnce(up.url, blob, { ...opts, hub: up.hub });
+        if (res.status === 401 && !isLocalAuth401(res, res.data)) {
+          const err = new Error(res.data?.error || tx("common.networkLost", "网络连接中断，请检查服务是否在线后重试"));
+          err.status = 401;
+          err.transient = true;
+          err.nonLocalAuth = true;
+          throw err;
+        }
       } else if (st === "transient") {
         setConnDotState(false);
         scheduleSessionAutoRecover();
@@ -687,7 +702,7 @@
         throw err;
       }
     }
-    if (!up.hub && (res.status === 401 || res.status === 403)) {
+    if (!up.hub && ((res.status === 401 && isLocalAuth401(res, res.data)) || (res.status === 403 && isLocalAuth403(res, res.data)))) {
       clearSnapCache();
     }
     return res;
@@ -3687,6 +3702,10 @@
     cancelSessionAutoRecover();
     hideBootOfflineOverlay();
     cachePreAuth = false;
+    if (paintedFromCache) {
+      try { if (typeof observeThumbs === "function") observeThumbs($("#super-thread")); } catch {}
+      try { if (typeof observeVideos === "function") observeVideos($("#super-thread")); } catch {}
+    }
     offlineBootPending = false;
     loginPairFailed = false;
     $("#login-error").textContent = "";

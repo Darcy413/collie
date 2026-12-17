@@ -578,14 +578,14 @@ const T = sandbox.__authTest;
   assert.deepEqual(calls, ["/api/session", "/api/login", "/api/session"]);
   assert.equal(getEl("#login").hidden, true, "login view must stay hidden on seamless restore");
 
-  // 3. Revoked device (POST /api/login returns 401) clears localStorage, shows #login, no loop.
+  // 3. Revoked device (POST /api/login returns 401) clears localStorage, tries loopback restore on 127.0.0.1, shows #login, no loop.
   calls.length = 0;
   fetchImpl = async (url) => {
     calls.push(url);
     return mkRes(401, { error: "unauthorized" });
   };
   await assert.rejects(() => T.api("/api/session"), /unauthorized/);
-  assert.deepEqual(calls, ["/api/session", "/api/login"]);
+  assert.deepEqual(calls, ["/api/session", "/api/login", "/api/local-ui/restore"]);
   assert.equal(T.authBackup.get(), "", "revoked backup token must be cleared");
   assert.equal(getEl("#login").hidden, false, "login view must be shown");
   assert.equal(getEl("#login-tip").hidden, true, "tip hidden in regular browser without pair failure");

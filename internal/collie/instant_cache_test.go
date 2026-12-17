@@ -937,7 +937,7 @@ function makeEntries(from, to) {
     assert.equal(h.getEl("#app").hidden, true, "401 hides #app");
   }
 
-  // ─── Scenario C: 403 immediately clears cached snapshot & DOM ───
+  // ─── Scenario C: Collie auth 403 immediately clears cached snapshot & DOM ───
   {
     const h = createDomHarness({ origin: "http://127.0.0.1:7788", hash: "#/collie" });
     h.T.authBackup.set("tok-forbidden");
@@ -946,13 +946,56 @@ function makeEntries(from, to) {
       { origin: "http://127.0.0.1:7788", token: "tok-forbidden", storage: h.storage }
     );
     h.setFetch((url) => {
-      if (url === "/api/session") return Promise.resolve(mkRes(403, { error: "forbidden" }));
+      if (url === "/api/session") return Promise.resolve({
+        ok: false,
+        status: 403,
+        statusText: "Forbidden",
+        headers: { get: (k) => (String(k).toLowerCase() === "x-collie-auth" ? "owner_required" : null) },
+        text: async () => JSON.stringify({ code: "owner_required", error: "forbidden" }),
+        json: async () => ({ code: "owner_required", error: "forbidden" }),
+      });
       return Promise.resolve(mkRes(200, { ok: true }));
     });
     await h.T.boot();
-    assert.equal(h.C.read({ origin: "http://127.0.0.1:7788", token: "tok-forbidden", storage: h.storage }), null, "403 must purge local snapshot cache");
-    assert.equal(h.getEl("#super-thread").children.length, 0, "403 must wipe hydrated cached DOM");
-    assert.equal(h.getEl("#login").hidden, false, "403 pre-auth shows #login");
+    assert.equal(h.C.read({ origin: "http://127.0.0.1:7788", token: "tok-forbidden", storage: h.storage }), null, "Collie auth 403 must purge local snapshot cache");
+    assert.equal(h.getEl("#super-thread").children.length, 0, "Collie auth 403 must wipe hydrated cached DOM");
+    assert.equal(h.getEl("#login").hidden, false, "Collie auth 403 pre-auth shows #login");
+  }
+
+  // ─── Scenario C2: Upstream gateway HTML 403 must NOT kick to #login or wipe authBackup, and auto-recovers ───
+  {
+    const h = createDomHarness({ origin: "http://192.168.1.10:7788", hash: "#/collie" });
+    h.T.authBackup.set("tok-proxy-403");
+    h.C.writeNow(
+      { sup: { router: { status: "idle" }, entries: makeEntries(1, 5), pending: [], pinned: [], workers: [] }, state: null },
+      { origin: "http://192.168.1.10:7788", token: "tok-proxy-403", storage: h.storage }
+    );
+    let gatewayBlocked = true;
+    h.setFetch((url) => {
+      if (url === "/api/session" && gatewayBlocked) {
+        return Promise.resolve({
+          ok: false,
+          status: 403,
+          statusText: "Forbidden",
+          headers: { get: (k) => (String(k).toLowerCase() === "content-type" ? "text/html; charset=utf-8" : null) },
+          text: async () => "<html><body>403 Forbidden by Gateway</body></html>",
+          json: async () => { throw new SyntaxError("Unexpected token <"); },
+        });
+      }
+      if (url === "/api/super") return Promise.resolve(mkRes(200, { router: { status: "idle" }, entries: makeEntries(1, 6), pending: [], pinned: [], workers: [] }));
+      if (url === "/api/state") return Promise.resolve(mkRes(200, { ok: true, agents: [], shells: [], machines: [{ id: "", name: "hub", local: true, online: true }] }));
+      return Promise.resolve(mkRes(200, { ok: true, hubs: [], settings: {}, tasks: [] }));
+    });
+    await h.T.boot();
+    assert.equal(h.T.authBackup.get(), "tok-proxy-403", "gateway HTML 403 must preserve authBackup");
+    assert.equal(h.getEl("#login").hidden, true, "gateway HTML 403 must NOT kick to #login");
+    assert.ok(h.C.read({ origin: "http://192.168.1.10:7788", token: "tok-proxy-403", storage: h.storage }), "gateway HTML 403 must preserve cached snapshot");
+
+    // Once gateway recovers, the scheduled boot retry completes seamlessly without re-login.
+    gatewayBlocked = false;
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(h.T.isLiveSynced(), true, "gateway 403 auto-recovery must sync live super snapshot");
+    assert.equal(h.getEl("#login").hidden, true, "gateway 403 auto-recovery keeps #login hidden");
   }
 
   // ─── Scenario D: doLogout() & account switch login() immediately clear snapshot cache ───

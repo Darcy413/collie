@@ -11,6 +11,7 @@ import (
 	"encoding/base32"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -232,15 +233,22 @@ type pairCode struct {
 }
 
 type Auth struct {
-	db     *sql.DB
-	master string
-	now    func() time.Time
+	db      *sql.DB
+	master  string
+	now     func() time.Time
+	loadErr error // non-nil when initial kv['devices'] read/decode failed; blocks save() overwrites
 
 	saveMu  sync.Mutex // serializes SQLite writes (lock order: saveMu before mu)
 	mu      sync.Mutex
 	devices map[string]*Device // by hash
 	codes   map[string]pairCode
 	dirty   bool
+}
+
+var authSaveRetryBackoffs = []time.Duration{
+	25 * time.Millisecond,
+	75 * time.Millisecond,
+	150 * time.Millisecond,
 }
 
 func (a *Auth) nowTime() time.Time {
@@ -252,15 +260,43 @@ func (a *Auth) nowTime() time.Time {
 
 func newAuth(db *sql.DB, master string) *Auth {
 	a := &Auth{db: db, master: master, devices: map[string]*Device{}, codes: map[string]pairCode{}}
-	if db != nil {
-		var raw string
-		if db.QueryRow(`SELECT v FROM kv WHERE k='devices'`).Scan(&raw) == nil {
-			var list []*Device
-			json.Unmarshal([]byte(raw), &list)
-			for _, d := range list {
-				a.devices[d.Hash] = d
-			}
+	if db == nil {
+		return a
+	}
+	var raw string
+	var err error
+	for attempt := 0; ; attempt++ {
+		err = db.QueryRow(`SELECT v FROM kv WHERE k='devices'`).Scan(&raw)
+		if err == nil || errors.Is(err, sql.ErrNoRows) {
+			break
 		}
+		if attempt >= len(authSaveRetryBackoffs) {
+			break
+		}
+		time.Sleep(authSaveRetryBackoffs[attempt])
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		return a
+	}
+	if err != nil {
+		a.loadErr = fmt.Errorf("query devices: %w", err)
+		log.Printf("load devices failed (writes disabled to prevent overwrite): %v", a.loadErr)
+		return a
+	}
+	if strings.TrimSpace(raw) == "" {
+		return a
+	}
+	var list []*Device
+	if err := json.Unmarshal([]byte(raw), &list); err != nil {
+		a.loadErr = fmt.Errorf("decode devices: %w", err)
+		log.Printf("load devices failed (writes disabled to prevent overwrite): %v", a.loadErr)
+		return a
+	}
+	for _, d := range list {
+		if d == nil || d.Hash == "" {
+			continue
+		}
+		a.devices[d.Hash] = d
 	}
 	return a
 }
@@ -488,14 +524,86 @@ func (a *Auth) rename(id, alias string) *Device {
 	return nil
 }
 
-func (a *Auth) save() {
+func (a *Auth) rollbackRedeem(hash, code string, usedAt time.Time) {
+	code = strings.ToUpper(strings.TrimSpace(code))
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	delete(a.devices, hash)
+	if code != "" {
+		if p, ok := a.codes[code]; ok && p.usedAt.Equal(usedAt) {
+			p.usedAt = time.Time{}
+			a.codes[code] = p
+		}
+	}
+}
+
+func (a *Auth) restoreDevice(d *Device) {
+	if d == nil || d.Hash == "" {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.devices[d.Hash] = d
+}
+
+func (a *Auth) restoreAlias(id, prevAlias string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, d := range a.devices {
+		if d.ID == id {
+			d.Alias = prevAlias
+			return
+		}
+	}
+}
+
+var errAuthPersist = errors.New("failed to persist auth devices")
+
+func (a *Auth) redeemAndSave(code, kind, name, osName string) (*Device, string, error) {
 	a.saveMu.Lock()
 	defer a.saveMu.Unlock()
+	d, token, err := a.redeem(code, kind, name, osName)
+	if err != nil {
+		return nil, "", err
+	}
+	if err := a.saveLocked(); err != nil {
+		a.rollbackRedeem(d.Hash, code, d.CreatedAt)
+		return nil, "", fmt.Errorf("%w: %v", errAuthPersist, err)
+	}
+	return d, token, nil
+}
 
+func (a *Auth) removeAndSave(id string) (*Device, error) {
+	a.saveMu.Lock()
+	defer a.saveMu.Unlock()
+	d := a.remove(id)
+	if d == nil {
+		return nil, nil
+	}
+	if err := a.saveLocked(); err != nil {
+		a.restoreDevice(d)
+		return nil, fmt.Errorf("%w: %v", errAuthPersist, err)
+	}
+	return d, nil
+}
+
+func (a *Auth) save() error {
+	a.saveMu.Lock()
+	defer a.saveMu.Unlock()
+	return a.saveLocked()
+}
+
+func (a *Auth) saveLocked() error {
 	a.mu.Lock()
+	if a.loadErr != nil {
+		err := fmt.Errorf("refusing to overwrite devices after load failure: %w", a.loadErr)
+		a.mu.Unlock()
+		log.Printf("save devices: %v", err)
+		return err
+	}
 	if !a.dirty {
 		a.mu.Unlock()
-		return
+		return nil
 	}
 	// Deep-copy Device values under a.mu so concurrent who()/rename() updates
 	// never race with json.Marshal, and hold saveMu across the DB write so an
@@ -508,7 +616,7 @@ func (a *Auth) save() {
 	a.dirty = false
 	a.mu.Unlock()
 	if a.db == nil {
-		return
+		return nil
 	}
 	b, err := json.Marshal(list)
 	if err != nil {
@@ -516,14 +624,25 @@ func (a *Auth) save() {
 		a.dirty = true
 		a.mu.Unlock()
 		log.Printf("marshal devices: %v", err)
-		return
+		return err
 	}
-	if _, err := a.db.Exec(`INSERT INTO kv(k,v) VALUES('devices',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, string(b)); err != nil {
-		a.mu.Lock()
-		a.dirty = true
-		a.mu.Unlock()
-		log.Printf("save devices: %v", err)
+	var lastErr error
+	for attempt := 0; ; attempt++ {
+		if _, err := a.db.Exec(`INSERT INTO kv(k,v) VALUES('devices',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, string(b)); err == nil {
+			return nil
+		} else {
+			lastErr = err
+		}
+		if attempt >= len(authSaveRetryBackoffs) {
+			break
+		}
+		time.Sleep(authSaveRetryBackoffs[attempt])
 	}
+	a.mu.Lock()
+	a.dirty = true
+	a.mu.Unlock()
+	log.Printf("save devices: %v", lastErr)
+	return lastErr
 }
 
 // ---------------------------------------------------------------- addresses
@@ -815,7 +934,7 @@ func (s *Server) addresses(r *http.Request) []string {
 	// The address this browser already uses works for it; keep it visible.
 	if r != nil && r.Host != "" {
 		cur := "http://" + r.Host
-		if r.TLS != nil {
+		if s.requestIsHTTPS(r) {
 			cur = "https://" + r.Host
 		}
 		found := false
@@ -868,6 +987,7 @@ func (s *Server) nodeLocalSession(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	_, d := s.identity(r)
 	if d == nil || d.Kind != "machine" {
+		w.Header().Set("X-Collie-Auth", "required")
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "node identity required"})
 		return
 	}
@@ -890,6 +1010,7 @@ func (s *Server) nodeLocalSession(w http.ResponseWriter, r *http.Request) {
 	if rn := []rune(name); len(rn) > 40 {
 		name = string(rn[:40])
 	}
+	s.auths.saveMu.Lock()
 	s.auths.mu.Lock()
 	dev := &Device{
 		ID:        s.auths.uniqueID("browser", "local-ui-"+d.ID),
@@ -903,7 +1024,15 @@ func (s *Server) nodeLocalSession(w http.ResponseWriter, r *http.Request) {
 	s.auths.devices[dev.Hash] = dev
 	s.auths.dirty = true
 	s.auths.mu.Unlock()
-	s.auths.save()
+	err := s.auths.saveLocked()
+	if err != nil {
+		s.auths.rollbackRedeem(dev.Hash, "", time.Time{})
+	}
+	s.auths.saveMu.Unlock()
+	if err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "failed to persist session device"})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"token": token, "id": dev.ID, "cookie_name": s.cookieName()})
 }
 
@@ -930,15 +1059,19 @@ func (s *Server) pair(w http.ResponseWriter, r *http.Request) {
 	if len([]rune(name)) > 40 {
 		name = string([]rune(name)[:40])
 	}
-	d, token, err := s.auths.redeem(body.Code, body.Kind, name, body.OS)
+	d, token, err := s.auths.redeemAndSave(body.Code, body.Kind, name, body.OS)
 	if err != nil {
+		if errors.Is(err, errAuthPersist) {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "failed to persist paired device"})
+			return
+		}
 		if pairFailDelay > 0 {
 			time.Sleep(pairFailDelay)
 		}
+		w.Header().Set("X-Collie-Auth", "invalid")
 		writeJSON(w, 401, map[string]any{"error": err.Error()})
 		return
 	}
-	s.auths.save()
 	resp := map[string]any{"ok": true, "id": d.ID, "token": token}
 	if d.Kind == "browser" && !body.WantToken {
 		s.setTokenCookie(w, r, token)
@@ -949,11 +1082,103 @@ func (s *Server) pair(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, resp)
 }
 
+func forwardedProto(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	if xfp := firstForwardedToken(r.Header.Get("X-Forwarded-Proto")); xfp == "http" || xfp == "https" {
+		return xfp
+	}
+	if xfs := firstForwardedToken(r.Header.Get("X-Forwarded-Scheme")); xfs == "http" || xfs == "https" {
+		return xfs
+	}
+	if fwd := strings.TrimSpace(r.Header.Get("Forwarded")); fwd != "" {
+		firstEntry, _, _ := strings.Cut(fwd, ",")
+		for _, part := range strings.Split(firstEntry, ";") {
+			k, v, ok := strings.Cut(part, "=")
+			if !ok || !strings.EqualFold(strings.TrimSpace(k), "proto") {
+				continue
+			}
+			v = strings.ToLower(strings.Trim(strings.TrimSpace(v), `"`))
+			if v == "http" || v == "https" {
+				return v
+			}
+		}
+	}
+	return ""
+}
+
+func isTrustedProxyRemoteAddr(remoteAddr string) bool {
+	ip := net.ParseIP(canonicalIP(splitHost(remoteAddr)))
+	if ip == nil {
+		return false
+	}
+	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() {
+		return true
+	}
+	// RFC 6598 CGNAT (100.64.0.0/10), common for mesh VPNs and VPC proxies.
+	if v4 := ip.To4(); v4 != nil && v4[0] == 100 && v4[1] >= 64 && v4[1] <= 127 {
+		return true
+	}
+	return false
+}
+
+func (s *Server) hasHTTPSPublicURL(reqHost string) bool {
+	if s == nil || len(s.publicURLs) == 0 {
+		return false
+	}
+	rHost, rPort := canonicalHostPort(reqHost, "https")
+	if rHost == "" {
+		return false
+	}
+	for _, raw := range s.publicURLs {
+		u, err := url.Parse(strings.TrimSpace(raw))
+		if err != nil || !strings.EqualFold(u.Scheme, "https") || u.Host == "" {
+			continue
+		}
+		uHost, uPort := canonicalHostPort(u.Host, "https")
+		if uHost == rHost && uPort == rPort {
+			return true
+		}
+	}
+	return false
+}
+
+// requestIsHTTPS reports whether the client reached Collie over HTTPS, either
+// directly (r.TLS != nil) or via a trusted reverse proxy signaling HTTPS.
+// Direct plain-HTTP LAN/loopback access always stays false so cookies persist.
+func (s *Server) requestIsHTTPS(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	if r.TLS != nil {
+		return true
+	}
+	if forwardedProto(r) != "https" {
+		return false
+	}
+	// Never set Secure=true when the browser explicitly reports a same-host
+	// plain-HTTP Origin (protects against misconfigured intermediate headers).
+	if orig := strings.TrimSpace(r.Header.Get("Origin")); orig != "" {
+		if u, err := url.Parse(orig); err == nil && strings.EqualFold(u.Scheme, "http") {
+			oHost, oPort := canonicalHostPort(u.Host, "http")
+			rHost, rPort := canonicalHostPort(r.Host, "http")
+			if oHost != "" && oHost == rHost && oPort == rPort {
+				return false
+			}
+		}
+	}
+	if isTrustedProxyRemoteAddr(r.RemoteAddr) {
+		return true
+	}
+	return s != nil && s.hasHTTPSPublicURL(r.Host)
+}
+
 func (s *Server) setTokenCookie(w http.ResponseWriter, r *http.Request, token string) {
 	const maxAge = 365 * 24 * 3600
 	http.SetCookie(w, &http.Cookie{
 		Name: s.cookieName(), Value: token, Path: "/", HttpOnly: true,
-		SameSite: http.SameSiteLaxMode, MaxAge: maxAge, Expires: time.Now().Add(maxAge * time.Second), Secure: r.TLS != nil,
+		SameSite: http.SameSiteLaxMode, MaxAge: maxAge, Expires: time.Now().Add(maxAge * time.Second), Secure: s.requestIsHTTPS(r),
 	})
 }
 
@@ -1039,7 +1264,11 @@ func (s *Server) listDevices(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) deleteDevice(w http.ResponseWriter, r *http.Request) {
-	d := s.auths.remove(r.PathValue("id"))
+	d, err := s.auths.removeAndSave(r.PathValue("id"))
+	if err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "failed to persist device removal"})
+		return
+	}
 	if d == nil {
 		writeJSON(w, 404, map[string]any{"error": "not found"})
 		return
@@ -1048,7 +1277,6 @@ func (s *Server) deleteDevice(w http.ResponseWriter, r *http.Request) {
 		s.herdr.SetMachineAlias(d.ID, "")
 		s.herdr.detach(d.ID, nil)
 	}
-	s.auths.save()
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
@@ -1058,6 +1286,7 @@ func (s *Server) deleteDevice(w http.ResponseWriter, r *http.Request) {
 func (s *Server) nodeConnect(w http.ResponseWriter, r *http.Request) {
 	_, d := s.identity(r)
 	if d == nil || d.Kind != "machine" {
+		w.Header().Set("X-Collie-Auth", "required")
 		writeJSON(w, 401, map[string]any{"error": "unauthorized"})
 		return
 	}
