@@ -384,12 +384,20 @@ type dreamRecoveryRetry struct {
 	Count int    `json:"count"`
 }
 
+type dreamFileStamp struct {
+	modTime time.Time
+	size    int64
+}
+
 type dreamRun struct {
 	at        time.Time
 	started   bool // the dream session is up and has its prompt
 	worked    bool
 	idleAt    time.Time
+	missingAt time.Time
 	reason    string
+	pane      string
+	baseline  map[string]dreamFileStamp
 	blockedAt time.Time
 	told      bool
 }
@@ -550,17 +558,15 @@ func (sp *Super) recoverActiveDream(ctx context.Context) {
 	retryingNightly := false
 	if marker.Reason == "nightly" {
 		sp.mu.Lock()
-		h, m, enabled := sp.dreamAtLocked()
+		winStart, winEnd, enabled := sp.nightlyDreamWindowLocked(now)
 		sp.mu.Unlock()
 		inWindow := false
 		day := ""
-		if enabled && !marker.At.IsZero() {
-			winStart := time.Date(now.Year(), now.Month(), now.Day(), h, m, 0, 0, now.Location())
-			winEnd := winStart.Add(dreamNightlyWindow)
-			if !now.Before(winStart) && !now.After(winEnd) && !marker.At.Before(winStart) && now.Sub(marker.At) <= dreamNightlyWindow {
-				inWindow = true
-				day = winStart.Format("2006-01-02")
-			}
+		if enabled && !marker.At.IsZero() &&
+			!now.Before(winStart) && !now.After(winEnd) &&
+			!marker.At.Before(winStart) && now.Sub(marker.At) <= dreamNightlyWindow {
+			inWindow = true
+			day = winStart.Format("2006-01-02")
 		}
 		if inWindow {
 			if retries := sp.loadDreamRecoveryRetries(day); retries < dreamNightlyMaxRecoveryRetries {
@@ -638,15 +644,184 @@ func (sp *Super) somethingHappenedLocked(t time.Time) bool {
 	return false
 }
 
-// nightlyDreamWindowEndLocked returns the end of today's 3-hour nightly dream
-// window (zero when dreaming is disabled).
-func (sp *Super) nightlyDreamWindowEndLocked(now time.Time) time.Time {
-	h, m, ok := sp.dreamAtLocked()
-	if !ok {
-		return time.Time{}
+// nightlyDreamWindowLocked returns today's 3-hour nightly dream window
+// [start, end] (ok=false when dreaming is disabled).
+func (sp *Super) nightlyDreamWindowLocked(now time.Time) (start, end time.Time, ok bool) {
+	h, m, enabled := sp.dreamAtLocked()
+	if !enabled {
+		return time.Time{}, time.Time{}, false
 	}
-	t := time.Date(now.Year(), now.Month(), now.Day(), h, m, 0, 0, now.Location())
-	return t.Add(dreamNightlyWindow)
+	start = time.Date(now.Year(), now.Month(), now.Day(), h, m, 0, 0, now.Location())
+	return start, start.Add(dreamNightlyWindow), true
+}
+
+// scheduleNightlyDreamRetryLocked defers the next nightly dream attempt with
+// bounded backoff while still inside today's nightly window.
+func (sp *Super) scheduleNightlyDreamRetryLocked(now time.Time) (scheduled bool, attempt, max int, wait time.Duration) {
+	if len(dreamNightlyRetryWaits) == 0 {
+		return false, 0, 0, 0
+	}
+	winStart, winEnd, ok := sp.nightlyDreamWindowLocked(now)
+	if !ok || now.Before(winStart) {
+		return false, 0, len(dreamNightlyRetryWaits), 0
+	}
+	today := winStart.Format("2006-01-02")
+	if sp.dreamRetryDay != today {
+		sp.dreamRetryDay = today
+		sp.dreamNightlyRetries = 0
+	}
+	max = len(dreamNightlyRetryWaits)
+	if sp.dreamNightlyRetries >= max {
+		return false, sp.dreamNightlyRetries, max, 0
+	}
+	wait = dreamNightlyRetryWaits[sp.dreamNightlyRetries]
+	if !now.Add(wait).Before(winEnd) {
+		return false, sp.dreamNightlyRetries, max, 0
+	}
+	sp.dreamNightlyRetries++
+	sp.dreamRetryAfter = now.Add(wait)
+	return true, sp.dreamNightlyRetries, max, wait
+}
+
+func (sp *Super) resetNightlyDreamRetryLocked() {
+	sp.dreamRetryAfter = time.Time{}
+	sp.dreamNightlyRetries = 0
+	sp.dreamRetryDay = ""
+}
+
+func formatDreamRetryWait(d time.Duration) string {
+	if d >= time.Minute {
+		mins := int((d + 30*time.Second) / time.Minute)
+		if mins < 1 {
+			mins = 1
+		}
+		return fmt.Sprintf("%d 分钟", mins)
+	}
+	secs := int((d + 500*time.Millisecond) / time.Second)
+	if secs < 1 {
+		secs = 1
+	}
+	return fmt.Sprintf("%d 秒", secs)
+}
+
+func (sp *Super) snapshotDreamJournals() map[string]dreamFileStamp {
+	dir := filepath.Join(sp.routerDir(), "dreams")
+	entries, err := os.ReadDir(dir)
+	snap := make(map[string]dreamFileStamp)
+	if err != nil {
+		return snap
+	}
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(strings.ToLower(e.Name()), ".md") {
+			continue
+		}
+		if info, err := e.Info(); err == nil && info.Mode().IsRegular() {
+			snap[e.Name()] = dreamFileStamp{modTime: info.ModTime(), size: info.Size()}
+		}
+	}
+	return snap
+}
+
+func isNonEmptyDreamJournal(path string) (os.FileInfo, bool) {
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+		return nil, false
+	}
+	b, err := os.ReadFile(path)
+	if err != nil || strings.TrimSpace(string(b)) == "" {
+		return nil, false
+	}
+	return info, true
+}
+
+// findDreamJournal verifies that this run produced or updated a non-empty
+// dreams/*.md journal file. It checks the expected timestamped path first and,
+// when a pre-run baseline snapshot exists, also accepts any newly created or
+// modified dreams/*.md file written during the run.
+func (sp *Super) findDreamJournal(at time.Time, baseline map[string]dreamFileStamp) (string, bool) {
+	if sp == nil {
+		return "", false
+	}
+	dreamsDir := filepath.Join(sp.routerDir(), "dreams")
+	changed := func(name string, info os.FileInfo) bool {
+		if baseline == nil {
+			return true
+		}
+		prev, existed := baseline[name]
+		if !existed {
+			return true
+		}
+		return !info.ModTime().Equal(prev.modTime) || info.Size() != prev.size
+	}
+	if !at.IsZero() {
+		expectedName := journalName(at) + ".md"
+		expectedPath := filepath.Join(dreamsDir, expectedName)
+		if info, ok := isNonEmptyDreamJournal(expectedPath); ok && changed(expectedName, info) {
+			return expectedPath, true
+		}
+	}
+	if baseline == nil {
+		return "", false
+	}
+	entries, err := os.ReadDir(dreamsDir)
+	if err != nil {
+		return "", false
+	}
+	var bestPath string
+	var bestMod time.Time
+	for _, e := range entries {
+		name := e.Name()
+		if e.IsDir() || !strings.HasSuffix(strings.ToLower(name), ".md") {
+			continue
+		}
+		p := filepath.Join(dreamsDir, name)
+		info, ok := isNonEmptyDreamJournal(p)
+		if !ok || !changed(name, info) {
+			continue
+		}
+		if bestPath == "" || info.ModTime().After(bestMod) || (info.ModTime().Equal(bestMod) && name > filepath.Base(bestPath)) {
+			bestPath = p
+			bestMod = info.ModTime()
+		}
+	}
+	return bestPath, bestPath != ""
+}
+
+func (sp *Super) inspectDreamPaneError(ctx context.Context, pane string) (msg string, isAuthWall bool) {
+	if sp == nil || sp.s == nil || sp.s.herdr == nil || pane == "" {
+		return "", false
+	}
+	readCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	rr, err := sp.s.herdr.Read(readCtx, pane, "recent_unwrapped", "text", 40)
+	if err != nil {
+		return "", false
+	}
+	wall, hasWall, stopMsg := inspectWorkerScreen(rr.Text, "", cliAuthDetectOptions{})
+	if hasWall {
+		return clip(trimWorkerErrorLine(wall.Reason), 200), true
+	}
+	if stopMsg != "" {
+		return classifyWorkerAPIError(stopMsg).Message, false
+	}
+	return "", false
+}
+
+// isDreamNonRetryableError reports whether an incomplete dream hit a permanent
+// error (auth wall, invalid key/model, context limit, content block, or hard
+// quota exhaustion) that should not consume nightly backoff retries.
+func isDreamNonRetryableError(msg string, isAuthWall bool) bool {
+	if isAuthWall {
+		return true
+	}
+	clean := strings.TrimSpace(msg)
+	if clean == "" {
+		return false
+	}
+	if isRegionRestrictedError(clean) || isTransientNotFoundError(clean) {
+		return false
+	}
+	return isWorkerContentBlockedError(clean) || workerNonRetryableRe.MatchString(clean) || isQuotaExhaustedError(clean)
 }
 
 // checkDream runs every tick: drives a dream in progress, or starts the nightly one.
@@ -661,6 +836,12 @@ func (sp *Super) checkDream(ctx context.Context, live map[string]liveAgent, queu
 	sp.mu.Unlock()
 	if pendingRecovery && d == nil {
 		sp.recoverActiveDream(ctx)
+		sp.mu.Lock()
+		stillPending := sp.activeDreamPending
+		sp.mu.Unlock()
+		if stillPending {
+			return
+		}
 	}
 	if d != nil {
 		sp.driveDream(ctx, d, live)
@@ -708,15 +889,11 @@ func (sp *Super) StartDream(ctx context.Context, reason string) error {
 		sp.mu.Unlock()
 		return errors.New("Collie 正在整理记忆")
 	}
-	at := time.Now()
-	sp.dream = &dreamRun{at: at, reason: reason}
+	at := sp.now()
+	d := &dreamRun{at: at, reason: reason}
+	sp.dream = d
 	kind := sp.st.Settings.RouterKind
 	args := sp.dreamArgsLocked()
-	if reason != "nightly" {
-		sp.dreamRetryAfter = time.Time{}
-		sp.dreamNightlyRetries = 0
-		sp.dreamRetryDay = ""
-	}
 	var entry *Entry
 	if reason != "nightly" {
 		entry = sp.addSilentEntryLocked("event", mainThread, "Collie 睡一会儿，回顾最近的对话、整理记忆（做梦）", "", "info")
@@ -732,46 +909,36 @@ func (sp *Super) StartDream(ctx context.Context, reason string) error {
 			log.Printf("dream (%s): %v", reason, err)
 			sp.closeDreamWorkspaces(context.Background())
 			sp.clearActiveDream()
+			nowFail := sp.now()
 			retryScheduled := false
 			sp.mu.Lock()
-			sp.dream = nil
+			if sp.dream == d {
+				sp.dream = nil
+			}
 			sp.routerLaunchAt = time.Time{}
 			sp.resetRouterTurnStateLocked()
 			sp.resetRouterBaselineLocked(true)
 			skipEnsureRouter := sp.isHubUpdatingLocked() || sp.hasReadyPendingUpdateLocked()
 			if reason == "nightly" && isDreamRetryableStartErr(err) {
-				nowFail := time.Now()
-				today := nowFail.Format("2006-01-02")
-				if sp.dreamRetryDay != today {
-					sp.dreamRetryDay = today
-					sp.dreamNightlyRetries = 0
-				}
-				if sp.dreamNightlyRetries < len(dreamNightlyRetryWaits) {
-					wait := dreamNightlyRetryWaits[sp.dreamNightlyRetries]
-					if winEnd := sp.nightlyDreamWindowEndLocked(nowFail); !winEnd.IsZero() && nowFail.Add(wait).Before(winEnd) {
-						sp.dreamNightlyRetries++
-						sp.dreamRetryAfter = nowFail.Add(wait)
-						retryScheduled = true
-						log.Printf("dream: nightly start deferred (%d/%d), retrying in %s", sp.dreamNightlyRetries, len(dreamNightlyRetryWaits), wait)
-					}
+				if okRetry, attempt, max, wait := sp.scheduleNightlyDreamRetryLocked(nowFail); okRetry {
+					retryScheduled = true
+					log.Printf("dream: nightly start deferred (%d/%d), retrying in %s", attempt, max, wait)
 				}
 			}
 			if !retryScheduled {
 				if reason == "nightly" {
-					sp.dreamRetryAfter = time.Time{}
-					sp.dreamNightlyRetries = 0
-					sp.dreamRetryDay = ""
+					sp.resetNightlyDreamRetryLocked()
 				}
 				sp.addSilentEntryLocked("event", mainThread, friendlyDreamStartError(err), "", "error")
 			}
 			sp.mu.Unlock()
 			if !retryScheduled {
 				if reason == "nightly" {
-					// Always advance nightly watermark on final failure to avoid a 2-minute retry spin.
-					sp.setLastDream(time.Now())
+					// Always advance nightly watermark on final failure to avoid a retry spin.
+					sp.setLastDream(nowFail)
 				}
 				sp.setLastDreamOutcome("failed")
-				sp.recordDreamRun(time.Now(), "failed", friendlyDreamStartError(err))
+				sp.recordDreamRun(nowFail, "failed", friendlyDreamStartError(err))
 			}
 			if !skipEnsureRouter {
 				sp.ensureRouter(context.Background())
@@ -785,8 +952,9 @@ func (sp *Super) StartDream(ctx context.Context, reason string) error {
 				routerPane = a.Pane
 				if a.Session != "" {
 					k := normalizeRouterLiveKind(a.Kind)
-					e := &Ended{Kind: k, Cwd: sp.routerDir(), Name: routerName, Session: a.Session, Ended: time.Now(),
-						Title: "Collie · 做梦前的会话（" + time.Now().Format("01-02 15:04") + "）"}
+					endedAt := sp.now()
+					e := &Ended{Kind: k, Cwd: sp.routerDir(), Name: routerName, Session: a.Session, Ended: endedAt,
+						Title: "Collie · 做梦前的会话（" + endedAt.Format("01-02 15:04") + "）"}
 					sp.s.remember(e)
 					preDreamRef = "h:" + e.ID
 					if entry != nil {
@@ -812,6 +980,12 @@ func (sp *Super) StartDream(ctx context.Context, reason string) error {
 			return
 		}
 		os.MkdirAll(filepath.Join(sp.routerDir(), "dreams"), 0o700)
+		baseline := sp.snapshotDreamJournals()
+		sp.mu.Lock()
+		if sp.dream == d {
+			d.baseline = baseline
+		}
+		sp.mu.Unlock()
 		dreamKind := kinds[kind]
 		if dreamKind == "" {
 			dreamKind = kind
@@ -824,18 +998,22 @@ func (sp *Super) StartDream(ctx context.Context, reason string) error {
 		askPerms := sp.st.Settings.AskPermissions
 		sp.mu.Unlock()
 		prompt := renderDreamPrompt(journalName(at), sp.cliBin(), upFrontBudget>>10, migrate, askPerms)
-		if err := sp.launchAndPromptDream(bg, dreamKind, args, prompt); err != nil {
+		paneID, err := sp.launchAndPromptDream(bg, dreamKind, args, prompt)
+		if err != nil {
 			fail(err)
 			return
 		}
 		sp.mu.Lock()
-		if sp.dream != nil {
-			sp.dream.started = true
+		if sp.dream == d {
+			d.started = true
+			if paneID != "" {
+				d.pane = paneID
+			}
 		}
 		if reason == "nightly" {
+			// Clear the backoff gate once the run starts, but preserve today's retry
+			// counter until finishDream confirms actual journal completion.
 			sp.dreamRetryAfter = time.Time{}
-			sp.dreamNightlyRetries = 0
-			sp.dreamRetryDay = ""
 			if entry == nil {
 				sp.addSilentEntryLocked("event", mainThread, "Collie 睡一会儿，回顾最近的对话、整理记忆（做梦）", preDreamRef, "info")
 			}
@@ -845,9 +1023,9 @@ func (sp *Super) StartDream(ctx context.Context, reason string) error {
 	return nil
 }
 
-func (sp *Super) launchAndPromptDream(ctx context.Context, dreamKind string, args []string, prompt string) error {
+func (sp *Super) launchAndPromptDream(ctx context.Context, dreamKind string, args []string, prompt string) (string, error) {
 	if sp.s == nil || sp.s.herdr == nil {
-		return errors.New("herdr unavailable")
+		return "", errors.New("herdr unavailable")
 	}
 	attempts := dreamMaxLaunchAttempts
 	if attempts < 1 {
@@ -857,9 +1035,9 @@ func (sp *Super) launchAndPromptDream(ctx context.Context, dreamKind string, arg
 	for attempt := 0; attempt < attempts; attempt++ {
 		if ctx.Err() != nil {
 			if lastErr != nil {
-				return lastErr
+				return "", lastErr
 			}
-			return ctx.Err()
+			return "", ctx.Err()
 		}
 		if attempt > 0 {
 			log.Printf("dream: relaunching clean dream session (attempt %d/%d, prev=%v)", attempt+1, attempts, lastErr)
@@ -873,7 +1051,7 @@ func (sp *Super) launchAndPromptDream(ctx context.Context, dreamKind string, arg
 				if isDreamRetryableStartErr(err) && attempt+1 < attempts {
 					continue
 				}
-				return err
+				return "", err
 			}
 		}
 		timeout := dreamPromptTimeout
@@ -882,14 +1060,17 @@ func (sp *Super) launchAndPromptDream(ctx context.Context, dreamKind string, arg
 		}
 		err, relaunch := sp.promptDreamSession(ctx, paneID, prompt, timeout, attempt+1 < attempts)
 		if err == nil {
-			return nil
+			if paneID == "" {
+				paneID = sp.s.herdr.paneOfName(ctx, dreamName)
+			}
+			return paneID, nil
 		}
 		lastErr = err
 		if !relaunch || attempt+1 >= attempts {
-			return err
+			return "", err
 		}
 	}
-	return lastErr
+	return "", lastErr
 }
 
 func (sp *Super) promptDreamSession(ctx context.Context, paneID, prompt string, timeout time.Duration, canRelaunch bool) (error, bool) {
@@ -979,11 +1160,12 @@ func (sp *Super) promptDreamSession(ctx context.Context, paneID, prompt string, 
 }
 
 func (sp *Super) driveDream(ctx context.Context, d *dreamRun, live map[string]liveAgent) {
+	now := sp.now()
 	sp.mu.Lock()
 	started := d.started
 	sp.mu.Unlock()
 	if !started {
-		if time.Since(d.at) > 5*time.Minute { // the launcher goroutine is stuck
+		if now.Sub(d.at) > 5*time.Minute { // the launcher goroutine is stuck
 			sp.finishDream(ctx, d, false)
 		}
 		return
@@ -995,8 +1177,8 @@ func (sp *Super) driveDream(ctx context.Context, d *dreamRun, live map[string]li
 		}
 		sp.mu.Lock()
 		if d.blockedAt.IsZero() {
-			d.blockedAt = time.Now()
-		} else if !d.told && time.Since(d.blockedAt) > time.Minute {
+			d.blockedAt = now
+		} else if !d.told && now.Sub(d.blockedAt) > time.Minute {
 			d.told = true
 			sp.addSilentEntryLocked("event", mainThread, "Collie 整理记忆时停在一个确认上，点这里看看", dreamName, "blocked")
 		}
@@ -1007,19 +1189,30 @@ func (sp *Super) driveDream(ctx context.Context, d *dreamRun, live map[string]li
 		sp.mu.Unlock()
 	}
 	sp.mu.Lock()
+	if alive {
+		if a.Pane != "" {
+			d.pane = a.Pane
+		}
+		d.missingAt = time.Time{}
+	} else if !d.worked && d.missingAt.IsZero() {
+		d.missingAt = now
+	}
 	switch {
 	case alive && a.Status == "working":
 		d.worked, d.idleAt = true, time.Time{}
 	case alive && (a.Status == "idle" || a.Status == "done") && d.idleAt.IsZero():
-		d.idleAt = time.Now()
+		d.idleAt = now
 	}
-	worked, idleAt := d.worked, d.idleAt
+	worked, idleAt, missingAt := d.worked, d.idleAt, d.missingAt
 	sp.mu.Unlock()
-	wait := time.Since(d.at)
+	wait := now.Sub(d.at)
 	switch {
-	case worked && !idleAt.IsZero() && time.Since(idleAt) > 6*time.Second:
+	case worked && !idleAt.IsZero() && now.Sub(idleAt) > 6*time.Second:
 		sp.finishDream(ctx, d, true)
-	case !alive && worked, wait > 25*time.Minute, !worked && !idleAt.IsZero() && time.Since(idleAt) > 2*time.Minute:
+	case !alive && worked,
+		!alive && !worked && !missingAt.IsZero() && now.Sub(missingAt) > 15*time.Second,
+		wait > 25*time.Minute,
+		!worked && !idleAt.IsZero() && now.Sub(idleAt) > 2*time.Minute:
 		sp.finishDream(ctx, d, worked)
 	}
 }
@@ -1047,42 +1240,107 @@ func appendDreamVolumeStats(journalPath, statsLine string) {
 }
 
 func (sp *Super) finishDream(ctx context.Context, d *dreamRun, ok bool) {
+	var (
+		reason   string
+		at       time.Time
+		pane     string
+		baseline map[string]dreamFileStamp
+	)
+	if d != nil {
+		reason = d.reason
+		at = d.at
+		sp.mu.Lock()
+		pane = d.pane
+		baseline = d.baseline
+		sp.mu.Unlock()
+	}
+
+	var (
+		journalPath string
+		hasJournal  bool
+	)
+	if ok {
+		journalPath, hasJournal = sp.findDreamJournal(at, baseline)
+	}
+
+	var (
+		paneErrMsg   string
+		paneAuthWall bool
+		failReason   string
+	)
+	if !ok || !hasJournal {
+		if pane == "" && sp.s != nil && sp.s.herdr != nil {
+			pane = sp.s.herdr.paneOfName(ctx, dreamName)
+		}
+		paneErrMsg, paneAuthWall = sp.inspectDreamPaneError(ctx, pane)
+		if ok && !hasJournal {
+			ok = false
+			if paneErrMsg != "" {
+				failReason = paneErrMsg + " (no dream journal produced)"
+			} else {
+				failReason = "no dream journal produced"
+			}
+		} else if paneErrMsg != "" {
+			failReason = paneErrMsg
+		} else {
+			failReason = "dream session ended without completing"
+		}
+	}
+
 	sp.closeDreamWorkspaces(ctx)
 	sp.clearActiveDream()
 	sp.refreshTasksIndex()
 	audit := sp.auditMemoryBudget()
 	statsLine := audit.dreamStatsLine()
 	log.Printf("dream memory audit (ok=%v): %s", ok, statsLine)
+
+	doneAt := sp.now()
 	summary := ""
+	retryScheduled := false
+	var (
+		retryAttempt int
+		retryMax     int
+		retryWait    time.Duration
+	)
 	if ok {
-		doneAt := sp.now()
 		sp.setLastDream(doneAt)
 		sp.clearDreamRecoveryRetries()
 		sp.setLastDreamOutcome("ok")
-		journal := filepath.Join(sp.routerDir(), "dreams", journalName(d.at)+".md")
-		summary = dreamSummary(journal)
-		if err := sp.ingestDreamSkillUpdates(journalName(d.at)); err != nil {
-			log.Printf("dream skill updates: %v", err)
+		summary = dreamSummary(journalPath)
+		expectedRun := ""
+		if !at.IsZero() {
+			expectedRun = journalName(at)
 		}
-		appendDreamVolumeStats(journal, statsLine)
+		actualRun := strings.TrimSuffix(filepath.Base(journalPath), ".md")
+		if expectedRun != "" {
+			if err := sp.ingestDreamSkillUpdates(expectedRun); err != nil {
+				log.Printf("dream skill updates: %v", err)
+			}
+		}
+		if actualRun != "" && actualRun != expectedRun {
+			if err := sp.ingestDreamSkillUpdates(actualRun); err != nil {
+				log.Printf("dream skill updates: %v", err)
+			}
+		}
+		appendDreamVolumeStats(journalPath, statsLine)
 		sp.recordDreamRun(doneAt, "ok", summary)
-	} else {
-		doneAt := time.Now()
-		if d != nil && d.reason == "nightly" {
-			// Advance nightly watermark on failure too so the 3-hour window does not spin every 2 minutes.
-			sp.setLastDream(doneAt)
-		}
-		sp.setLastDreamOutcome("failed")
-		sp.recordDreamRun(doneAt, "failed", "")
 	}
+
+	retryableFail := !ok && !isDreamNonRetryableError(paneErrMsg, paneAuthWall)
+
 	sp.mu.Lock()
 	sp.dream = nil
-	sp.dreamRetryAfter = time.Time{}
-	sp.dreamNightlyRetries = 0
-	sp.dreamRetryDay = ""
 	sp.routerLaunchAt = time.Time{}
 	if ok {
+		sp.resetNightlyDreamRetryLocked()
 		sp.routerPrevUnflushed = nil
+	} else if reason == "nightly" {
+		if retryableFail {
+			retryScheduled, retryAttempt, retryMax, retryWait = sp.scheduleNightlyDreamRetryLocked(doneAt)
+		}
+		if !retryScheduled {
+			sp.resetNightlyDreamRetryLocked()
+		}
 	}
 	sp.resetRouterTurnStateLocked()
 	sp.resetRouterBaselineLocked(true)
@@ -1091,6 +1349,10 @@ func (sp *Super) finishDream(ctx context.Context, d *dreamRun, ok bool) {
 	// push Feishu/Lark/webhook notifications that could wake the human. Any
 	// proposals and anomalies stay in the dream's files for daytime routines.
 	switch {
+	case !ok && retryScheduled:
+		sp.addSilentEntryLocked("event", mainThread,
+			fmt.Sprintf("这次整理记忆未完成，Collie 先醒过来了，约 %s 后自动补跑（%d/%d）", formatDreamRetryWait(retryWait), retryAttempt, retryMax),
+			"", "info")
 	case !ok:
 		sp.addSilentEntryLocked("event", mainThread, "这次整理记忆没有完成，Collie 先醒过来了", "", "error")
 	case summary != "":
@@ -1099,7 +1361,21 @@ func (sp *Super) finishDream(ctx context.Context, d *dreamRun, ok bool) {
 		sp.addSilentEntryLocked("event", mainThread, "Collie 醒了，记忆整理好了", "", "info")
 	}
 	sp.mu.Unlock()
-	if d != nil && d.reason == "nightly" {
+
+	if !ok {
+		if retryScheduled {
+			log.Printf("dream (%s): incomplete (%s); deferred retry %d/%d in %s", reason, failReason, retryAttempt, retryMax, retryWait)
+		} else {
+			if reason == "nightly" {
+				// Advance nightly watermark on final failure so the 3-hour window does not spin.
+				sp.setLastDream(doneAt)
+			}
+			sp.setLastDreamOutcome("failed")
+			sp.recordDreamRun(doneAt, "failed", failReason)
+			log.Printf("dream (%s): failed (%s); no further automatic retries today (retryable=%v)", reason, failReason, retryableFail)
+		}
+	}
+	if reason == "nightly" && !retryScheduled {
 		sp.maybeRunNightlyDBMaintenance(sp.now())
 	}
 	if !skipEnsureRouter {
