@@ -1307,11 +1307,11 @@ func (sp *Super) collieQuoteLocked(id string) *Quote {
 			}
 		}
 	}
-	if sp.db != nil {
+	if rdb := sp.readDB(); rdb != nil {
 		var raw, colSourceLabel, colSourceURL string
 		var colSourceHandoff int
 		var e Entry
-		if sp.db.QueryRow(`SELECT data, source_label, source_url, source_handoff FROM entries WHERE id = ?`, id).Scan(&raw, &colSourceLabel, &colSourceURL, &colSourceHandoff) == nil &&
+		if rdb.QueryRow(`SELECT data, source_label, source_url, source_handoff FROM entries WHERE id = ?`, id).Scan(&raw, &colSourceLabel, &colSourceURL, &colSourceHandoff) == nil &&
 			json.Unmarshal([]byte(raw), &e) == nil && e.Role == "collie" {
 			if e.SourceLabel == "" {
 				e.SourceLabel = colSourceLabel

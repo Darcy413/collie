@@ -392,11 +392,12 @@ func (s *Server) superEarlier(w http.ResponseWriter, r *http.Request) {
 		}
 		win := parseBounded(q.Get("win"), defaultWin, maxWin)
 		sp.flush() // what memory has but the DB not yet
-		es, hasOlder, hasNewer := entryHistoryWindow(sp.db, mainThread, anchor, win)
+		rdb := sp.readDB()
+		es, hasOlder, hasNewer := entryHistoryWindow(rdb, mainThread, anchor, win)
 		if es == nil {
 			es = []*Entry{}
 		}
-		inPlace := entryInPlaceRepliesForTargets(sp.db, mainThread, es)
+		inPlace := entryInPlaceRepliesForTargets(rdb, mainThread, es)
 		if inPlace == nil {
 			inPlace = []*Entry{}
 		}
@@ -425,7 +426,7 @@ func (s *Server) superEarlier(w http.ResponseWriter, r *http.Request) {
 		}
 		limit := parseBounded(q.Get("limit"), defaultPage, maxPage)
 		sp.flush()
-		es, hasNewer := entryHistoryAfter(sp.db, mainThread, after, limit)
+		es, hasNewer := entryHistoryAfter(sp.readDB(), mainThread, after, limit)
 		if es == nil {
 			es = []*Entry{}
 		}
@@ -452,10 +453,11 @@ func (s *Server) superEarlier(w http.ResponseWriter, r *http.Request) {
 	page := parseBounded(q.Get("limit"), defaultPage, maxPage)
 	var es []*Entry
 	var more bool
+	rdb := sp.readDB()
 	if until := idNum(q.Get("until")); until > 0 && until < before {
-		es, more = entryHistoryUntil(sp.db, mainThread, before, until, 36, 10000)
+		es, more = entryHistoryUntil(rdb, mainThread, before, until, 36, 10000)
 	} else {
-		es = entryHistory(sp.db, mainThread, before, page+1)
+		es = entryHistory(rdb, mainThread, before, page+1)
 		more = len(es) > page
 		if more {
 			es = es[:page]

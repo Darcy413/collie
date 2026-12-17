@@ -154,14 +154,15 @@ func readDBHealth(db *sql.DB, dbPath string) (DBHealthStats, error) {
 
 // DBHealth returns a lightweight read-only health snapshot of herd.db.
 func (sp *Super) DBHealth() (DBHealthStats, error) {
-	if sp == nil || sp.db == nil {
+	rdb := sp.readDB()
+	if rdb == nil {
 		return DBHealthStats{RowCounts: map[string]int64{}}, nil
 	}
 	dbPath := ""
 	if sp.dir != "" {
 		dbPath = filepath.Join(sp.dir, "herd.db")
 	}
-	return readDBHealth(sp.db, dbPath)
+	return readDBHealth(rdb, dbPath)
 }
 
 func timerLastActivity(t *Timer) time.Time {

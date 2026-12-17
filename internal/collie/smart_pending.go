@@ -299,8 +299,8 @@ func (sp *Super) pendingWithin7Days(now time.Time) []PendingItem {
 	defer sp.flushMu.Unlock()
 
 	byID := map[string]*Entry{}
-	if sp.db != nil {
-		if err := loadEntryRows(sp.db, `SELECT data, source_label, source_url, source_handoff
+	if rdb := sp.readDB(); rdb != nil {
+		if err := loadEntryRows(rdb, `SELECT data, source_label, source_url, source_handoff
 			FROM entries WHERE at >= ? AND at <= ?`, func(e *Entry) { byID[e.ID] = e }, since.Unix(), now.Unix()); err != nil {
 			log.Printf("pending 7d: read history: %v", err)
 		}

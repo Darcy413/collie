@@ -377,7 +377,7 @@ func (sp *Super) searchUserTimeline(thread string, limit int, cursor string) Sea
 	hasMore := false
 	fetchN := limit + 1
 	for round := 0; round < 2; round++ {
-		page := entryUserTimelinePage(sp.db, thread, fetchN, cur)
+		page := entryUserTimelinePage(sp.readDB(), thread, fetchN, cur)
 		if len(page) == 0 {
 			break
 		}
@@ -463,7 +463,7 @@ func (sp *Super) addWorkerSearchRouteDetails(hits []SearchHit) {
 
 func (sp *Super) searchCount(query string, args []any) int {
 	var n int
-	if err := sp.db.QueryRow(query, args...).Scan(&n); err != nil {
+	if err := sp.readDB().QueryRow(query, args...).Scan(&n); err != nil {
 		log.Printf("search: count: %v", err)
 		return 0
 	}
@@ -471,7 +471,7 @@ func (sp *Super) searchCount(query string, args []any) int {
 }
 
 func (sp *Super) searchRowsWithTotal(query string, args []any) ([]searchRawRow, int, error) {
-	rows, err := sp.db.Query(query, args...)
+	rows, err := sp.readDB().Query(query, args...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -510,7 +510,7 @@ func (sp *Super) searchLoadEntry(id string, mem map[string]*Entry) *Entry {
 	if e := mem[id]; e != nil {
 		return e
 	}
-	return loadEntryByID(sp.db, id)
+	return loadEntryByID(sp.readDB(), id)
 }
 
 // searchResolveTarget mirrors resolveSearchTarget but can walk parents that

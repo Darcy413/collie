@@ -2,6 +2,7 @@ package collie
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"log"
 	"path/filepath"
@@ -16,6 +17,8 @@ import (
 // ---------------------------------------------------------------- run loop
 
 func (sp *Super) Run(ctx context.Context) {
+	sp.liveLoopRunning.Store(true)
+	defer sp.liveLoopRunning.Store(false)
 	// A new build may change the router's instructions: the next session
 	// (a handover, a dream, a restart) reads them fresh.
 	if err := sp.writeRouterFiles(); err != nil {
@@ -102,6 +105,7 @@ func (sp *Super) Run(ctx context.Context) {
 			}
 			sp.flush()
 			sp.waitDBMaintenance()
+			sp.closeReadDB()
 			if sp.db != nil {
 				_, _ = walCheckpoint(sp.db, "TRUNCATE")
 			}
@@ -233,7 +237,94 @@ func (sp *Super) liveAgentsFromList(_ context.Context, list []Agent) (map[string
 	sp.s.recordLiveHerdrSessions(list)
 	live, byPane, candidates := indexLiveAgents(list, func(a liveAgent) liveAgent { return sp.resolveLiveSession(a, true) })
 	sp.selectLiveRouter(live, candidates)
+	sp.recordLiveDigest(live, byPane)
 	return live, byPane, candidates
+}
+
+func computeAllLiveDigest(live, byPane map[string]liveAgent) [16]byte {
+	h := sha256.New()
+	writeAgent := func(prefix, key string, a liveAgent) {
+		h.Write([]byte(prefix))
+		h.Write([]byte(key))
+		h.Write([]byte{0})
+		h.Write([]byte(a.Name))
+		h.Write([]byte{0})
+		h.Write([]byte(a.Pane))
+		h.Write([]byte{0})
+		h.Write([]byte(a.Workspace))
+		h.Write([]byte{0})
+		h.Write([]byte(a.Status))
+		h.Write([]byte{0})
+		h.Write([]byte(a.Kind))
+		h.Write([]byte{0})
+		h.Write([]byte(a.Session))
+		h.Write([]byte{0})
+		if a.Ready {
+			h.Write([]byte{'1'})
+		} else {
+			h.Write([]byte{'0'})
+		}
+		if a.LaunchPending {
+			h.Write([]byte{'1'})
+		} else {
+			h.Write([]byte{'0'})
+		}
+		h.Write([]byte{0})
+		h.Write([]byte(a.TerminalTitle))
+		h.Write([]byte{'\n'})
+	}
+	if len(live) > 0 {
+		keys := make([]string, 0, len(live))
+		for k := range live {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			writeAgent("L:", k, live[k])
+		}
+	}
+	if len(byPane) > 0 {
+		keys := make([]string, 0, len(byPane))
+		for k := range byPane {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			writeAgent("P:", k, byPane[k])
+		}
+	}
+	var out [16]byte
+	copy(out[:], h.Sum(nil)[:16])
+	return out
+}
+
+func (sp *Super) recordLiveDigest(live, byPane map[string]liveAgent) [16]byte {
+	digest := computeAllLiveDigest(live, byPane)
+	if sp == nil {
+		return digest
+	}
+	now := sp.now()
+	sp.liveMu.Lock()
+	sp.lastLiveDigest = digest
+	sp.lastLiveAt = now
+	sp.hasLastLive = true
+	sp.liveMu.Unlock()
+	return digest
+}
+
+func (sp *Super) freshLiveDigest(now time.Time, maxAge time.Duration) ([16]byte, bool) {
+	if sp == nil {
+		return [16]byte{}, false
+	}
+	sp.liveMu.Lock()
+	defer sp.liveMu.Unlock()
+	if !sp.hasLastLive {
+		return [16]byte{}, false
+	}
+	if maxAge > 0 && (now.Sub(sp.lastLiveAt) >= maxAge || now.Before(sp.lastLiveAt)) {
+		return [16]byte{}, false
+	}
+	return sp.lastLiveDigest, true
 }
 
 func indexLiveAgents(list []Agent, resolve func(liveAgent) liveAgent) (map[string]liveAgent, map[string]liveAgent, []liveAgent) {

@@ -89,6 +89,25 @@ type Server struct {
 
 	bcastMu sync.Mutex
 	bcast   *stateBroadcaster
+
+	superCacheMu sync.Mutex
+	superCache   [2]superHTTPCacheSlot
+}
+
+func (s *Server) broadcasterRunning() bool {
+	if s == nil {
+		return false
+	}
+	s.bcastMu.Lock()
+	bc := s.bcast
+	s.bcastMu.Unlock()
+	if bc == nil {
+		return false
+	}
+	bc.mu.Lock()
+	running := bc.running
+	bc.mu.Unlock()
+	return running
 }
 
 func (s *Server) markStarted(pane string) {
@@ -872,7 +891,8 @@ func (s *Server) streamState(w http.ResponseWriter, r *http.Request) {
 
 	skipSuperETag := strings.TrimSpace(r.URL.Query().Get("super_etag"))
 	skipStateETag := strings.TrimSpace(r.URL.Query().Get("state_etag"))
-	var lastSuperETag, lastStateETag, lastQuota string
+	var lastSuperETag, lastStateETag, lastQuota, lastEndedIdxHash string
+	var hasSentSuper bool
 	var lastSeq uint64
 	beat := time.NewTicker(15 * time.Second)
 	defer beat.Stop()
@@ -883,11 +903,16 @@ func (s *Server) streamState(w http.ResponseWriter, r *http.Request) {
 			if snap.hasSuper && snap.superETag != lastSuperETag {
 				if skipSuperETag != "" && matchesIfNoneMatch(skipSuperETag, snap.superETag) {
 					lastSuperETag = snap.superETag
+					lastEndedIdxHash = snap.endedWorkerIndexHash
+					hasSentSuper = true
 					skipSuperETag = ""
 				} else {
 					skipSuperETag = ""
+					payload := selectSSESuperPayload(snap, hasSentSuper, lastEndedIdxHash)
 					lastSuperETag = snap.superETag
-					if sse.sendWithID(snap.superETag, "super", snap.superJSON) != nil {
+					lastEndedIdxHash = snap.endedWorkerIndexHash
+					hasSentSuper = true
+					if sse.sendWithID(snap.superETag, "super", payload) != nil {
 						return
 					}
 				}

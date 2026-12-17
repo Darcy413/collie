@@ -367,8 +367,8 @@ func (s *Server) superMemory(w http.ResponseWriter, r *http.Request) {
 	dreaming := sp.dreaming()
 	lastDream := sp.lastDream()
 	var lastDreamOutcome string
-	if sp.db != nil {
-		_ = sp.db.QueryRow(`SELECT v FROM kv WHERE k = ?`, lastDreamOutcomeKVKey).Scan(&lastDreamOutcome)
+	if rdb := sp.readDB(); rdb != nil {
+		_ = rdb.QueryRow(`SELECT v FROM kv WHERE k = ?`, lastDreamOutcomeKVKey).Scan(&lastDreamOutcome)
 	}
 	nextDream := sp.nextDream(time.Now())
 	dreamPaths := sp.listDreamPaths()

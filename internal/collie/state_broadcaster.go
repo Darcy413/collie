@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -13,7 +14,10 @@ import (
 	"time"
 )
 
-const superResyncInterval = 30 * time.Second
+const (
+	superResyncInterval          = 30 * time.Second
+	defaultSuperCoalesceInterval = 1500 * time.Millisecond
+)
 
 type broadcastRefreshKind int
 
@@ -61,17 +65,240 @@ func superViewHasEphemeralTTL(v *superView) bool {
 	return false
 }
 
+// superUrgentDigest captures human-facing state fields that must flush to SSE
+// immediately (0ms delay), while pure worker/background status churn is
+// smoothly coalesced over coalesceInterval (default 1.5s).
+type superUrgentDigest struct {
+	chatRev             int
+	entriesHash         [16]byte
+	lastReadEntryID     string
+	pinsHash            [16]byte
+	settingsHash        [16]byte
+	dismissedLen        int
+	pendingIDsLen       int
+	hasDeleteHold       bool
+	silentAckSeq        uint64
+	pendingSwitchSeq    uint64
+	routerErrPtr        *RouterErrorView
+	handover            bool
+	dream               bool
+	routerLaunching     bool
+	routerRetrying      bool
+	pendingUpdateState   string
+	pendingUpdateDLState string
+	pendingUpdateVersion string
+	hasUpdateErr         bool
+}
+
+func (s *Server) computeSuperUrgentDigest(now time.Time) superUrgentDigest {
+	var d superUrgentDigest
+	if s == nil || s.sup == nil {
+		return d
+	}
+	sp := s.sup
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	d.hasDeleteHold = now.Before(sp.lastChatDeleteUntil)
+	d.silentAckSeq = sp.routerSilentAckSeq
+	d.pendingSwitchSeq = sp.pendingEngineSwitchSeq
+	d.routerErrPtr = sp.routerErr
+	d.handover = sp.handover != nil
+	d.dream = sp.dream != nil
+	d.routerLaunching = sp.routerLaunching
+	d.routerRetrying = sp.routerRetrying
+	if sp.pendingUpdate != nil {
+		d.pendingUpdateState = sp.pendingUpdate.state
+		d.pendingUpdateDLState = sp.pendingUpdate.dlState
+		d.pendingUpdateVersion = sp.pendingUpdate.version
+	}
+	d.hasUpdateErr = sp.lastUpdateErrorViewLocked(now) != nil
+	if sp.st == nil {
+		return d
+	}
+	d.chatRev = sp.st.ChatRevision
+	d.lastReadEntryID = sp.st.LastReadEntryID
+	d.dismissedLen = len(sp.st.Dismissed)
+	d.pendingIDsLen = len(sp.st.PendingIDs)
+
+	eh := sha256.New()
+	var buf [8]byte
+	binary.LittleEndian.PutUint64(buf[:], uint64(len(sp.st.Entries)))
+	eh.Write(buf[:])
+	start := max(0, len(sp.st.Entries)-60)
+	for _, e := range sp.st.Entries[start:] {
+		if e == nil {
+			continue
+		}
+		eh.Write([]byte(e.ID))
+		eh.Write([]byte{0})
+		binary.LittleEndian.PutUint64(buf[:], uint64(len(e.Text)))
+		eh.Write(buf[:])
+		eh.Write([]byte(e.Topic))
+		eh.Write([]byte{0})
+		if e.Pick != nil {
+			eh.Write([]byte(e.Pick.State))
+			eh.Write([]byte{0})
+			eh.Write([]byte(e.Pick.Text))
+		}
+		eh.Write([]byte{0})
+		binary.LittleEndian.PutUint64(buf[:], uint64(len(e.Reactions)))
+		eh.Write(buf[:])
+		for _, r := range e.Reactions {
+			eh.Write([]byte(r.Kind))
+			eh.Write([]byte{0})
+			eh.Write([]byte(r.By))
+			binary.LittleEndian.PutUint64(buf[:], uint64(r.Count))
+			eh.Write(buf[:])
+			eh.Write([]byte(r.Note))
+		}
+		if e.SilentAck {
+			eh.Write([]byte{'1'})
+		} else {
+			eh.Write([]byte{'0'})
+		}
+		eh.Write([]byte{'\n'})
+	}
+	copy(d.entriesHash[:], eh.Sum(nil)[:16])
+
+	ph := sha256.New()
+	for _, id := range sp.st.Pinned {
+		ph.Write([]byte(id))
+		ph.Write([]byte{0})
+	}
+	ph.Write([]byte{1})
+	for _, tp := range sp.st.PinnedTopics {
+		ph.Write([]byte(tp))
+		ph.Write([]byte{0})
+	}
+	copy(d.pinsHash[:], ph.Sum(nil)[:16])
+
+	sh := sha256.New()
+	st := sp.st.Settings
+	if st.Paused {
+		sh.Write([]byte{'1'})
+	} else {
+		sh.Write([]byte{'0'})
+	}
+	if st.delegateDecisionEnabled() {
+		sh.Write([]byte{'1'})
+	} else {
+		sh.Write([]byte{'0'})
+	}
+	sh.Write([]byte(st.delegateDecisionLabel()))
+	sh.Write([]byte{0})
+	uip := st.uiPrefsView()
+	binary.LittleEndian.PutUint64(buf[:], uint64(uip.UpdatedAt))
+	sh.Write(buf[:])
+	sh.Write([]byte(uip.Coat))
+	sh.Write([]byte{0})
+	sh.Write([]byte(uip.PhrasePack))
+	sh.Write([]byte{0})
+	sh.Write([]byte(uip.PhraseCustom))
+	sh.Write([]byte{0})
+	if uip.ComposerDispatchBarEnabled {
+		sh.Write([]byte{'1'})
+	} else {
+		sh.Write([]byte{'0'})
+	}
+	sh.Write([]byte(st.RouterKind))
+	sh.Write([]byte{0})
+	sh.Write([]byte(st.RouterModel))
+	sh.Write([]byte{0})
+	sh.Write([]byte(st.RouterEffort))
+	copy(d.settingsHash[:], sh.Sum(nil)[:16])
+	return d
+}
+
+func endedWorkerIndexEqual(a, b []EndedWorkerIndexEntry) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		x, y := &a[i], &b[i]
+		if x.Name != y.Name || x.Label != y.Label || x.Kind != y.Kind ||
+			x.Machine != y.Machine || x.Status != y.Status ||
+			x.Ended != y.Ended || x.Stopped != y.Stopped || x.Aborted != y.Aborted ||
+			x.Session != y.Session || x.SessionKey != y.SessionKey ||
+			x.CreatedBy != y.CreatedBy || x.Topic != y.Topic ||
+			!x.CreatedAt.Equal(y.CreatedAt) || !x.EndedAt.Equal(y.EndedAt) {
+			return false
+		}
+	}
+	return true
+}
+
+// marshalSuperViewWithSlim serializes sv in a single json.Marshal pass for all
+// non-archive fields and splices or omits EndedWorkerIndex in O(1). fullJSON is
+// byte-for-byte identical to json.Marshal(sv) so ETag matches GET /api/super.
+func marshalSuperViewWithSlim(
+	sv superView,
+	prevIdx []EndedWorkerIndexEntry,
+	prevIdxJSON []byte,
+	prevIdxHash string,
+) (fullJSON, slimJSON []byte, idx []EndedWorkerIndexEntry, idxJSON []byte, idxHash string, err error) {
+	idx = sv.EndedWorkerIndex
+	sv.EndedWorkerIndex = nil
+	sv.EndedWorkerIndexUnchanged = false
+
+	baseJSON, err := json.Marshal(sv)
+	if err != nil {
+		return nil, nil, nil, nil, "", err
+	}
+	if len(idx) == 0 || len(baseJSON) < 2 || baseJSON[len(baseJSON)-1] != '}' {
+		return baseJSON, baseJSON, nil, nil, "", nil
+	}
+
+	if endedWorkerIndexEqual(idx, prevIdx) && len(prevIdxJSON) > 0 && prevIdxHash != "" {
+		idxJSON = prevIdxJSON
+		idxHash = prevIdxHash
+	} else {
+		idxJSON, err = json.Marshal(idx)
+		if err != nil {
+			return nil, nil, nil, nil, "", err
+		}
+		sum := sha256.Sum256(idxJSON)
+		idxHash = hex.EncodeToString(sum[:12])
+	}
+
+	const idxFieldPrefix = `,"ended_worker_index":`
+	fullJSON = make([]byte, 0, len(baseJSON)+len(idxFieldPrefix)+len(idxJSON))
+	fullJSON = append(fullJSON, baseJSON[:len(baseJSON)-1]...)
+	fullJSON = append(fullJSON, idxFieldPrefix...)
+	fullJSON = append(fullJSON, idxJSON...)
+	fullJSON = append(fullJSON, '}')
+
+	const unchangedSuffix = `,"ended_worker_index_unchanged":true}`
+	slimJSON = make([]byte, 0, len(baseJSON)-1+len(unchangedSuffix))
+	slimJSON = append(slimJSON, baseJSON[:len(baseJSON)-1]...)
+	slimJSON = append(slimJSON, unchangedSuffix...)
+	return fullJSON, slimJSON, idx, idxJSON, idxHash, nil
+}
+
+func selectSSESuperPayload(snap stateSnapshot, hasSentSuper bool, lastEndedIdxHash string) []byte {
+	if hasSentSuper && snap.endedWorkerIndexHash != "" && snap.endedWorkerIndexHash == lastEndedIdxHash && len(snap.superSlimJSON) > 0 {
+		return snap.superSlimJSON
+	}
+	return snap.superJSON
+}
+
 type broadcasterRunState struct {
 	lastHerdrSnap    herdrSnapshot
 	hasHerdrSnap     bool
 	lastLive         map[string]liveAgent
+	lastLiveByPane   map[string]liveAgent
 	lastSuperBuilt   bool
 	lastSuperGen     uint64
 	lastSuperLive    superLiveDigest
+	lastUrgentDigest superUrgentDigest
 	lastWorkerView   map[string]workerPaneDisplay
 	lastTasksSig     string
 	lastSuperHasTTL  bool
 	lastSuperBuildAt time.Time
+	lastSuperWallAt  time.Time
+	pendingSuper     bool
+	lastEndedIdx     []EndedWorkerIndexEntry
+	lastEndedIdxJSON []byte
+	lastEndedIdxHash string
 }
 
 func jsonContentETag(b []byte) string {
@@ -125,34 +352,38 @@ func (s *Server) fetchHerdrSnapshot(ctx context.Context) herdrSnapshot {
 }
 
 type stateSnapshot struct {
-	seq       uint64
-	hasSuper  bool
-	superJSON []byte
-	superETag string
-	hasState  bool
-	stateJSON []byte
-	stateETag string
-	hasQuota  bool
-	quotaJSON []byte
+	seq                  uint64
+	hasSuper             bool
+	superJSON            []byte
+	superSlimJSON        []byte
+	superETag            string
+	endedWorkerIndexHash string
+	hasState             bool
+	stateJSON            []byte
+	stateETag            string
+	hasQuota             bool
+	quotaJSON            []byte
 }
 
 // stateBroadcaster fans out one shared periodic/event-driven snapshot across
 // all active /api/events and /api/super/events SSE clients. It starts lazily
 // on the first subscriber and stops automatically when the last client leaves.
 type stateBroadcaster struct {
-	mu           sync.Mutex
-	gen          uint64
-	snap         stateSnapshot
-	subs         map[chan struct{}]struct{}
-	running      bool
-	stopCancel   context.CancelFunc
-	pollInterval time.Duration
+	mu               sync.Mutex
+	gen              uint64
+	snap             stateSnapshot
+	subs             map[chan struct{}]struct{}
+	running          bool
+	stopCancel       context.CancelFunc
+	pollInterval     time.Duration
+	coalesceInterval time.Duration // 0 => auto (1.5s for normal pollInterval >= 500ms); <0 disables
 
-	herdrFetches atomic.Uint64
-	superBuilds  atomic.Uint64
-	superSkips   atomic.Uint64
-	stateBuilds  atomic.Uint64
-	quotaBuilds  atomic.Uint64
+	herdrFetches   atomic.Uint64
+	superBuilds    atomic.Uint64
+	superSkips     atomic.Uint64
+	superCoalesced atomic.Uint64
+	stateBuilds    atomic.Uint64
+	quotaBuilds    atomic.Uint64
 }
 
 func (s *Server) broadcaster() *stateBroadcaster {
@@ -165,6 +396,19 @@ func (s *Server) broadcaster() *stateBroadcaster {
 		}
 	}
 	return s.bcast
+}
+
+func (b *stateBroadcaster) effectiveCoalesceInterval(pollInterval time.Duration) time.Duration {
+	if b.coalesceInterval > 0 {
+		return b.coalesceInterval
+	}
+	if b.coalesceInterval < 0 {
+		return 0
+	}
+	if pollInterval < 500*time.Millisecond {
+		return 0
+	}
+	return defaultSuperCoalesceInterval
 }
 
 func (b *stateBroadcaster) subscribe(s *Server) (<-chan struct{}, func()) {
@@ -185,7 +429,8 @@ func (b *stateBroadcaster) subscribe(s *Server) (<-chan struct{}, func()) {
 		if interval <= 0 {
 			interval = 1 * time.Second
 		}
-		go b.run(ctx, s, runGen, interval)
+		coalesceWin := b.effectiveCoalesceInterval(interval)
+		go b.run(ctx, s, runGen, interval, coalesceWin)
 	} else if b.snap.seq > 0 {
 		select {
 		case ch <- struct{}{}:
@@ -220,7 +465,7 @@ func (b *stateBroadcaster) snapshot() stateSnapshot {
 	return b.snap
 }
 
-func (b *stateBroadcaster) run(ctx context.Context, s *Server, runGen uint64, interval time.Duration) {
+func (b *stateBroadcaster) run(ctx context.Context, s *Server, runGen uint64, interval, coalesceWin time.Duration) {
 	var supCh <-chan struct{}
 	if s.sup != nil {
 		c, done := s.sup.subscribe()
@@ -237,22 +482,75 @@ func (b *stateBroadcaster) run(ctx context.Context, s *Server, runGen uint64, in
 	defer tick.Stop()
 
 	var rs broadcasterRunState
-	b.refresh(ctx, s, runGen, refreshFull, &rs)
+	var coalesceTimer *time.Timer
+	var coalesceC <-chan time.Time
+	stopCoalesce := func() {
+		if coalesceTimer != nil {
+			if !coalesceTimer.Stop() {
+				select {
+				case <-coalesceTimer.C:
+				default:
+				}
+			}
+			coalesceTimer = nil
+			coalesceC = nil
+		}
+		rs.pendingSuper = false
+	}
+	armCoalesce := func(wait time.Duration) {
+		rs.pendingSuper = true
+		if coalesceTimer != nil {
+			return
+		}
+		if wait <= 0 {
+			wait = time.Millisecond
+		}
+		coalesceTimer = time.NewTimer(wait)
+		coalesceC = coalesceTimer.C
+	}
+	defer stopCoalesce()
+
+	b.refresh(ctx, s, runGen, refreshFull, &rs, coalesceWin, armCoalesce, stopCoalesce)
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-supCh:
-			b.refresh(ctx, s, runGen, refreshSuper, &rs)
+			if coalesceWin > 0 && rs.lastSuperBuilt && !rs.lastSuperHasTTL && s.sup != nil {
+				now := s.sup.now()
+				urgent := s.computeSuperUrgentDigest(now)
+				elapsed := time.Since(rs.lastSuperWallAt)
+				if urgent == rs.lastUrgentDigest && elapsed < coalesceWin {
+					b.superCoalesced.Add(1)
+					armCoalesce(coalesceWin - elapsed)
+					continue
+				}
+			}
+			stopCoalesce()
+			b.refresh(ctx, s, runGen, refreshSuper, &rs, coalesceWin, armCoalesce, stopCoalesce)
+		case <-coalesceC:
+			coalesceTimer = nil
+			coalesceC = nil
+			rs.pendingSuper = false
+			b.refresh(ctx, s, runGen, refreshSuper, &rs, coalesceWin, armCoalesce, stopCoalesce)
 		case <-quotaCh:
-			b.refresh(ctx, s, runGen, refreshQuota, &rs)
+			b.refresh(ctx, s, runGen, refreshQuota, &rs, coalesceWin, armCoalesce, stopCoalesce)
 		case <-tick.C:
-			b.refresh(ctx, s, runGen, refreshTick, &rs)
+			b.refresh(ctx, s, runGen, refreshTick, &rs, coalesceWin, armCoalesce, stopCoalesce)
 		}
 	}
 }
 
-func (b *stateBroadcaster) refresh(ctx context.Context, s *Server, runGen uint64, kind broadcastRefreshKind, rs *broadcasterRunState) {
+func (b *stateBroadcaster) refresh(
+	ctx context.Context,
+	s *Server,
+	runGen uint64,
+	kind broadcastRefreshKind,
+	rs *broadcasterRunState,
+	coalesceWin time.Duration,
+	armCoalesce func(time.Duration),
+	stopCoalesce func(),
+) {
 	if kind == refreshQuota {
 		var hasQuota bool
 		var quotaJSON []byte
@@ -264,7 +562,7 @@ func (b *stateBroadcaster) refresh(ctx context.Context, s *Server, runGen uint64
 				b.quotaBuilds.Add(1)
 			}
 		}
-		b.commitSnapshot(runGen, false, nil, hasQuota, quotaJSON, false, nil)
+		b.commitSnapshotWithSlim(runGen, false, nil, nil, "", hasQuota, quotaJSON, false, nil)
 		return
 	}
 
@@ -288,9 +586,10 @@ func (b *stateBroadcaster) refresh(ctx context.Context, s *Server, runGen uint64
 		}
 		if s.sup != nil {
 			if haveHerdr && hsnap.agentsOK {
-				rs.lastLive, _, _ = s.sup.liveAgentsFromList(qctx, hsnap.agents)
+				rs.lastLive, rs.lastLiveByPane, _ = s.sup.liveAgentsFromList(qctx, hsnap.agents)
 			} else {
 				rs.lastLive = nil
+				rs.lastLiveByPane = nil
 			}
 		}
 	case refreshSuper:
@@ -302,12 +601,14 @@ func (b *stateBroadcaster) refresh(ctx context.Context, s *Server, runGen uint64
 	}
 
 	var (
-		hasSuper  bool
-		superJSON []byte
-		hasQuota  bool
-		quotaJSON []byte
-		hasState  bool
-		stateJSON []byte
+		hasSuper       bool
+		superJSON      []byte
+		superSlimJSON  []byte
+		endedIdxHash   string
+		hasQuota       bool
+		quotaJSON      []byte
+		hasState       bool
+		stateJSON      []byte
 	)
 	now := time.Now()
 	var workers workerStateSnap
@@ -319,26 +620,67 @@ func (b *stateBroadcaster) refresh(ctx context.Context, s *Server, runGen uint64
 		}
 		curDigest := computeSuperLiveDigest(rs.lastLive)
 		curTasksSig := memoryTasksDirSig(s.sup.memDir())
-		rebuildSuper := kind != refreshTick || !rs.lastSuperBuilt || rs.lastSuperHasTTL ||
-			workers.generation != rs.lastSuperGen || curDigest != rs.lastSuperLive || curTasksSig != rs.lastTasksSig ||
-			!maps.Equal(workers.byPane, rs.lastWorkerView) ||
-			now.Sub(rs.lastSuperBuildAt) >= superResyncInterval || now.Before(rs.lastSuperBuildAt)
+		curUrgent := s.computeSuperUrgentDigest(now)
+
+		urgentChanged := !rs.lastSuperBuilt || rs.lastSuperHasTTL ||
+			curUrgent != rs.lastUrgentDigest ||
+			curDigest != rs.lastSuperLive ||
+			curTasksSig != rs.lastTasksSig ||
+			now.Sub(rs.lastSuperBuildAt) >= superResyncInterval ||
+			now.Before(rs.lastSuperBuildAt)
+		workerOrBgChanged := workers.generation != rs.lastSuperGen || !maps.Equal(workers.byPane, rs.lastWorkerView)
+
+		rebuildSuper := kind != refreshTick || urgentChanged
+		coalescedThisTick := false
+		if !rebuildSuper && (workerOrBgChanged || rs.pendingSuper) {
+			if coalesceWin > 0 {
+				if elapsed := time.Since(rs.lastSuperWallAt); elapsed < coalesceWin {
+					b.superCoalesced.Add(1)
+					armCoalesce(coalesceWin - elapsed)
+					coalescedThisTick = true
+				} else {
+					rebuildSuper = true
+				}
+			} else {
+				rebuildSuper = true
+			}
+		}
+
 		if rebuildSuper {
+			stopCoalesce()
+			liveDigest := computeAllLiveDigest(rs.lastLive, rs.lastLiveByPane)
+			revBefore := s.computeSuperStateRev(false, curTasksSig, liveDigest, now)
 			sv := s.superStateFromLive(qctx, rs.lastLive, workerLive, superStateOpts{
 				hasTasksSig: true,
 				tasksSig:    curTasksSig,
 			}, &workers)
-			superJSON, _ = json.Marshal(sv)
-			hasSuper = true
+			var err error
+			var nextIdx []EndedWorkerIndexEntry
+			var nextIdxJSON []byte
+			superJSON, superSlimJSON, nextIdx, nextIdxJSON, endedIdxHash, err = marshalSuperViewWithSlim(
+				sv, rs.lastEndedIdx, rs.lastEndedIdxJSON, rs.lastEndedIdxHash,
+			)
+			if err == nil {
+				hasSuper = true
+				rs.lastEndedIdx = nextIdx
+				rs.lastEndedIdxJSON = nextIdxJSON
+				rs.lastEndedIdxHash = endedIdxHash
+				revAfter := s.computeSuperStateRev(false, curTasksSig, liveDigest, now)
+				if revAfter == revBefore {
+					s.storeSuperETagCache(false, revAfter, jsonContentETag(superJSON), superViewHasVolatileTTL(&sv), now)
+				}
+			}
 			rs.lastSuperBuilt = true
 			rs.lastSuperGen = workers.generation
 			rs.lastSuperLive = curDigest
+			rs.lastUrgentDigest = curUrgent
 			rs.lastWorkerView = workers.byPane
 			rs.lastTasksSig = sv.TasksSig
-			rs.lastSuperHasTTL = superViewHasEphemeralTTL(&sv)
+			rs.lastSuperHasTTL = superViewHasVolatileTTL(&sv)
 			rs.lastSuperBuildAt = now
+			rs.lastSuperWallAt = time.Now()
 			b.superBuilds.Add(1)
-		} else {
+		} else if !coalescedThisTick {
 			b.superSkips.Add(1)
 		}
 	}
@@ -358,10 +700,23 @@ func (b *stateBroadcaster) refresh(ctx context.Context, s *Server, runGen uint64
 		b.stateBuilds.Add(1)
 	}
 
-	b.commitSnapshot(runGen, hasSuper, superJSON, hasQuota, quotaJSON, hasState, stateJSON)
+	b.commitSnapshotWithSlim(runGen, hasSuper, superJSON, superSlimJSON, endedIdxHash, hasQuota, quotaJSON, hasState, stateJSON)
 }
 
 func (b *stateBroadcaster) commitSnapshot(runGen uint64, hasSuper bool, superJSON []byte, hasQuota bool, quotaJSON []byte, hasState bool, stateJSON []byte) {
+	b.commitSnapshotWithSlim(runGen, hasSuper, superJSON, superJSON, "", hasQuota, quotaJSON, hasState, stateJSON)
+}
+
+func (b *stateBroadcaster) commitSnapshotWithSlim(
+	runGen uint64,
+	hasSuper bool,
+	superJSON, superSlimJSON []byte,
+	endedIdxHash string,
+	hasQuota bool,
+	quotaJSON []byte,
+	hasState bool,
+	stateJSON []byte,
+) {
 	b.mu.Lock()
 	if !b.running || b.gen != runGen {
 		b.mu.Unlock()
@@ -371,7 +726,9 @@ func (b *stateBroadcaster) commitSnapshot(runGen uint64, hasSuper bool, superJSO
 	if hasSuper && (!b.snap.hasSuper || !bytes.Equal(b.snap.superJSON, superJSON)) {
 		b.snap.hasSuper = true
 		b.snap.superJSON = superJSON
+		b.snap.superSlimJSON = superSlimJSON
 		b.snap.superETag = jsonContentETag(superJSON)
+		b.snap.endedWorkerIndexHash = endedIdxHash
 		changed = true
 	}
 	if hasQuota && (!b.snap.hasQuota || !bytes.Equal(b.snap.quotaJSON, quotaJSON)) {

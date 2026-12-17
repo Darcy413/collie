@@ -184,7 +184,7 @@ type topicQuery func(string, ...any) (*sql.Rows, error)
 
 func (sp *Super) topicQuery(ctx context.Context) topicQuery {
 	return func(q string, args ...any) (*sql.Rows, error) {
-		return sp.db.QueryContext(ctx, q, args...)
+		return sp.readDB().QueryContext(ctx, q, args...)
 	}
 }
 
