@@ -62786,12 +62786,12 @@
     }
     return h1.toString(16).padStart(8, "0") + h2.toString(16).padStart(8, "0");
   }
-  function measureMdIndent(str) {
-    let w = 0;
+  function measureMdIndent(str, startCol = 0) {
+    let w = startCol;
     for (let i = 0; i < str.length; i++) {
       w += str[i] === "\t" ? (4 - (w % 4)) : 1;
     }
-    return w;
+    return w - startCol;
   }
   function stripMdIndent(line, cols) {
     if (cols <= 0) return line;
@@ -62805,16 +62805,13 @@
     return line.slice(idx);
   }
   function listItemContentIndent(line) {
-    const m = line.match(/^([ \t]*)(?:[-*+•]|\d+[.)])([ \t]+)/);
+    const m = line.match(/^([ \t]*)([-*+•]|\d+[.)])([ \t]+)(.*)$/);
     if (!m) return -1;
     const base = measureMdIndent(m[1]);
-    const markerStart = m[1].length;
-    const contentStart = m[0].length;
-    let w = base;
-    for (let i = markerStart; i < contentStart; i++) {
-      w += line[i] === "\t" ? (4 - (w % 4)) : 1;
-    }
-    return w;
+    const markerEnd = base + m[2].length;
+    const afterCols = measureMdIndent(m[3], markerEnd);
+    if (!m[4].trim() || afterCols >= 5) return markerEnd + 1;
+    return markerEnd + afterCols;
   }
   function stripFencedBlocks(src, replacement = " ") {
     const lines = String(src || "").replace(/\r\n?/g, "\n").split("\n");
@@ -65632,12 +65629,31 @@
       const out = [];
       const MAX_LIST_DEPTH = 4;
       let list = null, para = [], galleryBuf = [];
+      const formatInlineRun = (arr) => arr.map((ln, idx) => {
+        if (idx < arr.length - 1) {
+          let s = ln.replace(/[ \t]+$/, "");
+          let bs = 0;
+          while (bs < s.length && s[s.length - 1 - bs] === "\\") bs++;
+          if (bs % 2 === 1) s = s.slice(0, -1);
+          return inline(s);
+        }
+        return inline(ln);
+      }).join("<br>");
+      const measureLineIndent = (ln) => measureMdIndent((ln.match(/^[ \t]*/) || [""])[0]);
       const matchTaskItem = (ln) => ln.match(/^([ \t]*)[-*+•]\s+\[([ xX])\]\s+(.*)$/);
       const matchListItem = (ln) => {
-        const um = ln.match(/^([ \t]*)[-*•]\s+(.*)$/);
-        if (um) return { tag: "ul", indent: measureMdIndent(um[1]), start: 1, text: um[2] };
-        const om = ln.match(/^([ \t]*)(\d+)[.)]\s+(.*)$/);
-        if (om) return { tag: "ol", indent: measureMdIndent(om[1]), start: parseInt(om[2], 10) || 1, text: om[3] };
+        const um = ln.match(/^([ \t]*)([-*•])([ \t]+)(.*)$/);
+        if (um) {
+          const indent = measureMdIndent(um[1]);
+          const ci = listItemContentIndent(ln);
+          return { tag: "ul", indent, contentIndent: ci > indent ? ci : indent + 2, start: 1, text: um[4] };
+        }
+        const om = ln.match(/^([ \t]*)(\d+)[.)]([ \t]+)(.*)$/);
+        if (om) {
+          const indent = measureMdIndent(om[1]);
+          const ci = listItemContentIndent(ln);
+          return { tag: "ol", indent, contentIndent: ci > indent ? ci : indent + 3, start: parseInt(om[2], 10) || 1, text: om[4] };
+        }
         return null;
       };
       const matchPlaceholder = (ln) => ln.match(/^([ \t]*)(\u0000\d+\u0000)[ \t]*$/);
@@ -65654,27 +65670,71 @@
           ? ` start="${frame.start}" style="--ol-start:${frame.start - 1}"`
           : "";
         const body = frame.items.map((it) => {
-          let inner = inline(it.text);
-          if (it.cont && it.cont.length) inner += "<br>" + it.cont.map(inline).join("<br>");
-          if (it.children && it.children.length) {
-            for (const ch of it.children) {
-              if (ch.type === "list") inner += renderListFrame(ch.frame);
-              else if (ch.type === "task") inner += renderTaskList(ch.items);
-              else if (ch.type === "raw") inner += ch.html;
+          const blocksArr = it.blocks || [];
+          const hasParaAfterLead = blocksArr.length > 1 && blocksArr[0].type === "inline" && blocksArr[1].type === "para";
+          let inner = "";
+          for (let bi = 0; bi < blocksArr.length; bi++) {
+            const b = blocksArr[bi];
+            if (b.type === "inline") {
+              const html = formatInlineRun(b.lines);
+              inner += hasParaAfterLead ? `<p>${html}</p>` : html;
+            } else if (b.type === "para") {
+              inner += `<p>${formatInlineRun(b.lines)}</p>`;
+            } else if (b.type === "list") {
+              inner += renderListFrame(b.frame);
+            } else if (b.type === "task") {
+              inner += renderTaskList(b.items);
+            } else if (b.type === "raw" || b.type === "html") {
+              inner += b.html;
             }
           }
           return `<li>${inner}</li>`;
         }).join("");
         return `<${frame.tag}${startAttr}>${body}</${frame.tag}>`;
       };
-      const makeListFrame = (tag, indent, start, firstText) => ({
+      const makeListItem = (text, contentIndent) => ({
+        contentIndent,
+        blocks: text.trim() ? [{ type: "inline", lines: [text] }] : [],
+      });
+      const makeListFrame = (tag, indent, start, firstText, contentIndent) => ({
         tag,
         indent,
         start,
         hasAttachedZeroBlock: false,
-        items: [{ text: firstText, cont: [], children: [] }],
+        items: [makeListItem(firstText, contentIndent)],
       });
-      const flushPara = () => { if (para.length) { out.push(`<p>${para.map(inline).join("<br>")}</p>`); para = []; } };
+      const frameContThreshold = (frame) => {
+        const active = frame.items[frame.items.length - 1];
+        const ci = active ? active.contentIndent : frame.indent + 2;
+        return Math.min(ci, frame.indent + 2);
+      };
+      const canLazyContinueItem = (it) => {
+        if (!it || !it.blocks.length) return false;
+        const last = it.blocks[it.blocks.length - 1];
+        return last.type === "inline" || last.type === "para";
+      };
+      const findContOwner = (lineIndent, allowLazyOnTop) => {
+        if (!list || list.kind !== "tree" || lineIndent < 2) return -1;
+        const topIdx = list.stack.length - 1;
+        const top = list.stack[topIdx];
+        const topItem = top.items[top.items.length - 1];
+        if (lineIndent >= frameContThreshold(top)) return topIdx;
+        if (allowLazyOnTop && !list.pendingBlank && lineIndent > top.indent && canLazyContinueItem(topItem)) {
+          return topIdx;
+        }
+        for (let idx = topIdx - 1; idx >= 0; idx--) {
+          const f = list.stack[idx];
+          if (lineIndent >= frameContThreshold(f)) return idx;
+        }
+        return -1;
+      };
+      const attachListBlock = (ownerIdx, block) => {
+        while (list.stack.length - 1 > ownerIdx) list.stack.pop();
+        const ownerFrame = list.stack[ownerIdx];
+        ownerFrame.items[ownerFrame.items.length - 1].blocks.push(block);
+        list.pendingBlank = false;
+      };
+      const flushPara = () => { if (para.length) { out.push(`<p>${formatInlineRun(para)}</p>`); para = []; } };
       const flushGallery = () => {
         if (galleryBuf.length) {
           out.push(renderMdGallery(galleryBuf));
@@ -65694,13 +65754,18 @@
         const line = lines[li];
         let m;
         if (depth < 2 && (m = line.match(DETAILS_INLINE_RE))) {
-          flushPara(); flushList(); flushGallery();
+          const detIndent = measureLineIndent(line);
+          const detOwner = (!para.length && detIndent >= 2) ? findContOwner(detIndent, false) : -1;
+          flushPara(); flushGallery();
+          if (detOwner < 0) flushList();
           const isOpen = !!m[1];
           const rawSum = (m[2] || "").trim().replace(/^#{1,6}\s+/, "");
           const sumHtml = rawSum ? inline(rawSum) : esc(tx("common.expandDetails", "展开详情"));
           const innerBody = (m[3] || "").trim();
           const bodyHtml = innerBody ? parseBlockLines([innerBody], depth + 1) : "";
-          out.push(`<details class="md-fold"${isOpen ? " open" : ""}><summary>${sumHtml}</summary><div class="md-fold-body">${bodyHtml}</div></details>`);
+          const detHtml = `<details class="md-fold"${isOpen ? " open" : ""}><summary>${sumHtml}</summary><div class="md-fold-body">${bodyHtml}</div></details>`;
+          if (detOwner >= 0) attachListBlock(detOwner, { type: "html", html: detHtml });
+          else out.push(detHtml);
           continue;
         }
         if (depth < 2 && (m = line.match(DETAILS_OPEN_RE)) && !(m[3] || "").includes("&lt;/details&gt;")) {
@@ -65717,8 +65782,12 @@
             }
           }
           if (closeIdx > li) {
-            flushPara(); flushList(); flushGallery();
-            const innerLines = lines.slice(li + 1, closeIdx);
+            const detIndent = measureLineIndent(line);
+            const detOwner = (!para.length && detIndent >= 2) ? findContOwner(detIndent, false) : -1;
+            flushPara(); flushGallery();
+            if (detOwner < 0) flushList();
+            const rawInner = lines.slice(li + 1, closeIdx);
+            const innerLines = detOwner >= 0 ? rawInner.map((il) => stripMdIndent(il, detIndent)) : rawInner;
             let sumHtml = esc(tx("common.expandDetails", "展开详情"));
             let bodyLines = innerLines;
             if (inlineSum !== undefined) {
@@ -65739,12 +65808,17 @@
               bodyLines = innerLines.slice(bodyStart);
             }
             const bodyHtml = parseBlockLines(bodyLines, depth + 1);
-            out.push(`<details class="md-fold"${isOpen ? " open" : ""}><summary>${sumHtml}</summary><div class="md-fold-body">${bodyHtml}</div></details>`);
+            const detHtml = `<details class="md-fold"${isOpen ? " open" : ""}><summary>${sumHtml}</summary><div class="md-fold-body">${bodyHtml}</div></details>`;
+            if (detOwner >= 0) attachListBlock(detOwner, { type: "html", html: detHtml });
+            else out.push(detHtml);
             li = closeIdx;
             continue;
           }
         }
-        const imgItems = parseImageOnlyLine(line, basePath);
+        const imgLineIndent = measureLineIndent(line);
+        const imgItems = !(list && list.kind === "tree" && !para.length && imgLineIndent >= 2 && findContOwner(imgLineIndent, false) >= 0)
+          ? parseImageOnlyLine(line, basePath)
+          : null;
         if (imgItems) {
           flushPara(); flushList();
           for (const it of imgItems) {
@@ -65763,7 +65837,10 @@
           flushGallery();
         }
         if (line.includes("|") && li + 1 < lines.length && isSep(lines[li + 1]) && lines[li + 1].includes("|")) {
-          flushPara(); flushList();
+          const tblIndent = measureLineIndent(line);
+          const tblOwner = (!para.length && tblIndent >= 2) ? findContOwner(tblIndent, false) : -1;
+          flushPara();
+          if (tblOwner < 0) flushList();
           const head = cells(line);
           const align = cells(lines[li + 1]).map((c) => c.endsWith(":") ? (c.startsWith(":") ? "center" : "right") : "");
           const bodyRows = [];
@@ -65802,7 +65879,9 @@
           }).join("")}</tr>`).join("");
           const rowCount = bodyRows.length, colCount = head.length;
           const lastNumCls = colNumeric[colCount - 1] ? " is-last-num" : "";
-          out.push(`<div class="md-table-card${lastNumCls}" data-table-card data-cols="${colCount}"><div class="md-float-acts md-table-acts"><button type="button" class="mini-btn" data-copy-table="tsv" aria-label="${esc(tx("md.copyTableTsvAria", "复制表格（TSV）"))}">${ICON_MD_COPY}<span class="md-copy-lbl">${esc(tx("md.copyTableBtn", "复制表格"))}</span></button><button type="button" class="mini-btn" data-copy-table="md" aria-label="${esc(tx("md.copyTableMdAria", "复制 Markdown 表格"))}"><span class="md-copy-lbl">MD</span></button></div><div class="md-table-vp" data-table-vp><div class="md-table" tabindex="0" role="region" aria-label="${esc(tx("md.tableAria", "数据表格（{rows} 行 × {cols} 列）", { rows: rowCount, cols: colCount }))}"><table><thead><tr>${headHtml}</tr></thead><tbody>${bodyHtml}</tbody></table></div></div></div>`);
+          const tblHtml = `<div class="md-table-card${lastNumCls}" data-table-card data-cols="${colCount}"><div class="md-float-acts md-table-acts"><button type="button" class="mini-btn" data-copy-table="tsv" aria-label="${esc(tx("md.copyTableTsvAria", "复制表格（TSV）"))}">${ICON_MD_COPY}<span class="md-copy-lbl">${esc(tx("md.copyTableBtn", "复制表格"))}</span></button><button type="button" class="mini-btn" data-copy-table="md" aria-label="${esc(tx("md.copyTableMdAria", "复制 Markdown 表格"))}"><span class="md-copy-lbl">MD</span></button></div><div class="md-table-vp" data-table-vp><div class="md-table" tabindex="0" role="region" aria-label="${esc(tx("md.tableAria", "数据表格（{rows} 行 × {cols} 列）", { rows: rowCount, cols: colCount }))}"><table><thead><tr>${headHtml}</tr></thead><tbody>${bodyHtml}</tbody></table></div></div></div>`;
+          if (tblOwner >= 0) attachListBlock(tblOwner, { type: "html", html: tblHtml });
+          else out.push(tblHtml);
           continue;
         }
         if ((m = matchPlaceholder(line))) {
@@ -65816,7 +65895,8 @@
                 list.stack.pop();
               }
               const top = list.stack[list.stack.length - 1];
-              top.items[top.items.length - 1].children.push({ type: "raw", html: token });
+              top.items[top.items.length - 1].blocks.push({ type: "raw", html: token });
+              list.pendingBlank = false;
               continue;
             }
             if (list.stack.length > 1) {
@@ -65825,8 +65905,9 @@
               const nextContinuesNested = !!(nextItem && nextItem.indent >= list.stack[0].indent + 2);
               const top = list.stack[list.stack.length - 1];
               if (!hadBlankBefore || nextContinuesNested || top.hasAttachedZeroBlock) {
-                top.items[top.items.length - 1].children.push({ type: "raw", html: token });
+                top.items[top.items.length - 1].blocks.push({ type: "raw", html: token });
                 top.hasAttachedZeroBlock = true;
+                list.pendingBlank = false;
                 continue;
               }
             }
@@ -65849,13 +65930,14 @@
             const top = list.stack[list.stack.length - 1];
             if (indent >= top.indent + 2 && top.items.length > 0) {
               const parentItem = top.items[top.items.length - 1];
-              const lastChild = parentItem.children[parentItem.children.length - 1];
-              if (lastChild && lastChild.type === "task") {
-                const relDepth = Math.min(2, Math.floor(Math.max(0, indent - lastChild.baseIndent) / 2));
-                lastChild.items.push({ done, text: itemText, depth: relDepth });
+              const lastBlock = parentItem.blocks[parentItem.blocks.length - 1];
+              if (lastBlock && lastBlock.type === "task") {
+                const relDepth = Math.min(2, Math.floor(Math.max(0, indent - lastBlock.baseIndent) / 2));
+                lastBlock.items.push({ done, text: itemText, depth: relDepth });
               } else {
-                parentItem.children.push({ type: "task", baseIndent: indent, items: [{ done, text: itemText, depth: 0 }] });
+                parentItem.blocks.push({ type: "task", baseIndent: indent, items: [{ done, text: itemText, depth: 0 }] });
               }
+              list.pendingBlank = false;
               continue;
             }
           }
@@ -65869,14 +65951,15 @@
           flushPara();
           if (!list || list.kind !== "tree") {
             flushList();
-            const root = makeListFrame(listItem.tag, listItem.indent, listItem.start, listItem.text);
-            list = { kind: "tree", root, stack: [root] };
+            const root = makeListFrame(listItem.tag, listItem.indent, listItem.start, listItem.text, listItem.contentIndent);
+            list = { kind: "tree", root, stack: [root], pendingBlank: false };
             continue;
           }
+          list.pendingBlank = false;
           let top = list.stack[list.stack.length - 1];
           if (listItem.indent >= top.indent + 2 && top.items.length > 0 && list.stack.length - 1 < MAX_LIST_DEPTH) {
-            const child = makeListFrame(listItem.tag, listItem.indent, listItem.start, listItem.text);
-            top.items[top.items.length - 1].children.push({ type: "list", frame: child });
+            const child = makeListFrame(listItem.tag, listItem.indent, listItem.start, listItem.text, listItem.contentIndent);
+            top.items[top.items.length - 1].blocks.push({ type: "list", frame: child });
             list.stack.push(child);
             continue;
           }
@@ -65885,19 +65968,49 @@
           }
           top = list.stack[list.stack.length - 1];
           if (top.tag === listItem.tag) {
-            top.items.push({ text: listItem.text, cont: [], children: [] });
+            top.items.push(makeListItem(listItem.text, listItem.contentIndent));
           } else if (list.stack.length === 1) {
             flushList();
-            const root = makeListFrame(listItem.tag, listItem.indent, listItem.start, listItem.text);
-            list = { kind: "tree", root, stack: [root] };
+            const root = makeListFrame(listItem.tag, listItem.indent, listItem.start, listItem.text, listItem.contentIndent);
+            list = { kind: "tree", root, stack: [root], pendingBlank: false };
           } else {
             list.stack.pop();
             const parent = list.stack[list.stack.length - 1];
-            const sibling = makeListFrame(listItem.tag, listItem.indent, listItem.start, listItem.text);
-            parent.items[parent.items.length - 1].children.push({ type: "list", frame: sibling });
+            const sibling = makeListFrame(listItem.tag, listItem.indent, listItem.start, listItem.text, listItem.contentIndent);
+            parent.items[parent.items.length - 1].blocks.push({ type: "list", frame: sibling });
             list.stack.push(sibling);
           }
           continue;
+        }
+        const qTrim = line.trimStart();
+        if (list && list.kind === "tree" && !para.length && qTrim.startsWith("&gt;")) {
+          const qIndent = measureLineIndent(line);
+          const qOwner = findContOwner(qIndent, false);
+          if (qOwner >= 0) {
+            const ownerFrame = list.stack[qOwner];
+            const ownerItem = ownerFrame.items[ownerFrame.items.length - 1];
+            if (qIndent <= ownerItem.contentIndent + 3) {
+              const qm = qTrim.match(/^&gt;[ \t]?(.*)$/);
+              if (qm) {
+                const qMinIndent = frameContThreshold(ownerFrame);
+                const qMaxIndent = ownerItem.contentIndent + 3;
+                const qLines = [qm[1]];
+                while (li + 1 < lines.length) {
+                  const nextLine = lines[li + 1];
+                  const nextTrim = nextLine.trimStart();
+                  if (!nextTrim.startsWith("&gt;")) break;
+                  const nextInd = measureLineIndent(nextLine);
+                  if (nextInd < qMinIndent || nextInd > qMaxIndent) break;
+                  const nqm = nextTrim.match(/^&gt;[ \t]?(.*)$/);
+                  if (!nqm) break;
+                  qLines.push(nqm[1]);
+                  li++;
+                }
+                attachListBlock(qOwner, { type: "html", html: renderQuoteBlock(qLines, depth) });
+                continue;
+              }
+            }
+          }
         }
         if ((m = line.match(/^ {0,3}&gt;\s?(.*)$/))) {
           flushPara(); flushList();
@@ -65917,35 +66030,57 @@
               const nextLn = lines[nextIdx];
               const nextItem = matchListItem(nextLn);
               if (nextItem && (nextItem.indent >= list.stack[0].indent + 2 || (nextItem.indent === list.root.indent && nextItem.tag === list.root.tag))) {
+                list.pendingBlank = true;
                 continue;
               }
               const nextTask = matchTaskItem(nextLn);
               if (nextTask && measureMdIndent(nextTask[1]) >= list.stack[0].indent + 2) {
+                list.pendingBlank = true;
                 continue;
               }
               const nextPh = matchPlaceholder(nextLn);
               if (nextPh) {
                 const phIndent = measureMdIndent(nextPh[1]);
-                if (phIndent >= 2) continue;
+                if (phIndent >= 2) {
+                  list.pendingBlank = true;
+                  continue;
+                }
                 if (list.stack.length > 1) {
                   const afterPhIdx = nextNonBlankIndex(nextIdx + 1);
                   const afterPhItem = afterPhIdx >= 0 ? matchListItem(lines[afterPhIdx]) : null;
                   const top = list.stack[list.stack.length - 1];
                   if ((afterPhItem && afterPhItem.indent >= list.stack[0].indent + 2) || top.hasAttachedZeroBlock) {
+                    list.pendingBlank = true;
                     continue;
                   }
                 }
+              }
+              const nextIndent = measureLineIndent(nextLn);
+              if (nextIndent >= 2 && !/^\s{0,3}([-*_])(\s*\1){2,}\s*$/.test(nextLn) && findContOwner(nextIndent, false) >= 0) {
+                list.pendingBlank = true;
+                continue;
               }
             }
           }
           flushList();
           continue;
         }
-        if (list && list.kind === "tree" && !para.length && !(li > 0 && !lines[li - 1].trim())) {
-          const lineIndent = measureMdIndent((line.match(/^[ \t]*/) || [""])[0]);
-          const top = list.stack[list.stack.length - 1];
-          if (lineIndent >= top.indent + 2 && top.items.length > 0) {
-            top.items[top.items.length - 1].cont.push(line.trim());
+        if (list && list.kind === "tree" && !para.length) {
+          const lineIndent = measureLineIndent(line);
+          const ownerIdx = findContOwner(lineIndent, true);
+          if (ownerIdx >= 0) {
+            while (list.stack.length - 1 > ownerIdx) list.stack.pop();
+            const ownerItem = list.stack[ownerIdx].items[list.stack[ownerIdx].items.length - 1];
+            const contText = line.trim();
+            const lastBlock = ownerItem.blocks[ownerItem.blocks.length - 1];
+            if (!list.pendingBlank && lastBlock && (lastBlock.type === "inline" || lastBlock.type === "para")) {
+              lastBlock.lines.push(contText);
+            } else if (!ownerItem.blocks.length && !list.pendingBlank) {
+              ownerItem.blocks.push({ type: "inline", lines: [contText] });
+            } else {
+              ownerItem.blocks.push({ type: "para", lines: [contText] });
+            }
+            list.pendingBlank = false;
             continue;
           }
         }
@@ -66051,8 +66186,14 @@
           for (let k = i + 1; k < lines.length; k++) {
             if (lines[k].trim()) { nextNonBlank = lines[k]; break; }
           }
-          if (!/^[ \t]+(?:[-*+•]\s+|\d+[.)]\s+|`{3,}|~{3,})/.test(nextNonBlank)) {
+          const nextIndent = nextNonBlank ? measureMdIndent((nextNonBlank.match(/^[ \t]*/) || [""])[0]) : 0;
+          const isNextHr = nextNonBlank && /^\s{0,3}([-*_])(\s*\1){2,}\s*$/.test(nextNonBlank);
+          const continuesList =
+            /^[ \t]+(?:[-*+•]\s+|\d+[.)]\s+|`{3,}|~{3,})/.test(nextNonBlank) ||
+            (listContentIndent > 0 && (!nextNonBlank || (nextIndent >= 2 && !isNextHr)));
+          if (!continuesList) {
             lastSafeSplit = nextPos;
+            listContentIndent = 0;
           }
         }
         pos = nextPos;

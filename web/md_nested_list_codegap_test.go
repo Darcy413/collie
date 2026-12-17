@@ -57,9 +57,19 @@ func TestMarkdownNestedListsAndCodeBlockSpacing(t *testing.T) {
 		if strings.Contains(pair.src, ".md-code-head") {
 			t.Fatalf("%s must not reintroduce legacy .md-code-head bar", pair.name)
 		}
+		if !strings.Contains(pair.src, ".msg.assistant li > p {\n  margin: .34em 0;\n}") {
+			t.Fatalf("%s missing compact list continuation paragraph spacing", pair.name)
+		}
+		if !strings.Contains(pair.src, ":is(.msg, .td-text, .mem-body, .fv-md, .rv-md) li > blockquote,") {
+			t.Fatalf("%s missing compact nested blockquote/callout/details list spacing", pair.name)
+		}
+		if !strings.Contains(pair.src, ".msg code {\n  font-family: var(--mono);\n  font-size: .85em;\n  line-height: inherit;") ||
+			!strings.Contains(pair.src, "padding: .04em .3em;") {
+			t.Fatalf("%s missing restrained multi-line inline code typography rules", pair.name)
+		}
 	}
-	if !strings.Contains(string(demoAppBytes), "measureMdIndent") {
-		t.Fatalf("docs/demo/app.js out of sync with web/js/19-markdown-visuals.js (missing measureMdIndent)")
+	if !strings.Contains(string(demoAppBytes), "measureMdIndent") || !strings.Contains(string(demoAppBytes), "findContOwner") {
+		t.Fatalf("docs/demo/app.js out of sync with web/js/19-markdown-visuals.js (missing measureMdIndent/findContOwner)")
 	}
 
 	tmpDir := t.TempDir()
@@ -417,6 +427,156 @@ const bt3 = "\x60\x60\x60";
     "    " + bt3,
   ].join("\n"));
   assert.ok(plain.includes("• Local paths:\n  • Clean export:\n/var/data/sample_clean.csv"), "plain text preserves nested list indent and strips 4-space fence: " + plain);
+}
+
+// ─── 6. CommonMark list continuations: exact repro, multi-paragraph, quotes, hard breaks, rich blocks ───
+{
+  const bt = "\x60";
+
+  // 6a) Exact anonymized repro: nested list item with 4-space indented inline-code continuations
+  const mdRepro = [
+    "- **Comparison** (total " + bt + "4,606 / 4,608 B" + bt + ", " + bt + "-2 B" + bt + "; see " + bt + "instructions.md" + bt + "):",
+    "  - **Before**: " + bt + "Delegate coding, builds, repo dives and long research to workers. Discuss, review and verify live facts directly." + bt,
+    "  - **After**:",
+    "    " + bt + "Single-thread coordinator & accountable interface: own discussion, decisions, router/memory/, light read-only grounding & verify deliverables; keep main fast." + bt,
+    "    " + bt + "Workers own execution loops (project edits/builds/dives/research/scripts/multi-step checks, however small); pass goal/constraints/pointers; let workers plan steps." + bt,
+  ].join("\n");
+  const htmlRepro = mdRender(mdRepro);
+  assert.equal((htmlRepro.match(/<ul>/g) || []).length, 2, "repro must keep exact 2-level nested <ul>: " + htmlRepro);
+  assert.ok(!htmlRepro.includes("<p>"), "repro continuation lines must not drop out into top-level <p>: " + htmlRepro);
+  assert.ok(
+    htmlRepro.includes(
+      "<li><strong>After</strong>:<br><code>Single-thread coordinator &amp; accountable interface: own discussion, decisions, router/memory/, light read-only grounding &amp; verify deliverables; keep main fast.</code><br><code>Workers own execution loops (project edits/builds/dives/research/scripts/multi-step checks, however small); pass goal/constraints/pointers; let workers plan steps.</code></li>"
+    ),
+    "After item must retain both 4-space indented inline code lines inside the same <li>: " + htmlRepro
+  );
+  assert.equal(splitSafeMarkdownStream(mdRepro).splitAt, 0, "repro stays unsplit during streaming");
+
+  // 6b) Multi-paragraph indented continuations separated by blank lines (plus sibling after + streaming safety)
+  const mdMultiPara = [
+    "- **Comparison** (total " + bt + "4,606 / 4,608 B" + bt + "):",
+    "  - **Before**: " + bt + "Old summary." + bt,
+    "  - **After**:",
+    "",
+    "    " + bt + "First indented continuation paragraph." + bt,
+    "",
+    "    " + bt + "Second indented continuation paragraph." + bt,
+    "  - **Notes**: Still in inner list.",
+  ].join("\n");
+  const htmlMultiPara = mdRender(mdMultiPara);
+  assert.equal((htmlMultiPara.match(/<ul>/g) || []).length, 2, "multi-paragraph list continuation stays inside single nested <ul>: " + htmlMultiPara);
+  assert.ok(
+    htmlMultiPara.includes("<li><p><strong>After</strong>:</p><p><code>First indented continuation paragraph.</code></p><p><code>Second indented continuation paragraph.</code></p></li><li><strong>Notes</strong>: Still in inner list.</li>"),
+    "blank-line separated indented paragraphs stay inside owning <li> before next sibling: " + htmlMultiPara
+  );
+  assert.equal(splitSafeMarkdownStream(mdMultiPara).splitAt, 0, "streaming must not split across blank lines before indented continuations");
+  assert.equal(splitSafeMarkdownStream("- **After**:\n\n").splitAt, 0, "streaming waits on trailing blank line inside list before freezing");
+  const multiParaExited = splitSafeMarkdownStream(mdMultiPara + "\n\nTop-level outro.");
+  assert.ok(multiParaExited.splitAt > 0 && multiParaExited.activeTail.trim() === "Top-level outro.", "streaming freezes list cleanly once top-level paragraph follows");
+
+  // 6c) Nested blockquotes & callouts inside list items vs 0-indent top-level blockquote exit
+  const mdQuoteCont = [
+    "- **Comparison**:",
+    "  - **After**:",
+    "    > " + bt + "Quoted line one." + bt,
+    "    >",
+    "    > " + bt + "Quoted line two." + bt,
+    "  - **Rationale**:",
+    "    > [!NOTE] Goal",
+    "    > Keep main responsive.",
+    "",
+    "> Top-level quote outside list.",
+  ].join("\n");
+  const htmlQuoteCont = mdRender(mdQuoteCont);
+  assert.equal((htmlQuoteCont.match(/<ul>/g) || []).length, 2, "indented quote & callout must not break nested <ul>: " + htmlQuoteCont);
+  assert.ok(
+    htmlQuoteCont.includes("<li><strong>After</strong>:<blockquote><p><code>Quoted line one.</code></p><p><code>Quoted line two.</code></p></blockquote></li>"),
+    "4-space indented blockquote renders inside nested <li>: " + htmlQuoteCont
+  );
+  assert.ok(
+    htmlQuoteCont.includes('<li><strong>Rationale</strong>:<div class="md-callout is-note"') && htmlQuoteCont.includes("Keep main responsive."),
+    "4-space indented callout renders inside nested <li>: " + htmlQuoteCont
+  );
+  assert.ok(
+    htmlQuoteCont.endsWith("</ul></li></ul><blockquote><p>Top-level quote outside list.</p></blockquote>"),
+    "0-indent blockquote after blank line stays outside list: " + htmlQuoteCont
+  );
+
+  // 2-space indented blockquote inside level-0 list item stays in <li>
+  const htmlLvl0Quote = mdRender("- **Note**:\n  > Quoted under level 0\n- **Next**: ok");
+  assert.equal(
+    htmlLvl0Quote,
+    "<ul><li><strong>Note</strong>:<blockquote><p>Quoted under level 0</p></blockquote></li><li><strong>Next</strong>: ok</li></ul>",
+    "2-space blockquote under level-0 list item must not flush <ul>"
+  );
+
+  // 6d) Hard line breaks (backslash & two trailing spaces), lazy 3-space tight continuation, and parent pop
+  const htmlHard = mdRender("- **After**:\\\n  " + bt + "line 1" + bt + "  \n  " + bt + "line 2" + bt);
+  assert.equal(
+    htmlHard,
+    "<ul><li><strong>After</strong>:<br><code>line 1</code><br><code>line 2</code></li></ul>",
+    "backslash and two-space hard breaks inside list continuations strip trailing marker cleanly"
+  );
+  assert.equal(
+    mdRender("- path\\\\\n  next"),
+    "<ul><li>path\\<br>next</li></ul>",
+    "escaped double backslash before newline remains a literal backslash"
+  );
+  assert.equal(
+    mdRender("- **Outer**:\n  - **Inner**:\n   " + bt + "tight 3 spaces" + bt),
+    "<ul><li><strong>Outer</strong>:<ul><li><strong>Inner</strong>:<br><code>tight 3 spaces</code></li></ul></li></ul>",
+    "tight 3-space continuation under 2-space bullet stays in inner <li>"
+  );
+  assert.equal(
+    mdRender("- **Outer**:\n  - **Before**: a\n  - **After**: b\n  Summary for outer item."),
+    "<ul><li><strong>Outer</strong>:<ul><li><strong>Before</strong>: a</li><li><strong>After</strong>: b</li></ul><p>Summary for outer item.</p></li></ul>",
+    "2-space continuation after nested sublist pops back into parent <li> in source order"
+  );
+
+  // 6e) Continuation paragraph after fenced code block preserves order + rich blocks inside list items
+  const mdAfterCode = [
+    "- **Step 1**:",
+    "  " + bt3 + "sh",
+    "  echo ok",
+    "  " + bt3,
+    "  Follow-up line 1",
+    "  Follow-up line 2",
+  ].join("\n");
+  const htmlAfterCode = mdRender(mdAfterCode);
+  assert.ok(
+    htmlAfterCode.indexOf("data-code-block") < htmlAfterCode.indexOf("<p>Follow-up line 1<br>Follow-up line 2</p></li></ul>"),
+    "continuation paragraph after fenced code block stays after the code block inside the same <li>: " + htmlAfterCode
+  );
+
+  const mdRichInList = [
+    "- **Rich items**:",
+    "  - Metrics:",
+    "    " + bt3 + "metrics",
+    "    Latency | 12ms | -3ms",
+    "    " + bt3,
+    "  - Steps:",
+    "    " + bt3 + "steps",
+    "    [x] Parse continuations",
+    "    [~] Verify screenshots",
+    "    " + bt3,
+    "  - Card:",
+    "    " + bt3 + "html-card Summary",
+    "    <div>OK</div>",
+    "    " + bt3,
+    "  - Details:",
+    "    <details><summary>More</summary>",
+    "    - Inner detail",
+    "    </details>",
+    "  - Cite:",
+    "    See [Design note](#e42) for context.",
+  ].join("\n");
+  const htmlRichInList = mdRender(mdRichInList);
+  assert.equal((htmlRichInList.match(/<ul>/g) || []).length, 3, "outer + inner + details inner <ul> all intact: " + htmlRichInList);
+  assert.ok(htmlRichInList.includes('<li>Metrics:<div class="md-metrics"'), "metrics block stays inside child <li>");
+  assert.ok(htmlRichInList.includes('<li>Steps:<ol class="md-steps"'), "steps block stays inside child <li>");
+  assert.ok(htmlRichInList.includes('<li>Card:<section class="rv-card rv-html-card'), "html-card stays inside child <li>");
+  assert.ok(htmlRichInList.includes('<li>Details:<details class="md-fold"><summary>More</summary><div class="md-fold-body"><ul><li>Inner detail</li></ul></div></details></li>'), "indented details stays inside child <li>");
+  assert.ok(htmlRichInList.includes('<li>Cite:<br>See <a class="cite-pill" href="#e42"'), "cite pill renders cleanly inside list continuation");
 }
 
 console.log("ALL_MD_NESTED_LIST_CODEGAP_OK");

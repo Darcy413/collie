@@ -2224,6 +2224,14 @@ html.is-idle .inplace-receipt .rr-ico {
 .msg.assistant blockquote { margin: .25em 0 1em; padding: 2px 0 2px 13px; border-left: 2px solid var(--line-2); color: var(--fg-2); }
 .msg.assistant blockquote p { margin: 0 0 .45em; }
 .msg.assistant blockquote p:last-child { margin-bottom: 0; }
+:is(.msg, .td-text, .mem-body, .fv-md, .rv-md) li > blockquote,
+:is(.msg, .td-text, .mem-body, .fv-md, .rv-md) li > .md-callout,
+:is(.msg, .td-text, .mem-body, .fv-md, .rv-md) li > details.md-fold {
+  margin: .36em 0 .44em;
+}
+:is(.msg, .td-text, .mem-body, .fv-md, .rv-md) li > :is(blockquote, .md-callout, details.md-fold):last-child {
+  margin-bottom: .1em;
+}
 
 .mini-btn {
   display: inline-flex; align-items: center; gap: 4px;

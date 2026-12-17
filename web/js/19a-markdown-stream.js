@@ -77,8 +77,14 @@
           for (let k = i + 1; k < lines.length; k++) {
             if (lines[k].trim()) { nextNonBlank = lines[k]; break; }
           }
-          if (!/^[ \t]+(?:[-*+•]\s+|\d+[.)]\s+|`{3,}|~{3,})/.test(nextNonBlank)) {
+          const nextIndent = nextNonBlank ? measureMdIndent((nextNonBlank.match(/^[ \t]*/) || [""])[0]) : 0;
+          const isNextHr = nextNonBlank && /^\s{0,3}([-*_])(\s*\1){2,}\s*$/.test(nextNonBlank);
+          const continuesList =
+            /^[ \t]+(?:[-*+•]\s+|\d+[.)]\s+|`{3,}|~{3,})/.test(nextNonBlank) ||
+            (listContentIndent > 0 && (!nextNonBlank || (nextIndent >= 2 && !isNextHr)));
+          if (!continuesList) {
             lastSafeSplit = nextPos;
+            listContentIndent = 0;
           }
         }
         pos = nextPos;

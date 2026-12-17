@@ -2300,6 +2300,15 @@ html.is-idle .working-row .wk-t {
 .msg.assistant :is(ul, ol):not([class]) > li > :is(ul, ol):not([class]):last-child {
   margin-bottom: 0;
 }
+.msg.assistant li > p {
+  margin: .34em 0;
+}
+.msg.assistant li > p:first-child {
+  margin-top: 0;
+}
+.msg.assistant li > p:last-child {
+  margin-bottom: 0;
+}
 .msg.assistant li > ul.md-task-list {
   margin: .28em 0 .18em;
 }
@@ -2350,7 +2359,16 @@ html.is-idle .working-row .wk-t {
   pointer-events: none;
 }
 .msg.assistant a { text-underline-offset: 3px; }
-.msg code { font: .86em var(--mono); background: color-mix(in srgb, var(--bg-3) 55%, transparent); padding: .08em .3em; border-radius: 4px; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
+.msg code {
+  font-family: var(--mono);
+  font-size: .85em;
+  line-height: inherit;
+  background: color-mix(in srgb, var(--bg-3) 55%, transparent);
+  padding: .04em .3em;
+  border-radius: 4px;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
 .msg.user code { background: color-mix(in srgb, var(--user-bubble-fg, var(--human-line)) 14%, transparent); }
 .msg.user.is-md { white-space: normal; }
 .msg.user.is-md > :first-child,
@@ -2365,6 +2383,9 @@ html.is-idle .working-row .wk-t {
 .msg.user.is-md ul,
 .msg.user.is-md ol { margin: .25em 0 .55em; padding-left: 1.25em; }
 .msg.user.is-md li { margin: .22em 0; }
+.msg.user.is-md li > p { margin: .26em 0; }
+.msg.user.is-md li > p:first-child { margin-top: 0; }
+.msg.user.is-md li > p:last-child { margin-bottom: 0; }
 .msg.user.is-md li::marker { color: color-mix(in srgb, var(--user-bubble-fg, var(--human-line)) 52%, transparent); }
 .msg.user.is-md strong { font-weight: 650; }
 .msg.user.is-md a { color: inherit; text-underline-offset: 2.5px; }
@@ -8630,6 +8651,9 @@ a.td-worker.is-ended:hover { color: var(--fg-2); }
 .td-text ul, .td-text ol { margin: .3em 0 .6em; padding-left: 1.25em; }
 .td-text :is(ul, ol) :is(ul, ol) { margin: .22em 0 .14em; }
 .td-text li { margin: .26em 0; }
+.td-text li > p { margin: .3em 0; }
+.td-text li > p:first-child { margin-top: 0; }
+.td-text li > p:last-child { margin-bottom: 0; }
 .td-text pre { margin: .3em 0 .75em; padding: 10px 12px; font-size: 12px; }
 .td-text .md-table { margin: 10px 0; }
 .td-text .re {
@@ -20344,6 +20368,14 @@ html.is-idle .inplace-receipt .rr-ico {
 .msg.assistant blockquote { margin: .25em 0 1em; padding: 2px 0 2px 13px; border-left: 2px solid var(--line-2); color: var(--fg-2); }
 .msg.assistant blockquote p { margin: 0 0 .45em; }
 .msg.assistant blockquote p:last-child { margin-bottom: 0; }
+:is(.msg, .td-text, .mem-body, .fv-md, .rv-md) li > blockquote,
+:is(.msg, .td-text, .mem-body, .fv-md, .rv-md) li > .md-callout,
+:is(.msg, .td-text, .mem-body, .fv-md, .rv-md) li > details.md-fold {
+  margin: .36em 0 .44em;
+}
+:is(.msg, .td-text, .mem-body, .fv-md, .rv-md) li > :is(blockquote, .md-callout, details.md-fold):last-child {
+  margin-bottom: .1em;
+}
 
 .mini-btn {
   display: inline-flex; align-items: center; gap: 4px;
