@@ -309,11 +309,13 @@ func TestMemoryUpFrontSplitAnd10KBBudget(t *testing.T) {
 func TestNightlyDreamFailureAdvancesWatermarkAndManualDoesNot(t *testing.T) {
 	t.Parallel()
 	sp, _, _ := newPendingTestEnv(t)
-	now := time.Now()
+	now := time.Date(2026, 12, 17, 4, 5, 0, 0, time.UTC)
+	sp.nowFn = func() time.Time { return now }
 	yesterday := now.AddDate(0, 0, -1)
 	sp.setLastDream(yesterday)
 
-	// 1) Manual dream failure must NOT advance last_dream, but must clear active_dream.
+	// 1) Manual dream failure must NOT advance last_dream, must clear active_dream,
+	// and must NOT schedule nightly background retries.
 	manualAt := now.Add(-5 * time.Minute)
 	sp.setActiveDream(manualAt, "manual")
 	sp.mu.Lock()
@@ -324,30 +326,55 @@ func TestNightlyDreamFailureAdvancesWatermarkAndManualDoesNot(t *testing.T) {
 	if _, active := sp.loadActiveDream(); active {
 		t.Fatal("active_dream marker must be cleared after failed manual dream")
 	}
-	if got := sp.lastDream(); !got.Equal(yesterday.Truncate(time.Second)) && got.After(yesterday.Add(time.Minute)) {
+	if got := sp.lastDream(); !got.Equal(yesterday) {
 		t.Fatalf("failed manual dream unexpectedly advanced last_dream to %v (was %v)", got, yesterday)
 	}
-
-	// 2) Nightly dream failure MUST advance last_dream so nextDream moves to tomorrow (no 2-min spin loop).
 	sp.mu.Lock()
-	sp.st.Settings.DreamAt = fmt.Sprintf("%02d:%02d", now.Hour(), now.Minute())
+	manualScheduledRetry := !sp.dreamRetryAfter.IsZero() || sp.dreamNightlyRetries != 0
 	sp.mu.Unlock()
-	nightlyAt := now.Add(-2 * time.Minute)
-	sp.setActiveDream(nightlyAt, "nightly")
-	sp.mu.Lock()
-	sp.dream = &dreamRun{at: nightlyAt, started: true, reason: "nightly"}
-	sp.mu.Unlock()
-	sp.finishDream(context.Background(), &dreamRun{at: nightlyAt, reason: "nightly"}, false)
-
-	if _, active := sp.loadActiveDream(); active {
-		t.Fatal("active_dream marker must be cleared after failed nightly dream")
+	if manualScheduledRetry {
+		t.Fatal("failed manual dream must not schedule automatic nightly retries")
 	}
-	if got := sp.lastDream(); got.Before(now.Add(-5 * time.Second)) {
-		t.Fatalf("failed nightly dream did not advance last_dream: got %v, now %v", got, now)
+
+	// 2) Nightly dream failure within the 3h window defers with bounded backoff
+	// (len(dreamNightlyRetryWaits) retries) without advancing last_dream, and once
+	// retries are exhausted advances last_dream so nextDream moves to tomorrow.
+	sp.mu.Lock()
+	sp.st.Settings.DreamAt = "04:00"
+	sp.mu.Unlock()
+	maxRetries := len(dreamNightlyRetryWaits)
+	for attempt := 0; attempt <= maxRetries; attempt++ {
+		nightlyAt := now.Add(-2 * time.Minute)
+		sp.setActiveDream(nightlyAt, "nightly")
+		sp.mu.Lock()
+		sp.dream = &dreamRun{at: nightlyAt, started: true, reason: "nightly"}
+		sp.mu.Unlock()
+		sp.finishDream(context.Background(), &dreamRun{at: nightlyAt, reason: "nightly"}, false)
+
+		if _, active := sp.loadActiveDream(); active {
+			t.Fatalf("attempt %d: active_dream marker must be cleared after failed nightly dream", attempt)
+		}
+		if attempt < maxRetries {
+			if got := sp.lastDream(); !got.Equal(yesterday) {
+				t.Fatalf("attempt %d: deferred nightly failure must not advance last_dream yet: got %v, want %v", attempt, got, yesterday)
+			}
+			sp.mu.Lock()
+			retryAfter := sp.dreamRetryAfter
+			retries := sp.dreamNightlyRetries
+			sp.mu.Unlock()
+			if retries != attempt+1 || retryAfter.IsZero() {
+				t.Fatalf("attempt %d: expected deferred retry %d/%d, got retries=%d retryAfter=%v", attempt, attempt+1, maxRetries, retries, retryAfter)
+			}
+			now = retryAfter.Add(time.Minute)
+		}
+	}
+
+	if got := sp.lastDream(); !got.Equal(now) {
+		t.Fatalf("exhausted nightly dream failure did not advance last_dream: got %v, want %v", got, now)
 	}
 	next := sp.nextDream(now)
 	if !next.After(now.Add(12 * time.Hour)) {
-		t.Fatalf("nextDream(%v) = %v, want tomorrow after failed nightly dream", now, next)
+		t.Fatalf("nextDream(%v) = %v, want tomorrow after exhausted nightly dream failures", now, next)
 	}
 }
 
@@ -1356,6 +1383,648 @@ func TestStartDreamTransientRetryStaleSelfHealRelaunchAndDeferredFail(t *testing
 		}
 		if routerStarts.Load() == 0 {
 			t.Fatal("expected failed StartDream to wake the router back up via ensureRouter")
+		}
+	})
+}
+
+func TestDreamJournalVerificationAndBoundedNightlyRetry(t *testing.T) {
+	overrideDreamTestTimings(t)
+	dreamLaunchTimeout = 3 * time.Second
+	dreamPromptTimeout = 300 * time.Millisecond
+	dreamPromptFirstTimeout = 200 * time.Millisecond
+	dreamPromptPoll = 10 * time.Millisecond
+	dreamNightlyRetryWaits = []time.Duration{5 * time.Minute, 15 * time.Minute}
+
+	newDreamFakeEnv := func(t *testing.T, startNow time.Time) (*Super, func(time.Time), func(string), *atomic.Int32, *atomic.Int32) {
+		t.Helper()
+		var (
+			clockMu    sync.Mutex
+			curNow     = startNow
+			screenMu   sync.Mutex
+			paneScreen = ""
+			dreamStart atomic.Int32
+			routerWake atomic.Int32
+		)
+		sp, _ := newFakeHerdrSuper(t, func(method string, params map[string]any) (any, *HerdrError, bool) {
+			switch method {
+			case "workspace.list":
+				return map[string]any{"workspaces": []any{}}, nil, false
+			case "agent.list":
+				return map[string]any{"agents": []any{}}, nil, false
+			case "workspace.create":
+				lbl, _ := params["label"].(string)
+				if lbl == routerLabel {
+					routerWake.Add(1)
+					return map[string]any{
+						"workspace": map[string]any{"workspace_id": "w-router"},
+						"root_pane": map[string]any{"pane_id": "w-router:p1"},
+					}, nil, false
+				}
+				n := dreamStart.Add(1)
+				return map[string]any{
+					"workspace": map[string]any{"workspace_id": fmt.Sprintf("w-dream-%d", n)},
+					"root_pane": map[string]any{"pane_id": fmt.Sprintf("w-dream-%d:p1", n)},
+				}, nil, false
+			case "agent.start", "agent.prompt", "workspace.close":
+				return map[string]any{}, nil, false
+			case "pane.read":
+				screenMu.Lock()
+				txt := paneScreen
+				screenMu.Unlock()
+				return map[string]any{"read": map[string]any{"text": txt, "revision": 1}}, nil, false
+			default:
+				return map[string]any{}, nil, false
+			}
+		})
+		sp.nowFn = func() time.Time {
+			clockMu.Lock()
+			defer clockMu.Unlock()
+			return curNow
+		}
+		setNow := func(next time.Time) {
+			clockMu.Lock()
+			curNow = next
+			clockMu.Unlock()
+		}
+		setScreen := func(s string) {
+			screenMu.Lock()
+			paneScreen = s
+			screenMu.Unlock()
+		}
+		sp.mu.Lock()
+		sp.st.Settings.DreamAt = "04:00"
+		sp.st.Entries = append(sp.st.Entries, &Entry{
+			ID: "e-day", Role: "user", Thread: mainThread, Text: "recent conversation to review", At: startNow.Add(-2 * time.Hour),
+		})
+		sp.mu.Unlock()
+		sp.setLastDream(startNow.AddDate(0, 0, -1))
+		// Seed yesterday's journal so tests verify old files never satisfy today's run.
+		dreamsDir := filepath.Join(sp.routerDir(), "dreams")
+		if err := os.MkdirAll(dreamsDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		yesterdayJournal := filepath.Join(dreamsDir, journalName(startNow.AddDate(0, 0, -1))+".md")
+		if err := os.WriteFile(yesterdayJournal, []byte("昨天的旧整理记录。\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			dl := time.Now().Add(2 * time.Second)
+			for time.Now().Before(dl) {
+				sp.mu.Lock()
+				busy := sp.routerLaunching || sp.dream != nil
+				sp.mu.Unlock()
+				if !busy {
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			sp.waitDBMaintenance()
+		})
+		return sp, setNow, setScreen, &dreamStart, &routerWake
+	}
+
+	waitRouterWoke := func(t *testing.T, sp *Super, routerWake *atomic.Int32) {
+		t.Helper()
+		dl := time.Now().Add(2 * time.Second)
+		for time.Now().Before(dl) {
+			sp.mu.Lock()
+			launching := sp.routerLaunching
+			sp.mu.Unlock()
+			if routerWake.Load() > 0 && !launching {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("expected router to wake back up during retry backoff (wake=%d)", routerWake.Load())
+	}
+
+	waitDreamStarted := func(t *testing.T, sp *Super) *dreamRun {
+		t.Helper()
+		dl := time.Now().Add(2 * time.Second)
+		for time.Now().Before(dl) {
+			sp.mu.Lock()
+			d := sp.dream
+			started := d != nil && d.started
+			sp.mu.Unlock()
+			if started {
+				return d
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatal("timed out waiting for dream session to reach started=true")
+		return nil
+	}
+
+	readLastOutcome := func(sp *Super) string {
+		var out string
+		_ = sp.db.QueryRow(`SELECT v FROM kv WHERE k=?`, lastDreamOutcomeKVKey).Scan(&out)
+		return out
+	}
+
+	t.Run("normal_journal_produced_completes_successfully", func(t *testing.T) {
+		winStart := time.Date(2026, 12, 17, 4, 0, 0, 0, time.UTC)
+		sp, setNow, _, dreamStarts, _ := newDreamFakeEnv(t, winStart)
+		sp.saveDreamRecoveryRetries("2026-12-17", 1)
+
+		sp.checkDream(context.Background(), map[string]liveAgent{}, false, false)
+		d := waitDreamStarted(t, sp)
+		if dreamStarts.Load() != 1 {
+			t.Fatalf("dream starts = %d, want 1", dreamStarts.Load())
+		}
+
+		setNow(winStart.Add(2 * time.Minute))
+		sp.driveDream(context.Background(), d, map[string]liveAgent{
+			dreamName: {Pane: "w-dream-1:p1", Status: "working"},
+		})
+
+		// Agent writes a non-empty journal (with a slightly later timestamp than d.at).
+		journalPath := filepath.Join(sp.routerDir(), "dreams", journalName(winStart.Add(4*time.Minute))+".md")
+		if err := os.WriteFile(journalPath, []byte("整理了今日记忆并归档 1 个完成任务。\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		setNow(winStart.Add(5 * time.Minute))
+		sp.driveDream(context.Background(), d, map[string]liveAgent{
+			dreamName: {Pane: "w-dream-1:p1", Status: "idle"},
+		})
+		setNow(winStart.Add(5*time.Minute + 8*time.Second))
+		sp.driveDream(context.Background(), d, map[string]liveAgent{
+			dreamName: {Pane: "w-dream-1:p1", Status: "idle"},
+		})
+
+		if sp.dreaming() {
+			t.Fatal("dream should have finished after producing journal")
+		}
+		if got := readLastOutcome(sp); got != "ok" {
+			t.Fatalf("last_dream_outcome = %q, want ok", got)
+		}
+		if got := sp.lastDream(); !got.Equal(winStart.Add(5*time.Minute + 8*time.Second)) {
+			t.Fatalf("last_dream = %v, want completion timestamp", got)
+		}
+		if got := sp.loadDreamRecoveryRetries("2026-12-17"); got != 0 {
+			t.Fatalf("dream_recovery_retry should be cleared on success, got %d", got)
+		}
+		body, err := os.ReadFile(journalPath)
+		if err != nil || !strings.Contains(string(body), "Memory volume:") {
+			t.Fatalf("expected volume stats appended to written journal, err=%v body=%q", err, string(body))
+		}
+	})
+
+	t.Run("rate_limit_429_without_journal_defers_and_retries_to_success", func(t *testing.T) {
+		winStart := time.Date(2026, 12, 17, 4, 0, 0, 0, time.UTC)
+		yesterday := winStart.AddDate(0, 0, -1)
+		sp, setNow, setScreen, dreamStarts, routerWake := newDreamFakeEnv(t, winStart)
+
+		// Attempt 1 starts at 04:00, works, then hits HTTP 429 at 04:07 and returns idle
+		// with only a whitespace-only/missing report (no valid dreams/*.md produced).
+		sp.checkDream(context.Background(), map[string]liveAgent{}, false, false)
+		d1 := waitDreamStarted(t, sp)
+
+		setNow(winStart.Add(2 * time.Minute))
+		sp.driveDream(context.Background(), d1, map[string]liveAgent{
+			dreamName: {Pane: "w-dream-1:p1", Status: "working"},
+		})
+		// Empty/whitespace journal file must NOT count as a valid report.
+		emptyPath := filepath.Join(sp.routerDir(), "dreams", journalName(d1.at)+".md")
+		if err := os.WriteFile(emptyPath, []byte("   \n\t\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		setScreen("Reading dream/input.md...\nAPI Error: 429 Too Many Requests\n❯ \n")
+
+		setNow(winStart.Add(7 * time.Minute))
+		sp.driveDream(context.Background(), d1, map[string]liveAgent{
+			dreamName: {Pane: "w-dream-1:p1", Status: "idle"},
+		})
+		failAt := winStart.Add(7*time.Minute + 8*time.Second)
+		setNow(failAt)
+		sp.driveDream(context.Background(), d1, map[string]liveAgent{
+			dreamName: {Pane: "w-dream-1:p1", Status: "idle"},
+		})
+
+		if sp.dreaming() {
+			t.Fatal("dream should have exited after 429 idle")
+		}
+		if got := sp.lastDream(); !got.Equal(yesterday) {
+			t.Fatalf("incomplete 429 dream must NOT advance last_dream: got %v, want %v", got, yesterday)
+		}
+		if got := readLastOutcome(sp); got == "ok" {
+			t.Fatalf("incomplete 429 dream must NOT set last_dream_outcome=ok")
+		}
+		sp.mu.Lock()
+		retries1 := sp.dreamNightlyRetries
+		retryAfter1 := sp.dreamRetryAfter
+		sp.mu.Unlock()
+		if retries1 != 1 || !retryAfter1.Equal(failAt.Add(5*time.Minute)) {
+			t.Fatalf("expected 1st nightly retry in 5m: retries=%d retryAfter=%v want=%v", retries1, retryAfter1, failAt.Add(5*time.Minute))
+		}
+		waitRouterWoke(t, sp, routerWake)
+
+		// During backoff (04:09), checkDream must NOT spin.
+		setNow(failAt.Add(2 * time.Minute))
+		sp.checkDream(context.Background(), map[string]liveAgent{}, false, false)
+		if sp.dreaming() || dreamStarts.Load() != 1 {
+			t.Fatalf("checkDream must respect backoff gate (dreaming=%v starts=%d)", sp.dreaming(), dreamStarts.Load())
+		}
+
+		// After backoff elapses (04:12:09), checkDream automatically launches retry #1,
+		// and dreamNightlyRetries must NOT be reset to 0 on launch.
+		retryStart := failAt.Add(5*time.Minute + time.Second)
+		setNow(retryStart)
+		setScreen("")
+		sp.checkDream(context.Background(), map[string]liveAgent{}, false, false)
+		d2 := waitDreamStarted(t, sp)
+		if dreamStarts.Load() != 2 {
+			t.Fatalf("expected automatic retry #1 to launch, starts=%d", dreamStarts.Load())
+		}
+		sp.mu.Lock()
+		retriesWhileRunning := sp.dreamNightlyRetries
+		sp.mu.Unlock()
+		if retriesWhileRunning != 1 {
+			t.Fatalf("dreamNightlyRetries must stay 1 until retry actually succeeds, got %d", retriesWhileRunning)
+		}
+
+		// Retry #1 succeeds and writes its journal.
+		setNow(retryStart.Add(2 * time.Minute))
+		sp.driveDream(context.Background(), d2, map[string]liveAgent{
+			dreamName: {Pane: "w-dream-2:p1", Status: "working"},
+		})
+		retryJournal := filepath.Join(sp.routerDir(), "dreams", journalName(d2.at)+".md")
+		if err := os.WriteFile(retryJournal, []byte("补跑成功，完成记忆瘦身。\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		setNow(retryStart.Add(4 * time.Minute))
+		sp.driveDream(context.Background(), d2, map[string]liveAgent{
+			dreamName: {Pane: "w-dream-2:p1", Status: "idle"},
+		})
+		doneAt := retryStart.Add(4*time.Minute + 8*time.Second)
+		setNow(doneAt)
+		sp.driveDream(context.Background(), d2, map[string]liveAgent{
+			dreamName: {Pane: "w-dream-2:p1", Status: "idle"},
+		})
+
+		if got := readLastOutcome(sp); got != "ok" {
+			t.Fatalf("retry success last_dream_outcome = %q, want ok", got)
+		}
+		if got := sp.lastDream(); !got.Equal(doneAt) {
+			t.Fatalf("retry success last_dream = %v, want %v", got, doneAt)
+		}
+		sp.mu.Lock()
+		retriesAfterOk := sp.dreamNightlyRetries
+		retryAfterOk := sp.dreamRetryAfter
+		sp.mu.Unlock()
+		if retriesAfterOk != 0 || !retryAfterOk.IsZero() {
+			t.Fatalf("retry state should clear on success: retries=%d retryAfter=%v", retriesAfterOk, retryAfterOk)
+		}
+	})
+
+	t.Run("abrupt_exit_without_journal_defers_retry_and_fast_fails_early_crash", func(t *testing.T) {
+		winStart := time.Date(2026, 12, 17, 4, 0, 0, 0, time.UTC)
+		yesterday := winStart.AddDate(0, 0, -1)
+		sp, setNow, _, _, _ := newDreamFakeEnv(t, winStart)
+
+		// 1) Agent worked, then disappeared (!alive) without writing any journal.
+		sp.checkDream(context.Background(), map[string]liveAgent{}, false, false)
+		d1 := waitDreamStarted(t, sp)
+		setNow(winStart.Add(3 * time.Minute))
+		sp.driveDream(context.Background(), d1, map[string]liveAgent{
+			dreamName: {Pane: "w-dream-1:p1", Status: "working"},
+		})
+		exitAt := winStart.Add(7 * time.Minute)
+		setNow(exitAt)
+		sp.driveDream(context.Background(), d1, map[string]liveAgent{})
+
+		if sp.dreaming() {
+			t.Fatal("dream should finish when process exits")
+		}
+		if got := sp.lastDream(); !got.Equal(yesterday) {
+			t.Fatalf("abrupt exit without journal must NOT mark today done: got %v, want %v", got, yesterday)
+		}
+		sp.mu.Lock()
+		retries1 := sp.dreamNightlyRetries
+		retryAfter1 := sp.dreamRetryAfter
+		sp.mu.Unlock()
+		if retries1 != 1 || !retryAfter1.Equal(exitAt.Add(5*time.Minute)) {
+			t.Fatalf("abrupt exit should defer retry 1/2 in 5m: retries=%d retryAfter=%v", retries1, retryAfter1)
+		}
+
+		// 2) Retry #1 crashes immediately before working (!alive && !worked):
+		// must exit after the short missingAt grace instead of stalling 25 minutes.
+		retryStart := exitAt.Add(5*time.Minute + time.Second)
+		setNow(retryStart)
+		sp.checkDream(context.Background(), map[string]liveAgent{}, false, false)
+		d2 := waitDreamStarted(t, sp)
+		setNow(retryStart.Add(2 * time.Second))
+		sp.driveDream(context.Background(), d2, map[string]liveAgent{})
+		if !sp.dreaming() {
+			t.Fatal("missingAt grace should tolerate a single transient empty tick")
+		}
+		crashAt := retryStart.Add(20 * time.Second)
+		setNow(crashAt)
+		sp.driveDream(context.Background(), d2, map[string]liveAgent{})
+		if sp.dreaming() {
+			t.Fatal("dream crashed before working should fail promptly after missingAt grace")
+		}
+		sp.mu.Lock()
+		retries2 := sp.dreamNightlyRetries
+		retryAfter2 := sp.dreamRetryAfter
+		sp.mu.Unlock()
+		if retries2 != 2 || !retryAfter2.Equal(crashAt.Add(15*time.Minute)) {
+			t.Fatalf("second incomplete attempt should defer retry 2/2 in 15m: retries=%d retryAfter=%v", retries2, retryAfter2)
+		}
+	})
+
+	t.Run("exceeding_max_retries_stops_without_loop_and_records_failure", func(t *testing.T) {
+		winStart := time.Date(2026, 12, 17, 4, 0, 0, 0, time.UTC)
+		sp, setNow, setScreen, dreamStarts, _ := newDreamFakeEnv(t, winStart)
+		setScreen("Error: exceeded retry limit, last status: 429 Too Many Requests\n❯ \n")
+
+		cur := winStart
+		// Run initial attempt + 2 bounded retries = 3 total attempts, all failing on 429 without journal.
+		for attempt := 0; attempt < 3; attempt++ {
+			setNow(cur)
+			sp.checkDream(context.Background(), map[string]liveAgent{}, false, false)
+			d := waitDreamStarted(t, sp)
+			cur = cur.Add(2 * time.Minute)
+			setNow(cur)
+			sp.driveDream(context.Background(), d, map[string]liveAgent{
+				dreamName: {Pane: d.pane, Status: "working"},
+			})
+			cur = cur.Add(2 * time.Minute)
+			setNow(cur)
+			sp.driveDream(context.Background(), d, map[string]liveAgent{
+				dreamName: {Pane: d.pane, Status: "idle"},
+			})
+			cur = cur.Add(8 * time.Second)
+			setNow(cur)
+			sp.driveDream(context.Background(), d, map[string]liveAgent{
+				dreamName: {Pane: d.pane, Status: "idle"},
+			})
+			if attempt == 0 {
+				cur = cur.Add(5*time.Minute + time.Second)
+			} else if attempt == 1 {
+				cur = cur.Add(15*time.Minute + time.Second)
+			}
+		}
+
+		if dreamStarts.Load() != 3 {
+			t.Fatalf("total dream attempts = %d, want 3 (1 initial + 2 retries)", dreamStarts.Load())
+		}
+		if got := readLastOutcome(sp); got != "failed" {
+			t.Fatalf("last_dream_outcome after exhaustion = %q, want failed", got)
+		}
+		if got := sp.lastDream(); !got.Equal(cur) {
+			t.Fatalf("last_dream after exhaustion = %v, want %v", got, cur)
+		}
+		if next := sp.nextDream(cur.Add(time.Minute)); !next.Equal(winStart.AddDate(0, 0, 1)) {
+			t.Fatalf("nextDream after exhaustion = %v, want tomorrow %v", next, winStart.AddDate(0, 0, 1))
+		}
+		sp.mu.Lock()
+		tm := sp.st.BuiltinTimers[routineDream]
+		var errCount int
+		for _, e := range sp.st.Entries {
+			if e.Tone == "error" {
+				errCount++
+			}
+		}
+		sp.mu.Unlock()
+		if errCount != 1 {
+			t.Fatalf("expected exactly 1 final error entry after retry exhaustion, got %d", errCount)
+		}
+		if tm == nil || len(tm.Runs) == 0 || tm.Runs[len(tm.Runs)-1].Status != timerRunStatusFailed || !strings.Contains(tm.Runs[len(tm.Runs)-1].Summary, "429") {
+			t.Fatalf("expected builtin:dream failed run summary mentioning 429, got %+v", tm)
+		}
+
+		// Subsequent ticks inside the 3-hour window must NOT trigger any further retries.
+		for _, offset := range []time.Duration{time.Minute, 20 * time.Minute, 90 * time.Minute} {
+			setNow(cur.Add(offset))
+			sp.checkDream(context.Background(), map[string]liveAgent{}, false, false)
+			if sp.dreaming() || dreamStarts.Load() != 3 {
+				t.Fatalf("unexpected retry loop at +%s (dreaming=%v starts=%d)", offset, sp.dreaming(), dreamStarts.Load())
+			}
+		}
+	})
+
+	t.Run("window_boundary_and_permanent_error_stop_without_retrying", func(t *testing.T) {
+		// 1) Near end of 3h window: 06:57 + 5m >= 07:00 -> stop immediately without scheduling retry.
+		nearEnd := time.Date(2026, 12, 17, 6, 56, 0, 0, time.UTC)
+		spWin, setNow, _, dreamStarts, _ := newDreamFakeEnv(t, nearEnd)
+		spWin.checkDream(context.Background(), map[string]liveAgent{}, false, false)
+		d := waitDreamStarted(t, spWin)
+		setNow(nearEnd.Add(time.Minute))
+		spWin.driveDream(context.Background(), d, map[string]liveAgent{
+			dreamName: {Pane: d.pane, Status: "working"},
+		})
+		setNow(nearEnd.Add(2 * time.Minute))
+		spWin.driveDream(context.Background(), d, map[string]liveAgent{})
+		if got := readLastOutcome(spWin); got != "failed" {
+			t.Fatalf("near-window-end failure outcome = %q, want failed", got)
+		}
+		if next := spWin.nextDream(nearEnd.Add(3 * time.Minute)); !next.Equal(time.Date(2026, 12, 18, 4, 0, 0, 0, time.UTC)) {
+			t.Fatalf("near-window-end nextDream = %v, want tomorrow 04:00", next)
+		}
+		if dreamStarts.Load() != 1 {
+			t.Fatalf("near-window-end starts = %d, want 1", dreamStarts.Load())
+		}
+
+		// 2) Permanent auth/API-key error: must fail immediately without burning retries.
+		winStart := time.Date(2026, 12, 17, 4, 0, 0, 0, time.UTC)
+		spPerm, setNowPerm, setScreenPerm, permStarts, _ := newDreamFakeEnv(t, winStart)
+		setScreenPerm("401 Unauthorized: invalid api key\n❯ \n")
+		spPerm.checkDream(context.Background(), map[string]liveAgent{}, false, false)
+		dp := waitDreamStarted(t, spPerm)
+		setNowPerm(winStart.Add(2 * time.Minute))
+		spPerm.driveDream(context.Background(), dp, map[string]liveAgent{
+			dreamName: {Pane: dp.pane, Status: "working"},
+		})
+		setNowPerm(winStart.Add(3 * time.Minute))
+		spPerm.driveDream(context.Background(), dp, map[string]liveAgent{
+			dreamName: {Pane: dp.pane, Status: "idle"},
+		})
+		setNowPerm(winStart.Add(3*time.Minute + 8*time.Second))
+		spPerm.driveDream(context.Background(), dp, map[string]liveAgent{
+			dreamName: {Pane: dp.pane, Status: "idle"},
+		})
+		if got := readLastOutcome(spPerm); got != "failed" {
+			t.Fatalf("permanent auth error outcome = %q, want failed", got)
+		}
+		spPerm.mu.Lock()
+		permRetries := spPerm.dreamNightlyRetries
+		spPerm.mu.Unlock()
+		if permRetries != 0 || permStarts.Load() != 1 {
+			t.Fatalf("permanent auth error should not schedule retries (retries=%d starts=%d)", permRetries, permStarts.Load())
+		}
+	})
+
+	t.Run("manual_dream_remains_immediate_despite_nightly_backoff_or_exhaustion", func(t *testing.T) {
+		winStart := time.Date(2026, 12, 17, 4, 0, 0, 0, time.UTC)
+		yesterday := winStart.AddDate(0, 0, -1)
+		sp, setNow, _, dreamStarts, _ := newDreamFakeEnv(t, winStart)
+
+		// Put nightly dream into deferred backoff (1/2 used, waiting until 04:12).
+		sp.mu.Lock()
+		sp.dreamRetryDay = "2026-12-17"
+		sp.dreamNightlyRetries = 1
+		sp.dreamRetryAfter = winStart.Add(12 * time.Minute)
+		sp.mu.Unlock()
+
+		// Manual trigger at 04:08 starts immediately even during nightly backoff.
+		setNow(winStart.Add(8 * time.Minute))
+		if err := sp.StartDream(context.Background(), "manual"); err != nil {
+			t.Fatalf("manual StartDream during nightly backoff failed: %v", err)
+		}
+		dm1 := waitDreamStarted(t, sp)
+		// Manual dream exits without writing a journal -> fails without locking out future manual runs
+		// and without corrupting nightly retry count or advancing last_dream.
+		setNow(winStart.Add(9 * time.Minute))
+		sp.driveDream(context.Background(), dm1, map[string]liveAgent{
+			dreamName: {Pane: dm1.pane, Status: "working"},
+		})
+		sp.driveDream(context.Background(), dm1, map[string]liveAgent{})
+
+		if got := sp.lastDream(); !got.Equal(yesterday) {
+			t.Fatalf("failed manual dream must not advance last_dream: got %v, want %v", got, yesterday)
+		}
+		sp.mu.Lock()
+		keptNightlyRetries := sp.dreamNightlyRetries
+		sp.mu.Unlock()
+		if keptNightlyRetries != 1 {
+			t.Fatalf("failed manual dream should preserve nightly retry state, got %d", keptNightlyRetries)
+		}
+
+		// Simulate nightly retries exhausted & today marked failed.
+		exhaustedAt := winStart.Add(35 * time.Minute)
+		sp.setLastDream(exhaustedAt)
+		sp.setLastDreamOutcome("failed")
+
+		// Manual trigger at 09:15 must still start immediately and succeed once journal is written.
+		morning := time.Date(2026, 12, 17, 9, 15, 0, 0, time.UTC)
+		setNow(morning)
+		if err := sp.StartDream(context.Background(), "manual"); err != nil {
+			t.Fatalf("manual StartDream after nightly failure exhaustion blocked: %v", err)
+		}
+		dm2 := waitDreamStarted(t, sp)
+		setNow(morning.Add(time.Minute))
+		sp.driveDream(context.Background(), dm2, map[string]liveAgent{
+			dreamName: {Pane: dm2.pane, Status: "working"},
+		})
+		manualJournal := filepath.Join(sp.routerDir(), "dreams", journalName(dm2.at)+".md")
+		if err := os.WriteFile(manualJournal, []byte("手动补跑整理完成。\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		setNow(morning.Add(2 * time.Minute))
+		sp.driveDream(context.Background(), dm2, map[string]liveAgent{
+			dreamName: {Pane: dm2.pane, Status: "idle"},
+		})
+		setNow(morning.Add(2*time.Minute + 8*time.Second))
+		sp.driveDream(context.Background(), dm2, map[string]liveAgent{
+			dreamName: {Pane: dm2.pane, Status: "idle"},
+		})
+
+		if dreamStarts.Load() != 2 {
+			t.Fatalf("manual starts = %d, want 2", dreamStarts.Load())
+		}
+		if got := readLastOutcome(sp); got != "ok" {
+			t.Fatalf("manual recovery last_dream_outcome = %q, want ok", got)
+		}
+		if got := sp.lastDream(); !got.Equal(morning.Add(2*time.Minute + 8*time.Second)) {
+			t.Fatalf("manual recovery last_dream = %v, want completion time", got)
+		}
+	})
+
+	t.Run("hub_restart_pending_recovery_blocks_duplicate_launch_then_recovers_once", func(t *testing.T) {
+		winStart := time.Date(2026, 12, 17, 4, 0, 0, 0, time.UTC)
+		recoverAt := winStart.Add(15 * time.Minute)
+		var listFail atomic.Bool
+		listFail.Store(true)
+		var closedDreamWS atomic.Int32
+		var dreamStarts atomic.Int32
+		sp, _ := newFakeHerdrSuper(t, func(method string, params map[string]any) (any, *HerdrError, bool) {
+			switch method {
+			case "workspace.list":
+				if listFail.Load() {
+					return nil, &HerdrError{Code: "unavailable", Message: "temporary failure"}, false
+				}
+				return map[string]any{
+					"workspaces": []map[string]any{
+						{"workspace_id": "ws-orphan-dream", "label": dreamLabel},
+					},
+				}, nil, false
+			case "workspace.close":
+				if wsID, _ := params["workspace_id"].(string); wsID == "ws-orphan-dream" {
+					closedDreamWS.Add(1)
+				}
+				return map[string]any{}, nil, false
+			case "agent.list":
+				return map[string]any{"agents": []any{}}, nil, false
+			case "workspace.create":
+				lbl, _ := params["label"].(string)
+				if lbl == dreamLabel {
+					dreamStarts.Add(1)
+					return map[string]any{
+						"workspace": map[string]any{"workspace_id": "ws-recovered-dream"},
+						"root_pane": map[string]any{"pane_id": "ws-recovered-dream:p1"},
+					}, nil, false
+				}
+				return map[string]any{
+					"workspace": map[string]any{"workspace_id": "ws-router"},
+					"root_pane": map[string]any{"pane_id": "ws-router:p1"},
+				}, nil, false
+			default:
+				return map[string]any{}, nil, false
+			}
+		})
+		t.Cleanup(func() {
+			dl := time.Now().Add(2 * time.Second)
+			for time.Now().Before(dl) {
+				sp.mu.Lock()
+				busy := sp.routerLaunching || sp.dream != nil
+				sp.mu.Unlock()
+				if !busy {
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			sp.waitDBMaintenance()
+		})
+		sp.nowFn = func() time.Time { return recoverAt }
+		sp.mu.Lock()
+		sp.st.Settings.DreamAt = "04:00"
+		sp.activeDreamPending = true
+		sp.st.Entries = append(sp.st.Entries, &Entry{
+			ID: "e1", Role: "user", Thread: mainThread, Text: "chat before hub restart", At: winStart.Add(-time.Hour),
+		})
+		sp.mu.Unlock()
+		sp.setLastDream(winStart.AddDate(0, 0, -1))
+		sp.setActiveDream(winStart.Add(2*time.Minute), "nightly")
+
+		// While workspace.list fails, activeDreamPending stays true and checkDream must NOT launch a duplicate dream.
+		sp.checkDream(context.Background(), map[string]liveAgent{}, false, false)
+		if sp.dreaming() || dreamStarts.Load() != 0 {
+			t.Fatalf("checkDream must wait for pending active_dream cleanup (dreaming=%v starts=%d)", sp.dreaming(), dreamStarts.Load())
+		}
+
+		// Once workspace.list recovers, orphan dream workspace is closed and exactly 1 in-window retry launches.
+		listFail.Store(false)
+		sp.checkDream(context.Background(), map[string]liveAgent{}, false, false)
+		d := waitDreamStarted(t, sp)
+		if closedDreamWS.Load() == 0 || dreamStarts.Load() != 1 {
+			t.Fatalf("expected orphan cleanup + 1 recovery retry (closed=%d starts=%d)", closedDreamWS.Load(), dreamStarts.Load())
+		}
+		if got := sp.loadDreamRecoveryRetries("2026-12-17"); got != 1 {
+			t.Fatalf("dream_recovery_retry = %d, want 1", got)
+		}
+
+		// Completing the recovered run with a real journal clears dream_recovery_retry and marks today ok.
+		journalPath := filepath.Join(sp.routerDir(), "dreams", journalName(d.at)+".md")
+		if err := os.WriteFile(journalPath, []byte("重启后补跑成功。\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		sp.finishDream(context.Background(), d, true)
+		if got := sp.loadDreamRecoveryRetries("2026-12-17"); got != 0 {
+			t.Fatalf("dream_recovery_retry should clear after recovered dream succeeds, got %d", got)
+		}
+		if got := readLastOutcome(sp); got != "ok" {
+			t.Fatalf("last_dream_outcome = %q, want ok", got)
 		}
 	})
 }
