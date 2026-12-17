@@ -309,7 +309,8 @@
       }
       if (oldRe.tagName === freshRe.tagName
         && oldRe.tagName === "BUTTON"
-        && oldRe.dataset?.openThread === freshRe.dataset?.openThread) {
+        && oldRe.dataset?.openThread === freshRe.dataset?.openThread
+        && !!oldRe.classList?.contains("is-topic-bar") === !!freshRe.classList?.contains("is-topic-bar")) {
         const oldTopic = oldRe.querySelector?.(".re-topic")?.textContent || "";
         const newTopic = freshRe.querySelector?.(".re-topic")?.textContent || "";
         const oldSnip = oldRe.querySelector?.(".re-snip")?.textContent || "";
@@ -592,20 +593,35 @@
     el._collieCmtSig = item.cmtSig;
     return layoutChanged;
   }
-  function patchCollieTailInPlace(el, msgEl, foot, item) {
+  function patchCollieTailInPlace(el, msgEl, foot, item, onCaptureFlip = null, pendingRemoveOptsEl = null) {
     let layoutChanged = false;
     const findForm = () => {
       const f = msgEl.querySelector?.(":scope > form.reply-inline.is-comment") || null;
       return f && f.parentNode === msgEl ? f : null;
+    };
+    let removedPending = false;
+    const removePendingOpts = () => {
+      if (!removedPending && pendingRemoveOptsEl && pendingRemoveOptsEl.parentNode === msgEl) {
+        msgEl.removeChild(pendingRemoveOptsEl);
+        removedPending = true;
+        layoutChanged = true;
+      }
     };
     if (item.inPlaceHtml !== undefined && el._collieInPlaceHtml !== item.inPlaceHtml) {
       const oldInPlace = msgEl.querySelector?.(":scope > .inplace-receipts");
       if (item.inPlaceHtml) {
         const newInPlace = parseSuperNode(item.inPlaceHtml);
         if (newInPlace) {
+          if (pendingRemoveOptsEl && typeof onCaptureFlip === "function") {
+            onCaptureFlip(el, pendingRemoveOptsEl, newInPlace);
+          }
+          removePendingOpts();
           if (oldInPlace && oldInPlace.parentNode === msgEl) {
             const ipPatch = patchInPlaceReceiptsInPlace(oldInPlace, newInPlace);
             if (!ipPatch) {
+              const oldRr = oldInPlace.querySelector?.("details.reply-receipt");
+              const newRr = newInPlace.querySelector?.("details.reply-receipt");
+              if (oldRr && newRr && oldRr.open) newRr.open = true;
               msgEl.replaceChild(newInPlace, oldInPlace);
               if (typeof observeThumbs === "function") observeThumbs(newInPlace);
               layoutChanged = true;
@@ -626,6 +642,7 @@
       }
       el._collieInPlaceHtml = item.inPlaceHtml;
     }
+    removePendingOpts();
     if (patchInlineCommentFormInPlace(el, msgEl, item)) layoutChanged = true;
     return layoutChanged;
   }
@@ -827,6 +844,9 @@
       msgEl.removeAttribute("title");
     }
 
+    if (typeof unwrapCollieBodyFold === "function" && msgEl.classList?.contains?.("is-collie-fold")) {
+      unwrapCollieBodyFold(msgEl);
+    }
     carryRichVisualState(msgEl, freshMsg);
 
     const liveAnchorKey = (node, isLive) => {
@@ -1041,6 +1061,8 @@
     if (!msgEl) return null;
     const prevPinned = !!el.classList?.contains("is-pinned");
     const prevCont = !!el.classList?.contains("cont");
+    const prevSameTopic = !!el.classList?.contains("is-same-topic");
+    const prevTopicSwitch = !!el.classList?.contains("is-topic-switch");
     const prevHasQuote = !!el.classList?.contains("has-quote");
     const prevHasCopyOpen = !!el.classList?.contains("has-copy-open");
     const prevHasCoCheck = !!el.classList?.contains("has-co-check");
@@ -1052,14 +1074,14 @@
     const nextGroundingMetaSig = item.groundingMetaSig || "";
     const groundingMetaChanged = item.groundingMetaSig !== undefined && prevGroundingMetaSig !== nextGroundingMetaSig;
     const groundingMetaPresenceChanged = groundingMetaChanged && (!!prevGroundingMetaSig !== !!nextGroundingMetaSig);
-    const mayLayoutMutate = prevPinned !== !!item.pinned || prevCont !== !!item.cont || prevHasQuote !== !!item.hasQuote
+    const mayLayoutMutate = prevPinned !== !!item.pinned || prevCont !== !!item.cont || prevSameTopic !== !!item.sameTopic || prevTopicSwitch !== !!item.topicSwitch || prevHasQuote !== !!item.hasQuote
       || prevHasCopyOpen !== !!item.copyOpenUrl || prevHasCoCheck !== !!item.hasCoCheck
       || workersCountChanged || groundingMetaPresenceChanged
       || (item.inPlaceHtml !== undefined && el._collieInPlaceHtml !== item.inPlaceHtml)
       || (item.cmtSig !== undefined && el._collieCmtSig !== item.cmtSig)
       || (item.optsSig !== undefined ? el._collieOptsSig !== item.optsSig : (item.optsHtml !== undefined && el._collieOptsHtml !== item.optsHtml));
     if (mayLayoutMutate && typeof onBeforeMutate === "function") onBeforeMutate();
-    const nextCls = `say${item.cont ? " cont" : ""}${item.hasQuote ? " has-quote" : ""}${item.pinned ? " is-pinned" : ""}${item.claps > 0 ? " has-claps" : ""}${item.downvoted ? " has-downvote" : ""}${item.copyOpenUrl ? " has-copy-open" : ""}${item.hasCoCheck ? " has-co-check" : ""}${item.hasGrounding ? " has-grounding" : ""}`;
+    const nextCls = `say${item.cont ? " cont" : ""}${item.sameTopic ? " is-same-topic" : ""}${item.topicSwitch ? " is-topic-switch" : ""}${item.hasQuote ? " has-quote" : ""}${item.pinned ? " is-pinned" : ""}${item.claps > 0 ? " has-claps" : ""}${item.downvoted ? " has-downvote" : ""}${item.copyOpenUrl ? " has-copy-open" : ""}${item.hasCoCheck ? " has-co-check" : ""}${item.hasGrounding ? " has-grounding" : ""}`;
     if (el.className !== nextCls) el.className = nextCls;
     if (prevCont !== !!item.cont) {
       const av = el.querySelector?.(":scope > .avatar") || el.querySelector?.(".avatar");
@@ -1081,7 +1103,7 @@
     }
     if (item.rootId) el.dataset.threadRoot = item.rootId;
     else delete el.dataset.threadRoot;
-    let layoutChanged = prevPinned !== !!item.pinned || prevCont !== !!item.cont || prevHasQuote !== !!item.hasQuote || prevHasCopyOpen !== !!item.copyOpenUrl || prevHasCoCheck !== !!item.hasCoCheck;
+    let layoutChanged = prevPinned !== !!item.pinned || prevCont !== !!item.cont || prevSameTopic !== !!item.sameTopic || prevTopicSwitch !== !!item.topicSwitch || prevHasQuote !== !!item.hasQuote || prevHasCopyOpen !== !!item.copyOpenUrl || prevHasCoCheck !== !!item.hasCoCheck;
     const pinRes = patchPinEyebrowInPlace(el, item.pinned);
     if (pinRes.layoutChanged) layoutChanged = true;
     if (quoteChanged) {
@@ -1135,6 +1157,7 @@
     const optsChanged = item.optsSig !== undefined
       ? el._collieOptsSig !== item.optsSig
       : (item.optsHtml !== undefined && el._collieOptsHtml !== item.optsHtml);
+    let removedOptsForFlip = null;
     if (optsChanged) {
       const nextOptsHtml = typeof item.renderOpts === "function" ? item.renderOpts() : item.optsHtml;
       const oldOpts = msgEl.querySelector?.(":scope > .decision-wrap, :scope > .reply-opts, :scope > .reply-receipt, :scope > .reply-receipt-wrap");
@@ -1158,15 +1181,23 @@
           }
         }
       } else if (oldOpts && oldOpts.parentNode === msgEl) {
-        msgEl.removeChild(oldOpts);
-        layoutChanged = true;
+        const deferForFlip = !!(
+          (oldOpts.classList?.contains?.("decision-wrap") || oldOpts.classList?.contains?.("reply-opts"))
+          && item.inPlaceHtml && item.inPlaceHtml !== el._collieInPlaceHtml
+        );
+        if (deferForFlip) {
+          removedOptsForFlip = oldOpts;
+        } else {
+          msgEl.removeChild(oldOpts);
+          layoutChanged = true;
+        }
       }
       if (item.optsSig !== undefined) el._collieOptsSig = item.optsSig;
       if (nextOptsHtml !== undefined) el._collieOptsHtml = nextOptsHtml;
     }
     const footRes = patchCollieFootInPlace(msgEl, oldFoot, item);
     if (footRes.layoutChanged) layoutChanged = true;
-    if (patchCollieTailInPlace(el, msgEl, findCollieFootEl(msgEl), item)) layoutChanged = true;
+    if (patchCollieTailInPlace(el, msgEl, findCollieFootEl(msgEl), item, onCaptureFlip, removedOptsForFlip)) layoutChanged = true;
     el._collieSig = item.sig;
     el._collieKey = item.key;
     if (item.entryId !== undefined) el._collieEntryId = item.entryId;

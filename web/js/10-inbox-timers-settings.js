@@ -726,9 +726,9 @@
       const sumText = sumRaw || (st === "dispatched" && worker ? worker : "");
       let linkHTML = "";
       if (entryId) {
-        linkHTML = `<button type="button" class="tm-run-link" data-tm-jump-entry="${esc(entryId)}">${esc(tx("timer.runViewReply", "查看回复 ↗"))}</button>`;
+        linkHTML = `<button type="button" class="tm-run-link" data-tm-jump-entry="${esc(entryId)}">${esc(tx("timer.runViewReply", "查看回复 ›"))}</button>`;
       } else if (worker && st !== "silent" && st !== "skipped" && st !== "failed") {
-        linkHTML = `<button type="button" class="tm-run-link" data-tm-open-worker="${esc(worker)}">${esc(tx("timer.runViewWorker", "看任务 ↗"))}</button>`;
+        linkHTML = `<button type="button" class="tm-run-link" data-tm-open-worker="${esc(worker)}">${esc(tx("timer.runViewWorker", "看任务 ›"))}</button>`;
       }
       return `<li class="tm-run-item">
         <span class="tm-run-dot is-${esc(st)}" aria-hidden="true"></span>

@@ -408,6 +408,105 @@
   .msg.user.is-user-fold .uf-body::after { transition: none; }
   .msg.user.is-user-fold:is(.is-just-expanded, .is-just-collapsed) .uf-body { animation: none; }
 }
+/* Historical Collie long-text fold (main timeline only; >560px folds to 420px) */
+#v-collie .msg.assistant.is-collie-fold > .cf-body {
+  position: relative;
+  min-width: 0;
+}
+#v-collie .msg.assistant.is-collie-fold > .cf-body > :first-child { margin-top: 0; }
+#v-collie .msg.assistant.is-collie-fold > .cf-body > :last-child { margin-bottom: 0; }
+#v-collie .msg.assistant.is-collie-fold:not(.is-expanded) > .cf-body {
+  max-height: 420px;
+  overflow: hidden;
+}
+#v-collie .msg.assistant.is-collie-fold > .cf-body::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 48px;
+  pointer-events: none;
+  opacity: 1;
+  background: linear-gradient(
+    to bottom,
+    transparent 0%,
+    color-mix(in oklab, var(--bg) 78%, transparent) 64%,
+    var(--bg) 96%
+  );
+  transition: opacity .16s ease-out;
+}
+#v-collie .msg.assistant.is-collie-fold.is-expanded > .cf-body::after {
+  opacity: 0;
+}
+@keyframes cf-reveal {
+  from { opacity: .82; }
+  to { opacity: 1; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  #v-collie .msg.assistant.is-collie-fold.is-just-expanded > .cf-body {
+    animation: cf-reveal 160ms var(--ease-out-expo, cubic-bezier(.22, 1, .36, 1)) both;
+  }
+  #v-collie .msg.assistant.is-collie-fold > .cf-toggle svg {
+    transition: transform .16s var(--ease-out-expo, cubic-bezier(.22, 1, .36, 1));
+  }
+}
+#v-collie .msg.assistant.is-collie-fold > .cf-toggle {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-block-size: 24px;
+  margin: 4px 0 2px;
+  padding: 2px 6px 2px 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  box-shadow: none;
+  color: var(--fg-3);
+  font: 500 12.5px/1.4 var(--sans);
+  cursor: pointer;
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-appearance: none;
+  appearance: none;
+  transition: color .14s ease;
+}
+#v-collie .msg.assistant.is-collie-fold > .cf-toggle:hover { color: var(--fg); }
+#v-collie .msg.assistant.is-collie-fold > .cf-toggle:focus-visible {
+  outline: 2px solid color-mix(in oklab, var(--fg) 32%, transparent);
+  outline-offset: 2px;
+}
+#v-collie .msg.assistant.is-collie-fold > .cf-toggle svg {
+  width: 12px;
+  height: 12px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+#v-collie .msg.assistant.is-collie-fold .cf-less { display: none; }
+#v-collie .msg.assistant.is-collie-fold.is-expanded .cf-more { display: none; }
+#v-collie .msg.assistant.is-collie-fold.is-expanded .cf-less { display: inline; }
+#v-collie .msg.assistant.is-collie-fold.is-expanded > .cf-toggle svg { transform: rotate(180deg); }
+@media (pointer: coarse), (max-width: 760px) {
+  #v-collie .msg.assistant.is-collie-fold > .cf-toggle { min-block-size: 32px; padding: 4px 8px 4px 0; }
+}
+@media (pointer: coarse) {
+  #v-collie .msg.assistant.is-collie-fold > .cf-toggle::after {
+    content: "";
+    position: absolute;
+    inset: -6px -4px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  #v-collie .msg.assistant.is-collie-fold > .cf-toggle svg,
+  #v-collie .msg.assistant.is-collie-fold > .cf-body::after { transition: none; }
+  #v-collie .msg.assistant.is-collie-fold.is-just-expanded > .cf-body { animation: none; }
+}
 .msg pre { margin: .2em 0 1em; padding: 14px 16px; overflow-x: hidden; overflow-y: auto; tab-size: 4; background: var(--code-bg); color: var(--code-fg); border: 0; border-radius: 10px; font: 12.5px/1.55 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; }
 .msg pre code { background: none; padding: 0; font-size: inherit; tab-size: inherit; white-space: inherit; overflow-wrap: inherit; word-break: inherit; }
 .hl-c { color: var(--hl-c); }
@@ -468,10 +567,18 @@
   -webkit-appearance: none; appearance: none;
   transition: color .14s ease, border-color .14s ease;
 }
+#v-collie .re.is-topic-bar {
+  padding-left: 0;
+  border-left: 0;
+}
 #v-collie :is(a.re[href], button.re) { cursor: pointer; touch-action: manipulation; }
 #v-collie :is(.re-topic, .re-who) {
   flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis;
   color: var(--fg-2); font-weight: 500; transition: color .14s ease;
+}
+#v-collie .re.is-topic-bar .re-topic {
+  color: var(--fg-3);
+  font-weight: 500;
 }
 #v-collie :is(.re-topic, .re-who):has(+ .re-snip) { flex: none; max-width: 10em; }
 #v-collie .re-snip { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
@@ -488,8 +595,8 @@
 #v-collie .re.is-excerpt .re-snip { color: var(--fg-2); }
 #v-collie .mine > .re.is-excerpt { border-left-color: transparent; border-right-color: color-mix(in srgb, var(--fg-3) 72%, var(--line-2)); }
 #v-collie .re-tail {
-  flex: none; display: inline-flex; align-items: center; gap: 1px; margin-left: 6px;
-  white-space: nowrap; color: var(--fg-3); font-variant-numeric: tabular-nums; opacity: 0; pointer-events: none;
+  flex: none; display: inline-flex; align-items: center; gap: 1px; margin-left: 4px;
+  white-space: nowrap; color: var(--fg-3); font-variant-numeric: tabular-nums; opacity: .56; pointer-events: none;
 }
 #v-collie .re-tail svg {
   width: 11px; height: 11px; flex: none; fill: none; stroke: currentColor;
@@ -497,7 +604,7 @@
 }
 #v-collie :is(a.re[href], button.re):is(:hover, :focus-visible) { color: var(--fg-2); border-left-color: var(--fg-3); }
 #v-collie :is(a.re[href], button.re):is(:hover, :focus-visible) :is(.re-topic, .re-who) { color: var(--fg); }
-#v-collie :is(a.re[href], button.re):is(:hover, :focus-visible, .active) .re-tail { opacity: 1; pointer-events: auto; }
+#v-collie :is(a.re[href], button.re):is(:hover, :focus-visible, .active) .re-tail { opacity: .92; color: var(--fg-2); pointer-events: auto; }
 #v-collie :is(a.re[href], button.re):focus-visible { outline: 2px solid color-mix(in srgb, var(--fg) 42%, transparent); outline-offset: 2px; border-radius: 3px; }
 #v-collie .re.active { border-left-color: var(--fg); color: var(--fg-2); }
 #v-collie .re.active :is(.re-topic, .re-who) { color: var(--fg); }
@@ -507,8 +614,8 @@
   padding: 0 8px 0 0; border-left: 0; border-right: 2px solid var(--line-2);
 }
 #v-collie .mine > .re .re-tail {
-  position: absolute; right: calc(100% + 6px); top: 50%; margin-left: 0;
-  transform: translateY(-50%);
+  position: static; margin-left: 4px;
+  transform: translateY(0);
 }
 #v-collie .mine > :is(a.re[href], button.re):is(:hover, :focus-visible) { border-left-color: transparent; border-right-color: var(--fg-3); }
 #v-collie .mine > .re.active { border-left-color: transparent; border-right-color: var(--fg); }
@@ -516,10 +623,10 @@
 #v-collie .say .msg.assistant > .re:first-child { margin-top: 4px; }
 #v-collie .say.cont .msg.assistant > .re:first-child { margin-top: 0; }
 @media (prefers-reduced-motion: no-preference) {
-  #v-collie .re-tail { transform: translateX(-3px); transition: opacity .15s ease, transform .15s var(--ease-out-expo, cubic-bezier(.22, 1, .36, 1)); }
-  #v-collie .re:is(:hover, :focus-visible, .active) .re-tail { transform: translateX(0); }
-  #v-collie .mine > .re .re-tail { transform: translate(3px, -50%); }
-  #v-collie .mine > .re:is(:hover, :focus-visible, .active) .re-tail { transform: translate(0, -50%); }
+  #v-collie .re-tail { transform: translateX(0); transition: opacity .15s ease, color .15s ease, transform .15s var(--ease-out-expo, cubic-bezier(.22, 1, .36, 1)); }
+  #v-collie .re:is(:hover, :focus-visible, .active) .re-tail { transform: translateX(1.5px); }
+  #v-collie .mine > .re .re-tail { transform: translateX(0); }
+  #v-collie .mine > .re:is(:hover, :focus-visible, .active) .re-tail { transform: translateX(1.5px); }
 }
 @media (max-width: 760px) {
   #v-collie .re { height: 22px; line-height: 22px; margin-bottom: 5px; }
@@ -529,7 +636,7 @@
 }
 @media (hover: none) and (pointer: coarse), (max-width: 760px) {
   #v-collie .re-tail { opacity: .6; pointer-events: auto; transform: none; }
-  #v-collie .mine > .re .re-tail { transform: translateY(-50%); }
+  #v-collie .mine > .re .re-tail { transform: none; }
 }
 @media (pointer: coarse) {
   #v-collie :is(a.re[href], button.re)::after { content: ""; position: absolute; inset: -4px -2px; }
@@ -1746,12 +1853,12 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
 }
 @media (hover: hover) and (min-width: 761px) {
   #v-collie .viewer.chatbg.is-scrolling :is(a.re[href], button.re):hover:not(:focus-visible):not(.active) .re-tail {
-    opacity: 0; pointer-events: none;
+    opacity: .56; pointer-events: none;
   }
 }
 @media (hover: hover) and (min-width: 761px) and (prefers-reduced-motion: no-preference) {
-  #v-collie .viewer.chatbg.is-scrolling :is(a.re[href], button.re):hover:not(:focus-visible):not(.active) .re-tail { transform: translateX(-3px); }
-  #v-collie .viewer.chatbg.is-scrolling .mine > :is(a.re[href], button.re):hover:not(:focus-visible):not(.active) .re-tail { transform: translate(3px, -50%); }
+  #v-collie .viewer.chatbg.is-scrolling :is(a.re[href], button.re):hover:not(:focus-visible):not(.active) .re-tail { transform: translateX(0); }
+  #v-collie .viewer.chatbg.is-scrolling .mine > :is(a.re[href], button.re):hover:not(:focus-visible):not(.active) .re-tail { transform: translateX(0); }
 }
 #v-collie .say.in-active-thread::before {
   content: ""; position: absolute; left: -10px; top: 4px; bottom: 4px;
@@ -2401,6 +2508,82 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
 #v-collie .thread > .mine + .say:not(.working-row) { margin-top: calc(34px - var(--thread-gap)); }
 #v-collie .thread > .say:not(.working-row) + .say:not(.cont):not(.working-row),
 #v-collie .thread > .say:not(.working-row) + .mine { margin-top: calc(40px - var(--thread-gap)); }
+/* Same-topic consecutive Collie messages: omit duplicate top bar & hairline, tighten to ~12px */
+#v-collie .thread > .say:not(.working-row) + .say.cont.is-same-topic {
+  --say-cont-pt: 0px;
+  margin-top: calc(12px - var(--thread-gap));
+  padding-top: 0;
+}
+#v-collie .thread > .say:not(.working-row) + .say.cont.is-same-topic::after {
+  content: none;
+}
+#v-collie .thread > .say:not(.working-row) + .say.cont.is-same-topic.in-active-thread::before {
+  top: 4px;
+}
+@media (hover: hover) {
+  #v-collie .thread > .say:has(+ .say.is-same-topic) > .msg.assistant:not(:has(> .msg-acts + :is(.inplace-receipts, .reply-inline.is-comment))) > .msg-acts {
+    top: calc(100% - 3px);
+    padding: 0 6px 0 2px;
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    background: var(--bg);
+    box-shadow: none;
+  }
+}
+@media (hover: none) and (pointer: coarse) {
+  #v-collie .thread > .say:has(+ .say.cont.is-same-topic) > .msg.assistant > .msg-acts {
+    position: relative;
+    left: auto;
+    top: auto;
+    margin: 2px 0 0 -6px;
+  }
+}
+/* Cross-topic switch between consecutive Collie messages: reuse half-width fading hairline with ~26px breathing */
+#v-collie .thread > .say:not(.working-row) + .say.cont.is-topic-switch {
+  --say-cont-pt: 26px;
+}
+/* Cross-topic switch after a user turn or split row: reuse the exact half-width fading 1px hairline + ~26px breathing */
+#v-collie .thread > :is(.mine, .say:not(.working-row)) + .say.is-topic-switch:not(.cont) {
+  --say-cont-pt: 24px;
+  --say-cont-line-a: 90%;
+  --say-cont-line-m: 56%;
+  margin-top: calc(28px - var(--thread-gap));
+  padding-top: var(--say-cont-pt);
+}
+:root[data-theme="dark"] #v-collie .thread > :is(.mine, .say:not(.working-row)) + .say.is-topic-switch:not(.cont) {
+  --say-cont-line-a: 84%;
+  --say-cont-line-m: 50%;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) #v-collie .thread > :is(.mine, .say:not(.working-row)) + .say.is-topic-switch:not(.cont) {
+    --say-cont-line-a: 84%;
+    --say-cont-line-m: 50%;
+  }
+}
+#v-collie .thread > :is(.mine, .say:not(.working-row)) + .say.is-topic-switch:not(.cont)::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: calc(var(--say-av, 26px) + var(--say-gap, 12px));
+  right: 0;
+  height: 1px;
+  background: linear-gradient(to right, var(--line) 0%, transparent 48%);
+  background: linear-gradient(
+    to right,
+    color-mix(in oklab, var(--line) var(--say-cont-line-a, 90%), transparent) 0%,
+    color-mix(in oklab, var(--line) var(--say-cont-line-m, 56%), transparent) 25%,
+    transparent 48%
+  );
+  pointer-events: none;
+}
+#v-collie .thread > :is(.mine, .say:not(.working-row)) + .say.is-topic-switch:not(.cont).in-active-thread::before {
+  top: calc(var(--say-cont-pt, 24px) + 4px);
+}
+@media (forced-colors: active) {
+  #v-collie .thread > :is(.mine, .say:not(.working-row)) + .say.is-topic-switch:not(.cont)::after {
+    background: GrayText;
+  }
+}
 .say.cont .avatar { border-color: transparent; background: none; visibility: hidden; }
 /* consecutive human bubbles: stay tighter than Collie continuations (30px < 32px)
    while clearing the 26px floating .msg-acts bar and 20px corner paw with 0px shift;

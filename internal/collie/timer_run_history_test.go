@@ -928,8 +928,8 @@ function runSuite(label, src, pSrc) {
   );
   assert.ok(popHtml.includes('<details class="tm-runs" data-tm-runs-key="timer:m1">'), label + ": custom timer runs should render collapsed by default");
   assert.ok(popHtml.includes("已汇报") && popHtml.includes("近 4 次"), label + ": custom timer summary should show latest status and count");
-  assert.ok(popHtml.includes('data-tm-jump-entry="e501"') && popHtml.includes("查看回复 ↗"), label + ": replied run must render 查看回复 ↗ link");
-  assert.ok(popHtml.includes('data-tm-open-worker="codex-1"') && popHtml.includes("看任务 ↗"), label + ": dispatched run must render 看任务 ↗ link");
+  assert.ok(popHtml.includes('data-tm-jump-entry="e501"') && popHtml.includes("查看回复 ›"), label + ": replied run must render 查看回复 › link");
+  assert.ok(popHtml.includes('data-tm-open-worker="codex-1"') && popHtml.includes("看任务 ›"), label + ": dispatched run must render 看任务 › link");
   assert.ok(popHtml.includes('<details class="tm-runs" data-tm-runs-key="routine:morning_brief">'), label + ": morning_brief routine runs must render collapsed");
   assert.ok(popHtml.includes("跳过") && popHtml.includes("近 2 次"), label + ": skipped routine summary must render");
   assert.ok(popHtml.includes('data-tm-runs-key="routine:proactive_checkin"') && popHtml.includes('data-tm-open-worker="claude-2"'), label + ": proactive_checkin dispatched run must render worker link");
@@ -1006,7 +1006,7 @@ function runSuite(label, src, pSrc) {
     [{ id: "m1", spec: "every 1h", text: "Check build", enabled: true, next_run: isoAt(-55), runs: customRuns }],
     { routineRuns }
   );
-  for (const enPhrase of ["Replied", "Dispatched", "Silent", "Failed", "Skipped", "Recent 4", "View reply ↗", "View task ↗"]) {
+  for (const enPhrase of ["Replied", "Dispatched", "Silent", "Failed", "Skipped", "Recent 4", "View reply ›", "View task ›"]) {
     assert.ok(enHtml.includes(enPhrase), label + ": English render missing " + enPhrase);
   }
 }

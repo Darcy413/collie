@@ -848,14 +848,13 @@ function readAt(E, id, pad = 40) {
     const msg3 = E.superThread.querySelector('.msg.assistant[data-id="e3"]');
     assert.ok(msg3.querySelector("details.reply-receipt"), "settled custom decision keeps its receipt");
     assert.equal(E.superThread.querySelector('.msg.user[data-id="e4"]'), null, "adjacent custom decision reply stays folded into the receipt (no bubble)");
-    assert.equal(msg3.querySelector(".inplace-receipts"), null, "no duplicate rail for the custom decision reply");
+    assert.equal(msg3.querySelectorAll(".inplace-receipts .inplace-threadlet").length, 0, "no duplicate threadlet for the custom decision reply");
     E.clickOn(msg3.querySelector('.re-btn[data-re="e3"]'));
     E.flushRAF();
     const f3 = msg3.querySelector('form.reply-inline.is-comment[data-inline-box="e3"]');
     assert.ok(f3, "settled decision card accepts an in-place comment");
     const k3 = msg3.children;
-    const idxRec = idxOf(k3, (el) => el.classList.contains("reply-receipt") || el.classList.contains("reply-receipt-wrap"));
-    assert.ok(idxRec < idxOf(k3, isActs) && idxOf(k3, isActs) < idxOf(k3, isCmtForm), "receipt -> action bar -> comment input order");
+    assert.ok(idxOf(k3, isActs) >= 0 && idxOf(k3, isActs) < idxOf(k3, isRail) && idxOf(k3, isRail) < idxOf(k3, isCmtForm), "action bar -> unified 1px receipt rail -> comment input order");
   }
 
   console.log("ALL_FEED_INPLACE_COMMENT_TESTS_OK");

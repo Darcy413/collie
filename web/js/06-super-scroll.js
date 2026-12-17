@@ -286,6 +286,7 @@
           }
         }
         updateSuperJump();
+        if (typeof markVisibleCollieEntriesInViewport === "function") markVisibleCollieEntriesInViewport(sc, box);
         if (sawUser && performance.now() >= programmaticScrollUntil) {
           noteUserActive();
           if (_hasAnyTopicUnread) syncTopicReadFromMainViewport({ fromUserScroll: true });

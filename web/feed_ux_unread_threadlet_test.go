@@ -804,7 +804,7 @@ function mkEntry(id, role, text, extra = {}) {
     assert.ok(rrA0 && rrB0, "both settled decision cards render bare details.reply-receipt before Collie replies");
     assert.equal(msgA.querySelector("a.inplace-reply"), null, "pre-pick self-quote / quota-switch / peer-note must NOT bind onto e59643");
     assert.equal(msgB.querySelector("a.inplace-reply"), null, "before Collie replies to e59652, e59647 has no a.inplace-reply");
-    assert.equal(msgB.querySelector(".inplace-receipts"), null, "custom in-place e59652 is folded into details.reply-receipt with zero duplicate .inplace-receipts");
+    assert.equal(msgB.querySelectorAll(".inplace-receipts .inplace-threadlet").length, 0, "custom in-place e59652 is folded into details.reply-receipt inside unified .inplace-receipts rail with zero duplicate threadlet");
 
     // Expand details on decA to verify live SSE wrapping preserves both exact <details> node AND open state!
     rrA0.open = true;
@@ -866,7 +866,7 @@ function mkEntry(id, role, text, extra = {}) {
     const sumB = linkB.querySelector(".ir-reply-sum")?.textContent || "";
     assert.ok(sumB.includes("11px") && sumB.includes("轻回执"), "Scenario B summary text: " + sumB);
     assert.equal(/[#*\x60\[\]]/.test(sumB), false, "Scenario B summary strips Markdown noise: " + sumB);
-    assert.equal(msgB.querySelector(".inplace-receipts"), null, "Scenario B keeps zero duplicate .inplace-receipts");
+    assert.equal(msgB.querySelectorAll(".inplace-receipts .inplace-threadlet").length, 0, "Scenario B keeps zero duplicate .inplace-threadlet inside unified .inplace-receipts rail");
 
     // 4b) Anti-jump scroll compensation: 2 decision cards above viewport each grew by +30px = +60px!
     assert.equal(E.scroller.scrollTop - scrollTopBefore, 60, "scrollTop compensated by exact +60px for two above-viewport decision receipt replies");

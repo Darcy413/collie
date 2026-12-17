@@ -219,7 +219,7 @@
     if (rowEl.parentNode !== box) return null;
     const isOptToReceipt = !!(
       (oldOptsEl.classList?.contains("decision-wrap") || oldOptsEl.classList?.contains("reply-opts"))
-      && (newOptsEl.classList?.contains("reply-receipt") || newOptsEl.classList?.contains("reply-receipt-wrap"))
+      && (newOptsEl.classList?.contains("reply-receipt") || newOptsEl.classList?.contains("reply-receipt-wrap") || newOptsEl.classList?.contains("inplace-receipts"))
     );
     if (!isOptToReceipt) return null;
     if (typeof scroller.getBoundingClientRect !== "function" || typeof oldOptsEl.getBoundingClientRect !== "function") return null;
@@ -290,8 +290,11 @@
     for (let i = 0; i < flips.length; i++) {
       const f = flips[i];
       if (!f || !f.rowEl || f.rowEl.parentNode !== box || !f.newOptsEl) continue;
-      const newRect = typeof f.newOptsEl.getBoundingClientRect === "function" ? f.newOptsEl.getBoundingClientRect() : null;
-      const newHeight = (newRect && newRect.height > 0) ? newRect.height : (f.newOptsEl.offsetHeight || 0);
+      const targetRectEl = f.newOptsEl.classList?.contains?.("inplace-receipts")
+        ? (f.newOptsEl.querySelector?.(".reply-receipt") || f.newOptsEl)
+        : f.newOptsEl;
+      const newRect = typeof targetRectEl.getBoundingClientRect === "function" ? targetRectEl.getBoundingClientRect() : null;
+      const newHeight = (newRect && newRect.height > 0) ? newRect.height : (targetRectEl.offsetHeight || 0);
       const heightDrop = Math.max(0, f.oldHeight - newHeight);
       const afterRowRect = typeof f.rowEl.getBoundingClientRect === "function" ? f.rowEl.getBoundingClientRect() : null;
       const afterRowH = (afterRowRect && afterRowRect.height > 0) ? afterRowRect.height : (f.rowEl.offsetHeight || 0);

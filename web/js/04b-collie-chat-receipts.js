@@ -288,9 +288,24 @@
   }
   function patchInPlaceReceiptsInPlace(oldWrap, newWrap) {
     if (!oldWrap || !newWrap) return null;
+    const isDecNode = (el) => !!(el && (el.classList?.contains?.("reply-receipt") || el.classList?.contains?.("reply-receipt-wrap")));
     const oKids = [...(oldWrap.children || [])];
     const nKids = [...(newWrap.children || [])];
-    if (!oKids.length || oKids.length !== nKids.length) return null;
+    if (!oKids.length || !nKids.length) return null;
+    const oHasDec = isDecNode(oKids[0]);
+    const nHasDec = isDecNode(nKids[0]);
+    if (oHasDec !== nHasDec) return null;
+    const startIdx = oHasDec ? 1 : 0;
+    const syncWrapMeta = () => {
+      for (const cls of ["has-decision-receipt", "has-older", "is-expanded"]) {
+        oldWrap.classList?.toggle?.(cls, !!newWrap.classList?.contains?.(cls));
+      }
+      for (const attr of ["aria-label", "data-ip-parent"]) {
+        const nv = newWrap.getAttribute?.(attr);
+        if (nv != null && nv !== "") oldWrap.setAttribute?.(attr, nv);
+        else oldWrap.removeAttribute?.(attr);
+      }
+    };
     const getRow = (pair) => pair?.querySelector?.(":scope > .inplace-receipt-row") || null;
     const getBtn = (pair) => {
       if (!pair) return null;
@@ -301,32 +316,50 @@
         || null;
     };
     const getReply = (pair) => pair?.querySelector?.(":scope > a.inplace-reply") || null;
-    for (let i = 0; i < oKids.length; i++) {
-      const ok = oKids[i], nk = nKids[i];
-      const oIsPair = !!ok?.classList?.contains?.("inplace-threadlet");
-      const nIsPair = !!nk?.classList?.contains?.("inplace-threadlet");
-      if (oIsPair !== nIsPair) return null;
-      const oRow = oIsPair ? getRow(ok) : (ok?.classList?.contains?.("inplace-receipt-row") ? ok : null);
-      const nRow = nIsPair ? getRow(nk) : (nk?.classList?.contains?.("inplace-receipt-row") ? nk : null);
-      if (!!oRow !== !!nRow) return null;
-      const ob = getBtn(ok), nb = getBtn(nk);
-      if (!ob || !nb) return null;
-      if ((ob.dataset?.focusMsg || "") !== (nb.dataset?.focusMsg || "")) return null;
-      if ((ob.querySelector?.(".ir-val")?.textContent || "") !== (nb.querySelector?.(".ir-val")?.textContent || "")) return null;
-      if ((ob.querySelector?.(".ir-quote")?.textContent || "") !== (nb.querySelector?.(".ir-quote")?.textContent || "")) return null;
-      const ol = ob.querySelector?.(".ir-lbl"), nl = nb.querySelector?.(".ir-lbl");
-      if (!!ol !== !!nl) return null;
-      const ot = ob.querySelector?.(".ir-time"), nt = nb.querySelector?.(".ir-time");
-      if (!!ot !== !!nt) return null;
-      const oc = ob.querySelector?.(".ir-chev"), nc = nb.querySelector?.(".ir-chev");
-      if (!!oc !== !!nc) return null;
+    let canPatchTail = oKids.length === nKids.length;
+    if (canPatchTail) {
+      for (let i = startIdx; i < oKids.length; i++) {
+        const ok = oKids[i], nk = nKids[i];
+        const oIsPair = !!ok?.classList?.contains?.("inplace-threadlet");
+        const nIsPair = !!nk?.classList?.contains?.("inplace-threadlet");
+        if (oIsPair !== nIsPair) { canPatchTail = false; break; }
+        const oRow = oIsPair ? getRow(ok) : (ok?.classList?.contains?.("inplace-receipt-row") ? ok : null);
+        const nRow = nIsPair ? getRow(nk) : (nk?.classList?.contains?.("inplace-receipt-row") ? nk : null);
+        if (!!oRow !== !!nRow) { canPatchTail = false; break; }
+        const ob = getBtn(ok), nb = getBtn(nk);
+        if (!ob || !nb) { canPatchTail = false; break; }
+        if ((ob.dataset?.focusMsg || "") !== (nb.dataset?.focusMsg || "")) { canPatchTail = false; break; }
+        if ((ob.querySelector?.(".ir-val")?.textContent || "") !== (nb.querySelector?.(".ir-val")?.textContent || "")) { canPatchTail = false; break; }
+        if ((ob.querySelector?.(".ir-quote")?.textContent || "") !== (nb.querySelector?.(".ir-quote")?.textContent || "")) { canPatchTail = false; break; }
+        const ol = ob.querySelector?.(".ir-lbl"), nl = nb.querySelector?.(".ir-lbl");
+        if (!!ol !== !!nl) { canPatchTail = false; break; }
+        const ot = ob.querySelector?.(".ir-time"), nt = nb.querySelector?.(".ir-time");
+        if (!!ot !== !!nt) { canPatchTail = false; break; }
+        const oc = ob.querySelector?.(".ir-chev"), nc = nb.querySelector?.(".ir-chev");
+        if (!!oc !== !!nc) { canPatchTail = false; break; }
+      }
     }
-    const nextAria = newWrap.getAttribute?.("aria-label");
-    if (nextAria != null && oldWrap.getAttribute?.("aria-label") !== nextAria) {
-      oldWrap.setAttribute?.("aria-label", nextAria);
-    }
+    if (!canPatchTail && !oHasDec) return null;
     let layoutChanged = false;
-    for (let i = 0; i < oKids.length; i++) {
+    if (oHasDec) {
+      const decRes = patchDecisionWrapInPlace(oKids[0], nKids[0]);
+      if (!decRes) return null;
+      if (decRes.layoutChanged) layoutChanged = true;
+    }
+    syncWrapMeta();
+    if (!canPatchTail) {
+      for (let i = startIdx; i < oKids.length; i++) {
+        if (oKids[i] && oKids[i].parentNode === oldWrap) oldWrap.removeChild(oKids[i]);
+      }
+      for (let i = startIdx; i < nKids.length; i++) {
+        if (nKids[i]) {
+          oldWrap.appendChild(nKids[i]);
+          if (typeof observeThumbs === "function") observeThumbs(nKids[i]);
+        }
+      }
+      return { patched: true, layoutChanged: true };
+    }
+    for (let i = startIdx; i < oKids.length; i++) {
       const ok = oKids[i], nk = nKids[i];
       const ob = getBtn(ok), nb = getBtn(nk);
       for (const cls of ["is-sending", "is-processing", "is-retrying", "is-queued"]) {
@@ -1881,7 +1914,7 @@
         const lblHtml = lbl ? `<span class="rr-lbl">${esc(lbl)}</span>` : "";
         const valHtml = val ? `<span class="rr-val">${esc(val)}</span>` : "";
         const gotoHtml = isSuperseded && e.pick && e.pick.by
-          ? `<button type="button" class="rr-goto-new" data-superseded-goto="${esc(e.pick.by)}">${esc(tx("collie.receiptGotoNew", "查看新提问"))}<span class="rr-goto-arrow" aria-hidden="true">→</span></button>`
+          ? `<button type="button" class="rr-goto-new" data-superseded-goto="${esc(e.pick.by)}">${esc(tx("collie.receiptGotoNew", "查看新提问"))}<span class="rr-goto-arrow" aria-hidden="true">${ICON_RE_CHEV}</span></button>`
           : "";
         const settleRequested = !isDismissed && !isSuperseded && justSettledDecisions.has(e.id);
         const justSettled = settleRequested && !receiptAnimSeen.has(e.id);

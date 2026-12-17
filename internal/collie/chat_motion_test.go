@@ -1187,12 +1187,16 @@ const mkEntry = (n, role, text, extra = {}) => ({
   hookFlipLog(row411, flipLog411b);
   const is420Collapsed = () => !!row420.querySelector(".reply-receipt");
   // Simulate scrollHeight shrink + browser scrollTop clamp when snapToBottom sets scrollTop = scrollHeight.
-  const orig420Replace = row420.querySelector(".msg").replaceChild.bind(row420.querySelector(".msg"));
-  row420.querySelector(".msg").replaceChild = (fresh, old) => {
-    const out = orig420Replace(fresh, old);
-    if (fresh?.classList?.contains?.("reply-receipt")) scroller.scrollHeight = 5920;
-    return out;
-  };
+  const msg420El = row420.querySelector(".msg");
+  const isReceiptNode = (n) => !!(n?.classList?.contains?.("reply-receipt") || n?.querySelector?.(".reply-receipt"));
+  for (const mName of ["replaceChild", "appendChild", "insertBefore"]) {
+    const orig = msg420El[mName].bind(msg420El);
+    msg420El[mName] = (fresh, ...rest) => {
+      const out = orig(fresh, ...rest);
+      if (isReceiptNode(fresh)) scroller.scrollHeight = 5920;
+      return out;
+    };
+  }
   const origSTDesc = Object.getOwnPropertyDescriptor(scroller, "scrollTop");
   let _stVal = scroller.scrollTop;
   Object.defineProperty(scroller, "scrollTop", {
@@ -1264,16 +1268,19 @@ const mkEntry = (n, role, text, extra = {}) => ({
   scroller.clientHeight = 700;
   scroller.scrollTop = 5500;
   const is430Collapsed = () => !!row430.querySelector(".reply-receipt");
-  const orig430Replace = row430.querySelector(".msg").replaceChild.bind(row430.querySelector(".msg"));
-  row430.querySelector(".msg").replaceChild = (fresh, old) => {
-    const out = orig430Replace(fresh, old);
-    if (fresh?.classList?.contains?.("reply-receipt")) {
-      // Simulate single-line row shrink (-12.2px) + same-frame #super-working mount (+50px) + #pending-wrap hide (+42px clientHeight)
-      scroller.scrollHeight = 6237.8;
-      scroller.clientHeight = 742;
-    }
-    return out;
-  };
+  const msg430El = row430.querySelector(".msg");
+  for (const mName of ["replaceChild", "appendChild", "insertBefore"]) {
+    const orig = msg430El[mName].bind(msg430El);
+    msg430El[mName] = (fresh, ...rest) => {
+      const out = orig(fresh, ...rest);
+      if (isReceiptNode(fresh)) {
+        // Simulate single-line row shrink (-12.2px) + same-frame #super-working mount (+50px) + #pending-wrap hide (+42px clientHeight)
+        scroller.scrollHeight = 6237.8;
+        scroller.clientHeight = 742;
+      }
+      return out;
+    };
+  }
   mockRectOverride = (node) => {
     if (node === scroller) return { top: 56, bottom: 56 + scroller.clientHeight, left: 0, right: 900, width: 900, height: scroller.clientHeight };
     if (node === wkEl) return { top: 690, bottom: 740, left: 0, right: 900, width: 900, height: 50 };
@@ -1310,15 +1317,18 @@ const mkEntry = (n, role, text, extra = {}) => ({
   scroller.clientHeight = 700;
   scroller.scrollTop = 5700;
   const is432Collapsed = () => !!row432.querySelector(".reply-receipt");
-  const orig432Replace = row432.querySelector(".msg").replaceChild.bind(row432.querySelector(".msg"));
-  row432.querySelector(".msg").replaceChild = (fresh, old) => {
-    const out = orig432Replace(fresh, old);
-    if (fresh?.classList?.contains?.("reply-receipt")) {
-      // clientHeight unchanged (0); scrollHeight grows net +37.8px (50 - 12.2)
-      scroller.scrollHeight = 6437.8;
-    }
-    return out;
-  };
+  const msg432El = row432.querySelector(".msg");
+  for (const mName of ["replaceChild", "appendChild", "insertBefore"]) {
+    const orig = msg432El[mName].bind(msg432El);
+    msg432El[mName] = (fresh, ...rest) => {
+      const out = orig(fresh, ...rest);
+      if (isReceiptNode(fresh)) {
+        // clientHeight unchanged (0); scrollHeight grows net +37.8px (50 - 12.2)
+        scroller.scrollHeight = 6437.8;
+      }
+      return out;
+    };
+  }
   mockRectOverride = (node) => {
     if (node === scroller) return { top: 56, bottom: 756, left: 0, right: 900, width: 900, height: 700 };
     if (node === wkEl) return { top: 706, bottom: 756, left: 0, right: 900, width: 900, height: 50 };

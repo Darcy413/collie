@@ -804,7 +804,7 @@ function runSuite(label, appSrc) {
       assert.equal(replaceChildOnThread, 0, label + " [1c]: tail append in same topic performs 0 row replaceChild");
       assert.strictEqual(msg5.querySelector(".re"), re5Before, label + " [1c]: e5 .re button reused in place when thread count grows");
       assert.strictEqual(msg5.querySelector("p"), msg5BodyBefore, label + " [1c]: e5 body paragraph NOT torn down on quote count bump");
-      assert.ok((msg5.querySelector(".re-tail")?.textContent || "").includes("3"), label + " [1c]: e5 .re-tail reflects new count 3");
+      assert.ok(msg5.querySelector(".re-tail svg") && !/\d/.test(msg5.querySelector(".re-tail")?.textContent || ""), label + " [1c]: e5 .re-tail stays a clean count-free chevron");
     }
 
     // ═══════════════════════════════════════════════════════════════════════

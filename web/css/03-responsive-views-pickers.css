@@ -1035,6 +1035,14 @@ a.foot-status:focus-visible { outline: none; box-shadow: 0 0 0 2.5px color-mix(i
     --say-cont-pt: 22px;
     margin-top: calc(24px - var(--thread-gap));
   }
+  #v-collie .thread > .say:not(.working-row) + .say.cont.is-same-topic {
+    --say-cont-pt: 0px;
+    margin-top: calc(12px - var(--thread-gap));
+  }
+  #v-collie .thread > :is(.mine, .say:not(.working-row)) + .say.is-topic-switch:not(.cont) {
+    --say-cont-pt: 22px;
+    margin-top: calc(26px - var(--thread-gap));
+  }
   #v-collie .say > .msg.flash::before {
     --flash-pad-x: 9px;
     --flash-pad-y: 7px;

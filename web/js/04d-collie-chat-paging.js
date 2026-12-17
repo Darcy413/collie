@@ -1475,6 +1475,12 @@
     const sourceId = opts?.sourceId || rawId;
     let targetId = resolveVisibleEntryId(opts?.targetId || rawId, allKnownEntries());
     if (!targetId) return;
+    if (typeof expandCollieFoldForEntry === "function") {
+      expandCollieFoldForEntry(targetId, { lock: true, noAnim: true, skipScrollAnchor: true });
+      if (sourceId && sourceId !== targetId) {
+        expandCollieFoldForEntry(sourceId, { lock: true, noAnim: true, skipScrollAnchor: true });
+      }
+    }
     const originSc = $("#super-thread")?.parentElement;
     let originEntryId = typeof opts?.recordReturn === "string" ? opts.recordReturn : (opts?.originEntryId || "");
     if (opts?.recordReturn && !jumpReturnOrigin && originSc && view === "collie" && anchorWin && !originEntryId && typeof captureCollieAnchor === "function") {
@@ -1561,6 +1567,12 @@
       cancelActiveJump();
       toast(tx("collie.msgTooOld", "这条消息太早了，已经不在这里"));
       return;
+    }
+    if (typeof expandCollieFoldForEntry === "function") {
+      expandCollieFoldForEntry(targetId, { lock: true, noAnim: true, skipScrollAnchor: true });
+      if (sourceId && sourceId !== targetId) {
+        expandCollieFoldForEntry(sourceId, { lock: true, noAnim: true, skipScrollAnchor: true });
+      }
     }
     ScrollController.releaseBottomStick({ cancelRAF: true });
     const box = $("#super-thread");
@@ -1937,8 +1949,351 @@
     }
     return true;
   }
+  const COLLIE_FOLD_TRIGGER_PX = 560;
+  const COLLIE_FOLD_COLLAPSED_PX = 420;
+  const COLLIE_FOLD_MAX_SET = 400;
+  const collieFoldCollapsedIds = new Set();
+  const collieFoldUserExpandedIds = new Set();
+  const collieFoldExemptIds = new Set();
+  const collieFoldEvaluatedIds = new Set();
+  let collieFoldBootMaxNum = 0;
+  let collieFoldIO = null;
+  let collieFoldIORoot = null;
+  function capCollieFoldSet(set, val) {
+    if (!val || set.has(val)) return;
+    if (set.size >= COLLIE_FOLD_MAX_SET) {
+      const oldest = set.values().next().value;
+      if (oldest !== undefined) set.delete(oldest);
+    }
+    set.add(val);
+  }
+  function isCollieEntryUnreadForFold(entryId) {
+    const n = entryIdNum(entryId);
+    if (n <= 0) return false;
+    const markN = sessionUnreadMarkerId ? entryIdNum(sessionUnreadMarkerId) : 0;
+    if (markN > 0 && n >= markN) return true;
+    const readN = readCursorId ? entryIdNum(readCursorId) : 0;
+    if (readN > 0 && n > readN) return true;
+    return false;
+  }
+  function resolveBottomMostCollieFoldId() {
+    const list = liveChatEntries();
+    const adjacent = typeof computeAdjacentInPlaceKeys === "function" ? computeAdjacentInPlaceKeys(list) : null;
+    for (let i = list.length - 1; i >= 0; i--) {
+      const x = list[i];
+      if (!x) continue;
+      if (x.role === "event" && x.tone === "spawn") continue;
+      if (isHiddenSuperEntry(x) && !(adjacent && isAdjacentInPlaceEntry(x, adjacent))) continue;
+      return x.id || "";
+    }
+    return "";
+  }
+  function isCollieMsgExemptFromFold(msgEl, entryId, bottomMostId) {
+    if (!entryId) return true;
+    if (entryId === bottomMostId) {
+      capCollieFoldSet(collieFoldExemptIds, entryId);
+      return true;
+    }
+    if (collieFoldExemptIds.has(entryId) || collieFoldUserExpandedIds.has(entryId)) return true;
+    if (isCollieEntryUnreadForFold(entryId)) {
+      capCollieFoldSet(collieFoldExemptIds, entryId);
+      return true;
+    }
+    const n = entryIdNum(entryId);
+    if (collieFoldBootMaxNum > 0 && n > collieFoldBootMaxNum) {
+      capCollieFoldSet(collieFoldExemptIds, entryId);
+      return true;
+    }
+    if (msgEl?.querySelector?.(":scope > .decision-wrap, :scope > .reply-opts:not(.is-done)")) {
+      return true;
+    }
+    if (msgEl?.closest?.(".say")?.hasAttribute?.("data-enter")) {
+      capCollieFoldSet(collieFoldExemptIds, entryId);
+      return true;
+    }
+    return false;
+  }
+  function collieFoldBodyNodes(msgEl) {
+    if (!msgEl) return [];
+    const out = [];
+    for (let ch = msgEl.firstElementChild; ch; ch = ch.nextElementSibling) {
+      const cl = ch.classList;
+      if (cl?.contains?.("src-badge") || cl?.contains?.("re")) continue;
+      if (cl?.contains?.("cf-toggle") || cl?.contains?.("msg-acts") || cl?.contains?.("inplace-receipts")
+        || cl?.contains?.("decision-wrap") || cl?.contains?.("reply-opts")
+        || cl?.contains?.("reply-receipt") || cl?.contains?.("reply-receipt-wrap")
+        || (cl?.contains?.("reply-inline") && cl?.contains?.("is-comment"))) {
+        continue;
+      }
+      out.push(ch);
+    }
+    return out;
+  }
+  function measureCollieBodyHeight(msgEl) {
+    if (!msgEl) return 0;
+    const cfBody = msgEl.querySelector?.(":scope > .cf-body");
+    if (cfBody) {
+      const sh = Number(cfBody.scrollHeight) || 0;
+      const oh = Number(cfBody.offsetHeight) || 0;
+      return Math.max(sh, oh);
+    }
+    const nodes = collieFoldBodyNodes(msgEl);
+    if (!nodes.length) return 0;
+    const first = nodes[0], last = nodes[nodes.length - 1];
+    if (typeof first.getBoundingClientRect === "function" && typeof last.getBoundingClientRect === "function") {
+      const r0 = first.getBoundingClientRect();
+      const r1 = last.getBoundingClientRect();
+      if (r0 && r1 && Number.isFinite(r0.top) && Number.isFinite(r1.bottom)) {
+        const span = Math.round(r1.bottom - r0.top);
+        if (span > 0) return span;
+      }
+    }
+    let sum = 0;
+    for (let i = 0; i < nodes.length; i++) sum += Number(nodes[i].offsetHeight) || 0;
+    return sum;
+  }
+  function unwrapCollieBodyFold(msgEl) {
+    if (!msgEl || !msgEl.classList?.contains?.("is-collie-fold")) return false;
+    const cfBody = msgEl.querySelector?.(":scope > .cf-body");
+    const cfToggle = msgEl.querySelector?.(":scope > .cf-toggle");
+    if (cfBody && cfBody.parentNode === msgEl) {
+      while (cfBody.firstChild) {
+        msgEl.insertBefore(cfBody.firstChild, cfBody);
+      }
+      msgEl.removeChild(cfBody);
+    }
+    if (cfToggle && cfToggle.parentNode === msgEl) {
+      msgEl.removeChild(cfToggle);
+    }
+    msgEl.classList.remove("is-collie-fold", "is-expanded", "is-just-expanded", "is-just-collapsed");
+    return true;
+  }
+  function syncCollieFoldToggleLabels(msgEl) {
+    const btn = msgEl?.querySelector?.(":scope > .cf-toggle");
+    if (!btn) return;
+    const more = btn.querySelector?.(".cf-more");
+    const less = btn.querySelector?.(".cf-less");
+    const wantMore = tx("collie.longFoldExpand", "展开全文");
+    const wantLess = tx("collie.longFoldCollapse", "收起");
+    if (more && more.textContent !== wantMore) more.textContent = wantMore;
+    if (less && less.textContent !== wantLess) less.textContent = wantLess;
+  }
+  function wrapCollieBodyFold(msgEl, entryId, expanded = false) {
+    if (!msgEl || !entryId || typeof document?.createElement !== "function") return false;
+    if (msgEl.querySelector?.(":scope > .cf-body")) {
+      syncCollieFoldToggleLabels(msgEl);
+      msgEl.classList.toggle("is-expanded", !!expanded);
+      const btn = msgEl.querySelector?.(":scope > .cf-toggle");
+      btn?.setAttribute?.("aria-expanded", expanded ? "true" : "false");
+      return false;
+    }
+    const nodes = collieFoldBodyNodes(msgEl);
+    if (!nodes.length) return false;
+    const first = nodes[0];
+    const bodyId = "cf-" + entryId;
+    const bodyEl = document.createElement("div");
+    bodyEl.className = "cf-body";
+    bodyEl.id = bodyId;
+    msgEl.insertBefore(bodyEl, first);
+    for (let i = 0; i < nodes.length; i++) bodyEl.appendChild(nodes[i]);
+    if (typeof bodyEl.addEventListener === "function") {
+      bodyEl.addEventListener("scroll", () => {
+        if (!msgEl.classList?.contains?.("is-expanded") && (bodyEl.scrollTop || 0) > 0) {
+          bodyEl.scrollTop = 0;
+          setCollieMsgFoldExpanded(msgEl, true, { noAnim: true });
+        }
+      }, { passive: true });
+    }
+    const toggleBtn = document.createElement("button");
+    toggleBtn.type = "button";
+    toggleBtn.className = "cf-toggle";
+    toggleBtn.setAttribute("data-collie-fold", "");
+    toggleBtn.setAttribute("aria-expanded", expanded ? "true" : "false");
+    toggleBtn.setAttribute("aria-controls", bodyId);
+    toggleBtn.innerHTML = `<span class="cf-more">${esc(tx("collie.longFoldExpand", "展开全文"))}</span><span class="cf-less">${esc(tx("collie.longFoldCollapse", "收起"))}</span>${ICON_EXT_QUOTE_CHEV}`;
+    const insertAfterRef = bodyEl.nextElementSibling || null;
+    if (insertAfterRef && insertAfterRef.parentNode === msgEl) msgEl.insertBefore(toggleBtn, insertAfterRef);
+    else msgEl.appendChild(toggleBtn);
+    msgEl.classList.add("is-collie-fold");
+    msgEl.classList.toggle("is-expanded", !!expanded);
+    return true;
+  }
+  function setCollieMsgFoldExpanded(msgEl, expanded, opts = {}) {
+    if (!msgEl || !msgEl.classList?.contains?.("is-collie-fold")) return false;
+    const want = !!expanded;
+    const was = msgEl.classList.contains("is-expanded");
+    const btn = msgEl.querySelector?.(":scope > .cf-toggle") || null;
+    const id = msgEl.dataset?.id || "";
+    if (id) {
+      if (want) capCollieFoldSet(collieFoldUserExpandedIds, id);
+      else collieFoldUserExpandedIds.delete(id);
+    }
+    if (want === was) {
+      btn?.setAttribute?.("aria-expanded", want ? "true" : "false");
+      return false;
+    }
+    const sc = msgEl.closest?.(".viewer.chatbg") || (view === "collie" ? viewScroller("collie") : null);
+    const canAnchor = !opts.skipScrollAnchor && sc && sc.clientHeight > 0
+      && typeof sc.getBoundingClientRect === "function"
+      && typeof msgEl.getBoundingClientRect === "function";
+    const sr = canAnchor ? sc.getBoundingClientRect() : null;
+    const msgTop0 = canAnchor ? msgEl.getBoundingClientRect().top : 0;
+    const btnTop0 = canAnchor && typeof btn?.getBoundingClientRect === "function" ? btn.getBoundingClientRect().top : null;
+    const topVisible = canAnchor && sr && msgTop0 >= sr.top + 8;
+
+    msgEl.classList.toggle("is-expanded", want);
+    btn?.setAttribute?.("aria-expanded", want ? "true" : "false");
+    clearTimeout(msgEl._cfAnimTimer);
+    msgEl._cfAnimTimer = 0;
+    msgEl.classList.remove("is-just-expanded", "is-just-collapsed");
+    if (!opts.noAnim && !prefersReducedMotion()) {
+      const cls = want ? "is-just-expanded" : "is-just-collapsed";
+      msgEl.classList.add(cls);
+      msgEl._cfAnimTimer = setTimeout(() => {
+        msgEl._cfAnimTimer = 0;
+        msgEl.classList.remove(cls);
+      }, want ? 190 : 150);
+    }
+    if (canAnchor && sr && sr.height > 0) {
+      const msgAfter = msgEl.getBoundingClientRect();
+      let dy = 0;
+      if (want || topVisible) {
+        dy = msgAfter.top - msgTop0;
+      } else {
+        const btnAfter = typeof btn?.getBoundingClientRect === "function" ? btn.getBoundingClientRect() : null;
+        const btnOff = btnAfter ? (btnAfter.top - msgAfter.top) : 0;
+        const desiredTop = typeof btnTop0 === "number" ? (btnTop0 - btnOff) : (sr.top + 16);
+        const maxTop = Math.max(sr.top + 16, sr.bottom - (msgAfter.height || 0) - 12);
+        const targetTop = Math.max(sr.top + 16, Math.min(maxTop, desiredTop));
+        dy = msgAfter.top - targetTop;
+      }
+      if (Math.abs(dy) >= 0.5) {
+        ScrollController.restoreGeometry(sc, { scrollTop: sc.scrollTop + dy });
+        updateSuperJump();
+        captureViewScroll("collie", null, navCur);
+        syncCollieResizeBaseline();
+      }
+    }
+    return true;
+  }
+  function expandCollieFoldForEntry(entryId, opts = {}) {
+    const id = String(entryId || "").trim();
+    if (!id) return false;
+    capCollieFoldSet(collieFoldUserExpandedIds, id);
+    if (opts.lock !== false) capCollieFoldSet(collieFoldExemptIds, id);
+    const box = $("#super-thread");
+    const msgEl = box?.querySelector?.(`.msg.assistant[data-id="${CSS.escape(id)}"]`);
+    if (msgEl && msgEl.classList?.contains?.("is-collie-fold") && !msgEl.classList.contains("is-expanded")) {
+      return setCollieMsgFoldExpanded(msgEl, true, opts);
+    }
+    return false;
+  }
+  function ensureCollieFoldObserver(scroller) {
+    if (!scroller || typeof IntersectionObserver !== "function") return null;
+    if (collieFoldIO && collieFoldIORoot === scroller) return collieFoldIO;
+    try { collieFoldIO?.disconnect?.(); } catch {}
+    collieFoldIORoot = scroller;
+    collieFoldIO = new IntersectionObserver((entries, io) => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+        const msgEl = entry.target;
+        io.unobserve(msgEl);
+        const id = msgEl?.dataset?.id || "";
+        if (id && !msgEl.classList?.contains?.("is-collie-fold")) {
+          capCollieFoldSet(collieFoldExemptIds, id);
+        }
+      }
+    }, { root: scroller, threshold: 0.01 });
+    return collieFoldIO;
+  }
+  function markVisibleCollieEntriesInViewport(scroller, box = $("#super-thread")) {
+    if (!scroller || !box || scroller.clientHeight <= 0 || typeof scroller.getBoundingClientRect !== "function") return;
+    const sr = scroller.getBoundingClientRect();
+    if (!sr || sr.height <= 0) return;
+    for (const row of box.children || []) {
+      if (!row?.classList?.contains?.("say")) continue;
+      const msgEl = row.querySelector?.(":scope > .msg.assistant[data-id]") || row.querySelector?.(".msg.assistant[data-id]");
+      if (!msgEl || msgEl.classList?.contains?.("is-collie-fold")) continue;
+      const id = msgEl.dataset?.id || "";
+      if (!id || collieFoldExemptIds.has(id)) continue;
+      if (typeof msgEl.getBoundingClientRect !== "function") continue;
+      const r = msgEl.getBoundingClientRect();
+      if (r && r.bottom > sr.top && r.top < sr.bottom) {
+        capCollieFoldSet(collieFoldExemptIds, id);
+      }
+    }
+  }
+  function syncCollieHistoryFolds(box, scroller, opts = null) {
+    if (!box || view !== "collie") return false;
+    const sc = scroller || box.parentElement;
+    const liveList = liveChatEntries();
+    if (collieFoldBootMaxNum === 0 && liveList.length) {
+      let maxN = 0;
+      for (let i = 0; i < liveList.length; i++) {
+        const n = entryIdNum(liveList[i]?.id);
+        if (n > maxN) maxN = n;
+      }
+      if (maxN > 0) collieFoldBootMaxNum = maxN;
+    }
+    const bottomMostId = resolveBottomMostCollieFoldId();
+    if (bottomMostId) capCollieFoldSet(collieFoldExemptIds, bottomMostId);
+    const canMeasure = !!(sc && sc.clientHeight > 0);
+    const io = canMeasure ? ensureCollieFoldObserver(sc) : null;
+    let mutated = false;
+    for (const row of box.children || []) {
+      if (!row?.classList?.contains?.("say") || row.classList.contains("working-row")) continue;
+      const msgEl = row.querySelector?.(":scope > .msg.assistant[data-id]") || row.querySelector?.(".msg.assistant[data-id]");
+      if (!msgEl) continue;
+      const id = msgEl.dataset?.id || "";
+      if (!id) continue;
+      if (msgEl.classList?.contains?.("is-collie-fold")) {
+        syncCollieFoldToggleLabels(msgEl);
+        if (collieFoldUserExpandedIds.has(id) || msgEl.querySelector?.(":scope > .decision-wrap") || id === bottomMostId) {
+          if (!msgEl.classList.contains("is-expanded")) {
+            msgEl.classList.add("is-expanded");
+            msgEl.querySelector?.(":scope > .cf-toggle")?.setAttribute?.("aria-expanded", "true");
+            mutated = true;
+          }
+        }
+        continue;
+      }
+      if (collieFoldCollapsedIds.has(id)) {
+        const wantExp = collieFoldUserExpandedIds.has(id) || !!msgEl.querySelector?.(":scope > .decision-wrap") || id === bottomMostId;
+        if (wrapCollieBodyFold(msgEl, id, wantExp)) mutated = true;
+        continue;
+      }
+      if (isCollieMsgExemptFromFold(msgEl, id, bottomMostId)) {
+        capCollieFoldSet(collieFoldEvaluatedIds, id);
+        continue;
+      }
+      if (!canMeasure) continue;
+      if (!collieFoldEvaluatedIds.has(id)) {
+        const h = measureCollieBodyHeight(msgEl);
+        if (h > 0) {
+          capCollieFoldSet(collieFoldEvaluatedIds, id);
+          if (h > COLLIE_FOLD_TRIGGER_PX) {
+            capCollieFoldSet(collieFoldCollapsedIds, id);
+            if (wrapCollieBodyFold(msgEl, id, false)) mutated = true;
+            continue;
+          }
+        }
+      }
+      if (io && !collieFoldExemptIds.has(id)) {
+        try { io.observe(msgEl); } catch {}
+      }
+    }
+    return mutated;
+  }
   if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
     document.addEventListener("click", (ev) => {
+      const cfBtn = ev.target?.closest?.("[data-collie-fold]");
+      if (cfBtn) {
+        const msg = cfBtn.closest?.(".msg.assistant.is-collie-fold");
+        if (!msg) return;
+        ev.preventDefault();
+        setCollieMsgFoldExpanded(msg, !msg.classList.contains("is-expanded"));
+        return;
+      }
       const btn = ev.target?.closest?.("[data-user-fold]");
       if (btn) {
         const msg = btn.closest?.(".msg.user.is-user-fold");
@@ -1957,6 +2312,12 @@
       setExternalQuoteExpanded(eqBtn, !eqBtn.classList.contains("is-expanded"));
     });
     document.addEventListener("focusin", (ev) => {
+      const cfBody = ev.target?.closest?.(".msg.assistant.is-collie-fold:not(.is-expanded) .cf-body");
+      if (cfBody) {
+        const msg = cfBody.closest?.(".msg.assistant.is-collie-fold");
+        if (msg) setCollieMsgFoldExpanded(msg, true);
+        return;
+      }
       const body = ev.target?.closest?.(".msg.user.is-user-fold:not(.is-expanded) .uf-body");
       if (!body) return;
       const msg = body.closest?.(".msg.user.is-user-fold");

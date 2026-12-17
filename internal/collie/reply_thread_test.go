@@ -540,8 +540,8 @@ const settle = async (n = 8) => { for (let i = 0; i < n; i++) await flush(); };
     "branched e14 renders Plan A button.re opening thread e10"
   );
   assert.ok(
-    mainHtml.includes('<span class="re-topic">话题抽屉精简版怎么设计</span><span class="re-snip">主聊只在形成多轮往返时轻露一行入口。</span><span class="re-tail" aria-hidden="true">5<svg'),
-    "Plan A quote bar shows topic title · snippet + hover count tail"
+    mainHtml.includes('<span class="re-topic">话题抽屉精简版怎么设计</span><span class="re-snip">主聊只在形成多轮往返时轻露一行入口。</span><span class="re-tail" aria-hidden="true"><svg'),
+    "Plan A quote bar shows topic title · snippet + lightweight chevron tail"
   );
   // Plan A time-gap rule: returning to the same topic after >10min renders a top quote bar, while the immediate follow-up stays silent.
   const gapEntries = [

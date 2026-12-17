@@ -762,6 +762,8 @@
       "collie.pinnedMsg": "书签消息",
       "collie.userMsgExpand": "展开全文",
       "collie.userMsgCollapse": "收起",
+      "collie.longFoldExpand": "展开全文",
+      "collie.longFoldCollapse": "收起",
       "collie.pending": "待处理",
       "collie.needsDecision": "待拍板",
       "collie.todoCue": "待处理",
@@ -1508,8 +1510,8 @@
       "timer.runSt.silent": "静默",
       "timer.runSt.skipped": "跳过",
       "timer.runSt.failed": "失败",
-      "timer.runViewReply": "查看回复 ↗",
-      "timer.runViewWorker": "看任务 ↗",
+      "timer.runViewReply": "查看回复 ›",
+      "timer.runViewWorker": "看任务 ›",
 
       // ── Inbox
       "inbox.stQueued": "排队",
@@ -3891,6 +3893,8 @@
       "collie.pinnedMsg": "Bookmarked message",
       "collie.userMsgExpand": "Show more",
       "collie.userMsgCollapse": "Show less",
+      "collie.longFoldExpand": "Show full message",
+      "collie.longFoldCollapse": "Show less",
       "collie.pending": "Pending",
       "collie.needsDecision": "Needs decision",
       "collie.todoCue": "To do",
@@ -4637,8 +4641,8 @@
       "timer.runSt.silent": "Silent",
       "timer.runSt.skipped": "Skipped",
       "timer.runSt.failed": "Failed",
-      "timer.runViewReply": "View reply ↗",
-      "timer.runViewWorker": "View task ↗",
+      "timer.runViewReply": "View reply ›",
+      "timer.runViewWorker": "View task ›",
 
       // ── Inbox
       "inbox.stQueued": "Queued",

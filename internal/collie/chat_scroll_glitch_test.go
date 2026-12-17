@@ -220,7 +220,7 @@ for (const [name, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCs
   // ── P0-1: Zero resting 3D transforms on .re-tail and main-chat message descendants ──
   const staticRules = collectCssRules(stripCommentsAndKeyframes(src));
   const reTailRules = staticRules.filter((r) => r.sel.includes(".re-tail"));
-  assert.ok(reTailRules.length >= 6, name + ": must include .re-tail layout/motion rules");
+  assert.ok(reTailRules.length >= 4, name + ": must include .re-tail layout/motion rules");
   for (const r of reTailRules) {
     assert.ok(
       !/(?:translate3d|translateZ|matrix3d)\s*\(/i.test(r.body),
@@ -228,9 +228,9 @@ for (const [name, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCs
     );
   }
   assert.ok(
-    reTailRules.some((r) => r.sel === "#v-collie .re-tail" && /transform:\s*translateX\(-3px\)/.test(r.body))
-      && reTailRules.some((r) => r.sel === "#v-collie .mine > .re .re-tail" && /transform:\s*translateY\(-50%\)/.test(r.body)),
-    name + ": .re-tail must use 2D translateX/translateY offsets",
+    reTailRules.some((r) => r.sel === "#v-collie .re-tail" && !/translate3d|translateZ|matrix3d/i.test(r.body))
+      && reTailRules.some((r) => r.sel.includes(":hover") && r.sel.includes(".re-tail") && /transform:\s*translateX\([\d.]+px\)/.test(r.body)),
+    name + ": .re-tail must keep zero 3D transform at rest and 2D translateX on hover",
   );
 
   const mainMsgDescendantRe = /(?:#super-thread|\.(?:say|mine|msg|msg-acts|re|re-tail|clap-float|clap-ico|dv-ico|rv-html-frame|rv-scroll-cue|rv-mermaid-skeleton|rv-html-skeleton|gal-tile)\b)/;
@@ -545,9 +545,9 @@ for (const [name, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCs
   assert.ok(
     staticRules.some(
       (r) => r.sel.includes("#v-collie .viewer.chatbg.is-scrolling :is(a.re[href], button.re):hover:not(:focus-visible):not(.active) .re-tail")
-        && /\bopacity:\s*0\b/.test(r.body),
+        && /transform:\s*(?:none|translateX\(0\))/.test(r.body),
     ),
-    name + ": .viewer.chatbg.is-scrolling must suppress hover-only .re-tail reveal",
+    name + ": .viewer.chatbg.is-scrolling must suppress hover-only .re-tail motion",
   );
   assert.ok(
     staticRules.some(

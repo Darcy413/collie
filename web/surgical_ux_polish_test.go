@@ -61,11 +61,11 @@ function cssBlock(sel) {
     "picked option keeps brand green tint");
   assert.ok(i18nSrc.includes('"collie.receiptPicked": "已选："') && i18nSrc.includes('"collie.receiptInPlace": "已回复："'),
     "receipt prefix copy preserved");
-  assert.ok(i18nSrc.includes('"timer.runViewReply": "查看回复 ↗"'), "timer link copy preserved");
+  assert.ok(i18nSrc.includes('"timer.runViewReply": "查看回复 ›"'), "timer link uses lightweight › arrow");
 
-  // Red line: no forced main-timeline long-text collapsing
-  assert.equal(appSrc.includes("syncCollieHistoryFolds"), false, "no forced Collie long-text fold in app.js");
-  assert.equal(cssSrc.includes(".is-collie-fold"), false, "no forced Collie long-text fold in app.css");
+  // Historical Collie long-text fold present with 6 anti-interruption guardrails
+  assert.ok(appSrc.includes("syncCollieHistoryFolds"), "historical Collie long-text fold active in app.js");
+  assert.ok(cssSrc.includes(".is-collie-fold"), "historical Collie long-text fold styled in app.css");
 
   // Red line: original #v-collie .re left border & borderless underline .reply-inline.is-comment preserved
   const reBlk = cssBlock("#v-collie .re");

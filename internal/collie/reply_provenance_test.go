@@ -393,7 +393,7 @@ function runSuite(label, appSrc) {
     const afterStart = html.slice(rowStart);
     const nextRow = afterStart.slice(1).search(/<div class="(?:say|mine|time-sep|day-sep)\b/);
     const rowHtml = nextRow >= 0 ? afterStart.slice(0, nextRow + 1) : afterStart;
-    const m = rowHtml.match(/<(?:button|a|div)[^>]*class="re"[\s\S]*?<\/(?:button|a|div)>/);
+    const m = rowHtml.match(/<(?:button|a|div)[^>]*class="re(?:\s+[^"]*)?"[\s\S]*?<\/(?:button|a|div)>/);
     return m ? m[0] : "";
   };
 

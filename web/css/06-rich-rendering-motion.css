@@ -747,6 +747,21 @@
 :is(.reply-receipt, .reply-receipt-wrap) + .inplace-receipts {
   margin-top: 4px;
 }
+.inplace-receipts > .reply-receipt,
+.inplace-receipts > .reply-receipt-wrap {
+  margin: 0;
+}
+.inplace-receipts > :is(.reply-receipt, .reply-receipt-wrap) + .inplace-threadlet,
+.inplace-receipts > :is(.reply-receipt, .reply-receipt-wrap) + .ip-more {
+  padding-top: 6px;
+  border-top: 1px solid color-mix(in srgb, var(--line) 72%, transparent);
+}
+.inplace-receipts .reply-receipt-reply {
+  padding-inline-start: 0;
+}
+.inplace-receipts .reply-receipt-reply::before {
+  content: none;
+}
 .reply-receipt-wrap:has(> .silent-ack-slot[data-msg-state="processing"]:not([data-msg-reason])):not(.has-reply):not(:has(> .reply-receipt[open])),
 .reply-receipt-wrap.has-reaction:not(.has-msg-state):not(.has-reply):not(:has(> .reply-receipt[open])) {
   flex-wrap: nowrap;
@@ -1825,7 +1840,8 @@ html.is-idle .inplace-receipt .rr-ico {
   cursor: pointer;
   transition: border-color .14s ease, color .14s ease, background .14s ease;
 }
-.rr-goto-new .rr-goto-arrow { font-size: 12px; line-height: 1; }
+.rr-goto-new .rr-goto-arrow { display: inline-flex; align-items: center; line-height: 1; }
+.rr-goto-new .rr-goto-arrow svg { width: 11px; height: 11px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
 .rr-goto-new:hover { border-color: var(--fg-3); color: var(--fg); background: var(--bg-3); }
 .rr-goto-new:focus-visible { outline: none; box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--fg) 14%, transparent); }
 @media (max-width: 480px) {
@@ -3724,9 +3740,9 @@ details.md-fold[open] > summary::before { transform: rotate(90deg); }
 .md-metric-delta {
   margin: 1px 0 0;
   font-size: 12px;
-  font-weight: 500;
-  line-height: 1.35;
-  color: var(--md-metric-sub);
+  font-weight: 450;
+  line-height: 1.38;
+  color: var(--fg-3);
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
   word-break: normal;
