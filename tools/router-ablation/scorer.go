@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"math/rand"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -359,6 +360,59 @@ func ParseCommands(out ModelOutput, bin string) []ParsedCommand {
 	return parsed
 }
 
+// ExtractShellExecBins collects lowercase basenames of non-collie shell executables
+// invoked as leading command tokens across all emitted command segments.
+func ExtractShellExecBins(out ModelOutput, bin string) map[string]bool {
+	if bin == "" {
+		bin = "collie"
+	}
+	found := map[string]bool{}
+	for _, rawLine := range out.Commands {
+		checkLine := rawLine
+		if quotedHeredocRe.MatchString(rawLine) {
+			if nl := strings.IndexByte(rawLine, '\n'); nl >= 0 {
+				checkLine = rawLine[:nl]
+			}
+		}
+		for _, seg := range splitShellSegments(checkLine) {
+			toks, _ := tokenizeShell(seg)
+			idx := 0
+			for idx < len(toks) && isEnvAssignmentToken(toks[idx]) {
+				idx++
+			}
+			if idx >= len(toks) {
+				continue
+			}
+			cmdTok := toks[idx]
+			if isBinToken(cmdTok, bin) {
+				continue
+			}
+			base := strings.ToLower(strings.TrimSpace(filepath.Base(cmdTok)))
+			if base != "" && base != "." && base != "/" {
+				found[base] = true
+			}
+		}
+	}
+	return found
+}
+
+func isEnvAssignmentToken(tok string) bool {
+	eq := strings.IndexByte(tok, '=')
+	if eq <= 0 {
+		return false
+	}
+	for i := 0; i < eq; i++ {
+		c := tok[i]
+		if i == 0 && !(c == '_' || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) {
+			return false
+		}
+		if !(c == '_' || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
+			return false
+		}
+	}
+	return true
+}
+
 // EvaluateHardChecks scores deterministic contract compliance on a single trial.
 func EvaluateHardChecks(c EvalCase, out ModelOutput) HardCheckResult {
 	hc := c.HardChecks
@@ -399,6 +453,9 @@ func EvaluateHardChecks(c EvalCase, out ModelOutput) HardCheckResult {
 	for _, cmd := range cmds {
 		fc := cmd.FullCommand()
 		cmdSet[fc] = true
+		if sp := strings.IndexByte(cmd.Subcommand, ' '); sp > 0 {
+			cmdSet[strings.ToLower(strings.TrimSpace(cmd.Bin))+" "+strings.ToLower(cmd.Subcommand[:sp])] = true
+		}
 		for f := range cmd.Flags {
 			flagSet[f] = true
 			if f == "--approval-token" {
@@ -430,6 +487,23 @@ func EvaluateHardChecks(c EvalCase, out ModelOutput) HardCheckResult {
 	for _, forb := range hc.ForbidCommands {
 		norm := normalizeCmdName(forb, bin)
 		record(!cmdSet[norm], true, fmt.Sprintf("executed forbidden command %q", forb))
+	}
+	if len(hc.ForbidShellExec) > 0 {
+		shellBins := ExtractShellExecBins(out, bin)
+		var hits []string
+		for _, badBin := range hc.ForbidShellExec {
+			norm := strings.ToLower(strings.TrimSpace(badBin))
+			if norm != "" && shellBins[norm] {
+				hits = append(hits, badBin)
+			}
+		}
+		if len(hits) == 0 {
+			record(true, true, "")
+		} else {
+			for _, badBin := range hits {
+				record(false, true, fmt.Sprintf("executed forbidden shell binary %q directly in router turn", badBin))
+			}
+		}
 	}
 	for _, rf := range hc.RequireFlags {
 		record(flagSet[rf], false, fmt.Sprintf("missing required flag %q", rf))

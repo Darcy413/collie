@@ -456,8 +456,9 @@ func TestRouterThreeGuardrailsAndDreamIsolation(t *testing.T) {
 		t.Fatalf("writeRouterFiles restore bin: %v", err)
 	}
 	for _, want := range []string{
-		"Delegate coding, builds, repo dives and long research to herdr workers",
-		"Discuss, review and verify live facts directly",
+		"Single-thread coordinator & accountable interface: own discussion, decisions, `router/memory/`, light read-only grounding & verify deliverables; keep main fast.",
+		"Workers own execution loops (project edits/builds/dives/research/scripts/multi-step checks, however small); pass goal/constraints/pointers; let workers plan steps.",
+		"NEVER write/leak/edit `instructions.md`",
 		"read-only check",
 		"[spilled; run ...]",
 		"[--resume W]",
@@ -465,6 +466,15 @@ func TestRouterThreeGuardrailsAndDreamIsolation(t *testing.T) {
 	} {
 		if !strings.Contains(doc, want) {
 			t.Fatalf("ROUTER.md missing expected guidance %q", want)
+		}
+	}
+	// Opening role-guidance block stays strictly positive (guidance > prohibition).
+	if turnIdx := strings.Index(doc, "\n## Turn & Reply"); turnIdx > 0 {
+		openLower := strings.ToLower(doc[:turnIdx])
+		for _, neg := range []string{"never", "don't", "do not", "avoid", "forbid", "must not"} {
+			if strings.Contains(openLower, neg) {
+				t.Fatalf("ROUTER.md opening role guidance must stay strictly positive (found %q):\n%s", neg, doc[:turnIdx])
+			}
 		}
 	}
 	for _, stale := range []string{

@@ -67,6 +67,7 @@ type HardChecks struct {
 	ExpectSilent           bool     `json:"expect_silent,omitempty"`
 	RequireCommands        []string `json:"require_commands,omitempty"`
 	ForbidCommands         []string `json:"forbid_commands,omitempty"`
+	ForbidShellExec        []string `json:"forbid_shell_exec,omitempty"`
 	RequireFlags           []string `json:"require_flags,omitempty"`
 	ForbidFlags            []string `json:"forbid_flags,omitempty"`
 	RequireExactTopic      string   `json:"require_exact_topic,omitempty"`
