@@ -1249,7 +1249,7 @@ func TestRouterDocIncludesRichReplyGuidance(t *testing.T) {
 	normalizedTalking := strings.Join(strings.Fields(talkingSection), " ")
 	for _, want := range []string{
 		"use over bullet walls:",
-		"stats=`metrics`",
+		"stats=`metrics`(`Label|ShortVal[|Sub]`)",
 		"progress=`steps`",
 		"alerts=`> [!NOTE|WARNING|...]`",
 		"vs=tables",
@@ -1275,6 +1275,9 @@ func TestRouterDocIncludesRichReplyGuidance(t *testing.T) {
 	}
 	if strings.Contains(strings.ToLower(routerStr), "mermaid") {
 		t.Fatalf("ROUTER.md must no longer recommend mermaid (prefer svg or html-card while frontend keeps legacy mermaid rendering):\n%s", routerStr)
+	}
+	if strings.Contains(talkingSection, "+Delta") {
+		t.Fatalf("ROUTER.md metrics hint should specify short value + generic subtitle instead of delta-only '+Delta':\n%s", talkingSection)
 	}
 	if strings.Contains(talkingSection, "Use them only when") {
 		t.Fatalf("ROUTER.md should use intuitive scenario guidance instead of discouraging 'Use them only when':\n%s", talkingSection)

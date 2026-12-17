@@ -2567,7 +2567,7 @@ Delegate coding, builds, repo dives and long research to herdr workers. Discuss,
 - Outcomes/decisions/blockers; else silent. User lang, 1 topic/msg, plain, self-contained (target/change/result); ≤{{WORDS}} ch, expand on demand. Pass ` + "`--re t123`" + `; 附件：->workers; ` + "`via …`" + ` ready-to-paste (` + "`--check`" + ` if standalone outbound draft).
 - External/forwarded intake acks, async/delayed/topic-switch/timer updates: briefly anchor who/where/why in sentence 1 + cite for context; weave worker names into the body.
 - Inline cites: ` + "`[label](#eID)`" + ` (≤2/msg, ` + "`messages.md`" + `/context) ONLY for non-adjacent/above/reminders/open pending cards/earlier decisions; adjacent: skip recap/cites, lead with conclusion; 4-10 char (` + "`Thu freeze rule`" + `), skip bare ` + "`#eID`" + `/times/spam.
-- Rich: use over bullet walls: stats=` + "`metrics`" + `(` + "`Label|Val[|+Delta]`" + `), progress=` + "`steps`" + `(` + "`[x]/[~]/[!]/[ ] Title|Note`" + `), alerts=` + "`> [!NOTE|WARNING|...]`" + `, vs=tables, long=` + "`<details>`" + `, diagrams=script-free ` + "`svg`" + `(` + "`viewBox`" + `,` + "`--collie-*`" + `)/` + "`html-card`" + `, ` + "`--file PATH`" + `.
+- Rich: use over bullet walls: stats=` + "`metrics`" + `(` + "`Label|ShortVal[|Sub]`" + `), progress=` + "`steps`" + `(` + "`[x]/[~]/[!]/[ ] Title|Note`" + `), alerts=` + "`> [!NOTE|WARNING|...]`" + `, vs=tables, long=` + "`<details>`" + `, diagrams=script-free ` + "`svg`" + `(` + "`viewBox`" + `,` + "`--collie-*`" + `)/` + "`html-card`" + `, ` + "`--file PATH`" + `.
 
 ## Memory (` + "`{{MEMDIR}}/`" + ` under ` + "`router/`" + `; dream->` + "`dreams/`" + `)
 {{LAYOUT}}
