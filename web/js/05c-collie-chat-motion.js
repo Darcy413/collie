@@ -1365,7 +1365,7 @@
       const tip = formatCompactTypingTip(info);
       if (inlineEl._wkLastTip !== tip) {
         inlineEl._wkLastTip = tip;
-        inlineEl.setAttribute?.("data-tip", tip);
+        inlineEl.setAttribute?.("title", tip);
         inlineEl.setAttribute?.("aria-label", tip);
       }
       const phraseEl = inlineEl.querySelector?.(".td-wk-phrase") || hostEl.querySelector?.(".td-wk-phrase");
@@ -1417,7 +1417,7 @@
     if (info.phase === "waking" || info.phase === "queued") {
       const tip = formatCompactTypingTip(info);
       const phrase = formatInlineWorkingPhrase(info);
-      return `<div class="td-wk-inline is-queued" tabindex="0" role="note" data-tip="${esc(tip)}" aria-label="${esc(tip)}">${tdWorkingPawSvg("is-queued")}<span class="td-wk-phrase">${esc(phrase)}</span></div>`;
+      return `<div class="td-wk-inline is-queued" role="note" title="${esc(tip)}" aria-label="${esc(tip)}">${tdWorkingPawSvg("is-queued")}<span class="td-wk-phrase">${esc(phrase)}</span></div>`;
     }
     if (info.health === "stuck") {
       const txt = formatStuckTypingText(info);
@@ -1438,7 +1438,7 @@
     }
     const tip = formatCompactTypingTip(info);
     const phrase = formatInlineWorkingPhrase(info);
-    return `<div class="td-wk-inline is-active" tabindex="0" role="note" data-tip="${esc(tip)}" aria-label="${esc(tip)}">${tdWorkingPawSvg("is-active")}<span class="td-wk-phrase">${esc(phrase)}</span></div>`;
+    return `<div class="td-wk-inline is-active" role="note" title="${esc(tip)}" aria-label="${esc(tip)}">${tdWorkingPawSvg("is-active")}<span class="td-wk-phrase">${esc(phrase)}</span></div>`;
   }
   function isSuperWorkingRetrying(r) {
     return !!(r && r.turn_kind === "chat" && !r.replied && !r.dreaming && !r.handover && r.activity === "retrying");

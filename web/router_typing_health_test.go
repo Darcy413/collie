@@ -30,14 +30,51 @@ func TestRouterTypingHealthUIAndNicknameBinding(t *testing.T) {
 		t.Fatalf("read docs/demo/app.css: %v", err)
 	}
 	demoCSS := string(demoCSSBytes)
+	demoJSBytes, err := os.ReadFile(filepath.Join("..", "docs", "demo", "app.js"))
+	if err != nil {
+		t.Fatalf("read docs/demo/app.js: %v", err)
+	}
+	demoJS := string(demoJSBytes)
 
+	intranetTerms := []string{
+		strings.Join([]string{"byted", "ance"}, ""),
+		strings.Join([]string{"byted", ".org"}, ""),
+		strings.Join([]string{"lark", "office"}, ""),
+		strings.Join([]string{"tou", "tiao"}, ""),
+	}
 	for name, body := range map[string]string{
-		"web/i18n.js":    i18nSrc,
-		"web/index.html": htmlSrc,
-		"web/app.js":     appJS,
+		"web/i18n.js":       i18nSrc,
+		"web/index.html":    htmlSrc,
+		"web/app.js":        appJS,
+		"web/app.css":       appCSS,
+		"docs/demo/app.js":  demoJS,
+		"docs/demo/app.css": demoCSS,
 	} {
 		if strings.Contains(body, "主 Agent") {
 			t.Fatalf("%s must not contain hardcoded label \"主 Agent\"; use dynamic Collie nickname placeholder {name}", name)
+		}
+		lower := strings.ToLower(body)
+		for _, intranetTerm := range intranetTerms {
+			if strings.Contains(lower, intranetTerm) {
+				t.Fatalf("%s must not contain internal/intranet term %q", name, intranetTerm)
+			}
+		}
+	}
+	for _, jsTarget := range []struct {
+		name string
+		body string
+	}{
+		{"web/app.js", appJS},
+		{"docs/demo/app.js", demoJS},
+	} {
+		for _, forbiddenJS := range []string{
+			"data-tip-dismissed",
+			".td-wk-inline[data-tip]",
+			`setAttribute?.("data-tip"`,
+		} {
+			if strings.Contains(jsTarget.body, forbiddenJS) {
+				t.Fatalf("%s must not retain custom #td-working hover tooltip logic %q", jsTarget.name, forbiddenJS)
+			}
 		}
 	}
 	if !strings.Contains(htmlSrc, `id="td-working" role="status" aria-live="polite" aria-atomic="true" hidden`) {
@@ -56,11 +93,6 @@ func TestRouterTypingHealthUIAndNicknameBinding(t *testing.T) {
 			"html.is-bg .td-wk-phrase",
 			"html.is-idle .td-wk-phrase",
 			".td-working.is-inline",
-			"container-name: td-wk-content",
-			".td-wk-inline[data-tip]::before",
-			".td-wk-inline[data-tip]::after",
-			"left: calc(100% + 8px);",
-			"@container td-wk-content (inline-size < 340px)",
 			".td-wk-paw.is-active",
 			"@keyframes td-wk-paw-step",
 			"@keyframes td-wk-paw-breathe",
@@ -84,9 +116,13 @@ func TestRouterTypingHealthUIAndNicknameBinding(t *testing.T) {
 			"border-radius: 15px 15px 15px 5px",
 			"border-radius: 14px 14px 14px 5px",
 			".td-working[hidden]",
+			".td-wk-inline[data-tip]",
+			"data-tip-dismissed",
+			"container-name: td-wk-content",
+			".td-wk-inline:focus-visible",
 		} {
 			if strings.Contains(cssTarget.body, forbidden) {
-				t.Fatalf("%s must not retain legacy iMessage bubble or redundant rule %q", cssTarget.name, forbidden)
+				t.Fatalf("%s must not retain legacy bubble or custom hover tooltip rule %q", cssTarget.name, forbidden)
 			}
 		}
 	}
@@ -153,10 +189,12 @@ function makeEl(id = "", tag = "DIV") {
       this._html = String(v || "");
       this._innerHTMLSets = (this._innerHTMLSets || 0) + 1;
       subBySel.clear();
+      const titleMatch = this._html.match(/title="([^"]*)"/);
       const dtMatch = this._html.match(/data-tip="([^"]*)"/);
       const arMatch = this._html.match(/aria-label="([^"]*)"/);
       if (this._html.includes("td-wk-inline")) {
         const inlineEl = makeEl("", "DIV");
+        if (titleMatch) inlineEl.setAttribute("title", titleMatch[1]);
         if (dtMatch) inlineEl.setAttribute("data-tip", dtMatch[1]);
         if (arMatch) inlineEl.setAttribute("aria-label", arMatch[1]);
         const pm = this._html.match(/class="td-wk-phrase">([^<]*)</);
@@ -339,13 +377,14 @@ assert.equal(tdWorkingEl.innerHTML.includes("im-bubble"), false, "active stage m
 assert.equal(tdWorkingEl.innerHTML.includes("im-dots"), false, "active stage must NOT render iMessage 3 dots");
 assert.equal(tdWorkingEl.innerHTML.includes("🐾"), false, "active stage must NOT use native color emoji");
 assert.equal(tdWorkingEl.innerHTML.includes("td-wk-top"), false, "active stage must omit redundant sender name row");
-assert.equal(tdWorkingEl.innerHTML.includes('title="'), false, "frameless row must not emit native title attribute (avoid double tooltip)");
-assert.ok(tdWorkingEl.innerHTML.includes('data-tip="Collie 正在处理… · 24s"'), "active stage data-tip must carry dynamic nickname + elapsed, got: " + tdWorkingEl.innerHTML);
+assert.equal(tdWorkingEl.innerHTML.includes("data-tip"), false, "frameless row must NOT emit custom data-tip hover overlay");
+assert.equal(tdWorkingEl.innerHTML.includes("tabindex"), false, "frameless non-interactive row must NOT emit tabindex");
+assert.ok(tdWorkingEl.innerHTML.includes('title="Collie 正在处理… · 24s"'), "active stage native title must carry dynamic nickname + elapsed, got: " + tdWorkingEl.innerHTML);
 assert.ok(tdWorkingEl.innerHTML.includes('aria-label="Collie 正在处理… · 24s"'), "active stage aria-label must carry dynamic nickname + elapsed, got: " + tdWorkingEl.innerHTML);
 assert.equal(tdWorkingEl.innerHTML.includes("主 Agent"), false);
 
 // 1b) Consecutive live 1s ticks MUST NOT rewrite innerHTML or replace the inline DOM nodes;
-//     data-tip and aria-label update in place so instant CSS hover tooltip & paw animation never flicker!
+//     native title and aria-label update in place so paw animation never flickers!
 const setsBeforeTicks = tdWorkingEl._innerHTMLSets;
 const inlineRefBefore = tdWorkingEl.querySelector(".td-wk-inline");
 const pawRefBefore = tdWorkingEl.querySelector(".td-wk-paw");
@@ -359,17 +398,19 @@ assert.equal(tdWorkingEl._innerHTMLSets, setsBeforeTicks, "1s tick must NOT rewr
 assert.equal(tdWorkingEl.querySelector(".td-wk-inline"), inlineRefBefore, "1s tick must keep exact inline DOM node reference");
 assert.equal(tdWorkingEl.querySelector(".td-wk-paw"), pawRefBefore, "1s tick must keep exact paw DOM node reference");
 assert.equal(tdWorkingEl.querySelector(".td-wk-phrase"), phraseRefBefore, "1s tick must keep exact phrase DOM node reference");
-assert.equal(inlineRefBefore.getAttribute("data-tip"), "Collie 正在处理… · 25s", "1s tick must update data-tip in place");
+assert.equal(inlineRefBefore.getAttribute("data-tip"), null, "1s tick must NOT set custom data-tip attribute");
+assert.equal(inlineRefBefore.getAttribute("title"), "Collie 正在处理… · 25s", "1s tick must update native title in place");
 assert.equal(inlineRefBefore.getAttribute("aria-label"), "Collie 正在处理… · 25s", "1s tick must update aria-label in place");
 currentNow += 2000;
 H.syncDrawerWorking(thA, { allowAutoScroll: false });
 assert.equal(tdWorkingEl._innerHTMLSets, setsBeforeTicks, "subsequent ticks must keep zero innerHTML rebuilds");
 assert.equal(tdWorkingEl.querySelector(".td-wk-inline"), inlineRefBefore, "inline DOM node must stay stable across ticks");
-assert.equal(inlineRefBefore.getAttribute("data-tip"), "Collie 正在处理… · 27s");
+assert.equal(inlineRefBefore.getAttribute("data-tip"), null);
+assert.equal(inlineRefBefore.getAttribute("title"), "Collie 正在处理… · 27s");
 assert.equal(inlineRefBefore.getAttribute("aria-label"), "Collie 正在处理… · 27s");
 currentNow = Date.parse("2026-12-16T14:30:00.000Z");
 
-// 1c) Queued state renders frameless paw + queued status phrase (zero bubble/dots) and patches live ticks in place
+// 1c) Queued state renders frameless paw + queued status phrase (zero bubble/dots/custom tooltip) and patches live ticks in place
 H.setSup({
   router: { alive: true, status: "working", pane_id: "w1:p1", turn_kind: "chat", health: "active" },
   entries: baseEntries, pending: [], pinned: [], workers: [],
@@ -385,7 +426,9 @@ assert.ok(tdWorkingEl.className.includes("is-inline"), "queued stage must use fr
 assert.ok(tdWorkingEl.innerHTML.includes("td-wk-inline is-queued"), "queued stage must render frameless queued row");
 assert.ok(tdWorkingEl.innerHTML.includes("td-wk-paw is-queued"), "queued stage must render monochrome queued paw");
 assert.ok(tdWorkingEl.innerHTML.includes('<span class="td-wk-phrase">排队等待 Collie 接手…</span>'), "queued stage must display queued phrase: " + tdWorkingEl.innerHTML);
-assert.ok(tdWorkingEl.innerHTML.includes('data-tip="排队等待 Collie 接手… · 12s"'), "queued data-tip must carry elapsed: " + tdWorkingEl.innerHTML);
+assert.equal(tdWorkingEl.innerHTML.includes("data-tip"), false, "queued stage must NOT emit custom data-tip hover overlay");
+assert.equal(tdWorkingEl.innerHTML.includes("tabindex"), false, "queued stage must NOT emit tabindex");
+assert.ok(tdWorkingEl.innerHTML.includes('title="排队等待 Collie 接手… · 12s"'), "queued native title must carry elapsed: " + tdWorkingEl.innerHTML);
 assert.equal(tdWorkingEl.innerHTML.includes("im-bubble"), false, "queued stage must NOT render iMessage bubble");
 assert.equal(tdWorkingEl.innerHTML.includes("im-dots"), false, "queued stage must NOT render iMessage 3 dots");
 const queuedSets = tdWorkingEl._innerHTMLSets;
@@ -393,7 +436,8 @@ const queuedRef = tdWorkingEl.querySelector(".td-wk-inline");
 currentNow += 2000;
 H.syncDrawerWorking(thQueued, { allowAutoScroll: false });
 assert.equal(tdWorkingEl._innerHTMLSets, queuedSets, "queued tick must NOT rewrite innerHTML");
-assert.equal(queuedRef.getAttribute("data-tip"), "排队等待 Collie 接手… · 14s");
+assert.equal(queuedRef.getAttribute("data-tip"), null);
+assert.equal(queuedRef.getAttribute("title"), "排队等待 Collie 接手… · 14s");
 currentNow = Date.parse("2026-12-16T14:30:00.000Z");
 
 // Restore active state for subsequent checks
@@ -424,10 +468,10 @@ assert.ok(thPopList.innerHTML.includes("is-collie-busy"), "topic list must mark 
 assert.ok(thPopList.innerHTML.includes("Collie 处理中，"), "topic list must include accessible Collie prefix, got: " + thPopList.innerHTML);
 assert.ok(thPopList.innerHTML.includes("is-waiting"), "waiting timer topic must remain distinct");
 
-// 2) Custom nickname ("小牧") dynamically propagates across drawer data-tip/aria-label, main timeline, and topic list!
+// 2) Custom nickname ("小牧") dynamically propagates across drawer title/aria-label, main timeline, and topic list!
 H.setNickname("小牧");
 H.syncDrawerWorking(thA, { allowAutoScroll: true });
-assert.ok(tdWorkingEl.innerHTML.includes('data-tip="小牧 正在处理… · 24s"'), "custom nickname must update compact #td-working data-tip: " + tdWorkingEl.innerHTML);
+assert.ok(tdWorkingEl.innerHTML.includes('title="小牧 正在处理… · 24s"'), "custom nickname must update compact #td-working native title: " + tdWorkingEl.innerHTML);
 assert.ok(tdWorkingEl.innerHTML.includes('aria-label="小牧 正在处理… · 24s"'), "custom nickname must update compact #td-working aria-label: " + tdWorkingEl.innerHTML);
 assert.equal(tdWorkingEl.innerHTML.includes("Collie 正在处理"), false);
 H.renderMenu();
@@ -531,7 +575,7 @@ doc.hidden = false;
 doc.dispatchEvent({ type: "visibilitychange" });
 assert.ok(H.healthTimerId() > 0, "visibilitychange(visible) must resume routerHealthTickTimer while active");
 
-// 5) Background worker turn on topic keeps frameless paw + thinking phrase with dynamic nickname in data-tip
+// 5) Background worker turn on topic keeps frameless paw + thinking phrase with dynamic nickname in native title
 win.CollieI18n.setLang("zh", { persist: false, notify: false });
 H.setSup({
   router: {
@@ -548,7 +592,9 @@ H.setSup({
   threads: [],
 });
 H.syncDrawerWorking(H.threads(baseEntries).allThreads.get("e1"), { allowAutoScroll: true });
-assert.ok(tdWorkingEl.innerHTML.includes('data-tip="Nova 正在处理… · 15s"'), "background topic turn frameless row keeps clean nickname + elapsed in data-tip: " + tdWorkingEl.innerHTML);
+assert.equal(tdWorkingEl.innerHTML.includes("data-tip"), false, "background active stage must NOT emit custom data-tip hover overlay");
+assert.equal(tdWorkingEl.innerHTML.includes("tabindex"), false, "background active stage must NOT emit tabindex");
+assert.ok(tdWorkingEl.innerHTML.includes('title="Nova 正在处理… · 15s"'), "background topic turn frameless row keeps clean nickname + elapsed in native title: " + tdWorkingEl.innerHTML);
 assert.ok(tdWorkingEl.innerHTML.includes('aria-label="Nova 正在处理… · 15s"'), "background topic turn frameless row keeps clean nickname + elapsed in aria-label: " + tdWorkingEl.innerHTML);
 assert.ok(tdWorkingEl.innerHTML.includes("td-wk-inline is-active"), "background active stage must use frameless paw row");
 assert.equal(tdWorkingEl.innerHTML.includes("td-wk-bar"), false, "background active stage must stay frameless (no alert bar)");

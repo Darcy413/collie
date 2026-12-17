@@ -2403,9 +2403,9 @@
       return false;
     }
     // Structural signature intentionally excludes elapsed/silent buckets and
-    // rotating quip index so live timer ticks patch data-tip/aria-label/phrase/meta
-    // in place without rebuilding DOM nodes (preserving hover tooltip state, action
-    // buttons, and GPU paw animations).
+    // rotating quip index so live timer ticks patch title/aria-label/phrase/meta
+    // in place without rebuilding DOM nodes (preserving action buttons and GPU
+    // paw animations).
     const structSig = [
       curLang(),
       identityProfile.rev,
@@ -3709,21 +3709,6 @@
       if (termLink && !isDesktopDrawerViewport()) {
         closeThreadDrawer({ immediate: true, skipReturnPop: true });
       }
-    });
-    tdWorkingEl?.addEventListener("keydown", (e) => {
-      if (e.key !== "Escape") return;
-      const inlineEl = e.target?.closest?.(".td-wk-inline[data-tip]");
-      if (inlineEl && !inlineEl.hasAttribute("data-tip-dismissed")) {
-        inlineEl.setAttribute("data-tip-dismissed", "1");
-        e.preventDefault();
-        e.stopPropagation();
-      }
-    });
-    tdWorkingEl?.addEventListener("focusout", (e) => {
-      e.target?.closest?.(".td-wk-inline[data-tip-dismissed]")?.removeAttribute("data-tip-dismissed");
-    });
-    tdWorkingEl?.addEventListener("pointerleave", () => {
-      tdWorkingEl.querySelector?.(".td-wk-inline[data-tip-dismissed]")?.removeAttribute("data-tip-dismissed");
     });
     tdListEl?.addEventListener("click", (e) => {
       const tdDis = e.target.closest("[data-dismiss]");
