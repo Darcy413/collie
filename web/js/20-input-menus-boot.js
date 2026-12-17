@@ -3244,14 +3244,14 @@
       if (vhShrank) {
         for (const el of document.querySelectorAll(".viewer, #log, #td-body, #wd-thread, #wd-log")) {
           if (!el.offsetParent || (activeInline && activeInline.scroller === el)) continue;
-          if (el === colSc && (!collieStickBottom || activeJump)) continue;
+          if (el === colSc && (!collieStickBottom || activeJump || isCollieAutoScrollLocked())) continue;
           const sh = el.scrollHeight, ch = el.clientHeight, st = el.scrollTop;
-          if (sh - st - ch <= AT_BOTTOM_PX || (widthChanged && el === colSc && collieStickBottom && !activeJump)) {
+          if (sh - st - ch <= AT_BOTTOM_PX || (widthChanged && el === colSc && collieStickBottom && !activeJump && !isCollieAutoScrollLocked())) {
             pinTargets.push({ el, sh });
             pinInfo.set(el, { sh, ch, st });
           }
         }
-      } else if (widthChanged && colSc && colSc.offsetParent && collieStickBottom && !activeJump && !(activeInline && activeInline.scroller === colSc)) {
+      } else if (widthChanged && colSc && colSc.offsetParent && collieStickBottom && !activeJump && !isCollieAutoScrollLocked() && !(activeInline && activeInline.scroller === colSc)) {
         // Keep bottom-pinned chat glued across orientation change.
         pinTargets.push({ el: colSc, sh: colSc.scrollHeight });
       }

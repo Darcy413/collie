@@ -38,12 +38,22 @@
       }
 
       const atBottom = viewportChanged
-        ? !anchorWin && ScrollController.isStickyBottom()
+        ? !anchorWin && ScrollController.isStickyBottom() && !isCollieAutoScrollLocked(box)
         : ScrollController.canFollowContentBottom();
       const reading = ScrollController.readingPosition;
       const snap = restore || (atBottom ? { atBottom: true } : reading?.anchorId ? reading : null);
       const prevTop = sc.scrollTop;
       if (snap) {
+        if (!viewportChanged && !restore && snap.atBottom) {
+          const overflow = findOverflowProtectedScrollTop(sc, box, null, null, { checkLastCollie: true });
+          if (overflow) {
+            ScrollController.releaseBottomStick({ cancelRAF: true });
+            if (!overflow.stayPut) ScrollController.writeTop(sc, overflow.wantTop, { markMs: 120 });
+            ScrollController.rememberReadingPosition(sc);
+            updateSuperJump();
+            return Math.abs(sc.scrollTop - prevTop) > 0.5;
+          }
+        }
         ScrollController.restoreGeometry(sc, pinScreen && !restore && !snap.atBottom ? { ...snap, pinScreen: true } : snap);
       } else {
         ScrollController.rememberReadingPosition(sc);
@@ -244,12 +254,17 @@
     sc?.addEventListener("scroll", () => {
       if (view !== "collie") return;
       const isProg = ScrollController.consumeProgrammatic(sc);
+      const lockActive = isCollieAutoScrollLocked(box);
       const nearBottom = !isProg && !anchorWin && isCollieNearBottom(sc);
       if (!isProg) {
         collieResizeGraceUntil = 0;
         ScrollController.readingPosition = null;
         abortJumpOnUserScroll();
-        ScrollController.setBottomStick(nearBottom);
+        ScrollController.setBottomStick(nearBottom && !lockActive);
+        if (collieDeferredNewCount > 0 && !anchorWin) {
+          const distNow = sc.scrollHeight - sc.scrollTop - sc.clientHeight;
+          if (distNow <= 4 || (nearBottom && !lockActive)) clearCollieDeferredNew();
+        }
         if (noteCollieUserScroll(sc, { checkedProg: true })) superJumpScrollSawUser = true;
       }
       const now = performance.now();
@@ -435,14 +450,24 @@
       flushAllPendingDownvotes(true);
     });
     const finishBottomJump = () => {
+      clearCollieDeferredNew();
       ScrollController.snapToBottom(sc);
       captureViewScroll("collie", null, navCur);
       syncCollieResizeBaseline();
       const afterId = latestPersistedEntryId();
       if (afterId) commitChatRead(afterId, { immediate: true });
     };
+    $("#super-jump")?.addEventListener("mousedown", (ev) => {
+      if (isMainInlineFocused()) ev.preventDefault();
+    });
     $("#super-jump")?.addEventListener("click", async () => {
       if (!sc) return;
+      clearCollieDeferredNew();
+      clearCollieInlineFocusHold();
+      if (isMainInlineFocused()) {
+        try { document.activeElement?.blur?.(); } catch {}
+        syncCollieInlineFocus({ forceClear: true });
+      }
       const seq = ScrollController.prepareForJump();
       const isCanceled = () => seq !== ScrollController.progSeq || view !== "collie";
       clearScrollReadTimer();

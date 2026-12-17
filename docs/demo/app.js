@@ -7584,7 +7584,13 @@
   let collieLayoutLock = null;
   let activeJump = null;
   let superJumpHiding = false;
+  let collieDeferredNewCount = 0;
   let collieLastST = 0;
+  function clearCollieDeferredNew() { collieDeferredNewCount = 0; }
+  function noteCollieDeferredNew(n = 1) {
+    const add = Number(n) || 0;
+    if (add > 0) collieDeferredNewCount += add;
+  }
   const INITIAL_ANCHOR_MS = 2500;
   let collieInitialAnchor = null;
   let collieStickBottom = true;
@@ -7885,7 +7891,7 @@
     },
     rememberReadingPosition(sc, snap = null) {
       if (!sc || view !== "collie" || collieTouchActive) return;
-      if (!snap && !anchorWin && this.stickBottom && isCollieNearBottom(sc)) {
+      if (!snap && !anchorWin && this.stickBottom && isCollieNearBottom(sc) && !isCollieAutoScrollLocked()) {
         this.readingPosition = { atBottom: true, scrollTop: sc.scrollTop };
         return;
       }
@@ -7915,8 +7921,7 @@
       if (anchorWin || !this.isStickyBottom() || isMainOverlayBlocked()
         || (isDesktopThreadSideBySide() && !isDesktopMainFocused())
         || flashEntry.until > Date.now()) return false;
-      const focus = getActiveInlineFocus();
-      return !focus || focus.inDrawer;
+      return !isCollieAutoScrollLocked();
     },
     placeJumpTarget(sc, el, sourceId, targetId, seq, { markMs = 200, behavior, tolerance = 0 } = {}) {
       if (!el || seq !== this.progSeq) return 0;
@@ -8269,16 +8274,32 @@
     const box = $("#super-thread");
     const applyDelta = (delta) => {
       if (Math.abs(delta) > 0.5) {
-        ScrollController.writeTop(sc, sc.scrollTop + delta, { markMs: 120 });
+        const target = sc.scrollTop + delta;
+        ScrollController.writeTop(sc, target, { markMs: 120 });
+        return Math.abs(sc.scrollTop - target) <= 1;
       }
+      return true;
     };
     if (snap.unreadSep && box) {
       const sep = $("#unread-sep", box);
       if (sep) {
         const sr = sc.getBoundingClientRect();
         const mr = sep.getBoundingClientRect();
-        applyDelta((mr.top - sr.top) - snap.anchorOffset);
-        return true;
+        return applyDelta((mr.top - sr.top) - snap.anchorOffset);
+      }
+    }
+    if (snap.inlineBoxId && box) {
+      const iid = CSS.escape(snap.inlineBoxId);
+      const inlineEl = box.querySelector?.(`form.reply-inline[data-inline-box="${iid}"]`);
+      if (inlineEl && !inlineEl.hidden && typeof inlineEl.getBoundingClientRect === "function") {
+        const sr = sc.getBoundingClientRect();
+        const ir = inlineEl.getBoundingClientRect();
+        if (ir && ir.height > 0) {
+          const wantTop = (snap.pinScreen && typeof snap.inlineBoxScreenTop === "number")
+            ? snap.inlineBoxScreenTop
+            : (sr.top + snap.inlineBoxOffset);
+          return applyDelta(ir.top - wantTop);
+        }
       }
     }
     if (snap.anchorId && box) {
@@ -8293,16 +8314,14 @@
             const wantTop = (snap.pinScreen && typeof snap.blockScreenTop === "number")
               ? snap.blockScreenTop
               : (sr.top + snap.blockOffset);
-            applyDelta(br.top - wantTop);
-            return true;
+            return applyDelta(br.top - wantTop);
           }
         }
         const mr = el.getBoundingClientRect();
         const wantTop = (snap.pinScreen && typeof snap.screenTop === "number")
           ? snap.screenTop
           : (sr.top + snap.anchorOffset);
-        applyDelta(mr.top - wantTop);
-        return true;
+        return applyDelta(mr.top - wantTop);
       }
     }
     if (box && Array.isArray(snap.fallbacks) && snap.fallbacks.length) {
@@ -8317,8 +8336,7 @@
         const wantTop = (snap.pinScreen && typeof fb.screenTop === "number")
           ? fb.screenTop
           : (sr.top + fb.offset);
-        applyDelta(mr.top - wantTop);
-        return true;
+        return applyDelta(mr.top - wantTop);
       }
     }
     const fallback = (snap.useFromBottom && typeof snap.fromBottom === "number")
@@ -8333,6 +8351,62 @@
     if (!sc || sc.clientHeight <= 0) return true;
     return (sc.scrollHeight - sc.scrollTop - sc.clientHeight) <= AT_BOTTOM_PX;
   }
+  function findLastVisibleCollieRow(box) {
+    const kids = box?.children;
+    if (!kids || !kids.length) return null;
+    for (let i = kids.length - 1; i >= 0; i--) {
+      const cur = kids[i];
+      if (!cur || cur.hidden) continue;
+      if (cur.classList?.contains?.("say")) return cur;
+      if (cur.classList?.contains?.("mine")) return null;
+    }
+    return null;
+  }
+  function findOverflowProtectedScrollTop(sc, box, preReadingTail = null, newTailEl = null, opts = null) {
+    if (!sc || !box || sc.clientHeight <= 0) return null;
+    if (typeof sc.getBoundingClientRect !== "function") return null;
+    const ch = sc.clientHeight;
+    const sh = sc.scrollHeight;
+    const curTop = sc.scrollTop;
+    const maxTop = Math.max(0, sh - ch);
+    if (maxTop <= curTop + 2) return null;
+    const sr = sc.getBoundingClientRect();
+    const topPad = 20;
+    const checkCandidate = (el, isExistingReading) => {
+      if (!el || el.isConnected === false || typeof el.getBoundingClientRect !== "function") return null;
+      const er = el.getBoundingClientRect();
+      if (!er || er.height <= 0) return null;
+      const elTop = curTop + (er.top - sr.top);
+      if (elTop < curTop - 4) return null;
+      const rawWant = Math.round(elTop - topPad);
+      const wantTop = isExistingReading
+        ? Math.max(curTop, Math.min(maxTop, rawWant))
+        : Math.max(0, Math.min(maxTop, rawWant));
+      const spanToBottom = sh - elTop;
+      const overflows = er.height > ch - topPad - 16
+        || (maxTop - wantTop > 16 && spanToBottom > ch - topPad + 16);
+      if (overflows && maxTop > wantTop + 16) {
+        return { el, wantTop, stayPut: Math.abs(wantTop - curTop) < 2, isExistingReading };
+      }
+      return null;
+    };
+    if (preReadingTail?.el && preReadingTail.el.isConnected !== false) {
+      const hit = checkCandidate(preReadingTail.el, true);
+      if (hit) return hit;
+    }
+    if (newTailEl && newTailEl.isConnected !== false) {
+      const hit = checkCandidate(newTailEl, false);
+      if (hit) return hit;
+    }
+    if (opts?.checkLastCollie) {
+      const lastCollie = findLastVisibleCollieRow(box);
+      if (lastCollie) {
+        const hit = checkCandidate(lastCollie, true);
+        if (hit) return hit;
+      }
+    }
+    return null;
+  }
   function captureEntryAnchor(sc, entryId, opts = null) {
     if (!sc || !entryId || sc.clientHeight <= 0) return null;
     const box = $("#super-thread");
@@ -8342,13 +8416,24 @@
     if (!el) return null;
     const sr = sc.getBoundingClientRect();
     const mr = el.getBoundingClientRect();
-    if (mr.bottom <= sr.top || mr.top >= sr.bottom) return null;
+    const inlineEl = opts?.inlineBoxEl
+      || (openInlineDecisionId === entryId ? box.querySelector?.(`form.reply-inline[data-inline-box="${eid}"]`) : null);
+    const ir = (inlineEl && !inlineEl.hidden && typeof inlineEl.getBoundingClientRect === "function")
+      ? inlineEl.getBoundingClientRect()
+      : null;
+    const inlineVisible = !!(ir && ir.height > 0 && ir.bottom > sr.top && ir.top < sr.bottom);
+    if (!inlineVisible && (mr.bottom <= sr.top || mr.top >= sr.bottom)) return null;
     return {
       atBottom: false,
       scrollTop: sc.scrollTop,
       anchorId: entryId,
       anchorOffset: mr.top - sr.top,
       ...(opts?.pinScreen ? { pinScreen: true, screenTop: mr.top } : null),
+      ...(inlineVisible ? {
+        inlineBoxId: entryId,
+        inlineBoxOffset: ir.top - sr.top,
+        ...(opts?.pinScreen ? { inlineBoxScreenTop: ir.top } : null),
+      } : null),
     };
   }
   function captureColliePos(sc = viewScroller("collie"), opts = null) {
@@ -8412,14 +8497,24 @@
         return r;
       }
       const restore = collieLayoutLock?.snap || ScrollController.activeRestore();
-      const af = getActiveInlineFocus();
+      const lock = getCollieScrollLock(box);
       const stick = !opts.skipStick && ScrollController.canFollowContentBottom()
         && (isCollieNearBottom(sc) || ScrollController.isAtTrackedBottom(sc) || ScrollController.isForceBottomActive());
       const snap = restore || (stick ? { atBottom: true } : null)
-        || (af && !af.inDrawer && captureEntryAnchor(sc, af.entryId, { pinScreen: true }))
+        || (lock?.reason === "inline" && lock.entryId && captureEntryAnchor(sc, lock.entryId, { pinScreen: true, inlineBoxEl: lock.boxEl }))
         || ScrollController.captureReadingAnchor(sc);
       const r = mutateFn();
       if (snap) {
+        if (snap.atBottom && !restore) {
+          const overflow = findOverflowProtectedScrollTop(sc, box, null, null, { checkLastCollie: true });
+          if (overflow) {
+            ScrollController.releaseBottomStick({ cancelRAF: true });
+            if (!overflow.stayPut) ScrollController.writeTop(sc, overflow.wantTop, { markMs: 120 });
+            ScrollController.rememberReadingPosition(sc);
+            updateSuperJump();
+            return r;
+          }
+        }
         ScrollController.restoreGeometry(sc, snap);
         if (snap.atBottom) captureViewScroll("collie", null, navCur);
         updateSuperJump(snap.atBottom ? { dist: 0 } : undefined);
@@ -15721,12 +15816,17 @@
     if (!btn || !sc) return;
     const dist = typeof opts.dist === "number" ? opts.dist : (sc.scrollHeight - sc.scrollTop - sc.clientHeight);
     if (dist <= 24) superJumpHiding = false;
+    if (view === "collie" && !anchorWin && dist <= 2 && collieDeferredNewCount > 0) {
+      collieDeferredNewCount = 0;
+    }
     const unreadCount = view === "collie" ? computeUnreadInfo().count : 0;
     if (skippedUnreadReturn && unreadCount <= 0) skippedUnreadReturn = null;
     const isUnreadReturn = view === "collie" && !pendingOpen && !superJumpHiding && !anchorWin
       && !!skippedUnreadReturn && !skippedUnreadReturn.returning && unreadCount > 0;
     const isJumpReturn = view === "collie" && !pendingOpen && !superJumpHiding && !isUnreadReturn
       && !!jumpReturnOrigin && !jumpReturnOrigin.returning;
+    const deferredCount = view === "collie" ? collieDeferredNewCount : 0;
+    const hasDeferredNew = view === "collie" && !pendingOpen && !superJumpHiding && !anchorWin && deferredCount > 0 && dist > 2;
     const baseThreshold = narrow() ? SUPER_JUMP_DIST_MOBILE : SUPER_JUMP_DIST;
     let target = null;
     let threshold = baseThreshold;
@@ -15736,23 +15836,28 @@
       unreadBelowFold = !!(target?.anchorEl && target.rawTop > sc.scrollTop + sc.clientHeight - 24);
       if (target && (!target.fitsAtBottom || unreadBelowFold)) threshold = AT_BOTTOM_PX;
     }
-    const show = isUnreadReturn || isJumpReturn || (view === "collie" && !pendingOpen && !superJumpHiding && (!!anchorWin || dist > threshold));
+    const show = isUnreadReturn || isJumpReturn || hasDeferredNew || (view === "collie" && !pendingOpen && !superJumpHiding && (!!anchorWin || dist > threshold));
     const stage = isUnreadReturn ? "unread-return" : isJumpReturn ? "jump-return" : (show && !anchorWin && target?.isStage1 ? "unread-start" : "latest");
     const isStage1 = stage === "unread-start";
-    const isPill = isUnreadReturn || isStage1;
+    const isDeferredPill = hasDeferredNew && !isUnreadReturn && !isJumpReturn && !isStage1;
+    const isPill = isUnreadReturn || isStage1 || isDeferredPill;
     const compactCount = unreadCount > 99 ? "99+" : unreadCount > 0 ? String(unreadCount) : "";
+    const deferredCompact = deferredCount > 99 ? "99+" : deferredCount > 0 ? String(deferredCount) : "";
     const badgeMode = isUnreadReturn && compactCount ? 3
       : isJumpReturn ? 4
       : isStage1 && compactCount ? 2
+      : isDeferredPill && unreadCount > 0 && compactCount ? 2
+      : isDeferredPill && deferredCompact ? 5
       : (show && !isPill && !isJumpReturn && unreadCount > 0 && (!!anchorWin || unreadBelowFold) && compactCount) ? 1 : 0;
     const visibleNow = !btn.hidden && !btn.hasAttribute?.("data-closing");
     const retDir = isJumpReturn ? (jumpReturnOrigin?.dir || "down") : "";
-    const uiKey = `${show ? 1 : 0}|${stage}|${badgeMode}|${unreadCount}|${anchorWin ? 1 : 0}|${retDir}|${curLang()}`;
+    const notifyCount = isDeferredPill && unreadCount <= 0 ? deferredCount : unreadCount;
+    const uiKey = `${show ? 1 : 0}|${stage}|${badgeMode}|${unreadCount}|${hasDeferredNew ? deferredCount : 0}|${anchorWin ? 1 : 0}|${retDir}|${curLang()}`;
     if (uiKey === _lastJumpUiKey && visibleNow === show) return;
-    const unreadIncreased = show && unreadCount > _prevJumpUnread && (_prevJumpShow || _prevJumpUnread > 0);
+    const unreadIncreased = show && notifyCount > _prevJumpUnread && (_prevJumpShow || _prevJumpUnread > 0);
     _lastJumpUiKey = uiKey;
     _prevJumpShow = show;
-    _prevJumpUnread = show ? unreadCount : 0;
+    _prevJumpUnread = show ? notifyCount : 0;
     btn.dataset.stage = stage;
     const ariaText = isUnreadReturn
       ? tx("collie.jumpBackUnread", "回到未读（{n} 条）", { n: unreadCount })
@@ -15762,7 +15867,9 @@
           ? tx("collie.jumpUnreadStart", "跳到未读开头，{n} 条未读", { n: unreadCount })
           : unreadCount > 0
             ? tx("collie.jumpLatestUnread", "跳到最新，余 {n} 条未读", { n: unreadCount })
-            : tx("collie.jumpLatest", "跳到最新");
+            : isDeferredPill
+              ? tx("collie.jumpNewActivity", "跳到最新，有 {n} 条新动态", { n: deferredCount })
+              : tx("collie.jumpLatest", "跳到最新");
     const titleText = isJumpReturn ? tx("collie.jumpReturnOriginTip", "回到跳走前的位置") : ariaText;
     const badgeEl = $("#super-jump-badge", btn);
     if (badgeEl) {
@@ -15796,22 +15903,25 @@
           if (badgeEl.dataset) badgeEl.dataset.badgeKey = wantKey;
         }
         badgeEl.hidden = false;
-      } else if (badgeMode === 2) {
-        const wantKey = "2:" + curLang();
+      } else if (badgeMode === 2 || badgeMode === 5) {
+        const pillSuf = badgeMode === 5
+          ? tx("collie.newPillSuffix", " 新动态")
+          : tx("collie.unreadPillSuffix", " 未读");
+        const pillCount = badgeMode === 5 ? deferredCompact : compactCount;
+        const wantKey = `${badgeMode}:${curLang()}`;
         if (typeof document?.createElement === "function" && typeof document?.createTextNode === "function" && typeof badgeEl.replaceChildren === "function") {
           let numEl = badgeEl.dataset?.badgeKey === wantKey ? badgeEl.querySelector?.(".sj-n") : null;
           if (!numEl) {
             rollCounterSlot(badgeEl, "", false);
             numEl = document.createElement("span");
             numEl.className = "sj-n";
-            badgeEl.replaceChildren(numEl, document.createTextNode(tx("collie.unreadPillSuffix", " 未读")));
+            badgeEl.replaceChildren(numEl, document.createTextNode(pillSuf));
             if (badgeEl.dataset) badgeEl.dataset.badgeKey = wantKey;
           }
-          rollCounterSlot(numEl, compactCount, unreadIncreased);
+          rollCounterSlot(numEl, pillCount, unreadIncreased);
         } else {
-          const unreadSuf = tx("collie.unreadPillSuffix", " 未读");
-          const nextText = `${compactCount}${unreadSuf}`;
-          const nextHtml = `<span class="sj-n">${compactCount}</span>${esc(unreadSuf)}`;
+          const nextText = `${pillCount}${pillSuf}`;
+          const nextHtml = `<span class="sj-n">${pillCount}</span>${esc(pillSuf)}`;
           if (badgeEl.textContent !== nextText || badgeEl.innerHTML !== nextHtml) {
             badgeEl.textContent = nextText;
             badgeEl.innerHTML = nextHtml;
@@ -15849,7 +15959,8 @@
     btn.classList.toggle("stage-unread-up", isUnreadReturn);
     btn.classList.toggle("stage-return", isJumpReturn);
     btn.classList.toggle("stage-return-up", isJumpReturn && retDir === "up");
-    btn.classList.toggle("has-unread", !isJumpReturn && unreadCount > 0);
+    btn.classList.toggle("has-unread", !isJumpReturn && (unreadCount > 0 || hasDeferredNew));
+    btn.classList.toggle("has-lock-new", hasDeferredNew);
     if (btn.title !== titleText || btn.getAttribute("aria-label") !== ariaText) {
       btn.title = titleText;
       btn.setAttribute("aria-label", ariaText);
@@ -16066,7 +16177,7 @@
     if (skippedUnreadReturn) return false;
     if (olderBusy || activeJump || flashEntry.until > Date.now() || collieLayoutLock || collieInitialAnchor) return false;
     if (activeCollieRestore && performance.now() < activeCollieRestore.until) return false;
-    if (collieScrolling || collieRevealScrollActive || activeThreadRoot || openInlineDecisionId || superSearchOpen) return false;
+    if (collieScrolling || collieRevealScrollActive || activeThreadRoot || openInlineDecisionId || superSearchOpen || isCollieAutoScrollLocked()) return false;
     if (vvTransitioning || isKbFlipActive() || superComposing) return false;
     if (!isCollieNearBottom(sc)) return false;
     if (sessionUnreadMarkerId && older.some((e) => e?.id === sessionUnreadMarkerId) && computeUnreadInfo().count > 0) return false;
@@ -18836,6 +18947,7 @@
     if (activeThreadRoot || collieLayoutLock || olderBusy) return;
     const box = $("#super-thread"), sc = box?.parentElement;
     if (!sc || sc.clientHeight <= 0) return;
+    if (isCollieAutoScrollLocked(box)) { cancelInitialAnchor(); return; }
     const sh = sc.scrollHeight, ch = sc.clientHeight;
     if (fromResize && sh === collieInitialAnchor.lastH && ch === collieInitialAnchor.lastCH) {
       if (collieInitialAnchor.mode === "bottom" && sh - sc.scrollTop - ch <= 1) return;
@@ -20702,6 +20814,7 @@
     let cursor = box.firstElementChild;
     let pendingNew = null;
     const tailCandidates = [];
+    const tailEventCandidates = [];
     const prependCandidates = [];
     const flushFrag = () => {
       if (!pendingNew || !pendingNew.length) return;
@@ -20728,6 +20841,9 @@
         if (isTailAppend && (it.role === "user" || it.role === "collie")) {
           const alreadyAnimated = superAnimatedKeys.has(it.key) || !!(it.entryId && superAnimatedKeys.has(it.entryId));
           tailCandidates.push({ el, it, alreadyAnimated });
+        } else if (isTailAppend && (it.role === "event" || it.isDispatch)) {
+          const alreadyAnimated = superAnimatedKeys.has(it.key) || !!(it.entryId && superAnimatedKeys.has(it.entryId));
+          if (!alreadyAnimated) tailEventCandidates.push(el);
         } else if (!isTailAppend && opts.earlierPrepend && it.key !== "__earlier__"
           && (it.role === "user" || it.role === "collie" || it.role === "event" || el.classList?.contains?.("day-sep"))) {
           prependCandidates.push(el);
@@ -20869,6 +20985,7 @@
         }
       }
     }
+    const firstNewTailEl = tailCollieEl || tailEventCandidates[0] || null;
     if (opts.earlierPrepend && prependCandidates.length > 0 && !prefersReducedMotion()) {
       const revealSlice = prependCandidates.slice(-8);
       for (const el of revealSlice) {
@@ -20883,7 +21000,7 @@
     stats.lastAnimated = animated;
     stats.lastEarlierAnimated = earlierAnimated;
     stats.lastMs = performance.now() - t0;
-    return { mutated: added + updated + removed + moved > 0, added, updated, removed, reused, animated, earlierAnimated, fullRebuild: false, layoutChanged, tailCollieEl, optCollapseFlips };
+    return { mutated: added + updated + removed + moved > 0, added, updated, removed, reused, animated, earlierAnimated, fullRebuild: false, layoutChanged, tailCollieEl, firstNewTailEl, optCollapseFlips };
   }
 
   const SUPER_BUSY_SHOW_MS = 180;
@@ -21363,11 +21480,12 @@
     if (isDesktopDrawerFreezingMain()) return;
     const af = getActiveInlineFocus();
     if (af && !af.inDrawer) return;
+    if (isCollieAutoScrollLocked()) return;
     if (flashEntry.until > Date.now()) return;
     if (!ScrollController.isStickyBottom() || ScrollController.smoothScrolling) return;
     ScrollController.snapToBottom(sc, 140);
     if (!ScrollController.scheduleSuperRAF(() => {
-      if (view !== "collie" || ScrollController.initialAnchor || ScrollController.restore || ScrollController.activeJump || isDesktopDrawerFreezingMain()) return;
+      if (view !== "collie" || ScrollController.initialAnchor || ScrollController.restore || ScrollController.activeJump || isDesktopDrawerFreezingMain() || isCollieAutoScrollLocked()) return;
       if (!ScrollController.isStickyBottom()) return;
       ScrollController.snapToBottom(sc, 120);
       captureViewScroll("collie", null, navCur);
@@ -24265,6 +24383,7 @@
         : `div${info.dlTitle ? ` title="${esc(info.dlTitle)}"` : ""}`;
       return {
         key: eKey,
+        role: "event",
         sig: info.sig,
         msgSig: info.msgSig,
         canPromoteEventInPlace: true,
@@ -24380,6 +24499,7 @@
     const sig = `${msgSig}|${evHref}|${evTitle}|${tone}|${wstate}|${hasEvChev ? 1 : 0}`;
     return {
       key: eKey,
+      role: "event",
       sig,
       msgSig,
       canPromoteEventInPlace: true,
@@ -24599,6 +24719,7 @@
     let patchFullRebuild = true;
     let patchAdded = 0;
     let newTailCollieEl = null;
+    let firstNewTailEl = null;
     let pendingOptFlips = null;
     const savedInlineFocus = captureInlineInputFocus(box);
     if (canPatchSuperDom(box)) {
@@ -24616,6 +24737,7 @@
       patchFullRebuild = !!res.fullRebuild;
       patchAdded = res.added || 0;
       if (res.tailCollieEl) newTailCollieEl = res.tailCollieEl;
+      if (res.firstNewTailEl) firstNewTailEl = res.firstNewTailEl;
       if (res.optCollapseFlips?.length) pendingOptFlips = res.optCollapseFlips;
       if (domMutated) superDomGen++;
     } else {
@@ -24675,9 +24797,9 @@
         }
       }
       if (activeThreadRoot) syncThreadDrawer();
-      if (!domLayoutChanged && !needScrollWork) {
+      if (!domLayoutChanged && !needScrollWork && !(ctx.scrollLock && ctx.newExternalArrivals > 0)) {
         updateSuperJump();
-        return { newTailCollieEl, pendingOptFlips, patchFullRebuild, added: patchAdded, earlyReturn: true };
+        return { newTailCollieEl, firstNewTailEl, pendingOptFlips, patchFullRebuild, added: patchAdded, earlyReturn: true };
       }
     } else {
       renderPendingBar({ skipJump: true, entries: ctx.knownEntries, threadInfo: ctx.knownThreadInfo });
@@ -24685,12 +24807,12 @@
       syncCitePillMarks(box);
       syncActiveThreadMarks(ctx.knownThreadInfo, { skipMenu: true });
       if (activeThreadRoot) syncThreadDrawer();
-      if (!needScrollWork) {
+      if (!needScrollWork && !(ctx.scrollLock && ctx.newExternalArrivals > 0)) {
         updateSuperJump();
-        return { newTailCollieEl, pendingOptFlips, patchFullRebuild, added: patchAdded, earlyReturn: true };
+        return { newTailCollieEl, firstNewTailEl, pendingOptFlips, patchFullRebuild, added: patchAdded, earlyReturn: true };
       }
     }
-    return { newTailCollieEl, pendingOptFlips, patchFullRebuild, added: patchAdded, earlyReturn: false };
+    return { newTailCollieEl, firstNewTailEl, pendingOptFlips, patchFullRebuild, added: patchAdded, earlyReturn: false };
   }
 
   function applySuperUnreadAnchorScrollNow(scroller, box, allEntries, forceBottom, preRead = null) {
@@ -24799,7 +24921,7 @@
     });
   }
 
-  function applySuperBottomOrRevealScroll(scroller, allEntries, forceBottom, newTailCollieEl) {
+  function applySuperBottomOrRevealScroll(scroller, allEntries, forceBottom, newTailEl, revealCtx = null) {
     if (isMainOverlayBlocked() && !forceBottom && (sessionUnreadMarkerId || computeUnreadInfo(allEntries, readCursorId).count > 0)) {
       pendingUnreadAnchorOnVisible = true;
       ScrollController.cancelInitialAnchor();
@@ -24808,31 +24930,34 @@
       return;
     }
     if (forceBottom) {
+      clearCollieDeferredNew();
       ScrollController.cancelRevealScroll();
       pendingUnreadAnchorOnVisible = false;
       clearScrollReadTimer();
     }
-    if (!forceBottom && !document.hidden && newTailCollieEl && scroller.clientHeight > 0
-      && typeof newTailCollieEl.getBoundingClientRect === "function"
-      && typeof scroller.getBoundingClientRect === "function") {
-      const ch = scroller.clientHeight;
-      const sh = scroller.scrollHeight;
-      const curTop = scroller.scrollTop;
-      const sr = scroller.getBoundingClientRect();
-      const er = newTailCollieEl.getBoundingClientRect();
-      const topPad = 20;
-      const maxTop = Math.max(0, sh - ch);
-      const msgTop = curTop + (er.top - sr.top);
-      const wantTop = Math.max(0, Math.min(maxTop, Math.round(msgTop - topPad)));
-      const spanToBottom = sh - msgTop;
-      const overflowsViewport = er.height > 0 && msgTop >= curTop - 4 && (
-        er.height > ch - topPad - 16 ||
-        (maxTop - wantTop > 24 && spanToBottom > ch - topPad + 16)
+    if (!forceBottom && !document.hidden && scroller.clientHeight > 0) {
+      const box = $("#super-thread");
+      const fallbackNewEl = !newTailEl && revealCtx?.firstNewExternalId
+        ? findUnreadRowEl(box, revealCtx.firstNewExternalId)
+        : null;
+      const overflow = findOverflowProtectedScrollTop(
+        scroller,
+        box,
+        revealCtx?.preReadingTail || null,
+        newTailEl || fallbackNewEl,
       );
-      if (overflowsViewport && maxTop > wantTop + 16) {
+      if (overflow) {
         ScrollController.cancelRevealScroll();
         ScrollController.cancelInitialAnchor();
         ScrollController.releaseBottomStick({ clearRestore: true, cancelRAF: true });
+        noteCollieDeferredNew(Math.max(1, revealCtx?.newExternalArrivals || 1));
+        if (overflow.stayPut) {
+          ScrollController.rememberReadingPosition(scroller);
+          captureViewScroll("collie", null, navCur);
+          updateSuperJump();
+          syncCollieResizeBaseline();
+          return;
+        }
         const seq = ScrollController.beginProgrammatic();
         ScrollController.revealActive = true;
         const finishSmartScroll = () => {
@@ -24845,10 +24970,10 @@
           }
         };
         if (prefersReducedMotion()) {
-          ScrollController.writeTop(scroller, wantTop, { seq, markMs: 180, behavior: "auto" });
+          ScrollController.writeTop(scroller, overflow.wantTop, { seq, markMs: 180, behavior: "auto" });
           finishSmartScroll();
         } else {
-          smartScrollCollie(scroller, wantTop, { seq, markMs: 380 }).then(finishSmartScroll);
+          smartScrollCollie(scroller, overflow.wantTop, { seq, markMs: 380 }).then(finishSmartScroll);
         }
         updateSuperJump();
         return;
@@ -24866,7 +24991,8 @@
       const sh = scroller.scrollHeight;
       const dist = sh - scroller.scrollTop - scroller.clientHeight;
       let finalDist = dist;
-      if (dist > 1 && ScrollController.stickBottom && (ScrollController.initialAnchor?.mode === "bottom" || ScrollController.isForceBottomActive() || scroller.scrollTop === set)) {
+      if (dist > 1 && ScrollController.stickBottom && !isCollieAutoScrollLocked($("#super-thread"))
+        && (ScrollController.initialAnchor?.mode === "bottom" || ScrollController.isForceBottomActive() || scroller.scrollTop === set)) {
         ScrollController.restoreGeometry(scroller, { atBottom: true });
         finalDist = 0;
       }
@@ -24890,7 +25016,7 @@
       applySuperUnreadAnchorScroll(scroller, box, ctx.allEntries, ctx.forceBottom);
       return;
     }
-    if (!ctx.forceBottom && !ctx.holdRestore && !ctx.activeJumping && !olderBusy
+    if (!ctx.forceBottom && !ctx.holdRestore && !ctx.activeJumping && !olderBusy && !ctx.scrollLock
       && ScrollController.isUnreadInitialAnchor()
       && performance.now() <= ScrollController.initialAnchor.until) {
       applyInitialAnchor();
@@ -24901,10 +25027,18 @@
       return;
     }
     if ((ctx.atBottom && !ctx.suppressAutoBottom) || ctx.forceBottom) {
-      applySuperBottomOrRevealScroll(scroller, ctx.allEntries, ctx.forceBottom, ctx.newTailCollieEl);
+      applySuperBottomOrRevealScroll(scroller, ctx.allEntries, ctx.forceBottom, ctx.firstNewTailEl || ctx.newTailCollieEl, {
+        preReadingTail: ctx.preReadingTail,
+        newExternalArrivals: ctx.newExternalArrivals,
+        firstNewExternalId: ctx.firstNewExternalId,
+      });
       return;
     }
     if (ctx.scrolling) {
+      if (!ctx.forceBottom && ctx.scrollLock && ctx.newExternalArrivals > 0) {
+        const distNow = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
+        if (distNow > 2) noteCollieDeferredNew(ctx.newExternalArrivals);
+      }
       updateSuperJump();
       return;
     }
@@ -24920,7 +25054,64 @@
     } else if (!ctx.activeJumping) {
       ScrollController.rememberReadingPosition(scroller);
     }
+    if (!ctx.forceBottom && ctx.scrollLock && ctx.newExternalArrivals > 0) {
+      const distNow = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
+      if (distNow > 2) noteCollieDeferredNew(ctx.newExternalArrivals);
+    }
     updateSuperJump();
+  }
+
+  function detectSuperExternalArrivals(allEntries, prevEntries, { forceBottom, wantUnreadAnchor, earlierPrepend }) {
+    if (forceBottom || wantUnreadAnchor || anchorWin || earlierPrepend
+      || !Array.isArray(prevEntries) || !prevEntries.length) {
+      return { count: 0, firstId: "" };
+    }
+    const prevKeys = new Set();
+    let prevMaxNum = 0;
+    for (let i = 0; i < prevEntries.length; i++) {
+      const pe = prevEntries[i];
+      if (!pe) continue;
+      const pk = entryKey(pe);
+      if (pk) prevKeys.add(pk);
+      if (pe.id) prevKeys.add(pe.id);
+      const pn = entryIdNum(pe.id);
+      if (pn > prevMaxNum) prevMaxNum = pn;
+    }
+    let lastPrevIdx = -1;
+    for (let i = allEntries.length - 1; i >= 0; i--) {
+      const ae = allEntries[i];
+      if (!ae) continue;
+      const ak = entryKey(ae);
+      if ((ak && prevKeys.has(ak)) || (ae.id && prevKeys.has(ae.id))) {
+        lastPrevIdx = i;
+        break;
+      }
+    }
+    let count = 0;
+    let firstId = "";
+    for (let i = lastPrevIdx + 1; i < allEntries.length; i++) {
+      const ae = allEntries[i];
+      if (!ae || isHiddenSuperEntry(ae) || ae.role === "user") continue;
+      const ak = entryKey(ae);
+      if ((ak && prevKeys.has(ak)) || (ae.id && prevKeys.has(ae.id))) continue;
+      const an = entryIdNum(ae.id);
+      if (prevMaxNum > 0 && an > 0 && an <= prevMaxNum) continue;
+      count++;
+      if (!firstId && ae.id) firstId = ae.id;
+    }
+    return { count, firstId };
+  }
+
+  function capturePreReadingTail(scroller, box) {
+    if (!scroller || !box || scroller.clientHeight <= 0 || typeof scroller.getBoundingClientRect !== "function") return null;
+    const lastCollie = findLastVisibleCollieRow(box);
+    if (!lastCollie || typeof lastCollie.getBoundingClientRect !== "function") return null;
+    const sr = scroller.getBoundingClientRect();
+    const lr = lastCollie.getBoundingClientRect();
+    if (lr && lr.height > 0 && lr.top >= sr.top - 4 && lr.top < sr.bottom - 20) {
+      return { el: lastCollie };
+    }
+    return null;
   }
 
   function renderSuper(opts) {
@@ -24942,22 +25133,27 @@
       const f = getActiveInlineFocus();
       return f && !f.inDrawer ? f : null;
     })();
-    const drawerFreezeMain = !forceBottom && (isDesktopDrawerFreezingMain() || (!restore && !!activeInlineMain));
+    const scrollLock = !forceBottom ? getCollieScrollLock(box) : null;
+    const drawerFreezeMain = !forceBottom && (isDesktopDrawerFreezingMain() || (!restore && (!!activeInlineMain || !!scrollLock)));
     const holdRestore = !forceBottom && (restore || ScrollController.layoutLock?.snap || ScrollController.activeRestore());
     const scrolling = ScrollController.smoothScrolling || collieTouchActive || collieScrolling;
-    const initialBottomLock = !forceBottom && !holdRestore && !activeThreadRoot && !anchorWin
+    const initialBottomLock = !forceBottom && !holdRestore && !activeThreadRoot && !anchorWin && !scrollLock
       && ScrollController.isBottomInitialAnchor();
-    const stickBottomLock = !forceBottom && !holdRestore && (!activeThreadRoot || isDesktopMainFocused()) && !anchorWin
+    const stickBottomLock = !forceBottom && !holdRestore && (!activeThreadRoot || isDesktopMainFocused()) && !anchorWin && !scrollLock
       && ScrollController.isForceBottomActive();
     const activeJumping = !!activeJump;
     const shouldApplyUnreadAnchor = (wantUnreadAnchor || !unreadAnchorApplied)
-      && !forceBottom && !holdRestore && !activeThreadRoot && !activeJumping && !scrolling && !anchorWin && view === "collie";
+      && !forceBottom && !holdRestore && !activeThreadRoot && !activeJumping && !scrolling && !anchorWin && !scrollLock && view === "collie";
     const needDistRead = !forceBottom && !drawerFreezeMain && !anchorWin && !holdRestore && !initialBottomLock && !stickBottomLock && !shouldApplyUnreadAnchor;
     const distBefore = needDistRead ? (scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight) : 0;
     const atBottom = forceBottom ? true : (drawerFreezeMain || anchorWin) ? false : holdRestore ? !!holdRestore.atBottom
       : (initialBottomLock || stickBottomLock || shouldApplyUnreadAnchor || distBefore <= AT_BOTTOM_PX || ScrollController.isAtTrackedBottom(scroller));
     if (forceBottom) {
+      clearCollieDeferredNew();
       ScrollController.armBottomStick({ forceMs: 4000 });
+    } else if (scrollLock) {
+      ScrollController.releaseBottomStick({ cancelRAF: true });
+      ScrollController.cancelInitialAnchor();
     } else if (drawerFreezeMain || anchorWin) {
       ScrollController.clearForceBottom();
     } else if (holdRestore && !holdRestore.atBottom) {
@@ -24974,6 +25170,7 @@
       if (!needLiveAnchor || liveAnchorCaptured) return liveAnchor;
       liveAnchorCaptured = true;
       liveAnchor = (activeInlineMain?.entryId ? captureEntryAnchor(scroller, activeInlineMain.entryId, { pinScreen: true }) : null)
+        || (scrollLock?.reason === "inline" && scrollLock.entryId ? captureEntryAnchor(scroller, scrollLock.entryId, { pinScreen: true, inlineBoxEl: scrollLock.boxEl }) : null)
         || ScrollController.captureReadingAnchor(scroller);
       return liveAnchor;
     };
@@ -25063,8 +25260,17 @@
     const prevInRenderSuper = _inRenderSuper;
     _inRenderSuper = true;
     let newTailCollieEl = null;
+    let firstNewTailEl = null;
     let pendingOptFlips = null;
     let wkEnterSkipped = false;
+    const extArrivals = detectSuperExternalArrivals(allEntries, _lastRenderedSuperEntries, {
+      forceBottom, wantUnreadAnchor, earlierPrepend: !!opts?.earlierPrepend,
+    });
+    const newExternalArrivals = extArrivals.count;
+    const firstNewExternalId = extArrivals.firstId;
+    const preReadingTail = (!forceBottom && atBottom && !suppressAutoBottom && !shouldApplyUnreadAnchor && !holdRestore && !scrollLock && newExternalArrivals > 0)
+      ? capturePreReadingTail(scroller, box)
+      : null;
     try {
       if (!force && nextBodyKey === superBodyKey && (!canPatchSuperDom(box) || box.firstElementChild)) {
         renderPendingBar({ skipJump: true, entries: knownEntries, threadInfo: knownThreadInfo });
@@ -25089,8 +25295,10 @@
           opts, force, wantUnreadAnchor, restore, suppressAutoBottom, shouldApplyUnreadAnchor,
           drawerFreezeMain, atBottom, ensureLiveAnchor, busyChanged, topBarChanged,
           holdRestore, forceBottom, knownEntries, knownThreadInfo, openFilePathNow,
+          scrollLock, newExternalArrivals,
         });
         newTailCollieEl = patched.newTailCollieEl;
+        firstNewTailEl = patched.firstNewTailEl;
         pendingOptFlips = patched.pendingOptFlips;
         if (patched.patchFullRebuild || patched.added > 0) wkEnterSkipped = true;
         if (patched.earlyReturn) return;
@@ -25098,7 +25306,8 @@
       reconcileSuperScroll(scroller, box, {
         opts, allEntries, forceBottom, holdRestore, atBottom, suppressAutoBottom,
         shouldApplyUnreadAnchor, activeJumping, topBarChanged, scrolling,
-        liveAnchor, prevScrollTop, newTailCollieEl,
+        liveAnchor, prevScrollTop, newTailCollieEl, firstNewTailEl,
+        scrollLock, preReadingTail, newExternalArrivals, firstNewExternalId,
       });
     } finally {
       if (pendingOptFlips && pendingOptFlips.length) {
@@ -25154,12 +25363,22 @@
       }
 
       const atBottom = viewportChanged
-        ? !anchorWin && ScrollController.isStickyBottom()
+        ? !anchorWin && ScrollController.isStickyBottom() && !isCollieAutoScrollLocked(box)
         : ScrollController.canFollowContentBottom();
       const reading = ScrollController.readingPosition;
       const snap = restore || (atBottom ? { atBottom: true } : reading?.anchorId ? reading : null);
       const prevTop = sc.scrollTop;
       if (snap) {
+        if (!viewportChanged && !restore && snap.atBottom) {
+          const overflow = findOverflowProtectedScrollTop(sc, box, null, null, { checkLastCollie: true });
+          if (overflow) {
+            ScrollController.releaseBottomStick({ cancelRAF: true });
+            if (!overflow.stayPut) ScrollController.writeTop(sc, overflow.wantTop, { markMs: 120 });
+            ScrollController.rememberReadingPosition(sc);
+            updateSuperJump();
+            return Math.abs(sc.scrollTop - prevTop) > 0.5;
+          }
+        }
         ScrollController.restoreGeometry(sc, pinScreen && !restore && !snap.atBottom ? { ...snap, pinScreen: true } : snap);
       } else {
         ScrollController.rememberReadingPosition(sc);
@@ -25360,12 +25579,17 @@
     sc?.addEventListener("scroll", () => {
       if (view !== "collie") return;
       const isProg = ScrollController.consumeProgrammatic(sc);
+      const lockActive = isCollieAutoScrollLocked(box);
       const nearBottom = !isProg && !anchorWin && isCollieNearBottom(sc);
       if (!isProg) {
         collieResizeGraceUntil = 0;
         ScrollController.readingPosition = null;
         abortJumpOnUserScroll();
-        ScrollController.setBottomStick(nearBottom);
+        ScrollController.setBottomStick(nearBottom && !lockActive);
+        if (collieDeferredNewCount > 0 && !anchorWin) {
+          const distNow = sc.scrollHeight - sc.scrollTop - sc.clientHeight;
+          if (distNow <= 4 || (nearBottom && !lockActive)) clearCollieDeferredNew();
+        }
         if (noteCollieUserScroll(sc, { checkedProg: true })) superJumpScrollSawUser = true;
       }
       const now = performance.now();
@@ -25551,14 +25775,24 @@
       flushAllPendingDownvotes(true);
     });
     const finishBottomJump = () => {
+      clearCollieDeferredNew();
       ScrollController.snapToBottom(sc);
       captureViewScroll("collie", null, navCur);
       syncCollieResizeBaseline();
       const afterId = latestPersistedEntryId();
       if (afterId) commitChatRead(afterId, { immediate: true });
     };
+    $("#super-jump")?.addEventListener("mousedown", (ev) => {
+      if (isMainInlineFocused()) ev.preventDefault();
+    });
     $("#super-jump")?.addEventListener("click", async () => {
       if (!sc) return;
+      clearCollieDeferredNew();
+      clearCollieInlineFocusHold();
+      if (isMainInlineFocused()) {
+        try { document.activeElement?.blur?.(); } catch {}
+        syncCollieInlineFocus({ forceClear: true });
+      }
       const seq = ScrollController.prepareForJump();
       const isCanceled = () => seq !== ScrollController.progSeq || view !== "collie";
       clearScrollReadTimer();
@@ -26525,6 +26759,85 @@
     const form = $("#super-composer");
     return !(inp?.value || "").trim() && !(form?._files?.length);
   };
+  function findOpenMainInlineBox(box = $("#super-thread")) {
+    if (!box) return null;
+    const forms = typeof box.querySelectorAll === "function"
+      ? box.querySelectorAll("form.reply-inline[data-inline-box]")
+      : (typeof box.querySelector === "function" ? [box.querySelector("form.reply-inline[data-inline-box]")].filter(Boolean) : []);
+    for (const form of forms) {
+      if (form && !form.hidden && form.isConnected !== false && !form.closest?.("#thread-drawer")) {
+        return form;
+      }
+    }
+    return null;
+  }
+  function hasActiveFeedSelection(box = $("#super-thread")) {
+    if (!box || typeof window === "undefined" || typeof window.getSelection !== "function") return false;
+    let sel = null;
+    try { sel = window.getSelection(); } catch { return false; }
+    if (!sel || sel.isCollapsed) return false;
+    const text = typeof sel.toString === "function" ? String(sel.toString() || "").trim() : "";
+    if (!text) return false;
+    const inBox = (node) => {
+      if (!node) return false;
+      if (node === box) return true;
+      const el = node.nodeType === 1 ? node : (node.parentElement || node.parentNode);
+      if (!el) return false;
+      if (typeof box.contains === "function") return box.contains(el);
+      let cur = el;
+      while (cur) {
+        if (cur === box) return true;
+        cur = cur.parentElement || cur.parentNode;
+      }
+      return false;
+    };
+    if (inBox(sel.anchorNode) || inBox(sel.focusNode)) return true;
+    if (typeof sel.rangeCount === "number" && sel.rangeCount > 0 && typeof sel.getRangeAt === "function") {
+      try {
+        const range = sel.getRangeAt(0);
+        if (range && (inBox(range.startContainer) || inBox(range.endContainer) || inBox(range.commonAncestorContainer))) return true;
+      } catch {}
+    }
+    return false;
+  }
+  function getCollieScrollLock(box = $("#super-thread")) {
+    const af = getActiveInlineFocus();
+    if (af) {
+      if (!af.inDrawer) {
+        return { reason: "inline", entryId: af.entryId || openInlineDecisionId || "", boxEl: af.inp?.closest?.("[data-inline-box]") || null };
+      }
+    } else {
+      const focusedBox = findVisibleMainInlineBox(document.activeElement);
+      if (focusedBox) {
+        return { reason: "inline", entryId: focusedBox.dataset?.inlineBox || openInlineDecisionId || "", boxEl: focusedBox };
+      }
+      const openBox = findOpenMainInlineBox(box);
+      if (openBox && !(activeThreadRoot && lastInlineFocusMeta?.inDrawer)) {
+        return { reason: "inline", entryId: openBox.dataset?.inlineBox || openInlineDecisionId || "", boxEl: openBox };
+      }
+      if (openInlineDecisionId && !(activeThreadRoot && lastInlineFocusMeta?.inDrawer)
+        && chatEntries().some((e) => e?.id === openInlineDecisionId)) {
+        return { reason: "inline", entryId: openInlineDecisionId, boxEl: null };
+      }
+      if (replyTo?.mode === "supplement" && replyTo.entry) {
+        return { reason: "inline", entryId: replyTo.entry, boxEl: null };
+      }
+    }
+    if (hasActiveFeedSelection(box)) {
+      return { reason: "selection", entryId: "", boxEl: null };
+    }
+    if (replyTo?.entry) {
+      return { reason: "typing", entryId: replyTo.entry, boxEl: null };
+    }
+    const mainInp = $("#super-input");
+    if (mainInp && document.activeElement === mainInp && (superComposing || !isSuperComposerEmpty())) {
+      return { reason: "typing", entryId: "", boxEl: null };
+    }
+    return null;
+  }
+  function isCollieAutoScrollLocked(box = $("#super-thread")) {
+    return !!getCollieScrollLock(box);
+  }
   function resolveQuoteEntryTopic(entry) {
     if (!entry) return "";
     const direct = typeof cleanTopicText === "function" ? cleanTopicText(entry.topic) : String(entry.topic || "").trim();
@@ -26561,8 +26874,8 @@
     replyToSetLatestId = e ? latestPersistedEntryId() : "";
     replyToHadPick = !!(e && e.pick);
     if (e && view === "collie") {
-      const sc = viewScroller("collie");
-      if (sc && !isCollieNearBottom(sc)) setCollieBottomStick(false);
+      ScrollController.cancelInitialAnchor();
+      ScrollController.releaseBottomStick({ cancelRAF: true });
     }
     const box = $("#re-draft");
     if (!box) return;
@@ -27043,6 +27356,7 @@
     noteUserActive();
     const localSendTok = beginSuperLocalSend({ isPick });
     if (scrollBottom) {
+      clearCollieDeferredNew();
       if (isDesktopThreadSideBySide()) $("#v-collie")?.classList?.add("is-main-focused");
       if (anchorWin) exitAnchorWindowToTail();
       if (isKbFlipActive()) clearKbFlip({ flushVH: true });
@@ -27178,9 +27492,12 @@
     let bottomPad = (!inDrawer && narrow()) ? 24 : 18;
     if (!inDrawer) {
       const jump = $("#super-jump");
-      if (jump && !jump.hidden && typeof jump.getBoundingClientRect === "function") {
+      const jumpHiddenByInline = $("#v-collie")?.classList?.contains?.("is-inline-focus") && !jump?.classList?.contains?.("has-lock-new");
+      if (jump && !jump.hidden && !jumpHiddenByInline && typeof jump.getBoundingClientRect === "function") {
         const jr = jump.getBoundingClientRect();
-        if (jr.height > 0 && jr.top < sr.bottom) bottomPad = Math.max(bottomPad, Math.ceil(sr.bottom - jr.top) + 12);
+        if (jr.height > 0 && jr.top >= sr.top && jr.top < sr.bottom) {
+          bottomPad = Math.max(bottomPad, Math.min(Math.ceil(sr.bottom - jr.top) + 12, Math.max(24, Math.floor(sr.height * 0.4))));
+        }
       }
     }
     const delta = cr.bottom > sr.bottom - bottomPad ? cr.bottom - (sr.bottom - bottomPad) : cr.top < sr.top + 14 ? cr.top - (sr.top + 14) : 0;
@@ -27190,7 +27507,7 @@
     if (Math.abs(want - sc.scrollTop) < 2) return;
     if (!inDrawer) {
       ScrollController.cancelSuperRAF();
-      if (want < maxTop - AT_BOTTOM_PX) ScrollController.releaseBottomStick();
+      ScrollController.releaseBottomStick();
       if (opts.instant) { ScrollController.writeTop(sc, want, { markMs: 240 }); updateSuperJump(); }
       else smartScrollCollie(sc, want, { markMs: 280 });
     } else if (opts.instant || prefersReducedMotion() || typeof sc.scrollTo !== "function") sc.scrollTop = want;
@@ -27262,9 +27579,10 @@
       }
       setReply(null);
     }
-    const keepSnap = sc ? (captureEntryAnchor(sc, id) || captureColliePos(sc)) : null;
+    const keepSnap = sc ? (captureEntryAnchor(sc, id, { pinScreen: true }) || captureColliePos(sc)) : null;
     if (keepSnap) keepSnap.atBottom = false;
-    ScrollController.releaseBottomStick();
+    ScrollController.cancelInitialAnchor();
+    ScrollController.releaseBottomStick({ cancelRAF: true });
     setInlineCommentQuote(id, cleanQuote);
     openInlineDecisionId = id;
     lastInlineFocusMeta = null;
@@ -27296,9 +27614,12 @@
     const opening = openInlineDecisionId !== id;
     // Lock the reading position on the card itself: opening or closing the
     // input never chases the bottom and never moves the comment button.
-    const keepSnap = sc ? (captureEntryAnchor(sc, id) || captureColliePos(sc)) : null;
+    const keepSnap = sc ? (captureEntryAnchor(sc, id, { pinScreen: true }) || captureColliePos(sc)) : null;
     if (keepSnap) keepSnap.atBottom = false;
-    if (opening) ScrollController.releaseBottomStick();
+    if (opening) {
+      ScrollController.cancelInitialAnchor();
+      ScrollController.releaseBottomStick({ cancelRAF: true });
+    }
     if (!opening && !getInlineDraft(id).trim() && !getInlineFiles(id).length) clearInlineCommentQuote(id);
     if (!opening) clearCollieInlineFocusHold();
     openInlineDecisionId = opening ? id : null;
@@ -27488,10 +27809,15 @@
       ev.preventDefault();
       const id = tog.dataset.toggleInline;
       const sc = !opts.inDrawer && view === "collie" ? viewScroller("collie") : null;
-      const keepSnap = sc && !isCollieNearBottom(sc)
-        ? (captureEntryAnchor(sc, id) || captureColliePos(sc))
+      const openingInline = openInlineDecisionId !== id;
+      const keepSnap = sc && (openingInline || !isCollieNearBottom(sc))
+        ? (captureEntryAnchor(sc, id, { pinScreen: true }) || captureColliePos(sc))
         : null;
       if (keepSnap) keepSnap.atBottom = false;
+      if (!opts.inDrawer && openingInline) {
+        ScrollController.cancelInitialAnchor();
+        ScrollController.releaseBottomStick({ cancelRAF: true });
+      }
 
       if (!opts.inDrawer && narrow()) {
         const inp = $("#super-input");
@@ -28019,7 +28345,8 @@
   }, true);
   document.addEventListener("pointerdown", (ev) => {
     const inlineBox = findVisibleMainInlineBox(ev.target);
-    if (inlineBox) {
+    const hitDeferredJump = !!ev.target?.closest?.("#super-jump.has-lock-new");
+    if (inlineBox || hitDeferredJump) {
       if ($("#v-collie")?.classList?.contains?.("is-inline-focus") || isMainInlineFocused()) {
         collieInlinePointerDown = true;
         holdCollieInlineFocus(INLINE_POINTER_HOLD_MAX_MS);
@@ -69628,14 +69955,14 @@
       if (vhShrank) {
         for (const el of document.querySelectorAll(".viewer, #log, #td-body, #wd-thread, #wd-log")) {
           if (!el.offsetParent || (activeInline && activeInline.scroller === el)) continue;
-          if (el === colSc && (!collieStickBottom || activeJump)) continue;
+          if (el === colSc && (!collieStickBottom || activeJump || isCollieAutoScrollLocked())) continue;
           const sh = el.scrollHeight, ch = el.clientHeight, st = el.scrollTop;
-          if (sh - st - ch <= AT_BOTTOM_PX || (widthChanged && el === colSc && collieStickBottom && !activeJump)) {
+          if (sh - st - ch <= AT_BOTTOM_PX || (widthChanged && el === colSc && collieStickBottom && !activeJump && !isCollieAutoScrollLocked())) {
             pinTargets.push({ el, sh });
             pinInfo.set(el, { sh, ch, st });
           }
         }
-      } else if (widthChanged && colSc && colSc.offsetParent && collieStickBottom && !activeJump && !(activeInline && activeInline.scroller === colSc)) {
+      } else if (widthChanged && colSc && colSc.offsetParent && collieStickBottom && !activeJump && !isCollieAutoScrollLocked() && !(activeInline && activeInline.scroller === colSc)) {
         // Keep bottom-pinned chat glued across orientation change.
         pinTargets.push({ el: colSc, sh: colSc.scrollHeight });
       }

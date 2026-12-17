@@ -689,6 +689,7 @@
     let cursor = box.firstElementChild;
     let pendingNew = null;
     const tailCandidates = [];
+    const tailEventCandidates = [];
     const prependCandidates = [];
     const flushFrag = () => {
       if (!pendingNew || !pendingNew.length) return;
@@ -715,6 +716,9 @@
         if (isTailAppend && (it.role === "user" || it.role === "collie")) {
           const alreadyAnimated = superAnimatedKeys.has(it.key) || !!(it.entryId && superAnimatedKeys.has(it.entryId));
           tailCandidates.push({ el, it, alreadyAnimated });
+        } else if (isTailAppend && (it.role === "event" || it.isDispatch)) {
+          const alreadyAnimated = superAnimatedKeys.has(it.key) || !!(it.entryId && superAnimatedKeys.has(it.entryId));
+          if (!alreadyAnimated) tailEventCandidates.push(el);
         } else if (!isTailAppend && opts.earlierPrepend && it.key !== "__earlier__"
           && (it.role === "user" || it.role === "collie" || it.role === "event" || el.classList?.contains?.("day-sep"))) {
           prependCandidates.push(el);
@@ -856,6 +860,7 @@
         }
       }
     }
+    const firstNewTailEl = tailCollieEl || tailEventCandidates[0] || null;
     if (opts.earlierPrepend && prependCandidates.length > 0 && !prefersReducedMotion()) {
       const revealSlice = prependCandidates.slice(-8);
       for (const el of revealSlice) {
@@ -870,7 +875,7 @@
     stats.lastAnimated = animated;
     stats.lastEarlierAnimated = earlierAnimated;
     stats.lastMs = performance.now() - t0;
-    return { mutated: added + updated + removed + moved > 0, added, updated, removed, reused, animated, earlierAnimated, fullRebuild: false, layoutChanged, tailCollieEl, optCollapseFlips };
+    return { mutated: added + updated + removed + moved > 0, added, updated, removed, reused, animated, earlierAnimated, fullRebuild: false, layoutChanged, tailCollieEl, firstNewTailEl, optCollapseFlips };
   }
 
   const SUPER_BUSY_SHOW_MS = 180;
@@ -1350,11 +1355,12 @@
     if (isDesktopDrawerFreezingMain()) return;
     const af = getActiveInlineFocus();
     if (af && !af.inDrawer) return;
+    if (isCollieAutoScrollLocked()) return;
     if (flashEntry.until > Date.now()) return;
     if (!ScrollController.isStickyBottom() || ScrollController.smoothScrolling) return;
     ScrollController.snapToBottom(sc, 140);
     if (!ScrollController.scheduleSuperRAF(() => {
-      if (view !== "collie" || ScrollController.initialAnchor || ScrollController.restore || ScrollController.activeJump || isDesktopDrawerFreezingMain()) return;
+      if (view !== "collie" || ScrollController.initialAnchor || ScrollController.restore || ScrollController.activeJump || isDesktopDrawerFreezingMain() || isCollieAutoScrollLocked()) return;
       if (!ScrollController.isStickyBottom()) return;
       ScrollController.snapToBottom(sc, 120);
       captureViewScroll("collie", null, navCur);
