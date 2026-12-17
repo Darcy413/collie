@@ -812,7 +812,7 @@
     for (const rawLine of String(raw || "").split("\n")) {
       const line = rawLine.trim().replace(/^[-*•]\s+/, "");
       if (!line) continue;
-      if (/^\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?$/.test(line)) continue;
+      if (/^\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?$/.test(line)) continue;
       let label = "", value = "", delta = "";
       if (line.includes("|")) {
         const parts = line.replace(/^\|/, "").replace(/\|$/, "").split(/(?<!\\)\|/).map((s) => s.trim().replace(/\\\|/g, "|"));
@@ -3529,7 +3529,7 @@
     text = extractMathBlocks(text, blocks);
     text = esc(text);
     const cells = (row) => row.trim().replace(/^\|/, "").replace(/\|$/, "").split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, "|"));
-    const isSep = (row) => /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(row) && row.includes("-");
+    const isSep = (row) => /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/.test(row) && row.includes("-");
     const renderQuoteBlock = (qLines, depth = 0) => {
       const first = (qLines[0] || "").trim();
       const cm = first.match(/^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:\s+(.*))?$/i);

@@ -909,7 +909,7 @@
     for (const rawLine of String(raw || "").split("\n")) {
       const line = rawLine.trim().replace(/^[-*•]\s+/, "");
       if (!line) continue;
-      if (/^\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?$/.test(line)) continue;
+      if (/^\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?$/.test(line)) continue;
       let label = "", value = "", delta = "";
       if (line.includes("|")) {
         const parts = line.replace(/^\|/, "").replace(/\|$/, "").split(/(?<!\\)\|/).map((s) => s.trim().replace(/\\\|/g, "|"));
@@ -1073,7 +1073,7 @@
   }
 
   function isTableSepLine(line) {
-    return /^\s*\|?\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)+\|?\s*$|^\s*\|\s*:?-{2,}:?\s*\|\s*$/.test(line);
+    return /^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)+\|?\s*$|^\s*\|\s*:?-+:?\s*\|\s*$/.test(line);
   }
 
   function parseTableAligns(line, colCount) {

@@ -11721,7 +11721,7 @@
 
     const lines = src.split("\n");
     const out = [];
-    const isTableSep = (line) => /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?\s*$/.test(line);
+    const isTableSep = (line) => /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)+\|?\s*$/.test(line);
     const parseTableRow = (line) => {
       const trimmed = line.trim().replace(/^\|/, "").replace(/\|$/, "");
       return trimmed
@@ -11766,7 +11766,7 @@
       for (const rawLine of bodyLines) {
         const t = String(rawLine || "").trim().replace(/^[-*•]\s+/, "");
         if (!t) continue;
-        if (/^\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?$/.test(t)) continue;
+        if (/^\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?$/.test(t)) continue;
         let label = "", value = "", delta = "";
         if (t.includes("|")) {
           const parts = t.replace(/^\|/, "").replace(/\|$/, "")
@@ -62572,7 +62572,7 @@
     for (const rawLine of String(raw || "").split("\n")) {
       const line = rawLine.trim().replace(/^[-*•]\s+/, "");
       if (!line) continue;
-      if (/^\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?$/.test(line)) continue;
+      if (/^\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?$/.test(line)) continue;
       let label = "", value = "", delta = "";
       if (line.includes("|")) {
         const parts = line.replace(/^\|/, "").replace(/\|$/, "").split(/(?<!\\)\|/).map((s) => s.trim().replace(/\\\|/g, "|"));
@@ -65289,7 +65289,7 @@
     text = extractMathBlocks(text, blocks);
     text = esc(text);
     const cells = (row) => row.trim().replace(/^\|/, "").replace(/\|$/, "").split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, "|"));
-    const isSep = (row) => /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(row) && row.includes("-");
+    const isSep = (row) => /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/.test(row) && row.includes("-");
     const renderQuoteBlock = (qLines, depth = 0) => {
       const first = (qLines[0] || "").trim();
       const cm = first.match(/^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:\s+(.*))?$/i);
@@ -65508,7 +65508,7 @@
   const STREAM_DETAILS_OPEN_RE = /^\s*<details(?:\s+open(?:\s*=\s*(?:"(?:open)?"|'(?:open)?'|open)?)?)?\s*>/i;
   const STREAM_DETAILS_CLOSE_RE = /^\s*<\/details>\s*$/i;
   const STREAM_DETAILS_INLINE_RE = /^\s*<details(?:\s+open(?:\s*=\s*(?:"(?:open)?"|'(?:open)?'|open)?)?)?\s*>[\s\S]*<\/details>\s*$/i;
-  const STREAM_TABLE_SEP_RE = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/;
+  const STREAM_TABLE_SEP_RE = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
   const STREAM_IMG_ONLY_RE = /^\s*(?:!\[[^\]\n]*\]\((?:<[^>\n]+>|(?:[^()\s"]|\([^()\s"]*\))+)(?:\s+(?:"[^"\n]*"|'[^'\n]*'))?\)\s*)+$/;
   const STREAM_CODE_HL_THROTTLE_MS = 320;
 

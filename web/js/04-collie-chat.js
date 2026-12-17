@@ -606,7 +606,7 @@
 
     const lines = src.split("\n");
     const out = [];
-    const isTableSep = (line) => /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?\s*$/.test(line);
+    const isTableSep = (line) => /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)+\|?\s*$/.test(line);
     const parseTableRow = (line) => {
       const trimmed = line.trim().replace(/^\|/, "").replace(/\|$/, "");
       return trimmed
@@ -651,7 +651,7 @@
       for (const rawLine of bodyLines) {
         const t = String(rawLine || "").trim().replace(/^[-*•]\s+/, "");
         if (!t) continue;
-        if (/^\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?$/.test(t)) continue;
+        if (/^\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?$/.test(t)) continue;
         let label = "", value = "", delta = "";
         if (t.includes("|")) {
           const parts = t.replace(/^\|/, "").replace(/\|$/, "")
