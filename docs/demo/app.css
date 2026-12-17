@@ -5894,6 +5894,13 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
   visibility: hidden;
   transition-duration: 140ms;
 }
+#v-collie:is(.is-inline-focus, :has(#super-thread form.reply-inline[data-inline-box]:not([hidden]):focus-within)) #super-jump.has-lock-new:not([hidden]):not([data-closing]) {
+  opacity: 1;
+  translate: -50% 0;
+  scale: 1;
+  pointer-events: auto;
+  visibility: visible;
+}
 @media (prefers-reduced-motion: no-preference) {
   .super-jump:active { scale: .93; }
   .super-jump.nudge-a .sj-badge { animation: cm-badge-pop-a 190ms var(--ease-out-expo); }
@@ -5908,6 +5915,14 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
   #v-collie:is(.is-inline-focus, :has(#super-thread form.reply-inline[data-inline-box]:not([hidden]):focus-within)) #super-jump {
     translate: -50% 0;
     scale: 1;
+    transition-duration: 90ms;
+  }
+  #v-collie:is(.is-inline-focus, :has(#super-thread form.reply-inline[data-inline-box]:not([hidden]):focus-within)) #super-jump.has-lock-new:not([hidden]):not([data-closing]) {
+    opacity: 1;
+    translate: -50% 0;
+    scale: 1;
+    pointer-events: auto;
+    visibility: visible;
     transition-duration: 90ms;
   }
 }
@@ -5944,6 +5959,21 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
   }
   #v-collie:is(.is-inline-focus, :has(#super-thread form.reply-inline[data-inline-box]:not([hidden]):focus-within)) > #super-composer:not(:has(.sel-quote-bar.is-open, .chat-undo-bar.is-open, .pending-wrap.open)) {
     display: none;
+  }
+  #v-collie:is(.is-inline-focus, :has(#super-thread form.reply-inline[data-inline-box]:not([hidden]):focus-within)) > #super-composer:not(:has(.sel-quote-bar.is-open, .chat-undo-bar.is-open, .pending-wrap.open)):has(> #super-jump.has-lock-new:not([hidden]):not([data-closing])) {
+    display: block;
+    height: 0;
+    min-height: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    pointer-events: none;
+  }
+  #v-collie:is(.is-inline-focus, :has(#super-thread form.reply-inline[data-inline-box]:not([hidden]):focus-within)) > #super-composer:not(:has(.sel-quote-bar.is-open, .chat-undo-bar.is-open, .pending-wrap.open)):has(> #super-jump.has-lock-new:not([hidden]):not([data-closing])) > :not(#super-jump) {
+    display: none;
+  }
+  #v-collie:is(.is-inline-focus, :has(#super-thread form.reply-inline[data-inline-box]:not([hidden]):focus-within)) > #super-composer:not(:has(.sel-quote-bar.is-open, .chat-undo-bar.is-open, .pending-wrap.open)) > #super-jump.has-lock-new:not([hidden]):not([data-closing]) {
+    bottom: calc(100% + max(10px, env(safe-area-inset-bottom, 0px)));
   }
   #v-collie:is(.is-inline-focus, :has(#super-thread form.reply-inline[data-inline-box]:not([hidden]):focus-within)) > .viewer.chatbg {
     scroll-padding-bottom: 32px;

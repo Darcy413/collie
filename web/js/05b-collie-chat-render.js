@@ -53,6 +53,7 @@
     if (activeThreadRoot || collieLayoutLock || olderBusy) return;
     const box = $("#super-thread"), sc = box?.parentElement;
     if (!sc || sc.clientHeight <= 0) return;
+    if (isCollieAutoScrollLocked(box)) { cancelInitialAnchor(); return; }
     const sh = sc.scrollHeight, ch = sc.clientHeight;
     if (fromResize && sh === collieInitialAnchor.lastH && ch === collieInitialAnchor.lastCH) {
       if (collieInitialAnchor.mode === "bottom" && sh - sc.scrollTop - ch <= 1) return;

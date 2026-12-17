@@ -747,7 +747,13 @@
   let collieLayoutLock = null;
   let activeJump = null;
   let superJumpHiding = false;
+  let collieDeferredNewCount = 0;
   let collieLastST = 0;
+  function clearCollieDeferredNew() { collieDeferredNewCount = 0; }
+  function noteCollieDeferredNew(n = 1) {
+    const add = Number(n) || 0;
+    if (add > 0) collieDeferredNewCount += add;
+  }
   const INITIAL_ANCHOR_MS = 2500;
   let collieInitialAnchor = null;
   let collieStickBottom = true;
@@ -1048,7 +1054,7 @@
     },
     rememberReadingPosition(sc, snap = null) {
       if (!sc || view !== "collie" || collieTouchActive) return;
-      if (!snap && !anchorWin && this.stickBottom && isCollieNearBottom(sc)) {
+      if (!snap && !anchorWin && this.stickBottom && isCollieNearBottom(sc) && !isCollieAutoScrollLocked()) {
         this.readingPosition = { atBottom: true, scrollTop: sc.scrollTop };
         return;
       }
@@ -1078,8 +1084,7 @@
       if (anchorWin || !this.isStickyBottom() || isMainOverlayBlocked()
         || (isDesktopThreadSideBySide() && !isDesktopMainFocused())
         || flashEntry.until > Date.now()) return false;
-      const focus = getActiveInlineFocus();
-      return !focus || focus.inDrawer;
+      return !isCollieAutoScrollLocked();
     },
     placeJumpTarget(sc, el, sourceId, targetId, seq, { markMs = 200, behavior, tolerance = 0 } = {}) {
       if (!el || seq !== this.progSeq) return 0;
@@ -1432,16 +1437,32 @@
     const box = $("#super-thread");
     const applyDelta = (delta) => {
       if (Math.abs(delta) > 0.5) {
-        ScrollController.writeTop(sc, sc.scrollTop + delta, { markMs: 120 });
+        const target = sc.scrollTop + delta;
+        ScrollController.writeTop(sc, target, { markMs: 120 });
+        return Math.abs(sc.scrollTop - target) <= 1;
       }
+      return true;
     };
     if (snap.unreadSep && box) {
       const sep = $("#unread-sep", box);
       if (sep) {
         const sr = sc.getBoundingClientRect();
         const mr = sep.getBoundingClientRect();
-        applyDelta((mr.top - sr.top) - snap.anchorOffset);
-        return true;
+        return applyDelta((mr.top - sr.top) - snap.anchorOffset);
+      }
+    }
+    if (snap.inlineBoxId && box) {
+      const iid = CSS.escape(snap.inlineBoxId);
+      const inlineEl = box.querySelector?.(`form.reply-inline[data-inline-box="${iid}"]`);
+      if (inlineEl && !inlineEl.hidden && typeof inlineEl.getBoundingClientRect === "function") {
+        const sr = sc.getBoundingClientRect();
+        const ir = inlineEl.getBoundingClientRect();
+        if (ir && ir.height > 0) {
+          const wantTop = (snap.pinScreen && typeof snap.inlineBoxScreenTop === "number")
+            ? snap.inlineBoxScreenTop
+            : (sr.top + snap.inlineBoxOffset);
+          return applyDelta(ir.top - wantTop);
+        }
       }
     }
     if (snap.anchorId && box) {
@@ -1456,16 +1477,14 @@
             const wantTop = (snap.pinScreen && typeof snap.blockScreenTop === "number")
               ? snap.blockScreenTop
               : (sr.top + snap.blockOffset);
-            applyDelta(br.top - wantTop);
-            return true;
+            return applyDelta(br.top - wantTop);
           }
         }
         const mr = el.getBoundingClientRect();
         const wantTop = (snap.pinScreen && typeof snap.screenTop === "number")
           ? snap.screenTop
           : (sr.top + snap.anchorOffset);
-        applyDelta(mr.top - wantTop);
-        return true;
+        return applyDelta(mr.top - wantTop);
       }
     }
     if (box && Array.isArray(snap.fallbacks) && snap.fallbacks.length) {
@@ -1480,8 +1499,7 @@
         const wantTop = (snap.pinScreen && typeof fb.screenTop === "number")
           ? fb.screenTop
           : (sr.top + fb.offset);
-        applyDelta(mr.top - wantTop);
-        return true;
+        return applyDelta(mr.top - wantTop);
       }
     }
     const fallback = (snap.useFromBottom && typeof snap.fromBottom === "number")
@@ -1496,6 +1514,62 @@
     if (!sc || sc.clientHeight <= 0) return true;
     return (sc.scrollHeight - sc.scrollTop - sc.clientHeight) <= AT_BOTTOM_PX;
   }
+  function findLastVisibleCollieRow(box) {
+    const kids = box?.children;
+    if (!kids || !kids.length) return null;
+    for (let i = kids.length - 1; i >= 0; i--) {
+      const cur = kids[i];
+      if (!cur || cur.hidden) continue;
+      if (cur.classList?.contains?.("say")) return cur;
+      if (cur.classList?.contains?.("mine")) return null;
+    }
+    return null;
+  }
+  function findOverflowProtectedScrollTop(sc, box, preReadingTail = null, newTailEl = null, opts = null) {
+    if (!sc || !box || sc.clientHeight <= 0) return null;
+    if (typeof sc.getBoundingClientRect !== "function") return null;
+    const ch = sc.clientHeight;
+    const sh = sc.scrollHeight;
+    const curTop = sc.scrollTop;
+    const maxTop = Math.max(0, sh - ch);
+    if (maxTop <= curTop + 2) return null;
+    const sr = sc.getBoundingClientRect();
+    const topPad = 20;
+    const checkCandidate = (el, isExistingReading) => {
+      if (!el || el.isConnected === false || typeof el.getBoundingClientRect !== "function") return null;
+      const er = el.getBoundingClientRect();
+      if (!er || er.height <= 0) return null;
+      const elTop = curTop + (er.top - sr.top);
+      if (elTop < curTop - 4) return null;
+      const rawWant = Math.round(elTop - topPad);
+      const wantTop = isExistingReading
+        ? Math.max(curTop, Math.min(maxTop, rawWant))
+        : Math.max(0, Math.min(maxTop, rawWant));
+      const spanToBottom = sh - elTop;
+      const overflows = er.height > ch - topPad - 16
+        || (maxTop - wantTop > 16 && spanToBottom > ch - topPad + 16);
+      if (overflows && maxTop > wantTop + 16) {
+        return { el, wantTop, stayPut: Math.abs(wantTop - curTop) < 2, isExistingReading };
+      }
+      return null;
+    };
+    if (preReadingTail?.el && preReadingTail.el.isConnected !== false) {
+      const hit = checkCandidate(preReadingTail.el, true);
+      if (hit) return hit;
+    }
+    if (newTailEl && newTailEl.isConnected !== false) {
+      const hit = checkCandidate(newTailEl, false);
+      if (hit) return hit;
+    }
+    if (opts?.checkLastCollie) {
+      const lastCollie = findLastVisibleCollieRow(box);
+      if (lastCollie) {
+        const hit = checkCandidate(lastCollie, true);
+        if (hit) return hit;
+      }
+    }
+    return null;
+  }
   function captureEntryAnchor(sc, entryId, opts = null) {
     if (!sc || !entryId || sc.clientHeight <= 0) return null;
     const box = $("#super-thread");
@@ -1505,13 +1579,24 @@
     if (!el) return null;
     const sr = sc.getBoundingClientRect();
     const mr = el.getBoundingClientRect();
-    if (mr.bottom <= sr.top || mr.top >= sr.bottom) return null;
+    const inlineEl = opts?.inlineBoxEl
+      || (openInlineDecisionId === entryId ? box.querySelector?.(`form.reply-inline[data-inline-box="${eid}"]`) : null);
+    const ir = (inlineEl && !inlineEl.hidden && typeof inlineEl.getBoundingClientRect === "function")
+      ? inlineEl.getBoundingClientRect()
+      : null;
+    const inlineVisible = !!(ir && ir.height > 0 && ir.bottom > sr.top && ir.top < sr.bottom);
+    if (!inlineVisible && (mr.bottom <= sr.top || mr.top >= sr.bottom)) return null;
     return {
       atBottom: false,
       scrollTop: sc.scrollTop,
       anchorId: entryId,
       anchorOffset: mr.top - sr.top,
       ...(opts?.pinScreen ? { pinScreen: true, screenTop: mr.top } : null),
+      ...(inlineVisible ? {
+        inlineBoxId: entryId,
+        inlineBoxOffset: ir.top - sr.top,
+        ...(opts?.pinScreen ? { inlineBoxScreenTop: ir.top } : null),
+      } : null),
     };
   }
   function captureColliePos(sc = viewScroller("collie"), opts = null) {
@@ -1575,14 +1660,24 @@
         return r;
       }
       const restore = collieLayoutLock?.snap || ScrollController.activeRestore();
-      const af = getActiveInlineFocus();
+      const lock = getCollieScrollLock(box);
       const stick = !opts.skipStick && ScrollController.canFollowContentBottom()
         && (isCollieNearBottom(sc) || ScrollController.isAtTrackedBottom(sc) || ScrollController.isForceBottomActive());
       const snap = restore || (stick ? { atBottom: true } : null)
-        || (af && !af.inDrawer && captureEntryAnchor(sc, af.entryId, { pinScreen: true }))
+        || (lock?.reason === "inline" && lock.entryId && captureEntryAnchor(sc, lock.entryId, { pinScreen: true, inlineBoxEl: lock.boxEl }))
         || ScrollController.captureReadingAnchor(sc);
       const r = mutateFn();
       if (snap) {
+        if (snap.atBottom && !restore) {
+          const overflow = findOverflowProtectedScrollTop(sc, box, null, null, { checkLastCollie: true });
+          if (overflow) {
+            ScrollController.releaseBottomStick({ cancelRAF: true });
+            if (!overflow.stayPut) ScrollController.writeTop(sc, overflow.wantTop, { markMs: 120 });
+            ScrollController.rememberReadingPosition(sc);
+            updateSuperJump();
+            return r;
+          }
+        }
         ScrollController.restoreGeometry(sc, snap);
         if (snap.atBottom) captureViewScroll("collie", null, navCur);
         updateSuperJump(snap.atBottom ? { dist: 0 } : undefined);

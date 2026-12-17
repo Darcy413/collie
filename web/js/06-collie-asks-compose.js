@@ -713,6 +713,85 @@
     const form = $("#super-composer");
     return !(inp?.value || "").trim() && !(form?._files?.length);
   };
+  function findOpenMainInlineBox(box = $("#super-thread")) {
+    if (!box) return null;
+    const forms = typeof box.querySelectorAll === "function"
+      ? box.querySelectorAll("form.reply-inline[data-inline-box]")
+      : (typeof box.querySelector === "function" ? [box.querySelector("form.reply-inline[data-inline-box]")].filter(Boolean) : []);
+    for (const form of forms) {
+      if (form && !form.hidden && form.isConnected !== false && !form.closest?.("#thread-drawer")) {
+        return form;
+      }
+    }
+    return null;
+  }
+  function hasActiveFeedSelection(box = $("#super-thread")) {
+    if (!box || typeof window === "undefined" || typeof window.getSelection !== "function") return false;
+    let sel = null;
+    try { sel = window.getSelection(); } catch { return false; }
+    if (!sel || sel.isCollapsed) return false;
+    const text = typeof sel.toString === "function" ? String(sel.toString() || "").trim() : "";
+    if (!text) return false;
+    const inBox = (node) => {
+      if (!node) return false;
+      if (node === box) return true;
+      const el = node.nodeType === 1 ? node : (node.parentElement || node.parentNode);
+      if (!el) return false;
+      if (typeof box.contains === "function") return box.contains(el);
+      let cur = el;
+      while (cur) {
+        if (cur === box) return true;
+        cur = cur.parentElement || cur.parentNode;
+      }
+      return false;
+    };
+    if (inBox(sel.anchorNode) || inBox(sel.focusNode)) return true;
+    if (typeof sel.rangeCount === "number" && sel.rangeCount > 0 && typeof sel.getRangeAt === "function") {
+      try {
+        const range = sel.getRangeAt(0);
+        if (range && (inBox(range.startContainer) || inBox(range.endContainer) || inBox(range.commonAncestorContainer))) return true;
+      } catch {}
+    }
+    return false;
+  }
+  function getCollieScrollLock(box = $("#super-thread")) {
+    const af = getActiveInlineFocus();
+    if (af) {
+      if (!af.inDrawer) {
+        return { reason: "inline", entryId: af.entryId || openInlineDecisionId || "", boxEl: af.inp?.closest?.("[data-inline-box]") || null };
+      }
+    } else {
+      const focusedBox = findVisibleMainInlineBox(document.activeElement);
+      if (focusedBox) {
+        return { reason: "inline", entryId: focusedBox.dataset?.inlineBox || openInlineDecisionId || "", boxEl: focusedBox };
+      }
+      const openBox = findOpenMainInlineBox(box);
+      if (openBox && !(activeThreadRoot && lastInlineFocusMeta?.inDrawer)) {
+        return { reason: "inline", entryId: openBox.dataset?.inlineBox || openInlineDecisionId || "", boxEl: openBox };
+      }
+      if (openInlineDecisionId && !(activeThreadRoot && lastInlineFocusMeta?.inDrawer)
+        && chatEntries().some((e) => e?.id === openInlineDecisionId)) {
+        return { reason: "inline", entryId: openInlineDecisionId, boxEl: null };
+      }
+      if (replyTo?.mode === "supplement" && replyTo.entry) {
+        return { reason: "inline", entryId: replyTo.entry, boxEl: null };
+      }
+    }
+    if (hasActiveFeedSelection(box)) {
+      return { reason: "selection", entryId: "", boxEl: null };
+    }
+    if (replyTo?.entry) {
+      return { reason: "typing", entryId: replyTo.entry, boxEl: null };
+    }
+    const mainInp = $("#super-input");
+    if (mainInp && document.activeElement === mainInp && (superComposing || !isSuperComposerEmpty())) {
+      return { reason: "typing", entryId: "", boxEl: null };
+    }
+    return null;
+  }
+  function isCollieAutoScrollLocked(box = $("#super-thread")) {
+    return !!getCollieScrollLock(box);
+  }
   function resolveQuoteEntryTopic(entry) {
     if (!entry) return "";
     const direct = typeof cleanTopicText === "function" ? cleanTopicText(entry.topic) : String(entry.topic || "").trim();
@@ -749,8 +828,8 @@
     replyToSetLatestId = e ? latestPersistedEntryId() : "";
     replyToHadPick = !!(e && e.pick);
     if (e && view === "collie") {
-      const sc = viewScroller("collie");
-      if (sc && !isCollieNearBottom(sc)) setCollieBottomStick(false);
+      ScrollController.cancelInitialAnchor();
+      ScrollController.releaseBottomStick({ cancelRAF: true });
     }
     const box = $("#re-draft");
     if (!box) return;
@@ -1231,6 +1310,7 @@
     noteUserActive();
     const localSendTok = beginSuperLocalSend({ isPick });
     if (scrollBottom) {
+      clearCollieDeferredNew();
       if (isDesktopThreadSideBySide()) $("#v-collie")?.classList?.add("is-main-focused");
       if (anchorWin) exitAnchorWindowToTail();
       if (isKbFlipActive()) clearKbFlip({ flushVH: true });
@@ -1366,9 +1446,12 @@
     let bottomPad = (!inDrawer && narrow()) ? 24 : 18;
     if (!inDrawer) {
       const jump = $("#super-jump");
-      if (jump && !jump.hidden && typeof jump.getBoundingClientRect === "function") {
+      const jumpHiddenByInline = $("#v-collie")?.classList?.contains?.("is-inline-focus") && !jump?.classList?.contains?.("has-lock-new");
+      if (jump && !jump.hidden && !jumpHiddenByInline && typeof jump.getBoundingClientRect === "function") {
         const jr = jump.getBoundingClientRect();
-        if (jr.height > 0 && jr.top < sr.bottom) bottomPad = Math.max(bottomPad, Math.ceil(sr.bottom - jr.top) + 12);
+        if (jr.height > 0 && jr.top >= sr.top && jr.top < sr.bottom) {
+          bottomPad = Math.max(bottomPad, Math.min(Math.ceil(sr.bottom - jr.top) + 12, Math.max(24, Math.floor(sr.height * 0.4))));
+        }
       }
     }
     const delta = cr.bottom > sr.bottom - bottomPad ? cr.bottom - (sr.bottom - bottomPad) : cr.top < sr.top + 14 ? cr.top - (sr.top + 14) : 0;
@@ -1378,7 +1461,7 @@
     if (Math.abs(want - sc.scrollTop) < 2) return;
     if (!inDrawer) {
       ScrollController.cancelSuperRAF();
-      if (want < maxTop - AT_BOTTOM_PX) ScrollController.releaseBottomStick();
+      ScrollController.releaseBottomStick();
       if (opts.instant) { ScrollController.writeTop(sc, want, { markMs: 240 }); updateSuperJump(); }
       else smartScrollCollie(sc, want, { markMs: 280 });
     } else if (opts.instant || prefersReducedMotion() || typeof sc.scrollTo !== "function") sc.scrollTop = want;
@@ -1450,9 +1533,10 @@
       }
       setReply(null);
     }
-    const keepSnap = sc ? (captureEntryAnchor(sc, id) || captureColliePos(sc)) : null;
+    const keepSnap = sc ? (captureEntryAnchor(sc, id, { pinScreen: true }) || captureColliePos(sc)) : null;
     if (keepSnap) keepSnap.atBottom = false;
-    ScrollController.releaseBottomStick();
+    ScrollController.cancelInitialAnchor();
+    ScrollController.releaseBottomStick({ cancelRAF: true });
     setInlineCommentQuote(id, cleanQuote);
     openInlineDecisionId = id;
     lastInlineFocusMeta = null;
@@ -1484,9 +1568,12 @@
     const opening = openInlineDecisionId !== id;
     // Lock the reading position on the card itself: opening or closing the
     // input never chases the bottom and never moves the comment button.
-    const keepSnap = sc ? (captureEntryAnchor(sc, id) || captureColliePos(sc)) : null;
+    const keepSnap = sc ? (captureEntryAnchor(sc, id, { pinScreen: true }) || captureColliePos(sc)) : null;
     if (keepSnap) keepSnap.atBottom = false;
-    if (opening) ScrollController.releaseBottomStick();
+    if (opening) {
+      ScrollController.cancelInitialAnchor();
+      ScrollController.releaseBottomStick({ cancelRAF: true });
+    }
     if (!opening && !getInlineDraft(id).trim() && !getInlineFiles(id).length) clearInlineCommentQuote(id);
     if (!opening) clearCollieInlineFocusHold();
     openInlineDecisionId = opening ? id : null;
@@ -1676,10 +1763,15 @@
       ev.preventDefault();
       const id = tog.dataset.toggleInline;
       const sc = !opts.inDrawer && view === "collie" ? viewScroller("collie") : null;
-      const keepSnap = sc && !isCollieNearBottom(sc)
-        ? (captureEntryAnchor(sc, id) || captureColliePos(sc))
+      const openingInline = openInlineDecisionId !== id;
+      const keepSnap = sc && (openingInline || !isCollieNearBottom(sc))
+        ? (captureEntryAnchor(sc, id, { pinScreen: true }) || captureColliePos(sc))
         : null;
       if (keepSnap) keepSnap.atBottom = false;
+      if (!opts.inDrawer && openingInline) {
+        ScrollController.cancelInitialAnchor();
+        ScrollController.releaseBottomStick({ cancelRAF: true });
+      }
 
       if (!opts.inDrawer && narrow()) {
         const inp = $("#super-input");
@@ -2207,7 +2299,8 @@
   }, true);
   document.addEventListener("pointerdown", (ev) => {
     const inlineBox = findVisibleMainInlineBox(ev.target);
-    if (inlineBox) {
+    const hitDeferredJump = !!ev.target?.closest?.("#super-jump.has-lock-new");
+    if (inlineBox || hitDeferredJump) {
       if ($("#v-collie")?.classList?.contains?.("is-inline-focus") || isMainInlineFocused()) {
         collieInlinePointerDown = true;
         holdCollieInlineFocus(INLINE_POINTER_HOLD_MAX_MS);
