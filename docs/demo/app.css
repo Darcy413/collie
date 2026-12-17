@@ -3872,7 +3872,11 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
 .re-draft button:hover { color: var(--fg); background: var(--bg-2); }
 .re-draft button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 @media (pointer: coarse) {
-  .re-draft button::after { content: ""; position: absolute; inset: -8px; }
+  .re-draft button::after { content: ""; position: absolute; inset: -10px; }
+}
+@media (max-width: 760px) {
+  .re-draft .re-who { max-width: 32%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .re-draft .re-topic { max-width: min(8.5em, 34%); }
 }
 
 /* Selection quote reply: desktop floating ink capsule + touch composer-top light bar */

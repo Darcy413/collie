@@ -834,10 +834,19 @@
       const target = chatEntries().find((x) => x.id === id);
       const keepSnap = !nearBot ? (captureEntryAnchor(sc, id) || captureColliePos(sc)) : null;
       if (keepSnap) keepSnap.atBottom = false;
+      const cmtQuote = getInlineCommentQuote(id);
+      const isCommentBox = !!$("#super-thread")?.querySelector?.(`form.reply-inline.is-comment[data-inline-box="${CSS.escape(id)}"]`);
       openInlineDecisionId = null;
       lastInlineFocusMeta = null;
+      clearInlineCommentQuote(id);
+      clearCollieInlineFocusHold();
+      syncCollieInlineFocus({ forceClear: true });
       if (target) {
-        setReply(target, { mode: "supplement", focus: false });
+        setReply(target, {
+          mode: (isCommentBox || cmtQuote) ? "quote" : "supplement",
+          ...(cmtQuote ? { excerptText: cmtQuote } : {}),
+          focus: false,
+        });
         const inp = $("#super-input");
         if (inp && !inp.value.trim()) {
           inp.value = getInlineDraft(id);

@@ -155,6 +155,7 @@ function buildEnv(opts = {}) {
   const bySel = new Map();
   let osDark = !!opts.osDark;
   let touchMode = !!opts.touchMode;
+  let narrowMode = opts.narrow !== undefined ? !!opts.narrow : touchMode;
   let activeSelection = null;
 
   function makeEl(id = "", tagName = "DIV") {
@@ -396,7 +397,7 @@ function buildEnv(opts = {}) {
     history: { state: null, pushState() {}, replaceState() {}, back() {} },
     navigator: { platform: touchMode ? "iPhone" : "MacIntel", maxTouchPoints: touchMode ? 5 : 0, language: "zh-CN", languages: ["zh-CN"], clipboard: { writeText: async () => {} } },
     isSecureContext: true,
-    innerWidth: touchMode ? 390 : 1440,
+    innerWidth: narrowMode ? 390 : (touchMode ? 1024 : 1440),
     innerHeight: touchMode ? 844 : 900,
     visualViewport: { height: touchMode ? 844 : 900, offsetTop: 0, addEventListener() {} },
     CSS: { escape: (s) => String(s), supports: () => true },
@@ -422,7 +423,7 @@ function buildEnv(opts = {}) {
         if (q.includes("pointer: coarse")) return touchMode;
         if (q.includes("hover: none")) return touchMode;
         if (q.includes("pointer: none")) return false;
-        if (q.includes("max-width: 760px")) return touchMode;
+        if (q.includes("max-width: 760px")) return narrowMode;
         return false;
       },
       addEventListener(type, fn) {
@@ -748,7 +749,7 @@ function buildEnv(opts = {}) {
   assert.equal(callsA[0].excerptText, "优先处理 iOS 状态栏同步");
   assert.equal(mainBar.classList.contains("is-open"), false, "3a: bar closes after quote applies");
 
-  // 3a2) iOS touch on historical (non-bottom-most) message routes to in-place quote comment exactly once
+  // 3a2) iOS phone (<=760px) touch on historical (non-bottom-most) message routes to bottom composer quote bar exactly once (Plan 2: no mid-stream inline box)
   E.T.clearSetReplyCalls();
   E.T.clearInlineQuoteCalls();
   E.advanceTimers(600);
@@ -764,11 +765,50 @@ function buildEnv(opts = {}) {
   E.doc.dispatch("selectionchange");
   mainBarBtn.dispatch("touchend", { changedTouches: [{ clientX: 321, clientY: 701 }] });
   mainBarBtn.dispatch("click");
-  assert.equal(E.T.getSetReplyCalls().length, 0, "3a2: historical selection does not hijack bottom composer");
-  const iqCalls = E.T.getInlineQuoteCalls();
-  assert.equal(iqCalls.length, 1, "3a2: historical selection routes to openInlineQuoteComment exactly once");
-  assert.equal(iqCalls[0].entryId, "e1");
-  assert.equal(iqCalls[0].excerptText, "第一段重点结论");
+  const histCalls = E.T.getSetReplyCalls();
+  assert.equal(histCalls.length, 1, "3a2: narrow (<=760px) historical selection routes to bottom composer setReply exactly once");
+  assert.equal(histCalls[0].entryId, "e1");
+  assert.equal(histCalls[0].mode, "quote");
+  assert.equal(histCalls[0].excerptText, "第一段重点结论");
+  assert.equal(histCalls[0].focus, true);
+  assert.equal(E.T.getInlineQuoteCalls().length, 0, "3a2: narrow (<=760px) historical selection does not open mid-stream inline quote box");
+
+  // 3a3) Wide touch (>760px, e.g. iPad) on historical message still routes to in-place quote comment exactly once
+  {
+    const EW = buildEnv({ touchMode: true, narrow: false });
+    EW.T.setView("collie");
+    EW.T.setSup({
+      chat_revision: 1,
+      router: { status: "idle", alive: true },
+      entries: [
+        { id: "e1", role: "collie", thread: "chat:main", text: "第一段重点结论：优先处理 iOS 状态栏同步与选区引用防吞点。", topic: "移动端修复" },
+        { id: "e2", role: "collie", thread: "chat:main", text: "第二段最新结论：最底末条走底部主输入框。", topic: "移动端修复" },
+      ],
+      workers: [], pending: [], pinned: [],
+    });
+    const wBar = EW.getEl("#sel-quote-bar");
+    const wBarBtn = EW.getEl("#sel-quote-bar-btn");
+    const wMsg = EW.makeEl("msg-e1-w", "DIV");
+    wMsg.dataset.id = "e1";
+    const wSpan = EW.makeEl("msg-e1-w-span", "SPAN");
+    wSpan._closest = (sel) => (sel.includes("#super-thread .msg[data-id]") ? wMsg : null);
+    EW.setSelection({
+      isCollapsed: false, rangeCount: 1, toString: () => "第一段重点结论",
+      getRangeAt: () => ({ commonAncestorContainer: wSpan, startContainer: wSpan, endContainer: wSpan, getBoundingClientRect: () => ({ top: 200, bottom: 222, left: 40, right: 240, width: 200, height: 22 }) }),
+      removeAllRanges() { this.isCollapsed = true; this.rangeCount = 0; },
+    });
+    EW.doc.dispatch("selectionchange");
+    EW.advanceTimers(120);
+    assert.equal(wBar.classList.contains("is-open"), true, "3a3: wide touch historical selection opens #sel-quote-bar");
+    wBarBtn.dispatch("touchstart", { touches: [{ clientX: 320, clientY: 700 }] });
+    wBarBtn.dispatch("touchend", { changedTouches: [{ clientX: 321, clientY: 701 }] });
+    wBarBtn.dispatch("click");
+    assert.equal(EW.T.getSetReplyCalls().length, 0, "3a3: wide (>760px) historical selection keeps inline quote box");
+    const wIq = EW.T.getInlineQuoteCalls();
+    assert.equal(wIq.length, 1, "3a3: wide (>760px) historical selection routes to openInlineQuoteComment exactly once");
+    assert.equal(wIq[0].entryId, "e1");
+    assert.equal(wIq[0].excerptText, "第一段重点结论");
+  }
 
   // 3b) iOS touch: selectionchange(isCollapsed) fires right BEFORE touchstart/click
   E.T.clearSetReplyCalls();

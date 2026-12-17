@@ -1029,12 +1029,21 @@ async function runSuite(label, appSrc) {
     assert.equal(H1.tdSend.disabled, false, label + ": restored topic draft enables #td-send");
     H1.T.closeThreadDrawer({ immediate: true });
 
-    // 3) Inline comment synchronous focus on mobile PWA (without flushing rAF!)
+    // 3) Mobile narrow (<=760px) toggleInlineComment routes to bottom #re-draft and synchronously focuses #super-input (no mid-stream inline box)
     H1.T.toggleInlineComment("e3");
-    const inlineTa1 = H1.superThread.querySelector('[data-inline-input="e3"]');
-    assert.ok(inlineTa1, label + ": mobile PWA inline comment mounts synchronously");
-    assert.equal(H1.doc.activeElement, inlineTa1, label + ": mobile PWA toggleInlineComment focuses inline input synchronously before any rAF");
-    assert.ok(H1.pendingRAFCount() >= rafBeforeDrawer, label + ": focus happened before any deferred rAF ran");
+    assert.equal(H1.superThread.querySelector('[data-inline-input="e3"]'), null, label + ": mobile narrow <=760px never mounts mid-stream inline comment box");
+    assert.equal(H1.doc.activeElement, H1.superInput, label + ": mobile narrow <=760px focuses #super-input synchronously before any rAF");
+    assert.equal(H1.superInput.value, "刷新前主框语音长草稿\n第二行", label + ": mobile narrow <=760px quote routing preserves existing main composer draft");
+
+    // 3b) Wide touch (>760px, e.g. iPad PWA) inline comment synchronous focus & draft persistence across reload
+    const wideStorage = makeStorage();
+    const HW1 = createHarness(appSrc, { storage: wideStorage, narrow: false, coarse: true });
+    const rafBeforeWide = HW1.pendingRAFCount();
+    HW1.T.toggleInlineComment("e3");
+    const inlineTa1 = HW1.superThread.querySelector('[data-inline-input="e3"]');
+    assert.ok(inlineTa1, label + ": wide (>760px) PWA inline comment mounts synchronously");
+    assert.equal(HW1.doc.activeElement, inlineTa1, label + ": wide (>760px) PWA toggleInlineComment focuses inline input synchronously before any rAF");
+    assert.ok(HW1.pendingRAFCount() >= rafBeforeWide, label + ": focus happened before any deferred rAF ran");
     inlineTa1.value = "原地评论刷新零丢字草稿\n第二行";
     inlineTa1.dispatchEvent({ type: "input", bubbles: true });
 
@@ -1050,10 +1059,11 @@ async function runSuite(label, appSrc) {
     assert.equal(H2.tdInput.value, "话题二语音草稿", label + ": reload restores thread e3 draft verbatim");
     H2.T.closeThreadDrawer({ immediate: true });
 
-    assert.equal(H2.T.getInlineDraft("e3"), "原地评论刷新零丢字草稿\n第二行", label + ": reload hydrates inline draft map");
-    H2.T.toggleInlineComment("e3");
-    const inlineTa2 = H2.superThread.querySelector('[data-inline-input="e3"]');
-    const inlineBox2 = H2.superThread.querySelector('[data-inline-box="e3"]');
+    const HW2 = createHarness(appSrc, { storage: makeStorage(wideStorage.snapshot()), narrow: false, coarse: true });
+    assert.equal(HW2.T.getInlineDraft("e3"), "原地评论刷新零丢字草稿\n第二行", label + ": reload hydrates inline draft map");
+    HW2.T.toggleInlineComment("e3");
+    const inlineTa2 = HW2.superThread.querySelector('[data-inline-input="e3"]');
+    const inlineBox2 = HW2.superThread.querySelector('[data-inline-box="e3"]');
     assert.equal(inlineTa2.value, "原地评论刷新零丢字草稿\n第二行", label + ": reload restores inline comment textarea value");
     assert.equal(inlineBox2.classList.contains("is-multiline"), true, label + ": reload marks multiline inline comment box");
     assert.equal(inlineBox2.querySelector("[data-inline-send]").disabled, false, label + ": reload enables inline send button");

@@ -163,15 +163,34 @@
       clearCollieAuto(true, true);
     }, { passive: true });
     let touchStartY = 0;
+    let kbDismissTouch = null;
     sc?.addEventListener("touchstart", (e) => {
       collieTouchActive = true;
       collieTouchMomentum = true;
-      touchStartY = e.touches?.[0]?.clientY || 0;
+      const t0 = e.touches?.[0];
+      touchStartY = t0?.clientY || 0;
+      const superInp = $("#super-input");
+      kbDismissTouch = (narrow() && e.touches?.length === 1 && superInp && document.activeElement === superInp)
+        ? { x: t0?.clientX || 0, y: t0?.clientY || 0, moved: false }
+        : null;
       clearCollieAuto(false, true);
     }, { passive: true });
     sc?.addEventListener("touchmove", (e) => {
-      const y = e.touches?.[0]?.clientY || 0;
+      const t0 = e.touches?.[0];
+      const y = t0?.clientY || 0;
       if (touchStartY && y > touchStartY + 6) ScrollController.releaseBottomStick();
+      if (kbDismissTouch && !kbDismissTouch.moved && t0) {
+        const dy = Math.abs(y - kbDismissTouch.y);
+        const dx = Math.abs((t0.clientX || 0) - kbDismissTouch.x);
+        if (dy >= 14 && dy > dx) {
+          kbDismissTouch.moved = true;
+          const superInp = $("#super-input");
+          const sel = window.getSelection?.();
+          if (narrow() && superInp && document.activeElement === superInp && (!sel || sel.isCollapsed)) {
+            superInp.blur?.();
+          }
+        }
+      }
       clearCollieAuto(true, false);
     }, { passive: true });
     const hasActiveAutoScroll = () => !!(
@@ -182,6 +201,7 @@
       if (hasActiveAutoScroll()) clearCollieAuto(false, false);
     }, { passive: true });
     sc?.addEventListener("touchend", () => {
+      kbDismissTouch = null;
       collieTouchActive = false;
       if (!collieScrolling && (!sc || sc.scrollTop >= 0)) collieTouchMomentum = false;
       onCollieUserScrollSettled();
@@ -195,6 +215,7 @@
       }
     }, { passive: true });
     sc?.addEventListener("touchcancel", () => {
+      kbDismissTouch = null;
       collieTouchActive = false;
       if (!sc || sc.scrollTop >= 0) collieTouchMomentum = false;
       if (pendingOlderCommit && !collieScrolling) flushPendingOlderBatch();
@@ -204,6 +225,15 @@
         scheduleLiveUpdates(pending);
       }
     }, { passive: true });
+    sc?.addEventListener("click", (ev) => {
+      if (!narrow() || view !== "collie" || ev.defaultPrevented) return;
+      const superInp = $("#super-input");
+      if (!superInp || document.activeElement !== superInp) return;
+      const sel = window.getSelection?.();
+      if (sel && !sel.isCollapsed) return;
+      if (ev.target?.closest?.('a, button, input, textarea, select, label, summary, details, [role="button"], [contenteditable], [data-re], [data-cite], [data-toggle-inline], [data-open-file], [data-open-thread], [data-goto], .thumb, .att-video-card, video, audio')) return;
+      superInp.blur?.();
+    });
     let superJumpScrollRAF = 0;
     let superJumpScrollSawUser = false;
     const prefetchEdgePx = (maxRange) => Math.min(
