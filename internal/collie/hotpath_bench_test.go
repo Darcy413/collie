@@ -858,7 +858,7 @@ func BenchmarkMessageEventDispatch(b *testing.B) {
 		b.ReportAllocs()
 		b.ResetTimer()
 		for i := 0; i < b.N; i++ {
-			batch := routerBatchForDelivery(queued, baseNow, 12)
+			batch, _ := routerBatchForDelivery(queued, baseNow, 12, nil)
 			prompt := formatDeliverPrompt(routerName, false, "", 200, "collie", batch)
 			benchSinkString = prompt
 		}

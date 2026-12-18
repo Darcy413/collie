@@ -116,6 +116,9 @@ func TestRouterTurnPersistenceReopen(t *testing.T) {
 			entry := sp.addEntryLocked("user", mainThread, "Check the report", "", "")
 			chat := sp.ingestLocked("chat", mainThread, "you", entry.Text, "", routerName, entry.ID)
 			timer := sp.ingestLocked("timer", mainThread, "m1", "Check the schedule", "", routerName, "m1")
+			// Model an already due timer so the fixture still exercises the
+			// atomic delivery and settlement of a mixed batch.
+			timer.At = now.Add(-routerLowPrioDeferMaxAge)
 			sp.st.Timers = []*Timer{{ID: "m1", Runs: []TimerRun{{TriggerID: timer.ID, FiredAt: now, Status: timerRunStatusRunning}}}}
 			sp.mu.Unlock()
 			ids := []string{chat.ID, timer.ID}
