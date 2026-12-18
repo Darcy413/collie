@@ -768,14 +768,14 @@ function createHarness({ hostname = "192.168.1.10", origin = "http://192.168.1.1
     const gwJson401 = h.mkJSON(401, { message: "gateway token expired" });
     const collieReq401 = h.mkJSON(401, { error: "unauthorized" }, { "X-Collie-Auth": "required" });
     const collieRev401 = h.mkJSON(401, { error: "invalid token" }, { "X-Collie-Auth": "revoked" });
-    const legacy401 = h.mkJSON(401, { error: "unauthorized" });
+    const headerlessJson401 = h.mkJSON(401, { error: "unauthorized" });
 
     assert.equal(h.H.isLocalAuth401(html401, {}), false, "HTML 401 without X-Collie-Auth must NOT be classified as Collie auth 401");
     assert.equal(h.H.isLocalAuth401(empty401, {}), false, "empty 401 without X-Collie-Auth must NOT be classified as Collie auth 401");
     assert.equal(h.H.isLocalAuth401(gwJson401, { message: "gateway token expired" }), false, "gateway JSON 401 must NOT be classified as Collie auth 401");
     assert.equal(h.H.isLocalAuth401(collieReq401, { error: "unauthorized" }), true, "X-Collie-Auth: required must be recognized");
     assert.equal(h.H.isLocalAuth401(collieRev401, { error: "invalid token" }), true, "X-Collie-Auth: revoked must be recognized");
-    assert.equal(h.H.isLocalAuth401(legacy401, { error: "unauthorized" }), true, "legacy Collie JSON unauthorized back-compat works");
+    assert.equal(h.H.isLocalAuth401(headerlessJson401, { error: "unauthorized" }), false, "headerless JSON 401 without X-Collie-Auth must NOT be treated as Collie auth 401");
   }
 
   // ── 2. HTML 401 on /api/session and /api/login MUST preserve authBackup & NOT kick to #login ──

@@ -3740,7 +3740,7 @@
       if (maybeRedirectToDefaultPlugin(authRedirect)) return;
     }
 
-    try { await api("/api/session"); } catch (err) {
+    try { await api("/api/session", { timeout: 8000 }); } catch (err) {
       cachePreAuth = false;
       if (isLoginVisible()) return; // genuine 401/403 already switched to #login
       offlineBootPending = true;
@@ -3753,6 +3753,7 @@
     }
     cancelBootRetry();
     cancelSessionAutoRecover();
+    cancelLoginSelfHeal();
     hideBootOfflineOverlay();
     cachePreAuth = false;
     if (paintedFromCache) {

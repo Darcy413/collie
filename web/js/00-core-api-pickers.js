@@ -1167,8 +1167,14 @@
     if (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") {
       return { signal: AbortSignal.timeout(ms), clear() {} };
     }
+    if (typeof AbortController !== "function") return { signal: undefined, clear() {} };
     const ctrl = new AbortController();
-    const id = setTimeout(() => ctrl.abort(new DOMException("Timed out", "TimeoutError")), ms);
+    const id = setTimeout(() => {
+      const err = typeof DOMException === "function"
+        ? new DOMException("Timed out", "TimeoutError")
+        : Object.assign(new Error("Timed out"), { name: "TimeoutError" });
+      ctrl.abort(err);
+    }, ms);
     return { signal: ctrl.signal, clear: () => clearTimeout(id) };
   }
   const AUTH_TOKEN_KEY = "collie.authToken";
@@ -1261,34 +1267,53 @@
     } catch {}
     return {};
   }
-  function isLocalAuth401(res, data) {
+  function isNonJSONContentType(res) {
+    const ct = String(res?.headers?.get?.("Content-Type") || "").trim().toLowerCase();
+    return !!(ct && ct.includes("/") && !ct.includes("json"));
+  }
+  function parseJSONBody(res, raw) {
+    if (!res || res.type === "opaqueredirect" || (res.status >= 300 && res.status < 400)) {
+      return { ok: false, raw: raw || "", data: {} };
+    }
+    let data = {}, parsed = true;
+    if (raw && raw.trim()) {
+      try { data = JSON.parse(raw); } catch { parsed = false; }
+    }
+    const jsonOk = !isNonJSONContentType(res) && parsed && data !== null && typeof data === "object";
+    return { ok: jsonOk, raw: raw || "", data: (data && typeof data === "object") ? data : {} };
+  }
+  async function readJSONResp(res) {
+    if (!res || res.type === "opaqueredirect" || (res.status >= 300 && res.status < 400)) {
+      return { ok: false, raw: "", data: {} };
+    }
+    if (typeof res.text === "function") {
+      try { return parseJSONBody(res, await res.text()); } catch { return { ok: false, raw: "", data: {} }; }
+    }
+    if (typeof res.json === "function") {
+      try {
+        const data = (await res.json()) ?? {};
+        const ok = !isNonJSONContentType(res) && data !== null && typeof data === "object";
+        return { ok, raw: "", data: ok ? data : {} };
+      } catch { return { ok: false, raw: "", data: {} }; }
+    }
+    return parseJSONBody(res, "");
+  }
+  // Strictly require the server's X-Collie-Auth header to classify genuine auth
+  // rejections; headerless JSON 401/403 or gateway HTML/302 responses stay transient.
+  function isLocalAuth401(res) {
     if (!res || res.status !== 401) return false;
     const hdr = String(res.headers?.get?.("X-Collie-Auth") || "").trim().toLowerCase();
-    if (hdr) return hdr === "required" || hdr === "revoked";
-    const ct = String(res.headers?.get?.("Content-Type") || "").toLowerCase();
-    if (ct && !ct.includes("json")) return false;
-    // Back-compat with older hubs or unit-test mocks without X-Collie-Auth header:
-    // require explicit Collie JSON error body; never misclassify HTML/empty proxy 401.
-    const errStr = typeof data?.error === "string" ? data.error.trim().toLowerCase() : "";
-    return errStr === "unauthorized";
+    return hdr === "required" || hdr === "revoked";
   }
-  function isCollieLoginRevoked401(res, data) {
+  function isCollieLoginRevoked401(res) {
     if (!res || res.status !== 401) return false;
     const hdr = String(res.headers?.get?.("X-Collie-Auth") || "").trim().toLowerCase();
-    if (hdr) return hdr === "revoked" || hdr === "required" || hdr === "invalid";
-    const ct = String(res.headers?.get?.("Content-Type") || "").toLowerCase();
-    if (ct && !ct.includes("json")) return false;
-    // Back-compat with older hubs or mocks without X-Collie-Auth header.
-    const errStr = typeof data?.error === "string" ? data.error.trim().toLowerCase() : "";
-    return errStr === "invalid token" || errStr === "unauthorized";
+    return hdr === "revoked" || hdr === "required" || hdr === "invalid";
   }
-  function isLocalAuth403(res, data) {
+  function isLocalAuth403(res) {
     if (!res || res.status !== 403) return false;
     const hdr = String(res.headers?.get?.("X-Collie-Auth") || "").trim().toLowerCase();
-    if (hdr) return hdr === "owner_required" || hdr === "forbidden" || hdr === "required" || hdr === "revoked";
-    const ct = String(res.headers?.get?.("Content-Type") || "").toLowerCase();
-    if (ct && !ct.includes("json")) return false;
-    return data?.code === "owner_required";
+    return hdr === "owner_required" || hdr === "forbidden" || hdr === "required" || hdr === "revoked";
   }
   async function restoreSessionState() {
     if (window.__collieDemo) return "revoked";
@@ -1307,9 +1332,9 @@
             body: JSON.stringify({ token: tok }),
             signal: t.signal,
           });
-          if (res.ok) return "ok";
-          const data = await readRespJSONSafe(res);
-          if (isCollieLoginRevoked401(res, data)) {
+          const body = await readJSONResp(res);
+          if (res.ok) return body.ok ? "ok" : "transient";
+          if (isCollieLoginRevoked401(res)) {
             if (authBackup.get() === tok) authBackup.clear();
             if (!isPageLoopback()) return "revoked";
             // Under loopback localUIProxy, stale localStorage authBackup must still
@@ -1327,10 +1352,10 @@
             credentials: "same-origin",
             signal: t.signal,
           });
-          if (res.ok) return "ok";
+          const body = await readJSONResp(res);
+          if (res.ok) return body.ok ? "ok" : "transient";
           if (res.status === 404 || res.status === 405) return "revoked";
-          const data = await readRespJSONSafe(res);
-          if (isCollieLoginRevoked401(res, data) || isLocalAuth403(res, data)) {
+          if (isCollieLoginRevoked401(res) || isLocalAuth403(res)) {
             return "revoked";
           }
           return "transient";
@@ -1357,8 +1382,8 @@
   async function authFetch(url, init, isRemoteHub = false) {
     let res = await fetch(url, init);
     if (!isRemoteHub && res.status === 401) {
-      const data = await readRespJSONSafe(res);
-      if (!isLocalAuth401(res, data)) {
+      if (!isLocalAuth401(res)) {
+        const data = await readRespJSONSafe(res);
         const err = new Error(data.error || tx("common.networkLost", "网络连接中断，请检查服务是否在线后重试"));
         err.status = 401;
         err.transient = true;
@@ -1368,15 +1393,13 @@
       const st = await restoreSessionState();
       if (st === "ok") {
         res = await fetch(url, init);
-        if (res.status === 401) {
+        if (res.status === 401 && !isLocalAuth401(res)) {
           const retryData = await readRespJSONSafe(res);
-          if (!isLocalAuth401(res, retryData)) {
-            const err = new Error(retryData.error || tx("common.networkLost", "网络连接中断，请检查服务是否在线后重试"));
-            err.status = 401;
-            err.transient = true;
-            err.nonLocalAuth = true;
-            throw err;
-          }
+          const err = new Error(retryData.error || tx("common.networkLost", "网络连接中断，请检查服务是否在线后重试"));
+          err.status = 401;
+          err.transient = true;
+          err.nonLocalAuth = true;
+          throw err;
         }
       } else if (st === "transient") {
         setConnDotState(false);
@@ -1387,13 +1410,8 @@
         throw err;
       }
     }
-    if (!isRemoteHub) {
-      if (res.status === 401) {
-        clearSnapCache();
-      } else if (res.status === 403) {
-        const data = await readRespJSONSafe(res);
-        if (isLocalAuth403(res, data)) clearSnapCache();
-      }
+    if (!isRemoteHub && (isLocalAuth401(res) || isLocalAuth403(res))) {
+      clearSnapCache();
     }
     return res;
   }
@@ -1579,9 +1597,13 @@
         throw abErr;
       }
       if (err?.name === "TimeoutError" || err?.name === "AbortError") {
-        throw new Error(opts.timeoutMessage || tx("common.networkTimeout", "请求超时，请检查网络后重试"), { cause: err });
+        const e = new Error(opts.timeoutMessage || tx("common.networkTimeout", "请求超时，请检查网络后重试"), { cause: err });
+        e.transient = true;
+        throw e;
       }
-      throw new Error(opts.networkMessage || tx("common.networkLost", "网络连接中断，请检查服务是否在线后重试"), { cause: err });
+      const e = new Error(opts.networkMessage || tx("common.networkLost", "网络连接中断，请检查服务是否在线后重试"), { cause: err });
+      e.transient = true;
+      throw e;
     } finally {
       if (combinedAbort) combinedAbort();
       t.clear();
@@ -1590,16 +1612,24 @@
     if (res.status === 304 && etagKey) {
       return API_NOT_MODIFIED;
     }
-    let raw = "", data = {};
+    let raw = "", data = {}, jsonOk = false;
     if (typeof res.text === "function") {
       raw = await res.text();
-      if (raw) { try { data = JSON.parse(raw); } catch {} }
+      const parsed = parseJSONBody(res, raw);
+      data = parsed.data;
+      jsonOk = parsed.ok;
     } else if (typeof res.json === "function") {
-      try { data = await res.json(); } catch {}
+      try {
+        const j = await res.json();
+        data = j && typeof j === "object" ? j : {};
+        jsonOk = !isNonJSONContentType(res) && j !== null && typeof j === "object";
+      } catch {}
+    } else {
+      jsonOk = !isNonJSONContentType(res);
     }
     if (res.status === 401) {
       if (r.hub) throw new Error(tx("common.remoteHubUnauth", "{name} 不认这个浏览器了，在「设备」里重新添加它", { name: r.hub.name }));
-      if (isLocalAuth401(res, data)) {
+      if (isLocalAuth401(res)) {
         if (!opts._retried) {
           const st = await restoreSessionState();
           if (st === "ok") {
@@ -1622,17 +1652,27 @@
         throw err;
       }
     }
-    if (res.status === 403 && !r.hub && isLocalAuth403(res, data)) {
+    if (res.status === 403 && !r.hub && isLocalAuth403(res)) {
       clearSnapCache();
       if (cachePreAuth || path === "/api/session" || (hydratedFromCache && !liveSuperSynced && (path === "/api/super" || path === "/api/state"))) {
         showLogin();
         throw new Error("forbidden");
       }
     }
+    if (res.type === "opaqueredirect" || (res.status >= 300 && res.status < 400) || (res.ok && !jsonOk)) {
+      const err = new Error(opts.networkMessage || tx("common.networkLost", "网络连接中断，请检查服务是否在线后重试"));
+      err.status = res.status;
+      err.transient = true;
+      err.gateway = true;
+      throw err;
+    }
     if (!res.ok) {
       const fallback = raw && !/^\s*</.test(raw) ? raw.trim().slice(0, 240) : "";
       const err = new Error(data.error || fallback || res.statusText || `HTTP ${res.status}`);
       err.status = res.status;
+      if (!r.hub && (res.status === 401 || (res.status === 403 && !isLocalAuth403(res)))) {
+        err.transient = true;
+      }
       if (data && typeof data.code === "string") err.code = data.code;
       if (data && typeof data === "object") err.data = data;
       throw err;

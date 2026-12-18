@@ -401,7 +401,7 @@ func TestAutoIntegrationsDecoupledRenderAndDemoSync(t *testing.T) {
 		t.Fatal("boot() not found in 20-input-menus-boot.js")
 	}
 	bootBody := bootJS[bootIdx:]
-	sessionIdx := strings.Index(bootBody, `api("/api/session")`)
+	sessionIdx := strings.Index(bootBody, `api("/api/session"`)
 	if sessionIdx < 0 {
 		t.Fatal(`api("/api/session") not found in boot()`)
 	}

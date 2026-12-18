@@ -755,12 +755,13 @@ function createDomHarness({ origin = "http://127.0.0.1:7788", hash = "#/collie",
   };
 }
 
-function mkRes(status, body) {
+function mkRes(status, body, extraHeaders = {}) {
+  const hdrs = new Map(Object.entries(extraHeaders).map(([k, v]) => [k.toLowerCase(), v]));
   return {
     ok: status >= 200 && status < 300,
     status,
     statusText: status === 200 ? "OK" : "ERR",
-    headers: { get: () => null },
+    headers: { get: (k) => (hdrs.has(String(k).toLowerCase()) ? hdrs.get(String(k).toLowerCase()) : null) },
     text: async () => JSON.stringify(body),
     json: async () => body,
   };
@@ -929,7 +930,7 @@ function makeEntries(from, to) {
       { sup: { router: { status: "idle" }, entries: makeEntries(1, 5), pending: [], pinned: [], workers: [] }, state: null },
       { origin: "http://127.0.0.1:7788", token: "tok-revoked", storage: h.storage }
     );
-    h.setFetch(() => Promise.resolve(mkRes(401, { error: "unauthorized" })));
+    h.setFetch((url) => Promise.resolve(mkRes(401, { error: "unauthorized" }, { "X-Collie-Auth": url === "/api/session" ? "required" : "revoked" })));
     await h.T.boot();
     assert.equal(h.C.read({ origin: "http://127.0.0.1:7788", token: "tok-revoked", storage: h.storage }), null, "401 must purge local snapshot cache");
     assert.equal(h.getEl("#super-thread").children.length, 0, "401 must wipe hydrated cached DOM");

@@ -238,6 +238,7 @@ class MockXHR {
     this.async = true;
     this.withCredentials = false;
     this.headers = {};
+    this.respHeaders = {};
     this.body = null;
     this.status = 0;
     this.statusText = "";
@@ -273,11 +274,15 @@ class MockXHR {
   emitUploadLoad() {
     this.upload.onload?.();
   }
-  respond(status, bodyObj, statusText = "OK") {
+  respond(status, bodyObj, statusText = "OK", respHeaders = {}) {
     this.status = status;
     this.statusText = statusText;
+    this.respHeaders = Object.fromEntries(Object.entries(respHeaders).map(([k, v]) => [k.toLowerCase(), v]));
     this.responseText = typeof bodyObj === "string" ? bodyObj : JSON.stringify(bodyObj);
     this.onload?.();
+  }
+  getResponseHeader(k) {
+    return this.respHeaders[String(k || "").toLowerCase()] ?? null;
   }
   failNetwork() {
     this.onerror?.();
@@ -545,7 +550,7 @@ function makeFile(name, sizeBytes = 4096, type = "video/mp4") {
   await settle(4);
   assert.equal(xhrInstances.length, 1);
   xhrInstances[0].emitProgress(500, 1000);
-  xhrInstances[0].respond(401, { error: "unauthorized" }, "Unauthorized");
+  xhrInstances[0].respond(401, { error: "unauthorized" }, "Unauthorized", { "X-Collie-Auth": "required" });
   await settle(6);
   assert.equal(fetchCalls.filter((c) => c.url === "/api/login").length, 1, "401 restores session via /api/login");
   assert.equal(xhrInstances.length, 2, "401 retries upload via XHR after session restore");

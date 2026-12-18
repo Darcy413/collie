@@ -139,13 +139,64 @@
       }
     } catch {}
   }
-  async function trySelfHealFromLogin() {
-    if (window.__collieDemo || !isLoginVisible()) return;
-    if ($("#login-token")?.value?.trim()) return;
-    if (!authBackup.get() && !isPageLoopback()) return;
-    const st = await restoreSessionState();
-    if (st === "ok" && isLoginVisible() && !$("#login-token")?.value?.trim()) {
+  const LOGIN_SELF_HEAL_DELAYS = [800, 1600, 3200];
+  let loginSelfHealTimer = 0;
+  let loginSelfHealAttempt = 0;
+  let loginSelfHealInFlight = false;
+  let loginSelfHealGen = 0;
+  let lastLoginFocusHealAt = 0;
+  const canSelfHealFromLogin = () => !window.__collieDemo && isLoginVisible() && !document.hidden && !$("#login-token")?.value && !$("#login-form button[type='submit']")?.disabled;
+  function cancelLoginSelfHeal() {
+    loginSelfHealGen++;
+    if (loginSelfHealTimer) { clearTimeout(loginSelfHealTimer); loginSelfHealTimer = 0; }
+    loginSelfHealAttempt = 0;
+    loginSelfHealInFlight = false;
+  }
+  async function probeLoginSessionState() {
+    const t = timeoutSignal(5000);
+    try {
+      const res = await fetch("/api/session", { credentials: "same-origin", cache: "no-store", signal: t.signal });
+      const body = await readJSONResp(res);
+      if (res.ok) return body.ok && body.data?.ok === true ? "ok" : "transient";
+      if (isLocalAuth401(res)) {
+        if (authBackup.get() || isPageLoopback()) return await restoreSessionState();
+        return "revoked";
+      }
+      if (isLocalAuth403(res)) return "revoked";
+      return "transient";
+    } catch {
+      return "transient";
+    } finally {
+      t.clear();
+    }
+  }
+  async function trySelfHealFromLogin(_fromRetry = false) {
+    if (!canSelfHealFromLogin() || loginSelfHealInFlight) return;
+    if (!_fromRetry) {
+      if (loginSelfHealTimer) return;
+      loginSelfHealAttempt = 0;
+    }
+    const gen = ++loginSelfHealGen;
+    loginSelfHealInFlight = true;
+    let st = "revoked";
+    try {
+      st = await probeLoginSessionState();
+    } finally {
+      if (gen === loginSelfHealGen) loginSelfHealInFlight = false;
+    }
+    if (gen !== loginSelfHealGen || !canSelfHealFromLogin()) return;
+    if (st === "ok") {
+      cancelLoginSelfHeal();
       boot();
+      return;
+    }
+    if (st === "transient" && loginSelfHealAttempt < LOGIN_SELF_HEAL_DELAYS.length) {
+      const delay = LOGIN_SELF_HEAL_DELAYS[loginSelfHealAttempt++];
+      loginSelfHealTimer = setTimeout(() => {
+        loginSelfHealTimer = 0;
+        if (gen !== loginSelfHealGen || !canSelfHealFromLogin()) return;
+        trySelfHealFromLogin(true);
+      }, delay);
     }
   }
   function isStandaloneMode() {
@@ -169,6 +220,7 @@
     offlineBootPending = false;
     cancelSessionAutoRecover();
     cancelBootRetry();
+    cancelLoginSelfHeal();
     hideBootOfflineOverlay();
     clearSnapCache();
     resetCachedHydration();
@@ -213,23 +265,50 @@
     location.replace(safe + (location.search || "") + (location.hash || ""));
     return true;
   }
+  async function postAuthJSON(url, payload) {
+    const t = timeoutSignal(10000);
+    let res;
+    try {
+      res = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify(payload),
+        signal: t.signal,
+      });
+    } catch (err) {
+      const e = new Error(err?.name === "TimeoutError" || err?.name === "AbortError"
+        ? tx("login.networkTimeout", "连接超时，请检查网络或 VPN 后重试")
+        : tx("login.networkError", "无法连接到 Collie 服务，请检查网络或 VPN 后重试"), { cause: err });
+      e.transient = true;
+      throw e;
+    } finally {
+      t.clear();
+    }
+    const body = await readJSONResp(res);
+    return { res, body };
+  }
   async function login(token) {
     const tok = String(token || "").trim();
     const prevTok = authBackup.get();
-    const res = await fetch("/api/login", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      credentials: "same-origin",
-      body: JSON.stringify({ token: tok }),
-    });
-    if (!res.ok) throw new Error("bad token");
-    const data = await res.json().catch(() => ({}));
-    if (prevTok !== tok) clearSnapCache();
-    authBackup.set(tok);
-    resetSessionRestoreInFlight();
-    cancelSessionAutoRecover();
-    cancelBootRetry();
-    return data?.redirect || "";
+    const { res, body } = await postAuthJSON("/api/login", { token: tok });
+    if (res.ok && body.ok) {
+      if (prevTok !== tok) clearSnapCache();
+      authBackup.set(tok);
+      resetSessionRestoreInFlight();
+      cancelSessionAutoRecover();
+      cancelBootRetry();
+      cancelLoginSelfHeal();
+      return body.data?.redirect || "";
+    }
+    if (isCollieLoginRevoked401(res)) {
+      const e = new Error(tx("login.badToken", "令牌不对"));
+      e.authRevoked = true;
+      throw e;
+    }
+    const e = new Error(tx("login.networkError", "无法连接到 Collie 服务，请检查网络或 VPN 后重试"));
+    e.transient = true;
+    throw e;
   }
   // A name the hub shows in its device list, e.g. "iPhone · Safari".
   function deviceName() {
@@ -241,30 +320,33 @@
   }
   async function pair(code) {
     const prevTok = authBackup.get();
-    const res = await fetch("/api/pair", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      credentials: "same-origin",
-      body: JSON.stringify({ code, kind: "browser", name: deviceName() }),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.error || tx("login.pairFailed", "配对失败"));
+    const { res, body } = await postAuthJSON("/api/pair", { code, kind: "browser", name: deviceName() });
+    const data = body.data;
+    if (!res.ok || !body.ok) {
+      if (isCollieLoginRevoked401(res)) throw new Error(data.error || tx("login.pairFailed", "配对失败"));
+      const e = new Error(tx("login.networkError", "无法连接到 Collie 服务，请检查网络或 VPN 后重试"));
+      e.transient = true;
+      throw e;
+    }
     if (data.token) {
       if (prevTok !== String(data.token).trim()) clearSnapCache();
       authBackup.set(data.token);
       resetSessionRestoreInFlight();
       cancelSessionAutoRecover();
       cancelBootRetry();
+      cancelLoginSelfHeal();
       store.set("nudge.phonePaired", true);
     }
     return data?.redirect || "";
   }
   $("#login-token")?.addEventListener("input", () => {
+    cancelLoginSelfHeal();
     $("#login-token").removeAttribute("aria-invalid");
     if ($("#login-error").textContent) $("#login-error").textContent = "";
   });
   $("#login-form").addEventListener("submit", async (e) => {
     e.preventDefault();
+    cancelLoginSelfHeal();
     const input = $("#login-token");
     const btn = $("#login-form button[type='submit']");
     $("#login-error").textContent = "";
@@ -279,12 +361,14 @@
       if (maybeRedirectToDefaultPlugin(redir)) return;
       await boot();
     } catch (err) {
-      if (isPair) {
+      if (isPair && !err?.transient) {
         loginPairFailed = true;
         syncLoginTip();
       }
       input.setAttribute("aria-invalid", "true");
-      $("#login-error").textContent = isPair ? err.message : tx("login.badToken", "令牌不对");
+      $("#login-error").textContent = err?.transient
+        ? err.message
+        : (isPair ? err.message : tx("login.badToken", "令牌不对"));
       input.focus();
     } finally {
       if (btn) btn.disabled = false;
@@ -1195,6 +1279,7 @@
     const wdTh = $("#wd-thread");
     const mainTh = $("#thread");
     if (document.hidden) {
+      cancelLoginSelfHeal();
       stopTlLiveTicker(wdTh);
       stopTlLiveTicker(mainTh);
       stopSuperWorkingRotate();
@@ -1251,8 +1336,23 @@
   bindResumeEv("pageshow", (ev) => !!ev?.persisted);
   bindResumeEv("online");
   addEventListener("focus", () => {
-    if (document.hidden || !booted || cachePreAuth || isLoginVisible()) return;
+    if (document.hidden) return;
     const now = Date.now();
+    if (isLoginVisible()) {
+      if (now - lastLoginFocusHealAt < SSE_FOCUS_THROTTLE_MS) return;
+      lastLoginFocusHealAt = now;
+      trySelfHealFromLogin();
+      return;
+    }
+    if (!$("#login")?.hidden) return;
+    if (offlineBootPending) {
+      if (now - lastFocusProbeAt < SSE_FOCUS_THROTTLE_MS) return;
+      lastFocusProbeAt = now;
+      cancelBootRetry();
+      boot();
+      return;
+    }
+    if (!booted || cachePreAuth) return;
     if (now - lastFocusProbeAt < SSE_FOCUS_THROTTLE_MS) return;
     lastFocusProbeAt = now;
     if (!isMainSSEHealthy(now)) resumeStream("focus");

@@ -1170,8 +1170,14 @@
     if (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") {
       return { signal: AbortSignal.timeout(ms), clear() {} };
     }
+    if (typeof AbortController !== "function") return { signal: undefined, clear() {} };
     const ctrl = new AbortController();
-    const id = setTimeout(() => ctrl.abort(new DOMException("Timed out", "TimeoutError")), ms);
+    const id = setTimeout(() => {
+      const err = typeof DOMException === "function"
+        ? new DOMException("Timed out", "TimeoutError")
+        : Object.assign(new Error("Timed out"), { name: "TimeoutError" });
+      ctrl.abort(err);
+    }, ms);
     return { signal: ctrl.signal, clear: () => clearTimeout(id) };
   }
   const AUTH_TOKEN_KEY = "collie.authToken";
@@ -1264,34 +1270,53 @@
     } catch {}
     return {};
   }
-  function isLocalAuth401(res, data) {
+  function isNonJSONContentType(res) {
+    const ct = String(res?.headers?.get?.("Content-Type") || "").trim().toLowerCase();
+    return !!(ct && ct.includes("/") && !ct.includes("json"));
+  }
+  function parseJSONBody(res, raw) {
+    if (!res || res.type === "opaqueredirect" || (res.status >= 300 && res.status < 400)) {
+      return { ok: false, raw: raw || "", data: {} };
+    }
+    let data = {}, parsed = true;
+    if (raw && raw.trim()) {
+      try { data = JSON.parse(raw); } catch { parsed = false; }
+    }
+    const jsonOk = !isNonJSONContentType(res) && parsed && data !== null && typeof data === "object";
+    return { ok: jsonOk, raw: raw || "", data: (data && typeof data === "object") ? data : {} };
+  }
+  async function readJSONResp(res) {
+    if (!res || res.type === "opaqueredirect" || (res.status >= 300 && res.status < 400)) {
+      return { ok: false, raw: "", data: {} };
+    }
+    if (typeof res.text === "function") {
+      try { return parseJSONBody(res, await res.text()); } catch { return { ok: false, raw: "", data: {} }; }
+    }
+    if (typeof res.json === "function") {
+      try {
+        const data = (await res.json()) ?? {};
+        const ok = !isNonJSONContentType(res) && data !== null && typeof data === "object";
+        return { ok, raw: "", data: ok ? data : {} };
+      } catch { return { ok: false, raw: "", data: {} }; }
+    }
+    return parseJSONBody(res, "");
+  }
+  // Strictly require the server's X-Collie-Auth header to classify genuine auth
+  // rejections; headerless JSON 401/403 or gateway HTML/302 responses stay transient.
+  function isLocalAuth401(res) {
     if (!res || res.status !== 401) return false;
     const hdr = String(res.headers?.get?.("X-Collie-Auth") || "").trim().toLowerCase();
-    if (hdr) return hdr === "required" || hdr === "revoked";
-    const ct = String(res.headers?.get?.("Content-Type") || "").toLowerCase();
-    if (ct && !ct.includes("json")) return false;
-    // Back-compat with older hubs or unit-test mocks without X-Collie-Auth header:
-    // require explicit Collie JSON error body; never misclassify HTML/empty proxy 401.
-    const errStr = typeof data?.error === "string" ? data.error.trim().toLowerCase() : "";
-    return errStr === "unauthorized";
+    return hdr === "required" || hdr === "revoked";
   }
-  function isCollieLoginRevoked401(res, data) {
+  function isCollieLoginRevoked401(res) {
     if (!res || res.status !== 401) return false;
     const hdr = String(res.headers?.get?.("X-Collie-Auth") || "").trim().toLowerCase();
-    if (hdr) return hdr === "revoked" || hdr === "required" || hdr === "invalid";
-    const ct = String(res.headers?.get?.("Content-Type") || "").toLowerCase();
-    if (ct && !ct.includes("json")) return false;
-    // Back-compat with older hubs or mocks without X-Collie-Auth header.
-    const errStr = typeof data?.error === "string" ? data.error.trim().toLowerCase() : "";
-    return errStr === "invalid token" || errStr === "unauthorized";
+    return hdr === "revoked" || hdr === "required" || hdr === "invalid";
   }
-  function isLocalAuth403(res, data) {
+  function isLocalAuth403(res) {
     if (!res || res.status !== 403) return false;
     const hdr = String(res.headers?.get?.("X-Collie-Auth") || "").trim().toLowerCase();
-    if (hdr) return hdr === "owner_required" || hdr === "forbidden" || hdr === "required" || hdr === "revoked";
-    const ct = String(res.headers?.get?.("Content-Type") || "").toLowerCase();
-    if (ct && !ct.includes("json")) return false;
-    return data?.code === "owner_required";
+    return hdr === "owner_required" || hdr === "forbidden" || hdr === "required" || hdr === "revoked";
   }
   async function restoreSessionState() {
     if (window.__collieDemo) return "revoked";
@@ -1310,9 +1335,9 @@
             body: JSON.stringify({ token: tok }),
             signal: t.signal,
           });
-          if (res.ok) return "ok";
-          const data = await readRespJSONSafe(res);
-          if (isCollieLoginRevoked401(res, data)) {
+          const body = await readJSONResp(res);
+          if (res.ok) return body.ok ? "ok" : "transient";
+          if (isCollieLoginRevoked401(res)) {
             if (authBackup.get() === tok) authBackup.clear();
             if (!isPageLoopback()) return "revoked";
             // Under loopback localUIProxy, stale localStorage authBackup must still
@@ -1330,10 +1355,10 @@
             credentials: "same-origin",
             signal: t.signal,
           });
-          if (res.ok) return "ok";
+          const body = await readJSONResp(res);
+          if (res.ok) return body.ok ? "ok" : "transient";
           if (res.status === 404 || res.status === 405) return "revoked";
-          const data = await readRespJSONSafe(res);
-          if (isCollieLoginRevoked401(res, data) || isLocalAuth403(res, data)) {
+          if (isCollieLoginRevoked401(res) || isLocalAuth403(res)) {
             return "revoked";
           }
           return "transient";
@@ -1360,8 +1385,8 @@
   async function authFetch(url, init, isRemoteHub = false) {
     let res = await fetch(url, init);
     if (!isRemoteHub && res.status === 401) {
-      const data = await readRespJSONSafe(res);
-      if (!isLocalAuth401(res, data)) {
+      if (!isLocalAuth401(res)) {
+        const data = await readRespJSONSafe(res);
         const err = new Error(data.error || tx("common.networkLost", "网络连接中断，请检查服务是否在线后重试"));
         err.status = 401;
         err.transient = true;
@@ -1371,15 +1396,13 @@
       const st = await restoreSessionState();
       if (st === "ok") {
         res = await fetch(url, init);
-        if (res.status === 401) {
+        if (res.status === 401 && !isLocalAuth401(res)) {
           const retryData = await readRespJSONSafe(res);
-          if (!isLocalAuth401(res, retryData)) {
-            const err = new Error(retryData.error || tx("common.networkLost", "网络连接中断，请检查服务是否在线后重试"));
-            err.status = 401;
-            err.transient = true;
-            err.nonLocalAuth = true;
-            throw err;
-          }
+          const err = new Error(retryData.error || tx("common.networkLost", "网络连接中断，请检查服务是否在线后重试"));
+          err.status = 401;
+          err.transient = true;
+          err.nonLocalAuth = true;
+          throw err;
         }
       } else if (st === "transient") {
         setConnDotState(false);
@@ -1390,13 +1413,8 @@
         throw err;
       }
     }
-    if (!isRemoteHub) {
-      if (res.status === 401) {
-        clearSnapCache();
-      } else if (res.status === 403) {
-        const data = await readRespJSONSafe(res);
-        if (isLocalAuth403(res, data)) clearSnapCache();
-      }
+    if (!isRemoteHub && (isLocalAuth401(res) || isLocalAuth403(res))) {
+      clearSnapCache();
     }
     return res;
   }
@@ -1582,9 +1600,13 @@
         throw abErr;
       }
       if (err?.name === "TimeoutError" || err?.name === "AbortError") {
-        throw new Error(opts.timeoutMessage || tx("common.networkTimeout", "请求超时，请检查网络后重试"), { cause: err });
+        const e = new Error(opts.timeoutMessage || tx("common.networkTimeout", "请求超时，请检查网络后重试"), { cause: err });
+        e.transient = true;
+        throw e;
       }
-      throw new Error(opts.networkMessage || tx("common.networkLost", "网络连接中断，请检查服务是否在线后重试"), { cause: err });
+      const e = new Error(opts.networkMessage || tx("common.networkLost", "网络连接中断，请检查服务是否在线后重试"), { cause: err });
+      e.transient = true;
+      throw e;
     } finally {
       if (combinedAbort) combinedAbort();
       t.clear();
@@ -1593,16 +1615,24 @@
     if (res.status === 304 && etagKey) {
       return API_NOT_MODIFIED;
     }
-    let raw = "", data = {};
+    let raw = "", data = {}, jsonOk = false;
     if (typeof res.text === "function") {
       raw = await res.text();
-      if (raw) { try { data = JSON.parse(raw); } catch {} }
+      const parsed = parseJSONBody(res, raw);
+      data = parsed.data;
+      jsonOk = parsed.ok;
     } else if (typeof res.json === "function") {
-      try { data = await res.json(); } catch {}
+      try {
+        const j = await res.json();
+        data = j && typeof j === "object" ? j : {};
+        jsonOk = !isNonJSONContentType(res) && j !== null && typeof j === "object";
+      } catch {}
+    } else {
+      jsonOk = !isNonJSONContentType(res);
     }
     if (res.status === 401) {
       if (r.hub) throw new Error(tx("common.remoteHubUnauth", "{name} 不认这个浏览器了，在「设备」里重新添加它", { name: r.hub.name }));
-      if (isLocalAuth401(res, data)) {
+      if (isLocalAuth401(res)) {
         if (!opts._retried) {
           const st = await restoreSessionState();
           if (st === "ok") {
@@ -1625,17 +1655,27 @@
         throw err;
       }
     }
-    if (res.status === 403 && !r.hub && isLocalAuth403(res, data)) {
+    if (res.status === 403 && !r.hub && isLocalAuth403(res)) {
       clearSnapCache();
       if (cachePreAuth || path === "/api/session" || (hydratedFromCache && !liveSuperSynced && (path === "/api/super" || path === "/api/state"))) {
         showLogin();
         throw new Error("forbidden");
       }
     }
+    if (res.type === "opaqueredirect" || (res.status >= 300 && res.status < 400) || (res.ok && !jsonOk)) {
+      const err = new Error(opts.networkMessage || tx("common.networkLost", "网络连接中断，请检查服务是否在线后重试"));
+      err.status = res.status;
+      err.transient = true;
+      err.gateway = true;
+      throw err;
+    }
     if (!res.ok) {
       const fallback = raw && !/^\s*</.test(raw) ? raw.trim().slice(0, 240) : "";
       const err = new Error(data.error || fallback || res.statusText || `HTTP ${res.status}`);
       err.status = res.status;
+      if (!r.hub && (res.status === 401 || (res.status === 403 && !isLocalAuth403(res)))) {
+        err.transient = true;
+      }
       if (data && typeof data.code === "string") err.code = data.code;
       if (data && typeof data === "object") err.data = data;
       throw err;
@@ -3050,13 +3090,64 @@
       }
     } catch {}
   }
-  async function trySelfHealFromLogin() {
-    if (window.__collieDemo || !isLoginVisible()) return;
-    if ($("#login-token")?.value?.trim()) return;
-    if (!authBackup.get() && !isPageLoopback()) return;
-    const st = await restoreSessionState();
-    if (st === "ok" && isLoginVisible() && !$("#login-token")?.value?.trim()) {
+  const LOGIN_SELF_HEAL_DELAYS = [800, 1600, 3200];
+  let loginSelfHealTimer = 0;
+  let loginSelfHealAttempt = 0;
+  let loginSelfHealInFlight = false;
+  let loginSelfHealGen = 0;
+  let lastLoginFocusHealAt = 0;
+  const canSelfHealFromLogin = () => !window.__collieDemo && isLoginVisible() && !document.hidden && !$("#login-token")?.value && !$("#login-form button[type='submit']")?.disabled;
+  function cancelLoginSelfHeal() {
+    loginSelfHealGen++;
+    if (loginSelfHealTimer) { clearTimeout(loginSelfHealTimer); loginSelfHealTimer = 0; }
+    loginSelfHealAttempt = 0;
+    loginSelfHealInFlight = false;
+  }
+  async function probeLoginSessionState() {
+    const t = timeoutSignal(5000);
+    try {
+      const res = await fetch("/api/session", { credentials: "same-origin", cache: "no-store", signal: t.signal });
+      const body = await readJSONResp(res);
+      if (res.ok) return body.ok && body.data?.ok === true ? "ok" : "transient";
+      if (isLocalAuth401(res)) {
+        if (authBackup.get() || isPageLoopback()) return await restoreSessionState();
+        return "revoked";
+      }
+      if (isLocalAuth403(res)) return "revoked";
+      return "transient";
+    } catch {
+      return "transient";
+    } finally {
+      t.clear();
+    }
+  }
+  async function trySelfHealFromLogin(_fromRetry = false) {
+    if (!canSelfHealFromLogin() || loginSelfHealInFlight) return;
+    if (!_fromRetry) {
+      if (loginSelfHealTimer) return;
+      loginSelfHealAttempt = 0;
+    }
+    const gen = ++loginSelfHealGen;
+    loginSelfHealInFlight = true;
+    let st = "revoked";
+    try {
+      st = await probeLoginSessionState();
+    } finally {
+      if (gen === loginSelfHealGen) loginSelfHealInFlight = false;
+    }
+    if (gen !== loginSelfHealGen || !canSelfHealFromLogin()) return;
+    if (st === "ok") {
+      cancelLoginSelfHeal();
       boot();
+      return;
+    }
+    if (st === "transient" && loginSelfHealAttempt < LOGIN_SELF_HEAL_DELAYS.length) {
+      const delay = LOGIN_SELF_HEAL_DELAYS[loginSelfHealAttempt++];
+      loginSelfHealTimer = setTimeout(() => {
+        loginSelfHealTimer = 0;
+        if (gen !== loginSelfHealGen || !canSelfHealFromLogin()) return;
+        trySelfHealFromLogin(true);
+      }, delay);
     }
   }
   function isStandaloneMode() {
@@ -3080,6 +3171,7 @@
     offlineBootPending = false;
     cancelSessionAutoRecover();
     cancelBootRetry();
+    cancelLoginSelfHeal();
     hideBootOfflineOverlay();
     clearSnapCache();
     resetCachedHydration();
@@ -3124,23 +3216,50 @@
     location.replace(safe + (location.search || "") + (location.hash || ""));
     return true;
   }
+  async function postAuthJSON(url, payload) {
+    const t = timeoutSignal(10000);
+    let res;
+    try {
+      res = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify(payload),
+        signal: t.signal,
+      });
+    } catch (err) {
+      const e = new Error(err?.name === "TimeoutError" || err?.name === "AbortError"
+        ? tx("login.networkTimeout", "连接超时，请检查网络或 VPN 后重试")
+        : tx("login.networkError", "无法连接到 Collie 服务，请检查网络或 VPN 后重试"), { cause: err });
+      e.transient = true;
+      throw e;
+    } finally {
+      t.clear();
+    }
+    const body = await readJSONResp(res);
+    return { res, body };
+  }
   async function login(token) {
     const tok = String(token || "").trim();
     const prevTok = authBackup.get();
-    const res = await fetch("/api/login", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      credentials: "same-origin",
-      body: JSON.stringify({ token: tok }),
-    });
-    if (!res.ok) throw new Error("bad token");
-    const data = await res.json().catch(() => ({}));
-    if (prevTok !== tok) clearSnapCache();
-    authBackup.set(tok);
-    resetSessionRestoreInFlight();
-    cancelSessionAutoRecover();
-    cancelBootRetry();
-    return data?.redirect || "";
+    const { res, body } = await postAuthJSON("/api/login", { token: tok });
+    if (res.ok && body.ok) {
+      if (prevTok !== tok) clearSnapCache();
+      authBackup.set(tok);
+      resetSessionRestoreInFlight();
+      cancelSessionAutoRecover();
+      cancelBootRetry();
+      cancelLoginSelfHeal();
+      return body.data?.redirect || "";
+    }
+    if (isCollieLoginRevoked401(res)) {
+      const e = new Error(tx("login.badToken", "令牌不对"));
+      e.authRevoked = true;
+      throw e;
+    }
+    const e = new Error(tx("login.networkError", "无法连接到 Collie 服务，请检查网络或 VPN 后重试"));
+    e.transient = true;
+    throw e;
   }
   // A name the hub shows in its device list, e.g. "iPhone · Safari".
   function deviceName() {
@@ -3152,30 +3271,33 @@
   }
   async function pair(code) {
     const prevTok = authBackup.get();
-    const res = await fetch("/api/pair", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      credentials: "same-origin",
-      body: JSON.stringify({ code, kind: "browser", name: deviceName() }),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.error || tx("login.pairFailed", "配对失败"));
+    const { res, body } = await postAuthJSON("/api/pair", { code, kind: "browser", name: deviceName() });
+    const data = body.data;
+    if (!res.ok || !body.ok) {
+      if (isCollieLoginRevoked401(res)) throw new Error(data.error || tx("login.pairFailed", "配对失败"));
+      const e = new Error(tx("login.networkError", "无法连接到 Collie 服务，请检查网络或 VPN 后重试"));
+      e.transient = true;
+      throw e;
+    }
     if (data.token) {
       if (prevTok !== String(data.token).trim()) clearSnapCache();
       authBackup.set(data.token);
       resetSessionRestoreInFlight();
       cancelSessionAutoRecover();
       cancelBootRetry();
+      cancelLoginSelfHeal();
       store.set("nudge.phonePaired", true);
     }
     return data?.redirect || "";
   }
   $("#login-token")?.addEventListener("input", () => {
+    cancelLoginSelfHeal();
     $("#login-token").removeAttribute("aria-invalid");
     if ($("#login-error").textContent) $("#login-error").textContent = "";
   });
   $("#login-form").addEventListener("submit", async (e) => {
     e.preventDefault();
+    cancelLoginSelfHeal();
     const input = $("#login-token");
     const btn = $("#login-form button[type='submit']");
     $("#login-error").textContent = "";
@@ -3190,12 +3312,14 @@
       if (maybeRedirectToDefaultPlugin(redir)) return;
       await boot();
     } catch (err) {
-      if (isPair) {
+      if (isPair && !err?.transient) {
         loginPairFailed = true;
         syncLoginTip();
       }
       input.setAttribute("aria-invalid", "true");
-      $("#login-error").textContent = isPair ? err.message : tx("login.badToken", "令牌不对");
+      $("#login-error").textContent = err?.transient
+        ? err.message
+        : (isPair ? err.message : tx("login.badToken", "令牌不对"));
       input.focus();
     } finally {
       if (btn) btn.disabled = false;
@@ -4106,6 +4230,7 @@
     const wdTh = $("#wd-thread");
     const mainTh = $("#thread");
     if (document.hidden) {
+      cancelLoginSelfHeal();
       stopTlLiveTicker(wdTh);
       stopTlLiveTicker(mainTh);
       stopSuperWorkingRotate();
@@ -4162,8 +4287,23 @@
   bindResumeEv("pageshow", (ev) => !!ev?.persisted);
   bindResumeEv("online");
   addEventListener("focus", () => {
-    if (document.hidden || !booted || cachePreAuth || isLoginVisible()) return;
+    if (document.hidden) return;
     const now = Date.now();
+    if (isLoginVisible()) {
+      if (now - lastLoginFocusHealAt < SSE_FOCUS_THROTTLE_MS) return;
+      lastLoginFocusHealAt = now;
+      trySelfHealFromLogin();
+      return;
+    }
+    if (!$("#login")?.hidden) return;
+    if (offlineBootPending) {
+      if (now - lastFocusProbeAt < SSE_FOCUS_THROTTLE_MS) return;
+      lastFocusProbeAt = now;
+      cancelBootRetry();
+      boot();
+      return;
+    }
+    if (!booted || cachePreAuth) return;
     if (now - lastFocusProbeAt < SSE_FOCUS_THROTTLE_MS) return;
     lastFocusProbeAt = now;
     if (!isMainSSEHealthy(now)) resumeStream("focus");
@@ -74148,7 +74288,7 @@
       if (maybeRedirectToDefaultPlugin(authRedirect)) return;
     }
 
-    try { await api("/api/session"); } catch (err) {
+    try { await api("/api/session", { timeout: 8000 }); } catch (err) {
       cachePreAuth = false;
       if (isLoginVisible()) return; // genuine 401/403 already switched to #login
       offlineBootPending = true;
@@ -74161,6 +74301,7 @@
     }
     cancelBootRetry();
     cancelSessionAutoRecover();
+    cancelLoginSelfHeal();
     hideBootOfflineOverlay();
     cachePreAuth = false;
     if (paintedFromCache) {

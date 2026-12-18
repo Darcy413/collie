@@ -538,14 +538,17 @@ vm.runInNewContext(instrumented, sandbox);
 const T = sandbox.__authTest;
 
 (async () => {
-  const mkRes = (status, body) => ({
-    ok: status >= 200 && status < 300,
-    status,
-    statusText: status === 200 ? "OK" : "ERR",
-    headers: { get() { return null; } },
-    text: async () => JSON.stringify(body),
-    json: async () => body,
-  });
+  const mkRes = (status, body, extraHeaders = {}) => {
+    const hdrs = new Map(Object.entries(extraHeaders).map(([k, v]) => [k.toLowerCase(), v]));
+    return {
+      ok: status >= 200 && status < 300,
+      status,
+      statusText: status === 200 ? "OK" : "ERR",
+      headers: { get(k) { return hdrs.has(String(k).toLowerCase()) ? hdrs.get(String(k).toLowerCase()) : null; } },
+      text: async () => JSON.stringify(body),
+      json: async () => body,
+    };
+  };
 
   // 1. pair() saves returned browser token to localStorage.
   fetchImpl = async (url, init) => {
@@ -564,7 +567,7 @@ const T = sandbox.__authTest;
   fetchImpl = async (url, init) => {
     calls.push(url);
     if (url === "/api/session") {
-      return cookieRestored ? mkRes(200, { ok: true }) : mkRes(401, { error: "unauthorized" });
+      return cookieRestored ? mkRes(200, { ok: true }) : mkRes(401, { error: "unauthorized" }, { "X-Collie-Auth": "required" });
     }
     if (url === "/api/login") {
       assert.equal(JSON.parse(init.body).token, "dev-tok-123");
@@ -582,7 +585,7 @@ const T = sandbox.__authTest;
   calls.length = 0;
   fetchImpl = async (url) => {
     calls.push(url);
-    return mkRes(401, { error: "unauthorized" });
+    return mkRes(401, { error: "unauthorized" }, { "X-Collie-Auth": url === "/api/session" ? "required" : "revoked" });
   };
   await assert.rejects(() => T.api("/api/session"), /unauthorized/);
   assert.deepEqual(calls, ["/api/session", "/api/login", "/api/local-ui/restore"]);
@@ -610,7 +613,7 @@ const T = sandbox.__authTest;
   fetchImpl = async (url) => {
     calls.push(url);
     if (url === "/api/login") return mkRes(200, { ok: true });
-    return mkRes(401, { error: "unauthorized" });
+    return mkRes(401, { error: "unauthorized" }, { "X-Collie-Auth": "required" });
   };
   await assert.rejects(() => T.api("/api/session"), /unauthorized/);
   assert.deepEqual(calls, ["/api/session", "/api/login", "/api/session"]);
