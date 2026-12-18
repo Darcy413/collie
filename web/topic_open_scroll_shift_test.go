@@ -21,11 +21,15 @@ func TestTopicOpenScrollShiftZeroRegression(t *testing.T) {
 	tmpDir := t.TempDir()
 	appJSPath := filepath.Join(tmpDir, "app.js")
 	appCSSPath := filepath.Join(tmpDir, "app.css")
+	threadJSPath := filepath.Join(tmpDir, "app-thread.js")
 	if err := os.WriteFile(appJSPath, AppJS(), 0o600); err != nil {
 		t.Fatalf("write app.js: %v", err)
 	}
 	if err := os.WriteFile(appCSSPath, AppCSS(), 0o600); err != nil {
 		t.Fatalf("write app.css: %v", err)
+	}
+	if err := os.WriteFile(threadJSPath, AppThreadJS(), 0o600); err != nil {
+		t.Fatalf("write app-thread.js: %v", err)
 	}
 
 	script := `
@@ -36,8 +40,9 @@ const vm = require("node:vm");
 
 const appSrc = fs.readFileSync(process.argv[1], "utf8");
 const cssSrc = fs.readFileSync(process.argv[2], "utf8");
+const threadSrc = fs.readFileSync(process.argv[3], "utf8");
 const demoCSSSrc = fs.readFileSync(path.join(process.cwd(), "..", "docs", "demo", "app.css"), "utf8");
-const demoJSSrc = fs.readFileSync(path.join(process.cwd(), "..", "docs", "demo", "app.js"), "utf8");
+const demoJSSrc = fs.readFileSync(path.join(process.cwd(), "..", "docs", "demo", "app.js"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "..", "docs", "demo", "app-thread.js"), "utf8");
 
 // 1. CSS regression check: quote-bar margin must not depend on :not(.active)
 for (const [label, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCSSSrc]]) {
@@ -410,6 +415,7 @@ const expose = [
 ].join("\n");
 assert.ok(appSrc.includes(marker), "boot marker exists");
 vm.runInContext(appSrc.replace(marker, expose), ctx, { filename: "app.js" });
+vm.runInContext(threadSrc, ctx, { filename: "app-thread.js" });
 
 const T = ctx.__T;
 T.setView("collie");
@@ -530,7 +536,7 @@ assert.equal(parkedEv.classList.contains("is-layout-parked"), true, "Scenario E:
 console.log("ALL_TOPIC_OPEN_SCROLL_SHIFT_TESTS_OK");
 `
 
-	out, err := runNodeScript(t, "", script, appJSPath, appCSSPath)
+	out, err := runNodeScript(t, "", script, appJSPath, appCSSPath, threadJSPath)
 	if err != nil {
 		t.Fatalf("topic open scroll shift test failed: %v\n%s", err, string(out))
 	}

@@ -25,8 +25,10 @@ const path = require("path");
 const vm = require("vm");
 const assert = require("assert");
 
-const webBundle = require(path.resolve(path.dirname(process.argv[1]), "..", "scripts/web-bundle.cjs"));
+const webBundleRoot = path.resolve(path.dirname(process.argv[1]), "..");
+const webBundle = require(path.resolve(webBundleRoot, "scripts/web-bundle.cjs"));
 const appSrc = webBundle.readWebAsset(process.argv[1]);
+const threadSrc = webBundle.readWebAppThreadJS(webBundleRoot);
 const i18nSrc = fs.readFileSync(process.argv[2], "utf8");
 const cssSrc = webBundle.readWebAsset(process.argv[3]);
 const demoJsSrc = fs.readFileSync(process.argv[4], "utf8");
@@ -367,8 +369,10 @@ vm.runInNewContext(i18nSrc, ctx, { filename: "web/i18n.js" });
 
 const marker = "  boot();\n})();";
 assert.ok(appSrc.includes(marker));
-const instrumented = appSrc.replace(marker, "  globalThis.__test = { setHubs(h){ hubs = h; }, setWdPane(id){ wdPaneId = id; } };\n})();");
+const instrumented = appSrc.replace(marker, "  globalThis.__test = { setHubs(h){ hubs = h; }, setWdPane(id){ wdPaneId = id; }, mountAppThreadIfRegistered };\n})();");
 vm.runInNewContext(instrumented, ctx, { filename: "web/app.js" });
+vm.runInNewContext(threadSrc, ctx, { filename: "web/app-thread.js" });
+ctx.__test.mountAppThreadIfRegistered();
 
 const flush = () => new Promise((r) => setImmediate(r));
 const settle = async (n = 8) => { for (let i = 0; i < n; i++) await flush(); };

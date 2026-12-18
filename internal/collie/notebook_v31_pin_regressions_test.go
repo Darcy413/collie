@@ -41,7 +41,9 @@ const topicFixture = require(process.env.COLLIE_TOPIC_TEST_HELPER);
 const rootDir = process.argv[1];
 const bundle = require(path.resolve(rootDir, "scripts/web-bundle.cjs"));
 const appSrc = bundle.readWebAppJS(rootDir);
+const threadSrc = bundle.readWebAppThreadJS(rootDir);
 const demoAppSrc = fs.readFileSync(path.join(rootDir, "docs", "demo", "app.js"), "utf8");
+const demoThreadSrc = fs.readFileSync(path.join(rootDir, "docs", "demo", "app-thread.js"), "utf8");
 const cssSrc = bundle.readWebAppCSS(rootDir);
 const demoCssSrc = fs.readFileSync(path.join(rootDir, "docs", "demo", "app.css"), "utf8");
 const i18nSrc = fs.readFileSync(path.join(rootDir, "web", "i18n.js"), "utf8");
@@ -347,6 +349,7 @@ function createAppHarness(label, src, opts = {}) {
   ctx.__openedFiles = openedFiles;
   topicFixture.install(ctx);
   vm.runInContext(topicFixture.instrument(src.replace(marker, hook)), ctx, { filename: label });
+  vm.runInContext(label.startsWith("docs/demo") ? demoThreadSrc : threadSrc, ctx, { filename: label + ":thread" });
   const T = ctx.__T;
   ctx.window.CollieI18n.setLang("zh");
   T.setView("collie");

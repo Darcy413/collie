@@ -19,7 +19,9 @@ const webBundle = require(path.resolve(rootDir, "scripts/web-bundle.cjs"));
 const webCSS = webBundle.readWebAppCSS(rootDir);
 const demoCSS = fs.readFileSync(path.join(rootDir, "docs", "demo", "app.css"), "utf8");
 const webAppJS = webBundle.readWebAppJS(rootDir);
+const webThreadJS = webBundle.readWebAppThreadJS(rootDir);
 const demoAppJS = fs.readFileSync(path.join(rootDir, "docs", "demo", "app.js"), "utf8");
+const demoThreadJS = fs.readFileSync(path.join(rootDir, "docs", "demo", "app-thread.js"), "utf8");
 const i18nSrc = fs.readFileSync(path.join(rootDir, "web", "i18n.js"), "utf8");
 
 function extractRule(css, marker) {
@@ -71,11 +73,11 @@ for (const [label, css] of [["web/app.css", webCSS], ["docs/demo/app.css", demoC
 }
 
 // ─── 2. JS Source Contracts across web/app.js & docs/demo/app.js ───
-for (const [label, src] of [["web/app.js", webAppJS], ["docs/demo/app.js", demoAppJS]]) {
+for (const [label, src] of [["web/app.js", webAppJS + "\n" + webThreadJS], ["docs/demo/app.js", demoAppJS + "\n" + demoThreadJS]]) {
   // P1-2: retry unlock, root-migration awaitingRootLoad reset, smooth scroll renewal
   assert.ok(src.includes("if (!fetched || openSeq !== tdOpenSeq || loadSeq !== tdRootLoadSeq)"), label + ": P1-2 must unlock tdRootFetchTried on null/error");
   assert.ok(src.includes("tdOpenFocus.rootId = migrated;\n            tdOpenFocus.awaitingRootLoad = false;"), label + ": P1-2 must clear awaitingRootLoad on root migration");
-  assert.ok(src.includes("if (tdSmoothScrolling || tdOpenFocus?.scrolling)"), label + ": P1-2 must renew tdProgScrollUntil during smooth scroll");
+  assert.ok(src.includes("if (tdSmoothScrolling || __S.tdOpenFocus?.scrolling)") || src.includes("if (tdSmoothScrolling || tdOpenFocus?.scrolling)"), label + ": P1-2 must renew tdProgScrollUntil during smooth scroll");
 
   // P1-4: thread drawer click forwarding & exclusion
   assert.ok(src.includes("[data-inline-attach], [data-inline-file-rm]"), label + ": P1-4 must forward inline attach/remove buttons");
@@ -356,10 +358,9 @@ function bootRuntime(appSrc) {
       "    setSup: (s) => { sup = s; _topicInfoCache = null; },",
       "    getSup: () => sup,",
       "    setView: (v) => { view = v; },",
-      "    setThreadDetail: (d) => { _threadTopicDetail = d; _topicInfoCache = null; },",
-      "    getThreadDetail: () => _threadTopicDetail,",
       "    computeReplyThreads,",
       "    closeThreadDrawer,",
+      "    mountAppThreadIfRegistered,",
       "    setActiveThreadRoot: (r) => { activeThreadRoot = r; },",
       "    openLightbox,",
       "    getLbScale: () => lbScale,",
@@ -389,6 +390,15 @@ function bootRuntime(appSrc) {
     ].join("\n") + "\n})();\n";
   assert.ok(patched.includes("window.__T ="), "failed to instrument app.js");
   vm.runInContext(patched, ctx);
+  const patchedThread = webThreadJS.replace(
+    "  return __threadExport;\n};",
+    "  Object.assign(window.__T, {\n" +
+    "    setThreadDetail: (d) => { _threadTopicDetail = d; __S._topicInfoCache = null; },\n" +
+    "    getThreadDetail: () => _threadTopicDetail,\n" +
+    "  });\n  return __threadExport;\n};"
+  );
+  vm.runInContext(patchedThread, ctx, { filename: "web/app-thread.js" });
+  sandbox.__T.mountAppThreadIfRegistered();
   Object.assign(sandbox.__T, { citePop, searchList, searchPanel, searchInput, searchBtn: getEl("#super-search-btn"), lb, lbStage, lbImg, rvHtmlFrame, rvVideoEl, rvCsvStage, fvBody, rvBody, bodyEl });
   return { T: sandbox.__T, sandbox, advanceTimers, fetchCalls, makeEl };
 }

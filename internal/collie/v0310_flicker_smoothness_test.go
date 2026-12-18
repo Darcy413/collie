@@ -15,8 +15,10 @@ const topicFixture = require(process.env.COLLIE_TOPIC_TEST_HELPER);
 const assert = require("assert");
 
 const htmlSrc = fs.readFileSync("web/index.html", "utf8");
-const cssSrc = require("./scripts/web-bundle.cjs").readWebAppCSS();
-const appSrc = require("./scripts/web-bundle.cjs").readWebAppJS();
+const bundle = require("./scripts/web-bundle.cjs");
+const cssSrc = bundle.readWebAppCSS();
+const appSrc = bundle.readWebAppJS();
+const threadSrc = bundle.readWebAppThreadJS();
 
 // ─── 1. Static HTML / CSS Contracts ───
 
@@ -283,6 +285,7 @@ const instrumented = appSrc.replace(
 );
 topicFixture.install(ctx);
 vm.runInNewContext(topicFixture.instrument(instrumented), ctx, { filename: "web/app.js" });
+vm.runInNewContext(threadSrc, ctx, { filename: "web/app-thread.js" });
 const T = ctx.__test;
 
 // 2a) Gutter-aware threadMetrics matches exact Chrome layout box (1440px, 300px side, 20px stable scrollbar gutter)

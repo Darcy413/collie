@@ -14,8 +14,10 @@ const vm = require("vm");
 const topicFixture = require(process.env.COLLIE_TOPIC_TEST_HELPER);
 const assert = require("assert/strict");
 
-const cssSrc = require("./scripts/web-bundle.cjs").readWebAppCSS();
-const appSrc = require("./scripts/web-bundle.cjs").readWebAppJS();
+const bundle = require("./scripts/web-bundle.cjs");
+const cssSrc = bundle.readWebAppCSS();
+const appSrc = bundle.readWebAppJS();
+const threadSrc = bundle.readWebAppThreadJS();
 const demoCssSrc = fs.readFileSync("docs/demo/app.css", "utf8");
 const demoAppSrc = fs.readFileSync("docs/demo/app.js", "utf8");
 
@@ -257,6 +259,7 @@ const expose = [
 ].join("\n");
 topicFixture.install(ctx);
 vm.runInNewContext(topicFixture.instrument(appSrc.replace(marker, expose)), ctx, { filename: "web/app.js" });
+vm.runInNewContext(threadSrc, ctx, { filename: "web/app-thread.js" });
 const T = ctx.__perfTest;
 
 // 2a) Static render classes emitted by mdRender()

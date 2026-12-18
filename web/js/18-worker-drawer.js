@@ -2974,6 +2974,7 @@
     if (pendingOpen) { pendingOpen = false; renderPendingBar(); }
     if (superSearchOpen) closeSuperSearchFn?.(false);
     if (appEl.classList.contains("has-file")) closeFilePane({ immediate: true, switching: true });
+    cancelPendingLazyThreadOpen();
     if (activeThreadRoot) closeThreadDrawer({ immediate: true, rerender: false, switching: true });
     if (!desktopMode) {
       const ae = document.activeElement;

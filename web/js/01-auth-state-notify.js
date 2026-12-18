@@ -1586,7 +1586,6 @@
   // Optimistic topic pin toggles + localStorage fallback for transition before/after server pinned_topics support.
   const PINNED_TOPICS_MIGRATED_KEY = "collie_pinned_topics_migrated_v1";
   const pinnedTopicsLocal = new Map(); // canonicalKey -> { canonKey, pinned, seq, inflight, keys, rootId, topic }
-  const _topicPinChainByKey = new Map(); // canonicalKey -> Promise (per-topic serialization)
   const _topicPinSettledSeq = new Map(); // canonicalKey -> last settled opSeq
   var _topicPinSeq = 0;
   var _topicPinAppliedSeq = 0;

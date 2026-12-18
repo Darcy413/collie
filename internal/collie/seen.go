@@ -222,6 +222,7 @@ func (s *Server) seenPane(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.seen.mark(body.Pane)
+	s.stateRev.Add(1)
 	if s.sup != nil {
 		s.sup.mu.Lock()
 		s.sup.broadcastSSELocked()

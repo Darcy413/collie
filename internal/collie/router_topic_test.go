@@ -546,6 +546,9 @@ const topicFixture = require(process.env.COLLIE_TOPIC_TEST_HELPER);
 const assert = require("assert/strict");
 
 const rootDir = process.argv[1];
+const webBundle = require(path.resolve(rootDir, "scripts/web-bundle.cjs"));
+const webThreadSrc = webBundle.readWebAppThreadJS(rootDir);
+const demoThreadSrc = fs.readFileSync(path.join(rootDir, "docs", "demo", "app-thread.js"), "utf8");
 const appTargets = [
   { label: "web/app.js", file: path.join(rootDir, "web", "app.js") },
   { label: "docs/demo/app.js", file: path.join(rootDir, "docs", "demo", "app.js") },
@@ -904,6 +907,7 @@ function runSuite(label, appSrc) {
   const patched = appSrc.slice(0, lastIife) + hook;
   topicFixture.install(ctx);
   vm.runInContext(topicFixture.instrument(patched), ctx, { filename: label });
+  vm.runInContext(label.startsWith("docs/demo") ? demoThreadSrc : webThreadSrc, ctx, { filename: label + ":thread" });
 
   const T = ctx.__topicTest;
   const now = Date.now();

@@ -1299,10 +1299,6 @@
       try { if (activeThreadRoot && typeof syncThreadDrawer === "function") syncThreadDrawer({ skipMeta: true }); } catch {}
     }
   }
-  function tdWorkingPawSvg(cls = "") {
-    const extra = cls ? ` ${cls}` : "";
-    return `<svg class="td-wk-paw${extra}" viewBox="0 0 24 24" aria-hidden="true">${PAW_SVG_INNER}</svg>`;
-  }
   function renderRouterStuckActionsHTML(paneId) {
     const viewLbl = tx("collie.typing.viewTerminal", "查看终端");
     const nudgeLbl = routerNudgeInFlight
@@ -1312,37 +1308,6 @@
       ? `<a class="wk-act is-term" href="#/p/${esc(encodeURIComponent(paneId))}" data-router-term="${esc(paneId)}">${esc(viewLbl)}<span class="wk-act-chev" aria-hidden="true">›</span></a><span class="wk-act-sep" aria-hidden="true">·</span>`
       : "";
     return `<span class="wk-actions">${termHtml}<button type="button" class="wk-act is-nudge" data-router-nudge="1"${routerNudgeInFlight ? " disabled" : ""}>${esc(nudgeLbl)}</button></span>`;
-  }
-  function isInlineWorkingState(info) {
-    return !!(info && !info.offline && (
-      info.phase === "queued"
-      || info.phase === "waking"
-      || (info.phase === "working" && info.health !== "slow" && info.health !== "stuck")
-    ));
-  }
-  function formatCompactTypingTip(info) {
-    const name = identityDisplayName();
-    if (info.phase === "waking") {
-      return tx("collie.typing.waking", "{name} 正在醒来…", { name });
-    }
-    if (info.phase === "queued") {
-      return tx("collie.typing.queued", "排队等待 {name} 接手…", { name });
-    }
-    const base = tx("collie.typing.processing", "{name} 正在处理…", { name });
-    if (info.busyTopicCount > 1) {
-      return `${base} · ${tx("collie.typing.multiTopic", "正并行处理 {n} 个话题", { n: info.busyTopicCount })}`;
-    }
-    return base;
-  }
-  function formatInlineWorkingPhrase(info) {
-    const name = identityDisplayName();
-    if (info.phase === "waking") {
-      return tx("collie.typing.waking", "{name} 正在醒来…", { name });
-    }
-    if (info.phase === "queued") {
-      return tx("collie.typing.queued", "排队等待 {name} 接手…", { name });
-    }
-    return resolveCurrentThinkingPhrase();
   }
   function formatSlowTypingMeta(info) {
     if (info.elapsedMs >= 1000) {
@@ -1359,83 +1324,6 @@
     }
     const silentStr = formatCompactDuration(Math.max(info.silentMs, 60000), { short: true });
     return tx("collie.typing.stuck", "{name} 疑似卡住 · {silent} 无新输出", { name, silent: silentStr });
-  }
-  function clearThreadWorkingPhraseSwap(hostEl) {
-    if (hostEl && hostEl._tdPhraseSwapTimer) {
-      clearTimeout(hostEl._tdPhraseSwapTimer);
-      hostEl._tdPhraseSwapTimer = 0;
-    }
-  }
-  function patchThreadWorkingIndicatorInPlace(hostEl, info, opts = null) {
-    if (!hostEl || !info || info.offline) return;
-    if (isInlineWorkingState(info)) {
-      const phraseEl = hostEl.querySelector?.(".td-wk-phrase");
-      if (phraseEl) {
-        const nextPhrase = formatInlineWorkingPhrase(info);
-        const curTarget = phraseEl._wkSwapTarget || phraseEl.textContent;
-        if (nextPhrase !== curTarget) {
-          clearThreadWorkingPhraseSwap(hostEl);
-          if (opts?.fadePhrase && !document.hidden && !prefersReducedMotion()) {
-            phraseEl._wkSwapTarget = nextPhrase;
-            phraseEl.classList?.add("is-swap-out");
-            hostEl._tdPhraseSwapTimer = setTimeout(() => {
-              hostEl._tdPhraseSwapTimer = 0;
-              const target = phraseEl._wkSwapTarget;
-              phraseEl._wkSwapTarget = "";
-              if (target && !hostEl.hidden) phraseEl.textContent = target;
-              phraseEl.classList?.remove("is-swap-out");
-            }, SUPER_WK_FADE_MS);
-          } else {
-            phraseEl._wkSwapTarget = "";
-            phraseEl.classList?.remove("is-swap-out");
-            phraseEl.textContent = nextPhrase;
-          }
-        }
-      }
-      return;
-    }
-    if (info.health === "slow") {
-      const metaEl = hostEl.querySelector?.(".td-wk-meta.is-slow");
-      if (!metaEl) return;
-      const nextMeta = formatSlowTypingMeta(info);
-      metaEl.hidden = !nextMeta;
-      if (metaEl.textContent !== nextMeta) metaEl.textContent = nextMeta;
-      return;
-    }
-    if (info.health === "stuck") {
-      const txtEl = hostEl.querySelector?.(".td-wk-text");
-      if (!txtEl) return;
-      const nextTxt = formatStuckTypingText(info);
-      if (txtEl.textContent !== nextTxt) txtEl.textContent = nextTxt;
-    }
-  }
-  function renderThreadWorkingIndicatorHTML(info) {
-    const name = identityDisplayName();
-    if (info.offline) {
-      const txt = tx("collie.typing.offline", "连接已断开，重连后同步 {name} 状态", { name });
-      return `<div class="td-wk-inline is-offline" role="note">${tdWorkingPawSvg("is-offline")}<span class="td-wk-text">${esc(txt)}</span></div>`;
-    }
-    if (info.phase === "waking" || info.phase === "queued") {
-      const tip = formatCompactTypingTip(info);
-      const phrase = formatInlineWorkingPhrase(info);
-      return `<div class="td-wk-inline is-queued" role="note" title="${esc(tip)}" aria-label="${esc(tip)}">${tdWorkingPawSvg("is-queued")}<span class="td-wk-phrase">${esc(phrase)}</span></div>`;
-    }
-    if (info.health === "stuck") {
-      const txt = formatStuckTypingText(info);
-      const actionsHtml = renderRouterStuckActionsHTML(info.paneId);
-      return `<div class="td-wk-inline is-stuck" role="note"><span class="td-wk-main">${tdWorkingPawSvg("is-stuck")}<span class="td-wk-text">${esc(txt)}</span></span>${actionsHtml}</div>`;
-    }
-    if (info.health === "slow") {
-      const txt = info.isRetrying
-        ? tx("collie.typing.retrying", "{name} 正在自动重试…", { name })
-        : tx("collie.typing.slowSilent", "{name} 处理较久 · 暂无新输出", { name });
-      const meta = formatSlowTypingMeta(info);
-      const metaHtml = `<span class="td-wk-meta is-slow"${meta ? "" : " hidden"}>${esc(meta)}</span>`;
-      return `<div class="td-wk-inline is-slow" role="note"><span class="td-wk-main">${tdWorkingPawSvg("is-slow")}<span class="td-wk-text">${esc(txt)}</span></span>${metaHtml}</div>`;
-    }
-    const tip = formatCompactTypingTip(info);
-    const phrase = formatInlineWorkingPhrase(info);
-    return `<div class="td-wk-inline is-active" role="note" title="${esc(tip)}" aria-label="${esc(tip)}">${tdWorkingPawSvg("is-active")}<span class="td-wk-phrase">${esc(phrase)}</span></div>`;
   }
   function isSuperWorkingRetrying(r) {
     return !!(r && r.turn_kind === "chat" && !r.replied && !r.dreaming && !r.handover && r.activity === "retrying");

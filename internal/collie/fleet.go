@@ -11,7 +11,14 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+)
+
+const (
+	defaultRemoteListTimeout     = 450 * time.Millisecond
+	defaultRemoteSlowCooldown    = 3 * time.Second
+	defaultRemoteRecoveryTimeout = 2 * time.Second
 )
 
 // A Machine is one computer whose herdr Collie can drive: the hub's own
@@ -79,11 +86,19 @@ type Herdr struct {
 	runs     map[string][2]string
 	saveRuns func(map[string][2]string)
 
-	asks         map[string]askCheck // pane → recent screen probe
-	lastListOK   map[string]bool     // machine id → whether its herdr answered the latest list call
-	customCmd    map[string]bool     // pane → started via shell custom command / TUI plugin
-	localSocket  string
-	guardTracker *herdrGuardTracker
+	asks            map[string]askCheck // pane → recent screen probe
+	lastListOK      map[string]bool     // machine id → whether its herdr answered the latest list call
+	customCmd       map[string]bool     // pane → started via shell custom command / TUI plugin
+	localOnlineSeen bool                // true after first local listWithStatus call initializes h.local.Online
+	localSocket     string
+	guardTracker    *herdrGuardTracker
+
+	rev                   atomic.Uint64        // bumped on fleet metadata/online changes for /api/state cache validation
+	remoteSlowUntil       map[string]time.Time // machine id → skip blocking fan-out until this deadline
+	remoteProbing         map[string]bool      // machine id → background recovery probe in flight
+	remoteListTimeout     time.Duration        // optional test override (default defaultRemoteListTimeout)
+	remoteSlowCooldown    time.Duration        // optional test override (default defaultRemoteSlowCooldown)
+	remoteRecoveryTimeout time.Duration        // optional test override (default defaultRemoteRecoveryTimeout)
 }
 
 func newHerdr(socket, hostname, home string) *Herdr {
@@ -158,6 +173,114 @@ func (h *Herdr) MarkCustomCommand(pane string) {
 		h.customCmd[local] = true
 	}
 	h.mu.Unlock()
+	h.rev.Add(1)
+}
+
+func (h *Herdr) metadataRev() uint64 {
+	if h == nil {
+		return 0
+	}
+	return h.rev.Load()
+}
+
+func (h *Herdr) effectiveRemoteListTimeout() time.Duration {
+	if h != nil && h.remoteListTimeout > 0 {
+		return h.remoteListTimeout
+	}
+	return defaultRemoteListTimeout
+}
+
+func (h *Herdr) effectiveRemoteSlowCooldown() time.Duration {
+	if h != nil && h.remoteSlowCooldown > 0 {
+		return h.remoteSlowCooldown
+	}
+	return defaultRemoteSlowCooldown
+}
+
+func (h *Herdr) effectiveRemoteRecoveryTimeout() time.Duration {
+	if h != nil && h.remoteRecoveryTimeout > 0 {
+		return h.remoteRecoveryTimeout
+	}
+	return defaultRemoteRecoveryTimeout
+}
+
+func (h *Herdr) isRemoteSlow(id string, now time.Time) bool {
+	if h == nil || id == "" {
+		return false
+	}
+	h.mu.RLock()
+	until := h.remoteSlowUntil[id]
+	h.mu.RUnlock()
+	return !until.IsZero() && now.Before(until)
+}
+
+func (h *Herdr) clearRemoteSlow(id string) {
+	if h == nil || id == "" {
+		return
+	}
+	h.mu.Lock()
+	_, had := h.remoteSlowUntil[id]
+	if had {
+		delete(h.remoteSlowUntil, id)
+	}
+	h.mu.Unlock()
+	if had {
+		h.rev.Add(1)
+	}
+}
+
+func (h *Herdr) markRemoteSlow(id string, mc *Machine, now time.Time) {
+	if h == nil || id == "" {
+		return
+	}
+	cooldown := h.effectiveRemoteSlowCooldown()
+	if cooldown <= 0 {
+		return
+	}
+	startProbe := false
+	h.mu.Lock()
+	cur := h.remote[id]
+	if cur != nil && cur.Online && (mc == nil || cur == mc) {
+		if h.remoteSlowUntil == nil {
+			h.remoteSlowUntil = map[string]time.Time{}
+		}
+		h.remoteSlowUntil[id] = now.Add(cooldown)
+		if cur.conn != nil {
+			if h.remoteProbing == nil {
+				h.remoteProbing = map[string]bool{}
+			}
+			if !h.remoteProbing[id] {
+				h.remoteProbing[id] = true
+				mc = cur
+				startProbe = true
+			}
+		}
+	}
+	h.mu.Unlock()
+	if startProbe {
+		go h.probeRemoteRecovery(id, mc)
+	}
+}
+
+func (h *Herdr) probeRemoteRecovery(id string, mc *Machine) {
+	defer func() {
+		h.mu.Lock()
+		delete(h.remoteProbing, id)
+		h.mu.Unlock()
+	}()
+	if mc == nil || mc.conn == nil {
+		return
+	}
+	pctx, cancel := context.WithTimeout(context.Background(), h.effectiveRemoteRecoveryTimeout())
+	defer cancel()
+	if _, err := mc.conn.call(pctx, "workspace.list", nil); err == nil {
+		h.mu.Lock()
+		if cur := h.remote[id]; cur == mc && cur != nil && cur.Online {
+			delete(h.remoteSlowUntil, id)
+			h.rev.Add(1)
+		}
+		h.mu.Unlock()
+	}
 }
 
 // IsCustomCommand reports whether pane was launched via a custom shell command
@@ -273,12 +396,27 @@ func (h *Herdr) probeScreenStatus(ctx context.Context, pane string) askCheck {
 	if ok && time.Since(c.at) < 3*time.Second {
 		return c
 	}
+	machine := machineOf(pane)
+	if machine != "" && h.isRemoteSlow(machine, time.Now()) {
+		return c
+	}
 	var next askCheck
 	next.at = time.Now()
-	if res, err := h.Read(ctx, pane, "detection", "text", 0); err == nil {
+	readCtx := ctx
+	var cancel context.CancelFunc
+	if machine != "" {
+		readCtx, cancel = context.WithTimeout(ctx, h.effectiveRemoteListTimeout())
+		defer cancel()
+	}
+	if res, err := h.Read(readCtx, pane, "detection", "text", 0); err == nil {
 		next.asks = screenAsks(res.Text)
 		next.bgShell = hasClaudeBackgroundShell(res.Text)
 		next.queuedQuestion = !next.asks && hasActiveCodexQuestion(res.Text)
+	} else if machine != "" && readCtx.Err() != nil && ctx.Err() == nil {
+		if mc, merr := h.machine(machine); merr == nil {
+			h.markRemoteSlow(machine, mc, time.Now())
+		}
+		return c
 	} else if ctx.Err() != nil {
 		return next
 	}
@@ -360,6 +498,7 @@ func (h *Herdr) Remember(pane, name string) {
 	}
 	h.persistNamesLocked()
 	h.mu.Unlock()
+	h.rev.Add(1)
 }
 
 // ForgetPane clears cached name mappings for a single pane without disturbing
@@ -393,6 +532,7 @@ func (h *Herdr) ForgetPane(pane string) {
 		h.persistNamesLocked()
 	}
 	h.mu.Unlock()
+	h.rev.Add(1)
 }
 
 // ForgetName clears cached name→pane mappings for name (e.g. when closing a
@@ -426,6 +566,7 @@ func (h *Herdr) forgetName(name, pane string, checkPane bool) {
 		h.persistNamesLocked()
 	}
 	h.mu.Unlock()
+	h.rev.Add(1)
 }
 
 // Name returns the agent or worker name Collie recorded for pane, if any.
@@ -461,6 +602,7 @@ func (h *Herdr) RememberRun(pane, model, effort string) {
 	h.runs[pane] = [2]string{model, effort}
 	h.persistRunsLocked()
 	h.mu.Unlock()
+	h.rev.Add(1)
 }
 
 // Run returns what RememberRun recorded for pane.
@@ -487,6 +629,7 @@ func (h *Herdr) pruneRuns(alive map[string]bool, listed func(machine string) boo
 	}
 	if len(h.runs) != n {
 		h.persistRunsLocked()
+		h.rev.Add(1)
 	}
 }
 
@@ -547,6 +690,7 @@ func (h *Herdr) SetMachineAlias(id, alias string) {
 	}
 	save := h.saveAliases
 	h.mu.Unlock()
+	h.rev.Add(1)
 	if save != nil {
 		save(cp)
 	}
@@ -605,8 +749,11 @@ func (h *Herdr) attach(m *Machine) {
 		old.close()
 	}
 	h.remote[m.ID] = m
+	delete(h.remoteSlowUntil, m.ID)
+	delete(h.remoteProbing, m.ID)
 	cb := h.onChange
 	h.mu.Unlock()
+	h.rev.Add(1)
 	if cb != nil {
 		cb()
 	}
@@ -621,12 +768,15 @@ func (h *Herdr) detach(id string, m *Machine) {
 				cur.close()
 			}
 		}
+		delete(h.remoteSlowUntil, id)
+		delete(h.remoteProbing, id)
 		if m == nil {
 			delete(h.remote, id)
 		}
 	}
 	cb := h.onChange
 	h.mu.Unlock()
+	h.rev.Add(1)
 	if cb != nil {
 		cb()
 	}
@@ -785,23 +935,40 @@ func (h *Herdr) listWithStatus(ctx context.Context, method string, localOnly, pr
 	}
 	ch := make(chan res, len(ms))
 	attempted := make([]string, 0, len(ms))
+	now := time.Now()
+	remoteTimeout := h.effectiveRemoteListTimeout()
 	n := 0
 	for _, m := range ms {
 		if !m.Local && !m.Online {
 			continue
 		}
-		n++
 		attempted = append(attempted, m.ID)
+		if !m.Local && h.isRemoteSlow(m.ID, now) {
+			continue
+		}
+		n++
 		go func(m Machine) {
 			mc, err := h.machine(m.ID)
 			if err != nil {
 				ch <- res{id: m.ID, err: err}
 				return
 			}
-			raw, err := mc.conn.call(ctx, method, nil)
+			callCtx := ctx
+			var cancel context.CancelFunc
+			if !m.Local {
+				callCtx, cancel = context.WithTimeout(ctx, remoteTimeout)
+				defer cancel()
+			}
+			raw, err := mc.conn.call(callCtx, method, nil)
 			if err != nil {
+				if !m.Local && callCtx.Err() != nil && ctx.Err() == nil {
+					h.markRemoteSlow(m.ID, mc, time.Now())
+				}
 				ch <- res{id: m.ID, err: err}
 				return
+			}
+			if !m.Local {
+				h.clearRemoteSlow(m.ID)
 			}
 			if m.ID != "" {
 				raw = suffixIDs(raw, m.ID)
@@ -844,7 +1011,9 @@ func (h *Herdr) listWithStatus(ctx context.Context, method string, localOnly, pr
 	}
 	h.mu.Lock()
 	wasOnline := h.local.Online
+	wasSeen := h.localOnlineSeen
 	h.local.Online = localErr == nil
+	h.localOnlineSeen = true
 	if h.lastListOK == nil {
 		h.lastListOK = map[string]bool{}
 	}
@@ -853,8 +1022,13 @@ func (h *Herdr) listWithStatus(ctx context.Context, method string, localOnly, pr
 	}
 	cb := h.onChange
 	h.mu.Unlock()
-	if wasOnline != (localErr == nil) && cb != nil {
-		cb()
+	if wasOnline != (localErr == nil) {
+		if wasSeen {
+			h.rev.Add(1)
+		}
+		if cb != nil {
+			cb()
+		}
 	}
 	if ok == 0 && localErr != nil {
 		return nil, answered, localErr

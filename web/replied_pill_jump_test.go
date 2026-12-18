@@ -11,8 +11,12 @@ func TestRepliedPillCrossTopicJumpAndDrawerSupersededGoto(t *testing.T) {
 
 	tmpDir := t.TempDir()
 	appJSPath := filepath.Join(tmpDir, "app.js")
+	threadJSPath := filepath.Join(tmpDir, "app-thread.js")
 	if err := os.WriteFile(appJSPath, AppJS(), 0o600); err != nil {
 		t.Fatalf("write app.js: %v", err)
+	}
+	if err := os.WriteFile(threadJSPath, AppThreadJS(), 0o600); err != nil {
+		t.Fatalf("write app-thread.js: %v", err)
 	}
 
 	script := `
@@ -22,6 +26,7 @@ const path = require("node:path");
 const vm = require("node:vm");
 
 const appSrc = fs.readFileSync(process.argv[1], "utf8");
+const threadSrc = fs.readFileSync(process.argv[2], "utf8");
 const i18nSrc = fs.readFileSync(path.join(process.cwd(), "i18n.js"), "utf8");
 const cacheSrc = fs.readFileSync(path.join(process.cwd(), "cache.js"), "utf8");
 
@@ -522,6 +527,7 @@ function createEnv(opts = {}) {
   ].join("\n");
   assert.ok(appSrc.includes(marker), "failed to locate final boot() marker");
   vm.runInContext(appSrc.replace(marker, expose), ctx, { filename: "app.js" });
+  vm.runInContext(threadSrc, ctx, { filename: "app-thread.js" });
 
   function flushRAF() {
     for (let guard = 0; guard < 12 && rafQueue.length; guard++) {
@@ -768,7 +774,7 @@ function createEnv(opts = {}) {
 })().catch((err) => { console.error(err); process.exit(1); });
 `
 
-	out, err := runNodeScript(t, "", script, appJSPath)
+	out, err := runNodeScript(t, "", script, appJSPath, threadJSPath)
 	if err != nil {
 		t.Fatalf("replied pill cross-topic jump test failed: %v\n%s", err, string(out))
 	}

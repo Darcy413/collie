@@ -153,8 +153,12 @@ func TestRouterTypingHealthUIAndNicknameBinding(t *testing.T) {
 
 	tmpDir := t.TempDir()
 	appJSPath := filepath.Join(tmpDir, "app.js")
+	threadJSPath := filepath.Join(tmpDir, "app-thread.js")
 	if err := os.WriteFile(appJSPath, AppJS(), 0o600); err != nil {
 		t.Fatalf("write app.js: %v", err)
+	}
+	if err := os.WriteFile(threadJSPath, AppThreadJS(), 0o600); err != nil {
+		t.Fatalf("write app-thread.js: %v", err)
 	}
 
 	script := `
@@ -164,6 +168,7 @@ const path = require("node:path");
 const vm = require("node:vm");
 
 const appSrc = fs.readFileSync(process.argv[1], "utf8");
+const threadSrc = fs.readFileSync(process.argv[2], "utf8");
 const i18nSrc = fs.readFileSync(path.join(process.cwd(), "i18n.js"), "utf8");
 const cacheSrc = fs.readFileSync(path.join(process.cwd(), "cache.js"), "utf8");
 
@@ -344,7 +349,6 @@ const hookCode = "\n  window.__testHook = {\n" +
   "    setNickname(n) { identityProfile.assistant_name = n; identityProfile.rev++; },\n" +
   "    setOffline(off) { setSseStreamOffline(off); },\n" +
   "    renderMenu: () => renderCollieThreadsMenu(),\n" +
-  "    syncDrawerWorking(th, opts) { return syncThreadWorkingRow(th, opts); },\n" +
   "    headState(r) { return chpHeadState(r); },\n" +
   "    resolveSuper(r, es) { return resolveSuperBusy(r, es, { immediate: true }); },\n" +
   "    currentThinkingPhrase() { return resolveCurrentThinkingPhrase(); },\n" +
@@ -352,10 +356,17 @@ const hookCode = "\n  window.__testHook = {\n" +
   "    healthTimerId() { return routerHealthTickTimer; },\n" +
   "    stuckActions(paneId) { return renderRouterStuckActionsHTML(paneId); },\n" +
   "    setView(v) { view = v; },\n" +
+  "    mountThread: () => mountAppThreadIfRegistered(),\n" +
   "  };\n})();";
 const patched = appSrc.replace(/\}\)\(\);\s*$/, hookCode);
 assert.ok(patched.includes("__testHook"), "failed to inject test hook");
 vm.runInContext(patched, ctx);
+const patchedThread = threadSrc.replace(
+  "  return __threadExport;\n};",
+  "  Object.assign(window.__testHook, { syncDrawerWorking(th, opts) { return syncThreadWorkingRow(th, opts); } });\n  return __threadExport;\n};"
+);
+vm.runInContext(patchedThread, ctx, { filename: "app-thread.js" });
+win.__testHook.mountThread();
 
 const H = win.__testHook;
 H.setState({ machines: [], agents: [] });
@@ -641,7 +652,7 @@ assert.equal(H.healthTimerId(), 0, "offline state must NOT arm polling timer");
 console.log("router typing health UI & nickname tests passed!");
 `
 
-	out, err := runNodeScript(t, ".", script, appJSPath)
+	out, err := runNodeScript(t, ".", script, appJSPath, threadJSPath)
 	if err != nil {
 		t.Fatalf("router typing health UI test failed: %v\n%s", err, out)
 	}

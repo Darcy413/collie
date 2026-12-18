@@ -153,6 +153,25 @@ func TestDynamicManifestWebAppNames(t *testing.T) {
 		t.Fatalf("If-None-Match status = %d, want 304", rec304.Code)
 	}
 
+	// Gzipped dynamic manifest uses distinct -gz ETag, Vary: Accept-Encoding, and smaller wire size.
+	recGz, docGz := fetchManifest(t, "/manifest.webmanifest", true, "")
+	if recGz.Code != http.StatusOK || recGz.Header().Get("Content-Encoding") != "gzip" {
+		t.Fatalf("gzipped aliased manifest status=%d encoding=%q", recGz.Code, recGz.Header().Get("Content-Encoding"))
+	}
+	if !strings.Contains(recGz.Header().Get("Vary"), "Accept-Encoding") {
+		t.Fatalf("gzipped aliased manifest missing Vary: Accept-Encoding")
+	}
+	etagGz := recGz.Header().Get("ETag")
+	if etagGz == "" || !strings.HasSuffix(etagGz, `-gz"`) || etagGz == etagAliased {
+		t.Fatalf("gzipped aliased ETag = %q (raw=%q)", etagGz, etagAliased)
+	}
+	if docGz["name"] != docAliased["name"] || recGz.Body.Len() >= recAliased.Body.Len() {
+		t.Fatalf("gzipped aliased manifest mismatch or not smaller: gz=%d raw=%d", recGz.Body.Len(), recAliased.Body.Len())
+	}
+	if recGz304, _ := fetchManifest(t, "/manifest.webmanifest", true, etagGz); recGz304.Code != http.StatusNotModified {
+		t.Fatalf("gzipped If-None-Match status = %d, want 304", recGz304.Code)
+	}
+
 	// HEAD returns headers with empty body.
 	headReq := httptest.NewRequest(http.MethodHead, "/manifest.webmanifest", nil)
 	headRec := httptest.NewRecorder()

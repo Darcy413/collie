@@ -387,7 +387,26 @@ func (s *Server) titlesFor(machine string, _ context.Context) map[string]paneSes
 	return s.machineTitles(machine, true)
 }
 
+const defaultRemoteTitleWait = 400 * time.Millisecond
+
+func (s *Server) effectiveRemoteTitleWait() time.Duration {
+	if s != nil && s.remoteTitleWait > 0 {
+		return s.remoteTitleWait
+	}
+	return defaultRemoteTitleWait
+}
+
 func (s *Server) machineTitles(machine string, waitForFirst bool) map[string]paneSession {
+	if machine != "" && s.herdr != nil && s.herdr.isRemoteSlow(machine, time.Now()) {
+		titles.Lock()
+		c := titles.by[machine]
+		var m map[string]paneSession
+		if c != nil {
+			m = c.m
+		}
+		titles.Unlock()
+		return m
+	}
 	titles.Lock()
 	c := titles.by[machine]
 	if c == nil {
@@ -435,10 +454,29 @@ func (s *Server) machineTitles(machine string, waitForFirst bool) map[string]pan
 		titles.Unlock()
 	}
 	if m == nil && waitForFirst {
-		load() // first time: worth the wait
-		titles.Lock()
-		m = c.m
-		titles.Unlock()
+		if machine == "" {
+			load() // first local load: fast and worth the wait
+			titles.Lock()
+			m = c.m
+			titles.Unlock()
+			return m
+		}
+		// Remote first load: wait only up to a short budget so a half-open or
+		// sleeping node can never stall /api/state for 6 seconds.
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			load()
+		}()
+		timer := time.NewTimer(s.effectiveRemoteTitleWait())
+		defer timer.Stop()
+		select {
+		case <-done:
+			titles.Lock()
+			m = c.m
+			titles.Unlock()
+		case <-timer.C:
+		}
 		return m
 	}
 	// Refresh the shared cache independently of the requesting tick or HTTP call.

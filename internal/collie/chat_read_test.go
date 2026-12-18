@@ -264,8 +264,10 @@ const path = require("path");
 const vm = require("vm");
 const assert = require("assert/strict");
 
-const appSrc = require(path.resolve(process.argv[1], "scripts/web-bundle.cjs")).readWebAppJS(process.argv[1]);
-const cssSrc = require(path.resolve(process.argv[1], "scripts/web-bundle.cjs")).readWebAppCSS(process.argv[1]);
+const webBundle = require(path.resolve(process.argv[1], "scripts/web-bundle.cjs"));
+const appSrc = webBundle.readWebAppJS(process.argv[1]);
+const threadSrc = webBundle.readWebAppThreadJS(process.argv[1]);
+const cssSrc = webBundle.readWebAppCSS(process.argv[1]);
 const i18nSrc = fs.readFileSync(path.resolve(process.argv[1], "web/i18n.js"), "utf8");
 const demoAppSrc = fs.readFileSync(path.resolve(process.argv[1], "docs/demo/app.js"), "utf8");
 const demoCssSrc = fs.readFileSync(path.resolve(process.argv[1], "docs/demo/app.css"), "utf8");
@@ -660,6 +662,7 @@ const instrumented = appSrc.replace(
   "  globalThis.__test = { getSup: () => sup, setSup: (s) => { sup = normSup(s); }, setLocalState, applyLiveSuper, setView: (v) => { view = v; }, setBooted: (b) => { booted = !!b; }, route, renderSide, renderSuper, renderPendingBar, dismissPending, setPendingOpen: (v) => { pendingOpen = !!v; renderPendingBar(); }, activePending, sendSuper, setReply, computeUnreadInfo, updateSuperJump, maybeScheduleReadAtBottom, maybeAdvanceReadByScroll, hasReachedSkippedUnreadAnchor, canTrimOlderAtBottom, flushPendingChatRead, openThreadDrawer, closeThreadDrawer, setOlder: (arr) => { older = arr || []; invalidateEntryCaches(); }, setAnchorWin: (w) => { anchorWin = w || null; invalidateEntryCaches(); }, getAnchorWin: () => anchorWin, clearProgScroll: () => { programmaticScrollUntil = 0; }, getActiveCollieRestore: () => activeCollieRestore, getReadState: () => ({ readCursorId, serverReadCursorId, sessionUnreadMarkerId, skippedUnreadReturn, unreadAnchorApplied, pendingUnreadAnchorOnVisible }), resetReadState: (srv = '', loc = '') => { older = []; anchorWin = null; sup = { router: { status: 'idle' }, entries: [], workers: [], pending: [], pinned: [] }; pendingSays.length = 0; dismissedLocal.clear(); pickedReplyOpts.clear(); setReply(null); readCursorId = ''; serverReadCursorId = srv; sessionUnreadMarkerId = ''; skippedUnreadReturn = null; unreadAnchorApplied = false; pendingUnreadAnchorOnVisible = false; activeCollieRestore = null; scrollByRoute.clear(); scrollByIdx.clear(); cancelInitialAnchor(); clearScrollReadTimer(); cancelPendingChatRead(); invalidateEntryCaches(); if (loc) localStorage.setItem('collie.chatReadEntryId', JSON.stringify(loc)); else localStorage.removeItem('collie.chatReadEntryId'); } };\n})();"
 );
 vm.runInContext(instrumented, ctx);
+vm.runInContext(threadSrc, ctx, { filename: "web/app-thread.js" });
 
 const mkEntry = (n, role, text, extra = {}) => ({
   id: "e" + n,

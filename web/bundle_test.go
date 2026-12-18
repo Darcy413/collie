@@ -17,7 +17,7 @@ import (
 
 func TestBundleFSCompliance(t *testing.T) {
 	t.Parallel()
-	if err := fstest.TestFS(FS, "index.html", "app.js", "app-panels.js", "app.css", "i18n.js", "cache.js", "quota.js", "quota.css", "share-card.js", "share-card.css", AppJSFiles[0], AppPanelsJSFiles[0], AppCSSFiles[0]); err != nil {
+	if err := fstest.TestFS(FS, "index.html", "app.js", "app-panels.js", "app-thread.js", "app.css", "i18n.js", "cache.js", "quota.js", "quota.css", "share-card.js", "share-card.css", AppJSFiles[0], AppPanelsJSFiles[0], AppThreadJSFiles[0], AppCSSFiles[0]); err != nil {
 		t.Fatalf("fstest.TestFS(web.FS): %v", err)
 	}
 }
@@ -44,12 +44,12 @@ func TestBundleManifestMatchesEmbeddedDirs(t *testing.T) {
 			t.Fatalf("%s manifest mismatch:\n  manifest=%v\n  embedded=%v", dir, manifest, disk)
 		}
 	}
-	allJSManifest := append(append([]string(nil), AppJSFiles...), AppPanelsJSFiles...)
+	allJSManifest := append(append(append([]string(nil), AppJSFiles...), AppPanelsJSFiles...), AppThreadJSFiles...)
 	checkDir("js", ".js", allJSManifest)
 	checkDir("css", ".css", AppCSSFiles)
 
 	// Guard against accidentally reintroducing monolith source files in web/.
-	for _, legacy := range []string{"app.js", "app-panels.js", "app.css"} {
+	for _, legacy := range []string{"app.js", "app-panels.js", "app-thread.js", "app.css"} {
 		if _, err := os.Stat(legacy); err == nil {
 			t.Fatalf("monolith web/%s must not exist on disk; edit web/js/*.js or web/css/*.css instead", legacy)
 		}
@@ -59,7 +59,7 @@ func TestBundleManifestMatchesEmbeddedDirs(t *testing.T) {
 func TestBundleModulesValidJSAndSyncWithNodeHelper(t *testing.T) {
 	t.Parallel()
 	// 1. Every individual web/js/*.js module must pass `node --check` and strict parse.
-	for _, rel := range append(append([]string(nil), AppJSFiles...), AppPanelsJSFiles...) {
+	for _, rel := range append(append(append([]string(nil), AppJSFiles...), AppPanelsJSFiles...), AppThreadJSFiles...) {
 		if out, err := runNodeCheck(t, "", rel); err != nil {
 			t.Fatalf("node --check web/%s failed: %v\n%s", rel, err, string(out))
 		}
@@ -79,15 +79,17 @@ func TestBundleModulesValidJSAndSyncWithNodeHelper(t *testing.T) {
 	}
 	checkSync("readWebAppJS", AppJS())
 	checkSync("readWebAppPanelsJS", AppPanelsJS())
+	checkSync("readWebAppThreadJS", AppThreadJS())
 	checkSync("readWebAppCSS", AppCSS())
 
-	// 3. Served virtual app.js and app-panels.js (stripped) must be smaller than source and pass `node --check`.
+	// 3. Served virtual app.js, app-panels.js, and app-thread.js (stripped) must be smaller than source and pass `node --check`.
 	for _, tc := range []struct {
 		name string
 		raw  []byte
 	}{
 		{"app.js", AppJS()},
 		{"app-panels.js", AppPanelsJS()},
+		{"app-thread.js", AppThreadJS()},
 	} {
 		servedJS, err := FS.ReadFile(tc.name)
 		if err != nil {
@@ -447,6 +449,7 @@ func TestDemoScriptSingleSourceOfTruthAndSync(t *testing.T) {
 	}{
 		{"--list-js", AppJSFiles},
 		{"--list-panels-js", AppPanelsJSFiles},
+		{"--list-thread-js", AppThreadJSFiles},
 		{"--list-css", AppCSSFiles},
 	} {
 		cmd := exec.Command(shBin, demoScriptPath, tc.flag)
@@ -507,7 +510,7 @@ var AppCSSFiles = []string{
 		t.Fatalf("DEMO_OUT_DIR=%s sh scripts/demo.sh failed: %v\n%s", tmpOut, err, string(out))
 	}
 
-	for _, rel := range []string{"app.js", "app-panels.js", "app.css"} {
+	for _, rel := range []string{"app.js", "app-panels.js", "app-thread.js", "app.css"} {
 		built, err := os.ReadFile(filepath.Join(tmpOut, rel))
 		if err != nil {
 			t.Fatalf("read built %s: %v", rel, err)
@@ -550,6 +553,7 @@ var AppCSSFiles = []string{
 	}{
 		{"app.js", applyDemoRewrites(AppJS())},
 		{"app-panels.js", applyDemoRewrites(AppPanelsJS())},
+		{"app-thread.js", applyDemoRewrites(AppThreadJS())},
 	} {
 		builtJS, err := os.ReadFile(filepath.Join(tmpOut, tc.rel))
 		if err != nil {
@@ -675,4 +679,46 @@ process.stdout.write("OK:" + a.length);
 	t.Logf("TOTAL 6 assets   raw=%dB -> %dB (-%.1f%%) | gz=%dB -> %dB (-%.1f%%)",
 		totalRaw, totalServed, float64(totalRaw-totalServed)*100/float64(totalRaw),
 		totalRawGz, totalServedGz, float64(totalRawGz-totalServedGz)*100/float64(totalRawGz))
+}
+
+func TestFirstScreenFiveFileGzipBudget(t *testing.T) {
+	t.Parallel()
+	gzLen := func(b []byte, level int) int {
+		var buf bytes.Buffer
+		zw, err := gzip.NewWriterLevel(&buf, level)
+		if err != nil {
+			t.Fatalf("NewWriterLevel(%d): %v", level, err)
+		}
+		if _, err := zw.Write(b); err != nil {
+			t.Fatalf("gzip write: %v", err)
+		}
+		if err := zw.Close(); err != nil {
+			t.Fatalf("gzip close: %v", err)
+		}
+		return buf.Len()
+	}
+	first5 := []string{"index.html", "app.css", "app.js", "icon.svg", "manifest.webmanifest"}
+	var totalBest, totalDef int
+	for _, name := range first5 {
+		b, err := FS.ReadFile(name)
+		if err != nil {
+			t.Fatalf("FS.ReadFile(%s): %v", name, err)
+		}
+		best, def := gzLen(b, gzip.BestCompression), gzLen(b, gzip.DefaultCompression)
+		totalBest += best
+		totalDef += def
+		t.Logf("first5 %-22s raw=%7d B | gzBest=%7.2f KiB | gzDef=%7.2f KiB", name, len(b), float64(best)/1024, float64(def)/1024)
+	}
+	for _, lazy := range []string{"app-thread.js", "app-panels.js"} {
+		b, err := FS.ReadFile(lazy)
+		if err != nil {
+			t.Fatalf("FS.ReadFile(%s): %v", lazy, err)
+		}
+		t.Logf("lazy   %-22s raw=%7d B | gzBest=%7.2f KiB", lazy, len(b), float64(gzLen(b, gzip.BestCompression))/1024)
+	}
+	t.Logf("FIRST-5 TOTAL: gzBest=%.2f KiB (headroom vs 960: %.2f KiB) | gzDef=%.2f KiB",
+		float64(totalBest)/1024, 960.0-float64(totalBest)/1024, float64(totalDef)/1024)
+	if totalBest > 885*1024 {
+		t.Fatalf("first-5 served gzip (BestCompression) = %.2f KiB, want <= 885.00 KiB", float64(totalBest)/1024)
+	}
 }

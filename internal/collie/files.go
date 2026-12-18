@@ -207,6 +207,29 @@ func (s *Server) readFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if as == "image" {
+		if thumbW := parseThumbWidth(q.Get("w")); thumbW > 0 {
+			if tr, ok := buildImageThumbnail(p, fi, f, thumbW); ok {
+				h := w.Header()
+				h.Set("Content-Type", "application/octet-stream")
+				h.Set("Content-Disposition", "attachment")
+				h.Set("Content-Security-Policy", "sandbox")
+				h.Set("Cache-Control", "no-store")
+				h.Set("X-File-Kind", "image")
+				h.Set("X-File-Size", strconv.FormatInt(fi.Size(), 10))
+				h.Set("X-File-Path", url.PathEscape(s.tilde(p)))
+				h.Set("X-File-Thumb", "1")
+				h.Set("X-Thumb-Mime", tr.mime)
+				h.Set("X-Image-Width", strconv.Itoa(tr.origW))
+				h.Set("X-Image-Height", strconv.Itoa(tr.origH))
+				w.Write(tr.data)
+				return
+			}
+			// Rewind after DecodeConfig/Decode probe before falling through to original bytes.
+			_, _ = f.Seek(0, io.SeekStart)
+		}
+	}
+
 	limit := int64(fileTextMax)
 	if as == "image" {
 		limit = fileImageMax

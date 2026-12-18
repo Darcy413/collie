@@ -277,10 +277,11 @@ const assert = require("assert");
 const fs = require("fs");
 const path = require("path");
 const vm = require("vm");
-const { readWebAppJS } = require(path.join(process.cwd(), "scripts/web-bundle.cjs"));
+const { readWebAppJS, readWebAppThreadJS } = require(path.join(process.cwd(), "scripts/web-bundle.cjs"));
 
 const i18nSrc = fs.readFileSync(path.join(process.cwd(), "web/i18n.js"), "utf8");
 const appSrc = readWebAppJS(process.cwd());
+const threadSrc = readWebAppThreadJS(process.cwd());
 
 function makeEl(attrs = {}) {
   const map = new Map(Object.entries(attrs));
@@ -470,10 +471,11 @@ const assert = require("assert");
 const fs = require("fs");
 const path = require("path");
 const vm = require("vm");
-const { readWebAppJS } = require(path.join(process.cwd(), "scripts/web-bundle.cjs"));
+const { readWebAppJS, readWebAppThreadJS } = require(path.join(process.cwd(), "scripts/web-bundle.cjs"));
 
 const i18nSrc = fs.readFileSync(path.join(process.cwd(), "web/i18n.js"), "utf8");
 const appSrc = readWebAppJS(process.cwd());
+const threadSrc = readWebAppThreadJS(process.cwd());
 
 function makeClassList() {
   const s = new Set();
@@ -653,6 +655,7 @@ const expose = [
   "  };",
 ].join("\n");
 vm.runInContext(appSrc.replace(bootMarker, expose + "\n})();"), ctx, { filename: "web/app.js" });
+vm.runInContext(threadSrc, ctx, { filename: "web/app-thread.js" });
 const T = ctx.__ID_TEST;
 const I = ctx.CollieI18n;
 

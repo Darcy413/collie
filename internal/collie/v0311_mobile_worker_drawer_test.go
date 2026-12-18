@@ -18,6 +18,7 @@ const bundle = require("./scripts/web-bundle.cjs");
 const cssSrc = bundle.readWebAppCSS();
 const appSrc = bundle.readWebAppJS();
 const panelsSrc = bundle.readWebAppPanelsJS();
+const threadSrc = bundle.readWebAppThreadJS();
 
 // ─── 1. Static HTML / CSS / JS Contracts ───
 // 1a) No <=1000px or >1000px gate blocking worker drawer on mobile/tablet entry points
@@ -210,6 +211,7 @@ const instrumented = appSrc.replace(
 );
 topicFixture.install(ctx);
 vm.runInNewContext(topicFixture.instrument(instrumented), ctx, { filename: "web/app.js" });
+vm.runInNewContext(threadSrc, ctx, { filename: "web/app-thread.js" });
 vm.runInNewContext(panelsSrc.replace("  return __panelsExport;\n};", "  Object.assign(globalThis.__test, { renderMemCrewHTML });\n  return __panelsExport;\n};"), ctx, { filename: "web/app-panels.js" });
 ctx.__test.mountAppPanelsIfRegistered();
 const T = ctx.__test;

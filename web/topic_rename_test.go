@@ -113,8 +113,12 @@ func TestWebTopicRenameUIAndReconcile(t *testing.T) {
 
 	tmpDir := t.TempDir()
 	appJSPath := filepath.Join(tmpDir, "app.js")
+	threadJSPath := filepath.Join(tmpDir, "app-thread.js")
 	if err := os.WriteFile(appJSPath, AppJS(), 0o600); err != nil {
 		t.Fatalf("write app.js: %v", err)
+	}
+	if err := os.WriteFile(threadJSPath, AppThreadJS(), 0o600); err != nil {
+		t.Fatalf("write app-thread.js: %v", err)
 	}
 
 	script := `
@@ -124,6 +128,7 @@ const path = require("node:path");
 const vm = require("node:vm");
 
 const appSrc = fs.readFileSync(process.argv[1], "utf8");
+const threadSrc = fs.readFileSync(process.argv[2], "utf8");
 const i18nSrc = fs.readFileSync(path.join(process.cwd(), "i18n.js"), "utf8");
 const cacheSrc = fs.readFileSync(path.join(process.cwd(), "cache.js"), "utf8");
 
@@ -377,21 +382,30 @@ const injected = appSrc.replace(
   "    renderSuper: () => renderSuper(),\n" +
   "    setWorkerOpen(on) { activeWorkerKey = on ? \"wk-1\" : \"\"; wdDrawer.hidden = !on; },\n" +
   "    setNotesState(open, expanded) { notesOpen = open; notesExpanded = expanded; sidePaneActiveMode = \"threads\"; },\n" +
-  "    getNotesState: () => ({ notesOpen, notesExpanded, nbRename: !!nbRenameState, mergePending: !!topicMergePending, mergeHint: topicMergeHintEl, mergeState: topicMergePending }),\n" +
+  "    getNotesBase: () => ({ notesOpen, notesExpanded, nbRename: !!nbRenameState }),\n" +
   "    getNbRename: () => nbRenameState,\n" +
   "    switchNotesTab: (tab) => switchNotebookTab(tab),\n" +
   "    startNotesRename: (btn) => startNotesTopicRename(btn),\n" +
-  "    validate: (raw, from) => validateTopicRenameValue(raw, from),\n" +
-  "    startDrawerRename: () => startThreadTitleRename(),\n" +
-  "    isEditing: () => isThreadTitleEditing(),\n" +
-  "    submit: (surface, ctx, raw, opts) => submitTopicRename(surface, ctx, raw, opts),\n" +
   "    renderMenu: () => renderCollieThreadsMenu(),\n" +
   "    reconcile: (nextSnap) => reconcileChatDeletion(nextSnap),\n" +
   "    setReplyTo(e) { setReply(e, { focus: false }); },\n" +
   "    getReplyTo: () => replyTo,\n" +
+  "    mountThread: () => mountAppThreadIfRegistered(),\n" +
   "  };\n})();\n"
 );
 vm.runInContext(injected, ctx);
+const injectedThread = threadSrc.replace(
+  "  return __threadExport;\n};",
+  "  Object.assign(globalThis.__TR, {\n" +
+  "    getNotesState: () => ({ ...globalThis.__TR.getNotesBase(), mergePending: !!topicMergePending, mergeHint: topicMergeHintEl, mergeState: topicMergePending }),\n" +
+  "    validate: (raw, from) => validateTopicRenameValue(raw, from),\n" +
+  "    startDrawerRename: () => startThreadTitleRename(),\n" +
+  "    isEditing: () => isThreadTitleEditing(),\n" +
+  "    submit: (surface, ctx, raw, opts) => submitTopicRename(surface, ctx, raw, opts),\n" +
+  "  });\n  return __threadExport;\n};"
+);
+vm.runInContext(injectedThread, ctx, { filename: "app-thread.js" });
+win.__TR.mountThread();
 const H = win.__TR;
 assert.ok(H, "test harness must attach");
 
@@ -982,7 +996,7 @@ assert.ok(H, "test harness must attach");
 });
 `
 
-	out, err := runNodeScript(t, ".", script, appJSPath)
+	out, err := runNodeScript(t, ".", script, appJSPath, threadJSPath)
 	if err != nil {
 		t.Fatalf("web topic rename UI test failed: %v\n%s", err, out)
 	}

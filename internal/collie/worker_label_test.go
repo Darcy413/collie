@@ -542,8 +542,10 @@ const topicFixture = require(process.env.COLLIE_TOPIC_TEST_HELPER);
 const assert = require("assert");
 
 const htmlSrc = fs.readFileSync("web/index.html", "utf8");
-const cssSrc = require("./scripts/web-bundle.cjs").readWebAppCSS();
-const appSrc = require("./scripts/web-bundle.cjs").readWebAppJS();
+const bundle = require("./scripts/web-bundle.cjs");
+const cssSrc = bundle.readWebAppCSS();
+const appSrc = bundle.readWebAppJS();
+const threadSrc = bundle.readWebAppThreadJS();
 const demoSrc = fs.readFileSync("docs/demo/demo.js", "utf8");
 
 // Static markup & CSS checks
@@ -672,6 +674,7 @@ const instrumented = appSrc.replace(
 );
 topicFixture.install(ctx);
 vm.runInNewContext(topicFixture.instrument(instrumented), ctx, { filename: "web/app.js" });
+vm.runInNewContext(threadSrc, ctx, { filename: "web/app-thread.js" });
 const T = ctx.__test;
 
 const nowIso = new Date().toISOString();

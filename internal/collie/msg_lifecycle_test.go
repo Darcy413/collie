@@ -667,6 +667,7 @@ const assert = require("assert/strict");
 
 const webBundle = require("./scripts/web-bundle.cjs");
 const appSrc = webBundle.readWebAppJS();
+const threadSrc = webBundle.readWebAppThreadJS();
 const cssSrc = webBundle.readWebAppCSS();
 const i18nSrc = fs.readFileSync("web/i18n.js", "utf8");
 const cacheSrc = fs.readFileSync("web/cache.js", "utf8");
@@ -1104,6 +1105,7 @@ function createEnv() {
   assert.ok(appSrc.includes(marker), "failed to locate final boot() marker");
   topicFixture.install(ctx);
   vm.runInContext(topicFixture.instrument(appSrc.replace(marker, expose)), ctx, { filename: "app.js" });
+  vm.runInContext(threadSrc, ctx, { filename: "app-thread.js" });
 
   function flushRAF() {
     let guard = 0;

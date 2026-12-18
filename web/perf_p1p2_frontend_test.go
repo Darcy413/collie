@@ -64,8 +64,8 @@ func TestPerfP1P2FrontendContracts(t *testing.T) {
 	if strings.Contains(htmlStr, "share-card.js") || strings.Contains(htmlStr, "share-card.css") || strings.Contains(htmlStr, `id="share-card-modal"`) {
 		t.Fatalf("served index.html must not synchronously mount share-card.js, share-card.css, or #share-card-modal")
 	}
-	if strings.Contains(htmlStr, "app-panels.js") {
-		t.Fatalf("served index.html must not synchronously mount lazy app-panels.js")
+	if strings.Contains(htmlStr, "app-panels.js") || strings.Contains(htmlStr, "app-thread.js") {
+		t.Fatalf("served index.html must not synchronously mount lazy app-panels.js or app-thread.js")
 	}
 
 	// Verify P4-4 CLS thumbnail aspect-ratio placeholders stay locked in served app.css.
@@ -86,11 +86,15 @@ func TestPerfP1P2FrontendContracts(t *testing.T) {
 	tmpDir := t.TempDir()
 	appJSPath := filepath.Join(tmpDir, "app.js")
 	panelsJSPath := filepath.Join(tmpDir, "app-panels.js")
+	threadJSPath := filepath.Join(tmpDir, "app-thread.js")
 	if err := os.WriteFile(appJSPath, AppJS(), 0o600); err != nil {
 		t.Fatalf("write app.js: %v", err)
 	}
 	if err := os.WriteFile(panelsJSPath, AppPanelsJS(), 0o600); err != nil {
 		t.Fatalf("write app-panels.js: %v", err)
+	}
+	if err := os.WriteFile(threadJSPath, AppThreadJS(), 0o600); err != nil {
+		t.Fatalf("write app-thread.js: %v", err)
 	}
 
 	script := `
@@ -101,6 +105,7 @@ const vm = require("node:vm");
 
 const appSrc = fs.readFileSync(process.argv[1], "utf8");
 const panelsSrc = fs.readFileSync(process.argv[2], "utf8");
+const threadSrc = fs.readFileSync(process.argv[3], "utf8");
 const i18nSrc = fs.readFileSync(path.join(process.cwd(), "i18n.js"), "utf8");
 const cacheSrc = fs.readFileSync(path.join(process.cwd(), "cache.js"), "utf8");
 const marker = "  boot();\n})();";
@@ -380,6 +385,9 @@ function buildSandbox(opts = {}) {
   if (!opts.skipPanelsMount) {
     vm.runInContext(panelsSrc.replace("  return __panelsExport;\n};", "  Object.assign(globalThis.__T, { getCrewIndex });\n  return __panelsExport;\n};"), ctx, { filename: "app-panels.js" });
     ctx.__T.mountAppPanelsIfRegistered();
+  }
+  if (!opts.skipThreadMount) {
+    vm.runInContext(threadSrc, ctx, { filename: "app-thread.js" });
   }
 
   const flushMicrotasks = async (n = 8) => { for (let i = 0; i < n; i++) await Promise.resolve(); };
@@ -1100,7 +1108,7 @@ function buildSandbox(opts = {}) {
 });
 `
 
-	out, err := runNodeScript(t, "", script, appJSPath, panelsJSPath)
+	out, err := runNodeScript(t, "", script, appJSPath, panelsJSPath, threadJSPath)
 	if err != nil {
 		t.Fatalf("perf P1/P2 frontend node test failed: %v\n%s", err, string(out))
 	}

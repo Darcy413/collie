@@ -26,8 +26,11 @@ const vm = require("vm");
 const assert = require("assert/strict");
 
 const rootDir = process.argv[1];
-const appSrc = require(path.resolve(rootDir, "scripts/web-bundle.cjs")).readWebAppJS(rootDir);
-const cssSrc = require(path.resolve(rootDir, "scripts/web-bundle.cjs")).readWebAppCSS(rootDir);
+const webBundle = require(path.resolve(rootDir, "scripts/web-bundle.cjs"));
+const appSrc = webBundle.readWebAppJS(rootDir);
+const threadSrc = webBundle.readWebAppThreadJS(rootDir);
+const allAppSrc = webBundle.readWebAllAppJS(rootDir);
+const cssSrc = webBundle.readWebAppCSS(rootDir);
 const demoAppSrc = fs.readFileSync(path.join(rootDir, "docs", "demo", "app.js"), "utf8");
 const demoCssSrc = fs.readFileSync(path.join(rootDir, "docs", "demo", "app.css"), "utf8");
 
@@ -62,7 +65,7 @@ assert.ok(/const af = getActiveInlineFocus\(\);\s*if \(af && !af\.inDrawer\) ret
   "1C: snapCollieStickBottom must stay idle while main inline input is focused");
 assert.ok(/captureEntryAnchor\(scroller, activeInlineMain\.entryId, \{ pinScreen: true \}\)/.test(appSrc),
   "1C: live anchor must pin active inline entry by screen coordinate");
-assert.ok(/const activeInlineDrawer = \(\(\) => \{/.test(appSrc),
+assert.ok(/const activeInlineDrawer = \(\(\) => \{/.test(allAppSrc),
   "1C: renderThreadDrawer must guard auto scrollBottom and anchor active drawer inline box");
 
 // ─── 2. Static CSS + JS contracts: 5 PNG + 1 HTML + --opt zero-flash ───
@@ -592,6 +595,7 @@ const hook = [
 const marker = "  boot();\n})();";
 assert.ok(appSrc.includes(marker), "boot marker present");
 vm.runInContext(appSrc.replace(marker, hook + "\n" + marker), ctx);
+vm.runInContext(threadSrc, ctx, { filename: "web/app-thread.js" });
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const mkEntry = (n, role, text, extra = {}) => ({

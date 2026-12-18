@@ -13,10 +13,13 @@ const fs = require("fs");
 const vm = require("vm");
 const assert = require("assert/strict");
 
-const cssSrc = require("./scripts/web-bundle.cjs").readWebAppCSS();
-const appSrc = require("./scripts/web-bundle.cjs").readWebAppJS();
+const bundle = require("./scripts/web-bundle.cjs");
+const cssSrc = bundle.readWebAppCSS();
+const appSrc = bundle.readWebAppJS();
+const threadSrc = bundle.readWebAppThreadJS();
+const allAppSrc = bundle.readWebAllAppJS();
 const demoCssSrc = fs.readFileSync("docs/demo/app.css", "utf8");
-const demoAppSrc = fs.readFileSync("docs/demo/app.js", "utf8");
+const demoAllAppSrc = bundle.readDemoAllAppJS();
 
 // ─── 1. Static CSS & Demo Sync Anti-Regression Contracts ───
 for (const [name, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCssSrc]]) {
@@ -48,7 +51,7 @@ for (const [name, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCs
 }
 
 // ─── 2. Static JS & Demo Sync Contracts ───
-for (const [name, src] of [["web/app.js", appSrc], ["docs/demo/app.js", demoAppSrc]]) {
+for (const [name, src] of [["web/app.js", allAppSrc], ["docs/demo/app.js", demoAllAppSrc]]) {
   assert.ok(src.includes("function isAnyMobileSheetAnimating()") && src.includes("function flushDeferredSheetUpdates()"), name + " must defer background scheduleLiveUpdates during mobile sheet slide");
   assert.ok(src.includes("if (isLayoutGliding() || isAnyMobileSheetAnimating()) return;"), name + " tableRO/codeRO syncs must defer while mobile sheets animate");
   assert.ok(!src.includes("if (w <= 0) { el._roLastW = 0; continue; }"), name + " tableRO/codeRO must preserve _roLastW across content-visibility: hidden reopen");
@@ -58,7 +61,7 @@ for (const [name, src] of [["web/app.js", appSrc], ["docs/demo/app.js", demoAppS
   assert.ok(src.includes("const isWdSlidePending =") && src.includes("function computeWdTermFontSize(") && src.includes("function applyWdTermFontSize("), name + " worker terminal must align slide deferral, initial font size, and measured cellH");
   assert.ok(src.includes("function flushWdPendingLive()") && src.includes("function primeWdLiveForOpen(") && src.includes("function mountWdWorkingBar("), name + " worker drawer must reserve #wd-live on Frame 0 via primeWdLiveForOpen and defer mid-slide updates");
   assert.ok(src.includes("wdLogEl._lastText"), name + " #wd-log stream updates must short-circuit identical frames");
-  assert.ok((src.match(/if \(!desktopMode && rootVHSyncTimer\) syncRootVHNow\(\);/g) || []).length >= 3, name + " all three mobile drawers must flush pending --vh sync before unhiding");
+  assert.ok((src.match(/if \(!desktopMode && (?:__S\.)?rootVHSyncTimer\) syncRootVHNow\(\);/g) || []).length >= 3, name + " all three mobile drawers must flush pending --vh sync before unhiding");
   assert.ok(src.includes('wdDrawer?.classList?.contains("is-sheet-opening")') && src.includes('tdDrawer?.classList?.contains("is-sheet-opening")'), name + " readKbFlipPlan must skip keyboard FLIP while a mobile drawer sheet is opening");
 }
 
@@ -341,6 +344,7 @@ const expose = [
   "})();",
 ].join("\n");
 vm.runInNewContext(appSrc.replace(marker, expose), ctx, { filename: "web/app.js" });
+vm.runInNewContext(threadSrc, ctx, { filename: "web/app-thread.js" });
 const T = ctx.__wdJankTest;
 
 T.setView("collie");

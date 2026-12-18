@@ -17,8 +17,10 @@ const vm = require("vm");
 const topicFixture = require(process.env.COLLIE_TOPIC_TEST_HELPER);
 const assert = require("assert/strict");
 
-const appSrc = require(path.resolve(process.argv[1], "scripts/web-bundle.cjs")).readWebAppJS(process.argv[1]);
-const cssSrc = require(path.resolve(process.argv[1], "scripts/web-bundle.cjs")).readWebAppCSS(process.argv[1]);
+const webBundle = require(path.resolve(process.argv[1], "scripts/web-bundle.cjs"));
+const appSrc = webBundle.readWebAppJS(process.argv[1]);
+const threadSrc = webBundle.readWebAppThreadJS(process.argv[1]);
+const cssSrc = webBundle.readWebAppCSS(process.argv[1]);
 
 // CSS contract checks for terminal viewport scrollback & drawer content-visibility.
 assert.ok(cssSrc.includes(".screen .xterm-viewport") && cssSrc.includes("overflow-y: auto !important"), "terminal viewport enables native vertical scrollback");
@@ -673,6 +675,7 @@ const marker = "  boot();\n})();";
 assert.ok(appSrc.includes(marker), "boot marker present");
 topicFixture.install(ctx);
 vm.runInContext(topicFixture.instrument(appSrc.replace(marker, hook + "\n" + marker)), ctx);
+vm.runInContext(threadSrc, ctx, { filename: "web/app-thread.js" });
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const mkEntry = (n, role, text, extra = {}) => ({

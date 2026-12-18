@@ -3572,11 +3572,13 @@
     closeRightDrawersForSwitch() {
       const appEl = $("#app");
       if (appEl?.classList?.contains("has-file")) closeFilePane({ immediate: true, switching: true });
+      cancelPendingLazyThreadOpen();
       if (activeThreadRoot) closeThreadDrawer({ immediate: true, rerender: false, switching: true });
       if (activeWorkerKey) closeWorkerDrawer({ immediate: true, switching: true });
     },
     closeAllForRouteLeave() {
       clearDrawerReturnStack({ syncHistory: false });
+      cancelPendingLazyThreadOpen();
       if (activeThreadRoot) closeThreadDrawer({ rerender: false, immediate: true });
       if (activeWorkerKey) closeWorkerDrawer({ immediate: true });
     },

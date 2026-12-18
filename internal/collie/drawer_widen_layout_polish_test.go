@@ -20,8 +20,10 @@ const fs = require("fs");
 const vm = require("vm");
 const assert = require("assert/strict");
 
-const cssSrc = require("./scripts/web-bundle.cjs").readWebAppCSS();
-const appSrc = require("./scripts/web-bundle.cjs").readWebAppJS();
+const bundle = require("./scripts/web-bundle.cjs");
+const cssSrc = bundle.readWebAppCSS();
+const appSrc = bundle.readWebAppJS();
+const threadSrc = bundle.readWebAppThreadJS();
 const i18nSrc = fs.readFileSync("web/i18n.js", "utf8");
 const demoCssSrc = fs.readFileSync("docs/demo/app.css", "utf8");
 const demoAppSrc = fs.readFileSync("docs/demo/app.js", "utf8");
@@ -300,6 +302,7 @@ function createEnv({ width = 1440, height = 900, sideW = 300, reducedMotion = fa
   ].join("\n");
   ctx.__toasts = [];
   vm.runInNewContext(appSrc.replace(marker, expose), ctx, { filename: "web/app.js" });
+  vm.runInNewContext(threadSrc, ctx, { filename: "web/app-thread.js" });
 
   function stepRaf(dtMs) {
     mockNow += dtMs;

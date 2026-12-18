@@ -20,6 +20,11 @@ func TestAutoScrollAndUnreadSeparatorFixes(t *testing.T) {
 	}
 	demoJSPath := filepath.Join("..", "docs", "demo", "app.js")
 	demoCSSPath := filepath.Join("..", "docs", "demo", "app.css")
+	threadJSPath := filepath.Join(tmpDir, "app-thread.js")
+	if err := os.WriteFile(threadJSPath, AppThreadJS(), 0o600); err != nil {
+		t.Fatalf("write app-thread.js: %v", err)
+	}
+	demoThreadJSPath := filepath.Join("..", "docs", "demo", "app-thread.js")
 
 	script := `
 const assert = require("node:assert/strict");
@@ -31,6 +36,8 @@ const webAppSrc = fs.readFileSync(process.argv[1], "utf8");
 const webCssSrc = fs.readFileSync(process.argv[2], "utf8");
 const demoAppSrc = fs.readFileSync(process.argv[3], "utf8");
 const demoCssSrc = fs.readFileSync(process.argv[4], "utf8");
+const webThreadSrc = fs.readFileSync(process.argv[5], "utf8");
+const demoThreadSrc = fs.readFileSync(process.argv[6], "utf8");
 const i18nSrc = fs.readFileSync(path.join(process.cwd(), "i18n.js"), "utf8");
 const cacheSrc = fs.readFileSync(path.join(process.cwd(), "cache.js"), "utf8");
 
@@ -653,6 +660,7 @@ function createEnv(appSrc, opts = {}) {
   ].join("\n");
   assert.ok(appSrc.includes(marker), "app.js must contain boot() marker");
   vm.runInContext(appSrc.replace(marker, hook), ctx, { filename: "app.js" });
+  vm.runInContext(appSrc === demoAppSrc ? demoThreadSrc : webThreadSrc, ctx, { filename: "app-thread.js" });
 
   const flushMicrotasks = async (n = 8) => { for (let i = 0; i < n; i++) await Promise.resolve(); };
   const flushRAF = (limit = 16) => {
@@ -1180,7 +1188,7 @@ async function runSuite(label, appSrc) {
 });
 `
 
-	out, err := runNodeScript(t, ".", script, appJSPath, appCSSPath, demoJSPath, demoCSSPath)
+	out, err := runNodeScript(t, ".", script, appJSPath, appCSSPath, demoJSPath, demoCSSPath, threadJSPath, demoThreadJSPath)
 	if err != nil {
 		t.Fatalf("autoscroll/unread-sep fix test failed: %v\noutput:\n%s", err, string(out))
 	}

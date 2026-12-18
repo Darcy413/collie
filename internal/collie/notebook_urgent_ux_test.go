@@ -53,6 +53,8 @@ const bundle = require(path.resolve(rootDir, "scripts/web-bundle.cjs"));
 const i18nSrc = fs.readFileSync(path.join(rootDir, "web", "i18n.js"), "utf8");
 const webCss = bundle.readWebAppCSS(rootDir);
 const demoCss = fs.readFileSync(path.join(rootDir, "docs", "demo", "app.css"), "utf8");
+const webThreadSrc = bundle.readWebAppThreadJS(rootDir);
+const demoThreadSrc = fs.readFileSync(path.join(rootDir, "docs", "demo", "app-thread.js"), "utf8");
 const appTargets = [
   { label: "web/app.js", src: bundle.readWebAppJS(rootDir) },
   { label: "docs/demo/app.js", src: fs.readFileSync(path.join(rootDir, "docs", "demo", "app.js"), "utf8") },
@@ -366,6 +368,7 @@ function createHarness(label, appSrc) {
   assert.ok(idx > 0, label + ": expected IIFE closing");
   topicFixture.install(ctx);
   vm.runInContext(topicFixture.instrument(appSrc.slice(0, idx) + hook + appSrc.slice(idx)), ctx, { filename: label });
+  vm.runInContext(label.startsWith("docs/demo") ? demoThreadSrc : webThreadSrc, ctx, { filename: label + ":thread" });
 
   const parseBtnAttrs = (html) => {
     const ds = {};

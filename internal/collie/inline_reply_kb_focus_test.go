@@ -16,8 +16,10 @@ const path = require("path");
 const vm = require("vm");
 const assert = require("assert/strict");
 
-const appSrc = require(path.resolve(process.argv[1], "scripts/web-bundle.cjs")).readWebAppJS(process.argv[1]);
-const cssSrc = require(path.resolve(process.argv[1], "scripts/web-bundle.cjs")).readWebAppCSS(process.argv[1]);
+const webBundle = require(path.resolve(process.argv[1], "scripts/web-bundle.cjs"));
+const appSrc = webBundle.readWebAppJS(process.argv[1]);
+const threadSrc = webBundle.readWebAppThreadJS(process.argv[1]);
+const cssSrc = webBundle.readWebAppCSS(process.argv[1]);
 
 // Static CSS sanity: scrollers provide scroll-padding-block so focused inline inputs clear edges.
 assert.ok(
@@ -635,6 +637,7 @@ const hook = [
 const marker = "  boot();\n})();";
 assert.ok(appSrc.includes(marker), "boot marker present");
 vm.runInContext(appSrc.replace(marker, hook + "\n" + marker), ctx);
+vm.runInContext(threadSrc, ctx, { filename: "web/app-thread.js" });
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const mkEntry = (n, role, text, extra = {}) => ({

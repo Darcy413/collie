@@ -17,7 +17,42 @@ import (
 const (
 	superResyncInterval          = 30 * time.Second
 	defaultSuperCoalesceInterval = 1500 * time.Millisecond
+	stateBroadcasterCacheMaxAge  = 2 * time.Second
 )
+
+type stateCacheKey struct {
+	herdrRev  uint64
+	serverRev uint64
+	superGen  uint64
+}
+
+func (s *Server) stateCacheKey() stateCacheKey {
+	if s == nil {
+		return stateCacheKey{}
+	}
+	return stateCacheKey{
+		herdrRev:  s.herdr.metadataRev(),
+		serverRev: s.stateRev.Load(),
+		superGen:  s.sup.sseGeneration(),
+	}
+}
+
+func (s *Server) freshBroadcasterState() (stateSnapshot, bool) {
+	if !s.broadcasterRunning() {
+		return stateSnapshot{}, false
+	}
+	snap := s.broadcaster().snapshot()
+	if !snap.hasState || !snap.stateCacheValid || len(snap.stateJSON) == 0 || snap.stateETag == "" {
+		return stateSnapshot{}, false
+	}
+	if snap.stateAt.IsZero() || time.Since(snap.stateAt) > stateBroadcasterCacheMaxAge {
+		return stateSnapshot{}, false
+	}
+	if snap.stateKey != s.stateCacheKey() {
+		return stateSnapshot{}, false
+	}
+	return snap, true
+}
 
 type broadcastRefreshKind int
 
@@ -291,6 +326,7 @@ func selectSSESuperPayload(snap stateSnapshot, hasSentSuper bool, lastEndedIdxHa
 
 type broadcasterRunState struct {
 	lastHerdrSnap    herdrSnapshot
+	lastHerdrWallAt  time.Time
 	hasHerdrSnap     bool
 	lastLive         map[string]liveAgent
 	lastLiveByPane   map[string]liveAgent
@@ -369,6 +405,9 @@ type stateSnapshot struct {
 	hasState             bool
 	stateJSON            []byte
 	stateETag            string
+	stateAt              time.Time
+	stateKey             stateCacheKey
+	stateCacheValid      bool
 	hasQuota             bool
 	quotaJSON            []byte
 }
@@ -570,7 +609,7 @@ func (b *stateBroadcaster) refresh(
 				b.quotaBuilds.Add(1)
 			}
 		}
-		b.commitSnapshotWithSlim(runGen, false, nil, nil, "", hasQuota, quotaJSON, false, nil)
+		b.commitSnapshotWithMeta(runGen, false, nil, nil, "", hasQuota, quotaJSON, false, nil, time.Time{}, stateCacheKey{}, false)
 		return
 	}
 
@@ -578,19 +617,23 @@ func (b *stateBroadcaster) refresh(
 	defer cancel()
 
 	var (
-		hsnap     herdrSnapshot
-		haveHerdr bool
-		prune     bool
+		hsnap       herdrSnapshot
+		haveHerdr   bool
+		prune       bool
+		stateWallAt time.Time
 	)
+	stateKeyBefore := s.stateCacheKey()
 	switch kind {
 	case refreshFull, refreshTick:
 		if s.herdr != nil {
 			hsnap = s.fetchHerdrSnapshot(qctx)
 			b.herdrFetches.Add(1)
 			rs.lastHerdrSnap = hsnap
+			rs.lastHerdrWallAt = time.Now()
 			rs.hasHerdrSnap = true
 			haveHerdr = true
 			prune = true
+			stateWallAt = rs.lastHerdrWallAt
 		}
 		if s.sup != nil {
 			if haveHerdr && hsnap.agentsOK {
@@ -605,6 +648,7 @@ func (b *stateBroadcaster) refresh(
 			hsnap = rs.lastHerdrSnap
 			haveHerdr = true
 			prune = false
+			stateWallAt = rs.lastHerdrWallAt
 		}
 	}
 
@@ -617,6 +661,8 @@ func (b *stateBroadcaster) refresh(
 		quotaJSON     []byte
 		hasState      bool
 		stateJSON     []byte
+		stateKey      stateCacheKey
+		stateCacheOK  bool
 	)
 	now := time.Now()
 	var workers workerStateSnap
@@ -705,16 +751,24 @@ func (b *stateBroadcaster) refresh(
 		}
 	}
 	if s.herdr != nil && haveHerdr {
-		stateJSON, _ = json.Marshal(s.stateFromSnapshotWithWorkers(qctx, hsnap, prune, workers, now))
-		hasState = true
-		b.stateBuilds.Add(1)
+		st := s.stateFromSnapshotWithWorkers(qctx, hsnap, prune, workers, now)
+		if bState, err := json.Marshal(st); err == nil {
+			stateJSON = bState
+			hasState = true
+			b.stateBuilds.Add(1)
+			stateKeyAfter := s.stateCacheKey()
+			if st.OK && stateKeyAfter == stateKeyBefore && !stateWallAt.IsZero() {
+				stateKey = stateKeyAfter
+				stateCacheOK = true
+			}
+		}
 	}
 
-	b.commitSnapshotWithSlim(runGen, hasSuper, superJSON, superSlimJSON, endedIdxHash, hasQuota, quotaJSON, hasState, stateJSON)
+	b.commitSnapshotWithMeta(runGen, hasSuper, superJSON, superSlimJSON, endedIdxHash, hasQuota, quotaJSON, hasState, stateJSON, stateWallAt, stateKey, stateCacheOK)
 }
 
 func (b *stateBroadcaster) commitSnapshot(runGen uint64, hasSuper bool, superJSON []byte, hasQuota bool, quotaJSON []byte, hasState bool, stateJSON []byte) {
-	b.commitSnapshotWithSlim(runGen, hasSuper, superJSON, superJSON, "", hasQuota, quotaJSON, hasState, stateJSON)
+	b.commitSnapshotWithMeta(runGen, hasSuper, superJSON, superJSON, "", hasQuota, quotaJSON, hasState, stateJSON, time.Time{}, stateCacheKey{}, false)
 }
 
 func (b *stateBroadcaster) commitSnapshotWithSlim(
@@ -726,6 +780,22 @@ func (b *stateBroadcaster) commitSnapshotWithSlim(
 	quotaJSON []byte,
 	hasState bool,
 	stateJSON []byte,
+) {
+	b.commitSnapshotWithMeta(runGen, hasSuper, superJSON, superSlimJSON, endedIdxHash, hasQuota, quotaJSON, hasState, stateJSON, time.Time{}, stateCacheKey{}, false)
+}
+
+func (b *stateBroadcaster) commitSnapshotWithMeta(
+	runGen uint64,
+	hasSuper bool,
+	superJSON, superSlimJSON []byte,
+	endedIdxHash string,
+	hasQuota bool,
+	quotaJSON []byte,
+	hasState bool,
+	stateJSON []byte,
+	stateAt time.Time,
+	stateKey stateCacheKey,
+	stateCacheOK bool,
 ) {
 	b.mu.Lock()
 	if !b.running || b.gen != runGen {
@@ -746,11 +816,16 @@ func (b *stateBroadcaster) commitSnapshotWithSlim(
 		b.snap.quotaJSON = quotaJSON
 		changed = true
 	}
-	if hasState && (!b.snap.hasState || !bytes.Equal(b.snap.stateJSON, stateJSON)) {
-		b.snap.hasState = true
-		b.snap.stateJSON = stateJSON
-		b.snap.stateETag = jsonContentETag(stateJSON)
-		changed = true
+	if hasState {
+		if !b.snap.hasState || !bytes.Equal(b.snap.stateJSON, stateJSON) {
+			b.snap.hasState = true
+			b.snap.stateJSON = stateJSON
+			b.snap.stateETag = jsonContentETag(stateJSON)
+			changed = true
+		}
+		b.snap.stateAt = stateAt
+		b.snap.stateKey = stateKey
+		b.snap.stateCacheValid = stateCacheOK
 	}
 	if changed {
 		b.snap.seq++

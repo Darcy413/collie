@@ -297,10 +297,12 @@ const fs = require("fs");
 const vm = require("vm");
 const assert = require("node:assert/strict");
 
-const cssSrc = require("./scripts/web-bundle.cjs").readWebAppCSS();
-const appSrc = require("./scripts/web-bundle.cjs").readWebAppJS();
+const bundle = require("./scripts/web-bundle.cjs");
+const cssSrc = bundle.readWebAppCSS();
+const appSrc = bundle.readWebAppJS();
+const allAppSrc = bundle.readWebAllAppJS();
 const demoCssSrc = fs.readFileSync("docs/demo/app.css", "utf8");
-const demoAppSrc = fs.readFileSync("docs/demo/app.js", "utf8");
+const demoAllAppSrc = bundle.readDemoAllAppJS();
 
 // 1) CSS polish checks (zero !important added on new rules, unclipped grips, cursor shield, icon/copy polish)
 for (const [label, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCssSrc]]) {
@@ -321,7 +323,7 @@ for (const [label, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoC
   assert.ok(src.includes(".md-code-bar .md-copy-btn.is-done,\n.md-code-bar .md-copy-btn.is-done:hover,\n.md-code-bar .md-copy-btn.is-done:focus-visible {\n  opacity: 1;"), label + " .md-copy-btn.is-done must remain visible (opacity: 1)");
 }
 
-for (const [label, src] of [["web/app.js", appSrc], ["docs/demo/app.js", demoAppSrc]]) {
+for (const [label, src] of [["web/app.js", allAppSrc], ["docs/demo/app.js", demoAllAppSrc]]) {
   const lostCaptureMatches = src.match(/addEventListener\("lostpointercapture",\s*up/g) || [];
   assert.ok(lostCaptureMatches.length >= 3, label + " must attach lostpointercapture cleanup on all three drawer resize grips");
 }

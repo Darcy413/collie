@@ -22,7 +22,10 @@ const path = require("path");
 const vm = require("vm");
 const assert = require("assert");
 
-const appSrc = require(path.resolve(path.dirname(process.argv[1]), "..", "scripts/web-bundle.cjs")).readWebAsset(process.argv[1]);
+const webBundleRoot = path.resolve(path.dirname(process.argv[1]), "..");
+const webBundle = require(path.resolve(webBundleRoot, "scripts/web-bundle.cjs"));
+const appSrc = webBundle.readWebAsset(process.argv[1]);
+const threadSrc = webBundle.readWebAppThreadJS(webBundleRoot);
 
 function makeClassList() {
   const s = new Set();
@@ -240,8 +243,10 @@ ctx.globalThis = ctx;
 
 const marker = "  boot();\n})();";
 assert.ok(appSrc.includes(marker));
-const instrumented = appSrc.replace(marker, "  globalThis.__test = { toast };\n})();");
+const instrumented = appSrc.replace(marker, "  globalThis.__test = { toast, mountAppThreadIfRegistered };\n})();");
 vm.runInNewContext(instrumented, ctx, { filename: "web/app.js" });
+vm.runInNewContext(threadSrc, ctx, { filename: "web/app-thread.js" });
+ctx.__test.mountAppThreadIfRegistered();
 
 const flush = () => new Promise((r) => setImmediate(r));
 const settle = async (n = 10) => { for (let i = 0; i < n; i++) await flush(); };

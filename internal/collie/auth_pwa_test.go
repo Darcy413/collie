@@ -370,7 +370,7 @@ func TestPWAFrontendRecoveryAndAvatarContract(t *testing.T) {
 		t.Fatalf("web/app.css still contains legacy dashed .dot.waiting ring")
 	}
 
-	jsBytes, err := readWebBundleFile(filepath.Join("..", "..", "web", "app.js"))
+	jsBytes, err := readWebAllAppJS(filepath.Join("..", "..", "web"))
 	if err != nil {
 		t.Fatalf("read web/app.js: %v", err)
 	}

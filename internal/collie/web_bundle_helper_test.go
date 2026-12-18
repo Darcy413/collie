@@ -18,6 +18,8 @@ func readWebBundleFile(p string) ([]byte, error) {
 		return web.AssembleAppJS(os.DirFS(filepath.Dir(p)))
 	case norm == "web/app-panels.js" || strings.HasSuffix(norm, "/web/app-panels.js"):
 		return web.AssembleAppPanelsJS(os.DirFS(filepath.Dir(p)))
+	case norm == "web/app-thread.js" || strings.HasSuffix(norm, "/web/app-thread.js"):
+		return web.AssembleAppThreadJS(os.DirFS(filepath.Dir(p)))
 	case norm == "web/app.css" || strings.HasSuffix(norm, "/web/app.css"):
 		return web.AssembleAppCSS(os.DirFS(filepath.Dir(p)))
 	default:
@@ -37,9 +39,15 @@ func readWebAllAppJS(dir string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := make([]byte, 0, len(core)+1+len(panels))
+	thread, err := readWebBundleFile(filepath.Join(dir, "app-thread.js"))
+	if err != nil {
+		return nil, err
+	}
+	out := make([]byte, 0, len(core)+1+len(panels)+1+len(thread))
 	out = append(out, core...)
 	out = append(out, '\n')
 	out = append(out, panels...)
+	out = append(out, '\n')
+	out = append(out, thread...)
 	return out, nil
 }

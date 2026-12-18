@@ -822,8 +822,10 @@ const fs = require("fs");
 const vm = require("vm");
 const assert = require("assert");
 
-const appSrc = require("./scripts/web-bundle.cjs").readWebAppJS();
-const cssSrc = require("./scripts/web-bundle.cjs").readWebAppCSS();
+const webBundle = require("./scripts/web-bundle.cjs");
+const appSrc = webBundle.readWebAppJS();
+const allAppSrc = webBundle.readWebAllAppJS();
+const cssSrc = webBundle.readWebAppCSS();
 const cacheSrc = fs.readFileSync("web/cache.js", "utf8");
 
 // 1) Zero TDZ: core source-badge, markdown cleaner & handoff helpers must be hoisted function declarations.
@@ -1431,7 +1433,7 @@ assert.ok(appSrc.includes("const ok = await copyText(e.text);") && appSrc.includ
 assert.ok(appSrc.includes('${copyOpenTarget ? " has-copy-open" : ""}'), "initial Collie render must attach has-copy-open class");
 assert.ok(appSrc.includes('${item.copyOpenUrl ? " has-copy-open" : ""}'), "in-place promotion must maintain has-copy-open class");
 assert.ok(appSrc.includes("const copyOpenTarget = resolveCopyOpenTarget(e, entryById);"), "main chat Collie render must gate copy-open through resolveCopyOpenTarget");
-assert.ok(appSrc.includes('const copyOpenTarget = m.role === "collie" ? resolveCopyOpenTarget(m, info.byId) : null;'), "thread drawer Collie render must gate copy-open through resolveCopyOpenTarget");
+assert.ok(allAppSrc.includes('const copyOpenTarget = m.role === "collie" ? resolveCopyOpenTarget(m, info.byId) : null;'), "thread drawer Collie render must gate copy-open through resolveCopyOpenTarget");
 assert.ok(cssSrc.includes("#v-collie .say.has-copy-open .msg-acts"), "CSS must persistently show .msg-acts for has-copy-open");
 assert.ok(cssSrc.includes("#v-collie .say.has-copy-open .msg-acts > .copy-open-btn"), "CSS must keep copy-open-btn visible while sibling actions stay hidden at rest");
 assert.ok(cssSrc.includes("#v-collie .say.has-copy-open .msg:not(.show-time) .msg-acts > .copy-open-btn"), "touch @media (hover: none) must keep copy-open-btn persistently visible");
@@ -2699,13 +2701,16 @@ const vm = require("node:vm");
 const topicFixture = require(process.env.COLLIE_TOPIC_TEST_HELPER);
 
 const i18nSrc = fs.readFileSync("web/i18n.js", "utf8");
-const appSrc = require("./scripts/web-bundle.cjs").readWebAppJS();
-const cssSrc = require("./scripts/web-bundle.cjs").readWebAppCSS();
-const demoAppSrc = fs.readFileSync("docs/demo/app.js", "utf8");
+const bundle = require("./scripts/web-bundle.cjs");
+const appSrc = bundle.readWebAppJS();
+const threadSrc = bundle.readWebAppThreadJS();
+const allAppSrc = bundle.readWebAllAppJS();
+const cssSrc = bundle.readWebAppCSS();
+const demoAllAppSrc = bundle.readDemoAllAppJS();
 const demoCssSrc = fs.readFileSync("docs/demo/app.css", "utf8");
 
 // ─── 1. Static parity, zero-TDZ & CSS layout contracts (web + docs/demo) ───
-for (const [name, src] of [["web/app.js", appSrc], ["docs/demo/app.js", demoAppSrc]]) {
+for (const [name, src] of [["web/app.js", allAppSrc], ["docs/demo/app.js", demoAllAppSrc]]) {
   for (const fn of [
     "isPureCheckEntry",
     "isPendingCheckOnlyEntry",
@@ -3182,6 +3187,7 @@ const exposed = appSrc.replace(
 vm.runInNewContext(i18nSrc, ctx, { filename: "web/i18n.js" });
 topicFixture.install(ctx);
 vm.runInNewContext(topicFixture.instrument(exposed), ctx, { filename: "web/app.js" });
+vm.runInNewContext(threadSrc, ctx, { filename: "web/app-thread.js" });
 const T = ctx.__test;
 
 const flushMicrotasks = async () => { for (let i = 0; i < 6; i++) await Promise.resolve(); };

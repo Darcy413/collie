@@ -176,9 +176,12 @@ const topicFixture = require(process.env.COLLIE_TOPIC_TEST_HELPER);
 const assert = require("assert/strict");
 
 const i18nSrc = fs.readFileSync("web/i18n.js", "utf8");
-const webAppSrc = require("./scripts/web-bundle.cjs").readWebAppJS();
+const bundle = require("./scripts/web-bundle.cjs");
+const webAppSrc = bundle.readWebAppJS();
+const webThreadSrc = bundle.readWebAppThreadJS();
 const demoAppSrc = fs.readFileSync("docs/demo/app.js", "utf8");
-const webCssSrc = require("./scripts/web-bundle.cjs").readWebAppCSS();
+const demoThreadSrc = fs.readFileSync("docs/demo/app-thread.js", "utf8");
+const webCssSrc = bundle.readWebAppCSS();
 const demoCssSrc = fs.readFileSync("docs/demo/app.css", "utf8");
 const webHtmlSrc = fs.readFileSync("web/index.html", "utf8");
 const demoHtmlSrc = fs.readFileSync("docs/demo/index.html", "utf8");
@@ -585,6 +588,7 @@ function createHarness(bundlePath, src) {
   );
   topicFixture.install(ctx);
   vm.runInNewContext(topicFixture.instrument(instrumented), ctx, { filename: bundlePath });
+  vm.runInNewContext(bundlePath.startsWith("docs/demo") ? demoThreadSrc : webThreadSrc, ctx, { filename: bundlePath + ":thread" });
   return { T: ctx.__test, I: ctx.CollieI18n, getEl, doc, copiedTexts, getFocused: () => focusedEl };
 }
 

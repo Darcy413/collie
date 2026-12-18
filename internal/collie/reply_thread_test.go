@@ -196,6 +196,7 @@ const assert = require("assert/strict");
 const bundle = require(path.resolve(process.argv[1], "scripts/web-bundle.cjs"));
 const appSrc = bundle.readWebAppJS(process.argv[1]);
 const panelsSrc = bundle.readWebAppPanelsJS(process.argv[1]);
+const threadSrc = bundle.readWebAppThreadJS(process.argv[1]);
 
 function makeClassList() {
   const set = new Set();
@@ -473,6 +474,7 @@ const instrumented = appSrc.replace(marker,
 topicFixture.install(ctx);
 vm.runInNewContext(topicFixture.instrument(instrumented), ctx, { filename: "web/app.js" });
 vm.runInNewContext(panelsSrc, ctx, { filename: "web/app-panels.js" });
+vm.runInNewContext(threadSrc, ctx, { filename: "web/app-thread.js" });
 ctx.__test.mountAppPanelsIfRegistered();
 
 const flush = () => new Promise((r) => setImmediate(r));

@@ -45,7 +45,9 @@ const demoHtmlSrc = fs.readFileSync(path.join(rootDir, "docs", "demo", "index.ht
 const cssSrc = bundle.readWebAppCSS(rootDir);
 const demoCssSrc = fs.readFileSync(path.join(rootDir, "docs", "demo", "app.css"), "utf8");
 const appSrc = bundle.readWebAppJS(rootDir);
+const threadSrc = bundle.readWebAppThreadJS(rootDir);
 const demoAppSrc = fs.readFileSync(path.join(rootDir, "docs", "demo", "app.js"), "utf8");
+const demoThreadSrc = fs.readFileSync(path.join(rootDir, "docs", "demo", "app-thread.js"), "utf8");
 const i18nSrc = fs.readFileSync(path.join(rootDir, "web", "i18n.js"), "utf8");
 const demoScriptSrc = fs.readFileSync(path.join(rootDir, "scripts", "demo", "demo.js"), "utf8");
 const builtDemoScriptSrc = fs.readFileSync(path.join(rootDir, "docs", "demo", "demo.js"), "utf8");
@@ -366,6 +368,7 @@ function createHarness(label, src) {
   ctx.__openedFiles = openedFiles;
   topicFixture.install(ctx);
   vm.runInContext(topicFixture.instrument(src.replace(marker, hook)), ctx, { filename: label });
+  vm.runInContext(label.startsWith("docs/demo") ? demoThreadSrc : threadSrc, ctx, { filename: label + ":thread" });
   ctx.window.CollieI18n.setLang("zh");
   ctx.__T.setView("collie");
 

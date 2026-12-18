@@ -9,13 +9,21 @@ function runStateMachineTests() {
   const requests = [];
   let reply;
   const ctx = vm.createContext({
-    $: () => null, thPopList: null, esc: String, curLang: () => "en",
+    $: () => null, thPopList: null, tdDrawer: null, tdBodyEl: null, esc: String, curLang: () => "en",
     entryKey: e => e.id, entryIdNum: id => Number(id?.slice(1) || 0),
     sup: {}, activeThreadRoot: "e1", activeThreadAnchor: "e10", tdRootFetchTried: new Set(),
-    identityProfile: { rev: 0 }, tdOpenFocus: null, clearTimeout, setTimeout, performance,
+    identityProfile: { rev: 0 }, tdOpenFocus: null, tdDraftRoot: null, clearTimeout, setTimeout, performance,
+    PAW_SVG_INNER: "", SUPER_WK_FADE_MS: 160, identityDisplayName: () => "Collie",
+    resolveCurrentThinkingPhrase: () => "", formatSlowTypingMeta: () => "",
+    formatStuckTypingText: () => "", renderRouterStuckActionsHTML: () => "", captureCollieAnchor: () => null,
     pendingSays: [], pendingChatDeleteSig: () => "", isPendingChatDelete: () => false,
     api: url => { requests.push(url); return reply(); },
   });
+  const makeSProxy = (c) => new Proxy(c, {
+    get(t, k) { return k === "tdEntries" ? vm.runInContext("tdEntries", c) : t[k]; },
+    set(t, k, v) { if (k === "tdEntries") { t.__setTd = v; vm.runInContext("tdEntries = __setTd", c); return true; } t[k] = v; return true; },
+  });
+  ctx.__S = makeSProxy(ctx);
   for (const file of ["i18n.js", "js/04c-collie-chat-threads.js", "js/04d-collie-chat-paging.js", "js/17-thread-drawer.js"]) {
     vm.runInContext(fs.readFileSync(path.join(__dirname, "..", file), "utf8"), ctx, { filename: file });
   }
@@ -371,6 +379,8 @@ function runScrollAutoPagingAndMinimalUITests() {
     addEventListener() {},
     bindDrawerSheetDrag() {},
     thPopList: null,
+    tdDrawer,
+    tdBodyEl: tdBody,
     esc: s => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;"),
     curLang: () => "zh",
     entryKey: e => e?.id || e?._localId || "",
@@ -393,7 +403,11 @@ function runScrollAutoPagingAndMinimalUITests() {
     pickedReplyOpts: new Map(),
     openInlineDecisionId: null,
     AT_BOTTOM_PX: 36,
-    ICON_TD_USER: "", ICON_TD_REPLY: "", ICON_SHARE: "", ICON_TD_LOCATE: "",
+    ICON_SHARE: "",
+    PAW_SVG_INNER: "", SUPER_WK_FADE_MS: 160, identityDisplayName: () => "Collie",
+    resolveCurrentThinkingPhrase: () => "", formatSlowTypingMeta: () => "",
+    formatStuckTypingText: () => "", renderRouterStuckActionsHTML: () => "", captureCollieAnchor: () => null,
+    tdDraftRoot: null,
     setTimeout: fakeSetTimeout,
     clearTimeout: fakeClearTimeout,
     performance: { now: () => fakeNow },
@@ -459,7 +473,6 @@ function runScrollAutoPagingAndMinimalUITests() {
     syncDrawerRenameHeaderUI() {},
     renderThreadWorkers() {},
     stopRouterHealthTick() {},
-    clearThreadWorkingPhraseSwap() {},
     isHubDisconnected: () => false,
     hydratedFromCache: false,
     liveSuperSynced: true,
@@ -478,6 +491,11 @@ function runScrollAutoPagingAndMinimalUITests() {
     },
     api: url => { requests.push(url); return reply(url); },
   });
+  const makeSProxy = (c) => new Proxy(c, {
+    get(t, k) { return k === "tdEntries" ? vm.runInContext("tdEntries", c) : t[k]; },
+    set(t, k, v) { if (k === "tdEntries") { t.__setTd = v; vm.runInContext("tdEntries = __setTd", c); return true; } t[k] = v; return true; },
+  });
+  ctx.__S = makeSProxy(ctx);
   for (const file of ["i18n.js", "js/04c-collie-chat-threads.js", "js/04d-collie-chat-paging.js", "js/17-thread-drawer.js"]) {
     vm.runInContext(fs.readFileSync(path.join(__dirname, "..", file), "utf8"), ctx, { filename: file });
   }

@@ -28,6 +28,10 @@ func TestVoiceIMEPolishContracts(t *testing.T) {
 	if err := os.WriteFile(appCSSPath, AppCSS(), 0o600); err != nil {
 		t.Fatalf("write app.css: %v", err)
 	}
+	threadJSPath := filepath.Join(tmpDir, "app-thread.js")
+	if err := os.WriteFile(threadJSPath, AppThreadJS(), 0o600); err != nil {
+		t.Fatalf("write app-thread.js: %v", err)
+	}
 
 	script := `
 const assert = require("node:assert/strict");
@@ -37,8 +41,10 @@ const vm = require("node:vm");
 
 const webAppSrc = fs.readFileSync(process.argv[1], "utf8");
 const webCssSrc = fs.readFileSync(process.argv[2], "utf8");
+const webThreadSrc = fs.readFileSync(process.argv[3], "utf8");
 const rootDir = path.resolve(process.cwd(), "..");
 const demoAppSrc = fs.readFileSync(path.join(rootDir, "docs", "demo", "app.js"), "utf8");
+const demoThreadSrc = fs.readFileSync(path.join(rootDir, "docs", "demo", "app-thread.js"), "utf8");
 const demoCssSrc = fs.readFileSync(path.join(rootDir, "docs", "demo", "app.css"), "utf8");
 const webHtmlSrc = fs.readFileSync(path.join(rootDir, "web", "index.html"), "utf8");
 const i18nSrc = fs.readFileSync(path.join(process.cwd(), "i18n.js"), "utf8");
@@ -676,8 +682,8 @@ function createHarness(appSrc, opts = {}) {
     "    getActiveThreadRoot: () => activeThreadRoot,\n" +
     "    getInlineDraft,\n" +
     "    setInlineDraft,\n" +
-    "    getThreadDraft,\n" +
     "    setThreadDraft,\n" +
+    "    mountAppThreadIfRegistered,\n" +
     "    getMainComposerDraft,\n" +
     "    setMainComposerDraft,\n" +
     "    setSuperSearchOpen: (v) => { superSearchOpen = !!v; const s = $(\"#super-search\"); if (s) s.hidden = !v; },\n" +
@@ -685,6 +691,12 @@ function createHarness(appSrc, opts = {}) {
     "})();"
   );
   vm.runInContext(instrumented, ctx, { filename: "app.js" });
+  const tSrc = (appSrc === demoAppSrc ? demoThreadSrc : webThreadSrc).replace(
+    "  return __threadExport;\n};",
+    "  Object.assign(globalThis.__test, { getThreadDraft });\n  return __threadExport;\n};"
+  );
+  vm.runInContext(tSrc, ctx, { filename: "app-thread.js" });
+  ctx.__test.mountAppThreadIfRegistered();
 
   const T = ctx.__test;
   const entries = [
@@ -1086,7 +1098,7 @@ async function runSuite(label, appSrc) {
   process.exit(1);
 });
 `
-	out, err := runNodeScript(t, ".", script, appJSPath, appCSSPath)
+	out, err := runNodeScript(t, ".", script, appJSPath, appCSSPath, threadJSPath)
 	if err != nil {
 		t.Fatalf("voice IME polish tests failed: %v\n%s", err, string(out))
 	}

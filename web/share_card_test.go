@@ -86,8 +86,12 @@ func TestShareCardCoreRenderingRedactionAndSafariPipeline(t *testing.T) {
 
 	tmpDir := t.TempDir()
 	appJSPath := filepath.Join(tmpDir, "app.js")
+	threadJSPath := filepath.Join(tmpDir, "app-thread.js")
 	if err := os.WriteFile(appJSPath, AppJS(), 0o600); err != nil {
 		t.Fatalf("write app.js: %v", err)
+	}
+	if err := os.WriteFile(threadJSPath, AppThreadJS(), 0o600); err != nil {
+		t.Fatalf("write app-thread.js: %v", err)
 	}
 
 	// Strictly follows Node v22 assert/strict anti-OOM rules:
@@ -100,6 +104,8 @@ const path = require("node:path");
 const vm = require("node:vm");
 
 const appSrc = fs.readFileSync(process.argv[1], "utf8");
+const threadSrc = fs.readFileSync(process.argv[2], "utf8");
+const allAppSrc = appSrc + "\n" + threadSrc;
 const shareSrc = fs.readFileSync(path.join(process.cwd(), "share-card.js"), "utf8");
 const shareCss = fs.readFileSync(path.join(process.cwd(), "share-card.css"), "utf8");
 const i18nSrc = fs.readFileSync(path.join(process.cwd(), "i18n.js"), "utf8");
@@ -1252,16 +1258,16 @@ function createShareEnv({ lang = "zh", theme = "light", coat = "border-collie", 
   assert.equal(appSrc.includes("window.__collieShareCard?.init?.({ getContext: resolveShareCardContext, toast })"), true, "lazy loader initializes __collieShareCard bridge on demand");
   assert.equal(appSrc.includes("window.__collieShareCard?.onLangChange?.()"), true, "language switch notifies __collieShareCard");
   assert.equal(appSrc.includes('.share-btn[data-share]'), true, "in-place action bar patchers manage .share-btn");
-  assert.equal(appSrc.includes('class="td-act" data-share="'), true, "thread drawer exposes restrained share action for Collie replies");
+  assert.equal(allAppSrc.includes('class="td-act" data-share="'), true, "thread drawer exposes restrained share action for Collie replies");
 
   // ─── 7a. Behavioral unit test: human messages NEVER render share button; Collie replies ALWAYS render & work ───
   {
-    const extractBlock = (startMarker, endMarker) => {
-      const s = appSrc.indexOf(startMarker);
+    const extractBlock = (startMarker, endMarker, src = appSrc) => {
+      const s = src.indexOf(startMarker);
       assert.equal(s >= 0, true, "found marker: " + startMarker);
-      const e = appSrc.indexOf(endMarker, s);
+      const e = src.indexOf(endMarker, s);
       assert.equal(e > s, true, "found end marker: " + endMarker);
-      return appSrc.slice(s, e);
+      return src.slice(s, e);
     };
 
     // Execute real shareActBtn / msgActs / mineActs extracted from assembled app.js
@@ -1298,7 +1304,7 @@ function createShareEnv({ lang = "zh", theme = "light", coat = "border-collie", 
     assert.equal(collieHtml.includes('data-pin="c-202"'), true, "Collie reply keeps pin button");
 
     // Verify thread drawer renderActs hides share on user messages and keeps share on Collie messages
-    const tdActsSrc = extractBlock("const renderActs = () => m.id", "items.push({");
+    const tdActsSrc = extractBlock("const renderActs = () => m.id", "items.push({", threadSrc);
     const evalTdActs = (mObj) => vm.runInNewContext(
       tdActsSrc + "\n;renderActs();",
       {
@@ -2242,7 +2248,7 @@ function createShareEnv({ lang = "zh", theme = "light", coat = "border-collie", 
 });
 `
 
-	if out, err := runNodeScript(t, "", script, appJSPath); err != nil {
+	if out, err := runNodeScript(t, "", script, appJSPath, threadJSPath); err != nil {
 		t.Fatalf("share card unit tests failed: %v\n%s", err, string(out))
 	}
 }

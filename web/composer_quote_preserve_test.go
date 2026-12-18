@@ -13,8 +13,9 @@ func TestComposerQuoteReplyPreservation(t *testing.T) {
 const vm = require("vm");
 const assert = require("node:assert/strict");
 const path = require("path");
-const { readWebAppJS } = require(path.resolve("scripts/web-bundle.cjs"));
+const { readWebAppJS, readWebAppThreadJS } = require(path.resolve("scripts/web-bundle.cjs"));
 const appSrc = readWebAppJS(process.cwd());
+const threadSrc = readWebAppThreadJS(process.cwd());
 
 function makeClassList() {
   const set = new Set();
@@ -289,7 +290,9 @@ const hook = [
   "})();",
 ].join("\n");
 assert.ok(appSrc.includes(marker), "boot marker present");
-vm.runInNewContext(appSrc.replace(marker, hook), ctx, { filename: "web/app.js" });
+vm.createContext(ctx);
+vm.runInContext(appSrc.replace(marker, hook), ctx, { filename: "web/app.js" });
+vm.runInContext(threadSrc, ctx, { filename: "web/app-thread.js" });
 const T = ctx.__test;
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));

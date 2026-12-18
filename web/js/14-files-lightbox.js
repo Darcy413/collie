@@ -799,8 +799,16 @@
       return (id.startsWith("h:") ? hist.find((h) => h.id === id.slice(2)) : ext.find((x) => x.id === id))?.machine;
     }
   }
-  async function fetchFile(path, machine, relQS = "") {
-    const q = `/api/file?path=${encodeURIComponent(path)}${machine ? "&machine=" + encodeURIComponent(machine) : ""}${IMG_EXT.test(path) ? "&as=image" : ""}${relQS}`;
+  function thumbRequestWidth() {
+    if (typeof window !== "undefined" && (window.devicePixelRatio || 1) >= 1.5 && (window.innerWidth || 0) > 760) {
+      return 720;
+    }
+    return 640;
+  }
+  async function fetchFile(path, machine, relQS = "", opts = null) {
+    const isImg = IMG_EXT.test(path);
+    const thumbW = isImg && opts && Number(opts.thumbW) > 0 ? Math.round(Number(opts.thumbW)) : 0;
+    const q = `/api/file?path=${encodeURIComponent(path)}${machine ? "&machine=" + encodeURIComponent(machine) : ""}${isImg ? "&as=image" : ""}${thumbW ? "&w=" + thumbW : ""}${relQS}`;
     const r = routeReq(q);
     const res = await authFetch(r.url, { headers: r.hub ? { Authorization: "Bearer " + r.hub.token } : {}, credentials: r.hub ? "omit" : "same-origin" }, !!r.hub);
     if (res.status === 401 && !r.hub) { showLogin(); throw new Error("unauthorized"); }
@@ -812,9 +820,14 @@
       return null;
     }
     if (!res.ok) { let e = {}; try { e = await res.json(); } catch {} throw new Error(e.error || tx("file.cantOpen", "打不开这个文件")); }
+    const isThumb = res.headers.get("X-File-Thumb") === "1";
+    const thumbMime = isThumb ? (res.headers.get("X-Thumb-Mime") || "") : "";
+    const origW = +res.headers.get("X-Image-Width") || 0;
+    const origH = +res.headers.get("X-Image-Height") || 0;
     return { kind: res.headers.get("X-File-Kind"), size: +res.headers.get("X-File-Size") || 0,
       path: filePathHeader(res, "X-File-Path") || path,
       resolvedPath: filePathHeader(res),
+      isThumb, thumbMime, origW, origH,
       blob: await res.blob(), machine };
   }
   // Where the message came from first, then the hub, then every other computer.
@@ -823,8 +836,8 @@
     const head = preferMachine !== null && preferMachine !== undefined ? [preferMachine] : [];
     return [...new Set([...head, fileContextMachine() ?? "", "", ...ms])];
   };
-  async function findFile(path, tries = fileTries(), relQS = "") {
-    for (const m of tries) { const f = await fetchFile(path, m, relQS); if (f) return f; }
+  async function findFile(path, tries = fileTries(), relQS = "", opts = null) {
+    for (const m of tries) { const f = await fetchFile(path, m, relQS, opts); if (f) return f; }
     return null;
   }
   async function findFileCandidates(candidates, tries = fileTries(), relQS = "") {
@@ -1780,15 +1793,15 @@
     if (!img) return;
     const p = img.parentElement?.dataset?.img || img.parentElement?.dataset?.imgUrl || "";
     const nw = img.naturalWidth || 0, nh = img.naturalHeight || 0;
-    if (nw > 0 && nh > 0) {
-      if (p && !thumbDims.has(p)) {
+    const knownDim = p ? thumbDims.get(p) : null;
+    if (knownDim && knownDim.w > 0 && knownDim.h > 0) {
+      syncThumbAspect(img, knownDim.w, knownDim.h);
+    } else if (nw > 0 && nh > 0) {
+      if (p) {
         thumbDims.set(p, { w: nw, h: nh });
         invalidateMdCacheForImage(p);
       }
       syncThumbAspect(img, nw, nh);
-    } else if (p) {
-      const dim = thumbDims.get(p);
-      if (dim) syncThumbAspect(img, dim.w, dim.h);
     }
     if (key) decodedThumbs.add(key);
     img.classList?.remove("is-img-loading");
@@ -1935,13 +1948,17 @@
     if (thumbs.has(p)) return; // on its way; it fills every copy when it lands
     thumbs.set(p, "");
     try {
-      const f = await findFile(p);
+      const f = await findFile(p, fileTries(), "", { thumbW: thumbRequestWidth() });
       if (!f || f.kind !== "image") throw 0;
-      const u = URL.createObjectURL(new Blob([f.blob], { type: imgMime(p) }));
+      const mime = (f.isThumb && f.thumbMime) ? f.thumbMime : imgMime(p);
+      const u = URL.createObjectURL(new Blob([f.blob], { type: mime }));
+      if (f.origW > 0 && f.origH > 0 && !thumbDims.has(p)) {
+        thumbDims.set(p, { w: f.origW, h: f.origH });
+      }
       thumbs.delete(p);
       thumbs.set(p, u);
       clearFileGalleryImgFailed(p);
-      thumbMeta.set(p, { size: f.size, machine: f.machine, path: f.path });
+      thumbMeta.set(p, { size: f.size, machine: f.machine, path: f.path, isThumb: !!f.isThumb, origW: f.origW || 0, origH: f.origH || 0 });
       invalidateMdCacheForImage(p);
       withCollieStreamScrollAnchor($("#super-thread"), () => {
         for (const el of document.querySelectorAll(".thumb[data-img] img")) {
@@ -4237,31 +4254,57 @@
       return;
     }
 
-    // 2. Cached in `thumbs`: instant display, zero refetch, never revoked on close.
+    // 2. Cached in `thumbs`: instant display. If it is already full resolution,
+    //    zero refetch; if it was served as a downscaled thumbnail, preview it
+    //    immediately while upgrading to the crisp full-resolution original.
     const cached = thumbs.get(item.path);
-    if (cached) {
+    const cachedMeta = cached ? (thumbMeta.get(item.path) || {}) : null;
+    if (cached && !cachedMeta?.isThumb) {
       lbStatus.hidden = true;
-      const m = thumbMeta.get(item.path) || {};
-      showUrl(cached, { size: m.size || 0, machine: m.machine ?? fileContextMachine() ?? "" });
+      showUrl(cached, { size: cachedMeta.size || 0, machine: cachedMeta.machine ?? fileContextMachine() ?? "" });
       return;
     }
 
     // 3. Cross-machine fetch via `findFile` (hub / node / remote hub Bearer).
-    lbImg.hidden = true;
-    lbImg.removeAttribute("src");
-    lbStatus.className = "lb-status loading";
-    lbStatus.textContent = tx("lb.readingOrig", "读取原图中…");
-    lbStatus.hidden = false;
-    const tries = fileTries();
+    const tries = cachedMeta?.machine ? fileTries(cachedMeta.machine) : fileTries();
+    if (cached && cachedMeta?.isThumb) {
+      lbStatus.hidden = true;
+      lbImg.hidden = false;
+      lbCurMeta = {
+        size: cachedMeta.size || 0,
+        machine: cachedMeta.machine ?? fileContextMachine() ?? "",
+        isSvg,
+        width: cachedMeta.origW || 0,
+        height: cachedMeta.origH || 0,
+      };
+      updateLbMeta();
+      lbImg.onload = null;
+      lbImg.onerror = null;
+      lbImg.src = cached;
+    } else {
+      lbImg.hidden = true;
+      lbImg.removeAttribute("src");
+      lbStatus.className = "lb-status loading";
+      lbStatus.textContent = tx("lb.readingOrig", "读取原图中…");
+      lbStatus.hidden = false;
+    }
     let f = null;
     try {
       f = await findFile(item.path, tries);
     } catch (err) {
+      if (cached && cachedMeta?.isThumb) {
+        if (seq === lbSeq) setLbReady(true, cached, name);
+        return;
+      }
       showErr(err.message || tx("lb.cantOpen", "打不开这张图片。"));
       return;
     }
     if (seq !== lbSeq) return;
     if (!f) {
+      if (cached && cachedMeta?.isThumb) {
+        setLbReady(true, cached, name);
+        return;
+      }
       showErr(tries.length > 1 ? tx("lb.notFoundMany", "在各台电脑上都没找到这张图片。") : tx("lb.notFoundOne", "在这台电脑上都没找到这张图片。"));
       return;
     }
@@ -4271,11 +4314,12 @@
     }
     const blobUrl = URL.createObjectURL(new Blob([f.blob], { type: imgMime(item.path) }));
     clearFileGalleryImgFailed(item.path);
-    // If a `.thumb` in the DOM is waiting on this exact path, share it into `thumbs`.
-    if (document.querySelector(`.thumb[data-img="${CSS.escape(item.path)}"]`)) {
+    // Keep downscaled chat thumbnails compact in `thumbs`; hold the full-res
+    // lightbox blob in `lbTempUrl` so closing the lightbox releases memory.
+    if (!cachedMeta?.isThumb && document.querySelector(`.thumb[data-img="${CSS.escape(item.path)}"]`)) {
       thumbs.delete(item.path);
       thumbs.set(item.path, blobUrl);
-      thumbMeta.set(item.path, { size: f.size, machine: f.machine, path: f.path });
+      thumbMeta.set(item.path, { size: f.size, machine: f.machine, path: f.path, isThumb: false });
       for (const el of document.querySelectorAll(".thumb[data-img] img")) {
         if (el.parentElement.dataset.img === item.path) {
           applyThumbSrc(el, blobUrl, item.path);

@@ -4093,28 +4093,31 @@
   function isAppPanelsLoaded() {
     return !!mountAppPanelsIfRegistered();
   }
-  function ensureAppPanelsLoaded() {
-    if (mountAppPanelsIfRegistered()) return Promise.resolve(_panelsApi);
-    if (_panelsLoadPromise) return _panelsLoadPromise;
-    const jsUrl = lazyAssetUrl("app-panels.js", 'script[src*="app.js"]', "app.js");
-    const p = new Promise((resolve, reject) => {
+  function loadLazyScriptBundle(fileName, mountFn) {
+    const jsUrl = lazyAssetUrl(fileName, 'script[src*="app.js"]', "app.js");
+    return new Promise((resolve, reject) => {
       const script = document.createElement("script");
       script.src = jsUrl;
       script.async = true;
       script.addEventListener("load", () => {
-        const apiObj = mountAppPanelsIfRegistered();
+        const apiObj = mountFn();
         if (apiObj) resolve(apiObj);
         else {
           try { script.remove?.(); } catch {}
-          reject(new Error("app-panels.js unavailable"));
+          reject(new Error(`${fileName} unavailable`));
         }
       }, { once: true });
       script.addEventListener("error", () => {
         try { script.remove?.(); } catch {}
-        reject(new Error("app-panels.js failed"));
+        reject(new Error(`${fileName} failed`));
       }, { once: true });
       (document.head || document.body || document.documentElement).appendChild(script);
-    }).finally(() => {
+    });
+  }
+  function ensureAppPanelsLoaded() {
+    if (mountAppPanelsIfRegistered()) return Promise.resolve(_panelsApi);
+    if (_panelsLoadPromise) return _panelsLoadPromise;
+    const p = loadLazyScriptBundle("app-panels.js", mountAppPanelsIfRegistered).finally(() => {
       if (_panelsLoadPromise === p) _panelsLoadPromise = null;
     });
     _panelsLoadPromise = p;
@@ -4132,6 +4135,158 @@
     }).catch(() => {
       if (!opts.silent && (!opts.guarded || seq === _panelsActionSeq)) {
         toast(tx("common.panelLoadFailed", "面板组件加载失败，请重试"), "attn");
+      }
+      return false;
+    });
+  }
+
+  var _threadApi = null;
+  var _threadLoadPromise = null;
+  var _threadActionSeq = 0;
+  function cancelPendingLazyThreadOpen() {
+    _threadActionSeq++;
+  }
+  function buildAppThreadHost() {
+    return {
+      fn: {
+        $, $$, AT_BOTTOM_PX, DrawerShell, ICON_SHARE, PAW_SVG_INNER,
+        STATUS_LABEL, SUPER_WK_FADE_MS, ScrollController, TD_CACHE_MAX, _topicPinSettledSeq, activePending,
+        allKnownEntries, api, applyClapBtnState, applyColliePos, applyCopyOpenBtnState, applyDrawerReturnOnOpen,
+        applyGroundingHintBtnState, applyNoCollapseTextareaHeight, applySingleTopicPinToCommittedFallback,
+        applySingleTopicPinToServerList, archiveForWorker, beginCollieLayoutLock,
+        bindComposer, bindCompositionGuard, bindDrawerSheetDrag, blockedWorkerLabel, canLoadOlder,
+        canPatchSuperDom, cancelInitialAnchor, captureCollieAnchor, captureColliePos, captureCollieVisualShift,
+        captureDesktopDrawerMetrics, captureDrawerResizeSnapshot, captureInlineInputFocus,
+        captureNotesReturnTo, captureThreadReturnTo, carryRichVisualState, cleanLabel,
+        cleanSelectionQuoteText, cleanTimerQuotePreview, cleanTopicText, clearDrawerReturnStack,
+        clearKbFlip, clearMobileSheetOpen, clearPreStagedDesktopDrawer, clearSheetDismissMotion,
+        clearSheetWillChange, closeFilePane, closeWorkerDrawer,
+        collieAvatarImgHTML, collieRowAvatarHTML, computeCollieShiftPx, computeMsgStateContext,
+        computeReplyThreads, computeSuperAttachedSpawns, computeUnreadInfo, curLang, dayBounds,
+        dismissPending, disposeHtmlCardsIn, drawerDefaultW, drawerDragMaxW, drawerGripWideCut,
+        effectiveAgentLastError, effectiveClaps, engineDisplayName, ensureDockedSidebarInteractive,
+        ensureInlineCardVisible, entryGroundingSig, entryIdNum, entryKey, entryPendingNow, esc,
+        extractGoalFromTask, extractPinnedTopicDisplay, find, finishDrawerGlide, flushParkedSuperRows,
+        flushPendingUnreadAnchor, formatExcerptQuotes, formatQuoteSnippet, formatSlowTypingMeta,
+        formatStuckTypingText, fullTime, getActiveInlineFocus,
+        getAgentByName, getWorkerLookup, handleQuickOptionClick, hasDistinctThinkingPhrases,
+        holdScrimImmediate, hydrateRichContent, hydrateRichNodes, identityDisplayName, identityProfile,
+        invalidateCollieThreadsMenu, invalidateEntryCaches, isAnyRightDrawerOpen, isCollieNearBottom,
+        isCopyOpenUsed, isDesktopDrawerViewport, isDesktopThreadSideBySide, isHubDisconnected,
+        isKbFlipActive, isLayoutGliding, isOverlaySidebarViewport, isPendingChatDelete, isPureCheckEntry,
+        isSilentAckEntering, isStructuredExternalQuote, isSuperComposerEmpty, isTimerQuote, isTopicRowPinned,
+        isTopicUnread, isUserRecentlyActive, isWideNotesViewport, isWindowUnfocused, isWorkerAborted,
+        jumpToEntry, mainColWidthChangesForDrawer, markPinnedTopicsMigrated, markProgrammaticScroll,
+        markTopicRead, mergeTdEntries, msgStateSlotSig, nearBottom, normalizePinnedTopicKey, normalizeTopicKey,
+        observeRichVisuals, openWorkerDrawer, openWorkerFromLink, parkOffscreenSuperRows, parseSuperNode,
+        patchDecisionWrapInPlace, patchMsgWorkersInPlace,
+        patchUserBelowStateBarInPlace, patchUserLeftPawSlotInPlace, pickedReplyOpts, pinnedTopicsLocal,
+        plainLine, playDesktopDrawerClose, playDrawerTransition, playMobileSheetOpen, playMobileSheetSwap,
+        playOverlaySheetClose, popDrawerReturnStack, preStageDesktopDrawer, prefersReducedMotion, prefs,
+        promoteSheetWillChange, promotedPendingKeys, quoteWhoLabel, readDraftMapFromStore,
+        reconcileMobileViewportAfterReturn, renderAttachedWorkersHtml, renderCollieBody, renderCollieThreadsMenu,
+        renderCopyOpenBtnHtml, renderEngineModelBadge, renderEntryArtifacts, renderExternalQuoteHtml,
+        renderGroundingHintBtnHtml, renderRouterStuckActionsHTML, renderSourceBadgeHtml, renderSuper,
+        renderUserBelowStateBarHtml, renderUserLeftPawSlotHtml, replyOptsMarkup, replyOptsSig,
+        resetDrawerMotion, resolveAttachedWorkerInfos, resolveCopyOpenTarget, resolveCurrentThinkingPhrase,
+        resolveEffectiveWorkerStatus, resolveEntryMicroState, resolveQuoteEntryTopic, resolveRouterHealthInfo,
+        resolveThinkingPhrasePool, resolveThread, resolveWorkerRunTuple, restoreInlineInputFocus,
+        runDesktopDrawerGlide, scheduleRouterHealthTick, scheduleSuperWorkingRotate, scheduleUnparkSuperRows,
+        sendSuper, sepTime, setAppDrawerW, setReply, setUnifiedDrawerWide, shouldAutoFocusInput,
+        smartScrollCollie, stickyRenderedQuotes, stopRouterHealthTick, stopSuperWorkingRotate, store,
+        syncActiveThreadMarks, syncAppDrawerClasses, syncDrawerBackButtons, syncNotebookVisibility,
+        syncPinnedTopicsFallbackFromState, syncReplyDraftTopic, syncRootVHNow, targetNow, tdBodyEl,
+        tdDrawer, tdRootFetchTried, thPopList, thinkingPhrasePrefSig, threadCleanText, threadSnippet,
+        threadWhoLabel, toValidTs, toast, topicCandidatePinKeys, trackIME, triggerRouterNudge, tx,
+        unifiedDrawerW, userText, viewScroller, when, workerHist, writeDraftMapToStore,
+      },
+      s: {
+        get _drawerGlideState() { return _drawerGlideState; },
+        get _lastDrawerW() { return _lastDrawerW; },
+        get _lastMarkedRoot() { return _lastMarkedRoot; }, set _lastMarkedRoot(v) { _lastMarkedRoot = v; },
+        get _parkedSuperRows() { return _parkedSuperRows; },
+        get _superPatchTpl() { return _superPatchTpl; },
+        get _threadMainPin() { return _threadMainPin; }, set _threadMainPin(v) { _threadMainPin = v; },
+        get _topicInfoCache() { return _topicInfoCache; }, set _topicInfoCache(v) { _topicInfoCache = v; },
+        get _topicPinAppliedSeq() { return _topicPinAppliedSeq; }, set _topicPinAppliedSeq(v) { _topicPinAppliedSeq = v; },
+        get _topicPinSeq() { return _topicPinSeq; }, set _topicPinSeq(v) { _topicPinSeq = v; },
+        get _topicRenderKeyCache() { return _topicRenderKeyCache; }, set _topicRenderKeyCache(v) { _topicRenderKeyCache = v; },
+        get activeThreadAnchor() { return activeThreadAnchor; }, set activeThreadAnchor(v) { activeThreadAnchor = v; },
+        get activeThreadRoot() { return activeThreadRoot; }, set activeThreadRoot(v) { activeThreadRoot = v; },
+        get activeWorkerKey() { return activeWorkerKey; },
+        get anchorWin() { return anchorWin; },
+        get closeSuperSearchFn() { return closeSuperSearchFn; },
+        get collieLayoutLock() { return collieLayoutLock; },
+        get dirCtx() { return dirCtx; },
+        get drawerReplyExcerpt() { return drawerReplyExcerpt; }, set drawerReplyExcerpt(v) { drawerReplyExcerpt = v; },
+        get drawerReplyTarget() { return drawerReplyTarget; }, set drawerReplyTarget(v) { drawerReplyTarget = v; },
+        get drawerReturnStack() { return drawerReturnStack; },
+        get drawerWide() { return drawerWide; },
+        get hydratedFromCache() { return hydratedFromCache; },
+        get liveSuperSynced() { return liveSuperSynced; },
+        get nbRenameState() { return nbRenameState; }, set nbRenameState(v) { nbRenameState = v; },
+        get notesOpen() { return notesOpen; },
+        get openInlineDecisionId() { return openInlineDecisionId; },
+        get peerAvatarVersion() { return peerAvatarVersion; },
+        get pendingSays() { return pendingSays; },
+        get pendingTopicRenameAnchor() { return pendingTopicRenameAnchor; }, set pendingTopicRenameAnchor(v) { pendingTopicRenameAnchor = v; },
+        get pickOpen() { return pickOpen; },
+        get replyTo() { return replyTo; },
+        get rootVHSyncPending() { return rootVHSyncPending; },
+        get rootVHSyncTimer() { return rootVHSyncTimer; },
+        get routerNudgeInFlight() { return routerNudgeInFlight; },
+        get serverHasPinnedTopics() { return serverHasPinnedTopics; }, set serverHasPinnedTopics(v) { serverHasPinnedTopics = v; },
+        get sessionUnreadMarkerId() { return sessionUnreadMarkerId; },
+        get sideOverlayOpen() { return sideOverlayOpen; },
+        get sup() { return sup; },
+        get superBusyShown() { return superBusyShown; },
+        get superSearchOpen() { return superSearchOpen; },
+        get superWorkingRotateTimer() { return superWorkingRotateTimer; },
+        get superWorkingTurnActive() { return superWorkingTurnActive; },
+        get tdDraftRoot() { return tdDraftRoot; }, set tdDraftRoot(v) { tdDraftRoot = v; },
+        get tdEntries() { return tdEntries; }, set tdEntries(v) { tdEntries = v; },
+        get tdForceScroll() { return tdForceScroll; }, set tdForceScroll(v) { tdForceScroll = v; },
+        get tdLastCount() { return tdLastCount; }, set tdLastCount(v) { tdLastCount = v; },
+        get tdLastSig() { return tdLastSig; }, set tdLastSig(v) { tdLastSig = v; },
+        get tdOpenFocus() { return tdOpenFocus; }, set tdOpenFocus(v) { tdOpenFocus = v; },
+        get threadWide() { return threadWide; },
+        get unreadSepDirty() { return unreadSepDirty; },
+        get updateReloadPassiveReadPaused() { return updateReloadPassiveReadPaused; },
+        get view() { return view; },
+      },
+    };
+  }
+  function mountAppThreadIfRegistered() {
+    if (_threadApi) return _threadApi;
+    if (typeof window.__collieRegisterThread === "function") {
+      _threadApi = window.__collieRegisterThread(buildAppThreadHost());
+    }
+    return _threadApi;
+  }
+  function isAppThreadLoaded() {
+    return !!mountAppThreadIfRegistered();
+  }
+  function ensureAppThreadLoaded() {
+    if (mountAppThreadIfRegistered()) return Promise.resolve(_threadApi);
+    if (_threadLoadPromise) return _threadLoadPromise;
+    const p = loadLazyScriptBundle("app-thread.js", mountAppThreadIfRegistered).finally(() => {
+      if (_threadLoadPromise === p) _threadLoadPromise = null;
+    });
+    _threadLoadPromise = p;
+    return p;
+  }
+  function runLazyThreadAction(methodName, args, opts = {}) {
+    const apiObj = mountAppThreadIfRegistered();
+    if (apiObj && typeof apiObj[methodName] === "function") {
+      return apiObj[methodName](...args);
+    }
+    const seq = ++_threadActionSeq;
+    return ensureAppThreadLoaded().then((loaded) => {
+      if (opts.guarded && seq !== _threadActionSeq) return false;
+      return loaded?.[methodName]?.(...args);
+    }).catch(() => {
+      if (!opts.silent && (!opts.guarded || seq === _threadActionSeq)) {
+        toast(tx("common.threadLoadFailed", "话题抽屉加载失败，请重试"), "attn");
       }
       return false;
     });

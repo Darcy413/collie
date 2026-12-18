@@ -94,9 +94,12 @@ const assert = require("assert/strict");
 
 const i18nSrc = fs.readFileSync("web/i18n.js", "utf8");
 const demoI18nSrc = fs.readFileSync("docs/demo/i18n.js", "utf8");
-const webAppSrc = require("./scripts/web-bundle.cjs").readWebAppJS();
+const bundle = require("./scripts/web-bundle.cjs");
+const webAppSrc = bundle.readWebAppJS();
+const webThreadSrc = bundle.readWebAppThreadJS();
 const demoAppSrc = fs.readFileSync("docs/demo/app.js", "utf8");
-const webCssSrc = require("./scripts/web-bundle.cjs").readWebAppCSS();
+const demoThreadSrc = fs.readFileSync("docs/demo/app-thread.js", "utf8");
+const webCssSrc = bundle.readWebAppCSS();
 const demoCssSrc = fs.readFileSync("docs/demo/app.css", "utf8");
 
 // ─── 1. Static CSS & i18n contracts across web/ and docs/demo/ ───
@@ -559,6 +562,7 @@ function createHarness(bundleName, src) {
   );
   topicFixture.install(ctx);
   vm.runInNewContext(topicFixture.instrument(instrumented), ctx, { filename: bundleName });
+  vm.runInNewContext(bundleName.startsWith("docs/demo") ? demoThreadSrc : webThreadSrc, ctx, { filename: bundleName + ":thread" });
   return {
     ctx, T: ctx.__test, I: ctx.CollieI18n, getEl, doc, wdHead, fvClose,
     getFocused: () => focusedEl,

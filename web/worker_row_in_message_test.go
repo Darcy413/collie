@@ -18,6 +18,10 @@ func TestWorkerRowAttachedInMessageSchemeA(t *testing.T) {
 	if err := os.WriteFile(appCSSPath, AppCSS(), 0o600); err != nil {
 		t.Fatalf("write app.css: %v", err)
 	}
+	threadJSPath := filepath.Join(tmpDir, "app-thread.js")
+	if err := os.WriteFile(threadJSPath, AppThreadJS(), 0o600); err != nil {
+		t.Fatalf("write app-thread.js: %v", err)
+	}
 
 	script := `
 const assert = require("node:assert/strict");
@@ -27,6 +31,7 @@ const vm = require("node:vm");
 
 const appSrc = fs.readFileSync(process.argv[1], "utf8");
 const appCss = fs.readFileSync(process.argv[2], "utf8");
+const threadSrc = fs.readFileSync(process.argv[3], "utf8");
 const i18nSrc = fs.readFileSync(path.join(process.cwd(), "i18n.js"), "utf8");
 const cacheSrc = fs.readFileSync(path.join(process.cwd(), "cache.js"), "utf8");
 
@@ -484,8 +489,9 @@ function createEnv() {
   ctx.window = ctx;
   ctx.globalThis = ctx;
 
-  vm.runInNewContext(i18nSrc, ctx, { filename: "web/i18n.js" });
-  vm.runInNewContext(cacheSrc, ctx, { filename: "web/cache.js" });
+  vm.createContext(ctx);
+  vm.runInContext(i18nSrc, ctx, { filename: "web/i18n.js" });
+  vm.runInContext(cacheSrc, ctx, { filename: "web/cache.js" });
 
   const marker = "  boot();\n})();";
   const hook = [
@@ -507,7 +513,8 @@ function createEnv() {
     "  };",
     "})();",
   ].join("\n");
-  vm.runInNewContext(appSrc.replace(marker, hook), ctx, { filename: "web/app.js" });
+  vm.runInContext(appSrc.replace(marker, hook), ctx, { filename: "web/app.js" });
+  vm.runInContext(threadSrc, ctx, { filename: "web/app-thread.js" });
 
   return { T: ctx.__T, getEl, superThread, tdList, openedWorkers };
 }
@@ -861,7 +868,7 @@ function createEnv() {
 console.log("OK: Scheme A inline worker rows (pairing, stacking, silent fallback, flicker-free live sync, thread drawer & click parity) passed");
 `
 
-	out, err := runNodeScript(t, ".", script, appJSPath, appCSSPath)
+	out, err := runNodeScript(t, ".", script, appJSPath, appCSSPath, threadJSPath)
 	if err != nil {
 		t.Fatalf("Scheme A inline worker row test failed: %v\n%s", err, string(out))
 	}
@@ -882,6 +889,11 @@ func TestWorkerStoppedVsDoneAndErrorStatus(t *testing.T) {
 	}
 	demoJSPath := filepath.Join("..", "docs", "demo", "app.js")
 	demoCSSPath := filepath.Join("..", "docs", "demo", "app.css")
+	threadJSPath := filepath.Join(tmpDir, "app-thread.js")
+	if err := os.WriteFile(threadJSPath, AppThreadJS(), 0o600); err != nil {
+		t.Fatalf("write app-thread.js: %v", err)
+	}
+	demoThreadJSPath := filepath.Join("..", "docs", "demo", "app-thread.js")
 
 	script := `
 const assert = require("node:assert/strict");
@@ -893,6 +905,8 @@ const webAppSrc = fs.readFileSync(process.argv[1], "utf8");
 const webCssSrc = fs.readFileSync(process.argv[2], "utf8");
 const demoAppSrc = fs.readFileSync(process.argv[3], "utf8");
 const demoCssSrc = fs.readFileSync(process.argv[4], "utf8");
+const webThreadSrc = fs.readFileSync(process.argv[5], "utf8");
+const demoThreadSrc = fs.readFileSync(process.argv[6], "utf8");
 const i18nSrc = fs.readFileSync(path.join(process.cwd(), "i18n.js"), "utf8");
 const demoI18nSrc = fs.readFileSync(path.join(process.cwd(), "..", "docs", "demo", "i18n.js"), "utf8");
 const cacheSrc = fs.readFileSync(path.join(process.cwd(), "cache.js"), "utf8");
@@ -908,7 +922,7 @@ for (const [label, css] of [["web/app.css", webCssSrc], ["docs/demo/app.css", de
   assert.ok(mState && mState[1].includes("var(--fg-3)") && !mState[1].includes("--danger"), label + ": .dl-state.is-stopped uses muted grey, never danger red");
 }
 
-function runSuite(bundleLabel, appSrc) {
+function runSuite(bundleLabel, appSrc, threadSrc) {
   function escAttr(s) {
     return String(s || "").replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   }
@@ -1243,8 +1257,9 @@ function runSuite(bundleLabel, appSrc) {
   ctx.window = ctx;
   ctx.globalThis = ctx;
 
-  vm.runInNewContext(i18nSrc, ctx, { filename: "web/i18n.js" });
-  vm.runInNewContext(cacheSrc, ctx, { filename: "web/cache.js" });
+  vm.createContext(ctx);
+  vm.runInContext(i18nSrc, ctx, { filename: "web/i18n.js" });
+  vm.runInContext(cacheSrc, ctx, { filename: "web/cache.js" });
 
   const marker = "  boot();\n})();";
   const hook = [
@@ -1262,7 +1277,8 @@ function runSuite(bundleLabel, appSrc) {
     "  };",
     "})();",
   ].join("\n");
-  vm.runInNewContext(appSrc.replace(marker, hook), ctx, { filename: bundleLabel });
+  vm.runInContext(appSrc.replace(marker, hook), ctx, { filename: bundleLabel });
+  vm.runInContext(threadSrc, ctx, { filename: bundleLabel + ":thread" });
 
   const T = ctx.__T;
   T.setView("collie");
@@ -1385,12 +1401,12 @@ function runSuite(bundleLabel, appSrc) {
   assert.equal(T.formatWorkerRetryStatusLabel("gone", 0, false, false, true), "Stopped", bundleLabel + ": drawer header label EN");
 }
 
-runSuite("web/app.js", webAppSrc);
-runSuite("docs/demo/app.js", demoAppSrc);
+runSuite("web/app.js", webAppSrc, webThreadSrc);
+runSuite("docs/demo/app.js", demoAppSrc, demoThreadSrc);
 console.log("OK: stopped vs done vs error status distinction verified across web/ and docs/demo/ (ZH + EN)");
 `
 
-	out, err := runNodeScript(t, ".", script, appJSPath, appCSSPath, demoJSPath, demoCSSPath)
+	out, err := runNodeScript(t, ".", script, appJSPath, appCSSPath, demoJSPath, demoCSSPath, threadJSPath, demoThreadJSPath)
 	if err != nil {
 		t.Fatalf("stopped vs done worker status test failed: %v\n%s", err, string(out))
 	}

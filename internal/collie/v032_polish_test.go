@@ -40,8 +40,10 @@ const vm = require("vm");
 const assert = require("assert");
 
 const htmlSrc = fs.readFileSync("web/index.html", "utf8");
-const cssSrc = require("./scripts/web-bundle.cjs").readWebAppCSS();
-const appSrc = require("./scripts/web-bundle.cjs").readWebAppJS();
+const bundle = require("./scripts/web-bundle.cjs");
+const cssSrc = bundle.readWebAppCSS();
+const appSrc = bundle.readWebAppJS();
+const threadSrc = bundle.readWebAppThreadJS();
 
 function makeClassList() {
   const set = new Set();
@@ -171,6 +173,7 @@ const instrumented = appSrc.replace(
   "  globalThis.__test = { setView: (v) => { view = v; }, setSup: (s) => { sup = normSup(s); }, renderSuper, openThreadDrawer, closeThreadDrawer, parseUserParts, renderUserMedia, syncNotebookVisibility, hasRotateTimer: () => !!superWorkingRotateTimer };\n})();"
 );
 vm.runInNewContext(instrumented, ctx, { filename: "web/app.js" });
+vm.runInNewContext(threadSrc, ctx, { filename: "web/app-thread.js" });
 const T = ctx.__test;
 
 // 1) Detached user image cards: single + multi-image + pure image-only (no dark bubble)

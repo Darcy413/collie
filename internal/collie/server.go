@@ -26,6 +26,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/lihuanyu0w0/collie/web"
@@ -86,9 +87,11 @@ type Server struct {
 	authWatchPollInterval     time.Duration // optional test override (default 1.5s)
 	customCommandReadyTimeout time.Duration // optional test override (default 60s)
 	customCommandPollInterval time.Duration // optional test override (default 250ms)
+	remoteTitleWait           time.Duration // optional test override (default 400ms)
 
-	bcastMu sync.Mutex
-	bcast   *stateBroadcaster
+	bcastMu  sync.Mutex
+	bcast    *stateBroadcaster
+	stateRev atomic.Uint64
 
 	superCacheMu sync.Mutex
 	superCache   [2]superHTTPCacheSlot
@@ -146,6 +149,7 @@ func (s *Server) markStarted(pane string) {
 		delete(s.paneKinds, pane)
 	}
 	s.startMu.Unlock()
+	s.stateRev.Add(1)
 
 	// Retire any transcript previously claimed by this pane id (herdr reuses
 	// pane ids) while keeping it marked taken so a fast restart won't steal it.
@@ -565,7 +569,7 @@ func (s *Server) webBuild() string {
 	}
 	webBuildOnce.Do(func() {
 		h := sha256.New()
-		for _, p := range []string{"index.html", "i18n.js", "cache.js", "app.js", "app.css", "quota.js", "quota.css", "share-card.js", "share-card.css"} {
+		for _, p := range []string{"index.html", "i18n.js", "cache.js", "app.js", "app-panels.js", "app-thread.js", "app.css", "quota.js", "quota.css", "share-card.js", "share-card.css"} {
 			b, _ := fs.ReadFile(s.web, p)
 			h.Write(b)
 		}
@@ -720,9 +724,15 @@ func (s *Server) stateFromSnapshotWithWorkers(ctx context.Context, snap herdrSna
 	}
 
 	st := PaneState{OK: true, Agents: []AgentView{}, Shells: []AgentView{}, Machines: machines, LastReadEntryID: workers.lastReadEntryID}
+	paneMachines := map[string]bool{}
+	for _, p := range panes {
+		if _, mid := split(p.ID); mid != "" {
+			paneMachines[mid] = true
+		}
+	}
 	topics := map[string]map[string]paneSession{"": s.titlesFor("", ctx)}
 	for _, m := range machines {
-		if !m.Local && m.Online {
+		if !m.Local && m.Online && paneMachines[m.ID] {
 			topics[m.ID] = s.titlesFor(m.ID, ctx)
 		}
 	}
@@ -868,6 +878,10 @@ func (s *Server) stateFromSnapshotWithWorkers(ctx context.Context, snap herdrSna
 }
 
 func (s *Server) getState(w http.ResponseWriter, r *http.Request) {
+	if snap, ok := s.freshBroadcasterState(); ok {
+		writePrecheckedJSONETag(w, r, snap.stateJSON, snap.stateETag)
+		return
+	}
 	writeJSONETag(w, r, s.state(r.Context()))
 }
 
@@ -2147,18 +2161,40 @@ func (s *Server) serveDynamicManifest(w http.ResponseWriter, r *http.Request) bo
 	}
 	out = append(out, '\n')
 	sum := sha256.Sum256(out)
-	tag := `"` + hex.EncodeToString(sum[:8]) + `"`
+	base := hex.EncodeToString(sum[:8])
+	w.Header().Add("Vary", "Accept-Encoding")
 	w.Header().Set("Content-Type", "application/manifest+json")
 	w.Header().Set("Cache-Control", "no-cache")
+	var body []byte
+	tag := `"` + base + `"`
+	useGzip := r.Header.Get("Range") == "" && acceptsGzip(r)
+	if useGzip {
+		var buf bytes.Buffer
+		if zw, zerr := gzip.NewWriterLevel(&buf, gzip.BestCompression); zerr == nil {
+			if _, werr := zw.Write(out); werr == nil {
+				if cerr := zw.Close(); cerr == nil && buf.Len() > 0 && buf.Len() < len(out) {
+					body = buf.Bytes()
+					tag = `"` + base + `-gz"`
+				}
+			}
+		}
+	}
+	if len(body) == 0 {
+		useGzip = false
+		body = out
+	}
 	w.Header().Set("ETag", tag)
 	if etagMatches(r, tag) {
 		w.WriteHeader(http.StatusNotModified)
 		return true
 	}
-	w.Header().Set("Content-Length", strconv.Itoa(len(out)))
+	if useGzip {
+		w.Header().Set("Content-Encoding", "gzip")
+	}
+	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
 	w.WriteHeader(http.StatusOK)
 	if r.Method != http.MethodHead {
-		_, _ = w.Write(out)
+		_, _ = w.Write(body)
 	}
 	return true
 }

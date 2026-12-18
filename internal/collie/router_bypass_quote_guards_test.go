@@ -712,7 +712,7 @@ const path = require("path");
 const vm = require("vm");
 const topicFixture = require(process.env.COLLIE_TOPIC_TEST_HELPER);
 const assert = require("assert");
-const { readWebAppJS, readWebAppCSS } = require(path.resolve("scripts/web-bundle.cjs"));
+const { readWebAppJS, readWebAppThreadJS, readWebAppCSS } = require(path.resolve("scripts/web-bundle.cjs"));
 
 const css = readWebAppCSS(path.resolve("."));
 // 1) Color block & sticky table surface parity CSS contracts
@@ -737,6 +737,7 @@ assert.ok(canLBlock.includes("background: var(--md-table-bg, var(--bg));"), "hor
 //    must clear #notes-pane immediately (.no-notes-anim), cold-slice Frame 0 to <= 4 rows,
 //    trigger 0 mid-glide focus layout reads, apply .is-focused after glide settles, and hydrate all 45 rows.
 let src = readWebAppJS(path.resolve("."));
+const threadSrc = readWebAppThreadJS(path.resolve("."));
 const i18nSrc = fs.readFileSync(path.resolve("web/i18n.js"), "utf8");
 const hook = '\n;window.__T = { setSup(v){ sup = Object.assign(sup, v); }, setState(v){ state = Object.assign(state, v); }, setView(v){ view = v; }, setUnifiedDrawerWide, openThreadDrawer, syncNotebookVisibility, isLayoutGliding, getTdLastCount(){ return tdLastCount; }, getNotesOpen(){ return notesOpen; } };\n';
 src = src.replace(/boot\(\);\s*\n\}\)\(\);\s*$/, hook + "})();\n");
@@ -882,6 +883,7 @@ vm.createContext(ctx);
 vm.runInContext(i18nSrc, ctx);
 topicFixture.install(ctx);
 vm.runInContext(topicFixture.instrument(src), ctx);
+vm.runInContext(threadSrc, ctx, { filename: "web/app-thread.js" });
 ctx.__T.setState({ agents: [], shells: [], machines: [] });
 
 const T = ctx.__T;

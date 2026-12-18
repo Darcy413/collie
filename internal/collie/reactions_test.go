@@ -562,6 +562,7 @@ const assert = require("assert/strict");
 
 const bundle = require("./scripts/web-bundle.cjs");
 const appSrc = bundle.readWebAppJS();
+const threadSrc = bundle.readWebAppThreadJS();
 const cssSrc = bundle.readWebAppCSS();
 const i18nSrc = fs.readFileSync("web/i18n.js", "utf8");
 const cacheSrc = fs.readFileSync("web/cache.js", "utf8");
@@ -1029,6 +1030,7 @@ function createEnv() {
     "})();",
   ].join("\n");
   vm.runInNewContext(appSrc.replace(marker, expose), ctx, { filename: "web/app.js" });
+  vm.runInNewContext(threadSrc, ctx, { filename: "web/app-thread.js" });
 
   const advance = (ms) => {
     const target = fakeNow + ms;
