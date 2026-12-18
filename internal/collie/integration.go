@@ -1399,7 +1399,7 @@ func (s *managerSink) EmitHuman(ctx context.Context, ev HumanEvent) error {
 		unlockState()
 		return nil
 	}
-	if (isSilentPick || isCardInlineReply) && cardTarget.Pick != nil && cardTarget.Pick.State != PickStateReceded {
+	if (isSilentPick || isCardInlineReply) && (next.st.Dismissed[cardTarget.ID] || (cardTarget.Pick != nil && cardTarget.Pick.State != PickStateReceded)) {
 		unlockState()
 		return nil
 	}

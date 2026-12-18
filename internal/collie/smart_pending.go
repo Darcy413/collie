@@ -393,10 +393,27 @@ func (sp *Super) resolvePendingChainForUserReplyLocked(userEntry *Entry, thread 
 			}
 		}
 		if match {
-			if sp.st.Dismissed == nil {
-				sp.st.Dismissed = map[string]bool{}
+			isAction := e.Role == "collie" && (len(cleanOptions(e.Options)) > 0 || e.Check)
+			alreadyResolved := sp.st.Dismissed[id] || (e.Pick != nil && e.Pick.State != PickStateReceded)
+			if isAction && !alreadyResolved {
+				if sp.st.Dismissed == nil {
+					sp.st.Dismissed = map[string]bool{}
+				}
+				sp.st.Dismissed[id] = true
+				at := userEntry.At
+				if at.IsZero() {
+					at = time.Now()
+				}
+				e.Pick = &DecisionPick{
+					State: "custom",
+					Text:  strings.TrimSpace(userEntry.Text),
+					At:    at,
+				}
+				sp.persistEntryMutationLocked(e)
+				sp.resolveDreamSkillsForEntryLocked(id, classifyDreamSkillDecisionReason("custom", userEntry.Text), at)
+				sp.dropNotifyBufLocked(map[string]bool{id: true})
 			}
-			sp.st.Dismissed[id] = true
+			sp.revokeApprovalForEntryLocked(id)
 			closed = append(closed, id)
 			continue
 		}
@@ -430,7 +447,7 @@ func (sp *Super) resolveQuotedPendingLocked(target *Entry, thread, text string, 
 	if target.Pick != nil && target.Pick.State != PickStateReceded {
 		return false
 	}
-	if !hasOpts && sp.st.Dismissed[target.ID] {
+	if sp.st.Dismissed[target.ID] {
 		return false
 	}
 	if now.IsZero() {
@@ -447,6 +464,7 @@ func (sp *Super) resolveQuotedPendingLocked(target *Entry, thread, text string, 
 	}
 	sp.st.Dismissed[target.ID] = true
 	sp.untrackPendingLocked(target.ID)
+	sp.revokeApprovalForEntryLocked(target.ID)
 	sp.persistEntryMutationLocked(target)
 	sp.resolveDreamSkillsForEntryLocked(target.ID, classifyDreamSkillDecisionReason("custom", text), now)
 	sp.dropNotifyBufLocked(map[string]bool{target.ID: true})
@@ -967,13 +985,21 @@ func (sp *Super) DismissAll(thread string, ids []string) []string {
 	dismissed := make([]string, 0, len(targets))
 	dismissedSet := map[string]bool{}
 	syncIDs := make([]string, 0, len(targets))
+	dirtyPending := false
 	for _, id := range targets {
 		if sp.st.Dismissed == nil {
 			sp.st.Dismissed = map[string]bool{}
 		}
 		e := sp.entryByIDCachedLocked(id)
 		isAction := e == nil || (e.Role == "collie" && (len(cleanOptions(e.Options)) > 0 || e.Check))
+		alreadyResolved := e != nil && e.Pick != nil && e.Pick.State != PickStateReceded
 		untracked := sp.untrackPendingLocked(id)
+		if alreadyResolved {
+			if untracked {
+				dirtyPending = true
+			}
+			continue
+		}
 		changed := untracked
 		if isAction && !sp.st.Dismissed[id] {
 			sp.st.Dismissed[id] = true
@@ -984,8 +1010,10 @@ func (sp *Super) DismissAll(thread string, ids []string) []string {
 			sp.persistEntryMutationLocked(e)
 			changed = true
 		}
-		sp.resolveDreamSkillsForEntryLocked(id, "dismissed", now)
-		sp.revokeApprovalForEntryLocked(id)
+		if isAction {
+			sp.resolveDreamSkillsForEntryLocked(id, "dismissed", now)
+			sp.revokeApprovalForEntryLocked(id)
+		}
 		if changed {
 			dismissed = append(dismissed, id)
 			dismissedSet[id] = true
@@ -997,12 +1025,14 @@ func (sp *Super) DismissAll(thread string, ids []string) []string {
 	if len(dismissed) > 0 {
 		sp.dropNotifyBufLocked(dismissedSet)
 		sp.changedLocked()
+	} else if dirtyPending {
+		sp.changedLocked()
 	}
 	hasDB := sp.db != nil
 	mgr := sp.integrations
 	sp.mu.Unlock()
 
-	if len(dismissed) > 0 && hasDB {
+	if (len(dismissed) > 0 || dirtyPending) && hasDB {
 		sp.flush()
 	}
 	if len(syncIDs) > 0 && mgr != nil {

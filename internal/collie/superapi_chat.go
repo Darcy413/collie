@@ -279,6 +279,15 @@ func (s *Server) superSay(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if isSilentPick && (next.st.Dismissed[pickTarget.ID] || (pickTarget.Pick != nil && pickTarget.Pick.State != PickStateReceded)) {
+		unlock()
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"code":  "card_already_resolved",
+			"error": "card already resolved",
+			"entry": pickTarget.ID,
+		})
+		return
+	}
 	isInPlace := !isSilentPick && body.InPlace && re != nil && re.Entry != ""
 	sayTopic := cleanTopic(body.Topic)
 	if sayTopic == "" && reTarget != nil {
@@ -289,14 +298,13 @@ func (s *Server) superSay(w http.ResponseWriter, r *http.Request) {
 	text := body.Text
 	if isSilentPick {
 		pickedLabel = strings.TrimSpace(body.Text)
-		wasResolvable := pickTarget.Pick == nil || pickTarget.Pick.State == PickStateReceded
 		pickTarget.Pick = &DecisionPick{State: "picked", Text: pickedLabel, At: now}
 		next.untrackPendingLocked(pickTarget.ID)
 		next.persistEntryMutationLocked(pickTarget)
 		next.resolveDreamSkillsForEntryLocked(pickTarget.ID, "picked", now)
 		entryID = pickTarget.ID
 		next.changedLocked()
-		resolvedPickTarget = wasResolvable
+		resolvedPickTarget = true
 		text = "[The human picked option \"" + clip(oneLine(pickedLabel), 300) + "\" in reply to your message \"" + clipQuoteRunes(pickTarget.Text, silentPickTargetClipRunes) + "\"]\n" + pickedLabel
 	} else {
 		beforeIdx := len(next.st.Entries)

@@ -882,7 +882,19 @@ func (sp *Super) dismiss(id string, syncExternal bool) {
 	}
 	e := sp.entryByIDCachedLocked(id)
 	isAction := e == nil || (e.Role == "collie" && (len(cleanOptions(e.Options)) > 0 || e.Check))
+	alreadyResolved := e != nil && e.Pick != nil && e.Pick.State != PickStateReceded
 	untracked := sp.untrackPendingLocked(id)
+	if alreadyResolved {
+		if untracked {
+			sp.changedLocked()
+		}
+		hasDB := sp.db != nil
+		sp.mu.Unlock()
+		if untracked && hasDB {
+			sp.flush()
+		}
+		return
+	}
 	changed := untracked
 	if isAction && !sp.st.Dismissed[id] {
 		sp.st.Dismissed[id] = true
@@ -893,8 +905,10 @@ func (sp *Super) dismiss(id string, syncExternal bool) {
 		sp.persistEntryMutationLocked(e)
 		changed = true
 	}
-	changed = sp.resolveDreamSkillsForEntryLocked(id, "dismissed", now) > 0 || changed
-	sp.revokeApprovalForEntryLocked(id)
+	if isAction {
+		changed = sp.resolveDreamSkillsForEntryLocked(id, "dismissed", now) > 0 || changed
+		sp.revokeApprovalForEntryLocked(id)
+	}
 	if changed {
 		sp.dropNotifyBufLocked(map[string]bool{id: true})
 		sp.changedLocked()

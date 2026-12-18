@@ -430,13 +430,17 @@ func TestDeferredApprovalTokensLifecycleChannelsPersistenceAndRace(t *testing.T)
 		}
 	}
 
-	// 3) Free-text quoted reply (without clicking an --opt button) does NOT activate the token!
+	// 3) Free-text quoted reply (without clicking an --opt button) closes the card
+	//    and revokes its pending token so it can never later be activated or consumed.
 	hubA.doOwner("POST", "/api/super/say", map[string]any{
 		"text": "先等五分钟",
 		"re":   draftOut.Entry,
 	})
-	if st, _ := hubA.sup.approvalStatusForEntry(draftOut.Entry); st.Status != approvalStatusPending {
-		t.Fatalf("free-text reply must not activate pending token, got status=%q", st.Status)
+	if st, _ := hubA.sup.approvalStatusForEntry(draftOut.Entry); st.Status != approvalStatusRevoked {
+		t.Fatalf("free-text quoted reply must revoke pending token, got status=%q", st.Status)
+	}
+	if r, b := hubA.doOwner("POST", "/api/super/peers/"+peerBOnA+"/send", map[string]any{"body": "hi", "approval_token": recPending.Token}); r.StatusCode != http.StatusForbidden || !strings.Contains(string(b), "approval_revoked") {
+		t.Fatalf("expected 403 approval_revoked after quoted reply, got %d %s", r.StatusCode, b)
 	}
 
 	// 4) Clicking a decline option ("先不回") revokes the pending token -> 403 approval_revoked!
