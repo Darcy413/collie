@@ -94,10 +94,7 @@ func (s *Server) superRoutes(mux *http.ServeMux) {
 	api("POST /api/super/approvals/consume", s.superConsumeApproval)
 	api("POST /api/super/notify/test", s.superTestNotify)
 	s.localPluginRoutes(mux)
-	mux.HandleFunc("POST /hooks/{source}", func(w http.ResponseWriter, r *http.Request) {
-		s.setPendingAlert(w, r)
-		s.webhook(w, r)
-	})
+	mux.HandleFunc("POST /hooks/{source}", s.webhook)
 }
 
 const (
@@ -106,54 +103,34 @@ const (
 	pendingAlertFormat = "main_chat=%d; worker_timeout=%d"
 )
 
-// Snapshot before entering handlers that may write while holding Super.mu.
-func (s *Server) setPendingAlert(w http.ResponseWriter, r *http.Request) {
+func cliRouterPane(r *http.Request, master bool, device *Device, cookie bool) string {
 	pane := r.Header.Get(cliPaneHeader)
-	if pane == "" || s.sup == nil {
-		return
-	}
-	master, device, _, fromCookie := s.identityWithToken(r)
-	if fromCookie || (!master && (device == nil || device.Kind != "machine")) {
-		return
+	if pane == "" || cookie || (!master && (device == nil || device.Kind != "machine")) {
+		return ""
 	}
 	if !master {
-		pane = join(pane, device.ID)
+		return join(pane, device.ID)
 	}
-	if alert := s.sup.pendingQueueAlert(pane); alert != "" {
-		w.Header().Set(pendingAlertHeader, alert)
-		w.Header().Set("Cache-Control", "private, no-store")
-	}
+	return pane
 }
 
-func (sp *Super) pendingQueueAlert(pane string) string {
+func (sp *Super) setPendingAlert(w http.ResponseWriter, pane string) {
+	if sp == nil || pane == "" {
+		return
+	}
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	routerPane := firstNonEmpty(sp.routerTurnPane, sp.routerWorkingPane)
 	if canonical := sp.routerCanonicalLocked(); canonical != nil && canonical.PaneID != "" {
 		routerPane = canonical.PaneID
 	}
-	if pane == "" || (pane != routerPane &&
-		(sp.routerInterruptedDelivery == nil || pane != sp.routerInterruptedDelivery.PaneID)) {
-		return ""
+	if pane != routerPane && (sp.routerInterruptedDelivery == nil || pane != sp.routerInterruptedDelivery.PaneID) {
+		return
 	}
-	now := sp.now()
-	var human, worker int
-	for _, trigger := range sp.st.Triggers {
-		if trigger == nil || trigger.Status != "queued" || sp.isQuarantinedTriggerLocked(trigger) {
-			continue
-		}
-		switch {
-		case sp.queuedMainChatLocked(trigger, now):
-			human++
-		case trigger.Source == "system" && trigger.From == queueTimeoutSource && slices.Contains(trigger.Targets, routerName) &&
-			!sp.routerDelivering[trigger.ID] && !sp.isRouterTriggerHandledLocked(trigger.ID) && !sp.staleQueueTimeoutNoticeLocked(trigger):
-			worker++
-		}
+	if _, human, worker := sp.queueStatusLocked(false); human+worker > 0 {
+		w.Header().Set(pendingAlertHeader, fmt.Sprintf(pendingAlertFormat, human, worker))
+		w.Header().Set("Cache-Control", "private, no-store")
 	}
-	if human == 0 && worker == 0 {
-		return ""
-	}
-	return fmt.Sprintf(pendingAlertFormat, human, worker)
 }
 
 // ---------------------------------------------------------------- shared HTTP helpers
@@ -166,7 +143,9 @@ func writeJSONETag(w http.ResponseWriter, r *http.Request, v any) {
 	}
 	etag := jsonContentETag(b)
 	w.Header().Set("ETag", etag)
-	w.Header().Set("Cache-Control", "no-cache")
+	if w.Header().Get(pendingAlertHeader) == "" {
+		w.Header().Set("Cache-Control", "no-cache")
+	}
 	if etagMatches(r, etag) {
 		w.WriteHeader(http.StatusNotModified)
 		return

@@ -21,7 +21,6 @@ type routerLatency struct {
 }
 
 func (sp *Super) recordRouterDispatchLocked(list []*Trigger, now time.Time, midTurn bool) {
-	var samples []routerLatency
 	for _, t := range list {
 		if routerTriggerPriority(t) != routerTriggerPrioHumanMain || t.ID == "" || t.At.IsZero() || now.Before(t.At) || sp.routerLatency[t.ID].Trigger != "" {
 			continue
@@ -31,10 +30,7 @@ func (sp *Super) recordRouterDispatchLocked(list []*Trigger, now time.Time, midT
 		}
 		sample := routerLatency{Trigger: t.ID, Stage: "delivered", Enqueued: t.At, Delivered: now, MidTurn: midTurn, QueueMS: now.Sub(t.At).Milliseconds()}
 		sp.routerLatency[t.ID] = sample
-		samples = append(samples, sample)
-	}
-	if len(samples) > 0 && sp.dir != "" {
-		go appendRouterLatency(sp.dir, samples)
+		sp.logRouterLatencyLocked(sample)
 	}
 }
 
@@ -58,7 +54,6 @@ func (sp *Super) accountRouterReplyLocked(reply *Entry, explicit *Trigger) {
 		})
 	}
 	at := reply.At
-	var samples []routerLatency
 	for _, t := range answered {
 		sample, ok := sp.routerLatency[t.ID]
 		if !ok || at.Before(sample.Delivered) {
@@ -68,27 +63,53 @@ func (sp *Super) accountRouterReplyLocked(reply *Entry, explicit *Trigger) {
 		sample.Stage = "first_reply"
 		process, total := at.Sub(sample.Delivered).Milliseconds(), at.Sub(sample.Enqueued).Milliseconds()
 		sample.ProcessMS, sample.TotalMS = &process, &total
-		samples = append(samples, sample)
-	}
-	if len(samples) > 0 && sp.dir != "" {
-		go appendRouterLatency(sp.dir, samples)
+		sp.logRouterLatencyLocked(sample)
 	}
 }
 
-func appendRouterLatency(dir string, samples []routerLatency) {
-	cache := filepath.Join(dir, "cache")
-	if os.MkdirAll(cache, 0o700) != nil {
-		return
-	}
-	f, err := os.OpenFile(filepath.Join(cache, "router-latency.jsonl"), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
-	if err != nil {
-		return
-	}
-	defer f.Close()
-	enc := json.NewEncoder(f)
-	for _, sample := range samples {
-		if enc.Encode(sample) != nil {
-			return
+// One writer per running Hub. Stop accepting samples before draining the queue.
+func (sp *Super) startRouterLatencyLog() func() {
+	queue, done := make(chan routerLatency, 256), make(chan struct{})
+	sp.mu.Lock()
+	sp.routerLatencyLog = queue
+	sp.mu.Unlock()
+	go func() {
+		defer close(done)
+		for sample := range queue {
+			appendRouterLatency(sp.dir, sample)
 		}
+	}()
+	return func() {
+		sp.mu.Lock()
+		sp.routerLatencyLog = nil
+		close(queue)
+		sp.mu.Unlock()
+		<-done
+	}
+}
+
+func (sp *Super) logRouterLatencyLocked(sample routerLatency) {
+	select {
+	case sp.routerLatencyLog <- sample:
+	default: // Disabled or backlogged. Never block dispatch on telemetry.
+	}
+}
+
+const routerLatencyLimit = 4 << 20
+
+func appendRouterLatency(dir string, sample routerLatency) {
+	data, err := json.Marshal(sample)
+	cache := filepath.Join(dir, "cache")
+	if err != nil || len(data) >= routerLatencyLimit || os.MkdirAll(cache, 0o700) != nil {
+		return
+	}
+	path := filepath.Join(cache, "router-latency.jsonl")
+	if fi, err := os.Stat(path); err == nil && fi.Size()+int64(len(data)+1) > routerLatencyLimit && os.Rename(path, path+".1") != nil {
+		return
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+	if err == nil {
+		defer f.Close()
+		_, _ = f.Write(append(data, '\n'))
 	}
 }

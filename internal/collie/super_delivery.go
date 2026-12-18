@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -459,11 +460,8 @@ func routerTriggerPriority(t *Trigger) int {
 	return routerTriggerPrioNormal
 }
 
-// routerBatchForDelivery orders queued router triggers by priority (human chat:main
-// first, then other human chat, then urgent/actionable events such as worker reports,
-// BLOCKED, exits and system notices, and finally low-priority background pings) before
-// applying the batch size cap. A fresh, identified low-priority event yields
-// once to an eligible main-chat message. Aged events bypass deferral.
+// Filter first, sort human chat ahead of urgent and background work, then
+// cap the batch. Fresh low-priority events yield to main chat only once.
 func routerBatchForDelivery(list []*Trigger, now time.Time, maxBatch int, alreadyDeferred map[string]time.Time) (out, deferred []*Trigger) {
 	effPrio := func(t *Trigger) int {
 		p := routerTriggerPriority(t)
@@ -472,24 +470,7 @@ func routerBatchForDelivery(list []*Trigger, now time.Time, maxBatch int, alread
 		}
 		return p
 	}
-	hasMainChat := false
-	for _, t := range list {
-		if routerTriggerPriority(t) == routerTriggerPrioHumanMain {
-			hasMainChat = true
-			break
-		}
-	}
-	out = make([]*Trigger, 0, len(list))
-	for _, t := range list {
-		if t == nil {
-			continue
-		}
-		if hasMainChat && t.ID != "" && !t.At.IsZero() && effPrio(t) == routerTriggerPrioLow && !t.At.Equal(alreadyDeferred[t.ID]) {
-			deferred = append(deferred, t)
-			continue
-		}
-		out = append(out, t)
-	}
+	out = slices.DeleteFunc(slices.Clone(list), func(t *Trigger) bool { return t == nil })
 	sort.SliceStable(out, func(i, j int) bool {
 		pi, pj := effPrio(out[i]), effPrio(out[j])
 		if pi != pj {
@@ -497,6 +478,15 @@ func routerBatchForDelivery(list []*Trigger, now time.Time, maxBatch int, alread
 		}
 		return out[i].At.Before(out[j].At)
 	})
+	if len(out) > 0 && effPrio(out[0]) == routerTriggerPrioHumanMain {
+		out = slices.DeleteFunc(out, func(t *Trigger) bool {
+			if t.ID != "" && !t.At.IsZero() && effPrio(t) == routerTriggerPrioLow && !t.At.Equal(alreadyDeferred[t.ID]) {
+				deferred = append(deferred, t)
+				return true
+			}
+			return false
+		})
+	}
 	if maxBatch > 0 && len(out) > maxBatch {
 		out = out[:maxBatch]
 	}
@@ -1105,7 +1095,7 @@ func (sp *Super) deliverToSnapshot(ctx context.Context, target string, list []*T
 			continue
 		}
 		if target == routerName && t.ID != "" {
-			if sp.routerDelivering[t.ID] || sp.isRouterTriggerHandledLocked(t.ID) || sp.staleQueueTimeoutNoticeLocked(t) {
+			if sp.routerDelivering[t.ID] || sp.isRouterTriggerHandledLocked(t.ID) {
 				continue
 			}
 		}
@@ -1170,41 +1160,36 @@ func (sp *Super) deliverToSnapshot(ctx context.Context, target string, list []*T
 		meter = sp.snapshotRouterMeterLocked(fresh)
 	} else {
 		if sp.workerQueueDelivering == nil {
-			sp.workerQueueDelivering = make(map[*Trigger]int)
+			sp.workerQueueDelivering = make(map[queueTarget]int)
 		}
-		reserved := slices.Clone(list)
-		for _, t := range reserved {
-			sp.workerQueueDelivering[t]++
-		}
-		defer func() {
-			sp.mu.Lock()
-			defer sp.mu.Unlock()
-			for _, t := range reserved {
-				if sp.workerQueueDelivering[t]--; sp.workerQueueDelivering[t] == 0 {
-					delete(sp.workerQueueDelivering, t)
-				}
-			}
-		}()
 		promptList = make([]*Trigger, 0, len(list))
 		for _, t := range list {
 			cp := *t
+			sp.workerQueueDelivering[queueTarget{t, target}]++
 			cp.Targets = slices.Clone(t.Targets)
 			promptList = append(promptList, &cp)
 		}
 	}
 	sp.mu.Unlock()
-	if len(reservedRouterIDs) > 0 {
-		defer func() {
-			sp.mu.Lock()
+	defer func(reserved []*Trigger) {
+		sp.mu.Lock()
+		defer sp.mu.Unlock()
+		if target != routerName {
+			for _, t := range reserved {
+				key := queueTarget{t, target}
+				if sp.workerQueueDelivering[key]--; sp.workerQueueDelivering[key] == 0 {
+					delete(sp.workerQueueDelivering, key)
+				}
+			}
+		} else if len(reservedRouterIDs) > 0 {
 			for _, id := range reservedRouterIDs {
 				delete(sp.routerDelivering, id)
 			}
 			if len(sp.routerDelivering) == 0 {
 				sp.notifyPendingUpdateWakeLocked()
 			}
-			sp.mu.Unlock()
-		}()
-	}
+		}
+	}(list)
 
 	preRouterUserCnt := 0
 	if target == routerName {
@@ -1345,21 +1330,15 @@ func (sp *Super) deliverToSnapshot(ctx context.Context, target string, list []*T
 		}
 		sp.recordRouterDeliveryLocked(list, &routerDelivery, sp.messageHistoryLocked())
 		deliveredIDs := routerDelivery.Triggers
-		// A failed preflight or Prompt never spends a deferral. These
-		// in-memory observations do not change the SQLite checkpoint.
-		for id, at := range sp.routerDeferredLow {
-			if now.Sub(at) >= routerLowPrioDeferMaxAge {
-				delete(sp.routerDeferredLow, id)
-			}
-		}
+		// Only a successful prompt spends a deferral.
+		maps.DeleteFunc(sp.routerDeferredLow, func(id string, at time.Time) bool {
+			return now.Sub(at) >= routerLowPrioDeferMaxAge || slices.Contains(deliveredIDs, id)
+		})
 		for _, t := range deferredLow {
 			if sp.routerDeferredLow == nil {
 				sp.routerDeferredLow = make(map[string]time.Time)
 			}
 			sp.routerDeferredLow[t.ID] = t.At
-		}
-		for _, id := range deliveredIDs {
-			delete(sp.routerDeferredLow, id)
 		}
 		sp.recordRouterDispatchLocked(list, now, wasMidTurn)
 		sp.recordRouterPromptLocked(prompt)
@@ -1401,7 +1380,8 @@ func (sp *Super) deliverToSnapshot(ctx context.Context, target string, list []*T
 		}
 		// A concurrent stop or startup failure may have cancelled queued work
 		// while the prompt RPC was in flight. Keep that terminal state.
-		list = slices.DeleteFunc(list, func(t *Trigger) bool { return t.Status == "ignored" })
+		// Keep the original slice intact for reservation cleanup.
+		list = slices.DeleteFunc(slices.Clone(list), func(t *Trigger) bool { return t.Status == "ignored" })
 		if len(list) == 0 {
 			return
 		}

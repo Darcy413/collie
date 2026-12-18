@@ -16,6 +16,7 @@ import (
 // ---------------------------------------------------------------- run loop
 
 func (sp *Super) Run(ctx context.Context) {
+	defer sp.startRouterLatencyLog()()
 	// A new build may change the router's instructions: the next session
 	// (a handover, a dream, a restart) reads them fresh.
 	if err := sp.writeRouterFiles(); err != nil {
@@ -708,7 +709,7 @@ func (sp *Super) tickWorkers(parent context.Context, herdrRecovered bool) {
 	if parent.Err() != nil {
 		return
 	}
-	sp.scanQueueTimeouts()
+	defer sp.scanQueueTimeouts()
 	if sp.s == nil || sp.s.herdr == nil {
 		return
 	}
@@ -1348,7 +1349,7 @@ func (sp *Super) routeQueuedTriggersLocked(plan *tickPlan) {
 	plan.workerDeliveries = make(map[string]workerRef)
 	now := sp.now()
 	for _, t := range sp.st.Triggers {
-		if t == nil || t.Status != "queued" || sp.staleQueueTimeoutNoticeLocked(t) {
+		if t == nil || t.Status != "queued" {
 			continue
 		}
 		if sp.isQuarantinedTriggerLocked(t) {

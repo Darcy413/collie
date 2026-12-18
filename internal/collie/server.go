@@ -519,7 +519,7 @@ func writeOwnerInteractionRequired(w http.ResponseWriter) {
 
 func (s *Server) auth(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		master, d := s.identity(r)
+		master, d, _, cookie := s.identityWithToken(r)
 		if !isOwnerIdentity(master, d) && !pairedDeviceAllowed(r, d) {
 			w.Header().Set("X-Collie-Auth", "required")
 			writeJSON(w, 401, map[string]any{"error": "unauthorized"})
@@ -529,9 +529,12 @@ func (s *Server) auth(h http.Handler) http.Handler {
 			// Which web app the hub serves: an open page that sees it change offers to reload.
 			w.Header().Set("X-Collie-Web", s.webBuild())
 		}
-		// Cancellation reports the remaining queue after the mutation.
-		if r.Pattern != "POST /api/super/queue/cancel" && r.URL.Path != "/api/update" {
-			s.setPendingAlert(w, r)
+		// Read before handlers take Super.mu, except cancellation needs the remaining count.
+		pane := cliRouterPane(r, master, d, cookie)
+		if r.Pattern == "POST /api/super/queue/cancel" {
+			r.SetPathValue("cliPane", pane)
+		} else if r.URL.Path != "/api/update" {
+			s.sup.setPendingAlert(w, pane)
 		}
 		h.ServeHTTP(w, r)
 	})

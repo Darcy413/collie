@@ -91,6 +91,7 @@ type routerRuntime struct {
 	routerTurnTriggers     []string                    // trigger IDs delivered to the router in the active/latest turn
 	routerTurnDeliverAfter map[string]int64            // trigger ID → max Entry idNum right before prompt delivery (immune to st.Entries head trimming)
 	routerDeferredLow      map[string]time.Time        // trigger ID and enqueue time of events that already yielded once
+	routerLatencyLog       chan routerLatency          // bounded, drained by the Run loop on shutdown
 	routerLatency          map[string]routerLatency    // main-chat dispatch samples awaiting a reply
 	routerSilentAckSeq     uint64                      // monotonic counter for live silent-ack flashes
 	routerSilentAck        *routerSilentAckState       // ephemeral silent-ack signal emitted when a human chat turn finishes cleanly without a reply
@@ -297,9 +298,8 @@ type dreamHandover struct {
 // /say deduplication, approval tokens, entry cache, away notification outbox,
 // and browser presence. Guarded by Super.mu.
 type deliveryQueue struct {
-	queueTimedOut                map[queueTimeoutKey]bool
-	queueTimeouts                queueTimeoutCounts
-	workerQueueDelivering        map[*Trigger]int
+	queueTimedOut                map[queueTarget]bool    // overdue targets logged on the previous worker tick
+	workerQueueDelivering        map[queueTarget]int     // prompt reservations per worker and trigger
 	routerInterruptedDelivery    *routerDeliveryAttempt  // durable attempt awaiting a prompt result or recovery
 	routerDelivering             map[string]bool         // trigger IDs currently mid-flight in deliverWithLive for router
 	routerPendingAck             []pendingRouterDelivery // post-delivery consumption verification queue for the router
@@ -1775,7 +1775,7 @@ func (sp *Super) postReplyWithGrounding(thread, text, reID, worker string, opts 
 	sm := cleanSourceMeta(src)
 	tp := cleanTopic(topic)
 	sp.mu.Lock()
-	now := time.Now()
+	now := sp.now()
 	re, effReID, reWarn := sp.resolveReplyQuoteLocked(reID, tp)
 	var workerWarn, resolvedWorker string
 	if re == nil && strings.TrimSpace(reID) == "" {
@@ -1906,7 +1906,9 @@ func (sp *Super) postReplyWithGrounding(thread, text, reID, worker string, opts 
 			sp.bindEntryTopicWithRecedeLocked(backbindID, tp, len(opts) == 0)
 		}
 	}
-	sp.accountRouterReplyLocked(e, explicitReTrig)
+	if peerRef == "" && (re != nil || strings.TrimSpace(worker) == "") {
+		sp.accountRouterReplyLocked(e, explicitReTrig)
+	}
 	effectiveTopic := tp
 	if effectiveTopic == "" {
 		effectiveTopic = sp.effectiveEntryTopicDisplayLocked(e)

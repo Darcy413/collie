@@ -5,11 +5,9 @@ import (
 	"crypto/sha1"
 	"fmt"
 	"log"
-	"maps"
-	"os"
+	"math"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -17,9 +15,7 @@ import (
 
 // ---------------------------------------------------------------- watchdog
 
-const queueTimeoutSource = "queue-timeout"
-
-type queueTimeoutKey struct {
+type queueTarget struct {
 	trigger *Trigger
 	target  string
 }
@@ -30,106 +26,62 @@ type queueTimeoutCounts struct {
 }
 
 func queueTimeoutThreshold() time.Duration {
-	if seconds, err := strconv.Atoi(strings.TrimSpace(os.Getenv("COLLIE_QUEUE_TIMEOUT_SEC"))); err == nil &&
-		seconds > 0 && int64(seconds) <= (1<<63-1)/int64(time.Second) {
-		return time.Duration(seconds) * time.Second
+	seconds := envInt("COLLIE_QUEUE_TIMEOUT_SEC", 45)
+	if seconds <= 0 || int64(seconds) > math.MaxInt64/int64(time.Second) {
+		return 45 * time.Second
 	}
-	return 45 * time.Second
-}
-
-func (sp *Super) queuedMainChatLocked(t *Trigger, now time.Time) bool {
-	return routerTriggerPriority(t) == routerTriggerPrioHumanMain &&
-		(len(t.Targets) == 0 || slices.Contains(t.Targets, routerName)) &&
-		!sp.isChatDeleteHeldLocked(t, now) && !sp.routerDelivering[t.ID] && !sp.isRouterTriggerHandledLocked(t.ID)
+	return time.Duration(seconds) * time.Second
 }
 
 func (sp *Super) scanQueueTimeouts() {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
-	if sp.st.Settings.Paused {
-		return
-	}
-	threshold := queueTimeoutThreshold()
-	sp.pruneQueueTimeoutsLocked()
-	now := sp.now()
+	sp.queueStatusLocked(true)
+}
+
+// Count only outstanding targets. A scan also remembers which waits have
+// already been logged. Reading the queue never schedules work or writes state.
+func (sp *Super) queueStatusLocked(scan bool) (stats queueTimeoutCounts, human, worker int) {
+	now, threshold := sp.now(), queueTimeoutThreshold()
+	stats.Worker = make(map[string]int)
+	due := make(map[queueTarget]bool)
 	for _, t := range sp.st.Triggers {
-		if t == nil || t.Status != "queued" || t.At.IsZero() || sp.isQuarantinedTriggerLocked(t) {
+		if t == nil || t.Status != "queued" || sp.isQuarantinedTriggerLocked(t) {
 			continue
 		}
-		wait := now.Sub(t.At)
-		if wait < threshold {
+		main := routerTriggerPriority(t) == routerTriggerPrioHumanMain &&
+			(len(t.Targets) == 0 || slices.Contains(t.Targets, routerName)) &&
+			!sp.isChatDeleteHeldLocked(t, now) && !sp.routerDelivering[t.ID] && !sp.isRouterTriggerHandledLocked(t.ID)
+		if main {
+			human++
+		}
+		if sp.st.Settings.Paused || t.At.IsZero() || now.Sub(t.At) < threshold {
 			continue
 		}
-		waited := wait / time.Second
-		if sp.queuedMainChatLocked(t, now) && sp.markQueueTimeoutLocked(t, routerName) {
-			sp.queueTimeouts.MainChat++
-			log.Printf("queue timeout: scope=main_chat target=%q trigger=%q waited_sec=%d count=%d", routerName, t.ID, waited, sp.queueTimeouts.MainChat)
-		}
-		if sp.workerQueueDelivering[t] != 0 {
-			continue
+		if main {
+			due[queueTarget{t, routerName}] = true
+			stats.MainChat++
 		}
 		for _, target := range t.Targets {
-			worker := sp.st.Workers[target]
-			if target == routerName || target == "" || (worker != nil && (worker.Stopped ||
-				(worker.Ended && !workerCanRestorePane(worker)) || sp.workerStopLocked(worker) != nil ||
-				sp.isQuarantinedWorkerLocked(worker))) || !sp.markQueueTimeoutLocked(t, target) {
+			key := queueTarget{t, target}
+			w := sp.st.Workers[target]
+			if target == "" || target == routerName || due[key] || sp.workerQueueDelivering[key] > 0 ||
+				(w != nil && (w.Stopped || (w.Ended && !workerCanRestorePane(w)) || sp.workerStopLocked(w) != nil || sp.isQuarantinedWorkerLocked(w))) {
 				continue
 			}
-			if sp.queueTimeouts.Worker == nil {
-				sp.queueTimeouts.Worker = make(map[string]int)
-			}
-			sp.queueTimeouts.Worker[target]++
-			status := "unknown"
-			if worker != nil {
-				status = firstNonEmpty(worker.Status, status)
-			}
-			log.Printf("queue timeout: scope=worker target=%q trigger=%q status=%q waited_sec=%d count=%d", target, t.ID, status, waited, sp.queueTimeouts.Worker[target])
-			text := fmt.Sprintf("Message %s has been queued for worker %s (%s) for %ds. To cancel it, run 'collie queue cancel %s'.", t.ID, target, status, waited, t.ID)
-			sp.ingestLocked("system", mainThread, queueTimeoutSource, text, "", routerName, t.ID, map[string]string{"queue_target": target})
+			due[key] = true
+			stats.Worker[target]++
 		}
 	}
-}
-
-func (sp *Super) staleQueueTimeoutNoticeLocked(notice *Trigger) bool {
-	if notice.Source != "system" || notice.From != queueTimeoutSource {
-		return false
-	}
-	original := sp.st.trigger(notice.Ref)
-	target := notice.Meta["queue_target"]
-	return original == nil || original.Status != "queued" || sp.isQuarantinedTriggerLocked(original) ||
-		(target != "" && !slices.Contains(original.Targets, target))
-}
-
-func (sp *Super) pruneQueueTimeoutsLocked() {
-	for _, notice := range sp.st.Triggers {
-		if notice != nil && notice.Status == "queued" && !sp.routerDelivering[notice.ID] && sp.staleQueueTimeoutNoticeLocked(notice) {
-			notice.Status = "ignored"
-			sp.changedLocked()
+	if scan && !sp.st.Settings.Paused {
+		for key := range due {
+			if !sp.queueTimedOut[key] {
+				log.Printf("queue timeout: target=%q trigger=%q waited_sec=%d", key.target, key.trigger.ID, now.Sub(key.trigger.At)/time.Second)
+			}
 		}
+		sp.queueTimedOut = due
 	}
-	maps.DeleteFunc(sp.queueTimedOut, func(key queueTimeoutKey, _ bool) bool {
-		return key.trigger.Status != "queued" ||
-			(key.target != routerName && !slices.Contains(key.trigger.Targets, key.target))
-	})
-}
-
-func (sp *Super) markQueueTimeoutLocked(trigger *Trigger, target string) bool {
-	key := queueTimeoutKey{trigger, target}
-	if sp.queueTimedOut[key] {
-		return false
-	}
-	if sp.queueTimedOut == nil {
-		sp.queueTimedOut = make(map[queueTimeoutKey]bool)
-	}
-	sp.queueTimedOut[key] = true
-	return true
-}
-
-func (sp *Super) queueTimeoutSnapshotLocked() queueTimeoutCounts {
-	stats := sp.queueTimeouts
-	stats.Worker = make(map[string]int, len(sp.queueTimeouts.Worker))
-	maps.Copy(stats.Worker, sp.queueTimeouts.Worker)
-	return stats
+	return stats, human, len(due) - stats.MainChat
 }
 
 // workerWatchdogThreshold returns the stall threshold for a worker's Nth

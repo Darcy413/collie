@@ -1,12 +1,16 @@
 package collie
 
 import (
-	"bufio"
+	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -15,6 +19,8 @@ func TestRouterLatencyJSONLForNativeMidTurn(t *testing.T) {
 	_, sp, mock := newWorkerErrTestEnv(t, []workerErrMockPane{
 		{name: routerName, paneID: "w0:p0", wsID: "w0", kind: "agy", status: "working", cwd: t.TempDir(), screen: "❯ "},
 	})
+	stop := sync.OnceFunc(sp.startRouterLatencyLog())
+	t.Cleanup(stop)
 	ctx := context.Background()
 	clock := time.Now().Add(-2 * time.Second)
 	sp.nowFn = func() time.Time { return clock }
@@ -39,32 +45,92 @@ func TestRouterLatencyJSONLForNativeMidTurn(t *testing.T) {
 		t.Fatal("first reply was not accepted")
 	}
 	sp.Reply(mainThread, "later response", "#"+human.ID, nil)
-	path := filepath.Join(sp.dir, "cache", "router-latency.jsonl")
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		b, _ := os.ReadFile(path)
-		if strings.Count(string(b), "\n") >= 2 {
-			rows := make(map[string]routerLatency)
-			scanner := bufio.NewScanner(strings.NewReader(string(b)))
-			for scanner.Scan() {
-				var sample routerLatency
-				if err := json.Unmarshal(scanner.Bytes(), &sample); err != nil {
-					t.Fatal(err)
-				}
-				if _, exists := rows[sample.Stage]; exists || sample.Trigger != human.ID || sample.QueueMS != 1750 || !sample.MidTurn || !sample.Delivered.Equal(delivered) {
-					t.Fatalf("unexpected latency sample: %+v", sample)
-				}
-				rows[sample.Stage] = sample
-			}
-			first := rows["first_reply"]
-			if rows["delivered"].Trigger == "" || first.ProcessMS == nil || first.TotalMS == nil || *first.ProcessMS != reply.At.Sub(delivered).Milliseconds() || *first.TotalMS != reply.At.Sub(human.At).Milliseconds() || strings.Contains(string(b), "private") {
-				t.Fatalf("unexpected JSONL metrics: %s", b)
-			}
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
+	stop()
+	rows := readRouterLatency(t, filepath.Join(sp.dir, "cache", "router-latency.jsonl"))
+	if len(rows) != 2 || rows[0].Stage != "delivered" || rows[1].Stage != "first_reply" {
+		t.Fatalf("unexpected dispatch order: %+v", rows)
 	}
-	t.Fatal("timed out waiting for delivered and first_reply JSONL records")
+	for _, row := range rows {
+		if row.Trigger != human.ID || row.QueueMS != 1750 || !row.MidTurn || !row.Delivered.Equal(delivered) {
+			t.Fatalf("unexpected latency sample: %+v", row)
+		}
+	}
+	first := rows[1]
+	if !reply.At.Equal(clock) || first.ProcessMS == nil || first.TotalMS == nil || *first.ProcessMS != 250 || *first.TotalMS != 2000 {
+		t.Fatalf("unexpected first reply: %+v", first)
+	}
+}
+
+func readRouterLatency(t *testing.T, path string) []routerLatency {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil || bytes.Contains(data, []byte("private")) || !bytes.HasSuffix(data, []byte("\n")) {
+		t.Fatalf("invalid latency log, err=%v", err)
+	}
+	var rows []routerLatency
+	for line := range bytes.Lines(data) {
+		var sample routerLatency
+		if err := json.Unmarshal(line, &sample); err != nil {
+			t.Fatal(err)
+		}
+		rows = append(rows, sample)
+	}
+	return rows
+}
+
+func TestRouterLatencyConcurrentRotation(t *testing.T) {
+	sp := &Super{dir: t.TempDir()}
+	path := filepath.Join(sp.dir, "cache", "router-latency.jsonl")
+	appendRouterLatency(sp.dir, routerLatency{Trigger: "old"})
+	if err := os.Truncate(path, routerLatencyLimit); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path+".1", 0700); err != nil {
+		t.Fatal(err)
+	}
+	appendRouterLatency(sp.dir, routerLatency{Trigger: "unrotatable"})
+	if fi, err := os.Stat(path); err != nil || fi.Size() != routerLatencyLimit {
+		t.Fatal("failed rotation bypassed the limit")
+	}
+	if err := os.Remove(path + ".1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path+".1", []byte("old backup"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	stop := sp.startRouterLatencyLog()
+	var wg sync.WaitGroup
+	for i := range 64 {
+		wg.Go(func() {
+			for _, stage := range []string{"delivered", "first_reply"} {
+				sp.mu.Lock()
+				sp.logRouterLatencyLocked(routerLatency{Trigger: fmt.Sprint(i), Stage: stage})
+				sp.mu.Unlock()
+			}
+		})
+	}
+	wg.Wait()
+	stop()
+	if fi, err := os.Stat(path + ".1"); err != nil || fi.Size() != routerLatencyLimit {
+		t.Fatalf("backup was not replaced: %v, %v", fi, err)
+	}
+	stages := map[string][]string{}
+	for _, row := range readRouterLatency(t, path) {
+		stages[row.Trigger] = append(stages[row.Trigger], row.Stage)
+	}
+	for i := range 64 {
+		if got := strings.Join(stages[fmt.Sprint(i)], ","); got != "delivered,first_reply" {
+			t.Errorf("trigger %d: %s", i, got)
+		}
+	}
+	// A stopped or saturated writer must never hold up the next prompt.
+	sp.logRouterLatencyLocked(routerLatency{})
+	sp.routerLatencyLog = make(chan routerLatency, 1)
+	sp.logRouterLatencyLocked(routerLatency{Trigger: "kept"})
+	sp.logRouterLatencyLocked(routerLatency{Trigger: "dropped"})
+	if got := <-sp.routerLatencyLog; got.Trigger != "kept" {
+		t.Fatalf("backlog overwritten: %+v", got)
+	}
 }
 
 func TestRouterLatencySystemReplyDoesNotSettle(t *testing.T) {
@@ -75,7 +141,6 @@ func TestRouterLatencySystemReplyDoesNotSettle(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			_, sp, _ := newWorkerErrTestEnv(t, nil)
-			sp.dir = "" // State-only assertions; the native mid-turn test checks JSONL.
 			sp.mu.Lock()
 			user := sp.addEntryLocked("user", mainThread, "human question", "", "")
 			human := sp.ingestLocked("chat", mainThread, "you", user.Text, "", routerName, user.ID)
@@ -98,7 +163,6 @@ func TestRouterLatencySystemReplyDoesNotSettle(t *testing.T) {
 
 func TestRouterLatencyExplicitMidTurnReplySettlesOnlyTarget(t *testing.T) {
 	_, sp, _ := newWorkerErrTestEnv(t, nil)
-	sp.dir = ""
 	sp.mu.Lock()
 	// A chat trigger can lack an entry link; its --re quote then has no
 	// entry ID. The turn-wide classifier alone cannot distinguish A from B.
@@ -122,11 +186,10 @@ func TestRouterLatencyExplicitMidTurnReplySettlesOnlyTarget(t *testing.T) {
 
 func TestRouterLatencyExplicitMidTurnReplyIncludesSameEntryAttachment(t *testing.T) {
 	_, sp, _ := newWorkerErrTestEnv(t, nil)
-	sp.dir = ""
 	sp.mu.Lock()
 	user := sp.addEntryLocked("user", mainThread, "human question", "", "")
 	a := sp.ingestLocked("chat", mainThread, "you", user.Text, "", routerName, user.ID)
-	attachment := sp.ingestLocked("chat", mainThread, "you", "附件：\n/tmp/diagram.png", "", routerName, user.ID)
+	attachment := sp.ingestLocked("chat", mainThread, "you", "附件：\ndiagram.png", "", routerName, user.ID)
 	seedRouterLatencyTurnLocked(sp, a, attachment)
 	sp.mu.Unlock()
 
@@ -139,7 +202,6 @@ func TestRouterLatencyExplicitMidTurnReplyIncludesSameEntryAttachment(t *testing
 
 func TestRouterLatencyDoesNotReattributeEarlierNotice(t *testing.T) {
 	_, sp, _ := newWorkerErrTestEnv(t, nil)
-	sp.dir = ""
 	sp.mu.Lock()
 	userA := sp.addEntryLocked("user", mainThread, "question A", "", "")
 	userB := sp.addEntryLocked("user", mainThread, "question B", "", "")
@@ -210,7 +272,6 @@ func TestRouterLatencyFailedPromptAndRetry(t *testing.T) {
 
 func TestRouterLatencyExpiryAndClockSkew(t *testing.T) {
 	_, sp, _ := newWorkerErrTestEnv(t, nil)
-	sp.dir = ""
 	human := sp.Ingest("chat", mainThread, "you", "question", "", routerName, "")
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
@@ -251,7 +312,7 @@ func TestRouterLatencyWriteRecovery(t *testing.T) {
 	dir := t.TempDir()
 	cache := filepath.Join(dir, "cache")
 	path := filepath.Join(cache, "router-latency.jsonl")
-	sample := []routerLatency{{Trigger: "t1", Stage: "delivered"}}
+	sample := routerLatency{Trigger: "t1", Stage: "delivered"}
 	if err := os.WriteFile(cache, nil, 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -266,7 +327,7 @@ func TestRouterLatencyWriteRecovery(t *testing.T) {
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	appendRouterLatency(dir, []routerLatency{{Enqueued: time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)}})
+	appendRouterLatency(dir, routerLatency{Enqueued: time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)})
 	appendRouterLatency(dir, sample)
 	b, err := os.ReadFile(path)
 	if err != nil || !json.Valid(b) || !strings.Contains(string(b), `"trigger_id":"t1"`) {
@@ -282,5 +343,137 @@ func TestRouterLatencyEligibleBatch(t *testing.T) {
 	batch, held := routerBatchForDelivery([]*Trigger{nil, fresh, human, aged, {Source: "timer", At: now}, {ID: "zero", Source: "timer"}}, now, 0, map[string]time.Time{"reused": now.Add(-time.Second)})
 	if len(batch) != 4 || batch[0] != human || batch[1] != aged || len(held) != 1 || held[0] != fresh {
 		t.Fatalf("batch=%v held=%v", batch, held)
+	}
+}
+
+func TestRouterLatencyRunDrainsOnShutdown(t *testing.T) {
+	latestRel.once.Do(func() {}) // no release lookup in the local loop
+	t.Setenv("COLLIE_PLUGIN_UPDATE_CHECK", "off")
+	oldInterval := autoUpdateCheckInterval
+	autoUpdateCheckInterval = 100 * time.Millisecond
+	defer func() { autoUpdateCheckInterval = oldInterval }()
+	sp, _, _ := openRouterTurnTestSuper(t, t.TempDir())
+	sp.st.Settings.AutoUpdate = new(bool)
+	sp.st.Settings.PluginSafeAutoUpdate = new(bool)
+	sp.st.Settings.AskPermissions = true
+	sp.routerDebounceDisabled = true
+	human := sp.Ingest("chat", mainThread, "you", "private prompt", "", routerName, "")
+	ctx, cancel := context.WithCancel(t.Context())
+	var wg sync.WaitGroup
+	wg.Go(func() { sp.Run(ctx) })
+	defer func() { cancel(); wg.Wait() }()
+	waitUntil(t, 5*time.Second, "router dispatch", func() bool {
+		sp.mu.Lock()
+		defer sp.mu.Unlock()
+		return sp.routerLatency[human.ID].Trigger == human.ID
+	})
+	sp.wakeRouterLoop()
+	sp.wakeAutoUpdate()
+	notifyLatestTag("test")
+	sp.Reply(mainThread, "private response", human.ID, nil)
+	// A prompt commit can also flush state. Allow a full periodic save interval.
+	start := time.Now()
+	sp.mu.Lock()
+	marker := sp.addSilentEntryLocked("event", mainThread, "periodic save", "", "info")
+	sp.mu.Unlock()
+	waitUntil(t, 6*time.Second, "periodic save", func() bool {
+		var id string
+		return time.Since(start) >= 2100*time.Millisecond && sp.db.QueryRow("SELECT id FROM entries WHERE id=?", marker.ID).Scan(&id) == nil
+	})
+	cancel()
+	wg.Wait()
+	rows := readRouterLatency(t, filepath.Join(sp.dir, "cache", "router-latency.jsonl"))
+	if len(rows) != 2 || rows[0].Stage != "delivered" || rows[1].Stage != "first_reply" || sp.routerLatencyLog != nil {
+		t.Fatalf("shutdown failed to drain the log: %+v", rows)
+	}
+}
+
+func TestRouterLatencyDispatchPreflightAndRecovery(t *testing.T) {
+	_, sp, mock, _ := newRouterAckTestEnv(t, "claude", "idle", "❯ ", true)
+	human := sp.Ingest("chat", mainThread, "you", "question", "", routerName, "e10")
+	send := func() { sp.deliver(t.Context(), routerName, []*Trigger{nil, human, human}) }
+	sp.deliver(t.Context(), routerName, nil)
+	sp.hubUpdating = true
+	send()
+	sp.hubUpdating = false
+	sp.chatDeleteHold = map[string]time.Time{"e10": sp.now().Add(time.Minute)}
+	send()
+	delete(sp.chatDeleteHold, "e10")
+	sp.routerDelivering = map[string]bool{human.ID: true}
+	send()
+	delete(sp.routerDelivering, human.ID)
+	sp.flushSaveFn = func(*sql.DB, *State, []string, *flushCache) (map[string]string, error) {
+		return nil, errors.New("unavailable")
+	}
+	send()
+	if mock.promptCount() != 0 || len(sp.routerDelivering) != 0 || sp.routerInterruptedDelivery != nil || len(sp.routerLatency) != 0 {
+		t.Fatal("rejected prompt left a reservation or timing sample")
+	}
+	sp.flushSaveFn = nil
+	sp.routerFresh, sp.routerWorkingPane, sp.routerStaleWorking = true, "r1:p1", true
+	mock.promptErr = &HerdrError{Code: "agent_blocked", Message: "agent is working"}
+	send()
+	if mock.enterCount() != 1 || human.Status != "delivered" || sp.routerFresh {
+		t.Fatal("direct dispatch did not recover a stale busy pane")
+	}
+	assertRouterLatencyPending(t, sp, human, true)
+}
+
+func TestRouterLatencyReplyOrigins(t *testing.T) {
+	sp, _, _ := newPendingTestEnv(t)
+	sp.st.Settings.NotifyLark = true // inspect the in-memory outbox only
+	sp.st.Settings.NotifyLevel = "all"
+	human := sp.Ingest("chat", mainThread, "you", "question", "", routerName, "")
+	seedRouterLatencyTurnLocked(sp, human)
+	if _, warn := sp.ReplyWithTopicWorker(mainThread, "unrelated", "", "missing", nil, false, nil, SourceMeta{}, false, ""); warn == "" {
+		t.Fatal("missing worker did not warn")
+	}
+	assertRouterLatencyPending(t, sp, human, true)
+	if reply, _ := sp.Reply("peer:demo", "update", "", nil); reply.Ref != "peer:demo" {
+		t.Fatal("missing peer fallback")
+	}
+	assertRouterLatencyPending(t, sp, human, true)
+	peer := sp.Ingest("peer:demo", "peer:demo", "demo", "update", "", routerName, "")
+	peer.Meta = map[string]string{triggerMetaKind: "fyi"}
+	peer.Status = "delivered"
+	if reply, _ := sp.Reply("peer:demo", "noted", peer.ID, nil); reply.Ref != peer.Thread || !reply.suppressFeishuMention {
+		t.Fatalf("peer provenance lost: %+v", reply)
+	}
+	assertRouterLatencyPending(t, sp, human, true)
+	user := sp.addEntryLocked("user", mainThread, "next question", "", "")
+	user.Channel = feishuKind
+	next := sp.Ingest("chat", mainThread, feishuKind, user.Text, "", routerName, user.ID)
+	seedRouterLatencyTurnLocked(sp, next)
+	sp.st.Workers["helper"] = &Worker{Name: "helper", Label: "Helper", OriginEntry: user.ID, Thread: mainThread}
+	reply, warn := sp.ReplyWithTopicWorker(mainThread, "choose", "", "helper", []string{"first", "second"}, true, nil, SourceMeta{}, false, "queue")
+	if warn != "" || reply.Re == nil || reply.Re.Entry != user.ID || reply.Check || reply.Topic != "queue" || sp.findEntryLocked(user.ID).Topic != "queue" {
+		t.Fatalf("worker attribution lost: %+v, %q", reply.Re, warn)
+	}
+	assertRouterLatencyPending(t, sp, next, false)
+	sp.integrations = newIntegrationManager(sp, sp.db, nil)
+	again, _ := sp.ReplyWithTopic(mainThread, "choose", user.ID, []string{"first", "second"}, false, nil, SourceMeta{}, false, "queue")
+	if again == nil || reply.Pick == nil || reply.Pick.State != PickStateSuperseded {
+		t.Fatal("duplicate card did not supersede its predecessor")
+	}
+	assertRouterLatencyPending(t, sp, next, false)
+	report := sp.Ingest("worker", mainThread, "helper", "done", "", routerName, "helper")
+	deliverRouterTurnForTest(sp, report.ID)
+	for _, ref := range []string{"", report.ID} {
+		if e, _ := sp.Reply(mainThread, "report", ref, nil); e.Re == nil {
+			t.Fatal("worker report lost its origin")
+		}
+	}
+	notice := sp.Ingest("webhook:"+feishuKind, mainThread, "demo", "update", "", routerName, "")
+	deliverRouterTurnForTest(sp, notice.ID)
+	if reply, _ := sp.Reply(mainThread, "external response", notice.ID, nil); reply == nil {
+		t.Fatal("external reply rejected")
+	}
+	timer := sp.Ingest("timer", mainThread, "m1", "check", "", routerName, "m1")
+	timer.Topic = "check"
+	deliverRouterTurnForTest(sp, timer.ID)
+	for _, ref := range []string{"", timer.ID} {
+		if e, _ := sp.Reply(mainThread, "status", ref, nil); e.Topic != timer.Topic {
+			t.Fatal("timer attribution lost")
+		}
 	}
 }
