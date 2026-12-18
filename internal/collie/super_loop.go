@@ -1689,15 +1689,12 @@ func (sp *Super) finalizeRouterTick(ctx context.Context, live map[string]liveAge
 		sp.routerSettled(ctx, a.Pane)
 	}
 	hasRouterDeliveries := len(plan.deliveries[routerName]) > 0
+	sp.checkHandoverAt(ctx, live, hasRouterDeliveries, now)
 	sp.mu.Lock()
-	g := sp.guardianLocked()
-	hold := g != nil && sp.st.Settings.RouterGuard.AutoSwitch && !g.AutoSwitchPaused && !g.TaintSince.IsZero() && now.Sub(g.TaintSince) <= 120*time.Second
-	sp.mu.Unlock()
-	sp.checkHandoverAt(ctx, live, hasRouterDeliveries || hold, now)
-	sp.checkDream(ctx, live, hasRouterDeliveries, routerStale)
-	sp.mu.Lock()
+	hold := sp.guardHoldLocked()
 	stall := time.Duration(sp.st.Settings.StallMinutes) * time.Minute
 	sp.mu.Unlock()
+	sp.checkDream(ctx, live, hasRouterDeliveries || hold, routerStale)
 	sp.watchRouter(ctx, live, stall, routerStale, now)
 	if !hasRouterDeliveries {
 		sp.runPrimaryRecoveryProbe(ctx, live[routerName], now)

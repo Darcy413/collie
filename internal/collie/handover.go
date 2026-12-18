@@ -504,7 +504,10 @@ func (sp *Super) checkHandover(ctx context.Context, live map[string]liveAgent, q
 }
 
 func (sp *Super) checkHandoverAt(ctx context.Context, live map[string]liveAgent, queued bool, now time.Time) {
-	if sp.maybeExecutePendingEngineSwitch(ctx, live, now) {
+	sp.mu.Lock()
+	pendingSwitch := sp.pendingEngineSwitch != nil && !sp.guardHoldLocked()
+	sp.mu.Unlock()
+	if pendingSwitch && sp.maybeExecutePendingEngineSwitch(ctx, live, now) {
 		return
 	}
 	a, alive := live[routerName]
@@ -540,6 +543,11 @@ func (sp *Super) checkHandoverAt(ctx context.Context, live map[string]liveAgent,
 	sp.observeRouterBaselineLocked(sess, a.Pane, u.Used, endedSess)
 	usageChanged := sp.routerUsage != u
 	sp.routerUsage = u
+	if g := sp.guardianLocked(); g != nil && !g.Round.IsZero() && g.Target.Pane == a.Pane && g.Target.Session == sess {
+		g.observeModel(u, now)
+		sp.saveGuardianLocked()
+	}
+	queued = queued || sp.guardHoldLocked()
 	if usageChanged {
 		sp.broadcastSSELocked()
 	}
@@ -955,10 +963,17 @@ func routerAtIdleBoundary(status string, stale bool) bool {
 // The router must be at an idle boundary with no outstanding deliveries.
 // It returns the measured context percentage.
 func (sp *Super) RequestHandover(ctx context.Context) (int, error) {
+	return sp.requestHandover(ctx, nil)
+}
+
+func (sp *Super) requestHandover(ctx context.Context, fallbackValidLocked func() bool) (int, error) {
 	live, _, _ := sp.routerTickSnapshot(ctx)
 	a, alive := live[routerName]
 	sp.mu.Lock()
 	err := sp.handoverGuardLocked(a, alive)
+	if fallbackValidLocked != nil && !fallbackValidLocked() {
+		err = ErrHandoverRouterBusy
+	}
 	sp.mu.Unlock()
 	if err != nil {
 		return 0, err
@@ -968,17 +983,18 @@ func (sp *Super) RequestHandover(ctx context.Context) (int, error) {
 	kind := normalizeRouterLiveKind(a.Kind)
 	release, err := sp.sendHandoverPrompt(ctx, a, u)
 	if err != nil {
-		log.Printf("manual handover prompt: %v", err)
+		log.Printf("handover prompt: %v", err)
 		return 0, fmt.Errorf("deliver handover prompt: %w", err)
 	}
 	defer release()
 	hNew := &handover{at: sp.now(), kind: kind, session: sess, pane: a.Pane, pct: u.Pct()}
 	sp.mu.Lock()
 	sp.handover = hNew
-	// The old router was verified idle and has accepted handover: mark its
-	// already-delivered turn triggers handled and clear active turn state so
-	// finishHandover -> RestartRouter never re-queues or re-delivers them.
-	if len(sp.routerTurnTriggers) > 0 {
+	// Once handover blocks delivery, requeue unanswered fallback turns.
+	// A manual handover still retires its delivered triggers.
+	if fallbackValidLocked != nil {
+		sp.requeueTriggersForRouterLocked(sp.routerTurnTriggers)
+	} else if len(sp.routerTurnTriggers) > 0 {
 		sp.markRouterTriggersHandledLocked(sp.routerTurnTriggers, sp.now())
 	}
 	sp.clearRouterActiveTurnLocked()

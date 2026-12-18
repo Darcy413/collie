@@ -1128,9 +1128,18 @@ func cloneStateForFlush(st *State) *State {
 	return cp
 }
 
-func cloneSettingsForFlush(s Settings) Settings {
+func (s Settings) cloneRouterSettings() Settings {
+	if s.RouterGuard != nil {
+		cp := *s.RouterGuard
+		s.RouterGuard = &cp
+	}
 	s.RouterArgs = slices.Clone(s.RouterArgs)
 	s.EngineOverrides = cloneEngineOverrides(s.EngineOverrides)
+	return s
+}
+
+func cloneSettingsForFlush(s Settings) Settings {
+	s = s.cloneRouterSettings()
 	s.MorningBrief = cloneRoutineConfig(s.MorningBrief)
 	s.WeeklyReview = cloneRoutineConfig(s.WeeklyReview)
 	s.StaleFollow = cloneRoutineConfig(s.StaleFollow)

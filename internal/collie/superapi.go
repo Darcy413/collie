@@ -151,9 +151,7 @@ func (s *Server) machineByName(n string) string {
 var modelNameRe = regexp.MustCompile(`^[A-Za-z0-9._:/@\[\]=,-]{0,120}$`)
 
 func (sp *Super) settingsSnapshotLocked() Settings {
-	st := sp.st.Settings
-	st.RouterArgs = slices.Clone(st.RouterArgs)
-	st.EngineOverrides = cloneEngineOverrides(st.EngineOverrides)
+	st := sp.st.Settings.cloneRouterSettings()
 	st.MorningBrief, st.WeeklyReview, st.StaleFollow, st.ProactiveCheckin = st.effectiveRoutines()
 	st.AutoUpdate = newBool(st.autoUpdateEnabled())
 	st.PluginSafeAutoUpdate = newBool(st.pluginSafeAutoUpdateEnabled())
