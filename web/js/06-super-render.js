@@ -389,11 +389,15 @@
 
   // In-place comments whose original card is the immediately preceding visible
   // row (nothing else in between) already read as a continuous conversation:
-  // render them as ordinary bubbles instead of projecting a duplicate 1px
-  // threadlet under the card.
-  function computeAdjacentInPlaceKeys(allEntries) {
+  // render them as ordinary bubbles ONLY when no later non-adjacent in-place
+  // comments target the same card (otherwise fold all rounds together inside
+  // the card's .inplace-receipts rail so chronological order stays top-to-bottom).
+  function computeAdjacentInPlaceKeys(allEntries, extraLists = []) {
     const out = new Set();
     if (!Array.isArray(allEntries) || !allEntries.length) return out;
+    const candidates = [];
+    const candidateKeys = new Set();
+    const nonAdjacentTargets = new Set();
     let prev = null;
     for (let i = 0; i < allEntries.length; i++) {
       const x = allEntries[i];
@@ -404,14 +408,33 @@
         // Decision cards fold their in-place replies into the receipt / rail.
         const isDecision = !!(prev && Array.isArray(prev.options) && prev.options.length);
         if (k && prev && prev.id === x.re.entry && !isDecision) {
-          out.add(k);
+          candidates.push({ key: k, targetId: x.re.entry });
+          candidateKeys.add(k);
           prev = x;
+        } else {
+          nonAdjacentTargets.add(x.re.entry);
         }
         continue;
       }
       if (x.role === "event" && x.tone === "spawn") continue;
       if (isHiddenSuperEntry(x)) continue;
       prev = x;
+    }
+    for (let li = 0; li < extraLists.length; li++) {
+      const list = extraLists[li];
+      if (!Array.isArray(list)) continue;
+      for (let i = 0; i < list.length; i++) {
+        const x = list[i];
+        if (!x || x.role !== "user" || !x.in_place || !x.re?.entry) continue;
+        if (x.id && isPendingChatDelete(x.id)) continue;
+        const k = x.id || x._localId || "";
+        if (!k || !candidateKeys.has(k)) nonAdjacentTargets.add(x.re.entry);
+      }
+    }
+    for (let i = 0; i < candidates.length; i++) {
+      if (!nonAdjacentTargets.has(candidates[i].targetId)) {
+        out.add(candidates[i].key);
+      }
     }
     return out;
   }
@@ -442,7 +465,11 @@
     for (let i = 0; i < extraLists.length; i++) scan(extraLists[i]);
     for (const arr of map.values()) {
       if (arr.length > 1) {
-        arr.sort((a, b) => (entryIdNum(a?.id) || Number.MAX_SAFE_INTEGER) - (entryIdNum(b?.id) || Number.MAX_SAFE_INTEGER));
+        arr.sort((a, b) => {
+          const d = (entryIdNum(a?.id) || Number.MAX_SAFE_INTEGER) - (entryIdNum(b?.id) || Number.MAX_SAFE_INTEGER);
+          if (d !== 0) return d;
+          return (a?.at ? (+new Date(a.at) || 0) : 0) - (b?.at ? (+new Date(b.at) || 0) : 0);
+        });
       }
     }
     return map;
@@ -1641,7 +1668,7 @@
       for (let i = 0; i < allEntries.length; i++) {
         if (allEntries[i]?.id) entryById.set(allEntries[i].id, allEntries[i]);
       }
-      const adjacentInPlaceKeys = computeAdjacentInPlaceKeys(allEntries);
+      const adjacentInPlaceKeys = computeAdjacentInPlaceKeys(allEntries, [knownEntries, anchorWin?.inPlaceEntries]);
       const st = {
         allEntries,
         adjacentInPlaceKeys,

@@ -70,8 +70,8 @@ function cssBlock(sel) {
     "red-line: decision receipt keeps solid triangle disclosure marker");
   assert.equal(cssSrc.includes("cm-receipt-breathe"), false, "red-line: no whole-line breathing text animation");
   assert.equal(cssSrc.includes(".reply-inline.is-comment .ri-box"), false, "red-line: no 1px boxed inline comment wrapper");
-  assert.ok(cssBlock(".reply-inline.is-comment .ri-row").includes("border-bottom: 1px solid var(--line)"),
-    "red-line: inline comment keeps frameless 1px underline");
+  assert.ok(cssBlock(".reply-inline.is-comment .ri-row").includes("border-bottom: 0") && cssBlock(".reply-inline").includes("border: 0; border-radius: 11px;") && cssBlock(".reply-inline").includes("box-shadow: none;"),
+    "red-line: inline comment uses lineless, shadowless soft tinted paper surface");
   const mineRe = cssBlock("#v-collie .mine > .re");
   assert.ok(mineRe.includes("border-left: 0") && mineRe.includes("border-right: 2px solid var(--line-2)"),
     "red-line: user bubble quote bar keeps right-side 2px vertical line");

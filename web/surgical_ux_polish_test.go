@@ -72,11 +72,11 @@ function cssBlock(sel) {
   assert.ok(reBlk.includes("border-left: 2px solid var(--line-2)") && reBlk.includes("height: 18px"),
     "original .re quote header geometry preserved");
   const cmtForm = cssBlock(".reply-inline.is-comment");
-  assert.ok(cmtForm.includes("border: 0") && cmtForm.includes("background: transparent") && cmtForm.includes("box-shadow: none"),
-    "in-place quote box stays consistent with existing borderless comment input");
+  assert.ok(cmtForm.includes("border: 0") && cmtForm.includes("border-radius: 12px") && cmtForm.includes("box-shadow: none"),
+    "in-place quote box stays consistent with borderless tinted paper comment input");
   const cmtRow = cssBlock(".reply-inline.is-comment .ri-row");
-  assert.ok(cmtRow.includes("border-bottom: 1px solid var(--line)"),
-    "in-place comment input keeps original 1px underline");
+  assert.ok(cmtRow.includes("border-bottom: 0"),
+    "in-place comment input omits bottom hairline");
   assert.equal(cssSrc.includes(".reply-inline.is-comment .ri-box"), false,
     "no boxed .ri-box override added to in-place comment input");
 

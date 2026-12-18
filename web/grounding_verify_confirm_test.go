@@ -624,6 +624,33 @@ function fireDocEscape(btn) {
     assert.ok(src.includes("#v-collie .say.has-grounding .msg:not(.show-time) .msg-acts > .grounding-btn.is-confirming"), name + " missing touch visibility rule for .is-confirming");
     assert.ok(src.includes(".msg-acts button.grounding-btn:not(.is-confirming):is(:hover, :active, :focus-visible)"), name + " touch hover/active rule must not strip .is-confirming highlight");
     assert.ok(src.includes(".grounding-btn.is-confirming:not(:focus-visible)"), name + " missing forced-colors fallback for .is-confirming");
+    // Grounded rows ("基于上下文") and draft-dot rows must keep the exact same
+    // sibling opacity/visibility fade-in/fade-out transitions as ordinary/reacted rows
+    // on both desktop hover and touch tap.
+    assert.ok(
+      src.includes("#v-collie .say.has-grounding .msg-acts > :not(.dv-note-btn):not(.copy-open-btn):where(:not(.grounding-btn))"),
+      name + " missing desktop resting fade-out transition for .say.has-grounding .msg-acts siblings",
+    );
+    assert.ok(
+      src.includes("#v-collie .say.has-grounding:hover .msg-acts > :not(.dv-note-btn):not(.copy-open-btn):where(:not(.grounding-btn))"),
+      name + " missing desktop hover fade-in transition for .say.has-grounding .msg-acts siblings",
+    );
+    assert.ok(
+      src.includes("#v-collie .say.has-grounding .msg:not(.show-time) .msg-acts:where(:not(:has(:focus-visible))) > :not(.dv-note-btn):where(:not(.grounding-btn))"),
+      name + " missing touch resting fade-out transition for .say.has-grounding .msg-acts siblings",
+    );
+    assert.ok(
+      src.includes("#v-collie .say.has-grounding .msg.show-time .msg-acts > :not(.dv-note-btn):where(:not(.grounding-btn))"),
+      name + " missing touch .show-time fade-in transition for .say.has-grounding .msg-acts siblings",
+    );
+    assert.ok(
+      src.includes("#v-collie .say :where(.msg.assistant:has(> .msg-acts .re-btn.has-draft)) > .msg-acts > :not(.re-btn):where(:not(.dv-note-btn):not(.copy-open-btn):not(.grounding-btn))"),
+      name + " missing desktop fade transition for .re-btn.has-draft .msg-acts siblings",
+    );
+    assert.ok(
+      src.includes("#v-collie .say :where(.msg.assistant:not(.show-time):has(> .msg-acts .re-btn.has-draft)) > .msg-acts:where(:not(:has(:focus-visible))) > :not(.re-btn):where(:not(.dv-note-btn):not(.grounding-btn))"),
+      name + " missing touch fade transition for .re-btn.has-draft .msg-acts siblings",
+    );
   }
   for (const [name, src] of [["web/i18n.js", i18nSrc], ["docs/demo/i18n.js", demoI18nSrc]]) {
     for (const req of [

@@ -1126,12 +1126,16 @@
   #v-collie .mine .msg-acts:focus-within {
     transition: opacity 150ms ease-out, visibility 0ms linear 0ms;
   }
-  #v-collie .say:is(.has-claps, .has-downvote, .has-copy-open) .msg-acts > :not(.dv-note-btn):not(.copy-open-btn) {
+  #v-collie .say:is(.has-claps, .has-downvote, .has-copy-open) .msg-acts > :not(.dv-note-btn):not(.copy-open-btn):where(:not(.grounding-btn)),
+  #v-collie .say.has-grounding .msg-acts > :not(.dv-note-btn):not(.copy-open-btn):where(:not(.grounding-btn)) {
     transition: opacity 110ms ease-out, background-color 140ms ease, color 140ms ease;
   }
-  #v-collie .say:is(.has-claps, .has-downvote, .has-copy-open):hover .msg-acts > :not(.dv-note-btn):not(.copy-open-btn),
-  #v-collie .say:is(.has-claps, .has-downvote, .has-copy-open) .msg.show-time .msg-acts > :not(.dv-note-btn):not(.copy-open-btn),
-  #v-collie .say:is(.has-claps, .has-downvote, .has-copy-open) .msg-acts:has(:focus-visible) > :not(.dv-note-btn):not(.copy-open-btn) {
+  #v-collie .say:is(.has-claps, .has-downvote, .has-copy-open):hover .msg-acts > :not(.dv-note-btn):not(.copy-open-btn):where(:not(.grounding-btn)),
+  #v-collie .say:is(.has-claps, .has-downvote, .has-copy-open) .msg.show-time .msg-acts > :not(.dv-note-btn):not(.copy-open-btn):where(:not(.grounding-btn)),
+  #v-collie .say:is(.has-claps, .has-downvote, .has-copy-open) .msg-acts:has(:focus-visible) > :not(.dv-note-btn):not(.copy-open-btn):where(:not(.grounding-btn)),
+  #v-collie .say.has-grounding:hover .msg-acts > :not(.dv-note-btn):not(.copy-open-btn):where(:not(.grounding-btn)),
+  #v-collie .say.has-grounding .msg.show-time .msg-acts > :not(.dv-note-btn):not(.copy-open-btn):where(:not(.grounding-btn)),
+  #v-collie .say.has-grounding .msg-acts:has(:focus-visible) > :not(.dv-note-btn):not(.copy-open-btn):where(:not(.grounding-btn)) {
     transition: opacity 140ms ease-out, background-color 140ms ease, color 140ms ease;
   }
   #v-collie .say.has-downvote:not(.has-claps) .msg-acts > .clap-btn,
@@ -1818,7 +1822,8 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
       opacity 150ms ease-out,
       visibility 0ms linear 0ms;
   }
-  #v-collie .say:is(.has-claps, .has-downvote, .has-copy-open) .msg:not(.show-time) .msg-acts:where(:not(:has(:focus-visible))) > :not(.dv-note-btn) {
+  #v-collie .say:is(.has-claps, .has-downvote, .has-copy-open) .msg:not(.show-time) .msg-acts:where(:not(:has(:focus-visible))) > :not(.dv-note-btn):where(:not(.grounding-btn)),
+  #v-collie .say.has-grounding .msg:not(.show-time) .msg-acts:where(:not(:has(:focus-visible))) > :not(.dv-note-btn):where(:not(.grounding-btn)) {
     transform: translateX(-4px);
     transition:
       transform 110ms ease-out,
@@ -1831,8 +1836,10 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
     transform: none;
     transition: color .14s ease, background-color .14s ease;
   }
-  #v-collie .say:is(.has-claps, .has-downvote, .has-copy-open) .msg.show-time .msg-acts > :not(.dv-note-btn),
-  #v-collie .say:is(.has-claps, .has-downvote, .has-copy-open) .msg-acts:has(:focus-visible) > :not(.dv-note-btn) {
+  #v-collie .say:is(.has-claps, .has-downvote, .has-copy-open) .msg.show-time .msg-acts > :not(.dv-note-btn):where(:not(.grounding-btn)),
+  #v-collie .say:is(.has-claps, .has-downvote, .has-copy-open) .msg-acts:has(:focus-visible) > :not(.dv-note-btn):where(:not(.grounding-btn)),
+  #v-collie .say.has-grounding .msg.show-time .msg-acts > :not(.dv-note-btn):where(:not(.grounding-btn)),
+  #v-collie .say.has-grounding .msg-acts:has(:focus-visible) > :not(.dv-note-btn):where(:not(.grounding-btn)) {
     transform: none;
     transition:
       transform 160ms var(--ease-out-expo, cubic-bezier(.22, 1, .36, 1)),
@@ -2600,6 +2607,10 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
 }
 #v-collie .thread > :is(.mine, .say:not(.working-row)) + .say.is-topic-switch:not(.cont).in-active-thread::before {
   top: calc(var(--say-cont-pt, 24px) + 4px);
+}
+/* Hide the following message's top hairline while this row's inline comment is open */
+#v-collie .thread > :is(.say, .mine):has(> .msg > form.reply-inline.is-comment:not([hidden]), > form.reply-inline.is-comment:not([hidden])) + .say:is(.cont, .is-topic-switch)::after {
+  opacity: 0;
 }
 @media (forced-colors: active) {
   #v-collie .thread > :is(.mine, .say:not(.working-row)) + .say.is-topic-switch:not(.cont)::after {
@@ -3743,39 +3754,63 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
 .super-jump.stage-unread svg { width: 14px; height: 14px; color: var(--attn); }
 .super-jump.stage-unread-up svg { transform: rotate(180deg); }
 .super-jump.stage-return {
+  bottom: calc(100% + 12px);
   width: auto;
   min-width: 34px;
-  height: 32px;
-  padding: 0 11px 0 13px;
+  height: 31px;
+  padding: 0 15px 0 16px;
+  border: 0;
   border-radius: 999px;
   display: inline-flex;
   flex-direction: row-reverse;
   align-items: center;
   justify-content: center;
-  gap: 5px;
-  border-color: var(--line-2);
-  background: color-mix(in oklab, var(--bg) 96%, var(--bg-2));
+  gap: 6px;
+  background: color-mix(in oklab, var(--bg) 97%, var(--bg-2));
   color: var(--fg);
-  box-shadow: none;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, .09), 0 1px 4px rgba(0, 0, 0, .045);
+}
+@starting-style {
+  .super-jump.stage-return {
+    opacity: 0;
+    translate: -50% 4px;
+    scale: 1;
+  }
+}
+.super-jump.stage-return:where([hidden], [data-closing]) {
+  opacity: 0;
+  translate: -50% 4px;
+  scale: 1;
+  transition-duration: 150ms;
 }
 :root[data-theme="dark"] .super-jump.stage-return {
-  background: color-mix(in oklab, var(--bg-2) 96%, var(--bg-3));
-  border-color: var(--line-2);
-  box-shadow: none;
+  background: color-mix(in srgb, var(--fg) 10%, var(--bg-2));
+  box-shadow: 0 4px 18px rgba(0, 0, 0, .55), 0 1px 4px rgba(0, 0, 0, .38);
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) .super-jump.stage-return {
-    background: color-mix(in oklab, var(--bg-2) 96%, var(--bg-3));
-    border-color: var(--line-2);
-    box-shadow: none;
+    background: color-mix(in srgb, var(--fg) 10%, var(--bg-2));
+    box-shadow: 0 4px 18px rgba(0, 0, 0, .55), 0 1px 4px rgba(0, 0, 0, .38);
   }
 }
-.super-jump.stage-return:hover { background: var(--bg-2); border-color: var(--fg-3); box-shadow: none; }
-:root[data-theme="dark"] .super-jump.stage-return:hover { background: var(--bg-3); border-color: var(--fg-3); box-shadow: none; }
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) .super-jump.stage-return:hover { background: var(--bg-3); border-color: var(--fg-3); box-shadow: none; }
+.super-jump.stage-return:hover {
+  background: var(--bg);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, .12), 0 2px 5px rgba(0, 0, 0, .055);
 }
-.super-jump.stage-return svg { width: 14px; height: 14px; color: var(--fg-2); }
+:root[data-theme="dark"] .super-jump.stage-return:hover {
+  background: color-mix(in srgb, var(--fg) 14%, var(--bg-2));
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .62), 0 2px 6px rgba(0, 0, 0, .42);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .super-jump.stage-return:hover {
+    background: color-mix(in srgb, var(--fg) 14%, var(--bg-2));
+    box-shadow: 0 8px 24px rgba(0, 0, 0, .62), 0 2px 6px rgba(0, 0, 0, .42);
+  }
+}
+@media (forced-colors: active) {
+  .super-jump.stage-return { border: 1px solid ButtonBorder; }
+}
+.super-jump.stage-return svg { width: 13px; height: 13px; color: var(--fg-3); }
 .super-jump.stage-return:hover svg { color: var(--fg); }
 .super-jump.stage-return-up svg { transform: rotate(180deg); }
 .super-jump .sj-badge {
@@ -3843,8 +3878,8 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
   border-radius: 0;
   background: transparent;
   color: inherit;
-  font: 500 12.5px/1 var(--sans);
-  letter-spacing: -0.01em;
+  font: 500 12px/1 var(--sans);
+  letter-spacing: 0.005em;
   box-shadow: none;
 }
 :root[data-theme="dark"] .super-jump.stage-return .sj-badge { box-shadow: none; }
@@ -3883,8 +3918,9 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
 }
 @media (prefers-reduced-motion: reduce) {
   .super-jump { translate: -50% 0; scale: 1; transition-duration: 90ms; }
-  @starting-style { .super-jump { translate: -50% 0; scale: 1; } }
-  .super-jump:where([hidden], [data-closing]) { translate: -50% 0; scale: 1; }
+  @starting-style { .super-jump, .super-jump.stage-return { translate: -50% 0; scale: 1; } }
+  .super-jump:where([hidden], [data-closing]),
+  .super-jump.stage-return:where([hidden], [data-closing]) { translate: -50% 0; scale: 1; transition-duration: 90ms; }
   #v-collie:is(.is-inline-focus, :has(#super-thread form.reply-inline[data-inline-box]:not([hidden]):focus-within)) #super-jump {
     translate: -50% 0;
     scale: 1;
@@ -3906,15 +3942,27 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
     bottom: calc(100% + 10px);
     translate: -50% 0;
   }
+  .super-jump.stage-return {
+    bottom: calc(100% + 12px);
+  }
   @starting-style {
     .super-jump {
       opacity: 0;
       translate: -50% 7px;
       scale: .92;
     }
+    .super-jump.stage-return {
+      opacity: 0;
+      translate: -50% 4px;
+      scale: 1;
+    }
   }
   .super-jump:where([hidden], [data-closing]) {
     translate: -50% 7px;
+  }
+  .super-jump.stage-return:where([hidden], [data-closing]) {
+    translate: -50% 4px;
+    scale: 1;
   }
   /* Narrow mobile reply / typing state: hide bare jump-to-bottom circle (keep
      new-message / unread pills) and collapsed pending bar so bottom chrome
@@ -3933,8 +3981,9 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
 }
 @media (max-width: 760px) and (prefers-reduced-motion: reduce) {
   .super-jump,
-  .super-jump:where([hidden], [data-closing]) { translate: -50% 0; scale: 1; }
-  @starting-style { .super-jump { translate: -50% 0; scale: 1; } }
+  .super-jump:where([hidden], [data-closing]),
+  .super-jump.stage-return:where([hidden], [data-closing]) { translate: -50% 0; scale: 1; }
+  @starting-style { .super-jump, .super-jump.stage-return { translate: -50% 0; scale: 1; } }
   #super-composer:has(#super-input:focus, #re-draft:not([hidden])) > #super-jump:not(.has-lock-new, .has-unread, .stage-unread) {
     translate: -50% 0;
     scale: 1;
@@ -4998,7 +5047,7 @@ dialog.chat-delete { box-sizing: border-box; width: min(420px, 92vw); max-height
     visibility: visible;
     pointer-events: none;
   }
-  #v-collie .viewer.chatbg.is-scrolling .say.has-grounding:hover .msg:not(.show-time) .msg-acts:not(:has(:focus-visible)) > :not(.dv-note-btn) {
+  #v-collie .viewer.chatbg.is-scrolling .say.has-grounding:hover .msg:not(.show-time):not(:has(> .reply-inline.is-comment)) .msg-acts:not(:has(:focus-visible)) > :not(.dv-note-btn) {
     opacity: 0;
     pointer-events: none;
   }
@@ -5103,6 +5152,15 @@ dialog.chat-delete { box-sizing: border-box; width: min(420px, 92vw); max-height
     visibility: visible;
     pointer-events: auto;
     transform: none;
+  }
+  #v-collie .say.has-grounding .msg.show-time .msg-acts > .act-sep:not(.grounding-btn),
+  #v-collie .say.has-grounding .msg-acts:has(:focus-visible) > .act-sep:not(.grounding-btn) {
+    opacity: .72;
+    pointer-events: none;
+  }
+  #v-collie .say.has-grounding .msg.show-time .msg-acts > .t:not(.grounding-btn),
+  #v-collie .say.has-grounding .msg-acts:has(:focus-visible) > .t:not(.grounding-btn) {
+    opacity: .82;
   }
   #v-collie .say.has-grounding .msg.show-time .msg-acts > .grounding-btn,
   #v-collie .say.has-grounding .msg-acts:has(:focus-visible) > .grounding-btn {

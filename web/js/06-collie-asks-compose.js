@@ -1590,7 +1590,8 @@
     if (!id || openInlineDecisionId !== id) return;
     const sc = !opts.inDrawer && view === "collie" ? viewScroller("collie") : null;
     const isComment = !opts.inDrawer && !!$("#super-thread")?.querySelector?.(`form.reply-inline.is-comment[data-inline-box="${CSS.escape(id)}"]`);
-    const keepSnap = sc && (isComment || !isCollieNearBottom(sc))
+    const wasNearBottom = !!(sc && !anchorWin && isCollieNearBottom(sc));
+    const keepSnap = sc && !wasNearBottom && (isComment || !isCollieNearBottom(sc))
       ? (captureEntryAnchor(sc, id) || captureColliePos(sc))
       : null;
     if (keepSnap) keepSnap.atBottom = false;
@@ -1598,8 +1599,15 @@
     clearCollieInlineFocusHold();
     openInlineDecisionId = null;
     lastInlineFocusMeta = null;
+    if (isInlineInputEl(document.activeElement)) document.activeElement.blur?.();
     renderSuper(keepSnap ? { restore: keepSnap, once: true } : undefined);
-    if (!opts.inDrawer) syncCollieInlineFocus({ forceClear: true });
+    if (!opts.inDrawer) {
+      syncCollieInlineFocus({ forceClear: true });
+      if (wasNearBottom && sc && !anchorWin && isCollieNearBottom(sc)) {
+        ScrollController.armBottomStick({ clearRestore: true });
+      }
+      updateSuperJump();
+    }
     if (activeThreadRoot) syncThreadDrawer();
     if (opts.restoreFocus) {
       const scope = opts.inDrawer ? $("#td-list") : $("#super-thread");
@@ -1707,9 +1715,10 @@
       setReply(null);
     }
     const opening = openInlineDecisionId !== id;
+    const wasNearBottom = !opening && !!(sc && !anchorWin && isCollieNearBottom(sc));
     // Lock the reading position on the card itself: opening or closing the
     // input never chases the bottom and never moves the comment button.
-    const keepSnap = sc ? (captureEntryAnchor(sc, id, { pinScreen: true }) || captureColliePos(sc)) : null;
+    const keepSnap = sc && (opening || !wasNearBottom) ? (captureEntryAnchor(sc, id, { pinScreen: true }) || captureColliePos(sc)) : null;
     if (keepSnap) keepSnap.atBottom = false;
     if (opening) {
       ScrollController.cancelInitialAnchor();
@@ -1719,9 +1728,14 @@
     if (!opening) clearCollieInlineFocusHold();
     openInlineDecisionId = opening ? id : null;
     lastInlineFocusMeta = null;
+    if (!opening && isInlineInputEl(document.activeElement)) document.activeElement.blur?.();
     renderSuper(keepSnap ? { restore: keepSnap, once: true } : undefined);
     if (!opening) {
       syncCollieInlineFocus({ forceClear: true });
+      if (wasNearBottom && sc && !anchorWin && isCollieNearBottom(sc)) {
+        ScrollController.armBottomStick({ clearRestore: true });
+      }
+      updateSuperJump();
       btn?.focus?.({ preventScroll: true });
       return;
     }
@@ -2505,22 +2519,24 @@
       closeInlineDecision(id, { inDrawer: !!inp.closest?.("#thread-drawer"), restoreFocus: true });
     }
   });
-  // Clicking outside an open decision-card inline box collapses it cleanly
-  // (drafts and files remain persisted with the draft dot on the toggle pill).
+  // Clicking outside an open inline comment or decision-card inline box collapses
+  // it cleanly and unlocks auto-scroll (drafts & files remain persisted with the draft dot).
   document.addEventListener("click", (ev) => {
     if (!openInlineDecisionId || ev.defaultPrevented) return;
     if (window.getSelection?.()?.toString?.().trim()) return;
     const t = ev.target;
     if (t?.tagName === "INPUT" && t.type === "file") return;
-    if (t?.closest?.("form.reply-inline[data-inline-box], [data-toggle-inline], .reply-opt")) return;
+    if (t?.closest?.("form.reply-inline[data-inline-box], [data-toggle-inline], .reply-opt, .re-btn[data-re], .sel-quote-pop, .sel-quote-bar, #super-jump.has-lock-new")) return;
     const escId = typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape(openInlineDecisionId) : openInlineDecisionId;
     const sel = `form.reply-inline[data-inline-box="${escId}"]`;
     const boxes = [
       ...($("#super-thread")?.querySelectorAll?.(sel) || []),
       ...($("#td-list")?.querySelectorAll?.(sel) || []),
     ];
-    const openBox = boxes.find((b) => b && !b.hidden && !b.classList?.contains?.("is-comment"));
+    const openBox = boxes.find((b) => b && !b.hidden);
     if (!openBox) return;
+    const inp = openBox.querySelector?.("[data-inline-input]");
+    if (inp && String(inp.value || "").trim()) setInlineDraft(openInlineDecisionId, inp.value);
     closeInlineDecision(openInlineDecisionId, { inDrawer: !!openBox.closest?.("#thread-drawer"), restoreFocus: false });
   });
 

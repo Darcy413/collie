@@ -3221,12 +3221,16 @@ html.is-idle .td-wk-phrase {
   #v-collie .mine .msg-acts:focus-within {
     transition: opacity 150ms ease-out, visibility 0ms linear 0ms;
   }
-  #v-collie .say:is(.has-claps, .has-downvote, .has-copy-open) .msg-acts > :not(.dv-note-btn):not(.copy-open-btn) {
+  #v-collie .say:is(.has-claps, .has-downvote, .has-copy-open) .msg-acts > :not(.dv-note-btn):not(.copy-open-btn):where(:not(.grounding-btn)),
+  #v-collie .say.has-grounding .msg-acts > :not(.dv-note-btn):not(.copy-open-btn):where(:not(.grounding-btn)) {
     transition: opacity 110ms ease-out, background-color 140ms ease, color 140ms ease;
   }
-  #v-collie .say:is(.has-claps, .has-downvote, .has-copy-open):hover .msg-acts > :not(.dv-note-btn):not(.copy-open-btn),
-  #v-collie .say:is(.has-claps, .has-downvote, .has-copy-open) .msg.show-time .msg-acts > :not(.dv-note-btn):not(.copy-open-btn),
-  #v-collie .say:is(.has-claps, .has-downvote, .has-copy-open) .msg-acts:has(:focus-visible) > :not(.dv-note-btn):not(.copy-open-btn) {
+  #v-collie .say:is(.has-claps, .has-downvote, .has-copy-open):hover .msg-acts > :not(.dv-note-btn):not(.copy-open-btn):where(:not(.grounding-btn)),
+  #v-collie .say:is(.has-claps, .has-downvote, .has-copy-open) .msg.show-time .msg-acts > :not(.dv-note-btn):not(.copy-open-btn):where(:not(.grounding-btn)),
+  #v-collie .say:is(.has-claps, .has-downvote, .has-copy-open) .msg-acts:has(:focus-visible) > :not(.dv-note-btn):not(.copy-open-btn):where(:not(.grounding-btn)),
+  #v-collie .say.has-grounding:hover .msg-acts > :not(.dv-note-btn):not(.copy-open-btn):where(:not(.grounding-btn)),
+  #v-collie .say.has-grounding .msg.show-time .msg-acts > :not(.dv-note-btn):not(.copy-open-btn):where(:not(.grounding-btn)),
+  #v-collie .say.has-grounding .msg-acts:has(:focus-visible) > :not(.dv-note-btn):not(.copy-open-btn):where(:not(.grounding-btn)) {
     transition: opacity 140ms ease-out, background-color 140ms ease, color 140ms ease;
   }
   #v-collie .say.has-downvote:not(.has-claps) .msg-acts > .clap-btn,
@@ -3913,7 +3917,8 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
       opacity 150ms ease-out,
       visibility 0ms linear 0ms;
   }
-  #v-collie .say:is(.has-claps, .has-downvote, .has-copy-open) .msg:not(.show-time) .msg-acts:where(:not(:has(:focus-visible))) > :not(.dv-note-btn) {
+  #v-collie .say:is(.has-claps, .has-downvote, .has-copy-open) .msg:not(.show-time) .msg-acts:where(:not(:has(:focus-visible))) > :not(.dv-note-btn):where(:not(.grounding-btn)),
+  #v-collie .say.has-grounding .msg:not(.show-time) .msg-acts:where(:not(:has(:focus-visible))) > :not(.dv-note-btn):where(:not(.grounding-btn)) {
     transform: translateX(-4px);
     transition:
       transform 110ms ease-out,
@@ -3926,8 +3931,10 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
     transform: none;
     transition: color .14s ease, background-color .14s ease;
   }
-  #v-collie .say:is(.has-claps, .has-downvote, .has-copy-open) .msg.show-time .msg-acts > :not(.dv-note-btn),
-  #v-collie .say:is(.has-claps, .has-downvote, .has-copy-open) .msg-acts:has(:focus-visible) > :not(.dv-note-btn) {
+  #v-collie .say:is(.has-claps, .has-downvote, .has-copy-open) .msg.show-time .msg-acts > :not(.dv-note-btn):where(:not(.grounding-btn)),
+  #v-collie .say:is(.has-claps, .has-downvote, .has-copy-open) .msg-acts:has(:focus-visible) > :not(.dv-note-btn):where(:not(.grounding-btn)),
+  #v-collie .say.has-grounding .msg.show-time .msg-acts > :not(.dv-note-btn):where(:not(.grounding-btn)),
+  #v-collie .say.has-grounding .msg-acts:has(:focus-visible) > :not(.dv-note-btn):where(:not(.grounding-btn)) {
     transform: none;
     transition:
       transform 160ms var(--ease-out-expo, cubic-bezier(.22, 1, .36, 1)),
@@ -4695,6 +4702,10 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
 }
 #v-collie .thread > :is(.mine, .say:not(.working-row)) + .say.is-topic-switch:not(.cont).in-active-thread::before {
   top: calc(var(--say-cont-pt, 24px) + 4px);
+}
+/* Hide the following message's top hairline while this row's inline comment is open */
+#v-collie .thread > :is(.say, .mine):has(> .msg > form.reply-inline.is-comment:not([hidden]), > form.reply-inline.is-comment:not([hidden])) + .say:is(.cont, .is-topic-switch)::after {
+  opacity: 0;
 }
 @media (forced-colors: active) {
   #v-collie .thread > :is(.mine, .say:not(.working-row)) + .say.is-topic-switch:not(.cont)::after {
@@ -5838,39 +5849,63 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
 .super-jump.stage-unread svg { width: 14px; height: 14px; color: var(--attn); }
 .super-jump.stage-unread-up svg { transform: rotate(180deg); }
 .super-jump.stage-return {
+  bottom: calc(100% + 12px);
   width: auto;
   min-width: 34px;
-  height: 32px;
-  padding: 0 11px 0 13px;
+  height: 31px;
+  padding: 0 15px 0 16px;
+  border: 0;
   border-radius: 999px;
   display: inline-flex;
   flex-direction: row-reverse;
   align-items: center;
   justify-content: center;
-  gap: 5px;
-  border-color: var(--line-2);
-  background: color-mix(in oklab, var(--bg) 96%, var(--bg-2));
+  gap: 6px;
+  background: color-mix(in oklab, var(--bg) 97%, var(--bg-2));
   color: var(--fg);
-  box-shadow: none;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, .09), 0 1px 4px rgba(0, 0, 0, .045);
+}
+@starting-style {
+  .super-jump.stage-return {
+    opacity: 0;
+    translate: -50% 4px;
+    scale: 1;
+  }
+}
+.super-jump.stage-return:where([hidden], [data-closing]) {
+  opacity: 0;
+  translate: -50% 4px;
+  scale: 1;
+  transition-duration: 150ms;
 }
 :root[data-theme="dark"] .super-jump.stage-return {
-  background: color-mix(in oklab, var(--bg-2) 96%, var(--bg-3));
-  border-color: var(--line-2);
-  box-shadow: none;
+  background: color-mix(in srgb, var(--fg) 10%, var(--bg-2));
+  box-shadow: 0 4px 18px rgba(0, 0, 0, .55), 0 1px 4px rgba(0, 0, 0, .38);
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) .super-jump.stage-return {
-    background: color-mix(in oklab, var(--bg-2) 96%, var(--bg-3));
-    border-color: var(--line-2);
-    box-shadow: none;
+    background: color-mix(in srgb, var(--fg) 10%, var(--bg-2));
+    box-shadow: 0 4px 18px rgba(0, 0, 0, .55), 0 1px 4px rgba(0, 0, 0, .38);
   }
 }
-.super-jump.stage-return:hover { background: var(--bg-2); border-color: var(--fg-3); box-shadow: none; }
-:root[data-theme="dark"] .super-jump.stage-return:hover { background: var(--bg-3); border-color: var(--fg-3); box-shadow: none; }
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) .super-jump.stage-return:hover { background: var(--bg-3); border-color: var(--fg-3); box-shadow: none; }
+.super-jump.stage-return:hover {
+  background: var(--bg);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, .12), 0 2px 5px rgba(0, 0, 0, .055);
 }
-.super-jump.stage-return svg { width: 14px; height: 14px; color: var(--fg-2); }
+:root[data-theme="dark"] .super-jump.stage-return:hover {
+  background: color-mix(in srgb, var(--fg) 14%, var(--bg-2));
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .62), 0 2px 6px rgba(0, 0, 0, .42);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .super-jump.stage-return:hover {
+    background: color-mix(in srgb, var(--fg) 14%, var(--bg-2));
+    box-shadow: 0 8px 24px rgba(0, 0, 0, .62), 0 2px 6px rgba(0, 0, 0, .42);
+  }
+}
+@media (forced-colors: active) {
+  .super-jump.stage-return { border: 1px solid ButtonBorder; }
+}
+.super-jump.stage-return svg { width: 13px; height: 13px; color: var(--fg-3); }
 .super-jump.stage-return:hover svg { color: var(--fg); }
 .super-jump.stage-return-up svg { transform: rotate(180deg); }
 .super-jump .sj-badge {
@@ -5938,8 +5973,8 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
   border-radius: 0;
   background: transparent;
   color: inherit;
-  font: 500 12.5px/1 var(--sans);
-  letter-spacing: -0.01em;
+  font: 500 12px/1 var(--sans);
+  letter-spacing: 0.005em;
   box-shadow: none;
 }
 :root[data-theme="dark"] .super-jump.stage-return .sj-badge { box-shadow: none; }
@@ -5978,8 +6013,9 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
 }
 @media (prefers-reduced-motion: reduce) {
   .super-jump { translate: -50% 0; scale: 1; transition-duration: 90ms; }
-  @starting-style { .super-jump { translate: -50% 0; scale: 1; } }
-  .super-jump:where([hidden], [data-closing]) { translate: -50% 0; scale: 1; }
+  @starting-style { .super-jump, .super-jump.stage-return { translate: -50% 0; scale: 1; } }
+  .super-jump:where([hidden], [data-closing]),
+  .super-jump.stage-return:where([hidden], [data-closing]) { translate: -50% 0; scale: 1; transition-duration: 90ms; }
   #v-collie:is(.is-inline-focus, :has(#super-thread form.reply-inline[data-inline-box]:not([hidden]):focus-within)) #super-jump {
     translate: -50% 0;
     scale: 1;
@@ -6001,15 +6037,27 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
     bottom: calc(100% + 10px);
     translate: -50% 0;
   }
+  .super-jump.stage-return {
+    bottom: calc(100% + 12px);
+  }
   @starting-style {
     .super-jump {
       opacity: 0;
       translate: -50% 7px;
       scale: .92;
     }
+    .super-jump.stage-return {
+      opacity: 0;
+      translate: -50% 4px;
+      scale: 1;
+    }
   }
   .super-jump:where([hidden], [data-closing]) {
     translate: -50% 7px;
+  }
+  .super-jump.stage-return:where([hidden], [data-closing]) {
+    translate: -50% 4px;
+    scale: 1;
   }
   /* Narrow mobile reply / typing state: hide bare jump-to-bottom circle (keep
      new-message / unread pills) and collapsed pending bar so bottom chrome
@@ -6028,8 +6076,9 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
 }
 @media (max-width: 760px) and (prefers-reduced-motion: reduce) {
   .super-jump,
-  .super-jump:where([hidden], [data-closing]) { translate: -50% 0; scale: 1; }
-  @starting-style { .super-jump { translate: -50% 0; scale: 1; } }
+  .super-jump:where([hidden], [data-closing]),
+  .super-jump.stage-return:where([hidden], [data-closing]) { translate: -50% 0; scale: 1; }
+  @starting-style { .super-jump, .super-jump.stage-return { translate: -50% 0; scale: 1; } }
   #super-composer:has(#super-input:focus, #re-draft:not([hidden])) > #super-jump:not(.has-lock-new, .has-unread, .stage-unread) {
     translate: -50% 0;
     scale: 1;
@@ -7093,7 +7142,7 @@ dialog.chat-delete { box-sizing: border-box; width: min(420px, 92vw); max-height
     visibility: visible;
     pointer-events: none;
   }
-  #v-collie .viewer.chatbg.is-scrolling .say.has-grounding:hover .msg:not(.show-time) .msg-acts:not(:has(:focus-visible)) > :not(.dv-note-btn) {
+  #v-collie .viewer.chatbg.is-scrolling .say.has-grounding:hover .msg:not(.show-time):not(:has(> .reply-inline.is-comment)) .msg-acts:not(:has(:focus-visible)) > :not(.dv-note-btn) {
     opacity: 0;
     pointer-events: none;
   }
@@ -7198,6 +7247,15 @@ dialog.chat-delete { box-sizing: border-box; width: min(420px, 92vw); max-height
     visibility: visible;
     pointer-events: auto;
     transform: none;
+  }
+  #v-collie .say.has-grounding .msg.show-time .msg-acts > .act-sep:not(.grounding-btn),
+  #v-collie .say.has-grounding .msg-acts:has(:focus-visible) > .act-sep:not(.grounding-btn) {
+    opacity: .72;
+    pointer-events: none;
+  }
+  #v-collie .say.has-grounding .msg.show-time .msg-acts > .t:not(.grounding-btn),
+  #v-collie .say.has-grounding .msg-acts:has(:focus-visible) > .t:not(.grounding-btn) {
+    opacity: .82;
   }
   #v-collie .say.has-grounding .msg.show-time .msg-acts > .grounding-btn,
   #v-collie .say.has-grounding .msg-acts:has(:focus-visible) > .grounding-btn {
@@ -18885,9 +18943,9 @@ html.is-idle .np-skel-bar { animation: none; }
 }
 .reply-inline {
   --ri-fs: 13.5px;
-  --ri-lh: 1.55;
+  --ri-lh: 1.5;
   --ri-min-h: 24px;
-  --ri-pad: 2px 0 2px;
+  --ri-pad: 2px 0 1px;
   display: flex; flex-direction: column; align-items: stretch; gap: 6px;
   width: min(100%, 400px);
   flex: 0 1 400px;
@@ -18895,21 +18953,42 @@ html.is-idle .np-skel-bar { animation: none; }
   min-width: 0;
   box-sizing: border-box;
   min-block-size: 0;
-  padding: 0;
-  border: 0; border-radius: 0;
-  background: transparent;
+  padding: 4px 6px 4px 12px;
+  border: 0; border-radius: 11px;
+  background: color-mix(in srgb, var(--fg) 3.6%, var(--bg));
   box-shadow: none;
   overflow-anchor: none;
+  transition: background-color .16s ease;
 }
-.reply-inline.is-multiline,
-.reply-inline.has-files { border-radius: 0; }
+.reply-inline:focus-within {
+  background: color-mix(in srgb, var(--fg) 6.4%, var(--bg));
+}
+:root[data-theme="dark"] .reply-inline {
+  background: color-mix(in srgb, var(--fg) 5.0%, var(--bg));
+}
+:root[data-theme="dark"] .reply-inline:focus-within {
+  background: color-mix(in srgb, var(--fg) 9.2%, var(--bg));
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .reply-inline {
+    background: color-mix(in srgb, var(--fg) 5.0%, var(--bg));
+  }
+  :root:not([data-theme="light"]) .reply-inline:focus-within {
+    background: color-mix(in srgb, var(--fg) 9.2%, var(--bg));
+  }
+}
+.reply-inline.is-drop {
+  background: color-mix(in srgb, var(--fg) 7.8%, var(--bg));
+}
+@media (forced-colors: active) {
+  .reply-inline { border: 1px solid CanvasText; }
+}
 .ri-row {
   display: flex; align-items: flex-end; gap: 4px; min-width: 0; width: 100%;
-  padding: 1px 0 6px;
-  border-bottom: 1px solid var(--line);
-  transition: border-color .15s ease;
+  min-block-size: 24px;
+  padding: 0;
+  border-bottom: 0;
 }
-.reply-inline:focus-within .ri-row { border-bottom-color: var(--line-2); }
 .ri-files {
   display: flex; flex-wrap: wrap; gap: 6px; padding: 4px 4px 2px 0;
 }
@@ -18933,31 +19012,32 @@ html.is-idle .np-skel-bar { animation: none; }
 .reply-inline-attach {
   display: inline-grid; place-items: center;
   width: 24px; height: 24px; padding: 0; border: 0; border-radius: 999px;
-  background: transparent; color: var(--fg-3); flex: none; cursor: pointer;
-  transition: background .12s, color .12s;
+  background: transparent; color: var(--fg-3); opacity: .42; flex: none; cursor: pointer;
+  transition: opacity .15s ease, background .12s, color .12s;
 }
+.reply-inline:focus-within .reply-inline-attach { opacity: .58; }
 .reply-inline-attach svg { width: 15px; height: 15px; stroke-width: 1.6; }
-.reply-inline-attach:hover { background: var(--bg-3); color: var(--fg); }
+.reply-inline-attach:hover, .reply-inline-attach:focus-visible { background: color-mix(in srgb, var(--fg) 8%, transparent); color: var(--fg); opacity: 1; }
 .reply-inline-attach:focus-visible { outline: 2px solid var(--fg-3); outline-offset: 1px; }
 .ri-ta-wrap { flex: 1 1 auto; min-width: 0; display: block; }
 .ri-ta {
   display: block; width: 100%;
   field-sizing: content; height: auto;
   min-block-size: var(--ri-min-h, 24px); max-block-size: 120px;
-  padding: var(--ri-pad, 2px 0 2px); border: 0; border-radius: 0;
+  padding: var(--ri-pad, 2px 0 1px); border: 0; border-radius: 0;
   background: transparent; resize: none; outline: none; box-shadow: none;
-  font: var(--ri-fs, 13.5px)/var(--ri-lh, 1.55) var(--sans); color: var(--fg);
+  font: var(--ri-fs, 13.5px)/var(--ri-lh, 1.5) var(--sans); color: var(--fg);
   overflow-x: hidden; overflow-y: auto;
   overflow-wrap: break-word; word-break: normal;
 }
 .ri-ta:hover, .ri-ta:focus, .ri-ta:focus-visible { border: 0; box-shadow: none; outline: none; }
-.ri-ta::placeholder { color: var(--fg-3); }
+.ri-ta::placeholder { color: color-mix(in oklab, var(--fg-3) 82%, transparent); }
 @supports not (field-sizing: content) {
   .ri-ta-wrap { display: grid; }
   .ri-ta-wrap::after, .ri-ta-wrap > .ri-ta {
     grid-area: 1 / 1 / 2 / 2;
-    font: var(--ri-fs, 13.5px)/var(--ri-lh, 1.55) var(--sans);
-    padding: var(--ri-pad, 2px 0 2px);
+    font: var(--ri-fs, 13.5px)/var(--ri-lh, 1.5) var(--sans);
+    padding: var(--ri-pad, 2px 0 1px);
     min-block-size: var(--ri-min-h, 24px); max-block-size: 120px;
     min-width: 0;
     overflow-wrap: break-word; word-break: normal;
@@ -18985,9 +19065,10 @@ html.is-idle .np-skel-bar { animation: none; }
 .reply-inline-send:not(:disabled):active { transform: scale(.94); }
 .reply-inline-send:focus-visible { outline: 2px solid var(--fg-3); outline-offset: 1px; }
 .reply-inline-send:disabled {
-  background: transparent; color: var(--fg-3); opacity: .4;
+  background: transparent; color: var(--fg-3); opacity: .26;
   cursor: default;
 }
+.reply-inline:focus-within .reply-inline-send:disabled { opacity: .34; }
 @media (max-width: 760px) {
   .reply-more-btn { border-radius: 18px; }
   .reply-opt.reply-opt-delegate { border-radius: 18px; white-space: nowrap; }
@@ -18997,9 +19078,12 @@ html.is-idle .np-skel-bar { animation: none; }
   .reply-opt.reply-opt-delegate { min-block-size: 44px; padding: 9px 12px; font-size: 13.5px; border-radius: 18px; }
   .reply-opt.reply-opt-delegate .reply-delegate-paw { width: 14px; height: 14px; }
   .reply-inline {
-    --ri-fs: 16px; --ri-min-h: 28px; --ri-pad: 3px 0;
+    --ri-fs: 16px; --ri-lh: 1.45; --ri-min-h: 32px; --ri-pad: 4px 0;
+    padding: 6px 6px 6px 13px;
+    border-radius: 14px;
   }
-  .ri-ta { font-size: 16px; min-block-size: 28px; padding: 3px 0; }
+  .ri-row { min-block-size: 32px; }
+  .ri-ta { font-size: 16px; line-height: 1.45; min-block-size: 32px; padding: 4px 0; }
   .ri-acts { gap: 6px; }
   .reply-inline-send, .reply-inline-attach { position: relative; width: 32px; height: 32px; }
   .reply-inline-send::after, .reply-inline-attach::after { content: ""; position: absolute; inset: -6px; }
@@ -19282,6 +19366,16 @@ html.is-idle .np-skel-bar { animation: none; }
 #v-collie .say:not(:hover) .msg.assistant:not(.show-time):has(> .msg-acts .re-btn.has-draft) > .msg-acts:not(:focus-within) > :not(.re-btn) {
   opacity: 0; pointer-events: none;
 }
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  #v-collie .say :where(.msg.assistant:has(> .msg-acts .re-btn.has-draft)) > .msg-acts > :not(.re-btn):where(:not(.dv-note-btn):not(.copy-open-btn):not(.grounding-btn)) {
+    transition: opacity 110ms ease-out, background-color 140ms ease, color 140ms ease;
+  }
+  #v-collie .say:hover :where(.msg.assistant:has(> .msg-acts .re-btn.has-draft)) > .msg-acts > :not(.re-btn):where(:not(.dv-note-btn):not(.copy-open-btn):not(.grounding-btn)),
+  #v-collie .say :where(.msg.assistant.show-time:has(> .msg-acts .re-btn.has-draft)) > .msg-acts > :not(.re-btn):where(:not(.dv-note-btn):not(.copy-open-btn):not(.grounding-btn)),
+  #v-collie .say :where(.msg.assistant:has(> .msg-acts .re-btn.has-draft)) > .msg-acts:focus-within > :not(.re-btn):where(:not(.dv-note-btn):not(.copy-open-btn):not(.grounding-btn)) {
+    transition: opacity 140ms ease-out, background-color 140ms ease, color 140ms ease;
+  }
+}
 @media (hover: none) {
   #v-collie .say .msg.assistant:not(.show-time):has(> .msg-acts .re-btn.has-draft) > .msg-acts:not(:has(:focus-visible)) {
     opacity: 1; visibility: visible; pointer-events: none; transform: none;
@@ -19291,6 +19385,25 @@ html.is-idle .np-skel-bar { animation: none; }
   }
   #v-collie .say .msg.assistant:not(.show-time):has(> .msg-acts .re-btn.has-draft) > .msg-acts > .re-btn.has-draft {
     opacity: 1; visibility: visible; pointer-events: auto;
+  }
+}
+@media (hover: none) and (prefers-reduced-motion: no-preference) {
+  #v-collie .say :where(.msg.assistant:not(.show-time):has(> .msg-acts .re-btn.has-draft)) > .msg-acts:where(:not(:has(:focus-visible))) > :not(.re-btn):where(:not(.dv-note-btn):not(.grounding-btn)) {
+    transform: translateX(-4px);
+    transition:
+      transform 110ms ease-out,
+      opacity 100ms ease-out,
+      visibility 0ms linear 110ms;
+  }
+  #v-collie .say :where(.msg.assistant.show-time:has(> .msg-acts .re-btn.has-draft)) > .msg-acts > :not(.re-btn):where(:not(.dv-note-btn):not(.grounding-btn)),
+  #v-collie .say :where(.msg.assistant:has(> .msg-acts .re-btn.has-draft)) > .msg-acts:has(:focus-visible) > :not(.re-btn):where(:not(.dv-note-btn):not(.grounding-btn)) {
+    transform: none;
+    transition:
+      transform 160ms var(--ease-out-expo, cubic-bezier(.22, 1, .36, 1)),
+      opacity 140ms ease-out,
+      visibility 0ms linear 0ms,
+      color .14s ease,
+      background-color .14s ease;
   }
 }
 .msg-acts button.re-btn { position: relative; }
@@ -19333,17 +19446,13 @@ html.is-idle .np-skel-bar { animation: none; }
   }
 }
 
-/* Unified input primitive: form.reply-inline language, borderless with a 1px underline */
+/* Unified input primitive: frameless soft tinted paper surface (zero lines, zero focus ring) */
 .reply-inline.is-comment {
   position: relative;
-  width: min(100%, 640px); flex: none; max-width: 100%;
+  width: 100%; flex: none; max-width: 100%;
   min-block-size: 0;
-  margin: 6px 0 2px; padding: 0 0 0 12px; gap: 6px;
-  border: 0; border-radius: 0; background: transparent; box-shadow: none;
-}
-.reply-inline.is-comment::before {
-  content: ""; position: absolute; left: 0; top: 3px; bottom: 0;
-  width: 1px; background: var(--line-2); border-radius: 0; pointer-events: none;
+  margin: 8px 0 2px; padding: 6px 8px 6px 12px; gap: 6px;
+  border: 0; border-radius: 12px; box-shadow: none;
 }
 .mine > .reply-inline.is-comment {
   align-self: flex-end;
@@ -19353,19 +19462,10 @@ html.is-idle .np-skel-bar { animation: none; }
 #v-collie .mine:has(> .mine-bubble-row > .silent-ack-slot.is-corner-paw:not([data-closing])):not(:has(> .inplace-receipts)) > .reply-inline.is-comment {
   margin-top: 26px;
 }
-.reply-inline.is-comment.is-multiline,
-.reply-inline.is-comment.has-files { border-radius: 0; }
-.reply-inline.is-comment:focus-within { border-color: transparent; }
 .inplace-receipts:has(+ .reply-inline.is-comment),
-.mine > .inplace-receipts:has(~ .reply-inline.is-comment) { margin-bottom: 0; }
-.inplace-receipts:has(+ .reply-inline.is-comment)::before,
-.mine > .inplace-receipts:has(~ .reply-inline.is-comment)::before { bottom: 0; }
+.mine > .inplace-receipts:has(~ .reply-inline.is-comment) { margin-bottom: 4px; }
 .inplace-receipts + .reply-inline.is-comment,
-.mine > .inplace-receipts ~ .reply-inline.is-comment { margin-top: 0; padding-top: 8px; padding-left: 13px; }
-.inplace-receipts + .reply-inline.is-comment::before,
-.mine > .inplace-receipts ~ .reply-inline.is-comment::before { top: 0; left: 3px; }
-.inplace-receipts + .reply-inline.is-comment .ri-row,
-.mine > .inplace-receipts ~ .reply-inline.is-comment .ri-row { margin-left: -10px; padding-left: 10px; }
+.mine > .inplace-receipts ~ .reply-inline.is-comment { margin-top: 6px; }
 .reply-inline.is-comment .ri-quote {
   display: flex; align-items: center; gap: 6px;
   min-width: 0; width: 100%;
@@ -19386,16 +19486,13 @@ html.is-idle .np-skel-bar { animation: none; }
   -webkit-appearance: none; appearance: none; touch-action: manipulation;
   transition: background-color .12s ease, color .12s ease;
 }
-.reply-inline.is-comment .ri-quote-x:hover { background: var(--bg-2); color: var(--fg); }
+.reply-inline.is-comment .ri-quote-x:hover { background: color-mix(in srgb, var(--fg) 8%, transparent); color: var(--fg); }
 .reply-inline.is-comment .ri-quote-x:focus-visible { outline: 2px solid color-mix(in oklab, var(--fg) 30%, transparent); outline-offset: 1px; }
 .reply-inline.is-comment .ri-row {
-  align-items: flex-end; width: auto;
-  margin-left: -12px; padding: 1px 0 6px 12px;
-  border-bottom: 1px solid var(--line);
-  transition: border-color .15s ease;
+  align-items: flex-end; width: 100%;
+  margin-left: 0; padding: 0;
+  border-bottom: 0;
 }
-.reply-inline.is-comment:focus-within .ri-row { border-bottom-color: var(--line-2); }
-.reply-inline.is-comment.is-drop .ri-row { border-bottom-style: dashed; border-bottom-color: var(--fg-2); }
 .reply-inline.is-comment .reply-inline-attach { width: 24px; height: 24px; }
 .reply-inline.is-comment .reply-inline-attach svg { width: 15px; height: 15px; stroke-width: 1.6; }
 .reply-inline.is-comment .ri-files { gap: 6px; padding: 0; }

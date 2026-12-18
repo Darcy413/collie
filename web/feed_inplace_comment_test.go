@@ -80,7 +80,10 @@ function createEnv(opts = {}) {
     while ((m = tokRe.exec(src))) {
       if (m[2] !== undefined) {
         const cur = stack[stack.length - 1];
-        if (cur && cur.children.length === 0) cur._textOnly = (cur._textOnly || "") + m[2];
+        if (cur && cur.children.length === 0) {
+          cur._textOnly = (cur._textOnly || "") + m[2];
+          if (cur.tagName === "TEXTAREA") cur.value = decodeAttr(cur._textOnly);
+        }
         continue;
       }
       const full = m[1];
@@ -617,18 +620,22 @@ function readAt(E, id, pad = 40) {
     assert.equal(appSrc.includes("M16 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1"), false, "legacy double-quote glyph is gone");
     assert.equal(appSrc.includes("ri-hint"), false, "no long keyboard hint bar under the comment input");
     const baseInline = cssBlock(".reply-inline");
-    assert.ok(baseInline.includes("border: 0; border-radius: 0;") && baseInline.includes("background: transparent;") && baseInline.includes("box-shadow: none;"), "decision card inline input unifies on frameless transparent language");
+    assert.ok(baseInline.includes("border: 0; border-radius: 11px;") && baseInline.includes("background: color-mix(in srgb, var(--fg) 3.6%, var(--bg));") && baseInline.includes("box-shadow: none;") && baseInline.includes("padding: 4px 6px 4px 12px;"), "decision card inline input unifies on Plan A lineless soft tinted surface sized to match 32px button row");
+    const baseFocus = cssBlock(".reply-inline:focus-within");
+    assert.ok(baseFocus.includes("background: color-mix(in srgb, var(--fg) 6.4%, var(--bg));") && !baseFocus.includes("box-shadow") && !baseFocus.includes("border"), "inline focus deepens surface tint only with zero 1px ring");
     assert.equal(cssSrc.includes(".reply-inline-cancel"), false, "redundant .reply-inline-cancel chrome removed");
     const sendBtn = cssBlock(".reply-inline-send");
     assert.ok(sendBtn.includes("border: 0;") && sendBtn.includes("background: var(--accent);") && sendBtn.includes("color: var(--on-accent);"), "inline send button unifies on solid monochrome accent language");
-    assert.ok(cssBlock(".reply-inline-send:disabled").includes("opacity: .4;"), "disabled inline send keeps restrained transparent gray arrow");
+    assert.ok(cssBlock(".reply-inline-send:disabled").includes("opacity: .26;"), "disabled inline send keeps quiet transparent gray arrow");
+    assert.ok(cssBlock(".reply-inline-attach").includes("opacity: .42;"), "inline attach + stays quiet at rest");
     const form = cssBlock(".reply-inline.is-comment");
-    assert.ok(form.includes("border: 0") && form.includes("background: transparent") && form.includes("box-shadow: none") && form.includes("width: min(100%, 640px)") && form.includes("padding: 0 0 0 12px"), "comment input is borderless, transparent, shadowless, widened to 640px, left-aligned at 12px");
-    const rail = cssBlock(".reply-inline.is-comment::before");
-    assert.ok(rail.includes("left: 0;") && rail.includes("bottom: 0;"), "comment vertical rail aligns flush at left: 0 and meets the bottom hairline cleanly");
+    assert.ok(form.includes("border: 0") && form.includes("border-radius: 12px") && form.includes("box-shadow: none") && form.includes("width: 100%") && form.includes("padding: 6px 8px 6px 12px"), "comment input uses full-width borderless soft tinted paper surface");
+    assert.equal(cssSrc.includes(".reply-inline.is-comment::before"), false, "comment input omits left vertical rail (no L-frame)");
     const row = cssBlock(".reply-inline.is-comment .ri-row");
-    assert.ok(row.includes("border-bottom: 1px solid var(--line)") && row.includes("margin-left: -12px") && row.includes("padding: 1px 0 6px 12px"), "comment input keeps a single 1px underline cleanly joined to the left rail with 6px bottom padding");
-    assert.ok(cssBlock(".reply-inline.is-comment:focus-within .ri-row").includes("border-bottom-color: var(--line-2)"), "comment underline steps up to --line-2 on focus");
+    assert.ok(row.includes("border-bottom: 0") && row.includes("margin-left: 0") && row.includes("padding: 0"), "comment input row omits bottom hairline");
+    assert.ok(cssSrc.includes("#v-collie .thread > :is(.say, .mine):has(> .msg > form.reply-inline.is-comment:not([hidden]), > form.reply-inline.is-comment:not([hidden])) + .say:is(.cont, .is-topic-switch)::after"), "open inline comment hides colliding next-row divider hairline");
+    const retPill = cssBlock(".super-jump.stage-return");
+    assert.ok(retPill.includes("border: 0;") && retPill.includes("box-shadow: 0 4px 16px") && retPill.includes("bottom: calc(100% + 12px);") && retPill.includes("padding: 0 15px 0 16px;"), "floating return pill uses borderless solid surface + soft shadow + wider padding");
     assert.ok(cssBlock(".reply-inline.is-comment .ri-quote-x").includes("width: 24px; height: 24px;"), "quote clear button aligns on 24x24 axis with send button");
     const thumbRm = cssBlock(".reply-inline.is-comment .ri-file-chip:has(> img) > .ri-file-rm");
     assert.ok(thumbRm.includes("border: 0;") && thumbRm.includes("color: #fff;") && thumbRm.includes("background: rgba(17, 17, 19, .56);"), "thumbnail remove button uses borderless dark translucent pill + white x");
@@ -866,6 +873,59 @@ function readAt(E, id, pad = 40) {
     F.flushRAF();
     assert.equal(F.superThread.querySelector('.msg.user[data-id="e4"]'), null, "non-adjacent comment stays out of the bottom stream");
     assert.ok(F.superThread.querySelector('.msg.assistant[data-id="e2"] .inplace-threadlet[data-focus-msg="e4"]'), "non-adjacent comment keeps its 1px threadlet");
+
+    // 4b) Chronological order when Round 1 was adjacent and Round 2/3 arrived later:
+    //     Round 1 MUST fold into e2's .inplace-receipts ahead of Round 2/3 (never inverted as a bubble below Round 2/3!).
+    const multiAfterAdj = [
+      mkEntry("e1", "user", "开个头"),
+      mkEntry("e2", "collie", "原卡片"),
+      mkEntry("e3", "user", "第一轮紧邻评论", { in_place: true, re: { entry: "e2", who: "Collie", text: "原卡片" } }),
+      mkEntry("e4", "collie", "中间其他回复"),
+      mkEntry("e5", "user", "第二轮后续评论", { in_place: true, re: { entry: "e2", who: "Collie", text: "原卡片" } }),
+      mkEntry("e6", "user", "第三轮最新评论", { in_place: true, re: { entry: "e2", who: "Collie", text: "原卡片" } }),
+    ];
+    const M = createEnv({ viewportHeight: 360 });
+    M.T.applyLiveSuper(liveSup(multiAfterAdj));
+    M.flushRAF();
+    assert.equal(M.superThread.querySelector('.msg.user[data-id="e3"]'), null, "round-1 adjacent bubble folds into .inplace-receipts once later rounds exist (no chronological inversion)");
+    const m2 = M.superThread.querySelector('.msg.assistant[data-id="e2"]');
+    const olderNodes = [...m2.querySelectorAll(".ip-older .inplace-threadlet")].map((n) => n.dataset.focusMsg);
+    const latestNode = m2.querySelector(".inplace-receipts > .inplace-threadlet")?.dataset?.focusMsg || "";
+    assert.deepEqual(olderNodes, ["e3", "e5"], "older folded rounds stay in strict top-to-bottom chronological order (e3 -> e5)");
+    assert.equal(latestNode, "e6", "latest round e6 sits at bottom of .inplace-receipts below older folded rounds");
+  }
+
+  // ─── 4c. Outside-click on open .reply-inline.is-comment closes empty or drafted box, preserves draft, and restores auto-scroll ───
+  {
+    const E = createEnv({ viewportHeight: 420 });
+    const entries = baseFeed(10);
+    E.T.applyLiveSuper(liveSup(entries));
+    E.flushRAF();
+    const msg6 = E.superThread.querySelector('.msg.assistant[data-id="e6"]');
+    // Open empty inline comment box
+    E.clickOn(msg6.querySelector('.re-btn[data-re="e6"]'));
+    E.flushRAF();
+    assert.equal(E.T.getInline().openId, "e6", "inline comment box opened on e6");
+    // Click outside on another message body -> empty box collapses immediately
+    E.fireDoc("click", { target: E.superThread.querySelector('.msg.assistant[data-id="e4"]') });
+    E.flushRAF();
+    assert.equal(E.T.getInline().openId, "", "clicking outside empty inline comment collapses it immediately");
+    assert.equal(msg6.querySelector("form.reply-inline.is-comment"), null, "collapsed empty inline comment removed from DOM");
+
+    // Reopen, type a draft, click outside -> collapses, preserves draft & shows .has-draft dot
+    E.clickOn(msg6.querySelector('.re-btn[data-re="e6"]'));
+    E.flushRAF();
+    const ta6 = msg6.querySelector('textarea[data-inline-input="e6"]');
+    ta6.value = "点外侧不能丢的草稿";
+    E.fireDoc("input", { target: ta6 });
+    E.fireDoc("click", { target: E.superThread.querySelector('.msg.assistant[data-id="e4"]') });
+    E.flushRAF();
+    assert.equal(E.T.getInline().openId, "", "clicking outside drafted inline comment collapses it");
+    assert.ok(msg6.querySelector('.re-btn[data-re="e6"]').classList.contains("has-draft"), "collapsed drafted inline comment keeps .has-draft indicator");
+    // Reopen -> exact draft restored!
+    E.clickOn(msg6.querySelector('.re-btn[data-re="e6"]'));
+    E.flushRAF();
+    assert.equal(msg6.querySelector('textarea[data-inline-input="e6"]').value, "点外侧不能丢的草稿", "reopening restores preserved draft verbatim");
   }
 
   // ─── 5. Decision cards: zero regression ───

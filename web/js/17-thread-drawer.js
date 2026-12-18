@@ -3348,7 +3348,7 @@
     appEl.classList.add("has-thread");
     syncThreadWideUI();
     syncDrawerBackButtons();
-    if (opts.focusInput !== false && !opts.restoring) {
+    if (opts.focusInput !== false && !opts.restoring && shouldAutoFocusInput()) {
       focusThreadDrawerInput();
     }
     const closingWideNotes = desktopMode && notesOpen && isWideNotesViewport();
@@ -3898,7 +3898,7 @@
       const page = activeThreadTopic();
       const th = (page?.has_older != null && info.allThreads.get(page.root_id)) || resolveThread(info, activeThreadRoot, activeThreadAnchor);
       if (th) updateThreadTargetBanner(th, info.byId);
-      tdInput?.focus({ preventScroll: true });
+      if (shouldAutoFocusInput()) tdInput?.focus({ preventScroll: true });
     });
     tdWorkingEl?.addEventListener("click", (e) => {
       const nudgeBtn = e.target?.closest?.("[data-router-nudge]");

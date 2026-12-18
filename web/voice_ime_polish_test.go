@@ -1007,16 +1007,15 @@ async function runSuite(label, appSrc) {
     H1.superInput.value = "刷新前主框语音长草稿\n第二行";
     H1.superInput.dispatchEvent({ type: "input", bubbles: true });
 
-    // 2) Thread drawer synchronous focus on mobile PWA (zero rAF/timer flushed!) + per-thread draft isolation
-    const rafBeforeDrawer = H1.pendingRAFCount();
+    // 2) Mobile PWA openThreadDrawer must NOT force-pop keyboard (shouldAutoFocusInput() guard),
+    //    while desktop openThreadDrawer still focuses #td-input synchronously inside user gesture stack.
     H1.T.openThreadDrawer("e1", "e2", "e2");
-    assert.equal(H1.doc.activeElement, H1.tdInput, label + ": mobile PWA openThreadDrawer focuses #td-input synchronously inside user gesture stack");
-    assert.equal(H1.tdInput._focusCount >= 1, true, label + ": mobile PWA #td-input focus count incremented synchronously");
+    assert.notEqual(H1.doc.activeElement, H1.tdInput, label + ": mobile PWA openThreadDrawer must not force-pop #td-input keyboard");
     H1.tdInput.value = "话题一未发送语音草稿";
     H1.tdInput.dispatchEvent({ type: "input", bubbles: true });
-    // Switch to topic e3 -> saves e1 draft, clears e3 input, synchronously focuses #td-input
+    // Switch to topic e3 -> saves e1 draft, clears e3 input, still does not force-pop mobile keyboard
     H1.T.openThreadDrawer("e3", "e4", "e4");
-    assert.equal(H1.doc.activeElement, H1.tdInput, label + ": switching thread drawer keeps #td-input focused synchronously");
+    assert.notEqual(H1.doc.activeElement, H1.tdInput, label + ": mobile switching thread drawer does not force-pop #td-input keyboard");
     assert.equal(H1.tdInput.value, "", label + ": switching to fresh topic clears previous topic draft from view");
     assert.equal(H1.tdSend.disabled, true, label + ": fresh topic send button disabled");
     H1.tdInput.value = "话题二语音草稿";
@@ -1028,6 +1027,13 @@ async function runSuite(label, appSrc) {
     assert.equal(H1.tdInput.value, "话题一未发送语音草稿", label + ": switching back restores topic e1 draft");
     assert.equal(H1.tdSend.disabled, false, label + ": restored topic draft enables #td-send");
     H1.T.closeThreadDrawer({ immediate: true });
+
+    // 2b) Desktop (non-narrow, fine pointer) openThreadDrawer focuses #td-input synchronously
+    const HDesk = createHarness(appSrc, { storage: makeStorage(), narrow: false, coarse: false });
+    HDesk.T.openThreadDrawer("e1", "e2", "e2");
+    assert.equal(HDesk.doc.activeElement, HDesk.tdInput, label + ": desktop openThreadDrawer focuses #td-input synchronously inside user gesture stack");
+    assert.equal(HDesk.tdInput._focusCount >= 1, true, label + ": desktop #td-input focus count incremented synchronously");
+    HDesk.T.closeThreadDrawer({ immediate: true });
 
     // 3) Mobile narrow (<=760px) toggleInlineComment routes to bottom #re-draft and synchronously focuses #super-input (no mid-stream inline box)
     H1.T.toggleInlineComment("e3");
