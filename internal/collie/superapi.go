@@ -39,6 +39,7 @@ func (s *Server) superRoutes(mux *http.ServeMux) {
 	api("POST /api/chat/downvote", s.superDownvote)
 	api("POST /api/super/spawn", s.superSpawn)
 	api("POST /api/super/send", s.superSend)
+	api("POST /api/super/queue/cancel", s.superQueueCancel)
 	api("POST /api/super/report", s.superReport)
 	api("POST /api/super/subscribe", s.superSubscribe)
 	api("POST /api/super/stop", s.superStop)

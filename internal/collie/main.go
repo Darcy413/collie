@@ -72,7 +72,7 @@ const serveUsageHeader = "usage: collie [serve] [flags]                 run the 
 	"       collie engines [ls|models <kind>] [--json]  inspect installed engines and models (read-only)\n" +
 	"       collie rename show|assistant|hub|machine|device …  view or update safe display names/aliases\n" +
 	"       collie search [--scope all|chat|worker|topic|memory|file] [--limit 10] [--thread ID] [--json] <query>  search history\n" +
-	"       collie reply|say|spawn|send|report|subscribe|stop|show|list|search|pin|dismiss|quota|engines|rename|timer|hook|feishu|forge|peer|plugin|prefs|approval …\n\n"
+	"       collie reply|say|spawn|send|queue|report|subscribe|stop|show|list|search|pin|dismiss|quota|engines|rename|timer|hook|feishu|forge|peer|plugin|prefs|approval …\n\n"
 
 func serve() {
 	home, _ := os.UserHomeDir()
