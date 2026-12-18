@@ -654,6 +654,25 @@ func (sp *Super) queuedTriggerEntryIDsLocked() map[string]bool {
 	return out
 }
 
+func (sp *Super) queuedRouterTriggerIDsLocked() map[string]bool {
+	if sp == nil || sp.st == nil {
+		return nil
+	}
+	var out map[string]bool
+	for _, t := range sp.st.Triggers {
+		if t == nil || t.ID == "" {
+			continue
+		}
+		if t.Status == "queued" || sp.routerDelivering[t.ID] {
+			if out == nil {
+				out = map[string]bool{}
+			}
+			out[t.ID] = true
+		}
+	}
+	return out
+}
+
 // hasRecentHumanInteractionLocked reports whether a prior human message
 // (excluding entries belonging to triggers currently queued/delivering to wake
 // the router) occurred within window of now. Caller holds sp.mu.
@@ -889,12 +908,18 @@ func (sp *Super) routerContextUsageWithPath(a liveAgent, window int) (u ctxUsage
 }
 
 func (sp *Super) routerContextUsageWithPathSpec(a liveAgent, win contextWindowSpec) (u ctxUsage, sess, trPath string) {
+	u, sess, trPath, _ = sp.routerContextUsageWithMetaSpec(a, win)
+	return u, sess, trPath
+}
+
+func (sp *Super) routerContextUsageWithMetaSpec(a liveAgent, win contextWindowSpec) (u ctxUsage, sess, trPath, trFormat string) {
 	kind := normalizeRouterLiveKind(a.Kind)
 	sess = a.Session
 	bridgeOrACP := isACPBridgeRouterKind(sp.s, kind)
 	if sess != "" || kind == "agy" || kind == "codex" || bridgeOrACP {
 		if path, format := sp.s.findTranscript(kind, "id", sess, a.Pane, sp.routerDir()); path != "" {
 			trPath = path
+			trFormat = format
 			u = contextUsage(path, format, win.effectiveWindow())
 			if ac := win.effectiveAutoCompact(); ac > 0 && (u.Window <= 0 || ac < u.Window) {
 				u.AutoCompactWindow = ac
@@ -913,7 +938,7 @@ func (sp *Super) routerContextUsageWithPathSpec(a liveAgent, win contextWindowSp
 			}
 		}
 	}
-	return u, sess, trPath
+	return u, sess, trPath, trFormat
 }
 
 // handoverPrompt is the memory-flush instruction delivered to the router.

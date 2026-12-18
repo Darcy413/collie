@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os"
 	"slices"
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -17,6 +19,15 @@ const (
 	kvRouterBlockedTriggersKey = "router_blocked_triggers"
 	quotaSwitchMaxOptions      = 3
 	quotaModelProbeTimeout     = 2500 * time.Millisecond
+
+	// Bounded one-shot transcript tail extraction for 0-quota cold switches.
+	coldSwitchTranscriptReadMaxBytes = 1 << 20 // cap disk read to the trailing 1 MiB of a JSONL log
+	coldSwitchTailMaxMessages        = 8       // max recent denoised transcript items (≈ 4 turns)
+	coldSwitchTailMaxBytes           = 4096    // hard byte cap for the injected tail block
+	coldSwitchTailItemMaxRunes       = 500     // per-item rune cap so one turn never crowds out others
+	coldSwitchTailItemMaxLines       = 8       // per-item line cap
+	coldSwitchTailStartMarker        = "Pre-switch session tail (unflushed transcript excerpt, oldest first):"
+	coldSwitchTailEndMarker          = "--- end pre-switch session tail ---"
 )
 
 // routerFallbackState is persisted in SQLite kv['router_fallback'] so an active
@@ -369,45 +380,465 @@ func formatResetPhraseZh(reset quotaResetHint) string {
 	return "（预计 " + reset.Text + " 后重置）"
 }
 
-// archiveRouterSessionBeforeSwitch snapshots the running router session into
-// history (just like finishHandover) and flushes memory/messages.md so switching
-// away from a quota-exhausted model preserves full conversation context with
-// zero LLM calls.
+// archiveRouterSessionBeforeSwitch snapshots the previous router session into
+// history as unflushed, refreshes memory/messages.md + tasks/index.md, and arms
+// a one-shot cold-switch pickup pointer on Super so the freshly launched model
+// can skim the pre-switch tail without making any LLM call to the exhausted model.
 func (sp *Super) archiveRouterSessionBeforeSwitch(ctx context.Context, title string) string {
-	if sp == nil || sp.s == nil {
+	if sp == nil {
 		return ""
 	}
 	sp.writeMessages()
-	if sp.s.herdr == nil {
+	sp.refreshTasksIndex()
+
+	var kind, sess, trPath, trFormat, pane string
+	alive := false
+	if sp.s != nil && sp.s.herdr != nil {
+		if live, ok := sp.liveAgents(ctx); ok {
+			if a, ok := live[routerName]; ok {
+				alive = true
+				pane = a.Pane
+				kind = normalizeRouterLiveKind(a.Kind)
+				win := sp.resolveRouterWindow(ctx, a, sp.now())
+				_, sess, trPath, trFormat = sp.routerContextUsageWithMetaSpec(a, win)
+			}
+		}
+	}
+
+	// Fall back to persisted/active session metadata if the exhausted pane
+	// already exited (e.g. delayed click on a quota recovery card) or omitted
+	// its session ID.
+	if sess == "" || kind == "" {
+		sp.mu.Lock()
+		if canon := sp.routerCanonicalLocked(); canon != nil {
+			if kind == "" {
+				kind = normalizeRouterLiveKind(canon.Kind)
+			}
+			if sess == "" {
+				sess = strings.TrimSpace(canon.Session)
+			}
+			if pane == "" {
+				pane = strings.TrimSpace(canon.PaneID)
+			}
+		}
+		if sess == "" {
+			sess = strings.TrimSpace(sp.routerTurnSession)
+		}
+		if pane == "" {
+			pane = strings.TrimSpace(sp.routerTurnPane)
+		}
+		if kind == "" {
+			activeKind, _ := sp.activeRouterTargetLocked()
+			kind = normalizeRouterLiveKind(activeKind)
+		}
+		sp.mu.Unlock()
+	}
+
+	if sp.s != nil && trPath == "" && kind != "" {
+		if sess != "" {
+			trPath, trFormat = sp.s.findTranscript(kind, "id", sess, pane, sp.routerDir())
+		} else if alive && pane != "" {
+			trPath, trFormat = sp.s.findTranscript(kind, "", "", pane, sp.routerDir())
+		}
+	}
+
+	histRef := ""
+	if sp.s != nil && sess != "" {
+		now := sp.now()
+		if now.IsZero() {
+			now = time.Now()
+		}
+		e := &Ended{
+			Kind:      kind,
+			Cwd:       sp.routerDir(),
+			Name:      routerName,
+			Session:   sess,
+			Reason:    routerUnflushedReasonQuotaSwitch,
+			Unflushed: true,
+			Ended:     now,
+			Title:     title,
+		}
+		sp.s.remember(e)
+		if e.ID != "" {
+			histRef = "h:" + e.ID
+		}
+	}
+
+	prevPtr := &routerUnflushedPrev{
+		Reason:     routerUnflushedReasonQuotaSwitch,
+		Kind:       kind,
+		Session:    sess,
+		Format:     trFormat,
+		HistoryRef: histRef,
+		Transcript: trPath,
+	}
+	sp.mu.Lock()
+	if prevPtr.hasRef() || sp.routerPrevUnflushed == nil {
+		sp.routerPrevUnflushed = prevPtr
+	}
+	sp.mu.Unlock()
+	return histRef
+}
+
+func (sp *Super) inferColdSwitchTranscriptFormat(kind, path string) string {
+	if strings.HasSuffix(strings.ToLower(strings.TrimSpace(path)), "store.db") {
+		return "cursor-store"
+	}
+	k := normalizeRouterLiveKind(strings.TrimSpace(kind))
+	if sp != nil && sp.s != nil && k != "" {
+		k = sp.s.resolveTranscriptKind(k)
+	}
+	if k == "" {
 		return ""
 	}
-	live, ok := sp.liveAgents(ctx)
+	if k == windowsCodexKind {
+		return "codex"
+	}
+	if k == "claude" || k == "codex" || k == "agy" || isBridgeKind(k) {
+		return k
+	}
+	return "acp"
+}
+
+func readTranscriptTailBounded(path, format string, maxReadBytes int64) []*Message {
+	if strings.TrimSpace(path) == "" || strings.TrimSpace(format) == "" {
+		return nil
+	}
+	tr := newTranscript(path, format)
+	if tr.format == "cursor-store" {
+		tr.loadCursorStore(true)
+		return tr.msgs
+	}
+	fi, err := os.Stat(tr.path)
+	if err != nil || !fi.Mode().IsRegular() || fi.Size() <= 0 {
+		return nil
+	}
+	if maxReadBytes > 0 && fi.Size() > maxReadBytes {
+		tr.offset = fi.Size() - maxReadBytes
+		tr.partial = true
+	}
+	tr.update()
+	return tr.msgs
+}
+
+func stripBracketedBlock(s, startMarker, endMarker string) string {
+	for {
+		si := strings.Index(s, startMarker)
+		if si < 0 {
+			return s
+		}
+		afterStart := s[si+len(startMarker):]
+		ei := strings.Index(afterStart, endMarker)
+		if ei < 0 {
+			return strings.TrimRight(s[:si], "\n")
+		}
+		tail := afterStart[ei+len(endMarker):]
+		tail = strings.TrimPrefix(tail, "\n")
+		s = s[:si] + tail
+	}
+}
+
+func isCollieEventBatchHeader(line string) bool {
+	rest, ok := strings.CutPrefix(strings.TrimSpace(line), "[collie] ")
 	if !ok {
+		return false
+	}
+	i := 0
+	for i < len(rest) && rest[i] >= '0' && rest[i] <= '9' {
+		i++
+	}
+	if i == 0 || i >= len(rest) {
+		return false
+	}
+	return strings.HasPrefix(rest[i:], " new event")
+}
+
+func triggerIDFromEventHeader(line string) (string, bool) {
+	if !strings.HasPrefix(line, "#") {
+		return "", false
+	}
+	sep := strings.Index(line, " · ")
+	if sep <= 1 {
+		return "", false
+	}
+	id := strings.TrimSpace(line[1:sep])
+	if id == "" || strings.ContainsAny(id, " \t") {
+		return "", false
+	}
+	return id, true
+}
+
+func filterNoisyPickupLines(lines []string, dedent bool) []string {
+	out := make([]string, 0, len(lines))
+	for _, ln := range lines {
+		trimmed := strings.TrimSpace(ln)
+		if strings.Contains(trimmed, "[approval_token:") ||
+			strings.Contains(trimmed, "[if replying to this scheduled check,") {
+			continue
+		}
+		if dedent {
+			ln = strings.TrimPrefix(ln, "  ")
+		}
+		out = append(out, strings.TrimRight(ln, " \t"))
+	}
+	return out
+}
+
+func cleanColdSwitchUserMessage(raw string, excludeTriggerIDs map[string]bool) string {
+	s := strings.ToValidUTF8(raw, "")
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	s = strings.ReplaceAll(s, "\r", "\n")
+	s = stripBracketedBlock(s, unflushedSnapshotStartMarker, unflushedSnapshotEndMarker)
+	s = stripBracketedBlock(s, coldSwitchTailStartMarker, coldSwitchTailEndMarker)
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" || strings.HasPrefix(trimmed, "[collie] Handover.") || isSystemRetryPrompt(trimmed) {
 		return ""
 	}
-	a, alive := live[routerName]
-	if !alive {
+	lines := strings.Split(s, "\n")
+	batchIdx := -1
+	for i, ln := range lines {
+		if isCollieEventBatchHeader(ln) {
+			batchIdx = i
+			break
+		}
+	}
+	if batchIdx < 0 {
+		if strings.HasPrefix(trimmed, "[collie] Session start.") || strings.HasPrefix(trimmed, "ROUTER.md changed") {
+			return ""
+		}
+		kept := filterNoisyPickupLines(lines, false)
+		return strings.TrimSpace(strings.Join(kept, "\n"))
+	}
+	bodyLines := lines[batchIdx+1:]
+	type evBlock struct {
+		tid   string
+		lines []string
+	}
+	var blocks []evBlock
+	for _, ln := range bodyLines {
+		if tid, ok := triggerIDFromEventHeader(ln); ok {
+			blocks = append(blocks, evBlock{tid: tid, lines: []string{strings.TrimRight(ln, " \t")}})
+			continue
+		}
+		if len(blocks) > 0 {
+			blocks[len(blocks)-1].lines = append(blocks[len(blocks)-1].lines, ln)
+		}
+	}
+	if len(blocks) == 0 {
+		kept := filterNoisyPickupLines(bodyLines, true)
+		return strings.TrimSpace(strings.Join(kept, "\n"))
+	}
+	keptBlocks := make([]string, 0, len(blocks))
+	for _, blk := range blocks {
+		if excludeTriggerIDs[blk.tid] {
+			continue
+		}
+		header := blk.lines[0]
+		filteredBody := filterNoisyPickupLines(blk.lines[1:], true)
+		joinedBody := strings.TrimSpace(strings.Join(filteredBody, "\n"))
+		if strings.Contains(header, " · system") && strings.Contains(joinedBody, "ROUTER.md changed") {
+			continue
+		}
+		if joinedBody == "" {
+			keptBlocks = append(keptBlocks, header)
+		} else {
+			keptBlocks = append(keptBlocks, header+"\n"+joinedBody)
+		}
+	}
+	return strings.TrimSpace(strings.Join(keptBlocks, "\n"))
+}
+
+func cleanColdSwitchAssistantMessage(m *Message) string {
+	if m == nil || m.Error {
 		return ""
 	}
-	win := sp.resolveRouterWindow(ctx, a, sp.now())
-	_, sess := sp.routerContextUsageWithSpec(a, win)
-	if sess == "" {
+	s := strings.ToValidUTF8(m.Text, "")
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	s = strings.ReplaceAll(s, "\r", "\n")
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" || strings.HasPrefix(trimmed, "⚠") {
 		return ""
 	}
-	kind := normalizeRouterLiveKind(a.Kind)
-	e := &Ended{
-		Kind:    kind,
-		Cwd:     sp.routerDir(),
-		Name:    routerName,
-		Session: sess,
-		Ended:   time.Now(),
-		Title:   title,
-	}
-	sp.s.remember(e)
-	if e.ID == "" {
+	if exhausted, _ := classifyRouterQuotaError(trimmed); exhausted && len(trimmed) < 400 {
 		return ""
 	}
-	return "h:" + e.ID
+	kept := filterNoisyPickupLines(strings.Split(s, "\n"), false)
+	return strings.TrimSpace(strings.Join(kept, "\n"))
+}
+
+func normalizeClipColdSwitchText(raw string, maxRunes, maxLines int) string {
+	raw = strings.ToValidUTF8(raw, "")
+	raw = strings.ReplaceAll(raw, "\r\n", "\n")
+	raw = strings.ReplaceAll(raw, "\r", "\n")
+	rawLines := strings.Split(raw, "\n")
+	clean := make([]string, 0, len(rawLines))
+	blankRun := 0
+	for _, line := range rawLines {
+		trimmed := strings.TrimRight(line, " \t")
+		if strings.TrimSpace(trimmed) == "" {
+			if len(clean) == 0 || blankRun > 0 {
+				continue
+			}
+			blankRun++
+			clean = append(clean, "")
+			continue
+		}
+		blankRun = 0
+		clean = append(clean, trimmed)
+	}
+	for len(clean) > 0 && clean[len(clean)-1] == "" {
+		clean = clean[:len(clean)-1]
+	}
+	if len(clean) == 0 {
+		return ""
+	}
+	lineTruncated := false
+	if maxLines > 0 && len(clean) > maxLines {
+		clean = clean[:maxLines]
+		for len(clean) > 0 && clean[len(clean)-1] == "" {
+			clean = clean[:len(clean)-1]
+		}
+		lineTruncated = true
+	}
+	joined := strings.Join(clean, "\n")
+	if maxRunes > 0 && utf8.RuneCountInString(joined) > maxRunes {
+		return clipRunesPreserveLines(joined, maxRunes)
+	}
+	if lineTruncated && !strings.HasSuffix(joined, "…") {
+		joined += "…"
+	}
+	return joined
+}
+
+func formatColdSwitchBullet(speaker, body string) string {
+	if body == "" {
+		return ""
+	}
+	header := "- [" + speaker + "] "
+	if !strings.Contains(body, "\n") {
+		return header + body
+	}
+	parts := strings.Split(body, "\n")
+	var b strings.Builder
+	b.WriteString(header)
+	b.WriteString(parts[0])
+	for _, line := range parts[1:] {
+		if line == "" {
+			b.WriteString("\n")
+		} else {
+			b.WriteString("\n  ")
+			b.WriteString(line)
+		}
+	}
+	return b.String()
+}
+
+// coldSwitchTranscriptTail extracts a bounded, denoised, secret-redacted tail
+// excerpt from the previous session's local transcript for one-shot injection
+// into the replacement model's sessionStart() prompt. Returns "" on missing,
+// unreadable, or empty transcripts so callers can degrade gracefully.
+func (sp *Super) coldSwitchTranscriptTail(prev *routerUnflushedPrev, excludeTriggerIDs map[string]bool, maxMessages, maxBytes int) string {
+	if sp == nil || prev == nil || maxMessages <= 0 || maxBytes <= 0 {
+		return ""
+	}
+	trPath := strings.TrimSpace(prev.Transcript)
+	trFormat := strings.TrimSpace(prev.Format)
+	if trPath == "" && sp.s != nil && strings.TrimSpace(prev.Session) != "" && strings.TrimSpace(prev.Kind) != "" {
+		trPath, trFormat = sp.s.findTranscript(prev.Kind, "id", strings.TrimSpace(prev.Session), "", sp.routerDir())
+	}
+	if trPath == "" {
+		return ""
+	}
+	if trFormat == "" {
+		trFormat = sp.inferColdSwitchTranscriptFormat(prev.Kind, trPath)
+	}
+	if trFormat == "" {
+		return ""
+	}
+	msgs := readTranscriptTailBounded(trPath, trFormat, coldSwitchTranscriptReadMaxBytes)
+	if len(msgs) == 0 {
+		return ""
+	}
+	overhead := len(coldSwitchTailStartMarker) + 1 + len(coldSwitchTailEndMarker) + 1
+	budget := maxBytes - overhead
+	if budget < 128 {
+		return ""
+	}
+	var keptRev []string
+	used := 0
+	for i := len(msgs) - 1; i >= 0; i-- {
+		m := msgs[i]
+		if m == nil {
+			continue
+		}
+		var speaker, cleaned string
+		switch m.Kind {
+		case "user":
+			speaker = "Event"
+			cleaned = cleanColdSwitchUserMessage(m.Text, excludeTriggerIDs)
+		case "assistant":
+			speaker = "Collie"
+			cleaned = cleanColdSwitchAssistantMessage(m)
+		default:
+			continue
+		}
+		if cleaned == "" {
+			continue
+		}
+		cleaned = sanitizeUpdateErr(redactPluginText(sp.secrets, cleaned))
+		body := normalizeClipColdSwitchText(cleaned, coldSwitchTailItemMaxRunes, coldSwitchTailItemMaxLines)
+		bullet := formatColdSwitchBullet(speaker, body)
+		if bullet == "" {
+			continue
+		}
+		need := len(bullet) + 1
+		if used+need > budget {
+			if len(keptRev) == 0 {
+				prefixLen := len("- [" + speaker + "] ")
+				avail := budget - prefixLen - 4
+				if avail > 32 {
+					maxR := min(avail, coldSwitchTailItemMaxRunes)
+					clipped := normalizeClipColdSwitchText(cleaned, maxR, 4)
+					bullet = formatColdSwitchBullet(speaker, clipped)
+					for len(bullet)+1 > budget {
+						curR := utf8.RuneCountInString(clipped)
+						if curR <= 16 {
+							break
+						}
+						nextR := curR * 3 / 4
+						if nextR >= curR {
+							nextR = curR - 1
+						}
+						clipped = clipRunesPreserveLines(clipped, nextR)
+						bullet = formatColdSwitchBullet(speaker, clipped)
+					}
+					if clipped != "" && len(bullet)+1 <= budget {
+						keptRev = append(keptRev, bullet)
+					}
+				}
+			}
+			break
+		}
+		keptRev = append(keptRev, bullet)
+		used += need
+		if len(keptRev) >= maxMessages {
+			break
+		}
+	}
+	if len(keptRev) == 0 {
+		return ""
+	}
+	for i, j := 0, len(keptRev)-1; i < j; i, j = i+1, j-1 {
+		keptRev[i], keptRev[j] = keptRev[j], keptRev[i]
+	}
+	var b strings.Builder
+	b.WriteString(coldSwitchTailStartMarker)
+	b.WriteByte('\n')
+	b.WriteString(strings.Join(keptRev, "\n"))
+	b.WriteByte('\n')
+	b.WriteString(coldSwitchTailEndMarker)
+	b.WriteByte('\n')
+	return b.String()
 }
 
 // activeRouterTargetLocked returns the live running router (kind, model) when
@@ -795,7 +1226,7 @@ func (sp *Super) ApplyQuotaSwitchRecovery(ctx context.Context, entryID string, o
 		webKind = rwk
 	}
 
-	now := time.Now()
+	now := sp.now()
 	histRef := sp.archiveRouterSessionBeforeSwitch(ctx, "Collie · 切换模型前的会话（"+now.Format("01-02 15:04")+"）")
 	_ = histRef
 

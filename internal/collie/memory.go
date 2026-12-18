@@ -1279,18 +1279,33 @@ func (sp *Super) legacyMemory() bool {
 
 const migrateNote = "Legacy memory.md/memory-archive.md found: migrate contents into memory/ (per ROUTER.md), then delete those two files."
 
-// routerUnflushedPrev records the previous router session replaced by a
-// lightweight long-idle rotation (which skips the handover flush) so the
-// next session's first prompt can point directly to its transcript/history if
-// the user refers to recent details missing from memory/messages.md.
+const (
+	routerUnflushedReasonIdleCold    = "idle_cold_cache"
+	routerUnflushedReasonQuotaSwitch = "quota_switch"
+)
+
+// routerUnflushedPrev records a previous router session replaced without a
+// memory-flush handover (either lightweight long-idle rotation or a 0-quota
+// cold switch) so the replacement session's first prompt can carry one-shot
+// pickup context and direct pointers to its archived transcript/history.
 type routerUnflushedPrev struct {
+	Reason     string // "" / "idle_cold_cache" | "quota_switch"
 	Kind       string
 	Session    string
+	Format     string
 	HistoryRef string
 	Transcript string
 }
 
+func (p *routerUnflushedPrev) hasRef() bool {
+	return p != nil && (p.HistoryRef != "" || p.Session != "" || p.Transcript != "")
+}
+
 func (p *routerUnflushedPrev) startNote(memPrefix string) string {
+	return p.startNoteWithExcerpt(memPrefix, true)
+}
+
+func (p *routerUnflushedPrev) startNoteWithExcerpt(memPrefix string, hasExcerpt bool) string {
 	if p == nil {
 		return ""
 	}
@@ -1308,6 +1323,28 @@ func (p *routerUnflushedPrev) startNote(memPrefix string) string {
 		refs = append(refs, "transcript: "+p.Transcript)
 	} else if p.Kind != "" {
 		refs = append(refs, "kind "+p.Kind)
+	}
+	if p.Reason == routerUnflushedReasonQuotaSwitch {
+		if len(refs) == 0 && !hasExcerpt {
+			return ""
+		}
+		refPart := ""
+		extraRead := ""
+		if len(refs) > 0 {
+			refPart = " (" + strings.Join(refs, ", ") + ")"
+			if p.Transcript != "" {
+				extraRead = "read the tail of that transcript"
+			} else {
+				extraRead = "check that session's history"
+			}
+		}
+		if hasExcerpt {
+			if extraRead != "" {
+				return fmt.Sprintf("Previous session cold-switched due to quota exhaustion without a memory handover%s. First skim the pre-switch unflushed context below (%s if deeper context is needed); if any unsaved decisions, rules, facts, or task updates are missing from %s/, record them into %s/ before or while handling the events below.\n", refPart, extraRead, memPrefix, memPrefix)
+			}
+			return fmt.Sprintf("Previous session cold-switched due to quota exhaustion without a memory handover. First skim the pre-switch unflushed context below; if any unsaved decisions, rules, facts, or task updates are missing from %s/, record them into %s/ before or while handling the events below.\n", memPrefix, memPrefix)
+		}
+		return fmt.Sprintf("Previous session cold-switched due to quota exhaustion without a memory handover%s. If recent context is missing from %s/messages.md, %s and record any unsaved decisions, rules, facts, or task updates into %s/ before or while handling the events below.\n", refPart, memPrefix, extraRead, memPrefix)
 	}
 	if len(refs) == 0 {
 		return ""
@@ -1327,12 +1364,31 @@ func (sp *Super) sessionStart() string {
 	sp.mu.Lock()
 	var prevUnflushed *routerUnflushedPrev
 	var prevSnapshot string
+	var excludeTrigIDs map[string]bool
 	if sp.routerPrevUnflushed != nil {
 		cp := *sp.routerPrevUnflushed
 		prevUnflushed = &cp
-		prevSnapshot = sp.unflushedConversationSnapshotLocked(unflushedInjectTurns, unflushedSnapshotMaxBytes)
+		if cp.Reason == routerUnflushedReasonQuotaSwitch {
+			excludeTrigIDs = sp.queuedRouterTriggerIDsLocked()
+		} else {
+			prevSnapshot = sp.unflushedConversationSnapshotLocked(unflushedInjectTurns, unflushedSnapshotMaxBytes)
+		}
 	}
 	sp.mu.Unlock()
+
+	var prevExcerpt string
+	if prevUnflushed != nil {
+		if prevUnflushed.Reason == routerUnflushedReasonQuotaSwitch {
+			prevExcerpt = sp.coldSwitchTranscriptTail(prevUnflushed, excludeTrigIDs, coldSwitchTailMaxMessages, coldSwitchTailMaxBytes)
+			if prevExcerpt == "" {
+				sp.mu.Lock()
+				prevExcerpt = sp.unflushedConversationSnapshotLocked(unflushedInjectTurns, unflushedSnapshotMaxBytes)
+				sp.mu.Unlock()
+			}
+		} else {
+			prevExcerpt = prevSnapshot
+		}
+	}
 
 	rdir := sp.resolvedRouterDir()
 	mdir := sp.resolvedMemDir()
@@ -1364,10 +1420,10 @@ func (sp *Super) sessionStart() string {
 	} else {
 		b.WriteString("There are no open tasks.\n")
 	}
-	if note := prevUnflushed.startNote(memPrefix); note != "" {
+	if note := prevUnflushed.startNoteWithExcerpt(memPrefix, prevExcerpt != ""); note != "" {
 		b.WriteString(note)
 	}
-	b.WriteString(prevSnapshot)
+	b.WriteString(prevExcerpt)
 	return b.String()
 }
 
