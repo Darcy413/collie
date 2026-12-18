@@ -193,10 +193,17 @@ func TestStripJSCommentLinesEdgeCases(t *testing.T) {
 		"    const sum = a+/*no-merge*/+b;",
 		"    const sub = a - -b;",
 		"    const tern = a > 0 ? .5 : 1;",
+		"    const contLogic = a > 0",
+		"      && b > 0",
+		"      || c > 0",
+		"      ? a",
+		"      : b;",
+		"    const arrowNl = (x) =>",
+		"      x + 1;",
 		"    const cmpHtml = a < !b;",
 		"    let dec = 3; const decCmp = dec-- > 0;",
 		"    const retRe = (() => { return /ab\\/c/.test('ab/c'); })();",
-		"    return { r1: r1.test(s), r2: r2.test('/'), r3: r3.test(']/'), hit, d1, d2, d3, d4, d5, sum, sub, tern, cmpHtml, decCmp, retRe };",
+		"    return { r1: r1.test(s), r2: r2.test('/'), r3: r3.test(']/'), hit, d1, d2, d3, d4, d5, sum, sub, tern, contLogic, arrow: arrowNl(4), cmpHtml, decCmp, retRe };",
 		"  }",
 		"  function asiMultilineBlock() {",
 		"    return /*",
@@ -322,7 +329,7 @@ func TestStripServedCSSEdgeCases(t *testing.T) {
 
 @media screen and (min-width: 760px) and (hover: hover) {
   @supports not (selector(:has(*))) {
-    .a + .b { color: red; }
+    .a + .b { color: red !important; }
   }
 }
 `
@@ -343,7 +350,7 @@ func TestStripServedCSSEdgeCases(t *testing.T) {
 		`background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'%3E/*keep*/%3C/svg%3E");`,
 		"mask-image:url(/assets/icon.svg)}",
 		".a.b,#v-collie :is(.re-topic,.re-who){transform:translateX(10px) scale(0.95)}",
-		"@media screen and (min-width:760px) and (hover:hover){@supports not (selector(:has(*))){.a + .b{color:red}}}",
+		"@media screen and (min-width:760px) and (hover:hover){@supports not (selector(:has(*))){.a + .b{color:red!important}}}",
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("stripped CSS missing expected fragment %q\ngot:\n%s", want, got)

@@ -910,6 +910,17 @@
     return clipped;
   }
 
+  function topicDotTone(raw) {
+    const key = normalizeTopicKey(raw);
+    if (!key) return "";
+    let h = fnvHashStr(2166136261, key) >>> 0;
+    h ^= h >>> 16;
+    h = Math.imul(h, 0x85ebca6b) >>> 0;
+    h ^= h >>> 13;
+    h = Math.imul(h, 0xc2b2ae35) >>> 0;
+    return String(((h ^ (h >>> 16)) >>> 0) % 6);
+  }
+
   function renderSuperQuoteHtml(qi, e, entryById, threadInfo, knownThreadInfo, opts = null) {
     if (!qi) return "";
     const { q, targetId, isWorkerQuote, isExcerpt, isExternalQuote, synthesizedTopic, openRoot, topicTitle, totalCount, hasExplicitTopic, workerLabel, fullTitle } = qi;
@@ -972,6 +983,8 @@
       ));
       const showBoth = !!(title && snip && !redundant);
       const isPureTopicBar = !!(synthesizedTopic && !showBoth && !snip && title);
+      const topicTone = isPureTopicBar && !isTopicCont ? topicDotTone(topicTitle || title) : "";
+      const toneAttr = topicTone ? ` data-topic-tone="${topicTone}"` : "";
       const topicMark = isPureTopicBar && !isTopicCont ? `<span class="re-topic-dot" aria-hidden="true"></span>` : "";
       const body = showBoth
         ? `<span class="re-topic">${esc(title)}</span><span class="re-snip">${snipHtml}</span>`
@@ -979,7 +992,7 @@
       const tip = showBoth ? `${title} · ${snip}` : (snip || title);
       const gotoAttr = targetId ? ` data-goto="${esc(targetId)}"` : "";
       const topicBarCls = isPureTopicBar ? (isTopicCont ? " is-topic-bar is-topic-cont" : " is-topic-bar") : "";
-      return `<button type="button" class="${reCls}${topicBarCls}" data-open-thread="${esc(openRoot)}" data-focus-msg="${esc(eKey)}"${gotoAttr} aria-expanded="false" title="${esc(tip)}">${body}${chevTail}</button>`;
+      return `<button type="button" class="${reCls}${topicBarCls}"${toneAttr} data-open-thread="${esc(openRoot)}" data-focus-msg="${esc(eKey)}"${gotoAttr} aria-expanded="false" title="${esc(tip)}">${body}${chevTail}</button>`;
     }
     const who = isWorkerQuote ? (workerLabel || (q.who || "").trim()) : quoteWhoLabel(q.who);
     const hasTopicBar = !!(hasExplicitTopic && topicTitle);

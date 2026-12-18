@@ -341,7 +341,13 @@ func stripJSCommentLines(src []byte) []byte {
 		trimTrailingHSpace()
 		if len(out) > 0 {
 			last := out[len(out)-1]
-			if last != '\n' && last != ';' && last != '{' && last != ',' && last != '(' && last != '[' {
+			prev2 := byte(0)
+			if len(out) >= 2 {
+				prev2 = out[len(out)-2]
+			}
+			canElide := last == '\n' || last == ';' || last == '{' || last == ',' || last == '(' || last == '[' || last == ':' ||
+				(last == '&' && prev2 == '&') || (last == '|' && prev2 == '|') || (last == '>' && prev2 == '=')
+			if !canElide {
 				out = append(out, '\n')
 			}
 		}
@@ -523,6 +529,14 @@ func stripJSCommentLines(src []byte) []byte {
 			}
 		}
 
+		if lineStart && len(out) >= 2 && out[len(out)-1] == '\n' {
+			prev := out[len(out)-2]
+			if c == ':' ||
+				(c == '&' && i+1 < n && src[i+1] == '&' && (i+2 >= n || src[i+2] != '=') && prev != '&') ||
+				(c == '|' && i+1 < n && src[i+1] == '|' && (i+2 >= n || src[i+2] != '=') && prev != '|') {
+				out = out[:len(out)-1]
+			}
+		}
 		lineStart = false
 		if c == '\'' || c == '"' {
 			inStr = c
@@ -797,7 +811,7 @@ func stripServedCSS(src []byte) []byte {
 				// `.a :hover` / `#v-collie :is(...)`), around `+ - * /` (calc()),
 				// or before `(` / after `)` (`and (`, `translateX(1px) scale(2)`).
 				omit := prev == '{' || prev == '}' || prev == ';' || prev == ',' || prev == '>' || prev == '~' || prev == ':' || prev == '(' ||
-					c == '{' || c == '}' || c == ';' || c == ',' || c == '>' || c == '~' || c == ')'
+					c == '{' || c == '}' || c == ';' || c == ',' || c == '>' || c == '~' || c == ')' || c == '!'
 				if !omit {
 					out = append(out, ' ')
 				}

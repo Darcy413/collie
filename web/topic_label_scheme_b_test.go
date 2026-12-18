@@ -6,18 +6,25 @@ import (
 	"testing"
 )
 
-// TestTopicLabelSchemeBContractsAndRuntime verifies the restrained skin-aware
-// frameless topic-label hierarchy (no 8-color random hash dots):
-//   - Base .re.is-topic-bar uses --fg-2, 12.5px, remains frameless
-//     (padding-left: 0; border-left: 0), and hides .re-topic-dot by default.
-//   - First appearance / topic switch promotes .re.is-topic-bar one notch up
-//     (13.5px, 2px x 11px bookmark hairline tinted with --accent, restrained
-//     560-570 weight with dark & <=760px at 560).
-//   - Intra-day same-topic continuation after a time separator gets
-//     .is-topic-cont and hides the bookmark bar, while topic switches and new
-//     days promote again.
-//   - Real quote bars use a restrained --accent/--line-2 left-border blend
-//     without data-topic-tone or hidden .re-topic-dot spans.
+// TestTopicLabelSchemeBContractsAndRuntime verifies the Direction 3 pure
+// typographic magazine eyebrow hierarchy, 6-tone low-saturation Morandi dot
+// hashing, and topic-switch breathing whitespace:
+//   - Base .re.is-topic-bar is completely frameless (zero background wash, zero
+//     pill radius, zero border/vertical bar, padding-left: 0, border-left: 0)
+//     and hides .re-topic-dot by default.
+//   - First appearance / topic switch renders a 4.5px circular Morandi dot
+//     (--topic-dot-0..5, deterministic topic-name hash via data-topic-tone="0..5",
+//     fallback --topic-dot-0) + 12px regular-weight (400) unified warm ink-gray
+//     title (--topic-ink) + subtle chevron ›, with zero pill/wash/border and
+//     clean hover/focus/active.
+//   - Promoted topic-switch rows add +6-8px pure breathing whitespace above the
+//     eyebrow and suppress horizontal hairlines (content: none), while contiguous
+//     same-topic continuations omit the eyebrow and add zero extra height.
+//   - Intra-day same-topic continuation after a time separator gets .is-topic-cont
+//     in muted --fg-3 without data-topic-tone, dot, or extra breathing space; new
+//     days and topic switches promote again.
+//   - Real cross-topic quote bars retain a restrained --accent/--line-2 2px left
+//     hairline without data-topic-tone or hidden .re-topic-dot spans.
 func TestTopicLabelSchemeBContractsAndRuntime(t *testing.T) {
 	t.Parallel()
 
@@ -42,58 +49,119 @@ const cssSrc = fs.readFileSync(process.argv[2], "utf8");
 const demoCSSSrc = fs.readFileSync(path.join(process.cwd(), "..", "docs", "demo", "app.css"), "utf8");
 const demoJSSrc = fs.readFileSync(path.join(process.cwd(), "..", "docs", "demo", "app.js"), "utf8");
 
+function hexOklabChroma(hex) {
+  const m = /^#([0-9a-f]{6})$/i.exec(hex.trim());
+  assert.ok(m, "valid 6-digit hex color: " + hex);
+  const toLin = (c) => (c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
+  const r = toLin(parseInt(m[1].slice(0, 2), 16) / 255);
+  const g = toLin(parseInt(m[1].slice(2, 4), 16) / 255);
+  const b = toLin(parseInt(m[1].slice(4, 6), 16) / 255);
+  const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+  const mm = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+  const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+  const a = 1.9779984951 * l - 2.4285922050 * mm + 0.4505937099 * s;
+  const bb = 0.0259040371 * l + 0.7827717662 * mm - 0.8086757660 * s;
+  return Math.hypot(a, bb);
+}
+
 function checkCSS(src, label) {
   assert.equal(src.includes("data-topic-draft"), false, label + ": no draft-toggle selectors left behind");
+  assert.equal(src.includes("data-topic-style"), false, label + ": no preview style-toggle selectors left behind");
   assert.equal(src.includes("font-weight: 590"), false, label + ": no overly heavy 590 weight");
-  assert.equal(/--topic-dot-[0-7]/.test(src), false, label + ": no hardcoded 8-color --topic-dot-0..7 tokens");
-  assert.equal(src.includes("data-topic-tone"), false, label + ": no dead data-topic-tone selectors");
+  assert.equal(src.includes("--topic-lead-weight"), false, label + ": retired bold lead-weight token removed");
+  assert.equal(/--topic-dot-[6-9]/.test(src), false, label + ": capped at 6 Morandi dot tokens (0..5), no 7..8+");
 
-  // Verify restrained lead weight in 560..570 and dark/mobile at 560.
-  const leadWRe = /--topic-lead-weight:\s*(\d+)\s*;/g;
-  const weights = [];
+  // Verify 6 low-saturation Morandi dot tokens across light, explicit dark, and prefers-color-scheme:dark
+  const dotRe = /--topic-dot-([0-5]):\s*(#[0-9a-f]{6})\s*;/gi;
+  const seen = new Map();
   let m;
-  while ((m = leadWRe.exec(src))) weights.push(Number(m[1]));
-  assert.ok(weights.length >= 3, label + ": --topic-lead-weight defined for light and dark");
-  for (const w of weights) {
-    assert.ok(w >= 560 && w <= 570, label + ": --topic-lead-weight " + w + " stays in restrained 560-570 range");
+  while ((m = dotRe.exec(src))) {
+    const idx = m[1], hex = m[2].toLowerCase();
+    const chroma = hexOklabChroma(hex);
+    assert.ok(chroma >= 0.055 && chroma <= 0.105,
+      label + ": --topic-dot-" + idx + " (" + hex + ") OKLab chroma " + chroma.toFixed(3) + " stays in restrained Morandi band [0.055, 0.105]");
+    seen.set(idx, (seen.get(idx) || 0) + 1);
   }
-  assert.ok(weights.includes(560), label + ": dark mode dials lead weight to 560");
+  for (let i = 0; i < 6; i++) {
+    assert.ok((seen.get(String(i)) || 0) >= 3, label + ": --topic-dot-" + i + " defined for light, [data-theme=dark], and prefers-color-scheme:dark");
+    assert.ok(src.includes('#v-collie .re.is-topic-bar[data-topic-tone="' + i + '"] { --topic-dot: var(--topic-dot-' + i + '); }'),
+      label + ": .re.is-topic-bar[data-topic-tone=" + i + "] binds --topic-dot only");
+  }
+  assert.ok(src.includes("--topic-dot-0: #529a7c;") && src.includes("--topic-dot-1: #5b84b8;") && src.includes("--topic-dot-2: #c08a53;"),
+    label + ": approved sage/mist-blue/warm-ochre Morandi benchmark colors preserved");
 
-  // Verify bookmark vertical bar only shows on first appearance / topic switch and uses skin --accent.
+  // Ensure data-topic-tone selectors are strictly scoped to .re.is-topic-bar (never tinting real quotes or text/chevron)
+  const toneLines = src.split("\n").filter((ln) => ln.includes("data-topic-tone"));
+  assert.equal(toneLines.length, 6, label + ": exactly 6 data-topic-tone rules (0..5)");
+  for (const ln of toneLines) {
+    assert.ok(ln.startsWith("#v-collie .re.is-topic-bar[data-topic-tone="),
+      label + ": data-topic-tone strictly scoped to .re.is-topic-bar: " + ln);
+    assert.equal(ln.includes(".re-topic") || ln.includes(".re-tail") || ln.includes("color:") || ln.includes("border"), false,
+      label + ": data-topic-tone never styles topic text, chevron, or borders: " + ln);
+  }
+
+  // Verify unified warm secondary ink-gray --topic-ink tokens (light/dark)
+  assert.ok(src.includes("--topic-ink: color-mix(in oklab, var(--fg-2) 74%, var(--fg-3));")
+    && src.includes("--topic-ink: color-mix(in oklab, var(--fg-2) 70%, var(--fg-3));"),
+    label + ": light/dark warm secondary ink-gray --topic-ink tokens defined");
+
+  // Verify frameless base .re.is-topic-bar (zero wash, zero pill, zero border, zero left inset)
+  assert.ok(
+    src.includes("#v-collie .re.is-topic-bar {\n  height: auto;\n  min-block-size: 18px;\n  line-height: 1.45;\n  margin: 0 0 4px;\n  padding: 0;\n  padding-left: 0;\n  border: 0;\n  border-left: 0;\n  border-radius: 0;\n  background: transparent;\n  font-size: 12px;\n}"),
+    label + ": base .re.is-topic-bar stays zero-pill, zero-wash, zero-border, 0px left-aligned with unitless line-height"
+  );
+
+  // Verify 4.5px circular dot only shows on first appearance / topic switch and uses --topic-dot with --topic-dot-0 fallback
   assert.ok(src.includes("#v-collie .re-topic-dot { display: none; }"),
     label + ": .re-topic-dot hidden by default (including same-topic and is-topic-cont)");
-  const leadBarBlock = "#v-collie :where(.say:not(.is-same-topic)) .re.is-topic-bar:where(:not(.is-topic-cont)) .re-topic-dot {\n"
+  const dotBlock = "#v-collie :where(.say:not(.is-same-topic)) .re.is-topic-bar:where(:not(.is-topic-cont)) .re-topic-dot {\n"
     + "  display: inline-block;\n"
-    + "  width: 2px;\n"
-    + "  height: 11px;\n"
-    + "  border-radius: 1px;\n"
+    + "  width: 4.5px;\n"
+    + "  height: 4.5px;\n"
+    + "  border-radius: 50%;\n"
     + "  flex: none;\n"
-    + "  margin-right: 7px;\n"
-    + "  background: color-mix(in srgb, var(--accent) 46%, transparent);";
-  assert.ok(src.includes(leadBarBlock),
-    label + ": promoted first/switch topic bar renders skin-matched 2x11px bookmark hairline");
-  assert.ok(src.includes("#v-collie :where(.say:not(.is-same-topic)) .re.is-topic-bar:where(:not(.is-topic-cont)) .re-topic {\n  color: var(--topic-lead-fg);\n  font-weight: var(--topic-lead-weight);"),
-    label + ": promoted topic text uses restrained --topic-lead-fg and --topic-lead-weight");
-  assert.ok(src.includes("#v-collie .re.is-topic-bar .re-topic {\n  color: var(--fg-2);"),
-    label + ": base topic bar raises ink to --fg-2");
-  assert.ok(src.includes("#v-collie :where(.say:not(.is-same-topic)) .re.is-topic-bar:where(:not(.is-topic-cont)) .re-topic { font-weight: 560; }"),
-    label + ": mobile <=760px keeps promoted topic weight restrained at 560");
-  assert.ok(src.includes("#v-collie .re:where(:not(.is-topic-bar):not(.is-excerpt):not(.is-ext-quote):not(.active)) {\n  border-left-color: color-mix(in srgb, var(--accent) 26%, var(--line-2));\n}"),
+    + "  margin-right: 6px;\n"
+    + "  background: var(--topic-dot, var(--topic-dot-0));\n"
+    + "  opacity: .9;";
+  assert.ok(src.includes(dotBlock),
+    label + ": promoted first/switch eyebrow renders 4.5px low-saturation Morandi circular dot");
+  assert.equal(src.includes("width: 2px;\n  height: 11px;"), false,
+    label + ": retired 2x11px vertical bookmark bar removed");
+  assert.ok(src.includes("#v-collie :where(.say:not(.is-same-topic)) .re.is-topic-bar:where(:not(.is-topic-cont)) .re-topic {\n  color: var(--topic-ink);\n  font-weight: 400;\n  letter-spacing: .01em;\n}"),
+    label + ": promoted eyebrow text uses regular 400 weight and unified warm --topic-ink");
+  assert.ok(src.includes("#v-collie .re.is-topic-bar:is(:hover, :focus-visible, .active) .re-topic {\n  color: var(--fg);\n}")
+    && src.includes("#v-collie .re.is-topic-bar:active .re-topic {\n  opacity: .76;\n}"),
+    label + ": eyebrow provides clear hover/focus/active and press feedback");
+
+  // Verify topic-switch +6-8px pure breathing whitespace (zero horizontal hairline)
+  assert.ok(src.includes("#v-collie .thread > .say:not(.working-row) + .say.cont:not(.is-same-topic):has(> .msg.assistant > .re.is-topic-bar:not(.is-topic-cont)) {\n  --say-cont-pt: 0px;\n  margin-top: calc(34px - var(--thread-gap));\n  padding-top: 0;\n}"),
+    label + ": consecutive Collie topic switch adds +8px breathing whitespace above promoted eyebrow");
+  assert.ok(src.includes("#v-collie .thread > .say:not(.working-row) + .say.cont:not(.is-same-topic):has(> .msg.assistant > .re.is-topic-bar:not(.is-topic-cont))::after {\n  content: none;\n}"),
+    label + ": consecutive Collie topic switch suppresses horizontal hairline above promoted eyebrow");
+  assert.ok(src.includes("#v-collie .thread > .mine + .say:not(.cont):not(.working-row):has(> .msg.assistant > .re.is-topic-bar:not(.is-topic-cont)) {\n  --say-cont-pt: 0px;\n  margin-top: calc(41px - var(--thread-gap));\n  padding-top: 0;\n}"),
+    label + ": human-to-Collie promoted eyebrow adds +7px breathing whitespace");
+  assert.ok(src.includes("#v-collie .thread > :is(.mine, .say:not(.working-row)) + .say.is-topic-switch:not(.cont):has(> .msg.assistant > .re.is-topic-bar:not(.is-topic-cont))::after {\n  content: none;\n}"),
+    label + ": non-cont topic switch suppresses horizontal hairline above promoted eyebrow");
+  assert.ok(src.includes("#v-collie .thread > .say:not(.working-row) + .say.cont:not(.is-same-topic):has(> .msg.assistant > .re.is-topic-bar:not(.is-topic-cont)) {\n    --say-cont-pt: 0px;\n    margin-top: calc(33px - var(--thread-gap));\n    padding-top: 0;\n  }"),
+    label + ": mobile <=760px calibrates +7px topic-switch breathing whitespace");
+
+  // Real cross-topic quote bars stay intact with restrained left hairline
+  assert.ok(src.includes("#v-collie .re:where(:not(.is-topic-bar):not(.is-excerpt):not(.is-ext-quote):not(.active)) {\n  border-left-color: color-mix(in oklab, var(--accent) 24%, var(--line-2));\n}"),
     label + ": real quote bars tint left border gently with skin --accent without overriding excerpt/ext-quote/active");
-  assert.ok(src.includes("#v-collie :where(.say:not(.is-same-topic)) .re.is-topic-bar:where(:not(.is-topic-cont)) .re-topic-dot { width: 0; border-left: 2px solid CanvasText; background: transparent; }"),
-    label + ": forced-colors mode preserves bookmark hairline with system CanvasText border");
+
+  // Forced-colors mode preserves circular dot via system CanvasText/Highlight borders
+  assert.ok(src.includes("#v-collie :where(.say:not(.is-same-topic)) .re.is-topic-bar:where(:not(.is-topic-cont)) .re-topic-dot { width: 4.5px; height: 4.5px; border: 2.5px solid CanvasText; background: transparent; opacity: 1; }"),
+    label + ": forced-colors mode preserves 4.5px circular dot via system CanvasText border");
 }
 
 checkCSS(cssSrc, "web/app.css");
 checkCSS(demoCSSSrc, "docs/demo/app.css");
-assert.equal(appSrc.includes("topicDotTone") || appSrc.includes("data-topic-tone"), false,
-  "web/app.js removes dead topicDotTone and data-topic-tone");
-assert.equal(demoJSSrc.includes("topicDotTone") || demoJSSrc.includes("data-topic-tone"), false,
-  "docs/demo/app.js removes dead topicDotTone and data-topic-tone");
-assert.ok(demoJSSrc.includes("is-topic-cont"),
-  "docs/demo/app.js synced with is-topic-cont");
+assert.ok(appSrc.includes("function topicDotTone(") && appSrc.includes("data-topic-tone") && appSrc.includes("is-topic-cont"),
+  "web/app.js includes deterministic topicDotTone, data-topic-tone, and is-topic-cont");
+assert.ok(demoJSSrc.includes("function topicDotTone(") && demoJSSrc.includes("data-topic-tone") && demoJSSrc.includes("is-topic-cont"),
+  "docs/demo/app.js synced with topicDotTone, data-topic-tone, and is-topic-cont");
 
-// ─── Runtime checks: pure topic bar vs same-topic continuation vs switch vs real quote ───
+// ─── Runtime checks: topicDotTone, pure topic bar vs same-topic continuation vs switch vs real quote ───
 const i18nSrc = fs.readFileSync(path.join(process.cwd(), "i18n.js"), "utf8");
 const cacheSrc = fs.readFileSync(path.join(process.cwd(), "cache.js"), "utf8");
 
@@ -170,6 +238,7 @@ vm.runInContext(cacheSrc, ctx, { filename: "cache.js" });
 const marker = "  boot();\n})();";
 const expose = [
   "  globalThis.__T = {",
+  "    topicDotTone,",
   "    buildSuperThreadItems,",
   "    computeReplyThreads,",
   "    setSup: (s) => { sup = s; },",
@@ -181,20 +250,34 @@ vm.runInContext(appSrc.replace(marker, expose), ctx, { filename: "app.js" });
 
 const T = ctx.__T;
 
-// First appearance, same-topic contiguous suppression, intra-day time-sep continuation, topic switch, real quote, and next-day reset
+// 1. Deterministic hash tone 0..5 with case/space normalization and full 6-tone coverage
+const toneA = T.topicDotTone("Release Checklist");
+const toneA2 = T.topicDotTone("  release   checklist ");
+assert.ok(/^[0-5]$/.test(toneA), "topicDotTone returns string in 0..5");
+assert.equal(toneA, toneA2, "topicDotTone normalizes case and whitespace");
+assert.equal(T.topicDotTone(""), "", "empty topic returns empty tone");
+assert.equal(T.topicDotTone("   "), "", "whitespace-only topic returns empty tone");
+const toneSpread = new Set([
+  "话题眉标打磨", "性能优化", "发布窗口", "端到端回归", "移动端手势",
+  "暗色主题", "插件巡检", "夜间构建", "缓存命中率", "文档同步",
+  "Build Pipeline", "Mobile Gestures", "Release Checklist", "Thread Drawer",
+].map((t) => T.topicDotTone(t)));
+assert.equal(toneSpread.size, 6, "topicDotTone covers all 6 Morandi buckets (0..5) across realistic topic names");
+
+// 2. First appearance, same-topic contiguous suppression, intra-day time-sep continuation, topic switch, real quote, and next-day reset
 const entries = [
   { id: "e1", role: "collie", topic: "Build Pipeline", text: "First update on build pipeline.", at: "2026-12-17T09:00:00.000Z" },
   { id: "e2", role: "collie", topic: "Build Pipeline", text: "Immediate follow-up same topic.", at: "2026-12-17T09:02:00.000Z" },
-  // 20 minutes later -> triggers intra-day time-sep; still same topic -> lightweight .is-topic-cont (no bookmark bar)
+  // 20 minutes later -> triggers intra-day time-sep; still same topic -> lightweight .is-topic-cont (no dot / no tone)
   { id: "e3", role: "collie", topic: "Build Pipeline", text: "Update after 20 min gap on same topic.", at: "2026-12-17T09:22:00.000Z" },
   // User starts a new topic (no quote bar on user bubble), then Collie replies -> promoted topic bar
   { id: "e4", role: "user", topic: "Mobile Gestures", text: "Can we check swipe back on 390px?", at: "2026-12-17T09:24:00.000Z" },
   { id: "e5", role: "collie", topic: "Mobile Gestures", text: "Checked swipe back on 390px.", at: "2026-12-17T09:25:00.000Z", re: { entry: "e4", who: "You", text: "Can we check swipe back on 390px?" } },
-  // Direct switch back to Build Pipeline -> promoted (NOT is-topic-cont)
+  // Direct switch back to Build Pipeline -> promoted (NOT is-topic-cont), keeps deterministic tone matching e1
   { id: "e6", role: "collie", topic: "Build Pipeline", text: "Switching back to build pipeline.", at: "2026-12-17T09:26:00.000Z" },
   // Real quote referencing earlier message in Mobile Gestures -> NO data-topic-tone, NO .is-topic-bar, NO .re-topic-dot
   { id: "e7", role: "collie", topic: "Mobile Gestures", text: "Extra note on swipe gesture.", at: "2026-12-17T09:27:00.000Z", re: { entry: "e4", who: "You", text: "Can we check swipe back on 390px?" } },
-  // Next day, continuing Mobile Gestures -> day-sep resets lastDayShownTopicId, so promoted again!
+  // Next day, continuing Mobile Gestures -> day-sep resets lastDayShownTopicId, so promoted again with deterministic tone!
   { id: "e8", role: "collie", topic: "Mobile Gestures", text: "Fresh morning check on gestures.", at: "2026-12-18T09:00:00.000Z" },
 ];
 
@@ -218,34 +301,40 @@ const items = T.buildSuperThreadItems({
 });
 const byEntryId = new Map(items.filter((it) => it.entryId).map((it) => [it.entryId, it]));
 
+const toneBP = T.topicDotTone("Build Pipeline");
+const toneMG = T.topicDotTone("Mobile Gestures");
+
 const q1 = byEntryId.get("e1").renderQuote();
 assert.ok(q1.includes('class="re is-topic-bar"') && !q1.includes("is-topic-cont"), "e1 first appearance: promoted pure topic bar");
-assert.ok(!q1.includes("data-topic-tone") && q1.includes('<span class="re-topic-dot" aria-hidden="true"></span>'),
-  "e1 renders bookmark marker span without data-topic-tone");
+assert.ok(q1.includes('data-topic-tone="' + toneBP + '"') && q1.includes('<span class="re-topic-dot" aria-hidden="true"></span>'),
+  "e1 renders Morandi dot span with deterministic data-topic-tone");
 
 assert.equal(byEntryId.get("e2").renderQuote(), "", "e2 contiguous same topic: omits duplicate topic bar");
 assert.equal(byEntryId.get("e2").sameTopic, true, "e2 gets sameTopic rhythm");
 
 const q3 = byEntryId.get("e3").renderQuote();
 assert.ok(q3.includes('class="re is-topic-bar is-topic-cont"') && !q3.includes("re-topic-dot") && !q3.includes("data-topic-tone"),
-  "e3 intra-day post-time-sep same-topic continuation gets lightweight is-topic-cont without bookmark marker");
+  "e3 intra-day post-time-sep same-topic continuation gets lightweight is-topic-cont without dot or data-topic-tone");
 assert.ok(byEntryId.get("e3").quoteSig.includes("|tc:1"), "e3 quoteSig encodes topicCont so DOM patch reacts to prepends");
 
 const q5 = byEntryId.get("e5").renderQuote();
-assert.ok(q5.includes('class="re is-topic-bar"') && !q5.includes("is-topic-cont") && q5.includes('<span class="re-topic-dot" aria-hidden="true"></span>') && !q5.includes("data-topic-tone"),
-  "e5 switching to Mobile Gestures promotes topic bar with bookmark marker");
+assert.ok(q5.includes('class="re is-topic-bar"') && !q5.includes("is-topic-cont")
+  && q5.includes('data-topic-tone="' + toneMG + '"') && q5.includes('<span class="re-topic-dot" aria-hidden="true"></span>'),
+  "e5 switching to Mobile Gestures promotes topic bar with deterministic Mobile Gestures dot tone");
 
 const q6 = byEntryId.get("e6").renderQuote();
-assert.ok(q6.includes('class="re is-topic-bar"') && !q6.includes("is-topic-cont") && q6.includes('<span class="re-topic-dot" aria-hidden="true"></span>') && !q6.includes("data-topic-tone"),
-  "e6 switching back to Build Pipeline promotes topic bar with bookmark marker");
+assert.ok(q6.includes('class="re is-topic-bar"') && !q6.includes("is-topic-cont")
+  && q6.includes('data-topic-tone="' + toneBP + '"') && q6.includes('<span class="re-topic-dot" aria-hidden="true"></span>'),
+  "e6 switching back to Build Pipeline promotes topic bar with same Build Pipeline dot tone as e1");
 
 const q7 = byEntryId.get("e7").renderQuote();
 assert.ok(!q7.includes("data-topic-tone") && !q7.includes("is-topic-bar") && !q7.includes("re-topic-dot"),
-  "e7 real quote carries restrained skin border without data-topic-tone, .is-topic-bar, or .re-topic-dot");
+  "e7 real cross-topic quote carries restrained gray hairline without data-topic-tone, .is-topic-bar, or .re-topic-dot");
 
 const q8 = byEntryId.get("e8").renderQuote();
-assert.ok(q8.includes('class="re is-topic-bar"') && !q8.includes("is-topic-cont") && q8.includes('<span class="re-topic-dot" aria-hidden="true"></span>') && !q8.includes("data-topic-tone"),
-  "e8 new day promotes topic bar cleanly with bookmark marker");
+assert.ok(q8.includes('class="re is-topic-bar"') && !q8.includes("is-topic-cont")
+  && q8.includes('data-topic-tone="' + toneMG + '"') && q8.includes('<span class="re-topic-dot" aria-hidden="true"></span>'),
+  "e8 new day promotes topic bar cleanly with deterministic Mobile Gestures dot tone");
 
 console.log("ALL_TOPIC_LABEL_SCHEME_B_TESTS_OK");
 `
