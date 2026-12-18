@@ -490,6 +490,7 @@ func pairedDeviceAllowed(r *http.Request, d *Device) bool {
 		"POST /api/super/report", "POST /api/super/reply", "POST /api/super/react",
 		"POST /api/super/subscribe", "POST /api/super/stop", "POST /api/super/answer",
 		"POST /api/super/spawn", "POST /api/super/send", "POST /api/super/say",
+		"POST /api/super/queue/cancel",
 		"GET /api/super/show/{id}", "GET /api/super/list", "GET /api/super/worker/{name}",
 		"GET /api/super/pins", "GET " + topicListPath, "GET /api/super/engines",
 		"GET /api/super/triggers", "GET /api/super/events", "GET /api/super/search",
@@ -527,6 +528,10 @@ func (s *Server) auth(h http.Handler) http.Handler {
 		if !s.node {
 			// Which web app the hub serves: an open page that sees it change offers to reload.
 			w.Header().Set("X-Collie-Web", s.webBuild())
+		}
+		// Cancellation reports the remaining queue after the mutation.
+		if r.Pattern != "POST /api/super/queue/cancel" && r.URL.Path != "/api/update" {
+			s.setPendingAlert(w, r)
 		}
 		h.ServeHTTP(w, r)
 	})

@@ -5,13 +5,132 @@ import (
 	"crypto/sha1"
 	"fmt"
 	"log"
+	"maps"
+	"os"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
 )
 
 // ---------------------------------------------------------------- watchdog
+
+const queueTimeoutSource = "queue-timeout"
+
+type queueTimeoutKey struct {
+	trigger *Trigger
+	target  string
+}
+
+type queueTimeoutCounts struct {
+	Worker   map[string]int `json:"worker"`
+	MainChat int            `json:"main_chat"`
+}
+
+func queueTimeoutThreshold() time.Duration {
+	if seconds, err := strconv.Atoi(strings.TrimSpace(os.Getenv("COLLIE_QUEUE_TIMEOUT_SEC"))); err == nil &&
+		seconds > 0 && int64(seconds) <= (1<<63-1)/int64(time.Second) {
+		return time.Duration(seconds) * time.Second
+	}
+	return 45 * time.Second
+}
+
+func (sp *Super) queuedMainChatLocked(t *Trigger, now time.Time) bool {
+	return routerTriggerPriority(t) == routerTriggerPrioHumanMain &&
+		(len(t.Targets) == 0 || slices.Contains(t.Targets, routerName)) &&
+		!sp.isChatDeleteHeldLocked(t, now) && !sp.routerDelivering[t.ID] && !sp.isRouterTriggerHandledLocked(t.ID)
+}
+
+func (sp *Super) scanQueueTimeouts() {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	if sp.st.Settings.Paused {
+		return
+	}
+	threshold := queueTimeoutThreshold()
+	sp.pruneQueueTimeoutsLocked()
+	now := sp.now()
+	for _, t := range sp.st.Triggers {
+		if t == nil || t.Status != "queued" || t.At.IsZero() || sp.isQuarantinedTriggerLocked(t) {
+			continue
+		}
+		wait := now.Sub(t.At)
+		if wait < threshold {
+			continue
+		}
+		waited := wait / time.Second
+		if sp.queuedMainChatLocked(t, now) && sp.markQueueTimeoutLocked(t, routerName) {
+			sp.queueTimeouts.MainChat++
+			log.Printf("queue timeout: scope=main_chat target=%q trigger=%q waited_sec=%d count=%d", routerName, t.ID, waited, sp.queueTimeouts.MainChat)
+		}
+		if sp.workerQueueDelivering[t] != 0 {
+			continue
+		}
+		for _, target := range t.Targets {
+			worker := sp.st.Workers[target]
+			if target == routerName || target == "" || (worker != nil && (worker.Stopped ||
+				(worker.Ended && !workerCanRestorePane(worker)) || sp.workerStopLocked(worker) != nil ||
+				sp.isQuarantinedWorkerLocked(worker))) || !sp.markQueueTimeoutLocked(t, target) {
+				continue
+			}
+			if sp.queueTimeouts.Worker == nil {
+				sp.queueTimeouts.Worker = make(map[string]int)
+			}
+			sp.queueTimeouts.Worker[target]++
+			status := "unknown"
+			if worker != nil {
+				status = firstNonEmpty(worker.Status, status)
+			}
+			log.Printf("queue timeout: scope=worker target=%q trigger=%q status=%q waited_sec=%d count=%d", target, t.ID, status, waited, sp.queueTimeouts.Worker[target])
+			text := fmt.Sprintf("Message %s has been queued for worker %s (%s) for %ds. To cancel it, run 'collie queue cancel %s'.", t.ID, target, status, waited, t.ID)
+			sp.ingestLocked("system", mainThread, queueTimeoutSource, text, "", routerName, t.ID, map[string]string{"queue_target": target})
+		}
+	}
+}
+
+func (sp *Super) staleQueueTimeoutNoticeLocked(notice *Trigger) bool {
+	if notice.Source != "system" || notice.From != queueTimeoutSource {
+		return false
+	}
+	original := sp.st.trigger(notice.Ref)
+	target := notice.Meta["queue_target"]
+	return original == nil || original.Status != "queued" || sp.isQuarantinedTriggerLocked(original) ||
+		(target != "" && !slices.Contains(original.Targets, target))
+}
+
+func (sp *Super) pruneQueueTimeoutsLocked() {
+	for _, notice := range sp.st.Triggers {
+		if notice != nil && notice.Status == "queued" && !sp.routerDelivering[notice.ID] && sp.staleQueueTimeoutNoticeLocked(notice) {
+			notice.Status = "ignored"
+			sp.changedLocked()
+		}
+	}
+	maps.DeleteFunc(sp.queueTimedOut, func(key queueTimeoutKey, _ bool) bool {
+		return key.trigger.Status != "queued" ||
+			(key.target != routerName && !slices.Contains(key.trigger.Targets, key.target))
+	})
+}
+
+func (sp *Super) markQueueTimeoutLocked(trigger *Trigger, target string) bool {
+	key := queueTimeoutKey{trigger, target}
+	if sp.queueTimedOut[key] {
+		return false
+	}
+	if sp.queueTimedOut == nil {
+		sp.queueTimedOut = make(map[queueTimeoutKey]bool)
+	}
+	sp.queueTimedOut[key] = true
+	return true
+}
+
+func (sp *Super) queueTimeoutSnapshotLocked() queueTimeoutCounts {
+	stats := sp.queueTimeouts
+	stats.Worker = make(map[string]int, len(sp.queueTimeouts.Worker))
+	maps.Copy(stats.Worker, sp.queueTimeouts.Worker)
+	return stats
+}
 
 // workerWatchdogThreshold returns the stall threshold for a worker's Nth
 // reminder within the same continuous working turn, backing off exponentially

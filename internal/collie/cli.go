@@ -31,6 +31,7 @@ var cliCommands = map[string]func([]string) error{
 	"subscribe": cliSubscribe, "stop": cliStop, "answer": cliAnswer, "show": cliShow, "list": cliList,
 	"search": cliSearch,
 	"topic":  cliTopic,
+	"queue":  cliQueue,
 	"pin":    cliPin, "dismiss": cliDismiss, "quota": cliQuota, "engines": cliEngines, "rename": cliRename,
 	"timer": cliTimer, "say": cliSay, "hook": cliHook, "pair": cliPair, "memory": cliMemory,
 	"feishu": cliFeishu, "forge": cliForge, "peer": cliPeer, "plugin": cliPlugin,
@@ -189,11 +190,34 @@ func cliRequest(client *http.Client, method, path string, body any) (*http.Respo
 	}
 	req.Header.Set("Authorization", "Bearer "+tok)
 	req.Header.Set("Content-Type", "application/json")
+	if pane := os.Getenv("HERDR_PANE_ID"); pane != "" {
+		req.Header.Set(cliPaneHeader, pane)
+	}
 	resp, err := doCLIRequest(client, req)
 	if err != nil {
 		return nil, fmt.Errorf("collie server unreachable: %w", err)
 	}
+	printPendingAlert(os.Stderr, resp.Header.Get(pendingAlertHeader))
 	return resp, nil
+}
+
+func printPendingAlert(out io.Writer, header string) {
+	if header == "" {
+		return
+	}
+	var human, worker int
+	if n, err := fmt.Sscanf(header, pendingAlertFormat, &human, &worker); err != nil || n != 2 ||
+		human < 0 || worker < 0 || (human == 0 && worker == 0) || fmt.Sprintf(pendingAlertFormat, human, worker) != header {
+		return
+	}
+	var parts []string
+	if human > 0 {
+		parts = append(parts, fmt.Sprintf("pending main chat messages: %d", human))
+	}
+	if worker > 0 {
+		parts = append(parts, fmt.Sprintf("worker queue timeouts: %d", worker))
+	}
+	fmt.Fprintf(out, "collie: %s (see 'collie queue list')\n", strings.Join(parts, ", "))
 }
 
 // A connection failure before the transport acquires a connection is safe
@@ -831,17 +855,22 @@ func by() string {
 }
 
 func parseSend(args []string, in io.Reader, tty bool) (map[string]any, error) {
+	const usage = "usage: collie send <worker> <text> [--if-busy fail|warn|queue]"
 	fs := flag.NewFlagSet("send", flag.ContinueOnError)
 	thread := fs.String("thread", "", "thread (default: the worker's)")
+	ifBusy := fs.String("if-busy", "warn", "when the worker is busy: fail, warn, or queue")
 	reordered := reorderKnownFlagsFirst(args,
-		map[string]bool{"thread": true},
+		map[string]bool{"thread": true, "if-busy": true},
 		map[string]bool{"h": true, "help": true},
 	)
 	if err := fs.Parse(reordered); err != nil {
 		return nil, err
 	}
 	if fs.NArg() < 1 {
-		return nil, fmt.Errorf("usage: collie send <worker> <text>")
+		return nil, errors.New(usage)
+	}
+	if !validSendBusyPolicy(*ifBusy) {
+		return nil, errors.New("--if-busy must be fail, warn, or queue")
 	}
 	to := fs.Arg(0)
 	t := strings.Join(fs.Args()[1:], " ")
@@ -853,12 +882,12 @@ func parseSend(args []string, in io.Reader, tty bool) (map[string]any, error) {
 		t = string(b)
 	}
 	if strings.TrimSpace(t) == "" {
-		return nil, fmt.Errorf("usage: collie send <worker> <text>")
+		return nil, errors.New(usage)
 	}
 	if err := validateWorkerBrief(t); err != nil {
 		return nil, err
 	}
-	return map[string]any{"to": to, "text": t, "thread": *thread}, nil
+	return map[string]any{"to": to, "text": t, "thread": *thread, "if_busy": *ifBusy}, nil
 }
 
 func cliSend(args []string) error {
@@ -871,7 +900,59 @@ func cliSend(args []string) error {
 	}
 	b, err := cliCall("POST", "/api/super/send", body)
 	if err == nil {
+		var result struct {
+			Warning string `json:"busy_warning"`
+		}
+		if json.Unmarshal(b, &result) == nil && result.Warning != "" {
+			fmt.Fprintln(os.Stderr, "collie: "+result.Warning)
+		}
 		printResult(b)
+	}
+	return err
+}
+
+func cliQueue(args []string) error {
+	const usage = "usage: collie queue list [--before <id>] | cancel <id>"
+	if len(args) == 0 {
+		return errors.New(usage)
+	}
+	var body any
+	method, path := http.MethodGet, "/api/super/triggers?queued=1"
+	switch args[0] {
+	case "list":
+		fs := flag.NewFlagSet("queue list", flag.ContinueOnError)
+		before := fs.String("before", "", "list before this trigger ID (next_before from the previous page)")
+		if err := fs.Parse(args[1:]); err != nil {
+			if err == flag.ErrHelp {
+				return nil
+			}
+			return err
+		}
+		if fs.NArg() != 0 {
+			return errors.New(usage)
+		}
+		if *before != "" {
+			path += "&before=" + url.QueryEscape(*before)
+		}
+	case "cancel":
+		if len(args) != 2 {
+			return errors.New(usage)
+		}
+		if args[1] == "-h" || args[1] == "--help" {
+			fmt.Fprintln(os.Stderr, "usage: collie queue cancel <id>")
+			return nil
+		}
+		method, path = http.MethodPost, "/api/super/queue/cancel"
+		body = map[string]string{"id": args[1]}
+	case "--help", "-h":
+		fmt.Fprintln(os.Stderr, usage)
+		return nil
+	default:
+		return errors.New(usage)
+	}
+	result, err := cliCall(method, path, body)
+	if err == nil {
+		printResult(result)
 	}
 	return err
 }

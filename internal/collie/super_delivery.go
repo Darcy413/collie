@@ -1102,7 +1102,7 @@ func (sp *Super) deliverToSnapshot(ctx context.Context, target string, list []*T
 			continue
 		}
 		if target == routerName && t.ID != "" {
-			if sp.routerDelivering[t.ID] || sp.isRouterTriggerHandledLocked(t.ID) {
+			if sp.routerDelivering[t.ID] || sp.isRouterTriggerHandledLocked(t.ID) || sp.staleQueueTimeoutNoticeLocked(t) {
 				continue
 			}
 		}
@@ -1162,6 +1162,22 @@ func (sp *Super) deliverToSnapshot(ctx context.Context, target string, list []*T
 		routerKind = normalizeRouterLiveKind(routerKind)
 		meter = sp.snapshotRouterMeterLocked(fresh)
 	} else {
+		if sp.workerQueueDelivering == nil {
+			sp.workerQueueDelivering = make(map[*Trigger]int)
+		}
+		reserved := slices.Clone(list)
+		for _, t := range reserved {
+			sp.workerQueueDelivering[t]++
+		}
+		defer func() {
+			sp.mu.Lock()
+			defer sp.mu.Unlock()
+			for _, t := range reserved {
+				if sp.workerQueueDelivering[t]--; sp.workerQueueDelivering[t] == 0 {
+					delete(sp.workerQueueDelivering, t)
+				}
+			}
+		}()
 		promptList = make([]*Trigger, 0, len(list))
 		for _, t := range list {
 			cp := *t

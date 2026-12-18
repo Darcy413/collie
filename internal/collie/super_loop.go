@@ -705,7 +705,11 @@ func (sp *Super) snapshotTickState(live, liveByPane map[string]liveAgent, answer
 }
 
 func (sp *Super) tickWorkers(parent context.Context, herdrRecovered bool) {
-	if sp.s == nil || sp.s.herdr == nil || parent.Err() != nil {
+	if parent.Err() != nil {
+		return
+	}
+	sp.scanQueueTimeouts()
+	if sp.s == nil || sp.s.herdr == nil {
 		return
 	}
 	// Reserve a slice for restoring starting workers before ordinary startup
@@ -1344,7 +1348,7 @@ func (sp *Super) routeQueuedTriggersLocked(plan *tickPlan) {
 	plan.workerDeliveries = make(map[string]workerRef)
 	now := sp.now()
 	for _, t := range sp.st.Triggers {
-		if t == nil || t.Status != "queued" {
+		if t == nil || t.Status != "queued" || sp.staleQueueTimeoutNoticeLocked(t) {
 			continue
 		}
 		if sp.isQuarantinedTriggerLocked(t) {

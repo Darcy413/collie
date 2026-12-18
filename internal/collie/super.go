@@ -295,6 +295,9 @@ type dreamHandover struct {
 // /say deduplication, approval tokens, entry cache, away notification outbox,
 // and browser presence. Guarded by Super.mu.
 type deliveryQueue struct {
+	queueTimedOut                map[queueTimeoutKey]bool
+	queueTimeouts                queueTimeoutCounts
+	workerQueueDelivering        map[*Trigger]int
 	routerInterruptedDelivery    *routerDeliveryAttempt  // durable attempt awaiting a prompt result or recovery
 	routerDelivering             map[string]bool         // trigger IDs currently mid-flight in deliverWithLive for router
 	routerPendingAck             []pendingRouterDelivery // post-delivery consumption verification queue for the router

@@ -1,6 +1,7 @@
 package collie
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -150,13 +151,23 @@ func (s *Server) superSpawn(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 202, res)
 }
 
+func validSendBusyPolicy(policy string) bool {
+	return policy == "warn" || policy == "fail" || policy == "queue"
+}
+
 func (s *Server) superSend(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		To     string `json:"to"`
 		Text   string `json:"text"`
 		Thread string `json:"thread"`
+		IfBusy string `json:"if_busy"`
 	}
 	if !decode(w, r, &body) {
+		return
+	}
+	body.IfBusy = firstNonEmpty(body.IfBusy, "warn")
+	if !validSendBusyPolicy(body.IfBusy) {
+		writeJSON(w, 400, map[string]any{"error": "if_busy must be fail, warn, or queue"})
 		return
 	}
 	if strings.TrimSpace(body.Text) == "" {
@@ -170,22 +181,146 @@ func (s *Server) superSend(w http.ResponseWriter, r *http.Request) {
 	sp := s.sup
 	sp.mu.Lock()
 	wk := sp.st.Workers[body.To]
-	if wk == nil || wk.Ended {
+	if wk == nil || sp.isQuarantinedWorkerLocked(wk) ||
+		((wk.Ended || wk.Stopped) && sp.workerStopLocked(wk) == nil) {
 		sp.mu.Unlock()
 		writeJSON(w, 404, map[string]any{"error": "no running worker named " + body.To})
 		return
+	}
+	live, launchPending, probeFailed := "", false, false
+	probe := s.herdr != nil && wk.PaneID != "" && !strings.EqualFold(wk.Kind, "shell") && !wk.Hibernating && sp.workerStopLocked(wk) == nil
+	if probe {
+		obs := sp.observeWorkerLocked(wk)
+		sp.mu.Unlock()
+		ctx, cancel := context.WithTimeout(r.Context(), workerTickListBudget)
+		var info struct{ Agent Agent }
+		err := s.herdr.Call(ctx, "agent.get", map[string]any{"target": obs.paneID}, &info)
+		cancel()
+		sp.mu.Lock()
+		wk = sp.workerForRefLocked(obs.workerRef)
+		if wk == nil || wk.Ended || wk.Stopped || sp.isQuarantinedWorkerLocked(wk) {
+			sp.mu.Unlock()
+			writeJSON(w, 409, map[string]any{"error": "worker changed, retry send"})
+			return
+		}
+		probeCurrent := sp.observedWorkerLocked(obs) != nil
+		// Some agents report no pane while starting. Treat that as an unknown status.
+		probeFailed = probeCurrent && (err != nil || info.Agent.PaneID == "")
+		if probeCurrent && !probeFailed {
+			agent := info.Agent
+			binding := liveAgent{Pane: agent.PaneID, Name: deref(agent.Name), Workspace: agent.WorkspaceID}
+			if agent.Session != nil {
+				binding.Session = sessionID(agent.Session.Kind, agent.Session.Value)
+			}
+			if !workerMatchesLivePane(wk, binding, time.Time{}) {
+				sp.mu.Unlock()
+				writeJSON(w, 409, map[string]any{"error": "worker binding changed, retry send"})
+				return
+			}
+			live, launchPending = agent.AgentStatus, agent.LaunchPending
+		}
+	}
+	now := sp.now()
+	status := firstNonEmpty(sp.workerDisplayStatusLocked(wk, live, now).status, workerStatusUnknown)
+	queued, inFlight := 0, false
+	for _, t := range sp.st.Triggers {
+		if t != nil && t.Status == "queued" && slices.Contains(t.Targets, body.To) && !sp.isQuarantinedTriggerLocked(t) {
+			queued++
+			inFlight = inFlight || sp.workerQueueDelivering[t] > 0
+		}
+	}
+	promptAt := sp.workerPromptAt[wk.Name]
+	switch {
+	case sp.workerStopLocked(wk) != nil, wk.Stopped, wk.Ended:
+		sp.mu.Unlock()
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error": "worker is stopping, message not queued", "worker_status": "stopping", "busy": true,
+			"busy_for_sec": 0, "queued": queued,
+		})
+		return
+	case wk.Hibernating:
+		status = "hibernating"
+	case launchPending:
+		status = workerStatusStarting
+	case status == workerStatusIdle || status == workerStatusDone:
+		if inFlight || !promptAt.IsZero() {
+			status = workerStatusWorking
+		} else if probeFailed {
+			status = workerStatusUnknown
+		}
+	}
+	var since time.Time
+	switch status {
+	case workerStatusWorking:
+		since = promptAt
+		if wk.Status == workerStatusWorking {
+			since = sp.workerTurnAt[wk.Name]
+		}
+	case workerStatusStarting:
+		since = wk.CreatedAt
+	case workerStatusBlocked:
+		since = sp.workerBlockedAt[wk.Name]
+	}
+	busy := queued > 0 || (status != workerStatusIdle && status != workerStatusDone)
+	var busySec int64
+	if !since.IsZero() {
+		busySec = max(0, int64(now.Sub(since)/time.Second))
+	}
+	result := map[string]any{"worker_status": status, "busy": busy, "busy_for_sec": busySec, "queued": queued}
+	if busy && body.IfBusy != "queue" {
+		hint := fmt.Sprintf("worker %s is %s (busy for %ds, %d queued)", body.To, status, busySec, queued)
+		if body.IfBusy == "fail" {
+			sp.mu.Unlock()
+			result["error"] = hint + ", message not queued"
+			writeJSON(w, 409, result)
+			return
+		}
+		result["busy_warning"] = hint + ", message queued"
 	}
 	if body.Thread == "" {
 		body.Thread = wk.Thread
 	}
 	if wk.Hibernating {
-		sp.recordWorkerActivityLocked(wk.Name, sp.now())
+		sp.recordWorkerActivityLocked(wk.Name, now)
 	} else {
-		sp.transitionWorkerPromptLocked(wk, workerTransitionManualSend, sp.now())
+		sp.transitionWorkerPromptLocked(wk, workerTransitionManualSend, now)
 	}
 	t := sp.ingestLocked("router", body.Thread, routerName, body.Text, "", body.To, "")
 	sp.mu.Unlock()
-	writeJSON(w, 202, map[string]any{"trigger": t.ID, "status": "queued"})
+	result["trigger"], result["status"], result["queued"] = t.ID, "queued", queued+1
+	writeJSON(w, 202, result)
+}
+
+func (s *Server) superQueueCancel(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		ID string `json:"id"`
+	}
+	if !decode(w, r, &body) {
+		return
+	}
+	id := strings.TrimPrefix(strings.TrimSpace(body.ID), "#")
+	if id == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "trigger ID is required"})
+		return
+	}
+	sp := s.sup
+	sp.mu.Lock()
+	t := sp.st.trigger(id)
+	code, result := http.StatusOK, map[string]any{"ok": true, "trigger": id}
+	switch {
+	case t == nil || sp.isQuarantinedTriggerLocked(t):
+		code, result = http.StatusNotFound, map[string]any{"error": "trigger not found"}
+	case t.Status != "queued" || t.Source == "chat" || len(t.Targets) == 0 ||
+		slices.Contains(t.Targets, routerName) || sp.workerQueueDelivering[t] != 0:
+		code, result = http.StatusConflict, map[string]any{"error": "only undelivered worker messages can be canceled"}
+	default:
+		t.Targets = nil
+		sp.ignoreWorkerTriggerLocked(t, timerRunStatusSkipped, "queued message canceled", sp.now())
+		sp.pruneQueueTimeoutsLocked()
+	}
+	sp.mu.Unlock()
+	s.setPendingAlert(w, r)
+	writeJSON(w, code, result)
 }
 
 func (s *Server) superReport(w http.ResponseWriter, r *http.Request) {
@@ -484,6 +619,7 @@ func (s *Server) superList(w http.ResponseWriter, r *http.Request) {
 func (s *Server) superTriggers(w http.ResponseWriter, r *http.Request) {
 	const recentLimit = 120
 	const pageLimit = 2 * recentLimit
+	queuedOnly := queryBoolTrue(r.URL.Query().Get("queued"))
 	var before int64
 	if cursor := r.URL.Query().Get("before"); cursor != "" {
 		before = idNum(cursor)
@@ -506,6 +642,9 @@ func (s *Server) superTriggers(w http.ResponseWriter, r *http.Request) {
 	var nextBefore string
 	for i := end - 1; i >= 0; i-- {
 		t := ts[i]
+		if t == nil || (queuedOnly && (t.Status != "queued" || sp.isQuarantinedTriggerLocked(t) || sp.staleQueueTimeoutNoticeLocked(t))) {
+			continue
+		}
 		// Keep recent history plus every queued trigger. Only the feed page is capped.
 		if i < cutoff && t.Status != "queued" {
 			continue
@@ -527,8 +666,9 @@ func (s *Server) superTriggers(w http.ResponseWriter, r *http.Request) {
 		}
 		out = append(out, &cp)
 	}
+	includeThreads := before == 0 && !queuedOnly
 	ths := []*Thread{}
-	if before == 0 {
+	if includeThreads {
 		for _, th := range sp.st.Threads {
 			cp := *th
 			cp.Subscribers = slices.Clone(th.Subscribers)
@@ -536,16 +676,19 @@ func (s *Server) superTriggers(w http.ResponseWriter, r *http.Request) {
 			ths = append(ths, &cp)
 		}
 	}
-	sp.mu.Unlock()
 	resp := map[string]any{"triggers": out}
+	if queuedOnly {
+		resp["queue_timeouts"] = sp.queueTimeoutSnapshotLocked()
+	}
+	sp.mu.Unlock()
 	if nextBefore != "" {
 		resp["next_before"] = nextBefore
 	}
-	if before == 0 {
+	if includeThreads {
 		sort.Slice(ths, func(i, j int) bool { return ths[i].LastAt.After(ths[j].LastAt) })
 		resp["threads"] = ths[:min(len(ths), 40)]
 	}
-	if before == 0 && sp.peers != nil {
+	if includeThreads && sp.peers != nil {
 		if peers, err := sp.peers.ListPeers(); err == nil && len(peers) > 0 {
 			names := make(map[string]string, len(peers))
 			for _, p := range peers {

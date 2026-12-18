@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"regexp"
@@ -39,6 +40,7 @@ func (s *Server) superRoutes(mux *http.ServeMux) {
 	api("POST /api/chat/downvote", s.superDownvote)
 	api("POST /api/super/spawn", s.superSpawn)
 	api("POST /api/super/send", s.superSend)
+	api("POST /api/super/queue/cancel", s.superQueueCancel)
 	api("POST /api/super/report", s.superReport)
 	api("POST /api/super/subscribe", s.superSubscribe)
 	api("POST /api/super/stop", s.superStop)
@@ -92,7 +94,66 @@ func (s *Server) superRoutes(mux *http.ServeMux) {
 	api("POST /api/super/approvals/consume", s.superConsumeApproval)
 	api("POST /api/super/notify/test", s.superTestNotify)
 	s.localPluginRoutes(mux)
-	mux.HandleFunc("POST /hooks/{source}", s.webhook)
+	mux.HandleFunc("POST /hooks/{source}", func(w http.ResponseWriter, r *http.Request) {
+		s.setPendingAlert(w, r)
+		s.webhook(w, r)
+	})
+}
+
+const (
+	cliPaneHeader      = "X-Collie-CLI-Pane"
+	pendingAlertHeader = "X-Collie-Pending-Alert"
+	pendingAlertFormat = "main_chat=%d; worker_timeout=%d"
+)
+
+// Snapshot before entering handlers that may write while holding Super.mu.
+func (s *Server) setPendingAlert(w http.ResponseWriter, r *http.Request) {
+	pane := r.Header.Get(cliPaneHeader)
+	if pane == "" || s.sup == nil {
+		return
+	}
+	master, device, _, fromCookie := s.identityWithToken(r)
+	if fromCookie || (!master && (device == nil || device.Kind != "machine")) {
+		return
+	}
+	if !master {
+		pane = join(pane, device.ID)
+	}
+	if alert := s.sup.pendingQueueAlert(pane); alert != "" {
+		w.Header().Set(pendingAlertHeader, alert)
+		w.Header().Set("Cache-Control", "private, no-store")
+	}
+}
+
+func (sp *Super) pendingQueueAlert(pane string) string {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	routerPane := firstNonEmpty(sp.routerTurnPane, sp.routerWorkingPane)
+	if canonical := sp.routerCanonicalLocked(); canonical != nil && canonical.PaneID != "" {
+		routerPane = canonical.PaneID
+	}
+	if pane == "" || (pane != routerPane &&
+		(sp.routerInterruptedDelivery == nil || pane != sp.routerInterruptedDelivery.PaneID)) {
+		return ""
+	}
+	now := sp.now()
+	var human, worker int
+	for _, trigger := range sp.st.Triggers {
+		if trigger == nil || trigger.Status != "queued" || sp.isQuarantinedTriggerLocked(trigger) {
+			continue
+		}
+		switch {
+		case sp.queuedMainChatLocked(trigger, now):
+			human++
+		case trigger.Source == "system" && trigger.From == queueTimeoutSource && slices.Contains(trigger.Targets, routerName) &&
+			!sp.routerDelivering[trigger.ID] && !sp.isRouterTriggerHandledLocked(trigger.ID) && !sp.staleQueueTimeoutNoticeLocked(trigger):
+			worker++
+		}
+	}
+	if human == 0 && worker == 0 {
+		return ""
+	}
+	return fmt.Sprintf(pendingAlertFormat, human, worker)
 }
 
 // ---------------------------------------------------------------- shared HTTP helpers
