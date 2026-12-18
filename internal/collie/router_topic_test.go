@@ -935,11 +935,9 @@ function runSuite(label, appSrc) {
   assert.ok(!mergeHtml.includes("thread-entry") && !mergeHtml.includes("msg-foot"), label + ": Plan A removes bottom thread-entry bar");
   assert.equal((mergeHtml.match(/class="re(?:\s+[^"]*)?"/g) || []).length, 2, label + ": initial Collie topic msg m2 and topic-return m5 render lightweight topic bars while same-topic follow-up m6 omits duplicate bar");
   assert.ok(
-    mergeHtml.includes('<button type="button" class="re is-topic-bar" data-open-thread="m1" data-focus-msg="m5" aria-expanded="false" title="插件误报排查">') &&
-    mergeHtml.includes('<span class="re-topic">插件误报排查</span><span class="re-tail"') &&
+    /<button type="button" class="re is-topic-bar" data-topic-tone="[0-7]" data-open-thread="m1" data-focus-msg="m5" aria-expanded="false" title="插件误报排查"><span class="re-topic-dot" aria-hidden="true"><\/span><span class="re-topic">插件误报排查<\/span><span class="re-tail"/.test(mergeHtml) &&
     !mergeHtml.includes('data-focus-msg="m5" data-goto="m2"') &&
-    !mergeHtml.includes('class="re" data-open-thread="m1" data-focus-msg="m6"') &&
-    !mergeHtml.includes('class="re is-topic-bar" data-open-thread="m1" data-focus-msg="m6"') &&
+    !/class="re(?:\s+[^"]*)?"[^>]*data-open-thread="m1" data-focus-msg="m6"/.test(mergeHtml) &&
     !mergeHtml.includes('<span class="re-snip">看图是规则冲突，正在排查。</span>'),
     label + ": unquoted topic-return m5 renders pure topic bar without fabricating a quote to m2, and consecutive m6 omits duplicate bar"
   );
@@ -1108,8 +1106,7 @@ function runSuite(label, appSrc) {
   const hrHtml = getEl("#super-thread").innerHTML;
   assert.ok(!hrHtml.includes('data-goto="hr_ev"') && !hrHtml.includes("wk-lint 回报：") && !hrHtml.includes('<div class="re"'), label + ": hidden worker report does not render raw event link or empty div.re");
   assert.ok(
-    hrHtml.includes('<button type="button" class="re is-topic-bar" data-open-thread="hr1" data-focus-msg="hr3" aria-expanded="false" title="插件误报排查">') &&
-    hrHtml.includes('<span class="re-topic">插件误报排查</span><span class="re-tail" aria-hidden="true"><svg') &&
+    /<button type="button" class="re is-topic-bar" data-topic-tone="[0-7]" data-open-thread="hr1" data-focus-msg="hr3" aria-expanded="false" title="插件误报排查"><span class="re-topic-dot" aria-hidden="true"><\/span><span class="re-topic">插件误报排查<\/span><span class="re-tail" aria-hidden="true"><svg/.test(hrHtml) &&
     !hrHtml.includes('data-goto="hr2"') && !hrHtml.includes('<span class="re-snip">已派 wk-lint 去核对规则。</span>'),
     label + ": cross-topic hidden worker-report reply renders lightweight pure topic header bypassing isWorkerQuote without fabricating prevInTh quote: " + hrHtml
   );
@@ -1127,10 +1124,8 @@ function runSuite(label, appSrc) {
   const hrHtml2 = getEl("#super-thread").innerHTML;
   assert.equal((hrHtml2.match(/class="re(?:\s+[^"]*)?"/g) || []).length, 2, label + ": hr2 and topic-return hr3 show pure topic headers while adjacent user reply hr4 stays silent");
   assert.ok(
-    hrHtml2.includes('<button type="button" class="re is-topic-bar" data-open-thread="hr1" data-focus-msg="hr3" aria-expanded="false" title="插件误报排查">') &&
-    hrHtml2.includes('<span class="re-tail" aria-hidden="true"><svg') &&
-    !hrHtml2.includes('class="re" data-open-thread="hr1" data-focus-msg="hr4"') &&
-    !hrHtml2.includes('class="re is-topic-bar" data-open-thread="hr1" data-focus-msg="hr4"'),
+    /<button type="button" class="re is-topic-bar" data-topic-tone="[0-7]" data-open-thread="hr1" data-focus-msg="hr3" aria-expanded="false" title="插件误报排查"><span class="re-topic-dot" aria-hidden="true"><\/span><span class="re-topic">插件误报排查<\/span><span class="re-tail" aria-hidden="true"><svg/.test(hrHtml2) &&
+    !/class="re(?:\s+[^"]*)?"[^>]*data-open-thread="hr1" data-focus-msg="hr4"/.test(hrHtml2),
     label + ": incremental refresh preserves hr3 pure topic bar without regressing into isWorkerQuote or legacy count"
   );
 
@@ -1152,8 +1147,7 @@ function runSuite(label, appSrc) {
   T.renderSuper({ force: true });
   const huHtml = getEl("#super-thread").innerHTML;
   assert.ok(
-    huHtml.includes('<button type="button" class="re is-topic-bar" data-open-thread="hu1" data-focus-msg="hu3" aria-expanded="false" title="排查缓存命中率下降">') &&
-    huHtml.includes('<span class="re-topic">排查缓存命中率下降</span><span class="re-tail" aria-hidden="true"><svg') &&
+    /<button type="button" class="re is-topic-bar" data-topic-tone="[0-7]" data-open-thread="hu1" data-focus-msg="hu3" aria-expanded="false" title="排查缓存命中率下降"><span class="re-topic-dot" aria-hidden="true"><\/span><span class="re-topic">排查缓存命中率下降<\/span><span class="re-tail" aria-hidden="true"><svg/.test(huHtml) &&
     !huHtml.includes('data-goto="hu2"') && !huHtml.includes('data-goto="hu_ev"') && !huHtml.includes("找到预热缺失") && !huHtml.includes('<div class="re"'),
     label + ": untagged cross-topic hidden worker report falls back to pure origin thread header without fabricating prevInTh quote: " + huHtml
   );
@@ -1174,7 +1168,7 @@ function runSuite(label, appSrc) {
   T.renderSuper({ force: true });
   const hsHtml = getEl("#super-thread").innerHTML;
   assert.equal((hsHtml.match(/class="re(?:\s+[^"]*)?"/g) || []).length, 1, label + ": initial hs2 renders topic bar and same-topic hs3 omits duplicate top bar");
-  assert.ok(!hsHtml.includes('class="re is-topic-bar" data-open-thread="hs1" data-focus-msg="hs3"'), label + ": same-topic continuous hidden worker report hs3 omits duplicate top bar");
+  assert.ok(!/class="re(?:\s+[^"]*)?"[^>]*data-open-thread="hs1" data-focus-msg="hs3"/.test(hsHtml), label + ": same-topic continuous hidden worker report hs3 omits duplicate top bar");
 
   // D) Standalone hidden worker report without prior messages: untagged stays silent (never empty div.re), named topic surfaces light header.
   const hdUntaggedEntries = [
@@ -1208,7 +1202,7 @@ function runSuite(label, appSrc) {
   T.renderSuper({ force: true });
   const hdNamedHtml = getEl("#super-thread").innerHTML;
   assert.ok(
-    hdNamedHtml.includes('<button type="button" class="re is-topic-bar" data-open-thread="hd4" data-focus-msg="hd4" aria-expanded="false" title="夜间巡检"><span class="re-topic">夜间巡检</span><span class="re-tail" aria-hidden="true"><svg') &&
+    /<button type="button" class="re is-topic-bar" data-topic-tone="[0-7]" data-open-thread="hd4" data-focus-msg="hd4" aria-expanded="false" title="夜间巡检"><span class="re-topic-dot" aria-hidden="true"><\/span><span class="re-topic">夜间巡检<\/span><span class="re-tail" aria-hidden="true"><svg/.test(hdNamedHtml) &&
     !hdNamedHtml.includes('<div class="re"'),
     label + ": named 1-msg hidden worker report surfaces light topic header with chevron tail without empty div.re: " + hdNamedHtml
   );
@@ -1236,7 +1230,7 @@ function runSuite(label, appSrc) {
   const smHtml1 = getEl("#super-thread").innerHTML;
   assert.equal((smHtml1.match(/class="re(?:\s+[^"]*)?"/g) || []).length, 1, label + ": single-msg named topic interjection renders one light header");
   assert.ok(
-    smHtml1.includes('<button type="button" class="re is-topic-bar" data-open-thread="sm3" data-focus-msg="sm3" aria-expanded="false" title="夜间构建巡检"><span class="re-topic">夜间构建巡检</span><span class="re-tail" aria-hidden="true"><svg') &&
+    /<button type="button" class="re is-topic-bar" data-topic-tone="[0-7]" data-open-thread="sm3" data-focus-msg="sm3" aria-expanded="false" title="夜间构建巡检"><span class="re-topic-dot" aria-hidden="true"><\/span><span class="re-topic">夜间构建巡检<\/span><span class="re-tail" aria-hidden="true"><svg/.test(smHtml1) &&
     !smHtml1.includes("is-topic-header"),
     label + ": single-msg named topic interjection uses lightweight pure topic bar: " + smHtml1
   );
@@ -1258,7 +1252,7 @@ function runSuite(label, appSrc) {
   const smHtml2 = getEl("#super-thread").innerHTML;
   assert.equal((smHtml2.match(/class="re(?:\s+[^"]*)?"/g) || []).length, 1, label + ": consecutive same-topic reply sm4 omits duplicate topic bar");
   assert.ok(
-    smHtml2.includes('<button type="button" class="re is-topic-bar" data-open-thread="sm3" data-focus-msg="sm3" aria-expanded="false" title="夜间构建巡检"><span class="re-topic">夜间构建巡检</span><span class="re-tail" aria-hidden="true"><svg') &&
+    /<button type="button" class="re is-topic-bar" data-topic-tone="[0-7]" data-open-thread="sm3" data-focus-msg="sm3" aria-expanded="false" title="夜间构建巡检"><span class="re-topic-dot" aria-hidden="true"><\/span><span class="re-topic">夜间构建巡检<\/span><span class="re-tail" aria-hidden="true"><svg/.test(smHtml2) &&
     smHtml2.includes('class="say cont is-same-topic"'),
     label + ": sm3 keeps clean count-free topic chevron while sm4 tightens as .is-same-topic: " + smHtml2
   );

@@ -25252,14 +25252,30 @@
     return clipped;
   }
 
-  function renderSuperQuoteHtml(qi, e, entryById, threadInfo, knownThreadInfo) {
+  function topicDotTone(raw) {
+    const key = normalizeTopicKey(raw);
+    if (!key) return "";
+    let h = 2166136261;
+    for (let i = 0; i < key.length; i++) {
+      h ^= key.charCodeAt(i);
+      h = Math.imul(h, 16777619) >>> 0;
+    }
+    return String(h % 8);
+  }
+
+  function renderSuperQuoteHtml(qi, e, entryById, threadInfo, knownThreadInfo, opts = null) {
     if (!qi) return "";
     const { q, targetId, isWorkerQuote, isExcerpt, isExternalQuote, synthesizedTopic, openRoot, topicTitle, totalCount, hasExplicitTopic, workerLabel, fullTitle } = qi;
+    const isTopicCont = !!opts?.topicCont;
     const eKey = entryKey(e);
     if (isExternalQuote) {
       return renderExternalQuoteHtml(q, eKey ? `main:${eKey}` : "", e?.source_label || e?.via || "");
     }
     const chevTail = `<span class="re-tail" aria-hidden="true">${ICON_RE_CHEV}</span>`;
+    const dotFor = (lbl, withDot = false) => {
+      const tone = topicDotTone(lbl);
+      return tone ? { attr: ` data-topic-tone="${tone}"`, html: withDot ? `<span class="re-topic-dot" aria-hidden="true"></span>` : "" } : { attr: "", html: "" };
+    };
     const timerOrigin = !synthesizedTopic && isTimerQuote(q);
     if (timerOrigin) {
       const timerTag = tx("collie.timerTag", "定时巡检");
@@ -25267,6 +25283,7 @@
       const hasTopic = !!(hasExplicitTopic && topicTitle);
       const timerRedundant = !!(hasTopic && timerLabel && isThreadPreviewRedundant(timerLabel, topicTitle, fullTitle));
       const subLabel = hasTopic ? (timerLabel && !timerRedundant ? timerLabel : timerTag) : timerLabel;
+      const td = hasTopic ? dotFor(topicTitle) : { attr: "", html: "" };
       const body = hasTopic
         ? `<span class="re-topic">${esc(topicTitle)}</span><span class="re-snip">${esc(subLabel)}</span>`
         : (subLabel
@@ -25275,9 +25292,9 @@
       const tip = hasTopic ? `${topicTitle} · ${subLabel}` : (subLabel ? `${timerTag} · ${subLabel}` : timerTag);
       const timerCls = "re is-timer-quote";
       if (openRoot) {
-        return `<button type="button" class="${timerCls}" data-open-thread="${esc(openRoot)}" data-focus-msg="${esc(eKey)}" aria-expanded="false" title="${esc(tip)}">${body}${chevTail}</button>`;
+        return `<button type="button" class="${timerCls}"${td.attr} data-open-thread="${esc(openRoot)}" data-focus-msg="${esc(eKey)}" aria-expanded="false" title="${esc(tip)}">${body}${chevTail}</button>`;
       }
-      return `<div class="${timerCls}" title="${esc(tip)}">${body}</div>`;
+      return `<div class="${timerCls}"${td.attr} title="${esc(tip)}">${body}</div>`;
     }
     const targetEnt = targetId
       ? (entryById.get(targetId) || threadInfo.byId.get(targetId) || knownThreadInfo.byId.get(targetId) || null)
@@ -25294,6 +25311,7 @@
       const who = isWorkerQuote ? (workerLabel || (q.who || "").trim()) : quoteWhoLabel(q.who);
       const hasTopicBar = !!(hasExplicitTopic && topicTitle);
       if (!hasTopicBar && !who && !rawSnip) return "";
+      const td = hasTopicBar ? dotFor(topicTitle) : { attr: "", html: "" };
       const body = hasTopicBar && rawSnip
         ? `<span class="re-topic">${esc(topicTitle)}</span><span class="re-snip">${rawSnipHtml}</span>`
         : (who && rawSnip
@@ -25302,7 +25320,7 @@
             ? `<span class="re-snip">${rawSnipHtml}</span>`
             : `<span class="re-who">${esc(who || topicTitle)}</span>`));
       const tip = hasTopicBar && rawSnip ? `${topicTitle} · ${rawSnip}` : (rawSnip || who || topicTitle);
-      return `<a class="${reCls}" href="#" data-goto="${esc(targetId)}" title="${esc(tip)}">${body}${chevTail}</a>`;
+      return `<a class="${reCls}"${td.attr} href="#" data-goto="${esc(targetId)}" title="${esc(tip)}">${body}${chevTail}</a>`;
     }
     if (openRoot) {
       const title = topicTitle || quoteWhoLabel(q.who);
@@ -25313,18 +25331,21 @@
       ));
       const showBoth = !!(title && snip && !redundant);
       const isPureTopicBar = !!(synthesizedTopic && !showBoth && !snip && title);
+      const td = (hasExplicitTopic || isPureTopicBar) ? dotFor(topicTitle || title, isPureTopicBar) : { attr: "", html: "" };
       const body = showBoth
         ? `<span class="re-topic">${esc(title)}</span><span class="re-snip">${snipHtml}</span>`
-        : `<span class="re-topic">${snip ? snipHtml : esc(title)}</span>`;
+        : `${td.html}<span class="re-topic">${snip ? snipHtml : esc(title)}</span>`;
       const tip = showBoth ? `${title} · ${snip}` : (snip || title);
       const gotoAttr = targetId ? ` data-goto="${esc(targetId)}"` : "";
-      return `<button type="button" class="${reCls}${isPureTopicBar ? " is-topic-bar" : ""}" data-open-thread="${esc(openRoot)}" data-focus-msg="${esc(eKey)}"${gotoAttr} aria-expanded="false" title="${esc(tip)}">${body}${chevTail}</button>`;
+      const topicBarCls = isPureTopicBar ? (isTopicCont ? " is-topic-bar is-topic-cont" : " is-topic-bar") : "";
+      return `<button type="button" class="${reCls}${topicBarCls}"${td.attr} data-open-thread="${esc(openRoot)}" data-focus-msg="${esc(eKey)}"${gotoAttr} aria-expanded="false" title="${esc(tip)}">${body}${chevTail}</button>`;
     }
     const who = isWorkerQuote ? (workerLabel || (q.who || "").trim()) : quoteWhoLabel(q.who);
     const hasTopicBar = !!(hasExplicitTopic && topicTitle);
     if (!hasTopicBar && !who && !rawSnip) return "";
     const topicRedundant = !isExcerpt && !!(hasTopicBar && snip && isThreadPreviewRedundant(snip, topicTitle, fullTitle));
     const showTopicBoth = !!(hasTopicBar && snip && !topicRedundant);
+    const td = hasTopicBar ? dotFor(topicTitle) : { attr: "", html: "" };
     const body = showTopicBoth
       ? `<span class="re-topic">${esc(topicTitle)}</span><span class="re-snip">${snipHtml}</span>`
       : hasTopicBar
@@ -25339,15 +25360,15 @@
       if (targetEnt && isHiddenSuperEntry(targetEnt)) {
         const wName = q.worker || (targetEnt.ref && targetEnt.ref !== ROUTER && !isPeerEventRef(targetEnt.ref) ? targetEnt.ref : "");
         if (wName) {
-          return `<a class="${reCls}" href="#/w/${encodeURIComponent(wName)}" data-open-worker="${esc(wName)}" title="${esc(tip)}">${body}${chevTail}</a>`;
+          return `<a class="${reCls}"${td.attr} href="#/w/${encodeURIComponent(wName)}" data-open-worker="${esc(wName)}" title="${esc(tip)}">${body}${chevTail}</a>`;
         }
       }
-      return `<a class="${reCls}" href="#" data-goto="${esc(targetId)}" title="${esc(tip)}">${body}${chevTail}</a>`;
+      return `<a class="${reCls}"${td.attr} href="#" data-goto="${esc(targetId)}" title="${esc(tip)}">${body}${chevTail}</a>`;
     }
     if (q.worker) {
-      return `<a class="${reCls}" href="#/w/${encodeURIComponent(q.worker)}" data-open-worker="${esc(q.worker)}" data-goto-worker="${esc(q.worker)}" data-before="${esc(e.id || "")}" title="${esc(tip)}">${body}${chevTail}</a>`;
+      return `<a class="${reCls}"${td.attr} href="#/w/${encodeURIComponent(q.worker)}" data-open-worker="${esc(q.worker)}" data-goto-worker="${esc(q.worker)}" data-before="${esc(e.id || "")}" title="${esc(tip)}">${body}${chevTail}</a>`;
     }
-    return `<div class="${reCls}" title="${esc(tip)}">${body}</div>`;
+    return `<div class="${reCls}"${td.attr} title="${esc(tip)}">${body}</div>`;
   }
 
   function buildSuperUserItem(e, eKey, at, eRoot, qi, st) {
@@ -25711,7 +25732,8 @@
     const { entryById, allEntries, actionPendIds, pinIds, inPlaceByTarget, threadInfo, knownThreadInfo, curDayStamp, msgCtx, attachedSpawnsByCollie, workerByNameMap } = st;
     const sameTopic = !!rhythm?.sameTopic;
     const topicSwitch = !!rhythm?.topicSwitch;
-    const qSig = qi ? qi.sig : "";
+    const topicCont = !!rhythm?.topicCont;
+    const qSig = qi ? (topicCont ? `${qi.sig}|tc:1` : qi.sig) : "";
     const srcSig = `${e.source_label || ""}\x1f${e.source_url || ""}\x1f${e.source_handoff ? 1 : 0}`;
     const copyOpenTarget = resolveCopyOpenTarget(e, entryById);
     const copyOpenUrl = copyOpenTarget ? copyOpenTarget.url : "";
@@ -25751,7 +25773,7 @@
     const cmtSig = cmtAllowed ? `${cmtOpen ? 1 : 0}${cmtHasDraft ? 1 : 0}|${cmtOpen ? cmtQuote : ""}|${curLang()}` : "";
     const renderCmt = () => (cmtOpen ? renderInlineCommentFormHtml(e.id) : "");
     const sig = `${msgSig}|q:${qSig}|${curDayStamp}|${cont ? 1 : 0}:${sameTopic ? 1 : 0}:${topicSwitch ? 1 : 0}|wk:${workersSig}|${rawOptsSig}|${inPlaceHtml}|cm:${cmtSig}|p:${isPinned ? 1 : 0}|${eRoot}|cl:${claps}|dv:${downvoted ? 1 : 0}:${dvNote ? 1 : 0}|co:${copyOpenUrl}:${copyOpenHandoff ? 1 : 0}:${copyOpenUsed ? 1 : 0}:${hasCoCheck ? 1 : 0}|gr:${groundingSig}:${groundingInMeta ? 1 : 0}|av:${identityProfile.rev}:${peerAvatarVersion}`;
-    const renderQuote = () => renderSuperQuoteHtml(qi, e, entryById, threadInfo, knownThreadInfo);
+    const renderQuote = () => renderSuperQuoteHtml(qi, e, entryById, threadInfo, knownThreadInfo, topicCont ? { topicCont: true } : null);
     const renderFoot = () => msgActs(e, at, isPinned, eRoot, claps, actsCopyOpenTarget, downvoted, dvNote, hasGroundingInActs, cmt);
     return {
       key: eKey,
@@ -26036,6 +26058,7 @@
         lastTalkRoot: "",
         lastTalkTopicId: "",
         lastShownTopicKey: "",
+        lastDayShownTopicId: "",
       };
       const workerByNameMap = getWorkerLookup().byName;
       const latestSpawns = latestSpawnKeyByRef(knownEntries && knownEntries.length ? knownEntries : allEntries);
@@ -26087,6 +26110,7 @@
           st.prevCollieInfo = null;
           st.lastTalkTopicId = "";
           st.lastShownTopicKey = "";
+          st.lastDayShownTopicId = "";
           sepSinceTalk = true;
         } else if (at && talk && (!lastAt || at - lastAt > 10 * 60e3)) {
           const hadLastAt = !!lastAt;
@@ -26116,6 +26140,9 @@
           ? ("t:" + explicitTopicKey)
           : (eRoot && curThObj && curThObj.totalCount >= 2 ? ("r:" + eRoot) : "");
         const qi = talk ? analyzeSuperQuote(e, ei, sepSinceTalk, st) : null;
+        const qiTopicKey = qi ? normalizeTopicKey(qi.topicTitle || explicitTopic) : "";
+        const shownTopicId = qiTopicKey ? ("t:" + qiTopicKey) : curTopicId;
+        const topicBarCont = !!(e.role === "collie" && qi?.synthesizedTopic && shownTopicId && st.lastDayShownTopicId && st.lastDayShownTopicId === shownTopicId);
         const hasDecisionCard = e.role === "collie" && ((Array.isArray(e.options) && e.options.length > 0) || !!e.check);
         const hasSourceBadge = !!cleanSourceBadgeLabel(e.source_label);
         const curSenderKey = e.role === "collie" ? collieSenderKey(e) : "";
@@ -26146,15 +26173,20 @@
           st.renderedVisibleKeys.add(eKey);
           if (e.id) st.renderedVisibleKeys.add(e.id);
           st.lastUser = eKey; st.sinceUser = 0; st.lastEvent = ""; st.lastEventId = ""; st.sinceCollie++; st.lastTalkRoot = eRoot; st.lastTalkTopicId = curTopicId;
-          if (explicitTopicKey && qi?.hasExplicitTopic) st.lastShownTopicKey = explicitTopicKey;
-          else if (!explicitTopicKey || (st.lastShownTopicKey && st.lastShownTopicKey !== explicitTopicKey)) st.lastShownTopicKey = "";
+          if (explicitTopicKey && qi?.hasExplicitTopic) {
+            st.lastShownTopicKey = explicitTopicKey;
+            st.lastDayShownTopicId = "t:" + explicitTopicKey;
+          } else if (!explicitTopicKey || (st.lastShownTopicKey && st.lastShownTopicKey !== explicitTopicKey)) {
+            st.lastShownTopicKey = "";
+          }
           sepSinceTalk = false;
         } else if (e.role === "collie") {
-          items.push(buildSuperCollieItem(e, ei, eKey, at, eRoot, cont, hasDecisionCard, qi, st, { sameTopic: sameTopicCont, topicSwitch }));
+          items.push(buildSuperCollieItem(e, ei, eKey, at, eRoot, cont, hasDecisionCard, qi, st, { sameTopic: sameTopicCont, topicSwitch, topicCont: topicBarCont }));
           st.renderedVisibleKeys.add(eKey);
           if (e.id) st.renderedVisibleKeys.add(e.id);
           st.sinceUser++; st.lastEvent = ""; st.lastEventId = ""; st.lastCollie = eKey; st.sinceCollie = 0; st.lastTalkRoot = eRoot; st.lastTalkTopicId = curTopicId;
           st.lastShownTopicKey = explicitTopicKey || "";
+          st.lastDayShownTopicId = shownTopicId || "";
           sepSinceTalk = false;
         } else {
           st.renderedVisibleKeys.add(eKey);
