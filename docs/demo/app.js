@@ -11608,6 +11608,7 @@
   }
   let activeThreadRoot = null;
   let activeThreadAnchor = "";
+  let _threadMainPin = null;
   let drawerReplyTarget = null;
   let drawerReplyExcerpt = "";
   const SEL_QUOTE_MAX_RUNES = 300;
@@ -20202,7 +20203,8 @@
     const cmtChanged = item.cmtSig !== undefined && el._collieCmtSig !== item.cmtSig;
     const structuralLayoutDelta = prevPinned !== !!item.pinned || prevHasQuote !== hasQuote || prevBelowBar !== wantBelowBar || prevReplyJump !== wantReplyJump || cmtChanged;
     if ((structuralLayoutDelta || inPlaceChanged) && typeof onBeforeMutate === "function") onBeforeMutate();
-    const nextCls = `mine${hasMedia ? " has-media" : ""}${hasQuote ? " has-quote" : ""}${isMediaOnly ? " is-media-only" : ""}${isQuoteOnly ? " is-quote-only" : ""}${item.pinned ? " is-pinned" : ""}${wantSilentAck ? " has-silent-ack" : ""}${wantReaction ? " has-reaction" : ""}${wantMsgState ? " has-msg-state" : ""}`;
+    const keepParked = !!el.classList?.contains("is-layout-parked");
+    const nextCls = `mine${hasMedia ? " has-media" : ""}${hasQuote ? " has-quote" : ""}${isMediaOnly ? " is-media-only" : ""}${isQuoteOnly ? " is-quote-only" : ""}${item.pinned ? " is-pinned" : ""}${wantSilentAck ? " has-silent-ack" : ""}${wantReaction ? " has-reaction" : ""}${wantMsgState ? " has-msg-state" : ""}${keepParked ? " is-layout-parked" : ""}`;
     if (el.className !== nextCls) el.className = nextCls;
     if (item.rootId) el.dataset.threadRoot = item.rootId;
     else delete el.dataset.threadRoot;
@@ -20660,7 +20662,9 @@
     if (typeof onBeforeMutate === "function") onBeforeMutate();
     if (typeof el._finishEnter === "function") el._finishEnter();
 
-    if (el.className !== fresh.className) el.className = fresh.className;
+    const keepParked = !!el.classList?.contains("is-layout-parked");
+    const wantCls = keepParked ? `${fresh.className} is-layout-parked` : fresh.className;
+    if (el.className !== wantCls) el.className = wantCls;
     if (item.rootId) el.dataset.threadRoot = item.rootId;
     else delete el.dataset.threadRoot;
     const oldAv = el.querySelector?.(":scope > .avatar") || el.querySelector?.(".avatar");
@@ -20915,7 +20919,8 @@
       || (item.cmtSig !== undefined && el._collieCmtSig !== item.cmtSig)
       || (item.optsSig !== undefined ? el._collieOptsSig !== item.optsSig : (item.optsHtml !== undefined && el._collieOptsHtml !== item.optsHtml));
     if (mayLayoutMutate && typeof onBeforeMutate === "function") onBeforeMutate();
-    const nextCls = `say${item.cont ? " cont" : ""}${item.sameTopic ? " is-same-topic" : ""}${item.topicSwitch ? " is-topic-switch" : ""}${item.hasQuote ? " has-quote" : ""}${item.pinned ? " is-pinned" : ""}${item.claps > 0 ? " has-claps" : ""}${item.downvoted ? " has-downvote" : ""}${item.copyOpenUrl ? " has-copy-open" : ""}${item.hasCoCheck ? " has-co-check" : ""}${item.hasGrounding ? " has-grounding" : ""}`;
+    const keepParked = !!el.classList?.contains("is-layout-parked");
+    const nextCls = `say${item.cont ? " cont" : ""}${item.sameTopic ? " is-same-topic" : ""}${item.topicSwitch ? " is-topic-switch" : ""}${item.hasQuote ? " has-quote" : ""}${item.pinned ? " is-pinned" : ""}${item.claps > 0 ? " has-claps" : ""}${item.downvoted ? " has-downvote" : ""}${item.copyOpenUrl ? " has-copy-open" : ""}${item.hasCoCheck ? " has-co-check" : ""}${item.hasGrounding ? " has-grounding" : ""}${keepParked ? " is-layout-parked" : ""}`;
     if (el.className !== nextCls) el.className = nextCls;
     if (prevCont !== !!item.cont) {
       const av = el.querySelector?.(":scope > .avatar") || el.querySelector?.(".avatar");
@@ -21043,7 +21048,9 @@
   }
   function promoteEventInPlace(el, item) {
     if (!el || (el.tagName || "").toLowerCase() !== item.tagName) return null;
-    if (el.className !== item.cls) el.className = item.cls;
+    const keepParked = !!el.classList?.contains("is-layout-parked");
+    const wantEvtCls = keepParked ? `${item.cls} is-layout-parked` : item.cls;
+    if (el.className !== wantEvtCls) el.className = wantEvtCls;
     if (item.tagName === "a") {
       if (item.href) el.setAttribute("href", item.href);
       else el.removeAttribute("href");
@@ -27105,6 +27112,7 @@
       const nearBottom = !isProg && !anchorWin && isCollieNearBottom(sc);
       if (!isProg) {
         collieResizeGraceUntil = 0;
+        _threadMainPin = null;
         ScrollController.readingPosition = null;
         abortJumpOnUserScroll();
         ScrollController.setBottomStick(nearBottom && !lockActive);
@@ -50521,7 +50529,16 @@
     const openTh = e.target.closest("[data-open-thread]");
     if (openTh) {
       e.preventDefault();
-      openThreadDrawer(openTh.dataset.openThread, openTh.dataset.focusMsg || "", openTh.dataset.focusMsg || "");
+      const mainRow = openTh.closest?.("#super-thread .say, #super-thread .mine");
+      const mainAnchorId = mainRow
+        ? (mainRow.querySelector?.(".msg[data-id]")?.dataset?.id || openTh.dataset.focusMsg || "")
+        : "";
+      openThreadDrawer(
+        openTh.dataset.openThread,
+        openTh.dataset.focusMsg || "",
+        openTh.dataset.focusMsg || "",
+        mainAnchorId ? { mainAnchorId } : undefined,
+      );
       return;
     }
     const a = e.target.closest("a.cite-pill[data-goto], a.re[data-goto], a.re[data-goto-worker], a.mine-reply-jump[data-goto], a.inplace-reply[data-goto]");
@@ -52646,36 +52663,47 @@
     if (!rows || !rows.length) return;
     const valid = rows.filter((el) => el && el.isConnected !== false && el.classList?.contains?.("is-layout-parked"));
     if (!valid.length) return;
-    let atBottom = false;
     let shBefore = 0;
+    let stBefore = 0;
     let anchorEl = null;
     let anchorTopBefore = 0;
     if (sc && sc.clientHeight > 0 && view === "collie") {
-      const distBot = sc.scrollHeight - sc.scrollTop - sc.clientHeight;
-      if (distBot <= AT_BOTTOM_PX) {
-        atBottom = true;
-        shBefore = sc.scrollHeight;
-      } else {
-        const superThread = $("#super-thread");
-        const kids = superThread?.children;
-        const sr = sc.getBoundingClientRect?.();
-        if (kids && kids.length && sr) {
-          let lo = 0, hi = kids.length - 1;
-          while (lo < hi) {
-            const mid = (lo + hi) >> 1;
-            const r = kids[mid]?.getBoundingClientRect?.();
-            if (r && r.bottom < sr.top) lo = mid + 1;
-            else hi = mid;
+      shBefore = sc.scrollHeight;
+      stBefore = sc.scrollTop;
+      const superThread = $("#super-thread");
+      const sr = sc.getBoundingClientRect?.();
+      const readingPos = ScrollController.readingPosition;
+      const readingId = readingPos?.anchorId || "";
+      if (readingId && superThread && sr) {
+        const cand = superThread.querySelector?.(`.msg[data-id="${CSS.escape(readingId)}"], .event[data-id="${CSS.escape(readingId)}"]`);
+        const row = cand?.closest?.(".say, .mine") || cand;
+        if (cand && (!row || !row.classList?.contains?.("is-layout-parked")) && typeof cand.getBoundingClientRect === "function") {
+          const cr = cand.getBoundingClientRect();
+          if (cr.height > 0 && cr.bottom > sr.top && cr.top < sr.bottom) {
+            anchorEl = cand;
+            anchorTopBefore = (typeof readingPos.anchorOffset === "number" && typeof readingPos.blockOffset !== "number")
+              ? (sr.top + readingPos.anchorOffset)
+              : cr.top;
           }
-          for (let i = lo; i < Math.min(kids.length, lo + 12); i++) {
-            const c = kids[i];
-            if (c && !c.classList?.contains?.("is-layout-parked") && typeof c.getBoundingClientRect === "function") {
-              const r = c.getBoundingClientRect();
-              if (r.height > 0 && r.bottom > sr.top && r.top < sr.bottom) {
-                anchorEl = c;
-                anchorTopBefore = r.top;
-                break;
-              }
+        }
+      }
+      const kids = !anchorEl ? superThread?.children : null;
+      if (kids && kids.length && sr) {
+        let lo = 0, hi = kids.length - 1;
+        while (lo < hi) {
+          const mid = (lo + hi) >> 1;
+          const r = kids[mid]?.getBoundingClientRect?.();
+          if (r && r.bottom < sr.top) lo = mid + 1;
+          else hi = mid;
+        }
+        for (let i = lo; i < Math.min(kids.length, lo + 12); i++) {
+          const c = kids[i];
+          if (c && !c.classList?.contains?.("is-layout-parked") && typeof c.getBoundingClientRect === "function") {
+            const r = c.getBoundingClientRect();
+            if (r.height > 0 && r.bottom > sr.top && r.top < sr.bottom) {
+              anchorEl = c;
+              anchorTopBefore = r.top;
+              break;
             }
           }
         }
@@ -52688,18 +52716,24 @@
       if (el.style) el.style.containIntrinsicBlockSize = "";
     }
     if (sc && sc.clientHeight > 0 && view === "collie") {
-      if (atBottom) {
-        const delta = sc.scrollHeight - shBefore;
-        if (Math.abs(delta) > 0.5) {
-          markProgrammaticScroll(80);
-          sc.scrollTop += delta;
-        }
-      } else if (anchorEl && anchorEl.isConnected !== false) {
+      if (anchorEl && anchorEl.isConnected !== false) {
         const delta = anchorEl.getBoundingClientRect().top - anchorTopBefore;
         if (Math.abs(delta) > 0.5) {
           markProgrammaticScroll(80);
-          sc.scrollTop += delta;
+          sc.scrollTop = Math.max(0, Math.round(sc.scrollTop + delta));
         }
+      } else {
+        const delta = sc.scrollHeight - shBefore;
+        if (Math.abs(delta) > 0.5) {
+          const target = Math.max(0, Math.round(stBefore + delta));
+          if (Math.abs(sc.scrollTop - target) > 0.5) {
+            markProgrammaticScroll(80);
+            sc.scrollTop = target;
+          }
+        }
+      }
+      if (ScrollController.readingPosition) {
+        ScrollController.readingPosition.scrollTop = sc.scrollTop;
       }
     }
   }
@@ -52875,7 +52909,14 @@
   function captureDesktopDrawerMetrics(sc = null, opts = null) {
     const sideW = currentSideW();
     const gutter = sc ? scrollerGutterW(sc) : 0;
-    const lockSnap = (sc && !opts?.skipLockSnap) ? (collieLayoutLock?.snap || captureColliePos(sc)) : null;
+    let lockSnap = null;
+    if (sc && !opts?.skipLockSnap) {
+      if (opts?.anchorEntryId) {
+        const entrySnap = captureEntryAnchor(sc, opts.anchorEntryId);
+        if (entrySnap && entrySnap.anchorOffset >= -8) lockSnap = entrySnap;
+      }
+      if (!lockSnap) lockSnap = collieLayoutLock?.snap || captureColliePos(sc);
+    }
     const mineEls = (sc && opts?.captureMine) ? captureVisibleSuperMineEls(sc) : [];
     return { sideW, gutter, lockSnap, mineEls };
   }
@@ -53000,7 +53041,12 @@
     const sideW = currentSideW();
     const sc = view === "collie" ? viewScroller("collie") : null;
     const gutter = scrollerGutterW(sc);
-    const lockSnap = sc ? (collieLayoutLock?.snap || captureColliePos(sc)) : null;
+    const pinSnap = (sc && drawerEl === tdDrawer && _threadMainPin?.entryId)
+      ? captureEntryAnchor(sc, _threadMainPin.entryId)
+      : null;
+    const lockSnap = (pinSnap && pinSnap.anchorOffset >= -8)
+      ? pinSnap
+      : (sc ? (collieLayoutLock?.snap || captureColliePos(sc)) : null);
     const mineEls = captureVisibleSuperMineEls(sc);
     if (sc && view === "collie") parkOffscreenSuperRows(sc);
     let drawerScroller = null;
@@ -53219,6 +53265,7 @@
 
       applyResizeFrame(0);
       if (threadWidthChanged && view === "collie" && sc && lockSnap) {
+        if (!lockSnap.atBottom) ScrollController.releaseBottomStick({ cancelRAF: true });
         applyColliePos(sc, lockSnap);
       }
       let sync = true;
@@ -53271,6 +53318,7 @@
     let basePadLeft = null;
     let baseCompPadLeft = null;
     let useColCap = false;
+    let threadWidthChanged = false;
     const applyColCap = (capColW, capCompW) => {
       if (!colEl?.style || view !== "collie") return;
       useColCap = true;
@@ -53305,7 +53353,9 @@
       const targetT = threadMetrics(targetMainW, colW, gutter);
       const startC = composerMetrics(canvas, colW);
       const targetC = composerMetrics(targetMainW, colW);
-      const needCap = targetT.effColW < startT.effColW - 0.5 || targetC.effCompW < startC.effCompW - 0.5;
+      const colWidthShrank = targetT.effColW < startT.effColW - 0.5;
+      const needCap = colWidthShrank || targetC.effCompW < startC.effCompW - 0.5;
+      threadWidthChanged = colWidthShrank;
       if (needCap) {
         applyColCap(targetT.effColW, targetC.effCompW);
         const capT = threadMetrics(canvas, targetT.effColW, gutter);
@@ -53337,6 +53387,7 @@
       const effStartT = hasExplicitStart ? startThreadOff : (startT.padLeft - targetT.padLeft);
       const effStartC = hasExplicitStart ? startCompOff : (startC.padLeft - targetC.padLeft);
       const widthGrew = startT.effColW < targetT.effColW - 0.5;
+      threadWidthChanged = widthGrew;
       basePadLeft = 0;
       baseCompPadLeft = 0;
       chatFrom = effStartT;
@@ -53452,6 +53503,9 @@
 
     if (threadEls.length) colEl?.classList?.add("is-collie-gliding");
     applyFrame(chatFrom, compFrom, drawerFrom, 1, 0);
+    if (threadWidthChanged && view === "collie" && sc && lockSnap) {
+      applyColliePos(sc, lockSnap);
+    }
     const isCloseGlide = kind === "close";
     let sync = true;
     const step = (now) => {
@@ -60653,14 +60707,25 @@
     const closingNotesOverlay = !isWideNotesViewport() && notesOpen;
     const prevOpenW = wasAnyDrawer ? (_drawerGlideState ? _drawerGlideState.targetW : _lastDrawerW) : 0;
     const sc = desktopMode && view === "collie" ? viewScroller("collie") : null;
-    const preM = desktopMode ? captureDesktopDrawerMetrics(sc, { skipLockSnap: hadThread }) : null;
+    const wasStickyBottom = !!(sc && !hadThread && !anchorWin && ScrollController.isStickyBottom() && isCollieNearBottom(sc));
+    const anchorEntryId = (!hadThread && opts.mainAnchorId) ? opts.mainAnchorId : "";
+    const preM = desktopMode ? captureDesktopDrawerMetrics(sc, { skipLockSnap: hadThread, anchorEntryId }) : null;
     const preSideW = preM ? preM.sideW : -1;
     const preGutter = preM ? preM.gutter : -1;
     const lockSnap = preM ? preM.lockSnap : null;
     const prevVisualShift = desktopMode ? captureCollieVisualShift(wasAnyDrawer, prevOpenW, preSideW, preGutter) : 0;
     if (!desktopMode && _drawerGlideState) finishDrawerGlide(true);
     const targetNextW = desktopMode ? unifiedDrawerW(preSideW) : (_lastThreadW || _lastDrawerW || 432);
-    if (desktopMode && !hadThread && !wasAnyDrawer && !opts.immediate && sc && mainColWidthChangesForDrawer(targetNextW, preSideW, preGutter)) {
+    const colWidthWillShrink = desktopMode && !hadThread && !wasAnyDrawer && !!sc && mainColWidthChangesForDrawer(targetNextW, preSideW, preGutter);
+    if (!hadThread) {
+      if (anchorEntryId && lockSnap && !lockSnap.atBottom && lockSnap.anchorId === anchorEntryId) {
+        _threadMainPin = { entryId: anchorEntryId, wasStickyBottom };
+        if (wasStickyBottom && colWidthWillShrink) ScrollController.releaseBottomStick({ cancelRAF: true });
+      } else if (!wasAnyDrawer) {
+        _threadMainPin = null;
+      }
+    }
+    if (colWidthWillShrink && !opts.immediate) {
       parkOffscreenSuperRows(sc);
     }
     applyDrawerReturnOnOpen(opts);
@@ -61067,8 +61132,12 @@
     const ae = document.activeElement;
     if (ae && tdDrawer.contains?.(ae) && typeof ae.blur === "function") ae.blur();
     const sc = desktopMode && wasOpen && !switching && view === "collie" ? viewScroller("collie") : null;
+    const mainPin = (!switching && hadThread) ? _threadMainPin : null;
+    _threadMainPin = null;
     const closingW = _lastThreadW || _lastDrawerW || 432;
-    const preM = desktopMode && !switching && hadThread ? captureDesktopDrawerMetrics(sc, { captureMine: true }) : null;
+    const preM = desktopMode && !switching && hadThread
+      ? captureDesktopDrawerMetrics(sc, { captureMine: true, anchorEntryId: mainPin?.entryId || "" })
+      : null;
     const preSideW = preM ? preM.sideW : -1;
     const preGutter = preM ? preM.gutter : -1;
     const lockSnap = preM ? preM.lockSnap : (sc ? (collieLayoutLock?.snap || captureColliePos(sc)) : null);
@@ -61183,6 +61252,9 @@
         syncActiveThreadMarks();
         if (hadThread && desktopMode) renderSuper();
       }
+      if (mainPin?.wasStickyBottom && sc && view === "collie" && !anchorWin && isCollieNearBottom(sc)) {
+        ScrollController.setBottomStick(true);
+      }
     };
     let glided = false;
     if (opts.immediate || switching || reduced) {
@@ -61207,6 +61279,9 @@
     }
     if (desktopMode && lockSnap && view === "collie") {
       beginCollieLayoutLock(lockSnap, { trackTransition: false, duration: 240, skipInitialApply: glided });
+      if (!glided && mainPin?.wasStickyBottom && sc && !anchorWin && isCollieNearBottom(sc)) {
+        ScrollController.setBottomStick(true);
+      }
     }
     if (wasOpen && !switching && opts.rerender !== false && view === "collie") {
       if (glided) {

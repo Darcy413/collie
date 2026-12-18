@@ -288,6 +288,7 @@
       const nearBottom = !isProg && !anchorWin && isCollieNearBottom(sc);
       if (!isProg) {
         collieResizeGraceUntil = 0;
+        _threadMainPin = null;
         ScrollController.readingPosition = null;
         abortJumpOnUserScroll();
         ScrollController.setBottomStick(nearBottom && !lockActive);

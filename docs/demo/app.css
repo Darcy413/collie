@@ -2769,8 +2769,10 @@ html.is-idle .td-wk-phrase {
   background: var(--topic-dot);
   opacity: .78;
 }
-#v-collie .re[data-topic-tone]:where(:not(.is-topic-bar):not(.is-excerpt):not(.active)) {
+#v-collie .re[data-topic-tone]:where(:not(.is-topic-bar):not(.is-excerpt)) {
   margin: 0 0 4px;
+}
+#v-collie .re[data-topic-tone]:where(:not(.is-topic-bar):not(.is-excerpt):not(.active)) {
   border-left-color: color-mix(in srgb, var(--topic-dot) 54%, var(--line-2));
 }
 #v-collie .re.is-topic-bar .re-tail {

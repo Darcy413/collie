@@ -214,6 +214,7 @@
   }
   let activeThreadRoot = null;
   let activeThreadAnchor = "";
+  let _threadMainPin = null;
   let drawerReplyTarget = null;
   let drawerReplyExcerpt = "";
   const SEL_QUOTE_MAX_RUNES = 300;

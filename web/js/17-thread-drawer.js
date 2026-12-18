@@ -3177,14 +3177,25 @@
     const closingNotesOverlay = !isWideNotesViewport() && notesOpen;
     const prevOpenW = wasAnyDrawer ? (_drawerGlideState ? _drawerGlideState.targetW : _lastDrawerW) : 0;
     const sc = desktopMode && view === "collie" ? viewScroller("collie") : null;
-    const preM = desktopMode ? captureDesktopDrawerMetrics(sc, { skipLockSnap: hadThread }) : null;
+    const wasStickyBottom = !!(sc && !hadThread && !anchorWin && ScrollController.isStickyBottom() && isCollieNearBottom(sc));
+    const anchorEntryId = (!hadThread && opts.mainAnchorId) ? opts.mainAnchorId : "";
+    const preM = desktopMode ? captureDesktopDrawerMetrics(sc, { skipLockSnap: hadThread, anchorEntryId }) : null;
     const preSideW = preM ? preM.sideW : -1;
     const preGutter = preM ? preM.gutter : -1;
     const lockSnap = preM ? preM.lockSnap : null;
     const prevVisualShift = desktopMode ? captureCollieVisualShift(wasAnyDrawer, prevOpenW, preSideW, preGutter) : 0;
     if (!desktopMode && _drawerGlideState) finishDrawerGlide(true);
     const targetNextW = desktopMode ? unifiedDrawerW(preSideW) : (_lastThreadW || _lastDrawerW || 432);
-    if (desktopMode && !hadThread && !wasAnyDrawer && !opts.immediate && sc && mainColWidthChangesForDrawer(targetNextW, preSideW, preGutter)) {
+    const colWidthWillShrink = desktopMode && !hadThread && !wasAnyDrawer && !!sc && mainColWidthChangesForDrawer(targetNextW, preSideW, preGutter);
+    if (!hadThread) {
+      if (anchorEntryId && lockSnap && !lockSnap.atBottom && lockSnap.anchorId === anchorEntryId) {
+        _threadMainPin = { entryId: anchorEntryId, wasStickyBottom };
+        if (wasStickyBottom && colWidthWillShrink) ScrollController.releaseBottomStick({ cancelRAF: true });
+      } else if (!wasAnyDrawer) {
+        _threadMainPin = null;
+      }
+    }
+    if (colWidthWillShrink && !opts.immediate) {
       parkOffscreenSuperRows(sc);
     }
     applyDrawerReturnOnOpen(opts);
@@ -3591,8 +3602,12 @@
     const ae = document.activeElement;
     if (ae && tdDrawer.contains?.(ae) && typeof ae.blur === "function") ae.blur();
     const sc = desktopMode && wasOpen && !switching && view === "collie" ? viewScroller("collie") : null;
+    const mainPin = (!switching && hadThread) ? _threadMainPin : null;
+    _threadMainPin = null;
     const closingW = _lastThreadW || _lastDrawerW || 432;
-    const preM = desktopMode && !switching && hadThread ? captureDesktopDrawerMetrics(sc, { captureMine: true }) : null;
+    const preM = desktopMode && !switching && hadThread
+      ? captureDesktopDrawerMetrics(sc, { captureMine: true, anchorEntryId: mainPin?.entryId || "" })
+      : null;
     const preSideW = preM ? preM.sideW : -1;
     const preGutter = preM ? preM.gutter : -1;
     const lockSnap = preM ? preM.lockSnap : (sc ? (collieLayoutLock?.snap || captureColliePos(sc)) : null);
@@ -3707,6 +3722,9 @@
         syncActiveThreadMarks();
         if (hadThread && desktopMode) renderSuper();
       }
+      if (mainPin?.wasStickyBottom && sc && view === "collie" && !anchorWin && isCollieNearBottom(sc)) {
+        ScrollController.setBottomStick(true);
+      }
     };
     let glided = false;
     if (opts.immediate || switching || reduced) {
@@ -3731,6 +3749,9 @@
     }
     if (desktopMode && lockSnap && view === "collie") {
       beginCollieLayoutLock(lockSnap, { trackTransition: false, duration: 240, skipInitialApply: glided });
+      if (!glided && mainPin?.wasStickyBottom && sc && !anchorWin && isCollieNearBottom(sc)) {
+        ScrollController.setBottomStick(true);
+      }
     }
     if (wasOpen && !switching && opts.rerender !== false && view === "collie") {
       if (glided) {

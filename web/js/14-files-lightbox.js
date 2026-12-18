@@ -2917,7 +2917,16 @@
     const openTh = e.target.closest("[data-open-thread]");
     if (openTh) {
       e.preventDefault();
-      openThreadDrawer(openTh.dataset.openThread, openTh.dataset.focusMsg || "", openTh.dataset.focusMsg || "");
+      const mainRow = openTh.closest?.("#super-thread .say, #super-thread .mine");
+      const mainAnchorId = mainRow
+        ? (mainRow.querySelector?.(".msg[data-id]")?.dataset?.id || openTh.dataset.focusMsg || "")
+        : "";
+      openThreadDrawer(
+        openTh.dataset.openThread,
+        openTh.dataset.focusMsg || "",
+        openTh.dataset.focusMsg || "",
+        mainAnchorId ? { mainAnchorId } : undefined,
+      );
       return;
     }
     const a = e.target.closest("a.cite-pill[data-goto], a.re[data-goto], a.re[data-goto-worker], a.mine-reply-jump[data-goto], a.inplace-reply[data-goto]");

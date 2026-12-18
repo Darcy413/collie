@@ -373,7 +373,8 @@
     const cmtChanged = item.cmtSig !== undefined && el._collieCmtSig !== item.cmtSig;
     const structuralLayoutDelta = prevPinned !== !!item.pinned || prevHasQuote !== hasQuote || prevBelowBar !== wantBelowBar || prevReplyJump !== wantReplyJump || cmtChanged;
     if ((structuralLayoutDelta || inPlaceChanged) && typeof onBeforeMutate === "function") onBeforeMutate();
-    const nextCls = `mine${hasMedia ? " has-media" : ""}${hasQuote ? " has-quote" : ""}${isMediaOnly ? " is-media-only" : ""}${isQuoteOnly ? " is-quote-only" : ""}${item.pinned ? " is-pinned" : ""}${wantSilentAck ? " has-silent-ack" : ""}${wantReaction ? " has-reaction" : ""}${wantMsgState ? " has-msg-state" : ""}`;
+    const keepParked = !!el.classList?.contains("is-layout-parked");
+    const nextCls = `mine${hasMedia ? " has-media" : ""}${hasQuote ? " has-quote" : ""}${isMediaOnly ? " is-media-only" : ""}${isQuoteOnly ? " is-quote-only" : ""}${item.pinned ? " is-pinned" : ""}${wantSilentAck ? " has-silent-ack" : ""}${wantReaction ? " has-reaction" : ""}${wantMsgState ? " has-msg-state" : ""}${keepParked ? " is-layout-parked" : ""}`;
     if (el.className !== nextCls) el.className = nextCls;
     if (item.rootId) el.dataset.threadRoot = item.rootId;
     else delete el.dataset.threadRoot;
@@ -831,7 +832,9 @@
     if (typeof onBeforeMutate === "function") onBeforeMutate();
     if (typeof el._finishEnter === "function") el._finishEnter();
 
-    if (el.className !== fresh.className) el.className = fresh.className;
+    const keepParked = !!el.classList?.contains("is-layout-parked");
+    const wantCls = keepParked ? `${fresh.className} is-layout-parked` : fresh.className;
+    if (el.className !== wantCls) el.className = wantCls;
     if (item.rootId) el.dataset.threadRoot = item.rootId;
     else delete el.dataset.threadRoot;
     const oldAv = el.querySelector?.(":scope > .avatar") || el.querySelector?.(".avatar");
@@ -1086,7 +1089,8 @@
       || (item.cmtSig !== undefined && el._collieCmtSig !== item.cmtSig)
       || (item.optsSig !== undefined ? el._collieOptsSig !== item.optsSig : (item.optsHtml !== undefined && el._collieOptsHtml !== item.optsHtml));
     if (mayLayoutMutate && typeof onBeforeMutate === "function") onBeforeMutate();
-    const nextCls = `say${item.cont ? " cont" : ""}${item.sameTopic ? " is-same-topic" : ""}${item.topicSwitch ? " is-topic-switch" : ""}${item.hasQuote ? " has-quote" : ""}${item.pinned ? " is-pinned" : ""}${item.claps > 0 ? " has-claps" : ""}${item.downvoted ? " has-downvote" : ""}${item.copyOpenUrl ? " has-copy-open" : ""}${item.hasCoCheck ? " has-co-check" : ""}${item.hasGrounding ? " has-grounding" : ""}`;
+    const keepParked = !!el.classList?.contains("is-layout-parked");
+    const nextCls = `say${item.cont ? " cont" : ""}${item.sameTopic ? " is-same-topic" : ""}${item.topicSwitch ? " is-topic-switch" : ""}${item.hasQuote ? " has-quote" : ""}${item.pinned ? " is-pinned" : ""}${item.claps > 0 ? " has-claps" : ""}${item.downvoted ? " has-downvote" : ""}${item.copyOpenUrl ? " has-copy-open" : ""}${item.hasCoCheck ? " has-co-check" : ""}${item.hasGrounding ? " has-grounding" : ""}${keepParked ? " is-layout-parked" : ""}`;
     if (el.className !== nextCls) el.className = nextCls;
     if (prevCont !== !!item.cont) {
       const av = el.querySelector?.(":scope > .avatar") || el.querySelector?.(".avatar");
@@ -1214,7 +1218,9 @@
   }
   function promoteEventInPlace(el, item) {
     if (!el || (el.tagName || "").toLowerCase() !== item.tagName) return null;
-    if (el.className !== item.cls) el.className = item.cls;
+    const keepParked = !!el.classList?.contains("is-layout-parked");
+    const wantEvtCls = keepParked ? `${item.cls} is-layout-parked` : item.cls;
+    if (el.className !== wantEvtCls) el.className = wantEvtCls;
     if (item.tagName === "a") {
       if (item.href) el.setAttribute("href", item.href);
       else el.removeAttribute("href");
