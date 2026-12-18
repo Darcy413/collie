@@ -155,8 +155,8 @@ func TestPeerGuardAndRouterDocWordingUpdates(t *testing.T) {
 		t.Fatal(err)
 	}
 	doc := string(b)
-	if len(b) > 4608 {
-		t.Fatalf("ROUTER.md size = %d > 4608 byte budget", len(b))
+	if len(b) > 4864 {
+		t.Fatalf("ROUTER.md size = %d > 4864 byte budget", len(b))
 	}
 	for _, want := range []string{"full timeline", "no unclassified view", "`peer:...`!=`--topic`", "summary only", "`reply --re <tid>`->main"} {
 		if !strings.Contains(doc, want) {

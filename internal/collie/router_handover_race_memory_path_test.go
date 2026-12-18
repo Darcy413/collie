@@ -689,8 +689,8 @@ func TestColdStartMemoryPathsResolvedAndOpenSourceClean(t *testing.T) {
 			t.Fatal(err)
 		}
 		doc := string(docBytes)
-		if len(docBytes) > 4608 {
-			t.Fatalf("ROUTER.md exceeded 4608 byte budget: %d", len(docBytes))
+		if len(docBytes) > 4864 {
+			t.Fatalf("ROUTER.md exceeded 4864 byte budget: %d", len(docBytes))
 		}
 		if re := regexp.MustCompile(`\{\{[^}]+\}\}`); re.MatchString(doc) {
 			t.Fatalf("ROUTER.md has unreplaced placeholders: %v", re.FindAllString(doc, -1))

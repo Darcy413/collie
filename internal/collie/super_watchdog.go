@@ -269,7 +269,7 @@ func (sp *Super) recoverStartingWorkersBatch(ctx context.Context, limit int) {
 	defer cancel()
 	// Share the discovery snapshot across the batch but reserve time for the
 	// per-worker checks even if a remote machine does not answer.
-	listCtx, cancelList := context.WithTimeout(qctx, workerTickListBudget)
+	listCtx, cancelList := context.WithTimeout(qctx, workerRecoveryListBudget)
 	agents, answered, agentsErr := sp.s.herdr.listAgents(listCtx, false, false)
 	cancelList()
 	if agentsErr != nil {
@@ -278,13 +278,13 @@ func (sp *Super) recoverStartingWorkersBatch(ctx context.Context, limit int) {
 		sp.mu.Unlock()
 		return
 	}
-	listCtx, cancelList = context.WithTimeout(qctx, workerTickListBudget)
+	listCtx, cancelList = context.WithTimeout(qctx, workerRecoveryListBudget)
 	var wss []Workspace
 	workspacesAnswered, wsErr := sp.s.herdr.listTickResources(listCtx, "workspace.list", &struct {
 		Workspaces *[]Workspace `json:"workspaces"`
 	}{&wss})
 	cancelList()
-	listCtx, cancelList = context.WithTimeout(qctx, workerTickListBudget)
+	listCtx, cancelList = context.WithTimeout(qctx, workerRecoveryListBudget)
 	var panes []Pane
 	panesAnswered, paneErr := sp.s.herdr.listTickResources(listCtx, "pane.list", &struct {
 		Panes *[]Pane `json:"panes"`

@@ -192,7 +192,7 @@ func (s *Server) superSend(w http.ResponseWriter, r *http.Request) {
 	if s.herdr != nil && wk.PaneID != "" && !strings.EqualFold(wk.Kind, "shell") && !wk.Hibernating && sp.workerStopLocked(wk) == nil {
 		obs := sp.observeWorkerLocked(wk)
 		sp.mu.Unlock()
-		ctx, cancel := context.WithTimeout(r.Context(), workerTickListBudget)
+		ctx, cancel := context.WithTimeout(r.Context(), workerSendProbeBudget)
 		var info struct{ Agent Agent }
 		err := s.herdr.Call(ctx, "agent.get", map[string]any{"target": obs.paneID}, &info)
 		cancel()

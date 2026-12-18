@@ -217,11 +217,11 @@ type paneSession struct {
 // localSessions maps this machine's agent panes (local ids) to their sessions.
 func (s *Server) localSessions(ctx context.Context) map[string]paneSession {
 	out := map[string]paneSession{}
-	agents, err := s.herdr.Agents(ctx)
+	agents, _, err := s.herdr.listAgents(ctx, true, true)
 	if err != nil {
 		return out
 	}
-	if panes, err := s.herdr.Panes(ctx); err == nil {
+	if panes, err := s.herdr.PanesOnMachine(ctx, ""); err == nil {
 		alive := map[string]bool{}
 		for _, p := range panes {
 			alive[p.ID] = true

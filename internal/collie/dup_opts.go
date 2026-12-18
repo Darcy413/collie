@@ -192,7 +192,8 @@ func (sp *Super) markCardSupersededLocked(e *Entry, newerID string, at time.Time
 	if !sp.pendingCardOpenLocked(e) || newerID == "" || newerID == e.ID {
 		return false
 	}
-	if newer := sp.findEntryLocked(newerID); newer != nil && newer.Pick != nil && newer.Pick.State == PickStateSuperseded {
+	newer := sp.findEntryLocked(newerID)
+	if newer != nil && newer.Pick != nil && newer.Pick.State == PickStateSuperseded {
 		return false
 	}
 	if sp.st.Dismissed == nil {
@@ -206,9 +207,11 @@ func (sp *Super) markCardSupersededLocked(e *Entry, newerID string, at time.Time
 	sp.untrackPendingLocked(e.ID)
 	sp.revokeApprovalForEntryLocked(e.ID)
 	sp.persistEntryMutationLocked(e)
-	if newer := sp.findEntryLocked(newerID); newer != nil && newer.Pick != nil &&
+	if newer != nil && newer.Pick != nil &&
 		(newer.Pick.State == "picked" || newer.Pick.State == "custom" || newer.Pick.State == "dismissed") {
 		sp.resolveDreamSkillsForEntryLocked(e.ID, newer.Pick.State, at)
+	} else if !sp.pendingCardOpenLocked(newer) {
+		sp.resolveDreamSkillsForEntryLocked(e.ID, "dismissed", at)
 	} else {
 		sp.rebindDreamSkillsEntryLocked(e.ID, newerID)
 	}

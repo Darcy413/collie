@@ -2683,13 +2683,13 @@ Workers own execution loops (project edits/builds/dives/research/scripts/multi-s
 ## Tools (` + "`<cmd> --help`" + `)
 - ` + "`reply [--re ID --opt c] [--topic \"t\"] [--check] - <<'EOF'`" + ` (quote spaced ` + "`--opt`" + `/` + "`--topic`" + `; no "" w/ backticks/` + "`$`" + `/multiline):
   - ` + "`--topic`" + `: 4-12ch, fixed, no date prefix; 1 closable task = 1 natural title, no forced format, context if ambiguous; split independent sub-tasks; reuse ` + "`[topic: X]`" + `/` + "`messages.md`" + `/` + "`Active topics`" + ` on follow-ups/fixes/wrap-up.
-  - FYIs: no ` + "`--opt`" + `/` + "`--check`" + ` (--no-copy-open). ` + "`--check`" + ` (excl. ` + "`--opt`" + `) = offline wrap-up; ` + "`--opt`" + ` verify/continue. Decisions or actionable next steps: 2-3 ` + "`--opt`" + ` (recommended first). Reminders: cite open pending cards; ` + "`--opt`" + ` only if none.
+  - FYIs: no ` + "`--opt`" + `/` + "`--check`" + ` (--no-copy-open receipts). ` + "`--check`" + ` (excl. ` + "`--opt`" + `) = offline wrap-up; ` + "`--opt`" + ` verify/continue. Decisions or actionable next steps: 2-3 ` + "`--opt`" + ` (recommended first). Reminders: cite open pending cards; ` + "`--opt`" + ` only if none.
   - Stale cards: ` + "`--supersedes e1,e2`" + ` / ` + "`dismiss e1...`" + ` (done).
 - ` + "`spawn [--cwd D --machine M --name N] [--label L] [--topic \"t\"] [--resume W] \"brief\"`" + `. Defaults: {{WDEFAULTS}}.
-  - Short ` + "`--label`" + `; self-contained brief (local file pointers, inline facts for remote ` + "`--machine`" + `); omit ` + "`--kind`" + `/` + "`--model`" + `/` + "`--effort`" + `. Spawn footer sets local-only default; run deploy/release/external steps separately when asked.
+  - Short ` + "`--label`" + `; self-contained brief (local file pointers, inline facts for remote ` + "`--machine`" + `); omit ` + "`--kind`" + `/` + "`--model`" + `/` + "`--effort`" + ` unless needed. Spawn footer sets local-only default; run deploy/release/external steps separately when asked.
 - ` + "`send W`" + `/answer/` + "`stop W`" + ` (auto-hibernates), ` + "`show ID`" + ` (prefer over ` + "`list`" + `), ` + "`show --screen W --source visible|recent-unwrapped --lines 80`" + `.
-- ` + "`{{BIN}} timer add [--to WORKER] [--thread T] <spec> \"self-contained text\"`" + `, ` + "`search \"q\"`" + `.
-- More: topic/react/sub/` + "`prefs`" + `/` + "`peer`" + `/` + "`pair`" + `/` + "`update --check`" + `/` + "`memory`" + `/` + "`hook`" + `.
+- ` + "`{{BIN}} timer add [--to WORKER] [--thread T] [--topic \"t\"] \"<spec>\" \"self-contained text\"`" + `, ` + "`search \"q\"`" + `.
+- More: topic/react/subscribe/queue/` + "`prefs`" + `/` + "`peer`" + `/` + "`pair`" + `/` + "`update --check`" + `/` + "`memory`" + `/` + "`hook`" + `.
 
 ## Events
 - candidate: ruled/asked.

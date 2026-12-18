@@ -372,19 +372,20 @@ func (s *Server) fetchHerdrSnapshot(ctx context.Context) herdrSnapshot {
 	if s.sup != nil {
 		snap.at = s.sup.now()
 	}
+	fastCtx := withRemoteFastListPolicy(ctx)
 	var wg sync.WaitGroup
 	wg.Add(3)
 	go func() {
 		defer wg.Done()
-		snap.ws, snap.wsErr = s.herdr.Workspaces(ctx)
+		snap.ws, snap.wsErr = s.herdr.Workspaces(fastCtx)
 	}()
 	go func() {
 		defer wg.Done()
-		snap.panes, snap.panesErr = s.herdr.Panes(ctx)
+		snap.panes, snap.panesErr = s.herdr.Panes(fastCtx)
 	}()
 	go func() {
 		defer wg.Done()
-		agents, answered, err := s.herdr.AgentsWithStatus(ctx)
+		agents, answered, err := s.herdr.AgentsWithStatus(fastCtx)
 		if err == nil {
 			snap.agents = agents
 			snap.answered = answered

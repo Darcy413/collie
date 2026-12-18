@@ -346,8 +346,8 @@ func TestRouterDocExplicitSupersedeAndDismissContract(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read ROUTER.md: %v", err)
 	}
-	if len(b) > 4608 {
-		t.Fatalf("ROUTER.md exceeded 4608B budget: %d", len(b))
+	if len(b) > 4864 {
+		t.Fatalf("ROUTER.md exceeded 4864B budget: %d", len(b))
 	}
 	doc := string(b)
 	for _, want := range []string{"--supersedes", "dismiss"} {

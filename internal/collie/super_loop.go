@@ -162,13 +162,15 @@ func runTickSafely(phase string, run func()) {
 }
 
 const (
-	workerStartGrace     = 8 * time.Second
-	workerMissThreshold  = 3
-	workerTickBudget     = 4 * time.Second
-	workerTickListBudget = 750 * time.Millisecond
-	workerProbeBudget    = 2 * time.Second
-	workerTickProbeLimit = 16
-	slowWorkerProbe      = 500 * time.Millisecond
+	workerStartGrace         = 8 * time.Second
+	workerMissThreshold      = 3
+	workerTickBudget         = 4 * time.Second
+	workerTickListBudget     = 2 * time.Second
+	workerRecoveryListBudget = 750 * time.Millisecond
+	workerSendProbeBudget    = 750 * time.Millisecond
+	workerProbeBudget        = 2 * time.Second
+	workerTickProbeLimit     = 16
+	slowWorkerProbe          = 500 * time.Millisecond
 )
 
 type superTickStats struct {

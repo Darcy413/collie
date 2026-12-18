@@ -24,6 +24,8 @@ func TestSystemRetryPromptBackendClassification(t *testing.T) {
 		{"ascii hyphen no trailing dot", "Retrying after a temporary model interruption - please continue your previous task from where you left off"},
 		{"router temporary retry", routerRetryPrompt},
 		{"router watchdog interrupt", fmt.Sprintf("%s: nothing on your screen changed for 15 min, so Collie interrupted it. Carry on with what you were doing; the events you had are still yours to handle. A command that hangs is a job for a worker: hand it over.", routerRetryMark)},
+		{"router watchdog auto nudge v2", fmt.Sprintf("%s: screen unchanged for 12m; interrupted. Resume your pending events.", routerRetryMark)},
+		{"router watchdog manual nudge v2", fmt.Sprintf("%s: interrupted by human after 5m without progress. Resume your pending events.", routerRetryMark)},
 	}
 	for _, tc := range shouldMatch {
 		if !isSystemRetryPrompt(tc.text) {

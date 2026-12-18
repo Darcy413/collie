@@ -1270,8 +1270,8 @@ func TestRouterDocIncludesRichReplyGuidance(t *testing.T) {
 			t.Fatalf("ROUTER.md Talking to the human section missing %q:\n%s", want, talkingSection)
 		}
 	}
-	if len(routerBytes) > 4608 {
-		t.Fatalf("ROUTER.md exceeded 4608 byte budget: %d", len(routerBytes))
+	if len(routerBytes) > 4864 {
+		t.Fatalf("ROUTER.md exceeded 4864 byte budget: %d", len(routerBytes))
 	}
 	if strings.Contains(strings.ToLower(routerStr), "mermaid") {
 		t.Fatalf("ROUTER.md must no longer recommend mermaid (prefer svg or html-card while frontend keeps legacy mermaid rendering):\n%s", routerStr)

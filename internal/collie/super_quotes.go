@@ -247,11 +247,71 @@ func peerRefPrefix(raw string) string {
 	return "peer:" + peerID + ":"
 }
 
+// isPureCurrentTurnPeerTriggerLocked reports whether t belongs to the Router's
+// current active turn (routerTurnTriggers / in-flight routerDelivering) and
+// every actionable trigger in that turn comes from the same peer (peerPrefix).
+// Mixed turns (human chat, worker events, timers, or a different peer) return
+// false so explicit --re binding cannot cross-wire unrelated triggers onto an
+// existing non-peer topic.
+func (sp *Super) isPureCurrentTurnPeerTriggerLocked(t *Trigger, peerPrefix string) bool {
+	if sp == nil || sp.st == nil || t == nil || t.ID == "" || peerPrefix == "" {
+		return false
+	}
+	if len(sp.routerTurnTriggers) == 0 && len(sp.routerDelivering) == 0 {
+		return false
+	}
+	foundTarget := false
+	checkTrigger := func(tid string) bool {
+		tr := sp.findTriggerLocked(tid)
+		if tr == nil {
+			return false
+		}
+		if tr.Status == "ignored" || tr.Source == "router" {
+			return true
+		}
+		if len(tr.Targets) > 0 && !contains(tr.Targets, routerName) {
+			return true
+		}
+		if tr.Source == "system" && tr.From == "collie" {
+			return true
+		}
+		if !strings.HasPrefix(tr.Source, "peer:") {
+			return false
+		}
+		trPrefix := peerRefPrefix(tr.Thread)
+		if trPrefix == "" {
+			trPrefix = peerRefPrefix(tr.Source)
+		}
+		if trPrefix != peerPrefix {
+			return false
+		}
+		if tr.ID == t.ID {
+			foundTarget = true
+		}
+		return true
+	}
+	for _, tid := range sp.routerTurnTriggers {
+		if !checkTrigger(tid) {
+			return false
+		}
+	}
+	for tid, delivering := range sp.routerDelivering {
+		if !delivering || contains(sp.routerTurnTriggers, tid) {
+			continue
+		}
+		if !checkTrigger(tid) {
+			return false
+		}
+	}
+	return foundTarget
+}
+
 // peerTriggerConflictsWithTopicLocked reports whether a peer:* trigger is being
 // attached to an explicit --topic that already exists in chat:main for
-// unrelated non-peer (or different-peer) entries. Brand-new topic titles and
-// topics already linked to the same peer (<peer_id>, across topic_id sessions)
-// are allowed.
+// unrelated non-peer (or different-peer) entries. Brand-new topic titles,
+// topics already linked to the same peer (<peer_id>, across topic_id sessions),
+// and existing non-peer topics bound during an active pure same-peer turn
+// (when no different peer owns the topic) are allowed.
 func (sp *Super) peerTriggerConflictsWithTopicLocked(t *Trigger, tp string) bool {
 	if sp == nil || sp.st == nil || t == nil || !strings.HasPrefix(t.Source, "peer:") {
 		return false
@@ -281,6 +341,7 @@ func (sp *Super) peerTriggerConflictsWithTopicLocked(t *Trigger, tp string) bool
 	}
 	hasExisting := false
 	hasMatch := false
+	hasOtherPeer := false
 	for i := len(sp.st.Entries) - 1; i >= 0; i-- {
 		e := sp.st.Entries[i]
 		if e == nil || normalizeThreadID(e.Thread) != mainThread {
@@ -293,22 +354,38 @@ func (sp *Super) peerTriggerConflictsWithTopicLocked(t *Trigger, tp string) bool
 		if (peerEntryID != "" && (e.ID == peerEntryID || (e.Re != nil && e.Re.Entry == peerEntryID))) ||
 			matchesPeer(e.Ref) {
 			hasMatch = true
-			break
+			continue
 		}
-	}
-	if !hasMatch {
-		for _, w := range sp.st.Workers {
-			if w == nil || normalizeTopicKey(w.Topic) != tpKey {
-				continue
-			}
-			hasExisting = true
-			if matchesPeer(w.Thread) {
-				hasMatch = true
-				break
+		if otherPrefix := peerRefPrefix(e.Ref); otherPrefix != "" && otherPrefix != peerPrefix {
+			hasOtherPeer = true
+		} else if e.Re != nil && e.Re.Entry != "" {
+			if refE := sp.findEntryLocked(e.Re.Entry); refE != nil {
+				if otherPrefix := peerRefPrefix(refE.Ref); otherPrefix != "" && otherPrefix != peerPrefix {
+					hasOtherPeer = true
+				}
 			}
 		}
 	}
-	return hasExisting && !hasMatch
+	for _, w := range sp.st.Workers {
+		if w == nil || normalizeTopicKey(w.Topic) != tpKey {
+			continue
+		}
+		hasExisting = true
+		if matchesPeer(w.Thread) {
+			hasMatch = true
+			continue
+		}
+		if otherPrefix := peerRefPrefix(w.Thread); otherPrefix != "" && otherPrefix != peerPrefix {
+			hasOtherPeer = true
+		}
+	}
+	if !hasExisting || hasMatch {
+		return false
+	}
+	if hasOtherPeer {
+		return true
+	}
+	return !sp.isPureCurrentTurnPeerTriggerLocked(t, peerPrefix)
 }
 
 // resolveReplyQuoteLocked validates and resolves --re for ReplyWithTopic.

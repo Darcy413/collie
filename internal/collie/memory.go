@@ -1340,11 +1340,11 @@ func (p *routerUnflushedPrev) startNoteWithExcerpt(memPrefix string, hasExcerpt 
 		}
 		if hasExcerpt {
 			if extraRead != "" {
-				return fmt.Sprintf("Previous session cold-switched due to quota exhaustion without a memory handover%s. First skim the pre-switch unflushed context below (%s if deeper context is needed); if any unsaved decisions, rules, facts, or task updates are missing from %s/, record them into %s/ before or while handling the events below.\n", refPart, extraRead, memPrefix, memPrefix)
+				return fmt.Sprintf("Previous session cold-switched due to quota exhaustion without a memory handover%s. First skim the pre-switch unflushed context below (%s if deeper context is needed); if any unsaved decisions, rules, facts, or task updates are missing from %s/, record them into %s/ while or after handling the events below.\n", refPart, extraRead, memPrefix, memPrefix)
 			}
-			return fmt.Sprintf("Previous session cold-switched due to quota exhaustion without a memory handover. First skim the pre-switch unflushed context below; if any unsaved decisions, rules, facts, or task updates are missing from %s/, record them into %s/ before or while handling the events below.\n", memPrefix, memPrefix)
+			return fmt.Sprintf("Previous session cold-switched due to quota exhaustion without a memory handover. First skim the pre-switch unflushed context below; if any unsaved decisions, rules, facts, or task updates are missing from %s/, record them into %s/ while or after handling the events below.\n", memPrefix, memPrefix)
 		}
-		return fmt.Sprintf("Previous session cold-switched due to quota exhaustion without a memory handover%s. If recent context is missing from %s/messages.md, %s and record any unsaved decisions, rules, facts, or task updates into %s/ before or while handling the events below.\n", refPart, memPrefix, extraRead, memPrefix)
+		return fmt.Sprintf("Previous session cold-switched due to quota exhaustion without a memory handover%s. If recent context is missing from %s/messages.md, %s and record any unsaved decisions, rules, facts, or task updates into %s/ while or after handling the events below.\n", refPart, memPrefix, extraRead, memPrefix)
 	}
 	if len(refs) == 0 {
 		return ""

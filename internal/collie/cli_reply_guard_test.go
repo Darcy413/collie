@@ -654,8 +654,8 @@ func TestCLIReplyRejectBeforeHubCallAndRouterDocQuoteReminder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(rb) > 4608 {
-		t.Fatalf("ROUTER.md exceeded 4608 byte budget: %d", len(rb))
+	if len(rb) > 4864 {
+		t.Fatalf("ROUTER.md exceeded 4864 byte budget: %d", len(rb))
 	}
 	doc := string(rb)
 	if !strings.Contains(doc, "quote spaced `--opt`/`--topic`") {

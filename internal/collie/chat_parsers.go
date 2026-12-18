@@ -75,7 +75,7 @@ func isClaudeCompactContinuation(s string) bool {
 var (
 	systemRetryWorkerRe   = regexp.MustCompile(`(?i)^(?:\[collie\]\s+)?retrying after a temporary model interruption\s*[—–-]{1,2}\s*please continue your previous task from where you left off\.?$`)
 	systemRetryRouterRe   = regexp.MustCompile(`(?i)^\[collie\]\s+your last turn stopped after a temporary interruption\.\s+carry on with what you were doing;\s+the events you had are still yours to handle\.?$`)
-	systemRetryWatchdogRe = regexp.MustCompile(`(?i)^\[collie\]\s+your last turn stopped:\s+nothing on your screen changed for \d+\s+min,\s+so collie interrupted it\.\s+carry on with what you were doing;\s+the events you had are still yours to handle\.(?:\s+a command that hangs is a job for a worker:\s+hand it over\.?)?$`)
+	systemRetryWatchdogRe = regexp.MustCompile(`(?i)^\[collie\]\s+your last turn stopped:\s+(?:nothing on your screen changed for \d+\s+min,\s+so collie interrupted it\.\s+carry on with what you were doing;\s+the events you had are still yours to handle\.(?:\s+a command that hangs is a job for a worker:\s+hand it over\.?)?|(?:interrupted by human after \d+m without progress\.|screen unchanged for \d+m;\s+interrupted\.)\s+resume your pending events\.?)$`)
 )
 
 // isSystemRetryPrompt reports whether text is a Hub-injected automatic retry or

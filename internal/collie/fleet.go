@@ -21,6 +21,26 @@ const (
 	defaultRemoteRecoveryTimeout = 2 * time.Second
 )
 
+type remoteFastListKey struct{}
+
+// withRemoteFastListPolicy scopes the aggressive 450ms remote list/screen
+// timeout and 3s slow-node cooldown strictly to the /api/state and SSE
+// broadcaster fast path so background worker polling keeps its own budget.
+func withRemoteFastListPolicy(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, remoteFastListKey{}, true)
+}
+
+func useRemoteFastListPolicy(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(remoteFastListKey{}).(bool)
+	return v
+}
+
 // A Machine is one computer whose herdr Collie can drive: the hub's own
 // machine, or a computer whose node has dialed in (see node.go).
 type Machine struct {
@@ -397,14 +417,15 @@ func (h *Herdr) probeScreenStatus(ctx context.Context, pane string) askCheck {
 		return c
 	}
 	machine := machineOf(pane)
-	if machine != "" && h.isRemoteSlow(machine, time.Now()) {
+	fastRemote := useRemoteFastListPolicy(ctx)
+	if machine != "" && fastRemote && h.isRemoteSlow(machine, time.Now()) {
 		return c
 	}
 	var next askCheck
 	next.at = time.Now()
 	readCtx := ctx
 	var cancel context.CancelFunc
-	if machine != "" {
+	if machine != "" && fastRemote {
 		readCtx, cancel = context.WithTimeout(ctx, h.effectiveRemoteListTimeout())
 		defer cancel()
 	}
@@ -412,7 +433,7 @@ func (h *Herdr) probeScreenStatus(ctx context.Context, pane string) askCheck {
 		next.asks = screenAsks(res.Text)
 		next.bgShell = hasClaudeBackgroundShell(res.Text)
 		next.queuedQuestion = !next.asks && hasActiveCodexQuestion(res.Text)
-	} else if machine != "" && readCtx.Err() != nil && ctx.Err() == nil {
+	} else if machine != "" && fastRemote && readCtx.Err() != nil && ctx.Err() == nil {
 		if mc, merr := h.machine(machine); merr == nil {
 			h.markRemoteSlow(machine, mc, time.Now())
 		}
@@ -936,6 +957,7 @@ func (h *Herdr) listWithStatus(ctx context.Context, method string, localOnly, pr
 	ch := make(chan res, len(ms))
 	attempted := make([]string, 0, len(ms))
 	now := time.Now()
+	fastRemote := useRemoteFastListPolicy(ctx)
 	remoteTimeout := h.effectiveRemoteListTimeout()
 	n := 0
 	for _, m := range ms {
@@ -943,7 +965,7 @@ func (h *Herdr) listWithStatus(ctx context.Context, method string, localOnly, pr
 			continue
 		}
 		attempted = append(attempted, m.ID)
-		if !m.Local && h.isRemoteSlow(m.ID, now) {
+		if !m.Local && fastRemote && h.isRemoteSlow(m.ID, now) {
 			continue
 		}
 		n++
@@ -955,19 +977,19 @@ func (h *Herdr) listWithStatus(ctx context.Context, method string, localOnly, pr
 			}
 			callCtx := ctx
 			var cancel context.CancelFunc
-			if !m.Local {
+			if !m.Local && fastRemote {
 				callCtx, cancel = context.WithTimeout(ctx, remoteTimeout)
 				defer cancel()
 			}
 			raw, err := mc.conn.call(callCtx, method, nil)
 			if err != nil {
-				if !m.Local && callCtx.Err() != nil && ctx.Err() == nil {
+				if !m.Local && fastRemote && callCtx.Err() != nil && ctx.Err() == nil {
 					h.markRemoteSlow(m.ID, mc, time.Now())
 				}
 				ch <- res{id: m.ID, err: err}
 				return
 			}
-			if !m.Local {
+			if !m.Local && fastRemote {
 				h.clearRemoteSlow(m.ID)
 			}
 			if m.ID != "" {

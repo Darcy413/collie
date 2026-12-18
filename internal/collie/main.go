@@ -23,33 +23,67 @@ import (
 // version is what `collie version` prints; the main package passes it in.
 var version = "dev"
 
+type mainAction int
+
+const (
+	mainActionServe mainAction = iota
+	mainActionVersion
+	mainActionNode
+	mainActionBridge
+	mainActionHerdrGuard
+	mainActionCLI
+	mainActionUnknown
+)
+
+func classifyMainArg(arg string) mainAction {
+	switch arg {
+	case "version", "--version", "-v":
+		return mainActionVersion
+	case "node":
+		return mainActionNode
+	case "_bridge":
+		return mainActionBridge
+	case "_herdr-guard":
+		return mainActionHerdrGuard
+	case "serve":
+		return mainActionServe
+	}
+	if _, ok := cliCommands[arg]; ok {
+		return mainActionCLI
+	}
+	if !strings.HasPrefix(arg, "-") {
+		return mainActionUnknown
+	}
+	return mainActionServe
+}
+
 // Main runs the collie command with os.Args.
 func Main(v string) {
 	version = v
 	if len(os.Args) > 1 {
-		switch os.Args[1] {
-		case "version", "--version", "-v":
+		switch classifyMainArg(os.Args[1]) {
+		case mainActionVersion:
 			fmt.Println("collie", version)
 			return
-		}
-		if os.Args[1] == "node" {
+		case mainActionNode:
 			runNode(os.Args[2:])
 			return
-		}
-		if os.Args[1] == "_bridge" {
+		case mainActionBridge:
 			runBridge(os.Args[2:])
 			return
-		}
-		if os.Args[1] == "_herdr-guard" {
+		case mainActionHerdrGuard:
 			runHerdrGuard(os.Args[2:])
 			return
-		}
-		if _, ok := cliCommands[os.Args[1]]; ok {
+		case mainActionCLI:
 			runCLI(os.Args[1], os.Args[2:])
 			return
-		}
-		if os.Args[1] == "serve" {
-			os.Args = append(os.Args[:1], os.Args[2:]...)
+		case mainActionUnknown:
+			fmt.Fprintf(os.Stderr, "collie: unknown command %q\nrun `collie --help` for usage\n", os.Args[1])
+			os.Exit(1)
+		case mainActionServe:
+			if os.Args[1] == "serve" {
+				os.Args = append(os.Args[:1], os.Args[2:]...)
+			}
 		}
 	}
 	serve()
