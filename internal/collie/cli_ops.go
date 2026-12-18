@@ -39,6 +39,7 @@ Subcommands & forms:
 const dismissUsageText = `usage: collie dismiss [--all] [--thread <id>] [--json] [<entry-id> ...]
 
 Dismiss one or more active pending reminders (--opt / --check) in chat.
+Accepts space- or comma-separated entry IDs (e.g. e123 e456 or e123,e456) to clear stale or resolved cards.
 
 Flags:
   --all             Dismiss all pending reminders (optionally scoped by --thread)
@@ -382,12 +383,7 @@ func runDismissCLI(args []string, call cliAPICaller, stdout, stderr io.Writer) e
 		return err
 	}
 
-	var ids []string
-	for _, raw := range fs.Args() {
-		if id := strings.TrimSpace(raw); id != "" {
-			ids = append(ids, id)
-		}
-	}
+	ids := cleanEntryIDList(fs.Args())
 	th := strings.TrimSpace(*thread)
 	if *all && len(ids) > 0 {
 		return fmt.Errorf("--all cannot be combined with explicit entry ids")

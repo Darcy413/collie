@@ -438,6 +438,7 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 		Topic                 string   `json:"topic"`
 		Options               []string `json:"options"`
 		Files                 []string `json:"files"`
+		Supersedes            []string `json:"supersedes"`
 		Check                 bool     `json:"check"`
 		SourceLabel           string   `json:"source_label"`
 		SourceURL             string   `json:"source_url"`
@@ -465,6 +466,7 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	opts := cleanOptions(body.Options)
+	supersedes := cleanEntryIDList(body.Supersedes)
 	scope, err := normalizeApprovalScope(body.ApprovalAction, body.ApprovalTarget, body.ApprovalPayloadSHA256, body.ApprovalOptions, opts)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
@@ -475,11 +477,11 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	scan := s.sup.scanRouterTurnGrounding(r.Context())
-	e, warn, err := s.sup.postReplyWithGrounding(body.Thread, body.Text, body.Re, body.Worker, opts, body.Check, body.Files, SourceMeta{
+	e, explicitSuperseded, warn, err := s.sup.postReplyWithGroundingAndSupersedes(body.Thread, body.Text, body.Re, body.Worker, opts, body.Check, body.Files, SourceMeta{
 		Label:   body.SourceLabel,
 		URL:     body.SourceURL,
 		Handoff: body.SourceHandoff,
-	}, body.NoCopyOpen, topic, scan, scope)
+	}, body.NoCopyOpen, topic, supersedes, scan, scope)
 	if err != nil {
 		log.Printf("super reply: %v", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]any{
@@ -493,6 +495,9 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 	}
 	if e.Topic != "" {
 		res["topic"] = e.Topic
+	}
+	if len(explicitSuperseded) > 0 {
+		res["superseded"] = explicitSuperseded
 	}
 	if warn != "" {
 		res["warning"] = warn

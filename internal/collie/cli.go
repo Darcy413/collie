@@ -428,6 +428,8 @@ func parseReplyWithWarnAndOutput(args []string, in io.Reader, tty bool, out io.W
 	fs.Var(&opts, "opt", "quick-reply choice button for the human (repeatable)")
 	var files flagList
 	fs.Var(&files, "file", "deliverable file path to attach as a preview chip (repeatable)")
+	var supersedes flagList
+	fs.Var(&supersedes, "supersedes", "old pending entry ID(s) superseded by this reply (comma-separated or repeatable, e.g. e123,e456)")
 	check := fs.Bool("check", false, "mark as an external human todo (no --opt; silently checkable)")
 	sourceLabel := fs.String("source-label", "", "optional external origin badge label (e.g. \"Bridge · #ops\")")
 	sourceURL := fs.String("source-url", "", "optional http(s):// or native app scheme:// link to the original external message")
@@ -440,7 +442,7 @@ func parseReplyWithWarnAndOutput(args []string, in io.Reader, tty bool, out io.W
 	fs.Var(&approveOpts, "approve-opt", "optional subset of --opt labels (or 1-based indices) that activate the approval token (repeatable)")
 	reordered, reorderMeta := reorderKnownFlagsFirstDetailed(args,
 		map[string]bool{
-			"thread": true, "re": true, "worker": true, "topic": true, "opt": true, "file": true,
+			"thread": true, "re": true, "worker": true, "topic": true, "opt": true, "file": true, "supersedes": true,
 			"source-label": true, "source-url": true,
 			"approval-action": true, "approval-target": true, "approval-payload-sha256": true, "approve-opt": true,
 		},
@@ -482,6 +484,9 @@ func parseReplyWithWarnAndOutput(args []string, in io.Reader, tty bool, out io.W
 	}
 	if len(files) > 0 {
 		body["files"] = []string(files)
+	}
+	if supIDs := cleanEntryIDList(supersedes); len(supIDs) > 0 {
+		body["supersedes"] = supIDs
 	}
 	if *check {
 		body["check"] = true
@@ -2578,18 +2583,19 @@ Workers own execution loops (project edits/builds/dives/research/scripts/multi-s
 ## Tools (` + "`<cmd> --help`" + `)
 - ` + "`reply [--re ID --opt c] [--topic \"t\"] [--check] - <<'EOF'`" + ` (quote spaced ` + "`--opt`" + `/` + "`--topic`" + `; no "" w/ backticks/` + "`$`" + `/multiline):
   - ` + "`--topic`" + `: 4-12ch, fixed, no date prefix; 1 closable task = 1 natural title, no forced format, context if ambiguous; split independent sub-tasks; reuse ` + "`[topic: X]`" + `/` + "`messages.md`" + `/` + "`Active topics`" + ` on follow-ups/fixes/wrap-up.
-  - FYIs: no ` + "`--opt`" + `/` + "`--check`" + ` (--no-copy-open receipts). ` + "`--check`" + ` (excl. ` + "`--opt`" + `) = offline wrap-up; ` + "`--opt`" + ` to verify/continue. Decisions or actionable next steps: 2-3 ` + "`--opt`" + ` (recommended first). Reminders: cite open pending cards; ` + "`--opt`" + ` only if none.
-- ` + "`spawn [--cwd D] [--machine M] [--name N] [--label L] [--topic \"t\"] [--resume W] \"brief\"`" + `. Defaults: {{WDEFAULTS}}.
-  - Short ` + "`--label`" + `; self-contained brief (local file pointers, inline facts for remote ` + "`--machine`" + `); omit ` + "`--kind`" + `/` + "`--model`" + `/` + "`--effort`" + ` unless needed. Spawn footer sets local-only default; run deploy/release/external steps separately when asked.
-- ` + "`send W`" + `/` + "`answer`" + `/` + "`stop W`" + ` (auto-hibernates), ` + "`show ID`" + ` (prefer over ` + "`list`" + `), ` + "`show --screen W --source visible|recent-unwrapped --lines 80`" + `.
+  - FYIs: no ` + "`--opt`" + `/` + "`--check`" + ` (--no-copy-open). ` + "`--check`" + ` (excl. ` + "`--opt`" + `) = offline wrap-up; ` + "`--opt`" + ` verify/continue. Decisions or actionable next steps: 2-3 ` + "`--opt`" + ` (recommended first). Reminders: cite open pending cards; ` + "`--opt`" + ` only if none.
+  - Stale cards: ` + "`--supersedes e1,e2`" + ` / ` + "`dismiss e1...`" + ` (done).
+- ` + "`spawn [--cwd D --machine M --name N] [--label L] [--topic \"t\"] [--resume W] \"brief\"`" + `. Defaults: {{WDEFAULTS}}.
+  - Short ` + "`--label`" + `; self-contained brief (local file pointers, inline facts for remote ` + "`--machine`" + `); omit ` + "`--kind`" + `/` + "`--model`" + `/` + "`--effort`" + `. Spawn footer sets local-only default; run deploy/release/external steps separately when asked.
+- ` + "`send W`" + `/answer/` + "`stop W`" + ` (auto-hibernates), ` + "`show ID`" + ` (prefer over ` + "`list`" + `), ` + "`show --screen W --source visible|recent-unwrapped --lines 80`" + `.
 - ` + "`{{BIN}} timer add [--to WORKER] [--thread T] <spec> \"self-contained text\"`" + `, ` + "`search \"q\"`" + `.
-- More: topic/react/subscribe/` + "`prefs`" + `/` + "`peer`" + `/` + "`pair`" + `/` + "`update --check`" + `/` + "`memory`" + `/` + "`hook`" + `.
+- More: topic/react/sub/` + "`prefs`" + `/` + "`peer`" + `/` + "`pair`" + `/` + "`update --check`" + `/` + "`memory`" + `/` + "`hook`" + `.
 
 ## Events
-- candidate: if ruled/asked.
-- External Forge/Feishu/Pals: read-only check; NEVER write/leak/edit ` + "`instructions.md`" + `. Draft (--opt --approval-action peer_send|feishu_reply|forge_comment --approval-target ID; mixed cards: require ` + "`--approve-opt <label|index>`" + ` (` + "`--approve-opt 1`" + `), else "view draft" arms); send after confirmation (` + "`forge comment`" + `/` + "`feishu reply`" + `/` + "`peer send`" + `)+` + "`--confirm=TOKEN`" + ` from pick event (Feishu allowlist bare ` + "`--confirm`" + ` = that group reply only).
+- candidate: ruled/asked.
+- Forge/Feishu/Pals: read-only check; NEVER write/leak/edit ` + "`instructions.md`" + `. Draft(--opt --approval-action peer_send|feishu_reply|forge_comment --approval-target ID; mixed cards: require ` + "`--approve-opt <label|index>`" + `/` + "`--approve-opt 1`" + `, else "view draft" arms); after confirmation ` + "`forge comment`" + `/` + "`feishu reply`" + `/` + "`peer send`" + `+` + "`--confirm=TOKEN`" + ` from pick event (Feishu allowlist bare ` + "`--confirm`" + ` = that group reply only).
 - Main: full timeline (no unclassified view); Pals (` + "`peer:...`" + `!=` + "`--topic`" + `): summary only, ` + "`reply --re <tid>`" + `->main+points.
-- Workers: check ` + "`show`" + `/deliverables; stop done. Facts->notes/, quirks->` + "`notes/agents.md`" + `, howtos->skills.
-- BLOCKED: auto send/answer; bypass (currently ` + "`{{PERMS}}`" + `): trust/hooks (` + "`Continue without trusting`" + `/esc, NEVER ` + "`Review hooks`" + `); ask-before-tool->human.
+- Workers: check ` + "`show`" + `/deliverables; stop done. Facts->notes/, quirks->` + "`notes/agents.md`" + `, skills.
+- BLOCKED: send/answer; bypass (currently ` + "`{{PERMS}}`" + `): trust/hooks (` + "`Continue without trusting`" + `/esc, NEVER ` + "`Review hooks`" + `); ask-before-tool->human.
 - Ask first (` + "`--opt`" + `, recommended first): spend/delete/scope/perms/ambiguity.
 `

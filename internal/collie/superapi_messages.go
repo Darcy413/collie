@@ -17,7 +17,7 @@ func (s *Server) superDismiss(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &body) {
 		return
 	}
-	id := strings.TrimSpace(body.ID)
+	id := normalizeEntryIDToken(body.ID)
 	if id == "" {
 		writeJSON(w, 400, map[string]any{"error": "id is required"})
 		return

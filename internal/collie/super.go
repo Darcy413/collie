@@ -1772,6 +1772,11 @@ func (sp *Super) ReplyWithTopicWorker(thread, text, reID, worker string, options
 }
 
 func (sp *Super) postReplyWithGrounding(thread, text, reID, worker string, opts []string, check bool, files []string, src SourceMeta, noCopyOpen bool, topic string, scan *routerReplyGrounding, scope approvalScope) (*Entry, string, error) {
+	e, _, warn, err := sp.postReplyWithGroundingAndSupersedes(thread, text, reID, worker, opts, check, files, src, noCopyOpen, topic, nil, scan, scope)
+	return e, warn, err
+}
+
+func (sp *Super) postReplyWithGroundingAndSupersedes(thread, text, reID, worker string, opts []string, check bool, files []string, src SourceMeta, noCopyOpen bool, topic string, supersedes []string, scan *routerReplyGrounding, scope approvalScope) (*Entry, []string, string, error) {
 	text = strings.TrimSpace(text)
 	rawThread := strings.TrimSpace(thread)
 	peerThreadFallback := strings.HasPrefix(rawThread, "peer:")
@@ -1841,7 +1846,7 @@ func (sp *Super) postReplyWithGrounding(thread, text, reID, worker string, opts 
 	if len(opts) > 0 {
 		if err := sp.issueApprovalTokenLocked(e, scope, now); err != nil {
 			sp.mu.Unlock()
-			return nil, "", err
+			return nil, nil, "", err
 		}
 	}
 	sp.publishEntryLocked(e, externalOrigin)
@@ -1973,6 +1978,9 @@ func (sp *Super) postReplyWithGrounding(thread, text, reID, worker string, opts 
 	}
 	instant := sp.integrations != nil && sp.feishu != nil && sp.feishu.ShouldInstantSync(e, reFromFeishu)
 	queuedInstant := instant && sp.reserveInstantNoticeLocked(e.ID)
+	// Explicit supersession declared via `collie reply --supersedes` runs first
+	// so automatic hooks do not double-process or double-sync the same cards.
+	explicitSupersededIDs := sp.supersedeExplicitOnWriteLocked(e, supersedes, now)
 	// #t17087: a new option card that duplicates an open card in the same
 	// thread auto-supersedes the older one(s) before the snapshot is served.
 	supersededIDs := sp.supersedeDuplicatesOnWriteLocked(e)
@@ -2009,11 +2017,18 @@ func (sp *Super) postReplyWithGrounding(thread, text, reID, worker string, opts 
 		link := sp.resolveJumpLink(seenURL, "")
 		go sp.sendInstantReply(&eCopy, link, queuedInstant)
 	}
-	if (scope.label != "" || len(supersededIDs) > 0 || len(topicSupersededIDs) > 0 || len(progressedRecededIDs) > 0) && sp.db != nil {
+	if (scope.label != "" || len(explicitSupersededIDs) > 0 || len(supersededIDs) > 0 || len(topicSupersededIDs) > 0 || len(progressedRecededIDs) > 0) && sp.db != nil {
 		// Save scoped cards and supersession/recede receipts promptly.
 		sp.flush()
 	}
 	if sp.integrations != nil {
+		if len(explicitSupersededIDs) > 0 {
+			summary := "已被新的回复顶替"
+			for _, id := range explicitSupersededIDs {
+				id := id
+				go sp.integrations.SyncResolved(context.Background(), id, summary, "")
+			}
+		}
 		if len(supersededIDs) > 0 {
 			summary := "相同选项组已被更新的重复提问自动顶替"
 			for _, id := range supersededIDs {
@@ -2037,7 +2052,7 @@ func (sp *Super) postReplyWithGrounding(thread, text, reID, worker string, opts 
 	} else if strings.TrimSpace(reID) != "" && re == nil {
 		warn = "--re " + reID + " is not an event or message I know; the reply went out without it"
 	}
-	return e, warn, nil
+	return e, explicitSupersededIDs, warn, nil
 }
 
 // notifyEventImmediate records an actionable system event on thread and,

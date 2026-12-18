@@ -944,9 +944,8 @@ func (sp *Super) DismissAll(thread string, ids []string) []string {
 	var targets []string
 	seen := map[string]bool{}
 	if len(ids) > 0 {
-		for _, raw := range ids {
-			id := strings.TrimSpace(raw)
-			if id == "" || seen[id] {
+		for _, id := range cleanEntryIDList(ids) {
+			if seen[id] {
 				continue
 			}
 			if e := sp.entryByIDCachedLocked(id); e != nil && normalizeThreadID(e.Thread) != th {

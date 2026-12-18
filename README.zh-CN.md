@@ -267,7 +267,7 @@ sh docs/install.sh node --hub http://<hub>:7788 --code <配对码>   # 加入电
 Router、Worker 与用户共用同一个 `collie` 二进制（在已加入 Hub 的电脑上自动读取 `~/.collie/node.json` 转发到 Hub）：
 
 ```bash
-collie reply [--re ID] [--topic T] [--opt "选项"]... [--check] - <<'EOF'   # Router → 你（默认单引号 heredoc）
+collie reply [--re ID] [--topic T] [--opt "选项"]... [--supersedes ID,...] [--check] - <<'EOF'   # Router → 你（默认单引号 heredoc）
 …
 EOF
 collie react [--off] <entry-id> <ack|watching|approved|clap|downvote>      # 消息轻表态与反馈
@@ -282,7 +282,7 @@ collie show [--screen [--lines N] [--source S]] <id|worker>                 # �
 collie list                                                                 # 查看 Worker、线程与定时器
 collie search [--scope S] [--limit 10] [--thread T] [--json] <query>        # 检索对话、Worker、话题、记忆与文件
 collie topic ls | mv <旧话题> <新话题> | set <话题> --ids e1,e2 [--dry-run] # 历史话题原子归类与重命名
-collie pin [--off] <entry-id> | collie dismiss <entry-id>                   # 管理钉住与待拍板条目
+collie pin [--off] <entry-id> | collie dismiss <entry-id>...                # 管理钉住与待拍板条目
 collie quota [--json] | collie engines [--json]                             # 只读查看订阅额度与可用引擎
 collie say [--re ID] [--quote-who 发送者 --quote-text 引文] "…"             # 以本人身份发消息（支持外部结构化引用）
 collie timer add [--thread T] [--to worker] [--topic "话题"] "<表达式>" "内容"

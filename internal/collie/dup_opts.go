@@ -109,12 +109,58 @@ func normalizeThreadID(t string) string {
 	return t
 }
 
+// normalizeEntryIDToken strips surrounding whitespace and an optional leading
+// "#" so callers can pass either "e123" or "#e123".
+func normalizeEntryIDToken(raw string) string {
+	return strings.TrimPrefix(strings.TrimSpace(raw), "#")
+}
+
+// cleanEntryIDList splits comma-separated entry IDs, strips optional leading
+// "#", drops blanks, and deduplicates while preserving order.
+func cleanEntryIDList(raw []string) []string {
+	if len(raw) == 0 {
+		return nil
+	}
+	var out []string
+	seen := make(map[string]bool, len(raw))
+	for _, item := range raw {
+		for _, part := range strings.Split(item, ",") {
+			id := normalizeEntryIDToken(part)
+			if id == "" || seen[id] {
+				continue
+			}
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
 // optionCardOpenLocked reports whether e is a Collie option card that still
 // awaits a human action (including softly receded cards whose buttons remain
 // clickable so they can cleanly upgrade to superseded when a newer card
 // replaces them). Caller holds sp.mu.
 func (sp *Super) optionCardOpenLocked(e *Entry) bool {
 	if e == nil || e.Role != "collie" || e.ID == "" || len(cleanOptions(e.Options)) == 0 {
+		return false
+	}
+	if sp.st.Dismissed[e.ID] {
+		return false
+	}
+	if e.Pick != nil && e.Pick.State != PickStateReceded {
+		return false
+	}
+	return true
+}
+
+// pendingCardOpenLocked reports whether e is a Collie pending card (--opt or
+// --check, including softly receded --opt cards) that still awaits closure.
+// Caller holds sp.mu.
+func (sp *Super) pendingCardOpenLocked(e *Entry) bool {
+	if e == nil || e.Role != "collie" || e.ID == "" {
+		return false
+	}
+	if len(cleanOptions(e.Options)) == 0 && !e.Check {
 		return false
 	}
 	if sp.st.Dismissed[e.ID] {
@@ -136,7 +182,14 @@ func (sp *Super) optionCardOpenLocked(e *Entry) bool {
 // receipt in a duplicate cluster jumps straight to the currently live card
 // instead of walking a chain of intermediate receipts.
 func (sp *Super) markSupersededLocked(e *Entry, newerID string, at time.Time) bool {
-	if !sp.optionCardOpenLocked(e) || newerID == "" || newerID == e.ID {
+	if !sp.optionCardOpenLocked(e) {
+		return false
+	}
+	return sp.markCardSupersededLocked(e, newerID, at)
+}
+
+func (sp *Super) markCardSupersededLocked(e *Entry, newerID string, at time.Time) bool {
+	if !sp.pendingCardOpenLocked(e) || newerID == "" || newerID == e.ID {
 		return false
 	}
 	if newer := sp.findEntryLocked(newerID); newer != nil && newer.Pick != nil && newer.Pick.State == PickStateSuperseded {
@@ -169,6 +222,46 @@ func (sp *Super) markSupersededLocked(e *Entry, newerID string, at time.Time) bo
 		}
 	}
 	return true
+}
+
+// supersedeExplicitOnWriteLocked closes open pending cards explicitly listed
+// via `collie reply --supersedes`, marking each as superseded by newE. Unlike
+// automatic duplicate detection, explicit supersession is not restricted by
+// age, option similarity, or topic equality, while preserving same-thread
+// isolation and skipping already-resolved or non-pending entries. Returns the
+// IDs closed. Caller holds sp.mu.
+func (sp *Super) supersedeExplicitOnWriteLocked(newE *Entry, targetIDs []string, now time.Time) []string {
+	ids := cleanEntryIDList(targetIDs)
+	if newE == nil || newE.ID == "" || len(ids) == 0 {
+		return nil
+	}
+	if now.IsZero() {
+		now = newE.At
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	thread := normalizeThreadID(newE.Thread)
+	var closed []string
+	closedSet := map[string]bool{}
+	for _, id := range ids {
+		if id == newE.ID {
+			continue
+		}
+		old := sp.entryByIDCachedLocked(id)
+		if old == nil || normalizeThreadID(old.Thread) != thread {
+			continue
+		}
+		if sp.markCardSupersededLocked(old, newE.ID, now) {
+			closed = append(closed, old.ID)
+			closedSet[old.ID] = true
+		}
+	}
+	if len(closed) > 0 {
+		sp.dropNotifyBufLocked(closedSet)
+		sp.changedLocked()
+	}
+	return closed
 }
 
 // dropNotifyBufLocked removes still-buffered outbound notices for the given

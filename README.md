@@ -267,7 +267,7 @@ Manage everything under **Automation → Integrations** (secrets stored with `06
 The Router, Workers, and you share one `collie` binary (joined nodes automatically read `~/.collie/node.json` and talk to the hub):
 
 ```bash
-collie reply [--re ID] [--topic T] [--opt "choice"]... [--check] - <<'EOF'  # Router → you (heredoc stdin)
+collie reply [--re ID] [--topic T] [--opt "choice"]... [--supersedes ID,...] [--check] - <<'EOF'  # Router → you (heredoc stdin)
 …
 EOF
 collie react [--off] <entry-id> <ack|watching|approved|clap|downvote>       # lightweight message reactions
@@ -282,7 +282,7 @@ collie show [--screen [--lines N] [--source S]] <id|worker>                 # fe
 collie list                                                                 # list workers, threads, timers
 collie search [--scope S] [--limit 10] [--thread T] [--json] <query>        # search chat, workers, topics, memory, files
 collie topic ls | mv <old> <new> | set <topic> --ids e1,e2 [--dry-run]      # atomic historical topic management
-collie pin [--off] <entry-id> | collie dismiss <entry-id>                   # manage pinned & pending items
+collie pin [--off] <entry-id> | collie dismiss <entry-id>...                # manage pinned & pending items
 collie quota [--json] | collie engines [--json]                             # read-only quota & engine inventory
 collie say [--re ID] [--quote-who W --quote-text T] "…"                     # message Router (optional external quote)
 collie timer add [--thread T] [--to worker] [--topic "title"] "<spec>" "text"

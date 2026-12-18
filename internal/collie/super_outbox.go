@@ -871,7 +871,7 @@ func (sp *Super) dismissWithoutSync(id string) {
 }
 
 func (sp *Super) dismiss(id string, syncExternal bool) {
-	id = strings.TrimSpace(id)
+	id = normalizeEntryIDToken(id)
 	if id == "" {
 		return
 	}
