@@ -487,7 +487,11 @@ func (sp *Super) SpawnWithTopic(kind, cwd, task, thread, name, label, by, machin
 				p, wsID, e := sp.s.startBridgeAgent(ctx, m.ID, canon, name, launchDir, name, args)
 				return p, wsID, false, e
 			case remotePlugin != nil && remotePlugin.Protocol == "tui":
-				p, wsID, e := sp.s.launchRemoteNodeAgent(ctx, m.ID, canon, name, launchDir, name, resumeArgs(canon, resume), model, effort)
+				rargs := resumeArgs(canon, resume)
+				if strings.EqualFold(strings.TrimSpace(remotePlugin.DetectAs), "codex") {
+					rargs = withCodexNoUpdateCheck(rargs)
+				}
+				p, wsID, e := sp.s.launchRemoteNodeAgent(ctx, m.ID, canon, name, launchDir, name, rargs, model, effort)
 				if p != "" {
 					sp.s.markCustomCommandPane(p)
 				}

@@ -1469,6 +1469,9 @@ func (s *Server) startAgentWithAnchor(ctx context.Context, machine, herdrKind, n
 		// sessions in the same directory never need heuristic matching.
 		launchArgs = append(launchArgs, "--session-id", newUUIDv4())
 	}
+	if herdrKind == "codex" {
+		launchArgs = withCodexNoUpdateCheck(launchArgs)
+	}
 	s.trustForStart(ctx, machine, herdrKind, cwd, launchArgs)
 	wsID, paneID, err = s.herdr.CreateWorkspace(ctx, machine, cwd, label)
 	if err != nil {
@@ -1677,7 +1680,12 @@ func (s *Server) startCustomCommandAgentWithPrompt(ctx context.Context, machine,
 	if !strings.EqualFold(detectKind, "none") && detectKind != "" {
 		trustKind = detectKind
 	}
-	s.trustForStart(ctx, machine, trustKind, cwd, args)
+	launchArgs := append([]string(nil), args...)
+	isCodexTarget := (herdrKind == "codex" && !strings.EqualFold(detectKind, "none")) || strings.EqualFold(detectKind, "codex")
+	if isCodexTarget && !hasCodexConfigKey(ov.Args, codexNoUpdateCheckKey) {
+		launchArgs = withCodexNoUpdateCheck(launchArgs)
+	}
+	s.trustForStart(ctx, machine, trustKind, cwd, launchArgs)
 
 	wsID, paneID, err = s.herdr.CreateWorkspace(ctx, machine, cwd, label)
 	if err != nil {
@@ -1690,7 +1698,7 @@ func (s *Server) startCustomCommandAgentWithPrompt(ctx context.Context, machine,
 	if ctx.Err() != nil {
 		return paneID, wsID, ctx.Err()
 	}
-	explicitSess := s.preparePaneLaunch(ctx, machine, trustKind, paneID, name, cwd, initialPrompt, args)
+	explicitSess := s.preparePaneLaunch(ctx, machine, trustKind, paneID, name, cwd, initialPrompt, launchArgs)
 	s.markCustomCommandPane(paneID)
 
 	targetHome := s.home
@@ -1701,7 +1709,7 @@ func (s *Server) startCustomCommandAgentWithPrompt(ctx context.Context, machine,
 			targetHome = ""
 		}
 	}
-	cmdLine := buildCustomCommandLine(ov, herdrKind, args, targetHome)
+	cmdLine := buildCustomCommandLine(ov, herdrKind, launchArgs, targetHome)
 
 	// Wait briefly for the shell PTY to initialize, then submit the launch command.
 	select {

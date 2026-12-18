@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -289,6 +290,67 @@ func withBypass(args []string, kind string, ask bool) []string {
 		}
 	}
 	return args
+}
+
+const (
+	codexNoUpdateCheckKey    = "check_for_update_on_startup"
+	codexNoUpdateCheckConfig = codexNoUpdateCheckKey + "=false"
+)
+
+func codexConfigKey(expr string) string {
+	k, _, ok := strings.Cut(expr, "=")
+	if !ok {
+		return ""
+	}
+	return strings.TrimSpace(k)
+}
+
+// hasCodexConfigKey reports whether args already pass a Codex `-c`/`--config`
+// override for key (stopping at `--`).
+func hasCodexConfigKey(args []string, key string) bool {
+	for i := 0; i < len(args); i++ {
+		a := strings.TrimSpace(args[i])
+		if a == "--" {
+			return false
+		}
+		var expr string
+		switch {
+		case a == "-c" || a == "--config":
+			if i+1 < len(args) {
+				i++
+				expr = args[i]
+			}
+		case strings.HasPrefix(a, "--config="):
+			expr = strings.TrimPrefix(a, "--config=")
+		case strings.HasPrefix(a, "-c="):
+			expr = strings.TrimPrefix(a, "-c=")
+		case len(a) > 2 && strings.HasPrefix(a, "-c"):
+			expr = a[2:]
+		}
+		if expr != "" && codexConfigKey(expr) == key {
+			return true
+		}
+	}
+	return false
+}
+
+// withCodexNoUpdateCheck ensures Codex launches pass
+// `-c check_for_update_on_startup=false` unless the caller already overrides
+// `check_for_update_on_startup`, preventing the interactive update modal from
+// blocking unattended startups without modifying ~/.codex/config.toml.
+func withCodexNoUpdateCheck(args []string) []string {
+	out := append([]string(nil), args...)
+	if hasCodexConfigKey(out, codexNoUpdateCheckKey) {
+		return out
+	}
+	if idx := slices.Index(out, "--"); idx >= 0 {
+		res := make([]string, 0, len(out)+2)
+		res = append(res, out[:idx]...)
+		res = append(res, "-c", codexNoUpdateCheckConfig)
+		res = append(res, out[idx:]...)
+		return res
+	}
+	return append(out, "-c", codexNoUpdateCheckConfig)
 }
 
 // isNativeBypassCheckedKind reports whether kind is a native CLI agent managed
