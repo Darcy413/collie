@@ -84,6 +84,16 @@ function createEnv(appSrc, opts = {}) {
   let rafQueue = [];
   const docListeners = new Map(), winListeners = new Map();
   const narrowListeners = [];
+  const vvListeners = new Map();
+  const vv = {
+    get width() { return curWidth; },
+    height: opts.innerHeight || 844,
+    offsetTop: 0,
+    scale: 1,
+    addEventListener(type, fn) { if (!vvListeners.has(type)) vvListeners.set(type, []); vvListeners.get(type).push(fn); },
+    removeEventListener() {},
+    _emit(type) { for (const fn of (vvListeners.get(type) || []).slice()) fn(); },
+  };
   const fetchLog = [];
   let curWidth = opts.innerWidth || 390;
   let activeSelection = { isCollapsed: true, rangeCount: 0, toString: () => "", removeAllRanges() { this.isCollapsed = true; this.rangeCount = 0; } };
@@ -549,6 +559,7 @@ function createEnv(appSrc, opts = {}) {
     history: { replaceState() {}, pushState() {}, state: null },
     get innerWidth() { return curWidth; },
     innerHeight: opts.innerHeight || 844,
+    visualViewport: vv,
     devicePixelRatio: 3,
     performance: { now: () => fakeNow },
     CSS: { escape: (s) => String(s || "").replace(/[^a-zA-Z0-9_-]/g, "\\$&"), supports: () => false },
@@ -612,6 +623,13 @@ function createEnv(appSrc, opts = {}) {
     T: ctx.__T, document, vCollie, scroller, superThread, superComposer, superInput, superSend,
     reDraft, reWho, reTopic, reT, reCloseBtn, selQuoteBar, selQuoteBarBtn,
     setWidth(w) { curWidth = w; narrowListeners.forEach((fn) => fn()); },
+    shrinkKeyboard(nextH) {
+      vv.height = nextH;
+      const compH = 120;
+      const headH = 52;
+      scroller.clientHeight = Math.max(120, nextH - compH - headH);
+      vv._emit("resize");
+    },
     setSelection(s) { activeSelection = s; },
     fireDoc, clickOn, flushRAF, advanceTime, flushMicrotasks, fetchLog,
   };
@@ -823,6 +841,37 @@ async function runSuite(label, appSrc) {
     assert.equal(E.T.getReplyTo()?.excerpt, true, label + ": migrated replyTo preserves excerpt flag");
     assert.equal(E.T.getReplyTo()?.text, "保留绿爪印与极简无框原味", label + ": migrated replyTo preserves excerpt text");
     assert.equal(E.superInput.value, "跨断点保留草稿", label + ": migrated inline draft lands in #super-input");
+  }
+
+  // ─── D. Mobile <=760px: soft keyboard shrinking visualViewport scrolls lower-half reply target above composer/keyboard ───
+  {
+    const E = createEnv(appSrc, { innerWidth: 390, innerHeight: 844 });
+    const feed = mkFeed();
+    E.T.applyLiveSuper(feed);
+    E.flushRAF();
+
+    // Scroll to top so e6 sits in the lower half of the 844px viewport (y = 600..720)
+    E.scroller.scrollTop = 0;
+    const msg6 = E.superThread.querySelector('.msg.assistant[data-id="e6"]');
+    const reBtn6 = msg6.querySelector('.re-btn[data-re="e6"]');
+    assert.ok(msg6.getBoundingClientRect().bottom > 500, label + ": e6 starts in lower half before keyboard opens");
+
+    // Tap comment on e6 -> opens bottom #re-draft and focuses #super-input
+    E.clickOn(reBtn6);
+    assert.equal(E.reDraft.hidden, false, label + ": tapping e6 reply reveals #re-draft");
+    assert.equal(E.document.activeElement, E.superInput, label + ": #super-input focused");
+
+    // Soft keyboard rises by 320px (visualViewport 844 -> 524px)
+    E.shrinkKeyboard(524);
+    E.flushRAF();
+    E.advanceTime(360);
+    E.flushRAF();
+
+    const srAfter = E.scroller.getBoundingClientRect();
+    const crAfter = E.superThread.querySelector('.msg.assistant[data-id="e6"]').getBoundingClientRect();
+    assert.ok(E.scroller.scrollTop > 0, label + ": keyboard shrink scrolls scroller down to keep e6 visible");
+    assert.ok(crAfter.bottom <= srAfter.bottom - 14, label + ": commented e6 bottom (" + crAfter.bottom + ") sits strictly above shrunk scroller bottom (" + srAfter.bottom + ")");
+    assert.ok(crAfter.top >= srAfter.top, label + ": commented e6 top remains in viewport");
   }
 }
 

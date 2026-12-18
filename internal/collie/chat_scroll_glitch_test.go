@@ -503,7 +503,7 @@ for (const [name, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCs
   assert.ok(
     src.includes("@media (max-width: 440px) {\n  #v-collie .say .msg-acts {\n    flex-wrap: nowrap;\n    gap: 1px;\n  }")
       && src.includes("#v-collie .say .msg-acts button:not(.clap-btn, .dv-note-btn, .copy-open-btn, .grounding-btn) {\n    width: 24px;\n    min-width: 24px;\n  }")
-      && src.includes("#v-collie .say .msg-acts .pin-btn + .delete-chat-btn {\n    margin-inline-start: 2px;\n  }")
+      && src.includes("#v-collie .say .msg-acts .pin-btn + .delete-chat-btn {\n    margin-inline-start: 6px;\n  }")
       && src.includes("@media (max-width: 440px) and (pointer: coarse) {\n  #v-collie .say .msg-acts button::after,\n  #v-collie .say .msg-acts button.dv-note-btn::after {\n    inset: -7px 0;\n  }\n}"),
     name + ": <=440px must keep compact single-line 24px icon sizing and non-overlapping touch hitboxes so 375px rows fit with 0px shift",
   );

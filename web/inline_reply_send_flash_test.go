@@ -80,7 +80,7 @@ for (const [label, css] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoC
   const formBody = css.slice(formStart, css.indexOf("}", formStart));
   assert.ok(formBody.includes("border: 0") && formBody.includes("background: transparent") && formBody.includes("box-shadow: none"), label + ": borderless inline comment style preserved");
   const rowStart = css.indexOf("\n.reply-inline.is-comment .ri-row {");
-  assert.ok(css.slice(rowStart, css.indexOf("}", rowStart)).includes("border-bottom: 1px solid var(--line-2)"), label + ": 1px underline preserved");
+  assert.ok(css.slice(rowStart, css.indexOf("}", rowStart)).includes("border-bottom: 1px solid var(--line)"), label + ": 1px underline preserved");
 }
 assert.ok(demoJsSrc.includes("sameInPlaceReceiptKey") && demoJsSrc.includes("markInPlaceJustSent"), "docs/demo/app.js synced with anti-flash helpers");
 

@@ -1847,7 +1847,7 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
 #v-collie .say > .avatar { position: relative; z-index: 1; }
 #v-collie .say:hover, #v-collie .mine:hover,
 #v-collie .say:focus-within, #v-collie .mine:focus-within { z-index: 4; }
-#v-collie .viewer.chatbg.is-scrolling :is(.say, .mine):hover:not(:focus-within) { z-index: auto; }
+#v-collie .viewer.chatbg.is-scrolling :is(.say, .mine):hover:not(:focus-within):not(:has(.reply-inline.is-comment)) { z-index: auto; }
 #v-collie .viewer.chatbg.is-scrolling :is(.msg-acts, .msg-acts > *, .re, .re-tail) { transition: none !important; }
 #v-collie .viewer.chatbg.is-scrolling :is(.msg-worker-row, .msg-worker-row .dl-chev, .event.is-dispatch, .event.is-dispatch .dl-chev) { transition: none !important; }
 #v-collie .viewer.chatbg.is-scrolling .msg-worker-row:hover:not(:focus-visible):not(:active),
@@ -1866,11 +1866,11 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
   transform: none;
 }
 @media (hover: hover) {
-  #v-collie .viewer.chatbg.is-scrolling .say:is(:not(.has-claps, .has-downvote, .has-copy-open), .has-copy-open.has-co-check:not(.has-claps, .has-downvote)):not(.has-grounding):hover .msg:not(.show-time) .msg-acts:not(:focus-within),
-  #v-collie .viewer.chatbg.is-scrolling .mine:not(:has(.msg.show-time)):hover > .msg-acts:not(:focus-within) {
+  #v-collie .viewer.chatbg.is-scrolling .say:is(:not(.has-claps, .has-downvote, .has-copy-open), .has-copy-open.has-co-check:not(.has-claps, .has-downvote)):not(.has-grounding):hover .msg:not(.show-time):not(:has(> .reply-inline.is-comment)) .msg-acts:not(:focus-within),
+  #v-collie .viewer.chatbg.is-scrolling .mine:not(:has(.msg.show-time)):not(:has(> .reply-inline.is-comment)):hover > .msg-acts:not(:focus-within) {
     opacity: 0; visibility: hidden; pointer-events: none;
   }
-  #v-collie .viewer.chatbg.is-scrolling .say:is(.has-claps, .has-downvote, .has-copy-open):hover .msg:not(.show-time) .msg-acts:not(:has(:focus-visible)) > :not(.dv-note-btn) {
+  #v-collie .viewer.chatbg.is-scrolling .say:is(.has-claps, .has-downvote, .has-copy-open):hover .msg:not(.show-time):not(:has(> .reply-inline.is-comment)) .msg-acts:not(:has(:focus-visible)) > :not(.dv-note-btn) {
     opacity: 0; pointer-events: none;
   }
   #v-collie .viewer.chatbg.is-scrolling .say.has-claps:hover .msg:not(.show-time) .msg-acts:not(:has(:focus-visible)) > .clap-btn,
@@ -2551,7 +2551,7 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
   margin-top: calc(26px - var(--thread-gap));
   padding-top: 0;
 }
-#v-collie .thread > .say:not(.working-row):has(> .msg.assistant > .msg-acts + .inplace-receipts):not(:has(> .msg.assistant > .reply-inline.is-comment)) + .say.cont.is-same-topic {
+#v-collie .thread > .say:not(.working-row):has(> .msg.assistant > .msg-acts + :is(.inplace-receipts, .reply-inline.is-comment)) + .say.cont.is-same-topic {
   margin-top: calc(28px - var(--thread-gap));
 }
 #v-collie .thread > .say:not(.working-row) + .say.cont.is-same-topic::after {
@@ -2559,14 +2559,6 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
 }
 #v-collie .thread > .say:not(.working-row) + .say.cont.is-same-topic.in-active-thread::before {
   top: 4px;
-}
-@media (hover: none) and (pointer: coarse) {
-  #v-collie .thread > .say:has(+ .say.cont.is-same-topic) > .msg.assistant > .msg-acts {
-    position: relative;
-    left: auto;
-    top: auto;
-    margin: 2px 0 0 -6px;
-  }
 }
 /* Cross-topic switch between consecutive Collie messages: reuse half-width fading hairline with ~26px breathing */
 #v-collie .thread > .say:not(.working-row) + .say.cont.is-topic-switch {
@@ -3924,58 +3916,29 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
   .super-jump:where([hidden], [data-closing]) {
     translate: -50% 7px;
   }
-  /* Mobile inline reply / inline quote focus: yield the redundant bottom composer
-     and collapsed pending dock so the active inline box never stacks four layers deep
-     above the soft keyboard; restore smoothly on blur/send/cancel. */
-  #v-collie > #super-composer {
-    opacity: 1;
-    translate: none;
-    transition: opacity 160ms var(--ease-out-expo), translate 180ms var(--ease-out-expo);
-  }
-  @starting-style {
-    #v-collie > #super-composer {
-      opacity: 0;
-      translate: 0 8px;
-    }
-  }
-  #v-collie:is(.is-inline-focus, :has(#super-thread form.reply-inline[data-inline-box]:not([hidden]):focus-within)) > #super-composer:not(:has(.sel-quote-bar.is-open, .chat-undo-bar.is-open, .pending-wrap.open)) {
-    display: none;
-  }
-  #v-collie:is(.is-inline-focus, :has(#super-thread form.reply-inline[data-inline-box]:not([hidden]):focus-within)) > #super-composer:not(:has(.sel-quote-bar.is-open, .chat-undo-bar.is-open, .pending-wrap.open)):has(> #super-jump.has-lock-new:not([hidden]):not([data-closing])) {
-    display: block;
-    height: 0;
-    min-height: 0;
-    padding: 0;
-    border: 0;
-    background: transparent;
+  /* Narrow mobile reply / typing state: hide bare jump-to-bottom circle (keep
+     new-message / unread pills) and collapsed pending bar so bottom chrome
+     never overlaps user bubbles above the composer. */
+  #super-composer:has(#super-input:focus, #re-draft:not([hidden])) > #super-jump:not(.has-lock-new, .has-unread, .stage-unread) {
+    opacity: 0;
+    translate: -50% 7px;
+    scale: .92;
     pointer-events: none;
+    visibility: hidden;
+    transition-duration: 140ms;
   }
-  #v-collie:is(.is-inline-focus, :has(#super-thread form.reply-inline[data-inline-box]:not([hidden]):focus-within)) > #super-composer:not(:has(.sel-quote-bar.is-open, .chat-undo-bar.is-open, .pending-wrap.open)):has(> #super-jump.has-lock-new:not([hidden]):not([data-closing])) > :not(#super-jump) {
+  #super-composer:has(#super-input:focus, #re-draft:not([hidden])) > #pending-wrap:not(.open) {
     display: none;
-  }
-  #v-collie:is(.is-inline-focus, :has(#super-thread form.reply-inline[data-inline-box]:not([hidden]):focus-within)) > #super-composer:not(:has(.sel-quote-bar.is-open, .chat-undo-bar.is-open, .pending-wrap.open)) > #super-jump.has-lock-new:not([hidden]):not([data-closing]) {
-    bottom: calc(100% + max(10px, env(safe-area-inset-bottom, 0px)));
-  }
-  #v-collie:is(.is-inline-focus, :has(#super-thread form.reply-inline[data-inline-box]:not([hidden]):focus-within)) > .viewer.chatbg {
-    scroll-padding-bottom: 32px;
-  }
-  #v-collie:is(.is-inline-focus, :has(#super-thread form.reply-inline[data-inline-box]:not([hidden]):focus-within)) > .viewer.chatbg > #super-thread {
-    padding-bottom: 40px;
   }
 }
 @media (max-width: 760px) and (prefers-reduced-motion: reduce) {
   .super-jump,
   .super-jump:where([hidden], [data-closing]) { translate: -50% 0; scale: 1; }
   @starting-style { .super-jump { translate: -50% 0; scale: 1; } }
-  #v-collie > #super-composer {
-    translate: none;
-    transition: opacity 90ms ease;
-  }
-  @starting-style {
-    #v-collie > #super-composer {
-      opacity: 0;
-      translate: none;
-    }
+  #super-composer:has(#super-input:focus, #re-draft:not([hidden])) > #super-jump:not(.has-lock-new, .has-unread, .stage-unread) {
+    translate: -50% 0;
+    scale: 1;
+    transition-duration: 90ms;
   }
 }
 @keyframes cm-badge-pop-a {
@@ -4671,7 +4634,7 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
     margin: 0 1px;
   }
   #v-collie .say .msg-acts .pin-btn + .delete-chat-btn {
-    margin-inline-start: 2px;
+    margin-inline-start: 6px;
   }
   #v-collie .say .msg-acts .t {
     margin-left: 3px;
