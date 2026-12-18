@@ -2009,7 +2009,7 @@ func TestDualTrackAndTypingAwareDebounce(t *testing.T) {
 		}
 	})
 
-	t.Run("option pick dispatches at 0ms ahead of a low-priority event", func(t *testing.T) {
+	t.Run("option pick dispatches at 0ms and piggybacks queued background event", func(t *testing.T) {
 		t.Parallel()
 		t0 := time.Date(2026, 12, 3, 15, 10, 0, 0, time.UTC)
 		srv, sp, mock := newWorkerErrTestEnv(t, []workerErrMockPane{
@@ -2045,14 +2045,14 @@ func TestDualTrackAndTypingAwareDebounce(t *testing.T) {
 			t.Fatal("option pick must signal routerWakeCh immediately for 0ms dispatch")
 		}
 
-		// Tick at t0: deliver the option immediately and leave the low-priority ping queued.
+		// Tick at exact t0 (0ms elapsed!) -> MUST deliver immediately and piggyback wk-bg.
 		sp.tick(ctx)
 		if mock.promptCount() != 1 {
 			t.Fatalf("option pick must dispatch at 0ms, got %d prompts", mock.promptCount())
 		}
 		_, prompt := mock.lastPrompt()
-		if !strings.Contains(prompt, "方案 A") || strings.Contains(prompt, "progress note") {
-			t.Fatalf("expected the option pick without the deferred background event:\n%s", prompt)
+		if !strings.Contains(prompt, "方案 A") || !strings.Contains(prompt, "progress note") {
+			t.Fatalf("expected option pick + piggybacked background event in 1 prompt:\n%s", prompt)
 		}
 	})
 

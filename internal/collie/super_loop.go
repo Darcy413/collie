@@ -16,7 +16,6 @@ import (
 // ---------------------------------------------------------------- run loop
 
 func (sp *Super) Run(ctx context.Context) {
-	defer sp.startRouterLatencyLog()()
 	// A new build may change the router's instructions: the next session
 	// (a handover, a dream, a restart) reads them fresh.
 	if err := sp.writeRouterFiles(); err != nil {

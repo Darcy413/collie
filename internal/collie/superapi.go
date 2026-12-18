@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"regexp"
@@ -97,42 +96,6 @@ func (s *Server) superRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /hooks/{source}", s.webhook)
 }
 
-const (
-	cliPaneHeader      = "X-Collie-CLI-Pane"
-	pendingAlertHeader = "X-Collie-Pending-Alert"
-	pendingAlertFormat = "main_chat=%d; worker_timeout=%d"
-)
-
-func cliRouterPane(r *http.Request, master bool, device *Device, cookie bool) string {
-	pane := r.Header.Get(cliPaneHeader)
-	if pane == "" || cookie || (!master && (device == nil || device.Kind != "machine")) {
-		return ""
-	}
-	if !master {
-		return join(pane, device.ID)
-	}
-	return pane
-}
-
-func (sp *Super) setPendingAlert(w http.ResponseWriter, pane string) {
-	if sp == nil || pane == "" {
-		return
-	}
-	sp.mu.Lock()
-	defer sp.mu.Unlock()
-	routerPane := firstNonEmpty(sp.routerTurnPane, sp.routerWorkingPane)
-	if canonical := sp.routerCanonicalLocked(); canonical != nil && canonical.PaneID != "" {
-		routerPane = canonical.PaneID
-	}
-	if pane != routerPane && (sp.routerInterruptedDelivery == nil || pane != sp.routerInterruptedDelivery.PaneID) {
-		return
-	}
-	if _, human, worker := sp.queueStatusLocked(false); human+worker > 0 {
-		w.Header().Set(pendingAlertHeader, fmt.Sprintf(pendingAlertFormat, human, worker))
-		w.Header().Set("Cache-Control", "private, no-store")
-	}
-}
-
 // ---------------------------------------------------------------- shared HTTP helpers
 
 func writeJSONETag(w http.ResponseWriter, r *http.Request, v any) {
@@ -143,9 +106,7 @@ func writeJSONETag(w http.ResponseWriter, r *http.Request, v any) {
 	}
 	etag := jsonContentETag(b)
 	w.Header().Set("ETag", etag)
-	if w.Header().Get(pendingAlertHeader) == "" {
-		w.Header().Set("Cache-Control", "no-cache")
-	}
+	w.Header().Set("Cache-Control", "no-cache")
 	if etagMatches(r, etag) {
 		w.WriteHeader(http.StatusNotModified)
 		return

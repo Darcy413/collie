@@ -14,7 +14,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -191,33 +190,11 @@ func cliRequest(client *http.Client, method, path string, body any) (*http.Respo
 	}
 	req.Header.Set("Authorization", "Bearer "+tok)
 	req.Header.Set("Content-Type", "application/json")
-	if pane := os.Getenv("HERDR_PANE_ID"); pane != "" {
-		req.Header.Set(cliPaneHeader, pane)
-	}
 	resp, err := doCLIRequest(client, req)
 	if err != nil {
 		return nil, fmt.Errorf("collie server unreachable: %w", err)
 	}
-	printPendingAlert(os.Stderr, resp.Header.Get(pendingAlertHeader))
 	return resp, nil
-}
-
-var pendingAlertRE = regexp.MustCompile(`^main_chat=(0|[1-9][0-9]*); worker_timeout=(0|[1-9][0-9]*)$`)
-
-func printPendingAlert(out io.Writer, header string) {
-	counts := pendingAlertRE.FindStringSubmatch(header)
-	if counts == nil || (counts[1] == "0" && counts[2] == "0") {
-		return
-	}
-	var parts []string
-	for i, label := range []string{"pending main chat messages: ", "worker queue timeouts: "} {
-		if n, err := strconv.Atoi(counts[i+1]); err != nil {
-			return
-		} else if n > 0 {
-			parts = append(parts, label+counts[i+1])
-		}
-	}
-	fmt.Fprintf(out, "collie: %s (see 'collie queue list')\n", strings.Join(parts, ", "))
 }
 
 // A connection failure before the transport acquires a connection is safe
@@ -387,19 +364,18 @@ func isTerminal(f *os.File) bool {
 }
 
 func printResult(b []byte) {
-	writeResult(os.Stdout, b)
+	writeResult(os.Stdout, os.Stderr, b)
 }
 
-func writeResult(out io.Writer, b []byte) {
+func writeResult(out, errOut io.Writer, b []byte) {
 	var m map[string]any
 	if json.Unmarshal(b, &m) == nil {
-		if w, ok := m["warning"].(string); ok {
-			fmt.Fprintln(out, "warning:", w)
+		for _, key := range []string{"warning", "busy_warning"} {
+			if warning, _ := m[key].(string); warning != "" {
+				fmt.Fprintln(errOut, "warning:", warning)
+			}
+			delete(m, key)
 		}
-		if warning, _ := m["busy_warning"].(string); warning != "" {
-			fmt.Fprintln(os.Stderr, "collie: "+warning)
-		}
-		delete(m, "warning")
 		encoded, _ := json.Marshal(m)
 		fmt.Fprintln(out, string(encoded))
 		return

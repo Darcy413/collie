@@ -351,12 +351,12 @@ func FuzzDeliverSpillBatchAndDebounce(f *testing.F) {
 
 		// 2. Router batch ordering & capping invariants.
 		now := base.Add(time.Duration(count+2) * time.Second)
-		batched, held := routerBatchForDelivery(list, now, maxBatch, nil)
+		batched := routerBatchForDelivery(list, now, maxBatch)
 		if len(batched) > maxBatch || len(batched) > len(list) {
 			t.Fatalf("routerBatchForDelivery violated cap: got %d (max=%d len=%d)", len(batched), maxBatch, len(list))
 		}
-		if len(list)-len(held) <= maxBatch && len(batched)+len(held) != len(list) {
-			t.Fatalf("routerBatchForDelivery lost triggers below cap: selected=%d deferred=%d total=%d", len(batched), len(held), len(list))
+		if len(list) <= maxBatch && len(batched) != len(list) {
+			t.Fatalf("routerBatchForDelivery dropped triggers below cap: got %d want %d", len(batched), len(list))
 		}
 		// Priority ordering must be monotonically non-decreasing (chat:main first).
 		for i := 1; i < len(batched); i++ {

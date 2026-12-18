@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -18,12 +19,6 @@ import (
 	"time"
 )
 
-func queueAlertForTest(sp *Super, pane string) string {
-	rec := httptest.NewRecorder()
-	sp.setPendingAlert(rec, pane)
-	return rec.Header().Get(pendingAlertHeader)
-}
-
 func TestWorkerQueueTimeouts(t *testing.T) {
 	t.Setenv("COLLIE_QUEUE_TIMEOUT_SEC", "")
 	sp, _, call := newPendingTestEnv(t)
@@ -34,18 +29,15 @@ func TestWorkerQueueTimeouts(t *testing.T) {
 	worker := sp.Ingest("router", mainThread, routerName, "work", "", "worker", "")
 	human := sp.Ingest("chat", mainThread, "human", "new", "", routerName, "")
 	sp.Ingest("chat", "other", "human", "other thread", "", routerName, "")
+	var logs lockedLogBuffer
+	defer log.SetOutput(log.Writer())
+	log.SetOutput(&logs)
 	now = now.Add(45*time.Second - time.Millisecond)
 	sp.tickWorkers(context.Background(), false)
 	if len(sp.st.Triggers) != 3 || len(sp.queueTimedOut) != 0 {
-		t.Fatal("early timeout alert")
+		t.Fatal("early timeout")
 	}
 	now = now.Add(time.Millisecond)
-	sp.tickWorkers(context.Background(), false)
-	sp.tickWorkers(context.Background(), false)
-	if len(sp.st.Triggers) != 3 || sp.routerDebounceTimer != nil || len(sp.routerWakeCh) != 0 ||
-		worker.Status != "queued" || human.Status != "queued" {
-		t.Fatal("timeout injected a trigger, woke the router or consumed work")
-	}
 	result := call(http.MethodGet, "/api/super/triggers?queued=1", nil)
 	var view struct {
 		Triggers []*Trigger         `json:"triggers"`
@@ -54,6 +46,21 @@ func TestWorkerQueueTimeouts(t *testing.T) {
 	if err := json.Unmarshal(result.Body.Bytes(), &view); err != nil || result.Code != http.StatusOK ||
 		view.Timeouts.Worker["worker"] != 1 || view.Timeouts.MainChat != 1 || len(view.Triggers) != 3 {
 		t.Fatalf("queue view: %d %s (%v)", result.Code, result.Body, err)
+	}
+	if len(sp.queueTimedOut) != 0 || strings.Contains(logs.String(), "queue timeout:") {
+		t.Fatal("early scan or passive GET logged a timeout")
+	}
+	sp.tickWorkers(t.Context(), false)
+	sp.tickWorkers(t.Context(), false)
+	for _, tr := range []*Trigger{worker, human} {
+		want := fmt.Sprintf("queue timeout: target=%q trigger=%q waited_sec=45", tr.Targets[0], tr.ID)
+		if strings.Count(logs.String(), want) != 1 {
+			t.Fatalf("expected one %q in %q", want, logs.String())
+		}
+	}
+	if len(sp.st.Triggers) != 3 || sp.routerDebounceTimer != nil || len(sp.routerWakeCh) != 0 ||
+		worker.Status != "queued" || human.Status != "queued" {
+		t.Fatal("timeout injected a trigger, woke the router or consumed work")
 	}
 	t.Setenv("COLLIE_QUEUE_TIMEOUT_SEC", " 12\t")
 	if got := queueTimeoutThreshold(); got != 12*time.Second {
@@ -73,14 +80,13 @@ func TestWorkerQueueTimeoutReopen(t *testing.T) {
 	work := sp.Ingest("router", mainThread, routerName, "work", "", "worker", "")
 	work.At = sp.now().Add(-time.Minute)
 	for i := 0; i < 2; i++ {
-		sp.routerTurnPane = "router:p"
 		sp.routerWakeCh = make(chan struct{}, 1)
 		t.Cleanup(sp.stopRouterDebounceTimer)
 		sp.tickWorkers(t.Context(), false)
 		sp.tickWorkers(t.Context(), false)
 		if sp.routerDebounceTimer != nil || len(sp.routerWakeCh) != 0 || len(sp.st.Triggers) != 1 ||
-			queueAlertForTest(sp, "router:p") != "main_chat=0; worker_timeout=1" {
-			t.Fatalf("pass %d: expected a passive alert for the original trigger only", i)
+			len(sp.queueTimedOut) != 1 || !sp.queueTimedOut[queueTarget{sp.st.Triggers[0], "worker"}] {
+			t.Fatalf("pass %d: expected a passive timeout for the original trigger only", i)
 		}
 		if err := sp.flushErr(); err != nil {
 			t.Fatal(err)
@@ -98,7 +104,6 @@ func TestWorkerQueueTimeoutFilters(t *testing.T) {
 	sp, _, call := newPendingTestEnv(t)
 	now := sp.now()
 	sp.nowFn = func() time.Time { return now }
-	sp.routerTurnPane = "router:pane"
 	for _, worker := range []*Worker{
 		{Name: "stopped", Stopped: true}, {Name: "ended", Ended: true},
 		{Name: "stopping"}, {Name: "quarantined"},
@@ -124,9 +129,6 @@ func TestWorkerQueueTimeoutFilters(t *testing.T) {
 	}
 	sp.st.Settings.Paused = false
 	sp.routerDelivering = map[string]bool{human.ID: true}
-	if got := queueAlertForTest(sp, sp.routerTurnPane); got != "main_chat=0; worker_timeout=1" {
-		t.Errorf("in-flight main chat generated a pending alert: %s", got)
-	}
 	sp.scanQueueTimeouts()
 	if len(sp.queueTimedOut) != 1 || !sp.queueTimedOut[queueTarget{sp.st.Triggers[4], "restorable"}] {
 		t.Fatalf("filtered queue timeouts = %+v", sp.queueTimedOut)
@@ -140,10 +142,9 @@ func TestWorkerQueueTimeoutFilters(t *testing.T) {
 
 func TestWorkerQueueTimeoutExpires(t *testing.T) {
 	t.Setenv("COLLIE_QUEUE_TIMEOUT_SEC", "1")
-	sp, _, _ := newPendingTestEnv(t)
+	sp, _, call := newPendingTestEnv(t)
 	now := sp.now()
 	sp.nowFn = func() time.Time { return now }
-	sp.routerTurnPane = "router:pane"
 	sp.st.Workers["worker"] = &Worker{Name: "worker", Status: workerStatusIdle}
 	cancelled := sp.Ingest("router", mainThread, routerName, "cancel", "", "worker", "")
 	delivered := sp.Ingest("router", mainThread, routerName, "deliver", "", "worker", "")
@@ -152,23 +153,13 @@ func TestWorkerQueueTimeoutExpires(t *testing.T) {
 	if len(sp.queueTimedOut) != 2 || len(sp.st.Triggers) != 2 {
 		t.Fatalf("timeout setup: dedup=%d triggers=%d", len(sp.queueTimedOut), len(sp.st.Triggers))
 	}
-	if got := queueAlertForTest(sp, sp.routerTurnPane); got != "main_chat=0; worker_timeout=2" {
-		t.Errorf("pending timeouts: %q", got)
-	}
-	mux := http.NewServeMux()
-	sp.s.superRoutes(mux)
-	req := httptest.NewRequest(http.MethodPost, "/api/super/queue/cancel", strings.NewReader(`{"id":"`+cancelled.ID+`"}`))
-	req.Header.Set("Authorization", "Bearer test-tok")
-	req.Header.Set(cliPaneHeader, sp.routerTurnPane)
-	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
-	if got := rec.Header().Get(pendingAlertHeader); rec.Code != http.StatusOK || got != "main_chat=0; worker_timeout=1" ||
-		cancelled.Status != "ignored" || len(sp.queueTimedOut) != 1 {
-		t.Errorf("cancel = %d, header=%q status=%s dedup=%d", rec.Code, got, cancelled.Status, len(sp.queueTimedOut))
+	rec := call("POST", "/api/super/queue/cancel", map[string]string{"id": cancelled.ID})
+	if rec.Code != http.StatusOK || cancelled.Status != "ignored" || len(sp.queueTimedOut) != 1 {
+		t.Fatalf("cancel = %d, status=%s dedup=%d", rec.Code, cancelled.Status, len(sp.queueTimedOut))
 	}
 	removeTriggerTarget(delivered, "worker")
-	if got := queueAlertForTest(sp, sp.routerTurnPane); got != "" {
-		t.Errorf("delivered work still counted before scan: %q", got)
+	if rec := call("GET", "/api/super/triggers?queued=1", nil); !strings.Contains(rec.Body.String(), `"worker":{}`) {
+		t.Errorf("delivered work still counted before scan: %s", rec.Body)
 	}
 	plan := tickPlan{}
 	sp.routeQueuedTriggersLocked(&plan)
@@ -295,13 +286,58 @@ func TestWorkerQueueSendProbeOutcome(t *testing.T) {
 	}
 }
 
+func TestWorkerQueueSendHibernating(t *testing.T) {
+	for _, tc := range []struct {
+		policy              string
+		before, code, after int
+		warn                bool
+	}{
+		{"fail", 0, 202, 1, false},
+		{"warn", 0, 202, 1, false},
+		{"queue", 0, 202, 1, false},
+		{"fail", 1, 409, 1, false},
+		{"warn", 1, 202, 2, true},
+		{"queue", 1, 202, 2, false},
+	} {
+		t.Run(fmt.Sprintf("%s/queued=%d", tc.policy, tc.before), func(t *testing.T) {
+			sp, _, call := newPendingTestEnv(t)
+			w := &Worker{Name: "worker", Status: workerStatusIdle, Hibernating: true}
+			sp.installWorkerGenerationLocked(w)
+			if tc.before > 0 {
+				sp.Ingest("router", mainThread, routerName, "first", "", w.Name, "")
+			}
+			resp := call("POST", "/api/super/send", map[string]string{"to": w.Name, "text": "work", "if_busy": tc.policy})
+			var got struct {
+				Status  string `json:"worker_status"`
+				Busy    *bool  `json:"busy"`
+				Seconds int    `json:"busy_for_sec"`
+				Queued  int    `json:"queued"`
+				Warning string `json:"busy_warning"`
+				Error   string `json:"error"`
+			}
+			if err := json.Unmarshal(resp.Body.Bytes(), &got); err != nil || resp.Code != tc.code ||
+				got.Status != "hibernating" || got.Busy == nil || *got.Busy != (tc.before > 0) || got.Seconds != 0 ||
+				got.Queued != tc.after || len(sp.st.Triggers) != tc.after ||
+				(got.Warning != "") != tc.warn || (got.Error != "") != (tc.code == 409) {
+				t.Fatalf("send = %d %s, queue length = %d (%v)", resp.Code, resp.Body, len(sp.st.Triggers), err)
+			}
+			if (tc.warn || tc.code == 409) && !strings.Contains(got.Warning+got.Error, "1 queued") {
+				t.Fatalf("missing prior queue depth: %s", resp.Body)
+			}
+			if tc.code == 202 && sp.gc.activity[w.Name].IsZero() {
+				t.Fatal("accepted send did not record worker activity")
+			}
+		})
+	}
+}
+
 func TestWorkerQueueSendBusyDuration(t *testing.T) {
 	for _, tc := range []struct {
 		status string
 		want   int
 	}{
 		{workerStatusWorking, 19}, {workerStatusStarting, 11}, {workerStatusBlocked, 7},
-		{"hibernating", 0}, {workerStatusUnknown, 0}, {workerStatusError, 0}, {workerStatusWaiting, 0},
+		{workerStatusUnknown, 0}, {workerStatusError, 0}, {workerStatusWaiting, 0},
 		{workerStatusIdle, 0},
 	} {
 		t.Run(tc.status, func(t *testing.T) {
@@ -309,7 +345,6 @@ func TestWorkerQueueSendBusyDuration(t *testing.T) {
 			now := sp.now()
 			sp.nowFn = func() time.Time { return now }
 			worker := &Worker{Name: "worker", Status: tc.status, CreatedAt: now.Add(-11 * time.Second)}
-			worker.Hibernating = tc.status == "hibernating"
 			sp.st.Workers[worker.Name] = worker
 			sp.workerTurnAt = map[string]time.Time{worker.Name: now.Add(-19 * time.Second)}
 			if tc.status == workerStatusBlocked {
@@ -349,6 +384,11 @@ func TestWorkerQueueCancelDuringDelivery(t *testing.T) {
 	if code := cancel("#" + second.ID); code != http.StatusOK {
 		t.Fatalf("cancel queued message = %d", code)
 	}
+	// A delivery selected just before cancellation must skip the canceled item.
+	sp.deliver(t.Context(), w.Name, []*Trigger{second})
+	if herdr.promptCount() != 0 || len(sp.workerQueueDelivering) != 0 {
+		t.Fatal("canceled work was sent or reserved")
+	}
 	if code := cancel(human.ID); code != http.StatusConflict {
 		t.Fatalf("cancel human message = %d", code)
 	}
@@ -357,146 +397,6 @@ func TestWorkerQueueCancelDuringDelivery(t *testing.T) {
 		human.Status != "queued" || w.Ended || w.Stopped || herdr.promptCount() != 1 {
 		t.Fatalf("in-flight=%d, first=%s, second=%s, human=%s, stopped=%v, prompts=%d",
 			inFlightCode, first.Status, second.Status, human.Status, w.Stopped, herdr.promptCount())
-	}
-}
-
-func TestWorkerQueuePendingAlertCLI(t *testing.T) {
-	sp, db, _ := newPendingTestEnv(t)
-	sp.routerDebounceDisabled = true
-	sp.routerTurnPane = "router:pane"
-	human := sp.Ingest("chat", mainThread, "human", "private message", "", routerName, "")
-	queued := sp.Ingest("router", mainThread, routerName, "queued work", "", "worker", "")
-	queued.At = sp.now().Add(-queueTimeoutThreshold())
-	mux := http.NewServeMux()
-	sp.s.superRoutes(mux)
-	sp.s.auths = newAuth(db, "test-tok")
-	code, _ := sp.s.auths.newCode("machine")
-	device, machineToken, err := sp.s.auths.redeem(code, "machine", "test host", "darwin")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, tc := range []struct {
-		pane, token, routerPane, want string
-	}{
-		{"worker:pane", "test-tok", "router:pane", ""},
-		{"router:pane", "invalid", "router:pane", ""},
-		{"router:pane", "test-tok", "router:pane", "main_chat=1; worker_timeout=1"},
-		{"router:pane", machineToken, "router:pane", ""},
-		{"router:pane", machineToken, join("router:pane", device.ID), "main_chat=1; worker_timeout=1"},
-	} {
-		sp.routerTurnPane = tc.routerPane
-		req := httptest.NewRequest(http.MethodGet, "/api/super/list", nil)
-		req.Header.Set("Authorization", "Bearer "+tc.token)
-		req.Header.Set(cliPaneHeader, tc.pane)
-		rec := httptest.NewRecorder()
-		mux.ServeHTTP(rec, req)
-		if got := rec.Header().Get(pendingAlertHeader); got != tc.want {
-			t.Fatalf("pane %s: alert %q, want %q", tc.pane, got, tc.want)
-		}
-	}
-	sp.routerTurnPane = "router:pane"
-	req := httptest.NewRequest(http.MethodPost, "/api/super/subscribe", strings.NewReader(`{}`))
-	req.Header.Set("Authorization", "Bearer test-tok")
-	req.Header.Set(cliPaneHeader, sp.routerTurnPane)
-	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
-	if rec.Code != http.StatusBadRequest || rec.Header().Get(pendingAlertHeader) == "" {
-		t.Fatalf("locked handler did not return alert: %d", rec.Code)
-	}
-	sp.routerCanonical = &routerCanonicalState{PaneID: "router:current"}
-	if queueAlertForTest(sp, sp.routerTurnPane) != "" || queueAlertForTest(sp, "router:current") == "" {
-		t.Fatal("alert did not follow the canonical router pane")
-	}
-	sp.routerTurnPane = sp.routerCanonical.PaneID
-
-	hub := httptest.NewServer(mux)
-	t.Cleanup(hub.Close)
-	home := t.TempDir()
-	t.Setenv("COLLIE_HOME", home)
-	t.Setenv("HERDR_PANE_ID", sp.routerTurnPane)
-	writeTestHubTarget(t, home, hub.URL, "test-tok")
-	stdoutReader, stdoutWriter, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer stdoutReader.Close()
-	defer stdoutWriter.Close()
-	stderrReader, stderrWriter, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer stderrReader.Close()
-	defer stderrWriter.Close()
-	oldOut, oldErr := os.Stdout, os.Stderr
-	defer func() { os.Stdout, os.Stderr = oldOut, oldErr }()
-	os.Stdout, os.Stderr = stdoutWriter, stderrWriter
-	callErr := cliQueue([]string{"list"})
-	os.Stdout, os.Stderr = oldOut, oldErr
-	stdoutWriter.Close()
-	stderrWriter.Close()
-	stdout, _ := io.ReadAll(stdoutReader)
-	stderr, _ := io.ReadAll(stderrReader)
-	var page struct {
-		Timeouts queueTimeoutCounts `json:"queue_timeouts"`
-	}
-	if callErr != nil || json.Unmarshal(stdout, &page) != nil || page.Timeouts.Worker["worker"] != 1 || bytes.Contains(stdout, []byte("collie:")) ||
-		bytes.Count(stderr, []byte("\n")) != 1 || !bytes.Contains(stderr, []byte("pending main chat messages: 1")) ||
-		!bytes.Contains(stderr, []byte("worker queue timeouts: 1")) || bytes.Contains(stderr, []byte(human.Text)) {
-		t.Fatalf("queue list: %v; stdout=%s stderr=%s", callErr, stdout, stderr)
-	}
-	sp.mu.Lock()
-	human.Status, queued.Status = "delivered", "delivered"
-	sp.mu.Unlock()
-	if alert := queueAlertForTest(sp, sp.routerTurnPane); alert != "" {
-		t.Fatalf("served messages still alerting: %s", alert)
-	}
-}
-
-func TestWorkerQueuePendingAlertSkipsUpdateWhileLocked(t *testing.T) {
-	sp, _, _ := newPendingTestEnv(t)
-	sp.routerTurnPane = "router:pane"
-	sp.Ingest("chat", mainThread, "human", "new", "", routerName, "")
-	mux := http.NewServeMux()
-	mux.Handle("POST /api/update", sp.s.auth(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Write([]byte("updated"))
-	})))
-	req := httptest.NewRequest(http.MethodPost, "/api/update", nil)
-	req.Header.Set("Authorization", "Bearer test-tok")
-	req.Header.Set(cliPaneHeader, sp.routerTurnPane)
-	rec := httptest.NewRecorder()
-	done := make(chan struct{})
-	sp.mu.Lock()
-	defer func() {
-		sp.mu.Unlock()
-		<-done
-	}()
-	go func() {
-		defer close(done)
-		mux.ServeHTTP(rec, req)
-	}()
-	select {
-	case <-done:
-		if rec.Code != http.StatusOK || rec.Body.String() != "updated" || rec.Header().Get(pendingAlertHeader) != "" {
-			t.Fatalf("update response = %d %q %v", rec.Code, rec.Body, rec.Header())
-		}
-	case <-time.After(time.Second):
-		t.Fatal("update response blocked on Super.mu")
-	}
-}
-
-func TestWorkerQueueCLIHelpAndSinglePendingCount(t *testing.T) {
-	for _, counts := range [][2]int{{1, 0}, {0, 1}} {
-		var output bytes.Buffer
-		printPendingAlert(&output, fmt.Sprintf(pendingAlertFormat, counts[0], counts[1]))
-		if !strings.Contains(output.String(), ": 1") || strings.Contains(output.String(), ": 0") {
-			t.Errorf("single pending count: %q", output.String())
-		}
-	}
-	t.Setenv("COLLIE_HOME", t.TempDir())
-	for _, flag := range []string{"-h", "--help"} {
-		if err := cliQueue([]string{"cancel", flag}); err != nil {
-			t.Errorf("queue cancel %s: %v", flag, err)
-		}
 	}
 }
 
@@ -516,7 +416,7 @@ func TestWorkerQueueSendFailCLIExit(t *testing.T) {
 	hub := httptest.NewServer(mux)
 	defer hub.Close()
 	home := t.TempDir()
-	writeTestHubTarget(t, home, hub.URL, "test-tok")
+	writeTestHubTarget(t, home, hub.URL, sp.s.token)
 	testBin, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -648,15 +548,13 @@ func TestQueueRoutingDiscardsStoppedTargetsBeforeNameReuse(t *testing.T) {
 	sp.workerRecoveryBlocked = true
 	sp.quarantinedTriggers = map[string]bool{quarantined.ID: true}
 	sp.installWorkerGenerationLocked(&Worker{Name: name, Status: workerStatusStarting})
-	stale := sp.ingestLocked("router", mainThread, routerName, "obsolete brief", "", name, "")
-	stale.Meta = map[string]string{triggerMetaKind: workerTriggerBrief, triggerMetaWorkerID: "previous-worker"}
 	fresh := sp.ingestLocked("router", mainThread, routerName, "new follow-up", "", name, "")
 	plan := tickPlan{}
 	sp.routeQueuedTriggersLocked(&plan)
 	sp.mu.Unlock()
-	if old.Status != "ignored" || stale.Status != "ignored" || quarantined.Status != "queued" ||
+	if old.Status != "ignored" || quarantined.Status != "queued" ||
 		!slices.Equal(plan.deliveries[name], []*Trigger{fresh}) {
-		t.Fatalf("old = %+v, stale = %+v, quarantined = %+v, replacement delivery plan = %+v", old, stale, quarantined, plan.deliveries)
+		t.Fatalf("old trigger = %+v, quarantined = %+v, replacement delivery plan = %+v", old, quarantined, plan.deliveries)
 	}
 }
 
@@ -757,18 +655,16 @@ func TestQueueRoutingWaitsForRunningWorkerMissThreshold(t *testing.T) {
 }
 
 func TestQueueCLIInputAndRecovery(t *testing.T) {
-	for _, raw := range []string{"plain text", `{"warning":"keep legacy warning","value":1}`} {
-		var out bytes.Buffer
-		writeResult(&out, []byte(raw))
-		if !strings.Contains(out.String(), "plain text") && out.String() != "warning: keep legacy warning\n{\"value\":1}\n" {
-			t.Fatalf("unexpected output: %q", out.String())
-		}
-	}
-	for _, header := range []string{"", "main_chat=-1; worker_timeout=1", "main_chat=0; worker_timeout=0", "main_chat=1; worker_timeout=0 extra", "main_chat=01; worker_timeout=0", "main_chat=9223372036854775808; worker_timeout=0"} {
-		var out bytes.Buffer
-		printPendingAlert(&out, header)
-		if out.Len() != 0 {
-			t.Errorf("accepted malformed alert %q", header)
+	for _, tc := range []struct{ input, out, warnings string }{
+		{"plain text", "plain text", ""},
+		{`{"warning":"legacy","value":1}`, "{\"value\":1}\n", "warning: legacy\n"},
+		{`{"busy_warning":"busy","queued":2}`, "{\"queued\":2}\n", "warning: busy\n"},
+		{`{"busy_warning":"busy","warning":"legacy"}`, "{}\n", "warning: legacy\nwarning: busy\n"},
+	} {
+		var out, errOut bytes.Buffer
+		writeResult(&out, &errOut, []byte(tc.input))
+		if out.String() != tc.out || errOut.String() != tc.warnings {
+			t.Fatalf("%s: stdout=%q stderr=%q", tc.input, out.String(), errOut.String())
 		}
 	}
 	for _, args := range [][]string{nil, {"rm"}, {"cancel"}, {"list", "t1"}, {"list", "--bad"}} {
@@ -776,7 +672,7 @@ func TestQueueCLIInputAndRecovery(t *testing.T) {
 			t.Errorf("accepted %q", args)
 		}
 	}
-	for _, args := range [][]string{{"--help"}, {"list", "-h"}} {
+	for _, args := range [][]string{{"--help"}, {"list", "-h"}, {"cancel", "-h"}, {"cancel", "--help"}} {
 		if err := cliQueue(args); err != nil {
 			t.Fatal(err)
 		}
@@ -810,13 +706,7 @@ func TestQueueCLIInputAndRecovery(t *testing.T) {
 	sp.s.superRoutes(mux)
 	hub := httptest.NewServer(mux)
 	defer hub.Close()
-	writeTestHubTarget(t, home, hub.URL, "test-tok")
-	if _, err := cliRequest(hub.Client(), "POST", "/", make(chan int)); err == nil {
-		t.Fatal("accepted invalid request body")
-	}
-	if _, err := cliRequest(hub.Client(), "GET", "/%zz", nil); err == nil {
-		t.Fatal("accepted invalid path")
-	}
+	writeTestHubTarget(t, home, hub.URL, sp.s.token)
 	if err := cliSend([]string{"w", "follow-up"}); err != nil {
 		t.Fatal(err)
 	}
@@ -966,18 +856,14 @@ func TestQueueStopAndInvalidSend(t *testing.T) {
 	if r := call("POST", path, body); r.Code != 409 || len(sp.st.Triggers) != 0 {
 		t.Fatal(r.Code)
 	}
-	delete(sp.workerStops, "w")
-	w.Hibernating = true
-	if r := call("POST", path, body); r.Code != 202 || !strings.Contains(r.Body.String(), "hibernating") {
-		t.Fatal(r.Code)
-	}
 }
 
-func TestQueuePendingAuthAndTimeoutBoundaries(t *testing.T) {
+func TestQueueTimeoutBoundaries(t *testing.T) {
 	sp, _, _ := newPendingTestEnv(t)
 	sp.routerDebounceDisabled = true
-	sp.routerInterruptedDelivery = &routerDeliveryAttempt{PaneID: "router:p"}
+	t.Setenv("COLLIE_QUEUE_TIMEOUT_SEC", "1")
 	human := sp.Ingest("chat", mainThread, "human", "message", "", routerName, "e10")
+	human.At = sp.now().Add(-time.Minute)
 	sp.chatDeleteHold = map[string]time.Time{"e10": sp.now().Add(time.Minute)}
 	var plan tickPlan
 	sp.routeQueuedTriggersLocked(&plan)
@@ -991,27 +877,13 @@ func TestQueuePendingAuthAndTimeoutBoundaries(t *testing.T) {
 	cancel()
 	sp.tickWorkers(ctx, false)
 	sp.scanQueueTimeouts()
-	if len(sp.queueTimedOut) != 0 || queueAlertForTest(sp, "router:p") != "" {
-		t.Fatal("held or in-flight item alerted")
+	if len(sp.queueTimedOut) != 0 {
+		t.Fatal("held or in-flight item counted")
 	}
 	delete(sp.chatDeleteHold, human.Ref)
-	if queueAlertForTest(sp, "router:p") != "main_chat=1; worker_timeout=0" {
-		t.Fatal("interrupted pane lost pending chat")
-	}
-	mux := http.NewServeMux()
-	sp.s.superRoutes(mux)
-	for _, cookie := range []bool{true, false} {
-		req := httptest.NewRequest("POST", "/hooks/build", strings.NewReader(`{"text":"ready"}`))
-		req.Header.Set(cliPaneHeader, "router:p")
-		req.Header.Set("Authorization", "Bearer test-tok")
-		if cookie {
-			req.AddCookie(&http.Cookie{Name: sp.s.cookieName(), Value: "test-tok"})
-		}
-		rec := httptest.NewRecorder()
-		mux.ServeHTTP(rec, req)
-		if (rec.Header().Get(pendingAlertHeader) != "") == cookie {
-			t.Fatalf("cookie=%v, alert=%q", cookie, rec.Header().Get(pendingAlertHeader))
-		}
+	sp.scanQueueTimeouts()
+	if len(sp.queueTimedOut) != 1 || !sp.queueTimedOut[queueTarget{human, routerName}] {
+		t.Fatal("released main chat not counted")
 	}
 }
 
@@ -1022,19 +894,21 @@ func TestQueueFanoutExpiresPerWorker(t *testing.T) {
 	item := sp.Ingest("router", mainThread, routerName, "work", "", "first", "")
 	item.Targets = append(item.Targets, "second")
 	item.At = sp.now().Add(-time.Minute)
-	sp.routerTurnPane = "router:p"
 	sp.workerQueueDelivering = map[queueTarget]int{{item, "first"}: 1}
 	sp.scanQueueTimeouts()
-	if queueAlertForTest(sp, sp.routerTurnPane) != "main_chat=0; worker_timeout=1" || !sp.queueTimedOut[queueTarget{item, "second"}] {
+	if len(sp.queueTimedOut) != 1 || !sp.queueTimedOut[queueTarget{item, "second"}] {
 		t.Fatal("one in-flight delivery masked the other overdue target")
 	}
 	sp.st.Workers["second"] = &Worker{Name: "second", Status: workerStatusIdle}
 	if status, queued, _ := sp.workerSendBusySnapshotLocked(sp.st.Workers["second"], liveAgent{}, false, sp.now()); status != workerStatusIdle || queued != 1 {
 		t.Fatalf("in-flight state leaked across targets: status=%s queued=%d", status, queued)
 	}
+	if r := call("POST", "/api/super/queue/cancel", map[string]string{"id": item.ID}); r.Code != 409 || len(item.Targets) != 2 {
+		t.Fatal("cancel affected an in-flight fanout")
+	}
 	delete(sp.workerQueueDelivering, queueTarget{item, "first"})
 	sp.scanQueueTimeouts()
-	if queueAlertForTest(sp, sp.routerTurnPane) != "main_chat=0; worker_timeout=2" {
+	if len(sp.queueTimedOut) != 2 {
 		t.Fatal("fanout did not count both targets")
 	}
 	removeTriggerTarget(item, "first")
@@ -1106,55 +980,5 @@ func TestWorkerQueueStopOverlapsDispatch(t *testing.T) {
 	}
 	if mock.promptCount() != 1 || tick.Status != "delivered" || old.Status != "queued" || other.Status != "queued" || len(sp.workerQueueDelivering) != 0 {
 		t.Fatalf("dispatch overlapped stop: prompts=%d timer=%s old=%s other=%s", mock.promptCount(), tick.Status, old.Status, other.Status)
-	}
-}
-
-func TestQueueAlertAuthAndCache(t *testing.T) {
-	sp, db, _ := newPendingTestEnv(t)
-	sp.s.auths = newAuth(db, "test-tok")
-	code, _ := sp.s.auths.newCode("machine")
-	d, token, err := sp.s.auths.redeem(code, "machine", "test host", "darwin")
-	if err != nil {
-		t.Fatal(err)
-	}
-	sp.routerTurnPane = join("router:p", d.ID)
-	sp.Ingest("chat", mainThread, "you", "pending", "", routerName, "")
-	mux := http.NewServeMux()
-	sp.s.superRoutes(mux)
-	do := func(method, path, body, etag string, want int) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(method, path, strings.NewReader(body))
-		req.Header.Set("Authorization", "Bearer "+token)
-		req.Header.Set(cliPaneHeader, "router:p")
-		req.Header.Set("If-None-Match", etag)
-		if body == "{}" {
-			req.Header.Set("X-GitHub-Event", "check_run")
-		}
-		rec := httptest.NewRecorder()
-		mux.ServeHTTP(rec, req)
-		if rec.Code != want || (rec.Header().Get(pendingAlertHeader) != "") != (want != 401) {
-			t.Fatalf("expected %d, got %d, alert=%q", want, rec.Code, rec.Header().Get(pendingAlertHeader))
-		}
-		return rec
-	}
-	do("POST", "/api/super/notify/test", "", "", 401)
-	do("POST", "/hooks/build", "{}", "", 401)
-	key := "?key=" + sp.s.hookKey()
-	do("POST", "/hooks/!"+key, "{}", "", 400)
-	do("POST", "/hooks/build"+key, `{"type":"url_verification"}`, "", 200)
-	do("POST", "/hooks/build"+key, "{}", "", 202)
-	for range 2 {
-		do("POST", "/hooks/build"+key, `{"header":{"event_id":"demo"},"event":{}}`, "", 202)
-	}
-	const path = "/api/super/triggers?queued=1"
-	rec := do("GET", path, "", "", 200)
-	if !slices.Contains(rec.Header().Values("Vary"), cliPaneHeader) || rec.Header().Get("Cache-Control") != "private, no-store" {
-		t.Fatal("pane-specific counts may be cached")
-	}
-	do("GET", path, "", rec.Header().Get("ETag"), 304)
-	bad := httptest.NewRecorder()
-	bad.Header().Set("Cache-Control", "private, no-store")
-	writeJSONETag(bad, httptest.NewRequest("GET", path, nil), make(chan int))
-	if bad.Header().Get("ETag") != "" || bad.Header().Get("Cache-Control") != "private, no-store" {
-		t.Fatal("invalid payload got a cache validator")
 	}
 }

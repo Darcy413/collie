@@ -36,29 +36,25 @@ func queueTimeoutThreshold() time.Duration {
 func (sp *Super) scanQueueTimeouts() {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
-	sp.queueStatusLocked(true)
+	sp.queueTimeoutsLocked(true)
 }
 
 // Count only outstanding targets. A scan also remembers which waits have
 // already been logged. Reading the queue never schedules work or writes state.
-func (sp *Super) queueStatusLocked(scan bool) (stats queueTimeoutCounts, human, worker int) {
+func (sp *Super) queueTimeoutsLocked(scan bool) queueTimeoutCounts {
 	now, threshold := sp.now(), queueTimeoutThreshold()
-	stats.Worker = make(map[string]int)
+	stats := queueTimeoutCounts{Worker: make(map[string]int)}
 	due := make(map[queueTarget]bool)
 	for _, t := range sp.st.Triggers {
 		if t == nil || t.Status != "queued" || sp.isQuarantinedTriggerLocked(t) {
 			continue
 		}
-		main := routerTriggerPriority(t) == routerTriggerPrioHumanMain &&
-			(len(t.Targets) == 0 || slices.Contains(t.Targets, routerName)) &&
-			!sp.isChatDeleteHeldLocked(t, now) && !sp.routerDelivering[t.ID] && !sp.isRouterTriggerHandledLocked(t.ID)
-		if main {
-			human++
-		}
 		if sp.st.Settings.Paused || t.At.IsZero() || now.Sub(t.At) < threshold {
 			continue
 		}
-		if main {
+		if routerTriggerPriority(t) == routerTriggerPrioHumanMain &&
+			(len(t.Targets) == 0 || slices.Contains(t.Targets, routerName)) &&
+			!sp.isChatDeleteHeldLocked(t, now) && !sp.routerDelivering[t.ID] && !sp.isRouterTriggerHandledLocked(t.ID) {
 			due[queueTarget{t, routerName}] = true
 			stats.MainChat++
 		}
@@ -81,7 +77,7 @@ func (sp *Super) queueStatusLocked(scan bool) (stats queueTimeoutCounts, human, 
 		}
 		sp.queueTimedOut = due
 	}
-	return stats, human, len(due) - stats.MainChat
+	return stats
 }
 
 // workerWatchdogThreshold returns the stall threshold for a worker's Nth

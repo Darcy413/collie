@@ -490,7 +490,6 @@ func pairedDeviceAllowed(r *http.Request, d *Device) bool {
 		"POST /api/super/report", "POST /api/super/reply", "POST /api/super/react",
 		"POST /api/super/subscribe", "POST /api/super/stop", "POST /api/super/answer",
 		"POST /api/super/spawn", "POST /api/super/send", "POST /api/super/say",
-		"POST /api/super/queue/cancel",
 		"GET /api/super/show/{id}", "GET /api/super/list", "GET /api/super/worker/{name}",
 		"GET /api/super/pins", "GET " + topicListPath, "GET /api/super/engines",
 		"GET /api/super/triggers", "GET /api/super/events", "GET /api/super/search",
@@ -519,7 +518,7 @@ func writeOwnerInteractionRequired(w http.ResponseWriter) {
 
 func (s *Server) auth(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		master, d, _, cookie := s.identityWithToken(r)
+		master, d := s.identity(r)
 		if !isOwnerIdentity(master, d) && !pairedDeviceAllowed(r, d) {
 			w.Header().Set("X-Collie-Auth", "required")
 			writeJSON(w, 401, map[string]any{"error": "unauthorized"})
@@ -528,13 +527,6 @@ func (s *Server) auth(h http.Handler) http.Handler {
 		if !s.node {
 			// Which web app the hub serves: an open page that sees it change offers to reload.
 			w.Header().Set("X-Collie-Web", s.webBuild())
-		}
-		// Read before handlers take Super.mu, except cancellation needs the remaining count.
-		pane := cliRouterPane(r, master, d, cookie)
-		if r.Pattern == "POST /api/super/queue/cancel" {
-			r.SetPathValue("cliPane", pane)
-		} else if r.URL.Path != "/api/update" {
-			s.sup.setPendingAlert(w, pane)
 		}
 		h.ServeHTTP(w, r)
 	})

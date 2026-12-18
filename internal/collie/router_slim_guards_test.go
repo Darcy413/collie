@@ -704,12 +704,11 @@ func TestSpawnSendAndReplyOmitSoftNannyWarningsAndNotes(t *testing.T) {
 		t.Fatalf("send 202 must not emit soft warning, got %v", w)
 	}
 
-	// writeResult still prints real diagnostic warnings (such as unknown --re) before JSON.
-	var cliOut bytes.Buffer
-	writeResult(&cliOut, []byte(`{"ok":true,"entry":"e9","warning":"--re t999 is not an event or message I know; the reply went out without it"}`))
-	cliLines := strings.Split(strings.TrimSpace(cliOut.String()), "\n")
-	if len(cliLines) != 2 || !strings.HasPrefix(cliLines[0], "warning: --re t999") || strings.Contains(cliLines[1], `"warning"`) {
-		t.Fatalf("CLI writeResult format mismatch:\n%s", cliOut.String())
+	// Real diagnostics such as an unknown --re go to stderr, leaving stdout as JSON.
+	var cliOut, cliErr bytes.Buffer
+	writeResult(&cliOut, &cliErr, []byte(`{"ok":true,"entry":"e9","warning":"--re t999 is not an event or message I know; the reply went out without it"}`))
+	if !strings.HasPrefix(cliErr.String(), "warning: --re t999") || cliOut.String() != "{\"entry\":\"e9\",\"ok\":true}\n" {
+		t.Fatalf("CLI writeResult stdout=%q stderr=%q", cliOut.String(), cliErr.String())
 	}
 
 	// Long reply does not emit post-hoc length warning, while unknown --re still warns.

@@ -218,7 +218,7 @@ func (s *Server) superSend(w http.ResponseWriter, r *http.Request) {
 	}
 	now := sp.now()
 	status, queued, busySec := sp.workerSendBusySnapshotLocked(wk, live, probeFailed, now)
-	busy := queued > 0 || (status != workerStatusIdle && status != workerStatusDone)
+	busy := queued > 0 || (status != workerStatusIdle && status != workerStatusDone && status != "hibernating")
 	result := map[string]any{"worker_status": status, "busy": busy, "busy_for_sec": busySec, "queued": queued}
 	if status == "stopping" {
 		result["error"] = "worker is stopping, message not queued"
@@ -311,7 +311,6 @@ func (s *Server) superQueueCancel(w http.ResponseWriter, r *http.Request) {
 		sp.ignoreWorkerTriggerLocked(t, timerRunStatusSkipped, "queued message canceled", sp.now())
 	}
 	sp.mu.Unlock()
-	sp.setPendingAlert(w, r.PathValue("cliPane"))
 	writeJSON(w, code, result)
 }
 
@@ -670,7 +669,7 @@ func (s *Server) superTriggers(w http.ResponseWriter, r *http.Request) {
 	}
 	resp := map[string]any{"triggers": out}
 	if queuedOnly {
-		resp["queue_timeouts"], _, _ = sp.queueStatusLocked(false)
+		resp["queue_timeouts"] = sp.queueTimeoutsLocked(false)
 	}
 	sp.mu.Unlock()
 	if nextBefore != "" {
@@ -697,6 +696,5 @@ func (s *Server) superTriggers(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Add("Vary", "Authorization")
 	w.Header().Add("Vary", "Cookie")
-	w.Header().Add("Vary", cliPaneHeader)
 	writeJSONETag(w, r, resp)
 }

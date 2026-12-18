@@ -17,12 +17,10 @@ import (
 func (s *Server) webhook(w http.ResponseWriter, r *http.Request) {
 	key := r.URL.Query().Get("key")
 	want := s.hookKey()
-	master, device, _, cookie := s.identityWithToken(r)
-	if subtle.ConstantTimeCompare([]byte(key), []byte(want)) != 1 && !isOwnerIdentity(master, device) {
+	if subtle.ConstantTimeCompare([]byte(key), []byte(want)) != 1 && !s.isOwnerInteraction(r) {
 		writeJSON(w, 401, map[string]any{"error": "bad hook key"})
 		return
 	}
-	s.sup.setPendingAlert(w, cliRouterPane(r, master, device, cookie))
 	src := strings.ToLower(r.PathValue("source"))
 	if !nameRe.MatchString(src) {
 		writeJSON(w, 400, map[string]any{"error": "bad source name"})

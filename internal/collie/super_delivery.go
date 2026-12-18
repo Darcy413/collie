@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -460,9 +459,25 @@ func routerTriggerPriority(t *Trigger) int {
 	return routerTriggerPrioNormal
 }
 
-// Filter first, sort human chat ahead of urgent and background work, then
-// cap the batch. Fresh low-priority events yield to main chat only once.
-func routerBatchForDelivery(list []*Trigger, now time.Time, maxBatch int, alreadyDeferred map[string]time.Time) (out, deferred []*Trigger) {
+// routerBatchForDelivery orders queued router triggers by priority (human chat:main
+// first, then other human chat, then urgent/actionable events such as worker reports,
+// BLOCKED, exits and system notices, and finally low-priority background pings) before
+// applying the batch size cap. Whenever the router is being woken, ready low-priority
+// events already sitting in the queue are piggybacked into the same batch rather than
+// deferred into an artificial extra LLM turn; aged low-priority pings (>=
+// routerLowPrioDeferMaxAge) sort ahead of fresh low-priority pings so burst truncation
+// never starves them.
+func routerBatchForDelivery(list []*Trigger, now time.Time, maxBatch int) []*Trigger {
+	if len(list) == 0 {
+		return nil
+	}
+	out := make([]*Trigger, 0, len(list))
+	for _, t := range list {
+		if t == nil {
+			continue
+		}
+		out = append(out, t)
+	}
 	effPrio := func(t *Trigger) int {
 		p := routerTriggerPriority(t)
 		if p == routerTriggerPrioLow && !t.At.IsZero() && now.Sub(t.At) >= routerLowPrioDeferMaxAge {
@@ -470,7 +485,6 @@ func routerBatchForDelivery(list []*Trigger, now time.Time, maxBatch int, alread
 		}
 		return p
 	}
-	out = slices.DeleteFunc(slices.Clone(list), func(t *Trigger) bool { return t == nil })
 	sort.SliceStable(out, func(i, j int) bool {
 		pi, pj := effPrio(out[i]), effPrio(out[j])
 		if pi != pj {
@@ -478,19 +492,10 @@ func routerBatchForDelivery(list []*Trigger, now time.Time, maxBatch int, alread
 		}
 		return out[i].At.Before(out[j].At)
 	})
-	if len(out) > 0 && effPrio(out[0]) == routerTriggerPrioHumanMain {
-		out = slices.DeleteFunc(out, func(t *Trigger) bool {
-			if t.ID != "" && !t.At.IsZero() && effPrio(t) == routerTriggerPrioLow && !t.At.Equal(alreadyDeferred[t.ID]) {
-				deferred = append(deferred, t)
-				return true
-			}
-			return false
-		})
-	}
 	if maxBatch > 0 && len(out) > maxBatch {
 		out = out[:maxBatch]
 	}
-	return out, deferred
+	return out
 }
 
 func (sp *Super) rerouteToRouter(target string, list []*Trigger, ref workerRef) {
@@ -1044,7 +1049,9 @@ func (sp *Super) deliverWithLive(ctx context.Context, target string, list []*Tri
 }
 
 func (sp *Super) deliverToSnapshot(ctx context.Context, target string, list []*Trigger, live *liveAgent, routerStale bool, ref workerRef) {
-	if target != routerName {
+	if target == routerName {
+		list = routerBatchForDelivery(list, sp.now(), maxDeliverBatchSize)
+	} else {
 		list = append([]*Trigger(nil), list...)
 		sort.SliceStable(list, func(i, j int) bool { return list[i].At.Before(list[j].At) })
 		if len(list) > maxDeliverBatchSize {
@@ -1102,10 +1109,6 @@ func (sp *Super) deliverToSnapshot(ctx context.Context, target string, list []*T
 		filtered = append(filtered, t)
 	}
 	list = filtered
-	var deferredLow []*Trigger
-	if target == routerName {
-		list, deferredLow = routerBatchForDelivery(list, sp.now(), maxDeliverBatchSize, sp.routerDeferredLow)
-	}
 	if len(list) == 0 {
 		sp.mu.Unlock()
 		return
@@ -1169,27 +1172,31 @@ func (sp *Super) deliverToSnapshot(ctx context.Context, target string, list []*T
 			cp.Targets = slices.Clone(t.Targets)
 			promptList = append(promptList, &cp)
 		}
-	}
-	sp.mu.Unlock()
-	defer func(reserved []*Trigger) {
-		sp.mu.Lock()
-		defer sp.mu.Unlock()
-		if target != routerName {
+		// Keep reservations through the prompt RPC, even if a stop changes the batch.
+		defer func(reserved []*Trigger) {
+			sp.mu.Lock()
+			defer sp.mu.Unlock()
 			for _, t := range reserved {
 				key := queueTarget{t, target}
 				if sp.workerQueueDelivering[key]--; sp.workerQueueDelivering[key] == 0 {
 					delete(sp.workerQueueDelivering, key)
 				}
 			}
-		} else if len(reservedRouterIDs) > 0 {
+		}(slices.Clone(list))
+	}
+	sp.mu.Unlock()
+	if len(reservedRouterIDs) > 0 {
+		defer func() {
+			sp.mu.Lock()
 			for _, id := range reservedRouterIDs {
 				delete(sp.routerDelivering, id)
 			}
 			if len(sp.routerDelivering) == 0 {
 				sp.notifyPendingUpdateWakeLocked()
 			}
-		}
-	}(list)
+			sp.mu.Unlock()
+		}()
+	}
 
 	preRouterUserCnt := 0
 	if target == routerName {
@@ -1330,17 +1337,6 @@ func (sp *Super) deliverToSnapshot(ctx context.Context, target string, list []*T
 		}
 		sp.recordRouterDeliveryLocked(list, &routerDelivery, sp.messageHistoryLocked())
 		deliveredIDs := routerDelivery.Triggers
-		// Only a successful prompt spends a deferral.
-		maps.DeleteFunc(sp.routerDeferredLow, func(id string, at time.Time) bool {
-			return now.Sub(at) >= routerLowPrioDeferMaxAge || slices.Contains(deliveredIDs, id)
-		})
-		for _, t := range deferredLow {
-			if sp.routerDeferredLow == nil {
-				sp.routerDeferredLow = make(map[string]time.Time)
-			}
-			sp.routerDeferredLow[t.ID] = t.At
-		}
-		sp.recordRouterDispatchLocked(list, now, wasMidTurn)
 		sp.recordRouterPromptLocked(prompt)
 		sp.routerAckSeq++
 		sp.routerPendingAck = append(sp.routerPendingAck, pendingRouterDelivery{
@@ -1380,8 +1376,7 @@ func (sp *Super) deliverToSnapshot(ctx context.Context, target string, list []*T
 		}
 		// A concurrent stop or startup failure may have cancelled queued work
 		// while the prompt RPC was in flight. Keep that terminal state.
-		// Keep the original slice intact for reservation cleanup.
-		list = slices.DeleteFunc(slices.Clone(list), func(t *Trigger) bool { return t.Status == "ignored" })
+		list = slices.DeleteFunc(list, func(t *Trigger) bool { return t.Status == "ignored" })
 		if len(list) == 0 {
 			return
 		}
@@ -1465,7 +1460,6 @@ func (sp *Super) recordRouterDeliveryLocked(list []*Trigger, delivery *routerDel
 	sp.routerRestoredTurn = nil
 	startNewTurn := sp.routerAskedAt.IsZero() || delivery.NewTurn
 	if startNewTurn {
-		sp.routerLatency = nil
 		sp.routerAskedAt = delivery.At // a message mid-turn keeps the turn's start
 		sp.routerAskedChat = hasChat
 		sp.routerTurnTriggers = nil
@@ -1485,9 +1479,6 @@ func (sp *Super) recordRouterDeliveryLocked(list []*Trigger, delivery *routerDel
 	}
 	sp.routerTurnTriggers = append(sp.routerTurnTriggers, deliveredIDs...)
 	if len(sp.routerTurnTriggers) > 40 {
-		for _, id := range sp.routerTurnTriggers[:len(sp.routerTurnTriggers)-40] {
-			delete(sp.routerLatency, id)
-		}
 		sp.routerTurnTriggers = append([]string(nil), sp.routerTurnTriggers[len(sp.routerTurnTriggers)-40:]...)
 	}
 	for _, id := range deliveredIDs {

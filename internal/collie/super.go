@@ -90,9 +90,6 @@ type routerRuntime struct {
 	routerAskedChat        bool                        // whether the active router turn includes a human chat trigger
 	routerTurnTriggers     []string                    // trigger IDs delivered to the router in the active/latest turn
 	routerTurnDeliverAfter map[string]int64            // trigger ID → max Entry idNum right before prompt delivery (immune to st.Entries head trimming)
-	routerDeferredLow      map[string]time.Time        // trigger ID and enqueue time of events that already yielded once
-	routerLatencyLog       chan routerLatency          // bounded, drained by the Run loop on shutdown
-	routerLatency          map[string]routerLatency    // main-chat dispatch samples awaiting a reply
 	routerSilentAckSeq     uint64                      // monotonic counter for live silent-ack flashes
 	routerSilentAck        *routerSilentAckState       // ephemeral silent-ack signal emitted when a human chat turn finishes cleanly without a reply
 	routerMissed           map[string]missedHumanEntry // persisted unclosed human entries whose turn errored, crashed, or dropped on restart
@@ -1775,7 +1772,7 @@ func (sp *Super) postReplyWithGrounding(thread, text, reID, worker string, opts 
 	sm := cleanSourceMeta(src)
 	tp := cleanTopic(topic)
 	sp.mu.Lock()
-	now := sp.now()
+	now := time.Now()
 	re, effReID, reWarn := sp.resolveReplyQuoteLocked(reID, tp)
 	var workerWarn, resolvedWorker string
 	if re == nil && strings.TrimSpace(reID) == "" {
@@ -1905,9 +1902,6 @@ func (sp *Super) postReplyWithGrounding(thread, text, reID, worker string, opts 
 			// so an unrelated same-topic card is not prematurely receded via Rule 2.
 			sp.bindEntryTopicWithRecedeLocked(backbindID, tp, len(opts) == 0)
 		}
-	}
-	if peerRef == "" && (re != nil || strings.TrimSpace(worker) == "") {
-		sp.accountRouterReplyLocked(e, explicitReTrig)
 	}
 	effectiveTopic := tp
 	if effectiveTopic == "" {
