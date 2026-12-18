@@ -1,6 +1,7 @@
 package collie
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -24,6 +25,9 @@ const (
 // dreams without overwriting the user's primary Settings.RouterKind/RouterModel
 // and without bouncing back into an exhausted model loop.
 type routerFallbackState struct {
+	Reason         string    `json:"reason,omitempty"`
+	CooldownUntil  time.Time `json:"cooldown_until,omitzero"`
+	TaintSince     time.Time `json:"taint_since,omitzero"`
 	Active         bool      `json:"active"`
 	FromKind       string    `json:"from_kind,omitempty"`
 	FromModel      string    `json:"from_model,omitempty"`
@@ -112,6 +116,10 @@ func (sp *Super) setRouterFallbackLocked(st *routerFallbackState) {
 		return
 	}
 	cp := st.clone()
+	// The original automatic override was always quota-driven.
+	if cp.Active && cp.Reason == "" {
+		cp.Reason = "quota"
+	}
 	cp.FromKind = normalizeRouterWebKind(cp.FromKind)
 	cp.ToKind = normalizeRouterWebKind(cp.ToKind)
 	sp.routerFallback = cp
@@ -1373,4 +1381,105 @@ func (sp *Super) quickModelsForKind(ctx context.Context, webKind string) *ModelI
 		modelCache.Unlock()
 	}
 	return info
+}
+
+// Keep the primary preference intact. Only a confirmed substitution skips
+// the memory prompt; ordinary failures wait for a safe handover boundary.
+func (sp *Super) activateTemporaryFallback(ctx context.Context, id guardTarget, reason string, now time.Time) bool {
+	sp.mu.Lock()
+	cfg, prev := sp.st.Settings, sp.routerFallbackLocked()
+	kind, model := cfg.RouterFallbackKind, cfg.RouterFallbackModel
+	excluded := map[string]bool{routerTargetKey(id.Kind, id.Model): true}
+	if prev != nil {
+		for _, key := range prev.ExhaustedKeys {
+			excluded[key] = true
+		}
+	}
+	sp.mu.Unlock()
+
+	healthy := !sameRouterTarget(kind, model, id.Kind, id.Model) && sp.guardHealthy(kind, model, excluded, now)
+	restart := reason == "model_mismatch"
+	sp.mu.Lock()
+	g := sp.guardianLocked()
+	if g == nil || g.Target != id || g.Reason != reason || g.AutoSwitchPaused || !sp.st.Settings.RouterGuard.AutoSwitch ||
+		sp.routerFallbackLocked() != prev || (prev != nil && prev.Active) || sp.routerDeliveryBlockedLocked() ||
+		sp.hubUpdating || sp.routerLaunching || len(sp.routerPendingAck) > 0 || (sp.routerRetrying && sp.routerRetryTimer == nil) {
+		sp.mu.Unlock()
+		return false
+	}
+	if !healthy {
+		if !g.ChainExhausted {
+			g.ChainExhausted = true
+			sp.addEntryReplyLocked("collie", mainThread, "No healthy fallback is available. Review router settings or retry after quota resets.", "", "error", nil, nil, true)
+			sp.saveGuardianLocked()
+		}
+		sp.mu.Unlock()
+		return false
+	}
+	// A scheduled retry blocks handover. Keep its turn intact until preflight succeeds.
+	retry, chat := sp.routerRetryNextAt, sp.routerRetryWasChat
+	if sp.routerRetrying {
+		sp.cancelRouterRetryLocked()
+	}
+	sp.mu.Unlock()
+	var err error
+	if !restart {
+		err = sp.handoverPreflight(ctx)
+		restart = errors.Is(err, ErrHandoverRouterDown)
+	}
+	sp.mu.Lock()
+	current := sp.st.Settings
+	if (err != nil && !restart) || sp.guardTargetLocked() != id || sp.routerFallbackLocked() != prev ||
+		current.RouterGuard != cfg.RouterGuard || current.RouterFallbackKind != kind || current.RouterFallbackModel != model ||
+		!sameRouterTarget(current.RouterKind, current.RouterModel, id.Kind, id.Model) || current.Paused || g.AutoSwitchPaused ||
+		g.Reason != reason || !g.canSwitch(now) || sp.now().Sub(g.SignalAt) > 120*time.Second || sp.routerHandoverBlockedLocked() || sp.hubUpdating {
+		if !retry.IsZero() && sp.guardTargetLocked() == id && !sp.routerRetrying && sp.routerAskedAt.IsZero() && len(sp.routerTurnTriggers) > 0 {
+			sp.scheduleRouterRetryLocked(time.Until(retry), chat)
+		}
+		sp.mu.Unlock()
+		return false
+	}
+	fb := &routerFallbackState{Active: true, AutoSwitchUsed: true, FromKind: id.Kind, FromModel: id.Model,
+		ToKind: kind, ToModel: model, Reason: reason, ActivatedAt: now, CooldownUntil: now.Add(5 * time.Minute)}
+	if reason == "model_mismatch" {
+		fb.TaintSince = g.TaintSince
+		sp.addEntryLocked("event", mainThread, "Unexpected model "+g.ObservedModel+". Review replies since "+g.TaintSince.Format(time.RFC3339)+". Restarting without a memory handover.", "", "error")
+	}
+	dwell := time.Duration(cmp.Or(cfg.RouterGuard.MinDwellSec, 1800)) * time.Second
+	g.DwellUntil = now.Add(dwell * g.backoff(now, now.Sub(g.ReturnedAt) < 30*time.Minute))
+	g.StableCount, g.LastProbeAt = 0, time.Time{}
+	g.SwitchTimes = append(g.SwitchTimes, now)
+	g.Reason, g.ChainExhausted = "", false
+	sp.setRouterFallbackLocked(fb)
+	sp.saveGuardianLocked()
+	if restart {
+		sp.mu.Unlock()
+		sp.archiveRouterSessionBeforeSwitch(ctx, "Collie before fallback")
+		sp.mu.Lock()
+		if c := sp.routerCanonicalLocked(); sp.routerFallbackLocked() == nil || c == nil || c.PaneID != id.Pane || c.Session != id.Session || c.Generation != id.Generation {
+			sp.mu.Unlock()
+			return false
+		}
+	}
+	sp.requeueTriggersForRouterLocked(sp.routerTurnTriggers)
+	sp.routerTurnTriggers = nil
+	sp.clearActiveTurnCheckpointLocked()
+	sp.routerRetries, sp.routerErr = 0, nil
+	sp.mu.Unlock()
+	sp.flush()
+	if !restart {
+		if _, err := sp.RequestHandover(ctx); !errors.Is(err, ErrHandoverRouterDown) {
+			if err != nil {
+				log.Printf("router fallback handover pending: %v", err)
+			}
+			return true
+		}
+	}
+	if err := sp.writeRouterFiles(); err != nil {
+		log.Printf("router fallback files: %v", err)
+	}
+	if err := sp.RestartRouter(ctx); err != nil {
+		log.Printf("router fallback restart: %v", err)
+	}
+	return true
 }

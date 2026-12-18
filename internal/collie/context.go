@@ -17,6 +17,8 @@ import (
 // that also carry the model's window.
 
 type ctxUsage struct {
+	ServedModel       string `json:"-"`
+	servedAt          time.Time
 	Used              int           `json:"used"`
 	Window            int           `json:"window"`
 	AutoCompactWindow int           `json:"-"`
@@ -128,6 +130,9 @@ func contextUsage(path, format string, fallbackWindow int) ctxUsage {
 	usageCache.Unlock()
 	if !ok || !m.mod.Equal(fi.ModTime()) || m.size != fi.Size() {
 		m = usageMark{mod: fi.ModTime(), size: fi.Size(), u: readUsage(path, format, fi.Size())}
+		if m.u.ServedModel != "" && m.u.servedAt.IsZero() {
+			m.u.servedAt = fi.ModTime()
+		}
 		usageCache.Lock()
 		usageCache.m[path] = m
 		usageCache.Unlock()
@@ -161,19 +166,27 @@ func readUsage(path, format string, size int64) ctxUsage {
 		f.Seek(size-tail, io.SeekStart)
 	}
 	var last ctxUsage
+	observe := func(model, stamp string) {
+		if model != "" && model != "<synthetic>" {
+			last.ServedModel = model
+			last.servedAt, _ = time.Parse(time.RFC3339Nano, stamp)
+		}
+	}
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 0, 64<<10), 16<<20)
 	for sc.Scan() {
 		line := sc.Bytes()
 		switch format {
 		case "claude":
-			if !bytes.Contains(line, []byte(`"usage"`)) {
+			if !bytes.Contains(line, []byte(`"usage"`)) && !bytes.Contains(line, []byte(`"model"`)) {
 				continue
 			}
 			var e struct {
 				Type      string `json:"type"`
-				Sidechain bool   `json:"isSidechain"`
+				Timestamp string
+				Sidechain bool `json:"isSidechain"`
 				Message   struct {
+					Model string
 					Usage *struct {
 						In            int `json:"input_tokens"`
 						Read          int `json:"cache_read_input_tokens"`
@@ -188,7 +201,11 @@ func readUsage(path, format string, size int64) ctxUsage {
 					} `json:"usage"`
 				} `json:"message"`
 			}
-			if json.Unmarshal(line, &e) != nil || e.Type != "assistant" || e.Sidechain || e.Message.Usage == nil {
+			if json.Unmarshal(line, &e) != nil || e.Type != "assistant" || e.Sidechain {
+				continue
+			}
+			observe(e.Message.Model, e.Timestamp)
+			if e.Message.Usage == nil {
 				continue
 			}
 			u := e.Message.Usage
@@ -211,13 +228,15 @@ func readUsage(path, format string, size int64) ctxUsage {
 				last.CacheTTL = 5 * time.Minute
 			}
 		case "codex":
-			if !bytes.Contains(line, []byte(`"token_count"`)) {
+			if !bytes.Contains(line, []byte(`"token_count"`)) && !bytes.Contains(line, []byte(`"model"`)) {
 				continue
 			}
 			var e struct {
-				Payload struct {
-					Type string `json:"type"`
-					Info *struct {
+				Type, Timestamp string
+				Payload         struct {
+					Model string
+					Type  string `json:"type"`
+					Info  *struct {
 						Last struct {
 							Total int `json:"total_tokens"`
 						} `json:"last_token_usage"`
@@ -225,22 +244,30 @@ func readUsage(path, format string, size int64) ctxUsage {
 					} `json:"info"`
 				} `json:"payload"`
 			}
-			if json.Unmarshal(line, &e) != nil || e.Payload.Type != "token_count" || e.Payload.Info == nil {
+			if json.Unmarshal(line, &e) != nil {
+				continue
+			}
+			if e.Type == "turn_context" || e.Type == "response_item" || e.Payload.Type == "token_count" {
+				observe(e.Payload.Model, e.Timestamp)
+			}
+			if e.Payload.Type != "token_count" || e.Payload.Info == nil {
 				continue
 			}
 			if e.Payload.Info.Last.Total > 0 {
-				last = ctxUsage{Used: e.Payload.Info.Last.Total, Window: e.Payload.Info.Window}
+				last.Used, last.Window = e.Payload.Info.Last.Total, e.Payload.Info.Window
 			}
 		case "doubao", "cursor", "pi", "omp", "acp":
 			if !bytes.Contains(line, []byte(`"usage"`)) && !bytes.Contains(line, []byte(`"usage_update"`)) {
 				continue
 			}
 			var head struct {
-				Type string `json:"type"`
+				Model, Timestamp string
+				Type             string `json:"type"`
 			}
 			if json.Unmarshal(line, &head) != nil || (head.Type != "usage" && head.Type != "usage_update") {
 				continue
 			}
+			observe(head.Model, head.Timestamp)
 			if used, win, _, _ := parseACPUsagePayload(line); used > 0 {
 				last.Used = used
 				if win > 0 {

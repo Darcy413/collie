@@ -44,6 +44,7 @@ func (sp *Super) ensureRouterOpts(ctx context.Context, silent bool) {
 	args := sp.routerArgsLocked()
 	sp.setRouterRun([2]string{eff.RouterModel, effectiveEffort(kind, eff.RouterModel, eff.RouterEffort)})
 	sp.setRouterLaunch(routerLaunchOf(eff))
+	guardID := sp.guardTargetLocked()
 	sp.changedLocked()
 	sp.mu.Unlock()
 
@@ -113,6 +114,9 @@ func (sp *Super) ensureRouterOpts(ctx context.Context, silent bool) {
 				sp.herdrWasDown = true
 				log.Printf("router launch deferred while herdr unavailable: %v", err)
 				return
+			}
+			if guardBridge.MatchString(err.Error()) {
+				sp.guardTurnLocked(guardID, sp.routerLaunchAt, err.Error(), nil, false)
 			}
 			msg := "Collie 启动失败：" + err.Error()
 			if strings.Contains(err.Error(), "没装") {
@@ -1326,6 +1330,10 @@ func (sp *Super) routerSettled(ctx context.Context, pane string) {
 	sp.hubDeliveries++
 	defer sp.finishHubDelivery()
 	defer sp.flush()
+	id := sp.guardTargetLocked()
+	if id.Pane != pane || (sp.routerTurnPane != "" && sp.routerTurnPane != pane) || (sp.routerTurnSession != "" && sp.routerTurnSession != id.Session) {
+		id = guardTarget{}
+	}
 	wasChat := sp.routerAskedChat
 	turnTriggers := append([]string(nil), sp.routerTurnTriggers...)
 	deliverAfter := cloneDeliverAfter(sp.routerTurnDeliverAfter)
@@ -1340,6 +1348,7 @@ func (sp *Super) routerSettled(ctx context.Context, pane string) {
 	sp.routerAskedChat = false
 	sp.routerRestoredTurn = nil
 	if hadAnyReply && len(unansweredIDs) == 0 {
+		sp.guardTurnLocked(id, asked, "", nil, true)
 		now := sp.now()
 		sp.markRouterTriggersHandledLocked(turnTriggers, now)
 		sp.settleRunningTimerTriggersLocked(turnTriggers, timerRunStatusSilent, "", now)
@@ -1429,6 +1438,7 @@ func (sp *Super) routerSettled(ctx context.Context, pane string) {
 			class = routerErrServerTransient
 		}
 		sp.mu.Lock()
+		sp.guardTurnLocked(id, asked, msg, unansweredIDs, hadAnyReply)
 		if class != routerErrPermanent {
 			waits := sp.routerRetryScheduleLocked(class)
 			if n := sp.routerRetries; n < len(waits) {
@@ -1506,6 +1516,9 @@ func (sp *Super) routerSettled(ctx context.Context, pane string) {
 	}
 	sp.mu.Lock()
 	now := sp.now()
+	if sp.routerAskedAt.IsZero() && !restoredDropped {
+		sp.guardTurnLocked(id, asked, "", unansweredIDs, hadAnyReply)
+	}
 	sp.routerRetries = 0 // a quiet turn, no error: it is working again
 	sp.cancelRouterRetryLocked()
 	sp.routerErr = nil

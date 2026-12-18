@@ -830,6 +830,9 @@ func (sp *Super) checkStartingWorker(ctx context.Context, ref workerRef, live ma
 // hangs again, it tells the human instead of looping.
 func (sp *Super) watchRouter(ctx context.Context, live map[string]liveAgent, stall time.Duration, routerStale bool, now time.Time) {
 	a, ok := live[routerName]
+	if sp.checkRouterGuard(ctx, a, now) {
+		return
+	}
 	sp.mu.Lock()
 	if attempt := sp.routerNudgeInFlight; attempt != nil {
 		if ok && a.Pane == attempt.Pane && (a.Session == "" || attempt.Session == "" || a.Session == attempt.Session) {

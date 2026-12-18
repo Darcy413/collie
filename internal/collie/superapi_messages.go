@@ -227,6 +227,21 @@ func (s *Server) superDownvote(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	downvoted, claps, changed, err := s.sup.DownvoteEntry(id, body.Downvoted)
+	if changed && downvoted {
+		sp := s.sup
+		sp.mu.Lock()
+		if g := sp.guardianLocked(); g != nil {
+			if e := sp.findEntryLocked(id); isCollieChatReplyEntry(e) && e.Thread == mainThread {
+				g.Warning = "downvote:" + id
+				g.DownvoteTarget = guardTarget{}
+				if id == g.LastReply {
+					g.DownvoteTarget = g.Target
+				}
+				sp.saveGuardianLocked()
+			}
+		}
+		sp.mu.Unlock()
+	}
 	if err != nil {
 		code := 500
 		if errors.Is(err, errEntryNotFound) {

@@ -1,0 +1,573 @@
+package collie
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestContextServedModel(t *testing.T) {
+	for kind, data := range map[string]string{
+		"claude": `{"type":"assistant","message":{"model":"old"}}
+{"type":"assistant","message":{"model":"test","usage":{"input_tokens":12,"cache_creation":{"ephemeral_1h_input_tokens":2,"ephemeral_5m_input_tokens":1}}}}
+{"type":"assistant","isSidechain":true,"message":{"model":"other"}}
+{"type":"assistant","message":{"usage":{"cache_creation_input_tokens":12,"ephemeral_5m_input_tokens":1}}}`,
+		"codex": `{"type":"turn_context","payload":{"model":"test"}}
+{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"total_tokens":12}}}}
+{"model":`,
+		"acp": `{"type":"usage_update","model":"test","usage":{"used":12,"size":400}}
+{"type":"usage","used":12}
+{"type":"other","usage":{}}`,
+	} {
+		t.Run(kind, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "log")
+			if err := os.WriteFile(path, []byte("bad\n"+data), 0600); err != nil {
+				t.Fatal(err)
+			}
+			u := contextUsage(path, kind, 0)
+			raw, _ := json.Marshal(u)
+			if u.ServedModel != "test" || u.Used != 12 || strings.Contains(string(raw), "test") {
+				t.Fatalf("usage %+v JSON %s", u, raw)
+			}
+			usageCache.Lock()
+			m := usageCache.m[path]
+			m.u.ServedModel = "cached"
+			usageCache.m[path] = m
+			usageCache.Unlock()
+			if contextUsage(path, kind, 1).ServedModel != "cached" {
+				t.Fatal("rescanned unchanged transcript")
+			}
+		})
+	}
+	if got := contextUsage(filepath.Join(t.TempDir(), "missing"), "claude", 0); got.Used != 0 {
+		t.Fatal(got)
+	}
+	if got := readUsage("missing", "claude", 0); got.Used != 0 {
+		t.Fatal(got)
+	}
+}
+
+type guardReplay struct {
+	*Super
+	t     *testing.T
+	mock  *workerErrMockHerdr
+	clock time.Time
+	agent liveAgent
+	g     *routerGuardianState
+}
+
+func newGuardReplay(t *testing.T) *guardReplay {
+	_, sp, m, _ := newQuotaFallbackTestEnv(t, "")
+	r := &guardReplay{sp, t, m, time.Date(2024, 1, 1, 9, 0, 0, 0, time.UTC), liveAgent{Pane: "w1:p1", Kind: "claude", Session: "test-session", Status: "idle", Ready: true}, nil}
+	m.panes[0].kind, m.panes[0].session = "claude", r.agent.Session
+	sp.nowFn = func() time.Time { return r.clock }
+	cfg := &sp.st.Settings
+	cfg.RouterKind, cfg.RouterModel = "claude", "sonnet"
+	cfg.RouterFallbackKind, cfg.RouterFallbackModel = "codex", "gpt-5.4"
+	cfg.RouterGuard = &RouterGuardConfig{Enabled: true, AutoSwitch: true, AutoRestore: true}
+	sp.recordCanonicalRouterLaunchLocked(r.agent.Pane, r.agent.Kind, r.agent.Session, r.clock)
+	r.g = sp.guardianLocked()
+	r.quota(50, 50)
+	t.Cleanup(func() {
+		sp.cancelRouterRetry()
+		waitRouterLaunchSettled(t, sp)
+		if cfg.RouterKind != "claude" || cfg.RouterModel != "sonnet" {
+			t.Fatal("changed primary")
+		}
+		if sp.routerFallbackLocked() == nil && len(r.g.SwitchTimes) == 0 && (m.promptCount() != 0 || len(m.closedWorkspaces()) != 0) {
+			t.Error("unexpected router action")
+		}
+	})
+	return r
+}
+func (r *guardReplay) quota(primary, backup int) {
+	snap := QuotaSnapshot{UpdatedAt: r.clock.Format(time.RFC3339)}
+	for i, kind := range []string{"claude", "codex"} {
+		snap.Agents = append(snap.Agents, AgentQuota{Kind: kind, Status: "ok", Pools: []QuotaPool{{Windows: []QuotaWindow{{ID: "5h", RemainingPct: []int{primary, backup}[i]}}}}})
+	}
+	seedTestQuotaSnapshot(r.s, r.dir, snap, r.clock)
+	r.s.quota.now = r.now
+}
+func (r *guardReplay) advance(d time.Duration) { r.clock = r.clock.Add(d) }
+func (r *guardReplay) watch() {
+	r.watchRouter(r.t.Context(), map[string]liveAgent{routerName: r.agent}, 0, false, r.clock)
+}
+func (r *guardReplay) ask(d time.Duration, screen string) *Trigger {
+	r.advance(time.Second)
+	r.cancelRouterRetry()
+	r.mock.setPane(routerName, "idle", screen)
+	e := r.addEntryLocked("user", mainThread, "question", "", "")
+	e.At = r.clock
+	tr := r.ingestLocked("chat", mainThread, "you", "question", "", "", e.ID)
+	tr.Status, tr.Targets, tr.At = "delivered", nil, r.clock
+	r.routerTurnTriggers = []string{tr.ID}
+	r.routerAskedAt, r.routerAskedChat, r.routerTurnSession = r.clock, true, r.agent.Session
+	r.advance(d)
+	return tr
+}
+func (r *guardReplay) reply(model string) {
+	r.ask(10*time.Second, "")
+	e := r.addEntryLocked("collie", mainThread, "answer", "", "")
+	e.At = r.clock
+	path := filepath.Join(r.s.claudeConfigDir(), "projects", claudeProjectSlug(r.routerDir()), r.agent.Session+".jsonl")
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		r.t.Fatal(err)
+	}
+	line := fmt.Sprintf(`{"type":"assistant","timestamp":%q,"message":{"model":%q,"usage":{"input_tokens":100}}}`, r.clock.Format(time.RFC3339Nano), model)
+	if err := os.WriteFile(path, []byte(line), 0600); err != nil {
+		r.t.Fatal(err)
+	}
+	r.finalizeRouterTick(r.t.Context(), map[string]liveAgent{routerName: r.agent}, &tickPlan{}, false, r.clock)
+	waitRouterLaunchSettled(r.t, r.Super)
+}
+func (r *guardReplay) assertSwitch(reason string) {
+	r.t.Helper()
+	fb := r.routerFallbackLocked()
+	if reason == "" {
+		if fb != nil || len(r.g.SwitchTimes) > 0 {
+			r.t.Fatalf("unexpected switch %+v", fb)
+		}
+		return
+	}
+	eff := r.effectiveRouterSettingsLocked()
+	if fb == nil || !fb.Active || fb.Reason != reason || eff.RouterKind != "codex" || eff.RouterModel != "gpt-5.4" || len(r.g.SwitchTimes) != 1 {
+		r.t.Fatalf("want %s, got %+v guard %+v", reason, fb, r.g)
+	}
+	if reason != "model_mismatch" && (r.handover == nil || r.mock.promptCount() != 1 || len(r.mock.closedWorkspaces()) != 0) {
+		r.t.Fatal("expected a single handover without a restart")
+	}
+}
+
+const guard429Screen = "API Error: 429 Too Many Requests\n❯ "
+
+func (r *guardReplay) rateLimit() {
+	r.ask(15*time.Second, guard429Screen)
+	r.routerSettled(r.t.Context(), r.agent.Pane)
+	if len(r.g.Rate429Times) != 1 || !r.routerRetrying || r.routerRetries != 1 {
+		r.t.Fatalf("first retry: %+v retries=%d", r.g, r.routerRetries)
+	}
+	r.advance(29 * time.Second)
+	r.watch()
+	r.assertSwitch("")
+	r.advance(2 * time.Second)
+	r.watch()
+	if r.g.CircuitState != "open" {
+		r.t.Fatalf("expected open: %+v", r.g)
+	}
+}
+
+func TestRouterGuardianReplay(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		run  func(*testing.T, *guardReplay)
+	}{
+		{"R1", func(t *testing.T, r *guardReplay) {
+			r.mock.panes = append(r.mock.panes, workerErrMockPane{name: routerLabel, wsID: "w1"})
+			r.reply("anthropic/claude-haiku-4-5-20251001")
+			first := r.clock
+			r.watch()
+			r.assertSwitch("")
+			r.reply("claude-haiku-4-5")
+			r.assertSwitch("model_mismatch")
+			if launch := r.routerLaunchLocked(); launch == nil || launch.Model != "gpt-5.4" {
+				t.Fatalf("launch %+v", launch)
+			}
+			if !r.routerFallbackLocked().TaintSince.Equal(first) || r.mock.promptCount() != 0 || len(r.mock.closedWorkspaces()) == 0 || !r.isEndedRouterSession("claude", r.agent.Session) {
+				t.Fatalf("taint %v want %v prompts %d closed %v archived %t", r.routerFallbackLocked().TaintSince, first, r.mock.promptCount(), r.mock.closedWorkspaces(), r.isEndedRouterSession("claude", r.agent.Session))
+			}
+			for _, e := range r.st.Entries {
+				if strings.Contains(e.Text, "Review replies since") {
+					return
+				}
+			}
+			t.Fatal("missing review warning")
+		}},
+		{"R2", func(t *testing.T, r *guardReplay) {
+			r.rateLimit()
+			r.assertSwitch("rate_limit")
+			if !r.hasQueuedRouterChatLocked() || r.routerRetrying {
+				t.Fatal("lost question or retained retry")
+			}
+		}},
+		{"R3", func(t *testing.T, r *guardReplay) {
+			for i := range 25 {
+				elapsed := 10 * time.Second
+				if i >= 20 {
+					elapsed = time.Second
+				}
+				r.guardTurnLocked(r.g.Target, r.clock.Add(-elapsed), "", nil, true)
+				r.watch()
+			}
+			if r.g.Warning != "latency" {
+				t.Fatal(r.g.Warning)
+			}
+			for range 2 {
+				e := r.addEntryLocked("collie", mainThread, "answer", "", "")
+				e.At = r.clock
+				w := httptest.NewRecorder()
+				r.s.superDownvote(w, httptest.NewRequest("POST", "/", strings.NewReader(fmt.Sprintf(`{"entry_id":%q}`, e.ID))))
+				if w.Code != 200 || r.g.Warning != "downvote:"+e.ID {
+					t.Fatalf("downvote %d %s", w.Code, r.g.Warning)
+				}
+			}
+			r.ask(61*time.Second, "API Error: 502 Bad Gateway\n❯ ")
+			r.watch()
+			if r.g.Warning != "waiting" {
+				t.Fatal(r.g.Warning)
+			}
+			r.routerSettled(t.Context(), r.agent.Pane)
+			r.watch()
+			if r.g.Warning != "turn_error" {
+				t.Fatal(r.g.Warning)
+			}
+			r.assertSwitch("")
+		}},
+		{"R4", func(t *testing.T, r *guardReplay) {
+			r.rateLimit()
+			r.assertSwitch("rate_limit")
+			r.handover = nil
+			r.agent.Kind, r.agent.Session = "codex", "backup"
+			r.mock.panes[0].kind, r.mock.panes[0].session = "codex", "backup"
+			r.recordCanonicalRouterLaunchLocked(r.agent.Pane, "codex", "backup", r.clock)
+			r.st.Triggers = nil
+			probe := func(after time.Duration, pct, want int) {
+				t.Helper()
+				r.advance(after)
+				r.quota(pct, 50)
+				r.watch()
+				r.runPrimaryRecoveryProbe(t.Context(), r.agent, r.clock)
+				if r.g.StableCount != want {
+					t.Fatalf("want %d stable: %+v", want, r.g)
+				}
+			}
+			probe(1799*time.Second, 50, 0)
+			probe(time.Second, 20, 1)
+			for i := 2; i <= 4; i++ {
+				probe(6*time.Minute, 30, i)
+			}
+			probe(6*time.Minute, 19, 0)
+			if r.g.Backoff != 2 {
+				t.Fatal("missing backoff")
+			}
+			probe(6*time.Minute, 50, 0)
+			probe(6*time.Minute, 50, 1)
+			for i := 2; i <= 4; i++ {
+				probe(12*time.Minute, 30, i)
+			}
+			r.agent.Status = "working"
+			probe(12*time.Minute, 30, 5)
+			if r.routerFallbackLocked() == nil {
+				t.Fatal("busy restore")
+			}
+			r.agent.Status = "idle"
+			probe(12*time.Minute, 30, 0)
+			if r.handover == nil || r.mock.promptCount() != 2 || r.routerFallbackLocked() != nil || r.g.ReturnedAt.IsZero() {
+				t.Fatal("no safe handback")
+			}
+		}},
+		{"R5", func(t *testing.T, r *guardReplay) {
+			r.quota(0, 0)
+			r.rateLimit()
+			n := len(r.st.Entries)
+			for range 10 {
+				r.advance(time.Second)
+				r.watch()
+			}
+			if !r.g.ChainExhausted || len(r.st.Entries) != n || !r.st.Entries[n-1].Check {
+				t.Fatal("repeated or missing recovery card")
+			}
+			r.recordCanonicalRouterLaunchLocked(r.agent.Pane, r.agent.Kind, "new", r.clock)
+			r.watch()
+			if r.g.ChainExhausted {
+				t.Fatal("generation latch leaked")
+			}
+			r.assertSwitch("")
+		}},
+		{"R6", func(t *testing.T, r *guardReplay) {
+			r.g.AutoSwitchPaused = true
+			r.reply("haiku")
+			r.reply("haiku")
+			if r.g.Reason != "model_mismatch" {
+				t.Fatalf("missing signal %+v", r.g)
+			}
+			r.rateLimit()
+			r.assertSwitch("")
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) { test.run(t, newGuardReplay(t)) })
+	}
+}
+
+func TestRouterGuardianSignals(t *testing.T) {
+	t.Run("empty settlements", func(t *testing.T) {
+		r := newGuardReplay(t)
+		for _, d := range []int{46, 45, 10, 10} {
+			r.ask(time.Duration(d)*time.Second, "")
+			r.routerSettled(t.Context(), r.agent.Pane)
+			if d >= 45 && len(r.g.EmptySettleTimes) != 0 {
+				t.Fatal("long turn counted")
+			}
+		}
+		r.watch()
+		r.assertSwitch("circuit_open")
+	})
+	t.Run("429 deduplication and half open", func(t *testing.T) {
+		r := newGuardReplay(t)
+		r.st.Settings.RouterGuard.AutoSwitch = false
+		for range 3 {
+			tr := r.ask(10*time.Second, guard429Screen)
+			asked := r.routerAskedAt
+			r.routerSettled(t.Context(), r.agent.Pane)
+			r.guardTurnLocked(r.g.Target, asked, "429", []string{tr.ID}, false)
+		}
+		if len(r.g.Rate429Times) != 3 || r.g.CircuitState != "open" {
+			t.Fatalf("%+v", r.g)
+		}
+		r.advance(299 * time.Second)
+		r.watch()
+		if r.g.CircuitState != "open" {
+			t.Fatal("opened too early")
+		}
+		r.advance(time.Second)
+		r.watch()
+		if r.g.CircuitState != "half_open" {
+			t.Fatal("probe not allowed")
+		}
+		r.reply("anthropic/claude-sonnet-4-5-20250929")
+		if r.g.CircuitState != "closed" || !r.g.TaintSince.IsZero() {
+			t.Fatal("alias mismatch")
+		}
+		r.g.CircuitState = "half_open"
+		r.guardTurnLocked(r.g.Target, r.clock, "502", nil, false)
+		if r.g.CircuitState != "open" {
+			t.Fatal("failed trial")
+		}
+	})
+	t.Run("bridge window and busy handover", func(t *testing.T) {
+		r := newGuardReplay(t)
+		for _, minutes := range []int{0, 16, 14} {
+			r.advance(time.Duration(minutes) * time.Minute)
+			r.guardTurnLocked(r.g.Target, r.clock, "ACP initialization timeout", nil, false)
+		}
+		if len(r.g.BridgeFailTimes) != 2 || r.g.CircuitState != "open" {
+			t.Fatal("bridge window")
+		}
+		r.quota(50, 50)
+		r.mock.setPane(routerName, "working", "busy")
+		r.watch()
+		r.assertSwitch("")
+		if r.mock.promptCount() != 0 || len(r.mock.closedWorkspaces()) != 0 {
+			t.Fatal("interrupted busy router")
+		}
+		r.mock.setPane(routerName, "idle", "")
+		r.watch()
+		r.assertSwitch("circuit_open")
+	})
+	t.Run("stale or superseded", func(t *testing.T) {
+		r := newGuardReplay(t)
+		old := r.g.Target
+		for _, d := range []int{120, 121, -1} {
+			r.g.Round = r.clock.Add(-130 * time.Second)
+			r.g.observeModel(ctxUsage{ServedModel: "haiku", servedAt: r.clock.Add(-time.Duration(d) * time.Second)}, r.clock)
+			if (d == 120) == r.g.TaintSince.IsZero() {
+				t.Fatalf("freshness %d", d)
+			}
+		}
+		r.recordCanonicalRouterLaunchLocked(r.agent.Pane, r.agent.Kind, r.agent.Session, r.clock)
+		r.guardTurnLocked(old, r.clock, "429", nil, false)
+		r.guardTurnLocked(r.g.Target, r.clock, "agent executor error: expected pending step 429 canceled", nil, false)
+		if len(r.g.Rate429Times) != 0 {
+			t.Fatal("invalid signal")
+		}
+		r.g.open("rate_limit", r.clock)
+		r.advance(121 * time.Second)
+		r.watch()
+		r.assertSwitch("")
+	})
+	t.Run("new reply and new message invalidate 429", func(t *testing.T) {
+		r := newGuardReplay(t)
+		r.ask(15*time.Second, guard429Screen)
+		r.routerSettled(t.Context(), r.agent.Pane)
+		r.advance(time.Second)
+		r.addEntryLocked("collie", mainThread, "answer", "", "").At = r.clock
+		r.advance(31 * time.Second)
+		r.watch()
+		r.ask(time.Second, "")
+		r.watch()
+		r.assertSwitch("")
+	})
+}
+
+func TestRouterGuardianLimits(t *testing.T) {
+	r := newGuardReplay(t)
+	for _, tc := range []struct {
+		ages    []int
+		allowed bool
+	}{
+		{[]int{299}, false}, {[]int{300}, true}, {[]int{600, 3599}, false}, {[]int{600, 3600}, true},
+		{[]int{3601, 7200, 10800, 86399}, false}, {[]int{3601, 7200, 10800, 86401}, true},
+	} {
+		r.g.SwitchTimes = nil
+		for _, age := range tc.ages {
+			r.g.SwitchTimes = append(r.g.SwitchTimes, r.clock.Add(-time.Duration(age)*time.Second))
+		}
+		if r.g.canSwitch(r.clock) != tc.allowed {
+			t.Fatal(tc)
+		}
+	}
+	for _, want := range []int{1, 2, 4, 4} {
+		if int(r.g.backoff(r.clock, true)) != want {
+			t.Fatal(want)
+		}
+	}
+	if r.g.backoff(r.clock.AddDate(0, 0, 1), true) != 1 {
+		t.Fatal("day reset")
+	}
+	r.g.AutoSwitchPaused = true
+	r.saveGuardianLocked()
+	r.flush()
+	st, err := loadState(r.db, r.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restarted := &Super{st: st}
+	if g := restarted.guardianLocked(); g == nil || !g.AutoSwitchPaused || len(g.SwitchTimes) != 3 {
+		t.Fatalf("restart %+v", g)
+	}
+	for _, kind := range []string{"", "cursor", "missing"} {
+		if r.guardHealthy(kind, "", nil, r.clock) {
+			t.Fatal(kind)
+		}
+	}
+	if r.guardHealthy("claude", "haiku", map[string]bool{"claude|sonnet": true}, r.clock) {
+		t.Fatal("shared pool")
+	}
+	r.s.quota.snapshot.UpdatedAt = "bad"
+	if r.guardHealthy("claude", "haiku", nil, r.clock) {
+		t.Fatal("bad timestamp")
+	}
+	r.s.quota.snapshot.UpdatedAt = r.clock.Add(-11 * time.Minute).Format(time.RFC3339)
+	if r.guardHealthy("claude", "haiku", nil, r.clock) {
+		t.Fatal("old quota")
+	}
+}
+
+func TestRouterGuardianFences(t *testing.T) {
+	t.Run("disabled or corrupt", func(t *testing.T) {
+		r := newGuardReplay(t)
+		r.st.Settings.RouterGuard.Enabled = false
+		r.watch()
+		r.st.Settings.RouterGuard.Enabled = true
+		r.st.guardian = nil
+		r.st.routerKV[kvRouterGuardianKey] = "{"
+		if r.guardianLocked() != nil {
+			t.Fatal("corrupt state enabled automatic actions")
+		}
+		r.setRouterCanonicalLocked(nil)
+		if r.guardTargetLocked() != (guardTarget{}) {
+			t.Fatal("missing canonical identity")
+		}
+	})
+	t.Run("no bypass at execution", func(t *testing.T) {
+		r := newGuardReplay(t)
+		r.g.open("rate_limit", r.clock)
+		r.g.SwitchTimes = []time.Time{r.clock}
+		r.routerTurnTriggers = []string{"t1"}
+		r.scheduleRouterRetryLocked(time.Minute, true)
+		if r.activateTemporaryFallback(t.Context(), r.g.Target, "rate_limit", r.clock) || !r.routerRetrying {
+			t.Fatal("cooldown bypass or lost retry")
+		}
+		r.cancelRouterRetry()
+		r.g.SwitchTimes = nil
+		r.setRouterFallbackLocked(&routerFallbackState{ExhaustedKeys: []string{"codex|gpt-5.4"}})
+		r.watch()
+		if !r.g.ChainExhausted {
+			t.Fatal("reused exhausted target")
+		}
+		r.g.AutoSwitchPaused = true
+		if r.activateTemporaryFallback(t.Context(), r.g.Target, "rate_limit", r.clock) {
+			t.Fatal("pause bypass")
+		}
+	})
+	t.Run("no action after model change", func(t *testing.T) {
+		r := newGuardReplay(t)
+		r.g.open("circuit_open", r.clock)
+		r.setRouterLaunch(routerLaunchConfig{Kind: "claude", Model: "opus"})
+		r.watch()
+		r.assertSwitch("")
+	})
+	t.Run("downvote route and errors", func(t *testing.T) {
+		r := newGuardReplay(t)
+		r.reply("sonnet")
+		id := r.g.LastReply
+		for body, want := range map[string]int{"{": 400, "{}": 400, `{"id":"e999999"}`: 404, `{"id":"e1"}`: 400, fmt.Sprintf(`{"id":%q}`, id): 200} {
+			w := httptest.NewRecorder()
+			r.s.superDownvote(w, httptest.NewRequest("POST", "/", strings.NewReader(body)))
+			if w.Code != want {
+				t.Errorf("%s: got %d, want %d", body, w.Code, want)
+			}
+		}
+		if id == "" || r.g.DownvoteTarget != r.g.Target {
+			t.Fatal("missing reply route")
+		}
+	})
+	t.Run("down router", func(t *testing.T) {
+		r := newGuardReplay(t)
+		r.g.open("circuit_open", r.clock)
+		r.mock.panes = nil
+		r.watch()
+		waitRouterLaunchSettled(t, r.Super)
+		if fb := r.routerFallbackLocked(); fb == nil || !fb.Active || r.mock.promptCount() != 0 {
+			t.Fatal("expected restart")
+		}
+	})
+}
+
+func TestRouterGuardianLifecycle(t *testing.T) {
+	t.Run("interrupted read is not an empty settlement", func(t *testing.T) {
+		r := newGuardReplay(t)
+		r.ask(10*time.Second, "")
+		r.mock.panes = nil
+		r.routerSettled(t.Context(), r.agent.Pane)
+		if len(r.g.EmptySettleTimes) != 0 || len(r.routerTurnTriggers) != 0 {
+			t.Fatal("lost pane counted as a quiet turn")
+		}
+	})
+	t.Run("legacy quota fallback", func(t *testing.T) {
+		r := newGuardReplay(t)
+		r.setRouterFallbackLocked(&routerFallbackState{Active: true, ToKind: "codex"})
+		if r.routerFallbackLocked().Reason != "quota" {
+			t.Fatal("missing quota reason")
+		}
+		r.guardTurnLocked(r.guardTargetLocked(), r.clock, "429", nil, false)
+		if len(r.g.Rate429Times) != 0 {
+			t.Fatal("charged primary for backup error")
+		}
+	})
+	for _, confirmed := range []bool{true, false} {
+		t.Run(fmt.Sprintf("startup auth wall confirmed=%t", confirmed), func(t *testing.T) {
+			mock := newCLIAuthMockHerdr()
+			mock.startMode, mock.startScreen = "not_ready", realClaudeLoginSelectorScreen
+			_, sp := newCLIAuthTestSuper(t, mock, "claude")
+			sp.st.Settings.RouterGuard = &RouterGuardConfig{Enabled: true, AutoSwitch: true}
+			if confirmed {
+				sp.authWallConfirmDelay = -1
+			}
+			sp.ensureRouter(t.Context())
+			waitRouterLaunchSettled(t, sp)
+			sp.mu.Lock()
+			defer sp.mu.Unlock()
+			if sp.routerFallbackLocked() != nil || len(sp.guardianLocked().BridgeFailTimes) != 0 {
+				t.Fatal("login counted as bridge timeout")
+			}
+			if confirmed != (sp.routerErr != nil && sp.routerErr.Code == "auth") {
+				t.Fatalf("unexpected auth result %+v", sp.routerErr)
+			}
+		})
+	}
+}

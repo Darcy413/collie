@@ -910,6 +910,8 @@ type Settings struct {
 	WorkerKind          string `json:"worker_kind"`
 	WorkerCwd           string `json:"worker_cwd"`
 	WorkerMachine       string `json:"worker_machine"`
+
+	RouterGuard *RouterGuardConfig `json:"router_guard,omitempty"`
 	// Optional per-engine launch command overrides keyed by canonical kind
 	// (e.g. "claude", "codex", "agy"). Empty/omitted uses built-in defaults.
 	EngineOverrides map[string]EngineLaunchOverride `json:"engine_overrides,omitempty"`
@@ -1056,6 +1058,8 @@ type State struct {
 	routerKV      map[string]string     // Router lifecycle records written with their Trigger and Entry rows
 	offWindowAcks map[string]bool       // pending SilentAck changes on entries outside the working set
 	flushDelta    *flushStateDelta      // non-nil only on incremental flush snapshots skipping unchanged workers/timers
+
+	guardian *routerGuardianState
 
 	ChatRevision    int                `json:"chat_revision,omitempty"`
 	Seq             int                `json:"seq"`
