@@ -952,6 +952,7 @@ func cloneStateForFlushFiltered(st *State, cache *flushCache, workerStops map[st
 		ChatRevision:    st.ChatRevision,
 		Pinned:          slices.Clone(st.Pinned),
 		PinnedTopics:    slices.Clone(st.PinnedTopics),
+		ClosedTopics:    cloneStringMap(st.ClosedTopics),
 		PendingIDs:      slices.Clone(st.PendingIDs),
 		LastReadEntryID: st.LastReadEntryID,
 		Settings:        cloneSettingsForFlush(st.Settings),
@@ -1076,6 +1077,7 @@ func cloneStateForFlush(st *State) *State {
 		ChatRevision:    st.ChatRevision,
 		Pinned:          slices.Clone(st.Pinned),
 		PinnedTopics:    slices.Clone(st.PinnedTopics),
+		ClosedTopics:    cloneStringMap(st.ClosedTopics),
 		PendingIDs:      slices.Clone(st.PendingIDs),
 		LastReadEntryID: st.LastReadEntryID,
 		Settings:        cloneSettingsForFlush(st.Settings),
@@ -1201,6 +1203,7 @@ func stateSilentlyChangedSinceSnapshot(snap, cur *State, saved *flushCache) bool
 		len(cur.Timers) != expectedTimers ||
 		len(cur.Pinned) != len(snap.Pinned) ||
 		!slices.Equal(cur.PinnedTopics, snap.PinnedTopics) ||
+		!maps.Equal(cur.ClosedTopics, snap.ClosedTopics) ||
 		len(cur.PendingIDs) != len(snap.PendingIDs) ||
 		len(cur.Dismissed) != len(snap.Dismissed) {
 		return true
@@ -1392,6 +1395,9 @@ func (sp *Super) publishEntryLocked(e *Entry, externalOrigin bool) {
 		}
 	}
 	sp.st.Entries = append(sp.st.Entries, e)
+	if entryInThread(e, mainThread) && (e.Role == "user" || e.Role == "collie") {
+		sp.reviveClosedTopicForEntryLocked(e)
+	}
 	if e.Role == "collie" && e.ID != "" && (len(cleanOptions(e.Options)) > 0 || e.Check) {
 		sp.trackPendingLocked(e.ID)
 	}

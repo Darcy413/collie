@@ -580,24 +580,134 @@ func (sp *Super) evalWeeklyReviewGate(now time.Time) routineSignal {
 	return routineSignal{Fired: true, Summary: summary}
 }
 
-// evalStaleFollowGate checks 24h..7d unanswered pending cards and >=48h stale open tasks purely in Go.
+// evalStaleFollowGate checks unclosed 24h..7d pending cards, unclosed silent
+// recent named topics (24h..14d without active workers/timers), and >=48h stale
+// open tasks purely in Go (zero tokens when empty).
 func (sp *Super) evalStaleFollowGate(now time.Time) routineSignal {
 	var summary []string
-	pending := sp.pendingWithin7Days(now)
+
+	allTopics, _, _, _ := sp.recallSnapshot(context.Background(), now)
+
+	sp.mu.Lock()
+	var closedTopics map[string]string
+	if sp.st != nil {
+		closedTopics = normalizeClosedTopics(sp.st.ClosedTopics)
+	}
+	sp.mu.Unlock()
+
+	closedByEntry := map[string]bool{}
+	closedByTopic := map[string]bool{}
+	openTopics := map[string]bool{}
+	for _, g := range allTopics {
+		tk := cleanClosedTopicKey(g.Topic)
+		if !g.Closed {
+			if tk != "" {
+				openTopics[tk] = true
+			}
+			continue
+		}
+		if tk != "" {
+			closedByTopic[tk] = true
+		}
+		if g.RootID != "" {
+			closedByEntry[g.RootID] = true
+		}
+		for _, id := range g.EntryIDs {
+			closedByEntry[id] = true
+		}
+	}
+
+	rawPending := sp.pendingWithin7Days(now)
+	var pending []PendingItem
+	stalePendingTopics := map[string]bool{}
 	staleCount := 0
-	for _, p := range pending {
+	for _, p := range rawPending {
+		tk := cleanClosedTopicKey(p.Topic)
+		if closedByEntry[p.ID] || (tk != "" && closedByTopic[tk]) {
+			continue
+		}
+		if tk != "" && !openTopics[tk] {
+			if archivedID, ok := closedTopics[tk]; ok && (archivedID == "" || idNum(p.ID) <= idNum(archivedID)) {
+				continue
+			}
+		}
+		pending = append(pending, p)
 		if now.Sub(p.At) >= 24*time.Hour {
 			staleCount++
+			if tk != "" {
+				stalePendingTopics[tk] = true
+			}
 		}
 	}
 	if staleCount > 0 {
 		summary = append(summary, fmt.Sprintf("超 24h 待拍板/待确认（%d 项）", staleCount))
 	}
-	if staleTasks := filterStaleOpenFiles(listOpenTaskMarkdown(filepath.Join(sp.memDir(), "tasks")), now.Add(-48*time.Hour)); len(staleTasks) > 0 {
+
+	type silentTopicCand struct {
+		g   SuperTopicView
+		age time.Duration
+	}
+	var silentTopics []silentTopicCand
+	for _, g := range allTopics {
+		if g.Closed || g.Topic == "" || len(g.ActiveWorkers) > 0 || g.HasWaitingTimer || g.LatestAt.IsZero() {
+			continue
+		}
+		age := now.Sub(g.LatestAt)
+		if age < 24*time.Hour || age > superTopicsRecallWindow {
+			continue
+		}
+		if stalePendingTopics[cleanClosedTopicKey(g.Topic)] {
+			continue
+		}
+		silentTopics = append(silentTopics, silentTopicCand{g: g, age: age})
+	}
+	sort.SliceStable(silentTopics, func(i, j int) bool {
+		a, b := silentTopics[i].g, silentTopics[j].g
+		if a.Pinned != b.Pinned {
+			return a.Pinned
+		}
+		if a.Unread != b.Unread {
+			return a.Unread
+		}
+		if (a.Progress != nil) != (b.Progress != nil) {
+			return a.Progress != nil
+		}
+		if !a.LatestAt.Equal(b.LatestAt) {
+			return a.LatestAt.After(b.LatestAt)
+		}
+		return idNum(a.LatestID) > idNum(b.LatestID)
+	})
+	if len(silentTopics) > 0 {
+		parts := make([]string, 0, len(silentTopics))
+		for _, c := range silentTopics {
+			ref := firstNonEmpty(c.g.FocusID, c.g.LatestID, c.g.RootID)
+			parts = append(parts, fmt.Sprintf("[%s](#%s)（%s未动）", oneLine(c.g.Topic), ref, formatAgeZH(c.age)))
+		}
+		summary = append(summary, fmt.Sprintf("未结案沉默近期话题（%d 项）：%s", len(silentTopics), joinClipNames(parts, 8)))
+	}
+
+	openTasks := listOpenTaskMarkdown(filepath.Join(sp.memDir(), "tasks"))
+	staleTasks := filterStaleOpenFiles(openTasks, now.Add(-48*time.Hour))
+	if len(staleTasks) > 0 {
 		summary = append(summary, fmt.Sprintf("超 48h 未推进任务（%d 项）：%s", len(staleTasks), joinClipNames(formatStaleFileParts(staleTasks, now), 6)))
 	}
 	if len(summary) == 0 {
 		return routineSignal{}
+	}
+	if len(openTasks) > len(staleTasks) {
+		staleSet := make(map[string]bool, len(staleTasks))
+		for _, f := range staleTasks {
+			staleSet[f.Name] = true
+		}
+		var otherNames []string
+		for _, f := range openTasks {
+			if !staleSet[f.Name] {
+				otherNames = append(otherNames, f.Name)
+			}
+		}
+		if len(otherNames) > 0 {
+			summary = append(summary, fmt.Sprintf("其他未关任务（%d 项）：%s", len(otherNames), joinClipNames(otherNames, 6)))
+		}
 	}
 	if line := formatPendingSignalLine(pending); line != "" {
 		summary = append(summary, line)
@@ -781,7 +891,7 @@ func buildRoutinePrompt(bin, kind string, now time.Time, signals []string) strin
 		fmt.Fprintf(&b, "Review 7d memory/tasks/done/, open memory/tasks/*.md, memory/notes/*.md, dreams/. Send 1 weekly review via `%s reply` (milestones, >7d stalled tasks: per item cite open pending cards or `--opt` continue/close if none, next week's priorities); stay silent if nothing substantial needs a recap.", bin)
 	case routineStaleFollow:
 		fmt.Fprintf(&b, "[Official Routine · Stale Follow-up] %s\n", stamp)
-		fmt.Fprintf(&b, "Verify whether these items still need action. If so, send 1 brief nudge via `%s reply` (%s); stay silent if resolved.", bin, routinePendingOptRule)
+		fmt.Fprintf(&b, "Close finished/one-off topics via `%s topic close` (keep live-worker/timer tasks/). Send 1 short live list (3-5 lines, `[topic](#eID)`) via `%s reply` (%s; defer: `%s timer add`); stay silent if resolved.", bin, bin, routinePendingOptRule, bin)
 	default:
 		return ""
 	}

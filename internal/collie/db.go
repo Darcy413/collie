@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -1290,6 +1291,18 @@ func loadStateWithKV(db *sql.DB, home string) (*State, map[string]string, bool, 
 			}
 		}
 	}
+	if ctv, hasClosedTopics := kv["closed_topics"]; hasClosedTopics {
+		var closed map[string]string
+		if json.Unmarshal([]byte(ctv), &closed) == nil {
+			cleaned := normalizeClosedTopics(closed)
+			st.ClosedTopics = cleaned
+			if !maps.Equal(closed, cleaned) {
+				if b, err := json.Marshal(cleaned); err == nil {
+					_, _ = db.Exec(`INSERT INTO kv(k,v) VALUES('closed_topics',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, string(b))
+				}
+			}
+		}
+	}
 
 	// Load or bootstrap kv.pending_ids, strictly pruning entries older than
 	// pendingMaxAge (24h) or already answered by a subsequent user reply in SQLite.
@@ -1713,6 +1726,8 @@ func saveStateWithChatDelete(db *sql.DB, st *State, deletedTimers []string, cach
 	putKV("pinned", js(pinned))
 	pinnedTopics := normalizePinnedTopics(st.PinnedTopics)
 	putKV("pinned_topics", js(pinnedTopics))
+	closedTopics := normalizeClosedTopics(st.ClosedTopics)
+	putKV("closed_topics", js(closedTopics))
 	pendingIDs := st.PendingIDs
 	if pendingIDs == nil {
 		pendingIDs = []string{}

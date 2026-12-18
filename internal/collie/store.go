@@ -1074,6 +1074,7 @@ type State struct {
 	Dismissed       map[string]bool    `json:"dismissed,omitempty"`
 	Pinned          []string           `json:"pinned,omitempty"`
 	PinnedTopics    []string           `json:"pinned_topics,omitempty"`
+	ClosedTopics    map[string]string  `json:"closed_topics,omitempty"`
 	PendingIDs      []string           `json:"pending_ids,omitempty"`
 	LastReadEntryID string             `json:"last_read_entry_id,omitempty"`
 	Timers          []*Timer           `json:"timers"`
@@ -1180,6 +1181,7 @@ func (st *State) nextID(prefix string) string {
 const (
 	maxPinned         = 200
 	maxPinnedTopics   = 50
+	maxClosedTopics   = 500
 	maxTrackedPending = 200
 )
 
@@ -1240,6 +1242,82 @@ func normalizePinnedTopics(raw []string) []string {
 	return out
 }
 
+// cleanClosedTopicKey normalizes a topic title (or thread root entry ID) into
+// the canonical case-insensitive key stored in kv.closed_topics, isomorphic to
+// cleanPinnedTopicName.
+func cleanClosedTopicKey(raw string) string {
+	return normalizeTopicKey(cleanPinnedTopicName(raw))
+}
+
+func maxEntryID(a, b string) string {
+	a, b = normalizeEntryIDToken(a), normalizeEntryIDToken(b)
+	if a == "" {
+		return b
+	}
+	if b == "" {
+		return a
+	}
+	na, nb := idNum(a), idNum(b)
+	if na != nb {
+		if na > nb {
+			return a
+		}
+		return b
+	}
+	if a >= b {
+		return a
+	}
+	return b
+}
+
+// normalizeClosedTopics trims/normalizes keys via cleanClosedTopicKey, keeps
+// valid entry IDs (or "" when a topic had no entries at close time), resolves
+// case collisions to the higher entry_id, and caps the map at maxClosedTopics
+// newest entries.
+func normalizeClosedTopics(raw map[string]string) map[string]string {
+	if len(raw) == 0 {
+		return map[string]string{}
+	}
+	out := make(map[string]string, min(len(raw), maxClosedTopics))
+	for k, v := range raw {
+		ck := cleanClosedTopicKey(k)
+		if ck == "" {
+			continue
+		}
+		eid := normalizeEntryIDToken(v)
+		if eid != "" && !isValidEntryID(eid) {
+			eid = ""
+		}
+		if prev, ok := out[ck]; ok {
+			out[ck] = maxEntryID(prev, eid)
+		} else {
+			out[ck] = eid
+		}
+	}
+	if len(out) > maxClosedTopics {
+		keys := make([]string, 0, len(out))
+		for k := range out {
+			keys = append(keys, k)
+		}
+		slices.SortFunc(keys, func(a, b string) int {
+			na, nb := idNum(out[a]), idNum(out[b])
+			if na != nb {
+				if na > nb {
+					return -1
+				}
+				return 1
+			}
+			return strings.Compare(a, b)
+		})
+		trimmed := make(map[string]string, maxClosedTopics)
+		for _, k := range keys[:maxClosedTopics] {
+			trimmed[k] = out[k]
+		}
+		out = trimmed
+	}
+	return out
+}
+
 func (st *State) trim() {
 	const keepTriggers, keepEntries = 600, 600
 	if n := len(st.Triggers); n > keepTriggers {
@@ -1262,6 +1340,9 @@ func (st *State) trim() {
 	}
 	if len(st.PinnedTopics) > 0 {
 		st.PinnedTopics = normalizePinnedTopics(st.PinnedTopics)
+	}
+	if len(st.ClosedTopics) > 0 {
+		st.ClosedTopics = normalizeClosedTopics(st.ClosedTopics)
 	}
 	if n := len(st.PendingIDs); n > maxTrackedPending {
 		st.PendingIDs = append([]string(nil), st.PendingIDs[n-maxTrackedPending:]...)

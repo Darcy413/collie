@@ -20,6 +20,7 @@ import (
 const (
 	topicListPath        = "/api/super/topics"
 	topicOrganizePath    = topicListPath + "/organize"
+	topicClosePath       = topicListPath + "/close"
 	defaultTopicLimit    = 50
 	topicOrganizeTimeout = 10 * time.Second
 )
@@ -30,11 +31,60 @@ type topicSummary struct {
 	Workers int        `json:"workers"`
 	Timers  int        `json:"timers"`
 	Pinned  bool       `json:"pinned"`
+	Closed  bool       `json:"closed,omitempty"`
 	LastAt  *time.Time `json:"last_at"`
 }
 
 type topicListResult struct {
 	Topics []topicSummary `json:"topics"`
+}
+
+type topicCloseRequest struct {
+	Topic  string `json:"topic"`
+	Closed *bool  `json:"closed,omitempty"`
+}
+
+type topicCloseResult struct {
+	OK      bool   `json:"ok"`
+	Topic   string `json:"topic"`
+	Closed  bool   `json:"closed"`
+	EntryID string `json:"entry_id,omitempty"`
+	Changed bool   `json:"changed"`
+}
+
+type liveTopicItem struct {
+	Topic         string     `json:"topic,omitempty"`
+	Title         string     `json:"title,omitempty"`
+	RootID        string     `json:"root_id"`
+	LatestID      string     `json:"latest_id"`
+	FocusID       string     `json:"focus_id,omitempty"`
+	LatestAt      *time.Time `json:"latest_at,omitempty"`
+	LatestRole    string     `json:"latest_role,omitempty"`
+	Pinned        bool       `json:"pinned,omitempty"`
+	Unread        bool       `json:"unread,omitempty"`
+	Stuck         bool       `json:"stuck,omitempty"`
+	PendingKind   string     `json:"pending_kind,omitempty"`
+	PendingIDs    []string   `json:"pending_ids,omitempty"`
+	ActiveWorkers []string   `json:"active_workers,omitempty"`
+	WaitingNext   *time.Time `json:"waiting_next,omitempty"`
+	TaskID        string     `json:"task_id,omitempty"`
+	TaskProgress  string     `json:"task_progress,omitempty"`
+	Signals       []string   `json:"signals,omitempty"`
+	Preview       string     `json:"preview,omitempty"`
+}
+
+type liveTaskItem struct {
+	TaskID    string    `json:"task_id"`
+	File      string    `json:"file"`
+	Title     string    `json:"title,omitempty"`
+	Topic     string    `json:"topic,omitempty"`
+	Progress  string    `json:"progress,omitempty"`
+	UpdatedAt time.Time `json:"updated_at,omitempty"`
+}
+
+type topicLiveResult struct {
+	Live          []liveTopicItem `json:"live"`
+	UnlinkedTasks []liveTaskItem  `json:"unlinked_tasks,omitempty"`
 }
 
 type topicOrganizeRequest struct {
@@ -55,6 +105,7 @@ type topicOrganizeResult struct {
 	Workers       int    `json:"workers"`
 	Timers        int    `json:"timers"`
 	Pinned        bool   `json:"pinned"`
+	Closed        bool   `json:"closed,omitempty"`
 	DryRun        bool   `json:"dry_run"`
 	MergeTarget   string `json:"merge_target,omitempty"`
 	TargetEntries int    `json:"target_entries,omitempty"`
@@ -117,14 +168,20 @@ func (req *topicOrganizeRequest) validate() error {
 }
 
 func (s *Server) superTopicList(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
 	limit := defaultTopicLimit
-	if q := r.URL.Query(); q.Has("limit") {
+	if q.Has("limit") {
 		var err error
 		limit, err = strconv.Atoi(q.Get("limit"))
 		if err != nil || limit < 1 {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "limit must be a positive integer"})
 			return
 		}
+	}
+	if live := strings.TrimSpace(strings.ToLower(q.Get("live"))); live == "1" || live == "true" {
+		res := s.sup.listLiveTopics(r.Context(), limit)
+		writeJSON(w, http.StatusOK, res)
+		return
 	}
 	topics, err := s.sup.listTopics(r.Context(), limit)
 	if err != nil {
@@ -138,7 +195,34 @@ func (s *Server) superTopicList(w http.ResponseWriter, r *http.Request) {
 var (
 	errTopicTargetNotFound = errors.New("topic target not found")
 	errTopicMergeConflict  = errors.New("target topic already exists")
+	errTopicHasActiveWork  = errors.New("topic has active work")
 )
+
+func (s *Server) superTopicClose(w http.ResponseWriter, r *http.Request) {
+	var req topicCloseRequest
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil || dec.Decode(new(json.RawMessage)) != io.EOF {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
+		return
+	}
+	wantClosed := true
+	if req.Closed != nil {
+		wantClosed = *req.Closed
+	}
+	res, err := s.sup.SetTopicClosed(r.Context(), req.Topic, wantClosed)
+	switch {
+	case errors.Is(err, errTopicRequired):
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+	case errors.Is(err, errTopicHasActiveWork):
+		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "code": "active_work"})
+	case err != nil:
+		log.Printf("close topic: %v", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not update topic closed state"})
+	default:
+		writeJSON(w, http.StatusOK, res)
+	}
+}
 
 func (s *Server) superTopicOrganize(w http.ResponseWriter, r *http.Request) {
 	var req topicOrganizeRequest
@@ -191,15 +275,19 @@ type topicItem struct {
 type topicInventory struct {
 	entries, workers, timers []topicItem
 	pins                     []string
+	closed                   map[string]string
 	liveEntries              []*Entry
 	liveWorkers              map[string]*Worker
+	waitingTimerTopics       map[string]WaitingTimerView
 }
 
 func (sp *Super) topicInventoryLocked(forSearch bool) topicInventory {
 	inv := topicInventory{
-		pins:        slices.Clone(sp.st.PinnedTopics),
-		liveEntries: make([]*Entry, 0, len(sp.st.Entries)),
-		liveWorkers: make(map[string]*Worker, len(sp.st.Workers)),
+		pins:               slices.Clone(sp.st.PinnedTopics),
+		closed:             normalizeClosedTopics(sp.st.ClosedTopics),
+		liveEntries:        make([]*Entry, 0, len(sp.st.Entries)),
+		liveWorkers:        make(map[string]*Worker, len(sp.st.Workers)),
+		waitingTimerTopics: activeWaitingTimersByTopic(sp.st),
 	}
 	for _, e := range sp.st.Entries {
 		if e != nil {
@@ -347,6 +435,40 @@ func (sp *Super) listTopics(ctx context.Context, limit int) ([]topicSummary, err
 		for i, pin := range pins {
 			if !seen[i] {
 				get(topicItem{topic: pin}).Pinned = true
+			}
+		}
+		if len(inv.closed) > 0 {
+			activeWorkersByTopic := map[string]bool{}
+			for _, w := range inv.liveWorkers {
+				if w != nil && !w.Ended && !w.Stopped && !w.Hibernating {
+					if tk := normalizeTopicKey(w.Topic); tk != "" {
+						activeWorkersByTopic[tk] = true
+					}
+				}
+			}
+			liveMaxN := map[string]int64{}
+			for _, e := range inv.liveEntries {
+				if e != nil && (e.Role == "user" || e.Role == "collie") {
+					if tk := normalizeTopicKey(e.Topic); tk != "" {
+						if n := idNum(e.ID); n > liveMaxN[tk] {
+							liveMaxN[tk] = n
+						}
+					}
+				}
+			}
+			for _, row := range byTopic {
+				tk := cleanClosedTopicKey(row.Topic)
+				if tk == "" {
+					continue
+				}
+				archivedID, ok := inv.closed[tk]
+				if !ok || activeWorkersByTopic[tk] || inv.waitingTimerTopics[tk].Topic != "" {
+					continue
+				}
+				if archivedID != "" && liveMaxN[tk] > idNum(archivedID) {
+					continue
+				}
+				row.Closed = true
 			}
 		}
 		return resolveColdTopicLastAt(query, byTopic, coldCount, coldMaxSec, liveSet, limit)
@@ -632,6 +754,8 @@ func resolveColdTopicLastAt(query topicQuery, byTopic map[string]*topicSummary, 
 type topicChanges struct {
 	entries, workers, timers map[string]bool
 	pins                     []string
+	closed                   map[string]string
+	closedChanged            bool
 	affected                 map[string]bool
 	aggs                     map[string]*topicAgg
 	mergeTarget              string
@@ -643,7 +767,7 @@ type topicChanges struct {
 }
 
 func (p topicChanges) any() bool {
-	return len(p.entries)+len(p.workers)+len(p.timers) > 0 || p.pins != nil
+	return len(p.entries)+len(p.workers)+len(p.timers) > 0 || p.pins != nil || p.closedChanged
 }
 
 func (p topicChanges) hasMergeTarget() bool {
@@ -659,6 +783,7 @@ func (p topicChanges) result(req topicOrganizeRequest) topicOrganizeResult {
 		Workers:       len(p.workers),
 		Timers:        len(p.timers),
 		Pinned:        p.pins != nil,
+		Closed:        p.closedChanged,
 		MergeTarget:   p.mergeTarget,
 		TargetEntries: p.targetEntries,
 		TargetWorkers: p.targetWorkers,
@@ -780,6 +905,7 @@ func (inv topicInventory) resolveThreadRoot(req topicOrganizeRequest, query topi
 }
 
 func (inv topicInventory) plan(req topicOrganizeRequest, query topicQuery) (topicChanges, error) {
+	origThreadRoot := req.ThreadRoot
 	resolved, err := inv.resolveThreadRoot(req, query)
 	if err != nil {
 		return topicChanges{}, err
@@ -884,6 +1010,42 @@ func (inv topicInventory) plan(req topicOrganizeRequest, query topicQuery) (topi
 		if !slices.Equal(next, inv.pins) {
 			p.pins = normalizePinnedTopics(next)
 			p.affected[normalizeTopicKey(req.From)] = true
+		}
+	}
+	if len(inv.closed) > 0 {
+		var srcClosedKeys []string
+		if fk := cleanClosedTopicKey(req.From); fk != "" && fk != toKey {
+			if _, ok := inv.closed[fk]; ok {
+				srcClosedKeys = append(srcClosedKeys, fk)
+			}
+		}
+		if rk := cleanClosedTopicKey(origThreadRoot); rk != "" && rk != toKey && !slices.Contains(srcClosedKeys, rk) {
+			if _, ok := inv.closed[rk]; ok {
+				srcClosedKeys = append(srcClosedKeys, rk)
+			}
+		}
+		if len(srcClosedKeys) > 0 {
+			nextClosed := maps.Clone(inv.closed)
+			var migratedEntryID string
+			for _, sk := range srcClosedKeys {
+				migratedEntryID = maxEntryID(migratedEntryID, nextClosed[sk])
+				delete(nextClosed, sk)
+				p.affected[sk] = true
+			}
+			if toKey != "" {
+				if existingToID, toWasClosed := inv.closed[toKey]; toWasClosed {
+					nextClosed[toKey] = maxEntryID(existingToID, migratedEntryID)
+				} else if !p.hasMergeTarget() {
+					// Pure rename of a closed topic preserves its closed state;
+					// merging a closed topic into an open topic keeps target open.
+					nextClosed[toKey] = migratedEntryID
+				}
+			}
+			nextClosed = normalizeClosedTopics(nextClosed)
+			if !maps.Equal(nextClosed, inv.closed) {
+				p.closed = nextClosed
+				p.closedChanged = true
+			}
 		}
 	}
 	if !req.DryRun {
@@ -1115,6 +1277,19 @@ func (sp *Super) writeTopicChangesLocked(tx sqlExecer, to string, p topicChanges
 			return err
 		}
 	}
+	if p.closedChanged {
+		closedMap := p.closed
+		if closedMap == nil {
+			closedMap = map[string]string{}
+		}
+		raw, err := json.Marshal(closedMap)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(upsertKVSQL, "closed_topics", string(raw)); err != nil {
+			return err
+		}
+	}
 	// The existing revision invalidates earlier pages and in-flight pagers.
 	if _, err := tx.Exec(upsertKVSQL, "chat_revision", strconv.Itoa(revision)); err != nil {
 		return err
@@ -1175,6 +1350,9 @@ func (sp *Super) publishTopicChangesLocked(to string, p topicChanges, revision i
 	if p.pins != nil {
 		sp.st.PinnedTopics = p.pins
 	}
+	if p.closedChanged {
+		sp.st.ClosedTopics = maps.Clone(p.closed)
+	}
 	if sp.saved != nil {
 		for id := range p.entries {
 			delete(sp.saved.entries, id)
@@ -1187,6 +1365,7 @@ func (sp *Super) publishTopicChangesLocked(to string, p topicChanges, revision i
 		}
 		sp.saved.topicAggs = nil
 		delete(sp.saved.kv, "pinned_topics")
+		delete(sp.saved.kv, "closed_topics")
 		delete(sp.saved.kv, "chat_revision")
 		delete(sp.saved.kv, "seq")
 		sp.saved.ensureMaps()
@@ -1201,4 +1380,371 @@ func (sp *Super) publishTopicChangesLocked(to string, p topicChanges, revision i
 	sp.st.ChatRevision = revision
 	sp.lastChatDelete = nil
 	sp.broadcastSSELocked()
+}
+
+func (sp *Super) activeTopicBlockerLocked(key string) string {
+	if sp == nil || sp.st == nil || key == "" {
+		return ""
+	}
+	names := make([]string, 0, len(sp.st.Workers))
+	for name := range sp.st.Workers {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		w := sp.st.Workers[name]
+		if w == nil || w.Ended || w.Stopped || w.Hibernating {
+			continue
+		}
+		wtk := cleanClosedTopicKey(w.Topic)
+		if wtk == "" && w.OriginEntry != "" {
+			if orig := sp.findEntryLocked(w.OriginEntry); orig != nil {
+				wtk = cleanClosedTopicKey(sp.effectiveEntryTopicDisplayLocked(orig))
+			}
+			if wtk == "" {
+				wtk = cleanClosedTopicKey(w.OriginEntry)
+			}
+		}
+		if wtk == key {
+			return "active worker " + w.Name
+		}
+	}
+	if wt, ok := activeWaitingTimersByTopic(sp.st)[key]; ok && wt.Topic != "" {
+		return "active waiting timer"
+	}
+	return ""
+}
+
+func (sp *Super) latestTopicEntryIDInMemoryLocked(key, display string) string {
+	var latestID string
+	matchByRoot := isValidEntryID(display)
+	for _, e := range sp.st.Entries {
+		if !entryInThread(e, mainThread) || (e.Role != "user" && e.Role != "collie") {
+			continue
+		}
+		if cleanClosedTopicKey(sp.effectiveEntryTopicDisplayLocked(e)) == key ||
+			(matchByRoot && (strings.EqualFold(e.ID, display) || sp.isLinkedToEntryLocked(e.ID, display))) {
+			latestID = maxEntryID(latestID, e.ID)
+		}
+	}
+	return latestID
+}
+
+func queryTopicLatestChatEntryID(ctx context.Context, db *sql.DB, spellings []string) (string, error) {
+	if db == nil || len(spellings) == 0 {
+		return "", nil
+	}
+	ph := strings.Repeat("?,", len(spellings)-1) + "?"
+	args := make([]any, 0, len(spellings)*2)
+	for _, s := range spellings {
+		args = append(args, s)
+	}
+	for _, s := range spellings {
+		args = append(args, s)
+	}
+	q := `SELECT id FROM (
+		SELECT id, n FROM entries INDEXED BY entries_topic_at
+			WHERE topic IS NOT NULL AND topic IN (` + ph + `)
+			  AND thread IN ('','chat:main') AND json_valid(data)
+			  AND json_extract(data,'$.role') IN ('user','collie')
+		UNION ALL
+		SELECT id, n FROM entries INDEXED BY entries_topic_null
+			WHERE topic IS NULL AND json_valid(data)
+			  AND json_extract(data,'$.topic') IN (` + ph + `)
+			  AND thread IN ('','chat:main')
+			  AND json_extract(data,'$.role') IN ('user','collie')
+	) ORDER BY n DESC LIMIT 1`
+	var id string
+	if err := db.QueryRowContext(ctx, q, args...).Scan(&id); err != nil && err != sql.ErrNoRows {
+		return "", err
+	}
+	return id, nil
+}
+
+// SetTopicClosed marks a topic closed (recording its latest entry_id) or
+// reopens it in kv.closed_topics, isomorphic to PinTopic. Closing refuses
+// topics with active workers or waiting timers and never modifies memory/tasks/*.md.
+func (sp *Super) SetTopicClosed(ctx context.Context, topic string, closed bool) (topicCloseResult, error) {
+	display := cleanPinnedTopicName(topic)
+	key := cleanClosedTopicKey(topic)
+	if display == "" || key == "" {
+		return topicCloseResult{}, errTopicRequired
+	}
+	if sp == nil {
+		return topicCloseResult{}, errors.New("super unavailable")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	sp.flushMu.Lock()
+	defer sp.flushMu.Unlock()
+
+	if !closed {
+		sp.mu.Lock()
+		if sp.st == nil {
+			sp.mu.Unlock()
+			return topicCloseResult{}, errors.New("state unavailable")
+		}
+		cur := normalizeClosedTopics(sp.st.ClosedTopics)
+		if _, ok := cur[key]; !ok {
+			sp.mu.Unlock()
+			return topicCloseResult{OK: true, Topic: display, Closed: false, Changed: false}, nil
+		}
+		next := maps.Clone(cur)
+		delete(next, key)
+		if sp.db == nil {
+			sp.st.ClosedTopics = next
+			sp.changedLocked()
+			sp.mu.Unlock()
+			return topicCloseResult{OK: true, Topic: display, Closed: false, Changed: true}, nil
+		}
+		sp.mu.Unlock()
+
+		err := sp.flushLocked(true, func(snap *State) {
+			snap.ClosedTopics = cloneStringMap(next)
+		}, func() {
+			sp.st.ClosedTopics = cloneStringMap(next)
+			sp.dirtyGen++
+			sp.broadcastSSELocked()
+		})
+		if err != nil {
+			return topicCloseResult{}, err
+		}
+		return topicCloseResult{OK: true, Topic: display, Closed: false, Changed: true}, nil
+	}
+
+	// Close path: verify no active work, resolve latest entry_id (RAM + cold SQLite).
+	sp.mu.Lock()
+	if sp.st == nil {
+		sp.mu.Unlock()
+		return topicCloseResult{}, errors.New("state unavailable")
+	}
+	if blocker := sp.activeTopicBlockerLocked(key); blocker != "" {
+		sp.mu.Unlock()
+		return topicCloseResult{}, fmt.Errorf("%w: %s on %q", errTopicHasActiveWork, blocker, display)
+	}
+	latestID := sp.latestTopicEntryIDInMemoryLocked(key, display)
+	rdb := sp.readDB()
+	sp.mu.Unlock()
+
+	if rdb != nil {
+		if spellings, err := topicSpellings(ctx, rdb, key); err == nil && len(spellings) > 0 {
+			if coldID, err := queryTopicLatestChatEntryID(ctx, rdb, spellings); err == nil {
+				latestID = maxEntryID(latestID, coldID)
+			}
+		}
+		if latestID == "" && isValidEntryID(display) {
+			latestID = normalizeEntryIDToken(display)
+		}
+	}
+
+	sp.mu.Lock()
+	if blocker := sp.activeTopicBlockerLocked(key); blocker != "" {
+		sp.mu.Unlock()
+		return topicCloseResult{}, fmt.Errorf("%w: %s on %q", errTopicHasActiveWork, blocker, display)
+	}
+	latestID = maxEntryID(latestID, sp.latestTopicEntryIDInMemoryLocked(key, display))
+	cur := normalizeClosedTopics(sp.st.ClosedTopics)
+	if prev, ok := cur[key]; ok && prev == latestID {
+		sp.mu.Unlock()
+		return topicCloseResult{OK: true, Topic: display, Closed: true, EntryID: latestID, Changed: false}, nil
+	}
+	next := maps.Clone(cur)
+	next[key] = latestID
+	next = normalizeClosedTopics(next)
+	if sp.db == nil {
+		sp.st.ClosedTopics = next
+		sp.changedLocked()
+		sp.mu.Unlock()
+		return topicCloseResult{OK: true, Topic: display, Closed: true, EntryID: latestID, Changed: true}, nil
+	}
+	sp.mu.Unlock()
+
+	err := sp.flushLocked(true, func(snap *State) {
+		snap.ClosedTopics = cloneStringMap(next)
+	}, func() {
+		sp.st.ClosedTopics = cloneStringMap(next)
+		sp.dirtyGen++
+		sp.broadcastSSELocked()
+	})
+	if err != nil {
+		return topicCloseResult{}, err
+	}
+	return topicCloseResult{OK: true, Topic: display, Closed: true, EntryID: latestID, Changed: true}, nil
+}
+
+// recallSnapshot builds the objective topic + 7d-pending + open-task projection
+// via topicsCache and the read-only WAL pool (zero SQLite queries on cache hit).
+// Shared by `collie topic ls --live` and `stale_follow`.
+func (sp *Super) recallSnapshot(ctx context.Context, now time.Time) ([]SuperTopicView, []PendingItem, []topicTaskRef, map[string]bool) {
+	if sp == nil {
+		return nil, nil, nil, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if now.IsZero() {
+		now = sp.now()
+	}
+	tasksSig := memoryTasksDirSig(sp.memDir())
+	taskRefs := sp.topicTaskRefs(tasksSig)
+
+	sp.mu.Lock()
+	if sp.st == nil {
+		sp.mu.Unlock()
+		return nil, nil, taskRefs, nil
+	}
+	messageState, cachedEntries := sp.snapshotMessagesLocked()
+	topicsRevision := sp.topicRevisionLocked()
+	activity := make(map[string]string, len(sp.st.Workers))
+	for _, w := range sp.st.Workers {
+		if w != nil && !w.Ended && !w.Stopped && !w.Hibernating {
+			activity[w.Name] = w.Status
+		}
+	}
+	sp.mu.Unlock()
+
+	h := indexHistory(messageState, cachedEntries)
+	groups, pending7d := sp.topicGroupsAndPending7d(ctx, messageState, topicsRevision, h, now, taskRefs, tasksSig)
+	if len(pending7d) > 0 && len(messageState.Dismissed) > 0 {
+		pending7d = slices.DeleteFunc(slices.Clone(pending7d), func(p PendingItem) bool {
+			return messageState.Dismissed[p.ID]
+		})
+	}
+	progress := sp.topicTaskProgress(ctx, taskRefs, groups, h)
+	topics, threads := projectTopicsWithBusy(groups, now, messageState, pending7d, topicBusyMap{}, activity, progress)
+	all := make([]SuperTopicView, 0, len(topics)+len(threads))
+	all = append(all, topics...)
+	all = append(all, threads...)
+	matchedTasks := map[string]bool{}
+	for _, p := range progress {
+		if p != nil && p.TaskID != "" {
+			matchedTasks[p.TaskID] = true
+		}
+	}
+	return all, pending7d, taskRefs, matchedTasks
+}
+
+func liveTopicSignalsAndRank(g SuperTopicView, now time.Time) ([]string, int) {
+	if g.Closed {
+		return nil, 99
+	}
+	var sigs []string
+	rank := 99
+	note := func(sig string, r int) {
+		sigs = append(sigs, sig)
+		if r < rank {
+			rank = r
+		}
+	}
+	if g.Stuck {
+		note("stuck", 0)
+	}
+	if g.PendingKind == "opt" {
+		note("pending:opt", 1)
+	} else if g.PendingKind == "check" {
+		note("pending:check", 2)
+	}
+	if len(g.ActiveWorkers) > 0 {
+		note("worker", 3)
+	}
+	if g.HasWaitingTimer {
+		note("waiting", 4)
+	}
+	if g.Progress != nil {
+		note("task", 5)
+	}
+	if g.Pinned {
+		note("pinned", 6)
+	}
+	if g.Unread {
+		note("unread", 7)
+	}
+	if g.Topic != "" && !g.LatestAt.IsZero() && now.Sub(g.LatestAt) <= superTopicsRecallWindow {
+		note("recent_14d", 8)
+	}
+	return sigs, rank
+}
+
+func (sp *Super) listLiveTopics(ctx context.Context, limit int) topicLiveResult {
+	now := sp.now()
+	all, _, taskRefs, matchedTasks := sp.recallSnapshot(ctx, now)
+	type rankedItem struct {
+		item liveTopicItem
+		rank int
+	}
+	var ranked []rankedItem
+	for _, g := range all {
+		sigs, rank := liveTopicSignalsAndRank(g, now)
+		if len(sigs) == 0 {
+			continue
+		}
+		it := liveTopicItem{
+			Topic:         g.Topic,
+			Title:         firstNonEmpty(g.Topic, g.Title),
+			RootID:        g.RootID,
+			LatestID:      g.LatestID,
+			FocusID:       firstNonEmpty(g.FocusID, g.LatestID, g.RootID),
+			LatestRole:    g.LatestRole,
+			Pinned:        g.Pinned,
+			Unread:        g.Unread,
+			Stuck:         g.Stuck,
+			PendingKind:   g.PendingKind,
+			PendingIDs:    slices.Clone(g.PendingIDs),
+			ActiveWorkers: slices.Clone(g.ActiveWorkers),
+			WaitingNext:   g.WaitingTimerNextRun,
+			Signals:       sigs,
+			Preview:       g.Preview,
+		}
+		if !g.LatestAt.IsZero() {
+			at := g.LatestAt.UTC()
+			it.LatestAt = &at
+		}
+		if g.Progress != nil {
+			it.TaskID = g.Progress.TaskID
+			if g.Progress.Total > 0 {
+				it.TaskProgress = fmt.Sprintf("%d/%d", g.Progress.Done, g.Progress.Total)
+			}
+		}
+		ranked = append(ranked, rankedItem{item: it, rank: rank})
+	}
+	sort.SliceStable(ranked, func(i, j int) bool {
+		if ranked[i].rank != ranked[j].rank {
+			return ranked[i].rank < ranked[j].rank
+		}
+		a, b := ranked[i].item, ranked[j].item
+		if a.LatestAt != nil && b.LatestAt != nil && !a.LatestAt.Equal(*b.LatestAt) {
+			return a.LatestAt.After(*b.LatestAt)
+		}
+		if (a.LatestAt == nil) != (b.LatestAt == nil) {
+			return a.LatestAt != nil
+		}
+		return idNum(a.LatestID) > idNum(b.LatestID)
+	})
+	if limit > 0 && len(ranked) > limit {
+		ranked = ranked[:limit]
+	}
+	live := make([]liveTopicItem, len(ranked))
+	for i, r := range ranked {
+		live[i] = r.item
+	}
+	var unlinked []liveTaskItem
+	for _, ref := range taskRefs {
+		if matchedTasks[ref.progress.TaskID] {
+			continue
+		}
+		tItem := liveTaskItem{
+			TaskID:    ref.progress.TaskID,
+			File:      ref.file,
+			Title:     ref.titleDisplay,
+			Topic:     ref.topicDisplay,
+			UpdatedAt: ref.mod.UTC(),
+		}
+		if ref.progress.Total > 0 {
+			tItem.Progress = fmt.Sprintf("%d/%d", ref.progress.Done, ref.progress.Total)
+		}
+		unlinked = append(unlinked, tItem)
+	}
+	return topicLiveResult{Live: live, UnlinkedTasks: unlinked}
 }

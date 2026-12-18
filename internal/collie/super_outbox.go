@@ -424,9 +424,13 @@ func (sp *Super) sendNotifications() {
 }
 
 // pendingMaxAge bounds unanswered quick-option prompts and standalone --check
-// cards in the active pending queue to 24 hours so stale cards fade out of
-// active badges while remaining intact in the chat stream and briefings.
-const pendingMaxAge = 24 * time.Hour
+// cards in the main-chat pending bar to 24 hours so stale cards fade out of
+// the composer bar while topic views and stale_follow keep them visible for
+// topicPendingMaxAge (7 days).
+const (
+	pendingMaxAge      = 24 * time.Hour
+	topicPendingMaxAge = 7 * 24 * time.Hour
+)
 
 // PendingItem is one active Collie message in chat:main (--opt or --check)
 // within pendingMaxAge that still awaits the human's answer or acknowledgement.

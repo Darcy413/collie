@@ -46,7 +46,7 @@ const setup = `
     }
     const fixture = projectTopicFixture({
       entries, workers: [...workers.values()], pending: snapshot.hasPending ? snapshot.pending : undefined,
-      pins: snapshot.pinned_topics?.filter((p) => typeof p === "string"), timers: snapshot.waiting_timers,
+      pins: snapshot.pinned_topics?.filter((p) => typeof p === "string"), closed: snapshot.closed_topics, timers: snapshot.waiting_timers,
       processing: Object.fromEntries(Object.entries(snapshot.msg_states || {}).map(([id, ms]) => [id, ms.state === "processing"])),
       read: snapshot.last_read_entry_id, tasks, nowMillis: Math.floor(Date.now() / 1000) * 1000,
     });

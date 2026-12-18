@@ -303,6 +303,9 @@ func (sp *Super) SpawnWithTopic(kind, cwd, task, thread, name, label, by, machin
 	if topic != "" && originEntry != "" {
 		sp.bindEntryTopicLocked(originEntry, topic)
 	}
+	if normalizeThreadID(thread) == mainThread {
+		sp.reviveClosedTopicLocked(topic, originEntry, "", true)
+	}
 	spawnRef := sp.installWorkerGenerationLocked(w)
 	if explicitOrigin == "" && (by == "" || isRouterCreatedBy(by)) {
 		if trig := sp.uniqueRunningTimerTurnTriggerLocked(); trig != nil {

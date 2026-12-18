@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"sort"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -212,6 +213,20 @@ func (s *Server) computeSuperUrgentDigest(now time.Time) superUrgentDigest {
 	for _, tp := range sp.st.PinnedTopics {
 		ph.Write([]byte(tp))
 		ph.Write([]byte{0})
+	}
+	if len(sp.st.ClosedTopics) > 0 {
+		ph.Write([]byte{2})
+		ckeys := make([]string, 0, len(sp.st.ClosedTopics))
+		for k := range sp.st.ClosedTopics {
+			ckeys = append(ckeys, k)
+		}
+		sort.Strings(ckeys)
+		for _, k := range ckeys {
+			ph.Write([]byte(k))
+			ph.Write([]byte{0})
+			ph.Write([]byte(sp.st.ClosedTopics[k]))
+			ph.Write([]byte{0})
+		}
 	}
 	copy(d.pinsHash[:], ph.Sum(nil)[:16])
 

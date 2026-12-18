@@ -32,6 +32,7 @@ func (s *Server) superRoutes(mux *http.ServeMux) {
 	api("GET "+topicListPath, s.superTopicList)
 	api("GET /api/super/topics/view", s.superTopicView)
 	api("POST "+topicOrganizePath, s.superTopicOrganize)
+	api("POST "+topicClosePath, s.superTopicClose)
 	api("POST /api/super/topics/pin", s.superTopicPin)
 	api("POST /api/chat/read", s.superMarkRead)
 	api("POST /api/chat/delete", s.superDeleteChat)
@@ -738,9 +739,16 @@ func (s *Server) superStateFromLive(ctx context.Context, live map[string]liveAge
 	} else {
 		v.TasksSig = memoryTasksDirSig(sp.memDir())
 	}
-	groups := sp.topicGroups(ctx, messageState, topicsRevision, h)
-	progress := sp.topicTaskProgress(ctx, sp.topicTaskRefs(v.TasksSig), groups, h)
-	v.Topics, v.Threads = projectTopicsWithBusy(groups, now, messageState, v.Pending, topicBusy, activity, progress)
+	taskRefs := sp.topicTaskRefs(v.TasksSig)
+	groups, pending7d := sp.topicGroupsAndPending7d(ctx, messageState, topicsRevision, h, now, taskRefs, v.TasksSig)
+	if len(pending7d) > 0 && len(messageState.Dismissed) > 0 {
+		pending7d = slices.DeleteFunc(slices.Clone(pending7d), func(p PendingItem) bool {
+			return messageState.Dismissed[p.ID]
+		})
+	}
+	progress := sp.topicTaskProgress(ctx, taskRefs, groups, h)
+	topicPending := mergeTopicPending(v.Pending, pending7d, now)
+	v.Topics, v.Threads = projectTopicsWithBusy(groups, now, messageState, topicPending, topicBusy, activity, progress)
 	v.Router.QuotaKind = s.resolveRouterQuotaKind(activeRouterKind, effEngineOverrides)
 	if v.Router.ContextWindow <= 0 {
 		if cfgWin := s.resolveConfiguredRouterWindow(activeRouterKind, v.Router.Model, effEngineOverrides, effAskPermissions).effectiveWindow(); cfgWin > 0 {
@@ -773,6 +781,7 @@ type superStateRev struct {
 	timersLen            int
 	pinnedLen            int
 	pinnedTopicsLen      int
+	closedTopicsLen      int
 	dismissedLen         int
 	pendingIDsLen        int
 	paused               bool
@@ -922,6 +931,7 @@ func (s *Server) computeSuperStateRev(allWorkers bool, tasksSig string, liveDige
 		rev.timersLen = len(sp.st.Timers)
 		rev.pinnedLen = len(sp.st.Pinned)
 		rev.pinnedTopicsLen = len(sp.st.PinnedTopics)
+		rev.closedTopicsLen = len(sp.st.ClosedTopics)
 		rev.dismissedLen = len(sp.st.Dismissed)
 		rev.pendingIDsLen = len(sp.st.PendingIDs)
 		rev.paused = sp.st.Settings.Paused

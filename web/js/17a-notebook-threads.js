@@ -152,7 +152,19 @@
       return out;
     };
     const pendingById = new Map(activePending().map((p) => [p.id, pendingKindOf(p)]));
-    const pendingKey = [...pendingById].map(([id, kind]) => id + ":" + kind).join(",");
+    const supPendingIds = new Set((sup.pending || []).map((p) => p?.id).filter(Boolean));
+    const entriesForPending = pendingSays.length ? chatEntries() : sup.entries;
+    const isTopicPendingIdOpen = (id) => {
+      if (!id || isPendingChatDelete(id)) return false;
+      if (supPendingIds.has(id)) return pendingById.has(id);
+      return !optimisticallyResolved(id, entriesForPending);
+    };
+    const localPendingResKey = [
+      dismissedLocal.size ? [...dismissedLocal].join(",") : "",
+      pickedReplyOpts.size ? [...pickedReplyOpts.keys()].join(",") : "",
+      pendingSays.length ? String(pendingSays[pendingSays.length - 1]?._localId || pendingSays.length) : "",
+    ].join(";");
+    const pendingKey = [...pendingById].map(([id, kind]) => id + ":" + kind).join(",") + "|" + localPendingResKey;
     const activeWorkersKey = topics.map((t) => (t?.active_workers || []).map((n) => {
       const w = workerByName.get(n);
       const a = agentByName.get(n);
@@ -174,14 +186,16 @@
     for (const topic of topics) {
       if (!topic?.root_id || isPendingChatDelete(topic.latest_id || topic.root_id)) continue;
       const th = topicThread(topic, empty);
-      const unread = isTopicVisuallyUnread(th, topic);
-      let pendingKind = topic.pending_kind || "", pendingTargetId = topic.focus_id || "";
-      if (topic.stuck || !pendingById.has(pendingTargetId)) {
+      const isClosed = !!topic.closed;
+      const unread = !isClosed && isTopicVisuallyUnread(th, topic);
+      let pendingKind = isClosed ? "" : (topic.pending_kind || ""), pendingTargetId = isClosed ? "" : (topic.focus_id || "");
+      if (!isClosed && (topic.stuck || !pendingTargetId || !isTopicPendingIdOpen(pendingTargetId))) {
         // Select the next published decision if this one was just resolved locally.
         pendingKind = pendingTargetId = "";
         for (const id of topic.pending_ids || []) {
-          const kind = pendingById.get(id);
-          if (!kind || (pendingKind === "opt" && kind !== "opt")) continue;
+          if (!isTopicPendingIdOpen(id)) continue;
+          const kind = pendingById.get(id) || topic.pending_kind || "check";
+          if (pendingKind === "opt" && kind !== "opt") continue;
           pendingKind = kind;
           pendingTargetId = id;
         }
@@ -200,7 +214,7 @@
       const isStub = th.totalCount < 3 && !inProgress && !progress;
       if (isStub && !unread && !th.topic && !isPinned) continue;
       const latestAt = toValidTs(th.latest?.at);
-      const recent = !isStub && latestAt > 0 && now - latestAt <= recentMs;
+      const recent = !isClosed && !isStub && latestAt > 0 && now - latestAt <= recentMs;
       if (recent) {
         const expiry = latestAt + recentMs;
         _nextTopicRecentExpireAt = Math.min(_nextTopicRecentExpireAt || expiry, expiry);
@@ -208,7 +222,7 @@
       const tier = hasBlockedWorker ? 0 : pending ? 1 : hasActiveWorker || hasCollieBusy ? 2
         : unread && !isStub ? 3 : unread ? 3.5 : hasWaitingTimer ? 4
           : progress && progress.done < progress.total ? 5 : recent ? 5.5 : progress ? 6 : isStub ? 8 : 7;
-      allRows.push({ th, tier, isPinned, isStub, pending, pendingKind, unread, hasCollieBusy,
+      allRows.push({ th, tier, isClosed, isPinned, isStub, pending, pendingKind, unread, hasCollieBusy,
         hasBlockedWorker, hasActiveWorker, activeWorkers, hasWaitingTimer, waitingTimerNextRun, latestAt,
         isRecentlyActive: recent, inProgress, progress,
         urgentTargetId: (hasBlockedWorker ? topic.focus_id : pendingTargetId) || th.latest.id || th.rootId,
@@ -225,17 +239,20 @@
         title, fullTitle: title, latest: { id: pin.root_id || "" }, _pinKey: keys[0] };
       allRows.push({ th, tier: 7, isPinned: true, pinnedFallback: true });
     }
-    allRows.sort((a, b) => Number(b.isPinned) - Number(a.isPinned) || a.tier - b.tier
+    allRows.sort((a, b) => Number(b.isPinned && !b.isClosed) - Number(a.isPinned && !a.isClosed)
+      || Number(a.isClosed) - Number(b.isClosed)
+      || a.tier - b.tier
       || (b.latestAt || 0) - (a.latestAt || 0)
       || entryIdNum(b.th.latest?.id) - entryIdNum(a.th.latest?.id));
     const isActive = (r) => r.isPinned || r.inProgress || r.progress || r.unread || r.isRecentlyActive;
-    const activeRows = allRows.filter(isActive);
+    const isActiveOpen = (r) => !r.isClosed && isActive(r);
+    const activeRows = allRows.filter(isActiveOpen);
     const thCntEl = $("#np-threads-cnt");
     if (thCntEl) thCntEl.textContent = activeRows.length > 0 ? String(activeRows.length) : "";
-    const inactiveRows = allRows.filter((r) => !isActive(r));
-    const stuckRowsCount = allRows.filter((r) => r.hasBlockedWorker).length;
-    const pendingRowsCount = allRows.filter((r) => r.pending).length;
-    const unreadRowsCount = allRows.filter((r) => r.unread).length;
+    const inactiveRows = allRows.filter((r) => !isActiveOpen(r));
+    const stuckRowsCount = activeRows.filter((r) => r.hasBlockedWorker).length;
+    const pendingRowsCount = activeRows.filter((r) => r.pending).length;
+    const unreadRowsCount = activeRows.filter((r) => r.unread).length;
     _hasAnyTopicUnread = unreadRowsCount > 0;
     _nbTopicStuckRows = stuckRowsCount;
     _nbTopicPendingRows = pendingRowsCount;
@@ -287,7 +304,7 @@
       return;
     }
     const renderRow = (r, foldPreview) => {
-      const { th, isPinned, isStub, pending, pendingKind, urgentTargetId, unread,
+      const { th, isClosed, isPinned, isStub, pending, pendingKind, urgentTargetId, unread,
         hasActiveWorker, activeWorkers, hasBlockedWorker, hasCollieBusy, hasWaitingTimer, waitingTimerNextRun,
         inProgress, pinnedFallback, progress } = r;
       const isAct = !!th.rootId && activeThreadRoot === th.rootId, stuck = !!hasBlockedWorker;
@@ -296,7 +313,7 @@
       const collieBusyTone = hasCollieBusy
         ? (routerHealthKey === "stuck" ? "stuck" : routerHealthKey === "slow" ? "slow" : "busy")
         : "";
-      const dotCls = stuck ? "is-stuck" : pending ? "is-attn"
+      const dotCls = isClosed ? "is-idle" : stuck ? "is-stuck" : pending ? "is-attn"
         : hasCollieBusy ? (collieBusyTone === "stuck" ? "is-collie-stuck" : collieBusyTone === "slow" ? "is-collie-slow" : "is-collie-busy")
         : hasActiveWorker ? "is-worker" : unread ? "is-unread" : hasWaitingTimer ? "is-waiting" : inProgress ? "" : "is-idle";
       const urgentCue = notebookUrgentCue(stuck, pendingKind);
@@ -336,7 +353,7 @@
               : "";
       const hasProgress = !!(progress && progress.total > 0);
       const taskRingState = (hasActiveWorker || hasCollieBusy || (progress?.doing || 0) > 0) ? "active" : "idle";
-      const showProgressRing = !!(hasProgress && !stuck && !pending && !unreadCueActive && collieBusyTone !== "stuck");
+      const showProgressRing = !!(hasProgress && !isClosed && !stuck && !pending && !unreadCueActive && collieBusyTone !== "stuck");
       const leadHtml = showProgressRing
         ? `<span class="th-pop-dot np-task-compact-dot${dotCls ? " " + dotCls : ""}" aria-hidden="true"></span>${taskRingSVG(progress.done || 0, progress.doing || 0, progress.total, taskRingState, hasActiveWorker)}${srPrefix ? `<span class="visually-hidden">${esc(srPrefix)}</span>` : ""}`
         : `<span class="th-pop-dot${dotCls ? " " + dotCls : ""}" aria-hidden="true"></span>${srPrefix ? `<span class="visually-hidden">${esc(srPrefix)}</span>` : ""}`;
@@ -389,9 +406,9 @@
       // Alignment polish: place subtle pinned thumbtack AFTER the title so ALL topic titles align on the exact same left edge.
       const pinMarkHtml = isPinned ? `<span class="th-pin-mark" aria-hidden="true">${ICON_TOPIC_PIN_FILLED}</span>` : "";
 
-      const cls = `th-pop-item${isAct ? " active" : ""}${stuck ? " is-stuck" : ""}${pending ? ` is-pending is-pending-${pendingKind}` : ""}${hasCollieBusy && !pending && !stuck ? " is-collie-busy" : ""}${unread && !pending && !stuck ? " is-unread" : ""}${waitingCueActive && !unread ? " is-waiting" : ""}${(isPinned || inProgress || progress || unread) ? " is-active" : " is-inactive"}${progress ? " has-task" : ""}`;
+      const cls = `th-pop-item${isAct ? " active" : ""}${stuck ? " is-stuck" : ""}${pending ? ` is-pending is-pending-${pendingKind}` : ""}${hasCollieBusy && !pending && !stuck ? " is-collie-busy" : ""}${unread && !pending && !stuck ? " is-unread" : ""}${waitingCueActive && !unread ? " is-waiting" : ""}${(!isClosed && (isPinned || inProgress || progress || unread)) ? " is-active" : " is-inactive"}${progress ? " has-task" : ""}`;
       const rowAttrs = `data-th-pick="${esc(th.rootId)}"${progress?.task_id ? ` data-np-task="${esc(progress.task_id)}"` : ""}`;
-      const rowMetaAttrs = `${th.rootId ? ` data-th-latest="${esc(entryKey(th.latest))}" data-th-focus="${esc(urgentTargetId || entryKey(th.latest))}"` : ""}${stuck ? ' data-th-stuck="1"' : ""}${pending ? ` data-th-pending="1" data-th-pending-kind="${pendingKind}"` : ""}${hasCollieBusy ? ' data-th-collie-busy="1"' : ""}${hasWaitingTimer ? ' data-th-waiting="1"' : ""}${waitingTimerNextRun ? ` data-th-waiting-next="${esc(waitingTimerNextRun)}"` : ""}${unread ? ' data-th-unread="1"' : ""}${inProgress ? ' data-th-active="1"' : ""}${isStub ? ' data-th-stub="1"' : ""}${isPinned ? ' data-th-pinned="1"' : ""}${pinnedFallback ? ' data-th-pinned-fallback="1"' : ""}${cleanRowTopic ? ` data-th-topic="${esc(cleanRowTopic)}"` : ""}`;
+      const rowMetaAttrs = `${th.rootId ? ` data-th-latest="${esc(entryKey(th.latest))}" data-th-focus="${esc(urgentTargetId || entryKey(th.latest))}"` : ""}${stuck ? ' data-th-stuck="1"' : ""}${pending ? ` data-th-pending="1" data-th-pending-kind="${pendingKind}"` : ""}${hasCollieBusy ? ' data-th-collie-busy="1"' : ""}${hasWaitingTimer ? ' data-th-waiting="1"' : ""}${waitingTimerNextRun ? ` data-th-waiting-next="${esc(waitingTimerNextRun)}"` : ""}${unread ? ' data-th-unread="1"' : ""}${inProgress ? ' data-th-active="1"' : ""}${isStub ? ' data-th-stub="1"' : ""}${isClosed ? ' data-th-closed="1"' : ""}${isPinned ? ' data-th-pinned="1"' : ""}${pinnedFallback ? ' data-th-pinned-fallback="1"' : ""}${cleanRowTopic ? ` data-th-topic="${esc(cleanRowTopic)}"` : ""}`;
       const baseRowTitleTip = (pinnedFallback && !th.rootId)
         ? tx("notes.pinnedFallbackTip", "{title} · 点击查找历史对话", { title: dispTitle })
         : dispFullTitle;

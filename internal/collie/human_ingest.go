@@ -46,7 +46,7 @@ func (sp *Super) stageHumanWriteLocked() *Super {
 		Triggers: sp.st.Triggers,
 		Entries:  make([]*Entry, len(sp.st.Entries), len(sp.st.Entries)+1),
 		Threads:  maps.Clone(sp.st.Threads), Workers: sp.st.Workers,
-		Pinned: sp.st.Pinned, PendingIDs: slices.Clone(sp.st.PendingIDs),
+		Pinned: sp.st.Pinned, ClosedTopics: maps.Clone(sp.st.ClosedTopics), PendingIDs: slices.Clone(sp.st.PendingIDs),
 		Dismissed: maps.Clone(sp.st.Dismissed), LastReadEntryID: sp.st.LastReadEntryID,
 		offWindowAcks: maps.Clone(sp.st.offWindowAcks), routerKV: maps.Clone(sp.st.routerKV),
 	}
@@ -112,6 +112,9 @@ func (sp *Super) appendHumanLocked(e *Entry) {
 	e.ID = sp.st.nextID("e")
 	e.At = time.Now()
 	sp.st.Entries = append(sp.st.Entries, e)
+	if entryInThread(e, mainThread) && (e.Role == "user" || e.Role == "collie") {
+		sp.reviveClosedTopicForEntryLocked(e)
+	}
 }
 
 func humanKeyExists(ctx context.Context, db *sql.DB, key humanKey) (bool, error) {
@@ -240,6 +243,15 @@ func (sp *Super) writeHumanReceipt(tx sqlExecer, next *Super, key humanKey) (boo
 			}
 		}
 	}
+	if !maps.Equal(next.st.ClosedTopics, sp.st.ClosedTopics) {
+		raw, err := json.Marshal(normalizeClosedTopics(next.st.ClosedTopics))
+		if err != nil {
+			return false, err
+		}
+		if err := execOneChangedRow(tx, upsertKVSQL, "closed_topics", string(raw)); err != nil {
+			return false, err
+		}
+	}
 	return true, nil
 }
 
@@ -288,6 +300,7 @@ func (sp *Super) commitHumanWriteLocked(ctx context.Context, next *Super, key hu
 	sp.st.Triggers = append(sp.st.Triggers, h.triggers...)
 	maps.Copy(sp.st.Threads, h.threads)
 	sp.st.PendingIDs, sp.st.Dismissed = next.st.PendingIDs, next.st.Dismissed
+	sp.st.ClosedTopics = next.st.ClosedTopics
 	sp.st.Seq, sp.st.LastReadEntryID = next.st.Seq, next.st.LastReadEntryID
 	sp.st.routerKV, sp.st.offWindowAcks = next.st.routerKV, next.st.offWindowAcks
 	sp.dreamSkills, sp.dreamSkillsLoaded = next.dreamSkills, next.dreamSkillsLoaded
@@ -305,7 +318,7 @@ func (sp *Super) commitHumanWriteLocked(ctx context.Context, next *Super, key hu
 			delete(sp.saved.threads, id)
 			delete(sp.saved.search, "thread:"+id)
 		}
-		for _, key := range []string{"seq", "pending_ids", "dismissed", "last_read_entry_id", kvRouterMissedEntriesKey, kvRouterBlockedTriggersKey, dreamSkillSuggestionsKVKey} {
+		for _, key := range []string{"seq", "pending_ids", "dismissed", "closed_topics", "last_read_entry_id", kvRouterMissedEntriesKey, kvRouterBlockedTriggersKey, dreamSkillSuggestionsKVKey} {
 			delete(sp.saved.kv, key)
 		}
 	}

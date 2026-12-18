@@ -322,6 +322,9 @@ func (sp *Super) publishPeerReceiptLocked(r peerReceipt) {
 		live.Entry = r.entry.ID
 	}
 	sp.st.Entries = append(sp.st.Entries, r.entry)
+	if entryInThread(r.entry, mainThread) && (r.entry.Role == "user" || r.entry.Role == "collie") {
+		sp.reviveClosedTopicForEntryLocked(r.entry)
+	}
 	if r.notifySummary != "" && sp.queueNotifyWithOriginLocked("event", r.notifySummary, "info", nil, false, false) {
 		sp.notifyBuf[len(sp.notifyBuf)-1].entryID = r.entry.ID
 	}

@@ -101,7 +101,7 @@ const serveUsageHeader = "usage: collie [serve] [flags]                 run the 
 	"       collie prefs get|set …                read or update synced UI appearance & copy preferences\n" +
 	"       collie pin [ls|--off|--topic|dismiss] …  pin/unpin messages or topics, or dismiss pending reminders\n" +
 	"       collie dismiss [--all] [--thread ID] [<entry-id> ...]  dismiss pending reminders\n" +
-	"       collie topic ls|mv|set …                list, merge, or reclassify topics\n" +
+	"       collie topic ls|close|reopen|mv|set …   list, close/reopen, merge, or reclassify topics\n" +
 	"       collie quota [--machine M|--all] [--agent K] [--sync] [--json]  show subscription quota (read-only)\n" +
 	"       collie engines [ls|models <kind>] [--json]  inspect installed engines and models (read-only)\n" +
 	"       collie rename show|assistant|hub|machine|device …  view or update safe display names/aliases\n" +

@@ -2,6 +2,7 @@ package collie
 
 import (
 	"context"
+	"database/sql"
 	"regexp"
 	"slices"
 	"sort"
@@ -349,6 +350,7 @@ func (sp *Super) bindEntryTopicWithRecedeLocked(eid, topic string, allowRecede b
 			}
 		}
 		sp.markDirtyLocked()
+		sp.reviveClosedTopicLocked(topic, "", cp.ID, false)
 		if allowRecede && cp.Role == "user" && cp.Re == nil {
 			sp.recedeAdjacentOptionForEntryLocked(cp.ID)
 		}
@@ -361,6 +363,7 @@ func (sp *Super) bindEntryTopicWithRecedeLocked(eid, topic string, allowRecede b
 			}
 			e.Topic = topic
 			_ = upsertEntryPinned(sp.db, e, sp.pinnedSetLocked())
+			sp.reviveClosedTopicLocked(topic, "", e.ID, false)
 			sp.markDirtyLocked()
 			if sp.entryCache != nil {
 				if _, ok := sp.entryCache[eid]; ok {
@@ -994,6 +997,7 @@ type SuperTopicView struct {
 	HasWaitingTimer     bool                       `json:"has_waiting_timer,omitempty"`
 	WaitingTimerNextRun *time.Time                 `json:"waiting_timer_next_run,omitempty"`
 	Pinned              bool                       `json:"pinned"`
+	Closed              bool                       `json:"closed,omitempty"`
 	Unread              bool                       `json:"unread"` // relative to the shared main-chat cursor
 	EntryIDs            []string                   `json:"entry_ids,omitempty"`
 	ParentIDs           map[string]string          `json:"parent_ids,omitempty"`
@@ -1053,42 +1057,160 @@ type topicRevision struct {
 	entryCount int // a successful flush may trim the window without a write
 }
 
-type superTopicsCache struct {
-	revision topicRevision
-	groups   []SuperTopicView
-	builds   uint64
-	tasksSig string
-	tasks    []topicTaskRef
+type topicWindowCacheKey struct {
+	revision  topicRevision
+	tasksSig  string
+	pinsSig   string
+	closedSig string
 }
+
+type superTopicsCache struct {
+	revision  topicRevision
+	key       topicWindowCacheKey
+	groups    []SuperTopicView
+	pending7d []PendingItem
+	builds    uint64
+	tasksSig  string
+	tasks     []topicTaskRef
+}
+
+const (
+	superTopicsRecallWindow = 14 * 24 * time.Hour
+	maxColdRecallTopics     = 120
+)
 
 func (sp *Super) topicRevisionLocked() topicRevision {
 	return topicRevision{sp.dirtyGen, sp.st.ChatRevision, len(sp.st.Entries)}
 }
 
+func topicPinsSignature(raw []string) string {
+	pins := normalizePinnedTopics(raw)
+	if len(pins) == 0 {
+		return ""
+	}
+	return strings.Join(pins, "\x00")
+}
+
+func topicClosedSignature(raw map[string]string) string {
+	closed := normalizeClosedTopics(raw)
+	if len(closed) == 0 {
+		return ""
+	}
+	keys := make([]string, 0, len(closed))
+	for k := range closed {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var b strings.Builder
+	for i, k := range keys {
+		if i > 0 {
+			b.WriteByte(0)
+		}
+		b.WriteString(k)
+		b.WriteByte('=')
+		b.WriteString(closed[k])
+	}
+	return b.String()
+}
+
 func (sp *Super) topicGroups(ctx context.Context, st *State, revision topicRevision, h historySnapshot) []SuperTopicView {
-	sp.topicsMu.Lock()
-	defer sp.topicsMu.Unlock()
-	cache := &sp.topicsCache
-	if cache.builds != 0 && cache.revision == revision {
-		return cache.groups
-	}
-	entries, err := sp.topicWindowEntries(ctx, st, h)
-	groups := buildTopicGroups(entries, st.Workers)
-	if err == nil {
-		cache.revision, cache.groups = revision, groups
-		cache.builds++
-	}
+	groups, _ := sp.topicGroupsAndPending7d(ctx, st, revision, h, sp.now(), nil, "")
 	return groups
 }
 
-// Include cold roots and still-tracked decisions from legacy SQLite history.
-// Ordinary snapshots only walk references out of the working set.
-func (sp *Super) topicWindowEntries(ctx context.Context, st *State, h historySnapshot) ([]*Entry, error) {
+// topicGroupsAndPending7d builds (or reuses from topicsCache) both the topic
+// graph and the 7-day unanswered pending list. When the cache key is unchanged
+// (dirtyGen, chatRevision, entryCount, and when backed by SQLite, tasks/pins/
+// closed signatures), it performs zero SQLite queries.
+func (sp *Super) topicGroupsAndPending7d(ctx context.Context, st *State, revision topicRevision, h historySnapshot, now time.Time, tasks []topicTaskRef, tasksSig string) ([]SuperTopicView, []PendingItem) {
+	rdb := sp.readDB()
+	key := topicWindowCacheKey{revision: revision}
+	if rdb != nil {
+		key.tasksSig = tasksSig
+		key.pinsSig = topicPinsSignature(st.PinnedTopics)
+		key.closedSig = topicClosedSignature(st.ClosedTopics)
+	}
+	sp.topicsMu.Lock()
+	defer sp.topicsMu.Unlock()
+	cache := &sp.topicsCache
+	if cache.builds != 0 && cache.key == key {
+		return cache.groups, filterPendingByMaxAge(cache.pending7d, now, topicPendingMaxAge)
+	}
+	entries, err := sp.topicWindowEntries(ctx, st, h, now, tasks)
+	groups := buildTopicGroups(entries, st.Workers)
+	snap := State{
+		Entries:    entries,
+		Dismissed:  st.Dismissed,
+		Workers:    st.Workers,
+		PendingIDs: st.PendingIDs,
+	}
+	pendingAll, _ := pendingForThread(&snap, mainThread, time.Time{}, 0, func(id string) *Entry { return h.entries[id] })
+	if err == nil {
+		cache.revision, cache.key = revision, key
+		cache.groups, cache.pending7d = groups, pendingAll
+		cache.builds++
+	}
+	return groups, filterPendingByMaxAge(pendingAll, now, topicPendingMaxAge)
+}
+
+func filterPendingByMaxAge(items []PendingItem, now time.Time, maxAge time.Duration) []PendingItem {
+	if len(items) == 0 {
+		return nil
+	}
+	if now.IsZero() || maxAge <= 0 {
+		return slices.Clone(items)
+	}
+	var out []PendingItem
+	for _, p := range items {
+		if !p.At.IsZero() && now.Sub(p.At) > maxAge {
+			continue
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+func mergeTopicPending(base24h, pending7d []PendingItem, now time.Time) []PendingItem {
+	if len(pending7d) == 0 {
+		return base24h
+	}
+	seen := make(map[string]bool, len(base24h)+len(pending7d))
+	out := make([]PendingItem, 0, len(base24h)+len(pending7d))
+	for _, p := range pending7d {
+		if p.ID == "" || seen[p.ID] {
+			continue
+		}
+		if !now.IsZero() && !p.At.IsZero() && now.Sub(p.At) > topicPendingMaxAge {
+			continue
+		}
+		seen[p.ID] = true
+		out = append(out, p)
+	}
+	for _, p := range base24h {
+		if p.ID == "" || seen[p.ID] {
+			continue
+		}
+		seen[p.ID] = true
+		out = append(out, p)
+	}
+	return out
+}
+
+// Include cold roots, 7-day open pending cards, 14-day unclosed named topics,
+// pinned topics, active waiting-timer topics, and open memory/tasks/*.md linked
+// topics from the read-only SQLite WAL pool.
+func (sp *Super) topicWindowEntries(ctx context.Context, st *State, h historySnapshot, now time.Time, tasks []topicTaskRef) ([]*Entry, error) {
 	entries := st.Entries
 	rdb := sp.readDB()
 	if rdb == nil {
 		return entries, nil
 	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+
+	seen := make(map[string]bool, len(entries))
+	inMemChatTopics := make(map[string]bool)
 	roots := slices.Clone(st.PendingIDs)
 	for _, w := range st.Workers {
 		if w != nil && !w.Ended && !w.Stopped {
@@ -1096,8 +1218,16 @@ func (sp *Super) topicWindowEntries(ctx context.Context, st *State, h historySna
 		}
 	}
 	for _, e := range entries {
+		if e != nil && e.ID != "" {
+			seen[e.ID] = true
+		}
 		if !entryInThread(e, mainThread) {
 			continue
+		}
+		if e.Role == "user" || e.Role == "collie" {
+			if tk := normalizeTopicKey(e.Topic); tk != "" {
+				inMemChatTopics[tk] = true
+			}
 		}
 		if e.Role == "event" {
 			if w := st.Workers[e.Ref]; w != nil {
@@ -1112,39 +1242,249 @@ func (sp *Super) topicWindowEntries(ctx context.Context, st *State, h historySna
 			roots = append(roots, w.OriginEntry)
 		}
 	}
-	seen := make(map[string]bool, len(entries))
-	for _, e := range entries {
-		if e != nil {
-			seen[e.ID] = true
+
+	wantedColdTopics := map[string]bool{}
+	for _, pin := range normalizePinnedTopics(st.PinnedTopics) {
+		if isValidEntryID(pin) {
+			roots = append(roots, pin)
+		} else if tk := normalizeTopicKey(pin); tk != "" {
+			wantedColdTopics[tk] = true
 		}
 	}
+	waitingTimerTopics := activeWaitingTimersByTopic(st)
+	for tk := range waitingTimerTopics {
+		wantedColdTopics[tk] = true
+	}
+
+	// Pull references from all open memory/tasks/*.md files (including files
+	// without [ ] checkboxes).
+	if len(tasks) > 0 {
+		var triggerIDs []string
+		for _, task := range tasks {
+			roots = append(roots, task.entries...)
+			triggerIDs = append(triggerIDs, task.triggers...)
+			if task.topic != "" {
+				wantedColdTopics[task.topic] = true
+			} else if task.title != "" {
+				wantedColdTopics[task.title] = true
+			}
+			for _, tok := range task.workers {
+				if w := st.Workers[tok]; w != nil {
+					if w.OriginEntry != "" {
+						roots = append(roots, w.OriginEntry)
+					}
+					if tk := normalizeTopicKey(w.Topic); tk != "" {
+						wantedColdTopics[tk] = true
+					}
+				}
+			}
+		}
+		if len(triggerIDs) > 0 {
+			if err := h.loadTriggers(ctx, rdb, triggerIDs); err == nil {
+				for _, tid := range triggerIDs {
+					if tr := h.triggers[tid]; tr != nil && normalizeThreadID(tr.Thread) == mainThread {
+						if eid := firstNonEmpty(tr.Entry, chatTriggerEntryID(tr)); eid != "" {
+							roots = append(roots, eid)
+						}
+					}
+				}
+			}
+		}
+	}
+
+	// 1) Collect cold 7-day unanswered pending cards (--opt / --check) and walk
+	// their forward reply descendants so already-answered cards never resurrect.
+	pendingSince := now.Add(-topicPendingMaxAge).Unix() - 1
+	pendingCandIDs, err := queryColdPendingCandidateIDs(ctx, rdb, pendingSince, seen, st.Dismissed)
+	if err != nil {
+		return entries, err
+	}
+	roots = append(roots, pendingCandIDs...)
+
 	var cold []*Entry
-	for depth := 0; len(roots) > 0 && depth < 64; depth++ {
-		if err := h.loadEntries(ctx, rdb, roots, st.offWindowAcks); err != nil {
+	walkAncestors := func(seed []string) error {
+		cur := seed
+		for depth := 0; len(cur) > 0 && depth < 64; depth++ {
+			if err := h.loadEntries(ctx, rdb, cur, st.offWindowAcks); err != nil {
+				return err
+			}
+			var next []string
+			for _, id := range cur {
+				e := h.entries[id]
+				if seen[id] || e == nil || !entryInThread(e, mainThread) {
+					continue
+				}
+				seen[id] = true
+				cold = append(cold, e)
+				if e.Re != nil {
+					next = append(next, e.Re.Entry)
+					if w := st.Workers[e.Re.Worker]; w != nil {
+						next = append(next, w.OriginEntry)
+					}
+				}
+				if e.Role == "event" {
+					if w := st.Workers[e.Ref]; w != nil {
+						next = append(next, w.OriginEntry)
+					}
+				}
+			}
+			cur = next
+		}
+		return nil
+	}
+	if err := walkAncestors(roots); err != nil {
+		return entries, err
+	}
+
+	// Walk forward descendants for cold pending candidates (and off-window
+	// st.PendingIDs) via entries_reply_target so cold user replies resolve them.
+	if len(pendingCandIDs) > 0 {
+		descIDs, err := queryReplyDescendantIDs(ctx, rdb, pendingCandIDs)
+		if err != nil {
 			return entries, err
 		}
-		var next []string
-		for _, id := range roots {
-			e := h.entries[id]
-			if seen[id] || e == nil || !entryInThread(e, mainThread) {
-				continue
-			}
-			seen[id] = true
-			cold = append(cold, e)
-			if e.Re != nil {
-				next = append(next, e.Re.Entry)
-				if w := st.Workers[e.Re.Worker]; w != nil {
-					next = append(next, w.OriginEntry)
-				}
-			}
-			if e.Role == "event" {
-				if w := st.Workers[e.Ref]; w != nil {
-					next = append(next, w.OriginEntry)
+		if err := walkAncestors(descIDs); err != nil {
+			return entries, err
+		}
+		lookup := func(id string) *Entry { return h.entries[id] }
+		for _, id := range pendingCandIDs {
+			if e := h.entries[id]; e != nil {
+				if tk := normalizeTopicKey(effectiveEntryTopicDisplay(e, st.Workers, lookup)); tk != "" {
+					wantedColdTopics[tk] = true
 				}
 			}
 		}
-		roots = next
 	}
+
+	// 2) Supplement near-14-day unclosed explicit named topics + any wanted cold
+	// topics (pinned, waiting timer, 7d pending, open tasks) using the covering
+	// entries_topic_at index. Load at most 3 anchor entries per cold topic
+	// (earliest + latest 2) so payload & query cost remain O(topics).
+	closedTopics := normalizeClosedTopics(st.ClosedTopics)
+	activeWorkerTopics := map[string]bool{}
+	for _, w := range st.Workers {
+		if w != nil && !w.Ended && !w.Stopped && !w.Hibernating {
+			if tk := normalizeTopicKey(w.Topic); tk != "" {
+				activeWorkerTopics[tk] = true
+			}
+		}
+	}
+
+	recallSince := now.Add(-superTopicsRecallWindow).Unix() - 1
+	recentSpellings, recentOrder, err := queryRecentNamedTopicSpellings(ctx, rdb, recallSince)
+	if err != nil {
+		return entries, err
+	}
+
+	coldTopicsToHydrate := map[string][]string{}
+	addedRecent := 0
+	for _, tk := range recentOrder {
+		if inMemChatTopics[tk] {
+			continue
+		}
+		spellings := recentSpellings[tk]
+		if archivedID, isClosed := closedTopics[tk]; isClosed && !activeWorkerTopics[tk] && waitingTimerTopics[tk].Topic == "" {
+			// Skip genuinely closed cold topics unless a newer main-thread chat
+			// entry auto-revived them.
+			maxN, err := queryTopicLatestChatEntryNum(ctx, rdb, spellings)
+			if err != nil {
+				return entries, err
+			}
+			if maxN == 0 || (archivedID != "" && maxN <= idNum(archivedID)) {
+				continue
+			}
+		}
+		coldTopicsToHydrate[tk] = spellings
+		addedRecent++
+		if addedRecent >= maxColdRecallTopics {
+			break
+		}
+	}
+
+	// Resolve spellings for older (>14d) pinned, waiting-timer, 7d-pending, or
+	// open-task topics in one single covering-index pass if any are missing.
+	var needAllSpellings []string
+	for tk := range wantedColdTopics {
+		if inMemChatTopics[tk] || len(coldTopicsToHydrate[tk]) > 0 {
+			continue
+		}
+		if spList := recentSpellings[tk]; len(spList) > 0 {
+			coldTopicsToHydrate[tk] = spList
+		} else {
+			needAllSpellings = append(needAllSpellings, tk)
+		}
+	}
+	if len(needAllSpellings) > 0 {
+		needSet := make(map[string]bool, len(needAllSpellings))
+		for _, tk := range needAllSpellings {
+			needSet[tk] = true
+		}
+		extra, err := queryTopicSpellingsBatch(ctx, rdb, needSet)
+		if err != nil {
+			return entries, err
+		}
+		for tk, spList := range extra {
+			if len(spList) > 0 {
+				coldTopicsToHydrate[tk] = spList
+			}
+		}
+	}
+
+	if len(coldTopicsToHydrate) > 0 {
+		var anchorIDs []string
+		earliestByTopic := make([]string, 0, len(coldTopicsToHydrate))
+		anchorSeen := map[string]bool{}
+		addAnchor := func(id string) {
+			if id != "" && !seen[id] && !anchorSeen[id] {
+				anchorSeen[id] = true
+				anchorIDs = append(anchorIDs, id)
+			}
+		}
+		hydrateKeys := make([]string, 0, len(coldTopicsToHydrate))
+		for tk := range coldTopicsToHydrate {
+			hydrateKeys = append(hydrateKeys, tk)
+		}
+		sort.Strings(hydrateKeys)
+		for _, tk := range hydrateKeys {
+			firstID, tailIDs, err := queryTopicAnchorEntryIDs(ctx, rdb, coldTopicsToHydrate[tk])
+			if err != nil {
+				return entries, err
+			}
+			if firstID != "" {
+				addAnchor(firstID)
+				earliestByTopic = append(earliestByTopic, firstID)
+			}
+			for _, id := range tailIDs {
+				addAnchor(id)
+			}
+		}
+		if len(anchorIDs) > 0 {
+			if err := h.loadEntries(ctx, rdb, anchorIDs, st.offWindowAcks); err != nil {
+				return entries, err
+			}
+			for _, id := range anchorIDs {
+				if e := h.entries[id]; e != nil && !seen[id] && entryInThread(e, mainThread) {
+					seen[id] = true
+					cold = append(cold, e)
+				}
+			}
+			// Walk parents only from each cold topic's earliest tagged entry so
+			// untagged root user messages are preserved without pulling the full
+			// middle of long historical threads.
+			var rootParents []string
+			for _, firstID := range earliestByTopic {
+				if e := h.entries[firstID]; e != nil && e.Re != nil && e.Re.Entry != "" && !seen[e.Re.Entry] {
+					rootParents = append(rootParents, e.Re.Entry)
+				}
+			}
+			if len(rootParents) > 0 {
+				if err := walkAncestors(rootParents); err != nil {
+					return entries, err
+				}
+			}
+		}
+	}
+
 	if len(cold) > 0 {
 		entries = slices.Concat(cold, entries)
 		sort.SliceStable(entries, func(i, j int) bool {
@@ -1156,6 +1496,252 @@ func (sp *Super) topicWindowEntries(ctx context.Context, st *State, h historySna
 		})
 	}
 	return entries, nil
+}
+
+func queryColdPendingCandidateIDs(ctx context.Context, db *sql.DB, sinceUnix int64, seen, dismissed map[string]bool) ([]string, error) {
+	rows, err := db.QueryContext(ctx, `SELECT id FROM entries
+		WHERE at >= ? AND thread IN ('','chat:main') AND json_valid(data)
+		  AND json_extract(data,'$.role') = 'collie'
+		  AND json_extract(data,'$.pick') IS NULL
+		  AND (json_extract(data,'$.check') = 1 OR COALESCE(json_array_length(data,'$.options'), 0) > 0)
+		ORDER BY n ASC`, sinceUnix)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		if id == "" || seen[id] || dismissed[id] {
+			continue
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+func queryReplyDescendantIDs(ctx context.Context, db *sql.DB, seed []string) ([]string, error) {
+	visited := make(map[string]bool, len(seed))
+	frontier := make([]string, 0, len(seed))
+	for _, id := range seed {
+		if id != "" && !visited[id] {
+			visited[id] = true
+			frontier = append(frontier, id)
+		}
+	}
+	var descendants []string
+	for depth := 0; len(frontier) > 0 && depth < 64; depth++ {
+		var next []string
+		for batch := range slices.Chunk(frontier, 400) {
+			args := make([]any, len(batch))
+			for i, id := range batch {
+				args[i] = id
+			}
+			q := `SELECT id FROM entries INDEXED BY entries_reply_target
+				WHERE json_valid(data)
+				  AND json_extract(data,'$.re.entry') IS NOT NULL
+				  AND json_extract(data,'$.re.entry') != ''
+				  AND json_extract(data,'$.re.entry') IN (` +
+				strings.Repeat("?,", len(batch)-1) + `?) AND thread IN ('','chat:main')`
+			rows, err := db.QueryContext(ctx, q, args...)
+			if err != nil {
+				return nil, err
+			}
+			for rows.Next() {
+				var id string
+				if err := rows.Scan(&id); err != nil {
+					rows.Close()
+					return nil, err
+				}
+				if id != "" && !visited[id] {
+					visited[id] = true
+					descendants = append(descendants, id)
+					next = append(next, id)
+				}
+			}
+			if err := rows.Err(); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			rows.Close()
+		}
+		frontier = next
+	}
+	return descendants, nil
+}
+
+func queryRecentNamedTopicSpellings(ctx context.Context, db *sql.DB, sinceUnix int64) (map[string][]string, []string, error) {
+	spellings := map[string][]string{}
+	maxAtByKey := map[string]int64{}
+	add := func(tp string, maxAt int64) {
+		tk := normalizeTopicKey(tp)
+		if tk == "" {
+			return
+		}
+		if !slices.Contains(spellings[tk], tp) {
+			spellings[tk] = append(spellings[tk], tp)
+		}
+		if prev, ok := maxAtByKey[tk]; !ok || maxAt > prev {
+			maxAtByKey[tk] = maxAt
+		}
+	}
+	rows, err := db.QueryContext(ctx, `SELECT topic, MAX(at) FROM entries
+		WHERE topic IS NOT NULL AND topic > '' AND at >= ?
+		GROUP BY topic`, sinceUnix)
+	if err != nil {
+		return nil, nil, err
+	}
+	for rows.Next() {
+		var tp string
+		var maxAt int64
+		if err := rows.Scan(&tp, &maxAt); err != nil {
+			rows.Close()
+			return nil, nil, err
+		}
+		add(tp, maxAt)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, nil, err
+	}
+	rows.Close()
+
+	// Fold any unmaterialized rows (topic IS NULL) via entries_topic_null.
+	nullRows, err := db.QueryContext(ctx, `SELECT COALESCE(json_extract(data,'$.topic'),''), at
+		FROM entries WHERE topic IS NULL AND json_valid(data) AND at >= ?`, sinceUnix)
+	if err != nil {
+		return nil, nil, err
+	}
+	for nullRows.Next() {
+		var tp string
+		var at int64
+		if err := nullRows.Scan(&tp, &at); err != nil {
+			nullRows.Close()
+			return nil, nil, err
+		}
+		add(tp, at)
+	}
+	if err := nullRows.Err(); err != nil {
+		nullRows.Close()
+		return nil, nil, err
+	}
+	nullRows.Close()
+
+	order := make([]string, 0, len(maxAtByKey))
+	for tk := range maxAtByKey {
+		order = append(order, tk)
+	}
+	sort.Slice(order, func(i, j int) bool {
+		a, b := maxAtByKey[order[i]], maxAtByKey[order[j]]
+		if a != b {
+			return a > b
+		}
+		return order[i] < order[j]
+	})
+	return spellings, order, nil
+}
+
+func queryTopicSpellingsBatch(ctx context.Context, db *sql.DB, wantKeys map[string]bool) (map[string][]string, error) {
+	if len(wantKeys) == 0 {
+		return nil, nil
+	}
+	rows, err := db.QueryContext(ctx, `SELECT DISTINCT topic FROM entries WHERE topic > ''
+		UNION ALL SELECT DISTINCT json_extract(data,'$.topic') FROM entries
+		WHERE topic IS NULL AND json_valid(data) AND json_extract(data,'$.topic') > ''`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string][]string{}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		if tk := normalizeTopicKey(name); wantKeys[tk] && !slices.Contains(out[tk], name) {
+			out[tk] = append(out[tk], name)
+		}
+	}
+	return out, rows.Err()
+}
+
+func queryTopicLatestChatEntryNum(ctx context.Context, db *sql.DB, spellings []string) (int64, error) {
+	if len(spellings) == 0 {
+		return 0, nil
+	}
+	args := make([]any, 0, len(spellings)*2)
+	for _, s := range spellings {
+		args = append(args, s)
+	}
+	ph := strings.Repeat("?,", len(spellings)-1) + "?"
+	for _, s := range spellings {
+		args = append(args, s)
+	}
+	q := `SELECT COALESCE(MAX(n), 0) FROM (
+		SELECT n FROM entries INDEXED BY entries_topic_at
+			WHERE topic IS NOT NULL AND topic IN (` + ph + `)
+			  AND thread IN ('','chat:main') AND json_valid(data)
+			  AND json_extract(data,'$.role') IN ('user','collie')
+		UNION ALL
+		SELECT n FROM entries INDEXED BY entries_topic_null
+			WHERE topic IS NULL AND json_valid(data)
+			  AND json_extract(data,'$.topic') IN (` + ph + `)
+			  AND thread IN ('','chat:main')
+			  AND json_extract(data,'$.role') IN ('user','collie')
+	)`
+	var maxN int64
+	if err := db.QueryRowContext(ctx, q, args...).Scan(&maxN); err != nil {
+		return 0, err
+	}
+	return maxN, nil
+}
+
+func queryTopicAnchorEntryIDs(ctx context.Context, db *sql.DB, spellings []string) (string, []string, error) {
+	if len(spellings) == 0 {
+		return "", nil, nil
+	}
+	ph := strings.Repeat("?,", len(spellings)-1) + "?"
+	args := make([]any, 0, len(spellings)*2)
+	for _, s := range spellings {
+		args = append(args, s)
+	}
+	for _, s := range spellings {
+		args = append(args, s)
+	}
+	base := `SELECT id, at, n FROM entries INDEXED BY entries_topic_at
+		WHERE topic IS NOT NULL AND topic IN (` + ph + `)
+		  AND thread IN ('','chat:main') AND json_valid(data)
+		  AND json_extract(data,'$.role') IN ('user','collie')
+		UNION ALL
+		SELECT id, at, n FROM entries INDEXED BY entries_topic_null
+		WHERE topic IS NULL AND json_valid(data)
+		  AND json_extract(data,'$.topic') IN (` + ph + `)
+		  AND thread IN ('','chat:main')
+		  AND json_extract(data,'$.role') IN ('user','collie')`
+	var firstID string
+	var dummyAt, dummyN int64
+	if err := db.QueryRowContext(ctx, `SELECT id, at, n FROM (`+base+`) ORDER BY at ASC, n ASC LIMIT 1`, args...).Scan(&firstID, &dummyAt, &dummyN); err != nil && err != sql.ErrNoRows {
+		return "", nil, err
+	}
+	rows, err := db.QueryContext(ctx, `SELECT id, at, n FROM (`+base+`) ORDER BY at DESC, n DESC LIMIT 2`, args...)
+	if err != nil {
+		return firstID, nil, err
+	}
+	defer rows.Close()
+	var tail []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id, &dummyAt, &dummyN); err != nil {
+			return firstID, nil, err
+		}
+		if id != "" && id != firstID {
+			tail = append(tail, id)
+		}
+	}
+	return firstID, tail, rows.Err()
 }
 
 func buildTopicGroups(es []*Entry, workers map[string]*Worker) []SuperTopicView {
@@ -1791,7 +2377,11 @@ type topicProgress struct {
 }
 
 type topicTaskRef struct {
+	file         string
+	mod          time.Time
 	topic, title string
+	topicDisplay string
+	titleDisplay string
 	entries      []string
 	triggers     []string
 	workers      []string
@@ -1809,12 +2399,14 @@ func (sp *Super) topicTaskRefs(sig string) []topicTaskRef {
 	if cache.tasksSig != sig {
 		var refs []topicTaskRef
 		for _, file := range readNotebookTaskFiles(sp.memDir()) {
-			task := file.parsed
-			if task.ProgressTotal == 0 || strings.HasPrefix(file.base, ".") {
+			if strings.HasPrefix(file.base, ".") || strings.TrimSpace(file.text) == "" {
 				continue
 			}
+			task := file.parsed
 			ref := topicTaskRef{
+				file: file.base, mod: file.mod,
 				topic: normalizeTopicKey(task.TopicHint), title: normalizeTopicKey(task.Title),
+				topicDisplay: cleanTopic(task.TopicHint), titleDisplay: task.Title,
 				entries: task.EntryRefs, triggers: task.TriggerRefs,
 				progress: topicProgress{file.stem, task.ProgressDone, task.ProgressInProgress, task.ProgressTotal},
 			}
@@ -1871,7 +2463,7 @@ func (sp *Super) topicTaskProgress(ctx context.Context, tasks []topicTaskRef, gr
 	progress := map[string]*topicProgress{}
 	for _, task := range tasks {
 		root := byTopic[task.topic]
-		if task.topic == "" {
+		if root == "" {
 			link := func(matches map[string]string, keys []string) string {
 				var linked string
 				for _, key := range keys {
@@ -1890,7 +2482,11 @@ func (sp *Super) topicTaskProgress(ctx context.Context, tasks []topicTaskRef, gr
 					entries = append(entries, firstNonEmpty(tr.Entry, chatTriggerEntryID(tr)))
 				}
 			}
-			root = firstNonEmpty(link(byEntry, entries), link(byWorker, task.workers), byTopic[task.title], byTitle[task.title])
+			if task.topic == "" {
+				root = firstNonEmpty(link(byEntry, entries), link(byWorker, task.workers), byTopic[task.title], byTitle[task.title])
+			} else {
+				root = firstNonEmpty(link(byEntry, entries), link(byWorker, task.workers))
+			}
 		}
 		if root == "" {
 			continue
@@ -1980,6 +2576,7 @@ func projectTopicsWithBusy(groups []SuperTopicView, now time.Time, st *State, pe
 	}
 	timerByTopic := activeWaitingTimersByTopic(st)
 	pins := normalizePinnedTopics(st.PinnedTopics)
+	closedTopics := normalizeClosedTopics(st.ClosedTopics)
 	read := idNum(st.LastReadEntryID)
 	for _, g := range groups {
 		tk := normalizeTopicKey(g.Topic)
@@ -2022,6 +2619,7 @@ func projectTopicsWithBusy(groups []SuperTopicView, now time.Time, st *State, pe
 				noteBusy(at)
 			}
 		}
+		origPreview, origPreviewRole := g.Preview, g.PreviewRole
 		if g.PendingKind != "" && g.FocusID != g.LatestID {
 			g.Preview, g.PreviewRole = clip(pendingByID[g.FocusID].Summary, 100), "collie"
 		}
@@ -2048,12 +2646,20 @@ func projectTopicsWithBusy(groups []SuperTopicView, now time.Time, st *State, pe
 			g.RouterBusySince = &sinceCopy
 		}
 		g.Unread = g.LatestRole == "collie" && read > 0 && idNum(g.LatestID) > read
+		g.Closed = isTopicClosed(g, closedTopics)
+		if g.Closed {
+			g.PendingIDs = nil
+			g.PendingKind = ""
+			g.Unread = false
+			g.FocusID = g.LatestID
+			g.Preview, g.PreviewRole = origPreview, origPreviewRole
+		}
 		conversation := g.TotalCount > 1 || g.Topic != ""
-		active := g.Pinned || (g.RouterBusy && conversation) || g.HasWaitingTimer || len(g.ActiveWorkers) > 0 || g.PendingKind != "" || g.Progress != nil
+		active := !g.Closed && (g.Pinned || (g.RouterBusy && conversation) || g.HasWaitingTimer || len(g.ActiveWorkers) > 0 || g.PendingKind != "" || g.Progress != nil)
 		g = trimTopicWorkerLinks(g, superTopicEndedWorkerLinksCap)
 		// Keep the historical 24h / recent 200 bounds for quiet notebook rows.
 		inWindow := g.fromTail <= superTopicsMinTail || (!g.LatestAt.IsZero() && now.Sub(g.LatestAt) <= superTopicsWindow)
-		visible := active || (inWindow && (g.TotalCount >= 3 || g.Topic != "" || g.LatestRole == "collie"))
+		visible := active || (g.Closed && g.Pinned) || (inWindow && (g.TotalCount >= 3 || g.Topic != "" || g.LatestRole == "collie"))
 		if !visible {
 			if conversation || len(g.Workers) > 0 {
 				threads = append(threads, g)
@@ -2064,8 +2670,12 @@ func projectTopicsWithBusy(groups []SuperTopicView, now time.Time, st *State, pe
 	}
 	sort.SliceStable(topics, func(i, j int) bool {
 		a, b := topics[i], topics[j]
-		if a.Pinned != b.Pinned {
-			return a.Pinned
+		aPin, bPin := a.Pinned && !a.Closed, b.Pinned && !b.Closed
+		if aPin != bPin {
+			return aPin
+		}
+		if a.Closed != b.Closed {
+			return !a.Closed
 		}
 		if !a.LatestAt.Equal(b.LatestAt) {
 			return a.LatestAt.After(b.LatestAt)
@@ -2073,4 +2683,88 @@ func projectTopicsWithBusy(groups []SuperTopicView, now time.Time, st *State, pe
 		return idNum(a.LatestID) > idNum(b.LatestID)
 	})
 	return topics, threads
+}
+
+func lookupClosedTopicEntryID(closedTopics map[string]string, topic, rootID string) (string, bool) {
+	if len(closedTopics) == 0 {
+		return "", false
+	}
+	if tk := cleanClosedTopicKey(topic); tk != "" {
+		if eid, ok := closedTopics[tk]; ok {
+			return eid, true
+		}
+	}
+	if rk := cleanClosedTopicKey(rootID); rk != "" {
+		if eid, ok := closedTopics[rk]; ok {
+			return eid, true
+		}
+	}
+	return "", false
+}
+
+// isTopicClosed reports whether g is currently archived in closedTopics without
+// having auto-revived via an active worker, waiting timer, or newer message.
+func isTopicClosed(g SuperTopicView, closedTopics map[string]string) bool {
+	if len(closedTopics) == 0 || len(g.ActiveWorkers) > 0 || g.HasWaitingTimer {
+		return false
+	}
+	archivedID, ok := lookupClosedTopicEntryID(closedTopics, g.Topic, g.RootID)
+	if !ok {
+		return false
+	}
+	if archivedID != "" && idNum(g.LatestID) > idNum(archivedID) {
+		return false
+	}
+	return true
+}
+
+// reviveClosedTopicLocked removes a closed topic from sp.st.ClosedTopics when
+// new activity arrives (force=true for an active worker or waiting timer, or a
+// newer main-thread entry with idNum(entryID) > idNum(archivedID)).
+// Caller holds sp.mu.
+func (sp *Super) reviveClosedTopicLocked(topic, rootID, entryID string, force bool) bool {
+	if sp == nil || sp.st == nil || len(sp.st.ClosedTopics) == 0 {
+		return false
+	}
+	changed := false
+	tryKey := func(raw string) {
+		k := cleanClosedTopicKey(raw)
+		if k == "" {
+			return
+		}
+		archivedID, ok := sp.st.ClosedTopics[k]
+		if !ok {
+			return
+		}
+		if force || archivedID == "" || (entryID != "" && idNum(entryID) > idNum(archivedID)) {
+			delete(sp.st.ClosedTopics, k)
+			changed = true
+		}
+	}
+	tryKey(topic)
+	tryKey(rootID)
+	return changed
+}
+
+// reviveClosedTopicForEntryLocked auto-revives any closed topic matched by e's
+// effective topic or reply-chain root when idNum(e.ID) > archived entry_id.
+// Caller holds sp.mu.
+func (sp *Super) reviveClosedTopicForEntryLocked(e *Entry) bool {
+	if sp == nil || sp.st == nil || len(sp.st.ClosedTopics) == 0 || e == nil || e.ID == "" {
+		return false
+	}
+	tp := sp.effectiveEntryTopicDisplayLocked(e)
+	rootID := e.ID
+	seen := map[string]bool{e.ID: true}
+	cur := e
+	for step := 0; step < 64 && cur != nil && cur.Re != nil && cur.Re.Entry != ""; step++ {
+		pid := cur.Re.Entry
+		if seen[pid] {
+			break
+		}
+		seen[pid] = true
+		rootID = pid
+		cur = sp.findEntryLocked(pid)
+	}
+	return sp.reviveClosedTopicLocked(tp, rootID, e.ID, false)
 }

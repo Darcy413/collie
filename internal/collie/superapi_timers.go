@@ -163,6 +163,9 @@ func (s *Server) superAddTimer(w http.ResponseWriter, r *http.Request) {
 	t := &Timer{ID: sp.st.nextID("m"), Spec: strings.TrimSpace(body.Spec), Thread: body.Thread, Target: body.Target,
 		Topic: topic, Text: body.Text, NextRun: next, Enabled: true, Owner: body.Owner}
 	sp.st.Timers = append(sp.st.Timers, t)
+	if isActiveOneShotTimer(t) && normalizeThreadID(t.Thread) == mainThread && t.Topic != "" {
+		sp.reviveClosedTopicLocked(t.Topic, "", "", true)
+	}
 	sp.changedLocked()
 	view := cloneTimer(t)
 	sp.mu.Unlock()

@@ -614,6 +614,7 @@ func TestTopicProjectionFixture(t *testing.T) {
 			Workers    []*Worker
 			Pending    *[]PendingItem
 			Pins       []string
+			Closed     map[string]string
 			Timers     []WaitingTimerView
 			Processing map[string]bool
 			Read       string
@@ -624,7 +625,7 @@ func TestTopicProjectionFixture(t *testing.T) {
 			t.Fatal(err)
 		}
 		now := time.UnixMilli(f.NowMillis)
-		st := &State{Entries: f.Entries, Workers: map[string]*Worker{}, PinnedTopics: f.Pins, LastReadEntryID: f.Read}
+		st := &State{Entries: f.Entries, Workers: map[string]*Worker{}, PinnedTopics: f.Pins, ClosedTopics: f.Closed, LastReadEntryID: f.Read}
 		for _, w := range f.Workers {
 			if w != nil {
 				st.Workers[w.Name] = w
@@ -652,7 +653,7 @@ func TestTopicProjectionFixture(t *testing.T) {
 		}
 		var refs []topicTaskRef
 		for _, task := range f.Tasks {
-			if task.AdHoc || task.Kind == "ad_hoc" || task.ProgressTotal <= 0 {
+			if task.AdHoc || task.Kind == "ad_hoc" {
 				continue
 			}
 			ref := topicTaskRef{topic: normalizeTopicKey(task.Topic), title: normalizeTopicKey(task.Title),
