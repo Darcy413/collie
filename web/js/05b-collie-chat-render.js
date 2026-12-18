@@ -311,7 +311,8 @@
       if (oldRe.tagName === freshRe.tagName
         && oldRe.tagName === "BUTTON"
         && oldRe.dataset?.openThread === freshRe.dataset?.openThread
-        && !!oldRe.classList?.contains("is-topic-bar") === !!freshRe.classList?.contains("is-topic-bar")) {
+        && !!oldRe.classList?.contains("is-topic-bar") === !!freshRe.classList?.contains("is-topic-bar")
+        && !!oldRe.classList?.contains("is-topic-cont") === !!freshRe.classList?.contains("is-topic-cont")) {
         const oldTopic = oldRe.querySelector?.(".re-topic")?.textContent || "";
         const newTopic = freshRe.querySelector?.(".re-topic")?.textContent || "";
         const oldSnip = oldRe.querySelector?.(".re-snip")?.textContent || "";

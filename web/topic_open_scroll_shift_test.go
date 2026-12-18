@@ -42,11 +42,11 @@ const demoJSSrc = fs.readFileSync(path.join(process.cwd(), "..", "docs", "demo",
 // 1. CSS regression check: quote-bar margin must not depend on :not(.active)
 for (const [label, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCSSSrc]]) {
   assert.ok(
-    src.includes("#v-collie .re[data-topic-tone]:where(:not(.is-topic-bar):not(.is-excerpt)) {\n  margin: 0 0 4px;\n}"),
+    src.includes("#v-collie .re:where(:not(.is-topic-bar):not(.is-excerpt):not(.is-ext-quote)) {\n  margin: 0 0 4px;\n}"),
     label + ": real quote bar margin stays 4px regardless of .active state"
   );
   assert.ok(
-    src.includes("#v-collie .re[data-topic-tone]:where(:not(.is-topic-bar):not(.is-excerpt):not(.active)) {\n  border-left-color:"),
+    src.includes("#v-collie .re:where(:not(.is-topic-bar):not(.is-excerpt):not(.is-ext-quote):not(.active)) {\n  border-left-color:"),
     label + ": :not(.active) only guards border-left-color, not margin"
   );
 }

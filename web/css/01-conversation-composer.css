@@ -616,76 +616,34 @@
   font-weight: 530;
   letter-spacing: -.005em;
 }
-/* Low-saturation mineral topic dot palette (editorial ink, distinct from status LEDs) */
+/* Topic lead typography tokens (adapts across all 6 coat skins × light/dark via --accent and --fg) */
 :root {
-  --topic-dot-0: #5c738a;
-  --topic-dot-1: #5a7868;
-  --topic-dot-2: #937356;
-  --topic-dot-3: #7a6889;
-  --topic-dot-4: #547678;
-  --topic-dot-5: #956770;
-  --topic-dot-6: #68718d;
-  --topic-dot-7: #777c57;
   --topic-lead-fg: color-mix(in srgb, var(--fg) 68%, var(--fg-2));
   --topic-lead-weight: 565;
 }
 :root[data-theme="dark"] {
-  --topic-dot-0: #7c91a8;
-  --topic-dot-1: #769485;
-  --topic-dot-2: #ab8d71;
-  --topic-dot-3: #9584a5;
-  --topic-dot-4: #729294;
-  --topic-dot-5: #ad838c;
-  --topic-dot-6: #868fab;
-  --topic-dot-7: #919670;
   --topic-lead-fg: color-mix(in srgb, var(--fg) 64%, var(--fg-2));
   --topic-lead-weight: 560;
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --topic-dot-0: #7c91a8;
-    --topic-dot-1: #769485;
-    --topic-dot-2: #ab8d71;
-    --topic-dot-3: #9584a5;
-    --topic-dot-4: #729294;
-    --topic-dot-5: #ad838c;
-    --topic-dot-6: #868fab;
-    --topic-dot-7: #919670;
     --topic-lead-fg: color-mix(in srgb, var(--fg) 64%, var(--fg-2));
     --topic-lead-weight: 560;
   }
 }
-#v-collie .re[data-topic-tone="0"] { --topic-dot: var(--topic-dot-0); }
-#v-collie .re[data-topic-tone="1"] { --topic-dot: var(--topic-dot-1); }
-#v-collie .re[data-topic-tone="2"] { --topic-dot: var(--topic-dot-2); }
-#v-collie .re[data-topic-tone="3"] { --topic-dot: var(--topic-dot-3); }
-#v-collie .re[data-topic-tone="4"] { --topic-dot: var(--topic-dot-4); }
-#v-collie .re[data-topic-tone="5"] { --topic-dot: var(--topic-dot-5); }
-#v-collie .re[data-topic-tone="6"] { --topic-dot: var(--topic-dot-6); }
-#v-collie .re[data-topic-tone="7"] { --topic-dot: var(--topic-dot-7); }
 #v-collie .re-topic-dot { display: none; }
-#v-collie .re.is-topic-bar:where([data-topic-tone]) .re-topic-dot {
-  display: inline-block;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  flex: none;
-  margin-right: 6px;
-  background: var(--topic-dot);
-  opacity: .78;
-}
-#v-collie .re[data-topic-tone]:where(:not(.is-topic-bar):not(.is-excerpt)) {
+#v-collie .re:where(:not(.is-topic-bar):not(.is-excerpt):not(.is-ext-quote)) {
   margin: 0 0 4px;
 }
-#v-collie .re[data-topic-tone]:where(:not(.is-topic-bar):not(.is-excerpt):not(.active)) {
-  border-left-color: color-mix(in srgb, var(--topic-dot) 54%, var(--line-2));
+#v-collie .re:where(:not(.is-topic-bar):not(.is-excerpt):not(.is-ext-quote):not(.active)) {
+  border-left-color: color-mix(in srgb, var(--accent) 26%, var(--line-2));
 }
 #v-collie .re.is-topic-bar .re-tail {
   margin-left: 3px;
   color: var(--fg-2);
   opacity: .58;
 }
-/* First appearance / topic switch: one restrained typographic notch up; same-topic continuation stays light */
+/* First appearance / topic switch: one restrained typographic notch up + skin-matched bookmark hairline; same-topic continuation stays light */
 #v-collie :where(.say:not(.is-same-topic)) .re.is-topic-bar:where(:not(.is-topic-cont)) {
   height: 21px;
   line-height: 21px;
@@ -693,10 +651,17 @@
   font-size: 13.5px;
 }
 #v-collie :where(.say:not(.is-same-topic)) .re.is-topic-bar:where(:not(.is-topic-cont)) .re-topic-dot {
-  width: 7px;
-  height: 7px;
+  display: inline-block;
+  width: 2px;
+  height: 11px;
+  border-radius: 1px;
+  flex: none;
   margin-right: 7px;
-  opacity: .84;
+  background: color-mix(in srgb, var(--accent) 46%, transparent);
+  transition: background-color .14s ease;
+}
+#v-collie :where(.say:not(.is-same-topic)) .re.is-topic-bar:where(:not(.is-topic-cont)):is(:hover, :focus-visible, .active) .re-topic-dot {
+  background: color-mix(in srgb, var(--accent) 72%, transparent);
 }
 #v-collie :where(.say:not(.is-same-topic)) .re.is-topic-bar:where(:not(.is-topic-cont)) .re-topic {
   color: var(--topic-lead-fg);
@@ -885,6 +850,7 @@
   #v-collie button.re.is-ext-quote:not(.is-expanded)::after { inset: -7px -4px; }
 }
 @media (forced-colors: active) {
+  #v-collie :where(.say:not(.is-same-topic)) .re.is-topic-bar:where(:not(.is-topic-cont)) .re-topic-dot { width: 0; border-left: 2px solid CanvasText; background: transparent; }
   #v-collie .re.is-ext-quote { border-left-color: GrayText; color: CanvasText; }
   #v-collie .mine > .re.is-ext-quote { border-left-color: transparent; border-right-color: GrayText; }
   #v-collie .re.is-ext-quote.is-expandable:is(:hover, :focus-visible),

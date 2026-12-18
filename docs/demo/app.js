@@ -20281,7 +20281,8 @@
       if (oldRe.tagName === freshRe.tagName
         && oldRe.tagName === "BUTTON"
         && oldRe.dataset?.openThread === freshRe.dataset?.openThread
-        && !!oldRe.classList?.contains("is-topic-bar") === !!freshRe.classList?.contains("is-topic-bar")) {
+        && !!oldRe.classList?.contains("is-topic-bar") === !!freshRe.classList?.contains("is-topic-bar")
+        && !!oldRe.classList?.contains("is-topic-cont") === !!freshRe.classList?.contains("is-topic-cont")) {
         const oldTopic = oldRe.querySelector?.(".re-topic")?.textContent || "";
         const newTopic = freshRe.querySelector?.(".re-topic")?.textContent || "";
         const oldSnip = oldRe.querySelector?.(".re-snip")?.textContent || "";
@@ -25399,17 +25400,6 @@
     return clipped;
   }
 
-  function topicDotTone(raw) {
-    const key = normalizeTopicKey(raw);
-    if (!key) return "";
-    let h = 2166136261;
-    for (let i = 0; i < key.length; i++) {
-      h ^= key.charCodeAt(i);
-      h = Math.imul(h, 16777619) >>> 0;
-    }
-    return String(h % 8);
-  }
-
   function renderSuperQuoteHtml(qi, e, entryById, threadInfo, knownThreadInfo, opts = null) {
     if (!qi) return "";
     const { q, targetId, isWorkerQuote, isExcerpt, isExternalQuote, synthesizedTopic, openRoot, topicTitle, totalCount, hasExplicitTopic, workerLabel, fullTitle } = qi;
@@ -25419,10 +25409,6 @@
       return renderExternalQuoteHtml(q, eKey ? `main:${eKey}` : "", e?.source_label || e?.via || "");
     }
     const chevTail = `<span class="re-tail" aria-hidden="true">${ICON_RE_CHEV}</span>`;
-    const dotFor = (lbl, withDot = false) => {
-      const tone = topicDotTone(lbl);
-      return tone ? { attr: ` data-topic-tone="${tone}"`, html: withDot ? `<span class="re-topic-dot" aria-hidden="true"></span>` : "" } : { attr: "", html: "" };
-    };
     const timerOrigin = !synthesizedTopic && isTimerQuote(q);
     if (timerOrigin) {
       const timerTag = tx("collie.timerTag", "定时巡检");
@@ -25430,7 +25416,6 @@
       const hasTopic = !!(hasExplicitTopic && topicTitle);
       const timerRedundant = !!(hasTopic && timerLabel && isThreadPreviewRedundant(timerLabel, topicTitle, fullTitle));
       const subLabel = hasTopic ? (timerLabel && !timerRedundant ? timerLabel : timerTag) : timerLabel;
-      const td = hasTopic ? dotFor(topicTitle) : { attr: "", html: "" };
       const body = hasTopic
         ? `<span class="re-topic">${esc(topicTitle)}</span><span class="re-snip">${esc(subLabel)}</span>`
         : (subLabel
@@ -25439,9 +25424,9 @@
       const tip = hasTopic ? `${topicTitle} · ${subLabel}` : (subLabel ? `${timerTag} · ${subLabel}` : timerTag);
       const timerCls = "re is-timer-quote";
       if (openRoot) {
-        return `<button type="button" class="${timerCls}"${td.attr} data-open-thread="${esc(openRoot)}" data-focus-msg="${esc(eKey)}" aria-expanded="false" title="${esc(tip)}">${body}${chevTail}</button>`;
+        return `<button type="button" class="${timerCls}" data-open-thread="${esc(openRoot)}" data-focus-msg="${esc(eKey)}" aria-expanded="false" title="${esc(tip)}">${body}${chevTail}</button>`;
       }
-      return `<div class="${timerCls}"${td.attr} title="${esc(tip)}">${body}</div>`;
+      return `<div class="${timerCls}" title="${esc(tip)}">${body}</div>`;
     }
     const targetEnt = targetId
       ? (entryById.get(targetId) || threadInfo.byId.get(targetId) || knownThreadInfo.byId.get(targetId) || null)
@@ -25458,7 +25443,6 @@
       const who = isWorkerQuote ? (workerLabel || (q.who || "").trim()) : quoteWhoLabel(q.who);
       const hasTopicBar = !!(hasExplicitTopic && topicTitle);
       if (!hasTopicBar && !who && !rawSnip) return "";
-      const td = hasTopicBar ? dotFor(topicTitle) : { attr: "", html: "" };
       const body = hasTopicBar && rawSnip
         ? `<span class="re-topic">${esc(topicTitle)}</span><span class="re-snip">${rawSnipHtml}</span>`
         : (who && rawSnip
@@ -25467,7 +25451,7 @@
             ? `<span class="re-snip">${rawSnipHtml}</span>`
             : `<span class="re-who">${esc(who || topicTitle)}</span>`));
       const tip = hasTopicBar && rawSnip ? `${topicTitle} · ${rawSnip}` : (rawSnip || who || topicTitle);
-      return `<a class="${reCls}"${td.attr} href="#" data-goto="${esc(targetId)}" title="${esc(tip)}">${body}${chevTail}</a>`;
+      return `<a class="${reCls}" href="#" data-goto="${esc(targetId)}" title="${esc(tip)}">${body}${chevTail}</a>`;
     }
     if (openRoot) {
       const title = topicTitle || quoteWhoLabel(q.who);
@@ -25478,21 +25462,20 @@
       ));
       const showBoth = !!(title && snip && !redundant);
       const isPureTopicBar = !!(synthesizedTopic && !showBoth && !snip && title);
-      const td = (hasExplicitTopic || isPureTopicBar) ? dotFor(topicTitle || title, isPureTopicBar) : { attr: "", html: "" };
+      const topicMark = isPureTopicBar && !isTopicCont ? `<span class="re-topic-dot" aria-hidden="true"></span>` : "";
       const body = showBoth
         ? `<span class="re-topic">${esc(title)}</span><span class="re-snip">${snipHtml}</span>`
-        : `${td.html}<span class="re-topic">${snip ? snipHtml : esc(title)}</span>`;
+        : `${topicMark}<span class="re-topic">${snip ? snipHtml : esc(title)}</span>`;
       const tip = showBoth ? `${title} · ${snip}` : (snip || title);
       const gotoAttr = targetId ? ` data-goto="${esc(targetId)}"` : "";
       const topicBarCls = isPureTopicBar ? (isTopicCont ? " is-topic-bar is-topic-cont" : " is-topic-bar") : "";
-      return `<button type="button" class="${reCls}${topicBarCls}"${td.attr} data-open-thread="${esc(openRoot)}" data-focus-msg="${esc(eKey)}"${gotoAttr} aria-expanded="false" title="${esc(tip)}">${body}${chevTail}</button>`;
+      return `<button type="button" class="${reCls}${topicBarCls}" data-open-thread="${esc(openRoot)}" data-focus-msg="${esc(eKey)}"${gotoAttr} aria-expanded="false" title="${esc(tip)}">${body}${chevTail}</button>`;
     }
     const who = isWorkerQuote ? (workerLabel || (q.who || "").trim()) : quoteWhoLabel(q.who);
     const hasTopicBar = !!(hasExplicitTopic && topicTitle);
     if (!hasTopicBar && !who && !rawSnip) return "";
     const topicRedundant = !isExcerpt && !!(hasTopicBar && snip && isThreadPreviewRedundant(snip, topicTitle, fullTitle));
     const showTopicBoth = !!(hasTopicBar && snip && !topicRedundant);
-    const td = hasTopicBar ? dotFor(topicTitle) : { attr: "", html: "" };
     const body = showTopicBoth
       ? `<span class="re-topic">${esc(topicTitle)}</span><span class="re-snip">${snipHtml}</span>`
       : hasTopicBar
@@ -25507,15 +25490,15 @@
       if (targetEnt && isHiddenSuperEntry(targetEnt)) {
         const wName = q.worker || (targetEnt.ref && targetEnt.ref !== ROUTER && !isPeerEventRef(targetEnt.ref) ? targetEnt.ref : "");
         if (wName) {
-          return `<a class="${reCls}"${td.attr} href="#/w/${encodeURIComponent(wName)}" data-open-worker="${esc(wName)}" title="${esc(tip)}">${body}${chevTail}</a>`;
+          return `<a class="${reCls}" href="#/w/${encodeURIComponent(wName)}" data-open-worker="${esc(wName)}" title="${esc(tip)}">${body}${chevTail}</a>`;
         }
       }
-      return `<a class="${reCls}"${td.attr} href="#" data-goto="${esc(targetId)}" title="${esc(tip)}">${body}${chevTail}</a>`;
+      return `<a class="${reCls}" href="#" data-goto="${esc(targetId)}" title="${esc(tip)}">${body}${chevTail}</a>`;
     }
     if (q.worker) {
-      return `<a class="${reCls}"${td.attr} href="#/w/${encodeURIComponent(q.worker)}" data-open-worker="${esc(q.worker)}" data-goto-worker="${esc(q.worker)}" data-before="${esc(e.id || "")}" title="${esc(tip)}">${body}${chevTail}</a>`;
+      return `<a class="${reCls}" href="#/w/${encodeURIComponent(q.worker)}" data-open-worker="${esc(q.worker)}" data-goto-worker="${esc(q.worker)}" data-before="${esc(e.id || "")}" title="${esc(tip)}">${body}${chevTail}</a>`;
     }
-    return `<div class="${reCls}"${td.attr} title="${esc(tip)}">${body}</div>`;
+    return `<div class="${reCls}" title="${esc(tip)}">${body}</div>`;
   }
 
   function buildSuperUserItem(e, eKey, at, eRoot, qi, st) {
