@@ -705,7 +705,11 @@ func (sp *Super) snapshotTickState(live, liveByPane map[string]liveAgent, answer
 }
 
 func (sp *Super) tickWorkers(parent context.Context, herdrRecovered bool) {
-	if sp.s == nil || sp.s.herdr == nil || parent.Err() != nil {
+	if parent.Err() != nil {
+		return
+	}
+	defer sp.scanQueueTimeouts()
+	if sp.s == nil || sp.s.herdr == nil {
 		return
 	}
 	// Reserve a slice for restoring starting workers before ordinary startup

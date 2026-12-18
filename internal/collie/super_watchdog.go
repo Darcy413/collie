@@ -5,6 +5,8 @@ import (
 	"crypto/sha1"
 	"fmt"
 	"log"
+	"math"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -12,6 +14,71 @@ import (
 )
 
 // ---------------------------------------------------------------- watchdog
+
+type queueTarget struct {
+	trigger *Trigger
+	target  string
+}
+
+type queueTimeoutCounts struct {
+	Worker   map[string]int `json:"worker"`
+	MainChat int            `json:"main_chat"`
+}
+
+func queueTimeoutThreshold() time.Duration {
+	seconds := envInt("COLLIE_QUEUE_TIMEOUT_SEC", 45)
+	if seconds <= 0 || int64(seconds) > math.MaxInt64/int64(time.Second) {
+		return 45 * time.Second
+	}
+	return time.Duration(seconds) * time.Second
+}
+
+func (sp *Super) scanQueueTimeouts() {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	sp.queueTimeoutsLocked(true)
+}
+
+// Count only outstanding targets. A scan also remembers which waits have
+// already been logged. Reading the queue never schedules work or writes state.
+func (sp *Super) queueTimeoutsLocked(scan bool) queueTimeoutCounts {
+	now, threshold := sp.now(), queueTimeoutThreshold()
+	stats := queueTimeoutCounts{Worker: make(map[string]int)}
+	due := make(map[queueTarget]bool)
+	for _, t := range sp.st.Triggers {
+		if t == nil || t.Status != "queued" || sp.isQuarantinedTriggerLocked(t) {
+			continue
+		}
+		if sp.st.Settings.Paused || t.At.IsZero() || now.Sub(t.At) < threshold {
+			continue
+		}
+		if routerTriggerPriority(t) == routerTriggerPrioHumanMain &&
+			(len(t.Targets) == 0 || slices.Contains(t.Targets, routerName)) &&
+			!sp.isChatDeleteHeldLocked(t, now) && !sp.routerDelivering[t.ID] && !sp.isRouterTriggerHandledLocked(t.ID) {
+			due[queueTarget{t, routerName}] = true
+			stats.MainChat++
+		}
+		for _, target := range t.Targets {
+			key := queueTarget{t, target}
+			w := sp.st.Workers[target]
+			if target == "" || target == routerName || due[key] || sp.workerQueueDelivering[key] > 0 ||
+				(w != nil && (w.Stopped || (w.Ended && !workerCanRestorePane(w)) || sp.workerStopLocked(w) != nil || sp.isQuarantinedWorkerLocked(w))) {
+				continue
+			}
+			due[key] = true
+			stats.Worker[target]++
+		}
+	}
+	if scan && !sp.st.Settings.Paused {
+		for key := range due {
+			if !sp.queueTimedOut[key] {
+				log.Printf("queue timeout: target=%q trigger=%q waited_sec=%d", key.target, key.trigger.ID, now.Sub(key.trigger.At)/time.Second)
+			}
+		}
+		sp.queueTimedOut = due
+	}
+	return stats
+}
 
 // workerWatchdogThreshold returns the stall threshold for a worker's Nth
 // reminder within the same continuous working turn, backing off exponentially

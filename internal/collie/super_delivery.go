@@ -1162,12 +1162,27 @@ func (sp *Super) deliverToSnapshot(ctx context.Context, target string, list []*T
 		routerKind = normalizeRouterLiveKind(routerKind)
 		meter = sp.snapshotRouterMeterLocked(fresh)
 	} else {
+		if sp.workerQueueDelivering == nil {
+			sp.workerQueueDelivering = make(map[queueTarget]int)
+		}
 		promptList = make([]*Trigger, 0, len(list))
 		for _, t := range list {
 			cp := *t
+			sp.workerQueueDelivering[queueTarget{t, target}]++
 			cp.Targets = slices.Clone(t.Targets)
 			promptList = append(promptList, &cp)
 		}
+		// Keep reservations through the prompt RPC, even if a stop changes the batch.
+		defer func(reserved []*Trigger) {
+			sp.mu.Lock()
+			defer sp.mu.Unlock()
+			for _, t := range reserved {
+				key := queueTarget{t, target}
+				if sp.workerQueueDelivering[key]--; sp.workerQueueDelivering[key] == 0 {
+					delete(sp.workerQueueDelivering, key)
+				}
+			}
+		}(slices.Clone(list))
 	}
 	sp.mu.Unlock()
 	if len(reservedRouterIDs) > 0 {

@@ -31,6 +31,7 @@ var cliCommands = map[string]func([]string) error{
 	"subscribe": cliSubscribe, "stop": cliStop, "answer": cliAnswer, "show": cliShow, "list": cliList,
 	"search": cliSearch,
 	"topic":  cliTopic,
+	"queue":  cliQueue,
 	"pin":    cliPin, "dismiss": cliDismiss, "quota": cliQuota, "engines": cliEngines, "rename": cliRename,
 	"timer": cliTimer, "say": cliSay, "hook": cliHook, "pair": cliPair, "memory": cliMemory,
 	"feishu": cliFeishu, "forge": cliForge, "peer": cliPeer, "plugin": cliPlugin,
@@ -363,16 +364,18 @@ func isTerminal(f *os.File) bool {
 }
 
 func printResult(b []byte) {
-	writeResult(os.Stdout, b)
+	writeResult(os.Stdout, os.Stderr, b)
 }
 
-func writeResult(out io.Writer, b []byte) {
+func writeResult(out, errOut io.Writer, b []byte) {
 	var m map[string]any
 	if json.Unmarshal(b, &m) == nil {
-		if w, ok := m["warning"].(string); ok {
-			fmt.Fprintln(out, "warning:", w)
+		for _, key := range []string{"warning", "busy_warning"} {
+			if warning, _ := m[key].(string); warning != "" {
+				fmt.Fprintln(errOut, "warning:", warning)
+			}
+			delete(m, key)
 		}
-		delete(m, "warning")
 		encoded, _ := json.Marshal(m)
 		fmt.Fprintln(out, string(encoded))
 		return
@@ -831,17 +834,22 @@ func by() string {
 }
 
 func parseSend(args []string, in io.Reader, tty bool) (map[string]any, error) {
+	const usage = "usage: collie send <worker> <text> [--if-busy fail|warn|queue]"
 	fs := flag.NewFlagSet("send", flag.ContinueOnError)
 	thread := fs.String("thread", "", "thread (default: the worker's)")
+	ifBusy := fs.String("if-busy", "warn", "when the worker is busy: fail, warn, or queue")
 	reordered := reorderKnownFlagsFirst(args,
-		map[string]bool{"thread": true},
+		map[string]bool{"thread": true, "if-busy": true},
 		map[string]bool{"h": true, "help": true},
 	)
 	if err := fs.Parse(reordered); err != nil {
 		return nil, err
 	}
 	if fs.NArg() < 1 {
-		return nil, fmt.Errorf("usage: collie send <worker> <text>")
+		return nil, errors.New(usage)
+	}
+	if !validSendBusyPolicy(*ifBusy) {
+		return nil, errors.New("--if-busy must be fail, warn, or queue")
 	}
 	to := fs.Arg(0)
 	t := strings.Join(fs.Args()[1:], " ")
@@ -853,12 +861,12 @@ func parseSend(args []string, in io.Reader, tty bool) (map[string]any, error) {
 		t = string(b)
 	}
 	if strings.TrimSpace(t) == "" {
-		return nil, fmt.Errorf("usage: collie send <worker> <text>")
+		return nil, errors.New(usage)
 	}
 	if err := validateWorkerBrief(t); err != nil {
 		return nil, err
 	}
-	return map[string]any{"to": to, "text": t, "thread": *thread}, nil
+	return map[string]any{"to": to, "text": t, "thread": *thread, "if_busy": *ifBusy}, nil
 }
 
 func cliSend(args []string) error {
@@ -872,6 +880,45 @@ func cliSend(args []string) error {
 	b, err := cliCall("POST", "/api/super/send", body)
 	if err == nil {
 		printResult(b)
+	}
+	return err
+}
+
+func cliQueue(args []string) error {
+	const usage = "usage: collie queue list [--before <id>] | cancel <id>"
+	var result []byte
+	var err error
+	switch {
+	case len(args) > 0 && args[0] == "list":
+		fs := flag.NewFlagSet("queue list", flag.ContinueOnError)
+		before := fs.String("before", "", "list before this trigger ID (next_before from the previous page)")
+		if err = fs.Parse(args[1:]); err == flag.ErrHelp {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		if fs.NArg() != 0 {
+			return errors.New(usage)
+		}
+		path := "/api/super/triggers?queued=1"
+		if *before != "" {
+			path += "&before=" + url.QueryEscape(*before)
+		}
+		result, err = cliCall("GET", path, nil)
+	case len(args) == 2 && args[0] == "cancel":
+		if args[1] == "-h" || args[1] == "--help" {
+			fmt.Fprintln(os.Stderr, "usage: collie queue cancel <id>")
+			return nil
+		}
+		result, err = cliCall("POST", "/api/super/queue/cancel", map[string]string{"id": args[1]})
+	case len(args) > 0 && (args[0] == "--help" || args[0] == "-h"):
+		fmt.Fprintln(os.Stderr, usage)
+		return nil
+	default:
+		return errors.New(usage)
+	}
+	if err == nil {
+		printResult(result)
 	}
 	return err
 }
