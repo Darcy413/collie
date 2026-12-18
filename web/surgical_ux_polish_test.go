@@ -75,7 +75,7 @@ function cssBlock(sel) {
   assert.ok(cmtForm.includes("border: 0") && cmtForm.includes("background: transparent") && cmtForm.includes("box-shadow: none"),
     "in-place quote box stays consistent with existing borderless comment input");
   const cmtRow = cssBlock(".reply-inline.is-comment .ri-row");
-  assert.ok(cmtRow.includes("border-bottom: 1px solid var(--line-2)"),
+  assert.ok(cmtRow.includes("border-bottom: 1px solid var(--line)"),
     "in-place comment input keeps original 1px underline");
   assert.equal(cssSrc.includes(".reply-inline.is-comment .ri-box"), false,
     "no boxed .ri-box override added to in-place comment input");

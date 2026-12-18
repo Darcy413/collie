@@ -2940,10 +2940,11 @@
   });
   // No hover on a phone: tap a Collie chat message to see when it was said.
   document.addEventListener("click", (e) => {
+    if (window.getSelection?.()?.toString?.().trim()) return;
     if (!matchMedia("(hover: none)").matches) return;
     if (e.target.closest("#v-collie .msg-acts button")) return;
     const m = e.target.closest("#v-collie .msg[data-time], #v-collie .say .msg, #v-collie .mine .msg");
-    if (m && e.target.closest("a, button, summary, details, input, textarea, label, video, .att-video-card, .reply-inline, .thumb, img, .rv-card, .md-table-card, .md-code")) return;
+    if (m && e.target.closest("a, button, summary, details, input, textarea, label, video, .att-video-card, .reply-inline, .thumb, img, .rv-card, .md-table-card, .md-code, .msg-workers, .decision-wrap, .inplace-receipts, .re")) return;
     const openMsgs = [...document.querySelectorAll("#v-collie .msg.show-time")];
     if (!m && !openMsgs.length) return;
     withCollieStreamScrollAnchor($("#super-thread"), () => {

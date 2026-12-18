@@ -62,14 +62,11 @@ for (const [label, css] of [["web/app.css", webCssSrc], ["docs/demo/app.css", de
   assert.ok(revealBlock.includes("opacity: 1;") && revealBlock.includes("visibility: visible;") && revealBlock.includes("pointer-events: auto;"),
     label + ": #super-jump.has-lock-new restores full visibility and pointer events");
 
-  const mobileStripSel = INLINE_SEL + " > #super-composer:not(:has(.sel-quote-bar.is-open, .chat-undo-bar.is-open, .pending-wrap.open)):has(> #super-jump.has-lock-new:not([hidden]):not([data-closing])) {";
-  const mobileIdx = css.indexOf(mobileStripSel);
-  assert.ok(mobileIdx >= 0, label + ": mobile collapses composer to 0px anchor strip when #super-jump.has-lock-new is active");
-  const mobileBlock = css.slice(mobileIdx, css.indexOf("}", mobileIdx));
-  assert.ok(mobileBlock.includes("height: 0;") && mobileBlock.includes("padding: 0;"),
-    label + ": mobile anchor strip reserves 0px height to prevent layout shift");
-  assert.ok(css.includes(mobileStripSel.replace(" {", " > :not(#super-jump) {")),
-    label + ": mobile anchor strip keeps redundant bottom composer children hidden");
+  const mobReplyJumpSel = "#super-composer:has(#super-input:focus, #re-draft:not([hidden])) > #super-jump:not(.has-lock-new, .has-unread, .stage-unread) {";
+  assert.ok(css.includes(mobReplyJumpSel),
+    label + ": mobile <=760px hides bare #super-jump during reply/typing while preserving .has-lock-new / unread pills");
+  assert.ok(css.includes("#super-composer:has(#super-input:focus, #re-draft:not([hidden])) > #pending-wrap:not(.open) {"),
+    label + ": mobile <=760px hides collapsed #pending-wrap during reply/typing");
 
   const ipPawIdx = css.indexOf("\n.inplace-receipt .rr-ico {");
   assert.ok(ipPawIdx >= 0 && css.slice(ipPawIdx, css.indexOf("}", ipPawIdx)).includes("fill: var(--ok-muted)"),

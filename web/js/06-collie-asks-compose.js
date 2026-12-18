@@ -858,6 +858,16 @@
         }
       }
       if (opts.focus !== false) $("#super-input")?.focus?.({ preventScroll: true });
+      if (view === "collie" && narrow()) {
+        const targetId = e.id;
+        const syncVis = () => {
+          if (replyTo?.entry !== targetId) return;
+          const sc = viewScroller("collie");
+          if (sc?.isConnected) ensureReplyTargetVisible(sc, targetId, { instant: true });
+        };
+        if (typeof requestAnimationFrame === "function") requestAnimationFrame(syncVis);
+        else syncVis();
+      }
     }
   };
   function syncReplyDraftWho() {
@@ -1492,6 +1502,55 @@
     }
   }
 
+  function resolveVisibleScrollerBounds(sc, inDrawer = false) {
+    const sr = sc.getBoundingClientRect();
+    let visTop = sr.top, visBottom = sr.bottom;
+    const vv = typeof window !== "undefined" ? window.visualViewport : null;
+    if (vv && typeof vv.height === "number" && vv.height > 0 && !(typeof vv.scale === "number" && vv.scale > 1.02)) {
+      const vvTop = Math.max(0, Number(vv.offsetTop) || 0);
+      const vvBottom = vvTop + vv.height;
+      if (vvTop > visTop) visTop = vvTop;
+      if (vvBottom < visBottom) {
+        const foot = inDrawer ? $("#td-composer") : $("#super-composer");
+        const footH = (foot && !foot.hidden && typeof foot.getBoundingClientRect === "function")
+          ? Math.max(0, foot.getBoundingClientRect().height || 0) : 0;
+        visBottom = Math.max(visTop + 40, vvBottom - footH);
+      }
+    }
+    return { sr, visTop, visBottom };
+  }
+  function ensureReplyTargetVisible(sc, entryId, opts = {}) {
+    if (!sc || !entryId || sc.clientHeight <= 0) return;
+    const escId = typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape(entryId) : entryId;
+    const msg = $("#super-thread")?.querySelector?.(`.msg[data-id="${escId}"]`);
+    if (!msg || typeof msg.getBoundingClientRect !== "function" || typeof sc.getBoundingClientRect !== "function") return;
+    const { sr, visTop, visBottom } = resolveVisibleScrollerBounds(sc, false);
+    if (sr.height <= 0 || visBottom <= visTop) return;
+    const cr = msg.getBoundingClientRect();
+    const bottomPad = narrow() ? 16 : 18;
+    let delta = 0;
+    if (cr.bottom > visBottom - bottomPad) {
+      const dec = msg.querySelector?.(":scope > .decision-wrap");
+      const anchorRect = (cr.height > visBottom - visTop - bottomPad - 12 && dec && typeof dec.getBoundingClientRect === "function")
+        ? dec.getBoundingClientRect()
+        : cr;
+      delta = anchorRect.bottom - (visBottom - bottomPad);
+    } else if (cr.top < visTop) {
+      delta = cr.top - (visTop + 12);
+    }
+    if (Math.abs(delta) < 2) return;
+    const maxTop = Math.max(0, sc.scrollHeight - sc.clientHeight);
+    const want = Math.max(0, Math.min(maxTop, sc.scrollTop + delta));
+    if (Math.abs(want - sc.scrollTop) < 2) return;
+    ScrollController.cancelSuperRAF();
+    ScrollController.releaseBottomStick();
+    if (opts.instant) {
+      ScrollController.writeTop(sc, want, { markMs: 240 });
+      updateSuperJump();
+    } else {
+      smartScrollCollie(sc, want, { markMs: 280 });
+    }
+  }
   function ensureInlineCardVisible(sc, entryId, opts = {}) {
     if (!sc || !entryId || sc.clientHeight <= 0) return;
     const inDrawer = !!opts.inDrawer;
@@ -1500,20 +1559,21 @@
     const boxes = [...(scope?.querySelectorAll?.(`[data-inline-box="${escId}"]`) || [])];
     const card = boxes.find((b) => b && !b.hidden) || scope?.querySelector?.(`[data-inline-box="${escId}"]`);
     if (!card || card.hidden || typeof card.getBoundingClientRect !== "function" || typeof sc.getBoundingClientRect !== "function") return;
-    const sr = sc.getBoundingClientRect(), cr = card.getBoundingClientRect();
-    if (sr.height <= 0) return;
+    const { sr, visTop, visBottom } = resolveVisibleScrollerBounds(sc, inDrawer);
+    const cr = card.getBoundingClientRect();
+    if (sr.height <= 0 || visBottom <= visTop) return;
     let bottomPad = (!inDrawer && narrow()) ? 24 : 18;
     if (!inDrawer) {
       const jump = $("#super-jump");
       const jumpHiddenByInline = $("#v-collie")?.classList?.contains?.("is-inline-focus") && !jump?.classList?.contains?.("has-lock-new");
       if (jump && !jump.hidden && !jumpHiddenByInline && typeof jump.getBoundingClientRect === "function") {
         const jr = jump.getBoundingClientRect();
-        if (jr.height > 0 && jr.top >= sr.top && jr.top < sr.bottom) {
-          bottomPad = Math.max(bottomPad, Math.min(Math.ceil(sr.bottom - jr.top) + 12, Math.max(24, Math.floor(sr.height * 0.4))));
+        if (jr.height > 0 && jr.top >= visTop && jr.top < visBottom) {
+          bottomPad = Math.max(bottomPad, Math.min(Math.ceil(visBottom - jr.top) + 12, Math.max(24, Math.floor((visBottom - visTop) * 0.4))));
         }
       }
     }
-    const delta = cr.bottom > sr.bottom - bottomPad ? cr.bottom - (sr.bottom - bottomPad) : cr.top < sr.top + 14 ? cr.top - (sr.top + 14) : 0;
+    const delta = cr.bottom > visBottom - bottomPad ? cr.bottom - (visBottom - bottomPad) : cr.top < visTop + 14 ? cr.top - (visTop + 14) : 0;
     if (Math.abs(delta) < 2) return;
     const maxTop = Math.max(0, sc.scrollHeight - sc.clientHeight);
     const want = Math.max(0, Math.min(maxTop, sc.scrollTop + delta));
@@ -1935,12 +1995,6 @@
           focusInlineDecisionInput(entryId, { inDrawer: !!opts.inDrawer });
         }
       }
-      return true;
-    }
-    const cancel = ev.target.closest("[data-inline-cancel]");
-    if (cancel) {
-      ev.preventDefault();
-      closeInlineDecision(cancel.dataset.inlineCancel, { inDrawer: !!opts.inDrawer, restoreFocus: true });
       return true;
     }
     const rmFileBtn = ev.target.closest("[data-inline-file-rm]");
@@ -2410,7 +2464,7 @@
       if (lastInlineFocusMeta && !ev.target?.closest?.("[data-toggle-inline]")) lastInlineFocusMeta = null;
       return;
     }
-    const inlineBtn = ev.target.closest?.("button[data-inline-send], button[data-inline-attach], button[data-inline-quote-clear], button[data-inline-file-rm], button[data-inline-cancel]");
+    const inlineBtn = ev.target.closest?.("button[data-inline-send], button[data-inline-attach], button[data-inline-quote-clear], button[data-inline-file-rm]");
     if (inlineBtn) {
       if (findVisibleMainInlineBox(box) && ($("#v-collie")?.classList?.contains?.("is-inline-focus") || isMainInlineFocused())) {
         holdCollieInlineFocus();
@@ -2450,6 +2504,24 @@
       ev.preventDefault();
       closeInlineDecision(id, { inDrawer: !!inp.closest?.("#thread-drawer"), restoreFocus: true });
     }
+  });
+  // Clicking outside an open decision-card inline box collapses it cleanly
+  // (drafts and files remain persisted with the draft dot on the toggle pill).
+  document.addEventListener("click", (ev) => {
+    if (!openInlineDecisionId || ev.defaultPrevented) return;
+    if (window.getSelection?.()?.toString?.().trim()) return;
+    const t = ev.target;
+    if (t?.tagName === "INPUT" && t.type === "file") return;
+    if (t?.closest?.("form.reply-inline[data-inline-box], [data-toggle-inline], .reply-opt")) return;
+    const escId = typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape(openInlineDecisionId) : openInlineDecisionId;
+    const sel = `form.reply-inline[data-inline-box="${escId}"]`;
+    const boxes = [
+      ...($("#super-thread")?.querySelectorAll?.(sel) || []),
+      ...($("#td-list")?.querySelectorAll?.(sel) || []),
+    ];
+    const openBox = boxes.find((b) => b && !b.hidden && !b.classList?.contains?.("is-comment"));
+    if (!openBox) return;
+    closeInlineDecision(openInlineDecisionId, { inDrawer: !!openBox.closest?.("#thread-drawer"), restoreFocus: false });
   });
 
   bindComposer($("#super-composer"), $("#super-input"), async (text, ctx) => {

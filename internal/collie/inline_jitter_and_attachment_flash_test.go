@@ -39,7 +39,7 @@ assert.ok(/flex:\s*0\s+1\s+400px/.test(riBlock) && /width:\s*min\(100%,\s*400px\
 assert.ok(!/--ri-w/.test(riBlock), "1A: .reply-inline must not drive width from dynamic --ri-w");
 assert.ok(!/transition:[^;]*\bwidth\b/.test(riBlock), "1A: .reply-inline must not animate width while typing");
 assert.ok(/overflow-anchor:\s*none/.test(riBlock), "1A: .reply-inline must disable scroll anchoring");
-assert.ok(/--ri-fs:\s*13px/.test(riBlock) && /--ri-min-h:\s*24px/.test(riBlock),
+assert.ok(/--ri-fs:\s*13\.5px/.test(riBlock) && /--ri-min-h:\s*24px/.test(riBlock),
   "1A: .reply-inline must expose shared --ri-fs/--ri-min-h tokens for fallback mirror parity");
 assert.ok(/\.decision-wrap\.is-inline-open\s*>\s*\.reply-opts/.test(cssSrc)
   && /align-items:\s*flex-start/.test(cssSrc),

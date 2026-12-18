@@ -70,7 +70,7 @@ function cssBlock(sel) {
     "red-line: decision receipt keeps solid triangle disclosure marker");
   assert.equal(cssSrc.includes("cm-receipt-breathe"), false, "red-line: no whole-line breathing text animation");
   assert.equal(cssSrc.includes(".reply-inline.is-comment .ri-box"), false, "red-line: no 1px boxed inline comment wrapper");
-  assert.ok(cssBlock(".reply-inline.is-comment .ri-row").includes("border-bottom: 1px solid var(--line-2)"),
+  assert.ok(cssBlock(".reply-inline.is-comment .ri-row").includes("border-bottom: 1px solid var(--line)"),
     "red-line: inline comment keeps frameless 1px underline");
   const mineRe = cssBlock("#v-collie .mine > .re");
   assert.ok(mineRe.includes("border-left: 0") && mineRe.includes("border-right: 2px solid var(--line-2)"),
@@ -116,15 +116,15 @@ function cssBlock(sel) {
   assert.ok(openDecToThreadlet.includes("margin-top: 2px;"),
     "gem 1 polish: expanded decision options body breathes gently above subsequent in-place receipts");
   assert.ok(
-    cssBlock("#v-collie .say:is(:not(.has-copy-open), .has-co-check) .msg.assistant:not(:has(> .reply-inline.is-comment)) > .msg-acts + .inplace-receipts").includes("margin-top: 7px"),
-    "gem 1 polish: closed receipt rail tucks 7px under body without a 30px hidden .msg-acts ghost gap",
+    cssBlock("#v-collie .say:is(:not(.has-copy-open), .has-co-check) .msg.assistant > .msg-acts + :is(.inplace-receipts, .reply-inline.is-comment)").includes("margin-top: 7px"),
+    "gem 1 polish: receipt rail and inline comment input tuck 7px under body without an in-flow .msg-acts gap",
   );
   assert.ok(
-    cssSrc.includes("#v-collie .thread > .say:is(:not(.has-copy-open), .has-copy-open.has-co-check) > .msg.assistant:has(> .msg-acts + .inplace-receipts):not(:has(> .reply-inline.is-comment)) > .msg-acts {\n    position: absolute;\n    left: -6px;\n    top: calc(100% + 1px);\n    height: 22px;\n    padding: 0;\n    margin: 0;\n    border: 0;\n    border-radius: 0;\n    background: transparent;\n    box-shadow: none;")
+    cssSrc.includes("#v-collie .thread > .say:is(:not(.has-copy-open), .has-copy-open.has-co-check) > .msg.assistant:has(> .msg-acts + :is(.inplace-receipts, .reply-inline.is-comment)) > .msg-acts {\n    position: absolute;\n    left: -6px;\n    top: calc(100% + 1px);\n    height: 22px;\n    padding: 0;\n    margin: 0;\n    border: 0;\n    border-radius: 0;\n    background: transparent;\n    box-shadow: none;")
       && !cssSrc.includes("#v-collie .viewer.chatbg:not(.is-scrolling) .thread > .say:is(:not(.has-copy-open), .has-copy-open.has-co-check):hover > .msg.assistant:has(> .msg-acts + .inplace-receipts)")
       && !cssSrc.includes("#v-collie .viewer.chatbg:not(.is-scrolling) .thread > .say:is(:not(.has-copy-open), .has-copy-open.has-co-check):has(+ .say.is-same-topic):hover > .msg.assistant:has(> .msg-acts + .inplace-receipts)")
-      && cssSrc.includes("#v-collie .thread > .say:has(+ .say.cont.is-same-topic) > .msg.assistant:has(> .msg-acts + .inplace-receipts):not(:has(> .reply-inline.is-comment)) {\n    padding-bottom: 24px;\n  }"),
-    "gem 1 polish: desktop floats frameless transparent .msg-acts below receipts without boxed pill overlap and touch reserves bottom clearance on same-topic turns",
+      && !cssSrc.includes("padding-bottom: 24px;\n  }"),
+    "gem 1 polish: desktop floats frameless transparent .msg-acts below receipts/inline input without boxed pill overlap and touch removes permanent-bar padding patch",
   );
   assert.ok(
     appSrc.includes('const ICON_PLUS_MINI =') && appSrc.includes('<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>')
@@ -167,16 +167,16 @@ function cssBlock(sel) {
   // Gem 7: topic rhythm CSS (no-hairline same-topic with toolbar clearance + touch in-flow + cross-topic hairline)
   assert.ok(cssBlock("#v-collie .thread > .say:not(.working-row) + .say.cont.is-same-topic").includes("margin-top: calc(26px - var(--thread-gap))"),
     "gem 7: same-topic consecutive reserves 26px clearance for 21px floating .msg-acts");
-  assert.ok(cssBlock("#v-collie .thread > .say:not(.working-row):has(> .msg.assistant > .msg-acts + .inplace-receipts):not(:has(> .msg.assistant > .reply-inline.is-comment)) + .say.cont.is-same-topic").includes("margin-top: calc(28px - var(--thread-gap))"),
-    "gem 7: receipt-bearing same-topic predecessor reserves 28px clearance for 22px floating .msg-acts at top: calc(100% + 1px)");
+  assert.ok(cssBlock("#v-collie .thread > .say:not(.working-row):has(> .msg.assistant > .msg-acts + :is(.inplace-receipts, .reply-inline.is-comment)) + .say.cont.is-same-topic").includes("margin-top: calc(28px - var(--thread-gap))"),
+    "gem 7: receipt/comment-bearing same-topic predecessor reserves 28px clearance for 22px floating .msg-acts at top: calc(100% + 1px)");
   assert.ok(cssBlock("#v-collie .thread > .say:not(.working-row) + .say.cont.is-same-topic::after").includes("content: none"),
     "gem 7: same-topic consecutive removes hairline");
   assert.equal(cssSrc.includes("top: calc(100% - 3px);"), false,
     "gem 7: never pulls .msg-acts up over previous block or paints boxed pill over next same-topic message");
-  assert.ok(cssSrc.includes("#v-collie .thread > .say:has(+ .say.cont.is-same-topic) > .msg.assistant > .msg-acts"),
-    "gem 7: touch screens put .msg-acts in-flow to prevent overlap");
-  assert.ok(cssSrc.includes("#v-collie .thread > .say:not(.working-row) + .say.cont.is-same-topic,\n  #v-collie .thread > .say:not(.working-row):has(> .msg.assistant > .msg-acts + .inplace-receipts):not(:has(> .msg.assistant > .reply-inline.is-comment)) + .say.cont.is-same-topic {\n    margin-top: calc(12px - var(--thread-gap));"),
-    "gem 7: touch keeps 12px post-toolbar gap since .msg-acts is already in-flow or padded inside .msg.assistant");
+  assert.equal(cssSrc.includes("#v-collie .thread > .say:has(+ .say.cont.is-same-topic) > .msg.assistant > .msg-acts"), false,
+    "gem 7: touch screens keep .msg-acts out-of-flow (default zero permanent icons, tap-to-reveal)");
+  assert.equal(cssSrc.includes("margin-top: calc(12px - var(--thread-gap));"), false,
+    "gem 7: touch removes permanent-bar 12px override so 26-28px static clearance handles tap-to-reveal cleanly");
   assert.ok(cssBlock("#v-collie .thread > .say:not(.working-row) + .say.cont.is-topic-switch").includes("--say-cont-pt: 26px"),
     "gem 7: cross-topic Collie switch keeps ~26px breathing");
   assert.ok(cssBlock("#v-collie .thread > :is(.mine, .say:not(.working-row)) + .say.is-topic-switch:not(.cont)::after").includes("transparent 48%"),

@@ -60,25 +60,18 @@ for (const [label, css] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoC
 
   assert.ok(css.includes("visibility 140ms,"), label + ": .super-jump transitions visibility cleanly alongside opacity");
 
-  const compRuleIdx = css.indexOf(INLINE_SEL + " > #super-composer:not(:has(.sel-quote-bar.is-open, .chat-undo-bar.is-open, .pending-wrap.open)) {");
-  assert.ok(compRuleIdx >= 0, label + ": mobile inline focus hides redundant #super-composer while guarding open overlays");
-  const compRule = css.slice(compRuleIdx, css.indexOf("}", compRuleIdx));
-  assert.ok(compRule.includes("display: none;"), label + ": mobile #super-composer collapses out of layout flow");
-
-  const padRuleIdx = css.indexOf(INLINE_SEL + " > .viewer.chatbg {");
-  assert.ok(padRuleIdx >= 0, label + ": mobile inline focus sets viewer scroll-padding-bottom");
-  assert.ok(css.slice(padRuleIdx, css.indexOf("}", padRuleIdx)).includes("scroll-padding-bottom: 32px;"),
-    label + ": viewer keeps bottom scroll clearance above mobile keyboard");
-
-  const threadPadIdx = css.indexOf(INLINE_SEL + " > .viewer.chatbg > #super-thread {");
-  assert.ok(threadPadIdx >= 0, label + ": mobile inline focus reserves thread bottom breathing room");
-  assert.ok(css.slice(threadPadIdx, css.indexOf("}", threadPadIdx)).includes("padding-bottom: 40px;"),
-    label + ": thread bottom padding provides breathing room");
-
-  assert.ok(css.includes("#v-collie > #super-composer {\n    opacity: 1;\n    translate: none;"),
-    label + ": mobile #super-composer uses GPU-friendly opacity/translate restore with translate:none at rest");
-  assert.ok(css.includes("@starting-style {\n    #v-collie > #super-composer {\n      opacity: 0;\n      translate: 0 8px;"),
-    label + ": mobile #super-composer uses @starting-style for smooth restore");
+  // <=760px routes replies to bottom #re-draft, so unreachable inline-focus composer-hide CSS is removed
+  // and replaced by mobile reply-state suppression of bare #super-jump and collapsed #pending-wrap.
+  assert.equal(css.includes(INLINE_SEL + " > #super-composer:not(:has(.sel-quote-bar.is-open, .chat-undo-bar.is-open, .pending-wrap.open)) {"), false,
+    label + ": unreachable <=760px #super-composer inline-focus hide CSS is removed");
+  const mobJumpRuleIdx = css.indexOf("#super-composer:has(#super-input:focus, #re-draft:not([hidden])) > #super-jump:not(.has-lock-new, .has-unread, .stage-unread) {");
+  assert.ok(mobJumpRuleIdx >= 0, label + ": mobile <=760px hides bare #super-jump during reply/typing while keeping new-message pills");
+  const mobJumpRule = css.slice(mobJumpRuleIdx, css.indexOf("}", mobJumpRuleIdx));
+  assert.ok(mobJumpRule.includes("opacity: 0;") && mobJumpRule.includes("pointer-events: none;") && mobJumpRule.includes("visibility: hidden;"),
+    label + ": mobile reply-state #super-jump hides cleanly");
+  const mobPendRuleIdx = css.indexOf("#super-composer:has(#super-input:focus, #re-draft:not([hidden])) > #pending-wrap:not(.open) {");
+  assert.ok(mobPendRuleIdx >= 0 && css.slice(mobPendRuleIdx, css.indexOf("}", mobPendRuleIdx)).includes("display: none;"),
+    label + ": mobile <=760px hides collapsed #pending-wrap during reply/typing");
 
   // Brand red-line guards untouched
   const ipPawIdx = css.indexOf("\n.inplace-receipt .rr-ico {");

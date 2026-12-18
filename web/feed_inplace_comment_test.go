@@ -102,6 +102,7 @@ function createEnv(opts = {}) {
         const v = am[2] !== undefined ? decodeAttr(am[2]) : "";
         node.setAttribute(k, v);
         if (k === "disabled") node.disabled = true;
+        if (k === "hidden") node.hidden = true;
       }
       stack[stack.length - 1].appendChild(node);
       if (!isSelfClose) stack.push(node);
@@ -615,18 +616,29 @@ function readAt(E, id, pad = 40) {
     assert.ok(appSrc.includes(COMMENT_PATH), "comment icon uses the 1px single speech-bubble path");
     assert.equal(appSrc.includes("M16 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1"), false, "legacy double-quote glyph is gone");
     assert.equal(appSrc.includes("ri-hint"), false, "no long keyboard hint bar under the comment input");
+    const baseInline = cssBlock(".reply-inline");
+    assert.ok(baseInline.includes("border: 0; border-radius: 0;") && baseInline.includes("background: transparent;") && baseInline.includes("box-shadow: none;"), "decision card inline input unifies on frameless transparent language");
+    assert.equal(cssSrc.includes(".reply-inline-cancel"), false, "redundant .reply-inline-cancel chrome removed");
+    const sendBtn = cssBlock(".reply-inline-send");
+    assert.ok(sendBtn.includes("border: 0;") && sendBtn.includes("background: var(--accent);") && sendBtn.includes("color: var(--on-accent);"), "inline send button unifies on solid monochrome accent language");
+    assert.ok(cssBlock(".reply-inline-send:disabled").includes("opacity: .4;"), "disabled inline send keeps restrained transparent gray arrow");
     const form = cssBlock(".reply-inline.is-comment");
-    assert.ok(form.includes("border: 0") && form.includes("background: transparent") && form.includes("box-shadow: none"), "comment input is borderless, transparent, shadowless");
+    assert.ok(form.includes("border: 0") && form.includes("background: transparent") && form.includes("box-shadow: none") && form.includes("width: min(100%, 640px)") && form.includes("padding: 0 0 0 12px"), "comment input is borderless, transparent, shadowless, widened to 640px, left-aligned at 12px");
+    const rail = cssBlock(".reply-inline.is-comment::before");
+    assert.ok(rail.includes("left: 0;") && rail.includes("bottom: 0;"), "comment vertical rail aligns flush at left: 0 and meets the bottom hairline cleanly");
     const row = cssBlock(".reply-inline.is-comment .ri-row");
-    assert.ok(row.includes("border-bottom: 1px solid var(--line-2)"), "comment input keeps a single 1px underline");
-    const acts = cssBlock("#v-collie .say:is(:not(.has-copy-open), .has-co-check) .msg.assistant:has(> .reply-inline.is-comment) > .msg-acts");
-    assert.ok(acts.includes("position: relative") && acts.includes("top: auto"), "action bar turns in-flow right under the body when the inline comment input is open");
+    assert.ok(row.includes("border-bottom: 1px solid var(--line)") && row.includes("margin-left: -12px") && row.includes("padding: 1px 0 6px 12px"), "comment input keeps a single 1px underline cleanly joined to the left rail with 6px bottom padding");
+    assert.ok(cssBlock(".reply-inline.is-comment:focus-within .ri-row").includes("border-bottom-color: var(--line-2)"), "comment underline steps up to --line-2 on focus");
+    assert.ok(cssBlock(".reply-inline.is-comment .ri-quote-x").includes("width: 24px; height: 24px;"), "quote clear button aligns on 24x24 axis with send button");
+    const thumbRm = cssBlock(".reply-inline.is-comment .ri-file-chip:has(> img) > .ri-file-rm");
+    assert.ok(thumbRm.includes("border: 0;") && thumbRm.includes("color: #fff;") && thumbRm.includes("background: rgba(17, 17, 19, .56);"), "thumbnail remove button uses borderless dark translucent pill + white x");
+    assert.equal(cssSrc.includes("#v-collie .say:is(:not(.has-copy-open), .has-co-check) .msg.assistant:has(> .reply-inline.is-comment) > .msg-acts"), false, "open inline comment never forces .msg-acts into normal flow between body and input");
     assert.equal(cssSrc.includes(":has(> .msg-acts + :is(.inplace-receipts, .reply-inline.is-comment)) > .msg-acts {\n  position: relative;"), false, "closed receipt-only card never reserves an invisible in-flow .msg-acts ghost gap");
-    const snugRail = cssBlock("#v-collie .say:is(:not(.has-copy-open), .has-co-check) .msg.assistant:not(:has(> .reply-inline.is-comment)) > .msg-acts + .inplace-receipts");
-    assert.ok(snugRail.includes("margin-top: 7px"), "closed receipt rail tucks 7px directly below body text");
+    const snugRail = cssBlock("#v-collie .say:is(:not(.has-copy-open), .has-co-check) .msg.assistant > .msg-acts + :is(.inplace-receipts, .reply-inline.is-comment)");
+    assert.ok(snugRail.includes("margin-top: 7px"), "receipt rail and open inline comment tuck 7px directly below body text");
     assert.ok(
-      cssSrc.includes("#v-collie .thread > .say:is(:not(.has-copy-open), .has-copy-open.has-co-check) > .msg.assistant:has(> .msg-acts + .inplace-receipts):not(:has(> .reply-inline.is-comment)) > .msg-acts {\n    position: absolute;\n    left: -6px;\n    top: calc(100% + 1px);\n    height: 22px;\n    padding: 0;\n    margin: 0;\n    border: 0;\n    border-radius: 0;\n    background: transparent;\n    box-shadow: none;"),
-      "desktop hover/focus keeps ordinary receipt-card action bar frameless and transparent below receipts with zero layout shift",
+      cssSrc.includes("#v-collie .thread > .say:is(:not(.has-copy-open), .has-copy-open.has-co-check) > .msg.assistant:has(> .msg-acts + :is(.inplace-receipts, .reply-inline.is-comment)) > .msg-acts {\n    position: absolute;\n    left: -6px;\n    top: calc(100% + 1px);\n    height: 22px;\n    padding: 0;\n    margin: 0;\n    border: 0;\n    border-radius: 0;\n    background: transparent;\n    box-shadow: none;"),
+      "desktop hover/focus keeps receipt/comment-card action bar frameless and transparent below rail with zero layout shift",
     );
     assert.equal(
       cssSrc.includes("#v-collie .viewer.chatbg:not(.is-scrolling) .thread > .say:is(:not(.has-copy-open), .has-copy-open.has-co-check):hover > .msg.assistant:has(> .msg-acts + .inplace-receipts)"),
@@ -640,8 +652,8 @@ function readAt(E, id, pad = 40) {
     );
     assert.ok(
       cssSrc.includes(":has(> .msg-acts + .inplace-receipts):not(:has(> .reply-inline.is-comment)):has(:focus-visible) > .msg-acts {")
-        && cssSrc.includes("#v-collie .say .msg.assistant:has(> .msg-acts + .inplace-receipts):not(:has(> .reply-inline.is-comment)) > .msg-acts button::after {\n    inset: -2px -2px -7px;"),
-      "desktop keyboard focus reveals frameless .msg-acts and coarse pointer trims top hit-area to avoid receipt tap collision",
+        && cssSrc.includes("#v-collie .say .msg.assistant:has(> .msg-acts + :is(.inplace-receipts, .reply-inline.is-comment)) > .msg-acts button::after {\n    inset: -2px -2px -7px;"),
+      "desktop keyboard focus reveals frameless .msg-acts and coarse pointer trims top hit-area to avoid receipt/comment tap collision",
     );
     assert.ok(
       appSrc.includes('const ICON_PLUS_MINI =') && appSrc.includes('<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>')
@@ -650,8 +662,9 @@ function readAt(E, id, pad = 40) {
     );
     const attachSvg = cssBlock(".reply-inline.is-comment .reply-inline-attach svg");
     assert.ok(attachSvg.includes("stroke-width: 1.6") && attachSvg.includes("width: 15px; height: 15px;"), "inline comment + SVG matches main composer 1.6 stroke-width and visual weight");
-    assert.ok(cssSrc.includes(".msg.assistant:not(.show-time):not(:has(> .reply-inline.is-comment)) > .msg-acts:not(:has(:focus-visible)) {\n    opacity: .45; visibility: visible;"), "touch action bar stays visible at ~0.45 opacity");
-    assert.ok(cssSrc.includes("@media (hover: none) and (pointer: coarse) and (prefers-reduced-motion: no-preference) {") && cssSrc.includes("transition: opacity 150ms ease-out;"), "touch action bar smoothly fades opacity between 0.45 rest and 1.0 active");
+    assert.equal(cssSrc.includes(".msg.assistant:not(.show-time):not(:has(> .reply-inline.is-comment)) > .msg-acts:not(:has(:focus-visible)) {\n    opacity: .45; visibility: visible;"), false, "touch action bar no longer forces permanent 0.45 icons (defaults to 0 permanent icons, tap-to-reveal)");
+    assert.ok(appSrc.includes('if (window.getSelection?.()?.toString?.().trim()) return;'), "touch .show-time click handler ignores active text selections");
+    assert.ok(appSrc.includes(".md-code, .msg-workers, .decision-wrap, .inplace-receipts, .re"), "touch .show-time click handler exempts worker/decision/receipt/quote subtrees");
     assert.ok(appSrc.includes('el.classList.remove("is-scrolling");\n      }, 240));'), ".is-scrolling cooldown tightened to 240ms");
     assert.ok(cssSrc.includes(":root[data-theme=\"dark\"] .inplace-threadlet .ip-media .thumb,") && cssSrc.includes("border-color: rgba(255, 255, 255, .10)"), "dark mode adds a faint 1px border to comment thumbnails");
     assert.ok(cssBlock(".inplace-receipts.is-expanded > .ip-older").includes("grid-template-rows: 1fr"), "fold expands smoothly via grid rows");
@@ -659,8 +672,7 @@ function readAt(E, id, pad = 40) {
     assert.ok(cssBlock(".ip-older-inner").includes("min-width: 0"), "folded rail inner container shrinks cleanly on narrow mobile viewports");
     assert.ok(cssBlock("#v-collie .re-tail").includes("flex: none") && cssBlock("#v-collie .re-tail").includes("white-space: nowrap"), "quote tail stays non-shrinking and single-line");
     assert.ok(cssSrc.includes("#v-collie :is(.re-topic, .re-who):has(+ .re-snip) { max-width: min(10em, 42%); }"), "mobile quote header caps left label so snippet truncates instead of crowding tail");
-    assert.ok(cssSrc.includes(".reply-inline.is-comment .ri-file-chip { height: 36px; max-width: 180px; border-radius: 6px; }") && cssSrc.includes(".reply-inline.is-comment .ri-file-chip:has(> img) { width: 36px; }"), "mobile inline comment input shrinks attachment thumbnails to 36x36");
-    assert.ok(cssSrc.includes("top: 1px; right: 1px; width: 14px; height: 14px; font-size: 10px;"), "mobile inline comment thumbnail remove button scales proportionally");
+    assert.equal(cssSrc.includes(".reply-inline.is-comment .ri-file-chip { height: 36px; max-width: 180px; border-radius: 6px; }"), false, "unreachable <=760px .reply-inline.is-comment dead CSS removed");
     assert.ok(cssSrc.includes(".reply-inline.is-comment .ri-file-chip:has(> img) > .ri-file-rm::after {"), "coarse pointer extends remove hit area inside compact thumbnail");
     const region = cssSrc.slice(cssSrc.indexOf("/* ── In-place comments on ordinary cards"), cssSrc.indexOf(".reply-receipt {", cssSrc.indexOf("/* ── In-place comments on ordinary cards")));
     for (const m of region.matchAll(/box-shadow:\s*([^;]+);/g)) assert.equal(m[1].trim(), "none", "comment UI stays zero-shadow");
@@ -872,6 +884,17 @@ function readAt(E, id, pad = 40) {
     E.flushRAF();
     const msg2 = E.superThread.querySelector('.msg.assistant[data-id="e2"]');
     assert.ok(msg2.querySelector(".decision-wrap [data-toggle-inline]"), "pending decision keeps its own custom-reply toggle");
+    assert.equal(msg2.querySelector(".decision-wrap [data-inline-cancel]"), null, "pending decision inline box omits redundant cancel x button");
+    E.clickOn(msg2.querySelector(".decision-wrap [data-toggle-inline]"));
+    E.flushRAF();
+    assert.equal(E.T.getInline().openId, "e2", "clicking decision toggle opens frameless inline input");
+    const decTa = msg2.querySelector('.decision-wrap textarea[data-inline-input="e2"]');
+    decTa.value = "决策草稿";
+    E.fireDoc("input", { target: decTa });
+    E.fireDoc("click", { target: E.superThread.querySelector('.msg.assistant[data-id="e5"]') });
+    E.flushRAF();
+    assert.equal(E.T.getInline().openId, "", "clicking outside decision inline box collapses it cleanly");
+    assert.ok(msg2.querySelector(".decision-wrap [data-toggle-inline] .draft-dot"), "outside-click collapse preserves saved draft dot on toggle pill");
     E.clickOn(msg2.querySelector('.re-btn[data-re="e2"]'));
     E.flushRAF();
     assert.equal(msg2.querySelector("form.reply-inline.is-comment"), null, "pending decision card does not open the comment primitive");

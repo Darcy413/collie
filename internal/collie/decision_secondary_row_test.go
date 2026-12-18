@@ -645,14 +645,15 @@ async function runSuite(label, appSrc, i18nSrc) {
   assert.equal(thread.querySelector("[data-inline-box]") === liveBox, true, label + ": SSE rerender preserves open inline form identity");
   assert.equal(liveDelInit.hidden, true, label + ": SSE rerender keeps delegate button hidden while inline is open");
 
-  // Click × cancel button -> restores collapsed Row 2 original order (add-note left, delegate right) with draft dot
-  const cancelBtn = liveBox.querySelector("[data-inline-cancel]");
-  assert.equal(Boolean(cancelBtn), true, label + ": inline cancel button exists");
-  await T.handleQuickOptionClick({ target: cancelBtn, preventDefault() {} });
-  assert.equal(T.getOpenInline(), null, label + ": cancel click resets openInlineDecisionId");
+  // Redundant × cancel button removed; clicking outside restores collapsed Row 2 original order (add-note left, delegate right) with draft dot
+  assert.equal(liveBox.querySelector("[data-inline-cancel]"), null, label + ": redundant inline cancel x button removed");
+  for (const fn of docListeners.get("click") || []) {
+    fn({ target: thread, defaultPrevented: false, preventDefault() {} });
+  }
+  assert.equal(T.getOpenInline(), null, label + ": outside click resets openInlineDecisionId");
   const closedAux = thread.querySelector('.decision-wrap[data-decision="elive"] .reply-opts-aux');
-  assert.equal(Boolean(closedAux && !closedAux.querySelector("[data-toggle-inline]").hidden && closedAux.querySelector("[data-inline-box]").hidden), true, label + ": cancel restores trigger and hides inline form in .reply-opts-aux");
-  assert.equal(Boolean(closedAux.children[0].classList.contains("reply-more-btn") && closedAux.children[1].classList.contains("reply-inline") && closedAux.children[2].classList.contains("reply-opt-delegate") && !closedAux.children[2].hidden && !closedAux.children[2].hasAttribute("hidden")), true, label + ": cancel immediately restores Row 2 order and visible delegate button");
+  assert.equal(Boolean(closedAux && !closedAux.querySelector("[data-toggle-inline]").hidden && closedAux.querySelector("[data-inline-box]").hidden), true, label + ": outside click restores trigger and hides inline form in .reply-opts-aux");
+  assert.equal(Boolean(closedAux.children[0].classList.contains("reply-more-btn") && closedAux.children[1].classList.contains("reply-inline") && closedAux.children[2].classList.contains("reply-opt-delegate") && !closedAux.children[2].hidden && !closedAux.children[2].hasAttribute("hidden")), true, label + ": outside click immediately restores Row 2 order and visible delegate button");
   assert.equal(Boolean(closedAux.querySelector(".draft-dot")), true, label + ": non-empty draft shows draft-dot inside .reply-opts-aux");
 
   // Re-open and press Escape on inline textarea -> restores collapsed Row 2 order and visible delegate button

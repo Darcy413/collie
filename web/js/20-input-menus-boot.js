@@ -2595,6 +2595,7 @@
         deferredViewportMask = 0;
         scheduleLiveUpdates(pending);
       }
+      ensureInlineVisibleAfterViewportSettle();
     }
   }
   function startKbFlipTransition(rafNow) {
@@ -3064,11 +3065,42 @@
     rootVHStale = false;
     setRootVH((!hasWideRootVHOverlayOpen() && lastBaseH > 0) ? (lastBaseH + "px") : lastVH);
   }
-  function ensureInlineVisibleAfterViewportSettle() {
-    if (!openInlineDecisionId || !vvLastShrankAt || performance.now() - vvLastShrankAt > 1500) return;
-    const cur = getActiveInlineFocus();
-    if (cur && cur.entryId === openInlineDecisionId && cur.scroller?.isConnected) {
-      ensureInlineCardVisible(cur.scroller, cur.entryId, { inDrawer: cur.inDrawer, instant: true });
+  let commentKbSettleTimer1 = 0, commentKbSettleTimer2 = 0;
+  function cancelCommentKeyboardSettle() {
+    if (commentKbSettleTimer1) { clearTimeout(commentKbSettleTimer1); commentKbSettleTimer1 = 0; }
+    if (commentKbSettleTimer2) { clearTimeout(commentKbSettleTimer2); commentKbSettleTimer2 = 0; }
+  }
+  function scheduleCommentKeyboardSettle() {
+    cancelCommentKeyboardSettle();
+    const run = () => {
+      setVH();
+      ensureInlineVisibleAfterViewportSettle(true);
+    };
+    commentKbSettleTimer1 = setTimeout(() => { commentKbSettleTimer1 = 0; run(); }, 160);
+    commentKbSettleTimer2 = setTimeout(() => { commentKbSettleTimer2 = 0; run(); }, 340);
+  }
+  function ensureInlineVisibleAfterViewportSettle(force = false) {
+    const recentShrink = !!(vvLastShrankAt && performance.now() - vvLastShrankAt <= 1500);
+    const kbNow = !!(lastIsKbOpen || lastKI > 0 || lastKT > 0);
+    if (!force && !recentShrink) return;
+    if (openInlineDecisionId) {
+      let cur = getActiveInlineFocus();
+      if (!cur && lastInlineFocusMeta?.id === openInlineDecisionId) {
+        const d = !!lastInlineFocusMeta.inDrawer, sc = inlineScroller(d);
+        if (sc?.isConnected) cur = { entryId: openInlineDecisionId, inDrawer: d, scroller: sc };
+      }
+      if (cur && cur.entryId === openInlineDecisionId && cur.scroller?.isConnected && (recentShrink || kbNow)) {
+        ensureInlineCardVisible(cur.scroller, cur.entryId, { inDrawer: cur.inDrawer, instant: true });
+      }
+      return;
+    }
+    if (view === "collie" && replyTo?.entry && (recentShrink || kbNow || narrow())) {
+      const ae = document.activeElement;
+      const reDraftVisible = !$("#re-draft")?.hidden;
+      if (ae?.id === "super-input" || reDraftVisible) {
+        const sc = viewScroller("collie");
+        if (sc?.isConnected) ensureReplyTargetVisible(sc, replyTo.entry, { instant: true });
+      }
     }
   }
   function endViewportTransition() {
@@ -3225,20 +3257,21 @@
     if (!vhChanged && !vtopChanged && !widthChanged && !modeChg && !kbChg && !kbBottomChg && !kbOpenChg && !baseChg && !lockChg && !needWideDismissScrollReset) return;
     const root = document.documentElement.style;
     const isInitial = !lastVH, prevVHNum = lastVHNum, deltaH = isInitial ? 0 : (visH - prevVHNum);
-    const vhShrank = !isInitial && deltaH < 0;
+    const kbGrew = !isN && !isInitial && (ki > lastKI || kt > lastKT);
+    const vhShrank = !isInitial && (deltaH < 0 || kbGrew);
     const wantKbFlip = vhChanged && !isInitial && !widthChanged
       && isN && !prefersReducedMotion() && !document.hidden
       && !vvTransitioning && !activeJump && Math.abs(deltaH) >= KB_FLIP_MIN_DELTA;
 
     // 1) Read phase (strictly before any DOM/style writes — zero forced synchronous reflow).
-    let screenPinned = false, wdScreenPinned = false, kbFlipPlan = null, activeInline = null;
+    let screenPinned = false, wdScreenPinned = false, kbFlipPlan = null, activeInline = null, activeReplyTarget = null;
     const pinTargets = [], pinInfo = new Map();
     const curScrollY = (!isN && !isInitial && !kt && (!ki || wideDismissGuard)) ? (window.scrollY || 0) : 0;
     const curNarrowScrollY = (isN && !isInitial && !anyEditable && !nextIsKbOpen && visH >= fh - 100) ? (window.scrollY || 0) : 0;
     const curAppScrollTop = (!isN && appEl) ? (appEl.scrollTop || 0) : 0;
     if (curNarrowScrollY > 0) nextVTop = "0px";
     const colSc = view === "collie" ? viewScroller("collie") : null;
-    if ((vhChanged || widthChanged) && !isInitial) {
+    if ((vhChanged || widthChanged || kbGrew) && !isInitial) {
       if (vhShrank && !widthChanged) {
         activeInline = getActiveInlineFocus();
         if (!activeInline && openInlineDecisionId && lastInlineFocusMeta?.id === openInlineDecisionId) {
@@ -3247,12 +3280,16 @@
             activeInline = { inp: null, entryId: openInlineDecisionId, inDrawer: d, scroller: sc };
           }
         }
+        if (!activeInline && view === "collie" && replyTo?.entry && colSc?.isConnected
+          && (document.activeElement?.id === "super-input" || !$("#re-draft")?.hidden)) {
+          activeReplyTarget = { entryId: replyTo.entry, scroller: colSc };
+        }
       }
       screenPinned = view === "pane" && curMode() === "screen" && !!term?.buffer?.active && screenNearBottom();
       wdScreenPinned = !!activeWorkerKey && curWdMode() === "screen" && !!wdTerm?.buffer?.active && wdScreenNearBottom();
       if (vhShrank) {
         for (const el of document.querySelectorAll(".viewer, #log, #td-body, #wd-thread, #wd-log")) {
-          if (!el.offsetParent || (activeInline && activeInline.scroller === el)) continue;
+          if (!el.offsetParent || (activeInline && activeInline.scroller === el) || (activeReplyTarget && activeReplyTarget.scroller === el)) continue;
           if (el === colSc && (!collieStickBottom || activeJump || isCollieAutoScrollLocked())) continue;
           const sh = el.scrollHeight, ch = el.clientHeight, st = el.scrollTop;
           if (sh - st - ch <= AT_BOTTOM_PX || (widthChanged && el === colSc && collieStickBottom && !activeJump && !isCollieAutoScrollLocked())) {
@@ -3283,8 +3320,8 @@
       lastIsKbOpen = nextIsKbOpen;
       appEl?.classList?.toggle?.("is-kb-open", nextIsKbOpen);
     }
+    if (vhShrank && !widthChanged) vvLastShrankAt = performance.now();
     if (vhChanged) {
-      if (vhShrank && !widthChanged) vvLastShrankAt = performance.now();
       lastVH = nextVH; lastVHNum = visH;
     }
     if (vtopChanged || curNarrowScrollY > 0) lastVTop = nextVTop;
@@ -3368,7 +3405,7 @@
     }
 
     // 3) Post-layout pin phase (deferred to next clean frame; zero forced reflow).
-    if (pinTargets.length || screenPinned || wdScreenPinned || (vhShrank && activeInline)) {
+    if (pinTargets.length || screenPinned || wdScreenPinned || (vhShrank && (activeInline || activeReplyTarget))) {
       const applyPin = () => {
         setVHPinRAF = 0;
         if (pinTargets.length) {
@@ -3388,6 +3425,9 @@
           if (activeInline.scroller?.isConnected) {
             ensureInlineCardVisible(activeInline.scroller, activeInline.entryId, { inDrawer: activeInline.inDrawer, instant: true });
           }
+        }
+        if (vhShrank && activeReplyTarget && replyTo?.entry === activeReplyTarget.entryId && activeReplyTarget.scroller?.isConnected) {
+          ensureReplyTargetVisible(activeReplyTarget.scroller, activeReplyTarget.entryId, { instant: true });
         }
       };
       if (typeof requestAnimationFrame === "function") {
@@ -3445,6 +3485,9 @@
       cancelActiveJump();
     }
     if (hadWideDismissGuard || hadStaleVV) scheduleSetVH();
+    if (isInlineInputEl(t) || (t.id === "super-input" && replyTo?.entry)) {
+      scheduleCommentKeyboardSettle();
+    }
     if (!isKbFlipActive()) return;
     if (kbFlipDir > 0 || t !== kbFlipFocusedEl) clearKbFlip({ flushVH: true });
   }, true);
@@ -3452,6 +3495,7 @@
     const t = e.target;
     if (!isKeyboardEditableEl(t)) return;
     lastBlurAt = performance.now();
+    cancelCommentKeyboardSettle();
     cancelKbBlurWatchdogs();
     cancelUnfocusedViewportHeal();
     const runCheck = () => {

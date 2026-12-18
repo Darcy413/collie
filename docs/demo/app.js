@@ -13497,7 +13497,7 @@
     oBtn.querySelector?.(".draft-dot")?.remove?.();
     const ph = nInp.getAttribute?.("placeholder");
     if (ph != null && oInp.getAttribute?.("placeholder") !== ph) oInp.setAttribute?.("placeholder", ph);
-    for (const sel of ["[data-inline-cancel]", "[data-inline-send]", "[data-inline-attach]"]) {
+    for (const sel of ["[data-inline-send]", "[data-inline-attach]"]) {
       const a = oBox.querySelector?.(sel), b = nBox.querySelector?.(sel);
       if (a && b) {
         if (a.title !== b.title) a.title = b.title;
@@ -14440,7 +14440,6 @@
   const ICON_CHECK_BOX = `<svg class="reply-ack-box" viewBox="0 0 24 24" aria-hidden="true"><rect x="4.5" y="4.5" width="15" height="15" rx="4.5"/></svg>`;
   const ICON_ACK_DONE = `<svg class="reply-ack-done-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>`;
   const ICON_SEND_UP = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>`;
-  const ICON_CLOSE_MINI = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>`;
   const ICON_DOC_MINI = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><path d="M9 13h6M9 17h4"/></svg>`;
   function entryPendingNow(allEntries, idx, id, pendIds = null) {
     if (!id) return false;
@@ -14725,7 +14724,7 @@
           ? `<button type="button" class="reply-opt reply-opt-delegate" data-opt="${esc(delegateLbl)}" data-delegate-opt="1"${inlineOpen ? " hidden" : ""}>${ICON_DELEGATE_PAW}<span class="reply-opt-txt">${esc(delegateLbl)}</span></button>`
           : "";
         return `<div class="decision-wrap${recCls}${inlineOpen ? " is-inline-open" : ""}" data-decision="${esc(e.id)}"><div class="reply-opts${recCls}" data-entry="${esc(e.id)}">${optList.map((o) =>
-          `<button type="button" class="reply-opt" data-opt="${esc(o)}"><span class="reply-opt-txt">${esc(o)}</span></button>`).join("")}<div class="reply-opts-aux"><button type="button" class="reply-more-btn${isMobileTarget ? " is-active-target" : ""}" data-toggle-inline="${esc(e.id)}" aria-expanded="${inlineOpen || isMobileTarget ? "true" : "false"}"${inlineOpen ? " hidden" : ""}>${ICON_EDIT_MINI}<span>${esc(tx("collie.addNote", "补充一句"))}</span>${hasDraft ? `<span class="draft-dot" aria-label="${esc(tx("collie.hasDraft", "有草稿"))}"></span>` : ""}</button><form class="reply-inline${pill.multi ? " is-multiline" : ""}${savedFiles.length ? " has-files" : ""}" data-inline-box="${esc(e.id)}"${inlineOpen ? "" : " hidden"}><label for="${esc(taId)}" class="visually-hidden">${esc(tx("collie.addNote", "补充一句"))}</label><div class="ri-files"${savedFiles.length ? "" : " hidden"}>${filesHtml}</div><div class="ri-row"><div class="ri-ta-wrap" data-replicated-value="${esc(savedDraft)}"><textarea id="${esc(taId)}" class="ri-ta" data-inline-input="${esc(e.id)}" rows="1" placeholder="${esc(tx("collie.addNotePlaceholder", "补充一句…"))}" enterkeyhint="send">${esc(savedDraft)}</textarea></div><div class="ri-acts"><button type="button" class="reply-inline-attach" data-inline-attach="${esc(e.id)}" title="${esc(tx("common.attach", "添加图片或文件"))}" aria-label="${esc(tx("common.attach", "添加图片或文件"))}">${ICON_PLUS_MINI}</button><button type="button" class="reply-inline-cancel" data-inline-cancel="${esc(e.id)}" title="${esc(tx("common.cancelEsc", "取消 (Esc)"))}" aria-label="${esc(tx("common.cancel", "取消"))}">${ICON_CLOSE_MINI}</button><button type="submit" class="reply-inline-send" data-inline-send="${esc(e.id)}" title="${esc(tx("common.sendEnter", "发送 (Enter)"))}" aria-label="${esc(tx("common.send", "发送"))}"${canSend ? "" : " disabled"}>${ICON_SEND_UP}</button></div></div></form>${delegateHtml}</div></div></div>`;
+          `<button type="button" class="reply-opt" data-opt="${esc(o)}"><span class="reply-opt-txt">${esc(o)}</span></button>`).join("")}<div class="reply-opts-aux"><button type="button" class="reply-more-btn${isMobileTarget ? " is-active-target" : ""}" data-toggle-inline="${esc(e.id)}" aria-expanded="${inlineOpen || isMobileTarget ? "true" : "false"}"${inlineOpen ? " hidden" : ""}>${ICON_EDIT_MINI}<span>${esc(tx("collie.addNote", "补充一句"))}</span>${hasDraft ? `<span class="draft-dot" aria-label="${esc(tx("collie.hasDraft", "有草稿"))}"></span>` : ""}</button><form class="reply-inline${pill.multi ? " is-multiline" : ""}${savedFiles.length ? " has-files" : ""}" data-inline-box="${esc(e.id)}"${inlineOpen ? "" : " hidden"}><label for="${esc(taId)}" class="visually-hidden">${esc(tx("collie.addNote", "补充一句"))}</label><div class="ri-files"${savedFiles.length ? "" : " hidden"}>${filesHtml}</div><div class="ri-row"><div class="ri-ta-wrap" data-replicated-value="${esc(savedDraft)}"><textarea id="${esc(taId)}" class="ri-ta" data-inline-input="${esc(e.id)}" rows="1" placeholder="${esc(tx("collie.addNotePlaceholder", "补充一句…"))}" enterkeyhint="send">${esc(savedDraft)}</textarea></div><div class="ri-acts"><button type="button" class="reply-inline-attach" data-inline-attach="${esc(e.id)}" title="${esc(tx("common.attach", "添加图片或文件"))}" aria-label="${esc(tx("common.attach", "添加图片或文件"))}">${ICON_PLUS_MINI}</button><button type="submit" class="reply-inline-send" data-inline-send="${esc(e.id)}" title="${esc(tx("common.sendEnter", "发送 (Enter)"))}" aria-label="${esc(tx("common.send", "发送"))}"${canSend ? "" : " disabled"}>${ICON_SEND_UP}</button></div></div></form>${delegateHtml}</div></div></div>`;
       }
       const res = resolveDecisionInfo(e, idx, allEntries);
       if (res) {
@@ -28369,6 +28368,16 @@
         }
       }
       if (opts.focus !== false) $("#super-input")?.focus?.({ preventScroll: true });
+      if (view === "collie" && narrow()) {
+        const targetId = e.id;
+        const syncVis = () => {
+          if (replyTo?.entry !== targetId) return;
+          const sc = viewScroller("collie");
+          if (sc?.isConnected) ensureReplyTargetVisible(sc, targetId, { instant: true });
+        };
+        if (typeof requestAnimationFrame === "function") requestAnimationFrame(syncVis);
+        else syncVis();
+      }
     }
   };
   function syncReplyDraftWho() {
@@ -29003,6 +29012,55 @@
     }
   }
 
+  function resolveVisibleScrollerBounds(sc, inDrawer = false) {
+    const sr = sc.getBoundingClientRect();
+    let visTop = sr.top, visBottom = sr.bottom;
+    const vv = typeof window !== "undefined" ? window.visualViewport : null;
+    if (vv && typeof vv.height === "number" && vv.height > 0 && !(typeof vv.scale === "number" && vv.scale > 1.02)) {
+      const vvTop = Math.max(0, Number(vv.offsetTop) || 0);
+      const vvBottom = vvTop + vv.height;
+      if (vvTop > visTop) visTop = vvTop;
+      if (vvBottom < visBottom) {
+        const foot = inDrawer ? $("#td-composer") : $("#super-composer");
+        const footH = (foot && !foot.hidden && typeof foot.getBoundingClientRect === "function")
+          ? Math.max(0, foot.getBoundingClientRect().height || 0) : 0;
+        visBottom = Math.max(visTop + 40, vvBottom - footH);
+      }
+    }
+    return { sr, visTop, visBottom };
+  }
+  function ensureReplyTargetVisible(sc, entryId, opts = {}) {
+    if (!sc || !entryId || sc.clientHeight <= 0) return;
+    const escId = typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape(entryId) : entryId;
+    const msg = $("#super-thread")?.querySelector?.(`.msg[data-id="${escId}"]`);
+    if (!msg || typeof msg.getBoundingClientRect !== "function" || typeof sc.getBoundingClientRect !== "function") return;
+    const { sr, visTop, visBottom } = resolveVisibleScrollerBounds(sc, false);
+    if (sr.height <= 0 || visBottom <= visTop) return;
+    const cr = msg.getBoundingClientRect();
+    const bottomPad = narrow() ? 16 : 18;
+    let delta = 0;
+    if (cr.bottom > visBottom - bottomPad) {
+      const dec = msg.querySelector?.(":scope > .decision-wrap");
+      const anchorRect = (cr.height > visBottom - visTop - bottomPad - 12 && dec && typeof dec.getBoundingClientRect === "function")
+        ? dec.getBoundingClientRect()
+        : cr;
+      delta = anchorRect.bottom - (visBottom - bottomPad);
+    } else if (cr.top < visTop) {
+      delta = cr.top - (visTop + 12);
+    }
+    if (Math.abs(delta) < 2) return;
+    const maxTop = Math.max(0, sc.scrollHeight - sc.clientHeight);
+    const want = Math.max(0, Math.min(maxTop, sc.scrollTop + delta));
+    if (Math.abs(want - sc.scrollTop) < 2) return;
+    ScrollController.cancelSuperRAF();
+    ScrollController.releaseBottomStick();
+    if (opts.instant) {
+      ScrollController.writeTop(sc, want, { markMs: 240 });
+      updateSuperJump();
+    } else {
+      smartScrollCollie(sc, want, { markMs: 280 });
+    }
+  }
   function ensureInlineCardVisible(sc, entryId, opts = {}) {
     if (!sc || !entryId || sc.clientHeight <= 0) return;
     const inDrawer = !!opts.inDrawer;
@@ -29011,20 +29069,21 @@
     const boxes = [...(scope?.querySelectorAll?.(`[data-inline-box="${escId}"]`) || [])];
     const card = boxes.find((b) => b && !b.hidden) || scope?.querySelector?.(`[data-inline-box="${escId}"]`);
     if (!card || card.hidden || typeof card.getBoundingClientRect !== "function" || typeof sc.getBoundingClientRect !== "function") return;
-    const sr = sc.getBoundingClientRect(), cr = card.getBoundingClientRect();
-    if (sr.height <= 0) return;
+    const { sr, visTop, visBottom } = resolveVisibleScrollerBounds(sc, inDrawer);
+    const cr = card.getBoundingClientRect();
+    if (sr.height <= 0 || visBottom <= visTop) return;
     let bottomPad = (!inDrawer && narrow()) ? 24 : 18;
     if (!inDrawer) {
       const jump = $("#super-jump");
       const jumpHiddenByInline = $("#v-collie")?.classList?.contains?.("is-inline-focus") && !jump?.classList?.contains?.("has-lock-new");
       if (jump && !jump.hidden && !jumpHiddenByInline && typeof jump.getBoundingClientRect === "function") {
         const jr = jump.getBoundingClientRect();
-        if (jr.height > 0 && jr.top >= sr.top && jr.top < sr.bottom) {
-          bottomPad = Math.max(bottomPad, Math.min(Math.ceil(sr.bottom - jr.top) + 12, Math.max(24, Math.floor(sr.height * 0.4))));
+        if (jr.height > 0 && jr.top >= visTop && jr.top < visBottom) {
+          bottomPad = Math.max(bottomPad, Math.min(Math.ceil(visBottom - jr.top) + 12, Math.max(24, Math.floor((visBottom - visTop) * 0.4))));
         }
       }
     }
-    const delta = cr.bottom > sr.bottom - bottomPad ? cr.bottom - (sr.bottom - bottomPad) : cr.top < sr.top + 14 ? cr.top - (sr.top + 14) : 0;
+    const delta = cr.bottom > visBottom - bottomPad ? cr.bottom - (visBottom - bottomPad) : cr.top < visTop + 14 ? cr.top - (visTop + 14) : 0;
     if (Math.abs(delta) < 2) return;
     const maxTop = Math.max(0, sc.scrollHeight - sc.clientHeight);
     const want = Math.max(0, Math.min(maxTop, sc.scrollTop + delta));
@@ -29446,12 +29505,6 @@
           focusInlineDecisionInput(entryId, { inDrawer: !!opts.inDrawer });
         }
       }
-      return true;
-    }
-    const cancel = ev.target.closest("[data-inline-cancel]");
-    if (cancel) {
-      ev.preventDefault();
-      closeInlineDecision(cancel.dataset.inlineCancel, { inDrawer: !!opts.inDrawer, restoreFocus: true });
       return true;
     }
     const rmFileBtn = ev.target.closest("[data-inline-file-rm]");
@@ -29921,7 +29974,7 @@
       if (lastInlineFocusMeta && !ev.target?.closest?.("[data-toggle-inline]")) lastInlineFocusMeta = null;
       return;
     }
-    const inlineBtn = ev.target.closest?.("button[data-inline-send], button[data-inline-attach], button[data-inline-quote-clear], button[data-inline-file-rm], button[data-inline-cancel]");
+    const inlineBtn = ev.target.closest?.("button[data-inline-send], button[data-inline-attach], button[data-inline-quote-clear], button[data-inline-file-rm]");
     if (inlineBtn) {
       if (findVisibleMainInlineBox(box) && ($("#v-collie")?.classList?.contains?.("is-inline-focus") || isMainInlineFocused())) {
         holdCollieInlineFocus();
@@ -29961,6 +30014,24 @@
       ev.preventDefault();
       closeInlineDecision(id, { inDrawer: !!inp.closest?.("#thread-drawer"), restoreFocus: true });
     }
+  });
+  // Clicking outside an open decision-card inline box collapses it cleanly
+  // (drafts and files remain persisted with the draft dot on the toggle pill).
+  document.addEventListener("click", (ev) => {
+    if (!openInlineDecisionId || ev.defaultPrevented) return;
+    if (window.getSelection?.()?.toString?.().trim()) return;
+    const t = ev.target;
+    if (t?.tagName === "INPUT" && t.type === "file") return;
+    if (t?.closest?.("form.reply-inline[data-inline-box], [data-toggle-inline], .reply-opt")) return;
+    const escId = typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape(openInlineDecisionId) : openInlineDecisionId;
+    const sel = `form.reply-inline[data-inline-box="${escId}"]`;
+    const boxes = [
+      ...($("#super-thread")?.querySelectorAll?.(sel) || []),
+      ...($("#td-list")?.querySelectorAll?.(sel) || []),
+    ];
+    const openBox = boxes.find((b) => b && !b.hidden && !b.classList?.contains?.("is-comment"));
+    if (!openBox) return;
+    closeInlineDecision(openInlineDecisionId, { inDrawer: !!openBox.closest?.("#thread-drawer"), restoreFocus: false });
   });
 
   bindComposer($("#super-composer"), $("#super-input"), async (text, ctx) => {
@@ -50398,10 +50469,11 @@
   });
   // No hover on a phone: tap a Collie chat message to see when it was said.
   document.addEventListener("click", (e) => {
+    if (window.getSelection?.()?.toString?.().trim()) return;
     if (!matchMedia("(hover: none)").matches) return;
     if (e.target.closest("#v-collie .msg-acts button")) return;
     const m = e.target.closest("#v-collie .msg[data-time], #v-collie .say .msg, #v-collie .mine .msg");
-    if (m && e.target.closest("a, button, summary, details, input, textarea, label, video, .att-video-card, .reply-inline, .thumb, img, .rv-card, .md-table-card, .md-code")) return;
+    if (m && e.target.closest("a, button, summary, details, input, textarea, label, video, .att-video-card, .reply-inline, .thumb, img, .rv-card, .md-table-card, .md-code, .msg-workers, .decision-wrap, .inplace-receipts, .re")) return;
     const openMsgs = [...document.querySelectorAll("#v-collie .msg.show-time")];
     if (!m && !openMsgs.length) return;
     withCollieStreamScrollAnchor($("#super-thread"), () => {
@@ -61245,7 +61317,7 @@
     tdListEl?.addEventListener("click", (e) => {
       const tdDis = e.target.closest("[data-dismiss]");
       if (tdDis) { e.preventDefault(); e.stopPropagation(); dismissPending(tdDis.dataset.dismiss); return; }
-      if (e.target.closest(".reply-ack[data-ack], .reply-ack-inline[data-ack], .reply-opt[data-opt], [data-toggle-inline], [data-inline-send], [data-inline-cancel], [data-inline-attach], [data-inline-file-rm], [data-open-file], [data-superseded-goto]")) {
+      if (e.target.closest(".reply-ack[data-ack], .reply-ack-inline[data-ack], .reply-opt[data-opt], [data-toggle-inline], [data-inline-send], [data-inline-attach], [data-inline-file-rm], [data-open-file], [data-superseded-goto]")) {
         handleQuickOptionClick(e, { scrollBottom: false, inDrawer: true });
         return;
       }
@@ -72695,6 +72767,7 @@
         deferredViewportMask = 0;
         scheduleLiveUpdates(pending);
       }
+      ensureInlineVisibleAfterViewportSettle();
     }
   }
   function startKbFlipTransition(rafNow) {
@@ -73164,11 +73237,42 @@
     rootVHStale = false;
     setRootVH((!hasWideRootVHOverlayOpen() && lastBaseH > 0) ? (lastBaseH + "px") : lastVH);
   }
-  function ensureInlineVisibleAfterViewportSettle() {
-    if (!openInlineDecisionId || !vvLastShrankAt || performance.now() - vvLastShrankAt > 1500) return;
-    const cur = getActiveInlineFocus();
-    if (cur && cur.entryId === openInlineDecisionId && cur.scroller?.isConnected) {
-      ensureInlineCardVisible(cur.scroller, cur.entryId, { inDrawer: cur.inDrawer, instant: true });
+  let commentKbSettleTimer1 = 0, commentKbSettleTimer2 = 0;
+  function cancelCommentKeyboardSettle() {
+    if (commentKbSettleTimer1) { clearTimeout(commentKbSettleTimer1); commentKbSettleTimer1 = 0; }
+    if (commentKbSettleTimer2) { clearTimeout(commentKbSettleTimer2); commentKbSettleTimer2 = 0; }
+  }
+  function scheduleCommentKeyboardSettle() {
+    cancelCommentKeyboardSettle();
+    const run = () => {
+      setVH();
+      ensureInlineVisibleAfterViewportSettle(true);
+    };
+    commentKbSettleTimer1 = setTimeout(() => { commentKbSettleTimer1 = 0; run(); }, 160);
+    commentKbSettleTimer2 = setTimeout(() => { commentKbSettleTimer2 = 0; run(); }, 340);
+  }
+  function ensureInlineVisibleAfterViewportSettle(force = false) {
+    const recentShrink = !!(vvLastShrankAt && performance.now() - vvLastShrankAt <= 1500);
+    const kbNow = !!(lastIsKbOpen || lastKI > 0 || lastKT > 0);
+    if (!force && !recentShrink) return;
+    if (openInlineDecisionId) {
+      let cur = getActiveInlineFocus();
+      if (!cur && lastInlineFocusMeta?.id === openInlineDecisionId) {
+        const d = !!lastInlineFocusMeta.inDrawer, sc = inlineScroller(d);
+        if (sc?.isConnected) cur = { entryId: openInlineDecisionId, inDrawer: d, scroller: sc };
+      }
+      if (cur && cur.entryId === openInlineDecisionId && cur.scroller?.isConnected && (recentShrink || kbNow)) {
+        ensureInlineCardVisible(cur.scroller, cur.entryId, { inDrawer: cur.inDrawer, instant: true });
+      }
+      return;
+    }
+    if (view === "collie" && replyTo?.entry && (recentShrink || kbNow || narrow())) {
+      const ae = document.activeElement;
+      const reDraftVisible = !$("#re-draft")?.hidden;
+      if (ae?.id === "super-input" || reDraftVisible) {
+        const sc = viewScroller("collie");
+        if (sc?.isConnected) ensureReplyTargetVisible(sc, replyTo.entry, { instant: true });
+      }
     }
   }
   function endViewportTransition() {
@@ -73325,20 +73429,21 @@
     if (!vhChanged && !vtopChanged && !widthChanged && !modeChg && !kbChg && !kbBottomChg && !kbOpenChg && !baseChg && !lockChg && !needWideDismissScrollReset) return;
     const root = document.documentElement.style;
     const isInitial = !lastVH, prevVHNum = lastVHNum, deltaH = isInitial ? 0 : (visH - prevVHNum);
-    const vhShrank = !isInitial && deltaH < 0;
+    const kbGrew = !isN && !isInitial && (ki > lastKI || kt > lastKT);
+    const vhShrank = !isInitial && (deltaH < 0 || kbGrew);
     const wantKbFlip = vhChanged && !isInitial && !widthChanged
       && isN && !prefersReducedMotion() && !document.hidden
       && !vvTransitioning && !activeJump && Math.abs(deltaH) >= KB_FLIP_MIN_DELTA;
 
     // 1) Read phase (strictly before any DOM/style writes — zero forced synchronous reflow).
-    let screenPinned = false, wdScreenPinned = false, kbFlipPlan = null, activeInline = null;
+    let screenPinned = false, wdScreenPinned = false, kbFlipPlan = null, activeInline = null, activeReplyTarget = null;
     const pinTargets = [], pinInfo = new Map();
     const curScrollY = (!isN && !isInitial && !kt && (!ki || wideDismissGuard)) ? (window.scrollY || 0) : 0;
     const curNarrowScrollY = (isN && !isInitial && !anyEditable && !nextIsKbOpen && visH >= fh - 100) ? (window.scrollY || 0) : 0;
     const curAppScrollTop = (!isN && appEl) ? (appEl.scrollTop || 0) : 0;
     if (curNarrowScrollY > 0) nextVTop = "0px";
     const colSc = view === "collie" ? viewScroller("collie") : null;
-    if ((vhChanged || widthChanged) && !isInitial) {
+    if ((vhChanged || widthChanged || kbGrew) && !isInitial) {
       if (vhShrank && !widthChanged) {
         activeInline = getActiveInlineFocus();
         if (!activeInline && openInlineDecisionId && lastInlineFocusMeta?.id === openInlineDecisionId) {
@@ -73347,12 +73452,16 @@
             activeInline = { inp: null, entryId: openInlineDecisionId, inDrawer: d, scroller: sc };
           }
         }
+        if (!activeInline && view === "collie" && replyTo?.entry && colSc?.isConnected
+          && (document.activeElement?.id === "super-input" || !$("#re-draft")?.hidden)) {
+          activeReplyTarget = { entryId: replyTo.entry, scroller: colSc };
+        }
       }
       screenPinned = view === "pane" && curMode() === "screen" && !!term?.buffer?.active && screenNearBottom();
       wdScreenPinned = !!activeWorkerKey && curWdMode() === "screen" && !!wdTerm?.buffer?.active && wdScreenNearBottom();
       if (vhShrank) {
         for (const el of document.querySelectorAll(".viewer, #log, #td-body, #wd-thread, #wd-log")) {
-          if (!el.offsetParent || (activeInline && activeInline.scroller === el)) continue;
+          if (!el.offsetParent || (activeInline && activeInline.scroller === el) || (activeReplyTarget && activeReplyTarget.scroller === el)) continue;
           if (el === colSc && (!collieStickBottom || activeJump || isCollieAutoScrollLocked())) continue;
           const sh = el.scrollHeight, ch = el.clientHeight, st = el.scrollTop;
           if (sh - st - ch <= AT_BOTTOM_PX || (widthChanged && el === colSc && collieStickBottom && !activeJump && !isCollieAutoScrollLocked())) {
@@ -73383,8 +73492,8 @@
       lastIsKbOpen = nextIsKbOpen;
       appEl?.classList?.toggle?.("is-kb-open", nextIsKbOpen);
     }
+    if (vhShrank && !widthChanged) vvLastShrankAt = performance.now();
     if (vhChanged) {
-      if (vhShrank && !widthChanged) vvLastShrankAt = performance.now();
       lastVH = nextVH; lastVHNum = visH;
     }
     if (vtopChanged || curNarrowScrollY > 0) lastVTop = nextVTop;
@@ -73468,7 +73577,7 @@
     }
 
     // 3) Post-layout pin phase (deferred to next clean frame; zero forced reflow).
-    if (pinTargets.length || screenPinned || wdScreenPinned || (vhShrank && activeInline)) {
+    if (pinTargets.length || screenPinned || wdScreenPinned || (vhShrank && (activeInline || activeReplyTarget))) {
       const applyPin = () => {
         setVHPinRAF = 0;
         if (pinTargets.length) {
@@ -73488,6 +73597,9 @@
           if (activeInline.scroller?.isConnected) {
             ensureInlineCardVisible(activeInline.scroller, activeInline.entryId, { inDrawer: activeInline.inDrawer, instant: true });
           }
+        }
+        if (vhShrank && activeReplyTarget && replyTo?.entry === activeReplyTarget.entryId && activeReplyTarget.scroller?.isConnected) {
+          ensureReplyTargetVisible(activeReplyTarget.scroller, activeReplyTarget.entryId, { instant: true });
         }
       };
       if (typeof requestAnimationFrame === "function") {
@@ -73545,6 +73657,9 @@
       cancelActiveJump();
     }
     if (hadWideDismissGuard || hadStaleVV) scheduleSetVH();
+    if (isInlineInputEl(t) || (t.id === "super-input" && replyTo?.entry)) {
+      scheduleCommentKeyboardSettle();
+    }
     if (!isKbFlipActive()) return;
     if (kbFlipDir > 0 || t !== kbFlipFocusedEl) clearKbFlip({ flushVH: true });
   }, true);
@@ -73552,6 +73667,7 @@
     const t = e.target;
     if (!isKeyboardEditableEl(t)) return;
     lastBlurAt = performance.now();
+    cancelCommentKeyboardSettle();
     cancelKbBlurWatchdogs();
     cancelUnfocusedViewportHeal();
     const runCheck = () => {
