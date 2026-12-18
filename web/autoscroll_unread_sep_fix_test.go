@@ -641,7 +641,7 @@ function createEnv(appSrc, opts = {}) {
     "    setActiveJump: (j) => { activeJump = j; },",
     "    getState: () => ({",
     "      readCursorId, serverReadCursorId, sessionUnreadMarkerId, unreadAnchorApplied,",
-    "      pendingUnreadAnchorOnVisible, activeTurnQuietUnreadId,",
+    "      pendingUnreadAnchorOnVisible,",
     "      stickBottom: ScrollController.stickBottom,",
     "      progSeq: ScrollController.progSeq,",
     "      canFollowBottom: ScrollController.canFollowContentBottom(),",
@@ -962,6 +962,8 @@ async function runSuite(label, appSrc) {
       label + " [3a]: 60s silent wait for active chat turn reply must NOT insert #unread-sep");
     assert.equal(T.getState().sessionUnreadMarkerId, "",
       label + " [3a]: sessionUnreadMarkerId must remain empty");
+    assert.equal(T.getState().readCursorId, "e102",
+      label + " [3a]: visible focused bottom watching advances local readCursorId immediately");
 
     // Follow-up metadata-only SSE 1s later (context % update, no new messages) must NOT retroactively insert #unread-sep.
     await env.advanceTime(1000);
@@ -976,51 +978,195 @@ async function runSuite(label, appSrc) {
     assert.equal(env.document.querySelector("#unread-sep"), null,
       label + " [3b]: follow-up metadata SSE after turn end must NOT retroactively insert #unread-sep");
 
-    // Contrast: a brand-new unsolicited message arriving later while truly idle (no active chat turn) DOES insert #unread-sep.
+    // Unsolicited arrival while visibly watching at bottom (>45s idle, router idle) must advance readCursorId and NEVER insert #unread-sep.
     await env.advanceTime(10000);
     const withUnsolicited = [
       ...withReply,
       { id: "e103", role: "collie", text: "定时巡检提醒：磁盘水位 82%。", at: new Date(env.now()).toISOString() },
+      { id: "e104", role: "collie", text: "后台汇总：其余节点均正常。", at: new Date(env.now() + 100).toISOString() },
     ];
     T.setSup({
       router: { status: "idle", alive: true, context: 38 },
       entries: withUnsolicited,
-      last_read_entry_id: "e100",
+      last_read_entry_id: "e102",
       workers: [], pending: [], topics: [],
     });
     T.renderSuper();
     env.flushRAF();
-    assert.ok(env.document.querySelector("#unread-sep"),
-      label + " [3c]: unsolicited arrival while truly AFK must still insert #unread-sep");
+    assert.equal(env.document.querySelector("#unread-sep"), null,
+      label + " [3c]: unsolicited arrival while visibly watching at bottom must NEVER insert #unread-sep");
+    assert.equal(T.getState().sessionUnreadMarkerId, "",
+      label + " [3c]: sessionUnreadMarkerId stays empty while visibly watching at bottom");
+    assert.equal(T.getState().readCursorId, "e104",
+      label + " [3c]: visible focused bottom arrival advances local readCursorId to e104");
 
-    // Contrast: if window loses focus while waiting for active chat turn reply (>=2 unread), #unread-sep MUST still appear.
-    T.setReadCursor("e103");
-    T.noteUserActive();
-    T.setSup({
-      router: { status: "working", alive: true, turn_kind: "chat", replied: false },
-      entries: withUnsolicited,
-      last_read_entry_id: "e103",
-      workers: [], pending: [], topics: [],
-    });
-    T.renderSuper({ force: true });
+    // Split-screen unfocused visible window (hidden=false, focused=false) at bottom must NEVER pop #unread-sep and jump screen,
+    // while still preserving readCursorId until focus + user interaction.
     await env.advanceTime(600);
     env.setFocused(false);
     const withUnfocusedReply = [
       ...withUnsolicited,
-      { id: "e104", role: "collie", text: "失焦时到达的回复（一）。", at: new Date(env.now()).toISOString() },
-      { id: "e105", role: "collie", text: "失焦时到达的回复（二）。", at: new Date(env.now() + 100).toISOString() },
+      { id: "e105", role: "collie", text: "分屏失焦但页面可见时到达的回复（一）。", at: new Date(env.now()).toISOString() },
+      { id: "e106", role: "collie", text: "分屏失焦但页面可见时到达的回复（二）。", at: new Date(env.now() + 100).toISOString() },
     ];
     T.setSup({
       router: { status: "idle", alive: true, replied: true },
       entries: withUnfocusedReply,
-      last_read_entry_id: "e103",
+      last_read_entry_id: "e104",
       workers: [], pending: [], topics: [],
     });
     T.renderSuper();
     env.flushRAF();
-    const sepUnfocused = env.document.querySelector("#unread-sep");
-    assert.ok(sepUnfocused && sepUnfocused.dataset.firstUnread === "e104",
-      label + " [3d]: unfocused window must still mark active-turn reply unread with #unread-sep");
+    assert.equal(env.document.querySelector("#unread-sep"), null,
+      label + " [3d]: visible unfocused window at bottom must NOT pop #unread-sep and cause jump");
+    assert.equal(T.getState().readCursorId, "e104",
+      label + " [3d]: unfocused window preserves readCursorId until focus + interaction");
+
+    // Contrast: truly leaving tab (hidden=true) and returning with >=2 unreads MUST still render & anchor #unread-sep!
+    env.setFocused(true);
+    T.setReadCursor("e106");
+    T.renderSuper({ scrollBottom: true });
+    env.flushRAF();
+    env.setHidden(true);
+    const withAwayReply = [
+      ...withUnfocusedReply,
+      { id: "e107", role: "collie", text: "切走标签页期间到达（一）。", at: new Date(env.now()).toISOString() },
+      { id: "e108", role: "collie", text: "切走标签页期间到达（二）。", at: new Date(env.now() + 100).toISOString() },
+    ];
+    T.setSup({
+      router: { status: "idle", alive: true },
+      entries: withAwayReply,
+      last_read_entry_id: "e106",
+      workers: [], pending: [], topics: [],
+    });
+    T.renderSuper();
+    env.setHidden(false);
+    env.flushRAF();
+    const sepAway = env.document.querySelector("#unread-sep");
+    assert.ok(sepAway && sepAway.dataset.firstUnread === "e107",
+      label + " [3e]: truly leaving tab and returning with >=2 unreads must still render #unread-sep at e107");
+    assert.equal(T.getState().readCursorId, "e106",
+      label + " [3e]: away arrivals remain unread until user interacts/reads");
+  }
+
+  // ── 4) Live viewing edge cases: typing lock at bottom, overflow tall reply, in-viewport unread, and below-viewport history scroll ──
+  {
+    // 4a) Typing in #super-input at bottom (scrollLock) with >=2 arrivals must NOT pop #unread-sep into visible stream.
+    const shortBase = [
+      { id: "e1", role: "user", text: "在底端打字测试 1", at: "2026-12-15T08:00:00Z" },
+      { id: "e2", role: "collie", text: "在底端打字测试 2", at: "2026-12-15T08:00:10Z" },
+    ];
+    const envA = createEnv(appSrc, { viewportWidth: 1440, viewportHeight: 700, rowHeight: 70, rowStep: 90 });
+    envA.T.setBooted(true);
+    envA.T.setView("collie");
+    envA.T.setReadCursor("e2");
+    envA.T.setSup({ router: { status: "idle", alive: true }, entries: shortBase, last_read_entry_id: "e2", workers: [], pending: [], topics: [] });
+    envA.T.renderSuper({ force: true, unreadAnchor: true });
+    envA.flushRAF();
+    const inpA = envA.getEl("#super-input");
+    inpA.value = "我正在输入回复";
+    envA.document.activeElement = inpA;
+    const withTwo = [
+      ...shortBase,
+      envA.mkEntry(3, "collie", "打字期间新消息 1"),
+      envA.mkEntry(4, "collie", "打字期间新消息 2"),
+    ];
+    envA.T.setSup({ router: { status: "idle", alive: true }, entries: withTwo, last_read_entry_id: "e2", workers: [], pending: [], topics: [] });
+    envA.T.renderSuper();
+    envA.flushRAF();
+    assert.equal(envA.document.querySelector("#unread-sep"), null,
+      label + " [4a]: typing lock at bottom must NOT pop #unread-sep into visible stream");
+
+    // 4b) Long overflow-protected reply followed by 2nd arrival while reading line 1 must NOT retroactively pop #unread-sep above e11.
+    const tallBase = [];
+    for (let i = 1; i <= 10; i++) {
+      tallBase.push({ id: "e" + i, role: i % 2 === 1 ? "user" : "collie", text: "history " + i, at: "2026-12-15T08:00:00Z" });
+    }
+    const envB = createEnv(appSrc, { viewportWidth: 1440, viewportHeight: 320, rowHeight: 420, rowStep: 440 });
+    envB.T.setBooted(true);
+    envB.T.setView("collie");
+    envB.T.setReadCursor("e10");
+    envB.T.setSup({ router: { status: "idle", alive: true }, entries: tallBase, last_read_entry_id: "e10", workers: [], pending: [], topics: [] });
+    envB.T.renderSuper({ force: true, unreadAnchor: true });
+    envB.flushRAF();
+    const withTall = [...tallBase, envB.mkEntry(11, "collie", "超长回复 e11，溢出保护停在开头")];
+    envB.T.setSup({ router: { status: "idle", alive: true }, entries: withTall, last_read_entry_id: "e10", workers: [], pending: [], topics: [] });
+    envB.T.renderSuper();
+    await envB.flushMicrotasks(8);
+    envB.flushRAF();
+    const msg11 = envB.superThread.querySelector('.msg.assistant[data-id="e11"]');
+    assert.ok(msg11, label + " [4b]: e11 rendered");
+    const top11Before = msg11.getBoundingClientRect().top;
+    const withFollowUp = [...withTall, envB.mkEntry(12, "collie", "紧接着到达的第二条消息 e12")];
+    envB.T.setSup({ router: { status: "idle", alive: true }, entries: withFollowUp, last_read_entry_id: "e10", workers: [], pending: [], topics: [] });
+    envB.T.renderSuper();
+    await envB.flushMicrotasks(8);
+    envB.flushRAF();
+    assert.equal(envB.document.querySelector("#unread-sep"), null,
+      label + " [4b]: follow-up arrival while reading overflow-protected e11 must NOT insert #unread-sep above e11");
+    assert.equal(msg11.getBoundingClientRect().top, top11Before,
+      label + " [4b]: e11 viewport top must stay 0px shifted");
+
+    // 4c) Slightly scrolled up with first unread e11 already visible inside viewport -> 2nd arrival e12 must NOT retroactively insert #unread-sep above e11.
+    const histBase = [];
+    for (let i = 1; i <= 10; i++) {
+      histBase.push({ id: "e" + i, role: i % 2 === 1 ? "user" : "collie", text: "msg " + i, at: "2026-12-15T08:00:00Z" });
+    }
+    const envC = createEnv(appSrc, { viewportWidth: 1440, viewportHeight: 360, rowHeight: 70, rowStep: 90 });
+    envC.T.setBooted(true);
+    envC.T.setView("collie");
+    envC.T.setReadCursor("e10");
+    envC.T.setSup({ router: { status: "idle", alive: true }, entries: histBase, last_read_entry_id: "e10", workers: [], pending: [], topics: [] });
+    envC.T.renderSuper({ force: true, unreadAnchor: true });
+    envC.flushRAF();
+    await envC.advanceTime(2600);
+    // Scroll up 60px (off-bottom), receive 1st unread e11, then scroll slightly down so e11 is visible inside viewport (still off-bottom by 50px).
+    envC.scroller.scrollTop = Math.max(0, envC.scroller.scrollHeight - envC.scroller.clientHeight - 60);
+    envC.scroller.dispatchEvent({ type: "wheel", deltaY: -80 });
+    envC.scroller.dispatchEvent({ type: "scroll" });
+    envC.flushRAF();
+    const withOneOff = [...histBase, envC.mkEntry(11, "collie", "已在视口内可见的 e11")];
+    envC.T.setSup({ router: { status: "idle", alive: true }, entries: withOneOff, last_read_entry_id: "e10", workers: [], pending: [], topics: [] });
+    envC.T.renderSuper();
+    envC.flushRAF();
+    const msg11C = envC.superThread.querySelector('.msg.assistant[data-id="e11"]');
+    // Position scroller so e11 is inside viewport (top < clientHeight) while dist > AT_BOTTOM_PX (e.g. e11 starts at y=300 in 360px viewport).
+    const e11DocTop = msg11C.getBoundingClientRect().top + envC.scroller.scrollTop;
+    envC.scroller.scrollTop = Math.max(0, e11DocTop - 300);
+    const top11CBefore = msg11C.getBoundingClientRect().top;
+    assert.ok(top11CBefore < envC.scroller.clientHeight - 2, label + " [4c]: precondition e11 is visible inside viewport");
+    const withTwoOff = [...withOneOff, envC.mkEntry(12, "collie", "第二条未读 e12")];
+    envC.T.setSup({ router: { status: "idle", alive: true }, entries: withTwoOff, last_read_entry_id: "e10", workers: [], pending: [], topics: [] });
+    envC.T.renderSuper();
+    envC.flushRAF();
+    assert.equal(envC.document.querySelector("#unread-sep"), null,
+      label + " [4c]: must NOT retroactively insert #unread-sep above e11 already visible inside viewport");
+    assert.equal(msg11C.getBoundingClientRect().top, top11CBefore,
+      label + " [4c]: visible e11 must stay 0px shifted");
+
+    // 4d) Scrolled WAY up reading old history (e1..e4): new arrivals e13..e14 strictly below viewport insert #unread-sep below viewport with 0px shift!
+    envC.T.setReadCursor("e12");
+    envC.scroller.scrollTop = 0;
+    envC.scroller.dispatchEvent({ type: "wheel", deltaY: -200 });
+    envC.scroller.dispatchEvent({ type: "scroll" });
+    envC.flushRAF();
+    const msg2 = envC.superThread.querySelector('.msg.assistant[data-id="e2"]');
+    const top2Before = msg2.getBoundingClientRect().top;
+    const withHistoryBelow = [
+      ...withTwoOff,
+      envC.mkEntry(13, "collie", "视口下方远处新消息 1"),
+      envC.mkEntry(14, "collie", "视口下方远处新消息 2"),
+    ];
+    envC.T.setSup({ router: { status: "idle", alive: true }, entries: withHistoryBelow, last_read_entry_id: "e12", workers: [], pending: [], topics: [] });
+    envC.T.renderSuper();
+    envC.flushRAF();
+    const sepBelow = envC.document.querySelector("#unread-sep");
+    assert.ok(sepBelow && sepBelow.dataset.firstUnread === "e13",
+      label + " [4d]: strictly below-viewport arrivals while reading old history still place #unread-sep at e13");
+    assert.ok(sepBelow.getBoundingClientRect().top >= envC.scroller.clientHeight,
+      label + " [4d]: #unread-sep is strictly below current viewport");
+    assert.equal(msg2.getBoundingClientRect().top, top2Before,
+      label + " [4d]: reading message e2 stays 0px shifted");
   }
 }
 

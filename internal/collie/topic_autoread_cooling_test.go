@@ -434,9 +434,9 @@ function createHarness(label, appSrc, opts = {}) {
 }
 
 async function runSuite(label, appSrc) {
-  // ── 1) Idle at bottom (>45s): new message must NOT advance read cursor, must NOT suppress unread at 0ms, and must stay in active section ──
+  // ── 1) Live visible focused bottom (>45s) advances read without popping #unread-sep; truly hidden tab preserves unread + #unread-sep + active cooling ──
   {
-    const H = createHarness(label + " [afk-bottom]", appSrc);
+    const H = createHarness(label + " [live-vs-hidden]", appSrc);
     const tsMinAgo = (m) => new Date(H.now() - m * 60000).toISOString();
     const baseEntries = [
       { id: "e1", role: "user", text: "排查同步任务", at: tsMinAgo(6), topic: "同步任务排查" },
@@ -445,6 +445,7 @@ async function runSuite(label, appSrc) {
     ];
     H.T.setView("collie");
     H.T.setBooted(true);
+    H.T.setLiveSSEHealthy();
     H.T.setState({ agents: [] });
     H.T.setReadCursorId("e3");
     H.T.setSup({ router: { status: "idle", alive: true }, last_read_entry_id: "e3", entries: baseEntries, workers: [], pending: [] });
@@ -453,49 +454,70 @@ async function runSuite(label, appSrc) {
     H.T.renderSuper({ force: true, unreadAnchor: true });
     assert.equal(H.T.isUserRecentlyActive(), true, label + " [1]: initially active right after load");
 
-    // User leaves desk for 50s (> USER_ACTIVE_WINDOW_MS = 45000ms) while staying at bottom in focused foreground tab.
+    // 1a) Watching silently at bottom in focused visible tab for >45s: live arrival advances local read baseline smoothly and NEVER pops #unread-sep.
     H.advanceTime(50000);
-    assert.equal(H.T.isUserRecentlyActive(), false, label + " [1]: user becomes inactive after >45s without interaction");
-
-    const nextEntries = [
+    assert.equal(H.T.isUserRecentlyActive(), false, label + " [1a]: user activity window expired after >45s without clicks");
+    const liveEntries = [
       ...baseEntries,
       { id: "e4", role: "collie", text: "定位到了：重试退避参数偏小，已整理修复建议。", at: new Date(H.now()).toISOString(), re: { entry: "e3" }, topic: "同步任务排查" },
       { id: "e5", role: "collie", text: "补充：已确认压测环境可复现，等待你拍板是否直接调整。", at: new Date(H.now() + 1000).toISOString(), re: { entry: "e4" }, topic: "同步任务排查" },
     ];
-    H.T.setSup({ router: { status: "idle", alive: true }, last_read_entry_id: "e3", entries: nextEntries, workers: [], pending: [] });
+    H.T.setSup({ router: { status: "idle", alive: true }, last_read_entry_id: "e3", entries: liveEntries, workers: [], pending: [] });
     H.T.renderSuper();
-    H.advanceTime(5000); // well past 450ms main debounce and 1400ms topic dwell
+    H.advanceTime(600);
+    assert.equal(H.hasUnreadSep(), false, label + " [1a]: live visible bottom watching must NEVER pop #unread-sep");
+    assert.equal(H.T.getState().readCursorId, "e5", label + " [1a]: live visible focused bottom advances readCursorId to e5");
+    assert.equal(H.readCalls.length, 1, label + " [1a]: live visible focused bottom syncs /api/chat/read after 450ms");
+    assert.ok(H.splitSections().activeHtml.includes('data-th-pick="e1"'), label + " [1a]: formed topic stays in active section during 30m cooling buffer");
 
-    assert.equal(H.T.getState().readCursorId, "e3", label + " [1]: idle bottom tab must NOT advance main readCursorId");
-    assert.equal(H.readCalls.length, 0, label + " [1]: idle bottom tab must send 0 /api/chat/read requests");
-    assert.equal(H.hasUnreadSep(), true, label + " [1]: #unread-sep divider must render for AFK unread");
-    assert.equal(H.unreadSepId(), "e4", label + " [1]: #unread-sep must mark first AFK unread e4");
-    assert.equal(H.T.isTopicUnread("e1")?.cursor, true, label + " [1]: topic stays cursor-unread while idle");
-    assert.equal(H.T.isTopicUnread("e1")?.visual, true, label + " [1]: topic stays visually-unread while idle");
+    // 1b) Truly away (tab hidden): arriving messages must NOT advance readCursorId, must arm #unread-sep, and must keep topic unread in active section until real interaction!
+    H.readCalls.length = 0;
+    H.setHidden(true);
+    H.dispatchDoc("visibilitychange");
+    const awayEntries = [
+      ...liveEntries,
+      { id: "e6", role: "collie", text: "切走标签页期间到达的新进展（一）。", at: new Date(H.now() + 2000).toISOString(), re: { entry: "e5" }, topic: "同步任务排查" },
+      { id: "e7", role: "collie", text: "切走标签页期间到达的新进展（二）。", at: new Date(H.now() + 3000).toISOString(), re: { entry: "e6" }, topic: "同步任务排查" },
+    ];
+    H.T.setSup({ router: { status: "idle", alive: true }, last_read_entry_id: "e5", entries: awayEntries, workers: [], pending: [] });
+    H.T.renderSuper();
+    H.advanceTime(5000);
+
+    assert.equal(H.T.getState().readCursorId, "e5", label + " [1b]: hidden tab must NOT advance main readCursorId");
+    assert.equal(H.readCalls.length, 0, label + " [1b]: hidden tab must send 0 /api/chat/read requests");
+    assert.equal(H.hasUnreadSep(), true, label + " [1b]: #unread-sep divider must render for away unread");
+    assert.equal(H.unreadSepId(), "e6", label + " [1b]: #unread-sep must mark first away unread e6");
+    assert.equal(H.T.isTopicUnread("e1")?.cursor, true, label + " [1b]: topic stays cursor-unread while hidden");
+    assert.equal(H.T.isTopicUnread("e1")?.visual, true, label + " [1b]: topic stays visually-unread while hidden");
     const { activeHtml, historyHtml } = H.splitSections();
-    assert.ok(activeHtml.includes('data-th-pick="e1"'), label + " [1]: unread topic stays in active section (does not sink to history)");
-    assert.ok(!historyHtml.includes('data-th-pick="e1"'), label + " [1]: unread topic must NOT sink into history section");
-    assert.ok(H.rowOf("e1").includes('data-th-unread="1"') && H.rowOf("e1").includes('class="th-pop-dot is-unread"'), label + " [1]: topic row shows unread dot");
-    assert.equal(H.getEl("#open-notes-dot").hidden, false, label + " [1]: collapsed notebook dot lights up");
-    assert.equal(H.getEl("#collie-threads-dot").hidden, false, label + " [1]: threads tab dot lights up");
+    assert.ok(activeHtml.includes('data-th-pick="e1"'), label + " [1b]: unread topic stays in active section (does not sink to history)");
+    assert.ok(!historyHtml.includes('data-th-pick="e1"'), label + " [1b]: unread topic must NOT sink into history section");
+    assert.ok(H.rowOf("e1").includes('data-th-unread="1"') && H.rowOf("e1").includes('class="th-pop-dot is-unread"'), label + " [1b]: topic row shows unread dot");
+    assert.equal(H.getEl("#open-notes-dot").hidden, false, label + " [1b]: collapsed notebook dot lights up");
+    assert.equal(H.getEl("#collie-threads-dot").hidden, false, label + " [1b]: threads tab dot lights up");
 
-    // Upward wheel after AFK must NOT immediately swallow bottom unread.
+    // Return to tab -> waiting 3s without interaction (past initial anchor) and upward wheel must NOT swallow unread.
+    H.setHidden(false);
+    H.dispatchDoc("visibilitychange");
+    H.advanceTime(3000);
+    assert.equal(H.T.getState().readCursorId, "e5", label + " [1b]: visible return without interaction keeps e6..e7 unread");
+    assert.equal(H.readCalls.length, 0, label + " [1b]: visible return without interaction sends 0 /api/chat/read");
     H.dispatchDoc("wheel", { deltaY: -120 });
     H.advanceTime(2000);
-    assert.equal(H.T.getState().readCursorId, "e3", label + " [1]: wheel up must NOT schedule bottom read");
-    assert.equal(H.readCalls.length, 0, label + " [1]: wheel up must NOT POST /api/chat/read");
+    assert.equal(H.T.getState().readCursorId, "e5", label + " [1b]: wheel up must NOT schedule bottom read");
+    assert.equal(H.readCalls.length, 0, label + " [1b]: wheel up must NOT POST /api/chat/read");
 
     // Go idle again (>45s), then real pointerdown resumes passive read: 450ms advances server watermark & clears topic unread -> stays in active cooling area!
     H.advanceTime(46000);
     H.dispatchDoc("pointerdown");
     H.advanceTime(500);
-    assert.equal(H.T.getState().readCursorId, "e5", label + " [1]: pointerdown resumes 450ms main cursor advancement");
-    assert.equal(H.readCalls.length, 1, label + " [1]: pointerdown triggers /api/chat/read after 450ms");
-    assert.equal(H.T.isTopicUnread("e1")?.cursor, false, label + " [1]: topic clears cursor-unread in lockstep with read watermark");
-    assert.equal(H.T.isTopicUnread("e1")?.visual, false, label + " [1]: topic clears visually-unread in lockstep with read watermark");
+    assert.equal(H.T.getState().readCursorId, "e7", label + " [1b]: pointerdown resumes 450ms main cursor advancement");
+    assert.equal(H.readCalls.length, 1, label + " [1b]: pointerdown triggers /api/chat/read after 450ms");
+    assert.equal(H.T.isTopicUnread("e1")?.cursor, false, label + " [1b]: topic clears cursor-unread in lockstep with read watermark");
+    assert.equal(H.T.isTopicUnread("e1")?.visual, false, label + " [1b]: topic clears visually-unread in lockstep with read watermark");
     const afterRead = H.splitSections();
-    assert.ok(afterRead.activeHtml.includes('data-th-pick="e1"'), label + " [1]: freshly read formed topic stays in active section during 30m cooling buffer");
-    assert.ok(H.rowOf("e1").includes('class="th-pop-dot is-idle"') && !H.rowOf("e1").includes('data-th-unread="1"'), label + " [1]: cooled topic renders quiet idle dot");
+    assert.ok(afterRead.activeHtml.includes('data-th-pick="e1"'), label + " [1b]: freshly read formed topic stays in active section during 30m cooling buffer");
+    assert.ok(H.rowOf("e1").includes('class="th-pop-dot is-idle"') && !H.rowOf("e1").includes('data-th-unread="1"'), label + " [1b]: cooled topic renders quiet idle dot");
   }
 
   // ── 2) Active user chatting: 450ms deferred read advances server watermark & clears topic unread while keeping topic in active zone ──

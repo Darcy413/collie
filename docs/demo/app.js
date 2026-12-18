@@ -3726,7 +3726,6 @@
   function clearUnreadMarker() {
     if (sessionUnreadMarkerId) unreadSepDirty = true;
     sessionUnreadMarkerId = "";
-    activeTurnQuietUnreadId = "";
     if (!updateReloadPassiveReadPaused && liveSuperSynced) preservedUpdateUnreadMarkerId = "";
     skippedUnreadReturn = null;
     collieScroll().cancelUnreadAnchor();
@@ -5563,7 +5562,6 @@
   let readCursorId = "";
   let serverReadCursorId = "";
   let sessionUnreadMarkerId = "";
-  let activeTurnQuietUnreadId = "";
   let skippedUnreadReturn = null; // { anchorId, anchorOffset, unreadFirstId, fromAnchorWin, returning: false }
   let jumpReturnOrigin = null; // { entryId, scrollTop, fromBottom, fromAnchorWin, dir: "down"|"up", returning: false }
   let unreadAnchorApplied = false;
@@ -5583,7 +5581,6 @@
   }
   function clearUserActive() {
     lastUserActiveAt = 0;
-    activeTurnQuietUnreadId = "";
   }
   function isUserRecentlyActive(now = Date.now()) {
     if (document.hidden || isWindowUnfocused()) return false;
@@ -24596,34 +24593,85 @@
     return { busy, busyChanged, topBarChanged };
   }
 
-  function syncSuperUnreadAndThreads(allEntries, knownEntries, isEmptyChat, { shouldApplyUnreadAnchor, atBottom, awaitingActiveReply = false }) {
+  function resolveSuperLiveVisibility(collieEl, scroller, {
+    atBottom, suppressAutoBottom, holdRestore, activeJumping, shouldApplyUnreadAnchor,
+  }) {
+    const liveVisibleMain = view === "collie"
+      && !cachePreAuth
+      && !isLoginVisible()
+      && !document.hidden
+      && document.visibilityState !== "hidden"
+      && !collieEl?.classList?.contains?.("is-parked")
+      && !isMainOverlayBlocked();
+    const liveVisibleAtBottom = !!(
+      liveVisibleMain
+      && atBottom
+      && !suppressAutoBottom
+      && !holdRestore
+      && !activeJumping
+      && scroller && scroller.clientHeight > 0
+      && !shouldApplyUnreadAnchor
+      && !updateReloadPassiveReadPaused
+      && !skippedUnreadReturn
+      && !pendingUnreadAnchorOnVisible
+      && !ScrollController.isUnreadInitialAnchor()
+    );
+    return { liveVisibleMain, liveVisibleAtBottom };
+  }
+
+  function isLiveUnreadInsertVisibleOrAbove(scroller, box, entryId) {
+    if (!scroller || !box || !entryId || scroller.clientHeight <= 0) return false;
+    if (typeof scroller.getBoundingClientRect !== "function") return false;
+    const rowEl = findUnreadRowEl(box, entryId);
+    if (!rowEl || typeof rowEl.getBoundingClientRect !== "function") return false;
+    const sr = scroller.getBoundingClientRect();
+    const er = rowEl.getBoundingClientRect();
+    if (!sr || !er || sr.bottom <= sr.top) return false;
+    return er.top < sr.bottom - 2;
+  }
+
+  function syncSuperUnreadAndThreads(allEntries, knownEntries, isEmptyChat, {
+    shouldApplyUnreadAnchor,
+    atBottom,
+    liveVisibleMain = false,
+    liveVisibleAtBottom = false,
+    newExternalArrivals = 0,
+    scroller = null,
+    box = null,
+  }) {
     let curThreadInfo = { threads: new Map(), allThreads: new Map(), msgToRoot: new Map(), allMsgToRoot: new Map() };
     let knownThreadInfo = curThreadInfo;
     if (!isEmptyChat) {
-      const unreadNow = computeUnreadInfo(liveChatEntries(), readCursorId);
+      const liveEntries = liveChatEntries();
+      const prevCurN = entryIdNum(readCursorId), prevMarkN = entryIdNum(sessionUnreadMarkerId);
+      const prevMarkerStale = !sessionUnreadMarkerId || (prevCurN > 0 && prevMarkN <= prevCurN);
+      if (liveVisibleAtBottom && !isWindowUnfocused() && newExternalArrivals > 0
+        && prevMarkerStale && (!hydratedFromCache || liveSuperSynced)) {
+        const latestLiveId = latestPersistedEntryId(liveEntries);
+        if (latestLiveId && entryIdNum(latestLiveId) > prevCurN) {
+          commitChatRead(latestLiveId, { immediate: false, skipThreadsRender: true });
+        }
+      }
+      const unreadNow = computeUnreadInfo(liveEntries, readCursorId);
       const dockFirstId = shouldDockUnread(unreadNow) ? unreadNow.firstUnreadId : "";
       const curN = entryIdNum(readCursorId), markN = entryIdNum(sessionUnreadMarkerId);
       const markerStale = !sessionUnreadMarkerId || (curN > 0 && markN <= curN);
-      const visibleAtBottom = !!(atBottom && !isMainOverlayBlocked() && !isWindowUnfocused()
-        && !updateReloadPassiveReadPaused && !skippedUnreadReturn);
-      const quietActiveTurn = visibleAtBottom && (
-        awaitingActiveReply
-        || (!!activeTurnQuietUnreadId && !!unreadNow.lastUnreadId
-          && entryIdNum(unreadNow.lastUnreadId) <= entryIdNum(activeTurnQuietUnreadId))
-      );
-      if (awaitingActiveReply && visibleAtBottom && unreadNow.lastUnreadId) {
-        activeTurnQuietUnreadId = unreadNow.lastUnreadId;
-      } else if (!unreadNow.firstUnreadId || !visibleAtBottom) {
-        activeTurnQuietUnreadId = "";
-      }
       if (shouldApplyUnreadAnchor) {
-        sessionUnreadMarkerId = resolveInitialUnreadMarker(dockFirstId, liveChatEntries());
-      } else if (!sessionUnreadMarkerId && preservedUpdateUnreadMarkerId && liveChatEntries().some((e) => e?.id === preservedUpdateUnreadMarkerId)) {
-        sessionUnreadMarkerId = resolveInitialUnreadMarker(dockFirstId, liveChatEntries());
+        sessionUnreadMarkerId = resolveInitialUnreadMarker(dockFirstId, liveEntries);
+      } else if (!sessionUnreadMarkerId && preservedUpdateUnreadMarkerId && liveEntries.some((e) => e?.id === preservedUpdateUnreadMarkerId)) {
+        sessionUnreadMarkerId = resolveInitialUnreadMarker(dockFirstId, liveEntries);
       } else if (dockFirstId && markN > 0 && entryIdNum(dockFirstId) < markN) {
         sessionUnreadMarkerId = dockFirstId;
-      } else if (markerStale && (!atBottom || isMainOverlayBlocked() || isWindowUnfocused() || updateReloadPassiveReadPaused || (!isUserRecentlyActive() && !quietActiveTurn) || !!skippedUnreadReturn) && dockFirstId) {
-        sessionUnreadMarkerId = dockFirstId;
+      } else if (markerStale && dockFirstId) {
+        const allowAwayOrPreserved = !liveVisibleMain || updateReloadPassiveReadPaused || !!skippedUnreadReturn;
+        const allowBelowViewport = liveVisibleMain
+          && !liveVisibleAtBottom
+          && !atBottom
+          && !isCollieNearBottom(scroller)
+          && !isLiveUnreadInsertVisibleOrAbove(scroller, box, dockFirstId);
+        if (allowAwayOrPreserved || allowBelowViewport) {
+          sessionUnreadMarkerId = dockFirstId;
+        }
       }
       curThreadInfo = computeReplyThreads(allEntries);
       knownThreadInfo = knownEntries === allEntries ? curThreadInfo : computeReplyThreads(knownEntries);
@@ -26569,11 +26617,6 @@
     const prevScrollTop = needLiveAnchor ? scroller.scrollTop : 0;
     const wasWorking = !wk.hidden && !wk.classList?.contains?.("is-ack-leaving");
     const wasSilentAck = !wk.hidden && !!wk.classList?.contains?.("is-ack-flash");
-    const wasActiveWorking = wasWorking && !wasSilentAck && (
-      superBusyShown
-        ? (superBusyShown.phase === "working" || superBusyShown.phase === "queued" || superBusyShown.phase === "waking")
-        : (!wk.classList?.contains?.("blocked") && !wk.classList?.contains?.("dreaming"))
-    );
     const prevBusy = wasWorking ? (wk.querySelector?.(".wk-t")?.textContent ?? wk.textContent) : "";
     const r = sup.router || {};
     const allEntries = chatEntries();
@@ -26611,12 +26654,16 @@
     const pendList = activePending();
     const pinList = activePinned();
     ensureSuperAsksFresh();
-    const isActiveChatTurnNow = isWaitingCollieReply(r) || !!r.queued_chat || pendingSays.length > 0
-      || hasLocalPendingSend(allEntries)
-      || superBusyShown?.phase === "working" || superBusyShown?.phase === "queued" || superBusyShown?.phase === "waking";
-    const awaitingActiveReply = wasActiveWorking || isActiveChatTurnNow;
+    const extArrivals = detectSuperExternalArrivals(allEntries, _lastRenderedSuperEntries, {
+      forceBottom, wantUnreadAnchor, earlierPrepend: !!opts?.earlierPrepend,
+    });
+    const newExternalArrivals = extArrivals.count;
+    const firstNewExternalId = extArrivals.firstId;
+    const { liveVisibleMain, liveVisibleAtBottom } = resolveSuperLiveVisibility(collieEl, scroller, {
+      atBottom, suppressAutoBottom, holdRestore, activeJumping, shouldApplyUnreadAnchor,
+    });
     const { curThreadInfo, knownThreadInfo } = syncSuperUnreadAndThreads(allEntries, knownEntries, isEmptyChat, {
-      shouldApplyUnreadAnchor, atBottom, awaitingActiveReply,
+      shouldApplyUnreadAnchor, atBottom, liveVisibleMain, liveVisibleAtBottom, newExternalArrivals, scroller, box,
     });
 
     const curDayStamp = dayBounds();
@@ -26655,11 +26702,6 @@
     let firstNewTailEl = null;
     let pendingOptFlips = null;
     let wkEnterSkipped = false;
-    const extArrivals = detectSuperExternalArrivals(allEntries, _lastRenderedSuperEntries, {
-      forceBottom, wantUnreadAnchor, earlierPrepend: !!opts?.earlierPrepend,
-    });
-    const newExternalArrivals = extArrivals.count;
-    const firstNewExternalId = extArrivals.firstId;
     const preReadingTail = (!forceBottom && atBottom && !suppressAutoBottom && !shouldApplyUnreadAnchor && !holdRestore && !scrollLock && newExternalArrivals > 0)
       ? capturePreReadingTail(scroller, box)
       : null;
