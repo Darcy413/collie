@@ -847,9 +847,11 @@ func sanitizePeerURL(raw string) (string, bool) {
 	return u.Scheme + "://" + u.Host, true
 }
 
+const peerMaxAddrs = 6
+
 func sanitizePeerAddrs(raw []string, limit int) []string {
 	if limit <= 0 {
-		limit = 6
+		limit = peerMaxAddrs
 	}
 	var out []string
 	seen := map[string]bool{}
@@ -865,6 +867,66 @@ func sanitizePeerAddrs(raw []string, limit int) []string {
 		}
 	}
 	return out
+}
+
+// validatePeerAddrURL strictly validates and canonicalizes one owner-supplied
+// peer base URL (http(s)://host[:port], with no path, query, fragment, or
+// userinfo, and a valid TCP port when specified).
+func validatePeerAddrURL(raw string) (string, error) {
+	norm, ok := sanitizePeerURL(raw)
+	if !ok {
+		return "", fmt.Errorf("无效的对端地址 %q（需为 http(s)://host[:port]，不含路径、参数、凭据或链路本地地址）", raw)
+	}
+	u, err := url.Parse(norm)
+	if err != nil || strings.HasSuffix(u.Host, ":") {
+		return "", fmt.Errorf("无效的对端地址 %q（端口格式无效）", raw)
+	}
+	port := u.Port()
+	if port != "" {
+		n, err := strconv.Atoi(port)
+		if err != nil || n < 1 || n > 65535 {
+			return "", fmt.Errorf("无效的对端地址 %q（端口需在 1–65535 之间）", raw)
+		}
+	}
+	host := strings.ToLower(u.Hostname())
+	if ip := net.ParseIP(host); ip != nil && ip.To4() == nil {
+		if port != "" {
+			return u.Scheme + "://" + net.JoinHostPort(ip.String(), port), nil
+		}
+		return u.Scheme + "://[" + ip.String() + "]", nil
+	}
+	if port != "" {
+		return u.Scheme + "://" + net.JoinHostPort(host, port), nil
+	}
+	return u.Scheme + "://" + host, nil
+}
+
+// validatePeerAddrs validates, canonicalizes, and deduplicates an explicit
+// owner-supplied peer address list while preserving caller order (1..peerMaxAddrs).
+func validatePeerAddrs(raw []string) ([]string, error) {
+	if len(raw) == 0 {
+		return nil, fmt.Errorf("至少需要提供一个有效地址（格式 http(s)://host[:port]）")
+	}
+	out := make([]string, 0, len(raw))
+	seen := make(map[string]bool, len(raw))
+	for _, item := range raw {
+		norm, err := validatePeerAddrURL(item)
+		if err != nil {
+			return nil, err
+		}
+		if seen[norm] {
+			continue
+		}
+		seen[norm] = true
+		out = append(out, norm)
+		if len(out) > peerMaxAddrs {
+			return nil, fmt.Errorf("对端地址最多 %d 个（当前去重后超过上限）", peerMaxAddrs)
+		}
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("至少需要提供一个有效地址（格式 http(s)://host[:port]）")
+	}
+	return out, nil
 }
 
 type peerAddrClass int
@@ -3422,6 +3484,10 @@ func moveAddrFirst(addrs []string, target string) []string {
 // ---------------------------------------------------------------- management (update / ping / revoke / block)
 
 func (pm *PeerManager) UpdatePeer(ctx context.Context, id string, name, mode, status, note *string) (*PeerView, bool, int, error) {
+	return pm.UpdatePeerFull(ctx, id, name, mode, status, note, nil)
+}
+
+func (pm *PeerManager) UpdatePeerFull(ctx context.Context, id string, name, mode, status, note *string, addrs *[]string) (*PeerView, bool, int, error) {
 	p, err := pm.GetPeer(id)
 	if err != nil {
 		return nil, false, http.StatusInternalServerError, err
@@ -3472,6 +3538,21 @@ func (pm *PeerManager) UpdatePeer(ctx context.Context, id string, name, mode, st
 		}
 		p.Note = normalizePeerNote(*note)
 	}
+	addrsChanged := false
+	if addrs != nil {
+		if p.Status == "revoked_by_peer" {
+			return nil, false, http.StatusConflict, fmt.Errorf("对方已解除连接，请重新扫码或粘贴邀请码配对")
+		}
+		if normalizePeerLinkMode(p.LinkMode) == peerLinkPullServer {
+			return nil, false, http.StatusConflict, fmt.Errorf("该好友当前为反向长轮询模式（pull_server），由对方主动连接本机，无需配置对端地址")
+		}
+		cleanAddrs, err := validatePeerAddrs(*addrs)
+		if err != nil {
+			return nil, false, http.StatusBadRequest, err
+		}
+		addrsChanged = !slices.Equal(p.Addrs, cleanAddrs)
+		p.Addrs = cleanAddrs
+	}
 	p.UpdatedAt = pm.now().Unix()
 	if err := pm.savePeer(p); err != nil {
 		return nil, false, http.StatusInternalServerError, err
@@ -3484,6 +3565,10 @@ func (pm *PeerManager) UpdatePeer(ctx context.Context, id string, name, mode, st
 			pm.invalidateSummaryCacheLocked()
 			pm.mu.Unlock()
 		}
+	}
+	if addrsChanged && normalizePeerLinkMode(p.LinkMode) == peerLinkPullClient {
+		pm.restartPoller(p.ID)
+	} else if status != nil {
 		pm.reconcilePollers()
 	}
 	pm.notifyChanged()

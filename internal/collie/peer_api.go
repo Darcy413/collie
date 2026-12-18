@@ -460,15 +460,16 @@ func (s *Server) superPeersUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Name   *string `json:"name"`
-		Mode   *string `json:"mode"`
-		Status *string `json:"status"`
-		Note   *string `json:"note"`
+		Name   *string   `json:"name"`
+		Mode   *string   `json:"mode"`
+		Status *string   `json:"status"`
+		Note   *string   `json:"note"`
+		Addrs  *[]string `json:"addrs"`
 	}
 	if !decode(w, r, &body) {
 		return
 	}
-	view, blocked, code, err := pm.UpdatePeer(r.Context(), r.PathValue("id"), body.Name, body.Mode, body.Status, body.Note)
+	view, blocked, code, err := pm.UpdatePeerFull(r.Context(), r.PathValue("id"), body.Name, body.Mode, body.Status, body.Note, body.Addrs)
 	if err != nil {
 		writeJSON(w, code, map[string]any{"error": err.Error()})
 		return

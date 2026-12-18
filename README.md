@@ -287,7 +287,7 @@ collie quota [--json] | collie engines [--json]                             # re
 collie say [--re ID] [--quote-who W --quote-text T] "…"                     # message Router (optional external quote)
 collie timer add [--thread T] [--to worker] [--topic "title"] "<spec>" "text"
 collie timer ls | rm <id>
-collie peer ls|config|enable|disable|invite|pair|approve|reject|ping|send --confirm|revoke
+collie peer ls|config|enable|disable|invite|pair|approve|reject|rename|note|addr|ping|send --confirm|revoke
 collie plugin ls|install|validate|update|auto-update [on|off]|doctor|remove
 collie prefs get|set [--coat C] [--phrase-pack P] [--reset]                 # Hub-synced UI preferences
 collie memory export [file.zip] | import [--replace] <file.zip>

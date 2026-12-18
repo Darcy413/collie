@@ -964,6 +964,20 @@ func (pm *PeerManager) reconcilePollers() {
 	pm.mu.Unlock()
 }
 
+func (pm *PeerManager) restartPoller(peerID string) {
+	if pm == nil || peerID == "" {
+		return
+	}
+	pm.mu.Lock()
+	if pl := pm.pollers[peerID]; pl != nil {
+		pl.cancel()
+		delete(pm.pollers, peerID)
+		delete(pm.clientPollOnline, peerID)
+	}
+	pm.mu.Unlock()
+	pm.reconcilePollers()
+}
+
 func (pm *PeerManager) setClientPollOnline(peerID string, online bool) {
 	pm.mu.Lock()
 	prev := pm.clientPollOnline[peerID]
@@ -1046,8 +1060,8 @@ func (pm *PeerManager) runPoller(ctx context.Context, pl *peerPoller) {
 		pm.mu.Lock()
 		if pm.pollers[pl.peerID] == pl {
 			delete(pm.pollers, pl.peerID)
+			delete(pm.clientPollOnline, pl.peerID)
 		}
-		delete(pm.clientPollOnline, pl.peerID)
 		pm.mu.Unlock()
 		pm.pollerWG.Done()
 	}()

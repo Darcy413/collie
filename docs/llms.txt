@@ -69,7 +69,7 @@ On joined nodes, CLI commands automatically read `~/.collie/node.json` and talk 
 - **Workers & panes**: `collie spawn`, `collie send`, `collie report`, `collie answer`, `collie subscribe`, `collie stop`, `collie show` (`--screen`), `collie list`
 - **Search & topics**: `collie search` (`--scope`, `--thread`, `--json`), `collie topic ls|mv|set`
 - **Automation, memory & quota**: `collie timer add|ls|rm`, `collie memory export|import`, `collie quota`, `collie engines`, `collie prefs get|set`
-- **Integrations, Pals & plugins**: `collie feishu`, `collie forge`, `collie hook`, `collie peer ls|config|enable|disable|invite|pair|approve|reject|rename|note|ping|send --confirm|revoke`, `collie plugin ls|install|validate|update|auto-update|doctor|remove`, `collie approval consume`
+- **Integrations, Pals & plugins**: `collie feishu`, `collie forge`, `collie hook`, `collie peer ls|config|enable|disable|invite|pair|approve|reject|rename|note|addr|ping|send --confirm|revoke`, `collie plugin ls|install|validate|update|auto-update|doctor|remove`, `collie approval consume`
 - **Fleet & lifecycle**: `collie serve`, `collie node`, `collie pair [--computer]`, `collie rename`, `collie service`, `collie update` / `collie upgrade` (`--check`, `--all`, `--force`), `collie version`
 
 ## Security Commitments & Disambiguation

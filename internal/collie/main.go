@@ -60,7 +60,7 @@ const serveUsageHeader = "usage: collie [serve] [flags]                 run the 
 	"       collie update [--check|--all|--force]  check or update collie (alias: upgrade)\n" +
 	"       collie service sync-env [--service auto|hub|node|all] [--dry-run] [--no-restart]  sync terminal proxy env into the background service\n" +
 	"       collie pair [--computer]               new pairing code\n" +
-	"       collie peer ls|config|enable|disable|invite|pair|approve|reject|ping|send|revoke …  peer hub inbox\n" +
+	"       collie peer ls|config|enable|disable|invite|pair|approve|reject|rename|note|addr|ping|send|revoke …  peer hub inbox\n" +
 	"       collie plugin ls|info|add|start|stop|restart|enable|disable|logs|update|remove|doctor|validate …  local plugins\n" +
 	"       collie approval consume --token <tok> --action <act> [--target <t>] [--payload-sha256 <64-hex>]  verify and consume an approval token\n" +
 	"       collie memory export|import …          export or import router memory (.zip)\n" +

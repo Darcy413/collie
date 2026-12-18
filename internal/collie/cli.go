@@ -2061,6 +2061,34 @@ func parsePeerRename(args []string) (pid, name string, err error) {
 	return pid, name, nil
 }
 
+// parsePeerAddr parses `collie peer addr [--json] <peer_id> <url> [url...]` —
+// replacing a pal's stored reachable base URLs (e.g. after the pal migrates
+// their Hub to a new machine while keeping the same hub_id and tokens).
+func parsePeerAddr(args []string) (pid string, addrs []string, asJSON bool, err error) {
+	fs := flag.NewFlagSet("peer addr", flag.ContinueOnError)
+	jsonFlag := fs.Bool("json", false, "output raw JSON response")
+	fs.Usage = func() {
+		fmt.Fprintln(fs.Output(), "usage: collie peer addr [--json] <peer_id> <url> [url...]")
+		fs.PrintDefaults()
+	}
+	reordered := reorderFlagsFirst(args, map[string]bool{})
+	if err := fs.Parse(reordered); err != nil {
+		return "", nil, false, err
+	}
+	if fs.NArg() < 2 {
+		return "", nil, false, fmt.Errorf("usage: collie peer addr [--json] <peer_id> <url> [url...]")
+	}
+	pid = strings.TrimSpace(fs.Arg(0))
+	if pid == "" {
+		return "", nil, false, fmt.Errorf("peer_id must not be empty")
+	}
+	addrs, err = validatePeerAddrs(fs.Args()[1:])
+	if err != nil {
+		return "", nil, false, err
+	}
+	return pid, addrs, *jsonFlag, nil
+}
+
 func parsePeerToggle(cmd string, args []string) error {
 	fs := flag.NewFlagSet("peer "+cmd, flag.ContinueOnError)
 	fs.Usage = func() {
@@ -2149,6 +2177,7 @@ Commands:
   reject <peer_id> [--block]                   reject an incoming friend request
   rename <peer_id> <new_name>                  rename an added pal's local note
   note <peer_id> "<note>"                      set a pal's one-line note (empty clears)
+  addr [--json] <peer_id> <url> [url...]       replace a pal's reachable base URLs
   ping <peer_id>                               check pal connectivity and latency
   send --to <peer_id> [--topic ...] [--kind ...] --confirm=<approval_token> <text>
                                                send a confirmed message to a pal
@@ -2157,7 +2186,7 @@ Commands:
 
 func cliPeer(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: collie peer ls|list|config|enable|disable|invite|pair|approve|reject|rename|note|ping|send|revoke …")
+		return fmt.Errorf("usage: collie peer ls|list|config|enable|disable|invite|pair|approve|reject|rename|note|addr|ping|send|revoke …")
 	}
 	switch args[0] {
 	case "-h", "--help", "help":
@@ -2401,6 +2430,30 @@ func cliPeer(args []string) error {
 		}
 		os.Stdout.Write(b)
 		return nil
+	case "addr":
+		pid, addrs, asJSON, err := parsePeerAddr(args[1:])
+		if err == flag.ErrHelp {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		b, err := cliCall("PATCH", "/api/super/peers/"+url.PathEscape(pid), map[string]any{"addrs": addrs})
+		if err != nil {
+			return err
+		}
+		if asJSON {
+			return writeCLIJSONLine(os.Stdout, b)
+		}
+		var ar struct {
+			Peer PeerView `json:"peer"`
+		}
+		if json.Unmarshal(b, &ar) == nil && ar.Peer.ID != "" {
+			fmt.Printf("已更新狗友地址：%s（%s · %s）· %s\n", ar.Peer.Name, ar.Peer.ID, ar.Peer.Status, strings.Join(ar.Peer.Addrs, ", "))
+			return nil
+		}
+		os.Stdout.Write(b)
+		return nil
 	case "ping":
 		if len(args) == 2 && (args[1] == "-h" || args[1] == "--help") {
 			fmt.Println("usage: collie peer ping <peer_id>")
@@ -2445,7 +2498,7 @@ func cliPeer(args []string) error {
 		}
 		return err
 	default:
-		return fmt.Errorf("unknown peer command %q (supported: ls, list, config, enable, disable, invite, pair, approve, reject, rename, note, ping, send, revoke)", args[0])
+		return fmt.Errorf("unknown peer command %q (supported: ls, list, config, enable, disable, invite, pair, approve, reject, rename, note, addr, ping, send, revoke)", args[0])
 	}
 }
 

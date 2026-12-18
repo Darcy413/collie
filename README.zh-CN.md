@@ -287,7 +287,7 @@ collie quota [--json] | collie engines [--json]                             # �
 collie say [--re ID] [--quote-who 发送者 --quote-text 引文] "…"             # 以本人身份发消息（支持外部结构化引用）
 collie timer add [--thread T] [--to worker] [--topic "话题"] "<表达式>" "内容"
 collie timer ls | rm <id>
-collie peer ls|config|enable|disable|invite|pair|approve|reject|ping|send --confirm|revoke
+collie peer ls|config|enable|disable|invite|pair|approve|reject|rename|note|addr|ping|send --confirm|revoke
 collie plugin ls|install|validate|update|auto-update [on|off]|doctor|remove
 collie prefs get|set [--coat C] [--phrase-pack P] [--reset]                 # Hub 跨端同步的外观偏好
 collie memory export [file.zip] | import [--replace] <file.zip>
