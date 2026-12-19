@@ -2121,6 +2121,18 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
   .re-draft .re-topic { max-width: min(8.5em, 34%); }
 }
 
+/* Restrained conversation text selection wash */
+#v-collie .msg ::selection,
+#v-collie .md ::selection,
+#td-list .td-text ::selection {
+  background: color-mix(in oklab, var(--co-note) 18%, var(--bg));
+  color: var(--fg);
+}
+#v-collie .msg.user ::selection {
+  background: color-mix(in oklab, var(--user-bubble-fg) 26%, transparent);
+  color: var(--user-bubble-fg);
+}
+
 /* Selection actions: desktop floating ink capsule + touch composer-top light bar */
 .sel-quote-pop {
   position: fixed;
@@ -2130,36 +2142,38 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
   display: inline-flex;
   align-items: center;
   gap: 1px;
-  padding: 2px;
+  padding: 3px;
   border: 1px solid color-mix(in oklab, var(--accent) 88%, transparent);
   border-radius: 999px;
   background: var(--accent);
   color: var(--on-accent);
   box-shadow: 0 4px 14px rgba(0, 0, 0, .16), 0 1px 3px rgba(0, 0, 0, .10);
   opacity: 0;
+  transform: translateY(2px) scale(.98);
   visibility: hidden;
   pointer-events: none;
-  transition: opacity 130ms ease, visibility 0ms linear 130ms;
+  transition: opacity 130ms ease, transform 150ms cubic-bezier(.22, 1, .36, 1), visibility 0ms linear 130ms;
 }
 .sel-quote-pop.is-open {
   opacity: 1;
+  transform: none;
   visibility: visible;
   pointer-events: auto;
-  transition: opacity 130ms ease, visibility 0ms linear 0ms;
+  transition: opacity 130ms ease, transform 150ms cubic-bezier(.22, 1, .36, 1), visibility 0ms linear 0ms;
 }
 .sel-quote-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 5px;
-  min-block-size: 30px;
+  min-block-size: 28px;
   min-inline-size: 24px;
-  padding: 0 10px 0 9px;
+  padding: 0 10.5px 0 9px;
   border: 0;
   border-radius: 999px;
   background: transparent;
   color: inherit;
-  font: 500 12.5px/1 var(--sans);
+  font: 500 12px/1 var(--sans);
   letter-spacing: -.01em;
   white-space: nowrap;
   cursor: pointer;
@@ -2169,26 +2183,26 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
 }
 .sel-quote-sep {
   flex: none;
-  block-size: 14px;
+  block-size: 13px;
   inline-size: 0;
-  border-inline-start: 1px solid color-mix(in oklab, currentColor 22%, transparent);
+  border-inline-start: 1px solid color-mix(in oklab, currentColor 18%, transparent);
   margin: 0 1px;
 }
 @media (hover: hover) {
-  .sel-quote-btn:hover { background: color-mix(in oklab, currentColor 13%, transparent); }
+  .sel-quote-btn:hover { background: color-mix(in oklab, currentColor 12%, transparent); }
 }
-.sel-quote-btn:active { opacity: .82; }
+.sel-quote-btn:active { background: color-mix(in oklab, currentColor 18%, transparent); opacity: .9; }
 .sel-quote-btn:focus-visible {
   outline: 2px solid currentColor;
   outline-offset: -2px;
 }
 .sel-quote-btn svg {
-  width: 13px;
-  height: 13px;
+  width: 12.5px;
+  height: 12.5px;
   flex: none;
   fill: none;
   stroke: currentColor;
-  stroke-width: 1.9;
+  stroke-width: 1.85;
   stroke-linecap: round;
   stroke-linejoin: round;
 }
@@ -2285,12 +2299,12 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
   transition: opacity 120ms ease;
 }
 .sel-quote-bar .sqb-act-share {
-  background: var(--bg-2);
+  background: color-mix(in oklab, var(--fg) 7%, transparent);
   color: var(--fg);
-  border-color: var(--line-2);
 }
 .sel-quote-bar .sqb-lbl-short { display: none; }
 .sel-quote-bar .sqb-act:active { opacity: .82; }
+.sel-quote-bar .sqb-act-share:active { background: color-mix(in oklab, var(--fg) 13%, transparent); opacity: 1; }
 .sel-quote-bar .sqb-act:focus-visible { outline: 2px solid var(--fg); outline-offset: 2px; }
 .sel-quote-bar .sqb-act svg {
   width: 12.5px;
@@ -2307,14 +2321,12 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
   box-shadow: 0 4px 18px rgba(0, 0, 0, .44), 0 1px 3px rgba(0, 0, 0, .32);
 }
 :root[data-theme="dark"] .sel-quote-bar .sqb-act { background: var(--fg); color: var(--bg); }
-:root[data-theme="dark"] .sel-quote-bar .sqb-act-share { background: var(--bg-3); color: var(--fg); }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) .sel-quote-bar {
     background: var(--bg-2);
     box-shadow: 0 4px 18px rgba(0, 0, 0, .44), 0 1px 3px rgba(0, 0, 0, .32);
   }
   :root:not([data-theme="light"]) .sel-quote-bar .sqb-act { background: var(--fg); color: var(--bg); }
-  :root:not([data-theme="light"]) .sel-quote-bar .sqb-act-share { background: var(--bg-3); color: var(--fg); }
 }
 @media (max-width: 760px) {
   .sel-quote-bar { gap: 6px; padding: 5px 6px 5px 10px; }
@@ -2332,6 +2344,13 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
   .sel-quote-pop, .sel-quote-btn, .sel-quote-bar, .sel-quote-bar .sqb-act { transition: none; }
 }
 @media (forced-colors: active) {
+  #v-collie .msg ::selection,
+  #v-collie .md ::selection,
+  #td-list .td-text ::selection,
+  #v-collie .msg.user ::selection {
+    background: Highlight;
+    color: HighlightText;
+  }
   .sel-quote-pop, .sel-quote-bar .sqb-act {
     border: 1px solid ButtonBorder;
     background: ButtonFace;
