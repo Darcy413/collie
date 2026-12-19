@@ -40,6 +40,7 @@ const (
 	quotaCacheTTL             = 3 * time.Minute
 	quotaRefreshCooldown      = 30 * time.Second
 	quotaWorkerDebounce       = 5 * time.Minute
+	quotaAgyFailureBackoff    = 30 * time.Minute
 	quotaCLITimeout           = 40 * time.Second // legacy alias; agy/codex use graded timeouts below
 	quotaAgyTimeout           = 40 * time.Second
 	quotaCodexTimeout         = 35 * time.Second
@@ -120,7 +121,8 @@ type AgentQuota struct {
 	Pools      []QuotaPool        `json:"pools,omitempty"`
 	Display    *quotaAgentDisplay `json:"display,omitempty"`
 
-	timedOut bool // internal marker: collection hit timeout (drives 1x retry & stale cache note)
+	timedOut    bool // internal marker: collection hit timeout (drives 1x retry & stale cache note)
+	fromBackoff bool // internal marker: served from failure backoff cooldown without spawning a probe
 }
 
 // QuotaPool groups related rolling windows (e.g. Antigravity Gemini vs Claude/GPT).
@@ -170,6 +172,7 @@ type quotaManager struct {
 	ttl                  time.Duration
 	cooldown             time.Duration
 	workerDebounce       time.Duration
+	agyFailureBackoff    time.Duration
 	agyTimeout           time.Duration
 	codexTimeout         time.Duration
 	allRefreshTimeout    time.Duration
@@ -182,6 +185,9 @@ type quotaManager struct {
 	fetchedAt         time.Time
 	lastManualAt      time.Time
 	lastWorkerRefresh map[string]time.Time
+	agyBackoffUntil   time.Time
+	agyBackoffCredSig string
+	agyBackoffResult  AgentQuota
 	inFlight          *quotaFlight
 	agentFlights      map[string]*quotaFlight
 	subs              map[chan struct{}]struct{}
@@ -202,6 +208,7 @@ func newQuotaManager(home, dataDir string) *quotaManager {
 		ttl:                  quotaCacheTTL,
 		cooldown:             quotaRefreshCooldown,
 		workerDebounce:       quotaWorkerDebounce,
+		agyFailureBackoff:    quotaAgyFailureBackoff,
 		agyTimeout:           quotaAgyTimeout,
 		codexTimeout:         quotaCodexTimeout,
 		allRefreshTimeout:    quotaAllRefreshTimeout,
@@ -283,6 +290,13 @@ func (qm *quotaManager) getAgyTimeout() time.Duration {
 		return qm.agyTimeout
 	}
 	return quotaAgyTimeout
+}
+
+func (qm *quotaManager) getAgyFailureBackoff() time.Duration {
+	if qm != nil && qm.agyFailureBackoff > 0 {
+		return qm.agyFailureBackoff
+	}
+	return quotaAgyFailureBackoff
 }
 
 func (qm *quotaManager) getCodexTimeout() time.Duration {
@@ -1233,7 +1247,7 @@ func (qm *quotaManager) runCollectorWithRetry(ctx context.Context, kind string, 
 	res := collect(ctx)
 	attempts := 1
 	timedOut := isQuotaTimeoutResult(res)
-	if res.Status == "error" && timedOut && ctx.Err() == nil {
+	if res.Status == "error" && timedOut && !res.fromBackoff && ctx.Err() == nil {
 		log.Printf("quota collect retry kind=%s attempt=1 dur=%s timed_out=true", kind, time.Since(start).Round(time.Millisecond))
 		if qm.sleepRetryBackoff(ctx) {
 			attempts = 2
@@ -1685,37 +1699,289 @@ func (qm *quotaManager) saveDiskLocked() {
 
 // ---------------------------------------------------------------- Antigravity collector
 
+type agyCredState struct {
+	hasCreds      bool
+	hasOAuthToken bool
+	hasAPIKeyEnv  bool
+	fingerprint   string
+}
+
+func fileHasNonSpaceContent(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	buf := make([]byte, 4096)
+	n, _ := f.Read(buf)
+	return len(bytes.TrimSpace(buf[:n])) > 0
+}
+
+// agyCredentialState performs a read-only check of local Antigravity CLI
+// credential files and API key/ADC env vars without logging or retaining any
+// secret contents. The returned fingerprint tracks file mtime/size and env
+// presence so failure backoff invalidates immediately when credentials change.
+func agyCredentialState(home string) agyCredState {
+	var st agyCredState
+	var fp strings.Builder
+	if strings.TrimSpace(home) != "" {
+		paths := []string{
+			filepath.Join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token"),
+			filepath.Join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token-unified"),
+			filepath.Join(home, ".gemini", "antigravity", "antigravity-oauth-token"),
+			filepath.Join(home, ".gemini", "antigravity", "antigravity-oauth-token-unified"),
+		}
+		for i, p := range paths {
+			fi, err := os.Stat(p)
+			if err != nil || !fi.Mode().IsRegular() {
+				continue
+			}
+			fp.WriteString(strconv.Itoa(i))
+			fp.WriteByte(':')
+			fp.WriteString(strconv.FormatInt(fi.ModTime().UnixNano(), 10))
+			fp.WriteByte(':')
+			fp.WriteString(strconv.FormatInt(fi.Size(), 10))
+			fp.WriteByte(';')
+			if fi.Size() > 0 && fileHasNonSpaceContent(p) {
+				st.hasOAuthToken = true
+			}
+		}
+	}
+	hasGeminiKey := strings.TrimSpace(os.Getenv("GEMINI_API_KEY")) != ""
+	hasGoogleKey := strings.TrimSpace(os.Getenv("GOOGLE_API_KEY")) != ""
+	hasADC := strings.TrimSpace(os.Getenv("AGY_ADC_AUTH")) != ""
+	st.hasAPIKeyEnv = hasGeminiKey || hasGoogleKey
+	st.hasCreds = st.hasOAuthToken || st.hasAPIKeyEnv || hasADC
+	fp.WriteString("env:")
+	if hasGeminiKey {
+		fp.WriteByte('1')
+	} else {
+		fp.WriteByte('0')
+	}
+	if hasGoogleKey {
+		fp.WriteByte('1')
+	} else {
+		fp.WriteByte('0')
+	}
+	if hasADC {
+		fp.WriteByte('1')
+	} else {
+		fp.WriteByte('0')
+	}
+	st.fingerprint = fp.String()
+	return st
+}
+
+// agyHeadlessEnv returns a subprocess environment that prevents agy probes
+// from opening a desktop browser (/usr/bin/open on macOS or xdg-open on Linux)
+// when OAuth credentials are missing, expired, or rejected upstream.
+func agyHeadlessEnv(base []string) []string {
+	out := make([]string, 0, len(base)+6)
+	hasSSHConn := false
+	hasSSHClient := false
+	hasSSHTTY := false
+	for _, kv := range base {
+		k, v, ok := strings.Cut(kv, "=")
+		if !ok {
+			continue
+		}
+		switch k {
+		case "NO_OPEN_BROWSER", "NO_BROWSER", "BROWSER", "DISPLAY", "WAYLAND_DISPLAY":
+			continue
+		case "SSH_CONNECTION":
+			if strings.TrimSpace(v) != "" {
+				hasSSHConn = true
+			} else {
+				continue
+			}
+		case "SSH_CLIENT":
+			if strings.TrimSpace(v) != "" {
+				hasSSHClient = true
+			} else {
+				continue
+			}
+		case "SSH_TTY":
+			if strings.TrimSpace(v) != "" {
+				hasSSHTTY = true
+			} else {
+				continue
+			}
+		}
+		out = append(out, kv)
+	}
+	out = append(out,
+		"NO_OPEN_BROWSER=1",
+		"NO_BROWSER=1",
+		"BROWSER=false",
+	)
+	if !hasSSHConn {
+		out = append(out, "SSH_CONNECTION=127.0.0.1 1 127.0.0.1 22")
+	}
+	if !hasSSHClient {
+		out = append(out, "SSH_CLIENT=127.0.0.1 1 22")
+	}
+	if !hasSSHTTY {
+		out = append(out, "SSH_TTY=/dev/null")
+	}
+	return out
+}
+
+type agyAuthPromptWatcher struct {
+	mu        sync.Mutex
+	buf       bytes.Buffer
+	cancel    context.CancelFunc
+	triggered bool
+}
+
+func newAgyAuthPromptWatcher(cancel context.CancelFunc) *agyAuthPromptWatcher {
+	return &agyAuthPromptWatcher{cancel: cancel}
+}
+
+func (w *agyAuthPromptWatcher) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	n, err := w.buf.Write(p)
+	already := w.triggered
+	var low string
+	if !already {
+		low = strings.ToLower(w.buf.String())
+	}
+	if !already && isAgyAuthPromptText(low) {
+		w.triggered = true
+		cancel := w.cancel
+		w.mu.Unlock()
+		if cancel != nil {
+			cancel()
+		}
+		return n, err
+	}
+	w.mu.Unlock()
+	return n, err
+}
+
+func (w *agyAuthPromptWatcher) String() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.buf.String()
+}
+
+func (w *agyAuthPromptWatcher) Triggered() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.triggered
+}
+
+func isAgyAuthPromptText(low string) bool {
+	return strings.Contains(low, "authentication required") ||
+		strings.Contains(low, "visit the url to log in") ||
+		strings.Contains(low, "opening your browser to sign in") ||
+		strings.Contains(low, "please sign in to view available models")
+}
+
+func agyUnauthenticatedQuota(updatedAt string) AgentQuota {
+	return AgentQuota{
+		Kind:      "agy",
+		Name:      "Antigravity",
+		Status:    "degraded",
+		Source:    "cli",
+		Plan:      "未登录",
+		UpdatedAt: updatedAt,
+		Note:      "本机 Antigravity 尚未登录（请在终端运行 agy）",
+	}
+}
+
+func isAgyUnauthenticatedQuota(ag AgentQuota) bool {
+	return ag.Status == "degraded" && (ag.Plan == "未登录" || strings.Contains(ag.Note, "尚未登录"))
+}
+
+func (qm *quotaManager) checkAgyBackoff(credSig string, now time.Time) (AgentQuota, bool) {
+	qm.mu.Lock()
+	defer qm.mu.Unlock()
+	if qm.agyBackoffUntil.IsZero() {
+		return AgentQuota{}, false
+	}
+	if credSig != qm.agyBackoffCredSig {
+		qm.agyBackoffUntil = time.Time{}
+		qm.agyBackoffCredSig = ""
+		qm.agyBackoffResult = AgentQuota{}
+		return AgentQuota{}, false
+	}
+	if !now.Before(qm.agyBackoffUntil) {
+		return AgentQuota{}, false
+	}
+	cached := cloneAgentQuota(qm.agyBackoffResult)
+	cached.UpdatedAt = now.UTC().Format(time.RFC3339)
+	cached.fromBackoff = true
+	cached.timedOut = false
+	return cached, true
+}
+
+func (qm *quotaManager) recordAgyBackoff(credSig string, res AgentQuota, now time.Time) {
+	qm.mu.Lock()
+	defer qm.mu.Unlock()
+	qm.agyBackoffUntil = now.Add(qm.getAgyFailureBackoff())
+	qm.agyBackoffCredSig = credSig
+	qm.agyBackoffResult = cloneAgentQuota(res)
+}
+
+func (qm *quotaManager) clearAgyBackoff() {
+	qm.mu.Lock()
+	defer qm.mu.Unlock()
+	qm.agyBackoffUntil = time.Time{}
+	qm.agyBackoffCredSig = ""
+	qm.agyBackoffResult = AgentQuota{}
+}
+
 func (qm *quotaManager) collectAgy(ctx context.Context) AgentQuota {
-	nowStr := qm.now().UTC().Format(time.RFC3339)
+	now := qm.now()
+	nowStr := now.UTC().Format(time.RFC3339)
 	bin := findBin("agy", qm.home)
 	if bin == "" {
 		return AgentQuota{}
 	}
+	cred := agyCredentialState(qm.home)
+	if !cred.hasCreds {
+		res := agyUnauthenticatedQuota(nowStr)
+		qm.recordAgyBackoff(cred.fingerprint, res, now)
+		return res
+	}
+	if cached, ok := qm.checkAgyBackoff(cred.fingerprint, now); ok {
+		return cached
+	}
+
 	cctx, cancel := context.WithTimeout(ctx, qm.getAgyTimeout())
 	defer cancel()
 	cmd := exec.CommandContext(cctx, bin, "-p", "/usage", "--output-format", "json")
 	if d := darwinSafeSubprocessDir(qm.home); d != "" {
 		cmd.Dir = d
 	}
+	cmd.Env = agyHeadlessEnv(os.Environ())
 	cmd.WaitDelay = 500 * time.Millisecond
-	var stdout, stderr bytes.Buffer
+	var stdout bytes.Buffer
+	stderrWatcher := newAgyAuthPromptWatcher(cancel)
 	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	cmd.Stderr = stderrWatcher
 	err := cmd.Run()
+	stderrStr := stderrWatcher.String()
+	if stderrWatcher.Triggered() {
+		res := agyUnauthenticatedQuota(nowStr)
+		qm.recordAgyBackoff(cred.fingerprint, res, qm.now())
+		return res
+	}
 	if errors.Is(cctx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) {
-		lowErr := strings.ToLower(stderr.String() + "\n" + stdout.String())
+		lowErr := strings.ToLower(stderrStr + "\n" + stdout.String())
 		if strings.Contains(lowErr, "authentication required") || strings.Contains(lowErr, "not signed in") ||
 			strings.Contains(lowErr, "not logged in") || strings.Contains(lowErr, "please sign in") ||
 			strings.Contains(lowErr, "visit the url to log in") {
-			return AgentQuota{
-				Kind: "agy", Name: "Antigravity", Status: "degraded", Source: "cli",
-				Plan: "未登录", UpdatedAt: nowStr, Note: "本机 Antigravity 尚未登录（请在终端运行 agy）",
-			}
+			res := agyUnauthenticatedQuota(nowStr)
+			qm.recordAgyBackoff(cred.fingerprint, res, qm.now())
+			return res
 		}
-		return AgentQuota{
+		res := AgentQuota{
 			Kind: "agy", Name: "Antigravity", Status: "error", Source: "cli",
 			UpdatedAt: nowStr, Note: "读取额度超时", timedOut: true,
 		}
+		qm.recordAgyBackoff(cred.fingerprint, res, qm.now())
+		return res
 	}
 	exitCode := 0
 	if err != nil {
@@ -1729,7 +1995,13 @@ func (qm *quotaManager) collectAgy(ctx context.Context) AgentQuota {
 			}
 		}
 	}
-	return parseAgyUsageOutput(stdout.Bytes(), stderr.String(), exitCode, nowStr)
+	res := parseAgyUsageOutput(stdout.Bytes(), stderrStr, exitCode, nowStr)
+	if isAgyUnauthenticatedQuota(res) || res.timedOut {
+		qm.recordAgyBackoff(cred.fingerprint, res, qm.now())
+	} else if res.Status == "ok" || (res.Status == "degraded" && res.Plan == "API Key 模式") {
+		qm.clearAgyBackoff()
+	}
+	return res
 }
 
 func parseAgyUsageOutput(stdout []byte, stderr string, exitCode int, updatedAt string) AgentQuota {

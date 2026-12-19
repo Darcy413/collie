@@ -1118,7 +1118,9 @@ func defaultState(home string) *State {
 // preferred models if that installation actually offers them; otherwise model
 // fields stay empty so `agy` uses its own default.
 func detectDefaultSettings(home string) Settings {
-	return resolveDefaultSettings(home, findBin, fetchAgyModels, defaultAgyProbeTimeout)
+	return resolveDefaultSettings(home, findBin, func(ctx context.Context, bin string) ([]ModelOpt, error) {
+		return fetchAgyModelsForHome(ctx, bin, home)
+	}, defaultAgyProbeTimeout)
 }
 
 func resolveDefaultSettings(

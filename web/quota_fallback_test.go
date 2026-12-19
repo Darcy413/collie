@@ -699,6 +699,56 @@ assert.ok(enH.getEl("#qp-body").innerHTML.includes(">Frequent</span>"), "en popo
   h.Q.onEvent(snapshot(14, false));
   assert.equal(requests.length, 3, "usage-only SSE must retain the resolved model");
   assert.equal(h.getEl("#super-quota-alert").hidden, false);
+
+  // 12. First-screen init stays local-only (/api/quota); remote fan-out (?machine=all)
+  // triggers only on popover open, remote machine context switch, or manual refresh.
+  const calls12 = [];
+  const h12 = createHarness("zh", (path, opts) => new Promise((resolve) => calls12.push({ path, method: opts?.method || "GET", resolve })));
+  assert.equal(calls12.length, 1, "init triggers one quota fetch");
+  assert.equal(calls12[0].path, "/api/quota", "init must fetch local /api/quota without machine=all");
+
+  // Opening popover while initial local read is in-flight queues ?machine=all instead of dropping it.
+  h12.Q.open(h12.getEl("#nav-quota"));
+  calls12[0].resolve({ updated_at: "2026-12-07T08:00:00Z", agents: [] });
+  await flush();
+  assert.equal(calls12.length, 2, "open during in-flight local init must queue ?machine=all");
+  assert.equal(calls12[1].path, "/api/quota?machine=all");
+  calls12[1].resolve({
+    updated_at: "2026-12-07T08:00:00Z",
+    agents: [],
+    machines: [
+      { machine: "", name: "Hub", local: true, online: true, updated_at: "2026-12-07T08:00:00Z", agents: [] },
+      { machine: "mac", name: "Mac", local: false, online: true, updated_at: "2026-12-07T08:00:00Z", agents: [] },
+    ],
+  });
+  await flush();
+
+  // Remote context switch on a fresh local-only harness immediately triggers ?machine=all.
+  const calls13 = [];
+  const h13 = createHarness("zh", (path, opts) => new Promise((resolve) => calls13.push({ path, method: opts?.method || "GET", resolve })));
+  assert.equal(calls13[0].path, "/api/quota");
+  calls13[0].resolve({ updated_at: "2026-12-07T08:00:00Z", agents: [] });
+  await flush();
+  h13.Q.setDispatchContext({ enabled: true, kind: "codex", machine: "mac" });
+  assert.equal(calls13.length, 2, "switching dispatch target to remote machine must trigger ?machine=all");
+  assert.equal(calls13[1].path, "/api/quota?machine=all");
+  calls13[1].resolve({
+    updated_at: "2026-12-07T08:00:00Z",
+    agents: [],
+    machines: [
+      { machine: "", name: "Hub", local: true, online: true, updated_at: "2026-12-07T08:00:00Z", agents: [] },
+      { machine: "mac", name: "Mac", local: false, online: true, updated_at: "2026-12-07T08:00:00Z", agents: [] },
+    ],
+  });
+  await flush();
+
+  // Manual refresh triggers POST /api/quota/refresh?machine=all.
+  const refreshPromise = h13.Q.refresh();
+  assert.equal(calls13.length, 3);
+  assert.equal(calls13[2].method, "POST");
+  assert.equal(calls13[2].path, "/api/quota/refresh?machine=all");
+  calls13[2].resolve({ updated_at: "2026-12-07T08:00:00Z", agents: [], machines: [], refresh_cooldown_sec: 30 });
+  await refreshPromise;
 })().then(() => console.log("web quota frequent worker fallback tests ok")).catch((err) => {
   console.error(err);
   process.exitCode = 1;

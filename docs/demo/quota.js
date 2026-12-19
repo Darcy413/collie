@@ -995,6 +995,8 @@
   let remotePollTimer = null;
   let remotePollCount = 0;
   let quotaReadPending = false;
+  let pendingAllFetch = false;
+  let remoteQuotaLoaded = false;
   let scrimPress = null;
   let scrimHold = false;
   let scrimHoldTimer = 0;
@@ -1982,7 +1984,20 @@
     return Array.from(models, (model) => `&model=${encodeURIComponent(model)}`).join("");
   }
 
+  function needsRemoteMachineFetch() {
+    const groups = getMachineGroups(snapshot);
+    for (const ctx of [activeContext, dispatchContext]) {
+      if (!ctx.machine) continue;
+      if (!groups.some((g) => g.machine === ctx.machine)) return true;
+    }
+    return false;
+  }
+
   function fetchMissingQuotaModels() {
+    if (needsRemoteMachineFetch()) {
+      fetchQuota();
+      return;
+    }
     const groups = getMachineGroups(snapshot);
     const nowMs = Date.now();
     let missingLocal = false;
@@ -1998,7 +2013,12 @@
   }
 
   async function fetchQuota({ isFollowUp = false, localOnly = false } = {}) {
-    if (!hostAPI || quotaReadPending) return;
+    if (!hostAPI) return;
+    if (quotaReadPending) {
+      if (!localOnly) pendingAllFetch = true;
+      return;
+    }
+    if (!localOnly) pendingAllFetch = false;
     if (!isFollowUp && !localOnly) remotePollCount = 0;
     quotaReadPending = true;
     const modelQuery = quotaModelQuery();
@@ -2008,7 +2028,9 @@
     let reread = false;
     let rereadAll = false;
     try {
-      const path = localOnly ? "/api/quota?" + modelQuery.slice(1) : "/api/quota?machine=all" + modelQuery;
+      const path = localOnly
+        ? (modelQuery ? "/api/quota?" + modelQuery.slice(1) : "/api/quota")
+        : "/api/quota?machine=all" + modelQuery;
       const data = await hostAPI(path);
       // The local quota may be updated by SSE while this request waits for nodes.
       if (snapshot !== before && localQuotaChangedSinceRead(data)) {
@@ -2018,7 +2040,10 @@
       }
       if (snapshot !== before) rereadAll = hasNewRemoteUsage(data, snapshot);
       applySnapshot(data, { mergeLocalOnly: localOnly });
-      if (!localOnly) scheduleRemotePollIfNeeded();
+      if (!localOnly) {
+        remoteQuotaLoaded = true;
+        scheduleRemotePollIfNeeded();
+      }
     } catch (err) {
       // Quietly keep previous state; never disrupt main chat on quota errors.
       isRefreshing = false;
@@ -2032,7 +2057,9 @@
       syncRefreshControls();
     } finally {
       quotaReadPending = false;
-      if (rereadAll) fetchQuota({ isFollowUp });
+      const wantAll = rereadAll || pendingAllFetch;
+      pendingAllFetch = false;
+      if (wantAll) fetchQuota({ isFollowUp });
       else if (reread) fetchQuota({ isFollowUp, localOnly });
       else if (active !== activeContext || dispatch !== dispatchContext) fetchMissingQuotaModels();
     }
@@ -2052,6 +2079,7 @@
       const data = await hostAPI("/api/quota/refresh?machine=all" + quotaModelQuery(), { method: "POST", body: {} });
       isRefreshing = false;
       applySnapshot(data);
+      remoteQuotaLoaded = true;
       fetchMissingQuotaModels();
       scheduleRemotePollIfNeeded();
       const cd = Number(data?.refresh_cooldown_sec) || 30;
@@ -2204,7 +2232,7 @@
       hideScrim();
     }
     setExpandedAria(true);
-    if (isSnapshotStale()) {
+    if (!remoteQuotaLoaded || isSnapshotStale()) {
       fetchQuota();
     } else {
       fetchMissingQuotaModels();
@@ -2884,7 +2912,7 @@
     } else {
       renderTriggers();
     }
-    fetchQuota();
+    fetchQuota({ localOnly: !activeContext.machine && !dispatchContext.machine });
   }
 
   function onLangChange() {

@@ -253,6 +253,7 @@ function makeEnv(label, appSrc, quotaSrc) {
   const metaCS = makeEl("meta-cs", "META");
   const metaLight = makeEl("meta-light", "META"); metaLight.dataset.themeColor = "light";
   const metaDark = makeEl("meta-dark", "META"); metaDark.dataset.themeColor = "dark";
+  let quotaMockSnap = { updated_at: "2026-12-10T10:00:00Z", agents: [] };
   const doc = {
     documentElement: makeEl("html", "HTML"),
     body: makeEl("body", "BODY"),
@@ -369,7 +370,7 @@ function makeEnv(label, appSrc, quotaSrc) {
         return mkResp({ ok: true, entry: "e1", trigger: "t1" });
       }
       if (u.includes("/api/quota")) {
-        return mkResp({ updated_at: "2026-12-10T10:00:00Z", agents: [] });
+        return mkResp(quotaMockSnap);
       }
       return mkResp({ ok: true });
     },
@@ -399,6 +400,7 @@ function makeEnv(label, appSrc, quotaSrc) {
 
   return {
     ctx, T: ctx.__T, Q: ctx.window.__collieQuota, getEl, storage, fetchCalls,
+    setQuotaMockSnap: (s) => { quotaMockSnap = s; },
     setNarrow: (v) => { narrowViewport = v; ctx.window.innerWidth = v ? 375 : 1280; ctx.window.innerHeight = v ? 812 : 800; },
     getFocused: () => focusedEl,
   };
@@ -454,6 +456,7 @@ async function runSuite(label, appSrc, quotaSrc) {
       { kind: "cursor", name: "Cursor", status: "external", note: "CLI 未开放实时额度接口" },
     ],
   };
+  env.setQuotaMockSnap(snapBase);
   Q.onEvent(snapBase);
   T.syncQuotaContext();
 
@@ -564,6 +567,7 @@ async function runSuite(label, appSrc, quotaSrc) {
   assert.equal(alertText.textContent, "额度仅剩 14%");
 
   // Restore full snapshot and verify mobile bottom sheet on #t-quota tap
+  env.setQuotaMockSnap(snapBase);
   Q.onEvent(snapBase);
   T.syncQuotaContext();
   assert.equal(tQuota.hidden, false);

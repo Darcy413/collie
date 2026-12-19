@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -858,11 +859,27 @@ func TestQuotaTimeoutsAndRetryOnTimeout(t *testing.T) {
 		if err := os.MkdirAll(binDir, 0o755); err != nil {
 			t.Fatal(err)
 		}
+		agyDir := filepath.Join(home, ".gemini", "antigravity-cli")
+		if err := os.MkdirAll(agyDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(agyDir, "antigravity-oauth-token"), []byte("dummy-token\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
 		fakeAgy := filepath.Join(binDir, "agy")
 		script := "#!/bin/sh\nsleep 2\n"
 		if err := os.WriteFile(fakeAgy, []byte(script), 0o755); err != nil {
 			t.Fatal(err)
 		}
+		prevBin, hadBin := binCache.Load("agy")
+		binCache.Store("agy", fakeAgy)
+		t.Cleanup(func() {
+			if hadBin {
+				binCache.Store("agy", prevBin)
+			} else {
+				binCache.Delete("agy")
+			}
+		})
 		qm := newQuotaManager(home, t.TempDir())
 		qm.agyTimeout = 80 * time.Millisecond
 		ag := qm.collectAgy(context.Background())
@@ -870,6 +887,204 @@ func TestQuotaTimeoutsAndRetryOnTimeout(t *testing.T) {
 			t.Fatalf("expected timeout error (timedOut=true), got %+v", ag)
 		}
 	})
+}
+
+func TestCollectAgyCredentialPrecheckHeadlessEnvAndBackoff(t *testing.T) {
+	t.Setenv("GEMINI_API_KEY", "")
+	t.Setenv("GOOGLE_API_KEY", "")
+	t.Setenv("AGY_ADC_AUTH", "")
+	t.Setenv("DISPLAY", ":99")
+	t.Setenv("WAYLAND_DISPLAY", "wayland-0")
+	t.Setenv("BROWSER", "/usr/bin/open")
+	t.Setenv("SSH_CONNECTION", "")
+	t.Setenv("SSH_CLIENT", "")
+	t.Setenv("SSH_TTY", "")
+
+	home := t.TempDir()
+	countFile := filepath.Join(home, "agy.count")
+	envFile := filepath.Join(home, "agy.env")
+	modeFile := filepath.Join(home, "agy.mode")
+	fakeAgy := filepath.Join(home, "agy")
+	script := "#!/bin/sh\n" +
+		"n=0\n" +
+		"if [ -f \"" + countFile + "\" ]; then n=$(cat \"" + countFile + "\"); fi\n" +
+		"n=$((n + 1))\n" +
+		"printf '%s' \"$n\" > \"" + countFile + "\"\n" +
+		"printf 'NO_OPEN_BROWSER=%s\\nNO_BROWSER=%s\\nBROWSER=%s\\nSSH_CONNECTION=%s\\nSSH_CLIENT=%s\\nSSH_TTY=%s\\nDISPLAY=%s\\nWAYLAND_DISPLAY=%s\\n' \"$NO_OPEN_BROWSER\" \"$NO_BROWSER\" \"$BROWSER\" \"$SSH_CONNECTION\" \"$SSH_CLIENT\" \"$SSH_TTY\" \"$DISPLAY\" \"$WAYLAND_DISPLAY\" > \"" + envFile + "\"\n" +
+		"mode=$(cat \"" + modeFile + "\" 2>/dev/null || echo ok)\n" +
+		"case \"$mode\" in\n" +
+		"  auth_hang)\n" +
+		"    echo 'Authentication required. Please visit the URL to log in:' >&2\n" +
+		"    echo '  https://example.invalid/oauth' >&2\n" +
+		"    sleep 5\n" +
+		"    ;;\n" +
+		"  timeout)\n" +
+		"    sleep 5\n" +
+		"    ;;\n" +
+		"  ok)\n" +
+		"    printf '{\"status\":\"OK\",\"command\":{\"name\":\"usage\",\"data\":{\"groups\":[{\"name\":\"Gemini\",\"buckets\":[{\"id\":\"5h\",\"name\":\"5h\",\"window\":\"5h\",\"remaining_fraction\":0.88}]}]}}}\\n'\n" +
+		"    ;;\n" +
+		"esac\n"
+	if err := os.WriteFile(fakeAgy, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	prevBin, hadBin := binCache.Load("agy")
+	binCache.Store("agy", fakeAgy)
+	t.Cleanup(func() {
+		if hadBin {
+			binCache.Store("agy", prevBin)
+		} else {
+			binCache.Delete("agy")
+		}
+	})
+
+	readCount := func() int {
+		b, err := os.ReadFile(countFile)
+		if err != nil {
+			return 0
+		}
+		n, _ := strconv.Atoi(strings.TrimSpace(string(b)))
+		return n
+	}
+
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	qm := newQuotaManager(home, t.TempDir())
+	qm.now = func() time.Time { return now }
+	qm.agyTimeout = 150 * time.Millisecond
+	qm.agyFailureBackoff = 30 * time.Minute
+
+	// 1. Missing credential file -> returns degraded unauthenticated without spawning agy.
+	ag := qm.collectAgy(context.Background())
+	if ag.Status != "degraded" || ag.Plan != "未登录" {
+		t.Fatalf("missing creds = %+v, want degraded/未登录", ag)
+	}
+	if got := readCount(); got != 0 {
+		t.Fatalf("missing creds must not spawn agy, spawn count = %d", got)
+	}
+
+	// 2. Whitespace-only credential file -> still treated as missing, zero subprocesses.
+	agyDir := filepath.Join(home, ".gemini", "antigravity-cli")
+	if err := os.MkdirAll(agyDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	tokenPath := filepath.Join(agyDir, "antigravity-oauth-token")
+	if err := os.WriteFile(tokenPath, []byte("   \n\t "), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ag = qm.collectAgy(context.Background())
+	if ag.Status != "degraded" || ag.Plan != "未登录" || readCount() != 0 {
+		t.Fatalf("whitespace-only token must not spawn agy: ag=%+v count=%d", ag, readCount())
+	}
+
+	// 3. Non-empty expired token triggering OAuth prompt -> fast cancel (<1s), headless env injected,
+	//    classified as degraded/未登录, and arms 30m backoff so repeated probes do not spawn agy.
+	if err := os.WriteFile(tokenPath, []byte("expired-token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(modeFile, []byte("auth_hang"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	ag = qm.collectAgy(context.Background())
+	elapsed := time.Since(start)
+	if ag.Status != "degraded" || ag.Plan != "未登录" {
+		t.Fatalf("auth_hang = %+v, want degraded/未登录", ag)
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("auth_hang should fast-cancel on stderr prompt, took %v", elapsed)
+	}
+	if got := readCount(); got != 1 {
+		t.Fatalf("expected 1 spawn on auth_hang, got %d", got)
+	}
+	envRaw, err := os.ReadFile(envFile)
+	if err != nil {
+		t.Fatalf("read env dump: %v", err)
+	}
+	envDump := string(envRaw)
+	for _, want := range []string{
+		"NO_OPEN_BROWSER=1\n",
+		"NO_BROWSER=1\n",
+		"BROWSER=false\n",
+		"SSH_CONNECTION=127.0.0.1 1 127.0.0.1 22\n",
+		"SSH_CLIENT=127.0.0.1 1 22\n",
+		"SSH_TTY=/dev/null\n",
+		"DISPLAY=\n",
+		"WAYLAND_DISPLAY=\n",
+	} {
+		if !strings.Contains(envDump, want) {
+			t.Fatalf("headless env missing %q; got:\n%s", want, envDump)
+		}
+	}
+
+	// Still inside 30m backoff (5m later, unchanged mtime) -> 0 additional spawns.
+	now = now.Add(5 * time.Minute)
+	ag = qm.collectAgy(context.Background())
+	if ag.Status != "degraded" || ag.Plan != "未登录" || !ag.fromBackoff {
+		t.Fatalf("during backoff = %+v, want fromBackoff degraded/未登录", ag)
+	}
+	if got := readCount(); got != 1 {
+		t.Fatalf("backoff should suppress agy spawn, count = %d", got)
+	}
+
+	// 4. Credential file mtime changes -> immediately clears backoff and re-probes.
+	if err := os.WriteFile(modeFile, []byte("ok"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(tokenPath, []byte("fresh-token-v2"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	newMtime := now.Add(2 * time.Second)
+	if err := os.Chtimes(tokenPath, newMtime, newMtime); err != nil {
+		t.Fatal(err)
+	}
+	ag = qm.collectAgy(context.Background())
+	if ag.Status != "ok" || len(ag.Pools) != 1 || ag.Pools[0].Windows[0].RemainingPct != 88 {
+		t.Fatalf("after mtime change = %+v, want ok 88%%", ag)
+	}
+	if got := readCount(); got != 2 {
+		t.Fatalf("mtime change must bypass backoff and re-probe, count = %d", got)
+	}
+
+	// 5. Timeout also arms 30m backoff, and runCollectorWithRetry does not retry backoff-served errors.
+	if err := os.WriteFile(modeFile, []byte("timeout"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ag = qm.collectAgy(context.Background())
+	if ag.Status != "error" || !ag.timedOut {
+		t.Fatalf("timeout probe = %+v, want timedOut error", ag)
+	}
+	if got := readCount(); got != 3 {
+		t.Fatalf("expected count=3 after timeout, got %d", got)
+	}
+	now = now.Add(10 * time.Minute)
+	res, _, attempts, _ := qm.runCollectorWithRetry(context.Background(), "agy", qm.collectAgy)
+	if res.Status != "error" || !res.fromBackoff || attempts != 1 || readCount() != 3 {
+		t.Fatalf("backoff timeout must skip retry & spawn: res=%+v attempts=%d count=%d", res, attempts, readCount())
+	}
+
+	// After 30m cooldown expires -> probes again and recovers.
+	if err := os.WriteFile(modeFile, []byte("ok"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(25 * time.Minute)
+	ag = qm.collectAgy(context.Background())
+	if ag.Status != "ok" || readCount() != 4 {
+		t.Fatalf("after cooldown expiry = %+v, count=%d, want ok & 4", ag, readCount())
+	}
+
+	// 6. GEMINI_API_KEY env var counts as valid credentials even without OAuth token file.
+	if err := os.Remove(tokenPath); err != nil {
+		t.Fatal(err)
+	}
+	if agyCredentialState(home).hasCreds {
+		t.Fatal("expected hasCreds=false after removing token file")
+	}
+	t.Setenv("GEMINI_API_KEY", "test-api-key-placeholder")
+	st := agyCredentialState(home)
+	if !st.hasCreds || !st.hasAPIKeyEnv || st.hasOAuthToken {
+		t.Fatalf("expected API key cred state, got %+v", st)
+	}
 }
 
 func TestLocalPluginQuotaProtocol(t *testing.T) {
@@ -1488,7 +1703,8 @@ Q.init({
   },
   toast() {},
 });
-assert.ok(calls.some((c) => c.path === "/api/quota?machine=all"), "init must fetch multi-machine /api/quota?machine=all");
+assert.ok(calls.some((c) => c.path === "/api/quota"), "init must fetch local-only /api/quota by default");
+assert.ok(!calls.some((c) => c.path.includes("machine=all")), "init must not eagerly fan out ?machine=all on local boot");
 Q.onEvent(normalSnap);
 assert.strictEqual(getEl("#nav-quota-ring").classList.contains("is-low"), false);
 assert.strictEqual(getEl("#rail-quota-ring").classList.contains("is-low"), false);

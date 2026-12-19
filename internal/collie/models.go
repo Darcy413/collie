@@ -991,27 +991,36 @@ func applyAgyModelCapabilities(info *ModelInfo, defaultSetting string) {
 }
 
 // fetchAgyModels runs `<bin> models` within ctx and parses its model list.
+// It injects headless browser-suppression environment variables and cancels
+// immediately if agy emits an interactive sign-in prompt on stderr.
 func fetchAgyModels(ctx context.Context, bin string) ([]ModelOpt, error) {
 	if bin == "" {
 		return nil, nil
 	}
-	cmd := exec.CommandContext(ctx, bin, "models")
+	mctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cmd := exec.CommandContext(mctx, bin, "models")
 	if d := darwinSafeSubprocessDir(""); d != "" {
 		cmd.Dir = d
 	}
+	cmd.Env = agyHeadlessEnv(os.Environ())
 	cmd.WaitDelay = 500 * time.Millisecond
-	var stdout, stderr bytes.Buffer
+	var stdout bytes.Buffer
+	stderrWatcher := newAgyAuthPromptWatcher(cancel)
 	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	cmd.Stderr = stderrWatcher
 	err := cmd.Run()
+	if stderrWatcher.Triggered() {
+		return nil, errors.New("antigravity authentication required")
+	}
 	models := parseAgyModels(stdout.String())
 	if err != nil {
 		// If agy exited cleanly after printing models, a lingering child holding
 		// stdout/stderr open triggers ErrWaitDelay; keep the parsed catalog.
-		if errors.Is(err, exec.ErrWaitDelay) && ctx.Err() == nil && len(models) > 0 {
+		if errors.Is(err, exec.ErrWaitDelay) && mctx.Err() == nil && len(models) > 0 {
 			return models, nil
 		}
-		if msg := lastAgyStderrLine(stderr.String()); msg != "" {
+		if msg := lastAgyStderrLine(stderrWatcher.String()); msg != "" {
 			return nil, fmt.Errorf("%w (%s)", err, msg)
 		}
 		return nil, err
@@ -1019,10 +1028,25 @@ func fetchAgyModels(ctx context.Context, bin string) ([]ModelOpt, error) {
 	return models, nil
 }
 
+// fetchAgyModelsForHome skips spawning `agy models` when local Antigravity
+// credentials are missing, preventing unintended OAuth flows on unauthenticated nodes.
+func fetchAgyModelsForHome(ctx context.Context, bin, home string) ([]ModelOpt, error) {
+	if bin == "" {
+		return nil, nil
+	}
+	if !agyCredentialState(home).hasCreds {
+		return nil, errors.New("antigravity not signed in")
+	}
+	return fetchAgyModels(ctx, bin)
+}
+
 func (s *Server) agyModels(ctx context.Context, info *ModelInfo) {
 	info.Efforts = []string{}
 	bin := findBin("agy", s.home)
 	if bin == "" {
+		return
+	}
+	if !agyCredentialState(s.home).hasCreds {
 		return
 	}
 	models, err := fetchAgyModels(ctx, bin)
@@ -1652,7 +1676,7 @@ func (s *Server) ompModels(ctx context.Context, info *ModelInfo) {
 // load does not pay for a second CLI round-trip.
 func (s *Server) detectInitialSettings(home string) Settings {
 	return resolveDefaultSettings(home, findBin, func(ctx context.Context, bin string) ([]ModelOpt, error) {
-		models, err := fetchAgyModels(ctx, bin)
+		models, err := fetchAgyModelsForHome(ctx, bin, home)
 		if err == nil && len(models) > 0 && s != nil {
 			info := &ModelInfo{
 				Kind:    "agy",

@@ -722,6 +722,88 @@ func TestFetchAgyModelsWaitDelayKeepsValidOutput(t *testing.T) {
 	}
 }
 
+func TestFetchAgyModelsCredentialPrecheckAndHeadlessEnv(t *testing.T) {
+	t.Setenv("GEMINI_API_KEY", "")
+	t.Setenv("GOOGLE_API_KEY", "")
+	t.Setenv("AGY_ADC_AUTH", "")
+	t.Setenv("DISPLAY", ":0")
+	t.Setenv("BROWSER", "/usr/bin/open")
+	t.Setenv("SSH_CONNECTION", "")
+
+	home := t.TempDir()
+	marker := filepath.Join(home, "spawned")
+	envDump := filepath.Join(home, "env")
+	fakeBin := filepath.Join(home, "agy")
+	script := "#!/bin/sh\n" +
+		"touch \"" + marker + "\"\n" +
+		"printf 'NO_OPEN_BROWSER=%s\\nBROWSER=%s\\nSSH_CONNECTION=%s\\nDISPLAY=%s\\n' \"$NO_OPEN_BROWSER\" \"$BROWSER\" \"$SSH_CONNECTION\" \"$DISPLAY\" > \"" + envDump + "\"\n" +
+		"printf 'gemini-4-neon-high\\tGemini 4 Neon (High)\\n'\n"
+	if err := os.WriteFile(fakeBin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	prevBin, hadBin := binCache.Load("agy")
+	binCache.Store("agy", fakeBin)
+	t.Cleanup(func() {
+		if hadBin {
+			binCache.Store("agy", prevBin)
+		} else {
+			binCache.Delete("agy")
+		}
+	})
+
+	// 1. Missing credentials -> Server.agyModels & fetchAgyModelsForHome must not spawn agy.
+	s := &Server{home: home}
+	info := &ModelInfo{Kind: "agy"}
+	s.agyModels(context.Background(), info)
+	if len(info.Models) != 0 {
+		t.Fatalf("expected empty models without creds, got %+v", info.Models)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("agyModels spawned agy binary despite missing local credentials")
+	}
+
+	// 2. Present token file -> spawns agy with headless env injected.
+	agyDir := filepath.Join(home, ".gemini", "antigravity-cli")
+	if err := os.MkdirAll(agyDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(agyDir, "antigravity-oauth-token"), []byte("tok\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s.agyModels(context.Background(), info)
+	if len(info.Models) != 1 || info.Models[0].ID != "gemini-4-neon-high" {
+		t.Fatalf("expected probed model with creds, got %+v", info.Models)
+	}
+	rawEnv, err := os.ReadFile(envDump)
+	if err != nil {
+		t.Fatalf("read env dump: %v", err)
+	}
+	gotEnv := string(rawEnv)
+	for _, want := range []string{"NO_OPEN_BROWSER=1\n", "BROWSER=false\n", "SSH_CONNECTION=127.0.0.1 1 127.0.0.1 22\n", "DISPLAY=\n"} {
+		if !strings.Contains(gotEnv, want) {
+			t.Fatalf("fetchAgyModels missing headless env %q; got:\n%s", want, gotEnv)
+		}
+	}
+
+	// 3. Interactive auth prompt on stderr cancels promptly without waiting full timeout.
+	authHangBin := filepath.Join(home, "agy-auth-hang")
+	hangScript := "#!/bin/sh\necho 'Authentication required. Please visit the URL to log in:' >&2\nsleep 5\n"
+	if err := os.WriteFile(authHangBin, []byte(hangScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	start := time.Now()
+	_, err = fetchAgyModels(ctx, authHangBin)
+	if err == nil {
+		t.Fatal("expected error when agy models prints auth prompt")
+	}
+	if time.Since(start) > 2*time.Second {
+		t.Fatalf("fetchAgyModels did not fast-cancel on auth prompt, took %v", time.Since(start))
+	}
+}
+
 func TestListModelsCacheResilienceAndSingleflight(t *testing.T) {
 	home := t.TempDir()
 	agyCfgDir := filepath.Join(home, ".gemini", "antigravity-cli")
@@ -729,6 +811,9 @@ func TestListModelsCacheResilienceAndSingleflight(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(agyCfgDir, "settings.json"), []byte(`{"model":"Gemini 4 Carbon (High)"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(agyCfgDir, "antigravity-oauth-token"), []byte("dummy-token\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
