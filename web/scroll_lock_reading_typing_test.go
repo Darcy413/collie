@@ -769,6 +769,7 @@ function createEnv(appSrc, opts = {}) {
     "    setBooted: (b) => { booted = !!b; },",
     "    setSup: (s) => { sup = normSup(s); },",
     "    setReadCursor: (id) => { readCursorId = id; serverReadCursorId = id; },",
+    "    isSuperRowFlipActive: () => isSuperRowFlipActive(),",
     "    getState: () => ({",
     "      stickBottom: ScrollController.stickBottom,",
     "      canFollowBottom: ScrollController.canFollowContentBottom(),",
@@ -1107,6 +1108,62 @@ async function runSuite(label, appSrc) {
     const distAfterSend = E.scroller.scrollHeight - E.scroller.scrollTop - E.scroller.clientHeight;
     assert.ok(distAfterSend <= 2, label + " [D3]: human self-send scrolls cleanly to bottom, dist=" + distAfterSend);
     assert.equal(E.superJump.hidden, true, label + " [D3]: .super-jump clears after human self-send");
+  }
+
+  // ── E) Under scrollLock, ResizeObserver firing during #super-working exit FLIP must NOT yank scrollTop ──
+  {
+    const E = createEnv(appSrc, { viewportHeight: 420, viewportWidth: 1440 });
+    const base = [];
+    for (let i = 1; i <= 10; i++) {
+      base.push(E.mkEntry(i, i % 2 === 1 ? "user" : "collie", "思考行退出锁滚动测试 " + i));
+    }
+    E.T.setBooted(true);
+    E.T.setView("collie");
+    E.T.setReadCursor("e10");
+    E.T.setSup({ router: { status: "working", alive: true, turn_kind: "chat" }, entries: base, last_read_entry_id: "e10", workers: [], pending: [], pinned: [] });
+    E.T.renderSuper({ force: true, unreadAnchor: true, immediate: true });
+    E.flushRAF();
+    const wk = E.document.getElementById("super-working");
+    assert.equal(wk.hidden, false, label + " [E]: #super-working mounted before scrollLock exit");
+
+    // Simulate real browser scrollTop clamping when #super-working hides and include
+    // active translate3d Y offset in row getBoundingClientRect() (just like Chromium/WebKit).
+    let wkHid = wk.hidden;
+    Object.defineProperty(wk, "hidden", {
+      configurable: true,
+      get() { return wkHid; },
+      set(v) {
+        wkHid = !!v;
+        const maxTop = Math.max(0, E.scroller.scrollHeight - E.scroller.clientHeight);
+        if (E.scroller.scrollTop > maxTop) E.scroller.scrollTop = maxTop;
+      },
+    });
+    for (const row of E.superThread.children) {
+      const origRect = row.getBoundingClientRect.bind(row);
+      row.getBoundingClientRect = () => {
+        const r = origRect();
+        const m = /translate3d\(\s*[^,]+,\s*([+-]?\d+(?:\.\d+)?)px/.exec(String(row.style.transform || ""));
+        const ty = m ? Number(m[1]) : 0;
+        return { ...r, top: r.top + ty, bottom: r.bottom + ty };
+      };
+    }
+
+    // Activate typing scrollLock while parked at bottom
+    E.superInput.value = "草稿激活滚动锁";
+    E.superInput.focus();
+    assert.equal(E.T.getState().lock?.reason, "typing", label + " [E]: typing lock active");
+
+    // Exit #super-working via background switch -> triggers exit FLIP on visible rows
+    E.T.setSup({ router: { status: "working", alive: true, turn_kind: "background" }, entries: base, last_read_entry_id: "e10", workers: [], pending: [], pinned: [] });
+    E.T.renderSuper();
+    assert.equal(wk.hidden, true, label + " [E]: #super-working hidden on background switch");
+    assert.equal(E.T.isSuperRowFlipActive(), true, label + " [E]: exit FLIP active on visible rows");
+
+    // Simulate ResizeObserver firing on the next frame while transform is still in flight
+    const stAfterExit = E.scroller.scrollTop;
+    E.triggerResizeObservers();
+    E.flushRAF();
+    assert.equal(E.scroller.scrollTop, stAfterExit, label + " [E]: ResizeObserver during active exit FLIP must NOT yank scrollTop");
   }
 }
 

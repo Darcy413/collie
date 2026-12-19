@@ -866,6 +866,44 @@ function createEnv() {
   assert.equal(wk.hidden, false, "cancelled collapse timer must not hide the row later");
 }
 
+// ─── Case 6: Harmless SSE heartbeat during 240ms is-ack-leaving fade-out must NOT hard-hide #super-working ───
+{
+  const E = createEnv();
+  E.T.setView("collie");
+  const wk = E.getEl("#super-working");
+
+  const e1 = { id: "e1", role: "user", text: "记下来就好，不需要回复", at: "2026-12-05T10:00:00Z" };
+  E.T.applyLiveSuper({ router: { alive: true, status: "idle" }, entries: [e1], workers: [], pending: [], pinned: [] });
+  E.T.applyLiveSuper({ router: { alive: true, status: "working", turn_kind: "chat" }, entries: [e1], workers: [], pending: [], pinned: [] });
+  E.advance(200);
+  const e1Ack = { ...e1, silent_ack: true };
+  E.T.applyLiveSuper({
+    router: { alive: true, status: "idle", silent_ack: { seq: 1, entries: ["e1"], at: "2026-12-05T10:00:05Z" } },
+    entries: [e1Ack],
+    workers: [], pending: [], pinned: [],
+  });
+  E.advance(1200);
+  assert.equal(wk.classList.contains("is-ack-leaving"), true, "enters 240ms fade-out at 1200ms");
+  assert.equal(wk.hidden, false, "still mounted during fade-out");
+
+  // Unrelated SSE metadata push 80ms into fade-out must NOT cut off fade-out or hard-hide #super-working!
+  E.advance(80);
+  E.T.applyLiveSuper({
+    router: { alive: true, status: "idle", context: 36, silent_ack: { seq: 1, entries: ["e1"], at: "2026-12-05T10:00:05Z" } },
+    entries: [e1Ack],
+    workers: [], pending: [], pinned: [],
+  });
+  assert.equal(wk.hidden, false, "SSE heartbeat mid-fade must NOT hard-hide #super-working");
+  assert.equal(wk.classList.contains("is-ack-leaving"), true, "SSE heartbeat mid-fade preserves is-ack-leaving");
+
+  // Fade finishes -> enters smooth collapse -> hides cleanly
+  E.advance(180);
+  assert.equal(wk.hidden, false, "enters smooth collapse after fade");
+  assert.equal(wk.classList.contains("is-ack-collapsing"), true, "smooth collapse arms cleanly after SSE heartbeat");
+  E.advance(220);
+  assert.equal(wk.hidden, true, "hides cleanly after smooth collapse finishes");
+}
+
 console.log("ALL_SILENT_ACK_VM_TESTS_OK");
 `
 	out, err := runNodeTest(t, filepath.Join("..", ".."), script)

@@ -498,6 +498,113 @@ func TestRouterStandaloneBackgroundOverwriteAndBridging(t *testing.T) {
 			t.Fatalf("mid-turn delivery should keep bg+chat triggers, got %v", trigs)
 		}
 	})
+
+	t.Run("pure background triggers stay TurnKind=background even if stale routerAskedChat leaks, and chat requeue resets askedChat", func(t *testing.T) {
+		srv, sp, mock, _ := newRouterAckTestEnv(t, "claude", "working", "✻ Working…", true)
+		base := time.Now().Add(-5 * time.Second)
+
+		sp.mu.Lock()
+		tTimer := sp.ingestLocked("timer", mainThread, "tm-patrol", "hourly patrol", "", routerName, "tm-patrol")
+		tTimer.Status = "delivered"
+		tTimer.At = base
+		tSystem := sp.ingestLocked("system", mainThread, "routine:daily", "daily summary", "", routerName, "routine:daily")
+		tSystem.Status = "delivered"
+		tSystem.At = base
+		// Simulate stale routerAskedChat / routerRetryWasChat left behind from an earlier turn.
+		sp.routerAskedAt = base
+		sp.routerAskedChat = true
+		sp.routerRetryWasChat = true
+		sp.routerTurnTriggers = []string{tTimer.ID, tSystem.ID}
+		sp.mu.Unlock()
+
+		vWork := srv.superStateWithLive(map[string]liveAgent{
+			routerName: {Name: routerName, Pane: "r1:p1", Kind: "claude", Status: "working"},
+		})
+		if vWork.Router.TurnKind != "background" || vWork.Router.QueuedChat {
+			t.Fatalf("pure background working with stale askedChat = %+v, want turn_kind=background queued_chat=false", vWork.Router)
+		}
+
+		vStart := srv.superStateWithLive(map[string]liveAgent{
+			routerName: {Name: routerName, Pane: "r1:p1", Kind: "claude", Status: "starting"},
+		})
+		if vStart.Router.TurnKind != "background" || vStart.Router.QueuedChat {
+			t.Fatalf("pure background starting with stale askedChat = %+v, want turn_kind=background queued_chat=false", vStart.Router)
+		}
+
+		// Mixed batch where the human chat trigger is requeued after exhausted delivery retries:
+		// remaining background trigger must reset sp.routerAskedChat to false.
+		sp.mu.Lock()
+		eU := sp.addEntryLocked("user", mainThread, "临时插一条", "", "")
+		tChat := sp.ingestLocked("chat", mainThread, "you", eU.Text, "", "", eU.ID)
+		tChat.Status = "delivered"
+		sp.routerTurnTriggers = []string{tTimer.ID, tChat.ID}
+		sp.routerAskedChat = true
+		sp.routerPendingAck = []pendingRouterDelivery{{
+			Seq:         99,
+			DeliveredAt: time.Now().Add(-30 * time.Second),
+			PaneID:      "r1:p1",
+			Kind:        "claude",
+			TriggerIDs:  []string{tChat.ID},
+			Attempts:    maxRouterDeliveryRetries,
+		}}
+		sp.mu.Unlock()
+
+		mock.setStatusScreen("idle", "❯ \n")
+		sp.verifyRouterPendingAck(ctx, map[string]liveAgent{
+			routerName: {Name: routerName, Pane: "r1:p1", Kind: "claude", Status: "idle"},
+		}, false, time.Now())
+		sp.mu.Lock()
+		askedAfterRequeue := sp.routerAskedChat
+		remTrigs := append([]string(nil), sp.routerTurnTriggers...)
+		sp.mu.Unlock()
+		if askedAfterRequeue {
+			t.Fatalf("expected routerAskedChat=false after requeuing only chat trigger, remaining=%v", remTrigs)
+		}
+		if len(remTrigs) != 1 || remTrigs[0] != tTimer.ID {
+			t.Fatalf("expected remaining trigger [%s], got %v", tTimer.ID, remTrigs)
+		}
+	})
+
+	t.Run("external forwarded human message (e.g. Feishu with Via/SourceLabel) preserves TurnKind=chat and QueuedChat=true", func(t *testing.T) {
+		srv, sp := newThinkingTimingTestServer(t)
+		base := time.Now().Add(-5 * time.Second)
+		liveWorking := map[string]liveAgent{
+			routerName: {Name: routerName, Pane: "r0:p0", Kind: "claude", Status: "working"},
+		}
+		liveIdle := map[string]liveAgent{
+			routerName: {Name: routerName, Pane: "r0:p0", Kind: "claude", Status: "idle"},
+		}
+
+		sp.mu.Lock()
+		eVia := &Entry{
+			ID: sp.st.nextID("e"), Role: "user", Thread: mainThread,
+			Text: "飞书转发来的消息，帮我查下状态", At: base,
+			Channel: "feishu", SourceLabel: "Via Feishu",
+		}
+		sp.st.Entries = append(sp.st.Entries, eVia)
+		tVia := sp.ingestLocked("chat", mainThread, "feishu", eVia.Text, "", "", eVia.ID)
+		tVia.Channel = "feishu"
+		tVia.SourceLabel = "Via Feishu"
+		tVia.At = base
+		sp.mu.Unlock()
+
+		vQueued := srv.superStateWithLive(liveIdle)
+		if !vQueued.Router.QueuedChat {
+			t.Fatalf("Feishu-forwarded human chat must set QueuedChat=true while queued, got %+v", vQueued.Router)
+		}
+
+		sp.mu.Lock()
+		tVia.Status = "delivered"
+		sp.routerAskedAt = base.Add(500 * time.Millisecond)
+		sp.routerAskedChat = true
+		sp.routerTurnTriggers = []string{tVia.ID}
+		sp.mu.Unlock()
+
+		vWork := srv.superStateWithLive(liveWorking)
+		if vWork.Router.TurnKind != "chat" || vWork.Router.Replied {
+			t.Fatalf("Feishu-forwarded human chat turn must preserve TurnKind=chat Replied=false, got %+v", vWork.Router)
+		}
+	})
 }
 
 func TestThinkingTimingAndConfirmClearJS(t *testing.T) {
@@ -1101,6 +1208,25 @@ async function runSuite(label, appSrc) {
   assert.ok(getEl("#router-status").textContent.includes("Background"), label + ": EN #router-status shows neutral background label");
   assert.ok(getEl("#nav-collie-sub").textContent.includes("Background"), label + ": EN #nav-collie-sub shows neutral background label");
   sandbox.CollieI18n.setLang("zh");
+
+  // E4: Pure background stays silent even with slow/stuck health; Feishu-forwarded human chat (Via/source_label) preserves bottom #super-working!
+  T.applyLiveSuper({ router: { alive: true, status: "working", turn_kind: "background", health: "slow", queued_chat: false }, entries: entriesTrailingUser, workers: [], pending: [], pinned: [] });
+  advanceMs(250);
+  assert.equal(wkEl.hidden, true, label + ": pure background + health=slow keeps #super-working hidden");
+  T.applyLiveSuper({ router: { alive: true, status: "working", turn_kind: "background", health: "stuck", queued_chat: false }, entries: entriesTrailingUser, workers: [], pending: [], pinned: [] });
+  advanceMs(250);
+  assert.equal(wkEl.hidden, true, label + ": pure background + health=stuck keeps #super-working hidden");
+
+  const entriesFeishuVia = [
+    ...entriesTrailingUser,
+    { id: "e205", role: "user", text: "飞书转发来的消息，帮我查下状态", channel: "feishu", source_label: "Via Feishu", at: new Date(fakeNow + 150).toISOString() },
+  ];
+  T.applyLiveSuper({ router: { alive: true, status: "working", turn_kind: "chat", queued_chat: false }, entries: entriesFeishuVia, workers: [], pending: [], pinned: [] });
+  advanceMs(180);
+  assert.equal(wkEl.hidden, false, label + ": Feishu-forwarded human chat (with Via source_label) keeps normal #super-working thinking row");
+  T.applyLiveSuper({ router: { alive: true, status: "idle", queued_chat: false }, entries: entriesFeishuVia, workers: [], pending: [], pinned: [] });
+  advanceMs(400);
+  assert.equal(wkEl.hidden, true, label + ": Feishu-forwarded turn hides cleanly when idle");
 
   // ── Scenario F: Option click (pick: true) mounts #super-working on the same frame with CSS data-enter-delay="pick" (zero 50px bounce); consecutive rapid sends keep 0ms continuous handoff ──
   const optEntry = { id: "e210", role: "collie", text: "请选择方案：", options: ["方案 A", "方案 B"], at: new Date(fakeNow + 200).toISOString() };

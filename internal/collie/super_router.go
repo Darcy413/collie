@@ -2764,6 +2764,16 @@ func (sp *Super) verifyRouterPendingAck(ctx context.Context, live map[string]liv
 			}
 		}
 		sp.routerTurnTriggers = rem
+		if len(rem) > 0 {
+			hasChat := false
+			for _, id := range rem {
+				if t := sp.findTriggerLocked(id); t != nil && t.Source == "chat" {
+					hasChat = true
+					break
+				}
+			}
+			sp.routerAskedChat = hasChat
+		}
 	}
 	if len(sp.routerPendingAck) == 0 && len(sp.routerTurnTriggers) == 0 {
 		sp.clearRouterActiveTurnLocked()

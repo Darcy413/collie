@@ -224,6 +224,17 @@ func TestStripJSCommentLinesEdgeCases(t *testing.T) {
 		"  class Priv {",
 		"    #return = 6;",
 		"    half() { return this.#return / 2; /* private field division */ }",
+		"    true() { return true; }",
+		"  }",
+		"  function boolFoldingEdgeCases(a, b) {",
+		"    const obj = { true: 1, false: 2, ok: true, no: false };",
+		"    const ternary = a ? true : false;",
+		"    const ltBool = a < true;",
+		"    const proto = true.toString() + ':' + false['toString']();",
+		"    const pow = true ** 2;",
+		"    let sw = 0;",
+		"    switch (b) { case true: sw = 1; break; case false: sw = 2; break; }",
+		"    return { k1: obj.true, k2: obj?.false, ok: obj.ok, no: obj.no, ternary, ltBool, proto, pow, sw, m: new Priv().true(), arr: [true, false], not: !true, eq: a === false };",
 		"  }",
 	}, "\n")
 
@@ -266,6 +277,15 @@ func TestStripJSCommentLinesEdgeCases(t *testing.T) {
 		`/[\]/]+/g`,
 		"return 7",
 		"a+ +b;",
+		"{true:1,false:2,ok:!0,no:!1}",
+		"true.toString()",
+		"false['toString']()",
+		"true**2",
+		"obj.true",
+		"obj?.false",
+		"return!0",
+		"case!0:",
+		"case!1:",
 	} {
 		if !strings.Contains(outStr, keep) {
 			t.Fatalf("stripped JS lost literal/token %q:\n%s", keep, outStr)
@@ -290,7 +310,7 @@ func TestStripJSCommentLinesEdgeCases(t *testing.T) {
 const fs = require("fs");
 const vm = require("vm");
 function run(file) {
-  const code = fs.readFileSync(file, "utf8") + "\nJSON.stringify({ urls, tpl, lead: leadVal(3, 4), res: regexAndDiv('https://example.com/*foo*/', { return: 8, in: 6 }, 12, 4, 2), asi: asiMultilineBlock() === undefined, inline: inlineReturn(), priv: new Priv().half() });";
+  const code = fs.readFileSync(file, "utf8") + "\nJSON.stringify({ urls, tpl, lead: leadVal(3, 4), res: regexAndDiv('https://example.com/*foo*/', { return: 8, in: 6 }, 12, 4, 2), asi: asiMultilineBlock() === undefined, inline: inlineReturn(), priv: new Priv().half(), bools: boolFoldingEdgeCases(0, true) });";
   return vm.runInNewContext(code, {}, { filename: file });
 }
 const a = run(process.argv[1]);

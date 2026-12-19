@@ -27,7 +27,7 @@
       if (view !== "collie" || !sc || sc.clientHeight <= 0 || sc.scrollTop < 0) return false;
       if (isLayoutGliding() || isKbFlipActive() || _inRenderSuper || _collieStreamAnchorDepth > 0) return false;
       if (collieInitialAnchor || activeJump || collieLayoutLock || ScrollController.smoothScrolling || sc._foldRevealDriving) return false;
-      if (collieScrolling || collieTouchActive || (!viewportChanged && (vvTransitioning || olderBusy || newerBusy))) return false;
+      if (collieScrolling || collieTouchActive || (!viewportChanged && (vvTransitioning || olderBusy || newerBusy || isSuperRowFlipActive()))) return false;
 
       const restore = ScrollController.activeRestore();
       const focus = viewportChanged && !restore && getActiveInlineFocus();

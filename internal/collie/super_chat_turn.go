@@ -329,8 +329,17 @@ func (m routerMessageView) turnState(st *State, history messageHistory, status s
 		}
 	}
 
+	hasOnlyKnownBackgroundTrigs := len(m.turnTriggers) > 0
+	for _, tid := range m.turnTriggers {
+		t := history.trigger(tid)
+		if t == nil || t.Source == "chat" {
+			hasOnlyKnownBackgroundTrigs = false
+			break
+		}
+	}
+
 	if status == "starting" {
-		if hasQueuedChat || m.askedChat {
+		if hasQueuedChat || (m.askedChat && !hasOnlyKnownBackgroundTrigs) {
 			return false, "chat", pendingAckChat
 		}
 		return false, "background", pendingAckChat
@@ -362,7 +371,9 @@ func (m routerMessageView) turnState(st *State, history messageHistory, status s
 
 	// Fallback when routerTurnTriggers has no chat trigger entries (e.g. direct
 	// retry state or legacy tests setting routerAskedChat without trigger IDs).
-	if m.askedChat || (retrying && m.retryWasChat) {
+	// Never let stale askedChat promote a turn whose recorded triggers are all
+	// known non-chat background sources (worker/timer/system/webhook/peer).
+	if !hasOnlyKnownBackgroundTrigs && (m.askedChat || (retrying && m.retryWasChat)) {
 		if !asked.IsZero() {
 			idxMap := ensureEntryIdx()
 			for i := len(entries) - 1; i >= 0 && !entries[i].At.Before(asked); i-- {

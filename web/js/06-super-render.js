@@ -11,13 +11,22 @@
         }
       });
     }
+    const prevCollieId = superLastCollieId;
     const rawBusyInfo = resolveSuperBusy(r, allEntries, opts || {});
+    const gotNewCollieReply = !!(superLastCollieId && prevCollieId && superLastCollieId !== prevCollieId);
     const busyInfo = anchorWin ? null : rawBusyInfo;
     const busy = busyInfo?.text || null;
-    const busyChanged = (busy || "") !== ctx.prevBusy;
+    const wasWkHidden = !!wk.hidden;
+    let busyChanged = (busy || "") !== ctx.prevBusy;
     if (busyChanged) ctx.ensureLiveAnchor();
     st.hidden = !!busy;
     let keepWkLeaving = false;
+    let notifiedShow = false;
+    const notifyBeforeShow = () => {
+      if (notifiedShow || typeof ctx.onBeforeWorkingShow !== "function") return;
+      notifiedShow = true;
+      ctx.onBeforeWorkingShow();
+    };
     const syncWorkingHealthExtra = (wrapEl) => {
       if (!wrapEl) return;
       const h = busyInfo?.health || "";
@@ -47,6 +56,7 @@
     };
     if (busy) {
       if (superSilentAckLeaveTimer) { clearTimeout(superSilentAckLeaveTimer); superSilentAckLeaveTimer = 0; }
+      if (superSilentAckCollapsing) notifyBeforeShow();
       cancelSuperSilentAckCollapse(wk);
       const isSilentAckFlash = busyInfo.phase === "silent-ack";
       if (wk.className !== busyInfo.cls) wk.className = busyInfo.cls;
@@ -183,10 +193,11 @@
       }
       wk.querySelector?.(".wk-wrap.is-swap")?.classList?.remove("is-swap");
       wk.querySelector?.(".wk-wrap.is-swap-out")?.classList?.remove("is-swap-out");
-      if (superSilentAckCollapsing) {
-        // A smooth row collapse is already running: keep the row mounted until it lands.
+      const abortAckLeave = !!(anchorWin || sup.paused || r.replied || gotNewCollieReply || opts?.immediate);
+      if (!abortAckLeave && (superSilentAckCollapsing || superSilentAckLeaveTimer)) {
+        // A smooth silent-ack leave/collapse is already running: keep the row mounted until it lands.
         keepWkLeaving = true;
-      } else if (opts?.silentAckDone && ctx.wasSilentAck && view === "collie" && !document.hidden && !prefersReducedMotion()) {
+      } else if (!abortAckLeave && opts?.silentAckDone && ctx.wasSilentAck && view === "collie" && !document.hidden && !prefersReducedMotion()) {
         keepWkLeaving = true;
         wk.classList?.add("is-ack-leaving");
         if (superSilentAckLeaveTimer) clearTimeout(superSilentAckLeaveTimer);
@@ -210,15 +221,26 @@
           }, SUPER_SILENT_ACK_COLLAPSE_MS + 20);
         }, SUPER_SILENT_ACK_LEAVE_MS);
       } else {
+        if (!wk.hidden && typeof ctx.onBeforeWorkingHide === "function") {
+          ctx.onBeforeWorkingHide();
+        }
         if (superSilentAckLeaveTimer) { clearTimeout(superSilentAckLeaveTimer); superSilentAckLeaveTimer = 0; }
+        cancelSuperSilentAckCollapse(wk);
         wk.classList?.remove("is-ack-leaving", "is-ack-flash");
+        wk.querySelector?.(".ack-paw, .react-svg")?.remove?.();
       }
     }
     const willShowWk = !!busy || keepWkLeaving;
-    if (wk.hidden && willShowWk && typeof ctx.onBeforeWorkingShow === "function") {
-      ctx.onBeforeWorkingShow();
+    if (wk.hidden && willShowWk) {
+      notifyBeforeShow();
+    } else if (!wk.hidden && !willShowWk && typeof ctx.onBeforeWorkingHide === "function") {
+      ctx.onBeforeWorkingHide();
     }
     wk.hidden = !willShowWk;
+    if (wasWkHidden !== wk.hidden && !busyChanged) {
+      busyChanged = true;
+      ctx.ensureLiveAnchor();
+    }
     return { busy, busyChanged };
   }
 
@@ -2364,23 +2386,31 @@
     }
 
     const wasWkHidden = !!wk.hidden;
+    const wasWkCollapsing = !wasWkHidden && (superSilentAckCollapsing || !!wk.classList?.contains?.("is-ack-collapsing"));
     const collieEl = $("#v-collie");
     const collieVisible = view === "collie" && !document.hidden && !collieEl?.classList?.contains("is-parked");
-    const canWkEnterFlip = wasWkHidden && !force && !wantUnreadAnchor && !shouldApplyUnreadAnchor
-      && !holdRestore && !suppressAutoBottom && !drawerFreezeMain && !anchorWin && !olderBusy
+    const allowWkFlipBase = !force && !wantUnreadAnchor && !shouldApplyUnreadAnchor
+      && !holdRestore && !suppressAutoBottom && !anchorWin && !olderBusy
       && !opts?.noEnterAnim && collieVisible && !prefersReducedMotion()
       && !(collieInitialAnchor?.mode === "unread")
-      && !(collieInitialAnchor?.mode === "unread-auto" && !collieInitialAnchor.atBottom)
+      && !(collieInitialAnchor?.mode === "unread-auto" && !collieInitialAnchor.atBottom);
+    const canWkEnterFlip = (wasWkHidden || wasWkCollapsing) && allowWkFlipBase && !drawerFreezeMain
       && (forceBottom ? isCollieNearBottom(scroller) : atBottom);
+    const canWkExitFlip = !wasWkHidden && allowWkFlipBase;
     let wkEnterSnap = null;
+    let wkExitSnap = null;
     const onBeforeWorkingShow = canWkEnterFlip
-      ? () => { wkEnterSnap = captureWorkingEnterFlip(box, scroller, wk); }
+      ? () => { if (!wkEnterSnap) wkEnterSnap = captureWorkingEnterFlip(box, scroller, wk); }
+      : null;
+    const onBeforeWorkingHide = canWkExitFlip
+      ? () => { if (!wkExitSnap) wkExitSnap = captureWorkingExitFlip(box, scroller, wk); }
       : null;
 
     const { busy, busyChanged, topBarChanged } = syncSuperChrome(r, allEntries, wk, opts, {
-      drawerSideBySide, wasWorking, wasSilentAck, prevBusy, ensureLiveAnchor, onBeforeWorkingShow,
+      drawerSideBySide, wasWorking, wasSilentAck, prevBusy, ensureLiveAnchor, onBeforeWorkingShow, onBeforeWorkingHide,
     });
-    const wkMountedNow = wasWkHidden && !wk.hidden;
+    const wkMountedNow = (wasWkHidden || wasWkCollapsing) && !wk.hidden && !superSilentAckCollapsing;
+    const wkHiddenNow = !wasWkHidden && !!wk.hidden;
     const isEmptyChat = !allEntries.length && !pendingSays.length && !sup.entries.some((e) => e && !isPendingChatDelete(e.id));
     const knownEntries = allKnownEntries();
     const onbHistoryFreeNow = onbHistoryFree(allEntries);
@@ -2438,6 +2468,8 @@
     let firstNewTailEl = null;
     let pendingOptFlips = null;
     let wkEnterSkipped = false;
+    let patchAddedCount = 0;
+    let patchWasFullRebuild = false;
     const preReadingTail = (!forceBottom && atBottom && !suppressAutoBottom && !shouldApplyUnreadAnchor && !holdRestore && !scrollLock && newExternalArrivals > 0)
       ? capturePreReadingTail(scroller, box)
       : null;
@@ -2470,6 +2502,8 @@
         newTailCollieEl = patched.newTailCollieEl;
         firstNewTailEl = patched.firstNewTailEl;
         pendingOptFlips = patched.pendingOptFlips;
+        patchAddedCount = patched.added || 0;
+        patchWasFullRebuild = !!patched.patchFullRebuild;
         if (patched.patchFullRebuild || patched.added > 0) wkEnterSkipped = true;
         if (patched.earlyReturn) return;
       }
@@ -2484,6 +2518,8 @@
         playOptCollapseFlips(box, scroller, pendingOptFlips, { wk, wkMountedNow });
       } else if (wkEnterSnap && wkMountedNow && !wkEnterSkipped && !topBarChanged) {
         playWorkingEnterFlip(box, scroller, wk, wkEnterSnap);
+      } else if (wkExitSnap && wkHiddenNow && !patchWasFullRebuild && !topBarChanged) {
+        playWorkingExitFlip(box, scroller, wkExitSnap, { added: patchAddedCount });
       }
       _inRenderSuper = prevInRenderSuper;
       if (!prevInRenderSuper) syncCollieInlineFocus();

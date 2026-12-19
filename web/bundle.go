@@ -706,7 +706,47 @@ func stripJSCommentLines(src []byte) []byte {
 				i++
 			}
 			word := src[start:i]
-			out = append(out, word...)
+			foldedBool := false
+			if !afterDot && exprAllowed && (len(word) == 4 && string(word) == "true" || len(word) == 5 && string(word) == "false") {
+				var prevNS byte
+				for k := len(out) - 1; k >= 0; k-- {
+					if b := out[k]; b != ' ' && b != '\t' && b != '\n' && b != '\r' {
+						prevNS = b
+						break
+					}
+				}
+				p := i
+				for p < n && (src[p] == ' ' || src[p] == '\t' || src[p] == '\n' || src[p] == '\r') {
+					p++
+				}
+				var next, next2 byte
+				if p < n {
+					next = src[p]
+					if p+1 < n {
+						next2 = src[p+1]
+					}
+				}
+				safeBool := next != '.' && next != '[' && next != '(' && next != '`' && next != '*' &&
+					!(next == '?' && next2 == '.') &&
+					!(next == '=' && next2 != '=') &&
+					!(next == '/' && (next2 == '*' || next2 == '/')) &&
+					!(next == ':' && (prevNS == '{' || prevNS == ',' || prevNS == ';' || prevNS == '}' || prevNS == 0)) &&
+					!((prevNS == '{' || prevNS == '}' || prevNS == ';' || prevNS == 0) && (next == ';' || next == '}' || next == '=' || next == '(' || next == ':'))
+				if safeBool {
+					if len(out) >= 2 && out[len(out)-1] == ' ' && out[len(out)-2] != '<' && canDropJSSpace(out[len(out)-2], '!') {
+						out = out[:len(out)-1]
+					}
+					if len(word) == 4 {
+						out = append(out, '!', '0')
+					} else {
+						out = append(out, '!', '1')
+					}
+					foldedBool = true
+				}
+			}
+			if !foldedBool {
+				out = append(out, word...)
+			}
 			if afterDot {
 				exprAllowed = false
 				lastKwParen = 0

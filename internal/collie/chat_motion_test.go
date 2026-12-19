@@ -64,8 +64,10 @@ for (const [name, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCs
 }
 assert.ok(appSrc.includes("function captureOptCollapseFlip(") && appSrc.includes("function playOptCollapseFlips("), "web/app.js must implement mid-stream option-collapse GPU FLIP helpers");
 assert.ok(appSrc.includes("function captureWorkingEnterFlip(") && appSrc.includes("function playWorkingEnterFlip("), "web/app.js must implement general #super-working enter GPU FLIP helpers");
+assert.ok(appSrc.includes("function captureWorkingExitFlip(") && appSrc.includes("function playWorkingExitFlip(") && appSrc.includes("function isSuperRowFlipActive("), "web/app.js must implement symmetric #super-working exit GPU FLIP helpers and ResizeObserver flip guard");
 assert.ok(demoAppSrc.includes("function captureOptCollapseFlip(") && demoAppSrc.includes("function playOptCollapseFlips("), "docs/demo/app.js must stay in sync with option-collapse GPU FLIP helpers");
 assert.ok(demoAppSrc.includes("function captureWorkingEnterFlip(") && demoAppSrc.includes("function playWorkingEnterFlip("), "docs/demo/app.js must stay in sync with general #super-working enter GPU FLIP helpers");
+assert.ok(demoAppSrc.includes("function captureWorkingExitFlip(") && demoAppSrc.includes("function playWorkingExitFlip(") && demoAppSrc.includes("function isSuperRowFlipActive("), "docs/demo/app.js must stay in sync with symmetric #super-working exit GPU FLIP helpers");
 
 // 1b) Strict GPU compositor guardrails (no box-shadow flash animation, no height/max-height motion, no content-visibility: auto on #super-thread rows)
 assert.ok(!cssSrc.includes("@keyframes flash-collie"), "legacy box-shadow flash-collie keyframe must be replaced");
@@ -157,6 +159,7 @@ class DomNode {
       transition: "",
       willChange: "",
       overflow: "",
+      overflowY: "",
       opacity: "",
       setProperty(k, v) { self._styleProps.set(k, String(v)); },
       getPropertyValue(k) { return self._styleProps.get(k) || ""; },
@@ -166,6 +169,7 @@ class DomNode {
         if (k === "transition") this.transition = "";
         if (k === "will-change") this.willChange = "";
         if (k === "overflow") this.overflow = "";
+        if (k === "overflow-y") this.overflowY = "";
       },
     };
     this.classList = {
@@ -1409,6 +1413,102 @@ const mkEntry = (n, role, text, extra = {}) => ({
   assert.equal(wkEl.dataset.cmFlip, undefined, "19e: transitionend cleans #super-working data-cm-flip once children finish");
   assert.equal(wkEl.style.overflow, "", "19e: transitionend cleans #super-working overflow clip");
   assert.equal(wkAv.style.willChange, "", "19e: transitionend cleans .avatar will-change");
+
+  // 19f) Symmetric #super-working exit FLIP for all non-silent-ack exits (replied / background / idle):
+  //      hides wk synchronously while GPU-FLIPping visible rows smoothly (-50px -> 0) with zero single-frame drop.
+  flipLog434.length = 0;
+  M.setSup({ router: { status: "working", alive: true, turn_kind: "background" }, entries: entries19e, workers: [], pending: [], pinned: [], earlier: true });
+  M.renderSuper();
+  assert.equal(wkEl.hidden, true, "19f: background switch hides #super-working synchronously");
+  assert.equal(row434.dataset.cmFlip, "1", "19f: visible row marked active for symmetric #super-working exit FLIP");
+  assert.ok(
+    flipLog434.some((x) => x.val === "translate3d(0, -50.00px, 0)" && x.tr === "none")
+      && flipLog434.some((x) => x.val === "translate3d(0, 0, 0)" && x.tr === "transform 240ms cubic-bezier(0.22, 1, 0.36, 1)"),
+    "19f: exit to background must invert (-50.00px) and glide smoothly to 0",
+  );
+  row434.dispatch("transitionend", { target: row434, propertyName: "transform" });
+  assert.equal(row434.dataset.cmFlip, undefined, "19f: transitionend cleans row434 exit FLIP mark");
+  assert.equal(row434.style.transform, "", "19f: transitionend clears row434 transform");
+
+  // Re-mount working, then exit via standalone r.replied=true -> also smoothly exit-FLIPs!
+  M.setSup({ router: { status: "working", alive: true, turn_kind: "chat" }, entries: entries19e, workers: [], pending: [], pinned: [], earlier: true });
+  M.renderSuper({ busyTimer: true });
+  row434.dispatch("transitionend", { target: row434, propertyName: "transform" });
+  wkEl.querySelector(".avatar")?.dispatch("transitionend", { target: wkEl.querySelector(".avatar"), propertyName: "transform" });
+  wkEl.querySelector(".wk-wrap")?.dispatch("transitionend", { target: wkEl.querySelector(".wk-wrap"), propertyName: "transform" });
+  flipLog434.length = 0;
+  M.setSup({ router: { status: "working", alive: true, replied: true }, entries: entries19e, workers: [], pending: [], pinned: [], earlier: true });
+  M.renderSuper();
+  assert.equal(wkEl.hidden, true, "19f-ii: r.replied=true hides #super-working synchronously");
+  assert.ok(
+    flipLog434.some((x) => x.val === "translate3d(0, -50.00px, 0)" && x.tr === "none")
+      && flipLog434.some((x) => x.val === "translate3d(0, 0, 0)" && x.tr === "transform 240ms cubic-bezier(0.22, 1, 0.36, 1)"),
+    "19f-ii: standalone r.replied exit must FLIP smoothly (-50.00px -> 0)",
+  );
+  row434.dispatch("transitionend", { target: row434, propertyName: "transform" });
+
+  // Reduced motion skips exit FLIP cleanly
+  M.setSup({ router: { status: "working", alive: true, turn_kind: "chat" }, entries: entries19e, workers: [], pending: [], pinned: [], earlier: true });
+  M.renderSuper({ busyTimer: true, noEnterAnim: true });
+  mockReducedMotion = true;
+  flipLog434.length = 0;
+  M.setSup({ router: { status: "idle", alive: true }, entries: entries19e, workers: [], pending: [], pinned: [], earlier: true });
+  M.renderSuper({ busyTimer: true });
+  assert.equal(wkEl.hidden, true, "19f-iii: reduced motion still hides #super-working cleanly");
+  assert.equal(row434.dataset.cmFlip, undefined, "19f-iii: prefers-reduced-motion skips exit FLIP");
+  assert.equal(flipLog434.length, 0, "19f-iii: prefers-reduced-motion writes zero FLIP transforms");
+  mockReducedMotion = false;
+
+  // 19g) Reply arrival on the same frame as #super-working hides:
+  //      clips #super-thread along Y (overflow-y: clip) and moves prior + new tail rows in lockstep with 0 scrollHeight inflation.
+  M.setSup({ router: { status: "working", alive: true, turn_kind: "chat" }, entries: entries19e, workers: [], pending: [], pinned: [], earlier: true });
+  M.renderSuper({ busyTimer: true, noEnterAnim: true });
+  assert.equal(wkEl.hidden, false, "19g: #super-working visible before reply arrival");
+  scroller.scrollHeight = 6650;
+  scroller.clientHeight = 700;
+  scroller.scrollTop = 5950;
+  const e435 = mkEntry(435, "collie", "已检查完毕，各项指标正常。");
+  const origAppend19g = superThread.appendChild.bind(superThread);
+  let bumped19g = false;
+  superThread.appendChild = (node) => {
+    const out = origAppend19g(node);
+    if (!bumped19g && superThread.querySelector('.msg[data-id="e435"]')) {
+      bumped19g = true;
+      scroller.scrollHeight += 80; // net +30px over -50px wk
+    }
+    return out;
+  };
+  mockRectOverride = (node) => {
+    if (node === scroller) return { top: 56, bottom: 756, left: 0, right: 900, width: 900, height: 700 };
+    if (node === wkEl) return { top: 706, bottom: 756, left: 0, right: 900, width: 900, height: 50 };
+    const topOff = 5950 - scroller.scrollTop; // 0 before reply (scrollTop=5950); -30 after reply (scrollTop=5980)
+    if (node === row434) return { top: 590 + topOff, bottom: 640 + topOff, left: 0, right: 900, width: 900, height: 50 };
+    if (node.classList?.contains?.("say") && node.querySelector?.('.msg[data-id="e435"]')) {
+      return { top: 668 + topOff, bottom: 728 + topOff, left: 0, right: 900, width: 900, height: 60 };
+    }
+    return { top: -400, bottom: -360, left: 0, right: 900, width: 900, height: 40 };
+  };
+  flipLog434.length = 0;
+  M.setSup({ router: { status: "idle", alive: true, replied: true }, entries: [...entries19e, e435], workers: [], pending: [], pinned: [], earlier: true });
+  M.renderSuper();
+  superThread.appendChild = origAppend19g;
+  const row435 = superThread.querySelector('.msg[data-id="e435"]').closest(".say");
+  assert.equal(wkEl.hidden, true, "19g: #super-working hides immediately on reply arrival");
+  assert.equal(row434.dataset.cmFlip, "1", "19g: prior visible row e434 participates in reply handoff FLIP");
+  assert.equal(row435.dataset.cmFlip, "1", "19g: newly appended reply row e435 moves in lockstep");
+  assert.equal(superThread.dataset.cmFlip, "1", "19g: #super-thread marked as Y-clip host during positive-dy reply handoff");
+  assert.equal(superThread.style.overflowY, "clip", "19g: #super-thread applies overflow-y: clip to prevent scrollHeight inflation");
+  assert.ok(
+    flipLog434.some((x) => x.val === "translate3d(0, 30.00px, 0)" && x.tr === "none")
+      && flipLog434.some((x) => x.val === "translate3d(0, 0, 0)" && x.tr === "transform 240ms cubic-bezier(0.22, 1, 0.36, 1)"),
+    "19g: reply handoff FLIP glides old+new rows smoothly +30.00px -> 0",
+  );
+  M.setCollieParked(true);
+  assert.equal(superThread.style.overflowY, "", "19g: parking #v-collie cleans #super-thread overflow-y clip");
+  assert.equal(superThread.dataset.cmFlip, undefined, "19g: parking #v-collie cleans #super-thread data-cm-flip");
+  assert.equal(row435.dataset.cmFlip, undefined, "19g: parking #v-collie cleans e435 FLIP mark");
+  M.setCollieParked(false);
+
   if (origWkHiddenDesc) Object.defineProperty(wkEl, "hidden", origWkHiddenDesc);
   if (origSTDesc) Object.defineProperty(scroller, "scrollTop", origSTDesc);
   mockRectOverride = null;
