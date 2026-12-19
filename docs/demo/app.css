@@ -2723,16 +2723,17 @@ html.is-idle .td-wk-phrase {
 }
 #v-collie :where(.say:not(.is-same-topic)) .re.is-topic-bar:where(:not(.is-topic-cont):not(.is-topic-with-quote)) {
   display: flex;
-  margin: 0 0 6px;
+  max-width: calc(100% + 7px);
+  margin: 0 0 6px -7px;
 }
 #v-collie .re.is-topic-bar.is-topic-with-quote {
   display: flex;
   align-items: center;
   gap: 6px;
   width: fit-content;
-  max-width: 100%;
+  max-width: calc(100% + 7px);
   min-width: 0;
-  margin: 0 0 6px;
+  margin: 0 0 6px -7px;
   padding: 0;
   border: 0;
   border-left: 0;
@@ -2858,6 +2859,10 @@ html.is-idle .td-wk-phrase {
 @media (max-width: 760px) {
   #v-collie .re { height: 22px; line-height: 22px; margin-bottom: 5px; }
   #v-collie .re.is-topic-bar { height: auto; min-block-size: 20px; line-height: 1.45; margin-bottom: 3.5px; }
+  #v-collie :where(.say:not(.is-same-topic)) .re.is-topic-bar:where(:not(.is-topic-cont):not(.is-topic-with-quote)),
+  #v-collie .re.is-topic-bar.is-topic-with-quote .re-topic-pill { padding-left: 6px; padding-right: 7.5px; }
+  #v-collie :where(.say:not(.is-same-topic)) .re.is-topic-bar:where(:not(.is-topic-cont):not(.is-topic-with-quote)),
+  #v-collie .re.is-topic-bar.is-topic-with-quote { margin-left: -6px; max-width: calc(100% + 6px); }
   #v-collie .re.is-topic-bar.is-topic-with-quote .re-topic-pill { max-width: min(12em, 52vw); }
   #v-collie :is(.re-topic, .re-who):has(+ .re-snip) { max-width: min(10em, 42%); }
   #v-collie .say .msg.assistant > .re:first-child { margin-top: 0; }

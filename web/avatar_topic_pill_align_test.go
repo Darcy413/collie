@@ -11,7 +11,10 @@ import (
 // (.re.is-topic-bar:not(.is-topic-cont):not(.is-topic-with-quote)) use block-level
 // flex layout instead of inline-flex so browser anonymous inline line-box baseline
 // struts do not push the pill down relative to the Collie avatar on desktop or
-// mobile. It also checks that non-topic messages and .say.cont remain untouched.
+// mobile, and optically hang left by their left padding (-7px desktop / -6px mobile)
+// so the inner topic dot aligns flush with the assistant body text left edge without
+// overflowing or colliding with the avatar. It also checks that non-topic messages
+// and .say.cont remain untouched.
 func TestAvatarTopicPillCenterlineAlign(t *testing.T) {
 	t.Parallel()
 
@@ -31,16 +34,25 @@ func TestAvatarTopicPillCenterlineAlign(t *testing.T) {
 	for _, tc := range targets {
 		src := tc.src
 		// 1. Pure topic pill overrides inline-flex with display: flex so it never
-		// acquires an inline line-box baseline offset inside .msg.assistant.
-		wantPureFlex := "#v-collie :where(.say:not(.is-same-topic)) .re.is-topic-bar:where(:not(.is-topic-cont):not(.is-topic-with-quote)) {\n  display: flex;\n  margin: 0 0 6px;\n}"
+		// acquires an inline line-box baseline offset inside .msg.assistant, and
+		// hangs left by its 7px left padding to optically align the inner dot.
+		wantPureFlex := "#v-collie :where(.say:not(.is-same-topic)) .re.is-topic-bar:where(:not(.is-topic-cont):not(.is-topic-with-quote)) {\n  display: flex;\n  max-width: calc(100% + 7px);\n  margin: 0 0 6px -7px;\n}"
 		if !strings.Contains(src, wantPureFlex) {
-			t.Errorf("%s: missing display: flex override on pure .re.is-topic-bar", tc.name)
+			t.Errorf("%s: missing display: flex + optical left-hang override on pure .re.is-topic-bar", tc.name)
 		}
 
-		// 2. Quoted topic pill also stays block-level flex.
-		wantWithQuoteFlex := "#v-collie .re.is-topic-bar.is-topic-with-quote {\n  display: flex;"
+		// 2. Quoted topic pill also stays block-level flex with matching optical left-hang.
+		wantWithQuoteFlex := "#v-collie .re.is-topic-bar.is-topic-with-quote {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  width: fit-content;\n  max-width: calc(100% + 7px);\n  min-width: 0;\n  margin: 0 0 6px -7px;"
 		if !strings.Contains(src, wantWithQuoteFlex) {
-			t.Errorf("%s: missing display: flex on .re.is-topic-bar.is-topic-with-quote", tc.name)
+			t.Errorf("%s: missing display: flex + optical left-hang on .re.is-topic-bar.is-topic-with-quote", tc.name)
+		}
+
+		// 2b. Mobile <= 760px tightens left padding/overhang to 6px so the inner dot
+		// remains flush at 0px while preserving breathing room beside the 22px avatar (--say-gap: 8px).
+		wantMobilePad := "#v-collie :where(.say:not(.is-same-topic)) .re.is-topic-bar:where(:not(.is-topic-cont):not(.is-topic-with-quote)),\n  #v-collie .re.is-topic-bar.is-topic-with-quote .re-topic-pill { padding-left: 6px; padding-right: 7.5px; }"
+		wantMobileHang := "#v-collie :where(.say:not(.is-same-topic)) .re.is-topic-bar:where(:not(.is-topic-cont):not(.is-topic-with-quote)),\n  #v-collie .re.is-topic-bar.is-topic-with-quote { margin-left: -6px; max-width: calc(100% + 6px); }"
+		if !strings.Contains(src, wantMobilePad) || !strings.Contains(src, wantMobileHang) {
+			t.Errorf("%s: missing mobile 6px optical left-hang rules on promoted topic pills", tc.name)
 		}
 
 		// 3. Avatar sits flush at top when message carries a quote/topic bar,
