@@ -2,6 +2,7 @@ package collie
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"database/sql"
 	"encoding/hex"
@@ -20,10 +21,11 @@ import (
 const (
 	approvalTokenPrefix = "apv_"
 
-	approvalStatusPending = "pending"
-	approvalStatusActive  = "active"
-	approvalStatusUsed    = "used"
-	approvalStatusRevoked = "revoked"
+	approvalStatusPending  = "pending"
+	approvalStatusActive   = "active"
+	approvalStatusInFlight = "in_flight"
+	approvalStatusUsed     = "used"
+	approvalStatusRevoked  = "revoked"
 
 	approvalActionAny          = ""
 	approvalActionFeishuReply  = "feishu_reply"
@@ -204,6 +206,11 @@ func isValidApprovalPayloadSHA256(s string) bool {
 	return true
 }
 
+func sha256HexString(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:])
+}
+
 func normalizeApprovalPayloadSHA256(raw string) (string, bool) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
@@ -355,7 +362,7 @@ func writeApprovalToken(tx sqlExecer, rec *approvalToken) error {
 func (sp *Super) pruneApprovalTokensLocked(now time.Time) {
 	cutoff := now.Add(-approvalRetainWindow)
 	for tok, rec := range sp.approvalTokens {
-		if rec == nil || (rec.Status != approvalStatusPending && rec.Status != approvalStatusActive && rec.CreatedAt.Before(cutoff)) {
+		if rec == nil || (rec.Status != approvalStatusPending && rec.Status != approvalStatusActive && rec.Status != approvalStatusInFlight && rec.CreatedAt.Before(cutoff)) {
 			delete(sp.approvalTokens, tok)
 		}
 	}
@@ -665,7 +672,7 @@ func (sp *Super) revokeApprovalForEntryLocked(entryID string) {
 	sp.persistApprovalTokenLocked(rec)
 }
 
-func (sp *Super) validateApprovalTokenLocked(rawToken, action, target string, now time.Time) (*approvalToken, error) {
+func (sp *Super) validateApprovalTokenLocked(rawToken, action, target, payloadSHA string, now time.Time) (*approvalToken, error) {
 	tok := strings.TrimSpace(rawToken)
 	if tok == "" {
 		return nil, &ApprovalError{
@@ -694,6 +701,12 @@ func (sp *Super) validateApprovalTokenLocked(rawToken, action, target string, no
 			Code:    "approval_revoked",
 			Status:  http.StatusForbidden,
 			Message: "审批令牌已失效（对应选项已取消、被拒绝、已关闭或已被新卡片顶替），请重新呈报草稿确认",
+		}
+	case approvalStatusInFlight:
+		return nil, &ApprovalError{
+			Code:    "approval_in_flight",
+			Status:  http.StatusConflict,
+			Message: "审批令牌正在执行外发中（防并发双发），请勿重复提交",
 		}
 	case approvalStatusUsed:
 		return nil, &ApprovalError{
@@ -731,10 +744,13 @@ func (sp *Super) validateApprovalTokenLocked(rawToken, action, target string, no
 		}
 	}
 	if rec.PayloadSHA256 != "" {
-		return nil, &ApprovalError{
-			Code:    "approval_payload_mismatch",
-			Status:  http.StatusForbidden,
-			Message: "审批令牌绑定了正文哈希（payload_sha256），无法跳过正文校验执行外发",
+		psha := strings.TrimSpace(payloadSHA)
+		if psha == "" || subtle.ConstantTimeCompare([]byte(rec.PayloadSHA256), []byte(psha)) != 1 {
+			return nil, &ApprovalError{
+				Code:    "approval_payload_mismatch",
+				Status:  http.StatusForbidden,
+				Message: "审批令牌绑定了正文哈希（payload_sha256），外发正文与已确认内容不一致或未提供正文校验",
+			}
 		}
 	}
 	return rec, nil
@@ -742,66 +758,199 @@ func (sp *Super) validateApprovalTokenLocked(rawToken, action, target string, no
 
 // validateApprovalToken checks whether rawToken is an active, unexpired,
 // scope-matching approval token without consuming it yet (used before pre-flight
-// parameter validation).
+// parameter validation). Tokens bound to a payload_sha256 fail closed here;
+// callers with outbound payload bytes use validateApprovalTokenWithPayload.
 func (sp *Super) validateApprovalToken(rawToken, action, target string) error {
+	return sp.validateApprovalTokenWithPayload(rawToken, action, target, "")
+}
+
+// validateApprovalTokenWithPayload checks whether rawToken is an active,
+// unexpired, scope-matching approval token. By default tokens authorize
+// action+target; byte-level payload_sha256 verification runs only when the
+// card explicitly bound approval_payload_sha256.
+func (sp *Super) validateApprovalTokenWithPayload(rawToken, action, target, payloadSHA string) error {
 	if sp == nil {
 		return nil
 	}
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
-	_, err := sp.validateApprovalTokenLocked(rawToken, action, target, sp.now())
+	_, err := sp.validateApprovalTokenLocked(rawToken, action, target, payloadSHA, sp.now())
 	return err
 }
 
-// consumeApprovalToken atomically validates and marks rawToken as used so each
-// human-approved token can authorize at most one external write operation.
-func (sp *Super) consumeApprovalToken(rawToken, action, target string) error {
+// approvalLease represents an exclusive two-phase execution lease on an active
+// approval token (active -> in_flight). Callers MUST Commit() once the external
+// write succeeds (in_flight -> used), or Release() if pre-flight checks or
+// delivery fail before the write succeeds (in_flight -> active). Calling
+// Release() after Commit() is a safe no-op, so callers can `defer lease.Release()`.
+type approvalLease struct {
+	sp      *Super
+	token   string
+	action  string
+	target  string
+	settled bool
+}
+
+// acquireApprovalLease atomically transitions an active approval token into
+// in_flight to prevent concurrent double-sends while allowing automatic
+// rollback to active if delivery fails.
+func (sp *Super) acquireApprovalLease(rawToken, action, target string) (*approvalLease, error) {
+	return sp.acquireApprovalLeaseWithPayload(rawToken, action, target, "")
+}
+
+func (sp *Super) acquireApprovalLeaseWithPayload(rawToken, action, target, payloadSHA string) (*approvalLease, error) {
 	if sp == nil {
-		return nil
+		return nil, nil
 	}
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	now := sp.now()
-	rec, err := sp.validateApprovalTokenLocked(rawToken, action, target, now)
+	rec, err := sp.validateApprovalTokenLocked(rawToken, action, target, payloadSHA, now)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	usedTarget := strings.TrimSpace(target)
 	if sp.db != nil {
 		nowUnix := now.Unix()
 		tx, err := sp.db.Begin()
 		if err != nil {
-			return fmt.Errorf("begin approval consume tx: %w", err)
+			return nil, fmt.Errorf("begin approval lease tx: %w", err)
 		}
 		defer tx.Rollback()
 		res, err := tx.Exec(`
 			UPDATE approval_tokens
-			SET status = ?, used_at = ?, used_action = ?, used_target = ?
+			SET status = ?
 			WHERE token = ? AND status = ? AND (expires_at = 0 OR expires_at >= ?)
-		`, approvalStatusUsed, nowUnix, action, usedTarget, rec.Token, approvalStatusActive, nowUnix)
+		`, approvalStatusInFlight, rec.Token, approvalStatusActive, nowUnix)
 		if err != nil {
-			return fmt.Errorf("consume approval token: %w", err)
+			return nil, fmt.Errorf("acquire approval lease: %w", err)
 		}
 		n, err := res.RowsAffected()
 		if err != nil {
-			return fmt.Errorf("check approval consume rows: %w", err)
+			return nil, fmt.Errorf("check approval lease rows: %w", err)
 		}
 		if n != 1 {
+			var curStatus string
+			var curExpires int64
+			_ = tx.QueryRow(`SELECT status, expires_at FROM approval_tokens WHERE token = ?`, rec.Token).Scan(&curStatus, &curExpires)
 			delete(sp.approvalTokens, rec.Token)
-			return &ApprovalError{
+			switch curStatus {
+			case approvalStatusInFlight:
+				return nil, &ApprovalError{
+					Code:    "approval_in_flight",
+					Status:  http.StatusConflict,
+					Message: "审批令牌正在执行外发中（防并发双发），请勿重复提交",
+				}
+			case approvalStatusRevoked:
+				return nil, &ApprovalError{
+					Code:    "approval_revoked",
+					Status:  http.StatusForbidden,
+					Message: "审批令牌已失效（对应选项已取消、被拒绝、已关闭或已被新卡片顶替），请重新呈报草稿确认",
+				}
+			case approvalStatusActive:
+				if curExpires > 0 && nowUnix > curExpires {
+					return nil, &ApprovalError{
+						Code:    "approval_expired",
+						Status:  http.StatusForbidden,
+						Message: "审批令牌已过期，请重新通过 `--opt` 卡片呈报草稿请人类确认",
+					}
+				}
+			}
+			return nil, &ApprovalError{
 				Code:    "approval_used",
 				Status:  http.StatusForbidden,
 				Message: "审批令牌已被使用（单次有效，不可重复复用），如需再次外发请重新请人类确认",
 			}
 		}
 		if err := tx.Commit(); err != nil {
-			return fmt.Errorf("commit approval consume tx: %w", err)
+			return nil, fmt.Errorf("commit approval lease tx: %w", err)
 		}
 	}
-	rec.Status = approvalStatusUsed
-	rec.UsedAt = now
-	rec.UsedAction = action
-	rec.UsedTarget = usedTarget
+	rec.Status = approvalStatusInFlight
+	return &approvalLease{
+		sp:     sp,
+		token:  rec.Token,
+		action: action,
+		target: usedTarget,
+	}, nil
+}
+
+// Commit finalizes a leased approval token as permanently used after the
+// external write has succeeded (in_flight -> used). Once external delivery has
+// succeeded, Commit never rolls the token back to active.
+func (l *approvalLease) Commit() error {
+	if l == nil || l.sp == nil {
+		return nil
+	}
+	sp := l.sp
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	if l.settled {
+		return nil
+	}
+	l.settled = true
+	now := sp.now()
+	var dbErr error
+	if sp.db != nil {
+		_, dbErr = sp.db.Exec(`
+			UPDATE approval_tokens
+			SET status = ?, used_at = ?, used_action = ?, used_target = ?
+			WHERE token = ? AND status = ?
+		`, approvalStatusUsed, now.Unix(), l.action, l.target, l.token, approvalStatusInFlight)
+	}
+	if rec := sp.approvalTokens[l.token]; rec != nil {
+		rec.Status = approvalStatusUsed
+		rec.UsedAt = now
+		rec.UsedAction = l.action
+		rec.UsedTarget = l.target
+	}
+	if dbErr != nil {
+		return fmt.Errorf("commit approval lease: %w", dbErr)
+	}
+	return nil
+}
+
+// Release rolls an uncommitted in_flight lease back to active so transient
+// pre-flight or delivery failures do not burn the human's approval token.
+// Calling Release after Commit (or multiple times) is a safe no-op.
+func (l *approvalLease) Release() error {
+	if l == nil || l.sp == nil {
+		return nil
+	}
+	sp := l.sp
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	if l.settled {
+		return nil
+	}
+	l.settled = true
+	if sp.db != nil {
+		if _, err := sp.db.Exec(`
+			UPDATE approval_tokens
+			SET status = ?
+			WHERE token = ? AND status = ?
+		`, approvalStatusActive, l.token, approvalStatusInFlight); err != nil {
+			delete(sp.approvalTokens, l.token)
+			return fmt.Errorf("release approval lease: %w", err)
+		}
+	}
+	if rec := sp.approvalTokens[l.token]; rec != nil && rec.Status == approvalStatusInFlight {
+		rec.Status = approvalStatusActive
+	}
+	return nil
+}
+
+// consumeApprovalToken atomically validates and marks rawToken as used via the
+// two-phase lease helpers so each human-approved token can authorize at most
+// one external write operation.
+func (sp *Super) consumeApprovalToken(rawToken, action, target string) error {
+	lease, err := sp.acquireApprovalLease(rawToken, action, target)
+	if err != nil {
+		return err
+	}
+	if err := lease.Commit(); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -826,6 +975,12 @@ func validateStrictApprovalRecord(rec *approvalToken, action, target, payloadSHA
 			Code:    "pending",
 			Status:  http.StatusForbidden,
 			Message: "approval token is pending human confirmation",
+		}
+	case approvalStatusInFlight:
+		return &ApprovalError{
+			Code:    "in_flight",
+			Status:  http.StatusConflict,
+			Message: "approval token is currently in flight",
 		}
 	case approvalStatusUsed:
 		return &ApprovalError{
@@ -964,7 +1119,16 @@ func (sp *Super) consumeApprovalTokenStrict(rawToken, rawAction, rawTarget, rawP
 			}
 		}
 		if n != 1 {
+			var curStatus string
+			_ = tx.QueryRow(`SELECT status FROM approval_tokens WHERE token = ?`, rec.Token).Scan(&curStatus)
 			delete(sp.approvalTokens, rec.Token)
+			if curStatus == approvalStatusInFlight {
+				return nil, &ApprovalError{
+					Code:    "in_flight",
+					Status:  http.StatusConflict,
+					Message: "approval token is currently in flight",
+				}
+			}
 			return nil, &ApprovalError{
 				Code:    "already_used",
 				Status:  http.StatusConflict,

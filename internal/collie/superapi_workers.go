@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -371,16 +373,103 @@ func (s *Server) superSubscribe(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"thread": th.ID, "subscribers": th.Subscribers})
 }
 
+func uniqueNonEmptyStrings(list []string) []string {
+	out := make([]string, 0, len(list))
+	seen := make(map[string]bool, len(list))
+	for _, raw := range list {
+		s := strings.TrimSpace(raw)
+		if s == "" || seen[s] {
+			continue
+		}
+		seen[s] = true
+		out = append(out, s)
+	}
+	return out
+}
+
 func (s *Server) superStop(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Worker string `json:"worker"`
-		Force  bool   `json:"force,omitempty"`
+		Worker  string   `json:"worker"`
+		Workers []string `json:"workers,omitempty"`
+		Force   bool     `json:"force,omitempty"`
 	}
 	if !decode(w, r, &body) {
 		return
 	}
-	code, res := s.stopWorker(r.Context(), body.Worker, body.Force)
-	writeJSON(w, code, res)
+	var rawTargets []string
+	if strings.TrimSpace(body.Worker) != "" {
+		rawTargets = append(rawTargets, body.Worker)
+	}
+	rawTargets = append(rawTargets, body.Workers...)
+	targets := uniqueNonEmptyStrings(rawTargets)
+	if len(targets) <= 1 {
+		target := ""
+		if len(targets) == 1 {
+			target = targets[0]
+		}
+		code, res := s.stopWorker(r.Context(), target, body.Force)
+		writeJSON(w, code, res)
+		return
+	}
+
+	type batchItem struct {
+		Worker string         `json:"worker"`
+		OK     bool           `json:"ok"`
+		Status int            `json:"status"`
+		Result map[string]any `json:"result,omitempty"`
+		Error  string         `json:"error,omitempty"`
+	}
+	results := make([]batchItem, len(targets))
+	sem := make(chan struct{}, min(len(targets), 8))
+	var wg sync.WaitGroup
+	for i, name := range targets {
+		wg.Add(1)
+		go func(idx int, workerName string) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			code, res := s.stopWorker(r.Context(), workerName, body.Force)
+			item := batchItem{
+				Worker: workerName,
+				OK:     code >= 200 && code < 300,
+				Status: code,
+			}
+			if item.OK {
+				item.Result = res
+			} else if errMsg, _ := res["error"].(string); errMsg != "" {
+				item.Error = errMsg
+			} else {
+				item.Error = fmt.Sprintf("HTTP %d", code)
+			}
+			results[idx] = item
+		}(i, name)
+	}
+	wg.Wait()
+
+	var stopped, failed []string
+	firstErrCode := 0
+	for _, item := range results {
+		if item.OK {
+			stopped = append(stopped, item.Worker)
+		} else {
+			failed = append(failed, item.Worker)
+			if firstErrCode == 0 {
+				firstErrCode = item.Status
+			}
+		}
+	}
+	respCode := http.StatusOK
+	if len(failed) == len(results) && firstErrCode >= 400 {
+		respCode = firstErrCode
+	} else if len(failed) > 0 {
+		respCode = http.StatusMultiStatus
+	}
+	writeJSON(w, respCode, map[string]any{
+		"ok":      len(failed) == 0,
+		"stopped": stopped,
+		"failed":  failed,
+		"results": results,
+	})
 }
 
 // superAnswer: the router answers a dialog a worker is stuck on, by choice
@@ -453,8 +542,9 @@ func (s *Server) superAnswer(w http.ResponseWriter, r *http.Request) {
 }
 
 const (
-	defaultShowScreenLines = 80
-	maxShowScreenLines     = 2000
+	defaultShowScreenLines     = 80
+	defaultShowWithScreenLines = 40
+	maxShowScreenLines         = 2000
 )
 
 func normalizeShowScreenSource(raw string) (string, bool) {
@@ -468,6 +558,22 @@ func normalizeShowScreenSource(raw string) (string, bool) {
 	}
 }
 
+func parseShowScreenQuery(q url.Values) (src string, lines int, errMsg string) {
+	src, ok := normalizeShowScreenSource(q.Get("source"))
+	if !ok {
+		return "", 0, "invalid screen source (supported: visible | recent-unwrapped | recent | detection)"
+	}
+	lines = -1
+	if rawLines := strings.TrimSpace(q.Get("lines")); rawLines != "" {
+		n, err := strconv.Atoi(rawLines)
+		if err != nil || n <= 0 || n > maxShowScreenLines {
+			return "", 0, fmt.Sprintf("lines must be an integer between 1 and %d", maxShowScreenLines)
+		}
+		lines = n
+	}
+	return src, lines, ""
+}
+
 func queryBoolTrue(raw string) bool {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "1", "true", "yes":
@@ -475,6 +581,48 @@ func queryBoolTrue(raw string) bool {
 	default:
 		return false
 	}
+}
+
+func (s *Server) readWorkerScreen(ctx context.Context, name, src string, lines, defaultLines int) (text, usedSrc string, usedLines, errStatus int, errMsg string, readErr error) {
+	sp := s.sup
+	sp.mu.Lock()
+	wk := sp.st.Workers[name]
+	if wk == nil {
+		sp.mu.Unlock()
+		return "", "", 0, http.StatusNotFound, "unknown worker " + name, nil
+	}
+	ended := wk.Ended || wk.Stopped || wk.Hibernating
+	paneID := wk.PaneID
+	status := wk.Status
+	sp.mu.Unlock()
+
+	if ended || paneID == "" {
+		return "", "", 0, http.StatusConflict, fmt.Sprintf("worker %s has no live terminal pane (status=%s)", name, status), nil
+	}
+	if s.herdr == nil {
+		return "", "", 0, http.StatusServiceUnavailable, "herdr unavailable", nil
+	}
+	usedSrc = src
+	if usedSrc == "" {
+		if status == workerStatusWorking || status == workerStatusStarting {
+			usedSrc = "visible"
+		} else {
+			usedSrc = "recent_unwrapped"
+		}
+	}
+	usedLines = lines
+	if usedLines < 0 {
+		if usedSrc == "detection" {
+			usedLines = 0
+		} else {
+			usedLines = defaultLines
+		}
+	}
+	res, err := s.herdr.Read(ctx, paneID, usedSrc, "text", usedLines)
+	if err != nil {
+		return "", usedSrc, usedLines, http.StatusBadGateway, err.Error(), err
+	}
+	return res.Text, usedSrc, usedLines, 0, "", nil
 }
 
 func (s *Server) superShow(w http.ResponseWriter, r *http.Request) {
@@ -489,10 +637,42 @@ func (s *Server) superShow(w http.ResponseWriter, r *http.Request) {
 		s.superShowWorkerScreen(w, r, id)
 		return
 	}
+	withScreen := queryBoolTrue(q.Get("with_screen"))
+	var screenSrc string
+	screenLines := -1
+	if withScreen {
+		if !owner {
+			writeOwnerInteractionRequired(w)
+			return
+		}
+		var errMsg string
+		screenSrc, screenLines, errMsg = parseShowScreenQuery(q)
+		if errMsg != "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": errMsg})
+			return
+		}
+	}
 	if out, ok := s.sup.show(id, owner); ok {
 		if strings.HasPrefix(out, "thread ") {
 			if older := threadHistory(s.sup.readDB(), id, 1<<62, 40); len(older) > 15 {
 				out += fmt.Sprintf("  … %d older triggers in history (SQLite)\n", len(older)-15)
+			}
+		}
+		if withScreen && strings.HasPrefix(out, "worker ") {
+			text, usedSrc, usedLines, errStatus, errMsg, _ := s.readWorkerScreen(r.Context(), id, screenSrc, screenLines, defaultShowWithScreenLines)
+			if errStatus == 0 {
+				header := fmt.Sprintf("\nscreen (%s):\n", usedSrc)
+				if usedLines > 0 {
+					header = fmt.Sprintf("\nscreen (%s, %d lines):\n", usedSrc, usedLines)
+				}
+				out += header + text
+				if text != "" && !strings.HasSuffix(text, "\n") {
+					out += "\n"
+				}
+			} else if errStatus == http.StatusConflict {
+				out += fmt.Sprintf("\nscreen: unavailable (%s)\n", errMsg)
+			} else {
+				out += fmt.Sprintf("\nscreen: error (%s)\n", errMsg)
 			}
 		}
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -500,69 +680,27 @@ func (s *Server) superShow(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, out)
 		return
 	}
-	http.Error(w, "nothing found for "+id+" (ids look like t12, e12, a thread like chat:main, or a worker name)", 404)
+	http.Error(w, "nothing found for "+id+" (ids look like t12, e12, m12, a thread like chat:main, or a worker name)", 404)
 }
 
 func (s *Server) superShowWorkerScreen(w http.ResponseWriter, r *http.Request, name string) {
-	q := r.URL.Query()
-	src, ok := normalizeShowScreenSource(q.Get("source"))
-	if !ok {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid screen source (supported: visible | recent-unwrapped | recent | detection)"})
+	src, lines, errMsg := parseShowScreenQuery(r.URL.Query())
+	if errMsg != "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": errMsg})
 		return
 	}
-	lines := -1
-	if rawLines := strings.TrimSpace(q.Get("lines")); rawLines != "" {
-		n, err := strconv.Atoi(rawLines)
-		if err != nil || n <= 0 || n > maxShowScreenLines {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": fmt.Sprintf("lines must be an integer between 1 and %d", maxShowScreenLines)})
-			return
-		}
-		lines = n
-	}
-
-	sp := s.sup
-	sp.mu.Lock()
-	wk := sp.st.Workers[name]
-	if wk == nil {
-		sp.mu.Unlock()
-		writeJSON(w, http.StatusNotFound, map[string]any{"error": "unknown worker " + name})
+	text, _, _, errStatus, errMsg, readErr := s.readWorkerScreen(r.Context(), name, src, lines, defaultShowScreenLines)
+	if readErr != nil {
+		fail(w, readErr)
 		return
 	}
-	ended := wk.Ended || wk.Stopped || wk.Hibernating
-	paneID := wk.PaneID
-	status := wk.Status
-	sp.mu.Unlock()
-
-	if ended || paneID == "" {
-		writeJSON(w, http.StatusConflict, map[string]any{"error": fmt.Sprintf("worker %s has no live terminal pane (status=%s)", name, status)})
-		return
-	}
-	if s.herdr == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "herdr unavailable"})
-		return
-	}
-	if src == "" {
-		if status == workerStatusWorking || status == workerStatusStarting {
-			src = "visible"
-		} else {
-			src = "recent_unwrapped"
-		}
-	}
-	if lines < 0 {
-		if src == "detection" {
-			lines = 0
-		} else {
-			lines = defaultShowScreenLines
-		}
-	}
-	res, err := s.herdr.Read(r.Context(), paneID, src, "text", lines)
-	if err != nil {
-		fail(w, err)
+	if errStatus != 0 {
+		writeJSON(w, errStatus, map[string]any{"error": errMsg})
 		return
 	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	io.WriteString(w, res.Text)
-	if res.Text != "" && !strings.HasSuffix(res.Text, "\n") {
+	io.WriteString(w, text)
+	if text != "" && !strings.HasSuffix(text, "\n") {
 		io.WriteString(w, "\n")
 	}
 }

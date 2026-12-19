@@ -822,7 +822,7 @@ func (sp *Super) hasUnresolvedPendingApprovalLocked(now time.Time) bool {
 		if rec == nil {
 			continue
 		}
-		if rec.Status != approvalStatusPending && rec.Status != approvalStatusActive {
+		if rec.Status != approvalStatusPending && rec.Status != approvalStatusActive && rec.Status != approvalStatusInFlight {
 			continue
 		}
 		if !rec.ExpiresAt.IsZero() && !rec.ExpiresAt.After(now) {

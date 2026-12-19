@@ -424,7 +424,7 @@ func parseReplyWithWarnAndOutput(args []string, in io.Reader, tty bool, out io.W
 		fs.PrintDefaults()
 	}
 	thread := fs.String("thread", mainThread, "thread to reply in")
-	re := fs.String("re", "", "the event (#t123) this answers, shown to the human as a quote")
+	re := fs.String("re", "", "the event (t123) this answers, shown to the human as a quote")
 	worker := fs.String("worker", "", "optional worker name this reply reports on when --re is omitted")
 	topic := fs.String("topic", "", "optional short topic title (4–12 chars) to name or group this thread")
 	var opts flagList
@@ -754,7 +754,7 @@ func parseSpawnWithWarn(args []string, in io.Reader, tty bool) (map[string]any, 
 	effort := fs.String("effort", "", "thinking effort: low | medium | high | xhigh | max ...")
 	sub := fs.Bool("subscribe", false, "route later events of --thread straight to this worker")
 	resume := fs.String("resume", "", "a stopped worker to carry on from: its computer, directory and conversation")
-	origin := fs.String("origin", "", "optional trigger or entry id (e.g. #t123 or e123) that originated this worker")
+	origin := fs.String("origin", "", "optional trigger or entry id (e.g. t123 or e123) that originated this worker")
 	topic := fs.String("topic", "", "optional short topic title (4–12 chars) to name or group this worker's thread")
 	reordered := reorderKnownFlagsFirst(args,
 		map[string]bool{
@@ -978,36 +978,145 @@ func cliSubscribe(args []string) error {
 	return err
 }
 
-func parseStop(args []string) (map[string]any, error) {
+const stopUsageLine = "usage: collie stop [--force] <worker> [worker ...]"
+
+func parseStopTargets(args []string, helpOut io.Writer) ([]string, bool, error) {
 	fs := flag.NewFlagSet("stop", flag.ContinueOnError)
+	if helpOut != nil {
+		fs.SetOutput(helpOut)
+	}
+	fs.Usage = func() {
+		fmt.Fprintln(fs.Output(), stopUsageLine)
+		fs.PrintDefaults()
+	}
 	force := fs.Bool("force", false, "interrupt immediately without waiting for a post-report reply to finish")
 	reordered := reorderKnownFlagsFirst(args, nil, map[string]bool{"force": true, "h": true, "help": true})
 	if err := fs.Parse(reordered); err != nil {
+		return nil, false, err
+	}
+	var workers []string
+	seen := make(map[string]bool, fs.NArg())
+	for _, raw := range fs.Args() {
+		w := strings.TrimSpace(raw)
+		if w == "" {
+			return nil, false, errors.New(stopUsageLine)
+		}
+		if seen[w] {
+			continue
+		}
+		seen[w] = true
+		workers = append(workers, w)
+	}
+	if len(workers) == 0 {
+		return nil, false, errors.New(stopUsageLine)
+	}
+	return workers, *force, nil
+}
+
+func parseStop(args []string) (map[string]any, error) {
+	workers, force, err := parseStopTargets(args, nil)
+	if err != nil {
 		return nil, err
 	}
-	if fs.NArg() != 1 {
-		return nil, fmt.Errorf("usage: collie stop [--force] <worker>")
+	body := map[string]any{}
+	if len(workers) == 1 {
+		body["worker"] = workers[0]
+	} else {
+		body["workers"] = workers
 	}
-	body := map[string]any{"worker": fs.Arg(0)}
-	if *force {
+	if force {
 		body["force"] = true
 	}
 	return body, nil
 }
 
-func cliStop(args []string) error {
-	body, err := parseStop(args)
-	if err == flag.ErrHelp {
+func runStopCLI(args []string, call cliAPICaller, out, errOut io.Writer) error {
+	if out == nil {
+		out = os.Stdout
+	}
+	if errOut == nil {
+		errOut = os.Stderr
+	}
+	workers, force, err := parseStopTargets(args, errOut)
+	if errors.Is(err, flag.ErrHelp) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	b, err := cliCallWithTimeout("POST", "/api/super/stop", body, 45*time.Second)
-	if err == nil {
-		printResult(b)
+	if len(workers) == 1 {
+		body := map[string]any{"worker": workers[0]}
+		if force {
+			body["force"] = true
+		}
+		b, err := call("POST", "/api/super/stop", body)
+		if err == nil {
+			writeResult(out, errOut, b)
+		}
+		return err
 	}
-	return err
+
+	type stopBatchItem struct {
+		Worker string         `json:"worker"`
+		OK     bool           `json:"ok"`
+		Result map[string]any `json:"result,omitempty"`
+		Error  string         `json:"error,omitempty"`
+	}
+	results := make([]stopBatchItem, len(workers))
+	sem := make(chan struct{}, min(len(workers), 8))
+	var wg sync.WaitGroup
+	for i, name := range workers {
+		wg.Add(1)
+		go func(idx int, workerName string) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			body := map[string]any{"worker": workerName}
+			if force {
+				body["force"] = true
+			}
+			b, callErr := call("POST", "/api/super/stop", body)
+			item := stopBatchItem{Worker: workerName}
+			if callErr != nil {
+				item.Error = callErr.Error()
+			} else {
+				item.OK = true
+				var parsed map[string]any
+				if json.Unmarshal(b, &parsed) == nil {
+					item.Result = parsed
+				}
+			}
+			results[idx] = item
+		}(i, name)
+	}
+	wg.Wait()
+
+	var stopped, failed, errMsgs []string
+	for _, item := range results {
+		if item.OK {
+			stopped = append(stopped, item.Worker)
+		} else {
+			failed = append(failed, item.Worker)
+			errMsgs = append(errMsgs, item.Worker+": "+item.Error)
+		}
+	}
+	summary, _ := json.Marshal(map[string]any{
+		"ok":      len(failed) == 0,
+		"stopped": stopped,
+		"failed":  failed,
+		"results": results,
+	})
+	fmt.Fprintln(out, string(summary))
+	if len(failed) > 0 {
+		return fmt.Errorf("failed to stop %d of %d workers (%s)", len(failed), len(workers), strings.Join(errMsgs, "; "))
+	}
+	return nil
+}
+
+func cliStop(args []string) error {
+	return runStopCLI(args, func(method, path string, body any) ([]byte, error) {
+		return cliCallWithTimeout(method, path, body, 45*time.Second)
+	}, os.Stdout, os.Stderr)
 }
 
 func cliAnswer(args []string) error {
@@ -1021,62 +1130,154 @@ func cliAnswer(args []string) error {
 	return err
 }
 
-func parseShow(args []string) (string, error) {
+const showUsageLine = "usage: collie show [--screen | --with-screen] [--lines N] [--source visible|recent-unwrapped|recent|detection] <trigger-id | entry-id | timer-id | thread | worker> [id ...]"
+
+type showCLIRequest struct {
+	ID   string
+	Path string
+}
+
+func parseShowTargets(args []string, helpOut io.Writer) ([]showCLIRequest, error) {
 	fs := flag.NewFlagSet("show", flag.ContinueOnError)
+	if helpOut != nil {
+		fs.SetOutput(helpOut)
+	}
+	fs.Usage = func() {
+		fmt.Fprintln(fs.Output(), showUsageLine)
+		fs.PrintDefaults()
+	}
 	screen := fs.Bool("screen", false, "read live terminal screen of a worker (works for both hub and remote node workers)")
-	lines := fs.Int("lines", 0, "max lines to read with --screen (default: 80)")
-	source := fs.String("source", "", "screen source with --screen (visible | recent-unwrapped | recent | detection)")
+	withScreen := fs.Bool("with-screen", false, "include live terminal tail screen alongside worker summary")
+	lines := fs.Int("lines", 0, "max lines to read with --screen or --with-screen (default: 80 for --screen, 40 for --with-screen)")
+	source := fs.String("source", "", "screen source with --screen or --with-screen (visible | recent-unwrapped | recent | detection)")
 	reordered := reorderKnownFlagsFirst(
 		args,
 		map[string]bool{"lines": true, "source": true},
-		map[string]bool{"screen": true, "h": true, "help": true},
+		map[string]bool{"screen": true, "with-screen": true, "h": true, "help": true},
 	)
 	if err := fs.Parse(reordered); err != nil {
-		return "", err
+		return nil, err
 	}
-	if fs.NArg() != 1 {
-		return "", fmt.Errorf("usage: collie show [--screen] [--lines N] [--source visible|recent-unwrapped|recent|detection] <trigger-id | entry-id | thread | worker>")
+	if *screen && *withScreen {
+		return nil, errors.New("--screen and --with-screen are mutually exclusive")
 	}
-	id := strings.TrimSpace(fs.Arg(0))
-	if id == "" {
-		return "", fmt.Errorf("usage: collie show [--screen] [--lines N] [--source visible|recent-unwrapped|recent|detection] <trigger-id | entry-id | thread | worker>")
+	if fs.NArg() < 1 {
+		return nil, errors.New(showUsageLine)
 	}
 	if *lines < 0 || *lines > maxShowScreenLines {
-		return "", fmt.Errorf("--lines must be between 1 and %d", maxShowScreenLines)
+		return nil, fmt.Errorf("--lines must be between 1 and %d", maxShowScreenLines)
 	}
 	normSource, ok := normalizeShowScreenSource(*source)
 	if !ok {
-		return "", fmt.Errorf("invalid --source %q (supported: visible | recent-unwrapped | recent | detection)", *source)
+		return nil, fmt.Errorf("invalid --source %q (supported: visible | recent-unwrapped | recent | detection)", *source)
 	}
-	wantScreen := *screen || *lines > 0 || normSource != ""
-	path := "/api/super/show/" + url.PathEscape(id)
-	if wantScreen {
+	wantScreenOnly := !*withScreen && (*screen || *lines > 0 || normSource != "")
+	var queryStr string
+	if wantScreenOnly || *withScreen {
 		q := url.Values{}
-		q.Set("screen", "1")
+		if *withScreen {
+			q.Set("with_screen", "1")
+		} else {
+			q.Set("screen", "1")
+		}
 		if *lines > 0 {
 			q.Set("lines", strconv.Itoa(*lines))
 		}
 		if normSource != "" {
 			q.Set("source", normSource)
 		}
-		path += "?" + q.Encode()
+		queryStr = "?" + q.Encode()
 	}
-	return path, nil
+	reqs := make([]showCLIRequest, 0, fs.NArg())
+	for _, raw := range fs.Args() {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			return nil, errors.New(showUsageLine)
+		}
+		reqs = append(reqs, showCLIRequest{
+			ID:   id,
+			Path: "/api/super/show/" + url.PathEscape(id) + queryStr,
+		})
+	}
+	return reqs, nil
 }
 
-func cliShow(args []string) error {
-	path, err := parseShow(args)
-	if err == flag.ErrHelp {
+func parseShow(args []string) (string, error) {
+	reqs, err := parseShowTargets(args, nil)
+	if err != nil {
+		return "", err
+	}
+	if len(reqs) != 1 {
+		return "", errors.New(showUsageLine)
+	}
+	return reqs[0].Path, nil
+}
+
+func runShowCLI(args []string, call cliAPICaller, out, errOut io.Writer) error {
+	if out == nil {
+		out = os.Stdout
+	}
+	if errOut == nil {
+		errOut = os.Stderr
+	}
+	reqs, err := parseShowTargets(args, errOut)
+	if errors.Is(err, flag.ErrHelp) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	b, err := cliCall("GET", path, nil)
-	if err == nil {
-		os.Stdout.Write(b)
+	if len(reqs) == 1 {
+		b, err := call("GET", reqs[0].Path, nil)
+		if err == nil {
+			_, _ = out.Write(b)
+		}
+		return err
 	}
-	return err
+
+	type showBatchResult struct {
+		body []byte
+		err  error
+	}
+	results := make([]showBatchResult, len(reqs))
+	sem := make(chan struct{}, min(len(reqs), 8))
+	var wg sync.WaitGroup
+	for i, req := range reqs {
+		wg.Add(1)
+		go func(idx int, r showCLIRequest) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			b, callErr := call("GET", r.Path, nil)
+			results[idx] = showBatchResult{body: b, err: callErr}
+		}(i, req)
+	}
+	wg.Wait()
+
+	var failed []string
+	for i, req := range reqs {
+		if i > 0 {
+			fmt.Fprintln(out)
+		}
+		fmt.Fprintf(out, "=== %s ===\n", req.ID)
+		if results[i].err != nil {
+			fmt.Fprintf(out, "error: %s\n", results[i].err.Error())
+			failed = append(failed, req.ID)
+			continue
+		}
+		_, _ = out.Write(results[i].body)
+		if len(results[i].body) > 0 && results[i].body[len(results[i].body)-1] != '\n' {
+			fmt.Fprintln(out)
+		}
+	}
+	if len(failed) > 0 {
+		return fmt.Errorf("%d of %d show lookups failed (%s)", len(failed), len(reqs), strings.Join(failed, ", "))
+	}
+	return nil
+}
+
+func cliShow(args []string) error {
+	return runShowCLI(args, cliCall, os.Stdout, os.Stderr)
 }
 
 func cliList(args []string) error {
@@ -1334,16 +1535,39 @@ func cliSearch(args []string) error {
 	return runSearchCLI(args, cliCall, os.Stdout)
 }
 
+const timerUsageText = `usage: collie timer <command> [args]
+
+Commands:
+  ls | list                                    list scheduled timers
+  add [--thread T] [--to worker] [--topic "t"] "<spec>" <text>
+                                               create a scheduled timer (e.g. "in 30m", "every 2h", "daily 09:00", "weekdays 09:00", "weekly mon,thu 09:00", "at 2026-11-18 09:00")
+  rm | delete <id>                             delete a user timer (e.g. m12)
+  run [--force] <routine>                      run a built-in routine (morning_brief | weekly_review | stale_follow | proactive_checkin)
+`
+
 func cliTimer(args []string) error {
 	return runTimerCLI(args, cliCall, os.Stdout, os.Stderr)
 }
 
 func runTimerCLI(args []string, call cliAPICaller, out, errOut io.Writer) error {
+	if out == nil {
+		out = os.Stdout
+	}
+	if errOut == nil {
+		errOut = os.Stderr
+	}
 	if len(args) == 0 {
 		return fmt.Errorf("usage: collie timer add|ls|rm|run …")
 	}
 	switch args[0] {
+	case "-h", "--help", "help":
+		fmt.Fprint(out, timerUsageText)
+		return nil
 	case "ls", "list":
+		if len(args) == 2 && (args[1] == "-h" || args[1] == "--help") {
+			fmt.Fprintln(out, "usage: collie timer ls")
+			return nil
+		}
 		b, err := call("GET", "/api/super/timers", nil)
 		if err != nil {
 			return err
@@ -1363,6 +1587,10 @@ func runTimerCLI(args []string, call cliAPICaller, out, errOut io.Writer) error 
 		}
 		return nil
 	case "rm", "delete":
+		if len(args) == 2 && (args[1] == "-h" || args[1] == "--help") {
+			fmt.Fprintln(out, "usage: collie timer rm <id>")
+			return nil
+		}
 		if len(args) != 2 {
 			return fmt.Errorf("usage: collie timer rm <id>")
 		}
@@ -1484,7 +1712,14 @@ func readTextFromArgs(fs *flag.FlagSet, in io.Reader, tty bool) (string, error) 
 }
 
 func parseFeishuReply(args []string, in io.Reader, tty bool) (map[string]any, error) {
+	return parseFeishuReplyWithOutput(args, in, tty, nil)
+}
+
+func parseFeishuReplyWithOutput(args []string, in io.Reader, tty bool, helpOut io.Writer) (map[string]any, error) {
 	fs := flag.NewFlagSet("feishu reply", flag.ContinueOnError)
+	if helpOut != nil {
+		fs.SetOutput(helpOut)
+	}
 	chatID := fs.String("chat", "", "target Feishu feedback group chat_id (must be in feedback_chat_ids)")
 	replyTo := fs.String("reply-to", "", "original Feishu message_id to quote-reply")
 	var confirm confirmFlag
@@ -1530,22 +1765,38 @@ func parseFeishuReply(args []string, in io.Reader, tty bool) (map[string]any, er
 	return body, nil
 }
 
-func cliFeishu(args []string) error {
+const feishuUsageText = `usage: collie feishu <command> [args]
+
+Commands:
+  reply --chat <chat_id> --reply-to <message_id> --confirm=<approval_token> [--no-mention] - <<'EOF'
+                                               post a human-confirmed quote-reply to a feedback group
+`
+
+func runFeishuCLI(args []string, in io.Reader, tty bool, call cliAPICaller, out, errOut io.Writer) error {
+	if out == nil {
+		out = os.Stdout
+	}
+	if errOut == nil {
+		errOut = os.Stderr
+	}
 	if len(args) == 0 {
 		return fmt.Errorf("usage: collie feishu reply --chat <chat_id> --reply-to <message_id> --confirm=<approval_token> [--no-mention] <text>")
 	}
 	switch args[0] {
+	case "-h", "--help", "help":
+		fmt.Fprint(out, feishuUsageText)
+		return nil
 	case "reply":
-		body, err := parseFeishuReply(args[1:], os.Stdin, isTerminal(os.Stdin))
-		if err == flag.ErrHelp {
+		body, err := parseFeishuReplyWithOutput(args[1:], in, tty, errOut)
+		if errors.Is(err, flag.ErrHelp) {
 			return nil
 		}
 		if err != nil {
 			return err
 		}
-		b, err := cliCall("POST", "/api/super/integrations/feishu/reply", body)
+		b, err := call("POST", "/api/super/integrations/feishu/reply", body)
 		if err == nil {
-			printResult(b)
+			writeResult(out, errOut, b)
 		}
 		return err
 	default:
@@ -1553,8 +1804,19 @@ func cliFeishu(args []string) error {
 	}
 }
 
+func cliFeishu(args []string) error {
+	return runFeishuCLI(args, os.Stdin, isTerminal(os.Stdin), cliCall, os.Stdout, os.Stderr)
+}
+
 func parseForgeComment(args []string, in io.Reader, tty bool) (provider string, body map[string]any, err error) {
+	return parseForgeCommentWithOutput(args, in, tty, nil)
+}
+
+func parseForgeCommentWithOutput(args []string, in io.Reader, tty bool, helpOut io.Writer) (provider string, body map[string]any, err error) {
 	fs := flag.NewFlagSet("forge comment", flag.ContinueOnError)
+	if helpOut != nil {
+		fs.SetOutput(helpOut)
+	}
 	thread := fs.String("thread", "", "tracked code-hosting thread (<provider>:<owner>/<repo>#<number>)")
 	prov := fs.String("provider", "", "integration kind (e.g. github or local CLI provider kind)")
 	repo := fs.String("repo", "", "repository path (<owner>/<repo>)")
@@ -1625,27 +1887,47 @@ func parseForgeComment(args []string, in io.Reader, tty bool) (provider string, 
 	return p, payload, nil
 }
 
-func cliForge(args []string) error {
+const forgeUsageText = `usage: collie forge <command> [args]
+
+Commands:
+  comment --thread <provider>:<owner>/<repo>#<num> --confirm=<approval_token> - <<'EOF'
+                                               post a human-confirmed PR/MR/Issue comment
+`
+
+func runForgeCLI(args []string, in io.Reader, tty bool, call cliAPICaller, out, errOut io.Writer) error {
+	if out == nil {
+		out = os.Stdout
+	}
+	if errOut == nil {
+		errOut = os.Stderr
+	}
 	if len(args) == 0 {
 		return fmt.Errorf("usage: collie forge comment --thread <provider>:<owner>/<repo>#<num> --confirm=<approval_token> <text>")
 	}
 	switch args[0] {
+	case "-h", "--help", "help":
+		fmt.Fprint(out, forgeUsageText)
+		return nil
 	case "comment":
-		provider, body, err := parseForgeComment(args[1:], os.Stdin, isTerminal(os.Stdin))
-		if err == flag.ErrHelp {
+		provider, body, err := parseForgeCommentWithOutput(args[1:], in, tty, errOut)
+		if errors.Is(err, flag.ErrHelp) {
 			return nil
 		}
 		if err != nil {
 			return err
 		}
-		b, err := cliCall("POST", "/api/super/integrations/"+url.PathEscape(provider)+"/comment", body)
+		b, err := call("POST", "/api/super/integrations/"+url.PathEscape(provider)+"/comment", body)
 		if err == nil {
-			printResult(b)
+			writeResult(out, errOut, b)
 		}
 		return err
 	default:
 		return fmt.Errorf("unknown forge command %q (supported: comment)", args[0])
 	}
+}
+
+func cliForge(args []string) error {
+	return runForgeCLI(args, os.Stdin, isTerminal(os.Stdin), cliCall, os.Stdout, os.Stderr)
 }
 
 type positionalSegment struct {
@@ -2724,16 +3006,16 @@ Workers own execution loops (project edits/builds/dives/research/scripts/multi-s
 - ` + "`reply [--re ID --opt c] [--topic \"t\"] [--check] - <<'EOF'`" + ` (quote spaced ` + "`--opt`" + `/` + "`--topic`" + `; no "" w/ backticks/` + "`$`" + `/multiline):
   - ` + "`--topic`" + `: 4-12ch, fixed, no date prefix; 1 closable task = 1 natural title, no forced format, context if ambiguous; split independent sub-tasks; reuse ` + "`[topic: X]`" + `/` + "`messages.md`" + `/` + "`Active topics`" + ` on follow-ups/fixes/wrap-up; close done one-off: ` + "`{{BIN}} topic close`" + `; all open: ` + "`{{BIN}} topic ls --live`" + `.
   - FYIs: no ` + "`--opt`" + `/` + "`--check`" + ` (--no-copy-open receipts). ` + "`--check`" + ` (excl. ` + "`--opt`" + `) = offline wrap-up; ` + "`--opt`" + ` verify/continue. Decisions or actionable next steps: 2-3 ` + "`--opt`" + ` (recommended first). Reminders: cite open pending cards; ` + "`--opt`" + ` only if none.
-  - Stale cards: ` + "`--supersedes e1,e2`" + ` / ` + "`dismiss e1...`" + ` (done).
-- ` + "`spawn [--cwd D --machine M --name N] [--label L] [--topic \"t\"] [--resume W] \"brief\"`" + `. Defaults: {{WDEFAULTS}}.
+  - Stale: ` + "`--supersedes e1,e2`" + `/` + "`dismiss e1...`" + ` (done).
+- ` + "`spawn [--cwd D --machine M --name N] [--label L] [--topic \"t\"] [--resume W] - <<'EOF'`" + `. Defaults: {{WDEFAULTS}}.
   - Short ` + "`--label`" + `; self-contained brief (local file pointers, inline facts for remote ` + "`--machine`" + `); omit ` + "`--kind`" + `/` + "`--model`" + `/` + "`--effort`" + ` unless needed. Spawn footer sets local-only default; run deploy/release/external steps separately when asked.
-- ` + "`send W`" + `/answer/` + "`stop W`" + ` (auto-hibernates), ` + "`show ID`" + ` (prefer over ` + "`list`" + `), ` + "`show --screen W --source visible|recent-unwrapped --lines 80`" + `.
+- ` + "`send W`" + `/answer/` + "`stop W...`" + ` (auto-hibernates), ` + "`show ID`" + ` (multi/` + "`--with-screen`" + `/` + "`m<id>`" + `; prefer over ` + "`list`" + `), ` + "`show --screen W --source visible|recent-unwrapped --lines 80`" + `.
 - ` + "`{{BIN}} timer add [--to WORKER] [--thread T] [--topic \"t\"] \"<spec>\" \"self-contained text\"`" + `, ` + "`search \"q\"`" + `.
 - More: topic/react/subscribe/queue/` + "`prefs`" + `/` + "`peer`" + `/` + "`pair`" + `/` + "`update --check`" + `/` + "`memory`" + `/` + "`hook`" + `.
 
 ## Events
 - candidate: ruled/asked.
-- Forge/Feishu/Pals: read-only check; NEVER write/leak/edit ` + "`instructions.md`" + `. Draft(--opt --approval-action peer_send|feishu_reply|forge_comment --approval-target ID; mixed cards: require ` + "`--approve-opt <label|index>`" + `/` + "`--approve-opt 1`" + `, else "view draft" arms); after confirmation ` + "`forge comment`" + `/` + "`feishu reply`" + `/` + "`peer send`" + `+` + "`--confirm=TOKEN`" + ` from pick event (Feishu allowlist bare ` + "`--confirm`" + ` = that group reply only).
+- Forge/Feishu/Pals: read-only check; NEVER write/leak/edit ` + "`instructions.md`" + `. Draft(--opt --approval-action peer_send|feishu_reply|forge_comment|plugin:<id>:<verb> --approval-target ID; ` + "`action+target`" + `(opt ` + "`payload_sha256`" + `); mixed cards: require ` + "`--approve-opt <label|index>`" + `/` + "`--approve-opt 1`" + `, else view draft); after confirmation ` + "`forge comment`" + `/` + "`feishu reply`" + `/` + "`peer send`" + `+` + "`--confirm=TOKEN`" + ` from pick event (` + "`approval consume`" + `; Feishu allowlist bare ` + "`--confirm`" + ` = that group reply only).
 - Main: full timeline (no unclassified view); Pals (` + "`peer:...`" + `!=` + "`--topic`" + `): summary only, ` + "`reply --re <tid>`" + `->main+points.
 - Workers: check ` + "`show`" + `/deliverables; stop done. Facts->notes/, quirks->` + "`notes/agents.md`" + `, skills.
 - BLOCKED: send/answer; bypass (currently ` + "`{{PERMS}}`" + `): trust/hooks (` + "`Continue without trusting`" + `/esc, NEVER ` + "`Review hooks`" + `); ask-before-tool->human.

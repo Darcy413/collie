@@ -809,7 +809,7 @@ func formatDeliverPromptWithMeter(target string, fresh bool, sessionPreamble str
 			fmt.Fprintf(&b, "  [approval_token: %s — valid for one confirmed external send via --confirm=%s or --approval-token %s]\n", tok, tok, tok)
 		}
 		if len(timerIDsForTrigger(t)) > 0 {
-			fmt.Fprintf(&b, "  [if replying to this scheduled check, include `--re #%s`]\n", t.ID)
+			fmt.Fprintf(&b, "  [if replying to this scheduled check, include `--re %s`]\n", t.ID)
 		}
 		text := formatTriggerBody(target, t, bin)
 		b.WriteString(indent(text, "  "))

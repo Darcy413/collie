@@ -4239,9 +4239,10 @@ func (pm *PeerManager) SendToPeer(ctx context.Context, id string, req PeerSendRe
 	if err != nil {
 		return PeerSendResult{}, http.StatusInternalServerError, err
 	}
+	payloadSHA := sha256HexString(strings.TrimSpace(req.Body))
 	autoApproved := pm.sp != nil && req.Confirm && approvalTok == "" && pm.sp.isPeerAutoApproved(id, p)
 	if pm.sp != nil && !autoApproved {
-		if err := pm.sp.validateApprovalToken(approvalTok, approvalActionPeerSend, strings.TrimSpace(id)); err != nil {
+		if err := pm.sp.validateApprovalTokenWithPayload(approvalTok, approvalActionPeerSend, strings.TrimSpace(id), payloadSHA); err != nil {
 			return PeerSendResult{}, approvalHTTPStatus(err), err
 		}
 	}
@@ -4338,9 +4339,13 @@ func (pm *PeerManager) SendToPeer(ctx context.Context, id string, req PeerSendRe
 	}
 	rawPayload, _ := json.Marshal(wireEnv)
 
+	var lease *approvalLease
+	defer func() { _ = lease.Release() }()
 	if pm.sp != nil && !autoApproved {
-		if err := pm.sp.consumeApprovalToken(approvalTok, approvalActionPeerSend, p.ID); err != nil {
-			return PeerSendResult{}, approvalHTTPStatus(err), err
+		var leaseErr error
+		lease, leaseErr = pm.sp.acquireApprovalLeaseWithPayload(approvalTok, approvalActionPeerSend, p.ID, payloadSHA)
+		if leaseErr != nil {
+			return PeerSendResult{}, approvalHTTPStatus(leaseErr), leaseErr
 		}
 	} else if autoApproved {
 		allowed, retryAfter, shouldAlert, maxCount, win := pm.allowAutoSend(p.ID, now)
@@ -4390,6 +4395,7 @@ func (pm *PeerManager) SendToPeer(ctx context.Context, id string, req PeerSendRe
 			}
 			return PeerSendResult{}, http.StatusInternalServerError, fmt.Errorf("写入暂存队列失败：%w", err)
 		}
+		_ = lease.Commit()
 		nowUnix := now.Unix()
 		_, _ = pm.db.Exec(`UPDATE peers SET last_active_at=?, updated_at=? WHERE id=?`, nowUnix, nowUnix, p.ID)
 		pm.invalidateSummaryCache()
@@ -4474,6 +4480,7 @@ func (pm *PeerManager) SendToPeer(ctx context.Context, id string, req PeerSendRe
 		}
 
 		if statusCode == http.StatusOK || statusCode == http.StatusAccepted {
+			_ = lease.Commit()
 			nowUnix := pm.now().Unix()
 			reordered := moveAddrFirst(p.Addrs, addr)
 			addrsJSON, _ := json.Marshal(reordered)

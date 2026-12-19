@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"os/exec"
@@ -344,13 +345,16 @@ func (s *Server) superFeishuReply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	targetKey := strings.TrimSpace(body.ChatID) + ":" + strings.TrimSpace(body.ReplyToMessageID)
+	payloadSHA := sha256HexString(strings.TrimSpace(body.Text))
 	autoApproved := token == "" && s.sup.isFeishuChatAutoApproved(body.ChatID)
 	if !autoApproved {
-		if err := s.sup.validateApprovalToken(token, approvalActionFeishuReply, targetKey); err != nil {
+		if err := s.sup.validateApprovalTokenWithPayload(token, approvalActionFeishuReply, targetKey, payloadSHA); err != nil {
 			writeApprovalError(w, err)
 			return
 		}
 	}
+	var lease *approvalLease
+	defer func() { _ = lease.Release() }()
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
 	receipt, err := s.sup.feishu.ReplyFeedbackGroup(ctx, body.ChatID, body.ReplyToMessageID, body.Text, FeishuFeedbackReplyOptions{
@@ -359,7 +363,9 @@ func (s *Server) superFeishuReply(w http.ResponseWriter, r *http.Request) {
 			if autoApproved {
 				return nil
 			}
-			return s.sup.consumeApprovalToken(token, approvalActionFeishuReply, targetKey)
+			var leaseErr error
+			lease, leaseErr = s.sup.acquireApprovalLeaseWithPayload(token, approvalActionFeishuReply, targetKey, payloadSHA)
+			return leaseErr
 		},
 	})
 	if err != nil {
@@ -377,6 +383,9 @@ func (s *Server) superFeishuReply(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, status, map[string]any{"error": msg})
 		return
+	}
+	if err := lease.Commit(); err != nil {
+		log.Printf("feishu-ws: commit approval lease after send: %v", err)
 	}
 	writeJSON(w, 200, map[string]any{
 		"ok":                  true,
@@ -411,11 +420,16 @@ func (s *Server) superForgeComment(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"error": "必须先获主人明确确认并传入有效审批令牌（confirm / approval_token）才能在远端发表评论"})
 		return
 	}
+	commentBody := strings.TrimSpace(req.Body)
+	if commentBody == "" {
+		commentBody = strings.TrimSpace(req.Text)
+	}
+	payloadSHA := sha256HexString(commentBody)
 	preTarget := strings.TrimSpace(req.Thread)
 	if preTarget == "" && strings.TrimSpace(req.Repo) != "" && req.Number > 0 {
 		preTarget = fmt.Sprintf("%s:%s#%d", kind, normalizeForgeRepo(req.Repo), req.Number)
 	}
-	if err := s.sup.validateApprovalToken(token, approvalActionForgeComment, preTarget); err != nil {
+	if err := s.sup.validateApprovalTokenWithPayload(token, approvalActionForgeComment, preTarget, payloadSHA); err != nil {
 		writeApprovalError(w, err)
 		return
 	}
@@ -442,10 +456,6 @@ func (s *Server) superForgeComment(w http.ResponseWriter, r *http.Request) {
 		repo = trRepo
 		number = trNum
 	}
-	commentBody := strings.TrimSpace(req.Body)
-	if commentBody == "" {
-		commentBody = strings.TrimSpace(req.Text)
-	}
 	if commentBody == "" {
 		writeJSON(w, 400, map[string]any{"error": "评论内容不能为空"})
 		return
@@ -463,10 +473,12 @@ func (s *Server) superForgeComment(w http.ResponseWriter, r *http.Request) {
 	}
 
 	finalTarget := fmt.Sprintf("%s:%s#%d", kind, normalizeForgeRepo(repo), number)
-	if err := s.sup.consumeApprovalToken(token, approvalActionForgeComment, finalTarget); err != nil {
+	lease, err := s.sup.acquireApprovalLeaseWithPayload(token, approvalActionForgeComment, finalTarget, payloadSHA)
+	if err != nil {
 		writeApprovalError(w, err)
 		return
 	}
+	defer func() { _ = lease.Release() }()
 
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
@@ -478,6 +490,9 @@ func (s *Server) superForgeComment(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeJSON(w, 400, map[string]any{"error": err.Error()})
 		return
+	}
+	if err := lease.Commit(); err != nil {
+		log.Printf("gitforge %s: commit approval lease after comment: %v", kind, err)
 	}
 	writeJSON(w, 200, map[string]any{
 		"ok":         true,

@@ -1934,9 +1934,69 @@ func (sp *Super) show(id string, includeApprovalToken bool) (string, bool) {
 		return b.String()
 	}
 
+	formatTimer := func(tm *Timer) string {
+		var b strings.Builder
+		state := "disabled"
+		if tm.Enabled {
+			state = "enabled"
+		}
+		fmt.Fprintf(&b, "timer %s (%s)\n", tm.ID, state)
+		fmt.Fprintf(&b, "spec: %s  target: %s  thread: %s\n", tm.Spec, orStr(tm.Target, "router"), orStr(tm.Thread, mainThread))
+		if tp := cleanTopic(tm.Topic); tp != "" {
+			fmt.Fprintf(&b, "topic: %s\n", tp)
+		}
+		if tm.Owner != "" {
+			fmt.Fprintf(&b, "owner: %s\n", tm.Owner)
+		}
+		if !tm.NextRun.IsZero() {
+			fmt.Fprintf(&b, "next_run: %s\n", tm.NextRun.Format(time.RFC3339))
+		}
+		if tm.LastRun != nil && !tm.LastRun.IsZero() {
+			fmt.Fprintf(&b, "last_run: %s\n", tm.LastRun.Format(time.RFC3339))
+		}
+		if tm.FireCount > 0 {
+			fmt.Fprintf(&b, "fire_count: %d\n", tm.FireCount)
+		}
+		if tm.LastOutcome != "" {
+			fmt.Fprintf(&b, "last_outcome: %s\n", tm.LastOutcome)
+		}
+		if strings.TrimSpace(tm.Text) != "" {
+			fmt.Fprintf(&b, "\n%s\n", tm.Text)
+		}
+		if len(tm.Runs) > 0 {
+			b.WriteString("\nrecent runs:\n")
+			limit := len(tm.Runs)
+			if limit > 10 {
+				limit = 10
+			}
+			for _, r := range tm.Runs[:limit] {
+				var parts []string
+				if r.TriggerID != "" {
+					parts = append(parts, "trigger="+r.TriggerID)
+				}
+				if r.EntryID != "" {
+					parts = append(parts, "entry="+r.EntryID)
+				}
+				if r.Worker != "" {
+					parts = append(parts, "worker="+r.Worker)
+				}
+				ref := ""
+				if len(parts) > 0 {
+					ref = "  " + strings.Join(parts, " ")
+				}
+				sum := ""
+				if r.Summary != "" {
+					sum = "  " + r.Summary
+				}
+				fmt.Fprintf(&b, "  %s  %-10s%s%s\n", r.FiredAt.Format("01-02 15:04"), r.Status, ref, sum)
+			}
+		}
+		return b.String()
+	}
+
 	// Fast pure-memory lookup under sp.mu: check Workers, Threads, in-memory
-	// Triggers, and in-memory Entries first, and NEVER execute SQLite queries
-	// while holding sp.mu (prevents DB fsync / lock convoy cascades).
+	// Triggers, in-memory Entries, and Timers first, and NEVER execute SQLite
+	// queries while holding sp.mu (prevents DB fsync / lock convoy cascades).
 	type threadTrigSnap struct {
 		id        string
 		at        time.Time
@@ -1964,6 +2024,8 @@ func (sp *Super) show(id string, includeApprovalToken bool) (string, bool) {
 		entryWorkers  []string
 		entryMemMatch map[string]bool
 		entryMemOther map[string]bool
+
+		memTimer *Timer
 	)
 
 	sp.mu.Lock()
@@ -2016,6 +2078,8 @@ func (sp *Super) show(id string, includeApprovalToken bool) (string, bool) {
 			memEntry = cloneEntry(e)
 			entryWorkers, entryMemMatch, entryMemOther = sp.snapshotEntryMetaLocked(memEntry.ID)
 		}
+	} else if tm := sp.findTimerLocked(cleanID); tm != nil {
+		memTimer = cloneTimer(tm)
 	}
 	sp.mu.Unlock()
 
@@ -2097,6 +2161,10 @@ func (sp *Super) show(id string, includeApprovalToken bool) (string, bool) {
 
 	if memEntry != nil {
 		return formatEntry(memEntry, entryWorkers, entryMemMatch, entryMemOther), true
+	}
+
+	if memTimer != nil {
+		return formatTimer(memTimer), true
 	}
 
 	// SQLite fallback paths run strictly AFTER sp.mu.Unlock() on the read-only pool.

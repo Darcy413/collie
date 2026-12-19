@@ -161,9 +161,9 @@ func formatFeishuGroupFeedbackWithOptions(bin, senderLabel, chatID, messageID, t
 	}
 	if chatID != "" && messageID != "" {
 		if autoApprove {
-			fmt.Fprintf(&b, "\n[受控回群指引：白名单仅预授权该群回信，可直接 `%s feishu reply --chat %s --reply-to %s --confirm \"…\"`]", bin, chatID, messageID)
+			fmt.Fprintf(&b, "\n[受控回群指引：白名单仅预授权该群回信，可直接 `%s feishu reply --chat %s --reply-to %s --confirm - <<'EOF'`]", bin, chatID, messageID)
 		} else {
-			fmt.Fprintf(&b, "\n[受控回群指引：用 `%s reply --approval-action feishu_reply --approval-target %s:%s` 发草稿与 `--opt`（混合卡必填 `--approve-opt <发送选项标签或序号>`，如 `--approve-opt 1`）；获令牌后 `%s feishu reply --chat %s --reply-to %s --confirm=<approval_token> \"…\"`]", bin, chatID, messageID, bin, chatID, messageID)
+			fmt.Fprintf(&b, "\n[受控回群指引：用 `%s reply --approval-action feishu_reply --approval-target %s:%s` 发草稿与 `--opt`（混合卡必填 `--approve-opt <发送选项标签或序号>`，如 `--approve-opt 1`）；获令牌后 `%s feishu reply --chat %s --reply-to %s --confirm=<approval_token> - <<'EOF'`]", bin, chatID, messageID, bin, chatID, messageID)
 		}
 	}
 	fmt.Fprintf(&b, "\n反馈内容：\n%s", strings.TrimSpace(text))

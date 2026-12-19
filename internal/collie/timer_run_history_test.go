@@ -60,10 +60,10 @@ func TestTimerRunHistoryReplyStrongAndWeakBinding(t *testing.T) {
 	sp.routerTurnTriggers = []string{chatTrig.ID, t1.ID}
 	sp.mu.Unlock()
 
-	if !strings.Contains(promptTimer, "--re #"+t1.ID) {
-		t.Fatalf("timer deliver prompt should hint --re #%s, got:\n%s", t1.ID, promptTimer)
+	if !strings.Contains(promptTimer, "--re "+t1.ID) || strings.Contains(promptTimer, "--re #"+t1.ID) {
+		t.Fatalf("timer deliver prompt should hint shell-safe --re %s (without bare #), got:\n%s", t1.ID, promptTimer)
 	}
-	if strings.Contains(promptChat, "--re #"+chatTrig.ID) {
+	if strings.Contains(promptChat, "--re "+chatTrig.ID) || strings.Contains(promptChat, "--re #"+chatTrig.ID) {
 		t.Fatalf("chat deliver prompt must not emit scheduled --re hint, got:\n%s", promptChat)
 	}
 
@@ -654,8 +654,8 @@ func TestRoutineRunHistorySkippedLifecycleAndTimersAPI(t *testing.T) {
 	sp.mu.Lock()
 	mbTrig := sp.findTriggerLocked(mbTrigID)
 	sp.mu.Unlock()
-	if prompt := formatDeliverPrompt(routerName, false, "", 200, "collie", []*Trigger{mbTrig}); !strings.Contains(prompt, "--re #"+mbTrigID) {
-		t.Fatalf("routine deliver prompt missing --re hint:\n%s", prompt)
+	if prompt := formatDeliverPrompt(routerName, false, "", 200, "collie", []*Trigger{mbTrig}); !strings.Contains(prompt, "--re "+mbTrigID) || strings.Contains(prompt, "--re #"+mbTrigID) {
+		t.Fatalf("routine deliver prompt missing shell-safe --re hint:\n%s", prompt)
 	}
 
 	e, warn := sp.ReplyWithTopic(mainThread, "早安简报：Alpha 推进中", "#"+mbTrigID, nil, false, nil, SourceMeta{}, false, "")

@@ -556,7 +556,8 @@ func TestDeferredApprovalTokensLifecycleChannelsPersistenceAndRace(t *testing.T)
 			switch {
 			case r.StatusCode == 200:
 				okCnt.Add(1)
-			case r.StatusCode == 403 && strings.Contains(string(b), "approval_used"):
+			case (r.StatusCode == 403 && strings.Contains(string(b), "approval_used")) ||
+				(r.StatusCode == 409 && strings.Contains(string(b), "approval_in_flight")):
 				usedCnt.Add(1)
 			default:
 				t.Errorf("unexpected race status=%d body=%s", r.StatusCode, b)

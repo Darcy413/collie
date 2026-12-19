@@ -240,7 +240,7 @@ type feishuFeedbackMsgMeta struct {
 // FeishuFeedbackReplyOptions controls optional behavior of ReplyFeedbackGroup.
 type FeishuFeedbackReplyOptions struct {
 	NoMention  bool
-	BeforeSend func() error
+	BeforeSend func() error // runs after local pre-flight checks, immediately before outbound SDK call (e.g. acquiring two-phase approval lease)
 }
 
 // FeishuAdapter implements Integration, OutboundIntegration, and
