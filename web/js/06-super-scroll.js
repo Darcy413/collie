@@ -17,6 +17,7 @@
     };
     onCollieUserScrollSettled = () => {
       const now = performance.now();
+      if (typeof scheduleScrollParkedUnpark === "function") scheduleScrollParkedUnpark(sc);
       if (now < ScrollController.progUntil || now < collieResizeGraceUntil) return;
       if (collieResizeAnchorTimer) clearTimeout(collieResizeAnchorTimer);
       rememberUserPosition();
@@ -285,7 +286,12 @@
       if (view !== "collie") return;
       const isProg = ScrollController.consumeProgrammatic(sc);
       const lockActive = isCollieAutoScrollLocked(box);
-      const nearBottom = !isProg && !anchorWin && isCollieNearBottom(sc);
+      const curST = sc.scrollTop;
+      const curCW = sc.clientWidth;
+      const curCH = sc.clientHeight;
+      const curSH = sc.scrollHeight;
+      const distNow = curSH - curST - curCH;
+      const nearBottom = !isProg && !anchorWin && (curCH <= 0 || distNow <= AT_BOTTOM_PX);
       if (!isProg) {
         collieResizeGraceUntil = 0;
         _threadMainPin = null;
@@ -293,21 +299,19 @@
         abortJumpOnUserScroll();
         ScrollController.setBottomStick(nearBottom && !lockActive);
         if (collieDeferredNewCount > 0 && !anchorWin) {
-          const distNow = sc.scrollHeight - sc.scrollTop - sc.clientHeight;
           if (distNow <= 4 || (nearBottom && !lockActive)) clearCollieDeferredNew();
         }
         if (noteCollieUserScroll(sc, { checkedProg: true })) superJumpScrollSawUser = true;
       }
       const now = performance.now();
       if (isProg || now < programmaticScrollUntil) {
-        collieLastST = sc.scrollTop;
+        collieLastST = curST;
       } else {
-        const curST = sc.scrollTop;
         if (curST < collieLastST - 2) collieScrollDir = -1;
         else if (curST > collieLastST + 2) collieScrollDir = 1;
         collieLastST = curST;
       }
-      if (!isProg && sc.clientWidth === collieResizeW && sc.clientHeight === collieResizeH) {
+      if (!isProg && curCW === collieResizeW && curCH === collieResizeH) {
         if (collieResizeAnchorTimer) clearTimeout(collieResizeAnchorTimer);
         if (nearBottom) rememberUserPosition();
         else collieResizeAnchorTimer = setTimeout(rememberUserPosition, 60);

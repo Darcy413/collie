@@ -866,6 +866,9 @@
       historyExpandedIds: new Set(),
     };
     __S.intModalDraft = d;
+    if (!wasOpen && __S.view === "collie" && typeof parkOffscreenSuperRows === "function" && typeof viewScroller === "function") {
+      parkOffscreenSuperRows(viewScroller("collie"), { keepDuringScroll: true });
+    }
     renderPeerModal();
     if (!wasOpen) intModal.showModal();
     if (opts.historyPeerId) {
@@ -879,8 +882,16 @@
     if (tab === "card" && !opts.historyPeerId) {
       ensurePeerInvite(false);
     }
-    // Refresh live peers data in the background in case another device changed it (reuses fresh <5s cache).
-    refreshPeerModalData({ maxAgeMs: 5000 });
+    // Refresh live peers data after first paint so background updates don't compete with dialog open.
+    if (!wasOpen && typeof requestAnimationFrame === "function" && !document.hidden) {
+      requestAnimationFrame(() => {
+        if (intModal?.open && __S.intModalKind === "peers" && __S.intModalDraft === d) {
+          refreshPeerModalData({ maxAgeMs: 5000 });
+        }
+      });
+    } else {
+      refreshPeerModalData({ maxAgeMs: 5000 });
+    }
     if (d.focusNameOnce) {
       requestAnimationFrame(() => requestAnimationFrame(() => {
         if (intModal?.open && __S.intModalKind === "peers" && __S.intModalDraft === d) {
@@ -1965,16 +1976,14 @@
     }
   }
 
-  function patchPeerHeaderAndList() {
+  function syncPeerTabBadges(peers, incoming) {
     const d = __S.intModalDraft;
     if (!d || __S.intModalKind !== "peers" || !intModal) return;
-    const data = d.data || { hub_id: "", hub_name: tx("peer.myCollie", "我的 Collie"), enabled: true, addrs: [], peers: [], blocklist: [] };
-    const peers = Array.isArray(data.peers) ? data.peers : [];
-    const incoming = peers.filter((p) => p.status === "pending_incoming");
-    const outgoing = peers.filter((p) => p.status === "pending_outgoing");
-    const paired = peers.filter((p) => p.status !== "pending_incoming" && p.status !== "pending_outgoing");
-    const blocklist = Array.isArray(data.blocklist) ? data.blocklist : [];
-
+    if (!peers) {
+      const data = d.data || { peers: [] };
+      peers = Array.isArray(data.peers) ? data.peers : [];
+      incoming = peers.filter((p) => p.status === "pending_incoming");
+    }
     // Tab badge rules: show restrained amber badge when incoming > 0; hide total count at 0 or when pending badge is visible.
     const countEl = $("#peer-tab-friends-cnt");
     const badgeEl = $("#peer-tab-pending-badge");
@@ -1993,9 +2002,22 @@
       setText(badgeEl, nextTxt);
       badgeEl.hidden = nextHidden;
     }
-    if (badgeWidthChanged && d.tab === "friends") {
+    if (badgeWidthChanged && d.tab === "friends" && intModal.open) {
       schedulePeerTabInk({ animate: false, preferObserver: true });
     }
+  }
+
+  function patchPeerHeaderAndList() {
+    const d = __S.intModalDraft;
+    if (!d || __S.intModalKind !== "peers" || !intModal) return;
+    const data = d.data || { hub_id: "", hub_name: tx("peer.myCollie", "我的 Collie"), enabled: true, addrs: [], peers: [], blocklist: [] };
+    const peers = Array.isArray(data.peers) ? data.peers : [];
+    const incoming = peers.filter((p) => p.status === "pending_incoming");
+    const outgoing = peers.filter((p) => p.status === "pending_outgoing");
+    const paired = peers.filter((p) => p.status !== "pending_incoming" && p.status !== "pending_outgoing");
+    const blocklist = Array.isArray(data.blocklist) ? data.blocklist : [];
+
+    syncPeerTabBadges(peers, incoming);
 
     const slot = $("#peer-list-slot");
     if (!slot) return;
@@ -2592,7 +2614,7 @@
     syncPeerModalTabs();
     $("#int-modal-body").scrollTop = 0;
     if (next === "friends") patchPeerHeaderAndList();
-    else if (next === "card") { patchPeerQRCard(); ensurePeerInvite(false); }
+    else if (next === "card") { patchPeerQRCard(); patchPeerCardAvatar(); patchPeerNameGuidance(); ensurePeerInvite(false); }
     else if (next === "add") patchPeerScanPanel();
     syncPeerTabInk({ animate: didChange });
 
@@ -2853,12 +2875,13 @@
     }
 
     syncPeerModalTabs();
-    patchPeerHeaderAndList();
-    patchPeerQRCard();
-    patchPeerCardAvatar();
-    patchPeerScanPanel();
-    patchPeerNameGuidance();
-    schedulePeerTabInk({ animate: false, preferObserver: true });
+    if (d.tab === "friends") patchPeerHeaderAndList();
+    else {
+      syncPeerTabBadges();
+      if (d.tab === "card") { patchPeerQRCard(); patchPeerCardAvatar(); patchPeerNameGuidance(); }
+      else if (d.tab === "add") patchPeerScanPanel();
+    }
+    if (intModal.open) schedulePeerTabInk({ animate: false, preferObserver: true });
   }
 
   function patchPeerNameGuidance() {

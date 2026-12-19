@@ -1189,6 +1189,15 @@
   // Local instant-paint snapshot cache state (bridged with web/cache.js).
   let hydratedFromCache = false;
   let cachePreAuth = false;
+  let cacheTailFloorId = "";
+  let cacheDeferredOlder = [];
+  let cacheDeferredHasMore = false;
+  function clearCacheTailDefer() {
+    cacheTailFloorId = "";
+    cacheDeferredOlder = [];
+    cacheDeferredHasMore = false;
+    if (typeof clearOlderChunkBuf === "function") clearOlderChunkBuf();
+  }
   let liveSuperSynced = false;
   let liveSuperGen = 0;
   let loginSeq = 0;
@@ -1223,6 +1232,7 @@
     if (!hydratedFromCache && !cachePreAuth) return;
     hydratedFromCache = false;
     cachePreAuth = false;
+    clearCacheTailDefer();
     userScrolledSinceCacheHydrate = false;
     collieUserGestureSinceHydrate = false;
     cachedUnreadFirstId = "";

@@ -238,8 +238,33 @@
       }
     }
   }
+  let _parkedScrollKeep = false;
+  function unparkNearViewportRows(sc) {
+    if (!_parkedSuperRows.length || !sc?.getBoundingClientRect) return;
+    const sr = sc.getBoundingClientRect();
+    if (!sr || sr.height <= 0) return;
+    const buf = Math.max(600, Math.round(sr.height * 1.35));
+    const topLim = sr.top - buf, botLim = sr.bottom + buf;
+    const near = [], rest = [];
+    for (let i = 0; i < _parkedSuperRows.length; i++) {
+      const el = _parkedSuperRows[i];
+      if (!el?.isConnected || !el.classList?.contains("is-layout-parked")) continue;
+      const r = el.getBoundingClientRect?.();
+      if (!r || (r.bottom >= topLim && r.top <= botLim)) near.push(el);
+      else rest.push(el);
+    }
+    _parkedSuperRows = rest;
+    if (near.length) unparkSuperRowBatch(sc, near);
+    if (!_parkedSuperRows.length) { _parkedScrollKeep = false; unbindParkedSuperScroll(); }
+  }
+  function scheduleScrollParkedUnpark(sc) {
+    if (_parkedScrollKeep && _parkedSuperRows.length) {
+      scheduleUnparkSuperRows(sc || _parkedSuperScroller || viewScroller("collie"));
+    }
+  }
   function flushParkedSuperRows() {
     _parkedSuperGen++;
+    _parkedScrollKeep = false;
     cancelParkedSuperTimer();
     const sc = _parkedSuperScroller || (view === "collie" ? viewScroller("collie") : null);
     unbindParkedSuperScroll();
@@ -248,7 +273,7 @@
     _parkedSuperRows = [];
     unparkSuperRowBatch(sc, rows);
   }
-  function parkOffscreenSuperRows(sc) {
+  function parkOffscreenSuperRows(sc, opts = null) {
     if (!sc || view !== "collie" || superSearchOpen || !supportsCvHiddenParking()) return false;
     const superThread = $("#super-thread");
     const kids = superThread?.children;
@@ -257,6 +282,9 @@
     if (!sr || sr.height <= 0) return false;
     _parkedSuperGen++;
     cancelParkedSuperTimer();
+    const belowOnly = !!opts?.belowOnly;
+    const keepDuringScroll = !!opts?.keepDuringScroll;
+    if (!keepDuringScroll) _parkedScrollKeep = false;
     const buf = Math.max(600, Math.round(sr.height * 1.35));
     const topLim = sr.top - buf;
     const botLim = sr.bottom + buf;
@@ -275,10 +303,11 @@
       visEnd = i;
       if (r && r.top > botLim) break;
     }
-    visStart = Math.max(0, visStart - 4);
+    visStart = belowOnly ? 0 : Math.max(0, visStart - 4);
     visEnd = Math.min(kids.length - 1, visEnd + 4);
     if (visStart === 0 && visEnd >= kids.length - 1) return false;
 
+    const realDom = typeof Document === "function" && document instanceof Document;
     const toPark = [];
     const toUnpark = [];
     for (let i = 0; i < kids.length; i++) {
@@ -291,10 +320,12 @@
       if (inVis) {
         if (already) toUnpark.push(el);
       } else if (!already) {
-        if (hasMountedHtmlCardIn(el)) continue;
+        if (el.classList.contains("flash") || hasMountedHtmlCardIn(el)) continue;
         const padY = el.classList.contains("event")
           ? (el.classList.contains("error") ? 18 : 8)
-          : (el.classList.contains("mine") && !el.classList.contains("is-media-only") ? 20 : 0);
+          : (realDom
+            ? (el.classList.contains("say") && el.classList.contains("cont") ? 23 : 0)
+            : (el.classList.contains("mine") && !el.classList.contains("is-media-only") ? 20 : 0));
         const h = Math.max(1, Math.round((el.offsetHeight || 0) - padY));
         if (h > 0) toPark.push({ el, h, idx: i });
       }
@@ -322,15 +353,25 @@
     }
     nextParked.sort((a, b) => a.dist - b.dist);
     _parkedSuperRows = nextParked.map((x) => x.el);
-    if (_parkedSuperRows.length && _parkedSuperScroller !== sc) {
-      unbindParkedSuperScroll();
-      _parkedSuperScroller = sc;
-      _parkedSuperOnScroll = (ev) => {
-        if (ev?.type !== "wheel" && (isLayoutGliding() || performance.now() < programmaticScrollUntil)) return;
-        if (_parkedSuperRows.length) flushParkedSuperRows();
-      };
-      sc.addEventListener?.("scroll", _parkedSuperOnScroll, { passive: true });
-      sc.addEventListener?.("wheel", _parkedSuperOnScroll, { passive: true });
+    if (_parkedSuperRows.length) {
+      if (keepDuringScroll) _parkedScrollKeep = true;
+      if (_parkedSuperScroller !== sc) {
+        unbindParkedSuperScroll();
+        _parkedSuperScroller = sc;
+        _parkedSuperOnScroll = (ev) => {
+          if (ev?.type !== "wheel" && (isLayoutGliding() || performance.now() < programmaticScrollUntil)) return;
+          if (!_parkedSuperRows.length) return;
+          if (_parkedScrollKeep) {
+            if (ev?.type === "wheel" ? (ev.deltaY > 0) : (collieScrollDir >= 0)) {
+              unparkNearViewportRows(sc);
+            }
+            return;
+          }
+          flushParkedSuperRows();
+        };
+        sc.addEventListener?.("scroll", _parkedSuperOnScroll, { passive: true });
+        sc.addEventListener?.("wheel", _parkedSuperOnScroll, { passive: true });
+      }
     }
     return _parkedSuperRows.length > 0;
   }
@@ -347,23 +388,24 @@
         if (!_parkedSuperRows.length) unbindParkedSuperScroll();
         return;
       }
-      if (isLayoutGliding()) return;
-      if (deadline && !deadline.didTimeout && typeof deadline.timeRemaining === "function" && deadline.timeRemaining() < 7) {
+      if (isLayoutGliding() || intModal?.open) return;
+      if (deadline && !deadline.didTimeout && typeof deadline.timeRemaining === "function" && deadline.timeRemaining() < 8) {
         queueNext();
         return;
       }
-      // Unpark one bounded batch per idle frame.
-      const chunk = _parkedSuperRows.splice(0, 14);
+      // Unpark one small bounded batch per idle frame to avoid long-task collisions.
+      const chunk = _parkedSuperRows.splice(0, 6);
       if (chunk.length) unparkSuperRowBatch(sc, chunk);
       if (_parkedSuperRows.length) {
         queueNext();
       } else {
+        _parkedScrollKeep = false;
         unbindParkedSuperScroll();
       }
     };
     const queueNext = () => {
       if (typeof requestIdleCallback === "function") {
-        _parkedSuperTimer = { id: requestIdleCallback(stepUnpark, { timeout: 140 }), _isIdle: true };
+        _parkedSuperTimer = { id: requestIdleCallback(stepUnpark, { timeout: 450 }), _isIdle: true };
       } else {
         _parkedSuperTimer = { id: setTimeout(() => stepUnpark(null), 16), _isIdle: false };
       }

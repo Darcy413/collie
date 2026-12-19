@@ -569,6 +569,9 @@
       stopOnboardTimers();
       stopPeerModalResources();
       stopPluginModalResources();
+      if (__S.view === "collie" && typeof scheduleUnparkSuperRows === "function" && typeof viewScroller === "function") {
+        scheduleUnparkSuperRows(viewScroller("collie"));
+      }
       if (__S.pickOpen && intModal.contains(__S.pickOpen)) closePick();
       if (__S.dirCtx && intModal.contains(__S.dirCtx.input)) closeDirPick(false);
       const clearTabs = () => {

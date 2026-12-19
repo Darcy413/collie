@@ -479,6 +479,12 @@
   }
 
   let older = [], olderMore = null, olderBusy = false, olderBgFetch = false, olderShowRow = false, olderRowTimer = 0;
+  let olderChunkBuf = [], olderChunkMore = false, olderChunkBeforeId = "";
+  function clearOlderChunkBuf() {
+    olderChunkBuf = [];
+    olderChunkMore = false;
+    olderChunkBeforeId = "";
+  }
   let anchorWin = null; // { entries, hasOlder, hasNewer, anchorId }
   let newerBusy = false, newerShowRow = false, newerRowTimer = 0;
   let tdEntries = [];
@@ -604,6 +610,8 @@
     const hadHist = !!(anchorWin || older.length || sup.earlier);
     anchorWin = null;
     older = [];
+    clearOlderChunkBuf();
+    if (typeof clearCacheTailDefer === "function") clearCacheTailDefer();
     olderMore = hadHist ? true : (sup.earlier ? true : null);
     if (!activeThreadRoot) {
       tdEntries = [];
@@ -922,6 +930,9 @@
       olderCommitChainLatch = true;
     }
     if (!bgFetch || added) {
+      if (added && scroller && typeof parkOffscreenSuperRows === "function") {
+        parkOffscreenSuperRows(scroller, { belowOnly: true, keepDuringScroll: true });
+      }
       // Only play the top-edge entrance reveal when the user paused at the top
       // and actually saw the loading row; silent scroll prefetch must not fade
       // messages just above the viewport from opacity: 0.
@@ -994,16 +1005,67 @@
     let batch = null;
     let hasMoreOlder = false;
     let fetched = false;
-    try {
-      let url = `/api/super/earlier?before=${encodeURIComponent(first.id)}`;
-      if (untilId) url += `&until=${encodeURIComponent(untilId)}`;
-      const revision = sup.chat_revision;
-      const r = await api(url);
-      batch = r.entries || [];
-      if (typeof ingestEntryFileMeta === "function") ingestEntryFileMeta(batch);
-      hasMoreOlder = batch.length ? !!(r.has_older ?? r.more) : false;
-      fetched = revision === sup.chat_revision && !isCanceled?.();
-    } catch (e) { if (!isCanceled?.()) toast(e.message, "attn"); }
+    const isRealDom = typeof Document === "function" && document instanceof Document;
+    const sliceLimit = 15;
+    const minRem = 10;
+    const yieldOnce = async () => {
+      if (!isRealDom || document.hidden) return;
+      if (typeof scheduler !== "undefined" && typeof scheduler.yield === "function") {
+        await scheduler.yield();
+      } else {
+        await new Promise((r) => setTimeout(r, 0));
+      }
+    };
+    if (!inAnchor && !untilId && olderChunkBuf.length && olderChunkBeforeId === first.id) {
+      const cut = olderChunkBuf.length <= sliceLimit + minRem ? 0 : (olderChunkBuf.length - sliceLimit);
+      batch = olderChunkBuf.slice(cut);
+      olderChunkBuf = olderChunkBuf.slice(0, cut);
+      hasMoreOlder = olderChunkBuf.length > 0 || !!olderChunkMore;
+      olderChunkBeforeId = olderChunkBuf.length ? (batch[0]?.id || "") : "";
+      if (!olderChunkBuf.length) clearOlderChunkBuf();
+      await yieldOnce();
+      fetched = !isCanceled?.();
+    } else if (!inAnchor && !untilId && typeof cacheDeferredOlder !== "undefined" && cacheDeferredOlder.length) {
+      const src = cacheDeferredOlder;
+      const srcMore = typeof cacheDeferredHasMore !== "undefined" && !!cacheDeferredHasMore;
+      if (typeof clearCacheTailDefer === "function") clearCacheTailDefer();
+      if (isRealDom && src.length > sliceLimit + minRem) {
+        const cut = src.length - sliceLimit;
+        batch = src.slice(cut);
+        olderChunkBuf = src.slice(0, cut);
+        olderChunkMore = srcMore;
+        olderChunkBeforeId = batch[0]?.id || "";
+        hasMoreOlder = true;
+      } else {
+        batch = src;
+        hasMoreOlder = srcMore;
+      }
+      await yieldOnce();
+      fetched = !isCanceled?.();
+    } else {
+      if ((typeof cacheDeferredOlder !== "undefined" && cacheDeferredOlder.length) || olderChunkBuf.length) {
+        clearOlderChunkBuf();
+        if (typeof clearCacheTailDefer === "function") clearCacheTailDefer();
+      }
+      try {
+        let url = `/api/super/earlier?before=${encodeURIComponent(first.id)}`;
+        if (untilId) url += `&until=${encodeURIComponent(untilId)}`;
+        const revision = sup.chat_revision;
+        const r = await api(url);
+        batch = r.entries || [];
+        if (typeof ingestEntryFileMeta === "function") ingestEntryFileMeta(batch);
+        hasMoreOlder = batch.length ? !!(r.has_older ?? r.more) : false;
+        fetched = revision === sup.chat_revision && !isCanceled?.();
+        if (fetched && isRealDom && !inAnchor && !untilId && batch.length > sliceLimit + minRem) {
+          const cut = batch.length - sliceLimit;
+          olderChunkBuf = batch.slice(0, cut);
+          olderChunkMore = hasMoreOlder;
+          batch = batch.slice(cut);
+          olderChunkBeforeId = batch[0]?.id || "";
+          hasMoreOlder = true;
+        }
+      } catch (e) { if (!isCanceled?.()) toast(e.message, "attn"); }
+    }
     clearTimeout(olderRowTimer);
     olderRowTimer = 0;
     const hadRow = olderShowRow;
@@ -1108,6 +1170,8 @@
     cancelOlderRecheckRAF();
     pendingOlderCommit = null;
     olderCommitChainLatch = false;
+    clearOlderChunkBuf();
+    if (typeof clearCacheTailDefer === "function") clearCacheTailDefer();
     olderBusy = true;
     olderBgFetch = true;
     let ok = false;
@@ -2266,19 +2330,31 @@
   }
   function markVisibleCollieEntriesInViewport(scroller, box = $("#super-thread")) {
     if (!scroller || !box || scroller.clientHeight <= 0 || typeof scroller.getBoundingClientRect !== "function") return;
+    const kids = box.children;
+    if (!kids || !kids.length) return;
     const sr = scroller.getBoundingClientRect();
     if (!sr || sr.height <= 0) return;
-    for (const row of box.children || []) {
-      if (!row?.classList?.contains?.("say")) continue;
+    // O(log N) binary search to first row whose bottom crosses sr.top.
+    let lo = 0, hi = kids.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      const r = kids[mid]?.getBoundingClientRect?.();
+      if (r && r.bottom <= sr.top) lo = mid + 1;
+      else hi = mid;
+    }
+    for (let i = Math.max(0, lo - 1); i < kids.length; i++) {
+      const row = kids[i];
+      if (!row) continue;
+      const rr = row.getBoundingClientRect?.();
+      if (rr && rr.top >= sr.bottom) break;
+      if (!row.classList?.contains?.("say") || (rr && rr.bottom <= sr.top)) continue;
+      const fastId = row._collieEntryId || "";
+      if (fastId && collieFoldExemptIds.has(fastId)) continue;
       const msgEl = row.querySelector?.(":scope > .msg.assistant[data-id]") || row.querySelector?.(".msg.assistant[data-id]");
       if (!msgEl || msgEl.classList?.contains?.("is-collie-fold")) continue;
       const id = msgEl.dataset?.id || "";
       if (!id || collieFoldExemptIds.has(id)) continue;
-      if (typeof msgEl.getBoundingClientRect !== "function") continue;
-      const r = msgEl.getBoundingClientRect();
-      if (r && r.bottom > sr.top && r.top < sr.bottom) {
-        capCollieFoldSet(collieFoldExemptIds, id);
-      }
+      capCollieFoldSet(collieFoldExemptIds, id);
     }
   }
   function syncCollieHistoryFolds(box, scroller, opts = null) {
@@ -2297,27 +2373,31 @@
     if (bottomMostId) capCollieFoldSet(collieFoldExemptIds, bottomMostId);
     const canMeasure = !!(sc && sc.clientHeight > 0);
     const io = canMeasure ? ensureCollieFoldObserver(sc) : null;
-    let mutated = false;
-    for (const row of box.children || []) {
-      if (!row?.classList?.contains?.("say") || row.classList.contains("working-row")) continue;
+    const kids = box.children || [];
+    const totalKids = kids.length;
+
+    // ── Phase 1 (PURE READ): inspect rows and measure all unevaluated heights before any DOM mutation ──
+    const toSyncLabels = [];
+    const toExpand = [];
+    const toWrap = [];
+    const toObserve = [];
+
+    for (let i = 0; i < totalKids; i++) {
+      const row = kids[i];
+      if (!row || !row.classList?.contains?.("say") || row.classList.contains("working-row")) continue;
       const msgEl = row.querySelector?.(":scope > .msg.assistant[data-id]") || row.querySelector?.(".msg.assistant[data-id]");
-      if (!msgEl) continue;
-      const id = msgEl.dataset?.id || "";
-      if (!id) continue;
-      if (msgEl.classList?.contains?.("is-collie-fold")) {
-        syncCollieFoldToggleLabels(msgEl);
+      const id = msgEl?.dataset?.id || "";
+      if (!msgEl || !id) continue;
+      if (msgEl.classList.contains("is-collie-fold")) {
+        toSyncLabels.push(msgEl);
         if (collieFoldUserExpandedIds.has(id) || msgEl.querySelector?.(":scope > .decision-wrap") || id === bottomMostId) {
-          if (!msgEl.classList.contains("is-expanded")) {
-            msgEl.classList.add("is-expanded");
-            msgEl.querySelector?.(":scope > .cf-toggle")?.setAttribute?.("aria-expanded", "true");
-            mutated = true;
-          }
+          if (!msgEl.classList.contains("is-expanded")) toExpand.push(msgEl);
         }
         continue;
       }
       if (collieFoldCollapsedIds.has(id)) {
         const wantExp = collieFoldUserExpandedIds.has(id) || !!msgEl.querySelector?.(":scope > .decision-wrap") || id === bottomMostId;
-        if (wrapCollieBodyFold(msgEl, id, wantExp)) mutated = true;
+        toWrap.push({ msgEl, id, wantExp });
         continue;
       }
       if (isCollieMsgExemptFromFold(msgEl, id, bottomMostId)) {
@@ -2325,20 +2405,38 @@
         continue;
       }
       if (!canMeasure) continue;
+      let willFold = false;
       if (!collieFoldEvaluatedIds.has(id)) {
         const h = measureCollieBodyHeight(msgEl);
         if (h > 0) {
           capCollieFoldSet(collieFoldEvaluatedIds, id);
           if (h > COLLIE_FOLD_TRIGGER_PX) {
             capCollieFoldSet(collieFoldCollapsedIds, id);
-            if (wrapCollieBodyFold(msgEl, id, false)) mutated = true;
-            continue;
+            toWrap.push({ msgEl, id, wantExp: false });
+            willFold = true;
           }
         }
       }
-      if (io && !collieFoldExemptIds.has(id)) {
-        try { io.observe(msgEl); } catch {}
+      if (!willFold && io && !collieFoldExemptIds.has(id)) {
+        toObserve.push(msgEl);
       }
+    }
+
+    // ── Phase 2 (PURE WRITE): apply all DOM mutations in one batch without interleaved layout reads ──
+    let mutated = false;
+    for (let i = 0; i < toSyncLabels.length; i++) syncCollieFoldToggleLabels(toSyncLabels[i]);
+    for (let i = 0; i < toExpand.length; i++) {
+      const msgEl = toExpand[i];
+      msgEl.classList.add("is-expanded");
+      msgEl.querySelector?.(":scope > .cf-toggle")?.setAttribute?.("aria-expanded", "true");
+      mutated = true;
+    }
+    for (let i = 0; i < toWrap.length; i++) {
+      const w = toWrap[i];
+      if (wrapCollieBodyFold(w.msgEl, w.id, w.wantExp)) mutated = true;
+    }
+    for (let i = 0; i < toObserve.length; i++) {
+      try { io.observe(toObserve[i]); } catch {}
     }
     return mutated;
   }

@@ -310,6 +310,17 @@
     if (Array.isArray(e.files) && e.files.length) {
       out.files = e.files.slice(0, 16).map((f) => String(f ?? ""));
     }
+    if (Array.isArray(e.file_meta) && e.file_meta.length) {
+      const fm = [];
+      for (let i = 0; i < e.file_meta.length && fm.length < 16; i++) {
+        const m = e.file_meta[i];
+        const w = Number(m?.w) || 0, h = Number(m?.h) || 0;
+        if (m && typeof m.path === "string" && m.path && w > 0 && h > 0) {
+          fm.push({ path: m.path, w, h });
+        }
+      }
+      if (fm.length) out.file_meta = fm;
+    }
     if (utf8ByteLen(out.text) > SINGLE_ENTRY_SOFT_BYTES) {
       out.text = clipStringUtf8(out.text, SINGLE_ENTRY_SOFT_BYTES);
     }

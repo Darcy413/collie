@@ -3714,6 +3714,11 @@
         syncCollieNotifyWatermark(sup.entries, false);
         $("#login").hidden = true;
         $("#app").hidden = false;
+        const recentEl = $("#recent-list");
+        const savedRecentH = Number(store.get("recentListH", 0)) || 0;
+        if (recentEl?.style && savedRecentH > 0 && savedRecentH <= 600) {
+          recentEl.style.minHeight = `${Math.round(savedRecentH)}px`;
+        }
         setMode(mode);
         booted = false;
         view = undefined;
@@ -3875,6 +3880,20 @@
     const extBootP = loadExternal();
     clearInterval(extTimer);
     const histBootP = loadHistory();
+    Promise.allSettled([extBootP, histBootP]).then(() => {
+      if (loginSeq !== seqBeforeFetch) return;
+      const settleRecentH = () => {
+        if (loginSeq !== seqBeforeFetch) return;
+        const rl = $("#recent-list");
+        if (!rl) return;
+        if (rl.style?.minHeight) rl.style.minHeight = "";
+        if (!narrow() && rl.offsetHeight > 0 && rl.offsetHeight <= 600) {
+          store.set("recentListH", Math.round(rl.offsetHeight));
+        }
+      };
+      if (typeof requestAnimationFrame === "function") requestAnimationFrame(settleRecentH);
+      else settleRecentH();
+    });
     if ($(".side-scroll")?.classList?.contains("is-side-hydrating")) {
       if (_sideHydrateRevealTimer) { clearTimeout(_sideHydrateRevealTimer); _sideHydrateRevealTimer = 0; }
       const finishSideHydration = () => {
@@ -4037,18 +4056,18 @@
         markProgrammaticScroll, md, memDoneState, memFileCache, memImportFile, modelInfoResolved, modelsFor,
         narrow, normalizeAutoTab, normalizePeerInviteFrag, normalizeProactiveIntervalJS, normModelKind, normSup,
         openAuto, openFile, openPluginBatchUpdateModal, openPluginInstallModal, openPluginModal,
-        openWorkerFromAnywhere, openWorkerFromLink, pad2, paneOf, parsePeerThreadId, parseSafePluginProxyUrl,
+        openWorkerFromAnywhere, openWorkerFromLink, pad2, paneOf, parkOffscreenSuperRows, parsePeerThreadId, parseSafePluginProxyUrl,
         patchHubSettings, patchPeerCardAvatar, PEER_INVITE_V1_PREFIX, PEER_INVITE_V2_PREFIX, peerAvatarImgHTML,
         peerEventKindBadge, PI_THINKING_SUFFIX_RE, ping, pinPopoverForClose, pluginCatalogByMachine,
         pluginGlyphKey, pluginLabelOf, pluginStateLabel, pluginTopBarActionsHTML, prefersPeerReducedMotion,
         prefersReducedMotion, RECOMMENDED_ROUTINE_DEFAULTS, RECOMMENDED_ROUTINE_TOTAL, recommendedBaseSnapshot,
         recommendedRoutinesFrom, refreshInboxIfStale, releasePopoverClosePin, remote, renderCollieHead,
         renderRouterPendingBars, renderSide, renderSuper, renderTarget, repaintPeerAvatarSurfaces, replaceHash,
-        route, ROUTER, runeCount, seedPeerAvatarData, selectInboxThread, setText, shouldShowPeerSubject, showLogin, SOURCE_LABEL,
+        route, ROUTER, runeCount, scheduleUnparkSuperRows, seedPeerAvatarData, selectInboxThread, setText, shouldShowPeerSubject, showLogin, SOURCE_LABEL,
         SOURCE_ZH, standalonePluginsFor, STATUS_LABEL, stopPluginModalResources, store, stripThreadMarkdownLine,
         supportsNativeAnchorPositioning, supportsTopLayerExit, syncPick, tilde, tildeForMachine, timerForm,
         timerModal, timerRunsOpen, title, toast, toggleInboxRow, togglePluginCard, togglePluginSafeAutoUpdate,
-        trackIME, triggerBlobDownload, tx, when, workerDisplayName, workerLabelOf, workerStatus,
+        trackIME, triggerBlobDownload, tx, viewScroller, when, workerDisplayName, workerLabelOf, workerStatus,
       },
       s: {
         get view() { return view; }, set view(v) { view = v; },
@@ -4124,16 +4143,28 @@
     _panelsLoadPromise = p;
     return p;
   }
+  function yieldLazyOpenFrame() {
+    if (typeof document === "undefined" || document.hidden) return Promise.resolve();
+    if (typeof Document !== "function" || !(document instanceof Document)) return Promise.resolve();
+    if (typeof requestAnimationFrame === "function") {
+      return new Promise((resolve) => requestAnimationFrame(() => resolve()));
+    }
+    if (typeof scheduler !== "undefined" && typeof scheduler.yield === "function") {
+      return scheduler.yield();
+    }
+    return new Promise((resolve) => setTimeout(resolve, 0));
+  }
   function runLazyPanelAction(methodName, args, opts = {}) {
+    if (typeof cancelParkedSuperTimer === "function") cancelParkedSuperTimer();
     const apiObj = mountAppPanelsIfRegistered();
     if (apiObj && typeof apiObj[methodName] === "function") {
       return apiObj[methodName](...args);
     }
     const seq = ++_panelsActionSeq;
-    return ensureAppPanelsLoaded().then((loaded) => {
+    return ensureAppPanelsLoaded().then((loaded) => yieldLazyOpenFrame().then(() => {
       if (opts.guarded && seq !== _panelsActionSeq) return false;
       return loaded?.[methodName]?.(...args);
-    }).catch(() => {
+    })).catch(() => {
       if (!opts.silent && (!opts.guarded || seq === _panelsActionSeq)) {
         toast(tx("common.panelLoadFailed", "面板组件加载失败，请重试"), "attn");
       }
@@ -4277,15 +4308,16 @@
     return p;
   }
   function runLazyThreadAction(methodName, args, opts = {}) {
+    if (typeof cancelParkedSuperTimer === "function") cancelParkedSuperTimer();
     const apiObj = mountAppThreadIfRegistered();
     if (apiObj && typeof apiObj[methodName] === "function") {
       return apiObj[methodName](...args);
     }
     const seq = ++_threadActionSeq;
-    return ensureAppThreadLoaded().then((loaded) => {
+    return ensureAppThreadLoaded().then((loaded) => yieldLazyOpenFrame().then(() => {
       if (opts.guarded && seq !== _threadActionSeq) return false;
       return loaded?.[methodName]?.(...args);
-    }).catch(() => {
+    })).catch(() => {
       if (!opts.silent && (!opts.guarded || seq === _threadActionSeq)) {
         toast(tx("common.threadLoadFailed", "话题抽屉加载失败，请重试"), "attn");
       }

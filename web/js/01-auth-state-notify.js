@@ -945,9 +945,46 @@
     const prevHydrated = hydratedFromCache && !liveSuperSynced;
     const hadSyncedBefore = liveSuperSynced;
     const prevNotifyConn = hasAnyNotifyChannelConnected();
-    const nextRawEntries = Array.isArray(rawSup?.entries) ? rawSup.entries : [];
-    ingestEntryFileMeta(nextRawEntries);
+    const rawEntries = Array.isArray(rawSup?.entries) ? rawSup.entries : [];
+    ingestEntryFileMeta(rawEntries);
     const firstPrevId = sup.entries?.[0]?.id || "";
+    let effectiveSup = rawSup;
+    let nextRawEntries = rawEntries;
+    const isRealDom = typeof Document === "function" && document instanceof Document;
+    if (isRealDom && !anchorWin && !older.length && rawEntries.length) {
+      const floorTarget = (prevHydrated && fromCacheReconcile) ? firstPrevId : cacheTailFloorId;
+      if (floorTarget) {
+        let cut = -1;
+        for (let i = 0; i < rawEntries.length; i++) {
+          if (rawEntries[i]?.id === floorTarget) { cut = i; break; }
+        }
+        if (cut > 0) {
+          const effReadN = Math.max(entryIdNum(rawSup.last_read_entry_id), entryIdNum(readCursorId));
+          if (effReadN > 0) {
+            for (let i = 0; i < cut; i++) {
+              const ent = rawEntries[i];
+              if (ent && isSubstantiveUnread(ent) && entryIdNum(ent.id) > effReadN) {
+                cut = 0;
+                break;
+              }
+            }
+          }
+          if (cut > 0) {
+            cacheTailFloorId = rawEntries[cut].id;
+            cacheDeferredOlder = rawEntries.slice(0, cut);
+            cacheDeferredHasMore = !!rawSup.earlier;
+            nextRawEntries = rawEntries.slice(cut);
+            effectiveSup = { ...rawSup, entries: nextRawEntries, earlier: true };
+          } else {
+            clearCacheTailDefer();
+          }
+        } else if (!prevHydrated) {
+          clearCacheTailDefer();
+        }
+      }
+    } else if (cacheTailFloorId && (anchorWin || older.length)) {
+      clearCacheTailDefer();
+    }
     const maybeSpilled = !anchorWin && !!sup.entries?.length && (!firstPrevId || nextRawEntries[0]?.id !== firstPrevId);
     const needScrollProbe = view === "collie" && (fromCacheReconcile || fromResume || maybeSpilled);
     const layoutFrozen = vvTransitioning || isKbFlipActive() || drawerShell().isGliding();
@@ -985,7 +1022,7 @@
         if (!willAutoJumpBottom) skipSpill = false;
       }
     }
-    sup = normSup(rawSup, { skipSpill, preserveAnchor: beforeAnchor, prevHadOlder, _fromSnapshotReceiver: true });
+    sup = normSup(effectiveSup, { skipSpill, preserveAnchor: beforeAnchor, prevHadOlder, _fromSnapshotReceiver: true });
     commitSnapshotChannel("super", {
       source: isSSE ? "sse" : (ticket ? "rest" : "direct"),
       ticket,
