@@ -2797,6 +2797,7 @@ html.is-idle .td-wk-phrase {
   transition: background-color .14s ease, color .14s ease;
 }
 #v-collie :where(.say:not(.is-same-topic)) .re.is-topic-bar:where(:not(.is-topic-cont):not(.is-topic-with-quote)) {
+  display: flex;
   margin: 0 0 6px;
 }
 #v-collie .re.is-topic-bar.is-topic-with-quote {
