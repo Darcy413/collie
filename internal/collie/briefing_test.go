@@ -774,6 +774,59 @@ func TestFormatPendingSignalLineCapAndOldestFirst(t *testing.T) {
 	}
 }
 
+func TestStaleFollowSilentTopicsOldestFirstAndCapped(t *testing.T) {
+	t.Parallel()
+	env := newTopicPinTestEnv(t)
+	sp := env.sp
+	now := time.Date(2026, 12, 19, 17, 35, 0, 0, time.UTC)
+	sp.nowFn = func() time.Time { return now }
+
+	// Seed 7 unclosed silent named topics (all same priority tier): oldest 5
+	// must appear first and the 2 most recently touched must be clipped at 5.
+	sp.mu.Lock()
+	for i := 1; i <= 7; i++ {
+		topic := fmt.Sprintf("Silent %02d", i)
+		age := time.Duration(8-i) * 36 * time.Hour // Silent 01 oldest (252h), Silent 07 newest (36h)
+		e := &Entry{
+			ID: sp.st.nextID("e"), Role: "user", Thread: mainThread,
+			Topic: topic, Text: "Paused thread", At: now.Add(-age),
+		}
+		sp.st.Entries = append(sp.st.Entries, e)
+	}
+	sp.changedLocked()
+	sp.mu.Unlock()
+	if err := sp.flushErr(); err != nil {
+		t.Fatal(err)
+	}
+
+	sig := sp.evalStaleFollowGate(now)
+	if !sig.Fired {
+		t.Fatal("expected stale_follow to fire for silent topics")
+	}
+	joined := strings.Join(sig.Summary, "\n")
+	if !strings.Contains(joined, "未结案沉默近期话题（7 项）：") || !strings.Contains(joined, " 等 7 项") {
+		t.Fatalf("expected 5-item clipped silent topics line, got:\n%s", joined)
+	}
+	prevPos := -1
+	for i := 1; i <= 5; i++ {
+		tok := fmt.Sprintf("[Silent %02d](#", i)
+		pos := strings.Index(joined, tok)
+		if pos < 0 {
+			t.Fatalf("oldest silent topic %q missing from summary:\n%s", tok, joined)
+		}
+		if pos <= prevPos {
+			t.Fatalf("silent topics not ordered oldest-first around %q:\n%s", tok, joined)
+		}
+		prevPos = pos
+	}
+	for i := 6; i <= 7; i++ {
+		tok := fmt.Sprintf("[Silent %02d](#", i)
+		if strings.Contains(joined, tok) {
+			t.Fatalf("newest silent topic %q leaked past 5-item cap:\n%s", tok, joined)
+		}
+	}
+}
+
 func TestMorningWeeklySameSlotMergeAndDedup(t *testing.T) {
 	t.Parallel()
 	loc := time.FixedZone("CST", 8*3600)

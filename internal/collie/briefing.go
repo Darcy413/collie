@@ -686,9 +686,9 @@ func (sp *Super) evalStaleFollowGate(now time.Time) routineSignal {
 			return a.Progress != nil
 		}
 		if !a.LatestAt.Equal(b.LatestAt) {
-			return a.LatestAt.After(b.LatestAt)
+			return a.LatestAt.Before(b.LatestAt)
 		}
-		return idNum(a.LatestID) > idNum(b.LatestID)
+		return idNum(a.LatestID) < idNum(b.LatestID)
 	})
 	if len(silentTopics) > 0 {
 		parts := make([]string, 0, len(silentTopics))
@@ -696,7 +696,7 @@ func (sp *Super) evalStaleFollowGate(now time.Time) routineSignal {
 			ref := firstNonEmpty(c.g.FocusID, c.g.LatestID, c.g.RootID)
 			parts = append(parts, fmt.Sprintf("[%s](#%s)（%s未动）", oneLine(c.g.Topic), ref, formatAgeZH(c.age)))
 		}
-		summary = append(summary, fmt.Sprintf("未结案沉默近期话题（%d 项）：%s", len(silentTopics), joinClipNames(parts, 8)))
+		summary = append(summary, fmt.Sprintf("未结案沉默近期话题（%d 项）：%s", len(silentTopics), joinClipNames(parts, 5)))
 	}
 
 	openTasks := listOpenTaskMarkdown(filepath.Join(sp.memDir(), "tasks"))
@@ -904,7 +904,7 @@ func buildRoutinePrompt(bin, kind string, now time.Time, signals []string) strin
 		fmt.Fprintf(&b, "Review 7d memory/tasks/done/, open memory/tasks/*.md, memory/notes/*.md, dreams/. Send 1 weekly review via `%s reply` (milestones, >7d stalled tasks: per item cite open pending cards or `--opt` continue/close if none, next week's priorities); stay silent if nothing substantial needs a recap.", bin)
 	case routineStaleFollow:
 		fmt.Fprintf(&b, "[Official Routine · Stale Follow-up] %s\n", stamp)
-		fmt.Fprintf(&b, "Full live: `%s topic ls --live`; close done/one-off (`%s topic close`, keep live/timer tasks/). Send 3-5 lines (`[topic](#eID)`) via `%s reply` (%s; defer: `%s timer add`); stay silent if resolved.", bin, bin, bin, routinePendingOptRule, bin)
+		fmt.Fprintf(&b, "Live: `%s topic ls --live`; close done (`%s topic close`, keep live/timer). Human ping via `%s reply` (≤3 blockers, 1/line, no `/` joining `[topic](#eID)`, plain why-now, inline defer `%s timer add`, 1 blocker: light `--opt`; %s); silent if no new blocker; stay silent if resolved.", bin, bin, bin, bin, routinePendingOptRule)
 	default:
 		return ""
 	}
@@ -920,7 +920,7 @@ func buildCombinedMorningWeeklyPrompt(bin string, now time.Time, morningSignals,
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "[Official Routine · Weekly Review + Morning Brief] %s\n", now.Format("2006-01-02 15:04"))
-	fmt.Fprintf(&b, "Send ONE combined weekly review + morning brief via `%s reply` (not two messages) cross-checking memory/notes/*.md, memory/tasks/*.md, 7d memory/tasks/done/, memory/messages.md, dreams/ anomalies, >7d stalled tasks (per item cite open pending cards; `--opt` continue/close if none), priorities, today's timers; stay silent if nothing needs attention.", bin)
+	fmt.Fprintf(&b, "Send ONE combined brief via `%s reply` (not two messages): memory/notes/*.md, tasks/*.md, 7d tasks/done/, memory/messages.md, dreams/, >7d stalled (per item cite open pending cards; `--opt` continue/close if none), priorities, timers; silent if idle.", bin)
 	writeRoutineSignals(&b, merged)
 	return b.String()
 }

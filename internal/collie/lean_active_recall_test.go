@@ -454,9 +454,24 @@ func TestStaleFollowUpgradedZeroTokenGateAndCandidates(t *testing.T) {
 		t.Fatalf("closed topic pending card leaked into stale_follow: %s", joined)
 	}
 
-	// Prompt guides semantic judgment (topic ls --live, topic close, live list with [topic](#eID), timer add, --opt rule).
+	// Prompt guides semantic judgment (topic ls --live, topic close, live list with [topic](#eID), timer add, --opt rule)
+	// and enforces human-like concise reminders (<=3 blockers, 1/line, no `/` link joining, inline defer, silent on repeat).
 	prompt := buildRoutinePrompt("collie", routineStaleFollow, now, sig.Summary)
-	for _, want := range []string{"topic ls --live", "topic close", "[topic](#eID)", "timer add", "reply", routinePendingOptRule, "stay silent if resolved"} {
+	for _, want := range []string{
+		"topic ls --live",
+		"topic close",
+		"[topic](#eID)",
+		"timer add",
+		"reply",
+		"Human ping",
+		"≤3 blockers",
+		"1/line",
+		"no `/` joining",
+		"1 blocker",
+		"no new blocker",
+		routinePendingOptRule,
+		"stay silent if resolved",
+	} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("stale_follow prompt missing %q:\n%s", want, prompt)
 		}
