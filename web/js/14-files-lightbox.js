@@ -566,7 +566,8 @@
     });
     return { headers, rows, colCount, capped };
   }
-  async function fetchHtmlFile(path, tries = fileTries(), relQS = "") {
+  async function fetchHtmlFile(path, tries = fileTries(), relQS = "", opts = null) {
+    const maxAutoBytes = opts && opts.maxAutoBytes > 0 ? opts.maxAutoBytes : 0;
     for (const m of tries) {
       const q = `/api/file?path=${encodeURIComponent(path)}${m ? "&machine=" + encodeURIComponent(m) : ""}&as=html${relQS}`;
       const r = routeReq(q);
@@ -580,12 +581,26 @@
         continue;
       }
       if (!res.ok) { let e = {}; try { e = await res.json(); } catch {} throw new Error(e.error || tx("file.cantOpenHtml", "打不开这个 HTML 文件")); }
+      const hdrSize = +res.headers?.get?.("X-File-Size") || 0;
+      const displayPath = filePathHeader(res, "X-File-Path") || path;
+      const resolvedPath = filePathHeader(res);
+      if (maxAutoBytes > 0 && hdrSize > maxAutoBytes) {
+        try { res.body?.cancel?.(); } catch {}
+        return {
+          kind: "html",
+          size: hdrSize,
+          path: displayPath,
+          resolvedPath,
+          deferred: true,
+          machine: m,
+        };
+      }
       const htmlText = await res.text();
       return {
         kind: "html",
-        size: +res.headers.get("X-File-Size") || new Blob([htmlText]).size,
-        path: filePathHeader(res, "X-File-Path") || path,
-        resolvedPath: filePathHeader(res),
+        size: hdrSize || (typeof Blob === "function" ? new Blob([htmlText]).size : htmlText.length),
+        path: displayPath,
+        resolvedPath,
         htmlText,
         machine: m,
       };

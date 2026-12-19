@@ -22782,6 +22782,98 @@ details.md-fold[open] > summary::before { transform: rotate(90deg); }
   padding: 10px 12px; font-size: 12.5px; color: var(--fg-3);
   border: 1px solid var(--line); border-radius: 10px;
 }
+.rv-html-defer {
+  --rv-defer-bg: var(--bg-2);
+  --rv-defer-bg-hover: var(--bg-3, color-mix(in srgb, var(--fg) 4%, var(--bg-2)));
+  --rv-defer-ring: rgba(17, 17, 17, .055);
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  width: 100%;
+  height: 100%;
+  padding: 16px 20px;
+  border: 0;
+  border-radius: inherit;
+  background: var(--rv-defer-bg);
+  box-shadow: inset 0 0 0 1px var(--rv-defer-ring);
+  color: var(--fg-3);
+  font: inherit;
+  text-align: center;
+  cursor: pointer;
+  transition: background .14s ease, color .14s ease;
+}
+@media (hover: hover) {
+  .rv-html-defer:hover {
+    background: var(--rv-defer-bg-hover);
+    color: var(--fg-2);
+  }
+  .rv-html-defer:hover .rv-html-defer-act {
+    color: var(--fg);
+  }
+}
+.rv-html-defer:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--fg) 26%, transparent);
+  outline-offset: -2px;
+}
+.rv-html-defer-ico {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: inherit;
+  opacity: .68;
+}
+.rv-html-defer-ico svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.65;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.rv-html-defer-act {
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.35;
+  color: var(--fg-2);
+  transition: color .14s ease;
+}
+.rv-html-defer-meta {
+  max-width: min(100%, 340px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--fg-3);
+}
+:root[data-theme="dark"] .rv-html-defer {
+  --rv-defer-bg: #151518;
+  --rv-defer-bg-hover: #1b1b1f;
+  --rv-defer-ring: rgba(255, 255, 255, .055);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .rv-html-defer {
+    --rv-defer-bg: #151518;
+    --rv-defer-bg-hover: #1b1b1f;
+    --rv-defer-ring: rgba(255, 255, 255, .055);
+  }
+}
+#v-collie .viewer.chatbg.is-scrolling .rv-html-defer,
+#v-collie .viewer.chatbg.is-scrolling .rv-html-defer-act {
+  transition: none !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  .rv-html-defer,
+  .rv-html-defer-act {
+    transition: none;
+  }
+}
 .rv-html-foot {
   display: flex; align-items: center; justify-content: flex-start;
   margin-top: 4px;

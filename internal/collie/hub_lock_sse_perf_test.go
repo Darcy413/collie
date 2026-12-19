@@ -566,15 +566,16 @@ func TestSSESlimEndedWorkerIndexPayloadAndCoalescing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("json.Marshal(sv): %v", err)
 	}
-	fullJSON, slimJSON, _, _, idxHash, err := marshalSuperViewWithSlim(sv, nil, nil, "")
+	res, _, _, idxHash, err := marshalSuperViewWithSlim(sv, nil, nil, "")
 	if err != nil {
 		t.Fatalf("marshalSuperViewWithSlim: %v", err)
 	}
+	fullJSON, slimJSON := res.fullJSON, res.slimJSON
 	if !bytes.Equal(fullJSON, wantFull) {
 		t.Fatalf("marshalSuperViewWithSlim fullJSON mismatch vs json.Marshal(sv): got %dB want %dB", len(fullJSON), len(wantFull))
 	}
-	if idxHash == "" || len(slimJSON) >= len(fullJSON)-40*1024 {
-		t.Fatalf("expected >=40 KiB slimming: full=%dB slim=%dB idxHash=%q", len(fullJSON), len(slimJSON), idxHash)
+	if idxHash == "" || res.hashes.topics == "" || len(slimJSON) >= len(fullJSON)-40*1024 {
+		t.Fatalf("expected >=40 KiB slimming: full=%dB slim=%dB hashes=%+v", len(fullJSON), len(slimJSON), res.hashes)
 	}
 	t.Logf("SSE single-frame slimming: full=%d B (%.1f KiB) -> slim=%d B (%.1f KiB), saved=%d B (-%.1f%%)",
 		len(fullJSON), float64(len(fullJSON))/1024,
@@ -731,6 +732,332 @@ func TestSSESlimEndedWorkerIndexPayloadAndCoalescing(t *testing.T) {
 	if v6.EndedWorkerIndexUnchanged || len(v6.EndedWorkerIndex) != 0 {
 		t.Fatalf("f6 after archive cleared expected unchanged=false len=0, got unchanged=%v len=%d",
 			v6.EndedWorkerIndexUnchanged, len(v6.EndedWorkerIndex))
+	}
+}
+
+func TestSSESlimTopicsThreadsAndColdThreadCompaction(t *testing.T) {
+	t.Parallel()
+
+	srv, sp, _, _, ts := newBroadcasterTestServer(t, 2*time.Millisecond, 10*time.Second)
+	t.Cleanup(func() { sp.closeReadDB() })
+
+	now := sp.now()
+	sp.mu.Lock()
+	sp.st.Threads[mainThread] = &Thread{ID: mainThread, Title: "Main", LastAt: now}
+
+	// Seed 40 historical cold topics (>48h old, outside visible notebook window and chat tail)
+	// each with historical ended workers so they project into v.Threads via 14d cold recall.
+	var coldEntries []*Entry
+	for i := 0; i < 40; i++ {
+		tp := fmt.Sprintf("cold-project-%02d", i)
+		baseAt := now.Add(-time.Duration(48+i*2) * time.Hour)
+		root := &Entry{
+			ID: sp.st.nextID("e"), Thread: mainThread, Role: "user",
+			Text: fmt.Sprintf("Kick off %s analysis", tp), Topic: tp, At: baseAt,
+		}
+		mid := &Entry{
+			ID: sp.st.nextID("e"), Thread: mainThread, Role: "collie",
+			Text: fmt.Sprintf("Running workers for %s", tp), Topic: tp, At: baseAt.Add(time.Minute),
+			Re: &Quote{Entry: root.ID},
+		}
+		last := &Entry{
+			ID: sp.st.nextID("e"), Thread: mainThread, Role: "collie",
+			Text: fmt.Sprintf("Wrapped up %s cleanly", tp), Topic: tp, At: baseAt.Add(2 * time.Minute),
+			Re: &Quote{Entry: mid.ID},
+		}
+		coldEntries = append(coldEntries, root, mid, last)
+
+		// 6 historical workers (>24h ended, not in /api/super snapshot) per cold topic.
+		for j := 0; j < 6; j++ {
+			wn := fmt.Sprintf("wk-old-%02d-%02d", i, j)
+			endedAt := baseAt.Add(time.Duration(j+1) * time.Minute)
+			sp.st.Workers[wn] = &Worker{
+				Name: wn, Label: fmt.Sprintf("Old %02d-%02d", i, j), Kind: "codex",
+				Status: "done", Ended: true, Session: fmt.Sprintf("s-old-%02d-%02d", i, j),
+				Thread: mainThread, Topic: tp, OriginEntry: root.ID, CreatedBy: routerName,
+				CreatedAt: endedAt.Add(-time.Minute), EndedAt: endedAt, ReportAt: endedAt,
+			}
+		}
+	}
+	// Attach one recently ended worker (<6h, present in /api/super) to cold-project-00
+	// so we verify cold compaction preserves snapshot-visible worker links while pruning old ones.
+	recentEndedAt := now.Add(-2 * time.Hour)
+	sp.st.Workers["wk-recent-cold-link"] = &Worker{
+		Name: "wk-recent-cold-link", Label: "Recent Cold Followup", Kind: "claude",
+		Status: "done", Ended: true, Session: "s-recent-cold", Thread: mainThread,
+		Topic: "cold-project-00", CreatedBy: routerName,
+		CreatedAt: recentEndedAt.Add(-5 * time.Minute), EndedAt: recentEndedAt, ReportAt: recentEndedAt,
+	}
+
+	// Persist cold entries to SQLite, then fill in-memory window with 220 fresh chat entries
+	// so cold topics are strictly off-window and recalled via 14d SQLite cold recall.
+	sp.st.Entries = append(sp.st.Entries, coldEntries...)
+	sp.changedLocked()
+	sp.mu.Unlock()
+	if err := sp.flushErr(); err != nil {
+		t.Fatalf("flush cold entries: %v", err)
+	}
+	sp.mu.Lock()
+	sp.st.Entries = nil
+
+	// Active visible topics (within 24h & tail window) + active workers.
+	for i := 0; i < 6; i++ {
+		tp := fmt.Sprintf("active-topic-%02d", i)
+		e1 := sp.addEntryLocked("user", mainThread, fmt.Sprintf("Discuss %s details", tp), "", "")
+		e1.Topic = tp
+		e1.At = now.Add(-time.Duration(30-i) * time.Minute)
+		e2 := sp.addEntryLocked("collie", mainThread, fmt.Sprintf("Working on %s", tp), "", "")
+		e2.Topic = tp
+		e2.Re = &Quote{Entry: e1.ID}
+		e2.At = now.Add(-time.Duration(25-i) * time.Minute)
+		e3 := sp.addEntryLocked("collie", mainThread, fmt.Sprintf("Milestone ready for %s", tp), "", "")
+		e3.Topic = tp
+		e3.Re = &Quote{Entry: e2.ID}
+		e3.At = now.Add(-time.Duration(20-i) * time.Minute)
+	}
+	// Pad tail entries past superTopicsMinTail (200) so cold threads stay strictly outside v.Entries.
+	for i := 0; i < 205; i++ {
+		e := sp.addEntryLocked("user", mainThread, fmt.Sprintf("Tail chatter %03d", i), "", "")
+		e.Topic = "active-topic-00"
+		e.At = now.Add(-time.Duration(205-i) * time.Second)
+	}
+	// Add an in-window warm thread (2 untagged user messages inside v.Entries, NOT visible in notebook -> stays in v.Threads, overlaps v.Entries).
+	warmRoot := sp.addEntryLocked("user", mainThread, "Quick untagged follow-up 1", "", "")
+	warmRoot.At = now.Add(-5 * time.Second)
+	warmReply := sp.addEntryLocked("user", mainThread, "Quick untagged follow-up 2", "", "")
+	warmReply.Re = &Quote{Entry: warmRoot.ID}
+	warmReply.At = now.Add(-4 * time.Second)
+	sp.st.Workers["wk-live-sse"] = &Worker{
+		Name: "wk-live-sse", Label: "Live Worker", Kind: "codex", Status: "working",
+		PaneID: "w1:p1", Session: "s-live-sse", Thread: mainThread, Topic: "active-topic-00",
+		CreatedBy: routerName, CreatedAt: now.Add(-10 * time.Minute),
+	}
+	// Seed enough recent ended workers to populate EndedWorkerIndex as well.
+	for i := 0; i < 25; i++ {
+		wn := fmt.Sprintf("wk-ended-idx-%02d", i)
+		ea := now.Add(-time.Duration(30+i) * time.Minute)
+		sp.st.Workers[wn] = &Worker{
+			Name: wn, Label: fmt.Sprintf("Ended %02d", i), Kind: "claude",
+			Status: "done", Ended: true, Session: fmt.Sprintf("s-ei-%02d", i),
+			Thread: mainThread, Topic: "active-topic-01", CreatedBy: routerName,
+			CreatedAt: ea.Add(-time.Minute), EndedAt: ea, ReportAt: ea,
+		}
+	}
+	sp.changedLocked()
+	sp.mu.Unlock()
+	if err := sp.flushErr(); err != nil {
+		t.Fatalf("flush warm entries: %v", err)
+	}
+
+	// 1) GET /api/super returns full contract (never *_unchanged) with compacted cold threads.
+	reqSuper := httptest.NewRequest(http.MethodGet, "/api/super", nil)
+	reqSuper.Header.Set("Authorization", "Bearer tok")
+	recSuper := httptest.NewRecorder()
+	srv.Routes().ServeHTTP(recSuper, reqSuper)
+	if recSuper.Code != http.StatusOK {
+		t.Fatalf("GET /api/super status=%d body=%s", recSuper.Code, recSuper.Body.String())
+	}
+	var httpView superView
+	if err := json.Unmarshal(recSuper.Body.Bytes(), &httpView); err != nil {
+		t.Fatalf("decode GET /api/super: %v", err)
+	}
+	if httpView.TopicsUnchanged || httpView.ThreadsUnchanged || httpView.EndedWorkerIndexUnchanged {
+		t.Fatalf("GET /api/super must never set *_unchanged flags: topics=%v threads=%v ended=%v",
+			httpView.TopicsUnchanged, httpView.ThreadsUnchanged, httpView.EndedWorkerIndexUnchanged)
+	}
+	if len(httpView.Topics) < 6 || len(httpView.Threads) < 40 || len(httpView.EndedWorkerIndex) == 0 {
+		t.Fatalf("unexpected fixture counts: topics=%d threads=%d endedIdx=%d",
+			len(httpView.Topics), len(httpView.Threads), len(httpView.EndedWorkerIndex))
+	}
+
+	// Verify cold thread compaction vs warm overlapping thread preservation.
+	var cold0, cold1, warm *SuperTopicView
+	for i := range httpView.Threads {
+		th := &httpView.Threads[i]
+		switch {
+		case th.Topic == "cold-project-00":
+			cold0 = th
+		case th.Topic == "cold-project-01":
+			cold1 = th
+		case th.RootID == warmRoot.ID:
+			warm = th
+		}
+	}
+	if cold0 == nil || cold1 == nil || warm == nil {
+		t.Fatalf("missing expected threads: cold0=%v cold1=%v warm=%v", cold0 != nil, cold1 != nil, warm != nil)
+	}
+	if len(warm.EntryIDs) != 2 || len(warm.ParentIDs) == 0 {
+		t.Fatalf("warm overlapping thread must retain entry_ids and parent_ids: %+v", warm)
+	}
+	if len(cold1.EntryIDs) != 0 || len(cold1.ParentIDs) != 0 || len(cold1.WorkerReports) != 0 || cold1.MissingRoot != nil {
+		t.Fatalf("cold non-overlapping thread should prune off-window fields: %+v", cold1)
+	}
+	if len(cold1.Workers) != 0 || len(cold1.WorkerLinks) != 0 || !cold1.WorkerLinksTrimmed {
+		t.Fatalf("cold thread without snapshot workers should prune workers/worker_links and set WorkerLinksTrimmed=true: %+v", cold1)
+	}
+	if cold1.FocusID != "" {
+		t.Fatalf("cold thread with focus_id==latest_id should omit redundant focus_id, got %q", cold1.FocusID)
+	}
+	if cold1.RootID == "" || cold1.LatestID == "" || cold1.Title == "" || cold1.TotalCount < 2 {
+		t.Fatalf("cold thread must keep core identity/search fields: %+v", cold1)
+	}
+	// cold0 has one recently ended worker present in /api/super -> MUST be preserved while 6 old workers pruned!
+	if len(cold0.Workers) != 1 || cold0.Workers[0] != "wk-recent-cold-link" || len(cold0.WorkerLinks) != 1 || !cold0.WorkerLinksTrimmed {
+		t.Fatalf("cold0 should keep only snapshot-visible worker wk-recent-cold-link: workers=%v links=%v trimmed=%v",
+			cold0.Workers, cold0.WorkerLinks, cold0.WorkerLinksTrimmed)
+	}
+
+	// Verify /api/super/topics/view still returns COMPLETE untrimmed workers/links for cold1 (no cache mutation).
+	reqView := httptest.NewRequest(http.MethodGet, "/api/super/topics/view?entry="+cold1.RootID, nil)
+	reqView.Header.Set("Authorization", "Bearer tok")
+	recView := httptest.NewRecorder()
+	srv.Routes().ServeHTTP(recView, reqView)
+	if recView.Code != http.StatusOK {
+		t.Fatalf("GET /api/super/topics/view status=%d body=%s", recView.Code, recView.Body.String())
+	}
+	var detail struct {
+		Topic SuperTopicView `json:"topic"`
+	}
+	if err := json.Unmarshal(recView.Body.Bytes(), &detail); err != nil {
+		t.Fatalf("decode topics/view: %v", err)
+	}
+	if len(detail.Topic.Workers) != 6 || len(detail.Topic.WorkerLinks) != 6 || detail.Topic.WorkerLinksTrimmed {
+		t.Fatalf("topics/view must return complete untrimmed workers/links for cold1: workers=%d links=%d trimmed=%v",
+			len(detail.Topic.Workers), len(detail.Topic.WorkerLinks), detail.Topic.WorkerLinksTrimmed)
+	}
+
+	// 2) Verify marshalSuperViewWithSlim produces fullJSON byte-for-byte identical to json.Marshal(sv).
+	sv := srv.superStateWithLive(nil)
+	wantFull, err := json.Marshal(sv)
+	if err != nil {
+		t.Fatalf("json.Marshal(sv): %v", err)
+	}
+	marshaled, _, _, _, err := marshalSuperViewWithSlim(sv, nil, nil, "")
+	if err != nil {
+		t.Fatalf("marshalSuperViewWithSlim: %v", err)
+	}
+	if !bytes.Equal(marshaled.fullJSON, wantFull) {
+		t.Fatalf("fullJSON mismatch vs json.Marshal(sv): got %dB want %dB", len(marshaled.fullJSON), len(wantFull))
+	}
+	if marshaled.hashes.topics == "" || marshaled.hashes.threads == "" || marshaled.hashes.endedWorker == "" {
+		t.Fatalf("expected all 3 section hashes non-empty: %+v", marshaled.hashes)
+	}
+
+	// 3) End-to-end SSE test covering:
+	//    - Frame 1 (initial): full topics + threads + ended_worker_index
+	//    - Frame 2 (worker status flip): all 3 stripped (*_unchanged: true)
+	//    - Frame 3 (chat message changes topics only): mixed frame (fresh topics, threads_unchanged + ended_worker_index_unchanged)
+	//    - Frame 4 (?super_etag dedup): skips initial push, then receives all-3-unchanged slim frame
+	//    - Frame 5 (clear all topics/threads/ended): emits neither arrays nor *_unchanged flags
+	bc := srv.broadcaster()
+	bc.coalesceInterval = -1 // immediate flush for deterministic test
+	frames, cancel := startSSETestReader(t, ts.URL+"/api/super/events", "tok")
+	defer cancel()
+
+	f1 := waitSSEFrame(t, frames, 3*time.Second, func(f sseFrame) bool { return f.event == "super" }, "initial full frame")
+	var v1 superView
+	if err := json.Unmarshal([]byte(f1.data), &v1); err != nil {
+		t.Fatalf("unmarshal f1: %v", err)
+	}
+	if v1.TopicsUnchanged || v1.ThreadsUnchanged || v1.EndedWorkerIndexUnchanged || len(v1.Topics) < 6 || len(v1.Threads) < 40 {
+		t.Fatalf("f1 expected full snapshot: topics=%d(%v) threads=%d(%v) ended=%d(%v)",
+			len(v1.Topics), v1.TopicsUnchanged, len(v1.Threads), v1.ThreadsUnchanged, len(v1.EndedWorkerIndex), v1.EndedWorkerIndexUnchanged)
+	}
+
+	// Frame 2: steady-state active worker heartbeat/status transition (working -> waiting)
+	//          keeps ActiveWorkers identical -> ALL 3 sections stripped (*_unchanged: true)!
+	sp.mu.Lock()
+	sp.st.Workers["wk-live-sse"].Status = "waiting"
+	sp.changedLocked()
+	sp.mu.Unlock()
+	f2 := waitSSEFrame(t, frames, 3*time.Second, func(f sseFrame) bool {
+		return f.event == "super" && strings.Contains(f.data, `"status":"waiting"`)
+	}, "steady-state slim frame")
+	var v2 superView
+	if err := json.Unmarshal([]byte(f2.data), &v2); err != nil {
+		t.Fatalf("unmarshal f2: %v", err)
+	}
+	if !v2.TopicsUnchanged || !v2.ThreadsUnchanged || !v2.EndedWorkerIndexUnchanged {
+		t.Fatalf("f2 expected all 3 *_unchanged=true: topics=%v threads=%v ended=%v",
+			v2.TopicsUnchanged, v2.ThreadsUnchanged, v2.EndedWorkerIndexUnchanged)
+	}
+	if len(v2.Topics) != 0 || len(v2.Threads) != 0 || len(v2.EndedWorkerIndex) != 0 {
+		t.Fatalf("f2 slim frame must omit unchanged arrays: topics=%d threads=%d ended=%d",
+			len(v2.Topics), len(v2.Threads), len(v2.EndedWorkerIndex))
+	}
+	t.Logf("SSE 3-section slimming: f1(full)=%d B -> f2(slim)=%d B (-%.1f%%)",
+		len(f1.data), len(f2.data), 100*float64(len(f1.data)-len(f2.data))/float64(len(f1.data)))
+
+	// Frame 3: chat message in active-topic-00 changes Topics ONLY -> mixed incremental frame!
+	sp.mu.Lock()
+	em := sp.addEntryLocked("collie", mainThread, "mixed-frame-topic-update", "", "")
+	em.Topic = "active-topic-00"
+	sp.changedLocked()
+	sp.mu.Unlock()
+	f3 := waitSSEFrame(t, frames, 3*time.Second, func(f sseFrame) bool {
+		return f.event == "super" && strings.Contains(f.data, "mixed-frame-topic-update")
+	}, "mixed partial slim frame")
+	var v3 superView
+	if err := json.Unmarshal([]byte(f3.data), &v3); err != nil {
+		t.Fatalf("unmarshal f3: %v", err)
+	}
+	if v3.TopicsUnchanged || len(v3.Topics) < 6 {
+		t.Fatalf("f3 expected fresh topics (unchanged=false, len>=6), got unchanged=%v len=%d", v3.TopicsUnchanged, len(v3.Topics))
+	}
+	if !v3.ThreadsUnchanged || len(v3.Threads) != 0 || !v3.EndedWorkerIndexUnchanged || len(v3.EndedWorkerIndex) != 0 {
+		t.Fatalf("f3 expected threads & ended_worker_index unchanged=true: threads=%v(%d) ended=%v(%d)",
+			v3.ThreadsUnchanged, len(v3.Threads), v3.EndedWorkerIndexUnchanged, len(v3.EndedWorkerIndex))
+	}
+
+	// Frame 4: ?super_etag dedup reconnect skips initial push, then receives all-3-unchanged slim frame.
+	dedupFrames, dedupCancel := startSSETestReader(t, ts.URL+"/api/super/events?super_etag="+f3.id, "tok")
+	defer dedupCancel()
+	select {
+	case unexpected := <-dedupFrames:
+		t.Fatalf("expected matching ?super_etag to skip initial frame, got %s", unexpected.event)
+	case <-time.After(100 * time.Millisecond):
+	}
+	sp.mu.Lock()
+	sp.st.Workers["wk-live-sse"].Status = "working"
+	sp.changedLocked()
+	sp.mu.Unlock()
+	f4 := waitSSEFrame(t, dedupFrames, 3*time.Second, func(f sseFrame) bool { return f.event == "super" }, "dedup slim frame")
+	var v4 superView
+	if err := json.Unmarshal([]byte(f4.data), &v4); err != nil {
+		t.Fatalf("unmarshal f4: %v", err)
+	}
+	if !v4.TopicsUnchanged || !v4.ThreadsUnchanged || !v4.EndedWorkerIndexUnchanged {
+		t.Fatalf("f4 post-dedup expected all 3 unchanged=true: topics=%v threads=%v ended=%v",
+			v4.TopicsUnchanged, v4.ThreadsUnchanged, v4.EndedWorkerIndexUnchanged)
+	}
+
+	// Frame 5: Clearing topics, threads, and ended workers -> must omit arrays AND *_unchanged=false.
+	sp.mu.Lock()
+	sp.st.Entries = nil
+	if sp.db != nil {
+		_, _ = sp.db.Exec(`DELETE FROM entries`)
+	}
+	for k, w := range sp.st.Workers {
+		if w != nil && w.Ended {
+			delete(sp.st.Workers, k)
+		}
+	}
+	sp.st.ChatRevision++
+	sp.st.Workers["wk-live-sse"].Topic = ""
+	sp.st.Workers["wk-live-sse"].Status = "cleared-state"
+	sp.changedLocked()
+	sp.mu.Unlock()
+	f5 := waitSSEFrame(t, frames, 3*time.Second, func(f sseFrame) bool {
+		return f.event == "super" && strings.Contains(f.data, "cleared-state")
+	}, "cleared sections frame")
+	var v5 superView
+	if err := json.Unmarshal([]byte(f5.data), &v5); err != nil {
+		t.Fatalf("unmarshal f5: %v", err)
+	}
+	if v5.TopicsUnchanged || v5.ThreadsUnchanged || v5.EndedWorkerIndexUnchanged ||
+		len(v5.Topics) != 0 || len(v5.Threads) != 0 || len(v5.EndedWorkerIndex) != 0 {
+		t.Fatalf("f5 after clear expected empty & unchanged=false: topics=%d(%v) threads=%d(%v) ended=%d(%v)",
+			len(v5.Topics), v5.TopicsUnchanged, len(v5.Threads), v5.ThreadsUnchanged, len(v5.EndedWorkerIndex), v5.EndedWorkerIndexUnchanged)
 	}
 }
 

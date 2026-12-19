@@ -905,7 +905,8 @@ func (s *Server) streamState(w http.ResponseWriter, r *http.Request) {
 
 	skipSuperETag := strings.TrimSpace(r.URL.Query().Get("super_etag"))
 	skipStateETag := strings.TrimSpace(r.URL.Query().Get("state_etag"))
-	var lastSuperETag, lastStateETag, lastQuota, lastEndedIdxHash string
+	var lastSuperETag, lastStateETag, lastQuota string
+	var lastHashes superSectionHashes
 	var hasSentSuper bool
 	var lastSeq uint64
 	beat := time.NewTicker(15 * time.Second)
@@ -917,14 +918,14 @@ func (s *Server) streamState(w http.ResponseWriter, r *http.Request) {
 			if snap.hasSuper && snap.superETag != lastSuperETag {
 				if skipSuperETag != "" && matchesIfNoneMatch(skipSuperETag, snap.superETag) {
 					lastSuperETag = snap.superETag
-					lastEndedIdxHash = snap.endedWorkerIndexHash
+					lastHashes = snap.superHashes
 					hasSentSuper = true
 					skipSuperETag = ""
 				} else {
 					skipSuperETag = ""
-					payload := selectSSESuperPayload(snap, hasSentSuper, lastEndedIdxHash)
+					payload := selectSSESuperPayload(snap, hasSentSuper, lastHashes)
 					lastSuperETag = snap.superETag
-					lastEndedIdxHash = snap.endedWorkerIndexHash
+					lastHashes = snap.superHashes
 					hasSentSuper = true
 					if sse.sendWithID(snap.superETag, "super", payload) != nil {
 						return

@@ -3492,6 +3492,18 @@
     // revisions after the first live snapshot has established the baseline.
     const revision = s.chat_revision || 0, previous = sup.chat_revision || 0;
     if (liveSuperSynced && revision < previous) return sup;
+    if (!Array.isArray(s.topics)) {
+      s.topics = (s.topics_unchanged && Array.isArray(sup?.topics)) ? sup.topics : [];
+    }
+    delete s.topics_unchanged;
+    if (!Array.isArray(s.threads)) {
+      s.threads = (s.threads_unchanged && Array.isArray(sup?.threads)) ? sup.threads : [];
+    }
+    delete s.threads_unchanged;
+    if (!Array.isArray(s.ended_worker_index)) {
+      s.ended_worker_index = (s.ended_worker_index_unchanged && Array.isArray(sup?.ended_worker_index)) ? sup.ended_worker_index : [];
+    }
+    delete s.ended_worker_index_unchanged;
     if (!opts?.hydrating && (liveSuperSynced || hydratedFromCache) && revision !== previous) {
       reconcileChatDeletion(s);
       if (typeof pendingChatDelete !== "undefined" && pendingChatDelete && !pendingChatDelete.committed && Array.isArray(s.deleted_entries) && s.deleted_entries.length) {
@@ -3554,11 +3566,7 @@
       delete s.pinned_topics;
     }
     s.entries ||= []; s.workers ||= [];
-    if (!Array.isArray(s.ended_worker_index)) {
-      s.ended_worker_index = (s.ended_worker_index_unchanged && Array.isArray(sup?.ended_worker_index)) ? sup.ended_worker_index : [];
-    }
-    delete s.ended_worker_index_unchanged;
-    s.pending ||= []; s.pinned = Array.isArray(s.pinned) ? s.pinned : []; s.topics = Array.isArray(s.topics) ? s.topics : []; s.router ||= { status: "asleep" };
+    s.pending ||= []; s.pinned = Array.isArray(s.pinned) ? s.pinned : []; s.router ||= { status: "asleep" };
     s.msg_states = (s.msg_states && typeof s.msg_states === "object" && !Array.isArray(s.msg_states)) ? s.msg_states : {};
     // Migrate legacy kind="later" pending items into pinned.
     if (s.pending.some((p) => p?.kind === "later")) {

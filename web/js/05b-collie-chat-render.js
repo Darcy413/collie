@@ -865,7 +865,7 @@
         return "gal:" + node.dataset.gallerySig;
       }
       if (node.classList?.contains?.("rv-html-card") && node.dataset?.rvHash) {
-        if (isLive && node.dataset.rvMountedHash !== node.dataset.rvHash && node.dataset.rvMounting !== node.dataset.rvHash) return "";
+        if (isLive && node.dataset.rvMountedHash !== node.dataset.rvHash && node.dataset.rvMounting !== node.dataset.rvHash && node.dataset.rvDeferredHash !== node.dataset.rvHash) return "";
         return "html:" + node.dataset.rvHash;
       }
       if (node.classList?.contains?.("decision-wrap") && node.dataset?.decision) {

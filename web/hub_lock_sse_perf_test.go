@@ -41,6 +41,8 @@ function verifyBundle(label, appSrc, panelsSrc) {
     "    buildCollieSessionFilter,",
     "    collectSearchableTasks,",
     "    resolveInlineWorker,",
+    "    computeReplyThreads,",
+    "    computeWorkerThreadMap,",
     "  };",
   ].join("\n");
   const injectedApp = appSrc.slice(0, bootPos) + expose + "\n" + appSrc.slice(idxEnd);
@@ -161,60 +163,117 @@ function verifyBundle(label, appSrc, panelsSrc) {
   T.setExt([{ id: "ext-1", session: "sess-arch-1", title: "ordinary", live: false }]);
   T.setHist([{ id: "h-1", name: "wk-arch-1", session: "sess-arch-1", kind: "claude", ended: nowIso }]);
 
-  // 1) Initial full snapshot populates ended_worker_index.
+  const initialTopics = [
+    {
+      root_id: "e1", latest_id: "e3", latest_at: nowIso, latest_role: "collie",
+      topic: "alpha-topic", title: "Alpha Topic", preview: "Status update",
+      total_count: 3, reply_count: 2, entry_ids: ["e1", "e2", "e3"],
+      workers: ["wk-live-1"], worker_links: { "wk-live-1": { entry_id: "e2", mention_at: nowIso, structured: true, owns: true, topic_match: true } },
+    },
+  ];
+  const initialThreads = [
+    {
+      root_id: "e100", latest_id: "e102", latest_at: nowIso, latest_role: "collie",
+      topic: "cold-archive", title: "Cold Archive", preview: "Historical summary",
+      total_count: 3, reply_count: 2, worker_links_trimmed: true,
+      workers: ["wk-arch-1"], worker_links: { "wk-arch-1": { entry_id: "e102", mention_at: nowIso, structured: true, owns: true, topic_match: true } },
+    },
+  ];
+
+  // 1) Initial full snapshot populates topics, threads, and ended_worker_index.
   T.normSup({
     router: { status: "idle", alive: true },
     entries: [],
     workers: topWorkers,
+    topics: initialTopics,
+    threads: initialThreads,
     ended_worker_index: initialIndex,
     ended_workers_total: 16,
     ended_workers_omitted: 1,
-    pending: [], pinned: [], topics: [],
+    pending: [], pinned: [],
   });
   assert.equal(T.getSup().ended_worker_index.length, 1, label + ": initial ended_worker_index populated");
+  assert.equal(T.getSup().topics.length, 1, label + ": initial topics populated");
+  assert.equal(T.getSup().threads.length, 1, label + ": initial threads populated");
+  const prevTopicsRef = T.getSup().topics;
+  const prevThreadsRef = T.getSup().threads;
+  const emptyEntries = [];
+  const infoBefore = T.computeReplyThreads(emptyEntries);
+  const wtBefore = T.computeWorkerThreadMap();
 
-  // 2) Incremental slim SSE frame (ended_worker_index omitted + ended_worker_index_unchanged: true)
-  //    MUST preserve ended_worker_index, strip the transient flag, and keep all worker lookups intact.
+  // 2) Incremental slim SSE frame (*_unchanged: true for topics, threads, ended_worker_index)
+  //    MUST preserve array references, strip transient flags, keep memo caches hit, and keep all lookups intact.
   const slimApplied = T.normSup({
     router: { status: "idle", alive: true },
     entries: [],
     workers: [{ ...topWorkers[0], status: "idle" }],
+    topics_unchanged: true,
+    threads_unchanged: true,
     ended_worker_index_unchanged: true,
     ended_workers_total: 16,
     ended_workers_omitted: 1,
-    pending: [], pinned: [], topics: [],
+    pending: [], pinned: [],
   });
+  assert.equal(slimApplied.topics, prevTopicsRef, label + ": slim frame preserves topics reference identity");
+  assert.equal(slimApplied.threads, prevThreadsRef, label + ": slim frame preserves threads reference identity");
+  assert.equal("topics_unchanged" in slimApplied, false, label + ": transient topics_unchanged deleted");
+  assert.equal("threads_unchanged" in slimApplied, false, label + ": transient threads_unchanged deleted");
   assert.equal(slimApplied.ended_worker_index.length, 1, label + ": slim frame preserves ended_worker_index");
   assert.equal(slimApplied.ended_worker_index[0].name, "wk-arch-1", label + ": slim frame preserves archived worker entry");
   assert.equal("ended_worker_index_unchanged" in slimApplied, false, label + ": transient unchanged flag deleted before cache persistence");
+  assert.equal(T.computeReplyThreads(emptyEntries).allThreads.has("e100"), true, label + ": cold thread stays indexed after slim frame");
+  assert.equal(T.computeReplyThreads(emptyEntries), infoBefore, label + ": computeReplyThreads memo cache hits when topics/threads refs preserved");
+  assert.equal(T.computeWorkerThreadMap(), wtBefore, label + ": computeWorkerThreadMap memo cache hits when topics/threads refs preserved");
+  assert.equal(T.computeWorkerThreadMap().get("wk-arch-1")?.rootId, "e100", label + ": worker->cold thread link survives slim frame");
   assert.equal(T.allKnownWorkers().length, 2, label + ": allKnownWorkers includes both active and preserved archived worker");
   assert.equal(T.buildCollieSessionFilter().isCollieExternal({ id: "ext-1", session: "sess-arch-1", title: "ordinary" }), true, label + ": sidebar filter stays intact after slim frame");
   assert.equal(T.collectSearchableTasks().some((x) => x.matchSlug === "wk-arch-1"), true, label + ": task search stays intact after slim frame");
   assert.equal(T.resolveInlineWorker("wk-arch-1")?.label, "历史归档任务", label + ": inline worker chip stays intact after slim frame");
   assert.equal(T.getCrewIndex().wordMap.get("wk-arch-1")?.status, "failed", label + ": crew index stays intact after slim frame");
 
+  // 2b) Mixed incremental frame: topics updated, threads & ended_worker_index unchanged.
+  const mixedApplied = T.normSup({
+    router: { status: "idle", alive: true },
+    entries: [],
+    workers: topWorkers,
+    topics: [
+      ...initialTopics,
+      { root_id: "e4", latest_id: "e5", latest_at: nowIso, latest_role: "collie", topic: "beta-topic", title: "Beta Topic", total_count: 2 },
+    ],
+    threads_unchanged: true,
+    ended_worker_index_unchanged: true,
+    pending: [], pinned: [],
+  });
+  assert.equal(mixedApplied.topics.length, 2, label + ": mixed frame updates topics");
+  assert.equal(mixedApplied.threads, prevThreadsRef, label + ": mixed frame preserves threads");
+  assert.equal(mixedApplied.ended_worker_index.length, 1, label + ": mixed frame preserves ended_worker_index");
+
   // 3) Archive-changed full frame replaces ended_worker_index cleanly.
   const updatedApplied = T.normSup({
     router: { status: "idle", alive: true },
     entries: [],
     workers: topWorkers,
+    topics: initialTopics,
+    threads: initialThreads,
     ended_worker_index: [
       ...initialIndex,
       { name: "wk-arch-2", label: "新归档任务", kind: "codex", status: "done", ended: true, session: "sess-arch-2", created_by: "collie", created_at: nowIso, ended_at: nowIso },
     ],
     ended_workers_total: 17,
     ended_workers_omitted: 2,
-    pending: [], pinned: [], topics: [],
+    pending: [], pinned: [],
   });
   assert.equal(updatedApplied.ended_worker_index.length, 2, label + ": full updated frame updates ended_worker_index to 2");
 
-  // 4) Archive-cleared full frame (neither ended_worker_index nor unchanged flag) clears array to [].
+  // 4) Cleared full frame (neither arrays nor unchanged flags) clears all 3 arrays to [].
   const clearedApplied = T.normSup({
     router: { status: "idle", alive: true },
     entries: [],
     workers: topWorkers,
-    pending: [], pinned: [], topics: [],
+    pending: [], pinned: [],
   });
+  assert.equal(clearedApplied.topics.length, 0, label + ": full frame without topics_unchanged clears topics");
+  assert.equal(clearedApplied.threads.length, 0, label + ": full frame without threads_unchanged clears threads");
   assert.equal(clearedApplied.ended_worker_index.length, 0, label + ": full frame without unchanged flag clears stale archive index");
 }
 

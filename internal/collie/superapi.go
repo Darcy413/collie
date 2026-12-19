@@ -248,10 +248,6 @@ type superView struct {
 	Pinned []PinnedItem `json:"pinned"`
 	// PinnedTopics: topic titles/keys manually pinned by the human, preserving pin order.
 	PinnedTopics []string `json:"pinned_topics"`
-	// Topics includes the notebook rows across the entire working set.
-	Topics []SuperTopicView `json:"topics,omitempty"`
-	// Threads carries the remaining conversations for chat and drawer navigation.
-	Threads []SuperTopicView `json:"threads,omitempty"`
 	// WaitingTimers: earliest next_run per topic for active one-shot main-chat timers.
 	WaitingTimers []WaitingTimerView `json:"waiting_timers,omitempty"`
 	// MsgStates maps entry_id -> live lifecycle state (queued | processing | missed)
@@ -293,9 +289,13 @@ type superView struct {
 	// UIPrefs carries Hub-synced whitelisted appearance & copy preferences
 	// (coat palette, thinking phrase style/custom list, delegate button copy).
 	UIPrefs *UIPrefsView `json:"ui_prefs,omitempty"`
-	// Kept at the end of superView so the SSE broadcaster can splice or omit the
-	// rarely-changing archive index in O(1) without a second json.Marshal pass
-	// while keeping fullJSON byte-for-byte identical to json.Marshal(sv).
+	// Kept at the end of superView so the SSE broadcaster can splice or omit
+	// rarely-changing heavy collections in O(1) without a second json.Marshal
+	// pass while keeping fullJSON byte-for-byte identical to json.Marshal(sv).
+	Topics                    []SuperTopicView        `json:"topics,omitempty"`
+	TopicsUnchanged           bool                    `json:"topics_unchanged,omitempty"`
+	Threads                   []SuperTopicView        `json:"threads,omitempty"`
+	ThreadsUnchanged          bool                    `json:"threads_unchanged,omitempty"`
 	EndedWorkerIndex          []EndedWorkerIndexEntry `json:"ended_worker_index,omitempty"`
 	EndedWorkerIndexUnchanged bool                    `json:"ended_worker_index_unchanged,omitempty"`
 }
@@ -750,6 +750,7 @@ func (s *Server) superStateFromLive(ctx context.Context, live map[string]liveAge
 	progress := sp.topicTaskProgress(ctx, taskRefs, groups, h)
 	topicPending := mergeTopicPending(v.Pending, pending7d, now)
 	v.Topics, v.Threads = projectTopicsWithBusy(groups, now, messageState, topicPending, topicBusy, activity, progress)
+	v.Threads = compactColdSuperThreads(v.Threads, v.Entries, v.Workers, v.EndedWorkerIndex)
 	v.Router.QuotaKind = s.resolveRouterQuotaKind(activeRouterKind, effEngineOverrides)
 	if v.Router.ContextWindow <= 0 {
 		if cfgWin := s.resolveConfiguredRouterWindow(activeRouterKind, v.Router.Model, effEngineOverrides, effAskPermissions).effectiveWindow(); cfgWin > 0 {
@@ -1075,7 +1076,8 @@ func (s *Server) superEvents(w http.ResponseWriter, r *http.Request) {
 	defer unsub()
 
 	skipSuperETag := strings.TrimSpace(r.URL.Query().Get("super_etag"))
-	var lastSuperETag, lastEndedIdxHash string
+	var lastSuperETag string
+	var lastHashes superSectionHashes
 	var hasSentSuper bool
 	var lastSeq uint64
 	beat := time.NewTicker(15 * time.Second)
@@ -1087,14 +1089,14 @@ func (s *Server) superEvents(w http.ResponseWriter, r *http.Request) {
 			if snap.hasSuper && snap.superETag != lastSuperETag {
 				if skipSuperETag != "" && matchesIfNoneMatch(skipSuperETag, snap.superETag) {
 					lastSuperETag = snap.superETag
-					lastEndedIdxHash = snap.endedWorkerIndexHash
+					lastHashes = snap.superHashes
 					hasSentSuper = true
 					skipSuperETag = ""
 				} else {
 					skipSuperETag = ""
-					payload := selectSSESuperPayload(snap, hasSentSuper, lastEndedIdxHash)
+					payload := selectSSESuperPayload(snap, hasSentSuper, lastHashes)
 					lastSuperETag = snap.superETag
-					lastEndedIdxHash = snap.endedWorkerIndexHash
+					lastHashes = snap.superHashes
 					hasSentSuper = true
 					if sse.sendWithID(snap.superETag, "super", payload) != nil {
 						return

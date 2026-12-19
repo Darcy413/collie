@@ -6456,6 +6456,18 @@
     // revisions after the first live snapshot has established the baseline.
     const revision = s.chat_revision || 0, previous = sup.chat_revision || 0;
     if (liveSuperSynced && revision < previous) return sup;
+    if (!Array.isArray(s.topics)) {
+      s.topics = (s.topics_unchanged && Array.isArray(sup?.topics)) ? sup.topics : [];
+    }
+    delete s.topics_unchanged;
+    if (!Array.isArray(s.threads)) {
+      s.threads = (s.threads_unchanged && Array.isArray(sup?.threads)) ? sup.threads : [];
+    }
+    delete s.threads_unchanged;
+    if (!Array.isArray(s.ended_worker_index)) {
+      s.ended_worker_index = (s.ended_worker_index_unchanged && Array.isArray(sup?.ended_worker_index)) ? sup.ended_worker_index : [];
+    }
+    delete s.ended_worker_index_unchanged;
     if (!opts?.hydrating && (liveSuperSynced || hydratedFromCache) && revision !== previous) {
       reconcileChatDeletion(s);
       if (typeof pendingChatDelete !== "undefined" && pendingChatDelete && !pendingChatDelete.committed && Array.isArray(s.deleted_entries) && s.deleted_entries.length) {
@@ -6518,11 +6530,7 @@
       delete s.pinned_topics;
     }
     s.entries ||= []; s.workers ||= [];
-    if (!Array.isArray(s.ended_worker_index)) {
-      s.ended_worker_index = (s.ended_worker_index_unchanged && Array.isArray(sup?.ended_worker_index)) ? sup.ended_worker_index : [];
-    }
-    delete s.ended_worker_index_unchanged;
-    s.pending ||= []; s.pinned = Array.isArray(s.pinned) ? s.pinned : []; s.topics = Array.isArray(s.topics) ? s.topics : []; s.router ||= { status: "asleep" };
+    s.pending ||= []; s.pinned = Array.isArray(s.pinned) ? s.pinned : []; s.router ||= { status: "asleep" };
     s.msg_states = (s.msg_states && typeof s.msg_states === "object" && !Array.isArray(s.msg_states)) ? s.msg_states : {};
     // Migrate legacy kind="later" pending items into pinned.
     if (s.pending.some((p) => p?.kind === "later")) {
@@ -20651,7 +20659,7 @@
         return "gal:" + node.dataset.gallerySig;
       }
       if (node.classList?.contains?.("rv-html-card") && node.dataset?.rvHash) {
-        if (isLive && node.dataset.rvMountedHash !== node.dataset.rvHash && node.dataset.rvMounting !== node.dataset.rvHash) return "";
+        if (isLive && node.dataset.rvMountedHash !== node.dataset.rvHash && node.dataset.rvMounting !== node.dataset.rvHash && node.dataset.rvDeferredHash !== node.dataset.rvHash) return "";
         return "html:" + node.dataset.rvHash;
       }
       if (node.classList?.contains?.("decision-wrap") && node.dataset?.decision) {
@@ -48137,7 +48145,8 @@
     });
     return { headers, rows, colCount, capped };
   }
-  async function fetchHtmlFile(path, tries = fileTries(), relQS = "") {
+  async function fetchHtmlFile(path, tries = fileTries(), relQS = "", opts = null) {
+    const maxAutoBytes = opts && opts.maxAutoBytes > 0 ? opts.maxAutoBytes : 0;
     for (const m of tries) {
       const q = `/api/file?path=${encodeURIComponent(path)}${m ? "&machine=" + encodeURIComponent(m) : ""}&as=html${relQS}`;
       const r = routeReq(q);
@@ -48151,12 +48160,26 @@
         continue;
       }
       if (!res.ok) { let e = {}; try { e = await res.json(); } catch {} throw new Error(e.error || tx("file.cantOpenHtml", "打不开这个 HTML 文件")); }
+      const hdrSize = +res.headers?.get?.("X-File-Size") || 0;
+      const displayPath = filePathHeader(res, "X-File-Path") || path;
+      const resolvedPath = filePathHeader(res);
+      if (maxAutoBytes > 0 && hdrSize > maxAutoBytes) {
+        try { res.body?.cancel?.(); } catch {}
+        return {
+          kind: "html",
+          size: hdrSize,
+          path: displayPath,
+          resolvedPath,
+          deferred: true,
+          machine: m,
+        };
+      }
       const htmlText = await res.text();
       return {
         kind: "html",
-        size: +res.headers.get("X-File-Size") || new Blob([htmlText]).size,
-        path: filePathHeader(res, "X-File-Path") || path,
-        resolvedPath: filePathHeader(res),
+        size: hdrSize || (typeof Blob === "function" ? new Blob([htmlText]).size : htmlText.length),
+        path: displayPath,
+        resolvedPath,
         htmlText,
         machine: m,
       };
@@ -64434,8 +64457,12 @@
   }
   const htmlFileCache = new Map();
   const htmlFileInflight = new Map();
+  const htmlFileDeferredSizes = new Map();
   const HTML_FILE_CACHE_MAX = 40;
   const HTML_FILE_CACHE_TTL_MS = 60000;
+  const HTML_LARGE_INLINE_BYTES = 512 * 1024;
+  const HTML_FILE_DWELL_MS = 140;
+  const HTML_FILE_SCROLL_IDLE_MS = 200;
   const rvHeightCache = new Map();
   const RV_HEIGHT_CACHE_MAX = 200;
   const htmlCardFrames = new Map();
@@ -64872,15 +64899,48 @@
     if (/<\/html>/i.test(out)) return out.replace(/<\/html>/i, bridge + "</html>");
     return out + bridge;
   }
-  async function getCachedHtmlFile(path) {
+  function fmtHtmlCardSize(bytes) {
+    const n = Number(bytes) || 0;
+    if (n >= 1048576) return (n / 1048576).toFixed(1) + " MB";
+    if (n >= 1024) return Math.round(n / 1024) + " KB";
+    return n > 0 ? n + " B" : "";
+  }
+  function rememberDeferredHtmlSize(path, size) {
+    if (!path || !(size > 0)) return;
+    if (htmlFileDeferredSizes.size >= 64 && !htmlFileDeferredSizes.has(path)) {
+      const oldest = htmlFileDeferredSizes.keys().next().value;
+      if (oldest !== undefined) htmlFileDeferredSizes.delete(oldest);
+    }
+    htmlFileDeferredSizes.set(path, size);
+  }
+  function deferLargeHtmlCard(card, stage, title, size) {
+    if (!card || !stage) return;
+    const hash = card.dataset?.rvHash || "";
+    const szText = fmtHtmlCardSize(size);
+    const meta = szText ? `${title} · ${szText}` : title;
+    const actLabel = tx("rv.htmlTapPreview", "点击加载内联预览");
+    card.classList.remove("is-pending", "is-error", "is-ready");
+    card.classList.add("is-deferred");
+    card.dataset.rvDeferredHash = hash;
+    if (size > 0) card.dataset.rvDeferredSize = String(size);
+    delete card.dataset.rvMounting;
+    stage.innerHTML = `<button type="button" class="rv-html-defer" data-rv-load-html aria-label="${esc(tx("rv.htmlTapPreviewAria", "加载 {name} 的内联预览", { name: title }))}"><span class="rv-html-defer-ico" aria-hidden="true">${ICON_RV_VISUAL}</span><span class="rv-html-defer-act">${esc(actLabel)}</span><span class="rv-html-defer-meta">${esc(meta)}</span></button>`;
+  }
+  async function getCachedHtmlFile(path, opts = null) {
+    const maxAutoBytes = opts && opts.maxAutoBytes > 0 ? opts.maxAutoBytes : 0;
     const now = Date.now();
     const hit = htmlFileCache.get(path);
     if (hit && now - hit.at < HTML_FILE_CACHE_TTL_MS) return hit.data;
-    let p = htmlFileInflight.get(path);
+    const inflightKey = (maxAutoBytes > 0 ? "auto:" : "full:") + path;
+    let p = htmlFileInflight.get(inflightKey);
     if (!p) {
-      p = fetchHtmlFile(path).then((data) => {
-        htmlFileInflight.delete(path);
-        if (data) {
+      p = fetchHtmlFile(path, fileTries(), "", maxAutoBytes > 0 ? { maxAutoBytes } : null).then((data) => {
+        htmlFileInflight.delete(inflightKey);
+        if (data?.deferred) {
+          rememberDeferredHtmlSize(path, data.size);
+          return data;
+        }
+        if (data && typeof data.htmlText === "string") {
           if (htmlFileCache.size >= HTML_FILE_CACHE_MAX) {
             const oldest = htmlFileCache.keys().next().value;
             if (oldest !== undefined) htmlFileCache.delete(oldest);
@@ -64889,10 +64949,10 @@
         }
         return data;
       }).catch((err) => {
-        htmlFileInflight.delete(path);
+        htmlFileInflight.delete(inflightKey);
         throw err;
       });
-      htmlFileInflight.set(path, p);
+      htmlFileInflight.set(inflightKey, p);
     }
     return p;
   }
@@ -64910,6 +64970,7 @@
   }
   function disposeHtmlCard(card) {
     if (!card) return;
+    cancelHtmlDwellTimer(card);
     card._rvMountSeq = (card._rvMountSeq || 0) + 1;
     if (card.dataset) delete card.dataset.rvMounting;
     rvRevealCallbacks?.delete(card);
@@ -64945,10 +65006,11 @@
       }
     }
   }
-  async function mountHtmlCard(card) {
+  async function mountHtmlCard(card, opts = null) {
     if (!card) return;
     const kind = card.dataset?.rvKind;
     if (kind !== "html-file" && kind !== "html-code") return;
+    const force = !!(opts && opts.force);
     const hash = card.dataset.rvHash || "";
     const stage = card.querySelector?.("[data-rv-stage]");
     if (!stage) return;
@@ -64963,23 +65025,52 @@
       }
       return;
     }
+    if (!force && card.dataset.rvDeferredHash === hash && card.classList?.contains("is-deferred")) return;
     if (card.dataset.rvMounting === hash) return;
     const hKey = rvHeightKey(card);
     const prevH = hKey ? rvHeightCache.get(hKey) : 0;
     if (prevH && !stage.style.height) stage.style.height = prevH + "px";
 
     disposeHtmlCard(card);
+    if (force && card.classList?.contains("is-deferred")) {
+      card.classList.remove("is-deferred");
+      card.classList.add("is-pending");
+      delete card.dataset.rvDeferredHash;
+      delete card.dataset.rvDeferredSize;
+      stage.innerHTML = `<div class="rv-html-skeleton" aria-hidden="true"><span>${esc(kind === "html-file" ? tx("file.snapLoading", "加载预览中…") : tx("rv.htmlLoading", "渲染卡片中…"))}</span></div>`;
+    }
     const mountSeq = (card._rvMountSeq = (card._rvMountSeq || 0) + 1);
     card.dataset.rvMounting = hash;
+    const allowDefer = !force && card.dataset.rvRevealed !== "1";
     let rawHtml = "";
     let title = card.dataset.rvTitle || tx("file.htmlPreviewTitle", "HTML 预览");
     if (kind === "html-file") {
       const path = card.dataset.rvPath || "";
       title = baseFileName(path);
+      if (allowDefer) {
+        const knownDef = htmlFileDeferredSizes.get(path);
+        if (knownDef > HTML_LARGE_INLINE_BYTES) {
+          deferLargeHtmlCard(card, stage, title, knownDef);
+          return;
+        }
+        const hit = htmlFileCache.get(path);
+        const hitSize = hit && Date.now() - hit.at < HTML_FILE_CACHE_TTL_MS
+          ? Math.max(hit.data?.size || 0, hit.data?.htmlText?.length || 0)
+          : 0;
+        if (hitSize > HTML_LARGE_INLINE_BYTES) {
+          rememberDeferredHtmlSize(path, hitSize);
+          deferLargeHtmlCard(card, stage, title, hitSize);
+          return;
+        }
+      }
       try {
-        const hf = await getCachedHtmlFile(path);
+        const hf = await getCachedHtmlFile(path, allowDefer ? { maxAutoBytes: HTML_LARGE_INLINE_BYTES } : null);
         if (!card.isConnected || card._rvMountSeq !== mountSeq) {
           if (card.dataset.rvMounting === hash) delete card.dataset.rvMounting;
+          return;
+        }
+        if (hf?.deferred) {
+          deferLargeHtmlCard(card, stage, title, hf.size);
           return;
         }
         if (!hf || typeof hf.htmlText !== "string") {
@@ -64990,6 +65081,12 @@
             stage.style.height = "auto";
           });
           delete card.dataset.rvMounting;
+          return;
+        }
+        const fileSize = Math.max(hf.size || 0, hf.htmlText.length);
+        if (allowDefer && fileSize > HTML_LARGE_INLINE_BYTES) {
+          rememberDeferredHtmlSize(path, fileSize);
+          deferLargeHtmlCard(card, stage, title, fileSize);
           return;
         }
         rawHtml = hf.htmlText;
@@ -65009,6 +65106,10 @@
       }
     } else {
       rawHtml = card.querySelector?.(".rv-source code")?.textContent || "";
+      if (allowDefer && rawHtml.length > HTML_LARGE_INLINE_BYTES) {
+        deferLargeHtmlCard(card, stage, title, rawHtml.length);
+        return;
+      }
     }
     if (!card.isConnected || card._rvMountSeq !== mountSeq) {
       if (card.dataset.rvMounting === hash) delete card.dataset.rvMounting;
@@ -65266,6 +65367,10 @@
         const oh = oc.querySelector?.("[data-rv-stage]")?.style?.height;
         const ns = nc.querySelector?.("[data-rv-stage]");
         if (oh && ns) ns.style.height = oh;
+        if (oc.dataset?.rvDeferredHash === hash && oc.classList?.contains("is-deferred") && ns) {
+          const defTitle = kind === "html-file" ? baseFileName(nc.dataset?.rvPath || "") : (nc.dataset?.rvTitle || tx("file.htmlPreviewTitle", "HTML 预览"));
+          deferLargeHtmlCard(nc, ns, defTitle, +oc.dataset.rvDeferredSize || 0);
+        }
       }
     }
   }
@@ -65311,6 +65416,158 @@
   }
   const rvRootObservers = typeof WeakMap === "function" ? new WeakMap() : null;
   let rvDefaultObserver = null;
+  const rvHtmlFileObservers = typeof WeakMap === "function" ? new WeakMap() : null;
+  let rvDefaultHtmlFileObserver = null;
+  const rvHtmlScrollStates = typeof WeakMap === "function" ? new WeakMap() : null;
+  const rvDefaultHtmlScrollState = { lastScrollAt: 0, flushTimer: 0, visible: new Set(), obs: null, bound: false };
+  const rvHtmlDwellTimers = typeof WeakMap === "function" ? new WeakMap() : null;
+
+  function cancelHtmlDwellTimer(card) {
+    if (!card || !rvHtmlDwellTimers) return;
+    const tid = rvHtmlDwellTimers.get(card);
+    if (tid) {
+      clearTimeout(tid);
+      rvHtmlDwellTimers.delete(card);
+    }
+  }
+  function isHtmlScrollerActive(scroller, st) {
+    if (scroller?.classList?.contains?.("is-scrolling")) return true;
+    if (st && st.lastScrollAt > 0) {
+      const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+      if (now - st.lastScrollAt < HTML_FILE_SCROLL_IDLE_MS) return true;
+    }
+    return false;
+  }
+  function flushVisibleHtmlFileCards(scroller, st) {
+    if (!st || !st.visible.size) return;
+    if (isHtmlScrollerActive(scroller, st)) {
+      if (!st.flushTimer) {
+        st.flushTimer = setTimeout(() => {
+          st.flushTimer = 0;
+          flushVisibleHtmlFileCards(scroller, st);
+        }, 80);
+      }
+      return;
+    }
+    for (const card of [...st.visible]) {
+      if (!card || card.isConnected === false) {
+        st.visible.delete(card);
+        cancelHtmlDwellTimer(card);
+        continue;
+      }
+      scheduleHtmlFileCardMount(card, scroller, st, true);
+    }
+  }
+  function bindHtmlScrollTarget(target, scroller, st) {
+    if (!target || typeof target.addEventListener !== "function") return;
+    target.addEventListener("scroll", () => {
+      st.lastScrollAt = typeof performance !== "undefined" ? performance.now() : Date.now();
+      for (const c of st.visible) cancelHtmlDwellTimer(c);
+      clearTimeout(st.flushTimer);
+      st.flushTimer = setTimeout(() => { st.flushTimer = 0; flushVisibleHtmlFileCards(scroller, st); }, HTML_FILE_SCROLL_IDLE_MS);
+    }, { passive: true });
+    target.addEventListener("scrollend", () => {
+      st.lastScrollAt = 0;
+      clearTimeout(st.flushTimer);
+      st.flushTimer = 0;
+      flushVisibleHtmlFileCards(scroller, st);
+    }, { passive: true });
+  }
+  function getHtmlScrollState(scroller) {
+    if (!scroller || !rvHtmlScrollStates) {
+      if (!rvDefaultHtmlScrollState.bound) {
+        rvDefaultHtmlScrollState.bound = true;
+        bindHtmlScrollTarget(typeof window !== "undefined" ? window : null, null, rvDefaultHtmlScrollState);
+      }
+      return rvDefaultHtmlScrollState;
+    }
+    let st = rvHtmlScrollStates.get(scroller);
+    if (!st) {
+      st = { lastScrollAt: 0, flushTimer: 0, visible: new Set(), obs: null };
+      rvHtmlScrollStates.set(scroller, st);
+      bindHtmlScrollTarget(scroller, scroller, st);
+    }
+    return st;
+  }
+  function armHtmlScrollFlush(scroller, st, ms) {
+    if (!st || st.flushTimer) return;
+    st.flushTimer = setTimeout(() => { st.flushTimer = 0; flushVisibleHtmlFileCards(scroller, st); }, ms);
+  }
+  function scheduleHtmlFileCardMount(card, scroller, st, settled = false) {
+    if (!card || card.isConnected === false) return;
+    const hash = card.dataset?.rvHash || "";
+    const stage = card.querySelector?.("[data-rv-stage]");
+    if (
+      (card.dataset.rvMountedHash === hash && stage?.querySelector?.("iframe")) ||
+      card.dataset.rvMounting === hash ||
+      (card.dataset.rvDeferredHash === hash && card.classList?.contains("is-deferred"))
+    ) {
+      st?.visible?.delete(card);
+      cancelHtmlDwellTimer(card);
+      st?.obs?.unobserve?.(card);
+      return;
+    }
+    if (isHtmlScrollerActive(scroller, st)) {
+      cancelHtmlDwellTimer(card);
+      armHtmlScrollFlush(scroller, st, HTML_FILE_SCROLL_IDLE_MS);
+      return;
+    }
+    if (settled) {
+      cancelHtmlDwellTimer(card);
+      st?.visible?.delete(card);
+      st?.obs?.unobserve?.(card);
+      mountHtmlCard(card);
+      return;
+    }
+    if (rvHtmlDwellTimers?.has(card)) return;
+    const tid = setTimeout(() => {
+      rvHtmlDwellTimers?.delete(card);
+      if (!card.isConnected || !st?.visible?.has(card)) return;
+      if (isHtmlScrollerActive(scroller, st)) { armHtmlScrollFlush(scroller, st, HTML_FILE_SCROLL_IDLE_MS); return; }
+      st.visible.delete(card);
+      st.obs?.unobserve?.(card);
+      mountHtmlCard(card);
+    }, HTML_FILE_DWELL_MS);
+    rvHtmlDwellTimers?.set(card, tid);
+  }
+  function getHtmlFileObserver(card) {
+    if (typeof IntersectionObserver !== "function") return null;
+    const scroller = card?.closest?.(".viewer, #td-body, #fv-body, #rv-scroller, .mem-scroll, #v-memory") || null;
+    const st = getHtmlScrollState(scroller);
+    const onEntries = (entries, io) => {
+      rvIOSeen = true;
+      for (const entry of entries) {
+        const el = entry.target;
+        if (el.isConnected === false) {
+          st.visible.delete(el);
+          cancelHtmlDwellTimer(el);
+          io.unobserve(el);
+          continue;
+        }
+        if (entry.isIntersecting) {
+          st.visible.add(el);
+          scheduleHtmlFileCardMount(el, scroller, st, false);
+        } else {
+          st.visible.delete(el);
+          cancelHtmlDwellTimer(el);
+        }
+      }
+    };
+    if (scroller && rvHtmlFileObservers) {
+      let obs = rvHtmlFileObservers.get(scroller);
+      if (!obs) {
+        obs = new IntersectionObserver(onEntries, { root: scroller, rootMargin: "80px 0px" });
+        rvHtmlFileObservers.set(scroller, obs);
+      }
+      st.obs = obs;
+      return obs;
+    }
+    if (!rvDefaultHtmlFileObserver) {
+      rvDefaultHtmlFileObserver = new IntersectionObserver(onEntries, { rootMargin: "80px 0px" });
+    }
+    st.obs = rvDefaultHtmlFileObserver;
+    return rvDefaultHtmlFileObserver;
+  }
   function getRichVisualObserver(card) {
     if (typeof IntersectionObserver !== "function") return null;
     const scroller = card?.closest?.(".viewer, #td-body, #fv-body, #rv-scroller, .mem-scroll, #v-memory") || null;
@@ -65378,13 +65635,17 @@
           card.dataset.rvWatched = "1";
           continue;
         }
+        if (card.dataset.rvDeferredHash === hash && card.classList?.contains("is-deferred")) {
+          card.dataset.rvWatched = "1";
+          continue;
+        }
         const hk = rvHeightKey(card);
         const prevH = hk ? rvHeightCache.get(hk) : 0;
         if (prevH && st && !st.style.height) st.style.height = prevH + "px";
       }
       if (card.dataset.rvWatched === "1") continue;
       card.dataset.rvWatched = "1";
-      const obs = getRichVisualObserver(card);
+      const obs = kind === "html-file" ? getHtmlFileObserver(card) : getRichVisualObserver(card);
       if (obs) obs.observe(card);
       else activateRichCard(card);
     }
@@ -65496,6 +65757,15 @@
     }
     if (!ev.target?.closest?.(".rv-card")) {
       closeOtherRvFloatActs(null);
+    }
+    const loadHtmlBtn = ev.target?.closest?.("[data-rv-load-html]");
+    if (loadHtmlBtn) {
+      const card = loadHtmlBtn.closest(".rv-html-card");
+      if (card) {
+        ev.preventDefault();
+        mountHtmlCard(card, { force: true });
+      }
+      return;
     }
     const openWinBtn = ev.target?.closest?.("[data-rv-open-win]");
     if (openWinBtn) {
