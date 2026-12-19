@@ -167,10 +167,10 @@ function checkCSS(src, label) {
 
 checkCSS(cssSrc, "web/app.css");
 checkCSS(demoCSSSrc, "docs/demo/app.css");
-assert.ok(appSrc.includes("function topicDotTone(") && appSrc.includes("data-topic-tone") && appSrc.includes("is-topic-cont"),
-  "web/app.js includes deterministic topicDotTone, data-topic-tone, and is-topic-cont");
-assert.ok(demoJSSrc.includes("function topicDotTone(") && demoJSSrc.includes("data-topic-tone") && demoJSSrc.includes("is-topic-cont"),
-  "docs/demo/app.js synced with topicDotTone, data-topic-tone, and is-topic-cont");
+assert.ok(appSrc.includes("function topicDotTone(") && appSrc.includes("data-topic-tone") && appSrc.includes("is-topic-cont") && appSrc.includes("hideSameTopicTitle"),
+  "web/app.js includes deterministic topicDotTone, data-topic-tone, is-topic-cont, and hideSameTopicTitle");
+assert.ok(demoJSSrc.includes("function topicDotTone(") && demoJSSrc.includes("data-topic-tone") && demoJSSrc.includes("is-topic-cont") && demoJSSrc.includes("hideSameTopicTitle"),
+  "docs/demo/app.js synced with topicDotTone, data-topic-tone, is-topic-cont, and hideSameTopicTitle");
 
 // ─── Runtime checks: topicDotTone, pure topic bar vs same-topic continuation vs switch vs real quote ───
 const i18nSrc = fs.readFileSync(path.join(process.cwd(), "i18n.js"), "utf8");
@@ -288,7 +288,9 @@ const entries = [
   { id: "e6", role: "collie", topic: "Build Pipeline", text: "Switching back to build pipeline.", at: "2026-12-17T09:26:00.000Z" },
   // Topic switch WITH quote snippet -> unified soft-pill (.is-topic-with-quote + .re-topic-pill) alongside muted .re-snip
   { id: "e7", role: "collie", topic: "Mobile Gestures", text: "Extra note on swipe gesture.", at: "2026-12-17T09:27:00.000Z", re: { entry: "e4", who: "You", text: "Can we check swipe back on 390px?" } },
-  // Same-topic internal cross-floor quote referencing earlier message in Mobile Gestures -> NO data-topic-tone, NO .is-topic-bar, NO .re-topic-dot
+  // Intermediate user message in the same topic so e7b becomes a genuine cross-floor quote back to e4
+  { id: "e7u", role: "user", topic: "Mobile Gestures", text: "Does renaming break it?", at: "2026-12-17T09:27:30.000Z" },
+  // Same-topic internal cross-floor quote referencing earlier message e4 in Mobile Gestures -> NO data-topic-tone, NO .is-topic-bar, NO .re-topic-dot, NO duplicate .re-topic
   { id: "e7b", role: "collie", topic: "Mobile Gestures", text: "One more same-topic note referencing e4.", at: "2026-12-17T09:28:00.000Z", re: { entry: "e4", who: "You", text: "Can we check swipe back on 390px?" } },
   // Next day, continuing Mobile Gestures -> day-sep resets lastDayShownTopicId, so promoted again with deterministic tone!
   { id: "e8", role: "collie", topic: "Mobile Gestures", text: "Fresh morning check on gestures.", at: "2026-12-18T09:00:00.000Z" },
@@ -351,6 +353,11 @@ assert.ok(byEntryId.get("e7").quoteSig.includes("|tp:1"), "e7 quoteSig encodes t
 const q7b = byEntryId.get("e7b").renderQuote();
 assert.ok(!q7b.includes("data-topic-tone") && !q7b.includes("is-topic-bar") && !q7b.includes("re-topic-dot") && !q7b.includes("re-topic-pill"),
   "e7b same-topic internal cross-floor quote carries restrained gray hairline without soft-pill, data-topic-tone, .is-topic-bar, or .re-topic-dot");
+assert.ok(!q7b.includes('class="re-topic"') && !q7b.includes(">Mobile Gestures<")
+  && q7b.includes('<span class="re-snip">Can we check swipe back on 390px?</span>')
+  && q7b.includes('title="Mobile Gestures · Can we check swipe back on 390px?"'),
+  "e7b same-topic internal cross-floor quote omits duplicate topicTitle while keeping pure snippet and full tooltip, got: " + q7b);
+assert.ok(byEntryId.get("e7b").quoteSig.includes("|ht:1"), "e7b quoteSig encodes hideTopicTitle so DOM patch reacts to prepends");
 
 const q8 = byEntryId.get("e8").renderQuote();
 assert.ok(q8.includes('class="re is-topic-bar"') && !q8.includes("is-topic-cont")

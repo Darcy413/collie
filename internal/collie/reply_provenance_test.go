@@ -448,8 +448,8 @@ function runSuite(label, appSrc) {
   assert.ok(!q8.includes("综合评估"), label + ": unquoted m8 must never leak m7 text: " + q8);
 
   const q9 = quoteForMsg(html, "m9");
-  assert.ok(q9.includes('data-open-thread="m1"') && q9.includes('data-goto="m1"') && q9.includes('<span class="re-topic">性能优化</span><span class="re-snip">修复分页并做压测</span>'),
-    label + ": explicit/OriginEntry m9 must render topic · real origin snippet with data-goto=m1, got: " + q9);
+  assert.ok(q9.includes('data-open-thread="m1"') && q9.includes('data-goto="m1"') && !q9.includes('class="re-topic"') && q9.includes('<span class="re-snip">修复分页并做压测</span>') && q9.includes('title="性能优化 · 修复分页并做压测"'),
+    label + ": same-topic explicit/OriginEntry m9 must render pure origin snippet with data-goto=m1 and full topic tooltip, got: " + q9);
 
   // 2) Single-message named topic with worker provenance & untagged worker provenance & raw worker-name lookup.
   const singleEntries = [
