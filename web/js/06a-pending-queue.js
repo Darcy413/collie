@@ -208,6 +208,27 @@
     return out;
   }
 
+  function activeCardPendingIdSet() {
+    const ids = new Set();
+    for (const p of activePending()) if (p?.id) ids.add(p.id);
+    const topics = sup.topics || [];
+    if (topics.length) {
+      const entries = pendingSays.length ? chatEntries() : sup.entries;
+      for (const t of topics) {
+        if (!t || t.closed || !t.pending_ids?.length) continue;
+        for (const id of t.pending_ids) {
+          if (id && !ids.has(id) && !isPendingChatDelete(id) && !optimisticallyResolved(id, entries)) ids.add(id);
+        }
+      }
+    }
+    return ids;
+  }
+
+  function isTopicOnlyPendingId(id) {
+    return !!id && !!sup.hasPending && !activePending().some((p) => p?.id === id)
+      && (sup.topics || []).some((t) => t && !t.closed && t.pending_ids?.includes(id));
+  }
+
   function blockedAskPendingItems() {
     const needs = (state.agents || []).filter(isAgentPendingAskVisible);
     if (!needs.length) return [];
@@ -552,21 +573,27 @@
   async function dismissPending(id, opts = null) {
     if (!id || dismissedLocal.has(id)) return;
     const keepSnap = pqKeepSnap(id);
+    const syncViews = (snap) => {
+      renderSide();
+      if (view === "collie") renderSuper(snap ? { restore: snap } : undefined);
+      else {
+        renderCollieThreadsMenu();
+        if (activeThreadRoot) syncThreadDrawer();
+      }
+    };
     dismissedLocal.add(id);
+    dismissedAt.set(id, new Date().toISOString());
     const nearBot = !anchorWin && isCollieNearBottom(viewScroller("collie"));
-    markTopicReadByEntryId(id, chatEntries(), { skipRender: true, skipWatermarkAdvance: !nearBot });
+    markTopicReadByEntryId(id, allKnownEntries(), { skipRender: true, skipWatermarkAdvance: !nearBot });
     if (replyTo?.entry === id) setReply(null);
-    renderSide();
-    if (view === "collie") renderSuper(keepSnap ? { restore: keepSnap } : undefined);
-    else if (activeThreadRoot) syncThreadDrawer();
+    syncViews(keepSnap);
     try {
       if (opts?.keepalive) await api("/api/super/dismiss", { body: { id }, keepalive: true });
       else await api("/api/super/dismiss", { body: { id } });
     } catch (err) {
       dismissedLocal.delete(id);
-      renderSide();
-      if (view === "collie") renderSuper();
-      else if (activeThreadRoot) syncThreadDrawer();
+      dismissedAt.delete(id);
+      syncViews(null);
       if (!opts?.silent) toast(err.message, "attn");
     }
   }
@@ -580,8 +607,10 @@
     const keepSnap = pqKeepSnap();
     const added = [];
     const nearBot = !anchorWin && isCollieNearBottom(viewScroller("collie"));
+    const nowIso = new Date().toISOString();
     for (const id of targets) {
       dismissedLocal.add(id);
+      dismissedAt.set(id, nowIso);
       markTopicReadByEntryId(id, chatEntries(), { skipRender: true, skipWatermarkAdvance: !nearBot });
       added.push(id);
       if (replyTo?.entry === id) setReply(null);
@@ -593,7 +622,7 @@
     try {
       await api("/api/super/dismiss-all", { body: { thread: "chat:main" } });
     } catch (err) {
-      for (const id of added) dismissedLocal.delete(id);
+      for (const id of added) { dismissedLocal.delete(id); dismissedAt.delete(id); }
       renderSide();
       if (view === "collie") renderSuper();
       toast(err.message, "attn");

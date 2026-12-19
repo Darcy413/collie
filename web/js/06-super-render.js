@@ -372,7 +372,7 @@
     return { curThreadInfo, knownThreadInfo };
   }
 
-  function computeSuperBodyKey({ isEmptyChat, allEntries, msgCtx, curDayStamp, pendList, pinList, onbActiveNow, routerAuthErr, routerRegionErr }) {
+  function computeSuperBodyKey({ isEmptyChat, allEntries, msgCtx, curDayStamp, pendList, actionPendIds, pinList, onbActiveNow, routerAuthErr, routerRegionErr }) {
     return [
       curLang(),
       isEmptyChat ? "E" : "L",
@@ -387,6 +387,7 @@
       curDayStamp,
       sup.hasPending ? 1 : 0,
       pendList.map((p) => `${p.id}:${pendingKindOf(p)}`).join(","),
+      actionPendIds && actionPendIds.size ? [...actionPendIds].sort().join(",") : "",
       pinList.map((p) => p.id).join(","),
       dismissedLocal.size ? [...dismissedLocal].join(",") : "",
       pickedReplyOpts.size ? [...pickedReplyOpts.entries()].map(([k, v]) => `${k}:${v.sending ? 1 : 0}:${v.state || "picked"}:${v.inPlace ? 1 : 0}:${v.text}`).join(",") : "",
@@ -1701,7 +1702,7 @@
   }
 
   function buildSuperThreadItems(ctx) {
-    const { r, allEntries, knownEntries, onbActiveNow, isEmptyChat, curThreadInfo, knownThreadInfo, pendList, pinList, curDayStamp, msgCtx, routerAuthErr, routerRegionErr } = ctx;
+    const { r, allEntries, knownEntries, onbActiveNow, isEmptyChat, curThreadInfo, knownThreadInfo, pendList, actionPendIds, pinList, curDayStamp, msgCtx, routerAuthErr, routerRegionErr } = ctx;
     const items = [];
     if (olderShowRow) {
       items.push({ key: "__earlier__", sig: "earlier|" + curLang(), render: () => earlierRowHTML("loading") });
@@ -1739,7 +1740,7 @@
         inPlaceByTarget: indexSuperInPlaceReceipts(allEntries, [knownEntries, anchorWin?.inPlaceEntries], adjacentInPlaceKeys),
         inPlaceCollieReplies: indexInPlaceCollieReplies(allEntries, knownEntries),
         crossFloorReplies: computeCrossFloorReplyMap(allEntries, knownEntries || allEntries),
-        actionPendIds: new Set(pendList.map((p) => p.id)),
+        actionPendIds: actionPendIds || activeCardPendingIdSet(),
         pinIds: new Set(pinList.map((p) => p.id)),
         renderedVisibleKeys: new Set(),
         curDayStamp,
@@ -2418,6 +2419,7 @@
     if (onbActiveNow && onb.loadState === "") loadOnboarding();
     applyOnbComposer(onbActiveNow ? onbPhase() : "inactive");
     const pendList = activePending();
+    const actionPendIds = activeCardPendingIdSet();
     const pinList = activePinned();
     ensureSuperAsksFresh();
     const extArrivals = detectSuperExternalArrivals(allEntries, _lastRenderedSuperEntries, {
@@ -2447,7 +2449,7 @@
       retryingInBanner,
     });
     const nextBodyKey = computeSuperBodyKey({
-      isEmptyChat, allEntries, msgCtx, curDayStamp, pendList, pinList, onbActiveNow, routerAuthErr, routerRegionErr,
+      isEmptyChat, allEntries, msgCtx, curDayStamp, pendList, actionPendIds, pinList, onbActiveNow, routerAuthErr, routerRegionErr,
     });
 
     lastSuperFastSig = computeSuperFastSig(allEntries);
@@ -2489,7 +2491,7 @@
       } else {
         const items = buildSuperThreadItems({
           r, allEntries, knownEntries, onbActiveNow, isEmptyChat, curThreadInfo, knownThreadInfo,
-          pendList, pinList, curDayStamp, msgCtx, routerAuthErr, routerRegionErr,
+          pendList, actionPendIds, pinList, curDayStamp, msgCtx, routerAuthErr, routerRegionErr,
         });
         superBodyKey = nextBodyKey;
         _lastRenderedSuperEntries = allEntries.slice();

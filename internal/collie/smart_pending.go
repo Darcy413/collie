@@ -956,7 +956,7 @@ func (sp *Super) supersedeTopicProgressedOptionsLocked(newE *Entry, now time.Tim
 // external cards. Returns the slice of newly dismissed entry IDs.
 func (sp *Super) DismissAll(thread string, ids []string) []string {
 	th := normalizeThreadID(thread)
-	now := time.Now()
+	now := sp.now()
 
 	sp.mu.Lock()
 	var targets []string
@@ -967,6 +967,7 @@ func (sp *Super) DismissAll(thread string, ids []string) []string {
 				continue
 			}
 			if e := sp.entryByIDCachedLocked(id); e != nil && normalizeThreadID(e.Thread) != th {
+				sp.pruneEntryCacheIfUnusedLocked(id)
 				continue
 			}
 			seen[id] = true
@@ -998,6 +999,7 @@ func (sp *Super) DismissAll(thread string, ids []string) []string {
 			if untracked {
 				dirtyPending = true
 			}
+			sp.pruneEntryCacheIfUnusedLocked(id)
 			continue
 		}
 		changed := untracked
@@ -1014,6 +1016,7 @@ func (sp *Super) DismissAll(thread string, ids []string) []string {
 			sp.resolveDreamSkillsForEntryLocked(id, "dismissed", now)
 			sp.revokeApprovalForEntryLocked(id)
 		}
+		sp.pruneEntryCacheIfUnusedLocked(id)
 		if changed {
 			dismissed = append(dismissed, id)
 			dismissedSet[id] = true

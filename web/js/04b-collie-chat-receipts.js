@@ -765,6 +765,12 @@
         wantDelHidden ? oDel.setAttribute?.("hidden", "") : oDel.removeAttribute?.("hidden");
       }
     }
+    const oDis = oldOpts.querySelector?.("[data-dismiss]"), nDis = newOpts.querySelector?.("[data-dismiss]");
+    if (!!oDis !== !!nDis) return null;
+    if (oDis && oDis.hidden !== !!nDis.hidden) {
+      oDis.hidden = !!nDis.hidden;
+      oDis.hidden ? oDis.setAttribute?.("hidden", "") : oDis.removeAttribute?.("hidden");
+    }
     const wantExp = nBtn.getAttribute?.("aria-expanded") || "true";
     if (oBtn.getAttribute?.("aria-expanded") !== wantExp) oBtn.setAttribute?.("aria-expanded", wantExp);
     oBtn.querySelector?.(".draft-dot")?.remove?.();
@@ -1719,7 +1725,7 @@
     if (dismissedLocal.has(id) || pickedReplyOpts.has(id)) return false;
     const entry = allEntries?.[idx];
     if (entry?.pick) return false;
-    if (sup.hasPending) return (pendIds || new Set(activePending().map((p) => p.id))).has(id);
+    if (sup.hasPending) return (pendIds || activeCardPendingIdSet()).has(id);
     if (getEntryGraph(allEntries).replyByTarget.has(id)) return false;
     return true;
   }
@@ -1735,9 +1741,10 @@
     const idx = list.findIndex((x) => x?.id === entry.id);
     if (idx >= 0) return entryPendingNow(list, idx, entry.id, pendIds);
     if (dismissedLocal.has(entry.id) || pickedReplyOpts.has(entry.id)) return false;
-    if (sup.hasPending) return pendIds ? pendIds.has(entry.id) : activePending().some((p) => p?.id === entry.id);
+    if (sup.hasPending) return (pendIds || activeCardPendingIdSet()).has(entry.id);
     return false;
   }
+  const dismissedAt = new Map();
   function resolveDecisionInfo(e, idx, allEntries) {
     if (!e || !e.id) return null;
     const localPick = pickedReplyOpts.get(e.id);
@@ -1765,7 +1772,7 @@
       };
     }
     if (dismissedLocal.has(e.id)) {
-      return { state: "dismissed", text: "", at: "", sending: false, inPlace: false };
+      return { state: "dismissed", text: "", at: dismissedAt.get(e.id) || "", sending: false, inPlace: false };
     }
     if (Array.isArray(allEntries) && idx >= 0) {
       const next = getEntryGraph(allEntries).replyByTarget.get(e.id);
@@ -1937,6 +1944,7 @@
       if (isPending || isReceded) {
         const isSwitchCard = Array.isArray(e.switch_options) && e.switch_options.length > 0;
         const showDelegate = !isSwitchCard && shouldShowDelegateDecisionBtn(e, optList, allEntries);
+        const showDismiss = !isSwitchCard && isPending && isTopicOnlyPendingId(e.id);
         const inDrawer = !!opts?.inDrawer;
         const isMobileTarget = !inDrawer && replyTo?.entry === e.id && replyTo?.mode === "supplement";
         const inlineOpen = !isSwitchCard && openInlineDecisionId === e.id && !getInlineCommentQuote(e.id) && (inDrawer || !narrow());
@@ -1946,7 +1954,7 @@
         const filesSig = savedFiles.length
           ? savedFiles.map((f) => `${f.id || ""}:${f.uploading ? 1 : 0}:${f.pct || 0}:${f.err || ""}:${f.thumb ? 1 : 0}`).join(",")
           : "";
-        return `dec|${curLang()}|${e.id}|sw:${isSwitchCard ? 1 : 0}|del:${showDelegate ? 1 : 0}:${showDelegate ? delegateDecisionLabel() : ""}|${optList.join("\x1e")}|${isPending ? 1 : 0}|${isReceded ? 1 : 0}|${inDrawer ? 1 : 0}|${isMobileTarget ? 1 : 0}|${inlineOpen ? 1 : 0}|${hasDraft ? 1 : 0}|${filesSig}`;
+        return `dec|${curLang()}|${e.id}|sw:${isSwitchCard ? 1 : 0}|del:${showDelegate ? 1 : 0}:${showDelegate ? delegateDecisionLabel() : ""}|dis:${showDismiss ? 1 : 0}|${optList.join("\x1e")}|${isPending ? 1 : 0}|${isReceded ? 1 : 0}|${inDrawer ? 1 : 0}|${isMobileTarget ? 1 : 0}|${inlineOpen ? 1 : 0}|${hasDraft ? 1 : 0}|${filesSig}`;
       }
       const res = resolveDecisionInfo(e, idx, allEntries);
       if (res) {
@@ -1996,8 +2004,12 @@
         const delegateHtml = showDelegate
           ? `<button type="button" class="reply-opt reply-opt-delegate" data-opt="${esc(delegateLbl)}" data-delegate-opt="1"${inlineOpen ? " hidden" : ""}>${ICON_DELEGATE_PAW}<span class="reply-opt-txt">${esc(delegateLbl)}</span></button>`
           : "";
+        const showDismiss = isPending && isTopicOnlyPendingId(e.id);
+        const dismissHtml = showDismiss
+          ? `<button type="button" class="reply-more-btn reply-dismiss-btn" data-dismiss="${esc(e.id)}"${inlineOpen ? " hidden" : ""} title="${esc(tx("collie.markHandled", "标为已处理"))}" aria-label="${esc(tx("collie.markHandled", "标为已处理"))}">${esc(tx("collie.receiptDismissedVal", "暂不处理"))}</button>`
+          : "";
         return `<div class="decision-wrap${recCls}${inlineOpen ? " is-inline-open" : ""}" data-decision="${esc(e.id)}"><div class="reply-opts${recCls}" data-entry="${esc(e.id)}">${optList.map((o) =>
-          `<button type="button" class="reply-opt" data-opt="${esc(o)}"><span class="reply-opt-txt">${esc(o)}</span></button>`).join("")}<div class="reply-opts-aux"><button type="button" class="reply-more-btn${isMobileTarget ? " is-active-target" : ""}" data-toggle-inline="${esc(e.id)}" aria-expanded="${inlineOpen || isMobileTarget ? "true" : "false"}"${inlineOpen ? " hidden" : ""}>${ICON_EDIT_MINI}<span>${esc(tx("collie.addNote", "补充一句"))}</span>${hasDraft ? `<span class="draft-dot" aria-label="${esc(tx("collie.hasDraft", "有草稿"))}"></span>` : ""}</button><form class="reply-inline${pill.multi ? " is-multiline" : ""}${savedFiles.length ? " has-files" : ""}" data-inline-box="${esc(e.id)}"${inlineOpen ? "" : " hidden"}><label for="${esc(taId)}" class="visually-hidden">${esc(tx("collie.addNote", "补充一句"))}</label><div class="ri-files"${savedFiles.length ? "" : " hidden"}>${filesHtml}</div><div class="ri-row"><div class="ri-ta-wrap" data-replicated-value="${esc(savedDraft)}"><textarea id="${esc(taId)}" class="ri-ta" data-inline-input="${esc(e.id)}" rows="1" placeholder="${esc(tx("collie.addNotePlaceholder", "补充一句…"))}" enterkeyhint="send">${esc(savedDraft)}</textarea></div><div class="ri-acts"><button type="button" class="reply-inline-attach" data-inline-attach="${esc(e.id)}" title="${esc(tx("common.attach", "添加图片或文件"))}" aria-label="${esc(tx("common.attach", "添加图片或文件"))}">${ICON_PLUS_MINI}</button><button type="submit" class="reply-inline-send" data-inline-send="${esc(e.id)}" title="${esc(tx("common.sendEnter", "发送 (Enter)"))}" aria-label="${esc(tx("common.send", "发送"))}"${canSend ? "" : " disabled"}>${ICON_SEND_UP}</button></div></div></form>${delegateHtml}</div></div></div>`;
+          `<button type="button" class="reply-opt" data-opt="${esc(o)}"><span class="reply-opt-txt">${esc(o)}</span></button>`).join("")}<div class="reply-opts-aux"><button type="button" class="reply-more-btn${isMobileTarget ? " is-active-target" : ""}" data-toggle-inline="${esc(e.id)}" aria-expanded="${inlineOpen || isMobileTarget ? "true" : "false"}"${inlineOpen ? " hidden" : ""}>${ICON_EDIT_MINI}<span>${esc(tx("collie.addNote", "补充一句"))}</span>${hasDraft ? `<span class="draft-dot" aria-label="${esc(tx("collie.hasDraft", "有草稿"))}"></span>` : ""}</button><form class="reply-inline${pill.multi ? " is-multiline" : ""}${savedFiles.length ? " has-files" : ""}" data-inline-box="${esc(e.id)}"${inlineOpen ? "" : " hidden"}><label for="${esc(taId)}" class="visually-hidden">${esc(tx("collie.addNote", "补充一句"))}</label><div class="ri-files"${savedFiles.length ? "" : " hidden"}>${filesHtml}</div><div class="ri-row"><div class="ri-ta-wrap" data-replicated-value="${esc(savedDraft)}"><textarea id="${esc(taId)}" class="ri-ta" data-inline-input="${esc(e.id)}" rows="1" placeholder="${esc(tx("collie.addNotePlaceholder", "补充一句…"))}" enterkeyhint="send">${esc(savedDraft)}</textarea></div><div class="ri-acts"><button type="button" class="reply-inline-attach" data-inline-attach="${esc(e.id)}" title="${esc(tx("common.attach", "添加图片或文件"))}" aria-label="${esc(tx("common.attach", "添加图片或文件"))}">${ICON_PLUS_MINI}</button><button type="submit" class="reply-inline-send" data-inline-send="${esc(e.id)}" title="${esc(tx("common.sendEnter", "发送 (Enter)"))}" aria-label="${esc(tx("common.send", "发送"))}"${canSend ? "" : " disabled"}>${ICON_SEND_UP}</button></div></div></form>${delegateHtml}${dismissHtml}</div></div></div>`;
       }
       const res = resolveDecisionInfo(e, idx, allEntries);
       if (res) {

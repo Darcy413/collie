@@ -2241,8 +2241,9 @@
       renderThreadWorkers(th, !!opts.force);
     }
 
-    const pendListNow = activePending();
-    const pendIds = new Set(pendListNow.map((p) => p.id));
+    const pendIds = typeof activeCardPendingIdSet === "function"
+      ? activeCardPendingIdSet()
+      : new Set(activePending().map((p) => p.id));
     const idxByKey = new Map();
     for (let i = 0; i < allEntries.length; i++) {
       const ek = entryKey(allEntries[i]);

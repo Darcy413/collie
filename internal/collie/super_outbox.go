@@ -879,7 +879,7 @@ func (sp *Super) dismiss(id string, syncExternal bool) {
 	if id == "" {
 		return
 	}
-	now := time.Now()
+	now := sp.now()
 	sp.mu.Lock()
 	if sp.st.Dismissed == nil {
 		sp.st.Dismissed = map[string]bool{}
@@ -892,6 +892,7 @@ func (sp *Super) dismiss(id string, syncExternal bool) {
 		if untracked {
 			sp.changedLocked()
 		}
+		sp.pruneEntryCacheIfUnusedLocked(id)
 		hasDB := sp.db != nil
 		sp.mu.Unlock()
 		if untracked && hasDB {
@@ -913,6 +914,7 @@ func (sp *Super) dismiss(id string, syncExternal bool) {
 		changed = sp.resolveDreamSkillsForEntryLocked(id, "dismissed", now) > 0 || changed
 		sp.revokeApprovalForEntryLocked(id)
 	}
+	sp.pruneEntryCacheIfUnusedLocked(id)
 	if changed {
 		sp.dropNotifyBufLocked(map[string]bool{id: true})
 		sp.changedLocked()

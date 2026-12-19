@@ -179,8 +179,7 @@
     return { rawKey: rest, opts: { ...(baseOpts || {}), includePathImages: true } };
   }
   function currentMdCiteSig() {
-    const pend = typeof activePending === "function" ? activePending() : [];
-    const pIds = pend.length ? pend.map((p) => p.id).join(",") : "";
+    const pIds = [...activeCardPendingIdSet()].sort().join(",");
     const dis = dismissedLocal.size ? [...dismissedLocal].join(",") : "";
     const pk = pickedReplyOpts.size ? [...pickedReplyOpts.keys()].join(",") : "";
     const knownLen = typeof allKnownEntries === "function" ? (allKnownEntries()?.length || 0) : 0;
@@ -393,7 +392,7 @@
     if (!target || target.role !== "collie" || !eid) return false;
     if (!Array.isArray(target.options) || !target.options.some((o) => typeof o === "string" && o.trim())) return false;
     if (target.pick || dismissedLocal.has(eid) || pickedReplyOpts.has(eid) || sup.dismissed?.[eid]) return false;
-    if (sup.hasPending) return activePending().some((p) => p?.id === eid);
+    if (sup.hasPending) return activeCardPendingIdSet().has(eid);
     const entries = typeof allKnownEntries === "function" ? allKnownEntries() : null;
     return !(Array.isArray(entries) && entries.some((x) => x?.role === "user" && x.re?.entry === eid));
   }

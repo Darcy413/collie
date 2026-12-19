@@ -4,7 +4,7 @@ window.__collieRegisterThread = function(__H) {
   const __S = __H.s;
   const {
     $, $$, AT_BOTTOM_PX, DrawerShell, ICON_SHARE, PAW_SVG_INNER,
-    STATUS_LABEL, SUPER_WK_FADE_MS, ScrollController, TD_CACHE_MAX, _topicPinSettledSeq, activePending,
+    STATUS_LABEL, SUPER_WK_FADE_MS, ScrollController, TD_CACHE_MAX, _topicPinSettledSeq, activeCardPendingIdSet, activePending,
     allKnownEntries, api, applyClapBtnState, applyColliePos, applyCopyOpenBtnState, applyDrawerReturnOnOpen,
     applyGroundingHintBtnState, applyNoCollapseTextareaHeight, applySingleTopicPinToCommittedFallback,
     applySingleTopicPinToServerList, archiveForWorker, beginCollieLayoutLock,
@@ -2297,8 +2297,9 @@ window.__collieRegisterThread = function(__H) {
       renderThreadWorkers(th, !!opts.force);
     }
 
-    const pendListNow = activePending();
-    const pendIds = new Set(pendListNow.map((p) => p.id));
+    const pendIds = typeof activeCardPendingIdSet === "function"
+      ? activeCardPendingIdSet()
+      : new Set(activePending().map((p) => p.id));
     const idxByKey = new Map();
     for (let i = 0; i < allEntries.length; i++) {
       const ek = entryKey(allEntries[i]);

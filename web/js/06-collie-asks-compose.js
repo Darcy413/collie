@@ -1911,6 +1911,8 @@
       openFile(openFileBtn.dataset.openFile, ret ? { returnTo: ret } : undefined);
       return true;
     }
+    const dis = ev.target.closest("[data-dismiss]");
+    if (dis) { ev.preventDefault(); dismissPending(dis.dataset.dismiss); return true; }
     const ack = ev.target.closest(".reply-ack[data-ack], .reply-ack-inline[data-ack]");
     if (ack) { ev.preventDefault(); dismissPending(ack.dataset.ack); return true; }
     const tog = ev.target.closest("[data-toggle-inline]");

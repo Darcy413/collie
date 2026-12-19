@@ -420,6 +420,7 @@ function runScrollAutoPagingAndMinimalUITests() {
     hydrateRichContent() {},
     hydrateRichNodes() {},
     getActiveInlineFocus: () => null,
+    activeCardPendingIdSet: () => new Set(),
     activePending: () => [],
     dayBounds: () => "2026-12-18",
     computeMsgStateContext: () => ({ sig: "" }),

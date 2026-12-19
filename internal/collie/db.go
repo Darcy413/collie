@@ -1304,6 +1304,8 @@ func loadStateWithKV(db *sql.DB, home string) (*State, map[string]string, bool, 
 		}
 	}
 
+	healDismissedEntryPicks(db, st)
+
 	// Load or bootstrap kv.pending_ids, strictly pruning entries older than
 	// pendingMaxAge (24h) or already answered by a subsequent user reply in SQLite.
 	nowLoad := time.Now()
@@ -1429,6 +1431,73 @@ func loadStateWithKV(db *sql.DB, home string) (*State, map[string]string, bool, 
 		}
 	}
 	return st, kv, hasSettings, nil
+}
+
+// healDismissedEntryPicks backfills Pick.State="dismissed" onto any action card
+// recorded in kv.dismissed whose SQLite row still has pick == null (such as
+// legacy --check dismissals before Pick persistence). Keeping entries.data.pick
+// aligned ensures dismissed cold cards never resurrect after kv.dismissed trims
+// past keepDismissed.
+func healDismissedEntryPicks(db *sql.DB, st *State) {
+	if db == nil || st == nil || len(st.Dismissed) == 0 {
+		return
+	}
+	ids := make([]string, 0, len(st.Dismissed))
+	for id, on := range st.Dismissed {
+		if on && id != "" {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return
+	}
+	inMem := make(map[string]*Entry, len(st.Entries))
+	for _, e := range st.Entries {
+		if e != nil && e.ID != "" {
+			inMem[e.ID] = e
+		}
+	}
+	var toHeal []*Entry
+	for batch := range slices.Chunk(ids, 400) {
+		args := make([]any, len(batch))
+		for i, id := range batch {
+			args[i] = id
+		}
+		q := `SELECT data, source_label, source_url, source_handoff FROM entries
+			WHERE id IN (` + strings.Repeat("?,", len(batch)-1) + `?)
+			  AND json_valid(data)
+			  AND json_extract(data,'$.role') = 'collie'
+			  AND json_extract(data,'$.pick') IS NULL
+			  AND (json_extract(data,'$.check') = 1 OR COALESCE(json_array_length(data,'$.options'), 0) > 0)`
+		_ = loadEntryRows(db, q, func(e *Entry) {
+			if e != nil && e.ID != "" && e.Pick == nil {
+				e.Pick = &DecisionPick{State: "dismissed"}
+				toHeal = append(toHeal, e)
+				if mem := inMem[e.ID]; mem != nil && mem.Pick == nil {
+					cp := *e.Pick
+					mem.Pick = &cp
+				}
+			}
+		}, args...)
+	}
+	if len(toHeal) == 0 {
+		return
+	}
+	pinned := make(map[string]bool, len(st.Pinned))
+	for _, id := range st.Pinned {
+		pinned[id] = true
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return
+	}
+	defer tx.Rollback()
+	for _, e := range toHeal {
+		if err := writeEntryWithSearch(tx, upsertEntrySQL, e, pinned); err != nil {
+			return
+		}
+	}
+	_ = tx.Commit()
 }
 
 // flushCache remembers the last payload or 128-bit digest persisted to SQLite

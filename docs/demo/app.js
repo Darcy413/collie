@@ -13680,6 +13680,12 @@
         wantDelHidden ? oDel.setAttribute?.("hidden", "") : oDel.removeAttribute?.("hidden");
       }
     }
+    const oDis = oldOpts.querySelector?.("[data-dismiss]"), nDis = newOpts.querySelector?.("[data-dismiss]");
+    if (!!oDis !== !!nDis) return null;
+    if (oDis && oDis.hidden !== !!nDis.hidden) {
+      oDis.hidden = !!nDis.hidden;
+      oDis.hidden ? oDis.setAttribute?.("hidden", "") : oDis.removeAttribute?.("hidden");
+    }
     const wantExp = nBtn.getAttribute?.("aria-expanded") || "true";
     if (oBtn.getAttribute?.("aria-expanded") !== wantExp) oBtn.setAttribute?.("aria-expanded", wantExp);
     oBtn.querySelector?.(".draft-dot")?.remove?.();
@@ -14634,7 +14640,7 @@
     if (dismissedLocal.has(id) || pickedReplyOpts.has(id)) return false;
     const entry = allEntries?.[idx];
     if (entry?.pick) return false;
-    if (sup.hasPending) return (pendIds || new Set(activePending().map((p) => p.id))).has(id);
+    if (sup.hasPending) return (pendIds || activeCardPendingIdSet()).has(id);
     if (getEntryGraph(allEntries).replyByTarget.has(id)) return false;
     return true;
   }
@@ -14650,9 +14656,10 @@
     const idx = list.findIndex((x) => x?.id === entry.id);
     if (idx >= 0) return entryPendingNow(list, idx, entry.id, pendIds);
     if (dismissedLocal.has(entry.id) || pickedReplyOpts.has(entry.id)) return false;
-    if (sup.hasPending) return pendIds ? pendIds.has(entry.id) : activePending().some((p) => p?.id === entry.id);
+    if (sup.hasPending) return (pendIds || activeCardPendingIdSet()).has(entry.id);
     return false;
   }
+  const dismissedAt = new Map();
   function resolveDecisionInfo(e, idx, allEntries) {
     if (!e || !e.id) return null;
     const localPick = pickedReplyOpts.get(e.id);
@@ -14680,7 +14687,7 @@
       };
     }
     if (dismissedLocal.has(e.id)) {
-      return { state: "dismissed", text: "", at: "", sending: false, inPlace: false };
+      return { state: "dismissed", text: "", at: dismissedAt.get(e.id) || "", sending: false, inPlace: false };
     }
     if (Array.isArray(allEntries) && idx >= 0) {
       const next = getEntryGraph(allEntries).replyByTarget.get(e.id);
@@ -14852,6 +14859,7 @@
       if (isPending || isReceded) {
         const isSwitchCard = Array.isArray(e.switch_options) && e.switch_options.length > 0;
         const showDelegate = !isSwitchCard && shouldShowDelegateDecisionBtn(e, optList, allEntries);
+        const showDismiss = !isSwitchCard && isPending && isTopicOnlyPendingId(e.id);
         const inDrawer = !!opts?.inDrawer;
         const isMobileTarget = !inDrawer && replyTo?.entry === e.id && replyTo?.mode === "supplement";
         const inlineOpen = !isSwitchCard && openInlineDecisionId === e.id && !getInlineCommentQuote(e.id) && (inDrawer || !narrow());
@@ -14861,7 +14869,7 @@
         const filesSig = savedFiles.length
           ? savedFiles.map((f) => `${f.id || ""}:${f.uploading ? 1 : 0}:${f.pct || 0}:${f.err || ""}:${f.thumb ? 1 : 0}`).join(",")
           : "";
-        return `dec|${curLang()}|${e.id}|sw:${isSwitchCard ? 1 : 0}|del:${showDelegate ? 1 : 0}:${showDelegate ? delegateDecisionLabel() : ""}|${optList.join("\x1e")}|${isPending ? 1 : 0}|${isReceded ? 1 : 0}|${inDrawer ? 1 : 0}|${isMobileTarget ? 1 : 0}|${inlineOpen ? 1 : 0}|${hasDraft ? 1 : 0}|${filesSig}`;
+        return `dec|${curLang()}|${e.id}|sw:${isSwitchCard ? 1 : 0}|del:${showDelegate ? 1 : 0}:${showDelegate ? delegateDecisionLabel() : ""}|dis:${showDismiss ? 1 : 0}|${optList.join("\x1e")}|${isPending ? 1 : 0}|${isReceded ? 1 : 0}|${inDrawer ? 1 : 0}|${isMobileTarget ? 1 : 0}|${inlineOpen ? 1 : 0}|${hasDraft ? 1 : 0}|${filesSig}`;
       }
       const res = resolveDecisionInfo(e, idx, allEntries);
       if (res) {
@@ -14911,8 +14919,12 @@
         const delegateHtml = showDelegate
           ? `<button type="button" class="reply-opt reply-opt-delegate" data-opt="${esc(delegateLbl)}" data-delegate-opt="1"${inlineOpen ? " hidden" : ""}>${ICON_DELEGATE_PAW}<span class="reply-opt-txt">${esc(delegateLbl)}</span></button>`
           : "";
+        const showDismiss = isPending && isTopicOnlyPendingId(e.id);
+        const dismissHtml = showDismiss
+          ? `<button type="button" class="reply-more-btn reply-dismiss-btn" data-dismiss="${esc(e.id)}"${inlineOpen ? " hidden" : ""} title="${esc(tx("collie.markHandled", "标为已处理"))}" aria-label="${esc(tx("collie.markHandled", "标为已处理"))}">${esc(tx("collie.receiptDismissedVal", "暂不处理"))}</button>`
+          : "";
         return `<div class="decision-wrap${recCls}${inlineOpen ? " is-inline-open" : ""}" data-decision="${esc(e.id)}"><div class="reply-opts${recCls}" data-entry="${esc(e.id)}">${optList.map((o) =>
-          `<button type="button" class="reply-opt" data-opt="${esc(o)}"><span class="reply-opt-txt">${esc(o)}</span></button>`).join("")}<div class="reply-opts-aux"><button type="button" class="reply-more-btn${isMobileTarget ? " is-active-target" : ""}" data-toggle-inline="${esc(e.id)}" aria-expanded="${inlineOpen || isMobileTarget ? "true" : "false"}"${inlineOpen ? " hidden" : ""}>${ICON_EDIT_MINI}<span>${esc(tx("collie.addNote", "补充一句"))}</span>${hasDraft ? `<span class="draft-dot" aria-label="${esc(tx("collie.hasDraft", "有草稿"))}"></span>` : ""}</button><form class="reply-inline${pill.multi ? " is-multiline" : ""}${savedFiles.length ? " has-files" : ""}" data-inline-box="${esc(e.id)}"${inlineOpen ? "" : " hidden"}><label for="${esc(taId)}" class="visually-hidden">${esc(tx("collie.addNote", "补充一句"))}</label><div class="ri-files"${savedFiles.length ? "" : " hidden"}>${filesHtml}</div><div class="ri-row"><div class="ri-ta-wrap" data-replicated-value="${esc(savedDraft)}"><textarea id="${esc(taId)}" class="ri-ta" data-inline-input="${esc(e.id)}" rows="1" placeholder="${esc(tx("collie.addNotePlaceholder", "补充一句…"))}" enterkeyhint="send">${esc(savedDraft)}</textarea></div><div class="ri-acts"><button type="button" class="reply-inline-attach" data-inline-attach="${esc(e.id)}" title="${esc(tx("common.attach", "添加图片或文件"))}" aria-label="${esc(tx("common.attach", "添加图片或文件"))}">${ICON_PLUS_MINI}</button><button type="submit" class="reply-inline-send" data-inline-send="${esc(e.id)}" title="${esc(tx("common.sendEnter", "发送 (Enter)"))}" aria-label="${esc(tx("common.send", "发送"))}"${canSend ? "" : " disabled"}>${ICON_SEND_UP}</button></div></div></form>${delegateHtml}</div></div></div>`;
+          `<button type="button" class="reply-opt" data-opt="${esc(o)}"><span class="reply-opt-txt">${esc(o)}</span></button>`).join("")}<div class="reply-opts-aux"><button type="button" class="reply-more-btn${isMobileTarget ? " is-active-target" : ""}" data-toggle-inline="${esc(e.id)}" aria-expanded="${inlineOpen || isMobileTarget ? "true" : "false"}"${inlineOpen ? " hidden" : ""}>${ICON_EDIT_MINI}<span>${esc(tx("collie.addNote", "补充一句"))}</span>${hasDraft ? `<span class="draft-dot" aria-label="${esc(tx("collie.hasDraft", "有草稿"))}"></span>` : ""}</button><form class="reply-inline${pill.multi ? " is-multiline" : ""}${savedFiles.length ? " has-files" : ""}" data-inline-box="${esc(e.id)}"${inlineOpen ? "" : " hidden"}><label for="${esc(taId)}" class="visually-hidden">${esc(tx("collie.addNote", "补充一句"))}</label><div class="ri-files"${savedFiles.length ? "" : " hidden"}>${filesHtml}</div><div class="ri-row"><div class="ri-ta-wrap" data-replicated-value="${esc(savedDraft)}"><textarea id="${esc(taId)}" class="ri-ta" data-inline-input="${esc(e.id)}" rows="1" placeholder="${esc(tx("collie.addNotePlaceholder", "补充一句…"))}" enterkeyhint="send">${esc(savedDraft)}</textarea></div><div class="ri-acts"><button type="button" class="reply-inline-attach" data-inline-attach="${esc(e.id)}" title="${esc(tx("common.attach", "添加图片或文件"))}" aria-label="${esc(tx("common.attach", "添加图片或文件"))}">${ICON_PLUS_MINI}</button><button type="submit" class="reply-inline-send" data-inline-send="${esc(e.id)}" title="${esc(tx("common.sendEnter", "发送 (Enter)"))}" aria-label="${esc(tx("common.send", "发送"))}"${canSend ? "" : " disabled"}>${ICON_SEND_UP}</button></div></div></form>${delegateHtml}${dismissHtml}</div></div></div>`;
       }
       const res = resolveDecisionInfo(e, idx, allEntries);
       if (res) {
@@ -25079,7 +25091,7 @@
     return { curThreadInfo, knownThreadInfo };
   }
 
-  function computeSuperBodyKey({ isEmptyChat, allEntries, msgCtx, curDayStamp, pendList, pinList, onbActiveNow, routerAuthErr, routerRegionErr }) {
+  function computeSuperBodyKey({ isEmptyChat, allEntries, msgCtx, curDayStamp, pendList, actionPendIds, pinList, onbActiveNow, routerAuthErr, routerRegionErr }) {
     return [
       curLang(),
       isEmptyChat ? "E" : "L",
@@ -25094,6 +25106,7 @@
       curDayStamp,
       sup.hasPending ? 1 : 0,
       pendList.map((p) => `${p.id}:${pendingKindOf(p)}`).join(","),
+      actionPendIds && actionPendIds.size ? [...actionPendIds].sort().join(",") : "",
       pinList.map((p) => p.id).join(","),
       dismissedLocal.size ? [...dismissedLocal].join(",") : "",
       pickedReplyOpts.size ? [...pickedReplyOpts.entries()].map(([k, v]) => `${k}:${v.sending ? 1 : 0}:${v.state || "picked"}:${v.inPlace ? 1 : 0}:${v.text}`).join(",") : "",
@@ -26408,7 +26421,7 @@
   }
 
   function buildSuperThreadItems(ctx) {
-    const { r, allEntries, knownEntries, onbActiveNow, isEmptyChat, curThreadInfo, knownThreadInfo, pendList, pinList, curDayStamp, msgCtx, routerAuthErr, routerRegionErr } = ctx;
+    const { r, allEntries, knownEntries, onbActiveNow, isEmptyChat, curThreadInfo, knownThreadInfo, pendList, actionPendIds, pinList, curDayStamp, msgCtx, routerAuthErr, routerRegionErr } = ctx;
     const items = [];
     if (olderShowRow) {
       items.push({ key: "__earlier__", sig: "earlier|" + curLang(), render: () => earlierRowHTML("loading") });
@@ -26446,7 +26459,7 @@
         inPlaceByTarget: indexSuperInPlaceReceipts(allEntries, [knownEntries, anchorWin?.inPlaceEntries], adjacentInPlaceKeys),
         inPlaceCollieReplies: indexInPlaceCollieReplies(allEntries, knownEntries),
         crossFloorReplies: computeCrossFloorReplyMap(allEntries, knownEntries || allEntries),
-        actionPendIds: new Set(pendList.map((p) => p.id)),
+        actionPendIds: actionPendIds || activeCardPendingIdSet(),
         pinIds: new Set(pinList.map((p) => p.id)),
         renderedVisibleKeys: new Set(),
         curDayStamp,
@@ -27125,6 +27138,7 @@
     if (onbActiveNow && onb.loadState === "") loadOnboarding();
     applyOnbComposer(onbActiveNow ? onbPhase() : "inactive");
     const pendList = activePending();
+    const actionPendIds = activeCardPendingIdSet();
     const pinList = activePinned();
     ensureSuperAsksFresh();
     const extArrivals = detectSuperExternalArrivals(allEntries, _lastRenderedSuperEntries, {
@@ -27154,7 +27168,7 @@
       retryingInBanner,
     });
     const nextBodyKey = computeSuperBodyKey({
-      isEmptyChat, allEntries, msgCtx, curDayStamp, pendList, pinList, onbActiveNow, routerAuthErr, routerRegionErr,
+      isEmptyChat, allEntries, msgCtx, curDayStamp, pendList, actionPendIds, pinList, onbActiveNow, routerAuthErr, routerRegionErr,
     });
 
     lastSuperFastSig = computeSuperFastSig(allEntries);
@@ -27196,7 +27210,7 @@
       } else {
         const items = buildSuperThreadItems({
           r, allEntries, knownEntries, onbActiveNow, isEmptyChat, curThreadInfo, knownThreadInfo,
-          pendList, pinList, curDayStamp, msgCtx, routerAuthErr, routerRegionErr,
+          pendList, actionPendIds, pinList, curDayStamp, msgCtx, routerAuthErr, routerRegionErr,
         });
         superBodyKey = nextBodyKey;
         _lastRenderedSuperEntries = allEntries.slice();
@@ -29869,6 +29883,8 @@
       openFile(openFileBtn.dataset.openFile, ret ? { returnTo: ret } : undefined);
       return true;
     }
+    const dis = ev.target.closest("[data-dismiss]");
+    if (dis) { ev.preventDefault(); dismissPending(dis.dataset.dismiss); return true; }
     const ack = ev.target.closest(".reply-ack[data-ack], .reply-ack-inline[data-ack]");
     if (ack) { ev.preventDefault(); dismissPending(ack.dataset.ack); return true; }
     const tog = ev.target.closest("[data-toggle-inline]");
@@ -30775,6 +30791,27 @@
     return out;
   }
 
+  function activeCardPendingIdSet() {
+    const ids = new Set();
+    for (const p of activePending()) if (p?.id) ids.add(p.id);
+    const topics = sup.topics || [];
+    if (topics.length) {
+      const entries = pendingSays.length ? chatEntries() : sup.entries;
+      for (const t of topics) {
+        if (!t || t.closed || !t.pending_ids?.length) continue;
+        for (const id of t.pending_ids) {
+          if (id && !ids.has(id) && !isPendingChatDelete(id) && !optimisticallyResolved(id, entries)) ids.add(id);
+        }
+      }
+    }
+    return ids;
+  }
+
+  function isTopicOnlyPendingId(id) {
+    return !!id && !!sup.hasPending && !activePending().some((p) => p?.id === id)
+      && (sup.topics || []).some((t) => t && !t.closed && t.pending_ids?.includes(id));
+  }
+
   function blockedAskPendingItems() {
     const needs = (state.agents || []).filter(isAgentPendingAskVisible);
     if (!needs.length) return [];
@@ -31119,21 +31156,27 @@
   async function dismissPending(id, opts = null) {
     if (!id || dismissedLocal.has(id)) return;
     const keepSnap = pqKeepSnap(id);
+    const syncViews = (snap) => {
+      renderSide();
+      if (view === "collie") renderSuper(snap ? { restore: snap } : undefined);
+      else {
+        renderCollieThreadsMenu();
+        if (activeThreadRoot) syncThreadDrawer();
+      }
+    };
     dismissedLocal.add(id);
+    dismissedAt.set(id, new Date().toISOString());
     const nearBot = !anchorWin && isCollieNearBottom(viewScroller("collie"));
-    markTopicReadByEntryId(id, chatEntries(), { skipRender: true, skipWatermarkAdvance: !nearBot });
+    markTopicReadByEntryId(id, allKnownEntries(), { skipRender: true, skipWatermarkAdvance: !nearBot });
     if (replyTo?.entry === id) setReply(null);
-    renderSide();
-    if (view === "collie") renderSuper(keepSnap ? { restore: keepSnap } : undefined);
-    else if (activeThreadRoot) syncThreadDrawer();
+    syncViews(keepSnap);
     try {
       if (opts?.keepalive) await api("/api/super/dismiss", { body: { id }, keepalive: true });
       else await api("/api/super/dismiss", { body: { id } });
     } catch (err) {
       dismissedLocal.delete(id);
-      renderSide();
-      if (view === "collie") renderSuper();
-      else if (activeThreadRoot) syncThreadDrawer();
+      dismissedAt.delete(id);
+      syncViews(null);
       if (!opts?.silent) toast(err.message, "attn");
     }
   }
@@ -31147,8 +31190,10 @@
     const keepSnap = pqKeepSnap();
     const added = [];
     const nearBot = !anchorWin && isCollieNearBottom(viewScroller("collie"));
+    const nowIso = new Date().toISOString();
     for (const id of targets) {
       dismissedLocal.add(id);
+      dismissedAt.set(id, nowIso);
       markTopicReadByEntryId(id, chatEntries(), { skipRender: true, skipWatermarkAdvance: !nearBot });
       added.push(id);
       if (replyTo?.entry === id) setReply(null);
@@ -31160,7 +31205,7 @@
     try {
       await api("/api/super/dismiss-all", { body: { thread: "chat:main" } });
     } catch (err) {
-      for (const id of added) dismissedLocal.delete(id);
+      for (const id of added) { dismissedLocal.delete(id); dismissedAt.delete(id); }
       renderSide();
       if (view === "collie") renderSuper();
       toast(err.message, "attn");
@@ -62856,8 +62901,7 @@
     return { rawKey: rest, opts: { ...(baseOpts || {}), includePathImages: true } };
   }
   function currentMdCiteSig() {
-    const pend = typeof activePending === "function" ? activePending() : [];
-    const pIds = pend.length ? pend.map((p) => p.id).join(",") : "";
+    const pIds = [...activeCardPendingIdSet()].sort().join(",");
     const dis = dismissedLocal.size ? [...dismissedLocal].join(",") : "";
     const pk = pickedReplyOpts.size ? [...pickedReplyOpts.keys()].join(",") : "";
     const knownLen = typeof allKnownEntries === "function" ? (allKnownEntries()?.length || 0) : 0;
@@ -63070,7 +63114,7 @@
     if (!target || target.role !== "collie" || !eid) return false;
     if (!Array.isArray(target.options) || !target.options.some((o) => typeof o === "string" && o.trim())) return false;
     if (target.pick || dismissedLocal.has(eid) || pickedReplyOpts.has(eid) || sup.dismissed?.[eid]) return false;
-    if (sup.hasPending) return activePending().some((p) => p?.id === eid);
+    if (sup.hasPending) return activeCardPendingIdSet().has(eid);
     const entries = typeof allKnownEntries === "function" ? allKnownEntries() : null;
     return !(Array.isArray(entries) && entries.some((x) => x?.role === "user" && x.re?.entry === eid));
   }
@@ -71592,7 +71636,7 @@
     return {
       fn: {
         $, $$, AT_BOTTOM_PX, DrawerShell, ICON_SHARE, PAW_SVG_INNER,
-        STATUS_LABEL, SUPER_WK_FADE_MS, ScrollController, TD_CACHE_MAX, _topicPinSettledSeq, activePending,
+        STATUS_LABEL, SUPER_WK_FADE_MS, ScrollController, TD_CACHE_MAX, _topicPinSettledSeq, activeCardPendingIdSet, activePending,
         allKnownEntries, api, applyClapBtnState, applyColliePos, applyCopyOpenBtnState, applyDrawerReturnOnOpen,
         applyGroundingHintBtnState, applyNoCollapseTextareaHeight, applySingleTopicPinToCommittedFallback,
         applySingleTopicPinToServerList, archiveForWorker, beginCollieLayoutLock,
