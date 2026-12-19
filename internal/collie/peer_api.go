@@ -4,10 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
+)
+
+const (
+	peerAutoApproveUIActionHeader = "X-Collie-UI-Action"
+	peerAutoApproveUIActionValue  = "peer-auto-approve"
 )
 
 type peerCtxKey struct{}
@@ -453,6 +460,63 @@ func (s *Server) superPeersReject(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "blocked": blocked})
 }
 
+func isUnixSocketRequest(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	if localAddr, ok := r.Context().Value(http.LocalAddrContextKey).(net.Addr); ok && localAddr != nil {
+		if strings.HasPrefix(strings.ToLower(localAddr.Network()), "unix") {
+			return true
+		}
+	}
+	a := strings.TrimSpace(r.RemoteAddr)
+	return a == "@" || strings.HasPrefix(a, "/") || strings.HasPrefix(strings.ToLower(a), "unix:")
+}
+
+func isLoopbackOriginHeader(origin string) bool {
+	u, err := url.Parse(strings.TrimSpace(origin))
+	if err != nil || u.Host == "" {
+		return false
+	}
+	return isLoopbackHost(u.Host)
+}
+
+// requireHumanWebUIForPeerAutoApprove enforces that per-peer auto_approve_send
+// can ONLY be changed from a human-operated Collie Web UI browser session
+// backed by an HttpOnly owner/browser cookie, rejecting CLI Bearer tokens,
+// Unix sockets, paired machine workers, cross-site requests, and direct scripts.
+func (s *Server) requireHumanWebUIForPeerAutoApprove(r *http.Request) error {
+	deny := func() error {
+		return &peerCodedError{
+			code: peerErrCodeHumanUIRequired,
+			msg:  "仅允许在 Collie 网页端由人类手动切换「发信免确认」开关，禁止通过 CLI、Unix socket、Worker 或脚本修改",
+		}
+	}
+	if r == nil || isUnixSocketRequest(r) {
+		return deny()
+	}
+	if strings.TrimSpace(r.Header.Get("Authorization")) != "" {
+		return deny()
+	}
+	master, d, _, fromCookie := s.identityWithToken(r)
+	if !fromCookie || !isOwnerIdentity(master, d) {
+		return deny()
+	}
+	sfs := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")))
+	if sfs != "" && sfs != "same-origin" {
+		return deny()
+	}
+	if orig := strings.TrimSpace(r.Header.Get("Origin")); orig != "" && sfs != "same-origin" {
+		if crossSite(r) && !(d.isNodeLocalUI() && isLoopbackOriginHeader(orig)) {
+			return deny()
+		}
+	}
+	if strings.TrimSpace(r.Header.Get(peerAutoApproveUIActionHeader)) != peerAutoApproveUIActionValue {
+		return deny()
+	}
+	return nil
+}
+
 func (s *Server) superPeersUpdate(w http.ResponseWriter, r *http.Request) {
 	pm := s.sup.peerManager()
 	if pm == nil {
@@ -460,18 +524,33 @@ func (s *Server) superPeersUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Name   *string   `json:"name"`
-		Mode   *string   `json:"mode"`
-		Status *string   `json:"status"`
-		Note   *string   `json:"note"`
-		Addrs  *[]string `json:"addrs"`
+		Name            *string   `json:"name"`
+		Mode            *string   `json:"mode"`
+		Status          *string   `json:"status"`
+		Note            *string   `json:"note"`
+		Addrs           *[]string `json:"addrs"`
+		AutoApproveSend *bool     `json:"auto_approve_send"`
 	}
 	if !decode(w, r, &body) {
 		return
 	}
-	view, blocked, code, err := pm.UpdatePeerFull(r.Context(), r.PathValue("id"), body.Name, body.Mode, body.Status, body.Note, body.Addrs)
+	if body.AutoApproveSend != nil {
+		if err := s.requireHumanWebUIForPeerAutoApprove(r); err != nil {
+			w.Header().Set("X-Collie-Auth", peerErrCodeHumanUIRequired)
+			writePeerErrorJSON(w, http.StatusForbidden, err)
+			return
+		}
+	}
+	view, blocked, code, err := pm.UpdatePeerWithOptions(r.Context(), r.PathValue("id"), peerUpdateOptions{
+		Name:            body.Name,
+		Mode:            body.Mode,
+		Status:          body.Status,
+		Note:            body.Note,
+		Addrs:           body.Addrs,
+		AutoApproveSend: body.AutoApproveSend,
+	})
 	if err != nil {
-		writeJSON(w, code, map[string]any{"error": err.Error()})
+		writePeerErrorJSON(w, code, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "peer": view, "blocked": blocked})
@@ -542,6 +621,12 @@ func (s *Server) superPeersSend(w http.ResponseWriter, r *http.Request) {
 		resp := map[string]any{"error": msg}
 		if ac := approvalErrCode(err); ac != "" {
 			resp["code"] = ac
+		} else if pc := peerErrorCode(err); pc != "" {
+			resp["code"] = pc
+		}
+		if retrySec := peerRetryAfterSeconds(err); retrySec > 0 {
+			w.Header().Set("Retry-After", strconv.Itoa(retrySec))
+			resp["retry_after"] = retrySec
 		}
 		writeJSON(w, peerUpstreamHTTPStatus(code), resp)
 		return

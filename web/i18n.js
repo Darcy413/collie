@@ -2118,6 +2118,10 @@
       "peer.withdrawnToast": "已撤回狗友申请",
       "peer.pausedPeerToast": "已暂停接收该狗友来信",
       "peer.resumedPeerToast": "已恢复接收该狗友来信",
+      "peer.autoApproveLabel": "发信免确认",
+      "peer.autoApproveDesc": "开启后给这位狗友发信跳过确认卡，发出后仍会在时间线留回执",
+      "peer.autoApproveOnToast": "已开启「{name}」发信免确认，发出后仍会留回执",
+      "peer.autoApproveOffToast": "已关闭「{name}」发信免确认，发信恢复审批确认",
       "peer.removedBlockToast": "已移除并拉黑该狗友",
       "peer.removedToast": "已移除该狗友",
       "peer.unblockedToast": "已解除拉黑",
@@ -5297,6 +5301,10 @@
       "peer.withdrawnToast": "Withdrew pal request",
       "peer.pausedPeerToast": "Paused pal mail from this pal",
       "peer.resumedPeerToast": "Resumed pal mail from this pal",
+      "peer.autoApproveLabel": "Skip send confirmation",
+      "peer.autoApproveDesc": "Send directly without approval cards; receipts still appear in the timeline",
+      "peer.autoApproveOnToast": "Direct send enabled for \"{name}\" — receipts still appear in timeline",
+      "peer.autoApproveOffToast": "Direct send disabled for \"{name}\" — approval cards restored",
       "peer.removedBlockToast": "Removed and blocked pal",
       "peer.removedToast": "Removed pal",
       "peer.unblockedToast": "Unblocked",
@@ -6572,15 +6580,23 @@
       const sub = body === "已收到" ? "Received" : body;
       return `${name} sent an ack: ${sub}`;
     }
-    // Outbound pal receipts (current slug/ms-free copy, offline queued status, and legacy `（#slug · Nms）` / `（#slug）`).
-    if ((m = raw.match(/^(已发协查给|已发协助给|已发知会给|已回信给|已发回执给|已发回给|已发给)\s*([^：\n]+?)\s*(?:（#[^）·]+?(?:\s*·\s*(?:\d+\s*ms|(已暂存，待上线送达)))?）|（(已暂存，待上线送达)）)?：([\s\S]+)$/))) {
+    // Outbound pal receipts (current slug/ms-free copy, auto-sent tag, offline queued status, and legacy `（#slug · Nms）` / `（#slug）`).
+    if ((m = raw.match(/^(已发协查给|已发协助给|已发知会给|已回信给|已发回执给|已发回给|已发给)\s*([^：\n]+?)\s*(?:（#[^）·]+?(?:\s*·\s*(?:\d+\s*ms|(已暂存，待上线送达)))?）|（(?:(免确认直发)(?:\s*·\s*(已暂存，待上线送达))?|(已暂存，待上线送达))）)?：([\s\S]+)$/))) {
       const action = m[1];
       const name = m[2].trim();
-      const queuedOffline = !!(m[3] || m[4]);
-      const body = m[5];
+      const autoSent = !!m[4];
+      const queuedOffline = !!(m[3] || m[5] || m[6]);
+      const body = m[7];
       if (isZh) {
         const cleanName = name.replace(/好友边牧/g, "狗友");
-        return `${joinCNBeforePeerName(action, cleanName)}${queuedOffline ? "（已暂存，待上线送达）" : ""}：${body}`;
+        const suffix = autoSent && queuedOffline
+          ? "（免确认直发 · 已暂存，待上线送达）"
+          : autoSent
+            ? "（免确认直发）"
+            : queuedOffline
+              ? "（已暂存，待上线送达）"
+              : "";
+        return `${joinCNBeforePeerName(action, cleanName)}${suffix}：${body}`;
       }
       const verb = {
         "已发协查给": "Sent ask to",
@@ -6592,7 +6608,14 @@
         "已发给": "Sent to",
       }[action] || "Sent to";
       const sub = (action === "已发回执给" && body === "已收到") ? "Received" : body;
-      return `${verb} ${name}${queuedOffline ? " (queued until online)" : ""}: ${sub}`;
+      const suffixEn = autoSent && queuedOffline
+        ? " (auto-sent · queued until online)"
+        : autoSent
+          ? " (auto-sent)"
+          : queuedOffline
+            ? " (queued until online)"
+            : "";
+      return `${verb} ${name}${suffixEn}: ${sub}`;
     }
     if (isZh) {
       return raw
@@ -6625,6 +6648,9 @@
     }
     if ((m = raw.match(/^(?:好友边牧|好?狗友)\s*(.+?)\s*触发频率限制，过去 1 分钟已折叠 (\d+) 条来信$/))) {
       return `Pal ${m[1]} hit rate limit — folded ${m[2]} messages in the past minute`;
+    }
+    if ((m = raw.match(/^已触发免确认发信防刷屏保护：过去 (.+?)\s*内向 (.+?) 自动直发已达上限（(\d+) 次），已暂停免确认直发；如需继续请手动确认，或随时在「好狗友」中关闭免确认开关$/))) {
+      return `Auto-send storm protection triggered for ${m[2]} (${m[3]} sends in ${m[1]}). Direct send is paused — confirm manually or disable skip-confirmation in Collie's Pals.`;
     }
     if ((m = raw.match(/^派出\s+([^\s（(]+)(?:[（(]([^）)]+)[）)])?$/))) {
       return m[2] ? `Dispatched ${m[1]} (${m[2]})` : `Dispatched ${m[1]}`;

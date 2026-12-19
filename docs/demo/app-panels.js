@@ -2988,6 +2988,7 @@ window.__collieRegisterPanels = function(__H) {
       showAddrIds: {}, // peerId -> bool
       confirmRevokeId: "",
       busyPeerId: "",
+      autoApproveBusyId: "",
       activeModeTarget: null, // { kind: "default" | "add" | "approve" | "peer", peerId?, triggerEl }
       activeActionPeerId: "",
       renamingPeerId: "",
@@ -3486,6 +3487,47 @@ window.__collieRegisterPanels = function(__H) {
       if (__S.view === "auto" && __S.autoTab === "integrations") loadAuto();
     } catch (err) {
       if (__S.intModalDraft === d) { d.busyPeerId = ""; patchPeerHeaderAndList(); }
+      toast(err.message, "attn");
+    }
+  }
+
+  async function togglePeerAutoApprove(pid, next) {
+    const d = __S.intModalDraft;
+    if (!d || __S.intModalKind !== "peers" || __S.intModalDraft !== d) return;
+    if (d.autoApproveBusyId === pid || d.busyPeerId === pid) return;
+    const p = (d.data?.peers || []).find((x) => x.id === pid);
+    if (!p || p.status === "revoked_by_peer" || p.status === "pending_incoming" || p.status === "pending_outgoing") return;
+    const prevVal = p.auto_approve_send === true;
+    const nextVal = !!next;
+    if (prevVal === nextVal) return;
+    d.autoApproveBusyId = pid;
+    p.auto_approve_send = nextVal;
+    patchPeerHeaderAndList();
+    try {
+      const res = await api(`/api/super/peers/${encodeURIComponent(pid)}`, {
+        method: "PATCH",
+        headers: { "X-Collie-UI-Action": "peer-auto-approve" },
+        body: { auto_approve_send: nextVal },
+      });
+      const pr = await fetchSuperPeers({ force: true });
+      __S.peersPayload = pr;
+      if (__S.intModalDraft !== d) return;
+      d.data = pr;
+      d._dataSig = peerDataSig(pr);
+      d.autoApproveBusyId = "";
+      patchPeerHeaderAndList();
+      const name = res?.peer?.name || p.name || pid;
+      toast(nextVal
+        ? tx("peer.autoApproveOnToast", "已开启「{name}」发信免确认，发出后仍会留回执", { name })
+        : tx("peer.autoApproveOffToast", "已关闭「{name}」发信免确认，发信恢复审批确认", { name }));
+      if (__S.view === "auto" && __S.autoTab === "integrations") loadAuto();
+    } catch (err) {
+      if (__S.intModalDraft === d) {
+        const cur = (d.data?.peers || []).find((x) => x.id === pid);
+        if (cur) cur.auto_approve_send = prevVal;
+        d.autoApproveBusyId = "";
+        patchPeerHeaderAndList();
+      }
       toast(err.message, "attn");
     }
   }
@@ -4163,6 +4205,8 @@ window.__collieRegisterPanels = function(__H) {
 
       const isPaused = p.status === "paused";
       const isRevoked = p.status === "revoked_by_peer";
+      const autoApprove = p.auto_approve_send === true;
+      const autoBusy = d.autoApproveBusyId === p.id;
       const globalOff = data.enabled === false;
       const isPullOffline = p.link_mode === "pull_server" && p.status === "active" && !globalOff && !p.pull_online;
       const outboxPending = Number(p.outbox_pending) || 0;
@@ -4212,6 +4256,13 @@ window.__collieRegisterPanels = function(__H) {
             </button>
           </div>
         </div>
+        ${!isRevoked ? `<div class="pm-auto-approve-row${autoApprove ? " is-on" : ""}" data-peer-auto-approve-row="${esc(p.id)}">
+          <div class="pm-auto-approve-copy">
+            <span class="pm-auto-approve-label" id="peer-auto-lbl-${esc(p.id)}">${esc(tx("peer.autoApproveLabel", "发信免确认"))}</span>
+            <span class="pm-auto-approve-desc" id="peer-auto-desc-${esc(p.id)}">${esc(tx("peer.autoApproveDesc", "开启后给这位狗友发信跳过确认卡，发出后仍会在时间线留回执"))}</span>
+          </div>
+          <button type="button" class="switch pm-auto-switch" role="switch" aria-checked="${autoApprove ? "true" : "false"}" aria-labelledby="peer-auto-lbl-${esc(p.id)}" aria-describedby="peer-auto-desc-${esc(p.id)}" data-peer-auto-approve="${esc(p.id)}" ${busy || autoBusy ? "disabled" : ""}></button>
+        </div>` : ""}
         ${showAddr ? `<div class="pm-addr-drawer">
           <span>${esc(addrSummary || "-")}</span>
           <button type="button" class="pm-text-act" data-peer-hide-addr="${esc(p.id)}">${esc(tx("common.collapse", "收起"))}</button>
@@ -5357,9 +5408,18 @@ window.__collieRegisterPanels = function(__H) {
     });
     slot.querySelectorAll("[data-peer-row-history]").forEach((row) => {
       row.addEventListener("click", (ev) => {
-        if (ev.target?.closest?.("button, input, form, a, .pm-friend-controls, .pm-addr-drawer, .pm-inline-confirm")) return;
+        if (ev.target?.closest?.("button, input, form, a, .pm-friend-controls, .pm-auto-approve-row, .pm-addr-drawer, .pm-inline-confirm")) return;
         const pid = row.dataset.peerRowHistory;
         if (pid) enterPeerHistory(pid, { fallbackName: row.dataset.peerName || "" });
+      });
+    });
+
+    slot.querySelectorAll("[data-peer-auto-approve]").forEach((sw) => {
+      sw.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        const pid = sw.dataset.peerAutoApprove;
+        const curOn = sw.getAttribute("aria-checked") === "true";
+        togglePeerAutoApprove(pid, !curOn);
       });
     });
 

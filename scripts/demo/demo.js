@@ -2817,6 +2817,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
         if (body.status) demoPeers[idx].status = body.status;
         if (typeof body.name === "string" && body.name.trim()) demoPeers[idx].name = body.name.trim();
         if (typeof body.note === "string") demoPeers[idx].note = body.note.trim().slice(0, 120);
+        if (typeof body.auto_approve_send === "boolean") demoPeers[idx].auto_approve_send = body.auto_approve_send;
         pushAll();
         return json({ ok: true, peer: demoPeers[idx], blocked: false });
       }

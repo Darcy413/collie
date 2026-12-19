@@ -2276,6 +2276,9 @@ func cliPeer(args []string) error {
 				addrCol = "-"
 			}
 			line := fmt.Sprintf("%-16s %-18s %-16s %-8s %-28s today=%d", p.ID, p.Name, p.Status, p.Mode, addrCol, p.TodayCount)
+			if p.AutoApproveSend {
+				line += "  auto_approve=on"
+			}
 			if p.OutboxPending > 0 {
 				line += fmt.Sprintf("  queued=%d", p.OutboxPending)
 			}

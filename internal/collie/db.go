@@ -97,6 +97,7 @@ CREATE TABLE IF NOT EXISTS peers (
     mode            TEXT NOT NULL DEFAULT 'advise',
     status          TEXT NOT NULL DEFAULT 'active',
     link_mode       TEXT NOT NULL DEFAULT 'direct',
+    auto_approve_send INTEGER NOT NULL DEFAULT 0,
     inbound_hash    TEXT NOT NULL DEFAULT '',
     protocol_ver    INTEGER NOT NULL DEFAULT 1,
     last_ok_at      INTEGER NOT NULL DEFAULT 0,
@@ -338,6 +339,15 @@ func migrateDB(db *sql.DB) error {
 	}
 	if !hasPeerLinkMode {
 		if _, err := db.Exec(`ALTER TABLE peers ADD COLUMN link_mode TEXT NOT NULL DEFAULT 'direct'`); err != nil {
+			return err
+		}
+	}
+	hasPeerAutoApproveSend, err := tableHasColumn(db, "peers", "auto_approve_send")
+	if err != nil {
+		return err
+	}
+	if !hasPeerAutoApproveSend {
+		if _, err := db.Exec(`ALTER TABLE peers ADD COLUMN auto_approve_send INTEGER NOT NULL DEFAULT 0`); err != nil {
 			return err
 		}
 	}

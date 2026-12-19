@@ -34,8 +34,8 @@
     const normBody = body.replace(/\s+/g, " ").trim();
     return !normBody.startsWith(normTitle);
   }
-  const PEER_EV_HEAD_ZH_RE = /^([^：\n]+?(?:发来(?:协查|协助|交接|知会|回信|回执)(?:（仅留便签）)?|回执)|(?:已发协查给|已发协助给|已发知会给|已回信给|已发回执给|已发回给|已发给)\s*[^：\n]+?(?:（已暂存，待上线送达）)?)[：:]\s*[\s\S]*$/;
-  const PEER_EV_HEAD_EN_RE = /^((?:(?!:\s).)+?\s+sent\s+(?:an\s+ask|an\s+assist\s+request|an\s+FYI|a\s+reply|an\s+ack|a\s+message)(?:\s*\(note only\))?|(?:Sent\s+(?:ask|assist|FYI|ack)\s+to|Replied\s+to|Sent\s+to)\s+(?:(?!:\s).)+?(?:\s*\(queued until online\))?):\s*[\s\S]*$/;
+  const PEER_EV_HEAD_ZH_RE = /^([^：\n]+?(?:发来(?:协查|协助|交接|知会|回信|回执)(?:（仅留便签）)?|回执)|(?:已发协查给|已发协助给|已发知会给|已回信给|已发回执给|已发回给|已发给)\s*[^：\n]+?(?:（(?:免确认直发(?:\s*·\s*已暂存，待上线送达)?|已暂存，待上线送达)）)?)[：:]\s*[\s\S]*$/;
+  const PEER_EV_HEAD_EN_RE = /^((?:(?!:\s).)+?\s+sent\s+(?:an\s+ask|an\s+assist\s+request|an\s+FYI|a\s+reply|an\s+ack|a\s+message)(?:\s*\(note only\))?|(?:Sent\s+(?:ask|assist|FYI|ack)\s+to|Replied\s+to|Sent\s+to)\s+(?:(?!:\s).)+?(?:\s*\((?:auto-sent(?:\s*·\s*queued until online)?|queued until online)\))?):\s*[\s\S]*$/;
   function peerEventExpandedLabel(displayText) {
     const s = String(displayText || "").trim();
     if (!s) return "";

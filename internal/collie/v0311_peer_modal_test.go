@@ -406,7 +406,7 @@ const T = ctx.__test;
   assert.ok(listHtml.includes("小雅的边牧") && listHtml.includes("只读协查与知会"), "pending request card renders v2 natural mode label");
   assert.ok(listHtml.includes("只读协查") && listHtml.includes("只留便签"), "friends list renders crisp v2 short mode labels for active peers");
   assert.ok(listHtml.includes("已停用") && listHtml.includes('data-peer-pause="linxi"'), "paused peer renders quiet 已停用 click-to-resume tag");
-  assert.ok(!listHtml.includes('role="switch"') && !listHtml.includes("pm-peer-av"), "slim friends list omits repeated row dog avatars and heavy toggle switches");
+  assert.ok(!/role="switch"[^>]*data-peer-pause|data-peer-pause[^>]*role="switch"/.test(listHtml) && !listHtml.includes("pm-peer-av"), "slim friends list omits repeated row dog avatars and pause toggle switches");
   assert.ok(listHtml.includes("阿明的边牧") && listHtml.includes("清河的边牧") && listHtml.includes("林夕的边牧") && listHtml.includes("陈默的边牧"), "friends list renders paired, paused, and outgoing peers");
   assert.ok(listHtml.includes('data-peer-approve="xiaoya"') && listHtml.includes('data-peer-reject-block="xiaoya"'), "pending card retains approve/reject/block actions");
 

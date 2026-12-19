@@ -1124,6 +1124,27 @@ func (sp *Super) isFeishuChatAutoApproved(chatID string) bool {
 	return sp.autoApproveAllowlist().matchFeishuChat(chatID)
 }
 
+// peerStatusAllowsAutoApprove returns true only for paired peers whose status
+// permits outbound messaging. Pending requests, peer-revoked links, blocked
+// peers, and unknown statuses fail closed even if an allowlist or DB flag is set.
+func peerStatusAllowsAutoApprove(p *Peer) bool {
+	if p == nil {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(p.Status)) {
+	case "", "active", "paused":
+		return true
+	default:
+		return false
+	}
+}
+
 func (sp *Super) isPeerAutoApproved(id string, p *Peer) bool {
+	if !peerStatusAllowsAutoApprove(p) {
+		return false
+	}
+	if p.AutoApproveSend {
+		return true
+	}
 	return sp.autoApproveAllowlist().matchPeer(id, p)
 }

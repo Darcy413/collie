@@ -244,7 +244,8 @@ func (sp *Super) preparePeerReceiptLocked(p *Peer, source string, rec PeerMessag
 	r := peerReceipt{delivery: p.Mode}
 
 	msg := PeerInboxPayload{MsgID: rec.MsgID, Kind: rec.Kind, Subject: rawSubject, Body: rec.Body}
-	guardedText := buildPeerGuardTextWithBin(sp.cliBin(), p, msg, thread)
+	autoApprove := sp.isPeerAutoApproved(p.ID, p)
+	guardedText := buildPeerGuardTextWithOptions(sp.cliBin(), p, msg, thread, autoApprove)
 	key := source + ":" + msg.MsgID
 	seq := State{Seq: sp.st.Seq}
 	t := &Trigger{

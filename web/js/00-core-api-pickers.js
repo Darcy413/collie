@@ -1546,6 +1546,9 @@
     const r = routeReq(path, opts.body, opts.hub);
     const method = (opts.method || (opts.body ? "POST" : "GET")).toUpperCase();
     const headers = opts.body ? { "Content-Type": "application/json" } : {};
+    if (opts.headers && typeof opts.headers === "object") {
+      Object.assign(headers, opts.headers);
+    }
     if (r.hub) headers.Authorization = "Bearer " + r.hub.token;
     const etagKey = !r.hub && method === "GET" && opts.etagKey ? String(opts.etagKey) : "";
     const snapKind = snapshotKindForApi(path, method, !!r.hub, etagKey);
