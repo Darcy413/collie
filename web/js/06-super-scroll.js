@@ -481,6 +481,18 @@
       flushAllPendingClaps(true);
       flushAllPendingDownvotes(true);
     });
+    const pulseUnreadLanded = (landed) => {
+      if (!landed?.classList) return;
+      const isSep = landed.id === "unread-sep";
+      const pulseEl = isSep ? landed : (landed.matches?.(".say, .mine") ? (landed.querySelector?.(":scope > .msg") || landed) : landed);
+      const el = !isSep && pulseEl === landed && landed.matches?.(".mine") ? (landed.querySelector?.(".msg") || pulseEl) : pulseEl;
+      const cls = isSep ? "is-pulse" : "flash";
+      if (!el?.classList) return;
+      el.classList.remove(cls);
+      void el.offsetWidth;
+      el.classList.add(cls);
+      setTimeout(() => { el.classList?.remove(cls); }, 1250);
+    };
     const finishBottomJump = () => {
       clearCollieDeferredNew();
       ScrollController.snapToBottom(sc);
@@ -608,42 +620,14 @@
           updateSuperJump();
           return;
         }
-        let targetId = ret.anchorId || unreadNow.firstUnreadId;
-        const firstNowId = unreadNow.firstUnreadId;
-        const curReadN = entryIdNum(readCursorId);
-        const targetN = entryIdNum(targetId);
-        const firstNowN = entryIdNum(firstNowId);
-        const firstLiveN = entryIdNum(liveChatEntries()[0]?.id);
-        let clampedToFirst = false;
-        if (firstNowId && firstNowN > 0) {
-          if (targetN <= 0 || (curReadN > 0 && targetN <= curReadN)) {
-            targetId = firstNowId;
-            clampedToFirst = true;
-          } else if (targetN < firstNowN && !ret.fromAnchorWin && (firstLiveN <= 0 || targetN >= firstLiveN)) {
-            targetId = firstNowId;
-            clampedToFirst = true;
-          }
-        }
         const box = $("#super-thread");
-        const wantOffset = clampedToFirst ? UNREAD_TOP_PAD
-          : (typeof ret.anchorOffset === "number" && Number.isFinite(ret.anchorOffset) ? ret.anchorOffset : UNREAD_TOP_PAD);
         const resolveReturnTarget = () => {
-          if (!box || !targetId) return null;
-          let el = null;
-          if (sessionUnreadMarkerId && targetId === sessionUnreadMarkerId && (clampedToFirst || wantOffset === UNREAD_TOP_PAD)) {
-            el = $("#unread-sep", box);
-          }
-          if (!el) el = findUnreadRowEl(box, targetId);
-          if (!el && sessionUnreadMarkerId && targetId === sessionUnreadMarkerId) el = $("#unread-sep", box);
-          if (!el || typeof sc.getBoundingClientRect !== "function" || typeof el.getBoundingClientRect !== "function") return null;
-          const sr = sc.getBoundingClientRect();
-          const er = el.getBoundingClientRect();
-          const rawTop = sc.scrollTop + (er.top - sr.top);
-          const maxTop = Math.max(0, sc.scrollHeight - sc.clientHeight);
-          const wantTop = Math.max(0, Math.min(maxTop, rawTop - wantOffset));
-          return { el, wantTop };
+          const r = resolveSkippedUnreadTarget(sc, ret, computeUnreadInfo());
+          return r?.el ? r : null;
         };
-        const resolved = resolveReturnTarget();
+        const initTarget = resolveSkippedUnreadTarget(sc, ret, unreadNow);
+        const targetId = initTarget?.targetId || ret.anchorId || unreadNow.firstUnreadId;
+        const resolved = initTarget?.el ? initTarget : null;
         if (!resolved) {
           skippedUnreadReturn = null;
           updateSuperJump();
@@ -681,19 +665,7 @@
         captureViewScroll("collie", null, navCur);
         syncCollieResizeBaseline();
         updateSuperJump();
-        const landed = resolveReturnTarget()?.el || resolved.el;
-        if (landed?.classList) {
-          const isSep = landed.id === "unread-sep";
-          const pulseEl = isSep ? landed : (landed.matches?.(".say, .mine") ? (landed.querySelector?.(":scope > .msg") || landed) : landed);
-          const resolvedPulseEl = !isSep && pulseEl === landed && landed.matches?.(".mine") ? (landed.querySelector?.(".msg") || pulseEl) : pulseEl;
-          const pulseCls = isSep ? "is-pulse" : "flash";
-          if (resolvedPulseEl?.classList) {
-            resolvedPulseEl.classList.remove(pulseCls);
-            void resolvedPulseEl.offsetWidth;
-            resolvedPulseEl.classList.add(pulseCls);
-            setTimeout(() => { resolvedPulseEl.classList?.remove(pulseCls); }, 1250);
-          }
-        }
+        pulseUnreadLanded(resolveReturnTarget()?.el || resolved.el);
         return;
       }
 
@@ -711,19 +683,7 @@
         captureViewScroll("collie", null, navCur);
         syncCollieResizeBaseline();
         updateSuperJump();
-        const landed = computeUnreadJumpTarget(sc, box)?.anchorEl || target.anchorEl;
-        if (landed?.classList) {
-          const isSep = landed.id === "unread-sep";
-          const pulseEl = isSep ? landed : (landed.matches?.(".say, .mine") ? (landed.querySelector?.(":scope > .msg") || landed) : landed);
-          const resolvedPulseEl = !isSep && pulseEl === landed && landed.matches?.(".mine") ? (landed.querySelector?.(".msg") || pulseEl) : pulseEl;
-          const pulseCls = isSep ? "is-pulse" : "flash";
-          if (resolvedPulseEl?.classList) {
-            resolvedPulseEl.classList.remove(pulseCls);
-            void resolvedPulseEl.offsetWidth;
-            resolvedPulseEl.classList.add(pulseCls);
-            setTimeout(() => { resolvedPulseEl.classList?.remove(pulseCls); }, 1250);
-          }
-        }
+        pulseUnreadLanded(computeUnreadJumpTarget(sc, box)?.anchorEl || target.anchorEl);
         return;
       }
 

@@ -122,6 +122,38 @@
     const isStage1 = !fitsAtBottom && (wantTop > sc.scrollTop + UNREAD_STAGE1_TOLERANCE_PX);
     return { anchorEl, isSep, firstUnreadId, count, rawTop, wantTop, fitsAtBottom, isStage1 };
   }
+  const resolveSkippedUnreadTarget = (sc, ret, info = computeUnreadInfo()) => {
+    const box = $("#super-thread");
+    if (!sc || !ret || !box || !info?.count) return null;
+    let id = ret.anchorId || info.firstUnreadId, cl = false;
+    const fId = info.firstUnreadId, rN = entryIdNum(readCursorId), tN = entryIdNum(id), fN = entryIdNum(fId), lN = entryIdNum(liveChatEntries()[0]?.id);
+    if (fId && fN > 0 && (tN <= 0 || (rN > 0 && tN <= rN) || (tN < fN && !ret.fromAnchorWin && (lN <= 0 || tN >= lN)))) { id = fId; cl = true; }
+    const off = cl ? UNREAD_TOP_PAD : (Number.isFinite(ret.anchorOffset) ? ret.anchorOffset : UNREAD_TOP_PAD);
+    const sep = sessionUnreadMarkerId && id === sessionUnreadMarkerId;
+    const el = (sep && (cl || off === UNREAD_TOP_PAD) && $("#unread-sep", box)) || (id && findUnreadRowEl(box, id)) || (sep && $("#unread-sep", box)) || null;
+    if (!el?.getBoundingClientRect || !sc.getBoundingClientRect) return { el: null, wantTop: null, targetId: id };
+    return { el, wantTop: Math.max(0, Math.min(Math.max(0, sc.scrollHeight - sc.clientHeight), sc.scrollTop + el.getBoundingClientRect().top - sc.getBoundingClientRect().top - off)), targetId: id };
+  };
+  const elPosDir = (sc, el) => {
+    if (!el?.getBoundingClientRect || !sc?.getBoundingClientRect) return "";
+    const sr = sc.getBoundingClientRect(), er = el.getBoundingClientRect();
+    const d = er.top + (er.height || 0) / 2 - sr.top - (sc.clientHeight || sr.bottom - sr.top || 0) / 2;
+    return d > 1 ? "down" : d < -1 ? "up" : er.top > sr.top + 1 ? "down" : er.top < sr.top - 1 ? "up" : "";
+  };
+  const resolveJumpReturnDir = (sc, o) => {
+    const d = o?.entryId && elPosDir(sc, document.querySelector?.(entrySelector(o.entryId)));
+    if (d) return d;
+    if (!anchorWin === !o.fromAnchorWin && Number.isFinite(o.scrollTop) && o.scrollTop !== sc.scrollTop) return o.scrollTop > sc.scrollTop ? "down" : "up";
+    if (o.fromBottom && anchorWin) return "down";
+    const oN = o.entryId ? entryIdNum(o.entryId) : 0;
+    if (oN > 0) {
+      let lo = 0, hi = 0;
+      for (const e of chatEntries()) { const n = entryIdNum(e?.id); if (n > 0) { if (!lo) lo = n; hi = n; } }
+      if (lo && oN < lo) return "up";
+      if (hi && oN > hi) return "down";
+    }
+    return o.dir === "up" ? "up" : "down";
+  };
   function updateSuperJump(opts = {}) {
     const btn = $("#super-jump"), sc = $("#super-thread")?.parentElement;
     if (!btn || !sc) return;
@@ -130,7 +162,8 @@
     if (view === "collie" && !anchorWin && dist <= 2 && collieDeferredNewCount > 0) {
       collieDeferredNewCount = 0;
     }
-    const unreadCount = view === "collie" ? computeUnreadInfo().count : 0;
+    const uInfo = view === "collie" ? computeUnreadInfo() : { count: 0 };
+    const unreadCount = uInfo.count;
     if (skippedUnreadReturn && unreadCount <= 0) skippedUnreadReturn = null;
     const isUnreadReturn = view === "collie" && !pendingOpen && !superJumpHiding && !anchorWin
       && !!skippedUnreadReturn && !skippedUnreadReturn.returning && unreadCount > 0;
@@ -161,7 +194,13 @@
       : isDeferredPill && deferredCompact ? 5
       : (show && !isPill && !isJumpReturn && unreadCount > 0 && (!!anchorWin || unreadBelowFold) && compactCount) ? 1 : 0;
     const visibleNow = !btn.hidden && !btn.hasAttribute?.("data-closing");
-    const retDir = isJumpReturn ? (jumpReturnOrigin?.dir || "down") : "";
+    const unreadRet = isUnreadReturn ? resolveSkippedUnreadTarget(sc, skippedUnreadReturn, uInfo) : null;
+    const retDir = isJumpReturn ? resolveJumpReturnDir(sc, jumpReturnOrigin)
+      : !isUnreadReturn ? ""
+      : !unreadRet?.el ? "up"
+      : unreadRet.wantTop > sc.scrollTop + 1 ? "down"
+      : unreadRet.wantTop < sc.scrollTop - 1 ? "up"
+      : (elPosDir(sc, unreadRet.el) || "up");
     const notifyCount = isDeferredPill && unreadCount <= 0 ? deferredCount : unreadCount;
     const uiKey = `${show ? 1 : 0}|${stage}|${badgeMode}|${unreadCount}|${hasDeferredNew ? deferredCount : 0}|${anchorWin ? 1 : 0}|${retDir}|${curLang()}`;
     if (uiKey === _lastJumpUiKey && visibleNow === show) return;
@@ -184,40 +223,9 @@
     const titleText = isJumpReturn ? tx("collie.jumpReturnOriginTip", "回到跳走前的位置") : ariaText;
     const badgeEl = $("#super-jump-badge", btn);
     if (badgeEl) {
-      if (badgeMode === 3) {
-        const tpl = tx("collie.jumpBackUnread", "回到未读（{n} 条）");
-        const parts = tpl.split("{n}");
-        const prefix = parts[0] || "";
-        const suffix = parts.slice(1).join("{n}");
-        const wantKey = "3:" + curLang();
-        if (typeof document?.createElement === "function" && typeof document?.createTextNode === "function" && typeof badgeEl.replaceChildren === "function") {
-          let numEl = badgeEl.dataset?.badgeKey === wantKey ? badgeEl.querySelector?.(".sj-n") : null;
-          if (!numEl) {
-            rollCounterSlot(badgeEl, "", false);
-            numEl = document.createElement("span");
-            numEl.className = "sj-n";
-            const nodes = [];
-            if (prefix) nodes.push(document.createTextNode(prefix));
-            nodes.push(numEl);
-            if (suffix) nodes.push(document.createTextNode(suffix));
-            badgeEl.replaceChildren(...nodes);
-            if (badgeEl.dataset) badgeEl.dataset.badgeKey = wantKey;
-          }
-          rollCounterSlot(numEl, compactCount, unreadIncreased);
-        } else {
-          const nextText = `${prefix}${compactCount}${suffix}`;
-          const nextHtml = `${esc(prefix)}<span class="sj-n">${compactCount}</span>${esc(suffix)}`;
-          if (badgeEl.textContent !== nextText || badgeEl.innerHTML !== nextHtml) {
-            badgeEl.textContent = nextText;
-            badgeEl.innerHTML = nextHtml;
-          }
-          if (badgeEl.dataset) badgeEl.dataset.badgeKey = wantKey;
-        }
-        badgeEl.hidden = false;
-      } else if (badgeMode === 2 || badgeMode === 5) {
-        const pillSuf = badgeMode === 5
-          ? tx("collie.newPillSuffix", " 新动态")
-          : tx("collie.unreadPillSuffix", " 未读");
+      if (badgeMode === 2 || badgeMode === 3 || badgeMode === 5) {
+        const parts = badgeMode === 3 ? tx("collie.jumpBackUnread", "回到未读（{n} 条）").split("{n}") : ["", badgeMode === 5 ? tx("collie.newPillSuffix", " 新动态") : tx("collie.unreadPillSuffix", " 未读")];
+        const prefix = parts[0] || "", suffix = badgeMode === 3 ? parts.slice(1).join("{n}") : parts[1];
         const pillCount = badgeMode === 5 ? deferredCompact : compactCount;
         const wantKey = `${badgeMode}:${curLang()}`;
         if (typeof document?.createElement === "function" && typeof document?.createTextNode === "function" && typeof badgeEl.replaceChildren === "function") {
@@ -226,13 +234,15 @@
             rollCounterSlot(badgeEl, "", false);
             numEl = document.createElement("span");
             numEl.className = "sj-n";
-            badgeEl.replaceChildren(numEl, document.createTextNode(pillSuf));
+            const nodes = prefix ? [document.createTextNode(prefix), numEl] : [numEl];
+            if (suffix) nodes.push(document.createTextNode(suffix));
+            badgeEl.replaceChildren(...nodes);
             if (badgeEl.dataset) badgeEl.dataset.badgeKey = wantKey;
           }
           rollCounterSlot(numEl, pillCount, unreadIncreased);
         } else {
-          const nextText = `${pillCount}${pillSuf}`;
-          const nextHtml = `<span class="sj-n">${pillCount}</span>${esc(pillSuf)}`;
+          const nextText = `${prefix}${pillCount}${suffix}`;
+          const nextHtml = `${esc(prefix)}<span class="sj-n">${pillCount}</span>${esc(suffix)}`;
           if (badgeEl.textContent !== nextText || badgeEl.innerHTML !== nextHtml) {
             badgeEl.textContent = nextText;
             badgeEl.innerHTML = nextHtml;
@@ -240,34 +250,34 @@
           if (badgeEl.dataset) badgeEl.dataset.badgeKey = wantKey;
         }
         badgeEl.hidden = false;
-      } else if (badgeMode === 4) {
-        const oldNum = badgeEl.querySelector?.(".sj-n");
-        if (oldNum) rollCounterSlot(oldNum, "", false);
-        rollCounterSlot(badgeEl, "", false);
-        const retLbl = tx("collie.jumpReturnOrigin", "回到刚才位置");
-        if (badgeEl.textContent !== retLbl) badgeEl.textContent = retLbl;
-        if (badgeEl.dataset) badgeEl.dataset.badgeKey = "4:" + curLang();
-        badgeEl.hidden = false;
       } else {
-        const prevKey = badgeEl.dataset?.badgeKey || "";
         const oldNum = badgeEl.querySelector?.(".sj-n");
         if (oldNum) rollCounterSlot(oldNum, "", false);
-        if (badgeEl.dataset) delete badgeEl.dataset.badgeKey;
-        if (badgeMode === 1) {
-          if (oldNum || prevKey) { badgeEl.textContent = ""; badgeEl.innerHTML = ""; }
-          rollCounterSlot(badgeEl, compactCount, unreadIncreased);
-          if (typeof badgeEl.replaceChildren !== "function" && badgeEl.innerHTML !== compactCount) badgeEl.innerHTML = compactCount;
+        if (badgeMode === 4) {
+          rollCounterSlot(badgeEl, "", false);
+          const retLbl = tx("collie.jumpReturnOrigin", "回到刚才位置");
+          if (badgeEl.textContent !== retLbl) badgeEl.textContent = retLbl;
+          if (badgeEl.dataset) badgeEl.dataset.badgeKey = "4:" + curLang();
           badgeEl.hidden = false;
         } else {
-          rollCounterSlot(badgeEl, "", false);
-          if (badgeEl.textContent !== "") badgeEl.textContent = "";
-          if (badgeEl.innerHTML !== "") badgeEl.innerHTML = "";
-          badgeEl.hidden = true;
+          const prevKey = badgeEl.dataset?.badgeKey || "";
+          if (badgeEl.dataset) delete badgeEl.dataset.badgeKey;
+          if (badgeMode === 1) {
+            if (oldNum || prevKey) badgeEl.textContent = badgeEl.innerHTML = "";
+            rollCounterSlot(badgeEl, compactCount, unreadIncreased);
+            if (typeof badgeEl.replaceChildren !== "function" && badgeEl.innerHTML !== compactCount) badgeEl.innerHTML = compactCount;
+            badgeEl.hidden = false;
+          } else {
+            rollCounterSlot(badgeEl, "", false);
+            if (badgeEl.textContent !== "") badgeEl.textContent = "";
+            if (badgeEl.innerHTML !== "") badgeEl.innerHTML = "";
+            badgeEl.hidden = true;
+          }
         }
       }
     }
     btn.classList.toggle("stage-unread", isPill);
-    btn.classList.toggle("stage-unread-up", isUnreadReturn);
+    btn.classList.toggle("stage-unread-up", isUnreadReturn && retDir === "up");
     btn.classList.toggle("stage-return", isJumpReturn);
     btn.classList.toggle("stage-return-up", isJumpReturn && retDir === "up");
     btn.classList.toggle("has-unread", !isJumpReturn && (unreadCount > 0 || hasDeferredNew));

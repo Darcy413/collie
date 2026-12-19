@@ -542,7 +542,9 @@ function createEnv(opts = {}) {
     "    updateSuperJump: (o) => updateSuperJump(o),",
     "    jumpToEntry: (id, o) => jumpToEntry(id, o),",
     "    getJumpReturnOrigin: () => jumpReturnOrigin ? { ...jumpReturnOrigin } : null,",
+    "    setJumpReturnOrigin: (v) => { jumpReturnOrigin = v; },",
     "    setSkippedUnreadReturn: (v) => { skippedUnreadReturn = v; },",
+    "    setAnchorWin: (v) => { anchorWin = v; },",
     "    setReadCursor: (id) => { readCursorId = id; serverReadCursorId = id; },",
     "    setPickedOpt: (id, text) => { pickedReplyOpts.set(id, { state: 'picked', text, at: new Date().toISOString(), sending: false }); },",
     "    clearPickedOpt: (id) => { pickedReplyOpts.delete(id); },",
@@ -802,14 +804,62 @@ function createEnv(opts = {}) {
   assert.equal(E.T.getJumpReturnOrigin(), null, "cross-page return clears jumpReturnOrigin");
   assert.equal(E.superJump.hidden, true, "#super-jump hides after cross-page return to tail");
 
-  // ─── 7. Existing unread-return compatibility ───
+  // ─── 7. Existing unread-return compatibility + live direction flip ───
   E.T.setReadCursor("e1050");
   E.T.setSkippedUnreadReturn({ anchorId: "e1051", anchorOffset: 14, unreadFirstId: "e1051", fromAnchorWin: false, returning: false });
   E.scroller.scrollTop = bottomTop;
   E.T.updateSuperJump({ dist: 0 });
   assert.equal(E.superJump.dataset.stage, "unread-return", "existing unread-return priority remains intact");
+  assert.equal(E.superJump.classList.contains("stage-unread-up"), true, "unread-return below anchor points up");
+  E.scroller.scrollTop = 0;
+  E.T.updateSuperJump();
+  assert.equal(E.superJump.dataset.stage, "unread-return", "scrolled above unread anchor stays in unread-return");
+  assert.equal(E.superJump.classList.contains("stage-unread-up"), false, "unread-return above anchor flips arrow down");
+  E.scroller.scrollTop = bottomTop;
+  E.T.updateSuperJump({ dist: 0 });
+  assert.equal(E.superJump.classList.contains("stage-unread-up"), true, "scrolling back below unread anchor flips arrow up");
   E.T.setSkippedUnreadReturn(null);
   E.T.setReadCursor("e1053");
+
+  // ─── 7b. Live return direction flip (DOM origin, same-window fallback, cross-window) ───
+  E.scroller.scrollTop = 900;
+  await E.T.jumpToEntry("e1040", { recordReturn: "e1047" });
+  E.flushRAF();
+  assert.equal(E.superJump.dataset.stage, "jump-return", "mid-chat jump arms jump-return");
+  assert.equal(E.superJump.classList.contains("stage-return-up"), false, "above e1047 points down");
+  // Scroll manually below e1047 (and >84px from 900 so origin stays armed)
+  E.scroller.scrollTop = bottomTop;
+  E.T.updateSuperJump();
+  assert.equal(E.superJump.dataset.stage, "jump-return", "below e1047 keeps jump-return armed");
+  assert.equal(E.superJump.classList.contains("stage-return-up"), true, "below e1047 flips return arrow up");
+  // Scroll back above e1047
+  E.scroller.scrollTop = 100;
+  E.T.updateSuperJump();
+  assert.equal(E.superJump.classList.contains("stage-return-up"), false, "back above e1047 flips return arrow down");
+  // Same-window fallback when origin.entryId is missing from DOM (uses origin.scrollTop vs sc.scrollTop)
+  E.T.setJumpReturnOrigin({ entryId: "", scrollTop: 900, fromBottom: false, fromAnchorWin: false, dir: "down", returning: false });
+  E.scroller.scrollTop = 200;
+  E.T.updateSuperJump();
+  assert.equal(E.superJump.classList.contains("stage-return-up"), false, "same-window fallback above origin.scrollTop points down");
+  E.scroller.scrollTop = 1300;
+  E.T.updateSuperJump();
+  assert.equal(E.superJump.classList.contains("stage-return-up"), true, "same-window fallback below origin.scrollTop flips up");
+  // Cross-window: live-tail origin viewed from older anchorWin -> down
+  E.T.setAnchorWin({ entries: [{ id: "e99", role: "collie", text: "old" }], hasOlder: false, hasNewer: true, anchorId: "e99" });
+  E.T.setJumpReturnOrigin({ entryId: "e1053", scrollTop: 900, fromBottom: true, fromAnchorWin: false, dir: "up", returning: false });
+  E.scroller.scrollTop = 100;
+  E.T.updateSuperJump();
+  assert.equal(E.superJump.classList.contains("stage-return-up"), false, "cross-window tail fromBottom origin in anchorWin points down");
+  E.T.setJumpReturnOrigin({ entryId: "e1053", scrollTop: 900, fromBottom: false, fromAnchorWin: false, dir: "up", returning: false });
+  E.T.updateSuperJump();
+  assert.equal(E.superJump.classList.contains("stage-return-up"), false, "cross-window newer origin entryIdNum > anchorWin points down");
+  // Cross-window: older anchorWin origin viewed from live tail -> up
+  E.T.setAnchorWin(null);
+  E.T.setJumpReturnOrigin({ entryId: "e99", scrollTop: 100, fromBottom: false, fromAnchorWin: true, dir: "down", returning: false });
+  E.scroller.scrollTop = bottomTop;
+  E.T.updateSuperJump({ dist: 0 });
+  assert.equal(E.superJump.classList.contains("stage-return-up"), true, "cross-window older anchorWin origin viewed from live tail points up");
+  E.T.setJumpReturnOrigin(null);
 
   // ─── 8. English locale check ───
   const EEn = createEnv({ lang: "en" });
