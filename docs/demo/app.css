@@ -2723,9 +2723,11 @@ html.is-idle .td-wk-phrase {
   font-weight: 400;
   letter-spacing: .005em;
 }
-/* Pure typographic magazine eyebrow tokens (zero wash/pill/border; 6 low-saturation Morandi dot tones by topic hash, unified warm ink-gray text) */
+/* Borderless same-color soft-pill eyebrow tokens (6 low-saturation Morandi tones by topic hash; subtle OKLab tint on promoted pills, unified --fg-2 ink) */
 :root {
-  --topic-ink: color-mix(in oklab, var(--fg-2) 74%, var(--fg-3));
+  --topic-ink: var(--fg-2);
+  --topic-pill-mix: 7.5%;
+  --topic-pill-hover-mix: 11.5%;
   --topic-dot-0: #529a7c;
   --topic-dot-1: #5b84b8;
   --topic-dot-2: #c08a53;
@@ -2734,7 +2736,9 @@ html.is-idle .td-wk-phrase {
   --topic-dot-5: #4c8e98;
 }
 :root[data-theme="dark"] {
-  --topic-ink: color-mix(in oklab, var(--fg-2) 70%, var(--fg-3));
+  --topic-ink: var(--fg-2);
+  --topic-pill-mix: 11.5%;
+  --topic-pill-hover-mix: 15.5%;
   --topic-dot-0: #6db295;
   --topic-dot-1: #789fce;
   --topic-dot-2: #cca070;
@@ -2744,7 +2748,9 @@ html.is-idle .td-wk-phrase {
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --topic-ink: color-mix(in oklab, var(--fg-2) 70%, var(--fg-3));
+    --topic-ink: var(--fg-2);
+    --topic-pill-mix: 11.5%;
+    --topic-pill-hover-mix: 15.5%;
     --topic-dot-0: #6db295;
     --topic-dot-1: #789fce;
     --topic-dot-2: #cca070;
@@ -2775,16 +2781,67 @@ html.is-idle .td-wk-phrase {
   width: 10.5px;
   height: 10.5px;
 }
-/* First appearance / topic switch: pure typographic magazine eyebrow (4.5px Morandi dot + regular warm ink + whisper chevron; zero pill/wash/border) */
+/* First appearance / topic switch: borderless same-color soft-pill eyebrow (5.5px Morandi dot + medium --fg-2 ink + whisper chevron; zero hard border) */
+#v-collie :where(.say:not(.is-same-topic)) .re.is-topic-bar:where(:not(.is-topic-cont):not(.is-topic-with-quote)),
+#v-collie .re.is-topic-bar.is-topic-with-quote .re-topic-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  width: fit-content;
+  max-width: 100%;
+  min-width: 0;
+  padding: 2px 8px 2px 7px;
+  border: 0;
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--topic-dot, var(--topic-dot-0)) var(--topic-pill-mix), transparent);
+  transition: background-color .14s ease, color .14s ease;
+}
+#v-collie :where(.say:not(.is-same-topic)) .re.is-topic-bar:where(:not(.is-topic-cont):not(.is-topic-with-quote)) {
+  margin: 0 0 6px;
+}
+#v-collie .re.is-topic-bar.is-topic-with-quote {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: fit-content;
+  max-width: 100%;
+  min-width: 0;
+  margin: 0 0 6px;
+  padding: 0;
+  border: 0;
+  border-left: 0;
+  border-radius: 0;
+  background: transparent;
+}
+#v-collie .re.is-topic-bar.is-topic-with-quote .re-topic-pill {
+  flex: 0 1 auto;
+  max-width: min(14em, 56%);
+}
+#v-collie .re.is-topic-bar.is-topic-with-quote .re-snip {
+  flex: 0 1 auto;
+  color: var(--fg-3);
+  font-weight: 400;
+  transition: color .14s ease;
+}
+#v-collie .re.is-topic-bar.is-topic-with-quote:is(:hover, :focus-visible, .active) {
+  background: transparent;
+}
+#v-collie :where(.say:not(.is-same-topic)) .re.is-topic-bar:where(:not(.is-topic-cont):not(.is-topic-with-quote)):is(:hover, :focus-visible, .active),
+#v-collie .re.is-topic-bar.is-topic-with-quote:is(:hover, :focus-visible, .active) .re-topic-pill {
+  background: color-mix(in oklab, var(--topic-dot, var(--topic-dot-0)) var(--topic-pill-hover-mix), transparent);
+}
+#v-collie .re.is-topic-bar.is-topic-with-quote:is(:hover, :focus-visible, .active) .re-snip {
+  color: var(--fg-2);
+}
 #v-collie :where(.say:not(.is-same-topic)) .re.is-topic-bar:where(:not(.is-topic-cont)) .re-topic-dot {
   display: inline-block;
-  width: 4.5px;
-  height: 4.5px;
+  width: 5.5px;
+  height: 5.5px;
   border-radius: 50%;
   flex: none;
-  margin-right: 6px;
+  margin-right: 0;
   background: var(--topic-dot, var(--topic-dot-0));
-  opacity: .9;
+  opacity: .94;
   transition: opacity .14s ease, background-color .14s ease;
 }
 #v-collie :where(.say:not(.is-same-topic)) .re.is-topic-bar:where(:not(.is-topic-cont)):is(:hover, :focus-visible, .active) .re-topic-dot {
@@ -2792,8 +2849,12 @@ html.is-idle .td-wk-phrase {
 }
 #v-collie :where(.say:not(.is-same-topic)) .re.is-topic-bar:where(:not(.is-topic-cont)) .re-topic {
   color: var(--topic-ink);
-  font-weight: 400;
+  font-weight: 500;
   letter-spacing: .01em;
+}
+#v-collie :where(.say:not(.is-same-topic)) .re.is-topic-bar:where(:not(.is-topic-cont)) .re-tail {
+  margin-left: 0;
+  opacity: .48;
 }
 #v-collie .re.is-topic-bar.is-topic-cont {
   min-block-size: 17px;
@@ -2802,7 +2863,7 @@ html.is-idle .td-wk-phrase {
 #v-collie .re.is-topic-bar.is-topic-cont .re-tail {
   opacity: .42;
 }
-#v-collie .re.is-topic-bar:is(:hover, :focus-visible, .active) {
+#v-collie .re.is-topic-bar.is-topic-cont:is(:hover, :focus-visible, .active) {
   background: transparent;
 }
 #v-collie .re.is-topic-bar:is(:hover, :focus-visible, .active) .re-topic {
@@ -2871,6 +2932,7 @@ html.is-idle .td-wk-phrase {
 @media (max-width: 760px) {
   #v-collie .re { height: 22px; line-height: 22px; margin-bottom: 5px; }
   #v-collie .re.is-topic-bar { height: auto; min-block-size: 20px; line-height: 1.45; margin-bottom: 3.5px; }
+  #v-collie .re.is-topic-bar.is-topic-with-quote .re-topic-pill { max-width: min(12em, 52%); }
   #v-collie :is(.re-topic, .re-who):has(+ .re-snip) { max-width: min(10em, 42%); }
   #v-collie .say .msg.assistant > .re:first-child { margin-top: 0; }
   #v-collie .say:not(.is-same-topic):not(.cont) .msg.assistant > .re.is-topic-bar:where(:not(.is-topic-cont)):first-child { margin-top: 0; }
@@ -2986,7 +3048,11 @@ html.is-idle .td-wk-phrase {
   #v-collie button.re.is-ext-quote:not(.is-expanded)::after { inset: -7px -4px; }
 }
 @media (forced-colors: active) {
-  #v-collie :where(.say:not(.is-same-topic)) .re.is-topic-bar:where(:not(.is-topic-cont)) .re-topic-dot { width: 4.5px; height: 4.5px; border: 2.5px solid CanvasText; background: transparent; opacity: 1; }
+  #v-collie :where(.say:not(.is-same-topic)) .re.is-topic-bar:where(:not(.is-topic-cont):not(.is-topic-with-quote)),
+  #v-collie .re.is-topic-bar.is-topic-with-quote .re-topic-pill { outline: 1px solid ButtonBorder; outline-offset: 0; }
+  #v-collie :where(.say:not(.is-same-topic)) .re.is-topic-bar:where(:not(.is-topic-cont):not(.is-topic-with-quote)):is(:hover, :focus-visible, .active),
+  #v-collie .re.is-topic-bar.is-topic-with-quote:is(:hover, :focus-visible, .active) .re-topic-pill { outline-color: Highlight; }
+  #v-collie :where(.say:not(.is-same-topic)) .re.is-topic-bar:where(:not(.is-topic-cont)) .re-topic-dot { width: 5.5px; height: 5.5px; border: 2.75px solid CanvasText; background: transparent; opacity: 1; }
   #v-collie :where(.say:not(.is-same-topic)) .re.is-topic-bar:where(:not(.is-topic-cont)):is(:hover, :focus-visible, .active) .re-topic-dot { border-color: Highlight; }
   #v-collie .re.is-topic-bar :is(.re-topic, .re-tail) { color: CanvasText; opacity: 1; }
   #v-collie .re.is-topic-bar:is(:hover, :focus-visible, .active) :is(.re-topic, .re-tail) { color: Highlight; }
@@ -4833,16 +4899,16 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
     background: GrayText;
   }
 }
-/* Topic-switch breathing whitespace: add +7-8px pure air above promoted magazine
-   eyebrows without drawing any horizontal divider line; same-topic continuations
-   stay eyebrow-free with zero added height. */
+/* Topic-switch breathing whitespace: add extra pure air (+6-8px) above promoted
+   soft-pill eyebrows without drawing any horizontal divider line; same-topic
+   continuations stay eyebrow-free and compact with zero added height. */
 #v-collie .thread > .say:not(.working-row) + .say.cont:not(.is-same-topic):has(> .msg.assistant > .re.is-topic-bar:not(.is-topic-cont)) {
   --say-cont-pt: 0px;
-  margin-top: calc(34px - var(--thread-gap));
+  margin-top: calc(41px - var(--thread-gap));
   padding-top: 0;
 }
 #v-collie .thread > .say:not(.working-row):has(> .msg.assistant > .msg-acts + :is(.inplace-receipts, .reply-inline.is-comment)) + .say.cont:not(.is-same-topic):has(> .msg.assistant > .re.is-topic-bar:not(.is-topic-cont)) {
-  margin-top: calc(36px - var(--thread-gap));
+  margin-top: calc(43px - var(--thread-gap));
 }
 #v-collie .thread > .say:not(.working-row) + .say.cont:not(.is-same-topic):has(> .msg.assistant > .re.is-topic-bar:not(.is-topic-cont))::after {
   content: none;
@@ -4852,12 +4918,12 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
 }
 #v-collie .thread > .mine + .say:not(.cont):not(.working-row):has(> .msg.assistant > .re.is-topic-bar:not(.is-topic-cont)) {
   --say-cont-pt: 0px;
-  margin-top: calc(41px - var(--thread-gap));
+  margin-top: calc(48px - var(--thread-gap));
   padding-top: 0;
 }
 #v-collie .thread > .say:not(.working-row) + .say:not(.cont):not(.working-row):has(> .msg.assistant > .re.is-topic-bar:not(.is-topic-cont)) {
   --say-cont-pt: 0px;
-  margin-top: calc(47px - var(--thread-gap));
+  margin-top: calc(54px - var(--thread-gap));
   padding-top: 0;
 }
 #v-collie .thread > :is(.mine, .say:not(.working-row)) + .say.is-topic-switch:not(.cont):has(> .msg.assistant > .re.is-topic-bar:not(.is-topic-cont))::after {
@@ -4867,10 +4933,10 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
   top: 4px;
 }
 #v-collie .thread > .event + .say:not(.working-row):has(> .msg.assistant > .re.is-topic-bar:not(.is-topic-cont)) {
-  margin-top: 7px;
+  margin-top: 13px;
 }
 #v-collie .thread > .tools + .say:not(.working-row):has(> .msg.assistant > .re.is-topic-bar:not(.is-topic-cont)) {
-  margin-top: calc(29px - var(--thread-gap));
+  margin-top: calc(36px - var(--thread-gap));
 }
 .say.cont .avatar { border-color: transparent; background: none; visibility: hidden; }
 /* consecutive human bubbles: stay tighter than Collie continuations (30px < 32px)
@@ -12218,17 +12284,17 @@ a.foot-status:focus-visible { outline: none; box-shadow: 0 0 0 2.5px color-mix(i
   }
   #v-collie .thread > .say:not(.working-row) + .say.cont:not(.is-same-topic):has(> .msg.assistant > .re.is-topic-bar:not(.is-topic-cont)) {
     --say-cont-pt: 0px;
-    margin-top: calc(33px - var(--thread-gap));
+    margin-top: calc(40px - var(--thread-gap));
     padding-top: 0;
   }
   #v-collie .thread > .mine + .say:not(.cont):not(.working-row):has(> .msg.assistant > .re.is-topic-bar:not(.is-topic-cont)) {
     --say-cont-pt: 0px;
-    margin-top: calc(40px - var(--thread-gap));
+    margin-top: calc(47px - var(--thread-gap));
     padding-top: 0;
   }
   #v-collie .thread > .say:not(.working-row) + .say:not(.cont):not(.working-row):has(> .msg.assistant > .re.is-topic-bar:not(.is-topic-cont)) {
     --say-cont-pt: 0px;
-    margin-top: calc(46px - var(--thread-gap));
+    margin-top: calc(53px - var(--thread-gap));
     padding-top: 0;
   }
   #v-collie .say > .msg.flash::before {

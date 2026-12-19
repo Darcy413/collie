@@ -1045,17 +1045,17 @@ a.foot-status:focus-visible { outline: none; box-shadow: 0 0 0 2.5px color-mix(i
   }
   #v-collie .thread > .say:not(.working-row) + .say.cont:not(.is-same-topic):has(> .msg.assistant > .re.is-topic-bar:not(.is-topic-cont)) {
     --say-cont-pt: 0px;
-    margin-top: calc(33px - var(--thread-gap));
+    margin-top: calc(40px - var(--thread-gap));
     padding-top: 0;
   }
   #v-collie .thread > .mine + .say:not(.cont):not(.working-row):has(> .msg.assistant > .re.is-topic-bar:not(.is-topic-cont)) {
     --say-cont-pt: 0px;
-    margin-top: calc(40px - var(--thread-gap));
+    margin-top: calc(47px - var(--thread-gap));
     padding-top: 0;
   }
   #v-collie .thread > .say:not(.working-row) + .say:not(.cont):not(.working-row):has(> .msg.assistant > .re.is-topic-bar:not(.is-topic-cont)) {
     --say-cont-pt: 0px;
-    margin-top: calc(46px - var(--thread-gap));
+    margin-top: calc(53px - var(--thread-gap));
     padding-top: 0;
   }
   #v-collie .say > .msg.flash::before {

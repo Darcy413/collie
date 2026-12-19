@@ -6,25 +6,25 @@ import (
 	"testing"
 )
 
-// TestTopicLabelSchemeBContractsAndRuntime verifies the Direction 3 pure
-// typographic magazine eyebrow hierarchy, 6-tone low-saturation Morandi dot
-// hashing, and topic-switch breathing whitespace:
-//   - Base .re.is-topic-bar is completely frameless (zero background wash, zero
-//     pill radius, zero border/vertical bar, padding-left: 0, border-left: 0)
-//     and hides .re-topic-dot by default.
-//   - First appearance / topic switch renders a 4.5px circular Morandi dot
-//     (--topic-dot-0..5, deterministic topic-name hash via data-topic-tone="0..5",
-//     fallback --topic-dot-0) + 12px regular-weight (400) unified warm ink-gray
-//     title (--topic-ink) + subtle chevron ›, with zero pill/wash/border and
-//     clean hover/focus/active.
-//   - Promoted topic-switch rows add +6-8px pure breathing whitespace above the
-//     eyebrow and suppress horizontal hairlines (content: none), while contiguous
-//     same-topic continuations omit the eyebrow and add zero extra height.
+// TestTopicLabelSchemeBContractsAndRuntime verifies the unified borderless
+// same-color soft-pill topic eyebrow hierarchy, 6-tone low-saturation Morandi
+// dot/wash hashing, topic+quote unification, and topic-switch breathing space:
+//   - Base .re.is-topic-bar is frameless (zero wash, zero pill, zero border)
+//     so .is-topic-cont stays whisper-light and unbacked.
+//   - Promoted pure topic switches render a borderless OKLab soft-pill
+//     (7.5% light / 11.5% dark, +4% hover) with a 5.5px circular Morandi dot
+//     (--topic-dot-0..5, deterministic topic-name hash via data-topic-tone="0..5")
+//     + 12px medium (500) --fg-2 ink + subtle chevron ›.
+//   - Topic switches that also carry a quote/snippet (.is-topic-with-quote)
+//     render the exact same soft-pill (.re-topic-pill) inline alongside the
+//     muted snippet (.re-snip) on one flex line with zero left hairline.
+//   - Promoted topic-switch rows add +6-8px extra pure breathing whitespace above
+//     the eyebrow and suppress horizontal hairlines (content: none).
 //   - Intra-day same-topic continuation after a time separator gets .is-topic-cont
-//     in muted --fg-3 without data-topic-tone, dot, or extra breathing space; new
-//     days and topic switches promote again.
-//   - Real cross-topic quote bars retain a restrained --accent/--line-2 2px left
-//     hairline without data-topic-tone or hidden .re-topic-dot spans.
+//     without data-topic-tone, dot, or pill wash; new days and topic switches
+//     promote again.
+//   - Same-topic internal cross-floor quotes retain a restrained 2px left
+//     hairline without data-topic-tone, .is-topic-bar, or .re-topic-dot.
 func TestTopicLabelSchemeBContractsAndRuntime(t *testing.T) {
 	t.Parallel()
 
@@ -100,10 +100,13 @@ function checkCSS(src, label) {
       label + ": data-topic-tone never styles topic text, chevron, or borders: " + ln);
   }
 
-  // Verify unified warm secondary ink-gray --topic-ink tokens (light/dark)
-  assert.ok(src.includes("--topic-ink: color-mix(in oklab, var(--fg-2) 74%, var(--fg-3));")
-    && src.includes("--topic-ink: color-mix(in oklab, var(--fg-2) 70%, var(--fg-3));"),
-    label + ": light/dark warm secondary ink-gray --topic-ink tokens defined");
+  // Verify unified --fg-2 --topic-ink and OKLab soft-pill tint tokens (light 7.5%/11.5%, dark 11.5%/15.5%)
+  assert.ok(src.includes("--topic-ink: var(--fg-2);")
+    && src.includes("--topic-pill-mix: 7.5%;")
+    && src.includes("--topic-pill-hover-mix: 11.5%;")
+    && src.includes("--topic-pill-mix: 11.5%;")
+    && src.includes("--topic-pill-hover-mix: 15.5%;"),
+    label + ": light/dark --topic-ink and soft-pill mix tokens defined");
 
   // Verify frameless base .re.is-topic-bar (zero wash, zero pill, zero border, zero left inset)
   assert.ok(
@@ -111,47 +114,55 @@ function checkCSS(src, label) {
     label + ": base .re.is-topic-bar stays zero-pill, zero-wash, zero-border, 0px left-aligned with unitless line-height"
   );
 
-  // Verify 4.5px circular dot only shows on first appearance / topic switch and uses --topic-dot with --topic-dot-0 fallback
+  // Verify borderless soft-pill styling shared by pure topic switches and .re-topic-pill inside .is-topic-with-quote
+  assert.ok(
+    src.includes("#v-collie :where(.say:not(.is-same-topic)) .re.is-topic-bar:where(:not(.is-topic-cont):not(.is-topic-with-quote)),\n#v-collie .re.is-topic-bar.is-topic-with-quote .re-topic-pill {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  width: fit-content;\n  max-width: 100%;\n  min-width: 0;\n  padding: 2px 8px 2px 7px;\n  border: 0;\n  border-radius: 999px;\n  background: color-mix(in oklab, var(--topic-dot, var(--topic-dot-0)) var(--topic-pill-mix), transparent);"),
+    label + ": promoted pure topic switches and topic+quote inner pill share identical borderless soft-pill surface"
+  );
+
+  // Verify 5.5px circular dot only shows on promoted eyebrows and uses --topic-dot with --topic-dot-0 fallback
   assert.ok(src.includes("#v-collie .re-topic-dot { display: none; }"),
     label + ": .re-topic-dot hidden by default (including same-topic and is-topic-cont)");
   const dotBlock = "#v-collie :where(.say:not(.is-same-topic)) .re.is-topic-bar:where(:not(.is-topic-cont)) .re-topic-dot {\n"
     + "  display: inline-block;\n"
-    + "  width: 4.5px;\n"
-    + "  height: 4.5px;\n"
+    + "  width: 5.5px;\n"
+    + "  height: 5.5px;\n"
     + "  border-radius: 50%;\n"
     + "  flex: none;\n"
-    + "  margin-right: 6px;\n"
+    + "  margin-right: 0;\n"
     + "  background: var(--topic-dot, var(--topic-dot-0));\n"
-    + "  opacity: .9;";
+    + "  opacity: .94;";
   assert.ok(src.includes(dotBlock),
-    label + ": promoted first/switch eyebrow renders 4.5px low-saturation Morandi circular dot");
+    label + ": promoted first/switch eyebrow renders 5.5px low-saturation Morandi circular dot");
   assert.equal(src.includes("width: 2px;\n  height: 11px;"), false,
     label + ": retired 2x11px vertical bookmark bar removed");
-  assert.ok(src.includes("#v-collie :where(.say:not(.is-same-topic)) .re.is-topic-bar:where(:not(.is-topic-cont)) .re-topic {\n  color: var(--topic-ink);\n  font-weight: 400;\n  letter-spacing: .01em;\n}"),
-    label + ": promoted eyebrow text uses regular 400 weight and unified warm --topic-ink");
+  assert.ok(src.includes("#v-collie :where(.say:not(.is-same-topic)) .re.is-topic-bar:where(:not(.is-topic-cont)) .re-topic {\n  color: var(--topic-ink);\n  font-weight: 500;\n  letter-spacing: .01em;\n}"),
+    label + ": promoted eyebrow text uses medium 500 weight and unified --topic-ink");
   assert.ok(src.includes("#v-collie .re.is-topic-bar:is(:hover, :focus-visible, .active) .re-topic {\n  color: var(--fg);\n}")
     && src.includes("#v-collie .re.is-topic-bar:active .re-topic {\n  opacity: .76;\n}"),
     label + ": eyebrow provides clear hover/focus/active and press feedback");
 
   // Verify topic-switch +6-8px pure breathing whitespace (zero horizontal hairline)
-  assert.ok(src.includes("#v-collie .thread > .say:not(.working-row) + .say.cont:not(.is-same-topic):has(> .msg.assistant > .re.is-topic-bar:not(.is-topic-cont)) {\n  --say-cont-pt: 0px;\n  margin-top: calc(34px - var(--thread-gap));\n  padding-top: 0;\n}"),
-    label + ": consecutive Collie topic switch adds +8px breathing whitespace above promoted eyebrow");
+  assert.ok(src.includes("#v-collie .thread > .say:not(.working-row) + .say.cont:not(.is-same-topic):has(> .msg.assistant > .re.is-topic-bar:not(.is-topic-cont)) {\n  --say-cont-pt: 0px;\n  margin-top: calc(41px - var(--thread-gap));\n  padding-top: 0;\n}"),
+    label + ": consecutive Collie topic switch adds extra breathing whitespace above promoted eyebrow");
   assert.ok(src.includes("#v-collie .thread > .say:not(.working-row) + .say.cont:not(.is-same-topic):has(> .msg.assistant > .re.is-topic-bar:not(.is-topic-cont))::after {\n  content: none;\n}"),
     label + ": consecutive Collie topic switch suppresses horizontal hairline above promoted eyebrow");
-  assert.ok(src.includes("#v-collie .thread > .mine + .say:not(.cont):not(.working-row):has(> .msg.assistant > .re.is-topic-bar:not(.is-topic-cont)) {\n  --say-cont-pt: 0px;\n  margin-top: calc(41px - var(--thread-gap));\n  padding-top: 0;\n}"),
-    label + ": human-to-Collie promoted eyebrow adds +7px breathing whitespace");
+  assert.ok(src.includes("#v-collie .thread > .mine + .say:not(.cont):not(.working-row):has(> .msg.assistant > .re.is-topic-bar:not(.is-topic-cont)) {\n  --say-cont-pt: 0px;\n  margin-top: calc(48px - var(--thread-gap));\n  padding-top: 0;\n}"),
+    label + ": human-to-Collie promoted eyebrow adds extra breathing whitespace");
   assert.ok(src.includes("#v-collie .thread > :is(.mine, .say:not(.working-row)) + .say.is-topic-switch:not(.cont):has(> .msg.assistant > .re.is-topic-bar:not(.is-topic-cont))::after {\n  content: none;\n}"),
     label + ": non-cont topic switch suppresses horizontal hairline above promoted eyebrow");
-  assert.ok(src.includes("#v-collie .thread > .say:not(.working-row) + .say.cont:not(.is-same-topic):has(> .msg.assistant > .re.is-topic-bar:not(.is-topic-cont)) {\n    --say-cont-pt: 0px;\n    margin-top: calc(33px - var(--thread-gap));\n    padding-top: 0;\n  }"),
-    label + ": mobile <=760px calibrates +7px topic-switch breathing whitespace");
+  assert.ok(src.includes("#v-collie .thread > .say:not(.working-row) + .say.cont:not(.is-same-topic):has(> .msg.assistant > .re.is-topic-bar:not(.is-topic-cont)) {\n    --say-cont-pt: 0px;\n    margin-top: calc(40px - var(--thread-gap));\n    padding-top: 0;\n  }"),
+    label + ": mobile <=760px calibrates extra topic-switch breathing whitespace");
 
-  // Real cross-topic quote bars stay intact with restrained left hairline
+  // Real same-topic quote bars stay intact with restrained left hairline
   assert.ok(src.includes("#v-collie .re:where(:not(.is-topic-bar):not(.is-excerpt):not(.is-ext-quote):not(.active)) {\n  border-left-color: color-mix(in oklab, var(--accent) 24%, var(--line-2));\n}"),
     label + ": real quote bars tint left border gently with skin --accent without overriding excerpt/ext-quote/active");
 
-  // Forced-colors mode preserves circular dot via system CanvasText/Highlight borders
-  assert.ok(src.includes("#v-collie :where(.say:not(.is-same-topic)) .re.is-topic-bar:where(:not(.is-topic-cont)) .re-topic-dot { width: 4.5px; height: 4.5px; border: 2.5px solid CanvasText; background: transparent; opacity: 1; }"),
-    label + ": forced-colors mode preserves 4.5px circular dot via system CanvasText border");
+  // Forced-colors mode preserves circular dot and pill outline via system CanvasText/ButtonBorder/Highlight
+  assert.ok(src.includes("#v-collie :where(.say:not(.is-same-topic)) .re.is-topic-bar:where(:not(.is-topic-cont)) .re-topic-dot { width: 5.5px; height: 5.5px; border: 2.75px solid CanvasText; background: transparent; opacity: 1; }"),
+    label + ": forced-colors mode preserves 5.5px circular dot via system CanvasText border");
+  assert.ok(src.includes("outline: 1px solid ButtonBorder;"),
+    label + ": forced-colors mode preserves pill outline via system ButtonBorder");
 }
 
 checkCSS(cssSrc, "web/app.css");
@@ -275,8 +286,10 @@ const entries = [
   { id: "e5", role: "collie", topic: "Mobile Gestures", text: "Checked swipe back on 390px.", at: "2026-12-17T09:25:00.000Z", re: { entry: "e4", who: "You", text: "Can we check swipe back on 390px?" } },
   // Direct switch back to Build Pipeline -> promoted (NOT is-topic-cont), keeps deterministic tone matching e1
   { id: "e6", role: "collie", topic: "Build Pipeline", text: "Switching back to build pipeline.", at: "2026-12-17T09:26:00.000Z" },
-  // Real quote referencing earlier message in Mobile Gestures -> NO data-topic-tone, NO .is-topic-bar, NO .re-topic-dot
+  // Topic switch WITH quote snippet -> unified soft-pill (.is-topic-with-quote + .re-topic-pill) alongside muted .re-snip
   { id: "e7", role: "collie", topic: "Mobile Gestures", text: "Extra note on swipe gesture.", at: "2026-12-17T09:27:00.000Z", re: { entry: "e4", who: "You", text: "Can we check swipe back on 390px?" } },
+  // Same-topic internal cross-floor quote referencing earlier message in Mobile Gestures -> NO data-topic-tone, NO .is-topic-bar, NO .re-topic-dot
+  { id: "e7b", role: "collie", topic: "Mobile Gestures", text: "One more same-topic note referencing e4.", at: "2026-12-17T09:28:00.000Z", re: { entry: "e4", who: "You", text: "Can we check swipe back on 390px?" } },
   // Next day, continuing Mobile Gestures -> day-sep resets lastDayShownTopicId, so promoted again with deterministic tone!
   { id: "e8", role: "collie", topic: "Mobile Gestures", text: "Fresh morning check on gestures.", at: "2026-12-18T09:00:00.000Z" },
 ];
@@ -328,8 +341,16 @@ assert.ok(q6.includes('class="re is-topic-bar"') && !q6.includes("is-topic-cont"
   "e6 switching back to Build Pipeline promotes topic bar with same Build Pipeline dot tone as e1");
 
 const q7 = byEntryId.get("e7").renderQuote();
-assert.ok(!q7.includes("data-topic-tone") && !q7.includes("is-topic-bar") && !q7.includes("re-topic-dot"),
-  "e7 real cross-topic quote carries restrained gray hairline without data-topic-tone, .is-topic-bar, or .re-topic-dot");
+assert.ok(q7.includes('class="re is-topic-bar is-topic-with-quote"')
+  && q7.includes('data-topic-tone="' + toneMG + '"')
+  && q7.includes('<span class="re-topic-pill"><span class="re-topic-dot" aria-hidden="true"></span><span class="re-topic">Mobile Gestures</span></span>')
+  && q7.includes('<span class="re-snip">'),
+  "e7 topic-switch with quote renders unified soft-pill (.re-topic-pill) inline with muted .re-snip");
+assert.ok(byEntryId.get("e7").quoteSig.includes("|tp:1"), "e7 quoteSig encodes topicPill so DOM patch reacts to prepends");
+
+const q7b = byEntryId.get("e7b").renderQuote();
+assert.ok(!q7b.includes("data-topic-tone") && !q7b.includes("is-topic-bar") && !q7b.includes("re-topic-dot") && !q7b.includes("re-topic-pill"),
+  "e7b same-topic internal cross-floor quote carries restrained gray hairline without soft-pill, data-topic-tone, .is-topic-bar, or .re-topic-dot");
 
 const q8 = byEntryId.get("e8").renderQuote();
 assert.ok(q8.includes('class="re is-topic-bar"') && !q8.includes("is-topic-cont")

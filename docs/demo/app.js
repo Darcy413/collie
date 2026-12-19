@@ -25397,15 +25397,20 @@
       ));
       const showBoth = !!(title && snip && !redundant);
       const isPureTopicBar = !!(synthesizedTopic && !showBoth && !snip && title);
-      const topicTone = isPureTopicBar && !isTopicCont ? topicDotTone(topicTitle || title) : "";
+      const isTopicPill = !!(opts?.topicPill && showBoth && hasExplicitTopic && !isExcerpt && !isWorkerQuote);
+      const topicTone = (isPureTopicBar && !isTopicCont) || isTopicPill ? topicDotTone(topicTitle || title) : "";
       const toneAttr = topicTone ? ` data-topic-tone="${topicTone}"` : "";
-      const topicMark = isPureTopicBar && !isTopicCont ? `<span class="re-topic-dot" aria-hidden="true"></span>` : "";
-      const body = showBoth
-        ? `<span class="re-topic">${esc(title)}</span><span class="re-snip">${snipHtml}</span>`
-        : `${topicMark}<span class="re-topic">${snip ? snipHtml : esc(title)}</span>`;
+      const topicMark = (isPureTopicBar && !isTopicCont) || isTopicPill ? `<span class="re-topic-dot" aria-hidden="true"></span>` : "";
+      const body = isTopicPill
+        ? `<span class="re-topic-pill">${topicMark}<span class="re-topic">${esc(title)}</span></span><span class="re-snip">${snipHtml}</span>`
+        : showBoth
+          ? `<span class="re-topic">${esc(title)}</span><span class="re-snip">${snipHtml}</span>`
+          : `${topicMark}<span class="re-topic">${snip ? snipHtml : esc(title)}</span>`;
       const tip = showBoth ? `${title} · ${snip}` : (snip || title);
       const gotoAttr = targetId ? ` data-goto="${esc(targetId)}"` : "";
-      const topicBarCls = isPureTopicBar ? (isTopicCont ? " is-topic-bar is-topic-cont" : " is-topic-bar") : "";
+      const topicBarCls = isTopicPill
+        ? " is-topic-bar is-topic-with-quote"
+        : (isPureTopicBar ? (isTopicCont ? " is-topic-bar is-topic-cont" : " is-topic-bar") : "");
       return `<button type="button" class="${reCls}${topicBarCls}"${toneAttr} data-open-thread="${esc(openRoot)}" data-focus-msg="${esc(eKey)}"${gotoAttr} aria-expanded="false" title="${esc(tip)}">${body}${chevTail}</button>`;
     }
     const who = isWorkerQuote ? (workerLabel || (q.who || "").trim()) : quoteWhoLabel(q.who);
@@ -25413,29 +25418,35 @@
     if (!hasTopicBar && !who && !rawSnip) return "";
     const topicRedundant = !isExcerpt && !!(hasTopicBar && snip && isThreadPreviewRedundant(snip, topicTitle, fullTitle));
     const showTopicBoth = !!(hasTopicBar && snip && !topicRedundant);
-    const body = showTopicBoth
-      ? `<span class="re-topic">${esc(topicTitle)}</span><span class="re-snip">${snipHtml}</span>`
-      : hasTopicBar
-        ? `<span class="re-topic">${esc(topicTitle)}</span>`
-        : (who && rawSnip
-          ? `<span class="re-who">${esc(who)}</span><span class="re-snip">${rawSnipHtml}</span>`
-          : (who
-            ? `<span class="re-who">${esc(who)}</span>`
-            : `<span class="re-snip">${rawSnipHtml}</span>`));
+    const isLinkTopicPill = !!(opts?.topicPill && showTopicBoth && !isExcerpt && !isWorkerQuote);
+    const linkTone = isLinkTopicPill ? topicDotTone(topicTitle) : "";
+    const linkToneAttr = linkTone ? ` data-topic-tone="${linkTone}"` : "";
+    const linkTopicBarCls = isLinkTopicPill ? " is-topic-bar is-topic-with-quote" : "";
+    const body = isLinkTopicPill
+      ? `<span class="re-topic-pill"><span class="re-topic-dot" aria-hidden="true"></span><span class="re-topic">${esc(topicTitle)}</span></span><span class="re-snip">${snipHtml}</span>`
+      : showTopicBoth
+        ? `<span class="re-topic">${esc(topicTitle)}</span><span class="re-snip">${snipHtml}</span>`
+        : hasTopicBar
+          ? `<span class="re-topic">${esc(topicTitle)}</span>`
+          : (who && rawSnip
+            ? `<span class="re-who">${esc(who)}</span><span class="re-snip">${rawSnipHtml}</span>`
+            : (who
+              ? `<span class="re-who">${esc(who)}</span>`
+              : `<span class="re-snip">${rawSnipHtml}</span>`));
     const tip = showTopicBoth ? `${topicTitle} · ${snip}` : (hasTopicBar ? topicTitle : (rawSnip || who));
     if (targetId) {
       if (targetEnt && isHiddenSuperEntry(targetEnt)) {
         const wName = q.worker || (targetEnt.ref && targetEnt.ref !== ROUTER && !isPeerEventRef(targetEnt.ref) ? targetEnt.ref : "");
         if (wName) {
-          return `<a class="${reCls}" href="#/w/${encodeURIComponent(wName)}" data-open-worker="${esc(wName)}" title="${esc(tip)}">${body}${chevTail}</a>`;
+          return `<a class="${reCls}${linkTopicBarCls}"${linkToneAttr} href="#/w/${encodeURIComponent(wName)}" data-open-worker="${esc(wName)}" title="${esc(tip)}">${body}${chevTail}</a>`;
         }
       }
-      return `<a class="${reCls}" href="#" data-goto="${esc(targetId)}" title="${esc(tip)}">${body}${chevTail}</a>`;
+      return `<a class="${reCls}${linkTopicBarCls}"${linkToneAttr} href="#" data-goto="${esc(targetId)}" title="${esc(tip)}">${body}${chevTail}</a>`;
     }
     if (q.worker) {
-      return `<a class="${reCls}" href="#/w/${encodeURIComponent(q.worker)}" data-open-worker="${esc(q.worker)}" data-goto-worker="${esc(q.worker)}" data-before="${esc(e.id || "")}" title="${esc(tip)}">${body}${chevTail}</a>`;
+      return `<a class="${reCls}${linkTopicBarCls}"${linkToneAttr} href="#/w/${encodeURIComponent(q.worker)}" data-open-worker="${esc(q.worker)}" data-goto-worker="${esc(q.worker)}" data-before="${esc(e.id || "")}" title="${esc(tip)}">${body}${chevTail}</a>`;
     }
-    return `<div class="${reCls}" title="${esc(tip)}">${body}</div>`;
+    return `<div class="${reCls}${linkTopicBarCls}"${linkToneAttr} title="${esc(tip)}">${body}</div>`;
   }
 
   function buildSuperUserItem(e, eKey, at, eRoot, qi, st) {
@@ -25800,7 +25811,8 @@
     const sameTopic = !!rhythm?.sameTopic;
     const topicSwitch = !!rhythm?.topicSwitch;
     const topicCont = !!rhythm?.topicCont;
-    const qSig = qi ? (topicCont ? `${qi.sig}|tc:1` : qi.sig) : "";
+    const topicPill = !!rhythm?.topicPill;
+    const qSig = qi ? (topicCont ? `${qi.sig}|tc:1` : (topicPill ? `${qi.sig}|tp:1` : qi.sig)) : "";
     const srcSig = `${e.source_label || ""}\x1f${e.source_url || ""}\x1f${e.source_handoff ? 1 : 0}`;
     const copyOpenTarget = resolveCopyOpenTarget(e, entryById);
     const copyOpenUrl = copyOpenTarget ? copyOpenTarget.url : "";
@@ -25840,7 +25852,7 @@
     const cmtSig = cmtAllowed ? `${cmtOpen ? 1 : 0}${cmtHasDraft ? 1 : 0}|${cmtOpen ? cmtQuote : ""}|${curLang()}` : "";
     const renderCmt = () => (cmtOpen ? renderInlineCommentFormHtml(e.id) : "");
     const sig = `${msgSig}|q:${qSig}|${curDayStamp}|${cont ? 1 : 0}:${sameTopic ? 1 : 0}:${topicSwitch ? 1 : 0}|wk:${workersSig}|${rawOptsSig}|${inPlaceHtml}|cm:${cmtSig}|p:${isPinned ? 1 : 0}|${eRoot}|cl:${claps}|dv:${downvoted ? 1 : 0}:${dvNote ? 1 : 0}|co:${copyOpenUrl}:${copyOpenHandoff ? 1 : 0}:${copyOpenUsed ? 1 : 0}:${hasCoCheck ? 1 : 0}|gr:${groundingSig}:${groundingInMeta ? 1 : 0}|av:${identityProfile.rev}:${peerAvatarVersion}`;
-    const renderQuote = () => renderSuperQuoteHtml(qi, e, entryById, threadInfo, knownThreadInfo, topicCont ? { topicCont: true } : null);
+    const renderQuote = () => renderSuperQuoteHtml(qi, e, entryById, threadInfo, knownThreadInfo, (topicCont || topicPill) ? { topicCont, topicPill } : null);
     const renderFoot = () => msgActs(e, at, isPinned, eRoot, claps, actsCopyOpenTarget, downvoted, dvNote, hasGroundingInActs, cmt);
     return {
       key: eKey,
@@ -26209,7 +26221,9 @@
         const qi = talk ? analyzeSuperQuote(e, ei, sepSinceTalk, st) : null;
         const qiTopicKey = qi ? normalizeTopicKey(qi.topicTitle || explicitTopic) : "";
         const shownTopicId = qiTopicKey ? ("t:" + qiTopicKey) : curTopicId;
-        const topicBarCont = !!(e.role === "collie" && qi?.synthesizedTopic && shownTopicId && st.lastDayShownTopicId && st.lastDayShownTopicId === shownTopicId);
+        const isSameShownTopic = !!(shownTopicId && st.lastDayShownTopicId && st.lastDayShownTopicId === shownTopicId);
+        const topicBarCont = !!(e.role === "collie" && qi?.synthesizedTopic && isSameShownTopic);
+        const topicPillSwitch = !!(e.role === "collie" && qi && !qi.synthesizedTopic && !qi.isExcerpt && !qi.isExternalQuote && !qi.isWorkerQuote && qi.hasExplicitTopic && qi.topicTitle && !isSameShownTopic);
         const hasDecisionCard = e.role === "collie" && ((Array.isArray(e.options) && e.options.length > 0) || !!e.check);
         const hasSourceBadge = !!cleanSourceBadgeLabel(e.source_label);
         const curSenderKey = e.role === "collie" ? collieSenderKey(e) : "";
@@ -26248,7 +26262,7 @@
           }
           sepSinceTalk = false;
         } else if (e.role === "collie") {
-          items.push(buildSuperCollieItem(e, ei, eKey, at, eRoot, cont, hasDecisionCard, qi, st, { sameTopic: sameTopicCont, topicSwitch, topicCont: topicBarCont }));
+          items.push(buildSuperCollieItem(e, ei, eKey, at, eRoot, cont, hasDecisionCard, qi, st, { sameTopic: sameTopicCont, topicSwitch, topicCont: topicBarCont, topicPill: topicPillSwitch }));
           st.renderedVisibleKeys.add(eKey);
           if (e.id) st.renderedVisibleKeys.add(e.id);
           st.sinceUser++; st.lastEvent = ""; st.lastEventId = ""; st.lastCollie = eKey; st.sinceCollie = 0; st.lastTalkRoot = eRoot; st.lastTalkTopicId = curTopicId;
