@@ -1340,13 +1340,14 @@
     if (!d || __S.intModalKind !== "peers" || __S.intModalDraft !== d) return;
     if (d.autoApproveBusyId === pid || d.busyPeerId === pid) return;
     const p = (d.data?.peers || []).find((x) => x.id === pid);
-    if (!p || p.status === "revoked_by_peer" || p.status === "pending_incoming" || p.status === "pending_outgoing") return;
+    if (!p || p.auto_approve_by_env === true || p.status === "revoked_by_peer" || p.status === "pending_incoming" || p.status === "pending_outgoing") return;
     const prevVal = p.auto_approve_send === true;
     const nextVal = !!next;
     if (prevVal === nextVal) return;
     d.autoApproveBusyId = pid;
     p.auto_approve_send = nextVal;
     patchPeerHeaderAndList();
+    if (d.activeActionPeerId === pid && isPeerPopOpen($("#peer-action-popover"))) populatePeerActionPopover(pid);
     try {
       const res = await api(`/api/super/peers/${encodeURIComponent(pid)}`, {
         method: "PATCH",
@@ -1360,6 +1361,7 @@
       d._dataSig = peerDataSig(pr);
       d.autoApproveBusyId = "";
       patchPeerHeaderAndList();
+      if (d.activeActionPeerId === pid && isPeerPopOpen($("#peer-action-popover"))) populatePeerActionPopover(pid);
       const name = res?.peer?.name || p.name || pid;
       toast(nextVal
         ? tx("peer.autoApproveOnToast", "已开启「{name}」发信免确认，发出后仍会留回执", { name })
@@ -1371,6 +1373,7 @@
         if (cur) cur.auto_approve_send = prevVal;
         d.autoApproveBusyId = "";
         patchPeerHeaderAndList();
+        if (d.activeActionPeerId === pid && isPeerPopOpen($("#peer-action-popover"))) populatePeerActionPopover(pid);
       }
       toast(err.message, "attn");
     }
@@ -1385,6 +1388,18 @@
     const pingBusy = !!d.pingState[p.id]?.busy;
     const isPaused = p.status === "paused";
     const isRevoked = p.status === "revoked_by_peer";
+    const isPending = p.status === "pending_incoming" || p.status === "pending_outgoing";
+    const autoByEnv = p.auto_approve_by_env === true;
+    const autoOn = !isRevoked && !isPending && (p.auto_approve_send === true || autoByEnv);
+    const autoBusy = d.autoApproveBusyId === p.id;
+    const autoDisabled = d.busyPeerId === p.id || autoBusy || isRevoked || isPending || autoByEnv;
+    const autoTitle = autoByEnv
+      ? tx("peer.autoApproveEnvTitle", "由环境变量白名单锁定开启")
+      : isRevoked
+        ? tx("peer.autoApproveRevokedTitle", "连接已失效，无法开启")
+        : isPending
+          ? tx("peer.autoApprovePendingTitle", "待对方确认后可开启")
+          : tx("peer.autoApproveTip", "开启后发信跳过确认卡，发出后仍留回执");
     const roleMenu = supportsFocusGroup() ? "" : ' role="menu"';
     const roleItem = supportsFocusGroup() ? "" : ' role="menuitem"';
     pop.innerHTML = `<div class="pm-pop-list" focusgroup="menu nomemory"${roleMenu}>
@@ -1425,6 +1440,14 @@
         <span>${esc(showAddr ? tx("peer.hideAddr", "隐藏连接详情") : tx("peer.showAddr", "查看连接详情"))}</span>
       </button>
       <hr class="pm-pop-div">
+      <button type="button" class="pm-pop-act pm-pop-toggle${autoOn ? " is-on" : ""}" role="menuitemcheckbox" aria-checked="${autoOn ? "true" : "false"}" data-pm-act="toggle-auto-approve" title="${esc(autoTitle)}" ${autoDisabled ? "disabled" : ""}>
+        <span class="pm-pop-toggle-lead">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 2 4 14h6l-1 8 9-12h-6l1-8Z"/></svg>
+          <span>${esc(tx("peer.autoApproveLabel", "发信免确认"))}</span>
+          ${autoByEnv ? `<span class="pm-pop-toggle-env">${esc(tx("peer.autoApproveEnvShort", "白名单"))}</span>` : ""}
+        </span>
+        <span class="pm-pop-switch" aria-hidden="true"></span>
+      </button>
       ${!isRevoked ? `<button type="button" class="pm-pop-act"${roleItem} data-pm-act="toggle-pause">
         <svg viewBox="0 0 24 24" aria-hidden="true">${isPaused
           ? '<polygon points="6 4 20 12 6 20 6 4"/>'
@@ -1439,8 +1462,14 @@
 
     pop.querySelectorAll("[data-pm-act]").forEach((btn) => {
       btn.addEventListener("pointerdown", () => { btn._ptr = true; });
-      btn.addEventListener("click", async () => {
+      btn.addEventListener("click", async (ev) => {
         const act = btn.dataset.pmAct;
+        if (act === "toggle-auto-approve") {
+          ev.stopPropagation();
+          if (!intModal?.open || __S.intModalKind !== "peers" || __S.intModalDraft !== d) return;
+          togglePeerAutoApprove(p.id, !(p.auto_approve_send === true));
+          return;
+        }
         peerPopOpenMeta.fromPointer = !!btn._ptr;
         try { pop.hidePopover(); } catch {}
         if (!intModal?.open || __S.intModalKind !== "peers" || __S.intModalDraft !== d) return;
@@ -2049,8 +2078,11 @@
 
       const isPaused = p.status === "paused";
       const isRevoked = p.status === "revoked_by_peer";
-      const autoApprove = p.auto_approve_send === true;
-      const autoBusy = d.autoApproveBusyId === p.id;
+      const autoByEnv = p.auto_approve_by_env === true;
+      const autoApprove = !isRevoked && (p.auto_approve_send === true || autoByEnv);
+      const autoApproveBadge = autoApprove
+        ? `<span class="pm-auto-meta" title="${esc(autoByEnv ? tx("peer.autoApproveEnvTitle", "由环境变量白名单锁定开启") : tx("peer.autoApproveTip", "开启后发信跳过确认卡，发出后仍留回执"))}">· ${esc(tx("peer.autoApproveMeta", "免确认"))}</span>`
+        : "";
       const globalOff = data.enabled === false;
       const isPullOffline = p.link_mode === "pull_server" && p.status === "active" && !globalOff && !p.pull_online;
       const outboxPending = Number(p.outbox_pending) || 0;
@@ -2079,6 +2111,7 @@
             <div class="pm-line1">${peerNameCellHTML(p, d)}${peerNoteCellHTML(p, d)}</div>
             <div class="pm-peer-meta tnum">
               <span>${esc(statusText)}</span>
+              ${autoApproveBadge}
               ${ping?.msg ? `<span class="${ping.busy ? "pm-ping-busy" : ping.ok ? "pm-ping-ok" : "pm-ping-err"}" role="status">· ${esc(ping.msg)}</span>` : ""}
             </div>
           </div>
@@ -2100,13 +2133,6 @@
             </button>
           </div>
         </div>
-        ${!isRevoked ? `<div class="pm-auto-approve-row${autoApprove ? " is-on" : ""}" data-peer-auto-approve-row="${esc(p.id)}">
-          <div class="pm-auto-approve-copy">
-            <span class="pm-auto-approve-label" id="peer-auto-lbl-${esc(p.id)}">${esc(tx("peer.autoApproveLabel", "发信免确认"))}</span>
-            <span class="pm-auto-approve-desc" id="peer-auto-desc-${esc(p.id)}">${esc(tx("peer.autoApproveDesc", "开启后给这位狗友发信跳过确认卡，发出后仍会在时间线留回执"))}</span>
-          </div>
-          <button type="button" class="switch pm-auto-switch" role="switch" aria-checked="${autoApprove ? "true" : "false"}" aria-labelledby="peer-auto-lbl-${esc(p.id)}" aria-describedby="peer-auto-desc-${esc(p.id)}" data-peer-auto-approve="${esc(p.id)}" ${busy || autoBusy ? "disabled" : ""}></button>
-        </div>` : ""}
         ${showAddr ? `<div class="pm-addr-drawer">
           <span>${esc(addrSummary || "-")}</span>
           <button type="button" class="pm-text-act" data-peer-hide-addr="${esc(p.id)}">${esc(tx("common.collapse", "收起"))}</button>
@@ -3252,18 +3278,9 @@
     });
     slot.querySelectorAll("[data-peer-row-history]").forEach((row) => {
       row.addEventListener("click", (ev) => {
-        if (ev.target?.closest?.("button, input, form, a, .pm-friend-controls, .pm-auto-approve-row, .pm-addr-drawer, .pm-inline-confirm")) return;
+        if (ev.target?.closest?.("button, input, form, a, .pm-friend-controls, .pm-addr-drawer, .pm-inline-confirm")) return;
         const pid = row.dataset.peerRowHistory;
         if (pid) enterPeerHistory(pid, { fallbackName: row.dataset.peerName || "" });
-      });
-    });
-
-    slot.querySelectorAll("[data-peer-auto-approve]").forEach((sw) => {
-      sw.addEventListener("click", (ev) => {
-        ev.stopPropagation();
-        const pid = sw.dataset.peerAutoApprove;
-        const curOn = sw.getAttribute("aria-checked") === "true";
-        togglePeerAutoApprove(pid, !curOn);
       });
     });
 

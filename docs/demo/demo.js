@@ -358,6 +358,7 @@
       primary_addr: "http://192.168.1.42:7788",
       mode: "advise",
       status: "active",
+      auto_approve_send: true,
       protocol_ver: 2,
       today_count: 2,
       last_ok_at: ago(4),

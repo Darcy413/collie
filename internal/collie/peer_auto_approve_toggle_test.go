@@ -904,20 +904,32 @@ for (const [name, src] of [["web/app.js", allAppSrc], ["docs/demo/app.js", demoA
     "async function togglePeerAutoApprove(pid, next)",
     '"X-Collie-UI-Action": "peer-auto-approve"',
     "auto_approve_send: nextVal",
-    'data-peer-auto-approve="${esc(p.id)}"',
-    "pm-auto-approve-row",
-    ".pm-auto-approve-row",
+    'data-pm-act="toggle-auto-approve"',
+    "pm-pop-toggle",
+    "pm-auto-meta",
   ]) {
     assert.ok(src.includes(m), name + " missing marker: " + m);
   }
+  assert.ok(!src.includes("pm-auto-approve-row"), name + " must not keep permanent 2-line auto-approve row");
 }
 for (const [name, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCssSrc]]) {
-  for (const m of [".pm-auto-approve-row", ".pm-auto-approve-desc", ".pm-auto-switch"]) {
+  for (const m of [".pm-auto-meta", ".pm-pop-toggle", ".pm-pop-switch"]) {
     assert.ok(src.includes(m), name + " missing CSS rule: " + m);
   }
+  assert.ok(!src.includes(".pm-auto-approve-row"), name + " must not keep removed .pm-auto-approve-row CSS");
 }
 for (const [name, src] of [["web/i18n.js", i18nSrc], ["docs/demo/i18n.js", demoI18nSrc]]) {
-  for (const k of ["peer.autoApproveLabel", "peer.autoApproveDesc", "peer.autoApproveOnToast", "peer.autoApproveOffToast"]) {
+  for (const k of [
+    "peer.autoApproveLabel",
+    "peer.autoApproveMeta",
+    "peer.autoApproveTip",
+    "peer.autoApproveEnvTitle",
+    "peer.autoApproveEnvShort",
+    "peer.autoApprovePendingTitle",
+    "peer.autoApproveRevokedTitle",
+    "peer.autoApproveOnToast",
+    "peer.autoApproveOffToast",
+  ]) {
     const n = src.split('"' + k + '":').length - 1;
     assert.equal(n, 2, name + " key " + k + " occurrences=" + n + " want 2 (zh+en)");
   }
@@ -1077,7 +1089,7 @@ assert.ok(instrumentedApp !== appSrc, "boot marker must be replaced");
 const panelsMarker = "  return __panelsExport;\n};";
 const instrumentedPanels = panelsSrc.replace(
   panelsMarker,
-  "  Object.assign(globalThis.__test, { openPeerModal, togglePeerAutoApprove, getDraft: () => __S.intModalDraft });\n" + panelsMarker
+  "  Object.assign(globalThis.__test, { openPeerModal, populatePeerActionPopover, togglePeerAutoApprove, getDraft: () => __S.intModalDraft });\n" + panelsMarker
 );
 assert.ok(instrumentedPanels !== panelsSrc, "panels marker must be replaced");
 vm.runInContext(instrumentedApp, ctx, { filename: "web/app.js" });
@@ -1092,31 +1104,47 @@ assert.equal(P.peerEventExpandedLabel("Sent FYI to Alice (auto-sent): release up
 (async () => {
   await P.openPeerModal("friends", { refresh: true });
   const html = getEl("#peer-list-slot").innerHTML;
-  // Active peers render switch with exact aria-checked; revoked & pending do NOT.
-  assert.ok(html.includes('data-peer-auto-approve="alice"'), "active peer alice must render auto-approve switch");
-  assert.ok(html.includes('aria-checked="false" aria-labelledby="peer-auto-lbl-alice"'), "alice switch must default off");
-  assert.ok(html.includes('data-peer-auto-approve="bob"'), "active peer bob must render auto-approve switch");
-  assert.ok(html.includes('aria-checked="true" aria-labelledby="peer-auto-lbl-bob"'), "bob switch must render on");
-  assert.ok(!html.includes('data-peer-auto-approve="revoked-pal"'), "revoked peer must not render auto-approve switch");
-  assert.ok(!html.includes('data-peer-auto-approve="pending-pal"'), "pending peer must not render auto-approve switch");
-  assert.ok(html.includes("开启后给这位狗友发信跳过确认卡，发出后仍会在时间线留回执"), "ZH description copy must appear");
+  // Compact main list: NO permanent toggle block; subtle text indicator ONLY on enabled bob.
+  assert.ok(!html.includes("pm-auto-approve-row"), "main list must not render permanent 2-line auto-approve row");
+  assert.ok(!html.includes("pm-auto-switch"), "main list must not render permanent switch");
+  const bobMatches = html.match(/pm-auto-meta/g) || [];
+  assert.equal(bobMatches.length, 1, "only enabled active peer bob should show subtle pm-auto-meta badge");
+  assert.ok(html.includes("· 免确认"), "enabled peer bob must show ZH subtle meta badge");
+
+  // Action popover menu contains single-line toggle with accurate checked/disabled states.
+  P.populatePeerActionPopover("alice");
+  const alicePop = getEl("#peer-action-popover").innerHTML;
+  assert.ok(alicePop.includes('data-pm-act="toggle-auto-approve"'), "alice menu must include auto-approve toggle");
+  assert.ok(alicePop.includes('aria-checked="false"'), "alice toggle must default off");
+  assert.ok(!alicePop.includes('data-pm-act="toggle-auto-approve" title="') || !alicePop.includes(" disabled>"), "alice toggle must be enabled");
+
+  P.populatePeerActionPopover("bob");
+  const bobPop = getEl("#peer-action-popover").innerHTML;
+  assert.ok(bobPop.includes('aria-checked="true"'), "bob toggle must render on");
+
+  P.populatePeerActionPopover("revoked-pal");
+  const revPop = getEl("#peer-action-popover").innerHTML;
+  assert.ok(revPop.includes('aria-checked="false"') && revPop.includes("disabled"), "revoked peer toggle must be disabled and off");
+
+  // EN subtle meta & tooltip copy check.
   ctx.CollieI18n.setLang("en");
-  assert.ok(ctx.CollieI18n.t("peer.autoApproveDesc").includes("Send directly without approval cards"), "EN description copy must resolve");
+  assert.equal(ctx.CollieI18n.t("peer.autoApproveMeta"), "Auto-send", "EN meta badge must resolve");
+  assert.ok(ctx.CollieI18n.t("peer.autoApproveTip").includes("Skip confirmation cards"), "EN tip copy must resolve");
   ctx.CollieI18n.setLang("zh");
 
-  // Toggle alice ON -> sends PATCH with X-Collie-UI-Action header and updates DOM.
+  // Toggle alice ON -> sends PATCH with X-Collie-UI-Action header and adds subtle meta badge.
   await P.togglePeerAutoApprove("alice", true);
   assert.equal(patchCalls.length, 1);
   assert.equal(patchCalls[0].pid, "alice");
   assert.equal(patchCalls[0].body.auto_approve_send, true);
   assert.equal(patchCalls[0].headers["X-Collie-UI-Action"], "peer-auto-approve");
-  assert.ok(getEl("#peer-list-slot").innerHTML.includes('aria-checked="true" aria-labelledby="peer-auto-lbl-alice"'), "alice switch must update to aria-checked=true");
+  assert.equal((getEl("#peer-list-slot").innerHTML.match(/pm-auto-meta/g) || []).length, 2, "alice + bob should both show subtle meta badge after enabling alice");
 
-  // Toggle alice OFF on server failure -> rolls back cleanly to true.
+  // Toggle alice OFF on server failure -> rolls back cleanly to 2 badges.
   failNextPatch = true;
   await P.togglePeerAutoApprove("alice", false);
   assert.equal(patchCalls.length, 2);
-  assert.ok(getEl("#peer-list-slot").innerHTML.includes('aria-checked="true" aria-labelledby="peer-auto-lbl-alice"'), "failed PATCH must roll back switch state");
+  assert.equal((getEl("#peer-list-slot").innerHTML.match(/pm-auto-meta/g) || []).length, 2, "failed PATCH must roll back subtle meta badge");
   console.log("OK: peer auto-approve toggle frontend + i18n contracts passed");
 })().catch((err) => {
   console.error(err);

@@ -167,7 +167,8 @@ type PeerView struct {
 	Mode            string     `json:"mode"`
 	Status          string     `json:"status"`
 	LinkMode        string     `json:"link_mode,omitempty"`
-	AutoApproveSend bool       `json:"auto_approve_send"`
+	AutoApproveSend  bool       `json:"auto_approve_send"`
+	AutoApproveByEnv bool       `json:"auto_approve_by_env,omitempty"`
 	PullOnline      bool       `json:"pull_online,omitempty"`
 	OutboxPending   int        `json:"outbox_pending,omitempty"`
 	ProtocolVer     int        `json:"protocol_ver"`
@@ -1816,6 +1817,9 @@ func (pm *PeerManager) enrichPeerView(v *PeerView, p *Peer, outboxPending int) {
 	}
 	if mode == peerLinkPullServer {
 		v.OutboxPending = outboxPending
+	}
+	if pm.sp != nil && peerStatusAllowsAutoApprove(p) && pm.sp.autoApproveAllowlist().matchPeer(p.ID, p) {
+		v.AutoApproveByEnv = true
 	}
 }
 
