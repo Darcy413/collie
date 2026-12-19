@@ -4,6 +4,99 @@ All notable changes to Collie are documented in this file. Each release includes
 
 ---
 
+## v0.4.15 (2026-12-19)
+
+### Highlights
+
+- **In-Place Comments, Mobile Quote Replies & Selection-to-Share-Card (`web/js/*`, `web/share-card.js`, `web/css/*`, `docs/demo/`)**:
+  - Added quiet in-place commenting right below ordinary Collie feed cards with image paste/drag-and-drop, folded multi-round 1px rails, smooth collapse motion, and bottom quote-bar routing on mobile so the keyboard stays steady while replying.
+  - Added selection-to-share-card across desktop and mobile selection bars: highlight any passage inside a message and export it as a 2x Retina share card with preserved Markdown formatting (bold/italic/inline code/lists/fenced code/callouts/tables), optional "With prompt" context, and one-click toggle to the full message.
+- **Justified Zero-Crop Galleries & Zero-CLS Downscaled Thumbnails (`internal/collie/{image_dims.go,files.go}`, `web/js/*`, `web/css/*`, `docs/demo/`)**:
+  - Replaced fixed-aspect multi-image grids with justified equal-height rows driven by natural image ratios (keeping desktop landscapes and tall mobile screenshots uncropped) and pre-seeded dimensions via `file_meta` for zero layout shift, backed by pure-Go server-side thumbnail downscaling (`GET /api/file?as=image&w=<px>`) with full-resolution Lightbox upgrades.
+- **Topic Drawer Auto-Paging, Inline Rename & Router Health (`#39`, `#42`, `#43` by @DzAvril, `internal/collie/{super_topic_paging.go,topic_ops.go,super_router.go,state_broadcaster.go}`, `web/js/*`, `docs/demo/`)**:
+  - Added bidirectional history paging in the topic drawer (`#39`) with seamless automatic edge-scroll loading, preserved history across Back navigation, and frameless inline topic rename (`#43`) with single-line `409 Conflict` merge confirmation.
+  - Added per-topic router typing indicators and 3-tier screen-heartbeat health status (`active` / `slow` / `stuck`) with manual Interrupt & Resume (`POST /api/super/router/nudge`, `#42`) aligned with Collie's frameless paw aesthetic.
+- **Active Topic Recall, Topic Closing & Smart Follow-Up (`internal/collie/{super_topics.go,topic_ops.go,briefing.go,timers.go}`, `web/js/*`, `docs/demo/`)**:
+  - Prevented open 7-day decision cards, 14-day named topics, and active tasks from silently evaporating under busy chat traffic; added `collie topic close` / `reopen` / `ls --live` with automatic revival on new activity, upgraded daily `stale_follow` into concise colleague-style reminders with deduplicated standing keys, and added immediate manual routine runs (`collie timer run`).
+- **Busy-Worker Send Policies & Queue Controls (`#44 by @Darcy413`, `internal/collie/{superapi_workers.go,super_watchdog.go,cli.go}`)**:
+  - Added live worker binding checks and `--if-busy fail|warn|queue` policies on `collie send` / `POST /api/super/send`, paged queue listing (`collie queue list`), safe cancellation protecting in-flight deliveries (`collie queue cancel`), and passive overdue timeout tracking.
+- **Full-Stack Hub & Web Performance Sweep (`internal/collie/{db.go,state_broadcaster.go,super.go,superapi.go}`, `web/bundle.go`, `web/js/*`, `docs/demo/`)**:
+  - Eliminated `Show()` lock convoys with a dedicated read-only SQLite WAL pool, added a sub-millisecond `GET /api/super` ETag 304 fast-path, trimmed incremental SSE `super` frames by omitting unchanged `ended_worker_index` / `topics` / `threads` arrays, compacted off-window cold threads, bounded remote `/api/state` probes (450 ms timeout + 3 s slow-node cooldown), split the thread drawer into lazy `/app-thread.js`, and lazy-mounted off-screen/large (>512 KiB) inline HTML attachment cards.
+
+### Features
+
+- **In-Place Feed Comments & Mobile Reply Flow**: click the reply icon on any feed card to comment in place with image attachments, folded multi-round rails, zero send-flash patching, and bottom quote-bar routing on mobile (`d80653a5`, `e1dfda15`, `0390755a`, `b6b2f412`, `b6d82578`, `d99c94d9`).
+- **Selection-to-Share-Card**: highlight any message excerpt to generate a formatted 2x Retina share card across all 6 coats and light/dark themes (`cd30e5d8`, `a7534390`).
+- **Justified Zero-Crop Image Galleries**: equal-height justified rows for multi-image attachments and Markdown galleries with natural aspect ratios and shrink-wrapped single thumbnails (`b5bfddbd`, `6a98ca84`, `0822ecdd`).
+- **Topic Drawer History Paging & Seamless Edge-Scroll Loading**: load earlier and later topic messages by entry cursor without losing reading position, with automatic edge-scroll loading and preserved Back history (`#39 by @DzAvril`, `1f101b79`, `66846930`, `faab0721`, `cb8d384e`).
+- **Inline Topic Rename with Merge Confirmation**: click a topic title in the thread drawer or Notes sidebar to rename inline with frameless `409 Conflict` merge confirmation and atomic `thread_root` resolution (`#43 by @DzAvril`, `423be4cd`, `d86c59dd`, `2e93069a`, `23214181`).
+- **Topic-Attributed Router Typing & 3-Tier Health Status**: live per-topic typing indicator and screen-heartbeat `active` / `slow` / `stuck` progression with one-click Interrupt & Resume (`#42 by @DzAvril`, `f3c6e686`, `d3b89316`, `c201f2f3`, `b4c4ca3b`, `537918a5`, `23214181`).
+- **Busy-Worker Send Policies & Queue Controls**: `--if-busy fail|warn|queue` on `collie send`, `collie queue list|cancel`, in-flight cancel protection, and passive queue timeout counters (`#44 by @Darcy413`, `f8121ebe` / `c3ecbbf2`).
+- **Lean Active Topic Recall, Closing & Manual Routine Run**: 7-day open pending card / 14-day topic anti-evaporation, `collie topic close|reopen|ls --live` with auto-revive, refined daily `stale_follow` reminders with `standingKeys` dedup, and immediate `collie timer run` (`bc6dc924`, `1de2c876`, `3a43a8b9`, `9738801a`).
+- **Peer Hub Address Migration & Per-Peer Auto-Approve Send**: update paired Hub addresses via `collie peer addr` or `PATCH /api/peers/{id}`, and toggle per-peer auto-approve sends from the Web UI peer menu with storm-guard protection (`c67918df`, `29006670`, `f8580404`).
+- **Cmd+K Borderless Trigger & Reply Previews**: borderless topbar shortcut trigger (`⌘K` / `Ctrl K`) and hover/keyboard-revealed 1-line cleaned Collie reply summaries in recent prompts (`0172c42e`, `bba88e87`).
+- **Router Cold-Switch Fallback & Explicit Card Cleanup**: seamless handover pickup when falling back from a 0-quota engine (`00167f38`), explicit `collie reply --supersedes` and batch `collie dismiss` (`c8ff5898`), and improved positive role and rich-block guidance in `ROUTER.md` (`a5ef90e3`, `9b963dcb`, `d28203bd`).
+- **Voice Input, IME Polish & Timeline Visual Refinements**: unfocused global text paste routing and 80 ms IME Enter guards across all composers (`b7b036e5`), borderless Morandi soft topic pills with unified topic+quote switches (`bc47a083`, `17b283f2`, `4022bfa4`, `28fb2a3d`, `8234fd01`), and settled receipt homing / timeline polish (`19e030a4`, `fc40d356`, `927d80a3`, `0775bc19`, `3d6027da`).
+
+### Bug Fixes
+
+- **Session Persistence Across VPN Toggles & Reverse Proxies**: require Collie's `X-Collie-Auth` header before treating 401/403 responses as revocations so SSO/gateway HTML responses never log users out, self-heal `/api/session` across iOS/mobile VPN toggles with foreground backoff, set `Secure` cookies behind trusted HTTPS proxies, and persist device-table changes atomically with HTTP 503 on failure (`a6694036`, `49b1a8b0`).
+- **Outbound Approval & Pending Card State Machine**: reject duplicate silent picks on already-resolved or dismissed cards with HTTP 409 (`card_already_resolved`), revoke approval tokens when quoted or ancestor-chain replies close a card, make `dismiss`/`dismiss-all` no-ops on already-picked cards, keep 24h..7d cold pending cards interactive in chat/drawer with inline dismiss, and self-heal legacy dismissed picks on startup (`fea7e87d`, `b751c671`).
+- **Router, Worker, Dream & CLI Reliability**: allow size-based handover when only background events are queued (`01e4a1b9`), distinguish stopped-early workers from completed tasks (`7ad33d0d`), verify nightly dream journal output with bounded retries (`c1e7d639`), disable Codex startup update prompts on unattended launches (`75d52a97`), prevent unauthenticated `agy` quota/model probes from opening desktop OAuth browser tabs with 30-minute backoff (`d1d0ff2d`), and reject unknown non-flag CLI subcommands instead of starting `serve` (`e60c5cec`).
+- **macOS TCC Prompts & Launchd Workdir**: avoid triggering macOS TCC dialogs on protected user folders (`~/Documents`, `~/Desktop`, `~/Downloads`, `~/Library/Mobile Documents`) and automatically narrow legacy launchd `WorkingDirectory` from `$HOME` to `~/.collie` (`dc0d6ad4`).
+- **Scroll, Drawer, Motion & Theme Stability**: eliminated main-chat scroll shifts on topic drawer open/close (`55fe9452`), topic drawer jump jitter when focusing messages (`d2401806`), live unread divider pop-in while viewing chat (`50559a9e`), `#super-working` enter/exit vertical jumps via symmetric GPU FLIP while confining pure background turns to the header dot (`08285672`), skin/theme switch flicker via 1-frame transition freeze (`16219bc3`, `11c037f3`), and peer popover detachment after list re-renders (`d277461b`). Locked auto-scroll while reading or typing inline (`465b941d`) and computed jump/return arrow direction live from viewport position (`292419ca`).
+- **Markdown, Folding, Typography & Feishu Onboarding**: preserved nested Markdown lists and CommonMark list continuations (`9e914426`, `42b7618a`), accepted GFM single-dash table separators (`a82f6a3a`), removed Collie reply auto-fold while simplifying user-paste fold and auto-folding tall soft-wrapped code blocks by rendered height (`2352b71f`, `ba67d216`), routed U+2014 em-dash to CJK system fonts (`94e6441c`), and folded the Feishu/Lark region toggle into manual credentials so one-click setup auto-detects cleanly (`5806859c`).
+
+### Performance & Refactors
+
+- **Hub Concurrency, 304 Fast-Path & Slim Coalesced SSE**: dedicated read-only SQLite WAL pool (`MaxOpenConns=4`) for lock-free `Show()` reads, sub-millisecond `/api/super` ETag 304 pre-check, single-pass incremental SSE stripping (`ended_worker_index`, `topics`, `threads`), off-window cold thread compaction, and 1.5 s background burst coalescing with immediate human-chat bypass (`72e990a1`, `a179c57c`).
+- **State Latency, Lazy Thread Bundle & Media Bandwidth**: fresh broadcaster-backed `/api/state` with 450 ms remote probe caps and 3 s slow-node cooldown, lazy-loaded `/app-thread.js` bundle, pure-Go downscaled chat thumbnails (`w=640/720`) with LRU cache, pre-seeded image dimensions (`file_meta`) for zero-CLS thumbnails, and deferred remote `/api/quota?machine=all` fetches (`5a1091c9`, `0bd3bb96`, `d1d0ff2d`).
+- **60fps History Paging, Lazy HTML Cards & Slim Memory Summary**: two-phase fold reads, yielded history paging, IntersectionObserver + click-to-load deferral for large (>512 KiB) inline HTML attachment cards, and unified summary-only default for `/api/super/memory` (`5a1091c9`, `fa23703c`, `a179c57c`).
+
+### Client / API Changes
+
+- **Incremental SSE Slimming & Cold Thread Compaction (`GET /api/events`, `GET /api/super/events`, `GET /api/super`) — additive, backward compatible**:
+  - Incremental SSE `super` frames may omit unchanged `ended_worker_index`, `topics`, and/or `threads` arrays and set `ended_worker_index_unchanged: true`, `topics_unchanged: true`, and/or `threads_unchanged: true`; clients should retain the previously received arrays when those flags are `true` (initial SSE frames and `GET /api/super` always send full arrays).
+  - Non-visible off-window historical threads in `/api/super` may omit off-window `entry_ids`, `parent_ids`, `worker_reports`, `missing_root`, redundant `focus_id`, and absent historical workers while setting `worker_links_trimmed: true`; full details remain available via `GET /api/super/topics/view`.
+- **Topic Closing & Live Recall (`POST /api/super/topics/close`, `GET /api/super/topics`, `POST /api/super/topics/organize`, `GET /api/super`, `collie topic`) — additive, backward compatible**:
+  - Added `POST /api/super/topics/close` (`{"topic": "...", "closed": true|false}`) returning `{"ok", "topic", "closed", "entry_id", "changed"}` (HTTP `409 Conflict` with `active_work` when live workers or waiting timers exist).
+  - `GET /api/super/topics?live=1` returns `{"live": [...], "unlinked_tasks": [...]}`; `SuperTopicView` and `POST /api/super/topics/organize` responses include optional `"closed": true`.
+  - Added CLI subcommands `collie topic close <topic>`, `collie topic reopen <topic>`, and `collie topic ls --live`.
+- **Topic Drawer Bidirectional Paging (`GET /api/super/topics/view`) — additive, backward compatible (`#39 by @DzAvril`)**:
+  - Added optional exclusive entry-ID cursors `before` and `after` plus `limit` (default `60`, max `100`), returning `has_older` (`bool`) and `has_newer` (`bool`) alongside `topic` and `entries`.
+- **Inline Topic Rename & Merge Guard (`POST /api/super/topics/organize`) — additive, backward compatible (`#43 by @DzAvril`)**:
+  - Added optional `reject_merge` (`bool`) and `thread_root` (`string`) request fields; when `reject_merge: true` collides with an existing topic, returns HTTP `409 Conflict` with dry-run preview fields (`merge_target`, `target_entries`, `target_workers`, `target_timers`, `root_id`) without mutating state.
+- **Router Health Telemetry & Manual Nudge (`GET /api/super`, `POST /api/super/router/nudge`) — additive, backward compatible (`#42 by @DzAvril`)**:
+  - `routerView` adds optional `turn_started_at`, `last_progress_at`, `stall_minutes`, `health` (`"active" | "slow" | "stuck"`), and `nudged`; `SuperTopicView` adds optional `router_busy_since`.
+  - Added `POST /api/super/router/nudge` for synchronous manual stall recovery (returning HTTP `502` if prompt delivery fails).
+- **Busy-Worker Send Policies & Queue Controls (`POST /api/super/send`, `GET /api/super/triggers`, `POST /api/super/queue/cancel`, `collie send`, `collie queue`) — additive, backward compatible (`#44 by @Darcy413`)**:
+  - `POST /api/super/send` accepts optional `if_busy: "fail" | "warn" | "queue"` (default `"warn"`) and returns `worker_status`, `busy`, `busy_for_sec`, `queued`, and optional `busy_warning` (HTTP `409` on `fail`, stopping worker, or changed pane/session binding).
+  - `GET /api/super/triggers?queued=1` filters to active queued deliveries and includes `queue_timeouts`; added `POST /api/super/queue/cancel` (`{"id": "..."}`, HTTP `409` if already in-flight).
+  - Added `collie send --if-busy fail|warn|queue` and `collie queue list [--before <id>] | cancel <id>`.
+- **Manual Routine Run & Explicit Card Supersede (`POST /api/super/timers/{id}/run`, `POST /api/super/reply`, `collie timer run`, `collie reply`, `collie dismiss`) — additive, backward compatible**:
+  - Added `POST /api/super/timers/{id}/run` (allowlisted for paired devices) and `collie timer run [--force] <kind>`.
+  - `POST /api/super/reply` accepts optional `supersedes: ["e123", ...]`; CLI adds `collie reply --supersedes` and multi-ID / `#`-prefixed `collie dismiss`.
+- **Peer Hub Migration & Per-Peer Auto-Approve Send (`PATCH /api/peers/{id}`, `GET /api/peers`, `collie peer addr`) — additive, backward compatible**:
+  - `PATCH /api/peers/{id}` accepts optional `addrs` (`[]string`) and `auto_approve_send` (`bool`, strictly gated to same-origin human Web UI requests with header `X-Collie-UI-Action: peer-auto-approve`).
+  - `PeerView` adds `auto_approve_send` (`bool`) and optional `auto_approve_by_env` (`bool`); added CLI `collie peer addr <peer_id> <addr...>`.
+- **Image Dimensions, Downscaled Thumbnails & Lazy Thread Bundle (`GET /api/file`, `POST /api/uploads`, `GET /api/super*`, `GET /app-thread.js`) — additive, backward compatible**:
+  - `Entry` snapshots on `GET /api/super` (and SSE `super`), `GET /api/super/earlier`, and `GET /api/super/topics/view` may include optional ephemeral `file_meta: [{path, w, h}]`; `POST /api/uploads` optionally includes integer `w` and `h`.
+  - `GET /api/file?as=image` accepts optional `w=<64..1600>` returning downscaled image bytes with `X-File-Thumb`, `X-Thumb-Mime`, `X-Image-Width`, and `X-Image-Height` headers (omitting `w` serves original bytes unchanged).
+  - Added lazy static bundle `GET /app-thread.js`.
+- **User Timeline Reply Snippets & Memory Summary Slimming (`GET /api/super/search`, `GET /api/super/memory`) — additive, backward compatible**:
+  - `GET /api/super/search?role=user` (empty `q`) `SearchHit` adds optional `reply_snippet` (`string`, `omitempty`) and inherits `topic`/`title` from the matched Collie reply when unset.
+  - `GET /api/super/memory` (default and `summary=1`) now sets `summary_only: true` and omits `text` for all memory files and dreams, truncating `mod` to seconds; fetch full content on demand via `GET /api/super/memory/file?path=...` (`GET /api/super/memory?full=1` remains backward compatible).
+- **Auth Origin Headers, Device Persistence & Pending Card Conflict Guards — behavioral hardening**:
+  - Collie auth failures now consistently emit `X-Collie-Auth` (`required`, `revoked`, `invalid`, `owner_required`, or `forbidden`), exposed via `Access-Control-Expose-Headers`; auth cookies set `Secure` when served behind a trusted HTTPS reverse proxy.
+  - Device-mutating endpoints (`POST /api/pair`, `POST /api/node/local-session`, `POST /api/devices/{id}/delete`, `POST /api/devices/{id}/rename`) return HTTP `503` instead of `200` if SQLite persistence fails after retries.
+  - `POST /api/super/say` with `pick: true` targeting an already-resolved or dismissed option card now returns HTTP `409 Conflict` (`{"code":"card_already_resolved","error":"card already resolved","entry":"<id>"}`); retries with the original `client_msg_id` still return HTTP `200` `duplicate: true`, and receded cards remain pickable. `POST /api/super/dismiss` and `POST /api/super/dismiss-all` treat already-picked terminal cards as no-ops.
+- **CLI Safety & Internal SQLite Migrations**:
+  - Unknown non-flag CLI subcommands (e.g., `collie sub`) now exit with status `1` and an error on stderr instead of falling through into `collie serve`.
+  - Startup automatically adds `peers.auto_approve_send`, creates partial index `entries_collie_thread_n`, and migrates the reply index to exclude empty targets — transparent to API clients.
+- **Breaking changes**: None.
+
+---
+
 ## v0.4.14 (2026-12-16)
 
 ### Highlights
