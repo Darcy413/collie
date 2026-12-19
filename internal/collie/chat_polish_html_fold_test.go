@@ -128,12 +128,29 @@ for (const [name, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCs
   );
   const toggleRule = rules.find((r) => r.sel === ".uf-toggle" && /display:\s*inline-flex/.test(r.body));
   assert.ok(
-    toggleRule && /\bborder:\s*0\b/.test(toggleRule.body) && /\bbackground:\s*transparent\b/.test(toggleRule.body),
-    name + ": .uf-toggle must be frameless with transparent background",
+    toggleRule
+      && /\bborder:\s*0\b/.test(toggleRule.body)
+      && /\bbackground:\s*transparent\b/.test(toggleRule.body)
+      && !/\bwidth:\s*100%\b/.test(toggleRule.body)
+      && !/\bborder-top\s*:/.test(toggleRule.body),
+    name + ": .uf-toggle must be compact, frameless, borderless, and transparent (no full-width bar or top divider)",
+  );
+  const toggleHoverRule = rules.find((r) => r.sel === ".uf-toggle:hover");
+  assert.ok(
+    toggleHoverRule && !/\bbackground(?:-color)?\s*:/.test(toggleHoverRule.body),
+    name + ": .uf-toggle:hover keeps transparent background (zero grey hover bar on desktop)",
   );
   assert.ok(
     rules.some((r) => r.sel === ".uf-toggle" && /\bmin-block-size:\s*36px\b/.test(r.body)),
     name + ": touch/mobile .uf-toggle maintains >= 36px touch target",
+  );
+  assert.ok(
+    rules.some((r) => r.sel === ".msg.user.is-user-fold" && /\bpadding-bottom:\s*10px\b/.test(r.body)),
+    name + ": mobile .msg.user.is-user-fold preserves bottom clearance above composer",
+  );
+  assert.ok(
+    !src.includes("is-collie-fold") && !src.includes(".cf-body") && !src.includes(".cf-toggle"),
+    name + ": assistant auto-fold CSS completely removed",
   );
   for (const r of rules) {
     if (!/(?:is-user-fold|uf-body|uf-toggle)/.test(r.sel)) continue;
@@ -145,6 +162,7 @@ for (const [name, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCs
 for (const [name, src] of [["web/app.js", appSrc], ["docs/demo/app.js", demoAppSrc]]) {
   assert.ok(src.includes("function disposeHtmlCard(") && src.includes("function syncHtmlCardsOnShow(") && src.includes("function patchHtmlCardInPlace("), name + ": HTML card lifecycle & SSE patch helpers synced");
   assert.ok(src.includes("function shouldFoldUserMessage(") && src.includes("function setUserMsgFoldExpanded(") && src.includes("function renderUserMsgBubbleHtml("), name + ": user message fold helpers synced");
+  assert.ok(!src.includes("syncCollieHistoryFolds") && !src.includes("is-collie-fold") && !src.includes("cf-toggle"), name + ": assistant auto-fold JS completely removed");
 }
 
 // Bilingual i18n keys

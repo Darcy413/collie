@@ -12,9 +12,9 @@ import (
 //  1. Action bar DOM homing (settled decision receipt under .msg-acts inside
 //     .inplace-receipts with FLIP, in-place <details open> preservation,
 //     anti-double-rail, green paw, and Chinese colon intact).
-//  2. Historical read Collie long-text soft fold (>560px -> 420px + 48px fade)
-//     with all 6 anti-interruption exemptions, jump/search auto-expand, and
-//     selection-popup exclusion of .cf-toggle.
+//  2. Collie assistant replies always render completely unfolded (auto-fold
+//     .is-collie-fold / .cf-body / .cf-toggle cleanly removed; <details>,
+//     code-block fold, and external-quote expand remain untouched).
 //  3. Named-topic timer cards open Thread Drawer directly (even 1-msg topics).
 //  4. Scattered in-app jump arrows unified to lightweight ›.
 //  5. Metrics 3rd-column plain subtext muted to --fg-3 (pos/neg unchanged).
@@ -138,33 +138,17 @@ function cssBlock(sel) {
     "gem 1 polish: inline comment attach button uses unified minimal + SVG matching bottom main composer",
   );
 
-  // Gem 2: historical Collie long-text fold CSS + selection exclusion
-  const cfBody = cssBlock("#v-collie .msg.assistant.is-collie-fold:not(.is-expanded) > .cf-body");
-  assert.ok(cfBody.includes("max-height: 420px") && cfBody.includes("overflow: hidden") && !cfBody.includes("display: none"),
-    "gem 2: folded history body clips to 420px without display:none");
-  assert.ok(cssBlock("#v-collie .msg.assistant.is-collie-fold > .cf-body::after").includes("height: 60px"),
-    "gem 2: 60px soft fade mask present");
-  const cfToggle = cssBlock("#v-collie .msg.assistant.is-collie-fold > .cf-toggle");
-  assert.ok(
-    cfToggle.includes("display: flex")
-      && cfToggle.includes("width: 100%")
-      && cfToggle.includes("justify-content: center")
-      && cfToggle.includes("align-items: center")
-      && cfToggle.includes("border: 0")
-      && cfToggle.includes("min-block-size: 36px"),
-    "gem 2: .cf-toggle is centered fullwidth frameless bar (>=36px desktop)",
-  );
-  assert.ok(
-    cssSrc.includes("#v-collie .msg.assistant.is-collie-fold:not(.is-expanded).is-cf-fade-hover > .cf-toggle")
-      && cssSrc.includes("#v-collie .msg.assistant.is-collie-fold:not(.is-expanded).is-cf-fade-hover > .cf-body"),
-    "gem 2: bottom fade hover links cursor and .cf-toggle highlight",
-  );
-  assert.ok(
-    cssSrc.includes("min-block-size: 42px; padding: 8px 12px;"),
-    "gem 2: touch/mobile .cf-toggle maintains 42px target",
-  );
-  assert.ok(appSrc.includes('".uf-toggle", ".cf-toggle", ".ri-quote"'),
-    "gem 2: selection quote popup excludes .cf-toggle button");
+  // Gem 2 retired: Collie assistant replies always render unfolded (zero .is-collie-fold / .cf-body / .cf-toggle)
+  for (const dead of ["syncCollieHistoryFolds", "wrapCollieBodyFold", "is-collie-fold", "cf-toggle", "cf-body", "COLLIE_FOLD_TRIGGER_PX"]) {
+    assert.equal(appSrc.includes(dead), false, "collie reply auto-fold removed from app.js: " + dead);
+  }
+  for (const dead of [".is-collie-fold", ".cf-body", ".cf-toggle", "is-cf-fade-hover"]) {
+    assert.equal(cssSrc.includes(dead), false, "collie reply auto-fold removed from app.css: " + dead);
+  }
+  assert.equal(i18nSrc.includes("collie.longFoldExpand"), false, "dead i18n key collie.longFoldExpand removed");
+  assert.equal(i18nSrc.includes("collie.longFoldCollapse"), false, "dead i18n key collie.longFoldCollapse removed");
+  assert.ok(appSrc.includes('".uf-toggle", ".ri-quote"'),
+    "selection quote popup keeps excluding .uf-toggle without dead .cf-toggle");
 
   // Gem 4: unified lightweight › arrows
   assert.ok(i18nSrc.includes('"timer.runViewReply": "查看回复 ›"') && i18nSrc.includes('"timer.runViewWorker": "看任务 ›"'),
@@ -369,8 +353,7 @@ function createEnv(opts = {}) {
     const msg = row.classList?.contains("msg") ? row : walk(row, (n) => n.classList?.contains("msg"));
     if (!msg) return 110;
     const rawH = bodyHeightForMsg(msg);
-    const isFolded = msg.classList?.contains("is-collie-fold") && !msg.classList?.contains("is-expanded");
-    return (isFolded ? 420 + 28 : rawH) + 20;
+    return rawH + 20;
   }
   function rowTopAndHeight(target) {
     if (!superThread) return { top: 0, height: 110 };
@@ -414,16 +397,10 @@ function createEnv(opts = {}) {
       get childNodes() { return el.children; },
       get childElementCount() { return el.children.length; },
       get offsetHeight() {
-        if (el.classList?.contains("cf-body")) {
-          const msg = el.parentElement;
-          const rawH = bodyHeightForMsg(msg);
-          return (msg?.classList?.contains("is-collie-fold") && !msg?.classList?.contains("is-expanded")) ? Math.min(420, rawH) : rawH;
-        }
         return rowHeightOf(el);
       },
       get scrollHeight() {
         if (el.id === "super-scroller" || el.id === "super-thread") return totalThreadHeight();
-        if (el.classList?.contains("cf-body")) return bodyHeightForMsg(el.parentElement);
         return Math.max(el.clientHeight, 110);
       },
       get isConnected() { return true; },
@@ -552,13 +529,11 @@ function createEnv(opts = {}) {
           return { top, bottom: top + pos.height, left: 0, right: 640, width: 640, height: msgH };
         }
         const pMsg = el.parentElement;
-        if (pMsg?.classList?.contains("msg") && pMsg?.classList?.contains("assistant") && !el.classList?.contains("re") && !el.classList?.contains("msg-acts") && !el.classList?.contains("inplace-receipts") && !el.classList?.contains("cf-toggle")) {
+        if (pMsg?.classList?.contains("msg") && pMsg?.classList?.contains("assistant") && !el.classList?.contains("re") && !el.classList?.contains("msg-acts") && !el.classList?.contains("inplace-receipts")) {
           const msgH = bodyHeightForMsg(pMsg);
           const pos = rowTopAndHeight(pMsg);
           const top = pos.top - (scroller ? scroller.scrollTop : 0);
-          const isFolded = pMsg.classList?.contains("is-collie-fold") && !pMsg.classList?.contains("is-expanded");
-          const h = (el.classList?.contains("cf-body") && isFolded) ? Math.min(420, msgH) : msgH;
-          return { top, bottom: top + h, left: 0, right: 640, width: 640, height: h };
+          return { top, bottom: top + msgH, left: 0, right: 640, width: 640, height: msgH };
         }
         const pos = rowTopAndHeight(el);
         const top = pos.top - (scroller ? scroller.scrollTop : 0);
@@ -685,7 +660,6 @@ function createEnv(opts = {}) {
     "    openThreadDrawer: (r, f) => openThreadDrawer(r, f),",
     "    getActiveThreadRoot: () => activeThreadRoot || '',",
     "    jumpToEntry,",
-    "    markVisibleCollieEntriesInViewport,",
     "    replyOptsMarkup,",
     "    renderMd: md,",
     "  };",
@@ -814,18 +788,27 @@ function mkEntry(id, role, text, extra = {}) {
     assert.ok(re6 && re6.querySelector(".re-tail svg"), "gem 8: clickable excerpt quote renders trailing .re-tail ›");
   }
 
-  // ─── 2. Gem 2: Historical read long-text soft fold + all 6 exemptions + jump auto-expand ───
+  // ─── 2. Collie long replies always render straight out unfolded (zero .is-collie-fold / .cf-toggle) ───
   {
+    const longTableMd = [
+      "历史已读超长表格报告（直出不折叠）：",
+      "",
+      "| 指标 | 现状 | 目标 |",
+      "| --- | --- | --- |",
+      ...Array.from({ length: 16 }, (_, i) => "| Row " + (i + 1) + " | " + (i * 10 + 1) + "ms | < 50ms |"),
+      "",
+      "<details><summary>展开原始诊断</summary>\n\n详细诊断正文仍保持原生 details 折叠。\n\n</details>",
+    ].join("\n");
     const entries = [
-      mkEntry("e1", "collie", "历史已读超长报告（780px，应折叠到 420px）", { topic: "性能复盘" }),
-      mkEntry("e2", "collie", "历史已读中等消息（550px <= 560px，不折叠）", { topic: "性能复盘" }),
-      mkEntry("e3", "user", "历史超长用户消息（720px，永不折叠）"),
-      mkEntry("e4", "collie", "待拍板超长卡（740px，豁免 1）", { options: ["甲", "乙"] }),
-      mkEntry("e5", "collie", "视口已看过渡短消息（初看 120px，稍后变长 760px，豁免 5）"),
-      mkEntry("e6", "collie", "未读区超长文（760px，豁免 3）"),
-      mkEntry("e7", "collie", "最底末条超长文（800px，豁免 2）"),
+      mkEntry("e1", "collie", longTableMd, { topic: "性能复盘" }),
+      mkEntry("e2", "collie", "历史已读中等消息（550px）", { topic: "性能复盘" }),
+      mkEntry("e3", "user", "短用户消息"),
+      mkEntry("e4", "collie", "待拍板超长卡（740px）", { options: ["甲", "乙"] }),
+      mkEntry("e5", "collie", "历史长回复（760px）"),
+      mkEntry("e6", "collie", "未读区超长文（760px）"),
+      mkEntry("e7", "collie", "最底末条超长文（800px）"),
     ];
-    const heights = { e1: 780, e2: 550, e3: 720, e4: 740, e5: 120, e6: 760, e7: 800 };
+    const heights = { e1: 980, e2: 550, e3: 120, e4: 740, e5: 760, e6: 760, e7: 800 };
     const E = createEnv({ viewportHeight: 600, bodyHeights: heights });
     E.T.applyLiveSuper({
       router: { alive: true, status: "idle" },
@@ -838,97 +821,23 @@ function mkEntry(id, role, text, extra = {}) {
     E.flushRAF();
 
     const msg = (id) => E.superThread.querySelector('.msg[data-id="' + id + '"]');
-    assert.equal(msg("e1").classList.contains("is-collie-fold"), true, "gem 2: >560px historical read folds");
-    assert.equal(msg("e1").classList.contains("is-expanded"), false, "gem 2: starts collapsed");
-    assert.equal(msg("e2").classList.contains("is-collie-fold"), false, "gem 2: <=560px stays unfolded");
-    assert.equal(msg("e3").classList.contains("is-collie-fold"), false, "gem 2: user message never folds");
-    assert.equal(msg("e4").classList.contains("is-collie-fold"), false, "gem 2 exemption 1: pending decision never folds");
-    assert.equal(msg("e6").classList.contains("is-collie-fold"), false, "gem 2 exemption 3: unread zone never folds");
-    assert.equal(msg("e7").classList.contains("is-collie-fold"), false, "gem 2 exemption 2: bottom-most never folds");
+    for (const id of ["e1", "e2", "e4", "e5", "e6", "e7"]) {
+      const m = msg(id);
+      assert.ok(m, "assistant message rendered: " + id);
+      assert.equal(m.classList.contains("is-collie-fold"), false, "Collie reply never auto-folds: " + id);
+      assert.equal(m.querySelector(".cf-body"), null, "Collie reply has no .cf-body wrapper: " + id);
+      assert.equal(m.querySelector(".cf-toggle"), null, "Collie reply has no .cf-toggle bar: " + id);
+    }
+    assert.ok(msg("e1").querySelector("table"), "long markdown table renders directly inside .msg.assistant");
+    assert.ok(msg("e1").querySelector("details.md-fold"), "native <details> fold block remains 100% intact");
 
-    // Exemption 5: viewport-seen e5 stays exempt even if it grows past 560px later
-    for (const io of E.ioInstances) io._trigger(msg("e5"));
-    heights.e5 = 760;
-    // Exemption 4: live-arriving e8 (>560px) never folds and never retroactively folds previous bottom-most e7
-    heights.e8 = 790;
-    E.T.applyLiveSuper({
-      router: { alive: true, status: "idle" },
-      last_read_entry_id: "e5",
-      entries: [...entries, mkEntry("e8", "collie", "实时新到超长消息（790px，豁免 4）")],
-      workers: [],
-      pending: [{ id: "e4", options: ["甲", "乙"] }],
-      pinned: [],
-    });
-    E.flushRAF();
-    assert.equal(msg("e5").classList.contains("is-collie-fold"), false, "gem 2 exemption 5: viewport-seen entry never snaps shut");
-    assert.equal(msg("e7").classList.contains("is-collie-fold"), false, "gem 2 exemption 2/4: previous bottom-most never retroactively folds");
-    assert.equal(msg("e8").classList.contains("is-collie-fold"), false, "gem 2 exemption 4: live-arriving entry never folds");
-
-    // Exemption 6: manual expand persists across re-render
-    E.clickOn(msg("e1").querySelector("button.cf-toggle"));
-    E.flushRAF();
-    assert.equal(msg("e1").classList.contains("is-expanded"), true, "gem 2 exemption 6: clicking 展开全文 expands e1");
+    // Re-render and jumpToEntry stay clean without auto-fold
     E.T.renderSuper({ force: true });
     E.flushRAF();
-    assert.equal(msg("e1").classList.contains("is-expanded"), true, "gem 2 exemption 6: manual expand persists across force re-render");
-
-    // Jump/search auto-expand
-    E.clickOn(msg("e1").querySelector("button.cf-toggle"));
-    E.flushRAF();
-    assert.equal(msg("e1").classList.contains("is-expanded"), false, "e1 re-collapsed");
+    assert.equal(msg("e1").classList.contains("is-collie-fold"), false, "force re-render keeps Collie reply unfolded");
     await E.T.jumpToEntry("e1");
     E.flushRAF();
-    assert.equal(msg("e1").classList.contains("is-expanded"), true, "gem 2: jumpToEntry auto-expands collapsed historical message");
-
-    // Bottom fade zone click-to-expand + defensive guards
-    E.clickOn(msg("e1").querySelector("button.cf-toggle"));
-    E.flushRAF();
-    assert.equal(msg("e1").classList.contains("is-expanded"), false, "e1 collapsed for fade-zone tests");
-    const e1Body = msg("e1").querySelector(".cf-body");
-    const bodyRect = e1Body.getBoundingClientRect();
-
-    // 1) Click above fade zone (e.g. 120px above bottom) does NOT expand
-    E.clickOn(e1Body, { clientY: bodyRect.bottom - 120 });
-    E.flushRAF();
-    assert.equal(msg("e1").classList.contains("is-expanded"), false, "gem 2: click above 60px fade zone does not expand");
-
-    // 2) Click inside fade zone WITH non-empty text selection does NOT expand
-    E.ctx.getSelection = () => ({ toString: () => "用户选中的文本" });
-    E.clickOn(e1Body, { clientY: bodyRect.bottom - 20 });
-    E.flushRAF();
-    assert.equal(msg("e1").classList.contains("is-expanded"), false, "gem 2: click in fade zone with active selection does not expand");
-    E.ctx.getSelection = () => ({ toString: () => "" });
-
-    // 3) Click interactive elements (link / button / code bar) inside fade zone does NOT expand
-    const fadeLink = E.document.createElement("a");
-    fadeLink.href = "https://example.com";
-    e1Body.appendChild(fadeLink);
-    E.clickOn(fadeLink, { clientY: bodyRect.bottom - 16 });
-    E.flushRAF();
-    assert.equal(msg("e1").classList.contains("is-expanded"), false, "gem 2: clicking link inside fade zone does not expand");
-    const fadeCodeBar = E.document.createElement("div");
-    fadeCodeBar.className = "md-code-bar";
-    e1Body.appendChild(fadeCodeBar);
-    E.clickOn(fadeCodeBar, { clientY: bodyRect.bottom - 16 });
-    E.flushRAF();
-    assert.equal(msg("e1").classList.contains("is-expanded"), false, "gem 2: clicking code bar inside fade zone does not expand");
-
-    // 4) Hovering fade zone toggles .is-cf-fade-hover, clicking plain fade zone expands and clears hover
-    e1Body.dispatchEvent({ type: "mousemove", target: e1Body, clientY: bodyRect.bottom - 24 });
-    assert.equal(msg("e1").classList.contains("is-cf-fade-hover"), true, "gem 2: mousemove in fade zone enables linked hover highlight");
-    E.clickOn(e1Body, { clientY: bodyRect.bottom - 24 });
-    E.flushRAF();
-    assert.equal(msg("e1").classList.contains("is-expanded"), true, "gem 2: clicking bottom fade zone expands e1");
-    assert.equal(msg("e1").classList.contains("is-cf-fade-hover"), false, "gem 2: expanding clears fade hover state");
-
-    // 5) Collapsing when message top is scrolled above viewport anchors message back into view
-    E.scroller.scrollTop = 260;
-    const beforeCollapseTop = msg("e1").getBoundingClientRect().top;
-    assert.ok(beforeCollapseTop < 0, "precondition: e1 top is scrolled above viewport");
-    E.clickOn(msg("e1").querySelector("button.cf-toggle"));
-    E.flushRAF();
-    assert.equal(msg("e1").classList.contains("is-expanded"), false, "gem 2: collapse restores collapsed state");
-    assert.ok(msg("e1").getBoundingClientRect().top >= 0, "gem 2: collapsing when top is off-screen anchors message back inside viewport");
+    assert.equal(msg("e1").classList.contains("is-collie-fold"), false, "jumpToEntry lands cleanly on unfolded Collie reply");
   }
 
   // ─── 3. Gem 3 + Gem 4 + Gem 8: Single-msg named timer opens drawer; superseded receipt uses lightweight › SVG ───

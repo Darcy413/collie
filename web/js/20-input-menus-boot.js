@@ -4556,7 +4556,7 @@
       ".decision-wrap", ".reply-opts", ".reply-receipt", ".reply-receipt-wrap", ".reply-inline",
       ".inplace-receipts", ".mine-state-bar", ".mine-reply-row", ".silent-ack-slot",
       ".td-node-top", ".td-node-acts", ".td-branch-ref", ".td-branch-break", ".td-rail", ".td-older", ".td-page-status",
-      ".md-code-bar", ".md-code-fold-btn", ".md-float-acts", ".md-table-acts", ".rv-head", ".rv-foot", ".uf-toggle", ".cf-toggle", ".ri-quote",
+      ".md-code-bar", ".md-code-fold-btn", ".md-float-acts", ".md-table-acts", ".rv-head", ".rv-foot", ".uf-toggle", ".ri-quote",
       ".att", ".thumbs", ".mine-media", ".mine-videos",
     ].join(", ");
 

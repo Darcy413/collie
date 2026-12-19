@@ -68,9 +68,9 @@ function cssBlock(sel) {
     "receipt prefix copy preserved");
   assert.ok(i18nSrc.includes('"timer.runViewReply": "查看回复 ›"'), "timer link uses lightweight › arrow");
 
-  // Historical Collie long-text fold present with 6 anti-interruption guardrails
-  assert.ok(appSrc.includes("syncCollieHistoryFolds"), "historical Collie long-text fold active in app.js");
-  assert.ok(cssSrc.includes(".is-collie-fold"), "historical Collie long-text fold styled in app.css");
+  // Collie replies always render straight out unfolded (no assistant auto-fold)
+  assert.equal(appSrc.includes("syncCollieHistoryFolds"), false, "assistant auto-fold removed from app.js");
+  assert.equal(cssSrc.includes(".is-collie-fold"), false, "assistant auto-fold removed from app.css");
 
   // Red line: original #v-collie .re left border & borderless underline .reply-inline.is-comment preserved
   const reBlk = cssBlock("#v-collie .re");

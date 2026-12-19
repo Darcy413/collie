@@ -854,9 +854,6 @@
       msgEl.removeAttribute("title");
     }
 
-    if (typeof unwrapCollieBodyFold === "function" && msgEl.classList?.contains?.("is-collie-fold")) {
-      unwrapCollieBodyFold(msgEl);
-    }
     carryRichVisualState(msgEl, freshMsg);
 
     const liveAnchorKey = (node, isLive) => {

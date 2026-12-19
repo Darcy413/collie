@@ -20,17 +20,19 @@ func TestPerf60FpsThreeBottlenecksContracts(t *testing.T) {
 	panels := readAsset("app-panels.js")
 	cacheJS := readAsset("cache.js")
 
-	// 1. Bottleneck 1: 2-phase syncCollieHistoryFolds, chunked loadOlder with contiguity guard,
-	//    and scroll read-before-write (without content-visibility: auto on #super-thread rows).
+	// 1. Bottleneck 1: chunked loadOlder with contiguity guard and scroll read-before-write
+	//    (without content-visibility: auto on #super-thread rows, and with assistant auto-fold
+	//    removed so main-timeline renders perform zero Collie-reply height measurement).
 	for _, needle := range []string{
-		"toSyncLabels",
-		"toWrap.push",
 		"olderChunkBeforeId",
 		"curSH",
 	} {
 		if !strings.Contains(js, needle) {
 			t.Fatalf("app.js missing Bottleneck 1 optimization contract: %q", needle)
 		}
+	}
+	if strings.Contains(js, "syncCollieHistoryFolds") {
+		t.Fatal("app.js must not reintroduce syncCollieHistoryFolds layout-measure pass")
 	}
 
 	// 2. Bottleneck 2: 2-frame lazy drawer open decoupling + active-tab-only peer modal patching.

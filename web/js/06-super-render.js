@@ -1968,11 +1968,6 @@
           }
         }
       }
-      if (typeof syncCollieHistoryFolds === "function") {
-        if (syncCollieHistoryFolds(box, scroller, { fullRebuild: patchFullRebuild })) {
-          domLayoutChanged = true;
-        }
-      }
       renderPendingBar({ skipJump: true, entries: ctx.knownEntries, threadInfo: ctx.knownThreadInfo });
       syncActiveFileMarks(box, ctx.openFilePathNow);
       syncCitePillMarks(box);
@@ -1996,11 +1991,6 @@
         return { newTailCollieEl, firstNewTailEl, pendingOptFlips, patchFullRebuild, added: patchAdded, earlyReturn: true };
       }
     } else {
-      if (typeof syncCollieHistoryFolds === "function") {
-        if (syncCollieHistoryFolds(box, scroller, { fullRebuild: patchFullRebuild })) {
-          domLayoutChanged = true;
-        }
-      }
       renderPendingBar({ skipJump: true, entries: ctx.knownEntries, threadInfo: ctx.knownThreadInfo });
       syncActiveFileMarks(box, ctx.openFilePathNow);
       syncCitePillMarks(box);
