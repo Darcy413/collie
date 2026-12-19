@@ -3171,7 +3171,7 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
 .list .empty-hint { list-style: none; padding: 4px 0; }
 
 * { scrollbar-width: thin; scrollbar-color: transparent transparent; }
-.side-scroll, .np-body {
+.np-body {
   transition: scrollbar-color .22s ease;
 }
 .is-scrolling { scrollbar-color: var(--scroll-thumb) transparent; }
