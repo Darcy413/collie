@@ -417,6 +417,9 @@
 }
 :root[data-theme="dark"] .brand img, :root[data-theme="dark"] .brand-toggle .bt-logo, :root[data-theme="dark"] .blank img, :root[data-theme="dark"] .login-mark, :root[data-theme="dark"] .nav-ico img, :root[data-theme="dark"] .sr-brand img, :root[data-theme="dark"] .avatar img, :root[data-theme="dark"] .td-av img { filter: invert(1); }
 :root[data-theme="light"] { color-scheme: light; }
+:root.is-theme-switching *,
+:root.is-theme-switching *::before,
+:root.is-theme-switching *::after { transition: none !important; }
 
 /* Official pet coat palettes (偏好设置 → 外观):
    Dogs: border-collie (default), shiba, husky.

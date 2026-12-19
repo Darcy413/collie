@@ -36059,11 +36059,11 @@
   // ───────────────────────────── preferences (per device, in localStorage)
   const COATS = [
     { id: "border-collie", group: "dogs", name: "边牧", tone: "纯白墨黑 · 无彩石墨", isDefault: true, bgLight: "#ffffff", bgDark: "#111113" },
-    { id: "shiba", group: "dogs", name: "柴犬", tone: "暖米纸 · 赤陶焦糖", isDefault: false, bgLight: "#faf4e8", bgDark: "#1c1713" },
-    { id: "husky", group: "dogs", name: "哈士奇", tone: "冷雾银白 · 冰岩蓝灰", isDefault: false, bgLight: "#f4f7fa", bgDark: "#11161d" },
-    { id: "russian-blue", group: "cats", name: "俄蓝", tone: "青雾银灰 · 松烟青", isDefault: false, bgLight: "#f3f6f6", bgDark: "#111616" },
-    { id: "ragdoll", group: "cats", name: "布偶", tone: "柔白奶雾 · 海豹紫灰", isDefault: false, bgLight: "#f8f7fb", bgDark: "#14131b" },
-    { id: "black-cat", group: "cats", name: "黑猫", tone: "极简浓墨 · 琥珀金", isDefault: false, bgLight: "#f7f7f8", bgDark: "#0d0d0f" },
+    { id: "shiba", group: "dogs", name: "柴犬", tone: "暖米纸 · 赤陶焦糖", bgLight: "#faf4e8", bgDark: "#1c1713" },
+    { id: "husky", group: "dogs", name: "哈士奇", tone: "冷雾银白 · 冰岩蓝灰", bgLight: "#f4f7fa", bgDark: "#11161d" },
+    { id: "russian-blue", group: "cats", name: "俄蓝", tone: "青雾银灰 · 松烟青", bgLight: "#f3f6f6", bgDark: "#111616" },
+    { id: "ragdoll", group: "cats", name: "布偶", tone: "柔白奶雾 · 海豹紫灰", bgLight: "#f8f7fb", bgDark: "#14131b" },
+    { id: "black-cat", group: "cats", name: "黑猫", tone: "极简浓墨 · 琥珀金", bgLight: "#f7f7f8", bgDark: "#0d0d0f" },
   ];
   const COAT_BY_ID = new Map(COATS.map((c) => [c.id, c]));
   const COAT_GROUPS = [
@@ -36117,8 +36117,7 @@
   }
   function syncThemeColor(t, dark, coatId = prefs.coat()) {
     const coat = COAT_BY_ID.get(coatId) || COATS[0];
-    const lightBg = coat.bgLight;
-    const darkBg = coat.bgDark;
+    const lightBg = coat.bgLight, darkBg = coat.bgDark;
     const color = dark ? darkBg : lightBg;
     const scheme = t === "light" || t === "dark" ? t : "light dark";
     const root = document.documentElement;
@@ -36131,56 +36130,27 @@
     }
     const metas = $$('meta[name="theme-color"]');
     const head = document.head || metas[0]?.parentNode || null;
-    if (head && typeof document.createElement === "function" && typeof head.appendChild === "function") {
-      // iOS standalone PWA caches in-place <meta name="theme-color"> mutations;
-      // remove old nodes and append fresh one(s) so WebKit resamples the status bar.
-      for (const m of metas) {
-        if (typeof m.remove === "function") m.remove();
-        else m.parentNode?.removeChild?.(m);
-      }
-      if (t === "system") {
-        head.appendChild(makeThemeColorMeta(lightBg, "(prefers-color-scheme: light)", "light"));
-        head.appendChild(makeThemeColorMeta(darkBg, "(prefers-color-scheme: dark)", "dark"));
-      } else {
-        head.appendChild(makeThemeColorMeta(color));
-      }
-      return color;
+    if (!head?.appendChild || !document.createElement) return color;
+    // iOS standalone PWA caches in-place <meta name="theme-color"> mutations;
+    // remove old nodes and append fresh one(s) so WebKit resamples the status bar.
+    for (const m of metas) m.remove ? m.remove() : m.parentNode?.removeChild?.(m);
+    if (t === "system") {
+      head.appendChild(makeThemeColorMeta(lightBg, "(prefers-color-scheme: light)", "light"));
+      head.appendChild(makeThemeColorMeta(darkBg, "(prefers-color-scheme: dark)", "dark"));
+    } else {
+      head.appendChild(makeThemeColorMeta(color));
     }
-    if (!metas.length) return color;
-    if (t === "system" && metas.length >= 2) {
-      const lightMeta = metas.find((m) => m.dataset?.themeColor === "light") || metas[0];
-      const darkMeta = metas.find((m) => m.dataset?.themeColor === "dark") || metas[1];
-      lightMeta.setAttribute("media", "(prefers-color-scheme: light)");
-      lightMeta.content = lightBg;
-      darkMeta.setAttribute("media", "(prefers-color-scheme: dark)");
-      darkMeta.content = darkBg;
-      for (const m of metas) {
-        if (m !== lightMeta && m !== darkMeta) {
-          if (typeof m.remove === "function") m.remove();
-          else {
-            m.setAttribute("media", "not all");
-            m.content = color;
-          }
-        }
-      }
-      return color;
-    }
-    metas.forEach((m, i) => {
-      if (i === 0) {
-        m.removeAttribute("media");
-        m.content = color;
-      } else if (typeof m.remove === "function") {
-        m.remove();
-      } else {
-        m.setAttribute("media", "not all");
-        m.content = color;
-      }
-    });
     return color;
   }
+  let lookReady = 0, themeRAF = 0;
   function applyLook() {
-    const root = document.documentElement;
+    const root = document.documentElement, sw = "is-theme-switching";
     const t = prefs.theme(), c = prefs.coat(), f = prefs.font(), x = prefs.text();
+    const freeze = lookReady && root.classList?.add;
+    if (freeze) {
+      if (themeRAF) cancelAnimationFrame(themeRAF);
+      root.classList.add(sw);
+    }
     if (t === "system") delete root.dataset.theme; else root.dataset.theme = t;
     if (c === "border-collie") delete root.dataset.coat; else root.dataset.coat = c;
     if (f === "sans") delete root.dataset.font; else root.dataset.font = f;
@@ -36194,6 +36164,13 @@
     }
     const dark = t === "dark" || (t === "system" && darkMQ.matches);
     syncThemeColor(t, dark, c);
+    if (freeze) {
+      void root.offsetHeight;
+      const done = () => { themeRAF = 0; root.classList.remove(sw); };
+      if (typeof requestAnimationFrame === "function") themeRAF = requestAnimationFrame(() => { themeRAF = requestAnimationFrame(done); });
+      else done();
+    }
+    lookReady = 1;
     dispatchEvent(new Event("collie:theme"));
   }
   darkMQ.addEventListener("change", applyLook);
@@ -36252,20 +36229,18 @@
     if (phraseCustomSyncTimer) { clearTimeout(phraseCustomSyncTimer); phraseCustomSyncTimer = 0; }
     phraseCustomPendingVal = null;
   }
-  function syncCoatPickerUI() {
+  function syncCoatPickerUI(isTheme = false) {
     const body = $("#prefs-body");
-    if (!body) return false;
-    const pickEl = body.querySelector?.('.coat-pick[data-pref="coat"]');
-    const radios = pickEl && typeof pickEl.querySelectorAll === "function"
-      ? [...pickEl.querySelectorAll('button[role="radio"]')]
-      : [];
-    if (!radios.length) return false;
-    const cur = prefs.coat();
-    for (const btn of radios) {
-      const on = btn.dataset?.v === cur;
-      btn.classList?.toggle("on", on);
-      btn.setAttribute?.("aria-checked", on ? "true" : "false");
-      btn.tabIndex = on ? 0 : -1;
+    const btns = body?.querySelector?.(isTheme ? '.seg[data-pref="theme"]' : '.coat-pick[data-pref="coat"]')?.querySelectorAll?.(isTheme ? "button[data-v]" : 'button[role="radio"]');
+    if (!btns?.length) return false;
+    const cur = isTheme ? prefs.theme() : prefs.coat();
+    for (const btn of btns) {
+      const on = btn.dataset.v === cur;
+      btn.classList.toggle("on", on);
+      if (!isTheme) {
+        btn.setAttribute("aria-checked", on ? "true" : "false");
+        btn.tabIndex = on ? 0 : -1;
+      }
     }
     if (body._prefsSig) body._prefsSig = computePrefsSig();
     return true;
@@ -37134,7 +37109,12 @@
       } else {
         store.set(key, v);
       }
-      if (key === "theme" || key === "font" || key === "text") applyLook();
+      if (key === "theme") {
+        applyLook();
+        if (syncCoatPickerUI(true)) return;
+      } else if (key === "font" || key === "text") {
+        applyLook();
+      }
       if (key === "sendKey") syncThreadComposerHint();
     }
     renderPrefs();
