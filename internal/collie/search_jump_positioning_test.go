@@ -866,7 +866,7 @@ for (const [label, css] of cssTargets) {
   const beforeMobileFlash = css.slice(0, mobileFlashIdx);
   const lastMediaBefore = beforeMobileFlash.slice(beforeMobileFlash.lastIndexOf("@media"));
   assert.ok(lastMediaBefore.includes("@media (max-width: 760px)"), label + ": mobile flash tokens must be scoped inside @media (max-width: 760px)");
-  assert.ok(lastMediaBefore.includes("--say-av: 22px;") && lastMediaBefore.includes("--say-gap: 8px;"), label + ": mobile flash tokens must pair with compact 22px + 8px avatar rail");
+  assert.ok(lastMediaBefore.includes("--say-av: 22px;") && lastMediaBefore.includes("--say-gap: 10px;"), label + ": mobile flash tokens must pair with compact 22px + 10px avatar rail");
 
   // 6) User bubble flash & stuck red pulse & forced-colors accessibility remain intact
   assert.ok(css.includes("#v-collie .mine .msg.user.flash::before"), label + ": user bubble flash style preserved");

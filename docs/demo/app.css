@@ -12246,7 +12246,7 @@ a.foot-status:focus-visible { outline: none; box-shadow: 0 0 0 2.5px color-mix(i
   .dev-row { grid-template-columns: auto 1fr auto !important; }
   #v-collie {
     --say-av: 22px;
-    --say-gap: 8px;
+    --say-gap: 10px;
   }
   #v-collie .say > .avatar {
     border-radius: 7px;
@@ -27784,7 +27784,7 @@ a.msg-worker-row:focus-visible {
     font-size: 12px;
   }
   .mobile-nudge-line.is-turn1 {
-    margin-left: calc(var(--say-av, 22px) + var(--say-gap, 8px));
+    margin-left: calc(var(--say-av, 22px) + var(--say-gap, 10px));
   }
   .tl-cap-head {
     padding: 5px 0;

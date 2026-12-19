@@ -1858,7 +1858,7 @@ a.msg-worker-row:focus-visible {
     font-size: 12px;
   }
   .mobile-nudge-line.is-turn1 {
-    margin-left: calc(var(--say-av, 22px) + var(--say-gap, 8px));
+    margin-left: calc(var(--say-av, 22px) + var(--say-gap, 10px));
   }
   .tl-cap-head {
     padding: 5px 0;

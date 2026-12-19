@@ -47,12 +47,17 @@ func TestAvatarTopicPillCenterlineAlign(t *testing.T) {
 			t.Errorf("%s: missing display: flex + optical left-hang on .re.is-topic-bar.is-topic-with-quote", tc.name)
 		}
 
-		// 2b. Mobile <= 760px tightens left padding/overhang to 6px so the inner dot
-		// remains flush at 0px while preserving breathing room beside the 22px avatar (--say-gap: 8px).
+		// 2b. Mobile <= 760px tightens left padding/overhang to 6px while setting
+		// --say-gap: 10px so the inner dot remains flush at 0px with a 4px breathing
+		// gap beside the 22px avatar.
 		wantMobilePad := "#v-collie :where(.say:not(.is-same-topic)) .re.is-topic-bar:where(:not(.is-topic-cont):not(.is-topic-with-quote)),\n  #v-collie .re.is-topic-bar.is-topic-with-quote .re-topic-pill { padding-left: 6px; padding-right: 7.5px; }"
 		wantMobileHang := "#v-collie :where(.say:not(.is-same-topic)) .re.is-topic-bar:where(:not(.is-topic-cont):not(.is-topic-with-quote)),\n  #v-collie .re.is-topic-bar.is-topic-with-quote { margin-left: -6px; max-width: calc(100% + 6px); }"
+		wantMobileGap := "#v-collie {\n    --say-av: 22px;\n    --say-gap: 10px;\n  }"
 		if !strings.Contains(src, wantMobilePad) || !strings.Contains(src, wantMobileHang) {
 			t.Errorf("%s: missing mobile 6px optical left-hang rules on promoted topic pills", tc.name)
+		}
+		if !strings.Contains(src, wantMobileGap) {
+			t.Errorf("%s: missing mobile --say-gap: 10px breathing token beside 22px avatar", tc.name)
 		}
 
 		// 3. Avatar sits flush at top when message carries a quote/topic bar,

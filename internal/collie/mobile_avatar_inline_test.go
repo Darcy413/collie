@@ -33,11 +33,12 @@ func TestMobileCollieAvatarInlineLayoutContract(t *testing.T) {
 			}
 		}
 
-		// 2. Mobile <=760px compacts the rail cleanly to 22px + 8px on #v-collie so the avatar stays inline
-		//    beside line 1 of .msg.assistant and aligns with .say.cont, .event, and .working-row.say.
-		mobileBlockIdx := strings.Index(css, "#v-collie {\n    --say-av: 22px;\n    --say-gap: 8px;\n  }")
+		// 2. Mobile <=760px compacts the rail cleanly to 22px + 10px on #v-collie so the avatar stays inline
+		//    beside line 1 of .msg.assistant (leaving 4px breathing air before -6px left-hung topic pills)
+		//    and aligns with .say.cont, .event, and .working-row.say.
+		mobileBlockIdx := strings.Index(css, "#v-collie {\n    --say-av: 22px;\n    --say-gap: 10px;\n  }")
 		if mobileBlockIdx < 0 {
-			t.Fatalf("%s missing mobile #v-collie compact avatar tokens (--say-av: 22px; --say-gap: 8px)", rel)
+			t.Fatalf("%s missing mobile #v-collie compact avatar tokens (--say-av: 22px; --say-gap: 10px)", rel)
 		}
 		mediaBefore := css[:mobileBlockIdx]
 		if !strings.Contains(mediaBefore[strings.LastIndex(mediaBefore, "@media"):], "@media (max-width: 760px)") {
