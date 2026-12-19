@@ -37,11 +37,20 @@ function cssBlock(src, selector) {
 
 // ─── 1. CSS font token architecture, pure system stacks, zero external CDN, zero-shadow ───
 {
+  const emDashFace = cssBlock(cssSrc, "@font-face");
+  assert.equal(emDashFace.includes('font-family: "Collie EmDash";'), true, "@font-face must declare Collie EmDash family");
+  assert.equal(emDashFace.includes("unicode-range: U+2014;"), true, "@font-face must scope exclusively to U+2014 em-dash");
+  assert.equal(emDashFace.includes("font-weight: 100 900;"), true, "@font-face must cover regular through bold weights");
+  assert.equal(emDashFace.includes("url("), false, "@font-face must use local() system fonts only, never remote/data url()");
+  for (const localFont of ["PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC"]) {
+    assert.equal(emDashFace.includes('local("' + localFont + '")'), true, "@font-face must include local(" + localFont + ")");
+  }
+
   const rootBlk = cssBlock(cssSrc, ":root");
   assert.equal(
-    rootBlk.includes('--font-sans: -apple-system, BlinkMacSystemFont, "Inter", "PingFang SC", "Hiragino Sans GB", "Segoe UI", sans-serif;'),
+    rootBlk.includes('--font-sans: "Collie EmDash", -apple-system, BlinkMacSystemFont, "Inter", "PingFang SC", "Hiragino Sans GB", "Segoe UI", sans-serif;'),
     true,
-    ":root must preserve original sans stack in --font-sans",
+    ":root must prepend Collie EmDash before Latin sans stack in --font-sans",
   );
   assert.equal(
     rootBlk.includes("--font-serif:") &&

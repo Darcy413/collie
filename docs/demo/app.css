@@ -21,6 +21,12 @@
 @property --notes-shift { syntax: "<length>"; inherits: false; initial-value: 0px; }
 @property --comp-pl { syntax: "<length>"; inherits: true; initial-value: 0px; }
 @property --comp-pr { syntax: "<length>"; inherits: true; initial-value: 0px; }
+@font-face {
+  font-family: "Collie EmDash";
+  src: local("PingFang SC"), local("Hiragino Sans GB"), local("Microsoft YaHei"), local("Noto Sans CJK SC");
+  font-weight: 100 900;
+  unicode-range: U+2014;
+}
 :root {
   --bg: #ffffff;
   --bg-2: #f7f7f6;
@@ -166,7 +172,7 @@
   --z-popover-fallback-scrim: 998;
   --z-popover-fallback: 999;
   --z-boot-offline: 9999;
-  --font-sans: -apple-system, BlinkMacSystemFont, "Inter", "PingFang SC", "Hiragino Sans GB", "Segoe UI", sans-serif;
+  --font-sans: "Collie EmDash", -apple-system, BlinkMacSystemFont, "Inter", "PingFang SC", "Hiragino Sans GB", "Segoe UI", sans-serif;
   --font-serif: ui-serif, Georgia, "Songti SC", "STSong", "Noto Serif CJK SC", "Source Han Serif SC", "Source Han Serif CN", "Times New Roman", serif;
   --font-mono: "JetBrains Mono", "SF Mono", ui-monospace, "MesloLGS NF", "Symbols Nerd Font Mono", Menlo, Consolas, monospace;
   --sans: var(--font-sans);
