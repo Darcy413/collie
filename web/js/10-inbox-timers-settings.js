@@ -1834,8 +1834,7 @@
 
   function isEligibleDefaultWebPlugin(p) {
     if (!p || p.readonly || !p.id) return false;
-    if (parseSafePluginProxyUrl(p.web_proxy_url)) return true;
-    return p.kind === "service" && !p.web_url && Array.isArray(p.commands?.status_cmd) && p.commands.status_cmd.length > 0;
+    return Boolean(parseSafePluginProxyUrl(p.web_proxy_url));
   }
 
   function settingsDefaultWebPluginOptsHTML(curVal) {

@@ -140,8 +140,9 @@ func (m *LocalPluginManager) Action(ctx context.Context, id, action string) (Loc
 }
 
 // ValidateDefaultWebPlugin checks that id refers to an installed, writable,
-// permission-safe plugin exposing a web UI (either via loopback web_url or
-// dynamic status_cmd web_url).
+// permission-safe plugin exposing a loopback web UI (via static web_url or
+// dynamic status_cmd web_url). Running service plugins that do not expose a
+// loopback web_url are rejected.
 func (m *LocalPluginManager) ValidateDefaultWebPlugin(id string) error {
 	id = strings.ToLower(strings.TrimSpace(id))
 	if err := validateLocalPluginID(id); err != nil {
@@ -159,13 +160,24 @@ func (m *LocalPluginManager) ValidateDefaultWebPlugin(id string) error {
 	}
 	statusCmd, _, _, _, _ := m.effectiveCommands(&it.manifest)
 	if it.manifest.WebURL != "" {
-		if _, ok := parseLoopbackPluginWebURL(it.manifest.WebURL); !ok && len(statusCmd) == 0 {
+		if _, ok := parseLoopbackPluginWebURL(it.manifest.WebURL); ok {
+			return nil
+		}
+		if len(statusCmd) == 0 {
 			return &localPluginBadRequestError{fmt.Sprintf("default_web_plugin %q must expose a loopback web_url", id)}
 		}
+	} else if len(statusCmd) == 0 {
+		return &localPluginBadRequestError{fmt.Sprintf("default_web_plugin %q does not expose a web_url", id)}
+	}
+	probe := m.probeOne(context.Background(), it, false)
+	if webURL := m.effectiveWebURL(it, probe); pluginWebProxyURL(it.id, webURL) != "" {
 		return nil
 	}
-	if len(statusCmd) == 0 {
-		return &localPluginBadRequestError{fmt.Sprintf("default_web_plugin %q does not expose a web_url", id)}
+	if probe.state == "connected" {
+		return &localPluginBadRequestError{fmt.Sprintf("default_web_plugin %q is running without a loopback web_url", id)}
+	}
+	if it.manifest.WebURL != "" {
+		return &localPluginBadRequestError{fmt.Sprintf("default_web_plugin %q must expose a loopback web_url", id)}
 	}
 	return nil
 }

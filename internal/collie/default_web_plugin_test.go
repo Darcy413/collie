@@ -626,8 +626,23 @@ func TestDefaultWebPluginSettingsValidationAndCLI(t *testing.T) {
 		"version": "1.0.0"
 	}`, 0o644)
 
-	// Invalid IDs / non-installed / external-only / no-web must fail with 400.
-	for _, bad := range []string{"../evil", "BAD ID", "not-installed", "ext-web", "no-web"} {
+	daemonDir := filepath.Join(collieDir, "plugins", "daemon-only")
+	if err := os.MkdirAll(daemonDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	daemonStatus := filepath.Join(daemonDir, "status.sh")
+	_ = os.WriteFile(daemonStatus, []byte("#!/bin/sh\nprintf '{\"state\":\"running\",\"summary\":\"daemon up\"}\\n'\n"), 0o755)
+	writeTestPluginManifest(t, collieDir, "daemon-only", `{
+		"id": "daemon-only",
+		"name": "Daemon Only",
+		"description": "Running service without web_url",
+		"kind": "service",
+		"version": "1.0.0",
+		"status_cmd": ["${PLUGIN_DIR}/status.sh"]
+	}`, 0o644)
+
+	// Invalid IDs / non-installed / external-only / no-web / running daemon without web_url must fail with 400.
+	for _, bad := range []string{"../evil", "BAD ID", "not-installed", "ext-web", "no-web", "daemon-only"} {
 		rec := saveDefaultWebPluginSetting(t, h, bad)
 		if rec.Code != http.StatusBadRequest {
 			t.Fatalf("save default_web_plugin=%q status = %d, want 400 (body=%s)", bad, rec.Code, rec.Body.String())
@@ -953,19 +968,48 @@ assert.ok(win.CollieI18n.D.zh["set.defaultWebPluginHelpHtml"].includes("自动�
 assert.ok(win.CollieI18n.D.en["set.defaultWebPluginHelpHtml"].includes("auto-starts"));
 assert.ok(appSrc.includes("default_web_plugin"));
 
-// Verify isEligibleDefaultWebPlugin aligns with server validation (requires web_proxy_url or service + status_cmd).
+// Verify isEligibleDefaultWebPlugin strictly requires a valid web_proxy_url
+// so pure background/daemon service plugins are never listed as homepage targets.
 const fnMatch = appSrc.match(/function isEligibleDefaultWebPlugin\(p\)\s*\{[\s\S]*?\n  \}/);
 assert.ok(fnMatch, "isEligibleDefaultWebPlugin function missing");
+const optsMatch = appSrc.match(/function settingsDefaultWebPluginOptsHTML\(curVal\)\s*\{[\s\S]*?\n  \}/);
+assert.ok(optsMatch, "settingsDefaultWebPluginOptsHTML function missing");
 const helperCtx = {
   parseSafePluginProxyUrl: (u) => (typeof u === "string" && /^\/plugins\/[a-z0-9-]+\/$/.test(u) ? u : ""),
+  pluginStateLabel: (p) => (p.state === "connected" ? "运行中" : "已停止"),
+  esc: (s) => String(s ?? ""),
+  tx: (k, fb, vars) => {
+    let out = fb || k;
+    if (vars) for (const [vk, vv] of Object.entries(vars)) out = out.replace("{" + vk + "}", String(vv));
+    return out;
+  },
+  __S: {
+    pluginsPayload: {
+      plugins: [
+        { id: "web-ok", name: "Web OK", kind: "service", state: "connected", web_proxy_url: "/plugins/web-ok/" },
+        { id: "daemon-run", name: "Daemon Run", kind: "service", state: "connected", commands: { status_cmd: ["./status.sh"] } },
+        { id: "daemon-stop", name: "Daemon Stop", kind: "service", state: "stopped", commands: { status_cmd: ["./status.sh"] } },
+      ],
+    },
+  },
 };
-vm.runInNewContext(fnMatch[0], helperCtx);
+vm.runInNewContext(fnMatch[0] + "\n" + optsMatch[0], helperCtx);
 const eligible = helperCtx.isEligibleDefaultWebPlugin;
 assert.strictEqual(eligible({ id: "p1", kind: "service", web_proxy_url: "/plugins/p1/" }), true);
-assert.strictEqual(eligible({ id: "p2", kind: "service", commands: { status_cmd: ["./status.sh"] } }), true);
+assert.strictEqual(eligible({ id: "p2", kind: "service", state: "connected", commands: { status_cmd: ["./status.sh"] } }), false, "running service without web_proxy_url must be rejected");
+assert.strictEqual(eligible({ id: "p2b", kind: "service", state: "stopped", commands: { status_cmd: ["./status.sh"] } }), false, "stopped service without web_proxy_url must be rejected");
 assert.strictEqual(eligible({ id: "p3", kind: "service" }), false, "service without web_url or status_cmd must be rejected");
 assert.strictEqual(eligible({ id: "p4", kind: "service", commands: { status_cmd: [] } }), false, "service with empty status_cmd must be rejected");
 assert.strictEqual(eligible({ id: "p5", kind: "service", readonly: true, web_proxy_url: "/plugins/p5/" }), false);
+assert.strictEqual(eligible({ id: "p6", kind: "service", web_proxy_url: "https://example.com/" }), false);
+
+const optsHtml = helperCtx.settingsDefaultWebPluginOptsHTML("");
+assert.ok(optsHtml.includes('value="web-ok"'), "web-ok must be included in options");
+assert.ok(!optsHtml.includes("daemon-run"), "daemon-run must be excluded from options");
+assert.ok(!optsHtml.includes("daemon-stop"), "daemon-stop must be excluded from options");
+
+const fallbackHtml = helperCtx.settingsDefaultWebPluginOptsHTML("daemon-run");
+assert.ok(fallbackHtml.includes("daemon-run（当前不可用）"), "previously saved ineligible plugin must render unavailable fallback");
 `
 	if out, err := runNodeTest(t, root, script); err != nil {
 		t.Fatalf("node contract check failed: %v\n%s", err, string(out))
