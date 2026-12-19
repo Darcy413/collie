@@ -1437,8 +1437,10 @@ func (sp *Super) sessionStart() string {
 		memPrefix = filepath.ToSlash(mdir)
 	}
 
+	inlineMem, unreadPaths := buildSessionStartInlineMemory(mdir, memPrefix, sessionStartInlineMaxFileBytes, sessionStartInlineMaxTotalBytes)
+
 	var b strings.Builder
-	fmt.Fprintf(&b, "[collie] Session start. If ROUTER.md is not already loaded in your project instructions, read %s; then read %s/instructions.md, %s/notes/index.md, %s/tasks/index.md, %s/messages.md. Open individual %s/tasks/<slug>.md files only on demand. Then handle the events below.\n",
+	fmt.Fprintf(&b, "[collie] Session start. If ROUTER.md is not already loaded in your project instructions, read %s; then read %s/instructions.md, %s/notes/index.md, %s/tasks/index.md, %s/messages.md (skip any file already inlined below). Open individual %s/tasks/<slug>.md files only on demand. Then handle the events below.\n",
 		routerDocPath, memPrefix, memPrefix, memPrefix, memPrefix, memPrefix)
 	legacy := sp.legacyMemory()
 	if legacy {
@@ -1455,6 +1457,12 @@ func (sp *Super) sessionStart() string {
 		fmt.Fprintf(&b, "%d open task(s) indexed.\n", rep.OpenTasks)
 	} else {
 		b.WriteString("There are no open tasks.\n")
+	}
+	if inlineMem != "" {
+		if len(unreadPaths) > 0 {
+			fmt.Fprintf(&b, "Not inlined (read on demand): %s.\n", strings.Join(unreadPaths, ", "))
+		}
+		b.WriteString(inlineMem)
 	}
 	if note := prevUnflushed.startNoteWithExcerpt(memPrefix, prevExcerpt != ""); note != "" {
 		b.WriteString(note)

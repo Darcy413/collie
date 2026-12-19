@@ -138,8 +138,18 @@ func TestReplyLen(t *testing.T) {
 	}
 	s = Settings{}
 	s.migrateReply()
-	if s.ReplyChars != 200 {
-		t.Fatalf("default = %d", s.ReplyChars)
+	if s.ReplyChars != 0 {
+		t.Fatalf("default = %d, want 0 (uncapped)", s.ReplyChars)
+	}
+	s = Settings{ReplyChars: -10}
+	s.migrateReply()
+	if s.ReplyChars != 0 {
+		t.Fatalf("negative clamp = %d, want 0", s.ReplyChars)
+	}
+	s = Settings{ReplyChars: 360}
+	s.migrateReply()
+	if s.ReplyChars != 360 {
+		t.Fatalf("explicit value = %d, want 360", s.ReplyChars)
 	}
 }
 

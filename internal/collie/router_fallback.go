@@ -588,6 +588,7 @@ func cleanColdSwitchUserMessage(raw string, excludeTriggerIDs map[string]bool) s
 	s := strings.ToValidUTF8(raw, "")
 	s = strings.ReplaceAll(s, "\r\n", "\n")
 	s = strings.ReplaceAll(s, "\r", "\n")
+	s = stripBracketedBlock(s, sessionStartInlineStartMarker, sessionStartInlineEndMarker)
 	s = stripBracketedBlock(s, unflushedSnapshotStartMarker, unflushedSnapshotEndMarker)
 	s = stripBracketedBlock(s, coldSwitchTailStartMarker, coldSwitchTailEndMarker)
 	trimmed := strings.TrimSpace(s)

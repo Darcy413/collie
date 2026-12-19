@@ -125,8 +125,8 @@ func TestWriteRouterFilesSingleEngineMirrorAndStaleCleanup(t *testing.T) {
 	if symlinkCalls != 3 {
 		t.Fatalf("idempotent writeRouterFiles must skip recreating valid symlinks, got %d total calls", symlinkCalls)
 	}
-	if !strings.Contains(string(rbUpdated), "≤260") {
-		t.Fatalf("updated ROUTER.md did not reflect ReplyChars=260")
+	if !strings.Contains(string(rbUpdated), "~260ch") {
+		t.Fatalf("updated ROUTER.md did not reflect ReplyChars=260:\n%s", string(rbUpdated))
 	}
 
 	// 3) Memory budget, memory API, search, and zip export/import are unaffected by router symlinks (no double counting or loops).

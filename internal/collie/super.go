@@ -204,8 +204,9 @@ type workerRuntime struct {
 	workerStartupWarned        map[string]time.Time              // worker → when startup watchdog warning was emitted (dedup)
 	workerStartupSoftTimeout   time.Duration                     // optional test override for startup watchdog soft threshold
 	workerStartupHardTimeout   time.Duration                     // optional test override for startup watchdog hard threshold
-	startingRecoveryPending    bool                              // DB-loaded starting workers waiting for herdr/node to answer
-	startingRecoveryCursor     string                            // last starting Worker serviced by restart recovery
+	watchdogLocalWorkFn        func(ctx context.Context, paneID, kind string) bool
+	startingRecoveryPending    bool   // DB-loaded starting workers waiting for herdr/node to answer
+	startingRecoveryCursor     string // last starting Worker serviced by restart recovery
 	gc                         workerGCState
 }
 
@@ -382,6 +383,7 @@ type sayReceipt struct {
 type screenMark struct {
 	hash  string
 	since time.Time
+	txMod time.Time
 	flag  bool
 }
 
@@ -646,7 +648,9 @@ func (sp *Super) evaluateWorkerAuthWall(obs workerObservation, paneID, screen st
 	if !ok {
 		sp.mu.Lock()
 		if sp.observedWorkerLocked(obs) != nil {
-			delete(sp.authWallPending, obs.name)
+			if prev, exists := sp.authWallPending[obs.name]; exists && prev.rule != workerHardQuotaRule && prev.rule != workerStaleAPIErrorRule {
+				delete(sp.authWallPending, obs.name)
+			}
 		}
 		sp.mu.Unlock()
 		return cliAuthWall{}, workerAuthNone

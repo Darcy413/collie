@@ -921,7 +921,11 @@ type Settings struct {
 	// Optional per-engine launch command overrides keyed by canonical kind
 	// (e.g. "claude", "codex", "agy"). Empty/omitted uses built-in defaults.
 	EngineOverrides map[string]EngineLaunchOverride `json:"engine_overrides,omitempty"`
-	NotifyWebhook   string                          `json:"notify_webhook,omitempty"`
+	// Optional per-engine default thinking effort keyed by canonical kind
+	// (e.g. "claude", "codex", "cursor", "doubao"). Empty/omitted defers
+	// to each engine's built-in default.
+	EngineDefaultEfforts map[string]string `json:"engine_default_efforts,omitempty"`
+	NotifyWebhook        string            `json:"notify_webhook,omitempty"`
 	// Send notifications via the hub's local lark-cli fallback (as bot, to
 	// whoever is logged in) when no Feishu bot WebSocket is connected.
 	NotifyLark bool `json:"notify_lark,omitempty"`
@@ -930,7 +934,8 @@ type Settings struct {
 	AlwaysNotify bool   `json:"always_notify,omitempty"`
 	NotifyLevel  string `json:"notify_level"` // quiet | normal
 	StallMinutes int    `json:"stall_minutes"`
-	// How long a chat reply should usually be, in characters (an English word counts as one).
+	// Optional soft target length for chat replies in characters (0 = no fixed
+	// character cap; keep replies concise and expand on demand).
 	ReplyChars int `json:"reply_chars"`
 	// The old limit in words (a Chinese character counted as half a word); read once to migrate.
 	ReplyWords int  `json:"reply_words,omitempty"`
@@ -953,7 +958,8 @@ type Settings struct {
 	// session archived for lossless resume): 0 means default (120), -1 never.
 	WorkerIdleGCMinutes int `json:"worker_idle_gc_minutes,omitempty"`
 	// Soft cap of live managed workers per machine before LRU hibernation kicks
-	// in for idle workers (>=15m): 0 means default (6), -1 disables cap LRU.
+	// in for idle workers (>=45m): 0 means default (12), -1 disables cap LRU.
+	// Physical memory pressure is primarily managed by mem_guard.go.
 	WorkerMaxLivePerMachine int `json:"worker_max_live_per_machine,omitempty"`
 	// Optional local loopback web plugin ID to redirect authenticated `/`
 	// navigations to (`/plugins/<id>/`). Empty (default) serves native `/`.
@@ -1091,7 +1097,7 @@ const (
 func defaultSettings(home string) Settings {
 	return Settings{
 		RouterKind: "claude", WorkerKind: "claude", WorkerCwd: home,
-		NotifyLevel: "quiet", StallMinutes: 12, ReplyChars: 200,
+		NotifyLevel: "quiet", StallMinutes: 12, ReplyChars: 0,
 		MorningBrief:            defaultMorningBriefConfig(),
 		WeeklyReview:            defaultWeeklyReviewConfig(),
 		StaleFollow:             defaultStaleFollowConfig(),
@@ -1506,14 +1512,14 @@ func (t *Timer) advance(now time.Time) {
 	}
 }
 
-// migrateReply turns the old word limit into characters (it counted two
-// Chinese characters as one word, so the length stays the same).
+// migrateReply migrates the old word limit into characters while leaving
+// ReplyChars=0 uncapped (concise by default) instead of forcing a 200-char cap.
 func (s *Settings) migrateReply() {
-	if s.ReplyChars <= 0 {
-		s.ReplyChars = 200
-		if s.ReplyWords > 0 {
-			s.ReplyChars = s.ReplyWords * 2
-		}
+	if s.ReplyChars < 0 {
+		s.ReplyChars = 0
+	}
+	if s.ReplyChars == 0 && s.ReplyWords > 0 {
+		s.ReplyChars = s.ReplyWords * 2
 	}
 	s.ReplyWords = 0
 }

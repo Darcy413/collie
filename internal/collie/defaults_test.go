@@ -52,7 +52,7 @@ func TestResolveDefaultSettings(t *testing.T) {
 		if got.RouterEffort != "" || got.WorkerEffort != "" {
 			t.Fatalf("efforts = %q / %q, want empty", got.RouterEffort, got.WorkerEffort)
 		}
-		if got.WorkerCwd != home || got.NotifyLevel != "quiet" || got.StallMinutes != 12 || got.ReplyChars != 200 {
+		if got.WorkerCwd != home || got.NotifyLevel != "quiet" || got.StallMinutes != 12 || got.ReplyChars != 0 {
 			t.Fatalf("baseline settings altered: %+v", got)
 		}
 	})

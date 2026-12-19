@@ -15,8 +15,8 @@ import (
 // "1 timer running", etc. Such an agent shows as waiting.
 
 var bgFooter = regexp.MustCompile(
-	`(?i)(\b[1-9]\d*\s+(?:background\s+(?:task|shell|job|agent|subagent|timer|terminal)s?\b|task\(s\)|timer\(s\)|subagent\(s\)|agent\(s\)|(?:tasks?|jobs?|shells?|agents?|subagents?|timers?|terminals?|monitors?)\s+(?:still\s+)?running\b|active\s+timers?\b|local\s+agents?\b|running\s+(?:tasks?|jobs?|shells?|agents?|subagents?|timers?|terminals?|monitors?)\b)` +
-		`|\bbackground\s+(?:task|shell|job|agent|subagent|timer|terminal)s?\s+(?:still\s+)?running\b|\btimer\s+(?:running|active|pending)\b)`,
+	`(?i)(\b[1-9]\d*\s+(?:background\s+(?:task|shell|job|agent|subagent|timer|terminal|command|monitor)s?\b|task\(s\)|timer\(s\)|subagent\(s\)|agent\(s\)|(?:tasks?|jobs?|shells?|agents?|subagents?|timers?|terminals?|commands?|monitors?)\s+(?:still\s+)?running\b|active\s+timers?\b|local\s+agents?\b|running\s+(?:tasks?|jobs?|shells?|agents?|subagents?|timers?|terminals?|commands?|monitors?)\b)` +
+		`|\bbackground\s+(?:task|shell|job|agent|subagent|timer|terminal|command|monitor)s?\s+(?:still\s+)?running\b|\btimer\s+(?:running|active|pending)\b)`,
 )
 
 const claudeBgUnit = `\d+\s+(?:shells?|monitors?)`
@@ -36,7 +36,7 @@ var bgPromptLineRe = regexp.MustCompile(`^[❯›>](?:\s|$)`)
 // assistant/summary prose above an idle prompt (e.g. "Summary: 1 background
 // task running on another host").
 var bgAbovePromptStatusRe = regexp.MustCompile(
-	`(?i)^(?:(?:status\s*:\s*)|(?:[⏵·•✻✽]\s*)*)(?:[1-9]\d*\s+(?:background\s+(?:task|shell|job|agent|subagent|timer|terminal)s?(?:\s+(?:still\s+)?running)?|task\(s\)|timer\(s\)|subagent\(s\)|agent\(s\)|(?:tasks?|jobs?|shells?|agents?|subagents?|timers?|terminals?|monitors?)\s+(?:still\s+)?running|active\s+timers?|local\s+agents?|running\s+(?:tasks?|jobs?|shells?|agents?|subagents?|timers?|terminals?|monitors?))|background\s+(?:task|shell|job|agent|subagent|timer|terminal)s?\s+(?:still\s+)?running|timer\s+(?:running|active|pending)|` + claudeBgCounts + `)(?:\s*(?:[·•|]|↓\s*to\s+manage\b).*)?$`,
+	`(?i)^(?:(?:status\s*:\s*)|(?:[⏵·•✻✽]\s*)*)(?:[1-9]\d*\s+(?:background\s+(?:task|shell|job|agent|subagent|timer|terminal|command|monitor)s?(?:\s+(?:still\s+)?running)?|task\(s\)|timer\(s\)|subagent\(s\)|agent\(s\)|(?:tasks?|jobs?|shells?|agents?|subagents?|timers?|terminals?|commands?|monitors?)\s+(?:still\s+)?running|active\s+timers?|local\s+agents?|running\s+(?:tasks?|jobs?|shells?|agents?|subagents?|timers?|terminals?|commands?|monitors?))|background\s+(?:task|shell|job|agent|subagent|timer|terminal|command|monitor)s?\s+(?:still\s+)?running|timer\s+(?:running|active|pending)|` + claudeBgCounts + `)(?:\s*(?:[·•|]|↓\s*to\s+manage\b).*)?$`,
 )
 
 func looksLikePromptlessBgStatus(line string) bool {

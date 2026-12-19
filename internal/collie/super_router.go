@@ -42,7 +42,7 @@ func (sp *Super) ensureRouterOpts(ctx context.Context, silent bool) {
 	eff := sp.effectiveRouterSettingsLocked()
 	kind := eff.RouterKind
 	args := sp.routerArgsLocked()
-	sp.setRouterRun([2]string{eff.RouterModel, effectiveEffort(kind, eff.RouterModel, eff.RouterEffort)})
+	sp.setRouterRun([2]string{eff.RouterModel, resolveEngineEffort(kind, eff.RouterModel, eff.RouterEffort, eff.EngineDefaultEfforts)})
 	sp.setRouterLaunch(routerLaunchOf(eff))
 	sp.changedLocked()
 	sp.mu.Unlock()
@@ -955,7 +955,10 @@ func (sp *Super) writeRouterFiles() error {
 	sp.mu.Lock()
 	st := sp.st.Settings
 	sp.mu.Unlock()
-	words := st.ReplyChars
+	replyGuide := "concise, expand on demand"
+	if st.ReplyChars > 0 {
+		replyGuide = fmt.Sprintf("concise (~%dch), expand on demand", st.ReplyChars)
+	}
 	wkind := st.WorkerKind
 	wcwd := sp.s.tilde(st.WorkerCwd)
 	bin := sp.cliBin()
@@ -970,7 +973,7 @@ func (sp *Super) writeRouterFiles() error {
 	if m := strings.TrimSpace(st.WorkerModel); m != "" {
 		defaultsParts = append(defaultsParts, "model "+m)
 	}
-	if e := strings.TrimSpace(st.WorkerEffort); e != "" {
+	if e := resolveEngineEffort(st.WorkerKind, st.WorkerModel, st.WorkerEffort, st.EngineDefaultEfforts); e != "" {
 		defaultsParts = append(defaultsParts, "effort "+e)
 	}
 	defaultsParts = append(defaultsParts, "permissions "+permsMode)
@@ -980,7 +983,7 @@ func (sp *Super) writeRouterFiles() error {
 		"{{LAYOUT}}", layout,
 		"{{MEMDIR}}", sp.routerMemDisplayDir(),
 		"{{BIN}}", bin,
-		"{{WORDS}}", fmt.Sprint(words),
+		"{{REPLY_GUIDE}}", replyGuide,
 		"{{WKIND}}", wkind,
 		"{{WDEFAULTS}}", wdefaults,
 		"{{PERMS}}", permsMode,
@@ -1892,7 +1895,7 @@ func (sp *Super) routerArgsLocked() []string {
 			return withBypassPlugin(args, p, st.AskPermissions)
 		}
 	}
-	args := append(append([]string{}, st.RouterArgs...), modelArgs(st.RouterKind, st.RouterModel, st.RouterEffort)...)
+	args := append(append([]string{}, st.RouterArgs...), modelArgsWithDefaults(st.RouterKind, st.RouterModel, st.RouterEffort, st.EngineDefaultEfforts)...)
 	return withBypass(args, st.RouterKind, st.AskPermissions)
 }
 
@@ -1940,7 +1943,7 @@ func (sp *Super) relaunchRouterWithFlagsResult(ctx context.Context, oldPane, can
 	sp.routerBypassSession = ""
 	routerArgs := sp.routerArgsLocked()
 	launchCfg := routerLaunchOf(eff)
-	runCfg := [2]string{eff.RouterModel, effectiveEffort(eff.RouterKind, eff.RouterModel, eff.RouterEffort)}
+	runCfg := [2]string{eff.RouterModel, resolveEngineEffort(eff.RouterKind, eff.RouterModel, eff.RouterEffort, eff.EngineDefaultEfforts)}
 	sp.mu.Unlock()
 
 	defer sp.finishRouterLaunch()
@@ -2108,7 +2111,7 @@ func routerLaunchOf(st Settings) routerLaunchConfig {
 	return routerLaunchConfig{
 		Kind:           k,
 		Model:          strings.TrimSpace(st.RouterModel),
-		Effort:         effectiveEffort(st.RouterKind, st.RouterModel, st.RouterEffort),
+		Effort:         resolveEngineEffort(st.RouterKind, st.RouterModel, st.RouterEffort, st.EngineDefaultEfforts),
 		Args:           args,
 		AskPermissions: st.AskPermissions,
 		OverrideCmd:    ovCmd,

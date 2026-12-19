@@ -265,7 +265,110 @@ var (
 	// hard-quota phrase so ordinary prose about quotas is not read as a CLI
 	// terminal error.
 	workerHardQuotaContextRe = regexp.MustCompile(`(?i)(?:429|api\s*error|error\s*[:：]|请求失败|request\s+failed)`)
+	// workerStartupQuotaContextRe matches deterministic CLI fatal/error context
+	// emitted during worker initialization (before any assistant turn exists).
+	workerStartupQuotaContextRe = regexp.MustCompile(`(?i)(?:429|api\s*error|error\s*[:：]|fatal\s*[:：]|rpc\s+error|⚠\s*error|请求失败|request\s+failed|insufficient[_\s-]+quota|resource_exhausted|quota[_\s-]+exceeded|credit\s+balance)`)
 )
+
+// WorkerQuotaExhaustedError reports deterministic (non-retryable) quota
+// exhaustion detected while initializing or starting a worker, carrying
+// structured metadata so the Hub aborts fast instead of waiting out startup
+// timeouts and gives the Router actionable engine-switch context.
+type WorkerQuotaExhaustedError struct {
+	Kind      string         `json:"kind"`
+	Reason    string         `json:"reason"`
+	ResetHint quotaResetHint `json:"reset_hint,omitempty"`
+	Phase     string         `json:"phase,omitempty"`
+}
+
+func (e *WorkerQuotaExhaustedError) Error() string {
+	if e == nil {
+		return ""
+	}
+	msg := strings.TrimSpace(e.Reason)
+	if msg == "" {
+		msg = "quota exhausted"
+	}
+	phase := orStr(strings.TrimSpace(e.Phase), "startup")
+	if e.ResetHint.Text != "" {
+		return fmt.Sprintf("%s quota exhausted during %s (resets %s): %s", orStr(e.Kind, "worker"), phase, e.ResetHint.Text, msg)
+	}
+	return fmt.Sprintf("%s quota exhausted during %s: %s", orStr(e.Kind, "worker"), phase, msg)
+}
+
+func workerQuotaTriggerMeta(w *Worker, kind, summary string, reset quotaResetHint, phase string) map[string]string {
+	meta := workerTriggerMeta(w, workerTriggerError, summary)
+	meta["error_kind"] = "quota_exhausted"
+	meta["quota_exhausted"] = "true"
+	meta["non_retryable"] = "true"
+	if canon := canonicalEngineKind(kind); canon != "" {
+		meta["engine"] = canon
+	}
+	if phase != "" {
+		meta["phase"] = phase
+	}
+	if reset.Text != "" {
+		meta["reset_hint"] = reset.Text
+	}
+	return meta
+}
+
+func lineEchoesIgnoreSpan(line string, spans []string) bool {
+	normLine := strings.ToLower(strings.Join(strings.Fields(line), " "))
+	if normLine == "" {
+		return false
+	}
+	for _, raw := range spans {
+		normSpan := strings.ToLower(strings.Join(strings.Fields(raw), " "))
+		if len(normSpan) < 12 {
+			continue
+		}
+		if strings.Contains(normLine, normSpan) || (len(normLine) >= 16 && strings.Contains(normSpan, normLine)) {
+			return true
+		}
+	}
+	return false
+}
+
+// detectWorkerStartupQuotaScreen scans a worker startup/init screen snapshot
+// for deterministic (non-retryable) quota exhaustion — either an explicit CLI
+// retry loop (workerHardQuotaLine) or a fatal init-time quota error line before
+// any assistant reply exists — while ignoring task echoes, tool output, code,
+// diffs, and transient per-minute rate bursts.
+func detectWorkerStartupQuotaScreen(screen string, opts cliAuthDetectOptions) (string, quotaResetHint, bool) {
+	tail := workerActiveScreenLines(screen, opts)
+	if msg, ok := workerHardQuotaLine(tail); ok && !lineEchoesIgnoreSpan(msg, opts.IgnoreSpans) {
+		return msg, extractQuotaResetHint(msg), true
+	}
+	filtered := make([]screenLineInfo, 0, len(tail))
+	for _, info := range tail {
+		t := info.trimmed
+		if info.isTool || isToolOutputLine(t) || looksLikeToolJSONLine(t) ||
+			isCodeOrDiffLine(t) || isDetectorSourceOrGrepLine(t) ||
+			lineEchoesIgnoreSpan(t, opts.IgnoreSpans) {
+			continue
+		}
+		filtered = append(filtered, info)
+	}
+	for i, info := range filtered {
+		line := trimWorkerErrorLine(info.trimmed)
+		if line == "" || !hardQuotaLineMatches(line) {
+			continue
+		}
+		lo, hi := max(0, i-2), min(len(filtered)-1, i+2)
+		parts := make([]string, 0, hi-lo+1)
+		for _, w := range filtered[lo : hi+1] {
+			parts = append(parts, w.trimmed)
+		}
+		window := strings.Join(parts, "\n")
+		if transientRateBurstRe.MatchString(window) || !workerStartupQuotaContextRe.MatchString(window) {
+			continue
+		}
+		clipped := clip(line, 200)
+		return clipped, extractQuotaResetHint(window), true
+	}
+	return "", quotaResetHint{}, false
+}
 
 // workerTaskEchoLine reports whether a screen line is just the worker's own task
 // brief echoed back by the CLI (for example a prompt that literally mentions
@@ -1596,6 +1699,42 @@ func (sp *Super) failWorkerCLIAuthWall(obs workerObservation, wall cliAuthWall) 
 // terminal, non-retryable error, interrupts and closes the pane, and hands the
 // Router a plain-language trigger to switch engines immediately.
 func (sp *Super) failWorkerHardQuota(obs workerObservation, msg string) {
+	sp.failWorkerHardQuotaWithPhase(obs, msg, "working")
+}
+
+// handleWorkerScreenStartupQuota checks a starting worker's screen for
+// deterministic quota exhaustion and terminates it once confirmed persistent.
+func (sp *Super) handleWorkerScreenStartupQuota(obs workerObservation, paneID, screen string, now time.Time) (matched, confirmed bool) {
+	if sp == nil || obs.name == "" {
+		return false, false
+	}
+	sp.mu.Lock()
+	w := sp.observedWorkerLocked(obs)
+	if w == nil {
+		sp.mu.Unlock()
+		return false, false
+	}
+	snapshot := Worker{Name: w.Name, Task: w.Task}
+	sp.mu.Unlock()
+	msg, _, ok := detectWorkerStartupQuotaScreen(screen, sp.workerAuthDetectOptions(&snapshot))
+	if !ok {
+		sp.mu.Lock()
+		if sp.observedWorkerLocked(obs) != nil {
+			if prev, exists := sp.authWallPending[obs.name]; exists && prev.rule == workerHardQuotaRule {
+				delete(sp.authWallPending, obs.name)
+			}
+		}
+		sp.mu.Unlock()
+		return false, false
+	}
+	if sp.confirmWorkerAuthWall(obs, firstNonEmpty(paneID, obs.paneID), cliAuthWall{Rule: workerHardQuotaRule, Reason: msg}, now) {
+		sp.failWorkerHardQuotaWithPhase(obs, msg, "init")
+		return true, true
+	}
+	return true, false
+}
+
+func (sp *Super) failWorkerHardQuotaWithPhase(obs workerObservation, msg, phase string) {
 	sp.mu.Lock()
 	w := sp.observedWorkerLocked(obs)
 	if w == nil {
@@ -1604,16 +1743,24 @@ func (sp *Super) failWorkerHardQuota(obs workerObservation, msg string) {
 	}
 	wsID, paneID, kind, name := w.WorkspaceID, w.PaneID, w.Kind, w.Name
 	errMsg := fmt.Sprintf("额度已耗尽：%s", clip(msg, 200))
+	if phase == "init" {
+		errMsg = fmt.Sprintf("额度已耗尽（初始化期）：%s", clip(msg, 200))
+	}
 	now := sp.now()
 	if !sp.endWorkerLocked(w, workerTransitionHardQuota, paneID, wsID, w.WorkspaceHistory, errMsg, now) {
 		sp.mu.Unlock()
 		return
 	}
 	delete(sp.workerLastPrompts, name)
-	sp.ingestWorkerTriggerLocked(w, workerTriggerError, formatWorkerHardQuotaTrigger(name, kind, msg), errMsg)
+	reset := extractQuotaResetHint(msg)
+	sp.ingestLocked("worker", w.Thread, name, formatWorkerHardQuotaTrigger(name, kind, msg), "", "", name,
+		workerQuotaTriggerMeta(w, kind, errMsg, reset, phase))
 	sp.changedLocked()
 	sp.mu.Unlock()
 
+	if sp.s != nil {
+		sp.s.onWorkerSettledQuota(kind)
+	}
 	if sp.s == nil || sp.s.herdr == nil {
 		return
 	}

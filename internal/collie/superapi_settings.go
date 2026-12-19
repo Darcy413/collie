@@ -251,6 +251,14 @@ func (s *Server) writeSettings(w http.ResponseWriter, patch settingsPatch, mode 
 		}
 		patch.values.EngineOverrides = ov
 	}
+	if patch.fields["engine_default_efforts"] {
+		effs, err := normalizeAndValidateEngineDefaultEfforts(patch.values.EngineDefaultEfforts)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "code": "invalid_engine_default_effort"})
+			return
+		}
+		patch.values.EngineDefaultEfforts = effs
+	}
 	if patch.fields["default_web_plugin"] {
 		id := strings.ToLower(strings.TrimSpace(patch.values.DefaultWebPlugin))
 		patch.values.DefaultWebPlugin = id
@@ -333,7 +341,7 @@ func (s *Server) writeSettings(w http.ResponseWriter, patch settingsPatch, mode 
 
 	routerDocDirty := patch.fields["reply_chars"] || patch.fields["worker_kind"] || patch.fields["worker_cwd"] ||
 		patch.fields["worker_machine"] || patch.fields["worker_model"] || patch.fields["worker_effort"] ||
-		patch.fields["ask_permissions"] ||
+		patch.fields["engine_default_efforts"] || patch.fields["ask_permissions"] ||
 		ns.ReplyChars != prev.ReplyChars || ns.WorkerKind != prev.WorkerKind || ns.WorkerCwd != prev.WorkerCwd ||
 		ns.WorkerMachine != prev.WorkerMachine || ns.WorkerModel != prev.WorkerModel || ns.WorkerEffort != prev.WorkerEffort ||
 		ns.AskPermissions != prev.AskPermissions
@@ -448,6 +456,11 @@ func (s *Server) normalizeMergedSettings(ns *Settings, prev Settings) {
 	}
 	ns.RouterEffort = effectiveEffort(ns.RouterKind, ns.RouterModel, ns.RouterEffort)
 	ns.WorkerEffort = effectiveEffort(ns.WorkerKind, ns.WorkerModel, ns.WorkerEffort)
+	if len(ns.EngineDefaultEfforts) > 0 {
+		if norm, err := normalizeAndValidateEngineDefaultEfforts(ns.EngineDefaultEfforts); err == nil {
+			ns.EngineDefaultEfforts = norm
+		}
+	}
 	ns.migrateReply()
 	if ns.DreamAt != "off" {
 		var h, m int

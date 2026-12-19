@@ -76,6 +76,98 @@ const (
 	defaultDoubaoEffort  = "high"
 )
 
+// builtinEngineDefaultEfforts holds Collie's built-in per-engine default
+// thinking efforts keyed by canonical engine kind. Engines not listed defer to
+// their own CLI/server default unless overridden via Settings.EngineDefaultEfforts.
+var builtinEngineDefaultEfforts = map[string]string{
+	"doubao": defaultDoubaoEffort,
+}
+
+var cursorBakedEffortRe = regexp.MustCompile(`(?i)\[[^\]]*\beffort\s*=`)
+
+// cursorModelHasBakedEffort reports whether a Cursor parameterized model ID
+// already embeds an explicit effort=... parameter (e.g.
+// "claude-opus-4-8[context=1m,effort=high,fast=false]").
+func cursorModelHasBakedEffort(model string) bool {
+	return cursorBakedEffortRe.MatchString(strings.TrimSpace(model))
+}
+
+func canonicalEngineKind(kind string) string {
+	k := strings.ToLower(strings.TrimSpace(kind))
+	if k == "" {
+		return ""
+	}
+	if c := kinds[k]; c != "" {
+		return c
+	}
+	return k
+}
+
+// normalizeAndValidateEngineDefaultEfforts canonicalizes and validates
+// per-engine default thinking effort entries. Empty values and "default"
+// clear an override rather than storing a redundant entry.
+func normalizeAndValidateEngineDefaultEfforts(in map[string]string) (map[string]string, error) {
+	if len(in) == 0 {
+		return nil, nil
+	}
+	out := make(map[string]string, len(in))
+	for rawK, rawV := range in {
+		canon := canonicalEngineKind(rawK)
+		if canon == "" || !modelNameRe.MatchString(canon) {
+			return nil, fmt.Errorf("invalid engine key %q in engine_default_efforts", rawK)
+		}
+		v := strings.TrimSpace(rawV)
+		if v == "" || strings.EqualFold(v, "default") {
+			continue
+		}
+		if !modelNameRe.MatchString(v) {
+			return nil, fmt.Errorf("invalid default effort %q for engine %q", rawV, canon)
+		}
+		out[canon] = strings.ToLower(v)
+	}
+	if len(out) == 0 {
+		return nil, nil
+	}
+	return out, nil
+}
+
+// defaultEngineEffort returns the configured or built-in default thinking
+// effort for kind/model when no explicit effort was chosen.
+func defaultEngineEffort(kind, model string, configured map[string]string) string {
+	canon := canonicalEngineKind(kind)
+	if canon == "" {
+		return ""
+	}
+	if len(configured) > 0 {
+		for _, key := range []string{canon, strings.ToLower(strings.TrimSpace(kind))} {
+			if raw := strings.TrimSpace(configured[key]); raw != "" {
+				return effectiveEffort(kind, model, raw)
+			}
+		}
+	}
+	if canon == "doubao" {
+		m := strings.TrimSpace(model)
+		if m == "" || strings.EqualFold(m, defaultDoubaoModel) || m == defaultDoubaoModelID {
+			return builtinEngineDefaultEfforts["doubao"]
+		}
+		return ""
+	}
+	if def := builtinEngineDefaultEfforts[canon]; def != "" {
+		return effectiveEffort(kind, model, def)
+	}
+	return ""
+}
+
+// resolveEngineEffort returns explicitEffort when provided (normalized for
+// kind/model), otherwise falling back to the engine's configured or built-in
+// default effort.
+func resolveEngineEffort(kind, model, explicitEffort string, configured map[string]string) string {
+	if e := effectiveEffort(kind, model, explicitEffort); e != "" {
+		return e
+	}
+	return defaultEngineEffort(kind, model, configured)
+}
+
 // splitAgyModelEffort splits an agy model ID that bakes the thinking effort
 // into its suffix (e.g. "gemini-4-neon-medium" -> "gemini-4-neon", "medium").
 func splitAgyModelEffort(model string) (base, effort string, ok bool) {
@@ -100,16 +192,17 @@ func agyRejectsEffort(model string) bool {
 	return strings.Contains(strings.ToLower(strings.TrimSpace(model)), "orchestrator")
 }
 
-// effectiveEffort drops effort when the chosen agent/model cannot accept an
-// independent effort flag, preventing startup errors from stale settings or
-// CLI arguments.
+// effectiveEffort drops effort only when the chosen agent/model genuinely
+// cannot accept an independent effort setting (e.g. a Cursor parameterized
+// model with baked effort=..., an Agy suffixed/orchestrator model, or a Pi/Omp
+// model carrying an explicit :thinking suffix).
 func effectiveEffort(kind, model, effort string) string {
 	effort = strings.TrimSpace(effort)
 	if effort == "" || strings.EqualFold(effort, "default") {
 		return ""
 	}
 	canon := kinds[kind]
-	if canon == "cursor" {
+	if canon == "cursor" && cursorModelHasBakedEffort(model) {
 		return ""
 	}
 	if canon == "agy" && agyRejectsEffort(model) {
@@ -162,32 +255,23 @@ func alignEffortToChoices(choices []string, rawEffort string) string {
 
 // fallbackRouterEffort carries prevEffort across an engine/model switch or
 // automatic quota fallback when the target supports an independent effort
-// flag, clamping or dropping engine-incompatible values (e.g. pi/omp-only
-// "off"/"minimal"/"auto" on non-pi engines, "xhigh"/"max" -> "high" on Doubao).
+// setting, preserving high/xhigh/max across engines (including Doubao and
+// Cursor) and dropping only engine-incompatible values (e.g. pi/omp-only
+// "off"/"minimal"/"auto" on non-pi engines).
 func fallbackRouterEffort(kind, model, prevEffort string) string {
 	e := effectiveEffort(kind, model, prevEffort)
 	if e == "" {
 		return ""
 	}
-	canon := kinds[strings.ToLower(strings.TrimSpace(kind))]
-	if canon == "" {
-		canon = strings.ToLower(strings.TrimSpace(kind))
-	}
+	canon := canonicalEngineKind(kind)
 	low := strings.ToLower(e)
 	switch canon {
-	case "codex", windowsCodexKind, "claude", "agy":
+	case "codex", windowsCodexKind, "claude", "agy", "doubao", "cursor":
 		switch low {
 		case "low", "medium", "high", "xhigh", "max":
 			return low
-		default:
-			return ""
-		}
-	case "doubao":
-		switch low {
-		case "low", "medium", "high":
-			return low
-		case "xhigh", "max":
-			return "high"
+		case "ultra":
+			return "max"
 		default:
 			return ""
 		}
@@ -209,16 +293,22 @@ func fallbackRouterEffort(kind, model, prevEffort string) string {
 		default:
 			return ""
 		}
-	case "cursor":
-		return ""
 	default:
 		switch low {
 		case "low", "medium", "high", "xhigh", "max":
 			return low
+		case "ultra":
+			return "max"
 		default:
 			return ""
 		}
 	}
+}
+
+// modelArgsWithDefaults builds launch flags while applying per-engine default
+// efforts when explicit effort is omitted.
+func modelArgsWithDefaults(kind, model, effort string, engineDefaults map[string]string) []string {
+	return modelArgs(kind, model, resolveEngineEffort(kind, model, effort, engineDefaults))
 }
 
 // modelArgs are the launch flags for a model and effort ("" = the agent's own default).
@@ -244,8 +334,8 @@ func modelArgs(kind, model, effort string) []string {
 		if model == "" {
 			model = defaultDoubaoModel
 		}
-		if effort == "" && (strings.EqualFold(model, defaultDoubaoModel) || model == defaultDoubaoModelID) {
-			effort = defaultDoubaoEffort
+		if effort == "" {
+			effort = defaultEngineEffort("doubao", model, nil)
 		}
 		a = append(a, "--model", model)
 		if effort != "" {
@@ -254,6 +344,9 @@ func modelArgs(kind, model, effort string) []string {
 	case "cursor":
 		if model != "" {
 			a = append(a, "--model", model)
+		}
+		if effort != "" {
+			a = append(a, "--effort", effort)
 		}
 	}
 	return a
@@ -597,12 +690,33 @@ func (s *Server) listModels(w http.ResponseWriter, r *http.Request) {
 	}
 	refresh := r.URL.Query().Get("refresh") != ""
 
+	applyConfiguredDefaultEffort := func(info *ModelInfo) *ModelInfo {
+		if info == nil || s.sup == nil {
+			return info
+		}
+		s.sup.mu.Lock()
+		var configured map[string]string
+		if s.sup.st != nil {
+			configured = s.sup.st.Settings.EngineDefaultEfforts
+		}
+		s.sup.mu.Unlock()
+		if len(configured) == 0 {
+			return info
+		}
+		if def := defaultEngineEffort(kind, info.Default, configured); def != "" {
+			cp := *info
+			cp.DefaultEffort = def
+			return &cp
+		}
+		return info
+	}
+
 	modelCache.Lock()
 	mk := modelCache.m[cacheKey]
 	if !refresh && mk.info != nil && len(mk.info.Models) > 0 && time.Since(mk.at) <= modelCacheTTL {
 		info := mk.info
 		modelCache.Unlock()
-		writeJSON(w, 200, info)
+		writeJSON(w, 200, applyConfiguredDefaultEffort(info))
 		return
 	}
 	fl := modelCache.inflight[cacheKey]
@@ -641,7 +755,7 @@ func (s *Server) listModels(w http.ResponseWriter, r *http.Request) {
 
 	select {
 	case <-fl.done:
-		writeJSON(w, 200, fl.info)
+		writeJSON(w, 200, applyConfiguredDefaultEffort(fl.info))
 	case <-r.Context().Done():
 		// Caller disconnected; let the detached singleflight probe finish and
 		// warm modelCache for the next caller instead of aborting it mid-flight.
@@ -1153,10 +1267,11 @@ func parseDoubaoModels(raw []byte) (models []ModelOpt, defID, defEffort string, 
 }
 
 func (s *Server) doubaoModels(ctx context.Context, info *ModelInfo) {
-	// Default alignment ("Auto" + "high") even if the probe fails or times out.
+	// Default alignment ("Auto" + built-in default effort) even if the probe fails
+	// or times out, without clamping away xhigh/max tiers.
 	info.Default = defaultDoubaoModel
-	info.DefaultEffort = defaultDoubaoEffort
-	info.Efforts = []string{"low", "medium", "high"}
+	info.DefaultEffort = builtinEngineDefaultEfforts["doubao"]
+	info.Efforts = append([]string(nil), allEfforts...)
 
 	bin := findBin("doubao", s.home)
 	if bin == "" {
@@ -1291,10 +1406,14 @@ func parseCursorModels(raw string) (models []ModelOpt, defID string) {
 			continue
 		}
 		seen[id] = true
+		var effs []string
+		if cursorModelHasBakedEffort(id) {
+			effs = []string{}
+		}
 		models = append(models, ModelOpt{
 			ID:      id,
 			Label:   label,
-			Efforts: []string{},
+			Efforts: effs,
 		})
 		if isDef && defaultID == "" {
 			defaultID = id
@@ -1307,9 +1426,9 @@ func parseCursorModels(raw string) (models []ModelOpt, defID string) {
 }
 
 func (s *Server) cursorModels(ctx context.Context, info *ModelInfo) {
-	// Cursor CLI embeds thinking variants in model IDs / bracket params and
-	// has no independent --effort flag.
-	info.Efforts = []string{}
+	// Cursor ACP sessions can configure thinking effort via session/set_config_option
+	// for models that do not already bake effort=... into bracket parameters.
+	info.Efforts = append([]string(nil), allEfforts...)
 
 	bin := findBin("cursor-agent", s.home)
 	if bin == "" {

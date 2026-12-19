@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -370,7 +371,7 @@ func (sp *Super) SpawnWithTopic(kind, cwd, task, thread, name, label, by, machin
 			effort = ""
 		}
 	} else {
-		effort = effectiveEffort(kind, model, effort)
+		effort = resolveEngineEffort(kind, model, effort, sp.st.Settings.EngineDefaultEfforts)
 	}
 	w.Run = &[2]string{model, effort}
 	ask := sp.st.Settings.AskPermissions
@@ -561,14 +562,19 @@ func (sp *Super) SpawnWithTopic(kind, cwd, task, thread, name, label, by, machin
 		}
 		var he *HerdrError
 		var authErr *CLIAuthRequiredError
+		var quotaErr *WorkerQuotaExhaustedError
 		blocked := err != nil && errors.As(err, &he) && he.Code == "agent_not_ready"
 		if blocked && pane != "" && sp.s != nil && sp.s.herdr != nil {
 			sp.mu.Lock()
 			var obs workerObservation
+			var wSnap *Worker
 			if w := sp.spawningWorkerLocked(spawnRef); w != nil {
 				obs = sp.observeWorkerLocked(w)
+				cp := Worker{Name: w.Name, Task: w.Task}
+				wSnap = &cp
 			}
 			sp.mu.Unlock()
+			authOpts := sp.workerAuthDetectOptions(wSnap)
 			rctx, rcancel := context.WithTimeout(context.Background(), 3*time.Second)
 			rr, rerr := sp.s.herdr.Read(rctx, pane, "detection", "text", 0)
 			rcancel()
@@ -577,10 +583,16 @@ func (sp *Super) SpawnWithTopic(kind, cwd, task, thread, name, label, by, machin
 				case workerAuthConfirmed:
 					err = &CLIAuthRequiredError{Kind: canon, Reason: wall.Reason, Rule: wall.Rule, Waiting: wall.Waiting}
 					blocked = false
+				default:
+					if qMsg, qReset, qOK := detectWorkerStartupQuotaScreen(rr.Text, authOpts); qOK {
+						err = &WorkerQuotaExhaustedError{Kind: canon, Reason: qMsg, ResetHint: qReset, Phase: "init"}
+						blocked = false
+					}
 				}
 			}
 		}
 		isCLIAuthErr := errors.As(err, &authErr)
+		isQuotaErr := errors.As(err, &quotaErr)
 
 		// Re-check worker state before tearing down the workspace: if the
 		// startup watchdog already escalated a live dialog to "blocked" and
@@ -589,7 +601,7 @@ func (sp *Super) SpawnWithTopic(kind, cwd, task, thread, name, label, by, machin
 		curPre := sp.spawningWorkerLocked(spawnRef)
 		alreadyBlocked := curPre != nil && curPre.Status == workerStatusBlocked
 		alreadyStoppedOrEnded := curPre == nil
-		if alreadyBlocked && err != nil && !isCLIAuthErr {
+		if alreadyBlocked && err != nil && !isCLIAuthErr && !isQuotaErr {
 			blocked = true
 		}
 		sp.mu.Unlock()
@@ -653,24 +665,36 @@ func (sp *Super) SpawnWithTopic(kind, cwd, task, thread, name, label, by, machin
 				}
 			}
 			errText := err.Error()
+			transition := workerTransitionSpawnFailed
 			if isCLIAuthErr {
 				errText = formatWorkerCLIAuthError(canon)
+			} else if isQuotaErr {
+				transition = workerTransitionHardQuota
+				errText = fmt.Sprintf("额度已耗尽（初始化期）：%s", clip(quotaErr.Reason, 200))
 			}
 			now := sp.now()
-			if !sp.endWorkerLocked(w, workerTransitionSpawnFailed, failedPane, failedWS, history, errText, now) {
+			if !sp.endWorkerLocked(w, transition, failedPane, failedWS, history, errText, now) {
 				sp.mu.Unlock()
 				tell(errors.New("worker state changed during spawn"))
 				return
 			}
 			if !tell(err) {
-				trigBody := fmt.Sprintf("worker %s failed to start: %v", name, err)
-				if isCLIAuthErr {
-					trigBody = formatWorkerCLIAuthTrigger(name, canon, firstNonEmpty(authErr.Rule, authErr.Reason))
+				if isQuotaErr {
+					sp.ingestLocked("worker", w.Thread, w.Name, formatWorkerHardQuotaTrigger(name, canon, quotaErr.Reason), "", "", w.Name,
+						workerQuotaTriggerMeta(w, canon, errText, quotaErr.ResetHint, orStr(quotaErr.Phase, "init")))
+				} else {
+					trigBody := fmt.Sprintf("worker %s failed to start: %v", name, err)
+					if isCLIAuthErr {
+						trigBody = formatWorkerCLIAuthTrigger(name, canon, firstNonEmpty(authErr.Rule, authErr.Reason))
+					}
+					sp.ingestWorkerTriggerLocked(w, workerTriggerStartFailure, trigBody, "启动失败："+errText)
 				}
-				sp.ingestWorkerTriggerLocked(w, workerTriggerStartFailure, trigBody, "启动失败："+errText)
 			}
 			sp.changedLocked()
 			sp.mu.Unlock()
+			if isQuotaErr && sp.s != nil {
+				sp.s.onWorkerSettledQuota(canon)
+			}
 			return
 		}
 		session := ""
@@ -956,6 +980,7 @@ func (sp *Super) relaunchWorkerWithBypass(ctx context.Context, ref workerRef, ca
 	if wModel == "" && wEffort == "" && w.Run != nil {
 		wModel, wEffort = w.Run[0], w.Run[1]
 	}
+	engDefaults := maps.Clone(sp.st.Settings.EngineDefaultEfforts)
 	sp.mu.Unlock()
 	bin := sp.binForTarget(name)
 
@@ -985,7 +1010,7 @@ func (sp *Super) relaunchWorkerWithBypass(ctx context.Context, ref workerRef, ca
 		return false
 	}
 
-	wargs := withBypass(modelArgs(wKind, wModel, wEffort), wKind, false)
+	wargs := withBypass(modelArgsWithDefaults(wKind, wModel, wEffort, engDefaults), wKind, false)
 	args := append(resumeArgs(canon, sessionID), wargs...)
 	if canon == "claude" {
 		args = append(args, "--allowedTools", strings.Join(collieAllow(bin), ","))

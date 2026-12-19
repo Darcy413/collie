@@ -547,7 +547,7 @@ func TestWorkerGCStartupEmptyShellAndSoftCapLRU(t *testing.T) {
 		t.Fatalf("fault cleanup mismatch: old=%+v new=%+v", sp.st.Workers["fault-old"], sp.st.Workers["fault-new"])
 	}
 
-	// Part B: Per-machine soft cap (6) LRU hibernation for workers idle >= 15m.
+	// Part B: Per-machine soft cap (12) LRU hibernation for workers idle >= 45m.
 	local2 := &gcMockNode{}
 	mac := &gcMockNode{panes: []gcMockPane{
 		{name: "mac-w1", paneID: "m1:p1", wsID: "m1", kind: "claude", status: "idle", sess: "ms1", screen: "> "},
@@ -557,23 +557,22 @@ func TestWorkerGCStartupEmptyShellAndSoftCapLRU(t *testing.T) {
 		ws := "ws-" + name
 		pid := ws + ":p1"
 		local2.panes = append(local2.panes, gcMockPane{name: name, paneID: pid, wsID: ws, kind: "claude", status: status, sess: sess, screen: "> "})
-		w := &Worker{Name: name, Kind: "claude", PaneID: pid, WorkspaceID: ws, CreatedBy: routerName, CreatedAt: now.Add(-90 * time.Minute), Status: status, Session: sess}
+		w := &Worker{Name: name, Kind: "claude", PaneID: pid, WorkspaceID: ws, CreatedBy: routerName, CreatedAt: now.Add(-110 * time.Minute), Status: status, Session: sess}
 		if idleMin > 0 {
 			w.IdleSince = mkTime(time.Duration(idleMin) * time.Minute)
 		}
 		sp2.st.Workers[name] = w
 	}
-	// 8 live managed workers on Hub: 4 working, 1 idle 10m (<15m), 3 idle >= 15m -> excess = 2 -> hibernate oldest 2 (lru-1, lru-2).
-	addLocal("work-1", "working", 0, "s1")
-	addLocal("work-2", "working", 0, "s2")
-	addLocal("work-3", "working", 0, "s3")
-	addLocal("work-4", "working", 0, "s4")
-	addLocal("idle-short", "idle", 10, "s5")
-	addLocal("lru-1", "idle", 50, "s6")
-	addLocal("lru-2", "idle", 35, "s7")
-	addLocal("lru-3", "idle", 20, "s8")
-	// 1 idle worker on remote mac (well under cap=6, idle 40m < 120m): must stay alive.
-	sp2.st.Workers["mac-w1"] = &Worker{Name: "mac-w1", Kind: "claude", Machine: "mac", PaneID: "m1:p1@mac", WorkspaceID: "m1@mac", CreatedBy: routerName, CreatedAt: now.Add(-60 * time.Minute), Status: "idle", IdleSince: mkTime(40 * time.Minute), Session: "ms1"}
+	// 14 live managed workers on Hub: 10 working, 1 idle 30m (<45m), 3 idle >= 45m -> excess = 2 -> hibernate oldest 2 (lru-1, lru-2).
+	for i := 1; i <= 10; i++ {
+		addLocal(fmt.Sprintf("work-%d", i), "working", 0, fmt.Sprintf("sw%d", i))
+	}
+	addLocal("idle-short", "idle", 30, "s-short")
+	addLocal("lru-1", "idle", 80, "s-lru1")
+	addLocal("lru-2", "idle", 65, "s-lru2")
+	addLocal("lru-3", "idle", 50, "s-lru3")
+	// 1 idle worker on remote mac (well under cap=12, idle 60m < 120m): must stay alive.
+	sp2.st.Workers["mac-w1"] = &Worker{Name: "mac-w1", Kind: "claude", Machine: "mac", PaneID: "m1:p1@mac", WorkspaceID: "m1@mac", CreatedBy: routerName, CreatedAt: now.Add(-80 * time.Minute), Status: "idle", IdleSince: mkTime(60 * time.Minute), Session: "ms1"}
 
 	live2, answered2, _ := sp2.liveAgentsWithStatus(ctx)
 	if got := sp2.runWorkerGCSweep(ctx, live2, answered2, now); got != 2 {
@@ -1075,7 +1074,7 @@ func TestWorkerGCSelectPrebuiltVetoAndEndedSkip(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
 	oldIdle := now.Add(-3 * time.Hour)
-	recentIdle := now.Add(-20 * time.Minute)
+	recentIdle := now.Add(-50 * time.Minute)
 
 	sp := &Super{
 		st: &State{

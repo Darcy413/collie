@@ -168,8 +168,8 @@
     return AGY_EFFORT_RE.test(m) || /orchestrator/i.test(m);
   }
   function effortsFor(info, kind, model) {
-    if (kind === "cursor" || kind === "cursor-agent") return [];
     const sel = String(model || "").trim();
+    if ((kind === "cursor" || kind === "cursor-agent") && /\[[^\]]*\beffort\s*=/i.test(sel)) return [];
     if ((kind === "agy" || kind === "antigravity") && sel && agyRejectsEffort(sel)) return [];
     if ((kind === "pi" || kind === "omp" || kind === "oh-my-pi") && sel && PI_THINKING_SUFFIX_RE.test(sel)) return [];
     const id = sel || String(info?.default || "").trim();
@@ -216,7 +216,7 @@
     const k = normModelKind(kind);
     return {
       models: [],
-      efforts: k === "agy" || k === "cursor" ? []
+      efforts: k === "agy" ? []
         : k === "pi" ? ["off", "minimal", "low", "medium", "high", "xhigh", "max"]
         : k === "omp" ? ["off", "minimal", "low", "medium", "high", "xhigh", "max", "auto"]
         : ["low", "medium", "high", "xhigh", "max"],

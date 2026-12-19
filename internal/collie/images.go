@@ -22,17 +22,21 @@ type imageSource struct {
 var imageExt = map[string]string{"image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif", "image/webp": ".webp"}
 
 func imageToken(src imageSource) string {
-	ext, ok := imageExt[src.MediaType]
-	if src.Type != "base64" || !ok || src.Data == "" {
-		return "[image]"
-	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "[image]"
 	}
+	return imageTokenInDir(filepath.Join(home, ".collie", "images"), "~/.collie/images/", src)
+}
+
+func imageTokenInDir(imagesDir, tokenPrefix string, src imageSource) string {
+	ext, ok := imageExt[src.MediaType]
+	if src.Type != "base64" || !ok || src.Data == "" || strings.TrimSpace(imagesDir) == "" {
+		return "[image]"
+	}
 	sum := sha1.Sum([]byte(src.Data))
 	name := hex.EncodeToString(sum[:10]) + ext
-	p := filepath.Join(home, ".collie", "images", name)
+	p := filepath.Join(imagesDir, name)
 	if _, err := os.Stat(p); err != nil {
 		b, err := base64.StdEncoding.DecodeString(strings.TrimSpace(src.Data))
 		if err != nil {
@@ -45,5 +49,8 @@ func imageToken(src imageSource) string {
 			return "[image]"
 		}
 	}
-	return "[image:~/.collie/images/" + name + "]"
+	if tokenPrefix == "" {
+		tokenPrefix = filepath.ToSlash(imagesDir) + "/"
+	}
+	return "[image:" + tokenPrefix + name + "]"
 }

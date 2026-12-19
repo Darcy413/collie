@@ -1312,8 +1312,16 @@ func (s *Server) launchAgent(w http.ResponseWriter, r *http.Request) {
 			paneID, wsID, err = s.startAgentWithPrompt(ctx, "", kind, body.Name, cwd, label, args, initialPrompt)
 		}
 	} else {
-		effort = effectiveEffort(body.Kind, body.Model, body.Effort)
-		if !(isBridgeKind(kind) && body.Model == "" && body.Effort == "" && contains(body.Args, "--resume")) {
+		var engDefaults map[string]string
+		if s.sup != nil {
+			s.sup.mu.Lock()
+			if s.sup.st != nil {
+				engDefaults = s.sup.st.Settings.EngineDefaultEfforts
+			}
+			s.sup.mu.Unlock()
+		}
+		effort = resolveEngineEffort(body.Kind, body.Model, body.Effort, engDefaults)
+		if !(isBridgeKind(kind) && body.Model == "" && body.Effort == "" && effort == "" && contains(body.Args, "--resume")) {
 			mArgs = modelArgs(body.Kind, body.Model, effort)
 		}
 		args := append(mArgs, body.Args...)
@@ -1515,6 +1523,7 @@ func (s *Server) startAgentWithAnchor(ctx context.Context, machine, herdrKind, n
 	watchCtx, cancelWatch := context.WithCancel(ctx)
 	var authMu sync.Mutex
 	var detectedAuth *cliAuthWall
+	var detectedQuota *WorkerQuotaExhaustedError
 	watchDone := make(chan struct{})
 	go func() {
 		defer close(watchDone)
@@ -1534,6 +1543,7 @@ func (s *Server) startAgentWithAnchor(ctx context.Context, machine, herdrKind, n
 		defer timer.Stop()
 		var firstRule string
 		var firstAt time.Time
+		quotaOpts := cliAuthDetectOptions{IgnoreSpans: []string{initialPrompt}}
 		for {
 			select {
 			case <-watchCtx.Done():
@@ -1554,6 +1564,23 @@ func (s *Server) startAgentWithAnchor(ctx context.Context, machine, herdrKind, n
 						authMu.Lock()
 						wcopy := wall
 						detectedAuth = &wcopy
+						authMu.Unlock()
+						cancelStart()
+						return
+					}
+				} else if qMsg, qReset, qOK := detectWorkerStartupQuotaScreen(rr.Text, quotaOpts); qOK {
+					now := time.Now()
+					if firstRule != workerHardQuotaRule {
+						firstRule = workerHardQuotaRule
+						firstAt = now
+					} else if now.Sub(firstAt) >= confirmWait {
+						authMu.Lock()
+						detectedQuota = &WorkerQuotaExhaustedError{
+							Kind:      herdrKind,
+							Reason:    qMsg,
+							ResetHint: qReset,
+							Phase:     "init",
+						}
 						authMu.Unlock()
 						cancelStart()
 						return
@@ -1588,6 +1615,7 @@ func (s *Server) startAgentWithAnchor(ctx context.Context, machine, herdrKind, n
 	<-watchDone
 	authMu.Lock()
 	foundAuth := detectedAuth
+	foundQuota := detectedQuota
 	authMu.Unlock()
 	if foundAuth != nil {
 		return paneID, wsID, false, &CLIAuthRequiredError{
@@ -1596,6 +1624,9 @@ func (s *Server) startAgentWithAnchor(ctx context.Context, machine, herdrKind, n
 			Rule:    foundAuth.Rule,
 			Waiting: foundAuth.Waiting,
 		}
+	}
+	if foundQuota != nil {
+		return paneID, wsID, false, foundQuota
 	}
 	var he *HerdrError
 	if err != nil && errors.As(err, &he) && he.Code == "agent_name_taken" {
@@ -1811,6 +1842,14 @@ func (s *Server) startCustomCommandAgentWithPrompt(ctx context.Context, machine,
 						Waiting: wall.Waiting,
 					}
 				}
+				if qMsg, qReset, ok := detectWorkerStartupQuotaScreen(rr.Text, cliAuthDetectOptions{IgnoreSpans: []string{initialPrompt}}); ok {
+					return paneID, wsID, &WorkerQuotaExhaustedError{
+						Kind:      herdrKind,
+						Reason:    qMsg,
+						ResetHint: qReset,
+						Phase:     "init",
+					}
+				}
 			}
 			// Standalone custom TUI without a Herdr detection hint: settle after ~1.5s if no shell error appeared.
 			if !expectDetect && poll >= 6 {
@@ -1851,6 +1890,14 @@ func (s *Server) customCommandTimeoutErr(ctx context.Context, paneID, herdrKind 
 				Reason:  wall.Reason,
 				Rule:    wall.Rule,
 				Waiting: wall.Waiting,
+			}
+		}
+		if qMsg, qReset, ok := detectWorkerStartupQuotaScreen(rr.Text, cliAuthDetectOptions{}); ok {
+			return &WorkerQuotaExhaustedError{
+				Kind:      herdrKind,
+				Reason:    qMsg,
+				ResetHint: qReset,
+				Phase:     "init",
 			}
 		}
 		if why := deathReason(rr.Text); why != "" {
@@ -1941,7 +1988,16 @@ func (s *Server) startBridgeAgent(ctx context.Context, machine, kind, name, cwd,
 			if rr, rerr := s.herdr.Read(ctx, paneID, "recent_unwrapped", "text", 20); rerr == nil {
 				for _, l := range strings.Split(rr.Text, "\n") {
 					if i := strings.Index(l, fatalPrefix); i >= 0 {
-						return paneID, wsID, errors.New(strings.TrimSpace(l[i:]))
+						fatalLine := strings.TrimSpace(l[i:])
+						if hardQuotaLineMatches(fatalLine) && !transientRateBurstRe.MatchString(fatalLine) {
+							return paneID, wsID, &WorkerQuotaExhaustedError{
+								Kind:      kind,
+								Reason:    clip(fatalLine, 200),
+								ResetHint: extractQuotaResetHint(fatalLine),
+								Phase:     "init",
+							}
+						}
+						return paneID, wsID, errors.New(fatalLine)
 					}
 				}
 			}

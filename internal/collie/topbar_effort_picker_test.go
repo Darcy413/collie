@@ -245,12 +245,18 @@ T.renderCollieHeadPop();
 html = pop.innerHTML;
 assert.ok(html.includes('aria-pressed="true" data-pick-effort=""'), "unsupported router_effort falls back to 默认");
 
-// Cursor and effort-suffixed agy models expose no effort levels -> no section.
+// Unparameterized Cursor exposes catalog effort levels; baked-effort Cursor and effort-suffixed agy models hide the effort section.
 T.setSup({ router: { alive: true, kind: "cursor", model: "cursor-x", effort: "", status: "idle", context: 20 }, workers: [] });
 T.setCatalog("cursor", { kind: "cursor", default: "cursor-x", models: [{ id: "cursor-x", label: "Cursor X" }], efforts: ["low", "high"] });
 T.setSettings({ router_kind: "cursor", router_model: "cursor-x", router_effort: "" });
 T.renderCollieHeadPop();
-assert.ok(!pop.innerHTML.includes("data-pick-effort"), "cursor hides the effort section");
+assert.ok(pop.innerHTML.includes('data-pick-effort="high"'), "unparameterized cursor renders effort options");
+
+T.setSup({ router: { alive: true, kind: "cursor", model: "claude-opus-4-8[context=1m,effort=high,fast=false]", effort: "", status: "idle", context: 20 }, workers: [] });
+T.setCatalog("cursor", { kind: "cursor", default: "cursor-x", models: [{ id: "claude-opus-4-8[context=1m,effort=high,fast=false]", label: "Claude Opus 4.8", efforts: [] }], efforts: ["low", "high"] });
+T.setSettings({ router_kind: "cursor", router_model: "claude-opus-4-8[context=1m,effort=high,fast=false]", router_effort: "" });
+T.renderCollieHeadPop();
+assert.ok(!pop.innerHTML.includes("data-pick-effort"), "baked-effort cursor model hides the effort section");
 
 T.setSup({ router: { alive: true, kind: "agy", model: "gemini-4-pro-high", effort: "", status: "idle", context: 20 }, workers: [] });
 T.setCatalog("agy", { kind: "agy", default: "gemini-4-pro-high", models: [{ id: "gemini-4-pro-high", label: "Gemini 4 Pro (High)" }], efforts: ["low", "high"] });

@@ -97,6 +97,32 @@ func workerWatchdogThreshold(base time.Duration, alerts int) time.Duration {
 	}
 }
 
+// workerWatchdogActiveThreshold returns the deadlock safety threshold when a
+// working worker has live execution activity (an active background shell,
+// monitor, or local child process), eliminating 12m/30m false alarms during
+// legitimate long-running commands while still surfacing deadlocks after 5×
+// base (60m for the default 12m setting).
+func workerWatchdogActiveThreshold(base time.Duration, alerts int) time.Duration {
+	if base <= 0 {
+		return 0
+	}
+	th := workerWatchdogThreshold(base, alerts)
+	if floor := base * 5; floor > th {
+		return floor
+	}
+	return th
+}
+
+func (sp *Super) workerHasLocalProcessWork(ctx context.Context, paneID, kind string) bool {
+	if sp != nil && sp.watchdogLocalWorkFn != nil {
+		return sp.watchdogLocalWorkFn(ctx, paneID, kind)
+	}
+	if sp == nil || sp.s == nil {
+		return false
+	}
+	return sp.s.paneHasLocalWork(ctx, paneID, kind)
+}
+
 // watchdog is the external control loop: it restarts the router when work is
 // waiting and flags workers that look stuck (screen unchanged while working).
 func (sp *Super) watchdog(ctx context.Context, live map[string]liveAgent, routerAlive, routerStale bool) {
@@ -166,6 +192,7 @@ func (sp *Super) watchWorker(ctx context.Context, obs workerObservation, a liveA
 		return
 	}
 	h := progressHash(res.Text)
+	txMod, hasTxMod := sp.s.workerTranscriptModTime(snapshot.Kind, firstNonEmpty(snapshot.Session, a.Session), a.Pane, workerMachineID(&snapshot), snapshot.Cwd)
 	sp.mu.Lock()
 	w = sp.observedWorkerLocked(obs)
 	if w == nil {
@@ -189,13 +216,68 @@ func (sp *Super) watchWorker(ctx context.Context, obs workerObservation, a liveA
 	}
 	m := sp.lastScreen[obs.name]
 	if m.hash != h {
-		sp.lastScreen[obs.name] = screenMark{hash: h, since: now}
+		sp.lastScreen[obs.name] = screenMark{hash: h, since: now, txMod: txMod}
 		sp.workerWatchdog[obs.name] = ws
 		sp.mu.Unlock()
 		return
 	}
+	if hasTxMod && !txMod.IsZero() {
+		if !m.txMod.IsZero() && txMod.After(m.txMod) {
+			// Active transcript/output stream progress resets the stall clock
+			// even when the bottom terminal viewport looks unchanged.
+			m.since = now
+			m.txMod = txMod
+			m.flag = false
+			sp.lastScreen[obs.name] = m
+			sp.workerWatchdog[obs.name] = ws
+			sp.mu.Unlock()
+			return
+		}
+		if m.txMod.IsZero() {
+			m.txMod = txMod
+			sp.lastScreen[obs.name] = m
+		}
+	}
+	baseThreshold := workerWatchdogThreshold(stall, ws.alerts)
+	if baseThreshold <= 0 || now.Sub(m.since) < baseThreshold || (!ws.lastAlertAt.IsZero() && now.Sub(ws.lastAlertAt) < baseThreshold) {
+		sp.workerWatchdog[obs.name] = ws
+		sp.mu.Unlock()
+		return
+	}
+	activeReason := ""
+	if hasBackground(res.Text) {
+		activeReason = "active background shell/monitor"
+	} else if workerMachineID(&snapshot) == "" {
+		sp.mu.Unlock()
+		hasChild := sp.workerHasLocalProcessWork(ctx, a.Pane, snapshot.Kind)
+		sp.mu.Lock()
+		w = sp.observedWorkerLocked(obs)
+		if w == nil {
+			sp.mu.Unlock()
+			return
+		}
+		turnAt = sp.workerTurnAt[obs.name]
+		ws = sp.workerWatchdog[obs.name]
+		if (!turnAt.IsZero() && !ws.turnAt.Equal(turnAt)) || (!w.ReportAt.IsZero() && !ws.lastAlertAt.IsZero() && w.ReportAt.After(ws.lastAlertAt)) {
+			ws = workerWatchdogState{turnAt: turnAt}
+		} else if ws.turnAt.IsZero() && !turnAt.IsZero() {
+			ws.turnAt = turnAt
+		}
+		m = sp.lastScreen[obs.name]
+		if m.hash != h {
+			sp.workerWatchdog[obs.name] = ws
+			sp.mu.Unlock()
+			return
+		}
+		if hasChild {
+			activeReason = "active child process"
+		}
+	}
+	threshold := baseThreshold
+	if activeReason != "" {
+		threshold = workerWatchdogActiveThreshold(stall, ws.alerts)
+	}
 	var fireMins int
-	threshold := workerWatchdogThreshold(stall, ws.alerts)
 	if threshold > 0 && now.Sub(m.since) >= threshold && (ws.lastAlertAt.IsZero() || now.Sub(ws.lastAlertAt) >= threshold) {
 		ws.alerts++
 		ws.lastAlertAt = now
@@ -206,9 +288,14 @@ func (sp *Super) watchWorker(ctx context.Context, obs workerObservation, a liveA
 		if minTh := int(threshold.Minutes()); fireMins < minTh {
 			fireMins = minTh
 		}
+	} else {
+		sp.workerWatchdog[obs.name] = ws
 	}
 	if fireMins > 0 {
 		summary := fmt.Sprintf("worker %s no progress for %dm ('working').", w.Name, fireMins)
+		if activeReason != "" {
+			summary = fmt.Sprintf("worker %s no output progress for %dm ('working', %s — verify not deadlocked).", w.Name, fireMins, activeReason)
+		}
 		text := fmt.Sprintf("watchdog: %s Check `%s show %s`.", summary, sp.cliBin(), w.Name)
 		sp.ingestLocked("system", w.Thread, "watchdog", text, "", "", w.Name, workerTriggerMeta(w, workerTriggerWatchdog, summary))
 	}
@@ -527,6 +614,12 @@ func (sp *Super) recoverStartingWorkersBatch(ctx context.Context, limit int) {
 				}
 				continue
 			}
+			if matched, confirmed := sp.handleWorkerScreenStartupQuota(obs, foundPane, rr.Text, now); matched {
+				if !confirmed {
+					unanswered = true
+				}
+				continue
+			}
 		}
 
 		liveKind, liveStatus := "", ""
@@ -813,6 +906,9 @@ func (sp *Super) checkStartingWorker(ctx context.Context, ref workerRef, live ma
 
 	if haveScreen {
 		if matched, _ := sp.handleWorkerScreenAuthWall(obs, paneID, rr.Text, now); matched {
+			return
+		}
+		if matched, _ := sp.handleWorkerScreenStartupQuota(obs, paneID, rr.Text, now); matched {
 			return
 		}
 	}

@@ -13,13 +13,15 @@ import (
 )
 
 const (
-	defaultWorkerGCInterval          = 2 * time.Minute
-	defaultWorkerGCGracePeriod       = 2 * time.Minute
-	defaultWorkerGCActivityCooldown  = 2 * time.Minute
-	defaultWorkerGCFaultIdle         = 30 * time.Minute
-	defaultWorkerGCIdle              = 120 * time.Minute
-	defaultWorkerGCCapIdle           = 15 * time.Minute
-	defaultWorkerGCMaxLivePerMachine = 6
+	defaultWorkerGCInterval         = 2 * time.Minute
+	defaultWorkerGCGracePeriod      = 2 * time.Minute
+	defaultWorkerGCActivityCooldown = 2 * time.Minute
+	defaultWorkerGCFaultIdle        = 30 * time.Minute
+	defaultWorkerGCIdle             = 120 * time.Minute
+	// Relaxed anti-thrash backstop; mem_guard.go physical RAM watermarks
+	// (Warning: 2m, Critical: 30s) serve as the primary memory controller.
+	defaultWorkerGCCapIdle           = 45 * time.Minute
+	defaultWorkerGCMaxLivePerMachine = 12
 	defaultWorkerGCFailBackoff       = 10 * time.Minute
 	defaultWorkerGCRecentCloseWindow = 15 * time.Second
 	workerGCMaxPerCycle              = 2

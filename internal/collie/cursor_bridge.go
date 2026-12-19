@@ -64,8 +64,12 @@ func (cursorProvider) LogPrefix() string            { return "[cursor-bridge]" }
 func (cursorProvider) BinName() string              { return "cursor-agent" }
 func (cursorProvider) BinFlag() string              { return "--cursor-bin" }
 func (cursorProvider) BypassFlag() string           { return "--force" }
-func (cursorProvider) SupportsEffort() bool         { return false }
+func (cursorProvider) SupportsEffort() bool         { return true }
 func (cursorProvider) PlaceholderToolTitle() string { return "" }
+
+func (cursorProvider) RequestedEffort(cfg acpBridgeConfig) string {
+	return effectiveEffort("cursor", cfg.Model, cfg.Effort)
+}
 
 func (cursorProvider) BuildACPArgs(cfg acpBridgeConfig) []string {
 	return cursorACPArgs(cfg)
@@ -88,7 +92,7 @@ func (cursorProvider) DefaultBannerModel(cfg acpBridgeConfig) string {
 }
 
 func (cursorProvider) DefaultBannerEffort(cfg acpBridgeConfig) string {
-	return ""
+	return effectiveEffort("cursor", cfg.Model, cfg.Effort)
 }
 
 func (cursorProvider) FormatSessionOpenError(op string, err error) error {

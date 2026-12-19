@@ -137,25 +137,25 @@ func TestModelArgs(t *testing.T) {
 			want:   []string{"--model", "5101"},
 		},
 		{
-			name:   "cursor strips effort and passes model",
+			name:   "cursor passes model and effort for non-parameterized model",
 			kind:   "cursor",
 			model:  "composer-2.5",
 			effort: "high",
-			want:   []string{"--model", "composer-2.5"},
+			want:   []string{"--model", "composer-2.5", "--effort", "high"},
 		},
 		{
-			name:   "cursor parameterized model preserved without effort",
+			name:   "cursor parameterized model with baked effort omits redundant --effort",
 			kind:   "cursor-agent",
 			model:  "claude-opus-4-8[context=1m,effort=high,fast=false]",
 			effort: "max",
 			want:   []string{"--model", "claude-opus-4-8[context=1m,effort=high,fast=false]"},
 		},
 		{
-			name:   "cursor empty model omits flags",
+			name:   "cursor empty model passes effort without model flag",
 			kind:   "cursor",
 			model:  "",
 			effort: "high",
-			want:   nil,
+			want:   []string{"--effort", "high"},
 		},
 		{
 			name:   "pi passes model and effort",
@@ -209,8 +209,11 @@ func TestModelArgs(t *testing.T) {
 	if got := bypassArgs("oh-my-pi"); !reflect.DeepEqual(got, []string{"--auto-approve"}) {
 		t.Fatalf("bypassArgs(oh-my-pi) = %#v, want [--auto-approve]", got)
 	}
-	if got := effectiveEffort("cursor", "auto", "high"); got != "" {
-		t.Fatalf("effectiveEffort(cursor) = %q, want empty", got)
+	if got := effectiveEffort("cursor", "auto", "high"); got != "high" {
+		t.Fatalf("effectiveEffort(cursor auto) = %q, want high", got)
+	}
+	if got := effectiveEffort("cursor", "claude-opus-4-8[context=1m,effort=high,fast=false]", "max"); got != "" {
+		t.Fatalf("effectiveEffort(cursor baked effort) = %q, want empty", got)
 	}
 	if got := effectiveEffort("omp", "openai/gpt-5.4:high", "medium"); got != "" {
 		t.Fatalf("effectiveEffort(omp suffixed) = %q, want empty", got)
@@ -491,8 +494,12 @@ func TestParseAndFetchCursorModels(t *testing.T) {
 		t.Errorf("models[4] bare id mismatch: %+v", models[4])
 	}
 	for _, m := range models {
-		if m.Efforts == nil || len(m.Efforts) != 0 {
-			t.Fatalf("model %s Efforts = %#v, want explicit empty []string{}", m.ID, m.Efforts)
+		if cursorModelHasBakedEffort(m.ID) {
+			if m.Efforts == nil || len(m.Efforts) != 0 {
+				t.Fatalf("baked-effort cursor model %s Efforts = %#v, want explicit empty []string{}", m.ID, m.Efforts)
+			}
+		} else if m.Efforts != nil {
+			t.Fatalf("unparameterized cursor model %s Efforts = %#v, want nil (inherit catalog efforts)", m.ID, m.Efforts)
 		}
 	}
 
@@ -532,16 +539,16 @@ func TestParseAndFetchCursorModels(t *testing.T) {
 	if info.Default != "auto" || len(info.Models) != 2 {
 		t.Fatalf("cursorModels = %+v", info)
 	}
-	if info.Efforts == nil || len(info.Efforts) != 0 {
-		t.Fatalf("info.Efforts = %#v, want explicit empty []string{}", info.Efforts)
+	if !reflect.DeepEqual(info.Efforts, allEfforts) {
+		t.Fatalf("info.Efforts = %#v, want %#v", info.Efforts, allEfforts)
 	}
 	b, _ := json.Marshal(info)
 	var wire struct {
-		Efforts json.RawMessage `json:"efforts"`
+		Efforts []string `json:"efforts"`
 	}
 	_ = json.Unmarshal(b, &wire)
-	if string(wire.Efforts) != "[]" {
-		t.Fatalf("cursor ModelInfo JSON efforts = %s, want []", string(wire.Efforts))
+	if !reflect.DeepEqual(wire.Efforts, allEfforts) {
+		t.Fatalf("cursor ModelInfo JSON efforts = %#v, want %#v", wire.Efforts, allEfforts)
 	}
 }
 
@@ -1417,8 +1424,8 @@ async function runSuite(label, appSrc, panelsSrc) {
   };
   assert.deepEqual(eff(mockAgyCatalog, "agy", ""), ["low", "medium", "high"], label + ": agy empty model preserves top-level base-family efforts when default entry has []");
   assert.deepEqual(eff(mockAgyCatalog, "agy", "mock-family-high"), [], label + ": agy explicit suffixed model still rejects effort");
-  assert.deepEqual(eff(mockAgentCatalog, "cursor", ""), [], label + ": cursor always returns []");
-  assert.deepEqual(eff(mockAgentCatalog, "cursor-agent", ""), [], label + ": cursor-agent always returns []");
+  assert.deepEqual(eff(mockAgentCatalog, "cursor", ""), ["low", "medium", "high"], label + ": cursor unparameterized inherits catalog efforts");
+  assert.deepEqual(eff(mockAgentCatalog, "cursor-agent", "claude-opus-4-8[context=1m,effort=high,fast=false]"), [], label + ": cursor baked-effort model returns []");
   assert.deepEqual(eff({ kind: "pi", default: "mock-pi/reasoner", efforts: ["off", "low", "high"], models: [{ id: "mock-pi/reasoner", efforts: ["off", "low", "high"] }] }, "pi", "mock-pi/reasoner:high"), [], label + ": pi explicit thinking suffix still returns []");
   assert.deepEqual(eff({ kind: "mock-agent", default: "mock-model-a", efforts: ["low", "high"] }, "mock-agent", ""), ["low", "high"], label + ": missing models array falls back to top-level info.efforts");
   assert.deepEqual(eff(null, "mock-agent", ""), [], label + ": null info safely returns []");

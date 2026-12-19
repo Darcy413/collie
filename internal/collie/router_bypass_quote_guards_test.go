@@ -647,12 +647,12 @@ func TestWorkerGCAutoSleepHumanCopy(t *testing.T) {
 	}}
 	srv, sp := newWorkerGCTestEnv(t, mac, nil)
 	sp.st.Settings.WorkerMaxLivePerMachine = 1
-	idle30 := now.Add(-30 * time.Minute)
-	idle20 := now.Add(-20 * time.Minute)
+	idle60 := now.Add(-60 * time.Minute)
+	idle50 := now.Add(-50 * time.Minute)
 	idle150 := now.Add(-150 * time.Minute)
 	faultAt := now.Add(-35 * time.Minute)
-	sp.st.Workers["mem-1"] = &Worker{Name: "mem-1", Kind: "claude", CreatedBy: routerName, Thread: mainThread, PaneID: "m1:p1", WorkspaceID: "m1", Status: "idle", Session: "s1", IdleSince: &idle30, CreatedAt: idle30}
-	sp.st.Workers["mem-2"] = &Worker{Name: "mem-2", Kind: "claude", CreatedBy: routerName, Thread: mainThread, PaneID: "m2:p1", WorkspaceID: "m2", Status: "idle", Session: "s2", IdleSince: &idle20, CreatedAt: idle20}
+	sp.st.Workers["mem-1"] = &Worker{Name: "mem-1", Kind: "claude", CreatedBy: routerName, Thread: mainThread, PaneID: "m1:p1", WorkspaceID: "m1", Status: "idle", Session: "s1", IdleSince: &idle60, CreatedAt: idle60}
+	sp.st.Workers["mem-2"] = &Worker{Name: "mem-2", Kind: "claude", CreatedBy: routerName, Thread: mainThread, PaneID: "m2:p1", WorkspaceID: "m2", Status: "idle", Session: "s2", IdleSince: &idle50, CreatedAt: idle50}
 	sp.st.Workers["idle-1"] = &Worker{Name: "idle-1", Kind: "claude", CreatedBy: routerName, Thread: mainThread, PaneID: "m3:p1", WorkspaceID: "m3", Status: "idle", Session: "s3", IdleSince: &idle150, CreatedAt: idle150}
 	sp.st.Workers["fault-1"] = &Worker{Name: "fault-1", Kind: "claude", CreatedBy: routerName, Thread: mainThread, PaneID: "m4:p1", WorkspaceID: "m4", Status: "idle", StartupFailed: true, IdleSince: &faultAt, CreatedAt: faultAt}
 

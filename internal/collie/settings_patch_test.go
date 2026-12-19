@@ -42,24 +42,30 @@ func TestPatchSettingsCrossFieldNormalization(t *testing.T) {
 		t.Fatalf("clearing router_fallback_kind must clear router_fallback_model, got kind=%q model=%q", got.RouterFallbackKind, got.RouterFallbackModel)
 	}
 
-	// 2) Switching router_kind / router_model alone must re-normalize router_effort.
+	// 2) Switching router_kind / router_model alone must re-normalize router_effort
+	// (preserving effort for unparameterized cursor models, clearing it when
+	// switching to a baked-effort parameterized model or effort-suffixed agy model).
 	got = patch(`{"router_kind":"codex","router_model":"o3","router_effort":"xhigh"}`)
 	if got.RouterEffort != "xhigh" {
 		t.Fatalf("seed router effort failed: %+v", got)
 	}
 	got = patch(`{"router_kind":"cursor"}`)
-	if got.RouterKind != "cursor" || got.RouterEffort != "" {
-		t.Fatalf("switching router_kind to cursor must clear router_effort, got kind=%q effort=%q", got.RouterKind, got.RouterEffort)
+	if got.RouterKind != "cursor" || got.RouterEffort != "xhigh" {
+		t.Fatalf("switching router_kind to unparameterized cursor must preserve router_effort, got kind=%q effort=%q", got.RouterKind, got.RouterEffort)
+	}
+	got = patch(`{"router_model":"claude-opus-4-8[context=1m,effort=high,fast=false]"}`)
+	if got.RouterEffort != "" {
+		t.Fatalf("switching cursor router_model to baked-effort selector must clear router_effort, got effort=%q", got.RouterEffort)
 	}
 
-	// 3) Switching worker_kind alone must re-normalize worker_effort.
+	// 3) Switching worker_kind / worker_model alone must re-normalize worker_effort.
 	got = patch(`{"worker_kind":"codex","worker_effort":"high"}`)
 	if got.WorkerEffort != "high" {
 		t.Fatalf("seed worker effort failed: %+v", got)
 	}
-	got = patch(`{"worker_kind":"cursor"}`)
+	got = patch(`{"worker_kind":"cursor","worker_model":"claude-opus-4-8[context=1m,effort=high,fast=false]"}`)
 	if got.WorkerKind != "cursor" || got.WorkerEffort != "" {
-		t.Fatalf("switching worker_kind to cursor must clear worker_effort, got kind=%q effort=%q", got.WorkerKind, got.WorkerEffort)
+		t.Fatalf("switching worker to baked-effort cursor model must clear worker_effort, got kind=%q effort=%q", got.WorkerKind, got.WorkerEffort)
 	}
 
 	// 4) Switching worker_machine must normalize machine first, then validate worker_kind & normalize worker_cwd.

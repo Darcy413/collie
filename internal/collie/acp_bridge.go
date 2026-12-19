@@ -4,13 +4,16 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -152,6 +155,7 @@ type acpBridge struct {
 	childErr      error
 	caps          acpAgentCapabilities
 	sessionOpened bool
+	maxFrameBytes int // optional test override (0 = acpMaxFrameBytes)
 
 	stateMu         sync.Mutex
 	sessionID       string
@@ -717,38 +721,156 @@ func (b *acpBridge) notifyACP(method string, params any) {
 }
 
 const (
-	acpReadBufBytes  = 256 * 1024
-	acpMaxFrameBytes = 2 * 1024 * 1024 // 2 MiB single-line frame limit for large tool outputs
+	acpReadBufBytes             = 256 * 1024
+	acpMaxFrameBytes            = 16 * 1024 * 1024 // 16 MiB single-line frame limit (handles >=2 MiB tool outputs & multimodal payloads)
+	acpOversizeHeadBytes        = 4096             // bounded header preview preserved when draining an oversize frame
+	acpMaxPromptImages          = 8
+	acpMaxPromptImageBytes      = 4 * 1024 * 1024
+	acpMaxPromptImageTotalBytes = 10 * 1024 * 1024
+	acpMaxInboundImageB64Bytes  = 8 * 1024 * 1024
 )
 
 // readACPLine reads one newline-delimited JSON-RPC frame up to maxBytes.
 // If a frame exceeds maxBytes, the remainder of that line is drained cleanly
 // and oversize=true is returned so the bridge stays alive instead of tearing down.
 func readACPLine(r *bufio.Reader, maxBytes int) (line []byte, oversize bool, err error) {
+	line, _, _, oversize, err = readACPLineWithMeta(r, maxBytes)
+	return line, oversize, err
+}
+
+// readACPLineWithMeta reads one newline-delimited JSON-RPC frame up to maxBytes.
+// When a frame exceeds maxBytes, it drains the remainder in bounded memory while
+// returning a small prefix preview (head) and total byte count so the caller can
+// fail pending RPC calls or reply to oversize server requests instead of hanging.
+func readACPLineWithMeta(r *bufio.Reader, maxBytes int) (line []byte, head []byte, totalBytes int, oversize bool, err error) {
 	if maxBytes <= 0 {
 		maxBytes = acpMaxFrameBytes
 	}
 	for {
 		frag, rerr := r.ReadSlice('\n')
+		totalBytes += len(frag)
 		if !oversize {
 			if len(line)+len(frag) > maxBytes {
 				oversize = true
+				if len(line) > 0 {
+					n := min(len(line), acpOversizeHeadBytes)
+					head = append(head, line[:n]...)
+				}
+				if rem := acpOversizeHeadBytes - len(head); rem > 0 && len(frag) > 0 {
+					head = append(head, frag[:min(len(frag), rem)]...)
+				}
 				line = nil
 			} else if len(frag) > 0 {
 				line = append(line, frag...)
 			}
+		} else if rem := acpOversizeHeadBytes - len(head); rem > 0 && len(frag) > 0 {
+			head = append(head, frag[:min(len(frag), rem)]...)
 		}
 		if rerr == bufio.ErrBufferFull {
 			continue
 		}
-		return line, oversize, rerr
+		return line, head, totalBytes, oversize, rerr
 	}
 }
 
-// readACPLoop reads newline-delimited JSON-RPC frames up to acpMaxFrameBytes (2 MiB)
-// so large tool outputs and command lists never disconnect the bridge.
+// extractOversizeRPCMeta scans a truncated JSON-RPC object prefix for top-level
+// "id" and "method" fields so oversize responses/requests never deadlock callers.
+func extractOversizeRPCMeta(head []byte) (id json.RawMessage, method string) {
+	dec := json.NewDecoder(bytes.NewReader(bytes.TrimSpace(head)))
+	dec.UseNumber()
+	tok, err := dec.Token()
+	if err != nil {
+		return nil, ""
+	}
+	if d, ok := tok.(json.Delim); !ok || d != '{' {
+		return nil, ""
+	}
+	skipValue := func() bool {
+		t, err := dec.Token()
+		if err != nil {
+			return false
+		}
+		d, isDelim := t.(json.Delim)
+		if !isDelim {
+			return true
+		}
+		if d != '{' && d != '[' {
+			return false
+		}
+		depth := 1
+		for depth > 0 {
+			nt, err := dec.Token()
+			if err != nil {
+				return false
+			}
+			if nd, ok := nt.(json.Delim); ok {
+				switch nd {
+				case '{', '[':
+					depth++
+				case '}', ']':
+					depth--
+				}
+			}
+		}
+		return true
+	}
+	for {
+		kt, err := dec.Token()
+		if err != nil {
+			return id, method
+		}
+		if d, ok := kt.(json.Delim); ok && d == '}' {
+			return id, method
+		}
+		key, ok := kt.(string)
+		if !ok {
+			return id, method
+		}
+		switch key {
+		case "id":
+			vt, err := dec.Token()
+			if err != nil {
+				return id, method
+			}
+			switch v := vt.(type) {
+			case json.Number:
+				id = json.RawMessage(v.String())
+			case string:
+				if raw, merr := json.Marshal(v); merr == nil {
+					id = raw
+				}
+			case nil:
+				id = json.RawMessage("null")
+			case json.Delim:
+				return id, method
+			}
+		case "method":
+			vt, err := dec.Token()
+			if err != nil {
+				return id, method
+			}
+			if s, ok := vt.(string); ok {
+				method = s
+			}
+		default:
+			if !skipValue() {
+				return id, method
+			}
+		}
+		if len(id) > 0 && method != "" {
+			return id, method
+		}
+	}
+}
+
+// readACPLoop reads newline-delimited JSON-RPC frames up to acpMaxFrameBytes (16 MiB)
+// so large tool outputs, diffs, and multimodal payloads never silently drop.
 func (b *acpBridge) readACPLoop() {
 	r := bufio.NewReaderSize(b.acpOut, acpReadBufBytes)
+	maxBytes := b.maxFrameBytes
+	if maxBytes <= 0 {
+		maxBytes = acpMaxFrameBytes
+	}
 	defer func() {
 		b.pendMu.Lock()
 		b.readClosed = true
@@ -759,9 +881,9 @@ func (b *acpBridge) readACPLoop() {
 		b.pendMu.Unlock()
 	}()
 	for {
-		line, oversize, err := readACPLine(r, acpMaxFrameBytes)
+		line, head, totalBytes, oversize, err := readACPLineWithMeta(r, maxBytes)
 		if oversize {
-			b.printf("\x1b[33m%s warning: skipped ACP frame exceeding %d bytes\x1b[0m\n", b.provider.LogPrefix(), acpMaxFrameBytes)
+			b.handleOversizeFrame(head, totalBytes, maxBytes)
 		} else if len(line) > 0 {
 			trimmed := bytes.TrimSpace(line)
 			if len(trimmed) > 0 {
@@ -773,6 +895,34 @@ func (b *acpBridge) readACPLoop() {
 		}
 		if err != nil {
 			return
+		}
+	}
+}
+
+func (b *acpBridge) handleOversizeFrame(head []byte, totalBytes, maxBytes int) {
+	msg := fmt.Sprintf("ACP frame exceeded %d bytes (%d bytes)", maxBytes, totalBytes)
+	b.printf("\x1b[33m%s warning: %s\x1b[0m\n", b.provider.LogPrefix(), msg)
+	id, method := extractOversizeRPCMeta(head)
+	hasID := len(id) > 0 && string(id) != "null"
+	switch {
+	case hasID && method != "":
+		_ = b.sendJSON(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      id,
+			"error":   map[string]any{"code": -32603, "message": msg},
+		})
+	case hasID && method == "":
+		b.dispatchACP(rpcFrame{
+			JSONRPC: "2.0",
+			ID:      id,
+			Error:   &rpcError{Code: -32001, Message: msg},
+		})
+	default:
+		b.stateMu.Lock()
+		skipLog := b.skipReplayLog
+		b.stateMu.Unlock()
+		if !skipLog {
+			b.appendLog(acpLogEntry{Type: "error", Text: msg})
 		}
 	}
 }
@@ -841,58 +991,56 @@ func (b *acpBridge) handleNotification(f rpcFrame) {
 	switch head.SessionUpdate {
 	case "user_message_chunk":
 		var u struct {
-			MessageID string `json:"messageId"`
-			Content   struct {
-				Type string `json:"type"`
-				Text string `json:"text"`
-			} `json:"content"`
+			MessageID string          `json:"messageId"`
+			Content   acpContentBlock `json:"content"`
 		}
-		if json.Unmarshal(params.Update, &u) == nil && u.Content.Text != "" {
-			b.stateMu.Lock()
-			b.curMsgID = ""
-			b.curThoughtID = ""
-			b.curThoughtRawID = ""
-			b.stateMu.Unlock()
-			if !skipLog {
-				b.appendLog(acpLogEntry{Type: "user", ID: u.MessageID, Text: u.Content.Text})
+		if json.Unmarshal(params.Update, &u) == nil {
+			if rendered := b.renderACPContentBlock(u.Content); rendered != "" {
+				b.stateMu.Lock()
+				b.curMsgID = ""
+				b.curThoughtID = ""
+				b.curThoughtRawID = ""
+				b.stateMu.Unlock()
+				if !skipLog {
+					b.appendLog(acpLogEntry{Type: "user", ID: u.MessageID, Text: rendered})
+				}
 			}
 		}
 
 	case "agent_message_chunk":
 		var u struct {
-			MessageID string `json:"messageId"`
-			Content   struct {
-				Type string `json:"type"`
-				Text string `json:"text"`
-			} `json:"content"`
+			MessageID string          `json:"messageId"`
+			Content   acpContentBlock `json:"content"`
 		}
-		if json.Unmarshal(params.Update, &u) == nil && u.Content.Text != "" {
-			rawID := strings.TrimSpace(u.MessageID)
-			b.stateMu.Lock()
-			b.curThoughtID = ""
-			b.curThoughtRawID = ""
-			var mid string
-			if !skipLog {
-				if rawID != "" {
-					mid = rawID
-					b.curMsgID = ""
-				} else {
-					if b.curMsgID == "" {
-						b.msgSeq++
-						b.curMsgID = fmt.Sprintf("msg-%d-%d", b.turnSeq, b.msgSeq)
-					}
-					mid = b.curMsgID
-				}
-			}
-			b.stateMu.Unlock()
-			if !skipLog {
-				b.appendLog(acpLogEntry{Type: "assistant_chunk", ID: mid, Text: u.Content.Text})
-			}
-			if !replaying {
+		if json.Unmarshal(params.Update, &u) == nil {
+			if rendered := b.renderACPContentBlock(u.Content); rendered != "" {
+				rawID := strings.TrimSpace(u.MessageID)
 				b.stateMu.Lock()
-				b.streamedText = true
+				b.curThoughtID = ""
+				b.curThoughtRawID = ""
+				var mid string
+				if !skipLog {
+					if rawID != "" {
+						mid = rawID
+						b.curMsgID = ""
+					} else {
+						if b.curMsgID == "" {
+							b.msgSeq++
+							b.curMsgID = fmt.Sprintf("msg-%d-%d", b.turnSeq, b.msgSeq)
+						}
+						mid = b.curMsgID
+					}
+				}
 				b.stateMu.Unlock()
-				b.printRaw(u.Content.Text)
+				if !skipLog {
+					b.appendLog(acpLogEntry{Type: "assistant_chunk", ID: mid, Text: rendered})
+				}
+				if !replaying {
+					b.stateMu.Lock()
+					b.streamedText = true
+					b.stateMu.Unlock()
+					b.printRaw(rendered)
+				}
 			}
 		}
 
@@ -990,7 +1138,7 @@ func (b *acpBridge) handleNotification(f rpcFrame) {
 			}
 		}
 		input := formatACPToolInput(u.RawInput)
-		output := extractACPToolOutput(u.RawOutput, u.Content)
+		output := b.extractACPToolOutput(u.RawOutput, u.Content)
 		diff := extractACPToolDiff(u.Content)
 		isErr := strings.EqualFold(u.Status, "failed") || strings.EqualFold(u.Status, "error")
 
@@ -1071,31 +1219,81 @@ func (b *acpBridge) handleNotification(f rpcFrame) {
 	}
 }
 
-func extractACPToolOutput(rawOutput, content json.RawMessage) string {
+type acpContentBlock struct {
+	Type     string `json:"type"`
+	Text     string `json:"text"`
+	MimeType string `json:"mimeType"`
+	Data     string `json:"data"`
+	URI      string `json:"uri"`
+}
+
+func (b *acpBridge) saveACPImageToken(mimeType, b64Data string) string {
+	mimeType = strings.ToLower(strings.TrimSpace(mimeType))
+	if mimeType == "image/jpg" {
+		mimeType = "image/jpeg"
+	}
+	b64Data = strings.TrimSpace(b64Data)
+	if b64Data == "" || len(b64Data) > acpMaxInboundImageB64Bytes {
+		return "[image]"
+	}
+	src := imageSource{Type: "base64", MediaType: mimeType, Data: b64Data}
+	if b != nil && strings.TrimSpace(b.cfg.CollieHome) != "" {
+		dir := filepath.Join(b.cfg.CollieHome, "images")
+		prefix := "~/.collie/images/"
+		if home, err := os.UserHomeDir(); err == nil && filepath.Clean(b.cfg.CollieHome) != filepath.Clean(filepath.Join(home, ".collie")) {
+			prefix = filepath.ToSlash(dir) + "/"
+		}
+		return imageTokenInDir(dir, prefix, src)
+	}
+	return imageToken(src)
+}
+
+func (b *acpBridge) renderACPContentBlock(c acpContentBlock) string {
+	if strings.EqualFold(strings.TrimSpace(c.Type), "image") {
+		if strings.TrimSpace(c.Data) != "" {
+			return b.saveACPImageToken(c.MimeType, c.Data)
+		}
+		if uri := strings.TrimSpace(c.URI); uri != "" {
+			return "[image:" + uri + "]"
+		}
+		return "[image]"
+	}
+	return c.Text
+}
+
+func (b *acpBridge) extractACPToolOutput(rawOutput, content json.RawMessage) string {
 	if s := decodeACPValue(rawOutput); s != "" {
 		return s
 	}
 	var blocks []struct {
-		Type    string          `json:"type"`
-		Text    string          `json:"text"`
-		Path    string          `json:"path"`
-		Content json.RawMessage `json:"content"`
+		Type     string          `json:"type"`
+		Text     string          `json:"text"`
+		MimeType string          `json:"mimeType"`
+		Data     string          `json:"data"`
+		URI      string          `json:"uri"`
+		Path     string          `json:"path"`
+		Content  json.RawMessage `json:"content"`
 	}
 	if json.Unmarshal(content, &blocks) == nil {
 		var parts []string
 		for _, bl := range blocks {
+			if strings.EqualFold(bl.Type, "image") {
+				if tok := b.renderACPContentBlock(acpContentBlock{Type: bl.Type, MimeType: bl.MimeType, Data: bl.Data, URI: bl.URI}); tok != "" {
+					parts = append(parts, tok)
+				}
+				continue
+			}
 			if bl.Text != "" {
 				parts = append(parts, bl.Text)
 				continue
 			}
 			if len(bl.Content) > 0 {
-				var inner struct {
-					Type string `json:"type"`
-					Text string `json:"text"`
-				}
-				if json.Unmarshal(bl.Content, &inner) == nil && inner.Text != "" {
-					parts = append(parts, inner.Text)
-					continue
+				var inner acpContentBlock
+				if json.Unmarshal(bl.Content, &inner) == nil {
+					if rendered := b.renderACPContentBlock(inner); rendered != "" {
+						parts = append(parts, rendered)
+						continue
+					}
 				}
 				if s := decodeACPValue(bl.Content); s != "" {
 					parts = append(parts, s)
@@ -1111,6 +1309,11 @@ func extractACPToolOutput(rawOutput, content json.RawMessage) string {
 		}
 	}
 	return ""
+}
+
+func extractACPToolOutput(rawOutput, content json.RawMessage) string {
+	var zero *acpBridge
+	return zero.extractACPToolOutput(rawOutput, content)
 }
 
 func extractACPToolDiff(content json.RawMessage) string {
@@ -1428,9 +1631,7 @@ func (b *acpBridge) executePrompt(ctx context.Context, text string) {
 
 	resRaw, err := b.callACP(ctx, "session/prompt", map[string]any{
 		"sessionId": sid,
-		"prompt": []map[string]any{
-			{"type": "text", "text": text},
-		},
+		"prompt":    b.buildPromptBlocks(text),
 	})
 
 	b.stateMu.Lock()
@@ -1639,11 +1840,171 @@ func (b *acpBridge) reportRelease() {
 // ACP capability objects are empty objects today; pointers distinguish
 // advertising support ({}) from omitting it or returning null.
 type acpAgentCapabilities struct {
-	LoadSession         bool `json:"loadSession"`
+	LoadSession        bool `json:"loadSession"`
+	PromptCapabilities struct {
+		Image           bool `json:"image"`
+		Audio           bool `json:"audio"`
+		EmbeddedContext bool `json:"embeddedContext"`
+	} `json:"promptCapabilities"`
 	SessionCapabilities struct {
 		Resume *struct{} `json:"resume"`
 		Close  *struct{} `json:"close"`
 	} `json:"sessionCapabilities"`
+}
+
+var (
+	acpPromptImgTokenRe   = regexp.MustCompile(`(?i)\[image:([^\[\]\r\n]+)\]`)
+	acpPromptMdImgRe      = regexp.MustCompile(`!\[[^\]\r\n]*\]\(([^()\r\n]+)\)`)
+	acpPromptQuoteAttRe   = regexp.MustCompile(`\[引用前文附件：([^\[\]\r\n]+)\]`)
+	acpPromptAttachHdrs   = []string{"附件：\n", "附件:\n", "Attached files:\n", "Attached file:\n"}
+	acpSupportedImageMIME = map[string]bool{
+		"image/png":  true,
+		"image/jpeg": true,
+		"image/gif":  true,
+		"image/webp": true,
+	}
+)
+
+func extractACPPromptImagePaths(text string) []string {
+	var out []string
+	seen := map[string]bool{}
+	add := func(raw string) {
+		p := strings.TrimSpace(raw)
+		p = strings.Trim(p, `"'<>`)
+		if p == "" || seen[p] {
+			return
+		}
+		low := strings.ToLower(p)
+		if strings.HasPrefix(low, "http://") || strings.HasPrefix(low, "https://") || strings.HasPrefix(low, "data:") {
+			return
+		}
+		seen[p] = true
+		out = append(out, p)
+	}
+	for _, m := range acpPromptImgTokenRe.FindAllStringSubmatch(text, -1) {
+		if len(m) > 1 {
+			add(m[1])
+		}
+	}
+	for _, m := range acpPromptMdImgRe.FindAllStringSubmatch(text, -1) {
+		if len(m) > 1 {
+			add(m[1])
+		}
+	}
+	for _, m := range acpPromptQuoteAttRe.FindAllStringSubmatch(text, -1) {
+		if len(m) > 1 {
+			for _, part := range strings.Split(m[1], ",") {
+				add(part)
+			}
+		}
+	}
+	norm := strings.ReplaceAll(text, "\r\n", "\n")
+	for _, hdr := range acpPromptAttachHdrs {
+		rest := norm
+		for {
+			idx := strings.Index(rest, hdr)
+			if idx < 0 {
+				break
+			}
+			after := rest[idx+len(hdr):]
+			for _, line := range strings.Split(after, "\n") {
+				trimmed := strings.TrimSpace(line)
+				if trimmed == "" {
+					break
+				}
+				trimmed = strings.TrimPrefix(trimmed, "- ")
+				trimmed = strings.TrimPrefix(trimmed, "• ")
+				trimmed = strings.TrimSpace(trimmed)
+				if strings.HasPrefix(trimmed, "/") || strings.HasPrefix(trimmed, "~/") {
+					add(trimmed)
+				} else {
+					break
+				}
+			}
+			rest = after
+		}
+	}
+	return out
+}
+
+func resolveACPLocalPath(raw, cwd, home, collieHome string) string {
+	p := strings.TrimSpace(raw)
+	if p == "" {
+		return ""
+	}
+	if strings.HasPrefix(p, "~/.collie/") && strings.TrimSpace(collieHome) != "" {
+		return filepath.Clean(filepath.Join(collieHome, filepath.FromSlash(strings.TrimPrefix(p, "~/.collie/"))))
+	}
+	if strings.HasPrefix(p, "~/") {
+		if home == "" {
+			home, _ = os.UserHomeDir()
+		}
+		if home == "" {
+			return ""
+		}
+		return filepath.Clean(filepath.Join(home, filepath.FromSlash(p[2:])))
+	}
+	if filepath.IsAbs(p) {
+		return filepath.Clean(p)
+	}
+	if cwd != "" {
+		return filepath.Clean(filepath.Join(cwd, filepath.FromSlash(p)))
+	}
+	return ""
+}
+
+func buildACPPromptBlocks(text, cwd, home, collieHome string, supportsImage bool) []map[string]any {
+	blocks := []map[string]any{
+		{"type": "text", "text": text},
+	}
+	if !supportsImage {
+		return blocks
+	}
+	paths := extractACPPromptImagePaths(text)
+	if len(paths) == 0 {
+		return blocks
+	}
+	seenResolved := map[string]bool{}
+	totalBytes := 0
+	added := 0
+	for _, raw := range paths {
+		if added >= acpMaxPromptImages {
+			break
+		}
+		resolved := resolveACPLocalPath(raw, cwd, home, collieHome)
+		if resolved == "" || seenResolved[resolved] {
+			continue
+		}
+		seenResolved[resolved] = true
+		fi, err := os.Stat(resolved)
+		if err != nil || !fi.Mode().IsRegular() || fi.Size() <= 0 || fi.Size() > acpMaxPromptImageBytes {
+			continue
+		}
+		if int64(totalBytes)+fi.Size() > acpMaxPromptImageTotalBytes {
+			continue
+		}
+		data, err := os.ReadFile(resolved)
+		if err != nil || len(data) == 0 || len(data) > acpMaxPromptImageBytes || totalBytes+len(data) > acpMaxPromptImageTotalBytes {
+			continue
+		}
+		mimeType := http.DetectContentType(data)
+		if !acpSupportedImageMIME[mimeType] {
+			continue
+		}
+		totalBytes += len(data)
+		added++
+		blocks = append(blocks, map[string]any{
+			"type":     "image",
+			"mimeType": mimeType,
+			"data":     base64.StdEncoding.EncodeToString(data),
+		})
+	}
+	return blocks
+}
+
+func (b *acpBridge) buildPromptBlocks(text string) []map[string]any {
+	home, _ := os.UserHomeDir()
+	return buildACPPromptBlocks(text, b.cfg.Cwd, home, b.cfg.CollieHome, b.caps.PromptCapabilities.Image)
 }
 
 type acpConfigChoice struct {

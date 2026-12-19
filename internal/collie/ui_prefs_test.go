@@ -251,7 +251,7 @@ func TestUIPrefsAPIWhitelistValidationAndPersistence(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &legacy); err != nil {
 		t.Fatal(err)
 	}
-	if legacy.Settings.ReplyChars != 200 || legacy.Settings.NotifyLevel != "quiet" {
+	if legacy.Settings.ReplyChars != 0 || legacy.Settings.NotifyLevel != "quiet" {
 		t.Fatalf("legacy POST no longer replaces ordinary settings: %+v", legacy.Settings)
 	}
 	rec = doReq(http.MethodGet, "/api/ui-prefs", "", s.token)

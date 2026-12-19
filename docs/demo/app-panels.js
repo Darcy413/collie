@@ -8892,7 +8892,7 @@ window.__collieRegisterPanels = function(__H) {
         worker_model: readModel(form.worker_model, base.worker_model),
         worker_effort: readEffort(form.worker_effort, base.worker_effort),
         worker_machine: form.worker_machine ? form.worker_machine.value : (base.worker_machine || ""),
-        reply_chars: readNum(form.reply_chars, base.reply_chars || 200, 40),
+        reply_chars: readNum(form.reply_chars, base.reply_chars || 0, 0),
         stall_minutes: readNum(form.stall_minutes, base.stall_minutes || 0, 0),
         rotate_pct: Number(form.rotate_pct.value),
         dream_at: form.dream_at.value,
@@ -9049,7 +9049,7 @@ window.__collieRegisterPanels = function(__H) {
       if (!el) continue;
       el.addEventListener("input", () => saver.schedule(500));
       el.addEventListener("blur", () => {
-        if (name === "reply_chars" && (!el.value.trim() || Number(el.value) < 40)) el.value = "200";
+        if (name === "reply_chars" && (!el.value.trim() || Number(el.value) < 0)) el.value = "0";
         if (name === "stall_minutes" && (!el.value.trim() || Number(el.value) < 0)) el.value = "0";
         saver.flush();
       });
@@ -9335,7 +9335,7 @@ window.__collieRegisterPanels = function(__H) {
       <section class="card set-sec">
         <header><h4>${esc(tx("set.otherTitle", "其他"))}</h4></header>
         <div class="set-grid">
-          <label>${esc(tx("set.replyChars", "聊天回复长度"))}<input name="reply_chars" type="number" min="40" step="20" value="${s.reply_chars || 200}"><small>${esc(tx("set.replyCharsHelp", "平时每条回复的大致字数，要求详述时会自动写长"))}</small></label>
+          <label>${esc(tx("set.replyChars", "聊天回复长度"))}<input name="reply_chars" type="number" min="0" step="20" value="${s.reply_chars > 0 ? s.reply_chars : 0}"><small>${esc(tx("set.replyCharsHelp", "0 表示不设字数硬上限（默认简洁，要求详述时自动展开）"))}</small></label>
           <label>${esc(tx("set.stallMins", "多久没进展算卡住"))}<input name="stall_minutes" type="number" min="0" value="${s.stall_minutes}"><small>${esc(tx("set.stallMinsHelp", "分钟；0 表示不检查"))}</small></label>
           <label class="span2">${esc(tx("set.defaultWebPluginLabel", "默认 Web 插件首页"))}<select name="default_web_plugin" data-title="${esc(tx("set.defaultWebPluginLabel", "默认 Web 插件首页"))}">${settingsDefaultWebPluginOptsHTML(s.default_web_plugin)}</select><small>${tx("set.defaultWebPluginHelpHtml", "已登录访问 <code>/</code> 时自动跳转至所选插件；选为默认首页会在 Hub 启动时自动拉起该服务；插件停止或不可达时自动回退原生界面，随时可访问 <code>/?native=1</code> 直达原生首页。")}</small></label>
         </div>
