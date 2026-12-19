@@ -139,16 +139,16 @@ func TestFinishDreamSilentDiskOnlyAndDaytimeSkillCard(t *testing.T) {
 	}
 }
 
-func TestMemoryUpFrontSplitAnd10KBBudget(t *testing.T) {
+func TestMemoryUpFrontSplitAnd24KBBudget(t *testing.T) {
 	t.Parallel()
 	sp, _, call := newPendingTestEnv(t)
 	sp.bin = "collie"
 
-	if upFrontBudget != 10<<10 {
-		t.Fatalf("upFrontBudget = %d, want %d (10 KB)", upFrontBudget, 10<<10)
+	if upFrontBudget != 24<<10 {
+		t.Fatalf("upFrontBudget = %d, want %d (24 KB)", upFrontBudget, 24<<10)
 	}
 
-	// Verify routerDoc and dreamPrompt carry 10 KB budget, have no hardcoded "6 KB",
+	// Verify routerDoc and dreamPrompt carry 24 KB budget, have no hardcoded "6 KB",
 	// and dreamPrompt explicitly allows removing recurring items covered by active timers + notes/.
 	if err := sp.writeRouterFiles(); err != nil {
 		t.Fatal(err)
@@ -158,7 +158,7 @@ func TestMemoryUpFrontSplitAnd10KBBudget(t *testing.T) {
 		t.Fatal(err)
 	}
 	routerStr := string(routerBytes)
-	if !strings.Contains(routerStr, "~10 KB") || strings.Contains(routerStr, "6 KB") {
+	if !strings.Contains(routerStr, "~24 KB") || strings.Contains(routerStr, "~6 KB") {
 		t.Fatalf("ROUTER.md budget text unexpected:\n%s", routerStr)
 	}
 	if !strings.Contains(routerStr, "schedules -> timer + `notes/`") ||
@@ -193,8 +193,8 @@ func TestMemoryUpFrontSplitAnd10KBBudget(t *testing.T) {
 			t.Fatalf("mirror %s readlink = (%q, %v), want relative symlink to ROUTER.md", mirror, target, err)
 		}
 	}
-	renderedDream := strings.ReplaceAll(dreamPrompt, "{{BUDGET}}", "10")
-	if !strings.Contains(renderedDream, "~10 KB") || strings.Contains(renderedDream, "6 KB") {
+	renderedDream := strings.ReplaceAll(dreamPrompt, "{{BUDGET}}", "24")
+	if !strings.Contains(renderedDream, "~24 KB") || strings.Contains(renderedDream, "~6 KB") {
 		t.Fatalf("dreamPrompt budget text unexpected:\n%s", renderedDream)
 	}
 	if !strings.Contains(dreamPrompt, "Deduplicate against active timers with notes") {
@@ -216,16 +216,16 @@ func TestMemoryUpFrontSplitAnd10KBBudget(t *testing.T) {
 		t.Fatalf("dreamPrompt must not mandate rigid Area-Task format:\n%s", dreamPrompt)
 	}
 
-	// Seed controllable up-front files (~5.5 KB) + large hub-written messages.md (~6 KB)
+	// Seed controllable up-front files (~15 KB) + large hub-written messages.md (~12 KB)
 	// + non-upfront notes/topic.md & tasks/done/old.md (~8 KB).
 	memDir := sp.memDir()
-	insBody := "# 指令\n" + strings.Repeat("中文规则测试行\n", 120)         // ~2.6 KB
-	idxBody := "# 笔记索引\n" + strings.Repeat("- topic.md：说明\n", 60)  // ~1.5 KB
-	taskBody := "# 进行中任务\n" + strings.Repeat("步骤详情\n", 90)         // ~1.2 KB
+	insBody := "# 指令\n" + strings.Repeat("中文规则测试行\n", 450)         // ~10 KB (now well under 24 KB!)
+	idxBody := "# 笔记索引\n" + strings.Repeat("- topic.md：说明\n", 180) // ~4.5 KB
+	taskBody := "# 进行中任务\n" + strings.Repeat("步骤详情\n", 150)        // ~2.0 KB (now well under 4 KB!)
 	doneBody := "# 已归档任务\n" + strings.Repeat("历史记录\n", 300)        // not counted in upFront
 	noteBody := "# 专题笔记\n" + strings.Repeat("长篇复盘经验\n", 300)       // not counted in upFront
 	okrBody := "# OKR\n" + strings.Repeat("- [ ] 阶段目标与里程碑\n", 200) // on-demand: not counted in upFront
-	msgBody := "# 近期消息\n" + strings.Repeat("- 11-24 08:00 [chat:main] 最近回复内容\n", 160)
+	msgBody := "# 近期消息\n" + strings.Repeat("- 11-24 08:00 [chat:main] 最近回复内容\n", 320)
 
 	mustWrite := func(rel, content string) int64 {
 		p := filepath.Join(memDir, rel)
@@ -274,34 +274,34 @@ func TestMemoryUpFrontSplitAnd10KBBudget(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &apiOut); err != nil {
 		t.Fatal(err)
 	}
-	if apiOut.UpFront != wantUpFront || apiOut.Messages != wantMsgs || apiOut.Loaded != wantUpFront+wantMsgs || apiOut.Budget != 10<<10 {
+	if apiOut.UpFront != wantUpFront || apiOut.Messages != wantMsgs || apiOut.Loaded != wantUpFront+wantMsgs || apiOut.Budget != 24<<10 {
 		t.Fatalf("/api/super/memory = %+v, want up_front=%d messages=%d loaded=%d budget=%d",
-			apiOut, wantUpFront, wantMsgs, wantUpFront+wantMsgs, 10<<10)
+			apiOut, wantUpFront, wantMsgs, wantUpFront+wantMsgs, 24<<10)
 	}
-	// Even though loaded (up_front + messages) > 10 KB, up_front itself is well under 10 KB!
+	// Even though loaded (up_front + messages) > 24 KB, up_front itself is well under 24 KB!
 	if apiOut.Loaded <= apiOut.Budget || apiOut.UpFront >= apiOut.Budget {
 		t.Fatalf("expected loaded (%d) > budget (%d) while up_front (%d) < budget", apiOut.Loaded, apiOut.Budget, apiOut.UpFront)
 	}
 
 	// sessionStart stays clean (no cold-start memory-size nags; nightly dream handles slimming),
 	// while auditMemoryBudget() accurately tracks oversized tasks and up-front budget violations.
-	if s := sp.sessionStart(); strings.Contains(s, "over the ~10 KB budget") || strings.Contains(s, "Oversized memory files") {
+	if s := sp.sessionStart(); strings.Contains(s, "over the ~24 KB budget") || strings.Contains(s, "Oversized memory files") {
 		t.Fatalf("unexpected sessionStart warning within budget:\n%s", s)
 	}
-	mustWrite("tasks/huge.md", strings.Repeat("超长活跃任务内容\n", 100)) // ~2.5 KB > 1.5 KB
+	mustWrite("tasks/huge.md", strings.Repeat("超长活跃任务内容\n", 200)) // ~5 KB > 4 KB
 	rep := sp.auditMemoryBudget()
 	if rep.UpFrontBytes > rep.UpFrontLimit || !strings.Contains(rep.formatOversized(), "tasks/huge.md") {
 		t.Fatalf("auditMemoryBudget() = %+v, want oversized tasks/huge.md without upFront bloat", rep)
 	}
-	if s := sp.sessionStart(); strings.Contains(s, "Oversized memory files") || strings.Contains(s, "over the ~10 KB budget") {
+	if s := sp.sessionStart(); strings.Contains(s, "Oversized memory files") || strings.Contains(s, "over the ~24 KB budget") {
 		t.Fatalf("sessionStart must not inject cold-start oversized nag:\n%s", s)
 	}
-	mustWrite("instructions.md", "# 指令\n"+strings.Repeat("中文规则测试行\n", 450)) // >10 KB
+	mustWrite("instructions.md", "# 指令\n"+strings.Repeat("中文规则测试行\n", 1200)) // >24 KB
 	repOver := sp.auditMemoryBudget()
 	if repOver.UpFrontBytes <= repOver.UpFrontLimit || !strings.Contains(repOver.formatUpFrontBreakdown(), "instructions.md") {
 		t.Fatalf("auditMemoryBudget() over budget = %+v, want UpFrontBytes > UpFrontLimit naming instructions.md", repOver)
 	}
-	if s := sp.sessionStart(); strings.Contains(s, "bring them to ~10 KB") || strings.Contains(s, "over the ~10 KB budget") {
+	if s := sp.sessionStart(); strings.Contains(s, "bring them to ~24 KB") || strings.Contains(s, "over the ~24 KB budget") {
 		t.Fatalf("sessionStart must not inject cold-start up-front budget nag:\n%s", s)
 	}
 }

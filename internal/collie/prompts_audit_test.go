@@ -92,7 +92,8 @@ func TestCLITimerAddAndReorderKnownFlagsFirst(t *testing.T) {
 func TestDeliverSpillPreservesGuardrailsAndWorkerBrief(t *testing.T) {
 	t.Parallel()
 
-	// 1. GitForge advise event with 1200-rune body: 700-rune spill keeps guardrail, thread, and forge comment command intact.
+	// 1. GitForge advise event: normal clipped PR body stays inline under the 2000-rune default spill threshold
+	//    with guardrail/thread/command intact, and oversized (>2000 runes) payloads spill cleanly without cutting guardrails.
 	sp, mgr, adapter, _ := newTestForgeEnv(t, &stubForgeProvider{name: "mockforge"})
 	sp.bin = "/opt/bin/collie"
 	sink := &managerSink{mgr: mgr, kind: "mockforge"}
@@ -116,10 +117,22 @@ func TestDeliverSpillPreservesGuardrailsAndWorkerBrief(t *testing.T) {
 		"严禁未经人类确认",
 		"mockforge:octo/collie#88",
 		`/opt/bin/collie forge comment --thread mockforge:octo/collie#88 --confirm`,
-		"[spilled; run `/opt/bin/collie show " + forgeTrig.ID + "`]",
 	} {
 		if !strings.Contains(deliveredForge, want) {
 			t.Fatalf("delivered GitForge prompt missing %q:\n%s", want, deliveredForge)
+		}
+	}
+	oversizedForgeTrig := *forgeTrig
+	oversizedForgeTrig.Text = forgeTrig.Text + "\n" + strings.Repeat("补充超长日志详情行。", 220)
+	deliveredOversizedForge := formatDeliverPrompt(routerName, false, "", 200, sp.cliBin(), []*Trigger{&oversizedForgeTrig})
+	for _, want := range []string{
+		"严禁未经人类确认",
+		"mockforge:octo/collie#88",
+		`/opt/bin/collie forge comment --thread mockforge:octo/collie#88 --confirm`,
+		"[spilled; run `/opt/bin/collie show " + forgeTrig.ID + "`]",
+	} {
+		if !strings.Contains(deliveredOversizedForge, want) {
+			t.Fatalf("delivered oversized GitForge prompt missing %q:\n%s", want, deliveredOversizedForge)
 		}
 	}
 
@@ -180,10 +193,10 @@ func TestDeliverSpillPreservesGuardrailsAndWorkerBrief(t *testing.T) {
 		t.Fatalf("worker brief must lead with the task body:\n%s", deliveredWk)
 	}
 
-	// 4. Oversized worker brief (>6500 runes) spills only the task body with
+	// 4. Oversized worker brief (>12000 runes) spills only the task body with
 	// the target bin while preserving the trailing collaboration footer
 	// (report / BLOCKED notes) after the spill note.
-	wHuge := &Worker{Name: "wk-huge", Thread: mainThread, Task: strings.Repeat("Very long specification line.\n", 260)}
+	wHuge := &Worker{Name: "wk-huge", Thread: mainThread, Task: strings.Repeat("Very long specification line.\n", 450)}
 	hugeBrief := workerBrief("/remote/bin/collie", wHuge)
 	wkHugeTrig := &Trigger{ID: "t78", Source: "system", Thread: mainThread, From: routerName, Text: hugeBrief, At: time.Now()}
 	deliveredHuge := formatDeliverPrompt("wk-huge", false, "", 200, "/remote/bin/collie", []*Trigger{wkHugeTrig})

@@ -83,10 +83,37 @@ const (
 	defaultBypassBlockedGrace   = 28 * time.Second
 	defaultPostReportCloseGrace = 12 * time.Second
 
-	postReportToolSkewMs     = 1500
-	postReportReportLookback = 5000
-	postReportLongToolMs     = 5000
+	postReportToolSkewMs      = 1500
+	postReportReportLookback  = 5000
+	postReportLongToolMs      = 5000
+	workerTurnSummaryMaxRunes = 16000
 )
+
+// clipWorkerTurnSummary preserves up to workerTurnSummaryMaxRunes runes of a
+// worker's final assistant reply verbatim so router deliveries (inline up to
+// routerInlineDeliverSpillRunes, full via `collie show <trigger-id>`) never
+// suffer pointerless hard truncation. Only genuinely huge outputs beyond the
+// cap are trimmed on a UTF-8 rune boundary with an explicit recovery pointer.
+func clipWorkerTurnSummary(raw, workerName, bin, transcriptPath string) string {
+	text := strings.TrimSpace(strings.ToValidUTF8(raw, "\ufffd"))
+	runes := []rune(text)
+	if len(runes) <= workerTurnSummaryMaxRunes {
+		return text
+	}
+	bin = orStr(strings.TrimSpace(bin), "collie")
+	head := strings.TrimRight(string(runes[:workerTurnSummaryMaxRunes]), " \t\r\n")
+	var ptrs []string
+	if p := strings.TrimSpace(transcriptPath); p != "" {
+		ptrs = append(ptrs, "transcript: "+p)
+	}
+	if name := strings.TrimSpace(workerName); name != "" {
+		ptrs = append(ptrs, fmt.Sprintf("run `%s show --screen %s`", bin, name))
+	}
+	if len(ptrs) == 0 {
+		return fmt.Sprintf("%s … [truncated at %d/%d runes]", head, workerTurnSummaryMaxRunes, len(runes))
+	}
+	return fmt.Sprintf("%s … [truncated at %d/%d runes; %s]", head, workerTurnSummaryMaxRunes, len(runes), strings.Join(ptrs, " or "))
+}
 
 func (sp *Super) bypassBlockedGrace() time.Duration {
 	if sp != nil && sp.bypassBlockedGraceOverride > 0 {
@@ -1334,6 +1361,7 @@ func (sp *Super) inspectWorkerTurnOutcome(ctx context.Context, w *Worker, base w
 		}
 		return workerTurnOutcome{summary: "(no output captured)"}
 	}
+	bin := sp.cliBin()
 	if !base.active() && !turnAt.IsZero() && sp.s.resolveTranscriptKind(w.Kind) == "claude" {
 		// Direct input and monitor notifications can start a Claude turn
 		// without a Collie delivery. Use the observed turn as its lower bound.
@@ -1420,7 +1448,7 @@ func (sp *Super) inspectWorkerTurnOutcome(ctx context.Context, w *Worker, base w
 					},
 				}
 				if out.Text != "" {
-					res.summary = clip(out.Text, 1200)
+					res.summary = clipWorkerTurnSummary(out.Text, w.Name, bin, "")
 					res.foundNew = true
 				}
 				return res
@@ -1483,7 +1511,7 @@ func (sp *Super) inspectWorkerTurnOutcome(ctx context.Context, w *Worker, base w
 					activity:           act,
 				}
 				if ok {
-					res.summary = clip(txt, 1200)
+					res.summary = clipWorkerTurnSummary(txt, w.Name, bin, tr.path)
 					res.foundNew = true
 					res.newTurnID = tid
 					res.newAssistantAt = sat

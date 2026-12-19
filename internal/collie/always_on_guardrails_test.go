@@ -68,7 +68,7 @@ func TestTasksIndexGenerationUpFrontAndExclusions(t *testing.T) {
 	)
 	sp.mu.Unlock()
 
-	longGoal := "将 OAuth2 刷新令牌升级为 PKCE 强绑定机制并覆盖桌面与移动端双通道自动轮换场景验证 | 含边界回归与灰度开关兜底超六十字符裁剪测试"
+	longGoal := "将 OAuth2 刷新令牌升级为 PKCE 强绑定机制并覆盖桌面与移动端双通道自动轮换场景验证 | " + strings.Repeat("含边界回归与灰度开关兜底验证", 8)
 	task1 := strings.Join([]string{
 		"# OAuth Upgrade",
 		"- **Goal**: " + longGoal,
@@ -105,7 +105,7 @@ func TestTasksIndexGenerationUpFrontAndExclusions(t *testing.T) {
 		t.Fatalf("expected 2 index rows, got %d:\n%s", len(rows), idxText)
 	}
 
-	// Row 1: oauth-pkce -> Goal strictly <= 60 runes, '|' inside fields sanitized to '/',
+	// Row 1: oauth-pkce -> Goal strictly <= 120 runes, '|' inside fields sanitized to '/',
 	// live worker:wk-oauth & enabled timer:m42 captured, ended wk-dead & disabled m99 omitted.
 	cols1 := strings.Split(rows[0], " | ")
 	if len(cols1) != 4 {
@@ -114,8 +114,8 @@ func TestTasksIndexGenerationUpFrontAndExclusions(t *testing.T) {
 	if cols1[0] != "oauth-pkce" {
 		t.Fatalf("row 0 slug = %q, want oauth-pkce", cols1[0])
 	}
-	if nRunes := utf8.RuneCountInString(cols1[1]); nRunes > 60 || !strings.HasSuffix(cols1[1], "…") {
-		t.Fatalf("row 0 goal runes = %d (want <=60 with ellipsis): %q", nRunes, cols1[1])
+	if nRunes := utf8.RuneCountInString(cols1[1]); nRunes > taskIndexGoalRunes || !strings.HasSuffix(cols1[1], "…") {
+		t.Fatalf("row 0 goal runes = %d (want <=%d with ellipsis): %q", nRunes, taskIndexGoalRunes, cols1[1])
 	}
 	if !strings.Contains(cols1[2], "worker:wk-oauth") || !strings.Contains(cols1[2], "timer:m42") {
 		t.Fatalf("row 0 pointers missing live worker/timer: %q", cols1[2])
@@ -197,7 +197,7 @@ func TestPromptsRulesAndMemoryVolumeGuardrails(t *testing.T) {
 		"tasks/index.md",
 		"`tasks/`: skip one-off single-worker jobs",
 		"`collie list`",
-		"<=1KB",
+		"<=4KB",
 		"tasks/<slug>.md",
 		"`notes/<topic>.md`/`okr.md`",
 		"--confirm=TOKEN",
@@ -226,9 +226,9 @@ func TestPromptsRulesAndMemoryVolumeGuardrails(t *testing.T) {
 	}
 
 	// 3) dreamPrompt contract: lean tasks & hygiene strictly in dreams/ (never in memory/tasks/).
-	dp := renderDreamPrompt("2026-12-04-0400", "collie", 10, "", false)
+	dp := renderDreamPrompt("2026-12-04-0400", "collie", upFrontBudget>>10, "", false)
 	for _, want := range []string{
-		"Slim open tasks over 1.5 KB to at most 1 KB",
+		"Slim open tasks over 4 KB to at most 3 KB",
 		"notes/archive/<topic>-history.md",
 		"Record hygiene in `dreams/2026-12-04-0400.md`",
 	} {
@@ -252,15 +252,15 @@ func TestPromptsRulesAndMemoryVolumeGuardrails(t *testing.T) {
 		}
 	}
 	// Seed oversized open task (name intentionally contains "todo-error" to verify dreamAttentionLines skips stats line!)
-	// and oversized main note (>10 KB), while archive note >10 KB is ignored.
-	mustWrite("instructions.md", "# Rules\n"+strings.Repeat("- concise standing rule line for testing\n", 260)) // >10 KB
-	mustWrite("tasks/todo-error-oversized.md", "# Oversized Task\n"+strings.Repeat("step log line\n", 140))     // >1.5 KB
-	mustWrite("notes/big-topic.md", "# Big Note\n"+strings.Repeat("active reference line\n", 520))              // >10 KB
-	mustWrite("notes/archive/big-topic-history.md", "# Cold History\n"+strings.Repeat("old run\n", 2000))       // >10 KB allowed in archive/
+	// and oversized main note (>16 KB), while archive note >16 KB is ignored.
+	mustWrite("instructions.md", "# Rules\n"+strings.Repeat("- concise standing rule line for testing\n", 620)) // >24 KB
+	mustWrite("tasks/todo-error-oversized.md", "# Oversized Task\n"+strings.Repeat("step log line\n", 320))     // >4 KB
+	mustWrite("notes/big-topic.md", "# Big Note\n"+strings.Repeat("active reference line\n", 800))              // >16 KB
+	mustWrite("notes/archive/big-topic-history.md", "# Cold History\n"+strings.Repeat("old run\n", 2500))       // >16 KB allowed in archive/
 
 	rep := sp.auditMemoryBudget()
 	if !rep.HasViolations() || rep.UpFrontBytes <= upFrontBudget {
-		t.Fatalf("expected up-front violation (>10 KB), got %+v", rep)
+		t.Fatalf("expected up-front violation (>24 KB), got %+v", rep)
 	}
 	if len(rep.Oversized) != 2 {
 		t.Fatalf("expected exactly 2 oversized files (1 task + 1 top-level note, archive excluded), got %+v", rep.Oversized)
@@ -268,7 +268,7 @@ func TestPromptsRulesAndMemoryVolumeGuardrails(t *testing.T) {
 
 	// sessionStart stays clean (no cold-start memory-size nag; dream handles slimming).
 	startPreamble := sp.sessionStart()
-	for _, banned := range []string{"over the ~10 KB budget", "Oversized memory files:", "big-topic-history.md"} {
+	for _, banned := range []string{"over the ~24 KB budget", "Oversized memory files:", "big-topic-history.md"} {
 		if strings.Contains(startPreamble, banned) {
 			t.Fatalf("sessionStart must not inject cold-start memory-size nag %q:\n%s", banned, startPreamble)
 		}

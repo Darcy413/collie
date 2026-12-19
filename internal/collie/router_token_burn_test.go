@@ -180,23 +180,33 @@ func TestWriteRouterFilesSingleEngineMirrorAndStaleCleanup(t *testing.T) {
 func TestRouterRotationAbsoluteTokenCapAndIdleColdCache(t *testing.T) {
 	t.Parallel()
 
-	t.Run("shouldRotateForSize enforces min(RotatePct, 250K tokens)", func(t *testing.T) {
+	t.Run("shouldRotateForSize scales dynamically with model window and rotatePct", func(t *testing.T) {
 		t.Parallel()
-		// 1M window: 150K and 249K stay; 250K (25%) rotates via absolute cap instead of waiting for 750K.
+		// 1M window: 150K, 250K, and 749K stay; 750K (75%) rotates dynamically without a 250K ceiling.
 		if ok, _ := shouldRotateForSize(ctxUsage{Used: 150000, Window: 1000000}, defaultRotatePct); ok {
-			t.Fatal("150K/1M must not rotate yet under 250K cap")
+			t.Fatal("150K/1M must not rotate under dynamic 75% threshold")
 		}
-		if ok, _ := shouldRotateForSize(ctxUsage{Used: 249000, Window: 1000000}, defaultRotatePct); ok {
-			t.Fatal("249K/1M should not rotate yet")
+		if ok, _ := shouldRotateForSize(ctxUsage{Used: 250000, Window: 1000000}, defaultRotatePct); ok {
+			t.Fatal("250K/1M must not rotate prematurely without a 250K cap")
 		}
-		if ok, why := shouldRotateForSize(ctxUsage{Used: 250000, Window: 1000000}, defaultRotatePct); !ok || why != "tokens" {
-			t.Fatalf("250K/1M = (%v, %q), want (true, tokens)", ok, why)
+		if ok, _ := shouldRotateForSize(ctxUsage{Used: 749999, Window: 1000000}, defaultRotatePct); ok {
+			t.Fatal("749999/1M should not rotate yet")
 		}
-		// 512K window: 250K (48%) rotates via absolute cap.
-		if ok, why := shouldRotateForSize(ctxUsage{Used: 250000, Window: 512000}, defaultRotatePct); !ok || why != "tokens" {
-			t.Fatalf("250K/512K = (%v, %q), want (true, tokens)", ok, why)
+		if ok, why := shouldRotateForSize(ctxUsage{Used: 750000, Window: 1000000}, defaultRotatePct); !ok || why != "pct" {
+			t.Fatalf("750K/1M = (%v, %q), want (true, pct)", ok, why)
 		}
-		// 200K window: 150K (75%) rotates via default pct before reaching 250K; explicit 60% rotates at 120K.
+		// 512K window: 250K stays; 384K (75%) rotates via pct.
+		if ok, _ := shouldRotateForSize(ctxUsage{Used: 250000, Window: 512000}, defaultRotatePct); ok {
+			t.Fatal("250K/512K must not rotate prematurely")
+		}
+		if ok, why := shouldRotateForSize(ctxUsage{Used: 384000, Window: 512000}, defaultRotatePct); !ok || why != "pct" {
+			t.Fatalf("384K/512K = (%v, %q), want (true, pct)", ok, why)
+		}
+		// 400K window: 300K (75%) rotates via pct.
+		if ok, why := shouldRotateForSize(ctxUsage{Used: 300000, Window: 400000}, defaultRotatePct); !ok || why != "pct" {
+			t.Fatalf("300K/400K = (%v, %q), want (true, pct)", ok, why)
+		}
+		// 200K window: 150K (75%) rotates via default pct; explicit 60% rotates at 120K.
 		if ok, _ := shouldRotateForSize(ctxUsage{Used: 149000, Window: 200000}, defaultRotatePct); ok {
 			t.Fatal("149K/200K should not rotate at default 75%")
 		}
@@ -206,17 +216,24 @@ func TestRouterRotationAbsoluteTokenCapAndIdleColdCache(t *testing.T) {
 		if ok, why := shouldRotateForSize(ctxUsage{Used: 120000, Window: 200000}, 60); !ok || why != "pct" {
 			t.Fatalf("120K/200K at explicit 60%% = (%v, %q), want (true, pct)", ok, why)
 		}
-		// 128K window: 96K (75%) rotates via pct before reaching 250K.
+		// 128K window: 96K (75%) rotates via pct.
 		if ok, why := shouldRotateForSize(ctxUsage{Used: 96000, Window: 128000}, defaultRotatePct); !ok || why != "pct" {
 			t.Fatalf("96K/128K = (%v, %q), want (true, pct)", ok, why)
 		}
+		// Unknown window fallback: 200K * rotatePct (150K at 75%).
+		if ok, _ := shouldRotateForSize(ctxUsage{Used: 149999}, defaultRotatePct); ok {
+			t.Fatal("149999/unknown should not rotate before fallback")
+		}
+		if ok, why := shouldRotateForSize(ctxUsage{Used: 150000}, defaultRotatePct); !ok || why != "tokens" {
+			t.Fatalf("150K/unknown = (%v, %q), want (true, tokens)", ok, why)
+		}
 		// Disabled rotation (rotatePct == 0) never rotates.
-		if ok, _ := shouldRotateForSize(ctxUsage{Used: 350000, Window: 1000000}, 0); ok {
+		if ok, _ := shouldRotateForSize(ctxUsage{Used: 900000, Window: 1000000}, 0); ok {
 			t.Fatal("disabled rotation must not rotate")
 		}
 	})
 
-	t.Run("checkHandoverAt ignores 155K and triggers on 250K cap for 1M context window", func(t *testing.T) {
+	t.Run("checkHandoverAt ignores 255K and triggers on 75% (755K) for 1M context window", func(t *testing.T) {
 		t.Parallel()
 		now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
 		_, sp, mock := newWorkerErrTestEnv(t, []workerErrMockPane{
@@ -226,16 +243,16 @@ func TestRouterRotationAbsoluteTokenCapAndIdleColdCache(t *testing.T) {
 		sp.routerLaunching = false
 		sp.routerLaunchAt = now.Add(-10 * time.Minute)
 		sp.st.Settings.RouterKind = "cursor"
-		sp.st.Settings.RotatePct = 0 // default 75% / 250K cap
+		sp.st.Settings.RotatePct = 0 // default 75% of 1M = 750K
 
-		// Write Cursor/ACP bridge transcript showing 155K / 1M -> must NOT rotate under 250K cap.
+		// Write Cursor/ACP bridge transcript showing 255K / 1M -> must NOT rotate prematurely!
 		sid := "cur-cap-1m"
 		curDir := filepath.Join(sp.dir, "transcripts", "cursor")
 		if err := os.MkdirAll(curDir, 0o700); err != nil {
 			t.Fatal(err)
 		}
 		logPath := filepath.Join(curDir, sid+".jsonl")
-		if err := os.WriteFile(logPath, []byte(`{"type":"usage","used":155000,"window":1000000}`+"\n"), 0o600); err != nil {
+		if err := os.WriteFile(logPath, []byte(`{"type":"usage","used":255000,"window":1000000}`+"\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		if err := writeACPPaneMeta(curDir, acpPaneMeta{
@@ -248,11 +265,11 @@ func TestRouterRotationAbsoluteTokenCapAndIdleColdCache(t *testing.T) {
 			routerName: {Name: routerName, Pane: "w0:p0", Kind: "cursor", Status: "idle", Session: sid},
 		}, false, now)
 		if sp.handover != nil || mock.promptCount() != 0 {
-			t.Fatalf("155K/1M must not trigger handover under 250K cap (handover=%+v prompts=%d)", sp.handover, mock.promptCount())
+			t.Fatalf("255K/1M must not trigger handover under dynamic 75%% threshold (handover=%+v prompts=%d)", sp.handover, mock.promptCount())
 		}
 
-		// Now raise usage to 255K / 1M (only 25%, but >= 250K cap) -> triggers handover cleanly!
-		if err := os.WriteFile(logPath, []byte(`{"type":"usage","used":255000,"window":1000000}`+"\n"), 0o600); err != nil {
+		// Now raise usage to 755K / 1M (75%) -> triggers handover cleanly!
+		if err := os.WriteFile(logPath, []byte(`{"type":"usage","used":755000,"window":1000000}`+"\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		future := time.Now().Add(2 * time.Second)
@@ -267,21 +284,21 @@ func TestRouterRotationAbsoluteTokenCapAndIdleColdCache(t *testing.T) {
 		entries := append([]*Entry(nil), sp.st.Entries...)
 		sp.mu.Unlock()
 		if h == nil {
-			t.Fatal("expected checkHandoverAt to start handover at 255K/1M via absolute token cap")
+			t.Fatal("expected checkHandoverAt to start handover at 755K/1M (75%)")
 		}
 		if mock.promptCount() != 1 {
 			t.Fatalf("expected 1 handover prompt, got %d", mock.promptCount())
 		}
 		_, promptText := mock.lastPrompt()
-		if !strings.Contains(promptText, "255K tokens") {
-			t.Fatalf("handover prompt missing token count hint: %s", promptText)
+		if !strings.Contains(promptText, "75% full") {
+			t.Fatalf("handover prompt missing pct hint: %s", promptText)
 		}
-		if len(entries) == 0 || !strings.Contains(entries[len(entries)-1].Text, "255K tokens") {
-			t.Fatalf("expected token-cap handover event in timeline, got %+v", entries)
+		if len(entries) == 0 || !strings.Contains(entries[len(entries)-1].Text, "75%") {
+			t.Fatalf("expected handover event in timeline, got %+v", entries)
 		}
 	})
 
-	t.Run("default cursor router skips short/medium idle and rotates lightly at 3h/160K with unflushed snapshot", func(t *testing.T) {
+	t.Run("default cursor router skips short/medium idle and rotates lightly at 3h/610K on 1M window with unflushed snapshot", func(t *testing.T) {
 		t.Parallel()
 		now := time.Date(2026, 12, 3, 14, 0, 0, 0, time.UTC)
 		var clockMu sync.Mutex
@@ -335,12 +352,12 @@ func TestRouterRotationAbsoluteTokenCapAndIdleColdCache(t *testing.T) {
 		cPrev := sp.addEntryLocked("collie", mainThread, "记下了：16 并发 P99=120ms，下一步看 32 并发。", "", "")
 		cPrev.At = now.Add(-3*time.Hour - 29*time.Minute)
 		sp.mu.Unlock()
-		writeUsage(160000)
+		writeUsage(610000)
 
 		// Tick 1 at t=0 (idle, no triggers): records routerIdleSince without rotating eagerly.
 		sp.tick(context.Background())
 		if mock.promptCount() != 0 {
-			t.Fatalf("idle router with 160K must not prompt eagerly, got %d", mock.promptCount())
+			t.Fatalf("idle router with 610K/1M must not prompt eagerly, got %d", mock.promptCount())
 		}
 
 		// At t=2h59m50s (under 3h long-absence floor): must NOT rotate.
@@ -353,7 +370,7 @@ func TestRouterRotationAbsoluteTokenCapAndIdleColdCache(t *testing.T) {
 			t.Fatalf("routerIdleSince = %v, want %v", idleSince, now)
 		}
 
-		// At t=3h00m10s with 160K and NO triggers: still dormant, 0 prompts.
+		// At t=3h00m10s with 610K/1M and NO triggers: still dormant, 0 prompts.
 		setNow(now.Add(3*time.Hour + 10*time.Second))
 		sp.tick(context.Background())
 		if mock.promptCount() != 0 {
@@ -485,7 +502,7 @@ func TestRouterIdleColdCacheRotationByEngine(t *testing.T) {
 		})
 	}
 
-	t.Run("policy matrix enforces quality-first >=3h / 150K floor across engines and adaptive baselines", func(t *testing.T) {
+	t.Run("policy matrix enforces quality-first >=3h and dynamic window-scaled floor across engines", func(t *testing.T) {
 		clearClaudeCacheEnv(t)
 		emptyCfg := claudeSettings{}
 		env1hCfg := claudeSettings{Env: map[string]string{"ENABLE_PROMPT_CACHING_1H": "1"}}
@@ -504,33 +521,33 @@ func TestRouterIdleColdCacheRotationByEngine(t *testing.T) {
 			wantTTL time.Duration
 			wantMin int
 		}{
-			{"antigravity long-absence floor", "antigravity", ctxUsage{}, emptyCfg, 3 * time.Hour, 150000},
-			{"agy canonical long-absence floor", "agy", ctxUsage{}, emptyCfg, 3 * time.Hour, 150000},
-			{"claude transcript 1h clamped to 3h/150K", "claude", ctxUsage{CacheTTL: time.Hour}, emptyCfg, 3 * time.Hour, 150000},
-			{"claude transcript 5m clamped to 3h/150K", "claude", ctxUsage{CacheTTL: 5 * time.Minute}, env1hCfg, 3 * time.Hour, 150000},
-			{"claude env ENABLE_PROMPT_CACHING_1H clamped to 3h/150K", "claude", ctxUsage{}, env1hCfg, 3 * time.Hour, 150000},
-			{"claude env CLAUDE_CODE_PROMPT_CACHE_TTL=1h clamped to 3h/150K", "claude", ctxUsage{}, envTTLCfg, 3 * time.Hour, 150000},
-			{"claude env CLAUDE_CODE_PROMPT_CACHE_TTL=45m clamped to 3h/150K", "claude", ctxUsage{}, env45mTTLCfg, 3 * time.Hour, 150000},
-			{"claude env CLAUDE_CODE_PROMPT_CACHE_TTL=10m clamped to 3h/150K", "claude", ctxUsage{}, env10mTTLCfg, 3 * time.Hour, 150000},
-			{"claude env CLAUDE_CODE_PROMPT_CACHE_TTL=4h preserves 4h", "claude", ctxUsage{}, env4hTTLCfg, 4 * time.Hour, 150000},
-			{"claude env DISABLE_PROMPT_CACHING_1H clamped to 3h/150K", "claude", ctxUsage{}, envDisable1hCfg, 3 * time.Hour, 150000},
-			{"claude env ENABLE_PROMPT_CACHING_5M clamped to 3h/150K", "claude", ctxUsage{}, env5mCfg, 3 * time.Hour, 150000},
-			{"claude fallback 3h/150K", "claude", ctxUsage{}, emptyCfg, 3 * time.Hour, 150000},
-			{"codex uses 3h/150K", "codex", ctxUsage{}, emptyCfg, 3 * time.Hour, 150000},
-			{"cursor uses 3h/150K", "cursor", ctxUsage{}, emptyCfg, 3 * time.Hour, 150000},
-			{"cursor-agent uses 3h/150K", "cursor-agent", ctxUsage{}, emptyCfg, 3 * time.Hour, 150000},
-			{"custom-acp uses 3h/150K", "custom-acp", ctxUsage{}, emptyCfg, 3 * time.Hour, 150000},
-			{"empty kind uses 3h/150K", "", ctxUsage{}, emptyCfg, 3 * time.Hour, 150000},
+			{"antigravity unknown window fallback 3h/120K", "antigravity", ctxUsage{}, emptyCfg, 3 * time.Hour, 120000},
+			{"agy 1M window scales to 3h/600K", "agy", ctxUsage{Window: 1000000}, emptyCfg, 3 * time.Hour, 600000},
+			{"claude transcript 1h on 1M clamped to 3h/600K", "claude", ctxUsage{Window: 1000000, CacheTTL: time.Hour}, emptyCfg, 3 * time.Hour, 600000},
+			{"claude transcript 5m on 200K clamped to 3h/120K", "claude", ctxUsage{Window: 200000, CacheTTL: 5 * time.Minute}, env1hCfg, 3 * time.Hour, 120000},
+			{"claude env ENABLE_PROMPT_CACHING_1H clamped to 3h/120K", "claude", ctxUsage{}, env1hCfg, 3 * time.Hour, 120000},
+			{"claude env CLAUDE_CODE_PROMPT_CACHE_TTL=1h clamped to 3h/120K", "claude", ctxUsage{}, envTTLCfg, 3 * time.Hour, 120000},
+			{"claude env CLAUDE_CODE_PROMPT_CACHE_TTL=45m clamped to 3h/120K", "claude", ctxUsage{}, env45mTTLCfg, 3 * time.Hour, 120000},
+			{"claude env CLAUDE_CODE_PROMPT_CACHE_TTL=10m clamped to 3h/120K", "claude", ctxUsage{}, env10mTTLCfg, 3 * time.Hour, 120000},
+			{"claude env CLAUDE_CODE_PROMPT_CACHE_TTL=4h preserves 4h", "claude", ctxUsage{Window: 512000}, env4hTTLCfg, 4 * time.Hour, 307200},
+			{"claude env DISABLE_PROMPT_CACHING_1H clamped to 3h/120K", "claude", ctxUsage{}, envDisable1hCfg, 3 * time.Hour, 120000},
+			{"claude env ENABLE_PROMPT_CACHING_5M clamped to 3h/120K", "claude", ctxUsage{}, env5mCfg, 3 * time.Hour, 120000},
+			{"claude fallback 3h/120K", "claude", ctxUsage{}, emptyCfg, 3 * time.Hour, 120000},
+			{"codex 400K uses 3h/240K", "codex", ctxUsage{Window: 400000}, emptyCfg, 3 * time.Hour, 240000},
+			{"cursor 512K uses 3h/307.2K", "cursor", ctxUsage{Window: 512000}, emptyCfg, 3 * time.Hour, 307200},
+			{"cursor-agent 1M uses 3h/600K", "cursor-agent", ctxUsage{Window: 1000000}, emptyCfg, 3 * time.Hour, 600000},
+			{"custom-acp unknown uses 3h/120K", "custom-acp", ctxUsage{}, emptyCfg, 3 * time.Hour, 120000},
+			{"empty kind unknown uses 3h/120K", "", ctxUsage{}, emptyCfg, 3 * time.Hour, 120000},
 		}
 		for _, tc := range policyCases {
-			got := idleColdCachePolicyForSession(tc.kind, tc.u, tc.cfg, 0)
+			got := idleColdCachePolicyForSession(tc.kind, tc.u, defaultRotatePct, tc.cfg, 0)
 			if got.ttl != tc.wantTTL || got.minTokens != tc.wantMin {
 				t.Errorf("%s: idleColdCachePolicyForSession(%q) = {ttl:%v min:%d}, want {ttl:%v min:%d}",
 					tc.name, tc.kind, got.ttl, got.minTokens, tc.wantTTL, tc.wantMin)
 			}
 		}
 
-		// Plugin manifest declared cache_ttl below 3h is clamped up to 3h/150K; declared >3h is preserved.
+		// Plugin manifest declared cache_ttl below 3h is clamped up to 3h; declared >3h is preserved.
 		declaredPolicyCases := []struct {
 			name        string
 			kind        string
@@ -540,15 +557,15 @@ func TestRouterIdleColdCacheRotationByEngine(t *testing.T) {
 			wantTTL     time.Duration
 			wantMin     int
 		}{
-			{"declared 10m clamped to 3h/150K for non-claude", "custom-acp", ctxUsage{}, emptyCfg, 10 * time.Minute, 3 * time.Hour, 150000},
-			{"declared 45m clamped to 3h/150K", "custom-acp", ctxUsage{}, emptyCfg, 45 * time.Minute, 3 * time.Hour, 150000},
-			{"declared 1h clamped to 3h/150K", "custom-acp", ctxUsage{}, emptyCfg, time.Hour, 3 * time.Hour, 150000},
-			{"declared 4h preserves 4h/150K", "custom-acp", ctxUsage{}, emptyCfg, 4 * time.Hour, 4 * time.Hour, 150000},
-			{"declared 10m overrides claude transcript 5m with 3h/150K floor", "claude", ctxUsage{CacheTTL: 5 * time.Minute}, emptyCfg, 10 * time.Minute, 3 * time.Hour, 150000},
-			{"declared 4h overrides claude env 1h with 4h/150K", "claude", ctxUsage{}, env1hCfg, 4 * time.Hour, 4 * time.Hour, 150000},
+			{"declared 10m clamped to 3h/120K for unknown window", "custom-acp", ctxUsage{}, emptyCfg, 10 * time.Minute, 3 * time.Hour, 120000},
+			{"declared 45m clamped to 3h/600K on 1M", "custom-acp", ctxUsage{Window: 1000000}, emptyCfg, 45 * time.Minute, 3 * time.Hour, 600000},
+			{"declared 1h clamped to 3h/240K on 400K", "custom-acp", ctxUsage{Window: 400000}, emptyCfg, time.Hour, 3 * time.Hour, 240000},
+			{"declared 4h preserves 4h/120K on 200K", "custom-acp", ctxUsage{Window: 200000}, emptyCfg, 4 * time.Hour, 4 * time.Hour, 120000},
+			{"declared 10m overrides claude transcript 5m with 3h floor", "claude", ctxUsage{Window: 200000, CacheTTL: 5 * time.Minute}, emptyCfg, 10 * time.Minute, 3 * time.Hour, 120000},
+			{"declared 4h overrides claude env 1h with 4h/600K on 1M", "claude", ctxUsage{Window: 1000000}, env1hCfg, 4 * time.Hour, 4 * time.Hour, 600000},
 		}
 		for _, tc := range declaredPolicyCases {
-			got := idleColdCachePolicyForSession(tc.kind, tc.u, tc.cfg, tc.declaredTTL)
+			got := idleColdCachePolicyForSession(tc.kind, tc.u, defaultRotatePct, tc.cfg, tc.declaredTTL)
 			if got.ttl != tc.wantTTL || got.minTokens != tc.wantMin {
 				t.Errorf("%s: idleColdCachePolicyForSession(%q, declared=%v) = {ttl:%v min:%d}, want {ttl:%v min:%d}",
 					tc.name, tc.kind, tc.declaredTTL, got.ttl, got.minTokens, tc.wantTTL, tc.wantMin)
@@ -562,12 +579,13 @@ func TestRouterIdleColdCacheRotationByEngine(t *testing.T) {
 			baseline int
 			want     int
 		}{
-			{"adopted session (baseline=0)", 150000, 0, 150000},
-			{"codex 15K baseline -> 150K", 150000, 15000, 150000},
-			{"claude 50K baseline -> 150K", 150000, 50000, 150000},
-			{"heavy-MCP 80K baseline -> 150K", 150000, 80000, 150000},
-			{"100K baseline -> 150K", 150000, 100000, 150000},
-			{"ultra-heavy-MCP 120K baseline -> 180K", 150000, 120000, 180000},
+			{"adopted session (baseline=0)", 120000, 0, 120000},
+			{"codex 15K baseline on 400K -> 240K", 240000, 15000, 240000},
+			{"claude 50K baseline on 200K -> 120K", 120000, 50000, 120000},
+			{"heavy-MCP 80K baseline on 200K -> 120K", 120000, 80000, 120000},
+			{"100K baseline on 200K -> 150K", 120000, 100000, 150000},
+			{"ultra-heavy-MCP 120K baseline on 200K -> 180K", 120000, 120000, 180000},
+			{"ultra-heavy-MCP 120K baseline on 1M -> 600K floor wins", 600000, 120000, 600000},
 		} {
 			if got := effectiveIdleColdCacheMinTokens(bc.floor, bc.baseline); got != bc.want {
 				t.Errorf("%s: effectiveIdleColdCacheMinTokens(%d, %d) = %d, want %d", bc.name, bc.floor, bc.baseline, got, bc.want)
@@ -584,34 +602,35 @@ func TestRouterIdleColdCacheRotationByEngine(t *testing.T) {
 			want      bool
 		}{
 			// Short / medium idle (10m / 30m / 1h / 2h59m) NEVER rotates on any engine, regardless of cache TTL.
-			{"claude 1h at 10m/180K never rotates", "claude", ctxUsage{Used: 180000, Window: 1000000, CacheTTL: time.Hour}, emptyCfg, defaultRotatePct, 10 * time.Minute, false},
-			{"claude 1h at 30m/180K never rotates", "claude", ctxUsage{Used: 180000, Window: 1000000, CacheTTL: time.Hour}, emptyCfg, defaultRotatePct, 30 * time.Minute, false},
-			{"claude 1h at 1h/180K never rotates", "claude", ctxUsage{Used: 180000, Window: 1000000, CacheTTL: time.Hour}, emptyCfg, defaultRotatePct, time.Hour, false},
-			{"claude 1h at 2h59m59s/180K stays warm", "claude", ctxUsage{Used: 180000, Window: 1000000, CacheTTL: time.Hour}, emptyCfg, defaultRotatePct, 3*time.Hour - time.Second, false},
-			{"claude 1h at 3h/149999 stays warm", "claude", ctxUsage{Used: 149999, Window: 1000000, CacheTTL: time.Hour}, emptyCfg, defaultRotatePct, 3 * time.Hour, false},
-			{"claude 1h at 3h/150K rotates", "claude", ctxUsage{Used: 150000, Window: 1000000, CacheTTL: time.Hour}, emptyCfg, defaultRotatePct, 3 * time.Hour, true},
-			{"claude 1h disabled never rotates", "claude", ctxUsage{Used: 200000, Window: 1000000, CacheTTL: time.Hour}, emptyCfg, 0, 5 * time.Hour, false},
+			{"claude 1h 1M at 10m/650K never rotates", "claude", ctxUsage{Used: 650000, Window: 1000000, CacheTTL: time.Hour}, emptyCfg, defaultRotatePct, 10 * time.Minute, false},
+			{"claude 1h 1M at 30m/650K never rotates", "claude", ctxUsage{Used: 650000, Window: 1000000, CacheTTL: time.Hour}, emptyCfg, defaultRotatePct, 30 * time.Minute, false},
+			{"claude 1h 1M at 1h/650K never rotates", "claude", ctxUsage{Used: 650000, Window: 1000000, CacheTTL: time.Hour}, emptyCfg, defaultRotatePct, time.Hour, false},
+			{"claude 1h 1M at 2h59m59s/650K stays warm", "claude", ctxUsage{Used: 650000, Window: 1000000, CacheTTL: time.Hour}, emptyCfg, defaultRotatePct, 3*time.Hour - time.Second, false},
+			{"claude 1h 1M at 3h/160K stays warm (only 16%)", "claude", ctxUsage{Used: 160000, Window: 1000000, CacheTTL: time.Hour}, emptyCfg, defaultRotatePct, 3 * time.Hour, false},
+			{"claude 1h 1M at 3h/599999 stays warm", "claude", ctxUsage{Used: 599999, Window: 1000000, CacheTTL: time.Hour}, emptyCfg, defaultRotatePct, 3 * time.Hour, false},
+			{"claude 1h 1M at 3h/600K rotates", "claude", ctxUsage{Used: 600000, Window: 1000000, CacheTTL: time.Hour}, emptyCfg, defaultRotatePct, 3 * time.Hour, true},
+			{"claude 1h disabled never rotates", "claude", ctxUsage{Used: 700000, Window: 1000000, CacheTTL: time.Hour}, emptyCfg, 0, 5 * time.Hour, false},
 
-			// Claude short-TTL (5m API/Bedrock/Vertex) -> never rotates at 10m/30m/1h; requires >=3h and >=150K.
-			{"claude 5m at 10m/180K never rotates", "claude", ctxUsage{Used: 180000, Window: 200000, CacheTTL: 5 * time.Minute}, emptyCfg, defaultRotatePct, 10 * time.Minute, false},
-			{"claude 5m at 30m/180K never rotates", "claude", ctxUsage{Used: 180000, Window: 200000, CacheTTL: 5 * time.Minute}, emptyCfg, defaultRotatePct, 30 * time.Minute, false},
-			{"claude 5m at 1h/180K never rotates", "claude", ctxUsage{Used: 180000, Window: 200000, CacheTTL: 5 * time.Minute}, emptyCfg, defaultRotatePct, time.Hour, false},
-			{"claude 5m at 3h/149999 stays warm", "claude", ctxUsage{Used: 149999, Window: 200000, CacheTTL: 5 * time.Minute}, emptyCfg, defaultRotatePct, 3 * time.Hour, false},
-			{"claude 5m at 3h/150K rotates", "claude", ctxUsage{Used: 150000, Window: 200000, CacheTTL: 5 * time.Minute}, emptyCfg, defaultRotatePct, 3 * time.Hour, true},
+			// Claude short-TTL (5m API/Bedrock/Vertex) on 200K -> never rotates at 10m/30m/1h; requires >=3h and >=120K.
+			{"claude 5m 200K at 10m/140K never rotates", "claude", ctxUsage{Used: 140000, Window: 200000, CacheTTL: 5 * time.Minute}, emptyCfg, defaultRotatePct, 10 * time.Minute, false},
+			{"claude 5m 200K at 30m/140K never rotates", "claude", ctxUsage{Used: 140000, Window: 200000, CacheTTL: 5 * time.Minute}, emptyCfg, defaultRotatePct, 30 * time.Minute, false},
+			{"claude 5m 200K at 1h/140K never rotates", "claude", ctxUsage{Used: 140000, Window: 200000, CacheTTL: 5 * time.Minute}, emptyCfg, defaultRotatePct, time.Hour, false},
+			{"claude 5m 200K at 3h/119999 stays warm", "claude", ctxUsage{Used: 119999, Window: 200000, CacheTTL: 5 * time.Minute}, emptyCfg, defaultRotatePct, 3 * time.Hour, false},
+			{"claude 5m 200K at 3h/120K rotates", "claude", ctxUsage{Used: 120000, Window: 200000, CacheTTL: 5 * time.Minute}, emptyCfg, defaultRotatePct, 3 * time.Hour, true},
 
-			// Antigravity -> never rotates at 10m/30m/1h; requires >=3h and >=150K.
-			{"antigravity at 1h/180K never rotates", "antigravity", ctxUsage{Used: 180000, Window: 1000000}, emptyCfg, defaultRotatePct, time.Hour, false},
-			{"agy at 2h59m59s/200K stays warm", "agy", ctxUsage{Used: 200000, Window: 1000000}, emptyCfg, defaultRotatePct, 3*time.Hour - time.Second, false},
-			{"agy at 3h/149999 stays warm", "agy", ctxUsage{Used: 149999, Window: 1000000}, emptyCfg, defaultRotatePct, 3 * time.Hour, false},
-			{"agy at 3h/150K rotates", "agy", ctxUsage{Used: 150000, Window: 1000000}, emptyCfg, defaultRotatePct, 3 * time.Hour, true},
+			// Antigravity 1M -> never rotates at 10m/30m/1h; requires >=3h and >=600K.
+			{"antigravity 1M at 1h/650K never rotates", "antigravity", ctxUsage{Used: 650000, Window: 1000000}, emptyCfg, defaultRotatePct, time.Hour, false},
+			{"agy 1M at 2h59m59s/650K stays warm", "agy", ctxUsage{Used: 650000, Window: 1000000}, emptyCfg, defaultRotatePct, 3*time.Hour - time.Second, false},
+			{"agy 1M at 3h/599999 stays warm", "agy", ctxUsage{Used: 599999, Window: 1000000}, emptyCfg, defaultRotatePct, 3 * time.Hour, false},
+			{"agy 1M at 3h/600K rotates", "agy", ctxUsage{Used: 600000, Window: 1000000}, emptyCfg, defaultRotatePct, 3 * time.Hour, true},
 
-			// Codex -> never rotates at 10m/30m/1h; requires >=3h and >=150K.
-			{"codex at 10m/180K never rotates", "codex", ctxUsage{Used: 180000, Window: 400000}, emptyCfg, defaultRotatePct, 10 * time.Minute, false},
-			{"codex at 30m/180K never rotates", "codex", ctxUsage{Used: 180000, Window: 400000}, emptyCfg, defaultRotatePct, 30 * time.Minute, false},
-			{"codex at 1h/180K never rotates", "codex", ctxUsage{Used: 180000, Window: 400000}, emptyCfg, defaultRotatePct, time.Hour, false},
-			{"codex at 3h/149999 stays warm", "codex", ctxUsage{Used: 149999, Window: 400000}, emptyCfg, defaultRotatePct, 3 * time.Hour, false},
-			{"codex at 3h/150K rotates", "codex", ctxUsage{Used: 150000, Window: 400000}, emptyCfg, defaultRotatePct, 3 * time.Hour, true},
-			{"codex disabled never rotates", "codex", ctxUsage{Used: 200000, Window: 400000}, emptyCfg, 0, 5 * time.Hour, false},
+			// Codex 400K -> never rotates at 10m/30m/1h; requires >=3h and >=240K.
+			{"codex 400K at 10m/250K never rotates", "codex", ctxUsage{Used: 250000, Window: 400000}, emptyCfg, defaultRotatePct, 10 * time.Minute, false},
+			{"codex 400K at 30m/250K never rotates", "codex", ctxUsage{Used: 250000, Window: 400000}, emptyCfg, defaultRotatePct, 30 * time.Minute, false},
+			{"codex 400K at 1h/250K never rotates", "codex", ctxUsage{Used: 250000, Window: 400000}, emptyCfg, defaultRotatePct, time.Hour, false},
+			{"codex 400K at 3h/239999 stays warm", "codex", ctxUsage{Used: 239999, Window: 400000}, emptyCfg, defaultRotatePct, 3 * time.Hour, false},
+			{"codex 400K at 3h/240K rotates", "codex", ctxUsage{Used: 240000, Window: 400000}, emptyCfg, defaultRotatePct, 3 * time.Hour, true},
+			{"codex disabled never rotates", "codex", ctxUsage{Used: 300000, Window: 400000}, emptyCfg, 0, 5 * time.Hour, false},
 		}
 		for _, tc := range rotateCases {
 			got := shouldRotateIdleColdCache(tc.kind, tc.u, tc.rotatePct, tc.idleDur, tc.cfg, 0)
@@ -631,15 +650,15 @@ func TestRouterIdleColdCacheRotationByEngine(t *testing.T) {
 			idleDur     time.Duration
 			want        bool
 		}{
-			{"declared 10m clamped to 3h at 1h/180K never rotates", "custom-acp", ctxUsage{Used: 180000, Window: 1000000}, emptyCfg, 10 * time.Minute, 0, defaultRotatePct, time.Hour, false},
-			{"declared 10m at 3h/149999 stays warm", "custom-acp", ctxUsage{Used: 149999, Window: 1000000}, emptyCfg, 10 * time.Minute, 0, defaultRotatePct, 3 * time.Hour, false},
-			{"declared 10m at 3h/150K rotates", "custom-acp", ctxUsage{Used: 150000, Window: 1000000}, emptyCfg, 10 * time.Minute, 0, defaultRotatePct, 3 * time.Hour, true},
-			{"declared 1h at 2h/180K stays warm", "custom-acp", ctxUsage{Used: 180000, Window: 1000000}, emptyCfg, time.Hour, 25000, defaultRotatePct, 2 * time.Hour, false},
-			{"declared 1h at 3h/150K rotates", "custom-acp", ctxUsage{Used: 150000, Window: 1000000}, emptyCfg, time.Hour, 25000, defaultRotatePct, 3 * time.Hour, true},
-			{"declared 4h at 3h30m/180K stays warm", "custom-acp", ctxUsage{Used: 180000, Window: 1000000}, emptyCfg, 4 * time.Hour, 0, defaultRotatePct, 3*time.Hour + 30*time.Minute, false},
-			{"declared 4h at 4h/150K rotates", "custom-acp", ctxUsage{Used: 150000, Window: 1000000}, emptyCfg, 4 * time.Hour, 0, defaultRotatePct, 4 * time.Hour, true},
-			{"declared 10m ultra-heavy-MCP claude 120K baseline stays warm at 170K/3h10m", "claude", ctxUsage{Used: 170000, Window: 1000000}, emptyCfg, 10 * time.Minute, 120000, defaultRotatePct, 3*time.Hour + 10*time.Minute, false},
-			{"declared 10m ultra-heavy-MCP claude 120K baseline rotates at 180K/3h", "claude", ctxUsage{Used: 180000, Window: 1000000}, emptyCfg, 10 * time.Minute, 120000, defaultRotatePct, 3 * time.Hour, true},
+			{"declared 10m clamped to 3h at 1h/650K never rotates", "custom-acp", ctxUsage{Used: 650000, Window: 1000000}, emptyCfg, 10 * time.Minute, 0, defaultRotatePct, time.Hour, false},
+			{"declared 10m on 1M at 3h/599999 stays warm", "custom-acp", ctxUsage{Used: 599999, Window: 1000000}, emptyCfg, 10 * time.Minute, 0, defaultRotatePct, 3 * time.Hour, false},
+			{"declared 10m on 1M at 3h/600K rotates", "custom-acp", ctxUsage{Used: 600000, Window: 1000000}, emptyCfg, 10 * time.Minute, 0, defaultRotatePct, 3 * time.Hour, true},
+			{"declared 1h on 1M at 2h/650K stays warm", "custom-acp", ctxUsage{Used: 650000, Window: 1000000}, emptyCfg, time.Hour, 25000, defaultRotatePct, 2 * time.Hour, false},
+			{"declared 1h on 1M at 3h/600K rotates", "custom-acp", ctxUsage{Used: 600000, Window: 1000000}, emptyCfg, time.Hour, 25000, defaultRotatePct, 3 * time.Hour, true},
+			{"declared 4h on 1M at 3h30m/650K stays warm", "custom-acp", ctxUsage{Used: 650000, Window: 1000000}, emptyCfg, 4 * time.Hour, 0, defaultRotatePct, 3*time.Hour + 30*time.Minute, false},
+			{"declared 4h on 1M at 4h/600K rotates", "custom-acp", ctxUsage{Used: 600000, Window: 1000000}, emptyCfg, 4 * time.Hour, 0, defaultRotatePct, 4 * time.Hour, true},
+			{"declared 10m heavy-MCP claude 200K 120K baseline stays warm at 170K/3h10m", "claude", ctxUsage{Used: 170000, Window: 200000}, emptyCfg, 10 * time.Minute, 120000, defaultRotatePct, 3*time.Hour + 10*time.Minute, false},
+			{"declared 10m heavy-MCP claude 200K 120K baseline rotates at 180K/3h", "claude", ctxUsage{Used: 180000, Window: 200000}, emptyCfg, 10 * time.Minute, 120000, defaultRotatePct, 3 * time.Hour, true},
 		}
 		for _, tc := range declaredRotateCases {
 			got := shouldRotateIdleColdCacheWithBaseline(tc.kind, tc.u, tc.rotatePct, tc.idleDur, tc.cfg, tc.declaredTTL, tc.baseline)
@@ -736,47 +755,47 @@ func TestRouterIdleColdCacheRotationByEngine(t *testing.T) {
 			_ = os.Chtimes(logPath, ts, ts)
 		}
 
-		// 1) 160K context, idle 1h10m (past 1h cache TTL, under 3h): MUST deliver directly!
-		writeClaude1hUsage(160000)
+		// 1) 610K context on 1M window, idle 1h10m (past 1h cache TTL, under 3h): MUST deliver directly!
+		writeClaude1hUsage(610000)
 		sp.tick(context.Background())
 		setNow(now.Add(70 * time.Minute))
 		sp.Ingest("chat", mainThread, "you", "订阅版 70 分钟续聊不换会话", "", "", "e-cl1h-1")
 		sp.tick(context.Background())
 		if mock.promptCount() != 1 {
-			t.Fatalf("claude 1h session at 70m/160K must NOT rotate under 3h floor, prompts=%d", mock.promptCount())
+			t.Fatalf("claude 1h session at 70m/610K must NOT rotate under 3h floor, prompts=%d", mock.promptCount())
 		}
 
-		// 2) 140K (< 150K) at 3h10m idle: MUST NOT rotate!
+		// 2) 550K (< 600K dynamic 1M floor) at 3h10m idle: MUST NOT rotate!
 		sp.mu.Lock()
 		sp.resetRouterTurnStateLocked()
 		sp.mu.Unlock()
 		t2 := now.Add(80 * time.Minute)
 		setNow(t2)
-		writeClaude1hUsage(140000)
+		writeClaude1hUsage(550000)
 		sp.tick(context.Background())
 		setNow(t2.Add(3*time.Hour + 10*time.Minute))
 		sp.Ingest("chat", mainThread, "you", "订阅版 3h10m 低水位", "", "", "e-cl1h-2")
 		sp.tick(context.Background())
 		if mock.promptCount() != 2 {
-			t.Fatalf("claude 1h session at 3h10m/140K must NOT rotate under 150K, prompts=%d", mock.promptCount())
+			t.Fatalf("claude 1h session at 3h10m/550K must NOT rotate under 600K 1M floor, prompts=%d", mock.promptCount())
 		}
 
-		// 3) 160K (>= 150K) at 2h45m (< 3h) idle: MUST NOT rotate!
+		// 3) 610K (>= 600K) at 2h45m (< 3h) idle: MUST NOT rotate!
 		sp.mu.Lock()
 		sp.resetRouterTurnStateLocked()
 		sp.mu.Unlock()
 		t3 := t2.Add(3*time.Hour + 20*time.Minute)
 		setNow(t3)
-		writeClaude1hUsage(160000)
+		writeClaude1hUsage(610000)
 		sp.tick(context.Background())
 		setNow(t3.Add(2*time.Hour + 45*time.Minute))
 		sp.Ingest("chat", mainThread, "you", "订阅版 2h45m 仍保持连续", "", "", "e-cl1h-3")
 		sp.tick(context.Background())
 		if mock.promptCount() != 3 {
-			t.Fatalf("claude 1h session at 2h45m/160K must NOT rotate under 3h floor, prompts=%d", mock.promptCount())
+			t.Fatalf("claude 1h session at 2h45m/610K must NOT rotate under 3h floor, prompts=%d", mock.promptCount())
 		}
 
-		// 4) 160K (>= 150K) at 3h00m10s idle: rotates lightly without cold flush!
+		// 4) 610K (>= 600K) at 3h00m10s idle: rotates lightly without cold flush!
 		sp.mu.Lock()
 		sp.resetRouterTurnStateLocked()
 		sp.mu.Unlock()
@@ -844,7 +863,7 @@ func TestRouterIdleColdCacheRotationByEngine(t *testing.T) {
 		}
 		logPath := filepath.Join(projDir, sid+".jsonl")
 		// Usage omits cache_creation breakdown, so settings.json env drives 4h detection.
-		line := `{"type":"assistant","message":{"usage":{"input_tokens":1000,"cache_read_input_tokens":158500,"cache_creation_input_tokens":0,"output_tokens":500}}}` + "\n"
+		line := `{"type":"assistant","message":{"usage":{"input_tokens":1000,"cache_read_input_tokens":608500,"cache_creation_input_tokens":0,"output_tokens":500}}}` + "\n"
 		if err := os.WriteFile(logPath, []byte(line), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -853,11 +872,11 @@ func TestRouterIdleColdCacheRotationByEngine(t *testing.T) {
 		sp.Ingest("chat", mainThread, "you", "显式 4h 配置 3.5h 跟进", "", "", "e-clenv-1")
 		sp.tick(context.Background())
 		if mock.promptCount() != 1 {
-			t.Fatalf("claude with settings.json CLAUDE_CODE_PROMPT_CACHE_TTL=4h at 3h30m/160K must NOT rotate, prompts=%d", mock.promptCount())
+			t.Fatalf("claude with settings.json CLAUDE_CODE_PROMPT_CACHE_TTL=4h at 3h30m/610K must NOT rotate, prompts=%d", mock.promptCount())
 		}
 	})
 
-	t.Run("claude 5m cache never rotates on 10m/30m/1h idle and requires >=3h and >=150K", func(t *testing.T) {
+	t.Run("claude 5m cache never rotates on 10m/30m/1h idle and requires >=3h and >=600K on 1M", func(t *testing.T) {
 		clearClaudeCacheEnv(t)
 		now := time.Date(2026, 12, 3, 16, 0, 0, 0, time.UTC)
 		var clockMu sync.Mutex
@@ -894,32 +913,32 @@ func TestRouterIdleColdCacheRotationByEngine(t *testing.T) {
 			_ = os.Chtimes(logPath, ts, ts)
 		}
 
-		// 1) Adopted Claude session at 120K (< 150K floor) even past 3h idle: must deliver directly without rotating!
-		writeClaude5mUsage(120000)
+		// 1) Adopted Claude 1M session at 500K (< 600K dynamic floor) even past 3h idle: must deliver directly without rotating!
+		writeClaude5mUsage(500000)
 		sp.tick(context.Background())
 		setNow(now.Add(3*time.Hour + 30*time.Minute))
 		sp.Ingest("chat", mainThread, "you", "轻量问题", "", "", "e-cl-1")
 		sp.tick(context.Background())
 		if mock.promptCount() != 1 {
-			t.Fatalf("claude 5m 120K at 3h30m idle must deliver directly without rotating, prompts=%d", mock.promptCount())
+			t.Fatalf("claude 5m 500K/1M at 3h30m idle must deliver directly without rotating, prompts=%d", mock.promptCount())
 		}
 
-		// 2) Heavy context (160K >= 150K) at 1h idle (< 3h floor): must NOT rotate for 5m cache expiry!
+		// 2) Heavy context (610K >= 600K) at 1h idle (< 3h floor): must NOT rotate for 5m cache expiry!
 		sp.mu.Lock()
 		sp.resetRouterTurnStateLocked()
 		sp.mu.Unlock()
 		tWarm := now.Add(4 * time.Hour)
 		setNow(tWarm)
-		writeClaude5mUsage(160000)
+		writeClaude5mUsage(610000)
 		sp.tick(context.Background())
 		setNow(tWarm.Add(time.Hour))
 		sp.Ingest("chat", mainThread, "you", "1h 讨论间隔绝不因 5m 缓存过期换会话", "", "", "e-cl-2")
 		sp.tick(context.Background())
 		if mock.promptCount() != 2 {
-			t.Fatalf("claude 5m 160K at 1h idle must stay continuous and deliver directly, prompts=%d", mock.promptCount())
+			t.Fatalf("claude 5m 610K at 1h idle must stay continuous and deliver directly, prompts=%d", mock.promptCount())
 		}
 
-		// 3) Heavy context (160K >= 150K) past 3h idle (3h00m10s): dormant when quiet, rotates silently on wakeup.
+		// 3) Heavy context (610K >= 600K) past 3h idle (3h00m10s): dormant when quiet, rotates silently on wakeup.
 		sp.mu.Lock()
 		sp.resetRouterTurnStateLocked()
 		sp.mu.Unlock()
@@ -979,53 +998,53 @@ func TestRouterIdleColdCacheRotationByEngine(t *testing.T) {
 			writeTestAgyUsage(t, sp.s.home, sid, used, window, getNow())
 		}
 
-		// 1) 160K context, idle 1h10m (past old 60m TTL, under 3h): MUST deliver directly!
-		writeAgyUsage(160000, 1000000)
+		// 1) 610K context on 1M window, idle 1h10m (under 3h): MUST deliver directly!
+		writeAgyUsage(610000, 1000000)
 		sp.tick(context.Background())
 		setNow(now.Add(70 * time.Minute))
 		sp.Ingest("chat", mainThread, "you", "70分钟后继续聊", "", "", "e-agy-1")
 		sp.tick(context.Background())
 		if mock.promptCount() != 1 {
-			t.Fatalf("agy 160K at 70m idle must NOT rotate under 3h floor, prompts=%d", mock.promptCount())
+			t.Fatalf("agy 610K at 70m idle must NOT rotate under 3h floor, prompts=%d", mock.promptCount())
 		}
 
-		// 2) 140K context (< 150K), idle 3h10m: MUST NOT rotate, delivers directly!
+		// 2) 550K context (< 600K dynamic 1M floor), idle 3h10m: MUST NOT rotate, delivers directly!
 		sp.mu.Lock()
 		sp.resetRouterTurnStateLocked()
 		sp.mu.Unlock()
 		t2 := now.Add(80 * time.Minute)
 		setNow(t2)
-		writeAgyUsage(140000, 1000000)
+		writeAgyUsage(550000, 1000000)
 		sp.tick(context.Background())
 		setNow(t2.Add(3*time.Hour + 10*time.Minute))
-		sp.Ingest("chat", mainThread, "you", "3h10m但上下文未超150K", "", "", "e-agy-2")
+		sp.Ingest("chat", mainThread, "you", "3h10m但上下文未超600K", "", "", "e-agy-2")
 		sp.tick(context.Background())
 		if mock.promptCount() != 2 {
-			t.Fatalf("agy 140K at 3h10m idle must NOT rotate under 150K threshold, prompts=%d", mock.promptCount())
+			t.Fatalf("agy 550K/1M at 3h10m idle must NOT rotate under 600K threshold, prompts=%d", mock.promptCount())
 		}
 
-		// 3) 160K context (>= 150K), idle 2h45m (< 3h): MUST stay continuous, delivers directly!
+		// 3) 610K context (>= 600K), idle 2h45m (< 3h): MUST stay continuous, delivers directly!
 		sp.mu.Lock()
 		sp.resetRouterTurnStateLocked()
 		sp.mu.Unlock()
 		t3 := t2.Add(3*time.Hour + 20*time.Minute)
 		setNow(t3)
-		writeAgyUsage(160000, 1000000)
+		writeAgyUsage(610000, 1000000)
 		sp.tick(context.Background())
 		setNow(t3.Add(2*time.Hour + 45*time.Minute))
 		sp.Ingest("chat", mainThread, "you", "2h45m仍保持连续", "", "", "e-agy-3")
 		sp.tick(context.Background())
 		if mock.promptCount() != 3 {
-			t.Fatalf("agy 160K at 2h45m idle must NOT rotate under 3h floor, prompts=%d", mock.promptCount())
+			t.Fatalf("agy 610K at 2h45m idle must NOT rotate under 3h floor, prompts=%d", mock.promptCount())
 		}
 		sp.mu.Lock()
 		if hasChatMainInfoEvent(sp.st.Entries) {
 			sp.mu.Unlock()
-			t.Fatalf("agy must have 0 rotation notices before 3h/150K, got %+v", sp.st.Entries)
+			t.Fatalf("agy must have 0 rotation notices before 3h/600K, got %+v", sp.st.Entries)
 		}
 		sp.mu.Unlock()
 
-		// 4) 160K context (>= 150K), idle 3h00m10s: dormant when quiet, rotates lightly on wakeup!
+		// 4) 610K context (>= 600K), idle 3h00m10s: dormant when quiet, rotates lightly on wakeup!
 		sp.mu.Lock()
 		sp.resetRouterTurnStateLocked()
 		sp.mu.Unlock()
@@ -1064,7 +1083,7 @@ func TestRouterIdleColdCacheRotationByEngine(t *testing.T) {
 		}
 	})
 
-	t.Run("codex enforces 3h/150K long-absence policy (no 10m/30m/1h silent amnesia)", func(t *testing.T) {
+	t.Run("codex enforces 3h/240K (60% of 400K) long-absence policy", func(t *testing.T) {
 		now := time.Date(2026, 12, 3, 18, 0, 0, 0, time.UTC)
 		var clockMu sync.Mutex
 		curNow := now
@@ -1098,32 +1117,32 @@ func TestRouterIdleColdCacheRotationByEngine(t *testing.T) {
 			_ = os.Chtimes(logPath, ts, ts)
 		}
 
-		// 1) 140K (< 150K) at 3h10m idle: stays continuous, delivers directly.
-		writeCodexUsage(140000)
+		// 1) 230K (< 240K dynamic 400K floor) at 3h10m idle: stays continuous, delivers directly.
+		writeCodexUsage(230000)
 		sp.tick(context.Background())
 		setNow(now.Add(3*time.Hour + 10*time.Minute))
 		sp.Ingest("chat", mainThread, "you", "codex 3h10m 低水位", "", "", "e-cx-1")
 		sp.tick(context.Background())
 		if mock.promptCount() != 1 {
-			t.Fatalf("codex 140K at 3h10m idle must NOT rotate, prompts=%d", mock.promptCount())
+			t.Fatalf("codex 230K/400K at 3h10m idle must NOT rotate, prompts=%d", mock.promptCount())
 		}
 
-		// 2) 160K (>= 150K) at 1h (< 3h): stays continuous, delivers directly.
+		// 2) 245K (>= 240K) at 1h (< 3h): stays continuous, delivers directly.
 		sp.mu.Lock()
 		sp.resetRouterTurnStateLocked()
 		sp.mu.Unlock()
 		t2 := now.Add(3*time.Hour + 20*time.Minute)
 		setNow(t2)
-		writeCodexUsage(160000)
+		writeCodexUsage(245000)
 		sp.tick(context.Background())
 		setNow(t2.Add(time.Hour))
 		sp.Ingest("chat", mainThread, "you", "codex 1h 间隔不失忆", "", "", "e-cx-2")
 		sp.tick(context.Background())
 		if mock.promptCount() != 2 {
-			t.Fatalf("codex 160K at 1h idle must NOT rotate, prompts=%d", mock.promptCount())
+			t.Fatalf("codex 245K at 1h idle must NOT rotate, prompts=%d", mock.promptCount())
 		}
 
-		// 3) 160K (>= 150K) at 3h00m10s idle: rotates lightly via 3h/150K policy!
+		// 3) 245K (>= 240K) at 3h00m10s idle: rotates lightly via 3h/240K policy!
 		sp.mu.Lock()
 		sp.resetRouterTurnStateLocked()
 		sp.mu.Unlock()
@@ -1207,25 +1226,25 @@ func TestRouterIdleColdCacheRotationByEngine(t *testing.T) {
 			}
 			sp.mu.Unlock()
 
-			// 140K (< 150K floor) at 3h05m idle -> delivers directly.
-			writeCodex(140000)
+			// 230K (< 240K dynamic 400K floor) at 3h05m idle -> delivers directly.
+			writeCodex(230000)
 			setNow(now.Add(3*time.Hour + 5*time.Minute))
-			sp.Ingest("chat", mainThread, "you", "codex 140K 原地投递", "", "", "e-ab-cx-1")
+			sp.Ingest("chat", mainThread, "you", "codex 230K 原地投递", "", "", "e-ab-cx-1")
 			sp.tick(context.Background())
 			if mock.promptCount() != 1 {
-				t.Fatalf("codex 15K baseline at 140K/3h05m must deliver directly, prompts=%d", mock.promptCount())
+				t.Fatalf("codex 15K baseline at 230K/3h05m must deliver directly, prompts=%d", mock.promptCount())
 			}
 
-			// 155K (>= 150K) at 3h05m idle -> rotates silently and resets baseline for fresh session.
+			// 245K (>= 240K) at 3h05m idle -> rotates silently and resets baseline for fresh session.
 			sp.mu.Lock()
 			sp.resetRouterTurnStateLocked()
 			sp.mu.Unlock()
 			t2 := now.Add(3*time.Hour + 15*time.Minute)
 			setNow(t2)
-			writeCodex(155000)
+			writeCodex(245000)
 			sp.tick(context.Background())
 			setNow(t2.Add(3*time.Hour + 5*time.Minute))
-			trig := sp.Ingest("chat", mainThread, "you", "codex 155K 静默轮换", "", "", "e-ab-cx-2")
+			trig := sp.Ingest("chat", mainThread, "you", "codex 245K 静默轮换", "", "", "e-ab-cx-2")
 			sp.tick(context.Background())
 			waitUntil(t, 2*time.Second, "codex adaptive rotate settled", func() bool {
 				sp.mu.Lock()
@@ -1303,25 +1322,25 @@ func TestRouterIdleColdCacheRotationByEngine(t *testing.T) {
 			}
 			sp.mu.Unlock()
 
-			// 120K after 3h05m idle (< 150K effectiveMin): delivers directly in-place!
-			writeClaude(120000)
+			// 550K after 3h05m idle (< 600K dynamic 1M floor): delivers directly in-place!
+			writeClaude(550000)
 			setNow(now.Add(3*time.Hour + 5*time.Minute))
-			sp.Ingest("chat", mainThread, "you", "120K 空闲唤醒直接投递", "", "", "e-ab-cl50-1")
+			sp.Ingest("chat", mainThread, "you", "550K 空闲唤醒直接投递", "", "", "e-ab-cl50-1")
 			sp.tick(context.Background())
 			if mock.promptCount() != 1 {
-				t.Fatalf("claude 50K baseline at 120K/3h05m must deliver directly without rotating, prompts=%d", mock.promptCount())
+				t.Fatalf("claude 50K baseline on 1M at 550K/3h05m must deliver directly without rotating, prompts=%d", mock.promptCount())
 			}
 
-			// 155K after 3h05m idle (>= 150K effectiveMin): silent rotation, 0 grey bars, valid archive & transcript pointer!
+			// 610K after 3h05m idle (>= 600K dynamic 1M floor): silent rotation, 0 grey bars, valid archive & transcript pointer!
 			sp.mu.Lock()
 			sp.resetRouterTurnStateLocked()
 			sp.mu.Unlock()
 			t2 := now.Add(3*time.Hour + 15*time.Minute)
 			setNow(t2)
-			writeClaude(155000)
+			writeClaude(610000)
 			sp.tick(context.Background())
 			setNow(t2.Add(3*time.Hour + 5*time.Minute))
-			trig := sp.Ingest("chat", mainThread, "you", "155K 达门槛静默轮换", "", "", "e-ab-cl50-2")
+			trig := sp.Ingest("chat", mainThread, "you", "610K 达门槛静默轮换", "", "", "e-ab-cl50-2")
 			sp.tick(context.Background())
 			waitUntil(t, 2*time.Second, "claude 50K-baseline rotate settled", func() bool {
 				sp.mu.Lock()
@@ -1344,8 +1363,8 @@ func TestRouterIdleColdCacheRotationByEngine(t *testing.T) {
 			}
 		}
 
-		// C) Ultra-heavy-MCP Claude session starting at 120K baseline -> effectiveMin = 180K:
-		// 170K at 3h05m idle delivers directly; 180K at 1h stays warm; 180K at 3h05m rotates silently.
+		// C) Ultra-heavy-MCP Claude session (250K window -> 187.5K rotate, 150K idle floor) starting at 120K baseline
+		// -> effectiveMin = max(150K, 150K, 180K) = 180K: 170K at 3h05m idle delivers directly; 180K at 1h stays warm; 180K at 3h05m rotates silently.
 		{
 			now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
 			var clockMu sync.Mutex
@@ -1367,7 +1386,7 @@ func TestRouterIdleColdCacheRotationByEngine(t *testing.T) {
 			sp.st.Settings.RouterKind = "claude"
 			sp.st.Settings.RotatePct = 0
 			sp.st.Settings.EngineOverrides = map[string]EngineLaunchOverride{
-				"claude": {Command: "custom-claude", ContextWindow: 1000000, CacheTTL: "10m"},
+				"claude": {Command: "custom-claude", ContextWindow: 250000, CacheTTL: "10m"},
 			}
 
 			projDir := filepath.Join(claudeDir, "projects", claudeProjectSlug(sp.routerDir()))
@@ -1385,7 +1404,7 @@ func TestRouterIdleColdCacheRotationByEngine(t *testing.T) {
 				_ = os.Chtimes(logPath, ts, ts)
 			}
 
-			// First non-zero observation samples 120K startup baseline -> effectiveMin = max(150K, 150K, 180K) = 180K.
+			// First non-zero observation samples 120K startup baseline -> effectiveMin = max(120K, 150K, 180K) = 180K.
 			writeClaude(120000)
 			sp.tick(context.Background())
 			sp.mu.Lock()
@@ -1450,8 +1469,8 @@ func TestRouterIdleColdCacheRotationByEngine(t *testing.T) {
 			}
 		}
 
-		// C2) Non-Claude session (cursor) starting at 110K baseline -> effectiveMin = max(150K, 140K, 165K) = 165K:
-		// 160K at 3h05m delivers directly; 165K at 3h05m rotates silently.
+		// C2) Non-Claude session (cursor, 250K window -> 187.5K rotate, 150K idle floor) starting at 110K baseline
+		// -> effectiveMin = max(150K, 140K, 165K) = 165K: 160K at 3h05m delivers directly; 165K at 3h05m rotates silently.
 		{
 			now := time.Date(2026, 12, 5, 12, 30, 0, 0, time.UTC)
 			var clockMu sync.Mutex
@@ -1478,7 +1497,7 @@ func TestRouterIdleColdCacheRotationByEngine(t *testing.T) {
 			logPath := filepath.Join(curDir, sid+".jsonl")
 			writeCur := func(used int) {
 				t.Helper()
-				line := `{"type":"usage","used":` + jsonNumber(used) + `,"window":1000000}` + "\n"
+				line := `{"type":"usage","used":` + jsonNumber(used) + `,"window":250000}` + "\n"
 				if err := os.WriteFile(logPath, []byte(line), 0o600); err != nil {
 					t.Fatal(err)
 				}
@@ -1572,7 +1591,7 @@ func TestRouterIdleColdCacheRotationByEngine(t *testing.T) {
 				t.Fatal(err)
 			}
 			logPath := filepath.Join(projDir, sid+".jsonl")
-			line := `{"type":"assistant","message":{"usage":{"input_tokens":1000,"cache_read_input_tokens":157500,"cache_creation_input_tokens":1000,"output_tokens":500}}}` + "\n"
+			line := `{"type":"assistant","message":{"usage":{"input_tokens":1000,"cache_read_input_tokens":607500,"cache_creation_input_tokens":1000,"output_tokens":500}}}` + "\n"
 			if err := os.WriteFile(logPath, []byte(line), 0o600); err != nil {
 				t.Fatal(err)
 			}
@@ -1586,7 +1605,7 @@ func TestRouterIdleColdCacheRotationByEngine(t *testing.T) {
 			sp.mu.Unlock()
 
 			setNow(now.Add(3*time.Hour + 5*time.Minute))
-			trig := sp.Ingest("chat", mainThread, "you", "接管会话 160K 长离开唤醒", "", "", "e-ab-adopt-1")
+			trig := sp.Ingest("chat", mainThread, "you", "接管会话 610K 长离开唤醒", "", "", "e-ab-adopt-1")
 			sp.tick(context.Background())
 			waitUntil(t, 2*time.Second, "adopted claude rotate settled", func() bool {
 				sp.mu.Lock()
@@ -1594,7 +1613,7 @@ func TestRouterIdleColdCacheRotationByEngine(t *testing.T) {
 				return !sp.routerLaunching
 			})
 			if trig.Status != "queued" || mock.promptCount() != 0 {
-				t.Fatalf("adopted claude 160K (>=150K floor) must rotate silently, status=%q prompts=%d", trig.Status, mock.promptCount())
+				t.Fatalf("adopted claude 610K (>=600K dynamic 1M floor) must rotate silently, status=%q prompts=%d", trig.Status, mock.promptCount())
 			}
 		}
 	})

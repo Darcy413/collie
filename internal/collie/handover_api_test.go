@@ -300,22 +300,20 @@ func TestRouterContextUsageAndHandoverBridgeAndACPPlugin(t *testing.T) {
 	}
 }
 
-func TestHandoverCap250KAndCopyContract(t *testing.T) {
+func TestHandoverDynamicWindowAndCopyContract(t *testing.T) {
 	t.Parallel()
 	if defaultRotatePct != 75 {
 		t.Fatalf("defaultRotatePct = %d, want 75", defaultRotatePct)
 	}
-	if routerRotateMaxTokens != 250000 {
-		t.Fatalf("routerRotateMaxTokens = %d, want 250000", routerRotateMaxTokens)
+	// 1M window: scales dynamically with rotate_pct (75% = 750K), no hardcoded 250K cap.
+	if ok, _ := shouldRotateForSize(ctxUsage{Used: 250000, Window: 1000000}, defaultRotatePct); ok {
+		t.Fatal("250000/1M must not rotate prematurely under dynamic 75% threshold")
 	}
-	if ok, _ := shouldRotateForSize(ctxUsage{Used: 150000, Window: 1000000}, defaultRotatePct); ok {
-		t.Fatal("150000/1M must not rotate under 250K cap")
+	if ok, _ := shouldRotateForSize(ctxUsage{Used: 749999, Window: 1000000}, defaultRotatePct); ok {
+		t.Fatal("749999/1M should not rotate before 75%")
 	}
-	if ok, _ := shouldRotateForSize(ctxUsage{Used: 249999, Window: 1000000}, defaultRotatePct); ok {
-		t.Fatal("249999/1M should not rotate under 250K cap")
-	}
-	if ok, why := shouldRotateForSize(ctxUsage{Used: 250000, Window: 1000000}, defaultRotatePct); !ok || why != "tokens" {
-		t.Fatalf("250000/1M = (%v, %q), want (true, tokens)", ok, why)
+	if ok, why := shouldRotateForSize(ctxUsage{Used: 750000, Window: 1000000}, defaultRotatePct); !ok || why != "pct" {
+		t.Fatalf("750000/1M = (%v, %q), want (true, pct)", ok, why)
 	}
 	// 200K window: default 75% rotates at 150K, while explicit 60% still rotates at 120K.
 	if ok, _ := shouldRotateForSize(ctxUsage{Used: 149999, Window: 200000}, defaultRotatePct); ok {
@@ -326,6 +324,13 @@ func TestHandoverCap250KAndCopyContract(t *testing.T) {
 	}
 	if ok, why := shouldRotateForSize(ctxUsage{Used: 120000, Window: 200000}, 60); !ok || why != "pct" {
 		t.Fatalf("120000/200K at explicit 60%% = (%v, %q), want (true, pct)", ok, why)
+	}
+	// Unknown model window (Window == 0): safe fallback uses 200K * rotate_pct.
+	if ok, _ := shouldRotateForSize(ctxUsage{Used: 149999}, defaultRotatePct); ok {
+		t.Fatal("149999/unknown should not rotate before 200K*75% fallback")
+	}
+	if ok, why := shouldRotateForSize(ctxUsage{Used: 150000}, defaultRotatePct); !ok || why != "tokens" {
+		t.Fatalf("150000/unknown = (%v, %q), want (true, tokens)", ok, why)
 	}
 
 	_, sp := newHandoverTestSuper(t)
@@ -345,11 +350,14 @@ func TestHandoverCap250KAndCopyContract(t *testing.T) {
 		}
 	}
 
-	if p := sp.handoverPrompt(ctxUsage{Used: 240000, Window: 1000000}); strings.Contains(p, "240K tokens") {
-		t.Fatalf("handover prompt below 250K cap should not include token-cap suffix:\n%s", p)
+	if p := sp.handoverPrompt(ctxUsage{Used: 750000, Window: 1000000}); strings.Contains(p, "750K tokens") || !strings.Contains(p, "75% full") {
+		t.Fatalf("handover prompt for normal pct rotation unexpected:\n%s", p)
 	}
-	if p := sp.handoverPrompt(ctxUsage{Used: 250000, Window: 1000000}); !strings.Contains(p, "250K tokens") {
-		t.Fatalf("handover prompt at 250K cap missing token hint:\n%s", p)
+	if p := sp.handoverPrompt(ctxUsage{Used: 410000, Window: 512000, AutoCompactWindow: 409600}); !strings.Contains(p, "410K tokens") {
+		t.Fatalf("handover prompt at auto-compact cap missing token hint:\n%s", p)
+	}
+	if p := sp.handoverPrompt(ctxUsage{Used: 150000}); !strings.Contains(p, "about 150K tokens") {
+		t.Fatalf("handover prompt for unknown window missing token hint:\n%s", p)
 	}
 
 	root := filepath.Join("..", "..")
@@ -364,10 +372,10 @@ func TestHandoverCap250KAndCopyContract(t *testing.T) {
 	for _, rel := range []string{"web/i18n.js", "docs/demo/i18n.js"} {
 		src := read(rel)
 		for _, want := range []string{
-			`"collie.head.autoRotate": "自动交接 {pct}%（上限 250k）"`,
-			`"set.rotateHelp": "窗口大小按 agent 算，单次最多 250k"`,
-			`"collie.head.autoRotate": "Auto handover {pct}% (max 250k)"`,
-			`"set.rotateHelp": "Window size follows the agent, capped at 250k"`,
+			`"collie.head.autoRotate": "自动交接 {pct}%"`,
+			`"set.rotateHelp": "窗口大小按当前模型动态计算"`,
+			`"collie.head.autoRotate": "Auto handover {pct}%"`,
+			`"set.rotateHelp": "Window size scales with the active model"`,
 		} {
 			if !strings.Contains(src, want) {
 				t.Errorf("%s missing %s", rel, want)
@@ -376,8 +384,8 @@ func TestHandoverCap250KAndCopyContract(t *testing.T) {
 	}
 	demoApp := read("docs/demo/app.js") + "\n" + read("docs/demo/app-panels.js")
 	for _, want := range []string{
-		`tx("collie.head.autoRotate", "自动交接 {pct}%（上限 250k）"`,
-		`tx("set.rotateHelp", "窗口大小按 agent 算，单次最多 250k")`,
+		`tx("collie.head.autoRotate", "自动交接 {pct}%"`,
+		`tx("set.rotateHelp", "窗口大小按当前模型动态计算")`,
 		`const cur = s.rotate_pct || 75;`,
 	} {
 		if !strings.Contains(demoApp, want) {
@@ -399,7 +407,7 @@ func TestHandoverBackgroundQueueStarvation(t *testing.T) {
 		sp.routerLaunching = false
 		sp.routerLaunchAt = now.Add(-launchedAgo)
 		sp.st.Settings.RouterKind = "cursor"
-		sp.st.Settings.RotatePct = 60 // min(60%, 250K) matches production repro (512K window -> 250K cap)
+		sp.st.Settings.RotatePct = 60 // 60% of 512K window = 307.2K
 
 		sid := "cur-queue-starve"
 		curDir := filepath.Join(sp.dir, "transcripts", "cursor")
@@ -425,7 +433,7 @@ func TestHandoverBackgroundQueueStarvation(t *testing.T) {
 
 	t.Run("background worker and timer queue does not starve handover and stays queued", func(t *testing.T) {
 		t.Parallel()
-		sp, mock, live, now := newEnv(t, 260000, 512000, 10*time.Minute)
+		sp, mock, live, now := newEnv(t, 310000, 512000, 10*time.Minute)
 		workerTrig := &Trigger{
 			ID: "t-worker-1", Source: "worker", Status: "queued",
 			Targets: []string{routerName}, At: now.Add(-10 * time.Second), Text: "worker done",
@@ -460,7 +468,7 @@ func TestHandoverBackgroundQueueStarvation(t *testing.T) {
 
 	t.Run("queued human message still defers handover", func(t *testing.T) {
 		t.Parallel()
-		sp, mock, live, now := newEnv(t, 260000, 512000, 10*time.Minute)
+		sp, mock, live, now := newEnv(t, 310000, 512000, 10*time.Minute)
 		humanTrig := &Trigger{
 			ID: "t-human-1", Source: "chat", Status: "queued",
 			Targets: []string{routerName}, At: now.Add(-5 * time.Second), Text: "hi collie",
@@ -492,7 +500,7 @@ func TestHandoverBackgroundQueueStarvation(t *testing.T) {
 			t.Fatalf("below threshold must not trigger handover (handover=%+v prompts=%d)", spLow.handover, mockLow.promptCount())
 		}
 
-		spCool, mockCool, liveCool, nowCool := newEnv(t, 260000, 512000, 2*time.Minute)
+		spCool, mockCool, liveCool, nowCool := newEnv(t, 310000, 512000, 2*time.Minute)
 		bgCool := &Trigger{
 			ID: "t-bg-cool", Source: "timer", Status: "queued",
 			Targets: []string{routerName}, At: nowCool.Add(-10 * time.Second), Text: "tick",

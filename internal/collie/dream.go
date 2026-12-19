@@ -1564,7 +1564,7 @@ func (sp *Super) writeDreamInput() error {
 				}
 			}
 		}
-		lines = append(lines, fmt.Sprintf("- %s %s%s: %s", e.At.Format("01-02 15:04"), who, feedbackTags.String(), clip(oneLine(e.Text), 600)))
+		lines = append(lines, fmt.Sprintf("- %s %s%s: %s", e.At.Format("01-02 15:04"), who, feedbackTags.String(), clipRunesPreserveLines(oneLine(e.Text), recentMessageMaxRunes)))
 	}
 	sp.mu.Unlock()
 	if len(lines) > 500 {
@@ -1753,10 +1753,10 @@ Read ` + "`dream/input.md`" + ` (chat, feedback, note metadata, skill queue, and
 {{MIGRATE}}
 ## Tidy memory
 Write self-contained skills, notes, tasks, and rules for fresh sessions. Keep up-front memory below ~{{BUDGET}} KB. Leave ` + "`tasks/index.md`" + ` and ` + "`messages.md`" + ` to the Hub.
-1. Move tasks to ` + "`tasks/done/`" + ` with a closing line on clear closure evidence. Keep open tasks with running or hibernated workers awaiting sign-off, read-only triage or proposals, unresolved pending cards, or enabled timers. When in doubt, keep open and suggest closure in the journal. Slim open tasks over 1.5 KB to at most 1 KB of pointers. Use ` + "`notes/archive/<topic>-history.md`" + ` for logs and ` + "`notes/<topic>.md`" + ` or ` + "`okr.md`" + ` for plans.
+1. Move tasks to ` + "`tasks/done/`" + ` with a closing line on clear closure evidence. Keep open tasks with running or hibernated workers awaiting sign-off, read-only triage or proposals, unresolved pending cards, or enabled timers. When in doubt, keep open and suggest closure in the journal. Slim open tasks over 4 KB to at most 3 KB of key state and pointers. Use ` + "`notes/archive/<topic>-history.md`" + ` for logs and ` + "`notes/<topic>.md`" + ` or ` + "`okr.md`" + ` for plans.
 2. Keep one short rule per bullet in ` + "`instructions.md`" + `. Preserve explicit rules. Deduplicate against active timers with notes, current skills, and ROUTER.md. Retire stale inferred rules and move detail to notes.
 3. Use repeated human preferences and [claps:N]/[downvoted] feedback for short "(inferred)" rules in instructions or notes. Record recurring mechanical errors in the journal under ` + "`## Code Guardrail TODOs`" + ` with the pattern and a code or CLI guardrail.
-4. Put reusable facts in topic notes and agent quirks in ` + "`notes/agents.md`" + `. Keep only top-level active notes in ` + "`notes/index.md`" + `. Use note paths, sizes, and modification times as clues. Check their index links and recent context to identify cold notes for ` + "`notes/archive/`" + `. Keep uncertain, new, and active notes, including ` + "`agents.md`" + ` and ` + "`skills.md`" + `. Split notes over 10 KB to at most 8 KB with an end link to archive history. Preserve unique history verbatim and prune orphan archives when permitted.
+4. Put reusable facts in topic notes and agent quirks in ` + "`notes/agents.md`" + `. Keep only top-level active notes in ` + "`notes/index.md`" + `. Use note paths, sizes, and modification times as clues. Check their index links and recent context to identify cold notes for ` + "`notes/archive/`" + `. Keep uncertain, new, and active notes, including ` + "`agents.md`" + ` and ` + "`skills.md`" + `. Split notes over 16 KB to at most 12 KB with an end link to archive history. Preserve unique history verbatim and prune orphan archives when permitted.
 5. In ` + "`okr.md`" + `, move completed goals after 3 days to ` + "`okr-done.md`" + `. Preserve unconfirmed objectives as written. Log stalled goals after 7 days.
 6. Check ` + "`notes/skills.md`" + ` if present and inspect installed skills. Replace covered notes with pointers. Propose reusable skills for repeated how-tos or workarounds and precise fixes for installed skills. Write ` + "`dreams/{{DATE}}.skills.json`" + ` as a JSON object up to 64 KiB, e.g. {"create:release-check":"Check artifacts before publishing","fix:calendar-sync":null}. Use a short string for a proposal and null for an exact queue key verified landed. Reuse the key for the same proposal. Give distinct fixes distinct keys and name the skill in the proposal. Use {} when there are no updates. Keep proposals in JSON for the daytime decision card.
 

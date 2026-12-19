@@ -139,11 +139,11 @@ func TestSuperSayExternalQuoteAndRouterDelivery(t *testing.T) {
 		t.Fatalf("GET /api/version capabilities = %v, want external_quote", caps)
 	}
 
-	// 2) Long multi-line external quote (> routerInlineDeliverSpillRunes = 2800, <= 4000)
+	// 2) Long multi-line external quote (> defaultDeliverSpillRunes = 2000, <= 4000)
 	//    persists cleanly in Entry.Re and delivers intact to Router without spilling the user instruction.
 	longQuoteBody := "线上告警摘要：\n" + strings.Repeat("第N行详细排查记录包含错误码502与上游节点耗时统计。\n", 110) + "尾行结论：建议先切备用集群。"
-	if n := utf8.RuneCountInString(longQuoteBody); n <= routerInlineDeliverSpillRunes || n > externalQuoteMaxRunes {
-		t.Fatalf("test fixture rune count = %d, want in (%d, %d]", n, routerInlineDeliverSpillRunes, externalQuoteMaxRunes)
+	if n := utf8.RuneCountInString(longQuoteBody); n <= defaultDeliverSpillRunes || n > externalQuoteMaxRunes {
+		t.Fatalf("test fixture rune count = %d, want in (%d, %d]", n, defaultDeliverSpillRunes, externalQuoteMaxRunes)
 	}
 	code, r1 := doReq(http.MethodPost, "/api/super/say", map[string]any{
 		"text":          "帮我按这个告警排查根因并给修复建议",

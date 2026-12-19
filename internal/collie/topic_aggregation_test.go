@@ -70,7 +70,7 @@ func TestWorkerEventTopicPassthroughAndZeroBreakage(t *testing.T) {
 	watchdogTrig := sp.ingestLocked("system", mainThread, "watchdog",
 		"watchdog: worker wk-topic has shown no visible progress for 10 min while 'working'. Inspect with `collie show wk-topic`.", "", "", "wk-topic")
 	spilledTrig := sp.ingestLocked("worker", mainThread, "wk-topic",
-		"report from wk-topic:\n"+strings.Repeat("详细排查日志输出记录，", 300), "", "", "wk-topic")
+		"report from wk-topic:\n"+strings.Repeat("详细排查日志输出记录，", 850), "", "", "wk-topic")
 	// Worker-directed brief must NOT inherit worker topic on the inbound worker prompt.
 	workerBriefTrig := sp.ingestLocked("system", mainThread, routerName, "Do task body", "", "wk-topic", "wk-topic")
 	sp.mu.Unlock()

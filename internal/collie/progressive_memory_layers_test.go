@@ -38,7 +38,7 @@ func TestProgressiveMemoryLayersRouterAndDreamContract(t *testing.T) {
 	for _, want := range []string{
 		"notes/archive/",
 		"notes/<topic>.md",
-		"<=8KB",
+		"<=12KB",
 		"only top-level active notes in `notes/index.md`",
 		"notes/archive/<topic>-history.md",
 	} {
@@ -57,14 +57,14 @@ func TestProgressiveMemoryLayersRouterAndDreamContract(t *testing.T) {
 	}
 
 	for _, askPerms := range []bool{false, true} {
-		dp := renderDreamPrompt("2026-12-04-0400", "collie", 10, "", askPerms)
+		dp := renderDreamPrompt("2026-12-04-0400", "collie", upFrontBudget>>10, "", askPerms)
 		if re := regexp.MustCompile(`\{\{[^}]+\}\}`); re.MatchString(dp) {
 			t.Fatalf("dreamPrompt(askPerms=%v) has unreplaced placeholders: %v", askPerms, re.FindAllString(dp, -1))
 		}
 		for _, want := range []string{
 			"only top-level active notes in `notes/index.md`",
 			"note paths, sizes, and modification times as clues",
-			"Split notes over 10 KB to at most 8 KB",
+			"Split notes over 16 KB to at most 12 KB",
 			"end link",
 			"prune orphan archives",
 		} {

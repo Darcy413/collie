@@ -63,13 +63,13 @@ func TestWorkerBriefIsTaskFirstAndInjectionShapedFree(t *testing.T) {
 	}
 }
 
-// TestWorkerBriefOversizedSpillPreservesReportFooter covers the >6000-rune
+// TestWorkerBriefOversizedSpillPreservesReportFooter covers the >workerBriefDeliverSpillRunes
 // brief path: only the task head is sliced, the spill note carries the target
 // bin and trigger id, and the trailing report/BLOCKED footer survives.
 func TestWorkerBriefOversizedSpillPreservesReportFooter(t *testing.T) {
 	t.Parallel()
 
-	task := strings.Repeat("Keep the task specification detailed and unambiguous. ", 200)
+	task := strings.Repeat("Keep the task specification detailed and unambiguous. ", 250)
 	w := &Worker{Name: "wk-spill", Thread: mainThread, Task: task}
 	brief := workerBrief("/usr/local/bin/collie", w)
 	if len([]rune(brief)) <= workerBriefDeliverSpillRunes {

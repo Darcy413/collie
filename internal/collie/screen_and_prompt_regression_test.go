@@ -215,7 +215,11 @@ func TestRoutinePendingContextIncludesFreshAndOverflowCards(t *testing.T) {
 		t.Fatal("stale work did not trigger a follow-up")
 	}
 	preview := formatTriggerBody(routerName, &Trigger{ID: "t1", Source: "system", Text: full}, "collie")
-	if !strings.Contains(preview, routinePendingOptRule) || !strings.Contains(preview, "collie show t1") {
-		t.Fatalf("spilled follow-up lost the dedup rule or the full-list pointer: %q", preview)
+	if !strings.Contains(preview, routinePendingOptRule) {
+		t.Fatalf("follow-up lost the dedup rule: %q", preview)
+	}
+	oversized := formatTriggerBody(routerName, &Trigger{ID: "t1", Source: "system", Text: full + "\n" + strings.Repeat("extra pending item details. ", 60)}, "collie")
+	if !strings.Contains(oversized, routinePendingOptRule) || !strings.Contains(oversized, "collie show t1") {
+		t.Fatalf("spilled follow-up lost the dedup rule or the full-list pointer: %q", oversized)
 	}
 }

@@ -26,27 +26,30 @@ var (
 
 // What a session reads up front from memory/. upFrontBudget covers the up-front
 // files (instructions.md, notes/index.md, tasks/index.md) and is the number
-// every prompt and the memory page judge against (10 KB fits ~3K tokens of
+// every prompt and the memory page judge against (24 KB fits ~7K tokens of
 // 3-byte UTF-8 Chinese); messages.md is written by the hub and shown separately.
-const upFrontBudget = 10 << 10
+const upFrontBudget = 24 << 10
 
 const (
 	// defaultRotatePct is the default context-usage percentage that triggers
 	// automatic handover when Settings.RotatePct is unset (0).
 	defaultRotatePct = 75
 
-	// routerRotateMaxTokens caps automatic handover regardless of model window
-	// size (e.g. 512K/1M models) so rotation triggers at min(RotatePct%, 250K).
-	routerRotateMaxTokens = 250000
+	// defaultFallbackContextWindow is the conservative context window assumed
+	// when a transcript or engine omits its window size (matching context.go
+	// and router_context_window.go).
+	defaultFallbackContextWindow = 200000
 
 	// Quality-first long-absence idle rotation thresholds.
 	// Short/medium prompt-cache expiries (5m / 10m / 30m / 1h) never trigger
 	// silent session rotation just to save prefill tokens; only a genuine
 	// cross-period absence (>= 3h idle, outside active human interaction and
 	// with no unresolved approval/decision cards) on an already heavy context
-	// (>= 150K tokens) qualifies for lightweight pre-wake rotation.
-	routerIdleLongAbsenceTTL          = 3 * time.Hour
-	routerIdleLongAbsenceRotateTokens = 150000
+	// (>= 80% of the active handover threshold — i.e. 60% of the model's
+	// context window at the default 75% rotate_pct) qualifies for lightweight
+	// pre-wake rotation.
+	routerIdleLongAbsenceTTL    = 3 * time.Hour
+	routerIdleLongAbsenceCapPct = 80
 
 	// routerIdleActiveHumanProtectWindow blocks unflushed silent rotation while
 	// the human has been actively conversing within this window.
@@ -61,11 +64,6 @@ const (
 type idleColdCachePolicy struct {
 	ttl       time.Duration
 	minTokens int
-}
-
-var longAbsenceIdleRotatePolicy = idleColdCachePolicy{
-	ttl:       routerIdleLongAbsenceTTL,
-	minTokens: routerIdleLongAbsenceRotateTokens,
 }
 
 func parseTruthyEnv(v string) bool {
@@ -135,20 +133,33 @@ func effectiveIdleColdCacheMinTokens(floorMin, baselineTokens int) int {
 	return eff
 }
 
+// effectiveIdleRotateFloorTokens returns the dynamic context-size floor for
+// >= 3h long-absence lightweight rotation, scaled to 80% of the active
+// handover threshold (effectiveRouterRotateTokens), or 0 when disabled.
+func effectiveIdleRotateFloorTokens(u ctxUsage, rotatePct int) int {
+	capTokens := effectiveRouterRotateTokens(u, rotatePct)
+	if capTokens <= 0 {
+		return 0
+	}
+	return int((int64(capTokens)*routerIdleLongAbsenceCapPct + 99) / 100)
+}
+
 // idleColdCachePolicyForSession resolves the quality-first long-absence idle
-// rotation policy (minimum idle duration and floor token threshold) for a
+// rotation policy (minimum idle duration and dynamic context-size floor) for a
 // router session.
 //
 // Short/medium prompt-cache TTL expiries (5m, 10m, 30m, 1h) never trigger
 // silent rotation. Every engine enforces at least routerIdleLongAbsenceTTL (3h)
-// and routerIdleLongAbsenceRotateTokens (150K). If a plugin manifest, engine
-// override, transcript, or Claude env explicitly declares a cache TTL longer
-// than 3h, that longer TTL is preserved.
-func idleColdCachePolicyForSession(kind string, u ctxUsage, claudeCfg claudeSettings, declaredTTL time.Duration) idleColdCachePolicy {
+// and a dynamic floor scaled to 80% of effectiveRouterRotateTokens(u, rotatePct)
+// (falling back to 200K × rotatePct × 80% when the model window is unknown).
+// If a plugin manifest, engine override, transcript, or Claude env explicitly
+// declares a cache TTL longer than 3h, that longer TTL is preserved.
+func idleColdCachePolicyForSession(kind string, u ctxUsage, rotatePct int, claudeCfg claudeSettings, declaredTTL time.Duration) idleColdCachePolicy {
+	minTokens := effectiveIdleRotateFloorTokens(u, rotatePct)
 	if declaredTTL > 0 {
 		return idleColdCachePolicy{
 			ttl:       clampIdleRotateTTL(declaredTTL),
-			minTokens: routerIdleLongAbsenceRotateTokens,
+			minTokens: minTokens,
 		}
 	}
 	if normalizeRouterLiveKind(strings.ToLower(strings.TrimSpace(kind))) == "claude" {
@@ -158,43 +169,49 @@ func idleColdCachePolicyForSession(kind string, u ctxUsage, claudeCfg claudeSett
 		}
 		return idleColdCachePolicy{
 			ttl:       clampIdleRotateTTL(ttl),
-			minTokens: routerIdleLongAbsenceRotateTokens,
+			minTokens: minTokens,
 		}
 	}
-	return longAbsenceIdleRotatePolicy
+	return idleColdCachePolicy{
+		ttl:       routerIdleLongAbsenceTTL,
+		minTokens: minTokens,
+	}
 }
 
 // effectiveRouterRotateTokens returns the exact minimum u.Used token count at
-// which automatic handover triggers under min(rotatePct%, routerRotateMaxTokens,
-// AutoCompactWindow), or 0 when automatic rotation is disabled (rotatePct <= 0).
+// which automatic handover triggers, scaled dynamically to the model's context
+// window × rotatePct% and bounded by any lower AutoCompactWindow, or 0 when
+// automatic rotation is disabled (rotatePct <= 0). When u.Window is unknown
+// (<= 0), it honors AutoCompactWindow if set or falls back to
+// defaultFallbackContextWindow (200K) × rotatePct%.
 func effectiveRouterRotateTokens(u ctxUsage, rotatePct int) int {
 	if rotatePct <= 0 {
 		return 0
 	}
-	capTokens := routerRotateMaxTokens
-	if u.AutoCompactWindow > 0 && u.AutoCompactWindow < capTokens {
-		capTokens = u.AutoCompactWindow
-	}
 	if u.Window > 0 {
 		// Smallest integer used such that used*100/u.Window >= rotatePct,
 		// matching ctxUsage.Pct() integer-division semantics.
-		pctCap := (int64(u.Window)*int64(rotatePct) + 99) / 100
-		if pctCap < int64(capTokens) {
-			capTokens = int(pctCap)
+		capTokens := int((int64(u.Window)*int64(rotatePct) + 99) / 100)
+		if u.AutoCompactWindow > 0 && u.AutoCompactWindow < capTokens {
+			capTokens = u.AutoCompactWindow
 		}
+		return capTokens
 	}
-	return capTokens
+	if u.AutoCompactWindow > 0 {
+		return u.AutoCompactWindow
+	}
+	return int((int64(defaultFallbackContextWindow)*int64(rotatePct) + 99) / 100)
 }
 
 // shouldRotateForSize reports whether a router context usage warrants automatic
-// handover under min(rotatePct%, routerRotateMaxTokens, autoCompactWindow).
-// rotatePct <= 0 disables automatic rotation completely.
+// handover under min(Window * rotatePct%, autoCompactWindow) (or safe unknown-
+// window fallback). rotatePct <= 0 disables automatic rotation completely.
 func shouldRotateForSize(u ctxUsage, rotatePct int) (bool, string) {
 	capTokens := effectiveRouterRotateTokens(u, rotatePct)
 	if capTokens <= 0 || u.Used <= 0 || u.Used < capTokens {
 		return false, ""
 	}
-	if u.Pct() >= rotatePct {
+	if u.Window > 0 && u.Pct() >= rotatePct {
 		return true, "pct"
 	}
 	return true, "tokens"
@@ -202,19 +219,22 @@ func shouldRotateForSize(u ctxUsage, rotatePct int) (bool, string) {
 
 // shouldRotateIdleColdCache reports whether an idle router session has crossed
 // the long-absence idle threshold while holding a heavy context (using the
-// policy floor without a sampled startup baseline).
+// dynamic policy floor without a sampled startup baseline).
 func shouldRotateIdleColdCache(kind string, u ctxUsage, rotatePct int, idleDur time.Duration, claudeCfg claudeSettings, declaredTTL time.Duration) bool {
 	return shouldRotateIdleColdCacheWithBaseline(kind, u, rotatePct, idleDur, claudeCfg, declaredTTL, 0)
 }
 
 // shouldRotateIdleColdCacheWithBaseline reports whether an idle router session
 // has crossed the long-absence idle threshold (>= 3h) and holds a heavy context
-// (>= 150K and grown substantially beyond its sampled startup baseline).
+// (>= dynamic policy floor and grown substantially beyond its startup baseline).
 func shouldRotateIdleColdCacheWithBaseline(kind string, u ctxUsage, rotatePct int, idleDur time.Duration, claudeCfg claudeSettings, declaredTTL time.Duration, baselineTokens int) bool {
 	if rotatePct <= 0 {
 		return false
 	}
-	p := idleColdCachePolicyForSession(kind, u, claudeCfg, declaredTTL)
+	p := idleColdCachePolicyForSession(kind, u, rotatePct, claudeCfg, declaredTTL)
+	if p.minTokens <= 0 {
+		return false
+	}
 	minTokens := effectiveIdleColdCacheMinTokens(p.minTokens, baselineTokens)
 	return idleDur >= p.ttl && u.Used >= minTokens
 }
@@ -638,7 +658,9 @@ func (sp *Super) checkHandoverAt(ctx context.Context, live map[string]liveAgent,
 	sp.handover = hNew
 	sp.routerIdleSince = time.Time{}
 	notice := fmt.Sprintf("Collie 的上下文用了 %d%%，正在把要记住的事写进记忆，马上换一个新会话", u.Pct())
-	if reason == "tokens" && u.Pct() < at {
+	if reason == "tokens" && u.Window <= 0 {
+		notice = fmt.Sprintf("Collie 的上下文已达 %dK tokens，正在把要记住的事写进记忆，马上换一个新会话", (u.Used+500)/1000)
+	} else if reason == "tokens" && u.Pct() < at {
 		notice = fmt.Sprintf("Collie 的上下文已达 %dK tokens（%d%%），正在把要记住的事写进记忆，马上换一个新会话", (u.Used+500)/1000, u.Pct())
 	}
 	sp.addSilentEntryLocked("event", mainThread, notice, "", "info")
@@ -823,16 +845,16 @@ func (sp *Super) hasUnresolvedPendingApprovalLocked(now time.Time) bool {
 
 // maybeRotateIdleColdRouter checks whether an idle router about to be woken
 // has crossed a genuine cross-period long absence (>= 3h idle, see
-// idleColdCachePolicyForSession) while holding a heavy context (>= 150K tokens)
-// outside the active-conversation protection window (no recent human turn
-// within 30m and no unresolved pending approval / open --opt card). Short and
-// medium idle pauses (5m / 10m / 30m / 1h prompt-cache expiries) never trigger
-// silent rotation. When true, it performs a lightweight session rotation
-// (refreshing memory/messages.md, archiving the previous session as unflushed,
-// recording a one-shot startup pointer + deterministic <=3KB bidirectional
-// conversation snapshot, and restarting fresh without sending an expensive
-// cold-cache flush prompt to the old session) and returns true so queued
-// triggers wait for the fresh router session.
+// idleColdCachePolicyForSession) while holding a heavy context (>= 80% of the
+// model's active handover threshold) outside the active-conversation protection
+// window (no recent human turn within 30m and no unresolved pending approval /
+// open --opt card). Short and medium idle pauses (5m / 10m / 30m / 1h prompt-
+// cache expiries) never trigger silent rotation. When true, it performs a
+// lightweight session rotation (refreshing memory/messages.md, archiving the
+// previous session as unflushed, recording a one-shot startup pointer +
+// deterministic <=8KB bidirectional conversation snapshot, and restarting fresh
+// without sending an expensive cold-cache flush prompt to the old session) and
+// returns true so queued triggers wait for the fresh router session.
 func (sp *Super) maybeRotateIdleColdRouter(ctx context.Context, live map[string]liveAgent, routerStale bool, now time.Time) bool {
 	a, alive := live[routerName]
 	if !alive || a.Kind == "" || a.LaunchPending {
@@ -883,7 +905,7 @@ func (sp *Super) maybeRotateIdleColdRouter(ctx context.Context, live map[string]
 		claudeCfg = sp.s.readClaudeSettings()
 	}
 	endedSess := sess != "" && sp.isEndedRouterSession(kind, sess)
-	policy := idleColdCachePolicyForSession(kind, u, claudeCfg, declaredTTL)
+	policy := idleColdCachePolicyForSession(kind, u, at, claudeCfg, declaredTTL)
 	sp.mu.Lock()
 	sp.observeRouterBaselineLocked(sess, a.Pane, u.Used, endedSess)
 	baseline := sp.routerBaselineTokens
@@ -1000,7 +1022,9 @@ func (sp *Super) routerContextUsageWithMetaSpec(a liveAgent, win contextWindowSp
 // handoverPrompt is the memory-flush instruction delivered to the router.
 func (sp *Super) handoverPrompt(u ctxUsage) string {
 	sizeDesc := fmt.Sprintf("%d%% full", u.Pct())
-	if u.Used >= routerRotateMaxTokens || (u.AutoCompactWindow > 0 && u.Used >= u.AutoCompactWindow) {
+	if u.Window <= 0 && u.Used > 0 {
+		sizeDesc = fmt.Sprintf("about %dK tokens", (u.Used+500)/1000)
+	} else if u.AutoCompactWindow > 0 && u.Used >= u.AutoCompactWindow {
 		sizeDesc = fmt.Sprintf("%d%% full (about %dK tokens)", u.Pct(), (u.Used+500)/1000)
 	}
 	memRef := "memory/"

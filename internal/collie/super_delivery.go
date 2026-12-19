@@ -537,9 +537,9 @@ func replace(list []string, from, to string) []string {
 }
 
 const (
-	defaultDeliverSpillRunes      = 700
-	routerInlineDeliverSpillRunes = 2800
-	workerBriefDeliverSpillRunes  = 6000
+	defaultDeliverSpillRunes      = 2000
+	routerInlineDeliverSpillRunes = 8000
+	workerBriefDeliverSpillRunes  = 12000
 	// workerBriefFooterHeading is the plain heading that starts the local
 	// collaboration notes appended after the task body of every Worker's
 	// first brief. It is the stable anchor for the oversized-brief spill
@@ -552,12 +552,14 @@ const (
 
 // deliverSpillLimit returns the per-trigger inline rune budget before spilling
 // behind `collie show <id>`:
-//   - Worker initial briefs: 6000 runes.
-//   - High-locality router events (human chat, substantive worker reports, and
-//     worker BLOCKED dialogs — never candidate webhooks): 2800 runes so long
-//     product requirements and worker summaries arrive inline without a round-trip.
+//   - Worker initial briefs: 12000 runes.
+//   - High-locality router events (human chat, substantive worker reports/turns,
+//     and worker BLOCKED dialogs — never candidate webhooks): 8000 runes so
+//     detailed requirements, plans, and worker summaries arrive inline in one
+//     shot without forcing an extra `collie show` round-trip.
 //   - Low-locality / noisy events (candidate webhooks, external webhooks,
-//     timers, routine system pings): 700 runes to keep router context compact.
+//     timers, routine system pings, worker follow-ups): 2000 runes to keep
+//     router context compact while avoiding premature truncation of normal alerts.
 func deliverSpillLimit(target string, t *Trigger) int {
 	if t == nil {
 		return defaultDeliverSpillRunes
@@ -606,7 +608,7 @@ func formatTriggerBody(target string, t *Trigger, bin string) string {
 	runes := []rune(text)
 	if len(runes) > limit {
 		spillNote := fmt.Sprintf(" … [spilled; run `%s show %s`]", bin, t.ID)
-		// For oversized worker initial briefs (>6000 runes), spill only the task body and
+		// For oversized worker initial briefs (>12000 runes), spill only the task body and
 		// preserve the trailing collaboration footer so the worker never loses its
 		// report/BLOCKED instructions.
 		if isWorkerSystem {

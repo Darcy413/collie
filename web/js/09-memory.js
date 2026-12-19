@@ -1074,7 +1074,7 @@
     const legacy = by((f) => f.legacy);
     const msgBytes = r.messages ?? msgs.reduce((s, f) => s + (f.size || 0), 0);
     const upFront = r.up_front ?? Math.max(0, (r.loaded || 0) - msgBytes);
-    const budget = r.budget || (10 << 10);
+    const budget = r.budget || (24 << 10);
     const over = upFront > budget;
 
     // Top Dream Status Card + Slim 1-Line Latest Dream Summary (click to expand full journal)

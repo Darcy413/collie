@@ -20,18 +20,18 @@ import (
 // read on demand.
 
 const memoryLayout = `router/memory/: instructions.md rules/prefs, messages.md recent
-notes/index.md; notes/<topic>.md <=8KB->notes/archive/<topic>-history.md
-tasks/index.md; tasks/<slug>.md <=1KB ` + "`[x]/[~]/[ ]`" + `->tasks/done/
+notes/index.md; notes/<topic>.md <=12KB->notes/archive/<topic>-history.md
+tasks/index.md; tasks/<slug>.md <=4KB ` + "`[x]/[~]/[ ]`" + `->tasks/done/
 okr.md ` + "`[x]`/`[~]`/`[ ]`" + `->okr-done.md (on demand)`
 
 const (
 	tasksIndexFile      = "index.md"
 	tasksIndexRelPath   = "tasks/index.md"
-	taskFileBudget      = 1536     // 1.5 KB per open memory/tasks/<slug>.md
-	noteFileBudget      = 10 << 10 // 10 KB per top-level memory/notes/<topic>.md
-	taskIndexGoalRunes  = 60
-	taskIndexPtrRunes   = 60
-	taskIndexNextRunes  = 80
+	taskFileBudget      = 4 << 10  // 4 KB per open memory/tasks/<slug>.md
+	noteFileBudget      = 16 << 10 // 16 KB per top-level memory/notes/<topic>.md
+	taskIndexGoalRunes  = 120
+	taskIndexPtrRunes   = 240
+	taskIndexNextRunes  = 160
 	dreamVolumePrefix   = "Memory volume:"
 	dreamVolumePrefixZH = "记忆体积："
 )
@@ -108,11 +108,11 @@ const (
 	// repeating itself; older history stays in SQLite.
 	recentMessages = 10
 	// recentMessageMaxRunes bounds each entry recorded in messages.md while
-	// keeping enough fidelity (450–600 runes) for multi-turn requirements/plans.
-	recentMessageMaxRunes = 550
+	// preserving multi-paragraph requirements, decisions, and structured plans.
+	recentMessageMaxRunes = 1500
 	// recentMessageMaxLines caps preserved line breaks per messages.md entry so
 	// structure remains readable without letting one log dump dominate the file.
-	recentMessageMaxLines = 10
+	recentMessageMaxLines = 24
 	// recentMessageMaxAttachedUsers caps consecutive human bubbles attached to
 	// a single Collie reply turn in messages.md / unflushed snapshots.
 	recentMessageMaxAttachedUsers = 2
@@ -120,8 +120,9 @@ const (
 	// directly into sessionStart() after a lightweight unflushed idle rotation.
 	unflushedInjectTurns = 5
 	// unflushedSnapshotMaxBytes caps the injected pre-rotation conversation
-	// snapshot (<= 3 KB) so fresh sessions never start cold or bloated.
-	unflushedSnapshotMaxBytes = 3072
+	// snapshot (<= 8 KB) so fresh sessions retain rich bidirectional context
+	// without bloating the opening turn.
+	unflushedSnapshotMaxBytes = 8192
 	// unflushedSnapshotStartMarker / unflushedSnapshotEndMarker bracket the
 	// hub-injected conversation snapshot so note-read audits skip hub preambles.
 	unflushedSnapshotStartMarker = "Recent conversation before rotation (hub snapshot, oldest first):"
@@ -776,7 +777,42 @@ func extractTaskPointers(raw string, explicitWorkers, explicitTimers []string, e
 	if len(ptrs) == 0 {
 		return "-"
 	}
-	return clipTaskIndexCol(strings.Join(ptrs, ", "), taskIndexPtrRunes)
+	return joinTaskPointers(ptrs, taskIndexPtrRunes)
+}
+
+// joinTaskPointers joins task pointers (worker:..., timer:..., thread:...) on
+// whole-token boundaries up to maxRunes so individual worker names or timer
+// IDs are never sliced in half; overflow is summarized cleanly as ", +N more".
+func joinTaskPointers(ptrs []string, maxRunes int) string {
+	clean := make([]string, 0, len(ptrs))
+	for _, p := range ptrs {
+		p = clipTaskIndexCol(p, 0)
+		if p != "" {
+			clean = append(clean, p)
+		}
+	}
+	if len(clean) == 0 {
+		return "-"
+	}
+	full := strings.Join(clean, ", ")
+	if maxRunes <= 0 || utf8.RuneCountInString(full) <= maxRunes {
+		return full
+	}
+	for keep := len(clean) - 1; keep >= 1; keep-- {
+		cand := fmt.Sprintf("%s, +%d more", strings.Join(clean[:keep], ", "), len(clean)-keep)
+		if utf8.RuneCountInString(cand) <= maxRunes {
+			return cand
+		}
+	}
+	if len(clean) == 1 {
+		return clipTaskIndexCol(clean[0], maxRunes)
+	}
+	suffix := fmt.Sprintf(", +%d more", len(clean)-1)
+	headBudget := maxRunes - utf8.RuneCountInString(suffix)
+	if headBudget < 8 {
+		return clipTaskIndexCol(full, maxRunes)
+	}
+	return clipTaskIndexCol(clean[0], headBudget) + suffix
 }
 
 type taskIndexRow struct {
@@ -1165,8 +1201,8 @@ func isDreamStatsLine(l string) bool {
 	return false
 }
 
-// auditMemoryBudget computes up-front memory usage against the 10 KB budget
-// and checks every open task (>1.5 KB) and top-level topic note (>10 KB).
+// auditMemoryBudget computes up-front memory usage against upFrontBudget
+// and checks every open task (>taskFileBudget) and top-level topic note (>noteFileBudget).
 func (sp *Super) auditMemoryBudget() memoryBudgetReport {
 	rep := memoryBudgetReport{
 		UpFrontLimit:  upFrontBudget,

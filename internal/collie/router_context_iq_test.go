@@ -29,12 +29,13 @@ func TestMessagesMDBidirectionalTurnsAndMultiLinePreservation(t *testing.T) {
 		c.At = ts.Add(30 * time.Second)
 		c.Topic = "产品规划"
 	}
-	// Add a long (~480 rune) multi-line Human message and a >700 rune Collie reply in turn 13.
-	longHuman := "长需求背景：\n" + strings.Repeat("需要保留完整多轮上下文与核心指标数字，", 24)
+	// Add a long (~1100 rune) multi-line Human message (preserved intact under 1500-rune limit)
+	// and a >1700 rune Collie reply in turn 13 (clipped cleanly).
+	longHuman := "长需求背景：\n" + strings.Repeat("需要保留完整多轮上下文与核心指标数字，", 55)
 	uLong := sp.addEntryLocked("user", mainThread, longHuman, "", "")
 	uLong.At = base.Add(30 * time.Minute)
 	uLong.Topic = "产品规划"
-	overLongCollie := "详细方案拆解：\n" + strings.Repeat("这是一段超过五百五十字的详细产品分析内容，", 40)
+	overLongCollie := "详细方案拆解：\n" + strings.Repeat("这是一段超过一千五百字的详细产品分析内容，", 85)
 	cLong := sp.addEntryLocked("collie", mainThread, overLongCollie, "", "")
 	cLong.At = base.Add(31 * time.Minute)
 	cLong.Topic = "产品规划"
@@ -62,7 +63,7 @@ func TestMessagesMDBidirectionalTurnsAndMultiLinePreservation(t *testing.T) {
 	for _, want := range []string{
 		"[Human] [chat:main] [topic: 产品规划] 第4轮人类需求：\n  - 要点A\n  - 要点B",
 		"[Collie] [chat:main] [topic: 产品规划] 第12轮Collie回复：\n  1. 结论明确\n  2. 下一步推进",
-		"[Human] [chat:main] [topic: 产品规划] 长需求背景：\n  " + strings.Repeat("需要保留完整多轮上下文与核心指标数字，", 24),
+		"[Human] [chat:main] [topic: 产品规划] 长需求背景：\n  " + strings.Repeat("需要保留完整多轮上下文与核心指标数字，", 55),
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("messages.md missing expected bidirectional multi-line turn %q:\n%s", want, got)
@@ -71,12 +72,12 @@ func TestMessagesMDBidirectionalTurnsAndMultiLinePreservation(t *testing.T) {
 	if strings.Contains(got, "额度已用完，请切换引擎") {
 		t.Fatalf("messages.md must exclude quota-switch cards:\n%s", got)
 	}
-	// Over-550-rune reply must be clipped cleanly with valid UTF-8 and ellipsis.
+	// Over-1500-rune reply must be clipped cleanly with valid UTF-8 and ellipsis.
 	if !utf8.ValidString(got) {
 		t.Fatalf("messages.md contains invalid UTF-8")
 	}
 	if strings.Contains(got, overLongCollie) {
-		t.Fatalf("messages.md did not clip >550-rune entry")
+		t.Fatalf("messages.md did not clip >1500-rune entry")
 	}
 	if !strings.Contains(got, "详细方案拆解：\n  ") || !strings.Contains(got, "…") {
 		t.Fatalf("messages.md lost structure or ellipsis on clipped reply:\n%s", got)
@@ -113,7 +114,7 @@ func TestUnflushedIdleRotationActiveProtectionAndSnapshotInjection(t *testing.T)
 	sp.routerLaunching = false
 	sp.routerLaunchAt = now.Add(-4 * time.Hour)
 	sp.st.Settings.RouterKind = "cursor"
-	sp.st.Settings.RotatePct = 0 // default 75% / 250K cap
+	sp.st.Settings.RotatePct = 0 // default 75% (1M -> 750K rotate, 600K idle floor)
 	sp.st.Settings.DreamAt = "off"
 
 	curDir := filepath.Join(sp.dir, "transcripts", "cursor")
@@ -121,7 +122,7 @@ func TestUnflushedIdleRotationActiveProtectionAndSnapshotInjection(t *testing.T)
 		t.Fatal(err)
 	}
 	logPath := filepath.Join(curDir, sid+".jsonl")
-	if err := os.WriteFile(logPath, []byte(`{"type":"usage","used":160000,"window":1000000}`+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(logPath, []byte(`{"type":"usage","used":610000,"window":1000000}`+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := writeACPPaneMeta(curDir, acpPaneMeta{
@@ -254,29 +255,30 @@ func TestUnflushedIdleRotationActiveProtectionAndSnapshotInjection(t *testing.T)
 
 func TestDeliverSpillSourceTieredThresholds(t *testing.T) {
 	t.Parallel()
-	body1500 := strings.Repeat("产品方案细节", 250) // 1500 runes: >700 and <2800
-	body3000 := strings.Repeat("超长方案细节", 500) // 3000 runes: >2800
+	body1800 := strings.Repeat("常规事件详情", 300)  // 1800 runes: <=2000 (inline for all)
+	body4500 := strings.Repeat("产品方案细节", 750)  // 4500 runes: >2000 and <8000
+	body8500 := strings.Repeat("超长方案细节", 1417) // 8502 runes: >8000
 
-	// High-locality chat & worker reports stay inline at 1500 runes and spill at 3000 runes.
+	// High-locality chat & worker reports stay inline at 4500 runes and spill at >8000 runes.
 	for _, src := range []string{"chat", "worker"} {
-		in := formatTriggerBody(routerName, &Trigger{ID: "t1", Source: src, Action: "respond", Text: body1500}, "collie")
-		if strings.Contains(in, "[spilled;") || in != body1500 {
-			t.Fatalf("router %s trigger (1500 runes) must stay inline, got len=%d", src, utf8.RuneCountInString(in))
+		in := formatTriggerBody(routerName, &Trigger{ID: "t1", Source: src, Action: "respond", Text: body4500}, "collie")
+		if strings.Contains(in, "[spilled;") || in != body4500 {
+			t.Fatalf("router %s trigger (4500 runes) must stay inline, got len=%d", src, utf8.RuneCountInString(in))
 		}
-		spilled := formatTriggerBody(routerName, &Trigger{ID: "t2", Source: src, Action: "respond", Text: body3000}, "collie")
+		spilled := formatTriggerBody(routerName, &Trigger{ID: "t2", Source: src, Action: "respond", Text: body8500}, "collie")
 		if !strings.Contains(spilled, "[spilled; run `collie show t2`]") {
-			t.Fatalf("router %s trigger (3000 runes) must spill at %d runes", src, routerInlineDeliverSpillRunes)
+			t.Fatalf("router %s trigger (8502 runes) must spill at %d runes", src, routerInlineDeliverSpillRunes)
 		}
 	}
 
-	// Worker BLOCKED system dialog also gets the high-locality 2800-rune budget.
-	blkText := "worker wk-1 is BLOCKED on a dialog:\n" + body1500
+	// Worker BLOCKED system dialog also gets the high-locality 8000-rune budget.
+	blkText := "worker wk-1 is BLOCKED on a dialog:\n" + body4500
 	blkOut := formatTriggerBody(routerName, &Trigger{ID: "t3", Source: "system", Action: "respond", Text: blkText}, "collie")
 	if strings.Contains(blkOut, "[spilled;") {
-		t.Fatalf("worker BLOCKED dialog (1500 runes) must stay inline")
+		t.Fatalf("worker BLOCKED dialog (4500 runes) must stay inline")
 	}
 
-	// Low-locality candidate webhooks, external webhooks, and timers still spill at 700 runes.
+	// Low-locality candidate webhooks, external webhooks, and timers stay inline at 1800 runes and spill at 4500 runes (>2000).
 	for _, tc := range []struct {
 		name   string
 		source string
@@ -287,9 +289,13 @@ func TestDeliverSpillSourceTieredThresholds(t *testing.T) {
 		{"timer log", "timer", "respond"},
 		{"candidate worker", "worker", "candidate"},
 	} {
-		out := formatTriggerBody(routerName, &Trigger{ID: "t4", Source: tc.source, Action: tc.action, Text: body1500}, "collie")
+		in := formatTriggerBody(routerName, &Trigger{ID: "t4a", Source: tc.source, Action: tc.action, Text: body1800}, "collie")
+		if strings.Contains(in, "[spilled;") || in != body1800 {
+			t.Fatalf("%s (1800 runes) must stay inline under %d-rune limit", tc.name, defaultDeliverSpillRunes)
+		}
+		out := formatTriggerBody(routerName, &Trigger{ID: "t4", Source: tc.source, Action: tc.action, Text: body4500}, "collie")
 		if !strings.Contains(out, "[spilled; run `collie show t4`]") {
-			t.Fatalf("%s (1500 runes) must still spill at %d runes", tc.name, defaultDeliverSpillRunes)
+			t.Fatalf("%s (4500 runes) must still spill at %d runes", tc.name, defaultDeliverSpillRunes)
 		}
 	}
 }

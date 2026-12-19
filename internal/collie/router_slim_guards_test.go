@@ -616,9 +616,9 @@ func TestWorkerBriefDefaultScopeFooterPositiveAndPreserved(t *testing.T) {
 		}
 	}
 
-	// 3. Oversized (>6000 runes) worker brief spills only the task head and keeps
+	// 3. Oversized (>12000 runes) worker brief spills only the task head and keeps
 	//    the full 4-line collaboration footer (including Default scope + report + BLOCKED).
-	hugeTask := strings.Repeat("Detailed multi-file context line for spill verification. ", 160)
+	hugeTask := strings.Repeat("Detailed multi-file context line for spill verification. ", 230)
 	hugeBrief := workerBrief("collie", &Worker{Name: "wk-scope-spill", Thread: mainThread, Task: hugeTask})
 	if idx := workerBriefFooterIndex(hugeBrief); idx <= 0 {
 		t.Fatalf("workerBriefFooterIndex failed to locate 4-line footer in raw brief")
