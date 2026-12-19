@@ -2121,12 +2121,21 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
   .re-draft .re-topic { max-width: min(8.5em, 34%); }
 }
 
-/* Selection quote reply: desktop floating ink capsule + touch composer-top light bar */
+/* Selection actions: desktop floating ink capsule + touch composer-top light bar */
 .sel-quote-pop {
   position: fixed;
   top: 0;
   left: 0;
   z-index: var(--z-sel-quote);
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  padding: 2px;
+  border: 1px solid color-mix(in oklab, var(--accent) 88%, transparent);
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--on-accent);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, .16), 0 1px 3px rgba(0, 0, 0, .10);
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
@@ -2143,26 +2152,35 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
   align-items: center;
   justify-content: center;
   gap: 5px;
-  min-block-size: 32px;
-  padding: 0 11px 0 9px;
-  border: 1px solid color-mix(in oklab, var(--accent) 88%, transparent);
+  min-block-size: 30px;
+  min-inline-size: 24px;
+  padding: 0 10px 0 9px;
+  border: 0;
   border-radius: 999px;
-  background: var(--accent);
-  color: var(--on-accent);
+  background: transparent;
+  color: inherit;
   font: 500 12.5px/1 var(--sans);
   letter-spacing: -.01em;
   white-space: nowrap;
   cursor: pointer;
   user-select: none;
   -webkit-user-select: none;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, .16), 0 1px 3px rgba(0, 0, 0, .10);
-  transition: opacity 120ms ease, background-color 120ms ease;
+  transition: background-color 120ms ease, opacity 120ms ease;
 }
-.sel-quote-btn:hover { opacity: .92; }
+.sel-quote-sep {
+  flex: none;
+  block-size: 14px;
+  inline-size: 0;
+  border-inline-start: 1px solid color-mix(in oklab, currentColor 22%, transparent);
+  margin: 0 1px;
+}
+@media (hover: hover) {
+  .sel-quote-btn:hover { background: color-mix(in oklab, currentColor 13%, transparent); }
+}
 .sel-quote-btn:active { opacity: .82; }
 .sel-quote-btn:focus-visible {
-  outline: 2px solid var(--fg);
-  outline-offset: 2px;
+  outline: 2px solid currentColor;
+  outline-offset: -2px;
 }
 .sel-quote-btn svg {
   width: 13px;
@@ -2174,14 +2192,14 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
   stroke-linecap: round;
   stroke-linejoin: round;
 }
-:root[data-theme="dark"] .sel-quote-btn {
+:root[data-theme="dark"] .sel-quote-pop {
   background: var(--fg);
   border-color: color-mix(in oklab, var(--fg) 88%, transparent);
   color: var(--bg);
   box-shadow: 0 6px 20px rgba(0, 0, 0, .48), 0 1px 4px rgba(0, 0, 0, .34);
 }
 @media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) .sel-quote-btn {
+  :root:not([data-theme="light"]) .sel-quote-pop {
     background: var(--fg);
     border-color: color-mix(in oklab, var(--fg) 88%, transparent);
     color: var(--bg);
@@ -2220,7 +2238,7 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
   transition: opacity 150ms ease, visibility 0ms linear 0ms;
 }
 .sel-quote-bar .sqb-preview {
-  flex: 1 1 auto;
+  flex: 1 1 0;
   min-width: 0;
   display: flex;
   align-items: baseline;
@@ -2229,10 +2247,7 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
   white-space: nowrap;
   overflow: hidden;
 }
-.sel-quote-bar .sqb-lbl {
-  flex: none;
-  color: var(--fg-3);
-}
+.sel-quote-bar .sqb-lbl { flex: none; color: var(--fg-3); }
 .sel-quote-bar .sqb-text {
   flex: 1 1 auto;
   min-width: 0;
@@ -2240,6 +2255,12 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--fg-2);
+}
+.sel-quote-bar .sqb-acts {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 .sel-quote-bar .sqb-act {
   position: relative;
@@ -2249,8 +2270,9 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
   justify-content: center;
   gap: 4px;
   min-block-size: 32px;
+  min-inline-size: 24px;
   padding: 0 11px 0 9px;
-  border: 0;
+  border: 1px solid transparent;
   border-radius: 9px;
   background: var(--accent);
   color: var(--on-accent);
@@ -2262,6 +2284,12 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
   -webkit-user-select: none;
   transition: opacity 120ms ease;
 }
+.sel-quote-bar .sqb-act-share {
+  background: var(--bg-2);
+  color: var(--fg);
+  border-color: var(--line-2);
+}
+.sel-quote-bar .sqb-lbl-short { display: none; }
 .sel-quote-bar .sqb-act:active { opacity: .82; }
 .sel-quote-bar .sqb-act:focus-visible { outline: 2px solid var(--fg); outline-offset: 2px; }
 .sel-quote-bar .sqb-act svg {
@@ -2276,41 +2304,41 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
 }
 :root[data-theme="dark"] .sel-quote-bar {
   background: var(--bg-2);
-  border-color: var(--line-2);
   box-shadow: 0 4px 18px rgba(0, 0, 0, .44), 0 1px 3px rgba(0, 0, 0, .32);
 }
-:root[data-theme="dark"] .sel-quote-bar .sqb-act {
-  background: var(--fg);
-  color: var(--bg);
-}
+:root[data-theme="dark"] .sel-quote-bar .sqb-act { background: var(--fg); color: var(--bg); }
+:root[data-theme="dark"] .sel-quote-bar .sqb-act-share { background: var(--bg-3); color: var(--fg); }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) .sel-quote-bar {
     background: var(--bg-2);
-    border-color: var(--line-2);
     box-shadow: 0 4px 18px rgba(0, 0, 0, .44), 0 1px 3px rgba(0, 0, 0, .32);
   }
-  :root:not([data-theme="light"]) .sel-quote-bar .sqb-act {
-    background: var(--fg);
-    color: var(--bg);
-  }
+  :root:not([data-theme="light"]) .sel-quote-bar .sqb-act { background: var(--fg); color: var(--bg); }
+  :root:not([data-theme="light"]) .sel-quote-bar .sqb-act-share { background: var(--bg-3); color: var(--fg); }
 }
-@media (hover: hover) and (pointer: fine) {
-  .sel-quote-bar { display: none; }
+@media (max-width: 760px) {
+  .sel-quote-bar { gap: 6px; padding: 5px 6px 5px 10px; }
+  .sel-quote-bar .sqb-lbl, .sel-quote-bar .sqb-lbl-full { display: none; }
+  .sel-quote-bar .sqb-lbl-short { display: inline; }
+  .sel-quote-bar .sqb-act { gap: 3.5px; padding: 0 9px 0 8px; font-size: 12px; }
 }
+@media (hover: hover) and (pointer: fine) { .sel-quote-bar { display: none; } }
 @media (pointer: coarse) {
-  .sel-quote-bar { min-block-size: 44px; }
-  .sel-quote-bar .sqb-act::after { content: ""; position: absolute; inset: -6px; }
+  .sel-quote-bar { min-block-size: 46px; }
+  .sel-quote-bar .sqb-act { min-block-size: 36px; }
+  .sel-quote-bar .sqb-act::after { content: ""; position: absolute; inset: -4px -2px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .sel-quote-pop, .sel-quote-btn, .sel-quote-bar, .sel-quote-bar .sqb-act { transition: none; }
 }
 @media (forced-colors: active) {
-  .sel-quote-btn, .sel-quote-bar .sqb-act {
+  .sel-quote-pop, .sel-quote-bar .sqb-act {
     border: 1px solid ButtonBorder;
     background: ButtonFace;
     color: ButtonText;
     box-shadow: none;
   }
+  .sel-quote-sep { border-inline-start-color: ButtonBorder; }
   .sel-quote-bar {
     border: 1px solid CanvasText;
     background: Canvas;

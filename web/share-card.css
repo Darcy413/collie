@@ -701,6 +701,30 @@ dialog.sc-sheet[data-closing]::backdrop {
   box-shadow: 0 1px 2px rgba(0, 0, 0, .06);
 }
 
+/* Selection Excerpt Scope Strip (only visible when opened from text selection) */
+.sc-sel-strip[hidden] {
+  display: none;
+}
+.sc-sel-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--bg-2);
+  border: 1px solid var(--line);
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--fg-2);
+}
+.sc-sel-strip-txt {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* Multi-select message checklist */
 .sc-multi-box {
   display: flex;

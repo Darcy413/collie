@@ -70806,15 +70806,16 @@
   }
   function openShareCardForEntry(entryId) {
     const id = String(entryId || "");
+    const opts = arguments[1] && typeof arguments[1] === "object" ? arguments[1] : null;
     if (window.__collieShareCard?.open && isShareCardStyleReady()) {
       window.__collieShareCard?.init?.({ getContext: resolveShareCardContext, toast });
-      window.__collieShareCard?.open?.(id);
+      window.__collieShareCard?.open?.(id, opts);
       return Promise.resolve(true);
     }
     const seq = ++shareCardOpenSeq;
     return ensureShareCardLoaded().then(() => {
       if (seq !== shareCardOpenSeq) return false;
-      window.__collieShareCard?.open?.(id);
+      window.__collieShareCard?.open?.(id, opts);
       return true;
     }).catch(() => {
       if (seq === shareCardOpenSeq) {
@@ -71294,13 +71295,22 @@
     if (typeof document === "undefined" || typeof window === "undefined" || typeof document.addEventListener !== "function") return;
     const pop = $("#sel-quote-pop");
     const popBtn = $("#sel-quote-btn");
+    const popShareBtn = $("#sel-share-btn");
     const mainBar = $("#sel-quote-bar");
     const mainBarText = $("#sel-quote-bar-text");
     const mainBarBtn = $("#sel-quote-bar-btn");
+    const mainBarShareBtn = $("#sel-quote-bar-share");
     const tdBar = $("#td-sel-quote-bar");
     const tdBarText = $("#td-sel-quote-bar-text");
     const tdBarBtn = $("#td-sel-quote-bar-btn");
+    const tdBarShareBtn = $("#td-sel-quote-bar-share");
     if (!pop && !mainBar && !tdBar) return;
+
+    const popBtns = [popBtn, popShareBtn].filter(Boolean);
+    const mainBarBtns = [mainBarBtn, mainBarShareBtn].filter(Boolean);
+    const tdBarBtns = [tdBarBtn, tdBarShareBtn].filter(Boolean);
+    const noFG = typeof HTMLElement === "undefined" || !("focusGroup" in HTMLElement.prototype);
+    const isShareEl = (el) => !!(el && (el === popShareBtn || el === mainBarShareBtn || el === tdBarShareBtn));
 
     const SEL_EXCLUDE_SEL = [
       "input", "textarea", "select", "button", "[contenteditable]",
@@ -71335,14 +71345,17 @@
       pendingTarget = null;
       pendingTargetUntil = 0;
     };
-    const getLockedTarget = () => {
-      if (activeTarget) return activeTarget;
-      if (pendingTarget && nowTs() <= pendingTargetUntil) return pendingTarget;
-      return resolveSelectionTarget();
+    const getLockedTarget = () => activeTarget || (pendingTarget && nowTs() <= pendingTargetUntil ? pendingTarget : resolveSelectionTarget());
+    const captureSnap = (t) => {
+      if (!t || t.shareSnapshot) return t?.shareSnapshot || null;
+      let frag = null;
+      try { frag = t.range?.cloneContents?.() || null; } catch {}
+      return (t.shareSnapshot = { frag, rawText: String(t.rawText || t.excerpt || ""), anc: t.range?.commonAncestorContainer || null, start: t.range?.startContainer || null });
     };
-    const lockPendingTarget = (ttlMs = 800) => {
+    const lockPendingTarget = (ttlMs = 800, withSnap = false) => {
       const t = getLockedTarget();
       if (t) {
+        if (withSnap) captureSnap(t);
         pendingTarget = t;
         pendingTargetUntil = nowTs() + ttlMs;
       }
@@ -71352,39 +71365,38 @@
     const isTouchMode = () => {
       if (typeof window.matchMedia !== "function") return false;
       if (window.matchMedia("(pointer: coarse)").matches) return true;
-      if (window.matchMedia("(hover: none)").matches) {
-        if (!window.matchMedia("(pointer: none)").matches) return true;
-        if ((typeof navigator !== "undefined" && (navigator.maxTouchPoints || 0) > 0)) return true;
-      }
-      return false;
+      return window.matchMedia("(hover: none)").matches && (!window.matchMedia("(pointer: none)").matches || (typeof navigator !== "undefined" && (navigator.maxTouchPoints || 0) > 0));
     };
-    const setOpenState = (container, btn, open) => {
+    const setOpenState = (container, btns, open, roving = false) => {
       if (!container) return;
       container.classList?.toggle?.("is-open", !!open);
       container.setAttribute?.("aria-hidden", open ? "false" : "true");
       if ("inert" in container) container.inert = !open;
-      if (btn) btn.setAttribute?.("tabindex", open ? "0" : "-1");
+      btns.forEach((b, i) => b.setAttribute?.("tabindex", !open ? "-1" : (roving && noFG ? (i ? "-1" : "0") : "0")));
     };
-    const isAnyOpen = () => !!(
-      pop?.classList?.contains("is-open")
-      || mainBar?.classList?.contains("is-open")
-      || tdBar?.classList?.contains("is-open")
-    );
-    const hideDesktopPop = () => {
-      setOpenState(pop, popBtn, false);
-    };
-    const hideTouchBars = () => {
-      setOpenState(mainBar, mainBarBtn, false);
-      setOpenState(tdBar, tdBarBtn, false);
-    };
-    const hideAll = () => {
-      clearTouchCollapseTimer();
-      activeTarget = null;
-      hideDesktopPop();
-      hideTouchBars();
-    };
-    // Ensure closed controls stay non-focusable on boot.
+    const isAnyOpen = () => !!(pop?.classList?.contains("is-open") || mainBar?.classList?.contains("is-open") || tdBar?.classList?.contains("is-open"));
+    const hideDesktopPop = () => setOpenState(pop, popBtns, false, true);
+    const hideTouchBars = () => { setOpenState(mainBar, mainBarBtns, false); setOpenState(tdBar, tdBarBtns, false); };
+    const hideAll = () => { clearTouchCollapseTimer(); activeTarget = null; hideDesktopPop(); hideTouchBars(); };
     hideAll();
+
+    if (pop && popBtns.length > 1 && noFG) {
+      const setPopTab = (k) => popBtns.forEach((b, i) => b.setAttribute?.("tabindex", i === k ? "0" : "-1"));
+      pop.addEventListener?.("focusin", (e) => {
+        const i = pop.classList?.contains("is-open") ? popBtns.indexOf(e?.target) : -1;
+        if (i >= 0) setPopTab(i);
+      });
+      pop.addEventListener?.("keydown", (e) => {
+        const i = pop.classList?.contains("is-open") ? popBtns.indexOf(document.activeElement) : -1;
+        if (i < 0) return;
+        const d = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
+        const n = d ? (i + (typeof getComputedStyle === "function" && getComputedStyle(pop)?.direction === "rtl" ? -d : d) + popBtns.length) % popBtns.length : (e.key === "Home" ? 0 : e.key === "End" ? popBtns.length - 1 : -1);
+        if (n < 0) return;
+        e.preventDefault?.();
+        setPopTab(n);
+        popBtns[n]?.focus?.({ preventScroll: true });
+      });
+    }
 
     const nodeToElement = (node) => {
       if (!node) return null;
@@ -71459,7 +71471,8 @@
       }
       const sel = window.getSelection();
       if (!sel || sel.isCollapsed || !sel.rangeCount) return null;
-      const excerpt = cleanSelectionQuoteText(sel.toString());
+      const rawText = String(sel.toString() ?? "");
+      const excerpt = cleanSelectionQuoteText(rawText);
       if (Array.from(excerpt).length < 2) return null;
       let range = null;
       try { range = sel.getRangeAt(0); } catch { return null; }
@@ -71471,54 +71484,42 @@
       if (range.startOffset > 0 && nodeToElement(range.startContainer)?.closest?.(SEL_EXCLUDE_SEL)) return null;
       if (range.endOffset > 0 && nodeToElement(range.endContainer)?.closest?.(SEL_EXCLUDE_SEL)) return null;
 
+      let stableRange = range;
+      try { if (typeof range.cloneRange === "function") stableRange = range.cloneRange(); } catch {}
+      const buildTarget = (scope, entryId, scrollEl) => {
+        const entry = lookupEntryById(entryId);
+        if (!entry || !entry.id || (entry.role !== "user" && entry.role !== "collie")) return null;
+        return {
+          scope,
+          entryId: entry.id,
+          entry,
+          excerpt,
+          rawText,
+          shareSnapshot: null,
+          topic: typeof resolveQuoteEntryTopic === "function" ? resolveQuoteEntryTopic(entry) : "",
+          range: stableRange,
+          scrollEl,
+          key: `${scope}|${entry.id}|${excerpt}`,
+        };
+      };
+
       // 1) Main chat messages inside #super-thread
       const sMsg = startEl.closest?.("#super-thread .msg[data-id]");
       const eMsg = endEl.closest?.("#super-thread .msg[data-id]");
       if (sMsg || eMsg) {
-        if (!sMsg || !eMsg || sMsg !== eMsg) return null;
-        if (sMsg.classList?.contains("is-media-only")) return null;
-        const collieView = $("#v-collie");
-        if (view !== "collie" || collieView?.hidden) return null;
-        const mobileOverlayOpen = typeof isDesktopDrawerViewport === "function" && !isDesktopDrawerViewport()
-          && !!(activeThreadRoot || activeWorkerKey || $("#app")?.classList?.contains("has-file"));
-        if (mobileOverlayOpen) return null;
-        const entryId = String(sMsg.dataset?.id || "").trim();
-        const entry = lookupEntryById(entryId);
-        if (!entry || !entry.id || (entry.role !== "user" && entry.role !== "collie")) return null;
-        const topic = typeof resolveQuoteEntryTopic === "function" ? resolveQuoteEntryTopic(entry) : "";
-        return {
-          scope: "main",
-          entryId: entry.id,
-          entry,
-          excerpt,
-          topic,
-          range,
-          scrollEl: sMsg.closest?.(".viewer.chatbg") || $("#v-collie .viewer.chatbg"),
-          key: `main|${entry.id}|${excerpt}`,
-        };
+        if (!sMsg || !eMsg || sMsg !== eMsg || sMsg.classList?.contains("is-media-only")) return null;
+        if (view !== "collie" || $("#v-collie")?.hidden) return null;
+        if (typeof isDesktopDrawerViewport === "function" && !isDesktopDrawerViewport()
+          && !!(activeThreadRoot || activeWorkerKey || $("#app")?.classList?.contains("has-file"))) return null;
+        return buildTarget("main", String(sMsg.dataset?.id || "").trim(), sMsg.closest?.(".viewer.chatbg") || $("#v-collie .viewer.chatbg"));
       }
 
       // 2) Thread drawer messages inside #td-list
       const sTd = startEl.closest?.("#td-list .td-node[data-entry-id] .td-text");
       const eTd = endEl.closest?.("#td-list .td-node[data-entry-id] .td-text");
       if (sTd || eTd) {
-        if (!sTd || !eTd || sTd !== eTd) return null;
-        if (!activeThreadRoot || !tdDrawer || tdDrawer.hidden) return null;
-        const node = sTd.closest?.(".td-node[data-entry-id]");
-        const entryId = String(node?.dataset?.entryId || "").trim();
-        const entry = lookupEntryById(entryId);
-        if (!entry || !entry.id || (entry.role !== "user" && entry.role !== "collie")) return null;
-        const topic = typeof resolveQuoteEntryTopic === "function" ? resolveQuoteEntryTopic(entry) : "";
-        return {
-          scope: "drawer",
-          entryId: entry.id,
-          entry,
-          excerpt,
-          topic,
-          range,
-          scrollEl: $("#td-body"),
-          key: `drawer|${entry.id}|${excerpt}`,
-        };
+        if (!sTd || !eTd || sTd !== eTd || !activeThreadRoot || !tdDrawer || tdDrawer.hidden) return null;
+        return buildTarget("drawer", String(sTd.closest?.(".td-node[data-entry-id]")?.dataset?.entryId || "").trim(), $("#td-body"));
       }
 
       return null;
@@ -71542,13 +71543,13 @@
       if (isTouchMode()) {
         hideDesktopPop();
         if (target.scope === "drawer" && tdBar) {
-          setOpenState(mainBar, mainBarBtn, false);
+          setOpenState(mainBar, mainBarBtns, false);
           if (tdBarText) tdBarText.textContent = formatExcerptQuotes(target.excerpt);
-          setOpenState(tdBar, tdBarBtn, true);
+          setOpenState(tdBar, tdBarBtns, true);
         } else if (mainBar) {
-          setOpenState(tdBar, tdBarBtn, false);
+          setOpenState(tdBar, tdBarBtns, false);
           if (mainBarText) mainBarText.textContent = formatExcerptQuotes(target.excerpt);
-          setOpenState(mainBar, mainBarBtn, true);
+          setOpenState(mainBar, mainBarBtns, true);
         }
         return;
       }
@@ -71566,8 +71567,8 @@
       }
       const vw = window.innerWidth || document.documentElement?.clientWidth || 1280;
       const vh = window.innerHeight || document.documentElement?.clientHeight || 800;
-      const popW = pop.offsetWidth || 104;
-      const popH = pop.offsetHeight || 34;
+      const popW = pop.offsetWidth || 176;
+      const popH = pop.offsetHeight || 36;
       const pad = 12;
       const gap = 8;
       const minTop = Math.max(pad, scRect ? Math.round(scRect.top) + 6 : pad);
@@ -71584,7 +71585,7 @@
       pop.style.left = `${Math.round(left)}px`;
       pop.style.top = `${Math.round(top)}px`;
       if (pop.dataset) pop.dataset.placement = placement;
-      setOpenState(pop, popBtn, true);
+      setOpenState(pop, popBtns, true, true);
     };
 
     const evaluateNow = () => {
@@ -71612,12 +71613,15 @@
       }
     };
 
-    const applySelectionQuote = (target, opts = {}) => {
+    const applySelectionAction = (target, opts = {}) => {
       const now = nowTs();
+      const isShare = opts.action === "share";
       const t = target || getLockedTarget();
-      if (opts.dedupe && lastAppliedAt && now - lastAppliedAt < 450 && (!t || !lastAppliedKey || t.key === lastAppliedKey)) {
+      const applyKey = t ? `${isShare ? "s" : "q"}|${t.key || ""}` : "";
+      if (opts.dedupe && lastAppliedAt && now - lastAppliedAt < 450 && (!applyKey || !lastAppliedKey || applyKey === lastAppliedKey)) {
         return false;
       }
+      const snap = isShare && t ? captureSnap(t) : null;
       clearTimeout(touchTimer);
       touchTimer = 0;
       clearTouchCollapseTimer();
@@ -71626,8 +71630,15 @@
       hideAll();
       try { window.getSelection?.()?.removeAllRanges?.(); } catch {}
       if (!t || !t.entry) return false;
+      if (isShare) {
+        if (!snap || (!snap.frag && !snap.rawText.trim())) return false;
+        lastAppliedAt = now;
+        lastAppliedKey = applyKey;
+        openShareCardForEntry(t.entry.id, { selectionSnapshot: snap });
+        return true;
+      }
       lastAppliedAt = now;
-      lastAppliedKey = t.key || "";
+      lastAppliedKey = applyKey;
       if (t.scope === "drawer" && activeThreadRoot && tdDrawer && !tdDrawer.hidden) {
         drawerReplyTarget = t.entry.id;
         drawerReplyExcerpt = t.excerpt;
@@ -71660,23 +71671,23 @@
 
     const bindActionBtn = (btn, opts = {}) => {
       if (!btn) return;
-      const ignoreBtnChild = (ev) => !!(opts.barOnly && ev?.target && (ev.target === opts.btn || ev.target.closest?.("button") === opts.btn));
+      const isShare = opts.action === "share";
+      const ignoreBtnChild = (ev) => !!(opts.barOnly && ev?.target && (ev.target.tagName === "BUTTON" || ev.target.closest?.("button")));
       let lockedTarget = null;
       let touchStartPt = null;
-      const capturePress = (ev, prevent = true) => {
-        if (ignoreBtnChild(ev)) return null;
-        if (prevent) ev.preventDefault?.();
+      const capturePress = (ev) => {
+        if (ignoreBtnChild(ev)) return;
+        ev.preventDefault?.();
         ev.stopPropagation?.();
         clearTouchCollapseTimer();
-        const t = lockPendingTarget(800);
+        const t = lockPendingTarget(800, isShare);
         if (t) lockedTarget = t;
-        return t;
       };
       btn.addEventListener("touchstart", (ev) => {
         if (ignoreBtnChild(ev)) return;
         const pt = ev.touches?.[0] || ev.changedTouches?.[0] || null;
         touchStartPt = pt ? { x: pt.clientX, y: pt.clientY } : null;
-        capturePress(ev, true);
+        capturePress(ev);
       }, { passive: false });
       btn.addEventListener("touchend", (ev) => {
         if (ignoreBtnChild(ev)) return;
@@ -71691,37 +71702,28 @@
         }
         const t = lockedTarget || getLockedTarget();
         lockedTarget = null;
-        if (t) applySelectionQuote(t, { dedupe: true });
+        if (t) applySelectionAction(t, { action: opts.action, dedupe: true });
       }, { passive: false });
-      btn.addEventListener("touchcancel", () => {
-        touchStartPt = null;
-        lockedTarget = null;
-      }, { passive: true });
-      btn.addEventListener("pointerdown", (ev) => {
-        capturePress(ev, true);
-      });
-      btn.addEventListener("mousedown", (ev) => {
-        capturePress(ev, true);
-      });
+      btn.addEventListener("touchcancel", () => { touchStartPt = null; lockedTarget = null; }, { passive: true });
+      btn.addEventListener("pointerdown", capturePress);
+      btn.addEventListener("mousedown", capturePress);
       btn.addEventListener("click", (ev) => {
         if (ignoreBtnChild(ev)) return;
         ev.preventDefault?.();
         ev.stopPropagation?.();
         const t = lockedTarget || getLockedTarget();
         lockedTarget = null;
-        applySelectionQuote(t, { dedupe: true });
+        applySelectionAction(t, { action: opts.action, dedupe: true });
       });
     };
-    bindActionBtn(popBtn);
-    bindActionBtn(mainBarBtn);
-    bindActionBtn(tdBarBtn);
-    bindActionBtn(mainBar, { barOnly: true, btn: mainBarBtn });
-    bindActionBtn(tdBar, { barOnly: true, btn: tdBarBtn });
+    [...popBtns, ...mainBarBtns, ...tdBarBtns].forEach((b) => bindActionBtn(b, { action: isShareEl(b) ? "share" : "quote" }));
+    bindActionBtn(mainBar, { barOnly: true });
+    bindActionBtn(tdBar, { barOnly: true });
 
     const onDocPressStart = (ev) => {
       if (ev.target?.closest?.(".sel-quote-pop, .sel-quote-bar")) {
         clearTouchCollapseTimer();
-        lockPendingTarget(800);
+        lockPendingTarget(800, isShareEl(ev.target) || isShareEl(ev.target?.closest?.("button")));
         return;
       }
       lastOutsidePressAt = nowTs();

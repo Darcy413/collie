@@ -27,9 +27,19 @@
       "share.ctxLabel": "上下文范围",
       "share.ctxWithQ": "含提问",
       "share.ctxWithQEmpty": "当前消息无关联提问",
+      "share.ctxWithQUserSelf": "自己的消息无关联提问",
       "share.ctxReplyOnly": "仅回复",
       "share.ctxMsgOnly": "仅此条",
+      "share.ctxExcerptOnly": "仅摘录",
       "share.ctxMulti": "连选多条",
+      "share.selStripActive": "当前仅分享所选摘录",
+      "share.selStripFull": "当前为完整消息",
+      "share.selStripMulti": "多条模式展示完整消息",
+      "share.selUseFull": "切回完整消息",
+      "share.selRestoreExcerpt": "恢复所选摘录",
+      "share.selBadge": "精选摘录",
+      "share.modeSelection": "精选摘录",
+      "share.modeQASelection": "问答 · 精选摘录",
       "share.multiHint": "勾选要收入分享图的相邻消息（最多 {max} 条）",
       "share.multiCount": "已连选 {n} 条",
       "share.optEyebrow": "显示话题眉标",
@@ -99,9 +109,19 @@
       "share.ctxLabel": "Context",
       "share.ctxWithQ": "With prompt",
       "share.ctxWithQEmpty": "No linked prompt for this message",
+      "share.ctxWithQUserSelf": "No linked prompt for your own message",
       "share.ctxReplyOnly": "Reply only",
       "share.ctxMsgOnly": "This message",
+      "share.ctxExcerptOnly": "Excerpt only",
       "share.ctxMulti": "Multi-select",
+      "share.selStripActive": "Sharing selected excerpt",
+      "share.selStripFull": "Showing full message",
+      "share.selStripMulti": "Multi-select uses full messages",
+      "share.selUseFull": "Use full message",
+      "share.selRestoreExcerpt": "Restore excerpt",
+      "share.selBadge": "Selection",
+      "share.modeSelection": "Selection",
+      "share.modeQASelection": "Q&A · Selection",
       "share.multiHint": "Pick nearby messages to include (up to {max})",
       "share.multiCount": "{n} messages",
       "share.optEyebrow": "Show topic header",
@@ -2101,6 +2121,417 @@
   }
 
   /* ──────────────────────────────────────────────────────────────────────────
+     3b. Selection DOM -> Markdown Serializer (lazy-loaded with share-card.js)
+         Accepts either a live Range or a lightweight snapshot captured before
+         WebKit collapses selection on touch press:
+           { frag, rawText, preLang, listTag, olStart, isTaskList, preWrap,
+             inStrong, inEm, inDel, inCode, inBlockquote }
+     ────────────────────────────────────────────────────────────────────────── */
+  const SEL_SHARE_MAX_CHARS = 12000;
+  const SEL_SHARE_STRIP_SEL = [
+    "button", "script", "style", "noscript", "[hidden]", ".katex-mathml",
+    ".md-code-bar", ".md-code-fold-btn", ".md-float-acts", ".md-table-acts", ".md-task-box",
+    ".msg-acts", ".re", ".re-draft", ".src-badge", ".pin-ind",
+    ".msg-workers", ".msg-artifacts", ".grounding-meta", ".grounding-btn", ".td-grounding-btn",
+    ".decision-wrap", ".reply-opts", ".reply-receipt", ".reply-receipt-wrap", ".reply-inline",
+    ".inplace-receipts", ".mine-state-bar", ".mine-reply-row", ".silent-ack-slot",
+    ".td-node-top", ".td-node-acts", ".td-branch-ref", ".td-branch-break", ".td-rail", ".td-older", ".td-page-status",
+    ".rv-head", ".rv-foot", ".uf-toggle", ".cf-toggle", ".ri-quote",
+    ".att", ".thumbs", ".mine-media", ".mine-videos",
+  ].join(", ");
+
+  function normalizeSelectionShareFallback(raw) {
+    const s = String(raw ?? "")
+      .replace(/\r\n?/g, "\n")
+      .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]+/g, "")
+      .split("\n")
+      .map((ln) => ln.replace(/[ \t]+$/g, ""))
+      .join("\n")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim();
+    if (!s) return "";
+    return s.length > SEL_SHARE_MAX_CHARS ? s.slice(0, SEL_SHARE_MAX_CHARS - 1).trimEnd() + "…" : s;
+  }
+
+  function wrapSelectionInlineMark(text, marker) {
+    const raw = String(text ?? "");
+    if (!raw.trim()) return raw;
+    const lead = (raw.match(/^\s*/) || [""])[0];
+    const trail = (raw.match(/\s*$/) || [""])[0];
+    const core = raw.slice(lead.length, raw.length - trail.length);
+    if (!core) return raw;
+    if (core.includes("\n")) {
+      return lead + core.split("\n").map((ln) => (ln.trim() ? `${marker}${ln.trim()}${marker}` : "")).join("\n") + trail;
+    }
+    return `${lead}${marker}${core}${marker}${trail}`;
+  }
+
+  function wrapSelectionInlineCode(text) {
+    const raw = String(text ?? "");
+    if (!raw.trim()) return raw;
+    const lead = (raw.match(/^\s*/) || [""])[0];
+    const trail = (raw.match(/\s*$/) || [""])[0];
+    const core = raw.slice(lead.length, raw.length - trail.length);
+    if (!core) return raw;
+    const ticks = core.match(/`+/g);
+    const maxRun = ticks ? ticks.reduce((m, t) => Math.max(m, t.length), 0) : 0;
+    const fence = "`".repeat(maxRun + 1);
+    const pad = (core.startsWith("`") || core.endsWith("`")) ? " " : "";
+    return `${lead}${fence}${pad}${core}${pad}${fence}${trail}`;
+  }
+
+  function fenceSelectionCodeBlock(code, lang = "") {
+    const clean = String(code ?? "").replace(/\r\n?/g, "\n").replace(/\n+$/g, "");
+    if (!clean.trim()) return "";
+    const runs = clean.match(/`{3,}/g);
+    const maxRun = runs ? runs.reduce((m, r) => Math.max(m, r.length), 2) : 2;
+    const fence = "`".repeat(Math.max(3, maxRun + 1));
+    const safeLang = String(lang || "").trim().replace(/[^A-Za-z0-9_+.#-]/g, "").slice(0, 24);
+    return `${fence}${safeLang}\n${clean}\n${fence}`;
+  }
+
+  function extractCodeNodeText(node) {
+    if (!node) return "";
+    if (node.nodeType === 3) return String(node.nodeValue ?? "");
+    if (node.nodeType === 1) {
+      if (node.hidden || node.matches?.(".md-code-bar, .md-code-fold-btn, button, script, style, [hidden]")) return "";
+      if (node.tagName === "BR") return "\n";
+    }
+    const children = Array.from(node.childNodes || []);
+    if (!children.length) return String(node.textContent ?? "");
+    let out = "";
+    let prevDiff = false;
+    for (const ch of children) {
+      const isDiffLine = ch.nodeType === 1 && !!ch.classList?.contains?.("diff-line");
+      if (isDiffLine && prevDiff && out && !out.endsWith("\n")) out += "\n";
+      const piece = extractCodeNodeText(ch);
+      if (piece) {
+        out += piece;
+        prevDiff = isDiffLine;
+      }
+    }
+    return out;
+  }
+
+  function snapshotFromRange(source, fallbackText = "") {
+    const rawText = String((source && source.rawText) || fallbackText || "");
+    if (!source) return { frag: null, rawText };
+    let frag = source.frag || null;
+    if (!frag && typeof source.cloneContents === "function") {
+      try { frag = source.cloneContents(); } catch { return { frag: null, rawText }; }
+    }
+    if (!frag) return { frag: null, rawText };
+    const toEl = (n) => (!n ? null : (n.nodeType === 1 ? n : (n.parentElement || null)));
+    const ancEl = toEl(source.anc !== undefined ? source.anc : source.commonAncestorContainer);
+    const startEl = toEl(source.start !== undefined ? source.start : source.startContainer);
+    const ancPre = ancEl?.closest?.("pre") || null;
+    const codeEl = ancPre ? (ancEl?.closest?.("code") || ancPre.querySelector?.("code") || null) : null;
+    const ancList = ancEl?.closest?.("ol, ul") || null;
+    let olStart = 1;
+    if (ancList && ancList.tagName === "OL") {
+      const startAttr = parseInt(ancList.getAttribute?.("start") || "1", 10);
+      olStart = Number.isFinite(startAttr) && startAttr > 0 ? startAttr : 1;
+      const startLi = startEl?.closest?.("li") || null;
+      if (startLi && startLi.parentElement === ancList) {
+        let idx = 0;
+        for (const ch of Array.from(ancList.children || [])) {
+          if (ch === startLi) break;
+          if (ch.tagName === "LI") idx++;
+        }
+        olStart += idx;
+      }
+    }
+    return {
+      frag,
+      rawText,
+      inPre: !!ancPre,
+      preLang: codeEl?.getAttribute?.("data-lang") || codeEl?.dataset?.lang || "",
+      listTag: ancList?.tagName || "",
+      olStart,
+      isTaskList: !!ancList?.classList?.contains?.("md-task-list"),
+      preWrap: !!ancEl?.closest?.(".mine-text, .td-user-text, .msg.user"),
+      inCode: !ancPre && !!ancEl?.closest?.("code, kbd"),
+      inStrong: !!ancEl?.closest?.("strong, b"),
+      inEm: !!ancEl?.closest?.("em, i"),
+      inDel: !!ancEl?.closest?.("del, s"),
+      inBlockquote: !!ancEl?.closest?.("blockquote"),
+    };
+  }
+
+  function extractSelectionMarkdown(source, fallbackText = "") {
+    if (!source) return normalizeSelectionShareFallback(fallbackText);
+    const snap = (typeof source.cloneContents === "function" || source.anc !== undefined)
+      ? snapshotFromRange(source, fallbackText)
+      : source;
+    const fb = snap.rawText || fallbackText;
+    const frag = snap.frag || null;
+    if (!frag) return normalizeSelectionShareFallback(fb);
+
+    if (snap.inPre) {
+      const fenced = fenceSelectionCodeBlock(extractCodeNodeText(frag), snap.preLang || "");
+      return fenced || normalizeSelectionShareFallback(fb);
+    }
+
+    const preservePreWrap = !!snap.preWrap;
+    let bareOlStart = Number.isFinite(snap.olStart) && snap.olStart > 0 ? snap.olStart : 1;
+
+    const isExcludedEl = (el) => {
+      if (!el || el.nodeType !== 1) return false;
+      if (el.hidden) return true;
+      if (typeof el.matches === "function") {
+        try { if (el.matches(SEL_SHARE_STRIP_SEL)) return true; } catch {}
+      }
+      return false;
+    };
+
+    const serializeChildren = (parent, ctx) => {
+      let out = "";
+      for (const ch of Array.from(parent.childNodes || [])) {
+        out += serializeNode(ch, ctx);
+      }
+      return out;
+    };
+
+    const serializeListItems = (nodes, ordered, startNum, isTaskList, ctx) => {
+      const lines = [];
+      let num = startNum;
+      for (const node of nodes) {
+        if (!node || node.nodeType !== 1 || node.tagName !== "LI" || isExcludedEl(node)) continue;
+        if (node.classList?.contains?.("md-step")) {
+          const titleEl = node.querySelector?.(".md-step-title");
+          const noteEl = node.querySelector?.(".md-step-note");
+          const title = titleEl ? serializeChildren(titleEl, { ...ctx, inlineOnly: true }).trim() : "";
+          const note = noteEl ? serializeChildren(noteEl, { ...ctx, inlineOnly: true }).trim() : "";
+          const body = title
+            ? `**${title}**${note ? `：${note}` : ""}`
+            : serializeChildren(node, ctx).trim();
+          if (body) lines.push(`${num++}. ${body.replace(/\n+/g, " ")}`);
+          continue;
+        }
+        const nestedLists = [];
+        let lead = "";
+        for (const ch of Array.from(node.childNodes || [])) {
+          if (ch.nodeType === 1 && (ch.tagName === "UL" || ch.tagName === "OL")) {
+            nestedLists.push(ch);
+          } else {
+            lead += serializeNode(ch, { ...ctx, inListItem: true });
+          }
+        }
+        lead = lead.replace(/\n{2,}/g, "\n").trim();
+        if (lead) {
+          const isTask = isTaskList || node.classList?.contains?.("md-task-item");
+          const prefix = isTask
+            ? (node.classList?.contains?.("is-done") ? "- [x] " : "- [ ] ")
+            : (ordered ? `${num++}. ` : "- ");
+          lines.push(`${prefix}${lead.replace(/\n+/g, " ")}`);
+        }
+        for (const sub of nestedLists) {
+          const subMd = serializeNode(sub, ctx).trim();
+          if (subMd) lines.push(subMd);
+        }
+      }
+      return lines.join("\n");
+    };
+
+    const serializeTable = (tableEl, ctx) => {
+      const rows = Array.from(tableEl.querySelectorAll?.("tr") || []).filter((tr) => !isExcludedEl(tr));
+      if (!rows.length) return "";
+      const parsed = rows.map((tr) => {
+        const cells = Array.from(tr.children || []).filter((c) => c.tagName === "TH" || c.tagName === "TD");
+        return {
+          isHead: !!(tr.parentElement?.tagName === "THEAD" || (cells.length > 0 && cells.every((c) => c.tagName === "TH"))),
+          cells: cells.map((c) => serializeChildren(c, { ...ctx, inlineOnly: true }).replace(/\s*\n\s*/g, " ").replace(/\|/g, "\\|").trim()),
+        };
+      }).filter((r) => r.cells.length > 0 && r.cells.some(Boolean));
+      if (!parsed.length) return "";
+      const maxCols = parsed.reduce((m, r) => Math.max(m, r.cells.length), 0);
+      if (parsed[0].isHead && maxCols >= 2) {
+        const padRow = (arr) => {
+          const copy = arr.slice(0, maxCols);
+          while (copy.length < maxCols) copy.push("");
+          return `| ${copy.join(" | ")} |`;
+        };
+        const out = [
+          padRow(parsed[0].cells),
+          `| ${new Array(maxCols).fill("---").join(" | ")} |`,
+        ];
+        for (let i = 1; i < parsed.length; i++) out.push(padRow(parsed[i].cells));
+        return out.join("\n");
+      }
+      return parsed.map((r) => `- ${r.cells.filter(Boolean).join(" · ")}`).join("\n");
+    };
+
+    const serializeNode = (node, ctx) => {
+      if (!node) return "";
+      if (node.nodeType === 3) {
+        const raw = String(node.nodeValue ?? "");
+        if (!raw) return "";
+        if (ctx.preWrap) return raw.replace(/\r\n?/g, "\n");
+        return raw.replace(/[\r\n\t]+/g, " ").replace(/ {2,}/g, " ");
+      }
+      if (node.nodeType === 11) return serializeChildren(node, ctx);
+      if (node.nodeType !== 1) return "";
+      if (isExcludedEl(node)) return "";
+
+      const tag = String(node.tagName || "").toUpperCase();
+      if (tag === "SVG") return "";
+      if (tag === "BR") return "\n";
+      if (tag === "HR") return ctx.inlineOnly ? " " : "\n\n---\n\n";
+
+      if (tag === "STRONG" || tag === "B") return wrapSelectionInlineMark(serializeChildren(node, ctx), "**");
+      if (tag === "EM" || tag === "I") return wrapSelectionInlineMark(serializeChildren(node, ctx), "*");
+      if (tag === "DEL" || tag === "S") return wrapSelectionInlineMark(serializeChildren(node, ctx), "~~");
+      if (tag === "CODE" || tag === "KBD") return wrapSelectionInlineCode(node.textContent || "");
+      if (tag === "A") {
+        const inner = serializeChildren(node, ctx).trim();
+        if (!inner) return "";
+        const href = String(node.getAttribute?.("href") || "").trim();
+        if (/^https?:\/\//i.test(href) && href !== inner && !inner.includes("](")) {
+          return `[${inner}](${href})`;
+        }
+        return inner;
+      }
+      if (node.classList?.contains?.("md-code") || tag === "PRE") {
+        const codeEl = tag === "PRE"
+          ? (node.querySelector?.("code") || node)
+          : (node.querySelector?.("pre code") || node.querySelector?.("pre") || node);
+        const lang = codeEl?.getAttribute?.("data-lang")
+          || codeEl?.dataset?.lang
+          || node.querySelector?.(".md-code-lang")?.textContent?.trim()
+          || "";
+        const fenced = fenceSelectionCodeBlock(extractCodeNodeText(codeEl), lang);
+        return fenced ? `\n\n${fenced}\n\n` : "";
+      }
+      if (node.classList?.contains?.("md-callout")) {
+        const kind = String(node.getAttribute?.("data-callout") || node.dataset?.callout || "NOTE").toUpperCase();
+        const bodyEl = node.querySelector?.(".md-callout-body");
+        const body = (bodyEl ? serializeChildren(bodyEl, ctx) : serializeChildren(node, ctx)).trim();
+        if (!body) return "";
+        const quoted = body.split("\n").map((ln) => (ln.trim() ? `> ${ln}` : ">")).join("\n");
+        return `\n\n> [!${kind}]\n${quoted}\n\n`;
+      }
+      if (node.classList?.contains?.("md-table-card") || node.classList?.contains?.("md-table") || tag === "TABLE") {
+        const tbl = tag === "TABLE" ? node : node.querySelector?.("table");
+        if (!tbl) return serializeChildren(node, ctx);
+        const tblMd = serializeTable(tbl, ctx);
+        return tblMd ? `\n\n${tblMd}\n\n` : "";
+      }
+      if (node.classList?.contains?.("md-metrics")) {
+        const items = Array.from(node.querySelectorAll?.(".md-metric") || []).map((m) => {
+          const lbl = m.querySelector?.(".md-metric-label")?.textContent?.trim() || "";
+          const val = m.querySelector?.(".md-metric-val")?.textContent?.trim() || "";
+          const dlt = m.querySelector?.(".md-metric-delta")?.textContent?.trim() || "";
+          if (!lbl && !val) return "";
+          return `- ${lbl ? `**${lbl}**：` : ""}${val}${dlt ? ` (${dlt})` : ""}`;
+        }).filter(Boolean);
+        return items.length ? `\n\n${items.join("\n")}\n\n` : "";
+      }
+      if (tag === "BLOCKQUOTE") {
+        const inner = serializeChildren(node, ctx).trim();
+        if (!inner) return "";
+        const quoted = inner.split("\n").map((ln) => (ln.trim() ? `> ${ln}` : ">")).join("\n");
+        return `\n\n${quoted}\n\n`;
+      }
+      if (/^H[1-6]$/.test(tag)) {
+        const level = Math.min(4, parseInt(tag.slice(1), 10) || 2);
+        const inner = serializeChildren(node, { ...ctx, inlineOnly: true }).trim();
+        return inner ? `\n\n${"#".repeat(level)} ${inner}\n\n` : "";
+      }
+      if (tag === "P") {
+        const inner = serializeChildren(node, ctx).trim();
+        return inner ? (ctx.inListItem ? `${inner}\n` : `\n\n${inner}\n\n`) : "";
+      }
+      if (tag === "UL" || tag === "OL") {
+        const ordered = tag === "OL";
+        const startAttr = ordered ? parseInt(node.getAttribute?.("start") || "1", 10) : 1;
+        const startNum = Number.isFinite(startAttr) && startAttr > 0 ? startAttr : 1;
+        const isTask = !!node.classList?.contains?.("md-task-list");
+        const listMd = serializeListItems(Array.from(node.children || []), ordered, startNum, isTask, ctx);
+        return listMd ? `\n\n${listMd}\n\n` : "";
+      }
+      if (tag === "LI") {
+        const ordered = snap.listTag === "OL";
+        const isTask = !!(snap.isTaskList || node.classList?.contains?.("md-task-item"));
+        const one = serializeListItems([node], ordered, bareOlStart++, isTask, ctx);
+        return one ? `${one}\n` : "";
+      }
+      if (tag === "DETAILS") {
+        const sumEl = node.querySelector?.("summary");
+        const bodyEl = node.querySelector?.(".md-fold-body");
+        const sum = sumEl ? serializeChildren(sumEl, { ...ctx, inlineOnly: true }).trim() : "";
+        const body = bodyEl ? serializeChildren(bodyEl, ctx).trim() : "";
+        if (sum && body) return `\n\n<details>\n<summary>${sum}</summary>\n\n${body}\n</details>\n\n`;
+        return body ? `\n\n${body}\n\n` : (sum ? `\n\n${sum}\n\n` : "");
+      }
+      if (tag === "DIV" || tag === "SECTION" || tag === "ARTICLE") {
+        const inner = serializeChildren(node, ctx);
+        if (!inner.trim()) return "";
+        return ctx.inlineOnly ? inner : `${inner}\n`;
+      }
+      return serializeChildren(node, ctx);
+    };
+
+    let mdOut = "";
+    const topChildren = Array.from(frag.childNodes || []);
+    const hasBareLi = topChildren.some((n) => n.nodeType === 1 && n.tagName === "LI");
+    if (hasBareLi) {
+      const ordered = snap.listTag === "OL";
+      const isTask = !!snap.isTaskList;
+      let liBuf = [];
+      const flushLi = () => {
+        if (!liBuf.length) return;
+        const listMd = serializeListItems(liBuf, ordered, bareOlStart, isTask, { preWrap: preservePreWrap });
+        bareOlStart += liBuf.length;
+        liBuf = [];
+        if (listMd) mdOut += `\n\n${listMd}\n\n`;
+      };
+      for (const ch of topChildren) {
+        if (ch.nodeType === 1 && ch.tagName === "LI") liBuf.push(ch);
+        else {
+          flushLi();
+          mdOut += serializeNode(ch, { preWrap: preservePreWrap });
+        }
+      }
+      flushLi();
+    } else {
+      mdOut = serializeNode(frag, { preWrap: preservePreWrap });
+    }
+
+    if (snap.inCode && !mdOut.trim().startsWith("`")) {
+      mdOut = wrapSelectionInlineCode(mdOut.trim());
+    } else {
+      if (snap.inStrong && !/^\*\*[\s\S]*\*\*$/.test(mdOut.trim())) {
+        mdOut = wrapSelectionInlineMark(mdOut.trim(), "**");
+      }
+      if (snap.inEm && !/^\*[^*][\s\S]*\*$/.test(mdOut.trim())) {
+        mdOut = wrapSelectionInlineMark(mdOut.trim(), "*");
+      }
+      if (snap.inDel && !/^~~[\s\S]*~~$/.test(mdOut.trim())) {
+        mdOut = wrapSelectionInlineMark(mdOut.trim(), "~~");
+      }
+    }
+    if (snap.inBlockquote && !/^\s*>/.test(mdOut.trim())) {
+      const inner = mdOut.trim();
+      if (inner) mdOut = inner.split("\n").map((ln) => (ln.trim() ? `> ${ln}` : ">")).join("\n");
+    }
+
+    const lines = String(mdOut || "").replace(/\r\n?/g, "\n").split("\n");
+    const cleaned = [];
+    let inFence = false;
+    for (const ln of lines) {
+      if (/^`{3,}/.test(ln.trim())) {
+        inFence = !inFence;
+        cleaned.push(ln.trimEnd());
+        continue;
+      }
+      cleaned.push(inFence ? ln : ln.replace(/[ \t]+$/g, ""));
+    }
+    const result = cleaned.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+    if (!result) return normalizeSelectionShareFallback(fb);
+    return result.length > SEL_SHARE_MAX_CHARS ? result.slice(0, SEL_SHARE_MAX_CHARS - 1).trimEnd() + "…" : result;
+  }
+
+  /* ──────────────────────────────────────────────────────────────────────────
      4. Context Resolution (with-q | reply-only | multi)
      ────────────────────────────────────────────────────────────────────────── */
   function entryIdOf(e) {
@@ -2385,6 +2816,8 @@
   function buildRenderModel(bundle, opts) {
     if (!bundle) return null;
     const mode = opts.contextMode || "with-q";
+    const selectionText = String(opts.selectionText || "").trim();
+    const isSelectionExcerpt = !!(opts.selectionActive && selectionText && mode !== "multi");
     let ids;
     if (mode === "reply-only") {
       ids = bundle.replyOnlyIds;
@@ -2394,20 +2827,24 @@
         .filter((id) => opts.multiSelectedIds && opts.multiSelectedIds.has(id));
       ids = picked.length ? picked : bundle.defaultMultiIds;
     } else {
-      ids = bundle.withQIds;
+      ids = (isSelectionExcerpt && bundle.target?.role === "user") ? bundle.replyOnlyIds : bundle.withQIds;
     }
     const messages = [];
     for (let idx = 0; idx < ids.length; idx++) {
       const e = bundle.byId.get(ids[idx]);
       if (!e) continue;
       const eid = entryIdOf(e) || `idx${idx}`;
+      const useSelection = isSelectionExcerpt && eid === bundle.targetId;
+      const renderEntry = useSelection ? { ...e, text: selectionText, files: [] } : e;
+      const blockPrefix = useSelection ? `sel-${eid}` : `m${eid}`;
       messages.push({
         id: eid,
         role: e.role === "user" ? "user" : "collie",
         at: e.at || "",
         date: formatDateDot(e.at),
         time: formatHHMM(e.at),
-        blocks: parseMessageBlocks(e, `m${eid}`),
+        isExcerpt: useSelection,
+        blocks: parseMessageBlocks(renderEntry, blockPrefix),
       });
     }
     if (!messages.length) return null;
@@ -2415,9 +2852,13 @@
     const shortMode = isShortExcerptModel({ messages, sanitize: !!opts.sanitize });
     const hasUser = messages.some((m) => m.role === "user");
     const hasCollie = messages.some((m) => m.role === "collie");
-    const modeTag = (hasUser && hasCollie)
-      ? tr("share.modeQA", "问答")
-      : tr("share.modeExcerpt", "摘录");
+    const modeTag = isSelectionExcerpt
+      ? ((hasUser && hasCollie)
+        ? tr("share.modeQASelection", "问答 · 精选摘录")
+        : tr("share.modeSelection", "精选摘录"))
+      : ((hasUser && hasCollie)
+        ? tr("share.modeQA", "问答")
+        : tr("share.modeExcerpt", "摘录"));
     const firstDated = messages.find((m) => m.date || m.time) || null;
     const metaParts = [];
     if (!opts.hideUser && firstDated) {
@@ -2435,6 +2876,7 @@
       sanitize: !!opts.sanitize,
       showStamp: !!opts.showStamp,
       contextMode: mode,
+      isSelectionExcerpt,
       shortMode,
       hasUser,
       hasCollie,
@@ -2547,6 +2989,8 @@
     const hasUser = model.hasUser !== undefined ? !!model.hasUser : model.messages.some((m) => m.role === "user");
     const qSeal = tr("share.qSeal", "问");
     const aTag = tr("share.aTag", "答");
+    const selBadge = tr("share.selBadge", "精选摘录");
+    const bylineRole = model.isSelectionExcerpt ? selBadge : (hasUser ? aTag : "");
 
     let html = "";
     if (model.showEyebrow) {
@@ -2567,7 +3011,7 @@
       html += `<div class="sc-pullquote">
         <span class="sc-pullquote-bar" aria-hidden="true"></span>
         <div class="sc-pullquote-body">${pullHtml}</div>
-        <div class="sc-pullquote-attr"><span class="sc-pullquote-dash" aria-hidden="true"></span><span>${esc(model.assistantName)}</span></div>
+        <div class="sc-pullquote-attr"><span class="sc-pullquote-dash" aria-hidden="true"></span><span>${esc(model.assistantName)}</span>${model.isSelectionExcerpt ? `<span class="sc-ai-dot" aria-hidden="true">·</span><span class="sc-ai-role">${esc(selBadge)}</span>` : ""}</div>
       </div>`;
     } else {
       html += `<div class="sc-turns">`;
@@ -2598,7 +3042,7 @@
               <span class="sc-ai-who">
                 <span class="sc-ai-avatar">${COLLIE_SVG}</span>
                 <span class="sc-ai-name">${esc(model.assistantName)}</span>
-                ${hasUser ? `<span class="sc-ai-dot" aria-hidden="true">·</span><span class="sc-ai-role">${esc(aTag)}</span>` : ""}
+                ${bylineRole ? `<span class="sc-ai-dot" aria-hidden="true">·</span><span class="sc-ai-role">${esc(bylineRole)}</span>` : ""}
               </span>
             </div>` : ""}
             ${blocksHtml}
@@ -4157,7 +4601,10 @@
           y += blockH + 22;
         } else {
           if (prevRole !== "collie") {
-            ops.push({ kind: "broadsheet-byline", y, showAnswerTag: hasUser });
+            const bylineTag = model.isSelectionExcerpt
+              ? tr("share.selBadge", "精选摘录")
+              : (hasUser ? tr("share.aTag", "答") : "");
+            ops.push({ kind: "broadsheet-byline", y, showAnswerTag: hasUser, bylineTag });
             y += 34;
           }
           const laid = layoutAiBlocksCanvas(mCtx, m.blocks, y, innerW, 0, model, pal);
@@ -4278,6 +4725,14 @@
           ctx.font = `600 12px ${pal.bodyFont}`;
           ctx.fillStyle = pal.fg2;
           ctx.fillText(model.assistantName, x0 + 21, attrY);
+          if (model.isSelectionExcerpt) {
+            const nameW = measureTextWidth(ctx, model.assistantName);
+            ctx.font = `400 11px ${pal.monoFont}`;
+            ctx.fillStyle = pal.fg3;
+            ctx.fillText("·", x0 + 21 + nameW + 7, attrY - 0.5);
+            ctx.font = `500 11px ${pal.bodyFont}`;
+            ctx.fillText(tr("share.selBadge", "精选摘录"), x0 + 21 + nameW + 17, attrY - 0.5);
+          }
         } else if (op.kind === "turn-sep") {
           hRule(ctx, x0, oy, innerW, 1, pal.line2);
         } else if (op.kind === "editorial-q") {
@@ -4316,13 +4771,14 @@
           ctx.fillStyle = pal.fg;
           ctx.fillText(model.assistantName, x0 + sz + 10, textBaseY);
 
-          if (op.showAnswerTag) {
+          const bylineTag = op.bylineTag !== undefined ? op.bylineTag : (op.showAnswerTag ? tr("share.aTag", "答") : "");
+          if (bylineTag) {
             const nameW = measureTextWidth(ctx, model.assistantName);
             ctx.font = `400 11px ${pal.monoFont}`;
             ctx.fillStyle = pal.fg3;
             ctx.fillText("·", x0 + sz + 10 + nameW + 7, textBaseY - 0.5);
             ctx.font = `500 11px ${pal.bodyFont}`;
-            ctx.fillText(tr("share.aTag", "答"), x0 + sz + 10 + nameW + 17, textBaseY - 0.5);
+            ctx.fillText(bylineTag, x0 + sz + 10 + nameW + 17, textBaseY - 0.5);
           }
         } else if (op.kind === "hr") {
           hRule(ctx, x0, oy, blockW, 1, pal.line);
@@ -4756,6 +5212,8 @@
   const state = {
     bundle: null,
     contextMode: "with-q", // with-q | reply-only | multi
+    selectionText: "",
+    selectionActive: false,
     multiSelectedIds: new Set(),
     showEyebrow: true,
     hideUser: false,
@@ -4875,6 +5333,10 @@
           <button type="button" class="sc-seg-btn is-active" data-sc-ctx="with-q" aria-pressed="true" data-i18n="share.ctxWithQ">含提问</button>
           <button type="button" class="sc-seg-btn" data-sc-ctx="reply-only" aria-pressed="false" data-i18n="share.ctxReplyOnly">仅回复</button>
           <button type="button" class="sc-seg-btn" data-sc-ctx="multi" aria-pressed="false" data-i18n="share.ctxMulti">连选多条</button>
+        </div>
+        <div class="sc-sel-strip" id="sc-sel-strip" hidden>
+          <span class="sc-sel-strip-txt" id="sc-sel-strip-txt"></span>
+          <button type="button" class="sc-link-btn" id="sc-sel-scope-toggle"></button>
         </div>
         <div class="sc-multi-box" id="sc-multi-box" hidden>
           <p class="sc-multi-hint" id="sc-multi-hint"></p>
@@ -5032,9 +5494,36 @@
 
     const singleBtn = $('[data-sc-ctx="reply-only"]', modal);
     if (singleBtn && state.bundle) {
-      singleBtn.textContent = state.bundle.target?.role === "user"
-        ? tr("share.ctxMsgOnly", "仅此条")
-        : tr("share.ctxReplyOnly", "仅回复");
+      if (state.selectionText && state.selectionActive) {
+        singleBtn.textContent = tr("share.ctxExcerptOnly", "仅摘录");
+      } else {
+        singleBtn.textContent = state.bundle.target?.role === "user"
+          ? tr("share.ctxMsgOnly", "仅此条")
+          : tr("share.ctxReplyOnly", "仅回复");
+      }
+    }
+
+    const selStrip = $("#sc-sel-strip", modal);
+    if (selStrip) {
+      const hasSel = !!state.selectionText;
+      selStrip.hidden = !hasSel;
+      if (hasSel) {
+        const stripTxt = $("#sc-sel-strip-txt", selStrip);
+        const stripBtn = $("#sc-sel-scope-toggle", selStrip);
+        const inMulti = state.contextMode === "multi";
+        if (stripTxt) {
+          stripTxt.textContent = inMulti
+            ? tr("share.selStripMulti", "多条模式展示完整消息")
+            : (state.selectionActive
+              ? tr("share.selStripActive", "当前仅分享所选摘录")
+              : tr("share.selStripFull", "当前为完整消息"));
+        }
+        if (stripBtn) {
+          stripBtn.textContent = (state.selectionActive && !inMulti)
+            ? tr("share.selUseFull", "切回完整消息")
+            : tr("share.selRestoreExcerpt", "恢复所选摘录");
+        }
+      }
     }
 
     const previewToggle = $("#sc-preview-toggle", modal);
@@ -5119,18 +5608,27 @@
     const modal = getModal();
     if (!modal || !state.bundle) return;
 
-    if (state.contextMode === "with-q" && state.bundle.withQIds.length < 2) {
+    const hasSelWithQ = state.selectionText && state.selectionActive
+      ? (state.bundle.target?.role === "collie" && state.bundle.withQIds.length >= 2)
+      : state.bundle.withQIds.length >= 2;
+    if (state.contextMode === "with-q" && !hasSelWithQ) {
       state.contextMode = "reply-only";
     }
 
     $$("[data-sc-ctx]", modal).forEach((b) => {
       const mode = b.dataset.scCtx;
-      const disabled = (mode === "with-q" && state.bundle.withQIds.length < 2)
+      const disabled = (mode === "with-q" && !hasSelWithQ)
         || (mode === "multi" && state.bundle.candidates.length < 2);
       b.disabled = disabled;
       if (mode === "with-q") {
-        if (disabled) b.setAttribute("title", tr("share.ctxWithQEmpty", "当前消息无关联提问"));
-        else b.removeAttribute("title");
+        if (disabled) {
+          const reason = (state.selectionText && state.selectionActive && state.bundle.target?.role === "user")
+            ? tr("share.ctxWithQUserSelf", "自己的消息无关联提问")
+            : tr("share.ctxWithQEmpty", "当前消息无关联提问");
+          b.setAttribute("title", reason);
+        } else {
+          b.removeAttribute("title");
+        }
       }
       const active = mode === state.contextMode;
       b.classList.toggle("is-active", active);
@@ -5321,6 +5819,18 @@
         renderPreview();
         return;
       }
+      if (ev.target?.closest?.("#sc-sel-scope-toggle")) {
+        if (!state.selectionText) return;
+        if (state.contextMode === "multi") {
+          state.selectionActive = true;
+          state.contextMode = "reply-only";
+        } else {
+          state.selectionActive = !state.selectionActive;
+        }
+        state.redactedIds.clear();
+        renderPreview();
+        return;
+      }
       const redactTarget = ev.target?.closest?.("#sc-live-card [data-rid]");
       if (redactTarget) {
         const rid = redactTarget.dataset.rid;
@@ -5386,7 +5896,7 @@
     }
   }
 
-  function openShareCard(entryId) {
+  function openShareCard(entryId, opts = null) {
     if (!entryId || typeof bridge.getContext !== "function") return false;
     const rawCtx = bridge.getContext(entryId);
     const bundle = resolveContextBundle(rawCtx);
@@ -5396,8 +5906,16 @@
     if (!modal) return false;
     wireModalEvents(modal);
 
+    let selText = typeof opts?.selectionText === "string" ? opts.selectionText.trim() : "";
+    if (!selText && opts?.selectionSnapshot) {
+      selText = extractSelectionMarkdown(opts.selectionSnapshot, opts.selectionSnapshot.rawText || "").trim();
+    }
     state.bundle = bundle;
-    state.contextMode = bundle.withQIds.length >= 2 ? "with-q" : "reply-only";
+    state.selectionText = selText;
+    state.selectionActive = !!selText;
+    state.contextMode = selText
+      ? "reply-only"
+      : (bundle.withQIds.length >= 2 ? "with-q" : "reply-only");
     state.multiSelectedIds = new Set(bundle.defaultMultiIds);
     state.redactedIds = new Set();
     state.pngMode = true;
@@ -5458,6 +5976,7 @@
       svgToDataUrl,
       tokenizeInline,
       splitSensitiveSegments,
+      extractSelectionMarkdown,
       parseMessageBlocks,
       resolveContextBundle,
       buildRenderModel,
