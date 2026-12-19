@@ -120,6 +120,21 @@ function checkCSS(src, label) {
     label + ": promoted pure topic switches and topic+quote inner pill share identical borderless soft-pill surface"
   );
 
+  // Guard against shrink-wrap percentage truncation on .re-topic-pill when quote snippet is short (e.g. "111")
+  assert.ok(
+    src.includes("#v-collie .re.is-topic-bar.is-topic-with-quote .re-topic-pill {\n  flex: 0 0 auto;\n  max-width: 14em;\n}"),
+    label + ": desktop .re-topic-pill stays non-shrinking with fixed 14em cap instead of parent-relative %"
+  );
+  assert.ok(
+    src.includes("#v-collie .re.is-topic-bar.is-topic-with-quote .re-topic-pill { max-width: min(12em, 52vw); }"),
+    label + ": mobile .re-topic-pill caps against viewport width (52vw), not shrink-wrapped parent %"
+  );
+  assert.ok(
+    src.includes("#v-collie .re.is-topic-bar.is-topic-with-quote .re-snip {\n  flex: 0 1 auto;")
+      && src.includes("#v-collie .re-snip { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }"),
+    label + ": .re-snip absorbs overflow with ellipsis on long quotes while topic pill stays intact"
+  );
+
   // Verify 5.5px circular dot only shows on promoted eyebrows and uses --topic-dot with --topic-dot-0 fallback
   assert.ok(src.includes("#v-collie .re-topic-dot { display: none; }"),
     label + ": .re-topic-dot hidden by default (including same-topic and is-topic-cont)");
