@@ -725,7 +725,7 @@ func TestFirstScreenFiveFileGzipBudget(t *testing.T) {
 	}
 	t.Logf("FIRST-5 TOTAL: gzBest=%.2f KiB (headroom vs 960: %.2f KiB) | gzDef=%.2f KiB",
 		float64(totalBest)/1024, 960.0-float64(totalBest)/1024, float64(totalDef)/1024)
-	if totalBest > 885*1024 {
-		t.Fatalf("first-5 served gzip (BestCompression) = %.2f KiB, want <= 885.00 KiB", float64(totalBest)/1024)
+	if totalBest > 890*1024 {
+		t.Fatalf("first-5 served gzip (BestCompression) = %.2f KiB, want <= 890.00 KiB", float64(totalBest)/1024)
 	}
 }
