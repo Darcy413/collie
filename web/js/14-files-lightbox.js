@@ -3502,6 +3502,7 @@
     const tail = block.querySelector?.(".code-tail");
     const btn = block.querySelector?.("[data-code-fold]");
     const lbl = btn?.querySelector?.("[data-fold-label]");
+    const isHeightFold = block.dataset?.heightFold === "1" || block.getAttribute?.("data-height-fold") === "1";
     const total = Number(block.dataset?.totalLines) || 0;
     const head = Number(block.dataset?.headLines) || 14;
     const remain = Math.max(0, total - head);
@@ -3532,7 +3533,13 @@
         tail.hidden = true;
       }
     }
-    if (lbl) lbl.textContent = expanded ? tx("md.collapseCode", "收起代码") : tx("md.expandCode", "展开剩余 {n} 行", { n: remain });
+    if (lbl) {
+      lbl.textContent = expanded
+        ? tx("md.collapseCode", "收起代码")
+        : (isHeightFold
+          ? tx("md.expandCodeAll", "展开全部")
+          : tx("md.expandCode", "展开剩余 {n} 行", { n: remain }));
+    }
     if (pre && savedScrollLeft) pre.scrollLeft = savedScrollLeft;
     if (persist) {
       const k = getRichBlockKey(block, "code", ".md-code[data-foldable]");
@@ -3848,6 +3855,127 @@
       : (childCount <= 0 && typeof host?.textContent === "string" ? host.textContent.length : -1);
     return `${total}|${openFence}|${collapsed}|${childCount}|${lastLen}`;
   }
+  const CODE_FOLD_HEIGHT_THRESHOLD = 280;
+  const CODE_FOLD_HEIGHT_CHEV = `<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>`;
+  const observedCodeHeights = new WeakSet();
+  let codeHeightRO = null;
+  let _codeHeightPending = new Set();
+  let _codeHeightBatchRAF = 0;
+  function ensureHeightFoldButton(block, expanded) {
+    let btn = block.querySelector?.("[data-code-fold]");
+    if (!btn) {
+      btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "md-code-fold-btn";
+      btn.setAttribute("data-code-fold", "");
+      btn.setAttribute("data-height-fold-btn", "1");
+      btn.innerHTML = `${CODE_FOLD_HEIGHT_CHEV}<span data-fold-label></span>`;
+      const host = block.querySelector?.(".md-code-surface") || block;
+      host.appendChild(btn);
+    }
+    btn.setAttribute?.("aria-expanded", String(!!expanded));
+    const lbl = btn.querySelector?.("[data-fold-label]");
+    if (lbl) {
+      lbl.textContent = expanded
+        ? tx("md.collapseCode", "收起代码")
+        : tx("md.expandCodeAll", "展开全部");
+    }
+    return btn;
+  }
+  function syncCodeHeightFolds(blocks) {
+    if (!blocks || !blocks.length) return;
+    // Strict 2-phase read-then-write prevents O(N) forced reflow across code blocks.
+    const measured = [];
+    for (const block of blocks) {
+      if (!block || block.isConnected === false) continue;
+      if (block.hasAttribute?.("data-stream-open-fence")) continue;
+      const body = block.querySelector?.(".md-code-body");
+      if (!body) continue;
+      const bodyH = body.scrollHeight || 0;
+      const cw = body.clientWidth || 0;
+      if (cw > 0) body._hroLastW = Math.round(cw);
+      measured.push({ block, bodyH });
+    }
+    if (!measured.length) return;
+    let changed = false;
+    for (const m of measured) {
+      const { block, bodyH } = m;
+      const isHeightOnly = block.getAttribute?.("data-height-fold") === "1" || block.dataset?.heightFold === "1";
+      const isLineFolded = !isHeightOnly && block.hasAttribute?.("data-foldable");
+      const overHeight = bodyH > CODE_FOLD_HEIGHT_THRESHOLD;
+      if (isLineFolded) {
+        const had = !!block.classList?.contains("is-height-fold");
+        if (overHeight && !had) {
+          block.classList?.add("is-height-fold");
+          changed = true;
+        } else if (!overHeight && had) {
+          block.classList?.remove("is-height-fold");
+          changed = true;
+        }
+        continue;
+      }
+      if (overHeight) {
+        if (!isHeightOnly) {
+          block.setAttribute?.("data-foldable", "1");
+          block.setAttribute?.("data-height-fold", "1");
+          block.classList?.add("is-height-fold");
+          const k = getRichBlockKey(block, "code", ".md-code[data-foldable]");
+          const userExpanded = !!(k && richUiState.get(k));
+          block.classList?.toggle("is-collapsed", !userExpanded);
+          ensureHeightFoldButton(block, userExpanded);
+          changed = true;
+        }
+      } else if (isHeightOnly) {
+        clearTimeout(block._foldAnimTimer);
+        block._foldAnimTimer = 0;
+        block.classList?.remove("is-height-fold", "is-collapsed", "is-just-expanded");
+        block.removeAttribute?.("data-height-fold");
+        block.removeAttribute?.("data-foldable");
+        const dynBtn = block.querySelector?.("[data-height-fold-btn]");
+        dynBtn?.remove?.();
+        changed = true;
+      }
+    }
+    if (changed) reconcileActiveThreadScrollPins();
+  }
+  function scheduleCodeHeightSync(blocks) {
+    if (!blocks || !blocks.length) return;
+    for (const b of blocks) if (b) _codeHeightPending.add(b);
+    if (isLayoutGliding() || isAnyMobileSheetAnimating()) return;
+    if (_codeHeightBatchRAF) return;
+    const flush = () => {
+      _codeHeightBatchRAF = 0;
+      if (isLayoutGliding() || isAnyMobileSheetAnimating()) return;
+      const batch = [..._codeHeightPending];
+      _codeHeightPending.clear();
+      syncCodeHeightFolds(batch);
+    };
+    if (typeof requestAnimationFrame === "function") {
+      _codeHeightBatchRAF = requestAnimationFrame(flush);
+    } else {
+      flush();
+    }
+  }
+  function observeCodeHeightResize(block, body) {
+    if (!block || !body || observedCodeHeights.has(body) || typeof ResizeObserver !== "function") return;
+    observedCodeHeights.add(body);
+    if (!codeHeightRO) {
+      codeHeightRO = new ResizeObserver((entries) => {
+        const blocks = [];
+        for (const entry of entries) {
+          const el = entry.target;
+          const w = Math.round(entry.contentRect?.width ?? el?.clientWidth ?? 0);
+          if (w <= 0) continue;
+          if (el._hroLastW === w) continue;
+          el._hroLastW = w;
+          const b = el.closest?.("[data-code-block]");
+          if (b) blocks.push(b);
+        }
+        if (blocks.length) scheduleCodeHeightSync(blocks);
+      });
+    }
+    try { codeHeightRO.observe(body); } catch {}
+  }
   function hydrateCodeBlocks(root, opts = null) {
     if (!root || typeof root.querySelectorAll !== "function") return;
     const blocks = [];
@@ -3866,6 +3994,10 @@
           const tail = block.querySelector?.(".code-tail");
           if (tail) { tail.setAttribute?.("hidden", ""); tail.hidden = true; }
         }
+      }
+      if (!block.hasAttribute?.("data-stream-open-fence")) {
+        const body = block.querySelector?.(".md-code-body");
+        if (body) observeCodeHeightResize(block, body);
       }
       const wrapped = isWrappedCodeBlock(block);
       const pre = block.querySelector?.(".md-code-body pre");

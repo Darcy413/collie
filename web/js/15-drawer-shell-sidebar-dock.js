@@ -520,6 +520,12 @@
       _codePending.clear();
       syncCodeBlocksBatch(batch);
     }
+    if (_codeHeightPending.size) {
+      if (_codeHeightBatchRAF && typeof cancelAnimationFrame === "function") { cancelAnimationFrame(_codeHeightBatchRAF); _codeHeightBatchRAF = 0; }
+      const batch = [..._codeHeightPending];
+      _codeHeightPending.clear();
+      syncCodeHeightFolds(batch);
+    }
     if (_rvStagePending.size) {
       if (_rvStageRAF && typeof cancelAnimationFrame === "function") { cancelAnimationFrame(_rvStageRAF); _rvStageRAF = 0; }
       const batch = [..._rvStagePending];

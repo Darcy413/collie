@@ -2499,6 +2499,10 @@ html.is-idle .inplace-receipt .rr-ico {
 }
 .code-tail:not([hidden]) { display: block; }
 .code-tail[hidden="until-found"] { display: block; }
+.md-code.is-height-fold.is-collapsed .md-code-body {
+  max-height: var(--code-fold-max-h, 240px);
+  overflow: hidden;
+}
 .md-code.is-collapsed .md-code-body::after {
   content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 38px;
   background: linear-gradient(to bottom, transparent, var(--code-bg));
