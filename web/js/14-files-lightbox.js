@@ -4166,7 +4166,13 @@
     }
 
     // 0. Inline SVG diagram (e.g. Mermaid / safe SVG fullscreen inspection)
+    const clearLbPreview = () => {
+      lbImg.classList.remove("is-preview");
+      lbImg.style.removeProperty("--lb-nat-w");
+      lbImg.style.removeProperty("--lb-ar");
+    };
     if ((item.svgNode || item.svgHtml) && lbSvg) {
+      clearLbPreview();
       lbImg.hidden = true;
       lbImg.removeAttribute("src");
       lbStatus.hidden = true;
@@ -4218,6 +4224,7 @@
 
     const showErr = (msg) => {
       if (seq !== lbSeq) return;
+      clearLbPreview();
       lbImg.hidden = true;
       lbImg.removeAttribute("src");
       lbStatus.className = "lb-status";
@@ -4231,6 +4238,7 @@
       updateLbMeta();
       lbImg.onload = () => {
         if (seq !== lbSeq) return;
+        clearLbPreview();
         lbStatus.hidden = true;
         lbImg.hidden = false;
         if (lbCurMeta) {
@@ -4246,6 +4254,7 @@
 
     // 1. Direct remote/static URL (e.g. Markdown ![alt](https://...))
     if (!item.path && item.url) {
+      clearLbPreview();
       lbImg.hidden = true;
       lbStatus.className = "lb-status loading";
       lbStatus.textContent = tx("lb.loading", "加载图片中…");
@@ -4260,6 +4269,7 @@
     const cached = thumbs.get(item.path);
     const cachedMeta = cached ? (thumbMeta.get(item.path) || {}) : null;
     if (cached && !cachedMeta?.isThumb) {
+      clearLbPreview();
       lbStatus.hidden = true;
       showUrl(cached, { size: cachedMeta.size || 0, machine: cachedMeta.machine ?? fileContextMachine() ?? "" });
       return;
@@ -4268,6 +4278,16 @@
     // 3. Cross-machine fetch via `findFile` (hub / node / remote hub Bearer).
     const tries = cachedMeta?.machine ? fileTries(cachedMeta.machine) : fileTries();
     if (cached && cachedMeta?.isThumb) {
+      const dim = (cachedMeta.origW > 0 && cachedMeta.origH > 0)
+        ? { w: cachedMeta.origW, h: cachedMeta.origH }
+        : thumbDims.get(item.path);
+      if (dim?.w > 0 && dim?.h > 0) {
+        lbImg.style.setProperty("--lb-nat-w", `${dim.w}px`);
+        lbImg.style.setProperty("--lb-ar", (dim.w / dim.h).toFixed(6));
+        lbImg.classList.add("is-preview");
+      } else {
+        clearLbPreview();
+      }
       lbStatus.hidden = true;
       lbImg.hidden = false;
       lbCurMeta = {
@@ -4282,6 +4302,7 @@
       lbImg.onerror = null;
       lbImg.src = cached;
     } else {
+      clearLbPreview();
       lbImg.hidden = true;
       lbImg.removeAttribute("src");
       lbStatus.className = "lb-status loading";
@@ -4399,6 +4420,9 @@
       lbSeq++;
       releaseLbTempUrl();
       lbImg.onload = lbImg.onerror = null;
+      lbImg.classList.remove("is-preview");
+      lbImg.style.removeProperty("--lb-nat-w");
+      lbImg.style.removeProperty("--lb-ar");
       lbImg.removeAttribute("src");
       lbImg.style.transform = "";
       lbImg.hidden = true;
