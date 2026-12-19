@@ -3,6 +3,7 @@ package collie
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -561,7 +562,7 @@ func TestWeeklyReviewZeroTokenGateAndWeekday(t *testing.T) {
 	}
 }
 
-func TestStaleFollowZeroTokenGateAndWeekdays(t *testing.T) {
+func TestStaleFollowZeroTokenGateAndDailySchedule(t *testing.T) {
 	t.Parallel()
 	loc := time.FixedZone("CST", 8*3600)
 	sp, _, _ := newPendingTestEnv(t)
@@ -569,7 +570,24 @@ func TestStaleFollowZeroTokenGateAndWeekdays(t *testing.T) {
 	sp.st.Settings.StaleFollow = &RoutineConfig{Enabled: true, At: "17:30"}
 	sp.mu.Unlock()
 
-	// Seed a stale pending option (>24h) to verify weekend is strictly skipped.
+	// Built-in stale_follow schedule is daily (matching morning_brief), including weekends.
+	friEvening := time.Date(2026, 11, 27, 18, 0, 0, 0, loc)
+	sp.mu.Lock()
+	views := sp.builtinTimersSnapshotLocked(friEvening)
+	sp.mu.Unlock()
+	var staleView *BuiltinTimerView
+	for i := range views {
+		if views[i].Kind == routineStaleFollow {
+			staleView = &views[i]
+			break
+		}
+	}
+	wantSatSlot := time.Date(2026, 11, 28, 17, 30, 0, 0, loc)
+	if staleView == nil || staleView.Spec != "daily 17:30" || staleView.NextRun == nil || !staleView.NextRun.Equal(wantSatSlot) {
+		t.Fatalf("stale_follow builtin view = %+v, want daily 17:30 next_run=%v", staleView, wantSatSlot)
+	}
+
+	// Saturday 17:35 with a stale pending option (>24h): fires normally on weekends too.
 	sat := time.Date(2026, 11, 28, 17, 35, 0, 0, loc)
 	sp.mu.Lock()
 	staleOpt := &Entry{
@@ -581,15 +599,32 @@ func TestStaleFollowZeroTokenGateAndWeekdays(t *testing.T) {
 	sp.mu.Unlock()
 
 	sp.checkRoutinesAt(context.Background(), sat, nil, false)
-	sp.checkRoutinesAt(context.Background(), sat.AddDate(0, 0, 1), nil, false) // Sunday
-	if got := routineTriggers(sp, "routine:stale_follow"); len(got) != 0 {
-		t.Fatalf("stale_follow fired on weekend: %+v", got)
+	if got := routineTriggers(sp, "routine:stale_follow"); len(got) != 1 {
+		t.Fatalf("sat stale pending triggers = %d, want 1", len(got))
+	} else {
+		for _, want := range []string{staleOpt.ID, "topic ls --live", "topic close"} {
+			if !strings.Contains(got[0].Text, want) {
+				t.Fatalf("sat stale_follow trigger missing %q:\n%s", want, got[0].Text)
+			}
+		}
 	}
 
-	// Monday 17:35: resolve old pending item and add fresh ones (<24h option, <48h task) -> silent skip!
-	mon := time.Date(2026, 11, 30, 17, 35, 0, 0, loc)
+	// Sunday 17:35 after resolving the stale item (zero stale work): silently skips (0 tokens).
+	sun := sat.AddDate(0, 0, 1)
 	sp.mu.Lock()
 	sp.st.Dismissed[staleOpt.ID] = true
+	sp.mu.Unlock()
+	sp.checkRoutinesAt(context.Background(), sun, nil, false)
+	if got := routineTriggers(sp, "routine:stale_follow"); len(got) != 1 {
+		t.Fatalf("sun empty state triggered stale_follow: len=%d, want 1", len(got))
+	}
+	if rs := sp.loadRoutineState(routineStaleFollow); rs.Date != "2026-11-29" || rs.Outcome != "skipped" {
+		t.Fatalf("expected skipped state for sun, got %+v", rs)
+	}
+
+	// Monday 17:35: only fresh items (<24h option, <48h task) -> silent skip!
+	mon := time.Date(2026, 11, 30, 17, 35, 0, 0, loc)
+	sp.mu.Lock()
 	freshOpt := &Entry{
 		ID: sp.st.nextID("e"), Role: "collie", Thread: mainThread,
 		Text: "刚问的选项", Options: []string{"好", "不用"},
@@ -600,7 +635,7 @@ func TestStaleFollowZeroTokenGateAndWeekdays(t *testing.T) {
 	mustWriteFileWithMod(t, filepath.Join(sp.memDir(), "tasks", "active-work.md"), "# Active\nMoving.\n", mon.Add(-12*time.Hour))
 
 	sp.checkRoutinesAt(context.Background(), mon, nil, false)
-	if got := routineTriggers(sp, "routine:stale_follow"); len(got) != 0 {
+	if got := routineTriggers(sp, "routine:stale_follow"); len(got) != 1 {
 		t.Fatalf("stale_follow fired for fresh items: %+v", got)
 	}
 	if rs := sp.loadRoutineState(routineStaleFollow); rs.Date != "2026-11-30" || rs.Outcome != "skipped" {
@@ -612,22 +647,23 @@ func TestStaleFollowZeroTokenGateAndWeekdays(t *testing.T) {
 	// card instead of blindly adding duplicate --opt buttons.
 	tue := time.Date(2026, 12, 1, 17, 35, 0, 0, loc)
 	sp.checkRoutinesAt(context.Background(), tue, nil, false)
-	if got := routineTriggers(sp, "routine:stale_follow"); len(got) != 1 {
-		t.Fatalf("tue stale pending triggers = %d, want 1", len(got))
+	if got := routineTriggers(sp, "routine:stale_follow"); len(got) != 2 {
+		t.Fatalf("tue stale pending triggers = %d, want 2", len(got))
 	} else {
 		for _, want := range []string{
 			freshOpt.ID,
+			"topic ls --live",
 			"per item, cite open pending cards without duplicating `--opt`",
 			"add `--opt` only if none",
 			"reply",
 			"stay silent if resolved",
 		} {
-			if !strings.Contains(got[0].Text, want) {
-				t.Fatalf("stale_follow trigger missing %q:\n%s", want, got[0].Text)
+			if !strings.Contains(got[1].Text, want) {
+				t.Fatalf("stale_follow trigger missing %q:\n%s", want, got[1].Text)
 			}
 		}
-		if strings.Contains(got[0].Text, `--opt "继续" --opt "延到明天" --opt "关掉"`) {
-			t.Fatalf("stale_follow trigger should not hardcode rigid 3-button template:\n%s", got[0].Text)
+		if strings.Contains(got[1].Text, `--opt "继续" --opt "延到明天" --opt "关掉"`) {
+			t.Fatalf("stale_follow trigger should not hardcode rigid 3-button template:\n%s", got[1].Text)
 		}
 	}
 
@@ -637,10 +673,104 @@ func TestStaleFollowZeroTokenGateAndWeekdays(t *testing.T) {
 	sp.st.Dismissed[freshOpt.ID] = true
 	sp.mu.Unlock()
 	sp.checkRoutinesAt(context.Background(), wed, nil, false)
-	if got := routineTriggers(sp, "routine:stale_follow"); len(got) != 2 {
-		t.Fatalf("wed >48h stale task triggers = %d, want 2", len(got))
-	} else if !strings.Contains(got[1].Text, "active-work.md") {
-		t.Fatalf("wed trigger missing stale task name: %s", got[1].Text)
+	if got := routineTriggers(sp, "routine:stale_follow"); len(got) != 3 {
+		t.Fatalf("wed >48h stale task triggers = %d, want 3", len(got))
+	} else if !strings.Contains(got[2].Text, "active-work.md") {
+		t.Fatalf("wed trigger missing stale task name: %s", got[2].Text)
+	}
+}
+
+func TestFormatPendingSignalLineCapAndOldestFirst(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 18, 17, 35, 0, 0, time.UTC)
+
+	// 1) Unit test formatPendingSignalLine directly with 15 mixed opt/check items
+	//    supplied newest-first (matching pendingForThread order): must cap at 12,
+	//    keep the 12 oldest cards (earliest At) first without mutating caller slice.
+	items := make([]PendingItem, 0, 15)
+	for i := 15; i >= 1; i-- {
+		kind := "opt"
+		if i%3 == 1 {
+			kind = "check"
+		}
+		items = append(items, PendingItem{
+			ID:      fmt.Sprintf("e%d", i),
+			Kind:    kind,
+			Topic:   fmt.Sprintf("Topic %02d", i),
+			Summary: fmt.Sprintf("Card %02d", i),
+			At:      now.Add(-time.Duration(16-i) * 8 * time.Hour), // e1 oldest (120h), e15 newest (8h)
+		})
+	}
+	firstBefore := items[0].ID
+	line := formatPendingSignalLine(items)
+	if items[0].ID != firstBefore {
+		t.Fatalf("formatPendingSignalLine mutated caller slice: first=%q, want %q", items[0].ID, firstBefore)
+	}
+	if !strings.Contains(line, "当前已有独立待拍板/待确认卡片（15 项：") || !strings.Contains(line, " 等 15 项）") {
+		t.Fatalf("expected 12-item clipped signal line for 15 items, got: %s", line)
+	}
+	prevPos := -1
+	for i := 1; i <= 12; i++ {
+		tok := fmt.Sprintf("e%d [Topic %02d]", i, i)
+		pos := strings.Index(line, tok)
+		if pos < 0 {
+			t.Fatalf("oldest card %q missing from clipped line: %s", tok, line)
+		}
+		if pos <= prevPos {
+			t.Fatalf("cards not ordered oldest-first around %q (pos=%d <= prev=%d): %s", tok, pos, prevPos, line)
+		}
+		prevPos = pos
+	}
+	for i := 13; i <= 15; i++ {
+		tok := fmt.Sprintf("e%d [Topic %02d]", i, i)
+		if strings.Contains(line, tok) {
+			t.Fatalf("newest overflow card %q should have been clipped: %s", tok, line)
+		}
+	}
+
+	// 2) End-to-end evalStaleFollowGate with 15 unanswered cards (pendingWithin7Days
+	//    returns opt newest-first then check newest-first): oldest 6d check card must
+	//    still appear in the top 12 instead of getting clipped by newer opt cards.
+	sp, _, _ := newPendingTestEnv(t)
+	sp.mu.Lock()
+	var created []*Entry
+	for i := 1; i <= 15; i++ {
+		var opts []string
+		check := false
+		if i == 1 || i == 2 {
+			check = true
+		} else {
+			opts = []string{"Proceed", "Wait"}
+		}
+		e := sp.addEntryReplyLocked("collie", mainThread, fmt.Sprintf("Decision #%02d?", i), "", "", nil, opts, check)
+		e.Topic = fmt.Sprintf("Track %02d", i)
+		e.At = now.Add(-time.Duration(16-i) * 9 * time.Hour) // #01 oldest (135h, check), #15 newest (9h, opt)
+		created = append(created, e)
+	}
+	sp.changedLocked()
+	sp.mu.Unlock()
+	if err := sp.flushErr(); err != nil {
+		t.Fatal(err)
+	}
+	sig := sp.evalStaleFollowGate(now)
+	if !sig.Fired {
+		t.Fatalf("expected stale_follow to fire with 15 open cards")
+	}
+	joined := strings.Join(sig.Summary, "\n")
+	if !strings.Contains(joined, "当前已有独立待拍板/待确认卡片（15 项：") || !strings.Contains(joined, " 等 15 项）") {
+		t.Fatalf("stale_follow summary missing 12-item clipped pending line:\n%s", joined)
+	}
+	for i := 0; i < 12; i++ {
+		want := fmt.Sprintf("%s [Track %02d]", created[i].ID, i+1)
+		if !strings.Contains(joined, want) {
+			t.Fatalf("oldest card %q clipped out of stale_follow summary:\n%s", want, joined)
+		}
+	}
+	for i := 12; i < 15; i++ {
+		unwanted := fmt.Sprintf("%s [Track %02d]", created[i].ID, i+1)
+		if strings.Contains(joined, unwanted) {
+			t.Fatalf("newest overflow card %q leaked past 12-card cap:\n%s", unwanted, joined)
+		}
 	}
 }
 

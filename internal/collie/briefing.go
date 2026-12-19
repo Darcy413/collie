@@ -26,13 +26,9 @@ func routineDueAt(kind string, cfg *RoutineConfig, now time.Time) bool {
 		return false
 	}
 	switch kind {
-	case routineMorningBrief:
+	case routineMorningBrief, routineStaleFollow:
 	case routineWeeklyReview:
 		if wd, ok := weekdayNames[normalizeRoutineDay(cfg.Day, defaultWeeklyReviewDay)]; !ok || now.Weekday() != wd {
-			return false
-		}
-	case routineStaleFollow:
-		if wd := now.Weekday(); wd == time.Saturday || wd == time.Sunday {
 			return false
 		}
 	default:
@@ -480,11 +476,31 @@ func formatAgeZH(d time.Duration) string {
 }
 
 func formatPendingSignalLine(items []PendingItem) string {
-	cards := make([]string, 0, len(items))
+	ordered := make([]PendingItem, 0, len(items))
 	for _, p := range items {
-		if p.ID == "" {
-			continue
+		if p.ID != "" {
+			ordered = append(ordered, p)
 		}
+	}
+	if len(ordered) == 0 {
+		return ""
+	}
+	sort.SliceStable(ordered, func(i, j int) bool {
+		ai, aj := ordered[i].At, ordered[j].At
+		if !ai.Equal(aj) {
+			if ai.IsZero() != aj.IsZero() {
+				return !ai.IsZero()
+			}
+			return ai.Before(aj)
+		}
+		ni, nj := idNum(ordered[i].ID), idNum(ordered[j].ID)
+		if ni != nj {
+			return ni < nj
+		}
+		return ordered[i].ID < ordered[j].ID
+	})
+	cards := make([]string, 0, len(ordered))
+	for _, p := range ordered {
 		card := p.ID
 		if topic := oneLine(p.Topic); topic != "" {
 			card += " [" + topic + "]"
@@ -494,10 +510,7 @@ func formatPendingSignalLine(items []PendingItem) string {
 		}
 		cards = append(cards, card)
 	}
-	if len(cards) == 0 {
-		return ""
-	}
-	return fmt.Sprintf("当前已有独立待拍板/待确认卡片（%d 项：%s）", len(cards), strings.Join(cards, "、"))
+	return fmt.Sprintf("当前已有独立待拍板/待确认卡片（%d 项：%s）", len(cards), joinClipNames(cards, 12))
 }
 
 func dedupStrings(in []string) []string {
@@ -891,7 +904,7 @@ func buildRoutinePrompt(bin, kind string, now time.Time, signals []string) strin
 		fmt.Fprintf(&b, "Review 7d memory/tasks/done/, open memory/tasks/*.md, memory/notes/*.md, dreams/. Send 1 weekly review via `%s reply` (milestones, >7d stalled tasks: per item cite open pending cards or `--opt` continue/close if none, next week's priorities); stay silent if nothing substantial needs a recap.", bin)
 	case routineStaleFollow:
 		fmt.Fprintf(&b, "[Official Routine · Stale Follow-up] %s\n", stamp)
-		fmt.Fprintf(&b, "Close finished/one-off topics via `%s topic close` (keep live-worker/timer tasks/). Send 1 short live list (3-5 lines, `[topic](#eID)`) via `%s reply` (%s; defer: `%s timer add`); stay silent if resolved.", bin, bin, routinePendingOptRule, bin)
+		fmt.Fprintf(&b, "Full live: `%s topic ls --live`; close done/one-off (`%s topic close`, keep live/timer tasks/). Send 3-5 lines (`[topic](#eID)`) via `%s reply` (%s; defer: `%s timer add`); stay silent if resolved.", bin, bin, bin, routinePendingOptRule, bin)
 	default:
 		return ""
 	}

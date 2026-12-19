@@ -129,7 +129,7 @@ var builtinTimerRegistry = []builtinTimerDef{
 		Normalize: func(c RoutineConfig) *RoutineConfig {
 			return &RoutineConfig{Enabled: c.Enabled, At: normalizeRoutineClock(c.At, defaultStaleFollowAt)}
 		},
-		Spec: func(c *RoutineConfig) string { return "weekdays " + c.At },
+		Spec: func(c *RoutineConfig) string { return "daily " + c.At },
 	},
 	{
 		Kind: routineProactiveCheckin, Ref: "routine:" + routineProactiveCheckin, Label: "主动参谋", IsRoutine: true,

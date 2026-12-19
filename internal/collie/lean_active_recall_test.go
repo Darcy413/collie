@@ -416,9 +416,15 @@ func TestStaleFollowUpgradedZeroTokenGateAndCandidates(t *testing.T) {
 	now := time.Date(2026, 12, 18, 17, 35, 0, 0, loc) // Friday
 	sp.nowFn = func() time.Time { return now }
 
-	// 0) ROUTER.md stays strictly zero-bloat for topic close / stale_follow rules.
-	if strings.Contains(routerDoc, "topic close") || strings.Contains(routerDoc, "topic reopen") {
-		t.Fatal("ROUTER.md must remain zero-bloat; keep topic close usage in CLI --help and stale_follow prompt")
+	// 0) ROUTER.md stays strictly compact (no topic reopen bloat) while giving the
+	//    concise close + full live-list closure loop within the 4864B budget.
+	if strings.Contains(routerDoc, "topic reopen") {
+		t.Fatal("ROUTER.md must remain concise; keep topic reopen usage in CLI --help")
+	}
+	for _, want := range []string{"{{BIN}} topic close", "{{BIN}} topic ls --live"} {
+		if !strings.Contains(routerDoc, want) {
+			t.Fatalf("ROUTER.md missing concise anti-forgetting hint %q", want)
+		}
 	}
 
 	// 1) Empty state -> zero-token skipped.
@@ -448,9 +454,9 @@ func TestStaleFollowUpgradedZeroTokenGateAndCandidates(t *testing.T) {
 		t.Fatalf("closed topic pending card leaked into stale_follow: %s", joined)
 	}
 
-	// Prompt guides semantic judgment (topic close, live list with [topic](#eID), timer add, --opt rule).
+	// Prompt guides semantic judgment (topic ls --live, topic close, live list with [topic](#eID), timer add, --opt rule).
 	prompt := buildRoutinePrompt("collie", routineStaleFollow, now, sig.Summary)
-	for _, want := range []string{"topic close", "[topic](#eID)", "timer add", "reply", routinePendingOptRule, "stay silent if resolved"} {
+	for _, want := range []string{"topic ls --live", "topic close", "[topic](#eID)", "timer add", "reply", routinePendingOptRule, "stay silent if resolved"} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("stale_follow prompt missing %q:\n%s", want, prompt)
 		}
