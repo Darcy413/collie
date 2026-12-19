@@ -24,9 +24,9 @@ const i18nSrc = fs.readFileSync(path.join(root, "web/i18n.js"), "utf8");
 // 1. Static CSS & i18n contract checks
 assert.ok(cssSrc.includes("--fg-single-max-h: 380px;"), "desktop single image must cap max-height at 380px");
 assert.ok(cssSrc.includes("--fg-single-max-h: 320px;"), "mobile single image must cap max-height at 320px");
-assert.ok(cssSrc.includes(".file-gallery:is(.is-2, .is-3, .is-4, .is-many) {\n  grid-template-columns: repeat(2, minmax(0, 1fr));"), "2-4+ file gallery must use compact 2-column equal-height grid");
+assert.ok(cssSrc.includes(':is(.md-gallery, .file-gallery)[data-justified="1"] {') && cssSrc.includes("max-inline-size: min(740px, 100%);"), "multi-image file gallery must use justified equal-height rows");
 assert.ok(cssSrc.includes("gap: 6px;") && cssSrc.includes("border-radius: 10px;") && cssSrc.includes("overflow: clip;"), "file gallery tiles must use 6px gap, 10px radius, overflow: clip");
-assert.ok(cssSrc.includes("object-fit: cover;\n  object-position: top center;"), "multi-image gallery must crop screenshots with object-fit: cover + object-position: top center");
+assert.ok(cssSrc.includes("object-fit: cover;\n  object-position: top center;"), "multi-image gallery must top-align clamped extreme screenshots with object-fit: cover + object-position: top center");
 assert.ok(cssSrc.includes(".file-gallery-wrap, .file-gallery, .md-gallery,"), "message entry blur animation must skip .file-gallery to stay crisp & 60 FPS");
 assert.ok(cssSrc.includes("touch-action: none;"), "lightbox stage must disable browser pan hijacking for reliable horizontal touch swipe");
 assert.ok(cssSrc.includes(".lb-nav.prev { left: max(8px, env(safe-area-inset-left)); }") && cssSrc.includes(".lb-nav.next { right: max(8px, env(safe-area-inset-right)); }"), "mobile lightbox nav must respect left/right safe areas");
@@ -498,18 +498,29 @@ async function main() {
   assert.equal((g4.match(/class="gal-tile thumb file-gal-tile"/g) || []).length, 4, "4 images render 4 tiles");
   assert.ok(!g4.includes("gal-more") && !g4.includes("gal-hidden-item"), "4 images must have no +N overlay");
 
-  // ─── Case 5: 5 images & 6 images (+N on 4th tile + hidden items for Lightbox) ───
+  // ─── Case 5: 5–6 images render inline in justified rows; 7–8 images show +N on 6th tile + hidden items for Lightbox ───
   const files5 = [1, 2, 3, 4, 5].map((n) => "~/shots/p" + n + ".png");
   const g5 = G.renderEntryArtifacts({ id: "e-5", role: "collie", text: "五图合集", files: files5 }, "");
   assert.ok(g5.includes('class="file-gallery is-many" data-count="5"'), "5 images -> is-many with data-count=5");
-  assert.equal((g5.match(/class="gal-tile thumb file-gal-tile"/g) || []).length, 4, "5 images must render exactly 4 visible tiles");
-  assert.ok(g5.includes('<span class="gal-more" aria-hidden="true">+1</span>'), "4th tile must show +1 badge");
-  assert.equal((g5.match(/class="gal-hidden-item"/g) || []).length, 1, "5th image preserved as hidden item for Lightbox");
+  assert.equal((g5.match(/class="gal-tile thumb file-gal-tile/g) || []).length, 5, "5 images render all 5 visible tiles inline");
+  assert.ok(!g5.includes("gal-more") && !g5.includes("gal-hidden-item"), "5 images must have no +N or hidden items");
 
   const files6 = [1, 2, 3, 4, 5, 6].map((n) => "~/shots/q" + n + ".png");
   const g6 = G.renderEntryArtifacts({ id: "e-6", role: "collie", text: "六图合集", files: files6 }, "");
-  assert.ok(g6.includes('class="file-gallery is-many" data-count="6"') && g6.includes('<span class="gal-more" aria-hidden="true">+2</span>'), "6 images must show +2 on 4th tile");
-  assert.equal((g6.match(/class="gal-hidden-item"/g) || []).length, 2, "6 images preserve 2 hidden items");
+  assert.ok(g6.includes('class="file-gallery is-many" data-count="6"'), "6 images -> is-many with data-count=6");
+  assert.equal((g6.match(/class="gal-tile thumb file-gal-tile/g) || []).length, 6, "6 images render all 6 visible tiles inline");
+  assert.ok(!g6.includes("gal-more") && !g6.includes("gal-hidden-item"), "6 images must have no +N or hidden items");
+
+  const files7 = [1, 2, 3, 4, 5, 6, 7].map((n) => "~/shots/r" + n + ".png");
+  const g7 = G.renderEntryArtifacts({ id: "e-7", role: "collie", text: "七图合集", files: files7 }, "");
+  assert.ok(g7.includes('class="file-gallery is-many" data-count="7"') && g7.includes('<span class="gal-more" aria-hidden="true">+1</span>'), "7 images must show +1 on 6th tile");
+  assert.equal((g7.match(/class="gal-tile thumb file-gal-tile/g) || []).length, 6, "7 images render 6 visible tiles");
+  assert.equal((g7.match(/class="gal-hidden-item"/g) || []).length, 1, "7th image preserved as hidden item for Lightbox");
+
+  const files8 = [1, 2, 3, 4, 5, 6, 7, 8].map((n) => "~/shots/s" + n + ".png");
+  const g8 = G.renderEntryArtifacts({ id: "e-8", role: "collie", text: "八图合集", files: files8 }, "");
+  assert.ok(g8.includes('class="file-gallery is-many" data-count="8"') && g8.includes('<span class="gal-more" aria-hidden="true">+2</span>'), "8 images must show +2 on 6th tile");
+  assert.equal((g8.match(/class="gal-hidden-item"/g) || []).length, 2, "8 images preserve 2 hidden items");
 
   // ─── Case 6: Mixed images + docs + explicit HTML + prose path deduplication ───
   const mixedDoc = G.renderEntryArtifacts({
@@ -538,16 +549,16 @@ async function main() {
   assert.ok(!bodyDedup.includes('data-img="~/shots/a.png"'), "a.png already in e.files must NOT render duplicate trailing md-gallery");
   assert.ok(bodyDedup.includes('data-img="~/shots/other.png"'), "non-attached prose image other.png still renders");
 
-  // ─── Case 7: Lightbox collects ALL 5 images, supports ArrowRight/ArrowLeft, prev/next, & horizontal touch swipe ───
+  // ─── Case 7: Lightbox collects ALL 7 images (including hidden 7th), supports ArrowRight/ArrowLeft, prev/next, & horizontal touch swipe ───
   const host5 = makeEl("div");
   bodyEl.appendChild(host5);
-  parseHtmlInto(host5, g5);
+  parseHtmlInto(host5, g7);
   const tiles5 = host5.querySelectorAll(".gal-tile");
-  assert.equal(tiles5.length, 4);
-  const collected = G.collectGallery(tiles5[3], { path: tiles5[3].dataset.img, alt: tiles5[3].dataset.imgAlt });
-  assert.equal(collected.items.length, 5, "collectGallery must gather all 5 images including hidden 5th");
-  assert.equal(collected.index, 3, "clicking 4th tile (+1) opens Lightbox at index 3");
-  assert.deepEqual([...collected.items.map((x) => x.path)], files5, "Lightbox items preserve exact attachment order");
+  assert.equal(tiles5.length, 6);
+  const collected = G.collectGallery(tiles5[5], { path: tiles5[5].dataset.img, alt: tiles5[5].dataset.imgAlt });
+  assert.equal(collected.items.length, 7, "collectGallery must gather all 7 images including hidden 7th");
+  assert.equal(collected.index, 5, "clicking 6th tile (+1) opens Lightbox at index 5");
+  assert.deepEqual([...collected.items.map((x) => x.path)], files7, "Lightbox items preserve exact attachment order");
 
   // Seed mock image responses so Lightbox slides resolve cleanly
   fetchHandler = async (url) => {
@@ -570,28 +581,28 @@ async function main() {
   G.openLightbox(collected.items, 0);
   await new Promise((r) => setImmediate(r));
   assert.equal(G.getLbState().open, true, "Lightbox opens as modal dialog");
-  assert.equal(G.getLbState().countText, "1 / 5", "Lightbox header shows 1 / 5 counter");
+  assert.equal(G.getLbState().countText, "1 / 7", "Lightbox header shows 1 / 7 counter");
   assert.equal(lbPrevEl.hidden, false, "prev button visible for multi-image gallery");
   assert.equal(lbNextEl.hidden, false, "next button visible for multi-image gallery");
-  assert.equal(G.getLbState().prevDisabled, true, "prev button disabled on first slide (1 / 5)");
-  assert.equal(G.getLbState().nextDisabled, false, "next button enabled on first slide (1 / 5)");
+  assert.equal(G.getLbState().prevDisabled, true, "prev button disabled on first slide (1 / 7)");
+  assert.equal(G.getLbState().nextDisabled, false, "next button enabled on first slide (1 / 7)");
 
-  // Keyboard ArrowRight -> 2 / 5 (both arrows enabled on middle slide)
+  // Keyboard ArrowRight -> 2 / 7 (both arrows enabled on middle slide)
   doc.dispatchEvent({ type: "keydown", key: "ArrowRight", preventDefault() {} });
   await new Promise((r) => setImmediate(r));
   assert.equal(G.getLbState().idx, 1);
-  assert.equal(G.getLbState().countText, "2 / 5", "ArrowRight advances to 2 / 5");
+  assert.equal(G.getLbState().countText, "2 / 7", "ArrowRight advances to 2 / 7");
   assert.equal(G.getLbState().prevDisabled, false, "prev button enabled on middle slide");
   assert.equal(G.getLbState().nextDisabled, false, "next button enabled on middle slide");
 
-  // Touch horizontal swipe left on lbStage -> 3 / 5
+  // Touch horizontal swipe left on lbStage -> 3 / 7
   lbStageEl.dispatchEvent({ type: "pointerdown", pointerId: 7, pointerType: "touch", button: 0, clientX: 280, clientY: 400, target: lbImgEl });
   lbStageEl.dispatchEvent({ type: "pointermove", pointerId: 7, pointerType: "touch", clientX: 160, clientY: 405, target: lbImgEl });
   assert.equal(G.getLbState().imgTransform, "translate3d(-54.0px, 0, 0)", "non-boundary swipe uses normal 0.45 follow factor");
   lbStageEl.dispatchEvent({ type: "pointerup", pointerId: 7, pointerType: "touch", clientX: 160, clientY: 405, target: lbImgEl });
   await new Promise((r) => setImmediate(r));
   assert.equal(G.getLbState().idx, 2, "touch left swipe advances to slide 3");
-  assert.equal(G.getLbState().countText, "3 / 5", "swipe updates counter to 3 / 5");
+  assert.equal(G.getLbState().countText, "3 / 7", "swipe updates counter to 3 / 7");
 
   // Touch horizontal swipe right -> back to 2 / 5
   lbStageEl.dispatchEvent({ type: "pointerdown", pointerId: 8, pointerType: "touch", button: 0, clientX: 120, clientY: 400, target: lbImgEl });
@@ -723,19 +734,19 @@ async function main() {
   assert.ok(chip2 && chip2.dataset.openFile === "~/shots/denied-b.jpg", "403 failed tile degrades to snap-chip");
   host2.remove();
 
-  // 8c) Failure on 4th tile (+1) of 5-image gallery -> promotes 5th hidden item into 4th slot, drops +1, reconciles to is-4
+  // 8c) Failure on 6th tile (+1) of 7-image gallery -> promotes 7th hidden item into 6th slot, drops +1, keeps 6 visible tiles
   const host5f = makeEl("div");
   bodyEl.appendChild(host5f);
-  const f5fail = ["~/shots/ok1.png", "~/shots/ok2.png", "~/shots/ok3.png", "~/shots/oversized4.png", "~/shots/ok5.png"];
-  parseHtmlInto(host5f, G.renderEntryArtifacts({ id: "e-5f", role: "collie", text: "第4张超限", files: f5fail }, ""));
-  const tile4Img = host5f.querySelectorAll(".file-gal-tile img")[3];
-  await G.loadThumb(tile4Img);
+  const f7fail = ["~/shots/ok1.png", "~/shots/ok2.png", "~/shots/ok3.png", "~/shots/ok4.png", "~/shots/ok5.png", "~/shots/oversized6.png", "~/shots/ok7.png"];
+  parseHtmlInto(host5f, G.renderEntryArtifacts({ id: "e-7f", role: "collie", text: "第6张超限", files: f7fail }, ""));
+  const tile6Img = host5f.querySelectorAll(".file-gal-tile img")[5];
+  await G.loadThumb(tile6Img);
   const gal5f = host5f.querySelector(".file-gallery");
-  assert.ok(gal5f.classList.contains("is-4") && gal5f.dataset.count === "4", "after 4th fails and 5th promotes, gallery reconciles to is-4");
-  assert.equal(gal5f.querySelectorAll(".gal-tile").length, 4, "4 visible tiles remain after promoting hidden 5th");
-  assert.equal(gal5f.querySelectorAll(".gal-more").length, 0, "+1 badge cleared once 5th promoted");
-  assert.equal(gal5f.querySelectorAll(".gal-tile")[3].dataset.img, "~/shots/ok5.png", "5th image promoted into 4th tile");
-  assert.equal(host5f.querySelector(".file-gallery-fallbacks .snap-chip")?.dataset?.openFile, "~/shots/oversized4.png", "oversized binary image degraded cleanly to chip");
+  assert.ok(gal5f.classList.contains("is-many") && gal5f.dataset.count === "6", "after 6th fails and 7th promotes, gallery reconciles to count=6");
+  assert.equal(gal5f.querySelectorAll(".gal-tile").length, 6, "6 visible tiles remain after promoting hidden 7th");
+  assert.equal(gal5f.querySelectorAll(".gal-more").length, 0, "+1 badge cleared once 7th promoted");
+  assert.equal(gal5f.querySelectorAll(".gal-tile")[5].dataset.img, "~/shots/ok7.png", "7th image promoted into 6th tile");
+  assert.equal(host5f.querySelector(".file-gallery-fallbacks .snap-chip")?.dataset?.openFile, "~/shots/oversized6.png", "oversized binary image degraded cleanly to chip");
   host5f.remove();
 
   // 8d) Browser <img> decode error event (corrupt image bytes after 200 OK) -> revokes blob and degrades to chip
@@ -843,9 +854,9 @@ async function main() {
   assert.equal(fvNameEl.textContent, "notes.md", "clicking .md in Today's Files opens #file-view");
 
   // ─── Case 10: Main chat (#super-thread) cross-message image stream with +N hidden items, md-img-btn, per-message dedup & exact duplicate targeting ───
-  const msg2Files = [1, 2, 3, 4, 5].map((n) => "~/shots/s2-" + n + ".png");
+  const msg2Files = [1, 2, 3, 4, 5, 6, 7].map((n) => "~/shots/s2-" + n + ".png");
   const msg2Body = G.renderCollieBody("重点看第 3 张 ~/shots/s2-3.png 的效果", msg2Files);
-  const msg2Art = G.renderEntryArtifacts({ id: "e-s2", role: "collie", text: "五图验收", files: msg2Files }, "");
+  const msg2Art = G.renderEntryArtifacts({ id: "e-s2", role: "collie", text: "七图验收", files: msg2Files }, "");
   const msg3Body = G.renderCollieBody("远程走势图：\n![chart](https://example.com/chart.png)", ["~/uploads/u1.png"]);
   const msg3Art = G.renderEntryArtifacts({ id: "e-s3", role: "collie", text: "复核原图", files: ["~/uploads/u1.png"] }, "");
   const superHtml = [
@@ -860,7 +871,7 @@ async function main() {
   const msg2Tiles = superThreadEl.children[1].querySelectorAll(".file-gal-tile");
   const msg3MdBtn = superThreadEl.children[2].querySelector(".md-img-btn[data-img-url]");
   const msg3DupTile = superThreadEl.children[2].querySelector('.file-gal-tile[data-img="~/uploads/u1.png"]');
-  assert.ok(msg1Thumb && msg2ProseLink && msg2Tiles.length === 4 && msg3MdBtn && msg3DupTile, "all 3 main chat message fixtures parsed cleanly");
+  assert.ok(msg1Thumb && msg2ProseLink && msg2Tiles.length === 6 && msg3MdBtn && msg3DupTile, "all 3 main chat message fixtures parsed cleanly");
 
   const expectedStream = [
     "p:~/uploads/u1.png",
@@ -869,45 +880,47 @@ async function main() {
     "p:~/shots/s2-3.png",
     "p:~/shots/s2-4.png",
     "p:~/shots/s2-5.png",
+    "p:~/shots/s2-6.png",
+    "p:~/shots/s2-7.png",
     "u:https://example.com/chart.png",
     "p:~/uploads/u1.png",
   ];
   const itemKeys = (list) => [...list.map((x) => (x.path ? "p:" + x.path : "u:" + x.url))];
 
   const fromMsg1 = G.collectGallery(msg1Thumb, { path: "~/uploads/u1.png", alt: "" });
-  assert.deepEqual(itemKeys(fromMsg1.items), expectedStream, "#super-thread collects all 8 images across 3 messages in chronological order without avatars or within-message duplicates");
-  assert.equal(fromMsg1.index, 0, "clicking msg1 u1.png opens at 1 / 8 (index 0)");
+  assert.deepEqual(itemKeys(fromMsg1.items), expectedStream, "#super-thread collects all 10 images across 3 messages in chronological order without avatars or within-message duplicates");
+  assert.equal(fromMsg1.index, 0, "clicking msg1 u1.png opens at 1 / 10 (index 0)");
 
   const fromMsg3Dup = G.collectGallery(msg3DupTile, { path: "~/uploads/u1.png", alt: "u1.png" });
   assert.deepEqual(itemKeys(fromMsg3Dup.items), expectedStream);
-  assert.equal(fromMsg3Dup.index, 7, "clicking msg3 duplicate u1.png must target index 7 (8 / 8), NOT msg1's index 0");
+  assert.equal(fromMsg3Dup.index, 9, "clicking msg3 duplicate u1.png must target index 9 (10 / 10), NOT msg1's index 0");
 
   const fromMsg2Link = G.collectGallery(msg2ProseLink, { path: "~/shots/s2-3.png", alt: "" });
-  assert.equal(fromMsg2Link.index, 3, "clicking prose image link deduplicated with msg2 gallery targets exact gallery slot (4 / 8)");
+  assert.equal(fromMsg2Link.index, 3, "clicking prose image link deduplicated with msg2 gallery targets exact gallery slot (4 / 10)");
 
-  const fromMsg2PlusOne = G.collectGallery(msg2Tiles[3], { path: "~/shots/s2-4.png", alt: "s2-4.png" });
-  assert.equal(fromMsg2PlusOne.index, 4, "clicking +1 overflow tile targets 5 / 8, followed by hidden 5th image at 6 / 8");
+  const fromMsg2PlusOne = G.collectGallery(msg2Tiles[5], { path: "~/shots/s2-6.png", alt: "s2-6.png" });
+  assert.equal(fromMsg2PlusOne.index, 6, "clicking +1 overflow tile targets 7 / 10, followed by hidden 7th image at 8 / 10");
 
   const fromMsg3Md = G.collectGallery(msg3MdBtn, { url: "https://example.com/chart.png", alt: "chart" });
-  assert.equal(fromMsg3Md.index, 6, "clicking markdown remote image targets 7 / 8");
+  assert.equal(fromMsg3Md.index, 8, "clicking markdown remote image targets 9 / 10");
 
-  // Lazy loading verification + cross-message traversal 1/8 -> 8/8 without wrap
+  // Lazy loading verification + cross-message traversal 1/10 -> 10/10 without wrap
   G.thumbs.clear();
   fetchedUrls.length = 0;
   G.openLightbox(fromMsg1.items, fromMsg1.index);
   await new Promise((r) => setImmediate(r));
-  assert.equal(G.getLbState().countText, "1 / 8");
+  assert.equal(G.getLbState().countText, "1 / 10");
   assert.equal(G.getLbState().prevDisabled, true);
-  assert.equal(fetchedUrls.length, 1, "lazy loading fetches only slide 1/8 initially (does not preload all 8)");
-  for (let step = 1; step < 8; step++) {
+  assert.equal(fetchedUrls.length, 1, "lazy loading fetches only slide 1/10 initially (does not preload all 10)");
+  for (let step = 1; step < 10; step++) {
     doc.dispatchEvent({ type: "keydown", key: "ArrowRight", preventDefault() {} });
     await new Promise((r) => setImmediate(r));
-    assert.equal(G.getLbState().countText, (step + 1) + " / 8");
+    assert.equal(G.getLbState().countText, (step + 1) + " / 10");
   }
-  assert.equal(G.getLbState().nextDisabled, true, "8/8 disables next arrow");
+  assert.equal(G.getLbState().nextDisabled, true, "10/10 disables next arrow");
   doc.dispatchEvent({ type: "keydown", key: "ArrowRight", preventDefault() {} });
   await new Promise((r) => setImmediate(r));
-  assert.equal(G.getLbState().idx, 7, "8/8 ArrowRight stays at last slide without wrapping");
+  assert.equal(G.getLbState().idx, 9, "10/10 ArrowRight stays at last slide without wrapping");
   await G.closeLightbox();
 
   // ─── Case 11: Thread drawer (#td-list) & Worker drawer (#wd-thread) stay strictly isolated from #super-thread ───

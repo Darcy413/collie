@@ -118,7 +118,9 @@
     box?.addEventListener("load", (e) => {
       if (e.target?.tagName !== "IMG") return;
       const p = e.target.parentElement?.dataset?.img;
-      const inFixedGrid = !!e.target.closest?.(".file-gallery:not(.is-1), .md-gallery:not(.is-1)");
+      const inMultiGal = !!e.target.closest?.(".file-gallery:not(.is-1), .md-gallery:not(.is-1), .mine-media:not(.is-single)");
+      const wasPendingAr = !!e.target.parentElement?.hasAttribute?.("data-ar-pending");
+      const inFixedGrid = inMultiGal && !wasPendingAr;
       if (p && e.target.naturalWidth > 0 && e.target.naturalHeight > 0) {
         const w = e.target.naturalWidth, h = e.target.naturalHeight;
         const isNew = !thumbDims.has(p);
@@ -133,8 +135,9 @@
               syncThumbAspect(el, w, h);
             }
           }
+          if (isNew || wasPendingAr) relayoutJustifiedGalleriesForImage(p, e.target);
         };
-        if (isNew || !e.target.getAttribute?.("width")) {
+        if (isNew || wasPendingAr || !e.target.getAttribute?.("width")) {
           if (inFixedGrid || collieInitialAnchor || activeJump) stampDims();
           else withCollieStreamScrollAnchor(box, stampDims);
         }

@@ -2273,12 +2273,26 @@ html.is-idle .td-wk-phrase {
 .mine-media:is(.is-grid-2, .is-grid-3) .thumb img {
   inline-size: 100%; block-size: 100%; max-block-size: none; object-fit: cover;
 }
+.mine-media[data-justified="1"],
+.msg.user.is-media-only:has(.mine-media[data-justified="1"]) { inline-size: min(84%, 560px); max-inline-size: min(84%, 560px); }
+.msg.user.is-media-only .mine-media[data-justified="1"] { inline-size: 100%; max-inline-size: 100%; }
+.mine-media[data-justified="1"] .thumbs { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; inline-size: 100%; width: 100%; max-inline-size: 100%; min-inline-size: 0; }
+.mine-media[data-justified="1"] .gal-row { margin-inline-start: auto; --row-max-h-def: 258px; }
+.mine-media[data-justified="1"] .gal-row > .thumb { --gal-bd: rgba(17, 17, 17, .10); --gal-bd-h: rgba(17, 17, 17, .18); border-radius: 12px; }
+:root[data-theme="dark"] .mine-media[data-justified="1"] .gal-row > .thumb { --gal-bd: rgba(255, 255, 255, .12); --gal-bd-h: rgba(255, 255, 255, .22); }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .mine-media[data-justified="1"] .gal-row > .thumb { --gal-bd: rgba(255, 255, 255, .12); --gal-bd-h: rgba(255, 255, 255, .22); }
+}
 @media (max-width: 760px) {
   .mine-media { max-width: min(86%, 300px); }
   .msg.user.is-media-only { max-width: min(88%, 340px); }
   .mine-media.is-single .thumb { --thumb-max-w: min(280px, 78vw); --thumb-max-h: 280px; }
   .mine-media.is-grid-2 .thumbs { width: min(280px, 78vw); }
   .mine-media.is-grid-3 .thumbs { width: min(296px, 80vw); }
+  .mine-media[data-justified="1"],
+  .msg.user.is-media-only:has(.mine-media[data-justified="1"]) { inline-size: min(88%, 340px); max-inline-size: min(88%, 340px); max-width: min(88%, 340px); }
+  .msg.user.is-media-only .mine-media[data-justified="1"] { inline-size: 100%; max-inline-size: 100%; max-width: 100%; }
+  .mine-media[data-justified="1"] .thumbs { width: 100%; }
 }
 .msg.assistant { align-self: stretch; }
 .msg.assistant > :first-child { margin-top: 0; }
@@ -21647,14 +21661,10 @@ html.is-idle .inplace-receipt .rr-ico {
   contain: layout style paint;
 }
 .md-gallery.is-1 { grid-template-columns: minmax(0, 1fr); max-width: min(460px, 100%); }
-.md-gallery.is-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); max-width: min(560px, 100%); }
-.md-gallery.is-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); max-width: min(580px, 100%); }
-.md-gallery.is-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); max-width: min(560px, 100%); }
-.md-gallery.is-many { grid-template-columns: repeat(3, minmax(0, 1fr)); max-width: min(580px, 100%); }
 .md-gallery .gal-tile {
   position: relative; display: block;
   inline-size: 100%; max-inline-size: 100%; margin: 0; padding: 0;
-  border: 1px solid var(--line); border-radius: 10px; overflow: hidden;
+  border: 1px solid var(--line); border-radius: 10px; overflow: clip;
   background: var(--img-bg); cursor: zoom-in;
   transition: border-color .14s ease, transform .12s ease;
 }
@@ -21664,11 +21674,8 @@ html.is-idle .inplace-receipt .rr-ico {
 .md-gallery.is-1 .gal-tile { --gal-max-w: 460px; --gal-max-h: 300px; inline-size: 100%; block-size: auto; aspect-ratio: 16 / 10; max-inline-size: 100%; max-block-size: 300px; }
 .md-gallery.is-1 .gal-tile:has(img:not([src])):not(.broken),
 .md-gallery.is-1 .gal-tile:has(img.is-img-loading:not([width])):not(.broken) { animation: none; }
-.md-gallery.is-2 .gal-tile { aspect-ratio: 4 / 3; }
-.md-gallery.is-3 .gal-tile { aspect-ratio: 1 / 1; }
-.md-gallery.is-4 .gal-tile { aspect-ratio: 16 / 10; }
-.md-gallery.is-many .gal-tile { aspect-ratio: 4 / 3; }
-.md-gallery:not(.is-1) .gal-tile:has(img:not([src])):not(.broken) { inline-size: 100%; block-size: auto; animation: none; }
+.md-gallery:not(.is-1) .gal-tile { aspect-ratio: 4 / 3; }
+.md-gallery:not(.is-1):not([data-justified="1"]) .gal-tile:has(img:not([src])):not(.broken) { inline-size: 100%; block-size: auto; animation: none; }
 .md-gallery .gal-tile img {
   display: block; inline-size: 100%; block-size: 100%;
   max-inline-size: 100%; max-block-size: none; object-fit: cover;
@@ -21680,7 +21687,7 @@ html.is-idle .inplace-receipt .rr-ico {
   inline-size: 100%; block-size: 100%; max-inline-size: 100%; max-block-size: 300px; object-fit: contain; object-position: center;
 }
 .gal-cap {
-  position: absolute; left: 8px; bottom: 8px; max-width: calc(100% - 16px);
+  position: absolute; left: 8px; bottom: 8px; z-index: 3; max-width: calc(100% - 16px);
   padding: 2px 7px; border-radius: 6px;
   background: rgba(17, 17, 19, .72); color: #f5f5f4;
   font-size: 11px; font-weight: 500; line-height: 1.35;
@@ -21689,7 +21696,7 @@ html.is-idle .inplace-receipt .rr-ico {
 }
 .gal-tile:hover .gal-cap, .gal-tile:focus-visible .gal-cap { opacity: 1; }
 .gal-more {
-  position: absolute; inset: 0;
+  position: absolute; inset: 0; z-index: 3;
   background: rgba(17, 17, 19, .58); color: #ffffff;
   display: grid; place-items: center;
   font: 600 20px/1 var(--sans); font-variant-numeric: tabular-nums;
@@ -21716,10 +21723,6 @@ html.is-idle .inplace-receipt .rr-ico {
 .file-gallery.is-1 {
   grid-template-columns: minmax(0, 1fr);
   max-inline-size: min(560px, 100%);
-}
-.file-gallery:is(.is-2, .is-3, .is-4, .is-many) {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  max-inline-size: min(540px, 100%);
 }
 .file-gallery .gal-tile {
   position: relative;
@@ -21756,7 +21759,7 @@ html.is-idle .inplace-receipt .rr-ico {
   aspect-ratio: 4 / 3;
   min-block-size: 0;
 }
-.file-gallery:not(.is-1) .gal-tile:has(img:not([src])):not(.broken) {
+.file-gallery:not(.is-1):not([data-justified="1"]) .gal-tile:has(img:not([src])):not(.broken) {
   inline-size: 100%;
   block-size: auto;
   animation: none;
@@ -21819,6 +21822,84 @@ html.is-idle .inplace-receipt .rr-ico {
   max-inline-size: 100%;
   max-block-size: var(--gal-max-h);
 }
+/* Justified equal-height rows for multi-image galleries (.file-gallery, .md-gallery, .mine-media):
+   each row distributes column widths strictly by natural aspect ratio (fr tracks)
+   and derives exact uniform row height from 100cqi, keeping normal landscapes and
+   mobile portraits (up to 1:2.25) 100% uncropped with zero empty grid holes while
+   gently capping incomplete tail rows and extreme long screenshots (top-aligned). */
+:is(.md-gallery, .file-gallery)[data-justified="1"] {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  inline-size: 100%;
+  max-inline-size: min(740px, 100%);
+  min-inline-size: 0;
+  contain: layout style;
+}
+.gal-row {
+  display: grid;
+  gap: 6px;
+  inline-size: min(100%, calc(var(--row-max-h, var(--row-max-h-def, 286px)) * var(--row-ar, 2) + var(--row-gap, 0px)));
+  max-inline-size: 100%;
+  min-inline-size: 0;
+  align-items: stretch;
+}
+[data-justified="1"] .gal-row > :is(.gal-tile, .thumb) {
+  position: relative;
+  display: block;
+  inline-size: 100%;
+  max-inline-size: 100%;
+  min-inline-size: 0;
+  min-block-size: 0;
+  border: 0;
+  border-radius: 10px;
+  overflow: clip;
+  background: var(--img-bg);
+}
+[data-justified="1"] .gal-row > :is(.gal-tile, .thumb)::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border: 1px solid var(--gal-bd, var(--line));
+  border-radius: inherit;
+  pointer-events: none;
+  z-index: 2;
+  transition: border-color .14s ease;
+}
+[data-justified="1"] .gal-row > :is(.gal-tile, .thumb):hover::before {
+  border-color: var(--gal-bd-h, var(--line-2));
+}
+[data-justified="1"] .gal-row > :is(.gal-tile, .thumb) img {
+  position: absolute;
+  inset: 0;
+  inline-size: 100%;
+  block-size: 100%;
+  max-inline-size: 100%;
+  max-block-size: none;
+  object-fit: cover;
+  object-position: top center;
+}
+[data-justified="1"] .gal-row > .gal-tile:has(img:not([src])):not(.broken) { animation: none; }
+@supports (container-type: inline-size) {
+  :is(.md-gallery, .file-gallery)[data-justified="1"],
+  .mine-media[data-justified="1"] .thumbs { container-type: inline-size; }
+  [data-justified="1"] .gal-row {
+    block-size: min(var(--row-max-h, var(--row-max-h-def, 286px)), max(0px, calc((100cqi - var(--row-gap, 0px)) / var(--row-ar, 2))));
+  }
+  [data-justified="1"] .gal-row > :is(.gal-tile, .thumb):not(.broken),
+  [data-justified="1"] .gal-row > .thumb:has(img:not([src])):not(.broken),
+  [data-justified="1"] .gal-row > .thumb:has(img.is-img-loading:not([width])):not(.broken) {
+    inline-size: 100%;
+    block-size: 100%;
+    aspect-ratio: auto;
+  }
+}
+@supports not (container-type: inline-size) {
+  [data-justified="1"] .gal-row > :is(.gal-tile, .thumb) {
+    block-size: auto;
+    aspect-ratio: var(--tile-ar, 4 / 3);
+  }
+}
 @media (prefers-reduced-motion: no-preference) {
   .md-gallery .gal-tile img,
   .file-gallery .gal-tile img {
@@ -21851,6 +21932,7 @@ html.is-idle .inplace-receipt .rr-ico {
 .file-gallery .gal-more {
   position: absolute;
   inset: 0;
+  z-index: 3;
   background: rgba(15, 15, 18, .54);
   color: #ffffff;
   display: grid;
@@ -21862,12 +21944,15 @@ html.is-idle .inplace-receipt .rr-ico {
 }
 .td-text .file-gallery-wrap { margin: 6px 0 6px; }
 .td-text .file-gallery { max-inline-size: 100%; --fg-single-max-h: 300px; }
-.td-text .file-gallery .gal-tile { border: 1px solid var(--line); }
+.td-text .file-gallery[data-justified="1"],
+.td-text .md-gallery[data-justified="1"] { max-inline-size: 100%; }
+.td-text .file-gallery:not([data-justified="1"]) .gal-tile { border: 1px solid var(--line); }
 .file-gallery-wrap + .reply-opts { margin-top: 8px; }
 @media (max-width: 760px) {
   .file-gallery { --fg-single-max-h: 320px; }
   .file-gallery.is-1,
-  .file-gallery:is(.is-2, .is-3, .is-4, .is-many) { max-inline-size: 100%; }
+  .file-gallery:is(.is-2, .is-3, .is-4, .is-many),
+  :is(.md-gallery, .file-gallery)[data-justified="1"] { max-inline-size: 100%; }
 }
 @media (prefers-reduced-motion: reduce) {
   .md-gallery .gal-tile img,

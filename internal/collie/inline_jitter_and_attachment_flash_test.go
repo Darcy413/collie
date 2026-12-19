@@ -83,8 +83,9 @@ assert.ok(/const liveAnchorKey = \(node, isLive\) =>/.test(appSrc),
   "2B: patchCollieContentInPlace must preserve live galleries, mounted HTML cards, and open decision boxes");
 assert.ok(/target\.closest\?\.\("\.viewer, \.scroller, #td-body/.test(appSrc),
   "2B: observeThumbImg must include .viewer in scrollRoot so top-row thumbnails pre-fetch inside .viewer.chatbg");
-assert.ok(/const inFixedGrid = !!e\.target\.closest\?\.\("\.file-gallery:not\(\.is-1\), \.md-gallery:not\(\.is-1\)"\)/.test(appSrc),
-  "2B: fixed-grid gallery image load must skip width/height mutation and stick-bottom snap");
+assert.ok(/const inMultiGal = !!e\.target\.closest\?\.\("\.file-gallery:not\(\.is-1\), \.md-gallery:not\(\.is-1\), \.mine-media:not\(\.is-single\)"\)/.test(appSrc)
+  && /const inFixedGrid = inMultiGal && !wasPendingAr;/.test(appSrc),
+  "2B: pre-sized multi-image justified gallery image load must skip redundant stick-bottom snap while allowing pending-ar relayout");
 
 // ─── 3. Static CSS contracts: --opt capsule completeness & natural wrapping ───
 const optBase = cssSrc.match(/\.reply-opt\s*\{[\s\S]*?\}/)[0];
@@ -642,7 +643,7 @@ const mkEntry = (n, role, text, extra = {}) => ({
   const htmlCard0 = say11.querySelector(".rv-html-card");
   const decWrap0 = say11.querySelector(".decision-wrap");
   assert.ok(galWrap0 && galWrap0.dataset.gallerySig, "runtime: file gallery wrapper stamped with data-gallery-sig");
-  assert.equal(imgs0.length, 4, "runtime: 5 PNGs render 4 visible tiles (+1 badge)");
+  assert.equal(imgs0.length, 5, "runtime: 5 PNGs render all 5 visible tiles in justified rows");
   assert.ok(htmlCard0 && htmlCard0.dataset.rvHash, "runtime: HTML card rendered with rvHash");
   assert.ok(decWrap0, "runtime: decision-wrap rendered");
   // Simulate live mounted HTML iframe state
@@ -670,8 +671,8 @@ const mkEntry = (n, role, text, extra = {}) => ({
   assert.equal(say11AfterSSE, say11, "runtime: SSE refresh after image hydration must reuse exact .say node");
   assert.equal(say11AfterSSE.querySelector("[data-file-gallery-wrap]"), galWrap0, "runtime: file gallery DOM node must not be recreated");
   const imgs1 = say11AfterSSE.querySelectorAll(".file-gallery .gal-tile img");
-  assert.equal(imgs1.length, 4);
-  for (let i = 0; i < 4; i++) assert.equal(imgs1[i], imgs0[i], "runtime: <img> #" + i + " must keep exact DOM identity across SSE");
+  assert.equal(imgs1.length, 5);
+  for (let i = 0; i < 5; i++) assert.equal(imgs1[i], imgs0[i], "runtime: <img> #" + i + " must keep exact DOM identity across SSE");
   assert.equal(say11AfterSSE.querySelector(".rv-html-card"), htmlCard0, "runtime: mounted HTML card must keep exact DOM identity across SSE");
   assert.equal(say11AfterSSE.querySelector(".decision-wrap"), decWrap0, "runtime: decision-wrap must keep exact DOM identity across SSE");
 

@@ -213,6 +213,14 @@ func TestStripJSCommentLinesEdgeCases(t *testing.T) {
 		"  function inlineReturn() {",
 		"    return/*inline*/7;",
 		"  }",
+		"  function emptyStmtAndCtrl(a) {",
+		"    if (a) ;",
+		"    if (a) {",
+		"      return \"ok\";",
+		"    } else {",
+		"      return 'no';",
+		"    }",
+		"  }",
 		"  class Priv {",
 		"    #return = 6;",
 		"    half() { return this.#return / 2; /* private field division */ }",
@@ -256,7 +264,7 @@ func TestStripJSCommentLinesEdgeCases(t *testing.T) {
 		`/https?:\/\/example\.com\/\*foo\*\//gi`,
 		`/[/'` + "\"`*]/g",
 		`/[\]/]+/g`,
-		"return 7;",
+		"return 7",
 		"a+ +b;",
 	} {
 		if !strings.Contains(outStr, keep) {

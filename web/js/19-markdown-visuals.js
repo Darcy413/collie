@@ -3266,31 +3266,38 @@
     const sizeCls = n === 1 ? "is-1" : n === 2 ? "is-2" : n === 3 ? "is-3" : n === 4 ? "is-4" : "is-many";
     const visible = list.slice(0, 6);
     const overflow = n - visible.length;
-    const tilesHtml = visible.map((it, idx) => {
+    const renderMdTile = (it, idx, aspect) => {
       const moreHtml = idx === 5 && overflow > 0 ? `<span class="gal-more" aria-hidden="true">+${overflow}</span>` : "";
       const capText = String(it.alt || "").trim();
       const capHtml = capText ? `<span class="gal-cap">${esc(capText)}</span>` : "";
+      const clampedCls = n > 1 && aspect?.clamped ? " is-clamped" : "";
+      const pendAttr = n > 1 && aspect && !aspect.known ? ' data-ar-pending="1"' : "";
+      const multiStyle = n > 1 && aspect ? ` style="--tile-ar:${Number(aspect.ar.toFixed(6))}"` : "";
       if (it.path) {
         const ep = esc(it.path), ea = esc(capText);
         const aria = esc(capText ? tx("file.viewImgColon", "查看大图：{cap}", { cap: capText }) : tx("file.viewImgTip", "查看大图 {name}", { name: it.path.split("/").pop() || tx("lb.image", "图片") }));
-        const arStyle = n === 1 ? thumbSingleArAttr(it.path) : "";
-        return `<button type="button" class="gal-tile thumb md-thumb" data-img="${ep}" data-img-alt="${ea}" aria-label="${aria}"${arStyle}><img alt="${ea}" decoding="async" draggable="false"${thumbImgAttrs(it.path, "md-img")}>${capHtml}${moreHtml}</button>`;
+        const arStyle = n === 1 ? thumbSingleArAttr(it.path) : multiStyle;
+        return `<button type="button" class="gal-tile thumb md-thumb${clampedCls}" data-img="${ep}" data-img-alt="${ea}" aria-label="${aria}"${pendAttr}${arStyle}><img alt="${ea}" decoding="async" draggable="false"${thumbImgAttrs(it.path, "md-img")}>${capHtml}${moreHtml}</button>`;
       }
       const eu = esc(it.url), ea = esc(capText);
       const loadCls = decodedThumbs.has(it.url) ? "" : " is-img-loading";
       const aria = esc(capText ? tx("file.viewImgColon", "查看大图：{cap}", { cap: capText }) : tx("file.viewImg", "查看大图"));
-      const arStyle = n === 1 ? thumbSingleArAttr(it.url) : "";
-      const dim = n === 1 ? thumbDims.get(it.url) : null;
+      const arStyle = n === 1 ? thumbSingleArAttr(it.url) : multiStyle;
+      const dim = thumbDims.get(it.url);
       const dimAttr = dim ? ` width="${dim.w}" height="${dim.h}"` : "";
-      return `<button type="button" class="gal-tile md-img-btn" data-img-url="${eu}" data-img-alt="${ea}" aria-label="${aria}"${arStyle}><img class="md-img${loadCls}" src="${eu}" alt="${ea}" loading="lazy" decoding="async" draggable="false"${dimAttr}>${capHtml}${moreHtml}</button>`;
-    }).join("");
+      return `<button type="button" class="gal-tile md-img-btn${clampedCls}" data-img-url="${eu}" data-img-alt="${ea}" aria-label="${aria}"${pendAttr}${arStyle}><img class="md-img${loadCls}" src="${eu}" alt="${ea}" loading="lazy" decoding="async" draggable="false"${dimAttr}>${capHtml}${moreHtml}</button>`;
+    };
     const hiddenHtml = overflow > 0
       ? list.slice(6).map((it) => it.path
         ? `<span class="gal-hidden-item" hidden data-img="${esc(it.path)}" data-img-alt="${esc(it.alt || "")}"></span>`
         : `<span class="gal-hidden-item" hidden data-img-url="${esc(it.url)}" data-img-alt="${esc(it.alt || "")}"></span>`
       ).join("")
       : "";
-    return `<div class="md-gallery ${sizeCls}" data-count="${n}" role="group" aria-label="${esc(tx("md.galleryAria", "图片画廊（{n} 张）", { n }))}">${tilesHtml}${hiddenHtml}</div>`;
+    if (n === 1) {
+      return `<div class="md-gallery ${sizeCls}" data-count="1" role="group" aria-label="${esc(tx("md.galleryAria", "图片画廊（{n} 张）", { n: 1 }))}">${renderMdTile(visible[0], 0, null)}</div>`;
+    }
+    const { html: rowsHtml, layoutSig, width } = buildJustifiedRowsHtml(visible, renderMdTile, "md", "div");
+    return `<div class="md-gallery ${sizeCls}" data-count="${n}" data-justified="1" data-gal-kind="md" data-gal-w="${width}" data-gal-layout="${esc(layoutSig)}" role="group" aria-label="${esc(tx("md.galleryAria", "图片画廊（{n} 张）", { n }))}">${rowsHtml}${hiddenHtml}</div>`;
   }
   const MD_IMG_TOKEN_RE = /!\[([^\]\n]*)\]\((?:(https?:\/\/(?:[^()\s"]|\([^()\s"]*\))+)|(&lt;(?:(?!&gt;)[^\n])+&gt;|(?:[^()\s]|\([^()\s]*\))+))(?:\s+(?:&quot;(?:(?!&quot;)[^\n])*&quot;|&#39;(?:(?!&#39;)[^\n])*&#39;))?\)/g;
   function parseImageOnlyLine(escapedLine, basePath = "") {

@@ -2084,7 +2084,7 @@
   }
   const SNAP_PATH_RE = /(?:^|[\s（(【\[「『"'`,:;：；、])((?:~\/|\/[A-Za-z0-9._-]+\/)[A-Za-z0-9._/@+\-\u4e00-\u9fff]+\.(?:html?|csv|tsv))(?::\d+(?:-\d+)?)?/gi;
   const MAX_INLINE_HTML_CARDS = 3;
-  const MAX_INLINE_FILE_IMAGES = 4;
+  const MAX_INLINE_FILE_IMAGES = 6;
   const _artifactExtractCache = new WeakMap();
   const _artifactRenderCache = new WeakMap();
   const failedFileGalleryImgs = new Set();
@@ -2273,7 +2273,7 @@
   function fileGallerySizeClass(n) {
     return n === 1 ? "is-1" : n === 2 ? "is-2" : n === 3 ? "is-3" : n === 4 ? "is-4" : "is-many";
   }
-  function renderFileImageTileHtml(it, idx, total, overflow) {
+  function renderFileImageTileHtml(it, idx, total, overflow, aspect = null) {
     const ep = esc(it.path);
     const en = esc(it.name);
     const moreHtml = idx === MAX_INLINE_FILE_IMAGES - 1 && overflow > 0
@@ -2282,8 +2282,12 @@
     const aria = moreHtml
       ? esc(tx("file.galMoreAria", "查看大图 {name}，共 {total} 张（还有 {more} 张）", { name: it.name, total, more: overflow }))
       : esc(tx("file.viewImgTip", "查看大图 {name}", { name: it.name }));
-    const arStyle = total === 1 ? thumbSingleArAttr(it.path) : "";
-    return `<button type="button" class="gal-tile thumb file-gal-tile" data-img="${ep}" data-img-alt="${en}" data-file-gal-item="1" data-file-name="${en}" data-file-ext="${esc(it.ext)}" title="${ep}" aria-label="${aria}"${arStyle}><img alt="${en}" loading="lazy" decoding="async" draggable="false"${thumbImgAttrs(it.path, "file-gal-img")}>${moreHtml}</button>`;
+    const arStyle = total === 1
+      ? thumbSingleArAttr(it.path)
+      : (aspect ? ` style="--tile-ar:${Number(aspect.ar.toFixed(6))}"` : "");
+    const clampedCls = total > 1 && aspect?.clamped ? " is-clamped" : "";
+    const pendAttr = total > 1 && aspect && !aspect.known ? ' data-ar-pending="1"' : "";
+    return `<button type="button" class="gal-tile thumb file-gal-tile${clampedCls}" data-img="${ep}" data-img-alt="${en}" data-file-gal-item="1" data-file-name="${en}" data-file-ext="${esc(it.ext)}" title="${ep}" aria-label="${aria}"${pendAttr}${arStyle}><img alt="${en}" loading="lazy" decoding="async" draggable="false"${thumbImgAttrs(it.path, "file-gal-img")}>${moreHtml}</button>`;
   }
   function renderFileImageGallery(imgItems) {
     if (!imgItems?.length) return "";
@@ -2291,13 +2295,22 @@
     const sizeCls = fileGallerySizeClass(n);
     const visible = imgItems.slice(0, MAX_INLINE_FILE_IMAGES);
     const overflow = n - visible.length;
-    const tilesHtml = visible.map((it, idx) => renderFileImageTileHtml(it, idx, n, overflow)).join("");
     const hiddenHtml = overflow > 0
       ? imgItems.slice(MAX_INLINE_FILE_IMAGES).map((it) =>
           `<span class="gal-hidden-item" hidden data-img="${esc(it.path)}" data-img-alt="${esc(it.name)}" data-file-name="${esc(it.name)}" data-file-ext="${esc(it.ext)}"></span>`
         ).join("")
       : "";
-    return `<div class="file-gallery ${sizeCls}" data-count="${n}" role="group" aria-label="${esc(tx("md.galleryAria", "图片画廊（{n} 张）", { n }))}">${tilesHtml}${hiddenHtml}</div>`;
+    if (n === 1) {
+      const tilesHtml = renderFileImageTileHtml(visible[0], 0, 1, 0, null);
+      return `<div class="file-gallery ${sizeCls}" data-count="1" role="group" aria-label="${esc(tx("md.galleryAria", "图片画廊（{n} 张）", { n: 1 }))}">${tilesHtml}</div>`;
+    }
+    const { html: rowsHtml, layoutSig, width } = buildJustifiedRowsHtml(
+      visible,
+      (it, idx, aspect) => renderFileImageTileHtml(it, idx, n, overflow, aspect),
+      "file",
+      "div"
+    );
+    return `<div class="file-gallery ${sizeCls}" data-count="${n}" data-justified="1" data-gal-kind="file" data-gal-w="${width}" data-gal-layout="${esc(layoutSig)}" role="group" aria-label="${esc(tx("md.galleryAria", "图片画廊（{n} 张）", { n }))}">${rowsHtml}${hiddenHtml}</div>`;
   }
   function createArtifactChipEl(path, name, ext) {
     const el = document.createElement("button");
@@ -2402,8 +2415,15 @@
       }
       const total = tiles.length + hidden.length;
       if (tiles.length === 0) {
+        for (const r of [...(gal.querySelectorAll?.(".gal-row") || [])]) r.remove?.();
         gal.hidden = true;
-        if (gal.dataset) gal.dataset.count = "0";
+        if (gal.dataset) {
+          gal.dataset.count = "0";
+          delete gal.dataset.justified;
+          delete gal.dataset.galLayout;
+          delete gal.dataset.galW;
+        }
+        gal.removeAttribute?.("data-justified");
       } else {
         gal.hidden = false;
         if (gal.dataset) gal.dataset.count = String(total);
@@ -2411,21 +2431,42 @@
         gal.classList?.remove("is-1", "is-2", "is-3", "is-4", "is-many");
         gal.classList?.add(fileGallerySizeClass(total));
         if (total === 1 && tiles.length === 1) {
-          const soleImg = tiles[0].querySelector?.("img");
-          const sp = tiles[0].dataset?.img || "";
+          const soleTile = tiles[0];
+          const oldRows = [...(gal.querySelectorAll?.(".gal-row") || [])];
+          if (soleTile.parentElement !== gal) gal.appendChild?.(soleTile);
+          for (const r of oldRows) r.remove?.();
+          if (gal.dataset) {
+            delete gal.dataset.justified;
+            delete gal.dataset.galLayout;
+            delete gal.dataset.galW;
+          }
+          gal.removeAttribute?.("data-justified");
+          soleTile.classList?.remove?.("is-clamped");
+          soleTile.removeAttribute?.("data-ar-pending");
+          soleTile.style?.removeProperty?.("--tile-ar");
+          const soleImg = soleTile.querySelector?.("img");
+          const sp = soleTile.dataset?.img || "";
           const sw = soleImg?.naturalWidth || thumbDims.get(sp)?.w || 0;
           const sh = soleImg?.naturalHeight || thumbDims.get(sp)?.h || 0;
           if (soleImg && sw > 0 && sh > 0) syncThumbAspect(soleImg, sw, sh);
-        }
-        if (hidden.length > 0 && typeof document !== "undefined" && typeof document.createElement === "function") {
-          const lastTile = tiles[tiles.length - 1];
-          const more = document.createElement("span");
-          more.className = "gal-more";
-          more.setAttribute("aria-hidden", "true");
-          more.textContent = `+${hidden.length}`;
-          lastTile.appendChild(more);
-          const ln = lastTile.dataset?.fileName || lastTile.dataset?.imgAlt || "";
-          lastTile.setAttribute?.("aria-label", tx("file.galMoreAria", "查看大图 {name}，共 {total} 张（还有 {more} 张）", { name: ln, total, more: hidden.length }));
+        } else if (tiles.length >= 2) {
+          if (gal.dataset) {
+            gal.dataset.justified = "1";
+            gal.dataset.galKind = "file";
+            delete gal.dataset.galLayout;
+          }
+          gal.setAttribute?.("data-justified", "1");
+          if (hidden.length > 0 && typeof document !== "undefined" && typeof document.createElement === "function") {
+            const lastTile = tiles[tiles.length - 1];
+            const more = document.createElement("span");
+            more.className = "gal-more";
+            more.setAttribute("aria-hidden", "true");
+            more.textContent = `+${hidden.length}`;
+            lastTile.appendChild(more);
+            const ln = lastTile.dataset?.fileName || lastTile.dataset?.imgAlt || "";
+            lastTile.setAttribute?.("aria-label", tx("file.galMoreAria", "查看大图 {name}，共 {total} 张（还有 {more} 张）", { name: ln, total, more: hidden.length }));
+          }
+          relayoutJustifiedGallery(gal);
         }
       }
     });
@@ -2446,10 +2487,12 @@
     const hasExplicit = Array.isArray(e.files) && e.files.length > 0;
     const lang = curLang();
     const inlineImgItems = items.filter((it) => it.isImg && it.explicit);
-    const singleImgDim = inlineImgItems.length === 1 ? thumbDims.get(inlineImgItems[0].path) : null;
-    const singleDimSig = singleImgDim ? `${singleImgDim.w}x${singleImgDim.h}` : "";
+    const imgDimsSig = inlineImgItems.slice(0, MAX_INLINE_FILE_IMAGES).map((it) => {
+      const d = thumbDims.get(it.path);
+      return d ? `${d.w}x${d.h}` : "";
+    }).join(",") + (inlineImgItems.length > 1 ? `@${Math.round(estimateGalleryWidth("file"))}` : "");
     const cached = _artifactRenderCache.get(e);
-    if (cached && cached.items === items && cached.activeMatch === activeMatch && cached.hasExplicit === hasExplicit && cached.failVer === failedFileGalleryVer && cached.vidFailVer === failedMediaVideosVer && cached.lang === lang && cached.singleDimSig === singleDimSig) {
+    if (cached && cached.items === items && cached.activeMatch === activeMatch && cached.hasExplicit === hasExplicit && cached.failVer === failedFileGalleryVer && cached.vidFailVer === failedMediaVideosVer && cached.lang === lang && cached.imgDimsSig === imgDimsSig) {
       return cached.html;
     }
     const renderChip = (it) => renderArtifactChipHtml(it, activeMatch);
@@ -2506,6 +2549,6 @@
         html = `<div class="msg-files">${items.map(renderChip).join("")}</div>`;
       }
     }
-    _artifactRenderCache.set(e, { items, activeMatch, hasExplicit, failVer: failedFileGalleryVer, vidFailVer: failedMediaVideosVer, lang, singleDimSig, html });
+    _artifactRenderCache.set(e, { items, activeMatch, hasExplicit, failVer: failedFileGalleryVer, vidFailVer: failedMediaVideosVer, lang, imgDimsSig, html });
     return html;
   }

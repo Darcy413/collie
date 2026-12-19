@@ -1665,7 +1665,18 @@
     const gridCls = isSingle ? "is-single"
       : (imgs.length === 2 || imgs.length === 4) ? "is-grid-2"
       : "is-grid-3";
-    return `<div class="mine-media ${gridCls}" data-count="${imgs.length}"><span class="thumbs">${imgs.map((p) => thumbBtn(p, { single: isSingle })).join("")}</span></div>`;
+    if (isSingle) {
+      return `<div class="mine-media ${gridCls}" data-count="1"><span class="thumbs">${thumbBtn(imgs[0], { single: true })}</span></div>`;
+    }
+    const items = imgs.map((p) => ({ path: p }));
+    const { html, layoutSig, width } = buildJustifiedRowsHtml(items, (it, _idx, aspect) => {
+      const p = it.path;
+      const clampedCls = aspect?.clamped ? " is-clamped" : "";
+      const pendAttr = aspect && !aspect.known ? ' data-ar-pending="1"' : "";
+      const tileStyle = aspect ? ` style="--tile-ar:${Number(aspect.ar.toFixed(6))}"` : "";
+      return `<button type="button" class="thumb${clampedCls}" data-img="${esc(p)}" aria-label="${esc(tx("file.viewImgTip", "查看大图 {name}", { name: p.split("/").pop() || tx("lb.image", "图片") }))}"${pendAttr}${tileStyle}><img alt="" decoding="async" draggable="false"${thumbImgAttrs(p)}></button>`;
+    }, "mine", "span");
+    return `<div class="mine-media ${gridCls}" data-count="${imgs.length}" data-justified="1" data-gal-kind="mine" data-gal-w="${width}" data-gal-layout="${esc(layoutSig)}"><span class="thumbs">${html}</span></div>`;
   }
   function renderUserAttachments(parts) {
     if (!parts) return "";
