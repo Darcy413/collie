@@ -1982,9 +1982,19 @@
   const collieFoldUserExpandedIds = new Set();
   const collieFoldExemptIds = new Set();
   const collieFoldEvaluatedIds = new Set();
+  const COLLIE_FOLD_FADE_PX = 60;
+  const COLLIE_FOLD_INTERACTIVE_SEL = "a, button, input, textarea, select, summary, [role='button'], [contenteditable='true'], .md-code-bar, .md-code-fold-btn, .md-float-acts, .md-table-acts";
   let collieFoldBootMaxNum = 0;
   let collieFoldIO = null;
   let collieFoldIORoot = null;
+  function isInCollieFoldFadeZone(cfBody, target, clientY) {
+    if (!cfBody || !Number.isFinite(clientY)) return false;
+    if (target?.closest?.(COLLIE_FOLD_INTERACTIVE_SEL)) return false;
+    if (typeof cfBody.getBoundingClientRect !== "function") return false;
+    const r = cfBody.getBoundingClientRect();
+    if (!r || !Number.isFinite(r.bottom) || !(r.height > 0)) return false;
+    return clientY >= r.bottom - COLLIE_FOLD_FADE_PX && clientY <= r.bottom;
+  }
   function capCollieFoldSet(set, val) {
     if (!val || set.has(val)) return;
     if (set.size >= COLLIE_FOLD_MAX_SET) {
@@ -2091,7 +2101,7 @@
     if (cfToggle && cfToggle.parentNode === msgEl) {
       msgEl.removeChild(cfToggle);
     }
-    msgEl.classList.remove("is-collie-fold", "is-expanded", "is-just-expanded", "is-just-collapsed");
+    msgEl.classList.remove("is-collie-fold", "is-expanded", "is-just-expanded", "is-just-collapsed", "is-cf-fade-hover");
     return true;
   }
   function syncCollieFoldToggleLabels(msgEl) {
@@ -2128,6 +2138,17 @@
           bodyEl.scrollTop = 0;
           setCollieMsgFoldExpanded(msgEl, true, { noAnim: true });
         }
+      }, { passive: true });
+      bodyEl.addEventListener("mousemove", (ev) => {
+        if (msgEl.classList?.contains?.("is-expanded")) {
+          msgEl.classList.remove("is-cf-fade-hover");
+          return;
+        }
+        const hit = isInCollieFoldFadeZone(bodyEl, ev.target, ev.clientY);
+        msgEl.classList.toggle("is-cf-fade-hover", hit);
+      }, { passive: true });
+      bodyEl.addEventListener("mouseleave", () => {
+        msgEl.classList.remove("is-cf-fade-hover");
       }, { passive: true });
     }
     const toggleBtn = document.createElement("button");
@@ -2168,6 +2189,7 @@
     const topVisible = canAnchor && sr && msgTop0 >= sr.top + 8;
 
     msgEl.classList.toggle("is-expanded", want);
+    msgEl.classList.remove("is-cf-fade-hover");
     btn?.setAttribute?.("aria-expanded", want ? "true" : "false");
     clearTimeout(msgEl._cfAnimTimer);
     msgEl._cfAnimTimer = 0;
@@ -2318,6 +2340,22 @@
         if (!msg) return;
         ev.preventDefault();
         setCollieMsgFoldExpanded(msg, !msg.classList.contains("is-expanded"));
+        return;
+      }
+      const cfBody = ev.target?.closest?.(".msg.assistant.is-collie-fold:not(.is-expanded) > .cf-body");
+      if (cfBody) {
+        if ((typeof ev.button === "number" && ev.button !== 0) || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) {
+          return;
+        }
+        if (typeof window !== "undefined" && typeof window.getSelection === "function") {
+          const sel = String(window.getSelection()?.toString?.() || "").trim();
+          if (sel) return;
+        }
+        if (!isInCollieFoldFadeZone(cfBody, ev.target, ev.clientY)) return;
+        const msg = cfBody.closest?.(".msg.assistant.is-collie-fold");
+        if (!msg) return;
+        ev.preventDefault();
+        setCollieMsgFoldExpanded(msg, true);
         return;
       }
       const btn = ev.target?.closest?.("[data-user-fold]");

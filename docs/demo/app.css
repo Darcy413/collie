@@ -2551,16 +2551,20 @@ html.is-idle .td-wk-phrase {
   left: 0;
   right: 0;
   bottom: 0;
-  height: 48px;
+  height: 60px;
   pointer-events: none;
   opacity: 1;
   background: linear-gradient(
     to bottom,
     transparent 0%,
-    color-mix(in oklab, var(--bg) 78%, transparent) 64%,
-    var(--bg) 96%
+    color-mix(in oklab, var(--bg) 52%, transparent) 44%,
+    color-mix(in oklab, var(--bg) 86%, transparent) 78%,
+    var(--bg) 98%
   );
   transition: opacity .16s ease-out;
+}
+#v-collie .msg.assistant.is-collie-fold:not(.is-expanded).is-cf-fade-hover > .cf-body {
+  cursor: pointer;
 }
 #v-collie .msg.assistant.is-collie-fold.is-expanded > .cf-body::after {
   opacity: 0;
@@ -2579,14 +2583,16 @@ html.is-idle .td-wk-phrase {
 }
 #v-collie .msg.assistant.is-collie-fold > .cf-toggle {
   position: relative;
-  display: inline-flex;
+  display: flex;
+  width: 100%;
   align-items: center;
-  gap: 4px;
-  min-block-size: 24px;
-  margin: 4px 0 2px;
-  padding: 2px 6px 2px 0;
+  justify-content: center;
+  gap: 5px;
+  min-block-size: 36px;
+  margin: 2px 0 2px;
+  padding: 6px 12px;
   border: 0;
-  border-radius: 6px;
+  border-radius: 8px;
   background: transparent;
   box-shadow: none;
   color: var(--fg-3);
@@ -2597,9 +2603,16 @@ html.is-idle .td-wk-phrase {
   -webkit-user-select: none;
   -webkit-appearance: none;
   appearance: none;
-  transition: color .14s ease;
+  transition: color .14s ease, background-color .14s ease;
 }
-#v-collie .msg.assistant.is-collie-fold > .cf-toggle:hover { color: var(--fg); }
+#v-collie .msg.assistant.is-collie-fold > .cf-toggle:hover,
+#v-collie .msg.assistant.is-collie-fold:not(.is-expanded).is-cf-fade-hover > .cf-toggle {
+  color: var(--fg);
+  background: color-mix(in oklab, var(--fg) 4.5%, transparent);
+}
+#v-collie .msg.assistant.is-collie-fold > .cf-toggle:active {
+  background: color-mix(in oklab, var(--fg) 7.5%, transparent);
+}
 #v-collie .msg.assistant.is-collie-fold > .cf-toggle:focus-visible {
   outline: 2px solid color-mix(in oklab, var(--fg) 32%, transparent);
   outline-offset: 2px;
@@ -2619,16 +2632,10 @@ html.is-idle .td-wk-phrase {
 #v-collie .msg.assistant.is-collie-fold.is-expanded .cf-less { display: inline; }
 #v-collie .msg.assistant.is-collie-fold.is-expanded > .cf-toggle svg { transform: rotate(180deg); }
 @media (pointer: coarse), (max-width: 760px) {
-  #v-collie .msg.assistant.is-collie-fold > .cf-toggle { min-block-size: 32px; padding: 4px 8px 4px 0; }
-}
-@media (pointer: coarse) {
-  #v-collie .msg.assistant.is-collie-fold > .cf-toggle::after {
-    content: "";
-    position: absolute;
-    inset: -6px -4px;
-  }
+  #v-collie .msg.assistant.is-collie-fold > .cf-toggle { min-block-size: 42px; padding: 8px 12px; }
 }
 @media (prefers-reduced-motion: reduce) {
+  #v-collie .msg.assistant.is-collie-fold > .cf-toggle,
   #v-collie .msg.assistant.is-collie-fold > .cf-toggle svg,
   #v-collie .msg.assistant.is-collie-fold > .cf-body::after { transition: none; }
   #v-collie .msg.assistant.is-collie-fold.is-just-expanded > .cf-body { animation: none; }

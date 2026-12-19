@@ -142,8 +142,27 @@ function cssBlock(sel) {
   const cfBody = cssBlock("#v-collie .msg.assistant.is-collie-fold:not(.is-expanded) > .cf-body");
   assert.ok(cfBody.includes("max-height: 420px") && cfBody.includes("overflow: hidden") && !cfBody.includes("display: none"),
     "gem 2: folded history body clips to 420px without display:none");
-  assert.ok(cssBlock("#v-collie .msg.assistant.is-collie-fold > .cf-body::after").includes("height: 48px"),
-    "gem 2: 48px soft fade mask present");
+  assert.ok(cssBlock("#v-collie .msg.assistant.is-collie-fold > .cf-body::after").includes("height: 60px"),
+    "gem 2: 60px soft fade mask present");
+  const cfToggle = cssBlock("#v-collie .msg.assistant.is-collie-fold > .cf-toggle");
+  assert.ok(
+    cfToggle.includes("display: flex")
+      && cfToggle.includes("width: 100%")
+      && cfToggle.includes("justify-content: center")
+      && cfToggle.includes("align-items: center")
+      && cfToggle.includes("border: 0")
+      && cfToggle.includes("min-block-size: 36px"),
+    "gem 2: .cf-toggle is centered fullwidth frameless bar (>=36px desktop)",
+  );
+  assert.ok(
+    cssSrc.includes("#v-collie .msg.assistant.is-collie-fold:not(.is-expanded).is-cf-fade-hover > .cf-toggle")
+      && cssSrc.includes("#v-collie .msg.assistant.is-collie-fold:not(.is-expanded).is-cf-fade-hover > .cf-body"),
+    "gem 2: bottom fade hover links cursor and .cf-toggle highlight",
+  );
+  assert.ok(
+    cssSrc.includes("min-block-size: 42px; padding: 8px 12px;"),
+    "gem 2: touch/mobile .cf-toggle maintains 42px target",
+  );
   assert.ok(appSrc.includes('".uf-toggle", ".cf-toggle", ".ri-quote"'),
     "gem 2: selection quote popup excludes .cf-toggle button");
 
@@ -683,8 +702,8 @@ function createEnv(opts = {}) {
     }
   }
   async function flushMicrotasks(n = 16) { for (let i = 0; i < n; i++) await Promise.resolve(); }
-  function clickOn(target) {
-    const ev = { type: "click", target, button: 0, detail: 1, defaultPrevented: false, propagationStopped: false, preventDefault() { this.defaultPrevented = true; }, stopPropagation() { this.propagationStopped = true; } };
+  function clickOn(target, extra = {}) {
+    const ev = { type: "click", target, button: 0, detail: 1, defaultPrevented: false, propagationStopped: false, preventDefault() { this.defaultPrevented = true; }, stopPropagation() { this.propagationStopped = true; }, ...extra };
     let cur = target;
     while (cur && !ev.propagationStopped) { cur.dispatchEvent(ev); cur = cur.parentElement; }
     if (!ev.propagationStopped) for (const fn of [...(docListeners.get("click") || [])]) fn(ev);
@@ -860,6 +879,56 @@ function mkEntry(id, role, text, extra = {}) {
     await E.T.jumpToEntry("e1");
     E.flushRAF();
     assert.equal(msg("e1").classList.contains("is-expanded"), true, "gem 2: jumpToEntry auto-expands collapsed historical message");
+
+    // Bottom fade zone click-to-expand + defensive guards
+    E.clickOn(msg("e1").querySelector("button.cf-toggle"));
+    E.flushRAF();
+    assert.equal(msg("e1").classList.contains("is-expanded"), false, "e1 collapsed for fade-zone tests");
+    const e1Body = msg("e1").querySelector(".cf-body");
+    const bodyRect = e1Body.getBoundingClientRect();
+
+    // 1) Click above fade zone (e.g. 120px above bottom) does NOT expand
+    E.clickOn(e1Body, { clientY: bodyRect.bottom - 120 });
+    E.flushRAF();
+    assert.equal(msg("e1").classList.contains("is-expanded"), false, "gem 2: click above 60px fade zone does not expand");
+
+    // 2) Click inside fade zone WITH non-empty text selection does NOT expand
+    E.ctx.getSelection = () => ({ toString: () => "用户选中的文本" });
+    E.clickOn(e1Body, { clientY: bodyRect.bottom - 20 });
+    E.flushRAF();
+    assert.equal(msg("e1").classList.contains("is-expanded"), false, "gem 2: click in fade zone with active selection does not expand");
+    E.ctx.getSelection = () => ({ toString: () => "" });
+
+    // 3) Click interactive elements (link / button / code bar) inside fade zone does NOT expand
+    const fadeLink = E.document.createElement("a");
+    fadeLink.href = "https://example.com";
+    e1Body.appendChild(fadeLink);
+    E.clickOn(fadeLink, { clientY: bodyRect.bottom - 16 });
+    E.flushRAF();
+    assert.equal(msg("e1").classList.contains("is-expanded"), false, "gem 2: clicking link inside fade zone does not expand");
+    const fadeCodeBar = E.document.createElement("div");
+    fadeCodeBar.className = "md-code-bar";
+    e1Body.appendChild(fadeCodeBar);
+    E.clickOn(fadeCodeBar, { clientY: bodyRect.bottom - 16 });
+    E.flushRAF();
+    assert.equal(msg("e1").classList.contains("is-expanded"), false, "gem 2: clicking code bar inside fade zone does not expand");
+
+    // 4) Hovering fade zone toggles .is-cf-fade-hover, clicking plain fade zone expands and clears hover
+    e1Body.dispatchEvent({ type: "mousemove", target: e1Body, clientY: bodyRect.bottom - 24 });
+    assert.equal(msg("e1").classList.contains("is-cf-fade-hover"), true, "gem 2: mousemove in fade zone enables linked hover highlight");
+    E.clickOn(e1Body, { clientY: bodyRect.bottom - 24 });
+    E.flushRAF();
+    assert.equal(msg("e1").classList.contains("is-expanded"), true, "gem 2: clicking bottom fade zone expands e1");
+    assert.equal(msg("e1").classList.contains("is-cf-fade-hover"), false, "gem 2: expanding clears fade hover state");
+
+    // 5) Collapsing when message top is scrolled above viewport anchors message back into view
+    E.scroller.scrollTop = 260;
+    const beforeCollapseTop = msg("e1").getBoundingClientRect().top;
+    assert.ok(beforeCollapseTop < 0, "precondition: e1 top is scrolled above viewport");
+    E.clickOn(msg("e1").querySelector("button.cf-toggle"));
+    E.flushRAF();
+    assert.equal(msg("e1").classList.contains("is-expanded"), false, "gem 2: collapse restores collapsed state");
+    assert.ok(msg("e1").getBoundingClientRect().top >= 0, "gem 2: collapsing when top is off-screen anchors message back inside viewport");
   }
 
   // ─── 3. Gem 3 + Gem 4 + Gem 8: Single-msg named timer opens drawer; superseded receipt uses lightweight › SVG ───
