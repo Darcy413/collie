@@ -465,8 +465,8 @@ func marshalSuperViewWithSlim(
 	}
 
 	const (
-		topicsPrefix    = `,"topics":`
-		topicsUnchanged = `,"topics_unchanged":true`
+		topicsPrefix     = `,"topics":`
+		topicsUnchanged  = `,"topics_unchanged":true`
 		threadsPrefix    = `,"threads":`
 		threadsUnchanged = `,"threads_unchanged":true`
 		idxFieldPrefix   = `,"ended_worker_index":`
@@ -552,8 +552,8 @@ func selectSSESuperPayload(snap stateSnapshot, hasSentSuper bool, last superSect
 	}
 
 	const (
-		topicsPrefix    = `,"topics":`
-		topicsUnchanged = `,"topics_unchanged":true`
+		topicsPrefix     = `,"topics":`
+		topicsUnchanged  = `,"topics_unchanged":true`
 		threadsPrefix    = `,"threads":`
 		threadsUnchanged = `,"threads_unchanged":true`
 		idxFieldPrefix   = `,"ended_worker_index":`

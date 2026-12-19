@@ -157,26 +157,26 @@ type Peer struct {
 // PeerView is the sanitized HTTP/CLI representation of a paired peer.
 // It never exposes any inbound hash or outbound token.
 type PeerView struct {
-	ID              string     `json:"id"`
-	HubID           string     `json:"hub_id"`
-	Name            string     `json:"name"`
-	Note            string     `json:"note"`
-	Avatar          string     `json:"avatar,omitempty"`
-	Addrs           []string   `json:"addrs"`
-	PrimaryAddr     string     `json:"primary_addr"`
-	Mode            string     `json:"mode"`
-	Status          string     `json:"status"`
-	LinkMode        string     `json:"link_mode,omitempty"`
+	ID               string     `json:"id"`
+	HubID            string     `json:"hub_id"`
+	Name             string     `json:"name"`
+	Note             string     `json:"note"`
+	Avatar           string     `json:"avatar,omitempty"`
+	Addrs            []string   `json:"addrs"`
+	PrimaryAddr      string     `json:"primary_addr"`
+	Mode             string     `json:"mode"`
+	Status           string     `json:"status"`
+	LinkMode         string     `json:"link_mode,omitempty"`
 	AutoApproveSend  bool       `json:"auto_approve_send"`
 	AutoApproveByEnv bool       `json:"auto_approve_by_env,omitempty"`
-	PullOnline      bool       `json:"pull_online,omitempty"`
-	OutboxPending   int        `json:"outbox_pending,omitempty"`
-	ProtocolVer     int        `json:"protocol_ver"`
-	TodayCount      int        `json:"today_count"`
-	LastOKAt        *time.Time `json:"last_ok_at,omitempty"`
-	LastActiveAt    *time.Time `json:"last_active_at,omitempty"`
-	CreatedAt       time.Time  `json:"created_at"`
-	UpdatedAt       time.Time  `json:"updated_at"`
+	PullOnline       bool       `json:"pull_online,omitempty"`
+	OutboxPending    int        `json:"outbox_pending,omitempty"`
+	ProtocolVer      int        `json:"protocol_ver"`
+	TodayCount       int        `json:"today_count"`
+	LastOKAt         *time.Time `json:"last_ok_at,omitempty"`
+	LastActiveAt     *time.Time `json:"last_active_at,omitempty"`
+	CreatedAt        time.Time  `json:"created_at"`
+	UpdatedAt        time.Time  `json:"updated_at"`
 }
 
 // PeersSummary is embedded in superView so the UI badge and card update over SSE.

@@ -46,8 +46,8 @@ function extractHeadAndViewportScript(label, html) {
   assert.equal(vpMetaMatch[1], BASE_VIEWPORT, label + ": static viewport meta must stay untouched without hardcoded maximum-scale");
 
   // Viewport clamping script must appear immediately after meta[name="viewport"]
-  // (only whitespace allowed in between) and strictly before any stylesheet link.
-  const immediateMatch = head.match(/<meta\s+name="viewport"\s+content="[^"]*"\s*>\s*<script>([\s\S]*?)<\/script>/);
+  // (only whitespace or HTML comments allowed in between) and strictly before any stylesheet link.
+  const immediateMatch = head.match(/<meta\s+name="viewport"\s+content="[^"]*"\s*>(?:\s*<!--[\s\S]*?-->)*\s*<script>([\s\S]*?)<\/script>/);
   assert.ok(immediateMatch, label + ": viewport inline <script> must immediately follow meta[name=viewport]");
 
   const vpScriptPos = head.indexOf(immediateMatch[0]) + immediateMatch[0].indexOf("<script>");
