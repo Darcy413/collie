@@ -1155,6 +1155,60 @@
     }
   }
 
+  function reanchorOpenPeerPopovers(slot) {
+    const d = __S.intModalDraft;
+    if (!d || __S.intModalKind !== "peers" || !intModal?.open || !slot) return;
+    const actionPop = $("#peer-action-popover");
+    const modePop = $("#peer-mode-popover");
+    const reanchorOne = (pop, findTrigger, onReanchored) => {
+      if (!pop || !isPeerPopOpen(pop)) return;
+      if (peerPopOpenMeta.pop === pop && peerPopAnchorEl?.isConnected) return;
+      const nextTrigger = findTrigger();
+      if (!nextTrigger || !nextTrigger.isConnected) {
+        hidePeerPopovers({ instant: true });
+        return;
+      }
+      clearPeerPopAnchor();
+      try { nextTrigger.style.setProperty("anchor-name", "--pm-anchor"); } catch {}
+      nextTrigger.setAttribute("aria-expanded", "true");
+      peerPopAnchorEl = nextTrigger;
+      peerPopOpenMeta = { pop, trigger: nextTrigger, fromPointer: peerPopOpenMeta.fromPointer };
+      if (typeof onReanchored === "function") onReanchored(nextTrigger);
+      if (supportsPeerNativeAnchor()) {
+        clearPeerPopoverInlinePos(pop);
+      } else {
+        const isNarrow = pop.classList?.contains?.("is-narrow");
+        const matchWidth = !isNarrow && pop.classList?.contains?.("is-match-width");
+        const alignStart = !matchWidth && !isNarrow && pop.classList?.contains?.("is-align-start");
+        positionPeerPopoverFallback(pop, nextTrigger, matchWidth, alignStart);
+      }
+      try {
+        const r = pop.getBoundingClientRect();
+        if (r && r.width > 0 && r.height > 0 && (r.left > 1 || r.top > 1)) {
+          pop._lastOpenRect = { left: r.left, top: r.top, width: r.width, height: r.height };
+        }
+      } catch {}
+    };
+
+    if (isPeerPopOpen(actionPop)) {
+      const pid = d.activeActionPeerId;
+      reanchorOne(actionPop, () => {
+        if (!pid) return null;
+        return [...slot.querySelectorAll("[data-peer-more]")].find((b) => b.dataset.peerMore === pid) || null;
+      });
+    } else if (isPeerPopOpen(modePop)) {
+      const tgt = d.activeModeTarget;
+      if (!tgt || (tgt.kind !== "peer" && tgt.kind !== "approve")) return;
+      reanchorOne(
+        modePop,
+        () => [...slot.querySelectorAll("[data-peer-mode-target]")].find(
+          (b) => b.dataset.peerModeTarget === tgt.kind && b.dataset.peerId === tgt.peerId
+        ) || null,
+        (nextTrigger) => { tgt.triggerEl = nextTrigger; }
+      );
+    }
+  }
+
   let peerPopGlobalBound = false;
   function bindPeerPopoverGlobals() {
     if (peerPopGlobalBound) return;
@@ -1411,6 +1465,7 @@
         : isPending
           ? tx("peer.autoApprovePendingTitle", "待对方确认后可开启")
           : tx("peer.autoApproveTip", "开启后发信跳过确认卡，发出后仍留回执");
+    const restoreToggleFocus = pop.contains(document.activeElement) && document.activeElement?.dataset?.pmAct === "toggle-auto-approve";
     const roleMenu = supportsFocusGroup() ? "" : ' role="menu"';
     const roleItem = supportsFocusGroup() ? "" : ' role="menuitem"';
     pop.innerHTML = `<div class="pm-pop-list" focusgroup="menu nomemory"${roleMenu}>
@@ -1545,6 +1600,9 @@
         }
       });
     });
+    if (restoreToggleFocus) {
+      pop.querySelector('[data-pm-act="toggle-auto-approve"]')?.focus({ preventScroll: true });
+    }
   }
 
   function bindPeerPopoverTrigger(triggerEl, popId, onBeforeOpen) {
@@ -2046,6 +2104,7 @@
         </div>
         ${blocklistHTML}`;
       bindPeerListEvents(slot);
+      reanchorOpenPeerPopovers(slot);
       return;
     }
 
@@ -2180,6 +2239,7 @@
       </div>`;
 
     bindPeerListEvents(slot);
+    reanchorOpenPeerPopovers(slot);
   }
 
   // ── Inline note rename for added pals (name cell trigger + ⋯ menu) ──
