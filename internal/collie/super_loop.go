@@ -1765,6 +1765,9 @@ func (sp *Super) dispatchRouterTick(parent, ctx context.Context, live map[string
 		sp.mu.Unlock()
 		return
 	}
+	if !busy && len(fromHuman(list)) == 0 && sp.shouldDeferBackgroundForHandover(now) {
+		return
+	}
 	if !busy && sp.maybeRotateIdleColdRouter(ctx, live, stale, now) {
 		return
 	}

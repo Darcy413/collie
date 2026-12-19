@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -383,4 +384,126 @@ func TestHandoverCap250KAndCopyContract(t *testing.T) {
 			t.Errorf("docs/demo/app.js missing %s", want)
 		}
 	}
+}
+
+func TestHandoverBackgroundQueueStarvation(t *testing.T) {
+	t.Parallel()
+
+	newEnv := func(t *testing.T, used, window int, launchedAgo time.Duration) (*Super, *workerErrMockHerdr, map[string]liveAgent, time.Time) {
+		t.Helper()
+		now := time.Date(2026, 12, 19, 9, 0, 0, 0, time.UTC)
+		_, sp, mock := newWorkerErrTestEnv(t, []workerErrMockPane{
+			{name: routerName, paneID: "w0:p0", wsID: "w0", kind: "cursor", status: "idle", cwd: "/tmp", screen: "❯ "},
+		})
+		sp.nowFn = func() time.Time { return now }
+		sp.routerLaunching = false
+		sp.routerLaunchAt = now.Add(-launchedAgo)
+		sp.st.Settings.RouterKind = "cursor"
+		sp.st.Settings.RotatePct = 60 // min(60%, 250K) matches production repro (512K window -> 250K cap)
+
+		sid := "cur-queue-starve"
+		curDir := filepath.Join(sp.dir, "transcripts", "cursor")
+		if err := os.MkdirAll(curDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		logPath := filepath.Join(curDir, sid+".jsonl")
+		body := fmt.Sprintf("{\"type\":\"usage\",\"used\":%d,\"window\":%d}\n", used, window)
+		if err := os.WriteFile(logPath, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := writeACPPaneMeta(curDir, acpPaneMeta{
+			PaneID: "w0:p0", SessionID: sid, Path: logPath, Cwd: sp.routerDir(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		sp.routerUsage = ctxUsage{Used: used, Window: window}
+		live := map[string]liveAgent{
+			routerName: {Name: routerName, Pane: "w0:p0", Kind: "cursor", Status: "idle", Session: sid},
+		}
+		return sp, mock, live, now
+	}
+
+	t.Run("background worker and timer queue does not starve handover and stays queued", func(t *testing.T) {
+		t.Parallel()
+		sp, mock, live, now := newEnv(t, 260000, 512000, 10*time.Minute)
+		workerTrig := &Trigger{
+			ID: "t-worker-1", Source: "worker", Status: "queued",
+			Targets: []string{routerName}, At: now.Add(-10 * time.Second), Text: "worker done",
+		}
+		timerTrig := &Trigger{
+			ID: "t-timer-1", Source: "timer", Status: "queued",
+			Targets: []string{routerName}, At: now.Add(-9 * time.Second), Text: "timer tick",
+		}
+		sp.st.Triggers = []*Trigger{workerTrig, timerTrig}
+
+		// dispatchRouterTick must defer background delivery once router crossed cap.
+		sp.dispatchRouterTick(context.Background(), context.Background(), live, []*Trigger{workerTrig, timerTrig}, false, now)
+		if mock.promptCount() != 0 {
+			t.Fatalf("dispatchRouterTick delivered background events despite handover threshold: prompts=%d", mock.promptCount())
+		}
+
+		// checkHandoverAt proceeds immediately and leaves both background triggers queued.
+		sp.checkHandoverAt(context.Background(), live, true, now)
+		if sp.handover == nil {
+			t.Fatal("expected handover to start despite queued background events")
+		}
+		if mock.promptCount() != 1 {
+			t.Fatalf("expected 1 handover prompt, got %d", mock.promptCount())
+		}
+		if _, text := mock.lastPrompt(); !strings.Contains(text, "[collie] Handover.") {
+			t.Fatalf("unexpected prompt delivered: %q", text)
+		}
+		if workerTrig.Status != "queued" || timerTrig.Status != "queued" {
+			t.Fatalf("queued background triggers must stay queued for the new router: worker=%q timer=%q", workerTrig.Status, timerTrig.Status)
+		}
+	})
+
+	t.Run("queued human message still defers handover", func(t *testing.T) {
+		t.Parallel()
+		sp, mock, live, now := newEnv(t, 260000, 512000, 10*time.Minute)
+		humanTrig := &Trigger{
+			ID: "t-human-1", Source: "chat", Status: "queued",
+			Targets: []string{routerName}, At: now.Add(-5 * time.Second), Text: "hi collie",
+		}
+		sp.st.Triggers = []*Trigger{humanTrig}
+
+		sp.checkHandoverAt(context.Background(), live, true, now)
+		if sp.handover != nil || mock.promptCount() != 0 {
+			t.Fatalf("handover must defer while a human message is queued (handover=%+v prompts=%d)", sp.handover, mock.promptCount())
+		}
+		if humanTrig.Status != "queued" {
+			t.Fatalf("human trigger status = %q, want queued", humanTrig.Status)
+		}
+	})
+
+	t.Run("below threshold or within launch cooldown does not defer or hand over", func(t *testing.T) {
+		t.Parallel()
+		spLow, mockLow, liveLow, nowLow := newEnv(t, 150000, 512000, 10*time.Minute)
+		bgLow := &Trigger{
+			ID: "t-bg-low", Source: "worker", Status: "queued",
+			Targets: []string{routerName}, At: nowLow.Add(-10 * time.Second), Text: "done",
+		}
+		spLow.st.Triggers = []*Trigger{bgLow}
+		if spLow.shouldDeferBackgroundForHandover(nowLow) {
+			t.Fatal("shouldDeferBackgroundForHandover must be false below rotate threshold")
+		}
+		spLow.checkHandoverAt(context.Background(), liveLow, true, nowLow)
+		if spLow.handover != nil || mockLow.promptCount() != 0 {
+			t.Fatalf("below threshold must not trigger handover (handover=%+v prompts=%d)", spLow.handover, mockLow.promptCount())
+		}
+
+		spCool, mockCool, liveCool, nowCool := newEnv(t, 260000, 512000, 2*time.Minute)
+		bgCool := &Trigger{
+			ID: "t-bg-cool", Source: "timer", Status: "queued",
+			Targets: []string{routerName}, At: nowCool.Add(-10 * time.Second), Text: "tick",
+		}
+		spCool.st.Triggers = []*Trigger{bgCool}
+		if spCool.shouldDeferBackgroundForHandover(nowCool) {
+			t.Fatal("shouldDeferBackgroundForHandover must be false within 5m launch cooldown")
+		}
+		spCool.checkHandoverAt(context.Background(), liveCool, true, nowCool)
+		if spCool.handover != nil || mockCool.promptCount() != 0 {
+			t.Fatalf("within 5m launch cooldown must not trigger handover (handover=%+v prompts=%d)", spCool.handover, mockCool.promptCount())
+		}
+	})
 }

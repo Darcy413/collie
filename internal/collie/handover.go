@@ -610,11 +610,22 @@ func (sp *Super) checkHandoverAt(ctx context.Context, live map[string]liveAgent,
 		}
 		return
 	}
-	// Only between conversations: nothing queued, the last batch answered, and
-	// not right after a (re)start.
+	// Only between conversations: no human/priority messages queued, the last
+	// batch answered, and not right after a (re)start. Background events
+	// (worker/timer/system) remain safely queued in SQLite and are delivered
+	// once the new router comes up, preventing continuous background traffic
+	// from starving automatic handover.
 	rotate, reason := shouldRotateForSize(u, at)
-	if !rotate || paused || hubUpdating || !idle || queued || !asked.IsZero() || nudgeInFlight || (!launched.IsZero() && now.Sub(launched) < 5*time.Minute) || sess == "" {
+	if !rotate || paused || hubUpdating || !idle || !asked.IsZero() || nudgeInFlight || (!launched.IsZero() && now.Sub(launched) < 5*time.Minute) || sess == "" {
 		return
+	}
+	if queued {
+		sp.mu.Lock()
+		humanQueued := sp.hasQueuedHumanTriggerLocked()
+		sp.mu.Unlock()
+		if humanQueued {
+			return
+		}
 	}
 	release, err := sp.sendHandoverPrompt(ctx, a, u)
 	if err != nil {
@@ -633,6 +644,51 @@ func (sp *Super) checkHandoverAt(ctx context.Context, live map[string]liveAgent,
 	sp.addSilentEntryLocked("event", mainThread, notice, "", "info")
 	sp.mu.Unlock()
 	sp.setActiveHandover(hNew)
+}
+
+// hasQueuedHumanTriggerLocked reports whether any trigger currently queued for
+// the router is a human/priority trigger (chat message or immediate action).
+// Caller holds sp.mu.
+func (sp *Super) hasQueuedHumanTriggerLocked() bool {
+	if sp == nil || sp.st == nil {
+		return false
+	}
+	for _, t := range sp.st.Triggers {
+		if t == nil || t.Status != "queued" || !isPriorityTrigger(t) {
+			continue
+		}
+		if len(t.Targets) == 0 {
+			return true
+		}
+		for _, target := range t.Targets {
+			if target == routerName {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// shouldDeferBackgroundForHandover reports whether an idle router has already
+// crossed its automatic size-rotation threshold so non-human background events
+// stay queued for checkHandoverAt on the same tick instead of starting another
+// turn and starving handover under sustained traffic.
+func (sp *Super) shouldDeferBackgroundForHandover(now time.Time) bool {
+	if sp == nil || sp.st == nil {
+		return false
+	}
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	if sp.st.Settings.Paused || sp.isHubUpdatingLocked() || sp.handoverBusyLocked() || sp.dream != nil ||
+		!sp.routerAskedAt.IsZero() || len(sp.routerPendingAck) > 0 || sp.routerLaunching || sp.routerRetrying ||
+		sp.routerNudgeInFlight != nil {
+		return false
+	}
+	if !sp.routerLaunchAt.IsZero() && now.Sub(sp.routerLaunchAt) < 5*time.Minute {
+		return false
+	}
+	ok, _ := shouldRotateForSize(sp.routerUsage, sp.rotateAtLocked())
+	return ok
 }
 
 func (sp *Super) queuedTriggerEntryIDsLocked() map[string]bool {
