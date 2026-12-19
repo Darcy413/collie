@@ -17,8 +17,36 @@ import (
 // in timer_runs.go under the unified Timer model.
 
 type routineSignal struct {
-	Fired   bool
-	Summary []string
+	Fired        bool
+	Summary      []string
+	StandingKeys []string
+}
+
+// BuiltinRoutineRunResult describes the outcome of a manual built-in routine run.
+type BuiltinRoutineRunResult struct {
+	OK        bool     `json:"ok"`
+	ID        string   `json:"id"`
+	Kind      string   `json:"kind"`
+	Status    string   `json:"status"`
+	Skipped   bool     `json:"skipped,omitempty"`
+	Forced    bool     `json:"forced,omitempty"`
+	Reason    string   `json:"reason,omitempty"`
+	TriggerID string   `json:"trigger_id,omitempty"`
+	Signals   []string `json:"signals,omitempty"`
+}
+
+func resolveBuiltinRoutineKind(raw string) (string, bool) {
+	id := strings.TrimSpace(raw)
+	if kind, ok := strings.CutPrefix(id, builtinTimerIDPrefix); ok {
+		id = kind
+	} else if kind, ok := strings.CutPrefix(id, "routine:"); ok {
+		id = kind
+	}
+	def := builtinTimerByKind(id)
+	if def == nil || !def.IsRoutine {
+		return "", false
+	}
+	return def.Kind, true
 }
 
 func routineDueAt(kind string, cfg *RoutineConfig, now time.Time) bool {
@@ -137,10 +165,10 @@ func (sp *Super) checkRoutinesAt(_ context.Context, now time.Time, _ map[string]
 				}
 			case mSig.Fired:
 				sp.recordRoutineEval(routineWeeklyReview, today, "skipped", now, skippedTimerRun(now), false, nil, false)
-				sp.fireSingleRoutine(routineMorningBrief, today, now, mSig.Summary)
+				sp.fireSingleRoutine(routineMorningBrief, today, now, mSig.Summary, nil, false)
 			case wSig.Fired:
 				sp.recordRoutineEval(routineMorningBrief, today, "skipped", now, skippedTimerRun(now), false, nil, false)
-				sp.fireSingleRoutine(routineWeeklyReview, today, now, wSig.Summary)
+				sp.fireSingleRoutine(routineWeeklyReview, today, now, wSig.Summary, nil, false)
 			default:
 				sp.recordRoutineEval(routineMorningBrief, today, "skipped", now, skippedTimerRun(now), false, nil, false)
 				sp.recordRoutineEval(routineWeeklyReview, today, "skipped", now, skippedTimerRun(now), false, nil, false)
@@ -163,10 +191,20 @@ func (sp *Super) checkRoutinesAt(_ context.Context, now time.Time, _ map[string]
 		if prev.Date == today {
 			continue
 		}
-		if sig := evalDaily(it.kind, prev); !sig.Fired {
+		sig := evalDaily(it.kind, prev)
+		if it.kind == routineStaleFollow {
+			if !sig.Fired || !hasUnseenStandingKey(sig.StandingKeys, prev.StandingKeys) {
+				nextStanding := intersectStandingKeys(prev.StandingKeys, sig.StandingKeys)
+				sp.recordRoutineEval(it.kind, today, "skipped", now, skippedTimerRun(now), false, nextStanding, true)
+			} else {
+				sp.fireSingleRoutine(it.kind, today, now, sig.Summary, sig.StandingKeys, true)
+			}
+			continue
+		}
+		if !sig.Fired {
 			sp.recordRoutineEval(it.kind, today, "skipped", now, skippedTimerRun(now), false, nil, false)
 		} else {
-			sp.fireSingleRoutine(it.kind, today, now, sig.Summary)
+			sp.fireSingleRoutine(it.kind, today, now, sig.Summary, nil, false)
 		}
 	}
 
@@ -188,15 +226,20 @@ func (sp *Super) checkRoutinesAt(_ context.Context, now time.Time, _ map[string]
 	sp.checkDreamSkillsAt(now, morningCfg)
 }
 
-func (sp *Super) fireSingleRoutine(kind, today string, now time.Time, signals []string) {
+func (sp *Super) enqueueRoutineTriggerLocked(kind, prompt, dedupKey string, now time.Time) (*Trigger, *TimerRun) {
+	trig := sp.ingestLocked("system", mainThread, "routine:"+kind, prompt, dedupKey, "", "routine:"+kind)
+	return trig, routineTriggeredRun(trig, now)
+}
+
+func (sp *Super) fireSingleRoutine(kind, today string, now time.Time, signals, standingKeys []string, updateStanding bool) {
 	prompt := buildRoutinePrompt(sp.cliBin(), kind, now, signals)
 	sp.mu.Lock()
 	if sp.ensureBuiltinTimerLocked(kind).LastDate == today {
 		sp.mu.Unlock()
 		return
 	}
-	trig := sp.ingestLocked("system", mainThread, "routine:"+kind, prompt, "routine:"+kind+":"+today, "", "routine:"+kind)
-	sp.recordBuiltinEvalLocked(kind, today, "triggered", now, routineTriggeredRun(trig, now), false, nil, false)
+	_, run := sp.enqueueRoutineTriggerLocked(kind, prompt, "routine:"+kind+":"+today, now)
+	sp.recordBuiltinEvalLocked(kind, today, "triggered", now, run, false, standingKeys, updateStanding)
 	sp.mu.Unlock()
 	sp.flush()
 }
@@ -209,10 +252,84 @@ func (sp *Super) fireProactiveRoutine(today string, now time.Time, cfg *RoutineC
 		return
 	}
 	key := "routine:" + routineProactiveCheckin + ":" + now.Format("2006-01-02T15:04")
-	trig := sp.ingestLocked("system", mainThread, "routine:"+routineProactiveCheckin, prompt, key, "", "routine:"+routineProactiveCheckin)
-	sp.recordBuiltinEvalLocked(routineProactiveCheckin, today, "triggered", now, routineTriggeredRun(trig, now), true, standingKeys, true)
+	_, run := sp.enqueueRoutineTriggerLocked(routineProactiveCheckin, prompt, key, now)
+	sp.recordBuiltinEvalLocked(routineProactiveCheckin, today, "triggered", now, run, true, standingKeys, true)
 	sp.mu.Unlock()
 	sp.flush()
+}
+
+// RunBuiltinRoutine manually evaluates and fires an official built-in routine
+// immediately, bypassing schedule windows, same-day dedup, and standingKeys
+// suppression while leaving today's scheduled state intact.
+func (sp *Super) RunBuiltinRoutine(kind string, force bool) (BuiltinRoutineRunResult, error) {
+	return sp.runBuiltinRoutineAt(kind, sp.now(), force)
+}
+
+func (sp *Super) runBuiltinRoutineAt(kind string, now time.Time, force bool) (BuiltinRoutineRunResult, error) {
+	resolved, ok := resolveBuiltinRoutineKind(kind)
+	if !ok {
+		return BuiltinRoutineRunResult{}, fmt.Errorf("unsupported built-in routine %q", kind)
+	}
+	var (
+		sig          routineSignal
+		proactiveCfg *RoutineConfig
+	)
+	switch resolved {
+	case routineMorningBrief:
+		prev := sp.loadRoutineState(routineMorningBrief)
+		var prevTriggered time.Time
+		if prev.Outcome == "triggered" {
+			prevTriggered = prev.At
+		}
+		sig = sp.evalMorningBriefGate(now, prevTriggered)
+	case routineWeeklyReview:
+		sig = sp.evalWeeklyReviewGate(now)
+	case routineStaleFollow:
+		sig = sp.evalStaleFollowGate(now)
+	case routineProactiveCheckin:
+		sp.mu.Lock()
+		proactiveCfg = sp.st.Settings.effectiveRoutine(routineProactiveCheckin)
+		sp.mu.Unlock()
+		sig, _ = sp.evalProactiveCheckinGate(now, proactiveCfg, routineState{})
+	}
+	if !sig.Fired && !force {
+		return BuiltinRoutineRunResult{
+			OK:      true,
+			ID:      builtinTimerID(resolved),
+			Kind:    resolved,
+			Status:  timerRunStatusSkipped,
+			Skipped: true,
+			Reason:  "no_signals",
+		}, nil
+	}
+	var prompt string
+	if resolved == routineProactiveCheckin {
+		var custom string
+		if proactiveCfg != nil {
+			custom = proactiveCfg.Prompt
+		}
+		prompt = buildProactiveCheckinPrompt(sp.cliBin(), now, custom, sig.Summary)
+	} else {
+		prompt = buildRoutinePrompt(sp.cliBin(), resolved, now, sig.Summary)
+	}
+	sp.mu.Lock()
+	trig, run := sp.enqueueRoutineTriggerLocked(resolved, prompt, "", now)
+	sp.recordBuiltinManualRunLocked(resolved, run)
+	sp.mu.Unlock()
+	sp.flush()
+
+	res := BuiltinRoutineRunResult{
+		OK:      true,
+		ID:      builtinTimerID(resolved),
+		Kind:    resolved,
+		Status:  "triggered",
+		Forced:  force,
+		Signals: sig.Summary,
+	}
+	if trig != nil {
+		res.TriggerID = trig.ID
+	}
+	return res, nil
 }
 
 // ---------------------------------------------------------------- pure-Go zero-token gates
@@ -597,7 +714,7 @@ func (sp *Super) evalWeeklyReviewGate(now time.Time) routineSignal {
 // recent named topics (24h..14d without active workers/timers), and >=48h stale
 // open tasks purely in Go (zero tokens when empty).
 func (sp *Super) evalStaleFollowGate(now time.Time) routineSignal {
-	var summary []string
+	var summary, standingKeys []string
 
 	allTopics, _, _, _ := sp.recallSnapshot(context.Background(), now)
 
@@ -647,6 +764,9 @@ func (sp *Super) evalStaleFollowGate(now time.Time) routineSignal {
 		pending = append(pending, p)
 		if now.Sub(p.At) >= 24*time.Hour {
 			staleCount++
+			if p.ID != "" {
+				standingKeys = append(standingKeys, "pending:"+p.ID)
+			}
 			if tk != "" {
 				stalePendingTopics[tk] = true
 			}
@@ -669,7 +789,11 @@ func (sp *Super) evalStaleFollowGate(now time.Time) routineSignal {
 		if age < 24*time.Hour || age > superTopicsRecallWindow {
 			continue
 		}
-		if stalePendingTopics[cleanClosedTopicKey(g.Topic)] {
+		tk := cleanClosedTopicKey(g.Topic)
+		if stalePendingTopics[tk] {
+			if tk != "" {
+				standingKeys = append(standingKeys, "topic:"+tk)
+			}
 			continue
 		}
 		silentTopics = append(silentTopics, silentTopicCand{g: g, age: age})
@@ -686,15 +810,22 @@ func (sp *Super) evalStaleFollowGate(now time.Time) routineSignal {
 			return a.Progress != nil
 		}
 		if !a.LatestAt.Equal(b.LatestAt) {
-			return a.LatestAt.Before(b.LatestAt)
+			return a.LatestAt.After(b.LatestAt)
 		}
-		return idNum(a.LatestID) < idNum(b.LatestID)
+		return idNum(a.LatestID) > idNum(b.LatestID)
 	})
 	if len(silentTopics) > 0 {
 		parts := make([]string, 0, len(silentTopics))
 		for _, c := range silentTopics {
 			ref := firstNonEmpty(c.g.FocusID, c.g.LatestID, c.g.RootID)
 			parts = append(parts, fmt.Sprintf("[%s](#%s)（%s未动）", oneLine(c.g.Topic), ref, formatAgeZH(c.age)))
+			tk := cleanClosedTopicKey(c.g.Topic)
+			if tk == "" {
+				tk = ref
+			}
+			if tk != "" {
+				standingKeys = append(standingKeys, "topic:"+tk)
+			}
 		}
 		summary = append(summary, fmt.Sprintf("未结案沉默近期话题（%d 项）：%s", len(silentTopics), joinClipNames(parts, 5)))
 	}
@@ -702,6 +833,9 @@ func (sp *Super) evalStaleFollowGate(now time.Time) routineSignal {
 	openTasks := listOpenTaskMarkdown(filepath.Join(sp.memDir(), "tasks"))
 	staleTasks := filterStaleOpenFiles(openTasks, now.Add(-48*time.Hour))
 	if len(staleTasks) > 0 {
+		for _, f := range staleTasks {
+			standingKeys = append(standingKeys, "task:stale:"+f.Name)
+		}
 		summary = append(summary, fmt.Sprintf("超 48h 未推进任务（%d 项）：%s", len(staleTasks), joinClipNames(formatStaleFileParts(staleTasks, now), 6)))
 	}
 	if len(summary) == 0 {
@@ -725,7 +859,9 @@ func (sp *Super) evalStaleFollowGate(now time.Time) routineSignal {
 	if line := formatPendingSignalLine(pending); line != "" {
 		summary = append(summary, line)
 	}
-	return routineSignal{Fired: true, Summary: summary}
+	slices.Sort(standingKeys)
+	standingKeys = slices.Compact(standingKeys)
+	return routineSignal{Fired: true, Summary: summary, StandingKeys: standingKeys}
 }
 
 func isProactiveCollabSource(source string) bool {
@@ -898,13 +1034,13 @@ func buildRoutinePrompt(bin, kind string, now time.Time, signals []string) strin
 	switch kind {
 	case routineMorningBrief:
 		fmt.Fprintf(&b, "[Official Routine · Morning Brief] %s\n", stamp)
-		fmt.Fprintf(&b, "Cross-check memory/notes/*.md, memory/tasks/*.md, memory/tasks/done/, memory/messages.md, latest dreams/ (`Attention:`/`待关注：`), running workers, today's timers. Send 1 morning brief via `%s reply` (omit empty sections); stay silent if nothing needs attention.", bin)
+		fmt.Fprintf(&b, "Check memory/notes/*.md, memory/tasks/*.md, memory/tasks/done/, memory/messages.md, dreams/ (`Attention:`/`待关注：`), workers, today's timers. Reply once via `%s reply` (omit empty sections); else silent.", bin)
 	case routineWeeklyReview:
 		fmt.Fprintf(&b, "[Official Routine · Weekly Review] %s\n", stamp)
-		fmt.Fprintf(&b, "Review 7d memory/tasks/done/, open memory/tasks/*.md, memory/notes/*.md, dreams/. Send 1 weekly review via `%s reply` (milestones, >7d stalled tasks: per item cite open pending cards or `--opt` continue/close if none, next week's priorities); stay silent if nothing substantial needs a recap.", bin)
+		fmt.Fprintf(&b, "Review 7d memory/tasks/done/, open memory/tasks/*.md, memory/notes/*.md, dreams/. Reply once via `%s reply` (milestones, >7d stalled tasks: per item cite open pending cards or `--opt` continue/close if none, next priorities); stay silent if nothing substantial.", bin)
 	case routineStaleFollow:
 		fmt.Fprintf(&b, "[Official Routine · Stale Follow-up] %s\n", stamp)
-		fmt.Fprintf(&b, "Live: `%s topic ls --live`; close done (`%s topic close`, keep live/timer). Human ping via `%s reply` (≤3 blockers, 1/line, no `/` joining `[topic](#eID)`, plain why-now, inline defer `%s timer add`, 1 blocker: light `--opt`; %s); silent if no new blocker; stay silent if resolved.", bin, bin, bin, bin, routinePendingOptRule)
+		fmt.Fprintf(&b, "Check `%s topic ls --live`; close done (`%s topic close`, keep live/timer). Remind like a colleague via `%s reply`: ≤3 items to see now, one `[topic](#eID)` per line (never join with `/`), say plainly why now (reply inline or `%s timer add` to defer); %s (light, single blocker only); stay silent if resolved or no new blocker.", bin, bin, bin, bin, routinePendingOptRule)
 	default:
 		return ""
 	}
@@ -920,7 +1056,7 @@ func buildCombinedMorningWeeklyPrompt(bin string, now time.Time, morningSignals,
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "[Official Routine · Weekly Review + Morning Brief] %s\n", now.Format("2006-01-02 15:04"))
-	fmt.Fprintf(&b, "Send ONE combined brief via `%s reply` (not two messages): memory/notes/*.md, tasks/*.md, 7d tasks/done/, memory/messages.md, dreams/, >7d stalled (per item cite open pending cards; `--opt` continue/close if none), priorities, timers; silent if idle.", bin)
+	fmt.Fprintf(&b, "Send ONE combined weekly + morning brief via `%s reply` (not two messages), checking memory/notes/*.md, tasks/*.md, 7d tasks/done/, memory/messages.md, dreams/, >7d stalled tasks (per item cite open pending cards; `--opt` continue/close if none), priorities, today's timers; else stay silent.", bin)
 	writeRoutineSignals(&b, merged)
 	return b.String()
 }

@@ -1,6 +1,10 @@
 package collie
 
 import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"sort"
@@ -9,7 +13,7 @@ import (
 	"time"
 )
 
-// Scheduled timer APIs (`GET/POST /api/super/timers`, `POST /api/super/timers/{id}/delete`).
+// Scheduled timer APIs (`GET/POST /api/super/timers`, `POST /api/super/timers/{id}/delete`, `POST /api/super/timers/{id}/run`).
 
 func (s *Server) superTimers(w http.ResponseWriter, r *http.Request) {
 	sp := s.sup
@@ -191,4 +195,44 @@ func (s *Server) superDeleteTimer(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, 404, map[string]any{"error": "no timer " + id})
+}
+
+func (s *Server) superRunTimer(w http.ResponseWriter, r *http.Request) {
+	rawID := strings.TrimSpace(r.PathValue("id"))
+	kind, ok := resolveBuiltinRoutineKind(rawID)
+	if !ok {
+		if rawID == routineDream || rawID == builtinTimerID(routineDream) || rawID == "routine:"+routineDream {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "use POST /api/super/dream to run nightly dream"})
+			return
+		}
+		s.sup.mu.Lock()
+		known := s.sup.findTimerLocked(rawID) != nil
+		s.sup.mu.Unlock()
+		if known {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "manual run is only supported for built-in routines (morning_brief, weekly_review, stale_follow, proactive_checkin)"})
+			return
+		}
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": fmt.Sprintf("unknown built-in routine %q", rawID)})
+		return
+	}
+
+	var body struct {
+		Force bool `json:"force"`
+	}
+	if r.Body != nil {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
+			return
+		}
+	}
+	if q := strings.TrimSpace(r.URL.Query().Get("force")); q == "1" || strings.EqualFold(q, "true") {
+		body.Force = true
+	}
+
+	res, err := s.sup.RunBuiltinRoutine(kind, body.Force)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }

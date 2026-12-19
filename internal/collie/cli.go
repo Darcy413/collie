@@ -1335,12 +1335,16 @@ func cliSearch(args []string) error {
 }
 
 func cliTimer(args []string) error {
+	return runTimerCLI(args, cliCall, os.Stdout, os.Stderr)
+}
+
+func runTimerCLI(args []string, call cliAPICaller, out, errOut io.Writer) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: collie timer add|ls|rm …")
+		return fmt.Errorf("usage: collie timer add|ls|rm|run …")
 	}
 	switch args[0] {
 	case "ls", "list":
-		b, err := cliCall("GET", "/api/super/timers", nil)
+		b, err := call("GET", "/api/super/timers", nil)
 		if err != nil {
 			return err
 		}
@@ -1355,16 +1359,16 @@ func cliTimer(args []string) error {
 			if tp := cleanTopic(t.Topic); tp != "" {
 				topicTag = " [" + tp + "]"
 			}
-			fmt.Printf("%-5s %-18s %-18s → %s%s  %s\n", t.ID, t.Spec, state, orStr(t.Target, "router"), topicTag, clip(t.Text, 70))
+			fmt.Fprintf(out, "%-5s %-18s %-18s → %s%s  %s\n", t.ID, t.Spec, state, orStr(t.Target, "router"), topicTag, clip(t.Text, 70))
 		}
 		return nil
 	case "rm", "delete":
 		if len(args) != 2 {
 			return fmt.Errorf("usage: collie timer rm <id>")
 		}
-		b, err := cliCall("POST", "/api/super/timers/"+args[1]+"/delete", nil)
+		b, err := call("POST", "/api/super/timers/"+args[1]+"/delete", nil)
 		if err == nil {
-			printResult(b)
+			writeResult(out, errOut, b)
 		}
 		return err
 	case "add":
@@ -1375,13 +1379,46 @@ func cliTimer(args []string) error {
 		if err != nil {
 			return err
 		}
-		b, err := cliCall("POST", "/api/super/timers", body)
+		b, err := call("POST", "/api/super/timers", body)
 		if err == nil {
-			printResult(b)
+			writeResult(out, errOut, b)
+		}
+		return err
+	case "run":
+		kind, force, err := parseTimerRun(args[1:], errOut)
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		var body any
+		if force {
+			body = map[string]any{"force": true}
+		}
+		b, err := call("POST", "/api/super/timers/"+url.PathEscape(kind)+"/run", body)
+		if err == nil {
+			writeResult(out, errOut, b)
 		}
 		return err
 	}
 	return fmt.Errorf("unknown timer command %q", args[0])
+}
+
+func parseTimerRun(args []string, errOut io.Writer) (string, bool, error) {
+	const usage = "usage: collie timer run [--force] <morning_brief|weekly_review|stale_follow|proactive_checkin>"
+	fs := flag.NewFlagSet("timer run", flag.ContinueOnError)
+	fs.SetOutput(errOut)
+	fs.Usage = func() { fmt.Fprintln(errOut, usage) }
+	force := fs.Bool("force", false, "enqueue even when the pure-Go gate has no current signals")
+	reordered := reorderKnownFlagsFirst(args, nil, map[string]bool{"force": true, "h": true, "help": true})
+	if err := fs.Parse(reordered); err != nil {
+		return "", false, err
+	}
+	if fs.NArg() != 1 || strings.TrimSpace(fs.Arg(0)) == "" {
+		return "", false, errors.New(usage)
+	}
+	return strings.TrimSpace(fs.Arg(0)), *force, nil
 }
 
 func parseTimerAdd(args []string) (map[string]any, error) {

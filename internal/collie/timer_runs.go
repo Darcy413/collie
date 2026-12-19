@@ -496,6 +496,20 @@ func (sp *Super) recordBuiltinEvalLocked(kind, today, outcome string, now time.T
 	sp.changedLocked()
 }
 
+// recordBuiltinManualRunLocked appends a manual run entry to the built-in
+// timer's run history without disturbing today's scheduled evaluation date,
+// cooldown watermark, or standingKeys dedup state.
+func (sp *Super) recordBuiltinManualRunLocked(kind string, run *TimerRun) {
+	tm := sp.ensureBuiltinTimerLocked(kind)
+	if run != nil {
+		if run.Status != timerRunStatusSkipped {
+			tm.FireCount++
+		}
+		tm.Runs = prependTimerRun(tm.Runs, *run)
+	}
+	sp.changedLocked()
+}
+
 // recordDreamRun records a nightly or manual Dream execution on builtin:dream
 // so Dream shares the same run history model as official routines.
 func (sp *Super) recordDreamRun(now time.Time, outcome, summary string) {

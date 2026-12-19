@@ -1,6 +1,7 @@
 package collie
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -774,15 +776,16 @@ func TestFormatPendingSignalLineCapAndOldestFirst(t *testing.T) {
 	}
 }
 
-func TestStaleFollowSilentTopicsOldestFirstAndCapped(t *testing.T) {
+func TestStaleFollowSilentTopicsRecentFirstAndCapped(t *testing.T) {
 	t.Parallel()
 	env := newTopicPinTestEnv(t)
 	sp := env.sp
 	now := time.Date(2026, 12, 19, 17, 35, 0, 0, time.UTC)
 	sp.nowFn = func() time.Time { return now }
 
-	// Seed 7 unclosed silent named topics (all same priority tier): oldest 5
-	// must appear first and the 2 most recently touched must be clipped at 5.
+	// Seed 7 unclosed silent named topics (all same priority tier): most recently
+	// active 5 must appear first (avoiding 8-14d cold topics crowding out fresh 1-2d
+	// stalls) and the 2 oldest cold topics must be clipped at 5.
 	sp.mu.Lock()
 	for i := 1; i <= 7; i++ {
 		topic := fmt.Sprintf("Silent %02d", i)
@@ -808,22 +811,143 @@ func TestStaleFollowSilentTopicsOldestFirstAndCapped(t *testing.T) {
 		t.Fatalf("expected 5-item clipped silent topics line, got:\n%s", joined)
 	}
 	prevPos := -1
-	for i := 1; i <= 5; i++ {
+	for i := 7; i >= 3; i-- {
 		tok := fmt.Sprintf("[Silent %02d](#", i)
 		pos := strings.Index(joined, tok)
 		if pos < 0 {
-			t.Fatalf("oldest silent topic %q missing from summary:\n%s", tok, joined)
+			t.Fatalf("recent silent topic %q missing from summary:\n%s", tok, joined)
 		}
 		if pos <= prevPos {
-			t.Fatalf("silent topics not ordered oldest-first around %q:\n%s", tok, joined)
+			t.Fatalf("silent topics not ordered most-recent-first around %q:\n%s", tok, joined)
 		}
 		prevPos = pos
 	}
-	for i := 6; i <= 7; i++ {
+	for i := 1; i <= 2; i++ {
 		tok := fmt.Sprintf("[Silent %02d](#", i)
 		if strings.Contains(joined, tok) {
-			t.Fatalf("newest silent topic %q leaked past 5-item cap:\n%s", tok, joined)
+			t.Fatalf("oldest cold silent topic %q leaked past 5-item cap:\n%s", tok, joined)
 		}
+	}
+
+	// Pinning an older topic elevates it ahead of newer unpinned topics (Pinned > Unread > Progress > LatestAt.After).
+	sp.mu.Lock()
+	sp.st.PinnedTopics = []string{"Silent 01"}
+	sp.changedLocked()
+	sp.mu.Unlock()
+	sigPinned := sp.evalStaleFollowGate(now)
+	joinedPinned := strings.Join(sigPinned.Summary, "\n")
+	posPinned := strings.Index(joinedPinned, "[Silent 01](#")
+	posNewest := strings.Index(joinedPinned, "[Silent 07](#")
+	if posPinned < 0 || posNewest < 0 || posPinned >= posNewest {
+		t.Fatalf("pinned topic must rank ahead of newer unpinned topics:\n%s", joinedPinned)
+	}
+}
+
+func TestStaleFollowStandingKeysAntiRepeatAndShrink(t *testing.T) {
+	t.Parallel()
+	loc := time.FixedZone("CST", 8*3600)
+	env := newTopicPinTestEnv(t)
+	sp := env.sp
+	sp.mu.Lock()
+	sp.st.Settings.StaleFollow = &RoutineConfig{Enabled: true, At: "17:30"}
+	sp.mu.Unlock()
+
+	day1 := time.Date(2026, 12, 10, 17, 35, 0, 0, loc)
+	sp.nowFn = func() time.Time { return day1 }
+
+	// Seed 1 stale >24h pending card, 1 silent topic (>24h), and 1 stale >48h open task.
+	taskA := filepath.Join(sp.memDir(), "tasks", "alpha-track.md")
+	mustWriteFileWithMod(t, taskA, "# Alpha\nWaiting.\n", day1.Add(-60*time.Hour))
+	sp.mu.Lock()
+	card1 := &Entry{
+		ID: sp.st.nextID("e"), Role: "collie", Thread: mainThread,
+		Topic: "Decision Track", Text: "Ship A or B?", Options: []string{"A", "B"},
+		At: day1.Add(-30 * time.Hour),
+	}
+	silent1 := &Entry{
+		ID: sp.st.nextID("e"), Role: "user", Thread: mainThread,
+		Topic: "API Contract", Text: "Drafted notes", At: day1.Add(-36 * time.Hour),
+	}
+	sp.st.Entries = append(sp.st.Entries, card1, silent1)
+	sp.changedLocked()
+	sp.mu.Unlock()
+	if err := sp.flushErr(); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1) Day 1: first evaluation fires and records all standing keys (including
+	//    the silent topic shadowed by card1 so dismissing card1 alone does not false-nag).
+	sp.checkRoutinesAt(context.Background(), day1, nil, false)
+	if got := routineTriggers(sp, "routine:stale_follow"); len(got) != 1 {
+		t.Fatalf("day1 stale_follow triggers = %d, want 1", len(got))
+	}
+	wantKeys1 := []string{"pending:" + card1.ID, "task:stale:alpha-track.md", "topic:api contract", "topic:decision track"}
+	if rs := sp.loadRoutineState(routineStaleFollow); rs.Outcome != "triggered" || !slices.Equal(rs.StandingKeys, wantKeys1) {
+		t.Fatalf("day1 routine state = %+v, want triggered with keys %v", rs, wantKeys1)
+	}
+
+	// 2) Day 2: same items still stale, nothing new -> zero-token auto-skip, keys preserved.
+	day2 := day1.AddDate(0, 0, 1)
+	sp.nowFn = func() time.Time { return day2 }
+	sp.checkRoutinesAt(context.Background(), day2, nil, false)
+	if got := routineTriggers(sp, "routine:stale_follow"); len(got) != 1 {
+		t.Fatalf("day2 unchanged stale items should skip, got %d triggers", len(got))
+	}
+	if rs := sp.loadRoutineState(routineStaleFollow); rs.Date != "2026-12-11" || rs.Outcome != "skipped" || !slices.Equal(rs.StandingKeys, wantKeys1) {
+		t.Fatalf("day2 routine state = %+v, want skipped preserving keys %v", rs, wantKeys1)
+	}
+
+	// 3) Day 3: card1 dismissed & alpha-track removed; Decision Track remains unclosed (already shadowed)
+	//    and API Contract remains silent (already seen) -> still zero-token skipped AND
+	//    standingKeys shrinks out pending:card1 + task:stale:alpha-track.md via intersectStandingKeys!
+	day3 := day1.AddDate(0, 0, 2)
+	sp.nowFn = func() time.Time { return day3 }
+	sp.mu.Lock()
+	sp.st.Dismissed[card1.ID] = true
+	sp.changedLocked()
+	sp.mu.Unlock()
+	_ = os.Remove(taskA)
+	sp.checkRoutinesAt(context.Background(), day3, nil, false)
+	if got := routineTriggers(sp, "routine:stale_follow"); len(got) != 1 {
+		t.Fatalf("day3 partial resolution with no new blocker should skip, got %d triggers", len(got))
+	}
+	wantKeys3 := []string{"topic:api contract", "topic:decision track"}
+	if rs := sp.loadRoutineState(routineStaleFollow); rs.Outcome != "skipped" || !slices.Equal(rs.StandingKeys, wantKeys3) {
+		t.Fatalf("day3 routine state = %+v, want skipped shrunk keys %v", rs, wantKeys3)
+	}
+
+	// 4) Day 4: a brand-new >48h stale task appears -> unseen key re-fires and updates standingKeys!
+	day4 := day1.AddDate(0, 0, 3)
+	sp.nowFn = func() time.Time { return day4 }
+	taskB := filepath.Join(sp.memDir(), "tasks", "beta-release.md")
+	mustWriteFileWithMod(t, taskB, "# Beta\nBlocked.\n", day4.Add(-52*time.Hour))
+	sp.checkRoutinesAt(context.Background(), day4, nil, false)
+	if got := routineTriggers(sp, "routine:stale_follow"); len(got) != 2 {
+		t.Fatalf("day4 new stale item should fire, got %d triggers", len(got))
+	} else if !strings.Contains(got[1].Text, "beta-release.md") {
+		t.Fatalf("day4 trigger missing new stale task:\n%s", got[1].Text)
+	}
+	wantKeys4 := []string{"task:stale:beta-release.md", "topic:api contract", "topic:decision track"}
+	if rs := sp.loadRoutineState(routineStaleFollow); rs.Outcome != "triggered" || !slices.Equal(rs.StandingKeys, wantKeys4) {
+		t.Fatalf("day4 routine state = %+v, want triggered keys %v", rs, wantKeys4)
+	}
+
+	// 5) Day 5: close both topics and remove beta-release -> skipped and keys shrink to empty.
+	day5 := day1.AddDate(0, 0, 4)
+	sp.nowFn = func() time.Time { return day5 }
+	if _, err := sp.SetTopicClosed(context.Background(), "API Contract", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sp.SetTopicClosed(context.Background(), "Decision Track", true); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Remove(taskB)
+	sp.checkRoutinesAt(context.Background(), day5, nil, false)
+	if got := routineTriggers(sp, "routine:stale_follow"); len(got) != 2 {
+		t.Fatalf("day5 resolved state should skip, got %d triggers", len(got))
+	}
+	if rs := sp.loadRoutineState(routineStaleFollow); rs.Outcome != "skipped" || len(rs.StandingKeys) != 0 {
+		t.Fatalf("day5 routine state = %+v, want skipped with empty keys", rs)
 	}
 }
 
@@ -1796,4 +1920,212 @@ func TestDefaultRoutinesInitAndMigrationV1(t *testing.T) {
 		}
 		wg.Wait()
 	})
+}
+
+func TestManualBuiltinRoutineRunAPIAndCLI(t *testing.T) {
+	t.Parallel()
+	loc := time.FixedZone("CST", 8*3600)
+	sp, _, _ := newPendingTestEnv(t)
+	now := time.Date(2026, 12, 19, 10, 15, 0, 0, loc) // outside 17:30 stale_follow window
+	sp.nowFn = func() time.Time { return now }
+
+	auths := newAuth(sp.db, sp.s.token)
+	sp.s.auths = auths
+	sp.s.sup = sp
+	mux := http.NewServeMux()
+	sp.s.superRoutes(mux)
+
+	mCode, _ := auths.newCode("machine")
+	_, machineToken, err := auths.redeem(mCode, "machine", "mac-node", "darwin")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	callWithToken := func(token, method, path string, body any) *httptest.ResponseRecorder {
+		var rd *bytes.Reader
+		if body != nil {
+			b, err := json.Marshal(body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rd = bytes.NewReader(b)
+		} else {
+			rd = bytes.NewReader(nil)
+		}
+		req := httptest.NewRequest(method, path, rd)
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1) Auth & pairedDeviceAllowed whitelist: unauthenticated -> 401; machine & owner -> 200.
+	if rec := callWithToken("", http.MethodPost, "/api/super/timers/stale_follow/run", nil); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated POST /run = %d, want 401", rec.Code)
+	}
+	recMachineSkip := callWithToken(machineToken, http.MethodPost, "/api/super/timers/stale_follow/run", nil)
+	if recMachineSkip.Code != http.StatusOK {
+		t.Fatalf("paired machine POST /run = %d: %s", recMachineSkip.Code, recMachineSkip.Body.String())
+	}
+	var skipOut BuiltinRoutineRunResult
+	if err := json.Unmarshal(recMachineSkip.Body.Bytes(), &skipOut); err != nil {
+		t.Fatalf("decode skipOut: %v (%s)", err, recMachineSkip.Body.String())
+	}
+	if !skipOut.OK || !skipOut.Skipped || skipOut.Status != timerRunStatusSkipped || skipOut.Reason != "no_signals" || skipOut.ID != builtinTimerID(routineStaleFollow) {
+		t.Fatalf("zero-signal skip result = %+v", skipOut)
+	}
+	if got := routineTriggers(sp, "routine:stale_follow"); len(got) != 0 {
+		t.Fatalf("zero-signal skipped manual run unexpectedly enqueued trigger: %+v", got)
+	}
+	if rs := sp.loadRoutineState(routineStaleFollow); rs.Date != "" || len(rs.Runs) != 0 {
+		t.Fatalf("zero-signal skipped manual run mutated routine state: %+v", rs)
+	}
+
+	// 2) Zero signals with force:true enqueues a real trigger and records a run without dirtying LastDate.
+	recForce := callWithToken(sp.s.token, http.MethodPost, "/api/super/timers/routine:morning_brief/run", map[string]any{"force": true})
+	if recForce.Code != http.StatusOK {
+		t.Fatalf("forced morning_brief POST /run = %d: %s", recForce.Code, recForce.Body.String())
+	}
+	var forceOut BuiltinRoutineRunResult
+	if err := json.Unmarshal(recForce.Body.Bytes(), &forceOut); err != nil {
+		t.Fatal(err)
+	}
+	if !forceOut.OK || forceOut.Skipped || !forceOut.Forced || forceOut.Status != "triggered" || forceOut.TriggerID == "" {
+		t.Fatalf("forced run result = %+v", forceOut)
+	}
+	if rs := sp.loadRoutineState(routineMorningBrief); rs.Date != "" || len(rs.Runs) != 1 || rs.Runs[0].TriggerID != forceOut.TriggerID {
+		t.Fatalf("forced manual run state = %+v, want empty LastDate + 1 run %q", rs, forceOut.TriggerID)
+	}
+
+	// 3) Invalid / unsupported timer IDs return clear 400/404 errors.
+	sp.mu.Lock()
+	sp.st.Timers = append(sp.st.Timers, &Timer{ID: "m1", Spec: "in 1h", Text: "custom", Enabled: true, NextRun: now.Add(time.Hour)})
+	sp.mu.Unlock()
+	for _, tc := range []struct {
+		id   string
+		want int
+	}{
+		{"dream", http.StatusBadRequest},
+		{"builtin:dream", http.StatusBadRequest},
+		{"m1", http.StatusBadRequest},
+		{"nonexistent", http.StatusNotFound},
+	} {
+		rec := callWithToken(sp.s.token, http.MethodPost, "/api/super/timers/"+tc.id+"/run", nil)
+		if rec.Code != tc.want {
+			t.Fatalf("POST /api/super/timers/%s/run = %d, want %d (%s)", tc.id, rec.Code, tc.want, rec.Body.String())
+		}
+	}
+
+	// 4) Seed signals for stale_follow, weekly_review, and proactive_checkin; also simulate
+	//    stale_follow already ran today AND recorded the exact same standingKeys.
+	mustWriteFileWithMod(t, filepath.Join(sp.memDir(), "tasks", "stuck-job.md"), "# Stuck\nNeeds eyes.\n", now.Add(-96*time.Hour))
+	mustWriteFileWithMod(t, filepath.Join(sp.memDir(), "okr.md"), "# OKR\n- `[ ]` **Ship Q4**：触发＝条件已就绪。\n", now.Add(-2*time.Hour))
+	sp.mu.Lock()
+	sp.st.Settings.StaleFollow = &RoutineConfig{Enabled: true, At: "17:30"}
+	sp.st.Settings.ProactiveCheckin = &RoutineConfig{Enabled: true, StartAt: "09:00", EndAt: "22:00", IntervalHours: 4, Prompt: "Focus on P0 blockers."}
+	sp.recordBuiltinEvalLocked(routineStaleFollow, "2026-12-19", "triggered", now.Add(-time.Hour), nil, false, []string{"task:stale:stuck-job.md"}, true)
+	sp.recordBuiltinEvalLocked(routineProactiveCheckin, "2026-12-19", "triggered", now.Add(-time.Hour), nil, true, []string{"okr:ready:Ship Q4", "task:idle:stuck-job.md"}, true)
+	sp.mu.Unlock()
+
+	// Manual run must bypass schedule window, LastDate==today, and standingKeys dedup!
+	for _, tc := range []struct {
+		id       string
+		wantKind string
+		wantText string
+	}{
+		{"routine:stale_follow", routineStaleFollow, "stuck-job.md"},
+		{"builtin:weekly_review", routineWeeklyReview, "stuck-job.md"},
+		{"proactive_checkin", routineProactiveCheckin, "Focus on P0 blockers."},
+	} {
+		rec := callWithToken(sp.s.token, http.MethodPost, "/api/super/timers/"+tc.id+"/run", nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("POST /run %s = %d: %s", tc.id, rec.Code, rec.Body.String())
+		}
+		var out BuiltinRoutineRunResult
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		if !out.OK || out.Skipped || out.Kind != tc.wantKind || out.TriggerID == "" || len(out.Signals) == 0 {
+			t.Fatalf("manual run %s result = %+v", tc.id, out)
+		}
+		trigs := routineTriggers(sp, "routine:"+tc.wantKind)
+		if len(trigs) == 0 || trigs[len(trigs)-1].ID != out.TriggerID || !strings.Contains(trigs[len(trigs)-1].Text, tc.wantText) {
+			t.Fatalf("manual run %s trigger mismatch: %+v", tc.id, trigs)
+		}
+	}
+
+	// Verify GET /api/super/timers exposes the recorded manual run history while preserving LastDate/StandingKeys.
+	recList := callWithToken(sp.s.token, http.MethodGet, "/api/super/timers", nil)
+	if recList.Code != http.StatusOK {
+		t.Fatalf("GET /api/super/timers = %d", recList.Code)
+	}
+	var listResp struct {
+		RoutineRuns map[string][]TimerRun `json:"routine_runs"`
+	}
+	if err := json.Unmarshal(recList.Body.Bytes(), &listResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(listResp.RoutineRuns[routineStaleFollow]) != 1 || len(listResp.RoutineRuns[routineProactiveCheckin]) != 1 {
+		t.Fatalf("expected recorded runs in routine_runs, got %+v", listResp.RoutineRuns)
+	}
+	// Reset stale_follow's scheduled date to yesterday and verify a manual run does NOT block today's 17:30 scheduled fire.
+	sp.mu.Lock()
+	sfTm := sp.ensureBuiltinTimerLocked(routineStaleFollow)
+	sfTm.LastDate = "2026-12-18"
+	sfTm.StandingKeys = nil
+	sp.mu.Unlock()
+	if rec := callWithToken(sp.s.token, http.MethodPost, "/api/super/timers/stale_follow/run", nil); rec.Code != http.StatusOK {
+		t.Fatalf("second manual stale_follow run = %d: %s", rec.Code, rec.Body.String())
+	}
+	if rs := sp.loadRoutineState(routineStaleFollow); rs.Date != "2026-12-18" || len(rs.StandingKeys) != 0 {
+		t.Fatalf("manual run dirtied scheduled state: %+v", rs)
+	}
+	slot1735 := time.Date(2026, 12, 19, 17, 35, 0, 0, loc)
+	beforeSched := len(routineTriggers(sp, "routine:stale_follow"))
+	sp.checkRoutinesAt(context.Background(), slot1735, nil, false)
+	if afterSched := len(routineTriggers(sp, "routine:stale_follow")); afterSched != beforeSched+1 {
+		t.Fatalf("scheduled 17:30 stale_follow blocked after manual run: before=%d after=%d", beforeSched, afterSched)
+	}
+
+	// 5) CLI `collie timer run` end-to-end against the real HTTP mux.
+	apiCall := func(method, path string, body any) ([]byte, error) {
+		rec := callWithToken(machineToken, method, path, body)
+		if rec.Code >= 300 {
+			return nil, fmt.Errorf("HTTP %d: %s", rec.Code, strings.TrimSpace(rec.Body.String()))
+		}
+		return rec.Body.Bytes(), nil
+	}
+	var outBuf, errBuf bytes.Buffer
+	if err := runTimerCLI([]string{"run", "stale_follow"}, apiCall, &outBuf, &errBuf); err != nil {
+		t.Fatalf("runTimerCLI stale_follow: %v", err)
+	}
+	var cliRes BuiltinRoutineRunResult
+	if err := json.Unmarshal(outBuf.Bytes(), &cliRes); err != nil {
+		t.Fatalf("decode CLI output %q: %v", outBuf.String(), err)
+	}
+	if !cliRes.OK || cliRes.Kind != routineStaleFollow || cliRes.TriggerID == "" {
+		t.Fatalf("CLI stale_follow result = %+v", cliRes)
+	}
+
+	outBuf.Reset()
+	errBuf.Reset()
+	if err := runTimerCLI([]string{"run", "routine:morning_brief", "--force"}, apiCall, &outBuf, &errBuf); err != nil {
+		t.Fatalf("runTimerCLI morning_brief --force: %v", err)
+	}
+	cliRes = BuiltinRoutineRunResult{}
+	if err := json.Unmarshal(outBuf.Bytes(), &cliRes); err != nil {
+		t.Fatalf("decode forced CLI output %q: %v", outBuf.String(), err)
+	}
+	if !cliRes.OK || !cliRes.Forced || cliRes.Kind != routineMorningBrief || cliRes.TriggerID == "" {
+		t.Fatalf("CLI forced morning_brief result = %+v", cliRes)
+	}
+
+	if err := runTimerCLI([]string{"run"}, apiCall, &outBuf, &errBuf); err == nil || !strings.Contains(err.Error(), "usage: collie timer run") {
+		t.Fatalf("expected usage error for missing kind, got %v", err)
+	}
 }

@@ -520,7 +520,7 @@ func pairedDeviceAllowed(r *http.Request, d *Device) bool {
 		"GET /api/super/earlier", "GET /api/super/notebook",
 		"GET /api/super/memory", "GET /api/super/memory/file", "GET /api/super/memory/done", "GET /api/super/memory/search",
 		"POST /api/super/memory", "POST /api/super/memory/task-state",
-		"GET /api/super/timers", "POST /api/super/timers", "POST /api/super/timers/{id}/delete",
+		"GET /api/super/timers", "POST /api/super/timers", "POST /api/super/timers/{id}/delete", "POST /api/super/timers/{id}/run",
 		"GET /api/super/peers", "POST /api/super/peers/{id}/ping", "POST /api/super/peers/{id}/send",
 		"POST /api/super/integrations/feishu/reply", "POST /api/super/integrations/{kind}/comment",
 		"POST /api/super/approvals/consume":

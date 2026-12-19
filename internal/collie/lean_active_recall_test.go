@@ -455,7 +455,7 @@ func TestStaleFollowUpgradedZeroTokenGateAndCandidates(t *testing.T) {
 	}
 
 	// Prompt guides semantic judgment (topic ls --live, topic close, live list with [topic](#eID), timer add, --opt rule)
-	// and enforces human-like concise reminders (<=3 blockers, 1/line, no `/` link joining, inline defer, silent on repeat).
+	// and expresses natural, conflict-free colleague-style reminders (<=3 items, one per line, never join with `/`, inline defer, silent when no new blocker).
 	prompt := buildRoutinePrompt("collie", routineStaleFollow, now, sig.Summary)
 	for _, want := range []string{
 		"topic ls --live",
@@ -463,11 +463,11 @@ func TestStaleFollowUpgradedZeroTokenGateAndCandidates(t *testing.T) {
 		"[topic](#eID)",
 		"timer add",
 		"reply",
-		"Human ping",
-		"≤3 blockers",
-		"1/line",
-		"no `/` joining",
-		"1 blocker",
+		"Remind like a colleague",
+		"≤3 items",
+		"per line",
+		"never join with `/`",
+		"single blocker only",
 		"no new blocker",
 		routinePendingOptRule,
 		"stay silent if resolved",
@@ -475,6 +475,9 @@ func TestStaleFollowUpgradedZeroTokenGateAndCandidates(t *testing.T) {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("stale_follow prompt missing %q:\n%s", want, prompt)
 		}
+	}
+	if strings.Contains(prompt, "1 blocker: light `--opt`") {
+		t.Fatalf("stale_follow prompt must not reintroduce conflicting --opt clause:\n%s", prompt)
 	}
 
 	// 3) Deferring via waiting timer silences that topic back to 0-token skipped!
