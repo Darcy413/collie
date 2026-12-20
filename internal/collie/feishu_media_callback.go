@@ -73,6 +73,34 @@ func (f *FeishuAdapter) downloadFileWithLimit(ctx context.Context, client *larks
 	return f.downloadResourceWithLimit(ctx, client, messageID, fileKey, "file", fileName, maxBytes, timeout)
 }
 
+func parseFeishuResourceErrorJSON(raw []byte) (int, string, bool) {
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &doc); err != nil || len(doc) == 0 {
+		return 0, "", false
+	}
+	for k := range doc {
+		switch k {
+		case "code", "msg", "data", "error":
+		default:
+			return 0, "", false
+		}
+	}
+	rawCode, hasCode := doc["code"]
+	rawMsg, hasMsg := doc["msg"]
+	if !hasCode || !hasMsg {
+		return 0, "", false
+	}
+	var code int
+	var msg string
+	if err := json.Unmarshal(rawCode, &code); err != nil || code == 0 {
+		return 0, "", false
+	}
+	if err := json.Unmarshal(rawMsg, &msg); err != nil || strings.TrimSpace(msg) == "" {
+		return 0, "", false
+	}
+	return code, msg, true
+}
+
 func (f *FeishuAdapter) downloadResourceWithLimit(ctx context.Context, client *larksdk.Client, messageID, fileKey, resourceType, preferredName string, maxBytes int64, timeout time.Duration) (string, error) {
 	if client == nil || strings.TrimSpace(messageID) == "" || strings.TrimSpace(fileKey) == "" {
 		return "", errors.New("missing client or resource key")
@@ -104,12 +132,8 @@ func (f *FeishuAdapter) downloadResourceWithLimit(ctx context.Context, client *l
 		return "", &feishuResourceAPIError{Code: resp.Code, Msg: resp.Msg}
 	}
 	if resp.ApiResp != nil && strings.Contains(strings.ToLower(resp.ApiResp.Header.Get("Content-Type")), "application/json") {
-		var apiErr struct {
-			Code int    `json:"code"`
-			Msg  string `json:"msg"`
-		}
-		if json.Unmarshal(resp.ApiResp.RawBody, &apiErr) == nil && apiErr.Code != 0 {
-			return "", &feishuResourceAPIError{Code: apiErr.Code, Msg: apiErr.Msg}
+		if code, msg, isErr := parseFeishuResourceErrorJSON(resp.ApiResp.RawBody); isErr {
+			return "", &feishuResourceAPIError{Code: code, Msg: msg}
 		}
 	}
 	name := ""
@@ -157,12 +181,8 @@ func (f *FeishuAdapter) downloadImageByKeyWithLimit(ctx context.Context, client 
 		return "", &feishuResourceAPIError{Code: resp.Code, Msg: resp.Msg}
 	}
 	if resp.ApiResp != nil && strings.Contains(strings.ToLower(resp.ApiResp.Header.Get("Content-Type")), "application/json") {
-		var apiErr struct {
-			Code int    `json:"code"`
-			Msg  string `json:"msg"`
-		}
-		if json.Unmarshal(resp.ApiResp.RawBody, &apiErr) == nil && apiErr.Code != 0 {
-			return "", &feishuResourceAPIError{Code: apiErr.Code, Msg: apiErr.Msg}
+		if code, msg, isErr := parseFeishuResourceErrorJSON(resp.ApiResp.RawBody); isErr {
+			return "", &feishuResourceAPIError{Code: code, Msg: msg}
 		}
 	}
 	name := strings.TrimSpace(resp.FileName)

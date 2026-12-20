@@ -319,7 +319,7 @@ func (f *FeishuAdapter) handleMessageReceive(ctx context.Context, event *larkim.
 		}
 		var quote *feishuQuotedParent
 		if parentID != "" && parentID != messageID {
-			quote = f.fetchQuotedParentWithSender(ctx, client, parentID, senderOpenID)
+			quote = f.fetchQuotedParentWithOptions(ctx, client, parentID, senderOpenID, true)
 		}
 		text := strings.TrimSpace(composeFeishuInboundText(mainText, mainPaths, quote))
 		if text == "" {
@@ -329,14 +329,23 @@ func (f *FeishuAdapter) handleMessageReceive(ctx context.Context, event *larkim.
 		if parentID != "" && quote != nil {
 			skipIDs = append(skipIDs, parentID)
 		}
-		groupCtx := f.fetchGroupRecentContext(ctx, client, feishuGroupCtxOptions{
-			chatID:          chatID,
-			threadID:        threadID,
-			rootID:          rootID,
-			currentMsgID:    messageID,
-			skipMsgIDs:      skipIDs,
-			triggerCreateTS: normalizeFeishuEpochMillis(parseFeishuCreateTime(msg.CreateTime)),
+		autoFetchSender := ""
+		if botMentioned {
+			autoFetchSender = senderOpenID
+		}
+		ctxRes := f.fetchGroupRecentContextWithFiles(ctx, client, feishuGroupCtxOptions{
+			chatID:            chatID,
+			threadID:          threadID,
+			rootID:            rootID,
+			currentMsgID:      messageID,
+			skipMsgIDs:        skipIDs,
+			triggerCreateTS:   normalizeFeishuEpochMillis(parseFeishuCreateTime(msg.CreateTime)),
+			autoFetchSenderID: autoFetchSender,
 		})
+		groupCtx := ctxRes.contextText
+		if len(ctxRes.filePaths) > 0 {
+			text = appendFeishuAttachments(text, ctxRes.filePaths)
+		}
 		senderLabel, senderFrom, senderName := f.resolveSenderIdentity(ctx, client, senderOpenID)
 		f.recordFeedbackEvent(time.Now())
 		f.recordFeedbackMessage(messageID, chatID, senderOpenID, senderName)
@@ -459,6 +468,9 @@ func (f *FeishuAdapter) handleMessageReceive(ctx context.Context, event *larkim.
 						if len(items) > 0 {
 							quote = f.buildQuotedParentFromItems(totalCtx, client, parentID, items, senderOpenID)
 						}
+						if quote == nil && ferr != nil && (chatType == "group" || (strings.TrimSpace(mainText) == "" && len(mainPaths) == 0)) {
+							quote = feishuQuotedParentFetchError(ferr)
+						}
 						totalCancel()
 						parentExpanded = quote != nil
 						text = composeFeishuInboundText(mainText, mainPaths, quote)
@@ -486,14 +498,23 @@ func (f *FeishuAdapter) handleMessageReceive(ctx context.Context, event *larkim.
 		if parentID != "" && parentExpanded {
 			skipIDs = append(skipIDs, parentID)
 		}
-		groupCtx = f.fetchGroupRecentContext(ctx, client, feishuGroupCtxOptions{
-			chatID:          chatID,
-			threadID:        threadID,
-			rootID:          rootID,
-			currentMsgID:    messageID,
-			skipMsgIDs:      skipIDs,
-			triggerCreateTS: normalizeFeishuEpochMillis(parseFeishuCreateTime(msg.CreateTime)),
+		autoFetchSender := ""
+		if botMentioned {
+			autoFetchSender = senderOpenID
+		}
+		ctxRes := f.fetchGroupRecentContextWithFiles(ctx, client, feishuGroupCtxOptions{
+			chatID:            chatID,
+			threadID:          threadID,
+			rootID:            rootID,
+			currentMsgID:      messageID,
+			skipMsgIDs:        skipIDs,
+			triggerCreateTS:   normalizeFeishuEpochMillis(parseFeishuCreateTime(msg.CreateTime)),
+			autoFetchSenderID: autoFetchSender,
 		})
+		groupCtx = ctxRes.contextText
+		if len(ctxRes.filePaths) > 0 {
+			text = appendFeishuAttachments(text, ctxRes.filePaths)
+		}
 	}
 
 	route := feishuRoute{
@@ -708,23 +729,42 @@ func (f *FeishuAdapter) extractMessageContentPartsWithSender(ctx context.Context
 		}
 		saved, err := f.downloadFile(ctx, client, messageID, fileKey, fileName)
 		if err != nil || saved == "" {
+			note := feishuFileDownloadFailNote(err)
 			if fileName != "" {
-				return fmt.Sprintf("[飞书文件：%s（下载失败）]", fileName), nil, err
+				return fmt.Sprintf("[飞书文件：%s（%s）]", fileName, note), nil, err
 			}
-			return "[飞书文件（下载失败）]", nil, err
+			return fmt.Sprintf("[飞书文件（%s）]", note), nil, err
 		}
 		if fileName != "" {
 			return fmt.Sprintf("[飞书文件：%s]", fileName), []string{saved}, nil
 		}
 		return "", []string{saved}, nil
 	case "post":
-		text, imgKeys := parseFeishuPostContent(rawContent)
+		text, imgKeys, postFiles := parseFeishuPostContentMedia(rawContent)
 		text = cleanFeishuInboundHTML(stripFeishuMentions(text, mentions))
 		var paths []string
 		for _, k := range imgKeys {
 			if p, err := f.downloadImage(ctx, client, messageID, k); err == nil && p != "" {
 				paths = append(paths, p)
 			}
+		}
+		seenPF := map[string]bool{}
+		for _, pf := range postFiles {
+			if pf.FileKey == "" || seenPF[pf.FileKey] {
+				continue
+			}
+			seenPF[pf.FileKey] = true
+			p, err := f.downloadFile(ctx, client, messageID, pf.FileKey, pf.FileName)
+			if err != nil || p == "" {
+				note := feishuFileDownloadFailNote(err)
+				if pf.FileName != "" {
+					text = strings.TrimSpace(text + "\n" + fmt.Sprintf("[飞书文件：%s（%s）]", pf.FileName, note))
+				} else {
+					text = strings.TrimSpace(text + "\n" + fmt.Sprintf("[飞书文件（%s）]", note))
+				}
+				continue
+			}
+			paths = append(paths, p)
 		}
 		return text, paths, nil
 	case "interactive":
@@ -806,6 +846,30 @@ func dedupNonEmpty(items []string) []string {
 		}
 	}
 	return out
+}
+
+func appendFeishuAttachments(text string, extraPaths []string) string {
+	extraPaths = dedupNonEmpty(extraPaths)
+	if len(extraPaths) == 0 {
+		return text
+	}
+	existing := extractAttachmentPaths(text)
+	var add []string
+	for _, p := range extraPaths {
+		if !slices.Contains(existing, p) {
+			add = append(add, p)
+		}
+	}
+	if len(add) == 0 {
+		return text
+	}
+	if strings.LastIndex(text, "附件：\n") >= 0 {
+		return text + "\n" + strings.Join(add, "\n")
+	}
+	if strings.TrimSpace(text) == "" {
+		return "附件：\n" + strings.Join(add, "\n")
+	}
+	return strings.TrimSpace(text) + "\n\n附件：\n" + strings.Join(add, "\n")
 }
 
 func extractAttachmentPaths(text string) []string {

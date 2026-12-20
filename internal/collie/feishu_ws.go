@@ -45,6 +45,8 @@ const (
 	feishuGroupCtxMaxMessages      = 8
 	feishuGroupCtxMsgMaxRunes      = 240
 	feishuGroupCtxTotalMaxRunes    = 1800
+	feishuAdjacentFileWindow       = 2 * time.Minute
+	feishuAdjacentFileMax          = 3
 )
 
 var (
@@ -462,11 +464,18 @@ func (f *FeishuAdapter) StopPairing() {
 	}
 }
 
+func feishuSDKBaseHTTPTimeout() time.Duration {
+	if feishuFileTimeout > feishuSDKReqTimeout {
+		return feishuFileTimeout
+	}
+	return feishuSDKReqTimeout
+}
+
 func (f *FeishuAdapter) newSDKClient(appID, appSecret, region string) *larksdk.Client {
 	tokenCache := ensureFeishuSDKTokenCache()
 	baseHTTP := f.httpClient
 	if baseHTTP == nil {
-		baseHTTP = &http.Client{Timeout: feishuSDKReqTimeout}
+		baseHTTP = &http.Client{Timeout: feishuSDKBaseHTTPTimeout()}
 	}
 	opts := []larksdk.ClientOptionFunc{
 		larksdk.WithOpenBaseUrl(feishuBaseURL(region, f.baseURLOverride)),

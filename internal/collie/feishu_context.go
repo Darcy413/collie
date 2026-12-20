@@ -34,7 +34,11 @@ func (f *FeishuAdapter) fetchMessageItems(ctx context.Context, client *larksdk.C
 	}
 	if resp == nil || !resp.Success() {
 		if resp != nil {
-			return nil, fmt.Errorf("feishu message get api error: code=%d msg=%s", resp.Code, resp.Msg)
+			statusCode := 0
+			if resp.ApiResp != nil {
+				statusCode = resp.ApiResp.StatusCode
+			}
+			return nil, fmt.Errorf("feishu message get api error: status=%d code=%d msg=%s", statusCode, resp.Code, resp.Msg)
 		}
 		return nil, errors.New("empty response from feishu message get")
 	}
@@ -73,6 +77,54 @@ func isFeishuGroupHistoryPermissionErr(statusCode, code int, msg string) bool {
 		strings.Contains(low, "forbidden")
 }
 
+func isFeishuPermErr(err error, scopeHint string) bool {
+	if err == nil {
+		return false
+	}
+	var apiErr *feishuResourceAPIError
+	if errors.As(err, &apiErr) {
+		if isFeishuGroupHistoryPermissionErr(0, apiErr.Code, apiErr.Msg) || apiErr.Code == 234008 {
+			return true
+		}
+	}
+	low := strings.ToLower(err.Error())
+	if scopeHint != "" && strings.Contains(low, strings.ToLower(scopeHint)) {
+		return true
+	}
+	return strings.Contains(low, "status=403") ||
+		strings.Contains(low, "99991672") ||
+		strings.Contains(low, "99991663") ||
+		strings.Contains(low, "99991668") ||
+		strings.Contains(low, "230027") ||
+		strings.Contains(low, "230002") ||
+		strings.Contains(low, "234008") ||
+		strings.Contains(low, "im:message.group_msg") ||
+		strings.Contains(low, "im:resource") ||
+		strings.Contains(low, "permission") ||
+		strings.Contains(low, "scope") ||
+		strings.Contains(low, "forbidden")
+}
+
+func feishuFileDownloadFailNote(err error) string {
+	if isFeishuPermErr(err, "im:resource") {
+		return "下载失败：权限不足，请确认应用已开启 im:resource 权限"
+	}
+	if err != nil {
+		return "下载失败：" + clipRunes(err.Error(), 80)
+	}
+	return "下载失败"
+}
+
+func feishuQuotedParentFetchError(err error) *feishuQuotedParent {
+	if err == nil {
+		return nil
+	}
+	if isFeishuPermErr(err, "im:message.group_msg") {
+		return &feishuQuotedParent{text: "[拉取引用消息/附件失败：权限不足，请确认应用已开启 im:message.group_msg 权限]"}
+	}
+	return &feishuQuotedParent{text: fmt.Sprintf("[拉取引用消息/附件失败：%s]", clipRunes(err.Error(), 120))}
+}
+
 func compactFeishuContextBody(s string) string {
 	s = strings.ReplaceAll(s, "\r\n", "\n")
 	s = strings.ReplaceAll(s, "\r", "\n")
@@ -94,12 +146,36 @@ func formatGroupContextTime(tsMillis int64) string {
 }
 
 type feishuGroupCtxOptions struct {
-	chatID          string
-	threadID        string
-	rootID          string
-	currentMsgID    string
-	skipMsgIDs      []string
-	triggerCreateTS int64 // normalized Unix millis of the triggering message, if known
+	chatID            string
+	threadID          string
+	rootID            string
+	currentMsgID      string
+	skipMsgIDs        []string
+	triggerCreateTS   int64  // normalized Unix millis of the triggering message, if known
+	autoFetchSenderID string // when set (group @mention), download adjacent same-sender files within feishuAdjacentFileWindow
+	seenFileKeys      []string
+}
+
+type feishuGroupCtxResult struct {
+	contextText string
+	filePaths   []string
+}
+
+func feishuMsgMatchesSender(sender *larkim.Sender, senderOpenID string) bool {
+	senderOpenID = strings.TrimSpace(senderOpenID)
+	if sender == nil || senderOpenID == "" {
+		return false
+	}
+	st := strings.ToLower(strings.TrimSpace(deref(sender.SenderType)))
+	if st == "bot" || st == "app" {
+		return false
+	}
+	id := strings.TrimSpace(deref(sender.Id))
+	if id == "" || id != senderOpenID {
+		return false
+	}
+	idType := strings.ToLower(strings.TrimSpace(deref(sender.IdType)))
+	return idType == "" || idType == "open_id" || strings.HasPrefix(id, "ou_")
 }
 
 type feishuGroupCtxItem struct {
@@ -339,12 +415,105 @@ func hasGroupCtxItem(items []feishuGroupCtxItem, msgID string) bool {
 // Any permission error (e.g. HTTP 403 / missing im:message.group_msg) or timeout
 // degrades silently to "" so inbound message delivery is never blocked.
 func (f *FeishuAdapter) fetchGroupRecentContext(ctx context.Context, client *larksdk.Client, opts feishuGroupCtxOptions) string {
+	return f.fetchGroupRecentContextWithFiles(ctx, client, opts).contextText
+}
+
+func (f *FeishuAdapter) fetchAdjacentSameSenderFiles(ctx context.Context, client *larksdk.Client, items []feishuGroupCtxItem, opts feishuGroupCtxOptions) []string {
+	senderOpenID := strings.TrimSpace(opts.autoFetchSenderID)
+	if client == nil || senderOpenID == "" || opts.triggerCreateTS <= 0 || len(items) == 0 {
+		return nil
+	}
+	maxFiles := feishuAdjacentFileMax
+	if maxFiles <= 0 {
+		return nil
+	}
+	winMs := feishuAdjacentFileWindow.Milliseconds()
+	if winMs <= 0 {
+		return nil
+	}
+	seenKeys := make(map[string]bool, len(opts.seenFileKeys))
+	for _, k := range opts.seenFileKeys {
+		if k = strings.TrimSpace(k); k != "" {
+			seenKeys[k] = true
+		}
+	}
+	seenMsgIDs := make(map[string]bool, len(opts.skipMsgIDs)+1)
+	if id := strings.TrimSpace(opts.currentMsgID); id != "" {
+		seenMsgIDs[id] = true
+	}
+	for _, id := range opts.skipMsgIDs {
+		if id = strings.TrimSpace(id); id != "" {
+			seenMsgIDs[id] = true
+		}
+	}
+
+	type adjFile struct {
+		msgID    string
+		fileKey  string
+		fileName string
+	}
+	var cands []adjFile
+	for i := len(items) - 1; i >= 0 && len(cands) < maxFiles; i-- {
+		it := items[i]
+		if it.msg == nil || it.id == "" || it.ts <= 0 {
+			continue
+		}
+		if seenMsgIDs[it.id] {
+			continue
+		}
+		delta := opts.triggerCreateTS - it.ts
+		if delta < 0 || delta > winMs {
+			continue
+		}
+		if !strings.EqualFold(strings.TrimSpace(deref(it.msg.MsgType)), "file") {
+			continue
+		}
+		if !feishuMsgMatchesSender(it.msg.Sender, senderOpenID) {
+			continue
+		}
+		var raw string
+		if it.msg.Body != nil {
+			raw = deref(it.msg.Body.Content)
+		}
+		var body struct {
+			FileKey  string `json:"file_key"`
+			FileName string `json:"file_name"`
+		}
+		if json.Unmarshal([]byte(raw), &body) != nil {
+			continue
+		}
+		fk := strings.TrimSpace(body.FileKey)
+		if fk == "" || seenKeys[fk] {
+			continue
+		}
+		seenKeys[fk] = true
+		seenMsgIDs[it.id] = true
+		cands = append(cands, adjFile{msgID: it.id, fileKey: fk, fileName: strings.TrimSpace(body.FileName)})
+	}
+	if len(cands) == 0 {
+		return nil
+	}
+	// Download in chronological order so attachment order matches send order.
+	slices.Reverse(cands)
+	var paths []string
+	for _, c := range cands {
+		saved, err := f.downloadFile(ctx, client, c.msgID, c.fileKey, c.fileName)
+		if err != nil || saved == "" {
+			log.Printf("feishu-ws: auto-fetch adjacent file %s/%s failed: %v", c.msgID, c.fileKey, err)
+			continue
+		}
+		paths = append(paths, saved)
+	}
+	return dedupNonEmpty(paths)
+}
+
+func (f *FeishuAdapter) fetchGroupRecentContextWithFiles(ctx context.Context, client *larksdk.Client, opts feishuGroupCtxOptions) feishuGroupCtxResult {
 	chatID := strings.TrimSpace(opts.chatID)
 	threadID := strings.TrimSpace(opts.threadID)
 	rootID := strings.TrimSpace(opts.rootID)
 	currentMsgID := strings.TrimSpace(opts.currentMsgID)
 	if client == nil || (chatID == "" && threadID == "") {
-		return ""
+		return feishuGroupCtxResult{}
 	}
 	timeout := feishuGroupCtxFetchTimeout
 	if timeout <= 0 {
@@ -370,7 +539,7 @@ func (f *FeishuAdapter) fetchGroupRecentContext(ctx context.Context, client *lar
 		if err != nil {
 			if permErr {
 				log.Printf("feishu-ws: group thread context unavailable for thread=%s (%v; enable optional scope im:message.group_msg to attach recent group history)", maskIdentifier(threadID), err)
-				return ""
+				return feishuGroupCtxResult{}
 			}
 			log.Printf("feishu-ws: fetch group thread context thread=%s failed (falling back to chat): %v", maskIdentifier(threadID), err)
 		} else {
@@ -392,10 +561,15 @@ func (f *FeishuAdapter) fetchGroupRecentContext(ctx context.Context, client *lar
 			} else {
 				log.Printf("feishu-ws: fetch group recent context chat=%s failed (degrading): %v", maskIdentifier(chatID), err)
 			}
-			return ""
+			return feishuGroupCtxResult{}
 		}
 		filtered = f.filterGroupContextItems(items, skipSet, opts.triggerCreateTS)
 	}
+
+	// Capture adjacent same-sender file candidates before the display cap/truncation
+	// trims older context lines, then download using the outer handler ctx so
+	// feishuFileTimeout applies instead of the 3s context-fetch timeout.
+	adjPaths := f.fetchAdjacentSameSenderFiles(ctx, client, filtered, opts)
 
 	// If this is a multi-hop reply chain whose root message scrolled past the
 	// recent window (and wasn't already expanded as the quoted parent), recover
@@ -445,7 +619,7 @@ func (f *FeishuAdapter) fetchGroupRecentContext(ctx context.Context, client *lar
 	}
 
 	if len(filtered) == 0 {
-		return ""
+		return feishuGroupCtxResult{filePaths: adjPaths}
 	}
 
 	formatted := make([]string, 0, len(filtered))
@@ -461,7 +635,7 @@ func (f *FeishuAdapter) fetchGroupRecentContext(ctx context.Context, client *lar
 		}
 	}
 	if len(formatted) == 0 {
-		return ""
+		return feishuGroupCtxResult{filePaths: adjPaths}
 	}
 
 	const header = "[群聊最近上下文]"
@@ -490,10 +664,13 @@ func (f *FeishuAdapter) fetchGroupRecentContext(ctx context.Context, client *lar
 		used += need
 	}
 	if len(keptRev) == 0 {
-		return ""
+		return feishuGroupCtxResult{filePaths: adjPaths}
 	}
 	slices.Reverse(keptRev)
-	return header + "\n" + strings.Join(keptRev, "\n")
+	return feishuGroupCtxResult{
+		contextText: header + "\n" + strings.Join(keptRev, "\n"),
+		filePaths:   adjPaths,
+	}
 }
 
 type feishuSubImageStatus int
@@ -949,7 +1126,7 @@ func (f *FeishuAdapter) renderMergeForwardChildren(st *feishuMergeForwardState, 
 			}
 
 		case "post":
-			txt, keys := parseFeishuPostContent(rawContent)
+			txt, keys, postFiles := parseFeishuPostContentMedia(rawContent)
 			txt = cleanFeishuInboundHTML(replaceFeishuMessageMentions(txt, child.Mentions))
 			var saved, failed, omitted int
 			for _, k := range dedupNonEmpty(keys) {
@@ -961,6 +1138,9 @@ func (f *FeishuAdapter) renderMergeForwardChildren(st *feishuMergeForwardState, 
 				case feishuSubImgOmitted:
 					omitted++
 				}
+			}
+			for _, pf := range postFiles {
+				st.downloadSubFile(f, childID, pf.FileKey, pf.FileName, nextAncestors)
 			}
 			if txt == "" {
 				if saved+failed+omitted > 0 {
@@ -1200,6 +1380,10 @@ func (f *FeishuAdapter) fetchQuotedParent(ctx context.Context, client *larksdk.C
 }
 
 func (f *FeishuAdapter) fetchQuotedParentWithSender(ctx context.Context, client *larksdk.Client, parentID, selfOpenID string) *feishuQuotedParent {
+	return f.fetchQuotedParentWithOptions(ctx, client, parentID, selfOpenID, false)
+}
+
+func (f *FeishuAdapter) fetchQuotedParentWithOptions(ctx context.Context, client *larksdk.Client, parentID, selfOpenID string, surfaceFetchErr bool) *feishuQuotedParent {
 	if parentID == "" {
 		return nil
 	}
@@ -1223,6 +1407,9 @@ func (f *FeishuAdapter) fetchQuotedParentWithSender(ctx context.Context, client 
 	items, err := f.fetchMessageItems(totalCtx, client, parentID)
 	if err != nil {
 		log.Printf("feishu-ws: fetch quoted parent %s failed: %v", parentID, err)
+		if surfaceFetchErr {
+			return feishuQuotedParentFetchError(err)
+		}
 		return nil
 	}
 	if len(items) == 0 {
@@ -1276,6 +1463,7 @@ func (f *FeishuAdapter) buildQuotedParentFromItems(totalCtx context.Context, cli
 
 	q := &feishuQuotedParent{}
 	var imgKeys []string
+	var postFiles []feishuPostFile
 	switch parentType {
 	case "text":
 		var body struct {
@@ -1296,9 +1484,10 @@ func (f *FeishuAdapter) buildQuotedParentFromItems(totalCtx context.Context, cli
 			imgKeys = append(imgKeys, strings.TrimSpace(body.ImageKey))
 		}
 	case "post":
-		text, keys := parseFeishuPostContent(rawContent)
+		text, keys, files := parseFeishuPostContentMedia(rawContent)
 		q.text = cleanFeishuInboundHTML(replaceFeishuMessageMentions(text, item.Mentions))
 		imgKeys = append(imgKeys, keys...)
+		postFiles = append(postFiles, files...)
 	case "interactive":
 		text, keys := parseFeishuInteractiveContent(rawContent)
 		q.text = cleanFeishuInboundHTML(replaceFeishuMessageMentions(text, item.Mentions))
@@ -1331,6 +1520,7 @@ func (f *FeishuAdapter) buildQuotedParentFromItems(totalCtx context.Context, cli
 			saved, derr := f.downloadFileWithLimit(totalCtx, client, parentID, fileKey, fileName, maxFileBytes, fileTimeout)
 			if derr != nil || saved == "" {
 				q.failedFiles++
+				q.text += "（" + feishuFileDownloadFailNote(derr) + "）"
 				log.Printf("feishu-ws: download quoted file %s/%s failed: %v", parentID, fileKey, derr)
 			} else {
 				q.attachments = append(q.attachments, saved)
@@ -1381,6 +1571,39 @@ func (f *FeishuAdapter) buildQuotedParentFromItems(totalCtx context.Context, cli
 		q.attachments = append(q.attachments, saved)
 		q.savedImages++
 	}
+	if len(postFiles) > 0 && totalCtx.Err() == nil {
+		maxFileBytes := feishuMaxFileBytes
+		if maxFileBytes <= 0 {
+			maxFileBytes = maxUpload
+		}
+		fileTimeout := feishuFileTimeout
+		if fileTimeout <= 0 {
+			fileTimeout = 25 * time.Second
+		}
+		seenPF := map[string]bool{}
+		for _, pf := range postFiles {
+			if pf.FileKey == "" || seenPF[pf.FileKey] {
+				continue
+			}
+			seenPF[pf.FileKey] = true
+			if totalCtx.Err() != nil {
+				q.failedFiles++
+				continue
+			}
+			saved, derr := f.downloadFileWithLimit(totalCtx, client, parentID, pf.FileKey, pf.FileName, maxFileBytes, fileTimeout)
+			if derr != nil || saved == "" {
+				q.failedFiles++
+				if isFeishuPermErr(derr, "im:resource") {
+					q.text += "（" + feishuFileDownloadFailNote(derr) + "）"
+				}
+				log.Printf("feishu-ws: download quoted post file %s/%s failed: %v", parentID, pf.FileKey, derr)
+				continue
+			}
+			q.attachments = append(q.attachments, saved)
+			q.savedFiles++
+		}
+	}
+
 	if isInteractive && strings.TrimSpace(q.text) == "" && len(q.attachments) == 0 {
 		q.text = "[飞书卡片消息]"
 	}
@@ -1487,6 +1710,11 @@ func composeFeishuInboundText(mainText string, mainPaths []string, quote *feishu
 	return body
 }
 
+type feishuPostFile struct {
+	FileKey  string
+	FileName string
+}
+
 type feishuPostBody struct {
 	Title   string `json:"title"`
 	Content [][]struct {
@@ -1494,14 +1722,21 @@ type feishuPostBody struct {
 		Text     string `json:"text"`
 		Href     string `json:"href"`
 		ImageKey string `json:"image_key"`
+		FileKey  string `json:"file_key"`
+		FileName string `json:"file_name"`
 		UserName string `json:"user_name"`
 	} `json:"content"`
 }
 
 func parseFeishuPostContent(raw string) (string, []string) {
+	text, imgs, _ := parseFeishuPostContentMedia(raw)
+	return text, imgs
+}
+
+func parseFeishuPostContentMedia(raw string) (string, []string, []feishuPostFile) {
 	var body feishuPostBody
 	if err := json.Unmarshal([]byte(raw), &body); err != nil {
-		return "", nil
+		return "", nil, nil
 	}
 	// Feishu im.v1.message.get may wrap post payloads under a locale key (e.g. "zh_cn").
 	if strings.TrimSpace(body.Title) == "" && len(body.Content) == 0 {
@@ -1529,6 +1764,7 @@ func parseFeishuPostContent(raw string) (string, []string) {
 
 	var lines []string
 	var imgs []string
+	var files []feishuPostFile
 	if t := strings.TrimSpace(body.Title); t != "" {
 		lines = append(lines, t)
 	}
@@ -1556,13 +1792,26 @@ func parseFeishuPostContent(raw string) (string, []string) {
 				if cell.ImageKey != "" {
 					imgs = append(imgs, cell.ImageKey)
 				}
+			case "media", "file":
+				fk := strings.TrimSpace(cell.FileKey)
+				fn := strings.TrimSpace(cell.FileName)
+				if fk != "" {
+					files = append(files, feishuPostFile{FileKey: fk, FileName: fn})
+				}
+				if fn != "" {
+					parts = append(parts, fmt.Sprintf("[飞书文件：%s]", fn))
+				} else if cell.Tag == "media" {
+					parts = append(parts, "[视频/媒体]")
+				} else {
+					parts = append(parts, "[飞书文件]")
+				}
 			}
 		}
 		if line := strings.TrimSpace(strings.Join(parts, "")); line != "" {
 			lines = append(lines, line)
 		}
 	}
-	return strings.Join(lines, "\n"), imgs
+	return strings.Join(lines, "\n"), imgs, files
 }
 
 func isFeishuCardDowngradePlaceholder(s string) bool {
