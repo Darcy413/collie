@@ -3633,6 +3633,7 @@
   }
   function isMobileWrappedTable(card) {
     if (typeof innerWidth !== "number" || innerWidth > 760) return false;
+    if (innerWidth <= 520 && card?.classList?.contains?.("has-status-stack")) return true;
     const cols = Number(card?.getAttribute?.("data-cols") || card?.dataset?.cols || 0);
     return cols >= 1 && cols <= 3;
   }

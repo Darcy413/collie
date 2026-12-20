@@ -195,6 +195,50 @@ func TestSanitizeFeishuCardRichTextDowngrade(t *testing.T) {
 			notWant: []string{"~~~metrics", "---"},
 		},
 		{
+			name: "fenced metrics block with 4th-segment semantic tone drops raw token and applies color",
+			in: strings.Join([]string{
+				"```metrics",
+				"单测通过率 | 99.8% | +0.4% · 1,428 / 1,431 | ok",
+				"端到端构建 | 4m 18s | +34s · 接近 5m 预算 | warn",
+				"发布阻塞项 | 1 项 | arm64 签名超时 | danger",
+				"阻塞无副文 | 2 项 | | DANGER",
+				"服务状态 | 正常 | ok",
+				"产物包体积 | 14.2 MB | -180 KB · gzip 后",
+				"```",
+			}, "\n"),
+			want: []string{
+				"- 单测通过率：**99.8%** <font color='green'>+0.4% · 1,428 / 1,431</font>",
+				"- 端到端构建：**4m 18s** <font color='orange'>+34s · 接近 5m 预算</font>",
+				"- 发布阻塞项：**1 项** <font color='red'>· arm64 签名超时</font>",
+				"- 阻塞无副文：**2 项**",
+				"- 服务状态：**正常** <font color='grey'>· ok</font>",
+				"- 产物包体积：**14.2 MB** <font color='red'>-180 KB · gzip 后</font>",
+			},
+			notWant: []string{"```metrics", "| ok", "| warn", "| danger", "· danger", "· DANGER", "· warn"},
+		},
+		{
+			name: "inline and table 4-tier status micro-badges convert to native Feishu text_tag without touching code or unknown tiers",
+			in: strings.Join([]string{
+				"主干 [!ok:通过]，网关 [!warn:提醒]，签名 [!danger:风险]，预热 [!info:进行中]，保留 [!purple:紫字] 与 `[!ok:代码内保留]` 与 \\[!danger:已转义]。",
+				"",
+				"| 检查项 | 状态 | 建议 |",
+				"| --- | --- | --- |",
+				"| PR #418 | [!ok:通过] | ==直接合入== |",
+				"| arm64 签名 | [!danger:阻塞] | 切备用节点 |",
+				"",
+				"```md",
+				"[!ok:代码块内原样保留]",
+				"```",
+			}, "\n"),
+			want: []string{
+				"主干 <text_tag color='green'>通过</text_tag>，网关 <text_tag color='orange'>提醒</text_tag>，签名 <text_tag color='red'>风险</text_tag>，预热 <text_tag color='blue'>进行中</text_tag>，保留 [!purple:紫字] 与 `[!ok:代码内保留]` 与 \\[!danger:已转义]。",
+				"| PR #418 | <text_tag color='green'>通过</text_tag> | **直接合入** |",
+				"| arm64 签名 | <text_tag color='red'>阻塞</text_tag> | 切备用节点 |",
+				"```md\n[!ok:代码块内原样保留]\n```",
+			},
+			notWant: []string{"[!ok:通过]", "[!warn:提醒]", "[!danger:风险]", "[!info:进行中]", "[!danger:阻塞]", "==直接合入=="},
+		},
+		{
 			name: "fenced steps block converts all four statuses cleanly",
 			in: strings.Join([]string{
 				"```steps",
@@ -437,9 +481,13 @@ func TestFeishuCardsEndToEndRichMarkdownSanitization(t *testing.T) {
 		"> 切流前请确认回滚脚本就绪。",
 		"",
 		"```metrics",
-		"通过率 | 100% | +2%",
+		"通过率 | 100% | +2% | ok",
+		"端到端构建 | 4m 18s | +34s · 接近预算 | warn",
+		"发布阻塞项 | 1 项 | arm64 签名超时 | danger",
 		"P99 延迟 | 42 ms | -18.4%",
 		"```",
+		"",
+		"主干鉴权 [!ok:通过]，镜像补签 [!danger:风险]，缓存预热 [!info:进行中]。",
 		"",
 		"```steps",
 		"[x] 静态检查 | go vet 通过",
@@ -462,6 +510,7 @@ func TestFeishuCardsEndToEndRichMarkdownSanitization(t *testing.T) {
 	rawForbidden := []string{
 		"[!WARNING]", "```metrics", "```steps", "```svg", "```html-card",
 		"<svg", "<details>", "<summary>", "</details>", "<kbd>", "==P99==",
+		"[!ok:", "[!warn:", "[!danger:", "[!info:", "| danger", "| warn", "| ok",
 	}
 
 	assertRichCardClean := func(t *testing.T, label, rawJSON string) {
@@ -532,9 +581,21 @@ func TestFeishuCardsEndToEndRichMarkdownSanitization(t *testing.T) {
 		}
 	}
 
-	// 4. cardSummary directly on rich-block-only messages.
+	// 4. cardSummary & plain-text helpers directly on rich-block-only & status-badge messages.
 	if s := cardSummary([]notice{{text: "```metrics\n通过率 | 100% | +2%\n```"}}); s != "通过率：100% +2%" {
 		t.Fatalf("cardSummary(metrics) = %q, want %q", s, "通过率：100% +2%")
+	}
+	if s := cardSummary([]notice{{text: "```metrics\n发布阻塞项 | 1 项 | arm64 签名超时 | danger\n```"}}); s != "发布阻塞项：1 项 · arm64 签名超时" {
+		t.Fatalf("cardSummary(metrics 4-part) = %q, want %q", s, "发布阻塞项：1 项 · arm64 签名超时")
+	}
+	if s := cardSummary([]notice{{text: "主干 [!ok:通过]，仅剩 ==arm64 补签== [!danger:阻塞]"}}); s != "主干 通过，仅剩 arm64 补签 阻塞" {
+		t.Fatalf("cardSummary(status+mark) = %q, want %q", s, "主干 通过，仅剩 arm64 补签 阻塞")
+	}
+	if s := sanitizeFeishuCardSubtitle("主干 [!ok:通过]，==重点结论== [!info:进行中]"); s != "主干 通过，重点结论 进行中" {
+		t.Fatalf("sanitizeFeishuCardSubtitle(status+mark) = %q, want %q", s, "主干 通过，重点结论 进行中")
+	}
+	if s := cleanSearchReplyInline("主干 [!ok:通过]，==重点结论== [!warn:关注]"); s != "主干 通过，重点结论 关注" {
+		t.Fatalf("cleanSearchReplyInline(status+mark) = %q, want %q", s, "主干 通过，重点结论 关注")
 	}
 	if s := cardSummary([]notice{{text: "<details><summary>展开详细日志</summary>\n第一行\n</details>"}}); s != "展开详细日志" {
 		t.Fatalf("cardSummary(details) = %q, want %q", s, "展开详细日志")

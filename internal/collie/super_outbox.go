@@ -1032,6 +1032,7 @@ var (
 	searchBulletRe           = regexp.MustCompile(`^\s*-\s+`)
 	searchReplyLocalPathRe   = regexp.MustCompile(`(?i)(^|[\s(（\[【:：'"` + "`" + `])((?:~/|[a-z]:\\|/(?:users|home|data\d*|tmp|var|opt|etc|mnt|volumes|private|root)/)[^\s"'` + "`" + `<>()（）\]】，。！？、；;]+)`)
 	searchReplyCalloutRe     = regexp.MustCompile(`(?i)^\s*(?:>\s*)?\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*`)
+	searchReplyStatusBadgeRe = regexp.MustCompile(`(?i)\[!(?:ok|warn|danger|info):([^\[\]\n]{1,48})\]`)
 	searchReplyHTMLTagRe     = regexp.MustCompile(`(?i)</?(?:details|summary|br|hr|font|span|div|b|i|em|strong|code|sub|sup|p|a)(?:\s[^>]*)?>`)
 	searchReplyMdImgRe       = regexp.MustCompile(`!\[[^\]]*\]\([^)\n]+\)`)
 	searchReplyFenceOpenRe   = regexp.MustCompile("^[ \\t]{0,3}(`{3,}|~{3,})(.*)$")
@@ -1406,6 +1407,16 @@ func cleanSearchReplyInline(raw string) string {
 	s := searchReplyHTMLTagRe.ReplaceAllString(raw, " ")
 	s = searchReplyMdImgRe.ReplaceAllString(s, " ")
 	s = searchImageTokenRe.ReplaceAllString(s, " ")
+	s = searchReplyStatusBadgeRe.ReplaceAllStringFunc(s, func(m string) string {
+		sub := searchReplyStatusBadgeRe.FindStringSubmatch(m)
+		if len(sub) != 2 {
+			return m
+		}
+		return strings.TrimSpace(sub[1])
+	})
+	if strings.Contains(s, "==") {
+		s = replaceFeishuInlineMark(s)
+	}
 	s = pendingLinkRe.ReplaceAllString(s, "$1")
 	s = searchReplyStripMarks.Replace(s)
 	for pass := 0; pass < 2; pass++ {

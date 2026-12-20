@@ -82,6 +82,13 @@ var feishuCalloutStyles = map[string]feishuCalloutStyle{
 	"CAUTION":   {color: "red", label: "风险"},
 }
 
+var feishuStatusTagColors = map[string]string{
+	"ok":     "green",
+	"warn":   "orange",
+	"danger": "red",
+	"info":   "blue",
+}
+
 const (
 	feishuDetailsMaxBodyRunes = 600
 	feishuImagePlaceholder    = "<font color='grey'>[图片 · 请在 Collie 查看]</font>"
@@ -93,9 +100,10 @@ const (
 //     internal peer addresses).
 //  2. Downgrades Collie Web-UI-only rich blocks and unsupported Markdown/HTML
 //     syntax (fenced metrics/steps/svg/mermaid/html-card, GitHub callouts,
-//     <details>/<summary>, GFM task checkboxes, ATX headings, <kbd>, ==mark==,
-//     LaTeX math, non-img_key Markdown images, raw HTML tags) into clean,
-//     idiomatic Feishu Card 2.0 markdown so no raw markup leaks into chats.
+//     inline [!ok|warn|danger|info:label] status badges, <details>/<summary>,
+//     GFM task checkboxes, ATX headings, <kbd>, ==mark==, LaTeX math,
+//     non-img_key Markdown images, raw HTML tags) into clean, idiomatic Feishu
+//     Card 2.0 markdown so no raw markup leaks into chats.
 //
 // Ordinary text, standard Markdown links/tables/code blocks, IPv4 URLs, and
 // native Feishu tags (<font>, <text_tag>, <at>, <link>, <br>, <hr>) are
@@ -463,6 +471,19 @@ func classifyFeishuMetricDeltaColor(delta string) string {
 	}
 }
 
+func parseFeishuMetricTone(s string) string {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "ok":
+		return "green"
+	case "warn":
+		return "orange"
+	case "danger":
+		return "red"
+	default:
+		return ""
+	}
+}
+
 func renderFeishuMetricsBlock(bodyLines []string, removedIPv6 bool) []string {
 	var out []string
 	for _, rawLine := range bodyLines {
@@ -471,7 +492,7 @@ func renderFeishuMetricsBlock(bodyLines []string, removedIPv6 bool) []string {
 		if line == "" || feishuMetricsSepRe.MatchString(line) {
 			continue
 		}
-		var label, value, delta string
+		var label, value, delta, explicitColor string
 		if strings.Contains(line, "|") {
 			trimmed := strings.TrimPrefix(strings.TrimSuffix(line, "|"), "|")
 			parts := splitUnescapedPipes(trimmed)
@@ -480,8 +501,15 @@ func renderFeishuMetricsBlock(bodyLines []string, removedIPv6 bool) []string {
 			}
 			label = strings.TrimRight(strings.TrimSpace(parts[0]), ":：")
 			value = strings.TrimSpace(parts[1])
+			tail := parts[2:]
+			if len(parts) >= 4 {
+				if c := parseFeishuMetricTone(tail[len(tail)-1]); c != "" {
+					explicitColor = c
+					tail = tail[:len(tail)-1]
+				}
+			}
 			var extras []string
-			for _, p := range parts[2:] {
+			for _, p := range tail {
 				if p != "" {
 					extras = append(extras, p)
 				}
@@ -503,11 +531,19 @@ func renderFeishuMetricsBlock(bodyLines []string, removedIPv6 bool) []string {
 			out = append(out, fmt.Sprintf("- %s：**%s**", label, value))
 			continue
 		}
-		color := classifyFeishuMetricDeltaColor(delta)
-		if color == "grey" {
+		autoColor := classifyFeishuMetricDeltaColor(delta)
+		if explicitColor != "" {
+			if autoColor == "grey" {
+				out = append(out, fmt.Sprintf("- %s：**%s** <font color='%s'>· %s</font>", label, value, explicitColor, delta))
+			} else {
+				out = append(out, fmt.Sprintf("- %s：**%s** <font color='%s'>%s</font>", label, value, explicitColor, delta))
+			}
+			continue
+		}
+		if autoColor == "grey" {
 			out = append(out, fmt.Sprintf("- %s：**%s** <font color='grey'>· %s</font>", label, value, delta))
 		} else {
-			out = append(out, fmt.Sprintf("- %s：**%s** <font color='%s'>%s</font>", label, value, color, delta))
+			out = append(out, fmt.Sprintf("- %s：**%s** <font color='%s'>%s</font>", label, value, autoColor, delta))
 		}
 	}
 	return out
@@ -951,7 +987,12 @@ func sanitizeFeishuInlineSegment(seg string, removedIPv6 bool) string {
 		seg = feishuInlineHTMLTagRe.ReplaceAllString(seg, "")
 	}
 
-	// 4. ==highlight== -> **highlight**.
+	// 4a. Inline semantic status micro-badges [!ok|warn|danger|info:label] -> native Feishu <text_tag>.
+	if strings.Contains(seg, "[!") {
+		seg = replaceFeishuInlineStatus(seg)
+	}
+
+	// 4b. ==highlight== -> **highlight**.
 	if strings.Contains(seg, "==") {
 		seg = replaceFeishuInlineMark(seg)
 	}
@@ -1011,6 +1052,56 @@ func sanitizeFeishuInlineSegment(seg string, removedIPv6 bool) string {
 		seg = strings.ReplaceAll(seg, "  ", " ")
 	}
 	return seg
+}
+
+func replaceFeishuInlineStatus(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); {
+		if i+2 < len(s) && s[i] == '[' && s[i+1] == '!' {
+			bs := 0
+			for k := i - 1; k >= 0 && s[k] == '\\'; k-- {
+				bs++
+			}
+			if (bs&1) == 1 || (i > 0 && s[i-1] == '!') {
+				b.WriteByte(s[i])
+				i++
+				continue
+			}
+			colon := -1
+			for j := i + 2; j < len(s) && j <= i+9; j++ {
+				ch := s[j]
+				if ch == ':' {
+					colon = j
+					break
+				}
+				if !((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')) {
+					break
+				}
+			}
+			if colon > i+2 {
+				tier := strings.ToLower(s[i+2 : colon])
+				if color, ok := feishuStatusTagColors[tier]; ok {
+					closeIdx := strings.IndexAny(s[colon+1:], "[]\n")
+					if closeIdx > 0 && s[colon+1+closeIdx] == ']' {
+						label := stripOuterBold(strings.TrimSpace(s[colon+1 : colon+1+closeIdx]))
+						if label != "" && utf8.RuneCountInString(label) <= 48 {
+							safeLabel := strings.NewReplacer("<", "&lt;", ">", "&gt;").Replace(label)
+							b.WriteString("<text_tag color='")
+							b.WriteString(color)
+							b.WriteString("'>")
+							b.WriteString(safeLabel)
+							b.WriteString("</text_tag>")
+							i = colon + 1 + closeIdx + 1
+							continue
+						}
+					}
+				}
+			}
+		}
+		b.WriteByte(s[i])
+		i++
+	}
+	return b.String()
 }
 
 func isMarkBoundaryWord(r rune) bool {

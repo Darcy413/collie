@@ -402,6 +402,8 @@ collie reply --re t123 --topic "Bug fix" --opt "Ship it" --opt "Hold" - <<'EOF'
 Fixed ` + "`parseReply`" + ` and verified ` + "`go test ./...`" + ` ($HOME untouched).
 EOF
 
+Rich syntax: metrics (Label|Val[|Sub[|ok|warn|danger]]), steps ([x]/[~]/[!]/[ ] Title|Note), [!ok|warn|danger|info:label], ==highlight== (<=2/msg).
+
 Flags:
 `
 

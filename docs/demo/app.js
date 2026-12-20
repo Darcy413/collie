@@ -51212,6 +51212,7 @@
   }
   function isMobileWrappedTable(card) {
     if (typeof innerWidth !== "number" || innerWidth > 760) return false;
+    if (innerWidth <= 520 && card?.classList?.contains?.("has-status-stack")) return true;
     const cols = Number(card?.getAttribute?.("data-cols") || card?.dataset?.cols || 0);
     return cols >= 1 && cols <= 3;
   }
@@ -62815,6 +62816,8 @@
   function citeEntrySummary(raw) {
     const s = String(raw || "")
       .replace(/```[\s\S]*?```/g, " ")
+      .replace(/(?<!!)\[!(?:ok|warn|danger|info):([^\[\]\n]{1,48})\]/gi, (_, lbl) => lbl.trim())
+      .replace(MD_MARK_RE, "$1")
       .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
       .replace(/[*`~#>]+|__/g, "")
       .replace(/\s+/g, " ")
@@ -63259,19 +63262,31 @@
   }
   const ICON_STEP_DONE = '<svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 6.2 5 8.7 9.5 3.6"/></svg>';
   const ICON_STEP_ERR = '<svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 3.1v3.4"/><circle cx="6" cy="9" r=".8" fill="currentColor" stroke="none"/></svg>';
+  function parseMetricTone(raw) {
+    const t = String(raw || "").trim().toLowerCase();
+    return (t === "ok" || t === "warn" || t === "danger") ? t : "";
+  }
   function parseMetricsBlock(raw) {
     const items = [];
     for (const rawLine of String(raw || "").split("\n")) {
       const line = rawLine.trim().replace(/^[-*•]\s+/, "");
       if (!line) continue;
       if (/^\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?$/.test(line)) continue;
-      let label = "", value = "", delta = "";
+      let label = "", value = "", delta = "", tone = "";
       if (line.includes("|")) {
         const parts = line.replace(/^\|/, "").replace(/\|$/, "").split(/(?<!\\)\|/).map((s) => s.trim().replace(/\\\|/g, "|"));
         if (parts.length < 2) continue;
         label = parts[0];
         value = parts[1];
-        delta = parts.slice(2).filter(Boolean).join(" · ");
+        let tail = parts.slice(2);
+        if (parts.length >= 4) {
+          const explicitTone = parseMetricTone(tail[tail.length - 1]);
+          if (explicitTone) {
+            tone = explicitTone;
+            tail = tail.slice(0, -1);
+          }
+        }
+        delta = tail.filter(Boolean).join(" · ");
       } else {
         const cm = line.match(/^([^:：]+?)\s*[:：]\s*(.+)$/);
         if (!cm) continue;
@@ -63279,7 +63294,7 @@
         value = cm[2].trim();
       }
       if (!label || !value) continue;
-      items.push({ label, value, delta });
+      items.push({ label, value, delta, tone });
     }
     return items.length ? items : null;
   }
@@ -63314,12 +63329,13 @@
     const n = items.length;
     const cols = n <= 4 ? n : (n <= 6 ? 3 : 4);
     const body = items.map((it) => {
-      const tone = classifyMetricDelta(it.delta);
+      const deltaTone = it.tone ? "" : classifyMetricDelta(it.delta);
       const valCls = metricValSizeClass(it.value, cols);
+      const toneAttr = it.tone ? ` data-tone="${it.tone}"` : "";
       const deltaHtml = it.delta
-        ? `<dd class="md-metric-delta${tone ? " " + tone : ""}">${esc(it.delta)}</dd>`
+        ? `<dd class="md-metric-delta${deltaTone ? " " + deltaTone : ""}">${esc(it.delta)}</dd>`
         : "";
-      return `<div class="md-metric"><dt class="md-metric-label">${esc(it.label)}</dt><dd class="md-metric-val${valCls ? " " + valCls : ""}">${esc(it.value)}</dd>${deltaHtml}</div>`;
+      return `<div class="md-metric"${toneAttr}><dt class="md-metric-label">${esc(it.label)}</dt><dd class="md-metric-val${valCls ? " " + valCls : ""}">${esc(it.value)}</dd>${deltaHtml}</div>`;
     }).join("");
     return `<div class="md-metrics" role="region" aria-label="${esc(tx("md.metricsAria", "核心指标"))}" data-cols="${cols}" data-count="${n}"><dl class="md-metrics-grid">${body}</dl></div>`;
   }
@@ -65993,6 +66009,8 @@
   const MD_KBD_RE = /&lt;kbd&gt;((?:(?!&lt;(?:\/?kbd\b|[a-z/!]))[^\n]){1,64})&lt;\/kbd&gt;/gi;
   const MD_BR_RE = /&lt;br[ \t]*(?:\/[ \t]*)?&gt;/gi;
   const MD_MARK_RE = /(?<![A-Za-z0-9_=])==(?![=\s])([^\n]*?(?<![=\s]))==(?![A-Za-z0-9_=])/g;
+  const MD_STATUS_RE = /(?<!!)\[!(ok|warn|danger|info):([^\[\]\n\u0000\u0001]{1,160})\]/gi;
+  const PURE_STATUS_HTML_RE = /^<span class="md-status is-(?:ok|warn|danger|info)">[^<]+<\/span>$/;
   function mdRender(src, opts = null) {
     const blocks = [];
     const mdImgPaths = new Set();
@@ -66161,6 +66179,11 @@
           if (!IMG_EXT.test(resolved)) return keep(alt ? `<a ${fileLinkAttrs(resolved, ep, ep)}${rawAttr}>${alt}</a>` : renderInlineFilePathLink(resolved, ep, false, rawAttr, !parsed.isAbs ? parsed.path : ""));
           mdImgPaths.add(resolved);
           return keep(`<button type="button" class="thumb md-thumb" data-img="${ep}" data-img-alt="${alt}" aria-label="${alt || esc(tx("file.viewImgTip", "查看大图 {name}", { name: resolved.split("/").pop() || tx("lb.image", "图片") }))}"${thumbSingleArAttr(resolved)}><img alt="${alt}" decoding="async" draggable="false"${thumbImgAttrs(resolved, "md-img")}></button>`);
+        })
+        .replace(MD_STATUS_RE, (m, rawTier, innerEsc) => {
+          const rawLabel = unesc(innerEsc).trim();
+          if (!rawLabel || rawLabel.length > 48) return m;
+          return keep(`<span class="md-status is-${rawTier.toLowerCase()}">${esc(rawLabel)}</span>`);
         })
         .replace(/\[([^\]\n]+)\]\((https?:\/\/(?:[^()\s"]|\([^()\s"]*\))+)\)/g, (_, l, u) => {
           const rawU = unesc(u);
@@ -66499,25 +66522,59 @@
             }
             return any;
           });
+          const headPlain = head.map((c) => unesc(c)
+            .replace(/`([^`\n]+)`/g, "$1")
+            .replace(/(?<!!)\[!(?:ok|warn|danger|info):([^\[\]\n]{1,48})\]/gi, (_, lbl) => lbl.trim())
+            .replace(MD_MARK_RE, "$1")
+            .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+            .replace(/<br[ \t]*(?:\/[ \t]*)?>/gi, " ")
+            .replace(/[*_~]+/g, "")
+            .replace(/\s+/g, " ")
+            .trim());
           const headHtml = head.map((c, k) => {
             const isNum = colNumeric[k];
             const al = align[k] || (isNum ? "right" : "");
             return `<th scope="col"${isNum ? ' class="is-num"' : ""}${al ? ` style="text-align:${al}"` : ""}>${inline(c)}</th>`;
           }).join("");
-          const bodyHtml = bodyRows.map((r) => `<tr>${head.map((_, k) => {
-            const val = r[k] || "";
-            const isNum = k > 0 && (colNumeric[k] || isNumericTableCell(val));
-            const al = align[k] || (colNumeric[k] ? "right" : "");
-            const tag = k === 0 ? "th" : "td";
-            const scopeAttr = k === 0 ? ' scope="row"' : "";
-            const cellHtml = inline(val);
-            const hasCode = tag === "td" && cellHtml.includes("<code");
-            const cellCls = isNum && hasCode ? ' class="is-num has-code"' : isNum ? ' class="is-num"' : hasCode ? ' class="has-code"' : "";
-            return `<${tag}${scopeAttr}${cellCls}${al ? ` style="text-align:${al}"` : ""}>${cellHtml}</${tag}>`;
-          }).join("")}</tr>`).join("");
+          let tableHasPrimaryStatus = false;
+          const renderedRows = bodyRows.map((r) => {
+            let primaryStatusCol = -1;
+            const cellsData = head.map((_, k) => {
+              const val = r[k] || "";
+              const isNum = k > 0 && (colNumeric[k] || isNumericTableCell(val));
+              const al = align[k] || (colNumeric[k] ? "right" : "");
+              const tag = k === 0 ? "th" : "td";
+              const cellHtml = inline(val);
+              const hasCode = tag === "td" && cellHtml.includes("<code");
+              const isStatus = tag === "td" && PURE_STATUS_HTML_RE.test(cellHtml.trim());
+              if (isStatus && primaryStatusCol < 0) primaryStatusCol = k;
+              return { val, isNum, al, tag, cellHtml, hasCode, isStatus };
+            });
+            if (primaryStatusCol >= 0) tableHasPrimaryStatus = true;
+            return { cellsData, primaryStatusCol };
+          });
           const rowCount = bodyRows.length, colCount = head.length;
+          const canStackStatus = tableHasPrimaryStatus && colCount >= 2 && colCount <= 5;
+          const bodyHtml = renderedRows.map(({ cellsData, primaryStatusCol }) => {
+            const trCls = canStackStatus && primaryStatusCol < 0 ? ' class="no-primary-status"' : "";
+            const tds = cellsData.map((cell, k) => {
+              const scopeAttr = cell.tag === "th" ? ' scope="row"' : "";
+              const cls = [];
+              if (cell.isNum) cls.push("is-num");
+              if (cell.hasCode) cls.push("has-code");
+              if (cell.isStatus) cls.push("is-status");
+              if (canStackStatus && k === primaryStatusCol) cls.push("is-status-primary");
+              const cellCls = cls.length ? ` class="${cls.join(" ")}"` : "";
+              const lblAttr = canStackStatus && cell.tag === "td" && k !== primaryStatusCol && cell.val.trim() && headPlain[k]
+                ? ` data-label="${esc(headPlain[k])}"`
+                : "";
+              return `<${cell.tag}${scopeAttr}${cellCls}${lblAttr}${cell.al ? ` style="text-align:${cell.al}"` : ""}>${cell.cellHtml}</${cell.tag}>`;
+            }).join("");
+            return `<tr${trCls}>${tds}</tr>`;
+          }).join("");
           const lastNumCls = colNumeric[colCount - 1] ? " is-last-num" : "";
-          const tblHtml = `<div class="md-table-card${lastNumCls}" data-table-card data-cols="${colCount}"><div class="md-float-acts md-table-acts"><button type="button" class="mini-btn" data-copy-table="tsv" aria-label="${esc(tx("md.copyTableTsvAria", "复制表格（TSV）"))}">${ICON_MD_COPY}<span class="md-copy-lbl">${esc(tx("md.copyTableBtn", "复制表格"))}</span></button><button type="button" class="mini-btn" data-copy-table="md" aria-label="${esc(tx("md.copyTableMdAria", "复制 Markdown 表格"))}"><span class="md-copy-lbl">MD</span></button></div><div class="md-table-vp" data-table-vp><div class="md-table" tabindex="0" role="region" aria-label="${esc(tx("md.tableAria", "数据表格（{rows} 行 × {cols} 列）", { rows: rowCount, cols: colCount }))}"><table><thead><tr>${headHtml}</tr></thead><tbody>${bodyHtml}</tbody></table></div></div></div>`;
+          const stackCls = canStackStatus ? " has-status-stack" : "";
+          const tblHtml = `<div class="md-table-card${lastNumCls}${stackCls}" data-table-card data-cols="${colCount}"><div class="md-float-acts md-table-acts"><button type="button" class="mini-btn" data-copy-table="tsv" aria-label="${esc(tx("md.copyTableTsvAria", "复制表格（TSV）"))}">${ICON_MD_COPY}<span class="md-copy-lbl">${esc(tx("md.copyTableBtn", "复制表格"))}</span></button><button type="button" class="mini-btn" data-copy-table="md" aria-label="${esc(tx("md.copyTableMdAria", "复制 Markdown 表格"))}"><span class="md-copy-lbl">MD</span></button></div><div class="md-table-vp" data-table-vp><div class="md-table" tabindex="0" role="region" aria-label="${esc(tx("md.tableAria", "数据表格（{rows} 行 × {cols} 列）", { rows: rowCount, cols: colCount }))}"><table><thead><tr>${headHtml}</tr></thead><tbody>${bodyHtml}</tbody></table></div></div></div>`;
           if (tblOwner >= 0) attachListBlock(tblOwner, { type: "html", html: tblHtml });
           else out.push(tblHtml);
           continue;
@@ -66948,6 +67005,7 @@
       return false;
     }
     curCard.classList.toggle("is-last-num", nextCard.classList.contains("is-last-num"));
+    curCard.classList.toggle("has-status-stack", nextCard.classList.contains("has-status-stack"));
     const curTblBox = curCard.querySelector?.(".md-table");
     const nextTblBox = nextCard.querySelector?.(".md-table");
     if (curTblBox && nextTblBox) {
@@ -66990,6 +67048,9 @@
           }
           if (String(cc.tagName || "").toUpperCase() === String(nc.tagName || "").toUpperCase()) {
             cc.className = nc.className;
+            const nLabel = nc.getAttribute?.("data-label");
+            if (nLabel) cc.setAttribute?.("data-label", nLabel);
+            else cc.removeAttribute?.("data-label");
             const nStyle = nc.getAttribute?.("style") || "";
             if (nStyle) cc.setAttribute?.("style", nStyle);
             else cc.removeAttribute?.("style");
@@ -67000,6 +67061,7 @@
             cc.replaceWith?.(nc);
           }
         }
+        cRow.className = nRow.className;
         cRow._rawOuterHtml = nRow.outerHTML;
         startRow = rPrefix + 1;
       }
@@ -68942,6 +69004,7 @@
   const plainLine = (t) => (t || "").split("\n").map((l) => l.replace(/^\s*(?:[-*+]|\d+\.|#+|>)\s+/, "").replace(/^\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*/i, "").replace(/<\/?(?:details(?:\s+open(?:\s*=\s*(?:"(?:open)?"|'(?:open)?'|open))?)?|summary)>/gi, " ").replace(/(?<!\\)<br[ \t]*(?:\/[ \t]*)?>/gi, " ").replace(/^\[[ xX~*!]\]\s+/, "").trim()).filter(Boolean).join(" ")
     .replace(/\\([!"#$%&'()*+,\-.\/:;<=>?@\[\\\]^_`{|}~])/g, "$1")
     .replace(/<kbd>([^<\n]{1,64})<\/kbd>/gi, "$1")
+    .replace(/(?<!!)\[!(?:ok|warn|danger|info):([^\[\]\n]{1,48})\]/gi, (_, lbl) => lbl.trim())
     .replace(MD_MARK_RE, "$1")
     .replace(/\*\*|__|~~|`/g, "").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
     .replace(/[ \t]{2,}/g, " ");

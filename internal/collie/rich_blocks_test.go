@@ -58,19 +58,24 @@ const demoCssSrc = fs.readFileSync(path.join(root, "docs/demo/app.css"), "utf8")
   assert.ok(cssSrc.includes(":is(.msg, .td-text, .mem-body, .fv-md, .rv-md) ul.md-task-list"), "task list CSS must apply across main chat, thread drawer, notes, file viewer, and reader view");
   assert.ok(cssSrc.includes(".md-task-box .md-task-svg") && cssSrc.includes(".md-task-item.is-done .md-task-text { color: var(--fg); opacity: .62; text-decoration: none; }"), "completed task items must gently dim opacity without harsh strikethrough");
 
-  // Keycap <kbd> and soft <mark> highlight in light, system-dark, explicit-dark, user bubble, and forced-colors
+  // Keycap <kbd>, 4-tier semantic status badges, and soft <mark> highlight in light, system-dark, explicit-dark, user bubble, and forced-colors
+  assert.ok(cssSrc.includes("--sem-ok-dot:") && cssSrc.includes("--sem-warn-dot:") && cssSrc.includes("--sem-danger-dot:") && cssSrc.includes("--sem-info-dot:") && cssSrc.includes("--sem-step-active:") && cssSrc.includes("--sem-mark-bg:"), "tokens CSS must define all 5% semantic micro-color tokens");
+  assert.ok(richCss.includes(".md-metric[data-tone]::before") && richCss.includes('.md-metric[data-tone="ok"]') && richCss.includes('.md-metric[data-tone="warn"]') && richCss.includes('.md-metric[data-tone="danger"]'), "metrics must style 2px semantic left bar and muted delta color");
+  assert.ok(richCss.includes(".md-step.is-done .md-step-node {\n  background: var(--sem-ok-bg);") && richCss.includes(".md-step.is-active .md-step-node {\n  background: var(--sem-step-active-bg);"), "steps must use sage done node and amber active frontier pulse");
+  assert.ok(richCss.includes(".md-status.is-ok") && richCss.includes(".md-status.is-warn") && richCss.includes(".md-status.is-danger") && richCss.includes(".md-status.is-info"), "CSS must style all 4 semantic status micro-badge tiers");
+  assert.ok(cssSrc.includes(".md-table-card.has-status-stack { container-type: inline-size; }") && cssSrc.includes("@container (max-width: 430px)"), "status-bearing tables must stack cleanly on narrow viewports/containers without horizontal overflow");
   assert.ok(richCss.includes("kbd.md-kbd") && richCss.includes("mark.md-mark"), "CSS must style kbd.md-kbd and mark.md-mark");
   assert.ok(richCss.includes(':root[data-theme="dark"] :is(.msg, .td-text, .mem-body, .fv-md, .rv-md) kbd.md-kbd'), "kbd must support explicit dark theme");
   assert.ok(richCss.includes(':root[data-theme="dark"] :is(.msg, .td-text, .mem-body, .fv-md, .rv-md) mark.md-mark'), "mark must support explicit dark theme");
-  assert.ok(richCss.includes(".msg.user kbd.md-kbd") && richCss.includes(".msg.user mark.md-mark"), "kbd and mark must adapt inside dark user bubbles");
-  assert.ok(richCss.includes("@media (forced-colors: active)") && richCss.includes("background-color: Mark; color: MarkText;"), "rich blocks must support forced-colors mode");
+  assert.ok(richCss.includes(".msg.user kbd.md-kbd") && richCss.includes(".msg.user mark.md-mark") && richCss.includes(".msg.user .md-status"), "kbd, mark, and status badge must adapt inside dark user bubbles");
+  assert.ok(richCss.includes("@media (forced-colors: active)") && richCss.includes("background-color: Mark; color: MarkText;") && richCss.includes(".md-metric[data-tone]::before { background: Highlight; }"), "rich blocks must support forced-colors mode");
 
   // Entry micro-motion skips blur on .md-metrics and .md-steps
   assert.ok(cssSrc.includes(".rv-card, .md-metrics, .md-steps,"), "entry blur animation must skip .md-metrics and .md-steps");
 
   // Demo sync
-  assert.ok(demoCssSrc.includes(".md-metrics {") && demoCssSrc.includes("a.url.entity-pill"), "docs/demo/app.css must be synced with web/app.css");
-  assert.ok(demoAppSrc.includes("renderMetricsBlock") && demoAppSrc.includes("renderStepsBlock") && demoAppSrc.includes("parseGitEntityUrl"), "docs/demo/app.js must be synced with web/app.js");
+  assert.ok(demoCssSrc.includes(".md-metrics {") && demoCssSrc.includes("a.url.entity-pill") && demoCssSrc.includes("--sem-info-dot:") && demoCssSrc.includes(".md-status.is-info"), "docs/demo/app.css must be synced with web/app.css");
+  assert.ok(demoAppSrc.includes("renderMetricsBlock") && demoAppSrc.includes("renderStepsBlock") && demoAppSrc.includes("parseGitEntityUrl") && demoAppSrc.includes("MD_STATUS_RE"), "docs/demo/app.js must be synced with web/app.js");
 }
 
 // ─── 2. Load web/app.js renderer in isolated Node VM ───
@@ -117,7 +122,7 @@ const marker = "  boot();\n})();";
 assert.ok(appSrc.includes(marker), "expected boot() tail in web/app.js");
 const instrumented = appSrc.replace(
   marker,
-  "  globalThis.__rb = { mdRender, plainLine, parseUserParts, userText, parseMetricsBlock, parseStepsBlock, parseGitEntityUrl, parseFileLineRef };\n})();"
+  "  globalThis.__rb = { mdRender, plainLine, citeEntrySummary, parseUserParts, userText, parseMetricsBlock, parseStepsBlock, parseGitEntityUrl, parseFileLineRef };\n})();"
 );
 vm.runInNewContext(instrumented, ctx, { filename: "web/app.js" });
 const R = ctx.__rb;
@@ -156,9 +161,36 @@ const bt4 = bt.repeat(4);
   assert.ok(!badMetrics.includes('class="md-metrics"') && /class="md-code(?:\s|")/.test(badMetrics), "unparseable metrics falls back to code block");
 
   // XSS inside metrics is strictly escaped
-  const xssMetrics = R.mdRender(bt3 + 'metrics\n<script>alert(1)</script> | <img src=x onerror=alert(2)> | +<svg onload=alert(3)>\n' + bt3);
-  assert.ok(xssMetrics.includes('class="md-metrics"'), "renders safely");
+  const xssMetrics = R.mdRender(bt3 + 'metrics\n<script>alert(1)</script> | <img src=x onerror=alert(2)> | +<svg onload=alert(3)> | danger\n' + bt3);
+  assert.ok(xssMetrics.includes('class="md-metrics"') && xssMetrics.includes('data-tone="danger"'), "renders safely with tone");
   assert.ok(!/<script\b|<img\b|<svg\b/i.test(xssMetrics), "metrics must escape all raw HTML tags: " + xssMetrics);
+
+  // Explicit 4th-segment semantic tones (ok / warn / danger) + backward compatibility
+  const semMetrics = R.mdRender([
+    bt3 + "metrics",
+    "单测通过率 | 99.8% | +0.4% · 1,428 / 1,431 | ok",
+    "端到端构建 | 4m 18s | +34s · 接近 5m 预算 | warn",
+    "发布阻塞项 | 1 项 | arm64 签名超时 | DANGER",
+    "产物包体积 | 14.2 MB | -180 KB · gzip 后",
+    bt3,
+  ].join("\n"));
+  assert.ok(semMetrics.includes('<div class="md-metric" data-tone="ok"><dt class="md-metric-label">单测通过率</dt><dd class="md-metric-val">99.8%</dd><dd class="md-metric-delta">+0.4% · 1,428 / 1,431</dd></div>'), "4th segment |ok emits data-tone=ok and strips suffix");
+  assert.ok(semMetrics.includes('<div class="md-metric" data-tone="warn"><dt class="md-metric-label">端到端构建</dt><dd class="md-metric-val">4m 18s</dd><dd class="md-metric-delta">+34s · 接近 5m 预算</dd></div>'), "4th segment |warn takes precedence over + delta auto-pos");
+  assert.ok(semMetrics.includes('<div class="md-metric" data-tone="danger"><dt class="md-metric-label">发布阻塞项</dt><dd class="md-metric-val">1 项</dd><dd class="md-metric-delta">arm64 签名超时</dd></div>'), "4th segment |DANGER normalizes to lowercase danger");
+  assert.ok(semMetrics.includes('<div class="md-metric"><dt class="md-metric-label">产物包体积</dt><dd class="md-metric-val">14.2 MB</dd><dd class="md-metric-delta is-neg">-180 KB · gzip 后</dd></div>'), "3-segment neutral item stays backward-compatible without data-tone");
+  assert.ok(!semMetrics.includes("· ok") && !semMetrics.includes("· warn") && !semMetrics.includes("· DANGER"), "semantic tone token never leaks into rendered delta");
+
+  // 4-segment edge cases: empty 3rd seg, 3-segment literal 'ok', unknown 4th segment
+  const edgeMetrics = R.mdRender([
+    bt3 + "metrics",
+    "阻塞项 | 1 项 | | danger",
+    "状态 | 正常 | ok",
+    "延迟 | 42 ms | P99 | custom",
+    bt3,
+  ].join("\n"));
+  assert.ok(edgeMetrics.includes('<div class="md-metric" data-tone="danger"><dt class="md-metric-label">阻塞项</dt><dd class="md-metric-val">1 项</dd></div>'), "empty 3rd segment + 4th |danger keeps data-tone without empty delta");
+  assert.ok(edgeMetrics.includes('<div class="md-metric"><dt class="md-metric-label">状态</dt><dd class="md-metric-val">正常</dd><dd class="md-metric-delta">ok</dd></div>'), "3-segment literal 'ok' remains plain subtext for backward compatibility");
+  assert.ok(edgeMetrics.includes('<div class="md-metric"><dt class="md-metric-label">延迟</dt><dd class="md-metric-val">42 ms</dd><dd class="md-metric-delta">P99 · custom</dd></div>'), "unknown 4th token stays part of delta without data-tone");
 }
 
 // ─── 4. Stepper Timeline (steps fence) ───
@@ -307,9 +339,78 @@ const bt4 = bt.repeat(4);
   assert.ok(!R.mdRender('<kbd onclick="alert(1)">Esc</kbd>').includes("<kbd"), "attribute-bearing <kbd> must stay escaped text");
   assert.ok(!R.mdRender('<kbd><script>alert(1)</script></kbd>').includes("<kbd"), "nested HTML inside <kbd> must stay escaped text");
 
-  // plainLine cleans new syntax for quote previews without breaking existing escapes
+  // plainLine & citeEntrySummary clean new syntax for quote/cite previews without breaking existing escapes
   assert.equal(R.plainLine("按 <kbd>⌘K</kbd> 看 ==重点== 约合 \\$9.99"), "按 ⌘K 看 重点 约合 $9.99");
   assert.equal(R.plainLine("[~] 正在部署 | 灰度中"), "正在部署 | 灰度中");
+  assert.equal(R.plainLine("链路 [!ok:通过]，门禁 [!danger:风险]，预热 [!info:进行中]"), "链路 通过，门禁 风险，预热 进行中");
+  assert.equal(R.citeEntrySummary("主干 [!ok:通过]，==核心句== [!warn:关注延迟]"), "主干 通过，核心句 关注延迟");
+}
+
+// ─── 8. 4-Tier Semantic Status Micro-Badges ([!ok|warn|danger|info:label]) + Stacked Status Tables + XSS & Code Guards ───
+{
+  const prose = R.mdRender("主干 [!ok:通过]，网关 [!warn:提醒]，签名 [!danger:风险]，预热 [!info:进行中]，大写 [!OK: 已验证 ]，保留非四档 [!purple:紫字] 与空标 [!ok:] 与 [!ok:   ]。");
+  assert.ok(prose.includes('<span class="md-status is-ok">通过</span>'), "renders ok badge");
+  assert.ok(prose.includes('<span class="md-status is-warn">提醒</span>'), "renders warn badge");
+  assert.ok(prose.includes('<span class="md-status is-danger">风险</span>'), "renders danger badge");
+  assert.ok(prose.includes('<span class="md-status is-info">进行中</span>'), "renders info badge");
+  assert.ok(prose.includes('<span class="md-status is-ok">已验证</span>'), "case-insensitive tier + trims spaces");
+  assert.ok(prose.includes("[!purple:紫字]") && !prose.includes("is-purple"), "arbitrary non-4-tier colors must NOT render");
+  assert.ok(prose.includes("[!ok:]") && prose.includes("[!ok:   ]"), "empty badge labels stay literal text");
+
+  // Protected inside fenced code blocks, inline backtick code spans, math, escapes, and image alt
+  const protectedBadges = R.mdRender([
+    bt3 + "md",
+    "[!ok:代码块内不解析] [!danger:保持原样]",
+    bt3,
+    "",
+    "行内 " + bt + "[!ok:行内代码]" + bt + "，数学 $[!warn:x]$，转义 \\[!danger:已转义]，图片 ![!info:截图](https://example.com/a.png)。",
+  ].join("\n"));
+  assert.ok(!protectedBadges.includes('class="md-status'), "code blocks, inline code, math, escapes, and image alt must NEVER emit .md-status: " + protectedBadges);
+  assert.ok(protectedBadges.includes("<code>[!ok:行内代码]</code>"), "inline code badge text preserved verbatim");
+
+  // Strict XSS neutralization inside status badges
+  const badgeXss = [
+    "[!ok:<script>alert(1)</script>]",
+    "[!danger:<img src=x onerror=alert(2)>]",
+    '[!warn:" onmouseover="alert(3)]',
+    "[!info:x](javascript:alert(4))",
+  ];
+  for (const payload of badgeXss) {
+    const out = R.mdRender(payload);
+    assert.ok(!/<script\b|<img\b|<a\b/i.test(out), "XSS tag blocked in status badge for " + payload + " -> " + out);
+    assert.ok(!/<[^>]*\bon(?:click|mouseover|error|load)\s*=/i.test(out), "XSS event attr blocked in status badge for " + payload + " -> " + out);
+    assert.ok(!/href="javascript:/i.test(out), "javascript href blocked for " + payload + " -> " + out);
+  }
+  const escapedBadge = R.mdRender("[!ok:<b>粗体</b>]");
+  assert.ok(escapedBadge.includes('<span class="md-status is-ok">&lt;b&gt;粗体&lt;/b&gt;</span>'), "HTML inside status badge is strictly escaped");
+
+  // Works inside steps, callouts, and ==highlight==
+  const nested = R.mdRender([
+    "> [!WARNING] 巡检提醒",
+    "> ==[!danger:arm64 补签阻塞]== 需切换备用节点。",
+    "",
+    bt3 + "steps",
+    "[~] 灰度放量 | 节点状态 [!info:进行中]",
+    bt3,
+  ].join("\n"));
+  assert.ok(nested.includes('<mark class="md-mark"><span class="md-status is-danger">arm64 补签阻塞</span></mark>'), "status badge works inside ==highlight== and callout");
+  assert.ok(nested.includes('<span class="md-status is-info">进行中</span>'), "status badge works inside steps note");
+
+  // Status-bearing table emits has-status-stack + is-status-primary + data-label, while plain tables stay untouched
+  const statusTbl = R.mdRender([
+    "| 检查项 | 观测结果 | 状态 | 建议动作 |",
+    "| --- | --- | --- | --- |",
+    "| PR #418 连接池重构 | 2/2 Approve | [!ok:通过] | 可合入 |",
+    "| 边缘缓存预热 | 18 / 24 同步中 | [!info:进行中] | 约 4 min 收口 |",
+    "| 备注行 | 仅文字 | 无微标 | 保持观察 |",
+  ].join("\n"));
+  assert.ok(statusTbl.includes('class="md-table-card has-status-stack" data-table-card data-cols="4"'), "status table gets has-status-stack class");
+  assert.ok(statusTbl.includes('<td class="is-status is-status-primary"><span class="md-status is-ok">通过</span></td>'), "primary status cell marked is-status-primary without redundant data-label");
+  assert.ok(statusTbl.includes('<td data-label="观测结果">2/2 Approve</td>') && statusTbl.includes('<td data-label="建议动作">可合入</td>'), "non-status cells receive data-label from headers");
+  assert.ok(statusTbl.includes('<tr class="no-primary-status"><th scope="row">备注行</th>'), "row without status badge in stacked table marks no-primary-status");
+
+  const plainTbl = R.mdRender("| 列A | 列B |\n| --- | --- |\n| 1 | 2 |");
+  assert.ok(!plainTbl.includes("has-status-stack") && !plainTbl.includes("data-label="), "plain table without status badges stays 100% unchanged");
 }
 
 console.log("ALL_RICH_BLOCKS_TESTS_PASSED");
@@ -320,5 +421,14 @@ console.log("ALL_RICH_BLOCKS_TESTS_PASSED");
 	}
 	if !strings.Contains(string(out), "ALL_RICH_BLOCKS_TESTS_PASSED") {
 		t.Fatalf("unexpected test output:\n%s", string(out))
+	}
+	for _, want := range []string{
+		"Label|Val[|Sub[|ok|warn|danger]]",
+		"[!ok|warn|danger|info:label]",
+		"==highlight==",
+	} {
+		if !strings.Contains(replyUsageText, want) {
+			t.Fatalf("replyUsageText missing concise rich syntax note %q:\n%s", want, replyUsageText)
+		}
 	}
 }

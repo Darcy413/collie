@@ -201,6 +201,7 @@
       return false;
     }
     curCard.classList.toggle("is-last-num", nextCard.classList.contains("is-last-num"));
+    curCard.classList.toggle("has-status-stack", nextCard.classList.contains("has-status-stack"));
     const curTblBox = curCard.querySelector?.(".md-table");
     const nextTblBox = nextCard.querySelector?.(".md-table");
     if (curTblBox && nextTblBox) {
@@ -243,6 +244,9 @@
           }
           if (String(cc.tagName || "").toUpperCase() === String(nc.tagName || "").toUpperCase()) {
             cc.className = nc.className;
+            const nLabel = nc.getAttribute?.("data-label");
+            if (nLabel) cc.setAttribute?.("data-label", nLabel);
+            else cc.removeAttribute?.("data-label");
             const nStyle = nc.getAttribute?.("style") || "";
             if (nStyle) cc.setAttribute?.("style", nStyle);
             else cc.removeAttribute?.("style");
@@ -253,6 +257,7 @@
             cc.replaceWith?.(nc);
           }
         }
+        cRow.className = nRow.className;
         cRow._rawOuterHtml = nRow.outerHTML;
         startRow = rPrefix + 1;
       }
