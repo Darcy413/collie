@@ -213,7 +213,6 @@ func TestFeishuGroupAdjacentSameSenderFiles(t *testing.T) {
 			},
 			Message: &larkim.EventMessage{
 				MessageId:   strPtr("om_adj_trigger"),
-				ParentId:    strPtr("om_quoted_file"),
 				ChatId:      strPtr("oc_grp_adj"),
 				ChatType:    strPtr("group"),
 				MessageType: strPtr("text"),
@@ -232,18 +231,18 @@ func TestFeishuGroupAdjacentSameSenderFiles(t *testing.T) {
 	paths := extractAttachmentPaths(got)
 	joined := strings.Join(paths, "\n")
 
-	for _, want := range []string{"quoted.md", "a2.md", "a3.md", "a4.md"} {
+	for _, want := range []string{"quoted.md", "a3.md", "a4.md"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("expected attachment %s in %v\nfull text:\n%s", want, paths, got)
 		}
 	}
-	for _, forbid := range []string{"old.md", "other.md", "a1.md"} {
+	for _, forbid := range []string{"old.md", "other.md", "a1.md", "a2.md"} {
 		if strings.Contains(joined, forbid) {
 			t.Fatalf("forbidden attachment %s must NOT be downloaded, got %v", forbid, paths)
 		}
 	}
-	if len(paths) != 4 {
-		t.Fatalf("expected 4 unique attachments (1 quoted + 3 adjacent), got %d: %v", len(paths), paths)
+	if len(paths) != 3 {
+		t.Fatalf("expected 3 unique adjacent attachments (capped), got %d: %v", len(paths), paths)
 	}
 	for _, p := range paths {
 		if _, err := os.Stat(p); err != nil {
@@ -385,5 +384,186 @@ func TestFeishuDownloadResourceRealJSONNotMisclassified(t *testing.T) {
 		t.Fatal("expected real Feishu API error JSON to fail")
 	} else if !strings.Contains(err.Error(), "234001") {
 		t.Fatalf("expected error code 234001, got: %v", err)
+	}
+}
+
+func TestFeishuGroupBareMentionAfterFileAndQuoteNoAutoFetch(t *testing.T) {
+	_, sp, fa, ff, sink := setupFeishuTestHarness(t)
+	sp.integrations.humanBurst = 20
+	ctx := context.Background()
+
+	fa.mu.Lock()
+	fa.activeCfg.GroupMentionOnly = true
+	fa.activeCfg.FeedbackChatIDs = []string{"oc_fb_bare"}
+	fa.mu.Unlock()
+
+	baseTS := time.Date(2026, 12, 20, 10, 30, 0, 0, time.UTC).UnixMilli()
+	mkFileItem := func(id, senderID, fileKey, fileName string, offsetSec int64) map[string]any {
+		return map[string]any{
+			"message_id":  id,
+			"msg_type":    "file",
+			"create_time": strconv.FormatInt(baseTS+offsetSec*1000, 10),
+			"sender": map[string]any{
+				"id":          senderID,
+				"id_type":     "open_id",
+				"sender_type": "user",
+			},
+			"body": map[string]any{
+				"content": fmt.Sprintf(`{"file_key":%q,"file_name":%q}`, fileKey, fileName),
+			},
+		}
+	}
+
+	ff.mu.Lock()
+	ff.resources["fk_bare_doc"] = fakeFeishuResource{Data: []byte("# bare md\n"), FileName: "notes.md"}
+	ff.resources["fk_bare_fb"] = fakeFeishuResource{Data: []byte("# fb bare md\n"), FileName: "fb.md"}
+	ff.messages["om_plain_parent"] = fakeFeishuMessage{
+		MessageID: "om_plain_parent",
+		MsgType:   "text",
+		Content:   `{"text":"只是普通文本引用"}`,
+	}
+	ff.chatHistory["oc_grp_bare"] = fakeFeishuChatHistory{
+		Items: []map[string]any{
+			mkFileItem("om_bare_md", "ou_allowed_owner", "fk_bare_doc", "notes.md", -10),
+		},
+	}
+	ff.chatHistory["oc_grp_empty"] = fakeFeishuChatHistory{
+		Items: []map[string]any{},
+	}
+	ff.chatHistory["oc_fb_bare"] = fakeFeishuChatHistory{
+		Items: []map[string]any{
+			mkFileItem("om_fb_md", "ou_member_external", "fk_bare_fb", "fb.md", -10),
+		},
+	}
+	ff.mu.Unlock()
+
+	// 1) Normal group: bare @Collie (empty text after stripping mention) right after notes.md
+	// must auto-download notes.md and deliver it instead of dropping.
+	before := len(sp.st.Entries)
+	evBare := &larkim.P2MessageReceiveV1{
+		EventV2Base: &larkevent.EventV2Base{Header: &larkevent.EventHeader{EventID: "evt_bare_md"}},
+		Event: &larkim.P2MessageReceiveV1Data{
+			Sender: &larkim.EventSender{
+				SenderType: strPtr("user"),
+				SenderId:   &larkim.UserId{OpenId: strPtr("ou_allowed_owner")},
+			},
+			Message: &larkim.EventMessage{
+				MessageId:   strPtr("om_bare_at"),
+				ChatId:      strPtr("oc_grp_bare"),
+				ChatType:    strPtr("group"),
+				MessageType: strPtr("text"),
+				CreateTime:  strPtr(strconv.FormatInt(baseTS, 10)),
+				Content:     strPtr(`{"text":"@_user_1"}`),
+				Mentions: []*larkim.MentionEvent{
+					{Key: strPtr("@_user_1"), Id: &larkim.UserId{OpenId: strPtr("ou_bot_collie")}, Name: strPtr("Collie")},
+				},
+			},
+		},
+	}
+	if err := fa.handleMessageReceive(ctx, evBare, sink); err != nil {
+		t.Fatalf("handleMessageReceive bare @ after md: %v", err)
+	}
+	if len(sp.st.Entries) != before+1 {
+		t.Fatalf("expected bare @Collie after notes.md to be delivered, entries %d -> %d", before, len(sp.st.Entries))
+	}
+	gotBare := sp.st.Entries[len(sp.st.Entries)-1].Text
+	barePaths := extractAttachmentPaths(gotBare)
+	if len(barePaths) != 1 || !strings.Contains(barePaths[0], "notes.md") {
+		t.Fatalf("expected notes.md attachment on bare @Collie, got:\n%s", gotBare)
+	}
+	if _, err := os.Stat(barePaths[0]); err != nil {
+		t.Fatalf("expected downloaded notes.md at %s: %v", barePaths[0], err)
+	}
+
+	// 2) Normal group: bare @Collie with NO adjacent file must still be dropped silently.
+	beforeEmpty := len(sp.st.Entries)
+	evEmpty := &larkim.P2MessageReceiveV1{
+		EventV2Base: &larkevent.EventV2Base{Header: &larkevent.EventHeader{EventID: "evt_bare_empty"}},
+		Event: &larkim.P2MessageReceiveV1Data{
+			Sender: &larkim.EventSender{
+				SenderType: strPtr("user"),
+				SenderId:   &larkim.UserId{OpenId: strPtr("ou_allowed_owner")},
+			},
+			Message: &larkim.EventMessage{
+				MessageId:   strPtr("om_bare_empty"),
+				ChatId:      strPtr("oc_grp_empty"),
+				ChatType:    strPtr("group"),
+				MessageType: strPtr("text"),
+				CreateTime:  strPtr(strconv.FormatInt(baseTS, 10)),
+				Content:     strPtr(`{"text":"@_user_1"}`),
+				Mentions: []*larkim.MentionEvent{
+					{Key: strPtr("@_user_1"), Id: &larkim.UserId{OpenId: strPtr("ou_bot_collie")}, Name: strPtr("Collie")},
+				},
+			},
+		},
+	}
+	if err := fa.handleMessageReceive(ctx, evEmpty, sink); err != nil {
+		t.Fatalf("handleMessageReceive bare empty: %v", err)
+	}
+	if len(sp.st.Entries) != beforeEmpty {
+		t.Fatalf("expected bare @Collie with no adjacent file to be dropped, entries %d -> %d", beforeEmpty, len(sp.st.Entries))
+	}
+
+	// 3) Normal group: explicit parentID quoting plain text must NOT auto-fetch adjacent notes.md.
+	evQuoteText := &larkim.P2MessageReceiveV1{
+		EventV2Base: &larkevent.EventV2Base{Header: &larkevent.EventHeader{EventID: "evt_quote_text_no_adj"}},
+		Event: &larkim.P2MessageReceiveV1Data{
+			Sender: &larkim.EventSender{
+				SenderType: strPtr("user"),
+				SenderId:   &larkim.UserId{OpenId: strPtr("ou_allowed_owner")},
+			},
+			Message: &larkim.EventMessage{
+				MessageId:   strPtr("om_quote_text_1"),
+				ParentId:    strPtr("om_plain_parent"),
+				ChatId:      strPtr("oc_grp_bare"),
+				ChatType:    strPtr("group"),
+				MessageType: strPtr("text"),
+				CreateTime:  strPtr(strconv.FormatInt(baseTS, 10)),
+				Content:     strPtr(`{"text":"@_user_1 回复这条文字"}`),
+				Mentions: []*larkim.MentionEvent{
+					{Key: strPtr("@_user_1"), Id: &larkim.UserId{OpenId: strPtr("ou_bot_collie")}, Name: strPtr("Collie")},
+				},
+			},
+		},
+	}
+	if err := fa.handleMessageReceive(ctx, evQuoteText, sink); err != nil {
+		t.Fatalf("handleMessageReceive quote plain text: %v", err)
+	}
+	gotQT := sp.st.Entries[len(sp.st.Entries)-1].Text
+	if paths := extractAttachmentPaths(gotQT); len(paths) != 0 {
+		t.Fatalf("expected NO auto-fetched attachment when parentID is set, got %v\ntext:\n%s", paths, gotQT)
+	}
+
+	// 4) Feedback group: bare @Collie after fb.md must also auto-download fb.md and emit trigger.
+	beforeTrig := len(sp.st.Triggers)
+	evFBBare := &larkim.P2MessageReceiveV1{
+		EventV2Base: &larkevent.EventV2Base{Header: &larkevent.EventHeader{EventID: "evt_fb_bare_md"}},
+		Event: &larkim.P2MessageReceiveV1Data{
+			Sender: &larkim.EventSender{
+				SenderType: strPtr("user"),
+				SenderId:   &larkim.UserId{OpenId: strPtr("ou_member_external")},
+			},
+			Message: &larkim.EventMessage{
+				MessageId:   strPtr("om_fb_bare_at"),
+				ChatId:      strPtr("oc_fb_bare"),
+				ChatType:    strPtr("group"),
+				MessageType: strPtr("text"),
+				CreateTime:  strPtr(strconv.FormatInt(baseTS, 10)),
+				Content:     strPtr(`{"text":"@_user_1"}`),
+				Mentions: []*larkim.MentionEvent{
+					{Key: strPtr("@_user_1"), Id: &larkim.UserId{OpenId: strPtr("ou_bot_collie")}, Name: strPtr("Collie")},
+				},
+			},
+		},
+	}
+	if err := fa.handleMessageReceive(ctx, evFBBare, sink); err != nil {
+		t.Fatalf("handleMessageReceive feedback bare @: %v", err)
+	}
+	if len(sp.st.Triggers) != beforeTrig+1 {
+		t.Fatalf("expected feedback bare @Collie after fb.md to emit trigger, count %d -> %d", beforeTrig, len(sp.st.Triggers))
+	}
+	lastTrig := sp.st.Triggers[len(sp.st.Triggers)-1]
+	if !strings.Contains(lastTrig.Text, "fb.md") {
+		t.Fatalf("expected fb.md attachment in feedback trigger, got:\n%s", lastTrig.Text)
 	}
 }

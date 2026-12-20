@@ -322,7 +322,8 @@ func (f *FeishuAdapter) handleMessageReceive(ctx context.Context, event *larkim.
 			quote = f.fetchQuotedParentWithOptions(ctx, client, parentID, senderOpenID, true)
 		}
 		text := strings.TrimSpace(composeFeishuInboundText(mainText, mainPaths, quote))
-		if text == "" {
+		canAutoFetch := botMentioned && parentID == ""
+		if text == "" && !canAutoFetch {
 			return nil
 		}
 		var skipIDs []string
@@ -330,7 +331,7 @@ func (f *FeishuAdapter) handleMessageReceive(ctx context.Context, event *larkim.
 			skipIDs = append(skipIDs, parentID)
 		}
 		autoFetchSender := ""
-		if botMentioned {
+		if canAutoFetch {
 			autoFetchSender = senderOpenID
 		}
 		ctxRes := f.fetchGroupRecentContextWithFiles(ctx, client, feishuGroupCtxOptions{
@@ -345,6 +346,9 @@ func (f *FeishuAdapter) handleMessageReceive(ctx context.Context, event *larkim.
 		groupCtx := ctxRes.contextText
 		if len(ctxRes.filePaths) > 0 {
 			text = appendFeishuAttachments(text, ctxRes.filePaths)
+		}
+		if text == "" {
+			return nil
 		}
 		senderLabel, senderFrom, senderName := f.resolveSenderIdentity(ctx, client, senderOpenID)
 		f.recordFeedbackEvent(time.Now())
@@ -485,7 +489,8 @@ func (f *FeishuAdapter) handleMessageReceive(ctx context.Context, event *larkim.
 		text = composeFeishuInboundText(mainText, mainPaths, nil)
 	}
 	text = strings.TrimSpace(text)
-	if text == "" {
+	canAutoFetch := chatType == "group" && botMentioned && parentID == ""
+	if text == "" && !canAutoFetch {
 		return nil
 	}
 	// For group chat inbound, attach recent group/thread context via
@@ -499,7 +504,7 @@ func (f *FeishuAdapter) handleMessageReceive(ctx context.Context, event *larkim.
 			skipIDs = append(skipIDs, parentID)
 		}
 		autoFetchSender := ""
-		if botMentioned {
+		if canAutoFetch {
 			autoFetchSender = senderOpenID
 		}
 		ctxRes := f.fetchGroupRecentContextWithFiles(ctx, client, feishuGroupCtxOptions{
@@ -515,6 +520,9 @@ func (f *FeishuAdapter) handleMessageReceive(ctx context.Context, event *larkim.
 		if len(ctxRes.filePaths) > 0 {
 			text = appendFeishuAttachments(text, ctxRes.filePaths)
 		}
+	}
+	if text == "" {
+		return nil
 	}
 
 	route := feishuRoute{
