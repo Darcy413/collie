@@ -763,9 +763,21 @@ func TestPeerInboundValidationRateLimitAndRedirectBlock(t *testing.T) {
 
 func TestPeerCLIAndRouterDoc(t *testing.T) {
 	t.Parallel()
-	// parsePeerSend must reject without --confirm.
-	if _, _, err := parsePeerSend([]string{"--to", "sam", "hello"}, strings.NewReader(""), true); err == nil {
-		t.Fatalf("parsePeerSend must fail without --confirm")
+	// parsePeerSend defers approval enforcement to Hub server SendToPeer (fail-closed for non-auto-send peers)
+	// and supports positional <peer_id> fallback alongside --to.
+	pidNoConf, bodyNoConf, err := parsePeerSend([]string{"--to", "sam", "hello"}, strings.NewReader(""), true)
+	if err != nil {
+		t.Fatalf("parsePeerSend without --confirm should defer to server check: %v", err)
+	}
+	if pidNoConf != "sam" || bodyNoConf["body"] != "hello" || bodyNoConf["confirm"] != true || bodyNoConf["approval_token"] != nil {
+		t.Fatalf("unexpected parsePeerSend without --confirm payload: pid=%q body=%+v", pidNoConf, bodyNoConf)
+	}
+	pidPos, bodyPos, err := parsePeerSend([]string{"sam", "hello", "world"}, strings.NewReader(""), true)
+	if err != nil {
+		t.Fatalf("parsePeerSend positional peer_id: %v", err)
+	}
+	if pidPos != "sam" || bodyPos["body"] != "hello world" || bodyPos["confirm"] != true {
+		t.Fatalf("unexpected positional parsePeerSend payload: pid=%q body=%+v", pidPos, bodyPos)
 	}
 
 	// parsePeerSend accepts flags in any order and stdin "-".

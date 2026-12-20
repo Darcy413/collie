@@ -132,15 +132,33 @@ func sortedTimers(ts []*Timer) []*Timer {
 
 func (s *Server) superAddTimer(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Spec   string `json:"spec"`
-		Text   string `json:"text"`
-		Thread string `json:"thread"`
-		Target string `json:"target"`
-		Topic  string `json:"topic"`
-		Owner  string `json:"owner"`
+		Spec     string `json:"spec"`
+		Text     string `json:"text"`
+		Thread   string `json:"thread"`
+		Target   string `json:"target"`
+		Topic    string `json:"topic"`
+		Owner    string `json:"owner"`
+		CheckCmd string `json:"check_cmd"`
 	}
 	if !decode(w, r, &body) {
 		return
+	}
+	checkCmd := strings.TrimSpace(body.CheckCmd)
+	if checkCmd != "" {
+		master, _ := s.identity(r)
+		if !master {
+			writeJSON(w, http.StatusForbidden, map[string]any{
+				"code":  "local_cli_required",
+				"error": "check_cmd requires the local Hub token (local CLI only)",
+			})
+			return
+		}
+		if len(checkCmd) > timerCheckCmdMaxBytes {
+			writeJSON(w, http.StatusBadRequest, map[string]any{
+				"error": fmt.Sprintf("check_cmd exceeds %d bytes", timerCheckCmdMaxBytes),
+			})
+			return
+		}
 	}
 	topic, err := normalizeTopicInput(body.Topic)
 	if err != nil {
@@ -165,7 +183,7 @@ func (s *Server) superAddTimer(w http.ResponseWriter, r *http.Request) {
 		topic = sp.captureActiveTurnTopicLocked(body.Thread)
 	}
 	t := &Timer{ID: sp.st.nextID("m"), Spec: strings.TrimSpace(body.Spec), Thread: body.Thread, Target: body.Target,
-		Topic: topic, Text: body.Text, NextRun: next, Enabled: true, Owner: body.Owner}
+		Topic: topic, Text: body.Text, CheckCmd: checkCmd, NextRun: next, Enabled: true, Owner: body.Owner}
 	sp.st.Timers = append(sp.st.Timers, t)
 	if isActiveOneShotTimer(t) && normalizeThreadID(t.Thread) == mainThread && t.Topic != "" {
 		sp.reviveClosedTopicLocked(t.Topic, "", "", true)

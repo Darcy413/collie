@@ -30,6 +30,7 @@ func (s *Server) superSpawn(w http.ResponseWriter, r *http.Request) {
 		Model     string  `json:"model"`
 		Effort    string  `json:"effort"`
 		Subscribe *bool   `json:"subscribe"`
+		OneShot   bool    `json:"oneshot"`
 		Resume    string  `json:"resume"` // a stopped worker to carry on from
 		Origin    string  `json:"origin"` // optional originating trigger or entry id
 		Topic     string  `json:"topic"`  // optional short topic title for thread grouping
@@ -105,7 +106,7 @@ func (s *Server) superSpawn(w http.ResponseWriter, r *http.Request) {
 	} else if body.Machine != nil {
 		machine = s.machineByName(*body.Machine)
 	}
-	wk, started, err := s.sup.SpawnWithTopic(body.Kind, body.Cwd, body.Task, body.Thread, body.Name, body.Label, body.By, machine, body.Model, body.Effort, sub, session, body.Origin, body.Topic)
+	wk, started, err := s.sup.spawnWithOptions(body.Kind, body.Cwd, body.Task, body.Thread, body.Name, body.Label, body.By, machine, body.Model, body.Effort, sub, session, body.Origin, body.Topic, spawnOpts{oneShot: body.OneShot})
 	if err != nil {
 		writeJSON(w, 400, map[string]any{"error": err.Error()})
 		return
@@ -149,6 +150,9 @@ func (s *Server) superSpawn(w http.ResponseWriter, r *http.Request) {
 	}
 	if wk.OriginEntry != "" {
 		res["origin_entry"] = wk.OriginEntry
+	}
+	if wk.OneShot {
+		res["oneshot"] = true
 	}
 	writeJSON(w, 202, res)
 }
@@ -237,6 +241,7 @@ func (s *Server) superSend(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 409, result)
 		return
 	}
+	sp.cancelWorkerOneShotRetireLocked(wk.Name)
 	if wk.Hibernating {
 		sp.recordWorkerActivityLocked(wk.Name, now)
 	} else {
@@ -321,6 +326,7 @@ func (s *Server) superReport(w http.ResponseWriter, r *http.Request) {
 		Worker string `json:"worker"`
 		Pane   string `json:"pane"`
 		Text   string `json:"text"`
+		Done   bool   `json:"done"`
 	}
 	if !decode(w, r, &body) {
 		return
@@ -332,7 +338,7 @@ func (s *Server) superReport(w http.ResponseWriter, r *http.Request) {
 			body.Pane = join(body.Pane, d.ID)
 		}
 	}
-	if err := s.sup.reportWorker(name, body.Pane, strings.TrimSpace(body.Text)); err != nil {
+	if err := s.sup.reportWorkerWithOpts(name, body.Pane, strings.TrimSpace(body.Text), body.Done); err != nil {
 		code := http.StatusNotFound
 		if err == errWorkerReportUnknownPane {
 			code = http.StatusBadRequest

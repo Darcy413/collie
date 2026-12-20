@@ -205,8 +205,13 @@ type workerRuntime struct {
 	workerStartupSoftTimeout   time.Duration                     // optional test override for startup watchdog soft threshold
 	workerStartupHardTimeout   time.Duration                     // optional test override for startup watchdog hard threshold
 	watchdogLocalWorkFn        func(ctx context.Context, paneID, kind string) bool
-	startingRecoveryPending    bool   // DB-loaded starting workers waiting for herdr/node to answer
-	startingRecoveryCursor     string // last starting Worker serviced by restart recovery
+	startingRecoveryPending    bool                          // DB-loaded starting workers waiting for herdr/node to answer
+	startingRecoveryCursor     string                        // last starting Worker serviced by restart recovery
+	workerOneShotGen           map[string]uint64             // worker → monotonic generation for pending oneshot auto-hibernate
+	workerOneShotTimers        map[string]*time.Timer        // worker → grace timer before oneshot auto-hibernate
+	workerOneShotCancels       map[string]context.CancelFunc // worker → cancels in-flight oneshot drain/hibernation
+	workerOneShotGrace         time.Duration                 // optional test override for oneshot post-report grace window
+	workerOneShotWG            sync.WaitGroup                // tracks active oneshot auto-hibernate goroutines
 	gc                         workerGCState
 }
 
@@ -335,6 +340,9 @@ type deliveryQueue struct {
 	notifyAt                     time.Time
 	seenAt                       time.Time // when a page of Collie was last open in front of you
 	seenURL                      string    // where that page was, for the link in a notification
+	timerCheckInFlight           map[string]bool
+	timerCheckTimeout            time.Duration
+	timerCheckWG                 sync.WaitGroup
 }
 
 // searchSync isolates memory file I/O locks, memory metadata caching, FTS5

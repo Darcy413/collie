@@ -116,6 +116,9 @@ type Worker struct {
 	StartupFailed bool `json:"startup_failed,omitempty"`
 	// Keep exempts a worker from automatic idle/LRU hibernation GC.
 	Keep bool `json:"keep,omitempty"`
+	// OneShot auto-hibernates this worker losslessly (preserving Session for
+	// --resume) shortly after it submits a normal (non-BLOCKED) report.
+	OneShot bool `json:"oneshot,omitempty"`
 	// OriginEntry is the chat entry ID (e.g. a human message or picked option
 	// card) that originated this worker, so outbound adapters (such as Feishu)
 	// can route worker reports back to the originating conversation topic.
@@ -876,6 +879,7 @@ type Timer struct {
 	Target    string     `json:"target,omitempty"` // worker name; empty = router
 	Topic     string     `json:"topic,omitempty"`
 	Text      string     `json:"text"`
+	CheckCmd  string     `json:"check_cmd,omitempty"` // optional local shell pre-filter: exit 0 + empty stdout => silent run (no router wake)
 	NextRun   time.Time  `json:"next_run"`
 	LastRun   *time.Time `json:"last_run,omitempty"`
 	Enabled   bool       `json:"enabled"`

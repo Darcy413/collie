@@ -1524,10 +1524,14 @@ func (sp *Super) activePalsStartContext() string {
 			name = p.ID
 		}
 		note := collapseAndClipRunes(p.Note, sessionStartPalNoteRunes)
+		autoTag := ""
+		if sp.isPeerAutoApproved(p.ID, p) {
+			autoTag = " [auto-send]"
+		}
 		if note != "" {
-			fmt.Fprintf(&b, "- %s | %s | %s\n", p.ID, name, note)
+			fmt.Fprintf(&b, "- %s | %s | %s%s\n", p.ID, name, note, autoTag)
 		} else {
-			fmt.Fprintf(&b, "- %s | %s\n", p.ID, name)
+			fmt.Fprintf(&b, "- %s | %s%s\n", p.ID, name, autoTag)
 		}
 	}
 	if extra := len(active) - shown; extra > 0 {

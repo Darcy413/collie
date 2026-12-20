@@ -136,7 +136,15 @@ func (sp *Super) Spawn(kind, cwd, task, thread, name, label, by, machine, model,
 	return sp.SpawnWithTopic(kind, cwd, task, thread, name, label, by, machine, model, effort, subscribe, resume, explicitOrigin, "")
 }
 
+type spawnOpts struct {
+	oneShot bool
+}
+
 func (sp *Super) SpawnWithTopic(kind, cwd, task, thread, name, label, by, machine, model, effort string, subscribe bool, resume, explicitOrigin, explicitTopic string) (*Worker, <-chan error, error) {
+	return sp.spawnWithOptions(kind, cwd, task, thread, name, label, by, machine, model, effort, subscribe, resume, explicitOrigin, explicitTopic, spawnOpts{})
+}
+
+func (sp *Super) spawnWithOptions(kind, cwd, task, thread, name, label, by, machine, model, effort string, subscribe bool, resume, explicitOrigin, explicitTopic string, opts spawnOpts) (*Worker, <-chan error, error) {
 	by = normalizeWorkerCreatedBy(by)
 	if by == "" {
 		by = routerName
@@ -300,7 +308,7 @@ func (sp *Super) SpawnWithTopic(kind, cwd, task, thread, name, label, by, machin
 		originEntry = sp.workerSpawnOriginLocked(explicitOrigin, originEntry)
 	}
 	topic := sp.resolveSpawnTopicLocked(name, resume, originEntry, explicitTopic)
-	w := &Worker{Name: name, Label: cleanWorkerLabel(label), Kind: kind, Model: model, Effort: effort, Machine: m.ID, Cwd: dir, Task: task, Thread: thread, WorkspaceHistory: prevHist, CreatedBy: by, CreatedAt: sp.now(), Status: workerStatusStarting, OriginEntry: originEntry, Topic: topic, Session: resume, cwdFallbackNote: cwdFallbackNote}
+	w := &Worker{Name: name, Label: cleanWorkerLabel(label), Kind: kind, Model: model, Effort: effort, Machine: m.ID, Cwd: dir, Task: task, Thread: thread, WorkspaceHistory: prevHist, CreatedBy: by, CreatedAt: sp.now(), Status: workerStatusStarting, OneShot: opts.oneShot, OriginEntry: originEntry, Topic: topic, Session: resume, cwdFallbackNote: cwdFallbackNote}
 	if topic != "" && originEntry != "" {
 		sp.bindEntryTopicLocked(originEntry, topic)
 	}
@@ -911,6 +919,10 @@ func (sp *Super) Report(name, text string) error {
 }
 
 func (sp *Super) reportWorker(name, pane, text string) error {
+	return sp.reportWorkerWithOpts(name, pane, text, false)
+}
+
+func (sp *Super) reportWorkerWithOpts(name, pane, text string, done bool) error {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	w := sp.st.Workers[name]
@@ -935,6 +947,11 @@ func (sp *Super) reportWorker(name, pane, text string) error {
 	}
 	sp.ingestWorkerEventLocked(w, workerTriggerReport, fmt.Sprintf("report from %s:\n%s", name, text),
 		text, name+" 回报："+clip(text, 160), "done")
+	if isBlockedWorkerReport(text) {
+		sp.cancelWorkerOneShotRetireLocked(w.Name)
+	} else if w.OneShot || done {
+		sp.scheduleWorkerOneShotRetireLocked(w, now)
+	}
 	return nil
 }
 

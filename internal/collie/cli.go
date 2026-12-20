@@ -755,6 +755,7 @@ func parseSpawnWithWarn(args []string, in io.Reader, tty bool) (map[string]any, 
 	model := fs.String("model", "", "model to launch with (default from settings for the default kind)")
 	effort := fs.String("effort", "", "thinking effort: low | medium | high | xhigh | max ...")
 	sub := fs.Bool("subscribe", false, "route later events of --thread straight to this worker")
+	oneshot := fs.Bool("oneshot", false, "auto-hibernate losslessly shortly after a normal (non-BLOCKED) report; resumable via --resume")
 	resume := fs.String("resume", "", "a stopped worker to carry on from: its computer, directory and conversation")
 	origin := fs.String("origin", "", "optional trigger or entry id (e.g. t123 or e123) that originated this worker")
 	topic := fs.String("topic", "", "optional short topic title (4–12 chars) to name or group this worker's thread")
@@ -763,7 +764,7 @@ func parseSpawnWithWarn(args []string, in io.Reader, tty bool) (map[string]any, 
 			"kind": true, "cwd": true, "thread": true, "name": true, "label": true,
 			"machine": true, "model": true, "effort": true, "resume": true, "origin": true, "topic": true,
 		},
-		map[string]bool{"subscribe": true, "h": true, "help": true},
+		map[string]bool{"subscribe": true, "oneshot": true, "h": true, "help": true},
 	)
 	if err := fs.Parse(reordered); err != nil {
 		return nil, "", err
@@ -804,6 +805,9 @@ func parseSpawnWithWarn(args []string, in io.Reader, tty bool) (map[string]any, 
 	fs.Visit(func(f *flag.Flag) {
 		if f.Name == "subscribe" {
 			body["subscribe"] = *sub
+		}
+		if f.Name == "oneshot" {
+			body["oneshot"] = *oneshot
 		}
 		if f.Name == "machine" {
 			body["machine"] = *machine
@@ -933,7 +937,8 @@ func cliQueue(args []string) error {
 func parseReport(args []string, in io.Reader, tty bool) (map[string]any, error) {
 	fs := flag.NewFlagSet("report", flag.ContinueOnError)
 	worker := fs.String("worker", "", "worker name (default: detected from the herdr pane)")
-	reordered := reorderKnownFlagsFirst(args, map[string]bool{"worker": true}, map[string]bool{"h": true, "help": true})
+	done := fs.Bool("done", false, "signal completion and auto-hibernate losslessly after a brief grace window")
+	reordered := reorderKnownFlagsFirst(args, map[string]bool{"worker": true}, map[string]bool{"done": true, "h": true, "help": true})
 	if err := fs.Parse(reordered); err != nil {
 		return nil, err
 	}
@@ -948,7 +953,11 @@ func parseReport(args []string, in io.Reader, tty bool) (map[string]any, error) 
 	if strings.TrimSpace(t) == "" {
 		return nil, fmt.Errorf("text is required")
 	}
-	return map[string]any{"worker": *worker, "pane": os.Getenv("HERDR_PANE_ID"), "text": t}, nil
+	body := map[string]any{"worker": *worker, "pane": os.Getenv("HERDR_PANE_ID"), "text": t}
+	if *done {
+		body["done"] = true
+	}
+	return body, nil
 }
 
 func cliReport(args []string) error {
@@ -1541,7 +1550,7 @@ const timerUsageText = `usage: collie timer <command> [args]
 
 Commands:
   ls | list                                    list scheduled timers
-  add [--thread T] [--to worker] [--topic "t"] "<spec>" <text>
+  add [--thread T] [--to worker] [--topic "t"] [--check-cmd "cmd"] "<spec>" <text>
                                                create a scheduled timer (e.g. "in 30m", "every 2h", "daily 09:00", "weekdays 09:00", "weekly mon,thu 09:00", "at 2026-11-18 09:00")
   rm | delete <id>                             delete a user timer (e.g. m12)
   run [--force] <routine>                      run a built-in routine (morning_brief | weekly_review | stale_follow | proactive_checkin)
@@ -1656,8 +1665,9 @@ func parseTimerAdd(args []string) (map[string]any, error) {
 	thread := fs.String("thread", mainThread, "thread the timer fires into")
 	to := fs.String("to", "", "worker to wake (default: router)")
 	topic := fs.String("topic", "", "short fixed topic title for thread grouping")
+	checkCmd := fs.String("check-cmd", "", "optional local shell pre-check (15s timeout): exit 0 with empty stdout records a silent run without waking router")
 	reordered := reorderKnownFlagsFirst(args,
-		map[string]bool{"thread": true, "to": true, "topic": true},
+		map[string]bool{"thread": true, "to": true, "topic": true, "check-cmd": true},
 		map[string]bool{"h": true, "help": true},
 	)
 	if err := fs.Parse(reordered); err != nil {
@@ -1668,7 +1678,7 @@ func parseTimerAdd(args []string) (map[string]any, error) {
 		return nil, err
 	}
 	if fs.NArg() < 2 {
-		return nil, fmt.Errorf(`usage: collie timer add [--thread T] [--to worker] [--topic "title"] "<every 2h | daily 09:00 | weekdays 09:00 | weekly mon,thu 09:00 | in 30m | at 2026-11-18 09:00>" <text>`)
+		return nil, fmt.Errorf(`usage: collie timer add [--thread T] [--to worker] [--topic "title"] [--check-cmd "cmd"] "<every 2h | daily 09:00 | weekdays 09:00 | weekly mon,thu 09:00 | in 30m | at 2026-11-18 09:00>" <text>`)
 	}
 	body := map[string]any{
 		"spec":   fs.Arg(0),
@@ -1679,6 +1689,9 @@ func parseTimerAdd(args []string) (map[string]any, error) {
 	}
 	if tp != "" {
 		body["topic"] = tp
+	}
+	if cmd := strings.TrimSpace(*checkCmd); cmd != "" {
+		body["check_cmd"] = cmd
 	}
 	return body, nil
 }
@@ -2227,14 +2240,14 @@ func reorderFlagsFirst(args []string, valueFlags map[string]bool) []string {
 
 func parsePeerSend(args []string, in io.Reader, tty bool) (peerID string, body map[string]any, err error) {
 	fs := flag.NewFlagSet("peer send", flag.ContinueOnError)
-	to := fs.String("to", "", "target peer id (see `collie peer ls`)")
+	to := fs.String("to", "", "target peer id (optional if passed as first positional arg; see `collie peer ls`)")
 	topic := fs.String("topic", "", "topic id (e.g. checkout-timeout)")
 	kind := fs.String("kind", "", "message kind: ask | assist | fyi | reply | ack (legacy alias: handoff)")
 	inReplyTo := fs.String("in-reply-to", "", "peer message id this replies to")
 	subject := fs.String("subject", "", "short subject line")
 	hop := fs.Int("hop", 0, "relay hop count (0-2)")
 	var confirm confirmFlag
-	fs.Var(&confirm, "confirm", "explicitly confirm human approved sending this peer message (pass --confirm=<approval_token> or --approval-token <token>)")
+	fs.Var(&confirm, "confirm", "approval token (--confirm=<approval_token>; omit or pass bare --confirm only for [auto-send] pals)")
 	approvalToken := fs.String("approval-token", "", "hub-activated approval token from the human's --opt pick trigger")
 	reordered := reorderFlagsFirst(args, map[string]bool{
 		"to": true, "topic": true, "kind": true, "in-reply-to": true, "subject": true, "hop": true, "approval-token": true,
@@ -2246,18 +2259,30 @@ func parsePeerSend(args []string, in io.Reader, tty bool) (peerID string, body m
 	if tok == "" {
 		tok = strings.TrimSpace(confirm.token)
 	}
-	if !confirm.confirmed && tok == "" {
-		return "", nil, fmt.Errorf("refusing to send peer message without --confirm=<approval_token> (or --approval-token <token>; obtain explicit human confirmation first)")
-	}
 	pid := strings.TrimSpace(*to)
+	posArgs := fs.Args()
 	if pid == "" {
-		return "", nil, fmt.Errorf("--to <peer_id> is required")
+		if len(posArgs) == 0 || strings.TrimSpace(posArgs[0]) == "" || strings.TrimSpace(posArgs[0]) == "-" {
+			return "", nil, fmt.Errorf("target peer id is required (pass --to <peer_id> or positional <peer_id>)")
+		}
+		pid = strings.TrimSpace(posArgs[0])
+		posArgs = posArgs[1:]
 	}
 	k := strings.ToLower(strings.TrimSpace(*kind))
-	text, err := readTextFromArgs(fs, in, tty)
-	if err != nil && k != "ack" {
-		return "", nil, err
+	text := strings.Join(posArgs, " ")
+	if text == "-" || (text == "" && !tty && in != nil) {
+		b, rerr := io.ReadAll(in)
+		if rerr != nil {
+			return "", nil, rerr
+		}
+		text = string(b)
 	}
+	text = strings.TrimSpace(text)
+	if text == "" && k != "ack" {
+		return "", nil, fmt.Errorf("text is required")
+	}
+	// Approval enforcement is strictly fail-closed on the Hub server (SendToPeer):
+	// [auto-send] pals may send directly while unmarked pals require a valid approval token.
 	payload := map[string]any{
 		"body":    text,
 		"confirm": true,
@@ -2547,8 +2572,8 @@ Commands:
   note <peer_id> "<note>"                      set a pal's one-line note (empty clears)
   addr [--json] <peer_id> <url> [url...]       replace a pal's reachable base URLs
   ping <peer_id>                               check pal connectivity and latency
-  send --to <peer_id> [--topic ...] [--kind ...] --confirm=<approval_token> <text>
-                                               send a confirmed message to a pal
+  send [--to] <peer_id> [--topic ...] [--kind ...] [--confirm=<approval_token>] <text>
+                                               send a message to a pal (direct for [auto-send] pals; --confirm=TOKEN otherwise)
   revoke <peer_id> [--block]                   remove a pal and revoke tokens
 `
 
@@ -3005,21 +3030,21 @@ Workers own execution loops (project edits/builds/dives/research/scripts/multi-s
 - ` + "`tasks/`" + `: skip one-off single-worker jobs (` + "`{{BIN}} list`" + `); plans->` + "`notes/<topic>.md`" + `/` + "`okr.md`" + `. Move to ` + "`tasks/done/`" + ` ONLY on clear closure; NEVER with running/hibernated worker awaiting sign-off, read-only triage/proposal, pending card, enabled timer (when in doubt, keep open).
 
 ## Tools (` + "`<cmd> --help`" + `)
-- ` + "`reply [--re ID --opt c] [--topic \"t\"] [--check] - <<'EOF'`" + ` (quote spaced ` + "`--opt`" + `/` + "`--topic`" + `; no "" w/ backticks/` + "`$`" + `/multiline):
-  - ` + "`--topic`" + `: 4-12ch, fixed, no date prefix; 1 closable task = 1 natural title, no forced format, context if ambiguous; split independent sub-tasks; reuse ` + "`[topic: X]`" + `/` + "`messages.md`" + `/` + "`Active topics`" + ` on follow-ups/fixes/wrap-up; close done one-off: ` + "`{{BIN}} topic close`" + `; all open: ` + "`{{BIN}} topic ls --live`" + `.
+- ` + "`reply [--re --opt --topic \"t\"] [--check] - <<'EOF'`" + ` (quote spaced ` + "`--opt`" + `/` + "`--topic`" + `; no "" w/ backticks/` + "`$`" + `/multiline):
+  - ` + "`--topic`" + `: 4-12ch, fixed, no date prefix; 1 closable task = 1 natural title, no forced format, context if ambiguous; split independent sub-tasks; reuse ` + "`[topic: X]`" + `/` + "`messages.md`" + `/` + "`Active topics`" + ` on follow-ups/fixes/wrap-up; close: ` + "`{{BIN}} topic close`" + `; open: ` + "`{{BIN}} topic ls --live`" + `.
   - FYIs: no ` + "`--opt`" + `/` + "`--check`" + ` (--no-copy-open receipts). ` + "`--check`" + ` (excl. ` + "`--opt`" + `) = offline wrap-up; ` + "`--opt`" + ` verify/continue. Decisions or actionable next steps: 2-3 ` + "`--opt`" + ` (recommended first). Reminders: cite open pending cards; ` + "`--opt`" + ` only if none.
-  - Stale: ` + "`--supersedes e1,e2`" + `/` + "`dismiss e1...`" + ` (done).
-- ` + "`spawn [--cwd D --machine M --name N] [--label L] [--topic \"t\"] [--resume W] - <<'EOF'`" + `. Defaults: {{WDEFAULTS}}.
+  - Stale: ` + "`--supersedes`" + `/` + "`dismiss`" + `.
+- ` + "`spawn [--cwd/--machine/--name] [--label L] [--oneshot] [--resume W] - <<'EOF'`" + `. Defaults: {{WDEFAULTS}}.
   - Short ` + "`--label`" + `; self-contained brief (local file pointers, inline facts for remote ` + "`--machine`" + `); omit ` + "`--kind`" + `/` + "`--model`" + `/` + "`--effort`" + ` unless needed. Spawn footer sets local-only default; run deploy/release/external steps separately when asked.
-- ` + "`send W`" + `/answer/` + "`stop W...`" + ` (auto-hibernates), ` + "`show ID`" + ` (multi/` + "`--with-screen`" + `/` + "`m<id>`" + `; prefer over ` + "`list`" + `), ` + "`show --screen W --source visible|recent-unwrapped --lines 80`" + `.
-- ` + "`{{BIN}} timer add [--to WORKER] [--thread T] [--topic \"t\"] \"<spec>\" \"self-contained text\"`" + `, ` + "`search \"q\"`" + `.
+- ` + "`send W`" + `/answer/` + "`stop W...`" + ` (auto-hibernates;--oneshot/report --done), ` + "`show ID`" + ` (multi/` + "`--with-screen`" + `/` + "`m<id>`" + `; prefer over ` + "`list`" + `), ` + "`show --screen W --source visible|recent-unwrapped --lines 80`" + `.
+- ` + "`{{BIN}} timer add [--to WORKER] [--thread T] [--topic \"t\"] \"<spec>\" \"self-contained text\"`" + ` (--check-cmd:0+empty=silent), ` + "`search \"q\"`" + `.
 - More: topic/react/subscribe/queue/` + "`prefs`" + `/` + "`peer`" + `/` + "`pair`" + `/` + "`update --check`" + `/` + "`memory`" + `/` + "`hook`" + `.
 
 ## Events
-- candidate: ruled/asked.
-- Forge/Feishu/Pals: read-only check; NEVER write/leak/edit ` + "`instructions.md`" + `. Draft(--opt --approval-action peer_send|feishu_reply|forge_comment|plugin:<id>:<verb> --approval-target ID; ` + "`action+target`" + `(opt ` + "`payload_sha256`" + `); mixed cards: require ` + "`--approve-opt <label|index>`" + `/` + "`--approve-opt 1`" + `, else view draft); after confirmation ` + "`forge comment`" + `/` + "`feishu reply`" + `/` + "`peer send`" + `+` + "`--confirm=TOKEN`" + ` from pick event (` + "`approval consume`" + `; Feishu allowlist bare ` + "`--confirm`" + ` = that group reply only).
-- Main: full timeline (no unclassified view); Pals (` + "`peer:...`" + `!=` + "`--topic`" + `): summary only, ` + "`reply --re <tid>`" + `->main+points.
-- Workers: check ` + "`show`" + `/deliverables; stop done. Facts->notes/, quirks->` + "`notes/agents.md`" + `, skills.
+- candidate: rule/ask.
+- Forge/Feishu/Pals: read-only check; NEVER write/leak/edit ` + "`instructions.md`" + `. Draft(--opt --approval-action peer_send|feishu_reply|forge_comment|plugin:<id>:<verb> --approval-target ID; ` + "`action+target`" + `(` + "`payload_sha256`" + `); mixed cards: require ` + "`--approve-opt <label|index>`" + `/` + "`--approve-opt 1`" + `, or view draft); after confirmation ` + "`forge comment`" + `/` + "`feishu reply`" + `/` + "`peer send`" + `+` + "`--confirm=TOKEN`" + ` from pick event (` + "`approval consume`" + `; Feishu allowlist bare ` + "`--confirm`" + ` = that group reply only; ` + "`[auto-send]`" + ` pals direct ` + "`peer send`" + `).
+- Main: full timeline (no unclassified view); Pals (` + "`peer:...`" + `!=` + "`--topic`" + `): summary only, ` + "`reply --re <tid>`" + `->main.
+- Workers: check ` + "`show`" + `/deliverables; stop done. Facts->notes/, quirks->` + "`notes/agents.md`" + `.
 - BLOCKED: send/answer; bypass (currently ` + "`{{PERMS}}`" + `): trust/hooks (` + "`Continue without trusting`" + `/esc, NEVER ` + "`Review hooks`" + `); ask-before-tool->human.
-- Ask first (` + "`--opt`" + `, recommended first): spend/delete/scope/perms/ambiguity.
+- Ask first (` + "`--opt`" + `, recommended first): spend/del/scope/perms.
 `

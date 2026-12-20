@@ -1959,6 +1959,9 @@ func (sp *Super) show(id string, includeApprovalToken bool) (string, bool) {
 		if tm.Owner != "" {
 			fmt.Fprintf(&b, "owner: %s\n", tm.Owner)
 		}
+		if strings.TrimSpace(tm.CheckCmd) != "" {
+			fmt.Fprintf(&b, "check_cmd: %s\n", tm.CheckCmd)
+		}
 		if !tm.NextRun.IsZero() {
 			fmt.Fprintf(&b, "next_run: %s\n", tm.NextRun.Format(time.RFC3339))
 		}
@@ -2106,6 +2109,9 @@ func (sp *Super) show(id string, includeApprovalToken bool) (string, bool) {
 		}
 		if wc.OriginEntry != "" {
 			fmt.Fprintf(&b, "origin: %s\n", wc.OriginEntry)
+		}
+		if wc.OneShot {
+			b.WriteString("oneshot: true\n")
 		}
 		machine := orStr(workerMachine, "hub")
 		if !workerLocal {

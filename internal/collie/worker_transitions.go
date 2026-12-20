@@ -30,6 +30,7 @@ func (sp *Super) installWorkerGenerationLocked(w *Worker) workerRef {
 		sp.clearStoppedWorkerQueueLocked(name, sp.now())
 	}
 	sp.clearWorkerEndedRuntimeLocked(name)
+	sp.cancelWorkerOneShotRetireLocked(name)
 	sp.clearQuarantinedWorkerLocked(name)
 	delete(sp.workerTurnAt, name)
 	delete(sp.workerLastPrompts, name)
@@ -234,6 +235,7 @@ func (sp *Super) transitionWorkerPromptLocked(w *Worker, reason string, now time
 	if reason == workerTransitionManualSend || reason == workerTransitionPromptDelivered {
 		sp.recordWorkerActivityLocked(w.Name, now)
 	}
+	sp.cancelWorkerOneShotRetireLocked(w.Name)
 	if reason == workerTransitionPromptDelivered || reason == workerTransitionManualPrompt {
 		sp.initWorkerRetryMapsLocked()
 		sp.markWorkerPostReportWorkLocked(w.Name)
@@ -410,6 +412,7 @@ func (sp *Super) beginWorkerStopLocked(w *Worker, now time.Time) *workerStop {
 		return nil
 	}
 	before := *cloneWorker(w)
+	sp.cancelWorkerOneShotRetireLocked(w.Name)
 	next := *w
 	next.stopEpoch++
 	next.Stopped = true

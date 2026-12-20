@@ -87,6 +87,8 @@ func (sp *Super) Run(ctx context.Context) {
 			sp.cancelPendingUpdate(false, false)
 			sp.stopRouterDebounceTimer()
 			sp.cancelAllWorkerRetries()
+			sp.cancelAllWorkerOneShotRetires()
+			sp.waitTimerChecks()
 			sp.cancelRouterRetry()
 			// Abort a running index backfill so shutdown never waits on it and a
 			// half-built index is never marked complete.
@@ -770,10 +772,11 @@ func (sp *Super) tickRouter(parent context.Context) bool {
 		sp.bypassVerified = nil
 		log.Printf("super: local herdr reconnected")
 	}
-	sp.fireDueTimersLocked(now)
+	dueChecks := sp.fireDueTimersLocked(now)
 	sp.routeQueuedTriggersLocked(&plan)
 	sp.captureRouterPresenceLocked(live, localOK, herdrRecovered, now, &plan)
 	sp.mu.Unlock()
+	sp.startDueTimerChecks(parent, dueChecks)
 
 	sp.processBlockedRouterPane(ctx, live, &plan, now)
 	if plan.paused {
@@ -992,15 +995,35 @@ func (sp *Super) recordWorkerProbeYield() {
 	}
 }
 
-func (sp *Super) fireDueTimersLocked(now time.Time) {
+func (sp *Super) fireDueTimersLocked(now time.Time) []dueTimerCheck {
 	if sp.workerRecoveryBlocked {
-		return
+		return nil
 	}
+	var dueChecks []dueTimerCheck
 	for _, t := range sp.st.Timers {
 		if t != nil && t.Enabled && !t.NextRun.After(now) {
 			at := now
 			t.LastRun = &at
 			t.advance(now)
+			if cmd := strings.TrimSpace(t.CheckCmd); cmd != "" {
+				if sp.timerCheckInFlight == nil {
+					sp.timerCheckInFlight = map[string]bool{}
+				}
+				if !sp.timerCheckInFlight[t.ID] {
+					sp.timerCheckInFlight[t.ID] = true
+					dueChecks = append(dueChecks, dueTimerCheck{
+						timerID:  t.ID,
+						thread:   t.Thread,
+						target:   t.Target,
+						topic:    t.Topic,
+						text:     t.Text,
+						checkCmd: cmd,
+						firedAt:  at,
+					})
+				}
+				sp.changedLocked()
+				continue
+			}
 			trig := sp.ingestLocked("timer", t.Thread, t.ID, t.Text, "", t.Target, t.ID)
 			if trig != nil {
 				if tp := cleanTopic(t.Topic); tp != "" {
@@ -1022,6 +1045,7 @@ func (sp *Super) fireDueTimersLocked(now time.Time) {
 			}
 		}
 	}
+	return dueChecks
 }
 
 func (sp *Super) recordWorkerBlockedAtLocked(name string, now time.Time) {

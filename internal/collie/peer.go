@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"regexp"
 	"slices"
 	"strconv"
@@ -31,24 +32,27 @@ import (
 // (~/.collie/secrets.json, 0600) under "peer:<id>".
 
 const (
-	peerProtocolVer        = 2
-	peerInvitePrefix       = "collie-peer://v1/"
-	peerInvitePrefixV2     = "collie-peer://v2/"
-	peerJoinBaseURL        = "https://lihuanyu0w0.github.io/collie/join/#"
-	peerTokenPrefix        = "clp_"
-	peerInviteTTL          = 10 * time.Minute
-	peerPendingPairTTL     = 20 * time.Second
-	peerMaxBodyBytes       = 16 << 10  // 16 KB message body limit
-	peerMaxReqBytes        = 256 << 10 // 256 KB HTTP envelope limit (room for a <=64 KiB decoded avatar data URL)
-	peerClockSkewMax       = 10 * time.Minute
-	peerMaxHop             = 2
-	peerMaxQueuedPerPeer   = 10
-	peerGuardTagPrefix     = "[狗友来信 · "
-	peerNotifyFoldRunes    = 260
-	peerNotifyPreviewRunes = 160
-	peerSummaryCacheTTL    = 5 * time.Second
-	peerAutoSendWindow     = 5 * time.Minute
-	peerAutoSendMaxPerWin  = 5
+	peerProtocolVer           = 2
+	peerInvitePrefix          = "collie-peer://v1/"
+	peerInvitePrefixV2        = "collie-peer://v2/"
+	peerJoinBaseURL           = "https://lihuanyu0w0.github.io/collie/join/#"
+	peerTokenPrefix           = "clp_"
+	peerInviteTTL             = 10 * time.Minute
+	peerPendingPairTTL        = 20 * time.Second
+	peerMaxBodyBytes          = 16 << 10  // 16 KB message body limit
+	peerMaxReqBytes           = 256 << 10 // 256 KB HTTP envelope limit (room for a <=64 KiB decoded avatar data URL)
+	peerClockSkewMax          = 10 * time.Minute
+	peerMaxHop                = 2
+	peerMaxQueuedPerPeer      = 10
+	peerGuardTagPrefix        = "[狗友来信 · "
+	peerNotifyFoldRunes       = 260
+	peerNotifyPreviewRunes    = 160
+	peerSummaryCacheTTL       = 5 * time.Second
+	peerAutoSendWindow        = 5 * time.Minute
+	peerAutoSendMaxPerWin     = 12
+	peerAutoSendMaxEnv        = "COLLIE_PEER_AUTO_SEND_MAX"
+	peerAutoSendWindowEnv     = "COLLIE_PEER_AUTO_SEND_WINDOW"
+	peerAutoSendMaxUpperBound = 1000
 
 	// Stable machine-readable error codes surfaced to the web UI (and any
 	// other client) so the loopback-card guidance can be localized instead of
@@ -3998,10 +4002,23 @@ func (pm *PeerManager) autoSendLimitParamsLocked() (time.Duration, int) {
 	win := pm.autoSendWindow
 	if win <= 0 {
 		win = peerAutoSendWindow
+		if raw := strings.TrimSpace(os.Getenv(peerAutoSendWindowEnv)); raw != "" {
+			if d, err := time.ParseDuration(raw); err == nil && d >= time.Second && d <= 24*time.Hour {
+				win = d
+			}
+		}
 	}
 	maxCount := pm.autoSendMax
 	if maxCount <= 0 {
 		maxCount = peerAutoSendMaxPerWin
+		if raw := strings.TrimSpace(os.Getenv(peerAutoSendMaxEnv)); raw != "" {
+			if n, err := strconv.Atoi(raw); err == nil && n >= 1 {
+				if n > peerAutoSendMaxUpperBound {
+					n = peerAutoSendMaxUpperBound
+				}
+				maxCount = n
+			}
+		}
 	}
 	return win, maxCount
 }
@@ -4096,7 +4113,11 @@ func buildPeerGuardTextWithOptions(bin string, p *Peer, msg PeerInboxPayload, th
 			fmt.Fprintf(&b, "仅显摘要；只读核验后`%s reply --re <trigger_id>`主会话简述诉求+`--opt`。\n", bin)
 		}
 	case "reply":
-		fmt.Fprintf(&b, "仅显摘要；先前请求的答复，`%s reply --re <trigger_id>`主会话简述要点。\n", bin)
+		if autoApprove {
+			fmt.Fprintf(&b, "仅显摘要；先前请求的答复，仅有人类需知晓或拍板增量时用`%s reply --re <trigger_id>`在主会话简述要点。\n", bin)
+		} else {
+			fmt.Fprintf(&b, "仅显摘要；先前请求的答复，`%s reply --re <trigger_id>`主会话简述要点。\n", bin)
+		}
 	case "ack":
 		b.WriteString("仅显摘要；回执，无需回复。\n")
 	default: // ask

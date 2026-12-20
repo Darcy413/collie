@@ -169,19 +169,21 @@ func TestSessionStartInlineUpFrontMemoryAndSafetyCaps(t *testing.T) {
 		t.Fatalf("smaller sibling files must still be inlined:\n%s", startBigFile)
 	}
 
-	// 3) Total safety cap (>16 KiB): once cumulative bytes exceed cap, trailing file(s) fall back to Read.
-	writeMem("instructions.md", "# Ins\n"+strings.Repeat("a", 6*1024))
-	writeMem("notes/index.md", "# Notes\n"+strings.Repeat("b", 6*1024))
+	// 3) Total safety cap (>40 KiB): once cumulative bytes exceed cap, a single
+	// oversized monolithic messages.md that cannot fit even 1 complete entry falls back to Read,
+	// while multi-entry messages.md tail-slices its newest complete entries inline.
+	writeMem("instructions.md", "# Ins\n"+strings.Repeat("a", 18*1024))
+	writeMem("notes/index.md", "# Notes\n"+strings.Repeat("b", 18*1024))
 	writeMem("messages.md", "# Msgs\n"+strings.Repeat("c", 6*1024))
 	startOverTotal := sp.sessionStart()
 	if !strings.Contains(startOverTotal, "Not inlined (read on demand):") || !strings.Contains(startOverTotal, "messages.md.") {
-		t.Fatalf("messages.md pushing total over 16 KiB must fall back to Read:\n%s", startOverTotal)
+		t.Fatalf("monolithic messages.md pushing total over 40 KiB must fall back to Read:\n%s", startOverTotal)
 	}
 	if strings.Contains(startOverTotal, strings.Repeat("c", 100)) {
-		t.Fatalf("messages.md over total cap must not be inlined")
+		t.Fatalf("monolithic messages.md over remaining total cap must not be inlined")
 	}
 	if !strings.Contains(startOverTotal, "# Ins\n") || !strings.Contains(startOverTotal, "# Notes\n") {
-		t.Fatalf("earlier files within 16 KiB cap must remain inlined")
+		t.Fatalf("earlier files within 40 KiB cap must remain inlined")
 	}
 
 	// 4) End-marker collision is escaped cleanly and stripped by cleanColdSwitchUserMessage.

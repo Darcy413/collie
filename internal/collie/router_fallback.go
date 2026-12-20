@@ -21,11 +21,11 @@ const (
 	quotaModelProbeTimeout     = 2500 * time.Millisecond
 
 	// Bounded one-shot transcript tail extraction for 0-quota cold switches.
-	coldSwitchTranscriptReadMaxBytes = 1 << 20 // cap disk read to the trailing 1 MiB of a JSONL log
-	coldSwitchTailMaxMessages        = 8       // max recent denoised transcript items (≈ 4 turns)
-	coldSwitchTailMaxBytes           = 4096    // hard byte cap for the injected tail block
-	coldSwitchTailItemMaxRunes       = 500     // per-item rune cap so one turn never crowds out others
-	coldSwitchTailItemMaxLines       = 8       // per-item line cap
+	coldSwitchTranscriptReadMaxBytes = 1 << 20   // cap disk read to the trailing 1 MiB of a JSONL log
+	coldSwitchTailMaxMessages        = 8         // max recent denoised transcript items (≈ 4 turns)
+	coldSwitchTailMaxBytes           = 12 * 1024 // hard byte cap (12 KiB) for the injected tail block
+	coldSwitchTailItemMaxRunes       = 1500      // per-item rune cap so one turn never crowds out others
+	coldSwitchTailItemMaxLines       = 24        // per-item line cap
 	coldSwitchTailStartMarker        = "Pre-switch session tail (unflushed transcript excerpt, oldest first):"
 	coldSwitchTailEndMarker          = "--- end pre-switch session tail ---"
 )
