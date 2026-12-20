@@ -50,6 +50,7 @@ type DBHealthStats struct {
 	FragPct          float64          `json:"frag_pct"`
 	AutoVacuum       int              `json:"auto_vacuum"`
 	JournalSizeLimit int64            `json:"journal_size_limit"`
+	WALBlockedStreak int              `json:"wal_blocked_streak,omitempty"`
 	RowCounts        map[string]int64 `json:"row_counts"`
 }
 
@@ -162,7 +163,14 @@ func (sp *Super) DBHealth() (DBHealthStats, error) {
 	if sp.dir != "" {
 		dbPath = filepath.Join(sp.dir, "herd.db")
 	}
-	return readDBHealth(rdb, dbPath)
+	stats, err := readDBHealth(rdb, dbPath)
+	if err != nil {
+		return stats, err
+	}
+	sp.mu.Lock()
+	stats.WALBlockedStreak = sp.walBlockedStreak
+	sp.mu.Unlock()
+	return stats, nil
 }
 
 func timerLastActivity(t *Timer) time.Time {
@@ -283,7 +291,7 @@ func pruneExpiredTriggersBatched(db *sql.DB, cutoff time.Time, batchSize int) ([
 	cutoffUnix := cutoff.Unix()
 	var deleted []string
 	for {
-		tx, err := db.Begin()
+		tx, err := beginWriteTx(db)
 		if err != nil {
 			return deleted, err
 		}
@@ -351,7 +359,7 @@ func pruneExpiredApprovalTokensBatched(db *sql.DB, cutoff time.Time, batchSize i
 	cutoffUnix := cutoff.Unix()
 	var deleted []string
 	for {
-		tx, err := db.Begin()
+		tx, err := beginWriteTx(db)
 		if err != nil {
 			return deleted, err
 		}
@@ -866,6 +874,9 @@ func formatDBHealthSummary(h DBHealthStats) string {
 	var parts []string
 	parts = append(parts, fmt.Sprintf("db=%dB wal=%dB pages=%d free=%d frag=%.1f%% auto_vacuum=%d journal_limit=%d",
 		h.DBBytes, h.WALBytes, h.PageCount, h.FreelistCount, h.FragPct, h.AutoVacuum, h.JournalSizeLimit))
+	if h.WALBlockedStreak > 0 {
+		parts = append(parts, fmt.Sprintf("wal_blocked_streak=%d", h.WALBlockedStreak))
+	}
 	if len(h.RowCounts) > 0 {
 		var tbls []string
 		for _, k := range dbHealthTables {

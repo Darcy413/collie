@@ -316,7 +316,7 @@ func (pm *PeerManager) pruneExpiredOutbox() int {
 		return 0
 	}
 	nowUnix := pm.now().Unix()
-	tx, err := pm.db.Begin()
+	tx, err := beginWriteTx(pm.db)
 	if err != nil {
 		return 0
 	}
@@ -369,7 +369,7 @@ func (pm *PeerManager) enqueueOutboxInbox(peerID, msgID string, payload []byte, 
 		ts = nowUnix
 	}
 
-	tx, err := pm.db.Begin()
+	tx, err := beginWriteTx(pm.db)
 	if err != nil {
 		return err
 	}
@@ -411,7 +411,7 @@ func (pm *PeerManager) enqueueOutboxCard(peerID string, payload []byte) error {
 	nowUnix := now.Unix()
 	expUnix := now.Add(peerOutboxTTL).Unix()
 
-	tx, err := pm.db.Begin()
+	tx, err := beginWriteTx(pm.db)
 	if err != nil {
 		return err
 	}
@@ -445,7 +445,7 @@ func (pm *PeerManager) ackOutboxEvents(peerID string, ids []string) (int, error)
 	if pm == nil || pm.db == nil || len(ids) == 0 {
 		return 0, nil
 	}
-	tx, err := pm.db.Begin()
+	tx, err := beginWriteTx(pm.db)
 	if err != nil {
 		return 0, err
 	}

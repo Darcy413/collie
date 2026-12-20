@@ -1493,6 +1493,7 @@ func (s *managerSink) EmitHuman(ctx context.Context, ev HumanEvent) error {
 	committed, err := sp.commitHumanWriteLocked(writeCtx, next, key)
 	if err != nil {
 		hb.refund()
+		log.Printf("integration (%s): save human message failed: %v", src, err)
 	}
 	if committed && !wakeImmediate {
 		sp.scheduleRouterDebounceWakeLocked(routerDebounceExternalHuman, t.At)

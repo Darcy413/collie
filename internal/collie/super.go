@@ -355,6 +355,8 @@ type searchSync struct {
 	walCheckpointFn     func(time.Time) (string, walCheckpointResult, bool)
 	lastWALPassive      time.Time
 	lastWALTruncate     time.Time
+	lastWALBlockedWarn  time.Time
+	walBlockedStreak    int
 	dbMaintMu           sync.Mutex
 	dbMaintRunning      atomic.Bool
 	dbMaintWG           sync.WaitGroup

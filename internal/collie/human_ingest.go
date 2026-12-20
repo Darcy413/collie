@@ -12,7 +12,9 @@ import (
 	"time"
 )
 
-const humanWriteTimeout = 4 * time.Second
+// humanWriteTimeout exceeds openDB's 5s busy_timeout with margin for execution
+// and commit so brief contention does not starve foreground human writes.
+const humanWriteTimeout = 6 * time.Second
 
 type humanWrite struct {
 	entries   map[string]*Entry

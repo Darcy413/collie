@@ -1,6 +1,7 @@
 package collie
 
 import (
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -992,7 +993,7 @@ func (sp *Super) syncMemorySearchDocs() {
 	if len(docs) == 0 && len(stale) == 0 && len(updatedWatermarks) == 0 {
 		return
 	}
-	tx, err := sp.db.Begin()
+	tx, err := beginWriteTx(sp.db)
 	if err != nil {
 		log.Printf("search: memory sync begin: %v", err)
 		return
@@ -1184,7 +1185,7 @@ func (sp *Super) runSearchBackfill() {
 		log.Printf("search: backfill marker: %v", err)
 		return
 	}
-	_, _ = walCheckpoint(sp.db, "TRUNCATE")
+	_, _ = walCheckpointBounded(context.Background(), sp.db, "TRUNCATE", walCheckpointMaxWait)
 	log.Printf("search: background index backfill complete")
 }
 

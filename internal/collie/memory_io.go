@@ -158,11 +158,11 @@ func exportPeerBackupBundle(db *sql.DB, secrets *SecretStore) (*PeerBackupBundle
 
 	rows, err := db.Query(`SELECT id, hub_id, name, note, avatar, addrs, mode, status, link_mode, inbound_hash, protocol_ver, created_at, updated_at FROM peers ORDER BY created_at ASC, id ASC`)
 	if err == nil {
-		defer rows.Close()
 		for rows.Next() {
 			var rec PeerBackupRecord
 			var addrsRaw string
 			if err := rows.Scan(&rec.ID, &rec.HubID, &rec.Name, &rec.Note, &rec.Avatar, &addrsRaw, &rec.Mode, &rec.Status, &rec.LinkMode, &rec.InboundHash, &rec.ProtocolVer, &rec.CreatedAt, &rec.UpdatedAt); err != nil {
+				rows.Close()
 				return nil, err
 			}
 			_ = json.Unmarshal([]byte(addrsRaw), &rec.Addrs)
@@ -171,6 +171,7 @@ func exportPeerBackupBundle(db *sql.DB, secrets *SecretStore) (*PeerBackupBundle
 			}
 			b.Peers = append(b.Peers, rec)
 		}
+		rows.Close()
 	}
 
 	blRows, err := db.Query(`SELECT hub_id, name, blocked_at, token_hash FROM peer_blocklist ORDER BY blocked_at ASC, hub_id ASC`)
@@ -1345,7 +1346,7 @@ func cliMemoryExport(args []string) error {
 	dbPath := filepath.Join(dataDir, "herd.db")
 	if _, statErr := os.Stat(dbPath); statErr == nil {
 		var openErr error
-		db, openErr = openDB(dbPath)
+		db, openErr = openReadOnlyDB(dbPath)
 		if openErr != nil {
 			return openErr
 		}

@@ -394,6 +394,7 @@ func (s *Server) superSay(w http.ResponseWriter, r *http.Request) {
 	_, err := sp.commitHumanWriteLocked(writeCtx, next, humanKey{})
 	if err != nil {
 		unlock()
+		log.Printf("super say: save human message failed: %v", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "could not save human message"})
 		return
 	}

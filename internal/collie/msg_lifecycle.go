@@ -1203,6 +1203,7 @@ func (sp *Super) commitHumanRetryLocked(next *Super, primary, paired *Entry) err
 	ctx, cancel := context.WithTimeout(context.Background(), humanWriteTimeout)
 	defer cancel()
 	if _, err := sp.commitHumanWriteLocked(ctx, next, humanKey{}); err != nil {
+		log.Printf("super retry: save human message failed: %v", err)
 		return err
 	}
 	if sp.routerSilentAck != nil && (slices.Contains(sp.routerSilentAck.Entries, primary.ID) || (paired != nil && slices.Contains(sp.routerSilentAck.Entries, paired.ID))) {

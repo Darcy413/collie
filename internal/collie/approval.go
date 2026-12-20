@@ -1072,7 +1072,7 @@ func (sp *Super) consumeApprovalTokenStrict(rawToken, rawAction, rawTarget, rawP
 
 	if sp.db != nil {
 		sp.ensureApprovalTokensLoadedLocked()
-		tx, err := sp.db.Begin()
+		tx, err := beginWriteTx(sp.db)
 		if err != nil {
 			return nil, &ApprovalError{
 				Code:    "internal_error",

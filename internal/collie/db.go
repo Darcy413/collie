@@ -1,7 +1,9 @@
 package collie
 
 import (
+	"context"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -200,26 +202,55 @@ CREATE TABLE IF NOT EXISTS search_files (
 `
 
 const (
+	sqliteBusyTimeoutMS       = 5000
+	sqliteWALAutoCheckpoint   = 1000
 	sqliteReadPoolMaxConns    = 4
 	sqliteReadPoolMaxIdle     = 2
 	sqliteReadPoolMaxIdleTime = 30 * time.Second
 )
 
+func openDBDSN(path string) string {
+	// Put all connection-scoped PRAGMAs and _txlock=immediate into the DSN so
+	// every connection (including replacements after driver.ErrBadConn) keeps
+	// NORMAL sync, 16 MiB journal_size_limit, wal_autocheckpoint=1000, and
+	// BEGIN IMMEDIATE semantics without silently regressing.
+	return fmt.Sprintf(
+		"file:%s?_pragma=busy_timeout(%d)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=journal_size_limit(%d)&_pragma=wal_autocheckpoint(%d)&_txlock=immediate",
+		path, sqliteBusyTimeoutMS, dbJournalSizeLimitBytes, sqliteWALAutoCheckpoint,
+	)
+}
+
+// beginWriteTx starts a write transaction on a handle opened by openDB.
+// Because openDB sets _txlock=immediate in its DSN, Begin issues BEGIN IMMEDIATE
+// up front so read-then-write sequences wait on busy_timeout rather than failing
+// immediately with SQLITE_BUSY_SNAPSHOT (517).
+func beginWriteTx(db *sql.DB) (*sql.Tx, error) {
+	return db.Begin()
+}
+
 func openDB(path string) (*sql.DB, error) {
-	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)")
+	// On a brand-new database file (missing or 0 bytes), configure
+	// auto_vacuum=INCREMENTAL before DSN's journal_mode(WAL) writes page 1 so
+	// future deletions can reclaim dead pages without a full VACUUM. Existing
+	// databases with auto_vacuum=0 stay untouched until low-peak maintenance.
+	if fi, statErr := os.Stat(path); os.IsNotExist(statErr) || (statErr == nil && fi.Size() == 0) {
+		if initDB, initErr := openGuardedSQLiteDB(fmt.Sprintf("file:%s?_pragma=busy_timeout(%d)&_pragma=auto_vacuum(INCREMENTAL)", path, sqliteBusyTimeoutMS)); initErr == nil {
+			initDB.SetMaxOpenConns(1)
+			_, _ = initDB.Exec(`PRAGMA journal_mode=WAL`)
+			_ = initDB.Close()
+		}
+	}
+	db, err := openGuardedSQLiteDB(openDBDSN(path))
 	if err != nil {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	// On a brand-new database (page_count == 0), enable INCREMENTAL auto_vacuum
-	// before creating tables so future deletions can reclaim dead pages without
-	// requiring a full VACUUM. Existing databases with auto_vacuum=0 switch
-	// cleanly during low-peak maintenance.
 	var initPages int64
 	if err := db.QueryRow(`PRAGMA page_count`).Scan(&initPages); err == nil && initPages == 0 {
 		_, _ = db.Exec(`PRAGMA auto_vacuum=INCREMENTAL`)
 	}
 	if _, err := db.Exec(schema); err != nil {
+		_ = db.Close()
 		return nil, err
 	}
 	if err := migrateDB(db); err != nil {
@@ -237,7 +268,7 @@ func openReadOnlyDB(path string) (*sql.DB, error) {
 	if path == "" || strings.HasPrefix(path, ":memory:") {
 		return nil, fmt.Errorf("read-only pool requires a file-backed database path")
 	}
-	db, err := sql.Open("sqlite", "file:"+path+"?mode=ro&_pragma=busy_timeout(5000)&_pragma=query_only(1)")
+	db, err := openGuardedSQLiteDB(fmt.Sprintf("file:%s?mode=ro&_pragma=busy_timeout(%d)&_pragma=query_only(1)", path, sqliteBusyTimeoutMS))
 	if err != nil {
 		return nil, err
 	}
@@ -404,7 +435,7 @@ func migrateDB(db *sql.DB) error {
 
 // Narrow the legacy index once; reopening an upgraded database leaves it intact.
 func migrateEntriesReplyTarget(db *sql.DB) error {
-	tx, err := db.Begin()
+	tx, err := beginWriteTx(db)
 	if err != nil {
 		return err
 	}
@@ -661,10 +692,15 @@ type walCheckpointResult struct {
 }
 
 const (
-	walPassiveInterval     = 5 * time.Minute
-	walTruncateInterval    = 30 * time.Minute
-	walTruncateMinBytes    = 4 << 20  // 4 MiB: skip low-frequency TRUNCATE when WAL is small
-	walTruncateUrgentBytes = 16 << 20 // 16 MiB: eligible for idle TRUNCATE on passive tick
+	walPassiveInterval        = 5 * time.Minute
+	walTruncateInterval       = 30 * time.Minute
+	walTruncateMinBytes       = 4 << 20  // 4 MiB: skip low-frequency TRUNCATE when WAL is small
+	walTruncateUrgentBytes    = 16 << 20 // 16 MiB: eligible for idle TRUNCATE on passive tick
+	walTruncateEmergencyBytes = 64 << 20 // 64 MiB: override !dirty idle gate to break WAL starvation
+	walCheckpointMaxWait      = 500 * time.Millisecond
+	walBlockedWarnInterval    = 5 * time.Minute
+	walSevereWarnBytes        = 128 << 20 // 128 MiB: persistent WAL growth operator alert
+	walSevereStreakThreshold  = 3
 )
 
 func walCheckpoint(db *sql.DB, mode string) (walCheckpointResult, error) {
@@ -678,6 +714,68 @@ func walCheckpoint(db *sql.DB, mode string) (walCheckpointResult, error) {
 	}
 	var res walCheckpointResult
 	if err := db.QueryRow(`PRAGMA wal_checkpoint(`+mode+`)`).Scan(&res.Busy, &res.Log, &res.Checkpointed); err != nil {
+		if isSQLiteLockedErr(err) {
+			discardPoisonedSQLiteConn(db)
+		}
+		return walCheckpointResult{}, err
+	}
+	return res, nil
+}
+
+// walCheckpointBounded runs PRAGMA wal_checkpoint(<mode>) while capping SQLite's
+// busy handler wait to maxWait for blocking modes (FULL/RESTART/TRUNCATE) so a
+// pinned read snapshot cannot occupy the single write connection for 5s and
+// starve foreground human writes.
+func walCheckpointBounded(ctx context.Context, db *sql.DB, mode string, maxWait time.Duration) (walCheckpointResult, error) {
+	if db == nil {
+		return walCheckpointResult{}, nil
+	}
+	switch mode {
+	case "PASSIVE", "FULL", "RESTART", "TRUNCATE":
+	default:
+		return walCheckpointResult{}, fmt.Errorf("invalid wal_checkpoint mode: %q", mode)
+	}
+	if mode == "PASSIVE" || maxWait <= 0 {
+		return walCheckpoint(db, mode)
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return walCheckpointResult{}, err
+	}
+	defer conn.Close()
+
+	var originalBusyTimeout int
+	if err := conn.QueryRowContext(ctx, `PRAGMA busy_timeout`).Scan(&originalBusyTimeout); err != nil {
+		return walCheckpointResult{}, err
+	}
+	discardConn := func() { _ = conn.Raw(func(any) error { return driver.ErrBadConn }) }
+	waitMS := int(maxWait.Milliseconds())
+	if waitMS < 1 {
+		waitMS = 1
+	}
+	if originalBusyTimeout > 0 && waitMS > originalBusyTimeout {
+		waitMS = originalBusyTimeout
+	}
+	if waitMS != originalBusyTimeout {
+		if _, err := conn.ExecContext(ctx, sqliteBusyTimeout(waitMS)); err != nil {
+			discardConn()
+			return walCheckpointResult{}, err
+		}
+		defer func() {
+			if _, err := conn.ExecContext(context.Background(), sqliteBusyTimeout(originalBusyTimeout)); err != nil {
+				discardConn()
+			}
+		}()
+	}
+
+	var res walCheckpointResult
+	if err := conn.QueryRowContext(ctx, `PRAGMA wal_checkpoint(`+mode+`)`).Scan(&res.Busy, &res.Log, &res.Checkpointed); err != nil {
+		if ctx.Err() != nil || isSQLiteLockedErr(err) {
+			discardConn()
+		}
 		return walCheckpointResult{}, err
 	}
 	return res, nil
@@ -706,13 +804,17 @@ func (sp *Super) searchBackfillIdle() bool {
 	}
 }
 
-// maybeCheckpointWAL runs periodic lightweight PASSIVE checkpoints and low-frequency
-// idle TRUNCATE checkpoints so herd.db-wal cannot stay bloated indefinitely.
+// maybeCheckpointWAL runs periodic lightweight PASSIVE checkpoints and bounded
+// TRUNCATE checkpoints so herd.db-wal cannot stay bloated indefinitely.
 func (sp *Super) maybeCheckpointWAL(now time.Time) (string, walCheckpointResult, bool) {
-	return sp.maybeCheckpointWALWith(now, walTruncateMinBytes, walTruncateUrgentBytes)
+	return sp.maybeCheckpointWALWithThresholds(now, walTruncateMinBytes, walTruncateUrgentBytes, walTruncateEmergencyBytes)
 }
 
 func (sp *Super) maybeCheckpointWALWith(now time.Time, minTruncateBytes, urgentTruncateBytes int64) (string, walCheckpointResult, bool) {
+	return sp.maybeCheckpointWALWithThresholds(now, minTruncateBytes, urgentTruncateBytes, walTruncateEmergencyBytes)
+}
+
+func (sp *Super) maybeCheckpointWALWithThresholds(now time.Time, minTruncateBytes, urgentTruncateBytes, emergencyTruncateBytes int64) (string, walCheckpointResult, bool) {
 	if sp == nil || sp.db == nil || sp.dbMaintRunning.Load() {
 		return "", walCheckpointResult{}, false
 	}
@@ -733,8 +835,15 @@ func (sp *Super) maybeCheckpointWALWith(now time.Time, minTruncateBytes, urgentT
 	lastTruncate := sp.lastWALTruncate
 	sp.mu.Unlock()
 
+	emergency := emergencyTruncateBytes > 0 && walBytes >= emergencyTruncateBytes &&
+		(lastPassive.IsZero() || now.Sub(lastPassive) >= walPassiveInterval)
+
 	mode := ""
+	isEmergency := false
 	switch {
+	case emergency:
+		mode = "TRUNCATE"
+		isEmergency = true
 	case idle && now.Sub(lastTruncate) >= walTruncateInterval && (walBytes >= minTruncateBytes || dbPath == ""):
 		mode = "TRUNCATE"
 	case idle && walBytes >= urgentTruncateBytes && now.Sub(lastTruncate) >= walPassiveInterval:
@@ -745,18 +854,57 @@ func (sp *Super) maybeCheckpointWALWith(now time.Time, minTruncateBytes, urgentT
 		return "", walCheckpointResult{}, false
 	}
 
-	res, err := walCheckpoint(sp.db, mode)
+	if isEmergency {
+		if sp.roDB != nil {
+			// Recycle idle read-only pool connections so stale handles cannot
+			// retain old WAL read marks across emergency recovery.
+			sp.roDB.SetMaxIdleConns(0)
+			sp.roDB.SetMaxIdleConns(sqliteReadPoolMaxIdle)
+		}
+		// Flush unpinned frames first before bounded TRUNCATE attempts a reset.
+		_, _ = walCheckpointBounded(context.Background(), sp.db, "PASSIVE", walCheckpointMaxWait)
+	}
+
+	res, err := walCheckpointBounded(context.Background(), sp.db, mode, walCheckpointMaxWait)
 	if err != nil {
 		log.Printf("db: wal_checkpoint(%s): %v", mode, err)
 		return mode, res, false
 	}
 
+	blocked := res.Busy != 0 || (res.Log > 0 && res.Checkpointed < res.Log)
+	var warnBlocked bool
+	var warnSevere bool
+	var streak int
 	sp.mu.Lock()
 	sp.lastWALPassive = now
 	if mode == "TRUNCATE" && res.Busy == 0 {
 		sp.lastWALTruncate = now
 	}
+	if blocked {
+		if walBytes >= urgentTruncateBytes || (mode == "TRUNCATE" && res.Busy != 0) {
+			sp.walBlockedStreak++
+			streak = sp.walBlockedStreak
+			if sp.lastWALBlockedWarn.IsZero() || now.Sub(sp.lastWALBlockedWarn) >= walBlockedWarnInterval {
+				sp.lastWALBlockedWarn = now
+				warnBlocked = true
+				if walBytes >= walSevereWarnBytes && streak >= walSevereStreakThreshold {
+					warnSevere = true
+				}
+			}
+		}
+	} else {
+		sp.walBlockedStreak = 0
+	}
 	sp.mu.Unlock()
+
+	if warnBlocked {
+		log.Printf("db: wal_checkpoint(%s) blocked/partial: wal=%dB busy=%d log=%d checkpointed=%d emergency=%v streak=%d",
+			mode, walBytes, res.Busy, res.Log, res.Checkpointed, isEmergency, streak)
+	}
+	if warnSevere {
+		log.Printf("db: herd.db-wal stayed >=%dB across %d consecutive blocked checkpoints (%s); check for lingering readers or external processes holding the database (e.g. lsof)",
+			walSevereWarnBytes, streak, dbPath)
+	}
 	return mode, res, true
 }
 

@@ -139,6 +139,11 @@ func serve() {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		log.Fatal(err)
 	}
+	hubLock, err := acquireHubDirLock(dir, *addr)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer hubLock.Close()
 	ensureDarwinDaemonWorkdir(home, dir, "com.collie.hub", *isolated)
 	if *token == "" {
 		*token = loadOrCreateToken(filepath.Join(dir, "token"), filepath.Join(home, ".config/collie/token"))
@@ -186,6 +191,7 @@ func serve() {
 	srv.port = tcp.Port
 	srv.listenIP = tcp.IP
 	srv.localAddr = localDialAddr(tcp, hasIPv4Loopback)
+	hubLock.updateAddr(srv.localAddr)
 	// The CLI (used by router and worker sessions) finds the server here.
 	_ = writeFileAtomic(filepath.Join(dir, "addr"), []byte(srv.localAddr+"\n"), 0o600)
 	printBanner(srv, tcp, *token)
