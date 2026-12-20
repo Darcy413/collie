@@ -16,6 +16,7 @@ const assert = require("assert");
 const htmlSrc = fs.readFileSync("web/index.html", "utf8");
 const cssSrc = require("./scripts/web-bundle.cjs").readWebAppCSS();
 const appSrc = require("./scripts/web-bundle.cjs").readWebAppJS();
+const panelsSrc = require("./scripts/web-bundle.cjs").readWebAppPanelsJS();
 const i18nSrc = fs.readFileSync("web/i18n.js", "utf8");
 
 // ─── 1. Static HTML & CSS visual hierarchy contracts ───
@@ -396,6 +397,7 @@ const instrumented = appSrc.replace(
   "  globalThis.__test = { setSup: (s) => { sup = normSup(s); }, setState: (st) => { localState = st; state = mergedState(); }, setView: (v) => { view = v; }, renderSuper, renderPendingBar, renderPrefs, applyLook, prefs };\n})();"
 );
 vm.runInNewContext(instrumented, ctx, { filename: "web/app.js" });
+vm.runInNewContext(panelsSrc, ctx, { filename: "web/app-panels.js" });
 
 const T = ctx.__test;
 T.setView("collie");

@@ -2,12 +2,14 @@ package collie
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"maps"
 	"sort"
 	"sync"
@@ -50,6 +52,38 @@ func (s *Server) freshBroadcasterState() (stateSnapshot, bool) {
 		return stateSnapshot{}, false
 	}
 	if snap.stateKey != s.stateCacheKey() {
+		return stateSnapshot{}, false
+	}
+	return snap, true
+}
+
+func (s *Server) freshBroadcasterSuper(tasksSig string, now time.Time) (stateSnapshot, bool) {
+	if s == nil || s.sup == nil || !s.broadcasterRunning() {
+		return stateSnapshot{}, false
+	}
+	snap := s.broadcaster().snapshot()
+	if !snap.hasSuper || !snap.superCacheValid || snap.superHasTTL || len(snap.superJSON) == 0 || snap.superETag == "" {
+		return stateSnapshot{}, false
+	}
+	if snap.superAt.IsZero() || time.Since(snap.superAt) > stateBroadcasterCacheMaxAge {
+		return stateSnapshot{}, false
+	}
+	if snap.superKey != s.stateCacheKey() {
+		return stateSnapshot{}, false
+	}
+	var (
+		liveDigest   [16]byte
+		routerAlive  bool
+		routerStatus string
+	)
+	if s.herdr != nil {
+		var liveFresh bool
+		liveDigest, routerAlive, routerStatus, liveFresh = s.sup.freshLiveDigestWithRouter(now, stateBroadcasterCacheMaxAge)
+		if !liveFresh {
+			return stateSnapshot{}, false
+		}
+	}
+	if snap.superRev != s.computeSuperStateRev(false, tasksSig, liveDigest, routerAlive, routerStatus, now) {
 		return stateSnapshot{}, false
 	}
 	return snap, true
@@ -291,14 +325,85 @@ type superSectionHashes struct {
 	endedWorker string
 }
 
+type superTopicEntry struct {
+	rootID   string
+	latestID string
+	hash     string
+	raw      []byte
+}
+
+type superTopicKey struct {
+	rootID   string
+	latestID string
+	hash     string
+}
+
+func snapshotTopicKeys(entries []superTopicEntry) []superTopicKey {
+	if len(entries) == 0 {
+		return nil
+	}
+	out := make([]superTopicKey, len(entries))
+	for i, e := range entries {
+		out[i] = superTopicKey{rootID: e.rootID, latestID: e.latestID, hash: e.hash}
+	}
+	return out
+}
+
+// buildTopicsPatchJSON returns a compact JSON array containing only the
+// changed topic rows when the topic list structure (count, order, root_id, and
+// latest_id per row) is unchanged — e.g. pure live status churn such as
+// active_workers, router_busy, stuck, or progress updates — and at most a
+// small subset of rows changed. Returns (nil, false) when a full topics array
+// should be emitted instead (new chat entries, reorder, add/drop, or bulk edit).
+func buildTopicsPatchJSON(cur []superTopicEntry, prev []superTopicKey) ([]byte, bool) {
+	if len(cur) < 2 || len(cur) != len(prev) {
+		return nil, false
+	}
+	maxPatch := min(4, len(cur)/2)
+	if maxPatch < 1 {
+		maxPatch = 1
+	}
+	var changedIdx [4]int
+	nChanged := 0
+	size := 2 // '[' + ']'
+	for i := range cur {
+		if cur[i].rootID == "" || cur[i].rootID != prev[i].rootID || cur[i].latestID != prev[i].latestID {
+			return nil, false
+		}
+		if cur[i].hash == prev[i].hash {
+			continue
+		}
+		if nChanged >= maxPatch {
+			return nil, false
+		}
+		changedIdx[nChanged] = i
+		nChanged++
+		size += len(cur[i].raw) + 1
+	}
+	if nChanged == 0 {
+		return nil, false
+	}
+	buf := make([]byte, 0, size)
+	buf = append(buf, '[')
+	for k := 0; k < nChanged; k++ {
+		if k > 0 {
+			buf = append(buf, ',')
+		}
+		buf = append(buf, cur[changedIdx[k]].raw...)
+	}
+	buf = append(buf, ']')
+	return buf, true
+}
+
 type superMarshaledPayload struct {
-	fullJSON   []byte
-	baseJSON   []byte
-	slimJSON   []byte
-	topicsRaw  []byte
-	threadsRaw []byte
-	endedRaw   []byte
-	hashes     superSectionHashes
+	fullJSON     []byte
+	baseJSON     []byte
+	slimJSON     []byte
+	topicsRaw    []byte
+	topicEntries []superTopicEntry
+	threadsRaw   []byte
+	endedRaw     []byte
+	hashes       superSectionHashes
 }
 
 func superSectionHash(raw []byte) string {
@@ -307,6 +412,96 @@ func superSectionHash(raw []byte) string {
 	}
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:12])
+}
+
+// compactSuperTopics prunes historical off-snapshot (>12h ended) workers and
+// worker_links from visible topics in /api/super without mutating cached topic
+// groups. Active workers and any workers present in the current snapshot
+// (v.Workers or v.EndedWorkerIndex) stay intact; full history loads on demand
+// via /api/super/topics/view when opening the topic drawer.
+func compactSuperTopics(
+	topics []SuperTopicView,
+	workers []*Worker,
+	endedIdx []EndedWorkerIndexEntry,
+) []SuperTopicView {
+	if len(topics) == 0 {
+		return topics
+	}
+	snapWorkers := make(map[string]struct{}, len(workers)+len(endedIdx))
+	for _, w := range workers {
+		if w != nil && w.Name != "" {
+			snapWorkers[w.Name] = struct{}{}
+		}
+	}
+	for i := range endedIdx {
+		if endedIdx[i].Name != "" {
+			snapWorkers[endedIdx[i].Name] = struct{}{}
+		}
+	}
+
+	out := make([]SuperTopicView, len(topics))
+	for i, tp := range topics {
+		if len(tp.Workers) == 0 && len(tp.WorkerLinks) == 0 {
+			out[i] = tp
+			continue
+		}
+		var activeSet map[string]struct{}
+		if len(tp.ActiveWorkers) > 0 {
+			activeSet = make(map[string]struct{}, len(tp.ActiveWorkers))
+			for _, name := range tp.ActiveWorkers {
+				activeSet[name] = struct{}{}
+			}
+		}
+		keep := func(name string) bool {
+			if _, ok := snapWorkers[name]; ok {
+				return true
+			}
+			if activeSet != nil {
+				_, ok := activeSet[name]
+				return ok
+			}
+			return false
+		}
+		pruned := false
+		for _, name := range tp.Workers {
+			if !keep(name) {
+				pruned = true
+				break
+			}
+		}
+		if !pruned {
+			for name := range tp.WorkerLinks {
+				if !keep(name) {
+					pruned = true
+					break
+				}
+			}
+		}
+		if !pruned {
+			out[i] = tp
+			continue
+		}
+		var keptWorkers []string
+		for _, name := range tp.Workers {
+			if keep(name) {
+				keptWorkers = append(keptWorkers, name)
+			}
+		}
+		var keptLinks map[string]topicWorkerLink
+		for name, link := range tp.WorkerLinks {
+			if keep(name) {
+				if keptLinks == nil {
+					keptLinks = make(map[string]topicWorkerLink)
+				}
+				keptLinks[name] = link
+			}
+		}
+		tp.Workers = keptWorkers
+		tp.WorkerLinks = keptLinks
+		tp.WorkerLinksTrimmed = true
+		out[i] = tp
+	}
+	return out
 }
 
 // compactColdSuperThreads trims off-window redundant payload from non-visible
@@ -410,6 +605,7 @@ func marshalSuperViewWithSlim(
 
 	sv.Topics = nil
 	sv.TopicsUnchanged = false
+	sv.TopicsPatch = nil
 	sv.Threads = nil
 	sv.ThreadsUnchanged = false
 	sv.EndedWorkerIndex = nil
@@ -425,12 +621,33 @@ func marshalSuperViewWithSlim(
 	}
 
 	var topicsJSON []byte
+	var topicEntries []superTopicEntry
 	var topicsHash string
 	if len(topics) > 0 {
-		topicsJSON, err = json.Marshal(topics)
-		if err != nil {
-			return superMarshaledPayload{}, nil, nil, "", err
+		topicEntries = make([]superTopicEntry, len(topics))
+		totalLen := 2 // '[' + ']'
+		for i := range topics {
+			raw, mErr := json.Marshal(&topics[i])
+			if mErr != nil {
+				return superMarshaledPayload{}, nil, nil, "", mErr
+			}
+			topicEntries[i] = superTopicEntry{
+				rootID:   topics[i].RootID,
+				latestID: topics[i].LatestID,
+				hash:     superSectionHash(raw),
+				raw:      raw,
+			}
+			totalLen += len(raw) + 1
 		}
+		topicsJSON = make([]byte, 0, totalLen)
+		topicsJSON = append(topicsJSON, '[')
+		for i := range topicEntries {
+			if i > 0 {
+				topicsJSON = append(topicsJSON, ',')
+			}
+			topicsJSON = append(topicsJSON, topicEntries[i].raw...)
+		}
+		topicsJSON = append(topicsJSON, ']')
 		topicsHash = superSectionHash(topicsJSON)
 	}
 
@@ -518,12 +735,13 @@ func marshalSuperViewWithSlim(
 	slimJSON = append(slimJSON, '}')
 
 	res = superMarshaledPayload{
-		fullJSON:   fullJSON,
-		baseJSON:   baseJSON,
-		slimJSON:   slimJSON,
-		topicsRaw:  topicsJSON,
-		threadsRaw: threadsJSON,
-		endedRaw:   idxJSON,
+		fullJSON:     fullJSON,
+		baseJSON:     baseJSON,
+		slimJSON:     slimJSON,
+		topicsRaw:    topicsJSON,
+		topicEntries: topicEntries,
+		threadsRaw:   threadsJSON,
+		endedRaw:     idxJSON,
 		hashes: superSectionHashes{
 			topics:      topicsHash,
 			threads:     threadsHash,
@@ -533,7 +751,7 @@ func marshalSuperViewWithSlim(
 	return res, idx, idxJSON, idxHash, nil
 }
 
-func selectSSESuperPayload(snap stateSnapshot, hasSentSuper bool, last superSectionHashes) []byte {
+func selectSSESuperPayload(snap stateSnapshot, hasSentSuper bool, last superSectionHashes, lastTopics []superTopicKey) []byte {
 	if !hasSentSuper || len(snap.superBaseJSON) < 2 || snap.superBaseJSON[len(snap.superBaseJSON)-1] != '}' {
 		return snap.superJSON
 	}
@@ -541,7 +759,13 @@ func selectSSESuperPayload(snap stateSnapshot, hasSentSuper bool, last superSect
 	sameTopics := cur.topics != "" && cur.topics == last.topics
 	sameThreads := cur.threads != "" && cur.threads == last.threads
 	sameEnded := cur.endedWorker != "" && cur.endedWorker == last.endedWorker
-	if !sameTopics && !sameThreads && !sameEnded {
+
+	var topicsPatchJSON []byte
+	useTopicsPatch := false
+	if !sameTopics && cur.topics != "" {
+		topicsPatchJSON, useTopicsPatch = buildTopicsPatchJSON(snap.superTopicEntries, lastTopics)
+	}
+	if !sameTopics && !useTopicsPatch && !sameThreads && !sameEnded {
 		return snap.superJSON
 	}
 	allNonEmptySame := (cur.topics == "" || sameTopics) &&
@@ -552,17 +776,20 @@ func selectSSESuperPayload(snap stateSnapshot, hasSentSuper bool, last superSect
 	}
 
 	const (
-		topicsPrefix     = `,"topics":`
-		topicsUnchanged  = `,"topics_unchanged":true`
-		threadsPrefix    = `,"threads":`
-		threadsUnchanged = `,"threads_unchanged":true`
-		idxFieldPrefix   = `,"ended_worker_index":`
-		idxUnchanged     = `,"ended_worker_index_unchanged":true`
+		topicsPrefix      = `,"topics":`
+		topicsUnchanged   = `,"topics_unchanged":true`
+		topicsPatchPrefix = `,"topics_patch":`
+		threadsPrefix     = `,"threads":`
+		threadsUnchanged  = `,"threads_unchanged":true`
+		idxFieldPrefix    = `,"ended_worker_index":`
+		idxUnchanged      = `,"ended_worker_index_unchanged":true`
 	)
 	size := len(snap.superBaseJSON)
 	if cur.topics != "" {
 		if sameTopics {
 			size += len(topicsUnchanged)
+		} else if useTopicsPatch {
+			size += len(topicsUnchanged) + len(topicsPatchPrefix) + len(topicsPatchJSON)
 		} else {
 			size += len(topicsPrefix) + len(snap.superTopicsRaw)
 		}
@@ -586,6 +813,10 @@ func selectSSESuperPayload(snap stateSnapshot, hasSentSuper bool, last superSect
 	if cur.topics != "" {
 		if sameTopics {
 			buf = append(buf, topicsUnchanged...)
+		} else if useTopicsPatch {
+			buf = append(buf, topicsUnchanged...)
+			buf = append(buf, topicsPatchPrefix...)
+			buf = append(buf, topicsPatchJSON...)
 		} else {
 			buf = append(buf, topicsPrefix...)
 			buf = append(buf, snap.superTopicsRaw...)
@@ -683,25 +914,40 @@ func (s *Server) fetchHerdrSnapshot(ctx context.Context) herdrSnapshot {
 	return snap
 }
 
+type superSnapshotMeta struct {
+	at         time.Time
+	key        stateCacheKey
+	rev        superStateRev
+	hasTTL     bool
+	cacheValid bool
+	refreshAge bool
+}
+
 type stateSnapshot struct {
-	seq             uint64
-	hasSuper        bool
-	superJSON       []byte
-	superBaseJSON   []byte
-	superSlimJSON   []byte
-	superTopicsRaw  []byte
-	superThreadsRaw []byte
-	superEndedRaw   []byte
-	superETag       string
-	superHashes     superSectionHashes
-	hasState        bool
-	stateJSON       []byte
-	stateETag       string
-	stateAt         time.Time
-	stateKey        stateCacheKey
-	stateCacheValid bool
-	hasQuota        bool
-	quotaJSON       []byte
+	seq               uint64
+	hasSuper          bool
+	superJSON         []byte
+	superBaseJSON     []byte
+	superSlimJSON     []byte
+	superTopicsRaw    []byte
+	superTopicEntries []superTopicEntry
+	superThreadsRaw   []byte
+	superEndedRaw     []byte
+	superETag         string
+	superHashes       superSectionHashes
+	superAt           time.Time
+	superKey          stateCacheKey
+	superRev          superStateRev
+	superHasTTL       bool
+	superCacheValid   bool
+	hasState          bool
+	stateJSON         []byte
+	stateETag         string
+	stateAt           time.Time
+	stateKey          stateCacheKey
+	stateCacheValid   bool
+	hasQuota          bool
+	quotaJSON         []byte
 }
 
 // stateBroadcaster fans out one shared periodic/event-driven snapshot across
@@ -723,6 +969,43 @@ type stateBroadcaster struct {
 	superCoalesced atomic.Uint64
 	stateBuilds    atomic.Uint64
 	quotaBuilds    atomic.Uint64
+
+	superGzMu   sync.Mutex
+	superGzETag string
+	superGzBody []byte
+}
+
+func (b *stateBroadcaster) cachedSuperGzip(etag string, raw []byte) []byte {
+	if b == nil || etag == "" || len(raw) == 0 {
+		return nil
+	}
+	b.superGzMu.Lock()
+	if b.superGzETag == etag && len(b.superGzBody) > 0 {
+		out := b.superGzBody
+		b.superGzMu.Unlock()
+		return out
+	}
+	b.superGzMu.Unlock()
+
+	var buf bytes.Buffer
+	buf.Grow(max(1024, len(raw)/4))
+	zw := apiGzipWriterPool.Get().(*gzip.Writer)
+	zw.Reset(&buf)
+	_, err1 := zw.Write(raw)
+	_, err2 := zw.Write([]byte{'\n'})
+	err3 := zw.Close()
+	zw.Reset(io.Discard)
+	apiGzipWriterPool.Put(zw)
+	if err1 != nil || err2 != nil || err3 != nil || buf.Len() == 0 {
+		return nil
+	}
+	gz := buf.Bytes()
+
+	b.superGzMu.Lock()
+	b.superGzETag = etag
+	b.superGzBody = gz
+	b.superGzMu.Unlock()
+	return gz
 }
 
 func (s *Server) broadcaster() *stateBroadcaster {
@@ -901,7 +1184,7 @@ func (b *stateBroadcaster) refresh(
 				b.quotaBuilds.Add(1)
 			}
 		}
-		b.commitSnapshotWithMeta(runGen, false, superMarshaledPayload{}, hasQuota, quotaJSON, false, nil, time.Time{}, stateCacheKey{}, false)
+		b.commitSnapshotWithMeta(runGen, false, superMarshaledPayload{}, superSnapshotMeta{}, hasQuota, quotaJSON, false, nil, time.Time{}, stateCacheKey{}, false)
 		return
 	}
 
@@ -947,6 +1230,7 @@ func (b *stateBroadcaster) refresh(
 	var (
 		hasSuper     bool
 		superPayload superMarshaledPayload
+		superMeta    superSnapshotMeta
 		hasQuota     bool
 		quotaJSON    []byte
 		hasState     bool
@@ -991,10 +1275,17 @@ func (b *stateBroadcaster) refresh(
 			}
 		}
 
+		superHerdrOK := s.herdr == nil || (haveHerdr && hsnap.agentsOK)
+		superWallAt := stateWallAt
+		if s.herdr == nil {
+			superWallAt = time.Now()
+		}
+
 		if rebuildSuper {
 			stopCoalesce()
 			liveDigest := computeAllLiveDigest(rs.lastLive, rs.lastLiveByPane)
 			lr, routerAlive := rs.lastLive[routerName]
+			superKeyBefore := s.stateCacheKey()
 			revBefore := s.computeSuperStateRev(false, curTasksSig, liveDigest, routerAlive, lr.Status, now)
 			sv := s.superStateFromLive(qctx, rs.lastLive, workerLive, superStateOpts{
 				hasTasksSig: true,
@@ -1012,9 +1303,18 @@ func (b *stateBroadcaster) refresh(
 				rs.lastEndedIdx = nextIdx
 				rs.lastEndedIdxJSON = nextIdxJSON
 				rs.lastEndedIdxHash = endedIdxHash
+				hasTTL := superViewHasVolatileTTL(&sv)
 				revAfter := s.computeSuperStateRev(false, curTasksSig, liveDigest, routerAlive, lr.Status, now)
+				superKeyAfter := s.stateCacheKey()
+				superMeta.hasTTL = hasTTL
 				if revAfter == revBefore {
-					s.storeSuperETagCache(false, revAfter, jsonContentETag(superPayload.fullJSON), superViewHasVolatileTTL(&sv), now)
+					s.storeSuperETagCache(false, revAfter, jsonContentETag(superPayload.fullJSON), hasTTL, now)
+					if !hasTTL && superHerdrOK && superKeyAfter == superKeyBefore && !superWallAt.IsZero() {
+						superMeta.at = superWallAt
+						superMeta.key = superKeyAfter
+						superMeta.rev = revAfter
+						superMeta.cacheValid = true
+					}
 				}
 			}
 			rs.lastSuperBuilt = true
@@ -1029,6 +1329,16 @@ func (b *stateBroadcaster) refresh(
 			b.superBuilds.Add(1)
 		} else if !coalescedThisTick {
 			b.superSkips.Add(1)
+			if rs.lastSuperBuilt && !rs.lastSuperHasTTL && superHerdrOK && !superWallAt.IsZero() {
+				liveDigest := computeAllLiveDigest(rs.lastLive, rs.lastLiveByPane)
+				lr, routerAlive := rs.lastLive[routerName]
+				superMeta = superSnapshotMeta{
+					at:         superWallAt,
+					key:        s.stateCacheKey(),
+					rev:        s.computeSuperStateRev(false, curTasksSig, liveDigest, routerAlive, lr.Status, now),
+					refreshAge: true,
+				}
+			}
 		}
 	}
 	if kind == refreshFull {
@@ -1055,17 +1365,18 @@ func (b *stateBroadcaster) refresh(
 		}
 	}
 
-	b.commitSnapshotWithMeta(runGen, hasSuper, superPayload, hasQuota, quotaJSON, hasState, stateJSON, stateWallAt, stateKey, stateCacheOK)
+	b.commitSnapshotWithMeta(runGen, hasSuper, superPayload, superMeta, hasQuota, quotaJSON, hasState, stateJSON, stateWallAt, stateKey, stateCacheOK)
 }
 
 func (b *stateBroadcaster) commitSnapshot(runGen uint64, hasSuper bool, superJSON []byte, hasQuota bool, quotaJSON []byte, hasState bool, stateJSON []byte) {
-	b.commitSnapshotWithMeta(runGen, hasSuper, superMarshaledPayload{fullJSON: superJSON, baseJSON: superJSON, slimJSON: superJSON}, hasQuota, quotaJSON, hasState, stateJSON, time.Time{}, stateCacheKey{}, false)
+	b.commitSnapshotWithMeta(runGen, hasSuper, superMarshaledPayload{fullJSON: superJSON, baseJSON: superJSON, slimJSON: superJSON}, superSnapshotMeta{}, hasQuota, quotaJSON, hasState, stateJSON, time.Time{}, stateCacheKey{}, false)
 }
 
 func (b *stateBroadcaster) commitSnapshotWithMeta(
 	runGen uint64,
 	hasSuper bool,
 	superPayload superMarshaledPayload,
+	superMeta superSnapshotMeta,
 	hasQuota bool,
 	quotaJSON []byte,
 	hasState bool,
@@ -1080,17 +1391,28 @@ func (b *stateBroadcaster) commitSnapshotWithMeta(
 		return
 	}
 	changed := b.snap.seq == 0
-	if hasSuper && (!b.snap.hasSuper || !bytes.Equal(b.snap.superJSON, superPayload.fullJSON)) {
-		b.snap.hasSuper = true
-		b.snap.superJSON = superPayload.fullJSON
-		b.snap.superBaseJSON = superPayload.baseJSON
-		b.snap.superSlimJSON = superPayload.slimJSON
-		b.snap.superTopicsRaw = superPayload.topicsRaw
-		b.snap.superThreadsRaw = superPayload.threadsRaw
-		b.snap.superEndedRaw = superPayload.endedRaw
-		b.snap.superETag = jsonContentETag(superPayload.fullJSON)
-		b.snap.superHashes = superPayload.hashes
-		changed = true
+	if hasSuper {
+		if !b.snap.hasSuper || !bytes.Equal(b.snap.superJSON, superPayload.fullJSON) {
+			b.snap.hasSuper = true
+			b.snap.superJSON = superPayload.fullJSON
+			b.snap.superBaseJSON = superPayload.baseJSON
+			b.snap.superSlimJSON = superPayload.slimJSON
+			b.snap.superTopicsRaw = superPayload.topicsRaw
+			b.snap.superTopicEntries = superPayload.topicEntries
+			b.snap.superThreadsRaw = superPayload.threadsRaw
+			b.snap.superEndedRaw = superPayload.endedRaw
+			b.snap.superETag = jsonContentETag(superPayload.fullJSON)
+			b.snap.superHashes = superPayload.hashes
+			changed = true
+		}
+		b.snap.superAt = superMeta.at
+		b.snap.superKey = superMeta.key
+		b.snap.superRev = superMeta.rev
+		b.snap.superHasTTL = superMeta.hasTTL
+		b.snap.superCacheValid = superMeta.cacheValid
+	} else if superMeta.refreshAge && b.snap.hasSuper && b.snap.superCacheValid && !b.snap.superHasTTL &&
+		b.snap.superKey == superMeta.key && b.snap.superRev == superMeta.rev {
+		b.snap.superAt = superMeta.at
 	}
 	if hasQuota && (!b.snap.hasQuota || !bytes.Equal(b.snap.quotaJSON, quotaJSON)) {
 		b.snap.hasQuota = true

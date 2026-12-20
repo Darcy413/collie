@@ -952,14 +952,15 @@ func TestLocalPluginViewWebProxyURLAndFrontendContract(t *testing.T) {
 		}
 	}
 
-	// Frontend sync contract for web/app.js and docs/demo/app.js.
+	// Frontend sync contract for web/ and docs/demo/ bundles.
 	root := filepath.Join("..", "..")
-	for _, rel := range []string{"web/app.js", "docs/demo/app.js"} {
-		b, err := readWebBundleFile(filepath.Join(root, rel))
+	for _, dir := range []string{"web", filepath.Join("docs", "demo")} {
+		b, err := readWebAllAppJS(filepath.Join(root, dir))
 		if err != nil {
-			t.Fatalf("read %s: %v", rel, err)
+			t.Fatalf("read %s app bundles: %v", dir, err)
 		}
 		src := string(b)
+		rel := dir + "/app.js+app-panels.js"
 		for _, want := range []string{
 			`function parseSafePluginProxyUrl(rawUrl)`,
 			`function pluginOpenWebHref(p)`,

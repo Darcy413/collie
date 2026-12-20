@@ -16,10 +16,12 @@ const assert = require("assert/strict");
 const htmlSrc = fs.readFileSync("web/index.html", "utf8");
 const cssSrc = require("./scripts/web-bundle.cjs").readWebAppCSS();
 const appSrc = require("./scripts/web-bundle.cjs").readWebAppJS();
+const panelsSrc = require("./scripts/web-bundle.cjs").readWebAppPanelsJS();
 const i18nSrc = fs.readFileSync("web/i18n.js", "utf8");
 const demoHtmlSrc = fs.readFileSync("docs/demo/index.html", "utf8");
 const demoCssSrc = fs.readFileSync("docs/demo/app.css", "utf8");
 const demoAppSrc = fs.readFileSync("docs/demo/app.js", "utf8");
+const demoPanelsSrc = fs.readFileSync("docs/demo/app-panels.js", "utf8");
 const demoI18nSrc = fs.readFileSync("docs/demo/i18n.js", "utf8");
 
 // ─── 1. Exact 6 official pet coats (3 dogs + 3 cats), no retired coats ───
@@ -180,8 +182,8 @@ assert.equal(demoHtmlSrc.includes('g("coat")'), true, "docs/demo/index.html must
 assert.equal(demoHtmlSrc.includes('g("accent")'), false, "docs/demo/index.html must not restore legacy collie.accent");
 assert.equal(demoCssSrc.includes(':root[data-coat="black-cat"]'), true, "docs/demo/app.css must include coat palettes");
 assert.equal(demoCssSrc.includes('data-accent='), false, "docs/demo/app.css must not include legacy data-accent overrides");
-assert.equal(demoAppSrc.includes('data-pref="coat"'), true, "docs/demo/app.js must include coat picker");
-assert.equal(demoAppSrc.includes('data-pref="accent"'), false, "docs/demo/app.js must not include legacy accent picker");
+assert.equal((demoAppSrc + "\n" + demoPanelsSrc).includes('data-pref="coat"'), true, "docs/demo app bundles must include coat picker");
+assert.equal((demoAppSrc + "\n" + demoPanelsSrc).includes('data-pref="accent"'), false, "docs/demo app bundles must not include legacy accent picker");
 assert.equal(demoI18nSrc.includes('"prefs.coat.black-cat"'), true, "docs/demo/i18n.js must include coat i18n keys");
 assert.equal(demoI18nSrc.includes('"prefs.accent"'), false, "docs/demo/i18n.js must not include retired prefs.accent keys");
 
@@ -450,6 +452,7 @@ const instrumented = appSrc.replace(
   "  globalThis.__test = { setView: (v) => { view = v; }, renderPrefs, applyLook, prefs };\n})();",
 );
 vm.runInNewContext(instrumented, ctx, { filename: "web/app.js" });
+vm.runInNewContext(panelsSrc, ctx, { filename: "web/app-panels.js" });
 
 const T = ctx.__test;
 const htmlEl = doc.documentElement;

@@ -1155,8 +1155,13 @@ func TestLocalPluginWebURLWebSyncContract(t *testing.T) {
 		return string(b)
 	}
 
-	for _, p := range []string{"web/app.js", "docs/demo/app.js"} {
-		src := read(p)
+	for _, dir := range []string{"web", filepath.Join("docs", "demo")} {
+		b, err := readWebAllAppJS(filepath.Join(root, dir))
+		if err != nil {
+			t.Fatalf("read %s app bundles: %v", dir, err)
+		}
+		src := string(b)
+		p := dir + "/app.js+app-panels.js"
 		for _, want := range []string{
 			`function pluginCanOpenWeb(p)`,
 			`pluginCanOpenWeb(p)`,

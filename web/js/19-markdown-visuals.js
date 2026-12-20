@@ -3249,21 +3249,40 @@
       else activateRichCard(card);
     }
   }
+  let rvThemeMermaidRAF = 0;
+  function isRichCardHiddenOrParked(card) {
+    if (!card) return true;
+    return !!card.closest?.(".is-parked, .is-layout-parked, [hidden]");
+  }
+  function flushVisibleMermaidTheme() {
+    rvThemeMermaidRAF = 0;
+    const liveTheme = currentVisualTheme();
+    for (const card of document.querySelectorAll?.(".rv-mermaid.is-ready") || []) {
+      if (card.dataset?.rvTheme !== liveTheme && !isRichCardHiddenOrParked(card)) {
+        renderMermaidCard(card, { force: true, noReveal: true });
+      }
+    }
+  }
   function onRichVisualThemeChange() {
     const nextTheme = currentVisualTheme();
     if (nextTheme === rvLastTheme) return;
     rvLastTheme = nextTheme;
-    for (const card of document.querySelectorAll?.(".rv-mermaid.is-ready") || []) {
-      if (card.dataset?.rvTheme !== nextTheme) renderMermaidCard(card, { force: true, noReveal: true });
+    if (typeof requestAnimationFrame === "function") {
+      if (rvThemeMermaidRAF) cancelAnimationFrame(rvThemeMermaidRAF);
+      rvThemeMermaidRAF = requestAnimationFrame(flushVisibleMermaidTheme);
+    } else {
+      flushVisibleMermaidTheme();
     }
     pruneDisconnectedHtmlFrames();
     for (const rec of htmlCardFrames.values()) {
+      if (isRichCardHiddenOrParked(rec.card)) continue;
       if (rec.iframe?.style) rec.iframe.style.colorScheme = nextTheme;
       try {
         rec.iframe?.contentWindow?.postMessage({ type: "collie-theme", theme: nextTheme }, "*");
       } catch {}
     }
     for (const frame of document.querySelectorAll?.("iframe.fv-html-sandbox") || []) {
+      if (isRichCardHiddenOrParked(frame)) continue;
       if (frame?.style) frame.style.colorScheme = nextTheme;
       try {
         frame.contentWindow?.postMessage({ type: "collie-theme", theme: nextTheme }, "*");
@@ -3273,6 +3292,12 @@
   function syncHtmlCardsOnShow(root) {
     pruneDisconnectedHtmlFrames();
     const liveTheme = currentVisualTheme();
+    const scope = root && typeof root.querySelectorAll === "function" ? root : document;
+    for (const card of scope.querySelectorAll?.(".rv-mermaid.is-ready") || []) {
+      if (card.dataset?.rvTheme !== liveTheme && !isRichCardHiddenOrParked(card)) {
+        renderMermaidCard(card, { force: true, noReveal: true });
+      }
+    }
     for (const rec of htmlCardFrames.values()) {
       if (root && rec.card && typeof root.contains === "function" && !root.contains(rec.card)) continue;
       if (rec.iframe?.style) rec.iframe.style.colorScheme = liveTheme;

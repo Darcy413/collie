@@ -49,6 +49,7 @@ const htmlSrc = fs.readFileSync("web/index.html", "utf8");
 const i18nSrc = fs.readFileSync("web/i18n.js", "utf8");
 const quotaSrc = fs.readFileSync("web/quota.js", "utf8");
 const appSrc = require("./scripts/web-bundle.cjs").readWebAppJS();
+const panelsSrc = require("./scripts/web-bundle.cjs").readWebAppPanelsJS();
 const demoAppSrc = fs.readFileSync("docs/demo/app.js", "utf8");
 const joinSrc = fs.readFileSync("docs/join/index.html", "utf8");
 const demoJsSrc = fs.readFileSync("scripts/demo/demo.js", "utf8");
@@ -589,6 +590,7 @@ let badgeCalls = [];
 ctx.navigator.setAppBadge = async (n) => { badgeCalls.push(["set", n]); };
 ctx.navigator.clearAppBadge = async () => { badgeCalls.push(["clear"]); };
 vm.runInNewContext(instrumented, ctx, { filename: "web/app.js" });
+vm.runInNewContext(panelsSrc, ctx, { filename: "web/app-panels.js" });
 const T = ctx.__i18nTest;
 
 (async () => {

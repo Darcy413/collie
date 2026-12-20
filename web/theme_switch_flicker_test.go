@@ -44,6 +44,14 @@ func TestThemeSwitchAtomicTransitionAndInPlaceUI(t *testing.T) {
 	if err := os.WriteFile(prefsPath, prefsBytes, 0o600); err != nil {
 		t.Fatalf("write temp 11b-prefs-ui.js: %v", err)
 	}
+	panelPath := filepath.Join(tmpDir, "11p-prefs-panel.js")
+	panelBytes, err := os.ReadFile(filepath.Join("js", "11p-prefs-panel.js"))
+	if err != nil {
+		t.Fatalf("read js/11p-prefs-panel.js: %v", err)
+	}
+	if err := os.WriteFile(panelPath, panelBytes, 0o600); err != nil {
+		t.Fatalf("write temp 11p-prefs-panel.js: %v", err)
+	}
 
 	script := `
 const assert = require("node:assert/strict");
@@ -51,19 +59,20 @@ const fs = require("node:fs");
 const vm = require("node:vm");
 
 const src = fs.readFileSync(process.argv[1], "utf8");
+const panelSrc = fs.readFileSync(process.argv[2], "utf8");
 
-function sliceBetween(startNeedle, endNeedle) {
-  const s = src.indexOf(startNeedle);
+function sliceBetween(text, startNeedle, endNeedle) {
+  const s = text.indexOf(startNeedle);
   assert.ok(s >= 0, "missing start needle: " + startNeedle);
-  const e = src.indexOf(endNeedle, s);
+  const e = text.indexOf(endNeedle, s);
   assert.ok(e > s, "missing end needle: " + endNeedle);
-  return src.slice(s, e);
+  return text.slice(s, e);
 }
 
-const applyLookSrc = sliceBetween("  let lookReady = 0, themeRAF = 0;", "  darkMQ.addEventListener");
-const syncCoatSrc = sliceBetween("  function syncCoatPickerUI(", "  function syncDispatchBarSwitchUI()");
-const selectCoatSrc = sliceBetween("  function selectCoatPref(", "  }\n  applyLook();") + "  }\n";
-const clickBranchSrc = sliceBetween('      const key = b.closest("[data-pref]").dataset.pref, v = b.dataset.v;', "    }\n    renderPrefs();");
+const applyLookSrc = sliceBetween(src, "  let lookReady = 0, themeRAF = 0", "  darkMQ.addEventListener");
+const syncCoatSrc = sliceBetween(src, "  function syncCoatPickerUI(", "  function syncDispatchBarSwitchUI()");
+const selectCoatSrc = sliceBetween(src, "  function selectCoatPref(", "  }\n  applyLook();") + "  }\n";
+const clickBranchSrc = sliceBetween(panelSrc, '      const key = b.closest("[data-pref]").dataset.pref, v = b.dataset.v;', "    }\n    renderPrefs();");
 
 const events = [];
 const classes = new Set();
@@ -266,7 +275,7 @@ ctx.__T.handlePrefClick({
 assert.equal(renderPrefsCalls, 1, "missing theme seg must fall back to renderPrefs()");
 `
 
-	if out, err := runNodeScript(t, tmpDir, script, prefsPath); err != nil {
+	if out, err := runNodeScript(t, tmpDir, script, prefsPath, panelPath); err != nil {
 		t.Fatalf("theme switch regression failed: %v\n%s", err, string(out))
 	}
 }

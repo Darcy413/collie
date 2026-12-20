@@ -117,8 +117,11 @@ const path = require("node:path");
 const vm = require("node:vm");
 
 const rootDir = path.resolve("..");
-const webAppSrc = require(path.join(rootDir, "scripts", "web-bundle.cjs")).readWebAppJS(rootDir);
+const webBundle = require(path.join(rootDir, "scripts", "web-bundle.cjs"));
+const webAppSrc = webBundle.readWebAppJS(rootDir);
+const webPanelsSrc = webBundle.readWebAppPanelsJS(rootDir);
 const demoAppSrc = fs.readFileSync(path.join(rootDir, "docs", "demo", "app.js"), "utf8");
+const demoPanelsSrc = fs.readFileSync(path.join(rootDir, "docs", "demo", "app-panels.js"), "utf8");
 const webQuotaSrc = fs.readFileSync("quota.js", "utf8");
 const demoQuotaSrc = fs.readFileSync(path.join(rootDir, "docs", "demo", "quota.js"), "utf8");
 const i18nSrc = fs.readFileSync("i18n.js", "utf8");
@@ -138,7 +141,7 @@ function makeClassList() {
   };
 }
 
-function makeEnv(label, appSrc, quotaSrc) {
+function makeEnv(label, appSrc, panelsSrc, quotaSrc) {
   const nowMs = Date.parse("2026-12-10T10:00:00Z");
   class FixedDate extends Date {
     constructor(...args) { super(...(args.length ? args : [nowMs])); }
@@ -397,6 +400,7 @@ function makeEnv(label, appSrc, quotaSrc) {
   ].join("\n");
   assert.equal(appSrc.includes(marker), true, label + ": expected boot() marker");
   vm.runInContext(appSrc.replace(marker, hook), ctx, { filename: label });
+  vm.runInContext(panelsSrc, ctx, { filename: label + ":app-panels.js" });
 
   return {
     ctx, T: ctx.__T, Q: ctx.window.__collieQuota, getEl, storage, fetchCalls,
@@ -406,8 +410,8 @@ function makeEnv(label, appSrc, quotaSrc) {
   };
 }
 
-async function runSuite(label, appSrc, quotaSrc) {
-  const env = makeEnv(label, appSrc, quotaSrc);
+async function runSuite(label, appSrc, panelsSrc, quotaSrc) {
+  const env = makeEnv(label, appSrc, panelsSrc, quotaSrc);
   const { T, Q, getEl, fetchCalls } = env;
   const tBar = getEl("#t-bar");
   const tToggle = getEl("#t-toggle");
@@ -621,8 +625,8 @@ async function runSuite(label, appSrc, quotaSrc) {
 }
 
 (async () => {
-  await runSuite("web", webAppSrc, webQuotaSrc);
-  await runSuite("docs/demo", demoAppSrc, demoQuotaSrc);
+  await runSuite("web", webAppSrc, webPanelsSrc, webQuotaSrc);
+  await runSuite("docs/demo", demoAppSrc, demoPanelsSrc, demoQuotaSrc);
   console.log("ALL COMPOSER DISPATCH BAR TESTS PASSED");
 })().catch((err) => {
   console.error(err);

@@ -655,8 +655,13 @@ func TestLocalPluginUpdatesWebUIVMAndSyncContract(t *testing.T) {
 	}
 
 	// 1) Sync contract across web/* and docs/demo/*.
-	for _, p := range []string{"web/app.js", "docs/demo/app.js"} {
-		src := read(p)
+	for _, dir := range []string{"web", filepath.Join("docs", "demo")} {
+		b, err := readWebAllAppJS(filepath.Join(root, dir))
+		if err != nil {
+			t.Fatalf("read %s app bundles: %v", dir, err)
+		}
+		src := string(b)
+		p := dir + "/app.js+app-panels.js"
 		for _, want := range []string{
 			`function pluginUpdateBadgeInfo(p)`,
 			`function pluginSafeAutoUpdateEnabled(`,
@@ -712,7 +717,9 @@ const assert = require("assert/strict");
 
 const rootDir = process.argv[1];
 const i18nSrc = fs.readFileSync(path.join(rootDir, "web", "i18n.js"), "utf8");
-const source = require(path.resolve(rootDir, "scripts/web-bundle.cjs")).readWebAsset(path.join(rootDir, "web/app.js"));
+const webBundle = require(path.resolve(rootDir, "scripts/web-bundle.cjs"));
+const source = webBundle.readWebAsset(path.join(rootDir, "web/app.js"));
+const panelsSource = webBundle.readWebAsset(path.join(rootDir, "web/app-panels.js"));
 const marker = "  boot();\n})();";
 assert.ok(source.includes(marker), "boot marker not found");
 
@@ -932,6 +939,7 @@ const probe =
 vm.createContext(ctx);
 vm.runInContext(i18nSrc, ctx);
 vm.runInContext(source.replace(marker, probe + "\n})();"), ctx);
+vm.runInContext(panelsSource, ctx);
 
 (async () => {
   const T = ctx.__T;

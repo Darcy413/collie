@@ -74,9 +74,11 @@ var AppJSFiles = []string{
 var AppPanelsJSFiles = []string{
 	"js/07p-panels-bridge.js",
 	"js/07b-integrations.js",
+	"js/07d-local-plugins-panel.js",
 	"js/08-peers.js",
 	"js/09-memory.js",
 	"js/10-inbox-timers-settings.js",
+	"js/11p-prefs-panel.js",
 	"js/10p-panels-export.js",
 }
 

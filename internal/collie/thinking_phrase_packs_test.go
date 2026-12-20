@@ -15,14 +15,16 @@ const assert = require("assert/strict");
 
 const cssSrc = require("./scripts/web-bundle.cjs").readWebAppCSS();
 const appSrc = require("./scripts/web-bundle.cjs").readWebAppJS();
+const panelsSrc = require("./scripts/web-bundle.cjs").readWebAppPanelsJS();
 const i18nSrc = fs.readFileSync("web/i18n.js", "utf8");
 const demoCssSrc = fs.readFileSync("docs/demo/app.css", "utf8");
 const demoAppSrc = fs.readFileSync("docs/demo/app.js", "utf8");
+const demoPanelsSrc = fs.readFileSync("docs/demo/app-panels.js", "utf8");
 const demoI18nSrc = fs.readFileSync("docs/demo/i18n.js", "utf8");
 
 // ─── 1. Static i18n, CSS & docs/demo Zero-Drift Contracts ───
 assert.equal(i18nSrc, demoI18nSrc, "docs/demo/i18n.js must stay in sync with web/i18n.js");
-assert.equal(demoAppSrc.includes('data-pref="phrasePack"'), true, "docs/demo/app.js must include thinking phrase pack picker");
+assert.equal((demoAppSrc + "\n" + demoPanelsSrc).includes('data-pref="phrasePack"'), true, "docs/demo app bundles must include thinking phrase pack picker");
 assert.equal(demoCssSrc.includes(".phrase-pick"), true, "docs/demo/app.css must include thinking phrase pack styles");
 
 // Load i18n dictionary cleanly and verify all 5 built-in packs (bilingual, unique, zero color emoji)
@@ -114,7 +116,7 @@ for (const [name, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCs
 assert.equal(/<select[^>]*phrase/i.test(appSrc), false, "must never use native <select> for thinking phrase picker");
 
 // ─── 2. Runtime VM Suite (runs against both web/app.js and docs/demo/app.js) ───
-function runRuntimeSuite(label, src) {
+function runRuntimeSuite(label, src, panels) {
   const VOID_TAGS = new Set(["IMG", "INPUT", "BR", "HR", "META", "LINK", "PATH", "CIRCLE", "RECT", "ELLIPSE"]);
   function unescAttr(s) {
     return String(s || "").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
@@ -467,12 +469,13 @@ function runRuntimeSuite(label, src) {
     "    setSup: (s) => { sup = s; }, renderSuper,",
     "    parseCustomThinkingPhrases, inspectCustomThinkingPhrases, resolveThinkingPhrasePool,",
     "    resolveSuperWorkingText, resetSuperWorkingPhraseDeck, stopPhrasePreview,",
-    "    getPhrasePreviewTimer: () => phrasePreviewTimer,",
+    "    getPhrasePreviewTimer,",
     "  };",
     "})();",
   ].join("\n");
   assert.ok(src.includes(marker), label + ": expected boot() marker");
   vm.runInNewContext(src.replace(marker, hook), ctx, { filename: label });
+  vm.runInNewContext(panels, ctx, { filename: label.replace(/app\.js$/, "app-panels.js") });
 
   const P = ctx.__P;
   const prefsBody = doc.getElementById("prefs-body");
@@ -681,8 +684,8 @@ function runRuntimeSuite(label, src) {
   P.stopPhrasePreview();
 }
 
-runRuntimeSuite("web/app.js", appSrc);
-runRuntimeSuite("docs/demo/app.js", demoAppSrc);
+runRuntimeSuite("web/app.js", appSrc, panelsSrc);
+runRuntimeSuite("docs/demo/app.js", demoAppSrc, demoPanelsSrc);
 
 console.log("ALL THINKING PHRASE PACK TESTS PASSED");
 `

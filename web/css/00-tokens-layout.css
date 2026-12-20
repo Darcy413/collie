@@ -478,6 +478,10 @@
 :root.is-theme-switching *,
 :root.is-theme-switching *::before,
 :root.is-theme-switching *::after { transition: none !important; }
+.is-theme-settle,
+.is-theme-settle *,
+.is-theme-settle *::before,
+.is-theme-settle *::after { transition: none !important; }
 
 /* Official pet coat palettes (偏好设置 → 外观):
    Dogs: border-collie (default), shiba, husky.

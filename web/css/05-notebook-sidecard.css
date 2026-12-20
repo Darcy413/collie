@@ -61,6 +61,11 @@
   transform: translate3d(10px, 0, 0) scale(.988);
   pointer-events: none;
 }
+@supports (content-visibility: hidden) and (not (-webkit-touch-callout: none)) {
+  .notepane.is-hidden:not(.is-dragging):not(.is-drag-dismissing) {
+    content-visibility: hidden;
+  }
+}
 .notepane.is-expanded {
   width: var(--notes-w);
   max-height: min(calc(100% - var(--collie-top-h, var(--head-h, 60px)) - 16px), 760px);
@@ -101,14 +106,16 @@
     transition:
       opacity 220ms var(--np-ease-close),
       transform 260ms var(--np-ease-close),
-      visibility 0ms linear 260ms;
+      visibility 0ms linear 260ms,
+      content-visibility 0ms linear 260ms allow-discrete;
   }
   .notepane .np-body { transition: opacity 180ms var(--np-ease-close); }
   .notepane:not(.is-hidden) {
     transition:
       opacity 300ms var(--np-ease),
       transform 360ms var(--np-ease),
-      visibility 0ms;
+      visibility 0ms,
+      content-visibility 0ms allow-discrete;
   }
   .notepane:not(.is-hidden) .np-body {
     transition: opacity 280ms var(--np-ease);
@@ -993,7 +1000,7 @@ html.is-idle .np-skel-bar { animation: none; }
     opacity: 1; visibility: visible;
     transform: translate3d(0, 0, 0);
     will-change: auto;
-    transition: transform 350ms var(--np-ease), visibility 0ms;
+    transition: transform 350ms var(--np-ease), visibility 0ms, content-visibility 0ms allow-discrete;
   }
   :root[data-theme="dark"] .notepane,
   :root[data-theme="dark"] .notepane.is-expanded {
@@ -1008,7 +1015,7 @@ html.is-idle .np-skel-bar { animation: none; }
     opacity: 1; visibility: hidden;
     transform: translate3d(0, 100%, 0);
     pointer-events: none;
-    transition: transform var(--sheet-dismiss-dur, 240ms) var(--sheet-dismiss-ease, cubic-bezier(.32, .72, 0, 1)), visibility 0ms linear var(--sheet-dismiss-dur, 240ms);
+    transition: transform var(--sheet-dismiss-dur, 240ms) var(--sheet-dismiss-ease, cubic-bezier(.32, .72, 0, 1)), visibility 0ms linear var(--sheet-dismiss-dur, 240ms), content-visibility 0ms linear var(--sheet-dismiss-dur, 240ms) allow-discrete;
   }
   .notepane.is-drag-dismissing {
     pointer-events: none;

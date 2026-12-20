@@ -227,6 +227,24 @@
   function settingsRouterKindOptsHTML(...args) { return mountAppPanelsIfRegistered()?.settingsRouterKindOptsHTML?.(...args) || ""; }
   function settingsWorkerKindOptsHTML(...args) { return mountAppPanelsIfRegistered()?.settingsWorkerKindOptsHTML?.(...args) || ""; }
   function localPluginsListHTML(...args) { return mountAppPanelsIfRegistered()?.localPluginsListHTML?.(...args) || ""; }
+  function localPluginsSectionHTML(...args) { return mountAppPanelsIfRegistered()?.localPluginsSectionHTML?.(...args) || ""; }
+  function patchLocalPluginsSection(...args) { return mountAppPanelsIfRegistered()?.patchLocalPluginsSection?.(...args) || false; }
+  function pluginTopBarActionsHTML(...args) { return mountAppPanelsIfRegistered()?.pluginTopBarActionsHTML?.(...args) || ""; }
+  function pluginUpdateBadgeInfo(...args) { return mountAppPanelsIfRegistered()?.pluginUpdateBadgeInfo?.(...args) || null; }
+  function pluginSafeAutoUpdateEnabled(...args) { return !!mountAppPanelsIfRegistered()?.pluginSafeAutoUpdateEnabled?.(...args); }
+  function pluginDiffListHTML(...args) { return mountAppPanelsIfRegistered()?.pluginDiffListHTML?.(...args) || ""; }
+  function openPluginModal(...args) { return runLazyPanelAction("openPluginModal", args, { guarded: true }); }
+  function renderPluginModal(...args) { return mountAppPanelsIfRegistered()?.renderPluginModal?.(...args); }
+  function openPluginInstallModal(...args) { return runLazyPanelAction("openPluginInstallModal", args, { guarded: true }); }
+  function openPluginBatchUpdateModal(...args) { return runLazyPanelAction("openPluginBatchUpdateModal", args, { guarded: true }); }
+  function togglePluginCard(...args) { return runLazyPanelAction("togglePluginCard", args); }
+  function checkAllPluginUpdates(...args) { return runLazyPanelAction("checkAllPluginUpdates", args); }
+  function togglePluginSafeAutoUpdate(...args) { return runLazyPanelAction("togglePluginSafeAutoUpdate", args); }
+  function stopPluginModalResources(...args) { return _panelsApi?.stopPluginModalResources?.(...args); }
+  function switchPluginTab(...args) { return mountAppPanelsIfRegistered()?.switchPluginTab?.(...args); }
+  function normalizePluginStringListItem(...args) { return mountAppPanelsIfRegistered()?.normalizePluginStringListItem?.(...args); }
+  function normalizePluginStringListValue(...args) { return mountAppPanelsIfRegistered()?.normalizePluginStringListValue?.(...args); }
+  function validatePluginField(...args) { return mountAppPanelsIfRegistered()?.validatePluginField?.(...args); }
   function bindSettings(...args) { return mountAppPanelsIfRegistered()?.bindSettings?.(...args); }
   function patchPeerHeaderAndList(...args) { return _panelsApi?.patchPeerHeaderAndList?.(...args); }
   function refreshPeerModalData(...args) { return _panelsApi?.refreshPeerModalData?.(...args); }

@@ -2509,28 +2509,34 @@ const (
 	superTopicEndedWorkerLinksCap = 6
 )
 
-// trimTopicWorkerLinks caps historical ended worker_links in /api/super
-// snapshots to the most recent `limit` links (always keeping ActiveWorkers
-// intact) without mutating the cached group map. Complete worker_links remain
-// available via /api/super/topics/view when opening the topic drawer.
-func trimTopicWorkerLinks(g SuperTopicView, limit int) SuperTopicView {
+// trimTopicWorkerLinks caps historical ended worker_links and workers in
+// /api/super snapshots to the most recent `limit` ended links (always keeping
+// ActiveWorkers and live unended workers in `activity` intact so transient
+// working<->idle flickers never churn topics) without mutating cached maps.
+// Complete worker_links/workers remain available via /api/super/topics/view.
+func trimTopicWorkerLinks(g SuperTopicView, limit int, activity map[string]string) SuperTopicView {
 	if limit <= 0 || len(g.WorkerLinks) == 0 {
 		return g
 	}
-	activeSet := make(map[string]struct{}, len(g.ActiveWorkers))
+	keepSet := make(map[string]struct{}, len(g.ActiveWorkers)+4)
 	for _, name := range g.ActiveWorkers {
-		activeSet[name] = struct{}{}
+		keepSet[name] = struct{}{}
 	}
-	if len(g.WorkerLinks) <= len(activeSet)+limit {
+	for name := range g.WorkerLinks {
+		if _, isLive := activity[name]; isLive {
+			keepSet[name] = struct{}{}
+		}
+	}
+	if len(g.WorkerLinks) <= len(keepSet)+limit {
 		return g
 	}
 	type cand struct {
 		name string
 		link topicWorkerLink
 	}
-	ended := make([]cand, 0, len(g.WorkerLinks)-len(activeSet))
+	ended := make([]cand, 0, len(g.WorkerLinks)-len(keepSet))
 	for name, link := range g.WorkerLinks {
-		if _, ok := activeSet[name]; ok {
+		if _, ok := keepSet[name]; ok {
 			continue
 		}
 		ended = append(ended, cand{name: name, link: link})
@@ -2551,14 +2557,23 @@ func trimTopicWorkerLinks(g SuperTopicView, limit int) SuperTopicView {
 		}
 		return a.name < b.name
 	})
-	trimmed := make(map[string]topicWorkerLink, len(activeSet)+limit)
-	for name := range activeSet {
+	trimmed := make(map[string]topicWorkerLink, len(keepSet)+limit)
+	for name := range keepSet {
 		if link, ok := g.WorkerLinks[name]; ok {
 			trimmed[name] = link
 		}
 	}
 	for _, c := range ended[:limit] {
 		trimmed[c.name] = c.link
+	}
+	if len(g.Workers) > 0 {
+		keptWorkers := make([]string, 0, len(trimmed))
+		for _, name := range g.Workers {
+			if _, ok := trimmed[name]; ok {
+				keptWorkers = append(keptWorkers, name)
+			}
+		}
+		g.Workers = keptWorkers
 	}
 	g.WorkerLinks = trimmed
 	g.WorkerLinksTrimmed = true
@@ -2656,7 +2671,7 @@ func projectTopicsWithBusy(groups []SuperTopicView, now time.Time, st *State, pe
 		}
 		conversation := g.TotalCount > 1 || g.Topic != ""
 		active := !g.Closed && (g.Pinned || (g.RouterBusy && conversation) || g.HasWaitingTimer || len(g.ActiveWorkers) > 0 || g.PendingKind != "" || g.Progress != nil)
-		g = trimTopicWorkerLinks(g, superTopicEndedWorkerLinksCap)
+		g = trimTopicWorkerLinks(g, superTopicEndedWorkerLinksCap, activity)
 		// Keep the historical 24h / recent 200 bounds for quiet notebook rows.
 		inWindow := g.fromTail <= superTopicsMinTail || (!g.LatestAt.IsZero() && now.Sub(g.LatestAt) <= superTopicsWindow)
 		visible := active || (g.Closed && g.Pinned) || (inWindow && (g.TotalCount >= 3 || g.Topic != "" || g.LatestRole == "collie"))

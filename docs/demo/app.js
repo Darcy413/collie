@@ -6459,6 +6459,16 @@
     if (!Array.isArray(s.topics)) {
       s.topics = (s.topics_unchanged && Array.isArray(sup?.topics)) ? sup.topics : [];
     }
+    if (Array.isArray(s.topics_patch) && s.topics_patch.length && Array.isArray(s.topics)) {
+      const byRoot = new Map();
+      for (const pt of s.topics_patch) {
+        if (pt?.root_id) byRoot.set(pt.root_id, pt);
+      }
+      if (byRoot.size) {
+        s.topics = s.topics.map((t) => (t && byRoot.has(t.root_id) ? byRoot.get(t.root_id) : t));
+      }
+    }
+    delete s.topics_patch;
     delete s.topics_unchanged;
     if (!Array.isArray(s.threads)) {
       s.threads = (s.threads_unchanged && Array.isArray(sup?.threads)) ? sup.threads : [];
@@ -31111,6 +31121,24 @@
   function settingsRouterKindOptsHTML(...args) { return mountAppPanelsIfRegistered()?.settingsRouterKindOptsHTML?.(...args) || ""; }
   function settingsWorkerKindOptsHTML(...args) { return mountAppPanelsIfRegistered()?.settingsWorkerKindOptsHTML?.(...args) || ""; }
   function localPluginsListHTML(...args) { return mountAppPanelsIfRegistered()?.localPluginsListHTML?.(...args) || ""; }
+  function localPluginsSectionHTML(...args) { return mountAppPanelsIfRegistered()?.localPluginsSectionHTML?.(...args) || ""; }
+  function patchLocalPluginsSection(...args) { return mountAppPanelsIfRegistered()?.patchLocalPluginsSection?.(...args) || false; }
+  function pluginTopBarActionsHTML(...args) { return mountAppPanelsIfRegistered()?.pluginTopBarActionsHTML?.(...args) || ""; }
+  function pluginUpdateBadgeInfo(...args) { return mountAppPanelsIfRegistered()?.pluginUpdateBadgeInfo?.(...args) || null; }
+  function pluginSafeAutoUpdateEnabled(...args) { return !!mountAppPanelsIfRegistered()?.pluginSafeAutoUpdateEnabled?.(...args); }
+  function pluginDiffListHTML(...args) { return mountAppPanelsIfRegistered()?.pluginDiffListHTML?.(...args) || ""; }
+  function openPluginModal(...args) { return runLazyPanelAction("openPluginModal", args, { guarded: true }); }
+  function renderPluginModal(...args) { return mountAppPanelsIfRegistered()?.renderPluginModal?.(...args); }
+  function openPluginInstallModal(...args) { return runLazyPanelAction("openPluginInstallModal", args, { guarded: true }); }
+  function openPluginBatchUpdateModal(...args) { return runLazyPanelAction("openPluginBatchUpdateModal", args, { guarded: true }); }
+  function togglePluginCard(...args) { return runLazyPanelAction("togglePluginCard", args); }
+  function checkAllPluginUpdates(...args) { return runLazyPanelAction("checkAllPluginUpdates", args); }
+  function togglePluginSafeAutoUpdate(...args) { return runLazyPanelAction("togglePluginSafeAutoUpdate", args); }
+  function stopPluginModalResources(...args) { return _panelsApi?.stopPluginModalResources?.(...args); }
+  function switchPluginTab(...args) { return mountAppPanelsIfRegistered()?.switchPluginTab?.(...args); }
+  function normalizePluginStringListItem(...args) { return mountAppPanelsIfRegistered()?.normalizePluginStringListItem?.(...args); }
+  function normalizePluginStringListValue(...args) { return mountAppPanelsIfRegistered()?.normalizePluginStringListValue?.(...args); }
+  function validatePluginField(...args) { return mountAppPanelsIfRegistered()?.validatePluginField?.(...args); }
   function bindSettings(...args) { return mountAppPanelsIfRegistered()?.bindSettings?.(...args); }
   function patchPeerHeaderAndList(...args) { return _panelsApi?.patchPeerHeaderAndList?.(...args); }
   function refreshPeerModalData(...args) { return _panelsApi?.refreshPeerModalData?.(...args); }
@@ -32287,26 +32315,6 @@
     }
   }
   // ───────────────────────────── local plugins: cards, sidebar pages & modals
-  let plgBatchChecking = false;
-  let plgAutoUpdateSaving = false;
-  let plgBatchPreviewCache = null; // { resp, at }
-  let plgPanelAnim = null;
-  let plgTabResizeObserver = null;
-  let plgTabInkRAF = 0;
-  function stopPluginModalResources() {
-    if (plgPanelAnim) {
-      try { plgPanelAnim.cancel(); } catch {}
-      plgPanelAnim = null;
-    }
-    if (plgTabResizeObserver) {
-      try { plgTabResizeObserver.disconnect(); } catch {}
-      plgTabResizeObserver = null;
-    }
-    if (plgTabInkRAF && typeof cancelAnimationFrame === "function") {
-      cancelAnimationFrame(plgTabInkRAF);
-      plgTabInkRAF = 0;
-    }
-  }
   function pluginKindLabel(k) { return tx("plg.kind." + (k === "provider" || k === "bridge" ? k : "service")); }
   function pluginStateLabel(p) {
     const k = p?.kind === "provider" || p?.kind === "bridge" ? p.kind : "service", st = p?.state || "unconfigured";
@@ -32824,1068 +32832,6 @@
       renderSidePluginsPopBody(items);
       syncSidePluginsTriggerAria(true);
     }
-  }
-  function pluginUpdateBadgeInfo(p) {
-    if (!p || p.readonly || !p.update_available) return null;
-    const curVer = plgVer(p.version);
-    const latVer = p.latest_version ? plgVer(p.latest_version) : "";
-    if (latVer && latVer !== curVer) {
-      return {
-        text: tx("plg.updateBadgeVer", "{ver} 可更新", { ver: latVer }),
-        title: tx("plg.updateBadgeTitle", "发现新版本 {latest}（当前 {cur}）", { latest: latVer, cur: curVer || "-" }),
-      };
-    }
-    return {
-      text: tx("plg.updateBadgeShort", "可更新"),
-      title: tx("plg.updateBadgeCommitTitle", "上游来源有新提交可更新"),
-    };
-  }
-  function pluginUpdateCounts(plg = pluginsPayload) {
-    const list = Array.isArray(plg?.plugins) ? plg.plugins : [];
-    const total = plg ? list.length : (Number(sup.plugins_summary?.total) || 0);
-    const updatable = list.filter((x) => x && !x.readonly && x.capabilities?.update).length;
-    const available = plg
-      ? list.filter((x) => x && !x.readonly && x.update_available).length
-      : (Number(sup.plugins_summary?.update_available) || 0);
-    return { total, updatable, available };
-  }
-  function pluginTopBarActionsHTML(plg = pluginsPayload, loading = false) {
-    const counts = pluginUpdateCounts(plg);
-    const hasPlugins = counts.total > 0;
-    const chkDisabled = plgBatchChecking || !hasPlugins || (loading && !plg);
-    const hasUpdates = counts.available > 0;
-    const updReady = hasUpdates && !plgBatchChecking;
-    const checkBtn = hasPlugins
-      ? `<button type="button" class="btn ghost small" id="btn-plugin-check-updates" data-plugin-check-updates ${chkDisabled ? "disabled" : ""}>${INT_ICONS.refresh}<span>${esc(tx(plgBatchChecking ? "plg.checkingUpdate" : "plg.checkUpdatesBtn", plgBatchChecking ? "检查中…" : "检查更新"))}</span></button>`
-      : "";
-    const updateAllBtn = hasPlugins
-      ? `<button type="button" class="btn ${updReady ? "primary" : "ghost"} small plg-batch-upd-btn${updReady ? " is-ready" : ""}" id="btn-plugin-update-all" data-plugin-update-all ${updReady ? "" : `aria-disabled="true" title="${esc(tx("plg.updateAllNoneHint", "暂无可更新插件，可先点击检查更新"))}"`}>${INT_ICONS.arrowUp}<span>${esc(hasUpdates ? tx("plg.updateAllBtnN", "一键更新 ({n})", { n: counts.available }) : tx("plg.updateAllBtn", "一键更新"))}</span></button>`
-      : "";
-    return `${checkBtn}${updateAllBtn}<button type="button" class="btn small" id="btn-open-plugin-install" data-plugin-install-open>${INT_ICONS.plus}${esc(tx("plg.installBtn"))}</button>`;
-  }
-  function formatPluginVersionDelta(curVer, latestVer, curCommit, latestCommit) {
-    const cv = plgVer(curVer) || "-";
-    const lv = plgVer(latestVer) || cv;
-    let out = cv === lv ? cv : `${cv} → ${lv}`;
-    const cc = String(curCommit || "").trim();
-    const lc = String(latestCommit || "").trim();
-    if (lc && cc && cc !== lc && lc !== "local directory") {
-      out += ` (${cc} → ${lc})`;
-    }
-    return out;
-  }
-  function pluginDiffListHTML(diff) {
-    const changes = Array.isArray(diff?.changes) ? diff.changes : [];
-    if (!diff?.has_changes || !changes.length) return "";
-    const rows = changes.map((ch) => {
-      const sev = ch.severity === "high" ? "high" : ch.severity === "medium" ? "medium" : "info";
-      const sevLbl = tx("plg.diffSev." + sev, sev === "high" ? "高风险" : sev === "medium" ? "中风险" : "变更");
-      const beforeArr = Array.isArray(ch.before) ? ch.before.filter(Boolean) : [];
-      const afterArr = Array.isArray(ch.after) ? ch.after.filter(Boolean) : [];
-      const vals = (beforeArr.length || afterArr.length)
-        ? `<div class="plg-diff-vals">${beforeArr.length ? `<div class="plg-diff-val is-del"><span class="plg-diff-val-lbl">${esc(tx("plg.diffBefore", "变更前"))}</span><code>${esc(beforeArr.join(" "))}</code></div>` : ""}${afterArr.length ? `<div class="plg-diff-val is-add"><span class="plg-diff-val-lbl">${esc(tx("plg.diffAfter", "变更后"))}</span><code>${esc(afterArr.join(" "))}</code></div>` : ""}</div>`
-        : "";
-      return `<div class="plg-diff-row"><div class="plg-diff-head"><span class="plg-diff-sev is-${esc(sev)}">${esc(sevLbl)}</span><code class="plg-diff-field">${esc(ch.field || ch.category || "")}</code></div>${ch.summary ? `<div class="plg-diff-summary">${esc(ch.summary)}</div>` : ""}${vals}</div>`;
-    }).join("");
-    return `<div class="plg-diff-list" aria-label="${esc(tx("plg.diffAria", "清单安全差异"))}">${rows}</div>`;
-  }
-  function pluginSafeAutoUpdateEnabled(plg = pluginsPayload) {
-    if (typeof plg?.safe_auto_update === "boolean") return plg.safe_auto_update;
-    if (typeof autoCache?.settings?.data?.settings?.plugin_safe_auto_update === "boolean") {
-      return autoCache.settings.data.settings.plugin_safe_auto_update;
-    }
-    if (typeof sup?.plugins_summary?.safe_auto_update === "boolean") {
-      return sup.plugins_summary.safe_auto_update;
-    }
-    return false;
-  }
-  function localPluginsSectionHTML(plg = pluginsPayload, loading = false) {
-    const pluginList = Array.isArray(plg?.plugins) ? plg.plugins : [];
-    const pluginErrors = Array.isArray(plg?.errors) ? plg.errors : [];
-    const countLabel = plg ? pluginList.length : (loading ? (sup.plugins_summary?.total ?? "…") : 0);
-    const autoOn = pluginSafeAutoUpdateEnabled(plg);
-    const autoTip = tx("plg.safeAutoUpdateTip", "仅在兼容、无命令或权限变更且无在跑任务时后台静默更新；含权限或命令变更仍需手动确认");
-    const pluginCards = pluginList.length ? pluginList.map((p) => {
-      const st = p.state || "unconfigured", ver = p.readonly ? "" : plgVer(p.version);
-      const updBadgeInfo = pluginUpdateBadgeInfo(p);
-      const updBadge = updBadgeInfo
-        ? `<span class="plg-upd-pill" title="${esc(updBadgeInfo.title)}"><span class="plg-upd-arrow" aria-hidden="true">↑</span><span>${esc(updBadgeInfo.text)}</span></span>`
-        : "";
-      const stateLbl = pluginStateLabel(p);
-      const sum = pluginCleanSummary(stateLbl, p.summary || p.legacy_source || "");
-      const webHref = pluginOpenWebHref(p);
-      const canOpenWeb = !!webHref && pluginCanOpenWeb(p);
-      const rightCtrl = (p.readonly || !p.capabilities?.toggle)
-        ? `<span class="int-coming-pill">${esc(tx("plg.readonlyPill"))}</span>`
-        : `<div class="int-switch-wrap"><button type="button" class="switch" role="switch" aria-checked="${p.enabled ? "true" : "false"}" ${st === "connecting" ? "disabled" : ""} aria-label="${esc(tx(p.kind === "service" ? "plg.cardToggleServiceAria" : "plg.cardToggleAria", "", { name: p.name }))}" data-plugin-toggle="${esc(p.id)}"></button></div>`;
-      const manageAct = `<span class="int-act" aria-hidden="true">${esc(tx(st === "error" ? "common.fixChev" : "common.manage"))}</span>`;
-      const footAct = canOpenWeb
-        ? `<span class="int-foot-acts"><a class="int-web-link" href="${esc(webHref)}" target="_blank" rel="noopener noreferrer" title="${esc(webHref)}" aria-label="${esc(tx("plg.openWebAria", "打开 {name} 页面", { name: p.name }))}">${esc(tx("plg.openWeb", "打开 ↗"))}</a>${manageAct}</span>`
-        : manageAct;
-      return `<article class="int-card${st === "error" ? " is-error" : ""}" data-plugin-card="${esc(p.id)}"><div class="int-card-top"><span class="int-logo" aria-hidden="true">${pluginIconSVG(p)}</span><div class="int-head"><h3 class="int-title"><button type="button" class="int-card-hit" data-plugin-open="${esc(p.id)}" aria-label="${esc(tx("plg.cardOpenAria", "", { name: p.name }))}">${esc(p.name)}</button></h3><p class="int-sub is-plugin-sub"><span class="int-kind-tag">${esc(pluginKindLabel(p.kind))}</span>${ver ? `<span class="int-sub-txt mono">${esc(ver)}</span>` : ""}${updBadge}</p></div>${rightCtrl}</div><p class="int-desc is-clamp-2">${esc(p.description || "")}</p><div class="int-foot"><span class="int-status is-${esc(st)}"><span class="sdot ${esc(st)}" aria-hidden="true"></span><span class="int-status-txt"><span class="int-state-lbl">${esc(stateLbl)}</span>${sum ? ` · ${esc(sum)}` : ""}</span></span>${footAct}</div></article>`;
-    }).join("") : (loading && !plg
-      ? `<article class="int-card is-empty-install" data-plugins-loading aria-busy="true"><span class="int-status is-connecting"><span class="sdot connecting" aria-hidden="true"></span>${esc(tx("common.loading", "加载中…"))}</span></article>`
-      : `<article class="int-card is-empty-install"><div><h3 class="int-title" style="margin-bottom:4px">${esc(tx("plg.emptyTitle"))}</h3><p class="int-desc" style="margin:0">${esc(tx("plg.emptyDesc"))}</p></div><button type="button" class="btn small" data-plugin-install-open>${INT_ICONS.plus}${esc(tx("plg.installFirstBtn"))}</button></article>`);
-    const loadErrHTML = pluginErrors.length ? `<div class="int-modal-alert plg-load-errs" role="alert"><span class="sdot error" aria-hidden="true"></span><div><strong>${esc(tx("plg.loadErrTitle"))}</strong><ul>${pluginErrors.map((e) => `<li><code class="mono">${esc(e.path || e.id || "")}</code> — ${esc(e.error || "")}</li>`).join("")}</ul></div></div>` : "";
-    return `<div class="int-sec-bar">
-        <div class="int-sec-head-left">
-          <h2 class="int-sec-heading">${esc(tx("plg.secLocal"))} <span class="int-sec-count">${esc(String(countLabel))}</span></h2>
-          <span class="int-sec-path">~/.collie/plugins/</span>
-        </div>
-        <div class="plg-auto-upd" title="${esc(autoTip)}">
-          <label class="plg-auto-upd-lbl" id="plg-auto-upd-lbl" for="btn-plugin-safe-auto-update">${esc(tx("plg.safeAutoUpdateLabel", "安全补丁自动更新"))}</label>
-          <button type="button" class="switch plg-auto-upd-sw" id="btn-plugin-safe-auto-update" role="switch" aria-checked="${autoOn ? "true" : "false"}" aria-labelledby="plg-auto-upd-lbl" aria-description="${esc(autoTip)}" data-plugin-safe-auto-update${plgAutoUpdateSaving ? " disabled" : ""}></button>
-        </div>
-      </div>
-      ${loadErrHTML}
-      <section class="int-grid" aria-label="${esc(tx("plg.secLocalAria"))}">${pluginCards}</section>`;
-  }
-  function patchLocalPluginsSection(body, plg, loading = false) {
-    if (!body || view !== "auto" || autoTab !== "integrations" || body._renderedTab !== "integrations" || !body._tabRendered) return false;
-    const pSig = plgSig(plg, loading);
-    if (pSig === body._pluginsSig) return false;
-    const sec = body.querySelector?.("#int-plugins-sec");
-    if (!sec) {
-      if (intPayload) repaintIntegrationsGrid(true);
-      return true;
-    }
-    sec.innerHTML = localPluginsSectionHTML(plg, loading);
-    const acts = body.querySelector?.("#int-intro-acts");
-    if (acts) acts.innerHTML = pluginTopBarActionsHTML(plg, loading);
-    const stat = body.querySelector?.(".int-summary-stat");
-    if (stat && intPayload) stat.textContent = integrationsSummaryText(intPayload, peersPayload, plg, loading);
-    body._pluginsSig = pSig;
-    return true;
-  }
-  // local plugins modals
-  function findLocalPlugin(id) { return (pluginsPayload?.plugins || []).find((x) => x.id === id) || null; }
-  function plgVer(v) { return v ? `v${String(v).replace(/^v/i, "")}` : ""; }
-  function plgPath(p) { return p.readonly ? (p.legacy_source || p.install_dir) : p.install_dir; }
-  function isPlgModal(k, d) { return !!(intModal?.open && intModalKind === k && intModalDraft === d); }
-  function plgAlert(msg, prefix = "", role = "alert") {
-    return msg ? `<div class="int-modal-alert" role="${role}"><span class="sdot error" aria-hidden="true"></span><div>${prefix ? `<strong>${esc(prefix)}</strong>` : ""}${esc(msg)}</div></div>` : "";
-  }
-  function repaintIntegrationsGrid(sig = false) {
-    if (view !== "auto" || autoTab !== "integrations" || !intPayload) return;
-    const body = $("#auto-body");
-    if (!body) return;
-    const advOpen = (!sig || body._renderedTab === "integrations") && !!body.querySelector("#int-adv-fold[open]");
-    if (sig) {
-      body._intSig = JSON.stringify({ r: intPayload, p: peersPayload });
-      body._pluginsSig = plgSig(pluginsPayload, false);
-    }
-    gmKeyed(body, ".int-card", () => {
-      body.innerHTML = integrationsHTML(intPayload, peersPayload, pluginsPayload);
-      if (advOpen) { const f = body.querySelector("#int-adv-fold"); if (f) f.open = true; }
-    }, body._renderedTab === "integrations" && !!body._tabRendered, ".int-foot");
-  }
-  async function refreshPluginsData(force = true) {
-    const gen = ++pluginsFetchGen;
-    const r = await api(force ? "/api/super/plugins?refresh=1" : "/api/super/plugins");
-    if (gen !== pluginsFetchGen) return pluginsPayload || r;
-    pluginsPayload = r;
-    if (autoCache.integrations) autoCache.integrations = { ...autoCache.integrations, pluginsData: r };
-    renderSidePluginPages();
-    repaintIntegrationsGrid(true);
-    return r;
-  }
-  async function togglePluginCard(id, btn) {
-    const p = findLocalPlugin(id);
-    if (!p || p.readonly || p.state === "connecting") return;
-    const on = !p.enabled, act = on ? "start" : "stop", s = p.kind === "service";
-    const card = btn?.closest?.(".int-card");
-    gmSw(btn, on, 1);
-    const prev = [p.state, p.summary, p.enabled];
-    p.state = "connecting"; p.enabled = on;
-    p.summary = tx(on ? (s ? "plg.togglingStart" : "plg.togglingEnable") : (s ? "plg.togglingStop" : "plg.togglingDisable"));
-    if (card) {
-      const sd = card.querySelector?.(".sdot"), st = card.querySelector?.(".int-status-txt");
-      if (sd) sd.className = "sdot connecting";
-      if (st) st.textContent = p.summary;
-    } else repaintIntegrationsGrid(false);
-    try {
-      const res = await api(`/api/super/plugins/${encodeURIComponent(id)}/action`, { body: { action: act } });
-      if (res?.plugin && pluginsPayload?.plugins) {
-        const i = pluginsPayload.plugins.findIndex((x) => x.id === id);
-        if (i >= 0) pluginsPayload.plugins[i] = res.plugin;
-        renderSidePluginPages();
-      }
-      toast(tx(on ? (s ? "plg.startedToast" : "plg.enabledToast") : (s ? "plg.stoppedToast" : "plg.disabledToast"), "", { name: p.name }));
-      await refreshPluginsData(false);
-    } catch (err) {
-      [p.state, p.summary, p.enabled] = prev;
-      toast(err.message || tx("common.loadFailed"), "attn");
-      await refreshPluginsData(false).catch(() => {});
-    }
-  }
-
-  const PLG_TAB_ORDER = ["overview", "config", "logs"];
-  function syncPluginTabInk({ animate = false } = {}) {
-    const d = intModalDraft;
-    if (!d || intModalKind !== "plugin" || !intModal || !intModal.open) return;
-    const tabsEl = $("#int-modal-tabs");
-    const inkEl = $("#plg-tab-ink");
-    const activeBtn = $(`#plg-tab-${d.tab}`);
-    if (!tabsEl || tabsEl.hidden || !inkEl || !activeBtn) return;
-    const x = activeBtn.offsetLeft || 0;
-    const w = activeBtn.offsetWidth || 0;
-    if (!w) return;
-    d._tabInkSyncedSeq = d._tabInkReqSeq || 0;
-    if (!animate || prefersPeerReducedMotion()) {
-      tabsEl.classList?.remove("is-ink-anim");
-      inkEl.style.transform = `translate3d(${x}px, 0, 0) scaleX(${w})`;
-      tabsEl.classList?.add("has-ink");
-      requestAnimationFrame(() => requestAnimationFrame(() => {
-        if (tabsEl.classList?.contains("has-ink")) {
-          tabsEl.classList.add("is-ink-anim");
-        }
-      }));
-      return;
-    }
-    tabsEl.classList?.add("has-ink", "is-ink-anim");
-    inkEl.style.transform = `translate3d(${x}px, 0, 0) scaleX(${w})`;
-  }
-  function schedulePluginTabInk({ animate = false, preferObserver = false } = {}) {
-    const d = intModalDraft;
-    if (!d || intModalKind !== "plugin" || !intModal || !intModal.open) return;
-    const req = (d._tabInkReqSeq = (d._tabInkReqSeq || 0) + 1);
-    if (plgTabInkRAF && typeof cancelAnimationFrame === "function") {
-      cancelAnimationFrame(plgTabInkRAF);
-      plgTabInkRAF = 0;
-    }
-    const commit = () => {
-      plgTabInkRAF = 0;
-      if (!intModal?.open || intModalKind !== "plugin" || intModalDraft !== d) return;
-      if (d._tabInkSyncedSeq === req) return;
-      syncPluginTabInk({ animate });
-    };
-    if (typeof requestAnimationFrame !== "function") {
-      commit();
-      return;
-    }
-    if (preferObserver) {
-      plgTabInkRAF = requestAnimationFrame(() => {
-        plgTabInkRAF = 0;
-        if (!intModal?.open || intModalKind !== "plugin" || intModalDraft !== d) return;
-        if (d._tabInkSyncedSeq === req) return;
-        syncPluginTabInk({ animate });
-      });
-      return;
-    }
-    plgTabInkRAF = requestAnimationFrame(commit);
-  }
-  function switchPluginTab(next, { focusTab = false } = {}) {
-    const d = intModalDraft;
-    if (!d || intModalKind !== "plugin" || !next || d.tab === next) return;
-    const prevIdx = PLG_TAB_ORDER.indexOf(d.tab);
-    const nextIdx = PLG_TAB_ORDER.indexOf(next);
-    const dir = nextIdx >= prevIdx ? 1 : -1;
-    if (plgPanelAnim) {
-      try { plgPanelAnim.cancel(); } catch {}
-      plgPanelAnim = null;
-    }
-    d.tab = next;
-    const bodyEl = $("#int-modal-body");
-    if (bodyEl) bodyEl.scrollTop = 0;
-    if (next === "config" && !d.cfgDone && !d.cfgLoad) {
-      loadPluginConfig(d, { tabSwitched: true, dir });
-    } else if (next === "logs" && !d.logDone && !d.logLoad) {
-      loadPluginLogs(d, false, { tabSwitched: true, dir });
-    } else {
-      renderPluginModal({ tabSwitched: true, dir });
-    }
-    syncPluginTabInk({ animate: true });
-    if (focusTab) {
-      try { $(`#plg-tab-${next}`)?.focus?.({ preventScroll: true }); } catch {}
-    }
-  }
-  function openPluginModal(id, tab = "overview") {
-    const p = findLocalPlugin(id);
-    if (!p || !intModal) return;
-    resetIntModalChrome();
-    intModal.setAttribute("data-modal-kind", "plugin");
-    intModalKind = "plugin";
-    intModalDraft = {
-      id: p.id, p, tab,
-      _tabsSig: "",
-      cfgLoad: tab === "config",
-      logLoad: tab === "logs",
-      schema: Array.isArray(p.config_schema) ? p.config_schema : [],
-      val: {}, secSet: {}, sec: {}, clr: new Set(), rev: new Set(), ferr: {},
-      cfgPath: p.config_path || "", lines: [], src: p.log_source || "", limit: 120, wrap: true, keep: true,
-    };
-    renderPluginModal();
-    if (!intModal.open) intModal.showModal();
-    $("#int-modal-body").scrollTop = 0;
-    schedulePluginTabInk({ animate: false, preferObserver: true });
-    if (tab === "config") loadPluginConfig(intModalDraft, { skipInitialRender: true });
-    if (tab === "logs") loadPluginLogs(intModalDraft, false, { skipInitialRender: true });
-  }
-
-  async function loadPluginConfig(d, { skipInitialRender = false, tabSwitched = false, dir = 1 } = {}) {
-    if (!d || (d.cfgLoad && !skipInitialRender)) return;
-    d.cfgLoad = true; d.cfgErr = "";
-    if (!skipInitialRender) renderPluginModal({ tabSwitched, dir });
-    try {
-      const r = await api(`/api/super/plugins/${encodeURIComponent(d.id)}/config`);
-      if (!isPlgModal("plugin", d)) return;
-      d.schema = Array.isArray(r.schema) ? r.schema : [];
-      d.val = r.values && typeof r.values === "object" ? JSON.parse(JSON.stringify(r.values)) : {};
-      d.secSet = r.secret_set && typeof r.secret_set === "object" ? { ...r.secret_set } : {};
-      d.cfgPath = r.config_path || d.cfgPath;
-      d.cfgDone = true;
-    } catch (err) { if (isPlgModal("plugin", d)) d.cfgErr = err.message || tx("common.loadFailed"); }
-    finally { d.cfgLoad = false; if (isPlgModal("plugin", d)) renderPluginModal(); }
-  }
-
-  async function loadPluginLogs(d, silent = false, { skipInitialRender = false, tabSwitched = false, dir = 1 } = {}) {
-    if (!d || (d.logLoad && !skipInitialRender)) return;
-    d.logLoad = true; d.logErr = "";
-    if (!silent && !skipInitialRender) renderPluginModal({ tabSwitched, dir });
-    try {
-      const r = await api(`/api/super/plugins/${encodeURIComponent(d.id)}/logs?lines=${encodeURIComponent(d.limit)}`);
-      if (!isPlgModal("plugin", d)) return;
-      d.lines = Array.isArray(r.lines) ? r.lines : [];
-      d.src = r.source || d.src;
-      d.trunc = !!r.truncated;
-      d.logDone = true;
-    } catch (err) { if (isPlgModal("plugin", d)) d.logErr = err.message || tx("common.loadFailed"); }
-    finally { d.logLoad = false; if (isPlgModal("plugin", d)) renderPluginModal(); }
-  }
-
-  function normalizePluginStringListItem(raw, preserveTrailingSpace) {
-    const s = String(raw ?? "");
-    if (preserveTrailingSpace) {
-      return s.replace(/^\s+/, "").replace(/[^\S ]+$/, "");
-    }
-    return s.trim();
-  }
-
-  function normalizePluginStringListValue(raw, preserveTrailingSpace) {
-    const src = Array.isArray(raw)
-      ? raw
-      : (typeof raw === "string" ? raw.replace(/\r\n/g, "\n").split(/[\n,]/) : []);
-    const out = [];
-    for (const item of src) {
-      const v = normalizePluginStringListItem(item, preserveTrailingSpace);
-      if (v && !out.includes(v)) out.push(v);
-    }
-    return out;
-  }
-
-  function validatePluginField(f, d) {
-    if (!f || f.type === "secret" || f.type === "boolean") return "";
-    const raw = d.val[f.key], v = { label: f.label };
-    if (f.type === "number") {
-      const s = String(raw ?? "").trim();
-      if (!s) return f.required ? tx("plg.cfgRequiredErr", "", v) : "";
-      const n = Number(s);
-      if (!Number.isFinite(n)) return tx("plg.cfgNumErr", "", v);
-      if (f.min != null && n < f.min) return tx("plg.cfgMinErr", "", { ...v, min: f.min });
-      if (f.max != null && n > f.max) return tx("plg.cfgMaxErr", "", { ...v, max: f.max });
-      return "";
-    }
-    if (f.type === "string_list") {
-      const arr = normalizePluginStringListValue(raw, Boolean(f.preserve_trailing_space));
-      return f.required && !arr.length ? tx("plg.cfgRequiredErr", "", v) : "";
-    }
-    return f.required && !String(raw ?? "").trim() ? tx("plg.cfgRequiredErr", "", v) : "";
-  }
-
-  function renderPluginModal({ tabSwitched = false, dir = 1 } = {}) {
-    if (!intModal || !intModalDraft || intModalKind !== "plugin") return;
-    const d = intModalDraft, p = findLocalPlugin(d.id) || d.p;
-    if (!p) return;
-    d.p = p;
-    const st = d.busy ? "connecting" : (p.state || "unconfigured");
-    $("#int-modal-icon").innerHTML = pluginIconSVG(p);
-    $("#int-modal-title").textContent = p.name;
-    $("#int-modal-state").innerHTML = `<span class="sdot ${esc(st)}" aria-hidden="true"></span><span>${esc(d.busy ? tx("plg.st.connecting") : pluginStateLabel(p))}</span>`;
-    $("#int-modal-sub").textContent = `${pluginKindLabel(p.kind)} · ${p.readonly ? tx("plg.readonlyPill") : plgVer(p.version)} · ${plgPath(p)}`;
-
-    const tabs = [["overview", "plg.tabOverview"]];
-    if (!p.readonly) tabs.push(["config", "plg.tabConfig"]);
-    if (p.capabilities?.logs) tabs.push(["logs", "plg.tabLogs"]);
-    if (!tabs.some(([id]) => id === d.tab)) d.tab = "overview";
-    const tabsEl = $("#int-modal-tabs");
-    if (tabsEl) {
-      tabsEl.hidden = tabs.length <= 1;
-      tabsEl.setAttribute("role", "tablist");
-      tabsEl.setAttribute("aria-label", tx("plg.tabsAria"));
-      const tabSig = `${curLang()}|${tabs.map(([id]) => id).join(",")}`;
-      if (d._tabsSig !== tabSig) {
-        d._tabsSig = tabSig;
-        tabsEl.classList?.remove("has-ink", "is-ink-anim");
-        tabsEl.innerHTML = tabs.map(([id, k]) => `<button type="button" role="tab" id="plg-tab-${id}" tabindex="${d.tab === id ? "0" : "-1"}" aria-selected="${d.tab === id ? "true" : "false"}" data-plg-tab="${id}">${esc(tx(k))}</button>`).join("")
-          + `<span class="pm-tab-ink" id="plg-tab-ink" aria-hidden="true"></span>`;
-        if (plgTabResizeObserver) {
-          try { plgTabResizeObserver.disconnect(); } catch {}
-          plgTabResizeObserver = null;
-        }
-        if (typeof ResizeObserver === "function" && tabs.length > 1) {
-          plgTabResizeObserver = new ResizeObserver(() => syncPluginTabInk({ animate: false }));
-          try { plgTabResizeObserver.observe(tabsEl); } catch {}
-        }
-        tabsEl.onclick = (ev) => {
-          const next = ev.target.closest("[data-plg-tab]")?.dataset.plgTab;
-          if (!next || d.tab === next) return;
-          switchPluginTab(next);
-        };
-        tabsEl.onkeydown = (ev) => {
-          const keys = ["ArrowLeft", "ArrowRight", "Home", "End"];
-          if (!keys.includes(ev.key) || tabs.length <= 1) return;
-          const ids = tabs.map(([id]) => id);
-          const idx = Math.max(0, ids.indexOf(d.tab));
-          let nextIdx = idx;
-          if (ev.key === "ArrowLeft") nextIdx = (idx - 1 + ids.length) % ids.length;
-          else if (ev.key === "ArrowRight") nextIdx = (idx + 1) % ids.length;
-          else if (ev.key === "Home") nextIdx = 0;
-          else if (ev.key === "End") nextIdx = ids.length - 1;
-          ev.preventDefault();
-          switchPluginTab(ids[nextIdx], { focusTab: true });
-        };
-      } else {
-        for (const [id] of tabs) {
-          const btn = $(`#plg-tab-${id}`);
-          if (!btn) continue;
-          const on = d.tab === id;
-          btn.setAttribute("aria-selected", on ? "true" : "false");
-          btn.tabIndex = on ? 0 : -1;
-        }
-      }
-    }
-    const body = $("#int-modal-body");
-    const keepScroll = !tabSwitched && intModal.open ? body.scrollTop : 0;
-    if (d.tab === "overview") renderPluginOverviewTab(d, p);
-    else if (d.tab === "config") renderPluginConfigTab(d, p);
-    else renderPluginLogsTab(d, p);
-    body.scrollTop = keepScroll;
-    const panelEl = body?.querySelector?.(".plg-panel");
-    if (tabSwitched && panelEl && !prefersPeerReducedMotion() && typeof panelEl.animate === "function") {
-      if (plgPanelAnim) {
-        try { plgPanelAnim.cancel(); } catch {}
-      }
-      plgPanelAnim = panelEl.animate(
-        [
-          { opacity: 0, transform: `translate3d(${dir * 4}px, 0, 0)` },
-          { opacity: 1, transform: "translate3d(0, 0, 0)" },
-        ],
-        { duration: 145, easing: "cubic-bezier(0.22, 1, 0.36, 1)" }
-      );
-      plgPanelAnim.onfinish = () => { plgPanelAnim = null; };
-      plgPanelAnim.oncancel = () => { plgPanelAnim = null; };
-    }
-  }
-
-  function renderPluginOverviewTab(d, p) {
-    const run = p.state === "connected", dis = (d.busy || p.state === "connecting") ? "disabled" : "", caps = p.capabilities || {};
-    const btns = [];
-    if (!p.readonly) {
-      if (caps.start && !run) btns.push(`<button type="button" class="btn primary small" data-plg-act="start" ${dis}>${esc(tx("plg.actStart"))}</button>`);
-      else if (!caps.start && p.kind !== "service" && !p.enabled) btns.push(`<button type="button" class="btn primary small" data-plg-act="start" ${dis}>${esc(tx("plg.actEnable"))}</button>`);
-      if (caps.stop && run) btns.push(`<button type="button" class="btn small" data-plg-act="stop" ${dis}>${esc(tx("plg.actStop"))}</button>`);
-      else if (!caps.stop && p.kind !== "service" && p.enabled) btns.push(`<button type="button" class="btn small" data-plg-act="stop" ${dis}>${esc(tx("plg.actDisable"))}</button>`);
-      if (caps.restart) btns.push(`<button type="button" class="btn small" data-plg-act="restart" ${dis}>${esc(tx("plg.actRestart"))}</button>`);
-    }
-    if (caps.check) btns.push(`<button type="button" class="btn small" data-plg-act="check" ${dis}>${esc(tx("plg.actCheck"))}</button>`);
-    const webHref = pluginOpenWebHref(p);
-    if (webHref && (!d.busy || d.busy === "check") && pluginCanOpenWeb(p)) btns.push(`<a class="btn small plg-web-btn" href="${esc(webHref)}" target="_blank" rel="noopener noreferrer" title="${esc(webHref)}" aria-label="${esc(tx("plg.openWebAria", "打开 {name} 页面", { name: p.name }))}">${esc(tx("plg.openWeb", "打开 ↗"))}</a>`);
-    if (p.registered_forge && (intPayload?.integrations || []).some((x) => x.kind === p.id)) btns.push(`<button type="button" class="btn small" data-plg-open-forge>${esc(tx("plg.openForgeConfig"))}</button>`);
-
-    const updDiff = d.upd?.diff || d.upd?.manifest?.diff || null;
-    const updDiffHTML = d.upd?.has_update ? pluginDiffListHTML(updDiff) : "";
-    const updRisk = !!(d.upd?.has_update && updDiff?.requires_confirmation);
-    const upd = d.upd
-      ? `<div class="plg-update-box${updDiffHTML || updRisk ? " has-diff" : ""}" role="status"><div class="plg-update-box-head"><div>${esc(d.upd.has_update ? tx("plg.updateFound", "", { latest: d.upd.latest_version, cur: d.upd.current_version }) : tx("plg.updateUpToDate", "", { cur: d.upd.current_version }))}</div>${d.upd.has_update && d.upd.preview_token ? `<button type="button" class="btn primary plg-xs" id="plg-apply-upd" ${d.updApply ? "disabled" : ""}>${esc(tx(d.updApply ? "plg.updating" : (updRisk ? "plg.applyRiskUpdate" : "plg.applyUpdate")))}</button>` : ""}</div>${updRisk ? `<div class="plg-diff-warn-banner"><span class="plg-diff-warn-icon" aria-hidden="true">!</span><span>${esc(tx("plg.diffReviewWarn", "本次更新修改了命令、权限或外部链接，请核对后再确认。"))}</span></div>` : ""}${updDiffHTML}</div>`
-      : (p.update_check_error ? `<p class="plg-upd-quiet-note">${esc(tx("plg.updateErrHint", "上次版本检查失败：{err}", { err: p.update_check_error }))}</p>` : "");
-    const delDis = d.delBusy ? "disabled" : "";
-    const delBox = d.askDel ? `<div class="plg-inline-confirm"><p>${esc(tx("plg.uninstallPrompt", "", { name: p.name, dir: p.install_dir }))}</p><label><input type="checkbox" id="plg-keep-cfg" ${d.keep ? "checked" : ""}> ${esc(tx("plg.keepConfigLabel"))}</label><div class="plg-ctrl-row"><button type="button" class="btn plg-danger-ghost small" id="plg-confirm-del" ${delDis}>${esc(tx(d.delBusy ? "plg.uninstalling" : "plg.confirmUninstall"))}</button><button type="button" class="btn ghost small" id="plg-cancel-del" ${delDis}>${esc(tx("common.cancel"))}</button></div></div>` : "";
-    const maint = p.readonly
-      ? `<section class="int-sec"><p class="int-field-help">${esc(tx("plg.readonlyNote"))} <code>${esc(plgPath(p))}</code></p></section>`
-      : `<section class="int-sec"><h3 class="int-sec-title">${esc(tx("plg.secMaint"))}</h3><div class="plg-ctrl-row">${caps.update ? `<button type="button" class="btn ${p.update_available && !d.upd ? "primary " : ""}small" id="plg-check-upd" ${d.updChk ? "disabled" : ""}>${esc(tx(d.updChk ? "plg.checkingUpdate" : "plg.checkUpdate"))}</button>` : ""}<button type="button" class="btn plg-danger-ghost small" id="plg-ask-del" ${delDis}>${esc(tx("plg.uninstall"))}</button></div>${upd}${delBox}</section>`;
-    const metaUpdInfo = pluginUpdateBadgeInfo(p);
-    const metaVerHtml = `${esc(p.readonly ? tx("plg.readonlyPill") : plgVer(p.version))}${metaUpdInfo ? ` <span class="plg-upd-pill" title="${esc(metaUpdInfo.title)}"><span class="plg-upd-arrow" aria-hidden="true">↑</span><span>${esc(metaUpdInfo.text)}</span></span>` : ""}`;
-    const meta = [
-      ["plg.metaKind", `${esc(pluginKindLabel(p.kind))} (<code class="mono">${esc(p.kind)}</code>)`, 0],
-      ["plg.metaVersion", metaVerHtml, 1],
-      ["plg.metaDir", esc(plgPath(p)), 1],
-      ["plg.metaSource", esc(p.source || p.install_dir), 1],
-      ["plg.metaManager", esc(p.manager || "-"), 1],
-    ].map(([k, v, m]) => `<div class="plg-meta-row"><dt>${esc(tx(k))}</dt><dd${m ? ' class="mono"' : ""}>${v}</dd></div>`).join("");
-
-    const autoStartCtrl = (!p.readonly && p.kind === "service" && caps.start)
-      ? `<label class="plg-autostart-toggle"><input type="checkbox" id="plg-autostart-chk" ${p.auto_start ? "checked" : ""} ${d.busy ? "disabled" : ""}> <span>${esc(tx("plg.autoStartLabel", "随 Hub 启动自动拉起服务"))}</span></label>`
-      : "";
-    const body = $("#int-modal-body"), idEnc = encodeURIComponent(p.id);
-    body.innerHTML = `<div class="plg-panel" role="tabpanel" aria-labelledby="plg-tab-overview">${plgAlert(p.state === "error" ? (p.error || p.summary) : "", tx("plg.errBanner"))}${plgAlert(p.duplicate_warning, tx("plg.dupBanner"), "status")}<section class="int-sec"><h3 class="int-sec-title">${esc(tx("plg.secControl"))}</h3><div class="plg-ctrl-row">${btns.join("")}</div>${autoStartCtrl}${p.summary ? `<p class="int-field-help">${esc(tx("plg.curSummary", "", { summary: p.summary }))}</p>` : ""}</section><section class="int-sec"><h3 class="int-sec-title">${esc(tx("plg.secInfo"))}</h3><dl class="plg-meta-list">${meta}</dl></section>${maint}</div>`;
-    $("#int-modal-foot").innerHTML = `<span class="int-field-help mono">${esc(p.id)}</span><div class="int-sheet-foot-right"><button type="button" class="btn small" id="plg-done-btn">${esc(tx("plg.done"))}</button></div>`;
-    $("#plg-done-btn").onclick = () => closeIntModal("cancel");
-    body.onchange = async (ev) => {
-      if (ev.target.id === "plg-keep-cfg") {
-        d.keep = !!ev.target.checked;
-        return;
-      }
-      if (ev.target.id === "plg-autostart-chk") {
-        const nextVal = !!ev.target.checked;
-        d.busy = "autostart";
-        renderPluginModal();
-        try {
-          const res = await api(`/api/super/plugins/${idEnc}/autostart`, { body: { auto_start: nextVal } });
-          if (res?.plugin) {
-            d.p = res.plugin;
-            if (pluginsPayload?.plugins) {
-              const i = pluginsPayload.plugins.findIndex((x) => x.id === p.id);
-              if (i >= 0) pluginsPayload.plugins[i] = res.plugin;
-              renderSidePluginPages();
-            }
-          }
-          toast(tx(nextVal ? "plg.autoStartOnToast" : "plg.autoStartOffToast", "", { name: p.name }));
-        } catch (err) {
-          toast(err.message || tx("common.loadFailed"), "attn");
-        } finally {
-          d.busy = "";
-          if (isPlgModal("plugin", d)) renderPluginModal();
-        }
-      }
-    };
-    body.onclick = async (ev) => {
-      const b = ev.target.closest("button");
-      if (!b || b.disabled) return;
-      if (b.dataset.plgAct) {
-        const act = b.dataset.plgAct, s = p.kind === "service";
-        d.busy = act; renderPluginModal();
-        try {
-          const res = await api(`/api/super/plugins/${idEnc}/action`, { body: { action: act } });
-          if (res?.plugin) {
-            d.p = res.plugin;
-            if (pluginsPayload?.plugins) {
-              const i = pluginsPayload.plugins.findIndex((x) => x.id === p.id);
-              if (i >= 0) pluginsPayload.plugins[i] = res.plugin;
-              renderSidePluginPages();
-            }
-          }
-          const tk = { start: s ? "plg.startedToast" : "plg.enabledToast", stop: s ? "plg.stoppedToast" : "plg.disabledToast", restart: "plg.restartedToast", check: "plg.checkedToast" }[act];
-          toast(tk ? tx(tk, "", { name: p.name }) : tx("plg.done"));
-          await refreshPluginsData(false).catch(() => { if (res?.plugin) repaintIntegrationsGrid(false); });
-        } catch (err) { toast(err.message || tx("common.loadFailed"), "attn"); }
-        finally { d.busy = ""; if (isPlgModal("plugin", d)) renderPluginModal(); }
-      } else if (b.hasAttribute("data-plg-open-forge")) openIntModal(p.id);
-      else if (b.id === "plg-ask-del") { d.askDel = true; renderPluginModal(); }
-      else if (b.id === "plg-cancel-del") { d.askDel = false; renderPluginModal(); }
-      else if (b.id === "plg-check-upd") {
-        d.updChk = true; d.upd = null; renderPluginModal();
-        try { const res = await api(`/api/super/plugins/${idEnc}/update`, { body: { dry_run: true } }); if (isPlgModal("plugin", d)) d.upd = res; }
-        catch (err) { toast(err.message || tx("common.loadFailed"), "attn"); }
-        finally { d.updChk = false; if (isPlgModal("plugin", d)) renderPluginModal(); }
-      } else if (b.id === "plg-apply-upd" && d.upd?.preview_token) {
-        d.updApply = true; renderPluginModal();
-        try {
-          const res = await api(`/api/super/plugins/${idEnc}/update`, { body: { preview_token: d.upd.preview_token } });
-          if (!isPlgModal("plugin", d)) return;
-          plgBatchPreviewCache = null;
-          d.upd = null; if (res?.plugin) d.p = res.plugin;
-          toast(tx("plg.updatedToast", "", { name: p.name, ver: res?.plugin?.version || res?.latest_version || p.version }));
-          await refreshPluginsData(true);
-        } catch (err) { toast(err.message || tx("common.loadFailed"), "attn"); }
-        finally { d.updApply = false; if (isPlgModal("plugin", d)) renderPluginModal(); }
-      } else if (b.id === "plg-confirm-del") {
-        d.delBusy = true; renderPluginModal();
-        try {
-          await api(`/api/super/plugins/${idEnc}?keep_config=${d.keep ? "1" : "0"}`, { method: "DELETE" });
-          toast(tx(d.keep ? "plg.uninstalledKeepToast" : "plg.uninstalledPurgeToast", "", { name: p.name }));
-          await closeIntModal("done");
-          await refreshPluginsData(true);
-        } catch (err) { d.delBusy = false; toast(err.message || tx("common.loadFailed"), "attn"); if (isPlgModal("plugin", d)) renderPluginModal(); }
-      }
-    };
-  }
-
-  function renderPluginConfigTab(d, p) {
-    const body = $("#int-modal-body"), noAuto = 'autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false"';
-    body.onclick = null; body.onchange = null;
-    if (d.cfgLoad && !d.cfgDone) {
-      body.innerHTML = `<div class="plg-panel" role="tabpanel" aria-labelledby="plg-tab-config"><div class="int-modal-loading" role="status"><span class="int-spinner" aria-hidden="true"></span><span>${esc(tx("plg.cfgLoading"))}</span></div></div>`;
-      $("#int-modal-foot").innerHTML = `<div class="int-sheet-foot-right"><button type="button" class="btn small" id="plg-cfg-cancel">${esc(tx("common.close"))}</button></div>`;
-      $("#plg-cfg-cancel").onclick = () => closeIntModal("cancel");
-      return;
-    }
-    const schema = d.schema || [];
-    const fields = schema.map((f) => {
-      const fid = "plg-cfg-" + String(f.key).replace(/[^A-Za-z0-9_-]/g, "_"), errId = fid + "-err", helpId = fid + "-help";
-      const fe = d.ferr[f.key] || "", descBy = [f.help ? helpId : "", fe ? errId : ""].filter(Boolean).join(" ");
-      const req = f.required ? ' <span aria-hidden="true">*</span>' : "";
-      const eh = `${fe ? `<p class="plg-field-err" id="${esc(errId)}" role="alert">${esc(fe)}</p>` : ""}${f.help ? `<p class="int-field-help" id="${esc(helpId)}">${esc(f.help)}</p>` : ""}`;
-      const a11y = `${f.required ? "required" : ""} ${fe ? 'aria-invalid="true"' : ""} ${descBy ? `aria-describedby="${esc(descBy)}"` : ""}`;
-      const wrap = (r, c, h = eh) => `<div class="int-field"><label class="int-field-label" for="${esc(fid)}"><span>${esc(f.label)}${req}</span>${r || ""}</label>${c}${h}</div>`;
-
-      if (f.type === "boolean") return `<div class="int-toggle-row"><div class="tl"><b>${esc(f.label)}</b>${f.help ? `<small id="${esc(helpId)}">${esc(f.help)}</small>` : ""}</div><button type="button" class="switch" role="switch" aria-checked="${d.val[f.key] ? "true" : "false"}" aria-label="${esc(f.label)}" data-plg-bool="${esc(f.key)}"></button></div>`;
-      if (f.type === "select") {
-        const cur = d.val[f.key] ?? "";
-        return wrap("", `<select class="plg-sel-in" id="${esc(fid)}" name="${esc(f.key)}" data-plg-val="${esc(f.key)}" ${a11y}>${(f.options || []).map((o) => `<option value="${esc(o.value)}" ${String(cur) === String(o.value) ? "selected" : ""}>${esc(o.label)}</option>`).join("")}</select>`);
-      }
-      if (f.type === "number") return wrap(f.min != null && f.max != null ? `<span class="opt tnum">${f.min}–${f.max}</span>` : "", `<input class="tnum" id="${esc(fid)}" name="${esc(f.key)}" type="number" inputmode="decimal" ${f.min != null ? `min="${f.min}"` : ""} ${f.max != null ? `max="${f.max}"` : ""} value="${esc(d.val[f.key] ?? "")}" data-plg-val="${esc(f.key)}" ${a11y}>`);
-      if (f.type === "string_list") {
-        const preserve = Boolean(f.preserve_trailing_space);
-        const arr = Array.isArray(d.val[f.key])
-          ? d.val[f.key]
-          : (typeof d.val[f.key] === "string" ? normalizePluginStringListValue(d.val[f.key], preserve) : []);
-        const chipCls = preserve ? "plg-chip-item has-preserve-space" : "plg-chip-item";
-        return wrap(`<span class="opt tnum">${esc(tx("plg.cfgItemsCount", "", { n: arr.length }))}</span>`, `${arr.length ? `<div class="plg-chip-list">${arr.map((item, idx) => `<span class="${chipCls}"${preserve ? ' data-preserve-trailing-space="true"' : ""}><span>${esc(item)}</span><button type="button" aria-label="${esc(tx("plg.cfgChipRmAria", "", { item }))}" data-plg-chip-rm="${esc(f.key)}" data-plg-chip-idx="${idx}">×</button></span>`).join("")}</div>` : ""}<div class="int-input-row"><input class="mono" id="${esc(fid)}" type="text" placeholder="${esc(tx("plg.cfgChipPh"))}" data-plg-chip-in="${esc(f.key)}"${preserve ? ' data-preserve-trailing-space="true"' : ""} ${noAuto} enterkeyhint="done" ${fe ? 'aria-invalid="true"' : ""} ${descBy ? `aria-describedby="${esc(descBy)}"` : ""}><button type="button" class="btn small" data-plg-chip-add="${esc(f.key)}">${esc(tx("plg.cfgChipAdd"))}</button></div>`);
-      }
-      if (f.type === "secret") {
-        const isSet = Boolean(d.secSet[f.key]) && !d.clr.has(f.key), nv = d.sec[f.key] || "", rv = d.rev.has(f.key);
-        const hl = [f.help || "", f.env ? tx("plg.cfgSecretEnvHint", "", { env: f.env }) : ""].filter(Boolean).join(" · ");
-        return wrap(`<span class="plg-secret-pill${isSet ? "" : " is-empty"}">${esc(tx(isSet ? "plg.cfgSecretSet" : "plg.cfgSecretEmpty"))}</span>`, `<div class="int-input-row"><input id="${esc(fid)}" name="${esc(f.key)}" type="${rv ? "text" : "password"}" value="${esc(nv)}" placeholder="${esc(tx(isSet ? "plg.cfgSecretKeepPh" : "plg.cfgSecretNewPh"))}" data-plg-secret="${esc(f.key)}" autocomplete="new-password" autocorrect="off" autocapitalize="none" spellcheck="false" ${hl ? `aria-describedby="${esc(helpId)}"` : ""}>${nv ? `<button type="button" class="btn ghost small" aria-pressed="${rv ? "true" : "false"}" aria-label="${esc(tx(rv ? "plg.cfgSecretHide" : "plg.cfgSecretShow"))}" data-plg-secret-eye="${esc(f.key)}">${esc(tx(rv ? "plg.hide" : "plg.show"))}</button>` : ""}${isSet ? `<button type="button" class="btn ghost small" data-plg-secret-clear="${esc(f.key)}">${esc(tx("plg.cfgSecretClear"))}</button>` : ""}</div>`, hl ? `<p class="int-field-help" id="${esc(helpId)}">${esc(hl)}</p>` : "");
-      }
-      return wrap("", `<input class="mono" id="${esc(fid)}" name="${esc(f.key)}" type="text" value="${esc(d.val[f.key] ?? "")}" data-plg-val="${esc(f.key)}" ${noAuto} ${a11y}>`);
-    }).join("");
-
-    body.innerHTML = `<div class="plg-panel" role="tabpanel" aria-labelledby="plg-tab-config">${plgAlert(d.cfgErr)}<form class="plg-form" id="plg-config-form" novalidate><section class="int-sec">${fields || `<p class="int-field-help">${esc(tx("plg.cfgEmpty"))}</p>`}</section>${schema.length ? `<section class="int-sec"><p class="int-field-help">${tx("plg.cfgFooterNoteHtml", "", { path: esc(d.cfgPath || p.config_path || "config.json") })}</p></section>` : ""}</form></div>`;
-    const willRestart = p.kind === "service" && p.state === "connected" && p.capabilities?.restart;
-    $("#int-modal-foot").innerHTML = `<button type="button" class="btn ghost small" id="plg-cfg-cancel">${esc(tx("common.cancel"))}</button><div class="int-sheet-foot-right">${schema.length ? `<button type="submit" form="plg-config-form" class="btn primary small" id="plg-cfg-save" ${d.saving ? "disabled" : ""}>${esc(tx(d.saving ? "common.saving" : (willRestart ? "plg.cfgSaveRestart" : "plg.cfgSave")))}</button>` : ""}</div>`;
-    $("#plg-cfg-cancel").onclick = () => closeIntModal("cancel");
-
-    const form = $("#plg-config-form");
-    const ensureList = (k) => {
-      const fld = schema.find((x) => x.key === k);
-      if (!Array.isArray(d.val[k])) {
-        d.val[k] = typeof d.val[k] === "string" ? normalizePluginStringListValue(d.val[k], Boolean(fld?.preserve_trailing_space)) : [];
-      }
-      return d.val[k];
-    };
-    const addChip = (k) => {
-      const fld = schema.find((x) => x.key === k);
-      const preserve = Boolean(fld?.preserve_trailing_space);
-      const inp = form?.querySelector(`[data-plg-chip-in="${CSS.escape(k)}"]`);
-      const v = normalizePluginStringListItem(inp?.value || "", preserve);
-      if (!v) return;
-      const list = ensureList(k);
-      if (!list.includes(v)) list.push(v);
-      delete d.ferr[k]; renderPluginModal();
-      try { $(`[data-plg-chip-in="${CSS.escape(k)}"]`, intModal)?.focus?.({ preventScroll: true }); } catch {}
-    };
-    form.onclick = (ev) => {
-      const b = ev.target.closest("[data-plg-bool],[data-plg-chip-add],[data-plg-chip-rm],[data-plg-secret-eye],[data-plg-secret-clear]");
-      if (!b) return;
-      if (b.dataset.plgBool) { d.val[b.dataset.plgBool] = !d.val[b.dataset.plgBool]; renderPluginModal(); }
-      else if (b.dataset.plgChipAdd) addChip(b.dataset.plgChipAdd);
-      else if (b.dataset.plgChipRm) { ensureList(b.dataset.plgChipRm).splice(Number(b.dataset.plgChipIdx), 1); renderPluginModal(); }
-      else if (b.dataset.plgSecretEye) { const k = b.dataset.plgSecretEye; d.rev.has(k) ? d.rev.delete(k) : d.rev.add(k); renderPluginModal(); }
-      else if (b.dataset.plgSecretClear) { const k = b.dataset.plgSecretClear; d.clr.add(k); delete d.sec[k]; d.rev.delete(k); renderPluginModal(); toast(tx("plg.cfgSecretWillClear")); }
-    };
-    form.oninput = (ev) => {
-      const inp = ev.target;
-      if (inp.dataset.plgVal) {
-        const k = inp.dataset.plgVal;
-        d.val[k] = inp.value;
-        if (d.ferr[k] && !validatePluginField(schema.find((x) => x.key === k), d)) { delete d.ferr[k]; inp.removeAttribute("aria-invalid"); $("#" + inp.id + "-err")?.remove(); }
-      } else if (inp.dataset.plgSecret) {
-        const k = inp.dataset.plgSecret, had = Boolean(d.sec[k]);
-        d.sec[k] = inp.value;
-        if (inp.value) d.clr.delete(k);
-        if (had !== Boolean(inp.value)) {
-          const pos = inp.selectionStart; renderPluginModal();
-          const ni = $(`[data-plg-secret="${CSS.escape(k)}"]`, intModal);
-          if (ni) { try { ni.focus({ preventScroll: true }); ni.setSelectionRange(pos, pos); } catch {} }
-        }
-      }
-    };
-    form.onchange = (ev) => { if (ev.target.dataset.plgVal) d.val[ev.target.dataset.plgVal] = ev.target.value; };
-    form.addEventListener("focusout", (ev) => {
-      const k = ev.target?.dataset?.plgVal;
-      if (!k) return;
-      const err = validatePluginField(schema.find((x) => x.key === k), d);
-      if ((d.ferr[k] || "") !== err) { err ? (d.ferr[k] = err) : delete d.ferr[k]; renderPluginModal(); }
-    });
-    form.onkeydown = (ev) => {
-      if (ev.target.dataset.plgChipIn && ev.key === "Enter" && !ev.isComposing && ev.keyCode !== 229) { ev.preventDefault(); addChip(ev.target.dataset.plgChipIn); }
-    };
-    form.onsubmit = async (ev) => {
-      ev.preventDefault();
-      if (d.saving) return;
-      let bad = ""; d.ferr = {};
-      for (const f of schema) { const err = validatePluginField(f, d); if (err) { d.ferr[f.key] = err; if (!bad) bad = f.key; } }
-      if (bad) { renderPluginModal(); $("#plg-cfg-" + String(bad).replace(/[^A-Za-z0-9_-]/g, "_"))?.focus(); return; }
-      const values = {}, secrets = {};
-      for (const f of schema) {
-        if (f.type === "secret") continue;
-        if (f.type === "number") { const s = String(d.val[f.key] ?? "").trim(); if (s !== "") values[f.key] = Number(s); }
-        else if (f.type === "string_list") values[f.key] = normalizePluginStringListValue(d.val[f.key], Boolean(f.preserve_trailing_space));
-        else values[f.key] = d.val[f.key];
-      }
-      for (const [k, v] of Object.entries(d.sec)) { if (String(v || "").trim()) secrets[k] = String(v).trim(); }
-      d.saving = true; d.cfgErr = ""; renderPluginModal();
-      try {
-        const r = await api(`/api/super/plugins/${encodeURIComponent(p.id)}/config`, { body: { values, secrets, clear_secrets: Array.from(d.clr), apply_restart: willRestart } });
-        if (!isPlgModal("plugin", d)) return;
-        if (Array.isArray(r.schema)) d.schema = r.schema;
-        d.val = r.values || values; d.secSet = r.secret_set || d.secSet;
-        d.sec = {}; d.clr = new Set(); d.rev = new Set();
-        if (r.plugin) d.p = r.plugin;
-        toast(tx(willRestart ? "plg.cfgSavedRestartToast" : "plg.cfgSavedToast"));
-        await refreshPluginsData(false);
-      } catch (err) { d.cfgErr = err.message || tx("common.loadFailed"); }
-      finally { d.saving = false; if (isPlgModal("plugin", d)) renderPluginModal(); }
-    };
-  }
-
-  function renderPluginLogsTab(d, p) {
-    const body = $("#int-modal-body"), content = d.logLoad && !d.logDone ? tx("plg.logsLoading") : (d.lines.length ? d.lines.join("\n") : tx("plg.logsEmpty"));
-    body.innerHTML = `<div class="plg-panel" role="tabpanel" aria-labelledby="plg-tab-logs">${plgAlert(d.logErr)}<div class="plg-log-bar"><div class="plg-log-bar-left"><span>${esc(tx("plg.logsRecent"))}</span><select class="plg-sel-in" id="plg-log-limit" aria-label="${esc(tx("plg.logsLinesAria"))}">${[50, 120, 300].map((n) => `<option value="${n}" ${d.limit === n ? "selected" : ""}>${esc(tx("plg.logsLinesOpt", "", { n }))}</option>`).join("")}</select></div><div class="plg-log-bar-right"><button type="button" class="btn plg-xs${d.wrap ? " is-on" : ""}" id="plg-log-wrap" aria-pressed="${d.wrap ? "true" : "false"}">${esc(tx("plg.logsWrap"))}</button><button type="button" class="btn plg-xs" id="plg-log-copy">${esc(tx("common.copy"))}</button><button type="button" class="btn plg-xs" id="plg-log-refresh" ${d.logLoad ? "disabled" : ""}>${esc(tx("plg.logsRefresh"))}</button></div></div><pre class="plg-log-box${d.wrap ? " is-wrap" : ""}" id="plg-log-pre">${esc(content)}</pre><div class="plg-log-foot"><span class="mono" style="overflow-wrap:anywhere">${esc(d.src || p.log_source || "stdout")}</span><span>${esc(tx(d.trunc ? "plg.logsTruncated" : "plg.logsRedacted"))}</span></div></div>`;
-    $("#int-modal-foot").innerHTML = `<span class="int-field-help tnum">${esc(tx("plg.logsCount", "", { n: d.lines.length }))}</span><div class="int-sheet-foot-right"><button type="button" class="btn small" id="plg-log-close">${esc(tx("common.close"))}</button></div>`;
-    $("#plg-log-close").onclick = () => closeIntModal("cancel");
-    body.onchange = (ev) => { if (ev.target.id === "plg-log-limit") { d.limit = Number(ev.target.value) || 120; loadPluginLogs(d); } };
-    body.onclick = async (ev) => {
-      const id = ev.target.closest("button")?.id;
-      if (id === "plg-log-wrap") { d.wrap = !d.wrap; renderPluginModal(); }
-      else if (id === "plg-log-copy") { const ok = await copyText($("#plg-log-pre")?.textContent || ""); toast(tx(ok ? "plg.logsCopied" : "common.copyFailed"), ok ? "" : "attn"); }
-      else if (id === "plg-log-refresh") { await loadPluginLogs(d); if (!d.logErr) toast(tx("plg.logsRefreshed")); }
-    };
-  }
-
-  function openPluginInstallModal() {
-    if (!intModal) return;
-    resetIntModalChrome();
-    intModal.setAttribute("data-modal-kind", "plugin-install");
-    const tabsEl = $("#int-modal-tabs");
-    if (tabsEl) { tabsEl.hidden = true; tabsEl.innerHTML = ""; }
-    intModalKind = "plugin-install";
-    intModalDraft = { step: 1, source: "", ref: "", sel: new Set() };
-    renderPluginInstallModal();
-    if (!intModal.open) intModal.showModal();
-    $("#int-modal-body").scrollTop = 0;
-    try { $("#plg-inst-source")?.focus?.({ preventScroll: true }); } catch {}
-  }
-
-  function renderPluginInstallModal(focusHeading = false) {
-    if (!intModal || !intModalDraft || intModalKind !== "plugin-install") return;
-    const d = intModalDraft, body = $("#int-modal-body"), noAuto = 'autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false"';
-    const keepScroll = !focusHeading && intModal.open ? body.scrollTop : 0;
-    body.onclick = null; body.onchange = null;
-    $("#int-modal-icon").innerHTML = INT_ICONS.download;
-    $("#int-modal-state").innerHTML = "";
-    if (d.step === 1) {
-      $("#int-modal-title").textContent = tx("plg.instTitle1");
-      $("#int-modal-sub").textContent = tx("plg.instSub1");
-      body.innerHTML = `${plgAlert(d.perr)}<form class="plg-form" id="plg-inst-form" novalidate><div class="int-field"><label class="int-field-label" for="plg-inst-source"><span>${esc(tx("plg.instSourceLabel"))}</span><span class="opt">${esc(tx("plg.instSourceOpt"))}</span></label><input class="mono" id="plg-inst-source" name="source" type="text" required value="${esc(d.source)}" placeholder="${esc(tx("plg.instSourcePh"))}" ${noAuto} enterkeyhint="next" ${d.serr ? 'aria-invalid="true" aria-describedby="plg-inst-source-err"' : ""}>${d.serr ? `<p class="plg-field-err" id="plg-inst-source-err" role="alert">${esc(d.serr)}</p>` : ""}</div><div class="int-field"><label class="int-field-label" for="plg-inst-ref"><span>${esc(tx("plg.instRefLabel"))}</span><span class="opt">${esc(tx("common.optional"))}</span></label><input class="mono" id="plg-inst-ref" name="ref" type="text" value="${esc(d.ref)}" placeholder="${esc(tx("plg.instRefPh"))}" ${noAuto} enterkeyhint="done"></div><div class="plg-trust-banner">${tx("plg.instBoundaryHtml")}</div></form>`;
-      $("#int-modal-foot").innerHTML = `<button type="button" class="btn ghost small" id="plg-inst-cancel">${esc(tx("common.cancel"))}</button><div class="int-sheet-foot-right"><button type="submit" form="plg-inst-form" class="btn primary small" id="plg-inst-preview-btn" ${d.pbusy ? "disabled" : ""}>${esc(tx(d.pbusy ? "plg.instPreviewing" : "plg.instPreviewBtn"))}</button></div>`;
-      $("#plg-inst-cancel").onclick = () => closeIntModal("cancel");
-      const form = $("#plg-inst-form");
-      form.oninput = (ev) => {
-        if (ev.target.id === "plg-inst-source") { d.source = ev.target.value; if (d.serr) { d.serr = ""; ev.target.removeAttribute("aria-invalid"); $("#plg-inst-source-err")?.remove(); } }
-        else if (ev.target.id === "plg-inst-ref") d.ref = ev.target.value;
-      };
-      form.onsubmit = async (ev) => {
-        ev.preventDefault();
-        if (d.pbusy) return;
-        const src = String(d.source || "").trim();
-        if (!src || /^(?:http:\/\/|file:\/\/|ext::|ftp:\/\/|git:\/\/|-)/i.test(src)) {
-          d.serr = tx(!src ? "plg.instSourceErr" : "plg.instSourceProtoErr");
-          renderPluginInstallModal(); $("#plg-inst-source")?.focus(); return;
-        }
-        d.pbusy = true; d.perr = ""; d.serr = ""; renderPluginInstallModal();
-        try {
-          const res = await api("/api/super/plugins/install/preview", { body: { source: src, ref: String(d.ref || "").trim() } });
-          if (!isPlgModal("plugin-install", d)) return;
-          d.pv = res; d.sel = new Set((res.plugins || []).map((x) => x.id)); d.step = 2; d.pbusy = false;
-          renderPluginInstallModal(true); body.scrollTop = 0;
-        } catch (err) {
-          if (!isPlgModal("plugin-install", d)) return;
-          d.pbusy = false; d.perr = err.message || tx("common.loadFailed"); renderPluginInstallModal();
-        }
-      };
-    } else {
-      const pv = d.pv || { source_type: "local", commit: "", plugins: [] }, items = Array.isArray(pv.plugins) ? pv.plugins : [], multi = items.length > 1;
-      $("#int-modal-title").textContent = tx("plg.instTitle2");
-      $("#int-modal-sub").textContent = tx("plg.instSub2", "", {
-        type: pluginSourceTypeLabel(pv.source_type),
-        commit: pv.resolved_ref && pv.commit ? `${pv.resolved_ref} @ ${pv.commit}` : (pv.commit || pv.resolved_ref || "-"),
-      });
-      const cards = items.map((item) => {
-        const ce = Object.entries(item.commands || {});
-        const rows = ce.length ? ce.map(([k, argv]) => `<div class="plg-cmd-row"><span>${esc(k)}</span><code>${esc((Array.isArray(argv) ? argv : []).join(" "))}</code></div>`).join("") : `<p class="int-field-help">${esc(tx("plg.instNoCmds"))}</p>`;
-        return `<div class="plg-audit-card"><div class="plg-audit-head">${multi ? `<input type="checkbox" data-plg-inst-pick="${esc(item.id)}" ${d.sel.has(item.id) ? "checked" : ""} aria-label="${esc(tx("plg.instPickAria", "", { name: item.name }))}">` : ""}<div style="min-width:0;flex:1"><div class="plg-audit-title"><span>${esc(item.name)}</span><span class="int-kind-tag">${esc(pluginKindLabel(item.kind))}</span><span class="int-sub-txt mono" style="font-weight:400">${esc(plgVer(item.version))}</span>${item.already_installed ? `<span class="int-kind-tag is-warn">${esc(tx("plg.instUpgradeBadge"))}</span>` : ""}</div><p class="plg-audit-desc">${esc(item.description || "")}</p><p class="int-field-help mono" style="margin-top:4px">${esc(tx("plg.instTargetDir", "", { dir: item.target_dir }))}</p></div></div><div class="plg-cmd-audit" aria-label="${esc(tx("plg.instCmdAuditAria"))}">${rows}</div></div>`;
-      }).join("");
-      body.innerHTML = `${plgAlert(d.perr)}${cards}<div class="plg-trust-banner">${tx("plg.instTrustHtml")}</div>`;
-      const n = d.sel.size;
-      const lbl = d.ibusy ? tx("plg.instInstalling") : (multi ? tx("plg.instConfirmBtnN", "", { n }) : tx("plg.instConfirmBtn"));
-      $("#int-modal-foot").innerHTML = `<button type="button" class="btn ghost small" id="plg-inst-back" ${d.ibusy ? "disabled" : ""}>${esc(tx("plg.instBackBtn"))}</button><div class="int-sheet-foot-right"><button type="button" class="btn primary small" id="plg-inst-confirm" ${!n || d.ibusy ? "disabled" : ""}>${esc(lbl)}</button></div>`;
-      $("#plg-inst-back").onclick = () => { d.step = 1; d.perr = ""; renderPluginInstallModal(true); body.scrollTop = 0; };
-      body.onchange = (ev) => { const id = ev.target.dataset.plgInstPick; if (id) { ev.target.checked ? d.sel.add(id) : d.sel.delete(id); renderPluginInstallModal(); } };
-      $("#plg-inst-confirm").onclick = async () => {
-        if (d.ibusy || !d.sel.size || !pv.preview_token) return;
-        d.ibusy = true; d.perr = ""; renderPluginInstallModal();
-        try {
-          const res = await api("/api/super/plugins/install", { body: { preview_token: pv.preview_token, selected_ids: Array.from(d.sel) } });
-          const names = (res?.plugins || []).map((x) => x.name).join(", ") || Array.from(d.sel).join(", ");
-          toast(tx("plg.instDoneToast", "", { names }));
-          await closeIntModal("done");
-          await refreshPluginsData(true);
-        } catch (err) {
-          if (!isPlgModal("plugin-install", d)) return;
-          d.ibusy = false; d.perr = err.message || tx("common.loadFailed"); renderPluginInstallModal();
-        }
-      };
-    }
-    body.scrollTop = keepScroll;
-    if (focusHeading) { try { $("#int-modal-title")?.focus?.({ preventScroll: true }); } catch {} }
-  }
-
-  function syncPluginTopBarActionsDOM() {
-    if (view !== "auto" || autoTab !== "integrations") return;
-    const acts = $("#auto-body")?.querySelector?.("#int-intro-acts");
-    if (acts) acts.innerHTML = pluginTopBarActionsHTML(pluginsPayload, !pluginsPayload && !!pluginsFetchPromise);
-  }
-
-  async function togglePluginSafeAutoUpdate(btn) {
-    if (plgAutoUpdateSaving) return;
-    const prev = pluginSafeAutoUpdateEnabled();
-    const next = !prev;
-    plgAutoUpdateSaving = true;
-    if (btn) {
-      btn.disabled = true;
-      gmSw(btn, next, 1);
-    }
-    try {
-      const res = await patchHubSettings({ plugin_safe_auto_update: next });
-      const saved = res?.settings && typeof res.settings.plugin_safe_auto_update === "boolean"
-        ? res.settings.plugin_safe_auto_update
-        : next;
-      if (res) cacheSettingsData(res, true);
-      if (pluginsPayload && typeof pluginsPayload === "object") {
-        pluginsPayload = {
-          ...pluginsPayload,
-          safe_auto_update: saved,
-          summary: pluginsPayload.summary ? { ...pluginsPayload.summary, safe_auto_update: saved } : pluginsPayload.summary,
-        };
-        if (autoCache.integrations) autoCache.integrations = { ...autoCache.integrations, pluginsData: pluginsPayload };
-      }
-      if (sup?.plugins_summary && typeof sup.plugins_summary === "object") {
-        sup.plugins_summary.safe_auto_update = saved;
-      }
-      if (btn) btn.setAttribute("aria-checked", saved ? "true" : "false");
-      toast(saved
-        ? tx("plg.safeAutoUpdateOnToast", "已开启安全补丁自动更新（仅无权限或命令变更且空闲时生效）")
-        : tx("plg.safeAutoUpdateOffToast", "已关闭安全补丁自动更新"));
-    } catch (err) {
-      if (btn) gmSw(btn, prev, 0);
-      toast(err.message || tx("common.saveFailed", "保存失败"), "attn");
-    } finally {
-      plgAutoUpdateSaving = false;
-      if (btn) btn.disabled = false;
-      const body = $("#auto-body");
-      if (body && view === "auto" && autoTab === "integrations") {
-        patchLocalPluginsSection(body, pluginsPayload, !pluginsPayload && !!pluginsFetchPromise);
-      }
-    }
-  }
-
-  async function checkAllPluginUpdates() {
-    if (plgBatchChecking) return;
-    plgBatchChecking = true;
-    syncPluginTopBarActionsDOM();
-    try {
-      const res = await api("/api/super/plugins/update", { body: { dry_run: true } });
-      plgBatchPreviewCache = { resp: res, at: Date.now() };
-      await refreshPluginsData(false).catch(() => {});
-      const avail = Number(res?.summary?.update_available) || 0;
-      const failed = (Number(res?.summary?.failed) || 0) + (Array.isArray(res?.errors) ? res.errors.length : 0);
-      if (avail > 0) {
-        toast(tx("plg.checkAllFoundToast", "发现 {n} 个插件可更新", { n: avail }));
-      } else if (failed > 0) {
-        toast(tx("plg.checkAllPartialErrToast", "检查完成：暂无更新，{failed} 项检查失败", { failed }), "attn");
-      } else {
-        toast(tx("plg.checkAllUpToDateToast", "所有已托管插件均为最新版本"));
-      }
-    } catch (err) {
-      toast(err.message || tx("common.loadFailed"), "attn");
-    } finally {
-      plgBatchChecking = false;
-      syncPluginTopBarActionsDOM();
-    }
-  }
-
-  async function fetchBatchUpdatePreview(d, forceFresh = false) {
-    if (!d) return;
-    const cached = !forceFresh && plgBatchPreviewCache && (Date.now() - plgBatchPreviewCache.at < 150000) ? plgBatchPreviewCache.resp : null;
-    if (cached && cached.preview_token && (Number(cached.summary?.update_available) || 0) > 0) {
-      d.pv = cached;
-      d.sel = new Set((cached.items || []).filter((x) => x.status === "update_available").map((x) => x.id));
-      d.loading = false;
-      d.err = "";
-      renderPluginBatchUpdateModal(true);
-      return;
-    }
-    d.loading = true;
-    d.err = "";
-    d.result = null;
-    renderPluginBatchUpdateModal();
-    try {
-      const res = await api("/api/super/plugins/update", { body: { dry_run: true } });
-      plgBatchPreviewCache = { resp: res, at: Date.now() };
-      if (!isPlgModal("plugin-update-all", d)) return;
-      d.pv = res;
-      d.sel = new Set((res.items || []).filter((x) => x.status === "update_available").map((x) => x.id));
-      d.loading = false;
-      renderPluginBatchUpdateModal(true);
-      refreshPluginsData(false).catch(() => {});
-    } catch (err) {
-      if (!isPlgModal("plugin-update-all", d)) return;
-      d.loading = false;
-      d.err = err.message || tx("common.loadFailed");
-      renderPluginBatchUpdateModal();
-    }
-  }
-
-  function openPluginBatchUpdateModal() {
-    if (!intModal) return;
-    resetIntModalChrome();
-    intModal.setAttribute("data-modal-kind", "plugin-update-all");
-    const tabsEl = $("#int-modal-tabs");
-    if (tabsEl) { tabsEl.hidden = true; tabsEl.innerHTML = ""; }
-    intModalKind = "plugin-update-all";
-    intModalDraft = { loading: true, applying: false, pv: null, result: null, err: "", sel: new Set() };
-    renderPluginBatchUpdateModal();
-    if (!intModal.open) intModal.showModal();
-    $("#int-modal-body").scrollTop = 0;
-    fetchBatchUpdatePreview(intModalDraft, false);
-  }
-
-  function renderPluginBatchUpdateModal(focusHeading = false) {
-    if (!intModal || !intModalDraft || intModalKind !== "plugin-update-all") return;
-    const d = intModalDraft, body = $("#int-modal-body");
-    const keepScroll = !focusHeading && intModal.open ? body.scrollTop : 0;
-    body.onclick = null; body.onchange = null;
-    $("#int-modal-icon").innerHTML = INT_ICONS.arrowUp;
-    $("#int-modal-state").innerHTML = "";
-    $("#int-modal-title").textContent = tx("plg.batchTitle", "更新本地插件");
-
-    if (d.loading) {
-      $("#int-modal-sub").textContent = tx("plg.batchSubLoading", "只读预检上游清单与差异，不执行任何脚本…");
-      body.innerHTML = `<div class="int-modal-loading" aria-busy="true"><span class="int-spinner" aria-hidden="true"></span><span>${esc(tx("plg.batchLoading", "正在只读预检各插件更新与权限差异…"))}</span></div>`;
-      $("#int-modal-foot").innerHTML = `<button type="button" class="btn ghost small" id="plg-upd-cancel">${esc(tx("common.cancel"))}</button>`;
-      $("#plg-upd-cancel").onclick = () => closeIntModal("cancel");
-      return;
-    }
-
-    if (d.result) {
-      const r = d.result;
-      const rItems = Array.isArray(r.items) ? r.items : [];
-      const updatedItems = rItems.filter((x) => x.status === "updated");
-      const failedItems = rItems.filter((x) => x.status === "failed");
-      $("#int-modal-sub").textContent = tx("plg.batchSubDone", "已更新 {updated} 项 · {failed} 项失败", { updated: updatedItems.length, failed: failedItems.length });
-      const cards = [...updatedItems, ...failedItems].map((it) => {
-        const ok = it.status === "updated";
-        return `<div class="plg-audit-card"><div class="plg-audit-head"><div style="min-width:0;flex:1"><div class="plg-audit-title"><span>${esc(it.name || it.id)}</span><span class="plg-upd-result-badge ${ok ? "is-ok" : "is-err"}">${esc(tx(ok ? "plg.batchUpdatedBadge" : "plg.batchFailedBadge", ok ? "已更新" : "失败"))}</span><span class="plg-upd-ver-delta">${esc(formatPluginVersionDelta(it.current_version, it.latest_version, it.current_commit, it.latest_commit))}</span></div>${!ok && it.error ? `<p class="plg-field-err" role="alert">${esc(it.error)}</p>` : ""}</div></div></div>`;
-      }).join("");
-      const warn = failedItems.length
-        ? `<div class="int-modal-alert" role="alert"><span class="sdot error" aria-hidden="true"></span><div><strong>${esc(tx("plg.batchResultFailedTitle", "以下插件更新失败（已保留原有版本回滚保护）："))}</strong></div></div>`
-        : "";
-      body.innerHTML = `${warn}${cards}`;
-      $("#int-modal-foot").innerHTML = `<div class="int-sheet-foot-right" style="margin-left:auto"><button type="button" class="btn primary small" id="plg-upd-close">${esc(tx("plg.done"))}</button></div>`;
-      $("#plg-upd-close").onclick = () => closeIntModal("done");
-      body.scrollTop = keepScroll;
-      if (focusHeading) { try { $("#int-modal-title")?.focus?.({ preventScroll: true }); } catch {} }
-      return;
-    }
-
-    const pv = d.pv || { items: [], errors: [], summary: {} };
-    const items = Array.isArray(pv.items) ? pv.items : [];
-    const pending = items.filter((x) => x.status === "update_available");
-    const failed = items.filter((x) => x.status === "failed");
-    const upToDate = items.filter((x) => x.status === "up_to_date").length;
-    const skipped = items.filter((x) => x.status === "skipped").length;
-    const otherCount = skipped + failed.length;
-    $("#int-modal-sub").textContent = otherCount > 0
-      ? tx("plg.batchSubSummaryMore", "发现 {avail} 项可更新 · {up} 项已是最新 · {other} 项跳过/失败", { avail: pending.length, up: upToDate, other: otherCount })
-      : tx("plg.batchSubSummary", "发现 {avail} 项可更新 · {up} 项已是最新", { avail: pending.length, up: upToDate });
-
-    const selectedPending = pending.filter((x) => d.sel.has(x.id));
-    const hasRiskySelected = selectedPending.some((x) => !!(x.diff?.requires_confirmation || x.manifest?.diff?.requires_confirmation));
-
-    const warnBanner = hasRiskySelected
-      ? `<div class="plg-diff-warn-banner"><span class="plg-diff-warn-icon" aria-hidden="true">!</span><span>${esc(tx("plg.batchConfirmWarn", "以下更新包含命令、权限或外部链接变更，请逐项核对差异后再手动确认。"))}</span></div>`
-      : "";
-
-    const pendingCards = pending.map((it) => {
-      const diff = it.diff || it.manifest?.diff || null;
-      const diffHTML = pluginDiffListHTML(diff);
-      const pickId = "plg-upd-pick-" + String(it.id).replace(/[^A-Za-z0-9_-]/g, "_");
-      const srcHint = [it.source || "", it.ref || ""].filter(Boolean).join(" · ");
-      const compatWarn = it.manifest?.compat && it.manifest.compat.compatible === false
-        ? `<p class="plg-field-err">${esc(tx("plg.batchCompatWarn", "兼容性提示：目标版本可能不满足当前环境前置条件，请谨慎更新。"))}</p>`
-        : "";
-      return `<div class="plg-audit-card"><div class="plg-audit-head"><input type="checkbox" id="${esc(pickId)}" data-plg-upd-pick="${esc(it.id)}" ${d.sel.has(it.id) ? "checked" : ""} ${d.applying ? "disabled" : ""} aria-label="${esc(tx("plg.batchPickAria", "选择更新 {name}", { name: it.name || it.id }))}"><div style="min-width:0;flex:1"><div class="plg-audit-title"><label class="plg-upd-pick-label" for="${esc(pickId)}"><span>${esc(it.name || it.id)}</span></label>${it.kind ? `<span class="int-kind-tag">${esc(pluginKindLabel(it.kind))}</span>` : ""}<span class="plg-upd-ver-delta">${esc(formatPluginVersionDelta(it.current_version, it.latest_version, it.current_commit, it.latest_commit))}</span></div>${srcHint ? `<p class="int-field-help mono" style="margin-top:3px;overflow-wrap:anywhere">${esc(srcHint)}</p>` : ""}${compatWarn}</div></div>${diffHTML || `<p class="plg-upd-quiet-note">${esc(tx("plg.batchNoRiskyDiff", "仅版本或代码更新，未变更声明命令、权限或外部链接。"))}</p>`}</div>`;
-    }).join("");
-
-    const failAlert = failed.length
-      ? `<div class="int-modal-alert" role="alert"><span class="sdot error" aria-hidden="true"></span><div><strong>${esc(tx("plg.batchFailedTitle", "以下插件检查失败（其余插件可正常更新）："))}</strong><ul>${failed.map((x) => `<li><code class="mono">${esc(x.id)}</code> — ${esc(x.error || "")}</li>`).join("")}</ul></div></div>`
-      : "";
-    const emptyNote = !pending.length && !d.err
-      ? `<p class="int-field-help">${esc(tx("plg.batchEmpty", "当前所有已托管插件均为最新版本。"))}</p>`
-      : "";
-    const skipNote = (upToDate > 0 || skipped > 0) && pending.length > 0
-      ? `<p class="plg-upd-quiet-note">${esc(tx("plg.batchSkippedNote", "另有 {up} 项已是最新，{skip} 项未记录来源已跳过。", { up: upToDate, skip: skipped }))}</p>`
-      : "";
-
-    body.innerHTML = `${plgAlert(d.err)}${warnBanner}${pendingCards}${emptyNote}${failAlert}${skipNote}`;
-
-    const n = selectedPending.length;
-    const confirmLbl = d.applying
-      ? tx("plg.updating", "更新中…")
-      : (hasRiskySelected
-        ? tx("plg.batchConfirmRiskBtnN", "接受变更并更新 ({n})", { n })
-        : tx("plg.batchConfirmBtnN", "确认更新 ({n})", { n }));
-    const rightBtns = pending.length && pv.preview_token
-      ? `<button type="button" class="btn ghost small" id="plg-upd-recheck" ${d.applying ? "disabled" : ""}>${esc(tx("plg.batchRecheck", "重新预检"))}</button><button type="button" class="btn primary small" id="plg-upd-confirm" ${!n || d.applying ? "disabled" : ""}>${esc(confirmLbl)}</button>`
-      : `<button type="button" class="btn small" id="plg-upd-recheck">${esc(tx("plg.batchRecheck", "重新预检"))}</button>`;
-    $("#int-modal-foot").innerHTML = `<button type="button" class="btn ghost small" id="plg-upd-cancel" ${d.applying ? "disabled" : ""}>${esc(tx("common.cancel"))}</button><div class="int-sheet-foot-right">${rightBtns}</div>`;
-
-    $("#plg-upd-cancel").onclick = () => closeIntModal("cancel");
-    $("#plg-upd-recheck").onclick = () => fetchBatchUpdatePreview(d, true);
-    body.onchange = (ev) => {
-      const id = ev.target?.dataset?.plgUpdPick;
-      if (!id) return;
-      ev.target.checked ? d.sel.add(id) : d.sel.delete(id);
-      renderPluginBatchUpdateModal();
-    };
-    const confirmBtn = $("#plg-upd-confirm");
-    if (confirmBtn) {
-      confirmBtn.onclick = async () => {
-        if (d.applying || !n || !pv.preview_token) return;
-        d.applying = true;
-        d.err = "";
-        renderPluginBatchUpdateModal();
-        try {
-          const res = await api("/api/super/plugins/update", {
-            body: { preview_token: pv.preview_token, selected_ids: Array.from(d.sel) },
-          });
-          plgBatchPreviewCache = null;
-          if (!isPlgModal("plugin-update-all", d)) return;
-          d.applying = false;
-          const okCount = Number(res?.summary?.updated) || 0;
-          const failCount = Number(res?.summary?.failed) || 0;
-          if (failCount > 0) {
-            d.result = res;
-            toast(tx("plg.batchPartialToast", "已更新 {ok} 个插件，{fail} 个失败", { ok: okCount, fail: failCount }), "attn");
-            renderPluginBatchUpdateModal(true);
-            refreshPluginsData(true).catch(() => {});
-          } else {
-            toast(tx("plg.batchDoneToast", "已更新 {n} 个本地插件", { n: okCount || n }));
-            await closeIntModal("done");
-            await refreshPluginsData(true);
-          }
-        } catch (err) {
-          plgBatchPreviewCache = null;
-          if (!isPlgModal("plugin-update-all", d)) return;
-          d.applying = false;
-          d.err = err.message || tx("common.loadFailed");
-          renderPluginBatchUpdateModal();
-        }
-      };
-    }
-    body.scrollTop = keepScroll;
-    if (focusHeading) { try { $("#int-modal-title")?.focus?.({ preventScroll: true }); } catch {} }
   }
   // ───────────────────────────── agents in other terminals (outside herdr)
   let ext = [], _localExt = [], extTimer, extStream = null, extCur = null, _lastExtSig = "", _lastExtRenderAt = 0;
@@ -35703,13 +34649,19 @@
     }
     return color;
   }
-  let lookReady = 0, themeRAF = 0;
+  let lookReady = 0, themeRAF = 0, themeParkedSc = null;
+  var _themeSwitchParkFn = null;
+  var _themeSwitchUnparkFn = null;
   function applyLook() {
     const root = document.documentElement, sw = "is-theme-switching";
     const t = prefs.theme(), c = prefs.coat(), f = prefs.font(), x = prefs.text();
     const freeze = lookReady && root.classList?.add;
     if (freeze) {
       if (themeRAF) cancelAnimationFrame(themeRAF);
+      if (typeof _themeSwitchParkFn === "function") {
+        const sc = _themeSwitchParkFn();
+        if (sc) themeParkedSc = sc;
+      }
       root.classList.add(sw);
     }
     if (t === "system") delete root.dataset.theme; else root.dataset.theme = t;
@@ -35727,7 +34679,15 @@
     syncThemeColor(t, dark, c);
     if (freeze) {
       void root.offsetHeight;
-      const done = () => { themeRAF = 0; root.classList.remove(sw); };
+      const done = () => {
+        themeRAF = 0;
+        root.classList.remove(sw);
+        if (themeParkedSc && typeof _themeSwitchUnparkFn === "function") {
+          const sc = themeParkedSc;
+          themeParkedSc = null;
+          _themeSwitchUnparkFn(sc);
+        }
+      };
       if (typeof requestAnimationFrame === "function") themeRAF = requestAnimationFrame(() => { themeRAF = requestAnimationFrame(done); });
       else done();
     }
@@ -36041,207 +35001,6 @@
     return ["collie", "notify", "appearance"].includes(t) ? t : "collie";
   }
   let prefsTab = normalizePrefsTab(store.get("prefsTab", "collie"));
-  let prefsSettingsSeq = 0;
-  const PHRASE_PREVIEW_ROTATE_MS = 2500;
-  const PHRASE_PREVIEW_FADE_MS = 160;
-  let phrasePreviewTimer = 0;
-  let phrasePreviewFadeTimer = 0;
-  let phrasePreviewPaused = false;
-  let phrasePreviewDeck = [];
-  let phrasePreviewDeckKey = "";
-  let phrasePreviewIdx = -1;
-  let phraseCustomHideSeq = 0;
-  function stopPhrasePreview() {
-    if (phrasePreviewTimer) { clearTimeout(phrasePreviewTimer); phrasePreviewTimer = 0; }
-    if (phrasePreviewFadeTimer) { clearTimeout(phrasePreviewFadeTimer); phrasePreviewFadeTimer = 0; }
-  }
-  function isPhrasePreviewVisible() {
-    return view === "prefs" && prefsTab === "appearance" && !document.hidden;
-  }
-  function syncPhrasePreviewForVisibility() {
-    if (isPhrasePreviewVisible() && !phrasePreviewPaused) schedulePhrasePreview();
-    else stopPhrasePreview();
-  }
-  function phrasePreviewToggleIconHTML(paused) {
-    return paused
-      ? '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5 3.5l7.5 4.5-7.5 4.5z" fill="currentColor" stroke="none"/></svg>'
-      : '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="4" y="3.5" width="2.6" height="9" rx="0.8" fill="currentColor" stroke="none"/><rect x="9.4" y="3.5" width="2.6" height="9" rx="0.8" fill="currentColor" stroke="none"/></svg>';
-  }
-  function syncPhrasePreviewPauseBtn(canRotate) {
-    const btn = $("#prefs-phrase-preview-pause");
-    if (!btn) return;
-    btn.hidden = !canRotate;
-    const label = phrasePreviewPaused
-      ? tx("prefs.phrasesPreviewPlay", "继续轮播预览")
-      : tx("prefs.phrasesPreviewPause", "暂停轮播预览");
-    btn.setAttribute?.("aria-label", label);
-    btn.title = label;
-    btn.innerHTML = phrasePreviewToggleIconHTML(phrasePreviewPaused);
-  }
-  function formatPhraseCustomMeta(raw) {
-    const info = inspectCustomThinkingPhrases(raw);
-    if (!info.items.length) {
-      return {
-        text: tx("prefs.phrasesCustomFallback", "0 / {max} 句 · 留空自动回退边牧默认词库", { max: THINKING_PHRASE_MAX_LINES }),
-        fallback: true,
-        info,
-      };
-    }
-    const parts = [tx("prefs.phrasesCustomCount", "{n} / {max} 句", { n: info.items.length, max: THINKING_PHRASE_MAX_LINES })];
-    if (info.truncatedLines > 0) {
-      parts.push(tx("prefs.phrasesCustomTrimNote", "单句上限 {maxChars} 字，超出已自动截断", { maxChars: THINKING_PHRASE_MAX_RUNES }));
-    }
-    if (info.droppedLines > 0) {
-      parts.push(tx("prefs.phrasesCustomCapNote", "超出 {max} 句部分已忽略", { max: THINKING_PHRASE_MAX_LINES }));
-    }
-    return { text: parts.join(" · "), fallback: false, info };
-  }
-  function schedulePhrasePreview(delayMs = PHRASE_PREVIEW_ROTATE_MS) {
-    if (!isPhrasePreviewVisible() || phrasePreviewPaused) {
-      stopPhrasePreview();
-      return;
-    }
-    const pool = resolveThinkingPhrasePool();
-    if (!hasDistinctThinkingPhrases(pool.items)) {
-      stopPhrasePreview();
-      return;
-    }
-    if (phrasePreviewTimer) return;
-    phrasePreviewTimer = setTimeout(() => {
-      phrasePreviewTimer = 0;
-      if (!isPhrasePreviewVisible() || phrasePreviewPaused) return;
-      const curPool = resolveThinkingPhrasePool();
-      if (!hasDistinctThinkingPhrases(curPool.items)) return;
-      const key = superWorkingPoolSig(curPool);
-      if (key !== phrasePreviewDeckKey) {
-        phrasePreviewDeckKey = key;
-        phrasePreviewDeck.length = 0;
-        phrasePreviewIdx = -1;
-      }
-      const prevText = curPool.items[phrasePreviewIdx];
-      let nextIdx = drawNextShuffledIdx(phrasePreviewDeck, phrasePreviewIdx, curPool.items.length);
-      if (curPool.items[nextIdx] === prevText) {
-        for (let tries = 0; tries < curPool.items.length; tries++) {
-          const cand = drawNextShuffledIdx(phrasePreviewDeck, nextIdx, curPool.items.length);
-          if (curPool.items[cand] !== prevText) { nextIdx = cand; break; }
-        }
-      }
-      phrasePreviewIdx = nextIdx;
-      const nextText = curPool.items[nextIdx] || tx("collie.banner.wk.0", "竖起耳朵琢磨…");
-      const wrapEl = $("#prefs-phrase-preview-wrap");
-      const textEl = $("#prefs-phrase-preview-t");
-      if (!textEl) return;
-      if (!wrapEl || prefersReducedMotion()) {
-        wrapEl?.classList?.remove("is-swap-out");
-        textEl.textContent = nextText;
-        schedulePhrasePreview();
-        return;
-      }
-      if (phrasePreviewFadeTimer) { clearTimeout(phrasePreviewFadeTimer); phrasePreviewFadeTimer = 0; }
-      wrapEl.classList?.add("is-swap-out");
-      phrasePreviewFadeTimer = setTimeout(() => {
-        phrasePreviewFadeTimer = 0;
-        wrapEl.classList?.remove("is-swap-out");
-        if (!isPhrasePreviewVisible()) return;
-        textEl.textContent = nextText;
-        schedulePhrasePreview();
-      }, PHRASE_PREVIEW_FADE_MS);
-    }, delayMs);
-  }
-  function syncPhrasePreviewNow(opts = {}) {
-    stopPhrasePreview();
-    const pool = resolveThinkingPhrasePool();
-    const key = superWorkingPoolSig(pool);
-    if (opts.reset || key !== phrasePreviewDeckKey || phrasePreviewIdx < 0 || phrasePreviewIdx >= pool.items.length) {
-      phrasePreviewDeckKey = key;
-      phrasePreviewDeck.length = 0;
-      phrasePreviewIdx = drawNextShuffledIdx(phrasePreviewDeck, -1, pool.items.length);
-    }
-    const text = pool.items[phrasePreviewIdx] || tx("collie.banner.wk.0", "竖起耳朵琢磨…");
-    const wrapEl = $("#prefs-phrase-preview-wrap");
-    const textEl = $("#prefs-phrase-preview-t");
-    if (wrapEl) wrapEl.classList?.remove("is-swap-out");
-    if (textEl) textEl.textContent = text;
-    syncPhrasePreviewPauseBtn(hasDistinctThinkingPhrases(pool.items));
-    schedulePhrasePreview();
-  }
-  function setPhraseCustomBoxOpen(box, open, opts = {}) {
-    if (!box) return;
-    const seq = ++phraseCustomHideSeq;
-    if (open) {
-      box.removeAttribute?.("data-closing");
-      box.hidden = false;
-      return;
-    }
-    if (box.hidden && !box.hasAttribute?.("data-closing")) return;
-    if (opts.immediate || prefersReducedMotion() || document.hidden || canTransitionDisplay() || typeof box.getAnimations !== "function") {
-      box.removeAttribute?.("data-closing");
-      box.hidden = true;
-      return;
-    }
-    box.setAttribute("data-closing", "");
-    const anims = box.getAnimations();
-    if (!anims.length) {
-      box.removeAttribute("data-closing");
-      box.hidden = true;
-      return;
-    }
-    Promise.race([
-      Promise.allSettled(anims.map((a) => a.finished)),
-      new Promise((r) => setTimeout(r, 260)),
-    ]).then(() => {
-      if (seq !== phraseCustomHideSeq) return;
-      if (box.hasAttribute?.("data-closing")) {
-        box.removeAttribute("data-closing");
-        box.hidden = true;
-      }
-    });
-  }
-  function syncPhraseCustomMetaUI(raw = prefs.phraseCustom()) {
-    const cntEl = $("#prefs-phrase-count");
-    if (!cntEl) return;
-    const meta = formatPhraseCustomMeta(raw);
-    cntEl.textContent = meta.text;
-    cntEl.classList?.toggle("is-fallback", meta.fallback);
-  }
-  function syncPhrasePickerUI(opts = {}) {
-    const body = $("#prefs-body");
-    if (!body) return false;
-    const pickEl = body.querySelector?.('.phrase-pick[data-pref="phrasePack"]');
-    const radios = pickEl && typeof pickEl.querySelectorAll === "function"
-      ? [...pickEl.querySelectorAll('button[role="radio"]')]
-      : [];
-    if (!radios.length) return false;
-    const pack = prefs.phrasePack();
-    const customRaw = prefs.phraseCustom();
-    for (const btn of radios) {
-      const on = btn.dataset?.v === pack;
-      btn.classList?.toggle("on", on);
-      btn.setAttribute?.("aria-checked", on ? "true" : "false");
-      btn.tabIndex = on ? 0 : -1;
-    }
-    const box = $("#prefs-phrase-custom-box");
-    setPhraseCustomBoxOpen(box, pack === "custom", { immediate: !!opts.immediate });
-    const ta = $("#prefs-phrase-custom");
-    if (ta && !opts.preserveTextarea && ta.value !== customRaw) ta.value = customRaw;
-    syncPhraseCustomMetaUI(customRaw);
-    syncPhrasePreviewNow({ reset: true });
-    if (body._prefsSig) body._prefsSig = computePrefsSig();
-    return true;
-  }
-  function selectThinkingPhrasePack(nextPack, opts = {}) {
-    const v = normalizeThinkingPhrasePack(nextPack);
-    store.set("phrasePack", v);
-    resetSuperWorkingPhraseDeck();
-    if (superWorkingTurnActive && view === "collie") renderSuper({ immediate: true });
-    if (!syncPhrasePickerUI({ immediate: !!opts.immediate })) {
-      renderPrefs();
-    }
-    if (opts.focusRadio) {
-      $(`.phrase-pick[data-pref="phrasePack"] button[data-v="${CSS.escape(v)}"]`, $("#prefs-body"))?.focus();
-    }
-    void syncUIPrefsPatch({ phrase_pack: v }, { silent: true });
-  }
   function syncPrefsTabsUI(activeTab = prefsTab) {
     const btns = $$("#prefs-tabs button");
     for (const b of btns) {
@@ -36255,27 +35014,6 @@
       body.querySelectorAll(".prefs-panel[data-prefs-panel]").forEach((p) => {
         p.hidden = p.dataset.prefsPanel !== activeTab;
       });
-    }
-  }
-  function setPrefsTab(t) {
-    const next = normalizePrefsTab(t);
-    if (prefsTab === next && $("#prefs-body")?._prefsRendered) {
-      syncPrefsTabsUI(next);
-      return;
-    }
-    prefsTab = next;
-    store.set("prefsTab", prefsTab);
-    if (location.hash.startsWith("#/prefs?")) replaceHash("#/prefs");
-    syncPrefsTabsUI(prefsTab);
-    const body = $("#prefs-body");
-    if (body && body.scrollTop) {
-      markProgrammaticScroll();
-      body.scrollTop = 0;
-    }
-    if (!body?._prefsRendered) renderPrefs();
-    else syncPhrasePreviewForVisibility();
-    if ((prefsTab === "collie" || prefsTab === "notify") && !autoCache.settings?.data) {
-      openPrefs();
     }
   }
   const prefsTabsEl = $("#prefs-tabs");
@@ -36304,628 +35042,67 @@
     });
   }
   let prefsPanelsLoadErr = "";
+  let prefsOpenSeq = 0;
+  function renderPrefsLoadingStub() {
+    const body = $("#prefs-body");
+    if (!body) return;
+    body.innerHTML = prefsPanelsLoadErr
+      ? `<div class="card set-sec"><p class="panel-intro">${esc(prefsPanelsLoadErr)}</p><button type="button" class="btn small" data-act="retry-prefs-panels">${esc(tx("common.retry", "重试"))}</button></div>`
+      : `<div class="card set-sec"><p class="panel-intro">${esc(tx("common.loading", "读取中…"))}</p></div>`;
+  }
+  const prefsBodyRetryEl = $("#prefs-body");
+  if (prefsBodyRetryEl) {
+    prefsBodyRetryEl.addEventListener("click", (e) => {
+      if (isAppPanelsLoaded()) return;
+      if (!e.target?.closest?.('button[data-act="retry-prefs-panels"]')) return;
+      prefsPanelsLoadErr = "";
+      openPrefs();
+    });
+  }
   function openPrefs(restore = null) {
     prefsTab = normalizePrefsTab(prefsTab);
     syncPrefsTabsUI(prefsTab);
-    renderPrefs(restore);
-    const seq = ++prefsSettingsSeq;
-    const warm = autoCache.settings?.data;
-    const body = $("#prefs-body");
-    if (!pluginCatalogByMachine.has("")) {
-      loadAgentPlugins("", false).then(() => {
-        if (view === "prefs" && autoCache.settings?.data) patchSettingsPluginsInPlace($("#prefs-body"), autoCache.settings.data);
-      }).catch(() => {});
-    }
-    if (!uiPrefsSynced) loadUIPrefs();
-    if (!isAppPanelsLoaded()) {
+    const apiObj = mountAppPanelsIfRegistered();
+    if (apiObj?.openPrefs) return apiObj.openPrefs(restore);
+    const seq = ++prefsOpenSeq;
+    prefsPanelsLoadErr = "";
+    renderPrefsLoadingStub();
+    ensureAppPanelsLoaded().then((loaded) => {
+      if (seq !== prefsOpenSeq || view !== "prefs") return;
       prefsPanelsLoadErr = "";
-      ensureAppPanelsLoaded().then(() => {
-        if (seq !== prefsSettingsSeq || view !== "prefs") return;
-        prefsPanelsLoadErr = "";
-        if (body) body._prefsSig = "";
-        renderPrefs();
-      }).catch((err) => {
-        if (seq !== prefsSettingsSeq || view !== "prefs") return;
-        const msg = err?.message || tx("common.panelLoadFailed", "面板组件加载失败，请重试");
-        prefsPanelsLoadErr = msg;
-        toast(msg, "attn");
-        if (body) body._prefsSig = "";
-        renderPrefs();
-      });
-    }
-    fetchSettingsCached().then((r) => {
-      if (seq !== prefsSettingsSeq || view !== "prefs" || !r?.settings) return;
-      if (!uiPrefsSynced && (Object.prototype.hasOwnProperty.call(r.settings, "delegate_decision_enabled") || Object.prototype.hasOwnProperty.call(r.settings, "delegate_decision_label"))) {
-        applyDelegateDecisionPref({
-          ...(Object.prototype.hasOwnProperty.call(r.settings, "delegate_decision_enabled") ? { enabled: r.settings.delegate_decision_enabled !== false } : {}),
-          ...(Object.prototype.hasOwnProperty.call(r.settings, "delegate_decision_label") ? { label: r.settings.delegate_decision_label || "" } : {}),
-        }, { persist: true, rerender: false });
-      }
-      const wm = r.settings.worker_machine || "";
-      if (wm && !pluginCatalogByMachine.has(wm)) {
-        loadAgentPlugins(wm, false).then(() => {
-          if (view === "prefs" && autoCache.settings?.data) patchSettingsPluginsInPlace($("#prefs-body"), autoCache.settings.data);
-        }).catch(() => {});
-      }
-      const nextSig = computeSettingsSig(r);
-      if (!warm || body?._prefsSettingsSig !== nextSig) {
-        renderPrefs();
-      }
-    }).catch(() => {});
-  }
-
-  function computePrefsSig() {
-    const env = notifyEnvState();
-    const mac = /Mac|iPhone|iPad/.test(navigator.platform);
-    const devOn = prefs.devMode();
-    const langPref = prefs.lang();
-    const setData = autoCache?.settings?.data || null;
-    const setSig = setData ? computeSettingsSig(setData) : "";
-    const machines = (state.machines || [{ id: "", name: tx("common.localMachine", "本机"), local: true, online: state.ok }]);
-    const machSig = machines.map((m) => `${m.id}:${m.alias || m.name}:${m.online ? 1 : 0}`).join(",");
-    return [
-      curLang(), prefsTab, langPref, prefs.theme(), prefs.coat(), prefs.font(), prefs.text(), prefs.phrasePack(), prefs.phraseCustom(), mode, prefs.sendKey(), prefs.fold(), devOn ? 1 : 0,
-      `del:${delegateDecisionPrefSig()}`,
-      `dbar:${composerDispatchBarEnabled() ? 1 : 0}`,
-      env.active ? 1 : 0, env.supported ? 1 : 0, env.warn ? 1 : 0, env.text, mac ? 1 : 0,
-      `id:${identityProfile.rev}:${identityProfile.loaded ? 1 : 0}`,
-      `set:${setSig}`, `m:${machSig}`, `pn:${isAppPanelsLoaded() ? 1 : 0}`, `pe:${prefsPanelsLoadErr ? 1 : 0}`,
-    ].join("|");
+      loaded?.openPrefs?.(restore);
+    }).catch((err) => {
+      if (seq !== prefsOpenSeq || view !== "prefs") return;
+      const msg = err?.message || tx("common.panelLoadFailed", "面板组件加载失败，请重试");
+      prefsPanelsLoadErr = msg;
+      toast(msg, "attn");
+      renderPrefsLoadingStub();
+    });
   }
   function renderPrefs(restore = null) {
-    const body = $("#prefs-body");
-    if (!body) return;
-    prefsTab = normalizePrefsTab(prefsTab);
+    const apiObj = mountAppPanelsIfRegistered();
+    if (apiObj?.renderPrefs) return apiObj.renderPrefs(restore);
+    if (view === "prefs") openPrefs(restore);
+  }
+  function setPrefsTab(t) {
+    const apiObj = mountAppPanelsIfRegistered();
+    if (apiObj?.setPrefsTab) return apiObj.setPrefsTab(t);
+    const next = normalizePrefsTab(t);
+    prefsTab = next;
+    store.set("prefsTab", prefsTab);
+    if (location.hash.startsWith("#/prefs?")) replaceHash("#/prefs");
     syncPrefsTabsUI(prefsTab);
-    const env = notifyEnvState();
-    const mac = /Mac|iPhone|iPad/.test(navigator.platform);
-    const devOn = prefs.devMode();
-    const langPref = prefs.lang();
-    const setData = autoCache?.settings?.data || null;
-    const setSig = setData ? computeSettingsSig(setData) : "";
-    const machines = (state.machines || [{ id: "", name: tx("common.localMachine", "本机"), local: true, online: state.ok }]);
-    const sig = computePrefsSig();
-    if (body._prefsSig === sig && body._prefsRendered) {
-      if (restore) restoreSimpleScroll(body, restore);
-      syncPhrasePreviewForVisibility();
-      return;
-    }
-    body._prefsSig = sig;
-    body._prefsSettingsSig = setSig;
-    body._prefsRendered = true;
-    const seg = (key, cur, opts) => `<div class="seg" data-pref="${key}">${opts.map(([v, label]) =>
-      `<button type="button" data-v="${v}" class="${v === cur ? "on" : ""}">${label}</button>`).join("")}</div>`;
-    const langSeg = (cur) => `<div class="seg" role="radiogroup" aria-label="${esc(tx("prefs.lang", "语言"))}" data-pref="lang">${[
-      ["auto", esc(tx("prefs.langAuto", "自动"))],
-      ["zh", '<span lang="zh-CN">简体中文</span>'],
-      ["en", '<span lang="en">English</span>'],
-    ].map(([v, label]) =>
-      `<button type="button" role="radio" aria-checked="${v === cur}" tabindex="${v === cur ? "0" : "-1"}" data-v="${v}" class="${v === cur ? "on" : ""}">${label}</button>`).join("")}</div>`;
-    const coatPick = (cur) => `<div class="coat-pick" role="radiogroup" aria-label="${esc(tx("prefs.coat", "毛色主题"))}" data-pref="coat">${COAT_GROUPS.map(([grp, grpLabel]) => {
-      const items = COATS.filter((c) => c.group === grp);
-      return `<div class="coat-group" role="group" aria-labelledby="coat-grp-${grp}"><div class="coat-group-head" id="coat-grp-${grp}">${esc(tx("prefs.coat.group." + grp, grpLabel))}</div><div class="coat-grid">${items.map((c) => {
-        const on = c.id === cur;
-        return `<button type="button" class="coat-opt${on ? " on" : ""}" role="radio" aria-checked="${on}" tabindex="${on ? "0" : "-1"}" data-v="${c.id}"><span class="coat-dot coat-${c.id}" aria-hidden="true"></span><span class="coat-meta"><span class="coat-name"><span>${esc(tx("prefs.coat." + c.id, c.name))}</span>${c.isDefault ? `<span class="coat-def">${esc(tx("prefs.coat.default", "默认"))}</span>` : ""}</span><span class="coat-tone">${esc(tx("prefs.coat." + c.id + ".tone", c.tone))}</span></span><svg class="coat-chk" viewBox="0 0 20 20" aria-hidden="true"><path d="M4.5 10.5l3.5 3.5 7.5-8"/></svg></button>`;
-      }).join("")}</div></div>`;
-    }).join("")}</div>`;
-    const fontSeg = (cur) => `<div class="seg font-seg" role="radiogroup" aria-labelledby="pref-font-label" aria-describedby="pref-font-sub" data-pref="font">${FONTS.map(([v, label]) => {
-      const on = v === cur;
-      return `<button type="button" role="radio" aria-checked="${on}" tabindex="${on ? "0" : "-1"}" data-v="${v}" class="font-opt font-opt-${v}${on ? " on" : ""}">${esc(tx("prefs.font." + v, label))}</button>`;
-    }).join("")}</div>`;
-    const phrasePackVal = prefs.phrasePack();
-    const phraseCustomVal = prefs.phraseCustom();
-    const phraseMeta = formatPhraseCustomMeta(phraseCustomVal);
-    const phraseInitPool = resolveThinkingPhrasePool(phrasePackVal, phraseCustomVal);
-    const phraseInitKey = superWorkingPoolSig(phraseInitPool);
-    if (phraseInitKey !== phrasePreviewDeckKey || phrasePreviewIdx < 0 || phrasePreviewIdx >= phraseInitPool.items.length) {
-      phrasePreviewDeckKey = phraseInitKey;
-      phrasePreviewDeck.length = 0;
-      phrasePreviewIdx = drawNextShuffledIdx(phrasePreviewDeck, -1, phraseInitPool.items.length);
-    }
-    const phraseInitText = phraseInitPool.items[phrasePreviewIdx] || tx("collie.banner.wk.0", "竖起耳朵琢磨…");
-    const canPhrasePreviewRotate = hasDistinctThinkingPhrases(phraseInitPool.items);
-    const phraseToggleLabel = phrasePreviewPaused
-      ? tx("prefs.phrasesPreviewPlay", "继续轮播预览")
-      : tx("prefs.phrasesPreviewPause", "暂停轮播预览");
-    const phrasePick = (cur) => `<div class="phrase-pick" role="radiogroup" aria-labelledby="pref-phrases-label" aria-describedby="pref-phrases-sub" data-pref="phrasePack"><div class="phrase-grid">${THINKING_PHRASE_PACKS.map((p) => {
-      const on = p.id === cur;
-      return `<button type="button" class="phrase-opt${on ? " on" : ""}" role="radio" aria-checked="${on}" tabindex="${on ? "0" : "-1"}" data-v="${p.id}"><span class="phrase-meta"><span class="phrase-name"><span>${esc(tx("prefs.phrases." + p.id, p.name))}</span>${p.isDefault ? `<span class="phrase-def">${esc(tx("prefs.phrases.default", "默认"))}</span>` : ""}</span><span class="phrase-desc">${esc(tx("prefs.phrases." + p.id + ".desc", p.desc))}</span></span><svg class="phrase-chk" viewBox="0 0 20 20" aria-hidden="true"><path d="M4.5 10.5l3.5 3.5 7.5-8"/></svg></button>`;
-    }).join("")}</div></div>`;
-    const phraseRowHtml = `<div class="pref pref-phrases"><div class="pl"><b id="pref-phrases-label">${esc(tx("prefs.phrases", "思考文案风格"))}</b><small id="pref-phrases-sub">${esc(tx("prefs.phrasesSub", "切换 Collie 思考时的轮播风格，或按行写下自己的文案"))}</small></div>${phrasePick(phrasePackVal)}<div class="phrase-preview" id="prefs-phrase-preview" aria-label="${esc(tx("prefs.phrasesPreviewAria", "思考文案实时预览"))}"><span class="avatar phrase-preview-av" aria-hidden="true">${collieAvatarImgHTML()}</span><span class="phrase-preview-wrap" id="prefs-phrase-preview-wrap"><span class="phrase-preview-t" id="prefs-phrase-preview-t">${esc(phraseInitText)}</span></span><button type="button" class="phrase-preview-pause" id="prefs-phrase-preview-pause" data-phrase-act="toggle-preview" aria-label="${esc(phraseToggleLabel)}" title="${esc(phraseToggleLabel)}"${canPhrasePreviewRotate ? "" : " hidden"}>${phrasePreviewToggleIconHTML(phrasePreviewPaused)}</button></div><div class="phrase-custom-box" id="prefs-phrase-custom-box"${phrasePackVal === "custom" ? "" : " hidden"}><label class="visually-hidden" for="prefs-phrase-custom">${esc(tx("prefs.phrasesCustomLabel", "自定义思考文案"))}</label><textarea id="prefs-phrase-custom" class="phrase-custom-input" rows="4" spellcheck="false" placeholder="${esc(tx("prefs.phrasesCustomPlaceholder", "每行输入一句，留空则自动回退边牧默认词库\n例如：\n收到，正在全速推演…\n翻翻上下文找找线索…"))}">${esc(phraseCustomVal)}</textarea><div class="phrase-custom-foot"><span class="phrase-custom-cnt${phraseMeta.fallback ? " is-fallback" : ""}" id="prefs-phrase-count">${esc(phraseMeta.text)}</span><button type="button" class="phrase-fill-btn" data-phrase-act="fill-example">${esc(tx("prefs.phrasesCustomFill", "填入示例"))}</button></div></div></div>`;
-    const sw = (key, on, disabled = false) => `<button type="button" class="switch" role="switch" aria-checked="${on}" data-pref="${key}"${disabled ? " disabled" : ""}></button>`;
-    const row = (title, sub, ctl, warn = false) => `<div class="pref"><div class="pl"><b>${title}</b>${sub ? `<small${warn ? ' class="pref-hint-warn"' : ""}>${sub}</small>` : ""}</div>${ctl}</div>`;
-    const notifyCtl = env.active
-      ? `<div class="pref-ctls"><button type="button" class="btn small ghost pref-test-btn" data-act="test-notify">${esc(tx("prefs.testBtn", "测试"))}</button>${sw("notify", true)}</div>`
-      : sw("notify", false, !env.supported);
-    const s = setData?.settings || null;
-    const colliePanelHtml = setData && isAppPanelsLoaded()
-      ? settingsCollieHTML(setData)
-      : (prefsPanelsLoadErr
-        ? `<div class="card set-sec"><p class="panel-intro">${esc(prefsPanelsLoadErr)}</p><button type="button" class="btn small" data-act="retry-prefs-panels">${esc(tx("common.retry", "重试"))}</button></div>`
-        : `<div class="card set-sec"><p class="panel-intro">${esc(tx("common.loading", "读取中…"))}</p></div>`);
-    const notifyLevelVal = s?.notify_level === "normal" ? "normal" : "quiet";
-    const notifyChanParts = [];
-    if (s?.notify_lark) notifyChanParts.push("lark-cli");
-    if (s?.notify_webhook) notifyChanParts.push("Webhook");
-    const notifyChanSummary = notifyChanParts.length
-      ? tx("prefs.notifyChanActive", "已启用：{list}", { list: notifyChanParts.join(" · ") })
-      : tx("prefs.notifyChanNone", "暂未配置外部推送渠道，可在「自动化 → 接入」添加飞书或 Webhook");
-    const notifyPanelHtml = `<div class="prefs">
-      <div class="card"><div class="card-h">${esc(tx("prefs.notify", "通知"))}</div>
-        ${row(esc(tx("prefs.browserNotify", "浏览器通知")), esc(env.text), notifyCtl, env.warn)}
-        ${row(esc(tx("set.notifyWhenLabel", "什么时候推送")), esc(tx("set.notifyWhenHelp", "你正开着 Collie 的网页时不推")),
-          `<select id="prefs-notify-level" class="prefs-sel" aria-label="${esc(tx("set.notifyWhenLabel", "什么时候推送"))}">
-            <option value="quiet"${notifyLevelVal === "quiet" ? " selected" : ""}>${esc(tx("set.notifyQuiet", "只在需要你时"))}</option>
-            <option value="normal"${notifyLevelVal === "normal" ? " selected" : ""}>${esc(tx("set.notifyNormal", "也推送 Collie 的回复"))}</option>
-          </select>`)}
-      </div>
-      <div class="card"><div class="card-h">${esc(tx("prefs.channelsTitle", "外部推送与移动端"))}</div>
-        ${row(esc(tx("prefs.channelsLabel", "飞书 / Webhook 通知渠道")), esc(notifyChanSummary),
-          `<button type="button" class="btn small" data-go-tab="integrations" data-go-adv="1">${esc(tx("prefs.manageChannels", "前往配置"))}</button>`)}
-        ${row(esc(tx("nudge.sheetTitle", "在手机上接着看")), esc(tx("nudge.sheetSub", "合上电脑后，随时用手机查看进展或拍板确认。")),
-          `<button type="button" class="btn small" data-act="open-mobile-connect">${esc(tx("prefs.pairPhone", "手机扫码配对"))}</button>`)}
-      </div>
-    </div>`;
-    // #t17083 restrained personalization card: nickname + cropped avatar.
-    const idName = identityProfile.assistant_name || "";
-    const idMax = identityProfile.max_name_runes || 32;
-    const identityCardHtml = `<div class="card" id="prefs-identity-card">
-      <div class="card-h">${esc(tx("prefs.identity", "个性化"))}</div>
-      <p class="id-card-sub">${esc(tx("identity.cardSub", "昵称与头像会出现在主聊天、思考状态和好狗友名片里；留空即使用默认边牧"))}</p>
-      <div class="id-card">
-        <div class="id-avatar-col">
-          <div class="id-av-preview" id="id-av-preview">${identityPreviewImgHTML()}</div>
-          <input type="file" id="id-avatar-file" accept="image/png,image/jpeg,image/webp" hidden>
-          <button type="button" class="btn small" id="id-upload-btn" data-identity-act="upload">${esc(tx("identity.upload", "上传头像"))}</button>
-          <button type="button" class="btn small ghost" data-identity-act="restore">${esc(tx("identity.restoreDefault", "恢复默认边牧"))}</button>
-          <div class="id-field-err" id="id-avatar-err" role="alert"></div>
-        </div>
-        <div class="id-name-col">
-          <label class="id-name-label" for="id-name-input">${esc(tx("identity.nameLabel", "昵称"))}</label>
-          <div class="id-name-row">
-            <input type="text" id="id-name-input" class="id-name-input" maxlength="64" autocomplete="off"
-              placeholder="${esc(tx("identity.namePlaceholder", "Collie"))}" value="${esc(idName)}">
-            <span class="id-char-cnt" id="id-name-cnt">${runeCount(idName)}/${idMax}</span>
-          </div>
-          <small class="id-name-hint">${esc(tx("identity.nameHint", "留空使用默认名 Collie，最多 {max} 个字符", { max: idMax }))}</small>
-          <div class="id-field-err" id="id-name-err" role="alert"></div>
-          <button type="button" class="btn small primary" data-identity-act="save-name">${esc(tx("identity.saveName", "保存昵称"))}</button>
-          <small class="id-avatar-hint">${esc(tx("identity.avatarHint", "选择图片后自动居中裁剪为 128×128；仅接受 PNG / JPEG / WebP，服务端解码后不超过 64KB"))}</small>
-        </div>
-      </div>
-    </div>`;
-    const onlineCnt = machines.filter((m) => (m.local ? state.ok : m.online)).length;
-    const devSummary = machines.length > 1
-      ? tx("side.machinesOnline", "{online}/{total} 台电脑在线", { online: onlineCnt, total: machines.length })
-      : (onlineCnt > 0 ? tx("side.localOnline", "本机在线") : tx("side.herdrUnavailable", "herdr 不可用"));
-    const delEnabled = delegateDecisionEnabled();
-    const delCustom = delegateDecisionCustomLabel();
-    const delDefault = delegateDecisionDefaultLabel();
-    const delPlaceholder = tx("prefs.delegateLabelPlaceholder", "{def}（如：从第一性原理出发）", { def: delDefault });
-    const delLabelRowHtml = delEnabled ? `<div class="pref pref-delegate-label"><div class="pl"><label for="prefs-delegate-label"><b>${esc(tx("prefs.delegateLabel", "委托键文案"))}</b></label><small>${esc(tx("prefs.delegateLabelSub", "留空自动回退默认「{def}」，跨设备同步，最多 {max} 字", { def: delDefault, max: DELEGATE_DECISION_MAX_RUNES }))}</small></div><div class="prefs-delegate-ctl"><div class="prefs-delegate-row"><input type="text" id="prefs-delegate-label" class="prefs-delegate-input" maxlength="48" autocomplete="off" placeholder="${esc(delPlaceholder)}" value="${esc(delCustom)}"><span class="prefs-delegate-cnt" id="prefs-delegate-cnt">${runeCount(delCustom)}/${DELEGATE_DECISION_MAX_RUNES}</span><button type="button" class="btn small primary prefs-delegate-save" data-delegate-act="save-label">${esc(tx("prefs.delegateLabelSave", "保存"))}</button></div><div class="prefs-delegate-err" id="prefs-delegate-err" role="alert"></div></div></div>` : "";
-    const dispatchBarOn = composerDispatchBarEnabled();
-    const appearancePanelHtml = `<div class="prefs">
-      ${identityCardHtml}
-      <div class="card"><div class="card-h">${esc(tx("prefs.appearance", "外观"))}</div>
-        ${row(esc(tx("prefs.lang", "语言")), esc(tx("prefs.langSub", "自动时跟随系统语言，切换后立即生效")), langSeg(langPref))}
-        ${row(esc(tx("prefs.theme", "主题")), esc(tx("prefs.themeSub", "跟随系统时，设备切到深色模式这里也跟着变")), seg("theme", prefs.theme(), [["system", `<span class="theme-swatch system"></span>${esc(tx("prefs.themeSystem", "跟随系统"))}`], ["light", `<span class="theme-swatch light"></span>${esc(tx("prefs.themeLight", "浅色"))}`], ["dark", `<span class="theme-swatch dark"></span>${esc(tx("prefs.themeDark", "深色"))}`]]))}
-        <div class="pref pref-coat"><div class="pl"><b>${esc(tx("prefs.coat", "毛色主题"))}</b><small>${esc(tx("prefs.coatSub", "微调纸底、气泡、边框与点缀色，浅色与深色模式自动配套"))}</small></div>${coatPick(prefs.coat())}</div>
-        <div class="pref pref-font"><div class="pl"><b id="pref-font-label">${esc(tx("prefs.font", "阅读字体"))}</b><small id="pref-font-sub">${esc(tx("prefs.fontSub", "切换界面与正文阅读字体，代码块与终端始终保持等宽"))}</small></div>${fontSeg(prefs.font())}</div>
-        ${row(esc(tx("prefs.text", "对话文字")), "", seg("text", prefs.text(), [["small", esc(tx("prefs.textSmall", "小"))], ["normal", esc(tx("prefs.textNormal", "标准"))], ["large", esc(tx("prefs.textLarge", "大"))]]))}
-        ${phraseRowHtml}
-      </div>
-      <div class="card"><div class="card-h">${esc(tx("prefs.chat", "对话"))}</div>
-        ${row(esc(tx("prefs.sendKey", "发送消息")), esc(tx("prefs.sendKeySub", "另一种按法用来换行；Shift+Enter 总是换行")), seg("sendKey", prefs.sendKey(), [["enter", "Enter"], ["mod", mac ? "⌘ Enter" : "Ctrl Enter"]]))}
-        ${row(esc(tx("prefs.fold", "折叠连续的工具步骤")), esc(tx("prefs.foldSub", "超过 3 步时收成一行，只露出最后一步")), sw("fold", prefs.fold()))}
-        ${row(esc(tx("prefs.delegateDecision", "决策条委托键")), esc(tx("prefs.delegateDecisionSub", "在多选项决策条末尾显示 1 个快捷委托键，一键把决定权交回 Collie")), `<button type="button" class="switch" role="switch" aria-checked="${delEnabled}" data-delegate-pref="enabled" aria-label="${esc(tx("prefs.delegateDecision", "决策条委托键"))}"></button>`)}
-        ${delLabelRowHtml}
-        ${row(esc(tx("prefs.composerDispatchBar", "输入框临时派活栏")), esc(tx("prefs.composerDispatchBarSub", "在输入框底部显示可折叠的临时派活覆盖胶囊与当前派活模型额度，跨设备同步（默认关闭）")), `<button type="button" class="switch" role="switch" aria-checked="${dispatchBarOn}" data-dispatch-bar-pref="enabled" aria-label="${esc(tx("prefs.composerDispatchBar", "输入框临时派活栏"))}"></button>`)}
-      </div>
-      <div class="card"><div class="card-h">${esc(tx("dev.title", "设备"))}</div>
-        ${row(esc(tx("side.devicesConn", "设备与连接")), esc(devSummary), `<a class="btn small" href="#/devices">${esc(tx("prefs.manageDevices", "管理设备与配对"))}</a>`)}
-      </div>
-      <div class="card"><div class="card-h">${esc(tx("prefs.dev", "开发者"))}</div>
-        ${row(esc(tx("prefs.devMode", "开发者模式")), esc(tx("prefs.devModeSub", "在工作会话中显示底层终端屏幕与原始日志视图")), sw("devMode", devOn))}
-        ${devOn ? row(esc(tx("prefs.defaultView", "打开 agent 时默认视图")), esc(tx("prefs.defaultViewSub", "对话：从会话记录整理的消息；屏幕：终端原样；日志：自动换行的滚动输出")), seg("mode2", mode, [["chat", esc(tx("worker.modeChat", "对话"))], ["screen", esc(tx("worker.modeScreen", "屏幕"))], ["log", esc(tx("worker.modeLog", "日志"))]])) : ""}
-      </div>
-      <div class="card"><div class="card-h">${esc(tx("prefs.auth", "登录状态"))}</div>
-        ${row(esc(tx("prefs.logout", "退出登录")), esc(tx("prefs.logoutSub", "清除当前浏览器的登录凭证，下次需要重新配对或输入访问令牌")), `<button type="button" class="btn small danger-ghost" data-act="logout">${esc(tx("prefs.logout", "退出登录"))}</button>`)}
-      </div>
-    </div>`;
-    stopPhrasePreview();
-    body.innerHTML = `
-      <div class="prefs-panel" data-prefs-panel="collie"${prefsTab === "collie" ? "" : " hidden"}>${colliePanelHtml}</div>
-      <div class="prefs-panel" data-prefs-panel="notify"${prefsTab === "notify" ? "" : " hidden"}>${notifyPanelHtml}</div>
-      <div class="prefs-panel" data-prefs-panel="appearance"${prefsTab === "appearance" ? "" : " hidden"}>${appearancePanelHtml}</div>`;
-    if (setData) {
-      const form = $("#prefs-settings-form");
-      if (form) bindSettings(form);
-    }
-    if (restore) restoreSimpleScroll(body, restore);
-    syncPhrasePreviewForVisibility();
+    if (view === "prefs") openPrefs();
   }
-  $("#prefs-body").addEventListener("submit", (e) => {
-    if (e.target?.id === "prefs-settings-form") {
-      e.preventDefault();
-      e.target._autoSave?.flush();
-    }
-  });
-  $("#prefs-body").addEventListener("change", async (e) => {
-    if (e.target?.id === "prefs-notify-level") {
-      const nextLevel = e.target.value === "normal" ? "normal" : "quiet";
-      try {
-        const res = await patchHubSettings({ notify_level: nextLevel });
-        cacheSettingsData(res, true);
-        toast(tx("common.saved", "已保存"));
-      } catch (err) {
-        toast(err.message, "attn");
-      }
-    }
-  });
-  $("#prefs-body").addEventListener("click", async (e) => {
-    if (e.target.closest('button[data-act="retry-prefs-panels"]')) {
-      prefsPanelsLoadErr = "";
-      const b = $("#prefs-body");
-      if (b) b._prefsSig = "";
-      openPrefs();
-      return;
-    }
-    const goTabBtn = e.target.closest("button[data-go-tab]");
-    if (goTabBtn) {
-      autoTab = normalizeAutoTab(goTabBtn.dataset.goTab);
-      store.set("autoTab", autoTab);
-      location.hash = "#/auto";
-      if (goTabBtn.dataset.goAdv) {
-        const openAdvFold = (tries) => {
-          const d = $("#int-adv-fold");
-          if (d) {
-            d.open = true;
-            loadLarkStatus("#int-adv-lark-who", "integrations", false);
-          } else if (tries < 25) {
-            setTimeout(() => openAdvFold(tries + 1), 100);
-          }
-        };
-        setTimeout(() => openAdvFold(0), 60);
-      }
-      return;
-    }
-    const memBtn = e.target.closest('button[data-act="mem-export"], button[data-act="mem-import"]');
-    if (memBtn) {
-      if (memBtn.dataset.act === "mem-export") exportMemoryZipUI(memBtn);
-      else if (memBtn.dataset.act === "mem-import" && memImportFile) {
-        if (isAppPanelsLoaded()) { memImportFile.value = ""; memImportFile.click(); }
-        else ensureAppPanelsLoaded().then(() => { if (memImportFile) { memImportFile.value = ""; memImportFile.click(); } }).catch(() => toast(tx("common.panelLoadFailed", "面板组件加载失败，请重试"), "attn"));
-      }
-      return;
-    }
-    const phraseAct = e.target.closest?.("button[data-phrase-act]");
-    if (phraseAct && !phraseAct.disabled) {
-      const act = phraseAct.dataset.phraseAct;
-      if (act === "toggle-preview") {
-        phrasePreviewPaused = !phrasePreviewPaused;
-        const pool = resolveThinkingPhrasePool();
-        syncPhrasePreviewPauseBtn(hasDistinctThinkingPhrases(pool.items));
-        if (phrasePreviewPaused) stopPhrasePreview();
-        else schedulePhrasePreview();
-      } else if (act === "fill-example") {
-        const example = tx("prefs.phrasesCustomExample", "收到，正在全速推演…\n翻翻上下文找找线索…\n先验证几个关键假设…\n把细节再核对一遍…\n正在压缩成一句人话…\n马上给出最终结论…");
-        store.set("phraseCustom", example);
-        resetSuperWorkingPhraseDeck();
-        if (superWorkingTurnActive && view === "collie") renderSuper({ immediate: true });
-        const ta = $("#prefs-phrase-custom");
-        if (ta) {
-          ta.value = example;
-          ta.focus?.();
-        }
-        syncPhraseCustomMetaUI(example);
-        syncPhrasePreviewNow({ reset: true });
-        if (phraseCustomSyncTimer) { clearTimeout(phraseCustomSyncTimer); phraseCustomSyncTimer = 0; }
-        phraseCustomPendingVal = null;
-        void syncUIPrefsPatch({ phrase_custom: example }, { silent: true });
-      }
-      return;
-    }
-    const phraseBtn = e.target.closest?.('.phrase-pick[data-pref="phrasePack"] button');
-    if (phraseBtn && !phraseBtn.disabled) {
-      selectThinkingPhrasePack(phraseBtn.dataset.v);
-      return;
-    }
-    const link = e.target.closest("a[data-auto-tab]");
-    if (link) autoTab = link.dataset.autoTab;
-    const b = e.target.closest(".seg[data-pref] button, .coat-pick[data-pref] button, button.switch[data-pref]");
-    if (!b || b.disabled) return;
-    if (b.classList.contains("switch")) {
-      const key = b.dataset.pref, on = b.getAttribute("aria-checked") !== "true";
-      if (key === "notify" && on) {
-        const env = notifyEnvState();
-        if (!env.supported) { toast(env.text, "attn"); renderPrefs(); return; }
-        if (env.permission === "denied") {
-          toast(tx("notify.denied", "已被浏览器拦截，请在地址栏左侧站点设置中重新开启"), "attn");
-          renderPrefs();
-          return;
-        }
-        if (env.permission !== "granted") {
-          let p = "denied";
-          try { p = await Notification.requestPermission(); } catch { p = "denied"; }
-          if (p !== "granted") {
-            toast(p === "denied" ? tx("notify.denied", "已被浏览器拦截，请在地址栏左侧站点设置中重新开启") : tx("notify.notAllowed", "浏览器没有允许通知"), "attn");
-            renderPrefs();
-            return;
-          }
-        }
-      }
-      store.set(key, on);
-      if (key === "devMode") syncDevModeUI();
-    } else {
-      const key = b.closest("[data-pref]").dataset.pref, v = b.dataset.v;
-      if (key === "coat") {
-        selectCoatPref(v);
-        return;
-      }
-      if (key === "lang") {
-        if (window.CollieI18n) window.CollieI18n.setLang(v);
-        else store.set("lang", v);
-      } else if (key === "mode2") {
-        setMode(v);
-      } else {
-        store.set(key, v);
-      }
-      if (key === "theme") {
-        applyLook();
-        if (syncCoatPickerUI(true)) return;
-      } else if (key === "font" || key === "text") {
-        applyLook();
-      }
-      if (key === "sendKey") syncThreadComposerHint();
-    }
-    renderPrefs();
-  });
-
-  let delegateLabelSaving = false;
-  let delegateLabelLastReq = null;
-  async function saveDelegateDecisionEnabled(nextEnabled) {
-    const on = !!nextEnabled;
-    applyDelegateDecisionPref({ enabled: on }, { persist: true, rerender: true });
-    renderPrefs();
-    try {
-      await syncUIPrefsPatch({ delegate_decision_enabled: on }, { throwOnError: true });
-      toast(tx("common.saved", "已保存"));
-    } catch (err) {
-      toast(err?.status ? (err.message || tx("common.saveFailed", "保存失败")) : tx("prefs.delegateSavedLocal", "已在当前设备生效（网络恢复后可再次保存同步全端）"), "attn");
-    }
-  }
-  async function saveDelegateDecisionLabel(rawVal, opts = {}) {
-    const v = validateDelegateDecisionLabel(rawVal);
-    const errEl = $("#prefs-delegate-err");
-    if (!v.ok) {
-      if (errEl) errEl.textContent = tx("prefs.delegateLabelTooLong", "文案最多 {max} 个字符", { max: DELEGATE_DECISION_MAX_RUNES });
-      return false;
-    }
-    if (errEl) errEl.textContent = "";
-    const cur = delegateDecisionCustomLabel();
-    if (!opts.explicit && v.value === cur) return true;
-    if (delegateLabelSaving && delegateLabelLastReq === v.value) return true;
-    delegateLabelSaving = true;
-    delegateLabelLastReq = v.value;
-    const input = $("#prefs-delegate-label");
-    if (input && input.value !== v.value) input.value = v.value;
-    const cnt = $("#prefs-delegate-cnt");
-    if (cnt) {
-      cnt.textContent = `${v.runes}/${DELEGATE_DECISION_MAX_RUNES}`;
-      cnt.classList.remove("is-over");
-    }
-    applyDelegateDecisionPref({ enabled: delegateDecisionEnabled(), label: v.value }, { persist: true, rerender: true });
-    try {
-      await syncUIPrefsPatch({ delegate_decision_label: v.value }, { throwOnError: true });
-      toast(v.value ? tx("common.saved", "已保存") : tx("prefs.delegateLabelResetToast", "已恢复默认委托文案"));
-      return true;
-    } catch (err) {
-      if (err?.status === 400) {
-        if (errEl) errEl.textContent = tx("prefs.delegateLabelTooLong", "文案最多 {max} 个字符", { max: DELEGATE_DECISION_MAX_RUNES });
-        return false;
-      }
-      toast(tx("prefs.delegateSavedLocal", "已在当前设备生效（网络恢复后可再次保存同步全端）"), "attn");
-      return false;
-    } finally {
-      delegateLabelSaving = false;
-      delegateLabelLastReq = null;
-    }
-  }
-  async function saveComposerDispatchBarEnabled(nextEnabled) {
-    const on = !!nextEnabled;
-    applyComposerDispatchBarPref(on, { persist: true, rerender: false });
-    if (!syncDispatchBarSwitchUI()) renderPrefs();
-    try {
-      await syncUIPrefsPatch({ composer_dispatch_bar_enabled: on }, { throwOnError: true });
-      toast(tx("common.saved", "已保存"));
-    } catch (err) {
-      toast(err?.status ? (err.message || tx("common.saveFailed", "保存失败")) : tx("prefs.delegateSavedLocal", "已在当前设备生效（网络恢复后可再次保存同步全端）"), "attn");
-    }
-  }
-  $("#prefs-body").addEventListener("click", (e) => {
-    const swDispatchBar = e.target.closest?.('button.switch[data-dispatch-bar-pref="enabled"]');
-    if (swDispatchBar && !swDispatchBar.disabled) {
-      const next = swDispatchBar.getAttribute("aria-checked") !== "true";
-      void saveComposerDispatchBarEnabled(next);
-      return;
-    }
-    const swDel = e.target.closest?.('button.switch[data-delegate-pref="enabled"]');
-    if (swDel && !swDel.disabled) {
-      const next = swDel.getAttribute("aria-checked") !== "true";
-      void saveDelegateDecisionEnabled(next);
-      return;
-    }
-    const saveDel = e.target.closest?.('button[data-delegate-act="save-label"]');
-    if (saveDel && !saveDel.disabled) {
-      const inp = $("#prefs-delegate-label");
-      void saveDelegateDecisionLabel(inp?.value || "", { explicit: true });
-    }
-  });
-  $("#prefs-body").addEventListener("input", (e) => {
-    const input = e.target;
-    if (!input) return;
-    if (input.id === "prefs-phrase-custom") {
-      const val = normalizeThinkingPhraseRaw(input.value);
-      if (input.value !== val) input.value = val;
-      store.set("phraseCustom", val);
-      resetSuperWorkingPhraseDeck();
-      if (superWorkingTurnActive && view === "collie") renderSuper({ immediate: true });
-      syncPhraseCustomMetaUI(val);
-      syncPhrasePreviewNow({ reset: true });
-      schedulePhraseCustomHubSync(val);
-      return;
-    }
-    if (input.id !== "prefs-delegate-label") return;
-    const v = validateDelegateDecisionLabel(input.value);
-    const cnt = $("#prefs-delegate-cnt");
-    if (cnt) {
-      cnt.textContent = `${v.runes}/${DELEGATE_DECISION_MAX_RUNES}`;
-      cnt.classList.toggle("is-over", !v.ok);
-    }
-    const errEl = $("#prefs-delegate-err");
-    if (errEl && v.ok) errEl.textContent = "";
-  });
-  $("#prefs-body").addEventListener("keydown", (e) => {
-    if (e.target?.id !== "prefs-delegate-label") return;
-    if (e.key === "Enter" && !e.isComposing) {
-      e.preventDefault();
-      void saveDelegateDecisionLabel(e.target.value, { explicit: true });
-    }
-  });
-  $("#prefs-body").addEventListener("change", (e) => {
-    if (e.target?.id === "prefs-phrase-custom") {
-      flushPhraseCustomHubSync();
-      return;
-    }
-    if (e.target?.id !== "prefs-delegate-label") return;
-    const v = validateDelegateDecisionLabel(e.target.value);
-    if (v.ok && v.value !== delegateDecisionCustomLabel()) {
-      void saveDelegateDecisionLabel(e.target.value, { explicit: false });
-    }
-  });
-  $("#prefs-body").addEventListener("focusout", (e) => {
-    if (e.target?.id === "prefs-phrase-custom") {
-      flushPhraseCustomHubSync();
-    }
-  });
-
-  // ── #t17083 identity card: nickname save / avatar crop-upload / reset ──
-  $("#prefs-body").addEventListener("click", async (e) => {
-    const actEl = e.target.closest?.("[data-identity-act]");
-    if (!actEl || !$("#prefs-identity-card")) return;
-    const act = actEl.dataset.identityAct;
-    const nameErr = $("#id-name-err");
-    const avErr = $("#id-avatar-err");
-    if (nameErr) nameErr.textContent = "";
-    if (avErr) avErr.textContent = "";
-    if (act === "upload") {
-      $("#id-avatar-file")?.click();
-      return;
-    }
-    if (act === "restore") {
-      actEl.disabled = true;
-      try {
-        await saveIdentityPatch({ reset: true });
-        toast(tx("identity.resetToast", "已恢复默认昵称与头像"));
-      } catch (err) {
-        if (avErr) avErr.textContent = identityErrorText(err);
-      } finally {
-        actEl.disabled = false;
-      }
-      return;
-    }
-    if (act === "save-name") {
-      const input = $("#id-name-input");
-      const name = (input?.value || "").trim();
-      const max = identityProfile.max_name_runes || 32;
-      if (runeCount(name) > max) {
-        if (nameErr) nameErr.textContent = tx("identity.errNameTooLong", "昵称最多 {max} 个字符", { max });
-        return;
-      }
-      actEl.disabled = true;
-      try {
-        await saveIdentityPatch({ assistant_name: name });
-        toast(tx("identity.nameSavedToast", "昵称已保存"));
-      } catch (err) {
-        if (nameErr) nameErr.textContent = identityErrorText(err);
-      } finally {
-        actEl.disabled = false;
-      }
-    }
-  });
-  $("#prefs-body").addEventListener("change", async (e) => {
-    const fi = e.target;
-    if (!fi || fi.id !== "id-avatar-file") return;
-    const file = fi.files && fi.files[0];
-    fi.value = ""; // allow re-selecting the same file
-    if (!file) return;
-    const avErr = $("#id-avatar-err");
-    if (avErr) avErr.textContent = "";
-    const btn = $("#id-upload-btn");
-    if (btn) { btn.disabled = true; btn.textContent = tx("identity.uploading", "处理中…"); }
-    try {
-      const dataUrl = await processAvatarFile(file);
-      const prev = $("#id-av-preview");
-      if (prev) {
-        prev.innerHTML = `<img src="${esc(dataUrl)}" alt="${esc(tx("identity.avatarPreviewAlt", "当前 Collie 头像预览"))}" class="av-bitmap">`;
-      }
-      await saveIdentityPatch({ assistant_avatar: dataUrl });
-      toast(tx("identity.avatarSavedToast", "头像已保存"));
-    } catch (err) {
-      if (avErr) avErr.textContent = identityErrorText(err);
-      const prev = $("#id-av-preview");
-      if (prev) prev.innerHTML = identityPreviewImgHTML();
-    } finally {
-      const b = $("#id-upload-btn");
-      if (b) { b.disabled = false; b.textContent = tx("identity.upload", "上传头像"); }
-    }
-  });
-  $("#prefs-body").addEventListener("input", (e) => {
-    const input = e.target;
-    if (!input || input.id !== "id-name-input") return;
-    const cnt = $("#id-name-cnt");
-    const n = runeCount(input.value);
-    const max = identityProfile.max_name_runes || 32;
-    if (cnt) {
-      cnt.textContent = `${n}/${max}`;
-      cnt.classList.toggle("is-over", n > max);
-    }
-    const nameErr = $("#id-name-err");
-    if (nameErr && n <= max) nameErr.textContent = "";
-  });
-
-  $("#prefs-body").addEventListener("keydown", (e) => {
-    const group = e.target.closest('.coat-pick[role="radiogroup"], .phrase-pick[role="radiogroup"], .seg[data-pref="lang"][role="radiogroup"], .seg[data-pref="font"][role="radiogroup"]');
-    if (!group) return;
-    const opts = [...group.querySelectorAll('button[role="radio"]')];
-    const idx = opts.indexOf(e.target.closest('button[role="radio"]'));
-    if (idx < 0 || !opts.length) return;
-    let next = -1;
-    if (e.key === "ArrowRight" || e.key === "ArrowDown") next = (idx + 1) % opts.length;
-    else if (e.key === "ArrowLeft" || e.key === "ArrowUp") next = (idx - 1 + opts.length) % opts.length;
-    else if (e.key === "Home") next = 0;
-    else if (e.key === "End") next = opts.length - 1;
-    if (next < 0) return;
-    e.preventDefault();
-    const prefKey = group.dataset.pref;
-    const v = opts[next].dataset.v;
-    if (prefKey === "lang") {
-      if (window.CollieI18n) window.CollieI18n.setLang(v);
-      else store.set("lang", v);
-      renderPrefs();
-      $(`.seg[data-pref="lang"] button[data-v="${CSS.escape(v)}"]`, $("#prefs-body"))?.focus();
-    } else if (prefKey === "coat") {
-      selectCoatPref(v, { focusRadio: true });
-    } else if (prefKey === "font") {
-      store.set("font", v);
-      applyLook();
-      renderPrefs();
-      $(`.seg[data-pref="font"] button[data-v="${CSS.escape(v)}"]`, $("#prefs-body"))?.focus();
-    } else if (prefKey === "phrasePack") {
-      selectThinkingPhrasePack(v, { focusRadio: true });
-    }
-  });
-
+  function computePrefsSig() { return mountAppPanelsIfRegistered()?.computePrefsSig?.() || ""; }
+  function saveDelegateDecisionLabel(...args) { return mountAppPanelsIfRegistered()?.saveDelegateDecisionLabel?.(...args); }
+  function saveDelegateDecisionEnabled(...args) { return mountAppPanelsIfRegistered()?.saveDelegateDecisionEnabled?.(...args); }
+  function saveComposerDispatchBarEnabled(...args) { return mountAppPanelsIfRegistered()?.saveComposerDispatchBarEnabled?.(...args); }
+  function selectThinkingPhrasePack(...args) { return mountAppPanelsIfRegistered()?.selectThinkingPhrasePack?.(...args); }
+  function stopPhrasePreview() { return _panelsApi?.stopPhrasePreview?.(); }
+  function getPhrasePreviewTimer() { return _panelsApi?.getPhrasePreviewTimer?.() || 0; }
+  function syncPhrasePreviewForVisibility() { return _panelsApi?.syncPhrasePreviewForVisibility?.(); }
+  function syncPhrasePickerUI(opts = {}) { return _panelsApi?.syncPhrasePickerUI?.(opts) || false; }
   // ───────────────────────────── devices
   let devTimer;
   let devAddr = store.get("pairAddr", "");
@@ -53097,10 +51274,20 @@
       }
     }
     if (sc && sc.clientHeight > 0 && view === "collie") markProgrammaticScroll(120);
+    const settleTheme = _parkedThemeDirty;
     for (let i = 0; i < valid.length; i++) {
       const el = valid[i];
+      if (settleTheme) el.classList.add("is-theme-settle");
       el.classList.remove("is-layout-parked");
       if (el.style) el.style.containIntrinsicBlockSize = "";
+    }
+    if (settleTheme && valid.length) {
+      void valid[0].offsetHeight;
+      const clearSettle = () => {
+        for (let i = 0; i < valid.length; i++) valid[i].classList?.remove?.("is-theme-settle");
+      };
+      if (typeof requestAnimationFrame === "function") requestAnimationFrame(clearSettle);
+      else clearSettle();
     }
     if (sc && sc.clientHeight > 0 && view === "collie") {
       if (anchorEl && anchorEl.isConnected !== false) {
@@ -53125,6 +51312,7 @@
     }
   }
   let _parkedScrollKeep = false;
+  let _parkedThemeDirty = false;
   function unparkNearViewportRows(sc) {
     if (!_parkedSuperRows.length || !sc?.getBoundingClientRect) return;
     const sr = sc.getBoundingClientRect();
@@ -53141,7 +51329,7 @@
     }
     _parkedSuperRows = rest;
     if (near.length) unparkSuperRowBatch(sc, near);
-    if (!_parkedSuperRows.length) { _parkedScrollKeep = false; unbindParkedSuperScroll(); }
+    if (!_parkedSuperRows.length) { _parkedScrollKeep = false; _parkedThemeDirty = false; unbindParkedSuperScroll(); }
   }
   function scheduleScrollParkedUnpark(sc) {
     if (_parkedScrollKeep && _parkedSuperRows.length) {
@@ -53158,12 +51346,14 @@
     const rows = _parkedSuperRows;
     _parkedSuperRows = [];
     unparkSuperRowBatch(sc, rows);
+    _parkedThemeDirty = false;
   }
   function parkOffscreenSuperRows(sc, opts = null) {
     if (!sc || view !== "collie" || superSearchOpen || !supportsCvHiddenParking()) return false;
     const superThread = $("#super-thread");
     const kids = superThread?.children;
-    if (!kids || kids.length <= 24 || typeof sc.getBoundingClientRect !== "function") return false;
+    const minRows = Math.max(4, Number(opts?.minRows) || 24);
+    if (!kids || kids.length <= minRows || typeof sc.getBoundingClientRect !== "function") return false;
     const sr = sc.getBoundingClientRect();
     if (!sr || sr.height <= 0) return false;
     _parkedSuperGen++;
@@ -53286,6 +51476,7 @@
         queueNext();
       } else {
         _parkedScrollKeep = false;
+        _parkedThemeDirty = false;
         unbindParkedSuperScroll();
       }
     };
@@ -53298,6 +51489,14 @@
     };
     queueNext();
   }
+  _themeSwitchParkFn = () => {
+    if (view !== "collie") return null;
+    const sc = viewScroller("collie");
+    if (!sc || !parkOffscreenSuperRows(sc, { minRows: 12 })) return null;
+    _parkedThemeDirty = true;
+    return sc;
+  };
+  _themeSwitchUnparkFn = (sc) => { scheduleUnparkSuperRows(sc); };
   function captureVisibleSuperMineEls(sc) {
     const mineEls = [];
     const superThread = sc ? $("#super-thread") : null;
@@ -65666,21 +63865,40 @@
       else activateRichCard(card);
     }
   }
+  let rvThemeMermaidRAF = 0;
+  function isRichCardHiddenOrParked(card) {
+    if (!card) return true;
+    return !!card.closest?.(".is-parked, .is-layout-parked, [hidden]");
+  }
+  function flushVisibleMermaidTheme() {
+    rvThemeMermaidRAF = 0;
+    const liveTheme = currentVisualTheme();
+    for (const card of document.querySelectorAll?.(".rv-mermaid.is-ready") || []) {
+      if (card.dataset?.rvTheme !== liveTheme && !isRichCardHiddenOrParked(card)) {
+        renderMermaidCard(card, { force: true, noReveal: true });
+      }
+    }
+  }
   function onRichVisualThemeChange() {
     const nextTheme = currentVisualTheme();
     if (nextTheme === rvLastTheme) return;
     rvLastTheme = nextTheme;
-    for (const card of document.querySelectorAll?.(".rv-mermaid.is-ready") || []) {
-      if (card.dataset?.rvTheme !== nextTheme) renderMermaidCard(card, { force: true, noReveal: true });
+    if (typeof requestAnimationFrame === "function") {
+      if (rvThemeMermaidRAF) cancelAnimationFrame(rvThemeMermaidRAF);
+      rvThemeMermaidRAF = requestAnimationFrame(flushVisibleMermaidTheme);
+    } else {
+      flushVisibleMermaidTheme();
     }
     pruneDisconnectedHtmlFrames();
     for (const rec of htmlCardFrames.values()) {
+      if (isRichCardHiddenOrParked(rec.card)) continue;
       if (rec.iframe?.style) rec.iframe.style.colorScheme = nextTheme;
       try {
         rec.iframe?.contentWindow?.postMessage({ type: "collie-theme", theme: nextTheme }, "*");
       } catch {}
     }
     for (const frame of document.querySelectorAll?.("iframe.fv-html-sandbox") || []) {
+      if (isRichCardHiddenOrParked(frame)) continue;
       if (frame?.style) frame.style.colorScheme = nextTheme;
       try {
         frame.contentWindow?.postMessage({ type: "collie-theme", theme: nextTheme }, "*");
@@ -65690,6 +63908,12 @@
   function syncHtmlCardsOnShow(root) {
     pruneDisconnectedHtmlFrames();
     const liveTheme = currentVisualTheme();
+    const scope = root && typeof root.querySelectorAll === "function" ? root : document;
+    for (const card of scope.querySelectorAll?.(".rv-mermaid.is-ready") || []) {
+      if (card.dataset?.rvTheme !== liveTheme && !isRichCardHiddenOrParked(card)) {
+        renderMermaidCard(card, { force: true, noReveal: true });
+      }
+    }
     for (const rec of htmlCardFrames.values()) {
       if (root && rec.card && typeof root.contains === "function" && !root.contains(rec.card)) continue;
       if (rec.iframe?.style) rec.iframe.style.colorScheme = liveTheme;
@@ -71499,42 +69723,63 @@
   function buildAppPanelsHost() {
     return {
       fn: {
-        $, $$, agyRejectsEffort, ago, allKnownWorkers, anchorPopover, api, archiveForWorker, authFetch,
-        autoCache, base, bindDrawerSheetDrag, builtinFileOverrideFor, cacheSettingsData, checkAllPluginUpdates,
-        chpCancelSettingsRefresh, chpHandleLiveRouter, chpSyncSettingsBase, clearPopoverAnchorStyles,
-        closeDirPick, closePick, collieAvatarImgHTML, computeSettingsPlgSig, computeSettingsSig, computeTimersSig,
-        copy, copyText, curLang, daySepLabel, defaultModelName, EFFORT_LABEL, effectiveAgentLastError,
-        effortsFor, ENGINE_OVERRIDE_ROWS, enhanceDirInput, esc, extractPeerInviteCode, extractPeerNameFromEventText,
-        fetchAutoPlugins, fetchSettingsCached, fetchSuperPeers, filteredInboxTriggers, flashCopyButtonOk,
-        friendlyCatalogModelName, friendlyModelDisplay, fullTime, getAgentByName, gmIn, gmKeyed, gmLive, gmSw,
-        grow, guardPopoverClosePin, hhmm, hydrateRichContent, identityDisplayName, inboxExpanded, inboxTextId,
-        INT_ICONS, intModal, isCanonicalPeerInvite, isIMEComposing, isPeerThreadId, isPopoverOpen,
-        isPostCompositionSafariEnter, isWorkerAborted, jumpToEntry, kb, KIND_LABEL, loadAgentPlugins, loadAuto, loadLarkStatus,
-        loadNotebook, loadRecommendedRoutines, localDayKey, localPluginsSectionHTML, locInt, machineDisplay,
-        markProgrammaticScroll, md, memDoneState, memFileCache, memImportFile, modelInfoResolved, modelsFor,
-        narrow, normalizeAutoTab, normalizePeerInviteFrag, normalizeProactiveIntervalJS, normModelKind, normSup,
-        openAuto, openFile, openPluginBatchUpdateModal, openPluginInstallModal, openPluginModal,
-        openWorkerFromAnywhere, openWorkerFromLink, pad2, paneOf, parkOffscreenSuperRows, parsePeerThreadId, parseSafePluginProxyUrl,
-        patchHubSettings, patchPeerCardAvatar, PEER_INVITE_V1_PREFIX, PEER_INVITE_V2_PREFIX, peerAvatarImgHTML,
-        peerEventKindBadge, PI_THINKING_SUFFIX_RE, ping, pinPopoverForClose, pluginCatalogByMachine,
-        pluginGlyphKey, pluginLabelOf, pluginStateLabel, pluginTopBarActionsHTML, prefersPeerReducedMotion,
-        prefersReducedMotion, RECOMMENDED_ROUTINE_DEFAULTS, RECOMMENDED_ROUTINE_TOTAL, recommendedBaseSnapshot,
+        $, $$, agyRejectsEffort, ago, allKnownWorkers, anchorPopover, api, applyComposerDispatchBarPref,
+        applyDelegateDecisionPref, applyLook, archiveForWorker, authFetch, autoCache, base, bindDrawerSheetDrag,
+        builtinFileOverrideFor, cacheSettingsData, canTransitionDisplay, chpCancelSettingsRefresh,
+        chpHandleLiveRouter, chpSyncSettingsBase, clearPopoverAnchorStyles, closeDirPick, closePick,
+        COAT_GROUPS, COATS, collieAvatarImgHTML, composerDispatchBarEnabled, computeSettingsPlgSig,
+        computeSettingsSig, computeTimersSig, copy, copyText, curLang, daySepLabel, defaultModelName,
+        DELEGATE_DECISION_MAX_RUNES, delegateDecisionCustomLabel, delegateDecisionDefaultLabel,
+        delegateDecisionEnabled, delegateDecisionPrefSig, drawNextShuffledIdx, EFFORT_LABEL,
+        effectiveAgentLastError, effortsFor, ENGINE_OVERRIDE_ROWS, enhanceDirInput, esc, extractPeerInviteCode,
+        extractPeerNameFromEventText, fetchAutoPlugins, fetchSettingsCached, fetchSuperPeers,
+        filteredInboxTriggers, flashCopyButtonOk, flushPhraseCustomHubSync, FONTS, friendlyCatalogModelName,
+        friendlyModelDisplay, fullTime, getAgentByName, gmIn, gmKeyed, gmLive, gmSw, grow,
+        guardPopoverClosePin, hasDistinctThinkingPhrases, hhmm, hydrateRichContent, identityDisplayName,
+        identityErrorText, identityPreviewImgHTML, identityProfile, inboxExpanded, inboxTextId,
+        inspectCustomThinkingPhrases, INT_ICONS, intModal, isCanonicalPeerInvite, isIMEComposing,
+        isPeerThreadId, isPopoverOpen, isPostCompositionSafariEnter, isWorkerAborted, jumpToEntry, kb,
+        KIND_LABEL, loadAgentPlugins, loadAuto, loadLarkStatus, loadNotebook, loadRecommendedRoutines,
+        loadUIPrefs, localDayKey, locInt, machineDisplay, markProgrammaticScroll, md, memDoneState,
+        memFileCache, memImportFile, modelInfoResolved, modelsFor, narrow, normalizeAutoTab,
+        normalizePeerInviteFrag, normalizePrefsTab, normalizeProactiveIntervalJS, normalizeThinkingPhrasePack,
+        normalizeThinkingPhraseRaw, normModelKind, normSup, notifyEnvState, openAuto, openFile,
+        openWorkerFromAnywhere, openWorkerFromLink, pad2, paneOf, parkOffscreenSuperRows, parsePeerThreadId,
+        parseSafePluginProxyUrl, patchHubSettings, patchPeerCardAvatar, patchSettingsPluginsInPlace,
+        PEER_INVITE_V1_PREFIX, PEER_INVITE_V2_PREFIX, peerAvatarImgHTML, peerEventKindBadge,
+        PI_THINKING_SUFFIX_RE, ping, pinPopoverForClose, plgSig, pluginCanOpenWeb, pluginCatalogByMachine,
+        pluginCleanSummary, pluginGlyphKey, pluginIconSVG, pluginKindLabel, pluginLabelOf, pluginOpenWebHref,
+        pluginSourceTypeLabel, pluginStateLabel, prefersPeerReducedMotion, prefersReducedMotion, prefs,
+        processAvatarFile, RECOMMENDED_ROUTINE_DEFAULTS, RECOMMENDED_ROUTINE_TOTAL, recommendedBaseSnapshot,
         recommendedRoutinesFrom, refreshInboxIfStale, releasePopoverClosePin, remote, renderCollieHead,
-        renderRouterPendingBars, renderSide, renderSuper, renderTarget, repaintPeerAvatarSurfaces, replaceHash,
-        route, ROUTER, runeCount, scheduleUnparkSuperRows, seedPeerAvatarData, selectInboxThread, setText, shouldShowPeerSubject, showLogin, SOURCE_LABEL,
-        SOURCE_ZH, standalonePluginsFor, STATUS_LABEL, stopPluginModalResources, store, stripThreadMarkdownLine,
-        supportsNativeAnchorPositioning, supportsTopLayerExit, syncPick, tilde, tildeForMachine, timerForm,
-        timerModal, timerRunsOpen, title, toast, toggleInboxRow, togglePluginCard, togglePluginSafeAutoUpdate,
-        trackIME, triggerBlobDownload, tx, viewScroller, when, workerDisplayName, workerLabelOf, workerStatus,
+        renderRouterPendingBars, renderSide, renderSidePluginPages, renderSuper, renderTarget,
+        repaintPeerAvatarSurfaces, replaceHash, resetSuperWorkingPhraseDeck, resolveThinkingPhrasePool,
+        restoreSimpleScroll, route, ROUTER, runeCount, saveIdentityPatch, schedulePhraseCustomHubSync,
+        scheduleUnparkSuperRows, seedPeerAvatarData, selectCoatPref, selectInboxThread, setMode, setText,
+        shouldShowPeerSubject, showLogin, SOURCE_LABEL, SOURCE_ZH, standalonePluginsFor, STATUS_LABEL, store,
+        stripThreadMarkdownLine, superWorkingPoolSig, supportsNativeAnchorPositioning, supportsTopLayerExit,
+        syncCoatPickerUI, syncDevModeUI, syncDispatchBarSwitchUI, syncPick, syncPrefsTabsUI,
+        syncThreadComposerHint, syncUIPrefsPatch, THINKING_PHRASE_MAX_LINES, THINKING_PHRASE_MAX_RUNES,
+        THINKING_PHRASE_PACKS, tilde, tildeForMachine, timerForm, timerModal, timerRunsOpen, title, toast,
+        toggleInboxRow, trackIME, triggerBlobDownload, tx, validateDelegateDecisionLabel, viewScroller, when,
+        workerDisplayName, workerLabelOf, workerStatus,
       },
       s: {
         get view() { return view; }, set view(v) { view = v; },
         get state() { return state; }, set state(v) { state = v; },
         get sup() { return sup; }, set sup(v) { sup = v; },
         get autoTab() { return autoTab; }, set autoTab(v) { autoTab = v; },
+        get prefsTab() { return prefsTab; }, set prefsTab(v) { prefsTab = v; },
+        get mode() { return mode; }, set mode(v) { mode = v; },
+        get superWorkingTurnActive() { return superWorkingTurnActive; }, set superWorkingTurnActive(v) { superWorkingTurnActive = v; },
+        get uiPrefsSynced() { return uiPrefsSynced; }, set uiPrefsSynced(v) { uiPrefsSynced = v; },
+        get phraseCustomSyncTimer() { return phraseCustomSyncTimer; }, set phraseCustomSyncTimer(v) { phraseCustomSyncTimer = v; },
+        get phraseCustomPendingVal() { return phraseCustomPendingVal; }, set phraseCustomPendingVal(v) { phraseCustomPendingVal = v; },
         get intPayload() { return intPayload; }, set intPayload(v) { intPayload = v; },
         get peersPayload() { return peersPayload; }, set peersPayload(v) { peersPayload = v; },
         get pluginsPayload() { return pluginsPayload; }, set pluginsPayload(v) { pluginsPayload = v; },
+        get pluginsFetchGen() { return pluginsFetchGen; }, set pluginsFetchGen(v) { pluginsFetchGen = v; },
+        get pluginsFetchPromise() { return pluginsFetchPromise; }, set pluginsFetchPromise(v) { pluginsFetchPromise = v; },
         get intModalKind() { return intModalKind; }, set intModalKind(v) { intModalKind = v; },
         get intModalDraft() { return intModalDraft; }, set intModalDraft(v) { intModalDraft = v; },
         get inboxThread() { return inboxThread; }, set inboxThread(v) { inboxThread = v; },

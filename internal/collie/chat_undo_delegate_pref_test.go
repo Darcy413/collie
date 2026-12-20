@@ -672,6 +672,7 @@ const assert = require("node:assert/strict");
 const root = process.cwd();
 const bundle = require(path.resolve(root, "scripts/web-bundle.cjs"));
 const webAppSrc = bundle.readWebAppJS(root);
+const webPanelsSrc = bundle.readWebAppPanelsJS(root);
 const webI18nSrc = fs.readFileSync(path.resolve(root, "web/i18n.js"), "utf8");
 const webCacheSrc = fs.readFileSync(path.resolve(root, "web/cache.js"), "utf8");
 
@@ -829,6 +830,7 @@ const idx = webAppSrc.lastIndexOf("})();");
 const ctx = vm.createContext(sandbox);
 vm.runInContext(webI18nSrc, ctx);
 vm.runInContext(webAppSrc.slice(0, idx) + hook + webAppSrc.slice(idx), ctx, { filename: "web/app.js" });
+vm.runInContext(webPanelsSrc, ctx, { filename: "web/app-panels.js" });
 const T = sandbox.__delPrefT;
 sandbox.CollieI18n.setLang("zh");
 

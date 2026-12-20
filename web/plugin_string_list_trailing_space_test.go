@@ -13,8 +13,9 @@ func TestPluginStringListPreserveTrailingSpaceFrontend(t *testing.T) {
 const vm = require("vm");
 const assert = require("node:assert/strict");
 const path = require("path");
-const { readWebAppJS, readWebAppCSS } = require(path.resolve("scripts/web-bundle.cjs"));
+const { readWebAppJS, readWebAppPanelsJS, readWebAppCSS } = require(path.resolve("scripts/web-bundle.cjs"));
 const appSrc = readWebAppJS(process.cwd());
+const panelsSrc = readWebAppPanelsJS(process.cwd());
 const cssSrc = readWebAppCSS(process.cwd());
 
 assert.ok(
@@ -241,6 +242,7 @@ const instrumented = appSrc.replace(
   "  globalThis.__test = { setPluginsPayload: (v) => { pluginsPayload = v; }, openPluginModal, getDraft: () => intModalDraft, normalizePluginStringListItem, normalizePluginStringListValue, validatePluginField };\n})();"
 );
 vm.runInNewContext(instrumented, ctx, { filename: "web/app.js" });
+vm.runInNewContext(panelsSrc, ctx, { filename: "web/app-panels.js" });
 const T = ctx.__test;
 
 (async () => {

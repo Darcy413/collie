@@ -211,10 +211,20 @@
       }
     }
     if (sc && sc.clientHeight > 0 && view === "collie") markProgrammaticScroll(120);
+    const settleTheme = _parkedThemeDirty;
     for (let i = 0; i < valid.length; i++) {
       const el = valid[i];
+      if (settleTheme) el.classList.add("is-theme-settle");
       el.classList.remove("is-layout-parked");
       if (el.style) el.style.containIntrinsicBlockSize = "";
+    }
+    if (settleTheme && valid.length) {
+      void valid[0].offsetHeight;
+      const clearSettle = () => {
+        for (let i = 0; i < valid.length; i++) valid[i].classList?.remove?.("is-theme-settle");
+      };
+      if (typeof requestAnimationFrame === "function") requestAnimationFrame(clearSettle);
+      else clearSettle();
     }
     if (sc && sc.clientHeight > 0 && view === "collie") {
       if (anchorEl && anchorEl.isConnected !== false) {
@@ -239,6 +249,7 @@
     }
   }
   let _parkedScrollKeep = false;
+  let _parkedThemeDirty = false;
   function unparkNearViewportRows(sc) {
     if (!_parkedSuperRows.length || !sc?.getBoundingClientRect) return;
     const sr = sc.getBoundingClientRect();
@@ -255,7 +266,7 @@
     }
     _parkedSuperRows = rest;
     if (near.length) unparkSuperRowBatch(sc, near);
-    if (!_parkedSuperRows.length) { _parkedScrollKeep = false; unbindParkedSuperScroll(); }
+    if (!_parkedSuperRows.length) { _parkedScrollKeep = false; _parkedThemeDirty = false; unbindParkedSuperScroll(); }
   }
   function scheduleScrollParkedUnpark(sc) {
     if (_parkedScrollKeep && _parkedSuperRows.length) {
@@ -272,12 +283,14 @@
     const rows = _parkedSuperRows;
     _parkedSuperRows = [];
     unparkSuperRowBatch(sc, rows);
+    _parkedThemeDirty = false;
   }
   function parkOffscreenSuperRows(sc, opts = null) {
     if (!sc || view !== "collie" || superSearchOpen || !supportsCvHiddenParking()) return false;
     const superThread = $("#super-thread");
     const kids = superThread?.children;
-    if (!kids || kids.length <= 24 || typeof sc.getBoundingClientRect !== "function") return false;
+    const minRows = Math.max(4, Number(opts?.minRows) || 24);
+    if (!kids || kids.length <= minRows || typeof sc.getBoundingClientRect !== "function") return false;
     const sr = sc.getBoundingClientRect();
     if (!sr || sr.height <= 0) return false;
     _parkedSuperGen++;
@@ -400,6 +413,7 @@
         queueNext();
       } else {
         _parkedScrollKeep = false;
+        _parkedThemeDirty = false;
         unbindParkedSuperScroll();
       }
     };
@@ -412,6 +426,14 @@
     };
     queueNext();
   }
+  _themeSwitchParkFn = () => {
+    if (view !== "collie") return null;
+    const sc = viewScroller("collie");
+    if (!sc || !parkOffscreenSuperRows(sc, { minRows: 12 })) return null;
+    _parkedThemeDirty = true;
+    return sc;
+  };
+  _themeSwitchUnparkFn = (sc) => { scheduleUnparkSuperRows(sc); };
   function captureVisibleSuperMineEls(sc) {
     const mineEls = [];
     const superThread = sc ? $("#super-thread") : null;

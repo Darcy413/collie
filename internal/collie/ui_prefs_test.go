@@ -585,8 +585,11 @@ const vm = require("node:vm");
 const assert = require("node:assert/strict");
 
 const rootDir = process.cwd();
-const webAppSrc = require(path.resolve(rootDir, "scripts/web-bundle.cjs")).readWebAppJS(rootDir);
+const webBundle = require(path.resolve(rootDir, "scripts/web-bundle.cjs"));
+const webAppSrc = webBundle.readWebAppJS(rootDir);
+const webPanelsSrc = webBundle.readWebAppPanelsJS(rootDir);
 const demoAppSrc = fs.readFileSync(path.join(rootDir, "docs", "demo", "app.js"), "utf8");
+const demoPanelsSrc = fs.readFileSync(path.join(rootDir, "docs", "demo", "app-panels.js"), "utf8");
 const demoMockSrc = fs.readFileSync(path.join(rootDir, "docs", "demo", "demo.js"), "utf8");
 const i18nSrc = fs.readFileSync(path.join(rootDir, "web", "i18n.js"), "utf8");
 
@@ -594,7 +597,7 @@ assert.equal(demoMockSrc.includes('p === "/api/ui-prefs" && method === "GET"'), 
 assert.equal(demoMockSrc.includes('p === "/api/ui-prefs" && method === "PATCH"'), true, "docs/demo/demo.js must handle PATCH /api/ui-prefs");
 assert.equal(demoAppSrc.includes('"/api/ui-prefs"'), true, "docs/demo/app.js must include /api/ui-prefs sync");
 
-function runSuite(label, src, demo = false) {
+function runSuite(label, src, panels, demo = false) {
   const patchPath = demo ? "/api/ui-prefs" : "/api/super/settings";
   function makeClassList() {
     const set = new Set();
@@ -773,6 +776,7 @@ function runSuite(label, src, demo = false) {
     ].join("\n");
     assert.equal(src.includes(marker), true, label + ": expected boot() marker");
     vm.runInNewContext(src.replace(marker, hook), ctx, { filename: label });
+    vm.runInNewContext(panels, ctx, { filename: label + ":app-panels.js" });
     return { ctx, U: ctx.__U, doc, storage, patchCalls, timers, appEl, loginEl, prefsBody, wkEl };
   }
 
@@ -934,9 +938,9 @@ function runSuite(label, src, demo = false) {
 }
 
 (async () => {
-  await runSuite("web/app.js", webAppSrc);
-  await runSuite("web/app.js with demo mock", webAppSrc, true);
-  await runSuite("docs/demo/app.js", demoAppSrc, true);
+  await runSuite("web/app.js", webAppSrc, webPanelsSrc);
+  await runSuite("web/app.js with demo mock", webAppSrc, webPanelsSrc, true);
+  await runSuite("docs/demo/app.js", demoAppSrc, demoPanelsSrc, true);
   console.log("ALL UI PREFS WEB TESTS PASSED");
 })().catch((err) => {
   console.error(err);

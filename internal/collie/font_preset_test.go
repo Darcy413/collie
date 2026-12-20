@@ -16,10 +16,12 @@ const assert = require("assert/strict");
 const htmlSrc = fs.readFileSync("web/index.html", "utf8");
 const cssSrc = require("./scripts/web-bundle.cjs").readWebAppCSS();
 const appSrc = require("./scripts/web-bundle.cjs").readWebAppJS();
+const panelsSrc = require("./scripts/web-bundle.cjs").readWebAppPanelsJS();
 const i18nSrc = fs.readFileSync("web/i18n.js", "utf8");
 const demoHtmlSrc = fs.readFileSync("docs/demo/index.html", "utf8");
 const demoCssSrc = fs.readFileSync("docs/demo/app.css", "utf8");
 const demoAppSrc = fs.readFileSync("docs/demo/app.js", "utf8");
+const demoPanelsSrc = fs.readFileSync("docs/demo/app-panels.js", "utf8");
 const demoI18nSrc = fs.readFileSync("docs/demo/i18n.js", "utf8");
 
 const FONT_PRESETS = [
@@ -113,7 +115,7 @@ function cssBlock(src, selector) {
 assert.equal(demoHtmlSrc.includes('g("font")'), true, "docs/demo/index.html must include pre-paint font script");
 assert.equal(demoCssSrc.includes(':root[data-font="serif"]'), true, "docs/demo/app.css must include serif font preset");
 assert.equal(demoCssSrc.includes(':root[data-font="mono"]'), true, "docs/demo/app.css must include mono font preset");
-assert.equal(demoAppSrc.includes('data-pref="font"'), true, "docs/demo/app.js must include font picker");
+assert.equal((demoAppSrc + "\n" + demoPanelsSrc).includes('data-pref="font"'), true, "docs/demo app bundles must include font picker");
 assert.equal(demoI18nSrc.includes('"prefs.font.serif"'), true, "docs/demo/i18n.js must include font i18n keys");
 
 // ─── 2. Pre-paint anti-FOUC inline script contract (web/index.html & docs/demo/index.html) ───
@@ -336,6 +338,7 @@ const instrumented = appSrc.replace(
   "  globalThis.__test = { setView: (v) => { view = v; }, renderPrefs, applyLook, prefs };\n})();",
 );
 vm.runInNewContext(instrumented, ctx, { filename: "web/app.js" });
+vm.runInNewContext(panelsSrc, ctx, { filename: "web/app-panels.js" });
 
 const T = ctx.__test;
 const htmlEl = doc.documentElement;

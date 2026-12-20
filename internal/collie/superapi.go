@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -294,6 +295,7 @@ type superView struct {
 	// pass while keeping fullJSON byte-for-byte identical to json.Marshal(sv).
 	Topics                    []SuperTopicView        `json:"topics,omitempty"`
 	TopicsUnchanged           bool                    `json:"topics_unchanged,omitempty"`
+	TopicsPatch               []SuperTopicView        `json:"topics_patch,omitempty"`
 	Threads                   []SuperTopicView        `json:"threads,omitempty"`
 	ThreadsUnchanged          bool                    `json:"threads_unchanged,omitempty"`
 	EndedWorkerIndex          []EndedWorkerIndexEntry `json:"ended_worker_index,omitempty"`
@@ -750,6 +752,7 @@ func (s *Server) superStateFromLive(ctx context.Context, live map[string]liveAge
 	progress := sp.topicTaskProgress(ctx, taskRefs, groups, h)
 	topicPending := mergeTopicPending(v.Pending, pending7d, now)
 	v.Topics, v.Threads = projectTopicsWithBusy(groups, now, messageState, topicPending, topicBusy, activity, progress)
+	v.Topics = compactSuperTopics(v.Topics, v.Workers, v.EndedWorkerIndex)
 	v.Threads = compactColdSuperThreads(v.Threads, v.Entries, v.Workers, v.EndedWorkerIndex)
 	v.Router.QuotaKind = s.resolveRouterQuotaKind(activeRouterKind, effEngineOverrides)
 	if v.Router.ContextWindow <= 0 {
@@ -988,11 +991,32 @@ func (s *Server) storeSuperETagCache(allWorkers bool, rev superStateRev, etag st
 }
 
 func writePrecheckedJSONETag(w http.ResponseWriter, r *http.Request, b []byte, etag string) {
+	writePrecheckedJSONETagGzip(w, r, b, etag, nil)
+}
+
+func writePrecheckedJSONETagGzip(w http.ResponseWriter, r *http.Request, b []byte, etag string, gzFn func(string, []byte) []byte) {
 	w.Header().Set("ETag", etag)
 	w.Header().Set("Cache-Control", "no-cache")
 	if etagMatches(r, etag) {
 		w.WriteHeader(http.StatusNotModified)
 		return
+	}
+	if gzFn != nil &&
+		r.Method != http.MethodHead &&
+		r.Header.Get("Range") == "" &&
+		r.Header.Get("If-Range") == "" &&
+		len(b) >= apiMinGzipBytes &&
+		acceptsGzip(r) {
+		if gz := gzFn(etag, b); len(gz) > 0 {
+			weakenStrongETag(w.Header())
+			ensureVaryAcceptEncoding(w.Header())
+			w.Header().Set("Content-Encoding", "gzip")
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Content-Length", strconv.Itoa(len(gz)))
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(gz)
+			return
+		}
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
@@ -1006,6 +1030,17 @@ func (s *Server) superSnapshot(w http.ResponseWriter, r *http.Request) {
 	now := sp.now()
 	tasksSig := memoryTasksDirSig(sp.memDir())
 	inm := strings.TrimSpace(r.Header.Get("If-None-Match"))
+
+	// Fast broadcaster snapshot path: when the shared SSE broadcaster holds a
+	// fresh (<=2s) non-TTL super snapshot whose state key, live agent digest,
+	// and full superStateRev match, serve 200 or 304 directly without another
+	// cross-machine herdr RPC or 280 KiB JSON rebuild.
+	if !allWorkers {
+		if snap, ok := s.freshBroadcasterSuper(tasksSig, now); ok {
+			writePrecheckedJSONETagGzip(w, r, snap.superJSON, snap.superETag, s.broadcaster().cachedSuperGzip)
+			return
+		}
+	}
 
 	// Fast ETag pre-check: when If-None-Match matches the cached content ETag
 	// and our lightweight in-memory state revision + live agent digest are
@@ -1078,6 +1113,7 @@ func (s *Server) superEvents(w http.ResponseWriter, r *http.Request) {
 	skipSuperETag := strings.TrimSpace(r.URL.Query().Get("super_etag"))
 	var lastSuperETag string
 	var lastHashes superSectionHashes
+	var lastTopics []superTopicKey
 	var hasSentSuper bool
 	var lastSeq uint64
 	beat := time.NewTicker(15 * time.Second)
@@ -1090,13 +1126,15 @@ func (s *Server) superEvents(w http.ResponseWriter, r *http.Request) {
 				if skipSuperETag != "" && matchesIfNoneMatch(skipSuperETag, snap.superETag) {
 					lastSuperETag = snap.superETag
 					lastHashes = snap.superHashes
+					lastTopics = snapshotTopicKeys(snap.superTopicEntries)
 					hasSentSuper = true
 					skipSuperETag = ""
 				} else {
 					skipSuperETag = ""
-					payload := selectSSESuperPayload(snap, hasSentSuper, lastHashes)
+					payload := selectSSESuperPayload(snap, hasSentSuper, lastHashes, lastTopics)
 					lastSuperETag = snap.superETag
 					lastHashes = snap.superHashes
+					lastTopics = snapshotTopicKeys(snap.superTopicEntries)
 					hasSentSuper = true
 					if sse.sendWithID(snap.superETag, "super", payload) != nil {
 						return

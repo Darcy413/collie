@@ -3495,6 +3495,16 @@
     if (!Array.isArray(s.topics)) {
       s.topics = (s.topics_unchanged && Array.isArray(sup?.topics)) ? sup.topics : [];
     }
+    if (Array.isArray(s.topics_patch) && s.topics_patch.length && Array.isArray(s.topics)) {
+      const byRoot = new Map();
+      for (const pt of s.topics_patch) {
+        if (pt?.root_id) byRoot.set(pt.root_id, pt);
+      }
+      if (byRoot.size) {
+        s.topics = s.topics.map((t) => (t && byRoot.has(t.root_id) ? byRoot.get(t.root_id) : t));
+      }
+    }
+    delete s.topics_patch;
     delete s.topics_unchanged;
     if (!Array.isArray(s.threads)) {
       s.threads = (s.threads_unchanged && Array.isArray(sup?.threads)) ? sup.threads : [];
