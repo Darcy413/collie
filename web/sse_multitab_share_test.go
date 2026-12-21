@@ -60,6 +60,7 @@ function makeResponse(body, opts = {}) {
     headers: {
       get(k) {
         const low = String(k || "").toLowerCase();
+        if (opts.headers && low in opts.headers) return opts.headers[low];
         if (low === "etag") return etag || null;
         if (low === "content-type") return "application/json";
         return null;
@@ -384,17 +385,38 @@ function createCluster(opts = {}) {
           const hasOpts = typeof optionsOrCb === "object" && optionsOrCb !== null;
           const lockOpts = hasOpts ? optionsOrCb : {};
           const cb = hasOpts ? maybeCb : optionsOrCb;
+          if (lockOpts.steal && lockOpts.signal) {
+            return Promise.reject(Object.assign(new Error("steal and signal are mutually exclusive"), { name: "NotSupportedError" }));
+          }
+          if (lockOpts.signal?.aborted) {
+            return Promise.reject(Object.assign(new Error("lock aborted"), { name: "AbortError" }));
+          }
           return new Promise((resolve, reject) => {
-            const st = getLockState(String(name));
-            const entry = { tab, cb, resolve, reject };
+            const key = String(name);
+            const st = getLockState(key);
+            const entry = { tab, cb, resolve, reject, signal: lockOpts.signal || null };
+            if (lockOpts.signal) {
+              const onAbort = () => {
+                const idx = st.queue.indexOf(entry);
+                if (idx >= 0) {
+                  st.queue.splice(idx, 1);
+                  reject(Object.assign(new Error("lock aborted"), { name: "AbortError" }));
+                }
+              };
+              lockOpts.signal.addEventListener("abort", onAbort, { once: true });
+            }
             if (lockOpts.steal) {
-              // Web Locks spec: stealing breaks the held lock and grants immediately.
-              st.holder = null;
+              // W3C Web Locks spec: stealing breaks the held lock and rejects its promise with AbortError.
+              if (st.holder) {
+                const prev = st.holder;
+                st.holder = null;
+                prev.reject(Object.assign(new Error("lock stolen"), { name: "AbortError" }));
+              }
               st.queue.unshift(entry);
             } else {
               st.queue.push(entry);
             }
-            pumpLock(String(name));
+            pumpLock(key);
           });
         },
       };
@@ -539,6 +561,7 @@ function createCluster(opts = {}) {
     advanceTime,
     now: () => fakeNow,
     sharedStorage,
+    lockQueueLen: (name) => (locksByName.get(String(name))?.queue.length || 0),
   };
 }
 
@@ -730,11 +753,16 @@ async function runSuiteForBundle(label, src) {
     const leader4 = survivors2.find((t) => !t.frozen && t.T.getLiveEv()?.isLeader);
     assert.ok(leader4 && leader4 !== leader3, label + " [5]: new Leader elected after freeze");
 
-    // Thaw old frozen Leader -> on next heartbeat from new Leader, old Leader steps down & closes stale ES!
+    // Thaw old frozen Leader -> its stolen lock rejected with AbortError; it MUST stay in "locks" mode
+    // (never downgrade to heartbeat split-brain!) and converge cleanly back to strictly 1 active ES!
     leader3.frozen = false;
     await cluster.advanceTime(9000);
     assert.equal(cluster.activeMainES().length, 1, label + " [5]: split-brain converged back to strictly 1 active ES");
     assert.equal(leader3.T.getLiveEv().isSharedFollower, true, label + " [5]: thawed old Leader stepped down to Follower");
+    assert.equal(leader3.T.getLiveEv().electionMode, "locks", label + " [5]: stolen Leader stayed in locks mode (no heartbeat downgrade)");
+    // Advance another 5s to confirm zero ping-pong thrashing between tabs.
+    await cluster.advanceTime(5000);
+    assert.equal(cluster.activeMainES().length, 1, label + " [5]: steady 1 active ES with zero split-brain thrashing");
   }
 
   // ── 6) Non-secure LAN HTTP fallback (BroadcastChannel WITHOUT navigator.locks)
@@ -848,6 +876,162 @@ async function runSuiteForBundle(label, src) {
     t2.T.showLogin();
     await cluster.advanceTime(50);
     assert.equal(cluster.activeES().length, 0, label + " [8]: showLogin() closed all main, remote, and aux EventSources");
+  }
+
+  // ── 9) Safari/WebKit bfcache (pagehide) & freeze Follower queued-lock abort + hidden tab never steals
+  {
+    const cluster = createCluster({ webLocks: true, broadcastChannel: true });
+    const t1 = cluster.spawnTab({ src, name: "lk-t1" });
+    const t2 = cluster.spawnTab({ src, name: "lk-t2" });
+    const t3 = cluster.spawnTab({ src, name: "lk-t3", hidden: true });
+    await Promise.all([t1.T.boot(), t2.T.boot(), t3.T.boot()]);
+    await cluster.advanceTime(80);
+    assert.equal(cluster.activeMainES().length, 1, label + " [9]: 3 tabs share 1 ES");
+    assert.equal(cluster.lockQueueLen("collie:sse:v1:main"), 2, label + " [9]: 2 Followers queued on Web Lock");
+
+    // Freeze Follower t2 -> queued Web Lock request MUST abort immediately (no orphan lock!)
+    t2.dispatchDoc("freeze");
+    await cluster.flushMicrotasks(12);
+    assert.equal(cluster.lockQueueLen("collie:sse:v1:main"), 1, label + " [9]: frozen Follower aborted queued Web Lock");
+
+    // Close Follower t3 via pagehide (bfcache) -> queued Web Lock request MUST abort immediately!
+    t3.dispatchWin("pagehide", { persisted: true });
+    await cluster.flushMicrotasks(12);
+    assert.equal(cluster.lockQueueLen("collie:sse:v1:main"), 0, label + " [9]: pagehide Follower aborted queued Web Lock");
+
+    // Resume t2 -> re-enqueues cleanly
+    t2.dispatchDoc("resume");
+    await cluster.flushMicrotasks(12);
+    assert.equal(cluster.lockQueueLen("collie:sse:v1:main"), 1, label + " [9]: resumed Follower re-queued Web Lock");
+
+    // Hidden Follower MUST never steal lock even if Leader freezes!
+    t2.setHidden(true);
+    t1.frozen = true;
+    await cluster.advanceTime(28000);
+    assert.equal(t2.T.getLiveEv().isLeader, false, label + " [9]: hidden Follower must NOT steal Web Lock");
+  }
+
+  // ── 10) 401 auth expiration & 503 CLOSED zero-storm backoff + hidden Leader recovery
+  {
+    let sessionMode = "ok";
+    const cluster = createCluster({
+      webLocks: true,
+      broadcastChannel: true,
+      fetchHandler: async (url) => {
+        if (url.startsWith("/api/session")) {
+          if (sessionMode === "401") return makeResponse({ error: "unauthorized" }, { status: 401, ok: false, headers: { "x-collie-auth": "revoked" } });
+          if (sessionMode === "503") return makeResponse({ error: "restarting" }, { status: 503, ok: false });
+          return makeResponse({ ok: true });
+        }
+        if (url.startsWith("/api/local-ui/restore")) {
+          if (sessionMode === "401") return makeResponse({ error: "revoked" }, { status: 404, ok: false });
+          return makeResponse({ ok: true });
+        }
+        if (url.startsWith("/api/super")) return makeResponse({ router: { status: "idle" }, entries: [], workers: [], topics: [], threads: [], ended_worker_index: [], pending: [], pinned: [], queued: 0 }, { etag: '"sup-1"' });
+        if (url.startsWith("/api/state")) return makeResponse({ ok: true, agents: [], shells: [], machines: [{ id: "", name: "local", local: true, online: true }] }, { etag: '"st-1"' });
+        if (url.startsWith("/api/hubs")) return makeResponse({ hubs: [] });
+        return makeResponse({ ok: true });
+      },
+    });
+    const tabs = [1, 2, 3, 4].map((i) => cluster.spawnTab({ src, name: "storm-" + i }));
+    await Promise.all(tabs.map((t) => t.T.boot()));
+    await cluster.advanceTime(80);
+    const esCountBefore = cluster.esAll.filter((e) => e.url.startsWith("/api/events")).length;
+    assert.equal(esCountBefore, 1, label + " [10]: 1 initial ES");
+
+    // Simulate transient 503 CLOSED while Leader is HIDDEN and Followers are VISIBLE.
+    const leaderTab = tabs.find((t) => t.T.getLiveEv().isLeader);
+    leaderTab.setHidden(true);
+    sessionMode = "503";
+    const es1 = cluster.activeMainES()[0];
+    es1.triggerError(2); // EventSource.CLOSED
+    await cluster.advanceTime(500);
+    // CRITICAL: Must NOT immediately reconnect-storm on CLOSED!
+    const esCountAt500ms = cluster.esAll.filter((e) => e.url.startsWith("/api/events")).length;
+    assert.equal(esCountAt500ms, 1, label + " [10]: zero immediate reconnect storm on CLOSED");
+
+    // After exponential backoff (~2300ms for visible Follower nudge), hidden Leader recovers with strictly 1 reconnect!
+    sessionMode = "ok";
+    await cluster.advanceTime(2500);
+    const esCountAfterBackoff = cluster.esAll.filter((e) => e.url.startsWith("/api/events")).length;
+    assert.equal(esCountAfterBackoff, 2, label + " [10]: hidden Leader recovered once via debounced Follower backoff");
+    assert.equal(cluster.activeMainES().length, 1, label + " [10]: strictly 1 active ES after recovery");
+
+    // Now simulate genuine 401 auth revocation -> all visible tabs go to login with ZERO reconnects!
+    sessionMode = "401";
+    const es2 = cluster.activeMainES()[0];
+    es2.triggerError(2); // EventSource.CLOSED
+    await cluster.advanceTime(5000);
+    for (const t of tabs.filter((x) => !x.hidden)) {
+      assert.equal(t.getEl("#login").hidden, false, label + " [10]: visible " + t.name + " switched to login on 401");
+    }
+    const esCountAfter401 = cluster.esAll.filter((e) => e.url.startsWith("/api/events")).length;
+    assert.equal(esCountAfter401, 2, label + " [10]: zero reconnect attempts after 401 showLogin()");
+  }
+
+  // ── 11) Hidden Follower deferred needRest resync + background-booted aux release
+  {
+    let serverSupRev = 2;
+    const cluster = createCluster({
+      webLocks: true,
+      broadcastChannel: true,
+      fetchHandler: async (url, _init, tab) => {
+        if (url.startsWith("/api/session")) return makeResponse({ ok: true });
+        if (url.startsWith("/api/super")) {
+          // Background tab initially receives stale rev 1 during boot, then rev 2 on resync.
+          const stale = tab.name === "bg-late" && tab.fetchCalls.filter((c) => c.url.startsWith("/api/super")).length === 1;
+          const rev = stale ? 1 : serverSupRev;
+          return makeResponse({
+            router: { status: "idle" },
+            chat_revision: rev,
+            entries: [{ id: "e" + rev, role: "collie", text: "rev-" + rev, at: "2026-12-21T07:05:00Z" }],
+            workers: [], topics: [], threads: [], ended_worker_index: [], pending: [], pinned: [], queued: 0,
+          }, { etag: '"sup-' + rev + '"' });
+        }
+        if (url.startsWith("/api/state")) return makeResponse({ ok: true, agents: [], shells: [], machines: [{ id: "", name: "local", local: true, online: true }] }, { etag: '"st-1"' });
+        if (url.startsWith("/api/hubs")) return makeResponse({ hubs: [] });
+        return makeResponse({ ok: true });
+      },
+    });
+    const tLeader = cluster.spawnTab({ src, name: "fg-lead" });
+    await tLeader.T.boot();
+    await cluster.advanceTime(60);
+    // Leader has NO lastRaw.super (server matched super_etag="sup-2" and sent nothing).
+    // Now a background tab boots with stale sup-1; Leader replies needRest:true while tab is hidden.
+    const tBg = cluster.spawnTab({ src, name: "bg-late", hidden: true });
+    await tBg.T.boot();
+    await cluster.advanceTime(80);
+    assert.equal(tBg.T.getSup().chat_revision, 1, label + " [11]: hidden tab stayed at rev 1 until visible");
+    // Open aux extStream on background-booted tab -> after 5s grace it releases automatically!
+    tBg.T.setView("ext");
+    tBg.T.openExt("ext-bg-1");
+    await cluster.advanceTime(5100);
+    assert.equal(cluster.activeES((u) => u.includes("/api/external/ext-bg-1/chat")).length, 0, label + " [11]: background-booted tab released extStream");
+    // Switching to bg tab even briefly (500ms after hide) triggers deferred pendingSseResync!
+    tBg.setHidden(false);
+    await cluster.advanceTime(80);
+    assert.equal(tBg.T.getSup().chat_revision, 2, label + " [11]: hidden Follower caught up via deferred needRest on becoming visible");
+
+    // Verify expandMainSSESnapshot refuses to splice mismatched sup.topics into older slim lastRaw:
+    // Leader receives slim rev 2, then advances via REST to rev 3 (without a new SSE frame).
+    // Late Follower asks for sync -> Leader must set needRest:true instead of serving a rev-2/rev-3 hybrid!
+    const leadES = cluster.activeMainES()[0];
+    leadES.emit("super", {
+      router: { status: "idle" },
+      chat_revision: 2,
+      entries: [{ id: "e2", role: "collie", text: "rev-2-sse", at: "2026-12-21T07:05:01Z" }],
+      workers: [], topics_unchanged: true, threads_unchanged: true, ended_worker_index_unchanged: true,
+      pending: [], pinned: [], queued: 0,
+    }, '"sup-2b"');
+    await cluster.flushMicrotasks(12);
+    serverSupRev = 3;
+    // Simulate Leader advancing locally to rev 3 (e.g. via REST) while lastRaw.super is still slim rev 2.
+    tLeader.T.apiEtags.set("super", '"sup-3"');
+    tLeader.T.getSup().chat_revision = 3;
+    const tLate3 = cluster.spawnTab({ src, name: "bg-late" });
+    await tLate3.T.boot();
+    await cluster.advanceTime(120);
+    assert.equal(tLate3.T.getSup().chat_revision, 3, label + " [11]: mismatched slim expansion fell back to REST rev 3 (no hybrid)");
   }
 }
 
