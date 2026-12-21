@@ -12,6 +12,8 @@
   let streamRetryAttempt = 0;
   let wdStreamRetryTimer = 0;
   let wdStreamRetryAttempt = 0;
+  let bgAuxReleaseTimer = 0;
+  const AUX_STREAM_BG_RELEASE_MS = 5000;
   let loginPairFailed = false;
   const esClosedState = () => (typeof EventSource !== "undefined" && typeof EventSource.CLOSED === "number" ? EventSource.CLOSED : 2);
   const esOpenState = () => (typeof EventSource !== "undefined" && typeof EventSource.OPEN === "number" ? EventSource.OPEN : 1);
@@ -119,6 +121,23 @@
       boot();
     }, delay);
   }
+  function cancelBgAuxStreamRelease() {
+    if (bgAuxReleaseTimer) { clearTimeout(bgAuxReleaseTimer); bgAuxReleaseTimer = 0; }
+  }
+  function scheduleBgAuxStreamRelease() {
+    cancelBgAuxStreamRelease();
+    if (isLoginVisible() || !booted || cachePreAuth) return;
+    bgAuxReleaseTimer = setTimeout(() => {
+      bgAuxReleaseTimer = 0;
+      if (!document.hidden || isLoginVisible()) return;
+      // Release view-scoped aux SSE streams in long-hidden tabs so multiple
+      // background tabs never hold extra HTTP/1.1 connections. Their rendered
+      // DOM stays intact and reconnectActiveAuxStreams() restores them on return.
+      try { closeStream(); } catch {}
+      try { closeWorkerDrawerStream(); } catch {}
+      try { if (typeof closeExt === "function") closeExt(); } catch {}
+    }, AUX_STREAM_BG_RELEASE_MS);
+  }
   function reconnectActiveAuxStreams(forceRecycle = false) {
     if (isLoginVisible() || !booted || cachePreAuth) return;
     try {
@@ -137,6 +156,9 @@
           openWorkerDrawerStream({ preserve: true, _isReconnect: true });
         }
       }
+    } catch {}
+    try {
+      if (typeof reconnectExtStream === "function") reconnectExtStream(forceRecycle);
     } catch {}
   }
   const LOGIN_SELF_HEAL_DELAYS = [800, 1600, 3200];
@@ -238,11 +260,16 @@
     msgStateFirstQueued.clear();
     msgActionInFlight.clear();
     msgResumeInFlight = false;
+    cancelBgAuxStreamRelease();
+    if (sseWatchdogTimer) { clearInterval(sseWatchdogTimer); sseWatchdogTimer = 0; }
     if (liveEvRetryTimer) { clearTimeout(liveEvRetryTimer); liveEvRetryTimer = 0; }
+    if (liveEvOfflineTimer) { clearTimeout(liveEvOfflineTimer); liveEvOfflineTimer = 0; }
     liveEvRetryAttempt = 0;
     if (liveEv) { try { liveEv.close(); } catch {} liveEv = null; }
+    try { closeAllRemoteHubs(); } catch {}
     try { closeStream(); } catch {}
     try { closeWorkerDrawerStream(); } catch {}
+    try { if (typeof closeExt === "function") closeExt(); } catch {}
     try { clearInterval(extTimer); extTimer = 0; } catch {}
     try { clearInterval(devTimer); devTimer = 0; } catch {}
     try { clearInterval(autoTimer); autoTimer = 0; } catch {}
@@ -450,28 +477,56 @@
     if (view === "pane") renderHead();
     if (drawerShell().isWorkerOpen()) syncWorkerDrawerMeta();
   }
+  function closeRemoteHub(r) {
+    if (!r) return;
+    if (r.goneTimer) { clearTimeout(r.goneTimer); r.goneTimer = 0; }
+    if (r.retryTimer) { clearTimeout(r.retryTimer); r.retryTimer = 0; }
+    if (r.es) { try { r.es.close(); } catch {} r.es = null; }
+  }
+  function closeAllRemoteHubs() {
+    for (const [, r] of remote) closeRemoteHub(r);
+  }
   function connectHub(h) {
     let r = remote.get(h.key);
     if (!r) { r = { state: tagState({}, h, false) }; remote.set(h.key, r); }
-    r.es?.close();
-    const es = r.es = openES("/api/events", h);
-    let gone;
+    closeRemoteHub(r);
+    const es = r.es = createSharedEventSource({
+      channelKey: "remote:" + h.key,
+      eventTypes: ["ping", "state"],
+      buildUrl: () => esURL("/api/events", h),
+    });
     es.addEventListener("state", (e) => {
-      clearTimeout(gone);
-      r.online = true; r.raw = JSON.parse(e.data);
+      if (r.es !== es) return;
+      if (r.goneTimer) { clearTimeout(r.goneTimer); r.goneTimer = 0; }
+      r.online = true;
+      try { r.raw = JSON.parse(e.data); } catch { return; }
       r.state = tagState(r.raw, h, true);
       remoteChanged();
     });
     es.onerror = () => {
+      if (r.es !== es) return;
       // A blip reconnects by itself; only a hub that stays away goes grey.
-      clearTimeout(gone);
-      gone = setTimeout(() => { r.online = false; r.state = tagState({ ...(r.raw || {}), agents: [], shells: [] }, h, false); remoteChanged(); }, 8000);
-      if (es.readyState === EventSource.CLOSED && r.es === es) setTimeout(() => { if (r.es === es) connectHub(h); }, 5000);
+      if (r.goneTimer) clearTimeout(r.goneTimer);
+      r.goneTimer = setTimeout(() => {
+        r.goneTimer = 0;
+        if (r.es !== es) return;
+        r.online = false;
+        r.state = tagState({ ...(r.raw || {}), agents: [], shells: [] }, h, false);
+        remoteChanged();
+      }, 8000);
+      if (es.readyState === esClosedState() && r.es === es && !es.isSharedFollower && !r.retryTimer) {
+        r.retryTimer = setTimeout(() => {
+          r.retryTimer = 0;
+          if (r.es !== es || isLoginVisible()) return;
+          if (es._isShared && es.isLeader) es.forceReconnect();
+          else connectHub(h);
+        }, 5000);
+      }
     };
   }
   async function loadHubs() {
     try { hubs = (await api("/api/hubs")).hubs || []; } catch { return; }
-    for (const [k, r] of remote) if (!hubs.some((h) => h.key === k)) { r.es?.close(); remote.delete(k); }
+    for (const [k, r] of remote) if (!hubs.some((h) => h.key === k)) { closeRemoteHub(r); remote.delete(k); }
     for (const h of hubs) if (!remote.get(h.key)?.es || remote.get(h.key).url !== h.url) { connectHub(h); remote.get(h.key).url = h.url; }
     state = mergedState();
     renderSide();
@@ -922,8 +977,9 @@
       return;
     }
     armResumeAnchor();
-    connect();
+    connect({ force });
     reconnectActiveAuxStreams(true);
+    if (reason === "pageshow" && hubs.length) loadHubs();
     silentRevalidateOnResume(reason);
   }
   function receiveSuperSnapshot(rawSup, opts = {}) {
@@ -1165,13 +1221,7 @@
       }
     }, 15000);
   }
-  function connect() {
-    if (liveEvRetryTimer) { clearTimeout(liveEvRetryTimer); liveEvRetryTimer = 0; }
-    if (liveEv) {
-      try { liveEv.close(); } catch {}
-      liveEv = null;
-    }
-    const sseConnId = openSnapshotSseConnection();
+  function buildMainEventsUrl() {
     const sseParams = new URLSearchParams();
     if (liveSuperSynced) {
       const supEtag = apiEtags.get("super");
@@ -1180,7 +1230,66 @@
     const stEtag = apiEtags.get("state");
     if (stEtag && localState?.ok) sseParams.set("state_etag", stEtag);
     const sseQS = sseParams.toString();
-    const ev = new EventSource(sseQS ? `/api/events?${sseQS}` : "/api/events");
+    return sseQS ? `/api/events?${sseQS}` : "/api/events";
+  }
+  function expandMainSSESnapshot(evType, raw) {
+    if (evType !== "super" || typeof raw !== "string") return raw;
+    try {
+      const obj = JSON.parse(raw);
+      if (!obj || typeof obj !== "object") return raw;
+      if (obj.topics_unchanged || obj.topics_patch) {
+        obj.topics = Array.isArray(sup.topics) ? sup.topics : [];
+      }
+      if (obj.threads_unchanged) {
+        obj.threads = Array.isArray(sup.threads) ? sup.threads : [];
+      }
+      if (obj.ended_worker_index_unchanged) {
+        obj.ended_worker_index = Array.isArray(sup.ended_worker_index) ? sup.ended_worker_index : [];
+      }
+      delete obj.topics_unchanged;
+      delete obj.topics_patch;
+      delete obj.threads_unchanged;
+      delete obj.ended_worker_index_unchanged;
+      return JSON.stringify(obj);
+    } catch {
+      return "";
+    }
+  }
+  function connect(opts = null) {
+    if (liveEvRetryTimer) { clearTimeout(liveEvRetryTimer); liveEvRetryTimer = 0; }
+    // When already attached to a live shared channel, avoid tearing down the
+    // channel or bouncing Web Locks leadership on routine resume/reconnect.
+    if (liveEv && liveEv._isShared && !liveEv.isClosed && !opts?.recreate) {
+      if (opts?.force) {
+        liveEv.forceReconnect();
+      } else if (liveEv.isSharedFollower) {
+        liveEv.probeLeader();
+      } else {
+        liveEv.forceReconnect();
+      }
+      ensureSSEWatchdog();
+      return;
+    }
+    if (liveEv) {
+      try { liveEv.close(); } catch {}
+      liveEv = null;
+    }
+    const sseConnId = openSnapshotSseConnection();
+    const ev = createSharedEventSource({
+      channelKey: "main",
+      eventTypes: ["ping", "super", "state", "quota"],
+      buildUrl: buildMainEventsUrl,
+      getEtags: () => ({
+        super: liveSuperSynced ? (apiEtags.get("super") || "") : "",
+        state: localState?.ok ? (apiEtags.get("state") || "") : "",
+      }),
+      expandSnapshot: expandMainSSESnapshot,
+      onNeedResync: (reason) => {
+        if (!isLoginVisible() && booted && !cachePreAuth) {
+          silentRevalidateOnResume(reason || "sse-sync");
+        }
+      },
+    });
     let lastSuperRaw = "", lastStateRaw = "", evHadError = false;
     const touchSSE = () => {
       if (liveEv === ev) {
@@ -1290,19 +1399,24 @@
       // Arm resume anchor even during CONNECTING auto-reconnect so unread arriving
       // across a brief hub restart/hot-swap re-anchors instead of sticking to bottom.
       if (!document.hidden) armResumeAnchor();
-      try { await api("/api/session", { timeout: 1500 }); } catch {}
+      // Only Leader (or direct mode) probes /api/session on transient CONNECTING blips;
+      // Followers still check session if the stream transitions permanently to CLOSED.
+      if (!ev.isSharedFollower || ev.readyState === esClosedState()) {
+        try { await api("/api/session", { timeout: 1500 }); } catch {}
+      }
       if (isLoginVisible() || liveEv !== ev) return;
-      // Reconnect permanently closed EventSource with backoff.
-      if (ev.readyState === esClosedState() && liveEv === ev && !liveEvRetryTimer) {
+      // Reconnect permanently closed EventSource with backoff (Leader/direct owns retry).
+      if (ev.readyState === esClosedState() && liveEv === ev && !ev.isSharedFollower && !liveEvRetryTimer) {
         const phase = hubUpdatePhase();
         const base = phase === "restarting" || phase === "queued" ? 500 : 2000;
         const delay = Math.min(15000, base * Math.pow(2, Math.min(liveEvRetryAttempt, 3)));
         liveEvRetryAttempt++;
         liveEvRetryTimer = setTimeout(() => {
           liveEvRetryTimer = 0;
-          if (liveEv === ev && !isLoginVisible() && !document.hidden) {
+          if (liveEv === ev && !isLoginVisible() && (!document.hidden || ev.hasPeers)) {
             armResumeAnchor();
-            connect();
+            if (ev._isShared && ev.isLeader) ev.forceReconnect();
+            else connect();
           }
         }, delay);
       }
@@ -1311,6 +1425,17 @@
     lastSSEActivityAt = Date.now();
     ensureSSEWatchdog();
   }
+  addEventListener("pagehide", () => {
+    cancelBgAuxStreamRelease();
+    if (sseWatchdogTimer) { clearInterval(sseWatchdogTimer); sseWatchdogTimer = 0; }
+    if (liveEvRetryTimer) { clearTimeout(liveEvRetryTimer); liveEvRetryTimer = 0; }
+    if (liveEvOfflineTimer) { clearTimeout(liveEvOfflineTimer); liveEvOfflineTimer = 0; }
+    if (liveEv) { try { liveEv.close(); } catch {} liveEv = null; }
+    try { closeAllRemoteHubs(); } catch {}
+    try { closeStream(); } catch {}
+    try { closeWorkerDrawerStream(); } catch {}
+    try { if (typeof closeExt === "function") closeExt(); } catch {}
+  });
   document.addEventListener("visibilitychange", () => {
     syncAnimPowerState();
     const wdTh = $("#wd-thread");
@@ -1323,9 +1448,11 @@
       stopRouterHealthTick();
       stopPhrasePreview();
       lastHiddenAt = Date.now();
+      scheduleBgAuxStreamRelease();
       flushSnapCacheWrite();
       return;
     }
+    cancelBgAuxStreamRelease();
     if (wdTh?._hasRunningStep && !$("#worker-drawer")?.hidden) syncTlLiveTicker(wdTh);
     if (mainTh?._hasRunningStep && view === "pane") syncTlLiveTicker(mainTh);
     if (superWorkingTurnActive && view === "collie") scheduleSuperWorkingRotate();
@@ -1350,10 +1477,15 @@
     }
     const now = Date.now();
     const evHealthy = isMainSSEHealthy(now);
-    const needReconnect = !evHealthy || hiddenMs >= RESUME_SSE_RECYCLE_MS;
+    const sharedFollowerHealthy = !!(liveEv?.isSharedFollower && evHealthy);
+    const needReconnect = !evHealthy || (hiddenMs >= RESUME_SSE_RECYCLE_MS && !sharedFollowerHealthy);
     const needRevalidate = needReconnect || (hydratedFromCache && !liveSuperSynced);
     if (needRevalidate) armResumeAnchor();
-    if (needReconnect) connect();
+    if (needReconnect) {
+      connect();
+    } else if (sharedFollowerHealthy && hiddenMs >= 3000) {
+      liveEv.probeLeader();
+    }
     reconnectActiveAuxStreams(needReconnect);
     if (needRevalidate) {
       silentRevalidateOnResume("visible");
