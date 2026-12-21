@@ -192,11 +192,11 @@ for (const [name, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCs
   // Wide desktop Notes keeps integer-snapped --notes-shift and 2D translateX at rest for thread, working-row, and composer.
   assert.ok(
     src.includes("@supports (width: round(nearest, 1px, 1px))")
-      && src.includes("--notes-shift: round(nearest, calc(-1 * var(--notes-shift-abs)), 1px);"),
+      && src.includes("--notes-shift: round(nearest, var(--notes-shift-abs), 1px);"),
     name + ": --notes-shift must snap to integer CSS pixels when round() is supported",
   );
   assert.ok(
-    src.includes("#v-collie.has-notes:not(.is-collie-gliding) .thread,\n  #v-collie.has-notes:not(.is-collie-gliding) .working-row,\n  #v-collie.has-notes:not(.is-collie-gliding) .composer {\n    transform: translateX(var(--notes-shift));\n  }"),
+    src.includes(".app:not(.has-drawer) #v-collie.has-notes:not(.is-collie-gliding) .thread,\n  .app:not(.has-drawer) #v-collie.has-notes:not(.is-collie-gliding) .working-row,\n  .app:not(.has-drawer) #v-collie.has-notes:not(.is-collie-gliding) .composer {\n    transform: translateX(var(--notes-shift));\n  }"),
     name + ": resting wide-notes .thread/.working-row/.composer must all use 2D translateX to avoid permanent 3D composited layers",
   );
 

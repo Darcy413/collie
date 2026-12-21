@@ -1834,6 +1834,7 @@
   guardPopoverClosePin($("#peer-action-popover"));
   guardPopoverClosePin($("#wd-more-menu"));
   guardPopoverClosePin($("#wd-topic-menu"));
+  guardPopoverClosePin($("#td-topic-switch-pop"));
   function syncOverlayLayer(pop, back, { showPop, showBack, host }) {
     const targetHost = host || document.body;
     if (showPop) {

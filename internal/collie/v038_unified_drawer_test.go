@@ -320,7 +320,8 @@ const timersBefore = getEl("#np-timers-list").innerHTML;
 assert.equal(getEl("#notes-pane").getAttribute("data-side-mode"), "threads", "defaults to 话题 tab");
 assert.equal(getEl("#np-panel-threads").hidden, false);
 assert.equal(getEl("#np-panel-pins").hidden, true);
-assert.equal(getEl("#np-threads-more").hidden, false, "话题 shows +1 pill when > 3 fused task/topic rows");
+assert.equal(getEl("#np-threads-more").hidden, true, "话题 renders active rows directly in .np-th-active-scroll without +N pill");
+assert.ok(getEl("#collie-threads-list").innerHTML.includes("np-th-active-scroll") && getEl("#collie-threads-list").innerHTML.includes("任务 4"), "all active topics live inside height-capped .np-th-active-scroll");
 assert.equal(getEl("#np-pins-more").hidden, true, "书签 +N pill stays hidden in default 话题 mode");
 assert.equal(getEl("#np-body").hidden, false, "#np-body stays visible so 今日产物 & 下一条定时 never disappear");
 assert.equal(getEl("#np-date").hidden, false, "minimalist header date stays visible in 话题 mode");
@@ -369,13 +370,16 @@ railWorkerTarget.dataset.railPane = "p-w1";
 railWorkerTarget.closest = (sel) => (sel === "a.sr-agent[data-rail-pane]" ? railWorkerTarget : null);
 getEl("#rail-live").dispatch("click", { target: railWorkerTarget, button: 0 });
 assert.equal(getEl("#app").classList.contains("has-worker"), true, "clicking agent icon in collapsed 54px icon rail opens right 3-in-1 worker drawer");
-assert.equal(getEl("#notes-pane").classList.contains("is-hidden"), true, "opening worker drawer hides floating notebook");
 
-// 2g) Smooth drawer <-> notebook handoff via top-bar 小本本 button (no immediate:true hard cut, #t12807)
+// 2g) Left-slot coexistence at 1440px: expanding sidebar hides notebook; clicking 小本本 reopens left notebook & auto-collapses sidebar while keeping right drawer open
 assert.ok(!appSrc.includes('closeWorkerDrawer({ immediate: true });\n      if ($("#app")?.classList?.contains("has-file")) closeFilePane({ immediate: true });'), "notesBtn must not hard-cut open right drawer with immediate:true");
+T.setSideCollapsed(false);
+assert.equal(getEl("#notes-pane").classList.contains("is-hidden"), true, "expanding left sidebar closes left-docked notebook (never 4 cols)");
 getEl("#open-notes-btn").dispatch("click");
-assert.equal(getEl("#app").classList.contains("has-worker"), false, "clicking 小本本 closes open right drawer cleanly");
-assert.equal(getEl("#notes-pane").classList.contains("is-hidden"), false, "clicking 小本本 smoothly reveals floating notebook");
+assert.equal(getEl("#app").classList.contains("has-worker"), true, "wide desktop keeps open right drawer alongside left-docked notebook");
+assert.equal(getEl("#app").classList.contains("side-collapsed"), true, "clicking 小本本 auto-collapses sidebar to 54px rail");
+assert.equal(getEl("#notes-pane").classList.contains("is-hidden"), false, "clicking 小本本 reveals left-docked notebook in 3-col layout");
+T.closeWorkerDrawer({ immediate: true });
 
 // 2h) Developer Mode preference (localStorage default OFF): hides 对话/屏幕/日志 tabs across worker drawer & standalone detail, plain shell auto-screen, ON reveals frameless tabs (#t12833)
 assert.equal(T.prefs.devMode(), false, "developer mode defaults to false");

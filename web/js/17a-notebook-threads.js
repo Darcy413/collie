@@ -130,13 +130,11 @@
       }
     }
   }
-  function renderCollieThreadsMenu(threadInfo, allEntries) {
-    if (!thPopList) return;
-    const now = Date.now();
+  function collectNotebookTopicRows(now = Date.now(), pre = null) {
     const recentMs = 30 * 60 * 1000;
-    const topics = sup.topics || [];
-    const { byName: workerByName } = getWorkerLookup();
-    const agentByName = getAgentByName();
+    const topics = pre?.topics || sup.topics || [];
+    const workerByName = pre?.workerByName || getWorkerLookup().byName;
+    const agentByName = pre?.agentByName || getAgentByName();
     const resolveTopicActiveWorkers = (names) => {
       if (!Array.isArray(names) || !names.length) return [];
       const out = [];
@@ -151,7 +149,7 @@
       }
       return out;
     };
-    const pendingById = new Map(activePending().map((p) => [p.id, pendingKindOf(p)]));
+    const pendingById = pre?.pendingById || new Map(activePending().map((p) => [p.id, pendingKindOf(p)]));
     const supPendingIds = new Set((sup.pending || []).map((p) => p?.id).filter(Boolean));
     const entriesForPending = pendingSays.length ? chatEntries() : sup.entries;
     const isTopicPendingIdOpen = (id) => {
@@ -159,30 +157,11 @@
       if (supPendingIds.has(id)) return pendingById.has(id);
       return !optimisticallyResolved(id, entriesForPending);
     };
-    const localPendingResKey = [
-      dismissedLocal.size ? [...dismissedLocal].join(",") : "",
-      pickedReplyOpts.size ? [...pickedReplyOpts.keys()].join(",") : "",
-      pendingSays.length ? String(pendingSays[pendingSays.length - 1]?._localId || pendingSays.length) : "",
-    ].join(";");
-    const pendingKey = [...pendingById].map(([id, kind]) => id + ":" + kind).join(",") + "|" + localPendingResKey;
-    const activeWorkersKey = topics.map((t) => (t?.active_workers || []).map((n) => {
-      const w = workerByName.get(n);
-      const a = agentByName.get(n);
-      return `${n}:${w?.label || a?.label || ""}:${a ? effectiveAgentStatus(a) : (w ? workerStatus(w) : "")}`;
-    }).join(",")).join(";");
-    const routerHealthKey = isHubDisconnected() ? "offline" : String(sup.router?.health || "");
-    const rowsKey = [topicRenderKey(), pendingKey, activeWorkersKey, pendingChatDeleteSig(), pinnedTopicsFingerprint(),
-      readCursorId, serverReadCursorId, _sessionReadGen, activeThreadRoot, curLang(), identityProfile.rev, routerHealthKey].join("|");
-    if (_nextTopicRecentExpireAt && now > _nextTopicRecentExpireAt) invalidateCollieThreadsMenu({ keepDomSig: true });
-    const nbColdLoading = isNotebookColdLoading();
-    const input = rowsKey + "|" + dayBounds() + "|" + nbColdLoading + "|" + (sup.earlier ? 1 : 0);
-    if (input === _thPopInputSig) return;
-    _thPopInputSig = input;
-
+    const routerHealthKey = pre?.routerHealthKey ?? (isHubDisconnected() ? "offline" : String(sup.router?.health || ""));
     const allRows = [];
     const pinSet = serverPinnedTopicKeySet();
     const empty = new Map();
-    _nextTopicRecentExpireAt = 0;
+    let nextExpireAt = 0;
     for (const topic of topics) {
       if (!topic?.root_id || isPendingChatDelete(topic.latest_id || topic.root_id)) continue;
       const th = topicThread(topic, empty);
@@ -217,7 +196,7 @@
       const recent = !isClosed && !isStub && latestAt > 0 && now - latestAt <= recentMs;
       if (recent) {
         const expiry = latestAt + recentMs;
-        _nextTopicRecentExpireAt = Math.min(_nextTopicRecentExpireAt || expiry, expiry);
+        nextExpireAt = Math.min(nextExpireAt || expiry, expiry);
       }
       const tier = hasBlockedWorker ? 0 : pending ? 1 : hasActiveWorker || hasCollieBusy ? 2
         : unread && !isStub ? 3 : unread ? 3.5 : hasWaitingTimer ? 4
@@ -247,9 +226,59 @@
     const isActive = (r) => r.isPinned || r.inProgress || r.progress || r.unread || r.isRecentlyActive;
     const isActiveOpen = (r) => !r.isClosed && isActive(r);
     const activeRows = allRows.filter(isActiveOpen);
+    const inactiveRows = allRows.filter((r) => !isActiveOpen(r));
+    const pinnedActive = activeRows.filter((r) => r.isPinned);
+    const unpinnedActive = activeRows.filter((r) => !r.isPinned);
+    const shownActive = [...pinnedActive, ...unpinnedActive.slice(0, 20)];
+    const shownInactive = inactiveRows.slice(0, Math.max(0, 30 - Math.min(20, shownActive.length)));
+    return { allRows, activeRows, inactiveRows, shownActive, shownInactive, routerHealthKey, nextExpireAt };
+  }
+  function notebookTopicRowVisual(r, routerHealthKey = "") {
+    const th = r?.th || {}, stuck = !!r?.hasBlockedWorker, pending = !!r?.pending, unread = !!r?.unread;
+    const hasCollieBusy = !!r?.hasCollieBusy, hasActiveWorker = !!r?.hasActiveWorker, hasWaitingTimer = !!r?.hasWaitingTimer;
+    const collieBusyTone = hasCollieBusy ? (routerHealthKey === "stuck" ? "stuck" : routerHealthKey === "slow" ? "slow" : "busy") : "";
+    const dotCls = r?.isClosed ? "is-idle" : stuck ? "is-stuck" : pending ? "is-attn"
+      : hasCollieBusy ? (collieBusyTone === "stuck" ? "is-collie-stuck" : collieBusyTone === "slow" ? "is-collie-slow" : "is-collie-busy")
+      : hasActiveWorker ? "is-worker" : unread ? "is-unread" : hasWaitingTimer ? "is-waiting" : r?.inProgress ? "" : "is-idle";
+    const urgentCue = notebookUrgentCue(stuck, r?.pendingKind);
+    const unreadCueActive = !!(unread && !r?.inProgress && !pending && !stuck && !hasCollieBusy);
+    const waitingCueActive = !!(hasWaitingTimer && !stuck && !pending && !hasCollieBusy && !hasActiveWorker);
+    const collieCue = (hasCollieBusy && !urgentCue) ? (collieBusyTone === "stuck" ? { kind: "collie-stuck", label: tx("notes.collieStuckCue", "疑似卡住") } : collieBusyTone === "slow" ? { kind: "collie-slow", label: tx("notes.collieSlowCue", "耗时较久") } : null) : null;
+    const cue = urgentCue || collieCue || (unreadCueActive ? { kind: "unread", label: tx("notes.unreadCue", "未读") } : null);
+    const cleanRowTopic = cleanNotebookTitle(th.topic || (th._pinKey ? th.title : "")), dispTitle = cleanNotebookTitle(th.title) || cleanTopicText(th.title) || tx("drawer.threadTitle", "话题线");
+    return { dotCls, collieBusyTone, urgentCue, unreadCueActive, waitingCueActive, cue, cleanRowTopic, dispTitle };
+  }
+  function renderCollieThreadsMenu(threadInfo, allEntries) {
+    if (!thPopList) return;
+    const now = Date.now();
+    const topics = sup.topics || [];
+    const { byName: workerByName } = getWorkerLookup();
+    const agentByName = getAgentByName();
+    const pendingById = new Map(activePending().map((p) => [p.id, pendingKindOf(p)]));
+    const localPendingResKey = [
+      dismissedLocal.size ? [...dismissedLocal].join(",") : "",
+      pickedReplyOpts.size ? [...pickedReplyOpts.keys()].join(",") : "",
+      pendingSays.length ? String(pendingSays[pendingSays.length - 1]?._localId || pendingSays.length) : "",
+    ].join(";");
+    const pendingKey = [...pendingById].map(([id, kind]) => id + ":" + kind).join(",") + "|" + localPendingResKey;
+    const activeWorkersKey = topics.map((t) => (t?.active_workers || []).map((n) => {
+      const w = workerByName.get(n);
+      const a = agentByName.get(n);
+      return `${n}:${w?.label || a?.label || ""}:${a ? effectiveAgentStatus(a) : (w ? workerStatus(w) : "")}`;
+    }).join(",")).join(";");
+    const routerHealthKey = isHubDisconnected() ? "offline" : String(sup.router?.health || "");
+    const rowsKey = [topicRenderKey(), pendingKey, activeWorkersKey, pendingChatDeleteSig(), pinnedTopicsFingerprint(),
+      readCursorId, serverReadCursorId, _sessionReadGen, activeThreadRoot, curLang(), identityProfile.rev, routerHealthKey].join("|");
+    if (_nextTopicRecentExpireAt && now > _nextTopicRecentExpireAt) invalidateCollieThreadsMenu({ keepDomSig: true });
+    const nbColdLoading = isNotebookColdLoading();
+    const input = rowsKey + "|" + dayBounds() + "|" + nbColdLoading + "|" + (sup.earlier ? 1 : 0);
+    if (input === _thPopInputSig) return;
+    _thPopInputSig = input;
+
+    const { allRows, activeRows, inactiveRows, shownActive, shownInactive, nextExpireAt } = collectNotebookTopicRows(now, { topics, workerByName, agentByName, pendingById, routerHealthKey });
+    _nextTopicRecentExpireAt = nextExpireAt;
     const thCntEl = $("#np-threads-cnt");
     if (thCntEl) thCntEl.textContent = activeRows.length > 0 ? String(activeRows.length) : "";
-    const inactiveRows = allRows.filter((r) => !isActiveOpen(r));
     const stuckRowsCount = activeRows.filter((r) => r.hasBlockedWorker).length;
     const pendingRowsCount = activeRows.filter((r) => r.pending).length;
     const unreadRowsCount = activeRows.filter((r) => r.unread).length;
@@ -258,10 +287,6 @@
     _nbTopicPendingRows = pendingRowsCount;
     _nbTopicUnreadRows = unreadRowsCount;
     syncNotebookPendingIndicators();
-    const pinnedActive = activeRows.filter((r) => r.isPinned);
-    const unpinnedActive = activeRows.filter((r) => !r.isPinned);
-    const shownActive = [...pinnedActive, ...unpinnedActive.slice(0, 20)];
-    const shownInactive = inactiveRows.slice(0, Math.max(0, 30 - Math.min(20, shownActive.length)));
     const rowSigOf = ({ th, ...row }) => [th.rootId, th.title, th.fullTitle, th.topic, th.preview, th.latest, row];
     // Stable DOM signature: intentionally excludes notesExpanded so CSS 0fr -> 1fr runs without DOM rebuild.
     const sig = JSON.stringify([
@@ -309,33 +334,12 @@
         inProgress, pinnedFallback, progress } = r;
       const isAct = !!th.rootId && activeThreadRoot === th.rootId, stuck = !!hasBlockedWorker;
       const waitingNextText = hasWaitingTimer && waitingTimerNextRun ? when(waitingTimerNextRun) : "";
-      const waitingCueActive = !!hasWaitingTimer && !stuck && !pending && !hasCollieBusy && !hasActiveWorker;
-      const collieBusyTone = hasCollieBusy
-        ? (routerHealthKey === "stuck" ? "stuck" : routerHealthKey === "slow" ? "slow" : "busy")
-        : "";
-      const dotCls = isClosed ? "is-idle" : stuck ? "is-stuck" : pending ? "is-attn"
-        : hasCollieBusy ? (collieBusyTone === "stuck" ? "is-collie-stuck" : collieBusyTone === "slow" ? "is-collie-slow" : "is-collie-busy")
-        : hasActiveWorker ? "is-worker" : unread ? "is-unread" : hasWaitingTimer ? "is-waiting" : inProgress ? "" : "is-idle";
-      const urgentCue = notebookUrgentCue(stuck, pendingKind);
+      const vis = notebookTopicRowVisual(r, routerHealthKey);
+      const { dotCls, collieBusyTone, urgentCue, unreadCueActive, waitingCueActive, cleanRowTopic, dispTitle } = vis;
       const idName = identityDisplayName();
-      const collieBusyCue = (hasCollieBusy && !urgentCue)
-        ? (collieBusyTone === "stuck"
-          ? { kind: "collie-stuck", label: tx("notes.collieStuckCue", "疑似卡住") }
-          : collieBusyTone === "slow"
-            ? { kind: "collie-slow", label: tx("notes.collieSlowCue", "耗时较久") }
-            : null)
-        : null;
-      const unreadCueActive = !!(unread && !inProgress && !pending && !stuck && !hasCollieBusy);
-      const cue = urgentCue || collieBusyCue || (unreadCueActive
-        ? { kind: "unread", label: tx("notes.unreadCue", "未读") }
-        : (waitingCueActive
-          ? {
-              kind: "waiting",
-              label: waitingNextText
-                ? tx("notes.waitingAtCue", "等待 {time}", { time: waitingNextText })
-                : tx("notes.waitingCue", "等待中"),
-            }
-          : null));
+      const cue = vis.cue || (waitingCueActive
+        ? { kind: "waiting", label: waitingNextText ? tx("notes.waitingAtCue", "等待 {time}", { time: waitingNextText }) : tx("notes.waitingCue", "等待中") }
+        : null);
       const srPrefix = urgentCue
         ? urgentCue.prefix
         : hasCollieBusy
@@ -357,8 +361,6 @@
       const leadHtml = showProgressRing
         ? `<span class="th-pop-dot np-task-compact-dot${dotCls ? " " + dotCls : ""}" aria-hidden="true"></span>${taskRingSVG(progress.done || 0, progress.doing || 0, progress.total, taskRingState, hasActiveWorker)}${srPrefix ? `<span class="visually-hidden">${esc(srPrefix)}</span>` : ""}`
         : `<span class="th-pop-dot${dotCls ? " " + dotCls : ""}" aria-hidden="true"></span>${srPrefix ? `<span class="visually-hidden">${esc(srPrefix)}</span>` : ""}`;
-      const cleanRowTopic = cleanNotebookTitle(th.topic || (th._pinKey ? th.title : ""));
-      const dispTitle = cleanNotebookTitle(th.title) || cleanTopicText(th.title) || tx("drawer.threadTitle", "话题线");
       const dispFullTitle = cleanNotebookTitle(th.fullTitle) || dispTitle;
       const stepStatText = hasProgress ? `${progress.done}/${progress.total}` : "";
       const rowAt = toValidTs(r.latestAt) || toValidTs(th.latest?.at);
@@ -426,26 +428,7 @@
         ${workerSubHtml}
       </div>`;
     };
-    const primaryActive = shownActive.slice(0, THREADS_COMPACT_ACTIVE);
-    const extraActive = shownActive.slice(THREADS_COMPACT_ACTIVE);
-    const hiddenTotal = extraActive.length + shownInactive.length;
-    const moreLabel = extraActive.length > 0
-      ? `+${extraActive.length}`
-      : shownInactive.length > 0
-        ? tx("notes.moreHistory", "+{n} 历史", { n: shownInactive.length })
-        : "";
-    const moreTitle = extraActive.length > 0
-      ? (inactiveRows.length > 0
-        ? tx("notes.moreThreadsActiveWithHistTitle", "展开查看全部 {active} 条活跃话题（另有 {hist} 条历史）", { active: activeRows.length, hist: inactiveRows.length })
-        : tx("notes.moreThreadsActiveTitle", "展开查看全部 {n} 条活跃话题", { n: activeRows.length }))
-      : shownInactive.length > 0
-        ? tx("notes.moreThreadsAllTitle", "展开查看全部 {all} 条话题（含 {hist} 条历史）", { all: allRows.length, hist: inactiveRows.length })
-        : "";
-    _npHasExtraThreads = hiddenTotal > 0;
-    if (npThreadsMoreEl && moreLabel) {
-      npThreadsMoreEl.textContent = moreLabel;
-      npThreadsMoreEl.title = moreTitle;
-    }
+    _npHasExtraThreads = false;
     const isQuietActiveRow = (r) => !r.isPinned && r.tier >= 5;
     const calmSplitIdx = shownActive.findIndex(isQuietActiveRow);
     const hasCalmSplit = calmSplitIdx > 0;
@@ -459,10 +442,7 @@
       return html;
     };
     const activeRowsHtml = shownActive.length
-      ? renderActiveSlice(primaryActive, 0) +
-        (extraActive.length
-          ? `<div class="np-fold np-fold-more" style="--stagger: 40ms"><div class="np-fold-inner"><div class="np-th-sublist">${renderActiveSlice(extraActive, THREADS_COMPACT_ACTIVE)}</div></div></div>`
-          : "")
+      ? `<div class="np-th-active-scroll">${renderActiveSlice(shownActive, 0)}</div>`
       : `<div class="np-empty" role="status">${esc(tx("notes.emptyActiveThreads", "暂无活跃话题"))}</div>`;
     const histLabel = curLang() === "zh" ? "历史话题" : tx("notes.historyThreads", "历史话题");
     const searchHistLabel = tx("notes.searchHistoryTopics", "搜索历史话题");
@@ -472,13 +452,22 @@
       ? `<button type="button" class="np-th-search-more" data-th-search>${searchIconSvg}<span>${esc(tx("notes.searchMoreHistory", "搜索更早话题…"))}</span></button>`
       : "";
     const inactiveSecHtml = shownInactive.length
-      ? `<div class="np-fold np-fold-more np-th-inactive-fold" style="--stagger: 50ms"><div class="np-fold-inner"><div class="np-th-sec-inactive${shownActive.length === 0 ? " is-solo" : ""}${inactiveThreadsOpen ? " is-open" : ""}"><div class="np-th-subhead"><button type="button" class="np-th-inactive-toggle" data-th-inactive-toggle aria-expanded="${inactiveThreadsOpen ? "true" : "false"}" aria-controls="np-th-inactive-list"><span class="np-th-inactive-label"><svg class="np-th-chev" viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 2.5L8 6l-3.5 3.5"/></svg><span class="np-sec-title" id="np-h-th-inactive">${esc(histLabel)}</span></span><span class="np-sub">${inactiveRows.length}</span></button><button type="button" class="np-th-search-btn" data-th-search title="${esc(searchHistLabel)}" aria-label="${esc(searchHistLabel)}">${searchIconSvg}</button></div><div class="np-th-inactive-body" id="np-th-inactive-list"${inactiveThreadsOpen ? "" : ' aria-hidden="true" inert'}><div class="np-th-inactive-body-inner"><div class="np-th-sublist">${shownInactive.map((r) => renderRow(r, false)).join("")}</div>${moreHistBtnHtml}</div></div></div></div></div>`
+      ? `<div class="np-th-sec-inactive${shownActive.length === 0 ? " is-solo" : ""}${inactiveThreadsOpen ? " is-open" : ""}"><div class="np-th-subhead"><button type="button" class="np-th-inactive-toggle" data-th-inactive-toggle aria-expanded="${inactiveThreadsOpen ? "true" : "false"}" aria-controls="np-th-inactive-list"><span class="np-th-inactive-label"><svg class="np-th-chev" viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 2.5L8 6l-3.5 3.5"/></svg><span class="np-sec-title" id="np-h-th-inactive">${esc(histLabel)}</span></span><span class="np-sub">${inactiveRows.length}</span></button><button type="button" class="np-th-search-btn" data-th-search title="${esc(searchHistLabel)}" aria-label="${esc(searchHistLabel)}">${searchIconSvg}</button></div><div class="np-th-inactive-body" id="np-th-inactive-list"${inactiveThreadsOpen ? "" : ' aria-hidden="true" inert'}><div class="np-th-inactive-body-inner"><div class="np-th-sublist">${shownInactive.map((r) => renderRow(r, false)).join("")}</div>${moreHistBtnHtml}</div></div></div>`
       : (sup.earlier
-        ? `<div class="np-fold np-fold-more" style="--stagger: 50ms"><div class="np-fold-inner"><button type="button" class="np-th-search-more is-solo" data-th-search>${searchIconSvg}<span>${esc(tx("notes.searchHistoryTopicsEllipsis", "搜索历史话题…"))}</span></button></div></div>`
+        ? `<button type="button" class="np-th-search-more is-solo" data-th-search>${searchIconSvg}<span>${esc(tx("notes.searchHistoryTopicsEllipsis", "搜索历史话题…"))}</span></button>`
         : "");
     thPopList.innerHTML = activeRowsHtml + inactiveSecHtml;
+    syncActiveTopicsScrollFade();
     syncNotebookExpanded();
     if (done) done();
+  }
+  function syncActiveTopicsScrollFade() {
+    const sc = thPopList?.querySelector?.(".np-th-active-scroll");
+    if (!sc) return;
+    const update = () => sc.classList?.toggle?.("is-scroll-more", (sc.scrollHeight - sc.scrollTop - sc.clientHeight) > 6);
+    if (!sc._fadeBound && typeof sc.addEventListener === "function") { sc._fadeBound = true; sc.addEventListener("scroll", update, { passive: true }); }
+    update();
+    if (typeof requestAnimationFrame === "function") requestAnimationFrame(update);
   }
   thPopList?.addEventListener("click", (e) => {
     if (e.target.closest(".th-inline-form")) return;
@@ -556,9 +545,10 @@
     }
     const focusId = item.dataset.thFocus || item.dataset.thLatest || rootId || "";
     const urgentTone = item.dataset.thStuck === "1" ? "stuck" : (item.dataset.thPending === "1" ? "attn" : "");
-    const ret = captureNotesReturnTo();
-    DrawerShell.clearNotesOverlay();
-    openThreadDrawer(rootId, focusId, focusId, { ...(ret ? { returnTo: ret } : {}), ...(urgentTone ? { urgentTone } : {}), ...(rowTopic ? { fallbackTopic: rowTopic } : {}) });
+    const coexist = isWideNotesViewport();
+    const ret = coexist ? null : captureNotesReturnTo();
+    if (!coexist) DrawerShell.clearNotesOverlay();
+    openThreadDrawer(rootId, focusId, focusId, { ...(ret ? { returnTo: ret } : {}), ...(urgentTone ? { urgentTone } : {}), ...(rowTopic ? { fallbackTopic: rowTopic } : {}), ...(coexist ? { focusInput: false } : {}) });
   });
 
 

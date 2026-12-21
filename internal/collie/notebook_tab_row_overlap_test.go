@@ -338,32 +338,31 @@ function runSuite(label, src) {
   T.renderNotebook();
   T.renderNotebookPins({ force: true });
 
-  // Compact desktop (1440px): 话题 10 (unlinked task files t1..t3 stay out of conversation Topics) / 书签 2 + "+7" (3 shown + 7 more active = 10)
+  // Compact desktop (1440px): 话题 10 (unlinked task files t1..t3 stay out of conversation Topics) / 书签 2; active topics scroll directly in .np-th-active-scroll without +N pill
   assert.equal(getEl("#np-threads-cnt").textContent, "10", label + ": active topics count = 10 (unlinked standalone task files excluded)");
   assert.equal(getEl("#np-pins-cnt").textContent, "2", label + ": bookmarks count = 2");
-  assert.equal(getEl("#np-threads-more").hidden, false, label + ": compact shows +7 pill");
-  assert.equal(getEl("#np-threads-more").textContent, "+7", label + ": compact pill renders +7 matching active count (3+7=10)");
+  assert.equal(getEl("#np-threads-more").hidden, true, label + ": compact active topics render directly inside .np-th-active-scroll without +N pill");
+  assert.ok(getEl("#collie-threads-list").innerHTML.includes("np-th-active-scroll"), label + ": compact threads uses height-capped .np-th-active-scroll");
   assert.equal(getEl("#collie-threads-dot").hidden, false, label + ": pending/unread indicator dot stays active");
 
   // English locale render check (zero errors when read-all elements are absent)
   ctx.window.CollieI18n.setLang("en");
   T.renderCollieThreadsMenu();
-  assert.equal(getEl("#np-threads-more").hidden, false, label + ": en compact keeps +7 pill");
-  assert.equal(getEl("#np-threads-more").textContent, "+7", label + ": en compact pill renders +7");
+  assert.equal(getEl("#np-threads-more").hidden, true, label + ": en compact keeps #np-threads-more hidden");
   ctx.window.CollieI18n.setLang("zh");
   T.renderCollieThreadsMenu();
 
-  // Wide desktop expanded: +7 hides cleanly
+  // Wide desktop expanded: #np-threads-more stays hidden cleanly
   T.setNotesExpanded(true);
-  assert.equal(getEl("#np-threads-more").hidden, true, label + ": expanded hides +7 pill");
+  assert.equal(getEl("#np-threads-more").hidden, true, label + ": expanded keeps #np-threads-more hidden");
   T.setNotesExpanded(false);
-  assert.equal(getEl("#np-threads-more").hidden, false, label + ": collapsing back restores +7 pill");
+  assert.equal(getEl("#np-threads-more").hidden, true, label + ": collapsing back keeps #np-threads-more hidden");
 
-  // Tab switching toggles only the active tab's +N pill (legacy "notes" normalizes cleanly to "threads")
+  // Tab switching keeps #np-threads-more hidden while preserving tab count
   T.switchNotebookTab("pins");
   assert.equal(getEl("#np-threads-more").hidden, true, label + ": pins tab hides #np-threads-more");
   T.switchNotebookTab("threads");
-  assert.equal(getEl("#np-threads-more").hidden, false, label + ": returning to threads restores +7 pill");
+  assert.equal(getEl("#np-threads-more").hidden, true, label + ": returning to threads keeps active scroll without +N pill");
 
   // Drawer (<1280px: 1200px) & Mobile (390px, 320px): +N pills hidden cleanly
   for (const w of [1200, 390, 320]) {

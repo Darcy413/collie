@@ -5,7 +5,7 @@ window.__collieRegisterThread = function(__H) {
   const {
     $, $$, AT_BOTTOM_PX, DrawerShell, ICON_SHARE, PAW_SVG_INNER,
     STATUS_LABEL, SUPER_WK_FADE_MS, ScrollController, TD_CACHE_MAX, _topicPinSettledSeq, activeCardPendingIdSet, activePending,
-    allKnownEntries, api, applyClapBtnState, applyColliePos, applyCopyOpenBtnState, applyDrawerReturnOnOpen,
+    allKnownEntries, anchorPopover, api, applyClapBtnState, applyColliePos, applyCopyOpenBtnState, applyDrawerReturnOnOpen,
     applyGroundingHintBtnState, applyNoCollapseTextareaHeight, applySingleTopicPinToCommittedFallback,
     applySingleTopicPinToServerList, archiveForWorker, beginCollieLayoutLock,
     bindComposer, bindCompositionGuard, bindDrawerSheetDrag, blockedWorkerLabel, canLoadOlder,
@@ -13,8 +13,8 @@ window.__collieRegisterThread = function(__H) {
     captureDesktopDrawerMetrics, captureDrawerResizeSnapshot, captureInlineInputFocus,
     captureNotesReturnTo, captureThreadReturnTo, carryRichVisualState, cleanLabel,
     cleanSelectionQuoteText, cleanTimerQuotePreview, cleanTopicText, clearDrawerReturnStack,
-    clearKbFlip, clearMobileSheetOpen, clearPreStagedDesktopDrawer, clearSheetDismissMotion,
-    clearSheetWillChange, closeFilePane, closeWorkerDrawer,
+    clearKbFlip, clearMobileSheetOpen, clearPopoverAnchorStyles, clearPreStagedDesktopDrawer, clearSheetDismissMotion,
+    clearSheetWillChange, closeFilePane, closeWorkerDrawer, collectNotebookTopicRows,
     collieAvatarImgHTML, collieRowAvatarHTML, computeCollieShiftPx, computeMsgStateContext,
     computeReplyThreads, computeSuperAttachedSpawns, computeUnreadInfo, curLang, dayBounds,
     dismissPending, disposeHtmlCardsIn, drawerDefaultW, drawerDragMaxW, drawerGripWideCut,
@@ -27,18 +27,18 @@ window.__collieRegisterThread = function(__H) {
     holdScrimImmediate, hydrateRichContent, hydrateRichNodes, identityDisplayName, identityProfile,
     invalidateCollieThreadsMenu, invalidateEntryCaches, isAnyRightDrawerOpen, isCollieNearBottom,
     isCopyOpenUsed, isDesktopDrawerViewport, isDesktopThreadSideBySide, isHubDisconnected,
-    isKbFlipActive, isLayoutGliding, isOverlaySidebarViewport, isPendingChatDelete, isPureCheckEntry,
+    isKbFlipActive, isLayoutGliding, isOverlaySidebarViewport, isPendingChatDelete, isPopoverOpen, isPureCheckEntry,
     isSilentAckEntering, isStructuredExternalQuote, isSuperComposerEmpty, isTimerQuote, isTopicRowPinned,
     isTopicUnread, isUserRecentlyActive, isWideNotesViewport, isWindowUnfocused, isWorkerAborted,
     jumpToEntry, mainColWidthChangesForDrawer, markPinnedTopicsMigrated, markProgrammaticScroll,
-    markTopicRead, mergeTdEntries, msgStateSlotSig, nearBottom, normalizePinnedTopicKey, normalizeTopicKey,
+    markTopicRead, mergeTdEntries, msgStateSlotSig, nearBottom, normalizePinnedTopicKey, normalizeTopicKey, notebookTopicRowVisual,
     observeRichVisuals, openWorkerDrawer, openWorkerFromLink, parkOffscreenSuperRows, parseSuperNode,
     patchDecisionWrapInPlace, patchMsgWorkersInPlace,
-    patchUserBelowStateBarInPlace, patchUserLeftPawSlotInPlace, pickedReplyOpts, pinnedTopicsLocal,
+    patchUserBelowStateBarInPlace, patchUserLeftPawSlotInPlace, pickedReplyOpts, pinPopoverForClose, pinnedTopicsLocal,
     plainLine, playDesktopDrawerClose, playDrawerTransition, playMobileSheetOpen, playMobileSheetSwap,
     playOverlaySheetClose, popDrawerReturnStack, preStageDesktopDrawer, prefersReducedMotion, prefs,
     promoteSheetWillChange, promotedPendingKeys, quoteWhoLabel, readDraftMapFromStore,
-    reconcileMobileViewportAfterReturn, renderAttachedWorkersHtml, renderCollieBody, renderCollieThreadsMenu,
+    reconcileMobileViewportAfterReturn, releasePopoverClosePin, renderAttachedWorkersHtml, renderCollieBody, renderCollieThreadsMenu,
     renderCopyOpenBtnHtml, renderEngineModelBadge, renderEntryArtifacts, renderExternalQuoteHtml,
     renderGroundingHintBtnHtml, renderRouterStuckActionsHTML, renderSourceBadgeHtml, renderSuper,
     renderUserBelowStateBarHtml, renderUserLeftPawSlotHtml, replyOptsMarkup, replyOptsSig,
@@ -333,6 +333,9 @@ window.__collieRegisterThread = function(__H) {
     }
   }
   const tdScrim = $("#thread-scrim");
+  const tdTopicSwitchBtn = $("#td-topic-switch-btn");
+  const tdTopicSwitchPop = $("#td-topic-switch-pop");
+  const tdTopicSwitchList = $("#td-topic-switch-list");
   const tdTitleEl = $("#td-title");
   const tdRenameBtn = $("#td-rename-btn");
   const tdRenameForm = $("#td-rename-form");
@@ -351,6 +354,65 @@ window.__collieRegisterThread = function(__H) {
   const tdWidenBtn = $("#td-widen");
   const tdCloseBtn = $("#td-close");
   const tdGripEl = $("#td-grip");
+  const ICON_TD_CHECK = `<svg class="td-topic-check" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5"/></svg>`;
+  let tdTopicSwitchClosedAt = 0, tdTopicSwitchFocusOnOpen = false, tdSwitchSkipClick = false;
+  const isTdTopicSwitchOpen = () => !!(tdTopicSwitchPop && (isPopoverOpen(tdTopicSwitchPop) || tdTopicSwitchPop.classList?.contains("is-open")));
+  const clearTdTopicSwitchInlinePos = () => clearPopoverAnchorStyles(tdTopicSwitchPop, ["left", "top", "right", "bottom"]);
+  const focusTdTopicSwitchItem = () => (tdTopicSwitchList?.querySelector?.('.td-topic-item[aria-selected="true"]') || tdTopicSwitchList?.querySelector?.(".td-topic-item"))?.focus?.({ preventScroll: true });
+  function positionTdTopicSwitchFallback() {
+    if (!tdTopicSwitchPop || !tdTopicSwitchBtn) return;
+    const res = anchorPopover(tdTopicSwitchPop, tdTopicSwitchBtn.closest?.(".td-title-wrap") || tdTopicSwitchBtn, {
+      ...(typeof tdTopicSwitchPop.showPopover === "function" ? { checkNativeAnchor: "area", clearOnNative: ["left", "top", "right", "bottom"] } : { fixed: true }),
+      gap: 7, margin: 12, estWidth: 280, estHeight: 240, clampTop: true, resetOppositeAxis: true,
+    });
+    const rec = () => { if (isTdTopicSwitchOpen()) try { tdTopicSwitchPop._lastOpenRect = tdTopicSwitchPop.getBoundingClientRect(); } catch {} };
+    if (res?.native && typeof requestAnimationFrame === "function") requestAnimationFrame(rec); else rec();
+  }
+  function closeTdTopicSwitchMenu(opts = {}) {
+    if (!tdTopicSwitchPop) return;
+    const wasOpen = isTdTopicSwitchOpen();
+    if (wasOpen) {
+      tdTopicSwitchClosedAt = opts.immediate ? 0 : performance.now();
+      if (opts.immediate) { releasePopoverClosePin(tdTopicSwitchPop); tdTopicSwitchPop._skipClosePin = true; }
+      try { tdTopicSwitchPop.hidePopover?.(); } catch {}
+      finally { tdTopicSwitchPop.classList?.remove("is-open"); if (opts.immediate) { tdTopicSwitchPop._skipClosePin = false; tdTopicSwitchClosedAt = 0; releasePopoverClosePin(tdTopicSwitchPop); } }
+    }
+    tdTopicSwitchBtn?.setAttribute("aria-expanded", "false");
+    if (opts.immediate || !wasOpen) clearTdTopicSwitchInlinePos();
+    if (opts.restoreFocus) tdTopicSwitchBtn?.focus?.({ preventScroll: true });
+  }
+  function renderTdTopicSwitchMenu() {
+    if (!tdTopicSwitchList) return;
+    const data = collectNotebookTopicRows(), curRoot = __S.activeThreadRoot || "";
+    const activeList = data.shownActive.slice(), histList = data.shownInactive.slice(0, 8);
+    if (curRoot && ![...activeList, ...histList].some((r) => r?.th?.rootId === curRoot)) {
+      const curTh = resolveThread(computeReplyThreads(allKnownEntries()), curRoot, __S.activeThreadAnchor);
+      if (curTh?.rootId) activeList.unshift({ th: curTh, isClosed: false, inProgress: true, urgentTargetId: curTh.latest?.id || curTh.rootId });
+    }
+    const renderItem = (r, isHist = false) => {
+      const th = r.th || {}, isSel = !!(curRoot && th.rootId === curRoot);
+      const { dotCls, cue, cleanRowTopic, dispTitle } = notebookTopicRowVisual(r, data.routerHealthKey);
+      const focusId = r.urgentTargetId || th.latest?.id || th.rootId || "", urgentTone = r.hasBlockedWorker ? "stuck" : (r.pending ? "attn" : "");
+      return `<button type="button" class="td-topic-item${isHist ? " is-inactive" : ""}" role="option" aria-selected="${isSel ? "true" : "false"}" data-td-switch-root="${esc(th.rootId || "")}" data-td-switch-focus="${esc(focusId)}"${cleanRowTopic ? ` data-td-switch-topic="${esc(cleanRowTopic)}"` : ""}${urgentTone ? ` data-td-switch-urgent="${esc(urgentTone)}"` : ""} title="${esc(th.fullTitle || dispTitle)}"><span class="th-pop-dot${dotCls ? " " + dotCls : ""}" aria-hidden="true"></span><span class="td-topic-item-title">${esc(dispTitle)}</span><span class="td-topic-item-tail">${cue ? `<span class="td-topic-item-cue is-${cue.kind}">${esc(cue.label)}</span>` : ""}${isSel ? ICON_TD_CHECK : ""}</span></button>`;
+    };
+    const group = (label, list, isHist) => `<div class="td-topic-group" role="group" aria-label="${esc(label)}"><div class="td-topic-sec-lbl"><span>${esc(label)}</span><span class="td-topic-sec-cnt">${list.length}</span></div>${list.map((r) => renderItem(r, isHist)).join("")}</div>`;
+    const parts = [activeList.length && group(tx("drawer.switchTopicActive", "进行中话题"), activeList, false), histList.length && group(tx("drawer.switchTopicHistory", "历史话题"), histList, true)].filter(Boolean);
+    tdTopicSwitchList.innerHTML = parts.length ? parts.join('<hr class="td-topic-sep">') : `<div class="td-topic-empty" role="status">${esc(tx("drawer.switchTopicEmpty", "暂无其他话题"))}</div>`;
+  }
+  function openTdTopicSwitchMenu(focusItem = false) {
+    if (!tdTopicSwitchPop || !tdTopicSwitchBtn || isThreadTitleEditing() || !__S.activeThreadRoot) return;
+    renderTdTopicSwitchMenu();
+    tdTopicSwitchFocusOnOpen = !!focusItem;
+    releasePopoverClosePin(tdTopicSwitchPop);
+    if (typeof tdTopicSwitchPop.showPopover === "function") {
+      try { tdTopicSwitchPop.showPopover({ source: tdTopicSwitchBtn }); } catch { try { tdTopicSwitchPop.showPopover(); } catch {} }
+      return;
+    }
+    tdTopicSwitchPop.classList?.add("is-open");
+    tdTopicSwitchBtn.setAttribute("aria-expanded", "true");
+    positionTdTopicSwitchFallback();
+    if (tdTopicSwitchFocusOnOpen) { tdTopicSwitchFocusOnOpen = false; focusTdTopicSwitchItem(); }
+  }
 
   // ───────────────────────────── Topic inline rename & 409 merge confirmation
   var TOPIC_RENAME_MAX_RUNES = 40;
@@ -590,6 +652,8 @@ window.__collieRegisterThread = function(__H) {
     const editing = !!tdRenameState;
     const headEl = tdDrawer?.querySelector?.(".td-head");
     headEl?.classList?.toggle?.("is-renaming", editing);
+    if (editing) closeTdTopicSwitchMenu({ immediate: true });
+    if (tdTopicSwitchBtn) tdTopicSwitchBtn.hidden = editing;
     if (tdTitleEl) tdTitleEl.hidden = editing;
     if (tdRenameForm) tdRenameForm.hidden = !editing;
     if (tdRenameBtn) {
@@ -2294,6 +2358,7 @@ window.__collieRegisterThread = function(__H) {
       if (tdLocateRootBtn) {
         tdLocateRootBtn.hidden = !th.root?.id && !th.list[0]?.id;
       }
+      if (isTdTopicSwitchOpen()) renderTdTopicSwitchMenu();
       renderThreadWorkers(th, !!opts.force);
     }
 
@@ -2996,9 +3061,8 @@ window.__collieRegisterThread = function(__H) {
     if (opts.focusInput !== false && !opts.restoring && shouldAutoFocusInput()) {
       focusThreadDrawerInput();
     }
-    const closingWideNotes = desktopMode && __S.notesOpen && isWideNotesViewport();
     if (!closingNotesOverlay) {
-      syncNotebookVisibility({ immediate: wasAnyDrawer || !!opts.immediate || closingWideNotes, deferShift: !hadThread && !opts.immediate && desktopMode, sideW: preSideW });
+      syncNotebookVisibility({ immediate: wasAnyDrawer || !!opts.immediate, deferShift: !hadThread && !opts.immediate && desktopMode, sideW: preSideW, fromDrawer: true });
     }
     if (tdWorkersEl && !tdWorkersEl.hidden) tdWorkersEl._syncScrollFade?.();
     const snapTopicScroll = switched || !hadThread || !desktopMode || willDesktopGlide || !!opts.immediate;
@@ -3311,6 +3375,7 @@ window.__collieRegisterThread = function(__H) {
     tdFocusSeq++;
     tdSmoothScrolling = false;
     if (tdRenameState) cancelThreadTitleRename({ skipSync: true });
+    closeTdTopicSwitchMenu({ immediate: true });
     hideTopicMergeBar("drawer");
     __S.activeThreadRoot = null;
     __S.activeThreadAnchor = "";
@@ -3361,7 +3426,7 @@ window.__collieRegisterThread = function(__H) {
     syncThreadWideUI();
     if (!switching) syncDrawerBackButtons();
     if (!switching) ensureDockedSidebarInteractive();
-    if (!switching) syncNotebookVisibility({ immediate: !!opts.immediate, deferShift: desktopCloseAnim, fromDrawerClose: desktopCloseAnim, sideW: preSideW });
+    if (!switching) syncNotebookVisibility({ immediate: !!opts.immediate, deferShift: desktopCloseAnim, fromDrawerClose: desktopCloseAnim, fromDrawer: true, sideW: preSideW });
     tdDrawer.setAttribute("aria-hidden", "true");
     clearTimeout(tdHideTimer);
     tdHideTimer = 0;
@@ -3480,8 +3545,10 @@ window.__collieRegisterThread = function(__H) {
       lastThreadResizeW = innerWidth;
       if (!wChanged) return;
       finishDrawerGlide(true);
-      if (__S.activeThreadRoot) applyThreadWidth();
-      else syncThreadWideUI();
+      if (__S.activeThreadRoot) {
+        applyThreadWidth();
+        if (isTdTopicSwitchOpen()) positionTdTopicSwitchFallback();
+      } else syncThreadWideUI();
     }, { passive: true });
     tdCloseBtn?.addEventListener("click", () => closeThreadDrawer({ dismissAll: true }));
     tdScrim?.addEventListener("click", () => closeThreadDrawer({ dismissAll: true }));
@@ -3499,18 +3566,54 @@ window.__collieRegisterThread = function(__H) {
     tdRenameBtn?.addEventListener("click", (e) => {
       e.preventDefault();
       e.stopPropagation();
+      closeTdTopicSwitchMenu({ immediate: true });
       startThreadTitleRename();
     });
-    const triggerDrawerTitleRename = (e) => {
-      if (isThreadTitleEditing()) return;
-      if (!tdTitleEl.classList?.contains?.("is-renameable")) return;
-      const sel = typeof window.getSelection === "function" ? window.getSelection() : null;
-      if (sel && !sel.isCollapsed && String(sel).trim().length > 0) return;
-      e.preventDefault();
-      startThreadTitleRename();
-    };
-    tdTitleEl?.addEventListener("click", triggerDrawerTitleRename);
-    tdTitleEl?.addEventListener("dblclick", triggerDrawerTitleRename);
+    if (tdTopicSwitchBtn && tdTopicSwitchPop) {
+      tdTopicSwitchBtn.addEventListener("pointerdown", () => { tdSwitchSkipClick = typeof tdTopicSwitchPop.showPopover === "function" && isTdTopicSwitchOpen(); });
+      tdTopicSwitchBtn.addEventListener("click", (e) => {
+        if (isThreadTitleEditing()) return;
+        e.preventDefault(); e.stopPropagation();
+        const skip = tdSwitchSkipClick; tdSwitchSkipClick = false;
+        (skip || isTdTopicSwitchOpen()) ? closeTdTopicSwitchMenu() : openTdTopicSwitchMenu(false);
+      });
+      tdTopicSwitchBtn.addEventListener("keydown", (e) => {
+        if (e.key !== "ArrowDown" || isThreadTitleEditing()) return;
+        e.preventDefault();
+        isTdTopicSwitchOpen() ? focusTdTopicSwitchItem() : openTdTopicSwitchMenu(true);
+      });
+      tdTopicSwitchPop.addEventListener("toggle", (ev) => {
+        const open = ev.newState === "open";
+        tdTopicSwitchBtn.setAttribute("aria-expanded", open ? "true" : "false");
+        if (open) { releasePopoverClosePin(tdTopicSwitchPop); positionTdTopicSwitchFallback(); if (tdTopicSwitchFocusOnOpen) { tdTopicSwitchFocusOnOpen = false; focusTdTopicSwitchItem(); } }
+        else { tdTopicSwitchFocusOnOpen = false; tdTopicSwitchClosedAt = performance.now(); if (tdDrawer.hidden || !__S.activeThreadRoot) releasePopoverClosePin(tdTopicSwitchPop); else pinPopoverForClose(tdTopicSwitchPop); clearTdTopicSwitchInlinePos(); }
+      });
+      tdTopicSwitchPop.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeTdTopicSwitchMenu({ restoreFocus: true }); return; }
+        if (e.key === "Tab") { closeTdTopicSwitchMenu(); return; }
+        if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) return;
+        const items = [...(tdTopicSwitchList?.querySelectorAll?.(".td-topic-item") || [])].filter((el) => !el.disabled);
+        if (!items.length) return;
+        const cur = items.indexOf(document.activeElement);
+        const next = e.key === "Home" ? 0 : e.key === "End" ? items.length - 1 : cur < 0 ? (e.key === "ArrowUp" ? items.length - 1 : 0) : (cur + (e.key === "ArrowUp" ? -1 : 1) + items.length) % items.length;
+        e.preventDefault(); items[next]?.focus?.({ preventScroll: true });
+      });
+      tdTopicSwitchList?.addEventListener("click", (e) => {
+        const item = e.target?.closest?.(".td-topic-item");
+        if (!item) return;
+        e.preventDefault(); e.stopPropagation();
+        const { tdSwitchRoot: rootId = "", tdSwitchFocus: focusId = "", tdSwitchTopic: topic = "", tdSwitchUrgent: urgentTone = "" } = item.dataset;
+        closeTdTopicSwitchMenu({ immediate: true });
+        if (rootId && rootId === __S.activeThreadRoot) return;
+        if (!rootId && topic) { openPinnedFallbackTopic(topic); return; }
+        if (rootId) openThreadDrawer(rootId, focusId || rootId, focusId || rootId, { focusInput: false, ...(urgentTone ? { urgentTone } : {}), ...(topic ? { fallbackTopic: topic } : {}) });
+      });
+      document.addEventListener("pointerdown", (e) => {
+        if (typeof tdTopicSwitchPop.showPopover === "function" || !isTdTopicSwitchOpen()) return;
+        if (e.target && (tdTopicSwitchPop.contains?.(e.target) || tdTopicSwitchBtn.contains?.(e.target))) return;
+        closeTdTopicSwitchMenu();
+      });
+    }
     if (tdRenameForm && tdTitleInput) {
       let tdComposing = false;
       tdTitleInput.addEventListener("compositionstart", () => { tdComposing = true; });
@@ -3910,6 +4013,12 @@ window.__collieRegisterThread = function(__H) {
       const workerOpen = !!(typeof __S.activeWorkerKey !== "undefined" && __S.activeWorkerKey && !$("#worker-drawer")?.hidden);
       const fileOpen = !!$("#app")?.classList?.contains?.("has-file");
       if (workerOpen || fileOpen) return;
+      if (!isThreadTitleEditing() && (isTdTopicSwitchOpen() || (tdTopicSwitchClosedAt > 0 && (performance.now() - tdTopicSwitchClosedAt) < 100))) {
+        e.preventDefault();
+        if (isTdTopicSwitchOpen()) closeTdTopicSwitchMenu({ restoreFocus: true });
+        else tdTopicSwitchBtn?.focus?.({ preventScroll: true });
+        return;
+      }
       if (topicMergePending) {
         e.preventDefault();
         dismissTopicMergeBar({ restoreFocus: true });

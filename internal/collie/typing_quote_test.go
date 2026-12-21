@@ -973,6 +973,8 @@ const mkEntry = (n, role, text, extra = {}) => ({
   assert.equal(wk.hidden, true, "#super-working hides immediately (0ms) when Collie replies");
 
   // ── 5) Desktop topic drawer widen / restore toggle (#td-widen) with --thread-w sunk onto #thread-drawer (never <html>) ──
+  // Close auto-opened left-slot Notebook so left sidebar restores to expanded 260px for 50:50 split assertions.
+  getEl("#np-close").dispatch("click");
   const tdWiden = getEl("#td-widen");
   const tdDrawerEl = getEl("#thread-drawer");
   const appEl = getEl("#app");

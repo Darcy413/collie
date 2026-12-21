@@ -7,6 +7,8 @@
   let threadWide = drawerWide;
   let sidePaneOverlay = "";
   let notesOpen = false;
+  let sidebarAutoCollapsedByNotes = false;
+  var _onSideExpandCloseNotebook = null;
   let _lastFileW = 0;
   let activeWorkerKey = null; // "" | workerName | paneId when #worker-drawer is open
   let wdPaneId = "";
@@ -32,6 +34,7 @@
   const SIDE_RAIL_W = 54;
   const NOTES_WIDE_MIN = 1280;
   const NOTES_WIDE_MQ = "(min-width: 1280px) and (hover: hover) and (pointer: fine)";
+  const NOTES_DOCK_FOOTPRINT = 272;
   const expandedSideW = () => Math.max(268, Math.min(300, 108 + innerWidth * 0.16));
   const isOverlaySidebarViewport = () => {
     if (typeof matchMedia === "function" && matchMedia("(min-width: 1px)").matches) {
@@ -590,14 +593,15 @@
       const gutter = typeof overrideGutter === "number" ? overrideGutter : scrollerGutterW(sc);
       const colW = currentColW();
       const openMainW = Math.max(320, canvas - (prevOpenW || _lastDrawerW || 0));
-      const fromM = threadMetrics(openMainW, colW, gutter);
+      const dock = (view === "collie" && $("#v-collie")?.classList?.contains("has-notes") && isWideNotesViewport()) ? NOTES_DOCK_FOOTPRINT : 0;
+      const fromM = threadMetrics(Math.max(240, openMainW - dock), colW, gutter);
       const fullM = threadMetrics(canvas, colW, gutter);
-      const fromC = composerMetrics(openMainW, colW);
+      const fromC = composerMetrics(Math.max(240, openMainW - dock), colW);
       const fullC = composerMetrics(canvas, colW);
       return {
-        thread: fromM.padLeft - fullM.padLeft,
-        comp: fromC.padLeft - fullC.padLeft,
-        compCenter: (openMainW - canvas) / 2,
+        thread: (dock + fromM.padLeft) - fullM.padLeft,
+        comp: (dock + fromC.padLeft) - fullC.padLeft,
+        compCenter: (dock + (openMainW - dock) / 2) - (canvas / 2),
         fromMidGlide: false,
       };
     }
@@ -920,30 +924,34 @@
       if (drawerEl?.style) drawerEl.style.width = Math.round(toW) + "px";
       if (view === "collie" && typeof syncCollieTopThreadClearance === "function") syncCollieTopThreadClearance(toW);
       const targetMainW = Math.max(320, canvas - toW);
+      const dock = (view === "collie" && colEl?.classList?.contains("has-notes") && isWideNotesViewport()) ? NOTES_DOCK_FOOTPRINT : 0;
+      const availCanvas = Math.max(240, canvas - dock);
       const startT = threadMetrics(canvas, colW, gutter);
-      const targetT = threadMetrics(targetMainW, colW, gutter);
+      const targetT = threadMetrics(Math.max(240, targetMainW - dock), colW, gutter);
       const startC = composerMetrics(canvas, colW);
-      const targetC = composerMetrics(targetMainW, colW);
+      const targetC = composerMetrics(Math.max(240, targetMainW - dock), colW);
       const colWidthShrank = targetT.effColW < startT.effColW - 0.5;
       const needCap = colWidthShrank || targetC.effCompW < startC.effCompW - 0.5;
       threadWidthChanged = colWidthShrank;
       if (needCap) {
         applyColCap(targetT.effColW, targetC.effCompW);
-        const capT = threadMetrics(canvas, targetT.effColW, gutter);
-        const capCPadLeft = (canvas - targetC.effCompW) / 2;
-        basePadLeft = capT.padLeft - startT.padLeft;
+        const capTPadLeft = dock + threadMetrics(availCanvas, targetT.effColW, gutter).padLeft;
+        const capCPadLeft = dock + (availCanvas - targetC.effCompW) / 2;
+        basePadLeft = capTPadLeft - startT.padLeft;
         baseCompPadLeft = capCPadLeft - startC.padLeft;
-        chatFrom = (startT.padLeft + startThreadOff) - capT.padLeft;
-        chatTo = targetT.padLeft - capT.padLeft;
+        chatFrom = (startT.padLeft + startThreadOff) - capTPadLeft;
+        chatTo = (dock + targetT.padLeft) - capTPadLeft;
         compFrom = (startC.padLeft + startCompOff) - capCPadLeft;
-        compTo = targetC.padLeft - capCPadLeft;
+        compTo = (dock + targetC.padLeft) - capCPadLeft;
       } else {
         basePadLeft = 0;
         baseCompPadLeft = 0;
-        chatFrom = startThreadOff;
-        chatTo = targetT.padLeft - startT.padLeft;
-        compFrom = startCompOff;
-        compTo = targetC.padLeft - startC.padLeft;
+        const baseTPadLeft = dock ? (dock + threadMetrics(availCanvas, colW, gutter).padLeft) : startT.padLeft;
+        const baseCPadLeft = dock ? (dock + composerMetrics(availCanvas, colW).padLeft) : startC.padLeft;
+        chatFrom = (startT.padLeft + startThreadOff) - baseTPadLeft;
+        chatTo = (dock + targetT.padLeft) - baseTPadLeft;
+        compFrom = (startC.padLeft + startCompOff) - baseCPadLeft;
+        compTo = (dock + targetC.padLeft) - baseCPadLeft;
       }
       drawerFrom = toW;
       drawerTo = 0;
@@ -1200,7 +1208,7 @@
     return drawerReturnStack.length ? drawerReturnStack[drawerReturnStack.length - 1] : null;
   }
   function captureNotesReturnTo() {
-    if (!notesOpen) return null;
+    if (!notesOpen || isWideNotesViewport()) return null;
     return {
       kind: "notes",
       tab: normalizeNotesTab(sidePaneActiveMode),
@@ -1296,7 +1304,8 @@
         continue;
       }
       if (kind === "file") btn.classList?.remove("is-file-nav");
-      const show = !!(meta && activeKind === kind && meta.kind !== kind);
+      const redundantNotesBack = meta?.kind === "notes" && notesOpen && isWideNotesViewport();
+      const show = !!(meta && !redundantNotesBack && activeKind === kind && meta.kind !== kind);
       if (btn.hidden !== !show) btn.hidden = !show;
       btn.parentElement?.classList?.toggle("has-back", show);
       if (show) {
@@ -2026,7 +2035,7 @@
     syncFileWidenUI();
     syncDrawerBackButtons();
     if (!closingNotesOverlay) {
-      syncNotebookVisibility({ immediate: wasAnyDrawer || !!opts.immediate, deferShift: !hadFile && desktopMode, sideW: preSideW });
+      syncNotebookVisibility({ immediate: wasAnyDrawer || !!opts.immediate, deferShift: !hadFile && desktopMode, sideW: preSideW, fromDrawer: true });
     }
     let glided = false;
     if (mobileSwap && !hadFile) {
@@ -2122,7 +2131,7 @@
     if (!switching) syncDrawerBackButtons();
     if (!switching) ensureDockedSidebarInteractive();
     pane?.setAttribute?.("aria-hidden", "true");
-    if (!switching) syncNotebookVisibility({ immediate: !!opts.immediate, deferShift: desktopCloseAnim, fromDrawerClose: desktopCloseAnim, sideW: preSideW });
+    if (!switching) syncNotebookVisibility({ immediate: !!opts.immediate, deferShift: desktopCloseAnim, fromDrawerClose: desktopCloseAnim, fromDrawer: true, sideW: preSideW });
     let userScrolled = false;
     const onUserScroll = () => { if (performance.now() >= programmaticScrollUntil) userScrolled = true; };
     if (sc && lockSnap) sc.addEventListener("scroll", onUserScroll, { passive: true });
@@ -2871,8 +2880,9 @@
       area.addEventListener("touchcancel", () => finishTouch(true), { passive: true });
     }
 
-    // 3) Right-sliding touch drawers (761-1000px + pointer: coarse): horizontal right-swipe dismiss (pure translate3d(dx, 0, 0)).
+    // 3) Side-sliding touch drawers (761-1000px + pointer: coarse): horizontal swipe dismiss (pure translate3d(dx, 0, 0)).
     const allowRightSwipe = opt.allowRightSwipe !== undefined ? !!opt.allowRightSwipe : (!isDialog && !opt.isSheetMode);
+    const swipeDir = opt.edge === "left" ? -1 : 1;
     if (allowRightSwipe) {
       const isRightSwipeMode = () => isOverlaySidebarViewport() && isCoarsePrimary();
       let rState = "idle"; // "idle" | "armed" | "dragging" | "rejected"
@@ -2899,7 +2909,7 @@
             scrimEl.classList.add("is-dragging");
           }
         }
-        drawerEl.style.transform = `translate3d(${offset}px, 0, 0)`;
+        drawerEl.style.transform = `translate3d(${offset * swipeDir}px, 0, 0)`;
         const ratio = Math.min(1, offset / rFadeDist);
         const alpha = Math.max(0, 1 - ratio);
         if (scrimEl) scrimEl.style.opacity = String(alpha);
@@ -3005,7 +3015,7 @@
         }
         const t = e.touches[0];
         const cx = t.clientX, cy = t.clientY;
-        const dx = cx - rStartX, dy = cy - rStartY;
+        const dx = (cx - rStartX) * swipeDir, dy = cy - rStartY;
         const absDx = Math.abs(dx), absDy = Math.abs(dy);
         const now = performance.now();
         if (rState === "armed") {
@@ -3027,20 +3037,20 @@
           if (dx < 8) return;
           rState = "dragging";
           rTrackedHScrollers = [];
-          rOriginX = rStartX + 8;
+          rOriginX = rStartX + 8 * swipeDir;
           rLastX = cx;
-          rVel.reset(rOriginX, rStartT);
-          rVel.sample(cx, now);
+          rVel.reset(rOriginX * swipeDir, rStartT);
+          rVel.sample(cx * swipeDir, now);
           e._collieSheetPullClaimed = true;
-          rPendingDx = Math.max(0, cx - rOriginX);
+          rPendingDx = Math.max(0, (cx - rOriginX) * swipeDir);
           scheduleRFrame();
           return;
         }
         if (e.cancelable) e.preventDefault();
         e._collieSheetPullClaimed = true;
         rLastX = cx;
-        rVel.sample(cx, now);
-        rPendingDx = Math.max(0, cx - rOriginX);
+        rVel.sample(cx * swipeDir, now);
+        rPendingDx = Math.max(0, (cx - rOriginX) * swipeDir);
         scheduleRFrame();
       }, { passive: false });
       const finishRightTouch = (cancelled) => {
@@ -3050,7 +3060,7 @@
           return;
         }
         const wasDragging = rState === "dragging";
-        const moved = Math.max(0, rLastX - rOriginX);
+        const moved = Math.max(0, (rLastX - rOriginX) * swipeDir);
         const now = performance.now();
         const vx = wasDragging ? rVel.release(moved, rStartT, now) : 0;
         const shouldClose = wasDragging && !cancelled && (moved >= rThreshold || (moved > 36 && vx > 0.45));
@@ -3203,8 +3213,9 @@
       }
     }
     const wdDr = $("#worker-drawer");
-    for (const wdPop of [$("#wd-more-menu"), $("#wd-topic-menu")]) {
-      if (wdDr?.hidden && wdPop && (wdPop.matches?.(":popover-open") || wdPop.classList?.contains("is-open"))) {
+    const stalePops = [...(wdDr?.hidden ? [$("#wd-more-menu"), $("#wd-topic-menu")] : []), ...($("#thread-drawer")?.hidden ? [$("#td-topic-switch-pop")] : [])];
+    for (const wdPop of stalePops) {
+      if (wdPop && (wdPop.matches?.(":popover-open") || wdPop.classList?.contains("is-open"))) {
         try {
           releasePopoverClosePin(wdPop);
           wdPop._skipClosePin = true;
@@ -3275,6 +3286,12 @@
     if (isOverlaySidebarViewport() && !opts.skipPersist) {
       setSideOverlayOpen(!want, opts);
       return;
+    }
+    if (!want && !opts.fromNotebook) {
+      sidebarAutoCollapsedByNotes = false;
+      if (!isOverlaySidebarViewport() && notesOpen && typeof _onSideExpandCloseNotebook === "function") {
+        _onSideExpandCloseNotebook();
+      }
     }
     const prevCollapsed = appEl.classList.contains("side-collapsed");
     sideCollapsed = want;
@@ -3668,7 +3685,7 @@
   });
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && sideOverlayOpen && !e.isComposing && e.keyCode !== 229) {
-      const pop = [$("#quota-popover"), $("#wd-more-menu"), $("#wd-topic-menu")].some((el) => { try { return el?.matches?.(":popover-open") || el?.classList?.contains?.("is-open"); } catch { return false; } });
+      const pop = [$("#quota-popover"), $("#wd-more-menu"), $("#wd-topic-menu"), $("#td-topic-switch-pop")].some((el) => { try { return el?.matches?.(":popover-open") || el?.classList?.contains?.("is-open"); } catch { return false; } });
       if (superSearchOpen || document.querySelector("dialog[open]") || pickOpen || dirCtx || pop) return;
       e.preventDefault(); e.stopImmediatePropagation?.();
       DrawerShell.setSidebarOverlay(false, { restoreFocus: true });

@@ -3093,7 +3093,7 @@
     syncWorkerWidenUI();
     syncDrawerBackButtons();
     if (!closingNotesOverlay) {
-      syncNotebookVisibility({ immediate: wasAnyDrawer, deferShift: !hadWorker && desktopMode, sideW: preSideW });
+      syncNotebookVisibility({ immediate: wasAnyDrawer, deferShift: !hadWorker && desktopMode, sideW: preSideW, fromDrawer: true });
     }
     wdDrawer._onDesktopGlideSettled = null;
     const onWdOpenPostGlide = () => {
@@ -3269,7 +3269,7 @@
     if (!switching) ensureDockedSidebarInteractive();
     if (!switching && sideRenderedOnce) renderSide();
     else syncSideActive({ skipBadge: true });
-    if (!switching) syncNotebookVisibility({ immediate: !!opts.immediate, deferShift: desktopCloseAnim, fromDrawerClose: desktopCloseAnim, sideW: preSideW });
+    if (!switching) syncNotebookVisibility({ immediate: !!opts.immediate, deferShift: desktopCloseAnim, fromDrawerClose: desktopCloseAnim, fromDrawer: true, sideW: preSideW });
     wdDrawer.setAttribute("aria-hidden", "true");
     syncQuotaContext();
     clearTimeout(wdHideTimer);

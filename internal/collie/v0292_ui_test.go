@@ -615,11 +615,10 @@ T.syncNotebookVisibility();
 assert.equal(getEl("#notes-pane").classList.contains("is-hidden"), false, "notebook must default open at >= 1281px");
 assert.equal(getEl("#notes-pane").classList.contains("is-expanded"), false, "notebook must start in compact mode on wide desktop");
 assert.equal(getEl("#notes-pane").getAttribute("data-side-mode"), "threads", "notebook defaults to 话题 tab");
-assert.equal(getEl("#np-threads-more").hidden, false);
-assert.equal(getEl("#np-threads-more").textContent, "+1");
+assert.equal(getEl("#np-threads-more").hidden, true, "active topics scroll directly in .np-th-active-scroll without +N fold");
 assert.equal(getEl("#np-files-more").textContent, "+1");
 assert.equal(getEl("#np-timers-more").textContent, "+1");
-assert.ok(getEl("#collie-threads-list").innerHTML.includes("np-fold-more") && getEl("#collie-threads-list").innerHTML.includes("任务 4"), "overflow fused tasks live inside stable .np-fold-more wrapper");
+assert.ok(getEl("#collie-threads-list").innerHTML.includes("np-th-active-scroll") && getEl("#collie-threads-list").innerHTML.includes("任务 4"), "active topics render directly inside height-capped .np-th-active-scroll");
 assert.ok(getEl("#np-files-list").innerHTML.includes("np-fold-more") && getEl("#np-files-list").innerHTML.includes("笔记 C"), "overflow artifacts live inside stable .np-fold-more wrapper");
 assert.ok(getEl("#np-timers-list").innerHTML.includes("np-fold-more") && getEl("#np-timers-list").innerHTML.includes("定时 2"), "overflow timers live inside stable .np-fold-more wrapper");
 T.setNotesExpanded(true);
@@ -635,16 +634,17 @@ ctx.innerWidth = 1279;
 T.syncNotebookVisibility();
 assert.equal(getEl("#notes-pane").classList.contains("is-hidden"), true, "notebook must auto-yield at <= 1279px");
 
-// Auto-yield when file drawer opens at 1440px, restore on close
+// Left-docked notebook coexists with file drawer at 1440px (3-column layout, sidebar auto-collapsed to 54px rail)
 ctx.innerWidth = 1440;
 T.syncNotebookVisibility();
 assert.equal(getEl("#notes-pane").classList.contains("is-hidden"), false);
+assert.equal(getEl("#app").classList.contains("side-collapsed"), true, "opening wide notebook auto-collapses left sidebar to 54px rail");
 getEl("#app").classList.add("has-file");
 T.syncNotebookVisibility();
-assert.equal(getEl("#notes-pane").classList.contains("is-hidden"), true, "notebook must yield when file drawer opens");
+assert.equal(getEl("#notes-pane").classList.contains("is-hidden"), false, "left-docked notebook coexists with file drawer at 1440px");
 getEl("#app").classList.remove("has-file");
 T.syncNotebookVisibility();
-assert.equal(getEl("#notes-pane").classList.contains("is-hidden"), false, "notebook must restore when file drawer closes");
+assert.equal(getEl("#notes-pane").classList.contains("is-hidden"), false, "notebook stays open when file drawer closes");
 
 // 2e) Decision card: pure option click sends pick=true without creating user bubble; renders collapsible receipt
 (async () => {

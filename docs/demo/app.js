@@ -1837,6 +1837,7 @@
   guardPopoverClosePin($("#peer-action-popover"));
   guardPopoverClosePin($("#wd-more-menu"));
   guardPopoverClosePin($("#wd-topic-menu"));
+  guardPopoverClosePin($("#td-topic-switch-pop"));
   function syncOverlayLayer(pop, back, { showPop, showBack, host }) {
     const targetHost = host || document.body;
     if (showPop) {
@@ -51914,6 +51915,8 @@
   let threadWide = drawerWide;
   let sidePaneOverlay = "";
   let notesOpen = false;
+  let sidebarAutoCollapsedByNotes = false;
+  var _onSideExpandCloseNotebook = null;
   let _lastFileW = 0;
   let activeWorkerKey = null; // "" | workerName | paneId when #worker-drawer is open
   let wdPaneId = "";
@@ -51939,6 +51942,7 @@
   const SIDE_RAIL_W = 54;
   const NOTES_WIDE_MIN = 1280;
   const NOTES_WIDE_MQ = "(min-width: 1280px) and (hover: hover) and (pointer: fine)";
+  const NOTES_DOCK_FOOTPRINT = 272;
   const expandedSideW = () => Math.max(268, Math.min(300, 108 + innerWidth * 0.16));
   const isOverlaySidebarViewport = () => {
     if (typeof matchMedia === "function" && matchMedia("(min-width: 1px)").matches) {
@@ -52497,14 +52501,15 @@
       const gutter = typeof overrideGutter === "number" ? overrideGutter : scrollerGutterW(sc);
       const colW = currentColW();
       const openMainW = Math.max(320, canvas - (prevOpenW || _lastDrawerW || 0));
-      const fromM = threadMetrics(openMainW, colW, gutter);
+      const dock = (view === "collie" && $("#v-collie")?.classList?.contains("has-notes") && isWideNotesViewport()) ? NOTES_DOCK_FOOTPRINT : 0;
+      const fromM = threadMetrics(Math.max(240, openMainW - dock), colW, gutter);
       const fullM = threadMetrics(canvas, colW, gutter);
-      const fromC = composerMetrics(openMainW, colW);
+      const fromC = composerMetrics(Math.max(240, openMainW - dock), colW);
       const fullC = composerMetrics(canvas, colW);
       return {
-        thread: fromM.padLeft - fullM.padLeft,
-        comp: fromC.padLeft - fullC.padLeft,
-        compCenter: (openMainW - canvas) / 2,
+        thread: (dock + fromM.padLeft) - fullM.padLeft,
+        comp: (dock + fromC.padLeft) - fullC.padLeft,
+        compCenter: (dock + (openMainW - dock) / 2) - (canvas / 2),
         fromMidGlide: false,
       };
     }
@@ -52827,30 +52832,34 @@
       if (drawerEl?.style) drawerEl.style.width = Math.round(toW) + "px";
       if (view === "collie" && typeof syncCollieTopThreadClearance === "function") syncCollieTopThreadClearance(toW);
       const targetMainW = Math.max(320, canvas - toW);
+      const dock = (view === "collie" && colEl?.classList?.contains("has-notes") && isWideNotesViewport()) ? NOTES_DOCK_FOOTPRINT : 0;
+      const availCanvas = Math.max(240, canvas - dock);
       const startT = threadMetrics(canvas, colW, gutter);
-      const targetT = threadMetrics(targetMainW, colW, gutter);
+      const targetT = threadMetrics(Math.max(240, targetMainW - dock), colW, gutter);
       const startC = composerMetrics(canvas, colW);
-      const targetC = composerMetrics(targetMainW, colW);
+      const targetC = composerMetrics(Math.max(240, targetMainW - dock), colW);
       const colWidthShrank = targetT.effColW < startT.effColW - 0.5;
       const needCap = colWidthShrank || targetC.effCompW < startC.effCompW - 0.5;
       threadWidthChanged = colWidthShrank;
       if (needCap) {
         applyColCap(targetT.effColW, targetC.effCompW);
-        const capT = threadMetrics(canvas, targetT.effColW, gutter);
-        const capCPadLeft = (canvas - targetC.effCompW) / 2;
-        basePadLeft = capT.padLeft - startT.padLeft;
+        const capTPadLeft = dock + threadMetrics(availCanvas, targetT.effColW, gutter).padLeft;
+        const capCPadLeft = dock + (availCanvas - targetC.effCompW) / 2;
+        basePadLeft = capTPadLeft - startT.padLeft;
         baseCompPadLeft = capCPadLeft - startC.padLeft;
-        chatFrom = (startT.padLeft + startThreadOff) - capT.padLeft;
-        chatTo = targetT.padLeft - capT.padLeft;
+        chatFrom = (startT.padLeft + startThreadOff) - capTPadLeft;
+        chatTo = (dock + targetT.padLeft) - capTPadLeft;
         compFrom = (startC.padLeft + startCompOff) - capCPadLeft;
-        compTo = targetC.padLeft - capCPadLeft;
+        compTo = (dock + targetC.padLeft) - capCPadLeft;
       } else {
         basePadLeft = 0;
         baseCompPadLeft = 0;
-        chatFrom = startThreadOff;
-        chatTo = targetT.padLeft - startT.padLeft;
-        compFrom = startCompOff;
-        compTo = targetC.padLeft - startC.padLeft;
+        const baseTPadLeft = dock ? (dock + threadMetrics(availCanvas, colW, gutter).padLeft) : startT.padLeft;
+        const baseCPadLeft = dock ? (dock + composerMetrics(availCanvas, colW).padLeft) : startC.padLeft;
+        chatFrom = (startT.padLeft + startThreadOff) - baseTPadLeft;
+        chatTo = (dock + targetT.padLeft) - baseTPadLeft;
+        compFrom = (startC.padLeft + startCompOff) - baseCPadLeft;
+        compTo = (dock + targetC.padLeft) - baseCPadLeft;
       }
       drawerFrom = toW;
       drawerTo = 0;
@@ -53107,7 +53116,7 @@
     return drawerReturnStack.length ? drawerReturnStack[drawerReturnStack.length - 1] : null;
   }
   function captureNotesReturnTo() {
-    if (!notesOpen) return null;
+    if (!notesOpen || isWideNotesViewport()) return null;
     return {
       kind: "notes",
       tab: normalizeNotesTab(sidePaneActiveMode),
@@ -53203,7 +53212,8 @@
         continue;
       }
       if (kind === "file") btn.classList?.remove("is-file-nav");
-      const show = !!(meta && activeKind === kind && meta.kind !== kind);
+      const redundantNotesBack = meta?.kind === "notes" && notesOpen && isWideNotesViewport();
+      const show = !!(meta && !redundantNotesBack && activeKind === kind && meta.kind !== kind);
       if (btn.hidden !== !show) btn.hidden = !show;
       btn.parentElement?.classList?.toggle("has-back", show);
       if (show) {
@@ -53933,7 +53943,7 @@
     syncFileWidenUI();
     syncDrawerBackButtons();
     if (!closingNotesOverlay) {
-      syncNotebookVisibility({ immediate: wasAnyDrawer || !!opts.immediate, deferShift: !hadFile && desktopMode, sideW: preSideW });
+      syncNotebookVisibility({ immediate: wasAnyDrawer || !!opts.immediate, deferShift: !hadFile && desktopMode, sideW: preSideW, fromDrawer: true });
     }
     let glided = false;
     if (mobileSwap && !hadFile) {
@@ -54029,7 +54039,7 @@
     if (!switching) syncDrawerBackButtons();
     if (!switching) ensureDockedSidebarInteractive();
     pane?.setAttribute?.("aria-hidden", "true");
-    if (!switching) syncNotebookVisibility({ immediate: !!opts.immediate, deferShift: desktopCloseAnim, fromDrawerClose: desktopCloseAnim, sideW: preSideW });
+    if (!switching) syncNotebookVisibility({ immediate: !!opts.immediate, deferShift: desktopCloseAnim, fromDrawerClose: desktopCloseAnim, fromDrawer: true, sideW: preSideW });
     let userScrolled = false;
     const onUserScroll = () => { if (performance.now() >= programmaticScrollUntil) userScrolled = true; };
     if (sc && lockSnap) sc.addEventListener("scroll", onUserScroll, { passive: true });
@@ -54778,8 +54788,9 @@
       area.addEventListener("touchcancel", () => finishTouch(true), { passive: true });
     }
 
-    // 3) Right-sliding touch drawers (761-1000px + pointer: coarse): horizontal right-swipe dismiss (pure translate3d(dx, 0, 0)).
+    // 3) Side-sliding touch drawers (761-1000px + pointer: coarse): horizontal swipe dismiss (pure translate3d(dx, 0, 0)).
     const allowRightSwipe = opt.allowRightSwipe !== undefined ? !!opt.allowRightSwipe : (!isDialog && !opt.isSheetMode);
+    const swipeDir = opt.edge === "left" ? -1 : 1;
     if (allowRightSwipe) {
       const isRightSwipeMode = () => isOverlaySidebarViewport() && isCoarsePrimary();
       let rState = "idle"; // "idle" | "armed" | "dragging" | "rejected"
@@ -54806,7 +54817,7 @@
             scrimEl.classList.add("is-dragging");
           }
         }
-        drawerEl.style.transform = `translate3d(${offset}px, 0, 0)`;
+        drawerEl.style.transform = `translate3d(${offset * swipeDir}px, 0, 0)`;
         const ratio = Math.min(1, offset / rFadeDist);
         const alpha = Math.max(0, 1 - ratio);
         if (scrimEl) scrimEl.style.opacity = String(alpha);
@@ -54912,7 +54923,7 @@
         }
         const t = e.touches[0];
         const cx = t.clientX, cy = t.clientY;
-        const dx = cx - rStartX, dy = cy - rStartY;
+        const dx = (cx - rStartX) * swipeDir, dy = cy - rStartY;
         const absDx = Math.abs(dx), absDy = Math.abs(dy);
         const now = performance.now();
         if (rState === "armed") {
@@ -54934,20 +54945,20 @@
           if (dx < 8) return;
           rState = "dragging";
           rTrackedHScrollers = [];
-          rOriginX = rStartX + 8;
+          rOriginX = rStartX + 8 * swipeDir;
           rLastX = cx;
-          rVel.reset(rOriginX, rStartT);
-          rVel.sample(cx, now);
+          rVel.reset(rOriginX * swipeDir, rStartT);
+          rVel.sample(cx * swipeDir, now);
           e._collieSheetPullClaimed = true;
-          rPendingDx = Math.max(0, cx - rOriginX);
+          rPendingDx = Math.max(0, (cx - rOriginX) * swipeDir);
           scheduleRFrame();
           return;
         }
         if (e.cancelable) e.preventDefault();
         e._collieSheetPullClaimed = true;
         rLastX = cx;
-        rVel.sample(cx, now);
-        rPendingDx = Math.max(0, cx - rOriginX);
+        rVel.sample(cx * swipeDir, now);
+        rPendingDx = Math.max(0, (cx - rOriginX) * swipeDir);
         scheduleRFrame();
       }, { passive: false });
       const finishRightTouch = (cancelled) => {
@@ -54957,7 +54968,7 @@
           return;
         }
         const wasDragging = rState === "dragging";
-        const moved = Math.max(0, rLastX - rOriginX);
+        const moved = Math.max(0, (rLastX - rOriginX) * swipeDir);
         const now = performance.now();
         const vx = wasDragging ? rVel.release(moved, rStartT, now) : 0;
         const shouldClose = wasDragging && !cancelled && (moved >= rThreshold || (moved > 36 && vx > 0.45));
@@ -55110,8 +55121,9 @@
       }
     }
     const wdDr = $("#worker-drawer");
-    for (const wdPop of [$("#wd-more-menu"), $("#wd-topic-menu")]) {
-      if (wdDr?.hidden && wdPop && (wdPop.matches?.(":popover-open") || wdPop.classList?.contains("is-open"))) {
+    const stalePops = [...(wdDr?.hidden ? [$("#wd-more-menu"), $("#wd-topic-menu")] : []), ...($("#thread-drawer")?.hidden ? [$("#td-topic-switch-pop")] : [])];
+    for (const wdPop of stalePops) {
+      if (wdPop && (wdPop.matches?.(":popover-open") || wdPop.classList?.contains("is-open"))) {
         try {
           releasePopoverClosePin(wdPop);
           wdPop._skipClosePin = true;
@@ -55182,6 +55194,12 @@
     if (isOverlaySidebarViewport() && !opts.skipPersist) {
       setSideOverlayOpen(!want, opts);
       return;
+    }
+    if (!want && !opts.fromNotebook) {
+      sidebarAutoCollapsedByNotes = false;
+      if (!isOverlaySidebarViewport() && notesOpen && typeof _onSideExpandCloseNotebook === "function") {
+        _onSideExpandCloseNotebook();
+      }
     }
     const prevCollapsed = appEl.classList.contains("side-collapsed");
     sideCollapsed = want;
@@ -55575,7 +55593,7 @@
   });
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && sideOverlayOpen && !e.isComposing && e.keyCode !== 229) {
-      const pop = [$("#quota-popover"), $("#wd-more-menu"), $("#wd-topic-menu")].some((el) => { try { return el?.matches?.(":popover-open") || el?.classList?.contains?.("is-open"); } catch { return false; } });
+      const pop = [$("#quota-popover"), $("#wd-more-menu"), $("#wd-topic-menu"), $("#td-topic-switch-pop")].some((el) => { try { return el?.matches?.(":popover-open") || el?.classList?.contains?.("is-open"); } catch { return false; } });
       if (superSearchOpen || document.querySelector("dialog[open]") || pickOpen || dirCtx || pop) return;
       e.preventDefault(); e.stopImmediatePropagation?.();
       DrawerShell.setSidebarOverlay(false, { restoreFocus: true });
@@ -55778,7 +55796,7 @@
     if (reservePx <= 0) return 0;
     const sideW = (typeof overrideSideW === "number" && overrideSideW >= 0) ? overrideSideW : currentSideW();
     const free = (Math.max(0, innerWidth - sideW) - currentColW()) / 2;
-    return Math.round(-Math.min(reservePx / 2, Math.max(0, free - 20))) || 0;
+    return Math.round(Math.min(reservePx / 2, Math.max(0, free - 20))) || 0;
   }
   function syncCollieTopThreadClearance(px) {
     const topEl = $("#v-collie .collie-top");
@@ -56375,20 +56393,24 @@
     const col = $("#v-collie");
     if (!col || !notesPane) return;
     const immediate = !!opts.immediate, appEl = $("#app");
-    const blockedByDrawer = !!(activeThreadRoot || activeWorkerKey || appEl?.classList?.contains("has-drawer") || appEl?.classList?.contains("has-file") || appEl?.classList?.contains("has-thread") || appEl?.classList?.contains("has-worker"));
+    const hasRightDrawer = isAnyRightDrawerOpen();
+    const wideNotes = isWideNotesViewport(), drawerMode = !wideNotes;
+    const blockedByDrawer = hasRightDrawer && !wideNotes;
     const blockedByPopover = hasTopRightOverlay();
-    if (view !== "collie" && isWideNotesViewport()) {
+    if (view !== "collie" && wideNotes) {
       sidePaneOverlay = ""; notesOpen = false;
       document.body?.classList?.toggle("collie-has-notes", false);
       return;
     }
     const prevMode = notesPane.getAttribute("data-side-mode") || sidePaneActiveMode;
-    const wideNotes = isWideNotesViewport(), drawerMode = !wideNotes;
     const drawerChanged = _lastNotesDrawerMode !== null && _lastNotesDrawerMode !== drawerMode;
+    const wasHidden = notesPane.classList.contains("is-hidden"), hadNotes = col.classList.contains("has-notes");
     let wantOpen = false, keepSlot = false;
     if (view === "collie" && !blockedByDrawer) {
       if (wideNotes) {
-        sidePaneOverlay = ""; keepSlot = sidePanePref !== "none"; wantOpen = keepSlot && !blockedByPopover;
+        sidePaneOverlay = "";
+        keepSlot = sidePanePref !== "none" && (!opts.fromDrawer || notesOpen || hadNotes);
+        wantOpen = keepSlot && !blockedByPopover;
         if (sidePanePref !== "none") sidePaneActiveMode = normalizeNotesTab(sidePanePref);
       } else {
         if (blockedByPopover) sidePaneOverlay = "";
@@ -56396,20 +56418,27 @@
         if (sidePaneOverlay) sidePaneActiveMode = normalizeNotesTab(sidePaneOverlay);
       }
     } else sidePaneOverlay = "";
-    const wasHidden = notesPane.classList.contains("is-hidden"), hadNotes = col.classList.contains("has-notes");
+    const autoCollapseSide = view === "collie" && wideNotes && keepSlot && !blockedByDrawer && !sideCollapsed && !opts.fromSidebar;
+    const autoRestoreSide = view === "collie" && !keepSlot && sidebarAutoCollapsedByNotes && !opts.fromSidebar && !isOverlaySidebarViewport();
     const stateUnchanged = (wasHidden === !wantOpen) && (hadNotes === keepSlot), modeChanged = prevMode !== sidePaneActiveMode;
-    if (stateUnchanged && !modeChanged && !drawerChanged && !wantOpen && !opts.force) {
+    if (stateUnchanged && !modeChanged && !drawerChanged && !wantOpen && !opts.force && !autoRestoreSide) {
       if (_lastNotesDrawerMode === null) _lastNotesDrawerMode = drawerMode;
       notesOpen = false;
       return;
     }
+    if (autoCollapseSide) {
+      sidebarAutoCollapsedByNotes = true;
+      setSideCollapsed(true, { skipPersist: true, immediate: true, fromNotebook: true });
+    }
+    if (autoRestoreSide) sidebarAutoCollapsedByNotes = false;
     _lastNotesDrawerMode = drawerMode;
     if (!wantOpen) {
       if (typeof cancelNotesTopicRename === "function") cancelNotesTopicRename({ skipRender: true });
       if (typeof hideTopicMergeBar === "function") hideTopicMergeBar("notes");
     }
-    if (!wantOpen || immediate || drawerChanged) stopNotebookTransition();
-    const suppressAnim = immediate && (!stateUnchanged || drawerChanged);
+    const hideImmediate = immediate || autoRestoreSide;
+    if (!wantOpen || hideImmediate || drawerChanged) stopNotebookTransition();
+    const suppressAnim = hideImmediate && (!stateUnchanged || drawerChanged);
     if (suppressAnim) {
       col.classList.add("no-notes-anim");
       if (_noNotesAnimRAF && typeof cancelAnimationFrame === "function") { cancelAnimationFrame(_noNotesAnimRAF); _noNotesAnimRAF = 0; }
@@ -56462,11 +56491,11 @@
       document.body?.classList?.toggle("collie-has-notes", wantBodyNotes);
       if (toastHost?.children?.length > 0) syncToastTopOffset(toastHost);
     }
-    const shiftMode = view === "collie" && !blockedByDrawer && keepSlot ? "notes" : "none";
+    const shiftMode = view === "collie" && !hasRightDrawer && keepSlot ? "notes" : "none";
     if (opts.deferShift) {
       _collieShiftMode = shiftMode;
       _collieShiftTarget = shiftMode === "notes" && wideNotes ? computeCollieShiftPx(280, preSideW) : 0;
-    } else syncCollieLeftShift(shiftMode, { immediate: immediate || view !== "collie" || blockedByDrawer, sideW: preSideW });
+    } else syncCollieLeftShift(shiftMode, { immediate: immediate || view !== "collie" || hasRightDrawer, sideW: preSideW });
     if (wasHidden !== !wantOpen) {
       const openSettleMs = opts.fromDrawerClose ? 430 : (wideNotes ? 380 : 370);
       notesPane._slideSettleAt = (!immediate && wantOpen) ? performance.now() + openSettleMs : 0;
@@ -56541,6 +56570,10 @@
     } else if (drawerChanged && typeof renderNotebookPins === "function") renderNotebookPins();
     syncNotebookExpanded();
     syncNotebookScrollEdge();
+    if (hasRightDrawer) syncDrawerBackButtons();
+    if (autoRestoreSide && sideCollapsed) {
+      setSideCollapsed(false, { skipPersist: true, immediate, fromNotebook: true });
+    }
     if (!wantOpen && !wasHidden) flushPendingUnreadAnchor();
     if (suppressAnim) {
       if (typeof requestAnimationFrame === "function") {
@@ -56745,12 +56778,16 @@
     else sidePaneOverlay = targetMode;
     if (!notebookData) _nbInitialLoadArmed = true;
     const hadThread = !!activeThreadRoot, hadWorker = !!activeWorkerKey, hadFile = !!$("#app")?.classList?.contains("has-file");
-    if (hadThread || hadWorker || hadFile) {
+    const keepRightDrawer = (hadThread || hadWorker || hadFile) && isWideNotesViewport();
+    if ((hadThread || hadWorker || hadFile) && !keepRightDrawer) {
       if (targetMode === "threads") { const entries = allKnownEntries(); renderCollieThreadsMenu(computeReplyThreads(entries), entries); }
       if (hadThread) closeThreadDrawer({ rerender: true, dismissAll: true });
       if (hadWorker) closeWorkerDrawer({ dismissAll: true });
       if (hadFile) closeFilePane({ dismissAll: true });
-    } else syncNotebookVisibility();
+    } else {
+      if (targetMode === "threads") { const entries = allKnownEntries(); renderCollieThreadsMenu(computeReplyThreads(entries), entries); }
+      syncNotebookVisibility();
+    }
     loadNotebook(true);
   });
   const hideNotebookFromCard = (ev) => {
@@ -56768,7 +56805,7 @@
     [$("#np-handle"), npHeadEl],
     () => notesOpen && !isWideNotesViewport(),
     () => { fileNavStack = []; clearDrawerReturnStack({ syncHistory: true }); hideNotebookFromCard(); },
-    { scrollAreas: [$("#np-body")] },
+    { scrollAreas: [$("#np-body")], edge: "left" },
   );
   for (const [k, btn] of [["threads", npTabThreadsBtn], ["pins", npTabPinsBtn]]) {
     btn?.addEventListener("click", (ev) => { ev.preventDefault(); ev.stopPropagation(); switchNotebookTab(k); });
@@ -56879,6 +56916,11 @@
       if (npRefEl) npScrollRO.observe(npRefEl);
     }
   }
+  _onSideExpandCloseNotebook = () => {
+    if (!isWideNotesViewport()) return;
+    persistSidePanePref("none");
+    syncNotebookVisibility({ immediate: true, fromSidebar: true });
+  };
   let lastLayoutResizeW = innerWidth;
   window.addEventListener("resize", () => {
     const wChanged = innerWidth !== lastLayoutResizeW;
@@ -57141,13 +57183,11 @@
       }
     }
   }
-  function renderCollieThreadsMenu(threadInfo, allEntries) {
-    if (!thPopList) return;
-    const now = Date.now();
+  function collectNotebookTopicRows(now = Date.now(), pre = null) {
     const recentMs = 30 * 60 * 1000;
-    const topics = sup.topics || [];
-    const { byName: workerByName } = getWorkerLookup();
-    const agentByName = getAgentByName();
+    const topics = pre?.topics || sup.topics || [];
+    const workerByName = pre?.workerByName || getWorkerLookup().byName;
+    const agentByName = pre?.agentByName || getAgentByName();
     const resolveTopicActiveWorkers = (names) => {
       if (!Array.isArray(names) || !names.length) return [];
       const out = [];
@@ -57162,7 +57202,7 @@
       }
       return out;
     };
-    const pendingById = new Map(activePending().map((p) => [p.id, pendingKindOf(p)]));
+    const pendingById = pre?.pendingById || new Map(activePending().map((p) => [p.id, pendingKindOf(p)]));
     const supPendingIds = new Set((sup.pending || []).map((p) => p?.id).filter(Boolean));
     const entriesForPending = pendingSays.length ? chatEntries() : sup.entries;
     const isTopicPendingIdOpen = (id) => {
@@ -57170,30 +57210,11 @@
       if (supPendingIds.has(id)) return pendingById.has(id);
       return !optimisticallyResolved(id, entriesForPending);
     };
-    const localPendingResKey = [
-      dismissedLocal.size ? [...dismissedLocal].join(",") : "",
-      pickedReplyOpts.size ? [...pickedReplyOpts.keys()].join(",") : "",
-      pendingSays.length ? String(pendingSays[pendingSays.length - 1]?._localId || pendingSays.length) : "",
-    ].join(";");
-    const pendingKey = [...pendingById].map(([id, kind]) => id + ":" + kind).join(",") + "|" + localPendingResKey;
-    const activeWorkersKey = topics.map((t) => (t?.active_workers || []).map((n) => {
-      const w = workerByName.get(n);
-      const a = agentByName.get(n);
-      return `${n}:${w?.label || a?.label || ""}:${a ? effectiveAgentStatus(a) : (w ? workerStatus(w) : "")}`;
-    }).join(",")).join(";");
-    const routerHealthKey = isHubDisconnected() ? "offline" : String(sup.router?.health || "");
-    const rowsKey = [topicRenderKey(), pendingKey, activeWorkersKey, pendingChatDeleteSig(), pinnedTopicsFingerprint(),
-      readCursorId, serverReadCursorId, _sessionReadGen, activeThreadRoot, curLang(), identityProfile.rev, routerHealthKey].join("|");
-    if (_nextTopicRecentExpireAt && now > _nextTopicRecentExpireAt) invalidateCollieThreadsMenu({ keepDomSig: true });
-    const nbColdLoading = isNotebookColdLoading();
-    const input = rowsKey + "|" + dayBounds() + "|" + nbColdLoading + "|" + (sup.earlier ? 1 : 0);
-    if (input === _thPopInputSig) return;
-    _thPopInputSig = input;
-
+    const routerHealthKey = pre?.routerHealthKey ?? (isHubDisconnected() ? "offline" : String(sup.router?.health || ""));
     const allRows = [];
     const pinSet = serverPinnedTopicKeySet();
     const empty = new Map();
-    _nextTopicRecentExpireAt = 0;
+    let nextExpireAt = 0;
     for (const topic of topics) {
       if (!topic?.root_id || isPendingChatDelete(topic.latest_id || topic.root_id)) continue;
       const th = topicThread(topic, empty);
@@ -57228,7 +57249,7 @@
       const recent = !isClosed && !isStub && latestAt > 0 && now - latestAt <= recentMs;
       if (recent) {
         const expiry = latestAt + recentMs;
-        _nextTopicRecentExpireAt = Math.min(_nextTopicRecentExpireAt || expiry, expiry);
+        nextExpireAt = Math.min(nextExpireAt || expiry, expiry);
       }
       const tier = hasBlockedWorker ? 0 : pending ? 1 : hasActiveWorker || hasCollieBusy ? 2
         : unread && !isStub ? 3 : unread ? 3.5 : hasWaitingTimer ? 4
@@ -57258,9 +57279,59 @@
     const isActive = (r) => r.isPinned || r.inProgress || r.progress || r.unread || r.isRecentlyActive;
     const isActiveOpen = (r) => !r.isClosed && isActive(r);
     const activeRows = allRows.filter(isActiveOpen);
+    const inactiveRows = allRows.filter((r) => !isActiveOpen(r));
+    const pinnedActive = activeRows.filter((r) => r.isPinned);
+    const unpinnedActive = activeRows.filter((r) => !r.isPinned);
+    const shownActive = [...pinnedActive, ...unpinnedActive.slice(0, 20)];
+    const shownInactive = inactiveRows.slice(0, Math.max(0, 30 - Math.min(20, shownActive.length)));
+    return { allRows, activeRows, inactiveRows, shownActive, shownInactive, routerHealthKey, nextExpireAt };
+  }
+  function notebookTopicRowVisual(r, routerHealthKey = "") {
+    const th = r?.th || {}, stuck = !!r?.hasBlockedWorker, pending = !!r?.pending, unread = !!r?.unread;
+    const hasCollieBusy = !!r?.hasCollieBusy, hasActiveWorker = !!r?.hasActiveWorker, hasWaitingTimer = !!r?.hasWaitingTimer;
+    const collieBusyTone = hasCollieBusy ? (routerHealthKey === "stuck" ? "stuck" : routerHealthKey === "slow" ? "slow" : "busy") : "";
+    const dotCls = r?.isClosed ? "is-idle" : stuck ? "is-stuck" : pending ? "is-attn"
+      : hasCollieBusy ? (collieBusyTone === "stuck" ? "is-collie-stuck" : collieBusyTone === "slow" ? "is-collie-slow" : "is-collie-busy")
+      : hasActiveWorker ? "is-worker" : unread ? "is-unread" : hasWaitingTimer ? "is-waiting" : r?.inProgress ? "" : "is-idle";
+    const urgentCue = notebookUrgentCue(stuck, r?.pendingKind);
+    const unreadCueActive = !!(unread && !r?.inProgress && !pending && !stuck && !hasCollieBusy);
+    const waitingCueActive = !!(hasWaitingTimer && !stuck && !pending && !hasCollieBusy && !hasActiveWorker);
+    const collieCue = (hasCollieBusy && !urgentCue) ? (collieBusyTone === "stuck" ? { kind: "collie-stuck", label: tx("notes.collieStuckCue", "疑似卡住") } : collieBusyTone === "slow" ? { kind: "collie-slow", label: tx("notes.collieSlowCue", "耗时较久") } : null) : null;
+    const cue = urgentCue || collieCue || (unreadCueActive ? { kind: "unread", label: tx("notes.unreadCue", "未读") } : null);
+    const cleanRowTopic = cleanNotebookTitle(th.topic || (th._pinKey ? th.title : "")), dispTitle = cleanNotebookTitle(th.title) || cleanTopicText(th.title) || tx("drawer.threadTitle", "话题线");
+    return { dotCls, collieBusyTone, urgentCue, unreadCueActive, waitingCueActive, cue, cleanRowTopic, dispTitle };
+  }
+  function renderCollieThreadsMenu(threadInfo, allEntries) {
+    if (!thPopList) return;
+    const now = Date.now();
+    const topics = sup.topics || [];
+    const { byName: workerByName } = getWorkerLookup();
+    const agentByName = getAgentByName();
+    const pendingById = new Map(activePending().map((p) => [p.id, pendingKindOf(p)]));
+    const localPendingResKey = [
+      dismissedLocal.size ? [...dismissedLocal].join(",") : "",
+      pickedReplyOpts.size ? [...pickedReplyOpts.keys()].join(",") : "",
+      pendingSays.length ? String(pendingSays[pendingSays.length - 1]?._localId || pendingSays.length) : "",
+    ].join(";");
+    const pendingKey = [...pendingById].map(([id, kind]) => id + ":" + kind).join(",") + "|" + localPendingResKey;
+    const activeWorkersKey = topics.map((t) => (t?.active_workers || []).map((n) => {
+      const w = workerByName.get(n);
+      const a = agentByName.get(n);
+      return `${n}:${w?.label || a?.label || ""}:${a ? effectiveAgentStatus(a) : (w ? workerStatus(w) : "")}`;
+    }).join(",")).join(";");
+    const routerHealthKey = isHubDisconnected() ? "offline" : String(sup.router?.health || "");
+    const rowsKey = [topicRenderKey(), pendingKey, activeWorkersKey, pendingChatDeleteSig(), pinnedTopicsFingerprint(),
+      readCursorId, serverReadCursorId, _sessionReadGen, activeThreadRoot, curLang(), identityProfile.rev, routerHealthKey].join("|");
+    if (_nextTopicRecentExpireAt && now > _nextTopicRecentExpireAt) invalidateCollieThreadsMenu({ keepDomSig: true });
+    const nbColdLoading = isNotebookColdLoading();
+    const input = rowsKey + "|" + dayBounds() + "|" + nbColdLoading + "|" + (sup.earlier ? 1 : 0);
+    if (input === _thPopInputSig) return;
+    _thPopInputSig = input;
+
+    const { allRows, activeRows, inactiveRows, shownActive, shownInactive, nextExpireAt } = collectNotebookTopicRows(now, { topics, workerByName, agentByName, pendingById, routerHealthKey });
+    _nextTopicRecentExpireAt = nextExpireAt;
     const thCntEl = $("#np-threads-cnt");
     if (thCntEl) thCntEl.textContent = activeRows.length > 0 ? String(activeRows.length) : "";
-    const inactiveRows = allRows.filter((r) => !isActiveOpen(r));
     const stuckRowsCount = activeRows.filter((r) => r.hasBlockedWorker).length;
     const pendingRowsCount = activeRows.filter((r) => r.pending).length;
     const unreadRowsCount = activeRows.filter((r) => r.unread).length;
@@ -57269,10 +57340,6 @@
     _nbTopicPendingRows = pendingRowsCount;
     _nbTopicUnreadRows = unreadRowsCount;
     syncNotebookPendingIndicators();
-    const pinnedActive = activeRows.filter((r) => r.isPinned);
-    const unpinnedActive = activeRows.filter((r) => !r.isPinned);
-    const shownActive = [...pinnedActive, ...unpinnedActive.slice(0, 20)];
-    const shownInactive = inactiveRows.slice(0, Math.max(0, 30 - Math.min(20, shownActive.length)));
     const rowSigOf = ({ th, ...row }) => [th.rootId, th.title, th.fullTitle, th.topic, th.preview, th.latest, row];
     // Stable DOM signature: intentionally excludes notesExpanded so CSS 0fr -> 1fr runs without DOM rebuild.
     const sig = JSON.stringify([
@@ -57320,33 +57387,12 @@
         inProgress, pinnedFallback, progress } = r;
       const isAct = !!th.rootId && activeThreadRoot === th.rootId, stuck = !!hasBlockedWorker;
       const waitingNextText = hasWaitingTimer && waitingTimerNextRun ? when(waitingTimerNextRun) : "";
-      const waitingCueActive = !!hasWaitingTimer && !stuck && !pending && !hasCollieBusy && !hasActiveWorker;
-      const collieBusyTone = hasCollieBusy
-        ? (routerHealthKey === "stuck" ? "stuck" : routerHealthKey === "slow" ? "slow" : "busy")
-        : "";
-      const dotCls = isClosed ? "is-idle" : stuck ? "is-stuck" : pending ? "is-attn"
-        : hasCollieBusy ? (collieBusyTone === "stuck" ? "is-collie-stuck" : collieBusyTone === "slow" ? "is-collie-slow" : "is-collie-busy")
-        : hasActiveWorker ? "is-worker" : unread ? "is-unread" : hasWaitingTimer ? "is-waiting" : inProgress ? "" : "is-idle";
-      const urgentCue = notebookUrgentCue(stuck, pendingKind);
+      const vis = notebookTopicRowVisual(r, routerHealthKey);
+      const { dotCls, collieBusyTone, urgentCue, unreadCueActive, waitingCueActive, cleanRowTopic, dispTitle } = vis;
       const idName = identityDisplayName();
-      const collieBusyCue = (hasCollieBusy && !urgentCue)
-        ? (collieBusyTone === "stuck"
-          ? { kind: "collie-stuck", label: tx("notes.collieStuckCue", "疑似卡住") }
-          : collieBusyTone === "slow"
-            ? { kind: "collie-slow", label: tx("notes.collieSlowCue", "耗时较久") }
-            : null)
-        : null;
-      const unreadCueActive = !!(unread && !inProgress && !pending && !stuck && !hasCollieBusy);
-      const cue = urgentCue || collieBusyCue || (unreadCueActive
-        ? { kind: "unread", label: tx("notes.unreadCue", "未读") }
-        : (waitingCueActive
-          ? {
-              kind: "waiting",
-              label: waitingNextText
-                ? tx("notes.waitingAtCue", "等待 {time}", { time: waitingNextText })
-                : tx("notes.waitingCue", "等待中"),
-            }
-          : null));
+      const cue = vis.cue || (waitingCueActive
+        ? { kind: "waiting", label: waitingNextText ? tx("notes.waitingAtCue", "等待 {time}", { time: waitingNextText }) : tx("notes.waitingCue", "等待中") }
+        : null);
       const srPrefix = urgentCue
         ? urgentCue.prefix
         : hasCollieBusy
@@ -57368,8 +57414,6 @@
       const leadHtml = showProgressRing
         ? `<span class="th-pop-dot np-task-compact-dot${dotCls ? " " + dotCls : ""}" aria-hidden="true"></span>${taskRingSVG(progress.done || 0, progress.doing || 0, progress.total, taskRingState, hasActiveWorker)}${srPrefix ? `<span class="visually-hidden">${esc(srPrefix)}</span>` : ""}`
         : `<span class="th-pop-dot${dotCls ? " " + dotCls : ""}" aria-hidden="true"></span>${srPrefix ? `<span class="visually-hidden">${esc(srPrefix)}</span>` : ""}`;
-      const cleanRowTopic = cleanNotebookTitle(th.topic || (th._pinKey ? th.title : ""));
-      const dispTitle = cleanNotebookTitle(th.title) || cleanTopicText(th.title) || tx("drawer.threadTitle", "话题线");
       const dispFullTitle = cleanNotebookTitle(th.fullTitle) || dispTitle;
       const stepStatText = hasProgress ? `${progress.done}/${progress.total}` : "";
       const rowAt = toValidTs(r.latestAt) || toValidTs(th.latest?.at);
@@ -57437,26 +57481,7 @@
         ${workerSubHtml}
       </div>`;
     };
-    const primaryActive = shownActive.slice(0, THREADS_COMPACT_ACTIVE);
-    const extraActive = shownActive.slice(THREADS_COMPACT_ACTIVE);
-    const hiddenTotal = extraActive.length + shownInactive.length;
-    const moreLabel = extraActive.length > 0
-      ? `+${extraActive.length}`
-      : shownInactive.length > 0
-        ? tx("notes.moreHistory", "+{n} 历史", { n: shownInactive.length })
-        : "";
-    const moreTitle = extraActive.length > 0
-      ? (inactiveRows.length > 0
-        ? tx("notes.moreThreadsActiveWithHistTitle", "展开查看全部 {active} 条活跃话题（另有 {hist} 条历史）", { active: activeRows.length, hist: inactiveRows.length })
-        : tx("notes.moreThreadsActiveTitle", "展开查看全部 {n} 条活跃话题", { n: activeRows.length }))
-      : shownInactive.length > 0
-        ? tx("notes.moreThreadsAllTitle", "展开查看全部 {all} 条话题（含 {hist} 条历史）", { all: allRows.length, hist: inactiveRows.length })
-        : "";
-    _npHasExtraThreads = hiddenTotal > 0;
-    if (npThreadsMoreEl && moreLabel) {
-      npThreadsMoreEl.textContent = moreLabel;
-      npThreadsMoreEl.title = moreTitle;
-    }
+    _npHasExtraThreads = false;
     const isQuietActiveRow = (r) => !r.isPinned && r.tier >= 5;
     const calmSplitIdx = shownActive.findIndex(isQuietActiveRow);
     const hasCalmSplit = calmSplitIdx > 0;
@@ -57470,10 +57495,7 @@
       return html;
     };
     const activeRowsHtml = shownActive.length
-      ? renderActiveSlice(primaryActive, 0) +
-        (extraActive.length
-          ? `<div class="np-fold np-fold-more" style="--stagger: 40ms"><div class="np-fold-inner"><div class="np-th-sublist">${renderActiveSlice(extraActive, THREADS_COMPACT_ACTIVE)}</div></div></div>`
-          : "")
+      ? `<div class="np-th-active-scroll">${renderActiveSlice(shownActive, 0)}</div>`
       : `<div class="np-empty" role="status">${esc(tx("notes.emptyActiveThreads", "暂无活跃话题"))}</div>`;
     const histLabel = curLang() === "zh" ? "历史话题" : tx("notes.historyThreads", "历史话题");
     const searchHistLabel = tx("notes.searchHistoryTopics", "搜索历史话题");
@@ -57483,13 +57505,22 @@
       ? `<button type="button" class="np-th-search-more" data-th-search>${searchIconSvg}<span>${esc(tx("notes.searchMoreHistory", "搜索更早话题…"))}</span></button>`
       : "";
     const inactiveSecHtml = shownInactive.length
-      ? `<div class="np-fold np-fold-more np-th-inactive-fold" style="--stagger: 50ms"><div class="np-fold-inner"><div class="np-th-sec-inactive${shownActive.length === 0 ? " is-solo" : ""}${inactiveThreadsOpen ? " is-open" : ""}"><div class="np-th-subhead"><button type="button" class="np-th-inactive-toggle" data-th-inactive-toggle aria-expanded="${inactiveThreadsOpen ? "true" : "false"}" aria-controls="np-th-inactive-list"><span class="np-th-inactive-label"><svg class="np-th-chev" viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 2.5L8 6l-3.5 3.5"/></svg><span class="np-sec-title" id="np-h-th-inactive">${esc(histLabel)}</span></span><span class="np-sub">${inactiveRows.length}</span></button><button type="button" class="np-th-search-btn" data-th-search title="${esc(searchHistLabel)}" aria-label="${esc(searchHistLabel)}">${searchIconSvg}</button></div><div class="np-th-inactive-body" id="np-th-inactive-list"${inactiveThreadsOpen ? "" : ' aria-hidden="true" inert'}><div class="np-th-inactive-body-inner"><div class="np-th-sublist">${shownInactive.map((r) => renderRow(r, false)).join("")}</div>${moreHistBtnHtml}</div></div></div></div></div>`
+      ? `<div class="np-th-sec-inactive${shownActive.length === 0 ? " is-solo" : ""}${inactiveThreadsOpen ? " is-open" : ""}"><div class="np-th-subhead"><button type="button" class="np-th-inactive-toggle" data-th-inactive-toggle aria-expanded="${inactiveThreadsOpen ? "true" : "false"}" aria-controls="np-th-inactive-list"><span class="np-th-inactive-label"><svg class="np-th-chev" viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 2.5L8 6l-3.5 3.5"/></svg><span class="np-sec-title" id="np-h-th-inactive">${esc(histLabel)}</span></span><span class="np-sub">${inactiveRows.length}</span></button><button type="button" class="np-th-search-btn" data-th-search title="${esc(searchHistLabel)}" aria-label="${esc(searchHistLabel)}">${searchIconSvg}</button></div><div class="np-th-inactive-body" id="np-th-inactive-list"${inactiveThreadsOpen ? "" : ' aria-hidden="true" inert'}><div class="np-th-inactive-body-inner"><div class="np-th-sublist">${shownInactive.map((r) => renderRow(r, false)).join("")}</div>${moreHistBtnHtml}</div></div></div>`
       : (sup.earlier
-        ? `<div class="np-fold np-fold-more" style="--stagger: 50ms"><div class="np-fold-inner"><button type="button" class="np-th-search-more is-solo" data-th-search>${searchIconSvg}<span>${esc(tx("notes.searchHistoryTopicsEllipsis", "搜索历史话题…"))}</span></button></div></div>`
+        ? `<button type="button" class="np-th-search-more is-solo" data-th-search>${searchIconSvg}<span>${esc(tx("notes.searchHistoryTopicsEllipsis", "搜索历史话题…"))}</span></button>`
         : "");
     thPopList.innerHTML = activeRowsHtml + inactiveSecHtml;
+    syncActiveTopicsScrollFade();
     syncNotebookExpanded();
     if (done) done();
+  }
+  function syncActiveTopicsScrollFade() {
+    const sc = thPopList?.querySelector?.(".np-th-active-scroll");
+    if (!sc) return;
+    const update = () => sc.classList?.toggle?.("is-scroll-more", (sc.scrollHeight - sc.scrollTop - sc.clientHeight) > 6);
+    if (!sc._fadeBound && typeof sc.addEventListener === "function") { sc._fadeBound = true; sc.addEventListener("scroll", update, { passive: true }); }
+    update();
+    if (typeof requestAnimationFrame === "function") requestAnimationFrame(update);
   }
   thPopList?.addEventListener("click", (e) => {
     if (e.target.closest(".th-inline-form")) return;
@@ -57567,9 +57598,10 @@
     }
     const focusId = item.dataset.thFocus || item.dataset.thLatest || rootId || "";
     const urgentTone = item.dataset.thStuck === "1" ? "stuck" : (item.dataset.thPending === "1" ? "attn" : "");
-    const ret = captureNotesReturnTo();
-    DrawerShell.clearNotesOverlay();
-    openThreadDrawer(rootId, focusId, focusId, { ...(ret ? { returnTo: ret } : {}), ...(urgentTone ? { urgentTone } : {}), ...(rowTopic ? { fallbackTopic: rowTopic } : {}) });
+    const coexist = isWideNotesViewport();
+    const ret = coexist ? null : captureNotesReturnTo();
+    if (!coexist) DrawerShell.clearNotesOverlay();
+    openThreadDrawer(rootId, focusId, focusId, { ...(ret ? { returnTo: ret } : {}), ...(urgentTone ? { urgentTone } : {}), ...(rowTopic ? { fallbackTopic: rowTopic } : {}), ...(coexist ? { focusInput: false } : {}) });
   });
 
 
@@ -60734,7 +60766,7 @@
     syncWorkerWidenUI();
     syncDrawerBackButtons();
     if (!closingNotesOverlay) {
-      syncNotebookVisibility({ immediate: wasAnyDrawer, deferShift: !hadWorker && desktopMode, sideW: preSideW });
+      syncNotebookVisibility({ immediate: wasAnyDrawer, deferShift: !hadWorker && desktopMode, sideW: preSideW, fromDrawer: true });
     }
     wdDrawer._onDesktopGlideSettled = null;
     const onWdOpenPostGlide = () => {
@@ -60910,7 +60942,7 @@
     if (!switching) ensureDockedSidebarInteractive();
     if (!switching && sideRenderedOnce) renderSide();
     else syncSideActive({ skipBadge: true });
-    if (!switching) syncNotebookVisibility({ immediate: !!opts.immediate, deferShift: desktopCloseAnim, fromDrawerClose: desktopCloseAnim, sideW: preSideW });
+    if (!switching) syncNotebookVisibility({ immediate: !!opts.immediate, deferShift: desktopCloseAnim, fromDrawerClose: desktopCloseAnim, fromDrawer: true, sideW: preSideW });
     wdDrawer.setAttribute("aria-hidden", "true");
     syncQuotaContext();
     clearTimeout(wdHideTimer);
@@ -69591,7 +69623,7 @@
       "#file-view", "#thread-drawer", "#worker-drawer", "#notes-pane",
       "#super-search", "#super-search-card", "#super-search-list",
       "#login", "#quota-popover", "#collie-head-pop", "#side-plugins-pop", "#hub-switch-pop", "#pending-list", "#cite-suggest",
-      "#wd-topic-menu", "#wd-more-menu",
+      "#wd-topic-menu", "#wd-more-menu", "#td-topic-switch-pop",
     ]) setVHProp($(sel), v);
     setVHProp(pickPop, v);
     setVHProp(dirPop, v);
@@ -70781,7 +70813,7 @@
       fn: {
         $, $$, AT_BOTTOM_PX, DrawerShell, ICON_SHARE, PAW_SVG_INNER,
         STATUS_LABEL, SUPER_WK_FADE_MS, ScrollController, TD_CACHE_MAX, _topicPinSettledSeq, activeCardPendingIdSet, activePending,
-        allKnownEntries, api, applyClapBtnState, applyColliePos, applyCopyOpenBtnState, applyDrawerReturnOnOpen,
+        allKnownEntries, anchorPopover, api, applyClapBtnState, applyColliePos, applyCopyOpenBtnState, applyDrawerReturnOnOpen,
         applyGroundingHintBtnState, applyNoCollapseTextareaHeight, applySingleTopicPinToCommittedFallback,
         applySingleTopicPinToServerList, archiveForWorker, beginCollieLayoutLock,
         bindComposer, bindCompositionGuard, bindDrawerSheetDrag, blockedWorkerLabel, canLoadOlder,
@@ -70789,8 +70821,8 @@
         captureDesktopDrawerMetrics, captureDrawerResizeSnapshot, captureInlineInputFocus,
         captureNotesReturnTo, captureThreadReturnTo, carryRichVisualState, cleanLabel,
         cleanSelectionQuoteText, cleanTimerQuotePreview, cleanTopicText, clearDrawerReturnStack,
-        clearKbFlip, clearMobileSheetOpen, clearPreStagedDesktopDrawer, clearSheetDismissMotion,
-        clearSheetWillChange, closeFilePane, closeWorkerDrawer,
+        clearKbFlip, clearMobileSheetOpen, clearPopoverAnchorStyles, clearPreStagedDesktopDrawer, clearSheetDismissMotion,
+        clearSheetWillChange, closeFilePane, closeWorkerDrawer, collectNotebookTopicRows,
         collieAvatarImgHTML, collieRowAvatarHTML, computeCollieShiftPx, computeMsgStateContext,
         computeReplyThreads, computeSuperAttachedSpawns, computeUnreadInfo, curLang, dayBounds,
         dismissPending, disposeHtmlCardsIn, drawerDefaultW, drawerDragMaxW, drawerGripWideCut,
@@ -70803,18 +70835,18 @@
         holdScrimImmediate, hydrateRichContent, hydrateRichNodes, identityDisplayName, identityProfile,
         invalidateCollieThreadsMenu, invalidateEntryCaches, isAnyRightDrawerOpen, isCollieNearBottom,
         isCopyOpenUsed, isDesktopDrawerViewport, isDesktopThreadSideBySide, isHubDisconnected,
-        isKbFlipActive, isLayoutGliding, isOverlaySidebarViewport, isPendingChatDelete, isPureCheckEntry,
+        isKbFlipActive, isLayoutGliding, isOverlaySidebarViewport, isPendingChatDelete, isPopoverOpen, isPureCheckEntry,
         isSilentAckEntering, isStructuredExternalQuote, isSuperComposerEmpty, isTimerQuote, isTopicRowPinned,
         isTopicUnread, isUserRecentlyActive, isWideNotesViewport, isWindowUnfocused, isWorkerAborted,
         jumpToEntry, mainColWidthChangesForDrawer, markPinnedTopicsMigrated, markProgrammaticScroll,
-        markTopicRead, mergeTdEntries, msgStateSlotSig, nearBottom, normalizePinnedTopicKey, normalizeTopicKey,
+        markTopicRead, mergeTdEntries, msgStateSlotSig, nearBottom, normalizePinnedTopicKey, normalizeTopicKey, notebookTopicRowVisual,
         observeRichVisuals, openWorkerDrawer, openWorkerFromLink, parkOffscreenSuperRows, parseSuperNode,
         patchDecisionWrapInPlace, patchMsgWorkersInPlace,
-        patchUserBelowStateBarInPlace, patchUserLeftPawSlotInPlace, pickedReplyOpts, pinnedTopicsLocal,
+        patchUserBelowStateBarInPlace, patchUserLeftPawSlotInPlace, pickedReplyOpts, pinPopoverForClose, pinnedTopicsLocal,
         plainLine, playDesktopDrawerClose, playDrawerTransition, playMobileSheetOpen, playMobileSheetSwap,
         playOverlaySheetClose, popDrawerReturnStack, preStageDesktopDrawer, prefersReducedMotion, prefs,
         promoteSheetWillChange, promotedPendingKeys, quoteWhoLabel, readDraftMapFromStore,
-        reconcileMobileViewportAfterReturn, renderAttachedWorkersHtml, renderCollieBody, renderCollieThreadsMenu,
+        reconcileMobileViewportAfterReturn, releasePopoverClosePin, renderAttachedWorkersHtml, renderCollieBody, renderCollieThreadsMenu,
         renderCopyOpenBtnHtml, renderEngineModelBadge, renderEntryArtifacts, renderExternalQuoteHtml,
         renderGroundingHintBtnHtml, renderRouterStuckActionsHTML, renderSourceBadgeHtml, renderSuper,
         renderUserBelowStateBarHtml, renderUserLeftPawSlotHtml, replyOptsMarkup, replyOptsSig,

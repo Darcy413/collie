@@ -1,0 +1,597 @@
+package web
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// TestWebNotebookLeftDrawerSwitchContracts verifies the left-slot mutual
+// exclusion model (54px rail + 256px Notebook <-> 300px sidebar, never 4 cols),
+// height-capped active-topic scroll, and Topic Drawer header dropdown switcher
+// across both web/ and docs/demo/.
+func TestWebNotebookLeftDrawerSwitchContracts(t *testing.T) {
+	t.Parallel()
+
+	appJS := string(AppJS())
+	appCSS := string(AppCSS())
+	htmlBytes, err := os.ReadFile("index.html")
+	if err != nil {
+		t.Fatalf("read web/index.html: %v", err)
+	}
+	htmlSrc := string(htmlBytes)
+	i18nBytes, err := os.ReadFile("i18n.js")
+	if err != nil {
+		t.Fatalf("read web/i18n.js: %v", err)
+	}
+	i18nSrc := string(i18nBytes)
+
+	demoDir := filepath.Join("..", "docs", "demo")
+	demoHTMLBytes, err := os.ReadFile(filepath.Join(demoDir, "index.html"))
+	if err != nil {
+		t.Fatalf("read docs/demo/index.html: %v", err)
+	}
+	demoCSSBytes, err := os.ReadFile(filepath.Join(demoDir, "app.css"))
+	if err != nil {
+		t.Fatalf("read docs/demo/app.css: %v", err)
+	}
+	demoHTML := string(demoHTMLBytes)
+	demoCSS := string(demoCSSBytes)
+
+	// 0. KISS architecture contracts: no legacy 600px remaining-width gate, shared topic-row visual helper present
+	for _, removed := range []string{"computeNotesMainRemainW", "canCoexistNotesWithDrawer"} {
+		if strings.Contains(appJS, removed) {
+			t.Fatalf("web/app.js must not retain removed 600px width-gate helper %q", removed)
+		}
+	}
+	if !strings.Contains(appJS, "function notebookTopicRowVisual(") {
+		t.Fatalf("web/app.js must expose shared notebookTopicRowVisual helper")
+	}
+
+	// 1. Static HTML contracts (web/ + docs/demo/)
+	for _, pair := range [][2]string{{"web/index.html", htmlSrc}, {"docs/demo/index.html", demoHTML}} {
+		label, src := pair[0], pair[1]
+		for _, marker := range []string{
+			`id="td-topic-switch-btn"`,
+			`class="td-title-trig"`,
+			`aria-haspopup="listbox"`,
+			`aria-expanded="false"`,
+			`aria-controls="td-topic-switch-pop"`,
+			`class="td-switch-chev"`,
+			`id="td-topic-switch-pop"`,
+			`popover="auto"`,
+			`id="td-topic-switch-list"`,
+			`role="listbox"`,
+			`id="td-rename-btn"`,
+		} {
+			if !strings.Contains(src, marker) {
+				t.Fatalf("%s missing expected topic-switch marker %q", label, marker)
+			}
+		}
+		tdHeadIdx := strings.Index(src, `id="td-title-row"`)
+		tdPopEnd := strings.Index(src, `id="td-topic-switch-list"`)
+		if tdHeadIdx < 0 || tdPopEnd <= tdHeadIdx {
+			t.Fatalf("%s missing #td-title-row / #td-topic-switch-list structure", label)
+		}
+		if strings.Contains(src[tdHeadIdx:tdPopEnd+80], "<select") {
+			t.Fatalf("%s must not use native <select> for topic switcher", label)
+		}
+		if strings.Contains(src, `role="menu"`) || strings.Contains(src, `aria-haspopup="menu"`) {
+			t.Fatalf("%s must use listbox semantics rather than menu role", label)
+		}
+	}
+
+	// 2. Static CSS contracts (web/ + docs/demo/)
+	for _, pair := range [][2]string{{"web/app.css", appCSS}, {"docs/demo/app.css", demoCSS}} {
+		label, src := pair[0], pair[1]
+		for _, marker := range []string{
+			"left: var(--notes-left, 16px);",
+			"transform-origin: left top;",
+			"translate3d(-10px, 0, 0) scale(.988)",
+			"#v-collie .d-head-acts > #super-search-btn",
+			"translate3d(-6px, 0, 0) scale(.94)",
+			".app.has-drawer #v-collie.has-notes",
+			".np-th-active-scroll {",
+			"overscroll-behavior: contain;",
+			"scroll-padding-bottom: 18px;",
+			".td-title-trig {",
+			".td-switch-chev {",
+			".td-topic-pop[popover]",
+			"@supports (position-area: block-end)",
+			"@supports not (position-area: block-end)",
+			"transition-behavior: allow-discrete;",
+			"@starting-style {",
+			`.td-topic-item[aria-selected="true"]`,
+		} {
+			if !strings.Contains(src, marker) {
+				t.Fatalf("%s missing expected layout/dropdown CSS rule %q", label, marker)
+			}
+		}
+	}
+
+	// 3. Static i18n contracts (both ZH and EN)
+	for _, key := range []string{
+		`"drawer.switchTopicAria"`,
+		`"drawer.switchTopicTitle"`,
+		`"drawer.switchTopicMenuAria"`,
+		`"drawer.switchTopicActive"`,
+		`"drawer.switchTopicHistory"`,
+		`"drawer.switchTopicEmpty"`,
+	} {
+		if strings.Count(i18nSrc, key) < 2 {
+			t.Fatalf("web/i18n.js must define both zh and en translations for %s", key)
+		}
+	}
+
+	// 4. Runtime VM suite (left-slot mutual exclusion 3 core chains, height-capped active scroll, drawer dropdown)
+	tmpDir := t.TempDir()
+	appJSPath := filepath.Join(tmpDir, "app.js")
+	threadJSPath := filepath.Join(tmpDir, "app-thread.js")
+	if err := os.WriteFile(appJSPath, []byte(appJS), 0o600); err != nil {
+		t.Fatalf("write app.js: %v", err)
+	}
+	if err := os.WriteFile(threadJSPath, AppThreadJS(), 0o600); err != nil {
+		t.Fatalf("write app-thread.js: %v", err)
+	}
+
+	script := `
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+
+const appSrc = fs.readFileSync(process.argv[1], "utf8");
+const threadSrc = fs.readFileSync(process.argv[2], "utf8");
+const i18nSrc = fs.readFileSync(path.join(process.cwd(), "i18n.js"), "utf8");
+const cacheSrc = fs.readFileSync(path.join(process.cwd(), "cache.js"), "utf8");
+
+function makeClassList(el) {
+  const set = new Set();
+  const sync = () => { el._className = [...set].join(" "); };
+  return {
+    _setFromString(s) { set.clear(); for (const c of String(s || "").trim().split(/\s+/)) if (c) set.add(c); sync(); },
+    add: (...cs) => { for (const c of cs) if (c) set.add(c); sync(); },
+    remove: (...cs) => { for (const c of cs) if (c) set.delete(c); sync(); },
+    toggle: (c, f) => { const on = f === undefined ? !set.has(c) : !!f; if (on) set.add(c); else set.delete(c); sync(); return on; },
+    contains: (c) => set.has(c),
+    toString: () => [...set].join(" "),
+  };
+}
+
+function makeEl(id = "", tag = "DIV") {
+  const listeners = new Map();
+  const subBySel = new Map();
+  const styleProps = new Map();
+  let popOpen = false;
+  const el = {
+    id, tagName: tag, hidden: false, _className: "", _html: "", textContent: "", value: "",
+    placeholder: "", checked: false, disabled: false, open: false, inert: false, tabIndex: 0,
+    scrollTop: 0, scrollHeight: 400, clientHeight: 400, clientWidth: 640, offsetWidth: 640, offsetHeight: 48,
+    isConnected: true, dataset: {}, attrs: {}, children: [],
+    style: {
+      setProperty(k, v) { styleProps.set(k, String(v)); },
+      removeProperty(k) { styleProps.delete(k); },
+      getPropertyValue(k) { return styleProps.get(k) || ""; },
+      _map: styleProps,
+    },
+    setAttribute(k, v) {
+      this.attrs[k] = String(v);
+      if (k === "class") this.classList._setFromString(v);
+      if (k.startsWith("data-")) {
+        const dk = k.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+        this.dataset[dk] = String(v);
+      }
+    },
+    getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; },
+    hasAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k); },
+    removeAttribute(k) { delete this.attrs[k]; },
+    addEventListener(t, fn) {
+      if (!listeners.has(t)) listeners.set(t, []);
+      listeners.get(t).push(fn);
+    },
+    removeEventListener(t, fn) {
+      const l = listeners.get(t);
+      if (!l) return;
+      const i = l.indexOf(fn);
+      if (i >= 0) l.splice(i, 1);
+    },
+    dispatchEvent(ev) {
+      const e = { defaultPrevented: false, preventDefault() { this.defaultPrevented = true; }, stopPropagation() {}, target: this, currentTarget: this, ...ev };
+      for (const fn of [...(listeners.get(e.type) || [])]) fn(e);
+      return e;
+    },
+    showPopover() {
+      if (popOpen) return;
+      popOpen = true;
+      this.dispatchEvent({ type: "toggle", newState: "open", oldState: "closed" });
+    },
+    hidePopover() {
+      if (!popOpen) return;
+      popOpen = false;
+      this.dispatchEvent({ type: "toggle", newState: "closed", oldState: "open" });
+    },
+    matches(sel) {
+      if (sel === ":popover-open") return popOpen;
+      if (sel === ".is-open") return this.classList.contains("is-open");
+      return false;
+    },
+    append(...cs) { for (const c of cs) this.appendChild(c); },
+    prepend() {},
+    appendChild(c) { if (c && typeof c === "object") { c.parentNode = this; this.children.push(c); } return c; },
+    removeChild(c) { const i = this.children.indexOf(c); if (i >= 0) this.children.splice(i, 1); if (c) c.parentNode = null; return c; },
+    insertBefore(c, ref) {
+      if (!c || typeof c !== "object") return c;
+      c.parentNode = this;
+      const idx = ref ? this.children.indexOf(ref) : -1;
+      if (idx >= 0) this.children.splice(idx, 0, c);
+      else this.children.push(c);
+      return c;
+    },
+    remove() { this.parentNode?.removeChild?.(this); },
+    replaceWith() {}, replaceChildren() { this.children = []; },
+    focus() { doc.activeElement = this; }, blur() {}, select() {}, scrollTo() {}, scrollIntoView() {},
+    querySelector(sel) {
+      if (sel && sel.startsWith("#")) return getEl(sel.slice(1));
+      if (sel && sel.includes('[aria-selected="true"]')) {
+        return this._qsaOpts?.find((o) => o.getAttribute("aria-selected") === "true") || null;
+      }
+      if (sel === ".td-topic-item") return this._qsaOpts?.[0] || null;
+      if (!subBySel.has(sel)) subBySel.set(sel, makeEl("", "DIV"));
+      return subBySel.get(sel);
+    },
+    querySelectorAll(sel) {
+      if (sel === ".td-topic-item") return this._qsaOpts || [];
+      return [];
+    },
+    closest(sel) {
+      let cur = this;
+      while (cur) {
+        if (sel && sel.split(",").some((part) => {
+          const s = part.trim();
+          if (s.startsWith("#")) return cur.id === s.slice(1);
+          if (s.startsWith(".")) return cur.classList?.contains?.(s.slice(1));
+          if (s === "[data-th-pick]") return cur.hasAttribute?.("data-th-pick");
+          return false;
+        })) return cur;
+        cur = cur.parentNode;
+      }
+      return null;
+    },
+    contains(node) {
+      let cur = node;
+      while (cur) { if (cur === this) return true; cur = cur.parentNode; }
+      return false;
+    },
+    getBoundingClientRect() { return { top: 12, bottom: 44, left: 1380, right: 1620, width: 240, height: 32 }; },
+    get className() { return this._className; },
+    set className(v) { this.classList._setFromString(v); },
+    get innerHTML() { return this._html; },
+    set innerHTML(v) {
+      this._html = String(v || "");
+      if (this.id === "td-topic-switch-list") {
+        const opts = [];
+        const re = /<button([^>]*)class="td-topic-item[^"]*"([^>]*)>([\s\S]*?)<\/button>/g;
+        let m;
+        while ((m = re.exec(this._html))) {
+          const attrsStr = (m[1] || "") + " " + (m[2] || "");
+          const opt = makeEl("", "BUTTON");
+          opt.classList.add("td-topic-item");
+          opt.parentNode = this;
+          const attrRe = /([a-zA-Z0-9_-]+)="([^"]*)"/g;
+          let am;
+          while ((am = attrRe.exec(attrsStr))) opt.setAttribute(am[1], am[2]);
+          opt.textContent = m[3].replace(/<[^>]+>/g, " ").trim();
+          opts.push(opt);
+        }
+        this._qsaOpts = opts;
+      }
+    },
+    get parentElement() { return this.parentNode; },
+    get firstChild() { return this.children[0] || null; },
+    get firstElementChild() { return this.children[0] || null; },
+    get lastChild() { return this.children[this.children.length - 1] || null; },
+  };
+  Object.defineProperty(el, "parentNode", { value: null, writable: true, enumerable: false, configurable: true });
+  Object.defineProperty(el, Symbol.for("nodejs.util.inspect.custom"), { value: () => "<DomNode " + el.tagName + (el.id ? "#" + el.id : "") + ">", enumerable: false });
+  el.classList = makeClassList(el);
+  return el;
+}
+
+const byId = new Map();
+const getEl = (id, tag = "DIV") => {
+  if (!byId.has(id)) byId.set(id, makeEl(id, tag));
+  return byId.get(id);
+};
+
+// Pre-wire key elements
+const tdDrawer = getEl("thread-drawer", "ASIDE");
+tdDrawer.hidden = true;
+const wdDrawer = getEl("worker-drawer", "ASIDE");
+wdDrawer.hidden = true;
+const fvPane = getEl("file-view", "ASIDE");
+fvPane.hidden = true;
+const tdRenameForm = getEl("td-rename-form", "FORM");
+tdRenameForm.hidden = true;
+const tdTopicBtn = getEl("td-topic-switch-btn", "BUTTON");
+const tdTopicPop = getEl("td-topic-switch-pop", "DIV");
+const tdTopicList = getEl("td-topic-switch-list", "DIV");
+tdTopicPop.appendChild(tdTopicList);
+const superScroller = makeEl("super-scroller", "DIV");
+superScroller.appendChild(getEl("super-thread", "DIV"));
+
+const store = new Map();
+const docListeners = new Map();
+const doc = {
+  documentElement: makeEl("html", "HTML"),
+  body: makeEl("body", "BODY"),
+  activeElement: null,
+  hidden: false,
+  visibilityState: "visible",
+  title: "Collie",
+  hasFocus: () => true,
+  getElementById: (id) => getEl(id),
+  querySelector: (sel) => {
+    if (!sel || sel === "dialog[open]") return null;
+    if (sel.startsWith("#")) return getEl(sel.slice(1));
+    return null;
+  },
+  querySelectorAll: () => [],
+  addEventListener(t, fn) {
+    if (!docListeners.has(t)) docListeners.set(t, []);
+    docListeners.get(t).push(fn);
+  },
+  removeEventListener() {},
+  dispatchEvent(ev) {
+    const e = { defaultPrevented: false, preventDefault() { this.defaultPrevented = true; }, stopPropagation() {}, ...ev };
+    for (const fn of [...(docListeners.get(e.type) || [])]) fn(e);
+    return e;
+  },
+  createElement: (tag) => makeEl("", String(tag || "DIV").toUpperCase()),
+  createDocumentFragment: () => makeEl("", "#FRAG"),
+};
+
+let mockNow = 1000;
+const win = {
+  document: doc,
+  location: { hash: "#/collie", href: "http://127.0.0.1/#/collie", origin: "http://127.0.0.1", pathname: "/", search: "" },
+  history: { replaceState() {}, pushState() {} },
+  navigator: { userAgent: "node", language: "zh-CN", languages: ["zh-CN"] },
+  localStorage: {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => { store.set(k, String(v)); },
+    removeItem: (k) => { store.delete(k); },
+  },
+  sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+  matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+  addEventListener() {}, removeEventListener() {}, dispatchEvent() {},
+  Event: class { constructor(t) { this.type = t; } },
+  CustomEvent: class { constructor(t, o) { this.type = t; this.detail = o?.detail; } },
+  setTimeout: () => 1, clearTimeout() {}, setInterval: () => 1, clearInterval() {},
+  queueMicrotask,
+  requestAnimationFrame: (fn) => { fn(mockNow); return 1; }, cancelAnimationFrame() {},
+  ResizeObserver: class { observe() {} disconnect() {} },
+  IntersectionObserver: class { observe() {} disconnect() {} },
+  MutationObserver: class { observe() {} disconnect() {} },
+  HTMLDialogElement: class {},
+  EventSource: class { close() {} addEventListener() {} },
+  CSS: { escape: (s) => String(s), supports: () => true },
+  performance: { now: () => mockNow },
+  innerWidth: 1920,
+  innerHeight: 1080,
+  getComputedStyle: () => ({ getPropertyValue: () => "" }),
+  fetch: async () => ({ ok: true, status: 200, headers: { get: () => "application/json" }, json: async () => ({ ok: true }), text: async () => '{"ok":true}' }),
+};
+win.window = win;
+win.globalThis = win;
+win.self = win;
+
+const ctx = vm.createContext(win);
+vm.runInContext(i18nSrc, ctx, { filename: "web/i18n.js" });
+vm.runInContext(cacheSrc, ctx, { filename: "web/cache.js" });
+
+const marker = "  boot();\n})();";
+const hook = [
+  "  globalThis.__N = {",
+  "    setView: (v) => { view = v; },",
+  "    setSup: (s) => { sup = normSup(s); },",
+  "    setSideCollapsed: (c, opts) => setSideCollapsed(c, opts),",
+  "    setSidePanePref: (p) => { sidePanePref = p; },",
+  "    syncNotebookVisibility: (opts) => syncNotebookVisibility(opts),",
+  "    renderCollieThreadsMenu: () => renderCollieThreadsMenu(),",
+  "    openThreadDrawer: (r, a, f, o) => openThreadDrawer(r, a, f, o),",
+  "    closeThreadDrawer: (o) => closeThreadDrawer(o),",
+  "    setThreadWide: (w) => setThreadWide(w),",
+  "    getNotesOpen: () => notesOpen,",
+  "    getSideCollapsed: () => sideCollapsed,",
+  "    getSidebarAutoCollapsedByNotes: () => sidebarAutoCollapsedByNotes,",
+  "    getActiveThreadRoot: () => activeThreadRoot,",
+  "  };",
+  "})();",
+].join("\n");
+assert.ok(appSrc.includes(marker), "expected boot marker in web/app.js");
+vm.runInContext(appSrc.replace(marker, hook), ctx, { filename: "web/app.js" });
+vm.runInContext(threadSrc, ctx, { filename: "web/app-thread.js" });
+
+const N = ctx.__N;
+ctx.window.CollieI18n.setLang("zh");
+N.setView("collie");
+
+// Seed 15 active topics + 3 historical topics
+const nowMs = Date.now();
+const isoAgo = (min) => new Date(nowMs - min * 60000).toISOString();
+const entries = [];
+const topics = [];
+for (let i = 1; i <= 15; i++) {
+  const rId = "e" + (i * 10);
+  const mId = "e" + (i * 10 + 1);
+  const lId = "e" + (i * 10 + 2);
+  const name = i % 2 === 0 ? ("API Perf Sprint " + i) : ("小本本话题 " + i);
+  entries.push(
+    { id: rId, role: "user", text: "启动 " + name, at: isoAgo(i + 2), topic: name },
+    { id: mId, role: "collie", text: "正在推进 " + name, at: isoAgo(i + 1), re: { entry: rId }, topic: name },
+    { id: lId, role: "user", text: "确认继续 " + name, at: isoAgo(i), re: { entry: mId }, topic: name },
+  );
+  topics.push({ root_id: rId, latest_id: lId, latest_role: "user", latest_at: isoAgo(i), total_count: 3, reply_count: 2, topic: name, title: name, entry_ids: [rId, mId, lId] });
+}
+for (let j = 1; j <= 3; j++) {
+  const rId = "h" + j;
+  const lId = "hl" + j;
+  topics.push({ root_id: rId, latest_id: lId, latest_role: "collie", latest_at: isoAgo(300 + j), total_count: 3, reply_count: 2, topic: "历史话题 " + j, title: "历史话题 " + j, entry_ids: [rId, lId] });
+}
+N.setSup({ router: { status: "idle", alive: true }, entries, topics, workers: [], pending: [] });
+N.syncNotebookVisibility({ immediate: true });
+N.renderCollieThreadsMenu();
+
+// 1) Active topics height-capped scroll renders all 15 directly without +N fold, history below
+assert.equal(getEl("np-threads-cnt").textContent, "15", "badge counts 15 active topics");
+assert.equal(getEl("np-threads-more").hidden, true, "no legacy +N fold pill on active topics");
+const listHtml = getEl("collie-threads-list").innerHTML;
+assert.ok(listHtml.includes('class="np-th-active-scroll"'), "active topics wrap in .np-th-active-scroll");
+assert.ok(listHtml.includes("小本本话题 15"), "15th active topic rendered directly in scrollable list");
+assert.ok(listHtml.includes("np-th-sec-inactive") && listHtml.includes('<span class="np-sub">3</span>'), "3 historical topics render directly underneath");
+
+// 2) Core Chain #1 & #2 across BOTH 1920px and 1440px:
+//    Open Notebook -> auto-collapses expanded sidebar to 54px rail (without persisting sideCollapsed)
+//    Close Notebook -> restores sidebar expanded; manually collapsed sidebar stays collapsed!
+for (const vw of [1920, 1440]) {
+  win.innerWidth = vw;
+  store.delete("collie.sideCollapsed");
+  N.setSidePanePref("none");
+  N.syncNotebookVisibility({ immediate: true });
+  N.setSideCollapsed(false, { immediate: true, skipPersist: true });
+  assert.equal(N.getNotesOpen(), false, vw + "px starts with Notebook closed");
+  assert.equal(N.getSideCollapsed(), false, vw + "px starts with sidebar expanded");
+  assert.equal(N.getSidebarAutoCollapsedByNotes(), false);
+
+  // Chain #1: Open Notebook via #open-notes-btn -> auto-collapses sidebar, does NOT persist collapse
+  getEl("open-notes-btn").dispatchEvent({ type: "click" });
+  assert.equal(N.getNotesOpen(), true, vw + "px Notebook opens");
+  assert.equal(N.getSideCollapsed(), true, vw + "px opening Notebook auto-collapses sidebar to 54px rail");
+  assert.equal(getEl("app").classList.contains("side-collapsed"), true, vw + "px #app gains .side-collapsed");
+  assert.equal(N.getSidebarAutoCollapsedByNotes(), true, vw + "px records sidebarAutoCollapsedByNotes=true");
+  assert.equal(store.get("collie.sideCollapsed"), undefined, vw + "px must NOT overwrite persisted sideCollapsed preference");
+
+  // Clean 3-column coexistence (54px rail + 256px Notebook | Main Chat | Right Drawer) — NO 600px gate
+  N.openThreadDrawer("e10", "e11", "e11", { immediate: true });
+  assert.equal(N.getActiveThreadRoot(), "e10", vw + "px opened topic drawer e10");
+  assert.equal(N.getNotesOpen(), true, vw + "px left Notebook stays open alongside right drawer");
+  assert.equal(N.getSideCollapsed(), true, vw + "px sidebar remains 54px rail (clean 3-col, never 4-col)");
+  assert.equal(getEl("td-return").hidden, true, vw + "px coexisting left Notebook suppresses redundant ← 小本本");
+
+  // Widening drawer never hides Notebook (600px gate removed)
+  N.setThreadWide(true);
+  assert.equal(N.getNotesOpen(), true, vw + "px widened drawer still keeps Notebook open");
+  N.setThreadWide(false);
+
+  // 1-step topic switch from left Notebook
+  const pick2 = makeEl("pick2", "BUTTON");
+  pick2.setAttribute("data-th-pick", "e20");
+  pick2.setAttribute("data-th-latest", "e21");
+  pick2.setAttribute("data-th-focus", "e21");
+  getEl("collie-threads-list").dispatchEvent({ type: "click", target: pick2 });
+  assert.equal(N.getActiveThreadRoot(), "e20", vw + "px 1-step click in left Notebook switches drawer directly");
+  assert.equal(N.getNotesOpen(), true, vw + "px left Notebook stays open after 1-step switch");
+
+  // Chain #2a: Close Notebook via #np-close -> auto-restores sidebar expanded & clears flag
+  getEl("np-close").dispatchEvent({ type: "click" });
+  assert.equal(N.getNotesOpen(), false, vw + "px Notebook closes");
+  assert.equal(N.getSidebarAutoCollapsedByNotes(), false, vw + "px clears sidebarAutoCollapsedByNotes");
+  assert.equal(N.getSideCollapsed(), false, vw + "px closing Notebook restores expanded sidebar");
+  assert.equal(getEl("app").classList.contains("side-collapsed"), false);
+  assert.equal(N.getActiveThreadRoot(), "e20", vw + "px right drawer stays open when closing Notebook");
+
+  // Chain #2b: Manually collapsed sidebar is respected (closing Notebook must NOT expand it)
+  N.setSideCollapsed(true, { immediate: true });
+  assert.equal(store.get("collie.sideCollapsed"), "true", vw + "px manual collapse persists");
+  getEl("open-notes-btn").dispatchEvent({ type: "click" });
+  assert.equal(N.getNotesOpen(), true);
+  assert.equal(N.getSidebarAutoCollapsedByNotes(), false, vw + "px already-collapsed sidebar must NOT set auto flag");
+  getEl("np-close").dispatchEvent({ type: "click" });
+  assert.equal(N.getNotesOpen(), false);
+  assert.equal(N.getSideCollapsed(), true, vw + "px closing Notebook keeps manually collapsed sidebar collapsed");
+
+  // Chain #3: While Notebook is open (+ right drawer open), manually expanding sidebar auto-closes Notebook!
+  N.setSideCollapsed(false, { immediate: true });
+  getEl("open-notes-btn").dispatchEvent({ type: "click" });
+  assert.equal(N.getNotesOpen(), true);
+  assert.equal(N.getSideCollapsed(), true);
+  assert.equal(N.getSidebarAutoCollapsedByNotes(), true);
+  N.setSideCollapsed(false, { immediate: true });
+  assert.equal(N.getSideCollapsed(), false, vw + "px sidebar expands to 300px");
+  assert.equal(N.getNotesOpen(), false, vw + "px expanding sidebar auto-closes Notebook (NEVER 4 columns!)");
+  assert.equal(getEl("notes-pane").classList.contains("is-hidden"), true);
+  assert.equal(N.getSidebarAutoCollapsedByNotes(), false, vw + "px manual expand clears auto flag");
+  assert.equal(N.getActiveThreadRoot(), "e20", vw + "px right Topic Drawer stays open for header dropdown switching");
+}
+
+// 3) Topic Drawer top-bar minimalist header dropdown switcher (desktop sidebar-open & mobile 390px)
+win.innerWidth = 1920;
+tdTopicBtn.dispatchEvent({ type: "click" });
+assert.equal(tdTopicBtn.getAttribute("aria-expanded"), "true", "clicking drawer title trigger opens topic switcher dropdown");
+assert.equal(tdTopicPop.matches(":popover-open"), true, "dropdown opens in top-layer popover");
+assert.ok(tdTopicList.innerHTML.includes('role="option"'), "dropdown renders listbox options");
+assert.ok(tdTopicList.innerHTML.includes('data-td-switch-root="e20"') && tdTopicList.innerHTML.includes('aria-selected="true"'), "current topic e20 marked aria-selected=true");
+assert.ok(tdTopicList.innerHTML.includes('data-td-switch-root="e30"'), "other active topics listed in dropdown");
+assert.ok(tdTopicList.innerHTML.includes('data-td-switch-root="h1"'), "historical topics listed below divider");
+
+// Click option e30 -> switches drawer in 1 step & closes dropdown
+const opt30 = tdTopicList.querySelectorAll(".td-topic-item").find((o) => o.getAttribute("data-td-switch-root") === "e30");
+assert.ok(opt30, "option node for e30 exists");
+tdTopicList.dispatchEvent({ type: "click", target: opt30 });
+assert.equal(N.getActiveThreadRoot(), "e30", "clicking dropdown item switches right drawer to e30 in 1 step");
+assert.equal(tdTopicPop.matches(":popover-open"), false, "dropdown closes after selecting topic");
+assert.equal(tdTopicBtn.getAttribute("aria-expanded"), "false");
+
+// Keyboard ArrowDown opens & focuses selected item; ArrowDown moves to next; Escape closes ONLY dropdown
+tdTopicBtn.dispatchEvent({ type: "keydown", key: "ArrowDown" });
+assert.equal(tdTopicPop.matches(":popover-open"), true, "ArrowDown on trigger opens dropdown");
+assert.equal(doc.activeElement?.getAttribute?.("data-td-switch-root"), "e30", "ArrowDown focuses selected option e30");
+tdTopicPop.dispatchEvent({ type: "keydown", key: "ArrowDown" });
+assert.notEqual(doc.activeElement?.getAttribute?.("data-td-switch-root"), "e30", "ArrowDown moves focus to next option");
+mockNow += 500;
+doc.dispatchEvent({ type: "keydown", key: "Escape" });
+assert.equal(tdTopicPop.matches(":popover-open"), false, "Escape closes dropdown");
+assert.equal(N.getActiveThreadRoot(), "e30", "Escape while dropdown open MUST keep topic drawer open");
+
+// Fallback mode (no native showPopover): outside pointerdown closes dropdown cleanly
+const savedShowPop = tdTopicPop.showPopover;
+const savedHidePop = tdTopicPop.hidePopover;
+delete tdTopicPop.showPopover;
+delete tdTopicPop.hidePopover;
+tdTopicBtn.dispatchEvent({ type: "click" });
+assert.equal(tdTopicPop.classList.contains("is-open"), true, "fallback mode opens dropdown via .is-open");
+doc.dispatchEvent({ type: "pointerdown", target: getEl("super-thread") });
+assert.equal(tdTopicPop.classList.contains("is-open"), false, "outside pointerdown closes fallback dropdown");
+tdTopicPop.showPopover = savedShowPop;
+tdTopicPop.hidePopover = savedHidePop;
+
+// Entering rename via #td-rename-btn closes open dropdown cleanly
+tdTopicBtn.dispatchEvent({ type: "click" });
+assert.equal(tdTopicPop.matches(":popover-open"), true);
+getEl("td-rename-btn").dispatchEvent({ type: "click" });
+assert.equal(tdTopicPop.matches(":popover-open"), false, "starting inline rename closes open topic dropdown");
+assert.equal(tdRenameForm.hidden, false, "inline rename form opens cleanly");
+doc.dispatchEvent({ type: "keydown", key: "Escape" });
+
+// 4) Narrow mobile (390px): dropdown switches topics seamlessly with Notebook hidden
+win.innerWidth = 390;
+N.syncNotebookVisibility({ immediate: true });
+assert.equal(N.getNotesOpen(), false, "390px mobile hides Notebook when drawer open");
+tdTopicBtn.dispatchEvent({ type: "click" });
+assert.equal(tdTopicPop.matches(":popover-open"), true, "390px mobile opens top-bar topic dropdown");
+const opt40 = tdTopicList.querySelectorAll(".td-topic-item").find((o) => o.getAttribute("data-td-switch-root") === "e40");
+tdTopicList.dispatchEvent({ type: "click", target: opt40 });
+assert.equal(N.getActiveThreadRoot(), "e40", "390px mobile dropdown switches drawer to e40 in 1 step");
+
+console.log("ALL_NOTEBOOK_LEFT_DRAWER_SWITCH_CONTRACTS_OK");
+`
+
+	out, err := runNodeScript(t, ".", script, appJSPath, threadJSPath)
+	if err != nil {
+		t.Fatalf("notebook left drawer switch contract test failed: %v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "ALL_NOTEBOOK_LEFT_DRAWER_SWITCH_CONTRACTS_OK") {
+		t.Fatalf("expected completion marker, got:\n%s", out)
+	}
+}

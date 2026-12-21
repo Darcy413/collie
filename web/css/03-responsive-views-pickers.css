@@ -3390,9 +3390,14 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
 }
 .notes-head-btn.is-card-open {
   opacity: 0;
-  transform: translate3d(6px, 0, 0) scale(.94);
+  transform: translate3d(-6px, 0, 0) scale(.94);
   pointer-events: none;
   user-select: none;
+}
+@media (min-width: 761px) {
+  #v-collie .d-title.chp-title { flex: 0 1 auto; }
+  #v-collie .d-head-acts { flex: 1 0 auto; justify-content: flex-start; }
+  #v-collie .d-head-acts > #super-search-btn { margin-left: auto; }
 }
 #v-collie.no-notes-anim .notes-head-btn { transition: none; }
 .th-head-btn.has-pending:not(.has-active):not(.on) { color: var(--fg-2); }
@@ -3419,8 +3424,19 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
   margin: 0; padding: 0;
   display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; min-width: 0;
 }
+.np-th-active-scroll {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; min-width: 0;
+  max-width: calc(100% + 12px); margin-inline: -6px; padding-inline: 6px;
+  max-height: clamp(184px, 24vh, 218px); overflow-y: auto; overflow-x: hidden;
+  overscroll-behavior: contain; scroll-padding-bottom: 18px;
+  scrollbar-width: thin; scrollbar-color: var(--scroll-thumb) transparent;
+}
+.np-th-active-scroll.is-scroll-more { -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 18px), transparent 100%); mask-image: linear-gradient(to bottom, #000 calc(100% - 18px), transparent 100%); }
+.notepane.is-expanded .np-th-active-scroll { max-height: clamp(216px, 32vh, 286px); }
+.np-th-active-scroll > .th-card { min-width: 0; max-width: 100%; }
 .np-th-sublist { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; min-width: 0; }
 .np-th-list > :not(.np-fold-more):not(.th-pop-item), .np-th-sublist > :not(.th-pop-item) { min-width: 0; max-width: 100%; }
+.np-th-list > .np-th-active-scroll { max-width: calc(100% + 12px); }
 .np-th-list > .np-fold-more, .np-th-list > .th-pop-item, .np-th-sublist > .th-pop-item { min-width: 0; max-width: calc(100% + 12px); }
 .np-th-subhead {
   display: flex; align-items: center; gap: 2px;

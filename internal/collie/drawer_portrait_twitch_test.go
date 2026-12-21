@@ -432,7 +432,7 @@ for (let i = 1; i < drawerXs.length; i++) {
   assert.ok(threadXs[i] <= threadXs[i - 1] + 0.01, "thread X must move monotonically left: " + threadXs[i - 1] + " -> " + threadXs[i]);
 }
 assert.equal(getEl("#app").classList.contains("is-drawer-opening"), false, "glide cleanup removes is-drawer-opening");
-assert.equal(toastTopRectReads, 1, "deferred syncToastTopOffset flushes exactly once after glide lands");
+assert.equal(toastTopRectReads, 0, "left-docked Notes stays open during drawer open, avoiding redundant body.collie-has-notes toast reflow");
 
 // Close glide still fades smoothly and keeps layout lock armed until settle
 rafQueue = [];

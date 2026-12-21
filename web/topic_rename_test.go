@@ -452,14 +452,14 @@ assert.ok(H, "test harness must attach");
   assert.equal(caseOnly.localConflict, "", "case-only rename of own topic must not report local collision");
   assert.equal(H.validate("release", "Old Topic").localConflict, "Release", "case-insensitive collision with another topic must be detected");
 
-  // 3) Drawer inline rename: single-click #td-title works directly, #td-meta is NOT hijacked with preachy hints, and Escape exits without closing drawer
+  // 3) Drawer inline rename: clicking #td-rename-btn enters inline rename mode (#td-title click now opens topic switcher), #td-meta is NOT hijacked with preachy hints, and Escape exits without closing drawer
   H.openDrawer("e10");
   assert.equal(H.getActiveRoot(), "e10");
   assert.equal(tdDrawer.hidden, false);
   const origMeta = tdMetaEl.textContent;
   assert.ok(origMeta.length > 0, "drawer meta must show message count before editing");
-  tdTitleEl.dispatchEvent({ type: "click" });
-  assert.equal(H.isEditing(), true, "single-clicking renameable #td-title must enter inline rename mode");
+  tdRenameBtn.dispatchEvent({ type: "click" });
+  assert.equal(H.isEditing(), true, "clicking #td-rename-btn must enter inline rename mode");
   assert.equal(tdTitleInput.value, "Old Topic");
   assert.equal(tdMetaEl.textContent, origMeta, "entering rename must NOT hijack #td-meta with preachy guidance text");
   // Typing a 15-char title or locally colliding title must stay calm (zero #td-meta warning/hijack)
@@ -484,8 +484,8 @@ assert.ok(H, "test harness must attach");
   doc.dispatchEvent({ type: "keydown", key: "Escape" });
   assert.equal(H.isEditing(), false, "Escape must exit inline edit mode");
   assert.equal(H.getActiveRoot(), "e10", "Escape during inline edit must NOT close the thread drawer");
-  tdTitleEl.dispatchEvent({ type: "dblclick" });
-  assert.equal(H.isEditing(), true, "double-clicking #td-title still enters inline rename mode");
+  tdRenameBtn.dispatchEvent({ type: "click" });
+  assert.equal(H.isEditing(), true, "re-clicking #td-rename-btn re-enters inline rename mode");
 
   // 3b) Drawer blur auto-save & silent exit (no deadlock!)
   const flushZeroTimers = async () => {
@@ -504,14 +504,14 @@ assert.ok(H, "test harness must attach");
   assert.equal(H.isEditing(), false, "blur with unchanged title must silently exit");
   assert.equal(organizeCalls().length, callsBeforeNoopBlur);
   // Blur with empty text -> silently exits without HTTP call
-  tdTitleEl.dispatchEvent({ type: "click" });
+  tdRenameBtn.dispatchEvent({ type: "click" });
   tdTitleInput.value = "   ";
   tdTitleInput.dispatchEvent({ type: "blur" });
   await flushZeroTimers();
   assert.equal(H.isEditing(), false, "blur with empty title must silently exit");
   assert.equal(organizeCalls().length, callsBeforeNoopBlur);
   // Blur with edited text -> auto-saves instead of getting stuck!
-  tdTitleEl.dispatchEvent({ type: "click" });
+  tdRenameBtn.dispatchEvent({ type: "click" });
   tdTitleInput.value = "Renamed On Blur";
   nextOrganizeResp = { status: 200, body: { from: "Old Topic", to: "Renamed On Blur", entries: 2, root_id: "e10" } };
   tdTitleInput.dispatchEvent({ type: "blur" });

@@ -803,7 +803,8 @@ async function runSuite(label, appSrc) {
 
   // Only the four conversation topics contribute to the badge.
   assert.equal(getEl("#np-threads-cnt").textContent, "4", label + ": badge counts conversation topics");
-  assert.equal(getEl("#np-threads-more").hidden, false, label + ": four active conversations expose the overflow pill");
+  assert.equal(getEl("#np-threads-more").hidden, true, label + ": active conversations scroll directly in .np-th-active-scroll without +N pill");
+  assert.ok(getEl("#collie-threads-list").innerHTML.includes("np-th-active-scroll"), label + ": active conversations live inside height-capped .np-th-active-scroll");
 
   // Unified leading column (stuck dot for 卡住; monochrome ring for calm tracked tasks; dot for non-checklist) + read-only tail without accordion/chevron
   const bStuck = mainBtnOf("t-stuck-ring");

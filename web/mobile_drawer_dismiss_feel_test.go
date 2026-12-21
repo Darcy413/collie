@@ -797,28 +797,28 @@ function createEnv(opts = {}) {
   assertCleanDismissStyles(notesPane, "notesPane mobile after dismiss");
   assertCleanDismissStyles(notesScrim, "notesScrim mobile after dismiss");
 
-  // 4b) Tablet 820x1180 horizontal right-swipe on .notepane
+  // 4b) Tablet 820x1180 horizontal left-swipe on left-docked .notepane
   setViewport(820, 1180, true);
   T.setNotesOverlay("threads");
   T.syncNotebookVisibility({ immediate: true });
   assert.equal(notesPane.classList.contains("is-hidden"), false);
-  notesPane.dispatch("touchstart", { touches: [{ clientX: 440, clientY: 300 }], target: notesPane });
+  notesPane.dispatch("touchstart", { touches: [{ clientX: 340, clientY: 300 }], target: notesPane });
   setTrackReflow(true);
   advanceTime(14);
-  notesPane.dispatch("touchmove", { touches: [{ clientX: 520, clientY: 302 }], target: notesPane });
+  notesPane.dispatch("touchmove", { touches: [{ clientX: 260, clientY: 302 }], target: notesPane });
   flushRAF(14);
-  notesPane.dispatch("touchmove", { touches: [{ clientX: 660, clientY: 304 }], target: notesPane });
+  notesPane.dispatch("touchmove", { touches: [{ clientX: 120, clientY: 304 }], target: notesPane });
   flushRAF(14);
   notesPane.dispatch("touchend", {});
   setTrackReflow(false);
-  assert.equal(getReflowReads().length, 0, "tablet right-swipe on notepane must trigger 0 forced reflows");
-  assert.equal(notesPane.classList.contains("is-drag-dismissing"), true, "tablet right-swipe sets .is-drag-dismissing on notepane");
-  assert.equal(notesScrim.classList.contains("is-drag-dismissing"), true, "tablet right-swipe sets .is-drag-dismissing on notesScrim");
+  assert.equal(getReflowReads().length, 0, "tablet left-swipe on notepane must trigger 0 forced reflows");
+  assert.equal(notesPane.classList.contains("is-drag-dismissing"), true, "tablet left-swipe sets .is-drag-dismissing on notepane");
+  assert.equal(notesScrim.classList.contains("is-drag-dismissing"), true, "tablet left-swipe sets .is-drag-dismissing on notesScrim");
   const npTabDur = parseInt(notesPane.style.transitionDuration, 10);
-  assert.ok(npTabDur >= 90 && npTabDur <= 140, "tablet fast right-flick on notepane must be fast, got " + npTabDur);
+  assert.ok(npTabDur >= 90 && npTabDur <= 140, "tablet fast left-flick on notepane must be fast, got " + npTabDur);
   notesPane.dispatch("transitionend", { propertyName: "transform" });
-  assertCleanDismissStyles(notesPane, "notesPane tablet after right-swipe");
-  assertCleanDismissStyles(notesScrim, "notesScrim tablet after right-swipe");
+  assertCleanDismissStyles(notesPane, "notesPane tablet after left-swipe");
+  assertCleanDismissStyles(notesScrim, "notesScrim tablet after left-swipe");
 
   // 4c) Tablet 820x1180 horizontal right-swipe on .side-drawer (#file-view): fast flick vs slow drag
   const runRightSwipeFile = (stepMs, pauseMs, dx) => {
@@ -880,13 +880,13 @@ function createEnv(opts = {}) {
   assert.equal(launchDialog.open, false, "reduced-motion closes dialog synchronously (0ms)");
   assertCleanDismissStyles(launchDialog, "launchDialog reduced-motion");
 
-  // 5c) Tablet right-swipe on notebook
+  // 5c) Tablet left-swipe on left-docked notebook
   setViewport(820, 1180, true);
   T.setNotesOverlay("threads");
   T.syncNotebookVisibility({ immediate: true });
-  notesPane.dispatch("touchstart", { touches: [{ clientX: 440, clientY: 300 }], target: notesPane });
+  notesPane.dispatch("touchstart", { touches: [{ clientX: 340, clientY: 300 }], target: notesPane });
   advanceTime(16);
-  notesPane.dispatch("touchmove", { touches: [{ clientX: 620, clientY: 302 }], target: notesPane });
+  notesPane.dispatch("touchmove", { touches: [{ clientX: 160, clientY: 302 }], target: notesPane });
   flushRAF(16);
   notesPane.dispatch("touchend", {});
   assert.equal(notesPane.classList.contains("is-hidden"), true, "reduced-motion hides notepane synchronously");

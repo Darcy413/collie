@@ -8103,7 +8103,42 @@ body.dragging :is(.sd-grip, .fv-grip, .td-grip, .wd-grip)::after {
   font-size: 14.5px; font-weight: 600; letter-spacing: -.01em; color: var(--fg);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-.td-title.is-renameable { cursor: text; }
+.td-title-trig {
+  display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; flex: 0 1 auto;
+  margin: 0 0 0 -6px; padding: 3px 6px; border: 0; border-radius: 7px; background: transparent; color: var(--fg);
+  font-family: var(--sans); text-align: left; cursor: pointer; touch-action: manipulation; transition: background-color 120ms ease;
+}
+.td-title-trig:hover, .td-title-trig[aria-expanded="true"] { background: var(--bg-2); }
+.td-title-trig:focus-visible { outline: 1.5px solid color-mix(in srgb, var(--fg) 42%, transparent); outline-offset: -1.5px; }
+.td-title-trig[hidden] { display: none; }
+.td-switch-chev { width: 12px; height: 12px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; color: var(--fg-3); opacity: .78; transition: transform 150ms var(--ease-out-expo), color 120ms ease, opacity 120ms ease; }
+.td-title-trig:hover .td-switch-chev, .td-title-trig[aria-expanded="true"] .td-switch-chev { color: var(--fg-2); opacity: 1; }
+.td-title-trig[aria-expanded="true"] .td-switch-chev { transform: rotate(180deg); }
+.td-topic-menu, .td-topic-group { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.td-topic-sec-lbl { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 4px 8px 3px; font-size: 10.5px; font-weight: 550; letter-spacing: .02em; color: var(--fg-3); user-select: none; }
+.td-topic-sec-cnt { font-weight: 450; font-variant-numeric: tabular-nums; opacity: .82; }
+.td-topic-sep { border: 0; border-top: 1px solid var(--line); margin: 4px 6px; }
+.td-topic-item {
+  display: grid; grid-template-columns: 10px minmax(0, 1fr) auto; align-items: center; gap: 8px; width: 100%; min-width: 0; padding: 6px 8px;
+  border: 0; border-radius: 7px; background: transparent; color: var(--fg); font: 450 12.5px/1.38 var(--sans);
+  text-align: left; cursor: pointer; touch-action: manipulation; transition: background-color 110ms ease;
+}
+.td-topic-item:hover, .td-topic-item[aria-selected="true"] { background: var(--bg-2); }
+.td-topic-item:focus-visible { outline: 1.5px solid color-mix(in srgb, var(--fg) 40%, transparent); outline-offset: -1.5px; background: var(--bg-2); }
+.td-topic-item[aria-selected="true"] { font-weight: 600; }
+.td-topic-item.is-inactive .td-topic-item-title { color: var(--fg-2); }
+.td-topic-item[aria-selected="true"] .td-topic-item-title { color: var(--fg); }
+.td-topic-item-title { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.td-topic-item-tail { display: inline-flex; align-items: center; gap: 6px; flex: none; }
+.td-topic-item-cue { font-size: 10.5px; font-weight: 500; line-height: 1.2; white-space: nowrap; color: var(--fg-3); }
+.td-topic-item-cue.is-stuck, .td-topic-item-cue.is-collie-stuck { color: var(--danger); }
+.td-topic-item-cue.is-opt, .td-topic-item-cue.is-collie-slow { color: var(--attn); }
+.td-topic-check { width: 13px; height: 13px; flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; color: var(--fg); opacity: .88; }
+.td-topic-empty { padding: 10px 8px; font-size: 12px; color: var(--fg-3); text-align: center; }
+@media (pointer: coarse) { .td-title-trig { min-block-size: 32px; } .td-topic-item { min-block-size: 36px; padding: 7px 9px; font-size: 13px; } }
+@media (prefers-reduced-motion: reduce) { .td-title-trig, .td-switch-chev, .td-topic-item { transition: none; } }
+@media (forced-colors: active) { .td-topic-pop[popover] { border-color: CanvasText; } .td-topic-item[aria-selected="true"] { outline: 1.5px solid Highlight; outline-offset: -1.5px; } }
+.td-title.is-renameable { cursor: pointer; }
 .td-rename-btn {
   flex: none; width: 24px; height: 24px; min-inline-size: 24px; min-block-size: 24px;
   padding: 0; border-radius: 6px; color: var(--fg-3);
@@ -8520,7 +8555,8 @@ body.dragging :is(.sd-grip, .fv-grip, .td-grip, .wd-grip)::after {
 /* Mobile worker overflow popover (Top-Layer popover="auto", compositor-only) */
 .wd-more-btn[aria-expanded="true"] { background: var(--st-tint-strong); color: var(--fg); }
 .wd-more-pop[popover],
-.wd-topic-pop[popover] {
+.wd-topic-pop[popover],
+.td-topic-pop[popover] {
   margin: 0; padding: 6px;
   min-width: 224px; max-width: min(292px, calc(100vw - 24px));
   border: 1px solid var(--line); border-radius: 13px;
@@ -8529,38 +8565,51 @@ body.dragging :is(.sd-grip, .fv-grip, .td-grip, .wd-grip)::after {
   box-sizing: border-box; overflow: hidden;
   contain: layout style;
 }
-.wd-topic-pop[popover] {
+.wd-topic-pop[popover],
+.td-topic-pop[popover] {
   min-width: 220px; max-width: min(312px, calc(100vw - 24px));
   max-height: min(320px, calc(var(--vh, 100dvh) - 120px));
   overflow-y: auto; overscroll-behavior: contain;
 }
+.td-topic-pop[popover] {
+  padding: 5px; width: min(308px, calc(100vw - 24px)); max-height: min(360px, calc(var(--vh, 100dvh) - 116px));
+  font-family: var(--sans); scrollbar-width: thin; scrollbar-color: var(--scroll-thumb) transparent;
+}
 :root[data-theme="dark"] .wd-more-pop[popover],
-:root[data-theme="dark"] .wd-topic-pop[popover] {
+:root[data-theme="dark"] .wd-topic-pop[popover],
+:root[data-theme="dark"] .td-topic-pop[popover] {
   background: #1d1d22; border-color: rgba(255, 255, 255, .10);
   box-shadow: 0 10px 30px rgba(0, 0, 0, .48), 0 1px 4px rgba(0, 0, 0, .28);
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) .wd-more-pop[popover],
-  :root:not([data-theme="light"]) .wd-topic-pop[popover] {
+  :root:not([data-theme="light"]) .wd-topic-pop[popover],
+  :root:not([data-theme="light"]) .td-topic-pop[popover] {
     background: #1d1d22; border-color: rgba(255, 255, 255, .10);
     box-shadow: 0 10px 30px rgba(0, 0, 0, .48), 0 1px 4px rgba(0, 0, 0, .28);
   }
 }
 .wd-more-pop[popover]::backdrop { display: none; }
 .wd-topic-pop[popover]::backdrop { display: none; }
+.td-topic-pop[popover]::backdrop { display: none; }
+@supports not selector(:popover-open) { .td-topic-pop[popover]:not(.\:popover-open):not(.is-open) { display: none; } }
 .wd-more-pop[popover]:is(:popover-open, .\:popover-open),
 .wd-more-pop.is-open,
 .wd-topic-pop[popover]:is(:popover-open, .\:popover-open),
-.wd-topic-pop.is-open { display: block; }
+.wd-topic-pop.is-open,
+.td-topic-pop[popover]:is(:popover-open, .\:popover-open),
+.td-topic-pop.is-open { display: block; }
 @media (prefers-reduced-motion: no-preference) {
   .wd-more-pop[popover],
-  .wd-topic-pop[popover] {
+  .wd-topic-pop[popover],
+  .td-topic-pop[popover] {
     opacity: 0;
     transition: opacity .12s ease, display .12s, overlay .12s;
     transition-behavior: allow-discrete;
   }
   .wd-more-pop[popover]:is(:popover-open, .\:popover-open),
-  .wd-topic-pop[popover]:is(:popover-open, .\:popover-open) {
+  .wd-topic-pop[popover]:is(:popover-open, .\:popover-open),
+  .td-topic-pop[popover]:is(:popover-open, .\:popover-open) {
     opacity: 1; transition-duration: .10s;
     will-change: opacity;
     @starting-style { opacity: 0; }
@@ -8569,22 +8618,27 @@ body.dragging :is(.sd-grip, .fv-grip, .td-grip, .wd-grip)::after {
 @supports (position-area: block-end) {
   .workerpane:not(.is-sheet-opening):not(.is-dragging):not(.is-closing) .wd-more-btn { anchor-name: --wd-more-anchor; }
   .workerpane:not(.is-sheet-opening):not(.is-dragging):not(.is-closing) .wd-topic-btn { anchor-name: --wd-topic-anchor; }
+  .threadpane:not(.is-sheet-opening):not(.is-dragging):not(.is-closing) .td-title-wrap { anchor-name: --td-topic-switch-anchor; }
   .workerpane.is-sheet-closing .wd-more-btn { anchor-name: none; }
   .workerpane.is-sheet-closing .wd-topic-btn { anchor-name: none; }
+  .threadpane.is-sheet-closing .td-title-wrap { anchor-name: none; }
   /* Keep anchor geometry active for the whole exit fade so the popover stays pinned. */
   .wd-more-pop[popover],
-  .wd-topic-pop[popover] {
+  .wd-topic-pop[popover],
+  .td-topic-pop[popover] {
     inset: auto; margin: 6px 0 0;
     position-area: block-end span-inline-start;
     position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
   }
   .wd-more-pop[popover] { position-anchor: --wd-more-anchor; }
   .wd-topic-pop[popover] { position-anchor: --wd-topic-anchor; }
+  .td-topic-pop[popover] { position-anchor: --td-topic-switch-anchor; position-area: block-end span-inline-end; margin: 7px 0 0; }
 }
 @supports not (position-area: block-end) {
   .wd-more-pop[popover],
-  .wd-topic-pop[popover] {
-    position: fixed; inset: auto; margin: 0;
+  .wd-topic-pop[popover],
+  .td-topic-pop[popover] {
+    position: fixed; inset: auto; margin: 0; z-index: var(--z-header-pop);
   }
 }
 .wd-mp-info { display: grid; gap: 4px; padding: 3px 4px 4px; }
@@ -14694,9 +14748,14 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
 }
 .notes-head-btn.is-card-open {
   opacity: 0;
-  transform: translate3d(6px, 0, 0) scale(.94);
+  transform: translate3d(-6px, 0, 0) scale(.94);
   pointer-events: none;
   user-select: none;
+}
+@media (min-width: 761px) {
+  #v-collie .d-title.chp-title { flex: 0 1 auto; }
+  #v-collie .d-head-acts { flex: 1 0 auto; justify-content: flex-start; }
+  #v-collie .d-head-acts > #super-search-btn { margin-left: auto; }
 }
 #v-collie.no-notes-anim .notes-head-btn { transition: none; }
 .th-head-btn.has-pending:not(.has-active):not(.on) { color: var(--fg-2); }
@@ -14723,8 +14782,19 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
   margin: 0; padding: 0;
   display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; min-width: 0;
 }
+.np-th-active-scroll {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; min-width: 0;
+  max-width: calc(100% + 12px); margin-inline: -6px; padding-inline: 6px;
+  max-height: clamp(184px, 24vh, 218px); overflow-y: auto; overflow-x: hidden;
+  overscroll-behavior: contain; scroll-padding-bottom: 18px;
+  scrollbar-width: thin; scrollbar-color: var(--scroll-thumb) transparent;
+}
+.np-th-active-scroll.is-scroll-more { -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 18px), transparent 100%); mask-image: linear-gradient(to bottom, #000 calc(100% - 18px), transparent 100%); }
+.notepane.is-expanded .np-th-active-scroll { max-height: clamp(216px, 32vh, 286px); }
+.np-th-active-scroll > .th-card { min-width: 0; max-width: 100%; }
 .np-th-sublist { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; min-width: 0; }
 .np-th-list > :not(.np-fold-more):not(.th-pop-item), .np-th-sublist > :not(.th-pop-item) { min-width: 0; max-width: 100%; }
+.np-th-list > .np-th-active-scroll { max-width: calc(100% + 12px); }
 .np-th-list > .np-fold-more, .np-th-list > .th-pop-item, .np-th-sublist > .th-pop-item { min-width: 0; max-width: calc(100% + 12px); }
 .np-th-subhead {
   display: flex; align-items: center; gap: 2px;
@@ -18075,8 +18145,8 @@ dialog.int-sheet[data-modal-kind="peers"] .pm-line1 .pm-note-input {
   interpolate-size: allow-keywords;
   position: absolute;
   top: calc(var(--collie-top-h, var(--head-h, 60px)) + 6px);
-  left: auto;
-  right: var(--notes-right, 24px);
+  left: var(--notes-left, 16px);
+  right: auto;
   width: var(--notes-w);
   max-height: min(calc(100% - var(--collie-top-h, var(--head-h, 60px)) - 16px), 560px);
   z-index: var(--z-notes-card);
@@ -18089,7 +18159,7 @@ dialog.int-sheet[data-modal-kind="peers"] .pm-line1 .pm-note-input {
   overflow: hidden;
   overscroll-behavior: contain;
   cursor: default;
-  transform-origin: right top;
+  transform-origin: left top;
   opacity: 1;
   visibility: visible;
   transform: translate3d(0, 0, 0) scale(1);
@@ -18113,7 +18183,7 @@ dialog.int-sheet[data-modal-kind="peers"] .pm-line1 .pm-note-input {
 .notepane.is-hidden {
   opacity: 0;
   visibility: hidden;
-  transform: translate3d(10px, 0, 0) scale(.988);
+  transform: translate3d(-10px, 0, 0) scale(.988);
   pointer-events: none;
 }
 @supports (content-visibility: hidden) and (not (-webkit-touch-callout: none)) {
@@ -18714,24 +18784,10 @@ html.is-idle .np-skel-bar { animation: none; }
 @media (min-width: 1280px) and (hover: hover) and (pointer: fine) {
   #v-collie {
     --np-ease: cubic-bezier(.22, 1, .36, 1);
+    --notes-left: 16px;
+    --notes-dock-w: calc(var(--notes-w) + var(--notes-left));
     --notes-reserve: calc(var(--notes-w) + var(--notes-gap));
-    /* Viewport-right anchor independent of --side-w so left-sidebar expand/collapse keeps #notes-pane rock-solid (dx=0, dy=0). */
-    --np-ref-side: clamp(268px, calc(108px + 16vw), 300px);
-    --np-ref-canvas: calc(100vw - var(--np-ref-side));
-    --np-ref-free: calc((var(--np-ref-canvas) - var(--col)) / 2);
-    --np-ref-shift: min(
-      calc(var(--notes-reserve) / 2),
-      max(0px, calc(var(--np-ref-free) - 20px))
-    );
-    --np-ref-right-space: calc(var(--np-ref-free) + var(--np-ref-shift));
-    --notes-right: max(
-      16px,
-      min(
-        calc(var(--np-ref-right-space) - var(--notes-w) - 16px),
-        calc((var(--np-ref-right-space) - var(--notes-w)) * 0.45)
-      )
-    );
-    --notes-safe-right: calc(var(--notes-w) + var(--notes-right) + 20px);
+    --notes-safe-left: calc(var(--notes-dock-w) + 20px);
   }
   #v-collie :is(#super-thread, #super-working, #super-composer) {
     --side-w: clamp(268px, calc(108px + 16vw), 300px);
@@ -18741,41 +18797,52 @@ html.is-idle .np-skel-bar { animation: none; }
       calc(var(--notes-reserve) / 2),
       max(0px, calc(var(--notes-free) - 20px))
     );
-    --notes-shift: calc(-1 * var(--notes-shift-abs));
+    --notes-shift: var(--notes-shift-abs);
   }
   @supports (width: round(nearest, 1px, 1px)) {
     #v-collie :is(#super-thread, #super-working, #super-composer) {
-      --notes-shift: round(nearest, calc(-1 * var(--notes-shift-abs)), 1px);
+      --notes-shift: round(nearest, var(--notes-shift-abs), 1px);
     }
   }
   .app.side-collapsed:not(.is-side-closing) :is(#super-thread, #super-working, #super-composer),
   .app.side-collapsed:not(.is-side-closing) #v-collie :is(#super-thread, #super-working, #super-composer) {
     --side-w: 54px;
   }
-  /* Constant safe right clearance on 1280px–1399px so toggling #v-collie.has-notes never alters padding or triggers main-chat reflow; yields cleanly when a side drawer opens */
+  /* Constant safe left clearance on 1280px–1399px so toggling #v-collie.has-notes never alters padding or triggers main-chat reflow; adapts cleanly when a side drawer coexists */
   .app:not(.has-drawer) #v-collie #super-thread,
   .app:not(.has-drawer) #v-collie #super-working {
-    padding-right: max(20px, calc((100% - var(--col)) / 2), calc(var(--notes-safe-right) - var(--notes-shift-abs)));
+    padding-left: max(20px, calc((100% - var(--col)) / 2), calc(var(--notes-safe-left) - var(--notes-shift-abs)));
   }
   .app:not(.has-drawer) #v-collie #super-composer {
-    --comp-pl: max(12px, calc((var(--notes-canvas) - var(--col) - 24px) / 2), calc(16px + var(--notes-shift-abs)));
-    --comp-pr: max(12px, calc((var(--notes-canvas) - var(--col) - 24px) / 2), calc(var(--notes-safe-right) - var(--notes-shift-abs)));
-    padding-left: max(12px, calc((100% - var(--col) - 24px) / 2), calc(16px + var(--notes-shift-abs)));
-    padding-right: max(12px, calc((100% - var(--col) - 24px) / 2), calc(var(--notes-safe-right) - var(--notes-shift-abs)));
+    --comp-pl: max(12px, calc((var(--notes-canvas) - var(--col) - 24px) / 2), calc(var(--notes-safe-left) - var(--notes-shift-abs)));
+    --comp-pr: max(12px, calc((var(--notes-canvas) - var(--col) - 24px) / 2), calc(16px + var(--notes-shift-abs)));
+    padding-left: max(12px, calc((100% - var(--col) - 24px) / 2), calc(var(--notes-safe-left) - var(--notes-shift-abs)));
+    padding-right: max(12px, calc((100% - var(--col) - 24px) / 2), calc(16px + var(--notes-shift-abs)));
   }
   .app:not(.has-drawer) #v-collie #super-composer > .super-jump {
     left: calc(50% + (var(--comp-pl) - var(--comp-pr)) / 2);
   }
-  #v-collie.has-notes.is-collie-gliding .thread,
-  #v-collie.has-notes.is-collie-gliding .working-row,
-  #v-collie.has-notes.is-collie-gliding .composer {
+  /* Three-column coexistence: left-docked Notebook (in 54px rail left slot) + centered main chat + right side drawer */
+  .app.has-drawer #v-collie.has-notes :is(#super-thread, #super-working) {
+    padding-left: calc(var(--notes-dock-w) + max(20px, (100% - var(--notes-dock-w) - var(--drawer-col-cap, var(--col))) / 2));
+    padding-right: max(20px, calc((100% - var(--notes-dock-w) - var(--drawer-col-cap, var(--col))) / 2));
+  }
+  .app.has-drawer #v-collie.has-notes #super-composer {
+    padding-left: calc(var(--notes-dock-w) + max(16px, (100% - var(--notes-dock-w) - var(--drawer-comp-w, calc(var(--col) + 24px))) / 2));
+    padding-right: max(16px, calc((100% - var(--notes-dock-w) - var(--drawer-comp-w, calc(var(--col) + 24px))) / 2));
+  }
+  .app.has-drawer #v-collie.has-notes #super-composer > .super-jump { left: calc(var(--notes-dock-w) + (100% - var(--notes-dock-w)) / 2); }
+  .app:not(.has-drawer) #v-collie.has-notes.is-collie-gliding .thread,
+  .app:not(.has-drawer) #v-collie.has-notes.is-collie-gliding .working-row,
+  .app:not(.has-drawer) #v-collie.has-notes.is-collie-gliding .composer {
     transform: translate3d(var(--notes-shift), 0, 0);
   }
-  #v-collie.has-notes:not(.is-collie-gliding) .thread,
-  #v-collie.has-notes:not(.is-collie-gliding) .working-row,
-  #v-collie.has-notes:not(.is-collie-gliding) .composer {
+  .app:not(.has-drawer) #v-collie.has-notes:not(.is-collie-gliding) .thread,
+  .app:not(.has-drawer) #v-collie.has-notes:not(.is-collie-gliding) .working-row,
+  .app:not(.has-drawer) #v-collie.has-notes:not(.is-collie-gliding) .composer {
     transform: translateX(var(--notes-shift));
   }
+  .app.has-drawer #v-collie.has-notes:not(.is-collie-gliding) :is(.thread, .working-row, .composer) { transform: none; }
   /* Soft bottom edge transition & breathing space on wide floating card when more rows lie below;
      clears smoothly at scroll bottom so the last item stays sharp without hard half-line clipping. */
   .notepane > .np-inner {
@@ -18855,14 +18922,14 @@ html.is-idle .np-skel-bar { animation: none; }
   .notepane,
   .notepane:not(.is-hidden),
   .notepane.is-expanded {
-    position: fixed; top: 0; left: auto; right: 0; bottom: 0; z-index: var(--z-drawer);
+    position: fixed; top: 0; left: 0; right: auto; bottom: 0; z-index: var(--z-drawer);
     width: min(460px, 92vw); max-width: 92vw; max-height: none;
-    border-radius: 0; border: 0; border-left: 1px solid var(--line);
+    border-radius: 0; border: 0; border-right: 1px solid var(--line);
     background: var(--bg); box-shadow: var(--shadow-lg);
     contain: layout style;
     overscroll-behavior: contain;
     cursor: default;
-    transform-origin: right center;
+    transform-origin: left center;
     opacity: 1; visibility: visible;
     transform: translate3d(0, 0, 0);
     transition: transform 350ms var(--np-ease), visibility 0ms;
@@ -18878,7 +18945,7 @@ html.is-idle .np-skel-bar { animation: none; }
   }
   .notepane.is-hidden {
     opacity: 1; visibility: hidden;
-    transform: translate3d(100%, 0, 0);
+    transform: translate3d(-100%, 0, 0);
     pointer-events: none;
     transition: transform var(--sheet-dismiss-dur, 240ms) var(--sheet-dismiss-ease, cubic-bezier(.32, .72, 0, 1)), visibility 0ms linear var(--sheet-dismiss-dur, 240ms);
   }

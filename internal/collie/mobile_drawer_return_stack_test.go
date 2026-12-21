@@ -764,7 +764,9 @@ function resetWideDrawers() {
 }
 function openNotesAtWidth(w, h, tab, scrollTop) {
   setWideViewport(w, h);
-  T.setSidePanePref(tab === "pins" ? "pins" : "threads");
+  const mode = tab === "pins" ? "pins" : "threads";
+  if (w >= 1280) T.setSidePanePref(mode);
+  else T.setSidePaneOverlay(mode);
   T.syncNotebookVisibility({ immediate: true });
   if (tab !== T.getSidePaneActiveMode()) T.switchNotebookTab(tab);
   npBody.scrollTop = scrollTop;
@@ -801,26 +803,36 @@ function wideWorkerFileRoundTrip(w, h, scrollTop) {
   T.closeWorkerDrawer({ immediate: true });
 }
 
-// 7A) Desktop 1440x900: 小本本(scroll 303) -> Worker -> ← 小本本 with scroll kept;
-//     the wide flow creates zero synthetic history entries.
+// 7A) Desktop 1440x900: left-docked 小本本 coexists in 3-col layout alongside Worker (no redundant ← 小本本);
+//     iPad 1194x834 (overlay Notes): 小本本(scroll 303) -> Worker -> ← 小本本 keeps scroll with zero history churn.
 openNotesAtWidth(1440, 900, "threads", 303);
 const hist7A = histIdx;
 openNotebookWorker();
 assert.equal(T.getActiveWorkerKey(), "fix-alpha", "1440 notes->Worker opens Worker");
-assert.deepEqual(T.getReturnStack(), [{ kind: "notes", tab: "threads", scrollTop: 303 }], "1440 captures 小本本 return origin");
-assert.equal(wdBack.hidden, false, "1440 #wd-return visible after 小本本->Worker");
+assert.equal(T.getNotesOpen(), true, "1440 left-docked 小本本 stays open in 3-col coexistence");
+assert.equal(T.getReturnStack().length, 0, "1440 coexisting 小本本 skips redundant return stack entry");
+assert.equal(wdBack.hidden, true, "1440 coexisting 小本本 suppresses redundant #wd-return");
+assert.equal(histIdx, hist7A, "1440 notes->Worker pushes no drawer history");
+T.closeWorkerDrawer({ immediate: true });
+
+openNotesAtWidth(1194, 834, "threads", 303);
+const hist7AiPad = histIdx;
+openNotebookWorker();
+assert.equal(T.getActiveWorkerKey(), "fix-alpha", "1194 overlay notes->Worker opens Worker");
+assert.deepEqual(T.getReturnStack(), [{ kind: "notes", tab: "threads", scrollTop: 303 }], "1194 overlay captures 小本本 return origin");
+assert.equal(wdBack.hidden, false, "1194 #wd-return visible after overlay 小本本->Worker");
 assert.equal(getEl("#wd-return-label").textContent, "小本本");
 assert.equal(wdBack.getAttribute("aria-label"), "返回小本本");
 assert.equal(wdBack.dataset.returnKind, "notes");
-assert.equal(histIdx, hist7A, "1440 notes->Worker pushes no drawer history");
+assert.equal(histIdx, hist7AiPad, "1194 notes->Worker pushes no drawer history");
 wdBack.dispatch("click");
-assert.equal(T.getActiveWorkerKey(), null, "1440 ← leaves the Worker drawer");
-assert.equal(T.getNotesOpen(), true, "1440 ← returns to 小本本");
+assert.equal(T.getActiveWorkerKey(), null, "1194 ← leaves the Worker drawer");
+assert.equal(T.getNotesOpen(), true, "1194 ← returns to 小本本");
 assert.equal(T.getSidePaneActiveMode(), "threads");
-assert.equal(npBody.scrollTop, 303, "1440 小本本 scroll preserved");
+assert.equal(npBody.scrollTop, 303, "1194 小本本 scroll preserved");
 assert.equal(T.getReturnStack().length, 0);
 assert.equal(wdBack.hidden, true, "restored top-level 小本本 flow hides #wd-return");
-assert.equal(histIdx, hist7A, "1440 in-app ← touches no history");
+assert.equal(histIdx, hist7AiPad, "1194 in-app ← touches no history");
 T.closeWorkerDrawer({ immediate: true });
 
 // 7B) The headline regression: Worker -> click .md -> visible ← 任务 -> back to
@@ -856,23 +868,17 @@ assert.equal(T.getReturnStack().length, 0);
 assert.equal(histIdx, hist7C, "1194 in-app ← touches no history");
 T.closeThreadDrawer({ immediate: true });
 
-// 7D) Desktop 1440: a 小本本 plan item opens #file-viewer with ← 小本本
+// 7D) Desktop 1440: a 小本本 plan item opens #file-viewer while left-docked 小本本 stays open (no redundant ← 小本本)
 openNotesAtWidth(1440, 900, "threads", 271);
 fetchedFileUrls.length = 0;
 notesPane.dispatch("click", { target: npPlan, button: 0 });
 assert.equal(ctx.location.hash, "#/collie", "1440 plan item stays on #/collie");
 assert.equal(T.getView(), "collie");
 assert.equal(getEl("#app").classList.contains("has-file"), true, "1440 plan item opens #file-viewer");
-assert.equal(fvBack.hidden, false, "1440 plan item shows #fv-return");
-assert.equal(getEl("#fv-return-label").textContent, "小本本");
-assert.equal(fvBack.getAttribute("aria-label"), "返回小本本");
-assert.deepEqual(T.getReturnStack()[0], { kind: "notes", tab: "threads", scrollTop: 271 });
-assert.equal(fetchedFileUrls.length, 1, "plan markdown fetched once");
-fvBack.dispatch("click");
-assert.equal(getEl("#app").classList.contains("has-file"), false);
-assert.equal(T.getNotesOpen(), true, "1440 ← returns to 小本本 after plan markdown");
-assert.equal(npBody.scrollTop, 271, "1440 小本本 scroll preserved after plan md");
+assert.equal(T.getNotesOpen(), true, "1440 left-docked 小本本 stays open beside #file-viewer");
+assert.equal(fvBack.hidden, true, "1440 coexisting 小本本 suppresses redundant #fv-return");
 assert.equal(T.getReturnStack().length, 0);
+assert.equal(fetchedFileUrls.length, 1, "plan markdown fetched once");
 T.closeFilePane({ immediate: true });
 
 // 7E) Rotation 390 (phone, history lineage active) -> 1194 (iPad landscape):

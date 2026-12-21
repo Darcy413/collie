@@ -705,7 +705,13 @@
           </button>
           <div class="td-title-wrap sd-title-wrap">
             <div class="sd-title-row" id="td-title-row">
-              <h2 class="td-title sd-title" id="td-title" data-i18n="drawer.threadTitle">话题线</h2>
+              <button type="button" class="td-title-trig" id="td-topic-switch-btn" data-no-sheet-pull aria-haspopup="listbox" aria-expanded="false" aria-controls="td-topic-switch-pop" data-i18n-aria="drawer.switchTopicAria" data-i18n-title="drawer.switchTopicTitle" aria-label="切换话题" title="点击切换话题">
+                <span class="td-title sd-title" id="td-title" data-i18n="drawer.threadTitle">话题线</span>
+                <svg class="td-switch-chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.25L8 9.75l3.5-3.5"/></svg>
+              </button>
+              <div id="td-topic-switch-pop" class="td-topic-pop" popover="auto" data-no-sheet-pull>
+                <div class="td-topic-menu" id="td-topic-switch-list" role="listbox" aria-labelledby="td-topic-switch-btn"></div>
+              </div>
               <button type="button" class="icon-btn td-rename-btn" id="td-rename-btn" data-no-sheet-pull data-i18n-aria="topic.renameAria" data-i18n-title="topic.renameTitle" aria-label="重命名话题" title="重命名话题" hidden>
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
               </button>

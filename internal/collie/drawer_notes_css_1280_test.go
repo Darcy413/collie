@@ -421,12 +421,13 @@ for (const [vw, vh] of [[1281, 800], [1440, 900]]) {
   T.switchNotebookTab("threads");
   T.setNotesExpanded(false);
 
-  // Docked drawer open/close runs synchronized runDesktopDrawerGlide and hands baton back to floating Notes
+  // Docked drawer open/close runs synchronized runDesktopDrawerGlide alongside left-docked floating Notes (54px rail left slot)
   T.openWorkerDrawer({ worker: "wk-1" });
   const wd = getEl("#worker-drawer");
   assert.equal(wd.hidden, false);
   assert.equal(T.isLayoutGliding(), true, vw + "px desktop drawer runs synchronized drawer glide");
-  assert.equal(T.getNotesOpen(), false, vw + "px floating Notes yields while right drawer is open");
+  assert.equal(T.getNotesOpen(), true, vw + "px left-docked Notes stays open in 3-col coexistence while right drawer is open");
+  assert.equal(getEl("#app").classList.contains("side-collapsed"), true, vw + "px left sidebar stays collapsed to 54px rail");
   for (let i = 0; i < 20; i++) stepRAF(20);
   assert.equal(T.isLayoutGliding(), false, "drawer open glide settles cleanly");
 
@@ -434,8 +435,7 @@ for (const [vw, vh] of [[1281, 800], [1440, 900]]) {
   assert.equal(wd.hidden, false, vw + "px desktop close stays mounted during synchronized close glide");
   assert.equal(wd.classList.contains("is-closing"), true, vw + "px desktop close sets .is-closing");
   assert.equal(T.isLayoutGliding(), true, vw + "px desktop close runs synchronized close glide");
-  assert.equal(T.getNotesOpen(), true, vw + "px closing drawer restores floating Notes card");
-  assert.equal(notesPane.classList.contains("is-handoff-in"), true, vw + "px floating Notes plays baton handoff");
+  assert.equal(T.getNotesOpen(), true, vw + "px left-docked floating Notes remains open across close glide");
   for (let i = 0; i < 20; i++) stepRAF(20);
   assert.equal(wd.hidden, true, "drawer hides cleanly once close glide completes");
   assert.equal(wd.classList.contains("is-closing"), false);

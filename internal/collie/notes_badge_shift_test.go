@@ -255,7 +255,7 @@ for (const [label, appSrc] of [
 
   const listEl = getEl("#collie-threads-list");
   assert.ok(listEl.innerHTML.includes('class="th-pop-cue is-opt"'), label + ": must render 待拍板 badge");
-  assert.ok(listEl.innerHTML.includes("np-fold-more"), label + ": 5 active threads must fold rows 4..5 into .np-fold-more");
+  assert.ok(listEl.innerHTML.includes("np-th-active-scroll") && listEl.innerHTML.includes("待拍板话题 5"), label + ": 5 active threads render directly inside height-capped .np-th-active-scroll");
   const setsBefore = listEl._htmlSets;
   const htmlBefore = listEl.innerHTML;
 
