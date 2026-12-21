@@ -242,7 +242,6 @@ type superView struct {
 	ChatRevision   int        `json:"chat_revision,omitempty"`
 	DeletedEntries []string   `json:"deleted_entries,omitempty"`
 	Router         routerView `json:"router"`
-	Entries        []*Entry   `json:"entries"`
 	Earlier        bool       `json:"earlier,omitempty"` // older chat than Entries: /api/super/earlier
 	// Pending: active Collie --opt and --check messages in chat:main (within 24h).
 	Pending []PendingItem `json:"pending"`
@@ -294,6 +293,8 @@ type superView struct {
 	// Kept at the end of superView so the SSE broadcaster can splice or omit
 	// rarely-changing heavy collections in O(1) without a second json.Marshal
 	// pass while keeping fullJSON byte-for-byte identical to json.Marshal(sv).
+	Entries                   []*Entry                `json:"entries"`
+	EntriesUnchanged          bool                    `json:"entries_unchanged,omitempty"`
 	Topics                    []SuperTopicView        `json:"topics,omitempty"`
 	TopicsUnchanged           bool                    `json:"topics_unchanged,omitempty"`
 	TopicsPatch               []SuperTopicView        `json:"topics_patch,omitempty"`
@@ -773,7 +774,6 @@ type superStateRev struct {
 	allWorkers           bool
 	sseGen               uint64
 	dirtyGen             uint64
-	dirty                bool
 	chatRev              int
 	seq                  int
 	topicsRev            topicRevision
@@ -803,7 +803,7 @@ type superStateRev struct {
 	routerWorkingSince   time.Time
 	routerScreenSince    time.Time
 	routerScreenFlag     bool
-	routerScreenSamples  int
+	routerScreenSampled  bool
 	stallMinutes         int
 	routerUsage          ctxUsage
 	routerErrPtr         *RouterErrorView
@@ -876,7 +876,6 @@ func (s *Server) computeSuperStateRev(allWorkers bool, tasksSig string, liveDige
 	sp.mu.Lock()
 	rev.sseGen = sp.sseGeneration()
 	rev.dirtyGen = sp.dirtyGen
-	rev.dirty = sp.dirty
 	rev.workerGen = sp.workerGeneration
 	rev.handover = sp.handover != nil
 	rev.dream = sp.dream != nil
@@ -886,7 +885,7 @@ func (s *Server) computeSuperStateRev(allWorkers bool, tasksSig string, liveDige
 	rev.routerStaleWorking = sp.routerStaleWorking
 	rev.routerAskedAt = sp.routerAskedAt
 	rev.routerWorkingSince = sp.routerWorkingSince
-	rev.routerScreenSamples = sp.routerScreenSamples
+	rev.routerScreenSampled = sp.routerScreenSamples >= routerMinScreenSamples
 	if sp.lastScreen != nil {
 		if m, ok := sp.lastScreen[routerName]; ok {
 			rev.routerScreenSince = m.since
@@ -1033,13 +1032,16 @@ func (s *Server) superSnapshot(w http.ResponseWriter, r *http.Request) {
 	inm := strings.TrimSpace(r.Header.Get("If-None-Match"))
 
 	// Fast broadcaster snapshot path: when the shared SSE broadcaster holds a
-	// fresh (<=2s) non-TTL super snapshot whose state key, live agent digest,
-	// and full superStateRev match, serve 200 or 304 directly without another
-	// cross-machine herdr RPC or 280 KiB JSON rebuild.
+	// fresh (<=2s) non-TTL super snapshot whose urgent/structural/router revision
+	// matches, serve 200 (pre-compressed) directly without another cross-machine
+	// herdr RPC or ~270 KiB JSON rebuild. For conditional 304 matches, also
+	// verify stateCacheKey has no pending coalesced update before short-circuiting.
 	if !allWorkers {
 		if snap, ok := s.freshBroadcasterSuper(tasksSig, now); ok {
-			writePrecheckedJSONETagGzip(w, r, snap.superJSON, snap.superETag, s.broadcaster().cachedSuperGzip)
-			return
+			if inm == "" || !matchesIfNoneMatch(inm, snap.superETag) || snap.superKey == s.stateCacheKey() {
+				writePrecheckedJSONETagGzip(w, r, snap.superJSON, snap.superETag, s.broadcaster().cachedSuperGzip)
+				return
+			}
 		}
 	}
 

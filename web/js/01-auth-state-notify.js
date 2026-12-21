@@ -1008,13 +1008,17 @@
     const prevHydrated = hydratedFromCache && !liveSuperSynced;
     const hadSyncedBefore = liveSuperSynced;
     const prevNotifyConn = hasAnyNotifyChannelConnected();
-    const rawEntries = Array.isArray(rawSup?.entries) ? rawSup.entries : [];
-    ingestEntryFileMeta(rawEntries);
+    const entriesUnchanged = !Array.isArray(rawSup?.entries) && !!rawSup?.entries_unchanged && Array.isArray(sup?.entries);
+    const rawEntries = Array.isArray(rawSup?.entries) ? rawSup.entries : (entriesUnchanged ? sup.entries : []);
+    if (!entriesUnchanged) ingestEntryFileMeta(rawEntries);
     const firstPrevId = sup.entries?.[0]?.id || "";
     let effectiveSup = rawSup;
     let nextRawEntries = rawEntries;
     const isRealDom = typeof Document === "function" && document instanceof Document;
-    if (isRealDom && !anchorWin && !older.length && rawEntries.length) {
+    if (entriesUnchanged) {
+      if (cacheTailFloorId && (anchorWin || older.length)) clearCacheTailDefer();
+      else if (cacheDeferredOlder.length) effectiveSup = { ...rawSup, earlier: true };
+    } else if (isRealDom && !anchorWin && !older.length && rawEntries.length) {
       const floorTarget = (prevHydrated && fromCacheReconcile) ? firstPrevId : cacheTailFloorId;
       if (floorTarget) {
         let cut = -1;
@@ -1248,6 +1252,15 @@
       if (!obj || typeof obj !== "object") return "";
       if ((obj.chat_revision || 0) !== (sup.chat_revision || 0)) return "";
       if (lid && apiEtags.get("super") && apiEtags.get("super") !== lid) return "";
+      if (obj.entries_unchanged) {
+        if (!Array.isArray(sup.entries)) return "";
+        if (cacheDeferredOlder.length) {
+          obj.entries = [...cacheDeferredOlder, ...sup.entries];
+          obj.earlier = !!cacheDeferredHasMore;
+        } else {
+          obj.entries = sup.entries;
+        }
+      }
       if (obj.topics_unchanged || obj.topics_patch) {
         if (!Array.isArray(sup.topics)) return "";
         obj.topics = sup.topics;
@@ -1260,6 +1273,7 @@
         if (!Array.isArray(sup.ended_worker_index)) return "";
         obj.ended_worker_index = sup.ended_worker_index;
       }
+      delete obj.entries_unchanged;
       delete obj.topics_unchanged;
       delete obj.topics_patch;
       delete obj.threads_unchanged;
@@ -3629,6 +3643,10 @@
     // revisions after the first live snapshot has established the baseline.
     const revision = s.chat_revision || 0, previous = sup.chat_revision || 0;
     if (liveSuperSynced && revision < previous) return sup;
+    if (!Array.isArray(s.entries)) {
+      s.entries = (s.entries_unchanged && Array.isArray(sup?.entries)) ? sup.entries : [];
+    }
+    delete s.entries_unchanged;
     if (!Array.isArray(s.topics)) {
       s.topics = (s.topics_unchanged && Array.isArray(sup?.topics)) ? sup.topics : [];
     }
