@@ -92,19 +92,59 @@ func (s *Server) paneHasWorkDescendant(info PaneProcessInfo, kind string, descen
 			(len(proc.Argv) > 0 && slices.Contains(agentNames, paneCommandName(proc.Argv[0])))
 	}
 	agents := map[int]bool{}
+	bridgeProviders := map[int]string{}
 	for _, proc := range info.ForegroundProcesses {
+		if provider, ok := collieBridgeProvider(processArgv(proc)); ok {
+			bridgeProviders[proc.PID] = provider
+			addLauncher(proc.PID)
+		}
 		if isAgent(proc) {
 			agents[proc.PID] = true
+			addLauncher(proc.PID)
+		}
+	}
+	for _, proc := range descendants {
+		if provider, ok := collieBridgeProvider(args[proc.PID]); ok {
+			bridgeProviders[proc.PID] = provider
 			addLauncher(proc.PID)
 		}
 	}
 
 	// listDescendantProcs visits parents before their children. The launcher
 	// chain and idle shells can contain jobs, so keep examining their children.
+	acpServers := map[int]string{}
 	ignored := map[int]bool{}
 	for _, proc := range descendants {
 		argv := args[proc.PID]
-		if launchers[proc.PID] || len(argv) == 0 {
+		if launchers[proc.PID] {
+			if provider, ok := bridgeProviders[proc.PPID]; ok {
+				acpServers[proc.PID] = provider
+			} else if provider, ok := acpServers[proc.PPID]; ok && paneACPServerChild(argv, provider, args[proc.PPID]) {
+				acpServers[proc.PID] = provider
+			}
+			continue
+		}
+		if len(argv) == 0 {
+			continue
+		}
+		if provider, ok := bridgeProviders[proc.PPID]; ok {
+			// Direct child hosted by `collie _bridge <provider>` is the
+			// persistent ACP/RPC server; treat it as a launcher so only real
+			// background tool processes spawned beneath it count as work.
+			launchers[proc.PID] = true
+			acpServers[proc.PID] = provider
+			continue
+		}
+		if provider, ok := acpServers[proc.PPID]; ok && paneACPServerChild(argv, provider, args[proc.PPID]) {
+			launchers[proc.PID] = true
+			acpServers[proc.PID] = provider
+			continue
+		}
+		if launchers[proc.PPID] && paneAgentServiceHost(argv) {
+			// Persistent auxiliary host (e.g. file_utils_host / --type=service)
+			// stays alive across idle turns, while any tool child beneath it is
+			// still inspected as real work.
+			launchers[proc.PID] = true
 			continue
 		}
 		if ignored[proc.PPID] || panePersistentHelper(argv) {
@@ -120,6 +160,61 @@ func (s *Server) paneHasWorkDescendant(info PaneProcessInfo, kind string, descen
 			continue
 		}
 		return true
+	}
+	return false
+}
+
+// collieBridgeProvider reports whether argv invokes `collie _bridge <provider>`
+// and returns the normalized provider name.
+func collieBridgeProvider(argv []string) (string, bool) {
+	norm := normalizePaneArgv(argv)
+	if len(norm) < 3 {
+		return "", false
+	}
+	cmd := strings.TrimSuffix(paneCommandName(norm[0]), ".exe")
+	if cmd != "collie" || norm[1] != "_bridge" {
+		return "", false
+	}
+	provider := strings.ToLower(strings.TrimSpace(norm[2]))
+	if provider == "" || strings.HasPrefix(provider, "-") {
+		return "", false
+	}
+	return provider, true
+}
+
+// paneACPServerChild reports whether argv launched beneath a bridge's direct
+// wrapper process is itself the wrapped ACP/RPC server binary (e.g. a shell or
+// node wrapper exec/spawning `cursor-agent ... acp`, `doubao acp serve`,
+// `omp ... acp`, `pi --mode rpc`, or a custom `--acp` plugin server).
+func paneACPServerChild(argv []string, provider string, parentArgv []string) bool {
+	norm := normalizePaneArgv(argv)
+	if len(norm) == 0 {
+		return false
+	}
+	cmd := paneCommandName(norm[0])
+	if isNonServerUtility(cmd) {
+		return false
+	}
+	for i := 1; i < len(norm); i++ {
+		arg := strings.ToLower(norm[i])
+		if arg == "acp" || arg == "--acp" || arg == "--mode=rpc" ||
+			(arg == "--mode" && i+1 < len(norm) && strings.EqualFold(norm[i+1], "rpc")) {
+			return true
+		}
+	}
+	if provider != "" {
+		parentNorm := normalizePaneArgv(parentArgv)
+		parentCmd := ""
+		if len(parentNorm) > 0 {
+			parentCmd = paneCommandName(parentNorm[0])
+		}
+		if shellNamesSet[parentCmd] || isScriptRuntime(parentCmd) {
+			want := normalizedToolToken(provider)
+			got := normalizedToolToken(norm[0])
+			if got == want || got == want+"-agent" || got == want+"-cli" {
+				return true
+			}
+		}
 	}
 	return false
 }
@@ -335,6 +430,36 @@ func isLSPName(arg string) bool {
 	}
 	return strings.HasSuffix(name, "-language-server") || strings.HasSuffix(name, "-languageserver") ||
 		strings.HasSuffix(name, "-langserver") || strings.HasSuffix(name, "-lsp") || strings.HasPrefix(name, "lsp-")
+}
+
+func isFileUtilsHostArg(arg string) bool {
+	return normalizedToolToken(arg) == "file-utils-host"
+}
+
+// paneAgentServiceHost reports whether argv starts a persistent agent auxiliary
+// host process (such as file_utils_host or an internal --type=service helper)
+// that stays alive across idle turns. Callers add matched processes to the
+// launcher chain rather than ignoring their subtree so real user commands
+// spawned underneath are still detected as active work.
+func paneAgentServiceHost(argv []string) bool {
+	norm := normalizePaneArgv(argv)
+	if len(norm) == 0 {
+		return false
+	}
+	cmd := paneCommandName(norm[0])
+	if isNonServerUtility(cmd) {
+		return false
+	}
+	if isFileUtilsHostArg(norm[0]) || (isScriptRuntime(cmd) && slices.ContainsFunc(norm[1:], isFileUtilsHostArg)) {
+		return true
+	}
+	for i := 1; i < len(norm); i++ {
+		if norm[i] == "--type=service" ||
+			(norm[i] == "--type" && i+1 < len(norm) && norm[i+1] == "service") {
+			return true
+		}
+	}
+	return false
 }
 
 // panePersistentHelper reports whether argv starts a persistent agent or shell

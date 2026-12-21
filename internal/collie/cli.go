@@ -1552,6 +1552,8 @@ Commands:
   ls | list                                    list scheduled timers
   add [--thread T] [--to worker] [--topic "t"] [--check-cmd "cmd"] "<spec>" <text>
                                                create a scheduled timer (e.g. "in 30m", "every 2h", "daily 09:00", "weekdays 09:00", "weekly mon,thu 09:00", "at 2026-11-18 09:00")
+  update <id> [--check-cmd "cmd"] [--spec "<spec>"] [--text "<text>"] [--topic "t"] [--to worker] [--thread T]
+                                               update an existing timer in place (empty --check-cmd "" clears check_cmd)
   rm | delete <id>                             delete a user timer (e.g. m12)
   run [--force] <routine>                      run a built-in routine (morning_brief | weekly_review | stale_follow | proactive_checkin)
 `
@@ -1568,7 +1570,7 @@ func runTimerCLI(args []string, call cliAPICaller, out, errOut io.Writer) error 
 		errOut = os.Stderr
 	}
 	if len(args) == 0 {
-		return fmt.Errorf("usage: collie timer add|ls|rm|run …")
+		return fmt.Errorf("usage: collie timer add|update|ls|rm|run …")
 	}
 	switch args[0] {
 	case "-h", "--help", "help":
@@ -1619,6 +1621,19 @@ func runTimerCLI(args []string, call cliAPICaller, out, errOut io.Writer) error 
 			return err
 		}
 		b, err := call("POST", "/api/super/timers", body)
+		if err == nil {
+			writeResult(out, errOut, b)
+		}
+		return err
+	case "update":
+		id, body, err := parseTimerUpdate(args[1:], out, errOut)
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		b, err := call("PATCH", "/api/super/timers/"+url.PathEscape(id), body)
 		if err == nil {
 			writeResult(out, errOut, b)
 		}
@@ -1694,6 +1709,82 @@ func parseTimerAdd(args []string) (map[string]any, error) {
 		body["check_cmd"] = cmd
 	}
 	return body, nil
+}
+
+const timerUpdateUsageText = `usage: collie timer update <id> [--check-cmd "cmd"] [--spec "<spec>"] [--text "<text>"] [--topic "t"] [--to worker] [--thread T]
+
+Update an existing scheduled timer in place without changing its timer ID.
+Pass --check-cmd "" to clear an existing pre-check command.
+`
+
+func parseTimerUpdate(args []string, out, errOut io.Writer) (string, map[string]any, error) {
+	if out == nil {
+		out = os.Stdout
+	}
+	if errOut == nil {
+		errOut = os.Stderr
+	}
+	fs := flag.NewFlagSet("timer update", flag.ContinueOnError)
+	fs.SetOutput(errOut)
+	checkCmd := fs.String("check-cmd", "", "local shell pre-check command (pass empty string to clear)")
+	spec := fs.String("spec", "", "updated schedule spec (e.g. \"every 30m\", \"daily 09:00\")")
+	text := fs.String("text", "", "updated prompt text")
+	topic := fs.String("topic", "", "updated topic title (pass empty string to clear)")
+	to := fs.String("to", "", "updated worker target (pass empty string for router)")
+	thread := fs.String("thread", "", "updated thread ID")
+	fs.Usage = func() {
+		fmt.Fprint(out, timerUpdateUsageText)
+		fs.SetOutput(out)
+		fs.PrintDefaults()
+		fs.SetOutput(errOut)
+	}
+	reordered := reorderKnownFlagsFirst(args,
+		map[string]bool{"check-cmd": true, "spec": true, "text": true, "topic": true, "to": true, "thread": true},
+		map[string]bool{"h": true, "help": true},
+	)
+	if err := fs.Parse(reordered); err != nil {
+		return "", nil, err
+	}
+	if fs.NArg() != 1 || strings.TrimSpace(fs.Arg(0)) == "" {
+		return "", nil, fmt.Errorf(`usage: collie timer update <id> [--check-cmd "cmd"] [--spec "<spec>"] [--text "<text>"] [--topic "t"] [--to worker] [--thread T]`)
+	}
+	set := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
+	if len(set) == 0 {
+		return "", nil, fmt.Errorf("timer update requires at least one flag (--check-cmd, --spec, --text, --topic, --to, or --thread)")
+	}
+	body := map[string]any{}
+	if set["check-cmd"] {
+		body["check_cmd"] = strings.TrimSpace(*checkCmd)
+	}
+	if set["spec"] {
+		if s := strings.TrimSpace(*spec); s == "" {
+			return "", nil, fmt.Errorf("--spec cannot be empty")
+		} else {
+			body["spec"] = s
+		}
+	}
+	if set["text"] {
+		if t := strings.TrimSpace(*text); t == "" {
+			return "", nil, fmt.Errorf("--text cannot be empty")
+		} else {
+			body["text"] = t
+		}
+	}
+	if set["topic"] {
+		tp, err := normalizeTopicInput(*topic)
+		if err != nil {
+			return "", nil, err
+		}
+		body["topic"] = tp
+	}
+	if set["to"] {
+		body["target"] = strings.TrimSpace(*to)
+	}
+	if set["thread"] {
+		body["thread"] = strings.TrimSpace(*thread)
+	}
+	return strings.TrimSpace(fs.Arg(0)), body, nil
 }
 
 func cliHook(args []string) error {

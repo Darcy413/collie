@@ -950,7 +950,18 @@ func (sp *Super) reportWorkerWithOpts(name, pane, text string, done bool) error 
 	if isBlockedWorkerReport(text) {
 		sp.cancelWorkerOneShotRetireLocked(w.Name)
 	} else if w.OneShot || done {
-		sp.scheduleWorkerOneShotRetireLocked(w, now)
+		if done {
+			if rt, ok := sp.workerReportState[w.Name]; ok && rt.reportAt.Equal(now) {
+				rt.oneShotDone = true
+				sp.workerReportState[w.Name] = rt
+			}
+		}
+		// Arm immediately only when the worker is already idle/done at report
+		// time; while still working, defer until workerSettled confirms
+		// suppressSettled==true so closing replies >6s are not raced or vetoed.
+		if w.Status == workerStatusIdle || w.Status == workerStatusDone {
+			sp.scheduleWorkerOneShotRetireLocked(w, now)
+		}
 	}
 	return nil
 }

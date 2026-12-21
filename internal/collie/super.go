@@ -418,6 +418,7 @@ type workerReportTrack struct {
 	reportAt          time.Time // when Report() was invoked
 	turnAt            time.Time // sp.workerTurnAt[name] at the time of Report()
 	paneID            string    // worker's pane ID when tracked
+	oneShotDone       bool      // true when `report --done` requested oneshot auto-hibernate for this report
 	lifecycleWorked   bool      // authoritative post-report lifecycle activity (blocked dialog, waiting bg work)
 	screenWorked      bool      // screen-level post-report work observed while no local transcript is available
 	screenInitialized bool      // true once first post-report working screen was sampled

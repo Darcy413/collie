@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-// Scheduled timer APIs (`GET/POST /api/super/timers`, `POST /api/super/timers/{id}/delete`, `POST /api/super/timers/{id}/run`).
+// Scheduled timer APIs (`GET/POST /api/super/timers`, `PATCH /api/super/timers/{id}`, `POST /api/super/timers/{id}/delete`, `POST /api/super/timers/{id}/run`).
 
 func (s *Server) superTimers(w http.ResponseWriter, r *http.Request) {
 	sp := s.sup
@@ -192,6 +192,138 @@ func (s *Server) superAddTimer(w http.ResponseWriter, r *http.Request) {
 	view := cloneTimer(t)
 	sp.mu.Unlock()
 	writeJSON(w, 200, view)
+}
+
+func (s *Server) superUpdateTimer(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "timer id is required"})
+		return
+	}
+	if isBuiltinTimerID(id) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "cannot update built-in timer"})
+		return
+	}
+	var body struct {
+		Spec     *string `json:"spec"`
+		Text     *string `json:"text"`
+		Thread   *string `json:"thread"`
+		Target   *string `json:"target"`
+		Topic    *string `json:"topic"`
+		CheckCmd *string `json:"check_cmd"`
+		Enabled  *bool   `json:"enabled"`
+	}
+	if !decode(w, r, &body) {
+		return
+	}
+	if body.Spec == nil && body.Text == nil && body.Thread == nil && body.Target == nil &&
+		body.Topic == nil && body.CheckCmd == nil && body.Enabled == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "at least one field to update is required"})
+		return
+	}
+	var checkCmd string
+	if body.CheckCmd != nil {
+		master, _ := s.identity(r)
+		if !master {
+			writeJSON(w, http.StatusForbidden, map[string]any{
+				"code":  "local_cli_required",
+				"error": "check_cmd requires the local Hub token (local CLI only)",
+			})
+			return
+		}
+		checkCmd = strings.TrimSpace(*body.CheckCmd)
+		if len(checkCmd) > timerCheckCmdMaxBytes {
+			writeJSON(w, http.StatusBadRequest, map[string]any{
+				"error": fmt.Sprintf("check_cmd exceeds %d bytes", timerCheckCmdMaxBytes),
+			})
+			return
+		}
+	}
+	var (
+		spec   string
+		next   time.Time
+		text   string
+		topic  string
+		thread string
+		target string
+	)
+	sp := s.sup
+	now := sp.now()
+	if body.Spec != nil {
+		spec = strings.TrimSpace(*body.Spec)
+		var err error
+		next, err = parseSpec(spec, now)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+	}
+	if body.Text != nil {
+		text = strings.TrimSpace(*body.Text)
+		if text == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "text cannot be empty"})
+			return
+		}
+	}
+	if body.Topic != nil {
+		var err error
+		topic, err = normalizeTopicInput(*body.Topic)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+	}
+	if body.Thread != nil {
+		thread = strings.TrimSpace(*body.Thread)
+		if thread == "" {
+			thread = mainThread
+		}
+	}
+	if body.Target != nil {
+		target = strings.TrimSpace(*body.Target)
+	}
+
+	sp.mu.Lock()
+	t := sp.findTimerLocked(id)
+	if t == nil {
+		sp.mu.Unlock()
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "no timer " + id})
+		return
+	}
+	if body.Spec != nil {
+		t.Spec = spec
+		t.NextRun = next
+	}
+	if body.Text != nil {
+		t.Text = text
+	}
+	if body.Thread != nil {
+		t.Thread = thread
+	}
+	if body.Target != nil {
+		t.Target = target
+	}
+	if body.Topic != nil {
+		t.Topic = topic
+	}
+	if body.CheckCmd != nil {
+		t.CheckCmd = checkCmd
+	}
+	if body.Enabled != nil {
+		t.Enabled = *body.Enabled
+		if t.Enabled && body.Spec == nil && (t.NextRun.IsZero() || !t.NextRun.After(now)) {
+			if recomputed, err := parseSpec(t.Spec, now); err == nil {
+				t.NextRun = recomputed
+			}
+		}
+	}
+	if isActiveOneShotTimer(t) && normalizeThreadID(t.Thread) == mainThread && t.Topic != "" {
+		sp.reviveClosedTopicLocked(t.Topic, "", "", true)
+	}
+	sp.changedLocked()
+	view := cloneTimer(t)
+	sp.mu.Unlock()
+	writeJSON(w, http.StatusOK, view)
 }
 
 func (s *Server) superDeleteTimer(w http.ResponseWriter, r *http.Request) {

@@ -1059,10 +1059,16 @@ func cleanupLegacyRouterGuardFiles(dir string) {
 	}
 }
 
+// routerErrChromePrefix matches optional leading terminal chrome (whitespace,
+// bullets, prompt glyphs, box-drawing characters, and bracket wrappers) without
+// crossing ASCII letters or Unicode/CJK characters — unlike RE2's ASCII-only \W
+// which skips across Chinese prose.
+const routerErrChromePrefix = `[\s●⏺✦•○❯›>│┃|├└╰⎿╭╮┌┐┘─━═·*✗✘✕✖\-—–\[\(]*`
+
 // agentHardNonQuotaErrPattern matches explicit CLI/API/auth/region/gRPC/HTTP
 // crash markers that are unambiguous errors regardless of surrounding quota
 // discussion phrasing.
-const agentHardNonQuotaErrPattern = `\bapi error:\s*\d{3}\b|^[\W]*(?:⚠|■|⎿)?\s*api error\s*[:：]|(?:please\s+)?(?:run|type|use)\s+/login\b|login\s+(?:reached\s+its\s+time\s+limit|timed?\s*out|expired)\b|invalid api key|not\s+signed\s+in|not\s+logged\s+in|not\s+authenticated|\bunauthenticated\b|authentication\s+(?:required|failed|timed?\s*out)|please\s+(?:sign|log)\s*in|select\s+login\s+method|launch\s+the\s+cli\s+without\s+arguments\s+to\s+sign\s+in|failed_precondition|user\s+location\s+is\s+not\s+supported(?:\s+for\s+the\s+api\s+use)?|location\s+is\s+not\s+supported|region\s+is\s+not\s+supported|unsupported\s+region|not\s+available\s+in\s+your\s+(?:country|region)|country,\s*region,\s*or\s*territory\s+not\s+supported|\bresource_exhausted\b|\b429\s+too\s+many\s+requests\b|overloaded|unauthori[sz]ed|unexpected status \d{3}|rpc error\s+-32000\b|has no llm config\b|no provider is configured\b|未登录|登录(?:超时|已?过期|已?失效|态已?(?:失效|过期)|状态已?(?:失效|过期))|请重新登录|当前(?:网络出口落在了该引擎不支持的)?地区不支持|所在地区不支持`
+const agentHardNonQuotaErrPattern = `\bapi error:\s*\d{3}\b|^` + routerErrChromePrefix + `(?:⚠|■)?\s*api error\s*[:：]|(?:please\s+)?(?:run|type|use)\s+/login\b|login\s+(?:reached\s+its\s+time\s+limit|timed?\s*out|expired)\b|invalid api key|not\s+signed\s+in|not\s+logged\s+in|not\s+authenticated|\bunauthenticated\b|authentication\s+(?:required|failed|timed?\s*out)|please\s+(?:sign|log)\s*in|select\s+login\s+method|launch\s+the\s+cli\s+without\s+arguments\s+to\s+sign\s+in|failed_precondition|user\s+location\s+is\s+not\s+supported(?:\s+for\s+the\s+api\s+use)?|location\s+is\s+not\s+supported|region\s+is\s+not\s+supported|unsupported\s+region|not\s+available\s+in\s+your\s+(?:country|region)|country,\s*region,\s*or\s*territory\s+not\s+supported|\bresource_exhausted\b|\b402\s+payment\s+required\b|\b429\s+too\s+many\s+requests\b|overloaded|unauthori[sz]ed|unexpected status \d{3}|rpc error\s+-32000\b|has no llm config\b|no provider is configured\b|未登录|登录(?:超时|已?过期|已?失效|态已?(?:失效|过期)|状态已?(?:失效|过期))|请重新登录|当前(?:网络出口落在了该引擎不支持的)?地区不支持|所在地区不支持`
 
 // agentQuotaErrPattern matches explicit quota, credit, and rate-limit
 // exhaustion banners while avoiding bare status nouns ("weekly limit",
@@ -1074,19 +1080,20 @@ var agentHardNonQuotaErrRe = regexp.MustCompile(`(?i)^(?:` + agentHardNonQuotaEr
 
 var agentQuotaErrRe = regexp.MustCompile(`(?i)(` + agentQuotaErrPattern + `)`)
 
-// agentErrPrefixRe matches explicit CLI error prefixes at the start of a line.
-var agentErrPrefixRe = regexp.MustCompile(`(?i)^[\W]*(⚠|■|error\b|error:|agent\s+executor\s+error\b|rpc\s+error\b|grpc\s+error\b)`)
+// agentErrPrefixRe matches explicit CLI error prefixes at the start of a line
+// without matching key=value zero/null fields (such as "error=null" or "error=0").
+var agentErrPrefixRe = regexp.MustCompile(`(?i)^` + routerErrChromePrefix + `(⚠|■|error(?:\s*[:：\]\)]|\s*[-—–]\s|\s+\d{3}\b|\s+(?:code|id|status|message|details?)\s*[:：]|\s+(?:occurred|failed|connecting|calling|executing|processing|sending|reading|loading|starting|fetching|generating|streaming|from|during|while|in)\b)|agent\s+executor\s+error\b|rpc\s+error\b|grpc\s+error\b)`)
 
 // agentWarnRe matches non-fatal CLI warnings (such as "⚠ Warning" and
 // model-fallback notices) so a silent router turn does not mistake a soft
 // warning for a fatal API error.
-var agentWarnRe = regexp.MustCompile(`(?i)^[\W]*⚠(?:[\s:：\-—–·•|│\[\(【（]*(?:warn(?:ing)?\b|警告)|.*(?:is no longer available\.?\s+using\b|falling back to\b))`)
+var agentWarnRe = regexp.MustCompile(`(?i)^` + routerErrChromePrefix + `⚠(?:[\s:：\-—–·•|│\[\(【（]*(?:warn(?:ing)?\b|警告)|.*(?:is no longer available\.?\s+using\b|falling back to\b))`)
 
 // agentWarnHardAPIErrRe matches explicit HTTP/API/RPC crash headers that must
 // still be caught even when prefixed by "⚠ Warning" (e.g. "⚠ Warning: API Error: 529 overloaded"
 // or a "└ unexpected status 429 ..." continuation), while preventing broad prose
 // in agentFatalErrRe from overriding non-fatal warnings.
-var agentWarnHardAPIErrRe = regexp.MustCompile(`(?i)(?:\bapi error:\s*\d{3}\b|^[\W]*(?:⚠|■|⎿|└|├|│|╰|┃)?\s*api error\s*[:：]|unexpected status\s+\d{3}\b|rpc error\s+-32000\b|\bresource_exhausted\b)`)
+var agentWarnHardAPIErrRe = regexp.MustCompile(`(?i)(?:\bapi error:\s*\d{3}\b|^` + routerErrChromePrefix + `(?:⚠|■)?\s*api error\s*[:：]|unexpected status\s+\d{3}\b|rpc error\s+-32000\b|\bresource_exhausted\b|\b402\s+payment\s+required\b)`)
 
 // routerThinkingLineRe matches CLI thinking/reasoning chrome lines that must
 // never be read as fatal agent errors even when discussing quotas or limits.
@@ -1314,6 +1321,67 @@ func routerScreenErrorWithBoundary(lines []string, boundary collieInputBoundary)
 	return ""
 }
 
+// routerTranscriptAssistantLooksError reports whether a plain assistant reply
+// text in a structured transcript actually starts with a fatal API/auth/quota
+// error banner (for CLIs that log crash text without setting Error=true).
+func routerTranscriptAssistantLooksError(text string) bool {
+	lead := firstLine(strings.TrimSpace(text))
+	if lead == "" {
+		return false
+	}
+	return matchCLIAuthBannerLine(lead) != "" || isAgentErrLine(lead)
+}
+
+// routerTurnCleanInLocalTranscript reports whether the router's local
+// structured JSONL transcript already proves the current turn finished cleanly
+// with a normal non-error assistant reply. When true, routerSettled trusts the
+// structured transcript instead of fragile PTY screen scraping; when false
+// (missing/remote transcript, turn not recorded, or missing/abnormal tail),
+// routerSettled falls back to PTY inspection.
+func (sp *Super) routerTurnCleanInLocalTranscript(kind, sess, pane, routerDir string, preUserCnt int, turnTriggers []string, asked time.Time) bool {
+	if sp == nil || sp.s == nil || !isHubLocalPane(pane) {
+		return false
+	}
+	msgs, userCount, _, ok := sp.loadRouterTranscriptDetailed(sp.s, kind, sess, pane, routerDir)
+	if !ok || len(msgs) == 0 {
+		return false
+	}
+	lastUserIdx := -1
+	for i := len(msgs) - 1; i >= 0; i-- {
+		if msgs[i] != nil && msgs[i].Kind == "user" {
+			lastUserIdx = i
+			break
+		}
+	}
+	if lastUserIdx < 0 {
+		return false
+	}
+	turnMatched := (preUserCnt > 0 && userCount > preUserCnt) ||
+		(len(turnTriggers) > 0 && userMsgMatchesAnyTrigger(msgs[lastUserIdx].Text, turnTriggers)) ||
+		(msgs[lastUserIdx].StartedAt > 0 && !asked.IsZero() && msgs[lastUserIdx].StartedAt >= asked.Add(-5*time.Second).UnixMilli())
+	if !turnMatched {
+		return false
+	}
+	last := msgs[len(msgs)-1]
+	if len(msgs)-1 <= lastUserIdx || last == nil || last.Kind != "assistant" {
+		return false
+	}
+	if last.Error || last.Phase == "interim" {
+		return false
+	}
+	if st := strings.ToLower(strings.TrimSpace(last.Status)); st != "" && st != "done" {
+		return false
+	}
+	text := strings.TrimSpace(last.Text)
+	if text == "" {
+		return false
+	}
+	if routerTranscriptAssistantLooksError(text) {
+		return false
+	}
+	return true
+}
+
 // routerSettled runs once after the router finishes a turn that we prompted.
 // If it went quiet without a `collie reply` and its screen shows an error
 // (bad credentials, region block, quota…), surface that in the chat instead of
@@ -1336,6 +1404,7 @@ func (sp *Super) routerSettled(ctx context.Context, pane string) {
 	routerDir := sp.routerDir()
 	effKind := sp.effectiveRouterSettingsLocked().RouterKind
 	turnSession := sp.routerTurnSession
+	preUserCnt := sp.routerTurnPreUserCnt
 	_, unansweredChat := sp.classifyChatTriggersLocked(turnTriggers, asked, deliverAfter)
 	unansweredIDs := triggerIDSlice(unansweredChat)
 	hadAnyReply := sp.hasCollieReplySinceLocked(asked)
@@ -1402,7 +1471,14 @@ func (sp *Super) routerSettled(ctx context.Context, pane string) {
 		}
 		return
 	}
-	wall, hasWall, msg := sp.inspectRouterScreen(ctx, pane, rr.Text)
+	var (
+		wall    cliAuthWall
+		hasWall bool
+		msg     string
+	)
+	if !sp.routerTurnCleanInLocalTranscript(effKind, turnSession, pane, routerDir, preUserCnt, turnTriggers, asked) {
+		wall, hasWall, msg = sp.inspectRouterScreen(ctx, pane, rr.Text)
+	}
 	if hasWall {
 		sp.mu.Lock()
 		curKind := sp.effectiveRouterSettingsLocked().RouterKind

@@ -867,6 +867,10 @@ func (sp *Super) workerSettled(ctx context.Context, fin tickFinishedWorker) {
 	prevStatus := w.Status
 	fromWorking := prevStatus == "working"
 	suppressSettled := sp.shouldSuppressSettledByReportLocked(w, turnAt, checkedReportAt, now, hasTranscript, txPostReportWorked, screenToolAfter)
+	reportOneShotDone := false
+	if rt, ok := sp.workerReportState[w.Name]; ok && rt.reportAt.Equal(w.ReportAt) {
+		reportOneShotDone = rt.oneShotDone
+	}
 	curBase := sp.workerBaseline[w.Name]
 	alertEmpty := !suppressSettled && !foundNew && !txPostReportWorked && !screenToolAfter &&
 		shouldAlertEmptyTurn(turnAct, fromWorking, hasTranscript, w.ReportAt, turnAt, curBase)
@@ -905,28 +909,34 @@ func (sp *Super) workerSettled(ctx context.Context, fin tickFinishedWorker) {
 	sp.changedLocked()
 	if suppressSettled {
 		log.Printf("worker %s: closing report already delivered for this turn; suppressing duplicate finished-a-turn", w.Name)
-	} else if foundNew {
-		sp.ingestWorkerTurnLocked(w, summary)
-	} else if txPostReportWorked || screenToolAfter {
-		fallback := summary
-		if (fallback == "" || fallback == "(no new output captured for this turn)") && hasDetectScreen && strings.TrimSpace(detectScreen) != "" {
-			fallback = tailLines(detectScreen, 14)
+		if (w.OneShot || reportOneShotDone) && !w.ReportAt.IsZero() && !isBlockedWorkerReport(w.LastReport) {
+			sp.scheduleWorkerOneShotRetireLocked(w, w.ReportAt)
 		}
-		sp.ingestWorkerTurnLocked(w, fallback)
-	} else if alertEmpty {
-		detail := formatWorkerEmptyTurnActivity(turnAct, hasTranscript)
-		log.Printf("worker %s: abnormal empty-output settle (%s); alerting router", w.Name, detail)
-		bin := sp.cliBin()
-		body := fmt.Sprintf(
-			"worker %s settled with empty output and no report (%s). Inspect via `%s show %s`.",
-			w.Name, detail, bin, w.Name,
-		)
-		if turnAct.lastInterim != "" {
-			body += "\nLast interim note: " + turnAct.lastInterim
-		}
-		sp.ingestWorkerTriggerLocked(w, workerTriggerError, body, "无输出或回报："+detail)
 	} else {
-		log.Printf("worker %s: turn settled with no new output; suppressing router wake", w.Name)
+		sp.cancelWorkerOneShotRetireLocked(w.Name)
+		if foundNew {
+			sp.ingestWorkerTurnLocked(w, summary)
+		} else if txPostReportWorked || screenToolAfter {
+			fallback := summary
+			if (fallback == "" || fallback == "(no new output captured for this turn)") && hasDetectScreen && strings.TrimSpace(detectScreen) != "" {
+				fallback = tailLines(detectScreen, 14)
+			}
+			sp.ingestWorkerTurnLocked(w, fallback)
+		} else if alertEmpty {
+			detail := formatWorkerEmptyTurnActivity(turnAct, hasTranscript)
+			log.Printf("worker %s: abnormal empty-output settle (%s); alerting router", w.Name, detail)
+			bin := sp.cliBin()
+			body := fmt.Sprintf(
+				"worker %s settled with empty output and no report (%s). Inspect via `%s show %s`.",
+				w.Name, detail, bin, w.Name,
+			)
+			if turnAct.lastInterim != "" {
+				body += "\nLast interim note: " + turnAct.lastInterim
+			}
+			sp.ingestWorkerTriggerLocked(w, workerTriggerError, body, "无输出或回报："+detail)
+		} else {
+			log.Printf("worker %s: turn settled with no new output; suppressing router wake", w.Name)
+		}
 	}
 	if sp.s != nil {
 		sp.s.onWorkerSettledQuota(w.Kind)

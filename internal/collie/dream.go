@@ -1504,6 +1504,284 @@ func (sp *Super) closeWorkspaces(ctx context.Context, label string) {
 	}
 }
 
+const (
+	dreamChatMaxLines         = 1600      // priority cap for human/Collie chat entries (user + collie)
+	dreamEventMaxLines        = 300       // separate cap for routine event entries; never evicts chat
+	dreamSessionBudgetDefault = 240 << 10 // 240 KiB fallback for unknown or <350K windows
+	dreamSessionBudgetMid     = 384 << 10 // 384 KiB for 350K..499K windows
+	dreamSessionBudgetLarge   = 576 << 10 // 576 KiB for 500K..899K windows
+	dreamSessionBudget1M      = 640 << 10 // 640 KiB for >=900K (1M+) windows
+)
+
+type dreamEntryLine struct {
+	idx     int
+	key     string // dedup key for consecutive identical non-error routine events
+	isError bool
+	count   int
+	line    string
+}
+
+func foldRoutineDreamEvents(events []dreamEntryLine) []dreamEntryLine {
+	if len(events) <= 1 {
+		return events
+	}
+	out := make([]dreamEntryLine, 0, len(events))
+	for _, ev := range events {
+		if n := len(out); n > 0 && !ev.isError && !out[n-1].isError && ev.key != "" && ev.key == out[n-1].key {
+			out[n-1].count++
+			out[n-1].idx = ev.idx
+			out[n-1].line = ev.line
+			continue
+		}
+		ev.count = 1
+		out = append(out, ev)
+	}
+	for i := range out {
+		if out[i].count > 1 {
+			out[i].line = fmt.Sprintf("%s (×%d)", out[i].line, out[i].count)
+		}
+	}
+	return out
+}
+
+func mergeDreamEntryLines(chatLines, eventLines []dreamEntryLine) []string {
+	merged := make([]string, 0, len(chatLines)+len(eventLines))
+	ci, ei := 0, 0
+	for ci < len(chatLines) && ei < len(eventLines) {
+		if chatLines[ci].idx < eventLines[ei].idx {
+			merged = append(merged, chatLines[ci].line)
+			ci++
+		} else {
+			merged = append(merged, eventLines[ei].line)
+			ei++
+		}
+	}
+	for ; ci < len(chatLines); ci++ {
+		merged = append(merged, chatLines[ci].line)
+	}
+	for ; ei < len(eventLines); ei++ {
+		merged = append(merged, eventLines[ei].line)
+	}
+	return merged
+}
+
+// dreamSessionLogBudget scales Dream's session-log byte budget to the Dream
+// model's observed or configured context window, preserving the conservative
+// 240 KiB fallback whenever the window is small or unknown.
+func dreamSessionLogBudget(windowTokens int) int {
+	switch {
+	case windowTokens >= 900000:
+		return dreamSessionBudget1M
+	case windowTokens >= 500000:
+		return dreamSessionBudgetLarge
+	case windowTokens >= 350000:
+		return dreamSessionBudgetMid
+	default:
+		return dreamSessionBudgetDefault
+	}
+}
+
+// dreamContextWindowLocked resolves the Dream session model's context window
+// (in tokens) along with whether Dream runs on the same kind+model as the
+// active router (allowing live/recent router transcript measurements to apply).
+func (sp *Super) dreamContextWindowLocked() (windowTokens int, sameModelAsRouter bool) {
+	if sp == nil || sp.st == nil {
+		return 0, false
+	}
+	st := sp.st.Settings
+	dreamKind := st.RouterKind
+	dreamModel := st.RouterModel
+	sameModelAsRouter = true
+	if st.WorkerModel != "" && kinds[st.RouterKind] != "" && kinds[st.WorkerKind] == kinds[st.RouterKind] {
+		if st.WorkerModel != st.RouterModel {
+			sameModelAsRouter = false
+		}
+		dreamModel = st.WorkerModel
+	}
+	dreamArgs := sp.dreamArgsLocked()
+	if sp.s != nil {
+		if cfg := sp.s.resolveConfiguredRouterWindow(dreamKind, dreamModel, st.EngineOverrides, st.AskPermissions); cfg.effectiveWindow() > 0 {
+			return cfg.effectiveWindow(), sameModelAsRouter
+		}
+	}
+	if sameModelAsRouter {
+		if validContextWindowTokens(sp.routerUsage.Window) {
+			return sp.routerUsage.Window, true
+		}
+		if canon := sp.routerCanonicalLocked(); canon != nil &&
+			(canon.Kind == "" || normalizeRouterLiveKind(canon.Kind) == normalizeRouterLiveKind(dreamKind)) &&
+			validContextWindowTokens(canon.ContextWindow) {
+			return canon.ContextWindow, true
+		}
+		if p := sp.routerWindowProbe; p != nil && p.found && p.spec.effectiveWindow() > 0 {
+			return p.spec.effectiveWindow(), true
+		}
+	}
+	if fb := sp.routerFallbackWindow(dreamKind, dreamModel, dreamArgs, contextWindowSpec{}).effectiveWindow(); fb > 200000 {
+		return fb, sameModelAsRouter
+	}
+	return 0, sameModelAsRouter
+}
+
+// cleanDreamSessionUserText strips repeated session_start_inline / handover /
+// cold-switch preambles from a router transcript user turn before Dream packs
+// it, preserving the actual triggering event batch when present.
+func cleanDreamSessionUserText(raw string) string {
+	s := strings.ToValidUTF8(raw, "")
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	s = strings.ReplaceAll(s, "\r", "\n")
+	s = stripBracketedBlock(s, sessionStartInlineStartMarker, sessionStartInlineEndMarker)
+	s = stripBracketedBlock(s, unflushedSnapshotStartMarker, unflushedSnapshotEndMarker)
+	s = stripBracketedBlock(s, coldSwitchTailStartMarker, coldSwitchTailEndMarker)
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" {
+		return ""
+	}
+	lines := strings.Split(s, "\n")
+	if strings.HasPrefix(trimmed, "[collie] Session start.") {
+		batchIdx := -1
+		for i, ln := range lines {
+			if isCollieEventBatchHeader(ln) {
+				batchIdx = i
+				break
+			}
+		}
+		if batchIdx < 0 {
+			return ""
+		}
+		lines = lines[batchIdx:]
+	}
+	kept := make([]string, 0, len(lines))
+	for _, ln := range lines {
+		t := strings.TrimSpace(ln)
+		if strings.Contains(t, "[if replying to this scheduled check,") ||
+			strings.HasPrefix(t, "Not inlined (read on demand):") {
+			continue
+		}
+		kept = append(kept, strings.TrimRight(ln, " \t"))
+	}
+	return strings.TrimSpace(strings.Join(kept, "\n"))
+}
+
+// isDreamTimerOnlyUserMsg reports whether a cleaned router event batch contains
+// only scheduled timer triggers (no human chat, worker report, or peer event).
+func isDreamTimerOnlyUserMsg(cleaned string) bool {
+	if cleaned == "" {
+		return false
+	}
+	lines := strings.Split(cleaned, "\n")
+	headers := 0
+	for _, ln := range lines {
+		if _, ok := triggerIDFromEventHeader(ln); !ok {
+			continue
+		}
+		headers++
+		parts := strings.Split(ln, " · ")
+		if len(parts) < 3 || strings.TrimSpace(parts[2]) != "timer" {
+			return false
+		}
+	}
+	return headers > 0
+}
+
+var dreamMutatingCollieCmdRe = regexp.MustCompile(`(?i)(?:^|[\s/\\;|&(])collie(?:\.exe)?\s+(?:reply|spawn|send|stop|say|answer|react|feishu|peer|handover|dream|plugin|timer\s+(?:add|rm|delete|update|run))\b`)
+var dreamShellWriteOpRe = regexp.MustCompile(`(?i)(?:>>?|\btee\s|\bsed\s+-i\b|\brm\s|\bmv\s|\bcp\s|\bmkdir\s|\btouch\s|\bgit\s+(?:commit|push|merge|rebase|checkout|switch|reset|tag)\b|\bsystemctl\s|\bkill\s)`)
+
+func isDreamActionableToolCall(m *Message) bool {
+	if m == nil {
+		return false
+	}
+	if m.Error {
+		return true
+	}
+	name := strings.ToLower(strings.TrimSpace(m.Name))
+	switch name {
+	case "read", "read_file", "view_file", "glob", "grep", "grep_search",
+		"find_by_name", "list_dir", "ls", "view_file_outline", "view_code_item":
+		return false
+	case "write", "edit", "multiedit", "notebookedit", "write_file", "edit_file",
+		"replace_file_content", "multi_replace_file_content", "apply_patch",
+		"invoke_subagent", "agent", "task":
+		return true
+	}
+	if name == "bash" || name == "shell" || name == "run_command" ||
+		name == "exec_command" || name == "terminal" || m.Category == "command" {
+		in := strings.TrimSpace(m.Input)
+		return dreamMutatingCollieCmdRe.MatchString(in) || dreamShellWriteOpRe.MatchString(in)
+	}
+	// Preserve unknown/MCP tools conservatively.
+	return true
+}
+
+func isDreamNoOpTimerTurn(cleanedUser string, rest []*Message) bool {
+	if !isDreamTimerOnlyUserMsg(cleanedUser) {
+		return false
+	}
+	for _, m := range rest {
+		if m == nil {
+			continue
+		}
+		if m.Error {
+			return false
+		}
+		if m.Kind == "tool" && isDreamActionableToolCall(m) {
+			return false
+		}
+	}
+	return true
+}
+
+func formatDreamSessionMessages(msgs []*Message) string {
+	var p strings.Builder
+	omittedNoOpTimers := 0
+	for i := 0; i < len(msgs); {
+		m := msgs[i]
+		if m == nil {
+			i++
+			continue
+		}
+		if m.Kind != "user" {
+			switch m.Kind {
+			case "assistant":
+				fmt.Fprintf(&p, "COLLIE: %s\n\n", clip(m.Text, 1500))
+			case "tool":
+				fmt.Fprintf(&p, "TOOL %s: %s → %s\n\n", m.Name, clip(oneLine(m.Input), 300), clip(oneLine(m.Output), 300))
+			}
+			i++
+			continue
+		}
+		end := i + 1
+		for end < len(msgs) && (msgs[end] == nil || msgs[end].Kind != "user") {
+			end++
+		}
+		cleanedUser := cleanDreamSessionUserText(m.Text)
+		if isDreamNoOpTimerTurn(cleanedUser, msgs[i+1:end]) {
+			omittedNoOpTimers++
+			i = end
+			continue
+		}
+		if cleanedUser != "" {
+			fmt.Fprintf(&p, "IN: %s\n\n", clip(cleanedUser, 1500))
+		}
+		for _, sub := range msgs[i+1 : end] {
+			if sub == nil {
+				continue
+			}
+			switch sub.Kind {
+			case "assistant":
+				fmt.Fprintf(&p, "COLLIE: %s\n\n", clip(sub.Text, 1500))
+			case "tool":
+				fmt.Fprintf(&p, "TOOL %s: %s → %s\n\n", sub.Name, clip(oneLine(sub.Input), 300), clip(oneLine(sub.Output), 300))
+			}
+		}
+		i = end
+	}
+	if omittedNoOpTimers > 0 {
+		fmt.Fprintf(&p, "(%d no-op timer turns omitted.)\n\n", omittedNoOpTimers)
+	}
+	return p.String()
+}
+
 // writeDreamInput condenses what happened since the last dream into dream/input.md.
 func (sp *Super) writeDreamInput() error {
 	since := sp.lastDream()
@@ -1517,8 +1795,10 @@ func (sp *Super) writeDreamInput() error {
 
 	b.WriteString("## Chat with the human and Collie's event log\n\n")
 	sp.mu.Lock()
+	dreamWin, sameModelAsRouter := sp.dreamContextWindowLocked()
 	skillItems := sp.loadDreamSkillStoreLocked().Items
-	var lines []string
+	var chatLines []dreamEntryLine
+	var eventLines []dreamEntryLine
 	var applauded []*Entry
 	var downvoted []*Entry
 	downvotedSeen := map[string]bool{}
@@ -1529,11 +1809,13 @@ func (sp *Super) writeDreamInput() error {
 		}
 	}
 	correctionsByTarget := map[string][]*Entry{}
+	entrySeq := 0
 	for _, e := range sp.st.Entries {
 		if e == nil || e.At.Before(since) {
 			continue
 		}
 		who := map[string]string{"user": "human", "collie": "Collie"}[e.Role]
+		isChat := who != ""
 		if who == "" {
 			who = "event"
 		}
@@ -1564,11 +1846,34 @@ func (sp *Super) writeDreamInput() error {
 				}
 			}
 		}
-		lines = append(lines, fmt.Sprintf("- %s %s%s: %s", e.At.Format("01-02 15:04"), who, feedbackTags.String(), clipRunesPreserveLines(oneLine(e.Text), recentMessageMaxRunes)))
+		clippedText := clipRunesPreserveLines(oneLine(e.Text), recentMessageMaxRunes)
+		formatted := fmt.Sprintf("- %s %s%s: %s", e.At.Format("01-02 15:04"), who, feedbackTags.String(), clippedText)
+		item := dreamEntryLine{
+			idx:     entrySeq,
+			key:     clippedText,
+			isError: e.Tone == "error",
+			line:    formatted,
+		}
+		entrySeq++
+		if isChat {
+			chatLines = append(chatLines, item)
+		} else {
+			eventLines = append(eventLines, item)
+		}
 	}
 	sp.mu.Unlock()
-	if len(lines) > 500 {
-		lines = lines[len(lines)-500:]
+	if len(chatLines) > dreamChatMaxLines {
+		chatLines = chatLines[len(chatLines)-dreamChatMaxLines:]
+	}
+	foldedEvents := foldRoutineDreamEvents(eventLines)
+	omittedEvents := 0
+	if len(foldedEvents) > dreamEventMaxLines {
+		omittedEvents = len(foldedEvents) - dreamEventMaxLines
+		foldedEvents = foldedEvents[len(foldedEvents)-dreamEventMaxLines:]
+	}
+	lines := mergeDreamEntryLines(chatLines, foldedEvents)
+	if omittedEvents > 0 {
+		fmt.Fprintf(&b, "(%d older routine events omitted; human/Collie chat preserved.)\n", omittedEvents)
 	}
 	b.WriteString(strings.Join(lines, "\n"))
 	if len(applauded) > 0 {
@@ -1627,12 +1932,16 @@ func (sp *Super) writeDreamInput() error {
 	}
 	history.Unlock()
 	sort.Slice(sess, func(i, j int) bool { return sess[i].Ended.Before(sess[j].Ended) })
-	const budget = 240 << 10
 	var parts []dreamSessionPart
 	for _, h := range sess {
 		path, format := sp.s.findTranscript(h.Kind, "id", h.Session, "", "")
 		if path == "" {
 			continue
+		}
+		if sameModelAsRouter {
+			if u := contextUsage(path, format, 0); validContextWindowTokens(u.Window) {
+				dreamWin = u.Window
+			}
 		}
 		tr := newTranscript(path, format)
 		tr.update()
@@ -1642,18 +1951,10 @@ func (sp *Super) writeDreamInput() error {
 			tag = " [unflushed — rotated without memory handover]"
 		}
 		fmt.Fprintf(&p, "\n### %s (ended %s)%s\n\n", h.Title, h.Ended.Format("01-02 15:04"), tag)
-		for _, m := range tr.msgs {
-			switch m.Kind {
-			case "user":
-				fmt.Fprintf(&p, "IN: %s\n\n", clip(m.Text, 1500))
-			case "assistant":
-				fmt.Fprintf(&p, "COLLIE: %s\n\n", clip(m.Text, 1500))
-			case "tool":
-				fmt.Fprintf(&p, "TOOL %s: %s → %s\n\n", m.Name, clip(oneLine(m.Input), 300), clip(oneLine(m.Output), 300))
-			}
-		}
+		p.WriteString(formatDreamSessionMessages(tr.msgs))
 		parts = append(parts, dreamSessionPart{text: p.String(), unflushed: h.Unflushed})
 	}
+	budget := dreamSessionLogBudget(dreamWin)
 	kept, omitted := selectDreamSessionParts(parts, budget)
 	if omitted > 0 {
 		fmt.Fprintf(&b, "\n(%d older sessions left out for length.)\n", omitted)
