@@ -42,7 +42,7 @@ window.__collieRegisterThread = function(__H) {
     renderCopyOpenBtnHtml, renderEngineModelBadge, renderEntryArtifacts, renderExternalQuoteHtml,
     renderGroundingHintBtnHtml, renderRouterStuckActionsHTML, renderSourceBadgeHtml, renderSuper,
     renderUserBelowStateBarHtml, renderUserLeftPawSlotHtml, replyOptsMarkup, replyOptsSig,
-    resetDrawerMotion, resolveAttachedWorkerInfos, resolveCopyOpenTarget, resolveCurrentThinkingPhrase,
+    resetDrawerMotion, resolvedPostSideW, resolveAttachedWorkerInfos, resolveCopyOpenTarget, resolveCurrentThinkingPhrase,
     resolveEffectiveWorkerStatus, resolveEntryMicroState, resolveQuoteEntryTopic, resolveRouterHealthInfo,
     resolveThinkingPhrasePool, resolveThread, resolveWorkerRunTuple, restoreInlineInputFocus,
     runDesktopDrawerGlide, scheduleRouterHealthTick, scheduleSuperWorkingRotate, scheduleUnparkSuperRows,
@@ -3468,7 +3468,7 @@ window.__collieRegisterThread = function(__H) {
       hideNow();
     } else if (desktopCloseAnim) {
       const targetShift = __S.view === "collie" && $("#v-collie")?.classList?.contains("has-notes") && isWideNotesViewport()
-        ? computeCollieShiftPx(280, preSideW) : 0;
+        ? computeCollieShiftPx(280, resolvedPostSideW(preSideW)) : 0;
       glided = runDesktopDrawerGlide({
         kind: "close", drawerEl: tdDrawer, fromW: closingW, toW: 0, startOffset, targetShift, lockSnap,
         sideW: preSideW, gutter: preGutter, mineEls: preM?.mineEls || [],

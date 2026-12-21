@@ -217,13 +217,13 @@ const instrumented = appSrc.replace(
 vm.runInNewContext(instrumented, ctx, { filename: "web/app.js" });
 const T = ctx.__test;
 
-// 2a) P0-4 unified right-bias computation for left-docked Notebook across 1440px and 1920px (never 0px on 1920px!)
+// 2a) P0-4 unified left-bias computation across 1440px and 1920px (never 0px on 1920px!)
 ctx.innerWidth = 1920;
-assert.equal(T.computeCollieShiftPx(280), 140, "1920px with left side card must shift +140px (optical center in remaining right space)");
-assert.equal(T.computeCollieShiftPx(432), 216, "1920px with 432px reserve must shift +216px");
+assert.equal(T.computeCollieShiftPx(280), -140, "1920px with side card must shift -140px (optical center in remaining left space)");
+assert.equal(T.computeCollieShiftPx(432), -216, "1920px with 432px thread drawer must shift -216px");
 ctx.innerWidth = 1440;
-assert.equal(T.computeCollieShiftPx(280), 140, "1440px with left side card must shift +140px");
-assert.equal(T.computeCollieShiftPx(432), 160, "1440px with 432px reserve shifts +160px clamped to 20px right gutter");
+assert.equal(T.computeCollieShiftPx(280), -140, "1440px with side card must shift -140px");
+assert.equal(T.computeCollieShiftPx(432), -160, "1440px with 432px thread drawer shifts -160px clamped to 20px left gutter");
 
 // 2b) P0-2 setCollieParked never sets inert on #v-collie, and switching away/back on wide desktop freezes #notes-pane with 0 is-hidden churn (#t12442)
 ctx.innerWidth = 1440;

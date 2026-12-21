@@ -1203,15 +1203,15 @@ const settle = async (n = 8) => { for (let i = 0; i < n; i++) await flush(); };
   T.renderSuper({ force: true });
 
   assert.equal(getEl("#collie-threads-dot").hidden, false, "threads trigger shows pending dot when pending > 0");
-  assert.equal(getEl("#np-threads-more").hidden, true, "section-1 threads hides legacy +N fold pill when active topics scroll directly");
+  assert.equal(getEl("#np-threads-more").textContent, "+1 历史", "section-1 threads +N pill surfaces +1 历史 when historical threads exist");
   const thListHtml = getEl("#collie-threads-list").innerHTML;
-  assert.ok(thListHtml.includes("历史话题") && thListHtml.includes('<span class="np-sub">1</span>'), "threads list includes foldable 历史话题 sub-section with 1 count");
+  assert.ok(thListHtml.includes("历史话题"), "threads list includes foldable 历史话题 sub-section");
   assert.ok(thListHtml.includes('data-th-pick="q1"') && !thListHtml.includes("1 个在跑") && !thListHtml.includes("th-pop-meta"), "T1 drops redundant 3rd-line running-agent meta row");
   assert.ok(thListHtml.includes('data-th-pick="q10"') && !thListHtml.includes("Agent 等确认"), "T2 (2-msg blocked agent) included without redundant 3rd-line meta");
   const t3Row = (thListHtml.match(/<button[^>]*data-th-pick="q20"[\s\S]*?<\/button>/) || [""])[0];
   assert.ok(t3Row && !t3Row.includes("1 条消息") && !t3Row.includes("th-pop-meta"), "T3 (1-msg pending) drops filler 1 条消息 and redundant 3rd-line meta: " + t3Row);
   assert.ok(!thListHtml.includes("含分支") && !thListHtml.includes("1 条消息"), "threads list never renders 含分支 or 1 条消息 filler");
-  assert.ok(thListHtml.includes('np-th-sec-inactive') && thListHtml.includes('data-th-pick="q30"'), "settled T4 lives inside foldable 历史话题 section");
+  assert.ok(thListHtml.includes('np-th-inactive-fold') && thListHtml.includes('data-th-pick="q30"'), "settled T4 lives inside foldable 历史话题 section");
   assert.ok(thListHtml.includes('data-th-inactive-toggle aria-expanded="false"') && thListHtml.includes('class="np-th-inactive-body" id="np-th-inactive-list" aria-hidden="true" inert'), "历史话题 defaults to collapsed inside expanded notebook");
   assert.ok(!thListHtml.includes('data-th-pick="q40"'), "casual 1-liner q40 stays out of threads list");
 
@@ -1245,7 +1245,7 @@ const settle = async (n = 8) => { for (let i = 0; i < n; i++) await flush(); };
   T.renderSuper({ force: true });
   assert.equal(getEl("#collie-threads-dot").hidden, true, "pending dot hides when pending clears");
   assert.ok(getEl("#collie-threads-list").innerHTML.includes("暂无活跃话题"), "calm empty state rendered when 0 active threads");
-  assert.ok(getEl("#collie-threads-list").innerHTML.includes("np-th-sec-inactive") && getEl("#collie-threads-list").innerHTML.includes('<span class="np-sub">2</span>'), "history sub-section directly reflects 2 settled historical threads");
+  assert.equal(getEl("#np-threads-more").textContent, "+2 历史", "section-1 +N pill reflects 2 settled historical threads");
 
   // ─── 11. Left sidebar Agent card: 1-line human summary + direct topic drawer button ───
   // 11a) extractGoalFromTask takes the first clean readable body line (no brittle dictionary heuristics)

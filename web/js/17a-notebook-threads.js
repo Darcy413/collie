@@ -428,7 +428,26 @@
         ${workerSubHtml}
       </div>`;
     };
-    _npHasExtraThreads = false;
+    const primaryActive = shownActive.slice(0, THREADS_COMPACT_ACTIVE);
+    const extraActive = shownActive.slice(THREADS_COMPACT_ACTIVE);
+    const hiddenTotal = extraActive.length + shownInactive.length;
+    const moreLabel = extraActive.length > 0
+      ? `+${extraActive.length}`
+      : shownInactive.length > 0
+        ? tx("notes.moreHistory", "+{n} 历史", { n: shownInactive.length })
+        : "";
+    const moreTitle = extraActive.length > 0
+      ? (inactiveRows.length > 0
+        ? tx("notes.moreThreadsActiveWithHistTitle", "展开查看全部 {active} 条活跃话题（另有 {hist} 条历史）", { active: activeRows.length, hist: inactiveRows.length })
+        : tx("notes.moreThreadsActiveTitle", "展开查看全部 {n} 条活跃话题", { n: activeRows.length }))
+      : shownInactive.length > 0
+        ? tx("notes.moreThreadsAllTitle", "展开查看全部 {all} 条话题（含 {hist} 条历史）", { all: allRows.length, hist: inactiveRows.length })
+        : "";
+    _npHasExtraThreads = hiddenTotal > 0;
+    if (npThreadsMoreEl && moreLabel) {
+      npThreadsMoreEl.textContent = moreLabel;
+      npThreadsMoreEl.title = moreTitle;
+    }
     const isQuietActiveRow = (r) => !r.isPinned && r.tier >= 5;
     const calmSplitIdx = shownActive.findIndex(isQuietActiveRow);
     const hasCalmSplit = calmSplitIdx > 0;
@@ -442,7 +461,10 @@
       return html;
     };
     const activeRowsHtml = shownActive.length
-      ? `<div class="np-th-active-scroll">${renderActiveSlice(shownActive, 0)}</div>`
+      ? renderActiveSlice(primaryActive, 0) +
+        (extraActive.length
+          ? `<div class="np-fold np-fold-more" style="--stagger: 40ms"><div class="np-fold-inner"><div class="np-th-sublist">${renderActiveSlice(extraActive, THREADS_COMPACT_ACTIVE)}</div></div></div>`
+          : "")
       : `<div class="np-empty" role="status">${esc(tx("notes.emptyActiveThreads", "暂无活跃话题"))}</div>`;
     const histLabel = curLang() === "zh" ? "历史话题" : tx("notes.historyThreads", "历史话题");
     const searchHistLabel = tx("notes.searchHistoryTopics", "搜索历史话题");
@@ -452,22 +474,13 @@
       ? `<button type="button" class="np-th-search-more" data-th-search>${searchIconSvg}<span>${esc(tx("notes.searchMoreHistory", "搜索更早话题…"))}</span></button>`
       : "";
     const inactiveSecHtml = shownInactive.length
-      ? `<div class="np-th-sec-inactive${shownActive.length === 0 ? " is-solo" : ""}${inactiveThreadsOpen ? " is-open" : ""}"><div class="np-th-subhead"><button type="button" class="np-th-inactive-toggle" data-th-inactive-toggle aria-expanded="${inactiveThreadsOpen ? "true" : "false"}" aria-controls="np-th-inactive-list"><span class="np-th-inactive-label"><svg class="np-th-chev" viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 2.5L8 6l-3.5 3.5"/></svg><span class="np-sec-title" id="np-h-th-inactive">${esc(histLabel)}</span></span><span class="np-sub">${inactiveRows.length}</span></button><button type="button" class="np-th-search-btn" data-th-search title="${esc(searchHistLabel)}" aria-label="${esc(searchHistLabel)}">${searchIconSvg}</button></div><div class="np-th-inactive-body" id="np-th-inactive-list"${inactiveThreadsOpen ? "" : ' aria-hidden="true" inert'}><div class="np-th-inactive-body-inner"><div class="np-th-sublist">${shownInactive.map((r) => renderRow(r, false)).join("")}</div>${moreHistBtnHtml}</div></div></div>`
+      ? `<div class="np-fold np-fold-more np-th-inactive-fold" style="--stagger: 50ms"><div class="np-fold-inner"><div class="np-th-sec-inactive${shownActive.length === 0 ? " is-solo" : ""}${inactiveThreadsOpen ? " is-open" : ""}"><div class="np-th-subhead"><button type="button" class="np-th-inactive-toggle" data-th-inactive-toggle aria-expanded="${inactiveThreadsOpen ? "true" : "false"}" aria-controls="np-th-inactive-list"><span class="np-th-inactive-label"><svg class="np-th-chev" viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 2.5L8 6l-3.5 3.5"/></svg><span class="np-sec-title" id="np-h-th-inactive">${esc(histLabel)}</span></span><span class="np-sub">${inactiveRows.length}</span></button><button type="button" class="np-th-search-btn" data-th-search title="${esc(searchHistLabel)}" aria-label="${esc(searchHistLabel)}">${searchIconSvg}</button></div><div class="np-th-inactive-body" id="np-th-inactive-list"${inactiveThreadsOpen ? "" : ' aria-hidden="true" inert'}><div class="np-th-inactive-body-inner"><div class="np-th-sublist">${shownInactive.map((r) => renderRow(r, false)).join("")}</div>${moreHistBtnHtml}</div></div></div></div></div>`
       : (sup.earlier
-        ? `<button type="button" class="np-th-search-more is-solo" data-th-search>${searchIconSvg}<span>${esc(tx("notes.searchHistoryTopicsEllipsis", "搜索历史话题…"))}</span></button>`
+        ? `<div class="np-fold np-fold-more" style="--stagger: 50ms"><div class="np-fold-inner"><button type="button" class="np-th-search-more is-solo" data-th-search>${searchIconSvg}<span>${esc(tx("notes.searchHistoryTopicsEllipsis", "搜索历史话题…"))}</span></button></div></div>`
         : "");
     thPopList.innerHTML = activeRowsHtml + inactiveSecHtml;
-    syncActiveTopicsScrollFade();
     syncNotebookExpanded();
     if (done) done();
-  }
-  function syncActiveTopicsScrollFade() {
-    const sc = thPopList?.querySelector?.(".np-th-active-scroll");
-    if (!sc) return;
-    const update = () => sc.classList?.toggle?.("is-scroll-more", (sc.scrollHeight - sc.scrollTop - sc.clientHeight) > 6);
-    if (!sc._fadeBound && typeof sc.addEventListener === "function") { sc._fadeBound = true; sc.addEventListener("scroll", update, { passive: true }); }
-    update();
-    if (typeof requestAnimationFrame === "function") requestAnimationFrame(update);
   }
   thPopList?.addEventListener("click", (e) => {
     if (e.target.closest(".th-inline-form")) return;

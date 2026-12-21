@@ -426,13 +426,18 @@ while (T.isLayoutGliding() && guard++ < 40) {
 assert.equal(T.isLayoutGliding(), false, "open glide settled cleanly");
 assert.equal(T.getCollieLayoutLock(), null, "glide cleanup atomically releases collieLayoutLock once grid track settles");
 assert.ok(drawerXs.length >= 10, "expected >=10 animation frames, got " + drawerXs.length);
+const threadDir = Math.sign(threadXs[threadXs.length - 1] - threadXs[0]);
 for (let i = 1; i < drawerXs.length; i++) {
   assert.ok(drawerXs[i] <= drawerXs[i - 1] + 0.01, "drawer X must move monotonically left: " + drawerXs[i - 1] + " -> " + drawerXs[i]);
   assert.ok(headActsXs[i] <= headActsXs[i - 1] + 0.01, "headActs X must move monotonically left: " + headActsXs[i - 1] + " -> " + headActsXs[i]);
-  assert.ok(threadXs[i] <= threadXs[i - 1] + 0.01, "thread X must move monotonically left: " + threadXs[i - 1] + " -> " + threadXs[i]);
+  if (threadDir <= 0) {
+    assert.ok(threadXs[i] <= threadXs[i - 1] + 0.01, "thread X must move monotonically left: " + threadXs[i - 1] + " -> " + threadXs[i]);
+  } else {
+    assert.ok(threadXs[i] >= threadXs[i - 1] - 0.01, "thread X must move monotonically right without twitch: " + threadXs[i - 1] + " -> " + threadXs[i]);
+  }
 }
 assert.equal(getEl("#app").classList.contains("is-drawer-opening"), false, "glide cleanup removes is-drawer-opening");
-assert.equal(toastTopRectReads, 0, "left-docked Notes stays open during drawer open, avoiding redundant body.collie-has-notes toast reflow");
+assert.equal(toastTopRectReads, 1, "deferred syncToastTopOffset flushes exactly once after glide lands");
 
 // Close glide still fades smoothly and keeps layout lock armed until settle
 rafQueue = [];

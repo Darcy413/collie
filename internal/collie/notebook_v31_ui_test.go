@@ -75,8 +75,8 @@ for (const [label, css] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoC
   assert.ok(css.includes("--notes-w: 256px;") && css.includes("--notes-gap: 24px;"), label + ": fixed 256px width + 24px gap");
   assert.ok(css.includes("@media (min-width: 1280px) and (hover: hover) and (pointer: fine)"), label + ": wide desktop breakpoint starts at 1280px");
   assert.ok(css.includes("@media (max-width: 1279px), (hover: none), (pointer: coarse)"), label + ": drawer/touch breakpoint uses <=1279px");
-  assert.ok(css.includes("--notes-safe-left: calc(var(--notes-dock-w) + 20px);"), label + ": defines 1280px/1440px left safety reserve");
-  assert.ok(css.includes("calc(var(--notes-safe-left) - var(--notes-shift-abs))"), label + ": reserves safe left padding on #super-thread/#super-working/#super-composer");
+  assert.ok(css.includes("--notes-safe-right: calc(var(--notes-w) + var(--notes-right) + 20px);"), label + ": defines 1280px/1440px right safety reserve");
+  assert.ok(css.includes("calc(var(--notes-safe-right) - var(--notes-shift-abs))"), label + ": reserves safe right padding on #super-thread/#super-working/#super-composer");
   const npRule = (css.match(/^\.notepane\s*\{[^}]*\}/m) || [""])[0];
   assert.ok(npRule.includes("width: var(--notes-w);"), label + ": desktop .notepane is fixed 256px");
   assert.ok(css.includes("@media (min-width: 1280px) and (hover: hover) and (pointer: fine) {\n  .notepane { cursor: pointer; }"), label + ": wide desktop .notepane enables pointer cursor for blank-area toggle");
@@ -410,7 +410,7 @@ async function runSuite(label, src) {
   assert.ok(!thHtml.includes('data-np-task="tk-solo"') && !thHtml.includes(">独立跨天任务<"), label + ": unlinked standalone task file tk-solo is omitted from conversation Topics list");
   assert.ok(!thHtml.includes("data-th-standalone-worker"), label + ": unowned workers stay out of Topics");
   assert.ok(thHtml.includes('data-th-worker="wk-parser"') && thHtml.includes("th-wk-sub"), label + ": conversation topic with live worker renders clickable worker sub-row");
-  assert.ok(thHtml.includes("np-th-sec-inactive") && thHtml.includes('data-th-pick="h1"') && thHtml.includes('data-th-inactive-toggle aria-expanded="false"'), label + ": >30m settled topic h1 starts inside collapsed history section");
+  assert.ok(thHtml.includes("np-th-inactive-fold") && thHtml.includes('data-th-pick="h1"'), label + ": >30m settled topic h1 starts inside history fold");
 
   // D) Topic pinning: pin history topic h1 with 404 fallback -> promotes to TOP of active zone,
   //    stays pinned after read & >30m cooling, NEVER inflates attention dots, AND keeps title left edge aligned!
@@ -423,7 +423,7 @@ async function runSuite(label, src) {
   const afterPinHtml = getEl("#collie-threads-list").innerHTML;
   const rowsAfterPin = afterPinHtml.match(/<button[^>]*class="th-pop-item[\s\S]*?<\/button>/g) || [];
   assert.ok(rowsAfterPin.length >= 2 && rowsAfterPin[0].includes('data-th-pick="h1"') && rowsAfterPin[0].includes('data-th-pinned="1"'), label + ": pinned history topic h1 moves to #1 top of active zone above all others");
-  assert.ok(!afterPinHtml.includes("np-th-sec-inactive"), label + ": pinned h1 leaves history section cleanly");
+  assert.ok(!afterPinHtml.includes("np-th-inactive-fold"), label + ": pinned h1 leaves history fold cleanly");
   // Alignment polish: .th-pin-mark MUST appear AFTER .th-pop-title inside .th-title-box so left title edge stays flush!
   const titleIdx = rowsAfterPin[0].indexOf('class="th-pop-title"');
   const markIdx = rowsAfterPin[0].indexOf('class="th-pin-mark"');
@@ -437,12 +437,12 @@ async function runSuite(label, src) {
   T.renderCollieThreadsMenu();
   assert.equal(getEl("#open-notes-dot").hidden, true, label + ": pinned topic alone must NOT inflate #open-notes-dot");
   assert.equal(getEl("#collie-threads-dot").hidden, true, label + ": pinned topic alone must NOT inflate #collie-threads-dot");
-  assert.ok(getEl("#collie-threads-list").innerHTML.includes('data-th-pick="h1"') && !getEl("#collie-threads-list").innerHTML.includes("np-th-sec-inactive"), label + ": pinned topic stays in active zone even after read + >30m cooling");
+  assert.ok(getEl("#collie-threads-list").innerHTML.includes('data-th-pick="h1"') && !getEl("#collie-threads-list").innerHTML.includes("np-th-inactive-fold"), label + ": pinned topic stays in active zone even after read + >30m cooling");
 
   // Unpin when backend returns 200 -> returns to history cleanly
   pinStatus = 200;
   await T.toggleTopicPin("h1", "h1", "架构规范", "架构规范");
-  assert.ok(getEl("#collie-threads-list").innerHTML.includes("np-th-sec-inactive"), label + ": unpinning >30m topic returns it cleanly to history section");
+  assert.ok(getEl("#collie-threads-list").innerHTML.includes("np-th-inactive-fold"), label + ": unpinning >30m topic returns it cleanly to history fold");
 
   // E) Bookmarks: compact cap = 3, hand-drawn bookmark SVG distinct from topic thumbtack, ZH/EN i18n
   T.setSup({ router: { status: "idle", alive: true }, entries, workers: [], pending: [], pinned });

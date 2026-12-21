@@ -170,7 +170,7 @@
     if (reservePx <= 0) return 0;
     const sideW = (typeof overrideSideW === "number" && overrideSideW >= 0) ? overrideSideW : currentSideW();
     const free = (Math.max(0, innerWidth - sideW) - currentColW()) / 2;
-    return Math.round(Math.min(reservePx / 2, Math.max(0, free - 20))) || 0;
+    return Math.round(-Math.min(reservePx / 2, Math.max(0, free - 20))) || 0;
   }
   function syncCollieTopThreadClearance(px) {
     const topEl = $("#v-collie .collie-top");
@@ -774,11 +774,16 @@
     if (view !== "collie" && wideNotes) {
       sidePaneOverlay = ""; notesOpen = false;
       document.body?.classList?.toggle("collie-has-notes", false);
+      if (!hasRightDrawer && sidebarAutoCollapsedByNotes && !isOverlaySidebarViewport()) {
+        sidebarAutoCollapsedByNotes = false;
+        if (sideCollapsed) setSideCollapsed(false, { skipPersist: true, immediate: true, fromNotebook: true });
+      }
       return;
     }
     const prevMode = notesPane.getAttribute("data-side-mode") || sidePaneActiveMode;
     const drawerChanged = _lastNotesDrawerMode !== null && _lastNotesDrawerMode !== drawerMode;
     const wasHidden = notesPane.classList.contains("is-hidden"), hadNotes = col.classList.contains("has-notes");
+    const wasNotesLeft = col.classList.contains("notes-left");
     let wantOpen = false, keepSlot = false;
     if (view === "collie" && !blockedByDrawer) {
       if (wideNotes) {
@@ -792,9 +797,11 @@
         if (sidePaneOverlay) sidePaneActiveMode = normalizeNotesTab(sidePaneOverlay);
       }
     } else sidePaneOverlay = "";
-    const autoCollapseSide = view === "collie" && wideNotes && keepSlot && !blockedByDrawer && !sideCollapsed && !opts.fromSidebar;
-    const autoRestoreSide = view === "collie" && !keepSlot && sidebarAutoCollapsedByNotes && !opts.fromSidebar && !isOverlaySidebarViewport();
-    const stateUnchanged = (wasHidden === !wantOpen) && (hadNotes === keepSlot), modeChanged = prevMode !== sidePaneActiveMode;
+    const notesLeft = view === "collie" && wideNotes && hasRightDrawer;
+    const wantLeftNotes = notesLeft && keepSlot;
+    const autoCollapseSide = wantLeftNotes && !sideCollapsed && !opts.fromSidebar && !isOverlaySidebarViewport();
+    const autoRestoreSide = !wantLeftNotes && sidebarAutoCollapsedByNotes && !opts.fromSidebar && !isOverlaySidebarViewport();
+    const stateUnchanged = (wasHidden === !wantOpen) && (hadNotes === keepSlot) && (wasNotesLeft === notesLeft), modeChanged = prevMode !== sidePaneActiveMode;
     if (stateUnchanged && !modeChanged && !drawerChanged && !wantOpen && !opts.force && !autoRestoreSide) {
       if (_lastNotesDrawerMode === null) _lastNotesDrawerMode = drawerMode;
       notesOpen = false;
@@ -804,13 +811,18 @@
       sidebarAutoCollapsedByNotes = true;
       setSideCollapsed(true, { skipPersist: true, immediate: true, fromNotebook: true });
     }
-    if (autoRestoreSide) sidebarAutoCollapsedByNotes = false;
+    if (autoRestoreSide) {
+      sidebarAutoCollapsedByNotes = false;
+      if ((opts.fromDrawer || opts.deferShift || immediate) && sideCollapsed) {
+        setSideCollapsed(false, { skipPersist: true, immediate: true, fromNotebook: true });
+      }
+    }
     _lastNotesDrawerMode = drawerMode;
     if (!wantOpen) {
       if (typeof cancelNotesTopicRename === "function") cancelNotesTopicRename({ skipRender: true });
       if (typeof hideTopicMergeBar === "function") hideTopicMergeBar("notes");
     }
-    const hideImmediate = immediate || autoRestoreSide;
+    const hideImmediate = immediate || (autoRestoreSide && !wantOpen);
     if (!wantOpen || hideImmediate || drawerChanged) stopNotebookTransition();
     const suppressAnim = hideImmediate && (!stateUnchanged || drawerChanged);
     if (suppressAnim) {
@@ -828,15 +840,17 @@
     }
     const mode = normalizeNotesTab(sidePaneActiveMode);
     sidePaneActiveMode = mode;
-    const preSideW = (typeof opts.sideW === "number" && opts.sideW >= 0)
+    const sideChanged = autoCollapseSide || autoRestoreSide;
+    const preSideW = (!sideChanged && typeof opts.sideW === "number" && opts.sideW >= 0)
       ? opts.sideW
       : (view === "collie" && !blockedByDrawer && keepSlot && wideNotes
-          ? (immediate ? (appEl?.classList?.contains("side-collapsed") ? SIDE_RAIL_W : expandedSideW()) : currentSideW())
+          ? ((immediate || sideChanged) ? resolvedPostSideW(opts.sideW) : currentSideW())
           : -1);
     const dragMotion = notesPane._pendingDismissMotion || null;
     notesPane._pendingDismissMotion = null;
     const reducedMotion = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
     notesOpen = wantOpen;
+    if (wasNotesLeft !== notesLeft) col.classList.toggle("notes-left", notesLeft);
     if (hadNotes !== keepSlot) col.classList.toggle("has-notes", keepSlot);
     if (keepSlot || wideNotes || immediate || reducedMotion) {
       clearNotesDismissMotion(col);
@@ -1179,7 +1193,7 @@
     [$("#np-handle"), npHeadEl],
     () => notesOpen && !isWideNotesViewport(),
     () => { fileNavStack = []; clearDrawerReturnStack({ syncHistory: true }); hideNotebookFromCard(); },
-    { scrollAreas: [$("#np-body")], edge: "left" },
+    { scrollAreas: [$("#np-body")] },
   );
   for (const [k, btn] of [["threads", npTabThreadsBtn], ["pins", npTabPinsBtn]]) {
     btn?.addEventListener("click", (ev) => { ev.preventDefault(); ev.stopPropagation(); switchNotebookTab(k); });
@@ -1291,7 +1305,7 @@
     }
   }
   _onSideExpandCloseNotebook = () => {
-    if (!isWideNotesViewport()) return;
+    if (!isWideNotesViewport() || !isAnyRightDrawerOpen()) return;
     persistSidePanePref("none");
     syncNotebookVisibility({ immediate: true, fromSidebar: true });
   };

@@ -421,13 +421,18 @@ for (const [vw, vh] of [[1281, 800], [1440, 900]]) {
   T.switchNotebookTab("threads");
   T.setNotesExpanded(false);
 
-  // Docked drawer open/close runs synchronized runDesktopDrawerGlide alongside left-docked floating Notes (54px rail left slot)
+  // Default wide desktop (no right drawer): Notebook stays on right slot without collapsing left sidebar
+  assert.equal(getEl("#v-collie").classList.contains("notes-left"), false, vw + "px default Notebook stays on right slot");
+  assert.equal(getEl("#app").classList.contains("side-collapsed"), false, vw + "px default Notebook never auto-collapses left sidebar");
+
+  // Docked drawer open/close runs synchronized runDesktopDrawerGlide, shifting Notes to left slot & auto-collapsing sidebar, then restoring both on close
   T.openWorkerDrawer({ worker: "wk-1" });
   const wd = getEl("#worker-drawer");
   assert.equal(wd.hidden, false);
   assert.equal(T.isLayoutGliding(), true, vw + "px desktop drawer runs synchronized drawer glide");
-  assert.equal(T.getNotesOpen(), true, vw + "px left-docked Notes stays open in 3-col coexistence while right drawer is open");
-  assert.equal(getEl("#app").classList.contains("side-collapsed"), true, vw + "px left sidebar stays collapsed to 54px rail");
+  assert.equal(T.getNotesOpen(), true, vw + "px Notes stays open in 3-col coexistence while right drawer is open");
+  assert.equal(getEl("#v-collie").classList.contains("notes-left"), true, vw + "px opening right drawer moves Notes to left slot");
+  assert.equal(getEl("#app").classList.contains("side-collapsed"), true, vw + "px opening right drawer auto-collapses left sidebar to 54px rail");
   for (let i = 0; i < 20; i++) stepRAF(20);
   assert.equal(T.isLayoutGliding(), false, "drawer open glide settles cleanly");
 
@@ -435,7 +440,9 @@ for (const [vw, vh] of [[1281, 800], [1440, 900]]) {
   assert.equal(wd.hidden, false, vw + "px desktop close stays mounted during synchronized close glide");
   assert.equal(wd.classList.contains("is-closing"), true, vw + "px desktop close sets .is-closing");
   assert.equal(T.isLayoutGliding(), true, vw + "px desktop close runs synchronized close glide");
-  assert.equal(T.getNotesOpen(), true, vw + "px left-docked floating Notes remains open across close glide");
+  assert.equal(T.getNotesOpen(), true, vw + "px closing drawer keeps floating Notes open");
+  assert.equal(getEl("#v-collie").classList.contains("notes-left"), false, vw + "px closing drawer moves Notes back to right slot");
+  assert.equal(getEl("#app").classList.contains("side-collapsed"), false, vw + "px closing drawer auto-restores expanded left sidebar");
   for (let i = 0; i < 20; i++) stepRAF(20);
   assert.equal(wd.hidden, true, "drawer hides cleanly once close glide completes");
   assert.equal(wd.classList.contains("is-closing"), false);

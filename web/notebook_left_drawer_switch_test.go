@@ -7,10 +7,12 @@ import (
 	"testing"
 )
 
-// TestWebNotebookLeftDrawerSwitchContracts verifies the left-slot mutual
-// exclusion model (54px rail + 256px Notebook <-> 300px sidebar, never 4 cols),
-// height-capped active-topic scroll, and Topic Drawer header dropdown switcher
-// across both web/ and docs/demo/.
+// TestWebNotebookLeftDrawerSwitchContracts verifies default-right Notebook
+// preservation (zero auto-collapse when no right drawer is open), dynamic
+// left-slot shift & mutual exclusion when a right drawer opens on wide desktop
+// (54px rail + 256px left Notebook <-> 300px sidebar, never 4 cols), automatic
+// return to right slot + sidebar restore on drawer close, and the Topic Drawer
+// header dropdown switcher across both web/ and docs/demo/.
 func TestWebNotebookLeftDrawerSwitchContracts(t *testing.T) {
 	t.Parallel()
 
@@ -86,15 +88,14 @@ func TestWebNotebookLeftDrawerSwitchContracts(t *testing.T) {
 	for _, pair := range [][2]string{{"web/app.css", appCSS}, {"docs/demo/app.css", demoCSS}} {
 		label, src := pair[0], pair[1]
 		for _, marker := range []string{
+			"right: var(--notes-right, 24px);",
+			"transform-origin: right top;",
+			"translate3d(10px, 0, 0) scale(.988)",
+			"#v-collie.notes-left .notepane {",
 			"left: var(--notes-left, 16px);",
 			"transform-origin: left top;",
 			"translate3d(-10px, 0, 0) scale(.988)",
-			"#v-collie .d-head-acts > #super-search-btn",
-			"translate3d(-6px, 0, 0) scale(.94)",
-			".app.has-drawer #v-collie.has-notes",
-			".np-th-active-scroll {",
-			"overscroll-behavior: contain;",
-			"scroll-padding-bottom: 18px;",
+			".app.has-drawer #v-collie.has-notes.notes-left",
 			".td-title-trig {",
 			".td-switch-chev {",
 			".td-topic-pop[popover]",
@@ -106,6 +107,14 @@ func TestWebNotebookLeftDrawerSwitchContracts(t *testing.T) {
 		} {
 			if !strings.Contains(src, marker) {
 				t.Fatalf("%s missing expected layout/dropdown CSS rule %q", label, marker)
+			}
+		}
+		for _, forbidden := range []string{
+			".np-th-active-scroll",
+			"#v-collie .d-head-acts > #super-search-btn",
+		} {
+			if strings.Contains(src, forbidden) {
+				t.Fatalf("%s must not retain removed unsolicited rule %q", label, forbidden)
 			}
 		}
 	}
@@ -443,45 +452,56 @@ N.setSup({ router: { status: "idle", alive: true }, entries, topics, workers: []
 N.syncNotebookVisibility({ immediate: true });
 N.renderCollieThreadsMenu();
 
-// 1) Active topics height-capped scroll renders all 15 directly without +N fold, history below
+// 1) Original active-topic list layout restored (no .np-th-active-scroll; +N fold pill preserved)
 assert.equal(getEl("np-threads-cnt").textContent, "15", "badge counts 15 active topics");
-assert.equal(getEl("np-threads-more").hidden, true, "no legacy +N fold pill on active topics");
+assert.equal(getEl("np-threads-more").hidden, false, "compact active topics keeps original +N fold pill");
+assert.equal(getEl("np-threads-more").textContent, "+12", "compact +N pill matches 3 primary + 12 folded");
 const listHtml = getEl("collie-threads-list").innerHTML;
-assert.ok(listHtml.includes('class="np-th-active-scroll"'), "active topics wrap in .np-th-active-scroll");
-assert.ok(listHtml.includes("小本本话题 15"), "15th active topic rendered directly in scrollable list");
-assert.ok(listHtml.includes("np-th-sec-inactive") && listHtml.includes('<span class="np-sub">3</span>'), "3 historical topics render directly underneath");
+assert.ok(!listHtml.includes("np-th-active-scroll"), "must not wrap active topics in removed height-capped .np-th-active-scroll");
+assert.ok(listHtml.includes("np-fold-more") && listHtml.includes("小本本话题 15"), "overflow active topics live in original .np-fold-more");
+assert.ok(listHtml.includes("np-th-inactive-fold") && listHtml.includes('<span class="np-sub">3</span>'), "3 historical topics render in original .np-th-inactive-fold");
 
-// 2) Core Chain #1 & #2 across BOTH 1920px and 1440px:
-//    Open Notebook -> auto-collapses expanded sidebar to 54px rail (without persisting sideCollapsed)
-//    Close Notebook -> restores sidebar expanded; manually collapsed sidebar stays collapsed!
+// 2) All 4 core chains across BOTH 1920px and 1440px:
+//    ① Default state (no right drawer): Notebook sits on RIGHT (!notes-left) & NEVER auto-collapses sidebar!
+//    ② Open right drawer: Notebook moves LEFT (notes-left) & auto-collapses expanded sidebar to 54px rail (without persisting); closed Notebook stays closed without collapsing sidebar!
+//    ③ Manual expand sidebar while right drawer open: left-slot mutual exclusion auto-closes Notebook; top-bar toggle reopens left Notebook & collapses sidebar; × closes Notebook & restores sidebar!
+//    ④ Close right drawer: Notebook returns RIGHT (!notes-left) & auto-restores expanded sidebar (manually collapsed sidebar stays collapsed)!
 for (const vw of [1920, 1440]) {
   win.innerWidth = vw;
   store.delete("collie.sideCollapsed");
-  N.setSidePanePref("none");
-  N.syncNotebookVisibility({ immediate: true });
+  N.closeThreadDrawer({ immediate: true });
   N.setSideCollapsed(false, { immediate: true, skipPersist: true });
-  assert.equal(N.getNotesOpen(), false, vw + "px starts with Notebook closed");
-  assert.equal(N.getSideCollapsed(), false, vw + "px starts with sidebar expanded");
-  assert.equal(N.getSidebarAutoCollapsedByNotes(), false);
+  N.setSidePanePref("threads");
+  N.syncNotebookVisibility({ immediate: true });
 
-  // Chain #1: Open Notebook via #open-notes-btn -> auto-collapses sidebar, does NOT persist collapse
-  getEl("open-notes-btn").dispatchEvent({ type: "click" });
-  assert.equal(N.getNotesOpen(), true, vw + "px Notebook opens");
-  assert.equal(N.getSideCollapsed(), true, vw + "px opening Notebook auto-collapses sidebar to 54px rail");
+  // Chain ①: Default state — Notebook on RIGHT, sidebar stays EXPANDED, toggling sidebar never closes right Notebook
+  assert.equal(N.getNotesOpen(), true, vw + "px default state opens Notebook");
+  assert.equal(getEl("v-collie").classList.contains("has-notes"), true, vw + "px default #v-collie has .has-notes");
+  assert.equal(getEl("v-collie").classList.contains("notes-left"), false, vw + "px default state keeps Notebook on RIGHT (!notes-left)");
+  assert.equal(N.getSideCollapsed(), false, vw + "px default state NEVER auto-collapses left sidebar");
+  assert.equal(getEl("app").classList.contains("side-collapsed"), false, vw + "px default #app does not have .side-collapsed");
+  assert.equal(N.getSidebarAutoCollapsedByNotes(), false, vw + "px default state keeps sidebarAutoCollapsedByNotes=false");
+  // Manually collapsing then expanding sidebar in default state keeps right-docked Notebook open
+  N.setSideCollapsed(true, { immediate: true });
+  assert.equal(N.getNotesOpen(), true, vw + "px collapsing sidebar in default state keeps right Notebook open");
+  N.setSideCollapsed(false, { immediate: true });
+  assert.equal(N.getNotesOpen(), true, vw + "px expanding sidebar in default state keeps right Notebook open");
+  store.delete("collie.sideCollapsed");
+
+  // Chain ②: Open right drawer with Notebook open -> moves LEFT + auto-collapses expanded sidebar (no persist)
+  N.openThreadDrawer("e10", "e11", "e11", { immediate: true });
+  assert.equal(N.getActiveThreadRoot(), "e10", vw + "px opened topic drawer e10");
+  assert.equal(N.getNotesOpen(), true, vw + "px Notebook stays open in 3-col coexistence");
+  assert.equal(getEl("v-collie").classList.contains("notes-left"), true, vw + "px opening right drawer moves Notebook to LEFT (.notes-left)");
+  assert.equal(N.getSideCollapsed(), true, vw + "px opening right drawer auto-collapses expanded sidebar to 54px rail");
   assert.equal(getEl("app").classList.contains("side-collapsed"), true, vw + "px #app gains .side-collapsed");
   assert.equal(N.getSidebarAutoCollapsedByNotes(), true, vw + "px records sidebarAutoCollapsedByNotes=true");
   assert.equal(store.get("collie.sideCollapsed"), undefined, vw + "px must NOT overwrite persisted sideCollapsed preference");
-
-  // Clean 3-column coexistence (54px rail + 256px Notebook | Main Chat | Right Drawer) — NO 600px gate
-  N.openThreadDrawer("e10", "e11", "e11", { immediate: true });
-  assert.equal(N.getActiveThreadRoot(), "e10", vw + "px opened topic drawer e10");
-  assert.equal(N.getNotesOpen(), true, vw + "px left Notebook stays open alongside right drawer");
-  assert.equal(N.getSideCollapsed(), true, vw + "px sidebar remains 54px rail (clean 3-col, never 4-col)");
   assert.equal(getEl("td-return").hidden, true, vw + "px coexisting left Notebook suppresses redundant ← 小本本");
 
   // Widening drawer never hides Notebook (600px gate removed)
   N.setThreadWide(true);
-  assert.equal(N.getNotesOpen(), true, vw + "px widened drawer still keeps Notebook open");
+  assert.equal(N.getNotesOpen(), true, vw + "px widened drawer still keeps left Notebook open");
   N.setThreadWide(false);
 
   // 1-step topic switch from left Notebook
@@ -492,34 +512,61 @@ for (const vw of [1920, 1440]) {
   getEl("collie-threads-list").dispatchEvent({ type: "click", target: pick2 });
   assert.equal(N.getActiveThreadRoot(), "e20", vw + "px 1-step click in left Notebook switches drawer directly");
   assert.equal(N.getNotesOpen(), true, vw + "px left Notebook stays open after 1-step switch");
+  assert.equal(getEl("v-collie").classList.contains("notes-left"), true, vw + "px left Notebook stays in left slot after switch");
 
-  // Chain #2a: Close Notebook via #np-close -> auto-restores sidebar expanded & clears flag
-  getEl("np-close").dispatchEvent({ type: "click" });
-  assert.equal(N.getNotesOpen(), false, vw + "px Notebook closes");
-  assert.equal(N.getSidebarAutoCollapsedByNotes(), false, vw + "px clears sidebarAutoCollapsedByNotes");
-  assert.equal(N.getSideCollapsed(), false, vw + "px closing Notebook restores expanded sidebar");
+  // Chain ④a: Close right drawer -> Notebook returns RIGHT + auto-restores expanded sidebar!
+  N.closeThreadDrawer({ immediate: true });
+  assert.equal(N.getActiveThreadRoot(), null, vw + "px closed right drawer");
+  assert.equal(N.getNotesOpen(), true, vw + "px Notebook remains open after closing drawer");
+  assert.equal(getEl("v-collie").classList.contains("notes-left"), false, vw + "px closing drawer moves Notebook back to RIGHT (!notes-left)");
+  assert.equal(N.getSideCollapsed(), false, vw + "px closing drawer auto-restores expanded sidebar");
   assert.equal(getEl("app").classList.contains("side-collapsed"), false);
-  assert.equal(N.getActiveThreadRoot(), "e20", vw + "px right drawer stays open when closing Notebook");
+  assert.equal(N.getSidebarAutoCollapsedByNotes(), false, vw + "px closing drawer resets sidebarAutoCollapsedByNotes=false");
 
-  // Chain #2b: Manually collapsed sidebar is respected (closing Notebook must NOT expand it)
+  // Chain ④b: Manually collapsed sidebar is respected across drawer open & close!
   N.setSideCollapsed(true, { immediate: true });
   assert.equal(store.get("collie.sideCollapsed"), "true", vw + "px manual collapse persists");
-  getEl("open-notes-btn").dispatchEvent({ type: "click" });
-  assert.equal(N.getNotesOpen(), true);
+  N.openThreadDrawer("e10", "e11", "e11", { immediate: true });
+  assert.equal(getEl("v-collie").classList.contains("notes-left"), true);
   assert.equal(N.getSidebarAutoCollapsedByNotes(), false, vw + "px already-collapsed sidebar must NOT set auto flag");
-  getEl("np-close").dispatchEvent({ type: "click" });
-  assert.equal(N.getNotesOpen(), false);
-  assert.equal(N.getSideCollapsed(), true, vw + "px closing Notebook keeps manually collapsed sidebar collapsed");
+  N.closeThreadDrawer({ immediate: true });
+  assert.equal(getEl("v-collie").classList.contains("notes-left"), false, vw + "px Notebook returns RIGHT on close");
+  assert.equal(N.getSideCollapsed(), true, vw + "px closing drawer keeps manually collapsed sidebar collapsed");
 
-  // Chain #3: While Notebook is open (+ right drawer open), manually expanding sidebar auto-closes Notebook!
-  N.setSideCollapsed(false, { immediate: true });
+  // Chain ②b: When Notebook is already CLOSED (sidePanePref === "none"), opening right drawer does NOT open Notebook or collapse sidebar!
+  store.delete("collie.sideCollapsed");
+  N.setSideCollapsed(false, { immediate: true, skipPersist: true });
+  N.setSidePanePref("none");
+  N.syncNotebookVisibility({ immediate: true });
+  assert.equal(N.getNotesOpen(), false);
+  N.openThreadDrawer("e20", "e21", "e21", { immediate: true });
+  assert.equal(N.getNotesOpen(), false, vw + "px closed Notebook stays closed when right drawer opens");
+  assert.equal(N.getSideCollapsed(), false, vw + "px opening right drawer with closed Notebook keeps sidebar expanded");
+  assert.equal(N.getSidebarAutoCollapsedByNotes(), false);
+
+  // Chain ③a: While drawer open & Notebook closed & sidebar expanded, clicking top-bar #open-notes-btn opens left Notebook & auto-collapses sidebar (keeping drawer open)
+  getEl("open-notes-btn").dispatchEvent({ type: "click" });
+  assert.equal(N.getActiveThreadRoot(), "e20", vw + "px right drawer stays open when opening Notebook from top bar");
+  assert.equal(N.getNotesOpen(), true, vw + "px Notebook opens on LEFT");
+  assert.equal(getEl("v-collie").classList.contains("notes-left"), true);
+  assert.equal(N.getSideCollapsed(), true, vw + "px opening left Notebook while drawer open auto-collapses sidebar");
+  assert.equal(N.getSidebarAutoCollapsedByNotes(), true);
+
+  // Chain ③b: Clicking #np-close while drawer open closes Notebook & auto-restores sidebar (keeping drawer open)
+  getEl("np-close").dispatchEvent({ type: "click" });
+  assert.equal(N.getNotesOpen(), false, vw + "px #np-close hides left Notebook");
+  assert.equal(N.getSidebarAutoCollapsedByNotes(), false, vw + "px #np-close clears auto flag");
+  assert.equal(N.getSideCollapsed(), false, vw + "px #np-close auto-restores expanded sidebar");
+  assert.equal(N.getActiveThreadRoot(), "e20", vw + "px right drawer stays open after #np-close");
+
+  // Chain ③c: Re-open left Notebook, then manually expand sidebar -> left-slot mutual exclusion auto-closes Notebook!
   getEl("open-notes-btn").dispatchEvent({ type: "click" });
   assert.equal(N.getNotesOpen(), true);
   assert.equal(N.getSideCollapsed(), true);
   assert.equal(N.getSidebarAutoCollapsedByNotes(), true);
   N.setSideCollapsed(false, { immediate: true });
   assert.equal(N.getSideCollapsed(), false, vw + "px sidebar expands to 300px");
-  assert.equal(N.getNotesOpen(), false, vw + "px expanding sidebar auto-closes Notebook (NEVER 4 columns!)");
+  assert.equal(N.getNotesOpen(), false, vw + "px manually expanding sidebar auto-closes left Notebook (NEVER 4 columns!)");
   assert.equal(getEl("notes-pane").classList.contains("is-hidden"), true);
   assert.equal(N.getSidebarAutoCollapsedByNotes(), false, vw + "px manual expand clears auto flag");
   assert.equal(N.getActiveThreadRoot(), "e20", vw + "px right Topic Drawer stays open for header dropdown switching");

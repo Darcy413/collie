@@ -55,6 +55,19 @@
     if (innerWidth > 1000 && $("#app")?.classList?.contains("side-collapsed")) return SIDE_RAIL_W;
     return $(".side")?.offsetWidth || expandedSideW();
   };
+  const resolvedPostSideW = (preSideW = -1) => {
+    if (innerWidth <= 760) return 0;
+    if (isOverlaySidebarViewport()) return SIDE_RAIL_W;
+    if (innerWidth > 1000 && $("#app")?.classList?.contains("side-collapsed")) return SIDE_RAIL_W;
+    if (typeof preSideW === "number" && preSideW > SIDE_RAIL_W + 1) return preSideW;
+    return expandedSideW();
+  };
+  const isLeftDockedNotesOpen = (colEl = $("#v-collie")) => !!(
+    view === "collie" &&
+    colEl?.classList?.contains("has-notes") &&
+    colEl?.classList?.contains("notes-left") &&
+    isWideNotesViewport()
+  );
   const isAnyRightDrawerOpen = () => {
     const appEl = $("#app");
     return !!(
@@ -490,10 +503,15 @@
   }
   function mainColWidthChangesForDrawer(drawerW, sideW, gutter = 0) {
     if (drawerW <= 0) return false;
-    const canvas = Math.max(480, innerWidth - sideW);
+    const wideNotesOpen = view === "collie" && $("#v-collie")?.classList?.contains("has-notes") && isWideNotesViewport();
+    const openSideW = wideNotesOpen ? SIDE_RAIL_W : sideW;
+    const dock = wideNotesOpen ? NOTES_DOCK_FOOTPRINT : 0;
+    const fullSideW = (wideNotesOpen && sidebarAutoCollapsedByNotes) ? expandedSideW() : sideW;
+    const fullCanvas = Math.max(480, innerWidth - fullSideW);
+    const openCanvas = Math.max(480, innerWidth - openSideW);
     const colW = currentColW();
-    const fullT = threadMetrics(canvas, colW, gutter);
-    const openT = threadMetrics(Math.max(320, canvas - drawerW), colW, gutter);
+    const fullT = threadMetrics(fullCanvas, colW, gutter);
+    const openT = threadMetrics(Math.max(240, Math.max(320, openCanvas - drawerW) - dock), colW, gutter);
     return openT.effColW < fullT.effColW - 0.5;
   }
   function threadMetrics(mainW, colW, gutter = 0) {
@@ -593,7 +611,7 @@
       const gutter = typeof overrideGutter === "number" ? overrideGutter : scrollerGutterW(sc);
       const colW = currentColW();
       const openMainW = Math.max(320, canvas - (prevOpenW || _lastDrawerW || 0));
-      const dock = (view === "collie" && $("#v-collie")?.classList?.contains("has-notes") && isWideNotesViewport()) ? NOTES_DOCK_FOOTPRINT : 0;
+      const dock = isLeftDockedNotesOpen() ? NOTES_DOCK_FOOTPRINT : 0;
       const fromM = threadMetrics(Math.max(240, openMainW - dock), colW, gutter);
       const fullM = threadMetrics(canvas, colW, gutter);
       const fromC = composerMetrics(Math.max(240, openMainW - dock), colW);
@@ -602,11 +620,12 @@
         thread: (dock + fromM.padLeft) - fullM.padLeft,
         comp: (dock + fromC.padLeft) - fullC.padLeft,
         compCenter: (dock + (openMainW - dock) / 2) - (canvas / 2),
+        dock,
         fromMidGlide: false,
       };
     }
     const cur = _collieShiftCur || 0;
-    return { thread: cur, comp: cur, compCenter: cur, fromMidGlide: false };
+    return { thread: cur, comp: cur, compCenter: cur, dock: 0, fromMidGlide: false };
   }
   function canRunDesktopDrawerGlide(appEl = $("#app")) {
     const reduced = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -716,16 +735,17 @@
       appEl.classList.add(stageCls);
       const canvas = Math.max(480, innerWidth - sideW);
       const colW = currentColW();
+      const dock = isLeftDockedNotesOpen(colEl) ? NOTES_DOCK_FOOTPRINT : 0;
       const fromMainW = Math.max(320, canvas - fromW);
       const toMainW = Math.max(320, canvas - toW);
       const fullT = threadMetrics(canvas, colW, gutter);
-      const fromT = threadMetrics(fromMainW, colW, gutter);
-      const toT = threadMetrics(toMainW, colW, gutter);
+      const fromT = threadMetrics(Math.max(240, fromMainW - dock), colW, gutter);
+      const toT = threadMetrics(Math.max(240, toMainW - dock), colW, gutter);
       const fullC = composerMetrics(canvas, colW);
-      const fromC = composerMetrics(fromMainW, colW);
-      const toC = composerMetrics(toMainW, colW);
-      const basePadLeft = toT.padLeft - fullT.padLeft;
-      const baseCompPadLeft = toC.padLeft - fullC.padLeft;
+      const fromC = composerMetrics(Math.max(240, fromMainW - dock), colW);
+      const toC = composerMetrics(Math.max(240, toMainW - dock), colW);
+      const basePadLeft = (dock + toT.padLeft) - fullT.padLeft;
+      const baseCompPadLeft = (dock + toC.padLeft) - fullC.padLeft;
       const chatFrom = fromT.padLeft - toT.padLeft;
       const mineDeltaFrom = fromT.effColW - toT.effColW;
       const threadWidthChanged = Math.abs(mineDeltaFrom) >= 1;
@@ -865,8 +885,10 @@
       appEl.style.setProperty("--drawer-stage-w", "0px");
       appEl.classList.add("is-drawer-opening");
     }
-    const sideW = passedSideW >= 0 ? passedSideW : currentSideW();
-    const canvas = Math.max(480, innerWidth - sideW);
+    const toSideW = resolvedPostSideW(passedSideW);
+    const fromSideW = passedSideW >= 0 ? passedSideW : toSideW;
+    const fromCanvas = Math.max(480, innerWidth - fromSideW);
+    const canvas = Math.max(480, innerWidth - toSideW);
     const sc = view === "collie" ? viewScroller("collie") : null;
     const gutter = passedGutter >= 0 ? passedGutter : scrollerGutterW(sc);
     const colW = currentColW();
@@ -919,52 +941,72 @@
     if (kind === "open") {
       stageCls = "is-drawer-opening";
       moveDrawer = true;
+      const effToW = (toSideW !== fromSideW && _lastDrawerW > 0) ? _lastDrawerW : toW;
       appEl.style.setProperty("--drawer-stage-w", "0px");
       appEl.classList.add(stageCls);
-      if (drawerEl?.style) drawerEl.style.width = Math.round(toW) + "px";
-      if (view === "collie" && typeof syncCollieTopThreadClearance === "function") syncCollieTopThreadClearance(toW);
-      const targetMainW = Math.max(320, canvas - toW);
-      const dock = (view === "collie" && colEl?.classList?.contains("has-notes") && isWideNotesViewport()) ? NOTES_DOCK_FOOTPRINT : 0;
+      if (drawerEl?.style) drawerEl.style.width = Math.round(effToW) + "px";
+      if (view === "collie" && typeof syncCollieTopThreadClearance === "function") syncCollieTopThreadClearance(effToW);
+      const targetMainW = Math.max(320, canvas - effToW);
+      const dock = isLeftDockedNotesOpen(colEl) ? NOTES_DOCK_FOOTPRINT : 0;
       const availCanvas = Math.max(240, canvas - dock);
+      const fromT = threadMetrics(fromCanvas, colW, gutter);
       const startT = threadMetrics(canvas, colW, gutter);
       const targetT = threadMetrics(Math.max(240, targetMainW - dock), colW, gutter);
+      const fromC = composerMetrics(fromCanvas, colW);
       const startC = composerMetrics(canvas, colW);
       const targetC = composerMetrics(Math.max(240, targetMainW - dock), colW);
-      const colWidthShrank = targetT.effColW < startT.effColW - 0.5;
-      const needCap = colWidthShrank || targetC.effCompW < startC.effCompW - 0.5;
+      const colWidthShrank = targetT.effColW < fromT.effColW - 0.5;
+      const needCap = colWidthShrank || targetC.effCompW < fromC.effCompW - 0.5;
       threadWidthChanged = colWidthShrank;
+      const startVisThreadX = fromSideW + fromT.padLeft + startThreadOff;
+      const startVisCompX = fromSideW + fromC.padLeft + startCompOff;
       if (needCap) {
         applyColCap(targetT.effColW, targetC.effCompW);
         const capTPadLeft = dock + threadMetrics(availCanvas, targetT.effColW, gutter).padLeft;
-        const capCPadLeft = dock + (availCanvas - targetC.effCompW) / 2;
+        const capCPadLeft = dock + Math.max(dock ? 16 : 12, (availCanvas - targetC.effCompW) / 2);
         basePadLeft = capTPadLeft - startT.padLeft;
         baseCompPadLeft = capCPadLeft - startC.padLeft;
-        chatFrom = (startT.padLeft + startThreadOff) - capTPadLeft;
+        chatFrom = startVisThreadX - (toSideW + capTPadLeft);
         chatTo = (dock + targetT.padLeft) - capTPadLeft;
-        compFrom = (startC.padLeft + startCompOff) - capCPadLeft;
+        compFrom = startVisCompX - (toSideW + capCPadLeft);
         compTo = (dock + targetC.padLeft) - capCPadLeft;
       } else {
         basePadLeft = 0;
         baseCompPadLeft = 0;
         const baseTPadLeft = dock ? (dock + threadMetrics(availCanvas, colW, gutter).padLeft) : startT.padLeft;
         const baseCPadLeft = dock ? (dock + composerMetrics(availCanvas, colW).padLeft) : startC.padLeft;
-        chatFrom = (startT.padLeft + startThreadOff) - baseTPadLeft;
+        chatFrom = startVisThreadX - (toSideW + baseTPadLeft);
         chatTo = (dock + targetT.padLeft) - baseTPadLeft;
-        compFrom = (startC.padLeft + startCompOff) - baseCPadLeft;
+        compFrom = startVisCompX - (toSideW + baseCPadLeft);
         compTo = (dock + targetC.padLeft) - baseCPadLeft;
       }
-      drawerFrom = toW;
+      drawerFrom = effToW;
       drawerTo = 0;
     } else if (kind === "close") {
       fadeDrawer = true;
       moveDrawer = true;
-      const startMainW = Math.max(320, canvas - fromW);
-      const startT = threadMetrics(startMainW, colW, gutter);
+      const startDock = (startOffset && typeof startOffset === "object" && typeof startOffset.dock === "number") ? startOffset.dock : 0;
+      const startMainW = Math.max(320, fromCanvas - fromW);
+      const startAvailW = Math.max(240, startMainW - startDock);
+      const startT = threadMetrics(startAvailW, colW, gutter);
       const targetT = threadMetrics(canvas, colW, gutter);
-      const startC = composerMetrics(startMainW, colW);
+      const startC = composerMetrics(startAvailW, colW);
       const targetC = composerMetrics(canvas, colW);
-      const effStartT = hasExplicitStart ? startThreadOff : (startT.padLeft - targetT.padLeft);
-      const effStartC = hasExplicitStart ? startCompOff : (startC.padLeft - targetC.padLeft);
+      const sideDelta = fromSideW - toSideW;
+      let effStartT, effStartC, effStartCompCenter;
+      if (hasExplicitStart && sideDelta === 0) {
+        effStartT = startThreadOff;
+        effStartC = startCompOff;
+        effStartCompCenter = startCompCenter;
+      } else if (startFromMidGlide) {
+        effStartT = startThreadOff + sideDelta;
+        effStartC = startCompOff + sideDelta;
+        effStartCompCenter = startCompCenter != null ? (startCompCenter + sideDelta) : null;
+      } else {
+        effStartT = (fromSideW + startDock + startT.padLeft) - (toSideW + targetT.padLeft);
+        effStartC = (fromSideW + startDock + startC.padLeft) - (toSideW + targetC.padLeft);
+        effStartCompCenter = (fromSideW + startDock + startAvailW / 2) - (toSideW + canvas / 2);
+      }
       const widthGrew = startT.effColW < targetT.effColW - 0.5;
       threadWidthChanged = widthGrew;
       basePadLeft = 0;
@@ -980,7 +1022,7 @@
         compFromW = startC.effCompW;
         compToW = targetC.effCompW;
         compEl.style.transformOrigin = "50% 50%";
-        compFrom = startCompCenter != null ? startCompCenter : ((startMainW - canvas) / 2);
+        compFrom = effStartCompCenter != null ? effStartCompCenter : ((startMainW - canvas) / 2);
         compTo = targetShift;
       } else {
         compFrom = effStartC;
@@ -2173,7 +2215,7 @@
       hideNow();
     } else if (desktopCloseAnim) {
       const targetShift = view === "collie" && $("#v-collie")?.classList?.contains("has-notes") && isWideNotesViewport()
-        ? computeCollieShiftPx(280, preSideW) : 0;
+        ? computeCollieShiftPx(280, resolvedPostSideW(preSideW)) : 0;
       glided = runDesktopDrawerGlide({
         kind: "close", drawerEl: pane, fromW: closingW, toW: 0, startOffset, targetShift, lockSnap,
         sideW: preSideW, gutter: preGutter, mineEls: preM?.mineEls || [],
@@ -2880,9 +2922,8 @@
       area.addEventListener("touchcancel", () => finishTouch(true), { passive: true });
     }
 
-    // 3) Side-sliding touch drawers (761-1000px + pointer: coarse): horizontal swipe dismiss (pure translate3d(dx, 0, 0)).
+    // 3) Right-sliding touch drawers (761-1000px + pointer: coarse): horizontal right-swipe dismiss (pure translate3d(dx, 0, 0)).
     const allowRightSwipe = opt.allowRightSwipe !== undefined ? !!opt.allowRightSwipe : (!isDialog && !opt.isSheetMode);
-    const swipeDir = opt.edge === "left" ? -1 : 1;
     if (allowRightSwipe) {
       const isRightSwipeMode = () => isOverlaySidebarViewport() && isCoarsePrimary();
       let rState = "idle"; // "idle" | "armed" | "dragging" | "rejected"
@@ -2909,7 +2950,7 @@
             scrimEl.classList.add("is-dragging");
           }
         }
-        drawerEl.style.transform = `translate3d(${offset * swipeDir}px, 0, 0)`;
+        drawerEl.style.transform = `translate3d(${offset}px, 0, 0)`;
         const ratio = Math.min(1, offset / rFadeDist);
         const alpha = Math.max(0, 1 - ratio);
         if (scrimEl) scrimEl.style.opacity = String(alpha);
@@ -3015,7 +3056,7 @@
         }
         const t = e.touches[0];
         const cx = t.clientX, cy = t.clientY;
-        const dx = (cx - rStartX) * swipeDir, dy = cy - rStartY;
+        const dx = cx - rStartX, dy = cy - rStartY;
         const absDx = Math.abs(dx), absDy = Math.abs(dy);
         const now = performance.now();
         if (rState === "armed") {
@@ -3037,20 +3078,20 @@
           if (dx < 8) return;
           rState = "dragging";
           rTrackedHScrollers = [];
-          rOriginX = rStartX + 8 * swipeDir;
+          rOriginX = rStartX + 8;
           rLastX = cx;
-          rVel.reset(rOriginX * swipeDir, rStartT);
-          rVel.sample(cx * swipeDir, now);
+          rVel.reset(rOriginX, rStartT);
+          rVel.sample(cx, now);
           e._collieSheetPullClaimed = true;
-          rPendingDx = Math.max(0, (cx - rOriginX) * swipeDir);
+          rPendingDx = Math.max(0, cx - rOriginX);
           scheduleRFrame();
           return;
         }
         if (e.cancelable) e.preventDefault();
         e._collieSheetPullClaimed = true;
         rLastX = cx;
-        rVel.sample(cx * swipeDir, now);
-        rPendingDx = Math.max(0, (cx - rOriginX) * swipeDir);
+        rVel.sample(cx, now);
+        rPendingDx = Math.max(0, cx - rOriginX);
         scheduleRFrame();
       }, { passive: false });
       const finishRightTouch = (cancelled) => {
@@ -3060,7 +3101,7 @@
           return;
         }
         const wasDragging = rState === "dragging";
-        const moved = Math.max(0, (rLastX - rOriginX) * swipeDir);
+        const moved = Math.max(0, rLastX - rOriginX);
         const now = performance.now();
         const vx = wasDragging ? rVel.release(moved, rStartT, now) : 0;
         const shouldClose = wasDragging && !cancelled && (moved >= rThreshold || (moved > 36 && vx > 0.45));
@@ -3287,9 +3328,9 @@
       setSideOverlayOpen(!want, opts);
       return;
     }
-    if (!want && !opts.fromNotebook) {
+    if (!opts.fromNotebook && (!want || !opts.skipPersist)) {
       sidebarAutoCollapsedByNotes = false;
-      if (!isOverlaySidebarViewport() && notesOpen && typeof _onSideExpandCloseNotebook === "function") {
+      if (!want && !isOverlaySidebarViewport() && notesOpen && isAnyRightDrawerOpen() && isWideNotesViewport() && typeof _onSideExpandCloseNotebook === "function") {
         _onSideExpandCloseNotebook();
       }
     }

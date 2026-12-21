@@ -495,7 +495,7 @@ async function runSuite(label, src) {
         { id: id3, role: "user", text: topic + " 确认", at: isoAgo(minsAgo), re: { entry: id2 }, topic },
       ];
     };
-    // 15 active (<=30m) + 15 historical (>30m) -> badge = 15, all 15 active scroll inside .np-th-active-scroll, history section sits directly below with count 15
+    // 15 active (<=30m) + 15 historical (>30m) -> badge = 15, compact shows 3, pill = +12 (3 + 12 = 15!)
     const mixEntries = [];
     for (let i = 1; i <= 15; i++) mixEntries.push(...makePair("act", i, i, "活跃话题" + i));
     const histTopics = [];
@@ -506,30 +506,27 @@ async function runSuite(label, src) {
     T.setNotebookData({ date: "2026-12-09", tasks: [], plans: [], artifacts: [], timers: [] });
     T.renderCollieThreadsMenu();
     assert.equal(getEl("#np-threads-cnt").textContent, "15", label + ": P1-A badge counts 15 active topics");
-    assert.equal(getEl("#np-threads-more").hidden, true, label + ": P1-A hides legacy +N fold pill in favor of direct height-capped scroll");
-    assert.ok(getEl("#collie-threads-list").innerHTML.includes("np-th-active-scroll") && getEl("#collie-threads-list").innerHTML.includes("活跃话题15"), label + ": P1-A renders all 15 active topics inside .np-th-active-scroll");
-    assert.ok(getEl("#collie-threads-list").innerHTML.includes("np-th-sec-inactive") && getEl("#collie-threads-list").innerHTML.includes('<span class="np-sub">15</span>'), label + ": P1-A renders history section directly below with 15 count");
+    assert.equal(getEl("#np-threads-more").textContent, "+12", label + ": P1-A pill shows +12 matching badge (3 shown + 12 = 15), NOT +27");
+    assert.ok(getEl("#np-threads-more").title.includes("15") && getEl("#np-threads-more").title.includes("历史"), label + ": P1-A pill tooltip discloses both active and past counts");
 
     ctx.window.CollieI18n.setLang("en");
     T.renderCollieThreadsMenu();
-    assert.equal(getEl("#np-threads-more").hidden, true, label + ": P1-A EN keeps #np-threads-more hidden");
-    assert.ok(getEl("#collie-threads-list").innerHTML.includes('<span class="np-sub">15</span>'), label + ": P1-A EN keeps history section count 15");
+    assert.equal(getEl("#np-threads-more").textContent, "+12", label + ": P1-A EN pill stays +12");
+    assert.ok(getEl("#np-threads-more").title.includes("15 active") && getEl("#np-threads-more").title.includes("15 more past"), label + ": P1-A EN tooltip mentions active + past counts");
     ctx.window.CollieI18n.setLang("zh");
 
-    // 2 active + 5 historical -> badge = 2, history section directly shows 5
+    // 2 active + 5 historical -> badge = 2, all active fit compact 3, pill = "+5 历史"
     const smallEntries = [...makePair("sm", 1, 5, "轻量一"), ...makePair("sm", 2, 10, "轻量二")];
     T.setSup({ router: { status: "idle", alive: true }, entries: smallEntries, topics: histTopics.slice(0, 5), workers: [], pending: [], pinned: [], pinned_topics: [] });
     T.renderCollieThreadsMenu();
     assert.equal(getEl("#np-threads-cnt").textContent, "2", label + ": P1-A badge = 2 when 2 active");
-    assert.equal(getEl("#np-threads-more").hidden, true, label + ": P1-A hides #np-threads-more");
-    assert.ok(getEl("#collie-threads-list").innerHTML.includes('<span class="np-sub">5</span>'), label + ": P1-A history section directly displays 5 past topics");
+    assert.equal(getEl("#np-threads-more").textContent, "+5 历史", label + ": P1-A pill explicitly says +5 历史 when only past topics overflow");
 
-    // 0 active + 4 historical -> badge = "", history section directly shows 4
+    // 0 active + 4 historical -> badge = "", pill = "+4 历史"
     T.setSup({ router: { status: "idle", alive: true }, entries: [], topics: histTopics.slice(0, 4), workers: [], pending: [], pinned: [], pinned_topics: [] });
     T.renderCollieThreadsMenu();
     assert.equal(getEl("#np-threads-cnt").textContent, "", label + ": P1-A badge clears when 0 active");
-    assert.equal(getEl("#np-threads-more").hidden, true, label + ": P1-A hides #np-threads-more when 0 active");
-    assert.ok(getEl("#collie-threads-list").innerHTML.includes('<span class="np-sub">4</span>'), label + ": P1-A history section directly displays 4 past topics");
+    assert.equal(getEl("#np-threads-more").textContent, "+4 历史", label + ": P1-A pill shows +4 历史 when 0 active");
   }
 
   // ── D. P1-B Out-of-window pinnedFallback click never silently fails ──

@@ -787,7 +787,6 @@ mockMaxTouchPoints = 0;
 doc.activeElement = null;
 ctx.innerWidth = 1440; ctx.innerHeight = 900; fakeVV.width = 1440; fakeVV.height = 900;
 T.syncSideOverlayMode();
-T.setSideCollapsed(false, { immediate: true });
 T.setVH();
 assert.equal(T.isOverlaySidebarViewport(), false, "desktop 1440x900 mouse/keyboard stays in docked mode");
 assert.equal(sideFull.inert, false, "desktop .side-full is never inert");

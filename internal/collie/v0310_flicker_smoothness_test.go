@@ -59,7 +59,7 @@ const railFootIds = [...railFootBlock[1].matchAll(/id="rail-(devices|peers|prefs
 assert.deepEqual(railFootIds, ["devices", "peers", "prefs"], "54px rail footer order must be devices, peers, prefs");
 assert.match(cssSrc, /\.sr-conn-dot\s*\{[\s\S]*?position:\s*absolute;\s*right:\s*6px;\s*bottom:\s*6px;[\s\S]*?width:\s*6px;\s*height:\s*6px;[\s\S]*?box-shadow:\s*0 0 0 1\.5px var\(--bg-2\);/, "rail device online dot must be a 6px bottom-right cutout micro-badge");
 assert.ok(!appSrc.includes('$("#conn").className ='), "connect() must never overwrite #conn className and strip positioning classes");
-assert.match(cssSrc, /\.notepane\s*\{[\s\S]*?left:\s*var\(--notes-left/, ".notepane must anchor from left via --notes-left");
+assert.match(cssSrc, /\.notepane\s*\{[\s\S]*?left:\s*auto;\s*right:\s*var\(--notes-right/, ".notepane must anchor from right via viewport-only --notes-right");
 assert.ok(!htmlSrc.includes('id="crew"') && !cssSrc.includes("#crew"), "duplicate top #crew strip is removed from HTML and CSS");
 
 // 1d) Smooth GPU drawer narrow glide + containment + graceful notebook handoff (#t12980, #t13038)
@@ -396,22 +396,25 @@ assert.equal(eventEv.defaultPrevented, true, "clicking event worker link interce
 assert.equal(getEl("#app").classList.contains("has-worker"), true, "clicking event worker link opens right #worker-drawer");
 assert.equal(T.getActiveWorkerKey(), "fix-beta");
 
-// 2g) Left-slot 3-col coexistence & top-bar 小本本 pill hides while card is open (#t13048)
+// 2g) Left-slot 3-col coexistence while right drawer open & return to right slot on close (#t13048)
 T.setNotebookData({ date: "2026-11-28", tasks: [{ id: "t1", title: "示例任务", note: "进行中", tone: "live" }], artifacts: [], timers: [] });
 T.syncNotebookVisibility({ immediate: true });
-// On wide desktop (>= 1280px), left-docked #notes-pane coexists with worker drawer (sidebar auto-collapses to 54px rail)
-assert.equal(getEl("#notes-pane").classList.contains("is-hidden"), false, "wide desktop left-docked notebook coexists with worker drawer");
-assert.equal(getEl("#app").classList.contains("side-collapsed"), true, "opening left-docked notebook auto-collapses sidebar to 54px rail");
+// On wide desktop (>= 1280px), #notes-pane shifts to left slot and coexists with worker drawer (sidebar auto-collapses to 54px rail)
+assert.equal(getEl("#notes-pane").classList.contains("is-hidden"), false, "wide desktop notebook coexists with worker drawer");
+assert.equal(getEl("#v-collie").classList.contains("notes-left"), true, "wide desktop notebook shifts to left slot while worker drawer is open");
+assert.equal(getEl("#app").classList.contains("side-collapsed"), true, "left-slot notebook with right drawer auto-collapses sidebar to 54px rail");
 assert.equal(getEl("#open-notes-btn").classList.contains("is-card-open"), true, "top-bar 小本本 pill hides smoothly while notebook card is open");
 assert.equal(getEl("#open-notes-btn").getAttribute("aria-hidden"), "true");
 assert.equal(getEl("#open-notes-btn").tabIndex, -1);
 
-// Close worker drawer -> notebook stays calmly open on the left
+// Close worker drawer -> notebook returns to right slot & sidebar auto-restores expanded
 T.closeWorkerDrawer();
-assert.equal(getEl("#notes-pane").classList.contains("is-hidden"), false, "closing worker drawer keeps left-docked notebook open");
+assert.equal(getEl("#notes-pane").classList.contains("is-hidden"), false, "closing worker drawer keeps notebook open");
+assert.equal(getEl("#v-collie").classList.contains("notes-left"), false, "closing worker drawer moves notebook back to right slot");
+assert.equal(getEl("#app").classList.contains("side-collapsed"), false, "closing worker drawer auto-restores expanded sidebar");
 assert.equal(getEl("#open-notes-btn").classList.contains("is-card-open"), true);
 
-// Click #np-close -> hides notebook card -> top-bar 小本本 pill fades back in & restores sidebar
+// Click #np-close -> hides notebook card -> top-bar 小本本 pill fades back in
 getEl("#np-close").dispatch("click");
 assert.equal(getEl("#notes-pane").classList.contains("is-hidden"), true, "clicking #np-close hides notebook card");
 assert.equal(getEl("#open-notes-btn").classList.contains("is-card-open"), false, "closing notebook card brings top-bar 小本本 pill back");

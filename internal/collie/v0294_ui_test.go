@@ -22,8 +22,8 @@ const threadSrc = bundle.readWebAppThreadJS();
 // 1) Static HTML & CSS contracts for v0.2.94
 // 1a) #super-working aligns identically with #super-thread in wide notebook mode and mobile
 assert.ok(
-  cssSrc.includes(".app:not(.has-drawer) #v-collie.has-notes.is-collie-gliding .thread,\n  .app:not(.has-drawer) #v-collie.has-notes.is-collie-gliding .working-row")
-    && cssSrc.includes(".app:not(.has-drawer) #v-collie.has-notes:not(.is-collie-gliding) .thread,\n  .app:not(.has-drawer) #v-collie.has-notes:not(.is-collie-gliding) .working-row"),
+  cssSrc.includes("#v-collie.has-notes.is-collie-gliding .thread,\n  #v-collie.has-notes.is-collie-gliding .working-row")
+    && cssSrc.includes("#v-collie.has-notes:not(.is-collie-gliding) .thread,\n  #v-collie.has-notes:not(.is-collie-gliding) .working-row"),
   "working-row must share exact shift/alignment with .thread under #v-collie.has-notes",
 );
 assert.ok(cssSrc.includes(".working-row { padding: 0 16px 18px; }"), "mobile working-row must match mobile .thread 16px side padding");
@@ -48,9 +48,9 @@ assert.ok(cssSrc.includes(".reply-receipt > summary {\n  list-style: none;") && 
 assert.ok(!cssSrc.includes(".reply-receipt::details-content"), "reply-receipt must not animate ::details-content block-size");
 assert.ok(cssSrc.includes(".reply-receipt[open] > .rr-body { animation: rr-open .14s ease-out; }"), "reply-receipt must use pure compositor opacity+translateY fade-in");
 
-// 1f) Notebook removes #np-expand pill, docks on the left edge, isolates repaint, avoids body:has() & dynamic --notes-reserve
+// 1f) Notebook removes #np-expand pill, centers in right empty channel, isolates repaint, avoids body:has() & dynamic --notes-reserve
 assert.ok(!htmlSrc.includes('id="np-expand"'), "notebook must not render #np-expand button");
-assert.ok(cssSrc.includes("left: var(--notes-left, 16px);") && cssSrc.includes("transform-origin: left top;"), "notebook must dock cleanly on the left edge with left-top origin");
+assert.ok(cssSrc.includes("(var(--np-ref-right-space) - var(--notes-w)) * 0.45") && cssSrc.includes("right: var(--notes-right"), "notebook must center optically in the right channel anchored to viewport right");
 assert.ok(!cssSrc.includes("body:has(#v-collie.has-notes)"), "top-level body:has(#v-collie.has-notes) selector must be removed");
 assert.ok(!cssSrc.includes("body.collie-has-notes .toasts") && cssSrc.includes("inset: var(--toast-top, 72px) auto auto 50%;"), "toasts must use a single unified top-center anchor across the whole app");
 assert.ok(cssSrc.includes("contain: layout style paint;"), ".notepane must isolate internal repaints via contain: layout style paint");

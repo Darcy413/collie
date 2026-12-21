@@ -245,7 +245,7 @@ for (const c of cases) {
   assert.ok(Number.isFinite(colW) && colW >= 780 && colW <= 880, c.name + ": currentColW() out of range: " + colW);
   assert.equal(T.isWideNotesViewport(), c.width >= 1280, c.name + ": isWideNotesViewport() mismatch at width " + c.width);
   const shift = T.computeCollieShiftPx(280);
-  assert.ok(Number.isFinite(shift) && shift >= 0, c.name + ": computeCollieShiftPx(280) must be a non-negative rightward shift, got " + shift);
+  assert.ok(Number.isFinite(shift) && shift <= 0, c.name + ": computeCollieShiftPx(280) must be a non-positive shift, got " + shift);
   // The restored state must be re-assertable through the real setters without TDZ.
   // On the 761-1000px overlay range setSideCollapsed routes to the overlay
   // open/close path (same as the [data-toggle-side] click handler); elsewhere
