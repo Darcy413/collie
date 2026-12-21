@@ -4,6 +4,71 @@ All notable changes to Collie are documented in this file. Each release includes
 
 ---
 
+## v0.4.16 (2026-12-21)
+
+### Highlights
+
+- **Dynamic Long-Context Scaling, Up-Front Inline Memory & Frictionless Guardrails (`internal/collie/{handover.go,memory.go,session_start_inline.go,router_fallback.go,super_delivery.go,super_worker_runtime.go,worker_gc.go,super_watchdog.go,store.go}`, `web/{i18n.js,js/*}`, `docs/demo/`)**:
+  - Removed hardcoded 250K active handover and 150K long-idle rotation caps so handover scales dynamically to the active model's context window, raised event spill and rune-safe worker turn summary budgets (up to 16,000 runes with explicit recovery pointers), widened `tasks/index.md` columns with atomic pointer joining, relaxed default `reply_chars` to `0` (uncapped, concise by default), inlined up-front memory (up to 20 KiB/file, 40 KiB total with newest-entry `messages.md` slicing) for Turn-1 prompt-cache reuse, and upgraded worker GC/watchdog to respect physical RAM watermarks, transcript progress, and active background jobs.
+- **One-Shot Workers, Lightweight Timer Pre-Filters, Two-Phase Approval Leases & Batch CLI (`internal/collie/{worker_oneshot.go,timer_check.go,approval.go,peer.go,superapi_workers.go,superapi_timers.go,superapi_integrations.go,cli.go}`)**:
+  - Added `--oneshot` workers (`collie spawn --oneshot` + `collie report --done`) that losslessly hibernate after a short 6 s grace window while preserving sessions for `--resume`, plus local `--check-cmd` timer pre-filters (`collie timer add --check-cmd`) that skip waking the Router when checks exit `0` with empty stdout.
+  - Replaced single-step outbound approval consumption with a two-phase lease (`active -> in_flight -> used` with automatic rollback on failure and `409` concurrency guards), closed the auto-send Peer Hub workflow with relaxed `12/5m` defaults and positional `collie peer send`, and added concurrent multi-ID `collie show --with-screen`, timer lookup (`show m<id>` / `builtin:<kind>`), and batch `collie stop`.
+- **ACP Multimodal & Per-Engine Effort Protocol (`internal/collie/{acp_bridge.go,cursor_bridge.go,models.go,worker_error.go,superapi_settings.go}`)**:
+  - Added bidirectional multimodal image passthrough and a 16 MiB frame limit with bounded-memory oversize diagnostics to the ACP v1 bridge, unlocked full thinking effort handling for `cursor` (via ACP `session/set_config_option`) and `doubao`, added per-engine `engine_default_efforts`, and surfaced deterministic init-phase quota exhaustion errors (`WorkerQuotaExhaustedError`).
+- **5% Semantic Micro-Color Rich Blocks & Feishu Downgrade (`web/css/{00-tokens-layout.css,06-rich-rendering-motion.css}`, `web/js/{19-markdown-visuals.js,19a-markdown-stream.js}`, `internal/collie/{feishu_card_sanitize.go,super_outbox.go}`, `docs/demo/`)**:
+  - Added light/dark 5% semantic micro-color tokens, optional `|ok|warn|danger` tone suffixes on `metrics` cards, semantic-tinted `steps` timeline nodes, restrained 4-tier status badges (`[!ok|warn|danger|info:label]`), calibrated `==highlight==` warm wash, and clean plain-text/card downgrades in Feishu and search snippets.
+- **SQLite WAL Lock Resilience, `hub.lock`, Codex Freeform Asks & Feishu Inbound Files (`internal/collie/{db.go,sqlite_driver_guard.go,hub_lock*.go,chat_approval.go,chat_parsers.go,chat_stream.go,feishu_context.go,feishu_inbound.go}`, `web/js/*`, `docs/demo/`)**:
+  - Eliminated SQLite `517`/`6` lock cascades via DSN-scoped PRAGMAs, `_txlock=immediate`, a canceled-query driver guard, exclusive `hub.lock`, and 500 ms-bounded WAL checkpoints with a 64 MiB emergency watermark.
+  - Added Codex freeform question screen detection, transcript ask parsing (`request_user_input*`), inline freeform reply inputs in Worker views, actionable "View terminal" recovery on blocked-send errors, and Feishu group adjacent same-sender file auto-fetch with preserved permission hints.
+- **Hub `/api/super` Cache, Slim SSE Topic Deltas & Lazy-Split Prefs Bundle (`internal/collie/{state_broadcaster.go,superapi.go,super_topics.go,server.go}`, `web/{bundle.go,js/*,css/*}`, `docs/demo/`)**:
+  - Cached `/api/super` snapshots in `stateBroadcaster` with lazy ETag-keyed pre-gzip, added per-topic SSE delta patches (`topics_unchanged` + `topics_patch`), lazy-split Settings & Plugins panels into `app-panels.js` (~23.4 KiB gz9 reclaimed on first paint), and reduced mobile theme-switch spikes.
+
+### Features
+
+- **Dynamic Context Handover & Relaxed Delivery/Memory Limits**: scale active handover to `min(window * rotate_pct, auto_compact_window)` and long-idle rotation floor to 80% of the active threshold; raise event spill limits (`2000` / `8000` / `12000` runes), UTF-8 rune-safe worker turn summaries (`16000` runes with recovery pointers), memory budgets (`24 KB` / `4 KB` / `16 KB`), `messages.md`/Dream limits, and `tasks/index.md` column widths (`c2460263`).
+- **Up-Front Inline Memory, Uncapped Concise Replies & Smart Watchdog/GC**: inline up-front memory files at session start (`20 KiB`/file, `40 KiB` total) with newest-entry `messages.md` slicing and wider cold-switch tail excerpts (`12 KiB` / `1500` runes / `24` lines); relax default `reply_chars` to `0` (uncapped, concise by default); raise worker LRU cap (`6 -> 12`, idle `15m -> 45m`); and incorporate transcript mtime, background shells/monitors, and child processes into stall detection (`36d9a05a`, `0f2973c9`).
+- **One-Shot Workers & Timer Pre-Filter**: add `collie spawn --oneshot` and `collie report --done` for lossless post-report auto-hibernation after a 6 s grace period (canceled by `collie send`, resumable via `spawn --resume`), and `collie timer add --check-cmd "<cmd>"` for silent local pre-filtering without waking the Router (`0f2973c9`).
+- **Two-Phase Outbound Approval Lease, Auto-Send Peer Loop & Batch CLI**: two-phase approval lease (`active -> in_flight -> used` with rollback and optional `payload_sha256`), `[auto-send]` peer tagging with positional `collie peer send` and `12/5m` default rate limit (`COLLIE_PEER_AUTO_SEND_MAX` / `COLLIE_PEER_AUTO_SEND_WINDOW`), concurrent multi-ID `collie show --with-screen` & timer inspection (`m<id>` / `builtin:<kind>`), batch `collie stop`, and shell-safe heredoc/`--re t123`/`--help` CLI ergonomics (`63f45c10`, `0f2973c9`).
+- **ACP Multimodal Images, Per-Engine Effort & Quota Error Detection**: bidirectional image passthrough and 16 MiB framed ACP transport with bounded oversize error reporting, unlocked `cursor` (via ACP `session/set_config_option`) and `doubao` thinking effort, `engine_default_efforts` setting, and structured `WorkerQuotaExhaustedError` init detection (`36d9a05a`).
+- **5% Semantic Micro-Color Rich-Text Blocks**: optional `|ok|warn|danger` semantic tone on `metrics` cards, semantic-tinted `steps` timeline markers, 4-tier inline/table badges (`[!ok|warn|danger|info:label]`), warm `==highlight==` wash, responsive stacked status tables, and clean Feishu/search text downgrade (`b0bc5b24`).
+- **Web Visual Polish**: optical hang-alignment for topic pill eyebrows and wider 4 px mobile avatar-to-pill spacing (`af1d4e08`, `4b7cc12d`), plus improved Coat palette checkmark layout and responsive grid breakpoints across desktop and mobile (`73d5def4`).
+
+### Bug Fixes
+
+- **SQLite `517`/`6` Lock Cascades, `hub.lock` & Bounded WAL Truncation**: moved SQLite connection PRAGMAs and `_txlock=immediate` into the DSN, added a `database/sql` connector guard (`sqlite_driver_guard.go`) to prevent canceled `QueryContext` calls from leaking read transactions into `SQLITE_LOCKED (6)` / `SQLITE_BUSY_SNAPSHOT (517)` cascades, enforced an exclusive `O_CLOEXEC` `<dataDir>/hub.lock` on startup, bounded live `PRAGMA wal_checkpoint(TRUNCATE)` waits to 500 ms with a 64 MiB emergency watermark, calibrated `humanWriteTimeout` to 6 s, and moved `collie memory export` onto the read-only pool (`798b6d97`).
+- **Codex Freeform Questions, Transcript Asks & Blocked-Send Deadlocks**: detected Codex freeform question prompts and wrapped multi-line key hints, parsed `request_user_input` / `request_user_input_async` transcript asks (ignoring empty `accepted` acknowledgments), rendered inline freeform input controls in Worker Detail/Drawer ask cards (and "Open →" in Pending Queue), and replaced dead-end blocked-send errors with an actionable "View terminal" toast action when no ask card is rendered (`aeaca7aa`).
+- **Feishu Inbound File Auto-Fetch & Permission Hints**: preserved quote/download permission hints on failure, auto-fetched adjacent same-sender file messages on group `@mention` (including bare `@mention`, while guarding against explicit quotes), and fixed post/timeout/JSON edge cases (`9173b576`, `476ddb49`).
+- **Default Web Plugin Picker & `reply_chars` Copy**: excluded headless background service plugins without a safe loopback `web_proxy_url` from the Settings default web homepage picker and backend validator (`519dba39`), and clarified that `reply_chars = 0` means no length limit in Chinese/English help text (`370d9edc`).
+
+### Performance & Refactors
+
+- **Broadcaster `/api/super` Cache, SSE Topic Delta Patching & First-Paint Slimming**: reused fresh `stateBroadcaster` snapshots (~2 s fast path with instant write invalidation and lazy ETag-keyed pre-gzip) for `GET /api/super`, kept `topic.Workers` trimmed in lockstep with `topic.WorkerLinks` while emitting incremental `topics_patch` deltas over SSE, lazy-split Settings and Local Plugins UI into `app-panels.js` (~23.4 KiB gz9 / ~24.1 KiB wire reclaimed), parked offscreen chat rows during theme switches, and coalesced hidden Mermaid re-renders (`73d5def4`).
+
+### Client / API Changes
+
+- **SSE Incremental Topic Delta Patching & `/api/super` Caching (`GET /api/events`, `GET /api/super/events`, `GET /api/super`) — additive, backward compatible**:
+  - Incremental SSE `super` frames may set `topics_unchanged: true` alongside optional `topics_patch: [SuperTopicView, ...]` containing only updated topics; clients should merge patched entries by `topic` name into the cached `topics` list when present (initial frames and `GET /api/super` always return full `topics`).
+  - `GET /api/super` (non-TTL, without `all_workers=1`) may be served from a fresh broadcaster snapshot with weak `ETag`, `Vary: Accept-Encoding`, and pre-gzipped body reuse.
+- **One-Shot Workers & Timer Pre-Filters (`POST /api/super/spawn`, `POST /api/super/report`, `POST /api/super/timers`, `collie spawn|report|timer`) — additive, backward compatible**:
+  - `POST /api/super/spawn` (`collie spawn --oneshot`) accepts optional `oneshot: bool` and echoes `oneshot: true` when enabled; `Worker` views include optional `oneshot: true`.
+  - `POST /api/super/report` (`collie report --done`) accepts optional `done: bool`.
+  - `POST /api/super/timers` (`collie timer add --check-cmd "<cmd>"`) accepts optional `check_cmd: string` (restricted to local Hub master-token callers; returns HTTP `403` for non-local callers and `400` if over size limit), returned on `Timer` views and `collie show`.
+- **Worker Screen Inspection, Timer Lookup & Batch Stop (`GET /api/super/show/{id}`, `POST /api/super/stop`, `collie show|stop`) — additive, backward compatible**:
+  - `GET /api/super/show/{id}` accepts optional `?with_screen=1` (owner-only; CLI `collie show --with-screen`) and resolves timer IDs (`m<id>` and `builtin:<kind>`); CLI `collie show` supports multiple IDs concurrently.
+  - `POST /api/super/stop` accepts optional `workers: []string` for concurrent multi-worker stop (returning per-worker `results` and HTTP `207 Multi-Status` on partial failure); CLI `collie stop` accepts multiple worker names.
+- **Codex Freeform Approval Prompt Field (`GET /api/panes/{id}/ask`, `GET /api/state`) — additive, backward compatible**:
+  - `Approval` (`asking`) adds optional `freeform: bool` (`omitempty`) indicating that the terminal prompt accepts freeform text input (submitted via `POST /api/panes/{id}/text` with `enter: true`).
+- **Settings Defaults, Per-Engine Effort & Default Web Plugin Validation (`GET/POST /api/super/settings`) — additive / behavioral**:
+  - Default `reply_chars` changed from `200` to `0` (uncapped; concise by default); `0` is now preserved rather than migrated to `200`.
+  - Added optional `engine_default_efforts: map[string]string` (invalid values return HTTP `400` with `code: "invalid_engine_default_effort"`).
+  - `POST /api/super/settings` now rejects running headless service plugins lacking a loopback `web_url` when setting `default_web_plugin` (HTTP `400` with `code: "invalid_default_web_plugin"`).
+- **Two-Phase Outbound Approval Lease & Peer Auto-Send Rate Overrides (`POST /api/super/feishu/reply`, `POST /api/super/forge/comment`, `POST /api/peers/{id}/send`, `collie peer send`) — behavioral hardening**:
+  - Outbound approval tokens transition `active -> in_flight -> used` and roll back to `active` if pre-flight checks or delivery fail; concurrent duplicate uses return HTTP `409 Conflict` (`approval_in_flight` / `in_flight`), and tokens explicitly bound to `payload_sha256` enforce byte-level payload matching.
+  - `collie peer send` accepts a positional `<peer_id>` fallback for `--to`; environment variables `COLLIE_PEER_AUTO_SEND_MAX` and `COLLIE_PEER_AUTO_SEND_WINDOW` optionally override the default `12 / 5m` per-peer auto-send rate limit.
+- **Breaking changes**: None.
+
+---
+
 ## v0.4.15 (2026-12-19)
 
 ### Highlights
