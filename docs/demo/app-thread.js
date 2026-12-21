@@ -4,7 +4,7 @@ window.__collieRegisterThread = function(__H) {
   const __S = __H.s;
   const {
     $, $$, AT_BOTTOM_PX, DrawerShell, ICON_SHARE, PAW_SVG_INNER,
-    STATUS_LABEL, SUPER_WK_FADE_MS, ScrollController, TD_CACHE_MAX, _topicPinSettledSeq, activeCardPendingIdSet, activePending,
+    STATUS_LABEL, SUPER_JUMP_DIST, SUPER_JUMP_DIST_MOBILE, SUPER_WK_FADE_MS, ScrollController, TD_CACHE_MAX, _topicPinSettledSeq, activeCardPendingIdSet, activePending,
     allKnownEntries, anchorPopover, api, applyClapBtnState, applyColliePos, applyCopyOpenBtnState, applyDrawerReturnOnOpen,
     applyGroundingHintBtnState, applyNoCollapseTextareaHeight, applySingleTopicPinToCommittedFallback,
     applySingleTopicPinToServerList, archiveForWorker, beginCollieLayoutLock,
@@ -31,7 +31,7 @@ window.__collieRegisterThread = function(__H) {
     isSilentAckEntering, isStructuredExternalQuote, isSuperComposerEmpty, isTimerQuote, isTopicRowPinned,
     isTopicUnread, isUserRecentlyActive, isWideNotesViewport, isWindowUnfocused, isWorkerAborted,
     jumpToEntry, mainColWidthChangesForDrawer, markPinnedTopicsMigrated, markProgrammaticScroll,
-    markTopicRead, mergeTdEntries, msgStateSlotSig, nearBottom, normalizePinnedTopicKey, normalizeTopicKey, notebookTopicRowVisual,
+    markTopicRead, mergeTdEntries, msgStateSlotSig, narrow, nearBottom, normalizePinnedTopicKey, normalizeTopicKey, notebookTopicRowVisual,
     observeRichVisuals, openWorkerDrawer, openWorkerFromLink, parkOffscreenSuperRows, parseSuperNode,
     patchDecisionWrapInPlace, patchMsgWorkersInPlace,
     patchUserBelowStateBarInPlace, patchUserLeftPawSlotInPlace, pickedReplyOpts, pinPopoverForClose, pinnedTopicsLocal,
@@ -44,9 +44,9 @@ window.__collieRegisterThread = function(__H) {
     renderUserBelowStateBarHtml, renderUserLeftPawSlotHtml, replyOptsMarkup, replyOptsSig,
     resetDrawerMotion, resolvedPostSideW, resolveAttachedWorkerInfos, resolveCopyOpenTarget, resolveCurrentThinkingPhrase,
     resolveEffectiveWorkerStatus, resolveEntryMicroState, resolveQuoteEntryTopic, resolveRouterHealthInfo,
-    resolveThinkingPhrasePool, resolveThread, resolveWorkerRunTuple, restoreInlineInputFocus,
+    resolveThinkingPhrasePool, resolveThread, resolveWorkerRunTuple, restoreInlineInputFocus, rollCounterSlot,
     runDesktopDrawerGlide, scheduleRouterHealthTick, scheduleSuperWorkingRotate, scheduleUnparkSuperRows,
-    sendSuper, sepTime, setAppDrawerW, setReply, setUnifiedDrawerWide, shouldAutoFocusInput,
+    sendSuper, sepTime, setAppDrawerW, setReply, setSuperJumpVisible, setUnifiedDrawerWide, shouldAutoFocusInput,
     smartScrollCollie, stickyRenderedQuotes, stopRouterHealthTick, stopSuperWorkingRotate, store,
     syncActiveThreadMarks, syncAppDrawerClasses, syncDrawerBackButtons, syncNotebookVisibility,
     syncPinnedTopicsFallbackFromState, syncReplyDraftTopic, syncRootVHNow, targetNow, tdBodyEl,
@@ -345,6 +345,8 @@ window.__collieRegisterThread = function(__H) {
   const tdListEl = $("#td-list");
   const tdWorkingEl = $("#td-working");
   const tdComposer = $("#td-composer");
+  const tdJumpBtn = $("#td-jump");
+  const tdJumpBadge = (tdJumpBtn && $("#td-jump-badge", tdJumpBtn)) || $("#td-jump-badge");
   const tdInput = $("#td-input");
   const tdSendBtn = $("#td-send");
   const tdTargetText = $("#td-target-text");
@@ -1118,8 +1120,327 @@ window.__collieRegisterThread = function(__H) {
   let tdComposerCtrl = null, tdAutoStickUntil = 0;
   let tdColdSlice = null, tdProgScrollUntil = 0, tdLastProgTop = null, tdWasAtBottom = false, tdSmoothScrolling = false;
   let tdLastScrollTop = 0, tdScrollDir = 0;
+  let tdJumpHiding = false, tdJumpScrollRAF = 0, tdUnreadNewCount = 0;
+  let tdBaselineRoot = "", tdBaselineMaxNum = 0;
+  const tdBaselineSeenKeys = new Set();
+  let _lastTdJumpUiKey = "", _prevTdJumpUnread = 0, _prevTdJumpShow = false, _tdJumpNudgeAlt = false;
   const TD_OPEN_FOCUS_SETTLE_MS = 1200;
   const TD_OPEN_FOCUS_POST_LOAD_MS = 600;
+
+  function tdJumpThreshold() {
+    const mob = typeof SUPER_JUMP_DIST_MOBILE === "number" ? SUPER_JUMP_DIST_MOBILE : 180;
+    const desk = typeof SUPER_JUMP_DIST === "number" ? SUPER_JUMP_DIST : 120;
+    return (typeof narrow === "function" && narrow()) ? mob : desk;
+  }
+  function tdAtBottomPx() {
+    return typeof AT_BOTTOM_PX === "number" ? AT_BOTTOM_PX : 24;
+  }
+  function applyTdCounterSlot(el, nextText, animate = false) {
+    if (!el) return;
+    if (typeof rollCounterSlot === "function") {
+      rollCounterSlot(el, nextText, animate);
+      return;
+    }
+    if (el.textContent !== nextText) el.textContent = nextText;
+  }
+  function applyTdJumpVisible(btn, show, sc, opts = {}) {
+    if (!btn) return;
+    if (typeof setSuperJumpVisible === "function") {
+      setSuperJumpVisible(btn, show, sc, opts);
+      return;
+    }
+    btn.removeAttribute?.("data-closing");
+    btn.hidden = !show;
+  }
+  function collectTdThreadMaxAndKeys(th, page = null) {
+    let maxN = 0;
+    const keys = [];
+    if (Array.isArray(th?.list)) {
+      for (let i = 0; i < th.list.length; i++) {
+        const m = th.list[i];
+        if (!m) continue;
+        const k = entryKey(m);
+        if (k) keys.push(k);
+        const n = entryIdNum(m.id);
+        if (n > maxN) maxN = n;
+      }
+    }
+    if (Array.isArray(th?.entryIDs)) {
+      for (let i = 0; i < th.entryIDs.length; i++) {
+        const id = th.entryIDs[i];
+        if (id) keys.push(id);
+        const n = entryIdNum(id);
+        if (n > maxN) maxN = n;
+      }
+    }
+    const latestId = String(page?.latest_id || th?.latest?.id || "").trim();
+    if (latestId) keys.push(latestId);
+    const latestN = Math.max(entryIdNum(th?.latest?.id), entryIdNum(page?.latest_id));
+    if (latestN > maxN) maxN = latestN;
+    return { maxN, keys };
+  }
+  function resetTdUnreadBaseline(th = null, page = activeThreadTopic()) {
+    tdUnreadNewCount = 0;
+    tdBaselineSeenKeys.clear();
+    if (!th || !th.rootId) {
+      tdBaselineRoot = "";
+      tdBaselineMaxNum = 0;
+      return;
+    }
+    tdBaselineRoot = th.rootId;
+    const { maxN, keys } = collectTdThreadMaxAndKeys(th, page);
+    tdBaselineMaxNum = maxN;
+    for (let i = 0; i < keys.length; i++) tdBaselineSeenKeys.add(keys[i]);
+  }
+  function noteTdUnreadArrivals(th, page, scrollBottom, opts = {}) {
+    if (!th || !th.rootId) return;
+    const hasNewer = !!(th.hasNewer || page?.has_newer);
+    if (!tdBaselineRoot) {
+      resetTdUnreadBaseline(th, page);
+      return;
+    }
+    if (tdBaselineRoot !== th.rootId) {
+      tdBaselineRoot = th.rootId;
+      const { maxN, keys } = collectTdThreadMaxAndKeys(th, page);
+      if (tdBaselineMaxNum <= 0 && maxN > 0) tdBaselineMaxNum = maxN;
+      for (let i = 0; i < keys.length; i++) {
+        const k = keys[i];
+        const n = entryIdNum(k);
+        if (!tdBaselineMaxNum || (n > 0 && n <= tdBaselineMaxNum)) tdBaselineSeenKeys.add(k);
+      }
+    }
+    const ch = tdBodyEl?.clientHeight || 0;
+    const dist = ch > 0 ? Math.max(0, (tdBodyEl.scrollHeight || 0) - (tdBodyEl.scrollTop || 0) - ch) : 0;
+    const atBottomNow = !hasNewer && (
+      scrollBottom ||
+      (ch > 0 && dist <= tdAtBottomPx() && !opts.preserveAnchor && !opts.focusMsgId && typeof opts.restoreScrollTop !== "number" && !activeTdOpenFocus(th.rootId))
+    );
+    if (atBottomNow) {
+      resetTdUnreadBaseline(th, page);
+      return;
+    }
+    const isHistoryLoad = !!(opts.prepend || opts.fromRootLoad);
+    const checkCandidate = (k, idStr) => {
+      if (!k || tdBaselineSeenKeys.has(k)) return;
+      const alias = typeof promotedPendingKeys !== "undefined" ? promotedPendingKeys?.get?.(k) : "";
+      if (alias && tdBaselineSeenKeys.has(alias)) {
+        tdBaselineSeenKeys.add(k);
+        return;
+      }
+      const n = entryIdNum(idStr || k);
+      if (isHistoryLoad) {
+        if (tdBaselineMaxNum <= 0 || (n > 0 && n <= tdBaselineMaxNum)) {
+          tdBaselineSeenKeys.add(k);
+          return;
+        }
+      }
+      if (tdBaselineMaxNum > 0 && n > 0 && n <= tdBaselineMaxNum) {
+        tdBaselineSeenKeys.add(k);
+        return;
+      }
+      tdBaselineSeenKeys.add(k);
+      tdUnreadNewCount++;
+    };
+    if (Array.isArray(th.list)) {
+      for (let i = 0; i < th.list.length; i++) {
+        const m = th.list[i];
+        if (!m) continue;
+        checkCandidate(entryKey(m), m.id || "");
+      }
+    }
+    if (Array.isArray(th.entryIDs)) {
+      for (let i = 0; i < th.entryIDs.length; i++) {
+        const id = th.entryIDs[i];
+        if (id) checkCandidate(id, id);
+      }
+    }
+    const latestId = String(page?.latest_id || th.latest?.id || "").trim();
+    if (latestId) checkCandidate(latestId, latestId);
+  }
+  function resetTdJumpState(opts = {}) {
+    tdJumpHiding = false;
+    tdUnreadNewCount = 0;
+    tdBaselineRoot = "";
+    tdBaselineMaxNum = 0;
+    tdBaselineSeenKeys.clear();
+    _lastTdJumpUiKey = "";
+    _prevTdJumpUnread = 0;
+    _prevTdJumpShow = false;
+    if (tdJumpScrollRAF && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(tdJumpScrollRAF);
+    }
+    tdJumpScrollRAF = 0;
+    if (!tdJumpBtn) return;
+    if (tdJumpBtn._jumpNudgeTimer) {
+      clearTimeout(tdJumpBtn._jumpNudgeTimer);
+      tdJumpBtn._jumpNudgeTimer = 0;
+    }
+    tdJumpBtn.classList?.remove?.("nudge-a", "nudge-b", "has-unread");
+    if (tdJumpBadge) {
+      applyTdCounterSlot(tdJumpBadge, "", false);
+      if (tdJumpBadge.textContent !== "") tdJumpBadge.textContent = "";
+      if (tdJumpBadge.innerHTML !== "") tdJumpBadge.innerHTML = "";
+      tdJumpBadge.hidden = true;
+    }
+    applyTdJumpVisible(tdJumpBtn, false, tdBodyEl, { immediate: opts.immediate !== false });
+  }
+  function updateThreadJump(opts = {}) {
+    if (!tdJumpBtn || !tdBodyEl) return;
+    const isOpen = !!(__S.activeThreadRoot && tdDrawer && !tdDrawer.hidden && !tdDrawer.classList?.contains?.("is-closing") && !tdDrawer.classList?.contains?.("is-sheet-closing"));
+    const page = isOpen ? activeThreadTopic() : null;
+    const hasNewer = !!(page && page.has_newer);
+    const ch = tdBodyEl.clientHeight || 0;
+    const dist = typeof opts.dist === "number"
+      ? opts.dist
+      : (ch > 0 ? Math.max(0, (tdBodyEl.scrollHeight || 0) - (tdBodyEl.scrollTop || 0) - ch) : 0);
+    if (!hasNewer && dist <= 24) tdJumpHiding = false;
+    const botPx = tdAtBottomPx();
+    if (isOpen && !hasNewer && ch > 0 && dist <= botPx && tdUnreadNewCount > 0) {
+      const curEntries = allKnownEntries();
+      const curInfo = computeReplyThreads(curEntries);
+      const curTh = (page?.has_older != null && curInfo.allThreads.get(page.root_id))
+        || resolveThread(curInfo, __S.activeThreadRoot, __S.activeThreadAnchor);
+      resetTdUnreadBaseline(curTh, page);
+    }
+    const unreadCount = isOpen ? tdUnreadNewCount : 0;
+    const baseThreshold = tdJumpThreshold();
+    const threshold = unreadCount > 0 ? botPx : baseThreshold;
+    const show = isOpen && !tdJumpHiding && (hasNewer || (ch > 0 && dist > threshold));
+    const compactCount = unreadCount > 99 ? "99+" : unreadCount > 0 ? String(unreadCount) : "";
+    const showBadge = show && unreadCount > 0 && !!compactCount;
+    const visibleNow = !tdJumpBtn.hidden && !tdJumpBtn.hasAttribute?.("data-closing");
+    const uiKey = `${show ? 1 : 0}|${showBadge ? 1 : 0}|${unreadCount}|${hasNewer ? 1 : 0}|${curLang()}`;
+    if (uiKey === _lastTdJumpUiKey && visibleNow === show) return;
+    const unreadIncreased = show && unreadCount > _prevTdJumpUnread && (_prevTdJumpShow || _prevTdJumpUnread > 0);
+    _lastTdJumpUiKey = uiKey;
+    _prevTdJumpShow = show;
+    _prevTdJumpUnread = show ? unreadCount : 0;
+
+    const ariaText = unreadCount > 0
+      ? tx("collie.jumpLatestUnread", "跳到最新，余 {n} 条未读", { n: unreadCount })
+      : tx("collie.jumpBottom", "回到底部");
+    if (tdJumpBadge) {
+      if (showBadge) {
+        applyTdCounterSlot(tdJumpBadge, compactCount, unreadIncreased);
+        if (typeof tdJumpBadge.replaceChildren !== "function" && tdJumpBadge.innerHTML !== compactCount) {
+          tdJumpBadge.innerHTML = compactCount;
+        }
+        tdJumpBadge.hidden = false;
+      } else {
+        applyTdCounterSlot(tdJumpBadge, "", false);
+        if (tdJumpBadge.textContent !== "") tdJumpBadge.textContent = "";
+        if (tdJumpBadge.innerHTML !== "") tdJumpBadge.innerHTML = "";
+        tdJumpBadge.hidden = true;
+      }
+    }
+    tdJumpBtn.classList?.toggle?.("has-unread", show && unreadCount > 0);
+    if (tdJumpBtn.title !== ariaText || tdJumpBtn.getAttribute?.("aria-label") !== ariaText) {
+      tdJumpBtn.title = ariaText;
+      tdJumpBtn.setAttribute?.("aria-label", ariaText);
+    }
+    if (visibleNow !== show) {
+      applyTdJumpVisible(tdJumpBtn, show, tdBodyEl, { immediate: !!opts.immediate || !isOpen });
+    }
+    const reduced = typeof prefersReducedMotion === "function" ? prefersReducedMotion() : false;
+    const docHidden = typeof document !== "undefined" && !!document.hidden;
+    if (!show) {
+      if (tdJumpBtn._jumpNudgeTimer) {
+        clearTimeout(tdJumpBtn._jumpNudgeTimer);
+        tdJumpBtn._jumpNudgeTimer = 0;
+      }
+      tdJumpBtn.classList?.remove?.("nudge-a", "nudge-b");
+    } else if (unreadIncreased && !reduced && !docHidden) {
+      _tdJumpNudgeAlt = !_tdJumpNudgeAlt;
+      tdJumpBtn.classList?.remove?.("nudge-a", "nudge-b");
+      tdJumpBtn.classList?.add?.(_tdJumpNudgeAlt ? "nudge-a" : "nudge-b");
+      if (tdJumpBtn._jumpNudgeTimer) clearTimeout(tdJumpBtn._jumpNudgeTimer);
+      tdJumpBtn._jumpNudgeTimer = setTimeout(() => {
+        tdJumpBtn._jumpNudgeTimer = 0;
+        tdJumpBtn.classList?.remove?.("nudge-a", "nudge-b");
+      }, 280);
+    }
+  }
+  function scheduleTdJumpUpdate() {
+    if (tdJumpScrollRAF) return;
+    if (typeof requestAnimationFrame === "function") {
+      let ranSync = false;
+      const id = requestAnimationFrame(() => {
+        ranSync = true;
+        tdJumpScrollRAF = 0;
+        updateThreadJump();
+      });
+      if (!ranSync) tdJumpScrollRAF = id;
+    } else {
+      updateThreadJump();
+    }
+  }
+  async function jumpThreadToBottom() {
+    if (!tdBodyEl || !__S.activeThreadRoot || !tdDrawer || tdDrawer.hidden) return;
+    clearTdOpenFocus();
+    const openSeq = tdOpenSeq;
+    const rootId = __S.activeThreadRoot;
+    const seq = ++tdFocusSeq;
+    const isCanceled = () => seq !== tdFocusSeq || openSeq !== tdOpenSeq || __S.activeThreadRoot !== rootId || tdDrawer.hidden;
+
+    const finishAtBottom = () => {
+      const curEntries = allKnownEntries();
+      const curInfo = computeReplyThreads(curEntries);
+      const curPage = activeThreadTopic();
+      const curTh = (curPage?.has_older != null && curInfo.allThreads.get(curPage.root_id))
+        || resolveThread(curInfo, __S.activeThreadRoot, __S.activeThreadAnchor);
+      resetTdUnreadBaseline(curTh, curPage);
+      setTdScrollTop(tdBodyEl.scrollHeight, 120);
+      const docHidden = typeof document !== "undefined" && !!document.hidden;
+      if (curTh && !docHidden && typeof isTopicUnread === "function" && typeof markTopicRead === "function" && isTopicUnread(curTh)) {
+        markTopicRead(curTh, null, { entries: curEntries, threadInfo: curInfo });
+      }
+    };
+
+    const page = activeThreadTopic();
+    if (page && page.has_newer && page.latest_id) {
+      tdJumpHiding = true;
+      tdUnreadNewCount = 0;
+      updateThreadJump();
+      try {
+        const fetched = await fetchThreadTopic("entry", page.latest_id, () => !isCanceled());
+        if (isCanceled()) return;
+        if (fetched) {
+          __S.activeThreadAnchor = fetched.latest_id || __S.activeThreadAnchor;
+          renderThreadDrawer({ scrollBottom: true, force: true });
+        }
+        if (isCanceled()) return;
+        finishAtBottom();
+      } finally {
+        if (openSeq === tdOpenSeq && __S.activeThreadRoot === rootId && !tdDrawer.hidden) {
+          tdJumpHiding = false;
+          updateThreadJump();
+        }
+      }
+      return;
+    }
+
+    tdJumpHiding = true;
+    tdUnreadNewCount = 0;
+    updateThreadJump();
+    tdSmoothScrolling = true;
+    markTdProgrammaticScroll(260, null);
+    try {
+      const bottomTarget = Math.max(0, tdBodyEl.scrollHeight - tdBodyEl.clientHeight);
+      const res = await smartScrollCollie(tdBodyEl, bottomTarget, {
+        markMs: 260,
+        isCanceled,
+        remeasureTarget: () => Math.max(0, tdBodyEl.scrollHeight - tdBodyEl.clientHeight),
+      });
+      if (isCanceled() || res === "canceled") return;
+      finishAtBottom();
+    } finally {
+      if (seq === tdFocusSeq) tdSmoothScrolling = false;
+      if (openSeq === tdOpenSeq && __S.activeThreadRoot === rootId && !tdDrawer.hidden) {
+        tdJumpHiding = false;
+        updateThreadJump();
+      }
+    }
+  }
 
   function markTdProgrammaticScroll(ms = 120, targetTop = null) {
     markProgrammaticScroll(ms);
@@ -1137,6 +1458,7 @@ window.__collieRegisterThread = function(__H) {
   function syncTdBottomState() {
     if (!tdBodyEl || !(tdBodyEl.clientHeight > 0)) return;
     tdWasAtBottom = (tdBodyEl.scrollHeight - tdBodyEl.scrollTop - tdBodyEl.clientHeight) <= 36;
+    updateThreadJump();
   }
   function clearTdOpenFocus() {
     __S.tdOpenFocus = null;
@@ -1503,6 +1825,7 @@ window.__collieRegisterThread = function(__H) {
     if (tdTargetText) tdTargetText.textContent = "";
     if (tdTargetReset) tdTargetReset.hidden = true;
     if (tdLocateRootBtn) tdLocateRootBtn.hidden = true;
+    resetTdJumpState({ immediate: true });
     if (tdBodyEl) tdBodyEl.scrollTop = 0;
   }
   var _threadTopicDetail;
@@ -2334,6 +2657,7 @@ window.__collieRegisterThread = function(__H) {
       && (tdBodyEl ? (tdBodyEl.scrollHeight - tdBodyEl.scrollTop - tdBodyEl.clientHeight <= AT_BOTTOM_PX + 20) : true)
     );
     __S.tdForceScroll = false;
+    noteTdUnreadArrivals(th, page, scrollBottom, opts);
 
     if (!opts.skipMeta) {
       const editingThisThread = !!(tdRenameState && tdRenameState.rootId === th.rootId);
@@ -2767,6 +3091,11 @@ window.__collieRegisterThread = function(__H) {
       } else if (scrollBottom && tdBodyEl) {
         scheduleScroll(() => { setTdScrollTop(tdBodyEl.scrollHeight, 120); });
       }
+      if (scrollBottom && !th.hasNewer && !page?.has_newer) {
+        updateThreadJump({ dist: 0 });
+      } else {
+        updateThreadJump();
+      }
     }
     if (!opts.fromRootLoad && !th.paged && prevCount > 0 && th.latest?.id && !info.byId.has(th.latest.id)) {
       ensureThreadRootLoaded(th.rootId, false, th.latest.id);
@@ -2930,6 +3259,10 @@ window.__collieRegisterThread = function(__H) {
     }
     __S.activeThreadRoot = realRoot;
     __S.activeThreadAnchor = anchorId || targetId;
+    if (switched || !hadThread) {
+      resetTdJumpState({ immediate: true });
+      resetTdUnreadBaseline(resolved, activeThreadTopic());
+    }
     if (switched) {
       if (tdRenameState) cancelThreadTitleRename({ skipSync: true });
       hideTopicMergeBar("drawer");
@@ -3124,6 +3457,7 @@ window.__collieRegisterThread = function(__H) {
       } else if (switched) {
         setTdScrollTop(0, 120);
       }
+      updateThreadJump({ immediate: true });
     }
     let glided = false;
     const onOpenPostGlide = () => {
@@ -3374,6 +3708,7 @@ window.__collieRegisterThread = function(__H) {
     tdFocusTimer = 0;
     tdFocusSeq++;
     tdSmoothScrolling = false;
+    resetTdJumpState({ immediate: true });
     if (tdRenameState) cancelThreadTitleRename({ skipSync: true });
     closeTdTopicSwitchMenu({ immediate: true });
     hideTopicMergeBar("drawer");
@@ -3781,10 +4116,15 @@ window.__collieRegisterThread = function(__H) {
     if (tdBodyEl) {
       let tdPrevW = 0, tdPrevH = 0, tdGraceUntil = 0, tdTouchStartY = 0;
       const onTdUserInteract = () => {
+        const wasSmooth = tdSmoothScrolling;
         tdSmoothScrolling = false;
+        if (tdJumpHiding) tdJumpHiding = false;
         clearTdOpenFocus();
         tdFocusSeq++;
         tdPageAutoFillCount = 0;
+        if (wasSmooth && typeof tdBodyEl.scrollTo === "function") {
+          try { tdBodyEl.scrollTo({ top: tdBodyEl.scrollTop, behavior: "auto" }); } catch {}
+        }
       };
       tdBodyEl.addEventListener("wheel", (e) => {
         onTdUserInteract();
@@ -3822,7 +4162,11 @@ window.__collieRegisterThread = function(__H) {
         const isProg = now < tdGraceUntil || tdSmoothScrolling || !!__S.tdOpenFocus?.scrolling
           || (now < tdProgScrollUntil && (tdLastProgTop === null || Math.abs((tdBodyEl.scrollTop || 0) - tdLastProgTop) <= 2));
         if (!isProg) clearTdOpenFocus();
-        if (now < tdGraceUntil) return;
+        if (now < tdGraceUntil) {
+          syncTdBottomState();
+          scheduleTdJumpUpdate();
+          return;
+        }
         const curTop = Math.max(0, tdBodyEl.scrollTop || 0);
         if (isProg) {
           tdLastScrollTop = curTop;
@@ -3846,6 +4190,7 @@ window.__collieRegisterThread = function(__H) {
           }
         }
         syncTdBottomState();
+        scheduleTdJumpUpdate();
         if (tdWasAtBottom && __S.activeThreadRoot && !document.hidden) {
           const curEntries = allKnownEntries();
           const curInfo = computeReplyThreads(curEntries);
@@ -3860,7 +4205,7 @@ window.__collieRegisterThread = function(__H) {
         }, { passive: true });
       }
       if (typeof ResizeObserver === "function") {
-        new ResizeObserver(() => {
+        const tdResizeObs = new ResizeObserver(() => {
           if (isLayoutGliding() || !__S.activeThreadRoot || tdDrawer.hidden || tdBodyEl.clientHeight <= 0) return;
           const w = tdBodyEl.clientWidth, h = tdBodyEl.clientHeight;
           const firstMeasure = tdPrevW === 0 && tdPrevH === 0;
@@ -3870,6 +4215,7 @@ window.__collieRegisterThread = function(__H) {
           if (!firstMeasure && dimsChanged && inlineFocus && inlineFocus.inDrawer && inlineFocus.scroller === tdBodyEl) {
             tdGraceUntil = performance.now() + 180;
             ensureInlineCardVisible(tdBodyEl, inlineFocus.entryId, { inDrawer: true, instant: true });
+            scheduleTdJumpUpdate();
             return;
           }
           const openFocus = activeTdOpenFocus();
@@ -3882,14 +4228,24 @@ window.__collieRegisterThread = function(__H) {
             });
             return;
           }
-          if (firstMeasure || !dimsChanged) return;
-          if (tdWasAtBottom) {
+          if (!firstMeasure && dimsChanged && tdWasAtBottom) {
             tdGraceUntil = performance.now() + 180;
             setTdScrollTop(tdBodyEl.scrollHeight, 180);
+            return;
           }
-        }).observe(tdBodyEl);
+          scheduleTdJumpUpdate();
+        });
+        tdResizeObs.observe(tdBodyEl);
+        if (tdListEl) tdResizeObs.observe(tdListEl);
+        if (tdWorkingEl) tdResizeObs.observe(tdWorkingEl);
       }
     }
+    tdJumpBtn?.addEventListener("mousedown", (ev) => {
+      if (tdInput && document.activeElement === tdInput) ev.preventDefault();
+    });
+    tdJumpBtn?.addEventListener("click", () => {
+      jumpThreadToBottom();
+    });
     if (tdComposer && tdInput) {
       tdComposerCtrl = bindComposer(tdComposer, tdInput, async (text, ctx) => {
         clearTdOpenFocus();
