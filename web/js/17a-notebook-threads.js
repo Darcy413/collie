@@ -1,6 +1,6 @@
   // ───────────────────────────── natural reply-chain thread drawer
   var thPopSig = "";
-  let inactiveThreadsOpen = false;
+  let inactiveThreadsOpen = store.get("notesInactiveThreadsOpen", false) === true;
   function invalidateCollieThreadsMenu(opts) {
     if (!opts?.keepDomSig) thPopSig = "";
     _thPopInputSig = "";
@@ -511,6 +511,7 @@
       const sec = toggleBtn.closest?.(".np-th-sec-inactive");
       const mutate = () => {
         inactiveThreadsOpen = willOpen;
+        store.set("notesInactiveThreadsOpen", inactiveThreadsOpen);
         if (sec) sec.classList?.toggle("is-open", inactiveThreadsOpen);
         toggleBtn.setAttribute?.("aria-expanded", inactiveThreadsOpen ? "true" : "false");
         const body = sec?.querySelector?.(".np-th-inactive-body");
