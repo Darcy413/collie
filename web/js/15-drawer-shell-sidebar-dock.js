@@ -7,8 +7,15 @@
   let threadWide = drawerWide;
   let sidePaneOverlay = "";
   let notesOpen = false;
+  const normalizeDrawerLeftSlot = (v) => (v === "sidebar" ? "sidebar" : "notes");
+  let drawerLeftSlot = normalizeDrawerLeftSlot(store.get("drawerLeftSlot", "notes"));
   let sidebarAutoCollapsedByNotes = false;
   var _onSideExpandCloseNotebook = null;
+  var _onSideCollapseRecallNotebook = null;
+  function setDrawerLeftSlot(next) {
+    drawerLeftSlot = normalizeDrawerLeftSlot(next);
+    store.set("drawerLeftSlot", drawerLeftSlot);
+  }
   let _lastFileW = 0;
   let activeWorkerKey = null; // "" | workerName | paneId when #worker-drawer is open
   let wdPaneId = "";
@@ -503,7 +510,7 @@
   }
   function mainColWidthChangesForDrawer(drawerW, sideW, gutter = 0) {
     if (drawerW <= 0) return false;
-    const wideNotesOpen = view === "collie" && $("#v-collie")?.classList?.contains("has-notes") && isWideNotesViewport();
+    const wideNotesOpen = view === "collie" && $("#v-collie")?.classList?.contains("has-notes") && isWideNotesViewport() && (sideCollapsed || drawerLeftSlot !== "sidebar");
     const openSideW = wideNotesOpen ? SIDE_RAIL_W : sideW;
     const dock = wideNotesOpen ? NOTES_DOCK_FOOTPRINT : 0;
     const fullSideW = (wideNotesOpen && sidebarAutoCollapsedByNotes) ? expandedSideW() : sideW;
@@ -900,6 +907,14 @@
       : [];
     const compEl = view === "collie" && $("#super-composer")?.style ? $("#super-composer") : null;
     const headActsEl = view === "collie" ? $("#v-collie .d-head-acts") : null;
+    const sideEl = $(".side");
+    const canGlideSide = !!(sideEl && innerWidth > 1000 && !isOverlaySidebarViewport() && Math.abs(fromSideW - toSideW) > 1);
+    const sideGlideDir = canGlideSide ? (toSideW < fromSideW ? "close" : "open") : "";
+    const sideAnimW = sideGlideDir === "close" ? fromSideW : (sideGlideDir === "open" ? toSideW : 0);
+    const sideDeltaW = sideGlideDir ? Math.max(0, sideAnimW - SIDE_RAIL_W) : 0;
+    const sideFullEl = sideGlideDir ? sideEl.querySelector?.(".side-full") : null;
+    const sideRailEl = sideGlideDir ? sideEl.querySelector?.(".side-rail") : null;
+    const headTitleEl = (sideGlideDir && view === "collie") ? $("#v-collie .d-head .d-title") : null;
     const startThreadOff = (startOffset && typeof startOffset === "object") ? (startOffset.thread || 0) : (typeof startOffset === "number" ? startOffset : 0);
     const startCompOff = (startOffset && typeof startOffset === "object") ? (startOffset.comp ?? startThreadOff) : startThreadOff;
     const startCompCenter = (startOffset && typeof startOffset === "object" && typeof startOffset.compCenter === "number") ? startOffset.compCenter : null;
@@ -1073,10 +1088,41 @@
         drawerEl.style.transform = `translate3d(${dx.toFixed(2)}px, 0, 0)`;
         if (fadeDrawer) drawerEl.style.opacity = op.toFixed(3);
       }
+      if (sideGlideDir) {
+        const sx = sideGlideDir === "close" ? (-sideDeltaW * eVal) : (-sideDeltaW * (1 - eVal));
+        const counterX = (-sx).toFixed(2);
+        sideEl.style.transform = `translate3d(${sx.toFixed(2)}px, 0, 0)`;
+        if (sideFullEl?.style) {
+          sideFullEl.style.transform = `translate3d(${counterX}px, 0, 0)`;
+          const fullOp = sideGlideDir === "close" ? Math.max(0, 1 - eVal * 2.15) : Math.min(1, 0.2 + eVal * 1.55);
+          sideFullEl.style.opacity = fullOp.toFixed(3);
+        }
+        if (sideRailEl?.style) {
+          sideRailEl.style.transform = `translate3d(${counterX}px, 0, 0)`;
+          const railOp = sideGlideDir === "close" ? Math.min(1, 0.38 + eVal * 1.35) : Math.max(0, 1 - eVal * 2.2);
+          sideRailEl.style.opacity = railOp.toFixed(3);
+        }
+        if (headTitleEl?.style) {
+          const hOff = sideGlideDir === "close" ? Math.max(0, sideDeltaW + sx) : sx;
+          headTitleEl.style.transform = `translate3d(${hOff.toFixed(2)}px, 0, 0)`;
+        }
+      }
     };
     _drawerGlideCleanup = (snap) => {
       colEl?.classList?.remove("is-collie-gliding");
       clearColCap();
+      if (sideGlideDir === "close") {
+        sideEl.classList.remove("is-side-closing");
+        sideEl.style.transform = "";
+        sideEl.style.removeProperty("--side-anim-w");
+      } else if (sideGlideDir === "open") {
+        appEl.classList.remove("is-side-opening");
+        sideEl.style.transform = "";
+        sideEl.style.removeProperty("--side-anim-w");
+      }
+      if (sideFullEl?.style) { sideFullEl.style.transform = ""; sideFullEl.style.opacity = ""; }
+      if (sideRailEl?.style) { sideRailEl.style.transform = ""; sideRailEl.style.opacity = ""; }
+      if (headTitleEl?.style) headTitleEl.style.transform = "";
       if (stageCls) {
         appEl.classList.remove(stageCls);
         appEl.style.removeProperty("--drawer-stage-w");
@@ -1122,6 +1168,13 @@
       }
     };
 
+    if (sideGlideDir === "close") {
+      sideEl.style.setProperty("--side-anim-w", sideAnimW + "px");
+      sideEl.classList.add("is-side-closing");
+    } else if (sideGlideDir === "open") {
+      sideEl.style.setProperty("--side-anim-w", sideAnimW + "px");
+      appEl.classList.add("is-side-opening");
+    }
     if (threadEls.length) colEl?.classList?.add("is-collie-gliding");
     applyFrame(chatFrom, compFrom, drawerFrom, 1, 0);
     if (threadWidthChanged && view === "collie" && sc && lockSnap) {
@@ -3176,7 +3229,7 @@
       || sf?.hasAttribute?.("inert")
       || sf?.getAttribute?.("aria-hidden") === "true"
       || sf?.getAttribute?.("role") === "dialog"
-      || (!_sideGlideCleanup && (sideEl?.classList?.contains("is-side-closing") || appEl.classList.contains("is-side-closing") || appEl.classList.contains("is-side-opening")))
+      || (!_sideGlideCleanup && !_drawerGlideState && (sideEl?.classList?.contains("is-side-closing") || appEl.classList.contains("is-side-closing") || appEl.classList.contains("is-side-opening")))
     );
   }
   let _lastScrimNarrow = null;
@@ -3328,11 +3381,14 @@
       setSideOverlayOpen(!want, opts);
       return;
     }
+    const isManualDesktopSideToggle = !opts.fromNotebook && !opts.skipPersist && !isOverlaySidebarViewport();
+    const wideDrawerActive = isAnyRightDrawerOpen() && isWideNotesViewport();
+    const hadLeftDockedNotes = isLeftDockedNotesOpen(col);
     if (!opts.fromNotebook && (!want || !opts.skipPersist)) {
       sidebarAutoCollapsedByNotes = false;
-      if (!want && !isOverlaySidebarViewport() && notesOpen && isAnyRightDrawerOpen() && isWideNotesViewport() && typeof _onSideExpandCloseNotebook === "function") {
-        _onSideExpandCloseNotebook();
-      }
+    }
+    if (isManualDesktopSideToggle && wideDrawerActive && !want) {
+      setDrawerLeftSlot("sidebar");
     }
     const prevCollapsed = appEl.classList.contains("side-collapsed");
     sideCollapsed = want;
@@ -3353,6 +3409,15 @@
     const sideW = (typeof measuredSideW === "number" && measuredSideW > SIDE_RAIL_W + 40 && measuredSideW <= 340)
       ? measuredSideW
       : expandedSideW();
+    let recalledLeftNotes = false;
+    if (isManualDesktopSideToggle && wideDrawerActive) {
+      if (!want && (notesOpen || hadLeftDockedNotes) && typeof _onSideExpandCloseNotebook === "function") {
+        _onSideExpandCloseNotebook({ immediate: !canGlide, exitDx: SIDE_RAIL_W - sideW });
+      } else if (want && typeof _onSideCollapseRecallNotebook === "function") {
+        recalledLeftNotes = !!_onSideCollapseRecallNotebook({ immediate: !canGlide });
+      }
+    }
+    const nextLeftNotesDocked = !!(want && (recalledLeftNotes || opts.leftNotesDock));
     const measuredAppW = appEl?.getBoundingClientRect?.().width;
     const layoutW = (typeof measuredAppW === "number" && measuredAppW >= 320 && Math.abs(measuredAppW - innerWidth) <= 64)
       ? measuredAppW
@@ -3393,13 +3458,17 @@
       return;
     }
 
+    const prevDock = hadLeftDockedNotes ? NOTES_DOCK_FOOTPRINT : 0;
+    const nextDock = nextLeftNotesDocked ? NOTES_DOCK_FOOTPRINT : 0;
     const sideFromMainW = Math.max(320, layoutW - (want ? sideW : SIDE_RAIL_W) - fromDrawerW);
     const sideToMainW = Math.max(320, layoutW - (want ? SIDE_RAIL_W : sideW) - toDrawerW);
+    const sideFromAvailW = Math.max(240, sideFromMainW - prevDock);
+    const sideToAvailW = Math.max(240, sideToMainW - nextDock);
     const sideColChanges = view === "collie" && !!sc && (
-      Math.abs(threadMetrics(sideFromMainW, colW, gutter).effColW - threadMetrics(sideToMainW, colW, gutter).effColW) >= 0.5
+      Math.abs(threadMetrics(sideFromAvailW, colW, gutter).effColW - threadMetrics(sideToAvailW, colW, gutter).effColW) >= 0.5
     );
     if (sideColChanges) parkOffscreenSuperRows(sc);
-    const stageCollieClose = want && view === "collie" && !!sc?.style;
+    const stageCollieClose = want && view === "collie" && !!sc?.style && !nextLeftNotesDocked;
     const planAExpand = !want && view === "collie" && !!sc?.style;
     const threadEls = view === "collie"
       ? ((stageCollieClose || planAExpand) ? [sc] : [$("#super-thread"), $("#super-working")].filter((e) => e?.style))
@@ -3438,26 +3507,26 @@
     if (want) {
       sideFrom = 0;
       sideTo = -deltaW;
-      const fromM = threadMetrics(sideFromMainW, colW, gutter);
-      const toM = threadMetrics(sideToMainW, colW, gutter);
-      const fromC = composerMetrics(sideFromMainW, colW);
-      const toC = composerMetrics(sideToMainW, colW);
+      const fromM = threadMetrics(sideFromAvailW, colW, gutter);
+      const toM = threadMetrics(sideToAvailW, colW, gutter);
+      const fromC = composerMetrics(sideFromAvailW, colW);
+      const toC = composerMetrics(sideToAvailW, colW);
       if (stageCollieClose) {
         chatFrom = 0;
         chatTo = (SIDE_RAIL_W + toM.padLeft + nextNotesShift) - (sideW + fromM.padLeft + prevNotesShift);
         compFrom = prevNotesShift;
         compTo = (SIDE_RAIL_W + toC.padLeft + nextNotesShift) - (sideW + fromC.padLeft);
       } else {
-        chatFrom = (sideW + fromM.padLeft + prevNotesShift) - (SIDE_RAIL_W + toM.padLeft);
+        chatFrom = (sideW + prevDock + fromM.padLeft + prevNotesShift) - (SIDE_RAIL_W + nextDock + toM.padLeft);
         chatTo = nextNotesShift;
-        compFrom = (sideW + fromC.padLeft + prevNotesShift) - (SIDE_RAIL_W + toC.padLeft);
+        compFrom = (sideW + prevDock + fromC.padLeft + prevNotesShift) - (SIDE_RAIL_W + nextDock + toC.padLeft);
         compTo = nextNotesShift;
       }
     } else {
       sideFrom = -deltaW;
       sideTo = 0;
-      const fromCenter = SIDE_RAIL_W + sideFromMainW / 2 + prevNotesShift;
-      const toCenter = sideW + sideToMainW / 2 + nextNotesShift;
+      const fromCenter = SIDE_RAIL_W + prevDock + sideFromAvailW / 2 + prevNotesShift;
+      const toCenter = sideW + sideToAvailW / 2 + nextNotesShift;
       const expandDelta = fromCenter - toCenter;
       chatFrom = planAExpand ? expandDelta : (nextNotesShift + expandDelta);
       chatTo = planAExpand ? 0 : nextNotesShift;

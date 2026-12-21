@@ -96,6 +96,14 @@ func TestWebNotebookLeftDrawerSwitchContracts(t *testing.T) {
 			"transform-origin: left top;",
 			"translate3d(-10px, 0, 0) scale(.988)",
 			".app.has-drawer #v-collie.has-notes.notes-left",
+			"@keyframes np-slot-exit-right",
+			"@keyframes np-slot-exit-left",
+			"@keyframes np-slot-enter-left",
+			"@keyframes np-slot-enter-right",
+			".notepane.is-slot-exit-right",
+			".notepane.is-slot-exit-left",
+			".notepane.is-slot-enter-left",
+			".notepane.is-slot-enter-right",
 			".td-title-trig {",
 			".td-switch-chev {",
 			".td-topic-pop[popover]",
@@ -328,6 +336,22 @@ const tdTopicList = getEl("td-topic-switch-list", "DIV");
 tdTopicPop.appendChild(tdTopicList);
 const superScroller = makeEl("super-scroller", "DIV");
 superScroller.appendChild(getEl("super-thread", "DIV"));
+const sideEl = makeEl("side-nav", "ASIDE");
+sideEl.classList.add("side");
+const sideFullEl = makeEl("side-full", "DIV");
+sideFullEl.classList.add("side-full");
+const sideRailEl = makeEl("side-rail", "DIV");
+sideRailEl.classList.add("side-rail");
+sideEl.appendChild(sideFullEl);
+sideEl.appendChild(sideRailEl);
+const origSideQS = sideEl.querySelector.bind(sideEl);
+sideEl.querySelector = (sel) => {
+  if (sel === ".side-full") return sideFullEl;
+  if (sel === ".side-rail") return sideRailEl;
+  return origSideQS(sel);
+};
+const collieHeadTitle = makeEl("collie-head-title", "DIV");
+const collieHeadActs = makeEl("collie-head-acts", "DIV");
 
 const store = new Map();
 const docListeners = new Map();
@@ -342,6 +366,11 @@ const doc = {
   getElementById: (id) => getEl(id),
   querySelector: (sel) => {
     if (!sel || sel === "dialog[open]") return null;
+    if (sel === ".side") return sideEl;
+    if (sel === ".side .side-full") return sideFullEl;
+    if (sel === "#v-collie .d-head .d-title") return collieHeadTitle;
+    if (sel === "#v-collie .d-head-acts") return collieHeadActs;
+    if (sel === "#v-collie .viewer.chatbg") return superScroller;
     if (sel.startsWith("#")) return getEl(sel.slice(1));
     return null;
   },
@@ -361,6 +390,29 @@ const doc = {
 };
 
 let mockNow = 1000;
+let asyncMotion = false;
+let reducedMotionMock = false;
+let nextTimerId = 1;
+const timers = new Map();
+let nextRafId = 1;
+const rafQueue = new Map();
+function advanceClock(ms) {
+  const target = mockNow + ms;
+  while (mockNow < target) {
+    const step = Math.min(16, target - mockNow);
+    mockNow += step;
+    for (const [id, fn] of [...rafQueue.entries()]) {
+      rafQueue.delete(id);
+      fn(mockNow);
+    }
+    for (const [id, t] of [...timers.entries()]) {
+      if (t.at <= mockNow) {
+        timers.delete(id);
+        t.fn();
+      }
+    }
+  }
+}
 const win = {
   document: doc,
   location: { hash: "#/collie", href: "http://127.0.0.1/#/collie", origin: "http://127.0.0.1", pathname: "/", search: "" },
@@ -372,13 +424,25 @@ const win = {
     removeItem: (k) => { store.delete(k); },
   },
   sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} },
-  matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+  matchMedia: (q) => ({ matches: reducedMotionMock && String(q).includes("prefers-reduced-motion: reduce"), addEventListener() {}, removeEventListener() {} }),
   addEventListener() {}, removeEventListener() {}, dispatchEvent() {},
   Event: class { constructor(t) { this.type = t; } },
   CustomEvent: class { constructor(t, o) { this.type = t; this.detail = o?.detail; } },
-  setTimeout: () => 1, clearTimeout() {}, setInterval: () => 1, clearInterval() {},
+  setTimeout: (fn, delay = 0) => {
+    const id = nextTimerId++;
+    if (asyncMotion) timers.set(id, { at: mockNow + Math.max(0, Number(delay) || 0), fn });
+    return id;
+  },
+  clearTimeout: (id) => { timers.delete(id); },
+  setInterval: () => 1, clearInterval() {},
   queueMicrotask,
-  requestAnimationFrame: (fn) => { fn(mockNow); return 1; }, cancelAnimationFrame() {},
+  requestAnimationFrame: (fn) => {
+    const id = nextRafId++;
+    if (asyncMotion) { rafQueue.set(id, fn); return id; }
+    fn(mockNow);
+    return id;
+  },
+  cancelAnimationFrame: (id) => { rafQueue.delete(id); },
   ResizeObserver: class { observe() {} disconnect() {} },
   IntersectionObserver: class { observe() {} disconnect() {} },
   MutationObserver: class { observe() {} disconnect() {} },
@@ -406,6 +470,9 @@ const hook = [
   "    setSup: (s) => { sup = normSup(s); },",
   "    setSideCollapsed: (c, opts) => setSideCollapsed(c, opts),",
   "    setSidePanePref: (p) => { sidePanePref = p; },",
+  "    getSidePanePref: () => sidePanePref,",
+  "    getDrawerLeftSlot: () => drawerLeftSlot,",
+  "    setDrawerLeftSlot: (v) => setDrawerLeftSlot(v),",
   "    syncNotebookVisibility: (opts) => syncNotebookVisibility(opts),",
   "    renderCollieThreadsMenu: () => renderCollieThreadsMenu(),",
   "    openThreadDrawer: (r, a, f, o) => openThreadDrawer(r, a, f, o),",
@@ -415,6 +482,7 @@ const hook = [
   "    getSideCollapsed: () => sideCollapsed,",
   "    getSidebarAutoCollapsedByNotes: () => sidebarAutoCollapsedByNotes,",
   "    getActiveThreadRoot: () => activeThreadRoot,",
+  "    isLayoutGliding: () => isLayoutGliding(),",
   "  };",
   "})();",
 ].join("\n");
@@ -469,23 +537,28 @@ assert.ok(listHtml.includes("np-th-inactive-fold") && listHtml.includes('<span c
 for (const vw of [1920, 1440]) {
   win.innerWidth = vw;
   store.delete("collie.sideCollapsed");
+  store.delete("collie.drawerLeftSlot");
+  N.setDrawerLeftSlot("notes");
   N.closeThreadDrawer({ immediate: true });
   N.setSideCollapsed(false, { immediate: true, skipPersist: true });
   N.setSidePanePref("threads");
   N.syncNotebookVisibility({ immediate: true });
 
-  // Chain ①: Default state — Notebook on RIGHT, sidebar stays EXPANDED, toggling sidebar never closes right Notebook
+  // Chain ①: Default state — Notebook on RIGHT, sidebar stays EXPANDED, toggling sidebar never closes right Notebook or mutates drawerLeftSlot
   assert.equal(N.getNotesOpen(), true, vw + "px default state opens Notebook");
   assert.equal(getEl("v-collie").classList.contains("has-notes"), true, vw + "px default #v-collie has .has-notes");
   assert.equal(getEl("v-collie").classList.contains("notes-left"), false, vw + "px default state keeps Notebook on RIGHT (!notes-left)");
   assert.equal(N.getSideCollapsed(), false, vw + "px default state NEVER auto-collapses left sidebar");
   assert.equal(getEl("app").classList.contains("side-collapsed"), false, vw + "px default #app does not have .side-collapsed");
   assert.equal(N.getSidebarAutoCollapsedByNotes(), false, vw + "px default state keeps sidebarAutoCollapsedByNotes=false");
-  // Manually collapsing then expanding sidebar in default state keeps right-docked Notebook open
+  assert.equal(N.getDrawerLeftSlot(), "notes", vw + "px default drawerLeftSlot is notes");
+  // Manually collapsing then expanding sidebar in default state keeps right-docked Notebook open & leaves drawerLeftSlot untouched
   N.setSideCollapsed(true, { immediate: true });
   assert.equal(N.getNotesOpen(), true, vw + "px collapsing sidebar in default state keeps right Notebook open");
+  assert.equal(N.getDrawerLeftSlot(), "notes", vw + "px normal-state collapse must not mutate drawerLeftSlot");
   N.setSideCollapsed(false, { immediate: true });
   assert.equal(N.getNotesOpen(), true, vw + "px expanding sidebar in default state keeps right Notebook open");
+  assert.equal(N.getDrawerLeftSlot(), "notes", vw + "px normal-state expand must not mutate drawerLeftSlot");
   store.delete("collie.sideCollapsed");
 
   // Chain ②: Open right drawer with Notebook open -> moves LEFT + auto-collapses expanded sidebar (no persist)
@@ -559,17 +632,165 @@ for (const vw of [1920, 1440]) {
   assert.equal(N.getSideCollapsed(), false, vw + "px #np-close auto-restores expanded sidebar");
   assert.equal(N.getActiveThreadRoot(), "e20", vw + "px right drawer stays open after #np-close");
 
-  // Chain ③c: Re-open left Notebook, then manually expand sidebar -> left-slot mutual exclusion auto-closes Notebook!
+  // Chain ③c: Re-open left Notebook, then manually expand sidebar -> hides left Notebook, persists drawerLeftSlot="sidebar", preserves sidePanePref!
   getEl("open-notes-btn").dispatchEvent({ type: "click" });
   assert.equal(N.getNotesOpen(), true);
   assert.equal(N.getSideCollapsed(), true);
   assert.equal(N.getSidebarAutoCollapsedByNotes(), true);
+  assert.equal(N.getDrawerLeftSlot(), "notes");
   N.setSideCollapsed(false, { immediate: true });
   assert.equal(N.getSideCollapsed(), false, vw + "px sidebar expands to 300px");
-  assert.equal(N.getNotesOpen(), false, vw + "px manually expanding sidebar auto-closes left Notebook (NEVER 4 columns!)");
+  assert.equal(N.getNotesOpen(), false, vw + "px manually expanding sidebar hides left Notebook (NEVER 4 columns!)");
   assert.equal(getEl("notes-pane").classList.contains("is-hidden"), true);
+  assert.equal(getEl("v-collie").classList.contains("notes-left"), false, vw + "px hiding left Notebook clears .notes-left");
   assert.equal(N.getSidebarAutoCollapsedByNotes(), false, vw + "px manual expand clears auto flag");
+  assert.equal(N.getDrawerLeftSlot(), "sidebar", vw + "px manual expand during drawer persists drawerLeftSlot=sidebar");
+  assert.equal(store.get("collie.drawerLeftSlot"), '"sidebar"', vw + "px localStorage persists collie.drawerLeftSlot=sidebar");
+  assert.equal(N.getSidePanePref(), "threads", vw + "px manual expand during drawer MUST NOT corrupt normal sidePanePref");
   assert.equal(N.getActiveThreadRoot(), "e20", vw + "px right Topic Drawer stays open for header dropdown switching");
+
+  // Chain ③d (Req 1): Close & re-open right drawer -> Notebook returns RIGHT on close, then reopening obeys drawerLeftSlot="sidebar" (NO auto-collapse)!
+  N.closeThreadDrawer({ immediate: true });
+  assert.equal(N.getNotesOpen(), true, vw + "px closing drawer restores right-docked Notebook because sidePanePref was preserved");
+  assert.equal(getEl("v-collie").classList.contains("notes-left"), false, vw + "px restored Notebook sits on RIGHT");
+  assert.equal(N.getSideCollapsed(), false, vw + "px sidebar remains expanded after closing drawer");
+  N.openThreadDrawer("e20", "e21", "e21", { immediate: true });
+  assert.equal(N.getSideCollapsed(), false, vw + "px reopening drawer respects drawerLeftSlot=sidebar and does NOT auto-collapse sidebar");
+  assert.equal(N.getSidebarAutoCollapsedByNotes(), false, vw + "px reopening drawer with sidebar pref keeps auto-collapse flag false");
+  assert.equal(N.getNotesOpen(), false, vw + "px reopening drawer with sidebar pref hides Notebook while drawer is open");
+  assert.equal(N.getSidePanePref(), "threads", vw + "px sidePanePref still preserved across drawer reopen");
+
+  // Chain ③e (Req 2): While drawer open & sidebar expanded & sidePanePref!=="none", manually collapsing sidebar immediately recalls left Notebook & switches drawerLeftSlot back to "notes"!
+  N.setSideCollapsed(true, { immediate: true });
+  assert.equal(N.getSideCollapsed(), true, vw + "px manual collapse collapses sidebar to 54px rail");
+  assert.equal(N.getSidebarAutoCollapsedByNotes(), false, vw + "px manual collapse does not set auto-collapse flag");
+  assert.equal(N.getNotesOpen(), true, vw + "px manual sidebar collapse during drawer IMMEDIATELY recalls left Notebook");
+  assert.equal(getEl("notes-pane").classList.contains("is-hidden"), false);
+  assert.equal(getEl("v-collie").classList.contains("has-notes"), true);
+  assert.equal(getEl("v-collie").classList.contains("notes-left"), true, vw + "px recalled Notebook docks in LEFT slot");
+  assert.equal(N.getDrawerLeftSlot(), "notes", vw + "px manual collapse switches drawerLeftSlot back to notes");
+  assert.equal(store.get("collie.drawerLeftSlot"), '"notes"', vw + "px localStorage persists collie.drawerLeftSlot=notes");
+  // Closing drawer after manual collapse keeps sidebar collapsed & returns Notebook to RIGHT
+  N.closeThreadDrawer({ immediate: true });
+  assert.equal(N.getNotesOpen(), true, vw + "px Notebook stays open on RIGHT after drawer close");
+  assert.equal(getEl("v-collie").classList.contains("notes-left"), false, vw + "px Notebook returns RIGHT after drawer close");
+  assert.equal(N.getSideCollapsed(), true, vw + "px closing drawer respects manual sidebar collapse");
+  // Re-expand sidebar in normal state, then reopen drawer -> drawerLeftSlot="notes" now auto-collapses sidebar again!
+  N.setSideCollapsed(false, { immediate: true });
+  N.openThreadDrawer("e20", "e21", "e21", { immediate: true });
+  assert.equal(N.getNotesOpen(), true, vw + "px reopening drawer after pref reset to notes opens left Notebook");
+  assert.equal(getEl("v-collie").classList.contains("notes-left"), true);
+  assert.equal(N.getSideCollapsed(), true, vw + "px reopening drawer with notes pref auto-collapses expanded sidebar");
+  assert.equal(N.getSidebarAutoCollapsedByNotes(), true);
+  N.closeThreadDrawer({ immediate: true });
+  assert.equal(N.getSideCollapsed(), false, vw + "px closing drawer auto-restores auto-collapsed sidebar");
+
+  // Chain ③f (Req 2 edge): When sidePanePref==="none", manual collapse during drawer MUST NOT recall closed Notebook
+  N.setSidePanePref("none");
+  N.syncNotebookVisibility({ immediate: true });
+  N.openThreadDrawer("e20", "e21", "e21", { immediate: true });
+  N.setSideCollapsed(true, { immediate: true });
+  assert.equal(N.getNotesOpen(), false, vw + "px manual collapse with sidePanePref=none must NOT reopen closed Notebook");
+  N.setSideCollapsed(false, { immediate: true, skipPersist: true });
+  N.closeThreadDrawer({ immediate: true });
+  // Restore drawer e20 open with sidebar expanded for topic dropdown suite below
+  N.setSidePanePref("threads");
+  N.setDrawerLeftSlot("sidebar");
+  N.syncNotebookVisibility({ immediate: true });
+  N.openThreadDrawer("e20", "e21", "e21", { immediate: true });
+}
+
+// 2b) Req 3: Animated choreographed transitions (Right->Left, Left->Right, rapid reversal, sidebar expand/collapse, reduced motion) leave ZERO dirty classes!
+{
+  const SLOT_CLASSES = ["is-slot-exit-right", "is-slot-exit-left", "is-slot-enter-left", "is-slot-enter-right", "is-slot-delayed"];
+  const assertCleanMotion = (label) => {
+    const np = getEl("notes-pane");
+    for (const cls of SLOT_CLASSES) {
+      assert.equal(np.classList.contains(cls), false, label + ": no dirty " + cls);
+    }
+    assert.equal(np.style.getPropertyValue("--np-exit-dx"), "", label + ": --np-exit-dx cleared");
+    assert.equal(sideEl.classList.contains("is-side-closing"), false, label + ": .side.is-side-closing cleared");
+    assert.equal(getEl("app").classList.contains("is-side-opening"), false, label + ": #app.is-side-opening cleared");
+    assert.equal(getEl("app").classList.contains("is-side-closing"), false, label + ": #app.is-side-closing cleared");
+    assert.equal(N.isLayoutGliding(), false, label + ": glide settled");
+  };
+
+  win.innerWidth = 1920;
+  N.closeThreadDrawer({ immediate: true });
+  N.setSideCollapsed(false, { immediate: true, skipPersist: true });
+  N.setSidePanePref("threads");
+  N.setDrawerLeftSlot("notes");
+  N.syncNotebookVisibility({ immediate: true });
+  assertCleanMotion("baseline");
+
+  asyncMotion = true;
+  // Open drawer (Right -> Left): exit-right + synchronized .side.is-side-closing -> enter-left -> clean
+  N.openThreadDrawer("e10", "e11", "e11");
+  assert.equal(getEl("v-collie").classList.contains("notes-left"), true, "animated open toggles .notes-left synchronously");
+  assert.equal(getEl("notes-pane").classList.contains("is-slot-exit-right"), true, "animated open begins smooth exit on right");
+  assert.equal(sideEl.classList.contains("is-side-closing"), true, "animated open glides left sidebar synchronously");
+  advanceClock(120);
+  assert.equal(getEl("notes-pane").classList.contains("is-slot-exit-right"), false, "exit-right completes before enter-left");
+  assert.equal(getEl("notes-pane").classList.contains("is-slot-enter-left"), true, "enter-left runs smoothly on target edge");
+  advanceClock(400);
+  assertCleanMotion("after animated open");
+
+  // Close drawer (Left -> Right): exit-left with --np-exit-dx + #app.is-side-opening -> enter-right -> clean
+  N.closeThreadDrawer();
+  assert.equal(getEl("v-collie").classList.contains("notes-left"), false, "animated close clears .notes-left synchronously");
+  assert.equal(getEl("notes-pane").classList.contains("is-slot-exit-left"), true, "animated close begins smooth exit on left");
+  assert.ok(parseInt(getEl("notes-pane").style.getPropertyValue("--np-exit-dx"), 10) < 0, "animated close anchors exit-left at old viewport X");
+  assert.equal(getEl("app").classList.contains("is-side-opening"), true, "animated close glides left sidebar back open");
+  advanceClock(120);
+  assert.equal(getEl("notes-pane").classList.contains("is-slot-exit-left"), false);
+  assert.equal(getEl("notes-pane").classList.contains("is-slot-enter-right"), true, "enter-right glides smoothly back onto right edge");
+  advanceClock(400);
+  assertCleanMotion("after animated close");
+
+  // Rapid reversal mid-exit (open then close after 40ms): skips opposite exit, enters right directly, settles clean
+  N.openThreadDrawer("e10", "e11", "e11");
+  assert.equal(getEl("notes-pane").classList.contains("is-slot-exit-right"), true);
+  advanceClock(40);
+  N.closeThreadDrawer();
+  assert.equal(getEl("notes-pane").classList.contains("is-slot-exit-left"), false, "rapid reversal skips left exit");
+  assert.equal(getEl("notes-pane").classList.contains("is-slot-enter-right"), true, "rapid reversal fades right back in on right");
+  advanceClock(450);
+  assertCleanMotion("after rapid reversal");
+
+  // Animated manual expand & manual collapse while drawer open -> both settle cleanly
+  N.openThreadDrawer("e10", "e11", "e11");
+  advanceClock(500);
+  assertCleanMotion("ready for sidebar expand");
+  N.setSideCollapsed(false);
+  assert.equal(getEl("notes-pane").classList.contains("is-slot-exit-left"), true, "animated manual expand fades left Notebook out in place");
+  advanceClock(450);
+  assertCleanMotion("after animated manual expand");
+  assert.equal(N.getNotesOpen(), false);
+  assert.equal(N.getDrawerLeftSlot(), "sidebar");
+
+  N.setSideCollapsed(true);
+  assert.equal(N.getNotesOpen(), true, "animated manual collapse recalls left Notebook immediately");
+  assert.equal(getEl("notes-pane").classList.contains("is-slot-enter-left"), true, "recalled left Notebook plays delayed enter-left");
+  assert.equal(getEl("notes-pane").classList.contains("is-slot-delayed"), true);
+  advanceClock(500);
+  assertCleanMotion("after animated manual collapse recall");
+  assert.equal(N.getDrawerLeftSlot(), "notes");
+
+  // prefers-reduced-motion: reduce -> zero slot animation classes
+  N.closeThreadDrawer({ immediate: true });
+  N.setSideCollapsed(false, { immediate: true, skipPersist: true });
+  reducedMotionMock = true;
+  N.openThreadDrawer("e10", "e11", "e11");
+  assertCleanMotion("reduced-motion open");
+  N.closeThreadDrawer();
+  assertCleanMotion("reduced-motion close");
+  reducedMotionMock = false;
+  asyncMotion = false;
+
+  // Restore main ctx drawer e20 for dropdown tests below
+  N.setDrawerLeftSlot("sidebar");
+  N.setSideCollapsed(false, { immediate: true, skipPersist: true });
+  N.openThreadDrawer("e20", "e21", "e21", { immediate: true });
 }
 
 // 3) Topic Drawer top-bar minimalist header dropdown switcher (desktop sidebar-open & mobile 390px)
@@ -630,6 +851,31 @@ assert.equal(tdTopicPop.matches(":popover-open"), true, "390px mobile opens top-
 const opt40 = tdTopicList.querySelectorAll(".td-topic-item").find((o) => o.getAttribute("data-td-switch-root") === "e40");
 tdTopicList.dispatchEvent({ type: "click", target: opt40 });
 assert.equal(N.getActiveThreadRoot(), "e40", "390px mobile dropdown switches drawer to e40 in 1 step");
+
+// 5) Cold-reload persistence check: fresh VM seeded with collie.drawerLeftSlot="sidebar" keeps sidebar expanded on drawer open
+{
+  win.innerWidth = 1920;
+  N.closeThreadDrawer({ immediate: true });
+  getEl("app").classList.remove("side-collapsed", "has-thread", "has-drawer");
+  const coldStore = new Map([["collie.drawerLeftSlot", '"sidebar"'], ["collie.sidePane", '"threads"']]);
+  const coldWin = { ...win, localStorage: { getItem: (k) => (coldStore.has(k) ? coldStore.get(k) : null), setItem: (k, v) => coldStore.set(k, String(v)), removeItem: (k) => coldStore.delete(k) } };
+  coldWin.window = coldWin; coldWin.globalThis = coldWin; coldWin.self = coldWin;
+  const coldCtx = vm.createContext(coldWin);
+  vm.runInContext(i18nSrc, coldCtx, { filename: "web/i18n.js" });
+  vm.runInContext(cacheSrc, coldCtx, { filename: "web/cache.js" });
+  vm.runInContext(appSrc.replace(marker, hook), coldCtx, { filename: "web/app.js" });
+  vm.runInContext(threadSrc, coldCtx, { filename: "web/app-thread.js" });
+  const CN = coldCtx.__N;
+  CN.setView("collie");
+  CN.setSup({ router: { status: "idle", alive: true }, entries, topics, workers: [], pending: [] });
+  CN.syncNotebookVisibility({ immediate: true });
+  assert.equal(CN.getDrawerLeftSlot(), "sidebar", "cold boot reads persisted drawerLeftSlot=sidebar");
+  assert.equal(CN.getNotesOpen(), true, "cold boot keeps right Notebook open in normal state");
+  CN.openThreadDrawer("e10", "e11", "e11", { immediate: true });
+  assert.equal(CN.getSideCollapsed(), false, "cold boot respects persisted sidebar pref on first drawer open");
+  assert.equal(CN.getNotesOpen(), false, "cold boot hides Notebook during drawer when sidebar pref is persisted");
+  assert.equal(CN.getSidePanePref(), "threads", "cold boot preserves sidePanePref");
+}
 
 console.log("ALL_NOTEBOOK_LEFT_DRAWER_SWITCH_CONTRACTS_OK");
 `

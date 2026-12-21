@@ -277,6 +277,7 @@
   var _npTrans = null;
   var _inNotebookTransition = false;
   function stopNotebookTransition() {
+    clearNotesSlotMotion();
     const t = _npTrans;
     if (!t) return;
     _npTrans = null;
@@ -742,6 +743,70 @@
   }
 
   let _noNotesAnimRAF = 0, _notesClosingTimer = 0, _notesCloseOnEnd = null;
+  let _notesSlotTimer = 0, _notesSlotOnEnd = null, _notesSlotPhase = "";
+  const NOTES_SLOT_CLASSES = ["is-slot-exit-right", "is-slot-exit-left", "is-slot-enter-left", "is-slot-enter-right", "is-slot-delayed"];
+  function clearNotesSlotMotion() {
+    if (_notesSlotTimer) { clearTimeout(_notesSlotTimer); _notesSlotTimer = 0; }
+    if (_notesSlotOnEnd && notesPane) {
+      notesPane.removeEventListener?.("animationend", _notesSlotOnEnd);
+      notesPane.removeEventListener?.("animationcancel", _notesSlotOnEnd);
+      _notesSlotOnEnd = null;
+    }
+    _notesSlotPhase = "";
+    if (notesPane) {
+      notesPane.classList?.remove(...NOTES_SLOT_CLASSES);
+      notesPane.style?.removeProperty?.("--np-exit-dx");
+    }
+  }
+  function playNotesSlotMotion(kind, opts = {}) {
+    if (!notesPane) return;
+    const prevPhase = _notesSlotPhase;
+    clearNotesSlotMotion();
+    const reduced = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (reduced || !isWideNotesViewport()) return;
+    const startEnter = (targetSide, delayed = false) => {
+      if (!notesPane || notesPane.classList.contains("is-hidden")) { clearNotesSlotMotion(); return; }
+      const enterCls = targetSide === "left" ? "is-slot-enter-left" : "is-slot-enter-right";
+      const animName = targetSide === "left" ? "np-slot-enter-left" : "np-slot-enter-right";
+      _notesSlotPhase = targetSide === "left" ? "enter-left" : "enter-right";
+      notesPane.classList.add(enterCls);
+      if (delayed) notesPane.classList.add("is-slot-delayed");
+      const done = (ev) => {
+        if (ev && ev.target !== notesPane) return;
+        if (ev && ev.animationName && ev.animationName !== animName) return;
+        clearNotesSlotMotion();
+      };
+      _notesSlotOnEnd = done;
+      notesPane.addEventListener?.("animationend", done);
+      notesPane.addEventListener?.("animationcancel", done);
+      _notesSlotTimer = setTimeout(done, delayed ? 390 : 300);
+    };
+    if (kind === "enter-left" || kind === "enter-right") {
+      startEnter(kind === "enter-left" ? "left" : "right", !!opts.delayed);
+      return;
+    }
+    if (kind === "to-right" && prevPhase === "exit-right") { startEnter("right", false); return; }
+    if (kind === "to-left" && prevPhase === "exit-left") { startEnter("left", false); return; }
+    const exitLeft = kind === "to-right" || kind === "hide-left";
+    const exitCls = exitLeft ? "is-slot-exit-left" : "is-slot-exit-right";
+    const exitAnim = exitLeft ? "np-slot-exit-left" : "np-slot-exit-right";
+    _notesSlotPhase = exitLeft ? "exit-left" : "exit-right";
+    if (exitLeft && typeof opts.exitDx === "number" && Math.abs(opts.exitDx) >= 0.5) {
+      notesPane.style?.setProperty?.("--np-exit-dx", Math.round(opts.exitDx) + "px");
+    }
+    notesPane.classList.add(exitCls);
+    const finishExit = (ev) => {
+      if (ev && ev.target !== notesPane) return;
+      if (ev && ev.animationName && ev.animationName !== exitAnim) return;
+      clearNotesSlotMotion();
+      if (kind === "to-left") startEnter("left", false);
+      else if (kind === "to-right") startEnter("right", false);
+    };
+    _notesSlotOnEnd = finishExit;
+    notesPane.addEventListener?.("animationend", finishExit);
+    notesPane.addEventListener?.("animationcancel", finishExit);
+    _notesSlotTimer = setTimeout(finishExit, 115);
+  }
   function clearNotesPendingTimers() {
     clearTimeout(_notesReturnAnimTimer); _notesReturnAnimTimer = 0;
     clearTimeout(_notesDeferredRenderTimer); _notesDeferredRenderTimer = 0;
@@ -772,6 +837,7 @@
     const blockedByDrawer = hasRightDrawer && !wideNotes;
     const blockedByPopover = hasTopRightOverlay();
     if (view !== "collie" && wideNotes) {
+      clearNotesSlotMotion();
       sidePaneOverlay = ""; notesOpen = false;
       document.body?.classList?.toggle("collie-has-notes", false);
       if (!hasRightDrawer && sidebarAutoCollapsedByNotes && !isOverlaySidebarViewport()) {
@@ -788,7 +854,8 @@
     if (view === "collie" && !blockedByDrawer) {
       if (wideNotes) {
         sidePaneOverlay = "";
-        keepSlot = sidePanePref !== "none" && (!opts.fromDrawer || notesOpen || hadNotes);
+        const allowDrawerNotes = !hasRightDrawer || sideCollapsed || drawerLeftSlot !== "sidebar";
+        keepSlot = sidePanePref !== "none" && allowDrawerNotes && (!opts.fromDrawer || !hasRightDrawer || notesOpen || hadNotes);
         wantOpen = keepSlot && !blockedByPopover;
         if (sidePanePref !== "none") sidePaneActiveMode = normalizeNotesTab(sidePanePref);
       } else {
@@ -797,7 +864,7 @@
         if (sidePaneOverlay) sidePaneActiveMode = normalizeNotesTab(sidePaneOverlay);
       }
     } else sidePaneOverlay = "";
-    const notesLeft = view === "collie" && wideNotes && hasRightDrawer;
+    const notesLeft = view === "collie" && wideNotes && hasRightDrawer && keepSlot;
     const wantLeftNotes = notesLeft && keepSlot;
     const autoCollapseSide = wantLeftNotes && !sideCollapsed && !opts.fromSidebar && !isOverlaySidebarViewport();
     const autoRestoreSide = !wantLeftNotes && sidebarAutoCollapsedByNotes && !opts.fromSidebar && !isOverlaySidebarViewport();
@@ -809,7 +876,7 @@
     }
     if (autoCollapseSide) {
       sidebarAutoCollapsedByNotes = true;
-      setSideCollapsed(true, { skipPersist: true, immediate: true, fromNotebook: true });
+      setSideCollapsed(true, { skipPersist: true, immediate: !!opts.fromDrawer || immediate, fromNotebook: true, leftNotesDock: true });
     }
     if (autoRestoreSide) {
       sidebarAutoCollapsedByNotes = false;
@@ -849,6 +916,10 @@
     const dragMotion = notesPane._pendingDismissMotion || null;
     notesPane._pendingDismissMotion = null;
     const reducedMotion = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const slotSideSwapped = wideNotes && !drawerChanged && !wasHidden && wantOpen && (wasNotesLeft !== notesLeft);
+    const leftHidingBySidebar = wideNotes && !drawerChanged && wasNotesLeft && !wasHidden && !wantOpen && !!opts.fromSidebar;
+    const leftEnteringWithSideCollapse = wideNotes && !drawerChanged && wasHidden && wantOpen && notesLeft && (!!opts.fromSideCollapseRecall || (autoCollapseSide && !opts.fromDrawer));
+    if (immediate || reducedMotion || drawerChanged || !wideNotes) clearNotesSlotMotion();
     notesOpen = wantOpen;
     if (wasNotesLeft !== notesLeft) col.classList.toggle("notes-left", notesLeft);
     if (hadNotes !== keepSlot) col.classList.toggle("has-notes", keepSlot);
@@ -900,6 +971,21 @@
       if (!wantOpen) { clearNotesPendingTimers(); clearNotebookColdHydrating(false); notesPane.classList.remove("is-return-in"); }
     } else if (!wantOpen) {
       notesPane._slideSettleAt = 0; clearNotesPendingTimers(); clearNotebookColdHydrating(false); notesPane.classList.remove("is-handoff-in", "is-return-in");
+    }
+    if (!immediate && !reducedMotion && !suppressAnim) {
+      if (slotSideSwapped) {
+        notesPane.classList.remove("is-handoff-in", "is-return-in");
+        notesPane._slideSettleAt = performance.now() + 380;
+        playNotesSlotMotion(notesLeft ? "to-left" : "to-right", { exitDx: !notesLeft && autoRestoreSide ? (SIDE_RAIL_W - expandedSideW()) : 0 });
+      } else if (leftHidingBySidebar) {
+        playNotesSlotMotion("hide-left", { exitDx: typeof opts.sideExitDx === "number" ? opts.sideExitDx : (SIDE_RAIL_W - expandedSideW()) });
+      } else if (leftEnteringWithSideCollapse) {
+        notesPane.classList.remove("is-handoff-in");
+        notesPane._slideSettleAt = performance.now() + 380;
+        playNotesSlotMotion("enter-left", { delayed: true });
+      } else if (wasHidden !== !wantOpen) {
+        clearNotesSlotMotion();
+      }
     }
     notesPane.setAttribute("data-side-mode", mode);
     notesPane.setAttribute("aria-label", mode === "pins" ? tx("notes.titlePins", "小本本 · 书签") : tx("notes.titleThreads", "小本本 · 话题"));
@@ -1167,6 +1253,7 @@
     if (!notebookData) _nbInitialLoadArmed = true;
     const hadThread = !!activeThreadRoot, hadWorker = !!activeWorkerKey, hadFile = !!$("#app")?.classList?.contains("has-file");
     const keepRightDrawer = (hadThread || hadWorker || hadFile) && isWideNotesViewport();
+    if (keepRightDrawer) setDrawerLeftSlot("notes");
     if ((hadThread || hadWorker || hadFile) && !keepRightDrawer) {
       if (targetMode === "threads") { const entries = allKnownEntries(); renderCollieThreadsMenu(computeReplyThreads(entries), entries); }
       if (hadThread) closeThreadDrawer({ rerender: true, dismissAll: true });
@@ -1304,10 +1391,16 @@
       if (npRefEl) npScrollRO.observe(npRefEl);
     }
   }
-  _onSideExpandCloseNotebook = () => {
+  _onSideExpandCloseNotebook = (opts = {}) => {
     if (!isWideNotesViewport() || !isAnyRightDrawerOpen()) return;
-    persistSidePanePref("none");
-    syncNotebookVisibility({ immediate: true, fromSidebar: true });
+    syncNotebookVisibility({ immediate: !!opts.immediate, fromSidebar: true, sideExitDx: opts.exitDx });
+  };
+  _onSideCollapseRecallNotebook = (opts = {}) => {
+    if (view !== "collie" || !isWideNotesViewport() || !isAnyRightDrawerOpen()) return false;
+    if (sidePanePref === "none") return false;
+    setDrawerLeftSlot("notes");
+    syncNotebookVisibility({ immediate: !!opts.immediate, fromSidebar: true, fromSideCollapseRecall: !opts.immediate });
+    return true;
   };
   let lastLayoutResizeW = innerWidth;
   window.addEventListener("resize", () => {

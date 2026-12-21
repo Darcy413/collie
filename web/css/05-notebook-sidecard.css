@@ -773,11 +773,64 @@ html.is-idle .np-skel-bar { animation: none; }
     opacity: 1;
   }
 }
+@keyframes np-slot-exit-right {
+  from { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+  to { opacity: 0; transform: translate3d(8px, 0, 0) scale(.988); }
+}
+@keyframes np-slot-exit-left {
+  from { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+  to { opacity: 0; transform: translate3d(-8px, 0, 0) scale(.988); }
+}
+@keyframes np-slot-enter-left {
+  from { opacity: 0; transform: translate3d(-10px, 0, 0) scale(.988); }
+  to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+@keyframes np-slot-enter-right {
+  from { opacity: 0; transform: translate3d(10px, 0, 0) scale(.988); }
+  to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
 @media (min-width: 1280px) and (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
   #v-collie.is-notes-shifting:not(.no-notes-anim) .thread,
   #v-collie.is-notes-shifting:not(.no-notes-anim) .working-row,
   #v-collie.is-notes-shifting:not(.no-notes-anim) .composer {
     transition: transform 340ms var(--np-ease);
+  }
+  #v-collie:not(.no-notes-anim) .notepane.is-slot-exit-right {
+    left: auto;
+    right: var(--notes-right, 24px);
+    transform-origin: right top;
+    pointer-events: none;
+    transition: none;
+    animation: np-slot-exit-right 95ms var(--np-ease-close) forwards;
+  }
+  #v-collie:not(.no-notes-anim) .notepane.is-slot-exit-left {
+    left: calc(var(--notes-left, 16px) + var(--np-exit-dx, 0px));
+    right: auto;
+    transform-origin: left top;
+    visibility: visible;
+    content-visibility: visible;
+    pointer-events: none;
+    transition: none;
+    animation: np-slot-exit-left 95ms var(--np-ease-close) forwards;
+  }
+  #v-collie:not(.no-notes-anim) .notepane.is-slot-exit-left.is-hidden .np-body {
+    opacity: 1;
+    transition: none;
+  }
+  #v-collie:not(.no-notes-anim) .notepane.is-slot-enter-left:not(.is-hidden) {
+    transition: none;
+    animation: np-slot-enter-left 260ms var(--np-ease) both;
+  }
+  #v-collie:not(.no-notes-anim) .notepane.is-slot-enter-left.is-slot-delayed:not(.is-hidden) {
+    animation-delay: 85ms;
+  }
+  #v-collie:not(.no-notes-anim) .notepane.is-slot-enter-right:not(.is-hidden) {
+    transition: none;
+    animation: np-slot-enter-right 260ms var(--np-ease) both;
+  }
+  #v-collie:not(.no-notes-anim) .notepane:is(.is-slot-enter-left, .is-slot-enter-right):not(.is-hidden) .np-body {
+    opacity: 1;
+    transition: none;
   }
 }
 /* Instant steady-state snap when returning to #/collie from another route (zero replay flicker) */
