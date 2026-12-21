@@ -62572,15 +62572,15 @@
     const tag = String(info || "").trim().split(/[\s{:]/)[0].toLowerCase().replace(/^language-/, "");
     return tag === "markdown" || tag === "md" || tag === "mdx";
   }
-  function isNestedFenceOpenLine(line, fenceCh, fenceLen, maxIndent) {
+  function matchNestedFenceOpen(line, fenceCh, minLen, maxIndent) {
     const om = String(line || "").match(/^([ \t]*)(`{3,}|~{3,})(.+)$/);
-    if (!om) return false;
-    if (om[2][0] !== fenceCh || om[2].length > fenceLen) return false;
-    if (measureMdIndent(om[1]) > maxIndent) return false;
+    if (!om) return null;
+    if (om[2][0] !== fenceCh || om[2].length < minLen) return null;
+    if (measureMdIndent(om[1]) > maxIndent) return null;
     const nestedInfo = om[3];
-    if (!nestedInfo.trim()) return false;
-    if (fenceCh === "`" && nestedInfo.includes("`")) return false;
-    return true;
+    if (!nestedInfo.trim()) return null;
+    if (fenceCh === "`" && nestedInfo.includes("`")) return null;
+    return { len: om[2].length, isMd: isMarkdownFenceInfo(nestedInfo) };
   }
   function extractFencedBlocks(text, blocks, inlineFn = null, opts = null) {
     const lines = String(text || "").split("\n");
@@ -62604,25 +62604,37 @@
           const maxCloseIndent = Math.max(3, indent);
           const isMdFence = isMarkdownFenceInfo(info);
           const bodyLines = [];
-          let nested = 0;
+          const nestedStack = [];
+          let firstSkippedClose = -1;
           let j = i + 1;
           for (; j < lines.length; j++) {
             const cur = lines[j];
-            if (isMdFence && isNestedFenceOpenLine(cur, fenceCh, fenceLen, maxCloseIndent)) {
-              nested++;
-              bodyLines.push(stripMdIndent(cur, indent));
-              continue;
+            if (isMdFence) {
+              const top = nestedStack.length ? nestedStack[nestedStack.length - 1] : null;
+              if (!top || top.isMd) {
+                const nestedOpen = matchNestedFenceOpen(cur, fenceCh, top ? top.len : fenceLen, maxCloseIndent);
+                if (nestedOpen) {
+                  nestedStack.push(nestedOpen);
+                  bodyLines.push(stripMdIndent(cur, indent));
+                  continue;
+                }
+              }
             }
             const cm = cur.match(/^([ \t]*)(`{3,}|~{3,})[ \t]*$/);
             if (cm && cm[2][0] === fenceCh && measureMdIndent(cm[1]) <= maxCloseIndent) {
-              if (isMdFence && nested > 0 && cm[2].length <= fenceLen) {
-                nested--;
+              if (nestedStack.length > 0) {
+                if (firstSkippedClose < 0 && cm[2].length >= fenceLen) firstSkippedClose = j;
+                if (cm[2].length >= nestedStack[nestedStack.length - 1].len) nestedStack.pop();
                 bodyLines.push(stripMdIndent(cur, indent));
                 continue;
               }
               if (cm[2].length >= fenceLen) break;
             }
             bodyLines.push(stripMdIndent(cur, indent));
+          }
+          if (j >= lines.length && !opts?.streaming && firstSkippedClose >= 0) {
+            j = firstSkippedClose;
+            bodyLines.length = firstSkippedClose - (i + 1);
           }
           const isOpenFence = j >= lines.length;
           if (
@@ -66084,15 +66096,20 @@
 
       if (fence) {
         const maxCloseIndent = Math.max(3, fence.indent);
-        if (fence.isMarkdown && isNestedFenceOpenLine(line, fence.ch, fence.len, maxCloseIndent)) {
-          fence.nested++;
-          pos = nextPos;
-          continue;
-        }
-        if (fence.isMarkdown && fence.nested > 0 && isFenceClosingLine(line, fence.ch, 3, maxCloseIndent)) {
-          const cm = line.match(/^[ \t]*(`{3,}|~{3,})[ \t]*$/);
-          if (cm && cm[1].length <= fence.len) {
-            fence.nested--;
+        if (fence.isMarkdown) {
+          const top = fence.nestedStack.length ? fence.nestedStack[fence.nestedStack.length - 1] : null;
+          if (!top || top.isMd) {
+            const nestedOpen = matchNestedFenceOpen(line, fence.ch, top ? top.len : fence.len, maxCloseIndent);
+            if (nestedOpen) {
+              fence.nestedStack.push(nestedOpen);
+              pos = nextPos;
+              continue;
+            }
+          }
+          if (fence.nestedStack.length > 0) {
+            if (isFenceClosingLine(line, fence.ch, fence.nestedStack[fence.nestedStack.length - 1].len, maxCloseIndent)) {
+              fence.nestedStack.pop();
+            }
             pos = nextPos;
             continue;
           }
@@ -66149,7 +66166,7 @@
             indent: fCols,
             info: fm[3],
             isMarkdown: isMarkdownFenceInfo(fm[3]),
-            nested: 0,
+            nestedStack: [],
             openLineOffset: pos,
             bodyStartOffset: nextPos,
           };

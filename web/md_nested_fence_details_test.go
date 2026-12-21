@@ -11,11 +11,15 @@ import (
 //  1. A ```markdown / ```md / ```mdx / ~~~markdown fence containing nested
 //     typed fences (e.g. ```swift ... ```) does not prematurely close on the
 //     inner closing fence, preventing </details> from being swallowed.
-//  2. Standard 4-backtick outer fences continue to work unchanged.
-//  3. Non-streaming orphan bare fences right before </details> do not swallow
-//     the closing tag, while streaming unclosed fences remain untouched.
-//  4. Non-markdown fences keep CommonMark first-close behavior.
-//  5. splitSafeMarkdownStream stays aligned during streaming.
+//  2. 4-backtick outer markdown fences ignore shorter (< fenceLen) inner
+//     fences (including unclosed 3-backtick examples), while 3-backtick outer
+//     markdown fences properly push/pop >= fenceLen (e.g. 4-backtick) children.
+//  3. Non-markdown child fences (e.g. bash / go / swift) do not push line-start
+//     fence literals inside their bodies onto the nested stack.
+//  4. Non-streaming mode safely rolls back to the first skipped valid outer
+//     closing line if an unclosed inner fence example causes scanning to hit
+//     EOF without closing, preventing trailing prose and </details> swallowing.
+//  5. splitSafeMarkdownStream stays strictly mirrored during streaming.
 func TestMarkdownNestedFenceInDetails(t *testing.T) {
 	t.Parallel()
 
@@ -24,7 +28,7 @@ func TestMarkdownNestedFenceInDetails(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read docs/demo/app.js: %v", err)
 	}
-	for _, needle := range []string{"isMarkdownFenceInfo", "isNestedFenceOpenLine"} {
+	for _, needle := range []string{"isMarkdownFenceInfo", "matchNestedFenceOpen"} {
 		if !strings.Contains(string(demoAppBytes), needle) {
 			t.Fatalf("docs/demo/app.js out of sync (run sh scripts/demo.sh); missing %q", needle)
 		}
@@ -304,6 +308,176 @@ const til3 = "~~~";
   const splitClosed = splitSafeMarkdownStream(closed);
   assert.equal(splitClosed.openFence, null, "outer markdown fence must close on matching outer close");
   assert.ok(splitClosed.splitAt > 0, "safe split must advance after outer markdown fence closes");
+}
+
+// 8. Hard boundary ①: 4-backtick markdown fence containing an UNCLOSED 3-backtick fence
+{
+  const md = [
+    "<details>",
+    "<summary>Four-tick with unclosed three-tick</summary>",
+    "",
+    bt4 + "markdown",
+    "To start a Swift code block, write:",
+    bt3 + "swift",
+    "let unclosed = true",
+    bt4,
+    "",
+    "Trailing prose after 4-tick block.",
+    "</details>",
+  ].join("\n");
+
+  for (const opts of [null, { streaming: true }]) {
+    const html = mdRender(md, opts);
+    assert.ok(html.includes('<details class="md-fold"><summary>Four-tick with unclosed three-tick</summary>'), "4-tick with unclosed 3-tick must render details");
+    assert.ok(!html.includes("&lt;/details&gt;"), "4-tick with unclosed 3-tick must not swallow </details>");
+    assert.equal((html.match(/class="md-code(?:\s|")/g) || []).length, 1, "must render single outer 4-tick code block");
+    assert.ok(html.includes("<p>Trailing prose after 4-tick block.</p>"), "trailing prose must render outside 4-tick block");
+  }
+
+  const streamDoc = [
+    bt4 + "markdown",
+    bt3 + "swift",
+    "let unclosed = true",
+    bt4,
+    "",
+    "Next paragraph outside",
+  ].join("\n");
+  const split = splitSafeMarkdownStream(streamDoc);
+  assert.equal(split.openFence, null, "streaming 4-tick markdown fence must close despite unclosed 3-tick child");
+  assert.ok(split.splitAt > 0, "streaming splitAt must advance after 4-tick close");
+}
+
+// 9. Hard boundary ②: 3-backtick markdown fence containing a 4-backtick nested fence
+{
+  const md = [
+    "<details>",
+    "<summary>Three-tick wrapping four-tick</summary>",
+    "",
+    bt3 + "markdown",
+    "Outer markdown intro",
+    bt4 + "swift",
+    "let inner = 42",
+    bt3,
+    "still inside 4-tick swift",
+    bt4,
+    "Outer markdown outro",
+    bt3,
+    "",
+    "Outside prose after 3-tick outer.",
+    "</details>",
+  ].join("\n");
+
+  const html = mdRender(md);
+  assert.ok(html.includes('<details class="md-fold"><summary>Three-tick wrapping four-tick</summary>'), "3-tick wrapping 4-tick must render details");
+  assert.ok(!html.includes("&lt;/details&gt;"), "3-tick wrapping 4-tick must not swallow </details>");
+  assert.equal((html.match(/class="md-code(?:\s|")/g) || []).length, 1, "3-tick wrapping 4-tick must render single code block");
+  assert.ok(html.includes("Outer markdown outro"), "content after 4-tick child close must stay inside outer 3-tick markdown");
+  assert.ok(html.includes("<p>Outside prose after 3-tick outer.</p>"), "prose after outer 3-tick close must render as paragraph");
+
+  const midInner3 = [
+    bt3 + "markdown",
+    bt4 + "swift",
+    "let inner = 42",
+    bt3,
+  ].join("\n");
+  assert.ok(splitSafeMarkdownStream(midInner3).openFence, "3-tick line inside 4-tick child must not close outer 3-tick markdown in stream");
+
+  const midAfter4 = midInner3 + "\n" + bt4 + "\nOuter markdown outro";
+  assert.ok(splitSafeMarkdownStream(midAfter4).openFence, "4-tick child close must pop child and keep outer 3-tick markdown open in stream");
+
+  const fullStream = midAfter4 + "\n" + bt3 + "\n\nOutside prose";
+  const splitDone = splitSafeMarkdownStream(fullStream);
+  assert.equal(splitDone.openFence, null, "outer 3-tick close after 4-tick child must close stream fence");
+  assert.ok(splitDone.splitAt > 0, "splitAt must advance after outer 3-tick close");
+}
+
+// 10. Hard boundary ③: Non-markdown child blocks (bash / go) containing line-start fence literals
+{
+  const md = [
+    "<details>",
+    "<summary>Non-md child literals</summary>",
+    "",
+    bt3 + "markdown",
+    "Step 1 (bash heredoc with unclosed fence literal):",
+    bt3 + "bash",
+    "cat <<'EOF' > snippet.md",
+    bt3 + "yaml",
+    "key: value",
+    "EOF",
+    bt3,
+    "",
+    "Step 2 (go raw string with markdown/json fence literals):",
+    bt3 + "go",
+    "const sample = \x60",
+    bt3 + "markdown",
+    bt4 + "json",
+    "{\"a\":1}",
+    "\x60",
+    bt3,
+    "",
+    "All steps documented.",
+    bt3,
+    "",
+    "Outside summary paragraph.",
+    "</details>",
+  ].join("\n");
+
+  const html = mdRender(md);
+  assert.ok(html.includes('<details class="md-fold"><summary>Non-md child literals</summary>'), "bash/go fence literals must not break details");
+  assert.ok(!html.includes("&lt;/details&gt;"), "bash/go fence literals must not swallow </details>");
+  assert.equal((html.match(/class="md-code(?:\s|")/g) || []).length, 1, "must produce single outer markdown code block");
+  assert.ok(html.includes("All steps documented."), "markdown text after bash/go blocks must stay inside outer fence");
+  assert.ok(html.includes("<p>Outside summary paragraph.</p>"), "paragraph after outer close must render outside code block");
+
+  const streamBashGo = [
+    bt3 + "markdown",
+    bt3 + "bash",
+    "cat <<'EOF'",
+    bt3 + "yaml",
+    "EOF",
+    bt3,
+    bt3 + "go",
+    bt3 + "md",
+    bt3,
+  ].join("\n");
+  assert.ok(splitSafeMarkdownStream(streamBashGo).openFence, "stream must still be inside outer markdown right after go child closes");
+  const streamBashGoClosed = streamBashGo + "\n" + bt3 + "\n\nNext block";
+  const splitBG = splitSafeMarkdownStream(streamBashGoClosed);
+  assert.equal(splitBG.openFence, null, "stream must close outer markdown without extra closes for bash/go literals");
+  assert.ok(splitBG.splitAt > 0, "stream splitAt must advance cleanly");
+}
+
+// 11. Hard boundary ④: Non-streaming unclosed child fence example rolls back to first valid outer close
+{
+  for (const [label, innerOpen] of [
+    ["3-tick unclosed child", bt3 + "swift"],
+    ["4-tick unclosed child", bt4 + "swift"],
+    ["nested md + unclosed child", bt3 + "md\n" + bt3 + "swift"],
+  ]) {
+    const md = [
+      "<details>",
+      "<summary>Fallback " + label + "</summary>",
+      "",
+      bt3 + "markdown",
+      "Opening fence syntax example (intentionally unclosed):",
+      innerOpen,
+      "let demo = 1",
+      bt3,
+      "",
+      "Trailing body outside markdown block.",
+      "</details>",
+      "",
+      "Final paragraph after details.",
+    ].join("\n");
+
+    const html = mdRender(md);
+    assert.ok(html.includes('<details class="md-fold"><summary>Fallback ' + label + "</summary>"), "details must render cleanly for " + label + ": " + html);
+    assert.ok(!html.includes("&lt;/details&gt;"), "must not swallow </details> for " + label);
+    assert.equal((html.match(/class="md-code(?:\s|")/g) || []).length, 1, "must produce single code block for " + label);
+    assert.ok(html.includes("let demo = 1"), "example body must remain in markdown code block for " + label);
+    assert.ok(html.includes("<p>Trailing body outside markdown block.</p>"), "trailing body inside details must not be swallowed for " + label);
+    assert.ok(html.includes("<p>Final paragraph after details.</p>"), "paragraph after details must render normally for " + label);
+  }
 }
 
 console.log("OK: nested markdown fence inside <details> verified");

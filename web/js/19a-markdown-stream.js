@@ -51,15 +51,20 @@
 
       if (fence) {
         const maxCloseIndent = Math.max(3, fence.indent);
-        if (fence.isMarkdown && isNestedFenceOpenLine(line, fence.ch, fence.len, maxCloseIndent)) {
-          fence.nested++;
-          pos = nextPos;
-          continue;
-        }
-        if (fence.isMarkdown && fence.nested > 0 && isFenceClosingLine(line, fence.ch, 3, maxCloseIndent)) {
-          const cm = line.match(/^[ \t]*(`{3,}|~{3,})[ \t]*$/);
-          if (cm && cm[1].length <= fence.len) {
-            fence.nested--;
+        if (fence.isMarkdown) {
+          const top = fence.nestedStack.length ? fence.nestedStack[fence.nestedStack.length - 1] : null;
+          if (!top || top.isMd) {
+            const nestedOpen = matchNestedFenceOpen(line, fence.ch, top ? top.len : fence.len, maxCloseIndent);
+            if (nestedOpen) {
+              fence.nestedStack.push(nestedOpen);
+              pos = nextPos;
+              continue;
+            }
+          }
+          if (fence.nestedStack.length > 0) {
+            if (isFenceClosingLine(line, fence.ch, fence.nestedStack[fence.nestedStack.length - 1].len, maxCloseIndent)) {
+              fence.nestedStack.pop();
+            }
             pos = nextPos;
             continue;
           }
@@ -116,7 +121,7 @@
             indent: fCols,
             info: fm[3],
             isMarkdown: isMarkdownFenceInfo(fm[3]),
-            nested: 0,
+            nestedStack: [],
             openLineOffset: pos,
             bodyStartOffset: nextPos,
           };
