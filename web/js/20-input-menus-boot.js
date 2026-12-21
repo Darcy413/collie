@@ -37,6 +37,37 @@
   function sendToPane(kind, body) {
     return sendToTargetPane(current, kind, body);
   }
+  function hasRenderedAskCard(scope) {
+    const box = scope === "wd" ? $("#wd-live") : $("#live");
+    if (!box || box.hidden) return false;
+    return typeof box.querySelector === "function"
+      ? !!box.querySelector(".ask")
+      : String(box.innerHTML || "").includes('class="ask"');
+  }
+  function makeBlockedSendError(scope, paneId) {
+    if (hasRenderedAskCard(scope)) {
+      return new Error(tx("detail.blockedSendErr", "agent 正在等你确认，先处理上面的确认卡片"));
+    }
+    const err = new Error(tx("detail.blockedTermErr", "agent 正在终端等待交互，请先在终端处理"));
+    const alreadyScreen = scope === "wd" ? curWdMode() === "screen" : curMode() === "screen";
+    if (!alreadyScreen) {
+      err.toastOpts = {
+        key: "blocked-term:" + (paneId || scope),
+        paneId: paneId || "",
+        action: {
+          label: tx("collie.askViewTerm", "查看终端"),
+          onClick: () => {
+            if (scope === "wd") {
+              if (typeof DrawerShell?.switchWorkerMode === "function") DrawerShell.switchWorkerMode("screen");
+            } else if (current && !isShell()) {
+              setMode("screen");
+            }
+          },
+        },
+      };
+    }
+    return err;
+  }
   async function sendMessageToPane(paneId, text) {
     if (!paneId) return;
     let v = find(paneId);
@@ -49,7 +80,11 @@
       if (v.is_agent) await api(`/api/agents/${encodeURIComponent(paneId)}/prompt`, { body: { text } });
       else await api(paneURL(paneId, "text"), { body: { text, enter: true } });
     } catch (err) {
-      throw new Error(err.message.includes("blocked") ? tx("detail.blockedSendErr", "agent 正在等你确认，先处理上面的确认卡片") : err.message);
+      if (err.message.includes("blocked")) {
+        const scope = (wdDrawer && !wdDrawer.hidden && wdPaneId === paneId) ? "wd" : "detail";
+        throw makeBlockedSendError(scope, paneId);
+      }
+      throw new Error(err.message);
     }
   }
   const sendKeys = (keys) => sendToPane("keys", { keys });
@@ -1887,7 +1922,7 @@
         }
         form._restoreFiles?.(files);
         opts.onError?.(ctx);
-        toast(err.message, "attn");
+        toast(err.message, "attn", err?.toastOpts || null);
       } finally {
         sending = false;
         syncBtn();
@@ -1910,7 +1945,10 @@
       if (v.is_agent) await api(`/api/agents/${encodeURIComponent(current)}/prompt`, { body: { text } });
       else await api(paneURL(current, "text"), { body: { text, enter: true } });
     } catch (err) {
-      throw new Error(err.message.includes("blocked") ? tx("detail.blockedSendErr", "agent 正在等你确认，先处理上面的确认卡片") : err.message);
+      if (err.message.includes("blocked")) {
+        throw makeBlockedSendError("detail", current);
+      }
+      throw new Error(err.message);
     }
   }, () => (current || "").includes("@") ? current.slice(current.lastIndexOf("@") + 1) : "", { allowEmpty: true });
 

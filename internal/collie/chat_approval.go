@@ -170,6 +170,7 @@ type Approval struct {
 	Title     string   `json:"title"`
 	Question  string   `json:"question"`
 	Choices   []Choice `json:"choices"`
+	Freeform  bool     `json:"freeform,omitempty"`
 	Hint      string   `json:"hint,omitempty"`
 	Screen    string   `json:"screen"`
 	after     int      // lines of other text below the menu
@@ -178,10 +179,12 @@ type Approval struct {
 }
 
 var (
-	numberedRe            = regexp.MustCompile(`^\s*([❯›>▸●➜→]\s*)?(\d)[.)]\s+(.{1,220}?)\s*$`)
-	cursorRe              = regexp.MustCompile(`^\s*[❯›>▸●➜→]\s+(.{1,220}?)\s*$`)
-	hintRe                = regexp.MustCompile(`(?i)((enter|esc|tab)\b|↑|↓).*(confirm|cancel|select|navigate|continue|back|skip|close|review|amend|dismiss|submit)`)
-	pressEnterOnlyHintRe  = regexp.MustCompile(`(?i)^\s*press\s+enter\s+to\s+(?:continue|proceed|restart|retry)\b`)
+	numberedRe                 = regexp.MustCompile(`^\s*([❯›>▸●➜→]\s*)?(\d)[.)]\s+(.{1,220}?)\s*$`)
+	cursorRe                   = regexp.MustCompile(`^\s*[❯›>▸●➜→]\s+(.{1,220}?)\s*$`)
+	hintRe                     = regexp.MustCompile(`(?i)((enter|esc|tab)\b|↑|↓|←|→).*(confirm|cancel|select|navigate|continue|back|skip|close|review|amend|dismiss|submit|interrupt|send|next)`)
+	freeformSubmitHintRe       = regexp.MustCompile(`(?i)\benter\s+(?:to\s+(?:submit(?:\s+(?:answer|all))?|next)|send)\b`)
+	codexFreeformPlaceholderRe = regexp.MustCompile(`(?i)^\s*(?:[❯›>▸●➜→]\s*)?(?:add\s+notes|type\s+your\s+answer(?:\s*\(optional\))?|select\s+an\s+option\s+to\s+add\s+notes)\s*$`)
+	pressEnterOnlyHintRe       = regexp.MustCompile(`(?i)^\s*press\s+enter\s+to\s+(?:continue|proceed|restart|retry)\b`)
 	pressEnterMultiKeyRe  = regexp.MustCompile(`(?i)(?:\bconfirm\b|\bselect\b|\bnavigate\b|\bcancel\b|\bnumber\b|\besc\b|\btab\b|↑|↓)`)
 	blockArtOnlyRe        = regexp.MustCompile(`^[\s.*░▒▓█▀▄\x{2580}-\x{259F}╔╗╚╝═║╭╮╰╯┌┐└┘─━│┃]+$`)
 	blockArtGlyphRe       = regexp.MustCompile(`[░▒▓█▀▄\x{2580}-\x{259F}╔╗╚╝]|(?:[.*]\s*){4,}`)
@@ -358,6 +361,27 @@ func isPressEnterOnlyHint(s string) bool {
 	return t != "" && pressEnterOnlyHintRe.MatchString(t) && !pressEnterMultiKeyRe.MatchString(t)
 }
 
+func isHintLine(l string) bool {
+	t := strings.TrimSpace(l)
+	if t == "" || liveHint.MatchString(l) || brailleSpinnerRe.MatchString(t) || activeGlyphSpinnerRe.MatchString(t) {
+		return false
+	}
+	return hintRe.MatchString(l)
+}
+
+func isCodexFreeformPlaceholder(l string) bool {
+	return codexFreeformPlaceholderRe.MatchString(l)
+}
+
+func isFreeformApproval(a Approval) bool {
+	return a.Freeform &&
+		a.Hint != "" &&
+		!a.idleBelow &&
+		a.after <= maxBelowMenu &&
+		strings.TrimSpace(a.Question) != "" &&
+		freeformSubmitHintRe.MatchString(a.Hint)
+}
+
 func isPureBlockArtLine(s string) bool {
 	t := strings.TrimSpace(s)
 	return t != "" && blockArtOnlyRe.MatchString(t) && blockArtGlyphRe.MatchString(t)
@@ -432,16 +456,47 @@ func parseApproval(screen string) Approval {
 	a := Approval{Screen: strings.Join(tailSlice(lines, 18), "\n")}
 
 	// Find the menu block: the last run of numbered or cursor-style options.
-	end, hintIdx := -1, -1
+	// Skip Codex's freeform/notes placeholder lines ("› Add notes",
+	// "› Type your answer (optional)", etc.) so they don't hijack `end` as a
+	// 1-item cursor menu while still marking the dialog as freeform-capable.
+	end, hintIdx, freeformIdx := -1, -1, -1
+	var hintLines []string
 	for i := len(lines) - 1; i >= 0; i-- {
+		if isCodexFreeformPlaceholder(lines[i]) {
+			a.Freeform = true
+			freeformIdx = i
+			continue
+		}
 		if numberedRe.MatchString(lines[i]) || cursorRe.MatchString(lines[i]) {
 			end = i
 			break
 		}
-		if (hintRe.MatchString(lines[i]) || isPressEnterOnlyHint(lines[i])) && a.Hint == "" {
-			a.Hint = strings.TrimSpace(lines[i])
-			hintIdx = i
+		if isHintLine(lines[i]) || isPressEnterOnlyHint(lines[i]) {
+			if hintIdx < 0 {
+				hintLines = append(hintLines, strings.TrimSpace(lines[i]))
+				hintIdx = i
+			} else {
+				// Merge multi-line wrapped key-hint footers when contiguous
+				// (separated only by blank lines).
+				contiguous := true
+				for k := i + 1; k < hintIdx; k++ {
+					if strings.TrimSpace(lines[k]) != "" {
+						contiguous = false
+						break
+					}
+				}
+				if contiguous {
+					hintLines = append(hintLines, strings.TrimSpace(lines[i]))
+					hintIdx = i
+				}
+			}
 		}
+	}
+	if len(hintLines) > 0 {
+		for l, r := 0, len(hintLines)-1; l < r; l, r = l+1, r-1 {
+			hintLines[l], hintLines[r] = hintLines[r], hintLines[l]
+		}
+		a.Hint = strings.Join(hintLines, " ")
 	}
 	if end < 0 {
 		if hintIdx >= 0 && isPressEnterOnlyHint(a.Hint) {
@@ -449,16 +504,57 @@ func parseApproval(screen string) Approval {
 				if isIdleBelowLine(l) {
 					a.idleBelow = true
 				}
-				if strings.TrimSpace(l) != "" && !hintRe.MatchString(l) && !isPressEnterOnlyHint(l) {
+				if strings.TrimSpace(l) != "" && !isHintLine(l) && !isPressEnterOnlyHint(l) {
 					a.after++
 				}
 			}
 			if !a.idleBelow && a.after <= maxBelowMenu {
+				a.Freeform = false
 				a.Question = dialogQuestion(lines, rules, hintIdx, false)
 				a.Choices = []Choice{{Label: "Continue (Enter)", Keys: []string{"enter"}, Current: true}}
 				return a
 			}
 		}
+		if hintIdx >= 0 && freeformSubmitHintRe.MatchString(a.Hint) {
+			bodyLimit := hintIdx
+			if freeformIdx >= 0 && freeformIdx < bodyLimit {
+				bodyLimit = freeformIdx
+			} else {
+				// Strip a bare freeform cursor line ("› ") directly above the submit footer.
+				j := bodyLimit - 1
+				for j >= 0 && strings.TrimSpace(lines[j]) == "" {
+					j--
+				}
+				if j >= 0 && idleBelowRe.MatchString(lines[j]) {
+					bodyLimit = j
+				}
+			}
+			for _, l := range lines[bodyLimit:hintIdx] {
+				if idleFooterLineRe.MatchString(l) {
+					a.idleBelow = true
+				}
+				if strings.TrimSpace(l) != "" && !isHintLine(l) && !isPressEnterOnlyHint(l) &&
+					!isCodexFreeformPlaceholder(l) && !idleBelowRe.MatchString(l) {
+					a.after++
+				}
+			}
+			for _, l := range lines[hintIdx+1:] {
+				if isIdleBelowLine(l) {
+					a.idleBelow = true
+				}
+				if strings.TrimSpace(l) != "" && !isHintLine(l) && !isPressEnterOnlyHint(l) && !isCodexFreeformPlaceholder(l) {
+					a.after++
+				}
+			}
+			if !a.idleBelow && a.after <= maxBelowMenu {
+				if q := dialogQuestion(lines, rules, bodyLimit, false); strings.TrimSpace(q) != "" {
+					a.Freeform = true
+					a.Question = q
+					return a
+				}
+			}
+		}
+		a.Freeform = false
 		a.Question = strings.Join(tailSlice(stripBlockArtLines(lines), 6), "\n")
 		return a
 	}
@@ -467,11 +563,11 @@ func parseApproval(screen string) Approval {
 	// A narrow pane wraps long options onto deeper-indented lines (or hard-wraps
 	// at column 0 when an option carries a long command/path prefix).
 	wrapped := func(l string) bool {
-		return strings.TrimSpace(l) != "" && len(l)-len(strings.TrimLeft(l, " ")) >= 4 && !numberedRe.MatchString(l)
+		return strings.TrimSpace(l) != "" && len(l)-len(strings.TrimLeft(l, " ")) >= 4 && !numberedRe.MatchString(l) && !isCodexFreeformPlaceholder(l)
 	}
 	softWrapped := func(l string) bool {
 		t := strings.TrimSpace(l)
-		return t != "" && !numberedRe.MatchString(l) && !hintRe.MatchString(l) && !isIdleBelowLine(l)
+		return t != "" && !numberedRe.MatchString(l) && !cursorRe.MatchString(l) && !isHintLine(l) && !isPressEnterOnlyHint(l) && !isIdleBelowLine(l) && !isCodexFreeformPlaceholder(l)
 	}
 	digit := func(l string) int {
 		if m := numberedRe.FindStringSubmatch(l); m != nil {
@@ -532,8 +628,9 @@ func parseApproval(screen string) Approval {
 		start++
 	}
 	// Trailing wrapped continuation lines of the final numbered option
-	// (e.g. a wrapped path + "(Persist to settings.json)" below option 3).
-	if numbered && first == 1 {
+	// (e.g. a wrapped path + "(Persist to settings.json)" below option 3, or
+	// indented description lines in a scrolled Codex option window where first > 1).
+	if numbered && (first == 1 || end > start) {
 		for steps := 0; steps < 3 && end+1 < len(lines); steps++ {
 			next := lines[end+1]
 			if !softWrapped(next) {
@@ -541,7 +638,7 @@ func parseApproval(screen string) Approval {
 			}
 			prevLine := lines[end]
 			indented := len(next)-len(strings.TrimLeft(next, " ")) >= 2
-			hardWrap := width >= 40 && cells(strings.TrimRight(prevLine, " ")) >= width-16
+			hardWrap := first == 1 && width >= 40 && cells(strings.TrimRight(prevLine, " ")) >= width-16
 			if !indented && !hardWrap {
 				break
 			}
@@ -550,14 +647,14 @@ func parseApproval(screen string) Approval {
 	}
 	// Cursor menus may continue below the ❯ line.
 	for !numbered && end+1 < len(lines) && strings.HasPrefix(lines[end+1], "  ") && strings.TrimSpace(lines[end+1]) != "" &&
-		!hintRe.MatchString(lines[end+1]) && !isIdleBelowLine(lines[end+1]) {
+		!isHintLine(lines[end+1]) && !isIdleBelowLine(lines[end+1]) && !isCodexFreeformPlaceholder(lines[end+1]) {
 		end++
 	}
 	for _, l := range lines[end+1:] {
 		if isIdleBelowLine(l) {
 			a.idleBelow = true
 		}
-		if strings.TrimSpace(l) != "" && !hintRe.MatchString(l) && !isPressEnterOnlyHint(l) {
+		if strings.TrimSpace(l) != "" && !isHintLine(l) && !isPressEnterOnlyHint(l) && !isCodexFreeformPlaceholder(l) {
 			a.after++
 		}
 	}
@@ -639,6 +736,28 @@ func parseApproval(screen string) Approval {
 	}
 	if len(a.Choices) < 2 || len(a.Choices) > 9 {
 		a.Choices = nil
+		if !a.idleBelow && a.after <= maxBelowMenu && freeformSubmitHintRe.MatchString(a.Hint) {
+			if !numbered {
+				if q := dialogQuestion(lines, rules, start, true); strings.TrimSpace(q) != "" {
+					a.Freeform = true
+					a.Question = q
+					return a
+				}
+			} else if a.Freeform {
+				bodyLimit := hintIdx
+				if freeformIdx >= 0 && (bodyLimit < 0 || freeformIdx < bodyLimit) {
+					bodyLimit = freeformIdx
+				}
+				if bodyLimit < 0 {
+					bodyLimit = end + 1
+				}
+				if q := dialogQuestion(lines, rules, bodyLimit, false); strings.TrimSpace(q) != "" {
+					a.Question = q
+					return a
+				}
+			}
+		}
+		a.Freeform = false
 	}
 	a.Question = dialogQuestion(lines, rules, start, true)
 	return a

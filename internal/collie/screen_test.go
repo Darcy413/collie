@@ -816,3 +816,208 @@ func TestStreamPaneSoftWrapsIdleAndTransientErrors(t *testing.T) {
 		}
 	})
 }
+
+func TestCodexQuestionFreeformAndMultiLineHints(t *testing.T) {
+	t.Parallel()
+
+	t.Run("numbered_options_with_add_notes_placeholder", func(t *testing.T) {
+		t.Parallel()
+		screen := strings.Join([]string{
+			"Question 1/2",
+			"Which files should we audit first?",
+			"",
+			"› 1. Core CLI tools (Recommended)",
+			"     Check parameter descriptions and paths",
+			"  2. Skill manifests",
+			"     Verify trigger rules",
+			"  3. Both",
+			"",
+			"  › Add notes",
+			"",
+			"tab to add notes · enter to submit answer · esc to interrupt",
+		}, "\n")
+		if !screenAsks(screen) {
+			t.Fatal("Codex numbered question with '› Add notes' was not detected")
+		}
+		a := parseApproval(screen)
+		if !a.Freeform {
+			t.Fatalf("expected Freeform=true, got %+v", a)
+		}
+		if len(a.Choices) != 3 || !a.Choices[0].Current || a.Choices[0].Label != "Core CLI tools (Recommended)" || a.Choices[2].Label != "Both" {
+			t.Fatalf("unexpected choices: %+v", a.Choices)
+		}
+		if a.after != 0 || a.idleBelow {
+			t.Fatalf("unexpected after=%d idleBelow=%v", a.after, a.idleBelow)
+		}
+		if strings.Contains(a.Question, "Add notes") || !strings.Contains(a.Question, "Which files should we audit first?") {
+			t.Fatalf("unexpected Question: %q", a.Question)
+		}
+	})
+
+	t.Run("scrolled_window_first_gt_1_and_wrapped_multiline_footer", func(t *testing.T) {
+		t.Parallel()
+		screen := strings.Join([]string{
+			"Question 1/2 (1 unanswered)",
+			"Choose target workspace:",
+			"",
+			"  2. backend-api",
+			"     REST handlers and schema validation",
+			"› 3. frontend-web",
+			"     UI components and bundle verification",
+			"     across desktop and mobile viewports",
+			"",
+			"  › Select an option to add notes",
+			"←/→ to navigate · tab to add notes · enter to submit",
+			"answer · esc to interrupt",
+		}, "\n")
+		if !screenAsks(screen) {
+			t.Fatal("Codex scrolled question with wrapped multi-line footer was not detected")
+		}
+		a := parseApproval(screen)
+		if !a.Freeform {
+			t.Fatalf("expected Freeform=true, got %+v", a)
+		}
+		if len(a.Choices) != 2 || a.Choices[0].Text != "2" || a.Choices[1].Text != "3" || !a.Choices[1].Current {
+			t.Fatalf("unexpected scrolled choices: %+v", a.Choices)
+		}
+		if !strings.Contains(a.Choices[1].Desc, "across desktop and mobile viewports") {
+			t.Fatalf("final scrolled option must absorb indented continuation lines, got %+v", a.Choices[1])
+		}
+		if a.after != 0 {
+			t.Fatalf("wrapped footer / notes should not inflate a.after, got %d", a.after)
+		}
+		if !strings.Contains(a.Hint, "enter to submit answer") {
+			t.Fatalf("merged multi-line hint missing submit phrase: %q", a.Hint)
+		}
+	})
+
+	t.Run("pure_freeform_with_type_your_answer_placeholder", func(t *testing.T) {
+		t.Parallel()
+		screen := strings.Join([]string{
+			"Question 1/1",
+			"Which repository path has the wrong tool schema?",
+			"",
+			"› Type your answer (optional)",
+			"",
+			"enter to submit answer · esc to interrupt",
+		}, "\n")
+		if !screenAsks(screen) {
+			t.Fatal("Codex pure freeform question was not detected")
+		}
+		a := parseApproval(screen)
+		if !a.Freeform || len(a.Choices) != 0 {
+			t.Fatalf("want Freeform=true with 0 choices, got %+v", a)
+		}
+		if !strings.Contains(a.Question, "Which repository path has the wrong tool schema?") || strings.Contains(a.Question, "Type your answer") {
+			t.Fatalf("unexpected freeform Question: %q", a.Question)
+		}
+		if a.Hint == "" || a.idleBelow || a.after != 0 {
+			t.Fatalf("unexpected hint/flags: hint=%q idleBelow=%v after=%d", a.Hint, a.idleBelow, a.after)
+		}
+	})
+
+	t.Run("pure_freeform_submit_all_and_enter_send_and_typed_draft", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			name   string
+			screen string
+			wantQ  string
+			noLeak string
+		}{
+			{
+				name: "enter_to_submit_all_with_bare_prompt",
+				screen: strings.Join([]string{
+					"Question 2/2",
+					"Any rollout constraints to keep in mind?",
+					"",
+					"› ",
+					"←/→ to navigate · enter to submit all · esc to interrupt",
+				}, "\n"),
+				wantQ:  "Any rollout constraints to keep in mind?",
+				noLeak: "›",
+			},
+			{
+				name: "enter_send_footer",
+				screen: strings.Join([]string{
+					"Provide the target branch name:",
+					"› Type your answer",
+					"enter send · esc to interrupt",
+				}, "\n"),
+				wantQ:  "Provide the target branch name:",
+				noLeak: "Type your answer",
+			},
+			{
+				name: "user_partially_typed_draft_in_freeform",
+				screen: strings.Join([]string{
+					"Question 1/1",
+					"Explain the expected behavior:",
+					"",
+					"› keep existing defaults",
+					"enter to submit answer · esc to interrupt",
+				}, "\n"),
+				wantQ:  "Explain the expected behavior:",
+				noLeak: "keep existing defaults",
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				if !screenAsks(tc.screen) {
+					t.Fatalf("%s: expected screenAsks=true", tc.name)
+				}
+				a := parseApproval(tc.screen)
+				if !a.Freeform || len(a.Choices) != 0 {
+					t.Fatalf("%s: expected pure freeform approval, got %+v", tc.name, a)
+				}
+				if !strings.Contains(a.Question, tc.wantQ) {
+					t.Fatalf("%s: Question %q missing %q", tc.name, a.Question, tc.wantQ)
+				}
+				if tc.noLeak != "" && strings.Contains(a.Question, tc.noLeak) {
+					t.Fatalf("%s: Question %q leaked %q", tc.name, a.Question, tc.noLeak)
+				}
+			})
+		}
+	})
+
+	t.Run("negative_guardrails_no_false_positives", func(t *testing.T) {
+		t.Parallel()
+		negatives := map[string]string{
+			"quoted codex freeform above idle prompt": strings.Join([]string{
+				"Worker asked:",
+				"Question 1/1",
+				"Which path?",
+				"› Type your answer",
+				"enter to submit answer · esc to interrupt",
+				"",
+				"› ",
+				"  gpt-5.4 · 95% left · ~/repo",
+			}, "\n"),
+			"markdown list above working esc to interrupt": strings.Join([]string{
+				"Summary:",
+				"1. Checked parser",
+				"2. Checked skill paths",
+				"Working... (esc to interrupt)",
+			}, "\n"),
+			"markdown list above braille spinner esc to interrupt": strings.Join([]string{
+				"Plan:",
+				"1. Inspect config",
+				"2. Run tests",
+				"⠋ Thinking… (12s · esc to interrupt)",
+			}, "\n"),
+			"freeform placeholder without submit footer": strings.Join([]string{
+				"Notes section:",
+				"› Add notes",
+			}, "\n"),
+			"submit footer without question body": "enter to submit answer · esc to interrupt\n",
+			"idle composer with return-glyph send footer": strings.Join([]string{
+				"All checks passed.",
+				"› ",
+				"  ⏎ send",
+			}, "\n"),
+		}
+		for name, scr := range negatives {
+			if screenAsks(scr) {
+				t.Errorf("%s: falsely classified as screenAsks=true (approval=%+v)", name, parseApproval(scr))
+			}
+		}
+	})
+}

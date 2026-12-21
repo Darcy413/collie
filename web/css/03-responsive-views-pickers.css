@@ -24,6 +24,14 @@
   :root:not([data-theme="light"]) .toast.attn { border: 1px solid var(--attn-line); }
 }
 .toast-msg { flex: 1 1 auto; min-width: 0; }
+.toast-act {
+  flex: none; border: 0; border-radius: 6px; padding: 2px 8px; margin: -2px 0;
+  background: color-mix(in srgb, currentColor 16%, transparent); color: currentColor;
+  font: 500 12px/1.45 var(--sans); white-space: nowrap; cursor: pointer;
+  transition: background-color .12s ease;
+}
+.toast-act:hover { background: color-mix(in srgb, currentColor 26%, transparent); }
+.toast-act:focus-visible { outline: 2px solid currentColor; outline-offset: 1px; }
 .toast-x {
   flex: none; display: inline-grid; place-items: center;
   width: 20px; height: 20px; margin: -1px -2px -1px 0; border: 0; border-radius: 6px;

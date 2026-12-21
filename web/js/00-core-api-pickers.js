@@ -2909,7 +2909,20 @@
     closeBtn.setAttribute("aria-label", tx("common.dismissNotif", "关闭通知"));
     closeBtn.title = tx("common.close", "关闭");
     closeBtn.textContent = "×";
-    t.append(body, closeBtn);
+    const nodes = [body];
+    if (opts?.action && opts.action.label && typeof opts.action.onClick === "function") {
+      const actBtn = document.createElement("button");
+      actBtn.type = "button";
+      actBtn.className = "toast-act";
+      actBtn.textContent = String(opts.action.label);
+      actBtn.addEventListener("click", () => {
+        dismiss(true);
+        opts.action.onClick();
+      });
+      nodes.push(actBtn);
+    }
+    nodes.push(closeBtn);
+    t.append(...nodes);
     t.dataset.msg = text;
     if (key) t.dataset.toastKey = key;
     if (opts?.tag) t.dataset.toastTag = String(opts.tag);
