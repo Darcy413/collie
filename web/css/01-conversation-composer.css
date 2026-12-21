@@ -3262,6 +3262,30 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
 .choice .hint { font-size: 11px; color: var(--fg-3); }
 .choice.current .n { background: var(--fg); border-color: var(--fg); color: var(--bg); }
 .choice.current .l { font-weight: 500; }
+.ask-freeform {
+  display: flex; align-items: center; gap: 8px;
+  padding: 8px 12px 8px 16px; border-top: 1px solid var(--line);
+  background: var(--bg); transition: background-color .12s ease;
+}
+.ask-freeform:focus-within { background: var(--bg-2); }
+.ask-freeform-input {
+  flex: 1 1 auto; min-width: 0; border: 0; outline: 0; padding: 6px 0;
+  background: transparent; color: var(--fg); font: 400 14px/1.45 var(--sans);
+}
+.ask-freeform-input::placeholder { color: var(--fg-3); }
+.ask-freeform-input:disabled { opacity: .6; }
+.ask-freeform-send {
+  flex: none; height: 30px; padding: 0 12px; border: 0; border-radius: 999px;
+  background: var(--fg); color: var(--bg); font: 500 12.5px/1 var(--sans);
+  white-space: nowrap; cursor: pointer; transition: opacity .12s ease;
+}
+.ask-freeform-send:hover { opacity: .88; }
+.ask-freeform-send:active { opacity: .78; }
+.ask-freeform-send:focus-visible { outline: 2px solid var(--fg); outline-offset: 2px; }
+.ask-freeform-send:disabled { opacity: .38; cursor: default; }
+@media (max-width: 760px), (pointer: coarse) {
+  .ask-freeform-input { font-size: 16px; }
+}
 .ask-keys { display: flex; gap: 6px; padding: 10px 12px; border-top: 1px solid var(--line); background: var(--bg-2); }
 .ask-keys button {
   height: 32px; min-width: 40px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--line-2);

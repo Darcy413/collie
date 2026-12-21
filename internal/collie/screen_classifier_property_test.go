@@ -106,7 +106,10 @@ func scPropAssertHardInvariants(t *testing.T, label, screen string, r scPropResu
 		if a.idleBelow || a.after > maxBelowMenu {
 			t.Fatalf("%s: screenAsks=true despite idleBelow=%v after=%d\nscreen:\n%q", label, a.idleBelow, a.after, screen)
 		}
-		if len(a.Choices) < 1 || (len(a.Choices) == 1 && !isSingleEnterContinueChoice(a)) {
+		if len(a.Choices) == 0 && !isFreeformApproval(a) {
+			t.Fatalf("%s: screenAsks=true with 0 choices and non-freeform (freeform=%v hint=%q)\nscreen:\n%q", label, a.Freeform, a.Hint, screen)
+		}
+		if len(a.Choices) == 1 && !isSingleEnterContinueChoice(a) {
 			t.Fatalf("%s: screenAsks=true with invalid choice count=%d (hint=%q)\nscreen:\n%q", label, len(a.Choices), a.Hint, screen)
 		}
 	}
@@ -396,6 +399,43 @@ func TestScreenClassifierPropertyRegressions(t *testing.T) {
 			if !a.idleBelow || r.asks {
 				t.Fatalf("footer %q failed idleBelow check: idleBelow=%v asks=%v", footer, a.idleBelow, r.asks)
 			}
+		}
+	})
+
+	t.Run("regression_codex_freeform_question_is_asks_not_idle_or_working", func(t *testing.T) {
+		t.Parallel()
+		screen := "Question 1/1\nWhich config file should we patch?\n\n› Type your answer (optional)\nenter to submit answer · esc to interrupt\n"
+		r := scPropClassify(screen)
+		scPropAssertHardInvariants(t, "codex-freeform", screen, r)
+		if !r.asks || r.idle || r.working || r.codexReady || !r.activeWork || !r.agentUI || r.bareShell {
+			t.Fatalf("Codex freeform question misclassified: %+v", r)
+		}
+	})
+
+	t.Run("regression_quoted_codex_freeform_above_idle_prompt_is_idle_not_asks", func(t *testing.T) {
+		t.Parallel()
+		screen := "Quoted dialog:\nQuestion 1/1\nWhich config file?\n› Type your answer\nenter to submit answer\n\n› \n  gpt-5.4 · 92% left · ~/repo\n"
+		r := scPropClassify(screen)
+		scPropAssertHardInvariants(t, "quoted-codex-freeform", screen, r)
+		if r.asks || !r.idle || r.working {
+			t.Fatalf("quoted Codex freeform above idle prompt misclassified: %+v (want asks=false idle=true)", r)
+		}
+		// Even with "esc to interrupt" quoted above an idle prompt, screenAsks must remain false.
+		withInterrupt := "Quoted dialog:\nQuestion 1/1\nWhich config file?\n› Type your answer\nenter to submit answer · esc to interrupt\n\n› \n  gpt-5.4 · 92% left · ~/repo\n"
+		r2 := scPropClassify(withInterrupt)
+		scPropAssertHardInvariants(t, "quoted-codex-freeform-interrupt", withInterrupt, r2)
+		if r2.asks {
+			t.Fatalf("quoted Codex freeform with esc-to-interrupt must not set asks=true: %+v", r2)
+		}
+	})
+
+	t.Run("regression_markdown_list_above_working_esc_to_interrupt_is_working_not_asks", func(t *testing.T) {
+		t.Parallel()
+		screen := "Summary:\n1. First step done\n2. Second step done\nWorking... (esc to interrupt)\n"
+		r := scPropClassify(screen)
+		scPropAssertHardInvariants(t, "md-list-working", screen, r)
+		if r.asks || !r.working || r.idle {
+			t.Fatalf("Markdown list above working line misclassified: %+v (want asks=false working=true)", r)
 		}
 	})
 }

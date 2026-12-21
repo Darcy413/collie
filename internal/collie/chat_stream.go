@@ -848,32 +848,64 @@ func (s *Server) paneAsk(w http.ResponseWriter, r *http.Request) {
 }
 
 // askOf turns a question to the human into an ask item: Claude's
-// AskUserQuestion, or the Claude app's end-of-turn box (its wrap_up tool,
-// whose buttons just send their label back as the human's reply).
+// AskUserQuestion, Codex's request_user_input / request_user_input_async, or
+// the Claude app's end-of-turn box (its wrap_up tool, whose buttons just send
+// their label back as the human's reply).
 func askOf(name string, raw json.RawMessage) *Message {
+	// Codex function_call.arguments is commonly a JSON-encoded string ("{...}").
+	var encoded string
+	if json.Unmarshal(raw, &encoded) == nil {
+		if trimmed := strings.TrimSpace(encoded); strings.HasPrefix(trimmed, "{") {
+			raw = json.RawMessage(trimmed)
+		}
+	}
 	switch {
-	case name == "AskUserQuestion":
+	case name == "AskUserQuestion",
+		name == "request_user_input",
+		name == "message_user:request_user_input",
+		name == "request_user_input_async",
+		name == "message_user:request_user_input_async":
 		var in struct {
 			Questions []struct {
-				Question string `json:"question"`
-				Header   string `json:"header"`
-				Options  []struct {
-					Label string `json:"label"`
-				} `json:"options"`
+				Question string            `json:"question"`
+				Title    string            `json:"title"`
+				Header   string            `json:"header"`
+				Options  []json.RawMessage `json:"options"`
 			} `json:"questions"`
 		}
 		if json.Unmarshal(raw, &in) != nil || len(in.Questions) == 0 {
 			return nil
 		}
-		m := &Message{Kind: "ask", Name: name}
 		var qs []string
 		for _, q := range in.Questions {
-			qs = append(qs, q.Question)
+			txt := orStr(strings.TrimSpace(q.Question), strings.TrimSpace(q.Title))
+			if txt != "" {
+				qs = append(qs, txt)
+			}
 		}
-		m.Text = strings.Join(qs, "\n")
+		if len(qs) == 0 {
+			return nil
+		}
+		m := &Message{Kind: "ask", Name: name, Text: strings.Join(qs, "\n")}
 		if len(in.Questions) == 1 {
-			for _, o := range in.Questions[0].Options {
-				m.Options = append(m.Options, o.Label)
+			for _, rawOpt := range in.Questions[0].Options {
+				var s string
+				if json.Unmarshal(rawOpt, &s) == nil {
+					if s = strings.TrimSpace(s); s != "" {
+						m.Options = append(m.Options, s)
+					}
+					continue
+				}
+				var obj struct {
+					Label string `json:"label"`
+					Title string `json:"title"`
+					Text  string `json:"text"`
+				}
+				if json.Unmarshal(rawOpt, &obj) == nil {
+					if lbl := orStr(strings.TrimSpace(obj.Label), orStr(strings.TrimSpace(obj.Title), strings.TrimSpace(obj.Text))); lbl != "" {
+						m.Options = append(m.Options, lbl)
+					}
+				}
 			}
 		}
 		return m

@@ -355,6 +355,22 @@ func (t *transcript) claudeLine(line []byte) bool {
 	return false
 }
 
+func isCodexAsyncAskName(name string) bool {
+	return name == "request_user_input_async" || name == "message_user:request_user_input_async"
+}
+
+func isAsyncAskAcceptedAck(out string) bool {
+	var ack struct {
+		Accepted bool            `json:"accepted"`
+		Answers  json.RawMessage `json:"answers"`
+		Answer   json.RawMessage `json:"answer"`
+	}
+	if json.Unmarshal([]byte(strings.TrimSpace(out)), &ack) != nil {
+		return false
+	}
+	return ack.Accepted && len(ack.Answers) == 0 && len(ack.Answer) == 0
+}
+
 func (t *transcript) codexLine(line []byte) bool {
 	var e struct {
 		Type      string `json:"type"`
@@ -478,6 +494,16 @@ func (t *transcript) codexLine(line []byte) bool {
 			}
 		}
 		t.finishRunningThoughts(tsMs)
+		if p.Type == "function_call" {
+			if m := askOf(toolName, args); m != nil {
+				if p.CallID != "" {
+					t.tools[p.CallID] = m
+				}
+				m.StartedAt = tsMs
+				t.add(m)
+				return true
+			}
+		}
 		t.markTurnAssistantsInterim()
 		m := buildToolMessage(toolName, args)
 		if p.CallID != "" {
@@ -491,6 +517,9 @@ func (t *transcript) codexLine(line []byte) bool {
 	case "function_call_output", "custom_tool_call_output":
 		if m := t.tools[p.CallID]; m != nil {
 			out := textOf(p.Output)
+			if m.Kind == "ask" && isCodexAsyncAskName(m.Name) && isAsyncAskAcceptedAck(out) {
+				return false
+			}
 			isErr := strings.Contains(out, "Process exited with code ") && !strings.Contains(out, "Process exited with code 0")
 			attachToolOutput(m, out, isErr)
 			if tsMs > 0 && m.StartedAt > 0 && tsMs >= m.StartedAt {

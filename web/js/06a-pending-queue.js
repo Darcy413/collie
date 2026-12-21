@@ -17,7 +17,7 @@
   }
 
   function superAskVisibleSig(a) {
-    return a ? JSON.stringify({ q: a.question || "", c: a.choices || [] }) : "";
+    return a ? JSON.stringify({ q: a.question || "", c: a.choices || [], f: !!a.freeform }) : "";
   }
   function isAgentPendingAskVisible(a) {
     if (!isAgentAskVisible(a) || a.asking === false) return false;
@@ -444,6 +444,9 @@
       return `<div class="pq-row-body">${qHtml}<div class="pq-opts">${btns}<button type="button" class="pq-opt is-ghost" data-pq-ask-pane="${pane}" data-pq-ask-key="esc"${dis}>${esc(tx("collie.askEscCancel", "Esc 取消"))}</button>${openTermBtn}</div>${loginHintHtml}</div>`;
     }
     if (p.asking) {
+      if (p.asking.freeform) {
+        return `<div class="pq-row-body">${qHtml}<div class="pq-opts"><button type="button" class="pq-opt is-primary" data-pq-open-worker="${pane}">${esc(tx("collie.askOpen", "打开 →"))}</button><button type="button" class="pq-opt is-ghost" data-pq-ask-pane="${pane}" data-pq-ask-key="esc"${dis}>${esc(tx("collie.askEscCancel", "Esc 取消"))}</button></div>${loginHintHtml}</div>`;
+      }
       return `<div class="pq-row-body">${qHtml}<div class="pq-opts"><button type="button" class="pq-opt is-primary" data-pq-ask-pane="${pane}" data-pq-ask-key="enter"${dis}>${esc(tx("collie.askConfirm", "确认 ↵"))}</button><button type="button" class="pq-opt is-ghost" data-pq-ask-pane="${pane}" data-pq-ask-key="esc"${dis}>Esc</button><button type="button" class="pq-opt is-ghost" data-pq-open-worker="${pane}">${esc(tx("collie.askOpen", "打开 →"))}</button></div>${loginHintHtml}</div>`;
     }
     return `<div class="pq-row-body">${qHtml}<div class="pq-opts"><span class="pq-loading">${esc(tx("collie.askLoading", "读取确认项…"))}</span><button type="button" class="pq-opt is-ghost" data-pq-open-worker="${pane}">${esc(tx("collie.askOpen", "打开 →"))}</button></div>${loginHintHtml}</div>`;

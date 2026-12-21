@@ -1468,6 +1468,9 @@ func screenAsks(screen string) bool {
 	if isSingleEnterContinueChoice(a) {
 		return true
 	}
+	if isFreeformApproval(a) {
+		return true
+	}
 	if len(a.Choices) < 2 {
 		return false
 	}

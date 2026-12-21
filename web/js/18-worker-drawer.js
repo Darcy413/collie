@@ -3660,6 +3660,17 @@
       else if (b.dataset.t) sendToTargetPane(wdPaneId, "text", { text: b.dataset.t });
     });
     wdLiveEl?.addEventListener("mousedown", (e) => { if (e.target.closest(".ask button")) e.preventDefault(); });
+    wdLiveEl?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && (e.isComposing || e.keyCode === 229) && e.target?.closest?.(".ask-freeform-input")) {
+        e.preventDefault();
+      }
+    });
+    wdLiveEl?.addEventListener("submit", (e) => {
+      const form = e.target?.closest?.(".ask-freeform");
+      if (!form || !wdPaneId) return;
+      e.preventDefault();
+      submitAskFreeform(form, wdPaneId, wdLiveEl);
+    });
     wdLiveEl?.addEventListener("click", (e) => {
       const b = e.target.closest("button");
       if (!b || !wdPaneId) return;

@@ -920,6 +920,9 @@
       "collie.askContinue": "要继续吗？",
       "collie.askHideTerm": "收起终端",
       "collie.askViewTerm": "查看终端",
+      "collie.askAnswerPlaceholder": "输入你的回答…",
+      "collie.askNotesPlaceholder": "补充说明或自定义回复…",
+      "collie.askSend": "发送",
       "collie.askLoginProxyHint": "未登录该引擎或后台未继承代理？可点左上角切换其他引擎，或在终端运行 {cmd}",
       "collie.askLoginRetry": "我已登录，重试",
       "collie.askLoginRetryBusy": "正在重启，重连中…",
@@ -2788,6 +2791,7 @@
       "detail.stepsCount": "{n} 个步骤",
       "detail.stepsErrors": "{n} 个出错",
       "detail.blockedSendErr": "agent 正在等你确认，先处理上面的确认卡片",
+      "detail.blockedTermErr": "agent 正在终端等待交互，请先在终端处理",
 
       // ── Directory picker
       "dir.title": "选择目录",
@@ -4109,6 +4113,9 @@
       "collie.askContinue": "Continue?",
       "collie.askHideTerm": "Hide terminal",
       "collie.askViewTerm": "View terminal",
+      "collie.askAnswerPlaceholder": "Type your answer…",
+      "collie.askNotesPlaceholder": "Add notes or custom reply…",
+      "collie.askSend": "Send",
       "collie.askLoginProxyHint": "This engine may be signed out, or the background service may not have inherited the proxy. Switch engines from the top-left, or run {cmd} in a terminal.",
       "collie.askLoginRetry": "Signed in — Retry",
       "collie.askLoginRetryBusy": "Restarting, reconnecting…",
@@ -5977,6 +5984,7 @@
       "detail.stepsCount": "{n} steps",
       "detail.stepsErrors": "{n} failed",
       "detail.blockedSendErr": "Agent is waiting for confirmation — handle the prompt card above first",
+      "detail.blockedTermErr": "Agent is waiting for input in the terminal — handle it in the terminal first",
 
       // ── Directory picker
       "dir.title": "Choose directory",

@@ -949,7 +949,8 @@
     }
     const later = msgs.slice(idx + 1).some((x) => x.kind === "user" && !isCompactContinuationMsg(x) && !isSystemRetryMsg(x));
     const box = m.name === "wrap_up";
-    const isAskOpen = box ? !later : !m.output;
+    const isAsyncAsk = m.name === "request_user_input_async" || m.name === "message_user:request_user_input_async";
+    const isAskOpen = box ? !later : (isAsyncAsk ? (!m.output && !later) : !m.output);
     const opts = (m.options || []).map((o) => box && isAskOpen
       ? `<button type="button" class="btn small" data-act="ask-reply" data-text="${esc(o)}">${esc(o)}</button>`
       : `<span class="opt">${esc(o)}</span>`).join("");
@@ -1771,10 +1772,33 @@
       for (let i = cBtns.length - 1; i >= nBtns.length; i--) cBtns[i].remove();
     } else if (!curChoices && nextChoices) {
       const cloned = nextChoices.cloneNode(true);
-      if (curKeys && curKeys.parentNode === curAsk) curAsk.insertBefore(cloned, curKeys);
+      const curFreeformBefore = curAsk.querySelector?.(".ask-freeform");
+      const anchor = curFreeformBefore || curKeys;
+      if (anchor && anchor.parentNode === curAsk) curAsk.insertBefore(cloned, anchor);
       else curAsk.appendChild(cloned);
     } else if (curChoices && !nextChoices) {
       curChoices.remove();
+    }
+    const curFreeform = curAsk.querySelector?.(".ask-freeform");
+    const nextFreeform = nextAsk.querySelector?.(".ask-freeform");
+    if (curFreeform && nextFreeform) {
+      const ci = curFreeform.querySelector?.(".ask-freeform-input");
+      const ni = nextFreeform.querySelector?.(".ask-freeform-input");
+      if (ci && ni) {
+        const nph = ni.getAttribute?.("placeholder") || "";
+        if (ci.getAttribute?.("placeholder") !== nph) ci.setAttribute("placeholder", nph);
+        const nal = ni.getAttribute?.("aria-label") || "";
+        if (ci.getAttribute?.("aria-label") !== nal) ci.setAttribute("aria-label", nal);
+      }
+      const cb = curFreeform.querySelector?.(".ask-freeform-send");
+      const nb = nextFreeform.querySelector?.(".ask-freeform-send");
+      if (cb && nb && cb.textContent !== nb.textContent) cb.textContent = nb.textContent;
+    } else if (!curFreeform && nextFreeform) {
+      const cloned = nextFreeform.cloneNode(true);
+      if (curKeys && curKeys.parentNode === curAsk) curAsk.insertBefore(cloned, curKeys);
+      else curAsk.appendChild(cloned);
+    } else if (curFreeform && !nextFreeform) {
+      curFreeform.remove();
     }
     const nextKeys = nextAsk.querySelector?.(".ask-keys");
     if (curKeys && nextKeys) {
@@ -2020,24 +2044,80 @@
   function askHTML(a, who) {
     const { q, blocks } = readDialog(a.question);
     const choices = a.choices || [];
+    const isFreeform = !!a.freeform || !choices.length;
     const body = blocks.map((b) => b.code ? `<pre class="ctx-code">${esc(b.text)}</pre>` : `<p>${esc(b.text)}</p>`).join("");
     const cardText = [a.question || "", a.screen || "",
       ...choices.map((c) => [c.text, c.label, c.desc].filter(Boolean).join(" "))].join("\n");
     const loginHint = loginAuthHintHTML(cardText);
+    const freeformPh = choices.length
+      ? tx("collie.askNotesPlaceholder", "补充说明或自定义回复…")
+      : tx("collie.askAnswerPlaceholder", "输入你的回答…");
+    const freeformHTML = isFreeform
+      ? `<form class="ask-freeform" data-ask-freeform><input type="text" class="ask-freeform-input" placeholder="${esc(freeformPh)}" aria-label="${esc(freeformPh)}" autocomplete="off" enterkeyhint="send"><button type="submit" class="ask-freeform-send" data-ask-send>${esc(tx("collie.askSend", "发送"))}</button></form>`
+      : "";
     return `<div class="ask">
       <div class="ask-head"><span class="dot blocked"></span><span class="who">${esc(who)}</span><span>${esc(tx("collie.askNeedsConfirm", "需要你确认"))}</span><span class="spacer"></span>
       <button data-raw>${esc(showRaw ? tx("collie.askHideTerm", "收起终端") : tx("collie.askViewTerm", "查看终端"))}</button></div>
       <div class="ask-q"><div class="q">${esc(q)}</div>${body ? `<div class="ctx">${body}</div>` : ""}</div>
       ${showRaw ? `<pre class="ask-raw">${esc(a.screen)}</pre>` : ""}
       ${choices.length ? `<div class="choices">${choices.map((c, i) => `<button class="choice ${c.current ? "current" : ""}" data-choice="${i}">
-          <span class="n">${esc(c.text || i + 1)}</span><span class="l">${esc(c.label)}${c.desc ? `<span class="d">${esc(c.desc)}</span>` : ""}</span></button>`).join("")}</div>
-        <div class="ask-keys"><button data-k="esc">${esc(tx("collie.askEscCancel", "Esc 取消"))}</button></div>`
-      : `<div class="ask-keys"><button data-k="up">↑</button><button data-k="down">↓</button><button data-k="esc">Esc</button><button class="go" data-k="enter">${esc(tx("collie.askConfirm", "确认 ↵"))}</button></div>`}
+          <span class="n">${esc(c.text || i + 1)}</span><span class="l">${esc(c.label)}${c.desc ? `<span class="d">${esc(c.desc)}</span>` : ""}</span></button>`).join("")}</div>` : ""}
+      ${freeformHTML}
+      ${choices.length || isFreeform
+        ? `<div class="ask-keys"><button type="button" data-k="esc">${esc(tx("collie.askEscCancel", "Esc 取消"))}</button></div>`
+        : `<div class="ask-keys"><button type="button" data-k="up">↑</button><button type="button" data-k="down">↓</button><button type="button" data-k="esc">Esc</button><button type="button" class="go" data-k="enter">${esc(tx("collie.askConfirm", "确认 ↵"))}</button></div>`}
       ${loginHint}
     </div>`;
   }
 
+  function submitAskFreeform(form, paneId, liveBox) {
+    if (!form || !paneId) return;
+    const ask = form.closest?.(".ask");
+    if (ask?.dataset.busy) return;
+    const input = form.querySelector?.(".ask-freeform-input");
+    const text = input ? String(input.value || "").trim() : "";
+    if (!text) {
+      input?.focus?.({ preventScroll: true });
+      return;
+    }
+    const sendBtn = form.querySelector?.(".ask-freeform-send");
+    if (ask) {
+      ask.dataset.busy = "1";
+      ask.style.opacity = ".5";
+    }
+    if (input) input.disabled = true;
+    if (sendBtn) sendBtn.disabled = true;
+    return api(paneURL(paneId, "text"), { body: { text, enter: true } })
+      .then(() => {
+        if (input) input.value = "";
+        setTimeout(() => { if (liveBox) liveBox._html = ""; }, 600);
+      })
+      .catch((err) => {
+        if (ask) {
+          delete ask.dataset.busy;
+          ask.style.opacity = "";
+        }
+        if (input) {
+          input.disabled = false;
+          input.focus?.({ preventScroll: true });
+        }
+        if (sendBtn) sendBtn.disabled = false;
+        toast(err?.message || String(err), "attn");
+      });
+  }
+
   $("#live").addEventListener("mousedown", (e) => { if (e.target.closest(".ask button")) e.preventDefault(); });
+  $("#live").addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && (e.isComposing || e.keyCode === 229) && e.target?.closest?.(".ask-freeform-input")) {
+      e.preventDefault();
+    }
+  });
+  $("#live").addEventListener("submit", (e) => {
+    const form = e.target?.closest?.(".ask-freeform");
+    if (!form || !current) return;
+    e.preventDefault();
+    submitAskFreeform(form, current, $("#live"));
+  });
   $("#live").addEventListener("click", (e) => {
     const b = e.target.closest("button");
     if (!b || !current) return;
