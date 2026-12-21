@@ -29,6 +29,7 @@ const (
 // assembled into /app.js. Every file is standalone-valid JS (passes `node --check`).
 var AppJSFiles = []string{
 	"js/00-core-api-pickers.js",
+	"js/00b-shared-sse.js",
 	"js/01-auth-state-notify.js",
 	"js/01b-notify-triage.js",
 	"js/02-sidebar-routing.js",

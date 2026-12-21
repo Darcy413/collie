@@ -1551,7 +1551,23 @@
     const e = ext.find((x) => x.id === extCur);
     return e?.hub ? tagged(e.machine || "", e.hub) : e?.machine || "";
   });
-  function closeExt() { extStream?.close(); extStream = null; }
+  let extStreamSeq = 0;
+  let extRetryTimer = 0;
+  let extFallbackTimer = 0;
+  function closeExt() {
+    extStreamSeq++;
+    if (extRetryTimer) { clearTimeout(extRetryTimer); extRetryTimer = 0; }
+    if (extFallbackTimer) { clearTimeout(extFallbackTimer); extFallbackTimer = 0; }
+    extStream?.close();
+    extStream = null;
+  }
+  function reconnectExtStream(forceRecycle = false) {
+    if (view !== "ext" || !extCur || extCur.startsWith("h:")) return;
+    const closed = !extStream || extStream.readyState === esClosedState();
+    if (closed || forceRecycle) {
+      openExt(extCur, null, { preserve: true });
+    }
+  }
   const handleSideWorkerClick = (ev) => {
     if (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey || ev.button !== 0) return;
     if (ev.target.closest(".item-th-btn, .item-close-btn")) return;
@@ -1632,22 +1648,27 @@
     }
     handleSideWorkerClick(ev);
   });
-  async function openExt(id, restore = null) {
+  async function openExt(id, restore = null, opts = null) {
     closeExt();
     extCur = id;
     if (id.startsWith("h:")) return openHist(id.slice(2), restore);
+    const preserve = !!(opts && opts.preserve);
     const el = $("#x-thread");
-    el._msgs = null;
-    el._restore = restore && !restore.atBottom ? restore : null;
-    primeThread(el, "x:" + id);
-    resetEarlier(el, (c) => `/api/external/${encodeURIComponent(id)}/earlier?before=${c}`);
+    if (!preserve || !el._msgs) {
+      el._msgs = null;
+      el._restore = restore && !restore.atBottom ? restore : null;
+      primeThread(el, "x:" + id);
+      resetEarlier(el, (c) => `/api/external/${encodeURIComponent(id)}/earlier?before=${c}`);
+    }
     extSoonN = 0;
     if (!ext.some((e) => e.id === id)) void loadExternal();
     renderExtHead();
-    const mine = () => view === "ext" && extCur === id;
+    const mySeq = extStreamSeq;
+    const mine = () => view === "ext" && extCur === id && extStreamSeq === mySeq;
     // Reconnect SSE automatically while preserving on-screen content.
     let tries = 0, received = false;
     const connect = () => {
+      if (!mine()) return;
       const es = extStream = openES(`/api/external/${encodeURIComponent(id)}/chat`);
       const here = () => mine() && extStream === es;
       const show = (msgs) => {
@@ -1656,7 +1677,9 @@
         extWorking();
       };
       // Finite snapshot read while remote stream warms up.
-      const fallback = setTimeout(async () => {
+      if (extFallbackTimer) { clearTimeout(extFallbackTimer); extFallbackTimer = 0; }
+      const fallback = extFallbackTimer = setTimeout(async () => {
+        if (extFallbackTimer === fallback) extFallbackTimer = 0;
         if (received || !here()) return;
         if (el.querySelector(".thread-skel")) el.innerHTML = `<div class="thread-empty">${esc(tx("ext.readingRemote", "正在读取远端会话记录…"))}</div>`;
         try {
@@ -1698,10 +1721,11 @@
         renderExtHead(true);
       });
       es.onerror = () => {
-        if (!here() || es.readyState !== EventSource.CLOSED) return;
+        if (!here() || es.readyState !== esClosedState()) return;
         if (++tries > 20) { renderExtHead(true); return; }
         if (!el._msgs && !el.querySelector(".msg")) el.innerHTML = `<div class="thread-empty">${esc(tx("ext.retryingConn", "连不上那台电脑，正在重试…"))}</div>`;
-        setTimeout(() => { if (here()) connect(); }, Math.min(1000 * tries, 5000));
+        if (extRetryTimer) clearTimeout(extRetryTimer);
+        extRetryTimer = setTimeout(() => { extRetryTimer = 0; if (here() && !document.hidden) connect(); }, Math.min(1000 * tries, 5000));
       };
     };
     connect();

@@ -1703,10 +1703,13 @@
     return r.hub ? tagIds(data, r.hub.key) : data;
   }
   // EventSource can't set headers: a remote hub takes its token in the URL.
-  function openES(path, hub) {
+  function esURL(path, hub) {
     const r = routeReq(path, undefined, hub);
-    if (!r.hub) return new EventSource(path);
-    return new EventSource(r.url + (r.url.includes("?") ? "&" : "?") + "access_token=" + encodeURIComponent(r.hub.token));
+    if (!r.hub) return path;
+    return r.url + (r.url.includes("?") ? "&" : "?") + "access_token=" + encodeURIComponent(r.hub.token);
+  }
+  function openES(path, hub) {
+    return new EventSource(esURL(path, hub));
   }
   const paneURL = (id, rest) => `/api/panes/${encodeURIComponent(id)}/${rest}`;
   const hasNativePopover = typeof HTMLElement !== "undefined" && Object.hasOwn(HTMLElement.prototype, "popover");
