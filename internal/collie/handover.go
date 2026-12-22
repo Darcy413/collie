@@ -687,22 +687,12 @@ func (sp *Super) checkHandoverAt(ctx context.Context, live map[string]liveAgent,
 	nudgeInFlight := sp.routerNudgeInFlight != nil
 	typing := now.Before(sp.webTypingUntil)
 	retryAfter := sp.pendingHandoverRetryAfter
+	stale := sp.routerStaleForPaneLocked(a)
 	sp.mu.Unlock()
 
-	kind := normalizeRouterLiveKind(a.Kind)
-	win := sp.resolveRouterWindow(ctx, a, now)
-	u, sess := sp.routerContextUsageWithSpec(a, win)
-	endedSess := sess != "" && sp.isEndedRouterSession(kind, sess)
-	sp.mu.Lock()
-	sp.observeRouterBaselineLocked(sess, a.Pane, u.Used, endedSess)
-	usageChanged := sp.routerUsage != u
-	sp.routerUsage = u
-	if usageChanged {
-		sp.broadcastSSELocked()
-	}
-	sp.mu.Unlock()
+	u, kind, sess := sp.refreshRouterUsage(ctx, a, now)
 
-	idle := a.Status == "idle" || a.Status == "done"
+	idle := routerAtIdleBoundary(a.Status, stale)
 	if h != nil {
 		// If a newer canonical router has already replaced the handover pane/session
 		// (for example across a hub restart right after handover), retire the stale
@@ -767,16 +757,18 @@ func (sp *Super) checkHandoverAt(ctx context.Context, live map[string]liveAgent,
 		}
 		return
 	}
-	// Only between conversations: no human/priority messages queued, the last
-	// batch answered, and not right after a (re)start. Background events
-	// (worker/timer/system) remain safely queued in SQLite and are delivered
-	// once the new router comes up, preventing continuous background traffic
-	// from starving automatic handover.
+	// Only between conversations: the last batch answered, and not right after
+	// a (re)start. Background events (worker/timer/system) remain safely queued
+	// in SQLite and are delivered once the new router comes up, preventing
+	// continuous background traffic from starving automatic handover. Below the
+	// hard AutoCompactWindow red line (e.g. the 272K soft cap), queued human
+	// messages still take priority; at or above the hard red line, handover
+	// preempts even human messages so in-turn auto-compaction cannot drop memory.
 	rotate, reason := shouldRotateForSizeWithCap(u, at, maxTokens)
 	if !rotate || paused || hubUpdating || !idle || !asked.IsZero() || nudgeInFlight || (!launched.IsZero() && now.Sub(launched) < 5*time.Minute) || sess == "" {
 		return
 	}
-	if queued {
+	if queued && !atHardAutoCompactRedLine(u) {
 		sp.mu.Lock()
 		humanQueued := sp.hasQueuedHumanTriggerLocked()
 		sp.mu.Unlock()
@@ -828,6 +820,63 @@ func (sp *Super) hasQueuedHumanTriggerLocked() bool {
 	return false
 }
 
+// atHardAutoCompactRedLine reports whether context usage has reached or crossed
+// the safe handover ceiling below a declared AutoCompactWindow. Above this hard
+// red line, automatic handover preempts even queued human messages so vendor
+// in-turn auto-compaction cannot silently drop conversation memory.
+func atHardAutoCompactRedLine(u ctxUsage) bool {
+	if u.Used <= 0 || u.AutoCompactWindow <= 0 {
+		return false
+	}
+	safe := safeAutoCompactTokens(u.AutoCompactWindow)
+	return safe > 0 && u.Used >= safe
+}
+
+// refreshRouterUsage samples the live router's context usage from its
+// transcript, updates baseline and SSE state, and returns (usage, kind, sess).
+func (sp *Super) refreshRouterUsage(ctx context.Context, a liveAgent, now time.Time) (ctxUsage, string, string) {
+	if sp == nil || sp.s == nil {
+		return ctxUsage{}, "", ""
+	}
+	kind := normalizeRouterLiveKind(a.Kind)
+	win := sp.resolveRouterWindow(ctx, a, now)
+	u, sess := sp.routerContextUsageWithSpec(a, win)
+	endedSess := sess != "" && sp.isEndedRouterSession(kind, sess)
+	sp.mu.Lock()
+	sp.observeRouterBaselineLocked(sess, a.Pane, u.Used, endedSess)
+	usageChanged := sp.routerUsage != u
+	sp.routerUsage = u
+	if usageChanged {
+		sp.broadcastSSELocked()
+	}
+	sp.mu.Unlock()
+	return u, kind, sess
+}
+
+// shouldDeferForHandoverLocked reports whether an idle router has crossed its
+// automatic size-rotation threshold so queued deliveries stay in SQLite for
+// checkHandoverAt on the same tick. When deferHuman is true, usage has reached
+// the hard AutoCompactWindow red line so even human messages defer to handover.
+// Caller holds sp.mu.
+func (sp *Super) shouldDeferForHandoverLocked(now time.Time) (deferBg, deferHuman bool) {
+	if sp == nil || sp.st == nil {
+		return false, false
+	}
+	if sp.st.Settings.Paused || sp.isHubUpdatingLocked() || sp.handoverBusyLocked() || sp.dream != nil ||
+		!sp.routerAskedAt.IsZero() || len(sp.routerPendingAck) > 0 || sp.routerLaunching || sp.routerRetrying ||
+		sp.routerNudgeInFlight != nil {
+		return false, false
+	}
+	if !sp.routerLaunchAt.IsZero() && now.Sub(sp.routerLaunchAt) < 5*time.Minute {
+		return false, false
+	}
+	ok, _ := shouldRotateForSizeWithCap(sp.routerUsage, sp.rotateAtLocked(), sp.rotateMaxTokensLocked())
+	if !ok {
+		return false, false
+	}
+	return true, atHardAutoCompactRedLine(sp.routerUsage)
+}
+
 // shouldDeferBackgroundForHandover reports whether an idle router has already
 // crossed its automatic size-rotation threshold so non-human background events
 // stay queued for checkHandoverAt on the same tick instead of starting another
@@ -838,16 +887,25 @@ func (sp *Super) shouldDeferBackgroundForHandover(now time.Time) bool {
 	}
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
-	if sp.st.Settings.Paused || sp.isHubUpdatingLocked() || sp.handoverBusyLocked() || sp.dream != nil ||
-		!sp.routerAskedAt.IsZero() || len(sp.routerPendingAck) > 0 || sp.routerLaunching || sp.routerRetrying ||
-		sp.routerNudgeInFlight != nil {
+	deferBg, _ := sp.shouldDeferForHandoverLocked(now)
+	return deferBg
+}
+
+// shouldDeferDeliveryForHandover reports whether an idle router should defer
+// the current queued batch for checkHandoverAt on the same tick. Background-only
+// batches defer whenever automatic rotation is due; batches containing human
+// messages defer only when usage has reached the hard AutoCompactWindow red line.
+func (sp *Super) shouldDeferDeliveryForHandover(hasHuman bool, now time.Time) bool {
+	if sp == nil || sp.st == nil {
 		return false
 	}
-	if !sp.routerLaunchAt.IsZero() && now.Sub(sp.routerLaunchAt) < 5*time.Minute {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	deferBg, deferHuman := sp.shouldDeferForHandoverLocked(now)
+	if !deferBg {
 		return false
 	}
-	ok, _ := shouldRotateForSizeWithCap(sp.routerUsage, sp.rotateAtLocked(), sp.rotateMaxTokensLocked())
-	return ok
+	return !hasHuman || deferHuman
 }
 
 func (sp *Super) queuedTriggerEntryIDsLocked() map[string]bool {

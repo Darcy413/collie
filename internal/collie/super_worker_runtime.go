@@ -77,17 +77,231 @@ type pendingWorkerDelivery struct {
 }
 
 const (
-	defaultWorkerAckDelay       = 5 * time.Second
-	defaultWorkerAckEmptyGrace  = 14 * time.Second
-	defaultWorkerFlushGrace     = 350 * time.Millisecond
-	defaultBypassBlockedGrace   = 28 * time.Second
-	defaultPostReportCloseGrace = 12 * time.Second
+	defaultWorkerAckDelay             = 5 * time.Second
+	defaultWorkerAckEmptyGrace        = 14 * time.Second
+	defaultWorkerFlushGrace           = 350 * time.Millisecond
+	defaultBypassBlockedGrace         = 28 * time.Second
+	defaultPostReportCloseGrace       = 12 * time.Second
+	defaultWorkerBridgeStaleThreshold = 30 * time.Second
+	defaultWorkerBridgeEscCooldown    = 30 * time.Second
 
 	postReportToolSkewMs      = 1500
 	postReportReportLookback  = 5000
 	postReportLongToolMs      = 5000
 	workerTurnSummaryMaxRunes = 16000
 )
+
+func (sp *Super) workerBridgeIdleThreshold() time.Duration {
+	if sp != nil && sp.workerBridgeStaleThreshold > 0 {
+		return sp.workerBridgeStaleThreshold
+	}
+	return defaultWorkerBridgeStaleThreshold
+}
+
+func (sp *Super) workerBridgeEscCooldownDuration() time.Duration {
+	if sp != nil && sp.workerBridgeEscCooldown > 0 {
+		return sp.workerBridgeEscCooldown
+	}
+	return defaultWorkerBridgeEscCooldown
+}
+
+// isBridgeOrACPWorkerKind strictly identifies workers managed by Collie's
+// supervised bridge (`collie _bridge <kind>`, including Pi/ACP/Doubao/Cursor/OMP)
+// or a local standalone ACP plugin. Native TUI engines (claude, codex, agy,
+// shell, TUI plugins, unknown kinds) return false so idle-Esc self-heal never
+// interrupts a live TUI shell command.
+func isBridgeOrACPWorkerKind(s *Server, kind string) bool {
+	k := normalizeRouterLiveKind(strings.ToLower(strings.TrimSpace(kind)))
+	if k == "" {
+		return false
+	}
+	if isBridgeKind(k) && k != windowsCodexKind {
+		return true
+	}
+	if s != nil {
+		if p := s.localStandalonePlugin(k); p != nil {
+			return p.Protocol == "acp"
+		}
+	}
+	return false
+}
+
+// screenBottomHasCleanBridgePrompt reports whether the pane shows an idle
+// screen (no approval dialog, no active working cue, no background footer, no
+// bare shell prompt) ending in a clean standalone `❯` bridge prompt line.
+func screenBottomHasCleanBridgePrompt(screen string) bool {
+	if !screenLooksIdle(screen) {
+		return false
+	}
+	bottom := bottomNonEmptyLines(screen, 1)
+	return len(bottom) == 1 && strings.TrimSpace(bottom[0]) == "❯"
+}
+
+// workerTranscriptMsgsSettled reports whether parsed local transcript messages
+// prove the worker's latest turn has reached a terminal assistant/error reply
+// with no running tool calls or unanswered asks remaining.
+func workerTranscriptMsgsSettled(msgs []*Message, base workerTurnBaseline) bool {
+	if len(msgs) == 0 {
+		return false
+	}
+	lastUserIdx := -1
+	for i := len(msgs) - 1; i >= 0; i-- {
+		if msgs[i] != nil && (msgs[i].Kind == "user" || msgs[i].Kind == "retry") {
+			lastUserIdx = i
+			break
+		}
+	}
+	if lastUserIdx < 0 || len(msgs)-1 <= lastUserIdx {
+		return false
+	}
+	for _, m := range msgs[lastUserIdx+1:] {
+		if m == nil {
+			continue
+		}
+		if m.Kind == "tool" && strings.EqualFold(strings.TrimSpace(m.Status), "running") {
+			return false
+		}
+		if m.Kind == "ask" && strings.TrimSpace(m.Output) == "" {
+			return false
+		}
+	}
+	last := msgs[len(msgs)-1]
+	if last == nil || last.Kind != "assistant" || last.Phase == "interim" {
+		return false
+	}
+	if st := strings.ToLower(strings.TrimSpace(last.Status)); st == "running" {
+		return false
+	}
+	if strings.TrimSpace(last.Text) == "" {
+		return false
+	}
+	if base.active() {
+		_, _, _, ok := selectAssistantAfterBaseline(msgs, base)
+		return ok
+	}
+	return true
+}
+
+func (sp *Super) workerLocalTranscriptSettled(w *Worker, sess, paneID string, base workerTurnBaseline) bool {
+	if sp == nil || sp.s == nil || w == nil || workerMachineID(w) != "" || !isHubLocalPane(paneID) {
+		return false
+	}
+	txKind := sp.s.resolveTranscriptKind(w.Kind)
+	localPane, _ := split(paneID)
+	var txPath, txFormat string
+	if sess != "" {
+		txPath, txFormat = sp.s.findTranscript(txKind, "id", sess, localPane, w.Cwd)
+	}
+	if txPath == "" && localPane != "" {
+		txPath, txFormat = sp.s.findTranscript(txKind, "", "", localPane, w.Cwd)
+	}
+	if txPath == "" {
+		return false
+	}
+	tr := newTranscript(txPath, txFormat)
+	tr.openTail()
+	return workerTranscriptMsgsSettled(tr.view(), base)
+}
+
+// maybeSelfHealBridgeStaleWorking recovers bridge/ACP/Pi workers whose herdr
+// pane stays stuck on "working" after the bridge already finished its turn:
+// when herdr reports "working" past threshold while the pane sits statically
+// at a clean bottom `❯` prompt AND the local transcript confirms the turn
+// settled, send Esc so the idle bridge re-reports "idle" to herdr.
+func (sp *Super) maybeSelfHealBridgeStaleWorking(ctx context.Context, obs workerObservation, w *Worker, a liveAgent, screen, screenHash string, now time.Time) bool {
+	if sp == nil || sp.s == nil || sp.s.herdr == nil || w == nil {
+		return false
+	}
+	kind := firstNonEmpty(a.Kind, w.Kind)
+	if a.Status != workerStatusWorking || a.Pane == "" || !isHubLocalPane(a.Pane) || workerMachineID(w) != "" {
+		return false
+	}
+	if !isBridgeOrACPWorkerKind(sp.s, kind) {
+		return false
+	}
+	if !screenBottomHasCleanBridgePrompt(screen) {
+		sp.mu.Lock()
+		delete(sp.workerBridgeIdleProbe, w.Name)
+		sp.mu.Unlock()
+		return false
+	}
+
+	threshold := sp.workerBridgeIdleThreshold()
+	cooldown := sp.workerBridgeEscCooldownDuration()
+
+	sp.mu.Lock()
+	cur := sp.observedWorkerLocked(obs)
+	if cur == nil || cur.Status != workerStatusWorking || sp.st.Settings.Paused {
+		sp.mu.Unlock()
+		return false
+	}
+	if _, pendingAck := sp.workerPendingAck[w.Name]; pendingAck {
+		sp.mu.Unlock()
+		return false
+	}
+	if sp.workerBridgeIdleProbe == nil {
+		sp.workerBridgeIdleProbe = map[string]workerBridgeIdleState{}
+	}
+	probe := sp.workerBridgeIdleProbe[w.Name]
+	if probe.paneID != a.Pane || probe.hash != screenHash {
+		lastEsc := time.Time{}
+		if probe.paneID == a.Pane {
+			lastEsc = probe.lastEscAt
+		}
+		sp.workerBridgeIdleProbe[w.Name] = workerBridgeIdleState{
+			paneID:    a.Pane,
+			hash:      screenHash,
+			since:     now,
+			lastEscAt: lastEsc,
+		}
+		sp.mu.Unlock()
+		return false
+	}
+	if now.Sub(probe.since) < threshold {
+		sp.mu.Unlock()
+		return false
+	}
+	if !probe.lastEscAt.IsZero() && now.Sub(probe.lastEscAt) < cooldown {
+		sp.mu.Unlock()
+		return false
+	}
+	base := sp.workerBaseline[w.Name]
+	sess := firstNonEmpty(cur.Session, a.Session)
+	snap := *cloneWorker(cur)
+	sp.mu.Unlock()
+
+	if !sp.workerLocalTranscriptSettled(&snap, sess, a.Pane, base) {
+		return false
+	}
+
+	sp.mu.Lock()
+	cur = sp.observedWorkerLocked(obs)
+	if cur == nil || cur.Status != workerStatusWorking || sp.st.Settings.Paused {
+		sp.mu.Unlock()
+		return false
+	}
+	if _, pendingAck := sp.workerPendingAck[w.Name]; pendingAck {
+		sp.mu.Unlock()
+		return false
+	}
+	probe = sp.workerBridgeIdleProbe[w.Name]
+	if probe.paneID != a.Pane || probe.hash != screenHash || now.Sub(probe.since) < threshold ||
+		(!probe.lastEscAt.IsZero() && now.Sub(probe.lastEscAt) < cooldown) {
+		sp.mu.Unlock()
+		return false
+	}
+	probe.lastEscAt = now
+	sp.workerBridgeIdleProbe[w.Name] = probe
+	sp.mu.Unlock()
+
+	if err := sp.s.herdr.Call(ctx, "pane.send_keys", map[string]any{"pane_id": a.Pane, "keys": []string{"esc"}}, nil); err != nil {
+		log.Printf("worker %s: stale working self-heal Esc failed on %s: %v", w.Name, a.Pane, err)
+		return false
+	}
+	log.Printf("worker %s: stale working self-heal on %s (%s): sent Esc to trigger idle re-report (static=%s)",
+		w.Name, a.Pane, kind, now.Sub(probe.since).Round(time.Second))
+	return true
+}
 
 // clipWorkerTurnSummary preserves up to workerTurnSummaryMaxRunes runes of a
 // worker's final assistant reply verbatim so router deliveries (inline up to

@@ -44,13 +44,14 @@ type Trigger struct {
 }
 
 const (
-	triggerMetaKind       = "kind"
-	triggerMetaSummary    = "summary"
-	triggerMetaSubject    = "subject"
-	triggerMetaChannelTag = "channel_tag"
-	triggerMetaWorkerID   = "worker_id"
-	triggerMetaQuoteWho   = "quote_who"
-	triggerMetaQuoteText  = "quote_text"
+	triggerMetaKind         = "kind"
+	triggerMetaSummary      = "summary"
+	triggerMetaSubject      = "subject"
+	triggerMetaChannelTag   = "channel_tag"
+	triggerMetaWorkerID     = "worker_id"
+	triggerMetaQuoteWho     = "quote_who"
+	triggerMetaQuoteText    = "quote_text"
+	triggerMetaOneShotState = "oneshot_state"
 )
 
 type Thread struct {

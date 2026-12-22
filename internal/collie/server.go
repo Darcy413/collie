@@ -401,7 +401,7 @@ func (s *Server) resolveTranscriptKind(kind string) string {
 	return kind
 }
 
-var nameRe = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
+var nameRe = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
 
 func (s *Server) Routes() http.Handler {
 	mux := http.NewServeMux()
@@ -1272,6 +1272,7 @@ func (s *Server) launchAgent(w http.ResponseWriter, r *http.Request) {
 		Args   []string `json:"args"`
 		Model  string   `json:"model"`  // "" = the agent's own default
 		Effort string   `json:"effort"` // likewise
+		Bypass bool     `json:"bypass"` // default false for legacy nodes / manual Web launches
 	}
 	if !decode(w, r, &body) {
 		return
@@ -1293,7 +1294,7 @@ func (s *Server) launchAgent(w http.ResponseWriter, r *http.Request) {
 		body.Name = s.freeName(r.Context(), kind)
 	}
 	if !nameRe.MatchString(body.Name) || (body.Name == routerName && !s.node) {
-		writeJSON(w, 400, map[string]any{"error": "name must be lowercase letters, digits, - or _ (max 32), starting with a letter; 'collie' is reserved"})
+		writeJSON(w, 400, map[string]any{"error": "name must be lowercase letters, digits, - or _ (max 64), starting with a letter; 'collie' is reserved"})
 		return
 	}
 	cwd := s.expand(body.Cwd)
@@ -1319,10 +1320,11 @@ func (s *Server) launchAgent(w http.ResponseWriter, r *http.Request) {
 		if !(plugin.Protocol == "acp" && body.Model == "" && effort == "" && contains(body.Args, "--resume")) {
 			mArgs = modelArgsForPlugin(plugin, body.Model, effort)
 		}
-		args := append(mArgs, body.Args...)
+		mArgs = withBypassPlugin(mArgs, plugin, !body.Bypass)
+		args := append(slices.Clone(body.Args), mArgs...)
 		if plugin.Protocol == "tui" {
 			if err = s.agentMissing("", kind); err == nil {
-				ov := applyTUIPluginEnv(plugin.toLaunchOverride(), plugin, body.Model, effort, false)
+				ov := applyTUIPluginEnv(plugin.toLaunchOverride(), plugin, body.Model, effort, body.Bypass)
 				paneID, wsID, err = s.startCustomCommandAgentWithPrompt(ctx, "", kind, ov, body.Name, cwd, label, args, initialPrompt)
 			}
 		} else {

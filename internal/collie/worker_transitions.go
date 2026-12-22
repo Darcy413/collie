@@ -187,6 +187,7 @@ func (sp *Super) transitionWorkerSettledLocked(w *Worker, status string, now tim
 		return false
 	}
 	delete(sp.workerWatchdog, w.Name)
+	delete(sp.workerBridgeIdleProbe, w.Name)
 	if status == workerStatusWaiting {
 		sp.markWorkerPostReportWorkLocked(w.Name)
 		delete(sp.lastScreen, w.Name)
@@ -244,6 +245,7 @@ func (sp *Super) transitionWorkerPromptLocked(w *Worker, reason string, now time
 	if reason == workerTransitionPromptDelivered {
 		delete(sp.workerWatchdog, w.Name)
 		delete(sp.lastScreen, w.Name)
+		delete(sp.workerBridgeIdleProbe, w.Name)
 	}
 	return true
 }

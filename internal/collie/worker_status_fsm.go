@@ -286,6 +286,7 @@ func (sp *Super) clearWorkerEndedRuntimeLocked(name string) {
 	delete(sp.lastScreen, name)
 	delete(sp.workerReportState, name)
 	delete(sp.workerStaleWorking, name)
+	delete(sp.workerBridgeIdleProbe, name)
 	delete(sp.authWallPending, name)
 }
 

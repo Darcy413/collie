@@ -232,10 +232,21 @@ type AgentPluginView struct {
 	DefaultModel      string   `json:"default_model,omitempty"`
 	DefaultEffort     string   `json:"default_effort,omitempty"`
 	Efforts           []string `json:"efforts,omitempty"`
+	SupportsEffort    *bool    `json:"supports_effort,omitempty"`
 	HasDynamicModels  bool     `json:"has_dynamic_models,omitempty"`
 	ModelCount        int      `json:"model_count,omitempty"`
 	EnvKeys           []string `json:"env_keys,omitempty"`
 	SourceFile        string   `json:"source_file,omitempty"`
+}
+
+func (v *AgentPluginView) supportsEffort() bool {
+	if v == nil {
+		return false
+	}
+	if v.SupportsEffort != nil {
+		return *v.SupportsEffort
+	}
+	return len(v.Efforts) > 0
 }
 
 // ---------------------------------------------------------------- validation
@@ -1416,6 +1427,7 @@ func (s *Server) pluginView(spec *AgentPluginSpec) AgentPluginView {
 		}
 		sort.Strings(envKeys)
 	}
+	supportsEffort := spec.supportsEffort()
 	return AgentPluginView{
 		ID:                spec.ID,
 		Label:             spec.Label,
@@ -1435,6 +1447,7 @@ func (s *Server) pluginView(spec *AgentPluginSpec) AgentPluginView {
 		DefaultModel:      spec.DefaultModel,
 		DefaultEffort:     spec.DefaultEffort,
 		Efforts:           slices.Clone(spec.Efforts),
+		SupportsEffort:    &supportsEffort,
 		HasDynamicModels:  len(spec.ModelsCommand) > 0,
 		ModelCount:        len(spec.Models),
 		EnvKeys:           envKeys,
@@ -1496,7 +1509,7 @@ func (s *Server) remoteAgentPlugins(ctx context.Context, machine string) ([]Agen
 
 // launchRemoteNodeAgent calls POST /api/agents on a remote node via yamux so a
 // remote TUI plugin executes with that node's local ~/.collie/agents/*.json env.
-func (s *Server) launchRemoteNodeAgent(ctx context.Context, machine, kind, name, cwd, label string, args []string, model, effort string) (paneID, wsID string, err error) {
+func (s *Server) launchRemoteNodeAgent(ctx context.Context, machine, kind, name, cwd, label string, args []string, model, effort string, bypass bool) (paneID, wsID string, err error) {
 	client, err := s.herdr.Client(machine)
 	if err != nil {
 		return "", "", err
@@ -1509,6 +1522,7 @@ func (s *Server) launchRemoteNodeAgent(ctx context.Context, machine, kind, name,
 		"args":   args,
 		"model":  model,
 		"effort": effort,
+		"bypass": bypass,
 	})
 	if err != nil {
 		return "", "", err

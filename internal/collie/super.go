@@ -205,6 +205,10 @@ type workerRuntime struct {
 	workerPendingAck           map[string]pendingWorkerDelivery  // worker → post-delivery consumption verification state
 	workerReportState          map[string]workerReportTrack      // worker → post-report activity tracker for automatic mid-turn vs closing detection
 	workerStaleWorking         map[string]workerStaleWorkingMark // worker → stale herdr "working" status override after mid-response API error
+	workerBridgeIdleProbe      map[string]workerBridgeIdleState  // bridge/ACP/Pi worker → static clean-prompt observation while herdr reports "working"
+	workerBridgeStaleThreshold time.Duration                     // optional test override for bridge/ACP/Pi worker stale-working self-heal threshold
+	workerBridgeEscCooldown    time.Duration                     // optional test override for bridge/ACP/Pi worker Esc self-heal cooldown
+	workerSendResuming         map[string]bool                   // worker → in-flight superSend transparent auto-resume guard
 	workerSpawnCancels         map[string]workerSpawnHandle      // worker → in-flight SpawnWithTopic cancellation handle
 	workerStartupWarned        map[string]time.Time              // worker → when startup watchdog warning was emitted (dedup)
 	workerStartupSoftTimeout   time.Duration                     // optional test override for startup watchdog soft threshold
@@ -422,6 +426,13 @@ type workerBlockedActivity struct {
 	revision     uint64
 	hash         string
 	lastActiveAt time.Time
+}
+
+type workerBridgeIdleState struct {
+	paneID    string
+	hash      string
+	since     time.Time
+	lastEscAt time.Time
 }
 
 // workerReportTrack records a worker's latest `collie report` within its active

@@ -197,10 +197,33 @@ func (s *Server) superSend(w http.ResponseWriter, r *http.Request) {
 	sp := s.sup
 	sp.mu.Lock()
 	wk := sp.st.Workers[body.To]
-	if wk == nil || sp.isQuarantinedWorkerLocked(wk) ||
-		((wk.Ended || wk.Stopped) && sp.workerStopLocked(wk) == nil) {
+	if wk == nil || sp.isQuarantinedWorkerLocked(wk) {
 		sp.mu.Unlock()
 		writeJSON(w, 404, map[string]any{"error": "no running worker named " + body.To})
+		return
+	}
+	if (wk.Ended || wk.Stopped) && sp.workerStopLocked(wk) == nil {
+		if sp.workerSendResuming[wk.Name] {
+			sp.mu.Unlock()
+			writeJSON(w, http.StatusConflict, map[string]any{"error": "worker is resuming, retry send"})
+			return
+		}
+		sess := strings.TrimSpace(wk.Session)
+		canAutoResume := !wk.Hibernating && sess != "" &&
+			wk.Status != workerStatusFailed && wk.Status != workerStatusError &&
+			sp.s != nil && sp.s.herdr != nil
+		if !canAutoResume {
+			sp.mu.Unlock()
+			writeJSON(w, 404, map[string]any{"error": "no running worker named " + body.To})
+			return
+		}
+		if sp.workerSendResuming == nil {
+			sp.workerSendResuming = map[string]bool{}
+		}
+		sp.workerSendResuming[wk.Name] = true
+		old := *cloneWorker(wk)
+		sp.mu.Unlock()
+		s.superSendResumeHibernated(w, &old, sess, body.Text, body.Thread)
 		return
 	}
 	var live liveAgent
@@ -261,6 +284,98 @@ func (s *Server) superSend(w http.ResponseWriter, r *http.Request) {
 	sp.mu.Unlock()
 	result["trigger"], result["status"], result["queued"] = t.ID, "queued", queued+1
 	writeJSON(w, 202, result)
+}
+
+func (s *Server) superSendResumeHibernated(w http.ResponseWriter, old *Worker, session, text, reqThread string) {
+	sp := s.sup
+	var releaseOnce sync.Once
+	releaseResuming := func() {
+		releaseOnce.Do(func() {
+			sp.mu.Lock()
+			delete(sp.workerSendResuming, old.Name)
+			sp.mu.Unlock()
+		})
+	}
+	defer releaseResuming()
+
+	thread := orStr(strings.TrimSpace(reqThread), old.Thread)
+	if thread == "" {
+		thread = mainThread
+	}
+	model, effort := old.Model, old.Effort
+	if model == "" && effort == "" && old.Run != nil {
+		model, effort = old.Run[0], old.Run[1]
+	}
+	by := normalizeWorkerCreatedBy(old.CreatedBy)
+	if by == "" {
+		by = routerName
+	}
+	sub := thread != mainThread
+	wk, started, err := sp.spawnWithOptions(
+		old.Kind, old.Cwd, text, thread, old.Name, old.Label, by, old.Machine,
+		model, effort, sub, session, old.OriginEntry, cleanTopic(old.Topic),
+		spawnOpts{oneShot: old.OneShot, requireEndedResume: true, expectedEndedGen: old.generation},
+	)
+	releaseResuming()
+	if err != nil {
+		if errors.Is(err, errWorkerResumeConflict) {
+			writeJSON(w, http.StatusConflict, map[string]any{"error": "worker changed, retry send"})
+			return
+		}
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	status := "starting"
+	select {
+	case err := <-started:
+		if err != nil {
+			var he *HerdrError
+			if errors.As(err, &he) && he.Code == "agent_name_taken" {
+				res := map[string]any{
+					"error": "worker " + wk.Name + " failed to resume: " + err.Error(),
+					"code":  he.Code,
+				}
+				if cands := parseNameTakenCandidates(he.Message, wk.Machine); len(cands) > 0 {
+					res["candidates"] = cands
+				}
+				writeJSON(w, http.StatusConflict, res)
+				return
+			}
+			writeJSON(w, http.StatusBadGateway, map[string]any{"error": "worker " + wk.Name + " failed to resume: " + err.Error()})
+			return
+		}
+		status = "started"
+	case <-time.After(8 * time.Second):
+	}
+	var trigID string
+	sp.mu.Lock()
+	for i := len(sp.st.Triggers) - 1; i >= 0; i-- {
+		t := sp.st.Triggers[i]
+		if t != nil && t.Meta[triggerMetaKind] == workerTriggerBrief && workerIDMatches(wk, t.Meta[triggerMetaWorkerID]) {
+			trigID = t.ID
+			break
+		}
+	}
+	wkMachine := wk.Machine
+	sp.mu.Unlock()
+	if wkMachine == "" {
+		wkMachine = "hub"
+	}
+	res := map[string]any{
+		"worker":        wk.Name,
+		"kind":          wk.Kind,
+		"machine":       wkMachine,
+		"thread":        wk.Thread,
+		"worker_status": status,
+		"status":        "resumed",
+		"resumed":       true,
+		"session":       session,
+		"queued":        1,
+	}
+	if trigID != "" {
+		res["trigger"] = trigID
+	}
+	writeJSON(w, http.StatusAccepted, res)
 }
 
 func (sp *Super) workerSendBusySnapshotLocked(w *Worker, live liveAgent, probeFailed bool, now time.Time) (status string, queued int, seconds int64) {
@@ -599,6 +714,128 @@ func queryBoolTrue(raw string) bool {
 	}
 }
 
+func (s *Server) readWorkerTranscriptFallback(wk *Worker, lines, defaultLines int) (string, int) {
+	if s == nil || wk == nil || workerMachineID(wk) != "" || wk.Kind == "" {
+		return "", 0
+	}
+	sess := strings.TrimSpace(wk.Session)
+	if sess == "" {
+		if ended := s.findEndedForWorker(wk); ended != nil && ended.Session != "" {
+			sess = strings.TrimSpace(ended.Session)
+		}
+	}
+	localPane, _ := split(wk.PaneID)
+	txKind := s.resolveTranscriptKind(wk.Kind)
+	isNative := txKind == "claude" || txKind == "codex" || txKind == "agy" || txKind == windowsCodexKind
+	var txPath, txFormat string
+	if sess != "" {
+		// Avoid claiming a dead pane on native CLIs when reading an ended worker.
+		lookupPane := localPane
+		if isNative {
+			lookupPane = ""
+		}
+		txPath, txFormat = s.findTranscript(txKind, "id", sess, lookupPane, wk.Cwd)
+	} else if localPane != "" && !isNative {
+		// Bridge/ACP kinds resolve by exact per-pane meta without heuristic cwd
+		// guessing; never guess across cwd for ended native CLIs without a session.
+		txPath, txFormat = s.findTranscript(txKind, "", "", localPane, wk.Cwd)
+	}
+	if txPath == "" {
+		return "", 0
+	}
+	tr := newTranscript(txPath, txFormat)
+	tr.openTail()
+	msgs := tr.view()
+	if len(msgs) == 0 {
+		return "", 0
+	}
+	maxLines := lines
+	if maxLines <= 0 {
+		maxLines = defaultLines
+	}
+	if maxLines <= 0 {
+		maxLines = defaultShowScreenLines
+	}
+	text := formatWorkerTranscriptFallback(wk, sess, msgs, maxLines)
+	if text == "" {
+		return "", 0
+	}
+	return text, maxLines
+}
+
+func formatWorkerTranscriptFallback(wk *Worker, sess string, msgs []*Message, maxLines int) string {
+	if wk == nil || len(msgs) == 0 {
+		return ""
+	}
+	if maxLines <= 0 {
+		maxLines = defaultShowScreenLines
+	}
+	var bodyLines []string
+	appendEntry := func(prefix, text string) {
+		text = strings.TrimSpace(strings.ToValidUTF8(text, "\ufffd"))
+		if text == "" {
+			return
+		}
+		parts := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
+		for i, l := range parts {
+			if i == 0 {
+				bodyLines = append(bodyLines, prefix+l)
+			} else {
+				bodyLines = append(bodyLines, "  "+l)
+			}
+		}
+	}
+	for _, m := range msgs {
+		if m == nil {
+			continue
+		}
+		switch m.Kind {
+		case "user":
+			appendEntry("[user] ", clip(oneLine(m.Text), 240))
+		case "assistant":
+			tag := "[assistant] "
+			if m.Error {
+				tag = "[assistant error] "
+			} else if m.Phase == "interim" {
+				tag = "[assistant interim] "
+			}
+			appendEntry(tag, m.Text)
+		case "tool":
+			name := firstNonEmpty(strings.TrimSpace(m.Name), "tool")
+			detail := firstNonEmpty(strings.TrimSpace(m.Summary), clip(oneLine(m.Input), 160))
+			status := ""
+			if m.Error {
+				status = " [error]"
+			}
+			line := name + status
+			if detail != "" {
+				line += ": " + detail
+			}
+			appendEntry("[tool] ", line)
+		case "ask":
+			appendEntry("[ask] ", firstNonEmpty(m.Text, m.Input))
+		}
+	}
+	if len(bodyLines) == 0 {
+		return ""
+	}
+	if len(bodyLines) > maxLines {
+		bodyLines = bodyLines[len(bodyLines)-maxLines:]
+	}
+	body := strings.Join(bodyLines, "\n")
+	const maxWorkerTranscriptFallbackBytes = 128 << 10
+	if len(body) > maxWorkerTranscriptFallbackBytes {
+		cut := len(body) - maxWorkerTranscriptFallbackBytes
+		for cut < len(body) && (body[cut]&0xC0) == 0x80 {
+			cut++
+		}
+		body = "... (truncated)\n" + body[cut:]
+	}
+	header := fmt.Sprintf("[transcript fallback] worker %s has no live terminal pane (status=%s, session=%s)\n",
+		wk.Name, workerDisplayStatusText(wk), orStr(sess, "-"))
+	return header + body + "\n"
+}
+
 func (s *Server) readWorkerScreen(ctx context.Context, name, src string, lines, defaultLines int) (text, usedSrc string, usedLines, errStatus int, errMsg string, readErr error) {
 	sp := s.sup
 	sp.mu.Lock()
@@ -607,12 +844,18 @@ func (s *Server) readWorkerScreen(ctx context.Context, name, src string, lines, 
 		sp.mu.Unlock()
 		return "", "", 0, http.StatusNotFound, "unknown worker " + name, nil
 	}
+	wkCopy := *cloneWorker(wk)
 	ended := wk.Ended || wk.Stopped || wk.Hibernating
 	paneID := wk.PaneID
 	status := wk.Status
 	sp.mu.Unlock()
 
 	if ended || paneID == "" {
+		if status == workerStatusDone || status == workerStatusGone || (wkCopy.Ended && status == workerStatusIdle) {
+			if fbText, fbLines := s.readWorkerTranscriptFallback(&wkCopy, lines, defaultLines); fbText != "" {
+				return fbText, "transcript", fbLines, 0, "", nil
+			}
+		}
 		return "", "", 0, http.StatusConflict, fmt.Sprintf("worker %s has no live terminal pane (status=%s)", name, status), nil
 	}
 	if s.herdr == nil {

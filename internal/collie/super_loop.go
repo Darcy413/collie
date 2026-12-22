@@ -866,6 +866,12 @@ func (sp *Super) tickRouter(parent context.Context) bool {
 	}
 	routerStale := sp.detectRouterStaleWorking(ctx, live, now)
 	if !sp.verifyRouterPendingAck(ctx, live, routerStale, now) {
+		if a, ok := live[routerName]; ok && routerAtIdleBoundary(a.Status, routerStale) {
+			sp.routerSettled(ctx, a.Pane)
+			if len(plan.deliveries[routerName]) > 0 && !sp.handingOver() && !sp.dreaming() && !sp.isHubUpdating() {
+				sp.refreshRouterUsage(ctx, a, now)
+			}
+		}
 		sp.dispatchRouterTick(parent, ctx, live, plan.deliveries[routerName], routerStale, now)
 	}
 	sp.finalizeRouterTick(ctx, live, &plan, routerStale, now)
@@ -1146,6 +1152,7 @@ func (sp *Super) noteWorkerEnteredWorkingLocked(name string, now time.Time) {
 	delete(sp.workerPendingAck, name)
 	delete(sp.workerWatchdog, name)
 	delete(sp.lastScreen, name)
+	delete(sp.workerBridgeIdleProbe, name)
 	sp.markWorkerPostReportWorkLocked(name)
 }
 
@@ -1290,6 +1297,7 @@ func (sp *Super) reconcileWorkerTickLocked(w *Worker, live, liveByPane map[strin
 	delete(sp.noAgent, w.Name)
 	if a.Status != "working" {
 		delete(sp.workerStaleWorking, w.Name)
+		delete(sp.workerBridgeIdleProbe, w.Name)
 	}
 	session := ""
 	if a.Session != "" && a.Session != w.Session && !sp.sessionOwnedByOtherWorkerLocked(wMachine, w.Kind, a.Session, w.Name) {
@@ -1858,7 +1866,7 @@ func (sp *Super) dispatchRouterTick(parent, ctx context.Context, live map[string
 	sp.mu.Lock()
 	retrying := sp.routerRetrying || sp.routerNudgeGraceActiveLocked()
 	sp.mu.Unlock()
-	busy := (a.Status == "working" || retrying) && !stale
+	busy := (a.Status == "working" && !stale) || retrying
 	if busy {
 		list = fromHuman(list)
 		if len(list) == 0 {
@@ -1871,7 +1879,7 @@ func (sp *Super) dispatchRouterTick(parent, ctx context.Context, live map[string
 		sp.mu.Unlock()
 		return
 	}
-	if !busy && len(fromHuman(list)) == 0 && sp.shouldDeferBackgroundForHandover(now) {
+	if !busy && sp.shouldDeferDeliveryForHandover(len(fromHuman(list)) > 0, now) {
 		return
 	}
 	if !busy && sp.maybeRotateIdleColdRouter(ctx, live, stale, now) {

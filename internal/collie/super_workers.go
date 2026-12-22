@@ -138,8 +138,27 @@ func (sp *Super) Spawn(kind, cwd, task, thread, name, label, by, machine, model,
 	return sp.SpawnWithTopic(kind, cwd, task, thread, name, label, by, machine, model, effort, subscribe, resume, explicitOrigin, "")
 }
 
+var errWorkerResumeConflict = errors.New("worker state changed during resume")
+
 type spawnOpts struct {
-	oneShot bool
+	oneShot            bool
+	requireEndedResume bool
+	expectedEndedGen   uint64
+}
+
+func (sp *Super) verifyEndedResumeTargetLocked(name string, opts spawnOpts) error {
+	if !opts.requireEndedResume {
+		return nil
+	}
+	w := sp.st.Workers[name]
+	if w == nil || !(w.Ended || w.Stopped) || w.Hibernating || sp.workerStopLocked(w) != nil ||
+		w.Status == workerStatusFailed || w.Status == workerStatusError || strings.TrimSpace(w.Session) == "" {
+		return errWorkerResumeConflict
+	}
+	if opts.expectedEndedGen != 0 && w.generation != opts.expectedEndedGen {
+		return errWorkerResumeConflict
+	}
+	return nil
 }
 
 func (sp *Super) SpawnWithTopic(kind, cwd, task, thread, name, label, by, machine, model, effort string, subscribe bool, resume, explicitOrigin, explicitTopic string) (*Worker, <-chan error, error) {
@@ -487,6 +506,10 @@ func (sp *Super) spawnWithOptions(kind, cwd, task, thread, name, label, by, mach
 		sp.mu.Unlock()
 		return nil, nil, fmt.Errorf("invalid worker name %q", name)
 	}
+	if err := sp.verifyEndedResumeTargetLocked(name, opts); err != nil {
+		sp.mu.Unlock()
+		return nil, nil, err
+	}
 	if w := sp.st.Workers[name]; w != nil && (!w.Ended || w.Hibernating) {
 		sp.mu.Unlock()
 		return nil, nil, fmt.Errorf("worker %s already exists", name)
@@ -511,6 +534,10 @@ func (sp *Super) spawnWithOptions(kind, cwd, task, thread, name, label, by, mach
 		resolved, created, fbNote, handled := sp.s.ensureRemoteDir(rctx, m.ID, dir)
 		rcancel()
 		sp.mu.Lock()
+		if err := sp.verifyEndedResumeTargetLocked(name, opts); err != nil {
+			sp.mu.Unlock()
+			return nil, nil, err
+		}
 		if w := sp.st.Workers[name]; w != nil && (!w.Ended || w.Hibernating) {
 			sp.mu.Unlock()
 			return nil, nil, fmt.Errorf("worker %s already exists", name)
@@ -620,7 +647,7 @@ func (sp *Super) spawnWithOptions(kind, cwd, task, thread, name, label, by, mach
 			effort = ""
 		}
 	} else if remotePlugin != nil {
-		if len(remotePlugin.Efforts) == 0 {
+		if !remotePlugin.supportsEffort() {
 			effort = ""
 		}
 	} else {
@@ -748,7 +775,7 @@ func (sp *Super) spawnWithOptions(kind, cwd, task, thread, name, label, by, mach
 				if strings.EqualFold(strings.TrimSpace(remotePlugin.DetectAs), "codex") {
 					rargs = withCodexNoUpdateCheck(rargs)
 				}
-				p, wsID, e := sp.s.launchRemoteNodeAgent(ctx, m.ID, canon, name, launchDir, name, rargs, model, effort)
+				p, wsID, e := sp.s.launchRemoteNodeAgent(ctx, m.ID, canon, name, launchDir, name, rargs, model, effort, !ask)
 				if p != "" {
 					sp.s.markCustomCommandPane(p)
 				}
@@ -1190,11 +1217,17 @@ func (sp *Super) reportWorkerWithOpts(name, pane, text string, done bool) error 
 	if !sp.recordWorkerReportLocked(w, text, now) {
 		return fmt.Errorf("worker %s changed before report", name)
 	}
-	sp.ingestWorkerEventLocked(w, workerTriggerReport, fmt.Sprintf("report from %s:\n%s", name, text),
+	tr := sp.ingestWorkerEventLocked(w, workerTriggerReport, fmt.Sprintf("report from %s:\n%s", name, text),
 		text, name+" 回报："+clip(text, 160), "done")
 	if isBlockedWorkerReport(text) {
 		sp.cancelWorkerOneShotRetireLocked(w.Name)
 	} else if w.OneShot || done {
+		if tr != nil && !w.Keep {
+			if tr.Meta == nil {
+				tr.Meta = map[string]string{}
+			}
+			tr.Meta[triggerMetaOneShotState] = "auto-hibernating"
+		}
 		if done {
 			if rt, ok := sp.workerReportState[w.Name]; ok && rt.reportAt.Equal(now) {
 				rt.oneShotDone = true

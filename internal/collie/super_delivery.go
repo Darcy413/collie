@@ -939,6 +939,9 @@ func formatDeliverPromptWithMode(target string, fresh bool, sessionPreamble stri
 		if t.Action == "candidate" {
 			b.WriteString(" · candidate")
 		}
+		if tag := formatTriggerOneShotTag(t); tag != "" {
+			fmt.Fprintf(&b, " · %s", tag)
+		}
 		fmt.Fprintf(&b, " · %s\n", t.At.Format("15:04"))
 		if tok := strings.TrimSpace(t.ApprovalToken); tok != "" {
 			fmt.Fprintf(&b, "  [approval_token: %s — valid for one confirmed external send via --confirm=%s or --approval-token %s]\n", tok, tok, tok)
@@ -951,6 +954,62 @@ func formatDeliverPromptWithMode(target string, fresh bool, sessionPreamble stri
 		b.WriteString("\n")
 	}
 	return b.String()
+}
+
+func isBlockedWorkerReportTrigger(t *Trigger) bool {
+	if t == nil {
+		return false
+	}
+	if summary := strings.TrimSpace(t.Meta[triggerMetaSummary]); summary != "" && isBlockedWorkerReport(summary) {
+		return true
+	}
+	body := strings.TrimSpace(t.Text)
+	if strings.HasPrefix(body, "report from ") {
+		if idx := strings.IndexByte(body, '\n'); idx >= 0 {
+			body = body[idx+1:]
+		}
+	}
+	return isBlockedWorkerReport(body)
+}
+
+func formatTriggerOneShotTag(t *Trigger) string {
+	if t == nil || t.Source != "worker" || isBlockedWorkerReportTrigger(t) {
+		return ""
+	}
+	switch strings.TrimSpace(t.Meta[triggerMetaOneShotState]) {
+	case "auto-hibernating":
+		return "oneshot(auto-hibernating)"
+	case "hibernated":
+		return "oneshot(hibernated)"
+	default:
+		return ""
+	}
+}
+
+func (sp *Super) resolveRouterReportOneShotStateLocked(t *Trigger) string {
+	if sp == nil || t == nil || t.Source != "worker" || isBlockedWorkerReportTrigger(t) {
+		return ""
+	}
+	isReport := t.Meta[triggerMetaKind] == workerTriggerReport || strings.HasPrefix(strings.TrimSpace(t.Text), "report from ")
+	if !isReport {
+		return ""
+	}
+	w := sp.workerForTriggerLocked(t)
+	cur := strings.TrimSpace(t.Meta[triggerMetaOneShotState])
+	isOneShot := cur != "" || (w != nil && w.OneShot && !w.Keep)
+	if !isOneShot {
+		return ""
+	}
+	if w == nil {
+		return cur
+	}
+	if w.Stopped || w.Keep || w.Status == workerStatusBlocked || w.Status == workerStatusError || w.Status == workerStatusFailed {
+		return ""
+	}
+	if w.Ended && !w.Hibernating {
+		return "hibernated"
+	}
+	return "auto-hibernating"
 }
 
 // isWorkerInitialBrief reports whether a worker-directed trigger is the
@@ -1280,6 +1339,16 @@ func (sp *Super) deliverToSnapshot(ctx context.Context, target string, list []*T
 				if tp := sp.workerTopicForTriggerLocked(&cp); tp != "" {
 					cp.Topic = tp
 				}
+			}
+			if osState := sp.resolveRouterReportOneShotStateLocked(&cp); osState != "" {
+				cp.Meta = cloneStringMap(cp.Meta)
+				if cp.Meta == nil {
+					cp.Meta = map[string]string{}
+				}
+				cp.Meta[triggerMetaOneShotState] = osState
+			} else if cp.Meta != nil && cp.Meta[triggerMetaOneShotState] != "" {
+				cp.Meta = cloneStringMap(cp.Meta)
+				delete(cp.Meta, triggerMetaOneShotState)
 			}
 			promptList[i] = &cp
 		}

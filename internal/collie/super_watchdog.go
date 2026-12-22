@@ -244,6 +244,7 @@ func (sp *Super) watchWorker(ctx context.Context, obs workerObservation, a liveA
 		}
 		sp.workerWatchdog[obs.name] = ws
 		sp.mu.Unlock()
+		sp.maybeSelfHealBridgeStaleWorking(ctx, obs, &snapshot, a, res.Text, h, now)
 		return
 	}
 	if !skipRegexScan {
@@ -262,6 +263,7 @@ func (sp *Super) watchWorker(ctx context.Context, obs workerObservation, a liveA
 			m.flag = false
 			sp.lastScreen[obs.name] = m
 			sp.workerWatchdog[obs.name] = ws
+			delete(sp.workerBridgeIdleProbe, obs.name)
 			sp.mu.Unlock()
 			return
 		}
@@ -274,7 +276,34 @@ func (sp *Super) watchWorker(ctx context.Context, obs workerObservation, a liveA
 	if baseThreshold <= 0 || now.Sub(m.since) < baseThreshold || (!ws.lastAlertAt.IsZero() && now.Sub(ws.lastAlertAt) < baseThreshold) {
 		sp.workerWatchdog[obs.name] = ws
 		sp.mu.Unlock()
+		sp.maybeSelfHealBridgeStaleWorking(ctx, obs, &snapshot, a, res.Text, h, now)
 		return
+	}
+	if isBridgeOrACPWorkerKind(sp.s, firstNonEmpty(a.Kind, snapshot.Kind)) && workerMachineID(&snapshot) == "" && isHubLocalPane(a.Pane) {
+		sp.workerWatchdog[obs.name] = ws
+		sp.mu.Unlock()
+		if sp.maybeSelfHealBridgeStaleWorking(ctx, obs, &snapshot, a, res.Text, h, now) {
+			return
+		}
+		sp.mu.Lock()
+		w = sp.observedWorkerLocked(obs)
+		if w == nil {
+			sp.mu.Unlock()
+			return
+		}
+		turnAt = sp.workerTurnAt[obs.name]
+		ws = sp.workerWatchdog[obs.name]
+		if (!turnAt.IsZero() && !ws.turnAt.Equal(turnAt)) || (!w.ReportAt.IsZero() && !ws.lastAlertAt.IsZero() && w.ReportAt.After(ws.lastAlertAt)) {
+			ws = workerWatchdogState{turnAt: turnAt}
+		} else if ws.turnAt.IsZero() && !turnAt.IsZero() {
+			ws.turnAt = turnAt
+		}
+		m = sp.lastScreen[obs.name]
+		if m.hash != h {
+			sp.workerWatchdog[obs.name] = ws
+			sp.mu.Unlock()
+			return
+		}
 	}
 	activeReason := ""
 	if hasBackground(res.Text) {

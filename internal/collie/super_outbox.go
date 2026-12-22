@@ -2150,11 +2150,20 @@ func (sp *Super) show(id string, includeApprovalToken bool) (string, bool) {
 		if wc.Note != "" {
 			fmt.Fprintf(&b, "\nnote: %s\n", wc.Note)
 		}
-		src := "recent-unwrapped"
-		if wc.Status == "working" || wc.Status == "starting" {
-			src = "visible"
+		bin := sp.cliBin()
+		if wc.Ended || wc.Stopped || wc.Hibernating {
+			if wc.Session != "" {
+				fmt.Fprintf(&b, "\ntranscript: %s show --screen %s --lines 80 (transcript fallback; resume via `%s send %s` or `%s spawn --resume %s`)\n", bin, wc.Name, bin, wc.Name, bin, wc.Name)
+			} else {
+				fmt.Fprintf(&b, "\ntranscript: %s show --screen %s --lines 80 (transcript fallback when available; no resumable session)\n", bin, wc.Name)
+			}
+		} else {
+			src := "recent-unwrapped"
+			if wc.Status == "working" || wc.Status == "starting" {
+				src = "visible"
+			}
+			fmt.Fprintf(&b, "\nterminal: %s show --screen %s --source %s --lines 80\n", bin, wc.Name, src)
 		}
-		fmt.Fprintf(&b, "\nterminal: %s show --screen %s --source %s --lines 80\n", sp.cliBin(), wc.Name, src)
 		return b.String(), true
 	}
 
