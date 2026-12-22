@@ -957,16 +957,16 @@
     if (!idx.length && !extra) return ws;
     const c = _allKnownWorkersCache;
     if (c && c.wRef === ws && c.wLen === ws.length && c.iRef === idx && c.iLen === idx.length && c.aRef === extra) return c.list;
-    const key = (w) => `${w?.name || ""}|${w?.created_at || ""}`, seen = extra ? new Set(ws.map(key)) : null;
+    const seen = extra ? new Set(ws.map((w) => w?.name).filter(Boolean)) : null;
     const list = ws.concat(
-      extra ? extra.filter((w) => !seen.has(key(w)) && seen.add(key(w))) : [],
+      extra ? extra.filter((w) => !w?.name || (!seen.has(w.name) && seen.add(w.name))) : [],
       idx.map((e) => {
         if (!e || typeof e !== "object") return null;
         const out = { ...e, ended: true, task_clipped: true, _indexOnly: true };
         if (!out.session_key && out.session) out.session_key = JSON.stringify(["", out.machine || "", out.session]);
         if (typeof out.created_at === "number") out.created_at = normalizeEndedIndexTs(out.created_at);
         if (typeof out.ended_at === "number") out.ended_at = normalizeEndedIndexTs(out.ended_at);
-        return seen && seen.has(key(out)) ? null : out;
+        return seen && out.name && seen.has(out.name) ? null : out;
       }).filter(Boolean)
     );
     _allKnownWorkersCache = { wRef: ws, wLen: ws.length, iRef: idx, iLen: idx.length, aRef: extra, list };

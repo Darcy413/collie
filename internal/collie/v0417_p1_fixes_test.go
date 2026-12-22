@@ -298,6 +298,7 @@ let resolveWorkersAll = null;
 const fullWorkersPayload = [
   { name: "wk-live-1", label: "Live worker", kind: "claude", status: "working", ended: false, created_at: "2026-12-23T00:55:00Z" },
   { name: "wk-recent-1", label: "Recent ended", kind: "codex", status: "done", ended: true, created_at: "2026-12-23T00:10:00Z", ended_at: "2026-12-23T00:20:00Z" },
+  { name: "wk-idx-1", label: "Indexed ended", kind: "codex", status: "done", ended: true, created_at: "2026-12-22T21:46:40.123456+08:00", ended_at: "2026-12-22T21:56:40.654321+08:00" },
   { name: "wk-older-136", label: "Older task outside 120 cap", kind: "claude", status: "done", ended: true, created_at: "2026-12-22T17:00:00Z", ended_at: "2026-12-22T17:15:00Z" },
   { name: "wk-older-24h", label: "Historical task (>24h)", kind: "codex", status: "done", ended: true, created_at: "2026-12-21T09:00:00Z", ended_at: "2026-12-21T09:30:00Z" },
 ];
@@ -537,6 +538,7 @@ const flush = async () => { for (let i = 0; i < 6; i++) await new Promise((r) =>
   const expandedEndedHtml = getEl("#recent-list").innerHTML;
   assert.ok(expandedEndedHtml.includes('data-side-worker="wk-older-24h"'), "expanded '已结束' list includes >24h worker");
   assert.ok(!expandedEndedHtml.includes('data-act="load-all-workers"'), "load-all row disappears once full history is loaded");
+  assert.equal((expandedEndedHtml.match(/data-side-worker="wk-idx-1"/g) || []).length, 1, "ended_worker_index entry with different RFC3339 sub-second timestamp must NOT duplicate after ?workers=all");
 
   console.log("OK_V0417_P1_P2_REGRESSION");
 })().catch((err) => {
