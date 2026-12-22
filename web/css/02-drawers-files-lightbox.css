@@ -1840,6 +1840,8 @@ a.td-worker.is-ended:hover { color: var(--fg-2); }
 }
 .wk-act.is-term { color: var(--fg-2); font-weight: 450; }
 .wk-act.is-term:hover { color: var(--fg); text-decoration: underline; text-underline-offset: 3px; text-decoration-thickness: 1px; }
+.wk-act.is-term.is-blocked-term { color: var(--attn); font-weight: 500; }
+.wk-act.is-term.is-blocked-term:hover { color: var(--attn); }
 .wk-act-chev { font-size: 13px; line-height: 1; opacity: .72; }
 .wk-act.is-nudge { color: var(--danger); font-weight: 500; }
 .wk-act.is-nudge:hover:not(:disabled) { text-decoration: underline; text-underline-offset: 3px; text-decoration-thickness: 1px; }

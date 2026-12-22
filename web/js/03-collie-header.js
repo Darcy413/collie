@@ -110,14 +110,27 @@
   let chpBusy = false, chpModelSaving = null, chpEffortSaving = null;
   let chpHandoverDoneAt = 0, chpPrevHandover = false;
   let chpTasksRunningText = "";
+  let chpBlockedTermPaneId = "";
   function syncCollieHeadTasksTrigger() {
     const hit = $("#collie-head-state-hit");
     if (!hit) return;
-    const canExpand = !!chpTasksRunningText
+    const canOpenTerm = !!chpBlockedTermPaneId;
+    const canExpand = !canOpenTerm
+      && !!chpTasksRunningText
       && typeof isTopbarSidebarCollapsed === "function"
       && isTopbarSidebarCollapsed();
+    hit.classList?.toggle?.("is-term-trig", canOpenTerm);
     hit.classList?.toggle?.("is-side-trig", canExpand);
-    if (canExpand) {
+    if (canOpenTerm) {
+      const hint = tx("collie.head.blockedTermHint", "{text} · 点击查看终端", { text: collieStatus("blocked") });
+      if (hit.getAttribute?.("role") !== "button") hit.setAttribute?.("role", "button");
+      if (hit.getAttribute?.("tabindex") !== "0") hit.setAttribute?.("tabindex", "0");
+      for (const attr of ["aria-controls", "aria-expanded"]) {
+        if (hit.hasAttribute?.(attr)) hit.removeAttribute?.(attr);
+      }
+      if (hit.title !== hint) hit.setAttribute?.("title", hint);
+      if (hit.getAttribute?.("aria-label") !== hint) hit.setAttribute?.("aria-label", hint);
+    } else if (canExpand) {
       const hint = tx("collie.head.tasksExpandHint", "{text} · 点击展开侧栏", { text: chpTasksRunningText });
       if (hit.getAttribute?.("role") !== "button") hit.setAttribute?.("role", "button");
       if (hit.getAttribute?.("tabindex") !== "0") hit.setAttribute?.("tabindex", "0");
@@ -526,6 +539,7 @@
     const st = chpHeadState(r);
     const barText = st.idle ? "" : st.human;
     chpTasksRunningText = st.dot === "running" ? barText : "";
+    chpBlockedTermPaneId = isRouterBlockedNoAskCard(r) ? resolveRouterPaneId(r) : "";
     const modelText = chpHeadModelText(r);
     const engKind = modelText ? chpHeadEngineKind(r) : "";
     const engHtml = engKind ? engineGlyph(engKind) : "";
@@ -1904,37 +1918,44 @@
     if (!btn || !pop) return;
     chpInitBound = true;
 
-    const isTasksTrigHit = (target) => {
+    const isStateHitTrig = (target) => {
       if (!target) return null;
       const hit = $("#collie-head-state-hit");
-      if (!hit || !hit.classList?.contains?.("is-side-trig")) return null;
+      const kind = hit?.classList?.contains?.("is-term-trig")
+        ? "term"
+        : (hit?.classList?.contains?.("is-side-trig") ? "side" : "");
+      if (!hit || !kind) return null;
       if (
         target === hit
         || target === $("#collie-head-human")
         || target === $("#collie-head-dot")
         || hit.contains?.(target)
         || target.closest?.("#collie-head-state-hit") === hit
-      ) return hit;
+      ) return { hit, kind };
       return null;
     };
-    const activateTasksTrig = (e, fromKeyboard) => {
+    const activateStateHitTrig = (trig, e, fromKeyboard) => {
       e.preventDefault();
       e.stopPropagation();
       e.stopImmediatePropagation?.();
       if (chpOpen || chpPopShown(pop)) closeCollieHeadPop();
-      if (typeof expandSidebarToWorkers === "function") {
+      if (trig.kind === "term") {
+        openRouterTerminal(chpBlockedTermPaneId);
+      } else if (typeof expandSidebarToWorkers === "function") {
         expandSidebarToWorkers({ fromKeyboard });
       }
     };
     const onTasksTrigClick = (e) => {
       if (e.button && e.button !== 0) return;
-      if (!isTasksTrigHit(e.target)) return;
-      activateTasksTrig(e, e.detail === 0);
+      const trig = isStateHitTrig(e.target);
+      if (!trig) return;
+      activateStateHitTrig(trig, e, e.detail === 0);
     };
     const onTasksTrigKeydown = (e) => {
-      if (!isTasksTrigHit(e.target)) return;
+      const trig = isStateHitTrig(e.target);
+      if (!trig) return;
       if (e.key === "Enter") {
-        activateTasksTrig(e, true);
+        activateStateHitTrig(trig, e, true);
       } else if (e.key === " ") {
         e.preventDefault();
         e.stopPropagation();
@@ -1942,9 +1963,10 @@
       }
     };
     const onTasksTrigKeyup = (e) => {
-      if (!isTasksTrigHit(e.target)) return;
+      const trig = isStateHitTrig(e.target);
+      if (!trig) return;
       if (e.key === " ") {
-        activateTasksTrig(e, true);
+        activateStateHitTrig(trig, e, true);
       }
     };
     btn.addEventListener("click", onTasksTrigClick, true);
@@ -2118,8 +2140,7 @@
         }
         if (mAct === "quota") { window.__collieQuota?.open?.(); return; }
         if (mAct === "router-open") {
-          const p = paneOf(ROUTER);
-          if (p) location.hash = "#/p/" + encodeURIComponent(p); else toast(tx("collie.asleepHint", "Collie 还在休眠；发一条消息就会唤醒它"));
+          openRouterTerminal();
           return;
         }
         if (mAct === "router-restart") {

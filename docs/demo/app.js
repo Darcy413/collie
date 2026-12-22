@@ -10882,14 +10882,27 @@
   let chpBusy = false, chpModelSaving = null, chpEffortSaving = null;
   let chpHandoverDoneAt = 0, chpPrevHandover = false;
   let chpTasksRunningText = "";
+  let chpBlockedTermPaneId = "";
   function syncCollieHeadTasksTrigger() {
     const hit = $("#collie-head-state-hit");
     if (!hit) return;
-    const canExpand = !!chpTasksRunningText
+    const canOpenTerm = !!chpBlockedTermPaneId;
+    const canExpand = !canOpenTerm
+      && !!chpTasksRunningText
       && typeof isTopbarSidebarCollapsed === "function"
       && isTopbarSidebarCollapsed();
+    hit.classList?.toggle?.("is-term-trig", canOpenTerm);
     hit.classList?.toggle?.("is-side-trig", canExpand);
-    if (canExpand) {
+    if (canOpenTerm) {
+      const hint = tx("collie.head.blockedTermHint", "{text} · 点击查看终端", { text: collieStatus("blocked") });
+      if (hit.getAttribute?.("role") !== "button") hit.setAttribute?.("role", "button");
+      if (hit.getAttribute?.("tabindex") !== "0") hit.setAttribute?.("tabindex", "0");
+      for (const attr of ["aria-controls", "aria-expanded"]) {
+        if (hit.hasAttribute?.(attr)) hit.removeAttribute?.(attr);
+      }
+      if (hit.title !== hint) hit.setAttribute?.("title", hint);
+      if (hit.getAttribute?.("aria-label") !== hint) hit.setAttribute?.("aria-label", hint);
+    } else if (canExpand) {
       const hint = tx("collie.head.tasksExpandHint", "{text} · 点击展开侧栏", { text: chpTasksRunningText });
       if (hit.getAttribute?.("role") !== "button") hit.setAttribute?.("role", "button");
       if (hit.getAttribute?.("tabindex") !== "0") hit.setAttribute?.("tabindex", "0");
@@ -11298,6 +11311,7 @@
     const st = chpHeadState(r);
     const barText = st.idle ? "" : st.human;
     chpTasksRunningText = st.dot === "running" ? barText : "";
+    chpBlockedTermPaneId = isRouterBlockedNoAskCard(r) ? resolveRouterPaneId(r) : "";
     const modelText = chpHeadModelText(r);
     const engKind = modelText ? chpHeadEngineKind(r) : "";
     const engHtml = engKind ? engineGlyph(engKind) : "";
@@ -12676,37 +12690,44 @@
     if (!btn || !pop) return;
     chpInitBound = true;
 
-    const isTasksTrigHit = (target) => {
+    const isStateHitTrig = (target) => {
       if (!target) return null;
       const hit = $("#collie-head-state-hit");
-      if (!hit || !hit.classList?.contains?.("is-side-trig")) return null;
+      const kind = hit?.classList?.contains?.("is-term-trig")
+        ? "term"
+        : (hit?.classList?.contains?.("is-side-trig") ? "side" : "");
+      if (!hit || !kind) return null;
       if (
         target === hit
         || target === $("#collie-head-human")
         || target === $("#collie-head-dot")
         || hit.contains?.(target)
         || target.closest?.("#collie-head-state-hit") === hit
-      ) return hit;
+      ) return { hit, kind };
       return null;
     };
-    const activateTasksTrig = (e, fromKeyboard) => {
+    const activateStateHitTrig = (trig, e, fromKeyboard) => {
       e.preventDefault();
       e.stopPropagation();
       e.stopImmediatePropagation?.();
       if (chpOpen || chpPopShown(pop)) closeCollieHeadPop();
-      if (typeof expandSidebarToWorkers === "function") {
+      if (trig.kind === "term") {
+        openRouterTerminal(chpBlockedTermPaneId);
+      } else if (typeof expandSidebarToWorkers === "function") {
         expandSidebarToWorkers({ fromKeyboard });
       }
     };
     const onTasksTrigClick = (e) => {
       if (e.button && e.button !== 0) return;
-      if (!isTasksTrigHit(e.target)) return;
-      activateTasksTrig(e, e.detail === 0);
+      const trig = isStateHitTrig(e.target);
+      if (!trig) return;
+      activateStateHitTrig(trig, e, e.detail === 0);
     };
     const onTasksTrigKeydown = (e) => {
-      if (!isTasksTrigHit(e.target)) return;
+      const trig = isStateHitTrig(e.target);
+      if (!trig) return;
       if (e.key === "Enter") {
-        activateTasksTrig(e, true);
+        activateStateHitTrig(trig, e, true);
       } else if (e.key === " ") {
         e.preventDefault();
         e.stopPropagation();
@@ -12714,9 +12735,10 @@
       }
     };
     const onTasksTrigKeyup = (e) => {
-      if (!isTasksTrigHit(e.target)) return;
+      const trig = isStateHitTrig(e.target);
+      if (!trig) return;
       if (e.key === " ") {
-        activateTasksTrig(e, true);
+        activateStateHitTrig(trig, e, true);
       }
     };
     btn.addEventListener("click", onTasksTrigClick, true);
@@ -12890,8 +12912,7 @@
         }
         if (mAct === "quota") { window.__collieQuota?.open?.(); return; }
         if (mAct === "router-open") {
-          const p = paneOf(ROUTER);
-          if (p) location.hash = "#/p/" + encodeURIComponent(p); else toast(tx("collie.asleepHint", "Collie 还在休眠；发一条消息就会唤醒它"));
+          openRouterTerminal();
           return;
         }
         if (mAct === "router-restart") {
@@ -24031,6 +24052,11 @@
       try { if (activeThreadRoot && typeof syncThreadDrawer === "function") syncThreadDrawer({ skipMeta: true }); } catch {}
     }
   }
+  function renderRouterBlockedTermActionHTML(paneId) {
+    if (!paneId) return "";
+    const viewLbl = tx("collie.typing.viewTerminal", "查看终端");
+    return `<span class="wk-actions"><a class="wk-act is-term is-blocked-term" href="#/p/${esc(encodeURIComponent(paneId))}" data-router-term="${esc(paneId)}">${esc(viewLbl)}<span class="wk-act-chev" aria-hidden="true">›</span></a></span>`;
+  }
   function renderRouterStuckActionsHTML(paneId) {
     const viewLbl = tx("collie.typing.viewTerminal", "查看终端");
     const nudgeLbl = routerNudgeInFlight
@@ -24121,10 +24147,22 @@
       superWorkingTurnActive = false;
       stopSuperWorkingRotate();
       const name = identityDisplayName();
-      const text = r.status === "blocked"
-        ? tx("collie.banner.blocked", "{name} 在等你在电脑上确认", { name })
-        : tx("collie.banner.dreaming", "{name} 在做梦，整理完记忆会自己醒来", { name });
-      superBusyShown = { text, cls: "working-row say " + collieDot(r.status), rotating: false, phase: r.status };
+      if (r.status === "blocked") {
+        const blockedTermPaneId = isRouterBlockedNoAskCard(r) ? resolveRouterPaneId(r) : "";
+        const text = blockedTermPaneId
+          ? tx("collie.banner.blockedTerm", "{name} 正在终端等你确认", { name })
+          : tx("collie.banner.blocked", "{name} 在等你在电脑上确认", { name });
+        superBusyShown = {
+          text,
+          cls: "working-row say " + collieDot(r.status) + (blockedTermPaneId ? " is-blocked-term" : ""),
+          rotating: false,
+          phase: r.status,
+          blockedTermPaneId,
+        };
+      } else {
+        const text = tx("collie.banner.dreaming", "{name} 在做梦，整理完记忆会自己醒来", { name });
+        superBusyShown = { text, cls: "working-row say " + collieDot(r.status), rotating: false, phase: r.status };
+      }
       return superBusyShown;
     }
 
@@ -25871,6 +25909,13 @@
           e.preventDefault();
           e.stopPropagation();
           triggerRouterNudge();
+          return;
+        }
+        const termLink = e.target?.closest?.("[data-router-term]");
+        if (termLink && !(e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || (typeof e.button === "number" && e.button !== 0))) {
+          e.preventDefault();
+          e.stopPropagation();
+          openRouterTerminal(termLink.dataset?.routerTerm || "");
         }
       });
     }
@@ -25894,8 +25939,11 @@
       if (!wrapEl) return;
       const h = busyInfo?.health || "";
       const hi = busyInfo?.healthInfo || null;
+      const blockedTermPaneId = busy && busyInfo?.phase === "blocked" ? (busyInfo.blockedTermPaneId || "") : "";
       let extraHtml = "";
-      if (busy && (h === "slow" || h === "stuck") && hi) {
+      if (blockedTermPaneId) {
+        extraHtml = renderRouterBlockedTermActionHTML(blockedTermPaneId);
+      } else if (busy && (h === "slow" || h === "stuck") && hi) {
         if (h === "stuck") {
           extraHtml = renderRouterStuckActionsHTML(hi.paneId || "");
         } else {
@@ -25909,7 +25957,7 @@
         wk._healthExtraSig = "";
         return;
       }
-      const sig = `${h}|${routerNudgeInFlight ? 1 : 0}|${extraHtml}`;
+      const sig = `${h}|${blockedTermPaneId}|${routerNudgeInFlight ? 1 : 0}|${extraHtml}`;
       if (curExtra && wk._healthExtraSig === sig) return;
       wk._healthExtraSig = sig;
       const nextExtra = parseSuperNode(`<span class="wk-health-extra">${extraHtml}</span>`);
@@ -31935,6 +31983,43 @@
     if (got && got.asking === false) return false;
     return true;
   }
+  function resolveRouterPaneId(r = sup.router) {
+    const fromRouter = String(r?.pane_id || "").trim();
+    if (fromRouter) return fromRouter;
+    if (typeof paneOf === "function") return String(paneOf(ROUTER) || "").trim();
+    return "";
+  }
+  function hasVisibleRouterAskCard(r = sup.router) {
+    const agents = Array.isArray(state?.agents) ? state.agents : [];
+    if (!agents.length) return false;
+    const pid = resolveRouterPaneId(r);
+    for (let i = 0; i < agents.length; i++) {
+      const a = agents[i];
+      if (!a) continue;
+      if (a.name === ROUTER || (pid && a.pane_id === pid)) {
+        if (isAgentPendingAskVisible(a)) return true;
+      }
+    }
+    return false;
+  }
+  function isRouterBlockedNoAskCard(r = sup.router) {
+    if (!r || r.status !== "blocked") return false;
+    if (!resolveRouterPaneId(r)) return false;
+    return !hasVisibleRouterAskCard(r);
+  }
+  function openRouterTerminal(paneId = "") {
+    const p = String(paneId || "").trim() || resolveRouterPaneId(sup.router);
+    if (!p) {
+      toast(tx("collie.asleepHint", "Collie 还在休眠；发一条消息就会唤醒它"));
+      return false;
+    }
+    if (typeof openDetailScreenPeek === "function") {
+      openDetailScreenPeek(p);
+    } else {
+      location.hash = "#/p/" + encodeURIComponent(p);
+    }
+    return true;
+  }
   function blockedWorkerLabel(agent, confirmation = STATUS_LABEL.blocked) {
     return isAgentPendingAskVisible(agent) ? confirmation : tx("worker.viewStatus", "待查看");
   }
@@ -37639,11 +37724,11 @@
   var pendingDetailPeekPane = "";
   function openDetailScreenPeek(paneId) {
     if (!paneId) return;
-    if (!prefs.devMode()) pendingDetailPeekPane = paneId;
+    pendingDetailPeekPane = paneId;
     const hash = "#/p/" + encodeURIComponent(paneId);
     if (view === "pane" && current === paneId) {
       pendingDetailPeekPane = "";
-      if (!prefs.devMode() && detailPeekMode !== "screen") {
+      if (curMode() !== "screen") {
         detailPeekMode = "screen";
         applyMode();
         closeStream();
@@ -37659,11 +37744,12 @@
   function syncDetailEntryPeek(paneId) {
     const requested = !!paneId && pendingDetailPeekPane === paneId;
     pendingDetailPeekPane = "";
-    if (prefs.devMode() || isShell() || detailPeekMode === "screen") return;
+    if (isShell() || detailPeekMode === "screen") return;
     if (requested) {
       detailPeekMode = "screen";
       return;
     }
+    if (prefs.devMode()) return;
     const v = find(paneId);
     if (v && v.name === ROUTER && isAgentAskVisible(v)) {
       detailPeekMode = "screen";
@@ -37671,8 +37757,9 @@
   }
   const curMode = () => {
     if (isShell()) return prefs.devMode() ? (shellMode || (mode === "chat" ? "screen" : mode)) : "screen";
+    if (detailPeekMode === "screen") return "screen";
     if (prefs.devMode()) return mode;
-    return detailPeekMode === "screen" ? "screen" : "chat";
+    return "chat";
   };
   function applyMode() {
     const m = curMode();
@@ -37693,7 +37780,7 @@
   }
   function setMode(m) {
     if (view === "pane" && isShell()) shellMode = m;
-    else if (prefs.devMode()) { mode = m; store.set("mode2", m); }
+    else if (prefs.devMode()) { detailPeekMode = ""; mode = m; store.set("mode2", m); }
     else { detailPeekMode = m === "screen" ? "screen" : ""; }
     applyMode();
     if (view === "pane" && current) { closeStream(); resetChat(); resetScreen(); openStream(); }
@@ -69064,8 +69151,7 @@
         await closeLiveSession({ pane: v });
       }
       if (act === "router-open") {
-        const p = paneOf(ROUTER);
-        if (p) location.hash = "#/p/" + encodeURIComponent(p); else toast(tx("collie.asleepHint", "Collie 还在休眠；发一条消息就会唤醒它"));
+        openRouterTerminal();
       }
       if (act === "router-restart") {
         if (!confirm(tx("collie.restartConfirm", "重启 Collie？它会读自己的记忆恢复上下文，排队的消息不会丢。"))) return;

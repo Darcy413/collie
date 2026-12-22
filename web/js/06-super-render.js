@@ -8,6 +8,13 @@
           e.preventDefault();
           e.stopPropagation();
           triggerRouterNudge();
+          return;
+        }
+        const termLink = e.target?.closest?.("[data-router-term]");
+        if (termLink && !(e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || (typeof e.button === "number" && e.button !== 0))) {
+          e.preventDefault();
+          e.stopPropagation();
+          openRouterTerminal(termLink.dataset?.routerTerm || "");
         }
       });
     }
@@ -31,8 +38,11 @@
       if (!wrapEl) return;
       const h = busyInfo?.health || "";
       const hi = busyInfo?.healthInfo || null;
+      const blockedTermPaneId = busy && busyInfo?.phase === "blocked" ? (busyInfo.blockedTermPaneId || "") : "";
       let extraHtml = "";
-      if (busy && (h === "slow" || h === "stuck") && hi) {
+      if (blockedTermPaneId) {
+        extraHtml = renderRouterBlockedTermActionHTML(blockedTermPaneId);
+      } else if (busy && (h === "slow" || h === "stuck") && hi) {
         if (h === "stuck") {
           extraHtml = renderRouterStuckActionsHTML(hi.paneId || "");
         } else {
@@ -46,7 +56,7 @@
         wk._healthExtraSig = "";
         return;
       }
-      const sig = `${h}|${routerNudgeInFlight ? 1 : 0}|${extraHtml}`;
+      const sig = `${h}|${blockedTermPaneId}|${routerNudgeInFlight ? 1 : 0}|${extraHtml}`;
       if (curExtra && wk._healthExtraSig === sig) return;
       wk._healthExtraSig = sig;
       const nextExtra = parseSuperNode(`<span class="wk-health-extra">${extraHtml}</span>`);

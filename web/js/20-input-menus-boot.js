@@ -2118,8 +2118,7 @@
         await closeLiveSession({ pane: v });
       }
       if (act === "router-open") {
-        const p = paneOf(ROUTER);
-        if (p) location.hash = "#/p/" + encodeURIComponent(p); else toast(tx("collie.asleepHint", "Collie 还在休眠；发一条消息就会唤醒它"));
+        openRouterTerminal();
       }
       if (act === "router-restart") {
         if (!confirm(tx("collie.restartConfirm", "重启 Collie？它会读自己的记忆恢复上下文，排队的消息不会丢。"))) return;

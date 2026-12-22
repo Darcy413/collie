@@ -1410,6 +1410,11 @@
       try { if (activeThreadRoot && typeof syncThreadDrawer === "function") syncThreadDrawer({ skipMeta: true }); } catch {}
     }
   }
+  function renderRouterBlockedTermActionHTML(paneId) {
+    if (!paneId) return "";
+    const viewLbl = tx("collie.typing.viewTerminal", "查看终端");
+    return `<span class="wk-actions"><a class="wk-act is-term is-blocked-term" href="#/p/${esc(encodeURIComponent(paneId))}" data-router-term="${esc(paneId)}">${esc(viewLbl)}<span class="wk-act-chev" aria-hidden="true">›</span></a></span>`;
+  }
   function renderRouterStuckActionsHTML(paneId) {
     const viewLbl = tx("collie.typing.viewTerminal", "查看终端");
     const nudgeLbl = routerNudgeInFlight
@@ -1500,10 +1505,22 @@
       superWorkingTurnActive = false;
       stopSuperWorkingRotate();
       const name = identityDisplayName();
-      const text = r.status === "blocked"
-        ? tx("collie.banner.blocked", "{name} 在等你在电脑上确认", { name })
-        : tx("collie.banner.dreaming", "{name} 在做梦，整理完记忆会自己醒来", { name });
-      superBusyShown = { text, cls: "working-row say " + collieDot(r.status), rotating: false, phase: r.status };
+      if (r.status === "blocked") {
+        const blockedTermPaneId = isRouterBlockedNoAskCard(r) ? resolveRouterPaneId(r) : "";
+        const text = blockedTermPaneId
+          ? tx("collie.banner.blockedTerm", "{name} 正在终端等你确认", { name })
+          : tx("collie.banner.blocked", "{name} 在等你在电脑上确认", { name });
+        superBusyShown = {
+          text,
+          cls: "working-row say " + collieDot(r.status) + (blockedTermPaneId ? " is-blocked-term" : ""),
+          rotating: false,
+          phase: r.status,
+          blockedTermPaneId,
+        };
+      } else {
+        const text = tx("collie.banner.dreaming", "{name} 在做梦，整理完记忆会自己醒来", { name });
+        superBusyShown = { text, cls: "working-row say " + collieDot(r.status), rotating: false, phase: r.status };
+      }
       return superBusyShown;
     }
 

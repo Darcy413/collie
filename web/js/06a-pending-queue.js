@@ -27,6 +27,43 @@
     if (got && got.asking === false) return false;
     return true;
   }
+  function resolveRouterPaneId(r = sup.router) {
+    const fromRouter = String(r?.pane_id || "").trim();
+    if (fromRouter) return fromRouter;
+    if (typeof paneOf === "function") return String(paneOf(ROUTER) || "").trim();
+    return "";
+  }
+  function hasVisibleRouterAskCard(r = sup.router) {
+    const agents = Array.isArray(state?.agents) ? state.agents : [];
+    if (!agents.length) return false;
+    const pid = resolveRouterPaneId(r);
+    for (let i = 0; i < agents.length; i++) {
+      const a = agents[i];
+      if (!a) continue;
+      if (a.name === ROUTER || (pid && a.pane_id === pid)) {
+        if (isAgentPendingAskVisible(a)) return true;
+      }
+    }
+    return false;
+  }
+  function isRouterBlockedNoAskCard(r = sup.router) {
+    if (!r || r.status !== "blocked") return false;
+    if (!resolveRouterPaneId(r)) return false;
+    return !hasVisibleRouterAskCard(r);
+  }
+  function openRouterTerminal(paneId = "") {
+    const p = String(paneId || "").trim() || resolveRouterPaneId(sup.router);
+    if (!p) {
+      toast(tx("collie.asleepHint", "Collie 还在休眠；发一条消息就会唤醒它"));
+      return false;
+    }
+    if (typeof openDetailScreenPeek === "function") {
+      openDetailScreenPeek(p);
+    } else {
+      location.hash = "#/p/" + encodeURIComponent(p);
+    }
+    return true;
+  }
   function blockedWorkerLabel(agent, confirmation = STATUS_LABEL.blocked) {
     return isAgentPendingAskVisible(agent) ? confirmation : tx("worker.viewStatus", "待查看");
   }
