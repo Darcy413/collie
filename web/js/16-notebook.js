@@ -173,10 +173,15 @@
     return Math.round(-Math.min(reservePx / 2, Math.max(0, free - 20))) || 0;
   }
   function syncCollieTopThreadClearance(px) {
-    const topEl = $("#v-collie .collie-top");
-    if (!topEl?.style) return;
-    if (px > 0) topEl.style.setProperty("--thread-top-pr", Math.round(px) + "px");
-    else topEl.style.removeProperty("--thread-top-pr");
+    const colEl = $("#v-collie"), topEl = $("#v-collie .collie-top");
+    if (px > 0) {
+      const v = Math.round(px) + "px";
+      topEl?.style?.setProperty("--thread-top-pr", v);
+      colEl?.style?.setProperty("--notes-stage-pr", v);
+    } else {
+      topEl?.style?.removeProperty("--thread-top-pr");
+      colEl?.style?.removeProperty("--notes-stage-pr");
+    }
   }
   function stopCollieShiftTransition() {
     if (_collieShiftTimer) { clearTimeout(_collieShiftTimer); _collieShiftTimer = 0; }
@@ -758,6 +763,12 @@
       notesPane.style?.removeProperty?.("--np-exit-dx");
     }
   }
+  function computeLeftNotesExitDx(sideShiftDx = 0) {
+    const prevDrawerW = isDesktopDrawerViewport() ? (_lastDrawerW || drawerDefaultW(SIDE_RAIL_W)) : 0;
+    const prevStageW = Math.max(320, innerWidth - SIDE_RAIL_W - prevDrawerW);
+    const prevLeft = Math.max(20, (prevStageW - NOTES_DOCK_FOOTPRINT - currentColW()) / 2);
+    return sideShiftDx + (prevLeft - 16);
+  }
   function playNotesSlotMotion(kind, opts = {}) {
     if (!notesPane) return;
     const prevPhase = _notesSlotPhase;
@@ -976,9 +987,9 @@
       if (slotSideSwapped) {
         notesPane.classList.remove("is-handoff-in", "is-return-in");
         notesPane._slideSettleAt = performance.now() + 380;
-        playNotesSlotMotion(notesLeft ? "to-left" : "to-right", { exitDx: !notesLeft && autoRestoreSide ? (SIDE_RAIL_W - expandedSideW()) : 0 });
+        playNotesSlotMotion(notesLeft ? "to-left" : "to-right", { exitDx: !notesLeft ? computeLeftNotesExitDx(autoRestoreSide ? (SIDE_RAIL_W - expandedSideW()) : 0) : 0 });
       } else if (leftHidingBySidebar) {
-        playNotesSlotMotion("hide-left", { exitDx: typeof opts.sideExitDx === "number" ? opts.sideExitDx : (SIDE_RAIL_W - expandedSideW()) });
+        playNotesSlotMotion("hide-left", { exitDx: computeLeftNotesExitDx(typeof opts.sideExitDx === "number" ? opts.sideExitDx : (SIDE_RAIL_W - expandedSideW())) });
       } else if (leftEnteringWithSideCollapse) {
         notesPane.classList.remove("is-handoff-in");
         notesPane._slideSettleAt = performance.now() + 380;

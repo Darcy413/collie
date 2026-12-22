@@ -91,7 +91,12 @@ func TestWebNotebookLeftDrawerSwitchContracts(t *testing.T) {
 			"right: var(--notes-right, 24px);",
 			"transform-origin: right top;",
 			"translate3d(10px, 0, 0) scale(.988)",
+			"--notes-left-gap: 28px;",
+			"--notes-dock-w: calc(var(--notes-w) + var(--notes-left-gap));",
+			"--notes-chat-col: var(--col);",
+			"#v-collie.has-drawer-col-cap {",
 			"#v-collie.notes-left .notepane {",
+			"calc((100% - var(--notes-stage-pr, 0px) - var(--notes-dock-w) - var(--notes-chat-col)) / 2)",
 			"left: var(--notes-left, 16px);",
 			"transform-origin: left top;",
 			"translate3d(-10px, 0, 0) scale(.988)",
@@ -713,6 +718,7 @@ for (const vw of [1920, 1440]) {
       assert.equal(np.classList.contains(cls), false, label + ": no dirty " + cls);
     }
     assert.equal(np.style.getPropertyValue("--np-exit-dx"), "", label + ": --np-exit-dx cleared");
+    assert.equal(getEl("v-collie").style.getPropertyValue("--notes-stage-pr"), "", label + ": --notes-stage-pr cleared");
     assert.equal(sideEl.classList.contains("is-side-closing"), false, label + ": .side.is-side-closing cleared");
     assert.equal(getEl("app").classList.contains("is-side-opening"), false, label + ": #app.is-side-opening cleared");
     assert.equal(getEl("app").classList.contains("is-side-closing"), false, label + ": #app.is-side-closing cleared");

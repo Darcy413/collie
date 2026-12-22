@@ -41,7 +41,7 @@
   const SIDE_RAIL_W = 54;
   const NOTES_WIDE_MIN = 1280;
   const NOTES_WIDE_MQ = "(min-width: 1280px) and (hover: hover) and (pointer: fine)";
-  const NOTES_DOCK_FOOTPRINT = 272;
+  const NOTES_DOCK_FOOTPRINT = 284;
   const expandedSideW = () => Math.max(268, Math.min(300, 108 + innerWidth * 0.16));
   const isOverlaySidebarViewport = () => {
     if (typeof matchMedia === "function" && matchMedia("(min-width: 1px)").matches) {
@@ -759,6 +759,12 @@
       const compFrom = (fromMainW - toMainW) / 2;
       const headFrom = fromMainW - toMainW;
       const resizeThreadEl = view === "collie" && sc?.style ? sc : null;
+      const npResizeCandidate = dock > 0 && view === "collie" ? $("#notes-pane") : null;
+      const resizeNotesEl = npResizeCandidate?.style
+        && !npResizeCandidate.classList?.contains("is-slot-enter-left")
+        && !npResizeCandidate.classList?.contains("is-slot-exit-left")
+        ? npResizeCandidate
+        : null;
       const resizeProseEl = threadWidthChanged && view === "collie" && $("#super-thread")?.style ? $("#super-thread") : null;
       const compEl = view === "collie" && $("#super-composer")?.style ? $("#super-composer") : null;
       const headActsEl = view === "collie" ? $("#v-collie .d-head-acts") : null;
@@ -799,6 +805,9 @@
         if (resizeThreadEl && Math.abs(chatFrom) >= 0.25) {
           resizeThreadEl.style.transform = `translate3d(${cx.toFixed(2)}px, 0, 0)`;
         }
+        if (resizeNotesEl && Math.abs(chatFrom) >= 0.25) {
+          resizeNotesEl.style.transform = `translate3d(${cx.toFixed(2)}px, 0, 0)`;
+        }
         if (threadWidthChanged && mineEls.length) {
           const mx = mineDeltaFrom * inv;
           const mtr = `translate3d(${mx.toFixed(2)}px, 0, 0)`;
@@ -827,6 +836,7 @@
         }
         if (headActsEl?.style) headActsEl.style.transform = "";
         if (resizeThreadEl) resizeThreadEl.style.transform = "";
+        if (resizeNotesEl) resizeNotesEl.style.transform = "";
         for (const m of mineEls) m.style.transform = "";
         if (resizeProseEl) resizeProseEl.style.opacity = "";
         if (compEl) {
