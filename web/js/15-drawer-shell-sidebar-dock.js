@@ -41,7 +41,7 @@
   const SIDE_RAIL_W = 54;
   const NOTES_WIDE_MIN = 1280;
   const NOTES_WIDE_MQ = "(min-width: 1280px) and (hover: hover) and (pointer: fine)";
-  const NOTES_DOCK_FOOTPRINT = 284;
+  const NOTES_DOCK_FOOTPRINT = 272;
   const expandedSideW = () => Math.max(268, Math.min(300, 108 + vpWidth() * 0.16));
   const isOverlaySidebarViewport = () => getViewportSnap().overlaySide;
   const isDesktopDrawerViewport = () => getViewportSnap().desktopDrawer;
@@ -750,12 +750,6 @@
       const compFrom = (fromMainW - toMainW) / 2;
       const headFrom = fromMainW - toMainW;
       const resizeThreadEl = view === "collie" && sc?.style ? sc : null;
-      const npResizeCandidate = dock > 0 && view === "collie" ? $("#notes-pane") : null;
-      const resizeNotesEl = npResizeCandidate?.style
-        && !npResizeCandidate.classList?.contains("is-slot-enter-left")
-        && !npResizeCandidate.classList?.contains("is-slot-exit-left")
-        ? npResizeCandidate
-        : null;
       const resizeProseEl = threadWidthChanged && view === "collie" && $("#super-thread")?.style ? $("#super-thread") : null;
       const compEl = view === "collie" && $("#super-composer")?.style ? $("#super-composer") : null;
       const headActsEl = view === "collie" ? $("#v-collie .d-head-acts") : null;
@@ -796,9 +790,6 @@
         if (resizeThreadEl && Math.abs(chatFrom) >= 0.25) {
           resizeThreadEl.style.transform = `translate3d(${cx.toFixed(2)}px, 0, 0)`;
         }
-        if (resizeNotesEl && Math.abs(chatFrom) >= 0.25) {
-          resizeNotesEl.style.transform = `translate3d(${cx.toFixed(2)}px, 0, 0)`;
-        }
         if (threadWidthChanged && mineEls.length) {
           const mx = mineDeltaFrom * inv;
           const mtr = `translate3d(${mx.toFixed(2)}px, 0, 0)`;
@@ -827,7 +818,6 @@
         }
         if (headActsEl?.style) headActsEl.style.transform = "";
         if (resizeThreadEl) resizeThreadEl.style.transform = "";
-        if (resizeNotesEl) resizeNotesEl.style.transform = "";
         for (const m of mineEls) m.style.transform = "";
         if (resizeProseEl) resizeProseEl.style.opacity = "";
         if (compEl) {
@@ -3412,6 +3402,10 @@
     const sideW = (typeof measuredSideW === "number" && measuredSideW > SIDE_RAIL_W + 40 && measuredSideW <= 340)
       ? measuredSideW
       : expandedSideW();
+    const sc = view === "collie" ? viewScroller("collie") : null;
+    const lockSnap = sc && sc.clientHeight > 0 && !collieInitialAnchor && !activeJump
+      ? (collieLayoutLock?.snap || captureColliePos(sc, { pinScreen: true }))
+      : null;
     let recalledLeftNotes = false;
     if (isManualDesktopSideToggle && wideDrawerActive) {
       if (!want && (notesOpen || hadLeftDockedNotes) && typeof _onSideExpandCloseNotebook === "function") {
@@ -3430,32 +3424,25 @@
     const toDrawerW = rightDrawerOpen ? (want ? fromDrawerW : unifiedDrawerW(sideW)) : 0;
     const drawerW = fromDrawerW;
     const hasNotes = view === "collie" && !drawerW && isWideNotesViewport() && !!col?.classList?.contains("has-notes");
-    const sc = view === "collie" ? viewScroller("collie") : null;
     const gutter = scrollerGutterW(sc);
     const colW = currentColW();
-    const lockSnap = canGlide && sc
-      ? (collieLayoutLock?.snap || captureColliePos(sc, { pinScreen: true }))
-      : null;
     // Compute pre/post notes shift mathematically from known sideW / SIDE_RAIL_W (zero offsetWidth reflow).
     const prevNotesShift = hasNotes ? computeCollieShiftPx(280, want ? sideW : SIDE_RAIL_W) : 0;
     const nextNotesShift = hasNotes ? computeCollieShiftPx(280, want ? SIDE_RAIL_W : sideW) : 0;
 
     if (!canGlide) {
-      const noGlideSnap = !opts.immediate && view === "collie" && sc && sc.clientHeight > 0
-        ? (collieLayoutLock?.snap || captureColliePos(sc, { pinScreen: true }))
-        : null;
       appEl.classList.toggle("side-collapsed", want);
       document.body?.classList?.toggle("side-collapsed", want);
-      if (view === "collie") {
-        syncCollieTopHeight();
-        if (noGlideSnap) {
-          applyColliePos(sc, noGlideSnap);
-          syncCollieResizeBaseline();
-        }
-      }
       if (pane && !pane.hidden && isDesktopDrawerViewport()) { setFileW(unifiedDrawerW()); syncFileWidenUI(); }
       if (activeThreadRoot) applyThreadWidth();
       if (activeWorkerKey) applyWorkerWidth();
+      if (view === "collie") {
+        syncCollieTopHeight();
+        if (lockSnap) {
+          applyColliePos(sc, lockSnap);
+          syncCollieResizeBaseline();
+        }
+      }
       if (hasNotes) _collieShiftCur = nextNotesShift;
       if (_parkedSuperRows.length) flushParkedSuperRows();
       return;
@@ -3624,7 +3611,7 @@
       }
     };
     applyFrame(sideFrom, chatFrom, compFrom, 0);
-    if ((planAExpand || stageCollieClose) && sc && lockSnap) {
+    if ((planAExpand || stageCollieClose || nextLeftNotesDocked) && sc && lockSnap) {
       markProgrammaticScroll(120);
       applyColliePos(sc, lockSnap);
     }

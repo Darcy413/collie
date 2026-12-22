@@ -42,10 +42,13 @@ func TestWebNotebookLeftDrawerSwitchContracts(t *testing.T) {
 	demoCSS := string(demoCSSBytes)
 
 	// 0. KISS architecture contracts: no legacy 600px remaining-width gate, shared topic-row visual helper present
-	for _, removed := range []string{"computeNotesMainRemainW", "canCoexistNotesWithDrawer"} {
+	for _, removed := range []string{"computeNotesMainRemainW", "canCoexistNotesWithDrawer", "computeLeftNotesExitDx", "--notes-stage-pr", "resizeNotesEl"} {
 		if strings.Contains(appJS, removed) {
-			t.Fatalf("web/app.js must not retain removed 600px width-gate helper %q", removed)
+			t.Fatalf("web/app.js must not retain removed helper/compensation %q", removed)
 		}
+	}
+	if !strings.Contains(appJS, "const NOTES_DOCK_FOOTPRINT = 272;") {
+		t.Fatalf("web/app.js must set NOTES_DOCK_FOOTPRINT = 272 (256px card + 16px rail gap)")
 	}
 	if !strings.Contains(appJS, "function notebookTopicRowVisual(") {
 		t.Fatalf("web/app.js must expose shared notebookTopicRowVisual helper")
@@ -91,12 +94,11 @@ func TestWebNotebookLeftDrawerSwitchContracts(t *testing.T) {
 			"right: var(--notes-right, 24px);",
 			"transform-origin: right top;",
 			"translate3d(10px, 0, 0) scale(.988)",
-			"--notes-left-gap: 28px;",
-			"--notes-dock-w: calc(var(--notes-w) + var(--notes-left-gap));",
+			"--notes-left: 16px;",
+			"--notes-dock-w: calc(var(--notes-w) + var(--notes-left));",
 			"--notes-chat-col: var(--col);",
 			"#v-collie.has-drawer-col-cap {",
 			"#v-collie.notes-left .notepane {",
-			"calc((100% - var(--notes-stage-pr, 0px) - var(--notes-dock-w) - var(--notes-chat-col)) / 2)",
 			"left: var(--notes-left, 16px);",
 			"transform-origin: left top;",
 			"translate3d(-10px, 0, 0) scale(.988)",
@@ -125,6 +127,8 @@ func TestWebNotebookLeftDrawerSwitchContracts(t *testing.T) {
 		for _, forbidden := range []string{
 			".np-th-active-scroll",
 			"#v-collie .d-head-acts > #super-search-btn",
+			"--notes-left-gap",
+			"--notes-stage-pr",
 		} {
 			if strings.Contains(src, forbidden) {
 				t.Fatalf("%s must not retain removed unsolicited rule %q", label, forbidden)
@@ -718,7 +722,6 @@ for (const vw of [1920, 1440]) {
       assert.equal(np.classList.contains(cls), false, label + ": no dirty " + cls);
     }
     assert.equal(np.style.getPropertyValue("--np-exit-dx"), "", label + ": --np-exit-dx cleared");
-    assert.equal(getEl("v-collie").style.getPropertyValue("--notes-stage-pr"), "", label + ": --notes-stage-pr cleared");
     assert.equal(sideEl.classList.contains("is-side-closing"), false, label + ": .side.is-side-closing cleared");
     assert.equal(getEl("app").classList.contains("is-side-opening"), false, label + ": #app.is-side-opening cleared");
     assert.equal(getEl("app").classList.contains("is-side-closing"), false, label + ": #app.is-side-closing cleared");
@@ -987,6 +990,451 @@ console.log("ALL_NOTEBOOK_LEFT_DRAWER_SWITCH_CONTRACTS_OK");
 		t.Fatalf("notebook left drawer switch contract test failed: %v\n%s", err, out)
 	}
 	if !strings.Contains(string(out), "ALL_NOTEBOOK_LEFT_DRAWER_SWITCH_CONTRACTS_OK") {
+		t.Fatalf("expected completion marker, got:\n%s", out)
+	}
+}
+
+// TestWebNotesLeftDockAndScrollAnchorZeroJump verifies both #t82089 fixes:
+//  1. Left-docked Notebook stays pinned 16px beside the 54px rail with
+//     NOTES_DOCK_FOOTPRINT=272 and zero computeLeftNotesExitDx/--notes-stage-pr
+//     compensation in both web/ and docs/demo/.
+//  2. Opening or closing Notebook while a right drawer is open (via
+//     syncNotebookVisibility or manual/auto setSideCollapsed, both animated
+//     frame-0/settled and immediate=true) keeps the main-chat reading anchor
+//     locked at 0px vertical shift (and preserves sticky-bottom at bottom).
+func TestWebNotesLeftDockAndScrollAnchorZeroJump(t *testing.T) {
+	t.Parallel()
+
+	tmpDir := t.TempDir()
+	appJSPath := filepath.Join(tmpDir, "app.js")
+	threadJSPath := filepath.Join(tmpDir, "app-thread.js")
+	if err := os.WriteFile(appJSPath, AppJS(), 0o600); err != nil {
+		t.Fatalf("write app.js: %v", err)
+	}
+	if err := os.WriteFile(threadJSPath, AppThreadJS(), 0o600); err != nil {
+		t.Fatalf("write app-thread.js: %v", err)
+	}
+	demoJSBytes, err := os.ReadFile(filepath.Join("..", "docs", "demo", "app.js"))
+	if err != nil {
+		t.Fatalf("read docs/demo/app.js: %v", err)
+	}
+	demoJS := string(demoJSBytes)
+	if !strings.Contains(demoJS, "const NOTES_DOCK_FOOTPRINT = 272;") {
+		t.Fatalf("docs/demo/app.js must sync NOTES_DOCK_FOOTPRINT = 272")
+	}
+	for _, removed := range []string{"computeLeftNotesExitDx", "--notes-stage-pr", "resizeNotesEl"} {
+		if strings.Contains(demoJS, removed) {
+			t.Fatalf("docs/demo/app.js must not retain removed symbol %q", removed)
+		}
+	}
+
+	script := `
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+
+const appSrc = fs.readFileSync(process.argv[1], "utf8");
+const threadSrc = fs.readFileSync(process.argv[2], "utf8");
+const i18nSrc = fs.readFileSync(path.join(process.cwd(), "i18n.js"), "utf8");
+const cacheSrc = fs.readFileSync(path.join(process.cwd(), "cache.js"), "utf8");
+
+function makeClassList(el) {
+  const set = new Set();
+  const sync = () => { el._className = [...set].join(" "); };
+  return {
+    add(...xs) { for (const x of xs) if (x) set.add(x); sync(); },
+    remove(...xs) { for (const x of xs) set.delete(x); sync(); },
+    toggle(x, force) {
+      const on = force === undefined ? !set.has(x) : !!force;
+      if (on) set.add(x); else set.delete(x);
+      sync();
+      return on;
+    },
+    contains(x) { return set.has(x); },
+    _setFromString(s) {
+      set.clear();
+      for (const tok of String(s || "").trim().split(/\s+/)) if (tok) set.add(tok);
+      sync();
+    },
+  };
+}
+
+function makeEl(id = "", tag = "DIV") {
+  const attrs = new Map();
+  const listeners = new Map();
+  const styleProps = new Map();
+  const qsCache = new Map();
+  const el = {
+    id, tagName: tag, nodeType: 1, hidden: false, inert: false, isConnected: true,
+    _className: "", textContent: "", value: "", innerHTML: "",
+    dataset: {}, children: [], parentElement: null, parentNode: null,
+    _scrollTop: 0, clientHeight: 734, clientWidth: 1140, offsetWidth: 1140, offsetHeight: 48,
+    style: {
+      transform: "", opacity: "", width: "", height: "", willChange: "", transformOrigin: "",
+      containIntrinsicBlockSize: "",
+      setProperty(k, v) { styleProps.set(k, String(v)); },
+      removeProperty(k) { styleProps.delete(k); },
+      getPropertyValue(k) { return styleProps.get(k) || ""; },
+    },
+    setAttribute(k, v) { attrs.set(k, String(v)); },
+    getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+    removeAttribute(k) { attrs.delete(k); },
+    hasAttribute(k) { return attrs.has(k); },
+    addEventListener(t, fn) {
+      if (!listeners.has(t)) listeners.set(t, []);
+      listeners.get(t).push(fn);
+    },
+    removeEventListener(t, fn) {
+      const arr = listeners.get(t);
+      if (!arr) return;
+      const idx = arr.indexOf(fn);
+      if (idx >= 0) arr.splice(idx, 1);
+    },
+    dispatchEvent(ev) {
+      const e = { defaultPrevented: false, preventDefault() { this.defaultPrevented = true; }, stopPropagation() {}, target: el, currentTarget: el, ...ev };
+      for (const fn of [...(listeners.get(e.type) || [])]) fn(e);
+      return e;
+    },
+    append(...ns) { for (const n of ns) if (n && typeof n === "object") el.appendChild(n); },
+    prepend(...ns) { for (const n of ns.reverse()) if (n && typeof n === "object") el.children.unshift(n); },
+    appendChild(c) { c.parentElement = el; c.parentNode = el; el.children.push(c); return c; },
+    removeChild(c) { const i = el.children.indexOf(c); if (i >= 0) el.children.splice(i, 1); c.parentElement = null; c.parentNode = null; return c; },
+    insertBefore(c, ref) { c.parentElement = el; c.parentNode = el; const idx = ref ? el.children.indexOf(ref) : -1; if (idx >= 0) el.children.splice(idx, 0, c); else el.children.push(c); return c; },
+    remove() { if (el.parentElement) el.parentElement.removeChild(el); },
+    replaceWith() {},
+    contains(other) { let cur = other; while (cur) { if (cur === el) return true; cur = cur.parentElement; } return false; },
+    closest() { return null; },
+    matches() { return false; },
+    querySelector(s) { if (!qsCache.has(s)) qsCache.set(s, makeEl("", "DIV")); return qsCache.get(s); },
+    querySelectorAll() { return []; },
+    getBoundingClientRect() { return { top: 0, bottom: 0, left: 0, right: 0, width: 0, height: 0 }; },
+    focus() {}, blur() {}, scrollTo(arg) { if (arg && typeof arg.top === "number") el.scrollTop = arg.top; },
+    scrollIntoView() {},
+  };
+  el.classList = makeClassList(el);
+  Object.defineProperty(el, "className", { get() { return el._className; }, set(v) { el.classList._setFromString(v); } });
+  Object.defineProperty(el, "scrollTop", {
+    get() { return el._scrollTop; },
+    set(v) {
+      const maxTop = Math.max(0, (el.scrollHeight || 0) - (el.clientHeight || 0));
+      el._scrollTop = Math.max(0, Math.min(maxTop, Number(v) || 0));
+    },
+  });
+  return el;
+}
+
+const byId = new Map();
+const getEl = (id, tag = "DIV") => {
+  if (!byId.has(id)) byId.set(id, makeEl(id, tag));
+  return byId.get(id);
+};
+
+const appEl = getEl("app");
+const colEl = getEl("v-collie");
+const sideEl = makeEl("side", "ASIDE");
+sideEl.classList.add("side");
+const sideFullEl = makeEl("side-full", "DIV");
+const sideRailEl = makeEl("side-rail", "DIV");
+sideEl.appendChild(sideFullEl);
+sideEl.appendChild(sideRailEl);
+sideEl.querySelector = (s) => (s === ".side-full" ? sideFullEl : s === ".side-rail" ? sideRailEl : makeEl("", "DIV"));
+sideEl.getBoundingClientRect = () => ({ top: 0, bottom: 900, left: 0, right: appEl.classList.contains("side-collapsed") ? 54 : 300, width: appEl.classList.contains("side-collapsed") ? 54 : 300, height: 900 });
+appEl.getBoundingClientRect = () => ({ top: 0, bottom: 900, left: 0, right: 1440, width: 1440, height: 900 });
+
+const scroller = makeEl("super-scroller", "DIV");
+scroller.clientHeight = 734;
+const superThread = getEl("super-thread");
+scroller.appendChild(superThread);
+colEl.appendChild(scroller);
+appEl.appendChild(colEl);
+
+const tdDrawer = getEl("thread-drawer", "ASIDE");
+tdDrawer.hidden = true;
+const tdBody = getEl("td-body");
+tdBody.clientHeight = 700;
+tdBody.appendChild(getEl("td-list"));
+tdDrawer.appendChild(tdBody);
+
+// Realistic 1440x900 dynamic column width & line-wrap height model:
+// mainStage = 1440 - sideW - drawerW; dock = (has-drawer && has-notes && notes-left) ? 272 : 0;
+// effColW = min(780, mainStage - dock - 40). Narrower column wraps text taller -> scrollHeight grows.
+const ROW_COUNT = 34;
+const ROW_GAP = 28;
+const TOP_PAD = 32;
+const SCROLLER_TOP = 56;
+function currentStageW() {
+  const sideW = appEl.classList.contains("side-collapsed") ? 54 : 300;
+  const drawerW = (appEl.classList.contains("has-drawer") && !appEl.classList.contains("is-drawer-opening")) ? 490 : 0;
+  return Math.max(320, 1440 - sideW - drawerW);
+}
+function currentEffColW() {
+  const stageW = currentStageW();
+  const leftDock = (appEl.classList.contains("has-drawer") && colEl.classList.contains("has-notes") && colEl.classList.contains("notes-left")) ? 272 : 0;
+  return Math.min(780, Math.max(240, stageW - leftDock - 40));
+}
+function rowHeight(row) {
+  if (row.classList.contains("is-layout-parked")) {
+    return (parseFloat(row.style.containIntrinsicBlockSize) || 210) + 20;
+  }
+  return Math.round(210 * (780 / currentEffColW()));
+}
+function computeScrollHeight() {
+  let h = TOP_PAD;
+  for (let i = 0; i < superThread.children.length; i++) {
+    h += rowHeight(superThread.children[i]);
+    if (i < superThread.children.length - 1) h += ROW_GAP;
+  }
+  return h + 30;
+}
+function clampScrollTop() {
+  const maxTop = Math.max(0, computeScrollHeight() - scroller.clientHeight);
+  if (scroller._scrollTop > maxTop) scroller._scrollTop = maxTop;
+}
+Object.defineProperty(scroller, "scrollHeight", { get() { clampScrollTop(); return computeScrollHeight(); } });
+Object.defineProperty(scroller, "clientWidth", { get() { return currentStageW(); } });
+Object.defineProperty(scroller, "offsetWidth", { get() { return currentStageW(); } });
+scroller.getBoundingClientRect = () => ({ top: SCROLLER_TOP, bottom: SCROLLER_TOP + scroller.clientHeight, left: 0, right: currentStageW(), width: currentStageW(), height: scroller.clientHeight });
+
+const msgById = new Map();
+const entries = [];
+const topicIds = [];
+for (let i = 1; i <= ROW_COUNT; i++) {
+  const id = "e" + i;
+  topicIds.push(id);
+  entries.push({ id, role: "collie", topic: "Topic Alpha", text: "Message " + i + " wrapping body", at: "2026-12-22T10:00:00Z", ...(i > 1 ? { re: { entry: "e1", who: "Collie", text: "Root" } } : null) });
+  const row = makeEl("row-" + id, "DIV");
+  row.classList.add("say");
+  const msg = makeEl("msg-" + id, "DIV");
+  msg.classList.add("msg", "assistant");
+  msg.dataset.id = id;
+  row.appendChild(msg);
+  Object.defineProperty(row, "offsetHeight", { get() { return rowHeight(row); } });
+  const docTopOf = () => {
+    let y = TOP_PAD;
+    for (const ch of superThread.children) {
+      if (ch === row) return y;
+      y += rowHeight(ch) + ROW_GAP;
+    }
+    return y;
+  };
+  const rectFn = () => {
+    clampScrollTop();
+    const h = rowHeight(row);
+    const top = SCROLLER_TOP + docTopOf() - scroller._scrollTop;
+    return { top, bottom: top + h, left: 40, right: 40 + currentEffColW(), width: currentEffColW(), height: h };
+  };
+  row.getBoundingClientRect = rectFn;
+  msg.getBoundingClientRect = rectFn;
+  row.querySelector = (s) => (s.includes(".msg") ? msg : null);
+  msg.closest = (s) => (s.includes(".say") ? row : null);
+  superThread.appendChild(row);
+  msgById.set(id, msg);
+}
+superThread.querySelector = (sel) => {
+  const m = /data-id="([^"]+)"/.exec(String(sel || ""));
+  return m ? (msgById.get(m[1]) || null) : null;
+};
+superThread.querySelectorAll = (sel) => (String(sel || "").includes(".msg[data-id]") ? [...msgById.values()] : []);
+superThread.getBoundingClientRect = () => ({ top: SCROLLER_TOP - scroller._scrollTop, bottom: SCROLLER_TOP + computeScrollHeight() - scroller._scrollTop, left: 0, right: currentStageW(), width: currentStageW(), height: computeScrollHeight() });
+
+let mockNow = 1000;
+let nextTimerId = 1;
+const timers = new Map();
+let nextRafId = 1;
+const rafQueue = new Map();
+const idleQueue = [];
+function drainMotion(ms = 600) {
+  const target = mockNow + ms;
+  while (mockNow < target) {
+    mockNow += 16;
+    for (const [id, fn] of [...rafQueue.entries()]) { rafQueue.delete(id); fn(mockNow); }
+    for (const [id, t] of [...timers.entries()]) { if (t.at <= mockNow) { timers.delete(id); t.fn(); } }
+    while (idleQueue.length) { idleQueue.shift()({ didTimeout: true, timeRemaining: () => 50 }); }
+  }
+}
+
+const store = new Map();
+const ctx = {
+  console,
+  setTimeout: (fn, delay = 0) => { const id = nextTimerId++; timers.set(id, { at: mockNow + Math.max(0, Number(delay) || 0), fn }); return id; },
+  clearTimeout: (id) => { timers.delete(id); },
+  setInterval: () => 1, clearInterval() {},
+  requestAnimationFrame: (fn) => { const id = nextRafId++; rafQueue.set(id, fn); return id; },
+  cancelAnimationFrame: (id) => { rafQueue.delete(id); },
+  requestIdleCallback: (fn) => { idleQueue.push(fn); return idleQueue.length; },
+  cancelIdleCallback() {},
+  queueMicrotask, Promise, URL, URLSearchParams, Date, Math, JSON, Map, Set, RegExp, Error, Number, String, Array, Object,
+  CSS: { escape: (s) => String(s), supports: () => true },
+  performance: { now: () => mockNow },
+  innerWidth: 1440, innerHeight: 900, devicePixelRatio: 1, visualViewport: null,
+  location: { href: "http://127.0.0.1/#/collie", origin: "http://127.0.0.1", pathname: "/", search: "", hash: "#/collie", protocol: "http:", host: "127.0.0.1" },
+  navigator: { language: "zh-CN", languages: ["zh-CN"], userAgent: "Mozilla/5.0" },
+  history: { replaceState() {}, pushState() {} },
+  localStorage: { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => { store.set(k, String(v)); }, removeItem: (k) => { store.delete(k); } },
+  sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+  matchMedia: (q) => ({ matches: q.includes("min-width: 1281px") || q.includes("min-width: 1280px") || q.includes("min-width: 1px"), addEventListener() {}, removeEventListener() {} }),
+  getComputedStyle: () => ({ getPropertyValue: () => "" }),
+  addEventListener() {}, removeEventListener() {}, dispatchEvent() {},
+  fetch: async () => ({ ok: true, status: 200, headers: { get: () => "application/json" }, json: async () => ({ ok: true }), text: async () => '{"ok":true}' }),
+  Event: class { constructor(t) { this.type = t; } },
+  CustomEvent: class { constructor(t, o) { this.type = t; this.detail = o?.detail; } },
+  EventSource: class { close() {} addEventListener() {} },
+  ResizeObserver: class { observe() {} disconnect() {} },
+  IntersectionObserver: class { observe() {} unobserve() {} disconnect() {} },
+  MutationObserver: class { observe() {} disconnect() {} },
+  HTMLDialogElement: { prototype: {} }, HTMLElement: class {}, Element: class {}, Node: { ELEMENT_NODE: 1 },
+  document: {
+    documentElement: makeEl("html", "HTML"), body: makeEl("body", "BODY"), head: makeEl("head", "HEAD"),
+    hidden: false, visibilityState: "visible", activeElement: null,
+    getElementById: (id) => getEl(id),
+    querySelector: (sel) => {
+      if (sel === ".side") return sideEl;
+      if (sel === "#v-collie .viewer.chatbg") return scroller;
+      if (sel === "dialog[open]") return null;
+      if (sel && sel.startsWith("#") && !sel.includes(" ")) return getEl(sel.slice(1));
+      return getEl(sel);
+    },
+    querySelectorAll: () => [],
+    createElement: (tag) => makeEl("", String(tag).toUpperCase()),
+    createDocumentFragment: () => makeEl("", "FRAG"),
+    addEventListener() {}, removeEventListener() {}, dispatchEvent() {},
+  },
+};
+ctx.window = ctx; ctx.self = ctx; ctx.globalThis = ctx;
+vm.createContext(ctx);
+vm.runInContext(i18nSrc, ctx, { filename: "web/i18n.js" });
+vm.runInContext(cacheSrc, ctx, { filename: "web/cache.js" });
+
+const marker = "  boot();\n})();";
+const expose = [
+  "  globalThis.__S = {",
+  "    setView: (v) => { view = v; },",
+  "    setSup: (s) => { sup = normSup(s); },",
+  "    setUnreadAnchorApplied: (v) => { unreadAnchorApplied = !!v; },",
+  "    setSideCollapsed: (c, o) => setSideCollapsed(c, o),",
+  "    setSidePanePref: (p) => { sidePanePref = p; },",
+  "    setDrawerLeftSlot: (v) => setDrawerLeftSlot(v),",
+  "    syncNotebookVisibility: (o) => syncNotebookVisibility(o),",
+  "    openThreadDrawer: (r, a, f, o) => openThreadDrawer(r, a, f, o),",
+  "    captureColliePos: (sc, o) => captureColliePos(sc, o),",
+  "    ScrollController,",
+  "  };",
+  "})();",
+].join("\n");
+vm.runInContext(appSrc.replace(marker, expose), ctx, { filename: "web/app.js" });
+vm.runInContext(threadSrc, ctx, { filename: "web/app-thread.js" });
+
+const S = ctx.__S;
+S.setView("collie");
+S.setUnreadAnchorApplied(true);
+S.setSup({
+  router: { alive: true, status: "idle" },
+  entries,
+  topics: [{ root_id: "e1", latest_id: "e34", entry_ids: topicIds, count: topicIds.length, topic: "Topic Alpha" }],
+  workers: [], pending: [], pinned: [],
+});
+
+function pickVisibleAnchor() {
+  const snap = S.captureColliePos(scroller, { pinScreen: true });
+  assert.ok(snap && snap.anchorId, "captureColliePos must return an anchorId");
+  return { id: snap.anchorId, top: msgById.get(snap.anchorId).getBoundingClientRect().top };
+}
+
+// Open right drawer with sidebar manually collapsed and Notebook closed -> main chat is 780px wide
+S.setSideCollapsed(true, { immediate: true });
+S.setSidePanePref("none");
+S.syncNotebookVisibility({ immediate: true });
+S.openThreadDrawer("e1", "e18", "e18", { immediate: true });
+drainMotion();
+assert.equal(currentEffColW(), 780, "baseline collapsed + no notes has 780px col");
+
+// Case 1: Pure syncNotebookVisibility toggle (#open-notes-btn / #np-close) while mid-scroll -> 0px vertical jump!
+scroller.scrollTop = 3600;
+S.ScrollController.setBottomStick(false);
+S.ScrollController.rememberReadingPosition(scroller);
+const anc1 = pickVisibleAnchor();
+const sh1Before = scroller.scrollHeight;
+getEl("open-notes-btn").dispatchEvent({ type: "click" });
+assert.equal(colEl.classList.contains("notes-left"), true, "Case 1: open-notes-btn enables .notes-left");
+assert.equal(currentEffColW(), 584, "Case 1: left-docked notes narrows 1440px col to 584px");
+assert.ok(scroller.scrollHeight > sh1Before + 1000, "Case 1: column shrink significantly grows scrollHeight");
+assert.equal(Math.abs(msgById.get(anc1.id).getBoundingClientRect().top - anc1.top), 0, "Case 1 sync open: anchor stays at 0px shift");
+drainMotion();
+assert.equal(Math.abs(msgById.get(anc1.id).getBoundingClientRect().top - anc1.top), 0, "Case 1 settled open: anchor stays at 0px shift");
+
+getEl("np-close").dispatchEvent({ type: "click" });
+assert.equal(colEl.classList.contains("notes-left"), false, "Case 1: np-close clears .notes-left");
+assert.equal(Math.abs(msgById.get(anc1.id).getBoundingClientRect().top - anc1.top), 0, "Case 1 sync close: anchor stays at 0px shift");
+drainMotion();
+assert.equal(Math.abs(msgById.get(anc1.id).getBoundingClientRect().top - anc1.top), 0, "Case 1 settled close: anchor stays at 0px shift");
+
+// Case 2: Pure syncNotebookVisibility toggle while scrolled at bottom -> stays pinned at bottom (never jumps up!)
+scroller.scrollTop = scroller.scrollHeight;
+S.ScrollController.setBottomStick(true);
+getEl("open-notes-btn").dispatchEvent({ type: "click" });
+assert.ok(scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= 1, "Case 2 sync open: stays at exact bottom");
+drainMotion();
+assert.ok(scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= 1, "Case 2 settled open: stays at exact bottom");
+getEl("np-close").dispatchEvent({ type: "click" });
+assert.ok(scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= 1, "Case 2 sync close: stays at exact bottom");
+drainMotion();
+
+// Case 3: Expanded sidebar + right drawer -> #open-notes-btn triggers autoCollapseSide (nextLeftNotesDocked) & #np-close triggers autoRestoreSide
+S.setSideCollapsed(false, { immediate: true, skipPersist: true });
+assert.equal(currentEffColW(), 610, "Case 3 baseline: expanded sidebar + drawer = 610px col");
+scroller.scrollTop = 4200;
+S.ScrollController.setBottomStick(false);
+S.ScrollController.rememberReadingPosition(scroller);
+const anc3 = pickVisibleAnchor();
+getEl("open-notes-btn").dispatchEvent({ type: "click" });
+// Frame 0 (BEFORE rAF runs!) MUST already hold 0px shift
+assert.equal(Math.abs(msgById.get(anc3.id).getBoundingClientRect().top - anc3.top), 0, "Case 3 open frame 0: anchor stays at 0px shift");
+drainMotion();
+assert.equal(Math.abs(msgById.get(anc3.id).getBoundingClientRect().top - anc3.top), 0, "Case 3 open settled: anchor stays at 0px shift");
+getEl("np-close").dispatchEvent({ type: "click" });
+assert.equal(Math.abs(msgById.get(anc3.id).getBoundingClientRect().top - anc3.top), 0, "Case 3 close frame 0: anchor stays at 0px shift");
+drainMotion();
+assert.equal(Math.abs(msgById.get(anc3.id).getBoundingClientRect().top - anc3.top), 0, "Case 3 close settled: anchor stays at 0px shift");
+
+// Case 4: Manual setSideCollapsed(true/false) animated while right drawer open (recalls/hides left Notebook, nextLeftNotesDocked frame 0!)
+S.setSidePanePref("threads");
+S.setDrawerLeftSlot("sidebar");
+S.syncNotebookVisibility({ immediate: true });
+scroller.scrollTop = 4200;
+S.ScrollController.setBottomStick(false);
+S.ScrollController.rememberReadingPosition(scroller);
+const anc4 = pickVisibleAnchor();
+S.setSideCollapsed(true); // animated recall of left Notebook (nextLeftNotesDocked = true)
+assert.equal(colEl.classList.contains("notes-left"), true, "Case 4: manual collapse recalls left Notebook");
+assert.equal(Math.abs(msgById.get(anc4.id).getBoundingClientRect().top - anc4.top), 0, "Case 4 animated collapse frame 0: anchor stays at 0px shift");
+drainMotion();
+assert.equal(Math.abs(msgById.get(anc4.id).getBoundingClientRect().top - anc4.top), 0, "Case 4 animated collapse settled: anchor stays at 0px shift");
+S.setSideCollapsed(false); // animated hide of left Notebook
+assert.equal(Math.abs(msgById.get(anc4.id).getBoundingClientRect().top - anc4.top), 0, "Case 4 animated expand frame 0: anchor stays at 0px shift");
+drainMotion();
+assert.equal(Math.abs(msgById.get(anc4.id).getBoundingClientRect().top - anc4.top), 0, "Case 4 animated expand settled: anchor stays at 0px shift");
+
+// Case 5: setSideCollapsed(true/false, { immediate: true }) -> !canGlide immediate branch preserves anchor!
+scroller.scrollTop = 4200;
+S.ScrollController.setBottomStick(false);
+S.ScrollController.rememberReadingPosition(scroller);
+const anc5 = pickVisibleAnchor();
+S.setSideCollapsed(true, { immediate: true });
+assert.equal(colEl.classList.contains("notes-left"), true, "Case 5: immediate collapse recalls left Notebook");
+assert.equal(Math.abs(msgById.get(anc5.id).getBoundingClientRect().top - anc5.top), 0, "Case 5 immediate collapse: anchor stays at 0px shift");
+S.setSideCollapsed(false, { immediate: true });
+assert.equal(colEl.classList.contains("notes-left"), false, "Case 5: immediate expand hides left Notebook");
+assert.equal(Math.abs(msgById.get(anc5.id).getBoundingClientRect().top - anc5.top), 0, "Case 5 immediate expand: anchor stays at 0px shift");
+
+console.log("ALL_NOTES_LEFT_SCROLL_ANCHOR_ZERO_JUMP_OK");
+`
+
+	out, err := runNodeScript(t, ".", script, appJSPath, threadJSPath)
+	if err != nil {
+		t.Fatalf("notes left scroll anchor zero-jump test failed: %v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "ALL_NOTES_LEFT_SCROLL_ANCHOR_ZERO_JUMP_OK") {
 		t.Fatalf("expected completion marker, got:\n%s", out)
 	}
 }

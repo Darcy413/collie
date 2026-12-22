@@ -660,8 +660,7 @@ html.is-idle .np-skel-bar { animation: none; }
   #v-collie {
     --np-ease: cubic-bezier(.22, 1, .36, 1);
     --notes-left: 16px;
-    --notes-left-gap: 28px;
-    --notes-dock-w: calc(var(--notes-w) + var(--notes-left-gap));
+    --notes-dock-w: calc(var(--notes-w) + var(--notes-left));
     --notes-chat-col: var(--col);
     --notes-chat-comp: calc(var(--col) + 24px);
     --notes-reserve: calc(var(--notes-w) + var(--notes-gap));
@@ -730,12 +729,8 @@ html.is-idle .np-skel-bar { animation: none; }
   #v-collie.has-notes:not(.is-collie-gliding) .composer {
     transform: translateX(var(--notes-shift));
   }
-  /* When a right drawer opens on wide desktop, center [Notebook + 28px gap + Main Chat] as one balanced pair in the main stage */
+  /* When a right drawer opens on wide desktop, Notebook shifts to the left slot (beside 54px rail) for 3-column coexistence */
   #v-collie.notes-left .notepane {
-    --notes-left: max(
-      20px,
-      calc((100% - var(--notes-stage-pr, 0px) - var(--notes-dock-w) - var(--notes-chat-col)) / 2)
-    );
     left: var(--notes-left, 16px);
     right: auto;
     transform-origin: left top;
@@ -815,7 +810,6 @@ html.is-idle .np-skel-bar { animation: none; }
     animation: np-slot-exit-right 95ms var(--np-ease-close) forwards;
   }
   #v-collie:not(.no-notes-anim) .notepane.is-slot-exit-left {
-    --notes-left: 16px;
     left: calc(var(--notes-left, 16px) + var(--np-exit-dx, 0px));
     right: auto;
     transform-origin: left top;
