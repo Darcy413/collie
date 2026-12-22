@@ -1411,6 +1411,79 @@
     const hdr = String(res.headers?.get?.("X-Collie-Auth") || "").trim().toLowerCase();
     return hdr === "owner_required" || hdr === "forbidden" || hdr === "required" || hdr === "revoked";
   }
+  const GW_AUTH_RELOAD_AT_KEY = "collie.gwAuthReloadAt";
+  const GW_AUTH_RELOAD_COOLDOWN_MS = 60000;
+  const GW_AUTH_403_RE = /^(?:auth_required|login_required|unauthenticated)$/i;
+  let gwAuthLastReloadAt = 0;
+  function readGatewayAuthReloadAt() {
+    try {
+      if (typeof sessionStorage !== "undefined") {
+        const ts = Number(sessionStorage.getItem(GW_AUTH_RELOAD_AT_KEY));
+        return Number.isFinite(ts) && ts > 0 ? ts : 0;
+      }
+    } catch {}
+    return gwAuthLastReloadAt;
+  }
+  function markGatewayAuthReloadAt(ts) {
+    gwAuthLastReloadAt = ts;
+    try {
+      if (typeof sessionStorage !== "undefined") sessionStorage.setItem(GW_AUTH_RELOAD_AT_KEY, String(ts));
+    } catch {}
+  }
+  function clearGatewayAuthReloadCooldown() {
+    gwAuthLastReloadAt = 0;
+    try {
+      if (typeof sessionStorage !== "undefined") sessionStorage.removeItem(GW_AUTH_RELOAD_AT_KEY);
+    } catch {}
+  }
+  function reloadForGatewayAuth(manual = false) {
+    void manual;
+    try { if (typeof flushMainComposerDraft === "function") flushMainComposerDraft(); } catch {}
+    try { flushSnapCacheWrite(); } catch {}
+    try { location.reload(); } catch {}
+    return true;
+  }
+  function tryAutoReloadOnGatewayAuth() {
+    if (window.__collieDemo) return false;
+    if (!liveSuperSynced) return false;
+    if (typeof document !== "undefined" && document.hidden) return false;
+    if (typeof isLoginVisible === "function" && isLoginVisible()) return false;
+    if (typeof navigator !== "undefined" && navigator.onLine === false) return false;
+    const now = Date.now();
+    const lastAt = readGatewayAuthReloadAt();
+    if (lastAt > 0 && now >= lastAt && (now - lastAt) < GW_AUTH_RELOAD_COOLDOWN_MS) {
+      return false;
+    }
+    markGatewayAuthReloadAt(now);
+    return reloadForGatewayAuth(false);
+  }
+  function isGatewayAuthChallenge(res, data = null, jsonOk = true) {
+    if (!res) return false;
+    if (res.status === 401 && !isLocalAuth401(res)) return true;
+    if (res.type === "opaqueredirect" || (res.status >= 300 && res.status < 400) || (res.ok && !jsonOk)) return true;
+    if (res.status === 403 && !isLocalAuth403(res)) {
+      const errStr = String(data?.error || "").trim();
+      const codeStr = String(data?.code || "").trim();
+      if (GW_AUTH_403_RE.test(errStr) || GW_AUTH_403_RE.test(codeStr)) return true;
+    }
+    return false;
+  }
+  function makeGatewayAuthError(res, opts = {}) {
+    const err = new Error(opts?.networkMessage || tx("common.gatewayAuthExpired", "访问网关登录态已过期，请刷新页面恢复连接"));
+    err.status = res?.status || 0;
+    err.transient = true;
+    err.gateway = true;
+    err.gatewayAuth = true;
+    err.nonLocalAuth = true;
+    err.toastOpts = {
+      key: "gateway-auth",
+      action: {
+        label: tx("common.reloadNow", "立即刷新"),
+        onClick: () => reloadForGatewayAuth(true),
+      },
+    };
+    return err;
+  }
   async function restoreSessionState() {
     if (window.__collieDemo) return "revoked";
     const tok = authBackup.get();
@@ -1479,23 +1552,13 @@
     let res = await fetch(url, init);
     if (!isRemoteHub && res.status === 401) {
       if (!isLocalAuth401(res)) {
-        const data = await readRespJSONSafe(res);
-        const err = new Error(data.error || tx("common.networkLost", "网络连接中断，请检查服务是否在线后重试"));
-        err.status = 401;
-        err.transient = true;
-        err.nonLocalAuth = true;
-        throw err;
+        throw makeGatewayAuthError(res);
       }
       const st = await restoreSessionState();
       if (st === "ok") {
         res = await fetch(url, init);
         if (res.status === 401 && !isLocalAuth401(res)) {
-          const retryData = await readRespJSONSafe(res);
-          const err = new Error(retryData.error || tx("common.networkLost", "网络连接中断，请检查服务是否在线后重试"));
-          err.status = 401;
-          err.transient = true;
-          err.nonLocalAuth = true;
-          throw err;
+          throw makeGatewayAuthError(res);
         }
       } else if (st === "transient") {
         setConnDotState(false);
@@ -1504,6 +1567,17 @@
         err.transient = true;
         err.status = 503;
         throw err;
+      }
+    }
+    if (!isRemoteHub) {
+      if (res.type === "opaqueredirect" || (res.status >= 300 && res.status < 400)) {
+        throw makeGatewayAuthError(res);
+      }
+      if (res.status === 403 && !isLocalAuth403(res)) {
+        const data = await readRespJSONSafe(res);
+        if (isGatewayAuthChallenge(res, data, true)) {
+          throw makeGatewayAuthError(res);
+        }
       }
     }
     if (!isRemoteHub && (isLocalAuth401(res) || isLocalAuth403(res))) {
@@ -1758,6 +1832,9 @@
         throw new Error("forbidden");
       }
     }
+    if (!r.hub && isGatewayAuthChallenge(res, data, jsonOk)) {
+      throw makeGatewayAuthError(res, opts);
+    }
     if (res.type === "opaqueredirect" || (res.status >= 300 && res.status < 400) || (res.ok && !jsonOk)) {
       const err = new Error(opts.networkMessage || tx("common.networkLost", "网络连接中断，请检查服务是否在线后重试"));
       err.status = res.status;
@@ -1775,6 +1852,9 @@
       if (data && typeof data.code === "string") err.code = data.code;
       if (data && typeof data === "object") err.data = data;
       throw err;
+    }
+    if (!r.hub && String(path || "").split("?")[0] === "/api/session") {
+      clearGatewayAuthReloadCooldown();
     }
     if (snapTicket) {
       attachSnapshotRestResponse(snapTicket, data, res.headers?.get?.("ETag") || "");

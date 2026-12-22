@@ -1008,7 +1008,7 @@
         toast(tx("collie.msgState.resentToast", "已重新送入队列"));
       }
     } catch (err) {
-      toast(err?.message || tx("collie.onb.toast.actionFailed", "操作失败，请稍后重试"), "attn");
+      toast(err?.message || tx("collie.onb.toast.actionFailed", "操作失败，请稍后重试"), "attn", err?.toastOpts || null);
     } finally {
       msgActionInFlight.delete(key);
       rerenderMsgStateViews();
@@ -1036,7 +1036,7 @@
         toast(tx("collie.silentAck.askReplyToast", "已提醒 Collie 回复这条消息"));
       }
     } catch (err) {
-      toast(err?.message || tx("collie.onb.toast.actionFailed", "操作失败，请稍后重试"), "attn");
+      toast(err?.message || tx("collie.onb.toast.actionFailed", "操作失败，请稍后重试"), "attn", err?.toastOpts || null);
     } finally {
       msgActionInFlight.delete(key);
       rerenderMsgStateViews();
@@ -1062,7 +1062,7 @@
       syncMsgStateTracking(sup, true);
       toast(tx("collie.resumedToast", "已恢复投递"));
     } catch (err) {
-      toast(err?.message || tx("collie.onb.toast.actionFailed", "操作失败，请稍后重试"), "attn");
+      toast(err?.message || tx("collie.onb.toast.actionFailed", "操作失败，请稍后重试"), "attn", err?.toastOpts || null);
     } finally {
       msgResumeInFlight = false;
       rerenderMsgStateViews();
@@ -1815,7 +1815,7 @@
         inlineDecisionFiles.set(id, takenFiles);
         syncInlineFilesDom(id);
         busyReplyOpts.delete(id);
-        toast(err.message, "attn");
+        toast(err.message, "attn", err?.toastOpts || null);
         return;
       }
     }
@@ -1884,7 +1884,7 @@
         inlineDecisionFiles.set(id, takenFiles);
         syncInlineFilesDom(id);
       }
-      toast(err.message, "attn");
+      toast(err.message, "attn", err?.toastOpts || null);
     } finally {
       busyReplyOpts.delete(id);
     }
@@ -2128,7 +2128,7 @@
         grp.classList?.remove("is-settling");
         delete grp.dataset.busy;
         grp.querySelectorAll("button").forEach((x) => { x.disabled = false; });
-        toast(err?.message || tx("collie.quotaSwitchFailed", "切换失败，请稍后重试"), "attn");
+        toast(err?.message || tx("collie.quotaSwitchFailed", "切换失败，请稍后重试"), "attn", err?.toastOpts || null);
       } finally {
         busyReplyOpts.delete(id);
       }
@@ -2164,7 +2164,7 @@
       grp.classList?.remove("is-settling");
       delete grp.dataset.busy;
       grp.querySelectorAll("button").forEach((x) => { x.disabled = false; });
-      toast(err.message, "attn");
+      toast(err.message, "attn", err?.toastOpts || null);
     } finally {
       busyReplyOpts.delete(id);
     }

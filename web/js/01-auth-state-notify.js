@@ -26,7 +26,9 @@
   const esClosedState = () => (typeof EventSource !== "undefined" && typeof EventSource.CLOSED === "number" ? EventSource.CLOSED : 2);
   const esOpenState = () => (typeof EventSource !== "undefined" && typeof EventSource.OPEN === "number" ? EventSource.OPEN : 1);
   // Mounted login screen only (#login visible & #app hidden).
-  const isLoginVisible = () => Boolean($("#login") && !$("#login").hidden && (!$("#app") || $("#app").hidden));
+  function isLoginVisible() {
+    return Boolean($("#login") && !$("#login").hidden && (!$("#app") || $("#app").hidden));
+  }
   function cancelSessionAutoRecover() {
     if (sessionRecoverTimer) { clearTimeout(sessionRecoverTimer); sessionRecoverTimer = 0; }
     sessionRecoverAttempt = 0;
@@ -200,7 +202,13 @@
     try {
       const res = await fetch("/api/session", { credentials: "same-origin", cache: "no-store", signal: t.signal });
       const body = await readJSONResp(res);
-      if (res.ok) return body.ok && body.data?.ok === true ? "ok" : "transient";
+      if (res.ok) {
+        if (body.ok && body.data?.ok === true) {
+          clearGatewayAuthReloadCooldown();
+          return "ok";
+        }
+        return "transient";
+      }
       if (isLocalAuth401(res)) {
         if (authBackup.get() || isPageLoopback()) return await restoreSessionState();
         return "revoked";
@@ -1163,6 +1171,7 @@
     }
     liveSuperGen++;
     liveSuperSynced = true;
+    clearGatewayAuthReloadCooldown();
     pendingSseResync = false;
     hydratedFromCache = false;
     const nextNotifyConn = hasAnyNotifyChannelConnected();
@@ -1278,6 +1287,10 @@
           api("/api/state", { etagKey: "state" }),
         ]);
         if (isLoginVisible()) return;
+        if ((supRes.status === "rejected" && supRes.reason?.gatewayAuth === true)
+          || (stRes.status === "rejected" && stRes.reason?.gatewayAuth === true)) {
+          if (tryAutoReloadOnGatewayAuth()) return;
+        }
         const rawState = stRes.status === "fulfilled" ? stRes.value : null;
         const nextState = rawState && !rawState._notModified ? rawState : null;
         const rawSup = supRes.status === "fulfilled" ? supRes.value : null;
@@ -1527,7 +1540,11 @@
       // Only Leader (or direct mode) probes /api/session on transient CONNECTING blips;
       // Followers still check session if the stream transitions permanently to CLOSED.
       if (!ev.isSharedFollower || ev.readyState === esClosedState()) {
-        try { await api("/api/session", { timeout: 1500 }); } catch {}
+        try {
+          await api("/api/session", { timeout: 1500 });
+        } catch (err) {
+          if (err?.gatewayAuth === true && tryAutoReloadOnGatewayAuth()) return;
+        }
       }
       if (isLoginVisible() || liveEv !== ev) return;
       // Reconnect permanently closed EventSource with backoff. Visible Followers

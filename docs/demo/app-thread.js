@@ -269,7 +269,7 @@ window.__collieRegisterThread = function(__H) {
         syncPinnedTopicsFallbackFromState();
         invalidateCollieThreadsMenu();
         renderCollieThreadsMenu();
-        if (typeof toast === "function" && err?.message) toast(err.message, "attn");
+        if (typeof toast === "function" && err?.message) toast(err.message, "attn", err?.toastOpts || null);
       }
     };
     const nextChain = prevChain.catch(() => {}).then(runOp);
@@ -306,7 +306,7 @@ window.__collieRegisterThread = function(__H) {
           : tx("notes.pinnedTopicNotFound", "未找到「{topic}」的历史对话，可点击图钉取消置顶", { topic });
         toast(msg, "attn");
       } else {
-        toast(err.message, "attn");
+        toast(err.message, "attn", err?.toastOpts || null);
       }
     }
   }
@@ -973,7 +973,7 @@ window.__collieRegisterThread = function(__H) {
       lastServerErr = err?.message || tx("topic.renameFailed", "重命名失败，请重试");
       if (surface === "drawer") updateDrawerRenameFeedback(v, lastServerErr);
       else {
-        if (typeof toast === "function") toast(lastServerErr, "attn");
+        if (typeof toast === "function") toast(lastServerErr, "attn", err?.toastOpts || null);
         if (opts.fromBlur) cancelNotesTopicRename();
       }
       return false;
@@ -3250,7 +3250,7 @@ window.__collieRegisterThread = function(__H) {
           if (err?.status !== 404) tdPageError = "initial";
           openThreadDrawer(rootId, focusMsgId, anchorId, { ...opts, _loaded: true });
         } else if (opts.fallbackTopic) openTopicByTitle(opts.fallbackTopic, { fromSearch: !!opts.fromSearch });
-        else if (err?.status !== 404) toast(err.message, "attn");
+        else if (err?.status !== 404) toast(err.message, "attn", err?.toastOpts || null);
       });
       return;
     }

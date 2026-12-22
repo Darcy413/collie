@@ -1068,7 +1068,7 @@
           olderChunkBeforeId = batch[0]?.id || "";
           hasMoreOlder = true;
         }
-      } catch (e) { if (!isCanceled?.()) toast(e.message, "attn"); }
+      } catch (e) { if (!isCanceled?.()) toast(e.message, "attn", e?.toastOpts || null); }
     }
     clearTimeout(olderRowTimer);
     olderRowTimer = 0;
@@ -1149,7 +1149,7 @@
           invalidateEntryCaches();
         }
       }
-    } catch (e) { toast(e.message, "attn"); }
+    } catch (e) { toast(e.message, "attn", e?.toastOpts || null); }
     clearTimeout(newerRowTimer);
     newerRowTimer = 0;
     const hadRow = newerShowRow;
@@ -1200,7 +1200,7 @@
         }
         ok = true;
       }
-    } catch (e) { if (!isCanceled?.()) toast(e.message, "attn"); }
+    } catch (e) { if (!isCanceled?.()) toast(e.message, "attn", e?.toastOpts || null); }
     finally {
       olderBusy = false;
       olderBgFetch = false;

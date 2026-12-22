@@ -1414,6 +1414,79 @@
     const hdr = String(res.headers?.get?.("X-Collie-Auth") || "").trim().toLowerCase();
     return hdr === "owner_required" || hdr === "forbidden" || hdr === "required" || hdr === "revoked";
   }
+  const GW_AUTH_RELOAD_AT_KEY = "collie.gwAuthReloadAt";
+  const GW_AUTH_RELOAD_COOLDOWN_MS = 60000;
+  const GW_AUTH_403_RE = /^(?:auth_required|login_required|unauthenticated)$/i;
+  let gwAuthLastReloadAt = 0;
+  function readGatewayAuthReloadAt() {
+    try {
+      if (typeof sessionStorage !== "undefined") {
+        const ts = Number(sessionStorage.getItem(GW_AUTH_RELOAD_AT_KEY));
+        return Number.isFinite(ts) && ts > 0 ? ts : 0;
+      }
+    } catch {}
+    return gwAuthLastReloadAt;
+  }
+  function markGatewayAuthReloadAt(ts) {
+    gwAuthLastReloadAt = ts;
+    try {
+      if (typeof sessionStorage !== "undefined") sessionStorage.setItem(GW_AUTH_RELOAD_AT_KEY, String(ts));
+    } catch {}
+  }
+  function clearGatewayAuthReloadCooldown() {
+    gwAuthLastReloadAt = 0;
+    try {
+      if (typeof sessionStorage !== "undefined") sessionStorage.removeItem(GW_AUTH_RELOAD_AT_KEY);
+    } catch {}
+  }
+  function reloadForGatewayAuth(manual = false) {
+    void manual;
+    try { if (typeof flushMainComposerDraft === "function") flushMainComposerDraft(); } catch {}
+    try { flushSnapCacheWrite(); } catch {}
+    try { location.reload(); } catch {}
+    return true;
+  }
+  function tryAutoReloadOnGatewayAuth() {
+    if (window.__collieDemo) return false;
+    if (!liveSuperSynced) return false;
+    if (typeof document !== "undefined" && document.hidden) return false;
+    if (typeof isLoginVisible === "function" && isLoginVisible()) return false;
+    if (typeof navigator !== "undefined" && navigator.onLine === false) return false;
+    const now = Date.now();
+    const lastAt = readGatewayAuthReloadAt();
+    if (lastAt > 0 && now >= lastAt && (now - lastAt) < GW_AUTH_RELOAD_COOLDOWN_MS) {
+      return false;
+    }
+    markGatewayAuthReloadAt(now);
+    return reloadForGatewayAuth(false);
+  }
+  function isGatewayAuthChallenge(res, data = null, jsonOk = true) {
+    if (!res) return false;
+    if (res.status === 401 && !isLocalAuth401(res)) return true;
+    if (res.type === "opaqueredirect" || (res.status >= 300 && res.status < 400) || (res.ok && !jsonOk)) return true;
+    if (res.status === 403 && !isLocalAuth403(res)) {
+      const errStr = String(data?.error || "").trim();
+      const codeStr = String(data?.code || "").trim();
+      if (GW_AUTH_403_RE.test(errStr) || GW_AUTH_403_RE.test(codeStr)) return true;
+    }
+    return false;
+  }
+  function makeGatewayAuthError(res, opts = {}) {
+    const err = new Error(opts?.networkMessage || tx("common.gatewayAuthExpired", "访问网关登录态已过期，请刷新页面恢复连接"));
+    err.status = res?.status || 0;
+    err.transient = true;
+    err.gateway = true;
+    err.gatewayAuth = true;
+    err.nonLocalAuth = true;
+    err.toastOpts = {
+      key: "gateway-auth",
+      action: {
+        label: tx("common.reloadNow", "立即刷新"),
+        onClick: () => reloadForGatewayAuth(true),
+      },
+    };
+    return err;
+  }
   async function restoreSessionState() {
     if (window.__collieDemo) return "revoked";
     const tok = authBackup.get();
@@ -1482,23 +1555,13 @@
     let res = await fetch(url, init);
     if (!isRemoteHub && res.status === 401) {
       if (!isLocalAuth401(res)) {
-        const data = await readRespJSONSafe(res);
-        const err = new Error(data.error || tx("common.networkLost", "网络连接中断，请检查服务是否在线后重试"));
-        err.status = 401;
-        err.transient = true;
-        err.nonLocalAuth = true;
-        throw err;
+        throw makeGatewayAuthError(res);
       }
       const st = await restoreSessionState();
       if (st === "ok") {
         res = await fetch(url, init);
         if (res.status === 401 && !isLocalAuth401(res)) {
-          const retryData = await readRespJSONSafe(res);
-          const err = new Error(retryData.error || tx("common.networkLost", "网络连接中断，请检查服务是否在线后重试"));
-          err.status = 401;
-          err.transient = true;
-          err.nonLocalAuth = true;
-          throw err;
+          throw makeGatewayAuthError(res);
         }
       } else if (st === "transient") {
         setConnDotState(false);
@@ -1507,6 +1570,17 @@
         err.transient = true;
         err.status = 503;
         throw err;
+      }
+    }
+    if (!isRemoteHub) {
+      if (res.type === "opaqueredirect" || (res.status >= 300 && res.status < 400)) {
+        throw makeGatewayAuthError(res);
+      }
+      if (res.status === 403 && !isLocalAuth403(res)) {
+        const data = await readRespJSONSafe(res);
+        if (isGatewayAuthChallenge(res, data, true)) {
+          throw makeGatewayAuthError(res);
+        }
       }
     }
     if (!isRemoteHub && (isLocalAuth401(res) || isLocalAuth403(res))) {
@@ -1761,6 +1835,9 @@
         throw new Error("forbidden");
       }
     }
+    if (!r.hub && isGatewayAuthChallenge(res, data, jsonOk)) {
+      throw makeGatewayAuthError(res, opts);
+    }
     if (res.type === "opaqueredirect" || (res.status >= 300 && res.status < 400) || (res.ok && !jsonOk)) {
       const err = new Error(opts.networkMessage || tx("common.networkLost", "网络连接中断，请检查服务是否在线后重试"));
       err.status = res.status;
@@ -1778,6 +1855,9 @@
       if (data && typeof data.code === "string") err.code = data.code;
       if (data && typeof data === "object") err.data = data;
       throw err;
+    }
+    if (!r.hub && String(path || "").split("?")[0] === "/api/session") {
+      clearGatewayAuthReloadCooldown();
     }
     if (snapTicket) {
       attachSnapshotRestResponse(snapTicket, data, res.headers?.get?.("ETag") || "");
@@ -3696,7 +3776,9 @@
   const esClosedState = () => (typeof EventSource !== "undefined" && typeof EventSource.CLOSED === "number" ? EventSource.CLOSED : 2);
   const esOpenState = () => (typeof EventSource !== "undefined" && typeof EventSource.OPEN === "number" ? EventSource.OPEN : 1);
   // Mounted login screen only (#login visible & #app hidden).
-  const isLoginVisible = () => Boolean($("#login") && !$("#login").hidden && (!$("#app") || $("#app").hidden));
+  function isLoginVisible() {
+    return Boolean($("#login") && !$("#login").hidden && (!$("#app") || $("#app").hidden));
+  }
   function cancelSessionAutoRecover() {
     if (sessionRecoverTimer) { clearTimeout(sessionRecoverTimer); sessionRecoverTimer = 0; }
     sessionRecoverAttempt = 0;
@@ -3870,7 +3952,13 @@
     try {
       const res = await fetch("/api/session", { credentials: "same-origin", cache: "no-store", signal: t.signal });
       const body = await readJSONResp(res);
-      if (res.ok) return body.ok && body.data?.ok === true ? "ok" : "transient";
+      if (res.ok) {
+        if (body.ok && body.data?.ok === true) {
+          clearGatewayAuthReloadCooldown();
+          return "ok";
+        }
+        return "transient";
+      }
       if (isLocalAuth401(res)) {
         if (authBackup.get() || isPageLoopback()) return await restoreSessionState();
         return "revoked";
@@ -4833,6 +4921,7 @@
     }
     liveSuperGen++;
     liveSuperSynced = true;
+    clearGatewayAuthReloadCooldown();
     pendingSseResync = false;
     hydratedFromCache = false;
     const nextNotifyConn = hasAnyNotifyChannelConnected();
@@ -4948,6 +5037,10 @@
           api("/api/state", { etagKey: "state" }),
         ]);
         if (isLoginVisible()) return;
+        if ((supRes.status === "rejected" && supRes.reason?.gatewayAuth === true)
+          || (stRes.status === "rejected" && stRes.reason?.gatewayAuth === true)) {
+          if (tryAutoReloadOnGatewayAuth()) return;
+        }
         const rawState = stRes.status === "fulfilled" ? stRes.value : null;
         const nextState = rawState && !rawState._notModified ? rawState : null;
         const rawSup = supRes.status === "fulfilled" ? supRes.value : null;
@@ -5197,7 +5290,11 @@
       // Only Leader (or direct mode) probes /api/session on transient CONNECTING blips;
       // Followers still check session if the stream transitions permanently to CLOSED.
       if (!ev.isSharedFollower || ev.readyState === esClosedState()) {
-        try { await api("/api/session", { timeout: 1500 }); } catch {}
+        try {
+          await api("/api/session", { timeout: 1500 });
+        } catch (err) {
+          if (err?.gatewayAuth === true && tryAutoReloadOnGatewayAuth()) return;
+        }
       }
       if (isLoginVisible() || liveEv !== ev) return;
       // Reconnect permanently closed EventSource with backoff. Visible Followers
@@ -18427,7 +18524,7 @@
           olderChunkBeforeId = batch[0]?.id || "";
           hasMoreOlder = true;
         }
-      } catch (e) { if (!isCanceled?.()) toast(e.message, "attn"); }
+      } catch (e) { if (!isCanceled?.()) toast(e.message, "attn", e?.toastOpts || null); }
     }
     clearTimeout(olderRowTimer);
     olderRowTimer = 0;
@@ -18508,7 +18605,7 @@
           invalidateEntryCaches();
         }
       }
-    } catch (e) { toast(e.message, "attn"); }
+    } catch (e) { toast(e.message, "attn", e?.toastOpts || null); }
     clearTimeout(newerRowTimer);
     newerRowTimer = 0;
     const hadRow = newerShowRow;
@@ -18559,7 +18656,7 @@
         }
         ok = true;
       }
-    } catch (e) { if (!isCanceled?.()) toast(e.message, "attn"); }
+    } catch (e) { if (!isCanceled?.()) toast(e.message, "attn", e?.toastOpts || null); }
     finally {
       olderBusy = false;
       olderBgFetch = false;
@@ -29738,7 +29835,7 @@
         toast(tx("collie.msgState.resentToast", "已重新送入队列"));
       }
     } catch (err) {
-      toast(err?.message || tx("collie.onb.toast.actionFailed", "操作失败，请稍后重试"), "attn");
+      toast(err?.message || tx("collie.onb.toast.actionFailed", "操作失败，请稍后重试"), "attn", err?.toastOpts || null);
     } finally {
       msgActionInFlight.delete(key);
       rerenderMsgStateViews();
@@ -29766,7 +29863,7 @@
         toast(tx("collie.silentAck.askReplyToast", "已提醒 Collie 回复这条消息"));
       }
     } catch (err) {
-      toast(err?.message || tx("collie.onb.toast.actionFailed", "操作失败，请稍后重试"), "attn");
+      toast(err?.message || tx("collie.onb.toast.actionFailed", "操作失败，请稍后重试"), "attn", err?.toastOpts || null);
     } finally {
       msgActionInFlight.delete(key);
       rerenderMsgStateViews();
@@ -29792,7 +29889,7 @@
       syncMsgStateTracking(sup, true);
       toast(tx("collie.resumedToast", "已恢复投递"));
     } catch (err) {
-      toast(err?.message || tx("collie.onb.toast.actionFailed", "操作失败，请稍后重试"), "attn");
+      toast(err?.message || tx("collie.onb.toast.actionFailed", "操作失败，请稍后重试"), "attn", err?.toastOpts || null);
     } finally {
       msgResumeInFlight = false;
       rerenderMsgStateViews();
@@ -30545,7 +30642,7 @@
         inlineDecisionFiles.set(id, takenFiles);
         syncInlineFilesDom(id);
         busyReplyOpts.delete(id);
-        toast(err.message, "attn");
+        toast(err.message, "attn", err?.toastOpts || null);
         return;
       }
     }
@@ -30614,7 +30711,7 @@
         inlineDecisionFiles.set(id, takenFiles);
         syncInlineFilesDom(id);
       }
-      toast(err.message, "attn");
+      toast(err.message, "attn", err?.toastOpts || null);
     } finally {
       busyReplyOpts.delete(id);
     }
@@ -30858,7 +30955,7 @@
         grp.classList?.remove("is-settling");
         delete grp.dataset.busy;
         grp.querySelectorAll("button").forEach((x) => { x.disabled = false; });
-        toast(err?.message || tx("collie.quotaSwitchFailed", "切换失败，请稍后重试"), "attn");
+        toast(err?.message || tx("collie.quotaSwitchFailed", "切换失败，请稍后重试"), "attn", err?.toastOpts || null);
       } finally {
         busyReplyOpts.delete(id);
       }
@@ -30894,7 +30991,7 @@
       grp.classList?.remove("is-settling");
       delete grp.dataset.busy;
       grp.querySelectorAll("button").forEach((x) => { x.disabled = false; });
-      toast(err.message, "attn");
+      toast(err.message, "attn", err?.toastOpts || null);
     } finally {
       busyReplyOpts.delete(id);
     }
