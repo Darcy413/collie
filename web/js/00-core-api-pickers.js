@@ -2897,8 +2897,11 @@
     const host = $("#toasts");
     if (!host) return;
     const key = opts?.key ? String(opts.key) : "";
+    const kindStr = String(kind || "");
     if (key) {
       dismissToastsWhere((el) => el.dataset?.toastKey === key);
+    } else if (text) {
+      dismissToastsWhere((el) => !el.dataset?.toastKey && el.dataset?.msg === text && (el.dataset?.toastKind || "") === kindStr);
     }
     const t = document.createElement("div");
     t.className = "toast" + (kind ? " " + kind : "");
@@ -2928,6 +2931,7 @@
     nodes.push(closeBtn);
     t.append(...nodes);
     t.dataset.msg = text;
+    t.dataset.toastKind = kindStr;
     if (key) t.dataset.toastKey = key;
     if (opts?.tag) t.dataset.toastTag = String(opts.tag);
     if (opts?.paneId) t.dataset.paneId = String(opts.paneId);

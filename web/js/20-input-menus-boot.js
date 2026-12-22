@@ -1552,11 +1552,13 @@
     const s = String(p || "").trim();
     if (!s) return false;
     if (s.charAt(0) === "~") return true;
-    if (s.charAt(0) === "/") return s.slice(1).includes("/");
+    if (s.charAt(0) === "/") return !s.startsWith("//") && s.slice(1).includes("/");
     return false;
   }
   function extractImagePaths(t) {
-    const clean = stripFencedBlocks(String(t || ""), " ").replace(/!\[[^\]\n]*\]\([^)\n]+\)/g, " ");
+    const clean = stripFencedBlocks(String(t || ""), " ")
+      .replace(/!\[[^\]\n]*\]\([^)\n]+\)/g, " ")
+      .replace(/https?:\/\/[^\s<>()]+/gi, " ");
     return [...new Set([...clean.matchAll(IMG_PATH)].map((m) => m[1]))]
       .filter(isLocalDiskPathToken)
       .slice(0, 24);

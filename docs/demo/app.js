@@ -2900,8 +2900,11 @@
     const host = $("#toasts");
     if (!host) return;
     const key = opts?.key ? String(opts.key) : "";
+    const kindStr = String(kind || "");
     if (key) {
       dismissToastsWhere((el) => el.dataset?.toastKey === key);
+    } else if (text) {
+      dismissToastsWhere((el) => !el.dataset?.toastKey && el.dataset?.msg === text && (el.dataset?.toastKind || "") === kindStr);
     }
     const t = document.createElement("div");
     t.className = "toast" + (kind ? " " + kind : "");
@@ -2931,6 +2934,7 @@
     nodes.push(closeBtn);
     t.append(...nodes);
     t.dataset.msg = text;
+    t.dataset.toastKind = kindStr;
     if (key) t.dataset.toastKey = key;
     if (opts?.tag) t.dataset.toastTag = String(opts.tag);
     if (opts?.paneId) t.dataset.paneId = String(opts.paneId);
@@ -67267,11 +67271,13 @@
     const s = String(p || "").trim();
     if (!s) return false;
     if (s.charAt(0) === "~") return true;
-    if (s.charAt(0) === "/") return s.slice(1).includes("/");
+    if (s.charAt(0) === "/") return !s.startsWith("//") && s.slice(1).includes("/");
     return false;
   }
   function extractImagePaths(t) {
-    const clean = stripFencedBlocks(String(t || ""), " ").replace(/!\[[^\]\n]*\]\([^)\n]+\)/g, " ");
+    const clean = stripFencedBlocks(String(t || ""), " ")
+      .replace(/!\[[^\]\n]*\]\([^)\n]+\)/g, " ")
+      .replace(/https?:\/\/[^\s<>()]+/gi, " ");
     return [...new Set([...clean.matchAll(IMG_PATH)].map((m) => m[1]))]
       .filter(isLocalDiskPathToken)
       .slice(0, 24);
