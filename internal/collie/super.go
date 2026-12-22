@@ -41,12 +41,16 @@ type Super struct {
 
 	mu                        sync.Mutex
 	flushMu                   sync.Mutex // orders SQLite state commits
-	liveMu                    sync.Mutex // guards lastLiveDigest/lastLiveAt/hasLastLive/lastRouter*
+	liveMu                    sync.Mutex // guards lastLiveDigest/lastLiveAt/hasLastLive/lastRouter*/liveDigestGen
 	lastLiveDigest            [16]byte
 	lastRouterAlive           bool
 	lastRouterStatus          string
+	lastRouterPane            string
+	lastRouterSession         string
+	lastRouterKind            string
 	lastLiveAt                time.Time
 	hasLastLive               bool
+	liveDigestGen             uint64
 	liveLoopRunning           atomic.Bool
 	st                        *State
 	saved                     *flushCache
@@ -283,6 +287,9 @@ func (sp *Super) isWorkerSpawningLocked(w *Worker) bool {
 type dreamHandover struct {
 	handover                  *handover            // set while the router writes its memory before a fresh session
 	handoverStarting          bool                 // the handover prompt and marker are being committed
+	activeHandoverLoaded      bool                 // true once active_handover presence in SQLite is synced in memory
+	activeHandoverPresent     bool                 // true while an active_handover marker may exist in SQLite
+	activeHandoverGen         uint64               // monotonic mutation counter for active_handover KV writes
 	pendingHandoverRetryAfter time.Time            // backoff gate before retrying auto-handover for pending router config
 	pendingEngineSwitch       *pendingEngineSwitch // queued cross-engine switch waiting for active router turn to finish
 	pendingEngineSwitchSeq    uint64               // monotonic sequence for queued cross-engine switch instances
@@ -796,7 +803,10 @@ func newSuper(s *Server, dir string) (*Super, error) {
 	sp.loadLastDBMaint()
 	if !sp.workerRecoveryBlocked {
 		_, sp.activeDreamPending = sp.loadActiveDream()
-		if hm, ok := sp.loadActiveHandover(); ok {
+		hm, ok := sp.loadActiveHandover()
+		sp.activeHandoverLoaded = true
+		sp.activeHandoverPresent = ok
+		if ok {
 			sp.handover = &handover{
 				at:      hm.At,
 				kind:    hm.Kind,
@@ -806,6 +816,8 @@ func newSuper(s *Server, dir string) (*Super, error) {
 				worked:  hm.Worked,
 			}
 		}
+	} else {
+		sp.activeHandoverLoaded = true
 	}
 	sec, err := openSecretStore(dir)
 	if err != nil {

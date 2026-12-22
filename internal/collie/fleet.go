@@ -473,14 +473,33 @@ func (h *Herdr) fixStatus(ctx context.Context, item map[string]any) bool {
 }
 
 func (h *Herdr) screenStatus(ctx context.Context, pane, st, kind string) string {
+	return h.resolveScreenStatus(ctx, pane, st, kind, true)
+}
+
+// cachedScreenStatus applies the recent 3s screen-probe cache without new RPCs.
+func (h *Herdr) cachedScreenStatus(pane, st, kind string) string {
+	return h.resolveScreenStatus(context.Background(), pane, st, kind, false)
+}
+
+func (h *Herdr) resolveScreenStatus(ctx context.Context, pane, st, kind string, allowProbe bool) string {
 	checkAsks := st == "idle" || st == "unknown" || st == "starting"
-	isClaude := isClaudeAgentKind(kind)
-	checkBg := isClaude && (st == "idle" || st == "done")
+	checkBg := isClaudeAgentKind(kind) && (st == "idle" || st == "done")
 	checkQueued := st == "blocked" && canonicalSessionKind(kind) == "codex"
-	if pane == "" || kind == "" || (!checkAsks && !checkBg && !checkQueued) {
+	if h == nil || pane == "" || kind == "" || (!checkAsks && !checkBg && !checkQueued) {
 		return st
 	}
-	probe := h.probeScreenStatus(ctx, pane)
+	var probe askCheck
+	if allowProbe {
+		probe = h.probeScreenStatus(ctx, pane)
+	} else {
+		h.mu.RLock()
+		c, ok := h.asks[pane]
+		h.mu.RUnlock()
+		if !ok || time.Since(c.at) >= 3*time.Second {
+			return st
+		}
+		probe = c
+	}
 	if checkAsks && probe.asks {
 		return "blocked"
 	}

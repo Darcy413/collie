@@ -451,10 +451,51 @@ func slimEndedWorkerView(cp *Worker, now time.Time) {
 	cp.WorkspaceHistory = nil
 }
 
+type superExternalSummaries struct {
+	integrations    IntegrationsSummary
+	hasIntegrations bool
+	peers           PeersSummary
+	hasPeers        bool
+	plugins         LocalPluginsSummary
+	hasPlugins      bool
+	pairedBrowsers  int
+}
+
+func (s *Server) collectSuperExternalSummaries() superExternalSummaries {
+	var ext superExternalSummaries
+	if s == nil {
+		return ext
+	}
+	if sp := s.sup; sp != nil {
+		if sp.plugins != nil {
+			ext.plugins = sp.plugins.Summary()
+			ext.hasPlugins = true
+		}
+		if sp.peers != nil {
+			ext.peers = sp.peers.Summary()
+			ext.hasPeers = true
+		}
+		if sp.integrations != nil {
+			ext.integrations = sp.integrations.Summary()
+			ext.hasIntegrations = true
+		}
+	}
+	if s.auths != nil {
+		ext.pairedBrowsers = s.auths.pairedBrowserCount()
+	}
+	return ext
+}
+
 type superStateOpts struct {
 	allWorkers  bool
 	hasTasksSig bool
 	tasksSig    string
+	hasExt      bool
+	ext         superExternalSummaries
+	now         time.Time
+	liveDigest  [16]byte
+	outStateRev *superStateRev
+	outBcastRev *superBroadcasterRev
 }
 
 func (s *Server) superState(ctx context.Context) superView {
@@ -479,15 +520,9 @@ func (s *Server) superStateWithLive(live map[string]liveAgent) superView {
 
 func (s *Server) superStateFromLive(ctx context.Context, live map[string]liveAgent, workerLive workerLiveSnapshot, opts superStateOpts, state *workerStateSnap) superView {
 	sp := s.sup
-	var pluginsSum *LocalPluginsSummary
-	if sp.plugins != nil {
-		ps := sp.plugins.Summary()
-		pluginsSum = &ps
-	}
-	var peersSum *PeersSummary
-	if sp.peers != nil {
-		psum := sp.peers.Summary()
-		peersSum = &psum
+	ext := opts.ext
+	if !opts.hasExt {
+		ext = s.collectSuperExternalSummaries()
 	}
 	sp.mu.Lock()
 	st := sp.st.Settings
@@ -537,7 +572,10 @@ func (s *Server) superStateFromLive(ctx context.Context, live map[string]liveAge
 		superUnreadMaxEntries    = 180
 		superUnreadContextBefore = 10
 	)
-	now := sp.now()
+	now := opts.now
+	if now.IsZero() {
+		now = sp.now()
+	}
 	messageState, cachedEntries := sp.snapshotMessagesLocked()
 	topicsRevision := sp.topicRevisionLocked()
 	routerMessages := sp.routerMessageViewLocked()
@@ -629,26 +667,22 @@ func (s *Server) superStateFromLive(ctx context.Context, live map[string]liveAge
 			v.TimersCount++
 		}
 	}
-	if sp.integrations != nil {
-		sum := sp.integrations.Summary()
+	if ext.hasIntegrations {
+		sum := ext.integrations
 		v.IntegrationsSummary = &sum
 	}
-	if peersSum != nil {
-		v.PeersSummary = peersSum
+	if ext.hasPeers {
+		psum := ext.peers
+		v.PeersSummary = &psum
 	}
-	if pluginsSum != nil {
-		v.PluginsSummary = pluginsSum
+	if ext.hasPlugins {
+		ps := ext.plugins
+		v.PluginsSummary = &ps
 	}
 	if st.NotifyLark || strings.TrimSpace(st.NotifyWebhook) != "" {
 		v.NotifyConfigured = true
 	}
-	if s.auths != nil {
-		for _, d := range s.auths.list() {
-			if d.Kind != "machine" {
-				v.PairedBrowsers++
-			}
-		}
-	}
+	v.PairedBrowsers = ext.pairedBrowsers
 	var silentAck *routerSilentAckState
 	if sp.routerSilentAck != nil {
 		cp := *sp.routerSilentAck
@@ -663,6 +697,12 @@ func (s *Server) superStateFromLive(ctx context.Context, live map[string]liveAge
 	}
 	uiPrefs := sp.st.Settings.uiPrefsView()
 	v.UIPrefs = &uiPrefs
+	if opts.outStateRev != nil {
+		*opts.outStateRev = s.computeSuperStateRevLocked(ext, opts.allWorkers, opts.tasksSig, opts.liveDigest, routerAlive, liveRouter.Status, now)
+	}
+	if opts.outBcastRev != nil {
+		*opts.outBcastRev = s.computeSuperBroadcasterRevLocked(ext, opts.tasksSig, routerAlive, liveRouter.Status, now)
+	}
 	sp.mu.Unlock()
 
 	es := messageState.Entries
@@ -845,35 +885,37 @@ func superViewHasVolatileTTL(v *superView) bool {
 }
 
 func (s *Server) computeSuperStateRev(allWorkers bool, tasksSig string, liveDigest [16]byte, routerAlive bool, routerStatus string, now time.Time) superStateRev {
+	if s == nil || s.sup == nil {
+		return superStateRev{
+			allWorkers: allWorkers,
+			tasksSig:   tasksSig,
+			liveDigest: liveDigest,
+		}
+	}
+	ext := s.collectSuperExternalSummaries()
+	s.sup.mu.Lock()
+	rev := s.computeSuperStateRevLocked(ext, allWorkers, tasksSig, liveDigest, routerAlive, routerStatus, now)
+	s.sup.mu.Unlock()
+	return rev
+}
+
+func (s *Server) computeSuperStateRevLocked(ext superExternalSummaries, allWorkers bool, tasksSig string, liveDigest [16]byte, routerAlive bool, routerStatus string, now time.Time) superStateRev {
 	rev := superStateRev{
-		allWorkers: allWorkers,
-		tasksSig:   tasksSig,
-		liveDigest: liveDigest,
+		allWorkers:      allWorkers,
+		tasksSig:        tasksSig,
+		liveDigest:      liveDigest,
+		integrations:    ext.integrations,
+		hasIntegrations: ext.hasIntegrations,
+		peers:           ext.peers,
+		hasPeers:        ext.hasPeers,
+		plugins:         ext.plugins,
+		hasPlugins:      ext.hasPlugins,
+		pairedBrowsers:  ext.pairedBrowsers,
 	}
 	sp := s.sup
 	if sp == nil {
 		return rev
 	}
-	if sp.plugins != nil {
-		rev.plugins = sp.plugins.Summary()
-		rev.hasPlugins = true
-	}
-	if sp.peers != nil {
-		rev.peers = sp.peers.Summary()
-		rev.hasPeers = true
-	}
-	if sp.integrations != nil {
-		rev.integrations = sp.integrations.Summary()
-		rev.hasIntegrations = true
-	}
-	if s.auths != nil {
-		for _, d := range s.auths.list() {
-			if d.Kind != "machine" {
-				rev.pairedBrowsers++
-			}
-		}
-	}
-	sp.mu.Lock()
 	rev.sseGen = sp.sseGeneration()
 	rev.dirtyGen = sp.dirtyGen
 	rev.workerGen = sp.workerGeneration
@@ -943,7 +985,6 @@ func (s *Server) computeSuperStateRev(allWorkers bool, tasksSig string, liveDige
 		rev.stallMinutes = sp.st.Settings.StallMinutes
 		rev.notifyConfigured = sp.st.Settings.NotifyLark || strings.TrimSpace(sp.st.Settings.NotifyWebhook) != ""
 	}
-	sp.mu.Unlock()
 	return rev
 }
 
@@ -1076,8 +1117,12 @@ func (s *Server) superSnapshot(w http.ResponseWriter, r *http.Request) {
 	live, byPane, _, _ := sp.liveSnapshot(ctx)
 	liveDigest := computeAllLiveDigest(live, byPane)
 	lr, routerAlive := live[routerName]
-	revBefore := s.computeSuperStateRev(allWorkers, tasksSig, liveDigest, routerAlive, lr.Status, now)
+	extBefore := s.collectSuperExternalSummaries()
+	var revBefore superStateRev
 	if inm != "" {
+		sp.mu.Lock()
+		revBefore = s.computeSuperStateRevLocked(extBefore, allWorkers, tasksSig, liveDigest, routerAlive, lr.Status, now)
+		sp.mu.Unlock()
 		if etag, ok := s.matchSuperETagCache(allWorkers, revBefore, inm, now); ok {
 			w.Header().Set("ETag", etag)
 			w.Header().Set("Cache-Control", "no-cache")
@@ -1090,6 +1135,11 @@ func (s *Server) superSnapshot(w http.ResponseWriter, r *http.Request) {
 		allWorkers:  allWorkers,
 		hasTasksSig: true,
 		tasksSig:    tasksSig,
+		hasExt:      true,
+		ext:         extBefore,
+		now:         now,
+		liveDigest:  liveDigest,
+		outStateRev: &revBefore,
 	}, nil)
 	b, err := json.Marshal(sv)
 	if err != nil {
@@ -1110,7 +1160,7 @@ func (s *Server) superEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	bc := s.broadcaster()
-	ch, unsub := bc.subscribe(s)
+	ch, unsub := bc.subscribeMode(s, false)
 	defer unsub()
 
 	skipSuperETag := strings.TrimSpace(r.URL.Query().Get("super_etag"))

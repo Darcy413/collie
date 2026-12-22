@@ -816,6 +816,13 @@ func (f *FeishuAdapter) db() *sql.DB {
 	return nil
 }
 
+func (f *FeishuAdapter) readDB() *sql.DB {
+	if f != nil && f.sp != nil && f.sp.roDB != nil && (f.mgr == nil || f.mgr.db == nil || f.mgr.db == f.sp.db) {
+		return f.sp.roDB
+	}
+	return f.db()
+}
+
 func (f *FeishuAdapter) savedAppID(db *sql.DB) string {
 	f.mu.RLock()
 	id := strings.TrimSpace(f.activeCfg.AppID)
@@ -995,7 +1002,7 @@ func (f *FeishuAdapter) lookupFirstOrigin(candidates []string, appID string) (fe
 	}
 	f.mu.RUnlock()
 
-	db := f.db()
+	db := f.readDB()
 	if db == nil {
 		return feishuRoute{}, false
 	}
@@ -1005,24 +1012,78 @@ func (f *FeishuAdapter) lookupFirstOrigin(candidates []string, appID string) (fe
 			continue
 		}
 		r := feishuRouteFromRecord(*rec)
-		memCap := f.memoryOriginCap()
-		f.mu.Lock()
-		if f.origins == nil {
-			f.origins = map[string]feishuRoute{}
-		}
-		if _, exists := f.origins[eid]; !exists {
-			f.originOrder = append(f.originOrder, eid)
-			for len(f.originOrder) > memCap {
-				drop := f.originOrder[0]
-				f.originOrder = f.originOrder[1:]
-				delete(f.origins, drop)
-			}
-		}
-		f.origins[eid] = r
-		f.mu.Unlock()
+		f.cacheOrigin(eid, r)
 		return r, true
 	}
 	return feishuRoute{}, false
+}
+
+func (f *FeishuAdapter) cacheOrigin(eid string, r feishuRoute) {
+	memCap := f.memoryOriginCap()
+	f.mu.Lock()
+	if f.origins == nil {
+		f.origins = map[string]feishuRoute{}
+	}
+	if _, exists := f.origins[eid]; !exists {
+		f.originOrder = append(f.originOrder, eid)
+		for len(f.originOrder) > memCap {
+			drop := f.originOrder[0]
+			f.originOrder = f.originOrder[1:]
+			delete(f.origins, drop)
+		}
+	}
+	f.origins[eid] = r
+	f.mu.Unlock()
+}
+
+// lookupOriginMap resolves a deduplicated set of entry IDs from the in-memory
+// origin cache first, then fetches any cache misses in a single batched query
+// against the read-only SQLite pool rather than looping on the write handle.
+func (f *FeishuAdapter) lookupOriginMap(ids []string, appID string) map[string]feishuRoute {
+	if f == nil || len(ids) == 0 {
+		return nil
+	}
+	out := make(map[string]feishuRoute, len(ids))
+	var missing []string
+	seen := make(map[string]struct{}, len(ids))
+	f.mu.RLock()
+	curAppID := strings.TrimSpace(appID)
+	if curAppID == "" {
+		curAppID = strings.TrimSpace(f.activeCfg.AppID)
+	}
+	for _, raw := range ids {
+		eid := strings.TrimSpace(raw)
+		if eid == "" {
+			continue
+		}
+		if _, dup := seen[eid]; dup {
+			continue
+		}
+		seen[eid] = struct{}{}
+		if r, ok := f.origins[eid]; ok && r.chatID != "" {
+			out[eid] = r
+		} else {
+			missing = append(missing, eid)
+		}
+	}
+	f.mu.RUnlock()
+	if len(missing) == 0 {
+		return out
+	}
+	db := f.readDB()
+	if db == nil {
+		return out
+	}
+	recs, err := getFeishuOriginsBatch(db, missing, curAppID)
+	if err != nil || len(recs) == 0 {
+		return out
+	}
+	for eid, rec := range recs {
+		r := feishuRouteFromRecord(rec)
+		f.cacheOrigin(eid, r)
+		out[eid] = r
+	}
+	return out
 }
 
 func entryOriginCandidatesNoSuperLock(e *Entry) []string {

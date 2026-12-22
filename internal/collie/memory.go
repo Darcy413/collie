@@ -2,6 +2,7 @@ package collie
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io/fs"
@@ -159,7 +160,20 @@ func (it *activeTopicItem) isMainline() bool {
 // worker) are retained ahead of 1-2 message one-offs, bounded by
 // recentTopicsMaxBytes, and the selected topics are ordered newest-first.
 func (sp *Super) recentActiveTopicsLocked(now time.Time) []string {
-	if sp == nil || sp.st == nil {
+	return sp.recentActiveTopics(now, true)
+}
+
+func (sp *Super) recentActiveTopics(now time.Time, locked bool) []string {
+	if sp == nil {
+		return nil
+	}
+	if !locked {
+		sp.mu.Lock()
+	}
+	if sp.st == nil {
+		if !locked {
+			sp.mu.Unlock()
+		}
 		return nil
 	}
 	cutoff := now.Add(-recentTopicsWindow)
@@ -211,31 +225,10 @@ func (sp *Super) recentActiveTopicsLocked(now time.Time) []string {
 		}
 		record(e.Topic, e.At, i, e.Role == "user" || e.Role == "collie", false)
 	}
+	var tailDB *sql.DB
 	if rdb := sp.readDB(); rdb != nil && len(sp.st.Entries) >= 600 {
 		if oldest := sp.st.Entries[0]; oldest != nil && !oldest.At.IsZero() && !oldest.At.Before(cutoff) {
-			rows, err := rdb.Query(`SELECT data FROM entries WHERE at >= ? ORDER BY n DESC LIMIT 2000`, cutoff.Unix())
-			if err == nil {
-				defer rows.Close()
-				dbSeq := -1
-				for rows.Next() {
-					var raw string
-					if rows.Scan(&raw) != nil {
-						continue
-					}
-					var e Entry
-					if json.Unmarshal([]byte(raw), &e) != nil || e.Topic == "" || e.At.IsZero() || e.At.Before(cutoff) {
-						continue
-					}
-					if e.ID != "" {
-						if _, dup := seenEntryIDs[e.ID]; dup {
-							continue
-						}
-						seenEntryIDs[e.ID] = struct{}{}
-					}
-					record(e.Topic, e.At, dbSeq, e.Role == "user" || e.Role == "collie", false)
-					dbSeq--
-				}
-			}
+			tailDB = rdb
 		}
 	}
 	for _, w := range sp.st.Workers {
@@ -253,6 +246,43 @@ func (sp *Super) recentActiveTopicsLocked(now time.Time) []string {
 			continue
 		}
 		record(w.Topic, ts, -1000000, false, !w.Ended)
+	}
+	if !locked {
+		sp.mu.Unlock()
+	}
+	if tailDB != nil {
+		cutoffUnix := cutoff.Unix()
+		rows, err := tailDB.Query(`SELECT id, topic, at, role FROM (
+			SELECT id, topic, at, n,
+			       CASE WHEN json_valid(data) THEN COALESCE(json_extract(data,'$.role'),'') ELSE '' END AS role
+			FROM entries INDEXED BY entries_topic_at
+			WHERE topic IS NOT NULL AND topic > '' AND at >= ?
+			UNION ALL
+			SELECT id, COALESCE(json_extract(data,'$.topic'),''), at, n,
+			       COALESCE(json_extract(data,'$.role'),'')
+			FROM entries INDEXED BY entries_topic_null
+			WHERE topic IS NULL AND json_valid(data) AND at >= ?
+			  AND COALESCE(json_extract(data,'$.topic'),'') > ''
+		) ORDER BY n DESC LIMIT 2000`, cutoffUnix, cutoffUnix)
+		if err == nil {
+			defer rows.Close()
+			dbSeq := -1
+			for rows.Next() {
+				var id, tp, role string
+				var atSec int64
+				if rows.Scan(&id, &tp, &atSec, &role) != nil || tp == "" || atSec <= 0 {
+					continue
+				}
+				if id != "" {
+					if _, dup := seenEntryIDs[id]; dup {
+						continue
+					}
+					seenEntryIDs[id] = struct{}{}
+				}
+				record(tp, time.Unix(atSec, 0), dbSeq, role == "user" || role == "collie", false)
+				dbSeq--
+			}
+		}
 	}
 	if len(seen) == 0 {
 		return nil
@@ -600,8 +630,8 @@ func (sp *Super) writeMessages() error {
 			lines = append(lines, bullet)
 		}
 	}
-	activeTopics := sp.recentActiveTopicsLocked(time.Now())
 	sp.mu.Unlock()
+	activeTopics := sp.recentActiveTopics(time.Now(), false)
 	var b strings.Builder
 	b.WriteString("# Recent conversation between the human and Collie (written by the hub, oldest first)\n")
 	if len(lines) > 0 {

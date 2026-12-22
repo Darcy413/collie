@@ -92,6 +92,7 @@ const (
 	refreshFull broadcastRefreshKind = iota
 	refreshTick
 	refreshSuper
+	refreshState
 	refreshQuota
 )
 
@@ -198,10 +199,28 @@ type superBroadcasterRev struct {
 }
 
 func (s *Server) computeSuperBroadcasterRev(tasksSig string, routerAlive bool, routerStatus string, now time.Time) superBroadcasterRev {
+	if s == nil || s.sup == nil {
+		return s.computeSuperBroadcasterRevLocked(superExternalSummaries{}, tasksSig, routerAlive, routerStatus, now)
+	}
+	ext := s.collectSuperExternalSummaries()
+	s.sup.mu.Lock()
+	rev := s.computeSuperBroadcasterRevLocked(ext, tasksSig, routerAlive, routerStatus, now)
+	s.sup.mu.Unlock()
+	return rev
+}
+
+func (s *Server) computeSuperBroadcasterRevLocked(ext superExternalSummaries, tasksSig string, routerAlive bool, routerStatus string, now time.Time) superBroadcasterRev {
 	rev := superBroadcasterRev{
-		tasksSig:     tasksSig,
-		routerAlive:  routerAlive,
-		routerStatus: routerStatus,
+		tasksSig:        tasksSig,
+		routerAlive:     routerAlive,
+		routerStatus:    routerStatus,
+		integrations:    ext.integrations,
+		hasIntegrations: ext.hasIntegrations,
+		peers:           ext.peers,
+		hasPeers:        ext.hasPeers,
+		plugins:         ext.plugins,
+		hasPlugins:      ext.hasPlugins,
+		pairedBrowsers:  ext.pairedBrowsers,
 	}
 	if s == nil {
 		return rev
@@ -212,26 +231,6 @@ func (s *Server) computeSuperBroadcasterRev(tasksSig string, routerAlive bool, r
 	if sp == nil {
 		return rev
 	}
-	if sp.plugins != nil {
-		rev.plugins = sp.plugins.Summary()
-		rev.hasPlugins = true
-	}
-	if sp.peers != nil {
-		rev.peers = sp.peers.Summary()
-		rev.hasPeers = true
-	}
-	if sp.integrations != nil {
-		rev.integrations = sp.integrations.Summary()
-		rev.hasIntegrations = true
-	}
-	if s.auths != nil {
-		for _, d := range s.auths.list() {
-			if d.Kind != "machine" {
-				rev.pairedBrowsers++
-			}
-		}
-	}
-	sp.mu.Lock()
 	rev.urgent = s.computeSuperUrgentDigestLocked(now)
 	rev.workerGen = sp.workerGeneration
 	effStatus := "asleep"
@@ -273,8 +272,20 @@ func (s *Server) computeSuperBroadcasterRev(tasksSig string, routerAlive bool, r
 			}
 		}
 	}
-	sp.mu.Unlock()
 	return rev
+}
+
+func (s *Server) computeSuperRevs(allWorkers bool, tasksSig string, liveDigest [16]byte, routerAlive bool, routerStatus string, now time.Time) (superStateRev, superBroadcasterRev) {
+	ext := s.collectSuperExternalSummaries()
+	if s == nil || s.sup == nil {
+		return superStateRev{allWorkers: allWorkers, tasksSig: tasksSig, liveDigest: liveDigest},
+			superBroadcasterRev{tasksSig: tasksSig, routerAlive: routerAlive, routerStatus: routerStatus}
+	}
+	s.sup.mu.Lock()
+	stateRev := s.computeSuperStateRevLocked(ext, allWorkers, tasksSig, liveDigest, routerAlive, routerStatus, now)
+	bcastRev := s.computeSuperBroadcasterRevLocked(ext, tasksSig, routerAlive, routerStatus, now)
+	s.sup.mu.Unlock()
+	return stateRev, bcastRev
 }
 
 func (s *Server) computeSuperUrgentDigest(now time.Time) superUrgentDigest {
@@ -516,6 +527,7 @@ func buildTopicsPatchJSON(cur []superTopicEntry, prev []superTopicKey) ([]byte, 
 
 type superMarshaledPayload struct {
 	fullJSON     []byte
+	fullETag     string
 	baseJSON     []byte
 	slimJSON     []byte
 	entriesRaw   []byte
@@ -1029,25 +1041,30 @@ func selectSSESuperPayload(snap stateSnapshot, hasSentSuper bool, last superSect
 }
 
 type broadcasterRunState struct {
-	lastHerdrSnap     herdrSnapshot
-	lastHerdrWallAt   time.Time
-	hasHerdrSnap      bool
-	lastLive          map[string]liveAgent
-	lastLiveByPane    map[string]liveAgent
-	lastSuperBuilt    bool
-	lastSuperGen      uint64
-	lastSuperLive     superLiveDigest
-	lastUrgentDigest  superUrgentDigest
-	lastSuperBcastRev superBroadcasterRev
-	lastWorkerView    map[string]workerPaneDisplay
-	lastTasksSig      string
-	lastSuperHasTTL   bool
-	lastSuperBuildAt  time.Time
-	lastSuperWallAt   time.Time
-	pendingSuper      bool
-	lastEndedIdx      []EndedWorkerIndexEntry
-	lastEndedIdxJSON  []byte
-	lastEndedIdxHash  string
+	lastHerdrSnap      herdrSnapshot
+	lastHerdrWallAt    time.Time
+	hasHerdrSnap       bool
+	lastLive           map[string]liveAgent
+	lastLiveByPane     map[string]liveAgent
+	lastSuperBuilt     bool
+	lastSuperGen       uint64
+	lastSuperLive      superLiveDigest
+	lastUrgentDigest   superUrgentDigest
+	lastSuperBcastRev  superBroadcasterRev
+	lastWorkerView     map[string]workerPaneDisplay
+	lastTasksSig       string
+	lastSuperHasTTL    bool
+	lastSuperBuildAt   time.Time
+	lastSuperWallAt    time.Time
+	pendingSuper       bool
+	lastEndedIdx       []EndedWorkerIndexEntry
+	lastEndedIdxJSON   []byte
+	lastEndedIdxHash   string
+	lastStateBuilt     bool
+	lastStateReadID    string
+	lastStateWorkers   map[string]workerPaneDisplay
+	lastStateHerdrRev  uint64
+	lastStateServerRev uint64
 }
 
 func jsonContentETag(b []byte) string {
@@ -1148,6 +1165,8 @@ type stateBroadcaster struct {
 	gen              uint64
 	snap             stateSnapshot
 	subs             map[chan struct{}]struct{}
+	stateSubs        int
+	stateWakeCh      chan struct{}
 	running          bool
 	stopCancel       context.CancelFunc
 	pollInterval     time.Duration
@@ -1223,18 +1242,34 @@ func (b *stateBroadcaster) effectiveCoalesceInterval(pollInterval time.Duration)
 	return defaultSuperCoalesceInterval
 }
 
+func (b *stateBroadcaster) hasStateSubscribers() bool {
+	b.mu.Lock()
+	n := b.stateSubs
+	b.mu.Unlock()
+	return n > 0
+}
+
 func (b *stateBroadcaster) subscribe(s *Server) (<-chan struct{}, func()) {
+	return b.subscribeMode(s, true)
+}
+
+func (b *stateBroadcaster) subscribeMode(s *Server, wantState bool) (<-chan struct{}, func()) {
 	ch := make(chan struct{}, 1)
 	b.mu.Lock()
 	if b.subs == nil {
 		b.subs = map[chan struct{}]struct{}{}
 	}
 	b.subs[ch] = struct{}{}
+	if wantState {
+		b.stateSubs++
+	}
 	if !b.running {
 		ctx, cancel := context.WithCancel(context.Background())
 		b.gen++
 		runGen := b.gen
 		b.stopCancel = cancel
+		stateWakeCh := make(chan struct{}, 1)
+		b.stateWakeCh = stateWakeCh
 		b.running = true
 		b.snap = stateSnapshot{}
 		interval := b.pollInterval
@@ -1242,21 +1277,35 @@ func (b *stateBroadcaster) subscribe(s *Server) (<-chan struct{}, func()) {
 			interval = 1 * time.Second
 		}
 		coalesceWin := b.effectiveCoalesceInterval(interval)
-		go b.run(ctx, s, runGen, interval, coalesceWin)
-	} else if b.snap.seq > 0 {
-		select {
-		case ch <- struct{}{}:
-		default:
+		go b.run(ctx, s, runGen, interval, coalesceWin, stateWakeCh)
+	} else {
+		if wantState && !b.snap.hasState && b.stateWakeCh != nil {
+			select {
+			case b.stateWakeCh <- struct{}{}:
+			default:
+			}
+		}
+		if b.snap.seq > 0 {
+			select {
+			case ch <- struct{}{}:
+			default:
+			}
 		}
 	}
 	b.mu.Unlock()
 
 	unsub := func() {
 		b.mu.Lock()
-		delete(b.subs, ch)
+		if _, exists := b.subs[ch]; exists {
+			delete(b.subs, ch)
+			if wantState && b.stateSubs > 0 {
+				b.stateSubs--
+			}
+		}
 		if len(b.subs) == 0 && b.running {
 			cancel := b.stopCancel
 			b.stopCancel = nil
+			b.stateWakeCh = nil
 			b.running = false
 			b.gen++
 			b.snap = stateSnapshot{}
@@ -1277,7 +1326,7 @@ func (b *stateBroadcaster) snapshot() stateSnapshot {
 	return b.snap
 }
 
-func (b *stateBroadcaster) run(ctx context.Context, s *Server, runGen uint64, interval, coalesceWin time.Duration) {
+func (b *stateBroadcaster) run(ctx context.Context, s *Server, runGen uint64, interval, coalesceWin time.Duration, stateWakeCh <-chan struct{}) {
 	var supCh <-chan struct{}
 	if s.sup != nil {
 		c, done := s.sup.subscribe()
@@ -1345,6 +1394,8 @@ func (b *stateBroadcaster) run(ctx context.Context, s *Server, runGen uint64, in
 			coalesceC = nil
 			rs.pendingSuper = false
 			b.refresh(ctx, s, runGen, refreshSuper, &rs, coalesceWin, armCoalesce, stopCoalesce)
+		case <-stateWakeCh:
+			b.refresh(ctx, s, runGen, refreshState, &rs, coalesceWin, armCoalesce, stopCoalesce)
 		case <-quotaCh:
 			b.refresh(ctx, s, runGen, refreshQuota, &rs, coalesceWin, armCoalesce, stopCoalesce)
 		case <-tick.C:
@@ -1374,7 +1425,7 @@ func (b *stateBroadcaster) refresh(
 				b.quotaBuilds.Add(1)
 			}
 		}
-		b.commitSnapshotWithMeta(runGen, false, superMarshaledPayload{}, superSnapshotMeta{}, hasQuota, quotaJSON, false, nil, time.Time{}, stateCacheKey{}, false)
+		b.commitSnapshotWithMeta(runGen, false, superMarshaledPayload{}, superSnapshotMeta{}, hasQuota, quotaJSON, false, nil, time.Time{}, stateCacheKey{}, false, false, false)
 		return
 	}
 
@@ -1408,7 +1459,7 @@ func (b *stateBroadcaster) refresh(
 				rs.lastLiveByPane = nil
 			}
 		}
-	case refreshSuper:
+	case refreshSuper, refreshState:
 		if s.herdr != nil && rs.hasHerdrSnap {
 			hsnap = rs.lastHerdrSnap
 			haveHerdr = true
@@ -1433,103 +1484,124 @@ func (b *stateBroadcaster) refresh(
 	if s.sup != nil {
 		now = s.sup.now()
 		workerLive := hsnap.workerLiveSnapshot()
-		if kind == refreshTick {
+		if kind == refreshState {
 			workers = s.workerStateSnapshot(workerLive, now)
-		}
-		lr, routerAlive := rs.lastLive[routerName]
-		curTasksSig := memoryTasksDirSig(s.sup.memDir())
-		curBcastRev := s.computeSuperBroadcasterRev(curTasksSig, routerAlive, lr.Status, now)
-		curUrgent := curBcastRev.urgent
-		curDigest := computeSuperLiveDigestWithHealth(rs.lastLive, curBcastRev.routerHealth)
-
-		urgentChanged := !rs.lastSuperBuilt || rs.lastSuperHasTTL ||
-			curUrgent != rs.lastUrgentDigest ||
-			curBcastRev != rs.lastSuperBcastRev ||
-			curDigest != rs.lastSuperLive ||
-			curTasksSig != rs.lastTasksSig ||
-			now.Sub(rs.lastSuperBuildAt) >= superResyncInterval ||
-			now.Before(rs.lastSuperBuildAt)
-		workerOrBgChanged := workers.generation != rs.lastSuperGen || !maps.Equal(workers.byPane, rs.lastWorkerView)
-
-		rebuildSuper := kind != refreshTick || urgentChanged
-		coalescedThisTick := false
-		if !rebuildSuper && (workerOrBgChanged || rs.pendingSuper) {
-			if coalesceWin > 0 {
-				if elapsed := time.Since(rs.lastSuperWallAt); elapsed < coalesceWin {
-					b.superCoalesced.Add(1)
-					armCoalesce(coalesceWin - elapsed)
-					coalescedThisTick = true
-				} else {
-					rebuildSuper = true
-				}
-			} else {
-				rebuildSuper = true
-			}
-		}
-
-		superHerdrOK := s.herdr == nil || (haveHerdr && hsnap.agentsOK)
-		superWallAt := stateWallAt
-		if s.herdr == nil {
-			superWallAt = time.Now()
-		}
-
-		if rebuildSuper {
-			stopCoalesce()
-			liveDigest := computeAllLiveDigest(rs.lastLive, rs.lastLiveByPane)
-			superKeyBefore := s.stateCacheKey()
-			revBefore := s.computeSuperStateRev(false, curTasksSig, liveDigest, routerAlive, lr.Status, now)
-			bcastRevBefore := curBcastRev
-			sv := s.superStateFromLive(qctx, rs.lastLive, workerLive, superStateOpts{
-				hasTasksSig: true,
-				tasksSig:    curTasksSig,
-			}, &workers)
-			var err error
-			var nextIdx []EndedWorkerIndexEntry
-			var nextIdxJSON []byte
-			var endedIdxHash string
-			superPayload, nextIdx, nextIdxJSON, endedIdxHash, err = marshalSuperViewWithSlim(
-				sv, rs.lastEndedIdx, rs.lastEndedIdxJSON, rs.lastEndedIdxHash,
-			)
-			if err == nil {
-				hasSuper = true
-				rs.lastEndedIdx = nextIdx
-				rs.lastEndedIdxJSON = nextIdxJSON
-				rs.lastEndedIdxHash = endedIdxHash
-				hasTTL := superViewHasVolatileTTL(&sv)
-				revAfter := s.computeSuperStateRev(false, curTasksSig, liveDigest, routerAlive, lr.Status, now)
-				bcastRevAfter := s.computeSuperBroadcasterRev(curTasksSig, routerAlive, lr.Status, now)
-				superMeta.hasTTL = hasTTL
-				if revAfter == revBefore {
-					s.storeSuperETagCache(false, revAfter, jsonContentETag(superPayload.fullJSON), hasTTL, now)
-				}
-				if !hasTTL && superHerdrOK && bcastRevAfter == bcastRevBefore && !superWallAt.IsZero() {
-					superMeta.at = superWallAt
-					superMeta.key = superKeyBefore
-					superMeta.rev = revAfter
-					superMeta.bcastRev = bcastRevAfter
-					superMeta.cacheValid = true
-				}
-			}
-			rs.lastSuperBuilt = true
-			rs.lastSuperGen = workers.generation
-			rs.lastSuperLive = curDigest
-			rs.lastUrgentDigest = bcastRevBefore.urgent
-			rs.lastSuperBcastRev = bcastRevBefore
-			rs.lastWorkerView = workers.byPane
-			rs.lastTasksSig = sv.TasksSig
-			rs.lastSuperHasTTL = superViewHasVolatileTTL(&sv)
-			rs.lastSuperBuildAt = now
-			rs.lastSuperWallAt = time.Now()
-			b.superBuilds.Add(1)
 		} else {
-			if !coalescedThisTick {
-				b.superSkips.Add(1)
+			lr, routerAlive := rs.lastLive[routerName]
+			curTasksSig := memoryTasksDirSig(s.sup.memDir())
+			extBefore := s.collectSuperExternalSummaries()
+
+			var (
+				curBcastRev       superBroadcasterRev
+				curDigest         superLiveDigest
+				rebuildSuper      = kind != refreshTick
+				coalescedThisTick bool
+			)
+			if kind == refreshTick {
+				s.sup.mu.Lock()
+				workers = s.workerStateSnapshotLocked(workerLive, now)
+				curBcastRev = s.computeSuperBroadcasterRevLocked(extBefore, curTasksSig, routerAlive, lr.Status, now)
+				s.sup.mu.Unlock()
+				curUrgent := curBcastRev.urgent
+				curDigest = computeSuperLiveDigestWithHealth(rs.lastLive, curBcastRev.routerHealth)
+
+				urgentChanged := !rs.lastSuperBuilt || rs.lastSuperHasTTL ||
+					curUrgent != rs.lastUrgentDigest ||
+					curBcastRev != rs.lastSuperBcastRev ||
+					curDigest != rs.lastSuperLive ||
+					curTasksSig != rs.lastTasksSig ||
+					now.Sub(rs.lastSuperBuildAt) >= superResyncInterval ||
+					now.Before(rs.lastSuperBuildAt)
+				workerOrBgChanged := workers.generation != rs.lastSuperGen || !maps.Equal(workers.byPane, rs.lastWorkerView)
+
+				rebuildSuper = urgentChanged
+				if !rebuildSuper && (workerOrBgChanged || rs.pendingSuper) {
+					if coalesceWin > 0 {
+						if elapsed := time.Since(rs.lastSuperWallAt); elapsed < coalesceWin {
+							b.superCoalesced.Add(1)
+							armCoalesce(coalesceWin - elapsed)
+							coalescedThisTick = true
+						} else {
+							rebuildSuper = true
+						}
+					} else {
+						rebuildSuper = true
+					}
+				}
 			}
-			if rs.lastSuperBuilt && !rs.lastSuperHasTTL && superHerdrOK && !superWallAt.IsZero() {
-				superMeta = superSnapshotMeta{
-					at:         superWallAt,
-					bcastRev:   curBcastRev,
-					refreshAge: true,
+
+			superHerdrOK := s.herdr == nil || (haveHerdr && hsnap.agentsOK)
+			superWallAt := stateWallAt
+			if s.herdr == nil {
+				superWallAt = time.Now()
+			}
+
+			if rebuildSuper {
+				stopCoalesce()
+				liveDigest := computeAllLiveDigest(rs.lastLive, rs.lastLiveByPane)
+				superKeyBefore := s.stateCacheKey()
+				var revBefore superStateRev
+				var bcastRevBefore superBroadcasterRev
+				sv := s.superStateFromLive(qctx, rs.lastLive, workerLive, superStateOpts{
+					hasTasksSig: true,
+					tasksSig:    curTasksSig,
+					hasExt:      true,
+					ext:         extBefore,
+					now:         now,
+					liveDigest:  liveDigest,
+					outStateRev: &revBefore,
+					outBcastRev: &bcastRevBefore,
+				}, &workers)
+				superKeyBefore.superGen = workers.generation
+				curDigest = computeSuperLiveDigestWithHealth(rs.lastLive, bcastRevBefore.routerHealth)
+				var err error
+				var nextIdx []EndedWorkerIndexEntry
+				var nextIdxJSON []byte
+				var endedIdxHash string
+				superPayload, nextIdx, nextIdxJSON, endedIdxHash, err = marshalSuperViewWithSlim(
+					sv, rs.lastEndedIdx, rs.lastEndedIdxJSON, rs.lastEndedIdxHash,
+				)
+				hasTTL := superViewHasVolatileTTL(&sv)
+				if err == nil {
+					hasSuper = true
+					superPayload.fullETag = jsonContentETag(superPayload.fullJSON)
+					rs.lastEndedIdx = nextIdx
+					rs.lastEndedIdxJSON = nextIdxJSON
+					rs.lastEndedIdxHash = endedIdxHash
+					revAfter, bcastRevAfter := s.computeSuperRevs(false, curTasksSig, liveDigest, routerAlive, lr.Status, now)
+					superMeta.hasTTL = hasTTL
+					if revAfter == revBefore {
+						s.storeSuperETagCache(false, revAfter, superPayload.fullETag, hasTTL, now)
+					}
+					if !hasTTL && superHerdrOK && bcastRevAfter == bcastRevBefore && !superWallAt.IsZero() {
+						superMeta.at = superWallAt
+						superMeta.key = superKeyBefore
+						superMeta.rev = revAfter
+						superMeta.bcastRev = bcastRevAfter
+						superMeta.cacheValid = true
+					}
+				}
+				rs.lastSuperBuilt = true
+				rs.lastSuperGen = workers.generation
+				rs.lastSuperLive = curDigest
+				rs.lastUrgentDigest = bcastRevBefore.urgent
+				rs.lastSuperBcastRev = bcastRevBefore
+				rs.lastWorkerView = workers.byPane
+				rs.lastTasksSig = sv.TasksSig
+				rs.lastSuperHasTTL = hasTTL
+				rs.lastSuperBuildAt = now
+				rs.lastSuperWallAt = time.Now()
+				b.superBuilds.Add(1)
+			} else {
+				if !coalescedThisTick {
+					b.superSkips.Add(1)
+				}
+				if rs.lastSuperBuilt && !rs.lastSuperHasTTL && superHerdrOK && !superWallAt.IsZero() {
+					superMeta = superSnapshotMeta{
+						at:         superWallAt,
+						bcastRev:   curBcastRev,
+						refreshAge: true,
+					}
 				}
 			}
 		}
@@ -1544,25 +1616,56 @@ func (b *stateBroadcaster) refresh(
 			}
 		}
 	}
+	var stateKeyRefresh, stateInvalidate bool
 	if s.herdr != nil && haveHerdr {
-		st := s.stateFromSnapshotWithWorkers(qctx, hsnap, prune, workers, now)
-		if bState, err := json.Marshal(st); err == nil {
-			stateJSON = bState
-			hasState = true
-			b.stateBuilds.Add(1)
-			stateKeyAfter := s.stateCacheKey()
-			if st.OK && stateKeyAfter == stateKeyBefore && !stateWallAt.IsZero() {
-				stateKey = stateKeyAfter
-				stateCacheOK = true
+		buildState := true
+		if kind == refreshSuper || kind == refreshState {
+			stateInputsUnchanged := rs.lastStateBuilt &&
+				workers.lastReadEntryID == rs.lastStateReadID &&
+				maps.Equal(workers.byPane, rs.lastStateWorkers) &&
+				stateKeyBefore.herdrRev == rs.lastStateHerdrRev &&
+				stateKeyBefore.serverRev == rs.lastStateServerRev
+			if stateInputsUnchanged {
+				buildState = false
+				stateKeyRefresh = true
+				stateKey = stateCacheKey{
+					herdrRev:  stateKeyBefore.herdrRev,
+					serverRev: stateKeyBefore.serverRev,
+					superGen:  workers.generation,
+				}
+			} else if !b.hasStateSubscribers() {
+				buildState = false
+				rs.lastStateBuilt = false
+				stateInvalidate = true
+			}
+		}
+		if buildState {
+			st := s.stateFromSnapshotWithWorkers(qctx, hsnap, prune, workers, now)
+			if bState, err := json.Marshal(st); err == nil {
+				stateJSON = bState
+				hasState = true
+				b.stateBuilds.Add(1)
+				stateKeyAfter := s.stateCacheKey()
+				if st.OK && stateKeyAfter == stateKeyBefore && !stateWallAt.IsZero() {
+					stateKey = stateKeyAfter
+					stateCacheOK = true
+					rs.lastStateBuilt = true
+					rs.lastStateReadID = workers.lastReadEntryID
+					rs.lastStateWorkers = workers.byPane
+					rs.lastStateHerdrRev = stateKeyAfter.herdrRev
+					rs.lastStateServerRev = stateKeyAfter.serverRev
+				} else if !st.OK {
+					rs.lastStateBuilt = false
+				}
 			}
 		}
 	}
 
-	b.commitSnapshotWithMeta(runGen, hasSuper, superPayload, superMeta, hasQuota, quotaJSON, hasState, stateJSON, stateWallAt, stateKey, stateCacheOK)
+	b.commitSnapshotWithMeta(runGen, hasSuper, superPayload, superMeta, hasQuota, quotaJSON, hasState, stateJSON, stateWallAt, stateKey, stateCacheOK, stateKeyRefresh, stateInvalidate)
 }
 
 func (b *stateBroadcaster) commitSnapshot(runGen uint64, hasSuper bool, superJSON []byte, hasQuota bool, quotaJSON []byte, hasState bool, stateJSON []byte) {
-	b.commitSnapshotWithMeta(runGen, hasSuper, superMarshaledPayload{fullJSON: superJSON, baseJSON: superJSON, slimJSON: superJSON}, superSnapshotMeta{}, hasQuota, quotaJSON, hasState, stateJSON, time.Time{}, stateCacheKey{}, false)
+	b.commitSnapshotWithMeta(runGen, hasSuper, superMarshaledPayload{fullJSON: superJSON, baseJSON: superJSON, slimJSON: superJSON}, superSnapshotMeta{}, hasQuota, quotaJSON, hasState, stateJSON, time.Time{}, stateCacheKey{}, false, false, false)
 }
 
 func (b *stateBroadcaster) commitSnapshotWithMeta(
@@ -1577,6 +1680,8 @@ func (b *stateBroadcaster) commitSnapshotWithMeta(
 	stateAt time.Time,
 	stateKey stateCacheKey,
 	stateCacheOK bool,
+	stateKeyRefresh bool,
+	stateInvalidate bool,
 ) {
 	b.mu.Lock()
 	if !b.running || b.gen != runGen {
@@ -1595,7 +1700,11 @@ func (b *stateBroadcaster) commitSnapshotWithMeta(
 			b.snap.superTopicEntries = superPayload.topicEntries
 			b.snap.superThreadsRaw = superPayload.threadsRaw
 			b.snap.superEndedRaw = superPayload.endedRaw
-			b.snap.superETag = jsonContentETag(superPayload.fullJSON)
+			etag := superPayload.fullETag
+			if etag == "" {
+				etag = jsonContentETag(superPayload.fullJSON)
+			}
+			b.snap.superETag = etag
 			b.snap.superHashes = superPayload.hashes
 			changed = true
 		}
@@ -1624,6 +1733,12 @@ func (b *stateBroadcaster) commitSnapshotWithMeta(
 		b.snap.stateAt = stateAt
 		b.snap.stateKey = stateKey
 		b.snap.stateCacheValid = stateCacheOK
+	} else if stateInvalidate {
+		b.snap.hasState = false
+		b.snap.stateCacheValid = false
+	} else if stateKeyRefresh && b.snap.hasState && b.snap.stateCacheValid &&
+		b.snap.stateKey.herdrRev == stateKey.herdrRev && b.snap.stateKey.serverRev == stateKey.serverRev {
+		b.snap.stateKey = stateKey
 	}
 	if changed {
 		b.snap.seq++

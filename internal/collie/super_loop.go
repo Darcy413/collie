@@ -302,21 +302,93 @@ func computeAllLiveDigest(live, byPane map[string]liveAgent) [16]byte {
 	return out
 }
 
+func (sp *Super) currentLiveDigestGen() uint64 {
+	if sp == nil {
+		return 0
+	}
+	sp.liveMu.Lock()
+	gen := sp.liveDigestGen
+	sp.liveMu.Unlock()
+	return gen
+}
+
 func (sp *Super) recordLiveDigest(live, byPane map[string]liveAgent) [16]byte {
+	return sp.recordLiveDigestAt(live, byPane, sp.now(), 0, false)
+}
+
+func (sp *Super) recordLiveDigestAt(live, byPane map[string]liveAgent, at time.Time, expectedGen uint64, checkGen bool) [16]byte {
 	digest := computeAllLiveDigest(live, byPane)
 	if sp == nil {
 		return digest
 	}
 	lr, alive := live[routerName]
-	now := sp.now()
 	sp.liveMu.Lock()
+	if checkGen && sp.liveDigestGen != expectedGen {
+		sp.liveMu.Unlock()
+		return digest
+	}
 	sp.lastLiveDigest = digest
 	sp.lastRouterAlive = alive
 	sp.lastRouterStatus = lr.Status
-	sp.lastLiveAt = now
+	sp.lastRouterPane = lr.Pane
+	sp.lastRouterSession = lr.Session
+	sp.lastRouterKind = lr.Kind
+	sp.lastLiveAt = at
 	sp.hasLastLive = true
+	sp.liveDigestGen++
 	sp.liveMu.Unlock()
 	return digest
+}
+
+// syncRouterLiveDigest keeps router live status aligned between tickRouter and
+// the full fleet digest so router status transitions invalidate stale 304
+// caches immediately even without an SSE subscriber.
+func (sp *Super) syncRouterLiveDigest(router liveAgent, alive bool) {
+	if sp == nil {
+		return
+	}
+	sp.liveMu.Lock()
+	defer sp.liveMu.Unlock()
+	changed := sp.lastRouterAlive != alive || sp.lastRouterStatus != router.Status ||
+		(alive && (sp.lastRouterPane != router.Pane || sp.lastRouterSession != router.Session || sp.lastRouterKind != router.Kind))
+	if changed {
+		sp.lastRouterAlive = alive
+		sp.lastRouterStatus = router.Status
+		sp.lastRouterPane = router.Pane
+		sp.lastRouterSession = router.Session
+		sp.lastRouterKind = router.Kind
+		sp.hasLastLive = false
+		sp.liveDigestGen++
+	}
+}
+
+func (sp *Super) recordTickWorkersLiveDigest(list []Agent, probedByPane map[string]liveAgent, snapAt time.Time, expectedGen uint64) {
+	if sp == nil || sp.s == nil || sp.s.herdr == nil {
+		return
+	}
+	h := sp.s.herdr
+	live, byPane, candidates := indexLiveAgents(list, func(a liveAgent) liveAgent {
+		if p, ok := probedByPane[a.Pane]; ok && p.Pane == a.Pane {
+			if p.Status != "" {
+				a.Status = p.Status
+			}
+			if p.Session != "" {
+				a.Session = p.Session
+			}
+		}
+		a.Status = h.cachedScreenStatus(a.Pane, a.Status, a.Kind)
+		return sp.resolveLiveSession(a, false)
+	})
+	for pane, a := range byPane {
+		if a.Name == "" {
+			if st := h.cachedScreenStatus(a.Pane, a.Status, a.Kind); st != a.Status {
+				a.Status = st
+				byPane[pane] = a
+			}
+		}
+	}
+	sp.selectLiveRouter(live, candidates)
+	sp.recordLiveDigestAt(live, byPane, snapAt, expectedGen, true)
 }
 
 func (sp *Super) freshLiveDigest(now time.Time, maxAge time.Duration) ([16]byte, bool) {
@@ -473,6 +545,7 @@ func (sp *Super) partitionRouterCandidates(candidates []liveAgent) (winner liveA
 		cp := *sp.handover
 		hCopy = &cp
 	}
+	needPersistedHandover := hCopy == nil && (!sp.activeHandoverLoaded || sp.activeHandoverPresent)
 	var canonCopy *routerCanonicalState
 	if c := sp.routerCanonicalLocked(); c != nil {
 		cp := *c
@@ -484,8 +557,8 @@ func (sp *Super) partitionRouterCandidates(candidates []liveAgent) (winner liveA
 	}
 	sp.mu.Unlock()
 
-	if hCopy == nil {
-		if hm, ok := sp.loadActiveHandover(); ok {
+	if needPersistedHandover {
+		if hm, ok := sp.maybeLoadActiveHandover(); ok {
 			hCopy = &handover{
 				at:      hm.At,
 				kind:    hm.Kind,
@@ -575,6 +648,7 @@ func (sp *Super) reconcileRouterHandoverAndDuplicates(ctx context.Context, live 
 		cp := *sp.handover
 		hCopy = &cp
 	}
+	needPersistedHandover := hCopy == nil && (!sp.activeHandoverLoaded || sp.activeHandoverPresent)
 	launching := sp.routerLaunching
 	dreaming := sp.dream != nil
 	fresh := sp.routerFresh
@@ -586,8 +660,8 @@ func (sp *Super) reconcileRouterHandoverAndDuplicates(ctx context.Context, live 
 	sp.mu.Unlock()
 
 	// Pick up a persisted active_handover marker if present in SQLite (e.g. after Hub restart).
-	if hCopy == nil {
-		if hm, ok := sp.loadActiveHandover(); ok {
+	if needPersistedHandover {
+		if hm, ok := sp.maybeLoadActiveHandover(); ok {
 			restored := &handover{
 				at:      hm.At,
 				kind:    hm.Kind,
@@ -758,6 +832,7 @@ func (sp *Super) tickRouter(parent context.Context) bool {
 	now := sp.now()
 	sp.reconcileRouterHandoverAndDuplicates(ctx, live, candidates, localOK, now)
 	router, alive := live[routerName]
+	sp.syncRouterLiveDigest(router, alive)
 	sp.recoverRouterDelivery(ctx, router, alive, localOK)
 	sp.reconcileRouterPresence(ctx, live, localOK, now)
 
@@ -787,6 +862,7 @@ func (sp *Super) tickRouter(parent context.Context) bool {
 	}
 	if !plan.askPermissions && !sp.handingOver() && !sp.dreaming() && !sp.isHubUpdating() && sp.reconcileLiveBypassFlags(ctx, live, localOK, now) {
 		delete(live, routerName)
+		sp.syncRouterLiveDigest(liveAgent{}, false)
 	}
 	routerStale := sp.detectRouterStaleWorking(ctx, live, now)
 	if !sp.verifyRouterPendingAck(ctx, live, routerStale, now) {
@@ -826,6 +902,7 @@ func (sp *Super) tickWorkers(parent context.Context, herdrRecovered bool) {
 		sp.recordWorkerProbe(probeAt)
 	}
 	snapAt := sp.now()
+	liveGenBefore := sp.currentLiveDigestGen()
 	listCtx, cancelList := context.WithTimeout(parent, workerTickListBudget)
 	probeAt := time.Now()
 	list, answered, err := sp.s.herdr.listAgents(listCtx, false, false)
@@ -870,6 +947,7 @@ func (sp *Super) tickWorkers(parent context.Context, herdrRecovered bool) {
 
 	slices.Sort(names)
 	start := sort.Search(len(names), func(i int) bool { return names[i] > sp.workerTickCursor })
+	yielded := false
 	for i := range names {
 		// Give each admitted worker a full probe budget so one following
 		// several slow workers gets time to complete its probes.
@@ -877,6 +955,7 @@ func (sp *Super) tickWorkers(parent context.Context, herdrRecovered bool) {
 			if parent.Err() == nil {
 				sp.recordWorkerProbeYield()
 			}
+			yielded = true
 			break
 		}
 		name := names[(start+i)%len(names)]
@@ -886,6 +965,9 @@ func (sp *Super) tickWorkers(parent context.Context, herdrRecovered bool) {
 		sp.tickWorker(parent, probeCtx, name, live, byPane, answered, plan.deliveries[name], herdrRecovered, snapAt, now)
 		cancelProbe()
 		sp.recordWorkerProbe(probeAt)
+	}
+	if !listTimedOut && !yielded && parent.Err() == nil && ctx.Err() == nil {
+		sp.recordTickWorkersLiveDigest(list, byPane, snapAt, liveGenBefore)
 	}
 	sp.mu.Lock()
 	paused := sp.st.Settings.Paused

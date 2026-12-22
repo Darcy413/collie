@@ -148,6 +148,11 @@ func (sp *Super) setRouterKVLocked(key, value string) {
 	if sp.db == nil || sp.st == nil {
 		return
 	}
+	if key == activeHandoverKVKey {
+		sp.activeHandoverLoaded = true
+		sp.activeHandoverPresent = strings.TrimSpace(value) != ""
+		sp.activeHandoverGen++
+	}
 	if current, ok := sp.st.routerKV[key]; ok && current == value {
 		return
 	}

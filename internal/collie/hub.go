@@ -482,6 +482,18 @@ func (a *Auth) list() []Device {
 	return out
 }
 
+func (a *Auth) pairedBrowserCount() int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	n := 0
+	for _, d := range a.devices {
+		if d.Kind != "machine" {
+			n++
+		}
+	}
+	return n
+}
+
 func (a *Auth) remove(id string) *Device {
 	a.mu.Lock()
 	defer a.mu.Unlock()

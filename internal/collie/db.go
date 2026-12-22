@@ -2903,6 +2903,39 @@ func getFeishuOrigin(db *sql.DB, entryID, appID string) (*FeishuOriginRecord, er
 	return &rec, nil
 }
 
+func getFeishuOriginsBatch(db *sql.DB, entryIDs []string, appID string) (map[string]FeishuOriginRecord, error) {
+	if db == nil || len(entryIDs) == 0 {
+		return nil, nil
+	}
+	appID = strings.TrimSpace(appID)
+	out := make(map[string]FeishuOriginRecord, len(entryIDs))
+	for batch := range slices.Chunk(entryIDs, 400) {
+		args := make([]any, 0, len(batch)+2)
+		for _, id := range batch {
+			args = append(args, id)
+		}
+		args = append(args, appID, appID)
+		rows, err := db.Query(`SELECT entry_id, app_id, chat_id, chat_type, message_id, root_id, thread_id, open_id, created_at
+			FROM feishu_origins WHERE entry_id IN (`+strings.Repeat("?,", len(batch)-1)+`?) AND (?='' OR app_id='' OR app_id=?)`, args...)
+		if err != nil {
+			return out, err
+		}
+		for rows.Next() {
+			var rec FeishuOriginRecord
+			if rows.Scan(&rec.EntryID, &rec.AppID, &rec.ChatID, &rec.ChatType,
+				&rec.MessageID, &rec.RootID, &rec.ThreadID, &rec.OpenID, &rec.CreatedAt) == nil && rec.EntryID != "" && rec.ChatID != "" {
+				out[rec.EntryID] = rec
+			}
+		}
+		err = rows.Err()
+		_ = rows.Close()
+		if err != nil {
+			return out, err
+		}
+	}
+	return out, nil
+}
+
 // loadFeishuOrigins returns up to limit most recent persisted Feishu origins
 // ordered chronologically (oldest first) so callers can rehydrate caches and
 // last-seen route markers deterministically.

@@ -668,23 +668,81 @@ func (sp *Super) topicConflictsWithExternalEntryLocked(tp string, target *Entry)
 			cur = anc.Re.Entry
 		}
 	}
+	var matchedEntries []*Entry
 	for i := len(sp.st.Entries) - 1; i >= 0; i-- {
 		e := sp.st.Entries[i]
-		if e == nil || e.ID == target.ID {
+		if e == nil || e.ID == target.ID || normalizeTopicKey(e.Topic) != tpKey {
 			continue
 		}
-		if normalizeTopicKey(e.Topic) == tpKey && sp.isLinkedToEntryLocked(e.ID, target.ID) {
+		if sp.isLinkedToEntryLocked(e.ID, target.ID) {
 			return false
 		}
+		matchedEntries = append(matchedEntries, e)
+	}
+	var matchedWorkers []*Worker
+	for _, w := range sp.st.Workers {
+		if w == nil || normalizeTopicKey(w.Topic) != tpKey {
+			continue
+		}
+		if w.OriginEntry != "" && sp.isLinkedToEntryLocked(w.OriginEntry, target.ID) {
+			continue
+		}
+		matchedWorkers = append(matchedWorkers, w)
+	}
+	if len(matchedEntries) == 0 && len(matchedWorkers) == 0 {
+		if rdb := sp.readDB(); rdb != nil && len(sp.st.Entries) >= 600 {
+			cutoff := sp.now().Add(-recentTopicsWindow)
+			if oldest := sp.st.Entries[0]; oldest != nil && !oldest.At.IsZero() && !oldest.At.Before(cutoff) {
+				return hasRecentTopicInDB(rdb, cleanTopic(tp), tpKey, cutoff.Unix())
+			}
+		}
+		return false
 	}
 
 	targetLabel := cleanSourceLabel(target.SourceLabel)
 	targetURL := cleanSourceURL(target.SourceURL)
 	targetChannel := strings.TrimSpace(target.Channel)
+	var workerOrigins []*Entry
+	if len(matchedWorkers) > 0 {
+		workerOrigins = make([]*Entry, 0, len(matchedWorkers))
+		for _, w := range matchedWorkers {
+			if w.OriginEntry != "" {
+				if orig := sp.findEntryLocked(w.OriginEntry); orig != nil {
+					workerOrigins = append(workerOrigins, orig)
+				}
+			}
+		}
+	}
+
 	var targetFeishuRoute feishuRoute
 	hasTargetFeishuRoute := false
+	var feishuRoutes map[string]feishuRoute
 	if targetChannel == feishuKind && sp.feishu != nil {
-		targetFeishuRoute, hasTargetFeishuRoute = sp.feishu.lookupFirstOrigin([]string{target.ID}, "")
+		if m := sp.feishu.lookupOriginMap([]string{target.ID}, ""); len(m) > 0 {
+			targetFeishuRoute, hasTargetFeishuRoute = m[target.ID]
+		}
+		if hasTargetFeishuRoute {
+			var cands []string
+			collectCands := func(list []*Entry) {
+				for _, e := range list {
+					if e == nil {
+						continue
+					}
+					if ch := strings.TrimSpace(e.Channel); ch != "" && ch != feishuKind {
+						continue
+					}
+					if e.ID != "" {
+						cands = append(cands, e.ID)
+					}
+					if e.Re != nil && e.Re.Entry != "" {
+						cands = append(cands, e.Re.Entry)
+					}
+				}
+			}
+			collectCands(matchedEntries)
+			collectCands(workerOrigins)
+			feishuRoutes = sp.feishu.lookupOriginMap(cands, "")
+		}
 	}
 
 	sharesExternalSource := func(e *Entry) bool {
@@ -708,15 +766,12 @@ func (sp *Super) topicConflictsWithExternalEntryLocked(tp string, target *Entry)
 		if targetChannel != "" && eChannel != "" && targetChannel != eChannel {
 			return false
 		}
-		if hasTargetFeishuRoute && sp.feishu != nil {
-			var cands []string
-			if e.ID != "" {
-				cands = append(cands, e.ID)
+		if hasTargetFeishuRoute && len(feishuRoutes) > 0 {
+			er, ok := feishuRoutes[e.ID]
+			if !ok && e.Re != nil && e.Re.Entry != "" {
+				er, ok = feishuRoutes[e.Re.Entry]
 			}
-			if e.Re != nil && e.Re.Entry != "" {
-				cands = append(cands, e.Re.Entry)
-			}
-			if er, ok := sp.feishu.lookupFirstOrigin(cands, ""); ok {
+			if ok {
 				if er.chatID != targetFeishuRoute.chatID {
 					return false
 				}
@@ -738,51 +793,47 @@ func (sp *Super) topicConflictsWithExternalEntryLocked(tp string, target *Entry)
 		return false
 	}
 
-	existsElsewhere := false
-	matchedSource := false
-	for i := len(sp.st.Entries) - 1; i >= 0; i-- {
-		e := sp.st.Entries[i]
-		if e == nil || e.ID == target.ID || sp.isLinkedToEntryLocked(e.ID, target.ID) {
-			continue
-		}
-		if normalizeTopicKey(e.Topic) != tpKey {
-			continue
-		}
-		existsElsewhere = true
+	for _, e := range matchedEntries {
 		if sharesExternalSource(e) {
-			matchedSource = true
-			break
+			return false
 		}
 	}
-	if !matchedSource {
-		for _, w := range sp.st.Workers {
-			if w == nil {
-				continue
-			}
-			if w.OriginEntry != "" && sp.isLinkedToEntryLocked(w.OriginEntry, target.ID) {
-				continue
-			}
-			if normalizeTopicKey(w.Topic) != tpKey {
-				continue
-			}
-			existsElsewhere = true
-			if w.OriginEntry != "" {
-				if orig := sp.findEntryLocked(w.OriginEntry); orig != nil && sharesExternalSource(orig) {
-					matchedSource = true
-					break
-				}
-			}
+	for _, orig := range workerOrigins {
+		if sharesExternalSource(orig) {
+			return false
 		}
 	}
-	if !existsElsewhere && sp.db != nil && len(sp.st.Entries) >= 600 {
-		for _, activeTp := range sp.recentActiveTopicsLocked(time.Now()) {
-			if normalizeTopicKey(activeTp) == tpKey {
-				existsElsewhere = true
-				break
-			}
+	return true
+}
+
+func hasRecentTopicInDB(db *sql.DB, tp, tpKey string, cutoffUnix int64) bool {
+	if db == nil || tpKey == "" {
+		return false
+	}
+	var one int
+	if tp != "" && db.QueryRow(
+		`SELECT 1 FROM entries INDEXED BY entries_topic_at WHERE topic IS NOT NULL AND topic = ? AND at >= ? LIMIT 1`,
+		tp, cutoffUnix,
+	).Scan(&one) == nil {
+		return true
+	}
+	rows, err := db.Query(
+		`SELECT topic FROM entries INDEXED BY entries_topic_at WHERE topic IS NOT NULL AND topic > '' AND at >= ? GROUP BY topic
+		 UNION ALL
+		 SELECT COALESCE(json_extract(data,'$.topic'),'') FROM entries INDEXED BY entries_topic_null WHERE topic IS NULL AND json_valid(data) AND at >= ?`,
+		cutoffUnix, cutoffUnix,
+	)
+	if err != nil {
+		return false
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cand string
+		if rows.Scan(&cand) == nil && normalizeTopicKey(cand) == tpKey {
+			return true
 		}
 	}
-	return existsElsewhere && !matchedSource
+	return false
 }
 
 // captureDeliveredReplyOriginLocked resolves the unambiguous origin entry of

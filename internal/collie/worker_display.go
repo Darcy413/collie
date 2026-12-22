@@ -206,7 +206,12 @@ func (s *Server) workerStateSnapshot(live workerLiveSnapshot, now time.Time) wor
 	sp := s.sup
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
-	if sp.st == nil {
+	return s.workerStateSnapshotLocked(live, now)
+}
+
+func (s *Server) workerStateSnapshotLocked(live workerLiveSnapshot, now time.Time) workerStateSnap {
+	sp := s.sup
+	if sp == nil || sp.st == nil {
 		return workerStateSnap{}
 	}
 	snap := workerStateSnap{lastReadEntryID: sp.st.LastReadEntryID, generation: sp.sseGeneration()}

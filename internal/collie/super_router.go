@@ -597,6 +597,7 @@ func (sp *Super) checkRouterSessionObsolete(ctx context.Context, oldPane, kind, 
 		cp := *sp.handover
 		hCopy = &cp
 	}
+	needPersistedHandover := hCopy == nil && (!sp.activeHandoverLoaded || sp.activeHandoverPresent)
 	var canonCopy *routerCanonicalState
 	if c := sp.routerCanonicalLocked(); c != nil {
 		cp := *c
@@ -608,8 +609,8 @@ func (sp *Super) checkRouterSessionObsolete(ctx context.Context, oldPane, kind, 
 	}
 	sp.mu.Unlock()
 
-	if hCopy == nil {
-		if hm, ok := sp.loadActiveHandover(); ok {
+	if needPersistedHandover {
+		if hm, ok := sp.maybeLoadActiveHandover(); ok {
 			hCopy = &handover{
 				at:      hm.At,
 				kind:    hm.Kind,

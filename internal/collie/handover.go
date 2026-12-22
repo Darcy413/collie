@@ -336,11 +336,12 @@ func (sp *Super) setActiveHandover(h *handover) {
 }
 
 func (sp *Super) loadActiveHandover() (activeHandoverMarker, bool) {
-	if sp == nil || sp.db == nil {
+	rdb := sp.readDB()
+	if rdb == nil {
 		return activeHandoverMarker{}, false
 	}
 	var raw string
-	if sp.db.QueryRow(`SELECT v FROM kv WHERE k=?`, activeHandoverKVKey).Scan(&raw) != nil || strings.TrimSpace(raw) == "" {
+	if rdb.QueryRow(`SELECT v FROM kv WHERE k=?`, activeHandoverKVKey).Scan(&raw) != nil || strings.TrimSpace(raw) == "" {
 		return activeHandoverMarker{}, false
 	}
 	var m activeHandoverMarker
@@ -354,6 +355,31 @@ func (sp *Super) loadActiveHandover() (activeHandoverMarker, bool) {
 		m.At = time.Now()
 	}
 	return m, true
+}
+
+// maybeLoadActiveHandover short-circuits in memory when no active_handover
+// marker is present, avoiding a steady-state 1.5s SQLite lookup on every tick.
+// Must be called WITHOUT holding sp.mu.
+func (sp *Super) maybeLoadActiveHandover() (activeHandoverMarker, bool) {
+	if sp == nil || sp.readDB() == nil {
+		return activeHandoverMarker{}, false
+	}
+	sp.mu.Lock()
+	if sp.activeHandoverLoaded && !sp.activeHandoverPresent {
+		sp.mu.Unlock()
+		return activeHandoverMarker{}, false
+	}
+	gen := sp.activeHandoverGen
+	sp.mu.Unlock()
+
+	hm, ok := sp.loadActiveHandover()
+	sp.mu.Lock()
+	if sp.activeHandoverGen == gen && (!sp.activeHandoverLoaded || ok) {
+		sp.activeHandoverLoaded = true
+		sp.activeHandoverPresent = ok
+	}
+	sp.mu.Unlock()
+	return hm, ok
 }
 
 func (h *handover) matchesPaneOrSession(pane, kind, session string) bool {
