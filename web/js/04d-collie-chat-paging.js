@@ -154,6 +154,24 @@
     }
     return o.dir === "up" ? "up" : "down";
   };
+  function syncSuperJumpWorkingClearance(btn = $("#super-jump"), sc = $("#super-thread")?.parentElement, opts = null) {
+    const wk = $("#super-working");
+    if (!wk || !wk.classList) return;
+    const jumpVisible = !!(btn && !btn.hidden && !btn.hasAttribute?.("data-closing"));
+    const wantClear = view === "collie"
+      && !wk.hidden
+      && !wk.classList.contains("is-ack-collapsing")
+      && jumpVisible;
+    if (wk.classList.contains("is-jump-clear") === wantClear) return;
+    const dist = typeof opts?.dist === "number"
+      ? opts.dist
+      : (sc && sc.clientHeight > 0 ? (sc.scrollHeight - sc.scrollTop - sc.clientHeight) : 999);
+    const wasNearBottom = !!sc && sc.clientHeight > 0 && dist <= AT_BOTTOM_PX && !isDesktopDrawerFreezingMain();
+    wk.classList.toggle("is-jump-clear", wantClear);
+    if (wantClear && wasNearBottom && !_inRenderSuper && !_isGlideActive() && !collieScrolling && !collieTouchActive && !ScrollController.smoothScrolling) {
+      ScrollController.restoreGeometry(sc, { atBottom: true });
+    }
+  }
   function updateSuperJump(opts = {}) {
     const btn = $("#super-jump"), sc = $("#super-thread")?.parentElement;
     if (!btn || !sc) return;
@@ -203,7 +221,10 @@
       : (elPosDir(sc, unreadRet.el) || "up");
     const notifyCount = isDeferredPill && unreadCount <= 0 ? deferredCount : unreadCount;
     const uiKey = `${show ? 1 : 0}|${stage}|${badgeMode}|${unreadCount}|${hasDeferredNew ? deferredCount : 0}|${anchorWin ? 1 : 0}|${retDir}|${curLang()}`;
-    if (uiKey === _lastJumpUiKey && visibleNow === show) return;
+    if (uiKey === _lastJumpUiKey && visibleNow === show) {
+      syncSuperJumpWorkingClearance(btn, sc, { dist });
+      return;
+    }
     const unreadIncreased = show && notifyCount > _prevJumpUnread && (_prevJumpShow || _prevJumpUnread > 0);
     _lastJumpUiKey = uiKey;
     _prevJumpShow = show;
@@ -289,6 +310,7 @@
     if (visibleNow !== show) {
       setSuperJumpVisible(btn, show, sc, { immediate: !show && pendingOpen });
     }
+    syncSuperJumpWorkingClearance(btn, sc, { dist });
     if (!show) {
       if (btn._jumpNudgeTimer) { clearTimeout(btn._jumpNudgeTimer); btn._jumpNudgeTimer = 0; }
       btn.classList.remove("nudge-a", "nudge-b");

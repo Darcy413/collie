@@ -408,7 +408,7 @@ for (const [name, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCs
   const spaciousMediaIdx = src.indexOf("@media (hover: hover) and (min-width: 761px) {\n  #v-collie .say:is(:not(.has-copy-open), .has-copy-open.has-co-check)");
   assert.ok(spaciousMediaIdx > 0, name + ": spacious desktop .say .msg-acts centering must be scoped to @media (hover: hover) and (min-width: 761px)");
   const spaciousProseRule = staticRules.find(
-    (r) => r.sel.includes(":not(:has(+ :is(.say.cont, .time-sep, .day-sep, .unread-sep, .tools))) .msg-acts"),
+    (r) => r.sel.includes(":not([data-tight-next], [data-sep-next]) .msg-acts"),
   );
   assert.ok(spaciousProseRule, name + ": spacious desktop prose .say .msg-acts rule must exist and exclude compact following rows");
   {
@@ -418,7 +418,7 @@ for (const [name, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCs
       name + ": spacious prose .msg-acts must stay strictly < 28px with unbroken padding-top bridge, got " + spaciousProseRule.body);
   }
   const spaciousCapsuleRule = staticRules.find(
-    (r) => r.sel.includes(":not(:has(+ :is(.say.cont, .time-sep, .day-sep, .unread-sep, .tools))) .msg.assistant:has(> :is(.reply-receipt, .decision-wrap, .reply-opts, .inplace-receipts")
+    (r) => r.sel.includes(":not([data-tight-next], [data-sep-next]) .msg.assistant:has(> :is(.reply-receipt, .decision-wrap, .reply-opts, .inplace-receipts")
       && r.sel.endsWith("> .msg-acts"),
   );
   assert.ok(spaciousCapsuleRule, name + ": spacious desktop trailing-capsule .say .msg-acts centering rule must exist");
@@ -530,7 +530,7 @@ for (const [name, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCs
   );
   assert.ok(
     staticRules.some(
-      (r) => r.sel.includes("#v-collie .viewer.chatbg.is-scrolling :is(.msg-acts, .msg-acts > *, .re, .re-tail)")
+      (r) => /#v-collie \.viewer\.chatbg\.is-scrolling :is\(\.msg-acts, \.msg-acts > \*, \.re, \.re-tail(?:, [^)]+)?\)/.test(r.sel)
         && /transition:\s*none\s*!important/.test(r.body),
     ),
     name + ": .viewer.chatbg.is-scrolling must freeze .msg-acts and .re-tail transitions",
@@ -833,13 +833,13 @@ assert.equal(viewerEl.classList.contains("is-scrolling"), true, "scroll extends 
 advanceTimers(100);
 assert.equal(viewerEl.classList.contains("is-scrolling"), false, ".is-scrolling clears cleanly once scroll settles");
 
-// 3b) Programmatic scroll (e.g. clicking unread jump) inside programmaticScrollUntil STILL freezes hover on #v-collie .viewer.chatbg.
+// 3b) Programmatic scroll (e.g. send-message auto-bottom) inside programmaticScrollUntil must NOT arm .is-scrolling on #v-collie .viewer.chatbg.
 advanceTimers(2000);
 T.markProgrammaticScroll(300);
 doc.dispatchEvent({ type: "scroll", target: viewerEl });
-assert.equal(viewerEl.classList.contains("is-scrolling"), true, "programmatic scroll on #v-collie .viewer.chatbg still adds .is-scrolling to freeze hover");
+assert.equal(viewerEl.classList.contains("is-scrolling"), false, "programmatic scroll on #v-collie .viewer.chatbg must not arm .is-scrolling");
 advanceTimers(300);
-assert.equal(viewerEl.classList.contains("is-scrolling"), false, "programmatic .is-scrolling clears cleanly after settle");
+assert.equal(viewerEl.classList.contains("is-scrolling"), false, "programmatic scroll keeps .is-scrolling clear after settle");
 
 // 3c) Non-Collie scroller (e.g. #v-ext .viewer.chatbg) keeps quiet-scrollbar programmatic suppression and does not pre-arm on wheel.
 const extSection = makeEl("v-ext", "SECTION");

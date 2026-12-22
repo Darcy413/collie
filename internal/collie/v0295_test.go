@@ -282,7 +282,7 @@ assert.ok(cssSrc.includes(".viewer.chatbg") && !/\.viewer\.chatbg[^{]*\{[^}]*wil
   }
   assert.ok(desktopFadeRules >= 2, "expected desktop resting + hover/focus .msg-acts fade rules");
   assert.ok(
-    cssSrc.includes("#v-collie .viewer.chatbg.is-scrolling :is(.msg-acts, .msg-acts > *, .re, .re-tail) { transition: none !important; }"),
+    /#v-collie \.viewer\.chatbg\.is-scrolling :is\(\.msg-acts, \.msg-acts > \*, \.re, \.re-tail(?:, [^)]+)?\)\s*\{\s*transition:\s*none !important;\s*\}/.test(cssSrc),
     ".viewer.chatbg.is-scrolling must freeze .msg-acts transitions with transition: none !important",
   );
 }

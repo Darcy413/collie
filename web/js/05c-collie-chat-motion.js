@@ -954,6 +954,26 @@
       cursor = next;
       removed++;
     }
+    if (added > 0 || removed > 0 || moved > 0 || updated > 0) {
+      for (let i = 0; i < items.length; i++) {
+        const it = items[i];
+        if (!it || it.role !== "collie") continue;
+        const el = nodeMap.get(it.key);
+        if (!el) continue;
+        const hasTight = !!el.hasAttribute?.("data-tight-next");
+        const wantTight = !!it.tightNext;
+        if (hasTight !== wantTight) {
+          if (wantTight) el.setAttribute?.("data-tight-next", "1");
+          else el.removeAttribute?.("data-tight-next");
+        }
+        const hasSep = !!el.hasAttribute?.("data-sep-next");
+        const wantSep = !!it.sepNext;
+        if (hasSep !== wantSep) {
+          if (wantSep) el.setAttribute?.("data-sep-next", "1");
+          else el.removeAttribute?.("data-sep-next");
+        }
+      }
+    }
     let tailCollieEl = null;
     if (tailCandidates.length > 0) {
       const canAnim = opts.allowEnterAnim && tailCandidates.length <= 2;

@@ -140,6 +140,13 @@
     if (!box.closest?.("#super-thread")) return null;
     return box;
   }
+  function findVisibleDrawerInlineBox(el) {
+    if (!el || typeof el.closest !== "function") return null;
+    const box = el.closest("form.reply-inline[data-inline-box]");
+    if (!box || box.hidden || box.isConnected === false) return null;
+    if (!box.closest?.("#td-list") && !box.closest?.("#thread-drawer")) return null;
+    return box;
+  }
   function isMainInlineFocused(targetEl) {
     const el = targetEl !== undefined ? targetEl : document.activeElement;
     return !!findVisibleMainInlineBox(el);
@@ -166,6 +173,14 @@
     }, ms + 16);
   }
   function syncCollieInlineFocus(opts = {}) {
+    const td = $("#thread-drawer");
+    if (td && td.classList) {
+      const tdTarget = opts.targetEl !== undefined ? opts.targetEl : document.activeElement;
+      const tdActive = !opts.forceClear && !td.hidden && !!findVisibleDrawerInlineBox(tdTarget);
+      if (td.classList.contains("is-inline-focus") !== tdActive) {
+        td.classList.toggle("is-inline-focus", tdActive);
+      }
+    }
     const vc = $("#v-collie");
     if (!vc || !vc.classList) return false;
     const active = !opts.forceClear
@@ -208,7 +223,7 @@
     const box = inp.closest?.("[data-inline-box]");
     if (box && typeof inp.offsetHeight === "number" && inp.offsetHeight > 0) box._riLastH = inp.offsetHeight;
     lastInlineFocusMeta = { id, inDrawer, at: performance.now() };
-    if (!inDrawer) syncCollieInlineFocus({ targetEl: inp });
+    syncCollieInlineFocus({ targetEl: inp });
     return inp;
   }
   function captureInlineInputFocus(scope) {

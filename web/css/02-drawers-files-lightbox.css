@@ -183,11 +183,6 @@ dialog#launch {
     z-index: 2;
     background: var(--bg);
   }
-  @media (prefers-reduced-motion: no-preference) {
-    .app.has-drawer:is(.is-drawer-widening, .is-drawer-narrowing) .side-drawer :is(.sd-head, .td-body, .td-workers, .td-foot, .wd-foot, .wd-summary, .wd-bar, .wd-thread, .wd-live, .fv-body) {
-      transition: padding 300ms cubic-bezier(.28, .80, .28, 1);
-    }
-  }
   .app.has-drawer.is-drawer-widening .side-drawer .thread-skel .sk,
   .app.has-drawer.is-drawer-widening .side-drawer .dot,
   .app.has-drawer.is-drawer-widening .side-drawer .dot::after,
@@ -2034,7 +2029,7 @@ a.td-worker.is-ended:hover { color: var(--fg-2); }
   }
 }
 #td-composer:has(.sel-quote-bar.is-open) .td-jump { opacity: 0; pointer-events: none; }
-#thread-drawer:has(#td-list form.reply-inline[data-inline-box]:not([hidden]):focus-within) #td-jump:not(.has-unread) {
+#thread-drawer.is-inline-focus #td-jump:not(.has-unread) {
   opacity: 0;
   translate: -50% 7px;
   scale: .92;
@@ -2053,7 +2048,7 @@ a.td-worker.is-ended:hover { color: var(--fg-2); }
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  #thread-drawer:has(#td-list form.reply-inline[data-inline-box]:not([hidden]):focus-within) #td-jump:not(.has-unread),
+  #thread-drawer.is-inline-focus #td-jump:not(.has-unread),
   .app.is-kb-open #td-composer:has(#td-input:focus) > #td-jump:not(.has-unread) {
     translate: -50% 0;
     scale: 1;

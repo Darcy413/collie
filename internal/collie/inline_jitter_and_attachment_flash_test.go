@@ -47,9 +47,10 @@ assert.ok(/--ri-fs:\s*13\.5px/.test(riBlock) && /--ri-min-h:\s*24px/.test(riBloc
 assert.ok(/\.decision-wrap\.is-inline-open\s*>\s*\.reply-opts/.test(cssSrc)
   && /align-items:\s*flex-start/.test(cssSrc),
   "1B: open inline row must switch to align-items:flex-start so sibling capsules do not bounce vertically");
-assert.ok(/\.viewer\.chatbg:has\(\.reply-inline:not\(\[hidden\]\)\)/.test(cssSrc)
-  && /#td-body:has\(\.reply-inline:not\(\[hidden\]\)\)/.test(cssSrc),
-  "1B: scroll containers must disable overflow-anchor while inline box is open");
+assert.ok(/#v-collie\s*>\s*\.viewer\.chatbg\s*\{[^}]*overflow-anchor:\s*none/.test(cssSrc)
+  && /\.td-body\s*\{[^}]*overflow-anchor:\s*none/.test(cssSrc)
+  && !cssSrc.includes(".viewer.chatbg:has(.reply-inline:not([hidden]))"),
+  "1B: scroll containers unconditionally disable overflow-anchor without subtree :has(.reply-inline)");
 assert.ok(!/@keyframes\s+reply-inline-in/.test(cssSrc), "1B: conflicting scaleX reply-inline-in keyframe must be removed");
 const cmInlineOpen = cssSrc.match(/@keyframes\s+cm-inline-open\s*\{[\s\S]*?\}\s*\}/);
 assert.ok(cmInlineOpen && !/translate3d|translateY|scale/.test(cmInlineOpen[0]),

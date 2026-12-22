@@ -451,8 +451,13 @@
       {
         let raf = 0;
         const schedule = () => {
+          if (typeof isLayoutGliding === "function" && isLayoutGliding()) return;
           if (raf) return;
-          raf = requestAnimationFrame(() => { raf = 0; syncFade(); });
+          raf = requestAnimationFrame(() => {
+            raf = 0;
+            if (typeof isLayoutGliding === "function" && isLayoutGliding()) return;
+            syncFade();
+          });
         };
         if (!supportsScrollFade) el.addEventListener("scroll", schedule, { passive: true });
         if (typeof ResizeObserver === "function") new ResizeObserver(schedule).observe(el);

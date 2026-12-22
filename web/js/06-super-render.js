@@ -214,7 +214,7 @@
           superSilentAckCollapseTimer = setTimeout(() => {
             superSilentAckCollapseTimer = 0;
             superSilentAckCollapsing = false;
-            wk.classList?.remove("is-ack-leaving", "is-ack-flash", "is-ack-collapsing", "is-ack-collapsed");
+            wk.classList?.remove("is-ack-leaving", "is-ack-flash", "is-ack-collapsing", "is-ack-collapsed", "is-jump-clear");
             wk.style?.removeProperty?.("--ack-collapse-h");
             wk.querySelector?.(".ack-paw, .react-svg")?.remove?.();
             wk.hidden = true;
@@ -237,6 +237,7 @@
       ctx.onBeforeWorkingHide();
     }
     wk.hidden = !willShowWk;
+    if (typeof syncSuperJumpWorkingClearance === "function") syncSuperJumpWorkingClearance();
     if (wasWkHidden !== wk.hidden && !busyChanged) {
       busyChanged = true;
       ctx.ensureLiveAnchor();
@@ -1585,7 +1586,7 @@
     const sig = `${msgSig}|q:${qSig}|${curDayStamp}|${cont ? 1 : 0}:${sameTopic ? 1 : 0}:${topicSwitch ? 1 : 0}|wk:${workersSig}|${rawOptsSig}|${inPlaceHtml}|cm:${cmtSig}|p:${isPinned ? 1 : 0}|${eRoot}|cl:${claps}|dv:${downvoted ? 1 : 0}:${dvNote ? 1 : 0}|co:${copyOpenUrl}:${copyOpenHandoff ? 1 : 0}:${copyOpenUsed ? 1 : 0}:${hasCoCheck ? 1 : 0}|gr:${groundingSig}:${groundingInMeta ? 1 : 0}|av:${identityProfile.rev}:${peerAvatarVersion}`;
     const renderQuote = () => renderSuperQuoteHtml(qi, e, entryById, threadInfo, knownThreadInfo, (topicCont || topicPill || hideTopicTitle) ? { topicCont, topicPill, hideTopicTitle } : null);
     const renderFoot = () => msgActs(e, at, isPinned, eRoot, claps, actsCopyOpenTarget, downvoted, dvNote, hasGroundingInActs, cmt);
-    return {
+    const item = {
       key: eKey,
       role: "collie",
       entry: e,
@@ -1607,6 +1608,8 @@
       cont,
       sameTopic,
       topicSwitch,
+      tightNext: false,
+      sepNext: false,
       hasQuote: !!qi,
       pinned: isPinned,
       claps,
@@ -1633,9 +1636,10 @@
         const groundingMetaHtml = groundingInMeta ? renderGroundingMetaHtml(e) : "";
         const optsHtml = renderOpts();
         const bodyText = e.tone === "quota-switch" && curLang() === "en" ? locEv(e.text) : e.text;
-        return `<div class="say${cont ? " cont" : ""}${sameTopic ? " is-same-topic" : ""}${topicSwitch ? " is-topic-switch" : ""}${quoteHtml ? " has-quote" : ""}${isPinned ? " is-pinned" : ""}${claps > 0 ? " has-claps" : ""}${downvoted ? " has-downvote" : ""}${copyOpenTarget ? " has-copy-open" : ""}${hasCoCheck ? " has-co-check" : ""}${hasGroundingInActs ? " has-grounding" : ""}"${rootAttr}>${pinBadge}<span class="avatar">${cont ? "" : collieRowAvatarHTML(e)}</span><div class="msg assistant${e.tone === "quota-switch" ? " is-quota-switch" : ""}" data-id="${esc(e.id)}"${at ? ` title="${esc(fullTime(at))}"` : ""}>${srcBadgeHtml}${quoteHtml}${renderCollieBody(bodyText, e.files, e.tone === "peer-note")}${artifactsHtml}${attachedWorkersHtml}${groundingMetaHtml}${optsHtml}${renderFoot()}${inPlaceHtml}${renderCmt()}</div></div>`;
+        return `<div class="say${cont ? " cont" : ""}${sameTopic ? " is-same-topic" : ""}${topicSwitch ? " is-topic-switch" : ""}${quoteHtml ? " has-quote" : ""}${isPinned ? " is-pinned" : ""}${claps > 0 ? " has-claps" : ""}${downvoted ? " has-downvote" : ""}${copyOpenTarget ? " has-copy-open" : ""}${hasCoCheck ? " has-co-check" : ""}${hasGroundingInActs ? " has-grounding" : ""}"${rootAttr}${item.tightNext ? ' data-tight-next="1"' : ""}${item.sepNext ? ' data-sep-next="1"' : ""}>${pinBadge}<span class="avatar">${cont ? "" : collieRowAvatarHTML(e)}</span><div class="msg assistant${e.tone === "quota-switch" ? " is-quota-switch" : ""}" data-id="${esc(e.id)}"${at ? ` title="${esc(fullTime(at))}"` : ""}>${srcBadgeHtml}${quoteHtml}${renderCollieBody(bodyText, e.files, e.tone === "peer-note")}${artifactsHtml}${attachedWorkersHtml}${groundingMetaHtml}${optsHtml}${renderFoot()}${inPlaceHtml}${renderCmt()}</div></div>`;
       },
     };
+    return item;
   }
 
   function buildSuperEventItem(e, eKey, at, workerByNameMap, spawnCtx = null) {
@@ -2033,6 +2037,16 @@
       }
     }
     appendSuperTailItems(items, { r, allEntries, onbActiveNow, isEmptyChat, routerAuthErr, routerRegionErr });
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
+      if (!it || it.role !== "collie") continue;
+      const next = items[i + 1];
+      const nextKey = next?.key || "";
+      const tightNext = !!(next && ((next.role === "collie" && next.cont) || nextKey === "__unread__"));
+      const sepNext = !!(next && (nextKey.startsWith("__tsep:") || nextKey.startsWith("__day:")));
+      it.tightNext = tightNext;
+      it.sepNext = sepNext;
+    }
     return items;
   }
 

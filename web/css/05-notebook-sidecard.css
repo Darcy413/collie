@@ -751,6 +751,9 @@ html.is-idle .np-skel-bar { animation: none; }
     padding-left: calc(var(--notes-dock-w) + max(var(--notes-gutter-min), (100% - var(--notes-dock-w) - var(--notes-chat-col)) / 2));
     padding-right: max(var(--notes-gutter-min), calc((100% - var(--notes-dock-w) - var(--notes-chat-col)) / 2));
   }
+  .app #v-collie.has-notes.notes-left > .viewer.chatbg > #super-thread:not(:has(+ .working-row:not([hidden]))) {
+    padding-bottom: 56px;
+  }
   .app #v-collie.has-notes.notes-left #super-composer {
     padding-left: calc(var(--notes-dock-w) + max(16px, (100% - var(--notes-dock-w) - var(--notes-chat-comp)) / 2));
     padding-right: max(16px, calc((100% - var(--notes-dock-w) - var(--notes-chat-comp)) / 2));

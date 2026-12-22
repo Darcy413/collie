@@ -176,11 +176,11 @@
     const colEl = $("#v-collie"), topEl = $("#v-collie .collie-top");
     if (px > 0) {
       const v = Math.round(px) + "px";
-      topEl?.style?.setProperty("--thread-top-pr", v);
-      colEl?.style?.setProperty("--notes-stage-pr", v);
+      if (topEl?.style && topEl.style.getPropertyValue?.("--thread-top-pr") !== v) topEl.style.setProperty("--thread-top-pr", v);
+      if (colEl?.style && colEl.style.getPropertyValue?.("--notes-stage-pr") !== v) colEl.style.setProperty("--notes-stage-pr", v);
     } else {
-      topEl?.style?.removeProperty("--thread-top-pr");
-      colEl?.style?.removeProperty("--notes-stage-pr");
+      if (topEl?.style?.getPropertyValue?.("--thread-top-pr")) topEl.style.removeProperty("--thread-top-pr");
+      if (colEl?.style?.getPropertyValue?.("--notes-stage-pr")) colEl.style.removeProperty("--notes-stage-pr");
     }
   }
   function stopCollieShiftTransition() {
@@ -189,8 +189,11 @@
   }
   function clearCollieShiftInline() {
     stopCollieShiftTransition();
-    $("#v-collie")?.classList?.remove("is-collie-gliding", "is-notes-shifting");
-    for (const el of [$("#super-thread"), $("#super-working"), $("#super-composer")]) if (el?.style) el.style.transform = "";
+    const colEl = $("#v-collie");
+    if (colEl?.classList?.contains("is-collie-gliding") || colEl?.classList?.contains("is-notes-shifting")) {
+      colEl.classList.remove("is-collie-gliding", "is-notes-shifting");
+    }
+    for (const el of [$("#super-thread"), $("#super-working"), $("#super-composer")]) if (el?.style && el.style.transform) el.style.transform = "";
   }
   function syncCollieLeftShift(mode, opts = {}) {
     const nextMode = mode === "notes" && isWideNotesViewport() ? "notes" : "none";
@@ -204,8 +207,10 @@
     const settle = () => {
       stopCollieShiftTransition();
       _collieShiftCur = targetX;
-      colEl?.classList?.remove("is-collie-gliding", "is-notes-shifting");
-      for (const el of els) el.style.transform = "";
+      if (colEl?.classList?.contains("is-collie-gliding") || colEl?.classList?.contains("is-notes-shifting")) {
+        colEl.classList.remove("is-collie-gliding", "is-notes-shifting");
+      }
+      for (const el of els) if (el.style.transform) el.style.transform = "";
     };
     const reduced = vpReducedMotion();
     if (!opts.immediate && !reduced && prevMode === nextMode && Math.abs(prevTarget - targetX) < 0.5 && wasActive) return;
@@ -876,13 +881,19 @@
       notesPane.removeEventListener?.("transitioncancel", _notesCloseOnEnd);
       _notesCloseOnEnd = null;
     }
-    col?.classList?.remove("is-notes-closing");
+    if (col?.classList?.contains?.("is-notes-closing")) {
+      col.classList.remove("is-notes-closing");
+    }
     if (notesPane) {
-      notesPane.classList?.remove("is-drag-dismissing");
+      if (notesPane.classList?.contains?.("is-drag-dismissing")) {
+        notesPane.classList.remove("is-drag-dismissing");
+      }
       clearSheetDismissMotion(notesPane);
     }
     if (notesScrim) {
-      notesScrim.classList?.remove("is-drag-dismissing");
+      if (notesScrim.classList?.contains?.("is-drag-dismissing")) {
+        notesScrim.classList.remove("is-drag-dismissing");
+      }
       clearSheetDismissMotion(notesScrim);
     }
   }
@@ -932,19 +943,20 @@
       notesOpen = false;
       return;
     }
-    const notesClassChanging = view === "collie" && !opts.fromDrawer && (wasNotesLeft !== notesLeft || hadNotes !== keepSlot);
+    const notesClassChanging = view === "collie" && !opts.skipScrollAnchor && !(opts.fromDrawer && opts.deferShift) && (wasNotesLeft !== notesLeft || hadNotes !== keepSlot);
+    if (notesClassChanging && !opts.fromDrawer && !opts.fromSidebar && collieLayoutLock) cancelCollieLayoutLock();
     const notesSc = notesClassChanging && !collieInitialAnchor && !activeJump ? viewScroller("collie") : null;
     const notesScrollSnap = notesSc && notesSc.clientHeight > 0
-      ? (collieLayoutLock?.snap || captureColliePos(notesSc, { pinScreen: true }))
+      ? (((opts.fromDrawer || opts.fromSidebar) && collieLayoutLock?.snap) || captureColliePos(notesSc, { pinScreen: true }))
       : null;
     if (autoCollapseSide) {
       sidebarAutoCollapsedByNotes = true;
-      setSideCollapsed(true, { skipPersist: true, immediate: !!opts.fromDrawer || immediate, fromNotebook: true, leftNotesDock: true });
+      setSideCollapsed(true, { skipPersist: true, immediate: !!opts.fromDrawer || immediate, fromNotebook: true, fromDrawer: !!opts.fromDrawer, deferShift: !!opts.deferShift, leftNotesDock: true });
     }
     if (autoRestoreSide) {
       sidebarAutoCollapsedByNotes = false;
       if ((opts.fromDrawer || opts.deferShift || immediate) && sideCollapsed) {
-        setSideCollapsed(false, { skipPersist: true, immediate: true, fromNotebook: true });
+        setSideCollapsed(false, { skipPersist: true, immediate: true, fromNotebook: true, fromDrawer: !!opts.fromDrawer, deferShift: !!opts.deferShift });
       }
     }
     _lastNotesDrawerMode = drawerMode;
@@ -991,7 +1003,9 @@
       syncCollieResizeBaseline();
     }
     if (keepSlot || wideNotes || immediate || reducedMotion) {
-      clearNotesDismissMotion(col);
+      if (col.classList.contains("is-notes-closing") || _notesClosingTimer || _notesCloseOnEnd) {
+        clearNotesDismissMotion(col);
+      }
     } else if ((hadNotes || !wasHidden) && !keepSlot && !wideNotes) {
       clearNotesDismissMotion(col);
       col.classList.add("is-notes-closing");
@@ -1455,7 +1469,7 @@
     }).observe(collieTopEl);
     if (npBodyEl) {
       const npScrollRO = new ResizeObserver(() => {
-        if (!isLayoutGliding()) scheduleNotebookScrollEdge();
+        if (!isLayoutGliding() && !_npTrans && !_inNotebookTransition) scheduleNotebookScrollEdge();
       });
       npScrollRO.observe(npBodyEl);
       if (npSecTasksEl) npScrollRO.observe(npSecTasksEl);
@@ -1464,13 +1478,14 @@
   }
   _onSideExpandCloseNotebook = (opts = {}) => {
     if (view !== "collie" || !isWideNotesViewport() || !isAnyRightDrawerOpen()) return;
-    syncNotebookVisibility({ immediate: !!opts.immediate, fromSidebar: true, sideExitDx: opts.exitDx });
+    syncNotebookVisibility({ immediate: !!opts.immediate, fromSidebar: true, sideExitDx: opts.exitDx, skipScrollAnchor: !!opts.skipScrollAnchor });
   };
+  _canRecallLeftNotes = () => sidePanePref !== "none";
   _onSideCollapseRecallNotebook = (opts = {}) => {
     if (view !== "collie" || !isWideNotesViewport() || !isAnyRightDrawerOpen()) return false;
     if (sidePanePref === "none") return false;
     setDrawerLeftSlot("notes");
-    syncNotebookVisibility({ immediate: !!opts.immediate, fromSidebar: true, fromSideCollapseRecall: !opts.immediate });
+    syncNotebookVisibility({ immediate: !!opts.immediate, fromSidebar: true, fromSideCollapseRecall: !opts.immediate, skipScrollAnchor: !!opts.skipScrollAnchor });
     return true;
   };
   let lastLayoutResizeW = innerWidth;

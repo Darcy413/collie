@@ -1482,7 +1482,7 @@ assert.ok(cssSrc.includes("#v-collie .say.has-copy-open .msg:not(.show-time) .ms
   }
   assert.ok(desktopFadeRules >= 2, "desktop .msg-acts soft fade-in/out rules must exist");
   assert.ok(
-    cssSrc.includes("#v-collie .viewer.chatbg.is-scrolling :is(.msg-acts, .msg-acts > *, .re, .re-tail) { transition: none !important; }"),
+    /#v-collie \.viewer\.chatbg\.is-scrolling :is\(\.msg-acts, \.msg-acts > \*, \.re, \.re-tail(?:, [^)]+)?\)\s*\{\s*transition:\s*none !important;\s*\}/.test(cssSrc),
     ".is-scrolling must freeze .msg-acts transitions",
   );
 }

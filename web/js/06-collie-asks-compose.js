@@ -1826,7 +1826,7 @@
     clearCollieInlineFocusHold();
     if (openInlineDecisionId === id) openInlineDecisionId = null;
     if (lastInlineFocusMeta?.id === id) lastInlineFocusMeta = null;
-    if (!opts.inDrawer) syncCollieInlineFocus({ forceClear: true });
+    syncCollieInlineFocus({ forceClear: true });
     if (replyTo?.mode === "supplement" && (replyTo.entry === id || isSuperComposerEmpty())) setReply(null);
     const e = findChatEntryById(id);
     const sc = viewScroller("collie");
@@ -2033,7 +2033,7 @@
           focusInlineDecisionInput(entryId, { inDrawer: false });
         }
         clearCollieInlineFocusHold();
-        if (!opts.inDrawer) syncCollieInlineFocus();
+        syncCollieInlineFocus();
       }
       return true;
     }
@@ -2439,9 +2439,9 @@
   document.addEventListener("focusout", (ev) => {
     if (_inRenderSuper) return;
     const t = ev.target;
-    if (!t?.closest?.("form.reply-inline[data-inline-box]") && !$("#v-collie")?.classList?.contains?.("is-inline-focus")) return;
+    if (!t?.closest?.("form.reply-inline[data-inline-box]") && !$("#v-collie")?.classList?.contains?.("is-inline-focus") && !$("#thread-drawer")?.classList?.contains?.("is-inline-focus")) return;
     const next = ev.relatedTarget || null;
-    if (findVisibleMainInlineBox(next)) {
+    if (findVisibleMainInlineBox(next) || findVisibleDrawerInlineBox(next)) {
       syncCollieInlineFocus({ targetEl: next });
       return;
     }

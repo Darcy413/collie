@@ -2713,32 +2713,6 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
     animation: cm-fade-in 480ms var(--ease-ink) both;
   }
   .working-row.say[data-entering="1"] > .wk-wrap {
-    -webkit-mask-image: linear-gradient(
-      104deg,
-      #000 0%,
-      #000 34%,
-      rgba(0, 0, 0, .84) 41%,
-      rgba(0, 0, 0, .40) 50%,
-      rgba(0, 0, 0, .09) 59%,
-      transparent 66%,
-      transparent 100%
-    );
-    mask-image: linear-gradient(
-      104deg,
-      #000 0%,
-      #000 34%,
-      rgba(0, 0, 0, .84) 41%,
-      rgba(0, 0, 0, .40) 50%,
-      rgba(0, 0, 0, .09) 59%,
-      transparent 66%,
-      transparent 100%
-    );
-    -webkit-mask-size: 300% 300%;
-    mask-size: 300% 300%;
-    -webkit-mask-repeat: no-repeat;
-    mask-repeat: no-repeat;
-  }
-  .working-row.say[data-entering="1"] > .wk-wrap {
     animation: cm-wk-in 500ms var(--ease-ink) both;
   }
   .working-row.say[data-entering="1"][data-enter-delay="pick"] > .avatar {
@@ -2766,14 +2740,12 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
   .working-row.say.working .wk-t { color: CanvasText; background: none; opacity: 1; }
 }
 @keyframes cm-wk-in {
-  0% { opacity: .12; -webkit-mask-position: 100% 100%; mask-position: 100% 100%; }
-  28% { opacity: 1; }
-  100% { opacity: 1; -webkit-mask-position: 0% 0%; mask-position: 0% 0%; }
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 @keyframes cm-wk-in-pick {
-  0% { opacity: 0; -webkit-mask-position: 100% 100%; mask-position: 100% 100%; }
-  28% { opacity: 1; }
-  100% { opacity: 1; -webkit-mask-position: 0% 0%; mask-position: 0% 0%; }
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 @keyframes cm-wk-swap {
   from { opacity: 0; }
@@ -2789,6 +2761,9 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
 }
 @media (max-width: 760px) {
   #v-collie .working-row.say { padding-bottom: 4px; }
+}
+#v-collie .working-row.say.is-jump-clear {
+  padding-bottom: 54px;
 }
 /* Silent-ack 1.2s in-place confirmation inside #super-working (Variant C + monochrome paw) */
 .working-row.say.is-ack-flash .wk-wrap {

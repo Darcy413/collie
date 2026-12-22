@@ -35,31 +35,31 @@ for (const [name, src] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCs
   assert.ok(src.includes("--ease-ink: cubic-bezier(.24, .86, .34, 1);"), name + ": --ease-ink token must be defined");
   const inkBlockKf = src.match(/@keyframes cm-ink-block\s*\{[\s\S]*?\n\}/)?.[0] || "";
   const inkLineKf = src.match(/@keyframes cm-ink-line\s*\{[\s\S]*?\n\}/)?.[0] || "";
-  assert.ok(inkBlockKf.includes("mask-position: 100% 100%") && inkBlockKf.includes("mask-position: 0% 0%") && !inkBlockKf.includes("transform"), name + ": cm-ink-block must use 0-displacement feathered mask sweep");
-  assert.ok(inkLineKf.includes("mask-position: 100% 100%") && inkLineKf.includes("mask-position: 0% 0%") && !inkLineKf.includes("transform"), name + ": cm-ink-line must use 0-displacement feathered mask sweep");
-  assert.ok(src.includes("animation: cm-ink-block var(--cm-dur, 720ms) var(--ease-ink) both;"), name + ": short replies must use calm 680-750ms Ink Feather sweep");
-  assert.ok(src.includes("animation: cm-ink-block var(--cm-dur, 600ms) var(--ease-ink) both;"), name + ": multi-block paragraphs must use calm 600ms Ink Feather sweep");
-  assert.ok(src.includes("animation: cm-ink-line var(--cm-dur, 560ms) var(--ease-ink) both;"), name + ": list items must use 560ms horizontal-slant Ink Feather sweep");
+  assert.ok(inkBlockKf.includes("opacity: 0") && inkBlockKf.includes("translate3d(0, 4px, 0)") && !inkBlockKf.includes("mask-position"), name + ": cm-ink-block must use GPU-composited opacity + subtle translate3d without non-composited mask-position");
+  assert.ok(inkLineKf.includes("opacity: 0") && inkLineKf.includes("translate3d(0, 3px, 0)") && !inkLineKf.includes("mask-position"), name + ": cm-ink-line must use GPU-composited opacity + subtle translate3d without non-composited mask-position");
+  assert.ok(src.includes("animation: cm-ink-block var(--cm-dur, 720ms) var(--ease-ink) both;"), name + ": short replies must use calm 680-750ms entrance");
+  assert.ok(src.includes("animation: cm-ink-block var(--cm-dur, 600ms) var(--ease-ink) both;"), name + ": multi-block paragraphs must use calm 600ms entrance");
+  assert.ok(src.includes("animation: cm-ink-line var(--cm-dur, 560ms) var(--ease-ink) both;"), name + ": list items must use 560ms staggered entrance");
   assert.ok(src.includes('#v-collie .say[data-enter="collie"] .msg.assistant > [data-cm-list="1"] > li'), name + ": Ink Feather must stagger ul/ol > li items");
   assert.ok(src.includes('> [data-cm-list="1"] > li:nth-child(n + 9)'), name + ": Ink Feather must cap list stagger after first 8 li items");
   assert.ok(src.includes("@supports (animation-delay: calc(sibling-index() * 0.1s))"), name + ": sibling-index() must be gated with a literal time unit in @supports");
   assert.ok(!/@supports\s*\([^)]*sibling-index\(\)[^)]*var\(/.test(src), name + ": @supports must never use var() with sibling-index()");
   assert.ok(src.includes(".md-table") && src.includes(".md-metrics") && src.includes(".md-steps") && src.includes(".md-callout") && src.includes(".decision-wrap") && src.includes("animation-name: cm-fade-in;"), name + ": rich media and interactive blocks must use 0-displacement pure fade-in without mask-image");
   assert.ok(src.includes("animation-delay: min(var(--cm-delay, 180ms), 240ms);"), name + ": --opt / --check interactive area delay must be hard-capped <=240ms");
-  assert.ok(src.includes('#v-collie .say[data-enter="collie-short"]'), name + ": short replies must use collie-short single-beat Ink Feather");
-  // Inner-box list markers (bullet + ordered counter inside <li> content box so mask-image sweeps marker alongside first char)
+  assert.ok(src.includes('#v-collie .say[data-enter="collie-short"]'), name + ": short replies must use collie-short single-beat entrance");
+  // Inner-box list markers (bullet + ordered counter inside <li> content box)
   assert.ok(src.includes(".msg.assistant ul:not([class]),\n.msg.assistant ol:not([class]) {\n  list-style: none;\n  padding-left: 0;\n}"), name + ": plain assistant lists must move markers inside <li> via list-style: none");
   assert.ok(src.includes(".msg.assistant ul:not([class]) > li::before") && src.includes(".msg.assistant ul:not([class]) ul:not([class]) > li::before"), name + ": unordered and nested lists must render inner ::before bullets inside <li>");
   assert.ok(src.includes("counter-reset: cm-ol var(--ol-start, 0);") && src.includes(".msg.assistant ol:not([class]) > li::before") && src.includes('content: counter(cm-ol) ".";'), name + ": ordered lists must render inner ::before counters compatible with start attribute and nesting");
-  // Waiting row (.working-row.say): 0-displacement Ink Feather entrance on .wk-wrap, pure-opacity phrase swap decoupled from .wk-t shimmer
+  // Waiting row (.working-row.say): 0-displacement pure-opacity GPU compositor entrance on .wk-wrap, decoupled from .wk-t shimmer
   const wkInKf = src.match(/@keyframes cm-wk-in\s*\{[\s\S]*?\n\}/)?.[0] || "";
   const wkSwapKf = src.match(/@keyframes cm-wk-swap\s*\{[\s\S]*?\n\}/)?.[0] || "";
-  assert.ok(wkInKf.includes("mask-position") && !wkInKf.includes("transform"), name + ": cm-wk-in must use 0-displacement feathered reveal");
+  assert.ok(wkInKf.includes("opacity: 0") && wkInKf.includes("opacity: 1") && !wkInKf.includes("mask-position") && !wkInKf.includes("transform"), name + ": cm-wk-in must use 0-displacement GPU-composited opacity reveal");
   assert.ok(wkSwapKf.includes("opacity: 0") && wkSwapKf.includes("opacity: 1") && !wkSwapKf.includes("transform") && !wkSwapKf.includes("mask-position"), name + ": cm-wk-swap must use pure 0-displacement opacity fade");
-  assert.ok(src.includes(".working-row.say[data-entering=\"1\"] > .wk-wrap {\n    animation: cm-wk-in 500ms var(--ease-ink) both;\n  }"), name + ": waiting row entrance must use 500ms Ink Feather on .wk-wrap");
+  assert.ok(src.includes(".working-row.say[data-entering=\"1\"] > .wk-wrap {\n    animation: cm-wk-in 500ms var(--ease-ink) both;\n  }"), name + ": waiting row entrance must use 500ms GPU opacity entrance on .wk-wrap");
   assert.ok(src.includes('.working-row.say[data-entering="1"][data-enter-delay="pick"] > .avatar') && src.includes('animation-delay: 140ms;') && src.includes('animation-fill-mode: both;'), name + ": pick delayed working row must stagger visually via 140ms CSS animation-delay + fill-mode both");
   const wkPickKf = src.match(/@keyframes cm-wk-in-pick\s*\{[\s\S]*?\n\}/)?.[0] || "";
-  assert.ok(wkPickKf.includes("opacity: 0") && wkPickKf.includes("mask-position") && !wkPickKf.includes("transform"), name + ": cm-wk-in-pick must start at opacity: 0 with 0-displacement mask sweep");
+  assert.ok(wkPickKf.includes("opacity: 0") && wkPickKf.includes("opacity: 1") && !wkPickKf.includes("mask-position") && !wkPickKf.includes("transform"), name + ": cm-wk-in-pick must use 0-displacement GPU-composited opacity reveal");
   assert.ok(src.includes(".working-row.say.working .wk-wrap.is-swap {\n    animation: cm-wk-swap 240ms ease-out both;\n  }") && src.includes(".working-row.say.working .wk-wrap.is-swap-out { opacity: 0; }"), name + ": waiting row phrase swap must use pure-opacity crossfade on .wk-wrap");
 }
 assert.ok(appSrc.includes("function captureOptCollapseFlip(") && appSrc.includes("function playOptCollapseFlips("), "web/app.js must implement mid-stream option-collapse GPU FLIP helpers");

@@ -14405,6 +14405,13 @@
     if (!box.closest?.("#super-thread")) return null;
     return box;
   }
+  function findVisibleDrawerInlineBox(el) {
+    if (!el || typeof el.closest !== "function") return null;
+    const box = el.closest("form.reply-inline[data-inline-box]");
+    if (!box || box.hidden || box.isConnected === false) return null;
+    if (!box.closest?.("#td-list") && !box.closest?.("#thread-drawer")) return null;
+    return box;
+  }
   function isMainInlineFocused(targetEl) {
     const el = targetEl !== undefined ? targetEl : document.activeElement;
     return !!findVisibleMainInlineBox(el);
@@ -14431,6 +14438,14 @@
     }, ms + 16);
   }
   function syncCollieInlineFocus(opts = {}) {
+    const td = $("#thread-drawer");
+    if (td && td.classList) {
+      const tdTarget = opts.targetEl !== undefined ? opts.targetEl : document.activeElement;
+      const tdActive = !opts.forceClear && !td.hidden && !!findVisibleDrawerInlineBox(tdTarget);
+      if (td.classList.contains("is-inline-focus") !== tdActive) {
+        td.classList.toggle("is-inline-focus", tdActive);
+      }
+    }
     const vc = $("#v-collie");
     if (!vc || !vc.classList) return false;
     const active = !opts.forceClear
@@ -14473,7 +14488,7 @@
     const box = inp.closest?.("[data-inline-box]");
     if (box && typeof inp.offsetHeight === "number" && inp.offsetHeight > 0) box._riLastH = inp.offsetHeight;
     lastInlineFocusMeta = { id, inDrawer, at: performance.now() };
-    if (!inDrawer) syncCollieInlineFocus({ targetEl: inp });
+    syncCollieInlineFocus({ targetEl: inp });
     return inp;
   }
   function captureInlineInputFocus(scope) {
@@ -17869,6 +17884,24 @@
     }
     return o.dir === "up" ? "up" : "down";
   };
+  function syncSuperJumpWorkingClearance(btn = $("#super-jump"), sc = $("#super-thread")?.parentElement, opts = null) {
+    const wk = $("#super-working");
+    if (!wk || !wk.classList) return;
+    const jumpVisible = !!(btn && !btn.hidden && !btn.hasAttribute?.("data-closing"));
+    const wantClear = view === "collie"
+      && !wk.hidden
+      && !wk.classList.contains("is-ack-collapsing")
+      && jumpVisible;
+    if (wk.classList.contains("is-jump-clear") === wantClear) return;
+    const dist = typeof opts?.dist === "number"
+      ? opts.dist
+      : (sc && sc.clientHeight > 0 ? (sc.scrollHeight - sc.scrollTop - sc.clientHeight) : 999);
+    const wasNearBottom = !!sc && sc.clientHeight > 0 && dist <= AT_BOTTOM_PX && !isDesktopDrawerFreezingMain();
+    wk.classList.toggle("is-jump-clear", wantClear);
+    if (wantClear && wasNearBottom && !_inRenderSuper && !_isGlideActive() && !collieScrolling && !collieTouchActive && !ScrollController.smoothScrolling) {
+      ScrollController.restoreGeometry(sc, { atBottom: true });
+    }
+  }
   function updateSuperJump(opts = {}) {
     const btn = $("#super-jump"), sc = $("#super-thread")?.parentElement;
     if (!btn || !sc) return;
@@ -17918,7 +17951,10 @@
       : (elPosDir(sc, unreadRet.el) || "up");
     const notifyCount = isDeferredPill && unreadCount <= 0 ? deferredCount : unreadCount;
     const uiKey = `${show ? 1 : 0}|${stage}|${badgeMode}|${unreadCount}|${hasDeferredNew ? deferredCount : 0}|${anchorWin ? 1 : 0}|${retDir}|${curLang()}`;
-    if (uiKey === _lastJumpUiKey && visibleNow === show) return;
+    if (uiKey === _lastJumpUiKey && visibleNow === show) {
+      syncSuperJumpWorkingClearance(btn, sc, { dist });
+      return;
+    }
     const unreadIncreased = show && notifyCount > _prevJumpUnread && (_prevJumpShow || _prevJumpUnread > 0);
     _lastJumpUiKey = uiKey;
     _prevJumpShow = show;
@@ -18004,6 +18040,7 @@
     if (visibleNow !== show) {
       setSuperJumpVisible(btn, show, sc, { immediate: !show && pendingOpen });
     }
+    syncSuperJumpWorkingClearance(btn, sc, { dist });
     if (!show) {
       if (btn._jumpNudgeTimer) { clearTimeout(btn._jumpNudgeTimer); btn._jumpNudgeTimer = 0; }
       btn.classList.remove("nudge-a", "nudge-b");
@@ -23538,6 +23575,26 @@
       cursor = next;
       removed++;
     }
+    if (added > 0 || removed > 0 || moved > 0 || updated > 0) {
+      for (let i = 0; i < items.length; i++) {
+        const it = items[i];
+        if (!it || it.role !== "collie") continue;
+        const el = nodeMap.get(it.key);
+        if (!el) continue;
+        const hasTight = !!el.hasAttribute?.("data-tight-next");
+        const wantTight = !!it.tightNext;
+        if (hasTight !== wantTight) {
+          if (wantTight) el.setAttribute?.("data-tight-next", "1");
+          else el.removeAttribute?.("data-tight-next");
+        }
+        const hasSep = !!el.hasAttribute?.("data-sep-next");
+        const wantSep = !!it.sepNext;
+        if (hasSep !== wantSep) {
+          if (wantSep) el.setAttribute?.("data-sep-next", "1");
+          else el.removeAttribute?.("data-sep-next");
+        }
+      }
+    }
     let tailCollieEl = null;
     if (tailCandidates.length > 0) {
       const canAnim = opts.allowEnterAnim && tailCandidates.length <= 2;
@@ -26020,7 +26077,7 @@
           superSilentAckCollapseTimer = setTimeout(() => {
             superSilentAckCollapseTimer = 0;
             superSilentAckCollapsing = false;
-            wk.classList?.remove("is-ack-leaving", "is-ack-flash", "is-ack-collapsing", "is-ack-collapsed");
+            wk.classList?.remove("is-ack-leaving", "is-ack-flash", "is-ack-collapsing", "is-ack-collapsed", "is-jump-clear");
             wk.style?.removeProperty?.("--ack-collapse-h");
             wk.querySelector?.(".ack-paw, .react-svg")?.remove?.();
             wk.hidden = true;
@@ -26043,6 +26100,7 @@
       ctx.onBeforeWorkingHide();
     }
     wk.hidden = !willShowWk;
+    if (typeof syncSuperJumpWorkingClearance === "function") syncSuperJumpWorkingClearance();
     if (wasWkHidden !== wk.hidden && !busyChanged) {
       busyChanged = true;
       ctx.ensureLiveAnchor();
@@ -27391,7 +27449,7 @@
     const sig = `${msgSig}|q:${qSig}|${curDayStamp}|${cont ? 1 : 0}:${sameTopic ? 1 : 0}:${topicSwitch ? 1 : 0}|wk:${workersSig}|${rawOptsSig}|${inPlaceHtml}|cm:${cmtSig}|p:${isPinned ? 1 : 0}|${eRoot}|cl:${claps}|dv:${downvoted ? 1 : 0}:${dvNote ? 1 : 0}|co:${copyOpenUrl}:${copyOpenHandoff ? 1 : 0}:${copyOpenUsed ? 1 : 0}:${hasCoCheck ? 1 : 0}|gr:${groundingSig}:${groundingInMeta ? 1 : 0}|av:${identityProfile.rev}:${peerAvatarVersion}`;
     const renderQuote = () => renderSuperQuoteHtml(qi, e, entryById, threadInfo, knownThreadInfo, (topicCont || topicPill || hideTopicTitle) ? { topicCont, topicPill, hideTopicTitle } : null);
     const renderFoot = () => msgActs(e, at, isPinned, eRoot, claps, actsCopyOpenTarget, downvoted, dvNote, hasGroundingInActs, cmt);
-    return {
+    const item = {
       key: eKey,
       role: "collie",
       entry: e,
@@ -27413,6 +27471,8 @@
       cont,
       sameTopic,
       topicSwitch,
+      tightNext: false,
+      sepNext: false,
       hasQuote: !!qi,
       pinned: isPinned,
       claps,
@@ -27439,9 +27499,10 @@
         const groundingMetaHtml = groundingInMeta ? renderGroundingMetaHtml(e) : "";
         const optsHtml = renderOpts();
         const bodyText = e.tone === "quota-switch" && curLang() === "en" ? locEv(e.text) : e.text;
-        return `<div class="say${cont ? " cont" : ""}${sameTopic ? " is-same-topic" : ""}${topicSwitch ? " is-topic-switch" : ""}${quoteHtml ? " has-quote" : ""}${isPinned ? " is-pinned" : ""}${claps > 0 ? " has-claps" : ""}${downvoted ? " has-downvote" : ""}${copyOpenTarget ? " has-copy-open" : ""}${hasCoCheck ? " has-co-check" : ""}${hasGroundingInActs ? " has-grounding" : ""}"${rootAttr}>${pinBadge}<span class="avatar">${cont ? "" : collieRowAvatarHTML(e)}</span><div class="msg assistant${e.tone === "quota-switch" ? " is-quota-switch" : ""}" data-id="${esc(e.id)}"${at ? ` title="${esc(fullTime(at))}"` : ""}>${srcBadgeHtml}${quoteHtml}${renderCollieBody(bodyText, e.files, e.tone === "peer-note")}${artifactsHtml}${attachedWorkersHtml}${groundingMetaHtml}${optsHtml}${renderFoot()}${inPlaceHtml}${renderCmt()}</div></div>`;
+        return `<div class="say${cont ? " cont" : ""}${sameTopic ? " is-same-topic" : ""}${topicSwitch ? " is-topic-switch" : ""}${quoteHtml ? " has-quote" : ""}${isPinned ? " is-pinned" : ""}${claps > 0 ? " has-claps" : ""}${downvoted ? " has-downvote" : ""}${copyOpenTarget ? " has-copy-open" : ""}${hasCoCheck ? " has-co-check" : ""}${hasGroundingInActs ? " has-grounding" : ""}"${rootAttr}${item.tightNext ? ' data-tight-next="1"' : ""}${item.sepNext ? ' data-sep-next="1"' : ""}>${pinBadge}<span class="avatar">${cont ? "" : collieRowAvatarHTML(e)}</span><div class="msg assistant${e.tone === "quota-switch" ? " is-quota-switch" : ""}" data-id="${esc(e.id)}"${at ? ` title="${esc(fullTime(at))}"` : ""}>${srcBadgeHtml}${quoteHtml}${renderCollieBody(bodyText, e.files, e.tone === "peer-note")}${artifactsHtml}${attachedWorkersHtml}${groundingMetaHtml}${optsHtml}${renderFoot()}${inPlaceHtml}${renderCmt()}</div></div>`;
       },
     };
+    return item;
   }
 
   function buildSuperEventItem(e, eKey, at, workerByNameMap, spawnCtx = null) {
@@ -27839,6 +27900,16 @@
       }
     }
     appendSuperTailItems(items, { r, allEntries, onbActiveNow, isEmptyChat, routerAuthErr, routerRegionErr });
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
+      if (!it || it.role !== "collie") continue;
+      const next = items[i + 1];
+      const nextKey = next?.key || "";
+      const tightNext = !!(next && ((next.role === "collie" && next.cont) || nextKey === "__unread__"));
+      const sepNext = !!(next && (nextKey.startsWith("__tsep:") || nextKey.startsWith("__day:")));
+      it.tightNext = tightNext;
+      it.sepNext = sepNext;
+    }
     return items;
   }
 
@@ -28922,8 +28993,13 @@
       {
         let raf = 0;
         const schedule = () => {
+          if (typeof isLayoutGliding === "function" && isLayoutGliding()) return;
           if (raf) return;
-          raf = requestAnimationFrame(() => { raf = 0; syncFade(); });
+          raf = requestAnimationFrame(() => {
+            raf = 0;
+            if (typeof isLayoutGliding === "function" && isLayoutGliding()) return;
+            syncFade();
+          });
         };
         if (!supportsScrollFade) el.addEventListener("scroll", schedule, { passive: true });
         if (typeof ResizeObserver === "function") new ResizeObserver(schedule).observe(el);
@@ -31046,7 +31122,7 @@
     clearCollieInlineFocusHold();
     if (openInlineDecisionId === id) openInlineDecisionId = null;
     if (lastInlineFocusMeta?.id === id) lastInlineFocusMeta = null;
-    if (!opts.inDrawer) syncCollieInlineFocus({ forceClear: true });
+    syncCollieInlineFocus({ forceClear: true });
     if (replyTo?.mode === "supplement" && (replyTo.entry === id || isSuperComposerEmpty())) setReply(null);
     const e = findChatEntryById(id);
     const sc = viewScroller("collie");
@@ -31253,7 +31329,7 @@
           focusInlineDecisionInput(entryId, { inDrawer: false });
         }
         clearCollieInlineFocusHold();
-        if (!opts.inDrawer) syncCollieInlineFocus();
+        syncCollieInlineFocus();
       }
       return true;
     }
@@ -31659,9 +31735,9 @@
   document.addEventListener("focusout", (ev) => {
     if (_inRenderSuper) return;
     const t = ev.target;
-    if (!t?.closest?.("form.reply-inline[data-inline-box]") && !$("#v-collie")?.classList?.contains?.("is-inline-focus")) return;
+    if (!t?.closest?.("form.reply-inline[data-inline-box]") && !$("#v-collie")?.classList?.contains?.("is-inline-focus") && !$("#thread-drawer")?.classList?.contains?.("is-inline-focus")) return;
     const next = ev.relatedTarget || null;
-    if (findVisibleMainInlineBox(next)) {
+    if (findVisibleMainInlineBox(next) || findVisibleDrawerInlineBox(next)) {
       syncCollieInlineFocus({ targetEl: next });
       return;
     }
@@ -51748,6 +51824,7 @@
   let sidebarAutoCollapsedByNotes = false;
   var _onSideExpandCloseNotebook = null;
   var _onSideCollapseRecallNotebook = null;
+  var _canRecallLeftNotes = null;
   function setDrawerLeftSlot(next) {
     drawerLeftSlot = normalizeDrawerLeftSlot(next);
     store.set("drawerLeftSlot", drawerLeftSlot);
@@ -52238,7 +52315,7 @@
         const entrySnap = captureEntryAnchor(sc, opts.anchorEntryId);
         if (entrySnap && entrySnap.anchorOffset >= -8) lockSnap = entrySnap;
       }
-      if (!lockSnap) lockSnap = collieLayoutLock?.snap || captureColliePos(sc);
+      if (!lockSnap) lockSnap = captureColliePos(sc, { pinScreen: true });
     }
     const mineEls = (sc && opts?.captureMine) ? captureVisibleSuperMineEls(sc) : [];
     return { sideW, gutter, lockSnap, mineEls };
@@ -52532,10 +52609,6 @@
           drawerEl.style.transform = "";
           drawerEl.style.clipPath = "";
           drawerEl.style.width = curW.toFixed(2) + "px";
-        }
-        if (drawerAtBottom && drawerScroller) {
-          markProgrammaticScroll(80);
-          drawerScroller.scrollTop = drawerScroller.scrollHeight;
         }
         if (headActsEl?.style) {
           headActsEl.style.transform = `translate3d(${hx.toFixed(2)}px, 0, 0)`;
@@ -52896,6 +52969,10 @@
       }
       _collieShiftCur = kind === "close" ? targetShift : 0;
       if (snap && onDone) onDone();
+      if (snap && threadWidthChanged && view === "collie" && sc && lockSnap) {
+        markProgrammaticScroll(120);
+        applyColliePos(sc, lockSnap);
+      }
       if (collieLayoutLock && (!lockSnap || collieLayoutLock.snap === lockSnap)) {
         cancelCollieLayoutLock();
       }
@@ -55183,34 +55260,24 @@
     const glideGen = ++_sideGlideGen;
     const reduced = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
     const canGlide = !opts.immediate && !reduced && innerWidth > 1000 && !isOverlaySidebarViewport() && typeof requestAnimationFrame === "function" && !!sideEl;
-    const measuredSideW = want ? sideEl?.getBoundingClientRect?.().width : 0;
+    const measuredSideW = (canGlide && want) ? sideEl?.getBoundingClientRect?.().width : 0;
     const sideW = (typeof measuredSideW === "number" && measuredSideW > SIDE_RAIL_W + 40 && measuredSideW <= 340)
       ? measuredSideW
       : expandedSideW();
     const sc = view === "collie" ? viewScroller("collie") : null;
-    const lockSnap = sc && sc.clientHeight > 0 && !collieInitialAnchor && !activeJump
-      ? (collieLayoutLock?.snap || captureColliePos(sc, { pinScreen: true }))
+    const skipDrawerImmediateMeasure = !canGlide && !!opts.fromNotebook && !!opts.fromDrawer && !!opts.deferShift;
+    if (isManualDesktopSideToggle && collieLayoutLock) cancelCollieLayoutLock();
+    const lockSnap = !skipDrawerImmediateMeasure && sc && sc.clientHeight > 0 && !collieInitialAnchor && !activeJump
+      ? ((!isManualDesktopSideToggle && collieLayoutLock?.snap) || captureColliePos(sc, { pinScreen: true }))
       : null;
-    let recalledLeftNotes = false;
-    if (isManualDesktopSideToggle && wideDrawerActive) {
-      if (!want && (notesOpen || hadLeftDockedNotes) && typeof _onSideExpandCloseNotebook === "function") {
-        _onSideExpandCloseNotebook({ immediate: !canGlide, exitDx: SIDE_RAIL_W - sideW });
-      } else if (want && typeof _onSideCollapseRecallNotebook === "function") {
-        recalledLeftNotes = !!_onSideCollapseRecallNotebook({ immediate: !canGlide });
-      }
-    }
-    const nextLeftNotesDocked = !!(want && (recalledLeftNotes || opts.leftNotesDock));
-    const measuredAppW = appEl?.getBoundingClientRect?.().width;
-    const layoutW = (typeof measuredAppW === "number" && measuredAppW >= 320 && Math.abs(measuredAppW - innerWidth) <= 64)
-      ? measuredAppW
-      : innerWidth;
+    const willHideLeftNotes = isManualDesktopSideToggle && wideDrawerActive && !want && (notesOpen || hadLeftDockedNotes) && typeof _onSideExpandCloseNotebook === "function";
+    const willRecallLeftNotes = isManualDesktopSideToggle && wideDrawerActive && want && typeof _canRecallLeftNotes === "function" && _canRecallLeftNotes() && typeof _onSideCollapseRecallNotebook === "function";
+    const nextLeftNotesDocked = !!(want && (willRecallLeftNotes || opts.leftNotesDock));
     const rightDrawerOpen = isAnyRightDrawerOpen() && isDesktopDrawerViewport();
     const fromDrawerW = rightDrawerOpen ? (_lastDrawerW || drawerDefaultW(want ? sideW : SIDE_RAIL_W)) : 0;
     const toDrawerW = rightDrawerOpen ? (want ? fromDrawerW : unifiedDrawerW(sideW)) : 0;
     const drawerW = fromDrawerW;
     const hasNotes = view === "collie" && !drawerW && isWideNotesViewport() && !!col?.classList?.contains("has-notes");
-    const gutter = scrollerGutterW(sc);
-    const colW = currentColW();
     // Compute pre/post notes shift mathematically from known sideW / SIDE_RAIL_W (zero offsetWidth reflow).
     const prevNotesShift = hasNotes ? computeCollieShiftPx(280, want ? sideW : SIDE_RAIL_W) : 0;
     const nextNotesShift = hasNotes ? computeCollieShiftPx(280, want ? SIDE_RAIL_W : sideW) : 0;
@@ -55218,21 +55285,36 @@
     if (!canGlide) {
       appEl.classList.toggle("side-collapsed", want);
       document.body?.classList?.toggle("side-collapsed", want);
+      if (willHideLeftNotes) {
+        _onSideExpandCloseNotebook({ immediate: true, exitDx: SIDE_RAIL_W - sideW, skipScrollAnchor: true });
+      } else if (willRecallLeftNotes) {
+        _onSideCollapseRecallNotebook({ immediate: true, skipScrollAnchor: true });
+      }
       if (pane && !pane.hidden && isDesktopDrawerViewport()) { setFileW(unifiedDrawerW()); syncFileWidenUI(); }
       if (activeThreadRoot) applyThreadWidth();
       if (activeWorkerKey) applyWorkerWidth();
       if (view === "collie") {
-        syncCollieTopHeight();
-        if (lockSnap) {
-          applyColliePos(sc, lockSnap);
-          syncCollieResizeBaseline();
+        if (skipDrawerImmediateMeasure) {
+          if (toastHost?.children?.length > 0) syncToastTopOffset(toastHost);
+        } else {
+          syncCollieTopHeight();
+          if (lockSnap) {
+            applyColliePos(sc, lockSnap);
+            syncCollieResizeBaseline();
+          }
         }
       }
       if (hasNotes) _collieShiftCur = nextNotesShift;
-      if (_parkedSuperRows.length) flushParkedSuperRows();
+      if (_parkedSuperRows.length && !opts.fromNotebook) flushParkedSuperRows();
       return;
     }
 
+    const measuredAppW = appEl?.getBoundingClientRect?.().width;
+    const layoutW = (typeof measuredAppW === "number" && measuredAppW >= 320 && Math.abs(measuredAppW - innerWidth) <= 64)
+      ? measuredAppW
+      : innerWidth;
+    const gutter = scrollerGutterW(sc);
+    const colW = currentColW();
     const sideFromMainW = Math.max(320, layoutW - (want ? sideW : SIDE_RAIL_W) - fromDrawerW);
     const sideToMainW = Math.max(320, layoutW - (want ? SIDE_RAIL_W : sideW) - toDrawerW);
     const prevDock = hadLeftDockedNotes ? leftNotesDockFootprint(sideFromMainW, colW) : 0;
@@ -55278,6 +55360,11 @@
     }
     appEl.classList.toggle("side-collapsed", want);
     document.body?.classList?.toggle("side-collapsed", want);
+    if (willHideLeftNotes) {
+      _onSideExpandCloseNotebook({ immediate: false, exitDx: SIDE_RAIL_W - sideW, skipScrollAnchor: true });
+    } else if (willRecallLeftNotes) {
+      _onSideCollapseRecallNotebook({ immediate: false, skipScrollAnchor: true });
+    }
     if (!want && rightDrawerOpen && Math.abs(toDrawerW - fromDrawerW) >= 1) {
       if (pane && !pane.hidden) setFileW(toDrawerW);
       if (activeThreadRoot) setThreadW(toDrawerW);
@@ -55367,7 +55454,7 @@
       for (const el of threadEls) el.style.transform = "";
       if (compEl) compEl.style.transform = "";
       _collieShiftCur = hasNotes ? nextNotesShift : 0;
-      if (!planAExpand && view === "collie" && sc && lockSnap) {
+      if ((!planAExpand || sideColChanges) && view === "collie" && sc && lockSnap) {
         markProgrammaticScroll(120);
         applyColliePos(sc, lockSnap);
         syncCollieResizeBaseline();
@@ -55403,7 +55490,7 @@
       }
     };
     applyFrame(sideFrom, chatFrom, compFrom, 0);
-    if ((planAExpand || stageCollieClose || nextLeftNotesDocked) && sc && lockSnap) {
+    if ((planAExpand || stageCollieClose || nextLeftNotesDocked || sideColChanges) && sc && lockSnap) {
       markProgrammaticScroll(120);
       applyColliePos(sc, lockSnap);
     }
@@ -55786,11 +55873,11 @@
     const colEl = $("#v-collie"), topEl = $("#v-collie .collie-top");
     if (px > 0) {
       const v = Math.round(px) + "px";
-      topEl?.style?.setProperty("--thread-top-pr", v);
-      colEl?.style?.setProperty("--notes-stage-pr", v);
+      if (topEl?.style && topEl.style.getPropertyValue?.("--thread-top-pr") !== v) topEl.style.setProperty("--thread-top-pr", v);
+      if (colEl?.style && colEl.style.getPropertyValue?.("--notes-stage-pr") !== v) colEl.style.setProperty("--notes-stage-pr", v);
     } else {
-      topEl?.style?.removeProperty("--thread-top-pr");
-      colEl?.style?.removeProperty("--notes-stage-pr");
+      if (topEl?.style?.getPropertyValue?.("--thread-top-pr")) topEl.style.removeProperty("--thread-top-pr");
+      if (colEl?.style?.getPropertyValue?.("--notes-stage-pr")) colEl.style.removeProperty("--notes-stage-pr");
     }
   }
   function stopCollieShiftTransition() {
@@ -55799,8 +55886,11 @@
   }
   function clearCollieShiftInline() {
     stopCollieShiftTransition();
-    $("#v-collie")?.classList?.remove("is-collie-gliding", "is-notes-shifting");
-    for (const el of [$("#super-thread"), $("#super-working"), $("#super-composer")]) if (el?.style) el.style.transform = "";
+    const colEl = $("#v-collie");
+    if (colEl?.classList?.contains("is-collie-gliding") || colEl?.classList?.contains("is-notes-shifting")) {
+      colEl.classList.remove("is-collie-gliding", "is-notes-shifting");
+    }
+    for (const el of [$("#super-thread"), $("#super-working"), $("#super-composer")]) if (el?.style && el.style.transform) el.style.transform = "";
   }
   function syncCollieLeftShift(mode, opts = {}) {
     const nextMode = mode === "notes" && isWideNotesViewport() ? "notes" : "none";
@@ -55814,8 +55904,10 @@
     const settle = () => {
       stopCollieShiftTransition();
       _collieShiftCur = targetX;
-      colEl?.classList?.remove("is-collie-gliding", "is-notes-shifting");
-      for (const el of els) el.style.transform = "";
+      if (colEl?.classList?.contains("is-collie-gliding") || colEl?.classList?.contains("is-notes-shifting")) {
+        colEl.classList.remove("is-collie-gliding", "is-notes-shifting");
+      }
+      for (const el of els) if (el.style.transform) el.style.transform = "";
     };
     const reduced = vpReducedMotion();
     if (!opts.immediate && !reduced && prevMode === nextMode && Math.abs(prevTarget - targetX) < 0.5 && wasActive) return;
@@ -56486,13 +56578,19 @@
       notesPane.removeEventListener?.("transitioncancel", _notesCloseOnEnd);
       _notesCloseOnEnd = null;
     }
-    col?.classList?.remove("is-notes-closing");
+    if (col?.classList?.contains?.("is-notes-closing")) {
+      col.classList.remove("is-notes-closing");
+    }
     if (notesPane) {
-      notesPane.classList?.remove("is-drag-dismissing");
+      if (notesPane.classList?.contains?.("is-drag-dismissing")) {
+        notesPane.classList.remove("is-drag-dismissing");
+      }
       clearSheetDismissMotion(notesPane);
     }
     if (notesScrim) {
-      notesScrim.classList?.remove("is-drag-dismissing");
+      if (notesScrim.classList?.contains?.("is-drag-dismissing")) {
+        notesScrim.classList.remove("is-drag-dismissing");
+      }
       clearSheetDismissMotion(notesScrim);
     }
   }
@@ -56542,19 +56640,20 @@
       notesOpen = false;
       return;
     }
-    const notesClassChanging = view === "collie" && !opts.fromDrawer && (wasNotesLeft !== notesLeft || hadNotes !== keepSlot);
+    const notesClassChanging = view === "collie" && !opts.skipScrollAnchor && !(opts.fromDrawer && opts.deferShift) && (wasNotesLeft !== notesLeft || hadNotes !== keepSlot);
+    if (notesClassChanging && !opts.fromDrawer && !opts.fromSidebar && collieLayoutLock) cancelCollieLayoutLock();
     const notesSc = notesClassChanging && !collieInitialAnchor && !activeJump ? viewScroller("collie") : null;
     const notesScrollSnap = notesSc && notesSc.clientHeight > 0
-      ? (collieLayoutLock?.snap || captureColliePos(notesSc, { pinScreen: true }))
+      ? (((opts.fromDrawer || opts.fromSidebar) && collieLayoutLock?.snap) || captureColliePos(notesSc, { pinScreen: true }))
       : null;
     if (autoCollapseSide) {
       sidebarAutoCollapsedByNotes = true;
-      setSideCollapsed(true, { skipPersist: true, immediate: !!opts.fromDrawer || immediate, fromNotebook: true, leftNotesDock: true });
+      setSideCollapsed(true, { skipPersist: true, immediate: !!opts.fromDrawer || immediate, fromNotebook: true, fromDrawer: !!opts.fromDrawer, deferShift: !!opts.deferShift, leftNotesDock: true });
     }
     if (autoRestoreSide) {
       sidebarAutoCollapsedByNotes = false;
       if ((opts.fromDrawer || opts.deferShift || immediate) && sideCollapsed) {
-        setSideCollapsed(false, { skipPersist: true, immediate: true, fromNotebook: true });
+        setSideCollapsed(false, { skipPersist: true, immediate: true, fromNotebook: true, fromDrawer: !!opts.fromDrawer, deferShift: !!opts.deferShift });
       }
     }
     _lastNotesDrawerMode = drawerMode;
@@ -56601,7 +56700,9 @@
       syncCollieResizeBaseline();
     }
     if (keepSlot || wideNotes || immediate || reducedMotion) {
-      clearNotesDismissMotion(col);
+      if (col.classList.contains("is-notes-closing") || _notesClosingTimer || _notesCloseOnEnd) {
+        clearNotesDismissMotion(col);
+      }
     } else if ((hadNotes || !wasHidden) && !keepSlot && !wideNotes) {
       clearNotesDismissMotion(col);
       col.classList.add("is-notes-closing");
@@ -57065,7 +57166,7 @@
     }).observe(collieTopEl);
     if (npBodyEl) {
       const npScrollRO = new ResizeObserver(() => {
-        if (!isLayoutGliding()) scheduleNotebookScrollEdge();
+        if (!isLayoutGliding() && !_npTrans && !_inNotebookTransition) scheduleNotebookScrollEdge();
       });
       npScrollRO.observe(npBodyEl);
       if (npSecTasksEl) npScrollRO.observe(npSecTasksEl);
@@ -57074,13 +57175,14 @@
   }
   _onSideExpandCloseNotebook = (opts = {}) => {
     if (view !== "collie" || !isWideNotesViewport() || !isAnyRightDrawerOpen()) return;
-    syncNotebookVisibility({ immediate: !!opts.immediate, fromSidebar: true, sideExitDx: opts.exitDx });
+    syncNotebookVisibility({ immediate: !!opts.immediate, fromSidebar: true, sideExitDx: opts.exitDx, skipScrollAnchor: !!opts.skipScrollAnchor });
   };
+  _canRecallLeftNotes = () => sidePanePref !== "none";
   _onSideCollapseRecallNotebook = (opts = {}) => {
     if (view !== "collie" || !isWideNotesViewport() || !isAnyRightDrawerOpen()) return false;
     if (sidePanePref === "none") return false;
     setDrawerLeftSlot("notes");
-    syncNotebookVisibility({ immediate: !!opts.immediate, fromSidebar: true, fromSideCollapseRecall: !opts.immediate });
+    syncNotebookVisibility({ immediate: !!opts.immediate, fromSidebar: true, fromSideCollapseRecall: !opts.immediate, skipScrollAnchor: !!opts.skipScrollAnchor });
     return true;
   };
   let lastLayoutResizeW = innerWidth;
@@ -71452,11 +71554,10 @@
       const el = ev && ev.target;
       if (!el || el.nodeType !== 1 || !el.classList) return;
       if (el.scrollHeight <= el.clientHeight + 1 && el.scrollWidth <= el.clientWidth + 1) return;
-      const isCollieViewer = _resolveCollieViewer(el) === el;
       const isProg = now < programmaticScrollUntil;
-      if (isProg && !isCollieViewer) return;
+      if (isProg) return;
       const active = el.classList.contains("is-scrolling");
-      if (!active && !isProg && !_scrollPointerDown && (now - _userScrollIntentAt) > 1400) return;
+      if (!active && !_scrollPointerDown && (now - _userScrollIntentAt) > 1400) return;
       _armScrolling(el);
     }, { capture: true, passive: true });
   }

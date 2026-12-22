@@ -4608,11 +4608,10 @@
       const el = ev && ev.target;
       if (!el || el.nodeType !== 1 || !el.classList) return;
       if (el.scrollHeight <= el.clientHeight + 1 && el.scrollWidth <= el.clientWidth + 1) return;
-      const isCollieViewer = _resolveCollieViewer(el) === el;
       const isProg = now < programmaticScrollUntil;
-      if (isProg && !isCollieViewer) return;
+      if (isProg) return;
       const active = el.classList.contains("is-scrolling");
-      if (!active && !isProg && !_scrollPointerDown && (now - _userScrollIntentAt) > 1400) return;
+      if (!active && !_scrollPointerDown && (now - _userScrollIntentAt) > 1400) return;
       _armScrolling(el);
     }, { capture: true, passive: true });
   }

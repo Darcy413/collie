@@ -3492,10 +3492,10 @@ html.is-idle .td-wk-phrase {
   #v-collie .thread > .say + :is(.time-sep, .day-sep) { margin-top: calc(22px - var(--thread-gap)); }
 }
 @media (hover: hover) and (min-width: 761px) {
-  #v-collie .say:is(:not(.has-copy-open), .has-copy-open.has-co-check):not(:has(+ :is(.say.cont, .time-sep, .day-sep, .unread-sep, .tools))) .msg-acts {
+  #v-collie .say:is(:not(.has-copy-open), .has-copy-open.has-co-check):not([data-tight-next], [data-sep-next]) .msg-acts {
     height: 23px; padding-top: 3px;
   }
-  #v-collie .say:is(:not(.has-copy-open), .has-copy-open.has-co-check):not(:has(+ :is(.say.cont, .time-sep, .day-sep, .unread-sep, .tools))) .msg.assistant:has(> :is(.reply-receipt, .decision-wrap, .reply-opts, .inplace-receipts, pre, .snap-card, .rv-card, .thumbs, .md-gallery, .file-gallery-wrap, .file-videos, .reply-receipt-wrap, .msg-workers) + .msg-acts) > .msg-acts {
+  #v-collie .say:is(:not(.has-copy-open), .has-copy-open.has-co-check):not([data-tight-next], [data-sep-next]) .msg.assistant:has(> :is(.reply-receipt, .decision-wrap, .reply-opts, .inplace-receipts, pre, .snap-card, .rv-card, .thumbs, .md-gallery, .file-gallery-wrap, .file-videos, .reply-receipt-wrap, .msg-workers) + .msg-acts) > .msg-acts {
     height: 25px; padding-top: 5px;
   }
 }
@@ -4075,21 +4075,21 @@ a.src-badge.is-link:focus-visible { outline: 2px solid color-mix(in oklab, var(-
 @media (hover: none) and (max-width: 760px) {
   #v-collie .thread { --thread-gap: 26px; }
   #v-collie .thread:has(+ .working-row:not([hidden])) { padding-bottom: 22px; }
-  #v-collie .say:is(:not(.has-copy-open), .has-copy-open.has-co-check):not(:has(+ :is(.say.cont, .unread-sep, .tools))) .msg-acts {
+  #v-collie .say:is(:not(.has-copy-open), .has-copy-open.has-co-check):not([data-tight-next]) .msg-acts {
     height: 24px;
     padding-top: 2px;
   }
-  #v-collie .say:is(:not(.has-copy-open), .has-copy-open.has-co-check):not(:has(+ :is(.say.cont, .unread-sep, .tools))) .msg.assistant:has(> :is(.reply-receipt, .decision-wrap, .reply-opts, .inplace-receipts, pre, .snap-card, .rv-card, .thumbs, .md-gallery, .file-gallery-wrap, .file-videos, .reply-receipt-wrap, .msg-workers) + .msg-acts) > .msg-acts {
+  #v-collie .say:is(:not(.has-copy-open), .has-copy-open.has-co-check):not([data-tight-next]) .msg.assistant:has(> :is(.reply-receipt, .decision-wrap, .reply-opts, .inplace-receipts, pre, .snap-card, .rv-card, .thumbs, .md-gallery, .file-gallery-wrap, .file-videos, .reply-receipt-wrap, .msg-workers) + .msg-acts) > .msg-acts {
     height: 25px;
     padding-top: 3px;
   }
 }
 @media (hover: none) and (min-width: 761px) {
-  #v-collie .say:is(:not(.has-copy-open), .has-copy-open.has-co-check):not(:has(+ :is(.say.cont, .unread-sep, .tools))) .msg-acts {
+  #v-collie .say:is(:not(.has-copy-open), .has-copy-open.has-co-check):not([data-tight-next]) .msg-acts {
     height: 25px;
     padding-top: 3px;
   }
-  #v-collie .say:is(:not(.has-copy-open), .has-copy-open.has-co-check):not(:has(+ :is(.say.cont, .unread-sep, .tools))) .msg.assistant:has(> :is(.reply-receipt, .decision-wrap, .reply-opts, .inplace-receipts, pre, .snap-card, .rv-card, .thumbs, .md-gallery, .file-gallery-wrap, .file-videos, .reply-receipt-wrap, .msg-workers) + .msg-acts) > .msg-acts {
+  #v-collie .say:is(:not(.has-copy-open), .has-copy-open.has-co-check):not([data-tight-next]) .msg.assistant:has(> :is(.reply-receipt, .decision-wrap, .reply-opts, .inplace-receipts, pre, .snap-card, .rv-card, .thumbs, .md-gallery, .file-gallery-wrap, .file-videos, .reply-receipt-wrap, .msg-workers) + .msg-acts) > .msg-acts {
     height: 26px;
     padding-top: 4px;
   }
@@ -6305,7 +6305,7 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
 #super-composer:has(.sel-quote-bar.is-open) .super-jump,
 #super-composer:has(.chat-undo-bar.is-open) .super-jump,
 #super-composer:has(.cite-suggest:not([hidden])) .super-jump { opacity: 0; pointer-events: none; }
-#v-collie:is(.is-inline-focus, :has(#super-thread form.reply-inline[data-inline-box]:not([hidden]):focus-within)) #super-jump {
+#v-collie.is-inline-focus #super-jump {
   opacity: 0;
   translate: -50% 7px;
   scale: .92;
@@ -6313,7 +6313,7 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
   visibility: hidden;
   transition-duration: 140ms;
 }
-#v-collie:is(.is-inline-focus, :has(#super-thread form.reply-inline[data-inline-box]:not([hidden]):focus-within)) #super-jump.has-lock-new:not([hidden]):not([data-closing]) {
+#v-collie.is-inline-focus #super-jump.has-lock-new:not([hidden]):not([data-closing]) {
   opacity: 1;
   translate: -50% 0;
   scale: 1;
@@ -6332,12 +6332,12 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
   @starting-style { .super-jump, .super-jump.stage-return { translate: -50% 0; scale: 1; } }
   .super-jump:where([hidden], [data-closing]),
   .super-jump.stage-return:where([hidden], [data-closing]) { translate: -50% 0; scale: 1; transition-duration: 90ms; }
-  #v-collie:is(.is-inline-focus, :has(#super-thread form.reply-inline[data-inline-box]:not([hidden]):focus-within)) #super-jump {
+  #v-collie.is-inline-focus #super-jump {
     translate: -50% 0;
     scale: 1;
     transition-duration: 90ms;
   }
-  #v-collie:is(.is-inline-focus, :has(#super-thread form.reply-inline[data-inline-box]:not([hidden]):focus-within)) #super-jump.has-lock-new:not([hidden]):not([data-closing]) {
+  #v-collie.is-inline-focus #super-jump.has-lock-new:not([hidden]):not([data-closing]) {
     opacity: 1;
     translate: -50% 0;
     scale: 1;
@@ -6355,6 +6355,9 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
   }
   .super-jump.stage-return {
     bottom: calc(100% + 12px);
+  }
+  #v-collie > .viewer.chatbg > #super-thread:not(:has(+ .working-row:not([hidden]))) {
+    padding-bottom: 52px;
   }
   @starting-style {
     .super-jump {
@@ -7856,11 +7859,6 @@ dialog#launch {
     position: relative;
     z-index: 2;
     background: var(--bg);
-  }
-  @media (prefers-reduced-motion: no-preference) {
-    .app.has-drawer:is(.is-drawer-widening, .is-drawer-narrowing) .side-drawer :is(.sd-head, .td-body, .td-workers, .td-foot, .wd-foot, .wd-summary, .wd-bar, .wd-thread, .wd-live, .fv-body) {
-      transition: padding 300ms cubic-bezier(.28, .80, .28, 1);
-    }
   }
   .app.has-drawer.is-drawer-widening .side-drawer .thread-skel .sk,
   .app.has-drawer.is-drawer-widening .side-drawer .dot,
@@ -9708,7 +9706,7 @@ a.td-worker.is-ended:hover { color: var(--fg-2); }
   }
 }
 #td-composer:has(.sel-quote-bar.is-open) .td-jump { opacity: 0; pointer-events: none; }
-#thread-drawer:has(#td-list form.reply-inline[data-inline-box]:not([hidden]):focus-within) #td-jump:not(.has-unread) {
+#thread-drawer.is-inline-focus #td-jump:not(.has-unread) {
   opacity: 0;
   translate: -50% 7px;
   scale: .92;
@@ -9727,7 +9725,7 @@ a.td-worker.is-ended:hover { color: var(--fg-2); }
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  #thread-drawer:has(#td-list form.reply-inline[data-inline-box]:not([hidden]):focus-within) #td-jump:not(.has-unread),
+  #thread-drawer.is-inline-focus #td-jump:not(.has-unread),
   .app.is-kb-open #td-composer:has(#td-input:focus) > #td-jump:not(.has-unread) {
     translate: -50% 0;
     scale: 1;
@@ -14159,32 +14157,6 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
     animation: cm-fade-in 480ms var(--ease-ink) both;
   }
   .working-row.say[data-entering="1"] > .wk-wrap {
-    -webkit-mask-image: linear-gradient(
-      104deg,
-      #000 0%,
-      #000 34%,
-      rgba(0, 0, 0, .84) 41%,
-      rgba(0, 0, 0, .40) 50%,
-      rgba(0, 0, 0, .09) 59%,
-      transparent 66%,
-      transparent 100%
-    );
-    mask-image: linear-gradient(
-      104deg,
-      #000 0%,
-      #000 34%,
-      rgba(0, 0, 0, .84) 41%,
-      rgba(0, 0, 0, .40) 50%,
-      rgba(0, 0, 0, .09) 59%,
-      transparent 66%,
-      transparent 100%
-    );
-    -webkit-mask-size: 300% 300%;
-    mask-size: 300% 300%;
-    -webkit-mask-repeat: no-repeat;
-    mask-repeat: no-repeat;
-  }
-  .working-row.say[data-entering="1"] > .wk-wrap {
     animation: cm-wk-in 500ms var(--ease-ink) both;
   }
   .working-row.say[data-entering="1"][data-enter-delay="pick"] > .avatar {
@@ -14212,14 +14184,12 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
   .working-row.say.working .wk-t { color: CanvasText; background: none; opacity: 1; }
 }
 @keyframes cm-wk-in {
-  0% { opacity: .12; -webkit-mask-position: 100% 100%; mask-position: 100% 100%; }
-  28% { opacity: 1; }
-  100% { opacity: 1; -webkit-mask-position: 0% 0%; mask-position: 0% 0%; }
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 @keyframes cm-wk-in-pick {
-  0% { opacity: 0; -webkit-mask-position: 100% 100%; mask-position: 100% 100%; }
-  28% { opacity: 1; }
-  100% { opacity: 1; -webkit-mask-position: 0% 0%; mask-position: 0% 0%; }
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 @keyframes cm-wk-swap {
   from { opacity: 0; }
@@ -14235,6 +14205,9 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
 }
 @media (max-width: 760px) {
   #v-collie .working-row.say { padding-bottom: 4px; }
+}
+#v-collie .working-row.say.is-jump-clear {
+  padding-bottom: 54px;
 }
 /* Silent-ack 1.2s in-place confirmation inside #super-working (Variant C + monochrome paw) */
 .working-row.say.is-ack-flash .wk-wrap {
@@ -18935,6 +18908,9 @@ html.is-idle .np-skel-bar { animation: none; }
     padding-left: calc(var(--notes-dock-w) + max(var(--notes-gutter-min), (100% - var(--notes-dock-w) - var(--notes-chat-col)) / 2));
     padding-right: max(var(--notes-gutter-min), calc((100% - var(--notes-dock-w) - var(--notes-chat-col)) / 2));
   }
+  .app #v-collie.has-notes.notes-left > .viewer.chatbg > #super-thread:not(:has(+ .working-row:not([hidden]))) {
+    padding-bottom: 56px;
+  }
   .app #v-collie.has-notes.notes-left #super-composer {
     padding-left: calc(var(--notes-dock-w) + max(16px, (100% - var(--notes-dock-w) - var(--notes-chat-comp)) / 2));
     padding-right: max(16px, calc((100% - var(--notes-dock-w) - var(--notes-chat-comp)) / 2));
@@ -19511,10 +19487,6 @@ html.is-idle .np-skel-bar { animation: none; }
 .decision-wrap.is-inline-open .reply-opt-delegate,
 .reply-opts-aux:has(> .reply-inline:not([hidden])) > .reply-opt-delegate {
   display: none;
-}
-.viewer.chatbg:has(.reply-inline:not([hidden])),
-#td-body:has(.reply-inline:not([hidden])) {
-  overflow-anchor: none;
 }
 .reply-inline {
   --ri-fs: 13.5px;
@@ -23994,33 +23966,6 @@ a.cite-pill:is(:hover, :focus-visible) .cite-ico { color: var(--fg); }
   #v-collie .say[data-enter] > .pin-eyebrow {
     animation: cm-fade-in 280ms var(--ease-ink) both;
   }
-  #v-collie .say[data-enter="collie-short"] .msg.assistant > :where(:not(.msg-acts)),
-  #v-collie .say[data-enter="collie"] .msg.assistant > :where(:not(.msg-acts):not([data-cm-list="1"])) {
-    -webkit-mask-image: linear-gradient(
-      156deg,
-      #000 0%,
-      #000 34%,
-      rgba(0, 0, 0, .82) 41%,
-      rgba(0, 0, 0, .38) 50%,
-      rgba(0, 0, 0, .09) 59%,
-      transparent 66%,
-      transparent 100%
-    );
-    mask-image: linear-gradient(
-      156deg,
-      #000 0%,
-      #000 34%,
-      rgba(0, 0, 0, .82) 41%,
-      rgba(0, 0, 0, .38) 50%,
-      rgba(0, 0, 0, .09) 59%,
-      transparent 66%,
-      transparent 100%
-    );
-    -webkit-mask-size: 300% 300%;
-    mask-size: 300% 300%;
-    -webkit-mask-repeat: no-repeat;
-    mask-repeat: no-repeat;
-  }
   #v-collie .say[data-enter="collie-short"] .msg.assistant > :where(:not(.msg-acts)) {
     animation: cm-ink-block var(--cm-dur, 720ms) var(--ease-ink) both;
   }
@@ -24031,30 +23976,6 @@ a.cite-pill:is(:hover, :focus-visible) .cite-ico { color: var(--fg); }
   }
   #v-collie .say[data-enter="collie"] .msg.assistant > [data-cm-list="1"] > li {
     --cm-step: 135ms;
-    -webkit-mask-image: linear-gradient(
-      104deg,
-      #000 0%,
-      #000 34%,
-      rgba(0, 0, 0, .84) 41%,
-      rgba(0, 0, 0, .40) 50%,
-      rgba(0, 0, 0, .09) 59%,
-      transparent 66%,
-      transparent 100%
-    );
-    mask-image: linear-gradient(
-      104deg,
-      #000 0%,
-      #000 34%,
-      rgba(0, 0, 0, .84) 41%,
-      rgba(0, 0, 0, .40) 50%,
-      rgba(0, 0, 0, .09) 59%,
-      transparent 66%,
-      transparent 100%
-    );
-    -webkit-mask-size: 300% 300%;
-    mask-size: 300% 300%;
-    -webkit-mask-repeat: no-repeat;
-    mask-repeat: no-repeat;
     animation: cm-ink-line var(--cm-dur, 560ms) var(--ease-ink) both;
     animation-delay: var(--cm-delay, calc(var(--sibling-index, 0) * var(--cm-step)));
   }
@@ -24075,8 +23996,6 @@ a.cite-pill:is(:hover, :focus-visible) .cite-ico { color: var(--fg); }
     .msg-workers, .grounding-meta, .decision-wrap, .reply-opts, .reply-receipt, .reply-receipt-wrap, .re, .pin-ind, .src-badge,
     .md-callout, details.md-fold, .mem-ins-card
   ) {
-    -webkit-mask-image: none;
-    mask-image: none;
     animation-name: cm-fade-in;
     animation-duration: 280ms;
     animation-timing-function: var(--ease-ink);
@@ -24124,8 +24043,6 @@ a.cite-pill:is(:hover, :focus-visible) .cite-ico { color: var(--fg); }
   #v-collie .say[data-enter] .msg.assistant,
   #v-collie .say[data-enter] .msg.assistant > * {
     animation: none;
-    -webkit-mask-image: none;
-    mask-image: none;
   }
 }
 @keyframes cm-fade-in {
@@ -24137,14 +24054,12 @@ a.cite-pill:is(:hover, :focus-visible) .cite-ico { color: var(--fg); }
   to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
 }
 @keyframes cm-ink-block {
-  0% { opacity: .12; -webkit-mask-position: 100% 100%; mask-position: 100% 100%; }
-  26% { opacity: 1; }
-  100% { opacity: 1; -webkit-mask-position: 0% 0%; mask-position: 0% 0%; }
+  from { opacity: 0; transform: translate3d(0, 4px, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
 }
 @keyframes cm-ink-line {
-  0% { opacity: .12; -webkit-mask-position: 100% 100%; mask-position: 100% 100%; }
-  28% { opacity: 1; }
-  100% { opacity: 1; -webkit-mask-position: 0% 0%; mask-position: 0% 0%; }
+  from { opacity: 0; transform: translate3d(0, 3px, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
 }
 @keyframes cm-opt-tap {
   0% { opacity: 1; transform: scale(.98); }

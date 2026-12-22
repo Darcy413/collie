@@ -1052,9 +1052,12 @@
     applyThreadWidth(resizeSnap?.sideW);
     const nextW = _lastThreadW || __S._lastDrawerW || drawerDefaultW(resizeSnap?.sideW);
     let glided = false;
+    const onResizePostGlide = () => {
+      if (tdWorkersEl && !tdWorkersEl.hidden) tdWorkersEl._syncScrollFade?.();
+    };
     if (canResize) {
-      if (nextW > prevW + 1) glided = runDesktopDrawerGlide({ kind: "widen", drawerEl: tdDrawer, fromW: prevW, toW: nextW, lockSnap, resizeSnap });
-      else if (nextW < prevW - 1) glided = runDesktopDrawerGlide({ kind: "narrow", drawerEl: tdDrawer, fromW: prevW, toW: nextW, lockSnap, resizeSnap });
+      if (nextW > prevW + 1) glided = runDesktopDrawerGlide({ kind: "widen", drawerEl: tdDrawer, fromW: prevW, toW: nextW, lockSnap, resizeSnap, onPostGlide: onResizePostGlide });
+      else if (nextW < prevW - 1) glided = runDesktopDrawerGlide({ kind: "narrow", drawerEl: tdDrawer, fromW: prevW, toW: nextW, lockSnap, resizeSnap, onPostGlide: onResizePostGlide });
     }
     if (!glided && preStaged) clearPreStagedDesktopDrawer(appEl, preStaged);
     if (!glided && __S._parkedSuperRows.length) scheduleUnparkSuperRows(viewScroller("collie"));
@@ -1479,7 +1482,7 @@
       || b.lastActive - a.lastActive || a.name.localeCompare(b.name));
   }
 
-  function renderThreadWorkers(th, force = false) {
+  function renderThreadWorkers(th, force = false, deferFade = false) {
     if (!tdWorkersEl) return;
     const tdHeadEl = tdDrawer?.querySelector?.(".td-head");
     const list = extractThreadWorkers(th);
@@ -1518,7 +1521,7 @@
       }
       return `<span class="${cls}" data-td-worker="${esc(w.name)}" data-td-status="${esc(w.status)}" title="${esc(tip)}">${inner}</span>`;
     }).join("");
-    tdWorkersEl._syncScrollFade?.();
+    if (!deferFade && !isLayoutGliding()) tdWorkersEl._syncScrollFade?.();
   }
 
   function syncThreadComposerHint() {
@@ -2718,7 +2721,7 @@
         tdLocateRootBtn.hidden = !th.root?.id && !th.list[0]?.id;
       }
       if (isTdTopicSwitchOpen()) renderTdTopicSwitchMenu();
-      renderThreadWorkers(th, !!opts.force);
+      renderThreadWorkers(th, !!opts.force, !!opts.deferWorkersFade);
     }
     tdListEl.classList?.toggle?.("is-tail-anchor", wantTailAnchor);
 
@@ -3507,6 +3510,7 @@
       restoreScrollTop: hasRestore ? opts.restoreScrollTop : undefined,
       sliceStart: initialSliceStart,
       sliceEnd: initialSliceEnd,
+      deferWorkersFade: willDesktopGlide,
       force: switched || !alreadyWarm,
     });
     const wasClosingOverlay = !desktopMode && !hadThread && !!tdDrawer && !tdDrawer.hidden;
@@ -3556,7 +3560,7 @@
     if (!closingNotesOverlay) {
       syncNotebookVisibility({ immediate: wasAnyDrawer || !!opts.immediate, deferShift: !hadThread && !opts.immediate && desktopMode, sideW: preSideW, fromDrawer: true });
     }
-    if (tdWorkersEl && !tdWorkersEl.hidden) tdWorkersEl._syncScrollFade?.();
+    if (!willDesktopGlide && tdWorkersEl && !tdWorkersEl.hidden) tdWorkersEl._syncScrollFade?.();
     const snapTopicScroll = switched || !hadThread || !desktopMode || willDesktopGlide || !!opts.immediate;
     let pendingPostGlideFocus = (willDesktopGlide && focusMsgId && !hasRestore) ? focusMsgId : "";
     let focusAlreadyAligned = false;
@@ -3651,6 +3655,7 @@
           tdDrawer._postRootLoad = null;
           fn();
         }
+        if (tdWorkersEl && !tdWorkersEl.hidden) tdWorkersEl._syncScrollFade?.();
         if (pendingPostGlideFocus) {
           const fid = pendingPostGlideFocus;
           pendingPostGlideFocus = "";
@@ -3738,6 +3743,7 @@
       }
     }
     if (!glided) {
+      if (willDesktopGlide && tdWorkersEl && !tdWorkersEl.hidden) tdWorkersEl._syncScrollFade?.();
       pendingPostGlideFocus = "";
       const runPostOpenFocus = () => {
         tdDrawer._scrollRAF = 0;
@@ -3948,6 +3954,7 @@
     }
     appEl.classList.remove("has-thread");
     appEl.classList.remove("thread-wide");
+    tdDrawer.classList?.remove?.("is-inline-focus");
     if (!switching) syncAppDrawerClasses();
     else if (hadThread && desktopMode && __S.superWorkingTurnActive) scheduleSuperWorkingRotate();
     $("#v-collie")?.classList?.remove("is-main-focused");
@@ -4349,6 +4356,7 @@
         }
       });
       tdBodyEl.addEventListener("scroll", () => {
+        if (isLayoutGliding()) return;
         const now = performance.now();
         if (tdSmoothScrolling || __S.tdOpenFocus?.scrolling) {
           markTdProgrammaticScroll(220, null);

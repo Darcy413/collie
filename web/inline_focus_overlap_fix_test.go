@@ -49,8 +49,10 @@ const i18nSrc = fs.readFileSync(path.join(process.cwd(), "i18n.js"), "utf8");
 const cacheSrc = fs.readFileSync(path.join(process.cwd(), "cache.js"), "utf8");
 
 // ─── 1. Static CSS contracts (web + docs/demo synced) ───
-const INLINE_SEL = "#v-collie:is(.is-inline-focus, :has(#super-thread form.reply-inline[data-inline-box]:not([hidden]):focus-within))";
+const INLINE_SEL = "#v-collie.is-inline-focus";
 for (const [label, css] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoCssSrc]]) {
+  assert.equal(css.includes("#v-collie:is(.is-inline-focus, :has("), false,
+    label + ": root #v-collie must rely solely on JS-maintained .is-inline-focus (no subtree :has())");
   const jumpRuleIdx = css.indexOf(INLINE_SEL + " #super-jump {");
   assert.ok(jumpRuleIdx >= 0, label + ": hides #super-jump during inline focus");
   const jumpRule = css.slice(jumpRuleIdx, css.indexOf("}", jumpRuleIdx));

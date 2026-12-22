@@ -12,6 +12,7 @@
   let sidebarAutoCollapsedByNotes = false;
   var _onSideExpandCloseNotebook = null;
   var _onSideCollapseRecallNotebook = null;
+  var _canRecallLeftNotes = null;
   function setDrawerLeftSlot(next) {
     drawerLeftSlot = normalizeDrawerLeftSlot(next);
     store.set("drawerLeftSlot", drawerLeftSlot);
@@ -502,7 +503,7 @@
         const entrySnap = captureEntryAnchor(sc, opts.anchorEntryId);
         if (entrySnap && entrySnap.anchorOffset >= -8) lockSnap = entrySnap;
       }
-      if (!lockSnap) lockSnap = collieLayoutLock?.snap || captureColliePos(sc);
+      if (!lockSnap) lockSnap = captureColliePos(sc, { pinScreen: true });
     }
     const mineEls = (sc && opts?.captureMine) ? captureVisibleSuperMineEls(sc) : [];
     return { sideW, gutter, lockSnap, mineEls };
@@ -796,10 +797,6 @@
           drawerEl.style.transform = "";
           drawerEl.style.clipPath = "";
           drawerEl.style.width = curW.toFixed(2) + "px";
-        }
-        if (drawerAtBottom && drawerScroller) {
-          markProgrammaticScroll(80);
-          drawerScroller.scrollTop = drawerScroller.scrollHeight;
         }
         if (headActsEl?.style) {
           headActsEl.style.transform = `translate3d(${hx.toFixed(2)}px, 0, 0)`;
@@ -1160,6 +1157,10 @@
       }
       _collieShiftCur = kind === "close" ? targetShift : 0;
       if (snap && onDone) onDone();
+      if (snap && threadWidthChanged && view === "collie" && sc && lockSnap) {
+        markProgrammaticScroll(120);
+        applyColliePos(sc, lockSnap);
+      }
       if (collieLayoutLock && (!lockSnap || collieLayoutLock.snap === lockSnap)) {
         cancelCollieLayoutLock();
       }
@@ -3447,34 +3448,24 @@
     const glideGen = ++_sideGlideGen;
     const reduced = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
     const canGlide = !opts.immediate && !reduced && innerWidth > 1000 && !isOverlaySidebarViewport() && typeof requestAnimationFrame === "function" && !!sideEl;
-    const measuredSideW = want ? sideEl?.getBoundingClientRect?.().width : 0;
+    const measuredSideW = (canGlide && want) ? sideEl?.getBoundingClientRect?.().width : 0;
     const sideW = (typeof measuredSideW === "number" && measuredSideW > SIDE_RAIL_W + 40 && measuredSideW <= 340)
       ? measuredSideW
       : expandedSideW();
     const sc = view === "collie" ? viewScroller("collie") : null;
-    const lockSnap = sc && sc.clientHeight > 0 && !collieInitialAnchor && !activeJump
-      ? (collieLayoutLock?.snap || captureColliePos(sc, { pinScreen: true }))
+    const skipDrawerImmediateMeasure = !canGlide && !!opts.fromNotebook && !!opts.fromDrawer && !!opts.deferShift;
+    if (isManualDesktopSideToggle && collieLayoutLock) cancelCollieLayoutLock();
+    const lockSnap = !skipDrawerImmediateMeasure && sc && sc.clientHeight > 0 && !collieInitialAnchor && !activeJump
+      ? ((!isManualDesktopSideToggle && collieLayoutLock?.snap) || captureColliePos(sc, { pinScreen: true }))
       : null;
-    let recalledLeftNotes = false;
-    if (isManualDesktopSideToggle && wideDrawerActive) {
-      if (!want && (notesOpen || hadLeftDockedNotes) && typeof _onSideExpandCloseNotebook === "function") {
-        _onSideExpandCloseNotebook({ immediate: !canGlide, exitDx: SIDE_RAIL_W - sideW });
-      } else if (want && typeof _onSideCollapseRecallNotebook === "function") {
-        recalledLeftNotes = !!_onSideCollapseRecallNotebook({ immediate: !canGlide });
-      }
-    }
-    const nextLeftNotesDocked = !!(want && (recalledLeftNotes || opts.leftNotesDock));
-    const measuredAppW = appEl?.getBoundingClientRect?.().width;
-    const layoutW = (typeof measuredAppW === "number" && measuredAppW >= 320 && Math.abs(measuredAppW - innerWidth) <= 64)
-      ? measuredAppW
-      : innerWidth;
+    const willHideLeftNotes = isManualDesktopSideToggle && wideDrawerActive && !want && (notesOpen || hadLeftDockedNotes) && typeof _onSideExpandCloseNotebook === "function";
+    const willRecallLeftNotes = isManualDesktopSideToggle && wideDrawerActive && want && typeof _canRecallLeftNotes === "function" && _canRecallLeftNotes() && typeof _onSideCollapseRecallNotebook === "function";
+    const nextLeftNotesDocked = !!(want && (willRecallLeftNotes || opts.leftNotesDock));
     const rightDrawerOpen = isAnyRightDrawerOpen() && isDesktopDrawerViewport();
     const fromDrawerW = rightDrawerOpen ? (_lastDrawerW || drawerDefaultW(want ? sideW : SIDE_RAIL_W)) : 0;
     const toDrawerW = rightDrawerOpen ? (want ? fromDrawerW : unifiedDrawerW(sideW)) : 0;
     const drawerW = fromDrawerW;
     const hasNotes = view === "collie" && !drawerW && isWideNotesViewport() && !!col?.classList?.contains("has-notes");
-    const gutter = scrollerGutterW(sc);
-    const colW = currentColW();
     // Compute pre/post notes shift mathematically from known sideW / SIDE_RAIL_W (zero offsetWidth reflow).
     const prevNotesShift = hasNotes ? computeCollieShiftPx(280, want ? sideW : SIDE_RAIL_W) : 0;
     const nextNotesShift = hasNotes ? computeCollieShiftPx(280, want ? SIDE_RAIL_W : sideW) : 0;
@@ -3482,21 +3473,36 @@
     if (!canGlide) {
       appEl.classList.toggle("side-collapsed", want);
       document.body?.classList?.toggle("side-collapsed", want);
+      if (willHideLeftNotes) {
+        _onSideExpandCloseNotebook({ immediate: true, exitDx: SIDE_RAIL_W - sideW, skipScrollAnchor: true });
+      } else if (willRecallLeftNotes) {
+        _onSideCollapseRecallNotebook({ immediate: true, skipScrollAnchor: true });
+      }
       if (pane && !pane.hidden && isDesktopDrawerViewport()) { setFileW(unifiedDrawerW()); syncFileWidenUI(); }
       if (activeThreadRoot) applyThreadWidth();
       if (activeWorkerKey) applyWorkerWidth();
       if (view === "collie") {
-        syncCollieTopHeight();
-        if (lockSnap) {
-          applyColliePos(sc, lockSnap);
-          syncCollieResizeBaseline();
+        if (skipDrawerImmediateMeasure) {
+          if (toastHost?.children?.length > 0) syncToastTopOffset(toastHost);
+        } else {
+          syncCollieTopHeight();
+          if (lockSnap) {
+            applyColliePos(sc, lockSnap);
+            syncCollieResizeBaseline();
+          }
         }
       }
       if (hasNotes) _collieShiftCur = nextNotesShift;
-      if (_parkedSuperRows.length) flushParkedSuperRows();
+      if (_parkedSuperRows.length && !opts.fromNotebook) flushParkedSuperRows();
       return;
     }
 
+    const measuredAppW = appEl?.getBoundingClientRect?.().width;
+    const layoutW = (typeof measuredAppW === "number" && measuredAppW >= 320 && Math.abs(measuredAppW - innerWidth) <= 64)
+      ? measuredAppW
+      : innerWidth;
+    const gutter = scrollerGutterW(sc);
+    const colW = currentColW();
     const sideFromMainW = Math.max(320, layoutW - (want ? sideW : SIDE_RAIL_W) - fromDrawerW);
     const sideToMainW = Math.max(320, layoutW - (want ? SIDE_RAIL_W : sideW) - toDrawerW);
     const prevDock = hadLeftDockedNotes ? leftNotesDockFootprint(sideFromMainW, colW) : 0;
@@ -3542,6 +3548,11 @@
     }
     appEl.classList.toggle("side-collapsed", want);
     document.body?.classList?.toggle("side-collapsed", want);
+    if (willHideLeftNotes) {
+      _onSideExpandCloseNotebook({ immediate: false, exitDx: SIDE_RAIL_W - sideW, skipScrollAnchor: true });
+    } else if (willRecallLeftNotes) {
+      _onSideCollapseRecallNotebook({ immediate: false, skipScrollAnchor: true });
+    }
     if (!want && rightDrawerOpen && Math.abs(toDrawerW - fromDrawerW) >= 1) {
       if (pane && !pane.hidden) setFileW(toDrawerW);
       if (activeThreadRoot) setThreadW(toDrawerW);
@@ -3631,7 +3642,7 @@
       for (const el of threadEls) el.style.transform = "";
       if (compEl) compEl.style.transform = "";
       _collieShiftCur = hasNotes ? nextNotesShift : 0;
-      if (!planAExpand && view === "collie" && sc && lockSnap) {
+      if ((!planAExpand || sideColChanges) && view === "collie" && sc && lockSnap) {
         markProgrammaticScroll(120);
         applyColliePos(sc, lockSnap);
         syncCollieResizeBaseline();
@@ -3667,7 +3678,7 @@
       }
     };
     applyFrame(sideFrom, chatFrom, compFrom, 0);
-    if ((planAExpand || stageCollieClose || nextLeftNotesDocked) && sc && lockSnap) {
+    if ((planAExpand || stageCollieClose || nextLeftNotesDocked || sideColChanges) && sc && lockSnap) {
       markProgrammaticScroll(120);
       applyColliePos(sc, lockSnap);
     }
