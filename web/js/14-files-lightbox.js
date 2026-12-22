@@ -2147,7 +2147,9 @@
     if (!dim || !(dim.w > 0) || !(dim.h > 0)) return "";
     return ` style="--thumb-ar:${Number((dim.w / dim.h).toFixed(6))};--thumb-nat-w:${dim.w}px"`;
   }
-  const thumbBtn = (p, opts) => `<button type="button" class="thumb" data-img="${esc(p)}" aria-label="${esc(tx("file.viewImgTip", "查看大图 {name}", { name: p.split("/").pop() || tx("lb.image", "图片") }))}"${opts?.single === false ? "" : thumbSingleArAttr(p)}><img alt="" decoding="async" draggable="false"${thumbImgAttrs(p)}></button>`;
+  function thumbBtn(p, opts) {
+    return `<button type="button" class="thumb" data-img="${esc(p)}" aria-label="${esc(tx("file.viewImgTip", "查看大图 {name}", { name: p.split("/").pop() || tx("lb.image", "图片") }))}"${opts?.single === false ? "" : thumbSingleArAttr(p)}><img alt="" decoding="async" draggable="false"${thumbImgAttrs(p)}></button>`;
+  }
   // Compact thumbnails / file chips for a 1px in-place comment threadlet.
   function renderInPlaceCommentMediaHtml(r) {
     if (!r?.text || typeof parseUserParts !== "function") return "";
