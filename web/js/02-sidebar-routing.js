@@ -1932,6 +1932,9 @@
     if (!col) return;
     if (parked) {
       if (typeof finishDrawerGlide === "function") finishDrawerGlide(true);
+      if (typeof clearCollieInlineFocusHold === "function") clearCollieInlineFocusHold();
+      if (typeof syncCollieInlineFocus === "function") syncCollieInlineFocus({ forceClear: true });
+      if (typeof syncComposerFocusClass === "function") syncComposerFocusClass(false);
       clearSuperEnterMarks($("#super-thread"));
       clearSuperFlipMarks($("#super-thread"));
       gmIn(col, "");
@@ -1951,7 +1954,10 @@
       const wasParked = col.classList.contains("is-parked");
       collieMounted = true;
       if ("inert" in col && col.inert) col.inert = false;
-      if (!col.hidden && !wasParked) return;
+      if (!col.hidden && !wasParked) {
+        if (typeof syncComposerFocusClass === "function") syncComposerFocusClass(document.activeElement === $("#super-input"));
+        return;
+      }
       col.hidden = false;
       col.classList.remove("is-parked");
       col.removeAttribute("aria-hidden");
@@ -1961,6 +1967,7 @@
         void col.offsetHeight;
         reconcileMobileViewportAfterReturn();
       }
+      if (typeof syncComposerFocusClass === "function") syncComposerFocusClass(document.activeElement === $("#super-input"));
     }
   }
   function computeSuperFastSig(allEntries = null) {

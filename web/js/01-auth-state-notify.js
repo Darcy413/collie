@@ -677,6 +677,7 @@
   let sheetAnimCapTimer = 0;
   let liveUpdateMask = 0;
   let liveUpdateRAF = 0;
+  const LIVE_COMPOSE_FALLBACK_MS = 1200;
   let liveComposeTimer = 0;
   const LIVE_SIDE = 1, LIVE_PENDING_BARS = 2, LIVE_SUPER = 4, LIVE_UPDATE_ENTRY = 8, LIVE_HEAD = 16;
   function isAnyMobileSheetAnimating() {
@@ -696,7 +697,16 @@
       scheduleLiveUpdates(pending);
     }
   }
-  let _lastAnimBg = null, _lastAnimIdle = null;
+  let _lastAnimBg = null, _lastAnimIdle = null, _lastComposerFocus = null;
+  function syncComposerFocusClass(focused) {
+    const root = document.documentElement;
+    if (!root?.classList) return;
+    const vc = $("#v-collie");
+    const next = !!focused && view === "collie" && !document.hidden && !vc?.hidden && !vc?.classList?.contains?.("is-parked");
+    if (next === _lastComposerFocus) return;
+    _lastComposerFocus = next;
+    root.classList.toggle("is-composer-focus", next);
+  }
   function hasActiveWork() {
     const rs = sup.router?.status;
     if (rs === "working" || rs === "starting" || rs === "waiting" || rs === "dreaming") return true;
@@ -725,6 +735,7 @@
       _lastAnimIdle = idle;
       root.classList.toggle("is-idle", idle);
     }
+    syncComposerFocusClass(!bg && document.activeElement === $("#super-input"));
   }
   function clearPendingOlderRetry() {
     if (pendingOlderRetryTimer) { clearTimeout(pendingOlderRetryTimer); pendingOlderRetryTimer = 0; }
@@ -836,6 +847,10 @@
     if ((mask & LIVE_HEAD || mask & LIVE_SIDE || mask & LIVE_SUPER) && drawerShell().isWorkerOpen()) syncWorkerDrawerMeta();
   }
   function scheduleLiveUpdates(mask) {
+    if (!mask && liveUpdateMask) {
+      mask = liveUpdateMask;
+      liveUpdateMask = 0;
+    }
     if (collieScrolling && view === "collie" && !superComposing && !document.hidden && typeof requestAnimationFrame === "function") {
       const deferBits = LIVE_SUPER | (narrow() ? LIVE_SIDE : 0);
       const toDefer = mask & deferBits;
@@ -905,7 +920,7 @@
         liveComposeTimer = setTimeout(() => {
           liveComposeTimer = 0;
           if (liveUpdateMask) flushLiveUpdates();
-        }, 450);
+        }, LIVE_COMPOSE_FALLBACK_MS);
       }
       return;
     }
@@ -932,18 +947,25 @@
       liveComposeTimer = setTimeout(() => {
         liveComposeTimer = 0;
         if (liveUpdateMask) flushLiveUpdates();
-      }, 450);
+      }, LIVE_COMPOSE_FALLBACK_MS);
     };
     const onEnd = () => {
       if (!superComposing) return;
       superComposing = false;
       if (liveComposeTimer) { clearTimeout(liveComposeTimer); liveComposeTimer = 0; }
-      if (liveUpdateMask) flushLiveUpdates();
+      if (liveUpdateMask) scheduleLiveUpdates(0);
     };
     el.addEventListener("compositionstart", onStart);
     el.addEventListener("compositionupdate", onUpdate);
     el.addEventListener("compositionend", onEnd);
     el.addEventListener("blur", onEnd);
+  }
+  function bindComposerFocusGuard(el) {
+    if (!el || el._composerFocusBound) return;
+    el._composerFocusBound = true;
+    el.addEventListener("focus", () => syncComposerFocusClass(true));
+    el.addEventListener("blur", () => syncComposerFocusClass(false));
+    if (document.activeElement === el) syncComposerFocusClass(true);
   }
   function resetCompositionGuard() {
     if (!superComposing) return;
@@ -952,6 +974,7 @@
     if (liveUpdateMask) scheduleLiveUpdates(0);
   }
   bindCompositionGuard($("#super-input"));
+  bindComposerFocusGuard($("#super-input"));
   bindCompositionGuard($("#td-input"));
 
   var sseStreamOffline = false;

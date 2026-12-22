@@ -4481,6 +4481,7 @@
   let sheetAnimCapTimer = 0;
   let liveUpdateMask = 0;
   let liveUpdateRAF = 0;
+  const LIVE_COMPOSE_FALLBACK_MS = 1200;
   let liveComposeTimer = 0;
   const LIVE_SIDE = 1, LIVE_PENDING_BARS = 2, LIVE_SUPER = 4, LIVE_UPDATE_ENTRY = 8, LIVE_HEAD = 16;
   function isAnyMobileSheetAnimating() {
@@ -4500,7 +4501,16 @@
       scheduleLiveUpdates(pending);
     }
   }
-  let _lastAnimBg = null, _lastAnimIdle = null;
+  let _lastAnimBg = null, _lastAnimIdle = null, _lastComposerFocus = null;
+  function syncComposerFocusClass(focused) {
+    const root = document.documentElement;
+    if (!root?.classList) return;
+    const vc = $("#v-collie");
+    const next = !!focused && view === "collie" && !document.hidden && !vc?.hidden && !vc?.classList?.contains?.("is-parked");
+    if (next === _lastComposerFocus) return;
+    _lastComposerFocus = next;
+    root.classList.toggle("is-composer-focus", next);
+  }
   function hasActiveWork() {
     const rs = sup.router?.status;
     if (rs === "working" || rs === "starting" || rs === "waiting" || rs === "dreaming") return true;
@@ -4529,6 +4539,7 @@
       _lastAnimIdle = idle;
       root.classList.toggle("is-idle", idle);
     }
+    syncComposerFocusClass(!bg && document.activeElement === $("#super-input"));
   }
   function clearPendingOlderRetry() {
     if (pendingOlderRetryTimer) { clearTimeout(pendingOlderRetryTimer); pendingOlderRetryTimer = 0; }
@@ -4640,6 +4651,10 @@
     if ((mask & LIVE_HEAD || mask & LIVE_SIDE || mask & LIVE_SUPER) && drawerShell().isWorkerOpen()) syncWorkerDrawerMeta();
   }
   function scheduleLiveUpdates(mask) {
+    if (!mask && liveUpdateMask) {
+      mask = liveUpdateMask;
+      liveUpdateMask = 0;
+    }
     if (collieScrolling && view === "collie" && !superComposing && !document.hidden && typeof requestAnimationFrame === "function") {
       const deferBits = LIVE_SUPER | (narrow() ? LIVE_SIDE : 0);
       const toDefer = mask & deferBits;
@@ -4709,7 +4724,7 @@
         liveComposeTimer = setTimeout(() => {
           liveComposeTimer = 0;
           if (liveUpdateMask) flushLiveUpdates();
-        }, 450);
+        }, LIVE_COMPOSE_FALLBACK_MS);
       }
       return;
     }
@@ -4736,18 +4751,25 @@
       liveComposeTimer = setTimeout(() => {
         liveComposeTimer = 0;
         if (liveUpdateMask) flushLiveUpdates();
-      }, 450);
+      }, LIVE_COMPOSE_FALLBACK_MS);
     };
     const onEnd = () => {
       if (!superComposing) return;
       superComposing = false;
       if (liveComposeTimer) { clearTimeout(liveComposeTimer); liveComposeTimer = 0; }
-      if (liveUpdateMask) flushLiveUpdates();
+      if (liveUpdateMask) scheduleLiveUpdates(0);
     };
     el.addEventListener("compositionstart", onStart);
     el.addEventListener("compositionupdate", onUpdate);
     el.addEventListener("compositionend", onEnd);
     el.addEventListener("blur", onEnd);
+  }
+  function bindComposerFocusGuard(el) {
+    if (!el || el._composerFocusBound) return;
+    el._composerFocusBound = true;
+    el.addEventListener("focus", () => syncComposerFocusClass(true));
+    el.addEventListener("blur", () => syncComposerFocusClass(false));
+    if (document.activeElement === el) syncComposerFocusClass(true);
   }
   function resetCompositionGuard() {
     if (!superComposing) return;
@@ -4756,6 +4778,7 @@
     if (liveUpdateMask) scheduleLiveUpdates(0);
   }
   bindCompositionGuard($("#super-input"));
+  bindComposerFocusGuard($("#super-input"));
   bindCompositionGuard($("#td-input"));
 
   var sseStreamOffline = false;
@@ -10307,6 +10330,9 @@
     if (!col) return;
     if (parked) {
       if (typeof finishDrawerGlide === "function") finishDrawerGlide(true);
+      if (typeof clearCollieInlineFocusHold === "function") clearCollieInlineFocusHold();
+      if (typeof syncCollieInlineFocus === "function") syncCollieInlineFocus({ forceClear: true });
+      if (typeof syncComposerFocusClass === "function") syncComposerFocusClass(false);
       clearSuperEnterMarks($("#super-thread"));
       clearSuperFlipMarks($("#super-thread"));
       gmIn(col, "");
@@ -10326,7 +10352,10 @@
       const wasParked = col.classList.contains("is-parked");
       collieMounted = true;
       if ("inert" in col && col.inert) col.inert = false;
-      if (!col.hidden && !wasParked) return;
+      if (!col.hidden && !wasParked) {
+        if (typeof syncComposerFocusClass === "function") syncComposerFocusClass(document.activeElement === $("#super-input"));
+        return;
+      }
       col.hidden = false;
       col.classList.remove("is-parked");
       col.removeAttribute("aria-hidden");
@@ -10336,6 +10365,7 @@
         void col.offsetHeight;
         reconcileMobileViewportAfterReturn();
       }
+      if (typeof syncComposerFocusClass === "function") syncComposerFocusClass(document.activeElement === $("#super-input"));
     }
   }
   function computeSuperFastSig(allEntries = null) {
@@ -71590,6 +71620,7 @@
   }
   if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
     const _scrollRevealTimers = new WeakMap();
+    const _scrollArmRAF = new WeakMap();
     let _userScrollIntentAt = 0;
     let _scrollPointerDown = false;
     const _markScrollIntent = () => {
@@ -71597,6 +71628,11 @@
     };
     const _armScrolling = (el) => {
       if (!el || el.nodeType !== 1 || !el.classList) return;
+      const pendRaf = _scrollArmRAF.get(el);
+      if (pendRaf) {
+        if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(pendRaf);
+        _scrollArmRAF.delete(el);
+      }
       if (el.scrollHeight <= el.clientHeight + 1 && el.scrollWidth <= el.clientWidth + 1) return;
       if (!el.classList.contains("is-scrolling")) el.classList.add("is-scrolling");
       const prev = _scrollRevealTimers.get(el);
@@ -71632,18 +71668,34 @@
     document.addEventListener("pointerup", () => { _scrollPointerDown = false; }, { capture: true, passive: true });
     document.addEventListener("pointercancel", () => { _scrollPointerDown = false; }, { capture: true, passive: true });
     document.addEventListener("keydown", (ev) => {
-      if (ev && _scrollKeys.has(ev.key)) _markScrollIntent();
+      if (!ev || !_scrollKeys.has(ev.key)) return;
+      const t = ev.target;
+      const tag = String(t?.tagName || "").toUpperCase();
+      if (tag === "INPUT" || tag === "TEXTAREA" || t?.isContentEditable) return;
+      _markScrollIntent();
     }, { capture: true, passive: true });
     document.addEventListener("scroll", (ev) => {
       const now = typeof performance !== "undefined" ? performance.now() : Date.now();
       if (typeof isLayoutGliding === "function" && isLayoutGliding()) return;
       const el = ev && ev.target;
       if (!el || el.nodeType !== 1 || !el.classList) return;
-      if (el.scrollHeight <= el.clientHeight + 1 && el.scrollWidth <= el.clientWidth + 1) return;
       const isProg = now < programmaticScrollUntil;
       if (isProg) return;
       const active = el.classList.contains("is-scrolling");
       if (!active && !_scrollPointerDown && (now - _userScrollIntentAt) > 1400) return;
+      if (el.scrollHeight <= el.clientHeight + 1 && el.scrollWidth <= el.clientWidth + 1) return;
+      if (!active && _resolveCollieViewer(el) === el && typeof requestAnimationFrame === "function") {
+        if (!_scrollArmRAF.has(el)) {
+          _scrollArmRAF.set(el, requestAnimationFrame(() => {
+            _scrollArmRAF.delete(el);
+            if (typeof isLayoutGliding === "function" && isLayoutGliding()) return;
+            const tNow = typeof performance !== "undefined" ? performance.now() : Date.now();
+            if (tNow < programmaticScrollUntil) return;
+            _armScrolling(el);
+          }));
+        }
+        return;
+      }
       _armScrolling(el);
     }, { capture: true, passive: true });
   }

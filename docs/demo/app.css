@@ -28700,6 +28700,26 @@ dialog::backdrop {
   }
 }
 
+/* Pause non-essential peripheral infinite animations (sidebar, notebook, in-thread worker spinners)
+   only while the main composer textarea has focus; preserves Collie's header dot, thinking shimmer,
+   and paw-print breathing, and resumes all spinners cleanly on blur. */
+html.is-composer-focus .side .dot.working::after,
+html.is-composer-focus .side .dot.starting::after,
+html.is-composer-focus .side .dot.retrying::after,
+html.is-composer-focus .side .dot.waiting::after,
+html.is-composer-focus .side.is-plan-a .nav-auto-slim .auto-meta.is-queued::before,
+html.is-composer-focus .notepane .dot.working::after,
+html.is-composer-focus .notepane .dot.starting::after,
+html.is-composer-focus .notepane .dot.retrying::after,
+html.is-composer-focus .notepane .dot.waiting::after,
+html.is-composer-focus .th-pop-dot.is-worker::after,
+html.is-composer-focus .th-pop-dot.is-collie-busy,
+html.is-composer-focus .th-pop-dot.is-collie-slow,
+html.is-composer-focus #super-thread .dl-spin::after,
+html.is-composer-focus #super-thread .tl-spin::after {
+  animation: none;
+}
+
 
 /* demo only */
 .demo-badge { position: fixed; right: 12px; bottom: calc(12px + env(safe-area-inset-bottom)); z-index: 999; font: 500 12px/1 var(--sans); padding: 7px 10px; border-radius: 999px; background: var(--fg); color: var(--bg); text-decoration: none; opacity: .85; }

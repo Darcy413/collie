@@ -4557,6 +4557,7 @@
   }
   if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
     const _scrollRevealTimers = new WeakMap();
+    const _scrollArmRAF = new WeakMap();
     let _userScrollIntentAt = 0;
     let _scrollPointerDown = false;
     const _markScrollIntent = () => {
@@ -4564,6 +4565,11 @@
     };
     const _armScrolling = (el) => {
       if (!el || el.nodeType !== 1 || !el.classList) return;
+      const pendRaf = _scrollArmRAF.get(el);
+      if (pendRaf) {
+        if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(pendRaf);
+        _scrollArmRAF.delete(el);
+      }
       if (el.scrollHeight <= el.clientHeight + 1 && el.scrollWidth <= el.clientWidth + 1) return;
       if (!el.classList.contains("is-scrolling")) el.classList.add("is-scrolling");
       const prev = _scrollRevealTimers.get(el);
@@ -4599,18 +4605,34 @@
     document.addEventListener("pointerup", () => { _scrollPointerDown = false; }, { capture: true, passive: true });
     document.addEventListener("pointercancel", () => { _scrollPointerDown = false; }, { capture: true, passive: true });
     document.addEventListener("keydown", (ev) => {
-      if (ev && _scrollKeys.has(ev.key)) _markScrollIntent();
+      if (!ev || !_scrollKeys.has(ev.key)) return;
+      const t = ev.target;
+      const tag = String(t?.tagName || "").toUpperCase();
+      if (tag === "INPUT" || tag === "TEXTAREA" || t?.isContentEditable) return;
+      _markScrollIntent();
     }, { capture: true, passive: true });
     document.addEventListener("scroll", (ev) => {
       const now = typeof performance !== "undefined" ? performance.now() : Date.now();
       if (typeof isLayoutGliding === "function" && isLayoutGliding()) return;
       const el = ev && ev.target;
       if (!el || el.nodeType !== 1 || !el.classList) return;
-      if (el.scrollHeight <= el.clientHeight + 1 && el.scrollWidth <= el.clientWidth + 1) return;
       const isProg = now < programmaticScrollUntil;
       if (isProg) return;
       const active = el.classList.contains("is-scrolling");
       if (!active && !_scrollPointerDown && (now - _userScrollIntentAt) > 1400) return;
+      if (el.scrollHeight <= el.clientHeight + 1 && el.scrollWidth <= el.clientWidth + 1) return;
+      if (!active && _resolveCollieViewer(el) === el && typeof requestAnimationFrame === "function") {
+        if (!_scrollArmRAF.has(el)) {
+          _scrollArmRAF.set(el, requestAnimationFrame(() => {
+            _scrollArmRAF.delete(el);
+            if (typeof isLayoutGliding === "function" && isLayoutGliding()) return;
+            const tNow = typeof performance !== "undefined" ? performance.now() : Date.now();
+            if (tNow < programmaticScrollUntil) return;
+            _armScrolling(el);
+          }));
+        }
+        return;
+      }
       _armScrolling(el);
     }, { capture: true, passive: true });
   }
