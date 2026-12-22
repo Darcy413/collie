@@ -41,7 +41,15 @@
   const SIDE_RAIL_W = 54;
   const NOTES_WIDE_MIN = 1280;
   const NOTES_WIDE_MQ = "(min-width: 1280px) and (hover: hover) and (pointer: fine)";
-  const NOTES_DOCK_FOOTPRINT = 272;
+  const NOTES_CARD_W = 256;
+  const NOTES_GUTTER_MIN = 56 / 3;
+  const NOTES_GUTTER_MAX = 64;
+  function computeLeftNotesGutter(stageW, colW = currentColW()) {
+    return Math.max(NOTES_GUTTER_MIN, Math.min(NOTES_GUTTER_MAX, (stageW - NOTES_CARD_W - colW) / 3));
+  }
+  function leftNotesDockFootprint(stageW, colW = currentColW()) {
+    return NOTES_CARD_W + computeLeftNotesGutter(stageW, colW);
+  }
   const expandedSideW = () => Math.max(268, Math.min(300, 108 + vpWidth() * 0.16));
   const isOverlaySidebarViewport = () => getViewportSnap().overlaySide;
   const isDesktopDrawerViewport = () => getViewportSnap().desktopDrawer;
@@ -503,22 +511,23 @@
     if (drawerW <= 0) return false;
     const wideNotesOpen = view === "collie" && $("#v-collie")?.classList?.contains("has-notes") && isWideNotesViewport() && (sideCollapsed || drawerLeftSlot !== "sidebar");
     const openSideW = wideNotesOpen ? SIDE_RAIL_W : sideW;
-    const dock = wideNotesOpen ? NOTES_DOCK_FOOTPRINT : 0;
     const fullSideW = (wideNotesOpen && sidebarAutoCollapsedByNotes) ? expandedSideW() : sideW;
     const fullCanvas = Math.max(480, innerWidth - fullSideW);
     const openCanvas = Math.max(480, innerWidth - openSideW);
     const colW = currentColW();
+    const openMainW = Math.max(320, openCanvas - drawerW);
+    const dock = wideNotesOpen ? leftNotesDockFootprint(openMainW, colW) : 0;
     const fullT = threadMetrics(fullCanvas, colW, gutter);
-    const openT = threadMetrics(Math.max(240, Math.max(320, openCanvas - drawerW) - dock), colW, gutter);
+    const openT = threadMetrics(Math.max(240, openMainW - dock), colW, gutter, wideNotesOpen ? NOTES_GUTTER_MIN : 20);
     return openT.effColW < fullT.effColW - 0.5;
   }
-  function threadMetrics(mainW, colW, gutter = 0) {
+  function threadMetrics(mainW, colW, gutter = 0, minPad = 20) {
     const innerW = Math.max(240, mainW - gutter);
-    const effColW = Math.min(colW, Math.max(240, innerW - 40));
+    const effColW = Math.min(colW, Math.max(240, innerW - minPad * 2));
     return { innerW, effColW, padLeft: (mainW - effColW) / 2 };
   }
-  function composerMetrics(mainW, colW) {
-    const effCompW = Math.min(colW + 24, Math.max(240, mainW - 24));
+  function composerMetrics(mainW, colW, minPad = 12) {
+    const effCompW = Math.min(colW + 24, Math.max(240, mainW - minPad * 2));
     return { effCompW, padLeft: (mainW - effCompW) / 2 };
   }
 
@@ -609,10 +618,11 @@
       const gutter = typeof overrideGutter === "number" ? overrideGutter : scrollerGutterW(sc);
       const colW = currentColW();
       const openMainW = Math.max(320, canvas - (prevOpenW || _lastDrawerW || 0));
-      const dock = isLeftDockedNotesOpen() ? NOTES_DOCK_FOOTPRINT : 0;
-      const fromM = threadMetrics(Math.max(240, openMainW - dock), colW, gutter);
+      const hasLeftDock = isLeftDockedNotesOpen();
+      const dock = hasLeftDock ? leftNotesDockFootprint(openMainW, colW) : 0;
+      const fromM = threadMetrics(Math.max(240, openMainW - dock), colW, gutter, hasLeftDock ? NOTES_GUTTER_MIN : 20);
       const fullM = threadMetrics(canvas, colW, gutter);
-      const fromC = composerMetrics(Math.max(240, openMainW - dock), colW);
+      const fromC = composerMetrics(Math.max(240, openMainW - dock), colW, hasLeftDock ? 16 : 12);
       const fullC = composerMetrics(canvas, colW);
       return {
         thread: (dock + fromM.padLeft) - fullM.padLeft,
@@ -733,30 +743,37 @@
       appEl.classList.add(stageCls);
       const canvas = Math.max(480, innerWidth - sideW);
       const colW = currentColW();
-      const dock = isLeftDockedNotesOpen(colEl) ? NOTES_DOCK_FOOTPRINT : 0;
+      const hasLeftDock = isLeftDockedNotesOpen(colEl);
       const fromMainW = Math.max(320, canvas - fromW);
       const toMainW = Math.max(320, canvas - toW);
+      const fromDock = hasLeftDock ? leftNotesDockFootprint(fromMainW, colW) : 0;
+      const toDock = hasLeftDock ? leftNotesDockFootprint(toMainW, colW) : 0;
+      const tPadMin = hasLeftDock ? NOTES_GUTTER_MIN : 20;
+      const cPadMin = hasLeftDock ? 16 : 12;
       const fullT = threadMetrics(canvas, colW, gutter);
-      const fromT = threadMetrics(Math.max(240, fromMainW - dock), colW, gutter);
-      const toT = threadMetrics(Math.max(240, toMainW - dock), colW, gutter);
+      const fromT = threadMetrics(Math.max(240, fromMainW - fromDock), colW, gutter, tPadMin);
+      const toT = threadMetrics(Math.max(240, toMainW - toDock), colW, gutter, tPadMin);
       const fullC = composerMetrics(canvas, colW);
-      const fromC = composerMetrics(Math.max(240, fromMainW - dock), colW);
-      const toC = composerMetrics(Math.max(240, toMainW - dock), colW);
-      const basePadLeft = (dock + toT.padLeft) - fullT.padLeft;
-      const baseCompPadLeft = (dock + toC.padLeft) - fullC.padLeft;
-      const chatFrom = fromT.padLeft - toT.padLeft;
+      const fromC = composerMetrics(Math.max(240, fromMainW - fromDock), colW, cPadMin);
+      const toC = composerMetrics(Math.max(240, toMainW - toDock), colW, cPadMin);
+      const basePadLeft = (toDock + toT.padLeft) - fullT.padLeft;
+      const baseCompPadLeft = (toDock + toC.padLeft) - fullC.padLeft;
+      const chatFrom = (fromDock + fromT.padLeft) - (toDock + toT.padLeft);
       const mineDeltaFrom = fromT.effColW - toT.effColW;
       const threadWidthChanged = Math.abs(mineDeltaFrom) >= 1;
-      const compFrom = (fromMainW - toMainW) / 2;
+      const compFrom = ((fromDock + fromMainW) - (toDock + toMainW)) / 2;
       const headFrom = fromMainW - toMainW;
+      const notesFrom = hasLeftDock ? (fromDock - toDock) : 0;
       const resizeThreadEl = view === "collie" && sc?.style ? sc : null;
       const resizeProseEl = threadWidthChanged && view === "collie" && $("#super-thread")?.style ? $("#super-thread") : null;
+      const resizeNotesEl = (Math.abs(notesFrom) >= 0.5 && view === "collie" && $("#notes-pane")?.style) ? $("#notes-pane") : null;
       const compEl = view === "collie" && $("#super-composer")?.style ? $("#super-composer") : null;
       const headActsEl = view === "collie" ? $("#v-collie .d-head-acts") : null;
       const compFromW = fromC.effCompW;
       const compToW = toC.effCompW;
       const compNeedsScale = !!compEl && Math.abs(compFromW - compToW) >= 0.5 && compToW > 0;
       if (compNeedsScale) compEl.style.transformOrigin = "50% 50%";
+      if (resizeNotesEl) resizeNotesEl.style.transition = "none";
 
       const dur = 300;
       let t0 = 0;
@@ -790,6 +807,9 @@
         if (resizeThreadEl && Math.abs(chatFrom) >= 0.25) {
           resizeThreadEl.style.transform = `translate3d(${cx.toFixed(2)}px, 0, 0)`;
         }
+        if (resizeNotesEl) {
+          resizeNotesEl.style.transform = `translate3d(${(notesFrom * inv).toFixed(2)}px, 0, 0)`;
+        }
         if (threadWidthChanged && mineEls.length) {
           const mx = mineDeltaFrom * inv;
           const mtr = `translate3d(${mx.toFixed(2)}px, 0, 0)`;
@@ -818,6 +838,10 @@
         }
         if (headActsEl?.style) headActsEl.style.transform = "";
         if (resizeThreadEl) resizeThreadEl.style.transform = "";
+        if (resizeNotesEl) {
+          resizeNotesEl.style.transform = "";
+          resizeNotesEl.style.transition = "";
+        }
         for (const m of mineEls) m.style.transform = "";
         if (resizeProseEl) resizeProseEl.style.opacity = "";
         if (compEl) {
@@ -953,14 +977,17 @@
       if (drawerEl?.style) drawerEl.style.width = Math.round(effToW) + "px";
       if (view === "collie" && typeof syncCollieTopThreadClearance === "function") syncCollieTopThreadClearance(effToW);
       const targetMainW = Math.max(320, canvas - effToW);
-      const dock = isLeftDockedNotesOpen(colEl) ? NOTES_DOCK_FOOTPRINT : 0;
+      const hasLeftDock = isLeftDockedNotesOpen(colEl);
+      const dock = hasLeftDock ? leftNotesDockFootprint(targetMainW, colW) : 0;
+      const tPadMin = hasLeftDock ? NOTES_GUTTER_MIN : 20;
+      const cPadMin = hasLeftDock ? 16 : 12;
       const availCanvas = Math.max(240, canvas - dock);
       const fromT = threadMetrics(fromCanvas, colW, gutter);
       const startT = threadMetrics(canvas, colW, gutter);
-      const targetT = threadMetrics(Math.max(240, targetMainW - dock), colW, gutter);
+      const targetT = threadMetrics(Math.max(240, targetMainW - dock), colW, gutter, tPadMin);
       const fromC = composerMetrics(fromCanvas, colW);
       const startC = composerMetrics(canvas, colW);
-      const targetC = composerMetrics(Math.max(240, targetMainW - dock), colW);
+      const targetC = composerMetrics(Math.max(240, targetMainW - dock), colW, cPadMin);
       const colWidthShrank = targetT.effColW < fromT.effColW - 0.5;
       const needCap = colWidthShrank || targetC.effCompW < fromC.effCompW - 0.5;
       threadWidthChanged = colWidthShrank;
@@ -968,8 +995,8 @@
       const startVisCompX = fromSideW + fromC.padLeft + startCompOff;
       if (needCap) {
         applyColCap(targetT.effColW, targetC.effCompW);
-        const capTPadLeft = dock + threadMetrics(availCanvas, targetT.effColW, gutter).padLeft;
-        const capCPadLeft = dock + Math.max(dock ? 16 : 12, (availCanvas - targetC.effCompW) / 2);
+        const capTPadLeft = dock + threadMetrics(availCanvas, targetT.effColW, gutter, tPadMin).padLeft;
+        const capCPadLeft = dock + Math.max(cPadMin, (availCanvas - targetC.effCompW) / 2);
         basePadLeft = capTPadLeft - startT.padLeft;
         baseCompPadLeft = capCPadLeft - startC.padLeft;
         chatFrom = startVisThreadX - (toSideW + capTPadLeft);
@@ -979,8 +1006,8 @@
       } else {
         basePadLeft = 0;
         baseCompPadLeft = 0;
-        const baseTPadLeft = dock ? (dock + threadMetrics(availCanvas, colW, gutter).padLeft) : startT.padLeft;
-        const baseCPadLeft = dock ? (dock + composerMetrics(availCanvas, colW).padLeft) : startC.padLeft;
+        const baseTPadLeft = hasLeftDock ? (dock + threadMetrics(availCanvas, colW, gutter, tPadMin).padLeft) : startT.padLeft;
+        const baseCPadLeft = hasLeftDock ? (dock + composerMetrics(availCanvas, colW, cPadMin).padLeft) : startC.padLeft;
         chatFrom = startVisThreadX - (toSideW + baseTPadLeft);
         chatTo = (dock + targetT.padLeft) - baseTPadLeft;
         compFrom = startVisCompX - (toSideW + baseCPadLeft);
@@ -994,9 +1021,9 @@
       const startDock = (startOffset && typeof startOffset === "object" && typeof startOffset.dock === "number") ? startOffset.dock : 0;
       const startMainW = Math.max(320, fromCanvas - fromW);
       const startAvailW = Math.max(240, startMainW - startDock);
-      const startT = threadMetrics(startAvailW, colW, gutter);
+      const startT = threadMetrics(startAvailW, colW, gutter, startDock > 0 ? NOTES_GUTTER_MIN : 20);
       const targetT = threadMetrics(canvas, colW, gutter);
-      const startC = composerMetrics(startAvailW, colW);
+      const startC = composerMetrics(startAvailW, colW, startDock > 0 ? 16 : 12);
       const targetC = composerMetrics(canvas, colW);
       const sideDelta = fromSideW - toSideW;
       let effStartT, effStartC, effStartCompCenter;
@@ -3470,14 +3497,21 @@
       return;
     }
 
-    const prevDock = hadLeftDockedNotes ? NOTES_DOCK_FOOTPRINT : 0;
-    const nextDock = nextLeftNotesDocked ? NOTES_DOCK_FOOTPRINT : 0;
     const sideFromMainW = Math.max(320, layoutW - (want ? sideW : SIDE_RAIL_W) - fromDrawerW);
     const sideToMainW = Math.max(320, layoutW - (want ? SIDE_RAIL_W : sideW) - toDrawerW);
+    const prevDock = hadLeftDockedNotes ? leftNotesDockFootprint(sideFromMainW, colW) : 0;
+    const nextDock = nextLeftNotesDocked ? leftNotesDockFootprint(sideToMainW, colW) : 0;
     const sideFromAvailW = Math.max(240, sideFromMainW - prevDock);
     const sideToAvailW = Math.max(240, sideToMainW - nextDock);
+    const fromTPadMin = hadLeftDockedNotes ? NOTES_GUTTER_MIN : 20;
+    const toTPadMin = nextLeftNotesDocked ? NOTES_GUTTER_MIN : 20;
+    const fromCPadMin = hadLeftDockedNotes ? 16 : 12;
+    const toCPadMin = nextLeftNotesDocked ? 16 : 12;
     const sideColChanges = view === "collie" && !!sc && (
-      Math.abs(threadMetrics(sideFromAvailW, colW, gutter).effColW - threadMetrics(sideToAvailW, colW, gutter).effColW) >= 0.5
+      Math.abs(
+        threadMetrics(sideFromAvailW, colW, gutter, fromTPadMin).effColW -
+        threadMetrics(sideToAvailW, colW, gutter, toTPadMin).effColW
+      ) >= 0.5
     );
     if (sideColChanges) parkOffscreenSuperRows(sc);
     const stageCollieClose = want && view === "collie" && !!sc?.style && !nextLeftNotesDocked;
@@ -3519,10 +3553,10 @@
     if (want) {
       sideFrom = 0;
       sideTo = -deltaW;
-      const fromM = threadMetrics(sideFromAvailW, colW, gutter);
-      const toM = threadMetrics(sideToAvailW, colW, gutter);
-      const fromC = composerMetrics(sideFromAvailW, colW);
-      const toC = composerMetrics(sideToAvailW, colW);
+      const fromM = threadMetrics(sideFromAvailW, colW, gutter, fromTPadMin);
+      const toM = threadMetrics(sideToAvailW, colW, gutter, toTPadMin);
+      const fromC = composerMetrics(sideFromAvailW, colW, fromCPadMin);
+      const toC = composerMetrics(sideToAvailW, colW, toCPadMin);
       if (stageCollieClose) {
         chatFrom = 0;
         chatTo = (SIDE_RAIL_W + toM.padLeft + nextNotesShift) - (sideW + fromM.padLeft + prevNotesShift);

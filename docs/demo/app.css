@@ -18829,6 +18829,8 @@ html.is-idle .np-skel-bar { animation: none; }
 @media (min-width: 1280px) and (hover: hover) and (pointer: fine) {
   #v-collie {
     --np-ease: cubic-bezier(.22, 1, .36, 1);
+    --notes-gutter-min: calc(56px / 3);
+    --notes-gutter-max: 64px;
     --notes-left: 16px;
     --notes-dock-w: calc(var(--notes-w) + var(--notes-left));
     --notes-chat-col: var(--col);
@@ -18899,7 +18901,14 @@ html.is-idle .np-skel-bar { animation: none; }
   #v-collie.has-notes:not(.is-collie-gliding) .composer {
     transform: translateX(var(--notes-shift));
   }
-  /* When a right drawer opens on wide desktop, Notebook shifts to the left slot (beside 54px rail) for 3-column coexistence */
+  /* When a right drawer opens on wide desktop, Notebook shifts to the left slot with 3-gutter equal breathing (A = B = C) */
+  #v-collie.notes-left {
+    --notes-left: clamp(
+      var(--notes-gutter-min),
+      calc((100% - var(--notes-stage-pr, 0px) - var(--notes-w) - var(--col)) / 3),
+      var(--notes-gutter-max)
+    );
+  }
   #v-collie.notes-left .notepane {
     left: var(--notes-left, 16px);
     right: auto;
@@ -18908,16 +18917,16 @@ html.is-idle .np-skel-bar { animation: none; }
   #v-collie.notes-left .notepane.is-hidden {
     transform: translate3d(-10px, 0, 0) scale(.988);
   }
-  .app.has-drawer #v-collie.has-notes.notes-left :is(#super-thread, #super-working) {
-    padding-left: calc(var(--notes-dock-w) + max(20px, (100% - var(--notes-dock-w) - var(--notes-chat-col)) / 2));
-    padding-right: max(20px, calc((100% - var(--notes-dock-w) - var(--notes-chat-col)) / 2));
+  .app #v-collie.has-notes.notes-left :is(#super-thread, #super-working) {
+    padding-left: calc(var(--notes-dock-w) + max(var(--notes-gutter-min), (100% - var(--notes-dock-w) - var(--notes-chat-col)) / 2));
+    padding-right: max(var(--notes-gutter-min), calc((100% - var(--notes-dock-w) - var(--notes-chat-col)) / 2));
   }
-  .app.has-drawer #v-collie.has-notes.notes-left #super-composer {
+  .app #v-collie.has-notes.notes-left #super-composer {
     padding-left: calc(var(--notes-dock-w) + max(16px, (100% - var(--notes-dock-w) - var(--notes-chat-comp)) / 2));
     padding-right: max(16px, calc((100% - var(--notes-dock-w) - var(--notes-chat-comp)) / 2));
   }
-  .app.has-drawer #v-collie.has-notes.notes-left #super-composer > .super-jump { left: calc(var(--notes-dock-w) + (100% - var(--notes-dock-w)) / 2); }
-  .app.has-drawer #v-collie.has-notes.notes-left :is(.thread, .working-row, .composer) { transform: none; }
+  .app #v-collie.has-notes.notes-left #super-composer > .super-jump { left: calc(var(--notes-dock-w) + (100% - var(--notes-dock-w)) / 2); }
+  .app #v-collie.has-notes.notes-left :is(.thread, .working-row, .composer) { transform: none; }
   /* Soft bottom edge transition & breathing space on wide floating card when more rows lie below;
      clears smoothly at scroll bottom so the last item stays sharp without hard half-line clipping. */
   .notepane > .np-inner {
@@ -18980,6 +18989,7 @@ html.is-idle .np-skel-bar { animation: none; }
     animation: np-slot-exit-right 95ms var(--np-ease-close) forwards;
   }
   #v-collie:not(.no-notes-anim) .notepane.is-slot-exit-left {
+    --notes-left: 16px;
     left: calc(var(--notes-left, 16px) + var(--np-exit-dx, 0px));
     right: auto;
     transform-origin: left top;

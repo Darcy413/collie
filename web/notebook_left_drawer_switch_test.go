@@ -41,17 +41,24 @@ func TestWebNotebookLeftDrawerSwitchContracts(t *testing.T) {
 	demoHTML := string(demoHTMLBytes)
 	demoCSS := string(demoCSSBytes)
 
-	// 0. KISS architecture contracts: no legacy 600px remaining-width gate, shared topic-row visual helper present
-	for _, removed := range []string{"computeNotesMainRemainW", "canCoexistNotesWithDrawer", "computeLeftNotesExitDx", "--notes-stage-pr", "resizeNotesEl"} {
+	// 0. KISS architecture contracts: no legacy 600px remaining-width gate, 3-gutter equal-breathing helpers + shared topic-row visual helper present
+	for _, removed := range []string{"computeNotesMainRemainW", "canCoexistNotesWithDrawer", "const NOTES_DOCK_FOOTPRINT = 272;"} {
 		if strings.Contains(appJS, removed) {
-			t.Fatalf("web/app.js must not retain removed helper/compensation %q", removed)
+			t.Fatalf("web/app.js must not retain removed helper/constant %q", removed)
 		}
 	}
-	if !strings.Contains(appJS, "const NOTES_DOCK_FOOTPRINT = 272;") {
-		t.Fatalf("web/app.js must set NOTES_DOCK_FOOTPRINT = 272 (256px card + 16px rail gap)")
-	}
-	if !strings.Contains(appJS, "function notebookTopicRowVisual(") {
-		t.Fatalf("web/app.js must expose shared notebookTopicRowVisual helper")
+	for _, required := range []string{
+		"const NOTES_CARD_W = 256;",
+		"const NOTES_GUTTER_MIN = 56 / 3;",
+		"const NOTES_GUTTER_MAX = 64;",
+		"function computeLeftNotesGutter(",
+		"function leftNotesDockFootprint(",
+		"function computeLeftNotesExitDx(",
+		"function notebookTopicRowVisual(",
+	} {
+		if !strings.Contains(appJS, required) {
+			t.Fatalf("web/app.js must expose required helper/constant %q", required)
+		}
 	}
 
 	// 1. Static HTML contracts (web/ + docs/demo/)
@@ -94,15 +101,19 @@ func TestWebNotebookLeftDrawerSwitchContracts(t *testing.T) {
 			"right: var(--notes-right, 24px);",
 			"transform-origin: right top;",
 			"translate3d(10px, 0, 0) scale(.988)",
+			"--notes-gutter-min: calc(56px / 3);",
+			"--notes-gutter-max: 64px;",
 			"--notes-left: 16px;",
 			"--notes-dock-w: calc(var(--notes-w) + var(--notes-left));",
 			"--notes-chat-col: var(--col);",
 			"#v-collie.has-drawer-col-cap {",
+			"#v-collie.notes-left {",
+			"calc((100% - var(--notes-stage-pr, 0px) - var(--notes-w) - var(--col)) / 3)",
 			"#v-collie.notes-left .notepane {",
 			"left: var(--notes-left, 16px);",
 			"transform-origin: left top;",
 			"translate3d(-10px, 0, 0) scale(.988)",
-			".app.has-drawer #v-collie.has-notes.notes-left",
+			".app #v-collie.has-notes.notes-left",
 			"@keyframes np-slot-exit-right",
 			"@keyframes np-slot-exit-left",
 			"@keyframes np-slot-enter-left",
@@ -128,7 +139,6 @@ func TestWebNotebookLeftDrawerSwitchContracts(t *testing.T) {
 			".np-th-active-scroll",
 			"#v-collie .d-head-acts > #super-search-btn",
 			"--notes-left-gap",
-			"--notes-stage-pr",
 		} {
 			if strings.Contains(src, forbidden) {
 				t.Fatalf("%s must not retain removed unsolicited rule %q", label, forbidden)
@@ -496,6 +506,10 @@ const hook = [
   "    getSidebarAutoCollapsedByNotes: () => sidebarAutoCollapsedByNotes,",
   "    getActiveThreadRoot: () => activeThreadRoot,",
   "    isLayoutGliding: () => isLayoutGliding(),",
+  "    computeLeftNotesGutter: (w, c) => computeLeftNotesGutter(w, c),",
+  "    leftNotesDockFootprint: (w, c) => leftNotesDockFootprint(w, c),",
+  "    threadMetrics: (m, c, g, p) => threadMetrics(m, c, g, p),",
+  "    NOTES_GUTTER_MIN,",
   "  };",
   "})();",
 ].join("\n");
@@ -752,7 +766,8 @@ for (const vw of [1920, 1440]) {
   N.closeThreadDrawer();
   assert.equal(getEl("v-collie").classList.contains("notes-left"), false, "animated close clears .notes-left synchronously");
   assert.equal(getEl("notes-pane").classList.contains("is-slot-exit-left"), true, "animated close begins smooth exit on left");
-  assert.ok(parseInt(getEl("notes-pane").style.getPropertyValue("--np-exit-dx"), 10) < 0, "animated close anchors exit-left at old viewport X");
+  const closeExitDx = parseInt(getEl("notes-pane").style.getPropertyValue("--np-exit-dx"), 10);
+  assert.ok(closeExitDx < 0 && Math.abs((300 + 16 + closeExitDx) - (54 + N.computeLeftNotesGutter(1920 - 54 - 540, 880))) <= 1, "animated close anchors exit-left at exact 3-gutter viewport X, got dx=" + closeExitDx);
   assert.equal(getEl("app").classList.contains("is-side-opening"), true, "animated close glides left sidebar back open");
   advanceClock(120);
   assert.equal(getEl("notes-pane").classList.contains("is-slot-exit-left"), false);
@@ -799,6 +814,25 @@ for (const vw of [1920, 1440]) {
   assertCleanMotion("reduced-motion close");
   reducedMotionMock = false;
   asyncMotion = false;
+
+  // 2c) 3-gutter equal breathing geometry exact checks (1920+drawer, 1440+drawer, 1280+drawer, 2560+drawer, 1920 no-drawer)
+  {
+    const check3Gutter = (label, stageW, colW, wantA, wantB, wantChat) => {
+      const a = N.computeLeftNotesGutter(stageW, colW);
+      const dock = N.leftNotesDockFootprint(stageW, colW);
+      const m = N.threadMetrics(Math.max(240, stageW - dock), colW, 0, N.NOTES_GUTTER_MIN);
+      assert.ok(Math.abs(a - wantA) < 0.01, label + ": A=" + a + " want " + wantA);
+      assert.ok(Math.abs(m.padLeft - wantB) < 0.01, label + ": B=" + m.padLeft + " want " + wantB);
+      assert.ok(Math.abs(m.effColW - wantChat) < 0.01, label + ": chat=" + m.effColW + " want " + wantChat);
+      const c = stageW - (dock + m.padLeft + m.effColW);
+      assert.ok(Math.abs(c - wantB) < 0.01, label + ": C=" + c + " want " + wantB);
+    };
+    check3Gutter("1920+drawer", 1920 - 54 - 540, 880, 190 / 3, 190 / 3, 880);
+    check3Gutter("1440+drawer", 1440 - 54 - 490, 780, 56 / 3, 56 / 3, 584);
+    check3Gutter("1280+drawer", 1280 - 54 - 440, 780, 56 / 3, 56 / 3, 474);
+    check3Gutter("2560+drawer", 2560 - 54 - 540, 880, 64, 383, 880);
+    check3Gutter("1920+no-drawer-left", 1920 - 54, 880, 64, 333, 880);
+  }
 
   // Restore main ctx drawer e20 for dropdown tests below
   N.setDrawerLeftSlot("sidebar");
@@ -994,10 +1028,10 @@ console.log("ALL_NOTEBOOK_LEFT_DRAWER_SWITCH_CONTRACTS_OK");
 	}
 }
 
-// TestWebNotesLeftDockAndScrollAnchorZeroJump verifies both #t82089 fixes:
-//  1. Left-docked Notebook stays pinned 16px beside the 54px rail with
-//     NOTES_DOCK_FOOTPRINT=272 and zero computeLeftNotesExitDx/--notes-stage-pr
-//     compensation in both web/ and docs/demo/.
+// TestWebNotesLeftDockAndScrollAnchorZeroJump verifies both #t82089 & #t82271 invariants:
+//  1. Left-docked Notebook uses the 3-gutter equal-breathing formula
+//     (A = B = C = clamp(56px/3, (stageW - 256 - colW)/3, 64px)) consistently
+//     across web/ and docs/demo/.
 //  2. Opening or closing Notebook while a right drawer is open (via
 //     syncNotebookVisibility or manual/auto setSideCollapsed, both animated
 //     frame-0/settled and immediate=true) keeps the main-chat reading anchor
@@ -1019,13 +1053,19 @@ func TestWebNotesLeftDockAndScrollAnchorZeroJump(t *testing.T) {
 		t.Fatalf("read docs/demo/app.js: %v", err)
 	}
 	demoJS := string(demoJSBytes)
-	if !strings.Contains(demoJS, "const NOTES_DOCK_FOOTPRINT = 272;") {
-		t.Fatalf("docs/demo/app.js must sync NOTES_DOCK_FOOTPRINT = 272")
-	}
-	for _, removed := range []string{"computeLeftNotesExitDx", "--notes-stage-pr", "resizeNotesEl"} {
-		if strings.Contains(demoJS, removed) {
-			t.Fatalf("docs/demo/app.js must not retain removed symbol %q", removed)
+	for _, required := range []string{
+		"const NOTES_GUTTER_MIN = 56 / 3;",
+		"const NOTES_GUTTER_MAX = 64;",
+		"function computeLeftNotesGutter(",
+		"function leftNotesDockFootprint(",
+		"function computeLeftNotesExitDx(",
+	} {
+		if !strings.Contains(demoJS, required) {
+			t.Fatalf("docs/demo/app.js must sync %q", required)
 		}
+	}
+	if strings.Contains(demoJS, "const NOTES_DOCK_FOOTPRINT = 272;") {
+		t.Fatalf("docs/demo/app.js must not retain static NOTES_DOCK_FOOTPRINT = 272")
 	}
 
 	script := `
@@ -1157,8 +1197,9 @@ tdBody.appendChild(getEl("td-list"));
 tdDrawer.appendChild(tdBody);
 
 // Realistic 1440x900 dynamic column width & line-wrap height model:
-// mainStage = 1440 - sideW - drawerW; dock = (has-drawer && has-notes && notes-left) ? 272 : 0;
-// effColW = min(780, mainStage - dock - 40). Narrower column wraps text taller -> scrollHeight grows.
+// mainStage = 1440 - sideW - drawerW;
+// leftNotes uses 3-gutter equal breathing: A = B = C = 56/3 (~18.67px), dock = 256 + 56/3,
+// effColW = min(780, mainStage - dock - 2 * (56/3)) = min(780, mainStage - 312) = 584px.
 const ROW_COUNT = 34;
 const ROW_GAP = 28;
 const TOP_PAD = 32;
@@ -1170,8 +1211,12 @@ function currentStageW() {
 }
 function currentEffColW() {
   const stageW = currentStageW();
-  const leftDock = (appEl.classList.contains("has-drawer") && colEl.classList.contains("has-notes") && colEl.classList.contains("notes-left")) ? 272 : 0;
-  return Math.min(780, Math.max(240, stageW - leftDock - 40));
+  const hasLeftNotes = appEl.classList.contains("has-drawer") && colEl.classList.contains("has-notes") && colEl.classList.contains("notes-left");
+  if (hasLeftNotes) {
+    const g = Math.max(56 / 3, Math.min(64, (stageW - 256 - 780) / 3));
+    return Math.round(Math.min(780, Math.max(240, stageW - (256 + g) - 2 * (56 / 3))));
+  }
+  return Math.min(780, Math.max(240, stageW - 40));
 }
 function rowHeight(row) {
   if (row.classList.contains("is-layout-parked")) {
