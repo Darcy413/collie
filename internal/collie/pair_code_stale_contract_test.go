@@ -27,8 +27,11 @@ func TestWebPairCodeStaleContracts(t *testing.T) {
   const vm = require("vm");
   const assert = require("assert");
 
-  const appSrc = require("./scripts/web-bundle.cjs").readWebAppJS();
-  const cssSrc = require("./scripts/web-bundle.cjs").readWebAppCSS();
+  const webBundle = require("./scripts/web-bundle.cjs");
+  const appSrc = webBundle.readWebAppJS();
+  const panelsSrc = webBundle.readWebAppPanelsJS();
+  const allAppSrc = appSrc + "\n" + panelsSrc;
+  const cssSrc = webBundle.readWebAppCSS();
   const i18nSrc = fs.readFileSync("web/i18n.js", "utf8");
   const hubGo = fs.readFileSync("internal/collie/hub.go", "utf8");
   const uiGo = fs.readFileSync("internal/collie/local_ui.go", "utf8");
@@ -63,20 +66,20 @@ func TestWebPairCodeStaleContracts(t *testing.T) {
     'await rotatePairKind(kind);',
     'M20 12a8 8 0 1 1-2.34-5.66M20 4v4h-4',
   ]) {
-    assert.ok(appSrc.includes(s), "app.js missing pair-stale contract: " + s);
+    assert.ok(panelsSrc.includes(s), "app-panels.js missing pair-stale contract: " + s);
   }
   // Exactly two regen buttons (one per card) and exactly two refresh icons.
-  assert.equal((appSrc.match(/data-pair-regen="/g) || []).length, 2,
+  assert.equal((panelsSrc.match(/data-pair-regen="/g) || []).length, 2,
     "must render one data-pair-regen hook per pair card");
-  assert.equal((appSrc.match(/M20 12a8 8 0 1 1-2\.34-5\.66M20 4v4h-4/g) || []).length, 2,
+  assert.equal((panelsSrc.match(/M20 12a8 8 0 1 1-2\.34-5\.66M20 4v4h-4/g) || []).length, 2,
     "both regen buttons must carry the refresh icon");
   // The 5s poll already calls loadDevices(); reconciliation lives inside it,
   // so no second timer / interval is introduced.
-  assert.ok(appSrc.includes("devTimer = setInterval(() => loadDevices(), 5000);"),
+  assert.ok(panelsSrc.includes("devTimer = setInterval(() => loadDevices(), 5000);"),
     "devices poll interval must remain the single loadDevices tick");
   // The reconciliation must never throw into the render path: failures keep
   // the current code and the existing client-side expiry rotation.
-  assert.match(appSrc, /async function reconcilePairKind\(kind\) \{[\s\S]*?catch \{\s*return cur;\s*\} finally \{[\s\S]*?pairRecon\[kind\] = null;/,
+  assert.match(panelsSrc, /async function reconcilePairKind\(kind\) \{[\s\S]*?catch \{\s*return cur;\s*\} finally \{[\s\S]*?pairRecon\[kind\] = null;/,
     "reconcile must swallow status errors and clear its in-flight dedupe");
 
   // ─── B. app.css contracts: inline flash + empty-state hiding ─────────────
@@ -123,8 +126,8 @@ func TestWebPairCodeStaleContracts(t *testing.T) {
   assert.equal(I.D.en["dev.pairRegenDone"], "A new pairing code is ready");
   assert.ok(I.D.en["dev.pairAutoUsed"].indexOf("already used") >= 0, "en used copy must say already used");
   assert.ok(I.D.en["dev.pairAutoExpired"].indexOf("expired") >= 0, "en expired copy must say expired");
-  // Every dev.pair* key referenced from app.js stays parity-complete.
-  const pairKeys = new Set([...appSrc.matchAll(/["'](dev\.pair[A-Za-z0-9_]+)["']/g)].map((m) => m[1]));
+  // Every dev.pair* key referenced from app.js + app-panels.js stays parity-complete.
+  const pairKeys = new Set([...allAppSrc.matchAll(/["'](dev\.pair[A-Za-z0-9_]+)["']/g)].map((m) => m[1]));
   assert.ok(pairKeys.size >= 13, "expected >=13 dev.pair keys, got " + pairKeys.size);
   for (const k of pairKeys) {
     assert.ok(Object.prototype.hasOwnProperty.call(I.D.zh, k), "missing zh key " + k);
@@ -339,8 +342,17 @@ func TestWebPairCodeStaleContracts(t *testing.T) {
     const marker = "  boot();\n})();";
     assert.ok(appSrc.indexOf(marker) >= 0, "expected boot() tail marker");
     const instrumented = appSrc.replace(marker,
-      "  globalThis.__test = { setView: (v) => { view = v; }, loadDevices, newCode, rotatePairKind, reconcilePairKind, pairFlash };\n})();");
+      "  globalThis.__test = { setView: (v) => { view = v; }, loadDevices, newCode, reconcilePairKind, mountAppPanelsIfRegistered };\n})();");
     vm.runInNewContext(instrumented, ctx, { filename: "web/app.js" });
+    vm.runInNewContext(
+      panelsSrc.replace(
+        "  return __panelsExport;\n};",
+        "  Object.assign(globalThis.__test, { rotatePairKind, reconcilePairKind, pairFlash });\n  return __panelsExport;\n};"
+      ),
+      ctx,
+      { filename: "web/app-panels.js" }
+    );
+    ctx.__test.mountAppPanelsIfRegistered();
     return { T: ctx.__test, getEl, fetchLog };
   }
 

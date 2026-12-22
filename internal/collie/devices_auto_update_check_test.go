@@ -19,16 +19,19 @@ func TestDevicesAutoUpdateCheckContracts(t *testing.T) {
   const vm = require("vm");
   const assert = require("assert");
 
-  const appSrc = require("./scripts/web-bundle.cjs").readWebAppJS();
-  const cssSrc = require("./scripts/web-bundle.cjs").readWebAppCSS();
+  const webBundle = require("./scripts/web-bundle.cjs");
+  const appSrc = webBundle.readWebAppJS();
+  const panelsSrc = webBundle.readWebAppPanelsJS();
+  const cssSrc = webBundle.readWebAppCSS();
   const demoAppSrc = fs.readFileSync("docs/demo/app.js", "utf8");
+  const demoPanelsSrc = fs.readFileSync("docs/demo/app-panels.js", "utf8");
   const demoCssSrc = fs.readFileSync("docs/demo/app.css", "utf8");
   const i18nSrc = fs.readFileSync("web/i18n.js", "utf8");
   const demoI18nSrc = fs.readFileSync("docs/demo/i18n.js", "utf8");
 
   // ─── A. Static contracts across web/ and docs/demo/ ─────────────────────
   assert.equal(i18nSrc, demoI18nSrc, "docs/demo/i18n.js must stay in sync with web/i18n.js");
-  for (const [label, src] of [["web/app.js", appSrc], ["docs/demo/app.js", demoAppSrc]]) {
+  for (const [label, src] of [["web/app-panels.js", panelsSrc], ["docs/demo/app-panels.js", demoPanelsSrc]]) {
     for (const token of [
       "const DEV_VER_FORCE_COOLDOWN_MS = 6000;",
       "function hubVerTag(have, latest, cmd)",
@@ -41,6 +44,8 @@ func TestDevicesAutoUpdateCheckContracts(t *testing.T) {
     ]) {
       assert.equal(src.includes(token), true, label + " missing token: " + token);
     }
+  }
+  for (const [label, src] of [["web/app.js+app-panels.js", appSrc + "\n" + panelsSrc], ["docs/demo/app.js+app-panels.js", demoAppSrc + "\n" + demoPanelsSrc]]) {
     assert.equal(src.includes("btn-check-updates"), false, label + " must not introduce a standalone check-updates button");
   }
 
@@ -413,9 +418,18 @@ func TestDevicesAutoUpdateCheckContracts(t *testing.T) {
     assert.equal(appSrc.includes(marker), true, "expected boot() tail marker");
     const instrumented = appSrc
       .replace("function toast(", "function toast(msg, kind) { globalThis.__toasts.push({ msg, kind }); return _origToast(msg, kind); }\n  function _origToast(")
-      .replace(marker, "  globalThis.__test = { setView: (v) => { view = v; }, openDevices, loadDevices, triggerDeviceVersionCheck, devVerCheck, getVersionInfo: () => versionInfo };\n})();");
+      .replace(marker, "  globalThis.__test = { setView: (v) => { view = v; }, openDevices, loadDevices, mountAppPanelsIfRegistered, getVersionInfo: () => versionInfo };\n})();");
     ctx.__toasts = toasts;
     vm.runInNewContext(instrumented, ctx, { filename: "web/app.js" });
+    vm.runInNewContext(
+      panelsSrc.replace(
+        "  return __panelsExport;\n};",
+        "  Object.assign(globalThis.__test, { triggerDeviceVersionCheck, devVerCheck });\n  return __panelsExport;\n};"
+      ),
+      ctx,
+      { filename: "web/app-panels.js" }
+    );
+    ctx.__test.mountAppPanelsIfRegistered();
 
     return {
       T: ctx.__test,

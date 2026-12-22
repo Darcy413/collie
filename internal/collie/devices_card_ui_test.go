@@ -26,9 +26,12 @@ func TestDevicesComputersCardUIContracts(t *testing.T) {
   const vm = require("vm");
   const assert = require("assert");
 
-  const appSrc = require("./scripts/web-bundle.cjs").readWebAppJS();
-  const cssSrc = require("./scripts/web-bundle.cjs").readWebAppCSS();
+  const webBundle = require("./scripts/web-bundle.cjs");
+  const appSrc = webBundle.readWebAppJS();
+  const panelsSrc = webBundle.readWebAppPanelsJS();
+  const cssSrc = webBundle.readWebAppCSS();
   const demoAppSrc = fs.readFileSync("docs/demo/app.js", "utf8");
+  const demoPanelsSrc = fs.readFileSync("docs/demo/app-panels.js", "utf8");
   const demoCssSrc = fs.readFileSync("docs/demo/app.css", "utf8");
   const i18nSrc = fs.readFileSync("web/i18n.js", "utf8");
   const demoI18nSrc = fs.readFileSync("docs/demo/i18n.js", "utf8");
@@ -69,7 +72,7 @@ func TestDevicesComputersCardUIContracts(t *testing.T) {
     assert.equal(latestBlk.includes("--ok"), false, label + " .ver-recheck.is-latest .ver-state must not use green --ok");
   }
 
-  for (const [label, src] of [["web/app.js", appSrc], ["docs/demo/app.js", demoAppSrc]]) {
+  for (const [label, src] of [["web/app-panels.js", panelsSrc], ["docs/demo/app-panels.js", demoPanelsSrc]]) {
     for (const token of [
       'class="card dev-computers-card"',
       'class="rows dev-comp-list" role="list"',
@@ -263,9 +266,18 @@ func TestDevicesComputersCardUIContracts(t *testing.T) {
   const marker = "  boot();\n})();";
   const instrumented = appSrc.replace(
     marker,
-    "  globalThis.__test = { setView: (v) => { view = v; }, loadDevices, devHomeDisplay, layoutDevAgentsRow, layoutDevMetaRow, toggleDevAgents, devAgentsExpanded };\n})();"
+    "  globalThis.__test = { setView: (v) => { view = v; }, loadDevices, mountAppPanelsIfRegistered };\n})();"
   );
   vm.runInNewContext(instrumented, ctx, { filename: "web/app.js" });
+  vm.runInNewContext(
+    panelsSrc.replace(
+      "  return __panelsExport;\n};",
+      "  Object.assign(globalThis.__test, { devHomeDisplay, layoutDevAgentsRow, layoutDevMetaRow, toggleDevAgents, devAgentsExpanded });\n  return __panelsExport;\n};"
+    ),
+    ctx,
+    { filename: "web/app-panels.js" }
+  );
+  ctx.__test.mountAppPanelsIfRegistered();
 
   // ── C. devHomeDisplay unit checks (default ~ / empty hidden, non-default kept) ──
   const { devHomeDisplay, layoutDevAgentsRow, layoutDevMetaRow, toggleDevAgents } = ctx.__test;
@@ -502,9 +514,12 @@ func TestDevicesOtherHubsCardUIContracts(t *testing.T) {
   const vm = require("vm");
   const assert = require("assert");
 
-  const appSrc = require("./scripts/web-bundle.cjs").readWebAppJS();
-  const cssSrc = require("./scripts/web-bundle.cjs").readWebAppCSS();
+  const webBundle = require("./scripts/web-bundle.cjs");
+  const appSrc = webBundle.readWebAppJS();
+  const panelsSrc = webBundle.readWebAppPanelsJS();
+  const cssSrc = webBundle.readWebAppCSS();
   const demoAppSrc = fs.readFileSync("docs/demo/app.js", "utf8");
+  const demoPanelsSrc = fs.readFileSync("docs/demo/app-panels.js", "utf8");
   const demoCssSrc = fs.readFileSync("docs/demo/app.css", "utf8");
   const i18nSrc = fs.readFileSync("web/i18n.js", "utf8");
   const demoI18nSrc = fs.readFileSync("docs/demo/i18n.js", "utf8");
@@ -545,7 +560,7 @@ func TestDevicesOtherHubsCardUIContracts(t *testing.T) {
     assert.equal(subBlk.includes("var(--accent)"), false, label + " .dev-hub-submit must stay restrained instead of solid --accent black fill");
   }
 
-  for (const [label, src] of [["web/app.js", appSrc], ["docs/demo/app.js", demoAppSrc]]) {
+  for (const [label, src] of [["web/app-panels.js", panelsSrc], ["docs/demo/app-panels.js", demoPanelsSrc]]) {
     for (const token of [
       'class="card dev-hubs-card"',
       "data-hub-add-toggle",
@@ -557,6 +572,8 @@ func TestDevicesOtherHubsCardUIContracts(t *testing.T) {
     ]) {
       assert.equal(src.includes(token), true, label + " missing markup/logic token: " + token);
     }
+  }
+  for (const [label, src] of [["web/app.js+app-panels.js", appSrc + "\n" + panelsSrc], ["docs/demo/app.js+app-panels.js", demoAppSrc + "\n" + demoPanelsSrc]]) {
     assert.equal(src.includes("dev.addHubVerHint"), false, label + " must not reference removed persistent dev.addHubVerHint");
   }
 
@@ -784,10 +801,19 @@ func TestDevicesOtherHubsCardUIContracts(t *testing.T) {
   const instrumented = appSrc.replace(
     marker,
     toastHook +
-    "  globalThis.__test = { setView: (v) => { view = v; }, getHubAddOpen: () => devHubAddOpen, setHubs: (list) => { hubs = list; }, setRemoteOnline: (k, online) => { remote.set(k, { online }); }, loadDevices, openDevices, setHubAddOpen };\n})();"
+    "  globalThis.__test = { setView: (v) => { view = v; }, getHubAddOpen: () => devHubAddOpen, setHubs: (list) => { hubs = list; }, setRemoteOnline: (k, online) => { remote.set(k, { online }); }, loadDevices, openDevices, mountAppPanelsIfRegistered };\n})();"
   );
   ctx.__toasts = toasts;
   vm.runInNewContext(instrumented, ctx, { filename: "web/app.js" });
+  vm.runInNewContext(
+    panelsSrc.replace(
+      "  return __panelsExport;\n};",
+      "  Object.assign(globalThis.__test, { setHubAddOpen });\n  return __panelsExport;\n};"
+    ),
+    ctx,
+    { filename: "web/app-panels.js" }
+  );
+  ctx.__test.mountAppPanelsIfRegistered();
 
   function extractOtherHubsCard(html) {
     const start = html.indexOf('<div class="card dev-hubs-card">');

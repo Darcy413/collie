@@ -16,9 +16,12 @@ func TestQueuedUpdateAndAutoUpdateUIContracts(t *testing.T) {
   const vm = require("vm");
   const assert = require("assert");
 
-  const appSrc = require("./scripts/web-bundle.cjs").readWebAppJS();
-  const cssSrc = require("./scripts/web-bundle.cjs").readWebAppCSS();
+  const webBundle = require("./scripts/web-bundle.cjs");
+  const appSrc = webBundle.readWebAppJS();
+  const panelsSrc = webBundle.readWebAppPanelsJS();
+  const cssSrc = webBundle.readWebAppCSS();
   const demoAppSrc = fs.readFileSync("docs/demo/app.js", "utf8");
+  const demoPanelsSrc = fs.readFileSync("docs/demo/app-panels.js", "utf8");
   const demoCssSrc = fs.readFileSync("docs/demo/app.css", "utf8");
   const i18nSrc = fs.readFileSync("web/i18n.js", "utf8");
   const demoI18nSrc = fs.readFileSync("docs/demo/i18n.js", "utf8");
@@ -26,7 +29,7 @@ func TestQueuedUpdateAndAutoUpdateUIContracts(t *testing.T) {
   assert.equal(i18nSrc, demoI18nSrc, "docs/demo/i18n.js must stay byte-identical to web/i18n.js");
 
   // ─── A. Static JS & CSS contracts across web/ and docs/demo/ ──────────────
-  for (const [label, src] of [["web/app.js", appSrc], ["docs/demo/app.js", demoAppSrc]]) {
+  for (const [label, src] of [["web/app.js+app-panels.js", appSrc + "\n" + panelsSrc], ["docs/demo/app.js+app-panels.js", demoAppSrc + "\n" + demoPanelsSrc]]) {
     for (const token of [
       "function syncPendingUpdateFromServer(",
       "async function cancelQueuedUpdate()",
@@ -264,9 +267,18 @@ func TestQueuedUpdateAndAutoUpdateUIContracts(t *testing.T) {
     const marker = "  boot();\n})();";
     const instrumented = appSrc.replace(
       marker,
-      "  globalThis.__test = { setView: (v) => { view = v; }, setChpOpen: (o) => { chpOpen = o; }, connect, updateFlow, loadDevices, checkUpdates, runUpdateAll, cancelQueuedUpdate, toggleAutoUpdate, syncPendingUpdateFromServer, renderCollieHeadPop, userQueuedStateLabel };\n})();"
+      "  globalThis.__test = { setView: (v) => { view = v; }, setChpOpen: (o) => { chpOpen = o; }, connect, updateFlow, loadDevices, checkUpdates, runUpdateAll, cancelQueuedUpdate, syncPendingUpdateFromServer, renderCollieHeadPop, userQueuedStateLabel, mountAppPanelsIfRegistered };\n})();"
     );
     vm.runInNewContext(instrumented, ctx, { filename: "web/app.js" });
+    vm.runInNewContext(
+      panelsSrc.replace(
+        "  return __panelsExport;\n};",
+        "  Object.assign(globalThis.__test, { toggleAutoUpdate });\n  return __panelsExport;\n};"
+      ),
+      ctx,
+      { filename: "web/app-panels.js" }
+    );
+    ctx.__test.mountAppPanelsIfRegistered();
     return {
       ctx, getEl, getReloaded: () => reloaded, getEventSource: () => eventSource, toasts,
       setDialogOpen: (open) => { dialogOpen = open; },

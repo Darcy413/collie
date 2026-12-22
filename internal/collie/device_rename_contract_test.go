@@ -136,10 +136,13 @@ const vm = require("vm");
 const assert = require("assert");
 process.on("unhandledRejection", () => {});
 
-const appSrc = require("./scripts/web-bundle.cjs").readWebAppJS();
-const cssSrc = require("./scripts/web-bundle.cjs").readWebAppCSS();
+const webBundle = require("./scripts/web-bundle.cjs");
+const appSrc = webBundle.readWebAppJS();
+const panelsSrc = webBundle.readWebAppPanelsJS();
+const cssSrc = webBundle.readWebAppCSS();
 const i18nSrc = fs.readFileSync("web/i18n.js", "utf8");
 const demoAppSrc = fs.readFileSync("docs/demo/app.js", "utf8");
+const demoPanelsSrc = fs.readFileSync("docs/demo/app-panels.js", "utf8");
 const demoCssSrc = fs.readFileSync("docs/demo/app.css", "utf8");
 const demoI18nSrc = fs.readFileSync("docs/demo/i18n.js", "utf8");
 const demoJsSrc = fs.readFileSync("docs/demo/demo.js", "utf8");
@@ -167,7 +170,7 @@ const jsMarkers = [
   "rk.id === b.dataset.delDev",
   "await commitDevRename(devRename.key, true)",
 ];
-for (const [name, src] of [["web/app.js", appSrc], ["docs/demo/app.js", demoAppSrc]]) {
+for (const [name, src] of [["web/app.js+app-panels.js", appSrc + "\n" + panelsSrc], ["docs/demo/app.js+app-panels.js", demoAppSrc + "\n" + demoPanelsSrc]]) {
   for (const marker of jsMarkers) {
     assert.ok(src.includes(marker), name + " missing JS marker: " + marker);
   }
@@ -414,10 +417,19 @@ ctx.globalThis = ctx;
 const marker = "  boot();\n})();";
 const instrumented = appSrc.replace(
   marker,
-  "  globalThis.__devRenameTest = { startDevRename, commitDevRename, cancelDevRename, devNameCellHTML, machineDisplay, machineName, setView: (v) => { view = v; }, getRename: () => devRename };\n})();"
+  "  globalThis.__devRenameTest = { machineDisplay, machineName, mountAppPanelsIfRegistered, setView: (v) => { view = v; }, getRename: () => devRename };\n})();"
 );
 vm.runInNewContext(instrumented, ctx, { filename: "web/app.js" });
+vm.runInNewContext(
+  panelsSrc.replace(
+    "  return __panelsExport;\n};",
+    "  Object.assign(globalThis.__devRenameTest, { startDevRename, commitDevRename, cancelDevRename, devNameCellHTML });\n  return __panelsExport;\n};"
+  ),
+  ctx,
+  { filename: "web/app-panels.js" }
+);
 const T = ctx.__devRenameTest;
+T.mountAppPanelsIfRegistered();
 assert.ok(T, "app must export the device-rename test hooks");
 T.setView("devices");
 

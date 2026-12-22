@@ -80,6 +80,7 @@ var AppPanelsJSFiles = []string{
 	"js/09-memory.js",
 	"js/10-inbox-timers-settings.js",
 	"js/11p-prefs-panel.js",
+	"js/11p-devices-panel.js",
 	"js/10p-panels-export.js",
 }
 

@@ -139,12 +139,11 @@ func TestQuickHubSwitcherContractsAndRuntime(t *testing.T) {
 
 	// Anti-TDZ & slim hygiene: hoisted functions present, removed stale cache/comment absent.
 	appJSStr := string(AppJS())
+	panelsJSStr := string(AppPanelsJS())
 	for _, hoisted := range []string{
 		"function parseSafeHubUrl(",
 		"function currentHubDisplayName(",
 		"function formatHubPwaShortName(",
-		"function resolveLocalHubUrlForPeer(",
-		"async function registerLocalHubOnPeer(",
 		"function renderHubSwitcher(",
 		"function openHubSwitchPop(",
 		"function closeHubSwitchPop(",
@@ -155,14 +154,23 @@ func TestQuickHubSwitcherContractsAndRuntime(t *testing.T) {
 			t.Errorf("web/app.js must declare %q as hoisted function to prevent TDZ", hoisted)
 		}
 	}
+	for _, hoisted := range []string{
+		"function resolveLocalHubUrlForPeer(",
+		"async function registerLocalHubOnPeer(",
+	} {
+		if !strings.Contains(panelsJSStr, hoisted) {
+			t.Errorf("web/app-panels.js must declare %q as hoisted function", hoisted)
+		}
+	}
+	allJSStr := appJSStr + "\n" + panelsJSStr
 	for _, forbidden := range []string{
 		"HUB_PAIRED_ORIGINS_KEY",
 		"hubPairedOrigins",
 		"shouldMintHubPairCode",
 		"Plan A: pure frontend",
 	} {
-		if strings.Contains(appJSStr, forbidden) {
-			t.Errorf("web/app.js must not contain removed artifact %q", forbidden)
+		if strings.Contains(allJSStr, forbidden) {
+			t.Errorf("web app bundles must not contain removed artifact %q", forbidden)
 		}
 	}
 
@@ -195,8 +203,12 @@ func TestQuickHubSwitcherContractsAndRuntime(t *testing.T) {
 	// 2. Runtime Node VM behavioral tests against assembled web/app.js.
 	tmpDir := t.TempDir()
 	appJSPath := filepath.Join(tmpDir, "app.js")
+	panelsJSPath := filepath.Join(tmpDir, "app-panels.js")
 	if err := os.WriteFile(appJSPath, AppJS(), 0o600); err != nil {
 		t.Fatalf("write app.js: %v", err)
+	}
+	if err := os.WriteFile(panelsJSPath, AppPanelsJS(), 0o600); err != nil {
+		t.Fatalf("write app-panels.js: %v", err)
 	}
 
 	script := `
@@ -206,6 +218,7 @@ const path = require("node:path");
 const vm = require("node:vm");
 
 const appSrc = fs.readFileSync(process.argv[1], "utf8");
+const panelsSrc = fs.readFileSync(process.argv[2], "utf8");
 const i18nSrc = fs.readFileSync(path.join(process.cwd(), "i18n.js"), "utf8");
 const marker = "  boot();\n})();";
 assert.equal(appSrc.includes(marker), true, "app.js keeps boot marker");
@@ -519,8 +532,8 @@ const hook = [
   '    setLocalMachines: (ms) => { localState = { ...localState, ok: true, machines: ms }; },',
   '    setRemoteOnline: (k, online) => { remote.set(k, { online }); },',
   '    setDevAddr: (a) => { devAddr = a; },',
+  '    mountAppPanelsIfRegistered,',
   '    parseSafeHubUrl, currentHubDisplayName, formatHubPwaShortName,',
-  '    resolveLocalHubUrlForPeer, registerLocalHubOnPeer,',
   '    renderHubSwitcher, openHubSwitchPop, closeHubSwitchPop, isHubSwitchPopOpen,',
   '    switchToHub, handleHubSwitchClick,',
   '  };',
@@ -529,7 +542,16 @@ const hook = [
 
 ctx.__toasts = toasts;
 vm.runInNewContext(appSrc.replace(marker, hook), ctx, { filename: "web/app.js" });
+vm.runInNewContext(
+  panelsSrc.replace(
+    "  return __panelsExport;\n};",
+    "  Object.assign(globalThis.__hubTest, { resolveLocalHubUrlForPeer, registerLocalHubOnPeer });\n  return __panelsExport;\n};"
+  ),
+  ctx,
+  { filename: "web/app-panels.js" }
+);
 const T = ctx.__hubTest;
+T.mountAppPanelsIfRegistered();
 
 (async () => {
   // ── 1. URL safety validation ──────────────────────────────────────────────
@@ -770,7 +792,7 @@ const T = ctx.__hubTest;
   console.log("ALL_QUICK_HUB_SWITCH_TESTS_OK");
 })().catch((err) => { console.error(err); process.exit(1); });
 `
-	out, err := runNodeScript(t, "", script, appJSPath)
+	out, err := runNodeScript(t, "", script, appJSPath, panelsJSPath)
 	if err != nil {
 		t.Fatalf("quick hub switch runtime test failed: %v\n%s", err, string(out))
 	}

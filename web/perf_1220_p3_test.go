@@ -175,6 +175,7 @@ const rootEl = makeEl("html", "HTML");
 const headEl = makeEl("head", "HEAD");
 const bodyEl = makeEl("body", "BODY");
 const prefsBody = getEl("#prefs-body");
+const devicesBody = getEl("#devices-body");
 const collieView = getEl("#v-collie");
 
 const mermaidCards = [];
@@ -241,7 +242,7 @@ const marker = "  boot();\n})();";
 assert.ok(appSrc.includes(marker));
 const hook = [
   "  globalThis.__P3 = {",
-  "    isAppPanelsLoaded, openPrefs, renderPrefs, applyLook, store,",
+  "    isAppPanelsLoaded, openPrefs, renderPrefs, openDevices, applyLook, store,",
   "    setView: (v) => { view = v; },",
   "    setThemeParkHooks: (parkFn, unparkFn) => { _themeSwitchParkFn = parkFn; _themeSwitchUnparkFn = unparkFn; },",
   "    onRichVisualThemeChange, syncHtmlCardsOnShow,",
@@ -261,6 +262,18 @@ function flushOneRAF() {
   // 3a) Cold boot keeps app-panels.js unloaded with zero injected script tags.
   assert.equal(P3.isAppPanelsLoaded(), false, "cold boot must not load app-panels.js");
   assert.equal(injectedScripts.length, 0, "cold boot must not inject lazy panels script");
+
+  // 3a-devices) openDevices() also lazy-loads /app-panels.js?v=perf1220 on demand and shows retry card on offline error.
+  P3.setView("devices");
+  P3.openDevices();
+  assert.equal(injectedScripts.length, 1, "openDevices must inject app-panels.js on demand");
+  assert.equal(injectedScripts[0].src, "/app-panels.js?v=perf1220", "devices lazy load inherits ?v= cache buster");
+  assert.ok(devicesBody.innerHTML.includes("panel-intro"), "devices loading placeholder shown while fetching app-panels.js");
+  injectedScripts[0].dispatch("error");
+  await new Promise((r) => setImmediate(r));
+  assert.equal(P3.isAppPanelsLoaded(), false);
+  assert.ok(devicesBody.innerHTML.includes('data-act="retry-devices-panels"'), "devices offline failure must show retry button");
+  injectedScripts.length = 0;
 
   // 3b) openPrefs() injects /app-panels.js?v=perf1220; offline failure shows retry; retry mounts & renders.
   P3.setView("prefs");
