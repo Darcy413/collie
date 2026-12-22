@@ -137,12 +137,21 @@ func (s *Server) hookKey() string {
 	return hex.EncodeToString(h[:12])
 }
 
-// machineByName accepts a machine id or its display name ("" or "hub" = the
-// hub's own machine).
+const machineAuto = "auto"
+
+func isAutoMachine(v string) bool {
+	return strings.EqualFold(strings.TrimSpace(v), machineAuto)
+}
+
+// machineByName accepts a machine id, its display name ("" or "hub" = the
+// hub's own machine), or "auto" (select the least loaded eligible machine).
 func (s *Server) machineByName(n string) string {
 	n = strings.TrimSpace(n)
 	if n == "" || n == "hub" || n == "local" {
 		return ""
+	}
+	if isAutoMachine(n) {
+		return machineAuto
 	}
 	for _, m := range s.herdr.Machines() {
 		if m.ID == n || strings.EqualFold(m.Name, n) || (strings.TrimSpace(m.Alias) != "" && strings.EqualFold(strings.TrimSpace(m.Alias), n)) {

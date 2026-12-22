@@ -80,7 +80,7 @@ func (s *Server) listDirs(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) resolveDirMachine(raw string) string {
 	raw = strings.TrimSpace(raw)
-	if raw == "" || raw == "hub" || raw == "local" {
+	if raw == "" || raw == "hub" || raw == "local" || isAutoMachine(raw) {
 		return ""
 	}
 	if s.herdr != nil {

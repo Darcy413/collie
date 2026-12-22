@@ -123,7 +123,7 @@ func (s *Server) superSpawn(w http.ResponseWriter, r *http.Request) {
 					"error": "worker " + wk.Name + " failed to start: " + err.Error(),
 					"code":  he.Code,
 				}
-				if cands := parseNameTakenCandidates(he.Message, machine); len(cands) > 0 {
+				if cands := parseNameTakenCandidates(he.Message, wk.Machine); len(cands) > 0 {
 					res["candidates"] = cands
 				}
 				writeJSON(w, 409, res)
@@ -136,11 +136,18 @@ func (s *Server) superSpawn(w http.ResponseWriter, r *http.Request) {
 	case <-time.After(8 * time.Second):
 	}
 	s.sup.mu.Lock()
-	wkCwd, cwdFallback, wkTopic := wk.Cwd, wk.cwdFallbackNote, wk.Topic
+	wkCwd, cwdFallback, cwdCreatedEmpty, wkTopic, wkMachine := wk.Cwd, wk.cwdFallbackNote, wk.cwdCreatedEmpty, wk.Topic, wk.Machine
 	s.sup.mu.Unlock()
-	res := map[string]any{"worker": wk.Name, "kind": wk.Kind, "status": status, "thread": wk.Thread, "cwd": wkCwd}
+	machineResp := wkMachine
+	if machineResp == "" {
+		machineResp = "hub"
+	}
+	res := map[string]any{"worker": wk.Name, "kind": wk.Kind, "machine": machineResp, "status": status, "thread": wk.Thread, "cwd": wkCwd}
 	if cwdFallback != "" {
 		res["cwd_fallback"] = cwdFallback
+	}
+	if cwdCreatedEmpty {
+		res["cwd_created_empty"] = true
 	}
 	if wk.Label != "" {
 		res["label"] = wk.Label

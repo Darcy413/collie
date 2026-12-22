@@ -2254,22 +2254,70 @@ func entryTriggerRefsFromDB(db *sql.DB, entryID string, memMatch, memOther map[s
 	return out
 }
 
+func machineInstalledAgentsList(m Machine) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, list := range [][]string{m.Agents, m.PluginAgents} {
+		for _, a := range list {
+			a = strings.TrimSpace(a)
+			if a == "" || seen[a] {
+				continue
+			}
+			seen[a] = true
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
 func (sp *Super) List() string {
+	var machines []Machine
+	if sp.s != nil && sp.s.herdr != nil {
+		machines = sp.s.herdr.Machines()
+	}
+	metrics := sp.snapshotMachineMetrics()
+
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
+	activeByMachine := sp.snapshotActiveWorkersByMachineLocked()
+	machineLabels := make(map[string]string, len(machines))
 	var b strings.Builder
 	fmt.Fprintf(&b, "machines (pass the name to `%s spawn --machine`):\n", sp.cliBin())
-	if sp.s != nil && sp.s.herdr != nil {
-		for _, m := range sp.s.herdr.Machines() {
-			state := "online"
-			if !m.Local && !m.Online {
-				state = "offline"
+	for _, m := range machines {
+		online := m.Local || m.Online
+		state := "online"
+		if !online {
+			state = "offline"
+		}
+		id := m.ID
+		if m.Local {
+			id = "hub"
+		}
+		machineLabels[m.ID] = routerNodeLabel(m)
+		displayName := firstNonEmpty(strings.TrimSpace(m.Alias), strings.TrimSpace(m.Name), id)
+		var extras []string
+		if online {
+			if ms, ok := metrics[m.ID]; ok && ms.valid {
+				if ms.sample.EffectiveCPUs > 0 {
+					extras = append(extras, fmt.Sprintf("%dc", ms.sample.EffectiveCPUs))
+				}
+				if ms.sample.Load1Sampled || ms.sample.Load1 > 0 {
+					extras = append(extras, fmt.Sprintf("load=%.1f", ms.sample.Load1))
+				}
+				if ms.sample.TotalBytes > 0 {
+					extras = append(extras, "avail="+formatCompactMemBytes(ms.sample.AvailableBytes))
+				}
 			}
-			id := m.ID
-			if m.Local {
-				id = "hub"
-			}
-			displayName := firstNonEmpty(strings.TrimSpace(m.Alias), strings.TrimSpace(m.Name), id)
+			extras = append(extras, fmt.Sprintf("workers=%d", activeByMachine[m.ID]))
+		} else if n := activeByMachine[m.ID]; n > 0 {
+			extras = append(extras, fmt.Sprintf("workers=%d", n))
+		}
+		if agents := machineInstalledAgentsList(m); len(agents) > 0 {
+			extras = append(extras, "agents="+strings.Join(agents, ","))
+		}
+		if len(extras) > 0 {
+			fmt.Fprintf(&b, "  %-14s %-8s %s  home=%s  %s\n", id, state, displayName, m.Home, strings.Join(extras, "  "))
+		} else {
 			fmt.Fprintf(&b, "  %-14s %-8s %s  home=%s\n", id, state, displayName, m.Home)
 		}
 	}
@@ -2291,7 +2339,16 @@ func (sp *Super) List() string {
 		if w.Label != "" {
 			labelCol = fmt.Sprintf("label=%q  ", w.Label)
 		}
-		fmt.Fprintf(&b, "  %-14s %-8s %-8s thread=%s  %s%s\n", w.Name, w.Kind, workerDisplayStatusText(w), w.Thread, labelCol, clip(firstLine(w.Task), 70))
+		wMachine := workerMachineID(w)
+		machineTag := machineLabels[wMachine]
+		if machineTag == "" {
+			if wMachine == "" {
+				machineTag = "hub"
+			} else {
+				machineTag = wMachine
+			}
+		}
+		fmt.Fprintf(&b, "  %-14s %-8s %-8s %-10s thread=%s  %s%s\n", w.Name, w.Kind, workerDisplayStatusText(w), "@"+machineTag, w.Thread, labelCol, clip(firstLine(w.Task), 70))
 	}
 	if !any {
 		b.WriteString("  (none)\n")

@@ -217,6 +217,8 @@ type workerRuntime struct {
 	workerOneShotCancels       map[string]context.CancelFunc // worker → cancels in-flight oneshot drain/hibernation
 	workerOneShotGrace         time.Duration                 // optional test override for oneshot post-report grace window
 	workerOneShotWG            sync.WaitGroup                // tracks active oneshot auto-hibernate goroutines
+	autoInFlight               map[string]int                // machine ID -> in-flight --machine auto spawns not yet in st.Workers
+	autoRRSeq                  uint64                        // monotonic tie-breaker sequence for --machine auto
 	gc                         workerGCState
 }
 

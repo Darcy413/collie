@@ -132,6 +132,9 @@ type Worker struct {
 	// cwdFallbackNote holds an in-memory notice when spawn fell back to home (~)
 	// because the requested cwd did not exist and could not be created.
 	cwdFallbackNote string
+	// cwdCreatedEmpty is true when spawn auto-created a missing remote directory
+	// (other than ~) via /api/node/ensure-dir, signalling the repo is not cloned there yet.
+	cwdCreatedEmpty bool
 	// In-memory identity for work performed outside Super.mu. A stop attempt
 	// invalidates earlier observations even when its workspace remains open.
 	generation uint64

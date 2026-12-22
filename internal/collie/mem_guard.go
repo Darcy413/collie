@@ -50,6 +50,7 @@ const (
 
 var (
 	memGuardGOOS           = runtime.GOOS
+	memGuardNumCPU         = runtime.NumCPU
 	memGuardProcRoot       = "/proc"
 	memGuardCgroupRoot     = "/sys/fs/cgroup"
 	memGuardGetenv         = os.Getenv
@@ -72,6 +73,9 @@ type HostMemorySample struct {
 	SwapFreeBytes      uint64    `json:"swap_free_bytes,omitempty"`
 	PSISomeAvg10       float64   `json:"psi_some_avg10,omitempty"`
 	PSIFullAvg10       float64   `json:"psi_full_avg10,omitempty"`
+	EffectiveCPUs      int       `json:"effective_cpus,omitempty"`
+	Load1              float64   `json:"load1,omitempty"`
+	Load1Sampled       bool      `json:"load1_sampled,omitempty"`
 	SampledAt          time.Time `json:"sampled_at,omitempty"`
 	OS                 string    `json:"os,omitempty"`
 }
@@ -455,8 +459,219 @@ func applyLocalCgroupV2Limit(s HostMemorySample, procRoot, cgroupRoot string) Ho
 	return s
 }
 
-// readHostMemory samples host RAM across Linux (/proc/meminfo + optional PSI +
-// cgroup v2 scope limit) and macOS (sysctl + vm_stat, zero CGO).
+// parseCgroupV2CPUMax parses Linux cgroup v2 cpu.max ("<quota> <period>" or "max <period>").
+// Fractional quotas round down conservatively with a floor of 1 core.
+func parseCgroupV2CPUMax(raw string) (int, bool) {
+	fields := strings.Fields(raw)
+	if len(fields) < 2 || fields[0] == "max" {
+		return 0, false
+	}
+	quota, err1 := strconv.ParseInt(fields[0], 10, 64)
+	period, err2 := strconv.ParseInt(fields[1], 10, 64)
+	if err1 != nil || err2 != nil || quota <= 0 || period <= 0 {
+		return 0, false
+	}
+	cpus := int(quota / period)
+	if cpus < 1 {
+		cpus = 1
+	}
+	return cpus, true
+}
+
+// parseCgroupV1CPUQuota parses Linux cgroup v1 cpu.cfs_quota_us and cpu.cfs_period_us.
+// A quota <= 0 (including -1) indicates no CPU quota limit.
+func parseCgroupV1CPUQuota(quotaRaw, periodRaw string) (int, bool) {
+	quota, err1 := strconv.ParseInt(strings.TrimSpace(quotaRaw), 10, 64)
+	period, err2 := strconv.ParseInt(strings.TrimSpace(periodRaw), 10, 64)
+	if err1 != nil || err2 != nil || quota <= 0 || period <= 0 {
+		return 0, false
+	}
+	cpus := int(quota / period)
+	if cpus < 1 {
+		cpus = 1
+	}
+	return cpus, true
+}
+
+func parseCgroupV1CPULines(raw string) [][2]string {
+	var out [][2]string
+	for _, line := range strings.Split(raw, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "0::") {
+			continue
+		}
+		parts := strings.SplitN(line, ":", 3)
+		if len(parts) != 3 || parts[1] == "" {
+			continue
+		}
+		hasCPU := false
+		for _, c := range strings.Split(parts[1], ",") {
+			if c == "cpu" {
+				hasCPU = true
+				break
+			}
+		}
+		if hasCPU {
+			out = append(out, [2]string{parts[1], strings.TrimPrefix(strings.TrimSpace(parts[2]), "/")})
+		}
+	}
+	return out
+}
+
+func readCgroupV2CPULimitForRelPath(cgroupRoot, rel string) (int, bool) {
+	if cgroupRoot == "" {
+		return 0, false
+	}
+	curRel := strings.Trim(rel, "/")
+	best, found := 0, false
+	for {
+		dir := cgroupRoot
+		if curRel != "" {
+			dir = filepath.Join(cgroupRoot, filepath.FromSlash(curRel))
+		}
+		if raw, err := os.ReadFile(filepath.Join(dir, "cpu.max")); err == nil {
+			if n, ok := parseCgroupV2CPUMax(string(raw)); ok {
+				if !found || n < best {
+					best, found = n, true
+				}
+			}
+		}
+		if curRel == "" {
+			break
+		}
+		if idx := strings.LastIndexByte(curRel, '/'); idx >= 0 {
+			curRel = curRel[:idx]
+		} else {
+			curRel = ""
+		}
+	}
+	return best, found
+}
+
+func readCgroupV1CPULimitForRelPath(baseDir, rel string) (int, bool) {
+	if baseDir == "" {
+		return 0, false
+	}
+	curRel := strings.Trim(rel, "/")
+	best, found := 0, false
+	for {
+		dir := baseDir
+		if curRel != "" {
+			dir = filepath.Join(baseDir, filepath.FromSlash(curRel))
+		}
+		if rawQ, errQ := os.ReadFile(filepath.Join(dir, "cpu.cfs_quota_us")); errQ == nil {
+			if rawP, errP := os.ReadFile(filepath.Join(dir, "cpu.cfs_period_us")); errP == nil {
+				if n, ok := parseCgroupV1CPUQuota(string(rawQ), string(rawP)); ok {
+					if !found || n < best {
+						best, found = n, true
+					}
+				}
+			}
+		}
+		if curRel == "" {
+			break
+		}
+		if idx := strings.LastIndexByte(curRel, '/'); idx >= 0 {
+			curRel = curRel[:idx]
+		} else {
+			curRel = ""
+		}
+	}
+	return best, found
+}
+
+// readEffectiveCPUs returns the effective CPU count for the host/container:
+// min(hostCPUs, Linux cgroup v2/v1 CPU quota), floored at 1.
+func readEffectiveCPUs(goos, procRoot, cgroupRoot string, hostCPUs int) int {
+	if hostCPUs < 1 {
+		hostCPUs = 1
+	}
+	if goos != "linux" || cgroupRoot == "" {
+		return hostCPUs
+	}
+	best, found := 0, false
+	consider := func(n int, ok bool) {
+		if ok && n >= 1 && (!found || n < best) {
+			best, found = n, true
+		}
+	}
+
+	var selfCgroupRaw string
+	if procRoot != "" {
+		if raw, err := os.ReadFile(filepath.Join(procRoot, "self", "cgroup")); err == nil {
+			selfCgroupRaw = string(raw)
+		}
+	}
+
+	// cgroup v2 (unified hierarchy): check current relpath walking up to root.
+	v2Rel := parseUnifiedCgroupRelPath(selfCgroupRaw)
+	if v2Rel != "" {
+		consider(readCgroupV2CPULimitForRelPath(cgroupRoot, v2Rel))
+	} else {
+		// Inside a cgroup namespace or mock root, cpu.max may sit directly at cgroupRoot.
+		consider(readCgroupV2CPULimitForRelPath(cgroupRoot, ""))
+	}
+
+	// cgroup v1 (legacy/hybrid): check controller paths from /proc/self/cgroup plus standard mount names.
+	type v1Target struct {
+		base, rel string
+	}
+	seen := map[v1Target]bool{}
+	var targets []v1Target
+	addV1 := func(sub, rel string) {
+		t := v1Target{base: filepath.Join(cgroupRoot, sub), rel: strings.Trim(rel, "/")}
+		if !seen[t] {
+			seen[t] = true
+			targets = append(targets, t)
+		}
+	}
+	for _, pair := range parseCgroupV1CPULines(selfCgroupRaw) {
+		addV1(pair[0], pair[1])
+		if pair[0] != "cpu" {
+			addV1("cpu", pair[1])
+		}
+	}
+	addV1("cpu", "")
+	addV1("cpu,cpuacct", "")
+	for _, t := range targets {
+		consider(readCgroupV1CPULimitForRelPath(t.base, t.rel))
+	}
+
+	if found && best < hostCPUs {
+		return max(1, best)
+	}
+	return hostCPUs
+}
+
+// parseLinuxLoadAvg extracts the 1-minute load average from Linux /proc/loadavg.
+func parseLinuxLoadAvg(raw string) (float64, bool) {
+	fields := strings.Fields(raw)
+	if len(fields) < 3 {
+		return 0, false
+	}
+	v, err := strconv.ParseFloat(fields[0], 64)
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+		return 0, false
+	}
+	for _, f := range fields[1:3] {
+		if other, err := strconv.ParseFloat(f, 64); err != nil || math.IsNaN(other) || math.IsInf(other, 0) || other < 0 {
+			return 0, false
+		}
+	}
+	return v, true
+}
+
+// parseDarwinLoadAvg extracts the 1-minute load average from `sysctl -n vm.loadavg`
+// (formatted as "{ 1.23 1.45 1.67 }").
+func parseDarwinLoadAvg(raw string) (float64, bool) {
+	s := strings.TrimSpace(raw)
+	s = strings.TrimPrefix(s, "{")
+	s = strings.TrimSuffix(s, "}")
+	return parseLinuxLoadAvg(s)
+}
+
+// readHostMemory samples host RAM, effective CPU count, and 1-minute loadavg
+// across Linux (/proc + cgroup v1/v2) and macOS (sysctl + vm_stat, zero CGO).
 func readHostMemory() (HostMemorySample, bool) {
 	switch memGuardGOOS {
 	case "linux":
@@ -472,6 +687,13 @@ func readHostMemory() (HostMemorySample, bool) {
 			s.PSISomeAvg10, s.PSIFullAvg10 = parseLinuxPSIMemory(string(psi))
 		}
 		s = applyLocalCgroupV2Limit(s, memGuardProcRoot, memGuardCgroupRoot)
+		s.EffectiveCPUs = readEffectiveCPUs("linux", memGuardProcRoot, memGuardCgroupRoot, memGuardNumCPU())
+		if rawLoad, err := os.ReadFile(filepath.Join(memGuardProcRoot, "loadavg")); err == nil {
+			if load1, lok := parseLinuxLoadAvg(string(rawLoad)); lok {
+				s.Load1 = load1
+				s.Load1Sampled = true
+			}
+		}
 		s.OS, s.SampledAt = "linux", time.Now().UTC()
 		return s, true
 	case "darwin":
@@ -492,6 +714,13 @@ func readHostMemory() (HostMemorySample, bool) {
 		s, ok := parseDarwinVMStat(string(rawVM), total)
 		if !ok {
 			return HostMemorySample{}, false
+		}
+		s.EffectiveCPUs = readEffectiveCPUs("darwin", "", "", memGuardNumCPU())
+		if rawLoad, err := memGuardRunCmd(ctx, "sysctl", "-n", "vm.loadavg"); err == nil {
+			if load1, lok := parseDarwinLoadAvg(string(rawLoad)); lok {
+				s.Load1 = load1
+				s.Load1Sampled = true
+			}
 		}
 		s.OS, s.SampledAt = "darwin", time.Now().UTC()
 		return s, true
@@ -866,6 +1095,54 @@ func formatBytesIEC(b uint64) string {
 	default:
 		return fmt.Sprintf("%d B", b)
 	}
+}
+
+func formatCompactMemBytes(b uint64) string {
+	switch {
+	case b >= 10*herdrGiB:
+		return fmt.Sprintf("%.0fG", float64(b)/float64(herdrGiB))
+	case b >= herdrGiB:
+		s := fmt.Sprintf("%.1f", float64(b)/float64(herdrGiB))
+		return strings.TrimSuffix(s, ".0") + "G"
+	default:
+		return fmt.Sprintf("%dM", b/herdrMiB)
+	}
+}
+
+type machineMetricsSnapshot struct {
+	sample   HostMemorySample
+	valid    bool
+	critical bool
+}
+
+// snapshotMachineMetrics copies non-stale cached memGuard samples per machine
+// under memGuard.mu alone (never nesting with Super.mu or Herdr.mu).
+func (sp *Super) snapshotMachineMetrics() map[string]machineMetricsSnapshot {
+	if sp == nil {
+		return nil
+	}
+	now := sp.now()
+	staleTTL := gcDur(sp.memGuard.staleTTL, memStaleTTL)
+	sp.memGuard.mu.Lock()
+	defer sp.memGuard.mu.Unlock()
+	if len(sp.memGuard.machines) == 0 {
+		return nil
+	}
+	out := make(map[string]machineMetricsSnapshot, len(sp.memGuard.machines))
+	for id, st := range sp.memGuard.machines {
+		if st == nil || !st.valid {
+			continue
+		}
+		if !st.fetchedAt.IsZero() && now.Sub(st.fetchedAt) > staleTTL {
+			continue
+		}
+		out[id] = machineMetricsSnapshot{
+			sample:   st.sample,
+			valid:    true,
+			critical: st.level == memLevelCritical,
+		}
+	}
+	return out
 }
 
 func memAvailPct(s HostMemorySample) float64 {

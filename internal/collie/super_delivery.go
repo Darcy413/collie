@@ -657,6 +657,16 @@ type routerWorkerCounts struct {
 	Unknown int
 }
 
+type routerNodeMeter struct {
+	Label         string
+	EffectiveCPUs int
+	Load1         float64
+	HasLoad1      bool
+	AvailBytes    uint64
+	HasMem        bool
+	Working       int
+}
+
 // routerMeter holds live per-turn telemetry attached as cold numbers to the
 // Router's dynamic "[collie] ..." event batch header (never the static prompt
 // prefix, so prompt caching stays intact). Missing or unsampled fields are
@@ -666,6 +676,108 @@ type routerMeter struct {
 	RotateCap int // effective automatic-handover token cap; 0 = disabled/fallback to Usage.Window
 	Workers   routerWorkerCounts
 	Turn      int // 1-based turn in the current router session; 0 = unknown/omitted
+	Nodes     []routerNodeMeter
+}
+
+func isActiveWorkingWorker(w *Worker) bool {
+	if w == nil || w.Name == routerName || w.Ended || w.Stopped || w.Hibernating {
+		return false
+	}
+	switch w.Status {
+	case workerStatusGone, workerStatusFailed:
+		return false
+	case workerStatusWorking, workerStatusStarting, workerStatusWaiting, workerStatusRetrying:
+		return true
+	case workerStatusIdle, workerStatusDone, workerStatusBlocked, workerStatusError:
+		return false
+	default:
+		return (w.Status == "" || w.Status == "shell") && isWorkerAgentKind(w.Kind)
+	}
+}
+
+func (sp *Super) snapshotActiveWorkersByMachineLocked() map[string]int {
+	if sp == nil || sp.st == nil {
+		return nil
+	}
+	out := map[string]int{}
+	for _, w := range sp.st.Workers {
+		if !isActiveWorkingWorker(w) || sp.isQuarantinedWorkerLocked(w) {
+			continue
+		}
+		out[workerMachineID(w)]++
+	}
+	return out
+}
+
+func compactMachineToken(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" || strings.ContainsAny(s, " \t\r\n()") {
+		return ""
+	}
+	return s
+}
+
+func routerNodeLabel(m Machine) string {
+	if m.Local {
+		return "hub"
+	}
+	return firstNonEmpty(compactMachineToken(m.Alias), compactMachineToken(m.Name), strings.TrimSpace(m.ID))
+}
+
+// populateRouterMeterNodes attaches compact per-machine cold numbers ONLY when
+// more than one machine is online. Called outside Super.mu so Herdr.mu and
+// memGuard.mu never nest with Super.mu.
+func (sp *Super) populateRouterMeterNodes(meter *routerMeter, workingByMachine map[string]int) {
+	if sp == nil || meter == nil || sp.s == nil || sp.s.herdr == nil {
+		return
+	}
+	machines := sp.s.herdr.Machines()
+	var online []Machine
+	for _, m := range machines {
+		if m.Local || m.Online {
+			online = append(online, m)
+		}
+	}
+	if len(online) <= 1 {
+		meter.Nodes = nil
+		return
+	}
+	metrics := sp.snapshotMachineMetrics()
+	nodes := make([]routerNodeMeter, 0, len(online))
+	for _, m := range online {
+		nm := routerNodeMeter{
+			Label:   routerNodeLabel(m),
+			Working: workingByMachine[m.ID],
+		}
+		if ms, ok := metrics[m.ID]; ok && ms.valid {
+			nm.EffectiveCPUs = ms.sample.EffectiveCPUs
+			if ms.sample.Load1Sampled || ms.sample.Load1 > 0 {
+				nm.Load1 = ms.sample.Load1
+				nm.HasLoad1 = true
+			}
+			if ms.sample.TotalBytes > 0 {
+				nm.AvailBytes = ms.sample.AvailableBytes
+				nm.HasMem = true
+			}
+		}
+		nodes = append(nodes, nm)
+	}
+	meter.Nodes = nodes
+}
+
+func formatRouterNodeMeter(n routerNodeMeter) string {
+	var fields []string
+	if n.EffectiveCPUs > 0 {
+		fields = append(fields, fmt.Sprintf("%dc", n.EffectiveCPUs))
+	}
+	if n.HasLoad1 || n.Load1 > 0 {
+		fields = append(fields, fmt.Sprintf("load=%.1f", n.Load1))
+	}
+	if n.HasMem || n.AvailBytes > 0 {
+		fields = append(fields, "avail="+formatCompactMemBytes(n.AvailBytes))
+	}
+	fields = append(fields, fmt.Sprintf("w=%d", n.Working))
+	return fmt.Sprintf("%s(%s)", n.Label, strings.Join(fields, ","))
 }
 
 func (sp *Super) snapshotRouterMeterLocked(fresh bool) routerMeter {
@@ -754,6 +866,18 @@ func formatRouterMeter(m routerMeter) string {
 	}
 	if m.Turn > 0 {
 		parts = append(parts, fmt.Sprintf("turn %d", m.Turn))
+	}
+	if len(m.Nodes) > 1 {
+		nodeParts := make([]string, 0, len(m.Nodes))
+		for _, n := range m.Nodes {
+			if n.Label == "" {
+				continue
+			}
+			nodeParts = append(nodeParts, formatRouterNodeMeter(n))
+		}
+		if len(nodeParts) > 1 {
+			parts = append(parts, "nodes "+strings.Join(nodeParts, " "))
+		}
 	}
 	return strings.Join(parts, " · ")
 }
@@ -1126,6 +1250,7 @@ func (sp *Super) deliverToSnapshot(ctx context.Context, target string, list []*T
 	var deliverAfterEntryNum int64
 	var reservedRouterIDs []string
 	var meter routerMeter
+	var meterWorkingByMachine map[string]int
 	if target == routerName {
 		if n := len(sp.st.Entries); n > 0 && sp.st.Entries[n-1] != nil {
 			deliverAfterEntryNum = idNum(sp.st.Entries[n-1].ID)
@@ -1163,6 +1288,7 @@ func (sp *Super) deliverToSnapshot(ctx context.Context, target string, list []*T
 		}
 		routerKind = normalizeRouterLiveKind(routerKind)
 		meter = sp.snapshotRouterMeterLocked(fresh)
+		meterWorkingByMachine = sp.snapshotActiveWorkersByMachineLocked()
 	} else {
 		if sp.workerQueueDelivering == nil {
 			sp.workerQueueDelivering = make(map[queueTarget]int)
@@ -1202,6 +1328,7 @@ func (sp *Super) deliverToSnapshot(ctx context.Context, target string, list []*T
 
 	preRouterUserCnt := 0
 	if target == routerName {
+		sp.populateRouterMeterNodes(&meter, meterWorkingByMachine)
 		snap := sp.readRouterTranscriptSnapBounded(ctx, sp.s, routerKind, routerSession, routerPane, routerDir)
 		preRouterUserCnt = snap.userCount
 		if fresh {
