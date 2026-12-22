@@ -18,10 +18,11 @@ const (
 )
 
 type topicPage struct {
-	Topic    SuperTopicView `json:"topic"`
-	Entries  []*Entry       `json:"entries"`
-	HasOlder bool           `json:"has_older"`
-	HasNewer bool           `json:"has_newer"`
+	Topic     SuperTopicView     `json:"topic"`
+	Entries   []*Entry           `json:"entries"`
+	HasOlder  bool               `json:"has_older"`
+	HasNewer  bool               `json:"has_newer"`
+	Artifacts []notebookArtifact `json:"artifacts,omitempty"`
 }
 
 // A name opens the tail. An entry opens a centered page, filling spare
@@ -80,10 +81,15 @@ func (s *Server) superTopicView(w http.ResponseWriter, r *http.Request) {
 		} else {
 			start, end = i+1, min(len(ids), i+1+limit)
 		}
-	} else if entryID != "" {
+	} else if entryID != "" && q.Get("tail") != "1" {
 		start = min(start, max(0, slices.Index(ids, entryID)-limit/2))
 		end = min(len(ids), start+limit)
 	}
+
+	// Attach task progress & linked task files using full topic membership before paging.
+	taskRefs := sp.topicTaskRefs(memoryTasksDirSig(sp.memDir()))
+	progMap, linkedTasks := sp.topicTaskMatches(ctx, taskRefs, []SuperTopicView{g}, h)
+	g.Progress = progMap[g.RootID]
 
 	// Only hydrate this page and the two endpoints used for the summary.
 	g.EntryIDs = ids[start:end]
@@ -116,7 +122,30 @@ func (s *Server) superTopicView(w http.ResponseWriter, r *http.Request) {
 	}
 	g.ParentIDs, g.WorkerReports = parents, reports
 	s.attachEntriesFileMeta(entries)
-	writeJSONETag(w, r, topicPage{g, entries, start > 0, end < len(ids)})
+
+	// Collect topic-scoped deliverables (no date cutoff) from topic entries and linked tasks/*.md.
+	artScanStart := max(0, len(ids)-maxTopicArtifactScanEntries)
+	artScanIDs := ids[artScanStart:]
+	if len(artScanIDs) > len(g.EntryIDs) {
+		_ = h.loadEntries(ctx, sp.readDB(), artScanIDs, st.offWindowAcks)
+	}
+	artCol := newArtifactCollector()
+	topicLabel := firstNonEmpty(g.Topic, g.Title)
+	for i := len(artScanIDs) - 1; i >= 0; i-- {
+		e := h.entries[artScanIDs[i]]
+		if e == nil || (e.Role != "collie" && !(e.Role == "event" && e.Tone == "done")) {
+			continue
+		}
+		artCol.collectEntry(s, e, topicLabel, g.RootID, true)
+	}
+	for _, tf := range linkedTasks[g.RootID] {
+		artCol.collectMarkdownText(s, tf.text, "", topicLabel, g.RootID, "", tf.mod, true)
+	}
+	artifacts := artCol.finish(maxTopicArtifacts, false)
+	if len(artifacts) == 0 {
+		artifacts = nil
+	}
+	writeJSONETag(w, r, topicPage{g, entries, start > 0, end < len(ids), artifacts})
 }
 
 // Start with the snapshot's worker and peer links, then extend membership

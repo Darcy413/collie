@@ -66,11 +66,10 @@ for (const [label, css] of [["web/app.css", cssSrc], ["docs/demo/app.css", demoC
   assert.ok(css.includes(".th-pop-dot.np-task-compact-dot { display: block; }") || css.includes(".th-pop-dot.np-task-compact-dot { display: none; }"), label + ": defines compact task dot swap");
   assert.ok(css.includes(".th-pop-dot.np-task-compact-dot { display: none; }"), label + ": hides compact task dot by default (expanded/drawer)");
   assert.ok(
-    css.includes(".notepane:not(.is-expanded) .th-pop-dot.np-task-compact-dot { display: block; }") &&
-      css.includes(".notepane:not(.is-expanded) .th-pop-main > .np-task-ring,") &&
+    !css.includes(".notepane:not(.is-expanded) .th-pop-main > .np-task-ring,") &&
       css.includes(".notepane:not(.is-expanded) .th-pop-cue.is-stat,") &&
       css.includes(".notepane:not(.is-expanded) .th-tail > .th-pop-cue + .th-pop-date { display: none; }"),
-    label + ": collapsed .notepane:not(.is-expanded) swaps task ring for uniform dot and hides 2/3 stat + secondary date so status cues align flush right",
+    label + ": collapsed .notepane:not(.is-expanded) keeps 12px task ring visible and hides 2/3 stat + secondary date so status cues align flush right",
   );
   assert.equal(/:has\([^)]*:has\(/.test(css), false, label + ": forbids invalid nested :has() selectors");
   assert.ok(

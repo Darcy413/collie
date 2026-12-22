@@ -133,7 +133,26 @@
   function notebookArtifactsFingerprint(data = notebookData) {
     const files = Array.isArray(data?.artifacts) ? data.artifacts : [];
     if (!files.length) return "0";
-    return files.map((f) => [f?.path || "", f?.name || "", f?.title || "", f?.ext || "", f?.at || ""].join("|")).join("\x1e");
+    return files.map((f) => [f?.kind || "", f?.path || "", f?.url || "", f?.name || "", f?.title || "", f?.ext || "", f?.topic || "", f?.root_id || "", f?.at || ""].join("|")).join("\x1e");
+  }
+  function activeNotebookTopicMatchContext() {
+    const curRoot = activeThreadRoot || "";
+    if (!curRoot) return { curRoot: "", curTopicKey: "" };
+    const t = (sup?.topics || []).find((x) => x?.root_id === curRoot)
+      || (sup?.threads || []).find((x) => x?.root_id === curRoot);
+    const curTopicKey = normalizeTopicKey(t?.topic || "");
+    return { curRoot, curTopicKey };
+  }
+  function syncNotebookActiveArtifactMarks() {
+    const listEl = $("#np-files-list");
+    if (!listEl) return;
+    const { curRoot, curTopicKey } = activeNotebookTopicMatchContext();
+    for (const el of listEl.querySelectorAll?.(".np-file") || []) {
+      const r = el.dataset?.npRoot || "";
+      const tp = el.dataset?.npTopic || "";
+      const isCur = !!curRoot && ((r && r === curRoot) || (!r && tp && curTopicKey && normalizeTopicKey(tp) === curTopicKey));
+      if (el.classList?.contains("is-cur") !== isCur) el.classList?.toggle("is-cur", isCur);
+    }
   }
   function notebookTimersFingerprint(data = notebookData) {
     const timers = Array.isArray(data?.timers) ? data.timers : [];
@@ -743,15 +762,34 @@
           const extraFiles = allFiles.slice(NOTES_COMPACT_FILES);
           _npRefExtras.files = extraFiles.length;
           if (filesCntEl) filesCntEl.textContent = allFiles.length > 0 ? String(allFiles.length) : "";
+          const { curRoot, curTopicKey } = activeNotebookTopicMatchContext();
+          const formatArtifactTime = (rawAt) => {
+            const ts = toValidTs(rawAt);
+            if (!ts) return "";
+            const dayLbl = formatSubtleDayLabel(ts, { hideToday: true });
+            return dayLbl ? `${dayLbl} ${hhmm(ts)}` : hhmm(ts);
+          };
           const fileRowHTML = (f) => {
-            const ext = String(f.ext || "").toLowerCase(), sub = [f.name, f.at ? hhmm(f.at) : ""].filter(Boolean).join(" · ");
+            const isLink = f.kind === "link" && /^https?:\/\//i.test(String(f.url || ""));
+            const ext = String(f.ext || (isLink ? "link" : "")).toLowerCase();
+            const timeTxt = formatArtifactTime(f.at);
+            const topicLbl = cleanNotebookTitle(f.topic || "");
+            const sub = [topicLbl || f.name, timeTxt].filter(Boolean).join(" · ");
             const subHtml = sub ? `<div class="np-fold" style="--stagger: 25ms"><div class="np-fold-inner"><div class="np-file-sub">${esc(sub)}</div></div></div>` : "";
-            return `<li><button type="button" class="np-file" data-np-file="${esc(f.path)}" title="${esc(f.path)}"><div class="np-file-main"><svg class="np-file-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg><span class="np-file-title">${esc(f.title || f.name)}</span><span class="np-file-ext${ext === "html" || ext === "htm" ? " is-html" : ""}">${esc(ext.toUpperCase())}</span></div>${subHtml}</button></li>`;
+            const isCur = !!curRoot && ((f.root_id && f.root_id === curRoot) || (!f.root_id && topicLbl && curTopicKey && normalizeTopicKey(topicLbl) === curTopicKey));
+            const curCls = isCur ? " is-cur" : "";
+            const metaAttrs = `${f.root_id ? ` data-np-root="${esc(f.root_id)}"` : ""}${topicLbl ? ` data-np-topic="${esc(topicLbl)}"` : ""}`;
+            if (isLink) {
+              const tip = [f.title || f.name, f.name, timeTxt].filter(Boolean).join(" · ");
+              const badge = `${(ext || "link").toUpperCase()} ↗`;
+              return `<li><a class="np-file is-link${curCls}" href="${esc(f.url)}" target="_blank" rel="noopener noreferrer" data-np-link="${esc(f.url)}"${metaAttrs} title="${esc(tip)}"><div class="np-file-main"><svg class="np-file-ico is-link" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17L17 7M9 7h8v8"/></svg><span class="np-file-title">${esc(f.title || f.name)}</span><span class="np-file-ext is-link">${esc(badge)}</span></div>${subHtml}</a></li>`;
+            }
+            return `<li><button type="button" class="np-file${curCls}" data-np-file="${esc(f.path)}"${metaAttrs} title="${esc(f.path)}"><div class="np-file-main"><svg class="np-file-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg><span class="np-file-title">${esc(f.title || f.name)}</span><span class="np-file-ext${ext === "html" || ext === "htm" ? " is-html" : ""}">${esc(ext.toUpperCase())}</span></div>${subHtml}</button></li>`;
           };
           if (filesListEl) {
             filesListEl.innerHTML = allFiles.length
               ? allFiles.slice(0, NOTES_COMPACT_FILES).map(fileRowHTML).join("") + (extraFiles.length ? `<li class="np-fold np-fold-more" style="--stagger: 45ms"><div class="np-fold-inner"><ul class="np-list">${extraFiles.map(fileRowHTML).join("")}</ul></div></li>` : "")
-              : `<li class="np-empty">${esc(tx("notes.emptyFiles", "今日暂无新产物"))}</li>`;
+              : `<li class="np-empty">${esc(tx("notes.emptyFiles", "暂无近期产物"))}</li>`;
           }
           if (wantColdReveal && filesListEl && !notesFolded.has("files")) changedEls.push(filesListEl);
         }
@@ -1410,6 +1448,11 @@
           openFile(fp, Object.keys(openOpts).length ? openOpts : undefined);
         });
       }
+      return;
+    }
+    const linkEl = ev.target.closest("[data-np-link]");
+    if (linkEl) {
+      ev.stopPropagation();
       return;
     }
     const fBtn = ev.target.closest("[data-np-file]");

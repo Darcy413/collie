@@ -709,6 +709,62 @@
     return form;
   }
 
+  const MEM_TASK_FILE_RE = /^tasks\/(?!index\.md$)[^/]+\.md$/i;
+  const MEM_CHK_DONE_RE = /^[-*+•]\s+`?\[[xX]\]`?\s+/;
+  const MEM_CHK_OPEN_RE = /^[-*+•]\s+`?\[[ ~/]\]`?\s+/;
+  function renderMemoryFileBodyHtml(filePath, rawText, stripH1, searching) {
+    const body = stripH1 ? stripLeadingMemHeading(rawText || "") : (rawText || "");
+    if (searching || !MEM_TASK_FILE_RE.test(String(filePath || ""))) return md(body);
+    const lines = String(body).replace(/\r\n?/g, "\n").split("\n");
+    let inFence = false;
+    let firstChk = -1;
+    for (let i = 0; i < lines.length; i++) {
+      const tr = lines[i].trim();
+      if (/^(?:`{3,}|~{3,})/.test(tr)) { inFence = !inFence; continue; }
+      if (inFence) continue;
+      if (MEM_CHK_DONE_RE.test(lines[i]) || MEM_CHK_OPEN_RE.test(lines[i])) {
+        firstChk = i;
+        break;
+      }
+    }
+    if (firstChk < 0 || !MEM_CHK_DONE_RE.test(lines[firstChk])) return md(body);
+    let doneCount = 0;
+    let idx = firstChk;
+    while (idx < lines.length) {
+      const ln = lines[idx];
+      if (MEM_CHK_DONE_RE.test(ln)) {
+        doneCount++;
+        idx++;
+        while (idx < lines.length && (lines[idx].trim() === "" || /^(?:  |\t)/.test(lines[idx]))) {
+          if (lines[idx].trim() === "") {
+            let peek = idx + 1;
+            while (peek < lines.length && lines[peek].trim() === "") peek++;
+            if (peek < lines.length && (MEM_CHK_DONE_RE.test(lines[peek]) || /^(?:  |\t)/.test(lines[peek]))) {
+              idx++;
+              continue;
+            }
+            break;
+          }
+          idx++;
+        }
+        continue;
+      }
+      break;
+    }
+    let nextNonBlank = idx;
+    while (nextNonBlank < lines.length && lines[nextNonBlank].trim() === "") nextNonBlank++;
+    if (doneCount < 1 || nextNonBlank >= lines.length || !MEM_CHK_OPEN_RE.test(lines[nextNonBlank])) {
+      return md(body);
+    }
+    const before = lines.slice(0, firstChk).join("\n").trimEnd();
+    const doneChunk = lines.slice(firstChk, idx).join("\n").trim();
+    const after = lines.slice(nextNonBlank).join("\n");
+    const label = tx("mem.foldedDoneSteps", "已完成 {n} 项", { n: doneCount });
+    return (before ? md(before) : "") +
+      `<details class="mem-done-steps"><summary>${esc(label)}</summary>${md(doneChunk)}</details>` +
+      (after ? md(after) : "");
+  }
+
   async function hydrateMemoryFold(detailsEl) {
     if (!detailsEl || !detailsEl.open) return;
     const viewEl = detailsEl.querySelector?.('[data-view][data-mem-lazy="1"]');
@@ -744,7 +800,7 @@
     if (customKind === "instructions") {
       viewEl.innerHTML = instructionsPreviewHTML(file, terms);
     } else {
-      viewEl.innerHTML = md(stripH1 ? stripLeadingMemHeading(file.text || "") : (file.text || ""));
+      viewEl.innerHTML = renderMemoryFileBodyHtml(path, file.text || "", stripH1, terms.length > 0);
     }
     hydrateRichContent(viewEl);
     gmIn(viewEl, "is-gm-swap");
@@ -952,7 +1008,7 @@
     const customAttr = o.customKind ? ` data-mem-custom="${esc(o.customKind)}"` : "";
     const detailsHtml = wantOpen && hasBody
       ? `<details class="${foldCls}" open data-path="${esc(fUse.name)}" data-mem-key="file:${esc(fUse.name)}">${summaryHtml}
-        <div class="mem-body msg assistant" data-view>${o.customBody ? o.customBody(fUse) : md(stripH1 ? stripLeadingMemHeading(fUse.text || "") : (fUse.text || ""))}</div>
+        <div class="mem-body msg assistant" data-view>${o.customBody ? o.customBody(fUse) : renderMemoryFileBodyHtml(fUse.name, fUse.text || "", stripH1, searching)}</div>
         ${edit ? memToolsHTML(fUse, !!o.crew) : ""}
       </details>`
       : wantOpen

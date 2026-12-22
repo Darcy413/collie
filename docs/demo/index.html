@@ -370,7 +370,7 @@
                 <div class="np-sec-head">
                   <h3 class="np-sec-title" id="np-h-files">
                     <button type="button" class="np-sec-toggle" data-np-fold="files" aria-expanded="true">
-                      <span data-i18n="notes.todayFiles">今日产物</span><span class="np-sec-count" id="np-files-count" aria-hidden="true"></span><svg class="np-sec-chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg>
+                      <span data-i18n="notes.todayFiles">近期产物</span><span class="np-sec-count" id="np-files-count" aria-hidden="true"></span><svg class="np-sec-chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg>
                     </button>
                   </h3>
                   <button type="button" class="np-more-pill" id="np-files-more" data-np-ref-more="files" hidden></button>
@@ -731,7 +731,10 @@
             </button>
           </div>
         </header>
+        <div class="td-urgent-hint" id="td-urgent-hint" hidden></div>
+        <div class="td-progress" id="td-progress" hidden></div>
         <nav class="td-workers" id="td-workers" data-i18n-aria="drawer.threadWorkersAria" aria-label="话题关联的 Agent" hidden></nav>
+        <nav class="td-artifacts" id="td-artifacts" data-i18n-aria="drawer.threadArtifactsAria" aria-label="话题关联产物" hidden></nav>
       </div>
       <div class="td-body" id="td-body" tabindex="-1">
         <div class="td-list" id="td-list"></div>
@@ -751,6 +754,7 @@
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5v8a3 3 0 0 0 3 3h9"/><path d="M15 13l3 3-3 3"/></svg>
             <span class="td-target-text" id="td-target-text" data-i18n="drawer.threadTargetDefault">接续最新消息</span>
             <button type="button" class="td-target-reset" id="td-target-reset" data-i18n="drawer.threadTargetReset" hidden>回到最新</button>
+            <button type="button" class="td-sync-progress" id="td-sync-progress" data-i18n="drawer.syncProgress" data-i18n-title="drawer.syncProgressTitle" title="让 Collie 核查当前话题的最新进展" hidden>同步进展</button>
           </div>
           <div class="files td-files" hidden></div>
           <label for="td-input" class="visually-hidden" data-i18n="drawer.threadInputAria">在这条话题线继续回复</label>

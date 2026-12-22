@@ -652,14 +652,15 @@ async function runSuite(label, appSrc) {
   assert.equal(Boolean(T.getActiveWorkerKey()), false, label + ": clicking normal active fused topic must NOT hijack into worker drawer");
   T.closeThreadDrawer({ immediate: true });
 
-  // ── 6) Far off-window pending entry in split-boundary topic fetches the topic into the drawer ──
+  // ── 6) Far off-window pending entry in split-boundary topic opens latest bottom + renders #td-urgent-hint to locate e901 on demand ──
   H.setFetchHandler(async (url) => {
-    if (String(url) === "/api/super/topics/view?entry=e901") {
+    if (String(url) === "/api/super/topics/view?entry=e950" || String(url) === "/api/super/topics/view?entry=e901") {
       const payload = {
         topic: { root_id: "e900", latest_id: "e950", topic: "远端待拍板话题", total_count: 3, entry_ids: ["e900", "e901", "e950"], parent_ids: { e901: "e900", e950: "e900" } },
         entries: [
           { id: "e900", role: "user", text: "远端历史话题起点", at: ts(120), topic: "远端待拍板话题" },
           { id: "e901", role: "collie", text: "远端待拍板方案 A 还是 B？", at: ts(115), re: { entry: "e900" }, topic: "远端待拍板话题", options: ["方案 A", "方案 B"] },
+          { id: "e950", role: "collie", text: "远端话题最新跟进说明。", at: ts(5), re: { entry: "e900" }, topic: "远端待拍板话题" },
         ],
       };
       return { ok: true, status: 200, headers: { get: () => "application/json" }, json: async () => payload, text: async () => JSON.stringify(payload) };
@@ -685,11 +686,12 @@ async function runSuite(label, appSrc) {
   T.renderSuper({ force: true });
   H.clickThreadRow("e900");
   await new Promise((r) => setTimeout(r, 0));
-  assert.ok(H.fetchCalls.some((u) => u === "/api/super/topics/view?entry=e901"),
-    label + ": split-boundary topic targets e901; requests: " + JSON.stringify(H.fetchCalls));
+  assert.ok(H.fetchCalls.some((u) => u === "/api/super/topics/view?entry=e950"),
+    label + ": split-boundary topic opens latest tail e950 first; requests: " + JSON.stringify(H.fetchCalls));
+  assert.equal(T.getActiveThreadRoot(), "e900", label + ": split-boundary topic drawer opens e900");
   const tdFar = H.getTdNode("e901");
   assert.ok(tdFar && tdFar.classList.contains("is-focused") && tdFar.classList.contains("is-focus-attn"),
-    label + ": far off-window pending entry e901 mounts into thread drawer and receives amber focus pulse");
+    label + ": near-tail pending entry e901 mounts into thread drawer and receives amber focus pulse");
 }
 
 (async () => {

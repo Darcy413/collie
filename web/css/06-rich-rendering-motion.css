@@ -4205,7 +4205,7 @@ details.md-fold[open] > summary::before { transform: rotate(90deg); }
   }
 }
 
-:is(.msg, .td-text, .mem-body, .fv-md, .rv-md) ol.md-steps {
+:is(.msg, .td-text, .mem-body, .fv-md, .rv-md, .td-prog-panel) ol.md-steps {
   list-style: none;
   margin: 12px 0 16px;
   padding: 0;
@@ -4215,7 +4215,7 @@ details.md-fold[open] > summary::before { transform: rotate(90deg); }
   flex-direction: column;
   contain: layout style;
 }
-:is(.msg, .td-text, .mem-body, .fv-md, .rv-md) li.md-step {
+:is(.msg, .td-text, .mem-body, .fv-md, .rv-md, .td-prog-panel) li.md-step {
   position: relative;
   display: grid;
   grid-template-columns: 18px minmax(0, 1fr);
@@ -4224,7 +4224,7 @@ details.md-fold[open] > summary::before { transform: rotate(90deg); }
   margin: 0;
   padding: 0 0 14px;
 }
-:is(.msg, .td-text, .mem-body, .fv-md, .rv-md) li.md-step:last-child { padding-bottom: 0; }
+:is(.msg, .td-text, .mem-body, .fv-md, .rv-md, .td-prog-panel) li.md-step:last-child { padding-bottom: 0; }
 li.md-step:not(:last-child)::before {
   content: "";
   position: absolute;

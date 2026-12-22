@@ -627,6 +627,12 @@
       workerLinks: topic.worker_links || {},
       workerLinksTrimmed: !!topic.worker_links_trimmed,
       workers: topic.workers || [],
+      progress: topic.progress || null,
+      artifacts: Array.isArray(topic.artifacts) ? topic.artifacts : null,
+      pendingKind: topic.pending_kind || "",
+      pendingIds: Array.isArray(topic.pending_ids) ? topic.pending_ids : [],
+      stuck: !!topic.stuck,
+      focusId: topic.focus_id || "",
     };
   }
   function computeReplyThreads(allEntries) {
@@ -679,6 +685,14 @@
           if (Array.isArray(existing.workers) && existing.workers.length) {
             paged.workers = Array.from(new Set([...(paged.workers || []), ...existing.workers]));
           }
+          if (!paged.progress && existing.progress) paged.progress = existing.progress;
+          if (!paged.artifacts && existing.artifacts) paged.artifacts = existing.artifacts;
+          if (!paged.pendingKind && existing.pendingKind) paged.pendingKind = existing.pendingKind;
+          if ((!paged.pendingIds || !paged.pendingIds.length) && existing.pendingIds?.length) paged.pendingIds = existing.pendingIds;
+          if (!paged.stuck && existing.stuck) paged.stuck = true;
+          if ((!paged.focusId || paged.focusId === paged.latest?.id) && existing.focusId && existing.focusId !== existing.latest?.id) {
+            paged.focusId = existing.focusId;
+          }
           paged.workerLinksTrimmed = false;
         }
       } else if (existing) {
@@ -688,6 +702,8 @@
         if (Array.isArray(detail.workers) && detail.workers.length) {
           existing.workers = Array.from(new Set([...detail.workers, ...(existing.workers || [])]));
         }
+        if (detail.progress) existing.progress = detail.progress;
+        if (Array.isArray(detail.artifacts)) existing.artifacts = detail.artifacts;
         existing.workerLinksTrimmed = false;
       } else if (!allMsgToRoot.has(detail.root_id) && !detail.entry_ids?.some((id) => allMsgToRoot.has(id))) {
         add(detail);

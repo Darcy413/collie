@@ -1088,6 +1088,38 @@
       target.classList?.remove("is-anchor-pulse");
     }, 2500);
   }
+  function isProgressMarkdownPath(p) {
+    const norm = String(p || "").replace(/\\/g, "/").trim();
+    return /(?:^|\/)(?:okr\.md|tasks\/(?!index\.md$)[^/]+\.md)$/i.test(norm);
+  }
+  function findSmartProgressAnchor(rawText) {
+    if (!rawText) return null;
+    const lines = String(rawText).replace(/\r\n?/g, "\n").split("\n");
+    let inFence = false;
+    let doingHit = null, todoHit = null;
+    for (let i = 0; i < lines.length; i++) {
+      const l = lines[i];
+      const tr = l.trim();
+      if (/^(?:`{3,}|~{3,})/.test(tr)) { inFence = !inFence; continue; }
+      if (inFence) continue;
+      const m = l.match(/^\s*[-*+•]\s*`?\[([ xX~/])\]`?\s+(.+)$/);
+      if (!m) continue;
+      const mark = m[1];
+      if (mark === "~" || mark === "/") {
+        if (!doingHit) doingHit = { line: i + 1, text: m[2] };
+      } else if (mark === " ") {
+        if (!todoHit) todoHit = { line: i + 1, text: m[2] };
+      }
+    }
+    const hit = doingHit || todoHit;
+    if (!hit) return null;
+    return {
+      kind: "item",
+      title: stripMdLineForAnchor(hit.text),
+      line: hit.line,
+      smartProgress: true,
+    };
+  }
   function applyFileAnchor(bodyEl, seqId, rawText, anchor) {
     const rootEl = bodyEl?.querySelector?.("#fv-code-src") || bodyEl;
     const target = findMarkdownAnchorTarget(rootEl, rawText, anchor);
@@ -1356,9 +1388,14 @@
     if (!opts.invalid && fvCur) {
       const sameCur = (fvCur.path && fvCur.path === primaryPath) || (fvCur.reqPath && fvCur.reqPath === primaryPath);
       if (sameCur) {
-        if (opts.anchor && !opts.forceReload && fvCur.kind === "text" && MD_EXT.test(fvCur.path || fvCur.reqPath || primaryPath) && body?.querySelector?.("#fv-code-src")) {
+        const curMdPath = fvCur.path || fvCur.reqPath || primaryPath;
+        const autoAnchor = !opts.anchor && !opts.fromFileNav && MD_EXT.test(curMdPath) && isProgressMarkdownPath(curMdPath)
+          ? findSmartProgressAnchor(fvCur.rawText || "")
+          : null;
+        const effAnchor = opts.anchor || autoAnchor;
+        if (effAnchor && !opts.forceReload && fvCur.kind === "text" && MD_EXT.test(curMdPath) && body?.querySelector?.("#fv-code-src")) {
           showFilePane(opts);
-          applyFileScroll(body, fileSeq, opts);
+          applyFileScroll(body, fileSeq, { ...opts, anchor: effAnchor });
           return;
         }
         if (opts.fromFileNav) {
@@ -1515,10 +1552,14 @@
     }
     if (MD_EXT.test(usedPath)) {
       syncFileBar("fv", { langLabel: "Markdown", copyable: true, copyTitle: tx("file.copyMd", "复制 Markdown 源码"), downloadable: canDl, wideHref: wHref });
-      if (!opts.restoringFileNav && !opts.anchor) { body.scrollTop = 0; body.scrollLeft = 0; }
+      const autoAnchor = !opts.restoringFileNav && !opts.anchor && isProgressMarkdownPath(f.path || usedPath)
+        ? findSmartProgressAnchor(text)
+        : null;
+      const effAnchor = opts.anchor || autoAnchor;
+      if (!opts.restoringFileNav && !effAnchor) { body.scrollTop = 0; body.scrollLeft = 0; }
       body.innerHTML = `<div class="msg assistant fv-md" id="fv-code-src">${md(text, { basePath: f.path || usedPath })}</div>${cut}`;
       hydrateRichContent(body);
-      applyFileScroll(body, seq, { ...opts, preResetScroll: !opts.restoringFileNav && !opts.anchor });
+      applyFileScroll(body, seq, { ...opts, ...(effAnchor ? { anchor: effAnchor } : {}), preResetScroll: !opts.restoringFileNav && !effAnchor });
       if (view === "collie") syncActiveFileMarks($("#super-thread"), f.path || usedPath);
       return;
     }
@@ -1655,6 +1696,25 @@
       syncFileBar("rv", { langLabel: "Markdown", copyable: true, copyTitle: tx("file.copyMd", "复制 Markdown 源码"), downloadable: canDl });
       body.innerHTML = `<article class="msg assistant rv-md" id="rv-code-src">${md(text, { basePath: f.path || usedPath })}</article>${cut}`;
       hydrateRichContent(body);
+      if (!restore && isProgressMarkdownPath(f.path || usedPath)) {
+        const autoAnchor = findSmartProgressAnchor(text);
+        if (autoAnchor && sc) {
+          const rootEl = body.querySelector?.("#rv-code-src") || body;
+          const target = findMarkdownAnchorTarget(rootEl, text, autoAnchor);
+          if (target) {
+            const reduced = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+            const run = async () => {
+              if (seq !== wideSeq || view !== "file" || !target.isConnected) return;
+              await scrollIntoViewSettled(target, sc, reduced ? "auto" : "smooth");
+              if (seq !== wideSeq || view !== "file" || !target.isConnected) return;
+              pulseMarkdownAnchor(rootEl, target);
+            };
+            if (typeof requestAnimationFrame === "function") requestAnimationFrame(() => { run(); });
+            else run();
+            return;
+          }
+        }
+      }
     } else {
       const lang = renderCodeBody(body, usedPath, text, cut, "rv-code-src", true);
       syncFileBar("rv", { langLabel: lang ? lang.label : "", copyable: true, copyTitle: tx("file.copyAll", "复制全文"), downloadable: canDl });

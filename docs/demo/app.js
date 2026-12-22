@@ -10566,7 +10566,7 @@
       } else if (next === "collie" && pendingOpenThread?.rootId) {
         const wantThread = pendingOpenThread;
         pendingOpenThread = null;
-        openThreadDrawer(wantThread.rootId, wantThread.focusId || "", wantThread.focusId || wantThread.rootId);
+        openThreadDrawer(wantThread.rootId, wantThread.focusId || "", wantThread.focusId || "", wantThread.focusId ? undefined : { defaultBottom: true });
       } else if (next === "collie" && pendingJumpEntry) {
         const wantEntry = pendingJumpEntry;
         pendingJumpEntry = null;
@@ -10732,7 +10732,7 @@
       if (wantWorker) {
         openWorkerDrawer(wantWorker);
       } else if (wantThread?.rootId) {
-        openThreadDrawer(wantThread.rootId, wantThread.focusId || "", wantThread.focusId || wantThread.rootId);
+        openThreadDrawer(wantThread.rootId, wantThread.focusId || "", wantThread.focusId || "", wantThread.focusId ? undefined : { defaultBottom: true });
       } else if (wantEntry) {
         if (typeof requestAnimationFrame === "function") {
           ScrollController.scheduleFrame(() => jumpToEntry(wantEntry));
@@ -17690,6 +17690,12 @@
       workerLinks: topic.worker_links || {},
       workerLinksTrimmed: !!topic.worker_links_trimmed,
       workers: topic.workers || [],
+      progress: topic.progress || null,
+      artifacts: Array.isArray(topic.artifacts) ? topic.artifacts : null,
+      pendingKind: topic.pending_kind || "",
+      pendingIds: Array.isArray(topic.pending_ids) ? topic.pending_ids : [],
+      stuck: !!topic.stuck,
+      focusId: topic.focus_id || "",
     };
   }
   function computeReplyThreads(allEntries) {
@@ -17742,6 +17748,14 @@
           if (Array.isArray(existing.workers) && existing.workers.length) {
             paged.workers = Array.from(new Set([...(paged.workers || []), ...existing.workers]));
           }
+          if (!paged.progress && existing.progress) paged.progress = existing.progress;
+          if (!paged.artifacts && existing.artifacts) paged.artifacts = existing.artifacts;
+          if (!paged.pendingKind && existing.pendingKind) paged.pendingKind = existing.pendingKind;
+          if ((!paged.pendingIds || !paged.pendingIds.length) && existing.pendingIds?.length) paged.pendingIds = existing.pendingIds;
+          if (!paged.stuck && existing.stuck) paged.stuck = true;
+          if ((!paged.focusId || paged.focusId === paged.latest?.id) && existing.focusId && existing.focusId !== existing.latest?.id) {
+            paged.focusId = existing.focusId;
+          }
           paged.workerLinksTrimmed = false;
         }
       } else if (existing) {
@@ -17751,6 +17765,8 @@
         if (Array.isArray(detail.workers) && detail.workers.length) {
           existing.workers = Array.from(new Set([...detail.workers, ...(existing.workers || [])]));
         }
+        if (detail.progress) existing.progress = detail.progress;
+        if (Array.isArray(detail.artifacts)) existing.artifacts = detail.artifacts;
         existing.workerLinksTrimmed = false;
       } else if (!allMsgToRoot.has(detail.root_id) && !detail.entry_ids?.some((id) => allMsgToRoot.has(id))) {
         add(detail);
@@ -29086,6 +29102,7 @@
       }
     };
     bindHorizontalStrip($("#td-workers"));
+    bindHorizontalStrip($("#td-artifacts"));
     const resumePassiveReadOnUserInteract = () => {
       if (document.hidden || cachePreAuth || isLoginVisible() || isMainChatObscuredForRead(true)) return;
       if (flushPendingUnreadAnchor()) return;
@@ -47570,6 +47587,38 @@
       target.classList?.remove("is-anchor-pulse");
     }, 2500);
   }
+  function isProgressMarkdownPath(p) {
+    const norm = String(p || "").replace(/\\/g, "/").trim();
+    return /(?:^|\/)(?:okr\.md|tasks\/(?!index\.md$)[^/]+\.md)$/i.test(norm);
+  }
+  function findSmartProgressAnchor(rawText) {
+    if (!rawText) return null;
+    const lines = String(rawText).replace(/\r\n?/g, "\n").split("\n");
+    let inFence = false;
+    let doingHit = null, todoHit = null;
+    for (let i = 0; i < lines.length; i++) {
+      const l = lines[i];
+      const tr = l.trim();
+      if (/^(?:`{3,}|~{3,})/.test(tr)) { inFence = !inFence; continue; }
+      if (inFence) continue;
+      const m = l.match(/^\s*[-*+•]\s*`?\[([ xX~/])\]`?\s+(.+)$/);
+      if (!m) continue;
+      const mark = m[1];
+      if (mark === "~" || mark === "/") {
+        if (!doingHit) doingHit = { line: i + 1, text: m[2] };
+      } else if (mark === " ") {
+        if (!todoHit) todoHit = { line: i + 1, text: m[2] };
+      }
+    }
+    const hit = doingHit || todoHit;
+    if (!hit) return null;
+    return {
+      kind: "item",
+      title: stripMdLineForAnchor(hit.text),
+      line: hit.line,
+      smartProgress: true,
+    };
+  }
   function applyFileAnchor(bodyEl, seqId, rawText, anchor) {
     const rootEl = bodyEl?.querySelector?.("#fv-code-src") || bodyEl;
     const target = findMarkdownAnchorTarget(rootEl, rawText, anchor);
@@ -47838,9 +47887,14 @@
     if (!opts.invalid && fvCur) {
       const sameCur = (fvCur.path && fvCur.path === primaryPath) || (fvCur.reqPath && fvCur.reqPath === primaryPath);
       if (sameCur) {
-        if (opts.anchor && !opts.forceReload && fvCur.kind === "text" && MD_EXT.test(fvCur.path || fvCur.reqPath || primaryPath) && body?.querySelector?.("#fv-code-src")) {
+        const curMdPath = fvCur.path || fvCur.reqPath || primaryPath;
+        const autoAnchor = !opts.anchor && !opts.fromFileNav && MD_EXT.test(curMdPath) && isProgressMarkdownPath(curMdPath)
+          ? findSmartProgressAnchor(fvCur.rawText || "")
+          : null;
+        const effAnchor = opts.anchor || autoAnchor;
+        if (effAnchor && !opts.forceReload && fvCur.kind === "text" && MD_EXT.test(curMdPath) && body?.querySelector?.("#fv-code-src")) {
           showFilePane(opts);
-          applyFileScroll(body, fileSeq, opts);
+          applyFileScroll(body, fileSeq, { ...opts, anchor: effAnchor });
           return;
         }
         if (opts.fromFileNav) {
@@ -47997,10 +48051,14 @@
     }
     if (MD_EXT.test(usedPath)) {
       syncFileBar("fv", { langLabel: "Markdown", copyable: true, copyTitle: tx("file.copyMd", "复制 Markdown 源码"), downloadable: canDl, wideHref: wHref });
-      if (!opts.restoringFileNav && !opts.anchor) { body.scrollTop = 0; body.scrollLeft = 0; }
+      const autoAnchor = !opts.restoringFileNav && !opts.anchor && isProgressMarkdownPath(f.path || usedPath)
+        ? findSmartProgressAnchor(text)
+        : null;
+      const effAnchor = opts.anchor || autoAnchor;
+      if (!opts.restoringFileNav && !effAnchor) { body.scrollTop = 0; body.scrollLeft = 0; }
       body.innerHTML = `<div class="msg assistant fv-md" id="fv-code-src">${md(text, { basePath: f.path || usedPath })}</div>${cut}`;
       hydrateRichContent(body);
-      applyFileScroll(body, seq, { ...opts, preResetScroll: !opts.restoringFileNav && !opts.anchor });
+      applyFileScroll(body, seq, { ...opts, ...(effAnchor ? { anchor: effAnchor } : {}), preResetScroll: !opts.restoringFileNav && !effAnchor });
       if (view === "collie") syncActiveFileMarks($("#super-thread"), f.path || usedPath);
       return;
     }
@@ -48137,6 +48195,25 @@
       syncFileBar("rv", { langLabel: "Markdown", copyable: true, copyTitle: tx("file.copyMd", "复制 Markdown 源码"), downloadable: canDl });
       body.innerHTML = `<article class="msg assistant rv-md" id="rv-code-src">${md(text, { basePath: f.path || usedPath })}</article>${cut}`;
       hydrateRichContent(body);
+      if (!restore && isProgressMarkdownPath(f.path || usedPath)) {
+        const autoAnchor = findSmartProgressAnchor(text);
+        if (autoAnchor && sc) {
+          const rootEl = body.querySelector?.("#rv-code-src") || body;
+          const target = findMarkdownAnchorTarget(rootEl, text, autoAnchor);
+          if (target) {
+            const reduced = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+            const run = async () => {
+              if (seq !== wideSeq || view !== "file" || !target.isConnected) return;
+              await scrollIntoViewSettled(target, sc, reduced ? "auto" : "smooth");
+              if (seq !== wideSeq || view !== "file" || !target.isConnected) return;
+              pulseMarkdownAnchor(rootEl, target);
+            };
+            if (typeof requestAnimationFrame === "function") requestAnimationFrame(() => { run(); });
+            else run();
+            return;
+          }
+        }
+      }
     } else {
       const lang = renderCodeBody(body, usedPath, text, cut, "rv-code-src", true);
       syncFileBar("rv", { langLabel: lang ? lang.label : "", copyable: true, copyTitle: tx("file.copyAll", "复制全文"), downloadable: canDl });
@@ -55947,7 +56024,26 @@
   function notebookArtifactsFingerprint(data = notebookData) {
     const files = Array.isArray(data?.artifacts) ? data.artifacts : [];
     if (!files.length) return "0";
-    return files.map((f) => [f?.path || "", f?.name || "", f?.title || "", f?.ext || "", f?.at || ""].join("|")).join("\x1e");
+    return files.map((f) => [f?.kind || "", f?.path || "", f?.url || "", f?.name || "", f?.title || "", f?.ext || "", f?.topic || "", f?.root_id || "", f?.at || ""].join("|")).join("\x1e");
+  }
+  function activeNotebookTopicMatchContext() {
+    const curRoot = activeThreadRoot || "";
+    if (!curRoot) return { curRoot: "", curTopicKey: "" };
+    const t = (sup?.topics || []).find((x) => x?.root_id === curRoot)
+      || (sup?.threads || []).find((x) => x?.root_id === curRoot);
+    const curTopicKey = normalizeTopicKey(t?.topic || "");
+    return { curRoot, curTopicKey };
+  }
+  function syncNotebookActiveArtifactMarks() {
+    const listEl = $("#np-files-list");
+    if (!listEl) return;
+    const { curRoot, curTopicKey } = activeNotebookTopicMatchContext();
+    for (const el of listEl.querySelectorAll?.(".np-file") || []) {
+      const r = el.dataset?.npRoot || "";
+      const tp = el.dataset?.npTopic || "";
+      const isCur = !!curRoot && ((r && r === curRoot) || (!r && tp && curTopicKey && normalizeTopicKey(tp) === curTopicKey));
+      if (el.classList?.contains("is-cur") !== isCur) el.classList?.toggle("is-cur", isCur);
+    }
   }
   function notebookTimersFingerprint(data = notebookData) {
     const timers = Array.isArray(data?.timers) ? data.timers : [];
@@ -56557,15 +56653,34 @@
           const extraFiles = allFiles.slice(NOTES_COMPACT_FILES);
           _npRefExtras.files = extraFiles.length;
           if (filesCntEl) filesCntEl.textContent = allFiles.length > 0 ? String(allFiles.length) : "";
+          const { curRoot, curTopicKey } = activeNotebookTopicMatchContext();
+          const formatArtifactTime = (rawAt) => {
+            const ts = toValidTs(rawAt);
+            if (!ts) return "";
+            const dayLbl = formatSubtleDayLabel(ts, { hideToday: true });
+            return dayLbl ? `${dayLbl} ${hhmm(ts)}` : hhmm(ts);
+          };
           const fileRowHTML = (f) => {
-            const ext = String(f.ext || "").toLowerCase(), sub = [f.name, f.at ? hhmm(f.at) : ""].filter(Boolean).join(" · ");
+            const isLink = f.kind === "link" && /^https?:\/\//i.test(String(f.url || ""));
+            const ext = String(f.ext || (isLink ? "link" : "")).toLowerCase();
+            const timeTxt = formatArtifactTime(f.at);
+            const topicLbl = cleanNotebookTitle(f.topic || "");
+            const sub = [topicLbl || f.name, timeTxt].filter(Boolean).join(" · ");
             const subHtml = sub ? `<div class="np-fold" style="--stagger: 25ms"><div class="np-fold-inner"><div class="np-file-sub">${esc(sub)}</div></div></div>` : "";
-            return `<li><button type="button" class="np-file" data-np-file="${esc(f.path)}" title="${esc(f.path)}"><div class="np-file-main"><svg class="np-file-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg><span class="np-file-title">${esc(f.title || f.name)}</span><span class="np-file-ext${ext === "html" || ext === "htm" ? " is-html" : ""}">${esc(ext.toUpperCase())}</span></div>${subHtml}</button></li>`;
+            const isCur = !!curRoot && ((f.root_id && f.root_id === curRoot) || (!f.root_id && topicLbl && curTopicKey && normalizeTopicKey(topicLbl) === curTopicKey));
+            const curCls = isCur ? " is-cur" : "";
+            const metaAttrs = `${f.root_id ? ` data-np-root="${esc(f.root_id)}"` : ""}${topicLbl ? ` data-np-topic="${esc(topicLbl)}"` : ""}`;
+            if (isLink) {
+              const tip = [f.title || f.name, f.name, timeTxt].filter(Boolean).join(" · ");
+              const badge = `${(ext || "link").toUpperCase()} ↗`;
+              return `<li><a class="np-file is-link${curCls}" href="${esc(f.url)}" target="_blank" rel="noopener noreferrer" data-np-link="${esc(f.url)}"${metaAttrs} title="${esc(tip)}"><div class="np-file-main"><svg class="np-file-ico is-link" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17L17 7M9 7h8v8"/></svg><span class="np-file-title">${esc(f.title || f.name)}</span><span class="np-file-ext is-link">${esc(badge)}</span></div>${subHtml}</a></li>`;
+            }
+            return `<li><button type="button" class="np-file${curCls}" data-np-file="${esc(f.path)}"${metaAttrs} title="${esc(f.path)}"><div class="np-file-main"><svg class="np-file-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg><span class="np-file-title">${esc(f.title || f.name)}</span><span class="np-file-ext${ext === "html" || ext === "htm" ? " is-html" : ""}">${esc(ext.toUpperCase())}</span></div>${subHtml}</button></li>`;
           };
           if (filesListEl) {
             filesListEl.innerHTML = allFiles.length
               ? allFiles.slice(0, NOTES_COMPACT_FILES).map(fileRowHTML).join("") + (extraFiles.length ? `<li class="np-fold np-fold-more" style="--stagger: 45ms"><div class="np-fold-inner"><ul class="np-list">${extraFiles.map(fileRowHTML).join("")}</ul></div></li>` : "")
-              : `<li class="np-empty">${esc(tx("notes.emptyFiles", "今日暂无新产物"))}</li>`;
+              : `<li class="np-empty">${esc(tx("notes.emptyFiles", "暂无近期产物"))}</li>`;
           }
           if (wantColdReveal && filesListEl && !notesFolded.has("files")) changedEls.push(filesListEl);
         }
@@ -57226,6 +57341,11 @@
       }
       return;
     }
+    const linkEl = ev.target.closest("[data-np-link]");
+    if (linkEl) {
+      ev.stopPropagation();
+      return;
+    }
     const fBtn = ev.target.closest("[data-np-file]");
     if (fBtn) {
       ev.preventDefault();
@@ -57527,6 +57647,7 @@
       const entries = allKnownEntries();
       renderCollieThreadsMenu(threadInfo || computeReplyThreads(entries), entries);
     }
+    if (typeof syncNotebookActiveArtifactMarks === "function") syncNotebookActiveArtifactMarks();
   }
   function closeCollieThreadsPop() {
     // Threads now live inside #notes-pane's in-card 话题 tab; no standalone dropdown popover exists.
@@ -57779,7 +57900,7 @@
     }
     // Only take a FLIP layout snapshot when row count / preview / worker-sub geometry actually changed;
     // pure badge/dot/active state flips keep identical list height and avoid two forced style recalcs.
-    const layoutSig = `${allRows.length > 0 ? 1 : 0}|${nbColdLoading ? 1 : 0}|${shownActive.length}|${shownInactive.length}|${shownActive.map((r) => `${(r.hasBlockedWorker || r.pending) && r.th?.preview ? 1 : 0}:${r.activeWorkers?.length ? 1 : 0}`).join(",")}`;
+    const layoutSig = `${allRows.length > 0 ? 1 : 0}|${nbColdLoading ? 1 : 0}|${shownActive.length}|${shownInactive.length}|${shownActive.map((r) => `${((r.hasBlockedWorker || r.pending) && r.th?.preview) || (!r.isClosed && r.progress?.current) ? 1 : 0}:${r.activeWorkers?.length ? 1 : 0}`).join(",")}`;
     const geometryChanged = !!thPopSig && layoutSig !== _lastThPopLayoutSig;
     const done = geometryChanged && sidePaneActiveMode === "threads" && gmNotes();
     _lastThPopLayoutSig = layoutSig;
@@ -57861,7 +57982,12 @@
         workerSubHtml = `<button type="button" class="th-wk-sub" data-th-worker="${esc(pw.name)}" data-np-title="${esc(dispTitle)}" title="${esc(wkTitle)}"><span class="th-pop-dot is-worker${isWorkerStuckStatus(pw) ? " is-stuck" : ""}" aria-hidden="true"></span><span class="th-wk-sub-txt">${esc(wkDisp)}</span>${moreWkHtml}</button>`;
       }
       const showPreview = (stuck || pending) && !!th.preview;
-      const previewInner = showPreview ? `<div class="th-pop-preview" title="${esc(th.preview)}">${esc(th.preview)}</div>` : "";
+      const progCurrent = (!showPreview && !isClosed && progress?.current) ? String(progress.current).trim() : "";
+      const previewInner = showPreview
+        ? `<div class="th-pop-preview" title="${esc(th.preview)}">${esc(th.preview)}</div>`
+        : progCurrent
+          ? `<div class="th-pop-preview is-progress" title="${esc(progCurrent)}">${esc(progCurrent)}</div>`
+          : "";
       const previewHtml = previewInner ? (foldPreview ? `<div class="np-fold" style="--stagger: 35ms"><div class="np-fold-inner">${previewInner}</div></div>` : previewInner) : "";
 
       const canPin = !!cleanRowTopic;
@@ -58028,12 +58154,23 @@
       openPinnedFallbackTopic(rowTopic);
       return;
     }
-    const focusId = item.dataset.thFocus || item.dataset.thLatest || rootId || "";
+    const latestId = item.dataset.thLatest || "";
+    const focusId = item.dataset.thFocus || "";
     const urgentTone = item.dataset.thStuck === "1" ? "stuck" : (item.dataset.thPending === "1" ? "attn" : "");
+    const urgentKind = item.dataset.thStuck === "1" ? "stuck" : (item.dataset.thPendingKind || "");
+    const urgentTargetId = urgentTone && focusId ? focusId : "";
     const coexist = isWideNotesViewport();
     const ret = coexist ? null : captureNotesReturnTo();
     if (!coexist) DrawerShell.clearNotesOverlay();
-    openThreadDrawer(rootId, focusId, focusId, { ...(ret ? { returnTo: ret } : {}), ...(urgentTone ? { urgentTone } : {}), ...(rowTopic ? { fallbackTopic: rowTopic } : {}), ...(coexist ? { focusInput: false } : {}) });
+    openThreadDrawer(rootId, "", latestId || "", {
+      defaultBottom: true,
+      ...(ret ? { returnTo: ret } : {}),
+      ...(urgentTargetId ? { urgentTargetId } : {}),
+      ...(urgentTone ? { urgentTone } : {}),
+      ...(urgentKind ? { urgentKind } : {}),
+      ...(rowTopic ? { fallbackTopic: rowTopic } : {}),
+      ...(coexist ? { focusInput: false } : {}),
+    });
   });
 
 
@@ -61527,7 +61664,10 @@
           }
         }
         trimDrawerReturnToKind("notes");
-        openThreadDrawer(rootId, "", rootId, { preserveReturnStack: true });
+        const info = computeReplyThreads(allKnownEntries());
+        const linkedTh = resolveThread(info, rootId, rootId);
+        const latestAnchor = linkedTh?.latest?.id || "";
+        openThreadDrawer(rootId, "", latestAnchor, { preserveReturnStack: true, defaultBottom: true });
         return;
       }
       openThreadFromAnywhere(rootId, "");
@@ -71345,7 +71485,7 @@
   function buildAppThreadHost() {
     return {
       fn: {
-        $, $$, AT_BOTTOM_PX, DrawerShell, ICON_SHARE, PAW_SVG_INNER,
+        $, $$, AT_BOTTOM_PX, DrawerShell, ICON_SHARE, IMG_EXT, PAW_SVG_INNER,
         STATUS_LABEL, SUPER_JUMP_DIST, SUPER_JUMP_DIST_MOBILE, SUPER_WK_FADE_MS, ScrollController, TD_CACHE_MAX, _topicPinSettledSeq, activeCardPendingIdSet, activePending,
         allKnownEntries, anchorPopover, api, applyClapBtnState, applyColliePos, applyCopyOpenBtnState, applyDrawerReturnOnOpen,
         applyGroundingHintBtnState, applyNoCollapseTextareaHeight, applySingleTopicPinToCommittedFallback,
@@ -71364,8 +71504,8 @@
         ensureInlineCardVisible, entryGroundingSig, entryIdNum, entryKey, entryPendingNow, esc,
         extractGoalFromTask, extractPinnedTopicDisplay, find, finishDrawerGlide, flushParkedSuperRows,
         flushPendingUnreadAnchor, formatExcerptQuotes, formatQuoteSnippet, formatSlowTypingMeta,
-        formatStuckTypingText, fullTime, getActiveInlineFocus,
-        getAgentByName, getWorkerLookup, handleQuickOptionClick, hasDistinctThinkingPhrases,
+        formatStuckTypingText, formatSubtleDayLabel, fullTime, getActiveInlineFocus,
+        getAgentByName, getWorkerLookup, handleQuickOptionClick, hasDistinctThinkingPhrases, hhmm,
         holdScrimImmediate, hydrateRichContent, hydrateRichNodes, identityDisplayName, identityProfile,
         invalidateCollieThreadsMenu, invalidateEntryCaches, isAnyRightDrawerOpen, isCollieNearBottom,
         isCopyOpenUsed, isDesktopDrawerViewport, isDesktopThreadSideBySide, isHubDisconnected,
@@ -71374,7 +71514,7 @@
         isTopicUnread, isUserRecentlyActive, isWideNotesViewport, isWindowUnfocused, isWorkerAborted,
         jumpToEntry, mainColWidthChangesForDrawer, markPinnedTopicsMigrated, markProgrammaticScroll,
         markTopicRead, mergeTdEntries, msgStateSlotSig, narrow, nearBottom, normalizePinnedTopicKey, normalizeTopicKey, notebookTopicRowVisual,
-        observeRichVisuals, openWorkerDrawer, openWorkerFromLink, parkOffscreenSuperRows, parseSuperNode,
+        observeRichVisuals, openFile, openLightbox, openWorkerDrawer, openWorkerFromLink, parkOffscreenSuperRows, parseSuperNode,
         patchDecisionWrapInPlace, patchMsgWorkersInPlace,
         patchUserBelowStateBarInPlace, patchUserLeftPawSlotInPlace, pickedReplyOpts, pinPopoverForClose, pinnedTopicsLocal,
         plainLine, playDesktopDrawerClose, playDrawerTransition, playMobileSheetOpen, playMobileSheetSwap,
@@ -71391,7 +71531,7 @@
         sendSuper, sepTime, setAppDrawerW, setReply, setSuperJumpVisible, setUnifiedDrawerWide, shouldAutoFocusInput,
         smartScrollCollie, stickyRenderedQuotes, stopRouterHealthTick, stopSuperWorkingRotate, store,
         syncActiveThreadMarks, syncAppDrawerClasses, syncDrawerBackButtons, syncNotebookVisibility,
-        syncPinnedTopicsFallbackFromState, syncReplyDraftTopic, syncRootVHNow, targetNow, tdBodyEl,
+        syncPinnedTopicsFallbackFromState, syncReplyDraftTopic, syncRootVHNow, targetNow, taskRingSVG, tdBodyEl,
         tdDrawer, tdRootFetchTried, thPopList, thinkingPhrasePrefSig, threadCleanText, threadSnippet,
         threadWhoLabel, toValidTs, toast, topicCandidatePinKeys, trackIME, triggerRouterNudge, tx,
         unifiedDrawerW, userText, viewScroller, when, workerHist, writeDraftMapToStore,
@@ -71421,6 +71561,7 @@
         get hydratedFromCache() { return hydratedFromCache; },
         get liveSuperSynced() { return liveSuperSynced; },
         get nbRenameState() { return nbRenameState; }, set nbRenameState(v) { nbRenameState = v; },
+        get notebookData() { return notebookData; },
         get notesOpen() { return notesOpen; },
         get openInlineDecisionId() { return openInlineDecisionId; },
         get peerAvatarVersion() { return peerAvatarVersion; },

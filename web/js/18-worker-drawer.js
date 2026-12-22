@@ -3422,7 +3422,10 @@
           }
         }
         trimDrawerReturnToKind("notes");
-        openThreadDrawer(rootId, "", rootId, { preserveReturnStack: true });
+        const info = computeReplyThreads(allKnownEntries());
+        const linkedTh = resolveThread(info, rootId, rootId);
+        const latestAnchor = linkedTh?.latest?.id || "";
+        openThreadDrawer(rootId, "", latestAnchor, { preserveReturnStack: true, defaultBottom: true });
         return;
       }
       openThreadFromAnywhere(rootId, "");

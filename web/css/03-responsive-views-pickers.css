@@ -3551,6 +3551,21 @@ dialog.tm-sheet[open][data-closing] { display: flex; flex-direction: column; }
   transition: opacity 120ms ease;
 }
 .th-pop-dot.np-task-compact-dot { display: none; }
+.mem-done-steps { margin: 4px 0 6px; }
+.mem-done-steps > summary {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 2px 0; font-size: 12px; font-weight: 450; color: var(--fg-3);
+  cursor: pointer; list-style: none; user-select: none;
+  transition: color .12s;
+}
+.mem-done-steps > summary::-webkit-details-marker { display: none; }
+.mem-done-steps > summary::before {
+  content: "▸"; font-size: 10px; line-height: 1; color: var(--fg-3);
+  transition: transform .14s ease;
+}
+.mem-done-steps[open] > summary::before { transform: rotate(90deg); }
+.mem-done-steps > summary:hover { color: var(--fg-2); }
+.mem-done-steps > ul { margin-top: 4px; opacity: .82; }
 .th-pop-dot.is-stuck {
   width: 5.5px; height: 5.5px; opacity: 1;
   background: var(--danger);

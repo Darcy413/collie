@@ -2557,21 +2557,28 @@ func topicSummaries(topic string, root *Entry, missing *Quote, first, latest *En
 }
 
 type topicProgress struct {
-	TaskID string `json:"task_id"`
-	Done   int    `json:"done"`
-	Doing  int    `json:"doing,omitempty"`
-	Total  int    `json:"total"`
+	TaskID   string              `json:"task_id"`
+	FilePath string              `json:"file_path,omitempty"`
+	Done     int                 `json:"done"`
+	Doing    int                 `json:"doing,omitempty"`
+	Total    int                 `json:"total"`
+	Current  string              `json:"current,omitempty"`
+	Phases   []notebookTaskPhase `json:"phases,omitempty"`
 }
 
 type topicTaskRef struct {
 	file         string
+	filePath     string
+	text         string
 	mod          time.Time
 	topic, title string
 	topicDisplay string
 	titleDisplay string
+	note         string
 	entries      []string
 	triggers     []string
 	workers      []string
+	allPhases    []notebookTaskPhase
 	progress     topicProgress
 }
 
@@ -2590,12 +2597,23 @@ func (sp *Super) topicTaskRefs(sig string) []topicTaskRef {
 				continue
 			}
 			task := file.parsed
+			dispPath := taskDisplayFilePath(sp.s, file.path)
 			ref := topicTaskRef{
-				file: file.base, mod: file.mod,
+				file: file.base, filePath: dispPath, text: file.text, mod: file.mod,
 				topic: normalizeTopicKey(task.TopicHint), title: normalizeTopicKey(task.Title),
 				topicDisplay: cleanTopic(task.TopicHint), titleDisplay: task.Title,
+				note:    task.Note,
 				entries: task.EntryRefs, triggers: task.TriggerRefs,
-				progress: topicProgress{file.stem, task.ProgressDone, task.ProgressInProgress, task.ProgressTotal},
+				allPhases: task.AllPhases,
+				progress: topicProgress{
+					TaskID:   file.stem,
+					FilePath: dispPath,
+					Done:     task.ProgressDone,
+					Doing:    task.ProgressInProgress,
+					Total:    task.ProgressTotal,
+					Current:  topicProgressCurrent(task.AllPhases, task.ProgressDone, task.ProgressTotal, task.Note),
+					Phases:   selectTopicProgressPhases(task.AllPhases, maxTopicProgressPhases),
+				},
 			}
 			// Save whole tokens so task links can reflect a worker added later.
 			forEachWordToken(file.stem, func(tok string) bool { ref.workers = append(ref.workers, tok); return true })
@@ -2612,8 +2630,13 @@ func (sp *Super) topicTaskRefs(sig string) []topicTaskRef {
 }
 
 func (sp *Super) topicTaskProgress(ctx context.Context, tasks []topicTaskRef, groups []SuperTopicView, h historySnapshot) map[string]*topicProgress {
+	progress, _ := sp.topicTaskMatches(ctx, tasks, groups, h)
+	return progress
+}
+
+func (sp *Super) topicTaskMatches(ctx context.Context, tasks []topicTaskRef, groups []SuperTopicView, h historySnapshot) (map[string]*topicProgress, map[string][]topicTaskRef) {
 	if len(tasks) == 0 {
-		return nil
+		return nil, nil
 	}
 	byTopic, byTitle, byEntry, byWorker := map[string]string{}, map[string]string{}, map[string]string{}, map[string]string{}
 	index := func(m map[string]string, key, root string) {
@@ -2648,6 +2671,8 @@ func (sp *Super) topicTaskProgress(ctx context.Context, tasks []topicTaskRef, gr
 	}
 	_ = h.loadTriggers(ctx, sp.readDB(), triggerIDs)
 	progress := map[string]*topicProgress{}
+	matched := map[string][]topicTaskRef{}
+	mergedPhases := map[string][]notebookTaskPhase{}
 	for _, task := range tasks {
 		root := byTopic[task.topic]
 		if root == "" {
@@ -2678,16 +2703,37 @@ func (sp *Super) topicTaskProgress(ctx context.Context, tasks []topicTaskRef, gr
 		if root == "" {
 			continue
 		}
+		matched[root] = append(matched[root], task)
+		if len(task.allPhases) > 0 {
+			mergedPhases[root] = append(mergedPhases[root], task.allPhases...)
+		} else if len(task.progress.Phases) > 0 {
+			mergedPhases[root] = append(mergedPhases[root], task.progress.Phases...)
+		}
 		if p := progress[root]; p != nil {
 			p.Done += task.progress.Done
 			p.Doing += task.progress.Doing
 			p.Total += task.progress.Total
+			if p.FilePath == "" && task.progress.FilePath != "" {
+				p.FilePath = task.progress.FilePath
+			}
+			if p.Current == "" && task.progress.Current != "" {
+				p.Current = task.progress.Current
+			}
+			if allPh := mergedPhases[root]; len(allPh) > 0 {
+				p.Phases = selectTopicProgressPhases(allPh, maxTopicProgressPhases)
+				if cur := topicProgressCurrent(allPh, p.Done, p.Total, ""); cur != "" {
+					p.Current = cur
+				}
+			}
 		} else {
 			p := task.progress
+			if len(p.Phases) > 0 {
+				p.Phases = slices.Clone(p.Phases)
+			}
 			progress[root] = &p
 		}
 	}
-	return progress
+	return progress, matched
 }
 
 const (

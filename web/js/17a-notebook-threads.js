@@ -72,6 +72,7 @@
       const entries = allKnownEntries();
       renderCollieThreadsMenu(threadInfo || computeReplyThreads(entries), entries);
     }
+    if (typeof syncNotebookActiveArtifactMarks === "function") syncNotebookActiveArtifactMarks();
   }
   function closeCollieThreadsPop() {
     // Threads now live inside #notes-pane's in-card 话题 tab; no standalone dropdown popover exists.
@@ -324,7 +325,7 @@
     }
     // Only take a FLIP layout snapshot when row count / preview / worker-sub geometry actually changed;
     // pure badge/dot/active state flips keep identical list height and avoid two forced style recalcs.
-    const layoutSig = `${allRows.length > 0 ? 1 : 0}|${nbColdLoading ? 1 : 0}|${shownActive.length}|${shownInactive.length}|${shownActive.map((r) => `${(r.hasBlockedWorker || r.pending) && r.th?.preview ? 1 : 0}:${r.activeWorkers?.length ? 1 : 0}`).join(",")}`;
+    const layoutSig = `${allRows.length > 0 ? 1 : 0}|${nbColdLoading ? 1 : 0}|${shownActive.length}|${shownInactive.length}|${shownActive.map((r) => `${((r.hasBlockedWorker || r.pending) && r.th?.preview) || (!r.isClosed && r.progress?.current) ? 1 : 0}:${r.activeWorkers?.length ? 1 : 0}`).join(",")}`;
     const geometryChanged = !!thPopSig && layoutSig !== _lastThPopLayoutSig;
     const done = geometryChanged && sidePaneActiveMode === "threads" && gmNotes();
     _lastThPopLayoutSig = layoutSig;
@@ -406,7 +407,12 @@
         workerSubHtml = `<button type="button" class="th-wk-sub" data-th-worker="${esc(pw.name)}" data-np-title="${esc(dispTitle)}" title="${esc(wkTitle)}"><span class="th-pop-dot is-worker${isWorkerStuckStatus(pw) ? " is-stuck" : ""}" aria-hidden="true"></span><span class="th-wk-sub-txt">${esc(wkDisp)}</span>${moreWkHtml}</button>`;
       }
       const showPreview = (stuck || pending) && !!th.preview;
-      const previewInner = showPreview ? `<div class="th-pop-preview" title="${esc(th.preview)}">${esc(th.preview)}</div>` : "";
+      const progCurrent = (!showPreview && !isClosed && progress?.current) ? String(progress.current).trim() : "";
+      const previewInner = showPreview
+        ? `<div class="th-pop-preview" title="${esc(th.preview)}">${esc(th.preview)}</div>`
+        : progCurrent
+          ? `<div class="th-pop-preview is-progress" title="${esc(progCurrent)}">${esc(progCurrent)}</div>`
+          : "";
       const previewHtml = previewInner ? (foldPreview ? `<div class="np-fold" style="--stagger: 35ms"><div class="np-fold-inner">${previewInner}</div></div>` : previewInner) : "";
 
       const canPin = !!cleanRowTopic;
@@ -573,12 +579,23 @@
       openPinnedFallbackTopic(rowTopic);
       return;
     }
-    const focusId = item.dataset.thFocus || item.dataset.thLatest || rootId || "";
+    const latestId = item.dataset.thLatest || "";
+    const focusId = item.dataset.thFocus || "";
     const urgentTone = item.dataset.thStuck === "1" ? "stuck" : (item.dataset.thPending === "1" ? "attn" : "");
+    const urgentKind = item.dataset.thStuck === "1" ? "stuck" : (item.dataset.thPendingKind || "");
+    const urgentTargetId = urgentTone && focusId ? focusId : "";
     const coexist = isWideNotesViewport();
     const ret = coexist ? null : captureNotesReturnTo();
     if (!coexist) DrawerShell.clearNotesOverlay();
-    openThreadDrawer(rootId, focusId, focusId, { ...(ret ? { returnTo: ret } : {}), ...(urgentTone ? { urgentTone } : {}), ...(rowTopic ? { fallbackTopic: rowTopic } : {}), ...(coexist ? { focusInput: false } : {}) });
+    openThreadDrawer(rootId, "", latestId || "", {
+      defaultBottom: true,
+      ...(ret ? { returnTo: ret } : {}),
+      ...(urgentTargetId ? { urgentTargetId } : {}),
+      ...(urgentTone ? { urgentTone } : {}),
+      ...(urgentKind ? { urgentKind } : {}),
+      ...(rowTopic ? { fallbackTopic: rowTopic } : {}),
+      ...(coexist ? { focusInput: false } : {}),
+    });
   });
 
 

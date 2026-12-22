@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -56,11 +55,15 @@ type notebookTask struct {
 }
 
 type notebookArtifact struct {
-	Path    string    `json:"path"`
+	Kind    string    `json:"kind,omitempty"`
+	Path    string    `json:"path,omitempty"`
+	URL     string    `json:"url,omitempty"`
 	Name    string    `json:"name"`
 	Title   string    `json:"title"`
-	Ext     string    `json:"ext"`
+	Ext     string    `json:"ext,omitempty"`
 	EntryID string    `json:"entry_id,omitempty"`
+	Topic   string    `json:"topic,omitempty"`
+	RootID  string    `json:"root_id,omitempty"`
 	At      time.Time `json:"at,omitempty"`
 }
 
@@ -170,6 +173,7 @@ type parsedTaskMarkdown struct {
 	EntryRefs          []string
 	TriggerRefs        []string
 	Phases             []notebookTaskPhase
+	AllPhases          []notebookTaskPhase
 	ProgressDone       int
 	ProgressInProgress int
 	ProgressTotal      int
@@ -401,11 +405,15 @@ func parseTaskMarkdownDetail(stem, raw string) parsedTaskMarkdown {
 						}
 					}
 				}
-				if itemText != "" && len(out.Phases) < maxNotebookTaskPhases {
-					out.Phases = append(out.Phases, notebookTaskPhase{
+				if itemText != "" {
+					ph := notebookTaskPhase{
 						Text:   clip(itemText, 72),
 						Status: phaseStatus,
-					})
+					}
+					out.AllPhases = append(out.AllPhases, ph)
+					if len(out.Phases) < maxNotebookTaskPhases {
+						out.Phases = append(out.Phases, ph)
+					}
 				}
 				if itemText != "" && fallbackAny == "" {
 					fallbackAny = itemText
@@ -1090,78 +1098,191 @@ func (s *Server) superNotebook(w http.ResponseWriter, r *http.Request) {
 		taskItems = []notebookTask{}
 	}
 
-	// 2. Today's artifacts from explicit Entry.Files and file paths mentioned in today's Collie replies.
-	var artifacts []notebookArtifact
-	seenPath := map[string]bool{}
-	addArtifact := func(rawPath string, e *Entry) {
-		p := strings.TrimSpace(rawPath)
-		if p == "" || isIgnoredNotebookArtifact(p) {
-			return
-		}
-		expanded := s.expand(p)
-		disp := p
-		if expanded != "" && !strings.HasPrefix(p, "~/") {
-			disp = s.tilde(expanded)
-		}
-		normKey := strings.ToLower(disp)
-		if seenPath[normKey] {
-			return
-		}
-		seenPath[normKey] = true
-		name := path.Base(strings.ReplaceAll(disp, "\\", "/"))
-		ext := strings.ToLower(strings.TrimPrefix(path.Ext(name), "."))
-		if ext == "" {
-			return
-		}
-		title := peekArtifactTitle(expanded, ext, name)
-		artifacts = append(artifacts, notebookArtifact{
-			Path:    disp,
-			Name:    name,
-			Title:   title,
-			Ext:     ext,
-			EntryID: e.ID,
-			At:      e.At,
-		})
-	}
-
+	// 2. Recent working-set & active-topic artifacts: explicit Entry.Files,
+	// Markdown named links, local file paths, and high-SNR document/collab URLs.
 	const maxNotebookArtifacts = 20
-	nowY, nowM, nowD := now.Local().Date()
-	for i := len(entries) - 1; i >= 0 && len(artifacts) < maxNotebookArtifacts; i-- {
-		e := entries[i]
-		if e == nil || (e.Thread != "" && e.Thread != mainThread) || e.At.IsZero() {
+	entryRootByID := make(map[string]string, len(entries))
+	rootByTopicKey := make(map[string]string, 32)
+	titleByRoot := make(map[string]string, 32)
+	if s.sup != nil {
+		s.sup.topicsMu.Lock()
+		for _, g := range s.sup.topicsCache.groups {
+			if g.RootID == "" {
+				continue
+			}
+			if tk := normalizeTopicKey(g.Topic); tk != "" {
+				rootByTopicKey[tk] = g.RootID
+			}
+			if g.Topic != "" {
+				titleByRoot[g.RootID] = g.Topic
+			} else if g.Title != "" {
+				titleByRoot[g.RootID] = g.Title
+			}
+			entryRootByID[g.RootID] = g.RootID
+			for _, eid := range g.EntryIDs {
+				if eid != "" {
+					entryRootByID[eid] = g.RootID
+				}
+			}
+		}
+		s.sup.topicsMu.Unlock()
+	}
+	resolveChainRoot := func(e *Entry) string {
+		if e == nil || e.ID == "" {
+			return ""
+		}
+		if r := entryRootByID[e.ID]; r != "" {
+			return r
+		}
+		cur := e
+		rootID := e.ID
+		seen := map[string]bool{e.ID: true}
+		for step := 0; step < 32 && cur != nil && cur.Re != nil && cur.Re.Entry != ""; step++ {
+			pid := cur.Re.Entry
+			if seen[pid] {
+				break
+			}
+			seen[pid] = true
+			if r := entryRootByID[pid]; r != "" {
+				rootID = r
+				break
+			}
+			rootID = pid
+			cur = history.entry(pid)
+		}
+		entryRootByID[e.ID] = rootID
+		return rootID
+	}
+	entryTopicByID := make(map[string]string, len(entries))
+	for _, e := range entries {
+		if !isMainEntry(e) || e.ID == "" {
 			continue
 		}
-		ey, em, ed := e.At.Local().Date()
-		if ey != nowY || em != nowM || ed != nowD {
+		tp := history.topic(e)
+		if tp != "" {
+			entryTopicByID[e.ID] = tp
+			tk := normalizeTopicKey(tp)
+			if tk != "" {
+				if _, ok := rootByTopicKey[tk]; !ok {
+					rootByTopicKey[tk] = resolveChainRoot(e)
+				}
+				entryRootByID[e.ID] = rootByTopicKey[tk]
+			}
+		} else {
+			resolveChainRoot(e)
+		}
+	}
+	resolveEntryTopicAndRoot := func(e *Entry) (string, string) {
+		if e == nil || e.ID == "" {
+			return "", ""
+		}
+		tp := entryTopicByID[e.ID]
+		if tp == "" {
+			tp = history.topic(e)
+		}
+		rootID := entryRootByID[e.ID]
+		if tp != "" {
+			if r := rootByTopicKey[normalizeTopicKey(tp)]; r != "" {
+				rootID = r
+			}
+		}
+		if rootID == "" {
+			rootID = resolveChainRoot(e)
+		}
+		if tp == "" && rootID != "" {
+			tp = titleByRoot[rootID]
+		}
+		return tp, rootID
+	}
+
+	activeTopicKeys := map[string]bool{}
+	activeRoots := map[string]bool{}
+	markActiveTopic := func(tp, rootID string) {
+		if tk := normalizeTopicKey(tp); tk != "" {
+			activeTopicKeys[tk] = true
+			if r := rootByTopicKey[tk]; r != "" {
+				activeRoots[r] = true
+			}
+		}
+		if rootID != "" {
+			activeRoots[rootID] = true
+		}
+	}
+	for _, pin := range pinnedTopics {
+		pin = strings.TrimSpace(pin)
+		if pin == "" {
+			continue
+		}
+		markActiveTopic(pin, "")
+		if isDigitsRef(pin, 'e') {
+			activeRoots[pin] = true
+		}
+	}
+	for _, tk := range taskItems {
+		r := ""
+		if tk.EntryID != "" {
+			r = entryRootByID[tk.EntryID]
+		}
+		markActiveTopic(tk.Topic, r)
+	}
+	for _, wk := range activeWorkers {
+		tp, orig := resolveWorkerTopic(wk)
+		r := ""
+		if orig != "" {
+			r = entryRootByID[orig]
+		}
+		markActiveTopic(tp, r)
+	}
+	for _, p := range pending {
+		r := entryRootByID[p.ID]
+		tp := cleanTopic(p.Topic)
+		if tp == "" {
+			if pe := history.entry(p.ID); isMainEntry(pe) {
+				tp = history.topic(pe)
+			}
+		}
+		markActiveTopic(tp, r)
+	}
+	for _, e := range entries {
+		if !isMainEntry(e) || e.At.IsZero() || now.Sub(e.At) > superTopicsWindow {
+			continue
+		}
+		tp, r := resolveEntryTopicAndRoot(e)
+		markActiveTopic(tp, r)
+	}
+
+	artCol := newArtifactCollector()
+	for i := len(entries) - 1; i >= 0; i-- {
+		e := entries[i]
+		if !isMainEntry(e) || e.At.IsZero() {
 			continue
 		}
 		if e.Role != "collie" && !(e.Role == "event" && e.Tone == "done") {
 			continue
 		}
-		for _, fp := range e.Files {
-			addArtifact(fp, e)
-			if len(artifacts) >= maxNotebookArtifacts {
-				break
-			}
+		tp, rootID := resolveEntryTopicAndRoot(e)
+		isActive := (tp != "" && activeTopicKeys[normalizeTopicKey(tp)]) || (rootID != "" && activeRoots[rootID])
+		if !isActive && now.Sub(e.At) > notebookArtifactRecentWindow {
+			continue
 		}
-		if len(artifacts) >= maxNotebookArtifacts {
-			break
-		}
-		if strings.Contains(e.Text, "/") && strings.Contains(e.Text, ".") {
-			for _, m := range nbFilePathRe.FindAllStringSubmatch(e.Text, -1) {
-				if len(m) < 2 {
-					continue
-				}
-				addArtifact(m[1], e)
-				if len(artifacts) >= maxNotebookArtifacts {
-					break
-				}
-			}
-		}
+		artCol.collectEntry(s, e, tp, rootID, isActive)
 	}
-	if artifacts == nil {
-		artifacts = []notebookArtifact{}
+	for i, rf := range rawTasks {
+		if i >= len(taskItems) || taskItems[i].Kind != "task" {
+			continue
+		}
+		tk := taskItems[i]
+		tp := tk.Topic
+		rootID := ""
+		if tp != "" {
+			rootID = rootByTopicKey[normalizeTopicKey(tp)]
+		}
+		if rootID == "" && tk.EntryID != "" {
+			rootID = entryRootByID[tk.EntryID]
+		}
+		artCol.collectMarkdownText(s, rf.text, "", tp, rootID, tk.EntryID, rf.mod, true)
 	}
+	artifacts := artCol.finish(maxNotebookArtifacts, true)
 
 	// 3. Upcoming enabled timers (sorted by NextRun asc).
 	var timerItems []notebookTimer

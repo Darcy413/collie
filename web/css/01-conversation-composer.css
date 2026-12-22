@@ -3424,21 +3424,25 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
 .need .go { font-size: 12px; color: var(--fg-2); flex: none; margin-left: 8px; white-space: nowrap; }
 .need:hover .go { color: var(--fg); }
 
-.td-workers {
+.td-workers, .td-artifacts {
   --fade-size: 28px;
   --fade-dir: right;
   --fade-start-pos: 0;
   --fade-end-pos: 100%;
   scroll-padding-inline: var(--fade-size);
 }
+.td-artifacts.is-overflow,
 .td-workers.is-overflow, .screen.is-overflow {
   -webkit-mask-image: linear-gradient(to right, transparent 0, #000 var(--fade-start), #000 calc(100% - var(--fade-end)), transparent 100%);
   mask-image: linear-gradient(to right, transparent 0, #000 var(--fade-start), #000 calc(100% - var(--fade-end)), transparent 100%);
   transition: --fade-start .16s ease, --fade-end .16s ease;
 }
+.td-artifacts.more-start,
 .td-workers.more-start, .screen.more-start { --fade-start: var(--fade-size); }
+.td-artifacts.more-end,
 .td-workers.more-end, .screen.more-end { --fade-end: var(--fade-size); }
 @supports (animation-timeline: scroll(self inline)) and (mask-composite: subtract) and (mask-clip: no-clip) {
+  .td-artifacts.is-overflow,
   .td-workers.is-overflow, .screen.is-overflow {
     transition: none;
     mask:
@@ -3449,6 +3453,7 @@ a.event:hover .ev-chev, button.event:hover .ev-chev, button.event:focus-visible 
     animation-timeline: scroll(self inline);
     animation-range: 0 var(--fade-size), calc(100% - var(--fade-size)) 100%;
   }
+  .td-artifacts.is-overflow:dir(rtl),
   .td-workers.is-overflow:dir(rtl), .screen.is-overflow:dir(rtl) {
     --fade-dir: left;
     --fade-start-pos: 100%;

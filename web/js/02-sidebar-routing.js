@@ -2168,7 +2168,7 @@
       } else if (next === "collie" && pendingOpenThread?.rootId) {
         const wantThread = pendingOpenThread;
         pendingOpenThread = null;
-        openThreadDrawer(wantThread.rootId, wantThread.focusId || "", wantThread.focusId || wantThread.rootId);
+        openThreadDrawer(wantThread.rootId, wantThread.focusId || "", wantThread.focusId || "", wantThread.focusId ? undefined : { defaultBottom: true });
       } else if (next === "collie" && pendingJumpEntry) {
         const wantEntry = pendingJumpEntry;
         pendingJumpEntry = null;
@@ -2334,7 +2334,7 @@
       if (wantWorker) {
         openWorkerDrawer(wantWorker);
       } else if (wantThread?.rootId) {
-        openThreadDrawer(wantThread.rootId, wantThread.focusId || "", wantThread.focusId || wantThread.rootId);
+        openThreadDrawer(wantThread.rootId, wantThread.focusId || "", wantThread.focusId || "", wantThread.focusId ? undefined : { defaultBottom: true });
       } else if (wantEntry) {
         if (typeof requestAnimationFrame === "function") {
           ScrollController.scheduleFrame(() => jumpToEntry(wantEntry));

@@ -466,6 +466,7 @@
       }
     };
     bindHorizontalStrip($("#td-workers"));
+    bindHorizontalStrip($("#td-artifacts"));
     const resumePassiveReadOnUserInteract = () => {
       if (document.hidden || cachePreAuth || isLoginVisible() || isMainChatObscuredForRead(true)) return;
       if (flushPendingUnreadAnchor()) return;

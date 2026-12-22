@@ -441,6 +441,7 @@ func TestSuperNotebookSemanticEquivalenceAndRealTimeRefresh(t *testing.T) {
 		&Entry{ID: "e300", Role: "event", Tone: "done", Thread: mainThread, Ref: "stem-match-wk", WorkerID: "wid-stem", Topic: "Stem-Entry-Topic", At: now.Add(-10 * time.Minute)},
 		&Entry{ID: "e301", Role: "collie", Thread: mainThread, Text: "Generated report at " + artFile, Topic: "Live-Topic", At: now.Add(-1 * time.Minute)},
 		&Entry{ID: "e302", Role: "collie", Thread: mainThread, Text: "Yesterday report /tmp/yesterday.md", Topic: "Live-Topic", At: now.Add(-36 * time.Hour)},
+		&Entry{ID: "e303", Role: "collie", Thread: mainThread, Text: "Stale inactive report /tmp/stale-old.md", Topic: "Archived-Old-Topic", At: now.Add(-10 * 24 * time.Hour)},
 	)
 	// Enabled timers with equal NextRun must tie-break by idNum(ID) ASC; disabled timers must be omitted.
 	nextT := now.Add(30 * time.Minute)
@@ -502,9 +503,9 @@ func TestSuperNotebookSemanticEquivalenceAndRealTimeRefresh(t *testing.T) {
 	if byID["w:live-adhoc"].Topic != "AdHoc-Topic" || byID["w:live-adhoc"].Tone != "attn" || !byID["w:live-adhoc"].AdHoc {
 		t.Fatalf("w:live-adhoc = %+v, want AdHoc attn on AdHoc-Topic", byID["w:live-adhoc"])
 	}
-	// Artifacts: only today's file with peeked Markdown H1 title.
-	if len(nb.Artifacts) != 1 || nb.Artifacts[0].Title != "Today Deliverable Heading" {
-		t.Fatalf("Artifacts = %+v, want 1 today artifact titled 'Today Deliverable Heading'", nb.Artifacts)
+	// Artifacts: today's file + yesterday's active-topic deliverable (excluding stale >7d inactive-topic file).
+	if len(nb.Artifacts) != 2 || nb.Artifacts[0].Title != "Today Deliverable Heading" || nb.Artifacts[1].Path != "/tmp/yesterday.md" || nb.Artifacts[0].Topic != "Live-Topic" {
+		t.Fatalf("Artifacts = %+v, want 2 Live-Topic artifacts (today heading + yesterday.md, excluding 10d stale)", nb.Artifacts)
 	}
 	// Timers: only enabled, sorted by NextRun then idNum(ID).
 	wantTimers := []string{"tm3", "tm2", "tm10"}
